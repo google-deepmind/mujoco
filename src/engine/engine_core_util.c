@@ -570,6 +570,7 @@ int mj_jacSum(const mjModel* m, mjData* d, int* chain,
               int n, const int* body, const mjtNum* weight,
               const mjtNum point[3], mjtNum* jacp, mjtNum* jacr, int flg_rot) {
   int nv = m->nv, NV;
+  flg_rot = flg_rot && jacr;
 
   mj_markStack(d);
   mjtNum* jtmp = mjSTACKALLOC(d, flg_rot ? 6*nv : 3*nv, mjtNum);

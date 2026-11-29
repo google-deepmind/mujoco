@@ -381,11 +381,13 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
     -   *Grasping / exact stiction / `condim="4"`/`"6"`:* Keep `passive="false"`
         with `<option cone="elliptic" impratio="10"/>` and `condim="4"`/`"6"
         priority="1"` (exact Coulomb cone, torsional/rolling friction).
-    -   *Piled cloth (`passive="true"`, `dim >= 2` non-rigid; ignored on `1`/
-        `rigid`):* Implicit normal penalty in `M_hat` with isotropic lagged
-        Coulomb sliding friction (`condim >= 3`, `1e-3` m/s slip threshold;
-        `condim="1"` for frictionless; `discrete` + `Newton`/`CG`,
-        `sleep`+`island` ok, `drape.xml`).
+    -   *Piled cloth & moving-body contacts (`passive="true"`, `dim >= 2`
+        non-rigid; ignored on `1`/`rigid`):* Implicit normal penalty in `M_hat`
+        (handles flex-flex, self, and static/mocap/moving geom pairs) with
+        isotropic lagged Coulomb sliding friction (`condim >= 3`, `1e-3` m/s
+        slip threshold; `condim="1"` for frictionless; `condim` 4/6 stay
+        passive as sliding-only; `discrete` + `Newton`/`CG`, `sleep`+`island`
+        ok in C, `drape.xml`, `pinch.xml`).
     -   *2D IPC (`<flag ipc="enable"/>`):* Experimental barrier 2D contact with
         isotropic lagged Coulomb sliding friction (`condim >= 3`, `1e-3` m/s
         slip threshold; `condim="1"` for frictionless; `discrete` +
@@ -504,7 +506,8 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 -   **1D rods & mechanisms:** `cable.xml`, `coil.xml`, `curved_rods.xml`,
     `belt.xml`, `pulley.xml`, `mechanisms/cantilever.xml`,
     `mechanisms/slidercrank.xml`, `mechanisms/dipper.xml`.
--   **2D cloth & shells:** `drape.xml` (`passive="true"`), `poncho*.xml`,
+-   **2D cloth & shells:** `drape.xml` (`passive="true"`), `pinch.xml` (`efc`
+    vs. `passive="true"`), `poncho*.xml`,
     `flag.xml`, `plate.xml`, `basket.xml` (`type="box" dim="2"`), `bag*.xml`
     (`ipc`), `bunny_shell.xml`, `gripper_2d.xml` (`2d`).
 -   **3D solids & plasticity:** `trilinear.xml`, `quadratic.xml`, `bunny_*.xml`,

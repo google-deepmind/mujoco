@@ -2240,8 +2240,6 @@ def _calculate_efm_con_stride(mjm: mujoco.MjModel) -> int:
         if _mix_condim(fc, fp, int(mjm.flex_condim[f2]), int(mjm.flex_priority[f2])) >= 3:
           return 3
     for g in range(mjm.ngeom):
-      if mjm.body_weldid[mjm.geom_bodyid[g]] != 0:
-        continue
       gt = int(mjm.geom_contype[g])
       ga = int(mjm.geom_conaffinity[g])
       if (ft & ga) != 0 or (gt & fa) != 0:

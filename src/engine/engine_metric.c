@@ -4095,7 +4095,8 @@ static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
     if (kcon[i] <= 0) {
       continue;
     }
-    int NV = mj_contactJacobian(m, d, con, con->dim, jacdif, NULL, jac1, jac2, NULL, NULL, chain);
+    int NV = mj_contactJacobian(m, d, con, mjMIN(con->dim, 3), jacdif, NULL, jac1, jac2,
+                                NULL, NULL, chain);
     if (NV) {
       d->nefmcon += 2 + NV;   // an upper bound in a dense model, trimmed to `adr` below
 
@@ -4123,7 +4124,8 @@ static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
     if (con->exclude != 4 || k <= 0) {
       continue;
     }
-    int NV = mj_contactJacobian(m, d, con, con->dim, jacdif, NULL, jac1, jac2, NULL, NULL, chain);
+    int NV = mj_contactJacobian(m, d, con, mjMIN(con->dim, 3), jacdif, NULL, jac1, jac2,
+                                NULL, NULL, chain);
     if (!NV) {
       continue;
     }

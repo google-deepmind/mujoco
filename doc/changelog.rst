@@ -56,6 +56,10 @@ Engine
 
 Deformables
 ^^^^^^^^^^^
+- :ref:`Passive<flex-contact-passive>` :ref:`flex<deformable-flex>` contacts now also handle collisions with moving
+  and mocap rigid bodies (previously only flex-flex, self-collision, and static-geometry pairs took the passive path
+  while moving-body pairs fell back to the constraint solver), scaling pair stiffness by the minimum participating
+  effective mass and excluding active passive-contact free bodies from the decoupled free-body gyroscopic solve.
 - :ref:`Passive<flex-contact-passive>` and :ref:`IPC<option-flag-ipc>` :ref:`flex<deformable-flex>` contacts with
   :ref:`condim<flex-contact-condim>` 3 or higher now model isotropic lagged Coulomb sliding friction using the pair's
   first :ref:`friction<flex-contact-friction>` coefficient (capped at the viscous slip threshold ``1e-3`` m/s).

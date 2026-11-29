@@ -1058,6 +1058,30 @@ int mjd_freeGyroJoints(const mjModel* m, mjData* d, int* jnts) {
     }
   }
 
+  // any active passive flex contact touching these dofs couples them to other trees
+  if (nrem && d->nefmcon) {
+    const int* ind = d->efm_con_ind;
+    const mjtNum* val = d->efm_con_val;
+    for (int adr=0; adr < d->nefmcon && nrem; ) {
+      int nnz = ind[adr];
+      mjtNum s = val[adr];
+      const int* ci = ind + adr + 2;
+      adr += 2 + nnz;
+      if (!s) {
+        continue;
+      }
+      for (int a=0; a < nnz; a++) {
+        int tree = dof_treeid[ci[a]];
+        if (cand[tree]) {
+          cand[tree] = 0;
+          if (--nrem == 0) {
+            break;
+          }
+        }
+      }
+    }
+  }
+
   // compact remaining candidates in joint order
   int nout = 0;
   if (nrem) {
@@ -2189,6 +2213,18 @@ mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const mjConta
   for (int side = 0; side < 2; side++) {
     int f = con->flex[side];
     if (f < 0) {
+      int g = con->geom[side];
+      if (g >= 0) {
+        int b = m->geom_bodyid[g];
+        int bw = m->body_weldid[b];
+        if (m->body_dofnum[bw] > 0) {
+          mjtNum invw = m->body_invweight0[2*b];
+          mjtNum mb = invw > 0 ? 1 / invw : m->body_subtreemass[bw];
+          if (mb > 0 && (mmin == 0 || mb < mmin)) {
+            mmin = mb;
+          }
+        }
+      }
       continue;
     }
     if (m->flex_interp[f]) {

@@ -147,7 +147,7 @@ throughput speedup vs. 1 C core (`> 1x` = faster than C), and which default
 | `gripper_2d.xml` | 201 | 92% | 0.40 | 1.18 (1.18) | 3.0x slower | 0.065 (6.2x) | ok |
 | `jelly.xml` | 1536 | 65% | 1.25 | 1.44 (1.39) | 1.2x slower | 0.118 (10.6x) | ok |
 | `pancake.xml` | 243 | 68% | 0.75 | 0.88 (0.89) | 1.2x slower | 0.046 (16.4x) | `nefc` |
-| `pinch.xml` | 246 | 93% | 0.37 | 0.98 (0.98) | 2.6x slower | 0.048 (7.7x) | `nefc` |
+| `pinch.xml` *(pre-`discrete`)* | 246 | 93% | 0.37 | 0.98 (0.98) | 2.6x slower | 0.048 (7.7x) | `nefc` |
 | `pulley.xml` | 121 | 0% | 0.06 | 0.72 (0.72) | 11.4x slower | 0.042 (1.5x) | ok |
 | `quadratic.xml` | 81 | 15% | 0.46 | -- | Unsupported (`quadratic`) | -- | -- |
 | `softbox.xml` | 224 | 77% | 0.90 | 1.06 (1.07) | 1.2x slower | 0.050 (17.9x) | `nefc` |

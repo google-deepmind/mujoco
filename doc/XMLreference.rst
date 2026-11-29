@@ -4827,25 +4827,28 @@ extensions specific to flexes.
 .. _flex-contact-passive:
 
 :at:`passive`: :at-val:`[true, false], "false"`
-   When enabled, contact of this flex with another flex, with itself, or with static geometry is not added to the
-   contact solver and is instead applied as a passive force. Contact with a body that can move is left on the
-   constraint solver.
+   When enabled, contact of this flex with another flex, with itself, or with any geom (static, mocap, or moving) is
+   not added to the contact solver and is instead applied as a passive force.
 
    Contacts with ``condim >= 3`` include isotropic lagged Coulomb sliding friction using the pair's first ``friction``
    coefficient, integrated implicitly as viscous damping regularized below ``1e-3`` m/s from the normal penalty force
-   and slip velocity at the start of the step (skipping contacts on first impact). Because static friction is
-   approximated by viscous regularization, sustained tangential load produces slow creep on the order of ``1 mm/s``;
-   set ``condim="1"`` for frictionless contacts, or leave this option off when exact dry stiction or torsional/rolling
-   friction is required.
+   and slip velocity at the start of the step (skipping contacts on first impact). Pairs with ``condim`` 4 or 6 still
+   take the passive path as sliding-only (``condim`` 3), ignoring torsional and rolling friction. Mocap bodies have no
+   ``qvel``, so passive contact damping and friction see a stationary surface (matching the constraint solver). Because
+   static friction is approximated by viscous regularization, sustained tangential load produces slow creep on the
+   order of ``1 mm/s``; set ``condim="1"`` for frictionless contacts, or leave this option off when exact dry stiction
+   or torsional/rolling friction is required.
 
-   The force is a penalty on penetration depth whose stiffness is chosen as a natural frequency scaled by the
-   participating vertex mass (or for interpolated flexes, the effective cage node mass at the contact point scaled by
-   the node-to-vertex ratio), so a single value is appropriate across model scales and mesh resolutions; it is not
-   user-specified. That stiffness is integrated implicitly, its curvature being carried by the effective metric, and is
-   therefore far stiffer than an explicit force at the same timestep could be. It follows that the feature requires the
-   ``discrete`` :ref:`integrator<option-integrator>`, with the ``CG`` or ``Newton`` :ref:`solver<option-solver>`, no
-   :ref:`noslip<option-noslip_iterations>` iterations and the :ref:`sleep<option-flag-sleep>` flag disabled. A model
-   requesting passive flex collisions otherwise is rejected with an error.
+   The force is a penalty on penetration depth whose stiffness is chosen as a natural frequency scaled by the minimum
+   nonzero participating effective mass (the vertex mass, the effective cage node mass scaled by the node-to-vertex
+   ratio for interpolated flexes, or the body's translational effective mass for moving geoms), so a single value is
+   appropriate across model scales and mesh resolutions; it is not user-specified. That stiffness is integrated
+   implicitly, its curvature being carried by the effective metric, and is therefore far stiffer than an explicit force
+   at the same timestep could be. It follows that the feature requires the ``discrete``
+   :ref:`integrator<option-integrator>`, with the ``CG`` or ``Newton`` :ref:`solver<option-solver>` and no
+   :ref:`noslip<option-noslip_iterations>` iterations (with :ref:`sleep<option-flag-sleep>` supported when
+   :ref:`islands<option-flag-island>` are enabled). A model requesting passive flex collisions otherwise is rejected
+   with an error.
 
    Being a penalty force, it does not guarantee non-penetration: a thin flex moving fast enough to cross another
    within one step will pass through it. This is an experimental feature.

@@ -1485,7 +1485,7 @@ int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, int di
     }
 
     // compute Jacobian differences, skipping common DOFs
-    if (dim > 3) {
+    if (dim > 3 && jacdifr && jac1r && jac2r) {
       return mj_jacDifPair(m, d, chain, body[0], body[1], con->pos, con->pos,
                            jac1p, jac2p, jacdifp, jac1r, jac2r, jacdifr, mj_isSparse(m), 1);
     } else {
@@ -1509,12 +1509,13 @@ int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, int di
     }
 
     // combine weighted Jacobians
-    int NV = mj_jacSum(m, d, chain, nb, bid, bweight, con->pos, jacdifp, jacdifr, dim > 3);
+    int rot = (dim > 3 && jacdifr);
+    int NV = mj_jacSum(m, d, chain, nb, bid, bweight, con->pos, jacdifp, jacdifr, rot);
     if (NV > 0) {
       for (int side = 0; side < 2; side++) {
         if (con->flex[side] >= 0 && mj_rodHasTwist(m, con->flex[side])) {
           mj_rodContactJac(m, d, con, side, NV, mj_isSparse(m) ? chain : NULL,
-                           jacdifp, dim > 3 ? jacdifr : NULL);
+                           jacdifp, rot ? jacdifr : NULL);
         }
       }
     }
@@ -3489,30 +3490,21 @@ static int mj_nc(const mjModel* m, mjData* d, int* nnz) {
   for (int i=0; i < ncon; i++) {
     mjContact* con = d->contact + i;
 
-    // Passive path: flex-flex (including self-collision) and flex-vs-static-geometry, where every
-    // dof is a metric-carried flex vertex so the Hessian is assembled in full. Flex-vs-moving-body
-    // stays on the constraint solver. Passive if either flex asks for it.
-    if (has_flex) {
-      int f0 = con->flex[0], f1 = con->flex[1];
-      int wants = (f0 > -1 && mj_effFlexContactPossible(m, f0)) ||
-                  (f1 > -1 && mj_effFlexContactPossible(m, f1));
-      if (wants) {
-        int ok = (f0 > -1 && f1 > -1);   // flex-flex, or a flex with itself
-        for (int s = 0; s < 2 && !ok; s++) {
-          if (con->flex[s] < 0 && con->geom[s] > -1) {
-            ok = (m->body_weldid[m->geom_bodyid[con->geom[s]]] == 0);   // welded to the world
-          }
-        }
-        if (ok) {
-          con->efc_address = -1;
-          con->exclude = 4;
-        }
-      }
-    }
-
     // skip if excluded
     if (con->exclude) {
       continue;
+    }
+
+    // Passive path: any contact involving a flex with passive contact enabled (flex-flex,
+    // self-collision, or flex-vs-geom, static or moving). Passive if either flex asks for it.
+    if (has_flex) {
+      int f0 = con->flex[0], f1 = con->flex[1];
+      if ((f0 > -1 && mj_effFlexContactPossible(m, f0)) ||
+          (f1 > -1 && mj_effFlexContactPossible(m, f1))) {
+        con->efc_address = -1;
+        con->exclude = 4;
+        continue;
+      }
     }
 
     // check for contact with sleeping tree; SHOULD NOT OCCUR

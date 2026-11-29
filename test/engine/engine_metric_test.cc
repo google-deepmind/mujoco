@@ -1538,5 +1538,145 @@ TEST_F(MetricTest, EffSolveNewtonDirect) {
   ASSERT_NO_FATAL_FAILURE(check_residual(m_ten.get(), d_ten.get()));
 }
 
+// Moving rigid partners in passive flex contact:
+// 1. Exact (M + S) qacc_smooth = rhs residual under Newton (sparse and dense)
+//    and CG with friction, ensuring effCholCoversMetric falls through to
+//    effSolveNewton when a contact spans covered flex and uncovered body DOFs.
+// 2. mjd_freeGyroJoints excludes a free body in active passive flex contact and
+//    re-includes it once separated.
+// 3. mjd_flexContactStiffness scales by the lighter moving rigid body via
+//    1 / body_invweight0, and falls back to body_subtreemass when a pure-hinge
+//    body has its CoM on the hinge axis (body_invweight0 == 0).
+TEST_F(MetricTest, PassiveFlexContactMovingBodyMetric) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" solver="Newton" iterations="1"
+            tolerance="1e-10" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="cloth" type="grid" count="3 3 1" spacing="0.05 0.05 1"
+                pos="0 0 0.2" radius="0.008" mass="0.36" dim="2">
+        <contact selfcollide="none" passive="true" condim="3" friction="0.6"/>
+        <elasticity young="5e3" poisson="0.2" thickness="2e-3"
+                    elastic2d="both" damping="0.01"/>
+        <pin id="0 2 6 8"/>
+      </flexcomp>
+      <body name="light_ball" pos="0 0 0.218">
+        <freejoint name="ball_jnt"/>
+        <geom type="sphere" size="0.015" mass="0.002" condim="3"
+              friction="0.6"/>
+      </body>
+      <body name="hinge_bar" pos="0.04 0 0.218">
+        <joint name="bar_jnt" type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 -0.01 0 0 0.01" size="0.01"
+              mass="0.05" condim="3" friction="0.6"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  int ball_jnt = mj_name2id(m.get(), mjOBJ_JOINT, "ball_jnt");
+  int ball_dof = m->jnt_dofadr[ball_jnt];
+  int ball_qpos = m->jnt_qposadr[ball_jnt];
+  int ball_body = mj_name2id(m.get(), mjOBJ_BODY, "light_ball");
+  int bar_body = mj_name2id(m.get(), mjOBJ_BODY, "hinge_bar");
+
+  // Confirm test preconditions: ball is much lighter than a cloth vertex
+  // (0.002 vs 0.04 kg), and hinge_bar has CoM on its hinge axis.
+  ASSERT_GT(m->body_invweight0[2 * ball_body], 0);
+  ASSERT_EQ(m->body_invweight0[2 * bar_body], 0);
+  ASSERT_GT(m->body_subtreemass[bar_body], 0);
+
+  // Give tangential and angular velocities so friction rows are active.
+  d->qvel[ball_dof + 0] = 0.2;
+  d->qvel[ball_dof + 4] = 1.0;
+  d->qvel[m->nv - 1] = 0.5;
+  mj_forward(m.get(), d.get());
+
+  ASSERT_GT(d->nefmcon, 0);
+  EXPECT_EQ(d->nefc, 0);
+  EXPECT_EQ(d->warning[mjWARN_INERTIA].number, 0);
+
+  // Check exact Newton residual: (M + S) qacc_smooth == qfrc_smooth + efm_c.
+  int nv = m->nv;
+  std::vector<mjtNum> lhs(nv, 0), rhs(nv, 0);
+  mj_mulM(m.get(), d.get(), lhs.data(), d->qacc_smooth);
+  mj_effMulAdd(m.get(), d.get(), lhs.data(), d->qacc_smooth, /*flg_contact=*/1);
+  mju_add(rhs.data(), d->qfrc_smooth, d->efm_c, nv);
+  mjtNum err2 = 0, rhs2 = 0;
+  for (int i = 0; i < nv; i++) {
+    mjtNum diff = lhs[i] - rhs[i];
+    err2 += diff * diff;
+    rhs2 += rhs[i] * rhs[i];
+  }
+  EXPECT_LT(mju_sqrt(err2 / mju_max(mjMINVAL, rhs2)), MjTol(1e-10, 1e-3));
+
+  // Dense Jacobian path matches sparse Newton solution.
+  m->opt.jacobian = mjJAC_DENSE;
+  MjDataPtr d_dense = MakeData(m);
+  mju_copy(d_dense->qvel, d->qvel, nv);
+  mj_forward(m.get(), d_dense.get());
+  EXPECT_EQ(d_dense->warning[mjWARN_INERTIA].number, 0);
+  for (int i = 0; i < nv; i++) {
+    EXPECT_NEAR(d_dense->qacc_smooth[i], d->qacc_smooth[i],
+                MjTol(1e-9, 1e-2) * mju_max(1.0, mju_abs(d->qacc_smooth[i])));
+  }
+  m->opt.jacobian = mjJAC_AUTO;
+
+  // Stiffness of light_ball contact is scaled by the ball's effective mass
+  // (0.002 kg), not the much heavier cloth vertex mass (~0.04 kg).
+  bool checked_ball_k = false;
+  for (int i = 0; i < d->ncon; i++) {
+    const mjContact* con = d->contact + i;
+    if (con->exclude != 4) continue;
+    int g = con->geom[0] >= 0 ? con->geom[0] : con->geom[1];
+    if (g >= 0 && m->geom_bodyid[g] == ball_body) {
+      mjtNum k = mjd_flexContactStiffness(m.get(), d.get(), con, nullptr);
+      mjtNum expected_k =
+          mjFLEXCONTACT_OMEGA2 / m->body_invweight0[2 * ball_body];
+      EXPECT_NEAR(k, expected_k, MjTol(1e-6, 1e-2) * expected_k);
+      checked_ball_k = true;
+    }
+  }
+  EXPECT_TRUE(checked_ball_k);
+
+  // mjd_freeGyroJoints excludes ball_jnt while in active passive contact...
+  std::vector<int> gyro_jnts(m->ntree);
+  int ng = mjd_freeGyroJoints(m.get(), d.get(), gyro_jnts.data());
+  for (int k = 0; k < ng; k++) {
+    EXPECT_NE(gyro_jnts[k], ball_jnt);
+  }
+
+  // ...and includes ball_jnt again once lifted out of contact.
+  d->qpos[ball_qpos + 2] = 0.5;
+  mj_forward(m.get(), d.get());
+  ng = mjd_freeGyroJoints(m.get(), d.get(), gyro_jnts.data());
+  bool found_ball = false;
+  for (int k = 0; k < ng; k++) {
+    if (gyro_jnts[k] == ball_jnt) found_ball = true;
+  }
+  EXPECT_TRUE(found_ball);
+
+  // Verify pure-hinge CoM-on-axis fallback (body_invweight0 == 0) produces
+  // positive stiffness against a pinned flex corner.
+  mjContact synthetic_con = {};
+  synthetic_con.geom[0] = m->body_geomadr[bar_body];
+  synthetic_con.geom[1] = -1;
+  synthetic_con.flex[0] = -1;
+  synthetic_con.flex[1] = 0;
+  synthetic_con.elem[0] = -1;
+  synthetic_con.elem[1] = -1;
+  synthetic_con.vert[0] = -1;
+  synthetic_con.vert[1] = 0;  // pinned vertex (flex mass == 0)
+  mjtNum k_bar =
+      mjd_flexContactStiffness(m.get(), d.get(), &synthetic_con, nullptr);
+  EXPECT_NEAR(
+      k_bar, mjFLEXCONTACT_OMEGA2 * m->body_subtreemass[bar_body],
+      MjTol(1e-6, 1e-2) * mjFLEXCONTACT_OMEGA2 * m->body_subtreemass[bar_body]);
+}
+
 }  // namespace
 }  // namespace mujoco
