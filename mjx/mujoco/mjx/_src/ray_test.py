@@ -150,6 +150,40 @@ class RayTest(parameterized.TestCase):
     mj_dist = mujoco.mj_ray(m, d, pnt, vec, None, 1, -1, unused)
     _assert_eq(dist, mj_dist, 'dist')
 
+  def test_ray_cone(self):
+    """Tests MJX ray<>cone matches MuJoCo."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <asset>
+          <material name="m"/>
+        </asset>
+        <worldbody>
+          <geom type="cone" size=".2 .3 .1" euler="20 10 0" material="m"/>
+          <geom type="cone" size=".2 .3" pos="1 0 0" material="m"/>
+        </worldbody>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    mx, dx = mjx.put_model(m), mjx.put_data(m, d)
+    ray_fn = jax.jit(mjx.ray)
+    rays = [
+        ([0, 0, 1], [0.05, 0.02, -1.0]),  # top face
+        ([0, 0, -1], [0.05, 0.02, 1.0]),  # bottom face
+        ([0, -1, 0], [0.0, 1.0, 0.1]),  # slanted side
+        ([1, -1, 0.25], [0.0, 1.0, 0.0]),  # near the apex
+        ([1, -1, 0.31], [0.0, 1.0, 0.0]),  # above the apex
+        ([1.5, 0, 1], [-0.5, 0.0, -1.0]),  # miss
+    ]
+    for pnt, vec in rays:
+      pnt, vec = np.array(pnt, dtype=float), np.array(vec, dtype=float)
+      vec /= np.linalg.norm(vec)
+      dist, geomid = ray_fn(mx, dx, jp.array(pnt), jp.array(vec))
+      mj_geomid = np.zeros(1, dtype=np.int32)
+      mj_dist = mujoco.mj_ray(m, d, pnt, vec, None, 1, -1, mj_geomid)
+      _assert_eq(geomid, mj_geomid[0], 'geom_id')
+      _assert_eq(dist, mj_dist, 'dist')
+
   def test_ray_box(self):
     """Tests MJX ray<>box matches MuJoCo."""
     m = test_util.load_test_file('ray.xml')
