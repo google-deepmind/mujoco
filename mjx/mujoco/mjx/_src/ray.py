@@ -131,6 +131,50 @@ def _ray_ellipsoid(
   return x
 
 
+def _ray_cone(
+    size: jax.Array,
+    pnt: jax.Array,
+    vec: jax.Array,
+) -> jax.Array:
+  """Returns the distance at which a ray intersects with a cone or frustum."""
+  rbot, h, rtop = size[0], size[1], size[2]
+
+  # flat sides: lpnt[2] + x*lvec[2] = side*h
+  x_caps = []
+  for side, r in ((-1.0, rbot), (1.0, rtop)):
+    x = math.safe_div(side * h - pnt[2], vec[2])
+    p = pnt[0:2] + x * vec[0:2]
+    valid = (jp.abs(vec[2]) > mujoco.mjMINVAL) & (x >= 0) & (p @ p <= r * r)
+    x_caps.append(jp.where(valid, x, jp.inf))
+
+  # round side: radius r(z) = ra + rb*z, x^2 + y^2 = r(z)^2
+  ra = 0.5 * (rtop + rbot)
+  rb = 0.5 * (rtop - rbot) / h
+  r0 = ra + rb * pnt[2]
+  a = vec[0:2] @ vec[0:2] - rb * rb * vec[2] * vec[2]
+  b = vec[0:2] @ pnt[0:2] - rb * vec[2] * r0
+  c = pnt[0:2] @ pnt[0:2] - r0 * r0
+
+  # a*x^2 + 2*b*x + c = 0, a can be negative or zero
+  det = b * b - a * c
+  det_2 = jp.sqrt(jp.maximum(det, 0))
+  linear = jp.abs(a) < mujoco.mjMINVAL
+  x_lin = jp.where(jp.abs(b) > mujoco.mjMINVAL, -math.safe_div(c, 2 * b), -1.0)
+  x0 = jp.where(det >= 0, math.safe_div(-b - det_2, a), -1.0)
+  x1 = jp.where(det >= 0, math.safe_div(-b + det_2, a), -1.0)
+  x0 = jp.where(linear, x_lin, x0)
+  x1 = jp.where(linear, -1.0, x1)
+
+  # accept solutions between flat sides, on the nappe with non-negative radius
+  x_side = []
+  for x in (x0, x1):
+    z = pnt[2] + x * vec[2]
+    valid = (x >= 0) & (jp.abs(z) <= h) & (ra + rb * z >= 0)
+    x_side.append(jp.where(valid, x, jp.inf))
+
+  return jp.min(jp.array(x_caps + x_side))
+
+
 def _ray_box(
     size: jax.Array,
     pnt: jax.Array,
@@ -227,6 +271,7 @@ _RAY_FUNC = {
     GeomType.ELLIPSOID: _ray_ellipsoid,
     GeomType.BOX: _ray_box,
     GeomType.MESH: _ray_mesh,
+    GeomType.CONE: _ray_cone,
 }
 
 

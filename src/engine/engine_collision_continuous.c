@@ -86,13 +86,13 @@ mjtNum mjc_SegSeg(const mjtNum* p1, const mjtNum* p2, const mjtNum* q1, const mj
 int mjc_GeomSupported(int type) {
   return type == mjGEOM_PLANE || type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE ||
          type == mjGEOM_ELLIPSOID || type == mjGEOM_CYLINDER || type == mjGEOM_BOX ||
-         type == mjGEOM_MESH || type == mjGEOM_SDF;
+         type == mjGEOM_MESH || type == mjGEOM_SDF || type == mjGEOM_CONE;
 }
 
 
 // signed distance from a static geom's surface to world point x (positive outside) + optional
-// outward unit normal n. Closed-form for plane/sphere/capsule/box, GJK for mesh/cylinder/ellipsoid,
-// mjc_distance/mjc_gradient for sdf; returns +large (no contact) for other types.
+// outward unit normal n. Closed-form for plane/sphere/capsule/box, GJK for mesh/cylinder/ellipsoid/
+// cone, mjc_distance/mjc_gradient for sdf; returns +large (no contact) for other types.
 mjtNum mjc_GeomDist(const mjModel* m, const mjData* d, int gi, const mjtNum* gpos,
                     const mjtNum* gmat, const mjtNum* x, mjtNum* n, mjtNum distmax) {
   int type = m->geom_type[gi];
@@ -155,7 +155,8 @@ mjtNum mjc_GeomDist(const mjModel* m, const mjData* d, int gi, const mjtNum* gpo
       dist = -best;
       nl[ax] = p[ax] > 0 ? 1 : -1;
     }
-  } else if (type == mjGEOM_MESH || type == mjGEOM_CYLINDER || type == mjGEOM_ELLIPSOID) {
+  } else if (type == mjGEOM_MESH || type == mjGEOM_CYLINDER || type == mjGEOM_ELLIPSOID ||
+             type == mjGEOM_CONE) {
     if (type == mjGEOM_MESH && m->mesh_polynum[m->geom_dataid[gi]] <= 0) {
       return mjCONT_INF;
     }
@@ -198,6 +199,30 @@ mjtNum mjc_GeomDist(const mjModel* m, const mjData* d, int gi, const mjtNum* gpo
         }
       }
       mju_copy3(nl, bestn);
+    } else if (type == mjGEOM_CONE) {
+      // penetration of round side measured normal to the slanted wall
+      mjtNum rb = size[0], rt = size[2], h = size[1];
+      mjtNum len = mju_sqrt(4*h*h + (rb - rt)*(rb - rt));
+      mjtNum r = mju_sqrt(p[0] * p[0] + p[1] * p[1]);
+      mjtNum pr = (0.5*(rt + rb) + 0.5*(rt - rb)/h*p[2] - r) * 2*h/len;
+
+      // penetration of flat sides, which do not exist at the apex of a cone
+      mjtNum ptop = rt > 0 ? h - p[2] : mjMAXVAL;
+      mjtNum pbot = rb > 0 ? h + p[2] : mjMAXVAL;
+      mjtNum pz = mju_min(ptop, pbot);
+      if (pr < pz) {
+        dist = -pr;
+        if (r > mjMINVAL) {
+          nl[0] = p[0] / r * 2*h/len;
+          nl[1] = p[1] / r * 2*h/len;
+        } else {
+          nl[0] = 2*h/len;
+        }
+        nl[2] = (rb - rt)/len;
+      } else {
+        dist = -pz;
+        nl[2] = ptop <= pbot ? 1 : -1;
+      }
     } else if (type == mjGEOM_CYLINDER) {
       mjtNum r = mju_sqrt(p[0] * p[0] + p[1] * p[1]);
       mjtNum pr = size[0] - r;
@@ -1284,11 +1309,12 @@ static inline int ipcFlexSupported(const mjModel* m, int f) {
 
 
 // whether static geom type is handled by IPC for a flex of dimension dim: dim-1 segments only
-// have edge-interior pairs for planes, spheres, capsules, boxes and meshes (cylinders, ellipsoids
-// and SDFs lack geom edge/corner features and stay native for dim 1)
+// have edge-interior pairs for planes, spheres, capsules, boxes and meshes (cylinders, cones,
+// ellipsoids and SDFs lack geom edge/corner features and stay native for dim 1)
 static inline int ipcGeomSupported(int dim, int type) {
   if (!mjc_GeomSupported(type)) return 0;
-  if (dim == 1 && (type == mjGEOM_CYLINDER || type == mjGEOM_ELLIPSOID || type == mjGEOM_SDF)) {
+  if (dim == 1 && (type == mjGEOM_CYLINDER || type == mjGEOM_CONE || type == mjGEOM_ELLIPSOID ||
+                   type == mjGEOM_SDF)) {
     return 0;
   }
   return 1;
