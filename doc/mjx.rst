@@ -480,9 +480,10 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
      - All
      - ``NONE``, ``AFFINE``, ``MUSCLE``
    * - :ref:`Geom <mjtGeom>`
-     - All
-     - ``PLANE``, ``HFIELD``, ``SPHERE``, ``CAPSULE``, ``BOX``, ``MESH`` are fully implemented. ``ELLIPSOID`` and
-       ``CYLINDER`` are implemented but only collide with other primitives [3]_, note that ``BOX`` is implemented as a mesh.
+     - All except ``CONE``
+     - ``PLANE``, ``HFIELD``, ``SPHERE``, ``CAPSULE``, ``BOX``, ``MESH`` are fully implemented. ``ELLIPSOID``,
+       ``CYLINDER`` and ``CONE`` are implemented but only collide with other primitives [3]_, note that ``BOX`` is
+       implemented as a mesh.
    * - :ref:`Constraint <mjtConstraint>`
      - All
      - ``EQUALITY``, ``LIMIT_JOINT``, ``CONTACT_FRICTIONLESS``, ``CONTACT_PYRAMIDAL``, ``CONTACT_ELLIPTIC``,
@@ -547,7 +548,7 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
        ``TORQUE``, ``ACTUATORFRC``, ``JOINTACTFRC``, ``TENDONACTFRC``, ``FRAMELINACC``, ``FRAMEANGACC``
        (``CONTACT``: matching ``none-none``, ``geom-geom``; reduction ``mindist``, ``maxforce``; data ``all``)
 .. [3] **Geom unsupported**: ``SDF``. Collisions between (``SPHERE``, ``BOX``, ``MESH``, ``HFIELD``) and ``CYLINDER``.
-       Collisions between (``BOX``, ``MESH``, ``HFIELD``) and ``ELLIPSOID``.
+       Collisions between (``BOX``, ``MESH``, ``HFIELD``) and ``ELLIPSOID`` or ``CONE``.
 .. [4] **Capstan friction**: MJX-JAX supports :ref:`capstan friction <CCapstan>` at sites, wrapped spheres and
        cylinders, and wrapping-chain idlers. Bend exponents are clamped at 16 in single precision and at 36 in double
        precision, and ``rne_postconstraint`` does not include tendon forces. MJX-JAX raises on frictional tendons with

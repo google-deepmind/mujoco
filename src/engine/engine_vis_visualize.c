@@ -417,6 +417,13 @@ void mjv_initGeom(mjvGeom* geom, int type, const mjtNum size[3],
       geom->size[2] = (float)size[1];
       break;
 
+    case mjGEOM_CONE:
+      // radius at -z, radius at +z, half-height
+      geom->size[0] = (float)size[0];
+      geom->size[1] = (float)size[2];
+      geom->size[2] = (float)size[1];
+      break;
+
     case mjGEOM_DISC:
       geom->size[0] = (float)size[0];
       geom->size[1] = (float)size[1];
@@ -4186,6 +4193,11 @@ float mjv_rbound(const mjvGeom* geom) {
 
   case mjGEOM_CYLINDER:
     return sqrtf(s[0]*s[0] + s[2]*s[2]);
+
+  case mjGEOM_CONE: {
+    float r = mjMAX(s[0], s[1]);
+    return sqrtf(r*r + s[2]*s[2]);
+  }
 
   case mjGEOM_BOX:
     return sqrtf(s[0]*s[0] + s[1]*s[1] + s[2]*s[2]);
