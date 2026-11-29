@@ -458,7 +458,9 @@ class mjCModel : public mjCModel_, private mjSpec {
   void CopyObjects(mjModel*);           // copy objects outside kinematic tree
   void CopyTree(mjModel*);              // copy objects inside kinematic tree
   void FinalizeSimple(mjModel* m);      // finalize simple bodies/dofs including tendon information
-  void CopyPlugins(mjModel*);           // copy plugin data
+  static mjtByte SimpleBodyLevel(
+      const mjCBody* pb);                 // classify candidate simple body by its joints
+  void CopyPlugins(mjModel*);             // copy plugin data
   int  CountTendonDofs(const mjModel* m,  // compute number of dofs for a given tendon
                        int            id);
   int  CountNJmom(const mjModel* m);  // compute number of non-zeros in actuator_moment matrix

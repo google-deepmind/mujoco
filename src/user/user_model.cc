@@ -1193,37 +1193,9 @@ void mjCModel::ComputeSparseSizes() {
     if (bodies_[i]->parent) { body_simple_pre[bodies_[i]->parent->id] = 0; }
   }
 
-  // joint-based demotion for body_simple_pre
+  // joint-based demotion and level-2 promotion for body_simple_pre
   for (int i = 1; i < nbody; ++i) {
-    if (!body_simple_pre[i]) continue;
-
-    // demote if non-aligned, non-zero pos, or multiple rotational joints
-    mjCBody* pb       = bodies_[i];
-    int      rotfound = 0;
-    for (const auto* pj : pb->joints) {
-      bool axis_aligned = ((std::abs(pj->axis[0]) > mjEPS) +
-                           (std::abs(pj->axis[1]) > mjEPS) +
-                           (std::abs(pj->axis[2]) > mjEPS)) == 1;
-      if (rotfound ||
-          !IsNullPose(pj->pos) ||
-          ((pj->type == mjJNT_HINGE || pj->type == mjJNT_SLIDE) && !axis_aligned)) {
-        body_simple_pre[i] = 0;
-        break;
-      }
-      if (pj->type == mjJNT_BALL || pj->type == mjJNT_HINGE) { rotfound = 1; }
-    }
-    if (!body_simple_pre[i]) continue;
-
-    // promote simple bodies with only sliders to level 2
-    if (pb->dofnum > 0) {
-      body_simple_pre[i] = 2;
-      for (const auto* pj : pb->joints) {
-        if (pj->type != mjJNT_SLIDE) {
-          body_simple_pre[i] = 1;
-          break;
-        }
-      }
-    }
+    if (body_simple_pre[i]) { body_simple_pre[i] = SimpleBodyLevel(bodies_[i]); }
   }
 
   // tendon-armature-based demotion, including the armature of actuators on the tendon
@@ -3028,7 +3000,6 @@ void mjCModel::CopyTree(mjModel* m) {
     if (m->body_parentid[i] > 0) { m->body_simple[m->body_parentid[i]] = 0; }
 
     // loop over joints for this body
-    int rotfound = 0;
     for (int j = 0; j < (int)pb->joints.size(); j++) {
       // get pointer and id
       mjCJoint* pj  = pb->joints[j];
@@ -3057,19 +3028,6 @@ void mjCModel::CopyTree(mjModel* m) {
       mjuu_copyvec(m->jnt_solimp + mjNIMP * jid, pj->solimp_limit, mjNIMP);
       m->jnt_margin[jid] = (mjtNum)pj->margin;
       mjuu_copyvec(m->jnt_user + nuser_jnt * jid, pj->get_userdata().data(), nuser_jnt);
-
-      // not simple if: rotation already found, or pos not zero, or mis-aligned axis
-      bool axis_aligned = ((std::abs(pj->axis[0]) > mjEPS) +
-                           (std::abs(pj->axis[1]) > mjEPS) +
-                           (std::abs(pj->axis[2]) > mjEPS)) == 1;
-      if (rotfound ||
-          !IsNullPose(m->jnt_pos + 3 * jid) ||
-          ((pj->type == mjJNT_HINGE || pj->type == mjJNT_SLIDE) && !axis_aligned)) {
-        m->body_simple[i] = 0;
-      }
-
-      // mark rotation
-      if (pj->type == mjJNT_BALL || pj->type == mjJNT_HINGE) { rotfound = 1; }
 
       // set qpos0 and qpos_spring, check type
       switch (pj->type) {
@@ -3122,16 +3080,8 @@ void mjCModel::CopyTree(mjModel* m) {
       qposadr += pj->nq();
     }
 
-    // simple body with sliders and no rotational dofs: promote to simple level 2
-    if (m->body_simple[i] && m->body_dofnum[i]) {
-      m->body_simple[i] = 2;
-      for (int j = 0; j < (int)pb->joints.size(); j++) {
-        if (pb->joints[j]->type != mjJNT_SLIDE) {
-          m->body_simple[i] = 1;
-          break;
-        }
-      }
-    }
+    // classify simple body by joints (demote if incompatible, promote sliders-only to level 2)
+    if (m->body_simple[i]) { m->body_simple[i] = SimpleBodyLevel(pb); }
 
     // loop over geoms for this body
     for (int j = 0; j < (int)pb->geoms.size(); j++) {
@@ -4388,6 +4338,32 @@ void mjCModel::CopyObjects(mjModel* m) {
   mjuu_copyvec(body_quat0.data(), m->body_quat, 4 * nbody);
 }
 // NOLINTEND(readability/fn_size)
+
+
+// classify a candidate simple body by its joints: 0 = not simple, 1 = simple, 2 = sliders only
+mjtByte mjCModel::SimpleBodyLevel(const mjCBody* pb) {
+  int rotfound  = 0;
+  int slidemask = 0;
+  for (const mjCJoint* pj : pb->joints) {
+    if (rotfound || !IsNullPose(pj->pos)) { return 0; }
+    if (pj->type == mjJNT_FREE) { return 1; }
+    if (pj->type == mjJNT_BALL) {
+      rotfound = 1;
+      continue;
+    }
+    int axismask = ((std::abs(pj->axis[0]) > mjEPS) << 0) |
+                   ((std::abs(pj->axis[1]) > mjEPS) << 1) |
+                   ((std::abs(pj->axis[2]) > mjEPS) << 2);
+    if (axismask != 1 && axismask != 2 && axismask != 4) { return 0; }
+    if (pj->type == mjJNT_SLIDE) {
+      if (slidemask & axismask) { return 0; }
+      slidemask |= axismask;
+    } else if (pj->type == mjJNT_HINGE) {
+      rotfound = 1;
+    }
+  }
+  return (slidemask && !rotfound) ? 2 : 1;
+}
 
 
 // finalize simple bodies/dofs including tendon information
