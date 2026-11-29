@@ -2,6 +2,226 @@
 Changelog
 =========
 
+Upcoming Version (not yet released)
+-----------------------------------
+
+General
+^^^^^^^
+.. admonition:: Breaking API changes
+   :class: attention
+
+   - Removed the ``solmix`` attribute and the ``geom_solmix``/``flex_solmix`` model arrays.
+
+- Added :ref:`mju_QP`, a dual active-set solver for dense convex quadratic programs with bounds and two-sided linear
+  constraints. Constraints can be soft: a soft constraint holds exactly up to a threshold on its multiplier and then
+  yields with a given compliance, so problems with soft constraints remain feasible. The solver can be warmstarted
+  from a previous active set. The Hessian can be singular or zero (a linear program).
+- Added Kannala-Brandt fisheye projection and camera lens distortion coefficients:
+  :ref:`projection<body-camera-projection>` now supports ``fisheye`` via ``mjPROJ_FISHEYE``, and
+  :ref:`distortion<body-camera-distortion>` specifies up to ``mjNDISTCOEF`` = 8 coefficients for ``fisheye`` and
+  ``perspective`` cameras via ``mjsCamera.distortion`` and ``mjModel.cam_distortion``.
+
+Engine
+^^^^^^
+
+.. admonition:: Breaking API changes
+   :class: attention
+
+   - Removed the ``H`` field of :ref:`mjContact` and the ``flg_coneHessian`` parameter of :ref:`mj_constraintUpdate`,
+     as the Newton solver now computes closed-form elliptic cone factors directly without materializing ``mjContact.H``.
+     The size of :ref:`mjContact` was reduced from 608 to 320 bytes (from 328 to 184 bytes in single precision).
+
+     **Migration:** Remove uses of ``mjContact.H`` and drop the trailing ``flg_coneHessian`` argument when calling
+     :ref:`mj_constraintUpdate`.
+
+- Optimized :ref:`elliptic friction cone<soCones>` Hessians in the :ref:`Newton solver<soAlgorithms>` using closed-form
+  rank-``(dim - 1)`` factors (~5–30% faster elliptic Newton solves). Thanks to :github:user:`adenzler-nvidia`
+  for proposing the optimization in :doc:`MJWarp <mjwarp/index>` pull request
+  `1879 <https://github.com/google-deepmind/mujoco_warp/pull/1879>`__.
+- Optimized :ref:`spatial tendon<tendon-spatial>` Jacobian computation (:ref:`mj_tendon`) and sparsity
+  (``mjModel.ten_J_colind``) by stopping ancestor walks at the endpoints' lowest common ancestor, skipping shared
+  ancestor DOFs whose contributions cancel (~7–22% faster stepping on MyoSuite musculoskeletal models). Thanks to
+  :github:user:`kaibohex` for identifying the opportunity in :doc:`MJWarp <mjwarp/index>` issue
+  `1733 <https://github.com/google-deepmind/mujoco_warp/issues/1733>`__ and to :github:user:`vishalkotak` for the
+  implementation in :doc:`MJWarp <mjwarp/index>` pull request
+  `2014 <https://github.com/google-deepmind/mujoco_warp/pull/2014>`__.
+- Fixed capsule-box collisions when the capsule's centerline intersects the box, which could miss the contact.
+- Fixed floating-point cancellation and non-orthogonal fallback frames in ``mju_makeFrame`` and ``mjc_PlaneCylinder``
+  for plane-capsule and plane-cylinder contacts on tilted planes. Previously, axes parallel or nearly parallel to a
+  tilted plane normal could produce non-orthogonal or singular contact frames and inaccurate contact depths (especially
+  in single precision). Discovered via :doc:`MJWarp <mjwarp/index>` issue
+  `1949 <https://github.com/google-deepmind/mujoco_warp/issues/1949>`__ and pull requests
+  `1950 <https://github.com/google-deepmind/mujoco_warp/pull/1950>`__ (:github:user:`YannBerthelot`) and
+  `1989 <https://github.com/google-deepmind/mujoco_warp/pull/1989>`__ (:github:user:`etaoxing`).
+
+Deformables
+^^^^^^^^^^^
+- :ref:`Passive<flex-contact-passive>` and :ref:`IPC<option-flag-ipc>` :ref:`flex<deformable-flex>` contacts with
+  :ref:`condim<flex-contact-condim>` 3 or higher now model isotropic lagged Coulomb sliding friction using the pair's
+  first :ref:`friction<flex-contact-friction>` coefficient (capped at the viscous slip threshold ``1e-3`` m/s).
+  Previously, both modes ignored ``condim`` and were always frictionless. Existing models using passive or IPC flex
+  contacts with ``condim >= 3`` (the default) now experience contact friction; set ``condim="1"`` for frictionless
+  behavior. In IPC mode, ``mjData.flexvert_lambda`` now stores the barycentrically weighted sum of touching pair
+  multipliers (previously the maximum across touching pairs).
+- Fixed capsule collision against 2D :ref:`flexes<deformable-flex>` missing contacts along the capsule shaft (when
+  crossing triangle edges, lying coplanar with a triangle, or piercing a triangle interior) and fixed a NaN for
+  zero-length capsules and degenerate triangles. Existing models with capsule--2D-flex contacts can change behavior.
+  ``mjModel.flex_edgeflap`` is now populated for all 2D flexes, not only those with bending, so that interior shared
+  edges do not generate opposing contacts. Code that used a valid flap to detect bending must check
+  ``mjModel.flex_bendingadr`` instead.
+- Fixed effective-metric PCG stalls and spurious ``mjWARN_INERTIA`` warnings on 2D flexes with passive contacts by
+  including fully covered passive flex contacts in the sparse Cholesky preconditioner. Previously, passive flex
+  contacts were omitted from the preconditioner, causing the implicit solve to stall or under-converge on stacked cloth
+  scenes (2.1-2.7x faster on ``drape.xml``; existing models with passive flex contacts can change trajectory due to the
+  more accurate solve).
+- Added ``mjModel.flex_cellempty`` (``nflexcell x 1``) and ``mjModel.flex_celladr``, flagging the empty (pruned) cells
+  of interpolated flexes. Points of an interpolated flex, such as contact points, are now evaluated in their active
+  cell: their natural cell, or the nearest non-empty cell if it is empty, consistently with the vertex positions
+  (``flex_vertcell``). Previously contact weights near pruned cells could weight the pinned nodes of the empty cell.
+- Under the ``discrete`` :ref:`integrator<option-integrator>`, the unconstrained smooth solve (``qacc_smooth``) now
+  follows the selected :ref:`solver<option-solver>`: ``Newton`` solves :math:`(M + S)\,\dot{v}_{\text{smooth}} = f`
+  directly by Cholesky (reusing the 3x3-block sparse factor on covered 1D/2D flexes and general sparse/dense Cholesky
+  otherwise), eliminating ``mjWARN_INERTIA`` under-convergence on 3D passive contacts and speeding up stiff
+  interpolated-flex mechanisms (``model/flex/mechanisms/cantilever.xml`` ~3.3x faster). Under ``CG``, the smooth solve
+  for 3D and interpolated :ref:`flexes<deformable-flex>` uses symmetric Gauss-Seidel (Eisenstat) preconditioning
+  instead of diagonal preconditioning, reusing the assembled stiffness matrix in place with zero extra arena memory
+  (cutting smooth-solve iterations 2-3x and speeding up stepping by ~15% on ``model/plastic/clay.xml``, and up to
+  ~1.9x on unconstrained 3D tetrahedral meshes).
+
+Compiler
+^^^^^^^^
+- Added the :ref:`facetexcoord<asset-mesh-facetexcoord>` attribute to :ref:`mesh<asset-mesh>` and updated XML saving
+  to emit it when ``mjsMesh.userfacetexcoord`` is set. Previously, saving an inline textured mesh with per-corner UVs
+  dropped ``userfacetexcoord``, causing the saved XML to fail compilation or map UVs to the wrong corners
+  (:issue:`3931`, reported by :github:user:`andrewkaufman`).
+- Sequentially appending elements to an :ref:`mjSpec` body tree now runs in :math:`O(1)` instead of rebuilding the
+  model's tree lists, making procedural model construction up to ~250x faster.
+- :ref:`strippath<compiler-strippath>` no longer strips file names that match a registered
+  :ref:`resource provider<exProvider>`, such as ``package://`` URIs. These names are not filesystem paths, and the
+  compiler already treats them as absolute when combining them with :ref:`meshdir<compiler-meshdir>`.
+
+Rendering
+^^^^^^^^^
+
+.. admonition:: Breaking changes
+   :class: attention
+
+   - Planar reflections in the Filament renderer are now energy conserving: diffuse base color is attenuated by one
+     minus the Fresnel reflection weight (dielectrics only; metals are unchanged), so a surface with
+     ``reflectance="1"`` is a pure mirror regardless of its base color. Previously, reflections were added on top of the
+     fully lit diffuse surface, washing out reflections on bright materials.
+
+   - Orthographic free and tracking cameras now derive their vertical view height from the camera distance and
+     :ref:`global/fovy<visual-global-fovy>` (matching the perspective view height at the lookat point) and place the eye
+     behind the model's bounding sphere so zooming scales the view without near-plane clipping. Previously,
+     ``global/fovy`` was used directly as a fixed view height in length units (45 by default), so zooming had no visible
+     effect and toggling orthographic made the view jump. Fixed orthographic cameras
+     (:ref:`camera/fovy<body-camera-fovy>`) are unchanged. In Studio and :ref:`simulate<saSimulate>`, the Free Camera
+     field-of-view control shows the vertical view height in length units while in orthographic mode, and editing it
+     changes the camera distance rather than ``global/fovy``. For these cameras :ref:`mjv_cameraFrustum` now returns a
+     vertical extent that depends on ``mjvCamera.distance``.
+
+     **Migration:** Models that set ``global/fovy`` to a length for an orthographic free camera now render zoomed in.
+     Set ``global/fovy`` back to an angle in degrees (the default is 45); the view height then follows the camera
+     distance.
+
+   - Fixed some Filament-specific rendering options that were not working as intended. **These changes will affect the
+     way all models are rendered by the Filament renderer.**
+
+     - The principal fix was to interpret material RGBA color values as linear colors instead of sRGB colors. This
+       ensures that material colors defined in the model will match any texture colors also defined in the model. For
+       example, the following two materials now appear identical (whereas previously they would not):
+
+       .. code-block:: xml
+
+         <texture name="tex" rgb1="0.1 0.2 0.3" builtin="flat" />
+         <material texture="tex" />
+         <material rgba="0.1 0.2 0.3 1.0" />
+
+       Because the above change can affect any model, other long-standing issues with the default rendering settings
+       were fixed in the same release, so that their impact is concentrated in a single release.
+
+     - The tonal ranges for shadows, midtones, and highlights have been updated to a neutral weight. Previously, the
+       weights were incorrectly set to 1.0, resulting in oversaturated colors. As a result, scenes may now appear
+       darker and light intensities may need to be increased to compensate.
+
+     - The tone mapping and output color spaces for scenes without physical lights are now set to linear space instead
+       of sRGB. (Recall that scenes without physical lights are rendered using a fallback lighting model :ref:`as
+       described here<reFilamentFallbackLighting>`.) Before this change, you may have noticed that such scenes appeared
+       "washed out" when rendered with the filament renderer compared to the classic renderer. To compensate for the
+       darker scenes in these scenarios, the default intensity of the headlight and environment light has also been
+       adjusted.
+
+     - The quality levels of the ambient occlusion settings have been reduced to match filament's recommended defaults.
+       This change is less likely to be noticed visually and was included to improve performance.
+
+     **Migration:** Add the following to your model to revert back to previous defaults:
+
+     .. code-block:: xml
+
+        <custom>
+           <text name="filament.material.base_color_type" data="srgb" />
+           <text name="filament.cg.output_color_space"    data="srgb" />
+           <text name="filament.cg.tone_mapping"          data="pbr_neutral" />
+           <text name="filament.ao.quality"               data="ultra" />
+           <text name="filament.ao.low_pass_filter"       data="ultra" />
+           <text name="filament.ao.upsampling"            data="ultra" />
+           <numeric name="filament.cg.shadows"            data="1 1 1 1" />
+           <numeric name="filament.cg.midtones"           data="1 1 1 1" />
+           <numeric name="filament.cg.highlights"         data="1 1 1 1" />
+           <numeric name="filament.fallback.head_light_intensity" data="100000" />
+           <numeric name="filament.fallback.scene_light_intensity" data="80000" />
+           <numeric name="filament.fallback.environment_light_intensity" data="5000" />
+           <numeric name="filament.fallback.environment_light_diffuse_scale" data="1" />
+        </custom>
+
+     Note that the ``cg.output_color_space``, ``cg.tone_mapping``, and all the ``fallback`` settings are only needed for
+     scenes without physical lights.
+
+- Added :ref:`mjGEOM_DISC<mjtGeom>` rendering-only geom type for flat double-sided discs and annuli
+  (``size = [r_out, r_in, 0]``).
+- Added ``mjvOption.offset``, an offset added to simulation coordinates when rendering, so that several simulations of
+  one model can be drawn side by side.
+- Fixed Filament planar reflections leaking geometry behind or crossing the mirror plane by clipping the reflection
+  camera at the mirror plane with an oblique near-plane projection (:issue:`3902`).
+- Added ``image_diffuse_scale`` to :ref:`mjrfLightParams` to control the diffuse colour of image based lights.
+- Builtin textures with mark=\"cross\" now draw a 2-pixel wide cross on even-sized textures so that it is centered.
+- Fixed Filament cube textures with texuniform being scaled inversely, they now match the classic renderer.
+
+Python bindings
+^^^^^^^^^^^^^^^
+- Fixed a memory leak in ``mujoco-core`` (introduced in 4.0.0) where ``import mujoco`` without ``glfw`` installed
+  stored the ``ImportError`` in ``mujoco.rendering.classic.gl_context`` and kept every local variable on the importing
+  call stack alive for the life of the process (:issue:`3928`, reported by :github:user:`adenzler-nvidia`).
+
+Studio
+^^^^^^
+- Text can now be pasted into text fields of :ref:`MuJoCo Live <StudioLive>` and the MuJoCo Studio
+  :ref:`Web Viewer <StudioWebViewers>` with ``Ctrl+V`` (``Cmd+V`` on macOS).
+
+Plugins
+^^^^^^^
+- Added a first-party :ref:`resource provider<exProvider>` plugin, ``plugin/package_uri``, that serves ROS-style
+  ``package://`` URIs by locating packages through ``AMENT_PREFIX_PATH`` and ``ROS_PACKAGE_PATH`` without depending on
+  ROS. It is not included in release packages: build it from source and load the resulting shared library with
+  :ref:`mj_loadPluginLibrary` before parsing a model, so that URDF and MJCF files can reference ROS package assets
+  unchanged. Contribution by :github:user:`noah-wardlow`.
+
+OpenUSD
+^^^^^^^
+- The native C++ :doc:`OpenUSD exporter <OpenUSD/exporting>` and ``LayerSink`` now author ``xformOp:translate``
+  (``double3``) and ``xformOp:orient`` (``quatd``) instead of ``xformOp:transform`` (``matrix4d``), avoiding shear
+  artifacts when USD or external renderers interpolate between time samples.
+
+Bug fixes
+^^^^^^^^^
+- Under the ``discrete`` :ref:`integrator<option-integrator>`, negative flex :ref:`damping<flex-elasticity-damping>` is
+  clamped to zero in the effective metric, like negative joint and tendon damping, and its force is integrated
+  explicitly. Previously it made the metric indefinite.
+- Under the ``discrete`` :ref:`integrator<option-integrator>`, the ellipsoid :ref:`fluid model<flEllipsoid>` contributes
+  the dissipative part of its drag derivative to the effective metric. The symmetrized derivative used before is
+  indefinite for slender shapes at small angles of attack.
+
 Version 4.0.1 (November 11, 2026)
 ---------------------------------
 
@@ -1537,7 +1757,6 @@ Documentation
 ^^^^^^^^^^^^^
 38. :commit:`1f1bfa9e` Expanded documentation for :ref:`spec.encode <meSaving>` workflows and added detailed
     documentation for the :ref:`MJZ Archive <MJZArchives>` format (``.mjz`` / ``.zip``).
-
 
 Version 3.10.0 (June 22, 2026)
 ------------------------------

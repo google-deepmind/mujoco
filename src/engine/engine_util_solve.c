@@ -19,83 +19,495 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
 #include "engine/engine_crossplatform.h"
-#include "engine/engine_inline.h"
+#include "engine/engine_memory.h"
+#include "engine/engine_simd.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 #include "engine/engine_util_sparse.h"
-#include "engine/engine_memory.h"
-#include "engine/engine_util_spatial.h"
 
 //---------------------------- dense Cholesky ------------------------------------------------------
 
-// Cholesky decomposition: mat = L*L'; return 'rank'
-int mju_cholFactor(mjtNum* restrict mat, int n, mjtNum mindiag) {
-  int rank = n;
-  mjtNum tmp;
+// minimum dimension for 2x4 SIMD panel blocking (below 12 the 4-row k-loop runs at most once)
+#define mjCHOL_PANEL_MIN 12
 
-  // in-place Cholesky factorization
+
+// single-column Cholesky step at column j; return 1 if deficient, 0 if full rank
+static inline int cholFactorCol(mjtNum* restrict mat, int n, int j, mjtNum mindiag) {
+  const size_t sn = n;
+  mjtNum* restrict rowj = mat + j*sn;
+
+  // compute new diagonal
+  mjtNum tmp = rowj[j];
+  if (j) {
+    tmp -= mju_dot(rowj, rowj, j);
+  }
+
+  // correct diagonal values below threshold (negated >= so NaN counts as deficient)
+  int deficient = !(tmp >= mindiag);
+  if (deficient) {
+    tmp = mindiag;
+  }
+
+  // save diagonal
+  rowj[j] = mju_sqrt(tmp);
+
+  // process off-diagonal entries
+  if (deficient) {
+    // clear off-diagonals if deficient
+    for (int i=j+1; i < n; i++) {
+      mat[i*sn+j] = 0;
+    }
+    return 1;
+  }
+
+  tmp = 1 / rowj[j];
+  if (j) {
+    for (int i=j+1; i < n; i++) {
+      mjtNum* restrict ri = mat + i*sn;
+      ri[j] = (ri[j] - mju_dot(ri, rowj, j)) * tmp;
+    }
+  }
+
+  // first column has no prefix dot product
+  else {
+    for (int i=j+1; i < n; i++) {
+      mat[i*sn] *= tmp;
+    }
+  }
+  return 0;
+}
+
+
+// column-wise Cholesky for small matrices (n < mjCHOL_PANEL_MIN); outlined to keep
+// mju_cholFactor a tail-call dispatcher and avoid YMM prologue spills on the small-n path
+static mjNOINLINE int cholFactorSmall(mjtNum* restrict mat, int n, mjtNum mindiag) {
+  int rank = n;
   for (int j=0; j < n; j++) {
-    // compute new diagonal
-    tmp = mat[j*(n+1)];
-    if (j) {
-      tmp -= mju_dot(mat+j*n, mat+j*n, j);
+    rank -= cholFactorCol(mat, n, j, mindiag);
+  }
+  return rank;
+}
+
+
+// cold fallback for a rank-deficient 2-column panel
+static mjNOINLINE int cholFactorDeficient2(mjtNum* restrict mat, int n, int j, mjtNum mindiag) {
+  // separate statements: column j+1 reads column j, operand order of + is unspecified
+  int deficient = cholFactorCol(mat, n, j, mindiag);
+  deficient += cholFactorCol(mat, n, j+1, mindiag);
+  return deficient;
+}
+
+
+// 2-column x 4-row SIMD panel-blocked Cholesky (n >= mjCHOL_PANEL_MIN); outlined so its
+// YMM stack frame does not penalize small matrices
+static mjNOINLINE int cholFactorPanel2x4(mjtNum* restrict mat, int n, mjtNum mindiag) {
+  int rank = n;
+  const size_t sn = n;
+  const int n2 = n & ~1;
+
+  // in-place Cholesky factorization, 2-column x 4-row panel blocked
+  //   scalar equivalent:
+  //     for (int j=0; j < n; j++) {
+  //       tmp = mat[j*(n+1)] - (j ? mju_dot(mat+j*n, mat+j*n, j) : 0);
+  //       deficient = !(tmp >= mindiag);  mat[j*(n+1)] = mju_sqrt(deficient ? mindiag : tmp);
+  //       for (int i=j+1; i < n; i++)
+  //         mat[i*n+j] = deficient ? 0 : (mat[i*n+j] - mju_dot(mat+i*n, mat+j*n, j))/mat[j*(n+1)];
+  //     }
+  for (int j=0; j < n2; j += 2) {
+    mjtNum* restrict p0 = mat + (j+0)*sn;
+    mjtNum* restrict p1 = mat + (j+1)*sn;
+    int j4 = j & ~3;
+    int rem2 = j & 2;
+
+    // prefix dot products of the 2 panel rows over columns 0..j4-1
+    mjtNum t00 = 0, t10 = 0, t11 = 0;
+    if (j4) {
+      mjtNum4 b0 = v4_load(p0), b1 = v4_load(p1);
+      mjtNum4 s00 = v4_mul(b0, b0), s10 = v4_mul(b1, b0), s11 = v4_mul(b1, b1);
+      for (int k=4; k < j4; k += 4) {
+        b0 = v4_load(p0+k);
+        b1 = v4_load(p1+k);
+        s00 = v4_add(s00, v4_mul(b0, b0));
+        s10 = v4_add(s10, v4_mul(b1, b0));
+        s11 = v4_add(s11, v4_mul(b1, b1));
+      }
+      t00 = v4_sum(s00);
+      t10 = v4_sum(s10);
+      t11 = v4_sum(s11);
     }
 
-    // correct diagonal values below threshold (negated >= so NaN counts as deficient)
-    int deficient = !(tmp >= mindiag);
-    if (deficient) {
+    // factor 2x2 diagonal block into locals; fall back to column-wise if either pivot is deficient
+    mjtNum p0a = 0, p0b = 0, p1a = 0, p1b = 0;
+    mjtNum diag0, d10;
+    if (rem2) {
+      p0a = p0[j4];
+      p0b = p0[j4+1];
+      p1a = p1[j4];
+      p1b = p1[j4+1];
+      diag0 = p0[j] - (t00 + (p0a*p0a + p0b*p0b));
+      d10 = t10 + (p1a*p0a + p1b*p0b);
+    }
+
+    // j is a multiple of 4: no 2-element remainder
+    else {
+      diag0 = p0[j] - t00;
+      d10 = t10;
+    }
+    if (!(diag0 >= mindiag)) {
+      rank -= cholFactorDeficient2(mat, n, j, mindiag);
+      continue;
+    }
+    mjtNum L00 = mju_sqrt(diag0);
+    mjtNum inv0 = 1 / L00;
+    mjtNum L10 = (p1[j] - d10) * inv0;
+    mjtNum tail11 = rem2 ? ((p1a*p1a + p1b*p1b) + L10*L10) : L10*L10;
+    mjtNum diag1 = p1[j+1] - (t11 + tail11);
+    if (!(diag1 >= mindiag)) {
+      rank -= cholFactorDeficient2(mat, n, j, mindiag);
+      continue;
+    }
+    mjtNum L11 = mju_sqrt(diag1);
+    mjtNum inv1 = 1 / L11;
+
+    // write 2x2 lower-triangular diagonal block
+    p0[j] = L00;
+    p1[j] = L10;
+    p1[j+1] = L11;
+
+    // update off-diagonal panel rows j+2..n-1 for columns j, j+1
+    if (!j) {
+      // add +0.0 to match mju_dot's signed-zero canonicalization (-0.0 -> +0.0)
+      for (int i=2; i < n; i++) {
+        mjtNum* restrict ri = mat + i*sn;
+        mjtNum l0 = ri[0] * inv0;
+        mjtNum l1 = (ri[1] - ((mjtNum)0 + l0*L10)) * inv1;
+        ri[0] = l0;
+        ri[1] = l1;
+      }
+    }
+
+    // columns j >= 2: 4-row x 2-column SIMD panel followed by 0..3 remainder rows
+    else {
+      int i = j + 2;
+
+      // 4 rows x 2 panel columns at a time (6 loads per 8 vector ops, 4-wide triangular solve)
+      for (; i+4 <= n; i += 4) {
+        mjtNum* restrict r0 = mat + (i+0)*sn;
+        mjtNum* restrict r1 = mat + (i+1)*sn;
+        mjtNum* restrict r2 = mat + (i+2)*sn;
+        mjtNum* restrict r3 = mat + (i+3)*sn;
+        mjtNum4 d0, d1;
+        if (j4) {
+          mjtNum4 b0 = v4_load(p0), b1 = v4_load(p1);
+          mjtNum4 a0 = v4_load(r0), a1 = v4_load(r1), a2 = v4_load(r2), a3 = v4_load(r3);
+          mjtNum4 s00 = v4_mul(a0, b0), s01 = v4_mul(a0, b1);
+          mjtNum4 s10 = v4_mul(a1, b0), s11 = v4_mul(a1, b1);
+          mjtNum4 s20 = v4_mul(a2, b0), s21 = v4_mul(a2, b1);
+          mjtNum4 s30 = v4_mul(a3, b0), s31 = v4_mul(a3, b1);
+          for (int k=4; k < j4; k += 4) {
+            b0 = v4_load(p0+k);
+            b1 = v4_load(p1+k);
+            a0 = v4_load(r0+k);
+            s00 = v4_add(s00, v4_mul(a0, b0));
+            s01 = v4_add(s01, v4_mul(a0, b1));
+            a1 = v4_load(r1+k);
+            s10 = v4_add(s10, v4_mul(a1, b0));
+            s11 = v4_add(s11, v4_mul(a1, b1));
+            a2 = v4_load(r2+k);
+            s20 = v4_add(s20, v4_mul(a2, b0));
+            s21 = v4_add(s21, v4_mul(a2, b1));
+            a3 = v4_load(r3+k);
+            s30 = v4_add(s30, v4_mul(a3, b0));
+            s31 = v4_add(s31, v4_mul(a3, b1));
+          }
+
+          // reduce partial sums with exact v4_sum tree order
+          v4_transpose(&s00, &s10, &s20, &s30);
+          d0 = v4_add(v4_add(s00, s20), v4_add(s10, s30));
+          v4_transpose(&s01, &s11, &s21, &s31);
+          d1 = v4_add(v4_add(s01, s21), v4_add(s11, s31));
+        }
+
+        // j == 2: no 4-wide prefix
+        else {
+          d0 = v4_splat(0);
+          d1 = v4_splat(0);
+        }
+
+        // 4-row parallel triangular solve for columns j, j+1
+        mjtNum4 c0 = v4_set(r0[j], r1[j], r2[j], r3[j]);
+        mjtNum4 c1 = v4_set(r0[j+1], r1[j+1], r2[j+1], r3[j+1]);
+        mjtNum4 vinv0 = v4_splat(inv0), vinv1 = v4_splat(inv1), vL10 = v4_splat(L10);
+        mjtNum4 l0, l1;
+        if (rem2) {
+          mjtNum4 x0 = v4_set(r0[j4], r1[j4], r2[j4], r3[j4]);
+          mjtNum4 x1 = v4_set(r0[j4+1], r1[j4+1], r2[j4+1], r3[j4+1]);
+          mjtNum4 t0 = v4_add(v4_mul(x0, v4_splat(p0a)), v4_mul(x1, v4_splat(p0b)));
+          l0 = v4_mul(v4_sub(c0, v4_add(d0, t0)), vinv0);
+          mjtNum4 t1 = v4_add(v4_add(v4_mul(x0, v4_splat(p1a)), v4_mul(x1, v4_splat(p1b))),
+                              v4_mul(l0, vL10));
+          l1 = v4_mul(v4_sub(c1, v4_add(d1, t1)), vinv1);
+        }
+
+        // j is a multiple of 4: no 2-element remainder
+        else {
+          l0 = v4_mul(v4_sub(c0, d0), vinv0);
+          l1 = v4_mul(v4_sub(c1, v4_add(d1, v4_mul(l0, vL10))), vinv1);
+        }
+
+        // store 4x2 panel block
+        mjtNum o0[4], o1[4];
+        v4_store(o0, l0);
+        v4_store(o1, l1);
+        r0[j+0] = o0[0];
+        r0[j+1] = o1[0];
+        r1[j+0] = o0[1];
+        r1[j+1] = o1[1];
+        r2[j+0] = o0[2];
+        r2[j+1] = o1[2];
+        r3[j+0] = o0[3];
+        r3[j+1] = o1[3];
+      }
+
+      // remaining 0..3 rows
+      for (; i < n; i++) {
+        mjtNum* restrict r0 = mat + i*sn;
+        mjtNum d0 = 0, d1 = 0;
+        if (j4) {
+          mjtNum4 a0 = v4_load(r0);
+          mjtNum4 s0 = v4_mul(a0, v4_load(p0));
+          mjtNum4 s1 = v4_mul(a0, v4_load(p1));
+          for (int k=4; k < j4; k += 4) {
+            a0 = v4_load(r0+k);
+            s0 = v4_add(s0, v4_mul(a0, v4_load(p0+k)));
+            s1 = v4_add(s1, v4_mul(a0, v4_load(p1+k)));
+          }
+          d0 = v4_sum(s0);
+          d1 = v4_sum(s1);
+        }
+
+        // triangular solve for columns j, j+1
+        mjtNum l0, l1;
+        if (rem2) {
+          mjtNum x0 = r0[j4], x1 = r0[j4+1];
+          l0 = (r0[j] - (d0 + (x0*p0a + x1*p0b))) * inv0;
+          l1 = (r0[j+1] - (d1 + ((x0*p1a + x1*p1b) + l0*L10))) * inv1;
+        }
+
+        // j is a multiple of 4: no 2-element remainder
+        else {
+          l0 = (r0[j] - d0) * inv0;
+          l1 = (r0[j+1] - (d1 + l0*L10)) * inv1;
+        }
+        r0[j+0] = l0;
+        r0[j+1] = l1;
+      }
+    }
+  }
+
+  // odd last diagonal element (n >= mjCHOL_PANEL_MIN, no off-diagonal rows)
+  if (n & 1) {
+    mjtNum* restrict row = mat + (n-1)*sn;
+    mjtNum tmp = row[n-1] - mju_dot(row, row, n-1);
+    if (!(tmp >= mindiag)) {
       tmp = mindiag;
       rank--;
     }
-
-    // save diagonal
-    mat[j*(n+1)] = mju_sqrt(tmp);
-
-    // process off-diagonal entries
-    if (deficient) {
-      // clear off-diagonals if deficient
-      for (int i=j+1; i < n; i++) {
-        mat[i*n+j] = 0;
-      }
-    } else {
-      tmp = 1/mat[j*(n+1)];
-      for (int i=j+1; i < n; i++) {
-        mat[i*n+j] = (mat[i*n+j] - mju_dot(mat+i*n, mat+j*n, j)) * tmp;
-      }
-    }
+    row[n-1] = mju_sqrt(tmp);
   }
 
   return rank;
 }
 
 
+// Cholesky decomposition: mat = L*L'; return 'rank'
+int mju_cholFactor(mjtNum* restrict mat, int n, mjtNum mindiag) {
+  if (n >= mjCHOL_PANEL_MIN) {
+    return cholFactorPanel2x4(mat, n, mindiag);
+  }
+  return cholFactorSmall(mat, n, mindiag);
+}
+
+
 // Cholesky solve
 void mju_cholSolve(mjtNum* res, const mjtNum* restrict mat, const mjtNum* vec, int n) {
+  // nothing to do
+  if (n <= 0) {
+    return;
+  }
+
   // copy if source and destination are different
   if (res != vec) {
     mju_copy(res, vec, n);
   }
 
-  // forward substitution: solve L*res = vec
-  for (int i=0; i < n; i++) {
+  // 4-row blocking parameters (n4 is multiple of 4, rem in 0..3)
+  const mjtNum4 one = v4_splat(1);
+  const size_t sn = n;
+  const int n4 = n & ~3;
+  const int rem = n - n4;
+  mjtNum4 last_inv = one;
+
+  // forward substitution: solve L*res = vec (4-row blocked with parallel diagonal reciprocals)
+  //   scalar equivalent:
+  //     for (int i=0; i < n; i++) {
+  //       if (i) res[i] -= mju_dot(mat+i*n, res, i);
+  //       res[i] /= mat[i*(n+1)];
+  //     }
+  for (int i=0; i < n4; i += 4) {
+    const mjtNum* restrict r0 = mat + (i+0)*sn;
+    const mjtNum* restrict r1 = mat + (i+1)*sn;
+    const mjtNum* restrict r2 = mat + (i+2)*sn;
+    const mjtNum* restrict r3 = mat + (i+3)*sn;
+
+    // diagonal reciprocals overlapped with off-diagonal dot products
+    mjtNum4 inv = v4_div(one, v4_set(r0[i+0], r1[i+1], r2[i+2], r3[i+3]));
+    last_inv = inv;
+
     // off-diagonal
+    mjtNum b[4];
     if (i) {
-      res[i] -= mju_dot(mat+i*n, res, i);
+      mjtNum4 s0 = v4_splat(0), s1 = v4_splat(0), s2 = v4_splat(0), s3 = v4_splat(0);
+      for (int k=0; k < i; k += 4) {
+        mjtNum4 v = v4_load(res+k);
+        s0 = v4_add(s0, v4_mul(v4_load(r0+k), v));
+        s1 = v4_add(s1, v4_mul(v4_load(r1+k), v));
+        s2 = v4_add(s2, v4_mul(v4_load(r2+k), v));
+        s3 = v4_add(s3, v4_mul(v4_load(r3+k), v));
+      }
+
+      // reduce partial sums and subtract from rhs
+      v4_transpose(&s0, &s1, &s2, &s3);
+      mjtNum4 sums = v4_add(v4_add(s0, s2), v4_add(s1, s3));
+      v4_store(b, v4_sub(v4_load(res+i), sums));
+    } else {
+      v4_store(b, v4_load(res+i));
     }
 
-    // diagonal
-    res[i] /= mat[i*(n+1)];
+    // diagonal: solve 4x4 lower-triangular block
+    mjtNum inv_d[4];
+    v4_store(inv_d, inv);
+    mjtNum x0 = b[0] * inv_d[0];
+    mjtNum x1 = (b[1] - r1[i+0]*x0) * inv_d[1];
+    mjtNum x2 = (b[2] - r2[i+0]*x0 - r2[i+1]*x1) * inv_d[2];
+    mjtNum x3 = (b[3] - r3[i+0]*x0 - r3[i+1]*x1 - r3[i+2]*x2) * inv_d[3];
+    v4_store(res+i, v4_set(x0, x1, x2, x3));
+  }
+
+  // forward tail (1..3 rows); reuse diagonal reciprocals in backward tail
+  mjtNum inv_tail[4] = {0, 0, 0, 0};
+  if (rem) {
+    const mjtNum* restrict r0 = mat + (n4+0)*sn;
+    const mjtNum* restrict r1 = rem > 1 ? mat + (n4+1)*sn : NULL;
+    const mjtNum* restrict r2 = rem > 2 ? mat + (n4+2)*sn : NULL;
+
+    // diagonal reciprocals
+    mjtNum4 inv = v4_div(one, v4_set(r0[n4], rem > 1 ? r1[n4+1] : 1, rem > 2 ? r2[n4+2] : 1, 1));
+
+    // off-diagonal
+    mjtNum b0 = res[n4];
+    mjtNum b1 = rem > 1 ? res[n4+1] : 0;
+    mjtNum b2 = rem > 2 ? res[n4+2] : 0;
+    if (n4) {
+      mjtNum4 s0 = v4_splat(0), s1 = v4_splat(0), s2 = v4_splat(0);
+      for (int k=0; k < n4; k += 4) {
+        mjtNum4 v = v4_load(res+k);
+        s0 = v4_add(s0, v4_mul(v4_load(r0+k), v));
+        if (rem > 1) s1 = v4_add(s1, v4_mul(v4_load(r1+k), v));
+        if (rem > 2) s2 = v4_add(s2, v4_mul(v4_load(r2+k), v));
+      }
+      b0 -= v4_sum(s0);
+      if (rem > 1) b1 -= v4_sum(s1);
+      if (rem > 2) b2 -= v4_sum(s2);
+    }
+
+    // diagonal: solve 1..3-row lower-triangular tail
+    v4_store(inv_tail, inv);
+    mjtNum x0 = b0 * inv_tail[0];
+    res[n4] = x0;
+    if (rem > 1) {
+      mjtNum x1 = (b1 - r1[n4]*x0) * inv_tail[1];
+      res[n4+1] = x1;
+      if (rem > 2) {
+        res[n4+2] = (b2 - r2[n4]*x0 - r2[n4+1]*x1) * inv_tail[2];
+      }
+    }
   }
 
   // backward substitution: solve L'*res = res
-  for (int i=n-1; i >= 0; i--) {
-    // diagonal
-    res[i] /= mat[i*(n+1)];
+  //   scalar equivalent:
+  //     for (int i=n-1; i >= 0; i--) {
+  //       res[i] /= mat[i*(n+1)];
+  //       if (i && res[i]) mju_addToScl(res, mat+i*n, -res[i], i);
+  //     }
 
-    // update res[0..i-1] with row i of L
-    if (i && res[i]) {
-      mju_addToScl(res, mat+i*n, -res[i], i);
+  // backward tail (1..3 rows)
+  if (rem) {
+    const mjtNum* restrict r0 = mat + (n4+0)*sn;
+    const mjtNum* restrict r1 = rem > 1 ? mat + (n4+1)*sn : NULL;
+    const mjtNum* restrict r2 = rem > 2 ? mat + (n4+2)*sn : NULL;
+
+    // diagonal: solve 1..3-row upper-triangular tail
+    mjtNum x2 = 0, x1 = 0;
+    if (rem > 2) {
+      x2 = res[n4+2] * inv_tail[2];
+      res[n4+2] = x2;
+    }
+    if (rem > 1) {
+      x1 = (res[n4+1] - (rem > 2 ? r2[n4+1]*x2 : 0)) * inv_tail[1];
+      res[n4+1] = x1;
+    }
+    mjtNum x0 = (res[n4] - (rem > 2 ? r2[n4]*x2 : 0) - (rem > 1 ? r1[n4]*x1 : 0)) * inv_tail[0];
+    res[n4] = x0;
+
+    // update res[0..n4-1] with tail rows of L
+    if (n4 && (x0 || x1 || x2)) {
+      mjtNum4 vx0 = v4_splat(x0), vx1 = v4_splat(x1), vx2 = v4_splat(x2);
+      for (int k=0; k < n4; k += 4) {
+        mjtNum4 r = v4_load(res+k);
+        if (rem > 2) r = v4_sub(r, v4_mul(v4_load(r2+k), vx2));
+        if (rem > 1) r = v4_sub(r, v4_mul(v4_load(r1+k), vx1));
+        r = v4_sub(r, v4_mul(v4_load(r0+k), vx0));
+        v4_store(res+k, r);
+      }
+    }
+  }
+
+  // backward 4-row blocks: software-pipeline diagonal reciprocals across blocks
+  mjtNum4 cur_inv = last_inv;
+  for (int i=n4-4; i >= 0; i -= 4) {
+    const mjtNum* restrict r0 = mat + (i+0)*sn;
+    const mjtNum* restrict r1 = mat + (i+1)*sn;
+    const mjtNum* restrict r2 = mat + (i+2)*sn;
+    const mjtNum* restrict r3 = mat + (i+3)*sn;
+
+    // diagonal: solve 4x4 upper-triangular block
+    mjtNum inv_d[4];
+    v4_store(inv_d, cur_inv);
+    mjtNum x3 = res[i+3] * inv_d[3];
+    mjtNum x2 = (res[i+2] - r3[i+2]*x3) * inv_d[2];
+    mjtNum x1 = (res[i+1] - r3[i+1]*x3 - r2[i+1]*x2) * inv_d[1];
+    mjtNum x0 = (res[i+0] - r3[i+0]*x3 - r2[i+0]*x2 - r1[i+0]*x1) * inv_d[0];
+    v4_store(res+i, v4_set(x0, x1, x2, x3));
+
+    // update res[0..i-1] with rows i..i+3 of L
+    if (i) {
+      // prefetch reciprocals for next block
+      const mjtNum* p0 = mat + (i-4)*sn;
+      cur_inv = v4_div(one, v4_set(p0[i-4], p0[sn+i-3], p0[2*sn+i-2], p0[3*sn+i-1]));
+
+      // subtract scaled rows if any entry is nonzero
+      if (x0 || x1 || x2 || x3) {
+        mjtNum4 vx0 = v4_splat(x0), vx1 = v4_splat(x1);
+        mjtNum4 vx2 = v4_splat(x2), vx3 = v4_splat(x3);
+        for (int k=0; k < i; k += 4) {
+          mjtNum4 r = v4_load(res+k);
+          mjtNum4 t32 = v4_add(v4_mul(v4_load(r3+k), vx3), v4_mul(v4_load(r2+k), vx2));
+          mjtNum4 t10 = v4_add(v4_mul(v4_load(r1+k), vx1), v4_mul(v4_load(r0+k), vx0));
+          v4_store(res+k, v4_sub(r, v4_add(t32, t10)));
+        }
+      }
     }
   }
 }
@@ -104,33 +516,142 @@ void mju_cholSolve(mjtNum* res, const mjtNum* restrict mat, const mjtNum* vec, i
 // Cholesky rank-one update: L*L' +/- x*x'; return rank
 int mju_cholUpdate(mjtNum* restrict mat, mjtNum* restrict x, int n, int flg_plus) {
   int rank = n;
-  mjtNum r, c, cinv, s, Lkk, tmp;
 
   for (int k=0; k < n; k++) {
-    if (x[k]) {
-      // prepare constants
-      Lkk = mat[k*(n+1)];
-      tmp = Lkk*Lkk + (flg_plus ? x[k]*x[k] : -x[k]*x[k]);
-      if (!(tmp >= mjMINVAL)) {
-        tmp = mjMINVAL;
-        rank--;
-      }
-      r = mju_sqrt(tmp);
-      c = r / Lkk;
-      cinv = 1 / c;
-      s = x[k] / Lkk;
-
-      // update diagonal
-      mat[k*(n+1)] = r;
-
-      // update mat and x
-      mjtNum s_signed = flg_plus ? s : -s;
-      for (int i=k+1; i < n; i++) {
-        mjtNum m = (mat[i*n+k] + s_signed*x[i])*cinv;
-        mat[i*n+k] = m;
-        x[i] = c*x[i] - s*m;
-      }
+    // skip zero entry
+    mjtNum xk = x[k];
+    if (!xk) {
+      continue;
     }
+
+    // prepare constants
+    mjtNum Lkk = mat[k*(n+1)];
+    mjtNum tmp = Lkk*Lkk + (flg_plus ? xk*xk : -xk*xk);
+    if (!(tmp >= mjMINVAL)) {
+      tmp = mjMINVAL;
+      rank--;
+    }
+    mjtNum r = mju_sqrt(tmp);
+    mjtNum c0 = r / Lkk;
+    mjtNum cinv0 = 1 / c0;
+    mjtNum s0 = xk / Lkk;
+    mjtNum ss0 = flg_plus ? s0 : -s0;
+
+    // update diagonal
+    mat[k*(n+1)] = r;
+
+    // last column: no subdiagonal rows
+    if (k + 1 >= n) {
+      break;
+    }
+
+    // advance row k+1 with column k so columns k and k+1 can be fused
+    mjtNum* restrict row_k1 = mat + (k+1)*n + k;
+    mjtNum xk1 = x[k+1];
+    mjtNum mk1 = (row_k1[0] + ss0*xk1) * cinv0;
+    row_k1[0] = mk1;
+    xk1 = c0*xk1 - s0*mk1;
+    x[k+1] = xk1;
+
+    int i = k + 2;
+    int n4 = n - 4;
+
+    // x[k+1] is zero: update mat and x for column k only, 4 rows at a time
+    if (!xk1) {
+      for (; i <= n4; i+=4) {
+        mjtNum* restrict col = mat + i*n + k;
+        mjtNum x0 = x[i+0], x1 = x[i+1], x2 = x[i+2], x3 = x[i+3];
+        mjtNum m0 = (col[0]   + ss0*x0) * cinv0;
+        mjtNum m1 = (col[n]   + ss0*x1) * cinv0;
+        mjtNum m2 = (col[2*n] + ss0*x2) * cinv0;
+        mjtNum m3 = (col[3*n] + ss0*x3) * cinv0;
+        col[0]   = m0;
+        col[n]   = m1;
+        col[2*n] = m2;
+        col[3*n] = m3;
+        x[i+0] = c0*x0 - s0*m0;
+        x[i+1] = c0*x1 - s0*m1;
+        x[i+2] = c0*x2 - s0*m2;
+        x[i+3] = c0*x3 - s0*m3;
+      }
+
+      // handle remaining 0..3 rows
+      for (; i < n; i++) {
+        mjtNum* restrict col = mat + i*n + k;
+        mjtNum m0 = (col[0] + ss0*x[i]) * cinv0;
+        col[0] = m0;
+        x[i] = c0*x[i] - s0*m0;
+      }
+
+      // skip column k+1 (already processed)
+      k++;
+      continue;
+    }
+
+    // prepare constants for column k+1
+    mjtNum Lkk1 = row_k1[1];
+    mjtNum tmp1 = Lkk1*Lkk1 + (flg_plus ? xk1*xk1 : -xk1*xk1);
+    if (!(tmp1 >= mjMINVAL)) {
+      tmp1 = mjMINVAL;
+      rank--;
+    }
+    mjtNum r1 = mju_sqrt(tmp1);
+    mjtNum c1 = r1 / Lkk1;
+    mjtNum cinv1 = 1 / c1;
+    mjtNum s1 = xk1 / Lkk1;
+    mjtNum ss1 = flg_plus ? s1 : -s1;
+
+    // update diagonal for column k+1
+    row_k1[1] = r1;
+
+    // update mat and x: fuse columns k and k+1, 4 rows at a time
+    for (; i <= n4; i+=4) {
+      mjtNum* restrict col = mat + i*n + k;
+      mjtNum x0 = x[i+0], x1 = x[i+1], x2 = x[i+2], x3 = x[i+3];
+
+      // apply column k rotation
+      mjtNum m00 = (col[0]   + ss0*x0) * cinv0;
+      mjtNum m10 = (col[n]   + ss0*x1) * cinv0;
+      mjtNum m20 = (col[2*n] + ss0*x2) * cinv0;
+      mjtNum m30 = (col[3*n] + ss0*x3) * cinv0;
+      col[0]   = m00;
+      col[n]   = m10;
+      col[2*n] = m20;
+      col[3*n] = m30;
+      x0 = c0*x0 - s0*m00;
+      x1 = c0*x1 - s0*m10;
+      x2 = c0*x2 - s0*m20;
+      x3 = c0*x3 - s0*m30;
+
+      // apply column k+1 rotation
+      mjtNum m01 = (col[1]     + ss1*x0) * cinv1;
+      mjtNum m11 = (col[n+1]   + ss1*x1) * cinv1;
+      mjtNum m21 = (col[2*n+1] + ss1*x2) * cinv1;
+      mjtNum m31 = (col[3*n+1] + ss1*x3) * cinv1;
+      col[1]     = m01;
+      col[n+1]   = m11;
+      col[2*n+1] = m21;
+      col[3*n+1] = m31;
+      x[i+0] = c1*x0 - s1*m01;
+      x[i+1] = c1*x1 - s1*m11;
+      x[i+2] = c1*x2 - s1*m21;
+      x[i+3] = c1*x3 - s1*m31;
+    }
+
+    // handle remaining 0..3 rows
+    for (; i < n; i++) {
+      mjtNum* restrict col = mat + i*n + k;
+      mjtNum xi = x[i];
+      mjtNum m0 = (col[0] + ss0*xi) * cinv0;
+      col[0] = m0;
+      xi = c0*xi - s0*m0;
+      mjtNum m1 = (col[1] + ss1*xi) * cinv1;
+      col[1] = m1;
+      x[i] = c1*xi - s1*m1;
+    }
+
+    // skip column k+1 (already processed)
+    k++;
   }
 
   return rank;
@@ -212,6 +733,23 @@ static inline int upperStart(const int* colind, int start, int end, int r) {
 }
 
 
+// check if row r-1 has upper-triangle pattern {r} U upper(r)
+static inline int cholUpperMerge(const int* restrict colind, int u_prev, int len_prev,
+                                 int u_cur, int len_cur, int r) {
+  if (len_prev != len_cur + 1 || colind[u_prev] != r) {
+    return 0;
+  }
+  const int* restrict a = colind + u_prev + 1;
+  const int* restrict b = colind + u_cur;
+  for (int k=0; k < len_cur; k++) {
+    if (a[k] != b[k]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
 // symbolic reverse-Cholesky: compute both L (CSR) and LT (CSC) structures
 //   if L_colind is NULL, perform counting logic (fill rownnz/rowadr arrays and return total nnz)
 //   if L_colind is not NULL, assume rownnz/rowadr are precomputed and fill colind/map arrays
@@ -222,51 +760,101 @@ int mju_cholFactorSymbolic(int* restrict L_colind, int* restrict L_rownnz, int* 
                            int* restrict LT_rowadr, int* restrict LT_map, int* restrict L_super,
                            const int* restrict rownnz, const int* restrict rowadr,
                            const int* restrict colind, int n, mjData* d) {
+  if (n <= 0) {
+    return 0;
+  }
+
   // d supplies stack scratch; if NULL, scratch is heap-allocated
+  int nscratch = L_colind ? 3*n : 2*n;
   if (d) {
     mj_markStack(d);
   }
-  int* restrict parent = d ? mjSTACKALLOC(d, n, int) : (int*) mju_malloc(sizeof(int)*n);
-  int* restrict flag = d ? mjSTACKALLOC(d, n, int) : (int*) mju_malloc(sizeof(int)*n);
+  int* restrict scratch =
+      d ? mjSTACKALLOC(d, nscratch, int) : (int*) mju_malloc(sizeof(int)*nscratch);
+  int* restrict parent = scratch;
+  int* restrict flag = scratch + n;
 
   // counting phase: fill rownnz/rowadr and return total non-zeros
   if (!L_colind) {
-    // loop over rows in reverse order
-    for (int r=n-1; r >= 0; r--) {
-      parent[r] = -1;
-      flag[r] = r;
+    // reuse L_rowadr during counting to record supernode chain heads (overwritten below)
+    int* restrict chain = L_rowadr;
 
-      // start with 1 for diagonal
-      L_rownnz[r] = 1;
+    // loop over supernode chains [r_start .. r_end] in reverse order
+    for (int r_end=n-1; r_end >= 0; ) {
+      int end_r = rowadr[r_end] + rownnz[r_end];
+      int u_end = upperStart(colind, rowadr[r_end], end_r, r_end);
+      int u_cur = u_end;
+      int len_cur = end_r - u_end;
+
+      // extend chain backward while row r_start-1 has upper pattern {r_start} U upper(r_start)
+      int r_start = r_end;
+      while (r_start > 0) {
+        int r_prev = r_start - 1;
+        int end_p = rowadr[r_prev] + rownnz[r_prev];
+        int u_p = upperStart(colind, rowadr[r_prev], end_p, r_prev);
+        int len_p = end_p - u_p;
+        if (!cholUpperMerge(colind, u_p, len_p, u_cur, len_cur, r_start)) {
+          break;
+        }
+        r_start = r_prev;
+        u_cur = u_p;
+        len_cur = len_p;
+      }
+
+      int s = r_end - r_start + 1;
+      for (int a=0; a < s; a++) {
+        int row = r_start + a;
+        L_rownnz[row] = a + 1;
+        flag[row] = r_end;
+        parent[row] = a > 0 ? row - 1 : -1;
+        chain[row] = row;
+      }
+      chain[r_end] = r_start;
+
+      // walk upper-triangle columns of r_end in reverse so full target chains are entered at tail
       int lt_nnz = 1;
-
-      // loop over non-zero columns of upper triangle (> r)
-      int end = rowadr[r] + rownnz[r];
-      for (int c=upperStart(colind, rowadr[r], end, r); c < end; c++) {
+      for (int c=end_r-1; c >= u_end; c--) {
         int i = colind[c];
 
-        // traverse elimination tree from i toward root, stop when row is already flagged for r
-        while (flag[i] != r) {
-          // count non-zero in L[i, r] and LT[r, i], mark visited, attach unparented root to r
-          L_rownnz[i]++;
-          lt_nnz++;
-          flag[i] = r;
-          int p = parent[i];
-          if (p == -1) {
-            parent[i] = r;
-            break;
+        // traverse elimination tree from i toward root, jumping over unvisited supernode chains
+        while (flag[i] != r_end) {
+          int head = chain[i];
+          if (head < i && flag[head] != r_end) {
+            lt_nnz += i - head + 1;
+            for (int k=head; k <= i; k++) {
+              L_rownnz[k] += s;
+              flag[k] = r_end;
+            }
+            int p = parent[head];
+            if (p == -1) {
+              parent[head] = r_end;
+              break;
+            }
+            i = p;
+          } else {
+            L_rownnz[i] += s;
+            lt_nnz++;
+            flag[i] = r_end;
+            int p = parent[i];
+            if (p == -1) {
+              parent[i] = r_end;
+              break;
+            }
+            i = p;
           }
-          i = p;
         }
       }
-      LT_rownnz[r] = lt_nnz;
+
+      for (int a=0; a < s; a++) {
+        LT_rownnz[r_end-a] = lt_nnz + a;
+      }
+      r_end = r_start - 1;
     }
 
     if (d) {
       mj_freeStack(d);
     } else {
-      mju_free(parent);
-      mju_free(flag);
+      mju_free(scratch);
     }
 
     // compute row addresses, add up total non-zeros
@@ -283,67 +871,151 @@ int mju_cholFactorSymbolic(int* restrict L_colind, int* restrict L_rownnz, int* 
 
   // filling phase: populate L_colind, LT_colind, LT_map and L_super
   // cursor[i] tracks next write slot in row i of L (filled right-to-left as r decreases)
-  int* restrict cursor = d ? mjSTACKALLOC(d, n, int) : (int*) mju_malloc(sizeof(int)*n);
+  int* restrict cursor = scratch + 2*n;
 
-  // loop over rows in reverse order
-  for (int r=n-1; r >= 0; r--) {
-    parent[r] = -1;
-    flag[r] = r;
+  // loop over supernode chains [r_start .. r_end] in reverse order
+  for (int r_end=n-1; r_end >= 0; ) {
+    int end_r = rowadr[r_end] + rownnz[r_end];
+    int u_end = upperStart(colind, rowadr[r_end], end_r, r_end);
+    int u_cur = u_end;
+    int len_cur = end_r - u_end;
 
-    // write L diagonal at end of row r and initialize write cursor just before diagonal
-    int diag_idx = L_rowadr[r] + L_rownnz[r] - 1;
-    cursor[r] = diag_idx - 1;
-    L_colind[diag_idx] = r;
+    // extend chain backward while row r_start-1 has upper pattern {r_start} U upper(r_start)
+    int r_start = r_end;
+    while (r_start > 0) {
+      int r_prev = r_start - 1;
+      int end_p = rowadr[r_prev] + rownnz[r_prev];
+      int u_p = upperStart(colind, rowadr[r_prev], end_p, r_prev);
+      int len_p = end_p - u_p;
+      if (!cholUpperMerge(colind, u_p, len_p, u_cur, len_cur, r_start)) {
+        break;
+      }
+      r_start = r_prev;
+      u_cur = u_p;
+      len_cur = len_p;
+    }
 
-    // write LT diagonal at head of transpose row r
-    int lt_write = LT_rowadr[r];
-    LT_colind[lt_write] = r;
-    LT_map[lt_write] = diag_idx;
+    int s = r_end - r_start + 1;
+
+    // initialize intra-chain L_colind lower triangle, cursors, parent chain, and flags
+    for (int a=0; a < s; a++) {
+      int row = r_start + a;
+      int diag_idx = L_rowadr[row] + L_rownnz[row] - 1;
+      int* restrict dst = L_colind + diag_idx - a;
+      for (int k=0; k <= a; k++) {
+        dst[k] = r_start + k;
+      }
+      cursor[row] = diag_idx - a - 1;
+      parent[row] = a > 0 ? row - 1 : -1;
+      flag[row] = r_start;
+    }
+
+    // write LT diagonal at head of transpose row r_end
+    int lt_write = LT_rowadr[r_end];
+    LT_colind[lt_write] = r_end;
+    LT_map[lt_write] = L_rowadr[r_end] + L_rownnz[r_end] - 1;
     lt_write++;
 
-    // loop over non-zero columns of upper triangle (> r)
-    int end = rowadr[r] + rownnz[r];
+    // walk upper-triangle columns of r_end in forward order (preserves exact LT_colind order)
     int overlap = 0;
-    for (int c=upperStart(colind, rowadr[r], end, r); c < end; c++) {
-      int i = colind[c];
-
-      // traverse elimination tree from i toward root, stop when row is already flagged for r
-      while (flag[i] != r) {
-        // count rows of LT[r+1] (still flagged r+1) that are also in LT[r]
-        overlap += (flag[i] == r + 1);
-
-        // record column r in L[i] and row i (with its L index) in LT[r]
-        int L_idx = cursor[i]--;
-        L_colind[L_idx] = r;
-        LT_colind[lt_write] = i;
-        LT_map[lt_write] = L_idx;
-        lt_write++;
-
-        // mark row i visited for r, advance to parent (or attach unparented root to r)
-        flag[i] = r;
-        int p = parent[i];
-        if (p == -1) {
-          parent[i] = r;
-          break;
+    if (s == 1) {
+      for (int c=u_end; c < end_r; c++) {
+        int i = colind[c];
+        while (flag[i] != r_start) {
+          overlap += (flag[i] == r_end + 1);
+          int L_idx = cursor[i]--;
+          L_colind[L_idx] = r_end;
+          LT_colind[lt_write] = i;
+          LT_map[lt_write] = L_idx;
+          lt_write++;
+          flag[i] = r_start;
+          int p = parent[i];
+          if (p == -1) {
+            parent[i] = r_end;
+            break;
+          }
+          i = p;
         }
-        i = p;
+      }
+    } else if (s == 3) {
+      for (int c=u_end; c < end_r; c++) {
+        int i = colind[c];
+        while (flag[i] != r_start) {
+          overlap += (flag[i] == r_end + 1);
+          int L_idx = cursor[i];
+          cursor[i] = L_idx - 3;
+          L_colind[L_idx-2] = r_start;
+          L_colind[L_idx-1] = r_start + 1;
+          L_colind[L_idx]   = r_end;
+          LT_colind[lt_write] = i;
+          LT_map[lt_write] = L_idx;
+          lt_write++;
+          flag[i] = r_start;
+          int p = parent[i];
+          if (p == -1) {
+            parent[i] = r_end;
+            break;
+          }
+          i = p;
+        }
+      }
+    } else {
+      for (int c=u_end; c < end_r; c++) {
+        int i = colind[c];
+        while (flag[i] != r_start) {
+          overlap += (flag[i] == r_end + 1);
+          int L_idx = cursor[i];
+          cursor[i] = L_idx - s;
+          int* restrict dst = L_colind + L_idx - (s - 1);
+          for (int k=0; k < s; k++) {
+            dst[k] = r_start + k;
+          }
+          LT_colind[lt_write] = i;
+          LT_map[lt_write] = L_idx;
+          lt_write++;
+          flag[i] = r_start;
+          int p = parent[i];
+          if (p == -1) {
+            parent[i] = r_end;
+            break;
+          }
+          i = p;
+        }
       }
     }
 
-    // rows r+1 and r merge iff r+1 is a child of r with the same remaining columns in L, and
-    // LT[r] = LT[r+1] + {r}: equal counts alone do not imply equal descendant rows
-    if (r < n-1) {
-      L_super[r+1] = (parent[r+1] == r &&
-                      L_rownnz[r] == L_rownnz[r+1] - 1 &&
-                      LT_rownnz[r] == LT_rownnz[r+1] + 1 &&
-                      overlap == LT_rownnz[r+1]);
+    // rows r_end+1 and r_end merge iff r_end+1 is a child of r_end with matching L/LT structure
+    if (r_end < n-1) {
+      L_super[r_end+1] = (parent[r_end+1] == r_end &&
+                          L_rownnz[r_end] == L_rownnz[r_end+1] - 1 &&
+                          LT_rownnz[r_end] == LT_rownnz[r_end+1] + 1 &&
+                          overlap == LT_rownnz[r_end+1]);
     }
+
+    // propagate LT_colind, LT_map, and L_super down the chain from r_end-1 to r_start
+    for (int a=1; a < s; a++) {
+      int r = r_end - a;
+      int dst_adr = LT_rowadr[r];
+      int prev_adr = LT_rowadr[r+1];
+      int prev_len = LT_rownnz[r+1];
+      LT_colind[dst_adr] = r;
+      LT_map[dst_adr] = L_rowadr[r] + L_rownnz[r] - 1;
+      int* restrict dst_col = LT_colind + dst_adr + 1;
+      const int* restrict src_col = LT_colind + prev_adr;
+      int* restrict dst_map = LT_map + dst_adr + 1;
+      const int* restrict src_map = LT_map + prev_adr;
+      for (int t=0; t < prev_len; t++) {
+        dst_col[t] = src_col[t];
+        dst_map[t] = src_map[t] - 1;
+      }
+      L_super[r+1] = (L_rownnz[r] == L_rownnz[r+1] - 1);
+    }
+
+    r_end = r_start - 1;
   }
 
   // supernode sizes: L_super[r] = number of rows r, r-1, ... (up to 3) that merge
-  if (n > 0) {
-    L_super[0] = 0;
-  }
+  L_super[0] = 0;
   for (int r=n-1; r >= 0; r--) {
     int merge = L_super[r];
     L_super[r] = 1 + merge + (merge && r > 0 && L_super[r-1]);
@@ -352,9 +1024,7 @@ int mju_cholFactorSymbolic(int* restrict L_colind, int* restrict L_rownnz, int* 
   if (d) {
     mj_freeStack(d);
   } else {
-    mju_free(parent);
-    mju_free(flag);
-    mju_free(cursor);
+    mju_free(scratch);
   }
 
   return 0;
@@ -455,6 +1125,119 @@ int mju_cholFactorSymbolicBlocked(int* restrict L_colind, int* restrict L_rownnz
 }
 
 
+// load width (3 or 4) consecutive elements
+static mjALWAYS_INLINE mjtNum4 cholLoad(const mjtNum* p, int width) {
+  return width == 4 ? v4_load(p) : v4_load3(p);
+}
+
+
+// store width (3 or 4) consecutive elements
+static mjALWAYS_INLINE void cholStore(mjtNum* p, mjtNum4 v, int width) {
+  if (width == 4) {
+    v4_store(p, v);
+  } else {
+    v4_store3(p, v);
+  }
+}
+
+
+// broadcast ns x batch update weights into SIMD vectors (ns, batch are compile-time constants)
+static mjALWAYS_INLINE
+void cholSplatScales(int ns, int batch, mjtNum4 s4[3][4], mjtNum s[3][4]) {
+  for (int t=0; t < ns; t++) {
+    for (int b=0; b < batch; b++) {
+      s4[t][b] = v4_splat(s[t][b]);
+    }
+  }
+}
+
+
+// update width (3 or 4) consecutive elements of ns target rows from batch descendant rows
+//   scalar equivalent: dptr[t][dst+k] -= sum_b s[t][b] * p[b][src+k],  for k < width
+static mjALWAYS_INLINE
+void cholUpdateStepSIMD(int ns, int batch, int width,
+                        mjtNum* restrict dptr0, mjtNum* restrict dptr1, mjtNum* restrict dptr2,
+                        int dst,
+                        const mjtNum* restrict p0, const mjtNum* restrict p1,
+                        const mjtNum* restrict p2, const mjtNum* restrict p3,
+                        int src, mjtNum4 s4[3][4]) {
+  mjtNum* restrict dptr[3] = {dptr0, dptr1, dptr2};
+  const mjtNum* restrict p[4] = {p0, p1, p2, p3};
+
+  // load target rows
+  mjtNum4 a[3];
+  for (int t=0; t < ns; t++) {
+    a[t] = cholLoad(dptr[t]+dst, width);
+  }
+
+  // subtract weighted descendant rows
+  for (int b=0; b < batch; b++) {
+    mjtNum4 v = cholLoad(p[b]+src, width);
+    for (int t=0; t < ns; t++) {
+      a[t] = v4_sub(a[t], v4_mul(s4[t][b], v));
+    }
+  }
+
+  // store target rows
+  for (int t=0; t < ns; t++) {
+    cholStore(dptr[t]+dst, a[t], width);
+  }
+}
+
+
+// update one element of ns target rows from batch descendant rows (scalar cholUpdateStepSIMD)
+static mjALWAYS_INLINE
+void cholUpdateStepScalar(int ns, int batch,
+                          mjtNum* restrict dptr0, mjtNum* restrict dptr1, mjtNum* restrict dptr2,
+                          int dst,
+                          const mjtNum* restrict p0, const mjtNum* restrict p1,
+                          const mjtNum* restrict p2, const mjtNum* restrict p3,
+                          int src, mjtNum s[3][4]) {
+  mjtNum* restrict dptr[3] = {dptr0, dptr1, dptr2};
+  const mjtNum* restrict p[4] = {p0, p1, p2, p3};
+
+  // gather descendant values
+  mjtNum v[4];
+  for (int b=0; b < batch; b++) {
+    v[b] = p[b][src];
+  }
+
+  // subtract weighted descendant values from each target row
+  for (int t=0; t < ns; t++) {
+    mjtNum a = dptr[t][dst];
+    for (int b=0; b < batch; b++) {
+      a -= s[t][b] * v[b];
+    }
+    dptr[t][dst] = a;
+  }
+}
+
+
+// contiguous update of ns target rows from batch descendant rows (ns, batch compile-time constants)
+static mjALWAYS_INLINE
+void cholContigUpdate(int ns, int batch, int n,
+                      mjtNum* restrict dptr0, mjtNum* restrict dptr1, mjtNum* restrict dptr2,
+                      const mjtNum* restrict p0, const mjtNum* restrict p1,
+                      const mjtNum* restrict p2, const mjtNum* restrict p3,
+                      mjtNum s[3][4]) {
+  // 4-wide SIMD loop
+  int i = 0;
+  if (n >= 4) {
+    mjtNum4 s4[3][4];
+    cholSplatScales(ns, batch, s4, s);
+
+    for (; i <= n-4; i += 4) {
+      cholUpdateStepSIMD(ns, batch, 4, dptr0, dptr1, dptr2, i, p0, p1, p2, p3, i, s4);
+    }
+  }
+
+  // scalar remainder
+  for (; i < n; i++) {
+    cholUpdateStepScalar(ns, batch, dptr0, dptr1, dptr2, i, p0, p1, p2, p3, i, s);
+  }
+}
+
+
 // suffix update of ns target rows from batch descendant rows (ns, batch are compile-time constants)
 static mjALWAYS_INLINE
 void cholSuffixUpdate(int ns, int batch, int nlead,
@@ -463,17 +1246,7 @@ void cholSuffixUpdate(int ns, int batch, int nlead,
                       const mjtNum* restrict p2, const mjtNum* restrict p3,
                       mjtNum s[3][4]) {
   // leading columns shared by all ns rows
-  for (int i=0; i < nlead; i++) {
-    mjtNum v[4] = {p0[i], (batch >= 2) ? p1[i] : 0,
-                   (batch >= 3) ? p2[i] : 0, (batch >= 4) ? p3[i] : 0};
-    for (int b=0; b < batch; b++) dptr0[i] -= s[0][b] * v[b];
-    if (ns >= 2) {
-      for (int b=0; b < batch; b++) dptr1[i] -= s[1][b] * v[b];
-    }
-    if (ns >= 3) {
-      for (int b=0; b < batch; b++) dptr2[i] -= s[2][b] * v[b];
-    }
-  }
+  cholContigUpdate(ns, batch, nlead, dptr0, dptr1, dptr2, p0, p1, p2, p3, s);
 
   // triangular tail: column nlead+u is present in rows t <= ns-2-u
   for (int u=0; u < ns-1; u++) {
@@ -488,21 +1261,213 @@ void cholSuffixUpdate(int ns, int batch, int nlead,
 }
 
 
-// non-suffix scatter of batch descendant rows into dense (batch is a compile-time constant)
+// non-suffix mapped scatter of batch descendant rows directly into supernode L rows
+//  (ns, batch are compile-time constants)
 static mjALWAYS_INLINE
-void cholScatterUpdate(int batch, int num_cols, mjtNum* restrict dense,
-                       const int* restrict colptr,
-                       const mjtNum* restrict p0, const mjtNum* restrict p1,
-                       const mjtNum* restrict p2, const mjtNum* restrict p3,
-                       const mjtNum s[4]) {
-  for (int i=0; i < num_cols; i++) {
-    int col = colptr[i];
-    mjtNum acc = dense[col] - s[0] * p0[i];
-    if (batch >= 2) acc -= s[1] * p1[i];
-    if (batch >= 3) acc -= s[2] * p2[i];
-    if (batch >= 4) acc -= s[3] * p3[i];
-    dense[col] = acc;
+void cholMappedUpdate(int ns, int batch, int nlead, int L_nnz,
+                      const int* restrict pos_map, const int* restrict colptr,
+                      mjtNum* restrict dptr0, mjtNum* restrict dptr1, mjtNum* restrict dptr2,
+                      const mjtNum* restrict p0, const mjtNum* restrict p1,
+                      const mjtNum* restrict p2, const mjtNum* restrict p3,
+                      mjtNum s[3][4]) {
+  // leading columns shared by all ns rows at identical pos_map[colptr[i]]
+  if (nlead >= 4 && pos_map[colptr[nlead-1]] == pos_map[colptr[0]] + nlead - 1) {
+    // entire leading segment is contiguous in pos_map
+    int pos0 = pos_map[colptr[0]];
+    cholContigUpdate(ns, batch, nlead, dptr0+pos0, (ns >= 2) ? dptr1+pos0 : NULL,
+                     (ns >= 3) ? dptr2+pos0 : NULL, p0, p1, p2, p3, s);
+  } else {
+    // scan pos_map for 4-wide and 3-wide contiguous runs, else update a single column
+    mjtNum4 s4[3][4];
+    cholSplatScales(ns, batch, s4, s);
+    int i = 0;
+    while (i < nlead) {
+      int pos = pos_map[colptr[i]];
+
+      // 4-wide contiguous run (pos_map is strictly ascending, so all 4 are consecutive)
+      if (i + 4 <= nlead && pos_map[colptr[i+3]] == pos + 3) {
+        cholUpdateStepSIMD(ns, batch, 4, dptr0, dptr1, dptr2, pos, p0, p1, p2, p3, i, s4);
+        i += 4;
+      }
+
+      // 3-wide contiguous run (e.g. 3-DOF flex vertex blocks)
+      else if (i + 3 <= nlead && pos_map[colptr[i+2]] == pos + 2) {
+        cholUpdateStepSIMD(ns, batch, 3, dptr0, dptr1, dptr2, pos, p0, p1, p2, p3, i, s4);
+        i += 3;
+      }
+
+      // single column
+      else {
+        cholUpdateStepScalar(ns, batch, dptr0, dptr1, dptr2, pos, p0, p1, p2, p3, i, s);
+        i++;
+      }
+    }
   }
+
+  // triangular tail: column r - (ns - 2 - u) sits at offset L_nnz - ns + 1 + u
+  for (int u=0; u < ns-1; u++) {
+    int idx = nlead + u;
+    int pos = L_nnz - ns + 1 + u;
+    mjtNum v[4] = {p0[idx], (batch >= 2) ? p1[idx] : 0,
+                   (batch >= 3) ? p2[idx] : 0, (batch >= 4) ? p3[idx] : 0};
+    mjtNum a0 = dptr0[pos];
+    for (int b=0; b < batch; b++) a0 -= s[0][b] * v[b];
+    dptr0[pos] = a0;
+    if (u == 0 && ns >= 3) {
+      mjtNum a1 = dptr1[pos];
+      for (int b=0; b < batch; b++) a1 -= s[1][b] * v[b];
+      dptr1[pos] = a1;
+    }
+  }
+}
+
+
+// initialize supernode L rows from H when fill-in is present (outlined from hot no-fill path)
+static mjNOINLINE
+void cholInitMappedH(int ns, int r, int s_start, int L_nnz, const int* restrict L_colptr,
+                     mjtNum* restrict Lptr0, mjtNum* restrict Lptr1, mjtNum* restrict Lptr2,
+                     const mjtNum* restrict H, const int* restrict H_rownnz,
+                     const int* restrict H_rowadr, const int* restrict H_colind,
+                     int* restrict mapped, int* restrict pos_map) {
+  mjtNum* restrict Lptr_s[3] = {Lptr0, Lptr1, Lptr2};
+  if (!*mapped) {
+    for (int i=0; i < L_nnz; i++) {
+      pos_map[L_colptr[i]] = i;
+    }
+    *mapped = 1;
+  }
+  for (int s=s_start; s < ns; s++) {
+    int row = r - s;
+    int nnz_s = L_nnz - s;
+    int h_adr = H_rowadr[row];
+    int h_nnz = H_rownnz[row];
+    mjtNum* restrict row_s = Lptr_s[s];
+    if (h_nnz >= nnz_s && H_colind[h_adr+nnz_s-1] == row) {
+      mju_copy(row_s, H+h_adr, nnz_s);
+    } else {
+      mju_zero(row_s, nnz_s);
+      for (int i=0; i < h_nnz; i++) {
+        int c = H_colind[h_adr+i];
+        if (c > row) break;
+        row_s[pos_map[c]] = H[h_adr+i];
+      }
+    }
+  }
+}
+
+
+// process consecutive non-suffix descendant rows in LT[r] (ns is a compile-time constant)
+static mjALWAYS_INLINE
+int cholMappedRunImpl(int ns, int k, int LT_nnz, int LT_adr, int L_nnz,
+                      const int* restrict L_colptr,
+                      const mjtNum* restrict L, const int* restrict L_rownnz,
+                      const int* restrict L_rowadr, const int* restrict L_colind,
+                      const int* restrict LT_colind, const int* restrict LT_map,
+                      mjtNum* restrict Lptr0, mjtNum* restrict Lptr1, mjtNum* restrict Lptr2,
+                      int* restrict mapped, int* restrict pos_map) {
+  if (!*mapped) {
+    for (int i=0; i < L_nnz; i++) {
+      pos_map[L_colptr[i]] = i;
+    }
+    *mapped = 1;
+  }
+
+  const int max_batch = (ns == 3) ? 3 : 4;
+  do {
+    int c0 = LT_colind[LT_adr+k];
+    int idx0 = LT_map[LT_adr+k];
+    int c0_adr = L_rowadr[c0];
+    int num_cols = idx0 - c0_adr + 1;
+    const int* restrict colptr = L_colind + c0_adr;
+    if (L_colptr[L_nnz-num_cols] == colptr[0]) {
+      break;
+    }
+
+    const mjtNum* p[4] = {L + c0_adr, NULL, NULL, NULL};
+    int idx[4] = {idx0, 0, 0, 0};
+    int batch = 1;
+    int prev_c = c0, prev_adr = c0_adr;
+
+    while (k + batch < LT_nnz && batch < max_batch) {
+      int next_c = LT_colind[LT_adr+k+batch];
+      int next_idx = LT_map[LT_adr+k+batch];
+      int next_adr = L_rowadr[next_c];
+      if (next_idx - next_adr + 1 != num_cols) break;
+      int hi = next_c > prev_c ? next_c : prev_c;
+      int lo = next_c > prev_c ? prev_c : next_c;
+      int hi_adr = next_c > prev_c ? next_adr : prev_adr;
+      int lo_nnz = L_rownnz[lo];
+      if (lo_nnz >= L_rownnz[hi] || L_colind[hi_adr+lo_nnz-1] != lo) break;
+      prev_c = next_c;
+      prev_adr = next_adr;
+      p[batch] = L + next_adr;
+      idx[batch] = next_idx;
+      batch++;
+    }
+
+    int nlead = num_cols - (ns - 1);
+    mjtNum s[3][4];
+    for (int t=0; t < ns; t++) {
+      for (int b=0; b < batch; b++) {
+        s[t][b] = L[idx[b] - t];
+      }
+    }
+    switch (batch) {
+      case 1:
+        cholMappedUpdate(ns, 1, nlead, L_nnz, pos_map, colptr, Lptr0, Lptr1, Lptr2,
+                         p[0], p[1], p[2], p[3], s);
+        break;
+      case 2:
+        cholMappedUpdate(ns, 2, nlead, L_nnz, pos_map, colptr, Lptr0, Lptr1, Lptr2,
+                         p[0], p[1], p[2], p[3], s);
+        break;
+      case 3:
+        cholMappedUpdate(ns, 3, nlead, L_nnz, pos_map, colptr, Lptr0, Lptr1, Lptr2,
+                         p[0], p[1], p[2], p[3], s);
+        break;
+      case 4:
+        cholMappedUpdate(ns, 4, nlead, L_nnz, pos_map, colptr, Lptr0, Lptr1, Lptr2,
+                         p[0], p[1], p[2], p[3], s);
+        break;
+    }
+    k += batch;
+  } while (k < LT_nnz);
+
+  return k;
+}
+
+
+// outlined ns=1 wrapper for cholMappedRunImpl; returns next index in LT[r]
+static mjNOINLINE int cholMappedRun1(
+    int k, int LT_nnz, int LT_adr, int L_nnz, const int* restrict L_colptr,
+    const mjtNum* restrict L, const int* restrict L_rownnz, const int* restrict L_rowadr,
+    const int* restrict L_colind, const int* restrict LT_colind, const int* restrict LT_map,
+    mjtNum* restrict Lptr0, int* restrict mapped, int* restrict pos_map) {
+  return cholMappedRunImpl(1, k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
+                           L_colind, LT_colind, LT_map, Lptr0, NULL, NULL, mapped, pos_map);
+}
+
+
+// outlined ns=2 wrapper for cholMappedRunImpl; returns next index in LT[r]
+static mjNOINLINE int cholMappedRun2(
+    int k, int LT_nnz, int LT_adr, int L_nnz, const int* restrict L_colptr,
+    const mjtNum* restrict L, const int* restrict L_rownnz, const int* restrict L_rowadr,
+    const int* restrict L_colind, const int* restrict LT_colind, const int* restrict LT_map,
+    mjtNum* restrict Lptr0, mjtNum* restrict Lptr1, int* restrict mapped, int* restrict pos_map) {
+  return cholMappedRunImpl(2, k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
+                           L_colind, LT_colind, LT_map, Lptr0, Lptr1, NULL, mapped, pos_map);
+}
+
+
+// outlined ns=3 wrapper for cholMappedRunImpl; returns next index in LT[r]
+static mjNOINLINE int cholMappedRun3(
+    int k, int LT_nnz, int LT_adr, int L_nnz, const int* restrict L_colptr,
+    const mjtNum* restrict L, const int* restrict L_rownnz, const int* restrict L_rowadr,
+    const int* restrict L_colind, const int* restrict LT_colind, const int* restrict LT_map,
+    mjtNum* restrict Lptr0, mjtNum* restrict Lptr1, mjtNum* restrict Lptr2,
+    int* restrict mapped, int* restrict pos_map) {
+  return cholMappedRunImpl(3, k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
+                           L_colind, LT_colind, LT_map, Lptr0, Lptr1, Lptr2, mapped, pos_map);
 }
 
 
@@ -515,7 +1480,7 @@ int cholFactorSupernode(
     const int* restrict LT_colind, const int* restrict LT_map,
     const mjtNum* restrict H,
     const int* restrict H_rownnz, const int* restrict H_rowadr, const int* restrict H_colind,
-    mjtNum* restrict dense) {
+    int* restrict pos_map) {
   int L_adr = L_rowadr[r];
   int L_nnz = L_rownnz[r];
   const int* restrict L_colptr = L_colind + L_adr;
@@ -527,36 +1492,19 @@ int cholFactorSupernode(
   mjtNum* restrict Lptr2 = (ns >= 3) ? L + L_rowadr[r-2] : NULL;
   mjtNum* restrict Lptr_s[3] = {Lptr0, Lptr1, Lptr2};
 
-  // initialize L rows for the supernode from H (copy if no fill-in, else scatter/gather)
-  int used_dense = 0;
+  // initialize L rows for the supernode from H (copy if no fill-in, else outlined map into L)
+  int mapped = 0;
   for (int s=0; s < ns; s++) {
     int row = r - s;
     int nnz_s = L_nnz - s;
     int h_adr = H_rowadr[row];
     int h_nnz = H_rownnz[row];
-    mjtNum* restrict row_s = Lptr_s[s];
-
     if (h_nnz >= nnz_s && H_colind[h_adr+nnz_s-1] == row) {
-      mju_copy(row_s, H+h_adr, nnz_s);
-    } else if (ns == 1) {
-      mju_zero(row_s, nnz_s);
-      for (int i=0; i < h_nnz; i++) {
-        int c = H_colind[h_adr+i];
-        if (c > row) break;
-        dense[c] = H[h_adr+i];
-      }
-      used_dense = 1;
+      mju_copy(Lptr_s[s], H+h_adr, nnz_s);
     } else {
-      for (int i=0; i < h_nnz; i++) {
-        int c = H_colind[h_adr+i];
-        if (c > row) break;
-        dense[c] = H[h_adr+i];
-      }
-      for (int i=0; i < nnz_s; i++) {
-        int c = L_colptr[i];
-        row_s[i] = dense[c];
-        dense[c] = 0;
-      }
+      cholInitMappedH(ns, r, s, L_nnz, L_colptr, Lptr0, Lptr1, Lptr2,
+                      H, H_rownnz, H_rowadr, H_colind, &mapped, pos_map);
+      break;
     }
   }
 
@@ -569,45 +1517,26 @@ int cholFactorSupernode(
     int idx0 = LT_map[LT_adr+k];
     int c0_adr = L_rowadr[c0];
     int num_cols = idx0 - c0_adr + 1;
+    int col0 = L_colind[c0_adr];
 
     // by Cholesky elimination, cols(L[c, 0:r]) is a subset of cols(L[r, 0:r]) ending at r;
     // it matches the suffix L_colptr[L_nnz-num_cols .. L_nnz-1] iff its first column matches
-    const int* restrict colptr = L_colind + c0_adr;
-    const mjtNum* p[4] = {L + c0_adr, NULL, NULL, NULL};
-    int idx[4] = {idx0, 0, 0, 0};
-    int col0 = colptr[0];
-    int is_suffix = (L_colptr[L_nnz-num_cols] == col0);
-    int batch = 1;
-
-    // fuse up to max_batch descendant rows in LT[r] that share the identical pattern on [0, r]
-    if (is_suffix || ns == 1) {
-      int prev_c = c0, prev_adr = c0_adr;
+    if (L_colptr[L_nnz-num_cols] == col0) {
+      const mjtNum* p[4] = {L + c0_adr, NULL, NULL, NULL};
+      int idx[4] = {idx0, 0, 0, 0};
+      int batch = 1;
       while (k + batch < LT_nnz && batch < max_batch) {
         int next_c = LT_colind[LT_adr+k+batch];
         int next_idx = LT_map[LT_adr+k+batch];
         int next_adr = L_rowadr[next_c];
-        if (next_idx - next_adr + 1 != num_cols) {
+        if (next_idx - next_adr + 1 != num_cols || L_colind[next_adr] != col0) {
           break;
-        }
-        if (is_suffix) {
-          if (L_colind[next_adr] != col0) break;
-        } else {
-          int hi = next_c > prev_c ? next_c : prev_c;
-          int lo = next_c > prev_c ? prev_c : next_c;
-          int hi_adr = next_c > prev_c ? next_adr : prev_adr;
-          int lo_nnz = L_rownnz[lo];
-          if (lo_nnz >= L_rownnz[hi] || L_colind[hi_adr+lo_nnz-1] != lo) break;
-          prev_c = next_c;
-          prev_adr = next_adr;
         }
         p[batch] = L + next_adr;
         idx[batch] = next_idx;
         batch++;
       }
-    }
 
-    // suffix fast path: update target supernode rows contiguously in L
-    if (is_suffix) {
       int off = L_nnz - num_cols;
       int nlead = num_cols - (ns - 1);
       mjtNum* restrict dptr0 = Lptr0 + off;
@@ -633,52 +1562,19 @@ int cholFactorSupernode(
           cholSuffixUpdate(ns, 4, nlead, dptr0, dptr1, dptr2, p[0], p[1], p[2], p[3], s);
           break;
       }
+      k += batch;
     }
 
-    // non-suffix subset: scatter row r update into dense; rows r-1, r-2 are revisited below
-    else {
-      used_dense = 1;
-      mjtNum s[4];
-      for (int b=0; b < batch; b++) {
-        s[b] = L[idx[b]];
-      }
-      switch (batch) {
-        case 1: cholScatterUpdate(1, num_cols, dense, colptr, p[0], p[1], p[2], p[3], s); break;
-        case 2: cholScatterUpdate(2, num_cols, dense, colptr, p[0], p[1], p[2], p[3], s); break;
-        case 3: cholScatterUpdate(3, num_cols, dense, colptr, p[0], p[1], p[2], p[3], s); break;
-        case 4: cholScatterUpdate(4, num_cols, dense, colptr, p[0], p[1], p[2], p[3], s); break;
-      }
-    }
-
-    k += batch;
-  }
-
-  // flush non-suffix updates from dense for s = 0 .. ns-1
-  if (used_dense) {
-    for (int s=0; s < ns; s++) {
-      if (s > 0) {
-        for (int j=1; j < LT_nnz; j++) {
-          int c0 = LT_colind[LT_adr+j];
-          int L_cr0_idx = LT_map[LT_adr+j];
-          int c0_adr = L_rowadr[c0];
-          int num_cols = L_cr0_idx - c0_adr + 1;
-          if (L_colptr[L_nnz-num_cols] != L_colind[c0_adr]) {
-            mjtNum scale = L[L_cr0_idx-s];
-            const mjtNum* restrict p0 = L + c0_adr;
-            const int* restrict colptr = L_colind + c0_adr;
-            for (int i=0; i < num_cols-s; i++) {
-              dense[colptr[i]] -= scale * p0[i];
-            }
-          }
-        }
-      }
-      mjtNum* restrict row_s = Lptr_s[s];
-      int nnz_s = L_nnz - s;
-      for (int i=0; i < nnz_s; i++) {
-        int c = L_colptr[i];
-        row_s[i] += dense[c];
-        dense[c] = 0;
-      }
+    // non-suffix run: outlined per ns so hot suffix loop stays small and spill-free
+    else if (ns == 3) {
+      k = cholMappedRun3(k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
+                         L_colind, LT_colind, LT_map, Lptr0, Lptr1, Lptr2, &mapped, pos_map);
+    } else if (ns == 2) {
+      k = cholMappedRun2(k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
+                         L_colind, LT_colind, LT_map, Lptr0, Lptr1, &mapped, pos_map);
+    } else {
+      k = cholMappedRun1(k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
+                         L_colind, LT_colind, LT_map, Lptr0, &mapped, pos_map);
     }
   }
 
@@ -703,11 +1599,14 @@ int cholFactorSupernode(
       for (int t=s+1; t < ns; t++) {
         s_st[t] = (row_s[L_nnz-1-t] *= L_rr_inv);
       }
-      for (int i=0; i < n_off; i++) {
-        mjtNum l_si = (row_s[i] *= L_rr_inv);
-        if (s + 1 < ns) Lptr_s[s+1][i] -= s_st[s+1] * l_si;
-        if (s + 2 < ns) Lptr_s[s+2][i] -= s_st[s+2] * l_si;
+
+      // scale off-diagonal entries of row s, eliminate them from the remaining supernode rows
+      mju_scl(row_s, row_s, L_rr_inv, n_off);
+      for (int t=s+1; t < ns; t++) {
+        mju_addToScl(Lptr_s[t], row_s, -s_st[t], n_off);
       }
+
+      // update remaining supernode diagonal block
       for (int t=s+1; t < ns; t++) {
         for (int u=t; u < ns; u++) {
           Lptr_s[t][L_nnz-1-u] -= s_st[t] * s_st[u];
@@ -731,12 +1630,9 @@ int mju_cholFactorNumeric(mjtNum* restrict L, int n, mjtNum mindiag,
                           const int* restrict LT_colind, const int* restrict LT_map,
                           const int* restrict L_super, const mjtNum* restrict H,
                           const int* restrict H_rownnz, const int* restrict H_rowadr,
-                          const int* restrict H_colind, mjtNum* restrict scratch) {
+                          const int* restrict H_colind, int* restrict scratch) {
   int rank = n;
-
-  // zero dense accumulator workspace; each row cleans up its own entries below
-  mjtNum* restrict dense = scratch;
-  mju_zero(dense, n);
+  int* restrict pos_map = scratch;
 
   // backpass over rows
   int ns;
@@ -768,10 +1664,7 @@ int mju_cholFactorNumeric(mjtNum* restrict L, int n, mjtNum mindiag,
       if (deficient) {
         mju_zero(Lptr, L_nnz-1);
       } else {
-        mjtNum L_rr_inv = 1.0 / L_rr;
-        for (int i=0; i < L_nnz-1; i++) {
-          Lptr[i] = Hptr[i] * L_rr_inv;
-        }
+        mju_scl(Lptr, Hptr, 1.0 / L_rr, L_nnz-1);
       }
       Lptr[L_nnz-1] = L_rr;
       continue;
@@ -784,15 +1677,15 @@ int mju_cholFactorNumeric(mjtNum* restrict L, int n, mjtNum mindiag,
     if (ns == 3) {
       rank -= cholFactorSupernode(r, 3, mindiag, L, L_rownnz, L_rowadr, L_colind,
                                   LT_rownnz, LT_rowadr, LT_colind, LT_map,
-                                  H, H_rownnz, H_rowadr, H_colind, dense);
+                                  H, H_rownnz, H_rowadr, H_colind, pos_map);
     } else if (ns == 2) {
       rank -= cholFactorSupernode(r, 2, mindiag, L, L_rownnz, L_rowadr, L_colind,
                                   LT_rownnz, LT_rowadr, LT_colind, LT_map,
-                                  H, H_rownnz, H_rowadr, H_colind, dense);
+                                  H, H_rownnz, H_rowadr, H_colind, pos_map);
     } else {
       rank -= cholFactorSupernode(r, 1, mindiag, L, L_rownnz, L_rowadr, L_colind,
                                   LT_rownnz, LT_rowadr, LT_colind, LT_map,
-                                  H, H_rownnz, H_rowadr, H_colind, dense);
+                                  H, H_rownnz, H_rowadr, H_colind, pos_map);
     }
   }
 
@@ -1385,48 +2278,64 @@ void mju_solveLU(mjtNum* restrict x, const mjtNum* LU, const mjtNum* b, const in
 }
 
 
+// single Gaussian-elimination step k in {0..4} of 6x6 dense LU factorization (force inline)
+static mjALWAYS_INLINE
+int factorLU6_step(mjtNum* restrict A, int* restrict pivot, int k) {
+  // initialize pivot
+  pivot[k] = k;
+
+  // find pivot: max absolute value in column k, rows k..5
+  mjtNum maxval = mju_abs(A[k*6+k]);
+  int maxrow = k;
+  for (int i=k+1; i < 6; i++) {
+    mjtNum val = mju_abs(A[i*6+k]);
+    if (val > maxval) {
+      maxval = val;
+      maxrow = i;
+    }
+  }
+
+  // check singularity
+  if (maxval < mjMINVAL) {
+    return 0;
+  }
+
+  // swap rows k and maxrow
+  if (maxrow != k) {
+    pivot[k] = maxrow;
+    for (int j=0; j < 6; j++) {
+      mjtNum tmp = A[k*6+j];
+      A[k*6+j] = A[maxrow*6+j];
+      A[maxrow*6+j] = tmp;
+    }
+  }
+
+  // compute multipliers and update trailing submatrix
+  mjtNum diaginv = 1.0 / A[k*6+k];
+  for (int i=k+1; i < 6; i++) {
+    A[i*6+k] *= diaginv;
+    mjtNum Aik = A[i*6+k];
+    for (int j=k+1; j < 6; j++) {
+      A[i*6+j] -= Aik * A[k*6+j];
+    }
+  }
+
+  return 1;
+}
+
+
 // 6x6 specialization of mju_factorLU: same algorithm with compile-time size,
 // allowing full unrolling; produces identical results
 int mju_factorLU6(mjtNum A[36], int pivot[6]) {
-  for (int k=0; k < 6; k++) {
-    // initialize pivot
-    pivot[k] = k;
+  if (!factorLU6_step(A, pivot, 0)) return 0;
+  if (!factorLU6_step(A, pivot, 1)) return 0;
+  if (!factorLU6_step(A, pivot, 2)) return 0;
+  if (!factorLU6_step(A, pivot, 3)) return 0;
+  if (!factorLU6_step(A, pivot, 4)) return 0;
 
-    // find pivot: max absolute value in column k, rows k..n-1
-    mjtNum maxval = mju_abs(A[k*6+k]);
-    int maxrow = k;
-    for (int i=k+1; i < 6; i++) {
-      mjtNum val = mju_abs(A[i*6+k]);
-      if (val > maxval) {
-        maxval = val;
-        maxrow = i;
-      }
-    }
-
-    // check singularity
-    if (maxval < mjMINVAL) {
-      return 0;
-    }
-
-    // swap rows k and maxrow
-    if (maxrow != k) {
-      pivot[k] = maxrow;
-      for (int j=0; j < 6; j++) {
-        mjtNum tmp = A[k*6+j];
-        A[k*6+j] = A[maxrow*6+j];
-        A[maxrow*6+j] = tmp;
-      }
-    }
-
-    // compute multipliers and update trailing submatrix
-    mjtNum diaginv = 1.0 / A[k*6+k];
-    for (int i=k+1; i < 6; i++) {
-      A[i*6+k] *= diaginv;
-      mjtNum Aik = A[i*6+k];
-      for (int j=k+1; j < 6; j++) {
-        A[i*6+j] -= Aik * A[k*6+j];
-      }
-    }
+  pivot[5] = 5;
+  if (mju_abs(A[35]) < mjMINVAL) {
+    return 0;
   }
 
   return 1;
@@ -1435,32 +2344,39 @@ int mju_factorLU6(mjtNum A[36], int pivot[6]) {
 
 // solve A*x = b given 6x6 LU factorization from mju_factorLU6
 void mju_solveLU6(mjtNum x[6], const mjtNum LU[36], const mjtNum b[6], const int pivot[6]) {
-  for (int i=0; i < 6; i++) {
-    x[i] = b[i];
-  }
-
-  // apply row permutation and forward substitution: solve L*y = P*b
-  for (int i=0; i < 6; i++) {
-    // apply pivot swap
-    if (pivot[i] != i) {
-      mjtNum tmp = x[i];
-      x[i] = x[pivot[i]];
-      x[pivot[i]] = tmp;
-    }
-
-    // subtract known terms
-    for (int j=0; j < i; j++) {
-      x[i] -= LU[i*6+j] * x[j];
+  // apply row permutation
+  mjtNum t[6] = {b[0], b[1], b[2], b[3], b[4], b[5]};
+  for (int i=0; i < 5; i++) {
+    int p = pivot[i];
+    if (p != i) {
+      mjtNum tmp = t[i];
+      t[i] = t[p];
+      t[p] = tmp;
     }
   }
+
+  // forward substitution: solve L*y = P*b
+  mjtNum y0 = t[0];
+  mjtNum y1 = t[1] - LU[1*6+0]*y0;
+  mjtNum y2 = t[2] - LU[2*6+0]*y0 - LU[2*6+1]*y1;
+  mjtNum y3 = t[3] - LU[3*6+0]*y0 - LU[3*6+1]*y1 - LU[3*6+2]*y2;
+  mjtNum y4 = t[4] - LU[4*6+0]*y0 - LU[4*6+1]*y1 - LU[4*6+2]*y2 - LU[4*6+3]*y3;
+  mjtNum y5 = t[5] - LU[5*6+0]*y0 - LU[5*6+1]*y1 - LU[5*6+2]*y2 - LU[5*6+3]*y3 - LU[5*6+4]*y4;
 
   // back substitution: solve U*x = y
-  for (int i=6-1; i >= 0; i--) {
-    for (int j=i+1; j < 6; j++) {
-      x[i] -= LU[i*6+j] * x[j];
-    }
-    x[i] /= LU[i*6+i];
-  }
+  mjtNum x5 = y5 / LU[35];
+  mjtNum x4 = (y4 - LU[4*6+5]*x5) / LU[28];
+  mjtNum x3 = (y3 - LU[3*6+4]*x4 - LU[3*6+5]*x5) / LU[21];
+  mjtNum x2 = (y2 - LU[2*6+3]*x3 - LU[2*6+4]*x4 - LU[2*6+5]*x5) / LU[14];
+  mjtNum x1 = (y1 - LU[1*6+2]*x2 - LU[1*6+3]*x3 - LU[1*6+4]*x4 - LU[1*6+5]*x5) / LU[7];
+  mjtNum x0 = (y0 - LU[1]*x1 - LU[2]*x2 - LU[3]*x3 - LU[4]*x4 - LU[5]*x5) / LU[0];
+
+  x[0] = x0;
+  x[1] = x1;
+  x[2] = x2;
+  x[3] = x3;
+  x[4] = x4;
+  x[5] = x5;
 }
 
 
@@ -2381,4 +3297,1186 @@ int mju_boxQPoption(mjtNum* res, mjtNum* R, int* index,               // outputs
 
   // return nf or -1 if failure
   return (status == mjBOXQP_NO_DESCENT || status == mjBOXQP_NOT_SPD) ? -1 : nfree;
+}
+
+
+
+//--------------------------- general quadratic program --------------------------------------------
+
+// mju_QP is a dual active-set method. With H = L*L' and rows m_i = inv(L)*a_i, the dual problem is
+//   min 0.5*lam'*K*lam + lin'*lam,  K = M*M',  lin_i = bound_i - a_i'*x0,  x0 = -inv(H)*g,
+// over multipliers lam that are non-negative at upper bounds and non-positive at lower bounds.
+// The primal solution is x = x0 - inv(L')*M'*lam. A working set of constraints holds with
+// multipliers that minimize the dual, and K restricted to the working set is kept in Cholesky
+// form. Iterations either add a violated constraint or, if a multiplier would leave its range,
+// step to the end of the range and change the state of that constraint.
+//
+// The penalty w*s + s^2/(2*c) on the violation s of a soft constraint, with threshold w and
+// compliance c, adds c/2*(|lam|-w)^2 to the dual where |lam| > w. Such a constraint is rigid
+// while |lam| <= w and yields beyond, where its row of K gains c on the diagonal and its
+// multiplier is represented by the excess |lam|-w.
+//
+// A rigid constraint that is linearly dependent on the working set cannot be added to it.
+// Multipliers then move along the direction that keeps the primal solution fixed, until one
+// of them reaches the end of its range. If none does, the constraints are infeasible. A soft
+// constraint that is dependent while its multiplier is at the threshold is held there, outside
+// the working set.
+//
+// If H is singular the method is applied to a sequence of problems with Hessian H + prox*I and
+// bias g - prox*center, where the center is the previous solution. The factorization of the
+// Hessian and the working set carry over, only x0 changes. The sequence ends when the gradient
+// prox*(x - center) of the proximal term is negligible. If the step x - center has no curvature
+// and decreases the objective, the center moves on along it to the nearest bound. If there is no
+// such bound the problem is unbounded.
+//
+// A linear program, H = 0, has no scale for the weight of the proximal term. The weight is the
+// size of g divided by the size of the center, so that a step is as long as the center is large.
+// It changes when the center does, and the factor of the working set is rebuilt.
+//
+// The dual problem squares the condition number of H, so H is treated as singular if a pivot
+// of its factorization is below the weight of the proximal term, relative to the largest
+// diagonal element. The condition number of H + prox*I is then bounded by the inverse of that
+// relative weight.
+
+// status values returned by mju_QP
+enum mjtStatusQP {
+  mjQP_NOT_PSD     = -1,           // Hessian is not positive semidefinite
+  mjQP_INFEASIBLE  = -2,           // constraints are infeasible
+  mjQP_UNBOUNDED   = -3,           // objective is unbounded on the feasible set
+  mjQP_MAX_ITER    = -4            // maximum iterations exceeded
+};
+
+
+// state of a constraint in mju_QP, a negative sign selects the lower bound
+enum mjtStateQP {
+  mjQP_INACTIVE    = 0,            // multiplier is zero
+  mjQP_RIGID       = 1,            // constraint holds, multiplier is within the threshold
+  mjQP_YIELD       = 2,            // constraint is violated, multiplier is threshold + excess
+  mjQP_EQUALITY    = 3,            // equality holds, multiplier can have either sign
+  mjQP_HELD        = 4             // constraint holds, multiplier is fixed at the threshold
+};
+
+
+// tolerances of mju_QP
+#ifndef mjUSESINGLE
+  #define mjQP_FEASTOL   1e-9      // relative constraint violation
+  #define mjQP_DEPTOL    1e-6      // relative violation of a dependent constraint
+  #define mjQP_PIVOTTOL  1e-10     // relative squared pivot of a dependent constraint
+  #define mjQP_MINPIVOT  1e-14     // smallest relative squared pivot
+  #define mjQP_DIRTOL    1e-10     // relative component of a direction that is rounding error
+  #define mjQP_SINGTOL   1e-6      // relative squared pivot of a singular Hessian, equals PROX
+  #define mjQP_PROX      1e-6      // relative weight of the proximal term
+  #define mjQP_PROXTOL   1e-11     // relative gradient of the proximal term at convergence
+  #define mjQP_PROXSLOW  1e-6      // relative gradient accepted at the iteration limit
+  #define mjQP_XSCALE    2.2e-7    // fraction of the size of x in the scale of a constraint
+  #define mjQP_ROUND     2e-15     // relative rounding error of the difference of two points
+#else
+  #define mjQP_FEASTOL   1e-4f
+  #define mjQP_DEPTOL    1e-3f
+  #define mjQP_PIVOTTOL  1e-5f
+  #define mjQP_MINPIVOT  1e-6f
+  #define mjQP_DIRTOL    1e-5f
+  #define mjQP_SINGTOL   1e-3f
+  #define mjQP_PROX      1e-3f
+  #define mjQP_PROXTOL   1e-5f
+  #define mjQP_PROXSLOW  1e-3f
+  #define mjQP_XSCALE    1.2e-3f
+  #define mjQP_ROUND     1e-6f
+#endif
+#define mjQP_INF        ((mjtNum)1e30)   // unbounded multiplier
+#define mjQP_REFINE     0.01             // relative squared pivot below which it is recomputed
+#define mjQP_ITERBASE   100              // iteration limit is ITERBASE + ITERSCALE*(n+m)
+#define mjQP_ITERSCALE  20
+#define mjQP_PROXITER   50               // maximum number of proximal iterations
+
+
+// problem definition and workspace of mju_QP, constraints are bounds followed by rows of A
+typedef struct {
+  int n;                           // number of variables
+  int m;                           // number of rows of A
+  int nc;                          // number of constraints (n + m)
+  int kmax;                        // maximum size of the working set
+  const mjtNum* lower;             // lower bounds on variables                   (n)
+  const mjtNum* upper;             // upper bounds on variables                   (n)
+  const mjtNum* A;                 // constraint matrix                           (m x n)
+  const mjtNum* alower;            // lower bounds on rows                        (m)
+  const mjtNum* aupper;            // upper bounds on rows                        (m)
+  const mjtNum* threshold;         // multiplier thresholds                       (nc)
+  const mjtNum* compliance;        // constraint compliances                      (nc)
+  const mjtNum* g;                 // bias vector                                 (n)
+  mjtNum prox;                     // weight of the proximal term, 0: H is not singular
+  mjtNum cond;                     // condition number of the factorized Hessian
+  mjtNum* center;                  // center of the proximal term                 (n)
+  mjtNum* L;                       // Cholesky factor of H + prox*I               (n x n)
+  mjtNum* x0;                      // unconstrained minimizer                     (n)
+  mjtNum* cx;                      // constraint values at x0                     (nc)
+  mjtNum* norm;                    // norms of constraint rows, negative: ignored (nc)
+  mjtNum* lam;                     // multipliers, excess if yielding             (nc)
+  int* state;                      // constraint states                           (nc)
+  int nact;                        // size of the working set
+  int nrigid;                      // number of constraints in the working set that hold
+  int* ws;                         // constraints in the working set              (kmax)
+  mjtNum* M;                       // rows inv(L)*a of the working set            (kmax x n)
+  mjtNum* C;                       // Cholesky factor of K = M*M' + compliance    (kmax x kmax)
+  int nfixed;                      // number of held or yielding constraints with thresholds
+  mjtNum* fixed;                   // sum of threshold * inv(L)*a over those      (n)
+  mjtNum pivot2;                   // squared pivot of the last qpAppend
+  mjtNum* y;                       // scratch                                     (kmax)
+  mjtNum* p;                       // scratch                                     (kmax)
+  mjtNum* d;                       // scratch                                     (kmax)
+  mjtNum* row;                     // scratch                                     (n)
+  mjtNum* r;                       // scratch                                     (n)
+  mjtNum* z;                       // scratch                                     (n)
+} mjQP;
+
+
+// return 1 if constraint c is soft
+static int qpSoft(const mjQP* q, int c) {
+  return q->compliance && q->compliance[c] > 0;
+}
+
+
+// return the multiplier threshold of constraint c
+static mjtNum qpThreshold(const mjQP* q, int c) {
+  return q->threshold ? q->threshold[c] : 0;
+}
+
+
+// return 1 if state is yielding
+static int qpYield(int state) {
+  return state == mjQP_YIELD || state == -mjQP_YIELD;
+}
+
+
+// get lower and upper bounds of constraint c, absent bounds are -/+ mjMAXVAL
+static void qpBounds(const mjQP* q, int c, mjtNum* lo, mjtNum* hi) {
+  const mjtNum* lower = c < q->n ? q->lower : q->alower;
+  const mjtNum* upper = c < q->n ? q->upper : q->aupper;
+  int i = c < q->n ? c : c - q->n;
+  *lo = lower ? mju_max(lower[i], -mjMAXVAL) : -mjMAXVAL;
+  *hi = upper ? mju_min(upper[i], mjMAXVAL) : mjMAXVAL;
+}
+
+
+// get the range of the multiplier of constraint c in a given state
+static void qpRange(const mjQP* q, int c, int state, mjtNum* lo, mjtNum* hi) {
+  mjtNum w = qpThreshold(q, c);
+  int soft = qpSoft(q, c);
+  switch (state) {
+  case mjQP_EQUALITY:
+    *lo = soft ? -w : -mjQP_INF;
+    *hi = soft ? w : mjQP_INF;
+    break;
+  case mjQP_RIGID:
+    *lo = 0;
+    *hi = soft ? w : mjQP_INF;
+    break;
+  case -mjQP_RIGID:
+    *lo = soft ? -w : -mjQP_INF;
+    *hi = 0;
+    break;
+  case mjQP_YIELD:
+    *lo = 0;
+    *hi = mjQP_INF;
+    break;
+  default:  // -mjQP_YIELD
+    *lo = -mjQP_INF;
+    *hi = 0;
+  }
+}
+
+
+// linear term of the dual objective for position i of the working set
+static mjtNum qpLinear(const mjQP* q, int i) {
+  int c = q->ws[i];
+  int state = q->state[c];
+  mjtNum lo, hi;
+  qpBounds(q, c, &lo, &hi);
+
+  // distance of the unconstrained minimizer from the bound
+  mjtNum lin = (state > 0 ? hi : lo) - q->cx[c];
+
+  // fixed multipliers
+  if (q->nfixed) {
+    lin += mju_dot(q->M+i*q->n, q->fixed, q->n);
+  }
+
+  return lin;
+}
+
+
+// row = inv(L) * a, where a is the row of constraint c
+static void qpRow(const mjQP* q, int c, mjtNum* row) {
+  int n = q->n;
+  const mjtNum* L = q->L;
+
+  // bound: unit vector, leading zeros are preserved
+  int start = 0;
+  if (c < n) {
+    mju_zero(row, n);
+    row[c] = 1;
+    start = c;
+  } else {
+    mju_copy(row, q->A + (c-n)*n, n);
+  }
+
+  // forward substitution
+  for (int i=start; i < n; i++) {
+    if (i > start) {
+      row[i] -= mju_dot(L+i*n+start, row+start, i-start);
+    }
+    row[i] /= L[i*(n+1)];
+  }
+}
+
+
+// res = inv(K) * res, where K = C*C' is restricted to the working set
+static void qpSolve(const mjQP* q, mjtNum* res, int transpose_only) {
+  int k = q->nact, kmax = q->kmax;
+  const mjtNum* C = q->C;
+
+  // forward substitution: solve C*res = res
+  if (!transpose_only) {
+    for (int i=0; i < k; i++) {
+      if (i) {
+        res[i] -= mju_dot(C+i*kmax, res, i);
+      }
+      res[i] /= C[i*(kmax+1)];
+    }
+  }
+
+  // backward substitution: solve C'*res = res
+  for (int i=k-1; i >= 0; i--) {
+    res[i] /= C[i*(kmax+1)];
+    if (i && res[i]) {
+      mju_addToScl(res, C+i*kmax, -res[i], i);
+    }
+  }
+}
+
+
+// add constraint c to the working set in a given state, return 0 if it is dependent
+//  if dependent and not forced: nothing is added, y is the projection inv(C)*M*row
+static int qpAppend(mjQP* q, int c, int state, const mjtNum* row, int force) {
+  int n = q->n, k = q->nact, kmax = q->kmax;
+  mjtNum* C = q->C;
+  mjtNum* y = q->y;
+
+  // diagonal of K
+  mjtNum diag = mju_dot(row, row, n);
+  int yield = qpYield(state);
+  if (yield) {
+    diag += q->compliance[c];
+  }
+
+  // y = inv(C) * M * row
+  for (int i=0; i < k; i++) {
+    y[i] = mju_dot(q->M+i*n, row, n);
+    if (i) {
+      y[i] -= mju_dot(C+i*kmax, y, i);
+    }
+    y[i] /= C[i*(kmax+1)];
+  }
+
+  // squared pivot
+  mjtNum pivot2 = diag - mju_dot(y, y, k);
+
+  // small pivot: recompute without cancellation
+  //  pivot2 = min_p |row - M'*p|^2 + p'*D*p, where D are compliances
+  //  the minimizer is p = inv(K)*M*row, computed with one step of iterative refinement
+  if (k && pivot2 < mjQP_REFINE*diag) {
+    mju_copy(q->p, y, k);
+    qpSolve(q, q->p, /*transpose_only=*/1);
+    for (int pass=0; pass < 2; pass++) {
+      // r = row - M'*p
+      mju_copy(q->r, row, n);
+      pivot2 = yield ? q->compliance[c] : 0;
+      for (int i=0; i < k; i++) {
+        mju_addToScl(q->r, q->M+i*n, -q->p[i], n);
+        if (qpYield(q->state[q->ws[i]])) {
+          pivot2 += q->compliance[q->ws[i]]*q->p[i]*q->p[i];
+        }
+      }
+      pivot2 += mju_dot(q->r, q->r, n);
+
+      // refine: p += inv(K) * (M*r - D*p)
+      if (pass == 0) {
+        mjtNum* d = q->d;
+        for (int i=0; i < k; i++) {
+          d[i] = mju_dot(q->M+i*n, q->r, n);
+          if (qpYield(q->state[q->ws[i]])) {
+            d[i] -= q->compliance[q->ws[i]]*q->p[i];
+          }
+        }
+        qpSolve(q, d, /*transpose_only=*/0);
+        mju_addTo(q->p, d, k);
+      }
+    }
+  }
+  q->pivot2 = pivot2;
+
+  // dependent if the pivot is relatively small or n constraints already hold, unless yielding
+  if (!yield && !force && (pivot2 <= mjQP_PIVOTTOL*diag || q->nrigid >= n)) {
+    return 0;
+  }
+  pivot2 = mju_max(pivot2, mjQP_MINPIVOT*diag);
+  if (pivot2 <= 0) {
+    pivot2 = mjMINVAL;
+  }
+
+  // append row to M and C, update working set
+  mju_copy(q->M+k*n, row, n);
+  mju_copy(C+k*kmax, y, k);
+  C[k*(kmax+1)] = mju_sqrt(pivot2);
+  q->ws[k] = c;
+  q->state[c] = state;
+  q->nact++;
+  q->nrigid += !yield;
+
+  return 1;
+}
+
+
+// remove position p from the working set
+static void qpRemove(mjQP* q, int p) {
+  int n = q->n, k = q->nact, kmax = q->kmax;
+  mjtNum* C = q->C;
+  q->nrigid -= !qpYield(q->state[q->ws[p]]);
+  q->state[q->ws[p]] = mjQP_INACTIVE;
+
+  // shift up rows below p, row i gains a superdiagonal element
+  for (int i=p; i < k-1; i++) {
+    q->ws[i] = q->ws[i+1];
+    mju_copy(q->M+i*n, q->M+(i+1)*n, n);
+    mju_copy(C+i*kmax, C+(i+1)*kmax, i+2);
+  }
+
+  // restore lower-triangular form with Givens rotations of columns (i, i+1)
+  for (int i=p; i < k-1; i++) {
+    mjtNum a = C[i*kmax+i];
+    mjtNum b = C[i*kmax+i+1];
+    mjtNum r = mju_sqrt(a*a + b*b);
+    if (r < mjMINVAL) {
+      C[i*kmax+i] = mjMINVAL;
+      continue;
+    }
+    mjtNum cs = a/r;
+    mjtNum sn = b/r;
+    C[i*kmax+i] = r;
+    for (int j=i+1; j < k-1; j++) {
+      mjtNum u = C[j*kmax+i];
+      mjtNum v = C[j*kmax+i+1];
+      C[j*kmax+i] = cs*u + sn*v;
+      C[j*kmax+i+1] = cs*v - sn*u;
+    }
+  }
+
+  q->nact--;
+}
+
+
+// add a fixed multiplier to (count = 1) or remove it from (count = -1) the fixed sum
+static void qpFix(mjQP* q, const mjtNum* row, mjtNum lam, int count) {
+  q->nfixed += count;
+
+  // nothing fixed: clear accumulated rounding errors
+  if (q->nfixed) {
+    mju_addToScl(q->fixed, row, count*lam, q->n);
+  } else {
+    mju_zero(q->fixed, q->n);
+  }
+}
+
+
+// the multiplier at position p reached the lower or upper end of its range: change state
+static void qpTransition(mjQP* q, int p, int upper) {
+  int c = q->ws[p];
+  int state = q->state[c];
+  mjtNum w = qpThreshold(q, c);
+  mjtNum* row = q->z;
+
+  // get bounds, detect equality
+  mjtNum lo, hi;
+  qpBounds(q, c, &lo, &hi);
+  int equality = (lo == hi);
+
+  // remove from the working set
+  mju_copy(row, q->M+p*q->n, q->n);
+  qpRemove(q, p);
+  q->lam[c] = 0;
+
+  // yielding, excess is zero
+  if (qpYield(state)) {
+    int sign = state > 0 ? 1 : -1;
+
+    // no threshold: equality yields in the other direction, inequality becomes inactive
+    if (w <= 0) {
+      if (equality) {
+        qpAppend(q, c, -state, row, /*force=*/0);
+      }
+      return;
+    }
+
+    // multiplier is at the threshold: becomes rigid, or held if dependent
+    q->lam[c] = sign*w;
+    qpFix(q, row, sign*w, -1);
+    if (!qpAppend(q, c, equality ? mjQP_EQUALITY : sign*mjQP_RIGID, row, /*force=*/0)) {
+      qpFix(q, row, sign*w, 1);
+      q->state[c] = sign*mjQP_HELD;
+    }
+  }
+
+  // rigid, multiplier is zero: becomes inactive
+  else if (!equality && (state > 0) != upper) {
+    return;
+  }
+
+  // rigid, multiplier is at the threshold: yields
+  else {
+    int sign = upper ? 1 : -1;
+    qpFix(q, row, sign*w, 1);
+    qpAppend(q, c, sign*mjQP_YIELD, row, /*force=*/0);
+  }
+}
+
+
+// primal solution given multipliers: x = x0 - inv(L') * (M' * lam + fixed)
+static void qpPrimal(const mjQP* q, mjtNum* x) {
+  int n = q->n;
+  const mjtNum* L = q->L;
+  mjtNum* z = q->z;
+
+  // z = M' * lam + fixed
+  mju_copy(z, q->fixed, n);
+  for (int i=0; i < q->nact; i++) {
+    mju_addToScl(z, q->M+i*n, q->lam[q->ws[i]], n);
+  }
+
+  // backward substitution: solve L'*z = z
+  for (int i=n-1; i >= 0; i--) {
+    z[i] /= L[i*(n+1)];
+    if (i && z[i]) {
+      mju_addToScl(z, L+i*n, -z[i], i);
+    }
+  }
+
+  mju_sub(x, q->x0, z, n);
+}
+
+
+// unconstrained minimizer of the objective plus the proximal term, constraint values there
+static void qpCenter(mjQP* q) {
+  int n = q->n;
+
+  // x0 = -inv(H + prox*I) * (g - prox*center)
+  mju_copy(q->x0, q->g, n);
+  if (q->prox) {
+    mju_addToScl(q->x0, q->center, -q->prox, n);
+  }
+  mju_cholSolve(q->x0, q->L, q->x0, n);
+  mju_scl(q->x0, q->x0, -1, n);
+
+  // constraint values, skipping ignored rows
+  mju_copy(q->cx, q->x0, n);
+  for (int c=n; c < q->nc; c++) {
+    if (q->norm[c] || q->state[c] != mjQP_INACTIVE) {
+      q->cx[c] = mju_dot(q->A+(c-n)*n, q->x0, n);
+    }
+  }
+}
+
+
+// initial state of constraint c when activated at its upper or lower bound
+static int qpInitState(const mjQP* q, int c, int upper) {
+  mjtNum lo, hi;
+  qpBounds(q, c, &lo, &hi);
+
+  // soft constraint with zero threshold: yield
+  if (qpSoft(q, c) && qpThreshold(q, c) <= 0) {
+    return upper ? mjQP_YIELD : -mjQP_YIELD;
+  }
+
+  // equality
+  if (lo == hi) {
+    return mjQP_EQUALITY;
+  }
+
+  return upper ? mjQP_RIGID : -mjQP_RIGID;
+}
+
+
+// add constraint c to the working set in a given state, return 0 if infeasible
+//  the multiplier moves in the direction of sign, viol is the rate of decrease of the dual
+//  while the constraint is dependent on the working set, move along the direction that keeps
+//  the working set stationary, until a multiplier reaches the end of its range
+static int qpAdd(mjQP* q, int c, int state, mjtNum sign, mjtNum viol) {
+  qpRow(q, c, q->row);
+  while (!qpAppend(q, c, state, q->row, /*force=*/0)) {
+    mjtNum pivot2 = q->pivot2;
+    mjtNum diag = mju_dot(q->row, q->row, q->n);
+
+    // direction of working set multipliers: p = -sign * inv(K) * M * row
+    mju_scl(q->p, q->y, -sign, q->nact);
+    qpSolve(q, q->p, /*transpose_only=*/1);
+    mjtNum pmax = 1;
+    for (int i=0; i < q->nact; i++) {
+      pmax = mju_max(pmax, mju_abs(q->p[i]));
+    }
+
+    // step to the minimum along the direction, if curvature is not negligible
+    mjtNum step = mjQP_INF;
+    mjtNum bound = 0;
+    int limit = -3;
+    if (pivot2 > mjQP_MINPIVOT*diag && q->nrigid < q->n) {
+      step = viol / pivot2;
+      limit = -2;
+    }
+
+    // step to the end of the range of the added multiplier
+    mjtNum lo, hi;
+    qpRange(q, c, state, &lo, &hi);
+    mjtNum end = sign > 0 ? hi : lo;
+    if (end < mjQP_INF && end > -mjQP_INF && mju_abs(end - q->lam[c]) < step) {
+      step = mju_abs(end - q->lam[c]);
+      bound = end;
+      limit = -1;
+    }
+
+    // step to the end of the range of a multiplier in the working set
+    int limitupper = 0;
+    for (int i=0; i < q->nact; i++) {
+      if (mju_abs(q->p[i]) <= mjQP_DIRTOL*pmax) {
+        continue;
+      }
+      qpRange(q, q->ws[i], q->state[q->ws[i]], &lo, &hi);
+      end = q->p[i] > 0 ? hi : lo;
+      if (end >= mjQP_INF || end <= -mjQP_INF) {
+        continue;
+      }
+      mjtNum t = mju_max(0, (end - q->lam[q->ws[i]]) / q->p[i]);
+      if (t < step) {
+        step = t;
+        bound = end;
+        limit = i;
+        limitupper = q->p[i] > 0;
+      }
+    }
+
+    // unbounded dual: infeasible
+    if (limit == -3) {
+      return 0;
+    }
+
+    // take step, keep multipliers within their ranges
+    for (int i=0; i < q->nact; i++) {
+      qpRange(q, q->ws[i], q->state[q->ws[i]], &lo, &hi);
+      q->lam[q->ws[i]] = mju_clip(q->lam[q->ws[i]] + step * q->p[i], lo, hi);
+    }
+    q->lam[c] += sign * step;
+    viol -= pivot2 * step;
+
+    // minimum along the direction: add with a small pivot
+    if (limit == -2) {
+      qpAppend(q, c, state, q->row, /*force=*/1);
+      break;
+    }
+
+    // added multiplier at the end of its range: becomes inactive or yields
+    else if (limit == -1) {
+      q->lam[c] = 0;
+      if (bound == 0) {
+        break;
+      }
+      qpFix(q, q->row, bound, 1);
+      state = bound > 0 ? mjQP_YIELD : -mjQP_YIELD;
+    }
+
+    // multiplier in the working set at the end of its range: change its state
+    else {
+      q->lam[q->ws[limit]] = bound;
+      qpTransition(q, limit, limitupper);
+    }
+  }
+
+  return 1;
+}
+
+
+// value of constraint c at x, mag is the sum of the absolute values of its terms
+static mjtNum qpValue(const mjQP* q, int c, const mjtNum* x, mjtNum* mag) {
+  int n = q->n;
+  if (c < n) {
+    *mag = mju_abs(x[c]);
+    return x[c];
+  }
+  const mjtNum* row = q->A + (c-n)*n;
+  mjtNum val = 0;
+  *mag = 0;
+  for (int i=0; i < n; i++) {
+    mjtNum term = row[i]*x[i];
+    val += term;
+    *mag += mju_abs(term);
+  }
+  return val;
+}
+
+
+// scale of the tolerances of constraint c: the larger magnitude of its value and of its bound
+//  a fraction of the size of x keeps them above the rounding error of the solution: xsize is
+//  the size of x0 plus the size of x times the condition number of the factorized Hessian
+static mjtNum qpScale(const mjQP* q, int c, mjtNum mag, mjtNum bound, mjtNum xsize) {
+  return mju_max(mag, mju_abs(bound)) + mjQP_XSCALE*mju_abs(q->norm[c])*xsize;
+}
+
+
+// size of x for the scale of tolerances: the largest element of the unconstrained minimizer,
+// plus the largest element of x times the condition number of the factorized Hessian
+static mjtNum qpSizeX(const mjQP* q, const mjtNum* x) {
+  mjtNum x0max = 0;
+  mjtNum xmax = 0;
+  for (int i=0; i < q->n; i++) {
+    x0max = mju_max(x0max, mju_abs(q->x0[i]));
+    xmax = mju_max(xmax, mju_abs(x[i]));
+  }
+  return x0max + q->cond*xmax;
+}
+
+
+// step along d from the feasible point x, if d has no curvature and decreases the objective
+//  return 0: d has curvature or does not decrease the objective
+//         1: step is the distance to the nearest bound that d approaches, of constraint
+//            block at its upper or lower bound
+//         2: d approaches no bound, the objective is unbounded
+//  bounds of soft constraints count, their penalty is quadratic
+//  d is the difference of x and another point, its rounding error scales with their size
+//  ignored constraints depend on the working set and do not change along d
+static int qpRay(const mjQP* q, const mjtNum* H, mjtNum hmax, const mjtNum* x, const mjtNum* d,
+                 mjtNum* step, int* block, int* upperblock) {
+  int n = q->n;
+  mjtNum dnorm = mju_norm(d, n);
+  if (dnorm == 0) {
+    return 0;
+  }
+
+  // no curvature: H*d = 0
+  mulSymVec(q->r, H, d, n);
+  for (int i=0; i < n; i++) {
+    if (mju_abs(q->r[i]) > mjQP_DIRTOL*hmax*dnorm) {
+      return 0;
+    }
+  }
+
+  // decrease: g'*d < 0
+  if (mju_dot(q->g, d, n) >= -mjQP_DIRTOL*mju_norm(q->g, n)*dnorm) {
+    return 0;
+  }
+
+  // size of the points that d is the difference of
+  mjtNum xmax = 0;
+  for (int i=0; i < n; i++) {
+    xmax = mju_max(xmax, mju_max(mju_abs(x[i]), mju_abs(x[i] - d[i])));
+  }
+
+  // nearest bound that is approached
+  int blocked = 0;
+  for (int c=0; c < q->nc; c++) {
+    if (q->norm[c] < 0) {
+      continue;
+    }
+    mjtNum lo, hi;
+    qpBounds(q, c, &lo, &hi);
+    const mjtNum* row = c < n ? NULL : q->A + (c-n)*n;
+    mjtNum rate = row ? mju_dot(row, d, n) : d[c];
+    mjtNum tol = (mjQP_DIRTOL*dnorm + mjQP_ROUND*xmax)*(row ? mju_norm(row, n) : 1);
+    int upper = hi < mjMAXVAL && rate > tol;
+    int lower = lo > -mjMAXVAL && rate < -tol;
+    if (!upper && !lower) {
+      continue;
+    }
+    mjtNum mag;
+    mjtNum val = qpValue(q, c, x, &mag);
+    mjtNum dist = mju_max(0, (upper ? hi - val : val - lo) / mju_abs(rate));
+    if (!blocked || dist < *step) {
+      *step = dist;
+      *block = c;
+      *upperblock = upper;
+    }
+    blocked = 1;
+  }
+
+  return blocked ? 1 : 2;
+}
+
+
+// proximal weight of a linear program for which a step g/prox has the given size
+static mjtNum qpWeight(const mjQP* q, mjtNum size) {
+  mjtNum gmax = 0;
+  for (int i=0; i < q->n; i++) {
+    gmax = mju_max(gmax, mju_abs(q->g[i]));
+  }
+  return (gmax > 0 && size > 0) ? gmax/size : 1;
+}
+
+
+// largest distance of a bound from the origin, 0 if there are no bounds
+static mjtNum qpSize(const mjQP* q) {
+  int n = q->n;
+  mjtNum size = 0;
+  for (int c=0; c < q->nc; c++) {
+    mjtNum lo, hi;
+    qpBounds(q, c, &lo, &hi);
+    mjtNum norm = c < n ? 1 : mju_norm(q->A + (c-n)*n, n);
+    if (norm == 0) {
+      continue;
+    }
+    if (hi < mjMAXVAL) {
+      size = mju_max(size, mju_abs(hi)/norm);
+    }
+    if (lo > -mjMAXVAL) {
+      size = mju_max(size, mju_abs(lo)/norm);
+    }
+  }
+  return size;
+}
+
+
+// change the proximal weight of a linear program, where L = sqrt(prox)*I
+//  rows of the working set and fixed multipliers scale, the factor of the working set is rebuilt
+static void qpReweight(mjQP* q, mjtNum prox) {
+  int n = q->n, k = q->nact;
+  mjtNum ratio = mju_sqrt(q->prox/prox);
+  q->prox = prox;
+  for (int i=0; i < n; i++) {
+    q->L[i*(n+1)] = mju_sqrt(prox);
+  }
+  mju_scl(q->fixed, q->fixed, ratio, n);
+
+  q->nact = 0;
+  q->nrigid = 0;
+  for (int i=0; i < k; i++) {
+    int c = q->ws[i];
+    mju_scl(q->row, q->M+i*n, ratio, n);
+    qpAppend(q, c, q->state[c], q->row, /*force=*/1);
+  }
+}
+
+
+// solve the quadratic program
+//   min 0.5*x'*H*x + x'*g  s.t.  lower <= x <= upper,  alower <= A*x <= aupper
+// with a dual active-set method, return number of active constraints or negative status
+int mju_QP(mjtNum* res, mjtNum* dual, int* active, mjtNum* work,
+           const mjtNum* H, const mjtNum* g, int n,
+           const mjtNum* lower, const mjtNum* upper,
+           const mjtNum* A, const mjtNum* alower, const mjtNum* aupper, int m,
+           const mjtNum* threshold, const mjtNum* compliance) {
+  // basic checks
+  if (n <= 0) {
+    mjERROR("problem size n must be positive");
+  }
+  if (m < 0 || (m > 0 && !A)) {
+    mjERROR("m must be non-negative and A must be given if m is positive");
+  }
+  if (!res || !H || !g) {
+    mjERROR("res, H and g must be given");
+  }
+  int nc = n + m;
+
+  // maximum size of the working set: independent hard constraints and all soft constraints
+  int kmax = nc;
+  if (!work) {
+    int nsoft = 0;
+    for (int c=0; c < nc && compliance; c++) {
+      nsoft += compliance[c] > 0;
+    }
+    kmax = mjMIN(nc, n + nsoft);
+  }
+
+  // allocate workspace if not given
+  mjtNum* alloc = NULL;
+  if (!work) {
+    size_t size = (size_t)n*n + (size_t)kmax*(n + kmax + 4) + 4*(size_t)nc + 5*(size_t)n;
+    alloc = (mjtNum*) mju_malloc(size*sizeof(mjtNum));
+    if (!alloc) {
+      mjERROR("could not allocate memory");
+    }
+    work = alloc;
+  }
+
+  // assign problem definition and carve workspace
+  mjQP q;
+  q.n = n;
+  q.m = m;
+  q.nc = nc;
+  q.kmax = kmax;
+  q.lower = lower;
+  q.upper = upper;
+  q.A = A;
+  q.alower = alower;
+  q.aupper = aupper;
+  q.threshold = threshold;
+  q.compliance = compliance;
+  q.nact = 0;
+  q.nrigid = 0;
+  q.nfixed = 0;
+  q.pivot2 = 0;
+  q.g = g;
+  q.prox = 0;
+  q.z = res;
+  q.L = work;             work += (size_t)n*n;
+  q.M = work;             work += (size_t)kmax*n;
+  q.C = work;             work += (size_t)kmax*kmax;
+  q.y = work;             work += kmax;
+  q.p = work;             work += kmax;
+  q.d = work;             work += kmax;
+  q.x0 = work;            work += n;
+  q.row = work;           work += n;
+  q.r = work;             work += n;
+  q.fixed = work;         work += n;
+  q.center = work;        work += n;
+  q.cx = work;            work += nc;
+  q.norm = work;          work += nc;
+  q.lam = work;           work += nc;
+  q.state = (int*) work;  work += nc;
+  q.ws = (int*) work;
+
+  // factorize H, only the lower triangle is read
+  mjtNum hmax = 0;
+  int linear = 1;
+  for (int i=0; i < n; i++) {
+    mju_copy(q.L+i*n, H+i*n, i+1);
+    hmax = mju_max(hmax, H[i*(n+1)]);
+    for (int j=0; j <= i; j++) {
+      linear = linear && H[i*n+j] == 0;
+    }
+  }
+  mjtNum mindiag = mjQP_SINGTOL*hmax;
+  int rank = hmax > 0 ? mju_cholFactor(q.L, n, mindiag) : 0;
+
+  // singular H, or with a pivot below the proximal weight: add a proximal term, to be iterated
+  // to convergence
+  if (rank < n && hmax > 0) {
+    q.prox = mjQP_PROX*hmax;
+    for (int i=0; i < n; i++) {
+      mju_copy(q.L+i*n, H+i*n, i+1);
+      q.L[i*(n+1)] += q.prox;
+    }
+
+    // pivots of a positive semidefinite H are now at least prox, up to rounding error
+    rank = mju_cholFactor(q.L, n, q.prox/2);
+  }
+
+  // linear program, H = 0: the first step is as long as the largest distance of a bound
+  if (linear) {
+    q.prox = qpWeight(&q, qpSize(&q));
+    mju_zero(q.L, n*n);
+    for (int i=0; i < n; i++) {
+      q.L[i*(n+1)] = mju_sqrt(q.prox);
+    }
+    rank = n;
+  }
+
+  // condition number of the factorized Hessian, from the squared pivots
+  mjtNum pivotmin = q.L[0]*q.L[0];
+  mjtNum pivotmax = pivotmin;
+  for (int i=1; i < n; i++) {
+    mjtNum pivot = q.L[i*(n+1)]*q.L[i*(n+1)];
+    pivotmin = mju_min(pivotmin, pivot);
+    pivotmax = mju_max(pivotmax, pivot);
+  }
+  q.cond = pivotmin > 0 ? pivotmax/pivotmin : 1;
+
+  // indefinite H
+  if (rank < n) {
+    mju_zero(res, n);
+    if (dual) mju_zero(dual, nc);
+    if (active) mju_zeroInt(active, nc);
+    mju_free(alloc);
+    return mjQP_NOT_PSD;
+  }
+
+  // row norms, initial state
+  int feasible = 1;
+  for (int c=0; c < nc; c++) {
+    q.norm[c] = c < n ? 1 : mju_norm(A+(c-n)*n, n);
+    q.lam[c] = 0;
+    q.state[c] = mjQP_INACTIVE;
+
+    // crossed bounds or hard zero row with bounds that exclude zero: infeasible
+    mjtNum lo, hi;
+    qpBounds(&q, c, &lo, &hi);
+    if (lo > hi || (q.norm[c] == 0 && !qpSoft(&q, c) && (lo > 0 || hi < 0))) {
+      feasible = 0;
+    }
+  }
+
+  // unconstrained minimizer, constraint values
+  mju_zero(q.center, n);
+  mju_zero(q.fixed, n);
+  qpCenter(&q);
+
+  // warmstart: add independent constraints to the working set with zero multipliers
+  for (int c=0; c < nc && active && feasible; c++) {
+    mjtNum lo, hi;
+    qpBounds(&q, c, &lo, &hi);
+    int isupper = active[c] > 0;
+    if (!active[c] || q.norm[c] == 0 || (isupper ? hi >= mjMAXVAL : lo <= -mjMAXVAL)) {
+      continue;
+    }
+    qpRow(&q, c, q.row);
+    qpAppend(&q, c, qpInitState(&q, c, isupper), q.row, /*force=*/0);
+  }
+
+  // main loop
+  int status = mjQP_MAX_ITER;
+  int maxiter = mjQP_ITERBASE + mjQP_ITERSCALE*nc;
+  int last = -1;
+  int laststate = mjQP_INACTIVE;
+  int proxiter = 0;
+  for (int iter=0; iter < maxiter && feasible; iter++) {
+    // stationary multipliers of the working set: solve K*y = -linear
+    for (int i=0; i < q.nact; i++) {
+      q.y[i] = -qpLinear(&q, i);
+    }
+    qpSolve(&q, q.y, /*transpose_only=*/0);
+
+    // largest step towards y that keeps multipliers within their ranges
+    mjtNum alpha = 1;
+    mjtNum bound = 0;
+    int block = -1;
+    int blockupper = 0;
+    for (int i=0; i < q.nact; i++) {
+      mjtNum lo, hi;
+      qpRange(&q, q.ws[i], q.state[q.ws[i]], &lo, &hi);
+      if (q.y[i] >= lo && q.y[i] <= hi) {
+        continue;
+      }
+      mjtNum lam = q.lam[q.ws[i]];
+      mjtNum end = q.y[i] < lo ? lo : hi;
+      mjtNum a = mju_clip((end - lam) / (q.y[i] - lam), 0, 1);
+      if (block < 0 || a < alpha) {
+        alpha = a;
+        bound = end;
+        block = i;
+        blockupper = q.y[i] > hi;
+      }
+    }
+
+    // blocked: take partial step, change state of blocking constraint
+    if (block >= 0) {
+      for (int i=0; i < q.nact; i++) {
+        q.lam[q.ws[i]] += alpha * (q.y[i] - q.lam[q.ws[i]]);
+      }
+      int c = q.ws[block];
+      q.lam[c] = bound;
+      qpTransition(&q, block, blockupper);
+
+      // the last change of state was reverted without progress: rounding error, ignore constraint
+      if (alpha == 0 && c == last && q.state[c] == laststate) {
+        q.norm[c] = -mju_abs(q.norm[c]);
+      }
+      last = -1;
+      continue;
+    }
+
+    // not blocked: take full step, update primal solution
+    for (int i=0; i < q.nact; i++) {
+      q.lam[q.ws[i]] = q.y[i];
+    }
+    qpPrimal(&q, res);
+
+    // find the largest violation of the optimality conditions
+    //  inactive constraint: violated bound
+    //  held constraint: violated bound or multiplier that holds a satisfied bound
+    int add = -1;
+    int addupper = 0;
+    int addsmall = 0;
+    mjtNum addviol = 0;
+    mjtNum maxviol = 0;
+    mjtNum xsize = qpSizeX(&q, res);
+    for (int c=0; c < nc; c++) {
+      int state = q.state[c];
+      int held = (state == mjQP_HELD || state == -mjQP_HELD);
+      if ((state != mjQP_INACTIVE && !held) || q.norm[c] == 0) {
+        continue;
+      }
+      mjtNum lo, hi;
+      qpBounds(&q, c, &lo, &hi);
+
+      // constraint value and its magnitude, the sum of absolute values of its terms
+      mjtNum mag;
+      mjtNum val = qpValue(&q, c, res, &mag);
+      mjtNum tol = held ? mjQP_DEPTOL : mjQP_FEASTOL;
+
+      // signed distance beyond the upper bound, or beyond the lower bound
+      mjtNum viol = 0;
+      mjtNum edge = 0;
+      int isupper = 0;
+      if (hi < mjMAXVAL && (state > 0 || (!held && val > hi))) {
+        viol = val - hi;
+        edge = hi;
+        isupper = 1;
+      } else if (lo > -mjMAXVAL && (state < 0 || (!held && val < lo))) {
+        viol = lo - val;
+        edge = lo;
+      }
+
+      // tolerances are relative to the larger magnitude of the value and of the bound
+      //  a fraction of the size of x keeps them above the rounding error of the solution
+      mjtNum scale = qpScale(&q, c, mag, edge, xsize);
+
+      // ignored: restore if the violation is no longer small
+      if (q.norm[c] < 0) {
+        if (mju_abs(viol) <= mjQP_DEPTOL*scale) {
+          continue;
+        }
+        q.norm[c] = -q.norm[c];
+      }
+
+      // within tolerance, or inactive and satisfied
+      if (mju_abs(viol) <= tol*scale || (!held && viol < 0)) {
+        continue;
+      }
+
+      if (mju_abs(viol) > maxviol*q.norm[c]) {
+        maxviol = mju_abs(viol) / q.norm[c];
+        addviol = viol;
+        addsmall = mju_abs(viol) <= mjQP_DEPTOL*scale;
+        add = c;
+        addupper = isupper;
+      }
+    }
+
+    // optimal with a proximal term: done if stationary without it, otherwise move the center
+    //  the proximal term adds prox*(x - center) to the gradient
+    if (add < 0 && q.prox) {
+      mjtNum change = 0;
+      mjtNum scale = 0;
+      for (int i=0; i < n; i++) {
+        change = mju_max(change, mju_abs(res[i] - q.center[i]));
+        scale = mju_max(scale, mju_abs(g[i]) + q.prox*mju_abs(res[i]));
+      }
+      if (q.prox*change > mjQP_PROXTOL*scale) {
+        // the step from the center decreases the objective without bound: unbounded
+        mjtNum step = 0;
+        int rayblock = -1;
+        int rayupper = 0;
+        mju_sub(q.row, res, q.center, n);
+        int ray = qpRay(&q, H, hmax, res, q.row, &step, &rayblock, &rayupper);
+        if (ray == 2) {
+          status = mjQP_UNBOUNDED;
+          break;
+        }
+
+        // the step is blocked by an inactive constraint at its bound: activate it
+        if (ray == 1 && step == 0 && q.state[rayblock] == mjQP_INACTIVE) {
+          add = rayblock;
+          addupper = rayupper;
+          addsmall = 1;
+          addviol = 0;
+        }
+
+        // iteration limit: accept a slowly converging sequence, fail if unbounded
+        else if (++proxiter >= mjQP_PROXITER) {
+          if (q.prox*change > mjQP_PROXSLOW*scale) {
+            break;
+          }
+        } else {
+          // move the center to the solution, and on to the nearest bound along the step
+          mju_copy(q.center, res, n);
+          if (ray == 1) {
+            mju_addToScl(q.center, q.row, step, n);
+          }
+
+          // linear program: keep a step as long as the center is large
+          if (linear) {
+            mjtNum size = 0;
+            for (int i=0; i < n; i++) {
+              size = mju_max(size, mju_abs(q.center[i]));
+            }
+            mjtNum prox = qpWeight(&q, size);
+            if (size > 0 && (prox > 10*q.prox || prox < q.prox/10)) {
+              qpReweight(&q, prox);
+            }
+          }
+
+          qpCenter(&q);
+          last = -1;
+          iter = -1;
+          continue;
+        }
+      }
+    }
+
+    // optimal: done
+    if (add < 0) {
+      status = 0;
+      for (int c=0; c < nc; c++) {
+        status += q.state[c] != mjQP_INACTIVE;
+      }
+      break;
+    }
+
+    // inactive: activate at the violated bound
+    mjtNum sign = addupper ? 1 : -1;
+    last = add;
+    laststate = q.state[add];
+    if (q.state[add] == mjQP_INACTIVE) {
+      // small violation of a dependent constraint: rounding error, ignore this constraint
+      qpRow(&q, add, q.row);
+      int state = qpInitState(&q, add, addupper);
+      if (addsmall && !qpYield(state)) {
+        if (!qpAppend(&q, add, state, q.row, /*force=*/0)) {
+          q.norm[add] = -q.norm[add];
+        }
+        continue;
+      }
+      feasible = qpAdd(&q, add, state, sign, addviol);
+    }
+
+    // held and violated: yield, multiplier remains fixed at the threshold
+    else if (addviol > 0) {
+      qpRow(&q, add, q.row);
+      q.lam[add] = 0;
+      qpAppend(&q, add, addupper ? mjQP_YIELD : -mjQP_YIELD, q.row, /*force=*/0);
+    }
+
+    // held and satisfied: reduce multiplier
+    else {
+      qpRow(&q, add, q.row);
+      qpFix(&q, q.row, q.lam[add], -1);
+      mjtNum lo, hi;
+      qpBounds(&q, add, &lo, &hi);
+      int state = lo == hi ? mjQP_EQUALITY : (addupper ? mjQP_RIGID : -mjQP_RIGID);
+      q.state[add] = mjQP_INACTIVE;
+      feasible = qpAdd(&q, add, state, -sign, -addviol);
+    }
+  }
+
+  // failure: report primal solution of the current multipliers
+  if (!feasible) {
+    status = mjQP_INFEASIBLE;
+  }
+  if (status < 0) {
+    qpPrimal(&q, res);
+  }
+
+  // copy outputs, equality and held states are reported as rigid with the sign of the multiplier
+  for (int c=0; c < nc; c++) {
+    int state = q.state[c];
+    if (dual) {
+      dual[c] = q.lam[c];
+      if (qpYield(state)) {
+        dual[c] += state > 0 ? qpThreshold(&q, c) : -qpThreshold(&q, c);
+      }
+    }
+    if (active) {
+      if (state == mjQP_EQUALITY || state == mjQP_HELD || state == -mjQP_HELD) {
+        state = q.lam[c] < 0 ? -mjQP_RIGID : mjQP_RIGID;
+      }
+      active[c] = state;
+    }
+  }
+
+  mju_free(alloc);
+  return status;
 }

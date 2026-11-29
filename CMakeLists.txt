@@ -157,6 +157,7 @@ if(NOT EMSCRIPTEN)
   add_subdirectory(plugin/actuator)
   add_subdirectory(plugin/sensor)
   add_subdirectory(plugin/sdf)
+  add_subdirectory(plugin/package_uri)
 endif()
 add_subdirectory(plugin/gmsh_decoder)
 add_subdirectory(plugin/obj_decoder)
@@ -166,6 +167,7 @@ add_subdirectory(src/engine)
 add_subdirectory(src/user)
 add_subdirectory(src/xml)
 add_subdirectory(src/xml/mjz)
+add_subdirectory(src/xml/mjdb)
 add_subdirectory(src/batch)
 
 add_subdirectory(src/render/noop)
@@ -199,6 +201,9 @@ target_compile_options(
           ${EXTRA_COMPILE_OPTIONS}
           ${MUJOCO_CXX_FLAGS}
 )
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC))
+  target_compile_options(mujoco PRIVATE -ffp-contract=off -fno-math-errno)
+endif()
 target_link_options(
   mujoco
   PRIVATE
@@ -370,6 +375,43 @@ if(NOT EMSCRIPTEN AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
                 "${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}ConfigVersion.cmake"
           DESTINATION ${CONFIG_PACKAGE_LOCATION}
   )
+
+  # Provide relocatable pkg-config metadata for shared Unix builds (static builds
+  # would also require linking unexported vendored dependencies).
+  get_target_property(_mujoco_library_type mujoco TYPE)
+  if(UNIX AND _mujoco_library_type STREQUAL "SHARED_LIBRARY")
+    if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+      set(MUJOCO_PC_PREFIX "${CMAKE_INSTALL_PREFIX}")
+      set(MUJOCO_PC_LIBDIR "${CMAKE_INSTALL_LIBDIR}")
+    else()
+      file(
+        RELATIVE_PATH
+        _mujoco_pc_prefix_rel
+        "/${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+        "/"
+      )
+      string(
+        REGEX
+        REPLACE "/$"
+                ""
+                _mujoco_pc_prefix_rel
+                "${_mujoco_pc_prefix_rel}"
+      )
+      set(MUJOCO_PC_PREFIX "\${pcfiledir}/${_mujoco_pc_prefix_rel}")
+      set(MUJOCO_PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+    endif()
+    if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+      set(MUJOCO_PC_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}")
+    else()
+      set(MUJOCO_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+    endif()
+    configure_file(cmake/mujoco.pc.in "${CMAKE_CURRENT_BINARY_DIR}/mujoco.pc" @ONLY)
+    install(
+      FILES "${CMAKE_CURRENT_BINARY_DIR}/mujoco.pc"
+      DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+      COMPONENT dev
+    )
+  endif()
 
   # Install also models into share folder.
   install(

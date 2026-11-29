@@ -233,6 +233,7 @@ inline constexpr mjXAttr kMeshAttrs[] = {
   {"normal", mjXAttr::kFloatVec, 1, true, false, true, false, (int)offsetof(mjsMesh, usernormal)},
   {"texcoord", mjXAttr::kFloatVec, 1, true, false, true, false, (int)offsetof(mjsMesh, usertexcoord)},
   {"face", mjXAttr::kIntVec, 1, true, false, true, false, (int)offsetof(mjsMesh, userface)},
+  {"facetexcoord", mjXAttr::kIntVec, 1, true, false, true, false, (int)offsetof(mjsMesh, userfacetexcoord)},
   {"refpos", mjXAttr::kDouble, 3, true, false, true, false, (int)offsetof(mjsMesh, refpos)},
   {"refquat", mjXAttr::kDouble, 4, true, false, true, false, (int)offsetof(mjsMesh, refquat)},
   {"scale", mjXAttr::kDouble, 3, true, false, false, false, (int)offsetof(mjsMesh, scale)},
@@ -367,7 +368,6 @@ inline constexpr mjXAttr kGeomAttrs[] = {
   {"mass", mjXAttr::kDouble, 1, true, false, false, true, (int)offsetof(mjsGeom, mass)},
   {"density", mjXAttr::kDouble, 1, true, false, false, true, (int)offsetof(mjsGeom, density)},
   {"shellinertia", mjXAttr::kEnum, 1, true, false, false, true, (int)offsetof(mjsGeom, typeinertia), bool_map, 2},
-  {"solmix", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsGeom, solmix)},
   {"solref", mjXAttr::kNum, mjNREF, false, false, false, false, (int)offsetof(mjsGeom, solref)},
   {"solimp", mjXAttr::kNum, mjNIMP, false, false, false, false, (int)offsetof(mjsGeom, solimp)},
   {"margin", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsGeom, margin)},
@@ -417,6 +417,7 @@ inline constexpr mjXAttr kCameraAttrs[] = {
   {"principal", mjXAttr::kFloat, 2, true, false, false, true, (int)offsetof(mjsCamera, principal_length)},
   {"principalpixel", mjXAttr::kFloat, 2, true, false, false, true, (int)offsetof(mjsCamera, principal_pixel)},
   {"sensorsize", mjXAttr::kFloat, 2, true, false, false, true, (int)offsetof(mjsCamera, sensor_size)},
+  {"distortion", mjXAttr::kFloat, mjNDISTCOEF, false, false, false, false, (int)offsetof(mjsCamera, distortion)},
   {"user", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsCamera, userdata)},
 };
 inline constexpr int kCameraAttrsN = sizeof(kCameraAttrs) / sizeof(kCameraAttrs[0]);
@@ -464,7 +465,6 @@ inline constexpr mjXAttr kFlexcomp_contactAttrs[] = {
   {"condim", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, condim)},
   {"priority", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, priority)},
   {"friction", mjXAttr::kDouble, 3, false, false, false, false, (int)offsetof(mjsFlex, friction)},
-  {"solmix", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, solmix)},
   {"solref", mjXAttr::kNum, mjNREF, false, false, false, false, (int)offsetof(mjsFlex, solref)},
   {"solimp", mjXAttr::kNum, mjNIMP, false, false, false, false, (int)offsetof(mjsFlex, solimp)},
   {"margin", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, margin)},

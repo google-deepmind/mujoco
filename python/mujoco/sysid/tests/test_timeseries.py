@@ -153,6 +153,15 @@ def test_interpolate_scalar(scalar_ts, method, expected):
   assert result[0] == pytest.approx(expected, abs=1e-5)
 
 
+def test_quintic_interpolation():
+  times = np.arange(7, dtype=float)
+  ts = TimeSeries(times, times**5)
+  np.testing.assert_allclose(
+      ts.interpolate([-1, 1.5, 3.5, 7], method="quintic"),
+      [0, 1.5**5, 3.5**5, 6**5],
+  )
+
+
 def test_interpolate_array(scalar_ts, multi_ts):
   """Interpolating at multiple times simultaneously works for scalar and multi-column data."""
   t_values = np.array([0.5, 1.5, 2.5, 3.5])
@@ -451,3 +460,32 @@ def test_state_mapping_ball_plus_hinge():
   </mujoco>
   """
   _verify_state_mapping(mujoco.MjModel.from_xml_string(xml))
+
+
+def test_compound_body_with_six_dofs_is_not_a_free_joint():
+  """A 6-DOF body made of slide/hinge joints is not mapped as a free body."""
+  xml = """
+  <mujoco>
+    <worldbody>
+      <body name="compound">
+        <joint name="x" type="slide" axis="1 0 0"/>
+        <joint name="y" type="slide" axis="0 1 0"/>
+        <joint name="z" type="slide" axis="0 0 1"/>
+        <joint name="rx" axis="1 0 0"/>
+        <joint name="ry" axis="0 1 0"/>
+        <joint name="rz" axis="0 0 1"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  """
+  model = mujoco.MjModel.from_xml_string(xml)
+  _verify_state_mapping(model)
+  qpos, qvel, _, _ = TimeSeries.compute_all_state_mappings(model)
+  assert "compound_qpos" not in qpos
+  assert "compound_qvel" not in qvel
+  np.testing.assert_array_equal(qpos["rz_qpos"][1], [5])
+  with pytest.raises(ValueError, match="Could not resolve"):
+    TimeSeries.from_names(
+        np.array([0.0]), np.zeros((1, 7)), model, ["compound_qpos"]
+    )

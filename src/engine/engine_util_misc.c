@@ -649,30 +649,12 @@ void mju_evalBasisArray(mjtNum* basis, const mjtNum x[3], int order) {
 //   returns: number of nodes per cell (order+1)^3
 int mju_cellLookup(const mjtNum coord[3], const int cellnum[3], int order, int cell,
                    mjtNum local[3], int* nodeindices) {
-  int cx = cellnum[0], cy = cellnum[1], cz = cellnum[2];
+  int cy = cellnum[1], cz = cellnum[2];
 
-  // find containing cell
-  int ci = (int)mju_floor(coord[0] * cx);
-  int cj = (int)mju_floor(coord[1] * cy);
-  int ck = (int)mju_floor(coord[2] * cz);
-  ci = mjMIN(ci, cx - 1); ci = mjMAX(ci, 0);
-  cj = mjMIN(cj, cy - 1); cj = mjMAX(cj, 0);
-  ck = mjMIN(ck, cz - 1); ck = mjMAX(ck, 0);
-
-  // if precomputed cell differs from natural cell, redirect and extrapolate within [-0.02, 1.02]
-  if (cell >= 0 && cell != ci * cy * cz + cj * cz + ck) {
-    ck = cell % cz;
-    cj = (cell / cz) % cy;
-    ci = cell / (cy * cz);
-    const mjtNum kMaxExtrap = 0.02;  // must match kSliverMargin in user_flexcomp.cc
-    local[0] = mju_clip(coord[0] * cx - ci, -kMaxExtrap, 1 + kMaxExtrap);
-    local[1] = mju_clip(coord[1] * cy - cj, -kMaxExtrap, 1 + kMaxExtrap);
-    local[2] = mju_clip(coord[2] * cz - ck, -kMaxExtrap, 1 + kMaxExtrap);
-  } else {
-    local[0] = mju_clip(coord[0] * cx - ci, 0, 1);
-    local[1] = mju_clip(coord[1] * cy - cj, 0, 1);
-    local[2] = mju_clip(coord[2] * cz - ck, 0, 1);
-  }
+  // find containing cell and local coordinates
+  int ijk[3];
+  mju_flexCellLocal(ijk, local, coord, cellnum, cell);
+  int ci = ijk[0], cj = ijk[1], ck = ijk[2];
 
   // build node indices for this cell
   if (nodeindices) {
@@ -698,6 +680,44 @@ int mju_cellLookup(const mjtNum coord[3], const int cellnum[3], int order, int c
 
   int npc = (order + 1) * (order + 1) * (order + 1);
   return npc;
+}
+
+
+// active cell of a point at [0,1]^3 parametric coordinates coord: its (clamped) natural cell if
+// that cell is not empty, otherwise the nearest non-empty cell (distance to the cell box in cell
+// units, first minimum in cell order); cellempty can be NULL (no empty cells)
+int mju_flexActiveCell(const mjtNum coord[3], const int cellnum[3], const mjtBool* cellempty) {
+  int cx = cellnum[0], cy = cellnum[1], cz = cellnum[2];
+  int ci = mjMAX(0, mjMIN(cx - 1, (int)mju_floor(coord[0] * cx)));
+  int cj = mjMAX(0, mjMIN(cy - 1, (int)mju_floor(coord[1] * cy)));
+  int ck = mjMAX(0, mjMIN(cz - 1, (int)mju_floor(coord[2] * cz)));
+  int cell = ci*cy*cz + cj*cz + ck;
+  if (!cellempty || !cellempty[cell]) {
+    return cell;
+  }
+
+  // nearest non-empty cell
+  mjtNum u[3] = {coord[0] * cx, coord[1] * cy, coord[2] * cz};
+  mjtNum best = mjMAXVAL;
+  for (int i=0; i < cx; i++) {
+    mjtNum dx = u[0] - mju_clip(u[0], i, i + 1);
+    for (int j=0; j < cy; j++) {
+      mjtNum dy = u[1] - mju_clip(u[1], j, j + 1);
+      for (int k=0; k < cz; k++) {
+        int c = i*cy*cz + j*cz + k;
+        if (cellempty[c]) {
+          continue;
+        }
+        mjtNum dz = u[2] - mju_clip(u[2], k, k + 1);
+        mjtNum dist2 = dx*dx + dy*dy + dz*dz;
+        if (dist2 < best) {
+          best = dist2;
+          cell = c;
+        }
+      }
+    }
+  }
+  return cell;
 }
 
 

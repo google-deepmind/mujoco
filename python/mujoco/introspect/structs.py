@@ -1104,6 +1104,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='number of shell fragment vertex ids in all flexes',
              ),
              StructFieldDecl(
+                 name='nflexcell',
+                 type=ValueType(name='mjtSize'),
+                 doc='number of finite cells in all interpolated flexes',
+             ),
+             StructFieldDecl(
                  name='nflextexcoord',
                  type=ValueType(name='mjtSize'),
                  doc='number of vertices with texture coordinates',
@@ -2197,14 +2202,6 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('ngeom',),
              ),
              StructFieldDecl(
-                 name='geom_solmix',
-                 type=PointerType(
-                     inner_type=ValueType(name='mjtNum'),
-                 ),
-                 doc='mixing coef for solref/imp in geom pair',
-                 array_extent=('ngeom',),
-             ),
-             StructFieldDecl(
                  name='geom_solref',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
@@ -2533,6 +2530,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('ncam', 4),
              ),
              StructFieldDecl(
+                 name='cam_distortion',
+                 type=PointerType(
+                     inner_type=ValueType(name='float'),
+                 ),
+                 doc='lens distortion coefficients',
+                 array_extent=('ncam', 'mjNDISTCOEF'),
+             ),
+             StructFieldDecl(
                  name='cam_user',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
@@ -2749,14 +2754,6 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('nflex',),
              ),
              StructFieldDecl(
-                 name='flex_solmix',
-                 type=PointerType(
-                     inner_type=ValueType(name='mjtNum'),
-                 ),
-                 doc='mix coef for solref/imp in contact pair',
-                 array_extent=('nflex',),
-             ),
-             StructFieldDecl(
                  name='flex_solref',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
@@ -2859,6 +2856,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='finite cell num per dimension',
                  array_extent=('nflex', 3),
+             ),
+             StructFieldDecl(
+                 name='flex_celladr',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='first cell address; -1: not interpolated',
+                 array_extent=('nflex',),
              ),
              StructFieldDecl(
                  name='flex_nodeadr',
@@ -3019,6 +3024,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='finite cell index for vertex; -1: none',
                  array_extent=('nflexvert',),
+             ),
+             StructFieldDecl(
+                 name='flex_cellempty',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtBool'),
+                 ),
+                 doc='is finite cell empty (pruned)',
+                 array_extent=('nflexcell',),
              ),
              StructFieldDecl(
                  name='flex_edge',
@@ -5497,14 +5510,6 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='friction of regularized cone, set by mj_makeConstraint',
              ),
              StructFieldDecl(
-                 name='H',
-                 type=ArrayType(
-                     inner_type=ValueType(name='mjtNum'),
-                     extents=(36,),
-                 ),
-                 doc='cone Hessian, set by mj_constraintUpdate',
-             ),
-             StructFieldDecl(
                  name='dim',
                  type=ValueType(name='int'),
                  doc='contact space dimensionality: 1, 3, 4 or 6',
@@ -6309,7 +6314,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
                  ),
-                 doc='flex contact multiplier',
+                 doc='weighted sum of flex contact multipliers',
                  array_extent=('nflexvert',),
              ),
              StructFieldDecl(
@@ -8229,11 +8234,6 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='one-sided friction coefficients: slide, roll, spin',
              ),
              StructFieldDecl(
-                 name='solmix',
-                 type=ValueType(name='double'),
-                 doc='solver mixing for contact pairs',
-             ),
-             StructFieldDecl(
                  name='solref',
                  type=ArrayType(
                      inner_type=ValueType(name='mjtNum'),
@@ -8584,6 +8584,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='principal point (pixel)',
              ),
              StructFieldDecl(
+                 name='distortion',
+                 type=ArrayType(
+                     inner_type=ValueType(name='float'),
+                     extents=(8,),
+                 ),
+                 doc='lens distortion coefficients',
+             ),
+             StructFieldDecl(
                  name='userdata',
                  type=PointerType(
                      inner_type=ValueType(name='mjDoubleVec'),
@@ -8771,11 +8779,6 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                      extents=(3,),
                  ),
                  doc='one-sided friction coefficients: slide, roll, spin',
-             ),
-             StructFieldDecl(
-                 name='solmix',
-                 type=ValueType(name='double'),
-                 doc='solver mixing for contact pairs',
              ),
              StructFieldDecl(
                  name='solref',
@@ -11085,6 +11088,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='flex_layer',
                  type=ValueType(name='int'),
                  doc='element layer to be visualized for 3D flex',
+             ),
+             StructFieldDecl(
+                 name='offset',
+                 type=ArrayType(
+                     inner_type=ValueType(name='float'),
+                     extents=(3,),
+                 ),
+                 doc='offset added to rendered positions',
              ),
          ),
      )),

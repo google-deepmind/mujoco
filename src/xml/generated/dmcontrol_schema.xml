@@ -348,7 +348,6 @@
                 <attribute name="mass" type="float"/>
                 <attribute name="density" type="float" default="1000"/>
                 <attribute name="shellinertia" type="keyword" valid_values="false true"/>
-                <attribute name="solmix" type="float" default="1"/>
                 <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                 <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                 <attribute name="margin" type="float"/>
@@ -392,7 +391,7 @@
             </element>
             <element name="camera">
               <attributes>
-                <attribute name="projection" type="keyword" valid_values="perspective orthographic"/>
+                <attribute name="projection" type="keyword" valid_values="perspective orthographic fisheye"/>
                 <attribute name="fovy" type="float" default="45"/>
                 <attribute name="ipd" type="float" default="0.068"/>
                 <attribute name="resolution" type="array" array_type="int" array_size="2" default="1 1"/>
@@ -409,6 +408,7 @@
                 <attribute name="principal" type="array" array_type="float" array_size="2"/>
                 <attribute name="principalpixel" type="array" array_type="float" array_size="2"/>
                 <attribute name="sensorsize" type="array" array_type="float" array_size="2"/>
+                <attribute name="distortion" type="array" array_type="float" array_size="8"/>
                 <attribute name="user" type="array" array_type="float"/>
               </attributes>
             </element>
@@ -772,7 +772,6 @@
             <attribute name="mass" type="float"/>
             <attribute name="density" type="float" default="1000"/>
             <attribute name="shellinertia" type="keyword" valid_values="false true"/>
-            <attribute name="solmix" type="float" default="1"/>
             <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
             <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
             <attribute name="margin" type="float"/>
@@ -816,7 +815,7 @@
         </element>
         <element name="camera">
           <attributes>
-            <attribute name="projection" type="keyword" valid_values="perspective orthographic"/>
+            <attribute name="projection" type="keyword" valid_values="perspective orthographic fisheye"/>
             <attribute name="fovy" type="float" default="45"/>
             <attribute name="ipd" type="float" default="0.068"/>
             <attribute name="resolution" type="array" array_type="int" array_size="2" default="1 1"/>
@@ -833,6 +832,7 @@
             <attribute name="principal" type="array" array_type="float" array_size="2"/>
             <attribute name="principalpixel" type="array" array_type="float" array_size="2"/>
             <attribute name="sensorsize" type="array" array_type="float" array_size="2"/>
+            <attribute name="distortion" type="array" array_type="float" array_size="8"/>
             <attribute name="user" type="array" array_type="float"/>
           </attributes>
         </element>
@@ -1142,6 +1142,7 @@
             <attribute name="normal" type="array" array_type="float"/>
             <attribute name="texcoord" type="array" array_type="float"/>
             <attribute name="face" type="array" array_type="int"/>
+            <attribute name="facetexcoord" type="array" array_type="int"/>
             <attribute name="refpos" type="array" array_type="float" array_size="3"/>
             <attribute name="refquat" type="array" array_type="float" array_size="4" default="1 0 0 0"/>
             <attribute name="scale" type="array" array_type="float" array_size="3" default="1 1 1"/>
@@ -1345,7 +1346,6 @@
                 <attribute name="mass" type="float"/>
                 <attribute name="density" type="float" default="1000"/>
                 <attribute name="shellinertia" type="keyword" valid_values="false true"/>
-                <attribute name="solmix" type="float" default="1"/>
                 <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                 <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                 <attribute name="margin" type="float"/>
@@ -1409,7 +1409,7 @@
               <attributes>
                 <attribute name="name" type="identifier"/>
                 <attribute name="class" type="reference" reference_namespace="default"/>
-                <attribute name="projection" type="keyword" valid_values="perspective orthographic"/>
+                <attribute name="projection" type="keyword" valid_values="perspective orthographic fisheye"/>
                 <attribute name="fovy" type="float" default="45"/>
                 <attribute name="ipd" type="float" default="0.068"/>
                 <attribute name="resolution" type="array" array_type="int" array_size="2" default="1 1"/>
@@ -1427,6 +1427,7 @@
                 <attribute name="principal" type="array" array_type="float" array_size="2"/>
                 <attribute name="principalpixel" type="array" array_type="float" array_size="2"/>
                 <attribute name="sensorsize" type="array" array_type="float" array_size="2"/>
+                <attribute name="distortion" type="array" array_type="float" array_size="8"/>
                 <attribute name="user" type="array" array_type="float"/>
               </attributes>
             </element>
@@ -1530,7 +1531,6 @@
                     <attribute name="condim" type="int" default="3"/>
                     <attribute name="priority" type="int"/>
                     <attribute name="friction" type="array" array_type="float" array_size="3" default="1 0.005 0.0001"/>
-                    <attribute name="solmix" type="float" default="1"/>
                     <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                     <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                     <attribute name="margin" type="float"/>
@@ -1582,7 +1582,6 @@
             <attribute name="mass" type="float"/>
             <attribute name="density" type="float" default="1000"/>
             <attribute name="shellinertia" type="keyword" valid_values="false true"/>
-            <attribute name="solmix" type="float" default="1"/>
             <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
             <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
             <attribute name="margin" type="float"/>
@@ -1646,7 +1645,7 @@
           <attributes>
             <attribute name="name" type="identifier"/>
             <attribute name="class" type="reference" reference_namespace="default"/>
-            <attribute name="projection" type="keyword" valid_values="perspective orthographic"/>
+            <attribute name="projection" type="keyword" valid_values="perspective orthographic fisheye"/>
             <attribute name="fovy" type="float" default="45"/>
             <attribute name="ipd" type="float" default="0.068"/>
             <attribute name="resolution" type="array" array_type="int" array_size="2" default="1 1"/>
@@ -1664,6 +1663,7 @@
             <attribute name="principal" type="array" array_type="float" array_size="2"/>
             <attribute name="principalpixel" type="array" array_type="float" array_size="2"/>
             <attribute name="sensorsize" type="array" array_type="float" array_size="2"/>
+            <attribute name="distortion" type="array" array_type="float" array_size="8"/>
             <attribute name="user" type="array" array_type="float"/>
           </attributes>
         </element>
@@ -1753,7 +1753,6 @@
                 <attribute name="condim" type="int" default="3"/>
                 <attribute name="priority" type="int"/>
                 <attribute name="friction" type="array" array_type="float" array_size="3" default="1 0.005 0.0001"/>
-                <attribute name="solmix" type="float" default="1"/>
                 <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                 <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                 <attribute name="margin" type="float"/>
@@ -1818,7 +1817,6 @@
                 <attribute name="condim" type="int" default="3"/>
                 <attribute name="priority" type="int"/>
                 <attribute name="friction" type="array" array_type="float" array_size="3" default="1 0.005 0.0001"/>
-                <attribute name="solmix" type="float" default="1"/>
                 <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                 <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                 <attribute name="margin" type="float"/>

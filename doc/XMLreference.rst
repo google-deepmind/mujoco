@@ -770,9 +770,10 @@ from its default.
    combined with the ``fwdinv`` or ``sleep`` flags. It applies model-wide: every flex the mode supports has its contact
    solved this way. Contacts between two supported flexes, and between a supported flex and a static plane, sphere,
    capsule, box or mesh, are resolved by the mode and the collision pipeline does not generate them; contacts with
-   moving bodies and with the other geom types keep their constraint rows. The pairs the mode resolves are
-   frictionless: they carry normal forces only, and the friction parameters of the flexes and geoms involved do not
-   apply to them.
+   moving bodies and with the other geom types keep their constraint rows. Pairs with combined ``condim >= 3`` carry
+   isotropic lagged Coulomb sliding friction using the pair's first ``friction`` coefficient (regularized below
+   ``1e-3`` m/s and evaluated from the normal load and slip velocity at the start of the step); ``condim="1"`` keeps a
+   pair frictionless, and torsional and rolling friction are not modelled.
    The usual collision filtering applies to the pairs the mode resolves: none with the ``contact`` flag disabled, the
    contype/conaffinity rule of contact :ref:`selection<coSelection>` between a flex and a geom or between two flexes,
    and each flex's ``selfcollide`` for its self-contact. A pinned flex vertex may ride a static body or a body reached
@@ -856,7 +857,9 @@ has any effect. The settings here are global and apply to the entire model.
 
 :at:`strippath`: :at-val:`[false, true], "false"`
    When this attribute is "true", the parser will remove any path information in file names specified in the model. This
-   is useful for loading models created on a different system using a different directory structure.
+   is useful for loading models created on a different system using a different directory structure. File names that
+   match a registered :ref:`resource provider<exProvider>` (for example ``custom://path/to/file.obj``) are not
+   filesystem paths and are left untouched, so the provider receives the full name.
 
 .. _compiler-coordinate:
 
@@ -1520,15 +1523,21 @@ The full list of processing steps applied by the compiler to each mesh is as fol
 
 .. _asset-mesh-texcoord:
 
-:at:`texcoord`: :at-val:`real(2*nvert), optional`
-   Vertex 2D texture coordinates, which are numbers between 0 and 1. If specified, the number of texture coordinate
-   pairs must equal the number of vertices.
+:at:`texcoord`: :at-val:`real(2*ntexcoord), optional`
+   2D texture coordinates, which are numbers between 0 and 1. If :at:`facetexcoord` is omitted, the number of texture
+   coordinate pairs must equal the number of vertices.
 
 .. _asset-mesh-face:
 
 :at:`face`: :at-val:`int(3*nface), optional`
    Faces of the mesh. Each face is a sequence of 3 vertex indices, in counter-clockwise order. The indices must be
    integers between 0 and nvert-1.
+
+.. _asset-mesh-facetexcoord:
+
+:at:`facetexcoord`: :at-val:`int(3*nface), optional`
+   Texture coordinate indices for each face corner, corresponding to :at:`face`. Each index must be an integer between
+   0 and ntexcoord-1. If omitted, texture coordinates are assumed to be per-vertex and indexed by :at:`face`.
 
 .. _asset-mesh-refpos:
 
@@ -2020,8 +2029,8 @@ Only ``image/png`` and ``image/ktx`` are supported.
 :at:`mark`: :at-val:`[none, edge, cross, random], "none"`
    Procedural textures can be marked with the markrgb color, on top of the colors determined by the builtin type. "edge"
    means that the edges of all texture images are marked. "cross" means that a cross is marked in the middle of each
-   image. "random" means that randomly chosen pixels are marked. All markings are one-pixel wide, thus the markings
-   appear larger and more diffuse on smaller textures.
+   image. "random" means that randomly chosen pixels are marked. All markings are either one or two pixels wide, thus
+   the markings may appear larger and more diffuse on smaller textures.
 
 .. _asset-texture-markrgb:
 
@@ -2892,7 +2901,7 @@ helps clarify the role of bodies and geoms in MuJoCo.
 
 :at:`priority`: :at-val:`int, "0"`
    The geom priority determines how the properties of two colliding geoms are combined to form the properties of the
-   contact. This interacts with the solmix attribute. See :ref:`CContact`.
+   contact. See :ref:`CContact`.
 
 .. _body-geom-size:
 
@@ -2960,7 +2969,7 @@ helps clarify the role of bodies and geoms in MuJoCo.
    Contact friction parameters for dynamically generated contact pairs. The first number is the sliding friction, acting
    along both axes of the tangent plane. The second number is the torsional friction, acting around the contact normal.
    The third number is the rolling friction, acting around both axes of the tangent plane. The friction parameters for
-   the contact pair are combined depending on the solmix and priority attributes, as explained in :ref:`Contact
+   the contact pair are combined depending on the priority attribute, as explained in :ref:`Contact
    parameters <CContact>`. See the general :ref:`Contact<coContact>` section for descriptions of the semantics of this
    attribute.
 
@@ -2988,12 +2997,6 @@ helps clarify the role of bodies and geoms in MuJoCo.
    :at:`density` is interpreted as surface rather than volumetric density. This attribute only applies to primitive
    geoms and is ignored for meshes. Surface inertia for meshes can be specified by setting the
    :ref:`asset/mesh/inertia<asset-mesh-inertia>` attribute to :at-val:`"shell"`.
-
-.. _body-geom-solmix:
-
-:at:`solmix`: :at-val:`real, "1"`
-   This attribute specifies the weight used for averaging of contact parameters, and interacts with the priority
-   attribute. See :ref:`CContact`.
 
 .. _body-geom-solref:
 
@@ -3344,9 +3347,15 @@ and the +Y axis points up. Thus the frame position and orientation are the key a
 
 .. _body-camera-projection:
 
-:at:`projection`: :at-val:`[perspective, orthographic], "perspective"`
-   Whether the camera uses a perspective (the default) or orthographic projection. Setting this
-   attribute to "orthographic" changes the semantic of the :ref:`fovy<body-camera-fovy>` attribute, see below.
+:at:`projection`: :at-val:`[perspective, orthographic, fisheye], "perspective"`
+   Projection model of the camera:
+
+   - :at-val:`perspective`: Standard pinhole projection, optionally with lens distortion; see
+     :ref:`distortion<body-camera-distortion>`.
+   - :at-val:`orthographic`: Orthographic projection. Setting this attribute to "orthographic" changes the semantics of
+     the :ref:`fovy<body-camera-fovy>` attribute, see below. Non-zero :ref:`distortion<body-camera-distortion>` is not
+     supported.
+   - :at-val:`fisheye`: Kannala-Brandt fisheye projection; see :ref:`distortion<body-camera-distortion>`.
 
 .. _body-camera-fovy:
 
@@ -3355,7 +3364,11 @@ and the +Y axis points up. Thus the frame position and orientation are the key a
    degrees, regardless of the global :ref:`compiler/angle <compiler-angle>` setting. If the camera uses an orthographic
    projection, the field-of-view is expressed in units of length; note that in this case the default of 45 is too large
    for most scenes and should likely be reduced. In either case, the horizontal field of view is computed automatically
-   given the window size and the vertical field of view.
+   given the window size and the vertical field of view. When :ref:`projection<body-camera-projection>` is
+   :at-val:`fisheye` or :ref:`distortion<body-camera-distortion>` is non-zero, :at:`fovy` sets the pinhole focal length
+   applied to distorted normalized coordinates rather than the actual optical field of view. Specifying
+   :ref:`sensorsize<body-camera-sensorsize>` with :ref:`focal<body-camera-focal>` or
+   :ref:`focalpixel<body-camera-focalpixel>` is recommended for fisheye cameras.
 
 .. _body-camera-resolution:
 
@@ -3399,6 +3412,49 @@ and the +Y axis points up. Thus the frame position and orientation are the key a
    Offset of the principal point (optical axis intersection with the image plane) from the image center. If both are
    specified, the pixel value is used. At zero offset, the rendered image is centered on the camera's negative Z axis,
    as in a standard pinhole camera model.
+
+.. _body-camera-distortion:
+
+:at:`distortion`: :at-val:`real(mjNDISTCOEF), "0 0 ..."`
+   Lens distortion coefficients for the camera's :ref:`projection<body-camera-projection>` model. Up to
+   ``mjNDISTCOEF`` = 8 values can be given; unspecified trailing values default to 0, or inherit from the default class
+   if one is set. Pass explicit trailing zeros to clear inherited coefficients. Coefficient ordering matches OpenCV's
+   ``distCoeffs`` and ``cv::fisheye`` ``D`` vectors so OpenCV calibration output can be pasted in directly:
+
+   - For :at-val:`perspective`, these are the Brown-Conrady radial-tangential coefficients with OpenCV's rational
+     extension ``k1 k2 p1 p2 k3 k4 k5 k6``; all zeros gives a standard pinhole camera. For undistorted normalized
+     pinhole coordinates :math:`(x, y)` with :math:`r^2 = x^2 + y^2`, the distorted coordinates are:
+
+     .. math::
+
+        \begin{aligned}
+        s   &= \frac{1 + k_1 r^2 + k_2 r^4 + k_3 r^6}{1 + k_4 r^2 + k_5 r^4 + k_6 r^6} \\
+        x_d &= s x + 2 p_1 x y + p_2 (r^2 + 2 x^2) \\
+        y_d &= s y + p_1 (r^2 + 2 y^2) + 2 p_2 x y
+        \end{aligned}
+
+     See `OpenCV calib3d <https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html>`__ and
+     `Distortion (optics) <https://en.wikipedia.org/wiki/Distortion_(optics)>`__.
+   - For :at-val:`fisheye`, these are the Kannala-Brandt coefficients ``k1 k2 k3 k4``; all zeros gives an ideal
+     equidistant fisheye. A ray at angle :math:`\theta` from the optical axis is imaged at distorted normalized radius:
+
+     .. math::
+
+        \theta_d = \theta (1 + k_1 \theta^2 + k_2 \theta^4 + k_3 \theta^6 + k_4 \theta^8)
+
+     See `OpenCV cv::fisheye <https://docs.opencv.org/4.x/db/d58/group__calib3d__fisheye.html>`__ and
+     `Kannala & Brandt (TPAMI 2006) <https://doi.org/10.1109/TPAMI.2006.153>`__.
+   - For :at-val:`orthographic`, non-zero coefficients are not allowed.
+
+   For both distorted :at-val:`perspective` and :at-val:`fisheye` cameras, :ref:`sensorsize<body-camera-sensorsize>`,
+   :ref:`focal<body-camera-focal>`, :ref:`principal<body-camera-principal>`, and :ref:`fovy<body-camera-fovy>` map
+   *distorted* normalized image coordinates :math:`(x_d, y_d)` to pixels, as in OpenCV. Note that OpenCV's principal
+   point :math:`(c_x, c_y)` is measured in pixels from the center of the top-left pixel with :math:`y` pointing down, so
+   for an image of width :math:`W` and height :math:`H`, :at:`principalpixel` = :math:`((W-1)/2 - c_x, (H-1)/2 - c_y)`.
+
+   Lens distortion is currently ignored by the classic OpenGL renderer and by camera sensors, and attaching a
+   :ref:`rangefinder<sensor-rangefinder>` or :ref:`camprojection<sensor-camprojection>` sensor to a :at-val:`fisheye`
+   camera is rejected at compile time. Support will be provided by the Filament and MuJoCo Warp renderers.
 
 .. _body-camera-ipd:
 
@@ -3931,7 +3987,6 @@ saving the XML:
 .. _flexcomp-contact-condim:
 .. _flexcomp-contact-priority:
 .. _flexcomp-contact-friction:
-.. _flexcomp-contact-solmix:
 .. _flexcomp-contact-solref:
 .. _flexcomp-contact-solimp:
 .. _flexcomp-contact-margin:
@@ -3940,7 +3995,7 @@ saving the XML:
 
 .. |body/flexcomp/contact attrib list| replace::
    :at:`internal`, :at:`selfcollide`, :at:`activelayers`, :at:`contype`, :at:`conaffinity`, :at:`condim`,
-   :at:`priority`, :at:`friction`, :at:`solmix`, :at:`solimp`, :at:`margin`, :at:`gap`
+   :at:`priority`, :at:`friction`, :at:`solimp`, :at:`margin`, :at:`gap`
 
 |body/flexcomp/contact attrib list|
    Same as in :ref:`flex/contact<flex-contact>`. All attributes are passed through to the automatically-generated flex.
@@ -4621,9 +4676,8 @@ A vertex or node pinned to a moving body follows that body's motion and applies 
 body. **Newton** is fastest when every vertex and node is fixed or sits on a body with three slide joints along the
 world axes: their stiffness is then assembled as 3x3 vertex blocks. Once any flex in the model has another kind of
 attachment, the stiffness of all its flexes is pulled back through the attachment Jacobians, which costs more per step.
-MuJoCo Warp does not yet support articulated attachments with **Newton**; use **CG** there. Mocap attachments are not
-supported for non-rigid flexes with elasticity because mocap poses do not provide velocities for elastic damping,
-except for 1D flexes with zero :ref:`damping<flex-elasticity-damping>`.
+Mocap attachments are not supported for non-rigid flexes with elasticity because mocap poses do not provide velocities
+for elastic damping, except for 1D flexes with zero :ref:`damping<flex-elasticity-damping>`.
 
 .. _flex-elasticity-young:
 
@@ -4758,7 +4812,6 @@ extensions specific to flexes.
 .. _flex-contact-condim:
 .. _flex-contact-priority:
 .. _flex-contact-friction:
-.. _flex-contact-solmix:
 .. _flex-contact-solref:
 .. _flex-contact-solimp:
 .. _flex-contact-margin:
@@ -4766,7 +4819,7 @@ extensions specific to flexes.
 
 .. |deformable/flex/contact attrib list| replace::
    :at:`contype`, :at:`conaffinity`, :at:`condim`, :at:`priority`, :at:`friction`,
-   :at:`solmix`, :at:`solref`, :at:`solimp`, :at:`margin`, :at:`gap`
+   :at:`solref`, :at:`solimp`, :at:`margin`, :at:`gap`
 
 |deformable/flex/contact attrib list|
    Same meaning as regular :ref:`geom <body-geom>` attributes.
@@ -4775,13 +4828,15 @@ extensions specific to flexes.
 
 :at:`passive`: :at-val:`[true, false], "false"`
    When enabled, contact of this flex with another flex, with itself, or with static geometry is not added to the
-   contact solver and is instead applied as a passive normal force. Contact with a body that can move is left on the
+   contact solver and is instead applied as a passive force. Contact with a body that can move is left on the
    constraint solver.
 
-   Friction is not modelled on this path: every passive contact is frictionless (condim 1) regardless of the
-   specified condim, and the force is purely normal. A flex therefore slides freely over static geometry, so a cloth
-   will not stay draped over a fixed shape and will not come to rest on a slope. Where friction matters more than
-   non-penetration, leave this option off.
+   Contacts with ``condim >= 3`` include isotropic lagged Coulomb sliding friction using the pair's first ``friction``
+   coefficient, integrated implicitly as viscous damping regularized below ``1e-3`` m/s from the normal penalty force
+   and slip velocity at the start of the step (skipping contacts on first impact). Because static friction is
+   approximated by viscous regularization, sustained tangential load produces slow creep on the order of ``1 mm/s``;
+   set ``condim="1"`` for frictionless contacts, or leave this option off when exact dry stiction or torsional/rolling
+   friction is required.
 
    The force is a penalty on penetration depth whose stiffness is chosen as a natural frequency scaled by the
    participating vertex mass (or for interpolated flexes, the effective cage node mass at the contact point scaled by
@@ -9675,19 +9730,24 @@ is effectively a miscellaneous subsection.
 .. _visual-global-orthographic:
 
 :at:`orthographic`: :at-val:`[false, true], "false"`
-   Whether the free camera uses a perspective projection (the default) or an orthographic projection. Setting this
-   attribute changes the semantic of the :ref:`global/fovy<visual-global-fovy>` attribute, see below.
+   Whether the free camera defaults to a perspective projection (the default) or an orthographic projection. The eye
+   of an orthographic free or tracking camera is placed behind the model, using :ref:`statistic/center
+   <statistic-center>` and :ref:`statistic/extent<statistic-extent>`, so that zooming in does not clip it. Objects that
+   move far from both the model center and the lookat point can still end up behind the eye and be clipped.
 
 .. _visual-global-fovy:
 
 :at:`fovy`: :at-val:`real, "45"`
-   This attribute specifies the vertical field of view of the free camera, i.e., the camera that is always available in
-   the visualizer even if no cameras are explicitly defined in the model. If the camera uses a perspective projection,
-   the field-of-view is expressed in degrees, regardless of the global :ref:`compiler/angle <compiler-angle>` setting.
-   If the camera uses an orthographic projection, the field-of-view is expressed in units of length; note that in this
-   case the default of 45 is too large for most scenes and should likely be reduced. In either case, the horizontal
-   field of view is computed automatically given the window size and the vertical field of view. The same convention
-   applies to the :ref:`camera/fovy <body-camera-fovy>` attribute.
+   This attribute specifies the vertical field of view of the free camera (and tracking camera), i.e., the camera that
+   is always available in the visualizer even if no cameras are explicitly defined in the model. In perspective
+   projection it is the vertical opening angle in degrees (regardless of the global :ref:`compiler/angle
+   <compiler-angle>` setting). In orthographic projection the vertical view height (the distance between the top and
+   bottom frustum planes, in units of length) is computed from :at:`fovy` and the camera's distance to the lookat point
+   so it matches the perspective view height at the lookat point; in the visualizer UI, the field of view control
+   displays and edits this distance in units of length. In either projection, the horizontal field of view is computed
+   automatically from the viewport aspect ratio and the vertical field of view. For modeled cameras defined in the
+   model, see :ref:`camera/fovy <body-camera-fovy>` (where orthographic :at:`fovy` is specified directly in units of
+   length).
 
 .. _visual-global-ipd:
 
@@ -10371,8 +10431,6 @@ if omitted.
 
 .. _default-geom-shellinertia:
 
-.. _default-geom-solmix:
-
 .. _default-geom-solref:
 
 .. _default-geom-solimp:
@@ -10489,6 +10547,8 @@ if omitted.
 .. _default-camera-principalpixel:
 
 .. _default-camera-sensorsize:
+
+.. _default-camera-distortion:
 
 .. _default-camera:
 

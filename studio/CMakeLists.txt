@@ -25,6 +25,7 @@ include(third_party_deps/sdl2)
 set(MUJOCO_STUDIO_PLATFORM_TARGET_NAME mujoco_studio_platform)
 
 add_library(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME} STATIC)
+target_compile_options(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME} PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
 
 target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
     PRIVATE
@@ -36,6 +37,9 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         io/resources.h
         render/model_scene.cc
         render/model_scene.h
+        sim/batch_view.h
+        sim/batched_model.cc
+        sim/batched_model.h
         sim/model_holder.cc
         sim/model_holder.h
         sim/sim_history.cc
@@ -46,6 +50,8 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         sim/step_control.h
         ux/camera_control.cc
         ux/camera_control.h
+        ux/clipboard.cc
+        ux/clipboard.h
         ux/console.cc
         ux/console.h
         ux/enum_utils.h
@@ -68,8 +74,12 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         ux/plugin.h
         ux/spec_editor.cc
         ux/spec_editor.h
+        ux/status_bar.cc
+        ux/status_bar.h
         ux/theme.cc
         ux/theme.h
+        ux/touch_gesture.cc
+        ux/touch_gesture.h
         ux/well_tempered.h
 )
 
@@ -155,6 +165,12 @@ function(configure_studio_target TARGET_NAME)
             ${PROJECT_SOURCE_DIR}/include
             ${PROJECT_SOURCE_DIR}/src
     )
+    target_compile_options(${TARGET_NAME} PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+    if(APPLE AND DEFINED MUJOCO_MACOSX_VERSION_MIN)
+        # Omit -Wl,-no_weak_imports: Filament and SDL2 use guarded @available(...)
+        # checks that emit weak references (__availability_version_check, _dispatch_once_f).
+        target_link_options(${TARGET_NAME} PRIVATE -mmacosx-version-min=${MUJOCO_MACOSX_VERSION_MIN})
+    endif()
 
     if (WIN32)
         target_compile_definitions(${TARGET_NAME}
@@ -237,6 +253,9 @@ if(NOT EMSCRIPTEN)
             PRE_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco_studio.ico
                     ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+        add_custom_command(
+            TARGET mujoco_studio
             POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E rm ${CMAKE_CURRENT_SOURCE_DIR}/mujoco_studio.ico
         )

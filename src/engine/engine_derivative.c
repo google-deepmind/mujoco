@@ -15,6 +15,7 @@
 #include "engine/engine_derivative.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmacro.h>
@@ -891,89 +892,185 @@ int mjd_freeMhat(const mjModel* m, const mjData* d, int jnt, mjtNum h, mjtNum A[
 }
 
 
-// can this free rigid subtree take the local gyroscopic treatment under discrete:
-// its rows of the solve must be decoupled -- no constraint Jacobian support, no flex
-// CSR row, no tendon or actuator metric terms on its 6 dofs. Structural: reads the
-// constraint Jacobian, valid from mj_makeConstraint on
-int mjd_freeGyroPossible(const mjModel* m, const mjData* d, int jnt) {
-  int adr = m->jnt_dofadr[jnt];
-  if (m->jnt_type[jnt] != mjJNT_FREE || !mj_isFreeBody(m, m->jnt_bodyid[jnt])) {
+// collect awake free rigid subtrees that can take the local gyroscopic treatment under discrete:
+// their rows of the solve must be decoupled -- no constraint Jacobian support, no flex
+// CSR row, no tendon or actuator metric terms on their 6 dofs. Structural: reads the
+// constraint Jacobian, valid from mj_makeConstraint on. Writes joint indices into jnts
+// (capacity m->ntree) and returns the count
+int mjd_freeGyroJoints(const mjModel* m, mjData* d, int* jnts) {
+  int ntree = m->ntree;
+  if (!ntree) {
     return 0;
   }
-  for (int r=0; r < 6; r++) {
-    if (d->nefmK && d->efm_K_rownnz[adr+r]) {
-      return 0;
+
+  const int* dof_treeid = m->dof_treeid;
+  const int* jnt_dofadr = m->jnt_dofadr;
+
+  // collect awake standalone free rigid subtrees without flex CSR rows
+  int ncand = 0;
+  for (int j=0; j < m->njnt; j++) {
+    if (m->jnt_type[j] != mjJNT_FREE || !mj_isFreeBody(m, m->jnt_bodyid[j])) {
+      continue;
     }
+    int adr = jnt_dofadr[j];
+    if (!d->tree_awake[dof_treeid[adr]]) {
+      continue;
+    }
+    if (d->nefmK) {
+      int has_K = 0;
+      for (int r=0; r < 6; r++) {
+        if (d->efm_K_rownnz[adr+r]) {
+          has_K = 1;
+          break;
+        }
+      }
+      if (has_K) {
+        continue;
+      }
+    }
+    jnts[ncand++] = j;
   }
 
-  // Matrix-free flex attachments can couple this free body without any CSR or constraint row.
-  int tree = m->body_treeid[m->jnt_bodyid[jnt]];
-  for (int f=0; f < m->nflex; f++) {
-    if (!mj_effFlexPossible(m, f)) continue;
+  // no candidates: quick return without touching stack or Jacobians
+  if (!ncand) {
+    return 0;
+  }
+
+  // mark candidate trees (each free rigid subtree owns all 6 dofs of its tree exclusively)
+  mj_markStack(d);
+  mjtByte* cand = mjSTACKALLOC(d, ntree, mjtByte);
+  memset(cand, 0, ntree);
+  for (int k=0; k < ncand; k++) {
+    cand[dof_treeid[jnt_dofadr[jnts[k]]]] = 1;
+  }
+  int nrem = ncand;
+
+  // matrix-free flex attachments can couple a free body without any CSR or constraint row
+  for (int f=0; f < m->nflex && nrem; f++) {
+    if (!mj_effFlexPossible(m, f)) {
+      continue;
+    }
     const int* bodies = m->flex_interp[f] ? m->flex_nodebodyid : m->flex_vertbodyid;
     int vertadr = m->flex_interp[f] ? m->flex_nodeadr[f] : m->flex_vertadr[f];
     int num = m->flex_interp[f] ? m->flex_nodenum[f] : m->flex_vertnum[f];
     for (int v=vertadr; v < vertadr+num; v++) {
-      if (m->body_treeid[bodies[v]] == tree) return 0;
+      int tree = m->body_treeid[bodies[v]];
+      if (tree >= 0 && cand[tree]) {
+        cand[tree] = 0;
+        if (--nrem == 0) {
+          break;
+        }
+      }
     }
   }
 
   // constraint Jacobian support on any of the 6 dofs couples them to the solve
   int nefc = d->nefc;
-  if (mj_isSparse(m)) {
-    for (int i=0; i < nefc; i++) {
-      int end = d->efc_J_rowadr[i] + d->efc_J_rownnz[i];
-      for (int j=d->efc_J_rowadr[i]; j < end; j++) {
-        int c = d->efc_J_colind[j];
-        if (c >= adr+6) {
-          break;
+  if (nrem && nefc) {
+    if (mj_isSparse(m)) {
+      const int* rownnz = d->efc_J_rownnz;
+      const int* rowadr = d->efc_J_rowadr;
+      const int* rowsuper = d->efc_J_rowsuper;
+      const int* colind = d->efc_J_colind;
+      for (int i=0; i < nefc && nrem; i++) {
+        int end = rowadr[i] + rownnz[i];
+        for (int j=rowadr[i]; j < end; j++) {
+          int tree = dof_treeid[colind[j]];
+          if (cand[tree]) {
+            cand[tree] = 0;
+            if (--nrem == 0) {
+              break;
+            }
+          }
         }
-        if (c >= adr) {
-          return 0;
+        if (rowsuper) {
+          i += rowsuper[i];
         }
       }
-    }
-  } else {
-    int nv = m->nv;
-    for (int i=0; i < nefc; i++) {
-      const mjtNum* row = d->efc_J + nv*i + adr;
-      for (int r=0; r < 6; r++) {
-        if (row[r]) {
-          return 0;
+    } else {
+      int nv = m->nv;
+
+      // maintain compact list of remaining candidates so we only inspect their 6 columns per row
+      int nrem_dense = 0;
+      int* rem_adr = mjSTACKALLOC(d, nrem, int);
+      int* rem_tree = mjSTACKALLOC(d, nrem, int);
+      for (int k=0; k < ncand; k++) {
+        int adr = jnt_dofadr[jnts[k]];
+        int tree = dof_treeid[adr];
+        if (cand[tree]) {
+          rem_adr[nrem_dense] = adr;
+          rem_tree[nrem_dense] = tree;
+          nrem_dense++;
+        }
+      }
+      for (int i=0; i < nefc && nrem_dense; i++) {
+        const mjtNum* row = d->efc_J + (size_t)nv*i;
+        for (int k=0; k < nrem_dense; ) {
+          const mjtNum* blk = row + rem_adr[k];
+          if (blk[0] || blk[1] || blk[2] || blk[3] || blk[4] || blk[5]) {
+            cand[rem_tree[k]] = 0;
+            nrem--;
+            nrem_dense--;
+            rem_adr[k] = rem_adr[nrem_dense];
+            rem_tree[k] = rem_tree[nrem_dense];
+          } else {
+            k++;
+          }
         }
       }
     }
   }
 
   // any tendon with metric terms touching these dofs couples them to other trees
-  for (int t=0; t < d->nefmT; t++) {
+  for (int t=0; t < d->nefmT && nrem; t++) {
     if (!d->efm_ts[t]) {
       continue;
     }
     int i = d->efm_tid[t];
     int end = m->ten_J_rowadr[i] + m->ten_J_rownnz[i];
     for (int j=m->ten_J_rowadr[i]; j < end; j++) {
-      int c = m->ten_J_colind[j];
-      if (c >= adr && c < adr+6) {
-        return 0;
-      }
-    }
-  }
-  for (int t=0; t < d->nefmA; t++) {
-    int i = d->efm_aid[t];
-    int oadr = m->actuator_outadr[i];
-    for (int k=0; k < m->actuator_outnum[i]; k++) {
-      int r = oadr + k;
-      int end = d->moment_rowadr[r] + d->moment_rownnz[r];
-      for (int j=d->moment_rowadr[r]; j < end; j++) {
-        int c = d->moment_colind[j];
-        if (c >= adr && c < adr+6) {
-          return 0;
+      int tree = dof_treeid[m->ten_J_colind[j]];
+      if (cand[tree]) {
+        cand[tree] = 0;
+        if (--nrem == 0) {
+          break;
         }
       }
     }
   }
-  return 1;
+
+  // any actuator with metric terms touching these dofs couples them to other trees
+  for (int t=0; t < d->nefmA && nrem; t++) {
+    int i = d->efm_aid[t];
+    int oadr = m->actuator_outadr[i];
+    for (int k=0; k < m->actuator_outnum[i] && nrem; k++) {
+      int r = oadr + k;
+      int end = d->moment_rowadr[r] + d->moment_rownnz[r];
+      for (int j=d->moment_rowadr[r]; j < end; j++) {
+        int tree = dof_treeid[d->moment_colind[j]];
+        if (cand[tree]) {
+          cand[tree] = 0;
+          if (--nrem == 0) {
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // compact remaining candidates in joint order
+  int nout = 0;
+  if (nrem) {
+    for (int k=0; k < ncand; k++) {
+      int j = jnts[k];
+      if (cand[dof_treeid[jnt_dofadr[j]]]) {
+        jnts[nout++] = j;
+      }
+    }
+  }
+
+  mj_freeStack(d);
+  return nout;
 }
 
 
@@ -1353,7 +1450,7 @@ static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
     mjtNum* K = m->flex_stiffness + stiffnessadr;
 
     // compute scale
-    mjtNum damping = m->flex_damping[f];
+    mjtNum damping = mj_effFlexDamping(m, f);
     mjtNum scale = s1 + s2 * damping;
 
     // skip if scale is zero
@@ -1588,7 +1685,7 @@ static inline int flexBendConvex(const mjtNum* stencil) {
 
 // compute res += scale * K_bend * vec for standard (non-interp) flex bending, over the convex
 // stencils (flexBendConvex)
-//   scale = s1 + s2 * flex_damping[f]  per flex
+//   scale = s1 + s2 * max(0, flex_damping[f])  per flex
 //   for stiffness+damping: s1=h^2, s2=h  =>  scale = h^2 + h*damping
 //   for stiffness only:    s1=h,   s2=0  =>  scale = h
 void mjd_flexBend_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
@@ -1604,7 +1701,7 @@ void mjd_flexBend_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNu
       continue;
     }
 
-    mjtNum scale = s1 + s2 * m->flex_damping[f];
+    mjtNum scale = s1 + s2 * mj_effFlexDamping(m, f);
     if (!scale) {
       continue;
     }
@@ -1669,7 +1766,7 @@ static mjtNum* rodChainWeights(const mjModel* m, mjData* d, int f, mjtNum s1, mj
   }
   mjtNum* W = mjSTACKALLOC(d, 18*nhinge, mjtNum);
   mjtNum* Wk = s1 ? W : NULL;
-  mjtNum* Wd = (s2 && m->flex_damping[f]) ? (W + 9*nhinge) : NULL;
+  mjtNum* Wd = (s2 && mj_effFlexDamping(m, f)) ? (W + 9*nhinge) : NULL;
   if (!mj_rodChain(m, d, f, NULL, NULL, NULL, Wk, Wd, NULL, NULL)) {
     return NULL;
   }
@@ -1687,7 +1784,7 @@ static int rodHingeWeight(const mjModel* m, const mjData* d, int f, int h, mjtNu
     v[i] = (int)hinge[i];
   }
   int n = mj_rodHingeVert(hinge);
-  mjtNum sd = s2*m->flex_damping[f];
+  mjtNum sd = s2*mj_effFlexDamping(m, f);
   mjtNum Wk[16], Wd[16];
   if (n == 3) {
     mjtNum kb[3];
@@ -1728,7 +1825,7 @@ static mjtNum rodHingeTorsionRow(const mjModel* m, const mjData* d, int f, int h
   }
   const mjtNum* hinge = m->flex_bending + m->flex_bendingadr[f] + 1 + mjROD_HINGE_SIZE*h;
   mjtNum kt = hinge[8];
-  mjtNum scale = (s1 + s2*m->flex_damping[f]) * 2 * kt;
+  mjtNum scale = (s1 + s2*mj_effFlexDamping(m, f)) * 2 * kt;
   if (scale <= 0) {
     return 0;
   }
@@ -1873,7 +1970,7 @@ void mjd_flexStretch_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mj
       continue;
     }
 
-    mjtNum scale = s1 + s2 * m->flex_damping[f];
+    mjtNum scale = s1 + s2 * mj_effFlexDamping(m, f);
     if (!scale) {
       continue;
     }
@@ -2038,6 +2135,16 @@ mjtNum mjd_flexContactSlack(mjtNum k, mjtNum gap, mjtNum lam) {
 
 mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam) {
   return gap - s - (lam ? lam/k : 0);
+}
+
+
+// lagged friction coefficient of the flex-contact law (see engine_derivative.h); 0 for a pair
+// without friction or without load
+mjtNum mjd_flexContactFriction(mjtNum mu, mjtNum fn, mjtNum vt, mjtNum cmax) {
+  if (mu <= 0 || fn <= 0) {
+    return 0;
+  }
+  return mju_min(mu*fn / mju_max(vt, mjFLEXCONTACT_VSLIP), cmax);
 }
 
 
@@ -2448,7 +2555,7 @@ int mjd_flexStiff_assemble(const mjModel* m, mjData* d, int* rownnz, int* rowadr
     if (!mjd_flexStiff_active(m, f, flg_bend, flg_stretch)) {
       continue;
     }
-    mjtNum scale = s1 + s2*m->flex_damping[f];
+    mjtNum scale = s1 + s2*mj_effFlexDamping(m, f);
     if (!scale) {
       continue;
     }
@@ -2592,7 +2699,7 @@ int mjd_flexStiff_assemble(const mjModel* m, mjData* d, int* rownnz, int* rowadr
       if (!mjd_flexInterp_processed(m, f)) {
         continue;
       }
-      mjtNum iscale = -(s1 + s2*m->flex_damping[f]);
+      mjtNum iscale = -(s1 + s2*mj_effFlexDamping(m, f));
       if (!iscale) {
         continue;
       }
@@ -2708,7 +2815,7 @@ static void flexStiff_valuesGeneral(const mjModel* m, mjData* d, const int* rown
     if (!mjd_flexStiff_activeGen(m, f, flg_bend, flg_stretch, 1)) {
       continue;
     }
-    if (!(s1 + s2*m->flex_damping[f])) {
+    if (!(s1 + s2*mj_effFlexDamping(m, f))) {
       continue;
     }
     int va = m->flex_vertadr[f];
@@ -2735,7 +2842,7 @@ static void flexStiff_valuesGeneral(const mjModel* m, mjData* d, const int* rown
     if (!mjd_flexStiff_activeGen(m, f, flg_bend, flg_stretch, 1)) {
       continue;
     }
-    if (!(s1 + s2*m->flex_damping[f])) {
+    if (!(s1 + s2*mj_effFlexDamping(m, f))) {
       continue;
     }
     int va = m->flex_vertadr[f];
@@ -2774,7 +2881,7 @@ static void flexStiff_valuesGeneral(const mjModel* m, mjData* d, const int* rown
       continue;
     }
 
-    mjtNum scale = s1 + s2*m->flex_damping[f];
+    mjtNum scale = s1 + s2*mj_effFlexDamping(m, f);
     if (!scale) {
       continue;
     }
@@ -2860,7 +2967,7 @@ static void flexStiff_valuesGeneral(const mjModel* m, mjData* d, const int* rown
       if (!mjd_flexInterp_processed(m, f)) {
         continue;
       }
-      mjtNum iscale = -(s1 + s2*m->flex_damping[f]);
+      mjtNum iscale = -(s1 + s2*mj_effFlexDamping(m, f));
       if (!iscale) {
         continue;
       }
@@ -4203,6 +4310,32 @@ static inline void mjd_magnus_force(
 
 //----------------- fluid force derivatives, ellipsoid and inertia-box models ----------------------
 
+// project the 3x3 drag derivative D to the nearest symmetric negative semidefinite matrix: its
+// symmetric part, with positive eigenvalues clamped to 0. The symmetric part is indefinite
+// where the drag coefficient varies quickly with the direction of motion (slender shapes)
+static void dragDissipative(mjtNum D[9]) {
+  mjtNum eigval[3], eigvec[9], quat[4];
+  mju_symmetrize(D, D, 3);
+  mju_eig3(eigval, eigvec, quat, D);
+
+  // eigenvalues are in decreasing order: nothing to clamp
+  if (eigval[0] <= 0) {
+    return;
+  }
+
+  // D = eigvec * min(0, eigval) * eigvec'
+  mju_zero(D, 9);
+  for (int e=0; e < 3; e++) {
+    mjtNum value = mju_min(0, eigval[e]);
+    for (int i=0; i < 3; i++) {
+      for (int j=0; j < 3; j++) {
+        D[3*i+j] += value*eigvec[3*i+e]*eigvec[3*j+e];
+      }
+    }
+  }
+}
+
+
 // fluid forces based on ellipsoid approximation
 void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
                         int flg_dragonly) {
@@ -4288,22 +4421,30 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
       addToQuadrant(B, D, 1, 1);
     }
 
+    // drag force and torque; the drag-only (metric) variant keeps their dissipative parts,
+    // so that B is symmetric negative semidefinite
     mjd_viscous_drag(D, lvel, m->opt.density, m->opt.viscosity, semiaxes,
                      blunt_drag_coef, slender_drag_coef);
+    if (flg_dragonly) {
+      dragDissipative(D);
+    }
     addToQuadrant(B, D, 1, 1);
 
     mjd_viscous_torque(D, lvel, m->opt.density, m->opt.viscosity, semiaxes,
                        slender_drag_coef, ang_drag_coef);
+    if (flg_dragonly) {
+      dragDissipative(D);
+    }
     addToQuadrant(B, D, 0, 0);
 
     if (!flg_dragonly) {
       mjd_addedMassForces(B, lvel, m->opt.density, virtual_mass, virtual_inertia);
     }
 
-    // make B symmetric for the metric, or if integrator is IMPLICITFAST,
-    // except for free rigid subtrees, including fluid geoms on fixed descendants
-    if (flg_dragonly ||
-        (m->opt.integrator == mjINT_IMPLICITFAST && !mj_isFreeBody(m, m->body_rootid[bodyid]))) {
+    // make B symmetric if integrator is IMPLICITFAST, except for free rigid subtrees,
+    // including fluid geoms on fixed descendants (the drag-only B is already symmetric)
+    if (!flg_dragonly &&
+        m->opt.integrator == mjINT_IMPLICITFAST && !mj_isFreeBody(m, m->body_rootid[bodyid])) {
       mju_symmetrize(B, B, 6);
     }
 

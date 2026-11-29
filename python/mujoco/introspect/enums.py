@@ -101,6 +101,7 @@ ENUMS: Mapping[str, EnumDecl] = dict([
              ('mjGEOM_SKIN', 106),
              ('mjGEOM_LABEL', 107),
              ('mjGEOM_TRIANGLE', 108),
+             ('mjGEOM_DISC', 109),
              ('mjGEOM_NONE', 1001),
          ]),
      )),
@@ -111,6 +112,7 @@ ENUMS: Mapping[str, EnumDecl] = dict([
          values=dict([
              ('mjPROJ_PERSPECTIVE', 0),
              ('mjPROJ_ORTHOGRAPHIC', 1),
+             ('mjPROJ_FISHEYE', 2),
          ]),
      )),
     ('mjtCamLight',

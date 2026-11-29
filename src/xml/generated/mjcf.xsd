@@ -95,6 +95,7 @@
     <xs:restriction base="xs:string">
       <xs:enumeration value="perspective"/>
       <xs:enumeration value="orthographic"/>
+      <xs:enumeration value="fisheye"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -615,6 +616,16 @@
 
   <xs:simpleType name="doublelist">
     <xs:list itemType="xs:double"/>
+  </xs:simpleType>
+
+  <xs:simpleType name="float1to8">
+    <xs:restriction>
+      <xs:simpleType>
+        <xs:list itemType="xs:float"/>
+      </xs:simpleType>
+      <xs:minLength value="1"/>
+      <xs:maxLength value="8"/>
+    </xs:restriction>
   </xs:simpleType>
 
   <xs:simpleType name="float2">
@@ -1440,7 +1451,6 @@
         <xs:documentation>saved unless mesh</xs:documentation>
       </xs:annotation>
     </xs:attribute>
-    <xs:attribute name="solmix" type="xs:double" default="1"/>
     <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
     <xs:attribute name="solimp" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
     <xs:attribute name="margin" type="xs:double"/>
@@ -1530,6 +1540,11 @@
     <xs:attribute name="principal" type="float2"/>
     <xs:attribute name="principalpixel" type="float2"/>
     <xs:attribute name="sensorsize" type="float2"/>
+    <xs:attribute name="distortion" type="float1to8">
+      <xs:annotation>
+        <xs:documentation>lens distortion coefficients</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="user" type="doublelist"/>
   </xs:complexType>
 
@@ -1978,6 +1993,7 @@
     <xs:attribute name="normal" type="floatlist"/>
     <xs:attribute name="texcoord" type="floatlist"/>
     <xs:attribute name="face" type="intlist"/>
+    <xs:attribute name="facetexcoord" type="intlist"/>
     <xs:attribute name="refpos" type="double3"/>
     <xs:attribute name="refquat" type="double4" default="1 0 0 0"/>
     <xs:attribute name="scale" type="double3" default="1 1 1"/>
@@ -2224,7 +2240,6 @@
         <xs:documentation>saved unless mesh</xs:documentation>
       </xs:annotation>
     </xs:attribute>
-    <xs:attribute name="solmix" type="xs:double" default="1"/>
     <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
     <xs:attribute name="solimp" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
     <xs:attribute name="margin" type="xs:double"/>
@@ -2329,6 +2344,11 @@
     <xs:attribute name="principal" type="float2"/>
     <xs:attribute name="principalpixel" type="float2"/>
     <xs:attribute name="sensorsize" type="float2"/>
+    <xs:attribute name="distortion" type="float1to8">
+      <xs:annotation>
+        <xs:documentation>lens distortion coefficients</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="user" type="doublelist"/>
   </xs:complexType>
 
@@ -4042,7 +4062,6 @@
     <xs:attribute name="condim" type="xs:int" default="3"/>
     <xs:attribute name="priority" type="xs:int"/>
     <xs:attribute name="friction" type="double1to3" default="1 0.005 0.0001"/>
-    <xs:attribute name="solmix" type="xs:double" default="1"/>
     <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
     <xs:attribute name="solimp" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
     <xs:attribute name="margin" type="xs:double"/>

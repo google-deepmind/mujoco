@@ -12,25 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef MUJOCO_SRC_RENDER_FILAMENT_CORE_TYPES_H_
-#define MUJOCO_SRC_RENDER_FILAMENT_CORE_TYPES_H_
+// Shared status bar drawing helpers for Studio and the web viewer's browser bar.
 
-#if defined(__cplusplus)
-extern "C" {
-#endif
+#ifndef MUJOCO_STUDIO_UX_STATUS_BAR_H_
+#define MUJOCO_STUDIO_UX_STATUS_BAR_H_
 
-// These types are only forward declared in the API. We define them concretely
-// here to allow us to use them in the core classes.
-struct mjrfContext_ {};
-struct mjrfTexture_ {};
-struct mjrfMesh_ {};
-struct mjrfScene_ {};
-struct mjrfLight_ {};
-struct mjrfRenderable_ {};
-struct mjrfRenderTarget_ {};
+namespace mujoco::studio {
 
-#if defined(__cplusplus)
-}  // extern "C"
-#endif
+// The dot between two status bar items, on the current line.
+void StatusSeparatorGui();
 
-#endif  // MUJOCO_SRC_RENDER_FILAMENT_CORE_TYPES_H_
+// Draws Studio's "StatusBar" window with `status_text` on the left and the
+// console summary button on the right, toggling `*show_console` on click.
+void StatusBarGui(const char* status_text, bool* show_console);
+
+}  // namespace mujoco::studio
+
+#endif  // MUJOCO_STUDIO_UX_STATUS_BAR_H_

@@ -39,7 +39,7 @@ static inline void CpuPause() {}
 // context for thread pool stored on mjData
 class ThreadPoolContext {
  public:
-  explicit ThreadPoolContext(int nthread) : threads_(nthread) {
+  explicit ThreadPoolContext(int nthread) : slots_(nthread + 1), threads_(nthread) {
     for (int i = 0; i < nthread; i++) {
       threads_[i] = std::thread(&ThreadPoolContext::Worker, this, i + 1);
     }
@@ -66,24 +66,29 @@ class ThreadPoolContext {
     model_ = model;
     data_ = data;
     arg_ = arg;
-    ntask_ = ntask;
-    next_.store(0, std::memory_order_relaxed);
+
+    // partition [0, ntask) into contiguous per-worker slices for cpu L2 cache
+    // affinity
+    int nthread = threads_.size();
+    int nworker = slots_.size();
+    int rem = ntask % nworker;
+    int start = 0;
+    for (int k = 0; k < nworker; k++) {
+      int end = start + ntask / nworker + (k < rem ? 1 : 0);
+      slots_[k].cursor.store(start, std::memory_order_relaxed);
+      slots_[k].end.store(end, std::memory_order_relaxed);
+      start = end;
+    }
+
     ndone_.store(0, std::memory_order_relaxed);
     signal_.store(-signal_.load(std::memory_order_relaxed),
                  std::memory_order_release);
     signal_.notify_all();
 
     // process tasks on main thread
-    while (true) {
-      int taskId = next_.fetch_add(1, std::memory_order_relaxed);
-      if (taskId >= ntask_) {
-        break;
-      }
-      func_(model_, data_, arg_, 0, taskId);
-    }
+    RunTasks(0);
 
     // busy wait for rest of workers to finish
-    int nthread = threads_.size();
     while (ndone_.load(std::memory_order_acquire) < nthread) {
       // hint to the CPU that the main thread is in a spin-wait loop to avoid
       // branch misprediction penalties on exit, reduce memory bus contention,
@@ -96,6 +101,29 @@ class ThreadPoolContext {
   int ThreadCount() const { return threads_.size(); }
 
  private:
+  // per-worker task slice, realigned to a new cache line to avoid false sharing
+  struct alignas(64) WorkerSlot {
+    std::atomic<int> cursor{0};
+    std::atomic<int> end{0};
+  };
+  static_assert(sizeof(WorkerSlot) == 64, "WorkerSlot must be one cache line");
+
+  // claim own home slice first, then steal around the worker ring
+  void RunTasks(int threadId) {
+    int nworker = slots_.size();
+    for (int d = 0; d < nworker; d++) {
+      WorkerSlot& slot = slots_[(threadId + d) % nworker];
+      int end = slot.end.load(std::memory_order_relaxed);
+      while (slot.cursor.load(std::memory_order_relaxed) < end) {
+        int taskId = slot.cursor.fetch_add(1, std::memory_order_relaxed);
+        if (taskId >= end) {
+          break;
+        }
+        func_(model_, data_, arg_, threadId, taskId);
+      }
+    }
+  }
+
   // worker loop for each worker thread
   void Worker(int threadId) {
     int status = 1;
@@ -112,13 +140,7 @@ class ThreadPoolContext {
       }
 
       // subloop to process tasks for the current batch
-      while (true) {
-        int taskId = next_.fetch_add(1, std::memory_order_relaxed);
-        if (taskId >= ntask_) {
-          break;
-        }
-        func_(model_, data_, arg_, threadId, taskId);
-      }
+      RunTasks(threadId);
 
       // let main thread know this worker is done
       ndone_.fetch_add(1, std::memory_order_release);
@@ -130,10 +152,9 @@ class ThreadPoolContext {
   mjData* data_;
   mjTaskFunc func_;
   void* arg_;
-  int ntask_;  // total number of tasks for workers to do
 
-  // atomic for each worker to grab the next task
-  alignas(64) std::atomic<int> next_{0};
+  // per-worker task slices for home-range execution and ring stealing
+  std::vector<WorkerSlot> slots_;
 
   // atomic counter for number of workers who completed their tasks
   alignas(64) std::atomic<int> ndone_{0};
@@ -165,18 +186,9 @@ void mju_threadpool(mjData* d, int nthread) {
 }
 
 
-// dispatch ntask tasks to the thread pool; passes arg into func along with
-// thread_id and task_id
-void mju_dispatch(const mjModel* m, mjData* d, mjTaskFunc func, void* arg,
-                  int ntask) {
-  // no thread pool or trivial number of tasks: run on main thread
-  if (!d->threadpool || ntask < 2) {
-    for (int i = 0; i < ntask; i++) {
-      func(m, d, arg, 0, i);
-    }
-    return;
-  }
-
+// internal helper for mju_dispatch: dispatch ntask tasks to an active thread pool
+void mju_dispatchPool(const mjModel* m, mjData* d, mjTaskFunc func, void* arg,
+                      int ntask) {
   ThreadPoolContext& ctx = *reinterpret_cast<ThreadPoolContext*>(d->threadpool);
 
   // lock mjData and mark stack frame, memory will be freed after thread completion
@@ -199,8 +211,8 @@ void mju_dispatch(const mjModel* m, mjData* d, mjTaskFunc func, void* arg,
 }
 
 
-// return total number of threads in the pool (including main thread)
-int mju_numThread(const mjData* d) {
-  ThreadPoolContext* ctx = reinterpret_cast<ThreadPoolContext*>(d->threadpool);
-  return ctx ? ctx->ThreadCount() + 1 : 1;
+// internal helper for mju_numThread: return total threads in an active thread pool
+int mju_numThreadPool(uintptr_t threadpool) {
+  ThreadPoolContext& ctx = *reinterpret_cast<ThreadPoolContext*>(threadpool);
+  return ctx.ThreadCount() + 1;
 }

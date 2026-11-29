@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -184,7 +185,10 @@ TEST_F(CoreSmoothTest, TendonJdot) {
       mj_forward(m, d);
 
       // get current J for the tendon
-      vector<mjtNum> ten_J(d->ten_J, d->ten_J + nv);
+      vector<mjtNum> ten_J(nv);
+      int zero = 0;
+      mju_sparse2dense(ten_J.data(), d->ten_J, 1, nv, m->ten_J_rownnz, &zero,
+                       m->ten_J_colind);
 
       // compute finite-differenced Jdot
       mjtNum h = MjTol(1e-7, 5e-4);
@@ -192,7 +196,9 @@ TEST_F(CoreSmoothTest, TendonJdot) {
       mj_kinematics(m, d);
       mj_comPos(m, d);
       mj_tendon(m, d);
-      vector<mjtNum> ten_Jh(d->ten_J, d->ten_J + nv);
+      vector<mjtNum> ten_Jh(nv);
+      mju_sparse2dense(ten_Jh.data(), d->ten_J, 1, nv, m->ten_J_rownnz, &zero,
+                       m->ten_J_colind);
       mju_subFrom(ten_Jh.data(), ten_J.data(), nv);
       mju_scl(ten_Jh.data(), ten_Jh.data(), 1.0 / h, nv);
 
@@ -206,6 +212,190 @@ TEST_F(CoreSmoothTest, TendonJdot) {
     mj_deleteData(d);
     mj_deleteModel(m);
   }
+}
+
+TEST_F(CoreSmoothTest, SpatialTendonSharedAncestors) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="s_world" pos="0 0 2"/>
+      <body name="base" pos="0 0 1">
+        <freejoint/>
+        <geom size=".1"/>
+        <body name="upper">
+          <joint axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -.3" size=".03"/>
+          <site name="s_upper" pos=".05 0 0"/>
+          <site name="s_upper2" pos="-.05 0 -.1"/>
+          <body name="lower" pos="0 0 -.3">
+            <joint axis="1 0 0"/>
+            <geom name="wrap_cylinder" type="cylinder" size=".08 .05" zaxis="0 1 0"/>
+            <site name="side" pos=".15 0 0"/>
+            <body name="hand" pos="0 0 -.3">
+              <joint type="ball"/>
+              <geom size=".03"/>
+              <site name="s_hand" pos=".05 0 0"/>
+            </body>
+          </body>
+        </body>
+        <body name="other" pos=".2 0 0">
+          <joint axis="0 0 1"/>
+          <geom name="wrap_far" size=".01" pos="0 .5 0"/>
+          <site name="s_other" pos="0 .1 0"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="serial">
+        <site site="s_upper"/>
+        <site site="s_hand"/>
+      </spatial>
+      <spatial name="branch">
+        <site site="s_hand"/>
+        <site site="s_other"/>
+      </spatial>
+      <spatial name="wrap_hit">
+        <site site="s_upper"/>
+        <geom geom="wrap_cylinder" sidesite="side"/>
+        <site site="s_hand"/>
+      </spatial>
+      <spatial name="wrap_miss">
+        <site site="s_upper"/>
+        <geom geom="wrap_far"/>
+        <site site="s_hand"/>
+      </spatial>
+      <spatial name="world">
+        <site site="s_world"/>
+        <site site="s_hand"/>
+      </spatial>
+      <spatial name="same_body" limited="true" range="0 .05" frictionloss="1">
+        <site site="s_upper"/>
+        <site site="s_upper2"/>
+      </spatial>
+      <spatial name="pulley">
+        <site site="s_upper"/>
+        <site site="s_hand"/>
+        <pulley divisor="2"/>
+        <site site="s_hand"/>
+        <site site="s_other"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="same_body"/>
+      <motor tendon="serial"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  mjModel* m = model.get();
+  mjData* d = mj_makeData(m);
+
+  // DOFs: base[0..5], upper[6], lower[7], hand[8..10], other[11]
+  ASSERT_EQ(m->nv, 12);
+  ASSERT_EQ(m->ntendon, 7);
+  EXPECT_EQ(m->nJten, 37);
+  EXPECT_EQ(m->nJmom, 4);
+
+  auto colind_of = [m](int t) {
+    int adr = m->ten_J_rowadr[t];
+    int nnz = m->ten_J_rownnz[t];
+    return std::vector<int>(m->ten_J_colind + adr, m->ten_J_colind + adr + nnz);
+  };
+
+  EXPECT_THAT(colind_of(0), ElementsAre(7, 8, 9, 10));
+  EXPECT_THAT(colind_of(1), ElementsAre(6, 7, 8, 9, 10, 11));
+  EXPECT_THAT(colind_of(2), ElementsAre(7, 8, 9, 10));
+  EXPECT_THAT(colind_of(3), ElementsAre(6, 7, 8, 9, 10, 11));
+  EXPECT_THAT(colind_of(4), ElementsAre(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10));
+  EXPECT_THAT(colind_of(5), ElementsAre());
+  EXPECT_THAT(colind_of(6), ElementsAre(6, 7, 8, 9, 10, 11));
+
+  // perturb all joints (including floating base rotation and ball joint)
+  d->qpos[0] = 0.2;
+  d->qpos[1] = -0.15;
+  d->qpos[2] = 1.1;
+  mjtNum qbase[4] = {0.9, 0.3, -0.2, 0.25};
+  mju_normalize4(qbase);
+  mju_copy4(d->qpos + 3, qbase);
+  d->qpos[7] = 0.35;
+  d->qpos[8] = -0.4;
+  mjtNum qball[4] = {0.85, -0.2, 0.35, 0.3};
+  mju_normalize4(qball);
+  mju_copy4(d->qpos + 9, qball);
+  d->qpos[13] = 0.25;
+
+  mj_forward(m, d);
+
+  // confirm wrap_hit wraps its cylinder and wrap_miss misses its sphere
+  EXPECT_GT(d->ten_wrapnum[2], 2);
+  EXPECT_EQ(d->ten_wrapnum[3], 2);
+
+  // unpack analytic sparse ten_J to dense (ntendon x nv)
+  std::vector<mjtNum> ten_J(m->ntendon * m->nv);
+  mju_sparse2dense(ten_J.data(), d->ten_J, m->ntendon, m->nv, m->ten_J_rownnz,
+                   m->ten_J_rowadr, m->ten_J_colind);
+
+  // compare analytic ten_J against central finite differences of ten_length
+  const mjtNum eps = MjTol(1e-6, 1e-3);
+  std::vector<mjtNum> qpos0(d->qpos, d->qpos + m->nq);
+  std::vector<mjtNum> dq(m->nv, 0);
+  std::vector<mjtNum> len_plus(m->ntendon);
+  std::vector<mjtNum> len_minus(m->ntendon);
+
+  for (int j = 0; j < m->nv; j++) {
+    dq[j] = eps;
+    mju_copy(d->qpos, qpos0.data(), m->nq);
+    mj_integratePos(m, d->qpos, dq.data(), 1);
+    mj_kinematics(m, d);
+    mj_comPos(m, d);
+    mj_tendon(m, d);
+    mju_copy(len_plus.data(), d->ten_length, m->ntendon);
+
+    mju_copy(d->qpos, qpos0.data(), m->nq);
+    mj_integratePos(m, d->qpos, dq.data(), -1);
+    mj_kinematics(m, d);
+    mj_comPos(m, d);
+    mj_tendon(m, d);
+    mju_copy(len_minus.data(), d->ten_length, m->ntendon);
+    dq[j] = 0;
+
+    for (int t = 0; t < m->ntendon; t++) {
+      mjtNum fd = (len_plus[t] - len_minus[t]) / (2 * eps);
+      EXPECT_NEAR(ten_J[t * m->nv + j], fd, MjTol(1e-7, 1e-3))
+          << "tendon=" << t << " dof=" << j;
+    }
+  }
+
+  // verify sparse mj_tendonDot (flg_skipcommon=1) matches dense mj_tendonDot
+  // with non-zero shared-ancestor velocities on all non-wrapping tendons
+  mju_copy(d->qpos, qpos0.data(), m->nq);
+  for (int j = 0; j < m->nv; j++) {
+    d->qvel[j] = 0.3 * (j % 3 - 1) + 0.1 * j;
+  }
+  mj_forward(m, d);
+  for (int t : {0, 1, 4, 5, 6}) {
+    m->opt.jacobian = mjJAC_DENSE;
+    mjtNum dot_dense = mj_tendonDot(m, d, t, d->qvel);
+    m->opt.jacobian = mjJAC_SPARSE;
+    mjtNum dot_sparse = mj_tendonDot(m, d, t, d->qvel);
+    EXPECT_NEAR(dot_sparse, dot_dense, MjTol(1e-12, 1e-5)) << "tendon=" << t;
+  }
+
+  // verify stepping succeeds cleanly with active constraints and actuators on
+  // same_body (rownnz == 0) under both dense and sparse Jacobians
+  for (mjtJacobian sparsity : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    m->opt.jacobian = sparsity;
+    mju_copy(d->qpos, qpos0.data(), m->nq);
+    mju_zero(d->qvel, m->nv);
+    d->ctrl[0] = 1.0;
+    d->ctrl[1] = -0.5;
+    mj_step(m, d);
+  }
+
+  mj_deleteData(d);
 }
 
 static const char* const kTen_offtree =
@@ -680,7 +870,7 @@ TEST_F(CoreSmoothTest, RnePostBodyForcesAreExternal) {
         <geom geom="wrap" sidesite="side"/>
         <site site="box"/>
       </spatial>
-      <spatial name="pulley" limited="true" range="1.3 2" frictionloss=".2">
+      <spatial name="pulley" limited="true" range="1.4 2" frictionloss=".2">
         <site site="tip"/>
         <site site="anchor2"/>
         <pulley divisor="2"/>
@@ -2487,6 +2677,304 @@ TEST_F(CoreSmoothTest, FactorMClampsSingularPivotAndWarns) {
   }
 }
 
+// Scalar reference for mj_factorI implementing the textbook backward L'*D*L.
+int FactorIReference(mjtNum* mat, mjtNum* diaginv, int nv, const int* rownnz,
+                     const int* rowadr, const int* colind, const int* index) {
+  int clamped = -1;
+  for (int j = nv - 1; j >= 0; j--) {
+    int k = index ? index[j] : j;
+    int start = rowadr[k];
+    int diag = rownnz[k] - 1;
+    int end = start + diag;
+    if (mat[end] < mjMINVAL) {
+      mat[end] = mjMINVAL;
+      if (clamped < 0) clamped = k;
+    }
+    mjtNum invD = 1 / mat[end];
+    if (diaginv) diaginv[k] = invD;
+    for (int adr = end - 1; adr >= start; adr--) {
+      int i = colind[adr];
+      mjtNum f = -mat[adr] * invD;
+      mjtNum* dst = mat + rowadr[i];
+      const mjtNum* src = mat + start;
+      for (int q = 0; q < rownnz[i]; q++) {
+        dst[q] += src[q] * f;
+      }
+    }
+    for (int q = 0; q < diag; q++) {
+      mat[start + q] *= invD;
+    }
+  }
+  return clamped;
+}
+
+// Check that mj_factorI matches FactorIReference exactly on mat, diaginv, and
+// clamped return value; return the clamped dof index.
+int ExpectFactorIMatchesReference(absl::Span<const mjtNum> mat_in,
+                                  bool with_diaginv, int nv_run, int nv_total,
+                                  const int* rownnz, const int* rowadr,
+                                  const int* colind, const int* index) {
+  vector<mjtNum> mat_got(mat_in.begin(), mat_in.end());
+  vector<mjtNum> mat_ref = mat_got;
+  vector<mjtNum> inv_got(nv_total, -1);
+  vector<mjtNum> inv_ref(nv_total, -1);
+
+  int c_got =
+      mj_factorI(mat_got.data(), with_diaginv ? inv_got.data() : nullptr,
+                 nv_run, rownnz, rowadr, colind, index);
+  int c_ref =
+      FactorIReference(mat_ref.data(), with_diaginv ? inv_ref.data() : nullptr,
+                       nv_run, rownnz, rowadr, colind, index);
+  EXPECT_EQ(c_got, c_ref);
+  EXPECT_EQ(std::memcmp(mat_got.data(), mat_ref.data(),
+                        mat_in.size() * sizeof(mjtNum)),
+            0);
+  if (with_diaginv) {
+    EXPECT_EQ(
+        std::memcmp(inv_got.data(), inv_ref.data(), nv_total * sizeof(mjtNum)),
+        0);
+  }
+  return c_got;
+}
+
+// Verify mj_factorI matches the scalar reference across articulated trees,
+// deep chains (diag 0..17), sleep index filtering, and diaginv == nullptr.
+TEST_F(CoreSmoothTest, FactorIMatchesReference) {
+  // 1. Real articulated benchmark model (inertia.xml: mixed diagonal runs,
+  //    short rows diag=1..3, branches, and deep chains).
+  {
+    const std::string xml_path = GetTestDataFilePath(kInertiaPath);
+    char error[1024];
+    MjModelPtr model(
+        mj_loadXML(xml_path.c_str(), nullptr, error, sizeof(error)));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    mjModel* m = model.get();
+    MjDataPtr data = MakeData(model);
+    mjData* d = data.get();
+    for (int i = 0; i < m->nv; i++) {
+      d->qvel[i] = 0.2 * std::sin(0.5 * i + 0.1);
+    }
+    mj_step(m, d);
+    mj_forward(m, d);
+
+    absl::Span<const mjtNum> M(d->M, m->nC);
+    for (bool with_diaginv : {true, false}) {
+      ExpectFactorIMatchesReference(M, with_diaginv, m->nv, m->nv, m->M_rownnz,
+                                    m->M_rowadr, m->M_colind, nullptr);
+    }
+
+    // Sleep-filtered factorization (largest tree awake)
+    int best_tree = 0;
+    for (int t = 1; t < m->ntree; t++) {
+      if (m->tree_dofnum[t] > m->tree_dofnum[best_tree]) best_tree = t;
+    }
+    vector<int> awake_ind;
+    for (int i = 0; i < m->nv; i++) {
+      if (m->dof_treeid[i] == best_tree) awake_ind.push_back(i);
+    }
+    ASSERT_GE(awake_ind.size(), 6u);
+    ExpectFactorIMatchesReference(
+        M, /*with_diaginv=*/true, static_cast<int>(awake_ind.size()), m->nv,
+        m->M_rownnz, m->M_rowadr, m->M_colind, awake_ind.data());
+  }
+
+  // 2. Deep serial chain (18 DOFs: diag 0..17) + side branches so every
+  //    diag % 4 remainder is hit in both single-row and fused-chain paths.
+  static constexpr char kChainXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body pos="0 0 2">
+        <freejoint/>
+        <geom size="0.1" mass="1"/>
+        <body pos="0 0 -0.2">
+          <joint axis="1 0 0"/>
+          <geom size="0.05" mass="0.5"/>
+          <body pos="0 0 -0.2">
+            <joint axis="0 1 0"/>
+            <geom size="0.05" mass="0.5"/>
+            <body pos="0 0 -0.2">
+              <joint axis="0 0 1"/>
+              <geom size="0.05" mass="0.5"/>
+              <body pos="0 0 -0.2">
+                <joint axis="1 1 0"/>
+                <geom size="0.05" mass="0.5"/>
+                <body pos="0 0 -0.2">
+                  <joint axis="0 1 1"/>
+                  <geom size="0.05" mass="0.5"/>
+                  <body pos="0 0 -0.2">
+                    <joint axis="1 0 1"/>
+                    <geom size="0.05" mass="0.5"/>
+                    <body pos="0 0 -0.2">
+                      <joint axis="1 -1 0"/>
+                      <geom size="0.05" mass="0.5"/>
+                      <body pos="0 0 -0.2">
+                        <joint axis="0 1 -1"/>
+                        <geom size="0.05" mass="0.5"/>
+                        <body pos="0 0 -0.2">
+                          <joint axis="1 0 -1"/>
+                          <geom size="0.05" mass="0.5"/>
+                          <body pos="0 0 -0.2">
+                            <joint axis="1 2 0"/>
+                            <geom size="0.05" mass="0.5"/>
+                            <body pos="0 0 -0.2">
+                              <joint axis="0 1 2"/>
+                              <geom size="0.05" mass="0.5"/>
+                              <body pos="0 0 -0.2">
+                                <joint axis="2 0 1"/>
+                                <geom size="0.05" mass="0.5"/>
+                              </body>
+                            </body>
+                          </body>
+                        </body>
+                      </body>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+          <body pos="0.2 0 0">
+            <joint axis="1 0 0"/>
+            <geom size="0.05" mass="0.4"/>
+            <body pos="0.2 0 0">
+              <joint axis="0 1 0"/>
+              <geom size="0.05" mass="0.4"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kChainXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  for (int i = 0; i < model->nv; i++) {
+    data->qvel[i] = 0.3 * (i % 3 - 1);
+  }
+  mj_step(model.get(), data.get());
+  mj_forward(model.get(), data.get());
+
+  absl::Span<const mjtNum> M(data->M, model->nC);
+  ExpectFactorIMatchesReference(M, /*with_diaginv=*/true, model->nv, model->nv,
+                                model->M_rownnz, model->M_rowadr,
+                                model->M_colind, nullptr);
+
+  // Non-contiguous awake index subset: root freejoint + first hinge (0..6) and
+  // side branch (18..19), skipping main branch (7..17); hits chain2 with
+  // index != nullptr on (19, 18) and index[j-1] != k - 1 on (18, 6).
+  ASSERT_EQ(model->nv, 20);
+  const int sub_ind[] = {0, 1, 2, 3, 4, 5, 6, 18, 19};
+  constexpr int nsub = sizeof(sub_ind) / sizeof(sub_ind[0]);
+  ExpectFactorIMatchesReference(M, /*with_diaginv=*/true, nsub, model->nv,
+                                model->M_rownnz, model->M_rowadr,
+                                model->M_colind, sub_ind);
+}
+
+// Verify diagonal-only SIMD batching edge cases (run lengths, non-contiguous
+// rowadr, per-lane clamping, diaginv == nullptr) and singular clamping inside
+// fused chain rows.
+TEST_F(CoreSmoothTest, FactorIDiagonalAndChainClamping) {
+  // 1. Contiguous diagonal-only runs of lengths 1..11, clamping each lane
+  for (int nv = 1; nv <= 11; nv++) {
+    vector<int> rownnz(nv, 1), rowadr(nv), colind(nv);
+    vector<mjtNum> base_mat(nv);
+    for (int i = 0; i < nv; i++) {
+      rowadr[i] = i;
+      colind[i] = i;
+      base_mat[i] = mjtNum(1.5) + mjtNum(0.25) * i;
+    }
+
+    // No clamping, single clamped dof at each position, and two clamped dofs
+    for (int bad = -1; bad < nv; bad++) {
+      vector<mjtNum> mat_in = base_mat;
+      if (bad >= 0) {
+        mat_in[bad] = (bad % 2 == 0) ? mjtNum(-1) : mjtNum(0);
+        if (bad >= 2) mat_in[bad - 2] = mjtNum(-0.5);
+      }
+      int c_got = ExpectFactorIMatchesReference(
+          mat_in, /*with_diaginv=*/true, nv, nv, rownnz.data(), rowadr.data(),
+          colind.data(), nullptr);
+      EXPECT_EQ(c_got, bad) << "nv=" << nv << " bad=" << bad;
+      if (nv == 9 && (bad == -1 || bad == 5)) {
+        int c_noinv = ExpectFactorIMatchesReference(
+            mat_in, /*with_diaginv=*/false, nv, nv, rownnz.data(),
+            rowadr.data(), colind.data(), nullptr);
+        EXPECT_EQ(c_noinv, bad);
+      }
+    }
+  }
+
+  // 2. Non-contiguous rowadr for diagonal-only rows (must break out cleanly)
+  {
+    constexpr int nv = 6;
+    const int rownnz[nv] = {1, 1, 1, 1, 1, 1};
+    const int rowadr[nv] = {10, 8, 6, 4, 2, 0};
+    const int colind[11] = {5, 0, 4, 0, 3, 0, 2, 0, 1, 0, 0};
+    const mjtNum mat_in[11] = {2, 0, 3, 0, -1, 0, 5, 0, 6, 0, 7};
+
+    int c_got = ExpectFactorIMatchesReference(
+        mat_in, /*with_diaginv=*/true, nv, nv, rownnz, rowadr, colind, nullptr);
+    EXPECT_EQ(c_got, 3);
+  }
+
+  // 3. Singular clamping inside a fused chain pair (diag >= 5):
+  //    coincident hinges at dofs 6 and 7 on top of a freejoint (dofs 0..5)
+  //    make dof 6's pivot vanish after eliminating dof 7 (diag=7, diag1=6);
+  //    independent body at dof 8 (diag=0) lets us test pre-existing clamping.
+  static constexpr char kSingularChainXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom size="0.2" mass="1"/>
+        <body pos="0 0 -0.2">
+          <joint axis="0 0 1"/>
+          <joint axis="0 0 1"/>
+          <geom size="0.1" mass="0.5"/>
+        </body>
+      </body>
+      <body pos="2 0 0">
+        <joint axis="1 0 0"/>
+        <geom size="0.1" mass="0.5"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  mock_warning_handler.ExpectWarnings(
+      "Inertia matrix is too close to singular");
+  char error[1024];
+  MjModelPtr model =
+      LoadModelFromString(kSingularChainXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(model->nv, 9);
+  ASSERT_EQ(model->M_rownnz[8], 1);  // independent dof 8
+  ASSERT_EQ(model->M_rownnz[7], 8);  // diag = 7 -> fuses with dof 6 (diag1 = 6)
+
+  // Case A: dof 7 positive, dof 6 vanishes after elimination -> clamped == 6
+  // Case B: earlier dof 8 already clamped -> must keep clamped == 8
+  // Case C: dof 7 itself clamped -> must keep clamped == 7
+  for (int mode = 0; mode < 3; mode++) {
+    vector<mjtNum> mat_in(data->M, data->M + model->nC);
+    if (mode == 1) {
+      mat_in[model->M_rowadr[8] + model->M_rownnz[8] - 1] = mjtNum(-1);
+    } else if (mode == 2) {
+      mat_in[model->M_rowadr[7] + model->M_rownnz[7] - 1] = mjtNum(-1);
+    }
+    int expected = mode == 0 ? 6 : (mode == 1 ? 8 : 7);
+    for (bool with_diaginv : {true, false}) {
+      int c_got = ExpectFactorIMatchesReference(
+          mat_in, with_diaginv, model->nv, model->nv, model->M_rownnz,
+          model->M_rowadr, model->M_colind, nullptr);
+      EXPECT_EQ(c_got, expected) << "mode=" << mode;
+    }
+  }
+}
+
 TEST_F(CoreSmoothTest, KinematicsQuatsMatchMats) {
   static constexpr char xml[] = R"(
   <mujoco>
@@ -2600,5 +3088,84 @@ TEST_F(CoreSmoothTest, SliderCrankAfterOrientationActuatorUsesOwnCranklength) {
   // -rod = -0.5.
   EXPECT_MJTNUM_EQ(data->actuator_length[model->actuator_outadr[sc]], -0.5);
 }
+
+TEST_F(CoreSmoothTest, DynamicBVHRefitMatchesLeafBounds) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="v0" pos="0 0 0.2">
+        <freejoint/>
+        <geom size="0.01"/>
+      </body>
+      <body name="v1" pos="0.1 0 0.2">
+        <freejoint/>
+        <geom size="0.01"/>
+      </body>
+      <flexcomp name="cloth" type="grid" dim="2" count="5 5 1"
+                spacing="0.05 0.05 0.05" pos="0 0 0.5" radius="0.004" mass="1">
+        <edge equality="true"/>
+        <contact selfcollide="bvh"/>
+      </flexcomp>
+    </worldbody>
+    <deformable>
+      <flex name="single" dim="1" radius="0.005" body="v0 v1" element="0 1">
+        <edge stiffness="5" damping="0.1"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+
+  // Deform joints and run kinematics + flex BVH refit
+  for (int i = 0; i < m->nv; ++i) {
+    d->qvel[i] = 0.25 * std::sin(0.7 * i + 0.3);
+  }
+  mj_integratePos(m, d->qpos, d->qvel, 0.05);
+  mj_kinematics(m, d);
+  mj_flex(m, d);
+
+  ASSERT_EQ(m->nflex, 2);
+  int single_id = mj_name2id(m, mjOBJ_FLEX, "single");
+  int cloth_id = mj_name2id(m, mjOBJ_FLEX, "cloth");
+  EXPECT_EQ(m->flex_bvhnum[single_id], 1);
+  EXPECT_GT(m->flex_bvhnum[cloth_id], 1);
+
+  for (int f = 0; f < m->nflex; ++f) {
+    int bvhadr = m->flex_bvhadr[f];
+    int bvhnum = m->flex_bvhnum[f];
+    ASSERT_GE(bvhadr, 0);
+    const mjtNum* bvh = d->bvh_aabb_dyn + 6 * (bvhadr - m->nbvhstatic);
+
+    // Compute exact leaf subtree [lo, hi] bounds for every node
+    std::vector<mjtNum> lo(3 * bvhnum), hi(3 * bvhnum);
+    for (int i = bvhnum - 1; i >= 0; --i) {
+      if (m->bvh_nodeid[bvhadr + i] >= 0) {
+        for (int k = 0; k < 3; ++k) {
+          lo[3 * i + k] = bvh[6 * i + k] - bvh[6 * i + 3 + k];
+          hi[3 * i + k] = bvh[6 * i + k] + bvh[6 * i + 3 + k];
+        }
+      } else {
+        int c1 = m->bvh_child[2 * (bvhadr + i)];
+        int c2 = m->bvh_child[2 * (bvhadr + i) + 1];
+        ASSERT_GT(c1, i);
+        ASSERT_GT(c2, i);
+        for (int k = 0; k < 3; ++k) {
+          lo[3 * i + k] = std::min(lo[3 * c1 + k], lo[3 * c2 + k]);
+          hi[3 * i + k] = std::max(hi[3 * c1 + k], hi[3 * c2 + k]);
+          EXPECT_MJTNUM_EQ(bvh[6 * i + k],
+                           0.5 * (hi[3 * i + k] + lo[3 * i + k]));
+          EXPECT_MJTNUM_EQ(bvh[6 * i + 3 + k],
+                           0.5 * (hi[3 * i + k] - lo[3 * i + k]));
+        }
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

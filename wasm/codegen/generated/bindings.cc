@@ -1516,12 +1516,12 @@ void mj_compareFwdInv_wrapper(const MjModel& m, MjData& d) {
   mj_compareFwdInv(m.get(), d.get());
 }
 
-void mj_constraintUpdate_wrapper(const MjModel& m, MjData& d, const NumberArray& jar, const val& cost, int flg_coneHessian) {
+void mj_constraintUpdate_wrapper(const MjModel& m, MjData& d, const NumberArray& jar, const val& cost) {
   UNPACK_ARRAY(mjtNum, jar);
   UNPACK_NULLABLE_VALUE(mjtNum, cost);
   CHECK_SIZE(cost, 1);
   CHECK_SIZE(jar, d.nefc());
-  mj_constraintUpdate(m.get(), d.get(), jar_.data(), cost_.data(), flg_coneHessian);
+  mj_constraintUpdate(m.get(), d.get(), jar_.data(), cost_.data());
 }
 
 void mj_contactForce_wrapper(const MjModel& m, const MjData& d, int id, const val& result) {
@@ -4172,6 +4172,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjGEOM_SKIN", mjGEOM_SKIN)
     .value("mjGEOM_LABEL", mjGEOM_LABEL)
     .value("mjGEOM_TRIANGLE", mjGEOM_TRIANGLE)
+    .value("mjGEOM_DISC", mjGEOM_DISC)
     .value("mjGEOM_NONE", mjGEOM_NONE);
   enum_<mjtGeomInertia>("mjtGeomInertia")
     .value("mjINERTIA_VOLUME", mjINERTIA_VOLUME)
@@ -4352,7 +4353,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjPLUGIN_SDF", mjPLUGIN_SDF);
   enum_<mjtProjection>("mjtProjection")
     .value("mjPROJ_PERSPECTIVE", mjPROJ_PERSPECTIVE)
-    .value("mjPROJ_ORTHOGRAPHIC", mjPROJ_ORTHOGRAPHIC);
+    .value("mjPROJ_ORTHOGRAPHIC", mjPROJ_ORTHOGRAPHIC)
+    .value("mjPROJ_FISHEYE", mjPROJ_FISHEYE);
   enum_<mjtRayDataField>("mjtRayDataField")
     .value("mjRAYDATA_DIST", mjRAYDATA_DIST)
     .value("mjRAYDATA_DIR", mjRAYDATA_DIR)
@@ -4617,7 +4619,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   emscripten::class_<MjContact>("MjContact")
     .constructor<>()
     .function("copy", &MjContact::copy, take_ownership())
-    .property("H", &MjContact::H)
     .property("adhesion", &MjContact::adhesion, &MjContact::set_adhesion)
     .property("dim", &MjContact::dim, &MjContact::set_dim)
     .property("dist", &MjContact::dist, &MjContact::set_dist)
@@ -5000,6 +5001,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("bvh_depth", &MjModel::bvh_depth)
     .property("bvh_nodeid", &MjModel::bvh_nodeid)
     .property("cam_bodyid", &MjModel::cam_bodyid)
+    .property("cam_distortion", &MjModel::cam_distortion)
     .property("cam_fovy", &MjModel::cam_fovy)
     .property("cam_intrinsic", &MjModel::cam_intrinsic)
     .property("cam_ipd", &MjModel::cam_ipd)
@@ -5050,6 +5052,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flex_bendingadr", &MjModel::flex_bendingadr)
     .property("flex_bvhadr", &MjModel::flex_bvhadr)
     .property("flex_bvhnum", &MjModel::flex_bvhnum)
+    .property("flex_celladr", &MjModel::flex_celladr)
+    .property("flex_cellempty", &MjModel::flex_cellempty)
     .property("flex_cellnum", &MjModel::flex_cellnum)
     .property("flex_centered", &MjModel::flex_centered)
     .property("flex_conaffinity", &MjModel::flex_conaffinity)
@@ -5097,7 +5101,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flex_shellnum", &MjModel::flex_shellnum)
     .property("flex_size", &MjModel::flex_size)
     .property("flex_solimp", &MjModel::flex_solimp)
-    .property("flex_solmix", &MjModel::flex_solmix)
     .property("flex_solref", &MjModel::flex_solref)
     .property("flex_stiffness", &MjModel::flex_stiffness)
     .property("flex_stiffnessadr", &MjModel::flex_stiffnessadr)
@@ -5142,7 +5145,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("geom_sameframe", &MjModel::geom_sameframe)
     .property("geom_size", &MjModel::geom_size)
     .property("geom_solimp", &MjModel::geom_solimp)
-    .property("geom_solmix", &MjModel::geom_solmix)
     .property("geom_solref", &MjModel::geom_solref)
     .property("geom_surfacevel", &MjModel::geom_surfacevel)
     .property("geom_type", &MjModel::geom_type)
@@ -5301,6 +5303,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("nexclude", &MjModel::nexclude, &MjModel::set_nexclude)
     .property("nflex", &MjModel::nflex, &MjModel::set_nflex)
     .property("nflexbending", &MjModel::nflexbending, &MjModel::set_nflexbending)
+    .property("nflexcell", &MjModel::nflexcell, &MjModel::set_nflexcell)
     .property("nflexedge", &MjModel::nflexedge, &MjModel::set_nflexedge)
     .property("nflexelem", &MjModel::nflexelem, &MjModel::set_nflexelem)
     .property("nflexelemdata", &MjModel::nflexelemdata, &MjModel::set_nflexelemdata)
@@ -5785,6 +5788,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("userdata", &MjsBody::userdata, reference());
   emscripten::class_<MjsCamera>("MjsCamera")
     .property("alt", &MjsCamera::alt, reference())
+    .property("distortion", &MjsCamera::distortion)
     .property("element", &MjsCamera::element, reference())
     .property("focal_length", &MjsCamera::focal_length)
     .property("focal_pixel", &MjsCamera::focal_pixel)
@@ -5897,7 +5901,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("shear", &MjsFlex::shear, &MjsFlex::set_shear)
     .property("size", &MjsFlex::size)
     .property("solimp", &MjsFlex::solimp)
-    .property("solmix", &MjsFlex::solmix, &MjsFlex::set_solmix)
     .property("solref", &MjsFlex::solref)
     .property("stressyield", &MjsFlex::stressyield)
     .property("texcoord", &MjsFlex::texcoord, reference())
@@ -5944,7 +5947,6 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("rgba", &MjsGeom::rgba)
     .property("size", &MjsGeom::size)
     .property("solimp", &MjsGeom::solimp)
-    .property("solmix", &MjsGeom::solmix, &MjsGeom::set_solmix)
     .property("solref", &MjsGeom::solref)
     .property("surfacevel", &MjsGeom::surfacevel)
     .property("type", &MjsGeom::type, &MjsGeom::set_type)
@@ -6313,6 +6315,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("geomgroup", &MjvOption::geomgroup)
     .property("jointgroup", &MjvOption::jointgroup)
     .property("label", &MjvOption::label, &MjvOption::set_label)
+    .property("offset", &MjvOption::offset)
     .property("sitegroup", &MjvOption::sitegroup)
     .property("skingroup", &MjvOption::skingroup)
     .property("tendongroup", &MjvOption::tendongroup);

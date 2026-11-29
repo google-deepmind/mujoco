@@ -19,7 +19,6 @@
 #include <limits>
 #include <memory>
 #include <span>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -32,9 +31,11 @@
 #include <filament/RenderTarget.h>
 #include <filament/Renderer.h>
 #include <filament/Skybox.h>
+#include <filament/ToneMapper.h>
 #include <filament/TransformManager.h>
 #include <filament/View.h>
 #include <filament/Viewport.h>
+#include <math/TMatHelpers.h>
 #include <math/TVecHelpers.h>
 #include <math/mat3.h>
 #include <math/mat4.h>
@@ -46,7 +47,6 @@
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "render/filament/core/builtins.h"
-#include "render/filament/core/color_grading_options.h"
 #include "render/filament/core/light.h"
 #include "render/filament/core/material_manager.h"
 #include "render/filament/core/object_manager.h"
@@ -59,48 +59,92 @@
 
 namespace mujoco {
 
+using filament::math::double3;
+using filament::math::double4;
 using filament::math::float3;
 using filament::math::float4;
 using filament::math::mat3f;
 using filament::math::mat4;
 using filament::math::mat4f;
 
-static constexpr filament::color::ColorSpace REC709_LINEAR_D65 =
-    filament::color::Rec709 - filament::color::Linear -
-    filament::color::D65;
-static constexpr filament::color::ColorSpace REC709_SRGB_D65 =
-    filament::color::Rec709 - filament::color::sRGB -
-    filament::color::D65;
+static filament::ColorGrading* BuildFilamentColorGrading(
+    filament::Engine* engine, const mjrfColorGradingOpts& opts) {
+  static constexpr filament::color::ColorSpace REC709_LINEAR_D65 =
+      filament::color::Rec709 - filament::color::Linear - filament::color::D65;
+  static constexpr filament::color::ColorSpace REC709_SRGB_D65 =
+      filament::color::Rec709 - filament::color::sRGB - filament::color::D65;
 
-static filament::ColorGrading::Builder ToBuilder(
-    const ColorGradingOptions& opts) {
   filament::color::ColorSpace output_color_space = REC709_SRGB_D65;
-  switch (opts.output_color_space) {
-    case OutputColorSpace::kRec709_Linear_D65:
-      output_color_space = REC709_LINEAR_D65;
+  if (opts.output_color_space == mjCOLORSPACE_LINEAR) {
+    output_color_space = REC709_LINEAR_D65;
+  }
+
+  const float3 out_red = ReadFloat3(opts.out_red);
+  const float3 out_green = ReadFloat3(opts.out_green);
+  const float3 out_blue = ReadFloat3(opts.out_blue);
+  const float4 shadows = ReadFloat4(opts.shadows);
+  const float4 midtones = ReadFloat4(opts.midtones);
+  const float4 highlights = ReadFloat4(opts.highlights);
+  const float4 ranges = ReadFloat4(opts.tonal_ranges);
+  const float3 slope = ReadFloat3(opts.slope);
+  const float3 offset = ReadFloat3(opts.offset);
+  const float3 power = ReadFloat3(opts.power);
+  const float3 shadow_gamma = ReadFloat3(opts.shadow_gamma);
+  const float3 mid_point = ReadFloat3(opts.mid_point);
+  const float3 highlight_scale = ReadFloat3(opts.highlight_scale);
+
+  std::unique_ptr<filament::ToneMapper> tone_mapper;
+  switch (opts.tone_mapper) {
+    case mjTONE_MAPPER_PBR_NEUTRAL:
+      tone_mapper = std::make_unique<filament::PBRNeutralToneMapper>();
       break;
-    case OutputColorSpace::kRec709_sRGB_D65:
-      output_color_space = REC709_SRGB_D65;
+    case mjTONE_MAPPER_ACES:
+      tone_mapper = std::make_unique<filament::ACESToneMapper>();
       break;
+    case mjTONE_MAPPER_ACES_LEGACY:
+      tone_mapper = std::make_unique<filament::ACESLegacyToneMapper>();
+      break;
+    case mjTONE_MAPPER_FILMIC:
+      tone_mapper = std::make_unique<filament::FilmicToneMapper>();
+      break;
+    case mjTONE_MAPPER_LINEAR:
+      tone_mapper = std::make_unique<filament::LinearToneMapper>();
+      break;
+    default:
+      mju_error("Unsupported tone mapper type %d", opts.tone_mapper);
+      return nullptr;
   }
 
   return filament::ColorGrading::Builder()
-      .format(opts.format)
+      .toneMapper(tone_mapper.get())
       .outputColorSpace(output_color_space)
-      .dimensions(opts.dimension)
-      .luminanceScaling(opts.luminance_scaling)
-      .gamutMapping(opts.gamut_mapping)
       .exposure(opts.exposure)
       .nightAdaptation(opts.night_adaptation)
       .contrast(opts.contrast)
       .vibrance(opts.vibrance)
       .saturation(opts.saturation)
       .whiteBalance(opts.temperature, opts.tint)
-      .channelMixer(opts.out_red, opts.out_green, opts.out_blue)
-      .shadowsMidtonesHighlights(opts.shadows, opts.midtones, opts.highlights,
-                                 opts.tonal_ranges)
-      .slopeOffsetPower(opts.slope, opts.offset, opts.power)
-      .curves(opts.shadow_gamma, opts.mid_point, opts.highlight_scale);
+      .channelMixer(out_red, out_green, out_blue)
+      .shadowsMidtonesHighlights(shadows, midtones, highlights, ranges)
+      .slopeOffsetPower(slope, offset, power)
+      .curves(shadow_gamma, mid_point, highlight_scale)
+      .build(*engine);
+}
+
+static filament::QualityLevel ToFilamentQuality(mjrQuality quality) {
+  switch (quality) {
+    case mjQUALITY_LOW:
+      return filament::QualityLevel::LOW;
+    case mjQUALITY_MEDIUM:
+      return filament::QualityLevel::MEDIUM;
+    case mjQUALITY_HIGH:
+      return filament::QualityLevel::HIGH;
+    case mjQUALITY_ULTRA:
+      return filament::QualityLevel::ULTRA;
+    default:
+      mju_error("Unsupported quality level");
+  }
+  return filament::QualityLevel::LOW;
 }
 
 static void SetupCamera(const mjrfRenderRequest& request,
@@ -133,18 +177,31 @@ static void SetupCamera(const mjrfRenderRequest& request,
 
 // Sets up the `reflection_camera` as a reflection of `src_camera` across the
 // plane defined by `surface_xform`, so the reflection texture can be applied to
-// the plane with screen-space uvs.
+// the plane with screen-space uvs. The projection's near plane lies on the
+// mirror, so geometry behind the mirror is clipped out of the reflection.
 static void SetupReflectionCamera(const mat4& surface_xform,
                                   const filament::Camera* src_camera,
                                   filament::Camera* reflection_camera) {
-  const mat4 src_model_matrix = src_camera->getModelMatrix();
-  const mat4 src_projection = src_camera->getCullingProjectionMatrix();
+  const mat4 model =
+      ToReflectionMatrix(surface_xform) * src_camera->getModelMatrix();
+  const mat4 projection = src_camera->getCullingProjectionMatrix();
+  reflection_camera->setModelMatrix(model);
 
-  reflection_camera->setModelMatrix(ToReflectionMatrix(surface_xform) *
-                                    src_model_matrix);
+  // The mirror plane in the reflection camera's view space, positive in front
+  // of the mirror. A camera in front of the mirror reflects to a camera behind
+  // it, on the negative side.
+  const double3 normal = normalize(surface_xform[2].xyz);
+  const double4 world_plane(normal, -dot(normal, surface_xform[3].xyz));
+  double4 plane = transpose(model) * world_plane;
 
-  // Use un-skewed projection to preserve froxel lighting grid and shadow cascades.
-  reflection_camera->setCustomProjection(src_projection, src_projection,
+  // Clipping opens solids that cross the mirror, and the cut would show as a
+  // seam where a solid meets its reflection. Keep a sliver behind the mirror,
+  // in proportion to the camera's distance, so the cut is hidden.
+  plane.w *= 1.0 - 5e-3;
+
+  const mat4 render_projection =
+      plane.w < 0 ? CalculateObliqueProjection(projection, plane) : projection;
+  reflection_camera->setCustomProjection(render_projection, projection,
                                          src_camera->getNear(),
                                          src_camera->getCullingFar());
 }
@@ -205,8 +262,7 @@ SceneView::SceneView(ObjectManager* object_mgr, MaterialManager* material_mgr,
   haze_ = std::make_unique<Renderable>(engine, haze_params, material_mgr_);
   haze_->SetPriority(0);
   SetHaze(0.3f, nullptr);
-  haze_->SetMesh(
-      object_mgr_->GetBuiltins(numstacks_, numslices_, numquads_)->Haze());
+  haze_->SetMesh(object_mgr_->GetBuiltins()->Haze(Builtins::Slices{28}));
   AddToScene(haze_.get());
 }
 
@@ -334,20 +390,11 @@ void SceneView::Render(filament::Renderer* renderer,
   SetupCamera(request, camera_);
   camera_->setFocusDistance(focus_distance_);
 
-  // Aim the headlight along this request's camera. Filament re-gathers the
-  // scene's lights for each render() call, so requests batched into one frame
-  // each see their own headlight.
-  if (request.headlight) {
-    const float3 forward = ReadFloat3(request.camera.forward);
-    // Sit slightly behind the eye to avoid clipping artifacts.
-    const float3 position = ReadFloat3(request.camera.pos) - 0.05f * forward;
-    headlight_->SetTransform(position, forward);
-    headlight_->SetColor(ReadFloat3(request.headlight_color));
-    headlight_->SetIntensity(request.headlight_intensity);
-    headlight_->Enable();
-  } else {
-    headlight_->Disable();
-  }
+  // Aim the headlight along this request's camera. Sit it slightly behind the
+  // eye to avoid clipping artifacts.
+  const float3 forward = ReadFloat3(request.camera.forward);
+  const float3 position = ReadFloat3(request.camera.pos) - 0.05f * forward;
+  headlight_->SetTransform(position, forward);
 
   // with a skybox, center the horizon disks of infinite planes beneath the
   // camera and place the haze on the nearest plane below it
@@ -400,6 +447,16 @@ void SceneView::Render(filament::Renderer* renderer,
       0xff, kLayerMask_Object | (show_skybox ? kLayerMask_Skybox : 0));
 
   const int num_reflective = reflection_mgr_->GetNumRenderables();
+  if (num_reflective > 0) {
+    // Filament assigns lights to depth slices of its froxel grid by window
+    // depth, assuming a standard projection, which the oblique one is not.
+    // Collapse the slices: with the light depth range squeezed against the far
+    // plane, the first slice spans the whole scene, so every fragment and light
+    // falls in it, leaving a 2D grid that the oblique projection does not
+    // disturb. Culling and shadow cascades keep the un-skewed projection.
+    const double far = camera_->getCullingFar();
+    reflect_view_->setDynamicLightingOptions(0.999 * far, far);
+  }
   for (int i = 0; i < num_reflective; ++i) {
     Renderable* renderable =
         Renderable::downcast(reflection_mgr_->GetRenderable(i));
@@ -408,27 +465,6 @@ void SceneView::Render(filament::Renderer* renderer,
 
     // Hide reflective surface from its own reflection pass.
     std::uint8_t prev_layer_mask = renderable->SetLayerMask(kLayerMask_None);
-
-    // Hide geometry completely behind the mirror plane from the reflection pass.
-    const float3 mirror_pos = transform[3].xyz;
-    const float3 mirror_normal = normalize(transform[2].xyz);
-    std::vector<std::pair<Renderable*, std::uint8_t>> hidden_behind;
-    for (Renderable* other : renderables_) {
-      if (other == renderable) {
-        continue;
-      }
-      const mat4 other_xform(other->GetTransform());
-      const float3 center = other_xform[3].xyz;
-      // The geom's three scaled axes reach every corner, so their summed
-      // lengths conservatively bound it; only hide when the whole bound is
-      // behind the plane.
-      const float radius = length(other_xform[0].xyz) +
-                           length(other_xform[1].xyz) +
-                           length(other_xform[2].xyz);
-      if (dot(center - mirror_pos, mirror_normal) + radius < 0.0f) {
-        hidden_behind.emplace_back(other, other->SetLayerMask(kLayerMask_None));
-      }
-    }
 
     // Render the reflection to its render target.
     viewport.left = 0;
@@ -439,10 +475,7 @@ void SceneView::Render(filament::Renderer* renderer,
     renderer->render(reflect_view_);
     reflect_view_->setRenderTarget(nullptr);
 
-    // Restore the behind-mirror geometry and the reflective surface.
-    for (const auto& [other, mask] : hidden_behind) {
-      other->SetLayerMask(mask);
-    }
+    // Restore the reflective surface.
     renderable->SetLayerMask(prev_layer_mask);
   }
   for (int i = 0; i < num_reflective; ++i) {
@@ -460,7 +493,7 @@ void SceneView::Render(filament::Renderer* renderer,
     if (!outliner_) {
       outliner_ = std::make_unique<Outliner>(
           object_mgr_, kLayerMask_Outline, kLayerMask_Object,
-          float4{0.9f, 0.9f, 0.2f, 0.7f}, 3.5f, 0.25f);
+          float4{0.9f, 0.9f, 0.2f, 0.7f}, 6.0f, 0.25f);
     }
 
     for (Renderable* renderable : selected_renderables) {
@@ -474,11 +507,8 @@ void SceneView::Render(filament::Renderer* renderer,
   }
 }
 
-void SceneView::SetColorGradingOptions(const ColorGradingOptions& opts) {
-  auto tone_mapper = CreateToneMapper(opts.tone_mapper);
-  auto color_grading = ToBuilder(opts)
-                           .toneMapper(tone_mapper.get())
-                           .build(*GetEngine());
+void SceneView::SetColorGradingOptions(const mjrfColorGradingOpts& opts) {
+  auto color_grading = BuildFilamentColorGrading(GetEngine(), opts);
   main_view_->setColorGrading(color_grading);
   if (color_grading_) {
     GetEngine()->destroy(color_grading_);
@@ -489,71 +519,8 @@ void SceneView::SetColorGradingOptions(const ColorGradingOptions& opts) {
 
 filament::View* SceneView::GetDefaultRenderView() { return main_view_; }
 
-ColorGradingOptions SceneView::GetColorGradingOptions() const {
+mjrfColorGradingOpts SceneView::GetColorGradingOptions() const {
   return color_grading_options_;
-}
-
-static ToneMapperType ToneMapperTypeFromString(std::string_view name) {
-  if (name == "aces") {
-    return ToneMapperType::kACES;
-  } else if (name == "aces_legacy") {
-    return ToneMapperType::kACESLegacy;
-  } else if (name == "filmic") {
-    return ToneMapperType::kFilmic;
-  } else if (name == "linear") {
-    return ToneMapperType::kLinear;
-  } else if (name == "pbr_neutral") {
-    return ToneMapperType::kPBRNeutral;
-  }
-  mju_warning("Unknown tone mapper type: %s", name.data());
-  return ToneMapperType::kPBRNeutral;
-}
-
-static OutputColorSpace OutputColorSpaceFromString(
-    std::string_view name) {
-  if (name == "linear") {
-    return OutputColorSpace::kRec709_Linear_D65;
-  } else if (name == "srgb") {
-    return OutputColorSpace::kRec709_sRGB_D65;
-  }
-  mju_warning("Unknown output color space: %s", name.data());
-  return OutputColorSpace::kRec709_sRGB_D65;
-}
-
-static filament::RgbaType ColorTypeFromString(std::string_view name) {
-  if (name == "linear") {
-    return filament::RgbaType::LINEAR;
-  } else if (name == "srgb") {
-    return filament::RgbaType::sRGB;
-  }
-  mju_warning("Unknown color type: %s", name.data());
-  return filament::RgbaType::sRGB;
-}
-
-static filament::QualityLevel QualityLevelFromString(std::string_view name) {
-  if (name == "low") {
-    return filament::QualityLevel::LOW;
-  } else if (name == "medium") {
-    return filament::QualityLevel::MEDIUM;
-  } else if (name == "high") {
-    return filament::QualityLevel::HIGH;
-  } else if (name == "ultra") {
-    return filament::QualityLevel::ULTRA;
-  }
-  mju_warning("Unknown quality level: %s", name.data());
-  return filament::QualityLevel::MEDIUM;
-}
-
-static filament::ShadowType ShadowTypeFromString(std::string_view name) {
-  if (name == "pcf") {
-    return filament::ShadowType::PCF;
-  } else if (name == "vsm") {
-    return filament::ShadowType::VSM;
-  } else if (name == "pcss") {
-    return filament::ShadowType::PCSS;
-  }
-  mju_warning("Unknown shadow type: %s", name.data());
-  return filament::ShadowType::PCF;
 }
 
 void SceneView::SetMsaa(int samples) {
@@ -582,94 +549,159 @@ float4 SceneView::GetHazeColor() const {
 }
 
 void SceneView::Configure(const mjModel* model) {
-  SetMsaa(model->vis.quality.offsamples);
-  numstacks_ = model->vis.quality.numstacks;
-  numslices_ = std::max(3, model->vis.quality.numslices);
-  numquads_ = model->vis.quality.numquads;
-  haze_->SetMesh(
-      object_mgr_->GetBuiltins(numstacks_, numslices_, numquads_)->Haze());
-  SetHaze(model->vis.map.haze, model->vis.rgba.haze);
+  mjrfRenderOpts opts;
+  mjrf_modelRenderOpts(&opts, model);
 
-  auto cg = color_grading_options_;
-  cg.exposure = ReadElement(model, "filament.cg.exposure", cg.exposure);
-  cg.contrast = ReadElement(model, "filament.cg.contrast", cg.contrast);
-  cg.vibrance = ReadElement(model, "filament.cg.vibrance", cg.vibrance);
-  cg.saturation = ReadElement(model, "filament.cg.saturation", cg.saturation);
-  cg.temperature =
-      ReadElement(model, "filament.cg.temperature", cg.temperature);
-  cg.tint = ReadElement(model, "filament.cg.tint", cg.tint);
-  cg.slope = ReadElement(model, "filament.cg.slope", cg.slope);
-  cg.offset = ReadElement(model, "filament.cg.offset", cg.offset);
-  cg.power = ReadElement(model, "filament.cg.power", cg.power);
-  cg.shadow_gamma =
-      ReadElement(model, "filament.cg.shadow_gamma", cg.shadow_gamma);
-  cg.mid_point = ReadElement(model, "filament.cg.mid_point", cg.mid_point);
-  cg.highlight_scale =
-      ReadElement(model, "filament.cg.highlight_scale", cg.highlight_scale);
-  cg.shadows = ReadElement(model, "filament.cg.shadows", cg.shadows);
-  cg.midtones = ReadElement(model, "filament.cg.midtones", cg.midtones);
-  cg.highlights = ReadElement(model, "filament.cg.highlights", cg.highlights);
-  cg.tonal_ranges =
-      ReadElement(model, "filament.cg.tonal_ranges", cg.tonal_ranges);
-  cg.tone_mapper = ToneMapperTypeFromString(ReadElement<std::string_view>(
-      model, "filament.cg.tone_mapping", "pbr_neutral"));
-  cg.output_color_space =
-      OutputColorSpaceFromString(ReadElement<std::string_view>(
-          model, "filament.cg.output_color_space", "srgb"));
-  SetColorGradingOptions(cg);
+  main_view_->setPostProcessingEnabled(opts.post_processing);
 
+  Apply(opts.ambient_occlusion);
+  Apply(opts.antialiasing);
+  Apply(opts.bloom);
+  Apply(opts.color_grading);
+  Apply(opts.depth_of_field);
+  Apply(opts.dithering);
+  Apply(opts.fog);
+  Apply(opts.haze);
+  Apply(opts.headlight);
+  Apply(opts.material);
+  Apply(opts.shadow);
+  Apply(opts.vignette);
+}
+
+void SceneView::Apply(const mjrfAmbientOcclusionOpts& opts) {
   auto ao = main_view_->getAmbientOcclusionOptions();
-  ao.enabled = ReadElement(model, "filament.ao.enabled", true);
-  ao.bentNormals = ReadElement(model, "filament.ao.bent_normals", false);
-  ao.ssct.enabled = ReadElement(model, "filament.ao.ssct", ao.ssct.enabled);
-  ao.quality = QualityLevelFromString(
-      ReadElement<std::string_view>(model, "filament.ao.quality", "ultra"));
-  ao.lowPassFilter = QualityLevelFromString(ReadElement<std::string_view>(
-      model, "filament.ao.low_pass_filter", "ultra"));
-  ao.upsampling = QualityLevelFromString(
-      ReadElement<std::string_view>(model, "filament.ao.upsampling", "ultra"));
+  ao.enabled = opts.type != mjAMBIENT_OCCLUSION_TYPE_NONE;
+  ao.aoType = opts.type == mjAMBIENT_OCCLUSION_TYPE_SCALABLE
+                  ? filament::AmbientOcclusionOptions::AmbientOcclusionType::SAO
+                  : filament::AmbientOcclusionOptions::AmbientOcclusionType::GTAO;
+  ao.radius = opts.radius;
+  ao.intensity = opts.strength;
+  ao.power = opts.power;
+  ao.bentNormals = opts.bent_normals;
+  ao.ssct.enabled = opts.ssct_enable;
+  ao.quality = ToFilamentQuality((mjrQuality)opts.quality);
+  ao.lowPassFilter = ToFilamentQuality((mjrQuality)opts.low_pass_filter);
+  ao.upsampling = ToFilamentQuality((mjrQuality)opts.upsampling);
   main_view_->setAmbientOcclusionOptions(ao);
+}
+
+void SceneView::Apply(const mjrfAntialiasingOpts& opts) {
+  main_view_->setAntiAliasing(opts.fxaa_enable ? filament::AntiAliasing::FXAA
+                                               : filament::AntiAliasing::NONE);
+
+  auto maa = main_view_->getMultiSampleAntiAliasingOptions();
+  maa.enabled = opts.msaa_samples > 1;
+  maa.sampleCount = std::clamp(opts.msaa_samples, 1, 255);
+  main_view_->setMultiSampleAntiAliasingOptions(maa);
+
+  auto taa = main_view_->getTemporalAntiAliasingOptions();
+  taa.enabled = opts.tsaa_enable;
+  main_view_->setTemporalAntiAliasingOptions(taa);
+}
+
+void SceneView::Apply(const mjrfBloomOpts& opts) {
+  auto bloom = main_view_->getBloomOptions();
+  bloom.enabled = opts.enable;
+  bloom.strength = opts.strength;
+  bloom.quality = ToFilamentQuality((mjrQuality)opts.quality);
+  bloom.levels = opts.levels;
+  bloom.lensFlare = opts.lens_flare;
+  bloom.starburst = opts.starburst;
+  main_view_->setBloomOptions(bloom);
+}
+
+void SceneView::Apply(const mjrfColorGradingOpts& opts) {
+  SetColorGradingOptions(opts);
+}
+
+void SceneView::Apply(const mjrfDepthOfFieldOpts& opts) {
+  auto dof = main_view_->getDepthOfFieldOptions();
+  dof.enabled = opts.enable;
+  dof.cocScale = opts.blur_strength;
+  dof.maxApertureDiameter = opts.max_aperture_diameter;
+  dof.cocAspectRatio = opts.aspect_ratio;
+  focus_distance_ = opts.focus_distance;
+  main_view_->setDepthOfFieldOptions(dof);
+}
+
+void SceneView::Apply(const mjrfDitheringOpts& opts) {
+  auto dither = main_view_->getDithering();
+  switch (opts.type) {
+    case mjDITHERING_TYPE_NONE:
+      dither = filament::Dithering::NONE;
+      break;
+    case mjDITHERING_TYPE_TEMPORAL:
+      dither = filament::Dithering::TEMPORAL;
+      break;
+    default:
+      mju_error("Unknown dithering type: %d", opts.type);
+      break;
+  }
+  main_view_->setDithering(dither);
+}
+
+void SceneView::Apply(const mjrfFogOpts& opts) {
+  auto fog = main_view_->getFogOptions();
+  fog.enabled = opts.enable;
+  fog.color = ReadFloat3(opts.color);
+  fog.distance = opts.distance;
+  fog.density = opts.density;
+  fog.cutOffDistance = opts.cutoff;
+  fog.maximumOpacity = opts.max_opacity;
+  fog.height = opts.height;
+  fog.heightFalloff = opts.height_falloff;
+  main_view_->setFogOptions(fog);
+}
+
+void SceneView::Apply(const mjrfHazeOpts& opts) {
+  mjrfMaterial material = haze_->GetMaterial();
+  material.haze_ratio = std::clamp(opts.ratio, 0.0f, 1.0f);
+  material.color[0] = opts.color[0];
+  material.color[1] = opts.color[1];
+  material.color[2] = opts.color[2];
+  material.color[3] = opts.color[3];
+  haze_->UpdateMaterial(material);
+  const Builtins::Slices nslice{opts.slices};
+  haze_->SetMesh(object_mgr_->GetBuiltins()->Haze(nslice));
+}
+
+void SceneView::Apply(const mjrfHeadlightOpts& opts) {
+  if (opts.enable) {
+    headlight_->SetColor(float3{1.0f, 1.0f, 1.0f});
+    headlight_->SetIntensity(opts.intensity);
+    headlight_->Enable();
+  } else {
+    headlight_->Disable();
+  }
+}
+
+void SceneView::Apply(const mjrfMaterialOpts& opts) {
+  if (opts.rgb_color_type == mjCOLORSPACE_LINEAR) {
+    material_mgr_->SetBaseColorType(filament::RgbaType::LINEAR);
+  } else {
+    material_mgr_->SetBaseColorType(filament::RgbaType::sRGB);
+  }
+}
+
+void SceneView::Apply(const mjrfShadowOpts& opts) {
+  main_view_->setShadowingEnabled(opts.type != mjSHADOW_TYPE_NONE);
 
   auto shadow_type = main_view_->getShadowType();
-  shadow_type = ShadowTypeFromString(
-      ReadElement<std::string_view>(model, "filament.shadows.type", "pcf"));
+  if (opts.type == mjSHADOW_TYPE_SOFT) {
+    shadow_type = filament::View::ShadowType::PCSS;
+  } else {
+    shadow_type = filament::View::ShadowType::PCF;
+  }
   main_view_->setShadowType(shadow_type);
+}
 
-  auto fog_opts = main_view_->getFogOptions();
-  fog_opts.enabled =
-      ReadElement(model, "filament.fog.enabled", fog_opts.enabled);
-  fog_opts.color = ReadElement(model, "filament.fog.color", fog_opts.color);
-  fog_opts.distance =
-      ReadElement(model, "filament.fog.distance", fog_opts.distance);
-  fog_opts.density =
-      ReadElement(model, "filament.fog.density", fog_opts.density);
-  fog_opts.cutOffDistance = ReadElement(model, "filament.fog.cut_off_distance",
-                                        fog_opts.cutOffDistance);
-  fog_opts.maximumOpacity = ReadElement(model, "filament.fog.maximum_opacity",
-                                        fog_opts.maximumOpacity);
-  fog_opts.height = ReadElement(model, "filament.fog.height", fog_opts.height);
-  fog_opts.heightFalloff =
-      ReadElement(model, "filament.fog.height_falloff", fog_opts.heightFalloff);
-  main_view_->setFogOptions(fog_opts);
-
-  auto bloom = main_view_->getBloomOptions();
-  bloom.enabled = ReadElement(model, "filament.bloom.enabled", bloom.enabled);
-  bloom.strength =
-      ReadElement(model, "filament.bloom.strength", bloom.strength);
-  bloom.quality = QualityLevelFromString(
-      ReadElement<std::string_view>(model, "filament.bloom.quality", "low"));
-  bloom.levels = ReadElement(model, "filament.bloom.levels", bloom.levels);
-  main_view_->setBloomOptions(bloom);
-
+void SceneView::Apply(const mjrfVignetteOpts& opts) {
   auto vignette = main_view_->getVignetteOptions();
-  vignette.enabled =
-      ReadElement(model, "filament.vignette.enabled", vignette.enabled);
-  vignette.midPoint =
-      ReadElement(model, "filament.vignette.midpoint", vignette.midPoint);
+  vignette.enabled = opts.enable;
+  vignette.midPoint = opts.mid_point;
+  vignette.color = ReadFloat4(opts.color);
+  vignette.feather = opts.feather;
+  vignette.roundness = opts.roundness;
   main_view_->setVignetteOptions(vignette);
-
-  material_mgr_->SetBaseColorType(
-      ColorTypeFromString(ReadElement<std::string_view>(
-          model, "filament.material.base_color_type", "srgb")));
 }
 }  // namespace mujoco

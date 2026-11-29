@@ -411,6 +411,9 @@
                :ref:`face<asset-mesh-face>`
 
             .. grid-item::
+               :ref:`facetexcoord<asset-mesh-facetexcoord>`
+
+            .. grid-item::
                :ref:`refpos<asset-mesh-refpos>`
 
             .. grid-item::
@@ -921,9 +924,6 @@
                :ref:`shellinertia<body-geom-shellinertia>`
 
             .. grid-item::
-               :ref:`solmix<body-geom-solmix>`
-
-            .. grid-item::
                :ref:`solref<body-geom-solref>`
 
             .. grid-item::
@@ -1147,6 +1147,9 @@
 
             .. grid-item::
                :ref:`sensorsize<body-camera-sensorsize>`
+
+            .. grid-item::
+               :ref:`distortion<body-camera-distortion>`
 
             .. grid-item::
                :ref:`user<body-camera-user>`
@@ -1410,9 +1413,6 @@
                   :ref:`friction<flexcomp-contact-friction>`
 
                .. grid-item::
-                  :ref:`solmix<flexcomp-contact-solmix>`
-
-               .. grid-item::
                   :ref:`solref<flexcomp-contact-solref>`
 
                .. grid-item::
@@ -1552,9 +1552,6 @@
 
                .. grid-item::
                   :ref:`friction<flex-contact-friction>`
-
-               .. grid-item::
-                  :ref:`solmix<flex-contact-solmix>`
 
                .. grid-item::
                   :ref:`solref<flex-contact-solref>`
@@ -5556,9 +5553,6 @@
                :ref:`shellinertia<default-geom-shellinertia>`
 
             .. grid-item::
-               :ref:`solmix<default-geom-solmix>`
-
-            .. grid-item::
                :ref:`solref<default-geom-solref>`
 
             .. grid-item::
@@ -5725,6 +5719,9 @@
 
             .. grid-item::
                :ref:`sensorsize<default-camera-sensorsize>`
+
+            .. grid-item::
+               :ref:`distortion<default-camera-distortion>`
 
             .. grid-item::
                :ref:`user<default-camera-user>`

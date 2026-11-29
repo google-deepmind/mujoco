@@ -682,13 +682,14 @@ Discrete-time (``discrete``)
    :at:`solref` at any timestep. A contact or limit row whose spring is stiffer than the timestep can resolve
    (:at:`timeconst` :math:`\times` :at:`dampratio` :math:`< h`) would however rebound on impact, so under this
    integrator the :ref:`refsafe<option-flag-refsafe>` flag replaces such rows by the resolved row: the stiffest
-   zero-restitution spring for the timestep at the authored damping ratio.
-   Rows with :at:`timeconst` :math:`\times` :at:`dampratio` :math:`\ge h` and equality rows are left as authored; with
-   :at:`refsafe` disabled, every row is honored and :at:`timeconst` :math:`\to 0` approaches the rigid-constraint limit
-   (the violation is removed in one step) rather than an instability. The row's effective impedance is capped at the
-   maximum impedance ``mjMAXIMP``, which keeps the constraint weights well-conditioned. The cost is extra damping of the
-   constraint response, growing with :math:`h/\mathtt{timeconst}`; the specified damping ratio is recovered as
-   :math:`h \to 0`.
+   zero-restitution spring for the timestep at the authored damping ratio. (For elliptic contacts, tangential friction
+   rows evaluate their regularizing impedance prior to this normal-row replacement, preserving their authored stiction
+   stiffness even when the normal row is clamped.) Rows with :at:`timeconst` :math:`\times` :at:`dampratio`
+   :math:`\ge h` and equality rows are left as authored; with :at:`refsafe` disabled, every row is honored and
+   :at:`timeconst` :math:`\to 0` approaches the rigid-constraint limit (the violation is removed in one step) rather
+   than an instability. The row's effective impedance is capped at the maximum impedance ``mjMAXIMP``, which keeps the
+   constraint weights well-conditioned. The cost is extra damping of the constraint response, growing with
+   :math:`h/\mathtt{timeconst}`; the specified damping ratio is recovered as :math:`h \to 0`.
 
    The :math:`h^2K` term makes ``discrete`` the only integrator which is implicit in *position*: joint, tendon and flex
    stiffness and actuator position feedback are stable at timesteps far beyond the explicit stability limit
@@ -698,10 +699,12 @@ Discrete-time (``discrete``)
    gains (clamped to the stabilizing sign), flex elasticity and damping, and the dissipative drag component of fluid
    forces. Terms which fit inside the sparsity pattern of :math:`M` (the joint diagonals, the fluid drag blocks) join
    its tree-structured factorization with no fill-in and add no cost to the solve; the couplings introduced by tendon,
-   actuator and flex terms are applied matrix-free inside the iterative solvers. This split determines solver support:
-   ``CG`` is matrix-free and requires only products with :math:`\widehat{M}`, and ``Newton`` merges the metric directly
-   into its Hessian, while the dual ``PGS`` and :ref:`noslip<option-noslip_iterations>` solvers require an explicit
-   factorization.
+   actuator and flex terms are applied matrix-free inside the iterative solvers. This split determines solver behavior
+   for both the unconstrained smooth solve (``qacc_smooth``) and the constraint solve: ``CG`` stays iterative and
+   matrix-free (requiring only products with :math:`\widehat{M}` and a cheap preconditioner, such as block-SGS on 3D
+   flexes), whereas ``Newton`` solves ``qacc_smooth`` directly by Cholesky (using a 3x3-block sparse factor on covered
+   1D/2D flexes and general sparse or dense Cholesky otherwise) and merges the metric directly into its Hessian. The
+   dual ``PGS`` and :ref:`noslip<option-noslip_iterations>` solvers require an explicit factorization.
 
    Under ``PGS``, tendon and actuator terms are therefore excluded from the metric and their forces integrate
    explicitly, like the sparsity-pattern restriction of ``implicit`` above. Noslip post-processing under a primal solver

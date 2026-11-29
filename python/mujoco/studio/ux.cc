@@ -33,6 +33,7 @@
 #include <mujoco/studio/ux/gui_helpers.h>
 #include <mujoco/studio/ux/interaction.h>
 #include <mujoco/studio/ux/picture_gui.h>
+#include <mujoco/studio/ux/status_bar.h>
 #include "specs_wrapper.h"
 #include "structs.h"
 #include <pybind11/pybind11.h>
@@ -150,18 +151,15 @@ void InitUx(py::module_& m) {
       .def_property(
           "sim_head_time",
           [](const UxState& self) { return self.timeline.sim_head_time; },
-          [](UxState& self, double val) { self.timeline.sim_head_time = val; }
-      )
+          [](UxState& self, double val) { self.timeline.sim_head_time = val; })
       .def_property(
           "history_size",
           [](const UxState& self) { return self.timeline.history_size; },
-          [](UxState& self, int val) { self.timeline.SetHistorySize(val); }
-      )
+          [](UxState& self, int val) { self.timeline.SetHistorySize(val); })
       .def_property(
           "history_index",
           [](const UxState& self) { return self.timeline.history_index; },
-          [](UxState& self, int val) { self.timeline.SetHistoryIndex(val); }
-      )
+          [](UxState& self, int val) { self.timeline.SetHistoryIndex(val); })
       .def_property(
           "watch_field_name",
           [](const UxState& self) {
@@ -663,15 +661,14 @@ void InitUx(py::module_& m) {
       "Renders the Studio Console table.");
 
   m.def(
-      "console_status_gui",
-      [](bool show_console) {
+      "status_bar_gui",
+      [](const std::string& status_text, bool show_console) {
         py::gil_scoped_release no_gil;
-        mujoco::studio::Console::Get().StatusGui(&show_console);
+        mujoco::studio::StatusBarGui(status_text.c_str(), &show_console);
         return show_console;
       },
-      py::arg("show_console"),
-      "Renders the Studio Console status bar summary. Returns updated "
-      "show_console state.");
+      py::arg("status_text"), py::arg("show_console"),
+      "Renders Studio's status bar. Returns updated show_console state.");
 
   m.attr("FREE_CAMERA_IDX") = mujoco::studio::kFreeCameraIdx;
   m.attr("TUMBLE_CAMERA_IDX") = mujoco::studio::kTumbleCameraIdx;
@@ -692,15 +689,42 @@ void InitUx(py::module_& m) {
       [](const mujoco::python::MjModelWrapper& model,
          const mujoco::python::MjDataWrapper& data,
          mujoco::python::MjvCameraWrapper& cam,
-         mujoco::studio::CameraMotion motion, mjtNum dx, mjtNum dy) {
+         mujoco::studio::CameraMotion motion, mjtNum dx, mjtNum dy,
+         float aspect_ratio) {
         py::gil_scoped_release no_gil;
         mujoco::studio::MoveCamera(model.get(), data.get(), cam.get(), motion,
-                                   dx, dy);
+                                   dx, dy, aspect_ratio);
       },
       py::arg("model"), py::arg("data"), py::arg("cam"), py::arg("motion"),
-      py::arg("dx"), py::arg("dy"), "Moves the given camera.");
+      py::arg("dx"), py::arg("dy"), py::arg("aspect_ratio") = 1.0f,
+      "Moves the given camera.");
 
   m.attr("MIN_FLY_SPEED") = mujoco::studio::kMinFlySpeed;
+  m.attr("TOUCH_PICK_TOLERANCE_PX") = mujoco::studio::kTouchPickTolerancePx;
+  m.def(
+      "is_touch_screen",
+      []() {
+        return ImGui::GetCurrentContext() != nullptr &&
+               ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen;
+      },
+      "Returns True when Dear ImGui's current mouse input source is a direct "
+      "touchscreen.");
+
+  m.def(
+      "view_camera",
+      [](const mujoco::python::MjModelWrapper& model,
+         const mujoco::python::MjDataWrapper& data,
+         const mujoco::python::MjvCameraWrapper& camera, float aspect_ratio) {
+        const mjrCamera gl_camera = mujoco::studio::ViewCamera(
+            model.get(), data.get(), camera.get(), aspect_ratio);
+        py::object py_cam = py::module_::import("mujoco").attr("MjvGLCamera")();
+        *py_cam.cast<mujoco::python::MjvGLCameraWrapper*>()->get() = gl_camera;
+        return py_cam;
+      },
+      py::arg("model"), py::arg("data"), py::arg("camera"),
+      py::arg("aspect_ratio"),
+      "Derives the GL camera for a Studio primary viewport, applying fovy "
+      "along the shorter viewport axis for free and tracking cameras.");
 
   m.def(
       "move_camera_with_mouse",
@@ -751,15 +775,15 @@ void InitUx(py::module_& m) {
          const mujoco::python::MjDataWrapper& data,
          const mujoco::python::MjvCameraWrapper& cam,
          mujoco::python::MjvPerturbWrapper& pert, int action, mjtNum reldx,
-         mjtNum reldy) {
+         mjtNum reldy, float aspect_ratio) {
         py::gil_scoped_release no_gil;
         mujoco::studio::MovePerturb(model.get(), data.get(), cam.get(),
                                     pert.get(), static_cast<mjtMouse>(action),
-                                    reldx, reldy);
+                                    reldx, reldy, aspect_ratio);
       },
       py::arg("model"), py::arg("data"), py::arg("cam"), py::arg("pert"),
       py::arg("action"), py::arg("reldx"), py::arg("reldy"),
-      "Moves mouse perturbation.");
+      py::arg("aspect_ratio") = 1.0f, "Moves mouse perturbation.");
 
   py::class_<mujoco::studio::PickResult>(m, "PickResult")
       .def_readwrite("dist", &mujoco::studio::PickResult::dist)
@@ -782,15 +806,32 @@ void InitUx(py::module_& m) {
       "Pick",
       [](const mujoco::python::MjModelWrapper& model,
          const mujoco::python::MjDataWrapper& data,
-         const mujoco::python::MjvCameraWrapper& cam, float x, float y,
-         float aspect_ratio, const mujoco::python::MjvOptionWrapper& opt) {
+         const mujoco::python::MjvGLCameraWrapper& cam, float x, float y,
+         float aspect_ratio, const mujoco::python::MjvOptionWrapper& opt,
+         float tolerance) {
         py::gil_scoped_release no_gil;
-        return mujoco::studio::Pick(model.get(), data.get(), cam.get(), x, y,
-                                    aspect_ratio, opt.get());
+        return mujoco::studio::Pick(model.get(), data.get(), *cam.get(), x, y,
+                                    aspect_ratio, opt.get(), tolerance);
       },
       py::arg("model"), py::arg("data"), py::arg("cam"), py::arg("x"),
       py::arg("y"), py::arg("aspect_ratio"), py::arg("opt"),
-      "Picks object under cursor.");
+      py::arg("tolerance") = 0.0f,
+      "Picks object under cursor using an explicit GL camera.");
+
+  m.def(
+      "Pick",
+      [](const mujoco::python::MjModelWrapper& model,
+         const mujoco::python::MjDataWrapper& data,
+         const mujoco::python::MjvCameraWrapper& cam, float x, float y,
+         float aspect_ratio, const mujoco::python::MjvOptionWrapper& opt,
+         float tolerance) {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::Pick(model.get(), data.get(), cam.get(), x, y,
+                                    aspect_ratio, opt.get(), tolerance);
+      },
+      py::arg("model"), py::arg("data"), py::arg("cam"), py::arg("x"),
+      py::arg("y"), py::arg("aspect_ratio"), py::arg("opt"),
+      py::arg("tolerance") = 0.0f, "Picks object under cursor.");
 
   m.def(
       "camera_to_string",

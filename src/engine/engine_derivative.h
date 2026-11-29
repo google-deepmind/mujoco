@@ -59,8 +59,9 @@ MJAPI void mjd_freeBias_vel(const mjModel* m, const mjData* d, int jnt, mjtNum B
 MJAPI int mjd_freeMhat(const mjModel* m, const mjData* d, int jnt, mjtNum h, mjtNum A[36],
                        int flg_discrete);
 
-// can this free rigid subtree take the local gyroscopic treatment under discrete
-MJAPI int mjd_freeGyroPossible(const mjModel* m, const mjData* d, int jnt);
+// collect awake free rigid subtrees that can take the local gyroscopic treatment under discrete;
+// writes their joint indices into jnts (capacity m->ntree) and returns the count
+MJAPI int mjd_freeGyroJoints(const mjModel* m, mjData* d, int* jnts);
 
 // compute res += (s1 + s2*damping) * J'*K*J * vec, for all interpolated flexes
 //   K_rot_cache: if non-NULL, use pre-cached K_rot (same layout as m->flex_stiffness)
@@ -75,13 +76,13 @@ MJAPI void mjd_flexInterp_cacheKrot(const mjModel* m, mjData* d, mjtNum* K_rot_o
 
 // compute res += scale * K_bend * vec for standard (non-interp) flex bending, over the convex
 // stencils
-//   scale = s1 + s2 * flex_damping[f]  per flex
+//   scale = s1 + s2 * max(0, flex_damping[f])  per flex
 MJAPI void mjd_flexBend_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                             mjtNum s1, mjtNum s2);
 
 // compute res += scale * K_stretch * vec for standard (non-interp) flex stretch,
 // K_stretch is the PSD world-space stretch Hessian projected through the vertex Jacobians
-//   scale = s1 + s2 * flex_damping[f]  per flex
+//   scale = s1 + s2 * max(0, flex_damping[f])  per flex
 MJAPI void mjd_flexStretch_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                                mjtNum s1, mjtNum s2);
 
@@ -106,6 +107,28 @@ MJAPI mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam)
 
 // natural frequency of the law: pair stiffness = mjFLEXCONTACT_OMEGA2 * min nonzero vertex mass
 #define mjFLEXCONTACT_OMEGA2 5e7
+
+// Lagged Coulomb friction of the flex-contact law, shared by the passive penalty and the IPC
+// contact mode. A pair with friction coefficient `mu` that carries the normal force `fn` and
+// slides at the tangential speed `vt` as the step starts resists tangential motion over the step
+// with the viscous coefficient
+//
+//   c = mu*fn / max(vt, mjFLEXCONTACT_VSLIP)
+//
+// so its force -c*v is linear in the end-of-step tangential velocity v: a damping c along the
+// pair's two tangent rows, which the metric carries as h*c*row'row. A sliding pair is opposed by
+// mu*fn; a sticking one creeps at mjFLEXCONTACT_VSLIP times the fraction of mu*fn in use.
+// Both the normal force and the slip speed are lagged: a pair that starts to slide is held above
+// mu*fn for the step in which it does, and `fn` must be a force the pair has delivered, not one
+// it is about to (the penalty's force on first penetration is not: see effContactBuild).
+// c is capped at `cmax`, for which the producers pass h*k with k the pair's normal stiffness: a
+// tangent row is then never stiffer in the metric than the pair's normal row (h*c <= h^2*k), so
+// friction cannot worsen the metric's conditioning beyond what the normal law already costs. The
+// cap binds where the lagged normal force is far above the load, as the penalty's is on impact.
+MJAPI mjtNum mjd_flexContactFriction(mjtNum mu, mjtNum fn, mjtNum vt, mjtNum cmax);
+
+// slip speed below which the friction law is viscous (m/s)
+#define mjFLEXCONTACT_VSLIP 1e-3
 
 // point mass of global flex vertex gv, 0 when it has no 3-dof body of its own (pinned)
 MJAPI mjtNum mjd_flexVertMass(const mjModel* m, const mjData* d, int gv);
@@ -180,7 +203,7 @@ void mjd_flexInterp_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjt
 
 // compute res += scale * K_bend * vec for standard (non-interp) flex bending, over the convex
 // stencils
-//   scale = s1 + s2 * flex_damping[f]  per flex
+//   scale = s1 + s2 * max(0, flex_damping[f])  per flex
 //   for stiffness+damping: s1=h^2, s2=h  =>  scale = h^2 + h*damping
 //   for stiffness only:    s1=h,   s2=0  =>  scale = h
 void mjd_flexBend_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
@@ -194,7 +217,8 @@ void mjd_flexStretch_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mj
                               mjtNum s1, mjtNum s2, int first, int last);
 
 // add d(fluid force)/d(velocity) of body bodyid to res (qDeriv's sparse layout), ellipsoid
-// model; if flg_dragonly, only the dissipative drag terms (the variant the metric uses)
+// model; if flg_dragonly, only the drag terms, projected to symmetric negative semidefinite
+// (the variant the metric uses)
 void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
                         int flg_dragonly);
 

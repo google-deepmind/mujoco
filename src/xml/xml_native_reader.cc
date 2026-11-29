@@ -16,7 +16,9 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -176,7 +178,14 @@ static void UpdateString(string& psuffix, int count, int i) {
 #include "xml/generated/mjcf_read_table.inc"
 
 
-mjXReader::mjXReader() : schema(MJCF, nMJCF, MJCF_constraints, nMJCF_constraints) {
+const mjXSchema& mjXReader::Schema() {
+  static const mjXSchema* const kSchema =
+      new mjXSchema(MJCF, nMJCF, MJCF_constraints, nMJCF_constraints);
+  return *kSchema;
+}
+
+
+mjXReader::mjXReader() {
   readingdefaults = false;
 }
 
@@ -184,9 +193,9 @@ mjXReader::mjXReader() : schema(MJCF, nMJCF, MJCF_constraints, nMJCF_constraints
 // print schema
 void mjXReader::PrintSchema(std::stringstream& str, bool html, bool pad) {
   if (html) {
-    schema.PrintHTML(str, 0, pad);
+    Schema().PrintHTML(str, 0, pad);
   } else {
-    schema.Print(str, 0);
+    Schema().Print(str, 0);
   }
 }
 
@@ -195,14 +204,15 @@ void mjXReader::PrintSchema(std::stringstream& str, bool html, bool pad) {
 //  mjCModel is allocated here; caller is responsible for deallocation
 void mjXReader::Parse(XMLElement* root, const mjVFS* vfs) {
   // check schema
+  const mjXSchema& schema = Schema();
   if (!schema.GetError().empty()) {
     throw mjXError(0, "XML Schema Construction Error: %s", schema.GetError().c_str());
   }
 
   // validate
-  XMLElement* bad = 0;
-  if ((bad = schema.Check(root, 0))) {
-    throw mjXError(bad, "Schema violation: %s", schema.GetError().c_str());
+  string schema_error;
+  if (XMLElement* bad = schema.Check(root, 0, schema_error)) {
+    throw mjXError(bad, "Schema violation: %s", schema_error.c_str());
   }
 
   // get model name
@@ -1408,7 +1418,7 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
   ReadAttr(elem, "scale", 3, fcomp.scale, text);
   ReadAttr(elem, "mass", 1, &fcomp.mass, text);
   ReadAttr(elem, "inertiabox", 1, &fcomp.inertiabox, text);
-  auto maybe_file = ReadAttrFile(elem, "file", vfs, modelfiledir_);
+  auto maybe_file = ReadAttrFile(elem, "file", vfs, MeshDir());
   if (maybe_file.has_value()) {
     fcomp.file = std::move(maybe_file.value().Str());
   } else {
@@ -1487,7 +1497,6 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
     ReadAttrInt(cont, "condim", &dflex.condim);
     ReadAttrInt(cont, "priority", &dflex.priority);
     ReadAttr(cont, "friction", 3, dflex.friction, text, false, false);
-    ReadAttr(cont, "solmix", 1, &dflex.solmix, text);
     ReadAttr(cont, "solref", mjNREF, dflex.solref, text, false, false);
     ReadAttr(cont, "solimp", mjNIMP, dflex.solimp, text, false, false);
     ReadAttr(cont, "margin", 1, &dflex.margin, text);
@@ -1935,7 +1944,7 @@ void mjXReader::Visual(XMLElement* section) {
 
 // asset section parser
 void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
-  string      text, name;
+  string      name;
   XMLElement* elem;
 
   // iterate over child elements
@@ -1996,18 +2005,22 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
       if (!file.has_value() && hfield->nrow > 0 && hfield->ncol > 0) {
         int nrow = hfield->nrow;
         int ncol = hfield->ncol;
+        if ((int64_t)nrow * (int64_t)ncol > INT_MAX) {
+          throw mjXError(elem, "hfield nrow*ncol overflows int");
+        }
+        size_t npix = (size_t)nrow * (size_t)ncol;
 
         // read user data
         auto userdata = ReadAttrVec<float>(elem, "elevation");
 
         // user data given, copy into data
         if (userdata.has_value()) {
-          if (userdata->size() != nrow * ncol) {
+          if (userdata->size() != npix) {
             throw mjXError(elem, "elevation data length must match nrow*ncol");
           }
 
           // copy in reverse row order, so XML string is top-to-bottom
-          std::vector<float> flipped(nrow * ncol);
+          std::vector<float> flipped(npix);
           for (int i = 0; i < nrow; i++) {
             int flip = nrow - 1 - i;
             for (int j = 0; j < ncol; j++) {
@@ -2020,7 +2033,7 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
 
         // user data not given, set to 0
         else {
-          std::vector<float> zero(nrow * ncol);
+          std::vector<float> zero(npix);
           mjs_setFloat(hfield->userdata, zero.data(), zero.size());
         }
       }
@@ -2446,7 +2459,7 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
 
 // contact section parser
 void mjXReader::Contact(XMLElement* section) {
-  string      text, name;
+  string      name;
   XMLElement* elem;
 
   // iterate over child elements

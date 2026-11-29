@@ -18,14 +18,13 @@ set(MUJOCO_FILAMENT_TARGET_NAME mujoco_filament)
 
 add_library(${MUJOCO_FILAMENT_TARGET_NAME} STATIC)
 target_compile_definitions(${MUJOCO_FILAMENT_TARGET_NAME} PRIVATE MJ_STATIC)
+target_compile_options(${MUJOCO_FILAMENT_TARGET_NAME} PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
 
 target_sources(${MUJOCO_FILAMENT_TARGET_NAME}
     PRIVATE
         mjrfilament.cc
         core/builtins.cc
         core/builtins.h
-        core/color_grading_options.cc
-        core/color_grading_options.h
         core/filament_context.cc
         core/filament_context.h
         core/filament_platform_factory.cc
@@ -53,7 +52,7 @@ target_sources(${MUJOCO_FILAMENT_TARGET_NAME}
         core/scene_view.h
         core/texture.cc
         core/texture.h
-        core/types.h
+        core/vtable.cc
         support/filament_util.h
         support/filament_util.cc
         support/imgui_bridge.h
@@ -71,6 +70,7 @@ target_sources(${MUJOCO_FILAMENT_TARGET_NAME}
         support/model_resources.cc
         support/renderer.h
         support/renderer.cc
+        private/types.h
 )
 
 target_include_directories(${MUJOCO_FILAMENT_TARGET_NAME}
