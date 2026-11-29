@@ -338,7 +338,7 @@
             </element>
             <element name="geom">
               <attributes>
-                <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf" default="sphere"/>
+                <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf cone" default="sphere"/>
                 <attribute name="contype" type="int" default="1"/>
                 <attribute name="conaffinity" type="int" default="1"/>
                 <attribute name="condim" type="int" default="3"/>
@@ -375,7 +375,7 @@
             </element>
             <element name="site">
               <attributes>
-                <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf" default="sphere"/>
+                <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf cone" default="sphere"/>
                 <attribute name="group" type="int"/>
                 <attribute name="pos" type="array" array_type="float" array_size="3" default="0 0 0"/>
                 <attribute name="quat" type="array" array_type="float" array_size="4" default="1 0 0 0"/>
@@ -762,7 +762,7 @@
         </element>
         <element name="geom">
           <attributes>
-            <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf" default="sphere"/>
+            <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf cone" default="sphere"/>
             <attribute name="contype" type="int" default="1"/>
             <attribute name="conaffinity" type="int" default="1"/>
             <attribute name="condim" type="int" default="3"/>
@@ -799,7 +799,7 @@
         </element>
         <element name="site">
           <attributes>
-            <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf" default="sphere"/>
+            <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf cone" default="sphere"/>
             <attribute name="group" type="int"/>
             <attribute name="pos" type="array" array_type="float" array_size="3" default="0 0 0"/>
             <attribute name="quat" type="array" array_type="float" array_size="4" default="1 0 0 0"/>
@@ -1336,7 +1336,7 @@
               <attributes>
                 <attribute name="name" type="identifier"/>
                 <attribute name="class" type="reference" reference_namespace="default"/>
-                <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf" default="sphere"/>
+                <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf cone" default="sphere"/>
                 <attribute name="contype" type="int" default="1"/>
                 <attribute name="conaffinity" type="int" default="1"/>
                 <attribute name="condim" type="int" default="3"/>
@@ -1391,7 +1391,7 @@
               <attributes>
                 <attribute name="name" type="identifier"/>
                 <attribute name="class" type="reference" reference_namespace="default"/>
-                <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf" default="sphere"/>
+                <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf cone" default="sphere"/>
                 <attribute name="group" type="int"/>
                 <attribute name="pos" type="array" array_type="float" array_size="3" default="0 0 0"/>
                 <attribute name="quat" type="array" array_type="float" array_size="4" default="1 0 0 0"/>
@@ -1572,7 +1572,7 @@
           <attributes>
             <attribute name="name" type="identifier"/>
             <attribute name="class" type="reference" reference_namespace="default"/>
-            <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf" default="sphere"/>
+            <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf cone" default="sphere"/>
             <attribute name="contype" type="int" default="1"/>
             <attribute name="conaffinity" type="int" default="1"/>
             <attribute name="condim" type="int" default="3"/>
@@ -1627,7 +1627,7 @@
           <attributes>
             <attribute name="name" type="identifier"/>
             <attribute name="class" type="reference" reference_namespace="default"/>
-            <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf" default="sphere"/>
+            <attribute name="type" type="keyword" valid_values="plane hfield sphere capsule ellipsoid cylinder box mesh sdf cone" default="sphere"/>
             <attribute name="group" type="int"/>
             <attribute name="pos" type="array" array_type="float" array_size="3" default="0 0 0"/>
             <attribute name="quat" type="array" array_type="float" array_size="4" default="1 0 0 0"/>

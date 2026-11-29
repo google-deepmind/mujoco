@@ -196,6 +196,68 @@ static int SpecShape(double                quat[4],
   return type == mjGEOM_BOX || type == mjGEOM_ELLIPSOID ? mjGEOM_CYLINDER : type;
 }
 
+// a cone given by fromto takes its radii at the from and to points from the first two values of
+// its size: move them to size[2], the radius at +z (from), and size[0], the radius at -z (to)
+static void ConeFromto(int type, double size[3], const double fromto[6]) {
+  if (type == mjGEOM_CONE && mjuu_defined(fromto[0])) {
+    double rfrom = size[0], rto = size[1];
+    size[0]      = rto;
+    size[1]      = 0;
+    size[2]      = rfrom;
+  }
+}
+
+// integrals over the axis z in [-h, h] of a conical frustum with radius r(z) = a + b*z, used for
+// its volume, area and inertia: I[k] = integral of r^2*z^k for k = 0, 1, 2, I[3] = integral of r^4
+void ConeVolumeIntegrals(double I[4], double a, double b, double h) {
+  double h3 = h * h * h, h5 = h3 * h * h;
+  I[0] = 2 * h * a * a + 2 * h3 * b * b / 3;
+  I[1] = 4 * a * b * h3 / 3;
+  I[2] = 2 * h3 * a * a / 3 + 2 * h5 * b * b / 5;
+  I[3] = 2 * h * a * a * a * a + 4 * a * a * b * b * h3 + 2 * h5 * b * b * b * b / 5;
+}
+
+// integrals over the axis z in [-h, h] of a conical frustum with radius r(z) = a + b*z, used for
+// its shell: J[k] = integral of r*z^k for k = 0, 1, 2, J[3] = integral of r^3
+void ConeShellIntegrals(double J[4], double a, double b, double h) {
+  double h3 = h * h * h;
+  J[0] = 2 * h * a;
+  J[1] = 2 * b * h3 / 3;
+  J[2] = 2 * a * h3 / 3;
+  J[3] = 2 * h * a * a * a + 2 * a * b * b * h3;
+}
+
+// mass properties of a cone or conical frustum with radius rb at z = -h and rt at z = h, per unit
+// mass: center of mass on the axis, and moments of inertia about it (xx = yy, zz)
+void ConeInertia(double* com, double inertia[2], double rb, double rt, double h, bool shell) {
+  double a = (rt + rb) / 2;
+  double b = (rt - rb) / (2 * h);
+
+  // solid: slices of mass proportional to r^2
+  if (!shell) {
+    double I[4];
+    ConeVolumeIntegrals(I, a, b, h);
+    *com       = I[1] / I[0];
+    inertia[0] = (I[3] / 4 + I[2]) / I[0] - (*com) * (*com);
+    inertia[1] = I[3] / (2 * I[0]);
+    return;
+  }
+
+  // shell: lateral surface, of area 2*pi*sqrt(1+b^2)*r*dz per slice, and the two disks
+  double J[4];
+  ConeShellIntegrals(J, a, b, h);
+  double k     = 2 * mjPI * std::sqrt(1 + b * b);
+  double mt    = mjPI * rt * rt;
+  double mb    = mjPI * rb * rb;
+  double total = k * J[0] + mt + mb;
+  double first = k * J[1] + (mt - mb) * h;
+  double ixx   = k * (J[3] / 2 + J[2]) + mt * (rt * rt / 4 + h * h) + mb * (rb * rb / 4 + h * h);
+  double izz   = k * J[3] + mt * rt * rt / 2 + mb * rb * rb / 2;
+  *com         = first / total;
+  inertia[0]   = ixx / total - (*com) * (*com);
+  inertia[1]   = izz / total;
+}
+
 // rotate an inertia matrix, given as (xx, yy, zz, xy, xz, yz)
 void RotateInertia(double res[6], const double inert[6], const double quat[4]) {
   double mat[9], full[9], rotated[9];
@@ -223,6 +285,16 @@ static void checksize(double* size, mjtGeom type, mjCBase* object, const char* n
   // plane: handle infinite
   if (type == mjGEOM_PLANE) {
     if (size[2] <= 0) { throw mjCError(object, "plane size(3) must be positive"); }
+  }
+
+  // cone: radius size[0] at -z and size[2] at +z, one of which can be 0
+  else if (type == mjGEOM_CONE) {
+    if (size[0] < 0) { throw mjCError(object, "size 0 must be non-negative in cone"); }
+    if (size[1] <= 0) { throw mjCError(object, "size 1 must be positive in cone"); }
+    if (size[2] < 0) { throw mjCError(object, "size 2 must be non-negative in cone"); }
+    if (size[0] == 0 && size[2] == 0) {
+      throw mjCError(object, "size 0 or size 2 must be positive in cone");
+    }
   }
 
   // regular geom
@@ -1840,6 +1912,7 @@ const char* mjCGauge::Size(double size[3], int type, const double quat[4], bool 
 
     case mjGEOM_CAPSULE:
     case mjGEOM_CYLINDER:
+    case mjGEOM_CONE:
       if (!site && !aligned[2]) {
         return "the axis of this shape is not aligned with the axes of the scale";
       }
@@ -1848,6 +1921,7 @@ const char* mjCGauge::Size(double size[3], int type, const double quat[4], bool 
       }
       size[0] *= std::sqrt(f[0] * f[1]);
       size[1] *= f[2];
+      if (type == mjGEOM_CONE) { size[2] *= std::sqrt(f[0] * f[1]); }
       return nullptr;
 
     case mjGEOM_PLANE:
@@ -2960,7 +3034,7 @@ bool mjCBody::InertiaFromGeom(void) {
 
   // single geom: copy
   if (sz == 1) {
-    mjuu_copyvec(ipos, sel[0]->pos, 3);
+    sel[0]->GetCenterOfMass(ipos);
     mjuu_copyvec(iquat, sel[0]->quat, 4);
     mass = sel[0]->mass_;
     mjuu_copyvec(inertia, sel[0]->inertia, 3);
@@ -2971,10 +3045,12 @@ bool mjCBody::InertiaFromGeom(void) {
     // compute total mass and center of mass
     mass = 0;
     for (int i = 0; i < sz; i++) {
+      double gcom[3];
+      sel[i]->GetCenterOfMass(gcom);
       mass   += sel[i]->mass_;
-      com[0] += sel[i]->mass_ * sel[i]->pos[0];
-      com[1] += sel[i]->mass_ * sel[i]->pos[1];
-      com[2] += sel[i]->mass_ * sel[i]->pos[2];
+      com[0] += sel[i]->mass_ * gcom[0];
+      com[1] += sel[i]->mass_ * gcom[1];
+      com[2] += sel[i]->mass_ * gcom[2];
     }
 
     // check for small mass
@@ -2989,10 +3065,9 @@ bool mjCBody::InertiaFromGeom(void) {
 
     // add geom inertias
     for (int i = 0; i < sz; i++) {
-      double inert0[6], inert1[6];
-      double dpos[3] = {sel[i]->pos[0] - ipos[0],
-                        sel[i]->pos[1] - ipos[1],
-                        sel[i]->pos[2] - ipos[2]};
+      double inert0[6], inert1[6], gcom[3];
+      sel[i]->GetCenterOfMass(gcom);
+      double dpos[3] = {gcom[0] - ipos[0], gcom[1] - ipos[1], gcom[2] - ipos[2]};
 
       mjuu_globalinertia(inert0, sel[i]->inertia, sel[i]->quat);
       mjuu_offcenter(inert1, sel[i]->mass_, dpos);
@@ -4286,6 +4361,19 @@ double mjCGeom::GetVolume() const {
       }
       break;
     }
+    case mjGEOM_CONE: {
+      double height = 2 * size[1];
+      double rb = size[0], rt = size[2];
+      switch (typeinertia) {
+        case mjINERTIA_VOLUME:
+          return mjPI * height * (rt * rt + rt * rb + rb * rb) / 3;
+        case mjINERTIA_SHELL: {
+          double slant = std::sqrt((rt - rb) * (rt - rb) + height * height);
+          return mjPI * (rt * rt + rb * rb) + mjPI * (rt + rb) * slant;
+        }
+      }
+      break;
+    }
     case mjGEOM_ELLIPSOID: {
       switch (typeinertia) {
         case mjINERTIA_VOLUME:
@@ -4316,6 +4404,20 @@ double mjCGeom::GetVolume() const {
       break;
   }
   return 0;
+}
+
+
+// center of mass of the geom in the frame of its body: the geom position, except for a cone whose
+// center of mass is offset along its axis
+void mjCGeom::GetCenterOfMass(double com[3]) const {
+  mjuu_copyvec(com, pos, 3);
+  if (type == mjGEOM_CONE) {
+    double offset, inert[2], axis[3];
+    ConeInertia(&offset, inert, size[0], size[2], size[1], typeinertia == mjINERTIA_SHELL);
+    double z[3] = {0, 0, offset};
+    mjuu_rotVecQuat(axis, z, quat);
+    mjuu_addtovec(com, axis, 3);
+  }
 }
 
 
@@ -4394,6 +4496,14 @@ void mjCGeom::SetInertia(void) {
         } break;
       }
       break;
+    }
+    case mjGEOM_CONE: {
+      // inertia about the center of mass, which is offset along the axis
+      double com, inert[2];
+      ConeInertia(&com, inert, size[0], size[2], size[1], typeinertia == mjINERTIA_SHELL);
+      inertia[0] = inertia[1] = mass_ * inert[0];
+      inertia[2]              = mass_ * inert[1];
+      return;
     }
     case mjGEOM_CYLINDER: {
       double halfheight = size[1];
@@ -4582,6 +4692,12 @@ void mjCGeom::ComputeAABB(void) {
       mjuu_setvec(aamm, -aamm[3], -aamm[4], -aamm[5]);
       break;
 
+    case mjGEOM_CONE:
+      aamm[3] = aamm[4] = std::max(size[0], size[2]);
+      aamm[5]           = size[1];
+      mjuu_setvec(aamm, -aamm[3], -aamm[4], -aamm[5]);
+      break;
+
     case mjGEOM_MESH:
     case mjGEOM_SDF:
       mjuu_copyvec(aamm, mesh->aamm(), 6);
@@ -4665,6 +4781,7 @@ void mjCGeom::ApplyGauge(bool inverse) {
 // compiler
 void mjCGeom::Compile(void) {
   CopyFromSpec();
+  ConeFromto(type, size, fromto);
   ApplyGauge();
 
   // resize userdata
@@ -4709,9 +4826,10 @@ void mjCGeom::Compile(void) {
     // check type
     if (type != mjGEOM_CAPSULE &&
         type != mjGEOM_CYLINDER &&
+        type != mjGEOM_CONE &&
         type != mjGEOM_ELLIPSOID &&
         type != mjGEOM_BOX) {
-      throw mjCError(this, "fromto requires capsule, cylinder, box or ellipsoid in geom");
+      throw mjCError(this, "fromto requires capsule, cylinder, cone, box or ellipsoid in geom");
     }
 
     // make sure pos is not defined; cannot use mjuu_defined because default is (0,0,0)
@@ -4910,16 +5028,23 @@ void mjCGeom::ShapeToSpec(bool newsize, bool position, bool orientation, bool ne
   SpecShape(specquat, type, spec.fromto, spec.quat, spec.alt, compiler);
   g.Inverse().Size(specsize, type, specquat);
 
-  // fromto does not give the radius of a capsule or cylinder: a new one leaves fromto as it is
-  if (span && !newpose && (type == mjGEOM_CAPSULE || type == mjGEOM_CYLINDER)) {
+  // fromto does not give the radii of a capsule, cylinder or cone: new ones leave fromto as it is
+  if (span && !newpose &&
+      (type == mjGEOM_CAPSULE || type == mjGEOM_CYLINDER || type == mjGEOM_CONE)) {
     double ends[6];
     mjuu_copyvec(ends, spec.fromto, 6);
     g.Point(ends);
     g.Point(ends + 3);
     double vec[3] = {ends[0] - ends[3], ends[1] - ends[4], ends[2] - ends[5]};
     if (size[1] == mjuu_normvec(vec, 3) / 2) {
-      spec.size[0] = specsize[0];
-      newsize      = false;
+      if (type == mjGEOM_CONE) {
+        // the radii at the from and to points
+        spec.size[0] = specsize[2];
+        spec.size[1] = specsize[0];
+      } else {
+        spec.size[0] = specsize[0];
+      }
+      newsize = false;
     }
   }
 
@@ -5077,6 +5202,7 @@ void mjCSite::ApplyGauge(bool inverse) {
 // compiler
 void mjCSite::Compile(void) {
   CopyFromSpec();
+  ConeFromto(type, size, fromto);
   ApplyGauge();
 
   // resize userdata
@@ -5106,9 +5232,10 @@ void mjCSite::Compile(void) {
     // check type
     if (type != mjGEOM_CAPSULE &&
         type != mjGEOM_CYLINDER &&
+        type != mjGEOM_CONE &&
         type != mjGEOM_ELLIPSOID &&
         type != mjGEOM_BOX) {
-      throw mjCError(this, "fromto requires capsule, cylinder, box or ellipsoid in site");
+      throw mjCError(this, "fromto requires capsule, cylinder, cone, box or ellipsoid in site");
     }
 
     // make sure pos is not defined; cannot use mjuu_defined because default is (0,0,0)
@@ -5189,16 +5316,23 @@ void mjCSite::ShapeToSpec(bool newsize, bool position, bool orientation) {
   g.Size(f, type, specquat, /*site=*/true);
   for (int i = 0; i < 3; i++) { specsize[i] = size[i] / f[i]; }
 
-  // fromto does not give the radius of a capsule or cylinder: a new one leaves fromto as it is
-  if (span && !newpose && (type == mjGEOM_CAPSULE || type == mjGEOM_CYLINDER)) {
+  // fromto does not give the radii of a capsule, cylinder or cone: new ones leave fromto as it is
+  if (span && !newpose &&
+      (type == mjGEOM_CAPSULE || type == mjGEOM_CYLINDER || type == mjGEOM_CONE)) {
     double ends[6];
     mjuu_copyvec(ends, spec.fromto, 6);
     g.Point(ends);
     g.Point(ends + 3);
     double vec[3] = {ends[0] - ends[3], ends[1] - ends[4], ends[2] - ends[5]};
     if (size[1] == mjuu_normvec(vec, 3) / 2) {
-      spec.size[0] = specsize[0];
-      newsize      = false;
+      if (type == mjGEOM_CONE) {
+        // the radii at the from and to points
+        spec.size[0] = specsize[2];
+        spec.size[1] = specsize[0];
+      } else {
+        spec.size[0] = specsize[0];
+      }
+      newsize = false;
     }
   }
 

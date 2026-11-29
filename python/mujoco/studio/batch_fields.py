@@ -144,6 +144,7 @@ def update_geom_rbound(model: mujoco.MjModel, fields: Iterable[str]) -> None:
   sphere = int(mujoco.mjtGeom.mjGEOM_SPHERE)
   capsule = int(mujoco.mjtGeom.mjGEOM_CAPSULE)
   cylinder = int(mujoco.mjtGeom.mjGEOM_CYLINDER)
+  cone = int(mujoco.mjtGeom.mjGEOM_CONE)
   ellipsoid = int(mujoco.mjtGeom.mjGEOM_ELLIPSOID)
   box = int(mujoco.mjtGeom.mjGEOM_BOX)
   hfield = int(mujoco.mjtGeom.mjGEOM_HFIELD)
@@ -166,6 +167,8 @@ def update_geom_rbound(model: mujoco.MjModel, fields: Iterable[str]) -> None:
         model.geom_rbound[g] = sx + sy
       elif gtype == cylinder:
         model.geom_rbound[g] = math.hypot(sx, sy)
+      elif gtype == cone:
+        model.geom_rbound[g] = math.hypot(max(sx, sz), sy)
       elif gtype == ellipsoid:
         model.geom_rbound[g] = max(sx, sy, sz)
       elif gtype == box:

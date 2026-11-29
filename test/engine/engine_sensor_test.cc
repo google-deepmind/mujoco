@@ -2903,6 +2903,41 @@ TEST_F(SensorTest, SiteDistanceNormalFromto) {
   }
 }
 
+TEST_F(SensorTest, SiteDistanceCone) {
+  // cone site: bottom radius 0.2 at z=0.2, apex at z=0.8
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="plane" type="plane" size="1 1 1"/>
+      <geom name="above" type="sphere" pos="0 0 1.5" size="0.1"/>
+      <geom name="beside" type="sphere" pos="1 0 0.2" size="0.1"/>
+      <site name="cone" type="cone" pos="0 0 0.5" size="0.2 0.3"/>
+    </worldbody>
+    <sensor>
+      <distance name="d_apex" site1="cone" geom2="above" cutoff="2"/>
+      <distance name="d_rim" site1="cone" geom2="beside" cutoff="2"/>
+      <distance name="d_plane" geom1="plane" site2="cone" cutoff="2"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  auto by_name = [&](const char* name) {
+    int id = mj_name2id(model.get(), mjOBJ_SENSOR, name);
+    EXPECT_GE(id, 0) << name;
+    return GetSensor(model.get(), data.get(), id)[0];
+  };
+
+  mjtNum tol = MjTol(1e-6, 1e-4);
+  EXPECT_NEAR(by_name("d_apex"), 0.6, tol);   // apex z=0.8 to sphere z=1.4
+  EXPECT_NEAR(by_name("d_rim"), 0.7, tol);    // rim x=0.2 to sphere x=0.9
+  EXPECT_NEAR(by_name("d_plane"), 0.2, tol);  // plane to bottom face
+}
+
 TEST_F(SensorTest, BadSiteDistanceSensor) {
   static constexpr char same_site_xml[] = R"(
   <mujoco>

@@ -480,9 +480,10 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
      - All
      - ``NONE``, ``AFFINE``, ``MUSCLE``
    * - :ref:`Geom <mjtGeom>`
-     - All
-     - ``PLANE``, ``HFIELD``, ``SPHERE``, ``CAPSULE``, ``BOX``, ``MESH`` are fully implemented. ``ELLIPSOID`` and
-       ``CYLINDER`` are implemented but only collide with other primitives [3]_, note that ``BOX`` is implemented as a mesh.
+     - All except ``CONE``
+     - ``PLANE``, ``HFIELD``, ``SPHERE``, ``CAPSULE``, ``BOX``, ``MESH`` are fully implemented. ``ELLIPSOID``,
+       ``CYLINDER`` and ``CONE`` are implemented but only collide with other primitives [3]_, note that ``BOX`` is
+       implemented as a mesh.
    * - :ref:`Constraint <mjtConstraint>`
      - All
      - ``EQUALITY``, ``LIMIT_JOINT``, ``CONTACT_FRICTIONLESS``, ``CONTACT_PYRAMIDAL``, ``CONTACT_ELLIPTIC``,
@@ -547,7 +548,7 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
        ``TORQUE``, ``ACTUATORFRC``, ``JOINTACTFRC``, ``TENDONACTFRC``, ``FRAMELINACC``, ``FRAMEANGACC``
        (``CONTACT``: matching ``none-none``, ``geom-geom``; reduction ``mindist``, ``maxforce``; data ``all``)
 .. [3] **Geom unsupported**: ``SDF``. Collisions between (``SPHERE``, ``BOX``, ``MESH``, ``HFIELD``) and ``CYLINDER``.
-       Collisions between (``BOX``, ``MESH``, ``HFIELD``) and ``ELLIPSOID``.
+       Collisions between (``BOX``, ``MESH``, ``HFIELD``) and ``ELLIPSOID`` or ``CONE``.
 
 .. _MjxPerformance:
 
