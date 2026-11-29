@@ -150,6 +150,7 @@ class GeomType(enum.IntEnum):
     BOX: box
     MESH: mesh
     SDF: signed distance field
+    CONE: cone or conical frustum
   """
 
   PLANE = mujoco.mjtGeom.mjGEOM_PLANE  # pyrefly: ignore[bad-assignment]
@@ -160,6 +161,7 @@ class GeomType(enum.IntEnum):
   CYLINDER = mujoco.mjtGeom.mjGEOM_CYLINDER  # pyrefly: ignore[bad-assignment]
   BOX = mujoco.mjtGeom.mjGEOM_BOX  # pyrefly: ignore[bad-assignment]
   MESH = mujoco.mjtGeom.mjGEOM_MESH  # pyrefly: ignore[bad-assignment]
+  CONE = mujoco.mjtGeom.mjGEOM_CONE  # pyrefly: ignore[bad-assignment]
   # unsupported: NGEOMTYPES, ARROW*, LINE, SKIN, LABEL, NONE
 
 
