@@ -233,6 +233,21 @@ void InitializeProfiler(mj::Simulate* sim) {
     fig->linergb[i][2] = fig->linergb[i - kConstraintNum][2];
   }
 
+  // timer line colors: total, collision, prepare, solve, other
+  // (keep in sync with studio/sim/sim_profiler.cc)
+  static constexpr float kTimerRgb[5][3] = {
+      {0.54f, 0.56f, 0.60f}, // total
+      {0.88f, 0.25f, 0.25f}, // collision
+      {0.16f, 0.66f, 0.22f}, // prepare
+      {0.10f, 0.50f, 0.84f}, // solve
+      {0.82f, 0.56f, 0.06f}, // other
+  };
+  for (int i = 0; i < 5; i++) {
+    sim->figtimer.linergb[i][0] = kTimerRgb[i][0];
+    sim->figtimer.linergb[i][1] = kTimerRgb[i][1];
+    sim->figtimer.linergb[i][2] = kTimerRgb[i][2];
+  }
+
   // legends
   mju::strcpy_arr(sim->figconstraint.linename[0], "total");
   mju::strcpy_arr(sim->figconstraint.linename[1], "active");
@@ -280,7 +295,7 @@ void InitializeProfiler(mj::Simulate* sim) {
   sim->figtimer.range[0][0]      = -200;
   sim->figtimer.range[0][1]      = 0;
   sim->figtimer.range[1][0]      = 0;
-  sim->figtimer.range[1][1]      = 0.4f;
+  sim->figtimer.range[1][1]      = 0.05f;  // 50 mus minimum
 
   // init x axis on history figures (do not show yet)
   for (int n = 0; n < 6; n++) {

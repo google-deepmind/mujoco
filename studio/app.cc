@@ -436,8 +436,9 @@ void App::UpdatePhysics() {
     }
   });
 
-  bool stepped = plugin_stepped;
-  if (!plugin_stepped) {
+  if (plugin_stepped) {
+    RecordHistoryFrame(sim_history_, timeline_, model(), data());
+  } else {
     if (step_control_.GetPauseState() != PauseState::kNormalPaused) {
       mju_zero(data()->xfrc_applied, 6 * model()->nbody);
       mjv_applyPerturbPose(model(), data(), &perturb_, 0);
@@ -447,23 +448,11 @@ void App::UpdatePhysics() {
     }
 
     StepControl::Status status = step_control_.Advance(model(), data());
-    if (status == StepControl::Status::kPaused) {
-      profiler_.Update(model(), data());
-    } else if (status == StepControl::Status::kOk) {
-      stepped = true;
-    } else if (status == StepControl::Status::kAutoReset) {
+    if (status == StepControl::Status::kAutoReset) {
       ResetPhysics();
     } else if (status == StepControl::Status::kDiverged) {
       // The engine reported the divergence with mju_warning, which adds it to
       // the Console.
-      stepped = true;
-    }
-  }
-
-  if (stepped) {
-    profiler_.Update(model(), data());
-    if (plugin_stepped) {
-      RecordHistoryFrame(sim_history_, timeline_, model(), data());
     }
   }
 
@@ -550,6 +539,10 @@ bool App::Update() {
     UpdatePhysics();
   }
 #endif
+
+  if (has_model() && has_data()) {
+    profiler_.Update(model(), data());
+  }
 
   return status == Window::Status::kRunning && !tmp_.should_exit;
 }
