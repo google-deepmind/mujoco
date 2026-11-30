@@ -249,6 +249,15 @@ Bug fixes
   the dissipative part of its drag derivative to the effective metric. The symmetrized derivative used before is
   indefinite for slender shapes at small angles of attack.
 
+Models
+^^^^^^
+- Upgraded the `3x3x3 cube <https://github.com/google-deepmind/mujoco/tree/main/model/cube/>`__ example model with
+  calibrated mass and inertia, flush outer collision hulls, and an internal drive and 90-degree detent mechanism.
+  Standalone defaults now use ``timestep="0.002"``, the ``discrete`` :ref:`integrator<option-integrator>`,
+  ``cone="elliptic"``, and face motor ``ctrlrange="-0.45 0.45"`` (previously ``timestep="0.01"``,
+  ``integrator="implicitfast"``, and ``ctrlrange="-0.05 0.05"``; motor commands must now exceed the ~0.17 N*m
+  breakaway torque).
+
 Version 4.0.1 (November 11, 2026)
 ---------------------------------
 
