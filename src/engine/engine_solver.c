@@ -3624,33 +3624,251 @@ static void PrimalEval(mjPrimalContext* ctx, mjPrimalPnt* p) {
 }
 
 
-// update bracket point given 3 candidate points
-static int updateBracket(mjPrimalContext* ctx,
-                         mjPrimalPnt* p, const mjPrimalPnt candidates[3], mjPrimalPnt* pnext) {
-  int flag = 0;
-  for (int i=0; i < 3; i++) {
-    // negative deriv
-    if (p->deriv[0] < 0 && candidates[i].deriv[0] < 0 && p->deriv[0] < candidates[i].deriv[0]) {
-      *p = candidates[i];
-      flag = 1;
-    }
+// return the point with lower cost, breaking ties by smaller |deriv[0]|
+static inline mjPrimalPnt primalBetterPnt(mjPrimalPnt a, mjPrimalPnt b) {
+  if (a.cost < b.cost || (a.cost == b.cost && mju_abs(a.deriv[0]) <= mju_abs(b.deriv[0]))) {
+    return a;
+  }
+  return b;
+}
 
-    // positive deriv
-    else if (p->deriv[0] > 0 &&
-             candidates[i].deriv[0] > 0 &&
-             p->deriv[0] > candidates[i].deriv[0]) {
-      *p = candidates[i];
-      flag = 2;
+
+// safeguarded Illinois-damped secant point strictly inside (pl->alpha, pr->alpha)
+// sets *used_mid = 1 if degenerate or rounded to an endpoint and falls back to midpoint
+static mjtNum primalSecantAlpha(const mjPrimalPnt* pl, const mjPrimalPnt* pr,
+                                mjtNum wl, mjtNum wr, int* used_mid) {
+  mjtNum lo = pl->alpha;
+  mjtNum hi = pr->alpha;
+
+  // weighted slopes at bracket endpoints (gl < 0, gr > 0)
+  mjtNum gl = wl * pl->deriv[0];
+  mjtNum gr = wr * pr->deriv[0];
+  mjtNum denom = gr - gl;
+
+  // secant fraction clipped away from endpoints to guarantee bracket shrinkage
+  if (denom > mjMINVAL) {
+    mjtNum t = mju_clip(-gl / denom, 0.1, 0.9);
+    mjtNum cand = lo + t*(hi - lo);
+
+    // use secant point if strictly inside (lo, hi)
+    if (cand > lo && cand < hi) {
+      *used_mid = 0;
+      return cand;
     }
   }
 
-  // compute next point if updated
-  if (flag) {
-    pnext->alpha = p->alpha - p->deriv[0]/p->deriv[1];
-    PrimalEval(ctx, pnext);
+  // fallback to midpoint
+  *used_mid = 1;
+  return 0.5*(lo + hi);
+}
+
+
+// bracketed 1-eval/iter 3-tier search (Newton -> Illinois secant -> midpoint)
+// kept out-of-line so mj_solPrimal stays compact for the common 1-step exit
+static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrimalPnt* p1,
+                                             const mjPrimalPnt* p2, mjtNum gtol, mjtNum slopescl,
+                                             mjtNum ls_iterations, mjtNum* improvement) {
+  // non-opposite-sign exit from one-sided search (e.g. |deriv| < gtol with cost >= 0)
+  int opposite_sign = (p1->deriv[0] < 0 && p2->deriv[0] > 0) ||
+                      (p1->deriv[0] > 0 && p2->deriv[0] < 0);
+  if (!opposite_sign) {
+    // return endpoint with lowest negative cost, or reject step
+    mjPrimalPnt best = primalBetterPnt(*p1, *p2);
+    if (best.cost < 0) {
+      ctx->LSresult = 4;                        // improvement but no convergence
+      ctx->LSslope = mju_abs(best.deriv[0])*slopescl;
+      *improvement = -best.cost;
+      return best.alpha;
+    }
+    ctx->LSresult = 5;                          // no improvement
+    return 0;
   }
 
-  return flag;
+  // order bracket so pl.alpha < pr.alpha (pl.deriv[0] < 0, pr.deriv[0] > 0)
+  // p1 came from p2's Newton step (or p2 = p0 whose step overshot), so p2's side is tried
+  mjPrimalPnt pl, pr;
+  int tried_l, tried_r;                         // whether each endpoint's Newton step was tried
+  if (p1->alpha < p2->alpha) {
+    // p1 is left endpoint (untried), p2 is right endpoint (already tried)
+    pl = *p1;  pr = *p2;
+    tried_l = 0;  tried_r = 1;
+  } else {
+    // p2 is left endpoint (already tried), p1 is right endpoint (untried)
+    pl = *p2;  pr = *p1;
+    tried_l = 1;  tried_r = 0;
+  }
+
+  // local step-selection tier enum for readability
+  enum {
+    TIER_NEWTON   = 0,  // untried in-bracket Newton step from either endpoint
+    TIER_SECANT   = 1,  // Illinois-damped safeguarded secant step
+    TIER_MIDPOINT = 2,  // bisection fallback guaranteeing 2x bracket shrinkage
+  };
+
+  // bracketed search: 1 eval/iter, escalating Newton -> Illinois secant -> midpoint
+  mjtNum weight_l = 1, weight_r = 1;  // Illinois damping weights (halved when endpoint stalls)
+  int tier = TIER_NEWTON;             // current step-selection tier
+  int newton_streak = 0;              // consecutive non-halving Newton steps
+  while (ctx->LSiter < ls_iterations) {
+    mjtNum lo = pl.alpha, hi = pr.alpha;
+    mjtNum width = hi - lo;
+    mjtNum mid = 0.5*(lo + hi);
+
+    // bracket collapsed to floating-point precision: pick lowest cost, tie-break by |deriv[0]|
+    if (width <= 0 || mid <= lo || mid >= hi) {
+      mjPrimalPnt best = primalBetterPnt(pl, pr);
+
+      // accept best endpoint if it improves cost
+      if (best.cost < 0) {
+        ctx->LSresult = 0;                      // SUCCESS (numerical precision reached)
+        ctx->LSslope = mju_abs(best.deriv[0])*slopescl;
+        *improvement = -best.cost;
+        return best.alpha;
+      }
+
+      // neither endpoint improves cost at precision floor
+      ctx->LSresult = 7;                        // no improvement, numerical accuracy reached
+      return 0;
+    }
+
+    // select next evaluation point strictly inside (lo, hi)
+    mjtNum alpha = mid;
+    int used_mid = 0;
+    int used_newton = 0;
+    int newton_from_left = 0;
+    mjtNum prev_slope = 0;                      // |deriv[0]| of the Newton origin endpoint
+
+    // tier 0: try untried in-bracket Newton step from the shallower-slope endpoint
+    if (tier == TIER_NEWTON) {
+      // compute Newton candidate from left endpoint if not yet tried
+      mjtNum alpha_l = 0;
+      int valid_l = 0;
+      if (!tried_l) {
+        alpha_l = pl.alpha - pl.deriv[0]/pl.deriv[1];
+        valid_l = (alpha_l > lo && alpha_l < hi);
+      }
+
+      // compute Newton candidate from right endpoint if not yet tried
+      mjtNum alpha_r = 0;
+      int valid_r = 0;
+      if (!tried_r) {
+        alpha_r = pr.alpha - pr.deriv[0]/pr.deriv[1];
+        valid_r = (alpha_r > lo && alpha_r < hi);
+      }
+
+      // pick the valid candidate with smaller |deriv[0]| (closer to the minimum)
+      if (valid_l && (!valid_r || -pl.deriv[0] <= pr.deriv[0])) {
+        alpha = alpha_l;
+        tried_l = 1;
+        used_newton = 1;
+        newton_from_left = 1;
+        prev_slope = -pl.deriv[0];
+      } else if (valid_r) {
+        alpha = alpha_r;
+        tried_r = 1;
+        used_newton = 1;
+        newton_from_left = 0;
+        prev_slope = pr.deriv[0];
+      } else {
+        // neither endpoint produces an in-bracket Newton step: fall through to secant
+        tier = TIER_SECANT;
+      }
+    }
+
+    // tier 1: Illinois-damped safeguarded secant step
+    if (tier == TIER_SECANT) {
+      alpha = primalSecantAlpha(&pl, &pr, weight_l, weight_r, &used_mid);
+    }
+
+    // tier 2: midpoint bisection
+    else if (tier == TIER_MIDPOINT) {
+      alpha = mid;
+      used_mid = 1;
+    }
+
+    // evaluate
+    mjPrimalPnt pnew;
+    pnew.alpha = alpha;
+    PrimalEval(ctx, &pnew);
+
+    // check for convergence
+    if (mju_abs(pnew.deriv[0]) < gtol || pnew.deriv[0] == 0) {
+      if (pnew.cost < 0) {
+        ctx->LSslope = mju_abs(pnew.deriv[0])*slopescl;
+        *improvement = -pnew.cost;
+        return pnew.alpha;                      // SUCCESS
+      }
+      ctx->LSresult = 7;                        // no improvement, numerical accuracy reached
+      return 0;
+    }
+
+    // non-monotonic derivative: precision floor reached (convex slope is strictly increasing)
+    if (pnew.deriv[0] <= pl.deriv[0] || pnew.deriv[0] >= pr.deriv[0]) {
+      // midpoint also failed to improve slope: stop and check pnew.cost only (not endpoints)
+      // because near a stationary start in float32 an endpoint can flicker to -1 ULP noise
+      if (used_mid || alpha == mid) {
+        if (pnew.cost < 0) {
+          ctx->LSresult = 0;                    // SUCCESS (numerical precision reached)
+          ctx->LSslope = mju_abs(pnew.deriv[0])*slopescl;
+          *improvement = -pnew.cost;
+          return pnew.alpha;
+        }
+        ctx->LSresult = 7;                      // no improvement, numerical accuracy reached
+        return 0;
+      }
+
+      // non-midpoint hit local roundoff: retry once at midpoint before stopping
+      tier = TIER_MIDPOINT;
+      continue;
+    }
+
+    // update bracket and halve opposite Illinois weight to prevent one-sided stalls
+    if (pnew.deriv[0] < 0) {
+      pl = pnew;
+      tried_l = 0;
+      weight_l = 1;
+      if (weight_r > mjMINVAL) {
+        weight_r *= 0.5;
+      }
+    } else {
+      pr = pnew;
+      tried_r = 0;
+      weight_r = 1;
+      if (weight_l > mjMINVAL) {
+        weight_l *= 0.5;
+      }
+    }
+
+    // update tier based on progress
+    mjtNum new_width = pr.alpha - pl.alpha;
+    if (used_mid || new_width <= 0.5*width) {
+      // bracket shrank by at least 2x (or bisected): return to Newton
+      tier = TIER_NEWTON;
+      newton_streak = 0;
+    } else if (used_newton) {
+      // keep Newton only if slope crossed zero or halved, and cap consecutive non-halving steps
+      newton_streak++;
+      int flipped = newton_from_left ? (pnew.deriv[0] > 0) : (pnew.deriv[0] < 0);
+      int fast_drop = flipped || (mju_abs(pnew.deriv[0]) <= 0.5*prev_slope);
+      if (!fast_drop || newton_streak >= 3) {
+        tier = TIER_SECANT;
+      }
+    } else {
+      // secant failed to halve bracket: escalate to midpoint bisection
+      tier = TIER_MIDPOINT;
+    }
+  }
+
+  // budget exhausted: return endpoint with lowest negative cost, or reject step
+  mjPrimalPnt best = primalBetterPnt(pl, pr);
+  if (best.cost < 0) {
+    ctx->LSresult = 4;                          // improvement but no convergence
+    ctx->LSslope = mju_abs(best.deriv[0])*slopescl;
+    *improvement = -best.cost;
+    return best.alpha;
+  }
+  ctx->LSresult = 5;                            // no improvement
+  return 0;
 }
 
 
@@ -3658,7 +3876,7 @@ static int updateBracket(mjPrimalContext* ctx,
 static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_iterations,
                            mjtNum* improvement) {
   int nv = ctx->nv, nefc = ctx->nefc;
-  mjPrimalPnt p0, p1, p2, pmid, p1next, p2next;
+  mjPrimalPnt p0, p1, p2;
 
   // clear results
   ctx->LSiter = 0;
@@ -3756,16 +3974,31 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
      }
    */
 
-  // one-sided search
-  p2 = p0;
-  int p2update = 1;
-  while (p1.deriv[0]*dir <= -gtol && ctx->LSiter < ls_iterations) {
-    // save current
-    p2 = p1;
-    p2update = 1;
+  // check if [p0, p1] already brackets the minimizer (initial Newton step overshot)
+  int bracketed = (p0.deriv[0] < 0 && p1.deriv[0] > 0) ||
+                  (p0.deriv[0] > 0 && p1.deriv[0] < 0);
 
-    // move to Newton point w.r.t current
-    p1.alpha -= p1.deriv[0]/p1.deriv[1];
+  // one-sided search: unbounded on undershoot; on overshoot allow up to 2 in-bracket Newton steps
+  // to keep smooth overshoots in this hot loop and avoid cold bracket-loop entry in mj_solPrimal
+  p2 = p0;
+  int nstep = 0;
+  while (p1.deriv[0]*dir <= -gtol && ctx->LSiter < ls_iterations) {
+    // compute Newton point w.r.t current
+    mjtNum next = p1.alpha - p1.deriv[0]/p1.deriv[1];
+
+    // on overshoot, stay inside (0, p1.alpha) and hand off to bracket search after 2 steps
+    if (bracketed) {
+      int in_bracket = (p1.alpha > 0) ? (next > 0 && next < p1.alpha)
+                                      : (next < 0 && next > p1.alpha);
+      if (!in_bracket || nstep >= 2) {
+        break;
+      }
+    }
+
+    // save current and advance
+    p2 = p1;
+    nstep++;
+    p1.alpha = next;
     PrimalEval(ctx, &p1);
 
     // check for convergence
@@ -3776,85 +4009,21 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
     }
   }
 
+  // if overshoot exited with p1 still on the same side, keep p0 as the opposite endpoint
+  if (bracketed && p1.deriv[0]*dir < 0) {
+    p2 = p0;
+  }
+
   // check for failure to bracket
-  if (ctx->LSiter >= ls_iterations) {
+  if (!bracketed && p1.deriv[0]*dir < 0 && ctx->LSiter >= ls_iterations) {
     ctx->LSresult = 3;                          // could not bracket
     ctx->LSslope = mju_abs(p1.deriv[0])*slopescl;
     *improvement = -p1.cost;
     return p1.alpha;
   }
 
-  // check for p2 update; SHOULD NOT OCCUR
-  if (!p2update) {
-    ctx->LSresult = 6;                          // no p2 update
-    ctx->LSslope = mju_abs(p1.deriv[0])*slopescl;
-    *improvement = -p1.cost;
-    return p1.alpha;
-  }
-
-  // compute next-points for bracket
-  p2next = p1;
-  p1next.alpha = p1.alpha - p1.deriv[0]/p1.deriv[1];
-  PrimalEval(ctx, &p1next);
-
-  // bracketed search
-  while (ctx->LSiter < ls_iterations) {
-    // evaluate at midpoint
-    pmid.alpha = 0.5*(p1.alpha + p2.alpha);
-    PrimalEval(ctx, &pmid);
-
-    // make list of candidates
-    mjPrimalPnt candidates[3] = {p1next, p2next, pmid};
-
-    // check candidates for convergence
-    mjtNum bestcost = 0;
-    int bestind = -1;
-    for (int i=0; i < 3; i++) {
-      if (mju_abs(candidates[i].deriv[0]) < gtol &&
-          (bestind == -1 || candidates[i].cost < bestcost)) {
-        bestcost = candidates[i].cost;
-        bestind = i;
-      }
-    }
-    if (bestind >= 0) {
-      ctx->LSslope = mju_abs(candidates[bestind].deriv[0])*slopescl;
-      *improvement = -candidates[bestind].cost;
-      return candidates[bestind].alpha;       // SUCCESS
-    }
-
-    // update brackets
-    int b1 = updateBracket(ctx, &p1, candidates, &p1next);
-    int b2 = updateBracket(ctx, &p2, candidates, &p2next);
-
-    // no update possible: numerical accuracy reached, use midpoint
-    if (!b1 && !b2) {
-      if (pmid.cost < 0) {
-        ctx->LSresult = 0;  // SUCCESS
-      } else {
-        ctx->LSresult = 7;  // no improvement, could not bracket
-      }
-
-      ctx->LSslope = mju_abs(pmid.deriv[0])*slopescl;
-      *improvement = -pmid.cost;
-      return pmid.alpha;
-    }
-  }
-
-  // choose bracket with best cost
-  if (p1.cost <= p2.cost && p1.cost < 0) {
-    ctx->LSresult = 4;                          // improvement but no convergence
-    ctx->LSslope = mju_abs(p1.deriv[0])*slopescl;
-    *improvement = -p1.cost;
-    return p1.alpha;
-  } else if (p2.cost <= p1.cost && p2.cost < 0) {
-    ctx->LSresult = 4;                          // improvement but no convergence
-    ctx->LSslope = mju_abs(p2.deriv[0])*slopescl;
-    *improvement = -p2.cost;
-    return p2.alpha;
-  } else {
-    ctx->LSresult = 5;                          // no improvement
-    return 0;
-  }
+  // bracketed search (out-of-line to keep mj_solPrimal hot path compact)
+  return primalSearchBracket(ctx, &p1, &p2, gtol, slopescl, ls_iterations, improvement);
 }
 
 
