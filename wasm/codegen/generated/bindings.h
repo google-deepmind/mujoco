@@ -6996,6 +6996,12 @@ struct MjData {
   void set_nefmcon(int value) {
     ptr_->nefmcon = value;
   }
+  int nefmconK() const {
+    return ptr_->nefmconK;
+  }
+  void set_nefmconK(int value) {
+    ptr_->nefmconK = value;
+  }
   int nefmT() const {
     return ptr_->nefmT;
   }
@@ -7614,6 +7620,9 @@ struct MjData {
   }
   emscripten::val efm_con_val() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nefmcon, ptr_->efm_con_val));
+  }
+  emscripten::val efm_conK() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nefmconK, ptr_->efm_conK));
   }
   emscripten::val efm_L() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nefmL, ptr_->efm_L));

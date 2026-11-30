@@ -1270,6 +1270,7 @@
     X  ( int,      efm_dofid,         MJ_D(nefmdof),     1 ) \
     X  ( int,      efm_con_ind,       MJ_D(nefmcon),     1 ) \
     X  ( mjtNum,   efm_con_val,       MJ_D(nefmcon),     1 ) \
+    X  ( mjtNum,   efm_conK,          MJ_D(nefmconK),    1 ) \
     X  ( mjtNum,   efm_L,             MJ_D(nefmL),       1 )
 
 
@@ -1303,6 +1304,7 @@
     X( int,       efm_active         ) \
     X( int,       nefmK              ) \
     X( int,       nefmcon            ) \
+    X( int,       nefmconK           ) \
     X( int,       nefmT              ) \
     X( int,       nefmA              ) \
     X( int,       nefmdof            ) \

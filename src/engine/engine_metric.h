@@ -66,8 +66,8 @@ int mj_effRank1Next(const mjModel* m, const mjData* d, mjEffRank1Iter* it,
                     mjEffRank1* e, int flg_contact);
 
 // island-local metric product res += S*vec, vectors in island-local dof coordinates
-void mj_effMulAddIsland(const mjModel* m, mjData* d, mjtNum* res,
-                        const mjtNum* vec, int island);
+MJAPI void mj_effMulAddIsland(const mjModel* m, mjData* d, mjtNum* res,
+                              const mjtNum* vec, int island);
 
 // implicit effective metric Mtilde = M + (h^2+h*d)*K: per-step arena object (see mjdata.h efm_*)
 // build (or deactivate, active==0); the gate decision belongs to the caller
@@ -93,13 +93,16 @@ MJAPI void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b);
 size_t mj_effLowerScratch(int nv, int nr1, int nR);
 
 // upper bound on nonzeros in lower-triangular CSR of S (or M + S if flg_addM); writes rank-1
-// row count and nonzero count into *nr1_out and *nR_out
-int mj_effLowerCap(const mjModel* m, mjData* d, int island, int flg_addM,
-                   int* nr1_out, int* nR_out);
+// row count, nonzero count, and whether aggregated contact CSR is used into *nr1_out, *nR_out,
+// and *flg_conK_out
+MJAPI int mj_effLowerCap(const mjModel* m, mjData* d, int island, int flg_addM,
+                         int* nr1_out, int* nR_out, int* flg_conK_out);
 
-// build lower-triangular + diagonal CSR of discrete metric S (or M + S if flg_addM), returning nnz
-int mj_effLower(const mjModel* m, mjData* d, int island, int flg_addM, int nr1, int nR,
-                int* S_rownnz, int* S_rowadr, int* S_colind, mjtNum* S_val);
+// build lower-triangular + diagonal CSR of discrete metric S (or M + S if flg_addM), returning nnz;
+// nr1, nR, and flg_conK must come from the matching mj_effLowerCap call
+MJAPI int mj_effLower(const mjModel* m, mjData* d, int island, int flg_addM,
+                      int nr1, int nR, int flg_conK,
+                      int* S_rownnz, int* S_rowadr, int* S_colind, mjtNum* S_val);
 
 // apply the metric preconditioner: x ~= (M + B)^-1 b, a cheap fixed linear operator, NOT a solve.
 // Exact only when the metric is inactive (x = M^-1 b); otherwise approximate by construction.
@@ -125,14 +128,14 @@ MJAPI size_t mj_effPrecScratch(const mjModel* m, const mjData* d);
 
 // length of the per-dof diagonal fold for covered flex triples and 1D DER rod twist chains,
 // 0 if none
-int mj_effFoldDiagSize(const mjModel* m, const mjData* d, int island);
+MJAPI int mj_effFoldDiagSize(const mjModel* m, const mjData* d, int island);
 
 // fold the passive-contact and efc row diagonals (D > 0, active or not) into a solver-owned
 // per-dof diagonal L (mj_effFoldDiagSize) for covered flex triples and 1D DER rod twist chains;
 // returns 1 when folded, 0 if none
-int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int island, int nefc,
-                   const mjtNum* efc_D, int is_sparse, const mjtNum* J,
-                   const int* J_rownnz, const int* J_rowadr, const int* J_colind);
+MJAPI int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int island, int nefc,
+                         const mjtNum* efc_D, int is_sparse, const mjtNum* J,
+                         const int* J_rownnz, const int* J_rowadr, const int* J_colind);
 
 // mj_effPrec with the folded per-dof diagonal L (mj_effPrecFold)
 void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,

@@ -5794,6 +5794,7 @@ public unsafe struct mjData_ {
   public int efm_active;
   public int nefmK;
   public int nefmcon;
+  public int nefmconK;
   public int nefmT;
   public int nefmA;
   public int nefmdof;
@@ -5984,6 +5985,7 @@ public unsafe struct mjData_ {
   public int* efm_dofid;
   public int* efm_con_ind;
   public double* efm_con_val;
+  public double* efm_conK;
   public double* efm_L;
   public double* efc_b;
   public double* iefc_aref;

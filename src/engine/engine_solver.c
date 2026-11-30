@@ -1799,6 +1799,7 @@ typedef struct {
   int nS;                 // total nonzeros of the view
   int S_nr1;              // rank-1 row count, set by PrimalAllocate
   int S_nR;               // rank-1 total nonzeros, set by PrimalAllocate
+  int S_conK;             // whether mj_effLower uses efm_conK, set by PrimalAllocate
   int* S_rownnz;          // view row nonzeros                            (nv x 1)
   int* S_rowadr;          // view row addresses                           (nv x 1)
   int* S_colind;          // view column indices                          (nS x 1)
@@ -2238,7 +2239,8 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
   // discrete metric: size the lower-triangle view S_* (filled by mj_effLower)
   int nScap = 0;
   if (d->efm_active && flg_Newton) {
-    nScap = mj_effLowerCap(m, d, ctx->island, /*flg_addM=*/0, &ctx->S_nr1, &ctx->S_nR);
+    nScap = mj_effLowerCap(m, d, ctx->island, /*flg_addM=*/0,
+                           &ctx->S_nr1, &ctx->S_nR, &ctx->S_conK);
   }
 
   // carve the mjtNum and int blocks: pass 0 totals the sizes, pass 1 hands out the
@@ -4380,7 +4382,8 @@ static int MakeHessian(const mjModel* m, mjData* d, mjPrimalContext* ctx) {
       mj_warning(d, mjWARN_CNSTRFULL, d->narena);
       return 0;
     }
-    ctx->nS = mj_effLower(ctx->fm, d, ctx->island, /*flg_addM=*/0, ctx->S_nr1, ctx->S_nR,
+    ctx->nS = mj_effLower(ctx->fm, d, ctx->island, /*flg_addM=*/0,
+                          ctx->S_nr1, ctx->S_nR, ctx->S_conK,
                           ctx->S_rownnz, ctx->S_rowadr, ctx->S_colind, ctx->S_val);
   }
 

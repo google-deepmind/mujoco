@@ -902,6 +902,8 @@ static int ipc_friction(const mjModel* m, mjData* d, const ipcCon* aset, int nas
                         const mjtNum* pjac, const int* pt2flex, const int* flist) {
   mjtNum h = m->opt.timestep;
   d->nefmcon = 0;
+  d->nefmconK = 0;
+  d->efm_conK = NULL;
   if (!naset || !d->efm_active) {
     return 0;
   }
@@ -1745,6 +1747,8 @@ void mj_ipc(const mjModel* m, mjData* d) {
   d->nefmcon = 0;
   d->efm_con_ind = NULL;
   d->efm_con_val = NULL;
+  d->nefmconK = 0;
+  d->efm_conK = NULL;
   // the acceleration-stage sensors: with a dim-2 flex in the model the forward pass skipped the
   // constraint stage (engine_forward.c) and computed them at the free-flight acceleration.
   // Recompute them at the pre-step state from the step's acceleration and constraint force, so a

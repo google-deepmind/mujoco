@@ -5803,6 +5803,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='packed length of the contact rank-1 rows',
              ),
              StructFieldDecl(
+                 name='nefmconK',
+                 type=ValueType(name='int'),
+                 doc='size of efm_conK (packed aggregated contact CSR)',
+             ),
+             StructFieldDecl(
                  name='nefmT',
                  type=ValueType(name='int'),
                  doc='number of tendons with terms in the metric',
@@ -7268,6 +7273,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='contact rows, packed [scale, force, val...]',
                  array_extent=('nefmcon',),
+             ),
+             StructFieldDecl(
+                 name='efm_conK',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='packed aggregated contact lower-triangle CSR',
+                 array_extent=('nefmconK',),
              ),
              StructFieldDecl(
                  name='efm_L',
