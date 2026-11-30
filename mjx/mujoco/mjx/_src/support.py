@@ -1030,6 +1030,316 @@ def wrap(
   return wlen, wpnt0, wpnt1
 
 
+def _norm2(x: jax.Array) -> jax.Array:
+  """Norm over the last axis, with a finite gradient at zero."""
+  sq = jp.sum(x * x, axis=-1)
+  pos = sq > 0
+  return jp.where(pos, jp.sqrt(jp.where(pos, sq, 1.0)), 0.0)
+
+
+def _sweep(c: jax.Array, a: jax.Array, b: jax.Array) -> jax.Array:
+  """Signed angle swept by the segment a -> b around c, in (-pi, pi]."""
+  p, q = a - c, b - c
+  y = p[..., 0] * q[..., 1] - p[..., 1] * q[..., 0]
+  x = p[..., 0] * q[..., 0] + p[..., 1] * q[..., 1]
+  nz = (x != 0) | (y != 0)
+  return jp.where(
+      nz, jp.arctan2(jp.where(nz, y, 0.0), jp.where(nz, x, 1.0)), 0.0
+  )
+
+
+def _seg_dist2(p: jax.Array, a: jax.Array, b: jax.Array) -> jax.Array:
+  """Squared distance from point p to segment a-b, over the last axis."""
+  ab, ap = b - a, p - a
+  dd = jp.sum(ab * ab, axis=-1)
+  t = jp.sum(ap * ab, axis=-1) / jp.where(dd > 0, dd, 1.0)
+  t = jp.where(dd > 0, jp.clip(t, 0, 1), 0)
+  e = ap - t[..., None] * ab
+  return jp.sum(e * e, axis=-1)
+
+
+def _chain_tangent(
+    ci: jax.Array,
+    ri: jax.Array,
+    oi: jax.Array,
+    cj: jax.Array,
+    rj: jax.Array,
+    oj: jax.Array,
+) -> Tuple[jax.Array, jax.Array, jax.Array]:
+  """Common tangent leaving circle i with orientation oi, arriving at j.
+
+  Orientations are 1 (counterclockwise), -1 (clockwise) or 0 (endpoints with
+  zero radius). Overlapping circles on opposite sides are pinched at a common
+  point. Inputs broadcast, centers have a trailing axis of size 2.
+
+  Args:
+    ci: center of circle i
+    ri: radius of circle i
+    oi: orientation of circle i
+    cj: center of circle j
+    rj: radius of circle j
+    oj: orientation of circle j
+
+  Returns:
+    tangent points ti, tj and unit direction u
+  """
+  dif = cj - ci
+  dist = _norm2(dif)
+
+  # tangent line: dif . w = oi*ri - oj*rj, with w the right perpendicular of u
+  rho = oi * ri - oj * rj
+  far = dist > mujoco.mjMINVAL
+  x = jp.where(far, rho / jp.where(far, dist, 1.0), jp.where(rho < 0, -2, 2))
+  xc = jp.clip(x, -1, 1)
+  inner = jp.abs(xc) < 1
+  asin = jp.where(
+      inner, jp.arcsin(jp.where(inner, xc, 0.0)), jp.sign(xc) * jp.pi / 2
+  )
+  phi = (
+      jp.arctan2(
+          jp.where(far, dif[..., 1], 0.0), jp.where(far, dif[..., 0], 1.0)
+      )
+      + asin
+  )
+  u = jp.stack([jp.cos(phi), jp.sin(phi)], axis=-1)
+  w = jp.stack([u[..., 1], -u[..., 0]], axis=-1)
+
+  # tangent points: the outward normal is o*w at both ends
+  ti = ci + (oi * ri)[..., None] * w
+  tj = cj + (oj * rj)[..., None] * w
+
+  # no cross tangent (overlapping circles, opposite sides): pinch at the
+  # radius-weighted point
+  pinch = (jp.abs(x) >= 1) & (oi * oj < 0) & (ri > 0) & (rj > 0)
+  rsum = jp.where(pinch, ri + rj, 1.0)[..., None]
+  pp = (rj[..., None] * ci + ri[..., None] * cj) / rsum
+  ti = jp.where(pinch[..., None], pp, ti)
+  tj = jp.where(pinch[..., None], pp, tj)
+
+  return ti, tj, u
+
+
+def wrap_chain(
+    end: jax.Array, center: jax.Array, radius: jax.Array, side: jax.Array
+) -> Tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+  """Planar wrap over a chain of m circles, see mju_wrapChain.
+
+  The shortest path from end[:2] to end[2:] that is homotopic, in the plane
+  minus the circles, to the polyline through the sidesites projected onto their
+  circles; circles are visited in order, and lifted off when the path does not
+  touch them. The path is the shortest path through the graph of valid tangent
+  pieces, checked against all circles or only those between the piece ends,
+  else all touchable circles with local orientations. The path selection is not
+  differentiated.
+
+  Args:
+    end: (4,) endpoints
+    center: (m, 2) circle centers
+    radius: (m,) circle radii
+    side: (m, 2) sidesites
+
+  Returns:
+    length: planar path length
+    pnt: (m, 4) entry and exit points on each circle, zero if lifted
+    angle: (m,) signed arc angle on each circle (counterclockwise is positive)
+    active: (m,) True if the path touches the circle
+    dir_in: (m + 1, 2) unit direction of the straight segment arriving at each
+      circle and at the end point
+  """
+  m = radius.shape[0]
+  mjminval = mujoco.mjMINVAL
+  big = 1e30
+
+  # elements: start point, circles, end point
+  ctr = jp.concatenate([end[None, :2], center, end[None, 2:]])
+  rad = jp.concatenate([jp.zeros(1), radius, jp.zeros(1)])
+
+  # polyline: endpoints, sidesites projected onto their circles
+  dif = side - center
+  nrm = _norm2(dif)
+  dif = jp.where(
+      (nrm < mjminval)[:, None],
+      jp.array([1.0, 0.0]),
+      dif / jp.where(nrm < mjminval, 1.0, nrm)[:, None],
+  )
+  poly = jp.concatenate(
+      [end[None, :2], center + radius[:, None] * dif, end[None, 2:]]
+  )
+
+  # prefix windings around each center (m, m + 2), local turn signs
+  sweeps = _sweep(center[:, None], poly[None, :-1], poly[None, 1:])
+  pre = jp.concatenate([jp.zeros((m, 1)), jp.cumsum(sweeps, axis=1)], axis=1)
+  k = np.arange(m)
+  orient = jp.where(pre[k, k + 2] - pre[k, k] > 0, 1.0, -1.0)
+
+  # touchable circles: positive radius, no endpoint inside, not contained in
+  # another circle
+  dcc = _norm2(center[:, None] - center[None])
+  contained = (
+      (dcc + radius[:, None] <= radius[None])
+      & ((radius[:, None] < radius[None]) | (k[None] < k[:, None]))
+      & (k[:, None] != k[None])
+  )
+  keep = (
+      (radius >= mjminval)
+      & (_norm2(end[:2] - center) >= radius)
+      & (_norm2(end[2:] - center) >= radius)
+      & ~jp.any(contained, axis=1)
+  )
+
+  # nodes: start, (circle, orientation) for both orientations, end
+  n = 2 * m + 2
+  nelem = np.concatenate([[0], np.repeat(np.arange(1, m + 1), 2), [m + 1]])
+  nori = np.concatenate([[0], np.tile([1.0, -1.0], m), [0]])
+  ncirc = np.clip(nelem - 1, 0, m - 1)
+
+  # shortest path through the graph of tangent pieces, not differentiated
+  sg = jax.lax.stop_gradient
+  ctr_s, rad_s, poly_s, pre_s, keep_s = (
+      sg(ctr), sg(rad), sg(poly), sg(pre), sg(keep)
+  )
+  cn, rn, pn = ctr_s[nelem], rad_s[nelem], poly_s[nelem]
+  enabled = jp.concatenate(
+      [jp.ones(1, bool), keep_s[ncirc[1:-1]], jp.ones(1, bool)]
+  )
+
+  # tangent pieces a -> b (n, n)
+  nori_j = jp.array(nori)
+  ti, tj, _ = _chain_tangent(
+      cn[:, None],
+      rn[:, None],
+      nori_j[:, None],
+      cn[None],
+      rn[None],
+      nori_j[None],
+  )
+  seg = _norm2(tj - ti)
+  order = nelem[:, None] < nelem[None]
+
+  # check pieces against circles (n, n, m): clear the circle, same winding as
+  # the polyline when closed onto it
+  ck = ctr_s[1 : m + 1]
+  rk = rad_s[1 : m + 1]
+  ke = np.arange(1, m + 1)
+  between = (nelem[:, None, None] < ke) & (ke < nelem[None, :, None])
+  clash = _seg_dist2(ck, ti[:, :, None], tj[:, :, None]) < rk**2
+  w = (
+      _sweep(ck, pn[:, None, None], ti[:, :, None])
+      + _sweep(ck, ti[:, :, None], tj[:, :, None])
+      + _sweep(ck, tj[:, :, None], pn[None, :, None])
+  )
+  pre_n = pre_s.T[nelem]  # (n, m)
+  wind = pre_n[None, :] - pre_n[:, None]
+  ok = ~clash & (jp.abs(w - wind) < jp.pi)
+  relevant = (
+      keep_s
+      & (ke != nelem[:, None, None])
+      & (ke != nelem[None, :, None])
+  )
+  pair = order & enabled[:, None] & enabled[None]
+  valid_all = pair & jp.all(ok | ~relevant, axis=-1)
+  valid_between = pair & jp.all(ok | ~(relevant & between), axis=-1)
+
+  # arc angle at a, entered from h, left towards b (n, n, n)
+  ca = cn[None, :, None]
+  rest = (
+      _sweep(ca, pn[:, None, None], ti[:, :, None])
+      + _sweep(ca, ti[:, :, None], tj[:, :, None])
+      + _sweep(ca, ti[None], tj[None])
+      + _sweep(ca, tj[None], pn[None, None])
+  )
+  pre_a = pre_s[ncirc][:, nelem]  # (a, x): winding around a up to x
+  alpha = pre_a[None] - pre_a.T[:, :, None] - rest
+
+  hidx = np.arange(n)
+  nelem_j = jp.array(nelem)
+
+  def _dp(valid):
+    best = jp.full((n, n), big).at[0].set(jp.where(valid[0], seg[0], big))
+    arg = jp.zeros((n, n), dtype=int)
+    for a in range(1, n - 1):
+      ra = rn[a]
+      cand = best[:, a, None] + ra * jp.abs(alpha[:, a]) + seg[a][None]
+      good = (
+          ((hidx < a) & (nelem < nelem[a]))[:, None]
+          & (best[:, a] < big)[:, None]
+          & (nori[a] * alpha[:, a] >= -mjminval)
+          & valid[a][None]
+          & (hidx > a)[None]
+      )
+      cand = jp.where(good, cand, big)
+      best = best.at[a].set(jp.min(cand, axis=0))
+      arg = arg.at[a].set(jp.argmin(cand, axis=0))
+
+    # shortest last piece, backtrack
+    last = jp.argmin(best[: n - 1, n - 1])
+    found = best[last, n - 1] < big
+    act = jp.zeros(m, dtype=bool)
+    ori = jp.zeros(m)
+    a, b = last, n - 1
+    for _ in range(m):
+      circ = a > 0
+      kk = jp.clip(nelem_j[a] - 1, 0, m - 1)
+      act = act.at[kk].set(act[kk] | circ)
+      ori = ori.at[kk].set(jp.where(circ, nori_j[a], ori[kk]))
+      h = arg[a, b]
+      b = jp.where(circ, a, b)
+      a = jp.where(circ, h, 0)
+    return act, ori, found
+
+  act1, ori1, found1 = _dp(valid_all)
+  act0, ori0, found0 = _dp(valid_between)
+  active = jp.where(found1, act1, jp.where(found0, act0, keep_s))
+  ori = jp.where(found1, ori1, jp.where(found0, ori0, sg(orient)))
+
+  # path through the active circles: previous and next active elements
+  active_e = jp.concatenate([jp.ones(1, bool), active, jp.ones(1, bool)])
+  ori_e = jp.concatenate([jp.zeros(1), ori, jp.zeros(1)])
+  prv, cur = [], jp.array(0)
+  for e in range(1, m + 2):
+    prv.append(cur)
+    cur = jp.where(active_e[e], e, cur)
+  nxt, cur = [], jp.array(m + 1)
+  for e in range(m, 0, -1):
+    nxt.append(cur)
+    cur = jp.where(active_e[e], e, cur)
+  prv, nxt = jp.stack(prv), jp.stack(nxt[::-1])
+  el = np.arange(1, m + 2)
+
+  # pieces arriving at each circle and at the end point, leaving each circle
+  tin0, tin1, dir_in = _chain_tangent(
+      ctr[prv], rad[prv], ori_e[prv], ctr[el], rad[el], ori_e[el]
+  )
+  el = el[:-1]
+  prv = prv[:-1]
+  tout0, tout1, _ = _chain_tangent(
+      ctr[el], rad[el], ori_e[el], ctr[nxt], rad[nxt], ori_e[nxt]
+  )
+
+  # arc angles; the points of lifted circles are replaced, so that their masked
+  # angles have finite gradients
+  def _safe(x, offset):
+    return jp.where(active[:, None], x, center + jp.array(offset))
+
+  rest = (
+      _sweep(center, _safe(poly[prv], [1.0, 0.0]), _safe(tin0[:m], [0.0, 1.0]))
+      + _sweep(
+          center, _safe(tin0[:m], [0.0, 1.0]), _safe(tin1[:m], [-1.0, 0.0])
+      )
+      + _sweep(center, _safe(tout0, [-1.0, 0.0]), _safe(tout1, [0.0, -1.0]))
+      + _sweep(center, _safe(tout1, [0.0, -1.0]), _safe(poly[nxt], [1.0, 0.0]))
+  )
+  angle = pre[k, nxt] - pre[k, prv] - rest
+  angle = jp.where(active, angle, 0.0)
+
+  length = jp.sum(jp.where(active_e[1:], _norm2(tin1 - tin0), 0.0))
+  length += jp.sum(radius * jp.abs(angle))
+  pnt = jp.concatenate([tin1[:m], tout0], axis=1)
+  pnt = jp.where(active[:, None], pnt, 0.0)
+
+  return length, pnt, angle, active, dir_in
+
+
 def muscle_gain_length(
     length: jax.Array, lmin: jax.Array, lmax: jax.Array
 ) -> jax.Array:

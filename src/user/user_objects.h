@@ -623,6 +623,7 @@ class mjCBody : public mjCBody_, private mjsBody {
   friend class mjCEquality;
   friend class mjCPair;
   friend class mjCModel;
+  friend class mjCTendon;
   friend class mjXReader;
   friend class mjXWriter;
   friend class mjXURDF;
@@ -865,6 +866,7 @@ class mjCJoint : public mjCJoint_, private mjsJoint {
   friend class mjCFlex;
   friend class mjCModel;
   friend class mjCSensor;
+  friend class mjCTendon;
   friend class mjXWriter;
   friend class mjXURDF;
 
@@ -952,6 +954,7 @@ class mjCGeom : public mjCGeom_, private mjsGeom {
   friend class mjCPair;
   friend class mjCBody;
   friend class mjCModel;
+  friend class mjCTendon;
   friend class mjCWrap;
   friend class mjXWriter;
   friend class mjXURDF;
@@ -1028,6 +1031,7 @@ class mjCSite : public mjCSite_, private mjsSite {
   friend class mjCDef;
   friend class mjCBody;
   friend class mjCModel;
+  friend class mjCTendon;
   friend class mjXWriter;
   friend class mjXURDF;
 
@@ -2101,6 +2105,9 @@ class mjCTendon : public mjCTendon_, private mjsTendon {
 
   // scale the compiled copy by the gauge, or back
   void ApplyGauge(bool inverse = false);
+
+  // check the geom at path position i, which is in a chain of consecutive geoms
+  void CheckChainGeom(int i) const;
 };
 
 

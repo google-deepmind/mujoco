@@ -295,6 +295,7 @@ def _tendon_shim(
     jnt_dofadr: wp.array[int],
     jnt_qposadr: wp.array[int],
     max_ten_J_rownnz: int,
+    max_wrap_chain: int,
     ntendon: int,
     nwrap: int,
     site_bodyid: wp.array[int],
@@ -308,6 +309,7 @@ def _tendon_shim(
     tendon_num: wp.array[int],
     tendon_site_pair_adr: wp.array[int],
     tendon_type: wp.array[int],
+    wrap_chain_adr: wp.array[int],
     wrap_geom_adr: wp.array[int],
     wrap_geom_lca: wp.array[wp.vec3i],
     wrap_jnt_adr: wp.array[int],
@@ -345,6 +347,7 @@ def _tendon_shim(
   _m.jnt_dofadr = jnt_dofadr
   _m.jnt_qposadr = jnt_qposadr
   _m.max_ten_J_rownnz = max_ten_J_rownnz
+  _m.max_wrap_chain = max_wrap_chain
   _m.ntendon = ntendon
   _m.nwrap = nwrap
   _m.opt.deterministic = opt__deterministic
@@ -359,6 +362,7 @@ def _tendon_shim(
   _m.tendon_num = tendon_num
   _m.tendon_site_pair_adr = tendon_site_pair_adr
   _m.tendon_type = tendon_type
+  _m.wrap_chain_adr = wrap_chain_adr
   _m.wrap_geom_adr = wrap_geom_adr
   _m.wrap_geom_lca = wrap_geom_lca
   _m.wrap_jnt_adr = wrap_jnt_adr
@@ -443,6 +447,7 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
       m.jnt_dofadr,
       m.jnt_qposadr,
       m._impl.max_ten_J_rownnz,
+      m._impl.max_wrap_chain,
       m.ntendon,
       m.nwrap,
       m.site_bodyid,
@@ -456,6 +461,7 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
       m.tendon_num,
       m._impl.tendon_site_pair_adr,
       m.tendon_type,
+      m._impl.wrap_chain_adr,
       m._impl.wrap_geom_adr,
       m._impl.wrap_geom_lca,
       m._impl.wrap_jnt_adr,

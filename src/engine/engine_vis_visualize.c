@@ -1525,7 +1525,8 @@ static void addSpatialTendonGeoms(const mjModel* m, mjData* d, const mjvOption* 
         if (d->wrap_obj[j] != -2 && d->wrap_obj[j+1] != -2) {
           mjtNum pts[3*mjMAXCURVE];
           int npoints;
-          if (d->wrap_obj[j] >= 0 && d->wrap_obj[j+1] >= 0) {
+          // same geom: arc, otherwise straight (e.g. between geoms in a chain)
+          if (d->wrap_obj[j] >= 0 && d->wrap_obj[j+1] == d->wrap_obj[j]) {
             int ngeodesic = mjMIN(m->vis.quality.numslices + 1, mjMAXCURVE);
             int gid = d->wrap_obj[j];
             npoints = mjv_geodesic(pts, ngeodesic, d->geom_xpos+3*gid, d->geom_xmat+9*gid,
@@ -2634,7 +2635,8 @@ static void addActuatorGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
         if (d->wrap_obj[k] != -2 && d->wrap_obj[k+1] != -2) {
           mjtNum pts[3*mjMAXCURVE];
           int npoints;
-          if (d->wrap_obj[k] >= 0 && d->wrap_obj[k+1] >= 0) {
+          // same geom: arc, otherwise straight (e.g. between geoms in a chain)
+          if (d->wrap_obj[k] >= 0 && d->wrap_obj[k+1] == d->wrap_obj[k]) {
             int ngeodesic = mjMIN(m->vis.quality.numslices + 1, mjMAXCURVE);
             int gid = d->wrap_obj[k];
             npoints = mjv_geodesic(pts, ngeodesic, d->geom_xpos+3*gid, d->geom_xmat+9*gid,

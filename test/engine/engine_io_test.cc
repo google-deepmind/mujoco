@@ -1808,6 +1808,53 @@ TEST_F(ValidateReferencesTest, SensorObjects) {
 }
 
 // The paths of tendons and the states of actuators are read without checks.
+TEST_F(ValidateReferencesTest, TendonChain) {
+  static const char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="start" pos="-1 0 1"/>
+      <geom name="c0" type="cylinder" size=".1 .1" zaxis="0 1 0"/>
+      <site name="side0" pos="0 0 .3"/>
+      <geom name="c1" type="cylinder" size=".1 .1" pos="1 0 0" zaxis="0 1 0"/>
+      <site name="side1" pos="1 0 -.3"/>
+      <site name="end" pos="2 0 1"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="start"/>
+        <geom geom="c0" sidesite="side0"/>
+        <geom geom="c1" sidesite="side1"/>
+        <site site="end"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull())
+      << "Failed to load model: " << error.data();
+  ASSERT_EQ(model->wrap_type[1], mjWRAP_CYLINDER);
+  ASSERT_EQ(model->wrap_type[2], mjWRAP_CYLINDER);
+
+  // consecutive cylinders with side sites between two sites form a chain
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // the chain is between two sites
+  EXPECT_INVALID(wrap_type[0], mjWRAP_PULLEY, "between two sites");
+  EXPECT_INVALID(wrap_type[3], mjWRAP_PULLEY, "between two sites");
+
+  // geoms in a chain are cylinders with side sites
+  EXPECT_INVALID(wrap_type[1], mjWRAP_SPHERE, "chain");
+  EXPECT_INVALID(wrap_type[2], mjWRAP_SPHERE, "chain");
+  EXPECT_INVALID(wrap_prm[1], -1, "chain");
+  EXPECT_INVALID(wrap_prm[2], -1, "chain");
+  EXPECT_INVALID(wrap_prm[2], model->nsite, "side site");
+
+  // a geom appears only once in a chain
+  EXPECT_INVALID(wrap_objid[2], model->wrap_objid[1], "repeated");
+}
+
 TEST_F(ValidateReferencesTest, TendonsAndActuators) {
   constexpr char xml[] = R"(
   <mujoco>

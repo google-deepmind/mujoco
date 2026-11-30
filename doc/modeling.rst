@@ -1125,18 +1125,131 @@ instability. In practice tendons are quite stiff, and their effect can be captur
 Pennation angle (i.e., the angle between the muscle and the line of force) is not modeled in MuJoCo and is assumed to
 be 0. This effect can be approximated by scaling down the muscle force and also adjusting the operating range.
 
-Tendon wrapping is also more limited in MuJoCo. We allow spheres and infinite cylinders as wrapping objects, and require
-two wrapping objects to be separated by a fixed site in the tendon path. This is to avoid the need for iterative
-computations of tendon paths. We also allow "side sites" to be placed inside the sphere or cylinder,
-which causes an inverse wrap: the tendon path is constrained to pass through the object instead of going around it. This
-can replace torus wrapping objects used in OpenSim to keep the tendon path within a given area. Overall, tendon wrapping
-is the most challenging part of converting an OpenSim model to a MuJoCo model, and requires some manual work. On the
-bright side, there is a small number of high-quality OpenSim models in use, so once they are converted we are done.
+Tendon wrapping is also more limited in MuJoCo, see :ref:`Tendon wrapping<CWrap>`. We allow spheres and infinite
+cylinders as wrapping objects; spheres must be separated by sites in the tendon path, while parallel cylinders with side
+sites can form :ref:`wrapping chains<CWrapChain>` with lift-off. Side sites placed inside the sphere or cylinder can
+replace torus wrapping objects used in OpenSim to keep the tendon path within a given area. Overall, tendon wrapping is
+the most challenging part of converting an OpenSim model to a MuJoCo model, and requires some manual work. On the bright
+side, there is a small number of high-quality OpenSim models in use, so once they are converted we are done.
 
-Below we illustrate the four types of tendon wrapping available, for which the geometry pipeline computes the curved
-paths, lengths, and moments analytically:
+.. _CWrap:
 
-|image3|
+Tendon wrapping
+~~~~~~~~~~~~~~~
+
+A :ref:`spatial tendon<tendon-spatial>` is a minimum-length path which passes through a sequence of
+:ref:`sites<spatial-site>` and wraps around :ref:`geoms<spatial-geom>` placed between them. A geom in the path is an
+obstacle: if the straight segment between the sites before and after it does not intersect the geom, the tendon goes
+straight; otherwise it follows the surface of the geom along the shortest path. We allow spheres and infinite cylinders
+as wrapping objects. A sphere must have a site before and after it in the tendon path. Cylinders can also follow each
+other with no sites between them, forming a :ref:`wrapping chain<CWrapChain>`. In both cases the geometry pipeline
+computes the curved paths, lengths and moments analytically, with no iterative computations.
+
+A :ref:`side site<spatial-geom-sidesite>` selects the side of the geom on which the tendon passes, which prevents the
+path from snapping from one side to the other as the configuration changes. We also allow side sites to be placed inside
+the sphere or cylinder, which causes an inside wrap: the tendon path is constrained to pass through the object instead
+of going around it.
+
+.. image:: images/modeling/tendonwraps.png
+   :width: 450px
+   :align: right
+
+On the right we illustrate the four types of tendon wrapping which this gives, around and through a sphere (left) and a
+cylinder (right).
+
+.. container:: custom-clear
+
+   .. raw:: html
+
+      <div style="clear: both;"></div>
+
+.. _CWrapChain:
+
+Wrapping chains
+^^^^^^^^^^^^^^^
+
+A *wrapping chain* is a run of consecutive cylinder :ref:`geoms<spatial-geom>` in the path of a spatial tendon, with no
+sites between them. The cylinders must have parallel axes and each needs a :ref:`side site<spatial-geom-sidesite>`
+outside it in ``qpos0``; the bodies between them can only be connected by slide joints and by hinge joints parallel to
+the axes, and cannot be mocap bodies, so that the cylinders stay in one plane. Each geom can appear only once in a
+wrapping chain. The compiler checks these requirements. A wrapping chain models a tendon running over several idlers,
+each of which the tendon touches or lifts off as the configuration changes.
+
+.. code-block:: xml
+
+   <geom name="idler1" type="cylinder" size=".15 .03" pos="1 0 0"/>
+   <site name="side1" pos="1 .25 0"/>
+   <site name="origin" pos=".2 .05 0"/>
+   <body name="forearm" pos="1 0 0">
+     <joint name="elbow" axis="0 0 1"/>
+     <geom name="idler2" type="cylinder" size=".15 .03" pos=".45 0 0"/>
+     <site name="side2" pos=".45 .25 0"/>
+     <site name="insertion" pos=".9 -.1 0"/>
+   </body>
+
+   <tendon>
+     <spatial>
+       <site site="origin"/>
+       <geom geom="idler1" sidesite="side1"/>
+       <geom geom="idler2" sidesite="side2"/>
+       <site site="insertion"/>
+     </spatial>
+   </tendon>
+
+The tendon runs from the site before the idlers, the *origin*, to the site after them, the *insertion*. Each side site
+selects the side of its idler that the tendon passes, and the tendon is the shortest path from the origin to the
+insertion that passes every idler on that side. Precisely, it is the shortest path that is homotopic to the polyline
+through the side sites (each projected onto its cylinder), in the plane of the idlers with the cylinders removed. The
+figure below shows the flexor of the
+`idler elbow <https://github.com/google-deepmind/mujoco/blob/main/model/tendon/idler_elbow.xml>`__ example at three
+angles of the elbow (a-c), and the role of the side sites (d).
+
+.. _CWrapChainFigure:
+
+.. image:: images/modeling/tendon_wrap_chain_light.svg
+   :width: 100%
+   :align: center
+   :class: only-light
+
+.. image:: images/modeling/tendon_wrap_chain_dark.svg
+   :width: 100%
+   :align: center
+   :class: only-dark
+
+Where the path touches an idler, the tendon is wrapped on it (a). Where the straight segment between the nearest touched
+elements on either side of an idler clears it on the side of its side site, the idler is lifted off (b), and when the
+tendon touches no idler it is straight from the origin to the insertion (c). An idler lifts off, and touches down again,
+where that straight segment is tangent to it, so the length of the tendon and its moment arm are continuous through
+lift-off and touchdown. In (d) the flexor and the extensor of the example pass the same idlers on opposite sides, each
+on the side of its own side sites. As for single geoms, the path is computed in closed form. See the
+`idler elbow <https://github.com/google-deepmind/mujoco/blob/main/model/tendon/idler_elbow.xml>`__ and
+`wrapping chain
+<https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/core_smooth/tendon_wrap_chain.xml>`__
+examples.
+
+The following limitations apply:
+
+- Only cylinders can form a wrapping chain, and a side site inside a cylinder (an inside wrap) is not allowed in it. The
+  compiler checks the side sites in ``qpos0`` only; a side site that later moves into its cylinder is not an error, and
+  the tendon passes the side of the cylinder that the side site is on.
+- An idler that contains the origin or the insertion, or that lies inside another idler, is skipped. When this starts,
+  for example when the insertion moves into an idler, the length of the tendon jumps.
+- The origin and the insertion need not lie in the plane of the idlers: an offset along the axes unrolls the whole
+  wrapping chain into a helix of constant pitch, as for a single cylinder.
+- The tendon passes the idlers in the order in which they are listed. Place the idlers in that order along the path,
+  and keep the polyline through the side sites clear of the other idlers; otherwise the tendon can wind around an idler
+  once more or less than intended.
+- A side site also determines how the tendon passes the neighbors of its idler. If the projection of a side site onto
+  its idler moves relative to a neighboring idler and crosses the ray from that idler's center opposite the projection
+  of the idler's own side site, the tendon jumps to the other side of the neighbor, with a jump in length. In the
+  example this happens beyond 100°, and the range of the elbow, ±80°, keeps a margin from it.
+- Cylinders that overlap while the tendon passes them on opposite sides pinch the tendon at a single point. While
+  pinched, the moment arm differs from the derivative of the length by an amount proportional to the overlap, and
+  :ref:`mj_rnePostConstraint` (``cfrc_ext``, ``cfrc_int``, and force/torque sensors) omits the zero-length bridge
+  segment between pinched cylinders on different bodies. Keep idlers that the tendon passes on opposite sides from
+  overlapping, for example with joint limits.
+- Like other geoms in a tendon path, a wrapping chain cannot be combined with tendon
+  :ref:`armature<tendon-spatial-armature>`.
 
 .. _CSensor:
 
@@ -2215,8 +2328,6 @@ physical system* (sim-to-real) is best cast as optimization against hardware log
 control and sensor trajectories via box-constrained nonlinear least squares over batched parallel rollouts.
 
 
-.. |image3| image:: images/modeling/tendonwraps.png
-   :width: 500px
 .. |image4| image:: images/modeling/particle.png
    :height: 300px
 .. |image5| image:: images/modeling/particle2.png

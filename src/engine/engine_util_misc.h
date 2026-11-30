@@ -33,6 +33,18 @@ extern "C" {
 MJAPI mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3], const mjtNum xpos[3],
                       const mjtNum xmat[9], mjtNum radius, int type, const mjtNum side[3]);
 
+// planar wrap over a chain of m circles: the shortest path from end0 to end1 that is homotopic, in
+// the plane minus the circles, to the polyline through the sidesites projected onto their circles;
+// circles are visited in order, and lifted off when the path does not touch them; returns length
+//  input:  end[4]: endpoints, center[2*m], radius[m]: circles, side[2*m]: sidesites
+//  output: pnt[4*m]: entry and exit points on each circle, angle[m]: signed arc angle on each circle
+//          (counterclockwise is positive), active[m]: 1 if the path touches the circle,
+//          dir[2*(m+1)]: unit directions of the straight segments of the path, in order
+//  scratch: 6*(2*m+2)^2 mjtNums, iscratch: 4*(2*m+2)^2 ints
+MJAPI mjtNum mju_wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
+                           const mjtNum end[4], int m, const mjtNum* center, const mjtNum* radius,
+                           const mjtNum* side, mjtNum* scratch, int* iscratch);
+
 // normalized muscle length-gain curve
 MJAPI mjtNum mju_muscleGainLength(mjtNum length, mjtNum lmin, mjtNum lmax);
 

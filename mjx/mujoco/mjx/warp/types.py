@@ -408,6 +408,7 @@ class ModelWarp(PyTreeNode):
   max_efc_J_rownnz: int
   max_flex_dim: int
   max_ten_J_rownnz: int
+  max_wrap_chain: int
   mesh_polyadr: np.ndarray
   mesh_polymap: np.ndarray
   mesh_polymapadr: np.ndarray
@@ -524,6 +525,7 @@ class ModelWarp(PyTreeNode):
   tree_dofnum: np.ndarray
   tree_sleep_policy: np.ndarray
   weld_tactile_id: np.ndarray
+  wrap_chain_adr: np.ndarray
   wrap_geom_adr: np.ndarray
   wrap_geom_lca: np.ndarray
   wrap_jnt_adr: np.ndarray
@@ -1364,6 +1366,7 @@ _NDIM = {
         'max_efc_J_rownnz': 0,
         'max_flex_dim': 0,
         'max_ten_J_rownnz': 0,
+        'max_wrap_chain': 0,
         'mesh_face': 2,
         'mesh_faceadr': 1,
         'mesh_graph': 1,
@@ -1611,6 +1614,7 @@ _NDIM = {
         'tree_dofnum': 1,
         'tree_sleep_policy': 1,
         'weld_tactile_id': 1,
+        'wrap_chain_adr': 1,
         'wrap_geom_adr': 1,
         'wrap_geom_lca': 2,
         'wrap_jnt_adr': 1,
@@ -2262,6 +2266,7 @@ _BATCH_DIM = {
         'max_efc_J_rownnz': False,
         'max_flex_dim': False,
         'max_ten_J_rownnz': False,
+        'max_wrap_chain': False,
         'mesh_face': False,
         'mesh_faceadr': False,
         'mesh_graph': False,
@@ -2509,6 +2514,7 @@ _BATCH_DIM = {
         'tree_dofnum': False,
         'tree_sleep_policy': False,
         'weld_tactile_id': False,
+        'wrap_chain_adr': False,
         'wrap_geom_adr': False,
         'wrap_geom_lca': False,
         'wrap_jnt_adr': False,

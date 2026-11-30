@@ -1,0 +1,66 @@
+<mujoco>
+  <!-- a wrapping chain whose idlers are out of order along the path, found by random testing -->
+  <option>
+    <flag gravity="disable" contact="disable"/>
+  </option>
+
+  <worldbody>
+    <body name="frame"
+          pos="-0.45036766512872539 -0.58717108475781643 -0.90722166629690637"
+          quat="-0.16102382285090122 -0.34702981514281928 -0.57236160649189372 -0.72528878889063275">
+      <freejoint name="root"/>
+      <geom type="sphere" size=".01" mass="1"/>
+
+      <body name="b0" pos="0.42701043457951937 0.22609672263065367 0">
+        <joint name="x0" type="slide" axis="1 0 0"/>
+        <joint name="y0" type="slide" axis="0 1 0"/>
+        <geom name="g0" type="cylinder" size="0.060831922368498756 .05" mass=".1"/>
+        <site name="side0" pos="-0.064679256501312357 0.08782008683304976 0"/>
+      </body>
+      <body name="b1" pos="0.6664573996542974 0.038352921656513606 0">
+        <joint name="x1" type="slide" axis="1 0 0"/>
+        <joint name="y1" type="slide" axis="0 1 0"/>
+        <geom name="g1" type="cylinder" size="0.09188001736805422 .05" mass=".1"/>
+        <site name="side1" pos="0.090075081804483967 -0.12272319125851014 0"/>
+      </body>
+      <body name="b2" pos="1.2314893380012939 -0.15189921448914689 0">
+        <joint name="x2" type="slide" axis="1 0 0"/>
+        <joint name="y2" type="slide" axis="0 1 0"/>
+        <geom name="g2" type="cylinder" size="0.24109741820396835 .05" mass=".1"/>
+        <site name="side2" pos="-0.38515512750265973 -0.29817547358370822 0"/>
+      </body>
+      <body name="ob" pos="-0.22421023523008901 -0.23727567861996077 0">
+        <joint name="ox" type="slide" axis="1 0 0"/>
+        <joint name="oy" type="slide" axis="0 1 0"/>
+        <geom type="sphere" size=".01" mass=".1"/>
+        <site name="origin"/>
+      </body>
+      <body name="ib" pos="1.7111656910657884 0.2145256149887016 0">
+        <joint name="ix" type="slide" axis="1 0 0"/>
+        <joint name="iy" type="slide" axis="0 1 0"/>
+        <geom type="sphere" size=".01" mass=".1"/>
+        <site name="insertion"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <tendon>
+    <spatial name="t">
+      <site site="origin"/>
+      <geom geom="g0" sidesite="side0"/>
+      <geom geom="g1" sidesite="side1"/>
+      <geom geom="g2" sidesite="side2"/>
+      <site site="insertion"/>
+    </spatial>
+  </tendon>
+
+  <keyframe>
+    <key qpos="-0.31962965162792201 0.0013564335576516928 -0.28526675087724529
+               -0.46135067369729593 -0.3474039519972057 -0.80803020955182137 0.11641834248697287
+               0.13490901981935577 0.33580346805079142
+               0.43798889861989909 -0.30886270922580006
+               -0.44852604252344219 0.31771255123546538
+               -0.27909355281152626 -0.18063035845686259
+               -0.25652160316743827 -0.18851985764447915"/>
+  </keyframe>
+</mujoco>

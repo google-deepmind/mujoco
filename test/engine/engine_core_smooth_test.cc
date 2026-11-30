@@ -17,6 +17,7 @@
 #include "src/engine/engine_core_smooth.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -398,6 +399,139 @@ TEST_F(CoreSmoothTest, SpatialTendonSharedAncestors) {
   mj_deleteData(d);
 }
 
+TEST_F(CoreSmoothTest, SpatialTendonSharedAncestorsChain) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="base" pos="0 0 1">
+        <freejoint/>
+        <geom size=".1"/>
+        <body name="mount">
+          <joint axis="0 0 1"/>
+          <geom size=".05"/>
+          <body name="arm1">
+            <joint axis="0 0 1"/>
+            <geom size=".03"/>
+            <site name="s_start" pos="-.3 0 0"/>
+            <geom name="c1" type="cylinder" size=".06 .05" pos="-.1 .02 0"/>
+            <site name="side1" pos="-.1 .15 0"/>
+            <body name="arm2" pos=".2 0 0">
+              <joint axis="0 0 1"/>
+              <geom size=".03"/>
+              <geom name="c2" type="cylinder" size=".06 .05" pos="0 -.02 0"/>
+              <site name="side2" pos="0 -.15 0"/>
+              <body name="hand" pos=".2 0 0">
+                <joint axis="0 0 1"/>
+                <geom size=".03"/>
+                <site name="s_end" pos=".1 .05 .02"/>
+              </body>
+            </body>
+          </body>
+          <body name="other" pos="0 .15 0">
+            <joint axis="0 0 1"/>
+            <geom size=".03"/>
+            <geom name="c_other" type="cylinder" size=".06 .05" pos=".05 .03 0"/>
+            <site name="side_other" pos=".05 .18 0"/>
+            <site name="s_other" pos=".25 -.1 -.02"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="chain_serial">
+        <site site="s_start"/>
+        <geom geom="c1" sidesite="side1"/>
+        <geom geom="c2" sidesite="side2"/>
+        <site site="s_end"/>
+      </spatial>
+      <spatial name="chain_branch">
+        <site site="s_start"/>
+        <geom geom="c1" sidesite="side1"/>
+        <geom geom="c_other" sidesite="side_other"/>
+        <site site="s_other"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  mjModel* m = model.get();
+  mjData* d = mj_makeData(m);
+
+  // DOFs: base[0..5], mount[6], arm1[7], arm2[8], hand[9], other[10]
+  ASSERT_EQ(m->nv, 11);
+  ASSERT_EQ(m->ntendon, 2);
+  EXPECT_EQ(m->nJten, 4);
+
+  auto colind_of = [m](int t) {
+    int adr = m->ten_J_rowadr[t];
+    int nnz = m->ten_J_rownnz[t];
+    return std::vector<int>(m->ten_J_colind + adr, m->ten_J_colind + adr + nnz);
+  };
+
+  EXPECT_THAT(colind_of(0), ElementsAre(8, 9));
+  EXPECT_THAT(colind_of(1), ElementsAre(7, 10));
+
+  // perturb all joints (including floating base rotation and translation)
+  d->qpos[0] = 0.2;
+  d->qpos[1] = -0.15;
+  d->qpos[2] = 1.1;
+  mjtNum qbase[4] = {0.9, 0.3, -0.2, 0.25};
+  mju_normalize4(qbase);
+  mju_copy4(d->qpos + 3, qbase);
+  d->qpos[7] = 0.25;
+  d->qpos[8] = -0.15;
+  d->qpos[9] = 0.2;
+  d->qpos[10] = -0.1;
+  d->qpos[11] = 0.15;
+
+  mj_forward(m, d);
+
+  // confirm both chains wrap their idlers
+  EXPECT_EQ(d->ten_wrapnum[0], 6);
+  EXPECT_GT(d->ten_wrapnum[1], 2);
+
+  // unpack analytic sparse ten_J to dense (ntendon x nv)
+  std::vector<mjtNum> ten_J(m->ntendon * m->nv);
+  mju_sparse2dense(ten_J.data(), d->ten_J, m->ntendon, m->nv, m->ten_J_rownnz,
+                   m->ten_J_rowadr, m->ten_J_colind);
+
+  // compare analytic ten_J against central finite differences of ten_length
+  const mjtNum eps = MjTol(1e-6, 1e-3);
+  std::vector<mjtNum> qpos0(d->qpos, d->qpos + m->nq);
+  std::vector<mjtNum> dq(m->nv, 0);
+  std::vector<mjtNum> len_plus(m->ntendon);
+  std::vector<mjtNum> len_minus(m->ntendon);
+
+  for (int j = 0; j < m->nv; j++) {
+    dq[j] = eps;
+    mju_copy(d->qpos, qpos0.data(), m->nq);
+    mj_integratePos(m, d->qpos, dq.data(), 1);
+    mj_kinematics(m, d);
+    mj_comPos(m, d);
+    mj_tendon(m, d);
+    mju_copy(len_plus.data(), d->ten_length, m->ntendon);
+
+    mju_copy(d->qpos, qpos0.data(), m->nq);
+    mj_integratePos(m, d->qpos, dq.data(), -1);
+    mj_kinematics(m, d);
+    mj_comPos(m, d);
+    mj_tendon(m, d);
+    mju_copy(len_minus.data(), d->ten_length, m->ntendon);
+    dq[j] = 0;
+
+    for (int t = 0; t < m->ntendon; t++) {
+      mjtNum fd = (len_plus[t] - len_minus[t]) / (2 * eps);
+      EXPECT_NEAR(ten_J[t * m->nv + j], fd, MjTol(1e-7, 1e-3))
+          << "tendon=" << t << " dof=" << j;
+    }
+  }
+
+  mj_deleteData(d);
+}
+
 static const char* const kTen_offtree =
     "engine/testdata/core_smooth/ten_armature_offtree.xml";
 
@@ -768,6 +902,504 @@ TEST_F(CoreSmoothTest, RnePostTendonFixed) {
   constexpr char kModelFilePath[] =
       "engine/testdata/core_smooth/rne_post/tendon/fixed_slide.xml";
   TestSensors(kModelFilePath);
+}
+
+// --------------------------- geom chains -------------------------------------
+
+// two cylinders, the second one on a slider; a single-geom tendon over the
+// first
+static constexpr char kChainLiftXml[] = R"(
+<mujoco>
+  <worldbody>
+    <site name="a" pos="-1 0 -.2"/>
+    <geom name="c1" type="cylinder" size=".1 .1"/>
+    <site name="s1" pos="0 .2 0"/>
+    <body name="slider" pos="1 0 .5">
+      <joint name="slide" type="slide" axis="0 1 0"/>
+      <geom name="c2" type="cylinder" size=".1 .1"/>
+      <site name="s2" pos="0 .2 0"/>
+    </body>
+    <site name="b" pos="2 0 .3"/>
+  </worldbody>
+  <tendon>
+    <spatial name="chain">
+      <site site="a"/>
+      <geom geom="c1" sidesite="s1"/>
+      <geom geom="c2" sidesite="s2"/>
+      <site site="b"/>
+    </spatial>
+    <spatial name="single">
+      <site site="a"/>
+      <geom geom="c1" sidesite="s1"/>
+      <site site="b"/>
+    </spatial>
+  </tendon>
+</mujoco>
+)";
+
+// lift-off by translating a cylinder: wrap points, continuity, single-geom
+// limit
+TEST_F(CoreSmoothTest, TendonChainLiftOff) {
+  char error[1024];
+  MjModelPtr mptr = LoadModelFromString(kChainLiftXml, error, sizeof(error));
+  ASSERT_THAT(mptr, NotNull()) << error;
+  mjModel* model = mptr.get();
+  mjData* data = mj_makeData(model);
+
+  // both cylinders touched: site, two points per cylinder, site
+  mj_forward(model, data);
+  EXPECT_EQ(data->ten_wrapnum[0], 6);
+  EXPECT_THAT(AsVector(data->wrap_obj + data->ten_wrapadr[0], 6),
+              ElementsAre(-1, 0, 0, 1, 1, -1));
+
+  // slide the second cylinder down until it lifts off
+  mjtNum prev = data->ten_length[0];
+  int lifted = 0;
+  for (int i = 1; i <= 100; i++) {
+    data->qpos[0] = -0.5 * i / 100;
+    mj_forward(model, data);
+    EXPECT_LT(mju_abs(data->ten_length[0] - prev), 0.006);
+    prev = data->ten_length[0];
+    if (data->ten_wrapnum[0] == 4) {
+      lifted++;
+    } else {
+      EXPECT_EQ(data->ten_wrapnum[0], 6);
+    }
+  }
+  EXPECT_GT(lifted, 10);
+
+  // lifted: same as the single-geom tendon
+  EXPECT_EQ(data->ten_wrapnum[0], 4);
+  EXPECT_NEAR(data->ten_length[0], data->ten_length[1], MjTol(1e-12, 1e-5));
+  for (int j = 0; j < 4; j++) {
+    for (int k = 0; k < 3; k++) {
+      EXPECT_NEAR(data->wrap_xpos[3 * (data->ten_wrapadr[0] + j) + k],
+                  data->wrap_xpos[3 * (data->ten_wrapadr[1] + j) + k],
+                  MjTol(1e-12, 1e-5));
+    }
+  }
+
+  mj_deleteData(data);
+}
+
+// axial offsets: the chain unrolls into a helix with constant slope
+TEST_F(CoreSmoothTest, TendonChainUnroll) {
+  char error[1024];
+  MjModelPtr mptr = LoadModelFromString(kChainLiftXml, error, sizeof(error));
+  ASSERT_THAT(mptr, NotNull()) << error;
+  mjModel* model = mptr.get();
+  mjData* data = mj_makeData(model);
+  mj_forward(model, data);
+  mjtNum len3 = data->ten_length[0];
+
+  // cumulative planar length at the wrap points (arcs of radius 0.1, < pi)
+  const mjtNum* x = data->wrap_xpos + 3 * data->ten_wrapadr[0];
+  ASSERT_EQ(data->ten_wrapnum[0], 6);
+  vector<mjtNum> planar = {0};
+  for (int j = 0; j < 5; j++) {
+    mjtNum dx = x[3 * j + 3] - x[3 * j], dy = x[3 * j + 4] - x[3 * j + 1];
+    mjtNum seg = mju_sqrt(dx * dx + dy * dy);
+    if (j % 2) {
+      seg = 0.2 * mju_asin(mju_min(seg / 0.2, 1));
+    }
+    planar.push_back(planar.back() + seg);
+  }
+
+  // the axial coordinate is linear in planar length
+  mjtNum dz = x[17] - x[2];
+  for (int j = 0; j < 6; j++) {
+    EXPECT_NEAR(x[3 * j + 2] - x[2], dz * planar[j] / planar[5],
+                MjTol(1e-10, 1e-5));
+  }
+
+  // length: planar length and the axial offset in quadrature
+  EXPECT_NEAR(len3, mju_sqrt(planar[5] * planar[5] + dz * dz),
+              MjTol(1e-10, 1e-5));
+
+  mj_deleteData(data);
+}
+
+// two-idler cable joint: idler 1 on the joint axis, idler 2 on the second link
+static constexpr char kTwoIdlerXml[] = R"(
+<mujoco>
+  <worldbody>
+    <site name="p0" pos=".2 .05 0"/>
+    <geom name="idler1" type="cylinder" pos="1 0 0" size=".15 .05"/>
+    <site name="s1" pos="1 1 0"/>
+    <body name="link2" pos="1 0 0">
+      <joint name="elbow" axis="0 0 1"/>
+      <geom name="idler2" type="cylinder" pos=".45 0 0" size=".15 .05"/>
+      <site name="s2" pos=".45 1 0"/>
+      <site name="p1" pos=".9 -.1 0"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <spatial>
+      <site site="p0"/>
+      <geom geom="idler1" sidesite="s1"/>
+      <geom geom="idler2" sidesite="s2"/>
+      <site site="p1"/>
+    </spatial>
+  </tendon>
+</mujoco>
+)";
+
+// lift-off of both idlers across the joint range: lengths against a brute-force
+// solver, continuous length and moment arm, moment arm against finite
+// differences
+TEST_F(CoreSmoothTest, TendonChainTwoIdler) {
+  char error[1024];
+  MjModelPtr mptr = LoadModelFromString(kTwoIdlerXml, error, sizeof(error));
+  ASSERT_THAT(mptr, NotNull()) << error;
+  mjModel* model = mptr.get();
+  mjData* data = mj_makeData(model);
+
+  auto length = [&](mjtNum angle) {
+    data->qpos[0] = angle;
+    mj_fwdPosition(model, data);
+    return data->ten_length[0];
+  };
+
+  // reference lengths
+  const mjtNum deg = mjPI / 180;
+  EXPECT_NEAR(length(-60 * deg), 1.93175905828621, MjTol(1e-12, 1e-5));
+  EXPECT_EQ(data->ten_wrapnum[0], 6);
+  EXPECT_NEAR(length(0), 1.77467942560672, MjTol(1e-12, 1e-5));
+  EXPECT_EQ(data->ten_wrapnum[0], 6);
+  EXPECT_NEAR(length(30 * deg), 1.67365293528029, MjTol(1e-12, 1e-5));
+  EXPECT_EQ(data->ten_wrapnum[0], 4);
+  EXPECT_NEAR(length(70 * deg), 1.42274653093137, MjTol(1e-12, 1e-5));
+  EXPECT_EQ(data->ten_wrapnum[0], 2);
+
+  // sweep: idler 1 lifts off near 7.5 degrees, idler 2 near 57 degrees
+  const int nstep = 320;
+  const mjtNum h = sizeof(mjtNum) == sizeof(double) ? 1e-6 : 1e-3;
+  mjtNum prevlen = 0, prevJ = 0, lift1 = 0, lift2 = 0;
+  int prevnum = 6;
+  for (int i = 0; i <= nstep; i++) {
+    mjtNum angle = (-80 + 160.0 * i / nstep) * deg;
+    mjtNum fd = (length(angle + h) - length(angle - h)) / (2 * h);
+    mjtNum len = length(angle);
+    mjtNum J = data->ten_J[0];
+    EXPECT_NEAR(J, fd, MjTol(1e-6, 2e-2)) << "angle " << angle / deg;
+    if (i) {
+      EXPECT_LT(mju_abs(len - prevlen), 0.5 * deg);
+      EXPECT_LT(mju_abs(J - prevJ), 0.02);
+    }
+    if (prevnum == 6 && data->ten_wrapnum[0] == 4) lift1 = angle / deg;
+    if (prevnum == 4 && data->ten_wrapnum[0] == 2) lift2 = angle / deg;
+    prevlen = len;
+    prevJ = J;
+    prevnum = data->ten_wrapnum[0];
+  }
+  EXPECT_NEAR(lift1, 7.5, 1);
+  EXPECT_NEAR(lift2, 57, 1);
+
+  mj_deleteData(data);
+}
+
+// envelope theorem: the moment arm of a chain is the sum of its straight
+// segments, with cylinders on moving bodies
+TEST_F(CoreSmoothTest, TendonChainJacobian) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="a" pos="-1 .3 .1"/>
+      <body name="b1">
+        <joint name="j1" type="slide" axis="1 1 0"/>
+        <joint name="j2" axis="0 0 1" pos=".1 0 0"/>
+        <geom name="c1" type="cylinder" size=".15 .1"/>
+        <site name="s1" pos="0 .3 0"/>
+        <body name="b2" pos="1 0 .2">
+          <joint name="j3" axis="0 0 -1" pos="-.2 .1 0"/>
+          <geom name="c2" type="cylinder" size=".2 .1" euler="180 0 0"/>
+          <site name="s2" pos="0 -.4 0"/>
+          <body name="b3" pos="1 0 0">
+            <joint name="j4" type="slide" axis="0 1 0"/>
+            <geom name="c3" type="cylinder" size=".1 .1"/>
+            <site name="s3" pos="0 .3 0"/>
+          </body>
+        </body>
+      </body>
+      <site name="b" pos="3 .2 -.3"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="c1" sidesite="s1"/>
+        <geom geom="c2" sidesite="s2"/>
+        <geom geom="c3" sidesite="s3"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr mptr = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(mptr, NotNull()) << error;
+  mjModel* model = mptr.get();
+  mjData* data = mj_makeData(model);
+  ASSERT_EQ(model->nq, model->nv);
+
+  const mjtNum h = sizeof(mjtNum) == sizeof(double) ? 1e-6 : 1e-3;
+  const vector<vector<mjtNum>> qpos = {
+      {0, 0, 0, 0}, {0.1, 0.3, -0.4, 0.2}, {-0.2, -0.5, 0.6, -0.3}};
+  for (const vector<mjtNum>& q : qpos) {
+    // tendon Jacobian (dense)
+    mju_copy(data->qpos, q.data(), model->nq);
+    mj_fwdPosition(model, data);
+    vector<mjtNum> J(model->nv);
+    mju_sparse2dense(J.data(), data->ten_J, 1, model->nv, model->ten_J_rownnz,
+                     model->ten_J_rowadr, model->ten_J_colind);
+
+    // central finite differences
+    for (int j = 0; j < model->nv; j++) {
+      mju_copy(data->qpos, q.data(), model->nq);
+      data->qpos[j] += h;
+      mj_fwdPosition(model, data);
+      mjtNum lp = data->ten_length[0];
+      data->qpos[j] -= 2 * h;
+      mj_fwdPosition(model, data);
+      mjtNum lm = data->ten_length[0];
+      EXPECT_NEAR(J[j], (lp - lm) / (2 * h), MjTol(1e-7, 1e-2))
+          << "dof " << j << " qpos " << q[0] << " ...";
+    }
+  }
+
+  mj_deleteData(data);
+}
+
+// touching cylinders on opposite sides: the zero-length bridge between them
+// takes its direction from the planar wrap
+TEST_F(CoreSmoothTest, TendonChainTouching) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="a" pos="-2 -1.5 0"/>
+      <geom name="c1" type="cylinder" size=".6 .1"/>
+      <site name="s1" pos="0 1 0"/>
+      <body name="slider" pos="1.2 0 0">
+        <joint name="y" type="slide" axis="0 1 0"/>
+        <geom name="c2" type="cylinder" size=".6 .1"/>
+        <site name="s2" pos="0 -1 0"/>
+      </body>
+      <site name="b" pos="3 1.5 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="c1" sidesite="s1"/>
+        <geom geom="c2" sidesite="s2"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr mptr = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(mptr, NotNull()) << error;
+  mjModel* model = mptr.get();
+  mjData* data = mj_makeData(model);
+
+  // touching: the two middle wrap points coincide at the contact point
+  mj_fwdPosition(model, data);
+  ASSERT_EQ(data->ten_wrapnum[0], 6);
+  const mjtNum* x = data->wrap_xpos + 3 * data->ten_wrapadr[0];
+  EXPECT_NEAR(mju_dist3(x + 6, x + 9), 0, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(x[6], 0.6, MjTol(1e-12, 1e-6));
+  mjtNum J = data->ten_J[0];
+
+  // moving the slider sideways separates the cylinders in both directions
+  const mjtNum h = sizeof(mjtNum) == sizeof(double) ? 1e-6 : 1e-3;
+  data->qpos[0] = h;
+  mj_fwdPosition(model, data);
+  mjtNum lp = data->ten_length[0];
+  data->qpos[0] = -h;
+  mj_fwdPosition(model, data);
+  mjtNum lm = data->ten_length[0];
+  EXPECT_NEAR(J, (lp - lm) / (2 * h), MjTol(1e-5, 1e-2));
+
+  mj_deleteData(data);
+}
+
+// the chain geoms of each tendon of a model
+vector<vector<int>> ChainGeoms(const mjModel* m) {
+  vector<vector<int>> geoms(m->ntendon);
+  for (int i = 0; i < m->ntendon; i++) {
+    for (int j = m->tendon_adr[i]; j < m->tendon_adr[i] + m->tendon_num[i];
+         j++) {
+      if (m->wrap_type[j] == mjWRAP_CYLINDER) {
+        geoms[i].push_back(m->wrap_objid[j]);
+      }
+    }
+  }
+  return geoms;
+}
+
+// whether the path of tendon i touches geom g
+bool TendonTouches(const mjData* d, int i, int g) {
+  int adr = d->ten_wrapadr[i];
+  for (int j = adr; j < adr + d->ten_wrapnum[i]; j++) {
+    if (d->wrap_obj[j] == g) return true;
+  }
+  return false;
+}
+
+// chains whose idlers are out of order along the path: the straight segments
+// of the path clear every idler
+TEST_F(CoreSmoothTest, ChainOutOfOrderClearsIdlers) {
+  for (int n = 0; n < 3; n++) {
+    const std::string path = GetTestDataFilePath(
+        "engine/testdata/core_smooth/tendon_wrap_chain_out_of_order" +
+        std::to_string(n) + ".xml");
+    char error[1024];
+    MjModelPtr model =
+        MjModelPtr(mj_loadXML(path.c_str(), nullptr, error, sizeof(error)));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    MjDataPtr data = MakeData(model);
+    mjModel* m = model.get();
+    mjData* d = data.get();
+    mj_resetDataKeyframe(m, d, 0);
+    mj_fwdPosition(m, d);
+    vector<int> geoms = ChainGeoms(m)[0];
+    for (int j = 0; j < d->ten_wrapnum[0] - 1; j++) {
+      const int* obj = d->wrap_obj + j;
+      if (obj[0] >= 0 && obj[1] == obj[0]) continue;
+      for (int g : geoms) {
+        mjtNum p[2][3];
+        for (int e = 0; e < 2; e++) {
+          mjtNum dif[3];
+          mju_sub3(dif, d->wrap_xpos + 3 * (j + e), d->geom_xpos + 3 * g);
+          mju_mulMatTVec3(p[e], d->geom_xmat + 9 * g, dif);
+        }
+        mjtNum seg[2] = {p[1][0] - p[0][0], p[1][1] - p[0][1]};
+        mjtNum len2 = seg[0] * seg[0] + seg[1] * seg[1];
+        mjtNum t = len2 > 0 ? -(p[0][0] * seg[0] + p[0][1] * seg[1]) / len2 : 0;
+        t = mju_clip(t, 0, 1);
+        mjtNum x = p[0][0] + t * seg[0], y = p[0][1] + t * seg[1];
+        EXPECT_GE(mju_sqrt(x * x + y * y),
+                  m->geom_size[3 * g] * (1 - MjTol(1e-9, 1e-5)))
+            << "case " << n << ", segment " << j << ", geom " << g;
+      }
+    }
+  }
+}
+
+// the chain variants model: each tendon is taut in qpos0 and touches all its
+// idlers
+TEST_F(CoreSmoothTest, ChainVariants) {
+  const std::string path =
+      GetTestDataFilePath("engine/testdata/core_smooth/tendon_wrap_chain.xml");
+  char error[1024];
+  MjModelPtr model =
+      MjModelPtr(mj_loadXML(path.c_str(), nullptr, error, sizeof(error)));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  vector<vector<int>> geoms = ChainGeoms(m);
+
+  mj_forward(m, d);
+  for (int i = 0; i < m->ntendon; i++) {
+    EXPECT_GE(geoms[i].size(), 2);
+    EXPECT_LE(m->tendon_length0[i], m->tendon_range[2 * i + 1]);
+    EXPECT_GT(m->tendon_length0[i], m->tendon_range[2 * i + 1] - 1e-3);
+    for (int g : geoms[i]) {
+      EXPECT_TRUE(TendonTouches(d, i, g)) << mj_id2name(m, mjOBJ_GEOM, g);
+    }
+  }
+
+  // the weights hang from the tendons, the actuators hold the idlers
+  for (int step = 0; step < 500; step++) {
+    mj_step(m, d);
+  }
+  int nlimit = 0;
+  for (int i = 0; i < d->nefc; i++) {
+    nlimit += d->efc_type[i] == mjCNSTR_LIMIT_TENDON;
+  }
+  EXPECT_EQ(nlimit, m->ntendon);
+  for (int i = 0; i < mjNWARNING; i++) {
+    EXPECT_EQ(d->warning[i].number, 0);
+  }
+}
+
+// the Jacobian of every chain variant is the derivative of the length, while
+// the actuated joints move an idler of every chain through lift-off and
+// touchdown and the weights move along and about all axes
+TEST_F(CoreSmoothTest, ChainVariantsJacobian) {
+  const std::string path =
+      GetTestDataFilePath("engine/testdata/core_smooth/tendon_wrap_chain.xml");
+  char error[1024];
+  MjModelPtr model =
+      MjModelPtr(mj_loadXML(path.c_str(), nullptr, error, sizeof(error)));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  vector<vector<int>> geoms = ChainGeoms(m);
+  int nv = m->nv, ntendon = m->ntendon;
+
+  // for each tendon and geom: seen lifted off, seen touched
+  vector<vector<std::array<bool, 2>>> seen(ntendon);
+  for (int i = 0; i < ntendon; i++) {
+    seen[i].assign(geoms[i].size(), {false, false});
+  }
+  mjtNum eps = MjEps(1e-6, 1e-3);
+  for (int step = 0; step < 130; step++) {
+    mju_copy(d->qpos, m->qpos0, m->nq);
+    for (int j = 0; j < m->njnt; j++) {
+      int adr = m->jnt_qposadr[j];
+      mjtNum phase = 0.05 * step + j;
+      if (m->jnt_type[j] == mjJNT_FREE) {
+        for (int k = 0; k < 3; k++) {
+          d->qpos[adr + k] += 0.02 * mju_sin(1.1 * phase + k);
+        }
+        mjtNum axis[3] = {mju_sin(phase), 1, mju_cos(phase)};
+        mju_normalize3(axis);
+        mju_axisAngle2Quat(d->qpos + adr + 3, axis, 0.5 * mju_sin(phase));
+      } else {
+        const mjtNum* range = m->jnt_range + 2 * j;
+        d->qpos[adr] =
+            range[0] + (range[1] - range[0]) * (0.5 + 0.5 * mju_sin(phase));
+      }
+    }
+    vector<mjtNum> qpos = AsVector(d->qpos, m->nq);
+    mj_fwdPosition(m, d);
+    vector<mjtNum> jac(ntendon * nv);
+    mju_sparse2dense(jac.data(), d->ten_J, ntendon, nv, m->ten_J_rownnz,
+                     m->ten_J_rowadr, m->ten_J_colind);
+    for (int i = 0; i < ntendon; i++) {
+      for (int g = 0; g < geoms[i].size(); g++) {
+        seen[i][g][TendonTouches(d, i, geoms[i][g])] = true;
+      }
+    }
+
+    // central differences along each degree of freedom
+    for (int v = 0; v < nv; v++) {
+      vector<mjtNum> length[2];
+      for (int side = 0; side < 2; side++) {
+        vector<mjtNum> dq(nv, 0);
+        dq[v] = side ? eps : -eps;
+        mju_copy(d->qpos, qpos.data(), m->nq);
+        mj_integratePos(m, d->qpos, dq.data(), 1);
+        mj_fwdPosition(m, d);
+        length[side] = AsVector(d->ten_length, ntendon);
+      }
+      for (int i = 0; i < ntendon; i++) {
+        EXPECT_NEAR(jac[i * nv + v], (length[1][i] - length[0][i]) / (2 * eps),
+                    MjTol(1e-7, 2e-3))
+            << "step " << step << ", tendon " << mj_id2name(m, mjOBJ_TENDON, i)
+            << ", dof " << v;
+      }
+    }
+  }
+  for (int i = 0; i < ntendon; i++) {
+    int nswitch = 0;
+    for (int g = 0; g < geoms[i].size(); g++) {
+      nswitch += seen[i][g][0] && seen[i][g][1];
+    }
+    EXPECT_GT(nswitch, 0) << mj_id2name(m, mjOBJ_TENDON, i);
+  }
 }
 
 TEST_F(CoreSmoothTest, EqualityBodySite) {

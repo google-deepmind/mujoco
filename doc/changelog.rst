@@ -76,6 +76,24 @@ Engine
   `1949 <https://github.com/google-deepmind/mujoco_warp/issues/1949>`__ and pull requests
   `1950 <https://github.com/google-deepmind/mujoco_warp/pull/1950>`__ (:github:user:`YannBerthelot`) and
   `1989 <https://github.com/google-deepmind/mujoco_warp/pull/1989>`__ (:github:user:`etaoxing`).
+- Added wrapping chains: consecutive cylinder :ref:`geoms<spatial-geom>` in the path of a
+  :ref:`spatial tendon<tendon-spatial>`, with no sites between them, model a tendon running over several idlers. The
+  tendon is the shortest path that passes each cylinder on the side of its side site, computed in closed form, and it
+  lifts off a cylinder and touches down again with continuous length and moment arm. The cylinders must have parallel
+  axes and side sites, and the compiler checks that the idlers stay in one plane. See :ref:`Wrapping chains<CWrapChain>`
+  and the `idler elbow example <https://github.com/google-deepmind/mujoco/blob/main/model/tendon/idler_elbow.xml>`__.
+  Wrapping chains are also supported in MJX and in MJWarp. Below, the idler elbow at three angles of the elbow and the
+  role of the side sites.
+
+  .. image:: images/modeling/tendon_wrap_chain_light.svg
+     :align: center
+     :width: 100%
+     :class: only-light
+
+  .. image:: images/modeling/tendon_wrap_chain_dark.svg
+     :align: center
+     :width: 100%
+     :class: only-dark
 
 Deformables
 ^^^^^^^^^^^

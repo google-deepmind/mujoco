@@ -1,0 +1,79 @@
+<mujoco model="idler elbow">
+  <!-- A planar elbow driven by two antagonist tendons. Each tendon runs from the upper arm over an
+       idler on the elbow axis and an idler on the forearm to an insertion near the forearm tip,
+       with no sites between the idlers: a wrapping chain of consecutive cylinders in a spatial
+       tendon.
+       The tendons lift off the idlers and touch down again as the elbow rotates. The side sites
+       (small green spheres) select the side of each idler around which the tendon passes. -->
+  <option integrator="implicitfast"/>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <site size=".015" rgba=".9 .9 .9 1"/>
+    <default class="idler">
+      <geom type="cylinder" size=".15 .03" rgba=".6 .6 .65 1" mass=".1"/>
+    </default>
+    <default class="side">
+      <site size=".02" rgba=".3 .9 .3 .5"/>
+    </default>
+    <default class="tendon">
+      <tendon width=".012"/>
+    </default>
+  </default>
+
+  <statistic center="1 0 0" extent="1.4"/>
+
+  <visual>
+    <global elevation="-60"/>
+  </visual>
+
+  <worldbody>
+    <light pos="1 0 3"/>
+    <geom type="plane" size="2 2 .05" pos="1 0 -.1" rgba=".85 .85 .85 1"/>
+
+    <!-- upper arm, fixed; idler 1 on the elbow axis -->
+    <geom type="capsule" fromto="0 0 -.05 1 0 -.05" size=".04" rgba=".35 .35 .4 1"/>
+    <geom name="idler1" class="idler" pos="1 0 0"/>
+    <site name="flexor_side1" class="side" pos="1 .25 0"/>
+    <site name="extensor_side1" class="side" pos="1 -.25 0"/>
+    <site name="flexor_origin" pos=".2 .05 0"/>
+    <site name="extensor_origin" pos=".2 -.05 0"/>
+
+    <!-- forearm on the elbow hinge, idler 2 halfway -->
+    <body name="forearm" pos="1 0 0">
+      <joint name="elbow" axis="0 0 1" range="-80 80" damping=".2"/>
+      <geom type="capsule" fromto="0 0 -.05 1 0 -.05" size=".035" rgba=".35 .35 .4 1" mass="1"/>
+      <geom name="idler2" class="idler" pos=".45 0 0"/>
+      <site name="flexor_side2" class="side" pos=".45 .25 0"/>
+      <site name="extensor_side2" class="side" pos=".45 -.25 0"/>
+      <site name="flexor_insertion" pos=".9 -.1 0"/>
+      <site name="extensor_insertion" pos=".9 .1 0"/>
+    </body>
+  </worldbody>
+
+  <tendon>
+    <spatial name="flexor" class="tendon" rgba=".95 .45 .3 1">
+      <site site="flexor_origin"/>
+      <geom geom="idler1" sidesite="flexor_side1"/>
+      <geom geom="idler2" sidesite="flexor_side2"/>
+      <site site="flexor_insertion"/>
+    </spatial>
+    <spatial name="extensor" class="tendon" rgba=".3 .55 .95 1">
+      <site site="extensor_origin"/>
+      <geom geom="idler1" sidesite="extensor_side1"/>
+      <geom geom="idler2" sidesite="extensor_side2"/>
+      <site site="extensor_insertion"/>
+    </spatial>
+  </tendon>
+
+  <!-- the motors only pull: negative tendon force -->
+  <actuator>
+    <motor name="flexor" tendon="flexor" gear="-2" ctrlrange="0 1"/>
+    <motor name="extensor" tendon="extensor" gear="-2" ctrlrange="0 1"/>
+  </actuator>
+
+  <keyframe>
+    <key name="one_lifted" qpos="0.55"/>
+    <key name="both_lifted" qpos="1.15"/>
+  </keyframe>
+</mujoco>

@@ -1,0 +1,10 @@
+# Description:
+#   Tendon examples: an elbow driven by tendons over idlers.
+
+licenses(["notice"])
+
+filegroup(
+    name = "tendon",
+    srcs = glob(["**/*.xml"]),
+    visibility = ["//:visibility"],
+)

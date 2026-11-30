@@ -1777,6 +1777,9 @@ class Model:
     wrap_geom_adr: addresses for geom tendon wrap object
     wrap_geom_lca: lowest common ancestor body of each geom wrap's
                    (site0, geom), (geom, site1), (site0, site1) pairs
+    wrap_chain_adr: first geom of each chain of consecutive geoms,
+                    index into wrap_geom_adr
+    max_wrap_chain: maximum number of geoms in a chain
     wrap_pulley_scale: pulley scaling                        (nwrap,)
     actuator_trntype_body_adr: addresses for actuators
                                with body transmission
@@ -2384,6 +2387,8 @@ class Model:
   wrap_site_pair_lca: array("nwrap_site_pair", int)
   wrap_geom_adr: array("nwrap_geom", int)
   wrap_geom_lca: array("nwrap_geom", wp.vec3i)
+  wrap_chain_adr: array("nwrap_chain", int)
+  max_wrap_chain: int
   wrap_pulley_scale: array("nwrap", float)
   actuator_trntype_body_adr: array("nacttrnbody", int)
   sensor_pos_adr: array("nsensor_pos", int)

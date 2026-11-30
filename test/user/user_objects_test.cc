@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstddef>
 #include <cstring>
 #include <limits>
@@ -2904,6 +2905,270 @@ TEST_F(TendonTest,
   }
   mj_deleteSpec(child);
   mj_deleteSpec(parent);
+}
+
+// a two-cylinder chain; each test replaces one attribute or element to make it
+// invalid
+static constexpr char kChainXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="a" pos="-1 0 0"/>
+      <geom name="g1" type="cylinder" size=".1 .1"/>
+      <site name="s1" pos="0 .2 0"/>
+      <body name="link" pos="1 0 0">
+        <joint name="hinge" axis="0 0 1"/>
+        <geom name="g2" type="cylinder" size=".1 .1"/>
+        <site name="s2" pos="0 -.2 0"/>
+        <site name="b" pos="1 0 0"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="g1" sidesite="s1"/>
+        <geom geom="g2" sidesite="s2"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+// replace the first occurrence of `from` in the chain model with `to`
+static std::string ChainXml(const std::string& from, const std::string& to) {
+  std::string xml = kChainXml;
+  size_t pos = xml.find(from);
+  EXPECT_NE(pos, std::string::npos) << from;
+  return xml.replace(pos, from.size(), to);
+}
+
+static std::string ChainError(const std::string& xml) {
+  std::array<char, 1024> error;
+  MjModelPtr model =
+      LoadModelFromString(xml.c_str(), error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  return error.data();
+}
+
+TEST_F(TendonTest, ChainRequiresCylinders) {
+  std::string xml =
+      ChainXml(R"(name="g2" type="cylinder")", R"(name="g2" type="sphere")");
+  EXPECT_THAT(
+      ChainError(xml),
+      HasSubstr("geom at pos 2 is in a wrapping chain, which only supports "
+                "cylinders"));
+}
+
+TEST_F(TendonTest, ChainRequiresSidesite) {
+  std::string xml = ChainXml(R"(sidesite="s2")", "");
+  EXPECT_THAT(
+      ChainError(xml),
+      HasSubstr("geom at pos 2 is in a wrapping chain and needs a sidesite"));
+}
+
+TEST_F(TendonTest, ChainSidesiteInside) {
+  std::string xml =
+      ChainXml(R"(name="s2" pos="0 -.2 0")", R"(name="s2" pos="0 -.05 0")");
+  EXPECT_THAT(ChainError(xml),
+              HasSubstr("sidesite of geom at pos 2 is inside the cylinder"));
+}
+
+TEST_F(TendonTest, ChainRepeatedGeom) {
+  std::string xml =
+      ChainXml(R"(geom="g2" sidesite="s2")", R"(geom="g1" sidesite="s1")");
+  EXPECT_THAT(ChainError(xml), HasSubstr("geom at pos 1 is repeated"));
+}
+
+TEST_F(TendonTest, ChainRepeatedGeomNotConsecutive) {
+  std::string xml = ChainXml(R"(<geom geom="g2" sidesite="s2"/>)",
+                             R"(<geom geom="g2" sidesite="s2"/>
+        <geom geom="g1" sidesite="s1"/>)");
+  EXPECT_THAT(
+      ChainError(xml),
+      HasSubstr("geom at pos 1 is repeated in a wrapping chain at pos 3"));
+}
+
+// a side site on the surface of its cylinder, up to a relative tolerance, is
+// allowed, so that a saved model with rounded positions can be loaded again
+TEST_F(TendonTest, ChainSidesiteOnSurfaceRoundTrip) {
+  const double radius = 0.1234567891234;
+  for (double scale : {1 + 1e-7, 1 - 5e-4}) {
+    double angle = -1.2345678;
+    char size[100], pos[100];
+    std::snprintf(size, sizeof(size), R"(size="%.15g .1" euler="0 0 33.3")",
+                  radius);
+    std::snprintf(pos, sizeof(pos), R"(name="s2" pos="%.15g %.15g 0")",
+                  scale * radius * std::cos(angle),
+                  scale * radius * std::sin(angle));
+    std::string xml = ChainXml(R"(name="s2" pos="0 -.2 0")", pos);
+    std::string from = R"(name="g2" type="cylinder" size=".1 .1")";
+    xml.replace(xml.find(from), from.size(),
+                std::string(R"(name="g2" type="cylinder" )") + size);
+    std::array<char, 1024> error;
+    MjModelPtr model =
+        LoadModelFromString(xml.c_str(), error.data(), error.size());
+    ASSERT_THAT(model.get(), NotNull()) << error.data();
+    std::string saved = SaveAndReadXml(model.get());
+    MjModelPtr reloaded =
+        LoadModelFromString(saved.c_str(), error.data(), error.size());
+    EXPECT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
+  }
+}
+
+TEST_F(TendonTest, ChainNonParallelAxes) {
+  for (const char* bad : {"euler=\"90 0 0\"", "zaxis=\"0.0002 0 1\""}) {
+    std::string xml =
+        ChainXml(R"(name="g2" type="cylinder")",
+                 std::string(R"(name="g2" type="cylinder" )") + bad);
+    EXPECT_THAT(
+        ChainError(xml),
+        HasSubstr("geoms at pos 1 and 2 in a wrapping chain have non-parallel "
+                  "axes"));
+  }
+  std::string xml =
+      ChainXml(R"(name="g2" type="cylinder")",
+               R"(name="g2" type="cylinder" zaxis="0.00005 0 1")");
+  std::array<char, 1024> error;
+  MjModelPtr model =
+      LoadModelFromString(xml.c_str(), error.data(), error.size());
+  EXPECT_THAT(model.get(), NotNull()) << error.data();
+}
+
+TEST_F(TendonTest, ChainNonParallelHinge) {
+  for (const char* bad : {"0 1 0", "0.0002 0 1"}) {
+    std::string xml =
+        ChainXml(R"(axis="0 0 1")", std::string("axis=\"") + bad + "\"");
+    EXPECT_THAT(
+        ChainError(xml),
+        HasSubstr("joint 'hinge' between geoms at pos 1 and 2 in a wrapping "
+                  "chain must "
+                  "be a slide or a hinge parallel to the cylinder axes"));
+  }
+  std::string xml = ChainXml(R"(axis="0 0 1")", R"(axis="0.00005 0 1")");
+  std::array<char, 1024> error;
+  MjModelPtr model =
+      LoadModelFromString(xml.c_str(), error.data(), error.size());
+  EXPECT_THAT(model.get(), NotNull()) << error.data();
+}
+
+// axes and hinges are checked against the first cylinder in the chain, so small
+// per-link tilts cannot accumulate past the tolerance across a multi-cylinder
+// chain
+TEST_F(TendonTest, ChainNonParallelCumulativeTilt) {
+  auto make_xml = [](const char* g3_zaxis, const char* h2_axis) {
+    return std::string(R"(
+  <mujoco>
+    <worldbody>
+      <site name="a" pos="-1 0 0"/>
+      <geom name="g1" type="cylinder" size=".1 .1" zaxis="0 0 1"/>
+      <site name="s1" pos="0 .2 0"/>
+      <body name="link1" pos="1 0 0">
+        <joint name="hinge1" axis="0 0 1"/>
+        <geom name="g2" type="cylinder" size=".1 .1" zaxis="0.00007 0 1"/>
+        <site name="s2" pos="0 -.2 0"/>
+        <body name="link2" pos="1 0 0">
+          <joint name="hinge2" axis=")") +
+           h2_axis + R"("/>
+          <geom name="g3" type="cylinder" size=".1 .1" zaxis=")" +
+           g3_zaxis + R"("/>
+          <site name="s3" pos="0 .2 0"/>
+          <site name="b" pos="1 0 0"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="g1" sidesite="s1"/>
+        <geom geom="g2" sidesite="s2"/>
+        <geom geom="g3" sidesite="s3"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  };
+
+  // g1->g2 and g2->g3 are each within tolerance (7e-5), but g1->g3 is 1.4e-4
+  EXPECT_THAT(
+      ChainError(make_xml("0.00014 0 1", "0 0 1")),
+      HasSubstr("geoms at pos 1 and 3 in a wrapping chain have non-parallel "
+                "axes"));
+
+  // hinge2 is within tolerance of g2 (7e-5), but 1.4e-4 from g1
+  EXPECT_THAT(
+      ChainError(make_xml("0.00009 0 1", "0.00014 0 1")),
+      HasSubstr("joint 'hinge2' between geoms at pos 2 and 3 in a wrapping "
+                "chain must be a slide or a hinge parallel to the cylinder "
+                "axes"));
+
+  // all axes within tolerance of g1: valid
+  std::string valid = make_xml("0.00009 0 1", "0.00009 0 1");
+  std::array<char, 1024> error;
+  MjModelPtr model =
+      LoadModelFromString(valid.c_str(), error.data(), error.size());
+  EXPECT_THAT(model.get(), NotNull()) << error.data();
+}
+
+// a chain with non-round rotated body frames and axes survives a 6-digit XML
+// round trip
+TEST_F(TendonTest, ChainRotatedAxesRoundTrip) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body euler="17.3 -29.7 41.1">
+        <site name="a" pos="-1 0 0"/>
+        <geom name="g1" type="cylinder" size=".1 .1" zaxis=".37 -.51 .77"/>
+        <site name="s1" pos="0 .2 0"/>
+        <body pos="1 .2 -.3"
+              quat="0.71078997548960876 -0.41144515040951291 0.31166354204948093 0.47786644107443471">
+          <joint axis="-0.73417926400049938 -0.6750809022630182 -0.072433305263769177"/>
+          <geom name="g2" type="cylinder" size=".1 .1"
+                zaxis="-0.73417926400049938 -0.6750809022630182 -0.072433305263769177"/>
+          <site name="s2" pos="0 -.2 0"/>
+          <site name="b" pos="1 0 0"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="g1" sidesite="s1"/>
+        <geom geom="g2" sidesite="s2"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  std::string saved = SaveAndReadXml(model.get());
+  MjModelPtr reloaded =
+      LoadModelFromString(saved.c_str(), error.data(), error.size());
+  EXPECT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
+}
+
+TEST_F(TendonTest, ChainBallJoint) {
+  std::string xml =
+      ChainXml(R"(name="hinge" axis="0 0 1")", R"(name="ball" type="ball")");
+  EXPECT_THAT(ChainError(xml),
+              HasSubstr("joint 'ball' between geoms at pos 1 and 2"));
+}
+
+TEST_F(TendonTest, ChainMocapBody) {
+  std::string joint = R"(<joint name="hinge" axis="0 0 1"/>)";
+  std::string xml = ChainXml(R"(pos="1 0 0">)", R"(pos="1 0 0" mocap="true">)");
+  xml.replace(xml.find(joint), joint.size(), "");
+  EXPECT_THAT(ChainError(xml), HasSubstr("mocap body 'link' connects geoms at "
+                                         "pos 1 and 2 in a wrapping chain"));
+}
+
+TEST_F(TendonTest, ChainNotBracketedBySites) {
+  std::string xml = ChainXml(R"(<site site="b"/>)", R"(<pulley divisor="2"/>
+        <site site="a"/>
+        <site site="b"/>)");
+  EXPECT_THAT(ChainError(xml),
+              HasSubstr("geom at pos 2 not bracketed by sites"));
 }
 
 TEST_F(TendonTest, ActuatorForceRangeNotAllowed) {

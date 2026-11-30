@@ -7805,6 +7805,162 @@ void mjCTendon::ApplyGauge(bool inverse) {
 }
 
 
+// tolerance on the sine of the angle between parallel tendon-wrapping axes: above what a 6-digit
+// XML round trip or single precision introduces, small enough that the planar solver's Jacobian
+// error stays ~1e-5
+static constexpr double kWrapAxisEps = 1e-4;
+
+
+// true if the wrap object is a geom
+static bool IsGeomWrap(const mjCWrap* wrap) {
+  return wrap->Type() == mjWRAP_SPHERE || wrap->Type() == mjWRAP_CYLINDER;
+}
+
+
+// check the geom at path position i, which is in a chain of consecutive geoms: planar wrapping
+// requires cylinders with sidesites outside of them, whose axes stay parallel for all qpos
+void mjCTendon::CheckChainGeom(int i) const {
+  // tolerance on the depth of the side site below the surface of the cylinder, relative to its
+  // radius
+  const double   kChainSideEps = 1e-3;
+  const mjCWrap* wrap          = path[i];
+  const mjCGeom* geom          = static_cast<const mjCGeom*>(wrap->obj);
+
+  // only cylinders
+  if (wrap->Type() != mjWRAP_CYLINDER) {
+    throw mjCError(
+        this,
+        "tendon '%s' (id = %d): geom at pos %d is in a wrapping chain, which only supports "
+        "cylinders",
+        name.c_str(),
+        id,
+        i);
+  }
+
+  // sidesite required
+  if (wrap->sideid < 0) {
+    throw mjCError(
+        this,
+        "tendon '%s' (id = %d): geom at pos %d is in a wrapping chain and needs a sidesite",
+        name.c_str(),
+        id,
+        i);
+  }
+
+  // global pose in qpos0 of a frame given in the frame of a body, and its z-axis
+  auto global = [](double         xpos[3],
+                   double         xquat[4],
+                   double         xaxis[3],
+                   const mjCBody* body,
+                   const double   pos[3],
+                   const double   quat[4]) {
+    double z[3] = {0, 0, 1};
+    mjuu_rotVecQuat(xpos, pos, body->xquat0);
+    for (int k = 0; k < 3; k++) { xpos[k] += body->xpos0[k]; }
+    mjuu_mulquat(xquat, body->xquat0, quat);
+    mjuu_rotVecQuat(xaxis, z, xquat);
+  };
+
+  // 1 if unit vectors are parallel or antiparallel
+  auto parallel = [](const double a[3], const double b[3]) {
+    double c[3];
+    mjuu_crossvec(c, a, b);
+    return std::sqrt(mjuu_dot3(c, c)) <= kWrapAxisEps;
+  };
+
+  // sidesite cannot be inside the cylinder: no inside wrapping in chains; a sidesite on the surface
+  // up to a relative tolerance is allowed, so that rounded positions survive a save and reload
+  double gpos[3], gquat[4], gaxis[3];
+  global(gpos, gquat, gaxis, geom->body, geom->pos, geom->quat);
+  const mjCSite* side = static_cast<const mjCSite*>(model->FindObject(mjOBJ_SITE, wrap->sidesite));
+  if (side) {
+    double spos[3], squat[4], saxis[3], slocal[3];
+    global(spos, squat, saxis, side->body, side->pos, side->quat);
+    mjuu_localpos(slocal, spos, gpos, gquat);
+    double rmin = (1 - kChainSideEps) * geom->size[0];
+    if (slocal[0] * slocal[0] + slocal[1] * slocal[1] < rmin * rmin) {
+      throw mjCError(this,
+                     "tendon '%s' (id = %d): sidesite of geom at pos %d is inside the cylinder, "
+                     "which is not supported in a wrapping chain",
+                     name.c_str(),
+                     id,
+                     i);
+    }
+  }
+
+  // a geom appears only once in a chain
+  for (int j = i + 1; j < (int)path.size() && IsGeomWrap(path[j]); j++) {
+    if (path[j]->obj == geom) {
+      throw mjCError(this,
+                     "tendon '%s': geom at pos %d is repeated in a wrapping chain at pos %d",
+                     name.c_str(),
+                     i,
+                     j);
+    }
+  }
+
+  // check the next geom in the chain
+  if (i == (int)path.size() - 1 || !IsGeomWrap(path[i + 1])) { return; }
+  const mjCGeom* next = static_cast<const mjCGeom*>(path[i + 1]->obj);
+  if (path[i + 1]->Type() != mjWRAP_CYLINDER) { return; }
+
+  // parallel axes in qpos0: compare against the first cylinder in the chain, whose frame the
+  // engine projects into, so tilt cannot accumulate across links
+  int first = i;
+  while (first > 0 && IsGeomWrap(path[first - 1])) { first--; }
+  double faxis[3];
+  if (first == i) {
+    mjuu_copyvec(faxis, gaxis, 3);
+  } else {
+    const mjCGeom* first_geom = static_cast<const mjCGeom*>(path[first]->obj);
+    double         fpos[3], fquat[4];
+    global(fpos, fquat, faxis, first_geom->body, first_geom->pos, first_geom->quat);
+  }
+
+  double npos[3], nquat[4], naxis[3];
+  global(npos, nquat, naxis, next->body, next->pos, next->quat);
+  if (!parallel(faxis, naxis)) {
+    throw mjCError(this,
+                   "tendon '%s': geoms at pos %d and %d in a wrapping chain have non-parallel axes",
+                   name.c_str(),
+                   first,
+                   i + 1);
+  }
+
+  // bodies between the geoms: lowest common ancestor
+  std::set<const mjCBody*> ancestors;
+  for (const mjCBody* b = geom->body; b; b = b->parent) { ancestors.insert(b); }
+  const mjCBody* common = next->body;
+  while (common && !ancestors.count(common)) { common = common->parent; }
+
+  // joints between the geoms: hinges parallel to the axes or slides, no mocap bodies
+  for (const mjCBody* start : {geom->body, next->body}) {
+    for (const mjCBody* b = start; b && b != common; b = b->parent) {
+      if (b->mocap) {
+        throw mjCError(this,
+                       "mocap body '%s' connects geoms at pos %d and %d in a wrapping chain",
+                       b->name.c_str(),
+                       i,
+                       i + 1);
+      }
+      for (const mjCJoint* joint : b->joints) {
+        double jaxis[3];
+        mjuu_rotVecQuat(jaxis, joint->axis, b->xquat0);
+        if (joint->type == mjJNT_SLIDE || (joint->type == mjJNT_HINGE && parallel(faxis, jaxis))) {
+          continue;
+        }
+        throw mjCError(this,
+                       "joint '%s' between geoms at pos %d and %d in a wrapping chain must be a "
+                       "slide or a hinge parallel to the cylinder axes",
+                       joint->name.c_str(),
+                       i,
+                       i + 1);
+      }
+    }
+  }
+}
+
+
 // compiler
 void mjCTendon::Compile(void) {
   // compile all wraps in the path
@@ -7922,18 +8078,23 @@ void mjCTendon::Compile(void) {
           break;
 
         case mjWRAP_SPHERE:
-        case mjWRAP_CYLINDER:
-          // geom must be bracketed by sites
+        case mjWRAP_CYLINDER: {
+          // geom must be bracketed by sites, or by other geoms in a chain
+          bool prevgeom = i > 0 && IsGeomWrap(path[i - 1]);
+          bool nextgeom = i < sz - 1 && IsGeomWrap(path[i + 1]);
           if (i == 0 ||
               i == sz - 1 ||
-              path[i - 1]->Type() != mjWRAP_SITE ||
-              path[i + 1]->Type() != mjWRAP_SITE) {
+              (!prevgeom && path[i - 1]->Type() != mjWRAP_SITE) ||
+              (!nextgeom && path[i + 1]->Type() != mjWRAP_SITE)) {
             throw mjCError(this,
                            "tendon '%s' (id = %d): geom at pos %d not bracketed by sites",
                            name.c_str(),
                            id,
                            i);
           }
+
+          // geom in a chain
+          if (prevgeom || nextgeom) { CheckChainGeom(i); }
 
           if (armature > 0) {
             throw mjCError(this,
@@ -7943,6 +8104,7 @@ void mjCTendon::Compile(void) {
           }
 
           break;
+        }
 
         case mjWRAP_JOINT:
           throw mjCError(this,

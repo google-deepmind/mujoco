@@ -695,7 +695,9 @@ void GatherSpatialTendonPoints(const mjModel* model, const mjData* data,
         continue;
       }
 
-      if (data->wrap_obj[j] >= 0 && data->wrap_obj[j + 1] >= 0) {
+      // same geom: arc, otherwise straight (e.g. between geoms in a chain)
+      if (data->wrap_obj[j] >= 0 &&
+          data->wrap_obj[j + 1] == data->wrap_obj[j]) {
         const int gid = data->wrap_obj[j];
         const int npoints = mjv_geodesic(
             pts, max_segments, data->geom_xpos + 3 * gid,

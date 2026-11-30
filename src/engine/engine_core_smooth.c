@@ -717,6 +717,163 @@ void mj_flex(const mjModel* m, mjData* d) {
 }
 
 
+// add to the moment of tendon i the straight segment from point p0 on body b0 to point p1 on body
+// b1 with unit direction dir, divided by divisor
+static void tendonSegment(const mjModel* m, mjData* d, int i, int b0, int b1,
+                          const mjtNum p0[3], const mjtNum p1[3], const mjtNum dir[3],
+                          mjtNum divisor, int* chain, mjtNum* jac1, mjtNum* jac2, mjtNum* jacdif,
+                          mjtNum* tmp) {
+  // get endpoint Jacobians, subtract (shared ancestor dofs cancel when dotted with dir)
+  int NV = mj_jacDifPair(m, d, chain, b0, b1, p0, p1, jac1, jac2, jacdif, NULL, NULL, NULL,
+                         /*issparse=*/1, /*flg_skipcommon=*/1);
+
+  // no dofs: skip
+  if (!NV) {
+    return;
+  }
+
+  // apply chain rule to compute tendon Jacobian
+  mju_mulMatTVec(tmp, jacdif, dir, 3, NV);
+
+  // add to existing
+  int adr = m->ten_J_rowadr[i];
+  mju_combineSparseInc(d->ten_J+adr, tmp, m->nv, 1, 1/divisor, m->ten_J_rownnz[i], NV,
+                       m->ten_J_colind+adr, chain);
+}
+
+
+// 1 if wrap object type is a geom
+static int isGeomWrap(int type) {
+  return type == mjWRAP_SPHERE || type == mjWRAP_CYLINDER;
+}
+
+
+// tendon i: chain of consecutive cylinders after the site at path address adr, up to the next site;
+// writes the chain's wrap points except the last site at wrap address wrapcount, adds its length
+// and moment; returns the number of wrap points written, sets ngeom to the number of geoms
+static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcount, mjtNum divisor,
+                       int* ngeom, int* chain, mjtNum* jac1, mjtNum* jac2, mjtNum* jacdif,
+                       mjtNum* tmp) {
+  int n = 0;
+  while (isGeomWrap(m->wrap_type[adr+n+1])) {
+    n++;
+  }
+  *ngeom = n;
+  const int* geomid = m->wrap_objid + adr + 1;
+  const mjtNum* site0 = d->site_xpos + 3*m->wrap_objid[adr];
+  const mjtNum* site1 = d->site_xpos + 3*m->wrap_objid[adr+n+1];
+
+  // allocate
+  mj_markStack(d);
+  int nn = 2*n + 2;
+  mjtNum* center = mjSTACKALLOC(d, 2*n, mjtNum);
+  mjtNum* radius = mjSTACKALLOC(d, n, mjtNum);
+  mjtNum* side = mjSTACKALLOC(d, 2*n, mjtNum);
+  mjtNum* pnt = mjSTACKALLOC(d, 4*n, mjtNum);
+  mjtNum* angle = mjSTACKALLOC(d, n, mjtNum);
+  mjtNum* dir = mjSTACKALLOC(d, 2*n+2, mjtNum);
+  mjtNum* wpnt = mjSTACKALLOC(d, 3*nn, mjtNum);
+  mjtNum* scratch = mjSTACKALLOC(d, 6*nn*nn, mjtNum);
+  int* active = mjSTACKALLOC(d, n, int);
+  int* wbody = mjSTACKALLOC(d, nn, int);
+  int* wobj = mjSTACKALLOC(d, nn, int);
+  int* iscratch = mjSTACKALLOC(d, 4*nn*nn, int);
+
+  // map to the frame of the first cylinder, whose xy plane contains all circles
+  const mjtNum* xpos = d->geom_xpos + 3*geomid[0];
+  const mjtNum* xmat = d->geom_xmat + 9*geomid[0];
+  mjtNum dif[3], p0[3], p1[3], loc[3];
+  mju_sub3(dif, site0, xpos);
+  mju_mulMatTVec3(p0, xmat, dif);
+  mju_sub3(dif, site1, xpos);
+  mju_mulMatTVec3(p1, xmat, dif);
+  mjtNum end[4] = {p0[0], p0[1], p1[0], p1[1]};
+  for (int k=0; k < n; k++) {
+    mju_sub3(dif, d->geom_xpos+3*geomid[k], xpos);
+    mju_mulMatTVec3(loc, xmat, dif);
+    center[2*k] = loc[0];
+    center[2*k+1] = loc[1];
+    radius[k] = m->geom_size[3*geomid[k]];
+    int sideid = mju_round(m->wrap_prm[adr+k+1]);
+    if (sideid < 0 || sideid >= m->nsite) {
+      mjERROR("invalid sideid %d in wrap_prm", sideid);  // SHOULD NOT OCCUR
+    }
+    mju_sub3(dif, d->site_xpos+3*sideid, xpos);
+    mju_mulMatTVec3(loc, xmat, dif);
+    side[2*k] = loc[0];
+    side[2*k+1] = loc[1];
+  }
+
+  // planar wrap
+  mjtNum len2 = mju_wrapChain(pnt, angle, active, dir, end, n, center, radius, side,
+                              scratch, iscratch);
+
+  // unroll the axial coordinate: linear in cumulative planar length
+  mjtNum slope = len2 > mjMINVAL ? (p1[2] - p0[2]) / len2 : 0;
+  int npnt = 0;
+  mjtNum len = 0, cum = 0;
+  const mjtNum* prev = end;
+  mji_copy3(wpnt, site0);
+  wobj[npnt] = -1;
+  wbody[npnt++] = m->site_bodyid[m->wrap_objid[adr]];
+  for (int k=0; k < n; k++) {
+    if (!active[k]) {
+      continue;
+    }
+
+    // entry point after the straight segment, exit point after the arc
+    mjtNum seg[2] = {pnt[4*k]-prev[0], pnt[4*k+1]-prev[1]};
+    mjtNum arc = radius[k]*mju_abs(angle[k]);
+    mjtNum step[2] = {mju_sqrt(seg[0]*seg[0] + seg[1]*seg[1]), arc};
+    for (int e=0; e < 2; e++) {
+      cum += step[e];
+      loc[0] = pnt[4*k+2*e];
+      loc[1] = pnt[4*k+2*e+1];
+      loc[2] = p0[2] + slope*cum;
+      mju_mulMatVec3(wpnt+3*npnt, xmat, loc);
+      mju_addTo3(wpnt+3*npnt, xpos);
+      wobj[npnt] = geomid[k];
+      wbody[npnt++] = m->geom_bodyid[geomid[k]];
+    }
+    prev = pnt+4*k+2;
+
+    // helical arc length
+    len += arc*mju_sqrt(1 + slope*slope);
+  }
+  mji_copy3(wpnt+3*npnt, site1);
+  wobj[npnt] = -1;
+  wbody[npnt++] = m->site_bodyid[m->wrap_objid[adr+n+1]];
+
+  // straight segments: length, moments if consecutive points are in different bodies
+  for (int k=0; k < npnt-1; k += 2) {
+    mjtNum seg[3];
+    mji_sub3(seg, wpnt+3*k+3, wpnt+3*k);
+    mjtNum seglen = mju_normalize3(seg);
+    len += seglen;
+    if (wbody[k] != wbody[k+1]) {
+      // zero length (touching or pinched circles): direction from the planar wrap
+      if (seglen < mjMINVAL) {
+        mjtNum u[3] = {dir[k], dir[k+1], slope};
+        mju_normalize3(u);
+        mju_mulMatVec3(seg, xmat, u);
+      }
+      tendonSegment(m, d, i, wbody[k], wbody[k+1], wpnt+3*k, wpnt+3*k+3, seg, divisor,
+                    chain, jac1, jac2, jacdif, tmp);
+    }
+  }
+  d->ten_length[i] += len / divisor;
+
+  // assign to wrap, except the last site
+  mju_copy(d->wrap_xpos+3*wrapcount, wpnt, 3*(npnt-1));
+  for (int k=0; k < npnt-1; k++) {
+    d->wrap_obj[wrapcount+k] = wobj[k];
+  }
+
+  mj_freeStack(d);
+  return npnt-1;
+}
+
+
 // compute tendon lengths and moments
 void mj_tendon(const mjModel* m, mjData* d) {
   int nv = m->nv, nten = m->ntendon;
@@ -805,6 +962,26 @@ void mj_tendon(const mjModel* m, mjData* d) {
         continue;
       }
 
+      // second and third objects are geoms: process chain site-geom-...-geom-site
+      if (isGeomWrap(type1) && isGeomWrap(m->wrap_type[adr+j+2])) {
+        int ngeom;
+        int nchain = tendonChain(m, d, i, adr+j, wrapcount, divisor, &ngeom,
+                                 chain, jac1, jac2, jacdif, tmp);
+        d->ten_wrapnum[i] += nchain;
+        wrapcount += nchain;
+        j += ngeom + 1;
+        id1 = m->wrap_objid[adr+j];
+
+        // assign last site before pulley or tendon end
+        if (j == tendon_num-1 || m->wrap_type[adr+j+1] == mjWRAP_PULLEY) {
+          mji_copy3(d->wrap_xpos+wrapcount*3, d->site_xpos+3*id1);
+          d->wrap_obj[wrapcount] = -1;
+          d->ten_wrapnum[i]++;
+          wrapcount++;
+        }
+        continue;
+      }
+
       // init sequence; assume it starts with site
       mjtNum wlen = -1;
       int wrapid = -1;
@@ -854,24 +1031,9 @@ void mj_tendon(const mjModel* m, mjData* d) {
           mji_sub3(dif, wpnt+3*k+3, wpnt+3*k);
           mju_normalize3(dif);
 
-          // get endpoint Jacobians, subtract (shared ancestor dofs cancel when dotted with dif)
-          int NV = mj_jacDifPair(m, d, chain,
-                                 wbody[k], wbody[k+1], wpnt+3*k, wpnt+3*k+3,
-                                 jac1, jac2, jacdif, NULL, NULL, NULL, /*issparse=*/1,
-                                 /*flg_skipcommon=*/1);
-
-          // no dofs: skip
-          if (!NV) {
-            continue;
-          }
-
-          // apply chain rule to compute tendon Jacobian
-          mju_mulMatTVec(tmp, jacdif, dif, 3, NV);
-
-          // add to existing
-          mju_combineSparseInc(J+rowadr[i], tmp, nv, 1, 1/divisor,
-                              rownnz[i], NV, colind+rowadr[i],
-                              chain);
+          // add segment to moment
+          tendonSegment(m, d, i, wbody[k], wbody[k+1], wpnt+3*k, wpnt+3*k+3, dif, divisor,
+                        chain, jac1, jac2, jacdif, tmp);
         }
       }
 

@@ -2357,6 +2357,7 @@ static const char* validateTendons(const mjModel* m) {
     int num = m->tendon_num[i];
     const int* wraptype = m->wrap_type + m->tendon_adr[i];
     const mjtNum* wrapprm = m->wrap_prm + m->tendon_adr[i];
+    const int* wrapobjid = m->wrap_objid + m->tendon_adr[i];
 
     if (type != mjTENDON_FIXED && type != mjTENDON_SPATIAL) {
       return "Invalid model: tendon_type out of bounds.";
@@ -2377,22 +2378,40 @@ static const char* validateTendons(const mjModel* m) {
       }
 
       // spatial tendon: sites and pulleys, a wrapping geom is read together with the sites
-      // before and after it and with an optional side site, whose id is its parameter
+      // before and after it and with an optional side site, whose id is its parameter;
+      // consecutive sphere and cylinder geoms form a chain, read up to the sites around it
       switch ((mjtWrap) wraptype[j]) {
       case mjWRAP_SITE:
       case mjWRAP_PULLEY:
         break;
 
       case mjWRAP_SPHERE:
-      case mjWRAP_CYLINDER:
-        if (j == 0 || j == num-1 || wraptype[j-1] != mjWRAP_SITE || wraptype[j+1] != mjWRAP_SITE) {
+      case mjWRAP_CYLINDER: {
+        int prevgeom = j > 0 &&
+                       (wraptype[j-1] == mjWRAP_SPHERE || wraptype[j-1] == mjWRAP_CYLINDER);
+        int nextgeom = j < num-1 &&
+                       (wraptype[j+1] == mjWRAP_SPHERE || wraptype[j+1] == mjWRAP_CYLINDER);
+        if (j == 0 || j == num-1 || (!prevgeom && wraptype[j-1] != mjWRAP_SITE) ||
+            (!nextgeom && wraptype[j+1] != mjWRAP_SITE)) {
           return "Invalid model: wrapping geom is not between two sites.";
         }
         // the id is rounded by the engine, the range is checked first to reject NaN
         if (!(wrapprm[j] >= -1 && wrapprm[j] < m->nsite) || mju_round(wrapprm[j]) >= m->nsite) {
           return "Invalid model: side site of a wrapping geom out of bounds.";
         }
+        // a chain is made of cylinders with side sites, each geom appears once
+        if ((prevgeom || nextgeom) &&
+            (wraptype[j] != mjWRAP_CYLINDER || mju_round(wrapprm[j]) < 0)) {
+          return "Invalid model: geom in a wrapping chain is not a cylinder with a side site.";
+        }
+        for (int k=j+1; k < num && (wraptype[k] == mjWRAP_SPHERE || wraptype[k] == mjWRAP_CYLINDER);
+             k++) {
+          if (wrapobjid[k] == wrapobjid[j]) {
+            return "Invalid model: geom repeated in a wrapping chain.";
+          }
+        }
         break;
+      }
 
       default:
         return "Invalid model: wrap_type of a spatial tendon out of bounds.";

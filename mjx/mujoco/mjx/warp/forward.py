@@ -365,6 +365,7 @@ def _forward_shim(
     mat_rgba: wp.array2d[wp.vec4],
     max_efc_J_rownnz: int,
     max_ten_J_rownnz: int,
+    max_wrap_chain: int,
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
@@ -540,6 +541,7 @@ def _forward_shim(
     tree_dofnum: wp.array[int],
     tree_sleep_policy: wp.array[int],
     weld_tactile_id: wp.array[int],
+    wrap_chain_adr: wp.array[int],
     wrap_geom_adr: wp.array[int],
     wrap_geom_lca: wp.array[wp.vec3i],
     wrap_jnt_adr: wp.array[int],
@@ -1104,6 +1106,7 @@ def _forward_shim(
   _m.mat_rgba = mat_rgba
   _m.max_efc_J_rownnz = max_efc_J_rownnz
   _m.max_ten_J_rownnz = max_ten_J_rownnz
+  _m.max_wrap_chain = max_wrap_chain
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
@@ -1312,6 +1315,7 @@ def _forward_shim(
   _m.tree_dofnum = tree_dofnum
   _m.tree_sleep_policy = tree_sleep_policy
   _m.weld_tactile_id = weld_tactile_id
+  _m.wrap_chain_adr = wrap_chain_adr
   _m.wrap_geom_adr = wrap_geom_adr
   _m.wrap_geom_lca = wrap_geom_lca
   _m.wrap_jnt_adr = wrap_jnt_adr
@@ -2697,6 +2701,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.mat_rgba,
       m._impl.max_efc_J_rownnz,
       m._impl.max_ten_J_rownnz,
+      m._impl.max_wrap_chain,
       m.mesh_face,
       m.mesh_faceadr,
       m.mesh_graph,
@@ -2872,6 +2877,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.tree_dofnum,
       m._impl.tree_sleep_policy,
       m._impl.weld_tactile_id,
+      m._impl.wrap_chain_adr,
       m._impl.wrap_geom_adr,
       m._impl.wrap_geom_lca,
       m._impl.wrap_jnt_adr,
@@ -3640,6 +3646,7 @@ def _step_shim(
     mat_rgba: wp.array2d[wp.vec4],
     max_efc_J_rownnz: int,
     max_ten_J_rownnz: int,
+    max_wrap_chain: int,
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
@@ -3820,6 +3827,7 @@ def _step_shim(
     tree_dofnum: wp.array[int],
     tree_sleep_policy: wp.array[int],
     weld_tactile_id: wp.array[int],
+    wrap_chain_adr: wp.array[int],
     wrap_geom_adr: wp.array[int],
     wrap_geom_lca: wp.array[wp.vec3i],
     wrap_jnt_adr: wp.array[int],
@@ -4395,6 +4403,7 @@ def _step_shim(
   _m.mat_rgba = mat_rgba
   _m.max_efc_J_rownnz = max_efc_J_rownnz
   _m.max_ten_J_rownnz = max_ten_J_rownnz
+  _m.max_wrap_chain = max_wrap_chain
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
@@ -4609,6 +4618,7 @@ def _step_shim(
   _m.tree_dofnum = tree_dofnum
   _m.tree_sleep_policy = tree_sleep_policy
   _m.weld_tactile_id = weld_tactile_id
+  _m.wrap_chain_adr = wrap_chain_adr
   _m.wrap_geom_adr = wrap_geom_adr
   _m.wrap_geom_lca = wrap_geom_lca
   _m.wrap_jnt_adr = wrap_jnt_adr
@@ -6029,6 +6039,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.mat_rgba,
       m._impl.max_efc_J_rownnz,
       m._impl.max_ten_J_rownnz,
+      m._impl.max_wrap_chain,
       m.mesh_face,
       m.mesh_faceadr,
       m.mesh_graph,
@@ -6209,6 +6220,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.tree_dofnum,
       m._impl.tree_sleep_policy,
       m._impl.weld_tactile_id,
+      m._impl.wrap_chain_adr,
       m._impl.wrap_geom_adr,
       m._impl.wrap_geom_lca,
       m._impl.wrap_jnt_adr,

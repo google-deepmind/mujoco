@@ -1369,7 +1369,18 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.tendon_limited_adr = np.nonzero(mjm.tendon_limited)[0]
   m.wrap_site_adr = np.nonzero(mjm.wrap_type == mujoco.mjtWrap.mjWRAP_SITE)[0]
   m.wrap_site_pair_adr = np.setdiff1d(m.wrap_site_adr[np.nonzero(np.diff(m.wrap_site_adr) == 1)[0]], mjm.tendon_adr[1:] - 1)
-  m.wrap_geom_adr = np.nonzero(np.isin(mjm.wrap_type, [mujoco.mjtWrap.mjWRAP_SPHERE, mujoco.mjtWrap.mjWRAP_CYLINDER]))[0]
+  is_wrap_geom = np.isin(mjm.wrap_type, [mujoco.mjtWrap.mjWRAP_SPHERE, mujoco.mjtWrap.mjWRAP_CYLINDER])
+  m.wrap_geom_adr = np.nonzero(is_wrap_geom)[0]
+
+  # chains of consecutive geoms between two sites: first geom (index into wrap_geom_adr), max length
+  m.wrap_chain_adr, m.max_wrap_chain = [], 0
+  for i, adr in enumerate(m.wrap_geom_adr):
+    if is_wrap_geom[adr + 1] and not is_wrap_geom[adr - 1]:
+      m.wrap_chain_adr.append(i)
+      ngeom = 1
+      while is_wrap_geom[adr + ngeom]:
+        ngeom += 1
+      m.max_wrap_chain = max(m.max_wrap_chain, ngeom)
 
   wrap_site_pair_lca = []
   for adr in m.wrap_site_pair_adr:
@@ -1379,6 +1390,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.wrap_site_pair_lca = np.array(wrap_site_pair_lca, dtype=np.int32)
   wrap_geom_lca = []
   for adr in m.wrap_geom_adr:
+    if is_wrap_geom[adr - 1] or is_wrap_geom[adr + 1]:
+      wrap_geom_lca.append((0, 0, 0))
+      continue
     site0_body = mjm.site_bodyid[mjm.wrap_objid[adr - 1]]
     geom_body = mjm.geom_bodyid[mjm.wrap_objid[adr]]
     site1_body = mjm.site_bodyid[mjm.wrap_objid[adr + 1]]
@@ -1988,6 +2002,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       "nwrap_site": len(m.wrap_site_adr),
       "nwrap_site_pair": len(m.wrap_site_pair_adr),
       "nwrap_geom": len(m.wrap_geom_adr),
+      "nwrap_chain": len(m.wrap_chain_adr),
       "nsensor_pos": len(m.sensor_pos_adr),
       "nsensor_limitpos": len(m.sensor_limitpos_adr),
       "nsensor_vel": len(m.sensor_vel_adr),

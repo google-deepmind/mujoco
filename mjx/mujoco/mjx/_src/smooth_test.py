@@ -141,6 +141,60 @@ def _sidesite_wrap_xml(geomtype: str) -> str:
   """
 
 
+# a chain whose idlers are out of order along the path, found by random testing
+_CHAIN_OUT_OF_ORDER_XML = """
+<mujoco>
+  <option>
+    <flag gravity="disable" contact="disable"/>
+  </option>
+  <worldbody>
+    <body name="frame" pos="0.131747 0.533146 0.264571"
+          quat="-0.770477 0.247464 -0.222424 -0.543740">
+      <freejoint name="root"/>
+      <geom type="sphere" size=".01" mass="1"/>
+      <body name="b0" pos="0.512794 -0.112931 0">
+        <joint name="x0" type="slide" axis="1 0 0"/>
+        <joint name="y0" type="slide" axis="0 1 0"/>
+        <geom name="g0" type="cylinder" size="0.063056 .05" mass=".1"/>
+        <site name="side0" pos="0.089217 -0.072144 0"/>
+      </body>
+      <body name="b1" pos="0.939215 -0.189728 0">
+        <joint name="x1" type="slide" axis="1 0 0"/>
+        <joint name="y1" type="slide" axis="0 1 0"/>
+        <geom name="g1" type="cylinder" size="0.075788 .05" mass=".1"/>
+        <site name="side1" pos="-0.073000 0.104690 0"/>
+      </body>
+      <body name="ob" pos="-0.612987 -0.097088 0">
+        <joint name="ox" type="slide" axis="1 0 0"/>
+        <joint name="oy" type="slide" axis="0 1 0"/>
+        <geom type="sphere" size=".01" mass=".1"/>
+        <site name="origin"/>
+      </body>
+      <body name="ib" pos="1.267398 -0.005036 0">
+        <joint name="ix" type="slide" axis="1 0 0"/>
+        <joint name="iy" type="slide" axis="0 1 0"/>
+        <geom type="sphere" size=".01" mass=".1"/>
+        <site name="insertion"/>
+      </body>
+    </body>
+  </worldbody>
+  <tendon>
+    <spatial name="t">
+      <site site="origin"/>
+      <geom geom="g0" sidesite="side0"/>
+      <geom geom="g1" sidesite="side1"/>
+      <site site="insertion"/>
+    </spatial>
+  </tendon>
+  <keyframe>
+    <key qpos="0.864391 0.371005 -0.759842 0.024081 0.525930 -0.383882 0.758585
+               0.364836 0.285669 -0.326605 0.400209 0.300055 0.509420 0.111499
+               0.010231"/>
+  </keyframe>
+</mujoco>
+"""
+
+
 class SmoothTest(absltest.TestCase):
 
   def setUp(self):
@@ -576,6 +630,251 @@ class TendonTest(parameterized.TestCase):
     # sidesite on the far side: wrap close to 2*pi
     fullwrap = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_TENDON, 'fullwrap')
     self.assertGreater(dx.ten_length[fullwrap], 2 * np.pi - 1e-3)
+
+  def _assert_tendon_chain(self, m, d, mx, fn):
+    """Compares MJX tendon outputs with MuJoCo at the current state."""
+    mujoco.mj_forward(m, d)
+    dx = mjx.put_data(m, d)
+    dx = dx.tree_replace({
+        'ten_length': jp.zeros_like(dx.ten_length),
+        '_impl.ten_J': jp.zeros_like(dx._impl.ten_J),
+        '_impl.wrap_xpos': jp.zeros_like(dx._impl.wrap_xpos),
+        '_impl.wrap_obj': jp.zeros_like(dx._impl.wrap_obj),
+    })
+    dx = fn(mx, dx)
+
+    _assert_eq(d.ten_length, dx.ten_length, 'ten_length')
+    ten_J = np.zeros((m.ntendon, m.nv))
+    mujoco.mju_sparse2dense(
+        ten_J, d.ten_J, m.ten_J_rownnz, m.ten_J_rowadr, m.ten_J_colind
+    )
+    _assert_eq(ten_J, dx._impl.ten_J, 'ten_J')
+    _assert_eq(d.ten_wrapnum, dx._impl.ten_wrapnum, 'ten_wrapnum')
+    _assert_eq(d.ten_wrapadr, dx._impl.ten_wrapadr, 'ten_wrapadr')
+    nwrap = d.ten_wrapadr[-1] + d.ten_wrapnum[-1]
+    wrap_obj = np.asarray(dx._impl.wrap_obj).reshape(-1)[:nwrap]
+    wrap_xpos = np.asarray(dx._impl.wrap_xpos).reshape((-1, 3))[:nwrap]
+    _assert_eq(d.wrap_obj.reshape(-1)[:nwrap], wrap_obj, 'wrap_obj')
+    _assert_eq(d.wrap_xpos.reshape((-1, 3))[:nwrap], wrap_xpos, 'wrap_xpos')
+    return dx
+
+  def _assert_tendon_grad(self, mx, dx, msg):
+    """Compares the reverse-mode gradient of each tendon length with ten_J."""
+
+    def length(qpos, i):
+      dq = mjx.kinematics(mx, dx.replace(qpos=qpos))
+      return mjx.tendon(mx, dq).ten_length[i]
+
+    for i in range(mx.ntendon):
+      grad = jax.grad(length)(dx.qpos, i)
+      self.assertTrue(np.all(np.isfinite(grad)), msg)
+      _assert_eq(grad, dx._impl.ten_J[i], f'grad of tendon {i}, {msg}')
+
+  def test_tendon_chain_slide(self):
+    """Tests a chain of two cylinders, one on a slide joint."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <site name="p0" pos="-1 .05 0"/>
+          <geom name="c1" type="cylinder" size=".2 .1"/>
+          <site name="s1" pos="0 1 0"/>
+          <body pos="1 0 0">
+            <joint name="slide" type="slide" axis="0 1 0"/>
+            <geom name="c2" type="cylinder" size=".2 .1"/>
+            <site name="s2" pos="0 1 0"/>
+          </body>
+          <site name="p1" pos="2 .05 0"/>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="p0"/>
+            <geom geom="c1" sidesite="s1"/>
+            <geom geom="c2" sidesite="s2"/>
+            <site site="p1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m)
+    fn = jax.jit(mjx.tendon)
+
+    # both touched, first lifted, second lifted; the gradient of the length is
+    # finite and equal to the moment in each contact pattern
+    for qpos, wrapnum in ((0.0, 6), (0.4, 4), (-0.5, 4)):
+      d.qpos[0] = qpos
+      dx = self._assert_tendon_chain(m, d, mx, fn)
+      self.assertEqual(d.ten_wrapnum[0], wrapnum)
+      self._assert_tendon_grad(mx, dx, f'slide {qpos}')
+
+  def test_tendon_chain_idlers(self):
+    """Tests a cable over two idlers across an elbow, with lift-offs."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <site name="p0" pos=".2 .05 0"/>
+          <geom name="idler1" type="cylinder" pos="1 0 0" size=".15 .05"/>
+          <site name="s1" pos="1 1 0"/>
+          <body name="link2" pos="1 0 0">
+            <joint name="elbow" axis="0 0 1"/>
+            <geom name="idler2" type="cylinder" pos=".45 0 0" size=".15 .05"/>
+            <site name="s2" pos=".45 1 0"/>
+            <site name="p1" pos=".9 -.1 0"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="p0"/>
+            <geom geom="idler1" sidesite="s1"/>
+            <geom geom="idler2" sidesite="s2"/>
+            <site site="p1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m)
+    fn = jax.jit(mjx.tendon)
+
+    angles = (-80, -60, -30, 0, 5, 7, 8, 10, 30, 50, 56, 58, 70, 80)
+    wrapnums = set()
+    for angle in angles:
+      d.qpos[0] = np.deg2rad(angle)
+      dx = self._assert_tendon_chain(m, d, mx, fn)
+      wrapnums.add(int(d.ten_wrapnum[0]))
+    self.assertEqual(wrapnums, {2, 4, 6})
+
+    # reference lengths
+    for angle, length, wrapnum in (
+        (-60, 1.93175905828621, 6),
+        (0, 1.77467942560672, 6),
+        (30, 1.67365293528029, 4),
+        (70, 1.42274653093137, 2),
+    ):
+      d.qpos[0] = np.deg2rad(angle)
+      dx = self._assert_tendon_chain(m, d, mx, fn)
+      np.testing.assert_allclose(dx.ten_length[0], length, rtol=1e-5)
+      self.assertEqual(dx._impl.ten_wrapnum[0], wrapnum)
+      self._assert_tendon_grad(mx, dx, f'elbow {angle}')
+
+  def test_tendon_chain_out_of_order(self):
+    """Tests a chain whose idlers are out of order along the path."""
+    m = mujoco.MjModel.from_xml_string(_CHAIN_OUT_OF_ORDER_XML)
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, 0)
+    mx = mjx.put_model(m)
+    self._assert_tendon_chain(m, d, mx, jax.jit(mjx.tendon))
+
+  def test_tendon_chain_moving(self):
+    """Tests a chain of three cylinders on moving bodies, unrolled in z."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body quat="1 .3 -.2 .4">
+            <site name="p0" pos="-.5 .1 .2"/>
+            <body>
+              <joint name="h1" axis="0 0 1"/>
+              <geom name="g1" type="cylinder" pos=".5 0 0" size=".15 .1"/>
+              <site name="s1" pos=".5 1 0"/>
+              <body pos="1 0 0">
+                <joint name="h2" axis="0 0 1"/>
+                <joint name="sl" type="slide" axis="0 1 0"/>
+                <geom name="g2" type="cylinder" size=".2 .1"/>
+                <site name="s2" pos="0 -1 0"/>
+                <body pos=".8 0 0">
+                  <joint name="sz" type="slide" axis="0 0 1"/>
+                  <geom name="g3" type="cylinder" size=".1 .1"/>
+                  <site name="s3" pos="0 1 0"/>
+                  <site name="p1" pos=".5 0 -.3"/>
+                </body>
+              </body>
+            </body>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="p0"/>
+            <geom geom="g1" sidesite="s1"/>
+            <geom geom="g2" sidesite="s2"/>
+            <geom geom="g3" sidesite="s3"/>
+            <site site="p1"/>
+          </spatial>
+          <spatial>
+            <site site="p0"/>
+            <geom geom="g1" sidesite="s1"/>
+            <geom geom="g2" sidesite="s2"/>
+            <site site="p1"/>
+            <pulley divisor="2"/>
+            <site site="p0"/>
+            <geom geom="g3" sidesite="s3"/>
+            <site site="p1"/>
+            <site site="p0"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m)
+    fn = jax.jit(mjx.tendon)
+
+    rng = np.random.default_rng(0)
+    wrapnums = set()
+    for _ in range(8):
+      d.qpos = rng.uniform(-0.4, 0.4, m.nq)
+      dx = self._assert_tendon_chain(m, d, mx, fn)
+      wrapnums.add(int(d.ten_wrapnum[0]))
+    self.assertGreater(len(wrapnums), 1)
+    self.assertGreater(max(wrapnums), 2)
+
+    # the gradient of the length is the moment
+    def length(qpos):
+      dq = mjx.kinematics(mx, dx.replace(qpos=qpos))
+      return mjx.tendon(mx, dq).ten_length[0]
+
+    grad = jax.jit(jax.grad(length))(dx.qpos)
+    self.assertTrue(np.all(np.isfinite(grad)))
+    np.testing.assert_allclose(grad, dx._impl.ten_J[0], atol=1e-3)
+
+  def test_tendon_chain_degenerate_grad(self):
+    """Tests finite gradients of mjx.tendon on concentric pinched cylinders."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body name="b0" pos="0 0 0">
+            <joint name="x0" type="slide" axis="1 0 0"/>
+            <geom type="sphere" size=".01"/>
+            <site name="p0" pos="0 0 0"/>
+          </body>
+          <geom name="c1" type="cylinder" pos="0 0 0" size=".2 .1"/>
+          <site name="s1" pos="0 1 0"/>
+          <body name="b2" pos="0 0 0">
+            <joint name="x2" type="slide" axis="1 0 0"/>
+            <joint name="y2" type="slide" axis="0 1 0"/>
+            <geom name="c2" type="cylinder" size=".3 .1"/>
+            <site name="s2" pos="0 -1 0"/>
+          </body>
+          <site name="p1" pos="1 0 0"/>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="p0"/>
+            <geom geom="c1" sidesite="s1"/>
+            <geom geom="c2" sidesite="s2"/>
+            <site site="p1"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+    """)
+    mx = mjx.put_model(m)
+    dx = mjx.make_data(m)
+
+    def length(qpos):
+      dq = mjx.kinematics(mx, dx.replace(qpos=qpos))
+      return mjx.tendon(mx, dq).ten_length[0]
+
+    # p0 coincides with c1 center, c1 and c2 are concentric on opposite sides
+    grad = jax.jit(jax.grad(length))(dx.qpos)
+    self.assertTrue(np.all(np.isfinite(grad)))
 
 
 if __name__ == '__main__':

@@ -14,6 +14,9 @@
 # ==============================================================================
 """Core smooth dynamics functions."""
 
+import functools
+from typing import Tuple
+
 import jax
 from jax import numpy as jp
 import mujoco
@@ -880,6 +883,98 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
   })
 
 
+def _tendon_chain(
+    m: Model,
+    d: Data,
+    x0: jax.Array,
+    x1: jax.Array,
+    body0: jax.Array,
+    body1: jax.Array,
+    geom_xpos: jax.Array,
+    xmat: jax.Array,
+    radius: jax.Array,
+    side: jax.Array,
+    geom_body: jax.Array,
+) -> Tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+  """Length, moment and wrap points of a chain of cylinders between sites."""
+  nchain = radius.shape[0]
+  xpos = geom_xpos[0]
+
+  # map to the frame of the first cylinder, whose xy plane contains all circles
+  p0 = (x0 - xpos) @ xmat
+  p1 = (x1 - xpos) @ xmat
+  end = jp.concatenate([p0[:2], p1[:2]])
+  center = ((geom_xpos - xpos) @ xmat)[:, :2]
+  side = ((side - xpos) @ xmat)[:, :2]
+
+  # planar wrap
+  len2, pnt, angle, active, dir_in = support.wrap_chain(
+      end, center, radius, side
+  )
+
+  # unroll the axial coordinate: linear in cumulative planar length
+  slope = math.safe_div(p1[2] - p0[2], len2)
+  slope = jp.where(len2 > mujoco.mjMINVAL, slope, 0.0)
+  cum, prev, wpnt = 0.0, end[:2], []
+  for k in range(nchain):
+    cum_in = cum + math.norm(pnt[k, :2] - prev)
+    cum_out = cum_in + radius[k] * jp.abs(angle[k])
+    for c, xy in ((cum_in, pnt[k, :2]), (cum_out, pnt[k, 2:])):
+      loc = jp.concatenate([xy, (p0[2] + slope * c)[None]])
+      wpnt.append(xmat @ loc + xpos)
+    cum = jp.where(active[k], cum_out, cum)
+    prev = jp.where(active[k], pnt[k, 2:], prev)
+  wpnt = jp.stack(wpnt).reshape((nchain, 2, 3))
+
+  # helical arc length
+  length = jp.sum(radius * jp.abs(angle)) * jp.sqrt(1 + slope * slope)
+
+  # straight segments ending at each active cylinder and at the end site
+  pnt_start, body_start = [], []
+  pnt_prev, body_prev = x0, body0
+  for k in range(nchain):
+    pnt_start.append(pnt_prev)
+    body_start.append(body_prev)
+    pnt_prev = jp.where(active[k], wpnt[k, 1], pnt_prev)
+    body_prev = jp.where(active[k], geom_body[k], body_prev)
+  pnt_start.append(pnt_prev)
+  body_start.append(body_prev)
+  pnt_end = jp.concatenate([wpnt[:, 0], x1[None]])
+  body_end = jp.concatenate([geom_body, body1[None]])
+  valid = jp.concatenate([active, jp.ones(1, dtype=bool)])
+
+  # zero length (touching or pinched circles): direction from the planar wrap
+  vec_planar = jp.concatenate(
+      [dir_in, jp.full((nchain + 1, 1), slope)], axis=1
+  )
+  vec_planar = jax.vmap(math.normalize)(vec_planar) @ xmat.T
+
+  @jax.vmap
+  def _segment(pnt0, pnt1, body0, body1, vec_planar):
+    dif = pnt1 - pnt0
+    seglen = math.norm(dif)
+    vec = jp.where(
+        seglen < mujoco.mjMINVAL, vec_planar, math.safe_div(dif, seglen)
+    )
+    jacp1, _ = support.jac(m, d, pnt0, body0)
+    jacp2, _ = support.jac(m, d, pnt1, body1)
+    moment = jp.where(body0 != body1, (jacp2 - jacp1) @ vec, jp.zeros(m.nv))
+    return seglen, moment
+
+  seglen, moment = _segment(
+      jp.stack(pnt_start),
+      pnt_end,
+      jp.stack(body_start),
+      body_end,
+      vec_planar,
+  )
+  length += jp.sum(jp.where(valid, seglen, 0.0))
+  moment = jp.sum(jp.where(valid[:, None], moment, 0.0), axis=0)
+  wpnt = jp.where(active[:, None, None], wpnt, 0.0)
+
+  return length, moment, wpnt, active
+
+
 def tendon(m: Model, d: Data) -> Data:
   """Computes tendon lengths and moments."""
   if m.impl == Impl.WARP and d.impl == Impl.WARP and mjxw.WARP_INSTALLED:
@@ -984,9 +1079,17 @@ def tendon(m: Model, d: Data) -> Data:
   moment_site = jax.ops.segment_sum(moments_site, ten_site_id, tendon_with_site)
 
   # process spatial sphere/cylinder wrap
-  (wrap_id_geom,) = np.nonzero(
-      (m.wrap_type == WrapType.SPHERE) | (m.wrap_type == WrapType.CYLINDER)
+  is_geom = (m.wrap_type == WrapType.SPHERE) | (
+      m.wrap_type == WrapType.CYLINDER
   )
+  (wrap_id_geom_all,) = np.nonzero(is_geom)
+
+  # geoms in chains of consecutive cylinders, the others in site-geom-site
+  is_chain = np.zeros(m.nwrap, dtype=bool)
+  is_chain[:-1] |= is_geom[:-1] & is_geom[1:]
+  is_chain[1:] |= is_geom[1:] & is_geom[:-1]
+  is_single = ~is_chain[wrap_id_geom_all]
+  wrap_id_geom = wrap_id_geom_all[is_single]
 
   # get objid for site-geom-site instances
   wrap_id_sitegeomsite = wrap_id_geom[:, None] + np.array([-1, 0, 1])[None]
@@ -1018,8 +1121,9 @@ def tendon(m: Model, d: Data) -> Data:
   # wrap inside
   # TODO(taylorhowell): check that is_wrap_inside is consistent with
   # site and geom relative positions
-  (wrap_inside_id,) = np.nonzero(m._impl.is_wrap_inside)
-  (wrap_outside_id,) = np.nonzero(~m._impl.is_wrap_inside)
+  is_wrap_inside = np.asarray(m._impl.is_wrap_inside)[is_single]
+  (wrap_inside_id,) = np.nonzero(is_wrap_inside)
+  (wrap_outside_id,) = np.nonzero(~is_wrap_inside)
 
   # compute geom wrap length and connect points (if wrap occurs)
   v_wrap = jax.vmap(
@@ -1127,12 +1231,6 @@ def tendon(m: Model, d: Data) -> Data:
   length_geom = jax.ops.segment_sum(lengths_geom, ten_geom_id, tendon_with_geom)
   moment_geom = jax.ops.segment_sum(moments_geom, ten_geom_id, tendon_with_geom)
 
-  # calculate number of wrap objects per tendon, based on geom wrap
-  wrapnums_geom = jp.where(no_geom_wrap, 0, 2)
-  tendon_wrapnum_geom = jax.ops.segment_sum(
-      wrapnums_geom, ten_geom_id, tendon_with_geom
-  )
-
   # assemble length and moment
   ten_length = (
       jp.zeros_like(d.ten_length).at[tendon_id_jnt].set(length_jnt)
@@ -1147,6 +1245,63 @@ def tendon(m: Model, d: Data) -> Data:
   )
   ten_moment = ten_moment.at[tendon_id_site].add(moment_site)
   ten_moment = ten_moment.at[tendon_id_geom].add(moment_geom)
+
+  # chains of cylinders between sites
+  wrap_tendon = np.repeat(np.arange(m.ntendon), m.tendon_num)
+  chain_start = wrap_id_geom_all[
+      ~is_single & ~is_chain[np.maximum(wrap_id_geom_all - 1, 0)]
+  ]
+  chain_len = np.array([np.argmin(is_chain[s:]) for s in chain_start], int)
+
+  # wrap points of all geoms, in wrap order
+  pnt0_all, pnt1_all = geom_pnt0, geom_pnt1
+  no_wrap_all, objid_all = no_geom_wrap, wrap_objid_geom_skip
+  if chain_start.size:
+    ngeom_all = wrap_id_geom_all.size
+    (single_pos,) = np.nonzero(is_single)
+    pnt0_all = jp.zeros((ngeom_all, 3)).at[single_pos].set(geom_pnt0)
+    pnt1_all = jp.zeros((ngeom_all, 3)).at[single_pos].set(geom_pnt1)
+    no_wrap_all = (
+        jp.zeros(ngeom_all, dtype=bool).at[single_pos].set(no_geom_wrap)
+    )
+    objid_all = (
+        jp.zeros(ngeom_all, dtype=int).at[single_pos].set(wrap_objid_geom_skip)
+    )
+
+  # process chains, grouped by length
+  for nchain in np.unique(chain_len):
+    start = chain_start[chain_len == nchain]
+    wrap_id = start[:, None] + np.arange(nchain)[None]
+    geomid = m.wrap_objid[wrap_id]
+    site0 = m.wrap_objid[start - 1]
+    site1 = m.wrap_objid[start + nchain]
+    sideid = np.round(m.wrap_prm[wrap_id]).astype(int)
+    length, moment, pnt, active = jax.vmap(
+        functools.partial(_tendon_chain, m, d)
+    )(
+        d.site_xpos[site0],
+        d.site_xpos[site1],
+        m.site_bodyid[site0],
+        m.site_bodyid[site1],
+        d.geom_xpos[geomid],
+        d.geom_xmat[geomid[:, 0]],
+        m.geom_size[geomid, 0],
+        d.site_xpos[sideid],
+        m.geom_bodyid[geomid],
+    )
+    divisor_chain = divisor[start]
+    ten_length = ten_length.at[wrap_tendon[start]].add(length / divisor_chain)
+    ten_moment = ten_moment.at[wrap_tendon[start]].add(
+        moment / divisor_chain[:, None]
+    )
+    pos = np.searchsorted(wrap_id_geom_all, wrap_id).reshape(-1)
+    active = active.reshape(-1)
+    pnt0_all = pnt0_all.at[pos].set(pnt[:, :, 0].reshape((-1, 3)))
+    pnt1_all = pnt1_all.at[pos].set(pnt[:, :, 1].reshape((-1, 3)))
+    no_wrap_all = no_wrap_all.at[pos].set(~active)
+    objid_all = objid_all.at[pos].set(
+        jp.where(active, geomid.reshape(-1), 0)
+    )
 
   # construct wrap addresses
   wrap_adr_pulley = []
@@ -1171,20 +1326,30 @@ def tendon(m: Model, d: Data) -> Data:
   wrap_adr_geom = np.array(wrap_adr_geom).astype(int)
   wrap_adr = np.concatenate([wrap_adr_pulley, wrap_adr_site, wrap_adr_geom])
 
+  # calculate number of wrap objects per tendon, based on geom wrap
   ten_wrapnum = jp.array(tendon_wrapnum_pulley + tendon_wrapnum_site)
-  ten_wrapnum = ten_wrapnum.at[tendon_id_geom].add(tendon_wrapnum_geom)
+  if chain_start.size:
+    ten_wrapnum = ten_wrapnum.at[wrap_tendon[wrap_id_geom_all]].add(
+        jp.where(no_wrap_all, 0, 2)
+    )
+  else:
+    wrapnums_geom = jp.where(no_geom_wrap, 0, 2)
+    tendon_wrapnum_geom = jax.ops.segment_sum(
+        wrapnums_geom, ten_geom_id, tendon_with_geom
+    )
+    ten_wrapnum = ten_wrapnum.at[tendon_id_geom].add(tendon_wrapnum_geom)
 
   ten_wrapadr = jp.concatenate([jp.array([0]), jp.cumsum(ten_wrapnum)[:-1]])
 
   xpos_site = d.site_xpos[m.wrap_objid[wrap_id_site]]
-  xpos_geom = jp.hstack([geom_pnt0, geom_pnt1]).reshape((-1, 3))
+  xpos_geom = jp.hstack([pnt0_all, pnt1_all]).reshape((-1, 3))
 
   # sort objects, moving no wrap geoms to bottom rows
   wrap_adr_sort = np.argsort(wrap_adr)
   skipped = (
       jp.zeros(count, dtype=bool)
       .at[wrap_adr_geom]
-      .set(jp.repeat(no_geom_wrap, 2).reshape(-1))
+      .set(jp.repeat(no_wrap_all, 2).reshape(-1))
   )
   sort = jp.argsort(skipped)
 
@@ -1198,7 +1363,7 @@ def tendon(m: Model, d: Data) -> Data:
   wrap_obj = jp.concatenate([
       -2 * jp.ones(nwrap_pulley, dtype=int),
       -1 * jp.ones(nwrap_site, dtype=int),
-      jp.repeat(wrap_objid_geom_skip, 2).reshape(-1),
+      jp.repeat(objid_all, 2).reshape(-1),
   ])[wrap_adr_sort]
   wrap_obj = jp.concatenate(
       [wrap_obj[sort], jp.zeros(2 * m.nwrap - count, dtype=int)]
