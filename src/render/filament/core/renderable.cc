@@ -771,6 +771,8 @@ void Renderable::SetGeomMesh(mjtGeom type, int nstack, int nslice, int nquad) {
         } else if (index == 4) {
           mat4f bottom_disk = base;
           bottom_disk *= mat4f::translation(float3{0, 0, -trs.size.z});
+          bottom_disk *=
+              mat4f::scaling(float3{kArrowHeadSize, kArrowHeadSize, 1.0f});
           return bottom_disk * mat4f::scaling(trs.size);
         } else {
           mju_error("Invalid index for arrow2 geom: %d (expected [0,4])",
