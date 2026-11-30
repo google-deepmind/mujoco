@@ -35,6 +35,8 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         hal/window.h
         io/resources.cc
         io/resources.h
+        render/batched_model_scene.cc
+        render/batched_model_scene.h
         render/model_scene.cc
         render/model_scene.h
         sim/batch_view.h
