@@ -3373,8 +3373,10 @@ void mjv_updateCamera(const mjModel* m, const mjData* d, mjvCamera* cam, mjvScen
   mjtNum headpos[3], forward[3], up[3], right[3];
   mjv_cameraFrame(headpos, forward, up, right, d, cam);
 
-  // get ipd, orthographic
+  // get ipd, projection, lens distortion
   int orthographic = 0;
+  int projection = mjPROJ_PERSPECTIVE;
+  const float* distortion = NULL;
   mjtNum ipd;
 
   switch (cam->type) {
@@ -3382,12 +3384,15 @@ void mjv_updateCamera(const mjModel* m, const mjData* d, mjvCamera* cam, mjvScen
   case mjCAMERA_TRACKING:
     ipd = m->vis.global.ipd;
     orthographic = cam->orthographic;
+    projection = orthographic ? mjPROJ_ORTHOGRAPHIC : mjPROJ_PERSPECTIVE;
     break;
   case mjCAMERA_FIXED: {
     // fixedcamid range already validated by mjv_cameraFrustum
     int cid = cam->fixedcamid;
     ipd = m->cam_ipd[cid];
-    orthographic = m->cam_projection[cid] == mjPROJ_ORTHOGRAPHIC;
+    projection = m->cam_projection[cid];
+    orthographic = projection == mjPROJ_ORTHOGRAPHIC;
+    distortion = m->cam_distortion + mjNDISTCOEF*cid;
     break;
   }
 
@@ -3409,8 +3414,12 @@ void mjv_updateCamera(const mjModel* m, const mjData* d, mjvCamera* cam, mjvScen
       scn->camera[view].up[i] = (float)up[i];
     }
 
-    // set orthographic
+    // set orthographic, projection, and lens distortion
     scn->camera[view].orthographic = orthographic;
+    scn->camera[view].projection = projection;
+    for (int i=0; i < mjNDISTCOEF; i++) {
+      scn->camera[view].distortion[i] = distortion ? distortion[i] : 0;
+    }
 
     // set symmetric frustum using intrinsic camera matrix
     scn->camera[view].frustum_top = zver[0];

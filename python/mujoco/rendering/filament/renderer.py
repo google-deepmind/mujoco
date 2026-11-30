@@ -248,6 +248,8 @@ class Renderer:
           frustum_center=camera.frustum_center,
           frustum_width=camera.frustum_width,
           orthographic=camera.orthographic,
+          projection=camera.projection,
+          distortion=camera.distortion,
       )
     return camera
 

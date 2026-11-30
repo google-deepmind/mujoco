@@ -157,6 +157,67 @@ TEST_F(MjvSceneTest, PrincipalPointFrustumSign) {
   FreeSceneObjects();
 }
 
+TEST_F(MjvSceneTest, CameraDistortion) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <camera name="pinhole"/>
+      <camera name="fisheye" projection="fisheye"
+              distortion="0.1 -0.02 0.003 -0.0004"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  InitSceneObjects(model.get());
+
+  // the free camera is perspective with no distortion
+  mjv_updateCamera(model.get(), data.get(), &cam_, &scn_);
+  EXPECT_EQ(scn_.camera[0].projection, mjPROJ_PERSPECTIVE);
+
+  // a fixed fisheye camera passes projection and coefficients to both views
+  cam_.type = mjCAMERA_FIXED;
+  cam_.fixedcamid = 1;
+  mjv_updateCamera(model.get(), data.get(), &cam_, &scn_);
+  const float expected[4] = {0.1, -0.02, 0.003, -0.0004};
+  for (int view = 0; view < 2; ++view) {
+    EXPECT_EQ(scn_.camera[view].orthographic, 0);
+    EXPECT_EQ(scn_.camera[view].projection, mjPROJ_FISHEYE);
+    for (int i = 0; i < 4; ++i) {
+      EXPECT_FLOAT_EQ(scn_.camera[view].distortion[i], expected[i]);
+    }
+    for (int i = 4; i < mjNDISTCOEF; ++i) {
+      EXPECT_EQ(scn_.camera[view].distortion[i], 0);
+    }
+  }
+
+  // which mjv_averageCamera and mjv_camera2GLCamera preserve
+  mjvGLCamera average = mjv_averageCamera(scn_.camera, scn_.camera + 1);
+  EXPECT_EQ(average.projection, mjPROJ_FISHEYE);
+  EXPECT_FLOAT_EQ(average.distortion[3], expected[3]);
+  mjvGLCamera gl = mjv_camera2GLCamera(model.get(), data.get(), &cam_);
+  EXPECT_EQ(gl.projection, mjPROJ_FISHEYE);
+  EXPECT_FLOAT_EQ(gl.distortion[0], expected[0]);
+
+  // runtime changes to the model are picked up
+  model->cam_distortion[mjNDISTCOEF + 0] = 0.5;
+  mjv_updateCamera(model.get(), data.get(), &cam_, &scn_);
+  EXPECT_FLOAT_EQ(scn_.camera[0].distortion[0], 0.5);
+
+  // a fixed pinhole camera resets projection and clears distortion
+  cam_.fixedcamid = 0;
+  mjv_updateCamera(model.get(), data.get(), &cam_, &scn_);
+  EXPECT_EQ(scn_.camera[0].projection, mjPROJ_PERSPECTIVE);
+  EXPECT_EQ(scn_.camera[0].distortion[0], 0);
+  gl = mjv_camera2GLCamera(model.get(), data.get(), &cam_);
+  EXPECT_EQ(gl.projection, mjPROJ_PERSPECTIVE);
+
+  FreeSceneObjects();
+}
+
 TEST_F(MjvSceneTest, InvalidFixedCamId) {
   constexpr char xml[] = R"(
   <mujoco>

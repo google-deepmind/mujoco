@@ -1307,12 +1307,14 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(frustum_near);
   X(frustum_far);
   X(orthographic);
+  X(projection);
 #undef X
 
 #define X(var) DefinePyArray(mjvGLCamera, #var, &MjvGLCameraWrapper::var)
   X(pos);
   X(forward);
   X(up);
+  X(distortion);
 #undef X
 
   // ==================== MJVGEOM ==============================================

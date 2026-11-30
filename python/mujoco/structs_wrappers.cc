@@ -1144,10 +1144,18 @@ MjvCameraWrapper::MjWrapper(const MjvCameraWrapper& other)
 // ==================== MJVGLCAMERA ============================================
 #define X(var) var(InitPyArray(ptr_->var, owner_))
 MjvGLCameraWrapper::MjWrapper()
-    : WrapperBase(new raw::MjvGLCamera{}), X(pos), X(forward), X(up) {}
+    : WrapperBase(new raw::MjvGLCamera{}),
+      X(pos),
+      X(forward),
+      X(up),
+      X(distortion) {}
 
 MjvGLCameraWrapper::MjWrapper(raw::MjvGLCamera* ptr, py::handle owner)
-    : WrapperBase(ptr, owner), X(pos), X(forward), X(up) {}
+    : WrapperBase(ptr, owner),
+      X(pos),
+      X(forward),
+      X(up),
+      X(distortion) {}
 #undef X
 
 MjvGLCameraWrapper::MjWrapper(raw::MjvGLCamera&& other) : MjvGLCameraWrapper() {

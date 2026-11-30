@@ -10764,7 +10764,20 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='orthographic',
                  type=ValueType(name='int'),
-                 doc='0: perspective; 1: orthographic',
+                 doc='0: perspective/fisheye; 1: orthographic',
+             ),
+             StructFieldDecl(
+                 name='projection',
+                 type=ValueType(name='int'),
+                 doc='camera projection (mjtProjection)',
+             ),
+             StructFieldDecl(
+                 name='distortion',
+                 type=ArrayType(
+                     inner_type=ValueType(name='float'),
+                     extents=(8,),
+                 ),
+                 doc='lens distortion coefficients',
              ),
          ),
      )),

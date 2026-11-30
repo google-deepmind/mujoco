@@ -6088,6 +6088,8 @@ public unsafe struct mjvGLCamera_ {
   public float frustum_near;
   public float frustum_far;
   public int orthographic;
+  public int projection;
+  public fixed float distortion[8];
 }
 
 [StructLayout(LayoutKind.Sequential)]

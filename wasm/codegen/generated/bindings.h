@@ -1899,6 +1899,15 @@ struct MjvGLCamera {
   void set_orthographic(int value) {
     ptr_->orthographic = value;
   }
+  int projection() const {
+    return ptr_->projection;
+  }
+  void set_projection(int value) {
+    ptr_->projection = value;
+  }
+  emscripten::val distortion() const {
+    return emscripten::val(emscripten::typed_memory_view(8, ptr_->distortion));
+  }
 
  private:
   mjvGLCamera* ptr_;

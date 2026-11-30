@@ -15,6 +15,7 @@
 #include "engine/engine_vis_interact.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
@@ -838,6 +839,12 @@ mjvGLCamera mjv_averageCamera(const mjvGLCamera* cam1, const mjvGLCamera* cam2) 
     cam.orthographic = cam1->orthographic;
   }
 
+  // projection and lens distortion: both views of a stereo camera have the same lens
+  cam.projection = cam1->projection;
+  for (int i=0; i < mjNDISTCOEF; i++) {
+    cam.distortion[i] = cam1->distortion[i];
+  }
+
   return cam;
 }
 
@@ -846,13 +853,19 @@ mjvGLCamera mjv_averageCamera(const mjvGLCamera* cam1, const mjvGLCamera* cam2) 
 mjvGLCamera mjv_camera2GLCamera(const mjModel* model, const mjData* data,
                                 const mjvCamera* mjv_camera) {
   mjvGLCamera gl_camera;
+  memset(&gl_camera, 0, sizeof(mjvGLCamera));
   gl_camera.orthographic = mjv_camera->orthographic;
+  gl_camera.projection = mjv_camera->orthographic ? mjPROJ_ORTHOGRAPHIC : mjPROJ_PERSPECTIVE;
   if (mjv_camera->type == mjCAMERA_FIXED) {
     const int cid = mjv_camera->fixedcamid;
     if (cid < 0 || cid >= model->ncam) {
       mjERROR("fixed camera id is outside valid range");
     }
+    gl_camera.projection = model->cam_projection[cid];
     gl_camera.orthographic = model->cam_projection[cid] == mjPROJ_ORTHOGRAPHIC;
+    for (int i=0; i < mjNDISTCOEF; i++) {
+      gl_camera.distortion[i] = model->cam_distortion[mjNDISTCOEF*cid + i];
+    }
   } else if (mjv_camera->type == mjCAMERA_TRACKING) {
     const int bid = mjv_camera->trackbodyid;
     if (bid < 0 || bid >= model->nbody) {

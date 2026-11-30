@@ -117,6 +117,7 @@ struct NumArray {
 
 using Float3 = NumArray<float, 3>;
 using Float4 = NumArray<float, 4>;
+using Float8 = NumArray<float, 8>;
 using Float9 = NumArray<float, 9>;
 using Float16 = NumArray<float, 16>;
 
@@ -132,6 +133,7 @@ template <> struct is_object<PyRenderTarget> : std::true_type {};
 template <typename T> struct is_num_array : std::false_type {};
 template <> struct is_num_array<Float3> : std::true_type {};
 template <> struct is_num_array<Float4> : std::true_type {};
+template <> struct is_num_array<Float8> : std::true_type {};
 template <> struct is_num_array<Float9> : std::true_type {};
 template <> struct is_num_array<Float16> : std::true_type {};
 
@@ -181,6 +183,10 @@ void Setter(T& dst, const U& src) {
     }
   } else if constexpr (std::is_same_v<T, float[4]>) {
     for (int i = 0; i < 4; ++i) {
+      dst[i] = src[i];
+    }
+  } else if constexpr (std::is_same_v<T, float[8]>) {
+    for (int i = 0; i < 8; ++i) {
       dst[i] = src[i];
     }
   } else if constexpr (std::is_same_v<T, float[9]>) {

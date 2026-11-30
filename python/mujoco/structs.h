@@ -823,6 +823,7 @@ class MjWrapper<raw::MjvGLCamera> : public WrapperBase<raw::MjvGLCamera> {
   X(pos);
   X(forward);
   X(up);
+  X(distortion);
   #undef X
 };
 

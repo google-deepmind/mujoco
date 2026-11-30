@@ -6257,6 +6257,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   emscripten::class_<MjvGLCamera>("MjvGLCamera")
     .constructor<>()
     .function("copy", &MjvGLCamera::copy, take_ownership())
+    .property("distortion", &MjvGLCamera::distortion)
     .property("forward", &MjvGLCamera::forward)
     .property("frustum_bottom", &MjvGLCamera::frustum_bottom, &MjvGLCamera::set_frustum_bottom)
     .property("frustum_center", &MjvGLCamera::frustum_center, &MjvGLCamera::set_frustum_center)
@@ -6266,6 +6267,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("frustum_width", &MjvGLCamera::frustum_width, &MjvGLCamera::set_frustum_width)
     .property("orthographic", &MjvGLCamera::orthographic, &MjvGLCamera::set_orthographic)
     .property("pos", &MjvGLCamera::pos)
+    .property("projection", &MjvGLCamera::projection, &MjvGLCamera::set_projection)
     .property("up", &MjvGLCamera::up);
   emscripten::class_<MjvGeom>("MjvGeom")
     .constructor<>()
