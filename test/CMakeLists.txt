@@ -43,7 +43,7 @@ macro(mujoco_test name)
 
   add_executable(${name} ${name}.cc)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC))
-    target_compile_options(${name} PRIVATE -ffp-contract=off)
+    target_compile_options(${name} PRIVATE -ffp-contract=off -Wno-psabi)
   endif()
   target_link_options(${name} PRIVATE ${EXTRA_LINK_OPTIONS})
   target_link_libraries(${name} mujoco fixture gmock)

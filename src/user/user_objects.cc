@@ -982,7 +982,7 @@ MeshPseudonormals::MeshPseudonormals(const double* vert, int nvert, const int* f
       // every side has an edge, but a degenerate face does not contribute normals
       auto [lo, hi]       = std::minmax(v[k], v[(k + 1) % 3]);
       std::uint64_t key   = (static_cast<std::uint64_t>(lo) << 32) | static_cast<std::uint32_t>(hi);
-      auto [it, inserted] = edge_index.emplace(key, edge_index.size());
+      auto [it, inserted] = edge_index.emplace(key, static_cast<int>(edge_index.size()));
       if (inserted) { edge.resize(edge.size() + 3, 0); }
       side[3 * f + k] = it->second;
       if (length == 0) { continue; }
