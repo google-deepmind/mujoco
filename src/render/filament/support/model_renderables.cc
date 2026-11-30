@@ -1302,13 +1302,26 @@ void ModelRenderables::SetOptions(const mjvOption& opt) {
   if (vopts_.flags[mjVIS_CONVEXHULL] != opt.flags[mjVIS_CONVEXHULL]) {
     for (int i = 0; i < model->ngeom; ++i) {
       const mjtGeom geom_type = (mjtGeom)model->geom_type[i];
-      if (geom_type == mjGEOM_MESH || geom_type == mjGEOM_SDF) {
+      // Only colliding meshes show their convex hull.
+      const bool collides =
+          model->geom_contype[i] || model->geom_conaffinity[i];
+      if ((geom_type == mjGEOM_MESH || geom_type == mjGEOM_SDF) && collides) {
         mjrfRenderable* renderable = geoms_[i].get();
         const int mesh_id =
             model->geom_dataid[i] * 2 + (opt.flags[mjVIS_CONVEXHULL] ? 1 : 0);
         const mjrfMesh* mesh = model_resources_->GetMesh(mesh_id);
         if (mesh) {
           mjrf_setRenderableMesh(renderable, mesh, 0, 0);
+        }
+      }
+    }
+    // Mesh sites always show their convex hull, which mj_insideSite uses.
+    for (int i = 0; i < model->nsite; ++i) {
+      if (model->site_type[i] == mjGEOM_MESH) {
+        const int mesh_id =
+            model->site_dataid[i] * 2 + (opt.flags[mjVIS_CONVEXHULL] ? 1 : 0);
+        if (const mjrfMesh* mesh = model_resources_->GetMesh(mesh_id)) {
+          mjrf_setRenderableMesh(sites_[i].get(), mesh, 0, 0);
         }
       }
     }
