@@ -571,6 +571,42 @@ TEST_F(ValidateReferencesTest, GeomCondim) {
   EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("opt.fricmix"));
 }
 
+TEST_F(ValidateReferencesTest, OptSolMix) {
+  static const char xml[] = R"(
+  <mujoco>
+    <option solmix="series"/>
+    <worldbody>
+      <geom size="1"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull())
+      << "Failed to load model: " << error.data();
+  EXPECT_EQ(model->opt.solmix, mjSOLMIX_SERIES);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // MJB save/load round-trip preserves opt.solmix
+  std::vector<unsigned char> buffer(mj_sizeModel(model.get()));
+  mj_saveModel(model.get(), nullptr, buffer.data(), buffer.size());
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  mj_addBufferVFS(&vfs, "model.mjb", buffer.data(), buffer.size());
+  MjModelPtr loaded(mj_loadModel("model.mjb", &vfs));
+  mj_deleteVFS(&vfs);
+  ASSERT_THAT(loaded.get(), NotNull());
+  EXPECT_EQ(loaded->opt.solmix, mjSOLMIX_SERIES);
+
+  model->opt.solmix = mjSOLMIX_AVERAGE;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+  model->opt.solmix = -1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("opt.solmix"));
+  model->opt.solmix = mjSOLMIX_SERIES + 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("opt.solmix"));
+}
+
 TEST_F(ValidateReferencesTest, HField) {
   static const char xml[] = R"(
   <mujoco>

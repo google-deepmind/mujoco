@@ -81,6 +81,7 @@
         <attribute name="sdf_initpoints" type="int" default="40" conflict_allowed="true" conflict_behavior="max"/>
         <attribute name="actuatorgroupdisable" type="array" array_type="int"/>
         <attribute name="fricmix" type="keyword" valid_values="max geometric min" default="max"/>
+        <attribute name="solmix" type="keyword" valid_values="average series" default="average"/>
       </attributes>
       <children>
         <element name="flag">

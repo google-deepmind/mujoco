@@ -4258,5 +4258,90 @@ TEST_F(UserObjectsTest, FricMixSpecDefaultsCopyPairAndValidation) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(MujocoTest, OptionSolMix) {
+  // Default option.solmix and spec copy
+  mjSpec* spec = mj_makeSpec();
+  EXPECT_EQ(spec->option.solmix, mjSOLMIX_AVERAGE);
+  spec->option.solmix = mjSOLMIX_SERIES;
+  mjSpec* copy = mj_copySpec(spec);
+  EXPECT_EQ(copy->option.solmix, mjSOLMIX_SERIES);
+  mj_deleteSpec(copy);
+
+  // Compiled <pair> with unset solref/solimp respects option.solmix
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsGeom* g0 = mjs_addGeom(world, nullptr);
+  mjs_setName(g0->element, "g0");
+  g0->size[0] = 0.1;
+  g0->solref[0] = 0.02;
+  g0->solref[1] = 1.0;
+  g0->solimp[0] = 0.0;
+  g0->solimp[1] = 0.95;
+  g0->solimp[2] = 0.01;
+
+  mjsGeom* g1 = mjs_addGeom(world, nullptr);
+  mjs_setName(g1->element, "g1");
+  g1->size[0] = 0.1;
+  g1->solref[0] = 0.004;
+  g1->solref[1] = 1.0;
+  g1->solimp[0] = 0.9;
+  g1->solimp[1] = 0.8;
+  g1->solimp[2] = 0.0;
+
+  // Pair with unset solref/solimp (inherits mixed parameters)
+  mjsPair* p_mixed = mjs_addPair(spec, nullptr);
+  mjs_setString(p_mixed->geomname1, "g0");
+  mjs_setString(p_mixed->geomname2, "g1");
+  p_mixed->solref[0] = NAN;
+  p_mixed->solimp[0] = NAN;
+
+  // Pair with explicit solref/solimp (overrides option.solmix)
+  mjsPair* p_explicit = mjs_addPair(spec, nullptr);
+  mjs_setString(p_explicit->geomname1, "g0");
+  mjs_setString(p_explicit->geomname2, "g1");
+  p_explicit->solref[0] = 0.05;
+  p_explicit->solref[1] = 0.7;
+  p_explicit->solimp[0] = 0.4;
+  p_explicit->solimp[1] = 0.6;
+  p_explicit->solimp[2] = 0.002;
+  p_explicit->solimp[3] = 0.5;
+  p_explicit->solimp[4] = 2.0;
+
+  const mjtNum tol = MjTol(1e-12, 1e-5);
+  mjModel* m_ser = mj_compile(spec, nullptr);
+  ASSERT_THAT(m_ser, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(m_ser->opt.solmix, mjSOLMIX_SERIES);
+  const mjtNum expected_tc = mju_sqrt(0.5 * (0.02 * 0.02 + 0.004 * 0.004));
+  EXPECT_NEAR(m_ser->pair_solref[0], expected_tc, tol);
+  EXPECT_NEAR(m_ser->pair_solref[1], 1.0, tol);
+  EXPECT_EQ(m_ser->pair_solimp[0], 0.0);
+  EXPECT_NEAR(m_ser->pair_solimp[1], 2 * 0.95 * 0.8 / (0.95 + 0.8), tol);
+  EXPECT_NEAR(m_ser->pair_solimp[2], 0.005, tol);
+  // Explicit pair attributes override mixing
+  EXPECT_NEAR(m_ser->pair_solref[mjNREF + 0], 0.05, tol);
+  EXPECT_NEAR(m_ser->pair_solref[mjNREF + 1], 0.7, tol);
+  EXPECT_NEAR(m_ser->pair_solimp[mjNIMP + 0], 0.4, tol);
+  mj_deleteModel(m_ser);
+
+  // Same spec compiled under AVERAGE
+  spec->option.solmix = mjSOLMIX_AVERAGE;
+  mjModel* m_avg = mj_compile(spec, nullptr);
+  ASSERT_THAT(m_avg, NotNull()) << mjs_getError(spec);
+  EXPECT_NEAR(m_avg->pair_solref[0], 0.012, tol);
+  EXPECT_NEAR(m_avg->pair_solimp[0], 0.45, tol);
+  mj_deleteModel(m_avg);
+
+  // Invalid runtime solmix fails compilation via mj_validateReferences
+  spec->option.solmix = 99;
+  EXPECT_EQ(mj_compile(spec, nullptr), nullptr);
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("opt.solmix"));
+  mj_deleteSpec(spec);
+
+  // Invalid XML keyword fails to load
+  std::array<char, 1024> error;
+  EXPECT_EQ(LoadModelFromString("<mujoco><option solmix='bogus'/></mujoco>",
+                                error.data(), error.size()),
+            nullptr);
+}
+
 }  // namespace
 }  // namespace mujoco

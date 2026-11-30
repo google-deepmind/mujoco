@@ -326,6 +326,21 @@ class ModelIOTest(parameterized.TestCase):
       mx_warp = mjx.put_model(m, impl='warp')
       self.assertEqual(mx_warp.opt.fricmix, m.opt.fricmix)
 
+  @parameterized.parameters('average', 'series')
+  def test_solmix_backend_support(self, solmix):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <option solmix="{solmix}"/>
+        <worldbody>
+          <geom size="0.1"/>
+        </worldbody>
+      </mujoco>""")
+    mx_jax = mjx.put_model(m, impl='jax')
+    self.assertEqual(mx_jax.opt.solmix, m.opt.solmix)
+    if mjxw.WARP_INSTALLED and mjx_io.has_cuda_gpu_device():
+      mx_warp = mjx.put_model(m, impl='warp')
+      self.assertEqual(mx_warp.opt.solmix, m.opt.solmix)
+
   def test_wrap_inside(self):
     m = test_util.load_test_file('tendon/wrap_sidesite.xml')
     mx0 = mjx.put_model(m, impl='jax')

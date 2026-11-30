@@ -820,6 +820,7 @@ void MakePhysicsSection(mj::Simulate* sim) {
     {mjITEM_SELECT,    "Jacobian",      2, &(opt->jacobian),          "Dense\nSparse\nAuto"},
     {mjITEM_SELECT,    "Solver",        2, &(opt->solver),            "PGS\nCG\nNewton"},
     {mjITEM_SELECT,    "FricMix",       2, &(opt->fricmix),           "Max\nGeometric\nMin"},
+    {mjITEM_SELECT,    "SolMix",        2, &(opt->solmix),            "Average\nSeries"},
     {mjITEM_SEPARATOR, "Algorithmic Parameters", mjPRESERVE},
     {mjITEM_EDITNUM,   "Timestep",      2, &(opt->timestep),          "1 0 1"},
     {mjITEM_EDITINT,   "Iterations",    2, &(opt->iterations),        "1 0 1000"},

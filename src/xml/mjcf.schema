@@ -220,6 +220,11 @@ enum solver : mjtSolver {
   Newton   = mjSOL_NEWTON
 }
 
+enum solmix : mjtSolMix {
+  average     = mjSOLMIX_AVERAGE
+  series      = mjSOLMIX_SERIES
+}
+
 enum equality : mjtEq {
   connect      = mjEQ_CONNECT
   weld         = mjEQ_WELD
@@ -653,6 +658,7 @@ element option : mjOption {
   sdf_initpoints     : int = 40
   actuatorgroupdisable : int[] (reading=custom)   # bits of disableactuator
   fricmix            : enum<fricmix> = max
+  solmix             : enum<solmix> = average
   child flag ?
 }
 

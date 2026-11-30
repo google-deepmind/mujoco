@@ -207,6 +207,18 @@ class FricMix(enum.IntEnum):
   MIN = mujoco.mjtFricMix.mjFRICMIX_MIN  # pyrefly: ignore[bad-assignment]
 
 
+class SolMix(enum.IntEnum):
+  """Solver parameter mixing rule for equal-priority contact pairs.
+
+  Attributes:
+    AVERAGE: legacy element-wise arithmetic average (min for direct solref)
+    SERIES: viscoelastic series compliance (soft dominates)
+  """
+
+  AVERAGE = mujoco.mjtSolMix.mjSOLMIX_AVERAGE  # pyrefly: ignore[bad-assignment]
+  SERIES = mujoco.mjtSolMix.mjSOLMIX_SERIES  # pyrefly: ignore[bad-assignment]
+
+
 class JacobianType(enum.IntEnum):
   """Type of constraint Jacobian.
 
@@ -536,6 +548,7 @@ class Option(PyTreeNode):
   integrator: IntegratorType
   solver: SolverType
   timestep: jax.Array
+  solmix: SolMix
   _impl: Union[OptionJAX, mjxw_types.OptionWarp]
 
 

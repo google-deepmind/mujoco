@@ -83,6 +83,7 @@ MJ_ASSERT_SIZE(mjtSleepPolicy, 4);
 MJ_ASSERT_SIZE(mjtLRMode, 4);
 MJ_ASSERT_SIZE(mjtFlexSelf, 4);
 MJ_ASSERT_SIZE(mjtFricMix, 4);
+MJ_ASSERT_SIZE(mjtSolMix, 4);
 MJ_ASSERT_SIZE(mjtSDFType, 4);
 
 // mjData enums

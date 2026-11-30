@@ -72,6 +72,12 @@ describe('Enums', () => {
     expect(mujoco.mjtCone).toBeDefined();
   });
 
+  it('mjtSolMix should exist', () => {
+    expect(mujoco.mjtSolMix).toBeDefined();
+    expect(mujoco.mjtSolMix.mjSOLMIX_AVERAGE.value).toBe(0);
+    expect(mujoco.mjtSolMix.mjSOLMIX_SERIES.value).toBe(1);
+  });
+
   it('mjtJacobian should exist', () => {
     expect(mujoco.mjtJacobian).toBeDefined();
   });

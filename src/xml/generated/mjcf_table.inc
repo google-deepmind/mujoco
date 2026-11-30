@@ -38,7 +38,7 @@ std::vector<const char*> MJCF[] = {
         "ccd_tolerance", "sleep_tolerance", "gravity", "wind", "magnetic", "density", "viscosity",
         "o_margin", "o_solref", "o_solimp", "o_friction", "integrator", "cone", "jacobian",
         "solver", "iterations", "ls_iterations", "noslip_iterations", "ccd_iterations",
-        "sdf_iterations", "sdf_initpoints", "actuatorgroupdisable", "fricmix"},
+        "sdf_iterations", "sdf_initpoints", "actuatorgroupdisable", "fricmix", "solmix"},
     {"<"},
         {"flag", "?", "constraint", "equality", "frictionloss", "limit", "contact", "spring",
             "damper", "gravity", "clampctrl", "warmstart", "filterparent", "actuation", "refsafe",

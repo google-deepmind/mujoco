@@ -84,6 +84,7 @@ static const mjXDefaultEntry kDefaults_mjOption[] = {
   {"sdf_iterations", (int)offsetof(mjOption, sdf_iterations), 2, 1, 1, 0, {10.0}},
   {"sdf_initpoints", (int)offsetof(mjOption, sdf_initpoints), 2, 1, 1, 0, {40.0}},
   {"fricmix", (int)offsetof(mjOption, fricmix), 2, 1, 1, 0, {(double)mjFRICMIX_MAX}},
+  {"solmix", (int)offsetof(mjOption, solmix), 2, 1, 1, 0, {(double)mjSOLMIX_AVERAGE}},
 };
 
 static const mjXDefaultEntry kDefaults_mjSpec[] = {

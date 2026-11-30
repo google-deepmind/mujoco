@@ -276,6 +276,9 @@ def _put_option(
   if o.fricmix not in set(types.FricMix):
     raise NotImplementedError(f'{mujoco.mjtFricMix(o.fricmix)}')
 
+  if o.solmix not in set(types.SolMix):
+    raise NotImplementedError(f'{mujoco.mjtSolMix(o.solmix)}')
+
   if o.jacobian not in set(types.JacobianType):
     raise NotImplementedError(f'{mujoco.mjtJacobian(o.jacobian)}')
 
@@ -294,6 +297,7 @@ def _put_option(
   fields['integrator'] = types.IntegratorType(o.integrator)
   fields['cone'] = types.ConeType(o.cone)
   fields['fricmix'] = types.FricMix(o.fricmix)
+  fields['solmix'] = types.SolMix(o.solmix)
   fields['solver'] = types.SolverType(o.solver)
   fields['disableflags'] = types.DisableBit(o.disableflags)
   fields['enableflags'] = types.EnableBit(o.enableflags)

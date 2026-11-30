@@ -557,6 +557,21 @@ adjust it properly through the XML.
 
    See :ref:`Contact parameters <CContact>`.
 
+.. _option-solmix:
+
+:at:`solmix`: :at-val:`[average, series], "average"`
+   Rule used to combine the :at:`solref` and :at:`solimp` parameters of two colliding elements (geoms or flexes) with
+   equal :at:`priority` (and compiled :ref:`pair <contact-pair>` elements whose :at:`solref` or :at:`solimp` is left
+   undefined); see :ref:`Contact parameters <solmixing>` for full mathematical details:
+
+   - :at-val:`average`: legacy element-wise arithmetic average for standard :at:`solref` and :at:`solimp`, and
+     element-wise minimum for direct or mixed-format :at:`solref` (default).
+   - :at-val:`series`: viscoelastic series compliance (softer surface dominates). Unifies standard and direct
+     :at:`solref` in :math:`(k, b)` space, combines stiffness via the harmonic mean, weights the damping ratio by each
+     surface's share of strain energy, averages deformation compliance :math:`R` (equivalently the *harmonic* mean of
+     :math:`d_0, d_\mathrm{w}`, preserving smooth :math:`d_0 = 0` contact onset), and averages the sigmoid shape
+     parameters (:math:`\text{width}`, :math:`\text{midpoint}`, :math:`\text{power}`) arithmetically.
+
 .. _option-flag:
 
 :el-prefix:`option/` |-| **flag** |?|
@@ -2913,7 +2928,8 @@ helps clarify the role of bodies and geoms in MuJoCo.
 
 :at:`priority`: :at-val:`int, "0"`
    The geom priority determines how the properties of two colliding geoms are combined to form the properties of the
-   contact. This interacts with :ref:`option/fricmix <option-fricmix>`. See :ref:`CContact`.
+   contact. This interacts with :ref:`option/fricmix <option-fricmix>` and :ref:`option/solmix <option-solmix>`.
+   See :ref:`CContact`.
 
 .. _body-geom-size:
 
@@ -3015,7 +3031,8 @@ helps clarify the role of bodies and geoms in MuJoCo.
 .. _body-geom-solimp:
 
 :at:`solref`, :at:`solimp`
-   Constraint solver parameters for contact simulation. See :ref:`CSolver`.
+   Constraint solver parameters for contact simulation. Equal-priority pairs combine these parameters according to
+   :ref:`option/solmix <option-solmix>`. See :ref:`CSolver` and :ref:`Contact parameters <solmixing>`.
 
 .. _body-geom-margin:
 

@@ -480,6 +480,10 @@ public enum mjtFricMix : int{
   mjFRICMIX_GEOMETRIC = 1,
   mjFRICMIX_MIN = 2,
 }
+public enum mjtSolMix : int{
+  mjSOLMIX_AVERAGE = 0,
+  mjSOLMIX_SERIES = 1,
+}
 public enum mjtSDFType : int{
   mjSDFTYPE_SINGLE = 0,
   mjSDFTYPE_INTERSECTION = 1,
@@ -974,6 +978,7 @@ public unsafe struct mjOption_ {
   public int sdf_initpoints;
   public int sdf_iterations;
   public int fricmix;
+  public int solmix;
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -25,6 +25,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINMU
 from mujoco.mjx.third_party.mujoco_warp._src.types import ContactType
 from mujoco.mjx.third_party.mujoco_warp._src.types import FricMix
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
+from mujoco.mjx.third_party.mujoco_warp._src.types import SolMix
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
 
@@ -337,9 +338,117 @@ def mix_friction(
 
 
 @wp.func
+def mix_solref(
+  # In:
+  solref1: wp.vec2,
+  solref2: wp.vec2,
+  solmix: int,
+) -> wp.vec2:
+  """Mix contact solver reference parameters according to solmix rule."""
+  r10 = solref1[0]
+  r11 = solref1[1]
+  r20 = solref2[0]
+  r21 = solref2[1]
+
+  if solmix == int(SolMix.SERIES.value):
+    std1 = r10 > 0.0 and r11 > 0.0
+    std2 = r20 > 0.0 and r21 > 0.0
+    dir1 = r10 <= 0.0 and r11 <= 0.0
+    dir2 = r20 <= 0.0 and r21 <= 0.0
+
+    if (std1 or dir1) and (std2 or dir2):
+      k1_zero = dir1 and r10 == 0.0
+      k2_zero = dir2 and r20 == 0.0
+      if k1_zero or k2_zero:
+        b = float(0.0)
+        if k1_zero and k2_zero:
+          b1 = -r11
+          b2 = -r21
+          if b1 > 0.0 and b2 > 0.0:
+            lo = wp.min(b1, b2)
+            hi = wp.max(b1, b2)
+            b = lo / (0.5 * (1.0 + lo / hi))
+        elif k1_zero:
+          b = -r11
+        else:
+          b = -r21
+        return wp.vec2(0.0, wp.where(b > 0.0, -b, 0.0))
+
+      s1 = float(0.0)
+      z1 = float(0.0)
+      if std1:
+        s1 = r10 * r11
+        z1 = r11
+      else:
+        s1 = 1.0 / wp.sqrt(-r10)
+        z1 = 0.5 * (-r11) * s1
+
+      s2 = float(0.0)
+      z2 = float(0.0)
+      if std2:
+        s2 = r20 * r21
+        z2 = r21
+      else:
+        s2 = 1.0 / wp.sqrt(-r20)
+        z2 = 0.5 * (-r21) * s2
+
+      smax = wp.max(s1, s2)
+      if smax > 0.0:
+        u1 = s1 / smax
+        u2 = s2 / smax
+        c1 = u1 * u1
+        c2 = u2 * u2
+        csum = c1 + c2
+        zeta = (c1 * z1 + c2 * z2) / csum
+        s = smax * wp.sqrt(0.5 * csum)
+        if std1 and std2:
+          return wp.vec2(s / zeta, zeta)
+        inv_s = 1.0 / s
+        b = 2.0 * inv_s * zeta
+        return wp.vec2(-(inv_s * inv_s), wp.where(b > 0.0, -b, 0.0))
+
+  if r10 > 0.0 and r20 > 0.0:
+    return 0.5 * (solref1 + solref2)
+  return wp.min(solref1, solref2)
+
+
+@wp.func
+def mix_solimp(
+  # In:
+  solimp1: vec5,
+  solimp2: vec5,
+  solmix: int,
+) -> vec5:
+  """Mix contact solver impedance parameters according to solmix rule."""
+  if solmix == int(SolMix.SERIES.value):
+    d0 = float(0.0)
+    if solimp1[0] > 0.0 and solimp2[0] > 0.0:
+      lo0 = wp.min(solimp1[0], solimp2[0])
+      hi0 = wp.max(solimp1[0], solimp2[0])
+      d0 = lo0 / (0.5 * (1.0 + lo0 / hi0))
+
+    dw = float(0.0)
+    if solimp1[1] > 0.0 and solimp2[1] > 0.0:
+      lo1 = wp.min(solimp1[1], solimp2[1])
+      hi1 = wp.max(solimp1[1], solimp2[1])
+      dw = lo1 / (0.5 * (1.0 + lo1 / hi1))
+
+    return vec5(
+      d0,
+      dw,
+      0.5 * (solimp1[2] + solimp2[2]),
+      0.5 * (solimp1[3] + solimp2[3]),
+      0.5 * (solimp1[4] + solimp2[4]),
+    )
+
+  return 0.5 * (solimp1 + solimp2)
+
+
+@wp.func
 def contact_material_params(
   # Model:
   opt_fricmix: int,
+  opt_solmix: int,
   geom_condim: wp.array[int],
   geom_priority: wp.array[int],
   geom_solref: wp.array2d[wp.vec2],
@@ -382,19 +491,18 @@ def contact_material_params(
     a2 = geom_adhesion[adhesion_id, g2]
 
     if p1 > p2:
-      mix = 1.0
       condim = condim1
       mix_geom_friction = geom_friction[friction_id, g1]
       adhesion = a1
       solref = geom_solref[solref_id, g1]
+      solimp = geom_solimp[solimp_id, g1]
     elif p2 > p1:
-      mix = 0.0
       condim = condim2
       mix_geom_friction = geom_friction[friction_id, g2]
       adhesion = a2
       solref = geom_solref[solref_id, g2]
+      solimp = geom_solimp[solimp_id, g2]
     else:
-      mix = 0.5
       condim = wp.max(condim1, condim2)
       mix_geom_friction = mix_friction(
         geom_friction[friction_id, g1],
@@ -402,14 +510,8 @@ def contact_material_params(
         opt_fricmix,
       )
       adhesion = a1 + a2
-
-      # solref: mix if both standard, min if either is direct
-      solref1 = geom_solref[solref_id, g1]
-      solref2 = geom_solref[solref_id, g2]
-      if solref1[0] > 0.0 and solref2[0] > 0.0:
-        solref = mix * solref1 + (1.0 - mix) * solref2
-      else:
-        solref = wp.min(solref1, solref2)
+      solref = mix_solref(geom_solref[solref_id, g1], geom_solref[solref_id, g2], opt_solmix)
+      solimp = mix_solimp(geom_solimp[solimp_id, g1], geom_solimp[solimp_id, g2], opt_solmix)
 
     friction = vec5(
       mix_geom_friction[0],
@@ -420,7 +522,6 @@ def contact_material_params(
     )
 
     solreffriction = wp.vec2(0.0, 0.0)
-    solimp = mix * geom_solimp[solimp_id, g1] + (1.0 - mix) * geom_solimp[solimp_id, g2]
 
   friction = vec5(
     wp.max(MJ_MINMU, friction[0]),
@@ -438,6 +539,7 @@ def contact_material_params(
 def contact_params(
   # Model:
   opt_fricmix: int,
+  opt_solmix: int,
   geom_condim: wp.array[int],
   geom_priority: wp.array[int],
   geom_solref: wp.array2d[wp.vec2],
@@ -471,6 +573,7 @@ def contact_params(
   margin, gap = contact_margin_gap(geom_margin, geom_gap, pair_margin, pair_gap, geoms, pairid, worldid)
   condim, friction, solref, solreffriction, solimp, adhesion = contact_material_params(
     opt_fricmix,
+    opt_solmix,
     geom_condim,
     geom_priority,
     geom_solref,

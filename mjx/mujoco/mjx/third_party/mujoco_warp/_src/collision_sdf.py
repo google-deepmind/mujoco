@@ -784,6 +784,7 @@ def _sdf_narrowphase(
   # Model:
   nmeshface: int,
   opt_fricmix: int,
+  opt_solmix: int,
   oct_child: wp.array[vec8i],
   oct_aabb: wp.array2d[wp.vec3],
   oct_coeff: wp.array[vec8],
@@ -868,6 +869,7 @@ def _sdf_narrowphase(
   worldid = collision_worldid_in[contact_tid]
   _, margin, gap, condim, friction, solref, solreffriction, solimp, adhesion = contact_params(
     opt_fricmix,
+    opt_solmix,
     geom_condim,
     geom_priority,
     geom_solref,
@@ -1087,6 +1089,7 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
     inputs=[
       m.nmeshface,
       m.opt.fricmix,
+      m.opt.solmix,
       m.oct_child,
       m.oct_aabb,
       m.oct_coeff,

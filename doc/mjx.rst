@@ -502,6 +502,9 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
    * - :ref:`Friction mixing <option-fricmix>`
      - All
      - All
+   * - :ref:`Solver mixing <option-solmix>`
+     - All
+     - All
    * - :ref:`Solver <mjtSolver>`
      - All except ``PGS``, ``noslip``
      - ``CG``, ``NEWTON``

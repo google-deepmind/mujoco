@@ -55,6 +55,14 @@ mjtNum mj_assignMargin(const mjModel* m, mjtNum source);
 void mj_mixFriction(mjtNum fri[3], const mjtNum friction1[3], const mjtNum friction2[3],
                     int fricmix);
 
+// mix contact solver reference parameters according to solmix rule
+void mj_mixSolRef(mjtNum solref[mjNREF], const mjtNum solref1[mjNREF],
+                  const mjtNum solref2[mjNREF], int solmix);
+
+// mix contact solver impedance parameters according to solmix rule
+void mj_mixSolImp(mjtNum solimp[mjNIMP], const mjtNum solimp1[mjNIMP],
+                  const mjtNum solimp2[mjNIMP], int solmix);
+
 // compute contact condim, solref, solimp, friction, adhesion
 MJAPI void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref,
                            mjtNum* solimp, mjtNum* friction, mjtNum* adhesion,

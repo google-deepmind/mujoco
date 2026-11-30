@@ -92,6 +92,7 @@ inline constexpr mjXAttr kOptionAttrs[] = {
   {"sdf_iterations", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjOption, sdf_iterations)},
   {"sdf_initpoints", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjOption, sdf_initpoints)},
   {"fricmix", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjOption, fricmix), fricmix_map, fricmix_sz},
+  {"solmix", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjOption, solmix), solmix_map, solmix_sz},
 };
 inline constexpr int kOptionAttrsN = sizeof(kOptionAttrs) / sizeof(kOptionAttrs[0]);
 

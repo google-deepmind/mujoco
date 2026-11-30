@@ -7072,26 +7072,26 @@ void mjCPair::Compile(void) {
       friction[3] = friction[4] = fri[2];
     }
 
-    // reference
+    // reference: mix according to solmix
     if (!mjuu_defined(solref[0])) {
-      // standard: average
-      if (geom1->solref[0] > 0 && geom2->solref[0] > 0) {
-        for (int i = 0; i < mjNREF; i++) {
-          solref[i] = 0.5 * (geom1->solref[i] + geom2->solref[i]);
-        }
+      mjtNum sr1[mjNREF], sr2[mjNREF], sr[mjNREF];
+      for (int i = 0; i < mjNREF; i++) {
+        sr1[i] = static_cast<mjtNum>(geom1->solref[i]);
+        sr2[i] = static_cast<mjtNum>(geom2->solref[i]);
       }
-
-      // direct: min
-      else {
-        for (int i = 0; i < mjNREF; i++) {
-          solref[i] = std::min(geom1->solref[i], geom2->solref[i]);
-        }
-      }
+      mj_mixSolRef(sr, sr1, sr2, model->option.solmix);
+      for (int i = 0; i < mjNREF; i++) { solref[i] = sr[i]; }
     }
 
-    // impedance
+    // impedance: mix according to solmix
     if (!mjuu_defined(solimp[0])) {
-      for (int i = 0; i < mjNIMP; i++) { solimp[i] = 0.5 * (geom1->solimp[i] + geom2->solimp[i]); }
+      mjtNum si1[mjNIMP], si2[mjNIMP], si[mjNIMP];
+      for (int i = 0; i < mjNIMP; i++) {
+        si1[i] = static_cast<mjtNum>(geom1->solimp[i]);
+        si2[i] = static_cast<mjtNum>(geom2->solimp[i]);
+      }
+      mj_mixSolImp(si, si1, si2, model->option.solmix);
+      for (int i = 0; i < mjNIMP; i++) { solimp[i] = si[i]; }
     }
   }
 }

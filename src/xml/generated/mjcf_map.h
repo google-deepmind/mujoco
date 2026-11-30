@@ -184,6 +184,13 @@ inline constexpr mjMap solver_map[] = {
 };
 inline constexpr int solver_sz = 3;
 
+// enum solmix
+inline constexpr mjMap solmix_map[] = {
+  {"average",  mjSOLMIX_AVERAGE},
+  {"series",   mjSOLMIX_SERIES},
+};
+inline constexpr int solmix_sz = 2;
+
 // enum equality
 inline constexpr mjMap equality_map[] = {
   {"connect",     mjEQ_CONNECT},

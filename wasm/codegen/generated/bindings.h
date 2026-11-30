@@ -852,6 +852,12 @@ struct MjOption {
   void set_fricmix(int value) {
     ptr_->fricmix = value;
   }
+  int solmix() const {
+    return ptr_->solmix;
+  }
+  void set_solmix(int value) {
+    ptr_->solmix = value;
+  }
 
  private:
   mjOption* ptr_;

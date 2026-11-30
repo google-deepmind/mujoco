@@ -736,6 +736,12 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     mj_fricmix = getattr(mujoco, "mjtFricMix", types.FricMix)
     raise NotImplementedError(f"{mj_fricmix(fricmix).name} is unsupported.")
 
+  # TODO(team): fold into tuple above once mujoco >= 4.0.2 is required.
+  solmix = getattr(mjm.opt, "solmix", types.SolMix.AVERAGE)
+  if solmix not in set(types.SolMix):
+    mj_solmix = getattr(mujoco, "mjtSolMix", types.SolMix)
+    raise NotImplementedError(f"{mj_solmix(solmix).name} is unsupported.")
+
   # opt: check supported features in scalar flag types
   for field, field_type, mj_type in (
     (mjm.opt.disableflags, types.DisableBit, mujoco.mjtDisableBit),
@@ -830,6 +836,8 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   # TODO(team): remove once mujoco >= 4.0.2 is required.
   if opt_kwargs.get("fricmix") is None:
     opt_kwargs["fricmix"] = int(types.FricMix.MAX)
+  if opt_kwargs.get("solmix") is None:
+    opt_kwargs["solmix"] = int(types.SolMix.AVERAGE)
   if hasattr(mjm.opt, "impratio"):
     opt_kwargs["impratio_invsqrt"] = 1.0 / np.sqrt(np.maximum(mjm.opt.impratio, mujoco.mjMINVAL))
   opt = types.Option(**opt_kwargs)
@@ -4137,6 +4145,7 @@ def override_model(model: types.Model | mujoco.MjModel, overrides: dict[str, Any
     "opt.broadphase_filter": types.BroadphaseFilter,
     "opt.cone": types.ConeType,
     "opt.fricmix": types.FricMix,
+    "opt.solmix": types.SolMix,
     "opt.disableflags": types.DisableBit,
     "opt.enableflags": types.EnableBit,
     "opt.integrator": types.IntegratorType,

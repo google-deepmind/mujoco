@@ -182,6 +182,125 @@ void mj_mixFriction(mjtNum fri[3], const mjtNum friction1[3], const mjtNum frict
 }
 
 
+// mix contact solver reference parameters according to solmix rule
+void mj_mixSolRef(mjtNum solref[mjNREF], const mjtNum solref1[mjNREF],
+                  const mjtNum solref2[mjNREF], int solmix) {
+  mjtNum r10 = solref1[0], r11 = solref1[1];
+  mjtNum r20 = solref2[0], r21 = solref2[1];
+
+  switch ((mjtSolMix) solmix) {
+  case mjSOLMIX_SERIES: {
+    int std1 = (r10 > 0 && r11 > 0);
+    int std2 = (r20 > 0 && r21 > 0);
+    int dir1 = (r10 <= 0 && r11 <= 0);
+    int dir2 = (r20 <= 0 && r21 <= 0);
+
+    // valid standard, direct, or mixed inputs; malformed mixed-sign falls through to legacy
+    if ((std1 || dir1) && (std2 || dir2)) {
+      // pure-damper edge cases (k1 == 0 or k2 == 0; standard always has k > 0)
+      int k1_zero = (dir1 && r10 == 0);
+      int k2_zero = (dir2 && r20 == 0);
+      if (k1_zero || k2_zero) {
+        mjtNum b;
+        if (k1_zero && k2_zero) {
+          mjtNum b1 = -r11;
+          mjtNum b2 = -r21;
+          if (b1 > 0 && b2 > 0) {
+            mjtNum lo = mju_min(b1, b2);
+            mjtNum hi = mju_max(b1, b2);
+            b = lo / (0.5*(1 + lo/hi));
+          } else {
+            b = 0;
+          }
+        } else {
+          b = k1_zero ? -r11 : -r21;
+        }
+        solref[0] = 0;
+        solref[1] = (b > 0) ? -b : 0;
+        return;
+      }
+
+      // positive stiffness on both sides: s_i = 1 / sqrt(k_i), z_i = damping ratio
+      mjtNum s1 = std1 ? r10*r11 : 1 / mju_sqrt(-r10);
+      mjtNum s2 = std2 ? r20*r21 : 1 / mju_sqrt(-r20);
+      mjtNum z1 = std1 ? r11 : 0.5*(-r11)*s1;
+      mjtNum z2 = std2 ? r21 : 0.5*(-r21)*s2;
+      mjtNum smax = mju_max(s1, s2);
+      if (smax > 0) {
+        mjtNum u1 = s1 / smax;
+        mjtNum u2 = s2 / smax;
+        mjtNum c1 = u1*u1;
+        mjtNum c2 = u2*u2;
+        mjtNum csum = c1 + c2;
+        mjtNum zeta = (c1*z1 + c2*z2) / csum;
+        mjtNum s = smax*mju_sqrt(0.5*csum);
+
+        // stay in standard format when both inputs are standard (preserves refsafe clamping)
+        if (std1 && std2) {
+          solref[0] = s / zeta;
+          solref[1] = zeta;
+        } else {
+          mjtNum inv_s = 1 / s;
+          mjtNum b = 2*inv_s*zeta;
+          solref[0] = -(inv_s*inv_s);
+          solref[1] = (b > 0) ? -b : 0;
+        }
+        return;
+      }
+    }
+    break;
+  }
+
+  case mjSOLMIX_AVERAGE:
+  default:
+    break;
+  }
+
+  // legacy average (standard) / min (direct or mixed)
+  if (r10 > 0 && r20 > 0) {
+    solref[0] = 0.5*(r10 + r20);
+    solref[1] = 0.5*(r11 + r21);
+  } else {
+    solref[0] = mju_min(r10, r20);
+    solref[1] = mju_min(r11, r21);
+  }
+}
+
+
+// mix contact solver impedance parameters according to solmix rule
+void mj_mixSolImp(mjtNum solimp[mjNIMP], const mjtNum solimp1[mjNIMP],
+                  const mjtNum solimp2[mjNIMP], int solmix) {
+  switch ((mjtSolMix) solmix) {
+  case mjSOLMIX_SERIES:
+    // d0 and dw: harmonic mean (average of series compliances R = (1-d)/d)
+    for (int i=0; i < 2; i++) {
+      mjtNum d1 = solimp1[i];
+      mjtNum d2 = solimp2[i];
+      if (d1 > 0 && d2 > 0) {
+        mjtNum lo = mju_min(d1, d2);
+        mjtNum hi = mju_max(d1, d2);
+        solimp[i] = lo / (0.5*(1 + lo/hi));
+      } else {
+        solimp[i] = 0;
+      }
+    }
+
+    // shape parameters (width, midpoint, power): arithmetic average
+    for (int i=2; i < mjNIMP; i++) {
+      solimp[i] = 0.5*(solimp1[i] + solimp2[i]);
+    }
+    return;
+
+  case mjSOLMIX_AVERAGE:
+  default:
+    for (int i=0; i < mjNIMP; i++) {
+      solimp[i] = 0.5*(solimp1[i] + solimp2[i]);
+    }
+    return;
+  }
+}
+
+
 // compute contact condim, solref, solimp, friction, adhesion
 void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* solimp,
                      mjtNum* friction, mjtNum* adhesion, int g1, int g2, int f1, int f2) {
@@ -227,24 +346,11 @@ void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* soli
     // condim: max
     *condim = mjMAX(condim1, condim2);
 
-    // reference standard: average
-    if (solref1[0] > 0 && solref2[0] > 0) {
-      for (int i=0; i < mjNREF; i++) {
-        solref[i] = 0.5*(solref1[i] + solref2[i]);
-      }
-    }
+    // reference
+    mj_mixSolRef(solref, solref1, solref2, m->opt.solmix);
 
-    // reference direct: min
-    else {
-      for (int i=0; i < mjNREF; i++) {
-        solref[i] = mju_min(solref1[i], solref2[i]);
-      }
-    }
-
-    // impedance: average
-    for (int i=0; i < mjNIMP; i++) {
-      solimp[i] = 0.5*(solimp1[i] + solimp2[i]);
-    }
+    // impedance
+    mj_mixSolImp(solimp, solimp1, solimp2, m->opt.solmix);
 
     // friction: mix according to fricmix
     mj_mixFriction(fri, friction1, friction2, m->opt.fricmix);

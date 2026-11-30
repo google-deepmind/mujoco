@@ -106,6 +106,7 @@ void mj_defaultOption(mjOption* opt) {
 
   // contact mixing
   opt->fricmix            = mjFRICMIX_MAX;
+  opt->solmix             = mjSOLMIX_AVERAGE;
 }
 
 

@@ -573,6 +573,7 @@ def _forward_shim(
     opt__run_rne_postconstraint: bool,
     opt__sdf_initpoints: int,
     opt__sdf_iterations: int,
+    opt__solmix: int,
     opt__solver: int,
     opt__timestep: wp.array[float],
     opt__tolerance: wp.array[float],
@@ -1202,6 +1203,7 @@ def _forward_shim(
   _m.opt.run_rne_postconstraint = opt__run_rne_postconstraint
   _m.opt.sdf_initpoints = opt__sdf_initpoints
   _m.opt.sdf_iterations = opt__sdf_iterations
+  _m.opt.solmix = opt__solmix
   _m.opt.solver = opt__solver
   _m.opt.timestep = opt__timestep
   _m.opt.tolerance = opt__tolerance
@@ -2901,6 +2903,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.opt._impl.run_rne_postconstraint,
       m.opt._impl.sdf_initpoints,
       m.opt._impl.sdf_iterations,
+      m.opt.solmix,
       m.opt.solver,
       m.opt.timestep,
       m.opt.tolerance,
@@ -3848,6 +3851,7 @@ def _step_shim(
     opt__sdf_initpoints: int,
     opt__sdf_iterations: int,
     opt__sleep_tolerance: wp.array[float],
+    opt__solmix: int,
     opt__solver: int,
     opt__timestep: wp.array[float],
     opt__tolerance: wp.array[float],
@@ -4490,6 +4494,7 @@ def _step_shim(
   _m.opt.sdf_initpoints = opt__sdf_initpoints
   _m.opt.sdf_iterations = opt__sdf_iterations
   _m.opt.sleep_tolerance = opt__sleep_tolerance
+  _m.opt.solmix = opt__solmix
   _m.opt.solver = opt__solver
   _m.opt.timestep = opt__timestep
   _m.opt.tolerance = opt__tolerance
@@ -6233,6 +6238,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.opt._impl.sdf_initpoints,
       m.opt._impl.sdf_iterations,
       m.opt._impl.sleep_tolerance,
+      m.opt.solmix,
       m.opt.solver,
       m.opt.timestep,
       m.opt.tolerance,

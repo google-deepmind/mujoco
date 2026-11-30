@@ -1573,6 +1573,9 @@ void PhysicsGui(mjModel* model, mjSpec* spec, float min_width) {
   const char* opts_fricmix[] = {"Max", "Geometric", "Min"};
   ImGui::Combo("FricMix", &opt.fricmix, opts_fricmix, IM_ARRAYSIZE(opts_fricmix));
 
+  const char* opts_solmix[] = {"Average", "Series"};
+  ImGui::Combo("SolMix", &opt.solmix, opts_solmix, IM_ARRAYSIZE(opts_solmix));
+
   if (SectionHeader("Algorithmic Parameters", ImGuiTreeNodeFlags_DefaultOpen)) {
     ImGui_LogStepper("Timestep", &opt.timestep, {0, 1});
     ImGui_Input("Iterations", &opt.iterations, {0, 1000, 1, 10});

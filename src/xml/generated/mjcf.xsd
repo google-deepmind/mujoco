@@ -165,6 +165,13 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="kw_solmix">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="average"/>
+      <xs:enumeration value="series"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="kw_equality">
     <xs:restriction base="xs:string">
       <xs:enumeration value="connect"/>
@@ -808,6 +815,7 @@
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="fricmix" type="kw_fricmix" default="max"/>
+    <xs:attribute name="solmix" type="kw_solmix" default="average"/>
   </xs:complexType>
 
   <xs:complexType name="size">

@@ -372,6 +372,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=ValueType(name='int'),
                  doc='friction mixing rule for contact pairs (mjtFricMix)',
              ),
+             StructFieldDecl(
+                 name='solmix',
+                 type=ValueType(name='int'),
+                 doc='solver parameter mixing rule for contact pairs (mjtSolMix)',  # pylint: disable=line-too-long
+             ),
          ),
      )),
     ('mjVisual',

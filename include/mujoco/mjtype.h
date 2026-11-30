@@ -514,6 +514,12 @@ typedef enum mjtFricMix {         // friction mixing rule for contact pairs
 } mjtFricMix;
 
 
+typedef enum mjtSolMix {          // solver parameter mixing rule for contact pairs
+  mjSOLMIX_AVERAGE    = 0,        // arithmetic average (legacy default)
+  mjSOLMIX_SERIES                 // viscoelastic series compliance (soft dominates)
+} mjtSolMix;
+
+
 typedef enum mjtSDFType {         // signed distance function (SDF) type
   mjSDFTYPE_SINGLE    = 0,        // single SDF
   mjSDFTYPE_INTERSECTION,         // max(A, B)

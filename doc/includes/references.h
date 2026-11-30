@@ -507,6 +507,7 @@ typedef struct mjOption_ {        // physics options
 
   // contact mixing settings
   int fricmix;                    // friction mixing rule for contact pairs (mjtFricMix)
+  int solmix;                     // solver parameter mixing rule for contact pairs (mjtSolMix)
 } mjOption;
 typedef struct mjVisual_ {        // visualization options
   struct {                        // global parameters
@@ -3014,6 +3015,10 @@ typedef enum mjtFricMix {         // friction mixing rule for contact pairs
   mjFRICMIX_GEOMETRIC,            // geometric mean: sqrt(f1 * f2)
   mjFRICMIX_MIN                   // minimum: min(f1, f2)
 } mjtFricMix;
+typedef enum mjtSolMix {          // solver parameter mixing rule for contact pairs
+  mjSOLMIX_AVERAGE    = 0,        // arithmetic average (legacy default)
+  mjSOLMIX_SERIES                 // viscoelastic series compliance (soft dominates)
+} mjtSolMix;
 typedef enum mjtSDFType {         // signed distance function (SDF) type
   mjSDFTYPE_SINGLE    = 0,        // single SDF
   mjSDFTYPE_INTERSECTION,         // max(A, B)

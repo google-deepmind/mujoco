@@ -50,7 +50,8 @@
     X   ( int,    disableactuator,   1      )  \
     X   ( int,    sdf_initpoints,    1      )  \
     X   ( int,    sdf_iterations,    1      )  \
-    X   ( int,    fricmix,           1      )
+    X   ( int,    fricmix,           1      )  \
+    X   ( int,    solmix,            1      )
 
 
 //-------------------------------- mjStatistic -----------------------------------------------------

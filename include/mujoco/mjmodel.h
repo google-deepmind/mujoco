@@ -125,6 +125,7 @@ typedef struct mjOption_ {        // physics options
 
   // contact mixing settings
   int fricmix;                    // friction mixing rule for contact pairs (mjtFricMix)
+  int solmix;                     // solver parameter mixing rule for contact pairs (mjtSolMix)
 } mjOption;
 
 

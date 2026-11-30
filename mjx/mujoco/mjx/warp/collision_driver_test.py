@@ -151,6 +151,44 @@ class CollisionTest(parameterized.TestCase):
         dx._impl.contact__friction[0], d.contact.friction[0], 'friction'
     )
 
+  def test_solmix(self):
+    """Tests that MJX-Warp contact solref/solimp match MuJoCo under solmix."""
+    if not _FORCE_TEST:
+      if not mjxw.WARP_INSTALLED:
+        self.skipTest('Warp not installed.')
+      if not io.has_cuda_gpu_device():
+        self.skipTest('No CUDA GPU device available.')
+
+    for solmix in ('average', 'series'):
+      xml = f"""
+        <mujoco>
+          <option solmix="{solmix}"/>
+          <worldbody>
+            <geom type="plane" size="5 5 0.1"
+                  solref="0.02 1" solimp="0.9 0.95 0 0.5 2"/>
+            <body pos="0 0 0.09">
+              <freejoint/>
+              <geom type="sphere" size="0.1"
+                    solref="0.004 0.5" solimp="0 0.8 0.01 0.3 3"/>
+            </body>
+            <body pos="0.5 0 0.09">
+              <freejoint/>
+              <geom type="sphere" size="0.1"
+                    solref="-1000 0" solimp="0.5 0.85 0.004 0.7 2"/>
+            </body>
+          </worldbody>
+        </mujoco>
+      """
+      m = mujoco.MjModel.from_xml_string(xml)
+      d = mujoco.MjData(m)
+      mujoco.mj_forward(m, d)
+
+      mx = mjx.put_model(m, impl='warp')
+      dx = mjx.make_data(m, impl='warp')
+      dx = jax.jit(smooth.kinematics)(mx, dx)
+      dx = jax.jit(collision_driver.collision)(mx, dx)
+      tu.assert_contact_eq(d, dx, worldid=0)
+
 
 if __name__ == '__main__':
   absltest.main()

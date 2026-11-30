@@ -126,6 +126,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType as Overfl
 from mujoco.mjx.third_party.mujoco_warp._src.types import RayDataField as RayDataField
 from mujoco.mjx.third_party.mujoco_warp._src.types import RenderContext as RenderContext
 from mujoco.mjx.third_party.mujoco_warp._src.types import SetConstGroup as SetConstGroup
+from mujoco.mjx.third_party.mujoco_warp._src.types import SolMix as SolMix
 from mujoco.mjx.third_party.mujoco_warp._src.types import SolverType as SolverType
 from mujoco.mjx.third_party.mujoco_warp._src.types import State as State
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType as TrnType

@@ -3589,6 +3589,9 @@ const char* mj_validateReferences(const mjModel* m) {
   if (m->opt.fricmix < mjFRICMIX_MAX || m->opt.fricmix > mjFRICMIX_MIN) {
     return "Invalid model: opt.fricmix out of bounds.";
   }
+  if (m->opt.solmix < mjSOLMIX_AVERAGE || m->opt.solmix > mjSOLMIX_SERIES) {
+    return "Invalid model: opt.solmix out of bounds.";
+  }
 
   // consistency between fields, in functions which assume that all of the above is valid
   const char* (*validators[])(const mjModel*) = {

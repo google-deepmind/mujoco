@@ -7,11 +7,6 @@ Upcoming Version (not yet released)
 
 General
 ^^^^^^^
-.. admonition:: Breaking API changes
-   :class: attention
-
-   - Removed the ``solmix`` attribute and the ``geom_solmix``/``flex_solmix`` model arrays.
-
 - Added :ref:`mju_QP`, a dual active-set solver for dense convex quadratic programs with bounds and two-sided linear
   constraints. Constraints can be soft: a soft constraint holds exactly up to a threshold on its multiplier and then
   yields with a given compliance, so problems with soft constraints remain feasible. The solver can be warmstarted
@@ -33,6 +28,19 @@ Engine
 
      **Migration:** Remove uses of ``mjContact.H`` and drop the trailing ``flg_coneHessian`` argument when calling
      :ref:`mj_constraintUpdate`.
+   - Removed the per-geom/per-flex ``solmix`` attribute and the ``geom_solmix``/``flex_solmix`` model arrays, which
+     weighted the arithmetic averaging of contact solver parameters. They were rarely used because arithmetic averaging
+     is poorly suited to combining solver parameters; removing them also frees the ``solmix`` name for the new global
+     :ref:`option/solmix<option-solmix>` attribute below.
+
+- Added global contact-parameter mixing options on :ref:`option<option>` to control how equal-priority contacts combine
+  per-geom and per-flex parameters (see :ref:`Contact parameters <CContact>`):
+
+  - :ref:`fricmix<option-fricmix>` (``mjOption.fricmix``, :ref:`mjtFricMix`): selects the pairwise friction mixing rule
+    (``max``, ``geometric``, or ``min``; default ``max``).
+  - :ref:`solmix<option-solmix>` (``mjOption.solmix``, :ref:`mjtSolMix`): selects how :at:`solref` and :at:`solimp` are
+    combined (``average`` or ``series``; default ``average``). The new ``series`` mode models two compliant surfaces in
+    series so softer surfaces dominate physically and smooth (``solimp[0] = 0``) contact onset is preserved.
 
 - Optimized :ref:`elliptic friction cone<soCones>` Hessians in the :ref:`Newton solver<soAlgorithms>` using closed-form
   rank-``(dim - 1)`` factors (~5–30% faster elliptic Newton solves). Thanks to :github:user:`adenzler-nvidia`
@@ -53,8 +61,6 @@ Engine
   `1949 <https://github.com/google-deepmind/mujoco_warp/issues/1949>`__ and pull requests
   `1950 <https://github.com/google-deepmind/mujoco_warp/pull/1950>`__ (:github:user:`YannBerthelot`) and
   `1989 <https://github.com/google-deepmind/mujoco_warp/pull/1989>`__ (:github:user:`etaoxing`).
-- Added a :ref:`fricmix<option-fricmix>` attribute to :ref:`option<option>` (``mjOption.fricmix``, :ref:`mjtFricMix`)
-  to select the pairwise contact friction mixing rule (``max``, ``geometric``, or ``min``; default ``max``).
 
 Deformables
 ^^^^^^^^^^^

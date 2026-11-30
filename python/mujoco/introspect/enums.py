@@ -550,6 +550,15 @@ ENUMS: Mapping[str, EnumDecl] = dict([
              ('mjFRICMIX_MIN', 2),
          ]),
      )),
+    ('mjtSolMix',
+     EnumDecl(
+         name='mjtSolMix',
+         declname='enum mjtSolMix',
+         values=dict([
+             ('mjSOLMIX_AVERAGE', 0),
+             ('mjSOLMIX_SERIES', 1),
+         ]),
+     )),
     ('mjtSDFType',
      EnumDecl(
          name='mjtSDFType',

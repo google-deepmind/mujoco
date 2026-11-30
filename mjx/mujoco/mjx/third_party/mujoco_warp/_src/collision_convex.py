@@ -179,6 +179,7 @@ def ccd_hfield_kernel_builder(
     # Model:
     opt_ccd_tolerance: wp.array[float],
     opt_fricmix: int,
+    opt_solmix: int,
     geom_type: wp.array[int],
     geom_condim: wp.array[int],
     geom_dataid: wp.array2d[int],
@@ -303,6 +304,7 @@ def ccd_hfield_kernel_builder(
 
     _, margin, gap, condim, friction, solref, solreffriction, solimp, adhesion = contact_params(
       opt_fricmix,
+      opt_solmix,
       geom_condim,
       geom_priority,
       geom_solref,
@@ -772,6 +774,7 @@ def ccd_kernel_builder(
     # Model:
     opt_ccd_tolerance: wp.array[float],
     opt_fricmix: int,
+    opt_solmix: int,
     geom_condim: wp.array[int],
     geom_priority: wp.array[int],
     geom_solref: wp.array2d[wp.vec2],
@@ -966,6 +969,7 @@ def ccd_kernel_builder(
 
     condim, friction, solref, solreffriction, solimp, adhesion = contact_material_params(
       opt_fricmix,
+      opt_solmix,
       geom_condim,
       geom_priority,
       geom_solref,
@@ -1042,6 +1046,7 @@ def ccd_kernel_builder(
     # Model:
     opt_ccd_tolerance: wp.array[float],
     opt_fricmix: int,
+    opt_solmix: int,
     geom_type: wp.array[int],
     geom_condim: wp.array[int],
     geom_dataid: wp.array2d[int],
@@ -1174,6 +1179,7 @@ def ccd_kernel_builder(
       eval_ccd_write_contact(
         opt_ccd_tolerance,
         opt_fricmix,
+        opt_solmix,
         geom_condim,
         geom_priority,
         geom_solref,
@@ -1369,7 +1375,7 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
     d.nacon,
   ]
 
-  # Launch heightfield collision kernels (no multiccd args, 73 args total)
+  # Launch heightfield collision kernels (no multiccd args, 74 args total)
   for geom_pair in collision_table:
     g1 = geom_pair[0].value
     g2 = geom_pair[1].value
@@ -1381,6 +1387,7 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
         inputs=[
           m.opt.ccd_tolerance,
           m.opt.fricmix,
+          m.opt.solmix,
           m.geom_type,
           m.geom_condim,
           m.geom_dataid,
@@ -1439,7 +1446,7 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
         outputs=contact_outputs + [d.overflow],
       )
 
-  # Launch non-heightfield collision kernels (no hfield args, 79 args total)
+  # Launch non-heightfield collision kernels (no hfield args, 80 args total)
   for geom_pair in collision_table:
     g1 = geom_pair[0].value
     g2 = geom_pair[1].value
@@ -1463,6 +1470,7 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
         inputs=[
           m.opt.ccd_tolerance,
           m.opt.fricmix,
+          m.opt.solmix,
           m.geom_type,
           m.geom_condim,
           m.geom_dataid,

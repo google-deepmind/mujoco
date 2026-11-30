@@ -542,6 +542,19 @@ class FricMix(enum.IntEnum):
   MIN = 2
 
 
+class SolMix(enum.IntEnum):
+  """Solver parameter mixing rule for equal-priority contact pairs.
+
+  Attributes:
+    AVERAGE: legacy element-wise arithmetic average (min for direct solref)
+    SERIES: viscoelastic series compliance (soft dominates)
+  """
+
+  # TODO(team): use mujoco.mjtSolMix when mujoco>=4.0.2 is required.
+  AVERAGE = 0
+  SERIES = 1
+
+
 class IntegratorType(enum.IntEnum):
   """Integrator mode.
 
@@ -1091,6 +1104,7 @@ class Option:
     sdf_initpoints: number of starting points for gradient descent
     sdf_iterations: max number of iterations for gradient descent
     fricmix: friction mixing rule for contact pairs (FricMix)
+    solmix: solver parameter mixing rule for contact pairs (SolMix)
 
   warp only fields:
     impratio_invsqrt: ratio of friction-to-normal contact impedance (stored as inverse square root)
@@ -1134,6 +1148,7 @@ class Option:
   sdf_initpoints: int
   sdf_iterations: int
   fricmix: int
+  solmix: int
   # warp only fields:
   impratio_invsqrt: array("*", float)
   broadphase: BroadphaseType

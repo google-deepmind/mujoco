@@ -3156,6 +3156,36 @@ class SpecsTest(absltest.TestCase):
         reloaded_compiled.mesh_texcoord, model.mesh_texcoord
     )
 
+  def test_option_solmix(self):
+    spec = mujoco.MjSpec()
+    self.assertEqual(spec.option.solmix, mujoco.mjtSolMix.mjSOLMIX_AVERAGE)
+    spec.option.solmix = mujoco.mjtSolMix.mjSOLMIX_SERIES
+    g0 = spec.worldbody.add_geom(
+        name='g0', size=[0.1, 0, 0], solref=[0.02, 1], solimp=[0, 0.95, 0.01, 0.5, 2]
+    )
+    g1 = spec.worldbody.add_geom(
+        name='g1', size=[0.1, 0, 0], solref=[0.004, 1], solimp=[0.9, 0.8, 0, 0.5, 2]
+    )
+    spec.add_pair(
+        geomname1=g0.name,
+        geomname2=g1.name,
+        solref=[np.nan, 0],
+        solimp=[np.nan, 0, 0, 0, 0],
+    )
+    model = spec.compile()
+    self.assertEqual(model.opt.solmix, mujoco.mjtSolMix.mjSOLMIX_SERIES)
+    np.testing.assert_allclose(
+        model.pair_solref[0], [np.sqrt(0.5 * (0.02**2 + 0.004**2)), 1.0]
+    )
+    np.testing.assert_allclose(
+        model.pair_solimp[0],
+        [0.0, 2 * 0.95 * 0.8 / (0.95 + 0.8), 0.005, 0.5, 2.0],
+    )
+    xml = spec.to_xml()
+    self.assertIn('solmix="series"', xml)
+    reloaded = mujoco.MjSpec.from_string(xml).compile()
+    self.assertEqual(reloaded.opt.solmix, mujoco.mjtSolMix.mjSOLMIX_SERIES)
+
 
 if __name__ == '__main__':
   absltest.main()

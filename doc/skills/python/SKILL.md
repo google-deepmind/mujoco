@@ -505,6 +505,7 @@ for _ in range(1000):
 | **Precision** | float64 (or float32 with `-DmjUSESINGLE` / `--@mujoco//:single_precision`) | float32 | float32 |
 | **Solvers** | Newton, CG, PGS, noslip | Newton, CG | Newton, CG |
 | **Friction mixing** | All (`max`, `geometric`, `min`) | All (`max`, `geometric`, `min`) | All (`max`, `geometric`, `min`) |
+| **Solver mixing** | All (`average`, `series`) | All (`average`, `series`) | All (`average`, `series`) |
 | **Plugins** | All plugins | Not supported | SDF only |
 
 For GPU and TPU execution patterns (and RL frameworks like `mujoco_playground`

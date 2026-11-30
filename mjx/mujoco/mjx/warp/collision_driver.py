@@ -187,6 +187,7 @@ def _collision_shim(
     opt__integrator: int,
     opt__sdf_initpoints: int,
     opt__sdf_iterations: int,
+    opt__solmix: int,
     opt__warn_overflow: int,
     # Data
     naccdmax: int,
@@ -357,6 +358,7 @@ def _collision_shim(
   _m.opt.integrator = opt__integrator
   _m.opt.sdf_initpoints = opt__sdf_initpoints
   _m.opt.sdf_iterations = opt__sdf_iterations
+  _m.opt.solmix = opt__solmix
   _m.opt.warn_overflow = opt__warn_overflow
   _m.pair_adhesion = pair_adhesion
   _m.pair_dim = pair_dim
@@ -699,6 +701,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.opt.integrator,
       m.opt._impl.sdf_initpoints,
       m.opt._impl.sdf_iterations,
+      m.opt.solmix,
       m.opt._impl.warn_overflow,
       d._impl.naccdmax,
       d._impl.naconmax,

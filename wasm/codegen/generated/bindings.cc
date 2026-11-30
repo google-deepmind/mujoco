@@ -4460,6 +4460,9 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjS_STATIC", mjS_STATIC)
     .value("mjS_ASLEEP", mjS_ASLEEP)
     .value("mjS_AWAKE", mjS_AWAKE);
+  enum_<mjtSolMix>("mjtSolMix")
+    .value("mjSOLMIX_AVERAGE", mjSOLMIX_AVERAGE)
+    .value("mjSOLMIX_SERIES", mjSOLMIX_SERIES);
   enum_<mjtSolver>("mjtSolver")
     .value("mjSOL_PGS", mjSOL_PGS)
     .value("mjSOL_CG", mjSOL_CG)
@@ -5551,6 +5554,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("sdf_initpoints", &MjOption::sdf_initpoints, &MjOption::set_sdf_initpoints)
     .property("sdf_iterations", &MjOption::sdf_iterations, &MjOption::set_sdf_iterations)
     .property("sleep_tolerance", &MjOption::sleep_tolerance, &MjOption::set_sleep_tolerance)
+    .property("solmix", &MjOption::solmix, &MjOption::set_solmix)
     .property("solver", &MjOption::solver, &MjOption::set_solver)
     .property("timestep", &MjOption::timestep, &MjOption::set_timestep)
     .property("tolerance", &MjOption::tolerance, &MjOption::set_tolerance)

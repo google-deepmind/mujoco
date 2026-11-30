@@ -107,6 +107,9 @@
          .. grid-item::
             :ref:`fricmix<option-fricmix>`
 
+         .. grid-item::
+            :ref:`solmix<option-solmix>`
+
 
       .. dropdown:: :ref:`flag<option-flag>` :octicon:`dot`
 

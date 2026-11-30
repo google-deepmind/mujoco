@@ -1287,6 +1287,7 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
   def primitive_narrowphase(
     # Model:
     opt_fricmix: int,
+    opt_solmix: int,
     geom_type: wp.array[int],
     geom_condim: wp.array[int],
     geom_dataid: wp.array2d[int],
@@ -1357,6 +1358,7 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
 
     _, margin, gap, condim, friction, solref, solreffriction, solimp, adhesion = contact_params(
       opt_fricmix,
+      opt_solmix,
       geom_condim,
       geom_priority,
       geom_solref,
@@ -1481,6 +1483,7 @@ def primitive_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_ta
     dim=d.naconmax,
     inputs=[
       m.opt.fricmix,
+      m.opt.solmix,
       m.geom_type,
       m.geom_condim,
       m.geom_dataid,
