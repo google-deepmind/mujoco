@@ -607,7 +607,7 @@ static int S3D(mjtNum lambda[4], mjtNum p_out[3], const mjtNum s1[3], const mjtN
   // find the smallest distance, and use the corresponding barycentric coordinates
   mjtNum dmin = mjMAX_LIMIT;
   int best_dim = 0;
-  mjtNum best_p[3];
+  mjtNum best_p[3] = {0, 0, 0};
 
   if (!comp1) {
     mjtNum lambda_2d[3], p_2d[3], x[3];
@@ -776,7 +776,7 @@ static int S2D(mjtNum lambda[3], mjtNum p_out[3], const mjtNum s1[3], const mjtN
   // find the smallest distance, and use the corresponding barycentric coordinates
   mjtNum dmin = mjMAX_LIMIT;
   int best_dim = 0;
-  mjtNum best_p[3];
+  mjtNum best_p[3] = {0, 0, 0};
 
   if (!comp1) {
     mjtNum lambda_1d[2], p_1d[3], x[3];
