@@ -79,6 +79,10 @@ Engine
 
 Deformables
 ^^^^^^^^^^^
+- :ref:`Passive<flex-contact-passive>` interpolated :ref:`flexes<deformable-flex>` are no longer reduced to
+  ``mjMAXCONPAIR`` (50) contacts per geom via farthest-point selection, preventing contact-set churn and resting jitter
+  when more than 50 surface vertices touch a geom (solver cost remains independent of contact count via aggregated
+  contact CSR).
 - :ref:`Passive<flex-contact-passive>` :ref:`flex<deformable-flex>` contacts now also handle collisions with moving
   and mocap rigid bodies (previously only flex-flex, self-collision, and static-geometry pairs took the passive path
   while moving-body pairs fell back to the constraint solver), scaling pair stiffness by the minimum participating

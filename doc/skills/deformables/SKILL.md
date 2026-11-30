@@ -375,8 +375,9 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
     defaults to `"auto"` (`sap` 1D/2D, `bvh` 3D); use `"none"` if non-folding,
     never `"narrow"` (`O(N^2)`). Interpolated self-collision skips same/adjacent
     cells (needs `cellcount >= 3`); self-collisions ignore `margin`/`gap`.
-    Interpolated flexes cap at 50 contacts/geom (`mjMAXCONPAIR`). Under heavy
-    indenters, use `solref` ~ `2*timestep` + `"0.9999 0.9999 0.001"` `solimp`.
+    Non-passive interpolated flexes cap at 50 contacts/geom (`mjMAXCONPAIR`);
+    passive flexes keep all contacts. Under heavy indenters, use `solref` ~
+    `2*timestep` + `"0.9999 0.9999 0.001"` `solimp`.
 -   **Solver contacts vs. `passive="true"` vs. `ipc`:**
     -   *Grasping / exact stiction / `condim="4"`/`"6"`:* Keep `passive="false"`
         with `<option cone="elliptic" impratio="10"/>` and `condim="4"`/`"6"

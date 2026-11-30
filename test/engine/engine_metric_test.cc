@@ -2088,7 +2088,7 @@ TEST_F(MetricTest, ContactAggregationEdgeCases) {
         "<body name=\"link0\" pos=\"0 0 0.125\">"
         "<inertial pos=\"0 0 0\" mass=\"0.01\" "
         "diaginertia=\"1e-3 1e-3 1e-3\"/>"
-        "<joint type=\"slide\" axis=\"0 0 1\" limited=\"true\" "
+        "<joint name=\"slide0\" type=\"slide\" axis=\"0 0 1\" limited=\"true\" "
         "range=\"-0.0001 0.0001\" damping=\"1\"/>";
     for (int k = 1; k < kLinks; k++) {
       std::string ks = std::to_string(k);
@@ -2111,9 +2111,11 @@ TEST_F(MetricTest, ContactAggregationEdgeCases) {
     MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
     ASSERT_THAT(m.get(), NotNull()) << error;
     MjDataPtr d_full = MakeData(m);
-    for (int s = 0; s < 5; s++) {
-      mj_step(m.get(), d_full.get());
-    }
+    // Activate the slide joint limit (nefc > 0) while keeping the end-effector
+    // box in contact with the pad so K_con couples all chain + pad DOFs.
+    int j_slide = mj_name2id(m.get(), mjOBJ_JOINT, "slide0");
+    ASSERT_GE(j_slide, 0);
+    d_full->qpos[m->jnt_qposadr[j_slide]] = -0.0002;
     d_full->maxuse_stack = 0;
     mj_forward(m.get(), d_full.get());
     ASSERT_GT(d_full->nefmconK, 0);

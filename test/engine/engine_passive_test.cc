@@ -5998,6 +5998,67 @@ TEST_F(ElasticityTest, InterpPassiveContactForceAndPin) {
   }
 }
 
+// Passive interpolated flexes with > mjMAXCONPAIR touching vertices keep all
+// contacts instead of farthest-point subsampling, so a resting block settles
+// without contact-set churn or velocity jitter.
+TEST_F(ElasticityTest, InterpPassiveContactNoJitterAboveMaxConPair) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002" solver="Newton"/>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1" condim="3"/>
+      <flexcomp name="b" type="grid" count="9 9 3" cellcount="2 2 1"
+                spacing="0.03 0.03 0.04" radius="0.005" dim="3" mass="1"
+                pos="0 0 0.0451" dof="trilinear">
+        <contact selfcollide="none" passive="true" condim="3"/>
+        <elasticity young="1e5" poisson="0.3" damping="0.002"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  constexpr int kBottomVerts = 9 * 9;
+  static_assert(kBottomVerts > mjMAXCONPAIR);
+  constexpr int kSteps = 600;
+  constexpr int kWindow = 100;
+
+  std::vector<int> prev_set;
+  int set_changes = 0;
+  double max_vrms = 0;
+  for (int s = 0; s < kSteps; s++) {
+    mj_step(m.get(), d.get());
+    if (s < kSteps - kWindow) {
+      continue;
+    }
+    std::vector<int> set;
+    for (int i = 0; i < d->ncon; i++) {
+      if (d->contact[i].exclude != 4) {
+        continue;
+      }
+      set.push_back(d->contact[i].vert[1] >= 0 ? d->contact[i].vert[1]
+                                               : d->contact[i].vert[0]);
+    }
+    EXPECT_EQ(static_cast<int>(set.size()), kBottomVerts);
+    std::sort(set.begin(), set.end());
+    if (!prev_set.empty() && set != prev_set) {
+      set_changes++;
+    }
+    prev_set = std::move(set);
+    double v2 = 0;
+    for (int i = 0; i < m->nv; i++) {
+      v2 += d->qvel[i] * d->qvel[i];
+    }
+    max_vrms = std::max(max_vrms, std::sqrt(v2 / m->nv));
+  }
+  EXPECT_EQ(set_changes, 0);
+  EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+  EXPECT_LT(max_vrms, MjTol(1e-7, 5e-4));
+}
+
 // Elastic and damping forces of an interpolated flex are internal: translating
 // the jointed parent that carries the pinned nodes (and, as their parent, all
 // free node bodies) moves the whole flex rigidly, so the passive force on the

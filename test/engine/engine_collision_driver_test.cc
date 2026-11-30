@@ -809,9 +809,12 @@ TEST_F(MjCollisionTest, MaxContact) {
 }
 
 // flex lying on a plane and on 16 spheres of the world body
-std::string FlexOnGeoms(const std::string& flex) {
+std::string FlexOnGeoms(const std::string& flex,
+                        const std::string& option = "") {
   return R"(
   <mujoco>
+    )" + option +
+         R"(
     <worldbody>
       <geom name="plane" type="plane" size="0 0 1" pos="0 0 .05"/>
       <replicate count="4" offset=".2 0 0">
@@ -923,6 +926,72 @@ TEST_F(MjCollisionTest, ReducibleFlexContactLimitIsPerGeom) {
     EXPECT_EQ(all.nplane, bvh.nplane) << attrib;
     EXPECT_EQ(all.ncon, bvh.ncon) << attrib;
   }
+}
+
+TEST_F(MjCollisionTest, PassiveInterpFlexContactsAreNotLimited) {
+  char error[1024];
+  // 15x15x2 trilinear passive flex: all 225 bottom vertices touch the plane
+  // (exceeding mjMAXCONPAIR = 50) and additional elements touch the spheres.
+  MjModelPtr m =
+      LoadModelFromString(FlexOnGeoms(R"(
+      <flexcomp name="box" type="grid" count="15 15 2" spacing=".05 .05 .05" dim="3"
+                pos="0 0 .078" radius=".005" mass="1" dof="trilinear">
+        <contact selfcollide="none" passive="true"/>
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>)",
+                                      R"(<option integrator="discrete"/>)"),
+                          error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_EQ(m->flex_rigid[0], 0);
+  ASSERT_NE(m->flex_interp[0], 0);
+  ASSERT_EQ(m->flex_passive[0], 1);
+
+  MjDataPtr d_bvh = MakeData(m);
+  FlexContacts bvh = CountFlexContacts(m.get(), d_bvh.get());
+
+  // All 225 bottom vertices touching the plane are kept (not capped at 50).
+  EXPECT_EQ(bvh.nplane, 15 * 15);
+  EXPECT_GT(bvh.nplane, mjMAXCONPAIR);
+  EXPECT_GT(bvh.ncon - bvh.nplane, 0);
+
+  // Midphase and all-to-all agree.
+  m->opt.disableflags |= mjDSBL_MIDPHASE;
+  MjDataPtr d_all = MakeData(m);
+  FlexContacts all = CountFlexContacts(m.get(), d_all.get());
+  EXPECT_EQ(all.nplane, bvh.nplane);
+  EXPECT_EQ(all.ncon, bvh.ncon);
+
+  // Flex-flex between a passive interpolated flex and a non-passive
+  // interpolated flex also keeps all contacts (> mjMAXCONPAIR).
+  static constexpr char flex_flex_xml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <flexcomp name="bot" type="grid" count="9 9 2" cellcount="1 1 1"
+                spacing=".04 .04 .04" dim="3" pos="0 0 .02" radius=".005"
+                mass="1" dof="trilinear">
+        <contact selfcollide="none" passive="true"/>
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+      <flexcomp name="top" type="grid" count="9 9 2" cellcount="1 1 1"
+                spacing=".04 .04 .04" dim="3" pos="0 0 .065" radius=".005"
+                mass="1" dof="trilinear">
+        <contact selfcollide="none" passive="false"/>
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m_ff = LoadModelFromString(flex_flex_xml, error, sizeof(error));
+  ASSERT_THAT(m_ff.get(), NotNull()) << error;
+  MjDataPtr d_ff_bvh = MakeData(m_ff);
+  mj_fwdPosition(m_ff.get(), d_ff_bvh.get());
+  EXPECT_GT(d_ff_bvh->ncon, mjMAXCONPAIR);
+
+  m_ff->opt.disableflags |= mjDSBL_MIDPHASE;
+  MjDataPtr d_ff_all = MakeData(m_ff);
+  mj_fwdPosition(m_ff.get(), d_ff_all.get());
+  EXPECT_EQ(d_ff_all->ncon, d_ff_bvh->ncon);
 }
 
 TEST_F(MjCollisionTest, Flex3DActiveLayersMidphaseDisabled) {
