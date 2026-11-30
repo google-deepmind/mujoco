@@ -110,10 +110,15 @@ MJAPI int mj_jacDifPair(const mjModel* m, const mjData* d, int* chain,
                         mjtNum* jac1r, mjtNum* jac2r, mjtNum* jacdifr,
                         int issparse, int flg_skipcommon);
 
+// sort dynamic welded bodies by tree_dofadr and merge duplicates (summing weights when non-NULL);
+// return unique count if all distinct welded bodies lie in distinct trees and fit in maxn, else -1
+int mj_jacDisjointBodies(const mjModel* m, int n, const int* body, const mjtNum* weight,
+                         int* out_bw, mjtNum* out_w, int maxn);
+
 // dense or sparse weighted sum of multiple body Jacobians at same point
-int mj_jacSum(const mjModel* m, mjData* d, int* chain,
-              int n, const int* body, const mjtNum* weight,
-              const mjtNum point[3], mjtNum* jacp, mjtNum* jacr, int flg_rot);
+MJAPI int mj_jacSum(const mjModel* m, mjData* d, int* chain,
+                    int n, const int* body, const mjtNum* weight,
+                    const mjtNum point[3], mjtNum* jacp, mjtNum* jacr, int flg_rot);
 
 // compute bodies and weights of one side of a contact, return number of bodies
 //   the weights interpolate the side at the contact point; weight can be NULL

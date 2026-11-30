@@ -1597,5 +1597,179 @@ TEST_F(FlexGatherStateTest, GatherScatterCellInterpolated) {
   }
 }
 
+// Verify sparse mj_jacSum disjoint-tree fast path and same-tree fallback match
+// dense mj_jacSum across simple sliders (including rotated), free bodies,
+// articulated chains, duplicate welded bodies, zero weights, and flg_rot.
+TEST_F(JacobianTest, JacSumSparseMatchesDense) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="static_b" pos="0.1 0.2 0.3">
+        <geom size="0.05"/>
+      </body>
+      <body name="slider_rot" pos="0.2 0.1 0.4" euler="15 25 35">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <geom size="0.05"/>
+      </body>
+      <body name="slider_2" pos="-0.2 0.3 0.2">
+        <joint type="slide" axis="0 0 1"/>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size="0.05"/>
+      </body>
+      <body name="free_b" pos="0.3 -0.2 0.5">
+        <freejoint name="free_j"/>
+        <geom size="0.05"/>
+      </body>
+      <body name="arm_root" pos="-0.3 -0.1 0.6">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02"/>
+        <body name="arm_child" pos="0.2 0 0">
+          <joint type="hinge" axis="0 0 1"/>
+          <geom type="capsule" fromto="0 0 0 0 0.2 0" size="0.02"/>
+          <body name="arm_welded" pos="0 0.1 0">
+            <geom size="0.02"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  for (int i = 0; i < m->nq; i++) {
+    d->qpos[i] += 0.1 * ((i % 5) - 2);
+  }
+  int j_free = mj_name2id(m.get(), mjOBJ_JOINT, "free_j");
+  ASSERT_GE(j_free, 0);
+  mju_normalize4(d->qpos + m->jnt_qposadr[j_free] + 3);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+
+  int b_static = mj_name2id(m.get(), mjOBJ_BODY, "static_b");
+  int b_srot = mj_name2id(m.get(), mjOBJ_BODY, "slider_rot");
+  int b_s2 = mj_name2id(m.get(), mjOBJ_BODY, "slider_2");
+  int b_free = mj_name2id(m.get(), mjOBJ_BODY, "free_b");
+  int b_arm0 = mj_name2id(m.get(), mjOBJ_BODY, "arm_root");
+  int b_arm1 = mj_name2id(m.get(), mjOBJ_BODY, "arm_child");
+  int b_armw = mj_name2id(m.get(), mjOBJ_BODY, "arm_welded");
+  ASSERT_EQ(m->body_simple[b_srot], 2);
+  ASSERT_EQ(m->body_simple[b_s2], 2);
+  ASSERT_EQ(m->body_simple[b_free], 1);
+  ASSERT_EQ(m->body_simple[b_arm1], 0);
+
+  struct Case {
+    std::vector<int> bodies;
+    std::vector<mjtNum> weights;
+  };
+  const std::vector<Case> cases = {
+      // Unsorted disjoint trees: sliders + free + articulated + static + zero w
+      {{b_armw, b_free, b_static, b_srot, b_s2}, {0.4, -1.0, 0.5, 0.6, 0.0}},
+      // Duplicate welded bodies (arm_child and arm_welded share body_weldid)
+      {{b_srot, b_arm1, b_armw, b_srot}, {0.3, 0.25, -0.75, 0.2}},
+      // Same-tree fallback (arm_root and arm_child are distinct welded bodies
+      // in one tree)
+      {{b_arm0, b_srot, b_arm1, b_free}, {0.5, 0.3, -0.8, 1.0}},
+      // Static-only bodies
+      {{0, b_static}, {-1.0, 1.0}},
+  };
+
+  int nv = m->nv;
+  const mjtNum point[3] = {0.12, -0.08, 0.35};
+  for (const Case& tc : cases) {
+    for (int flg_rot : {0, 1}) {
+      // Sparse
+      m->opt.jacobian = mjJAC_SPARSE;
+      std::vector<int> chain(nv, -1);
+      std::vector<mjtNum> jp_s(3 * nv, 0), jr_s(3 * nv, 0);
+      int NV = mj_jacSum(m.get(), d.get(), chain.data(),
+                         static_cast<int>(tc.bodies.size()), tc.bodies.data(),
+                         tc.weights.data(), point, jp_s.data(),
+                         flg_rot ? jr_s.data() : nullptr, flg_rot);
+      for (int k = 1; k < NV; k++) {
+        EXPECT_GT(chain[k], chain[k - 1]);
+      }
+
+      // Dense reference
+      m->opt.jacobian = mjJAC_DENSE;
+      std::vector<mjtNum> jp_d(3 * nv, 0), jr_d(3 * nv, 0);
+      mj_jacSum(m.get(), d.get(), nullptr, static_cast<int>(tc.bodies.size()),
+                tc.bodies.data(), tc.weights.data(), point, jp_d.data(),
+                flg_rot ? jr_d.data() : nullptr, flg_rot);
+
+      std::vector<mjtNum> jp_exp(3 * nv, 0), jr_exp(3 * nv, 0);
+      for (int k = 0; k < NV; k++) {
+        for (int r = 0; r < 3; r++) {
+          jp_exp[r * nv + chain[k]] = jp_s[r * NV + k];
+          if (flg_rot) {
+            jr_exp[r * nv + chain[k]] = jr_s[r * NV + k];
+          }
+        }
+      }
+      EXPECT_THAT(jp_exp, Pointwise(MjNear(1e-12, 1e-5), jp_d));
+      if (flg_rot) {
+        EXPECT_THAT(jr_exp, Pointwise(MjNear(1e-12, 1e-5), jr_d));
+      }
+    }
+  }
+
+  // Exercise the raised 2*mjMAXFLEXINTERPW fast-path cap (n = 150 > 128) and
+  // fallback above the cap (n = 210 > 2*mjMAXFLEXINTERPW).
+  {
+    constexpr int kBodies = 210;
+    std::string big_xml = "<mujoco><worldbody>";
+    for (int i = 0; i < kBodies; i++) {
+      std::string s = std::to_string(i);
+      big_xml += "<body name=\"b" + s + "\" pos=\"" + std::to_string(0.05 * i) +
+                 " 0 0.1\">"
+                 "<joint type=\"slide\" axis=\"1 0 0\"/>"
+                 "<joint type=\"slide\" axis=\"0 1 0\"/>"
+                 "<geom size=\"0.01\"/></body>";
+    }
+    big_xml += "</worldbody></mujoco>";
+    MjModelPtr bm = LoadModelFromString(big_xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(bm.get(), NotNull()) << error;
+    MjDataPtr bd = MakeData(bm);
+    mj_kinematics(bm.get(), bd.get());
+    mj_comPos(bm.get(), bd.get());
+
+    for (int count : {150, kBodies}) {
+      std::vector<int> bodies(count);
+      std::vector<mjtNum> weights(count);
+      // Reverse order to exercise sorting across all trees.
+      for (int i = 0; i < count; i++) {
+        bodies[i] = count - i;
+        weights[i] = (i % 2 == 0 ? 1.0 : -1.0) * (0.1 + 0.01 * (i % 13));
+      }
+      int bnv = bm->nv;
+      bm->opt.jacobian = mjJAC_SPARSE;
+      std::vector<int> chain(bnv, -1);
+      std::vector<mjtNum> jp_s(3 * bnv, 0);
+      int NV =
+          mj_jacSum(bm.get(), bd.get(), chain.data(), count, bodies.data(),
+                    weights.data(), point, jp_s.data(), nullptr, /*flg_rot=*/0);
+      EXPECT_EQ(NV, 2 * count);
+      for (int k = 1; k < NV; k++) {
+        EXPECT_GT(chain[k], chain[k - 1]);
+      }
+
+      bm->opt.jacobian = mjJAC_DENSE;
+      std::vector<mjtNum> jp_d(3 * bnv, 0);
+      mj_jacSum(bm.get(), bd.get(), nullptr, count, bodies.data(),
+                weights.data(), point, jp_d.data(), nullptr, /*flg_rot=*/0);
+      std::vector<mjtNum> jp_exp(3 * bnv, 0);
+      for (int k = 0; k < NV; k++) {
+        for (int r = 0; r < 3; r++) {
+          jp_exp[r * bnv + chain[k]] = jp_s[r * NV + k];
+        }
+      }
+      EXPECT_THAT(jp_exp, Pointwise(MjNear(1e-12, 1e-5), jp_d));
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

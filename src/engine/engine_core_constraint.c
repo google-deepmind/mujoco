@@ -1471,7 +1471,11 @@ static inline int contactSingleBody(const mjModel* m, const mjContact* con, int 
 }
 
 
-// compute Jacobian for contact, return number of DOFs affected
+static inline int contactPairNnz(const mjModel* m, int b1, int b2);
+static int mj_jacSumCount(const mjModel* m, mjData* d, int* chain, int n, const int* body);
+
+
+// compute Jacobian for contact (or count NV only when jacdifp == NULL), return number of DOFs
 int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, int dim,
                        mjtNum* jacdifp, mjtNum* jacdifr,
                        mjtNum* jac1p, mjtNum* jac2p,
@@ -1482,6 +1486,9 @@ int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, int di
     // no relative dofs: return 0
     if (noDofs(m, body, 2)) {
       return 0;
+    }
+    if (!jacdifp) {
+      return mj_isSparse(m) ? contactPairNnz(m, body[0], body[1]) : m->nv;
     }
 
     // compute Jacobian differences, skipping common DOFs
@@ -1499,13 +1506,18 @@ int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, int di
     // get bodies and weights, negative sign for first side of contact
     int bid[2*mjMAXFLEXINTERPW];
     mjtNum bweight[2*mjMAXFLEXINTERPW];
-    int nb = mj_contactBodyWeight(m, d, con, 0, bid, bweight);
-    mju_scl(bweight, bweight, -1, nb);
-    nb += mj_contactBodyWeight(m, d, con, 1, bid+nb, bweight+nb);
+    int nb = mj_contactBodyWeight(m, d, con, 0, bid, jacdifp ? bweight : NULL);
+    if (jacdifp) {
+      mju_scl(bweight, bweight, -1, nb);
+    }
+    nb += mj_contactBodyWeight(m, d, con, 1, bid+nb, jacdifp ? bweight+nb : NULL);
 
     // no relative dofs: return 0
-    if (noDofs(m, bid, nb)) {
+    if (!nb || noDofs(m, bid, nb)) {
       return 0;
+    }
+    if (!jacdifp) {
+      return mj_isSparse(m) ? mj_jacSumCount(m, d, chain, nb, bid) : m->nv;
     }
 
     // combine weighted Jacobians
@@ -3224,6 +3236,21 @@ void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR) {
 // count the non-zero columns of the Jacobian returned by mj_jacSum
 static int mj_jacSumCount(const mjModel* m, mjData* d, int* chain,
                           int n, const int* body) {
+  if (n <= 0) {
+    return 0;
+  }
+
+  // fast path when all dynamic welded bodies lie in distinct kinematic trees
+  int dyn_bw[2*mjMAXFLEXINTERPW];
+  int u = mj_jacDisjointBodies(m, n, body, NULL, dyn_bw, NULL, 2*mjMAXFLEXINTERPW);
+  if (u >= 0) {
+    int NV = 0;
+    for (int i=0; i < u; i++) {
+      NV += contactSideNnz(m, dyn_bw[i]);
+    }
+    return NV;
+  }
+
   int nv = m->nv, NV;
 
   mj_markStack(d);
