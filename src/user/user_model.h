@@ -174,6 +174,7 @@ class mjCModel : public mjCModel_, private mjSpec {
   friend class mjCFrame;
   friend class mjCJoint;
   friend class mjCEquality;
+  friend class mjCPair;
   friend class mjCMesh;
   friend class mjCSkin;
   friend class mjCSite;

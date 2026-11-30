@@ -504,6 +504,9 @@ typedef struct mjOption_ {        // physics options
   // sdf collision settings
   int sdf_initpoints;             // number of starting points for gradient descent
   int sdf_iterations;             // max number of iterations for gradient descent
+
+  // contact mixing settings
+  int fricmix;                    // friction mixing rule for contact pairs (mjtFricMix)
 } mjOption;
 typedef struct mjVisual_ {        // visualization options
   struct {                        // global parameters
@@ -3006,6 +3009,11 @@ typedef enum mjtFlexSelf {        // mode for flex selfcollide
   mjFLEXSELF_SAP,                 // use SAP in midphase
   mjFLEXSELF_AUTO                 // choose between BVH and SAP automatically
 } mjtFlexSelf;
+typedef enum mjtFricMix {         // friction mixing rule for contact pairs
+  mjFRICMIX_MAX       = 0,        // maximum: max(f1, f2)
+  mjFRICMIX_GEOMETRIC,            // geometric mean: sqrt(f1 * f2)
+  mjFRICMIX_MIN                   // minimum: min(f1, f2)
+} mjtFricMix;
 typedef enum mjtSDFType {         // signed distance function (SDF) type
   mjSDFTYPE_SINGLE    = 0,        // single SDF
   mjSDFTYPE_INTERSECTION,         // max(A, B)

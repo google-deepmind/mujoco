@@ -540,6 +540,16 @@ ENUMS: Mapping[str, EnumDecl] = dict([
              ('mjFLEXSELF_AUTO', 4),
          ]),
      )),
+    ('mjtFricMix',
+     EnumDecl(
+         name='mjtFricMix',
+         declname='enum mjtFricMix',
+         values=dict([
+             ('mjFRICMIX_MAX', 0),
+             ('mjFRICMIX_GEOMETRIC', 1),
+             ('mjFRICMIX_MIN', 2),
+         ]),
+     )),
     ('mjtSDFType',
      EnumDecl(
          name='mjtSDFType',

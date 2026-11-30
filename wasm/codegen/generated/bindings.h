@@ -846,6 +846,12 @@ struct MjOption {
   void set_sdf_iterations(int value) {
     ptr_->sdf_iterations = value;
   }
+  int fricmix() const {
+    return ptr_->fricmix;
+  }
+  void set_fricmix(int value) {
+    ptr_->fricmix = value;
+  }
 
  private:
   mjOption* ptr_;

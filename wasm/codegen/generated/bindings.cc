@@ -4144,6 +4144,10 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   enum_<mjtFramebuffer>("mjtFramebuffer")
     .value("mjFB_WINDOW", mjFB_WINDOW)
     .value("mjFB_OFFSCREEN", mjFB_OFFSCREEN);
+  enum_<mjtFricMix>("mjtFricMix")
+    .value("mjFRICMIX_MAX", mjFRICMIX_MAX)
+    .value("mjFRICMIX_GEOMETRIC", mjFRICMIX_GEOMETRIC)
+    .value("mjFRICMIX_MIN", mjFRICMIX_MIN);
   enum_<mjtGain>("mjtGain")
     .value("mjGAIN_FIXED", mjGAIN_FIXED)
     .value("mjGAIN_AFFINE", mjGAIN_AFFINE)
@@ -5529,6 +5533,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("disableactuator", &MjOption::disableactuator, &MjOption::set_disableactuator)
     .property("disableflags", &MjOption::disableflags, &MjOption::set_disableflags)
     .property("enableflags", &MjOption::enableflags, &MjOption::set_enableflags)
+    .property("fricmix", &MjOption::fricmix, &MjOption::set_fricmix)
     .property("gravity", &MjOption::gravity)
     .property("impratio", &MjOption::impratio, &MjOption::set_impratio)
     .property("integrator", &MjOption::integrator, &MjOption::set_integrator)

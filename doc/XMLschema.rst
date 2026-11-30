@@ -104,6 +104,9 @@
          .. grid-item::
             :ref:`actuatorgroupdisable<option-actuatorgroupdisable>`
 
+         .. grid-item::
+            :ref:`fricmix<option-fricmix>`
+
 
       .. dropdown:: :ref:`flag<option-flag>` :octicon:`dot`
 

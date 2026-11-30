@@ -158,10 +158,34 @@ static int arenaAllocEfc(const mjModel* m, mjData* d) {
   return 1;
 }
 
+
+// mix 3D contact friction according to fricmix rule
+void mj_mixFriction(mjtNum fri[3], const mjtNum friction1[3], const mjtNum friction2[3],
+                    int fricmix) {
+  for (int i=0; i < 3; i++) {
+    switch ((mjtFricMix) fricmix) {
+    case mjFRICMIX_MAX:
+    default:
+      fri[i] = mju_max(friction1[i], friction2[i]);
+      break;
+    case mjFRICMIX_GEOMETRIC: {
+      mjtNum fri1 = friction1[i] > 0 ? friction1[i] : 0;
+      mjtNum fri2 = friction2[i] > 0 ? friction2[i] : 0;
+      fri[i] = mju_sqrt(fri1*fri2);
+      break;
+    }
+    case mjFRICMIX_MIN:
+      fri[i] = mju_min(friction1[i], friction2[i]);
+      break;
+    }
+  }
+}
+
+
 // compute contact condim, solref, solimp, friction, adhesion
 void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* solimp,
                      mjtNum* friction, mjtNum* adhesion, int g1, int g2, int f1, int f2) {
-  mjtNum fri[3];
+  mjtNum fri[3] = {0, 0, 0};
 
   // get parameters from geom1 or flex1
   int priority1 =           (f1 < 0) ? m->geom_priority[g1]     : m->flex_priority[f1];
@@ -222,10 +246,8 @@ void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* soli
       solimp[i] = 0.5*(solimp1[i] + solimp2[i]);
     }
 
-    // friction: max
-    for (int i=0; i < 3; i++) {
-      fri[i] = mju_max(friction1[i], friction2[i]);
-    }
+    // friction: mix according to fricmix
+    mj_mixFriction(fri, friction1, friction2, m->opt.fricmix);
   }
 
   // unpack 5D friction

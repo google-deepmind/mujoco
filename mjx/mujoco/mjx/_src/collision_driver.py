@@ -72,6 +72,7 @@ from mujoco.mjx._src.types import Contact
 from mujoco.mjx._src.types import Data
 from mujoco.mjx._src.types import DataJAX
 from mujoco.mjx._src.types import DisableBit
+from mujoco.mjx._src.types import FricMix
 from mujoco.mjx._src.types import GeomType
 from mujoco.mjx._src.types import Impl
 from mujoco.mjx._src.types import Model
@@ -283,8 +284,17 @@ def _contact_groups(m: Model, d: Data) -> Dict[FunctionKey, Contact]:
     if geom1.size > 0 and geom2.size > 0:
       # other contacts get their params from geom fields
       margin = m.geom_margin[geom1] + m.geom_margin[geom2]
-      # friction: max
-      friction = jp.maximum(m.geom_friction[geom1], m.geom_friction[geom2])
+      # friction: mix according to opt.fricmix
+      f1, f2 = m.geom_friction[geom1], m.geom_friction[geom2]
+      if m.opt.fricmix == FricMix.GEOMETRIC:
+        prod = jp.maximum(f1, 0.0) * jp.maximum(f2, 0.0)
+        friction = jp.where(
+            prod > 0.0, jp.sqrt(jp.where(prod > 0.0, prod, 1.0)), 0.0
+        )
+      elif m.opt.fricmix == FricMix.MIN:
+        friction = jp.minimum(f1, f2)
+      else:
+        friction = jp.maximum(f1, f2)
       solref1, solref2 = m.geom_solref[geom1], m.geom_solref[geom2]
       # reference standard: average
       solref_standard = 0.5 * (solref1 + solref2)

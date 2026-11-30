@@ -23,7 +23,6 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
-
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -558,6 +557,7 @@ def _forward_shim(
     opt__deterministic: int,
     opt__disableflags: int,
     opt__enableflags: int,
+    opt__fricmix: int,
     opt__graph_conditional: bool,
     opt__gravity: wp.array[wp.vec3],
     opt__impratio_invsqrt: wp.array[float],
@@ -1186,6 +1186,7 @@ def _forward_shim(
   _m.opt.deterministic = opt__deterministic
   _m.opt.disableflags = opt__disableflags
   _m.opt.enableflags = opt__enableflags
+  _m.opt.fricmix = opt__fricmix
   _m.opt.graph_conditional = opt__graph_conditional
   _m.opt.gravity = opt__gravity
   _m.opt.impratio_invsqrt = opt__impratio_invsqrt
@@ -2884,6 +2885,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.opt._impl.deterministic,
       m.opt.disableflags,
       m.opt.enableflags,
+      m.opt.fricmix,
       m.opt._impl.graph_conditional,
       m.opt.gravity,
       m.opt._impl.impratio_invsqrt,
@@ -3829,6 +3831,7 @@ def _step_shim(
     opt__deterministic: int,
     opt__disableflags: int,
     opt__enableflags: int,
+    opt__fricmix: int,
     opt__graph_conditional: bool,
     opt__gravity: wp.array[wp.vec3],
     opt__impratio_invsqrt: wp.array[float],
@@ -4470,6 +4473,7 @@ def _step_shim(
   _m.opt.deterministic = opt__deterministic
   _m.opt.disableflags = opt__disableflags
   _m.opt.enableflags = opt__enableflags
+  _m.opt.fricmix = opt__fricmix
   _m.opt.graph_conditional = opt__graph_conditional
   _m.opt.gravity = opt__gravity
   _m.opt.impratio_invsqrt = opt__impratio_invsqrt
@@ -6212,6 +6216,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.opt._impl.deterministic,
       m.opt.disableflags,
       m.opt.enableflags,
+      m.opt.fricmix,
       m.opt._impl.graph_conditional,
       m.opt.gravity,
       m.opt._impl.impratio_invsqrt,

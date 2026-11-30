@@ -80,6 +80,7 @@
         <attribute name="sdf_iterations" type="int" default="10" conflict_allowed="true" conflict_behavior="max"/>
         <attribute name="sdf_initpoints" type="int" default="40" conflict_allowed="true" conflict_behavior="max"/>
         <attribute name="actuatorgroupdisable" type="array" array_type="int"/>
+        <attribute name="fricmix" type="keyword" valid_values="max geometric min" default="max"/>
       </attributes>
       <children>
         <element name="flag">

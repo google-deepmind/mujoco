@@ -83,6 +83,7 @@ static const mjXDefaultEntry kDefaults_mjOption[] = {
   {"ccd_iterations", (int)offsetof(mjOption, ccd_iterations), 2, 1, 1, 0, {35.0}},
   {"sdf_iterations", (int)offsetof(mjOption, sdf_iterations), 2, 1, 1, 0, {10.0}},
   {"sdf_initpoints", (int)offsetof(mjOption, sdf_initpoints), 2, 1, 1, 0, {40.0}},
+  {"fricmix", (int)offsetof(mjOption, fricmix), 2, 1, 1, 0, {(double)mjFRICMIX_MAX}},
 };
 
 static const mjXDefaultEntry kDefaults_mjSpec[] = {

@@ -495,6 +495,14 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="kw_fricmix">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="max"/>
+      <xs:enumeration value="geometric"/>
+      <xs:enumeration value="min"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="kw_elastic2d">
     <xs:restriction base="xs:string">
       <xs:enumeration value="none"/>
@@ -799,6 +807,7 @@
         <xs:documentation>bits of disableactuator</xs:documentation>
       </xs:annotation>
     </xs:attribute>
+    <xs:attribute name="fricmix" type="kw_fricmix" default="max"/>
   </xs:complexType>
 
   <xs:complexType name="size">

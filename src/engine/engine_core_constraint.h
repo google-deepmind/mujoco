@@ -51,9 +51,14 @@ void mj_assignFriction(const mjModel* m, mjtNum* target, const mjtNum* source);
 // assign/override geom margin
 mjtNum mj_assignMargin(const mjModel* m, mjtNum source);
 
+// mix 3D contact friction according to fricmix rule
+void mj_mixFriction(mjtNum fri[3], const mjtNum friction1[3], const mjtNum friction2[3],
+                    int fricmix);
+
 // compute contact condim, solref, solimp, friction, adhesion
-void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* solimp,
-                     mjtNum* friction, mjtNum* adhesion, int g1, int g2, int f1, int f2);
+MJAPI void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref,
+                           mjtNum* solimp, mjtNum* friction, mjtNum* adhesion,
+                           int g1, int g2, int f1, int f2);
 
 // add contact to d->contact list; return 0 if success; 1 if buffer full
 MJAPI int mj_addContact(const mjModel* m, mjData* d, const mjContact* con);

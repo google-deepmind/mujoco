@@ -367,6 +367,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=ValueType(name='int'),
                  doc='max number of iterations for gradient descent',
              ),
+             StructFieldDecl(
+                 name='fricmix',
+                 type=ValueType(name='int'),
+                 doc='friction mixing rule for contact pairs (mjtFricMix)',
+             ),
          ),
      )),
     ('mjVisual',

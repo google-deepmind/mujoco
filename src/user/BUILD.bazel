@@ -65,6 +65,7 @@ cc_library(
         "@marchingcubecpp",
         "//:libmujoco_hdrs",
         "//src/cc:array_safety",
+        "//src/engine:engine_core",
         "//src/engine:engine_core_util",
         "//src/engine:engine_crossplatform",
         "//src/engine:engine_forward",

@@ -499,6 +499,9 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
    * - :ref:`Condim <coContact>`
      - All
      - 1, 3, 4, 6 (1 is not supported with ``ELLIPTIC``)
+   * - :ref:`Friction mixing <option-fricmix>`
+     - All
+     - All
    * - :ref:`Solver <mjtSolver>`
      - All except ``PGS``, ``noslip``
      - ``CG``, ``NEWTON``

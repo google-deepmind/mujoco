@@ -1109,5 +1109,90 @@ class TopKContactTest(absltest.TestCase):
     self.assertTrue((dx_top_k._impl.contact.dist < 0).all())
 
 
+class FricMixCollisionTest(parameterized.TestCase):
+  """Tests global option.fricmix for the MJX-JAX collision driver."""
+
+  @parameterized.parameters('max', 'geometric', 'min')
+  def test_collision_fricmix(self, fricmix):
+    xml = f"""
+      <mujoco>
+        <option fricmix="{fricmix}"/>
+        <worldbody>
+          <geom name="ground" type="plane" size="10 10 .01" friction="0.16 0.04 0.01"/>
+          <body pos="0 0 0.09">
+            <freejoint/>
+            <geom name="eq" size="0.1" friction="0.64 0.16 0.09"/>
+          </body>
+          <body pos="5 0 0.09">
+            <freejoint/>
+            <geom name="prio" size="0.1" priority="1" friction="0.64 0.16 0.09"/>
+          </body>
+          <body pos="10 0 0.09">
+            <freejoint/>
+            <geom name="pair_sph" size="0.1" friction="0.64 0.16 0.09"/>
+          </body>
+        </worldbody>
+        <contact>
+          <pair geom1="ground" geom2="pair_sph" friction="0.9 0.9 0.3 0.2 0.2"/>
+        </contact>
+      </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    dx = jax.jit(mjx.kinematics)(mx, dx)
+    dx = jax.jit(mjx.collision)(mx, dx)
+
+    c_mj = {
+        tuple(sorted(d.contact.geom[i])): d.contact.friction[i]
+        for i in range(d.ncon)
+    }
+    c_mjx = {
+        tuple(sorted(np.asarray(dx._impl.contact.geom[i]))): np.asarray(
+            dx._impl.contact.friction[i]
+        )
+        for i in range(len(dx._impl.contact.dist))
+    }
+    for key, f_mj in c_mj.items():
+      np.testing.assert_allclose(c_mjx[key], f_mj, rtol=1e-5, atol=1e-5)
+
+  def test_geometric_zero_friction_grad(self):
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option fricmix="geometric"/>
+        <worldbody>
+          <geom name="g1" type="plane" size="2 2 .01" friction="0.16 0.0 0.01"/>
+          <body pos="0 0 0.09">
+            <freejoint/>
+            <geom name="g2" size="0.1" friction="0.64 0.16 0.0"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    mx = mjx.put_model(m)
+    dx = jax.jit(mjx.kinematics)(mx, mjx.put_data(m, d))
+
+    def friction_sum(geom_friction):
+      c = mjx.collision(
+          mx.replace(geom_friction=geom_friction), dx
+      )._impl.contact
+      return jp.sum(c.friction[0, :3])
+
+    grad = np.asarray(jax.grad(friction_sum)(mx.geom_friction))
+    self.assertTrue(np.all(np.isfinite(grad)))
+    # Sliding friction appears twice in 5D contact friction:
+    # 2 * d/df sqrt(f1 * f2).
+    np.testing.assert_allclose(grad[0, 0], 2.0, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(grad[1, 0], 0.5, rtol=1e-5, atol=1e-5)
+    # zero torsional component (f1[1] == 0) has finite zero gradient
+    np.testing.assert_allclose(grad[:, 1], 0.0, atol=1e-6)
+    # zero rolling component (not included in :3 sum) is finite 0
+    np.testing.assert_allclose(grad[:, 2], 0.0, atol=1e-6)
+
+
 if __name__ == '__main__':
   absltest.main()

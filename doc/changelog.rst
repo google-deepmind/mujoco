@@ -53,6 +53,8 @@ Engine
   `1949 <https://github.com/google-deepmind/mujoco_warp/issues/1949>`__ and pull requests
   `1950 <https://github.com/google-deepmind/mujoco_warp/pull/1950>`__ (:github:user:`YannBerthelot`) and
   `1989 <https://github.com/google-deepmind/mujoco_warp/pull/1989>`__ (:github:user:`etaoxing`).
+- Added a :ref:`fricmix<option-fricmix>` attribute to :ref:`option<option>` (``mjOption.fricmix``, :ref:`mjtFricMix`)
+  to select the pairwise contact friction mixing rule (``max``, ``geometric``, or ``min``; default ``max``).
 
 Deformables
 ^^^^^^^^^^^

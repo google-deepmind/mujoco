@@ -193,6 +193,20 @@ class ConeType(enum.IntEnum):
   ELLIPTIC = mujoco.mjtCone.mjCONE_ELLIPTIC  # pyrefly: ignore[bad-assignment]
 
 
+class FricMix(enum.IntEnum):
+  """Friction mixing mode for equal-priority contacts.
+
+  Attributes:
+    MAX: element-wise maximum
+    GEOMETRIC: element-wise geometric mean
+    MIN: element-wise minimum
+  """
+
+  MAX = mujoco.mjtFricMix.mjFRICMIX_MAX  # pyrefly: ignore[bad-assignment]
+  GEOMETRIC = mujoco.mjtFricMix.mjFRICMIX_GEOMETRIC  # pyrefly: ignore[bad-assignment]
+  MIN = mujoco.mjtFricMix.mjFRICMIX_MIN  # pyrefly: ignore[bad-assignment]
+
+
 class JacobianType(enum.IntEnum):
   """Type of constraint Jacobian.
 
@@ -516,6 +530,7 @@ class Option(PyTreeNode):
   wind: jax.Array
   jacobian: JacobianType
   cone: ConeType
+  fricmix: FricMix
   disableflags: DisableBit
   enableflags: int
   integrator: IntegratorType

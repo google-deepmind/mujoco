@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -4163,6 +4164,98 @@ TEST_F(MujocoTest, AddTreeObjectsAttachByReferenceSkipsFastPath) {
   mj_deleteSpec(leaf);
   mj_deleteSpec(child);
   mj_deleteSpec(parent);
+}
+
+TEST_F(UserObjectsTest, FricMixSpecDefaultsCopyPairAndValidation) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option fricmix="geometric"/>
+    <worldbody>
+      <geom name="g1" size=".1" friction="0.16 0.04 0.01" priority="1"/>
+      <geom name="g2" size=".1" friction="0.64 0.16 0.09"/>
+      <geom name="g3" size=".1" friction="0.16 0.04 0.01"/>
+    </worldbody>
+    <contact>
+      <pair geom1="g1" geom2="g2"/>
+      <pair geom1="g2" geom2="g3"/>
+      <pair geom1="g1" geom2="g3" friction="0.5 0.5 0.02 0.005 0.005"/>
+    </contact>
+  </mujoco>
+  )";
+  mjSpec* def_spec = mj_makeSpec();
+  EXPECT_EQ(def_spec->option.fricmix, mjFRICMIX_MAX);
+  mj_deleteSpec(def_spec);
+
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  EXPECT_EQ(spec->option.fricmix, mjFRICMIX_GEOMETRIC);
+
+  int pair_idx = 0;
+  for (mjsElement* el = mjs_firstElement(spec, mjOBJ_PAIR); el;
+       el = mjs_nextElement(spec, el)) {
+    if (pair_idx++ < 2) {
+      mjs_asPair(el)->friction[0] = std::numeric_limits<double>::quiet_NaN();
+    }
+  }
+
+  mjSpec* copy = mj_copySpec(spec);
+  ASSERT_THAT(copy, NotNull());
+  EXPECT_EQ(copy->option.fricmix, mjFRICMIX_GEOMETRIC);
+  mjsGeom* g1 = mjs_asGeom(mjs_findElement(copy, mjOBJ_GEOM, "g1"));
+  ASSERT_THAT(g1, NotNull());
+
+  MjModelPtr m(mj_compile(copy, nullptr));
+  ASSERT_THAT(m.get(), NotNull()) << mjs_getError(copy);
+  EXPECT_EQ(m->opt.fricmix, mjFRICMIX_GEOMETRIC);
+  // pair 0: priority wins -> 0.16; pair 1: geometric(0.64, 0.16) -> 0.32; pair
+  // 2: explicit
+  EXPECT_MJTNUM_EQ(m->pair_friction[5 * 0 + 0], 0.16);
+  EXPECT_MJTNUM_EQ(m->pair_friction[5 * 1 + 0], 0.32);
+  EXPECT_MJTNUM_EQ(m->pair_friction[5 * 2 + 0], 0.5);
+
+  // mutating spec option updates compiled mjCPair mixing
+  copy->option.fricmix = mjFRICMIX_MIN;
+  MjModelPtr m_min(mj_compile(copy, nullptr));
+  ASSERT_THAT(m_min.get(), NotNull()) << mjs_getError(copy);
+  EXPECT_EQ(m_min->opt.fricmix, mjFRICMIX_MIN);
+  EXPECT_MJTNUM_EQ(m_min->pair_friction[5 * 1 + 0], 0.16);
+
+  // negative friction clamps safely under GEOMETRIC, equal priority
+  copy->option.fricmix = mjFRICMIX_GEOMETRIC;
+  g1->priority = 0;
+  g1->friction[0] = -0.25;
+  MjModelPtr m_clamp(mj_compile(copy, nullptr));
+  ASSERT_THAT(m_clamp.get(), NotNull()) << mjs_getError(copy);
+  EXPECT_MJTNUM_EQ(m_clamp->pair_friction[0], 0.0);
+
+  // out-of-range spec.option.fricmix rejected at compile
+  copy->option.fricmix = 99;
+  EXPECT_THAT(mj_compile(copy, nullptr), IsNull());
+  EXPECT_THAT(mjs_getError(copy), HasSubstr("opt.fricmix"));
+
+  // invalid XML keywords and removed geom/flex attributes rejected
+  static constexpr char bad_xml[] =
+      "<mujoco><option fricmix='bogus'/></mujoco>";
+  EXPECT_THAT(mj_parseXMLString(bad_xml, nullptr, error.data(), error.size()),
+              IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("invalid keyword: 'bogus'"));
+
+  static constexpr char removed_avg_xml[] =
+      "<mujoco><option fricmix='avg'/></mujoco>";
+  EXPECT_THAT(
+      mj_parseXMLString(removed_avg_xml, nullptr, error.data(), error.size()),
+      IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("invalid keyword: 'avg'"));
+
+  static constexpr char removed_geom_attr_xml[] =
+      "<mujoco><worldbody><geom size='.1' fricmix='min'/></worldbody></mujoco>";
+  EXPECT_THAT(mj_parseXMLString(removed_geom_attr_xml, nullptr, error.data(),
+                                error.size()),
+              IsNull());
+
+  mj_deleteSpec(copy);
+  mj_deleteSpec(spec);
 }
 
 }  // namespace

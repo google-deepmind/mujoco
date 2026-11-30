@@ -563,6 +563,12 @@ TEST_F(ValidateReferencesTest, GeomCondim) {
   EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("geom_condim"));
   model->geom_condim[0] = -1;
   EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("geom_condim"));
+  model->geom_condim[0] = 6;
+
+  model->opt.fricmix = 3;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("opt.fricmix"));
+  model->opt.fricmix = -1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("opt.fricmix"));
 }
 
 TEST_F(ValidateReferencesTest, HField) {
@@ -2582,6 +2588,32 @@ TEST_F(EngineIoTest, LogTimingDiagnosticsBufferOverflow) {
   EXPECT_EQ(body.size(), 2047u);
 #endif
   EXPECT_EQ(data->timer[mjTIMER_STEP].number, 0);
+}
+
+TEST_F(EngineIoTest, FricMixSaveLoad) {
+  struct Case {
+    const char* name;
+    mjtFricMix value;
+  };
+  const Case cases[] = {
+      {"max", mjFRICMIX_MAX},
+      {"geometric", mjFRICMIX_GEOMETRIC},
+      {"min", mjFRICMIX_MIN},
+  };
+  for (const auto& c : cases) {
+    std::string xml = std::string("<mujoco><option fricmix='") + c.name +
+                      "'/><worldbody><geom size='.1'/></worldbody></mujoco>";
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(model.get(), NotNull()) << error.data();
+    EXPECT_EQ(model->opt.fricmix, c.value);
+
+    std::vector<char> mjb(mj_sizeModel(model.get()));
+    mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+    MjModelPtr loaded(mj_loadModelBuffer(mjb.data(), mjb.size()));
+    ASSERT_THAT(loaded.get(), NotNull());
+    EXPECT_EQ(loaded->opt.fricmix, c.value);
+  }
 }
 
 }  // namespace

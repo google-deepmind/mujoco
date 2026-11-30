@@ -481,6 +481,14 @@ inline constexpr mjMap flexself_map[] = {
 };
 inline constexpr int flexself_sz = 5;
 
+// enum fricmix
+inline constexpr mjMap fricmix_map[] = {
+  {"max",        mjFRICMIX_MAX},
+  {"geometric",  mjFRICMIX_GEOMETRIC},
+  {"min",        mjFRICMIX_MIN},
+};
+inline constexpr int fricmix_sz = 3;
+
 // enum elastic2d
 inline constexpr mjMap elastic2d_map[] = {
   {"none",     0},

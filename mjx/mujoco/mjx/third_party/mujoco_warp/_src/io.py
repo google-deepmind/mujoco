@@ -730,6 +730,12 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     if field not in set(field_type):
       raise NotImplementedError(f"{mj_type(field).name} is unsupported.")
 
+  # TODO(team): remove once mujoco >= 4.0.2 is required.
+  fricmix = getattr(mjm.opt, "fricmix", types.FricMix.MAX)
+  if fricmix not in set(types.FricMix):
+    mj_fricmix = getattr(mujoco, "mjtFricMix", types.FricMix)
+    raise NotImplementedError(f"{mj_fricmix(fricmix).name} is unsupported.")
+
   # opt: check supported features in scalar flag types
   for field, field_type, mj_type in (
     (mjm.opt.disableflags, types.DisableBit, mujoco.mjtDisableBit),
@@ -821,6 +827,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
 
   # create opt
   opt_kwargs = {f.name: getattr(mjm.opt, f.name, None) for f in dataclasses.fields(types.Option)}
+  # TODO(team): remove once mujoco >= 4.0.2 is required.
+  if opt_kwargs.get("fricmix") is None:
+    opt_kwargs["fricmix"] = int(types.FricMix.MAX)
   if hasattr(mjm.opt, "impratio"):
     opt_kwargs["impratio_invsqrt"] = 1.0 / np.sqrt(np.maximum(mjm.opt.impratio, mujoco.mjMINVAL))
   opt = types.Option(**opt_kwargs)
@@ -4127,6 +4136,7 @@ def override_model(model: types.Model | mujoco.MjModel, overrides: dict[str, Any
     "opt.broadphase": types.BroadphaseType,
     "opt.broadphase_filter": types.BroadphaseFilter,
     "opt.cone": types.ConeType,
+    "opt.fricmix": types.FricMix,
     "opt.disableflags": types.DisableBit,
     "opt.enableflags": types.EnableBit,
     "opt.integrator": types.IntegratorType,

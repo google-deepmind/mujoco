@@ -311,6 +311,21 @@ class ModelIOTest(parameterized.TestCase):
           impl='jax',
       )
 
+  @parameterized.parameters('max', 'geometric', 'min')
+  def test_fricmix_backend_support(self, fricmix):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <option fricmix="{fricmix}"/>
+        <worldbody>
+          <geom size="0.1"/>
+        </worldbody>
+      </mujoco>""")
+    mx_jax = mjx.put_model(m, impl='jax')
+    self.assertEqual(mx_jax.opt.fricmix, m.opt.fricmix)
+    if mjxw.WARP_INSTALLED and mjx_io.has_cuda_gpu_device():
+      mx_warp = mjx.put_model(m, impl='warp')
+      self.assertEqual(mx_warp.opt.fricmix, m.opt.fricmix)
+
   def test_wrap_inside(self):
     m = test_util.load_test_file('tendon/wrap_sidesite.xml')
     mx0 = mjx.put_model(m, impl='jax')

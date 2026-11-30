@@ -459,6 +459,12 @@ enum flexself : mjtFlexSelf {
   auto     = mjFLEXSELF_AUTO
 }
 
+enum fricmix : mjtFricMix {
+  max       = mjFRICMIX_MAX
+  geometric = mjFRICMIX_GEOMETRIC
+  min       = mjFRICMIX_MIN
+}
+
 enum elastic2d {
   none      = 0
   bend      = 1
@@ -646,6 +652,7 @@ element option : mjOption {
   sdf_iterations     : int = 10
   sdf_initpoints     : int = 40
   actuatorgroupdisable : int[] (reading=custom)   # bits of disableactuator
+  fricmix            : enum<fricmix> = max
   child flag ?
 }
 

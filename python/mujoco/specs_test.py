@@ -186,6 +186,11 @@ class SpecsTest(absltest.TestCase):
     # Create a spec.
     spec = mujoco.MjSpec()
 
+    # Option.
+    self.assertEqual(spec.option.fricmix, mujoco.mjtFricMix.mjFRICMIX_MAX)
+    spec.option.fricmix = mujoco.mjtFricMix.mjFRICMIX_MIN
+    self.assertEqual(spec.option.fricmix, mujoco.mjtFricMix.mjFRICMIX_MIN)
+
     # Add material.
     material = spec.add_material(texrepeat=[1, 2], emission=-1)
     np.testing.assert_array_equal(material.texrepeat, [1, 2])

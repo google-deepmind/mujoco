@@ -43,6 +43,7 @@
 #include <mujoco/mjspecmacro.h>
 #include <mujoco/mujoco.h>
 #include "cc/array_safety.h"
+#include "engine/engine_core_constraint.h"
 #include "user/user_api.h"
 #include "user/user_cache.h"
 #include "user/user_model.h"
@@ -7052,11 +7053,23 @@ void mjCPair::Compile(void) {
     // condim: max
     if (condim < 0) { condim = std::max(geom1->condim, geom2->condim); }
 
-    // friction: max
+    // friction: mix according to fricmix
     if (!mjuu_defined(friction[0])) {
-      friction[0] = friction[1] = std::max(geom1->friction[0], geom2->friction[0]);
-      friction[2]               = std::max(geom1->friction[1], geom2->friction[1]);
-      friction[3] = friction[4] = std::max(geom1->friction[2], geom2->friction[2]);
+      const mjtNum f1[3] = {
+          static_cast<mjtNum>(geom1->friction[0]),
+          static_cast<mjtNum>(geom1->friction[1]),
+          static_cast<mjtNum>(geom1->friction[2]),
+      };
+      const mjtNum f2[3] = {
+          static_cast<mjtNum>(geom2->friction[0]),
+          static_cast<mjtNum>(geom2->friction[1]),
+          static_cast<mjtNum>(geom2->friction[2]),
+      };
+      mjtNum fri[3];
+      mj_mixFriction(fri, f1, f2, model->option.fricmix);
+      friction[0] = friction[1] = fri[0];
+      friction[2]               = fri[1];
+      friction[3] = friction[4] = fri[2];
     }
 
     // reference
