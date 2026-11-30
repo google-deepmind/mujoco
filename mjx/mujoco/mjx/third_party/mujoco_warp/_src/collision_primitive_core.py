@@ -1821,13 +1821,7 @@ def capsule_triangle(
         c = u1 if k == 0 else (u2 if k == 1 else u0)
         e = u2 if k == 0 else (u0 if k == 1 else u1)
         n_seg, w0, _w1 = _segment_weights(a, b, c, e)
-        if (
-          n_seg == 1
-          and w0[0] > MJ_MINVAL
-          and w0[0] < 1.0 - MJ_MINVAL
-          and w0[1] > MJ_MINVAL
-          and w0[1] < 1.0 - MJ_MINVAL
-        ):
+        if n_seg == 1 and w0[0] > MJ_MINVAL and w0[0] < 1.0 - MJ_MINVAL and w0[1] > MJ_MINVAL and w0[1] < 1.0 - MJ_MINVAL:
           p_seg = a + ab * w0[0]
           q_seg = c + (e - c) * w0[1]
           dif = q_seg - p_seg

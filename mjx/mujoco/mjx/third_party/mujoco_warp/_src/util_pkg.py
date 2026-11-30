@@ -20,7 +20,7 @@ import re
 
 # the mujoco module ships in mujoco-core; the mujoco metapackage is optional
 _DIST_NAMES = {"mujoco": ("mujoco", "mujoco-core"), "mujoco-core": ("mujoco-core", "mujoco")}
-_MODULE_NAMES = {"mujoco-core": "mujoco"}
+_MODULE_NAMES = {"mujoco-core": "mujoco", "warp-lang": "warp"}
 
 
 def _parse_version(version_str: str) -> tuple[tuple[int, int | str], ...]:
@@ -42,8 +42,8 @@ def _parse_version(version_str: str) -> tuple[tuple[int, int | str], ...]:
     Tuple of (type_order, value) pairs for comparison, where type_order is 0
     for integers and -1 for strings, followed by a (0, 0) sentinel.
   """
-  # Strip local build identifier (e.g., "3.9.0-newton" -> "3.9.0")
-  version_str = version_str.split("-", 1)[0]
+  # Strip local build identifier (e.g., "1.19.0+cu12" or "3.9.0-newton")
+  version_str = version_str.split("+", 1)[0].split("-", 1)[0]
   parts = version_str.split(".")
   return tuple([(0, int(p)) if p.isdigit() else (-1, p) for p in parts] + [(0, 0)])
 

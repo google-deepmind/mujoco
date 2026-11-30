@@ -241,10 +241,11 @@ def _spring_damper_dof_passive(
 
 
 @cache_kernel
-def _spring_damper_tendon_passive(deterministic: bool = False):
+def _spring_damper_tendon_passive(max_ten_J_rownnz: int, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+    module_options["deterministic_max_records"] = 2 * max_ten_J_rownnz
 
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
@@ -277,36 +278,36 @@ def _spring_damper_tendon_passive(deterministic: bool = False):
     qfrc_spring_out: wp.array2d[float],
     qfrc_damper_out: wp.array2d[float],
   ):
-    worldid, tenid, dofid_sparse = wp.tid()
+    worldid, tenid = wp.tid()
 
-    stiffness = tendon_stiffness[worldid % tendon_stiffness.shape[0], tenid]
-    spoly = tendon_stiffnesspoly[worldid % tendon_stiffnesspoly.shape[0], tenid]
-    damping, dpoly = util_misc.tendon_damping_total(
-      tendon_actuatorid,
-      tendon_damping,
-      tendon_dampingpoly,
-      actuator_trntype,
-      actuator_trnid,
-      actuator_damping,
-      actuator_dampingpoly,
-      actuator_gear,
-      worldid,
-      tenid,
-    )
+    has_stiffness = False
+    stiffness = float(0.0)
+    spoly = wp.vec2(0.0)
+    if not dsbl_spring:
+      stiffness = tendon_stiffness[worldid % tendon_stiffness.shape[0], tenid]
+      spoly = tendon_stiffnesspoly[worldid % tendon_stiffnesspoly.shape[0], tenid]
+      has_stiffness = stiffness != 0.0 or spoly[0] != 0.0 or spoly[1] != 0.0
 
-    has_stiffness = (stiffness != 0.0 or spoly[0] != 0.0 or spoly[1] != 0.0) and not dsbl_spring
-    has_damping = (damping != 0.0 or dpoly[0] != 0.0 or dpoly[1] != 0.0) and not dsbl_damper
+    has_damping = False
+    damping = float(0.0)
+    dpoly = wp.vec2(0.0)
+    if not dsbl_damper:
+      damping, dpoly = util_misc.tendon_damping_total(
+        tendon_actuatorid,
+        tendon_damping,
+        tendon_dampingpoly,
+        actuator_trntype,
+        actuator_trnid,
+        actuator_damping,
+        actuator_dampingpoly,
+        actuator_gear,
+        worldid,
+        tenid,
+      )
+      has_damping = damping != 0.0 or dpoly[0] != 0.0 or dpoly[1] != 0.0
 
     if not has_stiffness and not has_damping:
       return
-
-    rownnz = ten_J_rownnz[tenid]
-    if dofid_sparse >= rownnz:
-      return
-    rowadr = ten_J_rowadr[tenid]
-    sparseid = rowadr + dofid_sparse
-    J = ten_J_in[worldid, sparseid]
-    dofid = ten_J_colind[sparseid]
 
     length = ten_length_in[worldid, tenid]
     v = ten_velocity_in[worldid, tenid]
@@ -319,17 +320,19 @@ def _spring_damper_tendon_passive(deterministic: bool = False):
       lower = lengthspring[0]
       upper = lengthspring[1]
 
+    frc_spring = float(0.0)
+    frc_damper = float(0.0)
+
     # cable: pull-only spring-damper
     if tendon_type[tenid] == TendonType.SPATIAL and lower == 0.0 and upper > 0.0:
       if has_stiffness:
-        _is_cable, _frc, frc_spring, frc_damper, _dTdx, _dTdv = util_misc.tendon_cable(
+        _is_cable, _frc, cable_spring, cable_damper, _dTdx, _dTdv = util_misc.tendon_cable(
           TendonType.SPATIAL, lower, upper, length, v, stiffness, spoly, damping, dpoly, dsbl_spring, dsbl_damper
         )
-        if frc_spring != 0.0:
-          wp.atomic_add(qfrc_spring_out[worldid], dofid, J * frc_spring)
-        if frc_damper != 0.0:
-          wp.atomic_add(qfrc_damper_out[worldid], dofid, J * frc_damper)
-      return
+        frc_spring = cable_spring
+        frc_damper = cable_damper
+      has_stiffness = False
+      has_damping = False
 
     if has_stiffness:
       # compute spring force along tendon
@@ -340,15 +343,26 @@ def _spring_damper_tendon_passive(deterministic: bool = False):
       )
       frc_spring = -x * util_misc._poly_force(stiffness, spoly, x, 0)
 
-      # transform to joint torque
-      wp.atomic_add(qfrc_spring_out[worldid], dofid, J * frc_spring)
-
     if has_damping:
       # compute damper force along tendon
       frc_damper = -v * util_misc._poly_force(damping, dpoly, v, 1)
 
-      # transform to joint torque
-      wp.atomic_add(qfrc_damper_out[worldid], dofid, J * frc_damper)
+    if frc_spring == 0.0 and frc_damper == 0.0:
+      return
+
+    # scatter tendon spring and damper forces to joint torques
+    rownnz = ten_J_rownnz[tenid]
+    rowadr = ten_J_rowadr[tenid]
+    for dofid_sparse in range(rownnz):
+      sparseid = rowadr + dofid_sparse
+      J = ten_J_in[worldid, sparseid]
+      if J == 0.0:
+        continue
+      dofid = ten_J_colind[sparseid]
+      if frc_spring != 0.0:
+        wp.atomic_add(qfrc_spring_out[worldid], dofid, J * frc_spring)
+      if frc_damper != 0.0:
+        wp.atomic_add(qfrc_damper_out[worldid], dofid, J * frc_damper)
 
   return kernel
 
@@ -5596,39 +5610,38 @@ def passive(m: Model, d: Data):
   )
 
   det_atomics = bool(m.opt.deterministic & DeterminismType.ATOMICS)
-  if m.ntendon:
-    wp.launch(
-      _spring_damper_tendon_passive(det_atomics),
-      dim=(d.nworld, m.ntendon, m.max_ten_J_rownnz),
-      inputs=[
-        m.tendon_type,
-        m.tendon_actuatorid,
-        m.tendon_plasticadr,
-        m.ten_J_rownnz,
-        m.ten_J_rowadr,
-        m.ten_J_colind,
-        m.tendon_stiffness,
-        m.tendon_stiffnesspoly,
-        m.tendon_damping,
-        m.tendon_dampingpoly,
-        m.tendon_lengthspring,
-        m.actuator_trntype,
-        m.actuator_trnid,
-        m.actuator_damping,
-        m.actuator_dampingpoly,
-        m.actuator_gear,
-        d.plastic,
-        d.ten_J,
-        d.ten_length,
-        d.ten_velocity,
-        dsbl_spring,
-        dsbl_damper,
-      ],
-      outputs=[
-        d.qfrc_spring,
-        d.qfrc_damper,
-      ],
-    )
+  wp.launch(
+    _spring_damper_tendon_passive(m.max_ten_J_rownnz if det_atomics else 0, det_atomics),
+    dim=(d.nworld, m.ntendon),
+    inputs=[
+      m.tendon_type,
+      m.tendon_actuatorid,
+      m.tendon_plasticadr,
+      m.ten_J_rownnz,
+      m.ten_J_rowadr,
+      m.ten_J_colind,
+      m.tendon_stiffness,
+      m.tendon_stiffnesspoly,
+      m.tendon_damping,
+      m.tendon_dampingpoly,
+      m.tendon_lengthspring,
+      m.actuator_trntype,
+      m.actuator_trnid,
+      m.actuator_damping,
+      m.actuator_dampingpoly,
+      m.actuator_gear,
+      d.plastic,
+      d.ten_J,
+      d.ten_length,
+      d.ten_velocity,
+      dsbl_spring,
+      dsbl_damper,
+    ],
+    outputs=[
+      d.qfrc_spring,
+      d.qfrc_damper,
+    ],
+  )
 
   if not (dsbl_spring and dsbl_damper):
     wp.launch(

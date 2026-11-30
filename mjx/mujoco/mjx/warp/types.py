@@ -405,6 +405,7 @@ class ModelWarp(PyTreeNode):
   mapM2M: np.ndarray
   mat_texrepeat: jax.Array
   mat_texuniform: jax.Array
+  max_efc_J_rownnz: int
   max_flex_dim: int
   max_ten_J_rownnz: int
   mesh_polyadr: np.ndarray
@@ -1360,6 +1361,7 @@ _NDIM = {
         'mat_texid': 3,
         'mat_texrepeat': 3,
         'mat_texuniform': 2,
+        'max_efc_J_rownnz': 0,
         'max_flex_dim': 0,
         'max_ten_J_rownnz': 0,
         'mesh_face': 2,
@@ -2257,6 +2259,7 @@ _BATCH_DIM = {
         'mat_texid': True,
         'mat_texrepeat': True,
         'mat_texuniform': True,
+        'max_efc_J_rownnz': False,
         'max_flex_dim': False,
         'max_ten_J_rownnz': False,
         'mesh_face': False,

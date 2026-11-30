@@ -34,6 +34,7 @@ from mujoco.mjx.third_party.mujoco_warp._src import util_misc
 from mujoco.mjx.third_party.mujoco_warp._src.support import mat33_to_quat_polar
 from mujoco.mjx.third_party.mujoco_warp._src.support import next_act
 from mujoco.mjx.third_party.mujoco_warp._src.support import xfrc_accumulate
+from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import BiasType
 from mujoco.mjx.third_party.mujoco_warp._src.types import BroadphaseType
@@ -176,7 +177,7 @@ def _next_position(enable_sleep: bool = False):
 
 
 @cache_kernel
-def _next_velocity(enable_sleep: bool = False):
+def _next_velocity(enable_sleep: bool = False, check_badqacc: bool = False, warn_badqacc: bool = False):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
@@ -190,6 +191,7 @@ def _next_velocity(enable_sleep: bool = False):
     qacc_scale_in: float,
     # Data out:
     qvel_out: wp.array2d[float],
+    overflow_out: wp.array[int],
   ):
     worldid, dofid = wp.tid()
     if wp.static(enable_sleep):
@@ -198,7 +200,19 @@ def _next_velocity(enable_sleep: bool = False):
         return
 
     timestep = opt_timestep[worldid % opt_timestep.shape[0]]
-    qvel_out[worldid, dofid] = qvel_in[worldid, dofid] + qacc_scale_in * qacc_in[worldid, dofid] * timestep
+    qacc = qacc_in[worldid, dofid]
+    if wp.static(check_badqacc):
+      # check for bad acceleration values (NaN, Inf, or > MJ_MAXVAL)
+      if not wp.isfinite(qacc) or wp.abs(qacc) > MJ_MAXVAL:
+        prev = wp.atomic_or(overflow_out, worldid, OverflowType.BADQACC)  # kernel_analyzer: ignore[atomic]
+        if wp.static(warn_badqacc) and not (prev & OverflowType.BADQACC):
+          wp.printf(
+            "Nan, Inf or huge value in QACC at world %u DOF %u. The simulation is unstable.\n"
+            "To disable the print warning: m.opt.warn_overflow &= ~mjw.OverflowType.BADQACC (or = 0 for all)\n",
+            worldid,
+            dofid,
+          )
+    qvel_out[worldid, dofid] = qvel_in[worldid, dofid] + qacc_scale_in * qacc * timestep
 
   return kernel
 
@@ -385,26 +399,34 @@ def _next_activation(
       act_out[worldid, j] = act
 
 
+@wp.kernel
+def _next_time(
+  # Model:
+  opt_timestep: wp.array[float],
+  # Data in:
+  time_in: wp.array[float],
+  # Data out:
+  time_out: wp.array[float],
+):
+  worldid = wp.tid()
+  time_out[worldid] = time_in[worldid] + opt_timestep[worldid % opt_timestep.shape[0]]
+
+
 @cache_kernel
-def _next_time_builder(warn_overflow: int):
+def _check_overflow_builder(warn_overflow: int):
   @wp.kernel(module="unique", enable_backward=False)
-  def _next_time(
-    # Model:
-    opt_timestep: wp.array[float],
+  def _check_overflow(
     # Data in:
     nefc_in: wp.array[int],
-    time_in: wp.array[float],
     nworld_in: int,
     naconmax_in: int,
     njmax_in: int,
     nacon_in: wp.array[int],
     ncollision_in: wp.array[int],
     # Data out:
-    time_out: wp.array[float],
     overflow_out: wp.array[int],
   ):
     worldid = wp.tid()
-    time_out[worldid] = time_in[worldid] + opt_timestep[worldid % opt_timestep.shape[0]]
     nefc = nefc_in[worldid]
 
     if nefc > njmax_in:
@@ -438,7 +460,7 @@ def _next_time_builder(warn_overflow: int):
         )
       overflow_out[worldid] = overflow_out[worldid] | OverflowType.NARROWPHASE
 
-  return _next_time
+  return _check_overflow
 
 
 @wp.kernel
@@ -1346,10 +1368,10 @@ def _advance(m: Model, d: Data, qacc: wp.array, qvel: Optional[wp.array] = None,
   sleep_enabled = bool(m.opt.enableflags & EnableBit.SLEEP)
 
   wp.launch(
-    _next_velocity(sleep_enabled),
+    _next_velocity(sleep_enabled, True, bool(int(m.opt.warn_overflow) & OverflowType.BADQACC)),
     dim=(d.nworld, m.nv),
     inputs=[m.opt.timestep, m.dof_treeid, d.qvel, qacc, d.tree_awake, 1.0],
-    outputs=[d.qvel],
+    outputs=[d.qvel, d.overflow],
   )
 
   # advance positions with qvel if given, d.qvel otherwise (semi-implicit)
@@ -1564,21 +1586,7 @@ def _advance(m: Model, d: Data, qacc: wp.array, qvel: Optional[wp.array] = None,
   # advance history buffers before time advance
   history.insert_ctrl_history(m, d)
 
-  wp.launch(
-    _next_time_builder(int(m.opt.warn_overflow)),
-    dim=d.nworld,
-    inputs=[
-      m.opt.timestep,
-      d.nefc,
-      d.time,
-      d.nworld,
-      d.naconmax,
-      d.njmax,
-      d.nacon,
-      d.ncollision,
-    ],
-    outputs=[d.time, d.overflow],
-  )
+  wp.launch(_next_time, dim=d.nworld, inputs=[m.opt.timestep, d.time], outputs=[d.time])
 
   if sleep_enabled:
     nslept = sleep.sleep(m, d)
@@ -1775,7 +1783,7 @@ def _rk_perturb_state(
     _next_velocity(enable_sleep),
     dim=(d.nworld, m.nv),
     inputs=[m.opt.timestep, m.dof_treeid, qvel_t0, d.qacc, d.tree_awake, scale],
-    outputs=[d.qvel],
+    outputs=[d.qvel, d.overflow],
   )
 
   # activation
@@ -2582,7 +2590,8 @@ def _discrete_free_gyro_kernel(
     if (opt_enableflags & EnableBit.SLEEP) and (tree_awake_in[worldid, treeid] == 0):
       return
 
-    # Decoupling guards (mjd_freeGyroJoints): skip if K, flex, constraints, or rank-1 terms touch DOFs
+    # Decoupling guards (mjd_freeGyroJoints): skip if K, flex, constraints, or
+    # rank-1 terms touch DOFs.
     for r in range(6):
       if efm_K_rownnz[dof_adr + r] != 0:
         return
@@ -2937,6 +2946,14 @@ def fwd_position(m: Model, d: Data, factorize: bool = True):
   if needs_eq_com_vel(m):
     smooth.com_vel(m, d)
   constraint.make_constraint(m, d)
+
+  # flag contacts and rows dropped by this pass: forward and the RK4 stages never reach _advance
+  wp.launch(
+    _check_overflow_builder(int(m.opt.warn_overflow)),
+    dim=d.nworld,
+    inputs=[d.nefc, d.nworld, d.naconmax, d.njmax, d.nacon, d.ncollision],
+    outputs=[d.overflow],
+  )
 
   if sleep_enabled:
     if m.neq > 0:
