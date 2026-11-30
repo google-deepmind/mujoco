@@ -2847,10 +2847,15 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
         continue;
       }
 
-      // ten_frc += spring and damper
-      mjtNum frc_spring, frc_damper;
-      mj_tendonSpringDamper(m, d, t, &frc_spring, &frc_damper);
-      ten_frc[t] += frc_spring + frc_damper;
+      // ten_frc += spring and damper (direct -T for cables avoids -S + (S - T) cancellation)
+      mjtNum frc;
+      if (mj_tendonCable(m, d, t, &frc, NULL, NULL, NULL, NULL)) {
+        ten_frc[t] += frc;
+      } else {
+        mjtNum frc_spring, frc_damper;
+        mj_tendonSpringDamper(m, d, t, &frc_spring, &frc_damper);
+        ten_frc[t] += frc_spring + frc_damper;
+      }
 
       // ten_frc -= armature * tendon acceleration: reaction of the armature inertia
       mjtNum armature = m->tendon_armature[t] + mj_actuatorArmature(m, mjOBJ_TENDON, t);

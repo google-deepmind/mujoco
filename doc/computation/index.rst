@@ -485,6 +485,42 @@ The damping polynomial takes the anti-symmetrized form (where :math:`v` is veloc
   then ``jnt_stiffness[i] = a``, ``jnt_stiffnesspoly[i*mjNPOLY] = b`` and ``jnt_stiffnesspoly[i*mjNPOLY + 1] = c``.
   A future breaking change of the C-API may unify the linear and higher-order coefficients into a single array.
 
+.. _geCable:
+
+Cables
+^^^^^^
+
+A :ref:`spatial<tendon-spatial>` tendon with :ref:`springlength<tendon-spatial-springlength>` :at-val:`"0 L"`,
+:math:`L > 0`, is a *cable*: an elastic, pull-only tendon (distinct from 1D deformable :ref:`flex<deformable-flex>`
+rods such as ``model/flex/cable.xml``) that pulls when stretched beyond :math:`L` and applies no force when slack;
+:ref:`fixed<tendon-fixed>` tendons are never cables. Its spring and damper are combined into a single pull-only
+tension. Let :math:`x = l - L` be the stretch, :math:`S = f_s(x)` the spring force magnitude for :math:`x > 0`
+(including the stiffness :ref:`polynomial<gePolynomial>`), and :math:`D = f_d(v)` the damper force (including the
+damping polynomial and the damping of actuators acting on the tendon), positive when the cable lengthens. The tension is
+
+.. math::
+   T = \begin{cases}
+     0 & x \leq 0 \ \textrm{or} \ S \leq 0 \\
+     S \left(1 + \dfrac{D}{\sqrt{S^2 + D^2}}\right) & D \leq 0 \\
+     S \left(1 + \dfrac{2D}{\sqrt{4S^2 + D^2}}\right) & D > 0
+   \end{cases}
+
+and the force along the tendon is :math:`-T`. The tension is never negative (the cable never pushes), is bounded by
+:math:`3S`, vanishes continuously as :math:`x \to 0`, and is twice continuously differentiable across :math:`D = 0`. For
+small :math:`|D|` it equals the usual :math:`S + D`. The spring part is reported in ``mjData.qfrc_spring`` (:math:`-S`)
+and the rest in ``mjData.qfrc_damper`` (:math:`-(T - S)`). Disabling springs (:ref:`spring<option-flag-spring>`)
+removes the force entirely; disabling dampers (:ref:`damper<option-flag-damper>`) gives :math:`T = S`.
+
+- A cable with zero stiffness applies no force, including from its damping or from actuator damping on the tendon;
+  the compiler warns when such damping is present.
+- If a non-monotone stiffness polynomial gives a non-positive spring force :math:`S \leq 0`, the cable tension is zero
+  while the reported potential energy (``mjData.energy[0]``) still integrates the polynomial.
+- Damping does not act on a slack cable, and bounding the tension by :math:`3S` limits how much damping can act on a
+  taut one: heavy damping buys nothing beyond a damping ratio of about 1.
+- Prefer :ref:`integrator<option-integrator>` ``discrete``. With coarse time steps, keep the damping ratio of each
+  cable below about 3, and lower for antagonist cables acting on the same body, to avoid a step-to-step tension
+  oscillation.
+
 .. _geIntegration:
 
 Numerical integration

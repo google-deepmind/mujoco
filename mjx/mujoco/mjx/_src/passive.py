@@ -21,6 +21,7 @@ from jax import numpy as jp
 from mujoco.mjx._src import math
 from mujoco.mjx._src import scan
 from mujoco.mjx._src import support
+import numpy as np
 # pylint: disable=g-importing-member
 from mujoco.mjx._src.types import Data
 from mujoco.mjx._src.types import DataJAX
@@ -30,6 +31,81 @@ from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
 from mujoco.mjx._src.types import OptionJAX
 # pylint: enable=g-importing-member
+
+
+def cable_tension(
+    x: jax.Array, s: jax.Array, dmp: jax.Array
+) -> Tuple[jax.Array, jax.Array]:
+  """Pull-only cable tension and its derivative w.r.t. the damper force.
+
+  T = S * (1 + g * phi(D / (g * S))), phi(z) = z / sqrt(1 + z^2), g = 1 if
+  D < 0, g = 2 if D >= 0, and T = 0 if x <= 0 or S <= 0. Finite with finite
+  gradients everywhere, including x = 0, S = 0 and D = 0, in float32 and
+  float64.
+
+  Args:
+    x: stretch beyond the spring length
+    s: spring force magnitude S
+    dmp: damper force D, positive when the cable lengthens
+
+  Returns:
+    tension: T
+    dtdd: derivative of T w.r.t. D
+  """
+  active = (x > 0) & (s > 0)
+  nonneg = dmp >= 0
+  g = jp.where(nonneg, 2.0, 1.0)
+  s_safe = jp.where(active, s, 1.0)
+  z_max = 4096.0 if jp.asarray(s).dtype == jp.float32 else 1e8
+  in_band = active & (jp.abs(dmp / s_safe) < z_max * g)
+  z = (jp.where(in_band, dmp, 0.0) / jp.where(in_band, s, 1.0)) / g
+  inv_r = jax.lax.rsqrt(1.0 + z * z)
+  u = z * inv_r
+
+  # D < 0: 1 + u = inv_r^2 / (1 - u), without cancellation
+  one_plus_gu = jp.where(
+      nonneg, 1.0 + 2.0 * u, inv_r * inv_r / (1.0 - jp.minimum(u, 0.0))
+  )
+  t_sat = jp.where(nonneg, 3.0 * s, 0.0)
+  t = jp.where(active, jp.where(in_band, s * one_plus_gu, t_sat), 0.0)
+  dtdd = jp.where(in_band, inv_r * inv_r * inv_r, 0.0)
+  return t, dtdd
+
+
+def cable(m: Model, d: Data) -> Tuple[jax.Array, jax.Array, np.ndarray]:
+  """Pull-only spring-damper of cables: spatial tendons with springlength 0 L.
+
+  Args:
+    m: model
+    d: data
+
+  Returns:
+    frc: -T, per tendon
+    dtdv: derivative of the tension T w.r.t. tendon velocity, per tendon
+    iscable: whether the tendon is a cable
+  """
+  if not isinstance(d._impl, DataJAX) or not isinstance(m._impl, ModelJAX):
+    raise ValueError('cable requires JAX backend implementation.')
+
+  x = d.ten_length - m.tendon_lengthspring[:, 1]
+  s = jp.zeros(m.ntendon)
+  if not m.opt.disableflags & DisableBit.SPRING:
+    s = m.tendon_stiffness * x
+  b = jp.zeros(m.ntendon)
+  dmp = jp.zeros(m.ntendon)
+  if not m.opt.disableflags & DisableBit.DAMPER:
+    b = m.tendon_damping
+    # guard 0 * inf = NaN when damping is zero (finite value and jax.grad)
+    v = jp.where(
+        (b != 0.0) | jp.isfinite(d._impl.ten_velocity),
+        d._impl.ten_velocity,
+        0.0,
+    )
+    dmp = b * v
+
+  t, dtdd = cable_tension(x, s, dmp)
+  dtdv = jp.where(dtdd > 0.0, dtdd * b, 0.0)
+  return -t, dtdv, m._impl.tendon_iscable
 
 
 def _spring_damper(m: Model, d: Data) -> jax.Array:
@@ -89,13 +165,24 @@ def _spring_damper(m: Model, d: Data) -> jax.Array:
     frc_spring = jp.zeros(m.ntendon)
 
   # tendon-level dampers
-  frc_damper = (
-      -m.tendon_damping * d._impl.ten_velocity
-      if not m.opt.disableflags & DisableBit.DAMPER
-      else jp.zeros(m.ntendon)
-  )
+  if not m.opt.disableflags & DisableBit.DAMPER:
+    ten_vel = (
+        jp.where(m._impl.tendon_iscable, 0.0, d._impl.ten_velocity)
+        if m._impl.tendon_iscable.any()
+        else d._impl.ten_velocity
+    )
+    frc_damper = -m.tendon_damping * ten_vel
+  else:
+    frc_damper = jp.zeros(m.ntendon)
 
-  qfrc += d._impl.ten_J.T @ (frc_spring + frc_damper)
+  frc = frc_spring + frc_damper
+
+  # cables: pull-only spring-damper (direct -T avoids -S + (S - T) cancellation)
+  if m._impl.tendon_iscable.any():
+    cable_frc, _, iscable = cable(m, d)
+    frc = jp.where(iscable, cable_frc, frc)
+
+  qfrc += d._impl.ten_J.T @ frc
 
   return qfrc
 
@@ -139,7 +226,9 @@ def passive(m: Model, d: Data) -> Data:
   ):
     raise ValueError('passive requires JAX backend implementation.')
 
-  if m.opt.disableflags & (DisableBit.SPRING | DisableBit.DAMPER):
+  if (m.opt.disableflags & DisableBit.SPRING) and (
+      m.opt.disableflags & DisableBit.DAMPER
+  ):
     return d.replace(qfrc_passive=jp.zeros(m.nv), qfrc_gravcomp=jp.zeros(m.nv))
 
   qfrc_passive = _spring_damper(m, d)

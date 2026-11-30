@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include <gtest/gtest.h>
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mujoco.h>
+#include "src/engine/engine_vis_visualize.h"
 #include "test/fixture.h"
 
 namespace mujoco {
@@ -743,6 +745,264 @@ TEST_F(MjvSceneTest, CatenaryTendonLabelsOnlyFirstSegment) {
   }
   EXPECT_GT(tendon_geoms, 1);
   EXPECT_EQ(labeled_geoms, 1);
+  FreeSceneObjects();
+}
+
+TEST_F(MjvSceneTest, CatenaryDampedCable) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="s0" pos="0 0 1"/>
+      <site name="s1" pos="1 0 1"/>
+    </worldbody>
+    <tendon>
+      <!-- 0: damped cable -> catenary -->
+      <spatial stiffness="100" damping="5" springlength="0 2.0">
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+      <!-- 1: polynomial-damped cable -> catenary -->
+      <spatial stiffness="100" damping="0 5 1" springlength="0 2.0">
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+      <!-- 2: limited tendon with slack damping (not a cable) -> straight -->
+      <spatial limited="true" range="0 2.0" damping="5">
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+      <!-- 3: limited undamped tendon -> catenary -->
+      <spatial limited="true" range="0 2.0">
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+      <!-- 4: damped spatial tendon with springlength 0 0 -> straight -->
+      <spatial stiffness="100" damping="5" springlength="0 0">
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+      <!-- 5: zero-stiffness damped cable with range limit -> catenary -->
+      <spatial limited="true" range="0 2.0" damping="5" springlength="0 2.0">
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+  // tendon 5 has damping without stiffness, which has no effect
+  mock_warning_handler.ExpectWarnings("zero stiffness");
+  MjModelPtr model = LoadModelFromString(kXml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  InitSceneObjects(model.get());
+  mjv_defaultOption(&opt_);
+  mjv_updateScene(model.get(), data.get(), &opt_, &pert_, &cam_, mjCAT_ALL,
+                  &scn_);
+
+  int counts[6] = {0};
+  for (int i = 0; i < scn_.ngeom; ++i) {
+    const mjvGeom& geom = scn_.geoms[i];
+    if (geom.objtype == mjOBJ_TENDON && geom.objid >= 0 && geom.objid < 6) {
+      counts[geom.objid]++;
+    }
+  }
+  EXPECT_GT(counts[0], 1);
+  EXPECT_GT(counts[1], 1);
+  EXPECT_EQ(counts[2], 1);
+  EXPECT_GT(counts[3], 1);
+  EXPECT_EQ(counts[4], 1);
+  EXPECT_GT(counts[5], 1);
+  FreeSceneObjects();
+}
+
+TEST_F(MjvSceneTest, CatenaryTautCableFinite) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="s0" pos="0 0 1"/>
+      <body pos="1 0 1">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05"/>
+        <site name="horiz"/>
+      </body>
+      <body pos="0.6 0 1.8">
+        <joint type="slide" axis="0.6 0 0.8"/>
+        <geom size=".05"/>
+        <site name="incl"/>
+      </body>
+      <body pos="0 0 2">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05"/>
+        <site name="vert"/>
+      </body>
+      <body pos="1e-8 0 2">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05"/>
+        <site name="nearvert"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <!-- 0: horizontal damped cable -->
+      <spatial stiffness="100" damping="5" springlength="0 1.0">
+        <site site="s0"/>
+        <site site="horiz"/>
+      </spatial>
+      <!-- 1: inclined damped cable -->
+      <spatial stiffness="100" damping="5" springlength="0 1.0">
+        <site site="s0"/>
+        <site site="incl"/>
+      </spatial>
+      <!-- 2: vertical damped cable (h = 0) -->
+      <spatial stiffness="100" damping="5" springlength="0 1.0">
+        <site site="s0"/>
+        <site site="vert"/>
+      </spatial>
+      <!-- 3: near-vertical damped cable (h -> 0) -->
+      <spatial stiffness="100" damping="5" springlength="0 1.0">
+        <site site="s0"/>
+        <site site="nearvert"/>
+      </spatial>
+      <!-- 4: horizontal undamped cable -->
+      <spatial stiffness="100" springlength="0 1.0">
+        <site site="s0"/>
+        <site site="horiz"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(kXml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  InitSceneObjects(model.get());
+  mjv_defaultOption(&opt_);
+
+  const mjtNum eps = std::numeric_limits<mjtNum>::epsilon();
+  const mjtNum offsets[] = {
+      -0.1,     -1e-4,    -1e-6, -1000 * eps, -100 * eps, -10 * eps,
+      -2 * eps, -1 * eps, 0,     1 * eps,     2 * eps,
+  };
+  for (mjtNum dq : offsets) {
+    for (int j = 0; j < model->nq; ++j) {
+      data->qpos[j] = dq;
+    }
+    mj_forward(model.get(), data.get());
+    mjv_updateScene(model.get(), data.get(), &opt_, &pert_, &cam_, mjCAT_ALL,
+                    &scn_);
+
+    int counts[5] = {0};
+    for (int i = 0; i < scn_.ngeom; ++i) {
+      const mjvGeom& geom = scn_.geoms[i];
+      if (geom.objtype != mjOBJ_TENDON) {
+        continue;
+      }
+      ASSERT_GE(geom.objid, 0);
+      ASSERT_LT(geom.objid, 5);
+      counts[geom.objid]++;
+      for (int k = 0; k < 3; ++k) {
+        EXPECT_TRUE(std::isfinite(geom.pos[k]))
+            << "dq=" << dq << " tendon=" << geom.objid << " pos[" << k << "]";
+        EXPECT_TRUE(std::isfinite(geom.size[k]))
+            << "dq=" << dq << " tendon=" << geom.objid << " size[" << k << "]";
+      }
+      for (int k = 0; k < 9; ++k) {
+        EXPECT_TRUE(std::isfinite(geom.mat[k]))
+            << "dq=" << dq << " tendon=" << geom.objid << " mat[" << k << "]";
+      }
+    }
+    for (int t = 0; t < 5; ++t) {
+      EXPECT_GE(counts[t], 1) << "dq=" << dq << " tendon=" << t;
+      if (dq >= 0) {
+        EXPECT_EQ(counts[t], 1) << "dq=" << dq << " tendon=" << t;
+      } else if (dq == mjtNum(-0.1)) {
+        EXPECT_GT(counts[t], 1) << "dq=" << dq << " tendon=" << t;
+      }
+    }
+  }
+  FreeSceneObjects();
+}
+
+TEST_F(MjvSceneTest, CatenaryBufferBounds) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="s0" pos="0 0 1"/>
+      <site name="sh" pos="1 0 1"/>
+      <site name="sv" pos="0 0 2"/>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="100" damping="5" springlength="0 2.0">
+        <site site="s0"/>
+        <site site="sh"/>
+      </spatial>
+      <spatial stiffness="100" damping="5" springlength="0 2.0">
+        <site site="s0"/>
+        <site site="sv"/>
+      </spatial>
+      <spatial stiffness="100" springlength="0 2.0">
+        <site site="s0"/>
+        <site site="sh"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(kXml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  InitSceneObjects(model.get());
+  mjv_defaultOption(&opt_);
+
+  // mjv_updateScene with small/negative numslices (e.g. mutated in memory)
+  for (int slices : {-1, -2, 0, 1}) {
+    model->vis.quality.numslices = slices;
+    mjv_updateScene(model.get(), data.get(), &opt_, &pert_, &cam_, mjCAT_ALL,
+                    &scn_);
+    for (int i = 0; i < scn_.ngeom; ++i) {
+      const mjvGeom& geom = scn_.geoms[i];
+      if (geom.objtype != mjOBJ_TENDON) {
+        continue;
+      }
+      for (int k = 0; k < 3; ++k) {
+        EXPECT_TRUE(std::isfinite(geom.pos[k]));
+        EXPECT_TRUE(std::isfinite(geom.size[k]));
+      }
+    }
+  }
+
+  // direct mjv_catenary calls with exact-size heap buffers (checked by ASan)
+  const mjtNum x0[3] = {0, 0, 1};
+  const mjtNum xh[3] = {1, 0, 1};
+  const mjtNum xv[3] = {0, 0, 2};
+  const mjtNum grav[3] = {0, 0, -9.81};
+
+  // null buffer returns 0 on every branch
+  EXPECT_EQ(mjv_catenary(x0, xh, grav, 1.0, nullptr, 10), 0);
+  EXPECT_EQ(mjv_catenary(x0, xv, grav, 2.0, nullptr, 10), 0);
+  EXPECT_EQ(mjv_catenary(x0, xh, grav, 2.0, nullptr, 10), 0);
+
+  // small/non-positive ncatenary must not write out of bounds
+  for (int n : {-2, -1, 0, 1, 2}) {
+    std::vector<mjtNum> buf(n > 0 ? 3 * n : 1, 0);
+    mjtNum* ptr = buf.data();
+    // taut (dist == length, needs >= 2)
+    int n_taut = mjv_catenary(x0, xh, grav, 1.0, ptr, n);
+    EXPECT_EQ(n_taut, n >= 2 ? 2 : 0) << "n=" << n;
+    // near-taut degenerate fallback (needs >= 2)
+    int n_deg = mjv_catenary(x0, xh, grav, 1.0 + 1e-12, ptr, n);
+    EXPECT_EQ(n_deg, n >= 2 ? 2 : 0) << "n=" << n;
+    // vertical hanging-bead branch (needs >= 3)
+    int n_bead = mjv_catenary(x0, xv, grav, 2.0, ptr, n);
+    EXPECT_EQ(n_bead, n >= 3 ? 3 : 0) << "n=" << n;
+    // slack full catenary (needs >= 2)
+    int n_full = mjv_catenary(x0, xh, grav, 2.0, ptr, n);
+    EXPECT_EQ(n_full, n >= 2 ? n : 0) << "n=" << n;
+  }
+
   FreeSceneObjects();
 }
 

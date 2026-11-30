@@ -7099,6 +7099,32 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
     mj_setTotalmass(m, compiler.settotalmass);
   }
 
+  // cable with zero stiffness: the pull-only tension is zero, so damping has no effect
+  for (int i = 0; i < m->ntendon; i++) {
+    const mjtNum* lengthspring = m->tendon_lengthspring + 2 * i;
+    if (m->tendon_type[i] != mjTENDON_SPATIAL ||
+        lengthspring[0] != 0 ||
+        !(lengthspring[1] > 0) ||
+        m->tendon_stiffness[i] ||
+        !mju_isZero(m->tendon_stiffnesspoly + mjNPOLY * i, mjNPOLY)) {
+      continue;
+    }
+    bool damped = m->tendon_damping[i] || !mju_isZero(m->tendon_dampingpoly + mjNPOLY * i, mjNPOLY);
+    for (int k = 0; k < m->nactuator && !damped; k++) {
+      if (m->actuator_trntype[k] != mjTRN_TENDON || m->actuator_trnid[2 * k] != i) { continue; }
+      mjtNum gear = m->actuator_gear[6 * m->actuator_outadr[k]];
+      damped      = gear && (m->actuator_damping[k] ||
+                             !mju_isZero(m->actuator_dampingpoly + mjNPOLY * k, mjNPOLY));
+    }
+    if (damped) {
+      AddWarning(
+          "cable tendon (spatial, springlength '0 L') has zero stiffness, so its damping and the "
+          "damping of actuators on it have no effect: give the cable stiffness, or model the "
+          "damping on a joint",
+          tendons_[i]);
+    }
+  }
+
   // set arena size into m->narena
   if (memory != -1) {
     // memory size is user-specified in bytes

@@ -1336,11 +1336,14 @@ int mjv_isCatenary(const mjModel* m, const mjData* d, int i, mjtNum* length) {
                                d->plastic + m->tendon_plasticadr[i] :
                                m->tendon_lengthspring + 2*i;
 
-  // tendon has a deadband spring
-  int limitedspring =
-    has_stiffness                         &&    // positive stiffness
+  // cable: spatial tendon with spring range [0, L], L > 0 (damper does not act while slack)
+  int is_cable =
+    m->tendon_type[i] == mjTENDON_SPATIAL &&    // spatial tendon
     lengthspring[0] == 0                  &&    // range lower-bound is 0
     lengthspring[1] > 0;                        // range upper-bound is positive
+
+  // tendon is a cable with positive stiffness
+  int limitedspring = has_stiffness && is_cable;
 
   // tendon has a simple length constraint, but is currently not limited
   mjtNum ten_length = d->ten_length[i];
@@ -1360,7 +1363,7 @@ int mjv_isCatenary(const mjModel* m, const mjData* d, int i, mjtNum* length) {
     mju_norm3(m->opt.gravity) > mjMINVAL  &&    // gravity strictly nonzero
     m->tendon_num[i] == 2                 &&    // only two sites on the tendon
     (limitedspring != limitedconstraint)  &&    // either spring or constraint length limits
-    !has_damping                          &&    // no damping
+    (is_cable || !has_damping)            &&    // no slack damping
     m->tendon_frictionloss[i] == 0;             // no frictionloss
 
   // no actuator
@@ -4162,9 +4165,19 @@ static inline mjtNum cosh_sinh(mjtNum x, mjtNum* sinh) {
 }
 
 
-// returns intercept of the catenary equation
+// returns intercept of the catenary equation, or 0 if degenerate (nearly straight)
 static inline mjtNum catenary_intercept(mjtNum v, mjtNum h, mjtNum length) {
-  return 1/mju_sqrt(mju_sqrt(length*length - v*v)/h - 1);
+  mjtNum disc = length*length - v*v;
+  if (!(disc > 0)) {
+    return 0;
+  }
+  mjtNum arg = mju_sqrt(disc)/h - 1;
+#ifdef mjUSESINGLE
+  const mjtNum min_arg = 1e-4;
+#else
+  const mjtNum min_arg = 1e-9;
+#endif
+  return arg > min_arg ? 1/mju_sqrt(arg) : 0;
 }
 
 
@@ -4188,6 +4201,9 @@ static const mjtNum tolerance = 1e-9;
 //   https://math.stackexchange.com/a/1002996
 static inline mjtNum solve_catenary(mjtNum v, mjtNum h, mjtNum length) {
   mjtNum intercept = catenary_intercept(v, h, length);
+  if (!(intercept > 0)) {
+    return 0;
+  }
 
   // initial guess using linear approximation to catenary_residual
   mjtNum b = intercept / mju_sqrt(24);
@@ -4226,10 +4242,14 @@ static inline mjtNum solve_catenary(mjtNum v, mjtNum h, mjtNum length) {
 // points along catenary of given length between x0 and x1, returns number of points
 int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3], mjtNum length,
                  mjtNum* catenary, int ncatenary) {
+  if (!catenary || ncatenary < 2) {
+    return 0;
+  }
+
   mjtNum dist = mju_dist3(x0, x1);
 
-  // tendon is stretched longer than length: draw straight line
-  if (dist > length) {
+  // tendon is stretched to or beyond length: draw straight line
+  if (dist >= length) {
     // copy start and end points
     mju_copy3(catenary+0, x0);
     mju_copy3(catenary+3, x1);
@@ -4267,6 +4287,10 @@ int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3]
 
     // near vertical tendon, use hanging bead approximation: 3 points
     if (length > 100*h) {
+      if (ncatenary < 3) {
+        return 0;
+      }
+
       // solve for location of bead hanging on tendon
       mjtNum d_up = -0.5*(mju_sqrt(length*length - h*h) - v);  // down from x0
       mjtNum d_across = h*d_up / (2*d_up - v);                 // across from x0
@@ -4289,6 +4313,13 @@ int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3]
     else {
       // b*h: scaled catenary flatness
       mjtNum bh = solve_catenary(v, h, length) * h;
+
+      // degenerate (nearly straight): draw straight line
+      if (!(bh > 0)) {
+        mju_copy3(catenary+0, x0);
+        mju_copy3(catenary+3, x1);
+        return 2;
+      }
 
       // horizontal and vertical offsets
       mjtNum h_offset = -0.5 * (mju_log((length+v) / (length-v)) * bh - h);

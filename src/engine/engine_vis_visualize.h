@@ -74,7 +74,8 @@ void mjv_orthographicEye(mjtNum headpos[3], float zclip[2], const mjModel* m,
 // determines if tendon should be rendered as a catenary curve and, if so, computes its length
 MJAPI int mjv_isCatenary(const mjModel* m, const mjData* d, int i, mjtNum* length);
 
-// computes points along a catenary curve
+// computes points along a catenary curve; returns 0 if catenary is NULL or ncatenary is too small
+// (needs at least 2 points, or 3 for a near-vertical hanging-bead approximation)
 MJAPI int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3],
                        mjtNum length, mjtNum* catenary, int ncatenary);
 

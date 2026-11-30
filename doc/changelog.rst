@@ -33,6 +33,21 @@ Engine
      is poorly suited to combining solver parameters; removing them also frees the ``solmix`` name for the new global
      :ref:`option/solmix<option-solmix>` attribute below.
 
+.. admonition:: Breaking changes
+   :class: attention
+
+   - :ref:`Cables<geCable>`, i.e. :ref:`spatial<tendon-spatial>` tendons with
+     :ref:`springlength<tendon-spatial-springlength>` ``"0 L"`` and ``L > 0``, now have a pull-only spring-damper.
+     Previously the spring acted only beyond ``L`` but the damper always acted, so a slack cable was dragged by its
+     damping and a taut one could push. Now the spring and damper combine into a smooth tension that is zero when slack,
+     never negative and at most three times the spring force. A cable with zero stiffness now applies no force,
+     including from its damping, and the compiler warns when such a cable is damped. Damped cables now also render as
+     catenaries when slack. All other tendons are unchanged. This applies to MJX and MuJoCo Warp as well.
+
+     **Migration:** To keep the previous behavior for lengths above a small :math:`\epsilon > 0`, set
+     :at:`springlength` to ``"eps L"`` (for example ``"1e-6 L"``; this disables catenary rendering and lets tensile
+     plasticity shift the lower bound along with ``L``). Otherwise, move slack damping to joints or a separate tendon.
+
 - Added global contact-parameter mixing options on :ref:`option<option>` to control how equal-priority contacts combine
   per-geom and per-flex parameters (see :ref:`Contact parameters <CContact>`):
 

@@ -203,6 +203,11 @@ MJAPI void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum res
 // count the number of length limit violations for tendon i (0, 1 or 2)
 int tendonLimit(const mjModel* m, const mjtNum* ten_length, int i);
 
+// cable (spatial tendon i with spring range [0, L], L > 0): pull-only spring-damper forces and
+// tension derivatives w.r.t. length and velocity (all outputs optional); return 0 if not a cable
+MJAPI int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
+                         mjtNum* frc_spring, mjtNum* frc_damper, mjtNum* dTdx, mjtNum* dTdv);
+
 // compute spring and damper forces along tendon i, zero when disabled
 void mj_tendonSpringDamper(const mjModel* m, const mjData* d, int i,
                            mjtNum* frc_spring, mjtNum* frc_damper);

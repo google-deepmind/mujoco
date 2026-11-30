@@ -5404,9 +5404,9 @@ the obstacle geom.
 :ref:`material<tendon-spatial-material>` and :ref:`rgba<tendon-spatial-rgba>` attributes below. A special kind of
 visualization is used for unactuated 2-point tendons with :ref:`range<tendon-spatial-range>` or
 :ref:`springlength<tendon-spatial-springlength>` of the form :at-val:`[0 X]`, with positive X. Such tendons act like a
-cable, applying force only when stretched. Therefore when not stretched, they are drawn as a catenary of
-length X, as in the clip on the right of `this example model
-<https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/catenary.xml>`__.
+:ref:`cable<geCable>`, applying force only when stretched (including damped cables, whose damper does not act while
+slack). Therefore when not stretched, they are drawn as a catenary of length X, as in the clip on the right of `this
+example model <https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/catenary.xml>`__.
 
 .. _tendon-spatial-name:
 
@@ -5516,6 +5516,10 @@ length X, as in the clip on the right of `this example model
    range. If the tendon length is between the two values, the force is 0. If it is outside this range, the force behaves
    like a regular spring, with the rest-point corresponding to the nearest :at:`springlength` value. A deadband can be
    used to define tendons whose limits are enforced by springs rather than constraints.
+   |br| A spatial tendon with :at:`springlength` :at-val:`"0 L"`, :math:`L > 0`, is a :ref:`cable<geCable>`: its spring
+   and :ref:`damping<tendon-spatial-damping>` combine into a pull-only tension that vanishes when the tendon is shorter
+   than :math:`L`. Such a cable needs positive :ref:`stiffness<tendon-spatial-stiffness>`: without it, it applies no
+   force at all.
 
 .. _tendon-spatial-stiffness:
 

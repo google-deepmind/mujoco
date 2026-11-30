@@ -1970,11 +1970,110 @@ int tendonLimit(const mjModel* m, const mjtNum* ten_length, int i) {
 }
 
 
+// pull-only spring-damper of a cable: spatial tendon i with spring range [0, L], L > 0
+//   spring S = x*poly(x) at stretch x > 0, damper D = v*poly(v), tension T >= 0:
+//   T = S*(1 + g*phi(D/(g*S))), phi(z) = z/sqrt(1+z^2), g = 1 if D <= 0, g = 2 if D > 0
+//   T = 0 if x <= 0 or S <= 0; frc = -T, frc_spring = -S, frc_damper = -(T - S)
+//   optional outputs: frc, frc_spring, frc_damper, dTdx, dTdv; return 0 if not a cable
+int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
+                   mjtNum* frc_spring, mjtNum* frc_damper, mjtNum* dTdx, mjtNum* dTdv) {
+  if (m->tendon_type[i] != mjTENDON_SPATIAL) {
+    return 0;
+  }
+  const mjtNum* lengthspring = m->tendon_plasticadr[i] >= 0 ?
+                               d->plastic + m->tendon_plasticadr[i] :
+                               m->tendon_lengthspring + 2*i;
+  if (lengthspring[0] != 0 || !(lengthspring[1] > 0)) {
+    return 0;
+  }
+
+  if (frc) *frc = 0;
+  if (frc_spring) *frc_spring = 0;
+  if (frc_damper) *frc_damper = 0;
+  if (dTdx) *dTdx = 0;
+  if (dTdv) *dTdv = 0;
+
+  // slack or spring disabled: no force
+  mjtNum x = d->ten_length[i] - lengthspring[1];
+  if (x <= 0 || mjDISABLED(mjDSBL_SPRING)) {
+    return 1;
+  }
+
+  // spring force magnitude, no force if not positive
+  mjtNum stiffness = m->tendon_stiffness[i];
+  const mjtNum* spoly = m->tendon_stiffnesspoly + mjNPOLY*i;
+  mjtNum S = x * mju_polyForce(stiffness, spoly, x, mjNPOLY, 0);
+  if (!(S > 0)) {
+    return 1;
+  }
+
+  // damper force, damping includes the contribution of actuators
+  mjtNum D = 0, dD = 0;
+  if (!mjDISABLED(mjDSBL_DAMPER)) {
+    mjtNum dpoly[mjNPOLY];
+    mju_copy(dpoly, m->tendon_dampingpoly + mjNPOLY*i, mjNPOLY);
+    mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, dpoly);
+    if (damping || !mju_isZero(dpoly, mjNPOLY)) {
+      mjtNum v = d->ten_velocity[i];
+      D = v * mju_polyForce(damping, dpoly, v, mjNPOLY, 1);
+      if (dTdv) {
+        dD = mjd_xPolyForce(damping, dpoly, v, mjNPOLY, 1);
+      }
+    }
+  }
+
+  // tension T and its partials T_S, T_D, saturated outside the band |z| < zmax
+#ifdef mjUSESINGLE
+  const mjtNum zmax = 4096;
+#else
+  const mjtNum zmax = 1e8;
+#endif
+  mjtNum g = D > 0 ? 2 : 1;
+  mjtNum ds = D / S;
+  mjtNum T, T_S, T_D, fd;
+  int in_band = mju_abs(ds) < zmax*g;
+  if (in_band) {
+    mjtNum z = ds / g;
+    mjtNum r2 = 1 / (1 + z*z);
+    mjtNum r = mju_sqrt(r2);
+    mjtNum u = z*r;
+    if (D > 0) {
+      T_S = 1 + 2*u*u*u;
+      T = S * (1 + 2*u);
+      fd = mju_max(-D*r, -2*S);
+    } else {
+      mjtNum a = r2 / (1 - u);  // 1 + u, without cancellation
+      T_S = a * (1 - u + u*u);  // 1 + u^3
+      T = S * a;
+      fd = D < 0 ? mju_min(-D*r, S) : 0;
+    }
+    T_D = r2*r;
+  } else {
+    T_S = D > 0 ? 3 : 0;
+    T = T_S ? T_S * S : 0;
+    T_D = 0;
+    fd = D > 0 ? -2*S : S;
+  }
+
+  if (frc) *frc = -T;
+  if (frc_spring) *frc_spring = -S;
+  if (frc_damper) *frc_damper = fd;
+  if (dTdx) *dTdx = T_S ? T_S * mjd_xPolyForce(stiffness, spoly, x, mjNPOLY, 0) : 0;
+  if (dTdv) *dTdv = T_D ? T_D * dD : 0;
+  return 1;
+}
+
+
 // compute spring and damper forces along tendon i, zero when disabled
 void mj_tendonSpringDamper(const mjModel* m, const mjData* d, int i,
                            mjtNum* frc_spring, mjtNum* frc_damper) {
   *frc_spring = 0;
   *frc_damper = 0;
+
+  // cable: pull-only spring-damper
+  if (mj_tendonCable(m, d, i, NULL, frc_spring, frc_damper, NULL, NULL)) {
+    return;
+  }
 
   // spring force: displacement outside the spring range
   if (!mjDISABLED(mjDSBL_SPRING)) {

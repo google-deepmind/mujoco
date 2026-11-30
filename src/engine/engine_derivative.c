@@ -4717,11 +4717,16 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
       if (treenum == 2 && !d->tree_awake[id1] && !d->tree_awake[id2]) continue;
     }
 
-    mjtNum v = d->ten_velocity[i];
-    mjtNum poly[mjNPOLY];
-    mju_copy(poly, m->tendon_dampingpoly+mjNPOLY*i, mjNPOLY);
-    mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, poly);
-    mjtNum B = -mjd_xPolyForce(damping, poly, v, mjNPOLY, 1);
+    mjtNum B, dTdv;
+    if (mj_tendonCable(m, d, i, NULL, NULL, NULL, NULL, &dTdv)) {
+      B = -dTdv;
+    } else {
+      mjtNum v = d->ten_velocity[i];
+      mjtNum poly[mjNPOLY];
+      mju_copy(poly, m->tendon_dampingpoly+mjNPOLY*i, mjNPOLY);
+      mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, poly);
+      B = -mjd_xPolyForce(damping, poly, v, mjNPOLY, 1);
+    }
 
     if (!B) {
       continue;

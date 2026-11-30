@@ -577,6 +577,7 @@ class ModelJAX(PyTreeNode):
   geom_rbound_hfield: np.ndarray
   mesh_convex: Tuple[ConvexMesh, ...]
   tendon_hasfrictionloss: np.ndarray
+  tendon_iscable: np.ndarray
   wrap_inside_maxiter: int
   wrap_inside_tolerance: float
   wrap_inside_z_init: float

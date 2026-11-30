@@ -2661,6 +2661,89 @@ TEST_F(LimitedTest, ErrorIfActuatorForceLimitedMissingOnJoint) {
 
 using TendonTest = MujocoTest;
 
+// model with one tendon (attributes and path given) and optional actuators
+static std::string CableModel(const std::string& tendon,
+                              const std::string& actuators = "") {
+  return R"(
+  <mujoco>
+    <worldbody>
+      <site name="a"/>
+      <body pos="1 0 0">
+        <joint name="j" type="slide"/>
+        <geom size=".1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      )" +
+         tendon + R"(
+    </tendon>
+    <actuator>
+      )" +
+         actuators + R"(
+    </actuator>
+  </mujoco>
+  )";
+}
+
+// a cable with zero stiffness has zero tension, so its damping has no effect
+TEST_F(TendonTest, ZeroStiffnessCableDampingWarns) {
+  const std::string path = R"(<site site="a"/><site site="b"/>)";
+  const std::vector<std::pair<std::string, std::string>> damped = {
+      {R"(<spatial name="c" springlength="0 .5" damping="2">)" + path +
+           "</spatial>",
+       ""},
+      {R"(<spatial name="c" springlength="0 .5" damping="0 1">)" + path +
+           "</spatial>",
+       ""},
+      {R"(<spatial name="c" springlength="0 .5">)" + path + "</spatial>",
+       R"(<general tendon="c" damping="3"/>)"},
+      {R"(<spatial name="c" springlength="0 .5">)" + path + "</spatial>",
+       R"(<general tendon="c" damping="0 0 1"/>)"},
+  };
+  for (const auto& [tendon, actuators] : damped) {
+    mock_warning_handler.ExpectWarnings("zero stiffness");
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(CableModel(tendon, actuators),
+                                           error.data(), error.size());
+    ASSERT_THAT(model.get(), NotNull()) << error.data();
+    EXPECT_THAT(error.data(), HasSubstr("zero stiffness"))
+        << tendon << actuators;
+    EXPECT_THAT(error.data(), HasSubstr("Element name 'c'"))
+        << tendon << actuators;
+    testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+  }
+}
+
+TEST_F(TendonTest, ZeroStiffnessCableWarningOnlyWhenDampingIsLost) {
+  const std::string path = R"(<site site="a"/><site site="b"/>)";
+  const std::vector<std::pair<std::string, std::string>> silent = {
+      // stiffness or polynomial stiffness
+      {R"(<spatial springlength="0 .5" stiffness="10" damping="2">)" + path +
+           "</spatial>",
+       ""},
+      {R"(<spatial springlength="0 .5" stiffness="0 10" damping="2">)" + path +
+           "</spatial>",
+       ""},
+      // not a cable
+      {R"(<spatial springlength=".1 .5" damping="2">)" + path + "</spatial>",
+       ""},
+      {R"(<spatial springlength="0 0" damping="2">)" + path + "</spatial>", ""},
+      {R"(<fixed springlength="0 .5" damping="2"><joint joint="j" coef="1"/></fixed>)",
+       ""},
+      // no damping
+      {R"(<spatial name="c" springlength="0 .5">)" + path + "</spatial>",
+       R"(<general tendon="c"/>)"},
+  };
+  for (const auto& [tendon, actuators] : silent) {
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(CableModel(tendon, actuators),
+                                           error.data(), error.size());
+    ASSERT_THAT(model.get(), NotNull()) << error.data();
+    EXPECT_STREQ(error.data(), "") << tendon << actuators;
+  }
+}
+
 TEST_F(TendonTest, SiteBetweenPulleyNotAllowed) {
   static constexpr char xml[] = R"(
   <mujoco>

@@ -3972,27 +3972,31 @@ void mj_effShift(const mjModel* m, mjData* d) {
   for (int t=0; t < d->nefmT; t++) {
     int i = d->efm_tid[t];
 
-    mjtNum k = 0;
-    if (!mjDISABLED(mjDSBL_SPRING)) {
-      mjtNum length = d->ten_length[i];
-      const mjtNum* lengthspring = m->tendon_plasticadr[i] >= 0 ?
-                                   d->plastic + m->tendon_plasticadr[i] :
-                                   m->tendon_lengthspring + 2*i;
-      mjtNum lower = lengthspring[0];
-      mjtNum upper = lengthspring[1];
-      mjtNum x = (length > upper) ? length - upper : (length < lower) ? length - lower : 0;
-      if (x) {
-        k = mju_max(0, mjd_xPolyForce(m->tendon_stiffness[i],
-                                      m->tendon_stiffnesspoly + mjNPOLY*i, x, mjNPOLY, 0));
+    mjtNum k = 0, b = 0, dTdx, dTdv;
+    if (mj_tendonCable(m, d, i, NULL, NULL, NULL, &dTdx, &dTdv)) {
+      k = mju_max(0, dTdx);
+      b = mju_max(0, dTdv);
+    } else {
+      if (!mjDISABLED(mjDSBL_SPRING)) {
+        mjtNum length = d->ten_length[i];
+        const mjtNum* lengthspring = m->tendon_plasticadr[i] >= 0 ?
+                                     d->plastic + m->tendon_plasticadr[i] :
+                                     m->tendon_lengthspring + 2*i;
+        mjtNum lower = lengthspring[0];
+        mjtNum upper = lengthspring[1];
+        mjtNum x = (length > upper) ? length - upper : (length < lower) ? length - lower : 0;
+        if (x) {
+          k = mju_max(0, mjd_xPolyForce(m->tendon_stiffness[i],
+                                        m->tendon_stiffnesspoly + mjNPOLY*i, x, mjNPOLY, 0));
+        }
       }
-    }
 
-    mjtNum b = 0;
-    if (!mjDISABLED(mjDSBL_DAMPER)) {
-      mjtNum dpoly[mjNPOLY];
-      mju_copy(dpoly, m->tendon_dampingpoly + mjNPOLY*i, mjNPOLY);
-      mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, dpoly);
-      b = mju_max(0, mjd_xPolyForce(damping, dpoly, d->ten_velocity[i], mjNPOLY, 1));
+      if (!mjDISABLED(mjDSBL_DAMPER)) {
+        mjtNum dpoly[mjNPOLY];
+        mju_copy(dpoly, m->tendon_dampingpoly + mjNPOLY*i, mjNPOLY);
+        mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, dpoly);
+        b = mju_max(0, mjd_xPolyForce(damping, dpoly, d->ten_velocity[i], mjNPOLY, 1));
+      }
     }
 
     d->efm_ts[t] = h*h*k + h*b;

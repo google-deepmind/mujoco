@@ -874,6 +874,7 @@ cc_test(
     ],
     deps = [
         "//:libmujoco_hdrs",
+        "//src/engine:engine_vis",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],

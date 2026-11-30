@@ -33,6 +33,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
 from mujoco.mjx.third_party.mujoco_warp._src.types import ObjType
+from mujoco.mjx.third_party.mujoco_warp._src.types import TendonType
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat43
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat66
@@ -248,6 +249,7 @@ def _spring_damper_tendon_passive(deterministic: bool = False):
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
     # Model:
+    tendon_type: wp.array[int],
     tendon_actuatorid: wp.array[int],
     tendon_plasticadr: wp.array[int],
     ten_J_rownnz: wp.array[int],
@@ -306,18 +308,31 @@ def _spring_damper_tendon_passive(deterministic: bool = False):
     J = ten_J_in[worldid, sparseid]
     dofid = ten_J_colind[sparseid]
 
+    length = ten_length_in[worldid, tenid]
+    v = ten_velocity_in[worldid, tenid]
+    padr = tendon_plasticadr[tenid]
+    if padr >= 0:
+      lower = plastic_in[worldid, padr + 0]
+      upper = plastic_in[worldid, padr + 1]
+    else:
+      lengthspring = tendon_lengthspring[worldid % tendon_lengthspring.shape[0], tenid]
+      lower = lengthspring[0]
+      upper = lengthspring[1]
+
+    # cable: pull-only spring-damper
+    if tendon_type[tenid] == TendonType.SPATIAL and lower == 0.0 and upper > 0.0:
+      if has_stiffness:
+        _is_cable, _frc, frc_spring, frc_damper, _dTdx, _dTdv = util_misc.tendon_cable(
+          TendonType.SPATIAL, lower, upper, length, v, stiffness, spoly, damping, dpoly, dsbl_spring, dsbl_damper
+        )
+        if frc_spring != 0.0:
+          wp.atomic_add(qfrc_spring_out[worldid], dofid, J * frc_spring)
+        if frc_damper != 0.0:
+          wp.atomic_add(qfrc_damper_out[worldid], dofid, J * frc_damper)
+      return
+
     if has_stiffness:
       # compute spring force along tendon
-      length = ten_length_in[worldid, tenid]
-      padr = tendon_plasticadr[tenid]
-      if padr >= 0:
-        lower = plastic_in[worldid, padr + 0]
-        upper = plastic_in[worldid, padr + 1]
-      else:
-        lengthspring = tendon_lengthspring[worldid % tendon_lengthspring.shape[0], tenid]
-        lower = lengthspring[0]
-        upper = lengthspring[1]
-
       x = wp.where(
         length > upper,
         length - upper,
@@ -330,7 +345,6 @@ def _spring_damper_tendon_passive(deterministic: bool = False):
 
     if has_damping:
       # compute damper force along tendon
-      v = ten_velocity_in[worldid, tenid]
       frc_damper = -v * util_misc._poly_force(damping, dpoly, v, 1)
 
       # transform to joint torque
@@ -5587,6 +5601,7 @@ def passive(m: Model, d: Data):
       _spring_damper_tendon_passive(det_atomics),
       dim=(d.nworld, m.ntendon, m.max_ten_J_rownnz),
       inputs=[
+        m.tendon_type,
         m.tendon_actuatorid,
         m.tendon_plasticadr,
         m.ten_J_rownnz,

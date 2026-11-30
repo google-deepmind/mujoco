@@ -26,6 +26,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import CtrlInput
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import ObjType
+from mujoco.mjx.third_party.mujoco_warp._src.types import TendonType
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import WrapType
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec10
@@ -1178,6 +1179,87 @@ def tendon_damping_total(
   damping += tendon_damping[worldid % tendon_damping.shape[0], tenid]
   dpoly += tendon_dampingpoly[worldid % tendon_dampingpoly.shape[0], tenid]
   return damping, dpoly
+
+
+@wp.func
+def tendon_cable(
+  # In:
+  tendon_type: int,
+  lower: float,
+  upper: float,
+  length: float,
+  velocity: float,
+  stiffness: float,
+  spoly: wp.vec2,
+  damping: float,
+  dpoly: wp.vec2,
+  dsbl_spring: bool,
+  dsbl_damper: bool,
+) -> Tuple[bool, float, float, float, float, float]:
+  """Returns the pull-only spring-damper of a cable: spatial tendon with spring range [0, L], L > 0.
+
+  With spring S = x * poly(x) at stretch x > 0 and damper D = v * poly(v), the tension is
+  T = S * (1 + g * phi(D / (g * S))), phi(z) = z / sqrt(1 + z^2), g = 1 if D <= 0, g = 2 if D > 0,
+  and T = 0 if x <= 0 or S <= 0.
+
+  Returns:
+    is_cable: whether the tendon is a cable, other outputs are zero if not
+    frc: -T
+    frc_spring: -S
+    frc_damper: -(T - S)
+    dTdx: derivative of T w.r.t. tendon length
+    dTdv: derivative of T w.r.t. tendon velocity
+  """
+  is_cable = tendon_type == TendonType.SPATIAL and lower == 0.0 and upper > 0.0
+  frc = float(0.0)
+  frc_spring = float(0.0)
+  frc_damper = float(0.0)
+  dTdx = float(0.0)
+  dTdv = float(0.0)
+
+  x = length - upper
+  S = float(0.0)
+  if is_cable and x > 0.0 and not dsbl_spring:
+    S = x * _poly_force(stiffness, spoly, x, 0)
+
+  if S > 0.0:
+    has_damper = not dsbl_damper and (damping != 0.0 or dpoly[0] != 0.0 or dpoly[1] != 0.0)
+    D = float(0.0)
+    if has_damper:
+      D = velocity * _poly_force(damping, dpoly, velocity, 1)
+
+    # tension T and its partials T_S, T_D, saturated outside the band |z| < 4096
+    g = wp.where(D > 0.0, 2.0, 1.0)
+    T_S = wp.where(D > 0.0, 3.0, 0.0)
+    T_D = float(0.0)
+    T = wp.where(D > 0.0, 3.0 * S, 0.0)
+    frc_damper = wp.where(D > 0.0, -2.0 * S, S)
+    ds = D / S
+    in_band = wp.abs(ds) < 4096.0 * g
+    if in_band:
+      z = ds / g
+      r2 = 1.0 / (1.0 + z * z)
+      r = wp.sqrt(r2)
+      u = z * r
+      if D > 0.0:
+        T_S = 1.0 + 2.0 * u * u * u
+        T = S * (1.0 + 2.0 * u)
+        frc_damper = wp.max(-D * r, -2.0 * S)
+      else:
+        a = r2 / (1.0 - u)  # 1 + u, without cancellation
+        T_S = a * (1.0 - u + u * u)  # 1 + u^3
+        T = S * a
+        frc_damper = wp.where(D < 0.0, wp.min(-D * r, S), 0.0)
+      T_D = r2 * r
+
+    frc = -T
+    frc_spring = -S
+    if T_S != 0.0:
+      dTdx = T_S * _poly_force_deriv(stiffness, spoly, x, 0)
+    if T_D != 0.0 and has_damper:
+      dTdv = T_D * _poly_force_deriv(damping, dpoly, velocity, 1)
+
+  return is_cable, frc, frc_spring, frc_damper, dTdx, dTdv
 
 
 @wp.func

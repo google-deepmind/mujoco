@@ -443,6 +443,11 @@ def _put_model_jax(
   fields_jax = {}
   fields_jax['dof_hasfrictionloss'] = fields['dof_frictionloss'] > 0
   fields_jax['tendon_hasfrictionloss'] = fields['tendon_frictionloss'] > 0
+  fields_jax['tendon_iscable'] = (
+      (fields['tendon_type'] == types.TendonType.SPATIAL)
+      & (fields['tendon_lengthspring'][:, 0] == 0)
+      & (fields['tendon_lengthspring'][:, 1] > 0)
+  )
   fields_jax['geom_rbound_hfield'] = fields['geom_rbound']
 
   # spatial tendon wrap inside
