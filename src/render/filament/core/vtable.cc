@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include <cstring>
+#include <memory>
 
 #include <math/mathfwd.h>
 #include <mujoco/mjrfilament.h>
@@ -378,9 +379,18 @@ static const mjrfVtable_* GetVTable() {
 extern "C" {
 
 mjrfContext* mjrf_createContext(const mjrfContextConfig* config) {
-  mjrfContext* ctx = new mujoco::FilamentContext(config);
+  if (!config) {
+    mju_warning("Invalid (nullptr) config: createContext");
+    return nullptr;
+  }
+  std::unique_ptr<mujoco::FilamentContext> ctx =
+      mujoco::FilamentContext::Create(*config);
+  if (!ctx) {
+    mju_warning("Failed to create Filament context");
+    return nullptr;
+  }
   ctx->vtable = mujoco::GetVTable();
-  return ctx;
+  return ctx.release();
 }
 
 }  // extern "C"

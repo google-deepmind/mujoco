@@ -86,6 +86,13 @@ TEST_F(MjrFilamentTest, NullObjectWarnsAndReturnsDefault) {
   EXPECT_EQ(mjrf_render(nullptr, nullptr, 0, nullptr, 0), 0);
 }
 
+TEST_F(MjrFilamentTest, CreateContextNullConfigWarnsAndReturnsNull) {
+  EXPECT_CALL(mock_warning_handler,
+              Warn("Invalid (nullptr) config: createContext"))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createContext(nullptr), IsNull());
+}
+
 TEST_F(MjrFilamentTest, NullVtableWarnsForVoidFunctions) {
   mjrfContext ctx{};
   mjrfTexture texture{};
