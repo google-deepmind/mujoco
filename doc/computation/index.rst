@@ -303,7 +303,7 @@ types are :at:`joint`, :at:`tendon`, :at:`jointinparent`, :at:`slider-crank`, :a
    documentation for more details.
 
 :at:`jointinparent`
-   The :at:`jointinparent` transmission is unique to ball and free joint and asserts that rotation should be measured
+   The :at:`jointinparent` transmission is unique to ball and free joints and asserts that rotation should be measured
    in the parent rather than child frame.
 
 :at:`slider-crank`
@@ -320,9 +320,9 @@ types are :at:`joint`, :at:`tendon`, :at:`jointinparent`, :at:`slider-crank`, :a
    :math:`l_i(q) = 0`.
 
 :at:`site`
-   Site transmissions correspond to applying a Cartsian force/torque in the frame of a site. When a :at:`refsite` is not
-   defined (see below), these targets have a fixed zero length :math:`l_i(q) = 0` and are useful for modeling jets and
-   propellors: forces and torques which are fixed to the site frame.
+   Site transmissions correspond to applying a Cartesian force/torque in the frame of a site. When a :at:`refsite` is
+   not defined (see below), these targets have a fixed zero length :math:`l_i(q) = 0` and are useful for modeling jets
+   and propellers: forces and torques which are fixed to the site frame.
 
    If a :at:`site` transmission is defined with the optional :at:`refsite` attribute, forces and torques are applied in
    the frame of the reference site rather than the site's own frame. If a reference site is defined, the length of the
@@ -689,7 +689,7 @@ Implicit-in-velocity (``implicit``)
    the kinematic tree. Since :math:`D` is not symmetric, we cannot use Cholesky factorization, but because :math:`D` and
    :math:`M` have the same sparsity pattern corresponding to the topology of the kinematic tree, reverse-order
    :math:`LU` factorization of :math:`\widehat{M}` is guaranteed to have `no fill-in
-   <https://link.springer.com/book/10.1007/978-1-4899-7560-7>`_.  This factorization is stored ``mjData.qLU``.
+   <https://link.springer.com/book/10.1007/978-1-4899-7560-7>`_.  This factorization is stored in ``mjData.qLU``.
 
 Fast implicit-in-velocity (``implicitfast``)
    For this method, :math:`D` includes derivatives of all forces used in the implicit method, with the exception of the
@@ -1008,7 +1008,7 @@ because solving for equality constraint forces is generally faster.
    parameter to 0. This rule is enforced by the compiler.
 
 ``tendon`` : 1 or 2
-   Tendon are scalar quantities and their limits are treated as described above. Note that fixed tendons (which are
+   Tendons are scalar quantities and their limits are treated as described above. Note that fixed tendons (which are
    linear combinations of scalar joint positions) can have both positive and negative "lengths", because joint positions
    are defined relative to the joint reference and can be both positive and negative. Spatial tendons however have true
    lengths which cannot be negative. Keep this in mind when setting ranges and margins for tendon limits.
@@ -1089,7 +1089,7 @@ The distance between two geom surfaces determines which regime applies:
 - **Active contact** (distance ≤ ``margin``): The contact is active and constraint forces are generated. The constraint
   impedance function is applied to the quantity ``distance - margin``, which is non-positive in this regime.
 
-Negative ``margin`` values, corresponding "shrinkgage" of the geometric shape, are permitted. In this case
+Negative ``margin`` values, corresponding to "shrinkage" of the geometric shape, are permitted. In this case
 ``margin + gap >= 0`` must be maintained for collision detection to work correctly.
 
 .. _coCondim:
@@ -1636,7 +1636,7 @@ Substituting :math:`f^+` in the constraint dynamics :eq:`eq:identity` and rearra
 
 Thus the constrained acceleration interpolates between the unconstrained and the reference acceleration. In particular,
 in the limit :math:`R \to 0` we have a hard constraint and :math:`\ac = \ar`, while in the limit :math:`R \to \infty` we
-have have an infinitely soft constraint (i.e., no constraint) and :math:`\ac = \au`. It is then natural to introduce a
+have an infinitely soft constraint (i.e., no constraint) and :math:`\ac = \au`. It is then natural to introduce a
 model parameter which directly controls the interpolation. We call this parameter *impedance* and denote it :math:`d`.
 It is a vector with dimensionality :math:`\nc` satisfying :math:`0<d<1` element-wise. Once it is specified, we compute
 the diagonal elements of the regularizer as
@@ -1750,10 +1750,10 @@ slower than its elliptic counterpart.
 
 One might have expected that if we were to increase the number of edges in the pyramidal approximation, the solution to
 our optimization problem :eq:`eq:primal` would converge to the solution for the elliptic cone. This is true in the limit
-of hard contacts. For soft contacts however, this turns out not be true. This surprising fact is not merely a
+of hard contacts. For soft contacts however, this turns out not to be true. This surprising fact is not merely a
 mathematical curiosity; it can have visible effects on the dynamics, which in earlier versions of MuJoCo made it
 difficult to achieve fine grasping behaviors with the pyramidal approximation. To understand this phenomenon, consider
-fixing the acceleration variables :math:`x` in problem :eq:`eq:primal` and optimize away the deformation variables
+fixing the acceleration variables :math:`x` in problem :eq:`eq:primal` and optimizing away the deformation variables
 :math:`y`. It can be shown that the resulting optimization problem over :math:`x` is equivalent to a penalty method for
 constrained optimization, where the penalty is a half-quadratic starting at the constraint boundary. Think of it as a
 "shadow" being cast by the boundary. The shape of this shadow is different for elliptic cones and their pyramidal
@@ -1795,7 +1795,7 @@ collision checking is done, and how the parameters of the resulting contact are 
 Selection
 ~~~~~~~~~
 
-If a model has :math:`n` geoms, there are :math:`n (n-1)/2` geoms pairs that can potentially collide. Checking all these
+If a model has :math:`n` geoms, there are :math:`n (n-1)/2` geom pairs that can potentially collide. Checking all these
 pairs in detail (also known as near-phase collision detection) is prohibitively expensive for large systems. Fortunately
 some of these potential collisions are undesirable and therefore excluded by the user at the modeling stage, while
 others can be pruned quickly without a detailed check. MuJoCo has flexible mechanisms for deciding which geom pairs are
@@ -1813,7 +1813,7 @@ Generation
    respectively.
 
    Finally, the user can explicitly exclude certain body pairs using the :ref:`exclude <contact-exclude>` element in
-   MJCF. At the end of this step we have a list of geoms pairs that is typically much smaller than :math:`n (n-1)/2`,
+   MJCF. At the end of this step we have a list of geom pairs that is typically much smaller than :math:`n (n-1)/2`,
    but can still be pruned further before detailed collision checking.
 
 Filtering
@@ -1960,7 +1960,7 @@ Convex decomposition
 
 In order to model a non-convex object other than a height field, the user must decompose it into a union of convex geoms
 (which can be primitive shapes or meshes) and attach them to the same body. The other exception to this rule (besides
-height fields) are :ref:`Signed Distance Functions<exSDF>` (see documentation therein), which in certain cases (e.g.,
+height fields) is :ref:`Signed Distance Functions<exSDF>` (see documentation therein), which in certain cases (e.g.,
 `analytic SDFs <https://github.com/google-deepmind/mujoco/blob/main/plugin/sdf/README.md#gear>`__) can be efficient, but
 have other requirements and limitations.
 
@@ -2282,12 +2282,12 @@ Top level
 - :ref:`mj_step1` invokes stages **1-19** and :ref:`mj_step2` invokes stages **20-26**, breaking :ref:`mj_step` into two
   distinct phases. This allows the user to write controllers that depend on quantities derived from the positions and
   velocities (but not forces, since those have not yet been computed). Note that the :ref:`mj_step1` → :ref:`mj_step2`
-  pipeline does not support the Runge Kutta integrator.
+  pipeline does not support the Runge-Kutta integrator.
 - :ref:`mj_fwdPosition` invokes stages **2-11**, the position-dependent part of the pipeline.
 
 .. the table below was created and is editable in tablesgenerator.com
 
-Schematic breakdown of the forward dynamic pipeline:
+Schematic breakdown of the forward dynamics pipeline:
 
 .. table::
    :class: small-centered no-stripes
@@ -2464,7 +2464,7 @@ The top-level function :ref:`mj_inverse` invokes the following sequence of compu
 Derivatives
 -----------
 
-MuJoCo's entire computational pipeline including its constraint solver are analytically differentiable in principle.
+MuJoCo's entire computational pipeline including its constraint solver is analytically differentiable in principle.
 Writing efficient implementations of these derivatives is a long term goal of the development team. Analytic derivatives
 of the smooth dynamics (excluding constraints) with respect to velocity are already computed and enable the two
 :ref:`implicit integrators<geIntegration>`.

@@ -9,7 +9,7 @@ surrounding fluid, yet are able to capture the salient features of rigid bodies 
 Both models are enabled by setting the :ref:`density<option-density>` and :ref:`viscosity<option-viscosity>` attributes
 to positive values. These parameters correspond to the density :math:`\rho` and viscosity :math:`\beta` of the medium.
 
-1. The :ref:`Inertia-based model<flInertia>`, uses only viscosity and density, inferring geometry from body
+1. The :ref:`Inertia-based model<flInertia>` uses only viscosity and density, inferring geometry from body
    equivalent-inertia boxes.
 2. The :ref:`Ellipsoid-based model <flEllipsoid>` is more elaborate, using an ellipsoid approximation of geoms.
    In addition to the global viscosity and density of the medium, this model exposes 5 tunable parameters per
@@ -18,7 +18,7 @@ to positive values. These parameters correspond to the density :math:`\rho` and 
 .. tip::
    As detailed in the :ref:`Numerical Integration<geIntegration>` section, implicit integration significantly improves
    simulation stability in the presence of velocity-dependent forces. Both of the fluid-force models described below
-   exhibit this property, so the ``implicit`` or ``implicitfast`` :ref:`intergrators<option-integrator>` are
+   exhibit this property, so the ``implicit`` or ``implicitfast`` :ref:`integrators<option-integrator>` are
    recommended when using fluid forces. The required analytic derivatives for both models are fully implemented.
 
 .. _flInertia:
@@ -209,7 +209,7 @@ We present the following result.
       :class: tip
 
       **Area of an ellipse**
-         Any ellipse centered at the origin can be described in terms of a quadratic form a
+         Any ellipse centered at the origin can be described in terms of a quadratic form
          :math:`\mathbf{x}^T Q \mathbf{x} = 1`, where :math:`Q` is a real, symmetric, positive-definite 2x2 matrix that
          defines the orientation and  semi-axis lengths of the ellipse, and :math:`\mathbf{x} = (x, y)` are points on the
          ellipse. The area of the ellipse is given by
@@ -351,7 +351,7 @@ onto a moving body due to generation of motion in the fluid from rest can be wri
    \end{align*}
 
 where :math:`\mathcal{T}` is the kinetic energy of the fluid alone. These forces are often described as added or
-virtual mass because they are due to the inertia of the fluid that is to moved or deflected by the accelerating body. In
+virtual mass because they are due to the inertia of the fluid that is moved or deflected by the accelerating body. In
 fact, for a body with constant linear velocity these forces reduce to zero. We consider the body as having three planes
 of symmetry because under this assumption the kinetic energy greatly simplifies and can be written as:
 
@@ -362,7 +362,7 @@ of symmetry because under this assumption the kinetic energy greatly simplifies 
 
 For convenience we introduce the added-mass vector :math:`\mathbf{m}_A = \{m_{A, x}, m_{A, y}, m_{A, z}\}` and added-moment of
 inertia vector :math:`\mathbf{I}_A = \{I_{A, x}, I_{A, y}, I_{A, z}\}`. Each of these quantities should estimate the inertia
-of the moved fluid due the motion of the body in the corresponding direction and can be derived from potential flow
+of the moved fluid due to the motion of the body in the corresponding direction and can be derived from potential flow
 theory for some simple geometries.
 
 For a body with three planes of symmetry, we can write in compact form the forces and torques due to added inertia:
@@ -377,7 +377,7 @@ Here :math:`\circ` denotes an element-wise product, :math:`\dot{\mathbf{v}}` is 
 :math:`\dot{\boldsymbol{\omega}}` is the angular acceleration. :math:`\mathbf{m}_A \circ \mathbf{v}` and
 :math:`\mathbf{I}_A \circ \boldsymbol{\omega}` are the virtual linear and angular momentum respectively.
 
-For an ellipsoid of semi-axis :math:`\mathbf{r} = \{r_x, r_y, r_z\}` and volume :math:`V = 4 \pi r_x r_y r_z / 3`, the
+For an ellipsoid of semi-axes :math:`\mathbf{r} = \{r_x, r_y, r_z\}` and volume :math:`V = 4 \pi r_x r_y r_z / 3`, the
 virtual inertia coefficients were derived by :cite:t:`tuckerman1925`. Let:
 
 .. math::
@@ -453,7 +453,7 @@ Given this reference moment of inertia, the angular drag torque is computed as:
 
 Here :math:`\mathbf{I}_\text{max}` is a vector with each entry equal to the maximal component of :math:`\mathbf{I}_D`.
 
-Finally the viscous resistance terms, also known as linear drag, well approvimate the fluid forces for Reynolds
+Finally the viscous resistance terms, also known as linear drag, well approximate the fluid forces for Reynolds
 numbers around or below :math:`O(10)`. These are computed for the equivalent sphere with Stokes' law
 :cite:p:`stokes1850,lamb1932`:
 
@@ -465,7 +465,7 @@ numbers around or below :math:`O(10)`. These are computed for the equivalent sph
 
 Here, :math:`r_D = (r_x + r_y + r_z)/3` is the radius of the equivalent sphere and :math:`\beta` is the kinematic
 viscosity of the medium (e.g. :math:`1.48~\times 10^{-5}~m^2/s` for ambient-temperature air and
-:math:`0.89 \times 10^{-4}~m^2/s` for water). To make a quantitative example, Stokes' law become accurate for
+:math:`0.89 \times 10^{-4}~m^2/s` for water). To make a quantitative example, Stokes' law becomes accurate for
 room-temperature air if :math:`u\cdot l \lesssim 2 \times 10^{-4}~m^2/s`, where :math:`u` is the speed and
 :math:`l` a characteristic length of the body.
 
@@ -489,7 +489,7 @@ Magnus force
 
 The Magnus effect describes the motion of a rotating object moving through a fluid. Through viscous effects, a spinning
 object induces rotation in the surrounding fluid. This rotation deflects the trajectory of the fluid past the object
-(i.e. it causes linear acceleration), and the object receives an equal an opposite reaction. For a cylinder, the Magnus
+(i.e. it causes linear acceleration), and the object receives an equal and opposite reaction. For a cylinder, the Magnus
 force per unit length of the cylinder can be computed as :math:`F_\text{M} / L = \rho v \Gamma`, where :math:`\Gamma`
 is the circulation of the flow caused by the rotation and :math:`v` the velocity of the object. We estimate this force
 for an arbitrary body as:
@@ -512,8 +512,8 @@ Kutta condition
 ^^^^^^^^^^^^^^^
 
 A stagnation point is a location in the flow field where the velocity is zero. For a body moving in a flow (in 2D, in
-the frame moving with the body) there are two stagnation points: in the front, where the stream-lines separate to either
-sides of the body, and in the rear, where they reconnect. A moving body with a sharp trailing (rear) edge will generate
+the frame moving with the body) there are two stagnation points: in the front, where the streamlines separate to either
+side of the body, and in the rear, where they reconnect. A moving body with a sharp trailing (rear) edge will generate
 in the surrounding flow a circulation of sufficient strength to hold the rear stagnation point at the trailing edge.
 This is the Kutta condition, a fluid dynamic phenomenon that can be observed for solid bodies with sharp corners, such
 as slender bodies or the trailing edges of airfoils.
