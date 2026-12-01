@@ -18,6 +18,7 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src import constraint
 from mujoco.mjx.third_party.mujoco_warp._src import derivative
 from mujoco.mjx.third_party.mujoco_warp._src import forward
+from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import sensor
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import solver
@@ -249,10 +250,16 @@ def inverse(m: Model, d: Data):
   forward.check_discrete(m)
   forward.fwd_position(m, d)
   sensor.sensor_pos(m, d)
-  forward.fwd_velocity(m, d, skip_com_vel=forward.needs_eq_com_vel(m) and not bool(m.opt.enableflags & EnableBit.SLEEP))
+  is_discrete = m.opt.integrator == IntegratorType.DISCRETE
+  efm_con = passive.build_efm_contact(m, d) if is_discrete and passive.flex_passive_contact(m) else None
+  forward.fwd_velocity(
+    m,
+    d,
+    skip_com_vel=forward.needs_eq_com_vel(m) and not bool(m.opt.enableflags & EnableBit.SLEEP),
+    efm_con=efm_con,
+  )
   sensor.sensor_vel(m, d)
 
-  is_discrete = m.opt.integrator == IntegratorType.DISCRETE
   invdiscrete = (m.opt.enableflags & EnableBit.INVDISCRETE) or is_discrete
   if invdiscrete:
     # save discrete-time qacc and compute continuous-time qacc
@@ -269,8 +276,8 @@ def inverse(m: Model, d: Data):
   sensor.sensor_acc(m, d)
 
   if is_discrete:
-    derivative.eff_mul_m(m, d, d.qfrc_inverse, d.qacc)
-    forward._launch_discrete_free_gyro(m, d, d.qfrc_inverse, d.qacc, True)
+    derivative.eff_mul_m(m, d, d.qfrc_inverse, d.qacc, efm_con=efm_con)
+    forward._launch_discrete_free_gyro(m, d, d.qfrc_inverse, d.qacc, True, efm_con=efm_con)
     wp.launch(
       _qfrc_inverse_discrete,
       dim=(d.nworld, m.nv),

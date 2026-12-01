@@ -23,9 +23,13 @@ from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import support
 from mujoco.mjx.third_party.mujoco_warp._src import util_misc
+from mujoco.mjx.third_party.mujoco_warp._src.passive import CON_MATVEC_THREADS_PER_GROUP
+from mujoco.mjx.third_party.mujoco_warp._src.passive import EfmCon
 from mujoco.mjx.third_party.mujoco_warp._src.passive import _rod_hinge
 from mujoco.mjx.third_party.mujoco_warp._src.passive import _rod_pad44
+from mujoco.mjx.third_party.mujoco_warp._src.passive import build_efm_con
 from mujoco.mjx.third_party.mujoco_warp._src.passive import build_efm_contact
+from mujoco.mjx.third_party.mujoco_warp._src.passive import con_group_slots
 from mujoco.mjx.third_party.mujoco_warp._src.passive import ellipsoid_max_moment
 from mujoco.mjx.third_party.mujoco_warp._src.passive import geom_semiaxes
 from mujoco.mjx.third_party.mujoco_warp._src.passive import rod_stencil
@@ -4655,12 +4659,66 @@ def _eff_contact_shift(max_dof: int, deterministic: bool = False):
 
 
 @cache_kernel
-def _eff_mul_add_contact(check_skip: bool, max_dof: int, deterministic: bool = False):
+def _eff_mul_add_contact_blocks(check_skip: bool, max_records: int, deterministic: bool = False):
+  """Multiplies vector by aggregated symmetric passive-contact blocks B_g."""
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+    module_options["deterministic_max_records"] = max_records
+
+  @wp.kernel(module="unique", module_options=module_options, grid_stride=False)
+  def kernel(
+    # Model:
+    efm_con_stride: int,
+    # Data in:
+    contact_worldid_in: wp.array[int],
+    # In:
+    efm_con_dof_in: wp.array2d[int],
+    efm_con_nnz_in: wp.array[int],
+    sort_val_in: wp.array[int],
+    grp_start_in: wp.array[int],
+    grp_badr_in: wp.array[int],
+    dense_grp_ids_in: wp.array[int],
+    ndense_in: wp.array[int],
+    B_pool_in: wp.array[float],
+    slots: int,
+    vec_in: wp.array2d[float],
+    skip: wp.array[bool],
+    # Out:
+    res_out: wp.array2d[float],
+  ):
+    slot, tid = wp.tid()
+    ndense = ndense_in[0]
+    d_idx = slot
+    while d_idx < ndense:
+      g = dense_grp_ids_in[d_idx]
+      rep = sort_val_in[grp_start_in[g]]
+      worldid = contact_worldid_in[rep // efm_con_stride]
+      if not (wp.static(check_skip) and skip[worldid]):
+        L = efm_con_nnz_in[rep]
+        badr = grp_badr_in[g]
+        p = tid
+        while p < L:
+          acc = float(0.0)
+          p_off = (p * (p + 1)) // 2
+          for q in range(L):
+            idx = p_off + q if q <= p else (q * (q + 1)) // 2 + p
+            acc += B_pool_in[badr + idx] * vec_in[worldid, efm_con_dof_in[rep, q]]
+          if acc != float(0.0):
+            wp.atomic_add(res_out, worldid, efm_con_dof_in[rep, p], acc)
+          p += wp.static(CON_MATVEC_THREADS_PER_GROUP)
+      d_idx += slots
+
+  return kernel
+
+
+@cache_kernel
+def _eff_mul_add_contact(check_skip: bool, use_list: bool, max_records: int, deterministic: bool = False):
   """Multiplies vector by passive contact rank-1 metric curvature h^2*k*Jn^T*Jn."""
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
-    module_options["deterministic_max_records"] = max_dof
+    module_options["deterministic_max_records"] = max_records
 
   @wp.kernel(module="unique", module_options=module_options, grid_stride=False)
   def kernel(
@@ -4673,11 +4731,35 @@ def _eff_mul_add_contact(check_skip: bool, max_dof: int, deterministic: bool = F
     efm_con_val_in: wp.array2d[float],
     efm_con_scale_in: wp.array[float],
     efm_con_nnz_in: wp.array[int],
+    rank1_row_ids_in: wp.array[int],
+    nrank1_in: wp.array[int],
+    slots: int,
     vec_in: wp.array2d[float],
     skip: wp.array[bool],
     # Out:
     res_out: wp.array2d[float],
   ):
+    if wp.static(use_list):
+      nrank1 = nrank1_in[0]
+      k = wp.tid()
+      while k < nrank1:
+        rowid = rank1_row_ids_in[k]
+        nnz = efm_con_nnz_in[rowid]
+        worldid = contact_worldid_in[rowid // efm_con_stride]
+        if nnz > 0 and not (wp.static(check_skip) and skip[worldid]):
+          scale = efm_con_scale_in[rowid]
+          if scale != float(0.0):
+            dot = float(0.0)
+            for a in range(nnz):
+              dof = efm_con_dof_in[rowid, a]
+              dot += efm_con_val_in[rowid, a] * vec_in[worldid, dof]
+            dot *= scale
+            for a in range(nnz):
+              dof = efm_con_dof_in[rowid, a]
+              wp.atomic_add(res_out, worldid, dof, dot * efm_con_val_in[rowid, a])
+        k += slots
+      return
+
     rowid = wp.tid()
     nnz = efm_con_nnz_in[rowid]
     if nnz == 0:
@@ -4897,7 +4979,7 @@ def eff_build(m: Model, d: Data):
 
 
 @event_scope
-def eff_shift(m: Model, d: Data):
+def eff_shift(m: Model, d: Data, efm_con: Optional[tuple] = None):
   """Refreshes velocity-stage terms and computes the smooth force shift c = -h*K*v."""
   if m.opt.integrator != IntegratorType.DISCRETE:
     return
@@ -5057,7 +5139,10 @@ def eff_shift(m: Model, d: Data):
     )
 
   if passive.flex_passive_contact(m):
-    efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = build_efm_contact(m, d)
+    if efm_con is None:
+      efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = build_efm_contact(m, d)
+    else:
+      efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = efm_con[:5]
     wp.launch(
       _eff_contact_shift(m.efm_con_max_dof if det_atomics else 0, det_atomics),
       dim=d.naconmax,
@@ -5336,13 +5421,16 @@ def eff_actuation(m: Model, d: Data):
     smooth._factor_i_sparse(m, d, qH_eff, d.qHLD[:, m.qLD_block_total :], d.qHDiagInv)
 
 
-def eff_mul_m_scratch(m: Model, d: Data) -> tuple[Optional[tuple], Optional[tuple]]:
+def eff_mul_m_scratch(
+  m: Model, d: Data, efm_con: Optional[tuple] = None
+) -> tuple[Optional[tuple], Optional[tuple]]:
   """Builds the eff_mul_m efm_con and flex_scratch arguments.
 
   eff_mul_m allocates them on each call if they are not passed, which is not allowed inside
   wp.capture_while: build them before the loop instead.
   """
-  efm_con = build_efm_contact(m, d) if passive.flex_passive_contact(m) else None
+  if efm_con is None and passive.flex_passive_contact(m):
+    efm_con = build_efm_con(m, d)
   flex_scratch = passive.flex_stretch_scratch(m, d) if m.nflex and m.nflexvert else None
   return efm_con, flex_scratch
 
@@ -5439,25 +5527,79 @@ def eff_mul_m(
         outputs=[res],
       )
     if passive.flex_passive_contact(m):
-      if efm_con is None:
-        efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = build_efm_contact(m, d)
+      con_data = efm_con if efm_con is not None else build_efm_con(m, d)
+      if isinstance(con_data, EfmCon) and con_data.B_pool is not None:
+        if con_data.max_dense_groups > 0:
+          base_blk = _eff_mul_add_contact_blocks(check_skip, 0, False)
+          slots_blk = con_group_slots(con_data.max_dense_groups, CON_MATVEC_THREADS_PER_GROUP, base_blk)
+          blk_rec = 0
+          if det_atomics:
+            grp_per_slot = (con_data.max_dense_groups + slots_blk - 1) // slots_blk
+            dof_per_lane = (m.efm_con_max_dof + CON_MATVEC_THREADS_PER_GROUP - 1) // CON_MATVEC_THREADS_PER_GROUP
+            blk_rec = grp_per_slot * dof_per_lane
+          wp.launch(
+            _eff_mul_add_contact_blocks(check_skip, blk_rec, det_atomics),
+            dim=(slots_blk, CON_MATVEC_THREADS_PER_GROUP),
+            inputs=[
+              m.efm_con_stride,
+              d.contact.worldid,
+              con_data.dof,
+              con_data.nnz,
+              con_data.sort_val,
+              con_data.grp_start,
+              con_data.grp_badr,
+              con_data.dense_grp_ids,
+              con_data.ndense,
+              con_data.B_pool,
+              slots_blk,
+              vec,
+              skip_arr,
+            ],
+            outputs=[res],
+          )
+        nrowmax = con_data.nnz.shape[0]
+        if nrowmax > 0:
+          base_r1 = _eff_mul_add_contact(check_skip, True, 0, False)
+          slots_r1 = con_group_slots(nrowmax, 1, base_r1)
+          r1_rec = ((nrowmax + slots_r1 - 1) // slots_r1) * m.efm_con_max_dof if det_atomics else 0
+          wp.launch(
+            _eff_mul_add_contact(check_skip, True, r1_rec, det_atomics),
+            dim=slots_r1,
+            inputs=[
+              m.efm_con_stride,
+              d.contact.worldid,
+              con_data.dof,
+              con_data.val,
+              con_data.scale,
+              con_data.nnz,
+              con_data.rank1_row_ids,
+              con_data.nrank1,
+              slots_r1,
+              vec,
+              skip_arr,
+            ],
+            outputs=[res],
+          )
       else:
-        efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = efm_con
-      wp.launch(
-        _eff_mul_add_contact(check_skip, m.efm_con_max_dof if det_atomics else 0, det_atomics),
-        dim=m.efm_con_stride * d.naconmax,
-        inputs=[
-          m.efm_con_stride,
-          d.contact.worldid,
-          efm_con_dof,
-          efm_con_val,
-          efm_con_scale,
-          efm_con_nnz,
-          vec,
-          skip_arr,
-        ],
-        outputs=[res],
-      )
+        efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = con_data[:5]
+        wp.launch(
+          _eff_mul_add_contact(check_skip, False, m.efm_con_max_dof if det_atomics else 0, det_atomics),
+          dim=efm_con_nnz.shape[0],
+          inputs=[
+            m.efm_con_stride,
+            d.contact.worldid,
+            efm_con_dof,
+            efm_con_val,
+            efm_con_scale,
+            efm_con_nnz,
+            efm_con_nnz,
+            efm_con_nnz,
+            0,
+            vec,
+            skip_arr,
+          ],
+          outputs=[res],
+        )
     if m.has_fluid and not ((m.opt.disableflags & DisableBit.SPRING) and (m.opt.disableflags & DisableBit.DAMPER)):
       wp.launch(
         _eff_mul_fluid(check_skip),
@@ -5594,11 +5736,57 @@ def _eff_fold_tw_diag_efc_dense(
 
 
 @cache_kernel
-def _eff_fold_contact_rank1(max_dof: int, deterministic: bool = False):
+def _eff_fold_contact_blocks(max_records: int, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
-    module_options["deterministic_max_records"] = max_dof
+    module_options["deterministic_max_records"] = max_records
+
+  @wp.kernel(module="unique", module_options=module_options)
+  def kernel(
+    # Model:
+    efm_con_stride: int,
+    # Data in:
+    contact_worldid_in: wp.array[int],
+    # In:
+    efm_con_dof_in: wp.array2d[int],
+    efm_con_nnz_in: wp.array[int],
+    sort_val_in: wp.array[int],
+    grp_start_in: wp.array[int],
+    grp_badr_in: wp.array[int],
+    dense_grp_ids_in: wp.array[int],
+    ndense_in: wp.array[int],
+    B_pool_in: wp.array[float],
+    slots: int,
+    # Out:
+    tw_diag_out: wp.array2d[float],
+  ):
+    slot, tid = wp.tid()
+    ndense = ndense_in[0]
+    d_idx = slot
+    while d_idx < ndense:
+      g = dense_grp_ids_in[d_idx]
+      rep = sort_val_in[grp_start_in[g]]
+      worldid = contact_worldid_in[rep // efm_con_stride]
+      L = efm_con_nnz_in[rep]
+      badr = grp_badr_in[g]
+      p = tid
+      while p < L:
+        diag = B_pool_in[badr + (p * (p + 1)) // 2 + p]
+        if diag != float(0.0):
+          wp.atomic_add(tw_diag_out, worldid, efm_con_dof_in[rep, p], diag)
+        p += wp.static(CON_MATVEC_THREADS_PER_GROUP)
+      d_idx += slots
+
+  return kernel
+
+
+@cache_kernel
+def _eff_fold_contact_rank1(use_list: bool, max_records: int, deterministic: bool = False):
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+    module_options["deterministic_max_records"] = max_records
 
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
@@ -5612,9 +5800,28 @@ def _eff_fold_contact_rank1(max_dof: int, deterministic: bool = False):
     efm_con_val_in: wp.array2d[float],
     efm_con_scale_in: wp.array[float],
     efm_con_nnz_in: wp.array[int],
+    rank1_row_ids_in: wp.array[int],
+    nrank1_in: wp.array[int],
+    slots: int,
     # Out:
     tw_diag_out: wp.array2d[float],
   ):
+    if wp.static(use_list):
+      nrank1 = nrank1_in[0]
+      k = wp.tid()
+      while k < nrank1:
+        rowid = rank1_row_ids_in[k]
+        scale = efm_con_scale_in[rowid]
+        nnz = efm_con_nnz_in[rowid]
+        if scale != float(0.0) and nnz > 0:
+          worldid = contact_worldid_in[rowid // efm_con_stride]
+          for a in range(nnz):
+            ia = efm_con_dof_in[rowid, a]
+            va = efm_con_val_in[rowid, a]
+            wp.atomic_add(tw_diag_out, worldid, ia, scale * va * va)
+        k += slots
+      return
+
     rowid = wp.tid()
     cid = rowid // efm_con_stride
     nacon = wp.min(nacon_in[0], contact_worldid_in.shape[0])
@@ -5730,22 +5937,75 @@ def eff_prec_fold(
     )
 
   if passive.flex_passive_contact(m):
-    con_tuple = efm_con if efm_con is not None else build_efm_contact(m, d)
-    efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = con_tuple
-    wp.launch(
-      _eff_fold_contact_rank1(m.efm_con_max_dof if det_atomics else 0, det_atomics),
-      dim=m.efm_con_stride * d.naconmax,
-      inputs=[
-        m.efm_con_stride,
-        d.contact.worldid,
-        d.nacon,
-        efm_con_dof,
-        efm_con_val,
-        efm_con_scale,
-        efm_con_nnz,
-      ],
-      outputs=[tw_diag],
-    )
+    con_data = efm_con if efm_con is not None else build_efm_con(m, d)
+    if isinstance(con_data, EfmCon) and con_data.B_pool is not None:
+      if con_data.max_dense_groups > 0:
+        base_blk = _eff_fold_contact_blocks(0, False)
+        slots_blk = con_group_slots(con_data.max_dense_groups, CON_MATVEC_THREADS_PER_GROUP, base_blk)
+        blk_rec = 0
+        if det_atomics:
+          grp_per_slot = (con_data.max_dense_groups + slots_blk - 1) // slots_blk
+          dof_per_lane = (m.efm_con_max_dof + CON_MATVEC_THREADS_PER_GROUP - 1) // CON_MATVEC_THREADS_PER_GROUP
+          blk_rec = grp_per_slot * dof_per_lane
+        wp.launch(
+          _eff_fold_contact_blocks(blk_rec, det_atomics),
+          dim=(slots_blk, CON_MATVEC_THREADS_PER_GROUP),
+          inputs=[
+            m.efm_con_stride,
+            d.contact.worldid,
+            con_data.dof,
+            con_data.nnz,
+            con_data.sort_val,
+            con_data.grp_start,
+            con_data.grp_badr,
+            con_data.dense_grp_ids,
+            con_data.ndense,
+            con_data.B_pool,
+            slots_blk,
+          ],
+          outputs=[tw_diag],
+        )
+      nrowmax = con_data.nnz.shape[0]
+      if nrowmax > 0:
+        base_r1 = _eff_fold_contact_rank1(True, 0, False)
+        slots_r1 = con_group_slots(nrowmax, 1, base_r1)
+        r1_rec = ((nrowmax + slots_r1 - 1) // slots_r1) * m.efm_con_max_dof if det_atomics else 0
+        wp.launch(
+          _eff_fold_contact_rank1(True, r1_rec, det_atomics),
+          dim=slots_r1,
+          inputs=[
+            m.efm_con_stride,
+            d.contact.worldid,
+            d.nacon,
+            con_data.dof,
+            con_data.val,
+            con_data.scale,
+            con_data.nnz,
+            con_data.rank1_row_ids,
+            con_data.nrank1,
+            slots_r1,
+          ],
+          outputs=[tw_diag],
+        )
+    else:
+      efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = con_data[:5]
+      wp.launch(
+        _eff_fold_contact_rank1(False, m.efm_con_max_dof if det_atomics else 0, det_atomics),
+        dim=efm_con_nnz.shape[0],
+        inputs=[
+          m.efm_con_stride,
+          d.contact.worldid,
+          d.nacon,
+          efm_con_dof,
+          efm_con_val,
+          efm_con_scale,
+          efm_con_nnz,
+          efm_con_nnz,
+          efm_con_nnz,
+          0,
+        ],
+        outputs=[tw_diag],
+      )
 
   if m.nefmdof > 0:
     wp.launch(
@@ -6037,7 +6297,13 @@ def eff_prec(
 
 
 @event_scope
-def eff_solve(m: Model, d: Data, qacc: wp.array2d[float], qfrc: Optional[wp.array] = None):
+def eff_solve(
+  m: Model,
+  d: Data,
+  qacc: wp.array2d[float],
+  qfrc: Optional[wp.array] = None,
+  efm_con: Optional[tuple] = None,
+):
   """Solves the effective metric system M_hat * qacc = qfrc_eff."""
   efm_r = wp.empty((d.nworld, m.nv), dtype=float) if qfrc is None else None
   if qfrc is None:
@@ -6105,7 +6371,7 @@ def eff_solve(m: Model, d: Data, qacc: wp.array2d[float], qfrc: Optional[wp.arra
   efm_nsolving.fill_(d.nworld)
   efm_iter.zero_()
   # allocated here since _pcg_iteration may run inside wp.capture_while
-  efm_con, flex_scratch = eff_mul_m_scratch(m, d)
+  efm_con, flex_scratch = eff_mul_m_scratch(m, d, efm_con=efm_con)
   chol_scratch = wp.empty((d.nworld, 3 * m.nefmdof), dtype=float) if m.efm_chol_active else None
 
   eff_prec(m, d, efm_z, rhs, x_scratch=solve_ld_scratch, chol_scratch=chol_scratch)

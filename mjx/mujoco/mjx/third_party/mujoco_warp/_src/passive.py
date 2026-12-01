@@ -13,7 +13,7 @@
 # limitations under the License.
 # ==============================================================================
 
-from typing import Optional
+from typing import NamedTuple, Optional
 
 import warp as wp
 
@@ -5566,6 +5566,21 @@ def _compact_contact_row(
         efm_con_dof_out[rowid, real_nnz] = efm_con_dof_out[rowid, idx]
         efm_con_val_out[rowid, real_nnz] = val
       real_nnz += 1
+  # Sort columns ascending so identical DOF supports hash and compare canonically,
+  # and lower-triangle indices (q <= p) map directly to upper-triangle Hessian entries.
+  gap = real_nnz >> 1
+  while gap > 0:
+    for i in range(gap, real_nnz):
+      d_key = efm_con_dof_out[rowid, i]
+      v_key = efm_con_val_out[rowid, i]
+      j = i
+      while j >= gap and efm_con_dof_out[rowid, j - gap] > d_key:
+        efm_con_dof_out[rowid, j] = efm_con_dof_out[rowid, j - gap]
+        efm_con_val_out[rowid, j] = efm_con_val_out[rowid, j - gap]
+        j -= gap
+      efm_con_dof_out[rowid, j] = d_key
+      efm_con_val_out[rowid, j] = v_key
+    gap = gap >> 1
   efm_con_nnz_out[rowid] = real_nnz
   return real_nnz
 
@@ -6331,6 +6346,422 @@ def build_efm_contact(
   return efm_con_dof, efm_con_val, efm_con_scale, efm_con_force, efm_con_nnz
 
 
+CON_THREADS_PER_GROUP = 32
+CON_MATVEC_THREADS_PER_GROUP = 16
+
+
+class EfmCon(NamedTuple):
+  """Passive flex contact rank-1 rows and support-grouped symmetric dense blocks."""
+
+  dof: wp.array2d[int]
+  val: wp.array2d[float]
+  scale: wp.array[float]
+  force: wp.array[float]
+  nnz: wp.array[int]
+  sort_val: Optional[wp.array[int]] = None
+  grp_start: Optional[wp.array[int]] = None
+  grp_end: Optional[wp.array[int]] = None
+  grp_badr: Optional[wp.array[int]] = None
+  dense_grp_ids: Optional[wp.array[int]] = None
+  ndense: Optional[wp.array[int]] = None
+  rank1_row_ids: Optional[wp.array[int]] = None
+  nrank1: Optional[wp.array[int]] = None
+  B_pool: Optional[wp.array[float]] = None
+  max_dense_groups: int = 0
+
+
+def con_group_slots(max_groups: int, threads_per_group: int, kernel: wp.Kernel) -> int:
+  """Caps worklist grid slots to a few resident GPU waves so empty capacity is cheap."""
+  if max_groups <= 0:
+    return 0
+  block_size, min_grid_size = wp.get_suggested_block_size(kernel)
+  device_groups = max(1, (block_size * min_grid_size) // threads_per_group)
+  return max(1, min(max_groups, 2 * device_groups))
+
+
+@wp.func
+def tri_row_col(idx: int) -> tuple[int, int]:  # kernel_analyzer: ignore
+  """Maps packed lower-triangle index idx to (p, q) with 0 <= q <= p."""
+  p = int((wp.sqrt(float(8 * idx + 1)) - 1.0) * 0.5)
+  while ((p + 1) * (p + 2)) // 2 <= idx:
+    p += 1
+  while (p * (p + 1)) // 2 > idx:
+    p -= 1
+  q = idx - (p * (p + 1)) // 2
+  return p, q
+
+
+@wp.kernel
+def _compute_row_support_key(
+  # Model:
+  efm_con_stride: int,
+  # Data in:
+  contact_worldid_in: wp.array[int],
+  # In:
+  efm_con_dof_in: wp.array2d[int],
+  efm_con_scale_in: wp.array[float],
+  efm_con_nnz_in: wp.array[int],
+  # Out:
+  key_out: wp.array[wp.int64],
+  val_out: wp.array[int],
+):
+  rowid = wp.tid()
+  nnz = efm_con_nnz_in[rowid]
+  if nnz <= 0 or efm_con_scale_in[rowid] <= float(0.0):
+    key_out[rowid] = wp.int64(9223372036854775807)
+    val_out[rowid] = -1
+    return
+  worldid = contact_worldid_in[rowid // efm_con_stride]
+  h = _hash_mix(wp.uint64(0), worldid)
+  h = _hash_mix(h, nnz)
+  for a in range(nnz):
+    h = _hash_mix(h, efm_con_dof_in[rowid, a])
+  # Place nnz in the high bits so identical block sizes sit contiguously (avoiding warp
+  # divergence on L) while lower hash bits interleave worlds to minimize atomic contention.
+  key_out[rowid] = (wp.int64(nnz) << wp.int64(48)) | wp.int64(h & wp.uint64(0x0000FFFFFFFFFFFF))
+  val_out[rowid] = rowid
+
+
+@wp.kernel
+def _find_row_group_starts(
+  # Model:
+  efm_con_stride: int,
+  # Data in:
+  contact_worldid_in: wp.array[int],
+  # In:
+  efm_con_dof_in: wp.array2d[int],
+  efm_con_nnz_in: wp.array[int],
+  sort_key_in: wp.array[wp.int64],
+  sort_val_in: wp.array[int],
+  # Out:
+  is_start_out: wp.array[int],
+):
+  si = wp.tid()
+  r = sort_val_in[si]
+  if r < 0:
+    is_start_out[si] = 0
+    return
+  if si == 0:
+    is_start_out[si] = 1
+    return
+  prev = sort_val_in[si - 1]
+  if prev < 0 or sort_key_in[si] != sort_key_in[si - 1]:
+    is_start_out[si] = 1
+    return
+  if contact_worldid_in[r // efm_con_stride] != contact_worldid_in[prev // efm_con_stride]:
+    is_start_out[si] = 1
+    return
+  nnz = efm_con_nnz_in[r]
+  if nnz != efm_con_nnz_in[prev]:
+    is_start_out[si] = 1
+    return
+  same = int(1)
+  for a in range(nnz):
+    if efm_con_dof_in[r, a] != efm_con_dof_in[prev, a]:
+      same = 0
+      break
+  is_start_out[si] = 1 - same
+
+
+@wp.kernel
+def _populate_row_groups(
+  # In:
+  nrowmax: int,
+  sort_val_in: wp.array[int],
+  is_start_in: wp.array[int],
+  grp_id_in: wp.array[int],
+  # Out:
+  grp_start_out: wp.array[int],
+  grp_end_out: wp.array[int],
+  ngroup_out: wp.array[int],
+):
+  si = wp.tid()
+  if si == nrowmax - 1:
+    ngroup_out[0] = grp_id_in[si]
+  r = sort_val_in[si]
+  if r < 0:
+    return
+  g = grp_id_in[si] - 1
+  if is_start_in[si] == 1:
+    grp_start_out[g] = si
+  if si == nrowmax - 1 or sort_val_in[si + 1] < 0 or is_start_in[si + 1] == 1:
+    grp_end_out[g] = si + 1
+
+
+@wp.kernel
+def _plan_con_groups(
+  # In:
+  efm_con_nnz_in: wp.array[int],
+  sort_val_in: wp.array[int],
+  grp_start_in: wp.array[int],
+  grp_end_in: wp.array[int],
+  ngroup_in: wp.array[int],
+  # Out:
+  grp_need_floats_out: wp.array[int],
+  grp_is_dense_out: wp.array[int],
+):
+  g = wp.tid()
+  if g >= ngroup_in[0]:
+    grp_need_floats_out[g] = 0
+    grp_is_dense_out[g] = 0
+    return
+  s = grp_start_in[g]
+  e = grp_end_in[g]
+  R = e - s
+  L = efm_con_nnz_in[sort_val_in[s]]
+  # Promote to a packed symmetric LxL block when multiple rows share identical support and
+  # reducing R atomic writes per DOF outweighs the block storage/FLOPs (overflow beyond
+  # b_pool_cap falls back cleanly to rank-1 rows in _clip_con_groups).
+  if R >= 2 and L <= 8 * R:
+    grp_need_floats_out[g] = (L * (L + 1)) // 2
+    grp_is_dense_out[g] = 1
+  else:
+    grp_need_floats_out[g] = 0
+    grp_is_dense_out[g] = 0
+
+
+@wp.kernel
+def _clip_con_groups(
+  # In:
+  b_pool_cap: int,
+  grp_badr_in: wp.array[int],
+  grp_need_floats_in: wp.array[int],
+  # Out:
+  grp_is_dense_out: wp.array[int],
+):
+  g = wp.tid()
+  if grp_is_dense_out[g] == 1 and (grp_badr_in[g] < 0 or grp_badr_in[g] > b_pool_cap - grp_need_floats_in[g]):
+    grp_is_dense_out[g] = 0
+
+
+@wp.kernel
+def _mark_rank1_rows(
+  # In:
+  sort_val_in: wp.array[int],
+  grp_id_in: wp.array[int],
+  grp_is_dense_in: wp.array[int],
+  # Out:
+  is_rank1_out: wp.array[int],
+):
+  si = wp.tid()
+  r = sort_val_in[si]
+  if r < 0:
+    is_rank1_out[si] = 0
+    return
+  is_rank1_out[si] = 1 - grp_is_dense_in[grp_id_in[si] - 1]
+
+
+@wp.kernel
+def _compact_con_worklists(
+  # In:
+  nrowmax: int,
+  sort_val_in: wp.array[int],
+  grp_is_dense_in: wp.array[int],
+  dense_scan_in: wp.array[int],
+  is_rank1_in: wp.array[int],
+  rank1_scan_in: wp.array[int],
+  # Out:
+  dense_grp_ids_out: wp.array[int],
+  ndense_out: wp.array[int],
+  rank1_row_ids_out: wp.array[int],
+  nrank1_out: wp.array[int],
+):
+  i = wp.tid()
+  if i == nrowmax - 1:
+    ndense_out[0] = dense_scan_in[i]
+    nrank1_out[0] = rank1_scan_in[i]
+  if grp_is_dense_in[i] == 1:
+    dense_grp_ids_out[dense_scan_in[i] - 1] = i
+  if is_rank1_in[i] == 1:
+    rank1_row_ids_out[rank1_scan_in[i] - 1] = sort_val_in[i]
+
+
+@wp.kernel
+def _build_con_group_blocks(
+  # In:
+  efm_con_val_in: wp.array2d[float],
+  efm_con_scale_in: wp.array[float],
+  efm_con_nnz_in: wp.array[int],
+  sort_val_in: wp.array[int],
+  grp_start_in: wp.array[int],
+  grp_end_in: wp.array[int],
+  grp_badr_in: wp.array[int],
+  dense_grp_ids_in: wp.array[int],
+  ndense_in: wp.array[int],
+  slots: int,
+  # Out:
+  B_pool_out: wp.array[float],
+):
+  """Accumulates packed symmetric lower-triangle blocks sum_r scale_r * v_r * v_r^T per group."""
+  slot, tid = wp.tid()
+  ndense = ndense_in[0]
+  d_idx = slot
+  while d_idx < ndense:
+    g = dense_grp_ids_in[d_idx]
+    s = grp_start_in[g]
+    e = grp_end_in[g]
+    L = efm_con_nnz_in[sort_val_in[s]]
+    ntri = (L * (L + 1)) // 2
+    badr = grp_badr_in[g]
+    idx = tid
+    while idx < ntri:
+      p, q = tri_row_col(idx)
+      acc = float(0.0)
+      for si in range(s, e):
+        r = sort_val_in[si]
+        acc += efm_con_scale_in[r] * efm_con_val_in[r, p] * efm_con_val_in[r, q]
+      B_pool_out[badr + idx] = acc
+      idx += wp.static(CON_THREADS_PER_GROUP)
+    d_idx += slots
+
+
+def aggregate_efm_contact(
+  m: Model,
+  d: Data,
+  efm_con_raw: tuple[wp.array2d[int], wp.array2d[float], wp.array[float], wp.array[float], wp.array[int]],
+) -> EfmCon:
+  """Groups passive contact rows by identical DOF support and aggregates symmetric blocks."""
+  efm_con_dof, efm_con_val, efm_con_scale, efm_con_force, efm_con_nnz = efm_con_raw
+  nrowmax = efm_con_nnz.shape[0]
+  if nrowmax == 0 or not flex_passive_contact(m):
+    return EfmCon(efm_con_dof, efm_con_val, efm_con_scale, efm_con_force, efm_con_nnz)
+
+  sort_key = wp.empty(nrowmax * 2, dtype=wp.int64)
+  sort_val = wp.empty(nrowmax * 2, dtype=int)
+  wp.launch(
+    _compute_row_support_key,
+    dim=nrowmax,
+    inputs=[
+      m.efm_con_stride,
+      d.contact.worldid,
+      efm_con_dof,
+      efm_con_scale,
+      efm_con_nnz,
+    ],
+    outputs=[sort_key, sort_val],
+  )
+  wp.utils.radix_sort_pairs(sort_key, sort_val, nrowmax)
+
+  is_start = wp.empty(nrowmax, dtype=int)
+  grp_id = wp.empty(nrowmax, dtype=int)
+  wp.launch(
+    _find_row_group_starts,
+    dim=nrowmax,
+    inputs=[
+      m.efm_con_stride,
+      d.contact.worldid,
+      efm_con_dof,
+      efm_con_nnz,
+      sort_key,
+      sort_val,
+    ],
+    outputs=[is_start],
+  )
+  wp.utils.array_scan(is_start, grp_id, True)
+
+  grp_start = wp.empty(nrowmax, dtype=int)
+  grp_end = wp.empty(nrowmax, dtype=int)
+  ngroup = wp.zeros(1, dtype=int)
+  wp.launch(
+    _populate_row_groups,
+    dim=nrowmax,
+    inputs=[nrowmax, sort_val, is_start, grp_id],
+    outputs=[grp_start, grp_end, ngroup],
+  )
+
+  grp_need_floats = wp.empty(nrowmax, dtype=int)
+  grp_is_dense = wp.empty(nrowmax, dtype=int)
+  wp.launch(
+    _plan_con_groups,
+    dim=nrowmax,
+    inputs=[efm_con_nnz, sort_val, grp_start, grp_end, ngroup],
+    outputs=[grp_need_floats, grp_is_dense],
+  )
+
+  b_pool_cap = max(1, nrowmax * (m.efm_con_max_dof + 1))
+  grp_badr = wp.empty(nrowmax, dtype=int)
+  dense_scan = wp.empty(nrowmax, dtype=int)
+  wp.utils.array_scan(grp_need_floats, grp_badr, False)
+  wp.launch(
+    _clip_con_groups,
+    dim=nrowmax,
+    inputs=[b_pool_cap, grp_badr, grp_need_floats],
+    outputs=[grp_is_dense],
+  )
+  wp.utils.array_scan(grp_is_dense, dense_scan, True)
+
+  is_rank1 = wp.empty(nrowmax, dtype=int)
+  rank1_scan = wp.empty(nrowmax, dtype=int)
+  wp.launch(
+    _mark_rank1_rows,
+    dim=nrowmax,
+    inputs=[sort_val, grp_id, grp_is_dense],
+    outputs=[is_rank1],
+  )
+  wp.utils.array_scan(is_rank1, rank1_scan, True)
+
+  max_dense_groups = nrowmax // 2
+  dense_grp_ids = wp.empty(max(1, max_dense_groups), dtype=int)
+  ndense = wp.zeros(1, dtype=int)
+  rank1_row_ids = wp.empty(nrowmax, dtype=int)
+  nrank1 = wp.zeros(1, dtype=int)
+  wp.launch(
+    _compact_con_worklists,
+    dim=nrowmax,
+    inputs=[nrowmax, sort_val, grp_is_dense, dense_scan, is_rank1, rank1_scan],
+    outputs=[dense_grp_ids, ndense, rank1_row_ids, nrank1],
+  )
+
+  b_pool = wp.empty(b_pool_cap, dtype=float)
+  if max_dense_groups > 0:
+    slots = con_group_slots(max_dense_groups, CON_THREADS_PER_GROUP, _build_con_group_blocks)
+    wp.launch(
+      _build_con_group_blocks,
+      dim=(slots, CON_THREADS_PER_GROUP),
+      inputs=[
+        efm_con_val,
+        efm_con_scale,
+        efm_con_nnz,
+        sort_val,
+        grp_start,
+        grp_end,
+        grp_badr,
+        dense_grp_ids,
+        ndense,
+        slots,
+      ],
+      outputs=[b_pool],
+    )
+
+  return EfmCon(
+    dof=efm_con_dof,
+    val=efm_con_val,
+    scale=efm_con_scale,
+    force=efm_con_force,
+    nnz=efm_con_nnz,
+    sort_val=sort_val,
+    grp_start=grp_start,
+    grp_end=grp_end,
+    grp_badr=grp_badr,
+    dense_grp_ids=dense_grp_ids,
+    ndense=ndense,
+    rank1_row_ids=rank1_row_ids,
+    nrank1=nrank1,
+    B_pool=b_pool,
+    max_dense_groups=max_dense_groups,
+  )
+
+
+def build_efm_con(m: Model, d: Data, aggregate: Optional[bool] = None) -> EfmCon:
+  """Builds passive flex contact rows and optionally aggregates support-grouped blocks."""
+  raw = build_efm_contact(m, d, rebuild=True)
+  if aggregate is None:
+    aggregate = m.nflexnode > 0
+  if aggregate:
+    return aggregate_efm_contact(m, d, raw)
+  return EfmCon(*raw)
+
+
 @cache_kernel
 def _eff_contact_force(max_dof: int, deterministic: bool = False):
   """Applies passive contact normal forces into qfrc_spring and friction into qfrc_damper."""
@@ -6375,7 +6806,7 @@ def _eff_contact_force(max_dof: int, deterministic: bool = False):
 
 
 @event_scope
-def passive(m: Model, d: Data):
+def passive(m: Model, d: Data, efm_con: Optional[tuple] = None):
   """Adds all passive forces."""
   dsbl_spring = m.opt.disableflags & DisableBit.SPRING
   dsbl_damper = m.opt.disableflags & DisableBit.DAMPER
@@ -6702,7 +7133,10 @@ def passive(m: Model, d: Data):
         snh_only=True,
       )
     if m.opt.integrator == IntegratorType.DISCRETE and flex_passive_contact(m):
-      efm_con_dof, efm_con_val, _, efm_con_force, efm_con_nnz = build_efm_contact(m, d, rebuild=True)
+      if efm_con is None:
+        efm_con_dof, efm_con_val, _, efm_con_force, efm_con_nnz = build_efm_contact(m, d, rebuild=True)
+      else:
+        efm_con_dof, efm_con_val, _, efm_con_force, efm_con_nnz = efm_con[:5]
       wp.launch(
         _eff_contact_force(m.efm_con_max_dof if det_atomics else 0, det_atomics),
         dim=m.efm_con_stride * d.naconmax,
