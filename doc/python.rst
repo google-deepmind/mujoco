@@ -106,7 +106,7 @@ code to continue execution. In this mode, the user's script is responsible for t
 and mouse-drag perturbations will not work unless the user explicitly synchronizes incoming events.
 
 .. warning::
-  On MacOS, ``launch_passive`` requires that the user script is executed via a special ``mjpython`` launcher, this is
+  On macOS, ``launch_passive`` requires that the user script is executed via a special ``mjpython`` launcher, this is
   needed to circumvent a platform limitation which requires the main thread to be one that does the rendering. The
   ``mjpython`` command is installed as part of the ``mujoco`` package, and can be used as a drop-in replacement for the
   usual ``python`` command and supports an identical set of command line flags and arguments. For example, a script can
@@ -147,7 +147,7 @@ attributes:
 - ``is_running()``: returns ``True`` if the viewer window is running and ``False`` if it is closed.
   This method can be safely called without locking.
 
-- ``user_scn``: an :ref:`mjvScene` object that allows users to add change rendering flags and add custom
+- ``user_scn``: an :ref:`mjvScene` object that allows users to change rendering flags and add custom
   visualization geoms to the rendered scene. This is separate from the ``mjvScene`` that the viewer uses internally to
   render the final scene, and is entirely under the user's control. User scripts can call e.g. :ref:`mjv_initGeom` or
   :ref:`mjv_connector` to add visualization geoms to ``user_scn``, and upon the next call to ``sync()``, the viewer
@@ -186,7 +186,7 @@ attributes:
         ...
 
 The viewer handle can also be used as a context manager which calls ``close()`` automatically upon exit. A minimal
-example of a user script that uses ``launch_passive`` might look like the following. (Note that example is a simple
+example of a user script that uses ``launch_passive`` might look like the following. (Note that this example is a simple
 illustrative example that does **not** necessarily keep the physics ticking at the correct wallclock rate.)
 
 .. code-block:: python
@@ -310,7 +310,7 @@ the function names `PEP 8 <https://peps.python.org/pep-0008/>`__-compliant, as M
 CamelCases. In most cases, function arguments appear exactly as they do in C, and keyword arguments are supported
 with the same names as declared in :ref:`mujoco.h<inHeader>`. Python bindings to C functions that accept array input
 arguments expect NumPy arrays or iterable objects that are convertible to NumPy arrays (e.g. lists). Output
-arguments (i.e. array arguments that MuJoCo expect to write values back to the caller) must always be writeable
+arguments (i.e. array arguments that MuJoCo expects to write values back to the caller) must always be writeable
 NumPy arrays.
 
 In the C API, functions that take dynamically-sized arrays as inputs expect a pointer argument to the array along with
@@ -319,7 +319,7 @@ automatically (and indeed, more safely) deduce it from the NumPy array. When cal
 arguments other than array sizes in the same order as they appear in :ref:`mujoco.h<inHeader>`, or use keyword
 arguments. For example, :ref:`mj_jac` should be called as ``mujoco.mj_jac(m, d, jacp, jacr, point, body)`` in Python.
 
-The bindings **releases the Python Global Interpreter Lock (GIL)** before calling the underlying MuJoCo function.
+The bindings **release the Python Global Interpreter Lock (GIL)** before calling the underlying MuJoCo function.
 This allows for some thread-based parallelism, however users should bear in mind that the GIL is only released for the
 duration of the MuJoCo C function itself, and not during the execution of any other Python code.
 
@@ -404,12 +404,12 @@ given name. The accessor object contains attributes whose names correspond to th
 - ``m.geom('gizmo').id`` is the same number as returned by ``mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, 'gizmo')``.
 - ``m.geom(i).name`` is ``'gizmo'``, where ``i = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, 'gizmo')``.
 
-Additionally, the Python API define a number of aliases for some name categories corresponding to the XML element name
+Additionally, the Python API defines a number of aliases for some name categories corresponding to the XML element name
 in the MJCF schema that defines an entity of that category. For example, ``m.joint('foo')`` is the same as
-``m.jnt('foo')``. A complete list of these aliases are provided below.
+``m.jnt('foo')``. A complete list of these aliases is provided below.
 
-The accessor for joints is somewhat different that of the other categories. Some ``mjModel`` and ``mjData`` fields
-(those of size size ``nq`` or ``nv``) are associated with degrees of freedom (DoFs) rather than joints. This is because
+The accessor for joints is somewhat different from that of the other categories. Some ``mjModel`` and ``mjData`` fields
+(those of size ``nq`` or ``nv``) are associated with degrees of freedom (DoFs) rather than joints. This is because
 different types of joints have different numbers of DoFs. We nevertheless associate these fields to their corresponding
 joints, for example through ``d.joint('foo').qpos`` and ``d.joint('foo').qvel``, however the size of these arrays would
 differ between accessors depending on the joint's type.
@@ -544,7 +544,7 @@ The MuJoCo classic renderer expects users to set up a working OpenGL context bef
 :ref:`rendering routines<OpenGLrendering>`. The Python bindings provide a basic class ``mujoco.GLContext`` that helps
 users set up such a context for offscreen rendering. To create a context, call ``ctx = mujoco.GLContext(max_width,
 max_height)``. Once the context is
-created, it must be made current before MuJoCo rendering functions can be called, which you can do so via
+created, it must be made current before MuJoCo rendering functions can be called, which you can do via
 ``ctx.make_current()``. Note that a context can only be made current on one thread at any given time, and all subsequent
 rendering calls must be made on the same thread.
 
@@ -566,8 +566,8 @@ to terminate the process, otherwise the behavior of MuJoCo after the callback re
 sufficient to ensure that error callbacks do not return *to MuJoCo*, but it is permitted to use
 `longjmp <https://en.cppreference.com/w/c/program/longjmp>`__ to skip MuJoCo's call stack back to the external callsite.
 
-The Python bindings utilizes longjmp to allow it to convert irrecoverable MuJoCo errors into Python exceptions of type
-``mujoco.FatalError`` that can be caught and processed in the usual Pythonic way. Furthermore, it installs its error
+The Python bindings utilize longjmp to allow them to convert irrecoverable MuJoCo errors into Python exceptions of type
+``mujoco.FatalError`` that can be caught and processed in the usual Pythonic way. Furthermore, they install their error
 callback in a thread-local manner using a currently private API, thus allowing for concurrent calls into MuJoCo from
 multiple threads.
 
@@ -764,7 +764,7 @@ It is possible to combine multiple specs by using attachments. The following opt
     belong to the child spec. Prefix and suffix can also be specified as keyword arguments.
 
 The default behavior of attaching is to not copy, so all the child references (except for the worldbody) are still valid
-in the parent and therefore modifying the child will modify the parent. This is not true for the attach
+in the parent and therefore modifying the child will modify the parent. This is not true for the
 :ref:`attach<body-attach>` and :ref:`replicate<replicate>` meta-elements in MJCF, which create deep copies while
 attaching. However, it is possible to override the default behavior by setting ``spec.copy_during_attach`` to
 ``True``. In this case, the child spec is copied and the references to the child will not point to the parent.
@@ -900,7 +900,7 @@ We want to get their Cartesian positions in the XY plane from ``mjData``. This c
    pos_x = [torso.xpos[0] for torso in torsos]
    pos_y = [torso.xpos[1] for torso in torsos]
 
-Using the ``bind`` method requires the :ref:`mjModel` and :ref:`mjData` to be compiled from the :`ref:`mjSpec`. If
+Using the ``bind`` method requires the :ref:`mjModel` and :ref:`mjData` to be compiled from the :ref:`mjSpec`. If
 objects are added or removed from the :ref:`mjSpec` since the last compilation, an error is raised.
 
 Notes
@@ -1304,7 +1304,7 @@ custom cameras and lights. The constructor arguments of a ``USDExporter`` instan
 - ``output_directory_root``: Root directory to add USD trajectory to.
 
 - ``light_intensity``: Intensity of all lights. Note that the units of intensity may be defined differently in
-  different renderers, so this value may need to be adjusted on a render-specific basis.
+  different renderers, so this value may need to be adjusted on a renderer-specific basis.
 
 - ``camera_names``: List of cameras to be stored in the USD file. At each time step, for each camera defined, we
   calculate its position and orientation and add that value for that given frame in the USD. USD allows us to store
@@ -1367,7 +1367,7 @@ USD Export API
 ^^^^^^^^^^^^^^
 
 - ``update_scene(self, data, scene_option)``: updates the scene with the latest simulation data passed in by the
-  user. This function updates the geom, cameras, and lights in the scene.
+  user. This function updates the geoms, cameras, and lights in the scene.
 
 - ``add_light(self, pos, intensity, radius, color, obj_name, light_type)``: adds a light to the USD scene with the
   given properties post hoc.
@@ -1434,7 +1434,7 @@ non-exhaustive list of specific mujoco-py features:
    calling ``mujoco.MjData(model)``.
 
 ``sim.reset()``, ``sim.forward()``, ``sim.step()``
-   Here as above, ``mujoco`` users needs to call the underlying library functions, passing instances of ``MjModel`` and
+   Here as above, ``mujoco`` users need to call the underlying library functions, passing instances of ``MjModel`` and
    ``MjData``: :ref:`mujoco.mj_resetData(model, data) <mj_resetData>`, :ref:`mujoco.mj_forward(model, data)
    <mj_forward>`, and :ref:`mujoco.mj_step(model, data) <mj_step>`.
 
