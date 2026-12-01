@@ -14,6 +14,12 @@ Rendering
   (``libmujoco_filament.{so,dylib}``, ``mujoco_filament.{dll,lib}``) with ``MJRFAPI`` symbol exports in
   ``mjrfilament.h`` (define ``MJRF_STATIC`` when linking a static ``mujoco_filament`` library).
 
+Python bindings
+^^^^^^^^^^^^^^^
+- Decoupled ``mujoco._render_filament`` from ``mujoco.studio._studio`` into a standalone extension module linked against
+  ``libmujoco_filament``, so importing ``mujoco.mjrf`` or ``mujoco.rendering.filament`` no longer loads MuJoCo Studio or
+  SDL2.
+
 Version 4.1.0 (December 1, 2026)
 --------------------------------
 

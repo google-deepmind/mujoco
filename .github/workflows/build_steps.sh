@@ -523,8 +523,12 @@ smoke_test_python_bindings() {
     [[ -f "${doc_dir}/skills/python/SKILL.md" ]]
     python -c "import mujoco; m = mujoco.MjModel.from_xml_string('<mujoco/>'); mujoco.mj_step(m, mujoco.MjData(m))"
     if _has_studio_platform build; then
-        echo "Smoke testing Studio Python modules..."
-        python -c "import mujoco._render_filament, mujoco.studio.window, mujoco.studio.ux, mujoco.studio.sim, mujoco.studio.native_viewer, mujoco.studio.web.headless_ui, mujoco.studio.web.state_payload"
+        echo "Smoke testing Studio and Filament Python modules..."
+        # Test Studio and Filament in separate processes so each verifies its
+        # own shared-library lookup (e.g. mujoco_filament.dll from studio/) and
+        # pybind11 type registration without relying on prior imports.
+        python -c "import mujoco.studio.window, mujoco.studio.ux, mujoco.studio.sim, mujoco.studio.native_viewer, mujoco.studio.web.headless_ui, mujoco.studio.web.state_payload"
+        python -c "import mujoco._render_filament, mujoco.mjrf, mujoco.rendering.filament"
     fi
 }
 
@@ -1081,10 +1085,10 @@ build_simulate_app() {
 }
 
 
-# The Python Studio viewer: platform libraries, SDK, then the Studio Python
-# modules (_studio bundling _render_filament/ux/sim/window/headless_ui/
-# state_payload, plus dear_imgui and implot) built into a wheel and installed.
-# The browser client and the C++ app are not built.
+# The Python Studio viewer: platform libraries, SDK, then the Filament and
+# Studio Python modules (_render_filament, _studio bundling ux/sim/window/
+# native_viewer_cc/headless_ui/state_payload, plus dear_imgui and implot) built
+# into a wheel and installed. The browser client and the C++ app are not built.
 build_studio_python() {
     echo "Building the Studio platform for Python..."
     build_studio_platform_libs

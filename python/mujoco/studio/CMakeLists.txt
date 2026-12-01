@@ -26,8 +26,9 @@ set(STUDIO_COMMON_LIBS
   _render_filament_header
 )
 
+# Note: mujoco._render_filament is defined in ../CMakeLists.txt so it builds
+# against mujoco::filament without depending on mujoco::platform.
 mujoco_pybind11_module(_studio
-  ../render_filament.cc
   studio.cc
   native_viewer.cc
   ux.cc
@@ -36,9 +37,6 @@ mujoco_pybind11_module(_studio
 )
 target_compile_definitions(_studio PRIVATE MUJOCO_STUDIO_COMBINED_MODULE)
 target_link_libraries(_studio PRIVATE ${STUDIO_COMMON_LIBS})
-if(TARGET generate_render_filament_inc)
-  add_dependencies(_studio generate_render_filament_inc)
-endif()
 
 add_subdirectory(web)
 
@@ -84,8 +82,8 @@ if(APPLE)
   # wrong for these, which are installed below it -- in
   # mujoco/studio/, mujoco/studio/dear_imgui/ and so on --
   # while libmujoco stays at the root. So append the hop back up to the root.
-  set_property(TARGET _studio APPEND PROPERTY BUILD_RPATH "@loader_path/..")
+  set_property(TARGET _studio APPEND PROPERTY INSTALL_RPATH "@loader_path/..")
   foreach(target dear_imgui implot)
-    set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "@loader_path/../..")
+    set_property(TARGET ${target} APPEND PROPERTY INSTALL_RPATH "@loader_path/../..")
   endforeach()
 endif()

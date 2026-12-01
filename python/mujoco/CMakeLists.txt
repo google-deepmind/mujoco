@@ -451,13 +451,16 @@ macro(mujoco_pybind11_module name)
   endif()
   set_target_properties(${name} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
   if(APPLE)
+    set_target_properties(
+      ${name} PROPERTIES INSTALL_RPATH "@loader_path" BUILD_WITH_INSTALL_RPATH TRUE
+    )
     add_custom_command(
       TARGET ${name}
       POST_BUILD
       COMMAND
         install_name_tool -change
         $<TARGET_PROPERTY:mujoco,INSTALL_NAME_DIR>/$<TARGET_FILE_NAME:mujoco>
-        @rpath/$<TARGET_FILE_NAME:mujoco> -add_rpath @loader_path $<TARGET_FILE:${name}>
+        @rpath/$<TARGET_FILE_NAME:mujoco> $<TARGET_FILE:${name}>
     )
   elseif(NOT WIN32)
     set_target_properties(${name} PROPERTIES INSTALL_RPATH $ORIGIN BUILD_WITH_INSTALL_RPATH TRUE)
@@ -725,10 +728,28 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco::filament)
       DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/render_filament_generated.cc.inc"
     )
   endif()
+
+  mujoco_pybind11_module(_render_filament render_filament.cc)
+  target_link_libraries(
+    _render_filament
+    PRIVATE Eigen3::Eigen
+            mujoco
+            mujoco::filament
+            raw
+            structs_header
+            _render_filament_header
+  )
+  mujoco_fixup_filament_rpath(_render_filament)
+  if(TARGET generate_render_filament_inc)
+    add_dependencies(_render_filament generate_render_filament_inc)
+  endif()
 endif()
 
 if(MUJOCO_PYTHON_BUILD_STUDIO)
   add_subdirectory(studio)
+  if(TARGET _render_filament)
+    list(PREPEND MUJOCO_STUDIO_TARGETS _render_filament)
+  endif()
 endif()
 
 if(MUJOCO_PYTHON_BUILD_USD)

@@ -26,7 +26,6 @@ exports_files([
     "studio_wasm/setup.py",
     "build_requirements.txt",
     "CMakeLists.txt",
-    "render_filament.cc",
 ])
 
 # The bundled plugins as separate shared libraries in plugin/, linked against
