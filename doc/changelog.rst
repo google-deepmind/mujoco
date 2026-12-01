@@ -5,6 +5,15 @@ Changelog
 Upcoming Version (not yet released)
 -----------------------------------
 
+Deformables
+^^^^^^^^^^^
+- :ref:`Passive<flex-contact-passive>` :ref:`flex<deformable-flex>` contact stiffness is now weighted by rest-state
+  surface quadrature (new ``mjModel.flexvert_weight0`` and ``mjModel.flexelem_weight0`` fields computed in
+  :ref:`mj_setConst`, using dual boundary-triangle area on the surface with a volume fallback for 3D interior
+  vertices/elements, and split evenly across multiple contacts from the same colliding pair). Previously, contact
+  stiffness scaled uniformly with vertex count (shrinking with 3D mesh refinement and biasing forces toward denser
+  triangulations). Existing models using passive flex contacts can change behavior.
+
 Rendering
 ^^^^^^^^^
 - :ref:`mjrf_createContext` now registers a built-in ``filament:`` :ref:`resource provider<exProvider>` automatically

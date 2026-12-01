@@ -176,6 +176,7 @@ cc_library(
         ":engine_io",
         ":engine_memory",
         ":engine_sleep",
+        ":engine_sort",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",

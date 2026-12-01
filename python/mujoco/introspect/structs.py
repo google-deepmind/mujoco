@@ -3148,6 +3148,22 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('nflexedge',),
              ),
              StructFieldDecl(
+                 name='flexvert_weight0',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='vertex contact quadrature weights',
+                 array_extent=('nflexvert',),
+             ),
+             StructFieldDecl(
+                 name='flexelem_weight0',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='element contact quadrature weights',
+                 array_extent=('nflexelem',),
+             ),
+             StructFieldDecl(
                  name='flex_radius',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),

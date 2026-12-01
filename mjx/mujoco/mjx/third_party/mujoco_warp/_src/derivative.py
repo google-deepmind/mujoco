@@ -4494,6 +4494,7 @@ def _pcg_pAp_step_and_check_tiled(
   efm_rz_in: wp.array[float],
   efm_bn_in: wp.array[float],
   efm_done_in: wp.array[bool],
+  tol_floor: float,
   # Data out:
   qacc_out: wp.array2d[float],
   # Out:
@@ -4534,7 +4535,7 @@ def _pcg_pAp_step_and_check_tiled(
   rr_sum = wp.tile_reduce(wp.add, rr_tile)
   if tid == 0:
     tol_user = opt_tolerance[worldid % opt_tolerance.shape[0]]
-    tol_base = wp.max(tol_user, 1e-5)
+    tol_base = wp.max(tol_user, tol_floor)
     tol = tol_base * tol_base * efm_bn_in[worldid]
     if rr_sum[0] < tol:
       efm_done_out[worldid] = True
@@ -6131,6 +6132,9 @@ def eff_solve(m: Model, d: Data, qacc: wp.array2d[float], qfrc: Optional[wp.arra
   )
 
   max_it = m.opt.iterations
+  # Passive flex contacts can produce forces ~1e5x larger than free-vertex gravity, so the
+  # standard 1e-5 float32 relative-residual floor can stop PCG before decoupled free DOFs move.
+  tol_floor = 1e-6 if passive.flex_passive_contact(m) else 1e-5
 
   def _pcg_iteration():
     eff_mul_m(m, d, efm_Ap, efm_p, skip=efm_done, efm_con=efm_con, flex_scratch=flex_scratch)
@@ -6145,6 +6149,7 @@ def eff_solve(m: Model, d: Data, qacc: wp.array2d[float], qfrc: Optional[wp.arra
         efm_rz,
         efm_bn,
         efm_done,
+        tol_floor,
       ],
       outputs=[
         qacc,

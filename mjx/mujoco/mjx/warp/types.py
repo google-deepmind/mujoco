@@ -364,9 +364,11 @@ class ModelWarp(PyTreeNode):
   flexedge_invweight0: np.ndarray
   flexedge_length0: np.ndarray
   flexedge_rigid: np.ndarray
+  flexelem_weight0: np.ndarray
   flexstrain_J_colind: np.ndarray
   flexstrain_J_rowadr: np.ndarray
   flexstrain_J_rownnz: np.ndarray
+  flexvert_weight0: np.ndarray
   flg_adhesion: bool
   geom_adhesion: jax.Array
   geom_pair_type_count: Tuple[int, ...]
@@ -1251,9 +1253,11 @@ _NDIM = {
         'flexedge_invweight0': 1,
         'flexedge_length0': 1,
         'flexedge_rigid': 1,
+        'flexelem_weight0': 1,
         'flexstrain_J_colind': 1,
         'flexstrain_J_rowadr': 1,
         'flexstrain_J_rownnz': 1,
+        'flexvert_weight0': 1,
         'flg_adhesion': 0,
         'flg_surfacevel': 0,
         'geom_aabb': 4,
@@ -2151,9 +2155,11 @@ _BATCH_DIM = {
         'flexedge_invweight0': False,
         'flexedge_length0': False,
         'flexedge_rigid': False,
+        'flexelem_weight0': False,
         'flexstrain_J_colind': False,
         'flexstrain_J_rowadr': False,
         'flexstrain_J_rownnz': False,
+        'flexvert_weight0': False,
         'flg_adhesion': False,
         'flg_surfacevel': False,
         'geom_aabb': True,

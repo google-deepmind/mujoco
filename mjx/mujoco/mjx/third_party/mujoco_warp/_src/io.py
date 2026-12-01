@@ -881,6 +881,10 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     m.nflexcell = int(sum(ncell))
     m.flex_celladr = np.array([sum(ncell[:f]) if ncell[f] else -1 for f in range(mjm.nflex)], dtype=np.int32)
     m.flex_cellempty = np.zeros(m.nflexcell, dtype=bool)
+  # TODO(team): remove once mujoco >= 4.1.1 is required.
+  if not util_pkg.check_version("mujoco>=4.1.1.dev0"):
+    m.flexvert_weight0 = np.zeros(mjm.nflexvert, dtype=np.float32)
+    m.flexelem_weight0 = np.zeros(mjm.nflexelem, dtype=np.float32)
 
   m.opt = opt
   m.callback = types.Callback()

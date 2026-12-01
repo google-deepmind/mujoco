@@ -1420,6 +1420,8 @@ public unsafe struct mjModel_ {
   public double* flex_node0;
   public double* flexedge_length0;
   public double* flexedge_invweight0;
+  public double* flexvert_weight0;
+  public double* flexelem_weight0;
   public double* flex_radius;
   public double* flex_size;
   public double* flex_stiffness;

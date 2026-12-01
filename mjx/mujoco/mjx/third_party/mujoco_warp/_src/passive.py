@@ -4653,12 +4653,182 @@ def _flex_vert_mass(
   worldid: int,
   gv: int,
 ) -> float:
-  b = body_weldid[flex_vertbodyid[gv]]
+  raw_b = flex_vertbodyid[gv]
+  if raw_b < 0:
+    return float(0.0)
+  b = body_weldid[raw_b]
   if body_dofnum[b] != 3:
     return float(0.0)
   da = body_dofadr[b]
   diag_idx = M_rowadr[da] + M_rownnz[da] - 1
   return M_in[worldid, diag_idx]
+
+
+@wp.kernel
+def _flex_dyn_mass(
+  # Model:
+  body_weldid: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  flex_vertadr: wp.array[int],
+  flex_vertnum: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  M_rownnz: wp.array[int],
+  M_rowadr: wp.array[int],
+  # Data in:
+  M_in: wp.array2d[float],
+  # Out:
+  flex_dyn_mass_out: wp.array2d[float],
+):
+  worldid, f = wp.tid()
+  vstart = flex_vertadr[f]
+  vnum = flex_vertnum[f]
+  mass = float(0.0)
+  for j in range(vnum):
+    mass += _flex_vert_mass(
+      body_weldid,
+      body_dofnum,
+      body_dofadr,
+      flex_vertbodyid,
+      M_rownnz,
+      M_rowadr,
+      M_in,
+      worldid,
+      vstart + j,
+    )
+  flex_dyn_mass_out[worldid, f] = mass
+
+
+@wp.func
+def _hash_mix(h: wp.uint64, v: int) -> wp.uint64:
+  # Bijective SplitMix64-style step: unlike boost::hash_combine, distinct inputs with an
+  # identical suffix cannot collapse to the same 64-bit state.
+  x = h ^ (wp.uint64(v + 1) * wp.uint64(0x9E3779B97F4A7C15))
+  x = (x ^ (x >> wp.uint64(30))) * wp.uint64(0xBF58476D1CE4E5B9)
+  return x ^ (x >> wp.uint64(27))
+
+
+@wp.kernel
+def _compute_con_pair_key(
+  # Data in:
+  contact_geom_in: wp.array[wp.vec2i],
+  contact_flex_in: wp.array[wp.vec2i],
+  contact_elem_in: wp.array[wp.vec2i],
+  contact_vert_in: wp.array[wp.vec2i],
+  contact_worldid_in: wp.array[int],
+  contact_type_in: wp.array[int],
+  nacon_in: wp.array[int],
+  # Out:
+  key_out: wp.array[wp.int64],
+  val_out: wp.array[int],
+):
+  cid = wp.tid()
+  nacon = wp.min(nacon_in[0], contact_type_in.shape[0])
+  if cid >= nacon or not bool(contact_type_in[cid] & int(ContactType.PASSIVE)):
+    key_out[cid] = wp.int64(9223372036854775807)
+    val_out[cid] = -1
+    return
+  g = contact_geom_in[cid]
+  f = contact_flex_in[cid]
+  e = contact_elem_in[cid]
+  v = contact_vert_in[cid]
+  h = _hash_mix(wp.uint64(0), contact_worldid_in[cid])
+  h = _hash_mix(h, g[0])
+  h = _hash_mix(h, g[1])
+  h = _hash_mix(h, f[0])
+  h = _hash_mix(h, f[1])
+  h = _hash_mix(h, e[0])
+  h = _hash_mix(h, e[1])
+  h = _hash_mix(h, v[0])
+  h = _hash_mix(h, v[1])
+  key_out[cid] = wp.int64(h & wp.uint64(0x7FFFFFFFFFFFFFFE))
+  val_out[cid] = cid
+
+
+@wp.kernel
+def _compute_con_pair_mult(
+  # Data in:
+  contact_geom_in: wp.array[wp.vec2i],
+  contact_flex_in: wp.array[wp.vec2i],
+  contact_elem_in: wp.array[wp.vec2i],
+  contact_vert_in: wp.array[wp.vec2i],
+  contact_worldid_in: wp.array[int],
+  naconmax_in: int,
+  # In:
+  sort_key_in: wp.array[wp.int64],
+  sort_val_in: wp.array[int],
+  # Out:
+  con_mult_out: wp.array[int],
+):
+  """Counts per-pair passive contact multiplicity across the globally sorted buffer.
+
+  Unlike C MuJoCo where narrowphase emits a pair's contacts contiguously, GPU narrowphase
+  writes contacts out of order across threads, so global radix-sort grouping is needed to
+  match C's contactPairMultiplicity.
+  """
+  si = wp.tid()
+  cid = sort_val_in[si]
+  if cid < 0:
+    return
+  my_key = sort_key_in[si]
+  w = contact_worldid_in[cid]
+  g = contact_geom_in[cid]
+  f = contact_flex_in[cid]
+  e = contact_elem_in[cid]
+  v = contact_vert_in[cid]
+  count = int(1)
+  j = si - 1
+  while j >= 0 and sort_key_in[j] == my_key:
+    cj = sort_val_in[j]
+    if (
+      cj >= 0
+      and contact_worldid_in[cj] == w
+      and contact_geom_in[cj] == g
+      and contact_flex_in[cj] == f
+      and contact_elem_in[cj] == e
+      and contact_vert_in[cj] == v
+    ):
+      count += 1
+    j -= 1
+  j = si + 1
+  while j < naconmax_in and sort_key_in[j] == my_key:
+    cj = sort_val_in[j]
+    if (
+      cj >= 0
+      and contact_worldid_in[cj] == w
+      and contact_geom_in[cj] == g
+      and contact_flex_in[cj] == f
+      and contact_elem_in[cj] == e
+      and contact_vert_in[cj] == v
+    ):
+      count += 1
+    j += 1
+  con_mult_out[cid] = count
+
+
+@wp.func
+def _flex_contact_weight(
+  # Model:
+  flex_vertadr: wp.array[int],
+  flex_vertnum: wp.array[int],
+  flex_elemadr: wp.array[int],
+  flexvert_weight0: wp.array[float],
+  flexelem_weight0: wp.array[float],
+  # In:
+  flex_id: int,
+  elem_id: int,
+  vert_id: int,
+) -> float:
+  if vert_id >= 0:
+    w = flexvert_weight0[flex_vertadr[flex_id] + vert_id]
+    if w > 0.0:
+      return w
+  elif elem_id >= 0:
+    w = flexelem_weight0[flex_elemadr[flex_id] + elem_id]
+    if w > 0.0:
+      return w
+  vnum = flex_vertnum[flex_id]
+  return 1.0 / float(vnum) if vnum > 0 else 1.0
 
 
 @wp.func
@@ -4672,14 +4842,19 @@ def _flex_participant_mass(
   geom_bodyid: wp.array[int],
   flex_dim: wp.array[int],
   flex_vertadr: wp.array[int],
+  flex_vertnum: wp.array[int],
+  flex_elemadr: wp.array[int],
   flex_elemdataadr: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_elem: wp.array[int],
+  flexvert_weight0: wp.array[float],
+  flexelem_weight0: wp.array[float],
   M_rownnz: wp.array[int],
   M_rowadr: wp.array[int],
   # Data in:
   M_in: wp.array2d[float],
   # In:
+  flex_dyn_mass_in: wp.array2d[float],
   worldid: int,
   geom_id: int,
   flex_id: int,
@@ -4689,28 +4864,11 @@ def _flex_participant_mass(
 ) -> float:
   mmin = mmin_in
   if flex_id >= 0:
+    has_dyn = int(0)
     if vert_id >= 0:
       gv = flex_vertadr[flex_id] + vert_id
-      mv = _flex_vert_mass(
-        body_weldid,
-        body_dofnum,
-        body_dofadr,
-        flex_vertbodyid,
-        M_rownnz,
-        M_rowadr,
-        M_in,
-        worldid,
-        gv,
-      )
-      if mv > 0.0 and (mmin == 0.0 or mv < mmin):
-        mmin = mv
-    elif elem_id >= 0:
-      dim = flex_dim[flex_id]
-      nvrt = dim + 1
-      base_e = flex_elemdataadr[flex_id] + nvrt * elem_id
-      for j in range(nvrt):
-        gv = flex_vertadr[flex_id] + flex_elem[base_e + j]
-        mv = _flex_vert_mass(
+      if (
+        _flex_vert_mass(
           body_weldid,
           body_dofnum,
           body_dofadr,
@@ -4721,8 +4879,46 @@ def _flex_participant_mass(
           worldid,
           gv,
         )
-        if mv > 0.0 and (mmin == 0.0 or mv < mmin):
-          mmin = mv
+        > 0.0
+      ):
+        has_dyn = 1
+    elif elem_id >= 0:
+      dim = flex_dim[flex_id]
+      nvrt = dim + 1
+      base_e = flex_elemdataadr[flex_id] + nvrt * elem_id
+      for j in range(nvrt):
+        gv = flex_vertadr[flex_id] + flex_elem[base_e + j]
+        if (
+          _flex_vert_mass(
+            body_weldid,
+            body_dofnum,
+            body_dofadr,
+            flex_vertbodyid,
+            M_rownnz,
+            M_rowadr,
+            M_in,
+            worldid,
+            gv,
+          )
+          > 0.0
+        ):
+          has_dyn = 1
+          break
+    if has_dyn != 0:
+      mdyn = flex_dyn_mass_in[worldid, flex_id]
+      w = _flex_contact_weight(
+        flex_vertadr,
+        flex_vertnum,
+        flex_elemadr,
+        flexvert_weight0,
+        flexelem_weight0,
+        flex_id,
+        elem_id,
+        vert_id,
+      )
+      meff = mdyn * w
+      if meff > 0.0 and (mmin == 0.0 or meff < mmin):
+        mmin = meff
   elif geom_id >= 0:
     b = geom_bodyid[geom_id]
     bw = body_weldid[b]
@@ -4745,14 +4941,19 @@ def _flex_contact_stiffness(
   geom_bodyid: wp.array[int],
   flex_dim: wp.array[int],
   flex_vertadr: wp.array[int],
+  flex_vertnum: wp.array[int],
+  flex_elemadr: wp.array[int],
   flex_elemdataadr: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_elem: wp.array[int],
+  flexvert_weight0: wp.array[float],
+  flexelem_weight0: wp.array[float],
   M_rownnz: wp.array[int],
   M_rowadr: wp.array[int],
   # Data in:
   M_in: wp.array2d[float],
   # In:
+  flex_dyn_mass_in: wp.array2d[float],
   worldid: int,
   geom0: int,
   geom1: int,
@@ -4762,6 +4963,7 @@ def _flex_contact_stiffness(
   elem1: int,
   vert0: int,
   vert1: int,
+  con_mult: int,
 ) -> float:
   mmin = _flex_participant_mass(
     body_weldid,
@@ -4772,12 +4974,17 @@ def _flex_contact_stiffness(
     geom_bodyid,
     flex_dim,
     flex_vertadr,
+    flex_vertnum,
+    flex_elemadr,
     flex_elemdataadr,
     flex_vertbodyid,
     flex_elem,
+    flexvert_weight0,
+    flexelem_weight0,
     M_rownnz,
     M_rowadr,
     M_in,
+    flex_dyn_mass_in,
     worldid,
     geom0,
     flex0,
@@ -4794,12 +5001,17 @@ def _flex_contact_stiffness(
     geom_bodyid,
     flex_dim,
     flex_vertadr,
+    flex_vertnum,
+    flex_elemadr,
     flex_elemdataadr,
     flex_vertbodyid,
     flex_elem,
+    flexvert_weight0,
+    flexelem_weight0,
     M_rownnz,
     M_rowadr,
     M_in,
+    flex_dyn_mass_in,
     worldid,
     geom1,
     flex1,
@@ -4807,8 +5019,10 @@ def _flex_contact_stiffness(
     vert1,
     mmin,
   )
+  if mmin > 0.0 and con_mult > 1:
+    mmin = mmin / float(con_mult)
   # 5.0e7 is mjFLEXCONTACT_OMEGA2: squared natural frequency of the passive flex contact law,
-  # scaling the minimum nonzero participant mass to form the pair stiffness.
+  # scaling the minimum nonzero effective participant mass to form the pair stiffness.
   return 5.0e7 * mmin
 
 
@@ -5262,12 +5476,15 @@ def _eff_contact_build(
   geom_bodyid: wp.array[int],
   flex_dim: wp.array[int],
   flex_vertadr: wp.array[int],
+  flex_vertnum: wp.array[int],
   flex_elemadr: wp.array[int],
   flex_elemnum: wp.array[int],
   flex_elemdataadr: wp.array[int],
   flex_plasticadr: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_elem: wp.array[int],
+  flexvert_weight0: wp.array[float],
+  flexelem_weight0: wp.array[float],
   M_rownnz: wp.array[int],
   M_rowadr: wp.array[int],
   efm_con_max_dof: int,
@@ -5297,6 +5514,9 @@ def _eff_contact_build(
   contact_worldid_in: wp.array[int],
   contact_type_in: wp.array[int],
   nacon_in: wp.array[int],
+  # In:
+  flex_dyn_mass_in: wp.array2d[float],
+  con_mult_in: wp.array[int],
   # Out:
   efm_con_dof_out: wp.array2d[int],
   efm_con_val_out: wp.array2d[float],
@@ -5334,12 +5554,17 @@ def _eff_contact_build(
     geom_bodyid,
     flex_dim,
     flex_vertadr,
+    flex_vertnum,
+    flex_elemadr,
     flex_elemdataadr,
     flex_vertbodyid,
     flex_elem,
+    flexvert_weight0,
+    flexelem_weight0,
     M_rownnz,
     M_rowadr,
     M_in,
+    flex_dyn_mass_in,
     worldid,
     geom_pair[0],
     geom_pair[1],
@@ -5349,6 +5574,7 @@ def _eff_contact_build(
     elem_pair[1],
     vert_pair[0],
     vert_pair[1],
+    con_mult_in[cid],
   )
   if k <= float(0.0):
     for s in range(efm_con_stride):
@@ -5451,7 +5677,9 @@ def _eff_contact_build(
 
 
 def build_efm_contact(
-  m: Model, d: Data, rebuild: bool = True
+  m: Model,
+  d: Data,
+  rebuild: bool = True,
 ) -> tuple[wp.array2d[int], wp.array2d[float], wp.array[float], wp.array[float], wp.array[int]]:
   """Allocates and builds rank-1 passive flex contact metric terms."""
   nrowmax = m.efm_con_stride * d.naconmax
@@ -5460,7 +5688,57 @@ def build_efm_contact(
   efm_con_scale = wp.zeros(nrowmax, dtype=float)
   efm_con_force = wp.zeros(nrowmax, dtype=float)
   efm_con_nnz = wp.zeros(nrowmax, dtype=int)
-  if rebuild and flex_passive_contact(m):
+  if rebuild and flex_passive_contact(m) and d.naconmax > 0:
+    flex_dyn_mass = wp.zeros((d.nworld, m.nflex), dtype=float)
+    wp.launch(
+      _flex_dyn_mass,
+      dim=(d.nworld, m.nflex),
+      inputs=[
+        m.body_weldid,
+        m.body_dofnum,
+        m.body_dofadr,
+        m.flex_vertadr,
+        m.flex_vertnum,
+        m.flex_vertbodyid,
+        m.M_rownnz,
+        m.M_rowadr,
+        d.M,
+      ],
+      outputs=[flex_dyn_mass],
+    )
+    sort_key = wp.empty(d.naconmax * 2, dtype=wp.int64)
+    sort_val = wp.empty(d.naconmax * 2, dtype=int)
+    con_mult = wp.ones(d.naconmax, dtype=int)
+    wp.launch(
+      _compute_con_pair_key,
+      dim=d.naconmax,
+      inputs=[
+        d.contact.geom,
+        d.contact.flex,
+        d.contact.elem,
+        d.contact.vert,
+        d.contact.worldid,
+        d.contact.type,
+        d.nacon,
+      ],
+      outputs=[sort_key, sort_val],
+    )
+    wp.utils.radix_sort_pairs(sort_key, sort_val, d.naconmax)
+    wp.launch(
+      _compute_con_pair_mult,
+      dim=d.naconmax,
+      inputs=[
+        d.contact.geom,
+        d.contact.flex,
+        d.contact.elem,
+        d.contact.vert,
+        d.contact.worldid,
+        d.naconmax,
+        sort_key,
+        sort_val,
+      ],
+      outputs=[con_mult],
+    )
     wp.launch(
       _eff_contact_build,
       dim=d.naconmax,
@@ -5479,12 +5757,15 @@ def build_efm_contact(
         m.geom_bodyid,
         m.flex_dim,
         m.flex_vertadr,
+        m.flex_vertnum,
         m.flex_elemadr,
         m.flex_elemnum,
         m.flex_elemdataadr,
         m.flex_plasticadr,
         m.flex_vertbodyid,
         m.flex_elem,
+        m.flexvert_weight0,
+        m.flexelem_weight0,
         m.M_rownnz,
         m.M_rowadr,
         m.efm_con_max_dof,
@@ -5513,6 +5794,8 @@ def build_efm_contact(
         d.contact.worldid,
         d.contact.type,
         d.nacon,
+        flex_dyn_mass,
+        con_mult,
       ],
       outputs=[
         efm_con_dof,

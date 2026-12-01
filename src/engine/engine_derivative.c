@@ -15,6 +15,7 @@
 #include "engine/engine_derivative.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #include <mujoco/mjdata.h>
@@ -2190,25 +2191,88 @@ mjtNum mjd_flexVertMass(const mjModel* m, const mjData* d, int gv) {
 }
 
 
-// count dynamic (3-dof) cage nodes of interpolated flex f
-int mjd_flexInterpDynNodes(const mjModel* m, int f) {
-  if (m->flex_centered[f]) {
-    return m->flex_nodenum[f];
+// per-flex contact stiffness scale:
+//   interpolated flex: count of dynamic (3-dof) nodes (scales w / inv_m)
+//   standard flex: total dynamic (3-dof) vertex mass M_dyn (scales w)
+mjtNum mjd_flexContactScale(const mjModel* m, const mjData* d, int f) {
+  if (m->flex_interp[f]) {
+    int nstart = m->flex_nodeadr[f];
+    int ndyn = 0;
+    for (int j=0; j < m->flex_nodenum[f]; j++) {
+      int b = m->flex_nodebodyid[nstart + j];
+      if (b >= 0 && m->body_dofnum[m->body_weldid[b]] == 3) {
+        ndyn++;
+      }
+    }
+    return (mjtNum)ndyn;
   }
-  int nstart = m->flex_nodeadr[f];
-  int ndyn = 0;
-  for (int j = 0; j < m->flex_nodenum[f]; j++) {
-    int b = m->flex_nodebodyid[nstart + j];
-    if (b >= 0 && m->body_dofnum[m->body_weldid[b]] == 3) {
-      ndyn++;
+  int vstart = m->flex_vertadr[f];
+  mjtNum mass = 0;
+  for (int j=0; j < m->flex_vertnum[f]; j++) {
+    mass += mjd_flexVertMass(m, d, vstart + j);
+  }
+  return mass;
+}
+
+
+// return 1 if two contacts belong to the same colliding pair/entity
+static int sameContactPair(const mjContact* a, const mjContact* b) {
+  return a->geom[0] == b->geom[0] && a->geom[1] == b->geom[1] &&
+         a->flex[0] == b->flex[0] && a->flex[1] == b->flex[1] &&
+         a->elem[0] == b->elem[0] && a->elem[1] == b->elem[1] &&
+         a->vert[0] == b->vert[0] && a->vert[1] == b->vert[1];
+}
+
+
+// count contacts in d->contact belonging to the same pair and exclude state as con.
+// C narrowphase always emits all contacts of a colliding pair contiguously, so scanning
+// adjacent entries yields the exact per-pair count in O(k) without sorting (matching
+// MJWarp's global radix-sort count for out-of-order GPU contacts).
+static int contactPairMultiplicity(const mjData* d, const mjContact* con) {
+  if (!d->contact || d->ncon <= 1) {
+    return 1;
+  }
+  uintptr_t base = (uintptr_t)d->contact;
+  uintptr_t end = (uintptr_t)(d->contact + d->ncon);
+  uintptr_t addr = (uintptr_t)con;
+  if (addr < base || addr >= end || (addr - base) % sizeof(mjContact) != 0) {
+    return 1;
+  }
+  int idx = (int)((addr - base) / sizeof(mjContact));
+  int count = 1;
+  for (int j=idx-1; j >= 0 && sameContactPair(d->contact+j, con); j--) {
+    if (d->contact[j].exclude == con->exclude) {
+      count++;
     }
   }
-  return ndyn;
+  for (int j=idx+1; j < d->ncon && sameContactPair(d->contact+j, con); j++) {
+    if (d->contact[j].exclude == con->exclude) {
+      count++;
+    }
+  }
+  return count;
+}
+
+
+// quadrature weight of flex f at contact con (side 0 or 1); falls back to uniform if unset
+static mjtNum flexContactWeight(const mjModel* m, const mjContact* con, int side, int f) {
+  if (con->vert[side] >= 0) {
+    mjtNum w = m->flexvert_weight0[m->flex_vertadr[f] + con->vert[side]];
+    if (w > 0) {
+      return w;
+    }
+  } else if (con->elem[side] >= 0) {
+    mjtNum w = m->flexelem_weight0[m->flex_elemadr[f] + con->elem[side]];
+    if (w > 0) {
+      return w;
+    }
+  }
+  return m->flex_vertnum[f] > 0 ? 1 / (mjtNum)m->flex_vertnum[f] : 1;
 }
 
 
 mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const mjContact* con,
-                                const int* flex_ndyn, const int side_nb[2],
+                                const mjtNum* flex_scale, const int side_nb[2],
                                 const int* const side_bid[2],
                                 const mjtNum* const side_bw[2]) {
   mjtNum mmin = 0;
@@ -2253,32 +2317,41 @@ mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const mjConta
         }
       }
       if (inv_m > 0) {
-        int ndyn = flex_ndyn ? flex_ndyn[f] : mjd_flexInterpDynNodes(m, f);
-        mjtNum scale = m->flex_vertnum[f] > 0
-                       ? (mjtNum)ndyn / m->flex_vertnum[f]
-                       : 1;
-        mjtNum meff = scale / inv_m;
-        if (mmin == 0 || meff < mmin) {
+        mjtNum ndyn = flex_scale ? flex_scale[f] : mjd_flexContactScale(m, d, f);
+        mjtNum w = flexContactWeight(m, con, side, f);
+        mjtNum meff = (ndyn * w) / inv_m;
+        if (meff > 0 && (mmin == 0 || meff < mmin)) {
           mmin = meff;
         }
       }
       continue;
     }
-    int gv[8], ngv = 0;
+    int has_dyn = 0;
     if (con->vert[side] >= 0) {
-      gv[ngv++] = m->flex_vertadr[f] + con->vert[side];
+      has_dyn = mjd_flexVertMass(m, d, m->flex_vertadr[f] + con->vert[side]) > 0;
     } else if (con->elem[side] >= 0) {
       int nvrt = m->flex_dim[f] + 1;
       const int* e = m->flex_elem + m->flex_elemdataadr[f] + nvrt*con->elem[side];
-      for (int j = 0; j < nvrt && ngv < 8; j++) {
-        gv[ngv++] = m->flex_vertadr[f] + e[j];
+      for (int j = 0; j < nvrt; j++) {
+        if (mjd_flexVertMass(m, d, m->flex_vertadr[f] + e[j]) > 0) {
+          has_dyn = 1;
+          break;
+        }
       }
     }
-    for (int j = 0; j < ngv; j++) {
-      mjtNum mv = mjd_flexVertMass(m, d, gv[j]);
-      if (mv > 0 && (mmin == 0 || mv < mmin)) {
-        mmin = mv;
+    if (has_dyn) {
+      mjtNum mdyn = flex_scale ? flex_scale[f] : mjd_flexContactScale(m, d, f);
+      mjtNum w = flexContactWeight(m, con, side, f);
+      mjtNum meff = mdyn * w;
+      if (meff > 0 && (mmin == 0 || meff < mmin)) {
+        mmin = meff;
       }
+    }
+  }
+  if (mmin > 0) {
+    int mult = contactPairMultiplicity(d, con);
+    if (mult > 1) {
+      mmin /= mult;
     }
   }
   return mjFLEXCONTACT_OMEGA2 * mmin;   // 0 if every participant is massless: no stiffness, no NaN

@@ -4726,11 +4726,11 @@ static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
   mjtNum* jac2 = mjSTACKALLOC(d, 3*nv, mjtNum);
   mjtNum* jacn = mjSTACKALLOC(d, 3*nv, mjtNum);
   int* chain = mjSTACKALLOC(d, nv, int);
-  int* flex_ndyn = m->nflex ? mjSTACKALLOC(d, m->nflex, int) : NULL;
+  mjtNum* flex_scale = m->nflex ? mjSTACKALLOC(d, m->nflex, mjtNum) : NULL;
   int max_side = 0;
   for (int f = 0; f < m->nflex; f++) {
     int o = m->flex_interp[f];
-    flex_ndyn[f] = o ? mjd_flexInterpDynNodes(m, f) : 0;
+    flex_scale[f] = mjd_flexContactScale(m, d, f);
     if (o) {
       int sn = (o < 0 || o >= 2) ? mjMAXFLEXINTERPW : 8;
       if (sn > max_side) {
@@ -4797,7 +4797,7 @@ static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
       int side_nb[2] = {nb0, nb1};
       const int* side_bid[2] = {bid, bid + nb0};
       const mjtNum* side_bw[2] = {bw, bw + nb0};
-      kcon[i] = mjd_flexContactStiffness(m, d, con, flex_ndyn, side_nb, side_bid, side_bw);
+      kcon[i] = mjd_flexContactStiffness(m, d, con, flex_scale, side_nb, side_bid, side_bw);
       if (kcon[i] <= 0) {
         continue;
       }
@@ -4812,7 +4812,7 @@ static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
         cache_used += (size_t)nb;
       }
     } else {
-      kcon[i] = mjd_flexContactStiffness(m, d, con, flex_ndyn, NULL, NULL, NULL);
+      kcon[i] = mjd_flexContactStiffness(m, d, con, flex_scale, NULL, NULL, NULL);
       if (kcon[i] <= 0) {
         continue;
       }
@@ -4898,7 +4898,7 @@ void mj_effContactPassive(const mjModel* m, mjData* d) {
   const int* ind = d->efm_con_ind;
   mjtNum* val = d->efm_con_val;
   mjtNum h = m->opt.timestep;
-  int* flex_ndyn = NULL;
+  mjtNum* flex_scale = NULL;
   int need_free = 0, updated_tangent = 0;
 
   for (int adr = 0; adr < d->nefmcon; ) {
@@ -4930,16 +4930,16 @@ void mj_effContactPassive(const mjModel* m, mjData* d) {
     } else {
       // tangent row(s) whose normal Jacobian compacted to zero (vel0 = 0)
       i = ~tag;
-      if (!flex_ndyn && m->nflex) {
+      if (!flex_scale && m->nflex) {
         mj_markStack(d);
         need_free = 1;
-        flex_ndyn = mjSTACKALLOC(d, m->nflex, int);
+        flex_scale = mjSTACKALLOC(d, m->nflex, mjtNum);
         for (int f = 0; f < m->nflex; f++) {
-          flex_ndyn[f] = m->flex_interp[f] ? mjd_flexInterpDynNodes(m, f) : 0;
+          flex_scale[f] = mjd_flexContactScale(m, d, f);
         }
       }
       const mjContact* con = d->contact + i;
-      mjtNum k = mjd_flexContactStiffness(m, d, con, flex_ndyn, NULL, NULL, NULL);
+      mjtNum k = mjd_flexContactStiffness(m, d, con, flex_scale, NULL, NULL, NULL);
       mjtNum s = mjd_flexContactSlack(k, con->dist, /*lam=*/0);
       hk = h * k;
       fn = -k * mjd_flexContactResidual(k, con->dist, s, /*lam=*/0);

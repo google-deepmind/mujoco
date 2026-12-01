@@ -5129,6 +5129,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flexedge_invweight0", &MjModel::flexedge_invweight0)
     .property("flexedge_length0", &MjModel::flexedge_length0)
     .property("flexedge_rigid", &MjModel::flexedge_rigid)
+    .property("flexelem_weight0", &MjModel::flexelem_weight0)
+    .property("flexvert_weight0", &MjModel::flexvert_weight0)
     .property("flg_adhesion", &MjModel::flg_adhesion, &MjModel::set_flg_adhesion)
     .property("flg_gravcomp", &MjModel::flg_gravcomp, &MjModel::set_flg_gravcomp)
     .property("flg_surfacevel", &MjModel::flg_surfacevel, &MjModel::set_flg_surfacevel)

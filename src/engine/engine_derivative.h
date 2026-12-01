@@ -133,14 +133,16 @@ MJAPI mjtNum mjd_flexContactFriction(mjtNum mu, mjtNum fn, mjtNum vt, mjtNum cma
 // point mass of global flex vertex gv, 0 when it has no 3-dof body of its own (pinned)
 MJAPI mjtNum mjd_flexVertMass(const mjModel* m, const mjData* d, int gv);
 
-// count dynamic (3-dof) cage nodes of interpolated flex f
-int mjd_flexInterpDynNodes(const mjModel* m, int f);
+// per-flex contact stiffness scale:
+//   interpolated flex: count of dynamic (3-dof) nodes
+//   standard flex: total dynamic (3-dof) vertex mass M_dyn
+mjtNum mjd_flexContactScale(const mjModel* m, const mjData* d, int f);
 
 // passive contact stiffness of a pair; force and Hessian must use the same value
-//   flex_ndyn (optional, size nflex) provides precomputed mjd_flexInterpDynNodes(m, f)
+//   flex_scale (optional, size nflex) provides precomputed mjd_flexContactScale(m, d, f)
 //   side_nb, side_bid, side_bw (optional) reuse precomputed bodies/weights when side_nb[side] >= 0
 MJAPI mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const mjContact* con,
-                                      const int* flex_ndyn, const int side_nb[2],
+                                      const mjtNum* flex_scale, const int side_nb[2],
                                       const int* const side_bid[2],
                                       const mjtNum* const side_bw[2]);
 

@@ -5176,6 +5176,12 @@ struct MjModel {
   emscripten::val flexedge_invweight0() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflexedge, ptr_->flexedge_invweight0));
   }
+  emscripten::val flexvert_weight0() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexvert, ptr_->flexvert_weight0));
+  }
+  emscripten::val flexelem_weight0() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexelem, ptr_->flexelem_weight0));
+  }
   emscripten::val flex_radius() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_radius));
   }

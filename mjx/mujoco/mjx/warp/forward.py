@@ -281,9 +281,11 @@ def _forward_shim(
     flexedge_invweight0: wp.array[float],
     flexedge_length0: wp.array[float],
     flexedge_rigid: wp.array[bool],
+    flexelem_weight0: wp.array[float],
     flexstrain_J_colind: wp.array[int],
     flexstrain_J_rowadr: wp.array[int],
     flexstrain_J_rownnz: wp.array[int],
+    flexvert_weight0: wp.array[float],
     flg_adhesion: bool,
     flg_surfacevel: bool,
     geom_aabb: wp.array3d[wp.vec3],
@@ -1022,9 +1024,11 @@ def _forward_shim(
   _m.flexedge_invweight0 = flexedge_invweight0
   _m.flexedge_length0 = flexedge_length0
   _m.flexedge_rigid = flexedge_rigid
+  _m.flexelem_weight0 = flexelem_weight0
   _m.flexstrain_J_colind = flexstrain_J_colind
   _m.flexstrain_J_rowadr = flexstrain_J_rowadr
   _m.flexstrain_J_rownnz = flexstrain_J_rownnz
+  _m.flexvert_weight0 = flexvert_weight0
   _m.flg_adhesion = flg_adhesion
   _m.flg_surfacevel = flg_surfacevel
   _m.geom_aabb = geom_aabb
@@ -2617,9 +2621,11 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flexedge_invweight0,
       m._impl.flexedge_length0,
       m._impl.flexedge_rigid,
+      m._impl.flexelem_weight0,
       m._impl.flexstrain_J_colind,
       m._impl.flexstrain_J_rowadr,
       m._impl.flexstrain_J_rownnz,
+      m._impl.flexvert_weight0,
       m._impl.flg_adhesion,
       m.flg_surfacevel,
       m.geom_aabb,
@@ -3558,9 +3564,11 @@ def _step_shim(
     flexedge_invweight0: wp.array[float],
     flexedge_length0: wp.array[float],
     flexedge_rigid: wp.array[bool],
+    flexelem_weight0: wp.array[float],
     flexstrain_J_colind: wp.array[int],
     flexstrain_J_rowadr: wp.array[int],
     flexstrain_J_rownnz: wp.array[int],
+    flexvert_weight0: wp.array[float],
     flg_adhesion: bool,
     flg_surfacevel: bool,
     geom_aabb: wp.array3d[wp.vec3],
@@ -4315,9 +4323,11 @@ def _step_shim(
   _m.flexedge_invweight0 = flexedge_invweight0
   _m.flexedge_length0 = flexedge_length0
   _m.flexedge_rigid = flexedge_rigid
+  _m.flexelem_weight0 = flexelem_weight0
   _m.flexstrain_J_colind = flexstrain_J_colind
   _m.flexstrain_J_rowadr = flexstrain_J_rowadr
   _m.flexstrain_J_rownnz = flexstrain_J_rownnz
+  _m.flexvert_weight0 = flexvert_weight0
   _m.flg_adhesion = flg_adhesion
   _m.flg_surfacevel = flg_surfacevel
   _m.geom_aabb = geom_aabb
@@ -5951,9 +5961,11 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flexedge_invweight0,
       m._impl.flexedge_length0,
       m._impl.flexedge_rigid,
+      m._impl.flexelem_weight0,
       m._impl.flexstrain_J_colind,
       m._impl.flexstrain_J_rowadr,
       m._impl.flexstrain_J_rownnz,
+      m._impl.flexvert_weight0,
       m._impl.flg_adhesion,
       m.flg_surfacevel,
       m.geom_aabb,

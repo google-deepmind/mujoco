@@ -782,7 +782,7 @@ def set_const(
 
   Skips:
     - actuator_length0: not in mjwarp
-    - dof_length, flexedge_length0, flexedge_invweight0: unbatched in mjwarp
+    - dof_length, flexedge_length0, flexedge_invweight0, flexvert_weight0, flexelem_weight0: unbatched in mjwarp
     - tendon_lengthspring (from qpos_spring): SPRING group unsupported in mjwarp
 
   Args:

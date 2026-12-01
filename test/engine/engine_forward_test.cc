@@ -4531,7 +4531,7 @@ TEST_F(ImplicitIntegratorTest, PassiveFlexContactMovingPartner) {
     EXPECT_LT(d->qvel[ball_dof + 0], 0.35);
     // Equal-and-opposite friction drags interior cloth vertices in +x.
     int mid_vert = 5;  // interior vertex (1, 1) of 4x4 grid
-    EXPECT_GT(d->flexvert_xpos[3 * mid_vert + 0], -0.025 + 1e-3);
+    EXPECT_GT(d->flexvert_xpos[3 * mid_vert + 0], -0.025 + 5e-4);
   }
 
   // 2. Articulated hinged arm with welded child geom pushing a trilinear flex.
