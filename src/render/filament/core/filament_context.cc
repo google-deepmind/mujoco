@@ -40,6 +40,7 @@
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "render/filament/core/filament_platform_factory.h"
+#include "render/filament/core/filament_resource_provider.h"
 #include "render/filament/core/material_manager.h"
 #include "render/filament/core/object_manager.h"
 #include "render/filament/core/render_target.h"
@@ -49,6 +50,8 @@ namespace mujoco {
 
 std::unique_ptr<FilamentContext> FilamentContext::Create(
     const mjrfContextConfig& config) {
+  RegisterFilamentResourceProvider();
+
   FilamentPlatformSetup setup = CreateFilamentPlatform(config);
 
   filament::Engine::Config engine_config;

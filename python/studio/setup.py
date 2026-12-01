@@ -164,10 +164,21 @@ class BuildCMakeExtension(build_ext.build_ext):
           break
 
     if assets_src:
-      dst = os.path.join(self.build_lib, 'mujoco', 'studio', 'assets')
-      if os.path.exists(dst):
-        shutil.rmtree(dst)
-      shutil.copytree(assets_src, dst)
+      studio_dst = os.path.join(self.build_lib, 'mujoco', 'studio', 'assets')
+      filament_dst = os.path.join(self.build_lib, 'mujoco', 'assets')
+      for dst in (studio_dst, filament_dst):
+        if os.path.exists(dst):
+          shutil.rmtree(dst)
+      for entry in os.scandir(assets_src):
+        if not entry.is_file():
+          continue
+        dst = (
+            filament_dst
+            if entry.name.endswith(('.filamat', '.ktx'))
+            else studio_dst
+        )
+        os.makedirs(dst, exist_ok=True)
+        shutil.copy2(entry.path, os.path.join(dst, entry.name))
     else:
       print('Warning: Studio assets not found in MUJOCO_PATH. Skipping.')
 
