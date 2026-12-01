@@ -1939,6 +1939,7 @@
               <attributes>
                 <attribute name="geom" type="reference" reference_namespace="geom" required="true"/>
                 <attribute name="sidesite" type="reference" reference_namespace="site"/>
+                <attribute name="turns" type="float"/>
               </attributes>
             </element>
             <element name="pulley" repeated="true">

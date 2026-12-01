@@ -2280,6 +2280,45 @@ class SpecsTest(absltest.TestCase):
 
     self.assertEqual(model.geom_matid[0], 1)
 
+  def test_tendon_spool(self):
+    spec = mujoco.MjSpec()
+    drum = spec.worldbody.add_body(name='drum')
+    drum.add_joint(name='drum', axis=[0, 1, 0])
+    drum.add_geom(
+        name='drum',
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        size=[0.04, 0.03, 0],
+        zaxis=[0, 1, 0],
+    )
+    drum.add_site(name='anchor', pos=[0, 0, 0.04])
+    spec.worldbody.add_site(name='end', pos=[0.3, 0, 0.1])
+    tendon = spec.add_tendon()
+    tendon.wrap_site('anchor')
+    wrap = tendon.wrap_geom('drum', '')
+    tendon.wrap_site('end')
+
+    # Without turns the cylinder is an obstacle.
+    self.assertTrue(np.isnan(wrap.turns))
+    model = spec.compile()
+    self.assertEqual(model.wrap_type[1], mujoco.mjtWrap.mjWRAP_CYLINDER)
+
+    # With turns it is a spool: positive rotation winds positive turns on.
+    wrap.turns = 3
+    model = spec.compile()
+    self.assertEqual(model.wrap_type[1], mujoco.mjtWrap.mjWRAP_SPOOL)
+    self.assertEqual(wrap.type, mujoco.mjtWrap.mjWRAP_SPOOL)
+    self.assertEqual(wrap.target, spec.geom('drum'))
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    length = data.ten_length[0]
+    self.assertGreater(length, 2.5 * 2 * np.pi * 0.04)
+    data.qpos[0] = 1
+    mujoco.mj_forward(model, data)
+    self.assertAlmostEqual(data.ten_length[0], length + 0.04)
+
+    xml = spec.to_xml()
+    self.assertIn('<geom geom="drum" turns="3"/>', xml)
+
   def test_tendon_path(self):
     spec = mujoco.MjSpec()
 

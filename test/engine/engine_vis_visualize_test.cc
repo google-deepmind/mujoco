@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "src/engine/engine_vis_visualize.h"
+
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -412,6 +414,290 @@ TEST_F(MjvSceneTest, TendonWrapGeodesicLength) {
   }
 
   FreeSceneObjects();
+}
+
+// all turns of a tendon wound around a spool are drawn
+TEST_F(MjvSceneTest, SpoolTurns) {
+  constexpr char kSpoolXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 1 0"/>
+        <geom name="drum" type="cylinder" size=".1 .2" zaxis="0 1 0"/>
+        <site name="anchor" pos="0 -.1 .1"/>
+      </body>
+      <geom name="post" type="cylinder" size=".05 .2" pos=".5 0 0"
+        zaxis="0 1 0"/>
+      <site name="side" pos=".45 0 -.2"/>
+      <site name="load" pos=".5 .1 .3"/>
+      <site name="end" pos="1 0 .3"/>
+    </worldbody>
+    <tendon>
+      <spatial name="rope">
+        <site site="anchor"/>
+        <geom geom="drum" turns="5"/>
+        <site site="load"/>
+      </spatial>
+      <spatial name="wrap">
+        <site site="load"/>
+        <geom geom="post" sidesite="side"/>
+        <site site="end"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="rope"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(kSpoolXml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  InitSceneObjects(m);
+  int drum = mj_name2id(m, mjOBJ_GEOM, "drum");
+  mjtNum radius = m->geom_size[3 * drum];
+  mjtNum pts[3 * mjMAXSPOOL];
+
+  // 5 turns, half a turn, 40 turns, and wound the other way
+  for (mjtNum q : {0.0, -28.0, 220.0, -60.0}) {
+    d->qpos[0] = q;
+    mj_forward(m, d);
+    EXPECT_EQ(d->ten_wrapnum[0], 4);
+    EXPECT_EQ(d->ten_wrapnum[1], 4);
+
+    // the points along the turns are on the cylinder, and the polyline through
+    // them has the length of the wrap, unless turns are left out
+    int npts = mjv_spool(m, d, 0, 1, pts, mjMAXSPOOL);
+    EXPECT_GT(npts, 2);
+    EXPECT_LE(npts, mjMAXSPOOL);
+    mjtNum length = 0;
+    for (int k = 0; k < npts; k++) {
+      mjtNum vec[3], local[3];
+      mju_sub3(vec, pts + 3 * k, d->geom_xpos + 3 * drum);
+      mju_mulMatTVec3(local, d->geom_xmat + 9 * drum, vec);
+      EXPECT_NEAR(mju_sqrt(local[0] * local[0] + local[1] * local[1]), radius,
+                  MjTol(1e-15, 1e-6));
+      if (k) length += mju_dist3(pts + 3 * k, pts + 3 * k - 3);
+    }
+    mjtNum wrap =
+        d->ten_length[0] - mju_dist3(d->wrap_xpos + 6, d->wrap_xpos + 9);
+    if (wrap < 30 * 2 * mjPI * radius) {
+      EXPECT_NEAR(length, wrap, 0.01 * wrap) << "hinge angle " << q;
+    } else {
+      EXPECT_LT(length, wrap);
+      EXPECT_GT(length, 30 * 2 * mjPI * radius);
+    }
+
+    // the scene has a segment between each pair of these points, and the two
+    // straight segments on either side; so has the actuator of the tendon
+    mjv_updateScene(m, d, &opt_, &pert_, &cam_, mjCAT_ALL, &scn_);
+    int nsegment = 0, nactuator = 0;
+    for (int g = 0; g < scn_.ngeom; ++g) {
+      const mjvGeom* geom = scn_.geoms + g;
+      nsegment += geom->objtype == mjOBJ_TENDON && geom->objid == 0;
+      nactuator += geom->objtype == mjOBJ_ACTUATOR && geom->objid == 0;
+    }
+    EXPECT_EQ(nsegment, npts + 1);
+    EXPECT_EQ(nactuator, npts + 1);
+  }
+
+  // sweep between 22 and 32 stored turns: all turns fit and none are skipped
+  for (int s = 0; s <= 200; s++) {
+    d->qpos[0] = 2 * mjPI * (17 + 10.0 * s / 200);
+    mj_forward(m, d);
+    int npts = mjv_spool(m, d, 0, 1, pts, mjMAXSPOOL);
+    mjtNum length = 0;
+    for (int k = 1; k < npts; k++) {
+      length += mju_dist3(pts + 3 * k, pts + 3 * k - 3);
+    }
+    mjtNum wrap =
+        d->ten_length[0] - mju_dist3(d->wrap_xpos + 6, d->wrap_xpos + 9);
+    EXPECT_NEAR(length, wrap, 0.01 * wrap) << "step " << s;
+  }
+
+  // not the wrap points of a spool: no points
+  EXPECT_EQ(mjv_spool(m, d, 0, 0, pts, mjMAXSPOOL), 0);
+  EXPECT_EQ(mjv_spool(m, d, 0, 2, pts, mjMAXSPOOL), 0);
+  EXPECT_EQ(mjv_spool(m, d, 0, 3, pts, mjMAXSPOOL), 0);
+  EXPECT_EQ(mjv_spool(m, d, 1, d->ten_wrapadr[1] + 1, pts, mjMAXSPOOL), 0);
+
+  FreeSceneObjects();
+}
+
+// all turns of a tendon wound around a spool and passing over an idler are
+// drawn: the turns grow with the hinge angle as the length of the tendon
+TEST_F(MjvSceneTest, SpoolIdlerTurns) {
+  constexpr char kSpoolIdlerXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 1 0"/>
+        <geom name="drum" type="cylinder" size=".1 .2" zaxis="0 1 0"/>
+        <site name="anchor" pos="0 -.1 .1"/>
+      </body>
+      <geom name="post" type="cylinder" size=".05 .2" pos=".5 0 .3"
+        zaxis="0 1 0"/>
+      <site name="side" pos=".5 0 .4"/>
+      <site name="end" pos="1 .1 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="rope">
+        <site site="anchor"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="post" sidesite="side"/>
+        <site site="end"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(kSpoolIdlerXml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  InitSceneObjects(m);
+  int drum = mj_name2id(m, mjOBJ_GEOM, "drum");
+  mjtNum radius = m->geom_size[3 * drum];
+  mjtNum pts[3 * mjMAXSPOOL];
+
+  // the points along the turns are on the cylinder, and the length of the
+  // polyline through them changes as the length of the tendon
+  mjtNum length0 = 0, ten_length0 = 0;
+  for (mjtNum q : {0.0, -20.0, 40.0}) {
+    d->qpos[0] = q;
+    mj_forward(m, d);
+    ASSERT_EQ(d->ten_wrapnum[0], 6);
+    int npts = mjv_spool(m, d, 0, 1, pts, mjMAXSPOOL);
+    EXPECT_GT(npts, 2);
+    EXPECT_LE(npts, mjMAXSPOOL);
+    mjtNum length = 0;
+    for (int k = 0; k < npts; k++) {
+      mjtNum vec[3], local[3];
+      mju_sub3(vec, pts + 3 * k, d->geom_xpos + 3 * drum);
+      mju_mulMatTVec3(local, d->geom_xmat + 9 * drum, vec);
+      EXPECT_NEAR(mju_sqrt(local[0] * local[0] + local[1] * local[1]), radius,
+                  MjTol(1e-15, 1e-6));
+      if (k) length += mju_dist3(pts + 3 * k, pts + 3 * k - 3);
+    }
+    if (q == 0) {
+      length0 = length;
+      ten_length0 = d->ten_length[0];
+      EXPECT_NEAR(length, 5 * 2 * mjPI * radius, 2 * mjPI * radius);
+    } else {
+      mjtNum change = d->ten_length[0] - ten_length0;
+      EXPECT_NEAR(length - length0, change, 0.01 * mju_abs(change))
+          << "hinge angle " << q;
+    }
+
+    // the scene has a segment between each pair of these points
+    mjv_updateScene(m, d, &opt_, &pert_, &cam_, mjCAT_ALL, &scn_);
+    int nsegment = 0;
+    for (int g = 0; g < scn_.ngeom; ++g) {
+      const mjvGeom* geom = scn_.geoms + g;
+      nsegment += geom->objtype == mjOBJ_TENDON && geom->objid == 0;
+    }
+    EXPECT_GT(nsegment, npts);
+  }
+
+  // not the wrap points of the spool: no points
+  EXPECT_EQ(mjv_spool(m, d, 0, 0, pts, mjMAXSPOOL), 0);
+  EXPECT_EQ(mjv_spool(m, d, 0, 3, pts, mjMAXSPOOL), 0);
+
+  FreeSceneObjects();
+}
+
+// small and degenerate buffers passed to mjv_spool must not write out of bounds
+// or flip the sign of the winding arc
+TEST_F(MjvSceneTest, SpoolSmallBuffer) {
+  constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 1 0"/>
+        <geom name="drum" type="cylinder" size=".1 .2" zaxis="0 1 0"/>
+        <site name="anchor" pos="0 -.1 .1"/>
+      </body>
+      <site name="end" pos=".5 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="rope">
+        <site site="anchor"/>
+        <geom geom="drum" turns="5"/>
+        <site site="end"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+  MjModelPtr model = LoadModelFromString(kXml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  int drum = mj_name2id(m, mjOBJ_GEOM, "drum");
+  mjtNum radius = m->geom_size[3 * drum];
+
+  auto signed_sweep = [&](const mjtNum* pts, int n) {
+    mjtNum sweep = 0;
+    for (int k = 1; k < n; ++k) {
+      mjtNum v0[3], v1[3], l0[3], l1[3];
+      mju_sub3(v0, pts + 3 * (k - 1), d->geom_xpos + 3 * drum);
+      mju_sub3(v1, pts + 3 * k, d->geom_xpos + 3 * drum);
+      mju_mulMatTVec3(l0, d->geom_xmat + 9 * drum, v0);
+      mju_mulMatTVec3(l1, d->geom_xmat + 9 * drum, v1);
+      mjtNum cross = l0[0] * l1[1] - l0[1] * l1[0];
+      mjtNum dot = l0[0] * l1[0] + l0[1] * l1[1];
+      sweep += mju_atan2(cross, dot);
+    }
+    return sweep;
+  };
+
+  // null buffer and npts < 2 return 0 without writing out of bounds
+  mj_forward(m, d);
+  EXPECT_EQ(mjv_spool(m, d, 0, 1, nullptr, mjMAXSPOOL), 0);
+  for (int nbuf : {-2, -1, 0, 1}) {
+    std::vector<mjtNum> buf(nbuf > 0 ? 3 * nbuf : 1, 0);
+    EXPECT_EQ(mjv_spool(m, d, 0, 1, buf.data(), nbuf), 0) << "nbuf=" << nbuf;
+  }
+
+  // multi-turn, fractional-turn, and opposite-sign windings with npts < 17
+  for (mjtNum q : {0.0, -26.0, -60.0}) {
+    d->qpos[0] = q;
+    mj_forward(m, d);
+    ASSERT_EQ(d->ten_wrapnum[0], 4);
+    mjtNum pts_ref[3 * mjMAXSPOOL];
+    int n_ref = mjv_spool(m, d, 0, 1, pts_ref, mjMAXSPOOL);
+    ASSERT_GT(n_ref, 2);
+    mjtNum ref_sweep = signed_sweep(pts_ref, n_ref);
+
+    for (int nbuf : {2, 3, 4, 6, 10, 16, 17}) {
+      std::vector<mjtNum> buf(3 * nbuf, 0);
+      int n = mjv_spool(m, d, 0, 1, buf.data(), nbuf);
+      EXPECT_GE(n, 2) << "q=" << q << " nbuf=" << nbuf;
+      EXPECT_LE(n, nbuf) << "q=" << q << " nbuf=" << nbuf;
+      for (int k = 0; k < n; ++k) {
+        mjtNum v[3], loc[3];
+        mju_sub3(v, buf.data() + 3 * k, d->geom_xpos + 3 * drum);
+        mju_mulMatTVec3(loc, d->geom_xmat + 9 * drum, v);
+        EXPECT_NEAR(mju_sqrt(loc[0] * loc[0] + loc[1] * loc[1]), radius,
+                    MjTol(1e-14, 1e-5))
+            << "q=" << q << " nbuf=" << nbuf << " k=" << k;
+      }
+      // for nbuf >= 3 at these fractional-turn angles, at least one interior
+      // point must be emitted and its winding sign must match ref
+      if (nbuf >= 3) {
+        EXPECT_GE(n, 3) << "q=" << q << " nbuf=" << nbuf;
+        if (n >= 3) {
+          mjtNum sw = signed_sweep(buf.data(), n);
+          EXPECT_GT(sw * ref_sweep, 0) << "q=" << q << " nbuf=" << nbuf
+                                       << " ref=" << ref_sweep << " sw=" << sw;
+        }
+      }
+    }
+  }
 }
 
 TEST_F(MjvSceneTest, FlexDim2FlatskinNormalsPointOutward) {

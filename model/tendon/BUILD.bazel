@@ -1,5 +1,5 @@
 # Description:
-#   Tendon examples: an elbow driven by tendons over idlers.
+#   Tendon examples: a winch whose rope winds around a drum, an elbow driven over idlers.
 
 licenses(["notice"])
 

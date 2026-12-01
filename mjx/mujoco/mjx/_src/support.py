@@ -697,7 +697,12 @@ def _is_intersect(
 
 def _winding_angle(p: jax.Array, q: jax.Array) -> jax.Array:
   """Signed angle swept from p to q around the origin, in (-pi, pi]."""
-  return jp.arctan2(p[0] * q[1] - p[1] * q[0], p[0] * q[0] + p[1] * q[1])
+  y = p[0] * q[1] - p[1] * q[0]
+  x = p[0] * q[0] + p[1] * q[1]
+  nz = (x != 0) | (y != 0)
+  return jp.where(
+      nz, jp.arctan2(jp.where(nz, y, 0.0), jp.where(nz, x, 1.0)), 0.0
+  )
 
 
 def wrap_circle(
@@ -794,6 +799,126 @@ def wrap_circle(
   pnt = jp.where(invalid, jp.zeros(4), pnt)
 
   return wlen, pnt
+
+
+def wrap_spool_circle(
+    d: jax.Array, wind: jax.Array, rad: jax.Array
+) -> Tuple[jax.Array, jax.Array]:
+  """Compute winding wrap arc length and end points.
+
+  The path starts at the first point, which is fixed to the circle, and winds
+  around the circle to the second point by any number of turns.
+
+  Args:
+    d: two 2D points
+    wind: predicted winding angle from the first point to the second around the
+      origin; the winding angle is the branch of the angle between the points
+      that is nearest to it
+    rad: radius of circle
+
+  Returns:
+    length of circular wrap or -1 if no wrap
+    concatenated 2D wrap points
+  """
+  sqlen0 = d[0] ** 2 + d[1] ** 2
+  sqlen1 = d[2] ** 2 + d[3] ** 2
+  sqrad = rad * rad
+
+  # first point at origin, second point inside circle, or circle too small:
+  # no wrap
+  invalid = (
+      (sqlen0 < mujoco.mjMINVAL) | (sqlen1 < sqrad) | (rad < mujoco.mjMINVAL)
+  )
+
+  # winding angle: the branch nearest to the prediction, which only selects the
+  # number of turns and does not contribute to derivatives
+  winding = _winding_angle(d[:2], d[2:])
+  turns = jp.round((wind - winding) / (2 * jp.pi))
+  winding = winding + 2 * jp.pi * jax.lax.stop_gradient(turns)
+
+  # lengths of the tangent segments; an endpoint inside the circle is treated as
+  # on the circle
+  outside0 = sqlen0 > sqrad
+  outside1 = sqlen1 > sqrad
+  sqrt0 = jp.where(outside0, jp.sqrt(jp.where(outside0, sqlen0 - sqrad, 1)), 0)
+  sqrt1 = jp.where(outside1, jp.sqrt(jp.where(outside1, sqlen1 - sqrad, 1)), 0)
+
+  # wrap angle: winding angle minus the angles of the tangent segments
+  rad_s = jp.where(rad < mujoco.mjMINVAL, 1.0, rad)
+  angle = (
+      jp.abs(winding) - jp.arctan2(sqrt0, rad_s) - jp.arctan2(sqrt1, rad_s)
+  )
+
+  # tangent points in the orientation of the winding, or projection of an
+  # endpoint inside
+  sgn = jp.where(winding > 0, -1, 1)
+  safe0 = jp.maximum(mujoco.mjMINVAL, sqlen0)
+  safe1 = jp.maximum(mujoco.mjMINVAL, sqlen1)
+  pnt0 = jp.where(
+      outside0,
+      jp.array([
+          d[0] * sqrad + sgn * rad * d[1] * sqrt0,
+          d[1] * sqrad - sgn * rad * d[0] * sqrt0,
+      ])
+      / safe0,
+      d[:2] * rad / jp.sqrt(safe0),
+  )
+  pnt1 = jp.where(
+      outside1,
+      jp.array([
+          d[2] * sqrad - sgn * rad * d[3] * sqrt1,
+          d[3] * sqrad + sgn * rad * d[2] * sqrt1,
+      ])
+      / safe1,
+      d[2:] * rad / jp.sqrt(safe1),
+  )
+
+  # wrap angle not positive: no wrap
+  invalid = invalid | (angle <= 0)
+  wlen = jp.where(invalid, -1, rad * angle)
+  pnt = jp.where(invalid, jp.zeros(4), jp.concatenate([pnt0, pnt1]))
+
+  return wlen, pnt
+
+
+def wrap_spool(
+    x0: jax.Array,
+    x1: jax.Array,
+    xpos: jax.Array,
+    xmat: jax.Array,
+    size: jax.Array,
+    wind: jax.Array,
+) -> Tuple[jax.Array, jax.Array, jax.Array]:
+  """Wind tendon around a cylinder, starting at a point fixed to it."""
+  # map sites to wrap object's local frame
+  p0 = (x0 - xpos) @ xmat
+  p1 = (x1 - xpos) @ xmat
+
+  close_to_origin = (jp.linalg.norm(p0) < mujoco.mjMINVAL) | (
+      jp.linalg.norm(p1) < mujoco.mjMINVAL
+  )
+
+  # wind in the plane of the cylinder
+  wlen, pnt = wrap_spool_circle(jp.concatenate([p0[:2], p1[:2]]), wind, size)
+  invalid = close_to_origin | (wlen < 0)
+
+  # correct along the axis: the height is linear in the length of the path
+  l0 = math.norm(p0[:2] - pnt[:2])
+  l1 = math.norm(p1[:2] - pnt[2:])
+  r2 = p0[2] + (p1[2] - p0[2]) * math.safe_div(l0, l0 + wlen + l1)
+  r5 = p0[2] + (p1[2] - p0[2]) * math.safe_div(l0 + wlen, l0 + wlen + l1)
+  height = r5 - r2
+  wlen = jp.sqrt(wlen * wlen + height * height)
+
+  # map wrap points back to global frame
+  wpnt0 = xmat @ jp.append(pnt[:2], r2) + xpos
+  wpnt1 = xmat @ jp.append(pnt[2:], r5) + xpos
+
+  wlen = jp.where(invalid, -1, wlen)
+  wpnt0 = jp.where(invalid, jp.zeros(3), wpnt0)
+  wpnt1 = jp.where(invalid, jp.zeros(3), wpnt1)
+
+  return wlen, wpnt0, wpnt1
 
 
 def wrap_inside(
@@ -1120,8 +1245,13 @@ def _chain_tangent(
 
 
 def wrap_chain(
-    end: jax.Array, center: jax.Array, radius: jax.Array, side: jax.Array
-) -> Tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    end: jax.Array,
+    center: jax.Array,
+    radius: jax.Array,
+    side: jax.Array,
+    start_circle: Optional[Tuple[jax.Array, jax.Array]] = None,
+    poly0: Optional[jax.Array] = None,
+) -> Tuple[jax.Array, ...]:
   """Planar wrap over a chain of m circles, see mju_wrapChain.
 
   The shortest path from end[:2] to end[2:] that is homotopic, in the plane
@@ -1132,11 +1262,17 @@ def wrap_chain(
   else all touchable circles with local orientations. The path selection is not
   differentiated.
 
+  With start_circle, the path starts on a circle instead, see
+  mju_wrapChainCircle.
+
   Args:
     end: (4,) endpoints
     center: (m, 2) circle centers
     radius: (m,) circle radii
     side: (m, 2) sidesites
+    start_circle: radius r0 and orientation o0 (1: counterclockwise, -1:
+      clockwise) of a start circle with center end[:2], which the path leaves
+    poly0: (2,) start of the polyline through the sidesites, end[:2] if None
 
   Returns:
     length: planar path length
@@ -1145,14 +1281,18 @@ def wrap_chain(
     active: (m,) True if the path touches the circle
     dir_in: (m + 1, 2) unit direction of the straight segment arriving at each
       circle and at the end point
+    start: (2,) point where the path leaves the start circle, only with
+      start_circle
   """
   m = radius.shape[0]
   mjminval = mujoco.mjMINVAL
   big = 1e30
 
-  # elements: start point, circles, end point
+  # elements: start point (or circle), circles, end point
   ctr = jp.concatenate([end[None, :2], center, end[None, 2:]])
   rad = jp.concatenate([jp.zeros(1), radius, jp.zeros(1)])
+  if start_circle is not None:
+    rad = rad.at[0].set(start_circle[0])
 
   # polyline: endpoints, sidesites projected onto their circles
   dif = side - center
@@ -1162,9 +1302,8 @@ def wrap_chain(
       jp.array([1.0, 0.0]),
       dif / jp.where(nrm < mjminval, 1.0, nrm)[:, None],
   )
-  poly = jp.concatenate(
-      [end[None, :2], center + radius[:, None] * dif, end[None, 2:]]
-  )
+  start = end[None, :2] if poly0 is None else poly0[None]
+  poly = jp.concatenate([start, center + radius[:, None] * dif, end[None, 2:]])
 
   # prefix windings around each center (m, m + 2), local turn signs
   sweeps = _sweep(center[:, None], poly[None, :-1], poly[None, 1:])
@@ -1205,6 +1344,8 @@ def wrap_chain(
 
   # tangent pieces a -> b (n, n)
   nori_j = jp.array(nori)
+  if start_circle is not None:
+    nori_j = nori_j.at[0].set(sg(start_circle[1]))
   ti, tj, _ = _chain_tangent(
       cn[:, None],
       rn[:, None],
@@ -1295,6 +1436,8 @@ def wrap_chain(
   # path through the active circles: previous and next active elements
   active_e = jp.concatenate([jp.ones(1, bool), active, jp.ones(1, bool)])
   ori_e = jp.concatenate([jp.zeros(1), ori, jp.zeros(1)])
+  if start_circle is not None:
+    ori_e = ori_e.at[0].set(sg(start_circle[1]))
   prv, cur = [], jp.array(0)
   for e in range(1, m + 2):
     prv.append(cur)
@@ -1337,7 +1480,12 @@ def wrap_chain(
   pnt = jp.concatenate([tin1[:m], tout0], axis=1)
   pnt = jp.where(active[:, None], pnt, 0.0)
 
-  return length, pnt, angle, active, dir_in
+  if start_circle is None:
+    return length, pnt, angle, active, dir_in
+
+  # the piece leaving the start circle arrives at the first active element
+  first = jp.argmax(active_e[1:])
+  return length, pnt, angle, active, dir_in, tin0[first]
 
 
 def muscle_gain_length(

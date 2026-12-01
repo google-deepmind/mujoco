@@ -594,6 +594,8 @@
      - :math:`1`
    * - :ref:`tendon/spatial/user<tendon-spatial-user>`
      - *other*
+   * - :ref:`spatial/geom/turns<spatial-geom-turns>`
+     - :math:`1`
    * - :ref:`spatial/pulley/divisor<spatial-pulley-divisor>`
      - :math:`1`
    * - :ref:`tendon/fixed/range<tendon-fixed-range>`

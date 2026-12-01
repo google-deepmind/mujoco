@@ -456,17 +456,20 @@ def _put_model_jax(
   fields_jax['wrap_inside_z_init'] = 1.0 - 1.0e-5
   fields_jax['is_wrap_inside'] = np.zeros(0, dtype=bool)
   if m.nsite:
-    # find sphere or cylinder geoms (if any exist)
+    # find sphere, cylinder or spool geoms (if any exist)
     (wrap_id_geom,) = np.nonzero(
         (m.wrap_type == mujoco.mjtWrap.mjWRAP_SPHERE)
         | (m.wrap_type == mujoco.mjtWrap.mjWRAP_CYLINDER)
+        | (m.wrap_type == mujoco.mjtWrap.mjWRAP_SPOOL)
     )
     wrap_objid_geom = m.wrap_objid[wrap_id_geom]
     geom_pos = m.geom_pos[wrap_objid_geom]
     geom_size = m.geom_size[wrap_objid_geom, 0]
 
-    # find sidesites (if any exist)
-    side_id = np.round(m.wrap_prm[wrap_id_geom]).astype(int)
+    # find sidesites (if any exist); a spool has none, its wrap_prm is an angle
+    is_spool = m.wrap_type[wrap_id_geom] == mujoco.mjtWrap.mjWRAP_SPOOL
+    side_id = np.where(is_spool, -1, np.round(m.wrap_prm[wrap_id_geom]))
+    side_id = side_id.astype(int)
     side = m.site_pos[side_id]
 
     # wrap inside flag
@@ -530,8 +533,8 @@ def _put_model_warp(
         k not in batch_sizes and mjxw.types._BATCH_DIM['Model'].get(k, False)
     ):
       field = field.reshape(field.shape[1:])
-    if k == 'geom_dataid' and field.ndim > 1:
-      # Batched geom_dataid is not supported in MJX.
+    if k in ('geom_dataid', 'wrap_prm') and field.ndim > 1:
+      # Batched geom_dataid and wrap_prm are not supported in MJX.
       field = field[0]
     fields[k] = field
 

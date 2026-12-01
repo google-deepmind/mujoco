@@ -24,6 +24,7 @@
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
 #include <mujoco/mjvisualize.h>
 #include "engine/engine_array_safety.h"
+#include "engine/engine_core_smooth.h"
 #include "engine/engine_core_util.h"
 #include "engine/engine_memory.h"
 #include "engine/engine_name.h"
@@ -1500,6 +1501,78 @@ int mjv_geodesic(mjtNum* pts, int npts, const mjtNum xpos[3], const mjtNum xmat[
 }
 
 
+// points along the turns of a spool wrap of tendon i, from the wrap point at address adr of the
+// path in mjData to the next; returns number of points, 0 if the wrap is not a spool wrap
+int mjv_spool(const mjModel* m, const mjData* d, int i, int adr, mjtNum* pts, int npts) {
+  int wrapadr = m->tendon_adr[i], wrapend = wrapadr + m->tendon_num[i];
+  int p = d->ten_wrapadr[i], pend = p + d->ten_wrapnum[i];
+
+  // walk the wrap objects in lockstep with the path computed by mj_tendon, up to adr
+  for (; wrapadr < wrapend && p < adr; wrapadr++) {
+    int type = m->wrap_type[wrapadr];
+    if (type == mjWRAP_PULLEY || type == mjWRAP_SITE) {
+      p++;
+    } else if (p < pend && d->wrap_obj[p] == m->wrap_objid[wrapadr]) {
+      p += 2;
+    }
+  }
+
+  // not the first wrap point of a spool wrap: nothing to do
+  if (p != adr || wrapadr >= wrapend || m->wrap_type[wrapadr] != mjWRAP_SPOOL ||
+      d->wrap_obj[adr] != m->wrap_objid[wrapadr] || !pts || npts < 2) {
+    return 0;
+  }
+
+  // arc from the anchor, the wrap points and the reference point
+  int geomid = m->wrap_objid[wrapadr];
+  const mjtNum* xpos = d->geom_xpos + 3*geomid;
+  const mjtNum* xmat = d->geom_xmat + 9*geomid;
+  mjtNum radius = m->geom_size[3*geomid];
+  const mjtNum* ref = m->wrap_type[wrapadr+1] == mjWRAP_SITE
+                          ? d->site_xpos + 3*m->wrap_objid[wrapadr+1]
+                          : d->geom_xpos + 3*m->wrap_objid[wrapadr+1];
+  const mjtNum* x[4] = {d->site_xpos + 3*m->wrap_objid[wrapadr-1], d->wrap_xpos + 3*adr,
+                        d->wrap_xpos + 3*adr + 3, ref};
+  mjtNum loc[4][3];
+  for (int k=0; k < 4; k++) {
+    mjtNum dif[3];
+    mju_sub3(dif, x[k], xpos);
+    mju_mulMatTVec3(loc[k], xmat, dif);
+  }
+  mjtNum wind = mj_spoolChainWind(m, d, wrapadr, loc[0], loc[3]);
+  mjtNum arc = mj_spoolChainArc(wind, loc[0], loc[1], loc[2], loc[3]);
+
+  // segments per turn: from the quality setting, reduced down to 16 if the turns do not fit;
+  // whole turns are left out if they do not fit at 16 segments per turn
+  mjtNum turns = mju_abs(arc) / (2*mjPI);
+  mjtNum maxturns = (npts - 1) / 16.0;
+  if (turns > maxturns) {
+    mjtNum nskip = mju_min(mju_ceil(turns - maxturns), mju_floor(turns));
+    turns -= nskip;
+    arc -= (arc > 0 ? 1 : -1) * 2*mjPI*nskip;
+  }
+  mjtNum nslice = turns > mjMINVAL ? mju_min(m->vis.quality.numslices, (npts-1) / turns) : 1;
+  int nsegments = mjMAX(1, mjMIN(npts-1, (int)mju_ceil(turns*nslice)));
+
+  // points along the helix: the angle and the height are linear along it
+  mjtNum angle = mju_atan2(loc[1][1], loc[1][0]);
+  for (int k=1; k < nsegments; k++) {
+    mjtNum t = (mjtNum)k / nsegments;
+    mjtNum vec[3] = {radius*mju_cos(angle + t*arc),
+                     radius*mju_sin(angle + t*arc),
+                     loc[1][2] + t*(loc[2][2] - loc[1][2])};
+    mju_mulMatVec3(pts+3*k, xmat, vec);
+    mju_addTo3(pts+3*k, xpos);
+  }
+
+  // start and end points
+  mju_copy3(pts, d->wrap_xpos + 3*adr);
+  mju_copy3(pts+3*nsegments, d->wrap_xpos + 3*adr + 3);
+
+  return nsegments + 1;
+}
+
+
 
 static void addSpatialTendonGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, int catmask,
                                   mjvScene* scn) {
@@ -1523,14 +1596,19 @@ static void addSpatialTendonGeoms(const mjModel* m, mjData* d, const mjvOption* 
     if (!draw_catenary) {
       for (int j=d->ten_wrapadr[i]; j < d->ten_wrapadr[i]+d->ten_wrapnum[i]-1; j++) {
         if (d->wrap_obj[j] != -2 && d->wrap_obj[j+1] != -2) {
-          mjtNum pts[3*mjMAXCURVE];
+          mjtNum pts[3*mjMAXSPOOL];
           int npoints;
           // same geom: arc, otherwise straight (e.g. between geoms in a chain)
           if (d->wrap_obj[j] >= 0 && d->wrap_obj[j+1] == d->wrap_obj[j]) {
             int ngeodesic = mjMIN(m->vis.quality.numslices + 1, mjMAXCURVE);
             int gid = d->wrap_obj[j];
-            npoints = mjv_geodesic(pts, ngeodesic, d->geom_xpos+3*gid, d->geom_xmat+9*gid,
-                                   m->geom_size[3*gid], m->geom_type[gid], d->wrap_xpos+3*j-3);
+
+            // spool: all turns, otherwise geodesic
+            npoints = mjv_spool(m, d, i, j, pts, mjMAXSPOOL);
+            if (!npoints) {
+              npoints = mjv_geodesic(pts, ngeodesic, d->geom_xpos+3*gid, d->geom_xmat+9*gid,
+                                     m->geom_size[3*gid], m->geom_type[gid], d->wrap_xpos+3*j-3);
+            }
           } else {
             mju_copy3(pts+0, d->wrap_xpos+3*j);
             mju_copy3(pts+3, d->wrap_xpos+3*j+3);
@@ -2633,14 +2711,19 @@ static void addActuatorGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
     else if (m->actuator_trntype[i] == mjTRN_TENDON && d->ten_wrapnum[j]) {
       for (int k=d->ten_wrapadr[j]; k < d->ten_wrapadr[j]+d->ten_wrapnum[j]-1; k++) {
         if (d->wrap_obj[k] != -2 && d->wrap_obj[k+1] != -2) {
-          mjtNum pts[3*mjMAXCURVE];
+          mjtNum pts[3*mjMAXSPOOL];
           int npoints;
           // same geom: arc, otherwise straight (e.g. between geoms in a chain)
           if (d->wrap_obj[k] >= 0 && d->wrap_obj[k+1] == d->wrap_obj[k]) {
             int ngeodesic = mjMIN(m->vis.quality.numslices + 1, mjMAXCURVE);
             int gid = d->wrap_obj[k];
-            npoints = mjv_geodesic(pts, ngeodesic, d->geom_xpos+3*gid, d->geom_xmat+9*gid,
-                                   m->geom_size[3*gid], m->geom_type[gid], d->wrap_xpos+3*k-3);
+
+            // spool: all turns, otherwise geodesic
+            npoints = mjv_spool(m, d, j, k, pts, mjMAXSPOOL);
+            if (!npoints) {
+              npoints = mjv_geodesic(pts, ngeodesic, d->geom_xpos+3*gid, d->geom_xmat+9*gid,
+                                     m->geom_size[3*gid], m->geom_type[gid], d->wrap_xpos+3*k-3);
+            }
           } else {
             mju_copy3(pts+0, d->wrap_xpos+3*k);
             mju_copy3(pts+3, d->wrap_xpos+3*k+3);

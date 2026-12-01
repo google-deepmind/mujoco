@@ -7610,7 +7610,9 @@ void mjCTendon::CopyFromSpec() {
   // propagate model pointer to wraps and clear precompiled
   for (int i = 0; i < path.size(); i++) {
     path[i]->model = model;
-    if (path[i]->Type() == mjWRAP_CYLINDER) { path[i]->spec.type = mjWRAP_SPHERE; }
+    if (path[i]->Type() == mjWRAP_CYLINDER || path[i]->Type() == mjWRAP_SPOOL) {
+      path[i]->spec.type = mjWRAP_SPHERE;
+    }
   }
 }
 
@@ -7826,8 +7828,9 @@ void mjCTendon::CheckChainGeom(int i) const {
   const mjCWrap* wrap          = path[i];
   const mjCGeom* geom          = static_cast<const mjCGeom*>(wrap->obj);
 
-  // only cylinders
-  if (wrap->Type() != mjWRAP_CYLINDER) {
+  // only cylinders, the first may be a spool
+  bool spool = wrap->Type() == mjWRAP_SPOOL;
+  if (wrap->Type() != mjWRAP_CYLINDER && !spool) {
     throw mjCError(
         this,
         "tendon '%s' (id = %d): geom at pos %d is in a wrapping chain, which only supports "
@@ -7837,8 +7840,8 @@ void mjCTendon::CheckChainGeom(int i) const {
         i);
   }
 
-  // sidesite required
-  if (wrap->sideid < 0) {
+  // sidesite required, except on a spool
+  if (wrap->sideid < 0 && !spool) {
     throw mjCError(
         this,
         "tendon '%s' (id = %d): geom at pos %d is in a wrapping chain and needs a sidesite",
@@ -7907,7 +7910,9 @@ void mjCTendon::CheckChainGeom(int i) const {
   // parallel axes in qpos0: compare against the first cylinder in the chain, whose frame the
   // engine projects into, so tilt cannot accumulate across links
   int first = i;
-  while (first > 0 && IsGeomWrap(path[first - 1])) { first--; }
+  while (first > 0 && (IsGeomWrap(path[first - 1]) || path[first - 1]->Type() == mjWRAP_SPOOL)) {
+    first--;
+  }
   double faxis[3];
   if (first == i) {
     mjuu_copyvec(faxis, gaxis, 3);
@@ -7957,6 +7962,102 @@ void mjCTendon::CheckChainGeom(int i) const {
                        i + 1);
       }
     }
+  }
+}
+
+
+// check the spool at path position i, which follows its anchor site; the checks use the frame of
+// the body of the geom, no kinematics
+void mjCTendon::CheckSpoolGeom(int i) const {
+  // tolerance on the distance of the anchor site from the axis of the cylinder, relative to its
+  // radius
+  const double kSpoolAnchorEps = 1e-3;
+
+  const mjCGeom* geom   = static_cast<const mjCGeom*>(path[i]->obj);
+  const mjCSite* anchor = static_cast<const mjCSite*>(path[i - 1]->obj);
+  const mjCBody* body   = geom->body;
+  auto           fail   = [&](const char* reason) {
+    char msg[300];
+    snprintf(msg,
+             sizeof(msg),
+             "tendon '%s' (id = %d): geom '%s' at pos %d has turns, %s",
+             name.c_str(),
+             id,
+             geom->name.c_str(),
+             i,
+             reason);
+    return mjCError(this, "%s", msg);
+  };
+
+  // the last joint of the body of the geom is the hinge of the spool
+  if (body->joints.empty() || body->joints.back()->type != mjJNT_HINGE) {
+    throw fail("the last joint of its body must be a hinge");
+  }
+  const mjCJoint* hinge = body->joints.back();
+
+  // the geom after it is an idler: a cylinder in a chain
+  if (path[i + 1]->Type() != mjWRAP_SITE && path[i + 1]->Type() != mjWRAP_CYLINDER) {
+    throw fail("the geom after it must be a cylinder (an idler)");
+  }
+
+  // the fairlead, idlers, and end site after the geom move relative to the body of the geom
+  if (path[i + 1]->Type() == mjWRAP_SITE) {
+    const mjCBody* next = static_cast<const mjCSite*>(path[i + 1]->obj)->Body();
+    for (const mjCBody* b = next; b; b = b->parent) {
+      if (b == body) {
+        throw fail("the site or geom after it cannot be in the body of the geom or in its subtree");
+      }
+    }
+  } else {
+    int sz = (int)path.size();
+    int j  = i + 1;
+    for (; j < sz && IsGeomWrap(path[j]); j++) {
+      const mjCGeom* idler = static_cast<const mjCGeom*>(path[j]->obj);
+      for (const mjCBody* b = idler->body; b; b = b->parent) {
+        if (b == body) {
+          char reason[200];
+          snprintf(reason,
+                   sizeof(reason),
+                   "idler geom '%s' at pos %d cannot be in the body of the geom or in its subtree",
+                   idler->name.c_str(),
+                   j);
+          throw fail(reason);
+        }
+      }
+    }
+    if (j < sz && path[j]->Type() == mjWRAP_SITE) {
+      const mjCSite* end = static_cast<const mjCSite*>(path[j]->obj);
+      for (const mjCBody* b = end->Body(); b; b = b->parent) {
+        if (b == body) {
+          char reason[200];
+          snprintf(reason,
+                   sizeof(reason),
+                   "end site '%s' at pos %d cannot be in the body of the geom or in its subtree",
+                   end->name.c_str(),
+                   j);
+          throw fail(reason);
+        }
+      }
+    }
+  }
+
+  // the hinge is along the axis of the cylinder, in either direction, in the frame of the body
+  double z[3] = {0, 0, 1}, gz[3], h[3], cross[3];
+  mjuu_rotVecQuat(gz, z, geom->quat);
+  mjuu_copyvec(h, hinge->axis, 3);
+  mjuu_normvec(h, 3);
+  mjuu_crossvec(cross, h, gz);
+  if (std::sqrt(mjuu_dot3(cross, cross)) > kWrapAxisEps) {
+    throw fail("the hinge of its body must be parallel to the axis of the cylinder");
+  }
+
+  // the anchor cannot be on the axis of the cylinder; an anchor inside is treated as on it
+  double local[3];
+  mjuu_localpos(local, anchor->pos, geom->pos, geom->quat);
+  double radius = geom->size[0];
+  double dist   = std::sqrt(local[0] * local[0] + local[1] * local[1]);
+  if (dist < kSpoolAnchorEps * radius) {
+    throw fail("the site before it cannot be on the axis of the cylinder");
   }
 }
 
@@ -8078,9 +8179,10 @@ void mjCTendon::Compile(void) {
           break;
 
         case mjWRAP_SPHERE:
-        case mjWRAP_CYLINDER: {
+        case mjWRAP_CYLINDER:
+        case mjWRAP_SPOOL: {
           // geom must be bracketed by sites, or by other geoms in a chain
-          bool prevgeom = i > 0 && IsGeomWrap(path[i - 1]);
+          bool prevgeom = i > 0 && (IsGeomWrap(path[i - 1]) || path[i - 1]->Type() == mjWRAP_SPOOL);
           bool nextgeom = i < sz - 1 && IsGeomWrap(path[i + 1]);
           if (i == 0 ||
               i == sz - 1 ||
@@ -8102,6 +8204,21 @@ void mjCTendon::Compile(void) {
                            name.c_str(),
                            id);
           }
+
+          // spool: the tendon is anchored to the body of the geom at the previous site
+          if (path[i]->Type() == mjWRAP_SPOOL &&
+              static_cast<mjCSite*>(path[i - 1]->obj)->Body() !=
+                  static_cast<mjCGeom*>(path[i]->obj)->GetParent()) {
+            throw mjCError(this,
+                           "tendon '%s' (id = %d): geom at pos %d has turns, "
+                           "the site before it must be in the body of the geom",
+                           name.c_str(),
+                           id,
+                           i);
+          }
+
+          // spool: hinge, anchor and requested winding
+          if (path[i]->Type() == mjWRAP_SPOOL) { CheckSpoolGeom(i); }
 
           break;
         }
@@ -8169,10 +8286,11 @@ mjCWrap::mjCWrap(mjCModel* _model, mjCTendon* _tendon) {
   tendon = _tendon;
 
   // clear variables
-  spec.type = mjWRAP_NONE;
-  obj       = nullptr;
-  sideid    = -1;
-  prm       = 0;
+  spec.type  = mjWRAP_NONE;
+  spec.turns = mjNAN;
+  obj        = nullptr;
+  sideid     = -1;
+  prm        = 0;
   sidesite.clear();
 
   // point to local
@@ -8219,6 +8337,17 @@ void mjCWrap::Compile(void) {
 void mjCWrap::ResolveReferences(const mjCModel* m) {
   mjCBase* pside;
 
+  if (mjuu_defined(spec.turns) &&
+      spec.type != mjWRAP_SPHERE &&
+      spec.type != mjWRAP_CYLINDER &&
+      spec.type != mjWRAP_SPOOL) {
+    throw mjCError(this,
+                   "turns can only be set on a geom wrap in tendon %d, wrap %d",
+                   0,
+                   tendon->id,
+                   id);
+  }
+
   // handle wrap object types
   switch (spec.type) {
     case mjWRAP_JOINT:  // joint
@@ -8236,6 +8365,7 @@ void mjCWrap::ResolveReferences(const mjCModel* m) {
 
     case mjWRAP_SPHERE:    // geom (cylinder type set here)
     case mjWRAP_CYLINDER:  // a geom whose type was set here before
+    case mjWRAP_SPOOL:     // a cylinder with turns, type set here before
       // find geom by name
       obj = m->FindObject(mjOBJ_GEOM, name);
       if (!obj) {
@@ -8273,6 +8403,44 @@ void mjCWrap::ResolveReferences(const mjCModel* m) {
 
         // save side site id
         sideid = pside->id;
+      }
+
+      // turns: the tendon winds around a cylinder
+      if (mjuu_defined(spec.turns)) {
+        if (!std::isfinite(spec.turns) || std::abs(spec.turns) > 1e6) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d: turns must be finite and at most 1e6",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        if (spec.type != mjWRAP_CYLINDER) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d has turns but is not a cylinder",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        auto self = std::find(tendon->path.begin(), tendon->path.end(), this);
+        if (self != tendon->path.end() &&
+            self > tendon->path.begin() &&
+            ((*(self - 1))->spec.type == mjWRAP_SPHERE ||
+             (*(self - 1))->spec.type == mjWRAP_CYLINDER ||
+             (*(self - 1))->spec.type == mjWRAP_SPOOL)) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d has turns, it cannot follow another geom",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        if (!sidesite.empty()) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d has turns, it cannot have a side site",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        spec.type = mjWRAP_SPOOL;
       }
       break;
 

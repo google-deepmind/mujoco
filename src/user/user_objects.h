@@ -2108,6 +2108,9 @@ class mjCTendon : public mjCTendon_, private mjsTendon {
 
   // check the geom at path position i, which is in a chain of consecutive geoms
   void CheckChainGeom(int i) const;
+
+  // check the spool at path position i
+  void CheckSpoolGeom(int i) const;
 };
 
 

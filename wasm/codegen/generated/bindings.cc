@@ -4590,7 +4590,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjWRAP_PULLEY", mjWRAP_PULLEY)
     .value("mjWRAP_SITE", mjWRAP_SITE)
     .value("mjWRAP_SPHERE", mjWRAP_SPHERE)
-    .value("mjWRAP_CYLINDER", mjWRAP_CYLINDER);
+    .value("mjWRAP_CYLINDER", mjWRAP_CYLINDER)
+    .value("mjWRAP_SPOOL", mjWRAP_SPOOL);
 
   // Bindings for the MjModel accessor classes.
   #define X(type, prefix, var, dim0, dim1) .property(#var, &Accessor::get_##var, &Accessor::set_##var)
@@ -6206,6 +6207,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   emscripten::class_<MjsWrap>("MjsWrap")
     .property("element", &MjsWrap::element, reference())
     .property("info", &MjsWrap::info, &MjsWrap::set_info, reference())
+    .property("turns", &MjsWrap::turns, &MjsWrap::set_turns)
     .property("type", &MjsWrap::type, &MjsWrap::set_type);
   emscripten::class_<MjvCamera>("MjvCamera")
     .constructor<>()

@@ -119,6 +119,7 @@ int GetBodyIdFromWrap(const mjCWrap* wrap) {
       return static_cast<mjCSite*>(wrap->obj)->Body()->id;
     case mjWRAP_CYLINDER:
     case mjWRAP_SPHERE:
+    case mjWRAP_SPOOL:
       return static_cast<mjCGeom*>(wrap->obj)->GetParent()->id;
     default:
       return -1;
@@ -4108,6 +4109,12 @@ void mjCModel::CopyObjects(mjModel* m) {
       if (pte->path[j]->Type() == mjWRAP_SPHERE || pte->path[j]->Type() == mjWRAP_CYLINDER) {
         m->wrap_prm[adr + j] = (mjtNum)pte->path[j]->sideid;
       }
+
+      // spool: winding angle in qpos0 in the sense of the hinge, requested by the turns, which
+      // mj_setConst refines
+      if (pte->path[j]->Type() == mjWRAP_SPOOL) {
+        m->wrap_prm[adr + j] = (mjtNum)(2 * mjPI * pte->path[j]->spec.turns);
+      }
     }
 
     // advance address counter
@@ -4386,7 +4393,9 @@ void mjCModel::FinalizeSimple(mjModel* m) {
       int objid = m->wrap_objid[j];
       if (m->wrap_type[j] == mjWRAP_JOINT) { m->body_simple[m->jnt_bodyid[objid]] = 0; }
       if (m->wrap_type[j] == mjWRAP_SITE) { m->body_simple[m->site_bodyid[objid]] = 0; }
-      if (m->wrap_type[j] == mjWRAP_CYLINDER || m->wrap_type[j] == mjWRAP_SPHERE) {
+      if (m->wrap_type[j] == mjWRAP_CYLINDER ||
+          m->wrap_type[j] == mjWRAP_SPHERE ||
+          m->wrap_type[j] == mjWRAP_SPOOL) {
         m->body_simple[m->geom_bodyid[objid]] = 0;
       }
     }
@@ -5543,7 +5552,9 @@ int mjCModel::DiscardVisual(const mjVFS* vfs) {
   }
   for (const mjCTendon* tendon : tendons_) {
     for (const mjCWrap* wrap : tendon->path) {
-      if (wrap->Type() == mjWRAP_SPHERE || wrap->Type() == mjWRAP_CYLINDER) {
+      if (wrap->Type() == mjWRAP_SPHERE ||
+          wrap->Type() == mjWRAP_CYLINDER ||
+          wrap->Type() == mjWRAP_SPOOL) {
         keep(mjOBJ_GEOM, wrap->name);
       }
     }

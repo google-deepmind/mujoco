@@ -894,6 +894,7 @@ class WrapType(enum.IntEnum):
     SITE: pass through site
     SPHERE: wrap around sphere
     CYLINDER: wrap around (infinite) cylinder
+    SPOOL: wind around cylinder on a hinge, any number of turns
   """
 
   JOINT = mujoco.mjtWrap.mjWRAP_JOINT
@@ -901,6 +902,8 @@ class WrapType(enum.IntEnum):
   SITE = mujoco.mjtWrap.mjWRAP_SITE
   SPHERE = mujoco.mjtWrap.mjWRAP_SPHERE
   CYLINDER = mujoco.mjtWrap.mjWRAP_CYLINDER
+  # TODO(team): use mujoco.mjtWrap.mjWRAP_SPOOL when mujoco>=4.0.2 is required
+  SPOOL = 6
 
 
 class State(enum.IntEnum):
@@ -1600,7 +1603,7 @@ class Model:
     tendon_invweight0: inv. weight in qpos0                  (*, ntendon)
     wrap_type: wrap object type (WrapType)                   (nwrap,)
     wrap_objid: object id: geom, site, joint                 (nwrap,)
-    wrap_prm: divisor, joint coef, or site id                (nwrap,)
+    wrap_prm: divisor, coef, site id, hinge winding in qpos0 (*, nwrap)
     actuator_trntype: transmission type (TrnType)            (nactuator,)
     actuator_dyntype: dynamics type (DynType)                (nactuator,)
     actuator_gaintype: gain type (GainType)                  (nactuator,)
@@ -2218,7 +2221,7 @@ class Model:
   tendon_invweight0: array("*", "ntendon", float)
   wrap_type: array("nwrap", int)
   wrap_objid: array("nwrap", int)
-  wrap_prm: array("nwrap", float)
+  wrap_prm: array("*", "nwrap", float)
   actuator_trntype: array("nactuator", int)
   actuator_dyntype: array("nactuator", int)
   actuator_gaintype: array("nactuator", int)

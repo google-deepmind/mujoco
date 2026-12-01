@@ -775,6 +775,7 @@ typedef struct mjsTendon_ {        // tendon specification
 typedef struct mjsWrap_ {          // wrapping object specification
   mjsElement* element;             // element type
   mjtWrap type;                    // wrap type
+  double turns;                    // turns wound on a cylinder in qpos0; nan: ordinary wrap
   mjString* info;                  // message appended to errors
 } mjsWrap;
 

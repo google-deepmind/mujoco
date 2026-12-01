@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 #define mjMAXCURVE 64  // maximum number of points along a curve (catenary or geodesic)
+#define mjMAXSPOOL 512 // maximum number of points along the turns of a spool wrap
 
 // set (type, size, pos, mat) connector-type geom between given points
 //  assume that mjv_initGeom was already called to set all other properties
@@ -82,6 +83,11 @@ MJAPI int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum grav
 // computes points along a wrapped geodesic curve on a sphere or cylinder
 MJAPI int mjv_geodesic(mjtNum* pts, int npts, const mjtNum xpos[3], const mjtNum xmat[9],
                        mjtNum radius, int type, const mjtNum wpnt[12]);
+
+// computes points along the turns of a spool wrap of tendon i, from the wrap point at address adr
+// of the path in mjData to the next; returns number of points, 0 if the wrap is not a spool wrap
+// or if pts is NULL or npts < 2
+MJAPI int mjv_spool(const mjModel* m, const mjData* d, int i, int adr, mjtNum* pts, int npts);
 
 // convert HSV to RGB
 MJAPI void mjv_hsv2rgb(float *RGB, float H, float S, float V);

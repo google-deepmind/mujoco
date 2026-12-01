@@ -1154,7 +1154,7 @@ typedef struct mjModel_ {
   // list of all wrap objects in tendon paths
   int*      wrap_type;            // wrap object type (mjtWrap)               (nwrap x 1)
   int*      wrap_objid;           // object id: geom, site, joint             (nwrap x 1)
-  mjtNum*   wrap_prm;             // divisor, joint coef, or site id          (nwrap x 1)
+  mjtNum*   wrap_prm;             // divisor, coef, site id, winding          (nwrap x 1)
 
   // actuators
   int*      actuator_trntype;     // transmission type (mjtTrn)               (nactuator x 1)
@@ -2498,6 +2498,7 @@ typedef struct mjsTendon_ {        // tendon specification
 typedef struct mjsWrap_ {          // wrapping object specification
   mjsElement* element;             // element type
   mjtWrap type;                    // wrap type
+  double turns;                    // turns wound on a cylinder in qpos0; nan: ordinary wrap
   mjString* info;                  // message appended to errors
 } mjsWrap;
 typedef struct mjsActuator_ {      // actuator specification
@@ -2777,7 +2778,8 @@ typedef enum mjtWrap {            // type of tendon wrap object
   mjWRAP_PULLEY,                  // pulley used to split tendon
   mjWRAP_SITE,                    // pass through site
   mjWRAP_SPHERE,                  // wrap around sphere
-  mjWRAP_CYLINDER                 // wrap around (infinite) cylinder
+  mjWRAP_CYLINDER,                // wrap around (infinite) cylinder
+  mjWRAP_SPOOL                    // wind around cylinder on a hinge, any number of turns
 } mjtWrap;
 typedef enum mjtTrn {             // type of actuator transmission
   mjTRN_JOINT         = 0,        // force on joint

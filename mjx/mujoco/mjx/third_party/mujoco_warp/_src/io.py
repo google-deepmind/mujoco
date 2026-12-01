@@ -1363,16 +1363,17 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
         next_wrap_type = mjm.wrap_type[adr + j + 1]
         if wrap_type == mujoco.mjtWrap.mjWRAP_SITE and next_wrap_type == mujoco.mjtWrap.mjWRAP_SITE:
           m.tendon_site_pair_adr.append(i)
-      if wrap_type == mujoco.mjtWrap.mjWRAP_SPHERE or wrap_type == mujoco.mjtWrap.mjWRAP_CYLINDER:
+      if wrap_type in (types.WrapType.SPHERE, types.WrapType.CYLINDER, types.WrapType.SPOOL):
         m.tendon_geom_adr.append(i)
 
   m.tendon_limited_adr = np.nonzero(mjm.tendon_limited)[0]
   m.wrap_site_adr = np.nonzero(mjm.wrap_type == mujoco.mjtWrap.mjWRAP_SITE)[0]
   m.wrap_site_pair_adr = np.setdiff1d(m.wrap_site_adr[np.nonzero(np.diff(m.wrap_site_adr) == 1)[0]], mjm.tendon_adr[1:] - 1)
-  is_wrap_geom = np.isin(mjm.wrap_type, [mujoco.mjtWrap.mjWRAP_SPHERE, mujoco.mjtWrap.mjWRAP_CYLINDER])
+  is_wrap_geom = np.isin(mjm.wrap_type, [types.WrapType.SPHERE, types.WrapType.CYLINDER, types.WrapType.SPOOL])
   m.wrap_geom_adr = np.nonzero(is_wrap_geom)[0]
 
-  # chains of consecutive geoms between two sites: first geom (index into wrap_geom_adr), max length
+  # chains of consecutive geoms between two sites, possibly starting with a spool: first geom (index
+  # into wrap_geom_adr), max length
   m.wrap_chain_adr, m.max_wrap_chain = [], 0
   for i, adr in enumerate(m.wrap_geom_adr):
     if is_wrap_geom[adr + 1] and not is_wrap_geom[adr - 1]:

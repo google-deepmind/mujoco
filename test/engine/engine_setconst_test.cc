@@ -178,9 +178,10 @@ std::map<std::string, Access> SetConstAccess(const mjModel* m, mjData* d) {
 // which adds a mark may need another model here
 std::vector<std::string> SetConstModels() {
   std::vector<std::string> models;
-  for (const char* xml : {"flex/bag.xml", "flex/mechanisms/cantilever.xml",
-                          "flex/mechanisms/dipper.xml", "flex/poncho.xml",
-                          "slider_crank/slider_crank.xml"}) {
+  for (const char* xml :
+       {"flex/bag.xml", "flex/mechanisms/cantilever.xml",
+        "flex/mechanisms/dipper.xml", "flex/poncho.xml",
+        "slider_crank/slider_crank.xml", "tendon/winch.xml"}) {
     models.push_back(GetModelPath(xml));
   }
   for (const char* xml :

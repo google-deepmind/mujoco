@@ -2441,7 +2441,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
     tendon_lengthspring: wp.array2d[wp.vec2],
     wrap_type: wp.array[int],
     wrap_objid: wp.array[int],
-    wrap_prm: wp.array[float],
+    wrap_prm: wp.array2d[float],
     actuator_trntype: wp.array[int],
     actuator_trnid: wp.array[wp.vec2i],
     actuator_damping: wp.array2d[float],
@@ -2580,7 +2580,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
 
       # pulley: divides the force in the next branch, skip its marker in the path
       if wtype == WrapType.PULLEY:
-        scaled_frc = frc / wrap_prm[j]
+        scaled_frc = frc / wrap_prm[worldid % wrap_prm.shape[0], j]
         prevbody = -1
         p += 1
         continue
@@ -2892,7 +2892,7 @@ def _tendon_dot(
   ten_J_colind: wp.array[int],
   wrap_type: wp.array[int],
   wrap_objid: wp.array[int],
-  wrap_prm: wp.array[float],
+  wrap_prm: wp.array2d[float],
   # Data in:
   qvel_in: wp.array2d[float],
   site_xpos_in: wp.array2d[wp.vec3],
@@ -2928,12 +2928,12 @@ def _tendon_dot(
     if (type0 == WrapType.PULLEY) or (type1 == WrapType.PULLEY):
       # get divisor
       if type0 == WrapType.PULLEY:
-        divisor = wrap_prm[adr + j]
+        divisor = wrap_prm[worldid % wrap_prm.shape[0], adr + j]
       j += 1
       continue
 
     # second object is geom: process site-geom-site
-    if (type1 == WrapType.SPHERE) or (type1 == WrapType.CYLINDER):
+    if (type1 == WrapType.SPHERE) or (type1 == WrapType.CYLINDER) or (type1 == WrapType.SPOOL):
       # TODO(team): derivatives of util_misc.wrap
       return dot_total
 
@@ -3041,7 +3041,7 @@ def _tendon_bias(max_ten_J_rownnz: int, deterministic: bool = False):
     tendon_armature: wp.array2d[float],
     wrap_type: wp.array[int],
     wrap_objid: wp.array[int],
-    wrap_prm: wp.array[float],
+    wrap_prm: wp.array2d[float],
     actuator_trntype: wp.array[int],
     actuator_trnid: wp.array[wp.vec2i],
     actuator_armature: wp.array2d[float],
@@ -4951,7 +4951,7 @@ def _joint_tendon(deterministic: bool = False):
     ten_J_rowadr: wp.array[int],
     ten_J_colind: wp.array[int],
     wrap_objid: wp.array[int],
-    wrap_prm: wp.array[float],
+    wrap_prm: wp.array2d[float],
     tendon_jnt_adr: wp.array[int],
     wrap_jnt_adr: wp.array[int],
     # Data in:
@@ -4965,7 +4965,7 @@ def _joint_tendon(deterministic: bool = False):
     tenid = tendon_jnt_adr[wrapid]
     wrapjntid = wrap_jnt_adr[wrapid]
     wrapobjid = wrap_objid[wrapjntid]
-    prm = wrap_prm[wrapjntid]
+    prm = wrap_prm[worldid % wrap_prm.shape[0], wrapjntid]
 
     # add to length
     L = prm * qpos_in[worldid, jnt_qposadr[wrapobjid]]
@@ -5138,10 +5138,14 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
     # Model:
+    qpos0: wp.array2d[float],
     body_parentid: wp.array[int],
     body_rootid: wp.array[int],
+    body_jntnum: wp.array[int],
+    body_jntadr: wp.array[int],
     body_dofnum: wp.array[int],
     body_dofadr: wp.array[int],
+    jnt_qposadr: wp.array[int],
     geom_bodyid: wp.array[int],
     geom_size: wp.array2d[wp.vec3],
     site_bodyid: wp.array[int],
@@ -5150,12 +5154,14 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     ten_J_colind: wp.array[int],
     wrap_type: wp.array[int],
     wrap_objid: wp.array[int],
-    wrap_prm: wp.array[float],
+    wrap_prm: wp.array2d[float],
     tendon_geom_adr: wp.array[int],
     wrap_geom_adr: wp.array[int],
     wrap_geom_lca: wp.array[wp.vec3i],
     wrap_pulley_scale: wp.array[float],
     # Data in:
+    qpos_in: wp.array2d[float],
+    xaxis_in: wp.array2d[wp.vec3],
     geom_xpos_in: wp.array2d[wp.vec3],
     geom_xquat_in: wp.array2d[wp.quat],
     site_xpos_in: wp.array2d[wp.vec3],
@@ -5170,10 +5176,10 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     worldid, elementid = wp.tid()
     wrap_adr = wrap_geom_adr[elementid]
 
-    # chain of geoms: handled by _spatial_chain_tendon
+    # chain of geoms, possibly starting with a spool: handled by _spatial_chain_tendon
     type_prev = wrap_type[wrap_adr - 1]
     type_next = wrap_type[wrap_adr + 1]
-    if type_prev == WrapType.SPHERE or type_prev == WrapType.CYLINDER:
+    if type_prev == WrapType.SPHERE or type_prev == WrapType.CYLINDER or type_prev == WrapType.SPOOL:
       return
     if type_next == WrapType.SPHERE or type_next == WrapType.CYLINDER:
       return
@@ -5204,17 +5210,36 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     bodyid_site1 = site_bodyid[wrap_objid_site1]
     lca = wrap_geom_lca[elementid]
 
-    # find wrap object sidesite (if it exists)
-    sideid = int(wp.round(wrap_prm[wrap_adr]))
-    if sideid >= 0:
-      side = site_xpos_in[worldid, sideid]
-    else:
-      side = wp.vec3(MJ_MAXVAL)
+    wrapprm = wrap_prm[worldid % wrap_prm.shape[0], wrap_adr]
 
-    # compute geom wrap length and connect points (if wrap occurs)
-    length_geomgeom, geom_pnt0, geom_pnt1 = util_misc.wrap(
-      site_pnt0, site_pnt1, geom_xpos, geom_xmat, geomsize, geom_type, side
-    )
+    if geom_type == WrapType.SPOOL:
+      # the hinge of the spool is the last joint of the cylinder's body
+      jntid = body_jntadr[bodyid_geom] + body_jntnum[bodyid_geom] - 1
+
+      # hinge axis along or against the cylinder axis
+      sgn = wp.where(wp.dot(xaxis_in[worldid, jntid], geom_xmat[:, 2]) < 0.0, -1.0, 1.0)
+
+      # the hinge rotates the anchor around the cylinder axis, relative to the next site; wrap_prm
+      # is the winding in qpos0 in the sense of the hinge
+      qadr = jnt_qposadr[jntid]
+      wind = -sgn * (wrapprm + (qpos_in[worldid, qadr] - qpos0[worldid % qpos0.shape[0], qadr]))
+
+      # wind from the first site, the hinge angle selects the number of turns
+      length_geomgeom, geom_pnt0, geom_pnt1 = util_misc.wrap_spool(
+        site_pnt0, site_pnt1, geom_xpos, geom_xmat, geomsize, wind
+      )
+    else:
+      # find wrap object sidesite (if it exists)
+      sideid = int(wp.round(wrapprm))
+      if sideid >= 0:
+        side = site_xpos_in[worldid, sideid]
+      else:
+        side = wp.vec3(MJ_MAXVAL)
+
+      # compute geom wrap length and connect points (if wrap occurs)
+      length_geomgeom, geom_pnt0, geom_pnt1 = util_misc.wrap(
+        site_pnt0, site_pnt1, geom_xpos, geom_xmat, geomsize, geom_type, side
+      )
 
     # store geom points
     wrap_geom_xpos_out[worldid, elementid] = wp.spatial_vector(geom_pnt0, geom_pnt1)
@@ -5397,10 +5422,14 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
     # Model:
+    qpos0: wp.array2d[float],
     body_parentid: wp.array[int],
     body_rootid: wp.array[int],
+    body_jntnum: wp.array[int],
+    body_jntadr: wp.array[int],
     body_dofnum: wp.array[int],
     body_dofadr: wp.array[int],
+    jnt_qposadr: wp.array[int],
     geom_bodyid: wp.array[int],
     geom_size: wp.array2d[wp.vec3],
     site_bodyid: wp.array[int],
@@ -5409,13 +5438,15 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     ten_J_colind: wp.array[int],
     wrap_type: wp.array[int],
     wrap_objid: wp.array[int],
-    wrap_prm: wp.array[float],
+    wrap_prm: wp.array2d[float],
     tendon_geom_adr: wp.array[int],
     wrap_geom_adr: wp.array[int],
     wrap_chain_adr: wp.array[int],
     max_wrap_chain: int,
     wrap_pulley_scale: wp.array[float],
     # Data in:
+    qpos_in: wp.array2d[float],
+    xaxis_in: wp.array2d[wp.vec3],
     geom_xpos_in: wp.array2d[wp.vec3],
     geom_xquat_in: wp.array2d[wp.quat],
     site_xpos_in: wp.array2d[wp.vec3],
@@ -5444,13 +5475,18 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     # pulley scaling
     pulley_scale = wrap_pulley_scale[adr]
 
-    # number of geoms
+    # spool: the drum precedes the idlers
+    spool = wrap_type[adr] == WrapType.SPOOL
+    nspool = wp.where(spool, 1, 0)
+
+    # number of geoms, and of idlers
     ngeom = int(0)
     for k in range(max_wrap_chain):
       wtype = wrap_type[adr + k]
-      if wtype != WrapType.SPHERE and wtype != WrapType.CYLINDER:
+      if wtype != WrapType.SPHERE and wtype != WrapType.CYLINDER and (k > 0 or wtype != WrapType.SPOOL):
         break
       ngeom += 1
+    n = ngeom - nspool
 
     # sites before and after the chain
     site0 = wrap_objid[adr - 1]
@@ -5458,28 +5494,31 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     site_pnt0 = site_xpos_in[worldid, site0]
     site_pnt1 = site_xpos_in[worldid, site1]
 
-    # map to the frame of the first geom, whose xy plane contains all circles
+    # map to the frame of the first cylinder, or of the drum of a spool, whose xy plane contains all
+    # circles
     geomid0 = wrap_objid[adr]
     xpos = geom_xpos_in[worldid, geomid0]
     xmat = math.quat_to_mat(geom_xquat_in[worldid, geomid0])
     xmatT = wp.transpose(xmat)
     p0 = xmatT @ (site_pnt0 - xpos)
     p1 = xmatT @ (site_pnt1 - xpos)
+    anchor = wp.vec2(p0[0], p0[1])
     end = wp.vec4(p0[0], p0[1], p1[0], p1[1])
 
+    # the polyline starts at the center of the drum of a spool
     circle = circle_out[worldid, chainid]
     poly = poly_out[worldid, chainid]
-    poly[0] = wp.vec2(p0[0], p0[1])
-    poly[ngeom + 1] = wp.vec2(p1[0], p1[1])
-    for k in range(ngeom):
-      geomid = wrap_objid[adr + k]
+    poly[0] = wp.where(spool, wp.vec2(0.0), anchor)
+    poly[n + 1] = wp.vec2(p1[0], p1[1])
+    for k in range(n):
+      geomid = wrap_objid[adr + nspool + k]
       loc = xmatT @ (geom_xpos_in[worldid, geomid] - xpos)
       center = wp.vec2(loc[0], loc[1])
       radius = geom_size[worldid % geom_size.shape[0], geomid][0]
       circle[k] = wp.vec3(loc[0], loc[1], radius)
 
       # sidesite projected onto the circle
-      sideid = int(wp.round(wrap_prm[adr + k]))
+      sideid = int(wp.round(wrap_prm[worldid % wrap_prm.shape[0], adr + nspool + k]))
       side = xmatT @ (site_xpos_in[worldid, sideid] - xpos)
       dif = wp.vec2(side[0], side[1]) - center
       nrm = wp.length(dif)
@@ -5489,33 +5528,96 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
         dif = dif / nrm
       poly[k + 1] = center + radius * dif
 
-      # no wrap points unless the path touches the geom
+    # no wrap points unless the path touches the geom
+    for k in range(ngeom):
       wrap_geom_xpos_out[worldid, elementid + k] = wp.spatial_vector(wp.vec3(MJ_MAXVAL), wp.vec3(MJ_MAXVAL))
 
-    # planar wrap
     pre = pre_out[worldid, chainid]
+    orient = orient_out[worldid, chainid]
+    node = node_out[worldid, chainid]
+    tan_scratch = tan_out[worldid, chainid]
+    best = best_out[worldid, chainid]
+    arg = arg_out[worldid, chainid]
     path = path_out[worldid, chainid]
-    npath = util_misc.wrap_chain(
-      end,
-      ngeom,
-      circle,
-      poly,
-      pre,
-      orient_out[worldid, chainid],
-      node_out[worldid, chainid],
-      tan_out[worldid, chainid],
-      best_out[worldid, chainid],
-      arg_out[worldid, chainid],
-      path,
-    )
+
+    # spool: the tendon is wound on the drum if the arc from the entry point, where the tendon from
+    # the anchor touches the drum, to the exit point, where it leaves towards the idlers, is
+    # positive in the direction of the winding angle; otherwise it is paid out and starts at the
+    # anchor
+    wound = bool(False)
+    r0 = float(0.0)
+    chain_end = end
+    dentry = wp.vec2(0.0)
+    dexit = wp.vec2(0.0)
+    darc = float(0.0)
+    len0 = float(0.0)
+    npath = int(0)
+    if spool:
+      rdrum = geom_size[worldid % geom_size.shape[0], geomid0][0]
+      sqlen0 = wp.dot(anchor, anchor)
+      if sqlen0 >= MJ_MINVAL and rdrum >= MJ_MINVAL:
+        # winding angle from the anchor to the center of the first idler listed, the branch
+        # nearest to the one predicted by the hinge angle; wrap_prm is the winding in qpos0 in the
+        # sense of the hinge
+        bodyid = geom_bodyid[geomid0]
+        jntid = body_jntadr[bodyid] + body_jntnum[bodyid] - 1
+        sgn = wp.where(wp.dot(xaxis_in[worldid, jntid], xmat[:, 2]) < 0.0, -1.0, 1.0)
+        qadr = jnt_qposadr[jntid]
+        prm = wrap_prm[worldid % wrap_prm.shape[0], adr]
+        predicted = -sgn * (prm + (qpos_in[worldid, qadr] - qpos0[worldid % qpos0.shape[0], qadr]))
+        ref = wp.vec2(circle[0][0], circle[0][1])
+        angle = wp.atan2(anchor[0] * ref[1] - anchor[1] * ref[0], wp.dot(anchor, ref))
+        wind = angle + 2.0 * wp.pi * wp.round((predicted - angle) / (2.0 * wp.pi))
+        o0 = wp.where(wind > 0.0, 1, -1)
+
+        # wrapping chain that starts on the drum, exit point
+        drum_end = wp.vec4(0.0, 0.0, p1[0], p1[1])
+        npath = util_misc.wrap_chain(drum_end, n, circle, poly, rdrum, o0, pre, orient, node, tan_scratch, best, arg, path)
+
+        # end site inside the drum with no active idler: skip the drum wrap, as for n == 0
+        sqrad = rdrum * rdrum
+        sqlen1 = p1[0] * p1[0] + p1[1] * p1[1]
+        if npath > 2 or sqlen1 >= sqrad:
+          tan0, u0, alpha0 = util_misc.chain_piece(drum_end, n, circle, poly, pre, path, 0, wp.vec4(0.0), rdrum)
+          dexit = wp.vec2(tan0[0], tan0[1])
+
+          # entry point: tangent point from an anchor outside the drum, or its projection
+          if sqlen0 > sqrad:
+            sqrt0 = wp.sqrt(sqlen0 - sqrad)
+            so0 = float(o0)
+            dentry = (
+              wp.vec2(
+                anchor[0] * sqrad - so0 * rdrum * anchor[1] * sqrt0,
+                anchor[1] * sqrad + so0 * rdrum * anchor[0] * sqrt0,
+              )
+              / sqlen0
+            )
+          else:
+            dentry = anchor * (rdrum / wp.sqrt(sqlen0))
+
+          # arc on the drum: the winding angle less the angles from the anchor to the entry point and
+          # from the exit point to the center of the first idler
+          a_entry = wp.atan2(anchor[0] * dentry[1] - anchor[1] * dentry[0], wp.dot(anchor, dentry))
+          a_exit = wp.atan2(dexit[0] * ref[1] - dexit[1] * ref[0], wp.dot(dexit, ref))
+          darc = wind - a_entry - a_exit
+          wound = float(o0) * darc > 0.0
+          if wound:
+            r0 = rdrum
+            chain_end = drum_end
+            len0 = wp.length(anchor - dentry) + rdrum * wp.abs(darc)
+
+    # planar wrap from the anchor point, unless wound on a drum; a paid out spool keeps the polyline
+    # from the center of the drum, so that the sides of the idlers do not change at payout
+    if not wound:
+      npath = util_misc.wrap_chain(end, n, circle, poly, 0.0, 0, pre, orient, node, tan_scratch, best, arg, path)
 
     # unroll the axial coordinate: linear in cumulative planar length
     slope = float(0.0)
     if p1[2] != p0[2]:
-      length2 = float(0.0)
+      length2 = len0
       prev = wp.vec4(0.0)
       for q in range(npath - 1):
-        tan1, u1, alpha1 = util_misc.chain_piece(end, ngeom, circle, poly, pre, path, q, prev)
+        tan1, u1, alpha1 = util_misc.chain_piece(chain_end, n, circle, poly, pre, path, q, prev, r0)
         length2 += wp.length(wp.vec2(tan1[2] - tan1[0], tan1[3] - tan1[1]))
         if q > 0:
           length2 += circle[path[q][0] - 1][2] * wp.abs(alpha1)
@@ -5532,28 +5634,81 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     cum = float(0.0)
     pnt0 = wp.vec3(site_pnt0)
     body0 = int(site_bodyid[site0])
+
+    # spool wound: straight piece from the anchor to the entry point, helical arc to the exit point
+    if wound:
+      drumbody = geom_bodyid[geomid0]
+      cum += wp.length(anchor - dentry)
+      entry0 = xmat @ wp.vec3(dentry[0], dentry[1], p0[2] + slope * cum) + xpos
+      arc0 = r0 * wp.abs(darc)
+      cum += arc0
+      exit0 = xmat @ wp.vec3(dexit[0], dexit[1], p0[2] + slope * cum) + xpos
+      wrap_geom_xpos_out[worldid, elementid] = wp.spatial_vector(entry0, exit0)
+      vec0, seglen0 = math.normalize_with_norm(entry0 - site_pnt0)
+      length += seglen0 + arc0 * helix
+      if body0 != drumbody and seglen0 >= MJ_MINVAL:
+        ancestor0 = _body_lca(body_parentid, body0, drumbody)
+        if body0 != ancestor0:
+          offset0 = site_pnt0 - subtree_com_in[worldid, body_rootid[body0]]
+          _accumulate_jac_chain(
+            body_parentid,
+            body_dofnum,
+            body_dofadr,
+            ten_J_colind,
+            cdof_in,
+            offset0,
+            vec0,
+            body0,
+            ancestor0,
+            rowadr,
+            rownnz,
+            -pulley_scale,
+            worldid,
+            ten_J_out,
+          )
+        if drumbody != ancestor0:
+          offset1 = entry0 - subtree_com_in[worldid, body_rootid[drumbody]]
+          _accumulate_jac_chain(
+            body_parentid,
+            body_dofnum,
+            body_dofadr,
+            ten_J_colind,
+            cdof_in,
+            offset1,
+            vec0,
+            drumbody,
+            ancestor0,
+            rowadr,
+            rownnz,
+            pulley_scale,
+            worldid,
+            ten_J_out,
+          )
+      pnt0 = exit0
+      body0 = drumbody
+
     entry = wp.vec3(0.0)
     prev = wp.vec4(0.0)
     for q in range(npath - 1):
-      tan, u, alpha = util_misc.chain_piece(end, ngeom, circle, poly, pre, path, q, prev)
+      tan, u, alpha = util_misc.chain_piece(chain_end, n, circle, poly, pre, path, q, prev, r0)
       prev = tan
 
-      # arc on the geom where the piece starts, ending at its exit point
+      # arc on the idler where the piece starts, ending at its exit point
       if q > 0:
         kgeom = path[q][0] - 1
         arc = circle[kgeom][2] * wp.abs(alpha)
         cum += arc
         pnt0 = xmat @ wp.vec3(tan[0], tan[1], p0[2] + slope * cum) + xpos
-        body0 = geom_bodyid[wrap_objid[adr + kgeom]]
-        wrap_geom_xpos_out[worldid, elementid + kgeom] = wp.spatial_vector(entry, pnt0)
+        body0 = geom_bodyid[wrap_objid[adr + nspool + kgeom]]
+        wrap_geom_xpos_out[worldid, elementid + nspool + kgeom] = wp.spatial_vector(entry, pnt0)
         length += arc * helix
 
-      # straight piece, ending at the entry point of the next geom or at the last site
+      # straight piece, ending at the entry point of the next idler or at the last site
       cum += wp.length(wp.vec2(tan[2] - tan[0], tan[3] - tan[1]))
       knext = path[q + 1][0] - 1
-      if knext < ngeom:
+      if knext < n:
         pnt1 = xmat @ wp.vec3(tan[2], tan[3], p0[2] + slope * cum) + xpos
-        body1 = geom_bodyid[wrap_objid[adr + knext]]
+        body1 = geom_bodyid[wrap_objid[adr + nspool + knext]]
         entry = pnt1
       else:
         pnt1 = site_pnt1
@@ -5744,8 +5899,9 @@ def _spatial_tendon_wrap(
     # init sequence; assume it starts with site
     wpnt_site0 = site_xpos_in[worldid, id0]
 
-    # second and third objects are geoms: process chain site-geom-...-geom-site
-    geom1 = type1 == WrapType.SPHERE or type1 == WrapType.CYLINDER
+    # second and third objects are geoms: process chain site-geom-...-geom-site, the first geom
+    # can be a spool
+    geom1 = type1 == WrapType.SPHERE or type1 == WrapType.CYLINDER or type1 == WrapType.SPOOL
     chain = False
     if geom1:
       type2 = wrap_type[adr + j + 2]
@@ -5758,7 +5914,7 @@ def _spatial_tendon_wrap(
       ngeom = int(0)
       for k in range(tendonnum - j - 2):
         wtype = wrap_type[adr + j + 1 + k]
-        if wtype != WrapType.SPHERE and wtype != WrapType.CYLINDER:
+        if wtype != WrapType.SPHERE and wtype != WrapType.CYLINDER and (k > 0 or wtype != WrapType.SPOOL):
           break
         ngeom += 1
         wrap_geom_xpos = wrap_geom_xpos_in[worldid, wrapgeomid]
@@ -5875,10 +6031,14 @@ def tendon(m: Model, d: Data):
     _spatial_geom_tendon(m.max_ten_J_rownnz if det_atomics else 0, det_atomics),
     dim=(d.nworld, m.wrap_geom_adr.size),
     inputs=[
+      m.qpos0,
       m.body_parentid,
       m.body_rootid,
+      m.body_jntnum,
+      m.body_jntadr,
       m.body_dofnum,
       m.body_dofadr,
+      m.jnt_qposadr,
       m.geom_bodyid,
       m.geom_size,
       m.site_bodyid,
@@ -5892,6 +6052,8 @@ def tendon(m: Model, d: Data):
       m.wrap_geom_adr,
       m.wrap_geom_lca,
       m.wrap_pulley_scale,
+      d.qpos,
+      d.xaxis,
       d.geom_xpos,
       d.geom_xquat,
       d.site_xpos,
@@ -5911,10 +6073,14 @@ def tendon(m: Model, d: Data):
       _spatial_chain_tendon(m.max_ten_J_rownnz if det_atomics else 0, nmax if det_atomics else 0, det_atomics),
       dim=scratch_shape,
       inputs=[
+        m.qpos0,
         m.body_parentid,
         m.body_rootid,
+        m.body_jntnum,
+        m.body_jntadr,
         m.body_dofnum,
         m.body_dofadr,
+        m.jnt_qposadr,
         m.geom_bodyid,
         m.geom_size,
         m.site_bodyid,
@@ -5929,6 +6095,8 @@ def tendon(m: Model, d: Data):
         m.wrap_chain_adr,
         m.max_wrap_chain,
         m.wrap_pulley_scale,
+        d.qpos,
+        d.xaxis,
         d.geom_xpos,
         d.geom_xquat,
         d.site_xpos,

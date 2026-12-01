@@ -2987,6 +2987,552 @@ TEST_F(TendonTest, ChainRepeatedGeomNotConsecutive) {
       HasSubstr("geom at pos 1 is repeated in a wrapping chain at pos 3"));
 }
 
+TEST_F(TendonTest, ChainSpool) {
+  for (const char* sidesite : {R"( sidesite="s2")", ""}) {
+    std::string xml =
+        ChainXml(R"(<geom geom="g2" sidesite="s2"/>)",
+                 std::string(R"(<geom geom="g2" turns="1")") + sidesite + "/>");
+    EXPECT_THAT(ChainError(xml), HasSubstr("it cannot follow another geom"));
+  }
+}
+
+// a spool followed by idlers: the idlers are a chain that starts at the drum
+static constexpr char kSpoolIdlerXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 1 0"/>
+        <geom name="drum" type="cylinder" size=".04 .03" zaxis="0 1 0"/>
+        <site name="anchor" pos="0 0 .04"/>
+      </body>
+      <body name="idler" pos=".15 0 .08">
+        <joint name="idler" type="slide" axis="0 0 1"/>
+        <geom name="idler" type="cylinder" size=".02 .02" zaxis="0 1 0"/>
+        <site name="side" pos="0 0 .03"/>
+      </body>
+      <site name="load" pos=".3 0 -.1"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <geom geom="idler" sidesite="side"/>
+        <site site="load"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+// replace the first occurrence of `from` in the spool and idler model with `to`
+static std::string SpoolIdlerXml(const std::string& from,
+                                 const std::string& to) {
+  std::string xml = kSpoolIdlerXml;
+  size_t pos = xml.find(from);
+  EXPECT_NE(pos, std::string::npos) << from;
+  return xml.replace(pos, from.size(), to);
+}
+
+TEST_F(TendonTest, SpoolIdler) {
+  std::array<char, 1024> error;
+  MjModelPtr model =
+      LoadModelFromString(kSpoolIdlerXml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_EQ(model->wrap_type[1], mjWRAP_SPOOL);
+  EXPECT_EQ(model->wrap_type[2], mjWRAP_CYLINDER);
+}
+
+TEST_F(TendonTest, SpoolIdlerErrors) {
+  // the idler is a cylinder
+  EXPECT_THAT(ChainError(SpoolIdlerXml(R"(name="idler" type="cylinder")",
+                                       R"(name="idler" type="sphere")")),
+              HasSubstr("the geom after it must be a cylinder"));
+
+  // the idler needs a sidesite
+  EXPECT_THAT(ChainError(SpoolIdlerXml(R"( sidesite="side")", "")),
+              HasSubstr("needs a sidesite"));
+
+  // the axes are parallel
+  EXPECT_THAT(ChainError(SpoolIdlerXml(R"(size=".02 .02" zaxis="0 1 0")",
+                                       R"(size=".02 .02" zaxis="0 0 1")")),
+              HasSubstr("non-parallel axes"));
+
+  // the idler moves relative to the drum (child and drum body itself)
+  std::string xml = SpoolIdlerXml(R"(pos="0 0 .04"/>
+      </body>)",
+                                  R"(pos="0 0 .04"/>)");
+  xml.replace(xml.find(R"(<site name="load")"), 0, "</body>\n      ");
+  EXPECT_THAT(ChainError(xml),
+              AllOf(HasSubstr("idler"), HasSubstr("in its subtree")));
+
+  std::string xml_in_drum = SpoolIdlerXml(
+      R"(<site name="anchor" pos="0 0 .04"/>
+      </body>
+      <body name="idler" pos=".15 0 .08">
+        <joint name="idler" type="slide" axis="0 0 1"/>
+        <geom name="idler" type="cylinder" size=".02 .02" zaxis="0 1 0"/>
+        <site name="side" pos="0 0 .03"/>
+      </body>)",
+      R"(<site name="anchor" pos="0 0 .04"/>
+        <geom name="idler" type="cylinder" size=".02 .02" pos=".15 0 .08"
+              zaxis="0 1 0"/>
+        <site name="side" pos=".15 0 .11"/>
+      </body>)");
+  EXPECT_THAT(ChainError(xml_in_drum),
+              AllOf(HasSubstr("idler"), HasSubstr("in its subtree")));
+
+  // non-parallel hinge on the idler body
+  EXPECT_THAT(ChainError(SpoolIdlerXml(
+                  R"(<joint name="idler" type="slide" axis="0 0 1"/>)",
+                  R"(<joint name="idler" type="hinge" axis="0 0 1"/>)")),
+              HasSubstr("must be a slide or a hinge parallel"));
+
+  // non-parallel upstream joint on the drum body before its spool hinge
+  EXPECT_THAT(ChainError(SpoolIdlerXml(R"(<joint name="drum" axis="0 1 0"/>)",
+                                       R"(<joint name="tilt" axis="1 0 0"/>
+        <joint name="drum" axis="0 1 0"/>)")),
+              HasSubstr("must be a slide or a hinge parallel"));
+
+  // mocap body on the idler
+  std::string xml_mocap =
+      SpoolIdlerXml(R"(<body name="idler" pos=".15 0 .08">)",
+                    R"(<body name="idler" pos=".15 0 .08" mocap="true">)");
+  std::string idler_jnt = R"(<joint name="idler" type="slide" axis="0 0 1"/>)";
+  xml_mocap.replace(xml_mocap.find(idler_jnt), idler_jnt.size(), "");
+  EXPECT_THAT(ChainError(xml_mocap), HasSubstr("mocap body 'idler'"));
+}
+
+TEST_F(TendonTest, SpoolMultiIdlerSubtree) {
+  // valid multi-idler spool: both idlers outside the drum subtree
+  static constexpr char kValidXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size=".05 .05"/>
+        <site name="anchor" pos=".05 0 0"/>
+      </body>
+      <body name="arm" pos=".15 -.08 0">
+        <joint name="arm_slide" type="slide" axis="0 1 0"/>
+        <geom name="idler1" type="cylinder" size=".02 .05"/>
+        <site name="side1" pos="0 -.04 0"/>
+      </body>
+      <geom name="idler2" type="cylinder" size=".02 .05" pos=".3 .08 0"/>
+      <site name="side2" pos=".3 .12 0"/>
+      <site name="hook" pos=".45 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <geom geom="idler1" sidesite="side1"/>
+        <geom geom="idler2" sidesite="side2"/>
+        <site site="hook"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(kValidXml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+
+  // valid: idler1 in parent of drum (not moved by drum's hinge), idler2 in
+  // world, plus no-idler fairlead in parent of drum
+  static constexpr char kIdlerInParentXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="carriage">
+        <joint name="slide" type="slide" axis="1 0 0"/>
+        <geom name="idler1" type="cylinder" size=".02 .05" pos=".15 -.08 0"/>
+        <site name="side1" pos=".15 -.12 0"/>
+        <site name="parent_site" pos=".25 0 0"/>
+        <body name="drum">
+          <joint name="drum" axis="0 0 1"/>
+          <geom name="drum" type="cylinder" size=".05 .05"/>
+          <site name="anchor" pos=".05 0 0"/>
+        </body>
+      </body>
+      <geom name="idler2" type="cylinder" size=".02 .05" pos=".3 .08 0"/>
+      <site name="side2" pos=".3 .12 0"/>
+      <site name="hook" pos=".45 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="with_idlers">
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <geom geom="idler1" sidesite="side1"/>
+        <geom geom="idler2" sidesite="side2"/>
+        <site site="hook"/>
+      </spatial>
+      <spatial name="direct_parent">
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <site site="parent_site"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  MjModelPtr parent_model =
+      LoadModelFromString(kIdlerInParentXml, error.data(), error.size());
+  ASSERT_THAT(parent_model.get(), NotNull()) << error.data();
+
+  // valid: a geom or site in the drum body appearing in a later pulley segment
+  // after the spool chain's end site is unaffected by CheckSpoolGeom
+  static constexpr char kPulleySecondSegXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size=".05 .05"/>
+        <site name="anchor" pos=".05 0 0"/>
+        <geom name="post_in_drum" type="cylinder" size=".01 .05" pos="-.1 0 0"/>
+        <site name="s_drum" pos="-.1 .03 0"/>
+      </body>
+      <geom name="idler1" type="cylinder" size=".02 .05" pos=".15 -.08 0"/>
+      <site name="side1" pos=".15 -.12 0"/>
+      <site name="hook" pos=".35 0 0"/>
+      <site name="s_a" pos="-.2 0 0"/>
+      <site name="s_b" pos="0 .2 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <geom geom="idler1" sidesite="side1"/>
+        <site site="hook"/>
+        <pulley divisor="2"/>
+        <site site="s_a"/>
+        <geom geom="post_in_drum"/>
+        <site site="s_b"/>
+        <site site="s_drum"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  MjModelPtr pulley_model =
+      LoadModelFromString(kPulleySecondSegXml, error.data(), error.size());
+  ASSERT_THAT(pulley_model.get(), NotNull()) << error.data();
+
+  // existing no-idler fairlead rule unchanged: grandchild of drum rejected
+  static constexpr char kFairleadGrandchildXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size=".05 .05"/>
+        <site name="anchor" pos=".05 0 0"/>
+        <body name="child" pos=".1 0 0">
+          <joint name="child_j" type="slide" axis="1 0 0"/>
+          <body name="grandchild" pos=".1 0 0">
+            <site name="fairlead"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <site site="fairlead"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  EXPECT_THAT(
+      ChainError(kFairleadGrandchildXml),
+      HasSubstr(
+          "the site or geom after it cannot be in the body of the geom or in "
+          "its subtree"));
+
+  // idler2 in the drum body itself
+  static constexpr char kInDrumXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size=".05 .05"/>
+        <site name="anchor" pos=".05 0 0"/>
+        <geom name="idler2" type="cylinder" size=".02 .05" pos=".15 .08 0"/>
+        <site name="side2" pos=".15 .12 0"/>
+      </body>
+      <geom name="idler1" type="cylinder" size=".02 .05" pos=".12 -.08 0"/>
+      <site name="side1" pos=".12 -.12 0"/>
+      <site name="hook" pos=".35 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <geom geom="idler1" sidesite="side1"/>
+        <geom geom="idler2" sidesite="side2"/>
+        <site site="hook"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  EXPECT_THAT(ChainError(kInDrumXml),
+              AllOf(HasSubstr("idler2"), HasSubstr("in its subtree")));
+
+  // idler2 in a child of the drum body
+  static constexpr char kInChildXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size=".05 .05"/>
+        <site name="anchor" pos=".05 0 0"/>
+        <body name="child" pos=".15 .08 0">
+          <joint name="child_j" type="slide" axis="1 0 0"/>
+          <geom name="idler2" type="cylinder" size=".02 .05"/>
+          <site name="side2" pos="0 .04 0"/>
+        </body>
+      </body>
+      <geom name="idler1" type="cylinder" size=".02 .05" pos=".12 -.08 0"/>
+      <site name="side1" pos=".12 -.12 0"/>
+      <site name="hook" pos=".35 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <geom geom="idler1" sidesite="side1"/>
+        <geom geom="idler2" sidesite="side2"/>
+        <site site="hook"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  EXPECT_THAT(ChainError(kInChildXml),
+              AllOf(HasSubstr("idler2"), HasSubstr("in its subtree")));
+
+  // idler2 in a deeper descendant (grandchild) of the drum body
+  static constexpr char kInGrandchildXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint name="drum" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size=".05 .05"/>
+        <site name="anchor" pos=".05 0 0"/>
+        <body name="child" pos=".1 0 0">
+          <joint name="child_j" type="slide" axis="1 0 0"/>
+          <body name="grandchild" pos=".05 .08 0">
+            <joint name="grandchild_j" type="hinge" axis="0 0 1"/>
+            <geom name="idler2" type="cylinder" size=".02 .05"/>
+            <site name="side2" pos="0 .04 0"/>
+          </body>
+        </body>
+      </body>
+      <geom name="idler1" type="cylinder" size=".02 .05" pos=".12 -.08 0"/>
+      <site name="side1" pos=".12 -.12 0"/>
+      <site name="hook" pos=".35 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <geom geom="idler1" sidesite="side1"/>
+        <geom geom="idler2" sidesite="side2"/>
+        <site site="hook"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  EXPECT_THAT(ChainError(kInGrandchildXml),
+              AllOf(HasSubstr("idler2"), HasSubstr("in its subtree")));
+}
+
+TEST_F(TendonTest, SpoolEndSiteSubtree) {
+  auto make_xml = [](int num_idlers, const char* hook_name) {
+    std::string xml = R"(
+    <mujoco>
+      <worldbody>
+        <body name="carriage">
+          <joint name="slide" type="slide" axis="1 0 0"/>
+          <geom size=".01"/>
+          <site name="hook_parent" pos=".35 0 0"/>
+          <body name="drum">
+            <joint name="drum" axis="0 0 1"/>
+            <geom name="drum" type="cylinder" size=".05 .05"/>
+            <site name="anchor" pos=".05 0 0"/>
+            <site name="hook_drum" pos=".12 -.04 0"/>
+            <body name="child" pos=".12 -.04 0">
+              <joint name="child_j" type="slide" axis="1 0 0"/>
+              <geom size=".01"/>
+              <site name="hook_child"/>
+              <body name="grandchild" pos=".05 0 0">
+                <site name="hook_grandchild"/>
+              </body>
+            </body>
+          </body>
+        </body>
+        <body name="sibling" pos=".4 0 0">
+          <joint name="sib_j" type="slide" axis="0 1 0"/>
+          <geom size=".01"/>
+          <site name="hook_sibling"/>
+        </body>
+        <geom name="idler1" type="cylinder" size=".025 .05" pos=".2 .05 0"/>
+        <site name="side1" pos=".2 .12 0"/>
+        <geom name="idler2" type="cylinder" size=".025 .05" pos=".3 -.05 0"/>
+        <site name="side2" pos=".3 -.12 0"/>
+        <site name="hook_world" pos=".45 0 0"/>
+      </worldbody>
+      <tendon>
+        <spatial>
+          <site site="anchor"/>
+          <geom geom="drum" turns="2"/>
+          <geom geom="idler1" sidesite="side1"/>
+    )";
+    if (num_idlers == 2) {
+      xml += R"(      <geom geom="idler2" sidesite="side2"/>)";
+    }
+    xml += std::string(R"(      <site site=")") + hook_name + R"("/>
+        </spatial>
+      </tendon>
+    </mujoco>)";
+    return xml;
+  };
+
+  for (int nid : {1, 2}) {
+    // valid end-site bodies outside drum subtree
+    for (const char* valid : {"hook_world", "hook_sibling", "hook_parent"}) {
+      std::array<char, 1024> error;
+      MjModelPtr model = LoadModelFromString(make_xml(nid, valid).c_str(),
+                                             error.data(), error.size());
+      EXPECT_THAT(model.get(), NotNull())
+          << "nid=" << nid << " " << valid << ": " << error.data();
+    }
+    // invalid end-site bodies in drum or its subtree
+    for (const char* bad : {"hook_drum", "hook_child", "hook_grandchild"}) {
+      EXPECT_THAT(ChainError(make_xml(nid, bad)),
+                  AllOf(HasSubstr(bad), HasSubstr("in its subtree")))
+          << "nid=" << nid << " " << bad;
+    }
+  }
+}
+
+TEST_F(TendonTest, ChainBodyPlacement) {
+  std::array<char, 1024> error;
+
+  // accepted: antiparallel cylinder axes
+  {
+    std::string xml = ChainXml(R"(name="g2" type="cylinder")",
+                               R"(name="g2" type="cylinder" zaxis="0 0 -1")");
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(m.get(), NotNull()) << error.data();
+  }
+
+  // accepted: slide joint between chain geoms
+  {
+    std::string xml = ChainXml(R"(name="hinge" axis="0 0 1")",
+                               R"(name="slider" type="slide" axis="1 0 0")");
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(m.get(), NotNull()) << error.data();
+  }
+
+  // accepted: shared freejoint ancestor or shared mocap ancestor above both
+  // geoms, and same geom reused in a separate chain after a site
+  static constexpr char kSharedFreeXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="base">
+        <freejoint/>
+        <site name="a" pos="-1 0 0"/>
+        <geom name="g1" type="cylinder" size=".1 .1"/>
+        <site name="s1" pos="0 .2 0"/>
+        <body name="link" pos="1 0 0">
+          <joint name="hinge" axis="0 0 1"/>
+          <geom name="g2" type="cylinder" size=".1 .1"/>
+          <site name="s2" pos="0 -.2 0"/>
+          <site name="mid" pos=".5 0 0"/>
+          <site name="b" pos="1 0 0"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="g1" sidesite="s1"/>
+        <geom geom="g2" sidesite="s2"/>
+        <site site="mid"/>
+        <geom geom="g2" sidesite="s2"/>
+        <geom geom="g1" sidesite="s1"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  {
+    MjModelPtr m =
+        LoadModelFromString(kSharedFreeXml, error.data(), error.size());
+    EXPECT_THAT(m.get(), NotNull()) << error.data();
+  }
+
+  static constexpr char kSharedMocapXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="base" mocap="true">
+        <site name="a" pos="-1 0 0"/>
+        <geom name="g1" type="cylinder" size=".1 .1"/>
+        <site name="s1" pos="0 .2 0"/>
+        <body name="link" pos="1 0 0">
+          <geom name="g2" type="cylinder" size=".1 .1"/>
+          <site name="s2" pos="0 -.2 0"/>
+          <site name="b" pos="1 0 0"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="g1" sidesite="s1"/>
+        <geom geom="g2" sidesite="s2"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  {
+    MjModelPtr m =
+        LoadModelFromString(kSharedMocapXml, error.data(), error.size());
+    EXPECT_THAT(m.get(), NotNull()) << error.data();
+  }
+
+  // rejected: freejoint between chain geoms
+  {
+    std::string xml =
+        ChainXml(R"(<joint name="hinge" axis="0 0 1"/>)", R"(<freejoint/>)");
+    EXPECT_THAT(ChainError(xml),
+                HasSubstr("must be a slide or a hinge parallel"));
+  }
+
+  // rejected: mocap ancestor on one branch of a chain
+  static constexpr char kMocapAncestorXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="a" pos="-1 0 0"/>
+      <geom name="g1" type="cylinder" size=".1 .1"/>
+      <site name="s1" pos="0 .2 0"/>
+      <body name="carrier" pos="1 0 0" mocap="true">
+        <body name="child">
+          <geom name="g2" type="cylinder" size=".1 .1"/>
+          <site name="s2" pos="0 -.2 0"/>
+          <site name="b" pos="1 0 0"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="g1" sidesite="s1"/>
+        <geom geom="g2" sidesite="s2"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  EXPECT_THAT(ChainError(kMocapAncestorXml),
+              HasSubstr("mocap body 'carrier' connects geoms"));
+}
+
 // a side site on the surface of its cylinder, up to a relative tolerance, is
 // allowed, so that a saved model with rounded positions can be loaded again
 TEST_F(TendonTest, ChainSidesiteOnSurfaceRoundTrip) {

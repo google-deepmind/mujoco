@@ -2527,6 +2527,7 @@ mjsElement* mjs_getWrapTarget(const mjsWrap* wrap) {
   switch (cwrap->Type()) {
     case mjWRAP_SPHERE:
     case mjWRAP_CYLINDER:
+    case mjWRAP_SPOOL:
       type = mjOBJ_GEOM;
       break;
     case mjWRAP_SITE:

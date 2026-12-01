@@ -438,11 +438,12 @@ mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3],
 }
 
 
+
 //------------------------------ chain wrapping ----------------------------------------------------
 
-// planar chain: element 0 is the start point, elements 1..m are the circles, element m+1 is the end
-// point; the polyline passes through the start point, the sidesites projected onto their circles
-// and the end point
+// planar chain: element 0 is the start point, or a start circle that the path leaves with a given
+// orientation, elements 1..m are the circles, element m+1 is the end point; the polyline passes
+// through the start point (or center), the sidesites projected onto their circles and the end point
 typedef struct {
   int m;                 // number of circles
   const mjtNum* end;     // endpoints (4)
@@ -452,6 +453,9 @@ typedef struct {
   mjtNum* pre;           // prefix sums of polyline winding angles around each center (m*(m+2))
   int* keep;             // 1 if the circle can be touched (m)
   int* orient;           // local turn sign of the polyline at each sidesite (m)
+  mjtNum r0;             // radius of the start circle, 0 for a start point
+  int o0;                // orientation in which the path leaves the start circle
+  mjtNum* start;         // point where the path leaves the start circle (2, optional)
 } WrapChain;
 
 
@@ -463,13 +467,13 @@ static const mjtNum* chain_center(const WrapChain* c, int i) {
 
 // radius of chain element i, 0 for endpoints
 static mjtNum chain_radius(const WrapChain* c, int i) {
-  return (i == 0 || i > c->m) ? 0 : c->radius[i-1];
+  return i == 0 ? c->r0 : (i > c->m ? 0 : c->radius[i-1]);
 }
 
 
-// local orientation of chain element i, 0 for endpoints
+// local orientation of chain element i, 0 for endpoints, that of the start circle for element 0
 static int chain_orient(const WrapChain* c, int i) {
-  return (i == 0 || i > c->m) ? 0 : c->orient[i-1];
+  return i == 0 ? c->o0 : (i > c->m ? 0 : c->orient[i-1]);
 }
 
 
@@ -648,7 +652,7 @@ static int chain_dp(int* elem, int* ori, const WrapChain* c, int all,
   int* nelem = iscratch;
   int* nori = iscratch + 2*m+2;
   nelem[n] = 0;
-  nori[n++] = 0;
+  nori[n++] = c->o0;
   for (int k=1; k <= m; k++) {
     if (c->keep[k-1]) {
       nelem[n] = k;
@@ -755,10 +759,12 @@ static int chain_dp(int* elem, int* ori, const WrapChain* c, int all,
 // orientation and every piece is valid against all touchable circles
 static mjtNum chain_path(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir, int* consistent,
                          const WrapChain* c, const int* elem, const int* ori, int npath) {
-  mju_zero(pnt, 4*c->m);
-  mju_zero(angle, c->m);
-  for (int k=0; k < c->m; k++) {
-    active[k] = 0;
+  if (c->m) {
+    mju_zero(pnt, 4*c->m);
+    mju_zero(angle, c->m);
+    for (int k=0; k < c->m; k++) {
+      active[k] = 0;
+    }
   }
 
   mjtNum len = 0, prev[4] = {0};
@@ -768,6 +774,9 @@ static mjtNum chain_path(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir, i
     mjtNum cur[4];
     chain_tangent(cur, cur+2, dir+2*q, c, elem[q], ori[q], elem[q+1], ori[q+1]);
     len += dist2d(cur, cur+2);
+    if (q == 0 && c->start) {
+      mju_copy(c->start, cur, 2);
+    }
     if (*consistent && !chain_valid(c, elem[q], cur, elem[q+1], cur+2, 1)) {
       *consistent = 0;
     }
@@ -792,11 +801,15 @@ static mjtNum chain_path(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir, i
 }
 
 
-// planar wrap over a chain of circles, see header
-mjtNum mju_wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
-                     const mjtNum end[4], int m, const mjtNum* center, const mjtNum* radius,
-                     const mjtNum* side, mjtNum* scratch, int* iscratch) {
-  WrapChain c = {m, end, center, radius, scratch, scratch + 2*(m+2), iscratch, iscratch + m};
+// planar wrap over a chain of circles, see mju_wrapChain; the start is a circle of radius r0 with
+// center end[0..1] that the path leaves with orientation o0 at the point written to start, or a
+// point if r0 is 0; the polyline through the side sites starts at poly0, or at end[0..1] if NULL
+static mjtNum wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
+                        const mjtNum end[4], int m, const mjtNum* center, const mjtNum* radius,
+                        const mjtNum* side, mjtNum r0, int o0, mjtNum start[2],
+                        const mjtNum poly0[2], mjtNum* scratch, int* iscratch) {
+  WrapChain c = {m, end, center, radius, scratch, scratch + 2*(m+2), iscratch, iscratch + m,
+                 r0, r0 > 0 ? o0 : 0, start};
   mjtNum* dpscratch = c.pre + m*(m+2);
   int* elem = iscratch + 2*m;
   int* ori = elem + m+2;
@@ -805,7 +818,7 @@ mjtNum mju_wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
   int* dpiscratch = right + m+2;
 
   // polyline: endpoints, sidesites projected onto their circles (direction only)
-  mju_copy(c.poly, end, 2);
+  mju_copy(c.poly, poly0 ? poly0 : end, 2);
   mju_copy(c.poly+2*(m+1), end+2, 2);
   for (int k=0; k < m; k++) {
     mjtNum dif[2] = {side[2*k]-center[2*k], side[2*k+1]-center[2*k+1]};
@@ -870,6 +883,25 @@ mjtNum mju_wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
     ori[q] = chain_orient(&c, elem[q]);
   }
   return chain_path(pnt, angle, active, dir, &consistent, &c, elem, ori, npath);
+}
+
+
+// planar wrap over a chain of circles, see header
+mjtNum mju_wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
+                     const mjtNum end[4], int m, const mjtNum* center, const mjtNum* radius,
+                     const mjtNum* side, mjtNum* scratch, int* iscratch) {
+  return wrapChain(pnt, angle, active, dir, end, m, center, radius, side, 0, 0, NULL, NULL,
+                   scratch, iscratch);
+}
+
+
+// planar wrap over a chain of circles that starts on a circle, see header
+mjtNum mju_wrapChainCircle(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir, mjtNum start[2],
+                           const mjtNum end[4], const mjtNum center0[2], mjtNum r0, int o0, int m,
+                           const mjtNum* center, const mjtNum* radius, const mjtNum* side,
+                           mjtNum* scratch, int* iscratch) {
+  return wrapChain(pnt, angle, active, dir, end, m, center, radius, side, r0, o0, start, center0,
+                   scratch, iscratch);
 }
 
 

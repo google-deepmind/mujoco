@@ -2912,9 +2912,14 @@ void mjXWriter::Tendon(XMLElement* root) {
 
         case mjWRAP_SPHERE:
         case mjWRAP_CYLINDER:
+        case mjWRAP_SPOOL:
           wrapelem = InsertEnd(elem, "geom");
           WriteAttrTxt(wrapelem, "geom", authored_ ? wrap->name : wrap->obj->name);
           if (!wrap->sidesite.empty()) { WriteAttrTxt(wrapelem, "sidesite", wrap->sidesite); }
+          // turns exactly: rounding a large value can change the path by a turn
+          if (mjuu_defined(wrap->spec.turns)) {
+            WriteAttrTxt(wrapelem, "turns", mujoco::ShortestNumber(wrap->spec.turns));
+          }
           break;
 
         case mjWRAP_PULLEY:

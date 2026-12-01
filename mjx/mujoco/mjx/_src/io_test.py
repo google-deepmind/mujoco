@@ -270,6 +270,36 @@ class ModelIOTest(parameterized.TestCase):
     mx = mjx.put_model(m)
     self.assertTrue(mx.opt.enableflags & EnableBit.IPC)
 
+  def test_spool_idler(self):
+    """A spool followed by idlers is supported."""
+    mx = mjx.put_model(
+        mujoco.MjModel.from_xml_string("""
+        <mujoco>
+        <worldbody>
+          <body>
+            <joint axis="0 1 0"/>
+            <geom name="drum" type="cylinder" size=".04 .03" zaxis="0 1 0"/>
+            <site name="anchor" pos="0 0 .04"/>
+          </body>
+          <geom name="idler" type="cylinder" size=".02 .02" pos=".15 0 .08" zaxis="0 1 0"/>
+          <site name="side" pos=".15 0 .11"/>
+          <site name="load" pos=".3 0 -.1"/>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="anchor"/>
+            <geom geom="drum" turns="2"/>
+            <geom geom="idler" sidesite="side"/>
+            <site site="load"/>
+          </spatial>
+        </tendon>
+        </mujoco>
+      """),
+        impl='jax',
+    )
+    self.assertEqual(mx.wrap_type[1], mujoco.mjtWrap.mjWRAP_SPOOL)
+    self.assertEqual(mx.wrap_type[2], mujoco.mjtWrap.mjWRAP_CYLINDER)
+
   def test_pgs_not_implemented(self):
     with self.assertRaises(NotImplementedError):
       mjx.put_model(

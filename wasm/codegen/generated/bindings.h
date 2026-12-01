@@ -3696,6 +3696,12 @@ struct MjsWrap {
   void set_type(mjtWrap value) {
     ptr_->type = value;
   }
+  double turns() const {
+    return ptr_->turns;
+  }
+  void set_turns(double value) {
+    ptr_->turns = value;
+  }
   mjString info() const {
     return (ptr_ && ptr_->info) ? *(ptr_->info) : "";
   }

@@ -2379,16 +2379,41 @@ static const char* validateTendons(const mjModel* m) {
 
       // spatial tendon: sites and pulleys, a wrapping geom is read together with the sites
       // before and after it and with an optional side site, whose id is its parameter;
-      // consecutive sphere and cylinder geoms form a chain, read up to the sites around it
+      // consecutive sphere and cylinder geoms form a chain, read up to the sites around it, which
+      // may start with a spool
       switch ((mjtWrap) wraptype[j]) {
       case mjWRAP_SITE:
       case mjWRAP_PULLEY:
         break;
 
+      case mjWRAP_SPOOL:
+        if (j < num-1 && wraptype[j+1] == mjWRAP_SPHERE) {
+          return "Invalid model: spool wrap followed by a sphere, idlers must be cylinders.";
+        }
+        if (j == 0 || j == num-1 || wraptype[j-1] != mjWRAP_SITE ||
+            (wraptype[j+1] != mjWRAP_SITE && wraptype[j+1] != mjWRAP_CYLINDER)) {
+          return "Invalid model: wrapping geom is not between two sites.";
+        }
+        // the anchor site before a spool must be in the body of the drum
+        if (m->site_bodyid[wrapobjid[j-1]] != m->geom_bodyid[wrapobjid[j]]) {
+          return "Invalid model: anchor site of a spool wrap is not in the drum body.";
+        }
+        // the parameter is the winding angle in qpos0, any finite value
+        if (mju_isBad(wrapprm[j])) {
+          return "Invalid model: winding of a spool wrap out of bounds.";
+        }
+        for (int k=j+1; k < num && wraptype[k] == mjWRAP_CYLINDER; k++) {
+          if (wrapobjid[k] == wrapobjid[j]) {
+            return "Invalid model: geom repeated in a wrapping chain.";
+          }
+        }
+        break;
+
       case mjWRAP_SPHERE:
       case mjWRAP_CYLINDER: {
-        int prevgeom = j > 0 &&
-                       (wraptype[j-1] == mjWRAP_SPHERE || wraptype[j-1] == mjWRAP_CYLINDER);
+        int prevgeom = j > 0 && (wraptype[j-1] == mjWRAP_SPHERE ||
+                                 wraptype[j-1] == mjWRAP_CYLINDER ||
+                                 wraptype[j-1] == mjWRAP_SPOOL);
         int nextgeom = j < num-1 &&
                        (wraptype[j+1] == mjWRAP_SPHERE || wraptype[j+1] == mjWRAP_CYLINDER);
         if (j == 0 || j == num-1 || (!prevgeom && wraptype[j-1] != mjWRAP_SITE) ||
@@ -3391,6 +3416,7 @@ const char* mj_validateReferences(const mjModel* m) {
   }
   for (int i=0; i < m->nwrap; i++) {
     int wrap_objid = m->wrap_objid[i];
+    int bodyid;
     switch ((mjtWrap) m->wrap_type[i]) {
     case mjWRAP_NONE:
     case mjWRAP_PULLEY:
@@ -3410,6 +3436,18 @@ const char* mj_validateReferences(const mjModel* m) {
     case mjWRAP_CYLINDER:
       if (wrap_objid >= m->ngeom || wrap_objid < 0) {
         return "Invalid model: wrap_objid out of bounds.";
+      }
+      break;
+    case mjWRAP_SPOOL:
+      if (wrap_objid >= m->ngeom || wrap_objid < 0) {
+        return "Invalid model: wrap_objid out of bounds.";
+      }
+
+      // the last joint of the geom's body is the hinge of the spool
+      bodyid = m->geom_bodyid[wrap_objid];
+      if (m->body_jntnum[bodyid] < 1 ||
+          m->jnt_type[m->body_jntadr[bodyid] + m->body_jntnum[bodyid] - 1] != mjJNT_HINGE) {
+        return "Invalid model: spool wrap geom is not on a body with a hinge joint.";
       }
       break;
     }

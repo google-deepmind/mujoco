@@ -2587,6 +2587,7 @@ void mjXReader::Tendon(XMLElement* section) {
         ReadAttrTxt(sub, "geom", text, true);
         if (!ReadAttrTxt(sub, "sidesite", text1)) { text1.clear(); }
         wrap = mjs_wrapGeom(tendon, text.c_str(), text1.c_str());
+        ReadAttr(sub, "turns", 1, &wrap->turns, text);
       }
 
       else if (type == "pulley") {

@@ -857,6 +857,45 @@ class SupportTest(parameterized.TestCase):
     ):
       self.assertTrue(np.all(np.isfinite(g)))
 
+  def test_wrap_spool_degenerate_grad(self):
+    """Tests finite gradients of spool wrap helpers at degenerate inputs."""
+    # _winding_angle with a zero vector (arctan2(0, 0))
+    z = jp.zeros(2)
+    v = jp.array([0.04, 0.0])
+    for p, q in ((z, v), (v, z), (z, z)):
+      self.assertEqual(float(support._winding_angle(p, q)), 0.0)
+      for g in jax.grad(support._winding_angle, argnums=(0, 1))(p, q):
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # wrap_spool_circle with fairlead or anchor on axis, and rad == 0
+    def _wsc_loss(d, wind, rad):
+      wlen, pnt = support.wrap_spool_circle(d, wind, rad)
+      return wlen + jp.sum(pnt)
+
+    for d, rad in (
+        (jp.array([0.04, 0.0, 0.0, 0.0]), jp.array(0.04)),
+        (jp.array([0.0, 0.0, 0.2, 0.0]), jp.array(0.04)),
+        (jp.array([0.04, 0.0, 0.0, 0.0]), jp.array(0.0)),
+        (jp.array([0.0, 0.0, 0.2, 0.0]), jp.array(0.0)),
+    ):
+      for g in jax.grad(_wsc_loss, argnums=(0, 1, 2))(d, jp.array(6.0), rad):
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # wrap_spool with fairlead on cylinder axis, positive and zero radius
+    def _ws_loss(x0, x1, xpos, xmat, size, wind):
+      wlen, p0, p1 = support.wrap_spool(x0, x1, xpos, xmat, size, wind)
+      return wlen + jp.sum(p0) + jp.sum(p1)
+
+    xpos = jp.array([0.1, -0.2, 0.3])
+    xmat = jp.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    x0 = xpos + xmat @ jp.array([0.04, 0.0, 0.0])
+    x1 = xpos + xmat @ jp.array([0.0, 0.0, 0.5])
+    for size in (jp.array(0.04), jp.array(0.0)):
+      for g in jax.grad(_ws_loss, argnums=(0, 1, 2, 3, 4, 5))(
+          x0, x1, xpos, xmat, size, jp.array(6.0)
+      ):
+        self.assertTrue(np.all(np.isfinite(g)))
+
 
 if __name__ == '__main__':
   absltest.main()

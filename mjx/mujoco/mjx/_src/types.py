@@ -284,6 +284,7 @@ class WrapType(enum.IntEnum):
     SITE: pass through site
     SPHERE: wrap around sphere
     CYLINDER: wrap around (infinite) cylinder
+    SPOOL: wind around cylinder on a hinge, any number of turns
   """
 
   JOINT = mujoco.mjtWrap.mjWRAP_JOINT  # pyrefly: ignore[bad-assignment]
@@ -291,6 +292,7 @@ class WrapType(enum.IntEnum):
   SITE = mujoco.mjtWrap.mjWRAP_SITE  # pyrefly: ignore[bad-assignment]
   SPHERE = mujoco.mjtWrap.mjWRAP_SPHERE  # pyrefly: ignore[bad-assignment]
   CYLINDER = mujoco.mjtWrap.mjWRAP_CYLINDER  # pyrefly: ignore[bad-assignment]
+  SPOOL = mujoco.mjtWrap.mjWRAP_SPOOL  # pyrefly: ignore[bad-assignment]
 
 
 class TrnType(enum.IntEnum):

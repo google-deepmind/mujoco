@@ -95,6 +95,25 @@ Engine
      :width: 100%
      :class: only-dark
 
+- Added spools: a cylinder :ref:`geom<spatial-geom>` in the path of a :ref:`spatial tendon<tendon-spatial>` with the new
+  :ref:`turns<spatial-geom-turns>` attribute is a drum on a hinge joint that the tendon is anchored to and winds around
+  by any number of turns. The number of turns follows from the angle of the hinge, so the tendon can be reeled in, paid
+  out completely and wound the other way without additional state. Instead of a site, the drum can be followed by the
+  idlers of a wrapping chain. See :ref:`Spools<CSpool>` and the
+  `winch example <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__. Added
+  :ref:`mjWRAP_SPOOL<mjtWrap>` and ``mjsWrap.turns``. Spools are also supported in MJX and in MJWarp. Below, a drum at
+  three angles of the hinge and a fairlead displaced along the axis.
+
+  .. image:: images/modeling/tendon_spool_light.svg
+     :align: center
+     :width: 100%
+     :class: only-light
+
+  .. image:: images/modeling/tendon_spool_dark.svg
+     :align: center
+     :width: 100%
+     :class: only-dark
+
 Deformables
 ^^^^^^^^^^^
 - :ref:`Passive<flex-contact-passive>` interpolated :ref:`flexes<deformable-flex>` are no longer reduced to

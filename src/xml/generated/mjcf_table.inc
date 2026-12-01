@@ -267,7 +267,7 @@ std::vector<const char*> MJCF[] = {
             "stiffness", "damping", "armature", "rgba", "user"},
         {"<"},
             {"site", "*", "site"},
-            {"geom", "*", "geom", "sidesite"},
+            {"geom", "*", "geom", "sidesite", "turns"},
             {"pulley", "*", "divisor"},
         {">"},
         {"fixed", "*", "name", "class", "group", "limited", "actuatorfrclimited", "range",

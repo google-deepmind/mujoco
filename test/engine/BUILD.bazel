@@ -244,6 +244,7 @@ cc_test(
     ],
     cxxopts = ["-std=c++20"],
     data = [
+        "//model/tendon",
         "//test/engine/testdata:actuation/orientation.xml",
         "//test/engine/testdata:actuation/refsite.xml",
         "//test/engine/testdata:actuation/refsite_free.xml",
@@ -558,6 +559,7 @@ cc_test(
     data = [
         "//model/flex",
         "//model/slider_crank",
+        "//model/tendon",
         "//test/engine/testdata:derivative/dcmotor.xml",
         "//test/engine/testdata:flex_setconst.xml",
         "//test/engine/testdata/core_constraint:test_mjcf",

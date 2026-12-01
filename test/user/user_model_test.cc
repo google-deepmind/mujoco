@@ -27,6 +27,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -286,6 +287,294 @@ TEST_F(UserModelTest, TendonType) {
   EXPECT_EQ(m->tendon_type[0], mjTENDON_FIXED);
   EXPECT_EQ(m->tendon_type[1], mjTENDON_SPATIAL);
   EXPECT_EQ(m->tendon_type[2], mjTENDON_FIXED);
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
+// ------------------------------- spool wraps ---------------------------------
+
+// a tendon anchored to a drum on a hinge and wound around it, with the parts
+// that the compiler checks left open
+std::string SpoolModel(
+    const std::vector<std::pair<std::string, std::string>>& replacements) {
+  std::string xml = R"(
+  <mujoco>
+    <worldbody>
+      <site name="fixed" pos="0 0 .04"/>
+      <body name="drum">
+        JOINT
+        <geom name="drum" GEOM/>
+        <site name="anchor" pos="ANCHOR"/>
+        <site name="rim" pos=".3 0 0"/>
+        <body name="child" pos=".3 0 .1">
+          <joint axis="0 1 0"/>
+          <geom size=".01"/>
+          <site name="child"/>
+        </body>
+      </body>
+      <body name="load" pos="LOAD">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".02"/>
+        <site name="load"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="rope" TENDON>
+        <site site="FIRST"/>
+        <geom geom="drum" WRAP/>
+        <site site="LAST"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  std::vector<std::pair<std::string, std::string>> all = {
+      {"JOINT", "<joint name=\"drum\" axis=\"0 1 0\"/>"},
+      {"GEOM", "type=\"cylinder\" size=\".04 .03\" zaxis=\"0 1 0\""},
+      {"ANCHOR", "0 0 .04"},
+      {"LOAD", ".3 0 .1"},
+      {"TENDON", ""},
+      {"FIRST", "anchor"},
+      {"WRAP", "turns=\"2\""},
+      {"LAST", "load"}};
+  for (auto& [key, value] : all) {
+    for (const auto& [rkey, rvalue] : replacements) {
+      if (rkey == key) value = rvalue;
+    }
+    xml.replace(xml.find(key), key.size(), value);
+  }
+  return xml;
+}
+
+TEST_F(UserModelTest, SpoolCompiles) {
+  std::array<char, 1024> error;
+  MjModelPtr m =
+      LoadModelFromString(SpoolModel({}), error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  EXPECT_EQ(m->wrap_type[0], mjWRAP_SITE);
+  EXPECT_EQ(m->wrap_type[1], mjWRAP_SPOOL);
+  EXPECT_EQ(m->wrap_objid[1], mj_name2id(m.get(), mjOBJ_GEOM, "drum"));
+
+  // the Jacobian has the hinge of the drum and the slide of the load
+  EXPECT_EQ(m->ten_J_rownnz[0], 2);
+
+  // the anchor is on top of the drum and the load on its right: with 2
+  // positive turns about the hinge axis y, the tendon goes from the load
+  // around the hinge axis by 2 turns less the angle from the anchor to the load
+  mjtNum angle = mju_atan2(0.3, 0.1);
+  EXPECT_NEAR(m->wrap_prm[1], 4 * mjPI - angle, MjTol(1e-14, 5e-6));
+
+  // variations which are allowed: a joint before the hinge, a hinge which is
+  // parallel to the axis up to the tolerance, an anchor inside or outside the
+  // cylinder
+  for (const auto& [key, value] :
+       std::vector<std::pair<std::string, std::string>>{
+           {"JOINT", "<joint type=\"slide\"/> <joint axis=\"0 -1 0\"/>"},
+           {"JOINT", "<joint axis=\"0 1 .00005\"/>"},
+           {"ANCHOR", "0 0 .02"},
+           {"ANCHOR", "0 .01 .06"}}) {
+    MjModelPtr variation = LoadModelFromString(SpoolModel({{key, value}}),
+                                               error.data(), error.size());
+    EXPECT_THAT(variation.get(), NotNull()) << value << ": " << error.data();
+  }
+}
+
+// a load inside the infinite cylinder in qpos0 is allowed: the wrap is skipped
+// and the tendon runs straight from the anchor
+TEST_F(UserModelTest, SpoolLoadInsideCylinder) {
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(SpoolModel({{"LOAD", ".02 0 .01"}}),
+                                         error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  MjDataPtr data = MakeData(model);
+  mj_fwdPosition(model.get(), data.get());
+  EXPECT_EQ(data->ten_wrapnum[0], 2);
+}
+
+TEST_F(UserModelTest, SpoolErrors) {
+  struct Case {
+    std::string key, value, message;
+  };
+  const Case cases[] = {
+      {"GEOM", "size=\".04\"", "has turns but is not a cylinder"},
+      {"WRAP", "turns=\"2\" sidesite=\"fixed\"",
+       "has turns, it cannot have a side site"},
+      {"WRAP", "turns=\"inf\"", "turns must be finite and at most 1e6"},
+      {"WRAP", "turns=\"-inf\"", "turns must be finite and at most 1e6"},
+      {"WRAP", "turns=\"1e12\"", "turns must be finite and at most 1e6"},
+      {"FIRST", "fixed", "the site before it must be in the body of the geom"},
+      {"FIRST", "child", "the site before it must be in the body of the geom"},
+      {"JOINT", "", "the last joint of its body must be a hinge"},
+      {"JOINT", "<joint axis=\"0 1 0\"/> <joint type=\"slide\"/>",
+       "the last joint of its body must be a hinge"},
+      {"JOINT", "<joint type=\"ball\"/>",
+       "the last joint of its body must be a hinge"},
+      {"JOINT", "<joint axis=\"0 1 .0002\"/>",
+       "the hinge of its body must be parallel to the axis of the cylinder"},
+      {"JOINT", "<joint axis=\"1 0 0\"/>",
+       "the hinge of its body must be parallel to the axis of the cylinder"},
+      {"ANCHOR", "0 .01 0",
+       "the site before it cannot be on the axis of the cylinder"},
+      {"ANCHOR", "0 0 .00003",
+       "the site before it cannot be on the axis of the cylinder"},
+      {"LAST", "rim",
+       "the site or geom after it cannot be in the body of the geom or in its "
+       "subtree"},
+      {"LAST", "child",
+       "the site or geom after it cannot be in the body of the geom or in its "
+       "subtree"},
+      {"TENDON", "armature=\".1\"",
+       "geom wrapping not supported by tendon armature"},
+  };
+  for (const Case& c : cases) {
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(SpoolModel({{c.key, c.value}}),
+                                       error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull()) << c.value;
+    EXPECT_THAT(error.data(), HasSubstr(c.message)) << c.value;
+  }
+}
+
+// the turns are written as given and read back to the same model, also when the
+// radius and anchor have non-round coordinates that the writer rounds to 6
+// significant digits or when the drum is far from the origin in float32
+TEST_F(UserModelTest, SpoolRoundTrip) {
+  std::array<char, 1024> error;
+  for (const auto& replacements :
+       std::vector<std::vector<std::pair<std::string, std::string>>>{
+           {{"WRAP", "turns=\"-3.25\""}},
+           {{"GEOM",
+             "type=\"cylinder\" size=\"0.12835132202904337 .03\" "
+             "zaxis=\"0 1 0\""},
+            {"ANCHOR", "-0.0066204882964208064 0 -0.12818047720037632"},
+            {"WRAP", "turns=\"-3.25\""}},
+           {{"GEOM",
+             "type=\"cylinder\" size=\"0.012835132202904337 .03\" "
+             "pos=\"4 -3 5\" zaxis=\"0 1 0\""},
+            {"ANCHOR", "3.999337951170358 -3 4.987181952279962"},
+            {"LOAD", "4.3 -3 5.1"},
+            {"WRAP", "turns=\"-3.25\""}}}) {
+    MjModelPtr m = LoadModelFromString(SpoolModel(replacements), error.data(),
+                                       error.size());
+    ASSERT_THAT(m.get(), NotNull()) << error.data();
+    std::string saved = SaveAndReadXml(m.get());
+    EXPECT_THAT(saved, HasSubstr("turns=\"-3.25\""));
+
+    MjModelPtr reloaded =
+        LoadModelFromString(saved, error.data(), error.size());
+    ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
+    EXPECT_EQ(reloaded->wrap_type[1], mjWRAP_SPOOL);
+    EXPECT_NEAR(reloaded->wrap_prm[1], m->wrap_prm[1], 5e-4);
+    EXPECT_NEAR(reloaded->tendon_length0[0], m->tendon_length0[0], 1e-4);
+  }
+}
+
+// large turns are written exactly: rounded to 6 digits, 123456.35 turns would
+// be read back as 123456, and the path would have one turn less; the frames of
+// the reloaded model can differ in the last bit, so compare to near precision
+TEST_F(UserModelTest, SpoolRoundTripLargeTurns) {
+  std::array<char, 1024> error;
+  MjModelPtr m =
+      LoadModelFromString(SpoolModel({{"WRAP", "turns=\"123456.35\""}}),
+                          error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  std::string saved = SaveAndReadXml(m.get());
+  EXPECT_THAT(saved, HasSubstr("turns=\"123456.35\""));
+  MjModelPtr reloaded = LoadModelFromString(saved, error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
+  EXPECT_NEAR(reloaded->wrap_prm[1], m->wrap_prm[1],
+              MjTol(1e-12, 1e-6) * std::abs(m->wrap_prm[1]));
+  EXPECT_NEAR(reloaded->tendon_length0[0], m->tendon_length0[0],
+              MjTol(1e-12, 1e-6) * m->tendon_length0[0]);
+}
+
+// a spool with non-round rotated body frame and axes survives a 6-digit XML
+// round trip
+TEST_F(UserModelTest, SpoolRoundTripRotatedAxes) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body pos=".1 -.2 .3" euler="17.3 -29.7 41.1">
+        <body name="drum" pos="-.05 .07 -.11" euler="11.2 23.4 -35.6">
+          <joint name="drum" axis=".37 -.51 .77"/>
+          <geom name="drum" type="cylinder" size=".04 .03"
+                zaxis=".37 -.51 .77"/>
+          <site name="anchor" pos=".04 0 0"/>
+        </body>
+      </body>
+      <site name="load" pos=".3 .2 -.1"/>
+    </worldbody>
+    <tendon>
+      <spatial name="rope">
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <site site="load"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  std::string saved = SaveAndReadXml(m.get());
+  MjModelPtr reloaded = LoadModelFromString(saved, error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
+  EXPECT_NEAR(reloaded->wrap_prm[1], m->wrap_prm[1], MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(reloaded->tendon_length0[0], m->tendon_length0[0],
+              MjTol(1e-5, 1e-4));
+}
+
+// turns in mjSpec: not a number unless given, and what makes a geom a spool
+TEST_F(UserModelTest, SpoolSpec) {
+  std::array<char, 1024> error;
+  std::string xml = SpoolModel({{"WRAP", ""}});
+  mjSpec* spec =
+      mj_parseXMLString(xml.c_str(), nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjsTendon* tendon = mjs_asTendon(mjs_findElement(spec, mjOBJ_TENDON, "rope"));
+  ASSERT_THAT(tendon, NotNull());
+  mjsWrap* wrap = mjs_getWrap(tendon, 1);
+  EXPECT_TRUE(std::isnan(wrap->turns));
+
+  // not specified: the cylinder is an obstacle
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(m->wrap_type[1], mjWRAP_CYLINDER);
+  EXPECT_EQ(wrap->type, mjWRAP_CYLINDER);
+  mj_deleteModel(m);
+
+  // turns on a site wrap is an error
+  mjsWrap* site_wrap = mjs_getWrap(tendon, 0);
+  site_wrap->turns = 2.0;
+  EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+  EXPECT_THAT(mjs_getError(spec),
+              HasSubstr("turns can only be set on a geom wrap"));
+  site_wrap->turns = std::nan("");
+
+  // specified: a spool; from the anchor on top of the drum to the load on its
+  // right the tendon goes clockwise if the turns are positive about the hinge
+  // axis y, by a turn less the angle between them, and by a turn more if not
+  mjtNum radius = 0.04, dist = mju_sqrt(0.1);
+  mjtNum tangent = mju_sqrt(dist * dist - radius * radius);
+  for (double turns : {1.0, -1.0}) {
+    wrap->turns = turns;
+    m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(m->wrap_type[1], mjWRAP_SPOOL);
+    EXPECT_EQ(wrap->type, mjWRAP_SPOOL);
+    mjtNum winding = 2 * mjPI - turns * mju_atan2(0.3, 0.1);
+    EXPECT_NEAR(m->tendon_length0[0],
+                radius * (winding - mju_acos(radius / dist)) + tangent,
+                MjTol(1e-14, 1e-6));
+    EXPECT_EQ(mjs_getWrapTarget(wrap),
+              mjs_findElement(spec, mjOBJ_GEOM, "drum"));
+    mj_deleteModel(m);
+  }
+
+  // and an obstacle again
+  wrap->turns = std::nan("");
+  m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(m->wrap_type[1], mjWRAP_CYLINDER);
   mj_deleteModel(m);
   mj_deleteSpec(spec);
 }

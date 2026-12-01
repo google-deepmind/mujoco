@@ -499,6 +499,7 @@
 #define MJSWRAP_FIELDS           \
     X( mjsElement*, element, 1 ) \
     X( mjtWrap,     type,    1 ) \
+    X( double,      turns,   1 ) \
     X( mjString*,   info,    1 )
 
 

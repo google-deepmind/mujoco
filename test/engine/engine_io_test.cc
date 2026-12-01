@@ -541,6 +541,67 @@ TEST_F(ValidateReferencesTest, AddressRangeNegativeNum) {
   EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
 }
 
+TEST_F(ValidateReferencesTest, SpoolHinge) {
+  static const char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size="1 1"/>
+        <site name="anchor" pos="1 0 0"/>
+      </body>
+      <geom name="static" type="cylinder" size="1 1" pos="5 0 0"/>
+      <site name="end" pos="3 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="anchor"/>
+        <geom geom="drum" turns="1"/>
+        <site site="end"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull())
+      << "Failed to load model: " << error.data();
+  ASSERT_EQ(model->wrap_type[1], mjWRAP_SPOOL);
+
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // the geom of a spool wrap is in a body whose last joint is a hinge
+  model->jnt_type[0] = mjJNT_SLIDE;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("spool wrap"));
+  model->jnt_type[0] = mjJNT_HINGE;
+  model->wrap_objid[1] = mj_name2id(model.get(), mjOBJ_GEOM, "static");
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("spool wrap"));
+  model->wrap_objid[1] = model->ngeom;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("wrap_objid"));
+  model->wrap_objid[1] = mj_name2id(model.get(), mjOBJ_GEOM, "drum");
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // a spool wrap is between two sites and its winding constant is finite
+  model->wrap_type[2] = mjWRAP_PULLEY;
+  EXPECT_THAT(mj_validateReferences(model.get()),
+              HasSubstr("between two sites"));
+  model->wrap_type[2] = mjWRAP_SITE;
+  mjtNum winding = model->wrap_prm[1];
+  model->wrap_prm[1] = 2 * mjMAXVAL;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("winding"));
+  model->wrap_prm[1] = winding;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // the anchor site before a spool must be in the drum body
+  int anchor = model->wrap_objid[0];
+  int anchor_body = model->site_bodyid[anchor];
+  model->site_bodyid[anchor] = 0;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("anchor site"));
+  model->site_bodyid[anchor] = anchor_body;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
 TEST_F(ValidateReferencesTest, GeomCondim) {
   static const char xml[] = R"(
   <mujoco>
@@ -1844,15 +1905,65 @@ TEST_F(ValidateReferencesTest, TendonChain) {
   EXPECT_INVALID(wrap_type[0], mjWRAP_PULLEY, "between two sites");
   EXPECT_INVALID(wrap_type[3], mjWRAP_PULLEY, "between two sites");
 
-  // geoms in a chain are cylinders with side sites
+  // geoms in a chain are cylinders with side sites, not spheres or spools
   EXPECT_INVALID(wrap_type[1], mjWRAP_SPHERE, "chain");
   EXPECT_INVALID(wrap_type[2], mjWRAP_SPHERE, "chain");
   EXPECT_INVALID(wrap_prm[1], -1, "chain");
   EXPECT_INVALID(wrap_prm[2], -1, "chain");
+  EXPECT_INVALID(wrap_type[1], mjWRAP_SPOOL, "spool wrap");
   EXPECT_INVALID(wrap_prm[2], model->nsite, "side site");
 
   // a geom appears only once in a chain
   EXPECT_INVALID(wrap_objid[2], model->wrap_objid[1], "repeated");
+}
+
+// A spool can be followed by a chain of cylinders.
+TEST_F(ValidateReferencesTest, SpoolIdler) {
+  static const char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="drum">
+        <joint axis="0 1 0"/>
+        <geom name="drum" type="cylinder" size=".04 .03" zaxis="0 1 0"/>
+        <site name="anchor" pos="0 0 .04"/>
+      </body>
+      <geom name="idler" type="cylinder" size=".02 .02" pos=".15 0 .08"
+            zaxis="0 1 0"/>
+      <site name="side" pos=".15 0 .11"/>
+      <geom name="idler2" type="cylinder" size=".02 .02" pos=".25 0 .08"
+            zaxis="0 1 0"/>
+      <site name="side2" pos=".25 0 .11"/>
+      <site name="load" pos=".3 0 -.1"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="anchor"/>
+        <geom geom="drum" turns="2"/>
+        <geom geom="idler" sidesite="side"/>
+        <geom geom="idler2" sidesite="side2"/>
+        <site site="load"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull())
+      << "Failed to load model: " << error.data();
+  ASSERT_EQ(model->wrap_type[1], mjWRAP_SPOOL);
+  ASSERT_EQ(model->wrap_type[2], mjWRAP_CYLINDER);
+  ASSERT_EQ(model->wrap_type[3], mjWRAP_CYLINDER);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // the spool follows a site and is followed by a site or a cylinder in a chain
+  EXPECT_INVALID(wrap_type[2], mjWRAP_SPHERE, "idlers must be cylinders");
+  EXPECT_INVALID(wrap_type[2], mjWRAP_PULLEY, "between two sites");
+  EXPECT_INVALID(wrap_prm[2], -1, "chain");
+
+  // the spool geom cannot be repeated in the following chain
+  EXPECT_INVALID(wrap_objid[2], model->wrap_objid[1], "repeated");
+  EXPECT_INVALID(wrap_objid[3], model->wrap_objid[1], "repeated");
 }
 
 TEST_F(ValidateReferencesTest, TendonsAndActuators) {

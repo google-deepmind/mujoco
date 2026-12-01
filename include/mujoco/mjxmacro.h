@@ -1045,7 +1045,7 @@
     X( tendon_invweight0,    0,          0,          mjSC_OUT,   0          ) \
     X( wrap_type,            mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( wrap_objid,           mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
-    X( wrap_prm,             0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( wrap_prm,             0,          mjSC_INOUT, mjSC_IN,    mjSC_IN    ) \
     X( actuator_trntype,     mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( actuator_outadr,      0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( actuator_trnid,       mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \

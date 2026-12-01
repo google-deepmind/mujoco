@@ -252,6 +252,7 @@ ENUMS: Mapping[str, EnumDecl] = dict([
              ('mjWRAP_SITE', 3),
              ('mjWRAP_SPHERE', 4),
              ('mjWRAP_CYLINDER', 5),
+             ('mjWRAP_SPOOL', 6),
          ]),
      )),
     ('mjtTrn',

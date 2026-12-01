@@ -1388,6 +1388,7 @@ element spatial_site (xml=site) {
 element spatial_geom (xml=geom) {
   geom               : ref<geom> (required)
   sidesite           : ref<site>
+  turns              : double (dim=1)  # turns around a spool in qpos0, makes the geom a spool
 }
 
 # read via the mjs_wrapPulley constructor: attributes are arguments

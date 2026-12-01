@@ -1,0 +1,73 @@
+<mujoco model="winch">
+  <!-- A winch: a motor-driven drum reels in a hanging load over an idler sheave.
+
+       The rope is anchored to the drum and wound around it: the drum is a geom of the tendon path
+       with the turns attribute (a spool), so the rope can wind any number of turns, leaves the drum
+       along the common tangent to the sheave, and pulls on the drum where it leaves it. The drum
+       and the sheave form a wrapping chain, and the turns are counted around the center of the
+       sheave. The anchor is displaced from the plane of the sheave along the axis of the drum, so
+       the turns form a helix. The rope is a limited tendon: its length limit is a one-sided
+       constraint, so it holds the load but goes slack under compression. The rope runs over the
+       top of the drum and the hinge axis points along -y, so that positive rotation of the drum
+       winds the rope in: its turn is positive. The control range of the motor pays out all of the
+       rope and winds it up the other way. -->
+  <option integrator="implicitfast"/>
+
+  <visual>
+    <global azimuth="90" elevation="-15"/>
+  </visual>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <site size=".008" rgba=".9 .9 .9 1"/>
+    <default class="frame">
+      <geom rgba=".35 .35 .4 1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light pos="0 -1 2" dir="0 1 -1.5"/>
+    <geom name="floor" type="plane" size="1 1 .05" pos="0 0 0" rgba=".85 .85 .85 1" contype="1" conaffinity="1"/>
+
+    <!-- motor housing and drum, the rope is anchored off the plane of the sheave -->
+    <geom class="frame" type="box" size=".06 .06 .06" pos="-.3 0 .06"/>
+    <geom class="frame" type="box" size=".025 .004 .09" pos="-.3 .052 .2"/>
+    <geom class="frame" type="box" size=".025 .004 .09" pos="-.3 -.052 .2"/>
+    <body name="drum" pos="-.3 0 .25">
+      <joint name="drum" axis="0 -1 0" damping=".02" armature=".001"/>
+      <geom name="drum" type="cylinder" size=".04 .035" zaxis="0 1 0" rgba=".7 .5 .2 1" mass=".2"/>
+      <geom type="cylinder" size=".055 .004" pos="0 .039 0" zaxis="0 1 0" rgba=".5 .35 .15 1"/>
+      <geom type="cylinder" size=".055 .004" pos="0 -.039 0" zaxis="0 1 0" rgba=".5 .35 .15 1"/>
+      <!-- markers that show the drum turning -->
+      <geom type="box" size=".05 .001 .006" pos="0 .0435 0" rgba=".3 .2 .1 1" mass="0"/>
+      <geom type="box" size=".05 .001 .006" pos="0 -.0435 0" rgba=".3 .2 .1 1" mass="0"/>
+      <site name="rope_end" pos="0 .02 .04"/>
+    </body>
+
+    <!-- mast with an idler sheave -->
+    <geom class="frame" type="capsule" fromto=".25 .07 0 .25 .07 .95" size=".015"/>
+    <geom class="frame" type="capsule" fromto=".25  0 .9 .25 .07 .9" size=".01"/>
+    <geom name="sheave" type="cylinder" size=".04 .01" pos=".25 0 .9" zaxis="0 1 0" rgba=".6 .6 .65 1"/>
+    <site name="sheave_top" pos=".3 0 1.05"/>
+
+    <!-- hanging load -->
+    <body name="load" pos=".29 0 .4">
+      <joint name="lift" type="slide" axis="0 0 1" damping="1"/>
+      <geom type="box" size=".05 .05 .05" rgba=".2 .4 .7 1" mass="1" contype="1" conaffinity="1"/>
+      <site name="hook" pos="0 0 .05"/>
+    </body>
+  </worldbody>
+
+  <tendon>
+    <spatial name="rope" width=".003" rgba=".95 .85 .3 1" limited="true" range="0 1.616">
+      <site site="rope_end"/>
+      <geom geom="drum" turns="1"/>
+      <geom geom="sheave" sidesite="sheave_top"/>
+      <site site="hook"/>
+    </spatial>
+  </tendon>
+
+  <actuator>
+    <position name="drum" joint="drum" kp="4" kv="1" ctrlrange="-20 9"/>
+  </actuator>
+</mujoco>

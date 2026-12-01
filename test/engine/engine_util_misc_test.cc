@@ -841,6 +841,73 @@ mjtNum muscleDynamicsMillard(mjtNum ctrl, mjtNum act, const mjtNum prm[2]) {
   return (ctrlclamp - act) / mjMAX(mjMINVAL, tau);
 }
 
+// planar chain starting on a circle of radius r0 (or at a point if r0 == 0)
+TEST_F(UtilMiscTest, WrapChainCircle) {
+  // zero circles: tangent from start circle to end point in orientation o0
+  mjtNum dir[2], start[2];
+  std::vector<mjtNum> scratch(24);
+  std::vector<int> iscratch(16);
+  const mjtNum end0[4] = {0, 0, 2, 0};
+  const mjtNum r0 = 1, tangent = mju_sqrt(mjtNum(3)),
+               liftoff = mju_acos(mjtNum(0.5));
+  for (int o0 : {-1, 1}) {
+    mjtNum len = mju_wrapChainCircle(nullptr, nullptr, nullptr, dir, start,
+                                     end0, end0, r0, o0, 0, nullptr, nullptr,
+                                     nullptr, scratch.data(), iscratch.data());
+    EXPECT_NEAR(len, tangent, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(start[0], r0 * mju_cos(liftoff), MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(start[1], -o0 * r0 * mju_sin(liftoff), MjTol(1e-14, 1e-6));
+  }
+
+  // one circle: matches a two-circle mju_wrapChain where the first circle has
+  // the same radius, orientation and side
+  const mjtNum c[2] = {3, 0.5};
+  const mjtNum r = 0.5;
+  const mjtNum end[4] = {0, 0, 5, -0.5};
+  for (int o0 : {-1, 1}) {
+    const mjtNum side1[2] = {3, 2};
+    mjtNum pnt[4], angle, dir1[4], start1[2];
+    int active;
+    std::vector<mjtNum> s1(6 * 16);
+    std::vector<int> is1(4 * 16);
+    mjtNum len =
+        mju_wrapChainCircle(pnt, &angle, &active, dir1, start1, end, end, r0,
+                            o0, 1, c, &r, side1, s1.data(), is1.data());
+    EXPECT_EQ(active, 1);
+
+    // compare with two-circle mju_wrapChain starting just inside the tangent
+    // segment leaving circle 0 in orientation o0
+    const mjtNum step = 0.01;
+    const mjtNum e2[4] = {start1[0] + step * dir1[0],
+                          start1[1] + step * dir1[1], end[2], end[3]};
+    const mjtNum side2[4] = {0, o0 * 2 * r0, side1[0], side1[1]};
+    ChainWrap w = WrapChain(e2, {0, 0, c[0], c[1]}, {r0, r},
+                            {side2[0], side2[1], side2[2], side2[3]});
+    EXPECT_NEAR(len, w.length + step, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(angle, w.angle[1], MjTol(1e-13, 1e-5));
+  }
+
+  // r0 == 0 with center0 != end[0..1]: starts at end[0..1], decides sides from
+  // center0
+  const mjtNum c3[2] = {3, 0}, e3[4] = {1, 1, 5, 1}, side3[2] = {3, 1};
+  const mjtNum c0[2] = {4, -2};
+  mjtNum pnt[4], angle, dir3[4];
+  int active;
+  std::vector<mjtNum> s3(6 * 16);
+  std::vector<int> is3(4 * 16);
+  mjtNum len =
+      mju_wrapChainCircle(pnt, &angle, &active, dir3, nullptr, e3, c0, 0, 0, 1,
+                          c3, &r, side3, s3.data(), is3.data());
+  // from e3 alone it lifts off, but from c0 the polyline goes CCW around c3
+  ChainWrap w_from_e3 =
+      WrapChain(e3, {c3[0], c3[1]}, {r}, {side3[0], side3[1]});
+  ChainWrap w_ccw = WrapChain(e3, {c3[0], c3[1]}, {r}, {3, -1});
+  EXPECT_EQ(w_from_e3.active[0], 0);
+  EXPECT_EQ(active, 1);
+  EXPECT_GT(angle, 0);
+  EXPECT_NEAR(len, w_ccw.length, MjTol(1e-14, 1e-6));
+}
+
 TEST_F(UtilMiscTest, SmoothMuscleDynamics) {
   mjtNum prm[3] = {0.01, 0.04, 0.0};
 

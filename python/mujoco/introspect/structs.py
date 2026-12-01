@@ -4456,7 +4456,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
                  ),
-                 doc='divisor, joint coef, or site id',
+                 doc='divisor, coef, site id, winding',
                  array_extent=('nwrap',),
              ),
              StructFieldDecl(
@@ -9935,6 +9935,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='type',
                  type=ValueType(name='mjtWrap'),
                  doc='wrap type',
+             ),
+             StructFieldDecl(
+                 name='turns',
+                 type=ValueType(name='double'),
+                 doc='turns wound on a cylinder in qpos0; nan: ordinary wrap',
              ),
              StructFieldDecl(
                  name='info',

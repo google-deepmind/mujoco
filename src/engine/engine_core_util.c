@@ -211,6 +211,7 @@ int mj_wrapBodyId(const mjModel* m, int wrap_index) {
     return m->site_bodyid[objid];
   case mjWRAP_SPHERE:
   case mjWRAP_CYLINDER:
+  case mjWRAP_SPOOL:
     return m->geom_bodyid[objid];
   case mjWRAP_PULLEY:
   case mjWRAP_NONE:

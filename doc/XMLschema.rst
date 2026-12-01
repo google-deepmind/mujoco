@@ -2027,6 +2027,9 @@
                .. grid-item::
                   :ref:`sidesite<spatial-geom-sidesite>`
 
+               .. grid-item::
+                  :ref:`turns<spatial-geom-turns>`
+
 
          .. dropdown:: :ref:`pulley<spatial-pulley>` |*|
 

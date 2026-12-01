@@ -1231,7 +1231,8 @@ The following limitations apply:
 
 - Only cylinders can form a wrapping chain, and a side site inside a cylinder (an inside wrap) is not allowed in it. The
   compiler checks the side sites in ``qpos0`` only; a side site that later moves into its cylinder is not an error, and
-  the tendon passes the side of the cylinder that the side site is on.
+  the tendon passes the side of the cylinder that the side site is on. A :ref:`spool<CSpool>` can only be the first geom
+  of a wrapping chain.
 - An idler that contains the origin or the insertion, or that lies inside another idler, is skipped. When this starts,
   for example when the insertion moves into an idler, the length of the tendon jumps.
 - The origin and the insertion need not lie in the plane of the idlers: an offset along the axes unrolls the whole
@@ -1249,6 +1250,138 @@ The following limitations apply:
   segment between pinched cylinders on different bodies. Keep idlers that the tendon passes on opposite sides from
   overlapping, for example with joint limits.
 - Like other geoms in a tendon path, a wrapping chain cannot be combined with tendon
+  :ref:`armature<tendon-spatial-armature>`.
+
+.. _CSpool:
+
+Spools
+^^^^^^
+
+The wraps described above follow the shortest path around the geom, which covers less than one turn. The drum of a winch
+or of a capstan drive holds many turns, and how many depends on the history of the motion. Such a drum is modeled as a
+*spool*: a cylinder :ref:`geom<spatial-geom>` on a body with a hinge joint, which is in the tendon path with the
+:ref:`turns<spatial-geom-turns>` attribute. The tendon is anchored to the cylinder, and the angle of the hinge
+determines how many turns are wound on it.
+
+.. code-block:: xml
+
+   <body name="drum">
+     <joint name="drum" axis="0 1 0"/>
+     <geom name="drum" type="cylinder" size=".04 .03" zaxis="0 1 0"/>
+     <site name="anchor" pos="0 0 .04"/>
+   </body>
+
+   <tendon>
+     <spatial>
+       <site site="anchor"/>
+       <geom geom="drum" turns="5"/>
+       <site site="fairlead"/>
+       <site site="hook"/>
+     </spatial>
+   </tendon>
+
+The tendon is anchored to the drum at the site before the geom, the *anchor*, which is in the body of the drum. From
+there it follows the surface around the cylinder and leaves it toward the element after the geom, which is either a
+site, the *fairlead*, or the first idler of a :ref:`wrapping chain<CWrapChain>`. The fairlead is any site that the hinge
+does not move, on a fixed or a moving body, and the tendon leaves the drum along the tangent to it. The point that the
+turns are counted around, the *reference*, is the fairlead, or the center of the first idler listed. The figure below
+shows one drum seen along its hinge axis, with the fairlead fixed, at three angles of the hinge (a-c), and a fairlead
+displaced along the axis (d).
+
+.. _CSpoolFigure:
+
+.. image:: images/modeling/tendon_spool_light.svg
+   :width: 100%
+   :align: center
+   :class: only-light
+
+.. image:: images/modeling/tendon_spool_dark.svg
+   :width: 100%
+   :align: center
+   :class: only-dark
+
+A spool requires a hinge joint: the last joint of the drum's body must be a hinge, parallel to the axis of the cylinder.
+The number of turns is not a state variable. The :at:`turns` attribute gives it for the reference configuration of the
+model, ``qpos0``, and in any other configuration it follows from how far the hinge has rotated from its reference angle.
+In ``qpos0`` the tendon takes the path with the number of turns nearest to :at:`turns` that the anchor and the
+reference allow. :ref:`mj_setConst` computes this path again, with the number of turns nearest to the previous one, so
+after the anchor, the reference or the drum are moved in :ref:`mjModel`, calling it keeps the number of turns, provided
+the edit moves the anchor relative to the reference by less than half a turn around the axis; a larger move in one step
+shifts the count by one turn. The turns are stored in the sense of the hinge, so reversing the axis of the cylinder
+keeps them, while reversing the axis of the hinge reverses their sense, as recompiling with the same :at:`turns` would.
+
+While the tendon is wound (a), its length changes by the radius of the cylinder times the angle of the hinge, as it
+would with a :ref:`fixed tendon<tendon-fixed>` on the hinge. In (a) the hinge axis points toward the viewer and the
+turns are positive: positive rotation of the hinge winds the tendon on. Tendon tension pulls the drum at the point
+where the tendon leaves it, so the hinge receives the tension times the radius :math:`r` as a torque, and the bearing
+of the drum carries the pull. Unlike with a fixed tendon, the tendon can run out. When all of it is paid out, it goes
+straight from the anchor to the fairlead (b), and if the drum keeps turning it winds up the other way (c). The length
+of the tendon and its moment arm are continuous through this transition.
+
+When the drum is followed by idlers, the idlers end at the next site, the *end site*, and the drum is the first cylinder
+of the wrapping chain:
+
+.. code-block:: xml
+
+   <spatial>
+     <site site="anchor"/>
+     <geom geom="drum" turns="5"/>
+     <geom geom="idler" sidesite="side"/>
+     <site site="hook"/>
+   </spatial>
+
+While the tendon is wound, it leaves the drum along the common tangent to the first idler it touches, or to the end
+site if it touches none, and the idlers take the path that a wrapping chain would take from there. The turns are
+counted around the center of the first idler listed, touched or not (a in the figure below). An idler lifts off and
+touches down again with continuous length and moment arm (b). When all of the tendon is paid out, the wrapping chain
+starts at the anchor instead, as at the origin of an ordinary one (c), and the length and moment arm are continuous
+through this transition. The side of each idler is decided along the polyline through the side sites from the center
+of the drum, also when the tendon is paid out. The rules of wrapping chains apply to the drum: its axis is parallel to
+the axes of the idlers, and the joints between the drum and the idlers are hinges parallel to the axes or slides. The
+idlers and the end site must be in bodies that the hinge does not move. See the
+`winch <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__ and
+`spool <https://github.com/google-deepmind/mujoco/blob/main/test/engine/testdata/core_smooth/tendon_wrap_spool.xml>`__
+examples.
+
+.. _CSpoolIdlerFigure:
+
+.. image:: images/modeling/tendon_spool_idler_light.svg
+   :width: 100%
+   :align: center
+   :class: only-light
+
+.. image:: images/modeling/tendon_spool_idler_dark.svg
+   :width: 100%
+   :align: center
+   :class: only-dark
+
+The following limitations apply:
+
+- The hinge angle is the only memory of the number of turns. The angle around the cylinder axis between the reference
+  and its position in ``qpos0``, measured in the frame of the hinge's parent (so any parallel joints upstream of the
+  hinge count against it), must stay below half a turn: the reference must not cross the ray opposite to its position
+  in ``qpos0``, dashed in (b) of the :ref:`first figure<CSpoolFigure>`. If it goes further around the drum, the tendon
+  length jumps by one turn. With idlers, the point where the tendon leaves the drum must also stay within half a turn of
+  the reference, around the drum axis. For the same reason the hinge angle must not be wrapped: adding :math:`2\pi` to
+  it adds one turn.
+- The anchor cannot lie on the axis of the cylinder. An anchor inside the cylinder is treated as on its surface: it
+  is projected radially onto the surface while the tendon is wound, and the tendon runs from the anchor to that
+  projection; when the tendon is paid out, it runs straight from the anchor, so the length jumps at payout.
+- The fairlead must stay outside the infinite cylinder of the drum: if it is closer to the cylinder axis than the
+  radius (even beyond the axial ends of the geom), in ``qpos0`` or later, the wrap is skipped and the tendon runs
+  straight from the anchor to the fairlead. With idlers, the drum wrap is skipped the same way once every idler is
+  lifted off and the end site is inside the infinite cylinder of the drum.
+- With idlers, an idler that contains the anchor of a paid out tendon is skipped, as for the origin of a wrapping
+  chain, so the length jumps when the anchor sweeps into an idler. It also jumps at payout if an anchor outside the
+  drum is shadowed by an idler as seen from the center of the drum, that is, if the segment from the center to the
+  anchor crosses an idler.
+- If the fairlead is in the plane of the anchor, perpendicular to the axis of the cylinder, all turns lie on one circle.
+  If it is displaced along the axis (d), the turns form a helix between the anchor and the point where the tendon leaves
+  the cylinder, as with other :ref:`cylinder wraps<spatial-geom>`. The helix is the shortest path, so the axial offset
+  is spread evenly over the turns: their pitch changes as the tendon is paid out, and they can run past the end of the
+  geom, since the cylinder has no ends for the purpose of wrapping. There is no level winding as on a real drum.
+- All turns are on the surface of the cylinder: the tendon has no thickness and the turns do not stack.
+- Like other geoms in a tendon path, a spool cannot be combined with tendon
   :ref:`armature<tendon-spatial-armature>`.
 
 .. _CSensor:

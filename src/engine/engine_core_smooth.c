@@ -717,6 +717,52 @@ void mj_flex(const mjModel* m, mjData* d) {
 }
 
 
+// predicted winding angle of the spool wrap at address adr in the wrap arrays: the winding angle
+// from its anchor to the next site around the cylinder axis, up to the motion of the next site;
+// wrap_prm holds it in qpos0 in the sense of the hinge, positive if positive rotation winds on
+mjtNum mj_spoolWind(const mjModel* m, const mjData* d, int adr) {
+  // the hinge of the spool is the last joint of the cylinder's body
+  int geomid = m->wrap_objid[adr];
+  int bodyid = m->geom_bodyid[geomid];
+  int jntid = m->body_jntadr[bodyid] + m->body_jntnum[bodyid] - 1;
+
+  // hinge axis along or against the cylinder axis
+  const mjtNum* axis = d->xaxis + 3*jntid;
+  const mjtNum* mat = d->geom_xmat + 9*geomid;
+  int sgn = (axis[0]*mat[2] + axis[1]*mat[5] + axis[2]*mat[8] < 0 ? -1 : 1);
+
+  // the hinge rotates the anchor around the cylinder axis, relative to the next site; the winding
+  // from the next site to the anchor grows with the hinge angle
+  int qadr = m->jnt_qposadr[jntid];
+  return -sgn*(m->wrap_prm[adr] + (d->qpos[qadr] - m->qpos0[qadr]));
+}
+
+
+// signed angle in (-pi, pi] from the 2D direction p to the 2D direction q
+static mjtNum planarAngle(const mjtNum p[2], const mjtNum q[2]) {
+  return mju_atan2(p[0]*q[1] - p[1]*q[0], p[0]*q[0] + p[1]*q[1]);
+}
+
+
+// winding angle of the spool wrap at address adr in the wrap arrays: the branch of the angle from
+// the anchor to the reference point ref around the cylinder axis nearest to the predicted winding
+// angle; 2D points in the frame of the cylinder
+mjtNum mj_spoolChainWind(const mjModel* m, const mjData* d, int adr, const mjtNum anchor[2],
+                         const mjtNum ref[2]) {
+  mjtNum angle = planarAngle(anchor, ref);
+  return angle + 2*mjPI*mju_round((mj_spoolWind(m, d, adr) - angle) / (2*mjPI));
+}
+
+
+// arc angle on the cylinder of a spool wrap from the entry point to the exit point, given the
+// winding angle from the anchor to the reference point ref: the winding angle less the angles from
+// the anchor to the entry point and from the exit point to the reference point
+mjtNum mj_spoolChainArc(mjtNum wind, const mjtNum anchor[2], const mjtNum entry[2],
+                        const mjtNum exit[2], const mjtNum ref[2]) {
+  return wind - planarAngle(anchor, entry) - planarAngle(exit, ref);
+}
+
+
 // add to the moment of tendon i the straight segment from point p0 on body b0 to point p1 on body
 // b1 with unit direction dir, divided by divisor
 static void tendonSegment(const mjModel* m, mjData* d, int i, int b0, int b1,
@@ -748,20 +794,23 @@ static int isGeomWrap(int type) {
 }
 
 
-// tendon i: chain of consecutive cylinders after the site at path address adr, up to the next site;
-// writes the chain's wrap points except the last site at wrap address wrapcount, adds its length
-// and moment; returns the number of wrap points written, sets ngeom to the number of geoms
+// tendon i: chain of consecutive cylinders after the site at path address adr, up to the next site,
+// possibly starting with a spool anchored at that site; writes the chain's wrap points except the
+// last site at wrap address wrapcount, adds its length and moment; returns the number of wrap
+// points written, sets ngeom to the number of geoms
 static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcount, mjtNum divisor,
                        int* ngeom, int* chain, mjtNum* jac1, mjtNum* jac2, mjtNum* jacdif,
                        mjtNum* tmp) {
+  // spool: the drum precedes the idlers
+  int spool = (m->wrap_type[adr+1] == mjWRAP_SPOOL);
   int n = 0;
-  while (isGeomWrap(m->wrap_type[adr+n+1])) {
+  while (isGeomWrap(m->wrap_type[adr+spool+n+1])) {
     n++;
   }
-  *ngeom = n;
-  const int* geomid = m->wrap_objid + adr + 1;
+  *ngeom = n + spool;
+  const int* geomid = m->wrap_objid + adr + spool + 1;
   const mjtNum* site0 = d->site_xpos + 3*m->wrap_objid[adr];
-  const mjtNum* site1 = d->site_xpos + 3*m->wrap_objid[adr+n+1];
+  const mjtNum* site1 = d->site_xpos + 3*m->wrap_objid[adr+spool+n+1];
 
   // allocate
   mj_markStack(d);
@@ -772,16 +821,18 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
   mjtNum* pnt = mjSTACKALLOC(d, 4*n, mjtNum);
   mjtNum* angle = mjSTACKALLOC(d, n, mjtNum);
   mjtNum* dir = mjSTACKALLOC(d, 2*n+2, mjtNum);
-  mjtNum* wpnt = mjSTACKALLOC(d, 3*nn, mjtNum);
+  mjtNum* wpnt = mjSTACKALLOC(d, 3*(nn+2), mjtNum);
   mjtNum* scratch = mjSTACKALLOC(d, 6*nn*nn, mjtNum);
   int* active = mjSTACKALLOC(d, n, int);
-  int* wbody = mjSTACKALLOC(d, nn, int);
-  int* wobj = mjSTACKALLOC(d, nn, int);
+  int* wbody = mjSTACKALLOC(d, nn+2, int);
+  int* wobj = mjSTACKALLOC(d, nn+2, int);
   int* iscratch = mjSTACKALLOC(d, 4*nn*nn, int);
 
-  // map to the frame of the first cylinder, whose xy plane contains all circles
-  const mjtNum* xpos = d->geom_xpos + 3*geomid[0];
-  const mjtNum* xmat = d->geom_xmat + 9*geomid[0];
+  // map to the frame of the first cylinder, or of the drum of a spool, whose xy plane contains all
+  // circles
+  int frameid = spool ? m->wrap_objid[adr+1] : geomid[0];
+  const mjtNum* xpos = d->geom_xpos + 3*frameid;
+  const mjtNum* xmat = d->geom_xmat + 9*frameid;
   mjtNum dif[3], p0[3], p1[3], loc[3];
   mju_sub3(dif, site0, xpos);
   mju_mulMatTVec3(p0, xmat, dif);
@@ -794,7 +845,7 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
     center[2*k] = loc[0];
     center[2*k+1] = loc[1];
     radius[k] = m->geom_size[3*geomid[k]];
-    int sideid = mju_round(m->wrap_prm[adr+k+1]);
+    int sideid = mju_round(m->wrap_prm[adr+spool+k+1]);
     if (sideid < 0 || sideid >= m->nsite) {
       mjERROR("invalid sideid %d in wrap_prm", sideid);  // SHOULD NOT OCCUR
     }
@@ -804,9 +855,62 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
     side[2*k+1] = loc[1];
   }
 
-  // planar wrap
-  mjtNum len2 = mju_wrapChain(pnt, angle, active, dir, end, n, center, radius, side,
-                              scratch, iscratch);
+  // spool: the tendon is wound on the drum if the arc from the entry point, where the tendon from
+  // the anchor touches the drum, to the exit point, where it leaves towards the chain or end site,
+  // is positive in the direction of the winding angle; otherwise it is paid out and starts at the
+  // anchor
+  int wound = 0;
+  mjtNum dentry[2] = {0}, dexit[2] = {0}, darc = 0, len0 = 0, len2 = 0;
+  if (spool) {
+    mjtNum r0 = m->geom_size[3*frameid];
+    mjtNum sqrad = r0*r0;
+    mjtNum sqlen0 = p0[0]*p0[0] + p0[1]*p0[1];
+    mjtNum sqlen1 = p1[0]*p1[0] + p1[1]*p1[1];
+    if (sqlen0 >= mjMINVAL && r0 >= mjMINVAL && (n || sqlen1 >= sqrad)) {
+      const mjtNum* ref = n ? center : end + 2;
+      mjtNum wind = mj_spoolChainWind(m, d, adr+1, p0, ref);
+      int o0 = (wind > 0 ? 1 : -1);
+      mjtNum cdrum[4] = {0, 0, p1[0], p1[1]};
+      mjtNum lenc = mju_wrapChainCircle(pnt, angle, active, dir, dexit, cdrum, cdrum, r0, o0, n,
+                                        center, radius, side, scratch, iscratch);
+
+      // end site inside the drum with no active idler: skip the drum wrap, as for n == 0
+      int valid = (sqlen1 >= sqrad);
+      for (int k=0; !valid && k < n; k++) {
+        valid = active[k];
+      }
+      if (valid) {
+        // entry point: tangent point from an anchor outside the drum, or its projection
+        if (sqlen0 > sqrad) {
+          mjtNum sqrt0 = mju_sqrt(sqlen0 - sqrad);
+          mjtNum inv = 1 / sqlen0;
+          dentry[0] = (p0[0]*sqrad - o0*r0*p0[1]*sqrt0) * inv;
+          dentry[1] = (p0[1]*sqrad + o0*r0*p0[0]*sqrt0) * inv;
+        } else {
+          mjtNum scale = r0 / mju_sqrt(sqlen0);
+          dentry[0] = p0[0]*scale;
+          dentry[1] = p0[1]*scale;
+        }
+        darc = mj_spoolChainArc(wind, p0, dentry, dexit, ref);
+        wound = (o0*darc > 0);
+        mjtNum l0 = mju_sqrt((p0[0]-dentry[0])*(p0[0]-dentry[0]) +
+                             (p0[1]-dentry[1])*(p0[1]-dentry[1]));
+        len0 = l0 + r0*mju_abs(darc);
+        len2 = len0 + lenc;
+      }
+    }
+  }
+
+  // planar wrap from the anchor point, unless wound on a drum; a paid out spool keeps the polyline
+  // from the center of the drum, so that the sides of the idlers do not change at payout
+  if (!wound && spool) {
+    mjtNum cdrum[2] = {0, 0};
+    len2 = mju_wrapChainCircle(pnt, angle, active, dir, NULL, end, cdrum, 0, 0, n, center, radius,
+                               side, scratch, iscratch);
+  } else if (!wound) {
+    len2 = mju_wrapChain(pnt, angle, active, dir, end, n, center, radius, side,
+                         scratch, iscratch);
+  }
 
   // unroll the axial coordinate: linear in cumulative planar length
   mjtNum slope = len2 > mjMINVAL ? (p1[2] - p0[2]) / len2 : 0;
@@ -816,6 +920,26 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
   mji_copy3(wpnt, site0);
   wobj[npnt] = -1;
   wbody[npnt++] = m->site_bodyid[m->wrap_objid[adr]];
+
+  // spool wound: entry and exit points on the drum, the arc between them is helical
+  if (wound) {
+    int drum = m->wrap_objid[adr+1];
+    mjtNum step[2] = {len0 - m->geom_size[3*frameid]*mju_abs(darc),
+                      m->geom_size[3*frameid]*mju_abs(darc)};
+    const mjtNum* pt[2] = {dentry, dexit};
+    for (int e=0; e < 2; e++) {
+      cum += step[e];
+      loc[0] = pt[e][0];
+      loc[1] = pt[e][1];
+      loc[2] = p0[2] + slope*cum;
+      mju_mulMatVec3(wpnt+3*npnt, xmat, loc);
+      mju_addTo3(wpnt+3*npnt, xpos);
+      wobj[npnt] = drum;
+      wbody[npnt++] = m->geom_bodyid[drum];
+    }
+    prev = dexit;
+    len += step[1]*mju_sqrt(1 + slope*slope);
+  }
   for (int k=0; k < n; k++) {
     if (!active[k]) {
       continue;
@@ -842,7 +966,7 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
   }
   mji_copy3(wpnt+3*npnt, site1);
   wobj[npnt] = -1;
-  wbody[npnt++] = m->site_bodyid[m->wrap_objid[adr+n+1]];
+  wbody[npnt++] = m->site_bodyid[m->wrap_objid[adr+spool+n+1]];
 
   // straight segments: length, moments if consecutive points are in different bodies
   for (int k=0; k < npnt-1; k += 2) {
@@ -853,7 +977,11 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
     if (wbody[k] != wbody[k+1]) {
       // zero length (touching or pinched circles): direction from the planar wrap
       if (seglen < mjMINVAL) {
-        mjtNum u[3] = {dir[k], dir[k+1], slope};
+        int q = wound ? k-2 : k;
+        if (q < 0) {
+          continue;
+        }
+        mjtNum u[3] = {dir[q], dir[q+1], slope};
         mju_normalize3(u);
         mju_mulMatVec3(seg, xmat, u);
       }
@@ -962,8 +1090,8 @@ void mj_tendon(const mjModel* m, mjData* d) {
         continue;
       }
 
-      // second and third objects are geoms: process chain site-geom-...-geom-site
-      if (isGeomWrap(type1) && isGeomWrap(m->wrap_type[adr+j+2])) {
+      // spool or chain of consecutive geoms: process site-[spool]-geom-...-geom-site
+      if (type1 == mjWRAP_SPOOL || (isGeomWrap(type1) && isGeomWrap(m->wrap_type[adr+j+2]))) {
         int ngeom;
         int nchain = tendonChain(m, d, i, adr+j, wrapcount, divisor, &ngeom,
                                  chain, jac1, jac2, jacdif, tmp);
@@ -1125,7 +1253,7 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
     wbody[0] = m->site_bodyid[id0];
 
     // second object is geom: process site-geom-site
-    if (type1 == mjWRAP_SPHERE || type1 == mjWRAP_CYLINDER) {
+    if (type1 == mjWRAP_SPHERE || type1 == mjWRAP_CYLINDER || type1 == mjWRAP_SPOOL) {
       // TODO(tassa) support geom wrapping (requires derivatives of mju_wrap)
       mjERROR("geom wrapping not supported");
     } else {

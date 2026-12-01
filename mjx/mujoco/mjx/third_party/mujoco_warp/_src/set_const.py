@@ -24,6 +24,7 @@ from mujoco.mjx.third_party.mujoco_warp._src import math as mjmath
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import types
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
+from mujoco.mjx.third_party.mujoco_warp._src.types import WrapType
 
 wp.set_module_options({"default_grid_stride": False})
 
@@ -68,6 +69,52 @@ def _copy_body_to_mocap(
   if mocapid >= 0:
     mocap_pos_out[worldid, mocapid] = body_pos[worldid % body_pos.shape[0], bodyid]
     mocap_quat_out[worldid, mocapid] = body_quat[worldid % body_quat.shape[0], bodyid]
+
+
+@wp.kernel
+def _set_spool0(
+  body_jntnum: wp.array[int],
+  body_jntadr: wp.array[int],
+  geom_bodyid: wp.array[int],
+  wrap_type: wp.array[int],
+  wrap_objid: wp.array[int],
+  xaxis_in: wp.array2d[wp.vec3],
+  geom_xpos_in: wp.array2d[wp.vec3],
+  geom_xquat_in: wp.array2d[wp.quat],
+  site_xpos_in: wp.array2d[wp.vec3],
+  wrap_prm_out: wp.array2d[float],
+):
+  """Sets the winding constant of each spool wrap to its winding angle in qpos0.
+
+  The angle is in the sense of the hinge: positive if a positive rotation of the hinge winds on, and
+  it is measured to the next site, or to the center of the first idler.
+  """
+  worldid, wrapid = wp.tid()
+  if wrap_type[wrapid] != WrapType.SPOOL:
+    return
+
+  # sites in the plane of the frame of the cylinder
+  geomid = wrap_objid[wrapid]
+  xpos = geom_xpos_in[worldid, geomid]
+  xmat = mjmath.quat_to_mat(geom_xquat_in[worldid, geomid])
+  xmatT = wp.transpose(xmat)
+  p0 = xmatT @ (site_xpos_in[worldid, wrap_objid[wrapid - 1]] - xpos)
+  nextid = wrap_objid[wrapid + 1]
+  xnext = wp.vec3(0.0)
+  if wrap_type[wrapid + 1] == WrapType.SITE:
+    xnext = site_xpos_in[worldid, nextid]
+  else:
+    xnext = geom_xpos_in[worldid, nextid]
+  p1 = xmatT @ (xnext - xpos)
+
+  # hinge axis along or against the cylinder axis
+  bodyid = geom_bodyid[geomid]
+  jntid = body_jntadr[bodyid] + body_jntnum[bodyid] - 1
+  sgn = wp.where(wp.dot(xaxis_in[worldid, jntid], xmat[:, 2]) < 0.0, -1.0, 1.0)
+
+  # angle from the next site to the anchor around the hinge axis, branch nearest to the constant
+  angle = -sgn * wp.atan2(p0[0] * p1[1] - p0[1] * p1[0], p0[0] * p1[0] + p0[1] * p1[1])
+  wrap_prm_out[worldid, wrapid] = angle + 2.0 * wp.pi * wp.round((wrap_prm_out[worldid, wrapid] - angle) / (2.0 * wp.pi))
 
 
 @wp.kernel
@@ -515,8 +562,8 @@ def _set_fixed(m: types.Model):
   )
 
 
-def _kinematics0(m: types.Model, d: types.Data):
-  """Run kinematics and tendon lengths in qpos0."""
+def _kinematics0(m: types.Model, d: types.Data, spool: bool = False):
+  """Run kinematics and tendon lengths in qpos0; with spool, set the spool winding constants."""
   wp.launch(_copy_qpos0_to_qpos, dim=(d.nworld, m.nq), inputs=[m.qpos0], outputs=[d.qpos])
   if m.nmocap:
     wp.launch(
@@ -527,6 +574,23 @@ def _kinematics0(m: types.Model, d: types.Data):
     )
   smooth.kinematics(m, d)
   smooth.com_pos(m, d)
+  if spool:
+    wp.launch(
+      _set_spool0,
+      dim=(m.wrap_prm.shape[0], m.nwrap),
+      inputs=[
+        m.body_jntnum,
+        m.body_jntadr,
+        m.geom_bodyid,
+        m.wrap_type,
+        m.wrap_objid,
+        d.xaxis,
+        d.geom_xpos,
+        d.geom_xquat,
+        d.site_xpos,
+      ],
+      outputs=[m.wrap_prm],
+    )
   smooth.tendon(m, d)
 
 
@@ -705,6 +769,7 @@ def set_const(
       - body_subtreemass: mass of body and all descendants
       - geom_aabb, geom_rbound, geom_size (hfield): geom bounds
     - Kinematic qpos0 quantities (SetConstGroup.KIN0):
+      - wrap_prm of spool wraps: winding angle in qpos0
       - tendon_length0: tendon resting lengths
       - eq_data: connect anchors and marked weld poses (eq_data[11])
       - cam_pos0, cam_poscom0, cam_mat0: camera references
@@ -743,7 +808,7 @@ def set_const(
     if m.nacttrnbody:
       d.nacon.zero_()
 
-    _kinematics0(m, d)
+    _kinematics0(m, d, bool(groups & types.SetConstGroup.KIN0))
     if groups & types.SetConstGroup.KIN0:
       _set_kinematics0(m, d)
     if groups & types.SetConstGroup.INERT0:

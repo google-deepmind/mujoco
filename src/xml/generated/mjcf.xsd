@@ -4107,6 +4107,11 @@
   <xs:complexType name="spatial_geom">
     <xs:attribute name="geom" type="xs:string" use="required"/>
     <xs:attribute name="sidesite" type="xs:string"/>
+    <xs:attribute name="turns" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>turns around a spool in qpos0, makes the geom a spool</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
   </xs:complexType>
 
   <xs:complexType name="pulley">

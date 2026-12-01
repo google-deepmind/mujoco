@@ -45,6 +45,16 @@ MJAPI mjtNum mju_wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
                            const mjtNum end[4], int m, const mjtNum* center, const mjtNum* radius,
                            const mjtNum* side, mjtNum* scratch, int* iscratch);
 
+// planar wrap over a chain of m circles that starts on a circle: as mju_wrapChain, but the
+// polyline through the side sites starts at center0, and the path leaves the start circle with
+// center end[0..1] and radius r0 in orientation o0 (1: counterclockwise, -1: clockwise), writing
+// the point where it leaves it to start[2]; if r0 is 0, the path starts at the point end[0..1]
+MJAPI mjtNum mju_wrapChainCircle(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
+                                 mjtNum start[2], const mjtNum end[4], const mjtNum center0[2],
+                                 mjtNum r0, int o0, int m, const mjtNum* center,
+                                 const mjtNum* radius, const mjtNum* side, mjtNum* scratch,
+                                 int* iscratch);
+
 // normalized muscle length-gain curve
 MJAPI mjtNum mju_muscleGainLength(mjtNum length, mjtNum lmin, mjtNum lmax);
 

@@ -513,7 +513,7 @@ The following table compares feature support between MJX-Warp and MJX-JAX compar
      - :ref:`flInertia` only
    * - :ref:`Tendon Wrapping <mjtWrap>`
      - All
-     - ``JOINT``, ``SITE``, ``PULLEY``, ``SPHERE``, ``CYLINDER``
+     - ``JOINT``, ``SITE``, ``PULLEY``, ``SPHERE``, ``CYLINDER``, ``SPOOL``
    * - :ref:`Tendons <tendon>`
      - All
      - :ref:`Fixed <tendon-fixed>`, :ref:`Spatial <tendon-spatial>`
