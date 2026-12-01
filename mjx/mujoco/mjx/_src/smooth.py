@@ -953,9 +953,10 @@ def _tendon_chain(
   def _segment(pnt0, pnt1, body0, body1, vec_planar):
     dif = pnt1 - pnt0
     seglen = math.norm(dif)
-    vec = jp.where(
-        seglen < mujoco.mjMINVAL, vec_planar, math.safe_div(dif, seglen)
-    )
+    # coincident points can differ by rounding: compare to their precision
+    scale = jp.maximum(jp.max(jp.abs(pnt0)), jp.max(jp.abs(pnt1)))
+    tol = mujoco.mjMINVAL + 16 * jp.finfo(dif.dtype).eps * scale
+    vec = jp.where(seglen < tol, vec_planar, math.safe_div(dif, seglen))
     jacp1, _ = support.jac(m, d, pnt0, body0)
     jacp2, _ = support.jac(m, d, pnt1, body1)
     moment = jp.where(body0 != body1, (jacp2 - jacp1) @ vec, jp.zeros(m.nv))
@@ -1138,9 +1139,10 @@ def _tendon_spool_chain(
   def _segment(pnt0, pnt1, body0, body1, vec_planar):
     dif = pnt1 - pnt0
     seglen = math.norm(dif)
-    vec = jp.where(
-        seglen < mujoco.mjMINVAL, vec_planar, math.safe_div(dif, seglen)
-    )
+    # coincident points can differ by rounding: compare to their precision
+    scale = jp.maximum(jp.max(jp.abs(pnt0)), jp.max(jp.abs(pnt1)))
+    tol = mujoco.mjMINVAL + 16 * jp.finfo(dif.dtype).eps * scale
+    vec = jp.where(seglen < tol, vec_planar, math.safe_div(dif, seglen))
     jacp1, _ = support.jac(m, d, pnt0, body0)
     jacp2, _ = support.jac(m, d, pnt1, body1)
     moment = jp.where(body0 != body1, (jacp2 - jacp1) @ vec, jp.zeros(m.nv))
