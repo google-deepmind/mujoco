@@ -486,9 +486,7 @@ def _get_efm_chol_info(mjm: mujoco.MjModel, efm_d: mujoco.MjData | None) -> dict
   if efm_d is None or int(efm_d.nefmdof) <= 0 or int(efm_d.nefmL) <= 1 or float(efm_d.efm_L[0]) not in (1.0, 2.0):
     return empty
 
-  has_flex_passive = bool(
-    mjm.nflex > 0 and np.any((mjm.flex_passive != 0) & (mjm.flex_rigid == 0) & (mjm.flex_interp == 0) & (mjm.flex_dim >= 2))
-  )
+  has_flex_passive = bool(mjm.nflex > 0 and np.any((mjm.flex_passive != 0) & (mjm.flex_rigid == 0) & (mjm.flex_dim >= 2)))
   if has_flex_passive:
     return empty
 
@@ -915,8 +913,6 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     # TODO(team): skip element pairs driven by a common grid node, as in mjc_ElemSharedNode
     if np.any((mjm.flex_interp != 0) & (mjm.flex_selfcollide != 0) & ((mjm.flex_contype & mjm.flex_conaffinity) != 0)):
       raise NotImplementedError("Self-collision of interpolated flexes (dof=trilinear or quadratic) is not implemented.")
-    if np.any((mjm.flex_interp != 0) & (mjm.flex_passive != 0) & (mjm.flex_dim >= 2)):
-      raise NotImplementedError("Passive contact of interpolated flexes (dof=trilinear or quadratic) is not implemented.")
   m.nmaxcondim = np.concatenate(condim_arrays).max()
   m.nmaxpyramid = np.maximum(1, 2 * (m.nmaxcondim - 1))
   m.has_sdf_geom = (mjm.geom_type == mujoco.mjtGeom.mjGEOM_SDF).any()
@@ -926,9 +922,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.has_flex_selfcollide = bool(
     mjm.nflex > 0 and np.any((mjm.flex_selfcollide != 0) & ((mjm.flex_contype & mjm.flex_conaffinity) != 0))
   )
-  m.has_flex_passive = bool(
-    mjm.nflex > 0 and np.any((mjm.flex_passive != 0) & (mjm.flex_rigid == 0) & (mjm.flex_interp == 0) & (mjm.flex_dim >= 2))
-  )
+  m.has_flex_passive = bool(mjm.nflex > 0 and np.any((mjm.flex_passive != 0) & (mjm.flex_rigid == 0) & (mjm.flex_dim >= 2)))
   m.has_flex_snh = any(
     mjm.flex_interp[f] == 0
     and mjm.flex_dim[f] == 3
@@ -2146,21 +2140,14 @@ def _mjm_rod_elem_twist_jnts(mjm: mujoco.MjModel, fi: int) -> list[int]:
   return res
 
 
-def _calculate_efm_con_max_dof(mjm: mujoco.MjModel) -> int:
-  """Returns maximum unique DOFs affected by any passive flex contact in `mjm`."""
-  if mjm.nflex == 0 or mjm.nv == 0:
-    return 1
-  geom_nnz = [_body_set_nnz(mjm, {mjm.geom_bodyid[g]}) for g in range(mjm.ngeom)]
-  non_interp_flex_nnz = []
-  passive_flex_nnz = []
-  for fi in range(mjm.nflex):
-    if mjm.flex_interp[fi] != 0:
-      continue
+def _flex_side_nnz(mjm: mujoco.MjModel, fi: int) -> int:
+  """Returns upper bound on unique DOFs affected by one contact side of flex `fi`."""
+  f_nnz = 0
+  if mjm.flex_interp[fi] == 0:
     vert_start = int(mjm.flex_vertadr[fi])
     dim = int(mjm.flex_dim[fi])
     elem_num = int(mjm.flex_elemnum[fi])
     elem_data_start = int(mjm.flex_elemdataadr[fi])
-    f_nnz = 0
     if elem_num > 0:
       has_rod_twist = _mjm_rod_has_twist(mjm, fi)
       elem_jnt = _mjm_rod_elem_twist_jnts(mjm, fi) if has_rod_twist else []
@@ -2188,15 +2175,72 @@ def _calculate_efm_con_max_dof(mjm: mujoco.MjModel) -> int:
     else:
       for v in range(int(mjm.flex_vertnum[fi])):
         f_nnz = max(f_nnz, _body_set_nnz(mjm, {mjm.flex_vertbodyid[vert_start + v]}))
-    non_interp_flex_nnz.append(f_nnz)
-    if not mjm.flex_rigid[fi] and mjm.flex_passive[fi] != 0 and dim >= 2:
-      passive_flex_nnz.append(f_nnz)
-  if not passive_flex_nnz:
-    max_other = max([0] + non_interp_flex_nnz + geom_nnz)
+  else:
+    # Interpolated flexes index a full 3D node grid (see
+    # support.add_interp_point_weights), so take the max over all cells;
+    # shell interior nodes contribute their boundary (Coons TFI) nodes.
+    order = abs(int(mjm.flex_interp[fi]))
+    is_shell = int(mjm.flex_interp[fi]) < 0
+    cx, cy, cz = (int(x) for x in mjm.flex_cellnum[fi])
+    nstart = int(mjm.flex_nodeadr[fi])
+    nx = cx * order + 1
+    ny = cy * order + 1
+    nz = cz * order + 1
+    for ci in range(cx):
+      for cj in range(cy):
+        for ck in range(cz):
+          cell_bodies = set()
+          for li in range(order + 1):
+            for lj in range(order + 1):
+              for lk in range(order + 1):
+                gi, gj, gk = ci * order + li, cj * order + lj, ck * order + lk
+                if is_shell and 0 < gi < nx - 1 and 0 < gj < ny - 1 and 0 < gk < nz - 1:
+                  for bi in (0, gi, nx - 1):
+                    for bj in (0, gj, ny - 1):
+                      for bk in (0, gk, nz - 1):
+                        if bi in (0, nx - 1) or bj in (0, ny - 1) or bk in (0, nz - 1):
+                          bid = int(mjm.flex_nodebodyid[nstart + (bi * ny + bj) * nz + bk])
+                          if bid >= 0:
+                            cell_bodies.add(bid)
+                else:
+                  bid = int(mjm.flex_nodebodyid[nstart + (gi * ny + gj) * nz + gk])
+                  if bid >= 0:
+                    cell_bodies.add(bid)
+          f_nnz = max(f_nnz, _body_set_nnz(mjm, cell_bodies))
+  return f_nnz
+
+
+def _calculate_efm_con_max_dof(mjm: mujoco.MjModel) -> int:
+  """Returns maximum unique DOFs affected by any passive flex contact in `mjm`."""
+  if mjm.nflex == 0 or mjm.nv == 0:
+    return 1
+  geom_nnz = [_body_set_nnz(mjm, {mjm.geom_bodyid[g]}) for g in range(mjm.ngeom)]
+  flex_nnz = [_flex_side_nnz(mjm, fi) for fi in range(mjm.nflex)]
+  passive_flexes = [
+    fi for fi in range(mjm.nflex) if not mjm.flex_rigid[fi] and mjm.flex_passive[fi] != 0 and mjm.flex_dim[fi] >= 2
+  ]
+  if not passive_flexes:
+    max_other = max([0] + flex_nnz + geom_nnz)
     return int(min(max(2 * max_other, 1), max(mjm.nv, 1)))
-  max_passive = max(passive_flex_nnz)
-  max_other = max([0] + non_interp_flex_nnz + geom_nnz)
-  return int(min(max(max_passive + max_other, 1), max(mjm.nv, 1)))
+  max_dof = 0
+  for fi in passive_flexes:
+    fct = int(mjm.flex_contype[fi])
+    fca = int(mjm.flex_conaffinity[fi])
+    for g in range(mjm.ngeom):
+      if (fct & int(mjm.geom_conaffinity[g])) or (int(mjm.geom_contype[g]) & fca):
+        max_dof = max(max_dof, flex_nnz[fi] + geom_nnz[g])
+    if mjm.flex_selfcollide[fi] and (fct & fca):
+      max_dof = max(max_dof, 2 * flex_nnz[fi])
+    for fj in range(mjm.nflex):
+      if fj == fi:
+        continue
+      if (fct & int(mjm.flex_conaffinity[fj])) or (int(mjm.flex_contype[fj]) & fca):
+        max_dof = max(max_dof, flex_nnz[fi] + flex_nnz[fj])
+  if max_dof == 0:
+    max_passive = max(flex_nnz[fi] for fi in passive_flexes)
+    max_other = max([0] + flex_nnz + geom_nnz)
+    max_dof = max_passive + max_other
+  return int(min(max(max_dof, 1), max(mjm.nv, 1)))
 
 
 def _body_isdofancestor(mjm: mujoco.MjModel) -> np.ndarray:
@@ -2269,11 +2313,7 @@ def _calculate_efm_con_stride(mjm: mujoco.MjModel) -> int:
   """
   if mjm.nflex == 0:
     return 1
-  passive_flexes = [
-    f
-    for f in range(mjm.nflex)
-    if mjm.flex_passive[f] != 0 and mjm.flex_rigid[f] == 0 and mjm.flex_interp[f] == 0 and mjm.flex_dim[f] >= 2
-  ]
+  passive_flexes = [f for f in range(mjm.nflex) if mjm.flex_passive[f] != 0 and mjm.flex_rigid[f] == 0 and mjm.flex_dim[f] >= 2]
   if not passive_flexes:
     return 1
   for f in passive_flexes:
@@ -2360,76 +2400,7 @@ def _calculate_max_contact_nnz(
     return max_contact_nnz
 
   # Compute upper bound NNZ contribution for each flex individually
-  flex_nnz = [0] * mjm.nflex
-  for fi in range(mjm.nflex):
-    if mjm.flex_interp[fi] == 0:
-      vert_start = mjm.flex_vertadr[fi]
-      dim = mjm.flex_dim[fi]
-      elem_num = mjm.flex_elemnum[fi]
-      elem_data_start = mjm.flex_elemdataadr[fi]
-      if elem_num > 0:
-        has_rod_twist = _mjm_rod_has_twist(mjm, fi)
-        elem_jnt = _mjm_rod_elem_twist_jnts(mjm, fi) if has_rod_twist else []
-        for e in range(elem_num):
-          elem_bodies = {
-            mjm.flex_vertbodyid[vert_start + mjm.flex_elem[elem_data_start + e * (dim + 1) + k]] for k in range(dim + 1)
-          }
-          if has_rod_twist:
-            jnt_e = elem_jnt[e]
-            if 0 <= jnt_e < mjm.njnt:
-              elem_bodies.add(int(mjm.jnt_bodyid[jnt_e]))
-          flex_nnz[fi] = max(flex_nnz[fi], _body_set_nnz(mjm, elem_bodies))
-        if has_rod_twist:
-          vert_elem = _mjm_rod_vert_elems(mjm, fi)
-          for v in range(mjm.flex_vertnum[fi]):
-            e_rod = vert_elem[v]
-            vert_bodies = {mjm.flex_vertbodyid[vert_start + v]}
-            if e_rod >= 0:
-              vert_bodies.add(mjm.flex_vertbodyid[vert_start + mjm.flex_elem[elem_data_start + 2 * e_rod]])
-              vert_bodies.add(mjm.flex_vertbodyid[vert_start + mjm.flex_elem[elem_data_start + 2 * e_rod + 1]])
-              jnt_e = elem_jnt[e_rod]
-              if 0 <= jnt_e < mjm.njnt:
-                vert_bodies.add(int(mjm.jnt_bodyid[jnt_e]))
-            flex_nnz[fi] = max(flex_nnz[fi], _body_set_nnz(mjm, vert_bodies))
-      else:
-        for v in range(mjm.flex_vertnum[fi]):
-          flex_nnz[fi] = max(
-            flex_nnz[fi],
-            _body_set_nnz(mjm, {mjm.flex_vertbodyid[vert_start + v]}),
-          )
-    else:
-      # Interpolated flexes index a full 3D node grid (see
-      # support.add_interp_point_weights), so take the max over all cells;
-      # shell interior nodes contribute their boundary (Coons TFI) nodes.
-      order = abs(mjm.flex_interp[fi])
-      is_shell = mjm.flex_interp[fi] < 0
-      cx, cy, cz = mjm.flex_cellnum[fi]
-      nstart = mjm.flex_nodeadr[fi]
-      nx = cx * order + 1
-      ny = cy * order + 1
-      nz = cz * order + 1
-
-      for ci in range(cx):
-        for cj in range(cy):
-          for ck in range(cz):
-            cell_bodies = set()
-            for li in range(order + 1):
-              for lj in range(order + 1):
-                for lk in range(order + 1):
-                  gi, gj, gk = ci * order + li, cj * order + lj, ck * order + lk
-                  if is_shell and 0 < gi < nx - 1 and 0 < gj < ny - 1 and 0 < gk < nz - 1:
-                    for bi in (0, gi, nx - 1):
-                      for bj in (0, gj, ny - 1):
-                        for bk in (0, gk, nz - 1):
-                          if bi in (0, nx - 1) or bj in (0, ny - 1) or bk in (0, nz - 1):
-                            bid = int(mjm.flex_nodebodyid[nstart + (bi * ny + bj) * nz + bk])
-                            if bid >= 0:
-                              cell_bodies.add(bid)
-                  else:
-                    bid = int(mjm.flex_nodebodyid[nstart + (gi * ny + gj) * nz + gk])
-                    if bid >= 0:
-                      cell_bodies.add(bid)
-            flex_nnz[fi] = max(flex_nnz[fi], _body_set_nnz(mjm, cell_bodies))
+  flex_nnz = [_flex_side_nnz(mjm, fi) for fi in range(mjm.nflex)]
 
   geom_nnz = [_body_set_nnz(mjm, {mjm.geom_bodyid[g]}) for g in range(mjm.ngeom)]
 
