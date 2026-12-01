@@ -36,7 +36,6 @@ class NoopActions : public SessionActions {
   void ReleaseControl() override {}
   void StealControl() override {}
   void SetCameraMode(int mode) override {}
-  void SetMaxSpectators(int max_spectators) override {}
   void SetFpsCap(int fps_cap) override {}
 };
 
@@ -112,17 +111,19 @@ TEST_F(LocalUiLayoutTest,
       }
     }
 
-    // Controlling (idle queue & active queue, fresh & stalled).
-    for (int queue_len : {0, 5}) {
-      for (double staleness : {0.02, 5.0}) {
-        SessionView controlling{};
-        controlling.is_downloading = false;
-        controlling.role = SessionRole::kControlling;
-        controlling.viewers = 4;
-        controlling.max_spectators = 16;
-        controlling.queue_len = queue_len;
-        controlling.seconds_since_last_payload = staleness;
-        ExpectRoleBarFitsOnFirstFrame(width, controlling);
+    // Controlling (idle queue & active queue, fresh & stalled, 0 & 16 limit).
+    for (int max_spectators : {0, 16}) {
+      for (int queue_len : {0, 5}) {
+        for (double staleness : {0.02, 5.0}) {
+          SessionView controlling{};
+          controlling.is_downloading = false;
+          controlling.role = SessionRole::kControlling;
+          controlling.viewers = max_spectators > 0 ? 4 : 1;
+          controlling.max_spectators = max_spectators;
+          controlling.queue_len = queue_len;
+          controlling.seconds_since_last_payload = staleness;
+          ExpectRoleBarFitsOnFirstFrame(width, controlling);
+        }
       }
     }
 

@@ -273,7 +273,7 @@ void RoleWindow::DrawBar(const SessionView& view, SessionActions& actions,
       DrawCameraToken(view, actions, compact);
     } else if (!compact && view.role == SessionRole::kControlling) {
       StatusSeparatorGui();
-      DrawCapacityToken(view, actions);
+      DrawCapacityToken(view);
     }
     if (!compact) {
       StatusSeparatorGui();
@@ -383,44 +383,22 @@ void RoleWindow::DrawCameraToken(const SessionView& view,
   }
 }
 
-// The controller's "3/[16] spectators": the count, then the limit as an
-// always-visible input box. Amber once the session is full.
-void RoleWindow::DrawCapacityToken(const SessionView& view,
-                                   SessionActions& actions) {
+// Draws the controller's read-only spectator count and host limit.
+void RoleWindow::DrawCapacityToken(const SessionView& view) {
   const int spectators = std::max(0, view.viewers - 1);
-  // Local edits win for a grace period (the roster round trip takes a
-  // few frames and typing takes longer); afterwards the server's value
-  // is the truth.
-  if (max_spectators_edit_ < 0 ||
-      ImGui::GetTime() - max_spectators_edit_time_ > kEditGraceSec) {
-    max_spectators_edit_ = view.max_spectators;
-  }
-  const bool full = spectators >= max_spectators_edit_;
+  const int limit = std::max(0, view.max_spectators);
+  const bool spectators_disabled = limit == 0;
+  const bool full = !spectators_disabled && spectators >= limit;
   const ImVec4 color = full ? PaletteFor(theme_).attention
                             : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
 
   ImGui::AlignTextToFramePadding();
-  ImGui::TextColored(color, "%d/", spectators);
-  ImGui::SameLine(0.0f, Px(2.0f));
-
-  // Two digits (the limit is clamped to 32) plus frame padding.
-  ImGui::SetNextItemWidth(ImGui::CalcTextSize("00").x +
-                          2.0f * ImGui::GetStyle().FramePadding.x + Px(2.0f));
-  if (ImGui::InputInt("##max_spectators", &max_spectators_edit_, 0, 0,
-                      ImGuiInputTextFlags_AutoSelectAll)) {
-    max_spectators_edit_time_ = ImGui::GetTime();
-    max_spectators_edit_ = std::clamp(max_spectators_edit_, 0, 32);
-    actions.SetMaxSpectators(max_spectators_edit_);
+  ImGui::TextColored(color, "%d/%d spectators", spectators, limit);
+  if (spectators_disabled) {
+    ImGui::SetItemTooltip("Spectators are disabled by the host.");
+  } else {
+    ImGui::SetItemTooltip("Connected spectators out of the host limit.");
   }
-  if (ImGui::IsItemActive()) {
-    max_spectators_edit_time_ = ImGui::GetTime();
-  }
-  ImGui::SetItemTooltip(
-      "Maximum number of spectators; only you can change it.");
-
-  ImGui::SameLine(0.0f, Px(4.0f));
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextColored(color, "spectators");
 }
 
 void RoleWindow::DrawFpsCapToken(const SessionView& view,
@@ -531,12 +509,18 @@ void RoleWindow::DrawActions(const SessionView& view, SessionActions& actions,
       ImGui::SetItemTooltip("Spectators waiting for control.");
       ImGui::SameLine(0.0f, Px(compact ? 6.0f : 10.0f));
     }
+    const bool spectators_disabled = view.max_spectators <= 0;
+    ImGui::BeginDisabled(spectators_disabled);
     if (TintedButton(compact ? "Release" : "Release control", nullptr, size)) {
       transitions_.ExpectToast(view.queue_len > 0
                                    ? "Control passed to the next in queue"
                                    : "You released control",
                                ImGui::GetTime());
       actions.ReleaseControl();
+    }
+    ImGui::EndDisabled();
+    if (spectators_disabled) {
+      ImGui::SetItemTooltip("Spectators are disabled by the host.");
     }
   } else {
     ImGui::Dummy(size);  // Connecting: keep the cluster's width.

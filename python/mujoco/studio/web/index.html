@@ -176,10 +176,20 @@ limitations under the License.
         return bytes || null;
       }
 
+      // Clear the one-shot fast-retry flag set by the session-full page so a
+      // future reload by an active tab gets the fast retry again.
+      try {
+        sessionStorage.removeItem("mjwv_busy_retried");
+      } catch (e) {}
+
       // /model serves the current bundle; /model?crc32=N serves a cached one.
+      // Include sid when available so the server can admit active /state
+      // sessions even when the viewer is at its spectator limit.
       function modelUrl(crc, query) {
         const params = [];
         if (crc) params.push("crc32=" + crc);
+        const sid = window.Module && Module.session_id;
+        if (sid) params.push("sid=" + encodeURIComponent(sid));
         if (query) params.push(query);
         return "/model" + (params.length ? "?" + params.join("&") : "");
       }
@@ -212,7 +222,7 @@ limitations under the License.
       // Uint8Array. Each chunk is retried up to MAX_RETRIES times on transient
       // errors (proxy resets, HTTP2 protocol errors, etc.). Returns the bytes
       // on success, null on failure, and undefined when the server no longer
-      // has the bundle.
+      // has the bundle or refuses it because the session is full.
       async function fetchModelChunked(crc, job) {
         const CHUNK = 64 * 1024 * 1024; // 64 MiB per request
         const PARALLEL = IS_MEMORY_CONSTRAINED ? 2 : 6; // concurrent fetches
@@ -220,7 +230,7 @@ limitations under the License.
         const RETRY_DELAY = 500; // ms between retries
         try {
           const totalSizeResp = await fetch(modelUrl(crc, "total_bytes"), { priority: job.priority });
-          if (totalSizeResp.status === 404 && crc) return undefined;
+          if (totalSizeResp.status === 503 || (totalSizeResp.status === 404 && crc)) return undefined;
           if (!totalSizeResp.ok) return null;
           const totalSizeData = await totalSizeResp.json();
           const totalSize = totalSizeData.total_bytes;
@@ -336,7 +346,7 @@ limitations under the License.
             await new Promise((r) => setTimeout(r, 1000 * attempt));
           }
           const bytes = await fetchModelChunked(crc, job);
-          if (bytes === undefined) return null; // Gone from the server.
+          if (bytes === undefined) return null; // Gone, or session full.
           if (bytes) return bytes;
         }
         console.error("[model] all chunked download attempts failed; trying single-fetch");
@@ -384,6 +394,9 @@ limitations under the License.
           }
           if (!bytes) {
             console.error("[model] could not download model", crc);
+            if (generation === loadGeneration && Module.onModelDownloadFailed) {
+              Module.onModelDownloadFailed();
+            }
             return;
           }
           if (generation !== loadGeneration) return;
@@ -592,7 +605,6 @@ limitations under the License.
           }
 
           Module.startApp();
-          reloadModel();
         },
       };
       // Set only the CSS size; SDL owns canvas.width/height. Use whole

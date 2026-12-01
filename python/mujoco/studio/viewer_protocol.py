@@ -58,6 +58,9 @@ class ViewerConfig:
   # Whether the Web Viewer accepts connections only from this machine.
   private: bool = False
   open_browser: bool = False  # Open Web Viewer URL in a browser tab on launch.
+  # Maximum number of Web Viewer spectators in addition to the controller
+  # (0 to 32; 0 disables spectators).
+  max_spectators: int = 32
   # What is reloaded when modified. Options are '', 'plugins', 'model', 'all',
   # 'Plugin1,Plugin2,...'. Default is '', meaning nothing.
   hot_reload: str = ''

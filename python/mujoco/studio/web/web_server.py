@@ -54,6 +54,7 @@ import queue
 import socket
 import struct
 import sys
+import textwrap
 import threading
 from typing import Any, Awaitable, Callable, Protocol
 import urllib.parse
@@ -79,20 +80,80 @@ _WS_CLOSE_VIEWER_ERROR = 4005  # /state: the viewer stopped with an error.
 # A WebSocket close frame carries at most 123 bytes of reason text.
 _WS_CLOSE_REASON_MAX_BYTES = 123
 
-# Upper bound on the runtime-editable spectator limit.
+# Default and upper bound on the number of browsers that may watch in addition
+# to the controller.
 _MAX_SPECTATOR_HARD_CAP = 32
 
-# How many browsers may watch in addition to the controller; the controller can
-# change it at runtime (up to _MAX_SPECTATOR_HARD_CAP). The limit is about
-# session behaviour — keeping the crowd and the control-request queue at a
-# manageable size — not about resources: a state payload is a few KB at
-# 60Hz, serialized once and sent per viewer, so even a full session costs
-# only a few Mbit/s of upload. There is deliberately no config or CLI
-# option (spectating exposes nothing that controlling does not).
-_MAX_SPECTATORS_DEFAULT = 8
+# Lightweight page served for GET / when the session is already at capacity so
+# surplus browsers do not download the WASM bundle, shaders, or model bytes.
+# A reloading active tab (which has an existing sessionStorage sid) gets one
+# short retry while its old socket closes; surplus visitors retry every 5s.
+_SESSION_FULL_HTML = textwrap.dedent("""\
+    <!doctype html>
+    <html>
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>MuJoCo Web Viewer — Session Full</title>
+        <style>
+          body {
+            margin: 0;
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            background: #1a1a2e;
+            color: #e6e8ec;
+            font-family: system-ui, -apple-system, sans-serif;
+          }
+          .card {
+            max-width: 420px;
+            padding: 24px 28px;
+            border-radius: 8px;
+            background: #23263a;
+            border: 1px solid #353952;
+            text-align: center;
+            line-height: 1.5;
+          }
+          h1 {
+            margin: 0 0 8px;
+            font-size: 16px;
+            letter-spacing: 0.06em;
+            color: #ff6b6b;
+          }
+          p {
+            margin: 6px 0;
+            font-size: 14px;
+            color: #c7ccd6;
+          }
+        </style>
+      </head>
+      <body>
+        <div class="card">
+          <h1>SESSION FULL</h1>
+          <p>Too many viewers are currently connected.</p>
+          <p>Retrying automatically&hellip;</p>
+        </div>
+        <script>
+          (function () {
+            var delayMs = 5000;
+            try {
+              if (
+                sessionStorage.getItem("mjwv_sid") &&
+                !sessionStorage.getItem("mjwv_busy_retried")
+              ) {
+                sessionStorage.setItem("mjwv_busy_retried", "1");
+                delayMs = 300;
+              }
+            } catch (e) {}
+            setTimeout(function () {
+              window.location.reload();
+            }, delayMs);
+          })();
+        </script>
+      </body>
+    </html>
+    """).encode("utf-8")
 
-# Controller-only message prefix carrying the new spectator limit.
-_MAX_SPECTATORS_PREFIX = "max_spectators="
 # Controller-only message prefix carrying the UI theme ("light", "dark", ...).
 _THEME_PREFIX = "theme="
 # Sent to the page whose control claim the controller slot is reserved for.
@@ -218,6 +279,26 @@ class UiSession(Protocol):
   def last_frame_index(self) -> int:
     """Returns the index of the last draw frame take_messages() returned."""
     ...
+
+
+def validate_max_spectators(max_spectators: int) -> None:
+  """Validates a spectator limit for WebServer.
+
+  Args:
+    max_spectators: Maximum number of spectators in addition to the controller.
+
+  Raises:
+    ValueError: If max_spectators is not an int in [0, _MAX_SPECTATOR_HARD_CAP].
+  """
+  if (
+      isinstance(max_spectators, bool)
+      or not isinstance(max_spectators, int)
+      or not 0 <= max_spectators <= _MAX_SPECTATOR_HARD_CAP
+  ):
+    raise ValueError(
+        "max_spectators must be between 0 and"
+        f" {_MAX_SPECTATOR_HARD_CAP}, got {max_spectators!r}"
+    )
 
 
 def _roster_line(
@@ -395,16 +476,21 @@ def _normalize_request_path(raw_path: str) -> str:
   return raw_path
 
 
-def _session_id(ws: ServerConnection) -> str:
-  """The page's session id (?sid=...), tying its /ui and /state together."""
-  path = _normalize_request_path(ws.request.path) if ws.request else ""
-  query = path.split("?", 1)[1] if "?" in path else ""
+def _query_session_id(query: str) -> str | None:
+  """Extracts the session id (?sid=...) from a query string, or None."""
   for part in query.split("&"):
     if part.startswith("sid="):
       sid = urllib.parse.unquote(part[4:])[:128]
       if sid:
         return sid
-  return f"anon-{id(ws)}"
+  return None
+
+
+def _session_id(ws: ServerConnection) -> str:
+  """The page's session id (?sid=...), tying its /ui and /state together."""
+  path = _normalize_request_path(ws.request.path) if ws.request else ""
+  query = path.split("?", 1)[1] if "?" in path else ""
+  return _query_session_id(query) or f"anon-{id(ws)}"
 
 
 def _close_reason(text: str) -> str:
@@ -671,7 +757,18 @@ def _run_server(
     # asyncio holds only a weak reference, so without this a task can be
     # garbage-collected mid-sleep and never run.
     background_tasks: set[asyncio.Task[Any]] = set()
-    max_spectators = _MAX_SPECTATORS_DEFAULT
+    max_spectators = server.max_spectators
+
+    def is_session_full(sid: str | None) -> bool:
+      """Returns True when the session is full and sid has no active slot."""
+      active_sids = set(state_clients)
+      if controller_sid is not None:
+        active_sids.add(controller_sid)
+      if claiming_ui_ws is not None:
+        active_sids.add(_session_id(claiming_ui_ws))
+      return len(active_sids) > max_spectators and (
+          not sid or sid not in active_sids
+      )
 
     # Liveness by absence of traffic: a hidden tab's rendering loop stops,
     # so it cannot report anything — silence is the signal.
@@ -756,7 +853,7 @@ def _run_server(
 
     async def handle_session_message(sid: str, text: str) -> None:
       """A control or heartbeat message from one browser (/state text)."""
-      nonlocal claiming_ui_ws, pending_grant_sid, max_spectators
+      nonlocal claiming_ui_ws, pending_grant_sid
       last_heartbeat[sid] = loop_time()
       if text == _SessionMessage.REQUEST_CONTROL:
         if sid != controller_sid and sid not in control_queue:
@@ -788,33 +885,6 @@ def _run_server(
             await grant_next()
       elif text == _SessionMessage.HEARTBEAT:
         pass  # last_heartbeat is updated for every message.
-      elif text.startswith(_MAX_SPECTATORS_PREFIX):
-        if sid != controller_sid:
-          return  # Only the controller sets the limit.
-        try:
-          value = int(text[len(_MAX_SPECTATORS_PREFIX) :])
-        except ValueError:
-          return
-        max_spectators = max(0, min(_MAX_SPECTATOR_HARD_CAP, value))
-        logger.info("[Session] Spectator limit set to %s", max_spectators)
-        # Enforce the new limit immediately, kicking the newest spectators
-        # first. A kicked page shows the session-full notice and retries,
-        # so it walks back in when a slot frees up.
-        excess = len(state_clients) - (max_spectators + 1)
-        for kick_sid in reversed(list(state_clients)):
-          if excess <= 0:
-            break
-          if kick_sid == controller_sid:
-            continue
-          client = state_clients.get(kick_sid)
-          if client is not None:
-            logger.info("[Session] Kicking spectator over the new limit")
-            try:
-              await client.close(_WS_CLOSE_SESSION_FULL, "session full")
-            except (ConnectionClosed, ConnectionError):
-              pass
-          excess -= 1
-        await broadcast_roster()
       elif text.startswith(_THEME_PREFIX):
         if sid != controller_sid:
           return  # Only the controller drives the remote UI.
@@ -862,6 +932,12 @@ def _run_server(
         await ws.close(_WS_CLOSE_CONTROLLER_TAKEN, "controller slot taken")
         return
       sid = _session_id(ws)
+      if is_session_full(sid):
+        # Reject unadmitted browsers so a full session cannot be bypassed by
+        # connecting directly to /ui before the admitted viewer claims it.
+        logger.info("[UiStream] Session full; rejecting browser")
+        await ws.close(_WS_CLOSE_SESSION_FULL, "session full")
+        return
       if pending_grant_sid is not None and sid != pending_grant_sid:
         # The slot is reserved for a granted page (queue fairness).
         await ws.close(_WS_CLOSE_CONTROLLER_TAKEN, "controller slot reserved")
@@ -994,7 +1070,7 @@ def _run_server(
       # (dead socket, not yet cleaned up) must not count against the limit,
       # since installing the new socket merely replaces it. Only a genuinely new
       # sid consumes a slot.
-      if sid not in state_clients and len(state_clients) > max_spectators:
+      if is_session_full(sid):
         logger.info("[StateWS] Session full; rejecting browser")
         await ws.close(_WS_CLOSE_SESSION_FULL, "session full")
         return
@@ -1162,7 +1238,29 @@ def _run_server(
         return None  # Proceed with the WebSocket handshake.
 
       if path == "/model":
+        if is_session_full(_query_session_id(query_string)):
+          body = b"session full\n"
+          return Response(
+              503,
+              "Service Unavailable",
+              _http_headers("text/plain", len(body), cacheable=False),
+              body,
+          )
         return _serve_model(query_string)
+
+      if path.lstrip("/") in ("", "index.html") and is_session_full(
+          _query_session_id(query_string)
+      ):
+        # Return 200 (not 503) so container health probes on / stay green and
+        # reverse proxies do not replace the card with a generic error page.
+        return Response(
+            200,
+            "OK",
+            _http_headers(
+                "text/html", len(_SESSION_FULL_HTML), cacheable=False
+            ),
+            _SESSION_FULL_HTML,
+        )
 
       return _serve_http(path)
 
@@ -1364,6 +1462,7 @@ class WebServer:
       static_files_dir: str | None = None,
       mjb_data: bytes | None = None,
       drop_queue: queue.Queue[Any] | None = None,
+      max_spectators: int = _MAX_SPECTATOR_HARD_CAP,
   ) -> None:
     """Initializes the server around a pre-bound listening socket.
 
@@ -1376,11 +1475,18 @@ class WebServer:
       static_files_dir: The directory containing the static files to serve.
       mjb_data: The model data to serve from /model.
       drop_queue: The queue to put dropped files onto.
+      max_spectators: Maximum number of spectators in addition to the
+        controller (0 to 32; default 32; 0 disables spectators).
+
+    Raises:
+      ValueError: If max_spectators is outside [0, _MAX_SPECTATOR_HARD_CAP].
     """
+    validate_max_spectators(max_spectators)
     self.http_sock = http_sock
     self.ui = ui
     self.static_files_dir = static_files_dir or _find_static_files_dir()
     self.mjb_data = mjb_data
+    self.max_spectators = max_spectators
 
     # Dropped-file bytes travel from the server thread back to the viewer thread
     # through this queue.

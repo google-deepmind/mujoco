@@ -63,8 +63,7 @@ class DisconnectNotice {
 // tooltips. Role transitions raise a short toast at the top of the canvas.
 // The cluster ends with a theme picker for the local UI's theme; the bar
 // only shows and changes it, the app applies and stores it. Owns its
-// presentation state: the transition detector, the toast timer, and the
-// spectator-limit edit grace.
+// presentation state: the transition detector and the toast timer.
 class RoleWindow {
  public:
   void Draw(const SessionView& view, SessionActions& actions, GuiTheme* theme);
@@ -80,9 +79,6 @@ class RoleWindow {
   // State-stream silence before the rate token turns into a stall warning
   // (matches DisconnectNotice::kServerSilenceNoticeSec).
   static constexpr double kStallAfterSec = 3.0;
-  // Max spectators edit grace: the local value wins over the roster until
-  // the edit is this old (see the InputInt).
-  static constexpr double kEditGraceSec = 1.5;
 
   void UpdateTransitions(const SessionView& view, double now);
   void DrawBar(const SessionView& view, SessionActions& actions,
@@ -91,7 +87,7 @@ class RoleWindow {
   void DrawRoleChip(const SessionView& view);
   void DrawCameraToken(const SessionView& view, SessionActions& actions,
                        bool compact);
-  void DrawCapacityToken(const SessionView& view, SessionActions& actions);
+  void DrawCapacityToken(const SessionView& view);
   void DrawActions(const SessionView& view, SessionActions& actions,
                    GuiTheme* theme, bool compact);
   void DrawThemeButton(GuiTheme* theme);
@@ -111,8 +107,6 @@ class RoleWindow {
   RoleTransitions transitions_;
   const char* toast_text_ = nullptr;
   double toast_at_ = -1e9;
-  int max_spectators_edit_ = -1;
-  double max_spectators_edit_time_ = -1e9;
 };
 
 }  // namespace mujoco::studio

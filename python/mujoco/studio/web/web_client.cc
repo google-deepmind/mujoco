@@ -105,7 +105,7 @@ struct ModelDownloadStatus {
   size_t bytes_downloaded = 0;
   size_t total_bytes = 0;
   int retry_count = 0;
-  bool is_downloading = true;
+  bool is_downloading = false;
 };
 
 // The implementation of every interface needed by the session and remote UI.
@@ -118,6 +118,7 @@ class AppCallbacks final : public RemoteUi::Callbacks,
   bool GpuReady() override;
 
   // Session::Callbacks
+  void OnSessionAccepted() override;
   bool ReadyForPayload() override;
   void OnPayload(const StatePayloadView& view) override;
   void OnModelChanged(uint32_t model_crc32) override;
@@ -183,6 +184,10 @@ struct App {
   std::vector<mjvGeom> extra_geoms;
 
   ModelDownloadStatus download_status;
+  bool initial_model_loaded = false;
+  // Wall-clock timestamp (emscripten_get_now ms) at which to retry a failed
+  // initial /model fetch while /state remains accepted, or 0 if none scheduled.
+  double next_initial_model_retry_ms = 0.0;
 
   AppCallbacks callbacks;
   RemoteUi remote_ui{callbacks};
@@ -485,8 +490,28 @@ uintptr_t AppCallbacks::UploadTexture(uintptr_t current, const std::byte* rgba,
 
 bool AppCallbacks::GpuReady() { return IsFilamentReady(); }
 
+constexpr double kInitialModelRetryDelayMs = 2000.0;
+
+void StartInitialModelDownload() {
+  g_app.next_initial_model_retry_ms = 0.0;
+  g_app.download_status = ModelDownloadStatus{};
+  g_app.download_status.is_downloading = true;
+  EM_ASM({ reloadModel(0); });
+}
+
+void AppCallbacks::OnSessionAccepted() {
+  // Fetch the initial model only after the server admits this browser on
+  // /state so surplus browsers never download /model bytes.
+  if (!g_app.initial_model_loaded && !g_app.download_status.is_downloading) {
+    StartInitialModelDownload();
+  }
+}
+
 bool AppCallbacks::ReadyForPayload() {
-  return g_app.model_holder && g_app.model_holder->ok();
+  // Accept payloads once the real model is loaded, or while the initial model
+  // is downloading so the first state frame is buffered for paused simulations.
+  return (g_app.initial_model_loaded || g_app.download_status.is_downloading) &&
+         g_app.model_holder && g_app.model_holder->ok();
 }
 
 void AppCallbacks::OnPayload(const StatePayloadView& view) {
@@ -721,6 +746,16 @@ void MainLoopImpl() {
     g_app.session.Connect(OpenWebSocket(WsUrl("/state")));
   }
 
+  // Retry a failed initial /model fetch while /state stays accepted so a
+  // transient network blip does not leave the viewer stuck on an empty scene.
+  if (!g_app.initial_model_loaded && !g_app.download_status.is_downloading &&
+      g_app.session.SessionAccepted() &&
+      g_app.next_initial_model_retry_ms > 0.0 &&
+      emscripten_get_now() >= g_app.next_initial_model_retry_ms) {
+    LOG(Info, "Retrying initial model download...");
+    StartInitialModelDownload();
+  }
+
   // Pass the remote UI (/ui) WebSocket state to the session state machine.
   // The session uses this to manage attempts to claim the single controller
   // slot, handle retry pacing if a claim is rejected or dropped, and drive role
@@ -796,7 +831,7 @@ void MainLoopImpl() {
     // Pop one queued state payload per rendered frame so network micro-bursts
     // play out smoothly across consecutive VSync intervals with physics state,
     // camera, perturbation, options, and extra geoms kept in sync.
-    if (!g_app.download_status.is_downloading &&
+    if (g_app.initial_model_loaded && !g_app.download_status.is_downloading &&
         g_app.state_queue.Pop(&g_app.scratch_state)) {
       mjModel* model = g_app.model_holder->model();
       mjData* data = g_app.model_holder->data();
@@ -941,11 +976,11 @@ void SetupScene(mjModel* m) {
   // Upload any CPU-buffered streamed UI textures without GPU handles yet.
   g_app.remote_ui.UpdateTextures();
 
-  // Only initialize default camera/perturb/vis_options before the state
-  // WebSocket connects; on model reloads, keep the current camera and visual
+  // Only initialize default camera/perturb/vis_options on the initial model
+  // load; on subsequent model reloads, keep the current camera and visual
   // state streamed from the Python viewer so the view does not snap to the
   // default camera for a frame.
-  if (!g_app.session.HasSocket()) {
+  if (!g_app.initial_model_loaded) {
     mjv_defaultPerturb(&g_app.perturb);
     mjv_defaultCamera(&g_app.camera);
     mjv_defaultOption(&g_app.vis_options);
@@ -1131,15 +1166,25 @@ void OnBrowserPaste(std::string text) {
   g_app.remote_ui.SendBrowserPaste(text);
 }
 
+void OnModelDownloadFailed() {
+  // A failed model change keeps the download bar up: clearing the flag would
+  // apply the new model's state to the old model still on screen.
+  if (g_app.initial_model_loaded) return;
+  g_app.download_status.is_downloading = false;
+  g_app.state_queue.Clear();
+  if (g_app.session.SessionAccepted()) {
+    g_app.next_initial_model_retry_ms =
+        emscripten_get_now() + kInitialModelRetryDelayMs;
+  }
+}
+
 void FinishModelLoad() {
   mj_forward(g_app.model_holder->model(), g_app.model_holder->data());
   if (g_app.window) {
     SetupScene(g_app.model_holder->model());
   }
-  // Connect the state WebSocket to receive simulation state from Python.
-  if (!g_app.session.HasSocket()) {
-    g_app.session.Connect(OpenWebSocket(WsUrl("/state")));
-  }
+  g_app.initial_model_loaded = true;
+  g_app.next_initial_model_retry_ms = 0.0;
   g_app.download_status.is_downloading = false;
   LOG(Info, "Model loaded and scene initialized successfully!");
 }
@@ -1283,8 +1328,9 @@ void StartApp() {
   }
   g_app.callbacks.SetFpsCap(saved_fps_cap);
 
-  // The UI stream is a path on the page's own host and port.
-  g_app.remote_ui.Connect(OpenWebSocket(WsUrl("/ui")));
+  // Connect /state first so the server can reject surplus browsers before this
+  // page fetches /model or tries to claim /ui.
+  g_app.session.Connect(OpenWebSocket(WsUrl("/state")));
 
   emscripten_set_main_loop(MainLoop, 0, 0);
 }
@@ -1323,4 +1369,7 @@ EMSCRIPTEN_BINDINGS(web_client_bindings) {
   // Forwards plain-text clipboard data from a browser DOM "paste" event to
   // the remote Studio UI over /ui.
   emscripten::function("onBrowserPaste", &OnBrowserPaste);
+
+  // Clears the downloading flag when the initial /model fetch fails.
+  emscripten::function("onModelDownloadFailed", &OnModelDownloadFailed);
 }
