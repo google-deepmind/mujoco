@@ -14,8 +14,12 @@
 # ==============================================================================
 """Tests for the Parameter and ParameterDict classes."""
 
+import pickle
+
+from mujoco.sysid._src import model_modifier
 from mujoco.sysid._src import parameter
 import numpy as np
+import pytest
 
 
 def test_scalar_parameter():
@@ -116,6 +120,37 @@ def test_save_and_load_round_trip(tmp_path):
   np.testing.assert_array_equal(loaded.as_vector(), [0.7, 3.5, 4.5])
   np.testing.assert_array_equal(loaded["p1"].nominal, [1.0])
   np.testing.assert_array_equal(loaded["p2"].min_value, [1.0, 2.0])
+
+
+@pytest.mark.parametrize("serialization", ["yaml", "pickle"])
+def test_restored_parameters_can_apply_modifiers(
+    tmp_path, box_spec, serialization
+):
+  mass = parameter.Parameter(
+      "mass",
+      5.0,
+      1.0,
+      10.0,
+      modifier=lambda spec, p: setattr(spec.body("box"), "mass", p.value[0]),
+  )
+  params = parameter.ParameterDict({"mass": mass})
+  params.update_from_vector(np.array([7.0]))
+
+  if serialization == "yaml":
+    path = tmp_path / "params.yaml"
+    params.save_to_disk(path)
+    restored = parameter.ParameterDict.load_from_disk(path)
+  else:
+    restored = pickle.loads(pickle.dumps(params))
+
+  model = model_modifier.apply_param_modifiers(restored, box_spec)
+  assert model.body("box").mass[0] == pytest.approx(5.0)
+  assert restored["mass"].modifier is None
+  np.testing.assert_array_equal(restored["mass"].value, [7.0])
+
+  restored["mass"].modifier = mass.modifier
+  model = model_modifier.apply_param_modifiers(restored, box_spec)
+  assert model.body("box").mass[0] == pytest.approx(7.0)
 
 
 def test_randomize_stays_in_bounds():
