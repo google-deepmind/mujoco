@@ -3232,19 +3232,28 @@ const char* mj_validateReferences(const mjModel* m) {
       if (m->geom_dataid[i] >= m->nmesh || m->geom_dataid[i] < 0) {
         return "Invalid model: geom_dataid out of bounds.";
       }
+      if (m->mesh_vertnum[m->geom_dataid[i]] <= 0) {
+        return "Invalid model: mesh geom references empty mesh.";
+      }
     } else if (m->geom_type[i] == mjGEOM_SDF) {
       if (m->geom_dataid[i] >= m->nmesh || m->geom_dataid[i] < -1) {
         return "Invalid model: geom_dataid out of bounds.";
       }
+      if (m->geom_dataid[i] >= 0 && m->mesh_vertnum[m->geom_dataid[i]] <= 0) {
+        return "Invalid model: SDF geom references empty mesh.";
+      }
     }
   }
   for (int i=0; i < m->nsite; i++) {
-    if (m->site_type[i] < 0 || m->site_type[i] >= mjNGEOMTYPES) {
+    if (!mju_isCompactConvexGeom(m->site_type[i])) {
       return "Invalid model: site_type out of bounds.";
     }
     if (m->site_type[i] == mjGEOM_MESH) {
-      if (m->site_dataid[i] >= m->nmesh || m->site_dataid[i] < -1) {
+      if (m->site_dataid[i] >= m->nmesh || m->site_dataid[i] < 0) {
         return "Invalid model: site_dataid out of bounds.";
+      }
+      if (m->mesh_vertnum[m->site_dataid[i]] <= 0) {
+        return "Invalid model: mesh site references empty mesh.";
       }
     }
   }
