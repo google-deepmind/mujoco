@@ -44,6 +44,7 @@
 #include <mujoco/mujoco.h>
 #include "cc/array_safety.h"
 #include "engine/engine_core_constraint.h"
+#include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_cache.h"
 #include "user/user_model.h"
@@ -5087,9 +5088,9 @@ void mjCSite::Compile(void) {
   // check type
   if (type < 0 || type >= mjNGEOMTYPES) { throw mjCError(this, "invalid type in site"); }
 
-  // do not allow hfields and planes
-  if (type == mjGEOM_HFIELD || type == mjGEOM_PLANE) {
-    throw mjCError(this, "hfields and planes not allowed in site");
+  // do not allow hfields, planes, and SDFs
+  if (!mju_isCompactConvexGeom(type)) {
+    throw mjCError(this, "hfields, planes, and SDFs not allowed in site");
   }
 
   // check mesh
@@ -10022,21 +10023,21 @@ void mjCSensor::Compile(void) {
         }
         datatype  = mjDATATYPE_REAL;
         int stype = static_cast<mjCSite*>(ref)->spec.type;
-        if (stype < mjGEOM_SPHERE || stype > mjGEOM_MESH) {
+        if (!mju_isCompactConvexGeom(stype)) {
           throw mjCError(this,
                          "site '%s' in enclosed insidesite sensor must be a compact convex shape",
                          ref->name.c_str());
         }
         if (objtype == mjOBJ_GEOM) {
           int gtype = static_cast<mjCGeom*>(obj)->Type();
-          if (gtype < mjGEOM_SPHERE || gtype > mjGEOM_MESH) {
+          if (!mju_isCompactConvexGeom(gtype)) {
             throw mjCError(this,
                            "geom '%s' in enclosed insidesite sensor must be a compact convex shape",
                            obj->name.c_str());
           }
         } else if (objtype == mjOBJ_SITE) {
           int o_stype = static_cast<mjCSite*>(obj)->spec.type;
-          if (o_stype < mjGEOM_SPHERE || o_stype > mjGEOM_MESH) {
+          if (!mju_isCompactConvexGeom(o_stype)) {
             throw mjCError(this,
                            "site '%s' in enclosed insidesite sensor must be a compact convex shape",
                            obj->name.c_str());
@@ -10047,7 +10048,7 @@ void mjCSensor::Compile(void) {
           for (size_t i = 0; i < bodies.size(); ++i) {
             for (const mjCGeom* geom : bodies[i]->GetList<mjCGeom>()) {
               ngeom++;
-              if (geom->Type() < mjGEOM_SPHERE || geom->Type() > mjGEOM_MESH) {
+              if (!mju_isCompactConvexGeom(geom->Type())) {
                 throw mjCError(
                     this,
                     "geom '%s' in enclosed insidesite sensor must be a compact convex shape",

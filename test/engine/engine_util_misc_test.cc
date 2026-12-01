@@ -2379,5 +2379,21 @@ TEST_F(UtilMiscTest, Type2StrAndStr2TypeRoundTrip) {
   EXPECT_EQ(mju_str2Type("frame"), mjOBJ_FRAME);
 }
 
+TEST_F(UtilMiscTest, IsCompactConvexGeom) {
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_PLANE));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_HFIELD));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_SPHERE));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_CAPSULE));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_ELLIPSOID));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_CYLINDER));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_BOX));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_MESH));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_SDF));
+  EXPECT_FALSE(mju_isCompactConvexGeom(-1));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjNGEOMTYPES));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_ARROW));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_NONE));
+}
+
 }  // namespace
 }  // namespace mujoco

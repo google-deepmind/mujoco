@@ -1621,8 +1621,7 @@ mjtNum mjc_hausdorff(mjCCDObj* obj1, mjCCDObj* obj2, int nitermax,
   }
   mjtGeom type1 = (mjtGeom)obj1->geom_type;
   mjtGeom type2 = (mjtGeom)obj2->geom_type;
-  if (type1 < mjGEOM_SPHERE || type1 > mjGEOM_MESH ||
-      type2 < mjGEOM_SPHERE || type2 > mjGEOM_MESH) {
+  if (!mju_isCompactConvexGeom(type1) || !mju_isCompactConvexGeom(type2)) {
     mjERROR("only compact convex shapes are supported, got types %d and %d", type1, type2);
   }
 

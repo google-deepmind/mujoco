@@ -1329,6 +1329,18 @@ TEST_F(MjCSiteTest, MeshSiteMaterialInheritance) {
   EXPECT_EQ(model->site_matid[0], 0);
 }
 
+TEST_F(MjCSiteTest, DisallowedSiteTypes) {
+  for (mjtGeom type : {mjGEOM_PLANE, mjGEOM_HFIELD, mjGEOM_SDF}) {
+    mjSpec* spec = mj_makeSpec();
+    mjsSite* site = mjs_addSite(mjs_findBody(spec, "world"), nullptr);
+    site->type = type;
+    EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(spec),
+                HasSubstr("hfields, planes, and SDFs not allowed in site"));
+    mj_deleteSpec(spec);
+  }
+}
+
 TEST_F(MjCGeomTest, FittedPrimitiveHasNoMeshDataid) {
   static constexpr char xml[] = R"(
   <mujoco>

@@ -93,6 +93,11 @@ mjDCMotorSlots mj_dcmotorSlots(const mjtNum* dynprm, const mjtNum* gainprm);
 // all 3 semi-axes of a geom
 MJAPI void mju_geomSemiAxes(mjtNum semiaxes[3], const mjtNum size[3], mjtGeom type);
 
+// return 1 if geom type is a compact convex shape (sphere through mesh), 0 otherwise
+static inline int mju_isCompactConvexGeom(int type) {
+  return type >= mjGEOM_SPHERE && type <= mjGEOM_MESH;
+}
+
 // return 1 if point is inside a primitive geom, 0 otherwise
 int mju_insidePrimitive(const mjtNum pos[3], const mjtNum mat[9], const mjtNum size[3],
                         mjtGeom type, const mjtNum point[3]);
