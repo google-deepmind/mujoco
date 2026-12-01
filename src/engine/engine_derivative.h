@@ -138,8 +138,11 @@ int mjd_flexInterpDynNodes(const mjModel* m, int f);
 
 // passive contact stiffness of a pair; force and Hessian must use the same value
 //   flex_ndyn (optional, size nflex) provides precomputed mjd_flexInterpDynNodes(m, f)
+//   side_nb, side_bid, side_bw (optional) reuse precomputed bodies/weights when side_nb[side] >= 0
 MJAPI mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const mjContact* con,
-                                      const int* flex_ndyn);
+                                      const int* flex_ndyn, const int side_nb[2],
+                                      const int* const side_bid[2],
+                                      const mjtNum* const side_bw[2]);
 
 MJAPI int mjd_flexStiff_assemble(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                  int* colind, mjtNum* val, mjtNum s1, mjtNum s2,

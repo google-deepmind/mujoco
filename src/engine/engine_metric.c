@@ -4727,24 +4727,98 @@ static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
   mjtNum* jacn = mjSTACKALLOC(d, 3*nv, mjtNum);
   int* chain = mjSTACKALLOC(d, nv, int);
   int* flex_ndyn = m->nflex ? mjSTACKALLOC(d, m->nflex, int) : NULL;
+  int max_side = 0;
   for (int f = 0; f < m->nflex; f++) {
-    flex_ndyn[f] = m->flex_interp[f] ? mjd_flexInterpDynNodes(m, f) : 0;
+    int o = m->flex_interp[f];
+    flex_ndyn[f] = o ? mjd_flexInterpDynNodes(m, f) : 0;
+    if (o) {
+      int sn = (o < 0 || o >= 2) ? mjMAXFLEXINTERPW : 8;
+      if (sn > max_side) {
+        max_side = sn;
+      }
+    }
   }
   mjtNum* kcon = mjSTACKALLOC(d, d->ncon, mjtNum);
 
+  // optional inner stack cache for interpolated contact weights (Pass 1 -> Pass 2);
+  // reserves Pass-1 mj_jacSumCount scratch and pops before EFMALLOC if arena headroom is tight
+  int cache_active = 0;
+  int* cache_adr = NULL;
+  int* cache_nb = NULL;
+  int* cache_bid = NULL;
+  mjtNum* cache_bw = NULL;
+  size_t cache_cap = 0, cache_used = 0;
+  if (max_side > 0) {
+    size_t avail = mj_stackBytesAvailable(d);
+    size_t pass1_scratch = issparse ? (mj_stackFrameBytes() + 2*effIntBytes(nv)) : 0;
+    size_t fixed = mj_stackFrameBytes() + 2*effIntBytes(d->ncon) + pass1_scratch +
+                   (effIntBytes(1) - sizeof(int)) + (effNumBytes(1) - sizeof(mjtNum));
+    size_t entry_bytes = sizeof(int) + sizeof(mjtNum);
+    if (avail > fixed + entry_bytes) {
+      size_t cap_mem = ((avail - fixed) / 4) / entry_bytes;
+      size_t cap_max = (size_t)d->ncon * (size_t)(2*max_side);
+      cache_cap = cap_mem < cap_max ? cap_mem : cap_max;
+      if (cache_cap > (size_t)INT_MAX) {
+        cache_cap = (size_t)INT_MAX;
+      }
+      size_t cache_bytes = mj_stackFrameBytes() + 2*effIntBytes(d->ncon) +
+                           effIntBytes(cache_cap) + effNumBytes(cache_cap);
+      if (cache_cap > 0 && cache_bytes + pass1_scratch <= avail) {
+        mj_markStack(d);
+        cache_active = 1;
+        cache_adr = mjSTACKALLOC(d, d->ncon, int);
+        cache_nb = mjSTACKALLOC(d, d->ncon, int);
+        cache_bid = mjSTACKALLOC(d, cache_cap, int);
+        cache_bw = mjSTACKALLOC(d, cache_cap, mjtNum);
+      }
+    }
+  }
+
   // pass 1: packed length, two header entries plus nnz per row
+  int bid[2*mjMAXFLEXINTERPW];
+  mjtNum bw[2*mjMAXFLEXINTERPW];
   for (int i = 0; i < d->ncon; i++) {
+    if (cache_active) {
+      cache_nb[i] = 0;
+    }
     const mjContact* con = d->contact + i;
     if (con->exclude != 4) {
       kcon[i] = 0;
       continue;
     }
-    kcon[i] = mjd_flexContactStiffness(m, d, con, flex_ndyn);
-    if (kcon[i] <= 0) {
-      continue;
+    int f0 = con->flex[0], f1 = con->flex[1];
+    int interp0 = f0 >= 0 && m->flex_interp[f0];
+    int interp1 = f1 >= 0 && m->flex_interp[f1];
+    int NV;
+    if (interp0 || interp1) {
+      int nb0 = mj_contactBodyWeight(m, d, con, 0, bid, bw);
+      int nb1 = mj_contactBodyWeight(m, d, con, 1, bid + nb0, bw + nb0);
+      int nb = nb0 + nb1;
+      int side_nb[2] = {nb0, nb1};
+      const int* side_bid[2] = {bid, bid + nb0};
+      const mjtNum* side_bw[2] = {bw, bw + nb0};
+      kcon[i] = mjd_flexContactStiffness(m, d, con, flex_ndyn, side_nb, side_bid, side_bw);
+      if (kcon[i] <= 0) {
+        continue;
+      }
+      NV = mj_contactJacobianBodies(m, d, con, mjMIN(con->dim, 3), nb, bid, NULL,
+                                    NULL, NULL, chain);
+      if (NV && cache_active && nb > 0 && cache_used + (size_t)nb <= cache_cap) {
+        mju_scl(bw, bw, -1, nb0);
+        cache_adr[i] = (int)cache_used;
+        cache_nb[i] = nb;
+        mju_copyInt(cache_bid + cache_used, bid, nb);
+        mju_copy(cache_bw + cache_used, bw, nb);
+        cache_used += (size_t)nb;
+      }
+    } else {
+      kcon[i] = mjd_flexContactStiffness(m, d, con, flex_ndyn, NULL, NULL, NULL);
+      if (kcon[i] <= 0) {
+        continue;
+      }
+      NV = mj_contactJacobian(m, d, con, mjMIN(con->dim, 3), NULL, NULL, NULL, NULL,
+                              NULL, NULL, chain);
     }
-    int NV = mj_contactJacobian(m, d, con, mjMIN(con->dim, 3), NULL, NULL, NULL, NULL,
-                                NULL, NULL, chain);
     if (NV) {
       d->nefmcon += 2 + NV;   // an upper bound in a dense model, trimmed to `adr` below
 
@@ -4757,8 +4831,22 @@ static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
     }
   }
   if (!d->nefmcon) {
+    if (cache_active) {
+      mj_freeStack(d);
+    }
     mj_freeStack(d);
     return;
+  }
+  if (cache_active) {
+    // leave room for both efm_con arena buffers and worst-case mj_jacSum scratch in Pass 2
+    size_t pass2_scratch = mj_stackFrameBytes() +
+                           (issparse ? 3*effNumBytes(3*(size_t)nv) + 2*effIntBytes(nv)
+                                     : effNumBytes(3*(size_t)nv));
+    size_t efm_need = effIntBytes(d->nefmcon) + effNumBytes(d->nefmcon) + pass2_scratch;
+    if (efm_need > mj_stackBytesAvailable(d)) {
+      mj_freeStack(d);
+      cache_active = 0;
+    }
   }
   d->efm_con_ind = EFMALLOC(int, d->nefmcon);
   d->efm_con_val = EFMALLOC(mjtNum, d->nefmcon);
@@ -4772,8 +4860,16 @@ static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
     if (con->exclude != 4 || k <= 0) {
       continue;
     }
-    int NV = mj_contactJacobian(m, d, con, mjMIN(con->dim, 3), jacdif, NULL, jac1, jac2,
-                                NULL, NULL, chain);
+    int NV;
+    if (cache_active && cache_nb[i] > 0) {
+      int adr_c = cache_adr[i];
+      NV = mj_contactJacobianBodies(m, d, con, mjMIN(con->dim, 3),
+                                    cache_nb[i], cache_bid + adr_c, cache_bw + adr_c,
+                                    jacdif, NULL, chain);
+    } else {
+      NV = mj_contactJacobian(m, d, con, mjMIN(con->dim, 3), jacdif, NULL, jac1, jac2,
+                              NULL, NULL, chain);
+    }
     if (!NV) {
       continue;
     }
@@ -4789,6 +4885,9 @@ static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
     }
   }
   d->nefmcon = adr;   // the dense compaction can land below the bound counted above
+  if (cache_active) {
+    mj_freeStack(d);
+  }
   mj_freeStack(d);
 }
 
@@ -4840,7 +4939,7 @@ void mj_effContactPassive(const mjModel* m, mjData* d) {
         }
       }
       const mjContact* con = d->contact + i;
-      mjtNum k = mjd_flexContactStiffness(m, d, con, flex_ndyn);
+      mjtNum k = mjd_flexContactStiffness(m, d, con, flex_ndyn, NULL, NULL, NULL);
       mjtNum s = mjd_flexContactSlack(k, con->dist, /*lam=*/0);
       hk = h * k;
       fn = -k * mjd_flexContactResidual(k, con->dist, s, /*lam=*/0);

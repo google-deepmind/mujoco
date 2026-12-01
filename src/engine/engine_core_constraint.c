@@ -1603,6 +1603,34 @@ static inline int contactPairNnz(const mjModel* m, int b1, int b2);
 static int mj_jacSumCount(const mjModel* m, mjData* d, int* chain, int n, const int* body);
 
 
+// compute contact Jacobian (or count NV only when jacdifp == NULL) from precomputed bodies/weights
+// (negative weights for side 0, positive for side 1)
+int mj_contactJacobianBodies(const mjModel* m, mjData* d, const mjContact* con, int dim,
+                             int nb, const int* bid, const mjtNum* bweight,
+                             mjtNum* jacdifp, mjtNum* jacdifr, int* chain) {
+  // no relative dofs: return 0
+  if (!nb || noDofs(m, bid, nb)) {
+    return 0;
+  }
+  if (!jacdifp) {
+    return mj_isSparse(m) ? mj_jacSumCount(m, d, chain, nb, bid) : m->nv;
+  }
+
+  // combine weighted Jacobians
+  int rot = (dim > 3 && jacdifr);
+  int NV = mj_jacSum(m, d, chain, nb, bid, bweight, con->pos, jacdifp, jacdifr, rot);
+  if (NV > 0) {
+    for (int side = 0; side < 2; side++) {
+      if (con->flex[side] >= 0 && mj_rodHasTwist(m, con->flex[side])) {
+        mj_rodContactJac(m, d, con, side, NV, mj_isSparse(m) ? chain : NULL,
+                         jacdifp, rot ? jacdifr : NULL);
+      }
+    }
+  }
+  return NV;
+}
+
+
 // compute Jacobian for contact (or count NV only when jacdifp == NULL), return number of DOFs
 int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, int dim,
                        mjtNum* jacdifp, mjtNum* jacdifr,
@@ -1639,27 +1667,8 @@ int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, int di
       mju_scl(bweight, bweight, -1, nb);
     }
     nb += mj_contactBodyWeight(m, d, con, 1, bid+nb, jacdifp ? bweight+nb : NULL);
-
-    // no relative dofs: return 0
-    if (!nb || noDofs(m, bid, nb)) {
-      return 0;
-    }
-    if (!jacdifp) {
-      return mj_isSparse(m) ? mj_jacSumCount(m, d, chain, nb, bid) : m->nv;
-    }
-
-    // combine weighted Jacobians
-    int rot = (dim > 3 && jacdifr);
-    int NV = mj_jacSum(m, d, chain, nb, bid, bweight, con->pos, jacdifp, jacdifr, rot);
-    if (NV > 0) {
-      for (int side = 0; side < 2; side++) {
-        if (con->flex[side] >= 0 && mj_rodHasTwist(m, con->flex[side])) {
-          mj_rodContactJac(m, d, con, side, NV, mj_isSparse(m) ? chain : NULL,
-                           jacdifp, rot ? jacdifr : NULL);
-        }
-      }
-    }
-    return NV;
+    return mj_contactJacobianBodies(m, d, con, dim, nb, bid, jacdifp ? bweight : NULL,
+                                    jacdifp, jacdifr, chain);
   }
 }
 

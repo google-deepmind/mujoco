@@ -229,7 +229,8 @@ TEST_F(MetricTest, FlexInterpPassiveContactDerivatives) {
     for (int i = 0; i < d->ncon; i++) {
       const mjContact* con = d->contact + i;
       if (con->exclude != 4 || con->dist >= 0) continue;
-      mjtNum k = mjd_flexContactStiffness(m.get(), d.get(), con, nullptr);
+      mjtNum k = mjd_flexContactStiffness(m.get(), d.get(), con, nullptr,
+                                          nullptr, nullptr, nullptr);
       ASSERT_GT(k, 0);
       mjtNum fn = -k * con->dist;
       mjtNum force[3] = {fn * con->frame[0], fn * con->frame[1],
@@ -1634,7 +1635,8 @@ TEST_F(MetricTest, PassiveFlexContactMovingBodyMetric) {
     if (con->exclude != 4) continue;
     int g = con->geom[0] >= 0 ? con->geom[0] : con->geom[1];
     if (g >= 0 && m->geom_bodyid[g] == ball_body) {
-      mjtNum k = mjd_flexContactStiffness(m.get(), d.get(), con, nullptr);
+      mjtNum k = mjd_flexContactStiffness(m.get(), d.get(), con, nullptr,
+                                          nullptr, nullptr, nullptr);
       mjtNum expected_k =
           mjFLEXCONTACT_OMEGA2 / m->body_invweight0[2 * ball_body];
       EXPECT_NEAR(k, expected_k, MjTol(1e-6, 1e-2) * expected_k);
@@ -1671,8 +1673,8 @@ TEST_F(MetricTest, PassiveFlexContactMovingBodyMetric) {
   synthetic_con.elem[1] = -1;
   synthetic_con.vert[0] = -1;
   synthetic_con.vert[1] = 0;  // pinned vertex (flex mass == 0)
-  mjtNum k_bar =
-      mjd_flexContactStiffness(m.get(), d.get(), &synthetic_con, nullptr);
+  mjtNum k_bar = mjd_flexContactStiffness(m.get(), d.get(), &synthetic_con,
+                                          nullptr, nullptr, nullptr, nullptr);
   EXPECT_NEAR(
       k_bar, mjFLEXCONTACT_OMEGA2 * m->body_subtreemass[bar_body],
       MjTol(1e-6, 1e-2) * mjFLEXCONTACT_OMEGA2 * m->body_subtreemass[bar_body]);
@@ -2178,6 +2180,112 @@ TEST_F(MetricTest, ContactAggregationEdgeCases) {
     EXPECT_EQ(d->nefmconK, 0);
     EXPECT_EQ(d->efm_conK, nullptr);
     EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+  }
+}
+
+// Verify effContactBuild's inner stack weight cache matches the uncached
+// fallback bit-for-bit on both vertex and element interpolated contacts, and
+// evicts cleanly without starving EFMALLOC when arena headroom is tight.
+TEST_F(MetricTest, ContactBuildWeightCacheBitExact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="CG"/>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1" condim="3"/>
+      <body name="box" pos="0 0 0.125">
+        <freejoint/>
+        <geom type="box" size="0.12 0.12 0.05" mass="1.0" condim="3"/>
+      </body>
+      <flexcomp name="pad" type="grid" count="9 9 3" cellcount="2 2 1"
+                spacing="0.025 0.025 0.04" radius="0.005" dim="3" mass="0.5"
+                pos="0 0 0.04" dof="trilinear">
+        <contact selfcollide="none" passive="true" condim="3"/>
+        <elasticity young="5e3" poisson="0.2" damping="0.01"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d_full = MakeData(m);
+  mj_fwdPosition(m.get(), d_full.get());
+  ASSERT_GT(d_full->ncon, 80);
+  ASSERT_GT(d_full->nefmcon, 0);
+  ASSERT_EQ(d_full->warning[mjWARN_CNSTRFULL].number, 0);
+
+  // Size narena so efm_con + Pass-2 mj_jacSum scratch fit after evicting the
+  // optional inner stack cache, while efm_con + cache exceeds available stack.
+  size_t conk_bytes = static_cast<size_t>(d_full->nefmconK) * sizeof(mjtNum);
+  size_t base_parena = d_full->parena - conk_bytes;
+  size_t jac_stack = 10 * static_cast<size_t>(m->nv) * sizeof(mjtNum) + 4096;
+  // Also ensure mj_fwdPosition's pre-effContactBuild stack (e.g. collision)
+  // fits by taking max with a small margin; for this model base_parena already
+  // exceeds collision stack so eviction triggers cleanly right before EFMALLOC.
+  m->narena = (base_parena + jac_stack + 7) & ~size_t{7};
+
+  MjDataPtr d_tight = MakeData(m);
+  mj_fwdPosition(m.get(), d_tight.get());
+  EXPECT_EQ(d_tight->warning[mjWARN_CNSTRFULL].number, 0);
+  ASSERT_EQ(d_tight->nefmcon, d_full->nefmcon);
+  for (int i = 0; i < d_full->nefmcon; i++) {
+    EXPECT_EQ(d_tight->efm_con_ind[i], d_full->efm_con_ind[i]) << "ind " << i;
+    EXPECT_EQ(d_tight->efm_con_val[i], d_full->efm_con_val[i]) << "val " << i;
+  }
+
+  // Sparse same-tree case: cage nodes mounted under a jointed parent share a
+  // kinematic tree so Pass 1 enters mj_jacSumCount's stack-allocating path.
+  // Use a tilted pad with in-gap contacts (large d->ncon, small d->nefmcon) so
+  // tight arenas hit the exact Pass-1 boundary where allocating cache_adr +
+  // cache_nb without reserving mj_jacSumCount scratch would overflow d->stack.
+  static constexpr char same_tree_xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" jacobian="sparse"/>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1" condim="1" margin="0.3" gap="0.3"/>
+      <body name="carrier" pos="0 0 0.13" euler="10 10 0">
+        <inertial pos="0 0 0" mass="1" diaginertia="0.01 0.01 0.01"/>
+        <freejoint/>
+        <flexcomp name="pad" type="grid" count="27 27 2" cellcount="2 2 1"
+                  spacing="0.025 0.025 0.04" radius="0.005" dim="3" mass="0.5"
+                  dof="trilinear">
+          <contact selfcollide="none" passive="true" condim="1"/>
+          <elasticity young="5e3" poisson="0.2" damping="0.01"/>
+          <pin id="9"/>
+        </flexcomp>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr ms = LoadModelFromString(same_tree_xml, error, sizeof(error));
+  ASSERT_THAT(ms.get(), NotNull()) << error;
+  MjDataPtr ds_full = MakeData(ms);
+  mj_fwdPosition(ms.get(), ds_full.get());
+  ASSERT_GT(ds_full->ncon, 600);
+  ASSERT_GT(ds_full->nefmcon, 0);
+  ASSERT_EQ(ds_full->warning[mjWARN_CNSTRFULL].number, 0);
+
+  size_t st_conk = static_cast<size_t>(ds_full->nefmconK) * sizeof(mjtNum);
+  size_t st_base = ds_full->parena - st_conk;
+  // Minimum stack needed by effContactBuild outer arrays + Pass-2 mj_jacSum
+  // (including ASAN redzone margin). Sweep offsets across the Pass-1 cache
+  // allocation threshold so both skip-cache and partial-cache regimes run.
+  size_t st_min = 21 * static_cast<size_t>(ms->nv) * sizeof(mjtNum) +
+                  3 * static_cast<size_t>(ms->nv) * sizeof(int) +
+                  static_cast<size_t>(ds_full->ncon) * sizeof(mjtNum) + 4096;
+  for (size_t extra : {size_t{0}, size_t{1024}, size_t{2048}, size_t{4096}}) {
+    ms->narena = (st_base + st_min + extra + 7) & ~size_t{7};
+    MjDataPtr ds_tight = MakeData(ms);
+    mj_fwdPosition(ms.get(), ds_tight.get());
+    EXPECT_EQ(ds_tight->warning[mjWARN_CNSTRFULL].number, 0)
+        << "extra=" << extra;
+    ASSERT_EQ(ds_tight->nefmcon, ds_full->nefmcon) << "extra=" << extra;
+    for (int i = 0; i < ds_full->nefmcon; i++) {
+      EXPECT_EQ(ds_tight->efm_con_ind[i], ds_full->efm_con_ind[i])
+          << "extra=" << extra << " ind " << i;
+      EXPECT_EQ(ds_tight->efm_con_val[i], ds_full->efm_con_val[i])
+          << "extra=" << extra << " val " << i;
+    }
   }
 }
 

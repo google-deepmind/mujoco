@@ -101,6 +101,12 @@ MJAPI int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, 
                              mjtNum* jac1p, mjtNum* jac2p,
                              mjtNum* jac1r, mjtNum* jac2r, int* chain);
 
+// compute contact Jacobian (or count NV only when jacdifp == NULL) from precomputed bodies/weights
+// (negative weights for side 0, positive for side 1)
+int mj_contactJacobianBodies(const mjModel* m, mjData* d, const mjContact* con, int dim,
+                             int nb, const int* bid, const mjtNum* bweight,
+                             mjtNum* jacdifp, mjtNum* jacdifr, int* chain);
+
 
 //------------------------ parameter computation/extraction ----------------------------------------
 

@@ -2208,7 +2208,9 @@ int mjd_flexInterpDynNodes(const mjModel* m, int f) {
 
 
 mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const mjContact* con,
-                                const int* flex_ndyn) {
+                                const int* flex_ndyn, const int side_nb[2],
+                                const int* const side_bid[2],
+                                const mjtNum* const side_bw[2]) {
   mjtNum mmin = 0;
   for (int side = 0; side < 2; side++) {
     int f = con->flex[side];
@@ -2229,9 +2231,20 @@ mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const mjConta
     }
     if (m->flex_interp[f]) {
       // TFI spreads interior cell nodes of shell-mode flexes over many boundary nodes
-      int body[mjMAXFLEXINTERPW];
-      mjtNum weight[mjMAXFLEXINTERPW];
-      int nb = mj_contactBodyWeight(m, d, con, side, body, weight);
+      int body_buf[mjMAXFLEXINTERPW];
+      mjtNum weight_buf[mjMAXFLEXINTERPW];
+      const int* body;
+      const mjtNum* weight;
+      int nb;
+      if (side_nb && side_nb[side] >= 0) {
+        nb = side_nb[side];
+        body = side_bid[side];
+        weight = side_bw[side];
+      } else {
+        nb = mj_contactBodyWeight(m, d, con, side, body_buf, weight_buf);
+        body = body_buf;
+        weight = weight_buf;
+      }
       mjtNum inv_m = 0;
       for (int j = 0; j < nb; j++) {
         mjtNum mb = flexBodyMass(m, d, body[j]);
