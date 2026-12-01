@@ -39,7 +39,8 @@ _ENUM_END_REGEX = re.compile(r'^}\s+(?P<token>mj\w+);')
 
 # Precompiled regex for matching a C array start.
 _ARRAY_START_REGEX = re.compile(
-    r'^(?:MJAPI\s+)?(?:const\s+)?char\*\s+(?P<token>mj\w+STRING)\s*\[.*\]\s*=\s*\{?'
+    r'^(?:MJ(?:RF)?API\s+)?(?:const\s+)?char\*\s+'
+    r'(?P<token>mj\w+STRING)\s*\[.*\]\s*=\s*\{?'
 )
 
 # Precompiled regex for matching a C array ending.
@@ -69,6 +70,7 @@ class ApiState:
     self.section = ''
     self.code = ''
     self.doc = ''
+    self.strip_indent = 0
 
     self._state = None
     self._start = 0
@@ -92,8 +94,25 @@ class ApiState:
   def end(self):
     self.token = ''
     self._state = None
+    self.strip_indent = 0
     self.code = ''
     self.doc = ''
+
+
+def _strip_api_prefix(line: str) -> tuple[str, int]:
+  for prefix in ('MJAPI ', 'MJRFAPI '):
+    if line.startswith(prefix):
+      return line[len(prefix) :], len(prefix)
+  decl = line.replace('MJAPI ', '').replace('MJRFAPI ', '')
+  decl = decl[6:] if decl.startswith(' ' * 6) else decl
+  return decl, 0
+
+
+def _strip_api_continuation(line: str, strip_indent: int) -> str:
+  if strip_indent and line.startswith(' ' * strip_indent):
+    return line[strip_indent:]
+  decl = line.replace('MJAPI ', '').replace('MJRFAPI ', '')
+  return decl[6:] if decl.startswith(' ' * 6) else decl
 
 
 def read(lines: List[str], parse_functions: bool = True) -> Dict[str, ApiDefinition]:
@@ -124,8 +143,7 @@ def read(lines: List[str], parse_functions: bool = True) -> Dict[str, ApiDefinit
           if stripped_functions:
             s.code = f'{s.code}{line}'
           else:
-            decl = line.replace('MJAPI ', '')
-            decl = decl[6:] if decl.startswith(' ' * 6) else decl
+            decl, s.strip_indent = _strip_api_prefix(line)
             s.code = f'{s.code}{decl}'
           s.token = token
           s.start('FUNCTION')
@@ -162,8 +180,7 @@ def read(lines: List[str], parse_functions: bool = True) -> Dict[str, ApiDefinit
       if stripped_functions:
         s.code = f'{s.code}{line}'
       else:
-        decl = line.replace('MJAPI ', '')
-        decl = decl[6:] if decl.startswith(' ' * 6) else decl
+        decl = _strip_api_continuation(line, s.strip_indent)
         s.code = f'{s.code}{decl}'
       if _is_function_end(line):
         api[s.token] = s.export_definition()
@@ -229,8 +246,7 @@ def read(lines: List[str], parse_functions: bool = True) -> Dict[str, ApiDefinit
           if stripped_functions:
             s.code = f'{s.code}{line}'
           else:
-            decl = line.replace('MJAPI ', '')
-            decl = decl[6:] if decl.startswith(' ' * 6) else decl
+            decl, s.strip_indent = _strip_api_prefix(line)
             s.code = f'{s.code}{decl}'
           s.token = token
           s.start('FUNCTION')

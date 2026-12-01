@@ -16,9 +16,18 @@ cmake_minimum_required(VERSION 3.16)
 
 set(MUJOCO_FILAMENT_TARGET_NAME mujoco_filament)
 
-add_library(${MUJOCO_FILAMENT_TARGET_NAME} STATIC)
-target_compile_definitions(${MUJOCO_FILAMENT_TARGET_NAME} PRIVATE MJ_STATIC)
-target_compile_options(${MUJOCO_FILAMENT_TARGET_NAME} PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+if(EMSCRIPTEN)
+    add_library(${MUJOCO_FILAMENT_TARGET_NAME} STATIC)
+    target_compile_definitions(${MUJOCO_FILAMENT_TARGET_NAME}
+        PUBLIC MJRF_STATIC
+        PRIVATE MJ_STATIC
+    )
+else()
+    add_library(${MUJOCO_FILAMENT_TARGET_NAME} SHARED)
+    target_compile_definitions(${MUJOCO_FILAMENT_TARGET_NAME}
+        PRIVATE MUJOCO_FILAMENT_DLL_EXPORTS
+    )
+endif()
 
 target_sources(${MUJOCO_FILAMENT_TARGET_NAME}
     PRIVATE
@@ -57,8 +66,6 @@ target_sources(${MUJOCO_FILAMENT_TARGET_NAME}
         core/vtable.cc
         support/filament_util.h
         support/filament_util.cc
-        support/imgui_bridge.h
-        support/imgui_bridge.cc
         support/mesh_util.h
         support/mesh_util.cc
         support/mjrf_ptr.h
@@ -75,28 +82,105 @@ target_sources(${MUJOCO_FILAMENT_TARGET_NAME}
         private/types.h
 )
 
-target_include_directories(${MUJOCO_FILAMENT_TARGET_NAME}
-    PUBLIC
-        ${PROJECT_SOURCE_DIR}/include
-        ${PROJECT_SOURCE_DIR}/src
-)
-
 include(third_party_deps/dear_imgui)
 include(third_party_deps/filament)
-target_link_libraries(${MUJOCO_FILAMENT_TARGET_NAME}
-    dear_imgui
-    filament
-    image       # provided by filament
-    ktxreader   # provided by filament
+
+target_include_directories(${MUJOCO_FILAMENT_TARGET_NAME}
+    PUBLIC
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
+        $<BUILD_INTERFACE:$<TARGET_PROPERTY:filament,INTERFACE_INCLUDE_DIRECTORIES>>
 )
+
+target_link_libraries(${MUJOCO_FILAMENT_TARGET_NAME}
+    PUBLIC
+        mujoco
+    PRIVATE
+        dear_imgui
+        filament
+        image       # provided by filament
+        ktxreader   # provided by filament
+)
+
+if(NOT EMSCRIPTEN)
+    target_compile_options(${MUJOCO_FILAMENT_TARGET_NAME}
+        PRIVATE
+            ${MUJOCO_MACOS_COMPILE_OPTIONS}
+            ${MUJOCO_HARDEN_COMPILE_OPTIONS}
+    )
+    set(_mujoco_filament_link_opts ${EXTRA_LINK_OPTIONS})
+    list(FILTER _mujoco_filament_link_opts EXCLUDE REGEX "STACK|stack")
+    target_link_options(${MUJOCO_FILAMENT_TARGET_NAME} PRIVATE ${_mujoco_filament_link_opts})
+    if(APPLE AND DEFINED MUJOCO_MACOSX_VERSION_MIN)
+        # Omit -Wl,-no_weak_imports: Filament uses guarded @available(...) checks
+        # that emit weak references (__availability_version_check, _dispatch_once_f).
+        target_link_options(
+            ${MUJOCO_FILAMENT_TARGET_NAME}
+            PRIVATE -mmacosx-version-min=${MUJOCO_MACOSX_VERSION_MIN}
+        )
+    endif()
+    if(UNIX AND NOT APPLE)
+        target_link_options(${MUJOCO_FILAMENT_TARGET_NAME} PRIVATE "-Wl,--exclude-libs,ALL")
+        set_target_properties(${MUJOCO_FILAMENT_TARGET_NAME} PROPERTIES
+            BUILD_RPATH "$ORIGIN"
+            INSTALL_RPATH "$ORIGIN"
+        )
+    elseif(APPLE)
+        if(MUJOCO_BUILD_MACOS_FRAMEWORKS)
+            set_target_properties(${MUJOCO_FILAMENT_TARGET_NAME} PROPERTIES
+                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/mujoco.framework/Versions/A"
+                BUILD_WITH_INSTALL_NAME_DIR TRUE
+                INSTALL_NAME_DIR "@rpath/mujoco.framework/Versions/A"
+                BUILD_RPATH "@loader_path;@loader_path/../../.."
+                INSTALL_RPATH "@loader_path;@loader_path/../../.."
+            )
+        else()
+            set_target_properties(${MUJOCO_FILAMENT_TARGET_NAME} PROPERTIES
+                BUILD_RPATH "@loader_path"
+                INSTALL_RPATH "@loader_path"
+            )
+        endif()
+    endif()
+
+    if(NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
+        install(
+            TARGETS ${MUJOCO_FILAMENT_TARGET_NAME}
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT runtime
+            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT runtime
+            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT dev
+        )
+    endif()
+endif()
 
 add_library(mujoco::filament ALIAS ${MUJOCO_FILAMENT_TARGET_NAME})
 
-# The "mujoco::filament" library needs access to some assets (e.g. filament
-# material shaders) in order to do rendering. As such, you must also include
-# the assets under MUJOCO_FILAMENT_ASSETS_DIR in your project. As part of
-# the filament library configuration, you will provide a function that the
-# library will use to load these assets.
+# Static Dear ImGui bridge kept outside libmujoco_filament so callers link it
+# directly against their own Dear ImGui context (GImGui).
+add_library(mujoco_filament_imgui_bridge STATIC
+    support/imgui_bridge.cc
+    support/imgui_bridge.h
+)
+target_include_directories(mujoco_filament_imgui_bridge
+    PUBLIC
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
+)
+target_link_libraries(mujoco_filament_imgui_bridge
+    PUBLIC
+        ${MUJOCO_FILAMENT_TARGET_NAME}
+        dear_imgui
+)
+if(NOT EMSCRIPTEN)
+    target_compile_options(mujoco_filament_imgui_bridge
+        PRIVATE
+            ${MUJOCO_MACOS_COMPILE_OPTIONS}
+            ${MUJOCO_HARDEN_COMPILE_OPTIONS}
+    )
+endif()
+add_library(mujoco::filament_imgui_bridge ALIAS mujoco_filament_imgui_bridge)
+
+# Compile material shaders (.filamat) and stage the fallback IBL cubemap loaded
+# at runtime via mujoco_filament's built-in "filament:" resource provider.
 set(ASSETS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 set(OUTPUT_ASSETS_DIR "${CMAKE_CURRENT_BINARY_DIR}/assets")
 file(MAKE_DIRECTORY ${OUTPUT_ASSETS_DIR})
@@ -149,4 +233,33 @@ list(APPEND MUJOCO_FILAMENT_ASSET_FILES "${OUTPUT_ASSETS_DIR}/ibl.ktx")
 add_custom_target(mujoco_filament_assets DEPENDS ${MUJOCO_FILAMENT_ASSET_FILES})
 add_dependencies(${MUJOCO_FILAMENT_TARGET_NAME} mujoco_filament_assets)
 
-set(MUJOCO_FILAMENT_ASSETS_DIR ${OUTPUT_ASSETS_DIR})
+if(NOT EMSCRIPTEN)
+    if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
+        add_custom_command(
+            TARGET ${MUJOCO_FILAMENT_TARGET_NAME}
+            POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/Resources/assets
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${MUJOCO_FILAMENT_ASSET_FILES}
+                $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/Resources/assets
+            COMMAND_EXPAND_LISTS
+        )
+    else()
+        add_custom_command(
+            TARGET ${MUJOCO_FILAMENT_TARGET_NAME}
+            POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/assets
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${MUJOCO_FILAMENT_ASSET_FILES}
+                $<TARGET_FILE_DIR:${MUJOCO_FILAMENT_TARGET_NAME}>/assets
+            COMMAND_EXPAND_LISTS
+        )
+        install(
+            FILES ${MUJOCO_FILAMENT_ASSET_FILES}
+            DESTINATION "${CMAKE_INSTALL_BINDIR}/assets"
+            COMPONENT runtime
+        )
+    endif()
+endif()

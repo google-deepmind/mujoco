@@ -145,8 +145,9 @@ cc_library(
     ],
     conlyopts = ["-std=c11"],
     cxxopts = ["-std=c++20"],
-    # Avoid unresolved symbol linker errors when statically linking on Windows.
-    defines = select({
+    # Bazel links Filament libraries statically rather than building a separate
+    # libmujoco_filament DSO; define MJ_STATIC on Windows as well.
+    defines = ["MJRF_STATIC"] + select({
         "@platforms//os:windows": ["MJ_STATIC"],
         "//conditions:default": [],
     }) + select({

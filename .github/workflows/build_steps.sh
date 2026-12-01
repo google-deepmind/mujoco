@@ -851,7 +851,7 @@ build_studio_platform_libs() {
     _configure_studio_host
     echo "Building the Studio platform libraries, assets and engine plugins..."
     cmake --build build_host -j"${NJOBS}" \
-        --target mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator sensor sdf_plugin
+        --target mujoco_filament mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator sensor sdf_plugin
 }
 
 
@@ -912,7 +912,7 @@ install_studio_platform() {
     #    the app, which the Python builds do not need and may not have built.
     local component
     for component in runtime dev Unspecified; do
-        cmake --install "${build_dir}" --prefix "${prefix}" --component "${component}"
+        cmake --install "${build_dir}" --config Release --prefix "${prefix}" --component "${component}"
     done
 
     # 2. Engine plugins (setup.py packages them from MUJOCO_PLUGIN_PATH).
@@ -926,7 +926,7 @@ install_studio_platform() {
     #    build looks each one up by name with find_library().
     mkdir -p "${prefix}/lib"
     find "${build_dir}" -path "${prefix}" -prune -o \
-        \( -name "*.a" -o -name "*.lib" \) ! -name "mujoco.lib" \
+        \( -name "*.a" -o -name "*.lib" \) ! -name "mujoco.lib" ! -name "mujoco_filament.lib" \
         -exec cp -p {} "${prefix}/lib/" \;
 
     # 4. Source-tree headers for studio / platform / filament-compat / render.

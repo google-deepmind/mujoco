@@ -28,6 +28,7 @@
 #include <math/vec2.h>
 #include <math/vec3.h>
 #include <math/vec4.h>
+#include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mujoco.h>
 
@@ -144,7 +145,8 @@ inline filament::math::float3 ToFilamentFrame(
 }
 
 // Calculates a reflection matrix for a plane defined by its transform.
-filament::math::mat4 ToReflectionMatrix(const filament::math::mat4& xform);
+MJRFAPI filament::math::mat4 ToReflectionMatrix(
+    const filament::math::mat4& xform);
 
 // Returns the GL-convention `projection` with its near plane moved onto
 // `plane`, given in view space with the camera on its negative side, so that
@@ -152,26 +154,26 @@ filament::math::mat4 ToReflectionMatrix(const filament::math::mat4& xform);
 // untouched. Returns `projection` unchanged if the far frustum corner is not
 // in front of `plane`. Lengyel, "Oblique View Frustum Depth Projection and
 // Clipping", Journal of Game Development 1(2), 2005.
-filament::math::mat4 CalculateObliqueProjection(
+MJRFAPI filament::math::mat4 CalculateObliqueProjection(
     filament::math::mat4 projection, const filament::math::double4& plane);
 
 // Calculates the view-projection matrix for reflection screen-space mapping.
-filament::math::mat4f GetReflectionViewProjectionMatrix(
+MJRFAPI filament::math::mat4f GetReflectionViewProjectionMatrix(
     const mjrCamera& cam, int viewport_width, int viewport_height);
 
 // Calculates the normal of a triangle given its three vertices.
-filament::math::float3 CalculateNormal(const filament::math::float3& p1,
-                                       const filament::math::float3& p2,
-                                       const filament::math::float3& p3);
+MJRFAPI filament::math::float3 CalculateNormal(
+    const filament::math::float3& p1, const filament::math::float3& p2,
+    const filament::math::float3& p3);
 
 // Calculates the orientation of a vertex given just its normal.
-filament::math::float4 CalculateOrientation(
+MJRFAPI filament::math::float4 CalculateOrientation(
     const filament::math::float3& normal);
 
 // Calculates the orientation of a triangle given its three vertices.
-filament::math::float4 CalculateOrientation(const filament::math::float3& p1,
-                                            const filament::math::float3& p2,
-                                            const filament::math::float3& p3);
+MJRFAPI filament::math::float4 CalculateOrientation(
+    const filament::math::float3& p1, const filament::math::float3& p2,
+    const filament::math::float3& p3);
 
 // Reads a value with the given name from the mjModel's data sections. The
 // default_value is returned if the named element is not found. Supported types
@@ -273,7 +275,7 @@ void ReadElement(const mjModel* model, const char* name, T (&arr)[N]) {
 }
 
 // Returns the full path to a filament asset based on its file name.
-std::string ResolveFilamentAssetPath(const std::string& filename);
+MJRFAPI std::string ResolveFilamentAssetPath(const std::string& filename);
 
 }  // namespace mujoco
 

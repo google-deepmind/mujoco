@@ -17,6 +17,7 @@
 
 #include <vector>
 
+#include <mujoco/mjexport.h>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "render/filament/support/mjrf_ptr.h"
@@ -27,17 +28,17 @@ namespace mujoco {
 // Manages Light entities in an mjrfScene for an mjModel.
 class ModelLights {
  public:
-  ModelLights(mjrfScene* scene, ModelResources* model_resources);
-  ~ModelLights();
+  MJRFAPI ModelLights(mjrfScene* scene, ModelResources* model_resources);
+  MJRFAPI ~ModelLights();
 
   // Updates the state of the lights in the scene.
-  void Update(const mjData* data = nullptr);
+  MJRFAPI void Update(const mjData* data = nullptr);
 
   // Sets the visualization options for lights, applied on the next Update().
-  void SetOptions(const mjvOption& opt);
+  MJRFAPI void SetOptions(const mjvOption& opt);
 
   // Returns the light with the given index in the mjModel.
-  mjrfLight* GetLight(int index);
+  MJRFAPI mjrfLight* GetLight(int index);
 
   // Returns the intensity the headlight should be given, in lux. The headlight
   // is a render request option rather than a scene light, so callers pass this

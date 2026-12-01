@@ -1529,7 +1529,12 @@ void App::BuildGui() {
     }
     if (tmp_.filament_editor) {
       if (ImGui::Begin("Filament", &tmp_.filament_editor)) {
-        DrawSceneEditor(scene);
+        ImGuiContext* imgui_ctx = ImGui::GetCurrentContext();
+        ImGuiMemAllocFunc alloc_fn = nullptr;
+        ImGuiMemFreeFunc free_fn = nullptr;
+        void* user_data = nullptr;
+        ImGui::GetAllocatorFunctions(&alloc_fn, &free_fn, &user_data);
+        DrawSceneEditor(scene, imgui_ctx, alloc_fn, free_fn, user_data);
       }
       ImGui::End();
     }

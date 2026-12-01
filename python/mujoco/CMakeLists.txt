@@ -160,6 +160,92 @@ if(NOT TARGET mujoco)
   add_library(mujoco::mujoco ALIAS mujoco)
 endif()
 
+# ==================== MUJOCO FILAMENT SHARED LIBRARY ==========================
+if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::filament)
+  set(_mj_cfg "${CMAKE_BUILD_TYPE}")
+  if(NOT _mj_cfg)
+    set(_mj_cfg "Release")
+  endif()
+  set(MUJOCO_FILAMENT_HINTS)
+  if(MUJOCO_LIBRARY_DIR)
+    list(
+      APPEND MUJOCO_FILAMENT_HINTS
+      ${MUJOCO_LIBRARY_DIR}
+      "${MUJOCO_LIBRARY_DIR}/${_mj_cfg}"
+      "${MUJOCO_LIBRARY_DIR}/Release"
+    )
+  endif()
+  if(MUJOCO_FRAMEWORK)
+    list(APPEND MUJOCO_FILAMENT_HINTS "${MUJOCO_FRAMEWORK}/mujoco.framework/Versions/A")
+  endif()
+  find_library(
+    MUJOCO_FILAMENT_LIBRARY
+    NAMES mujoco_filament libmujoco_filament
+    HINTS ${MUJOCO_FILAMENT_HINTS}
+  )
+  if(MUJOCO_FILAMENT_LIBRARY)
+    message(STATUS "Found mujoco_filament library at ${MUJOCO_FILAMENT_LIBRARY}")
+    add_library(mujoco_filament SHARED IMPORTED GLOBAL)
+    add_library(mujoco::filament ALIAS mujoco_filament)
+    if(WIN32)
+      set_target_properties(mujoco_filament PROPERTIES IMPORTED_IMPLIB "${MUJOCO_FILAMENT_LIBRARY}")
+      find_file(
+        MUJOCO_FILAMENT_DLL
+        NAMES mujoco_filament.dll
+        HINTS
+          ${MUJOCO_BIN_DIR}
+          "${MUJOCO_BIN_DIR}/${_mj_cfg}"
+          "${MUJOCO_BIN_DIR}/Release"
+          "${MUJOCO_LIBRARY_DIR}/../bin"
+          "${MUJOCO_LIBRARY_DIR}/../bin/${_mj_cfg}"
+          "${MUJOCO_LIBRARY_DIR}/../bin/Release"
+          "${MUJOCO_LIBRARY_DIR}"
+          "${MUJOCO_LIBRARY_DIR}/${_mj_cfg}"
+          "${MUJOCO_LIBRARY_DIR}/Release"
+        NO_DEFAULT_PATH
+      )
+      if(MUJOCO_FILAMENT_DLL)
+        set_target_properties(mujoco_filament PROPERTIES IMPORTED_LOCATION "${MUJOCO_FILAMENT_DLL}")
+      endif()
+    else()
+      set_target_properties(mujoco_filament PROPERTIES IMPORTED_LOCATION "${MUJOCO_FILAMENT_LIBRARY}")
+    endif()
+
+    if(APPLE)
+      execute_process(
+        COMMAND otool -XD ${MUJOCO_FILAMENT_LIBRARY}
+        COMMAND head -n 1
+        COMMAND xargs dirname
+        COMMAND xargs echo -n
+        OUTPUT_VARIABLE MUJOCO_FILAMENT_INSTALL_NAME_DIR
+      )
+      set_target_properties(
+        mujoco_filament PROPERTIES INSTALL_NAME_DIR "${MUJOCO_FILAMENT_INSTALL_NAME_DIR}"
+      )
+    elseif(UNIX)
+      execute_process(
+        COMMAND objdump -p ${MUJOCO_FILAMENT_LIBRARY}
+        COMMAND grep SONAME
+        COMMAND grep -Po [^\\s]+$
+        COMMAND xargs echo -n
+        OUTPUT_VARIABLE MUJOCO_FILAMENT_SONAME
+      )
+      if(MUJOCO_FILAMENT_SONAME)
+        set_target_properties(mujoco_filament PROPERTIES IMPORTED_SONAME "${MUJOCO_FILAMENT_SONAME}")
+      endif()
+    endif()
+
+    set_target_properties(
+      mujoco_filament PROPERTIES
+      INTERFACE_INCLUDE_DIRECTORIES "${MUJOCO_INCLUDE};${MUJOCO_INCLUDE}/mujoco"
+    )
+    target_compile_features(mujoco_filament INTERFACE cxx_std_20)
+    target_link_libraries(mujoco_filament INTERFACE mujoco)
+  else()
+    message(FATAL_ERROR "Cannot find mujoco_filament library in ${MUJOCO_FILAMENT_HINTS}")
+  endif()
+endif()
+
 # =================== MUJOCO PLATFORM STATIC LIBRARY ==========================
 if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
   set(MUJOCO_PLATFORM_HINTS ${MUJOCO_LIBRARY_DIR})
@@ -169,7 +255,7 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
   find_library(
     MUJOCO_PLATFORM_LIBRARY mujoco_studio_platform HINTS ${MUJOCO_PLATFORM_HINTS}
   )
-  if(MUJOCO_PLATFORM_LIBRARY)
+  if(MUJOCO_PLATFORM_LIBRARY AND TARGET mujoco::filament)
     message(STATUS "Found mujoco_studio_platform library at ${MUJOCO_PLATFORM_LIBRARY}")
     add_library(mujoco_studio_platform STATIC IMPORTED GLOBAL)
     set_target_properties(mujoco_studio_platform PROPERTIES IMPORTED_LOCATION "${MUJOCO_PLATFORM_LIBRARY}")
@@ -181,39 +267,14 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
     )
     target_compile_features(mujoco_studio_platform INTERFACE cxx_std_20)
 
-    set(PLATFORM_DEPS)
+    set(PLATFORM_DEPS mujoco::filament)
     set(dep_libs
-      mujoco_filament
+      mujoco_filament_imgui_bridge
       dear_imgui
       dear_imgui_SDL2
       dear_imgui_OpenGL3
       dear_imgui_stdlib
       implot
-      filament
-      backend
-      glfw3
-      image
-      ktxreader
-      utils
-      math
-      bluegl
-      bluevk
-      filabridge
-      filaflat
-      filamat
-      matlang
-      shaders
-      smol-v
-      glslang
-      SPIRV
-      SPIRV-Tools
-      SPIRV-Tools-opt
-      basis_encoder
-      basis_transcoder
-      zstd
-      webp
-      sharpyuv
-      z
     )
 
    set(platform_system_libs)
@@ -257,6 +318,8 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
     list(APPEND PLATFORM_DEPS ${platform_system_libs})
 
     set_target_properties(mujoco_studio_platform PROPERTIES INTERFACE_LINK_LIBRARIES "${PLATFORM_DEPS}")
+  else()
+    message(FATAL_ERROR "Cannot find mujoco_studio_platform library in ${MUJOCO_PLATFORM_HINTS}")
   endif()
 endif()
 
@@ -398,6 +461,20 @@ macro(mujoco_pybind11_module name)
     )
   elseif(NOT WIN32)
     set_target_properties(${name} PROPERTIES INSTALL_RPATH $ORIGIN BUILD_WITH_INSTALL_RPATH TRUE)
+  endif()
+endmacro()
+
+macro(mujoco_fixup_filament_rpath name)
+  if(APPLE AND TARGET mujoco_filament)
+    add_custom_command(
+      TARGET ${name}
+      POST_BUILD
+      COMMAND
+        install_name_tool -change
+        $<TARGET_PROPERTY:mujoco_filament,INSTALL_NAME_DIR>/$<TARGET_FILE_NAME:mujoco_filament>
+        @rpath/$<TARGET_FILE_NAME:mujoco_filament> $<TARGET_FILE:${name}>
+      VERBATIM
+    )
   endif()
 endmacro()
 
@@ -614,12 +691,10 @@ if(MUJOCO_PYTHON_BUILD_CORE)
   )
 endif()
 
-# The Filament rendering API binding. It needs the Filament C API library, the
-# Filament engine archives and the source-tree headers under
-# MUJOCO_INCLUDE/mujoco, all of which the Studio platform target carries in its
-# interface (includes, C++20, dependency archives); a Studio SDK is what makes
-# the binding buildable, so key on that target.
-if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco::platform)
+# The Filament rendering API binding. It needs the Filament shared library and
+# the source-tree headers under MUJOCO_INCLUDE/mujoco, carried in
+# mujoco::filament's interface (includes, C++20, libmujoco_filament).
+if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco::filament)
   add_library(_render_filament_header INTERFACE)
   target_sources(
     _render_filament_header
@@ -635,7 +710,7 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco::platform)
     _render_filament_header
     INTERFACE mujoco
               structs_header
-              mujoco::platform
+              mujoco::filament
   )
 
   if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/render_filament_generated.cc.inc)
@@ -680,6 +755,13 @@ set(LIBRARIES_FOR_WHEEL)
 if(MUJOCO_PYTHON_BUILD_CORE)
   list(APPEND LIBRARIES_FOR_WHEEL "$<TARGET_FILE:mujoco>")
 endif()
+if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco_filament)
+  get_target_property(_mj_filament_imported mujoco_filament IMPORTED)
+  get_target_property(_mj_filament_loc mujoco_filament IMPORTED_LOCATION)
+  if(NOT _mj_filament_imported OR _mj_filament_loc)
+    list(APPEND LIBRARIES_FOR_WHEEL "$<TARGET_FILE:mujoco_filament>")
+  endif()
+endif()
 foreach(target IN LISTS MUJOCO_CORE_WHEEL_TARGETS MUJOCO_STUDIO_TARGETS)
   list(APPEND LIBRARIES_FOR_WHEEL "$<TARGET_FILE:${target}>")
 endforeach()
@@ -713,6 +795,9 @@ if(MUJOCO_PYTHON_MAKE_WHEEL)
   endif()
   if(MUJOCO_CORE_WHEEL_TARGETS)
     add_dependencies(wheel ${MUJOCO_CORE_WHEEL_TARGETS})
+  endif()
+  if(MUJOCO_PYTHON_BUILD_STUDIO AND TARGET mujoco_filament AND NOT _mj_filament_imported)
+    add_dependencies(wheel mujoco_filament)
   endif()
   if(MUJOCO_STUDIO_TARGETS)
     add_dependencies(wheel ${MUJOCO_STUDIO_TARGETS})

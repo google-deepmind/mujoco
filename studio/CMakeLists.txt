@@ -129,6 +129,7 @@ target_link_libraries(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
     dear_imgui_stdlib
     implot
     mujoco::filament
+    mujoco::filament_imgui_bridge
     SDL2::SDL2-static
 )
 

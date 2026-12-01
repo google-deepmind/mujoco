@@ -10,6 +10,9 @@ Rendering
 - :ref:`mjrf_createContext` now registers a built-in ``filament:`` :ref:`resource provider<exProvider>` automatically
   when none is registered, so standalone Filament rendering loads its shaders and fallback IBL without requiring
   MuJoCo Studio.
+- Desktop CMake builds and release archives now build ``mujoco_filament`` as a shared library
+  (``libmujoco_filament.{so,dylib}``, ``mujoco_filament.{dll,lib}``) with ``MJRFAPI`` symbol exports in
+  ``mjrfilament.h`` (define ``MJRF_STATIC`` when linking a static ``mujoco_filament`` library).
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

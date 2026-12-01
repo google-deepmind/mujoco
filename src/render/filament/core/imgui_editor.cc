@@ -693,7 +693,16 @@ void DrawLightGui(filament::LightManager& lm,
   }
 }
 
-void DrawSceneEditor(mjrfScene* scene) {
+void DrawSceneEditor(mjrfScene* scene, ImGuiContext* imgui_context,
+                     ImGuiMemAllocFunc alloc_fn, ImGuiMemFreeFunc free_fn,
+                     void* alloc_user_data) {
+  if (imgui_context == nullptr) {
+    return;
+  }
+  if (alloc_fn != nullptr && free_fn != nullptr) {
+    ImGui::SetAllocatorFunctions(alloc_fn, free_fn, alloc_user_data);
+  }
+  ImGui::SetCurrentContext(imgui_context);
   SceneView* scene_view = SceneView::downcast(scene);
   filament::View* view = scene_view->GetDefaultRenderView();
   filament::Engine* engine = scene_view->GetEngine();

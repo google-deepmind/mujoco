@@ -45,6 +45,7 @@ if(EMSCRIPTEN)
       dear_imgui
       implot
       mujoco_filament
+      mujoco::filament_imgui_bridge
       mujoco::mujoco
       mujoco::platform
       mujoco::render_noop

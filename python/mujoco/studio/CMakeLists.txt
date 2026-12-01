@@ -69,10 +69,9 @@ set_target_properties(implot PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/implot"
 )
 
-# Workaround for duplicate symbol error (wp_fractional_scale_manager_v1_interface)
-# when linking both GLFW (via Filament) and SDL2 statically on Linux.
+mujoco_fixup_filament_rpath(_studio)
+
 if(UNIX AND NOT APPLE)
-  target_link_options(_studio PRIVATE "-Wl,--allow-multiple-definition")
   set_property(TARGET _studio APPEND PROPERTY INSTALL_RPATH "$ORIGIN/..")
 endif()
 

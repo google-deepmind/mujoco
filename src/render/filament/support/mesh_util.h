@@ -17,6 +17,7 @@
 
 #include <vector>
 #include <math/vec4.h>
+#include <mujoco/mjexport.h>
 #include <mujoco/mujoco.h>
 #include <mujoco/mjrfilament.h>
 #include "render/filament/support/mjrf_ptr.h"
@@ -30,29 +31,31 @@ struct FlexMeshSlice {
 };
 
 // Calculates the per-material vertex buffer slices for a flex mesh.
-std::vector<FlexMeshSlice> CalculateFlexMeshSlices(const mjModel* model,
-                                                   int flex_id);
+MJRFAPI std::vector<FlexMeshSlice> CalculateFlexMeshSlices(const mjModel* model,
+                                                           int flex_id);
 
 // Creates a mjrfMesh for the given flex object.
-UniquePtr<mjrfMesh> CreateFlexMesh(mjrfContext* ctx, const mjModel* model,
-                                   const mjData* data, int flex_id);
+MJRFAPI UniquePtr<mjrfMesh> CreateFlexMesh(mjrfContext* ctx,
+                                           const mjModel* model,
+                                           const mjData* data, int flex_id);
 
 // Creates a mjrfMesh for the given skin object.
-UniquePtr<mjrfMesh> CreateSkinMesh(mjrfContext* ctx, const mjModel* model,
-                                   const mjData* data, int skin_id);
+MJRFAPI UniquePtr<mjrfMesh> CreateSkinMesh(mjrfContext* ctx,
+                                           const mjModel* model,
+                                           const mjData* data, int skin_id);
 
 // Creates a two-sided mjrfMesh for a flat annulus in the z = 0 plane, facing
 // both +z and -z, with an outer radius of 1 and the given inner radius in
 // [0, 1); an inner radius of 0 gives a solid disc.
-UniquePtr<mjrfMesh> CreateDiscMesh(mjrfContext* ctx, float inner_radius,
-                                   int nslice, int nquad);
+MJRFAPI UniquePtr<mjrfMesh> CreateDiscMesh(mjrfContext* ctx, float inner_radius,
+                                           int nslice, int nquad);
 
 // Populates the set of points that define the given tendon. Points are
 // added in pairs, representing the start and end of a segment of the tendon.
 // The w-component of the point stores the width/radius of the tendon.
-void GatherSpatialTendonPoints(const mjModel* model, const mjData* data,
-                               int tendon_id,
-                               std::vector<filament::math::float4>& points);
+MJRFAPI void GatherSpatialTendonPoints(
+    const mjModel* model, const mjData* data, int tendon_id,
+    std::vector<filament::math::float4>& points);
 
 }  // namespace mujoco
 

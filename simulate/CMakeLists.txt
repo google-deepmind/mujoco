@@ -196,6 +196,10 @@ if(SIMULATE_BUILD_EXECUTABLE)
       )
     endmacro()
 
+    if(TARGET mujoco_filament)
+      add_dependencies(simulate mujoco_filament)
+    endif()
+
     # Embed mujoco.framework inside the App bundle ane move the icon file over too.
     add_custom_command(
       TARGET simulate

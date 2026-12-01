@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 
+#include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjrender.h>
 #include <mujoco/mjtype.h>
@@ -54,16 +55,16 @@ typedef struct mjrfContextConfig_ {
 } mjrfContextConfig;
 
 // Initializes the mjrfContextConfig to default values.
-void mjrf_defaultContextConfig(mjrfContextConfig* config);
+MJRFAPI void mjrf_defaultContextConfig(mjrfContextConfig* config);
 
 // Creates a filament rendering context.
-mjrfContext* mjrf_createContext(const mjrfContextConfig* config);
+MJRFAPI mjrfContext* mjrf_createContext(const mjrfContextConfig* config);
 
 // Destroys the filament rendering context.
-void mjrf_destroyContext(mjrfContext* ctx);
+MJRFAPI void mjrf_destroyContext(mjrfContext* ctx);
 
 // Gets active renderer information for the given filament context.
-void mjrf_getRendererInfo(mjrfContext* ctx, mjrRendererInfo* info);
+MJRFAPI void mjrf_getRendererInfo(mjrfContext* ctx, mjrRendererInfo* info);
 
 // High-level control for how to draw objects in the scene.
 typedef enum mjrDrawMode_ {
@@ -119,7 +120,7 @@ typedef struct mjrfShadowOpts_ {
 } mjrfShadowOpts;
 
 // Initializes the mjrfShadowOpts to default values.
-void mjrf_defaultShadowOpts(mjrfShadowOpts* opts);
+MJRFAPI void mjrf_defaultShadowOpts(mjrfShadowOpts* opts);
 
 // Rendering options for how material properties are interpreted.
 typedef struct mjrfMaterialOpts_ {
@@ -128,7 +129,7 @@ typedef struct mjrfMaterialOpts_ {
 } mjrfMaterialOpts;
 
 // Initializes the mjrfMaterialOpts to default values.
-void mjrf_defaultMaterialOpts(mjrfMaterialOpts* opts);
+MJRFAPI void mjrf_defaultMaterialOpts(mjrfMaterialOpts* opts);
 
 // Rendering options that adds an additional "headlight" to the scene.
 typedef struct mjrfHeadlightOpts_ {
@@ -137,7 +138,7 @@ typedef struct mjrfHeadlightOpts_ {
 } mjrfHeadlightOpts;
 
 // Initializes the mjrfHeadlightOpts to default values.
-void mjrf_defaultHeadlightOpts(mjrfHeadlightOpts* opts);
+MJRFAPI void mjrf_defaultHeadlightOpts(mjrfHeadlightOpts* opts);
 
 // Rendering options for skybox.
 typedef struct mjrfSkyboxOpts_ {
@@ -145,7 +146,7 @@ typedef struct mjrfSkyboxOpts_ {
 } mjrfSkyboxOpts;
 
 // Initializes the mjrfSkyboxOpts to default values.
-void mjrf_defaultSkyboxOpts(mjrfSkyboxOpts* opts);
+MJRFAPI void mjrf_defaultSkyboxOpts(mjrfSkyboxOpts* opts);
 
 // Rendering options for haze effects.
 typedef struct mjrfHazeOpts_ {
@@ -156,7 +157,7 @@ typedef struct mjrfHazeOpts_ {
 } mjrfHazeOpts;
 
 // Initializes the mjrfHazeOpts to default values.
-void mjrf_defaultHazeOpts(mjrfHazeOpts* opts);
+MJRFAPI void mjrf_defaultHazeOpts(mjrfHazeOpts* opts);
 
 // Rendering options for fog effects.
 typedef struct mjrfFogOpts_ {
@@ -171,7 +172,7 @@ typedef struct mjrfFogOpts_ {
 } mjrfFogOpts;
 
 // Initializes the mjrfFogOpts to default values.
-void mjrf_defaultFogOpts(mjrfFogOpts* opts);
+MJRFAPI void mjrf_defaultFogOpts(mjrfFogOpts* opts);
 
 // Rendering options for bloom effects.
 typedef struct mjrfBloomOpts_ {
@@ -184,7 +185,7 @@ typedef struct mjrfBloomOpts_ {
 } mjrfBloomOpts;
 
 // Initializes the mjrfBloomOpts to default values.
-void mjrf_defaultBloomOpts(mjrfBloomOpts* opts);
+MJRFAPI void mjrf_defaultBloomOpts(mjrfBloomOpts* opts);
 
 // Rendering options for vignette effects.
 typedef struct mjrfVignetteOpts_ {
@@ -196,7 +197,7 @@ typedef struct mjrfVignetteOpts_ {
 } mjrfVignetteOpts;
 
 // Initializes the mjrfVignetteOpts to default values.
-void mjrf_defaultVignetteOpts(mjrfVignetteOpts* opts);
+MJRFAPI void mjrf_defaultVignetteOpts(mjrfVignetteOpts* opts);
 
 // Rendering options for controlling reflections.
 typedef struct mjrfReflectionOpts_ {
@@ -204,7 +205,7 @@ typedef struct mjrfReflectionOpts_ {
 } mjrfReflectionOpts;
 
 // Initializes the mjrfReflectionOpts to default values.
-void mjrf_defaultReflectionOpts(mjrfReflectionOpts* opts);
+MJRFAPI void mjrf_defaultReflectionOpts(mjrfReflectionOpts* opts);
 
 // Rendering options for depth of field effects.
 typedef struct mjrfDepthOfFieldOpts_ {
@@ -216,7 +217,7 @@ typedef struct mjrfDepthOfFieldOpts_ {
 } mjrfDepthOfFieldOpts;
 
 // Initializes the mjrfDepthOfFieldOpts to default values.
-void mjrf_defaultDepthOfFieldOpts(mjrfDepthOfFieldOpts* opts);
+MJRFAPI void mjrf_defaultDepthOfFieldOpts(mjrfDepthOfFieldOpts* opts);
 
 // Rendering options for dithering effects.
 typedef struct mjrfDitheringOpts_ {
@@ -224,7 +225,7 @@ typedef struct mjrfDitheringOpts_ {
 } mjrfDitheringOpts;
 
 // Initializes the mjrfDitheringOpts to default values.
-void mjrf_defaultDitheringOpts(mjrfDitheringOpts* opts);
+MJRFAPI void mjrf_defaultDitheringOpts(mjrfDitheringOpts* opts);
 
 // Rendering options for color grading.
 typedef struct mjrfColorGradingOpts_ {
@@ -253,7 +254,7 @@ typedef struct mjrfColorGradingOpts_ {
 } mjrfColorGradingOpts;
 
 // Initializes the mjrfColorGradingOpts to default values.
-void mjrf_defaultColorGradingOpts(mjrfColorGradingOpts* opts);
+MJRFAPI void mjrf_defaultColorGradingOpts(mjrfColorGradingOpts* opts);
 
 // Rendering options for antialiasing.
 typedef struct mjrfAntialiasingOpts_ {
@@ -263,7 +264,7 @@ typedef struct mjrfAntialiasingOpts_ {
 } mjrfAntialiasingOpts;
 
 // Initializes the mjrfAntialiasingOpts to default values.
-void mjrf_defaultAntialiasingOpts(mjrfAntialiasingOpts* opts);
+MJRFAPI void mjrf_defaultAntialiasingOpts(mjrfAntialiasingOpts* opts);
 
 // Rendering options for ambient occlusion.
 typedef struct mjrfAmbientOcclusionOpts_ {
@@ -279,7 +280,7 @@ typedef struct mjrfAmbientOcclusionOpts_ {
 } mjrfAmbientOcclusionOpts;
 
 // Initializes the mjrfAmbientOcclusionOpts to default values.
-void mjrf_defaultAmbientOcclusionOpts(mjrfAmbientOcclusionOpts* opts);
+MJRFAPI void mjrf_defaultAmbientOcclusionOpts(mjrfAmbientOcclusionOpts* opts);
 
 // Rendering options associated with a single rendering operation.
 typedef struct mjrfRenderOpts_ {
@@ -301,10 +302,10 @@ typedef struct mjrfRenderOpts_ {
 } mjrfRenderOpts;
 
 // Initializes the mjrfRenderOpts to default values.
-void mjrf_defaultRenderOpts(mjrfRenderOpts* opts);
+MJRFAPI void mjrf_defaultRenderOpts(mjrfRenderOpts* opts);
 
 // Configures the rendering options based on the parameters in an mjModel.
-void mjrf_modelRenderOpts(mjrfRenderOpts* opts, const mjModel* model);
+MJRFAPI void mjrf_modelRenderOpts(mjrfRenderOpts* opts, const mjModel* model);
 
 // A single rendering operation.
 typedef struct mjrfRenderRequest_ {
@@ -328,7 +329,7 @@ typedef struct mjrfRenderRequest_ {
 } mjrfRenderRequest;
 
 // Initializes the mjrfRenderRequest to default values.
-void mjrf_defaultRenderRequest(mjrfRenderRequest* request);
+MJRFAPI void mjrf_defaultRenderRequest(mjrfRenderRequest* request);
 
 // A single pixel read operation.
 typedef struct mjrfReadPixelsRequest_ {
@@ -340,7 +341,7 @@ typedef struct mjrfReadPixelsRequest_ {
 } mjrfReadRequest;
 
 // Initializes the mjrfReadRequest to default values.
-void mjrf_defaultReadRequest(mjrfReadRequest* request);
+MJRFAPI void mjrf_defaultReadRequest(mjrfReadRequest* request);
 
 // Unique handle assigned to each render request; used to block until request is completed or query
 // the status of the request.
@@ -354,18 +355,18 @@ typedef uint64_t mjrfFrameHandle;
 //
 // Callbacks will be invoked from within this function, though there is no guarantee on which
 // invocation of this function it will be done.
-mjrfFrameHandle mjrf_render(mjrfContext* ctx, const mjrfRenderRequest* req, int nreq,
-                            const mjrfReadRequest* read_req, int nread_req);
+MJRFAPI mjrfFrameHandle mjrf_render(mjrfContext* ctx, const mjrfRenderRequest* req, int nreq,
+                                    const mjrfReadRequest* read_req, int nread_req);
 
 // Waits for all rendering operations to complete for the given frame handle, triggering any
 // callbacks as needed.
-void mjrf_waitForFrame(mjrfContext* ctx, mjrfFrameHandle frame);
+MJRFAPI void mjrf_waitForFrame(mjrfContext* ctx, mjrfFrameHandle frame);
 
 // Flushes pending operations to the rendering backend and invokes any completed callbacks.
-void mjrf_flush(mjrfContext* ctx);
+MJRFAPI void mjrf_flush(mjrfContext* ctx);
 
 // Sets the clear color for the renderer.
-void mjrf_setClearColor(mjrfContext* ctx, const float color[3]);
+MJRFAPI void mjrf_setClearColor(mjrfContext* ctx, const float color[3]);
 
 // Information for a single frame of rendering.
 typedef struct mjrfFrameStats_ {
@@ -373,10 +374,10 @@ typedef struct mjrfFrameStats_ {
 } mjrfFrameStats;
 
 // Initializes the mjrFrameStats to default values.
-void mjrf_defaultFrameStats(mjrfFrameStats* stats);
+MJRFAPI void mjrf_defaultFrameStats(mjrfFrameStats* stats);
 
 // Returns the stats for the given frame but updating the given `stats_out`.
-void mjrf_getFrameStats(mjrfContext* ctx, mjrfFrameHandle frame, mjrfFrameStats* stats_out);
+MJRFAPI void mjrf_getFrameStats(mjrfContext* ctx, mjrfFrameHandle frame, mjrfFrameStats* stats_out);
 
 // Parameters for creating a texture (mjrfTexture).
 typedef struct mjrfTextureConfig_ {
@@ -388,14 +389,14 @@ typedef struct mjrfTextureConfig_ {
 } mjrfTextureConfig;
 
 // Initializes the mjrfTextureConfig to default values.
-void mjrf_defaultTextureConfig(mjrfTextureConfig* config);
+MJRFAPI void mjrf_defaultTextureConfig(mjrfTextureConfig* config);
 
 // Creates a filament texture. Note that the texture will not be created on the GPU until
 // `mjrf_uploadTexture()` is called.
-mjrfTexture* mjrf_createTexture(mjrfContext* ctx, const mjrfTextureConfig* config);
+MJRFAPI mjrfTexture* mjrf_createTexture(mjrfContext* ctx, const mjrfTextureConfig* config);
 
 // Destroys the texture.
-void mjrf_destroyTexture(mjrfTexture* texture);
+MJRFAPI void mjrf_destroyTexture(mjrfTexture* texture);
 
 // Binary data payload for an mjrfTexture.
 typedef struct mjrfTextureData_ {
@@ -406,20 +407,20 @@ typedef struct mjrfTextureData_ {
 } mjrfTextureData;
 
 // Initializes the mjrfTextureData to default values.
-void mjrf_defaultTextureData(mjrfTextureData* data);
+MJRFAPI void mjrf_defaultTextureData(mjrfTextureData* data);
 
 // Uploads the given texture data to the texture.
-void mjrf_uploadTexture(mjrfTexture* texture, const mjrfTextureData* data);
+MJRFAPI void mjrf_uploadTexture(mjrfTexture* texture, const mjrfTextureData* data);
 
 // Returns the width of the texture.
-int mjrf_getTextureWidth(const mjrfTexture* texture);
+MJRFAPI int mjrf_getTextureWidth(const mjrfTexture* texture);
 
 // Returns the height of the texture.
-int mjrf_getTextureHeight(const mjrfTexture* texture);
+MJRFAPI int mjrf_getTextureHeight(const mjrfTexture* texture);
 
 // Returns the sampler type (mjrSamplerType) used by the texture.
 // [returns: mjrSamplerType]
-int mjrf_getTextureSamplerType(const mjrfTexture* texture);
+MJRFAPI int mjrf_getTextureSamplerType(const mjrfTexture* texture);
 
 // Maximum number of vertex attributes in a mesh.
 enum { mjMAX_VERTEX_ATTRIBUTES = 16 };
@@ -436,13 +437,13 @@ typedef struct mjrfMeshConfig_ {
 } mjrfMeshConfig;
 
 // Initializes the mjrfMeshConfig to default values.
-void mjrf_defaultMeshConfig(mjrfMeshConfig* config);
+MJRFAPI void mjrf_defaultMeshConfig(mjrfMeshConfig* config);
 
 // Creates an empty mesh with the given config.
-mjrfMesh* mjrf_createMesh(mjrfContext* ctx, const mjrfMeshConfig* config);
+MJRFAPI mjrfMesh* mjrf_createMesh(mjrfContext* ctx, const mjrfMeshConfig* config);
 
 // Destroys the mesh.
-void mjrf_destroyMesh(mjrfMesh* mesh);
+MJRFAPI void mjrf_destroyMesh(mjrfMesh* mesh);
 
 // Binary data used for creating a mesh (mjrfMesh).
 typedef struct mjrfMeshData_ {
@@ -458,10 +459,10 @@ typedef struct mjrfMeshData_ {
 } mjrfMeshData;
 
 // Initializes the mjrfMeshData to default values.
-void mjrf_defaultMeshData(mjrfMeshData* data);
+MJRFAPI void mjrf_defaultMeshData(mjrfMeshData* data);
 
 // Uploads the given mesh data to the mesh.
-void mjrf_uploadMesh(mjrfMesh* mesh, const mjrfMeshData* data);
+MJRFAPI void mjrf_uploadMesh(mjrfMesh* mesh, const mjrfMeshData* data);
 
 // Parameters for creating a scene (mjrfScene).
 typedef struct mjrfSceneParams_ {
@@ -469,34 +470,34 @@ typedef struct mjrfSceneParams_ {
 } mjrfSceneParams;
 
 // Initializes the mjrfSceneParams to default values.
-void mjrf_defaultSceneParams(mjrfSceneParams* params);
+MJRFAPI void mjrf_defaultSceneParams(mjrfSceneParams* params);
 
 // Creates a scene with the given parameters.
-mjrfScene* mjrf_createScene(mjrfContext* ctx, const mjrfSceneParams* params);
+MJRFAPI mjrfScene* mjrf_createScene(mjrfContext* ctx, const mjrfSceneParams* params);
 
 // Destroys the scene.
-void mjrf_destroyScene(mjrfScene* scene);
+MJRFAPI void mjrf_destroyScene(mjrfScene* scene);
 
 // Adds a light to the scene.
-void mjrf_addSceneLight(mjrfScene* scene, mjrfLight* light);
+MJRFAPI void mjrf_addSceneLight(mjrfScene* scene, mjrfLight* light);
 
 // Removes the light from the scene.
-void mjrf_removeSceneLight(mjrfScene* scene, mjrfLight* light);
+MJRFAPI void mjrf_removeSceneLight(mjrfScene* scene, mjrfLight* light);
 
 // Adds a renderable to the scene.
-void mjrf_addSceneRenderable(mjrfScene* scene, mjrfRenderable* renderable);
+MJRFAPI void mjrf_addSceneRenderable(mjrfScene* scene, mjrfRenderable* renderable);
 
 // Removes the renderable from the scene.
-void mjrf_removeSceneRenderable(mjrfScene* scene, mjrfRenderable* renderable);
+MJRFAPI void mjrf_removeSceneRenderable(mjrfScene* scene, mjrfRenderable* renderable);
 
 // Sets the skybox (cube texture) for the scene.
-void mjrf_setSceneSkybox(mjrfScene* scene, const mjrfTexture* texture);
+MJRFAPI void mjrf_setSceneSkybox(mjrfScene* scene, const mjrfTexture* texture);
 
 // Configures the scene based on the parameters in an mjModel.
-void mjrf_configureSceneFromModel(mjrfScene* scene, const mjModel* model);
+MJRFAPI void mjrf_configureSceneFromModel(mjrfScene* scene, const mjModel* model);
 
 // Sets the number of multi-sample anti-aliasing samples; values <= 1 disable MSAA.
-void mjrf_setSceneMsaa(mjrfScene* scene, int samples);
+MJRFAPI void mjrf_setSceneMsaa(mjrfScene* scene, int samples);
 
 // Parameters for creating a light (mjrfLight).
 typedef struct mjrfLightParams_ {
@@ -514,46 +515,46 @@ typedef struct mjrfLightParams_ {
 } mjrfLightParams;
 
 // Initializes the mjrfLightParams to default values.
-void mjrf_defaultLightParams(mjrfLightParams* params);
+MJRFAPI void mjrf_defaultLightParams(mjrfLightParams* params);
 
 // Creates a light for the filament renderer.
-mjrfLight* mjrf_createLight(mjrfContext* ctx, const mjrfLightParams* params);
+MJRFAPI mjrfLight* mjrf_createLight(mjrfContext* ctx, const mjrfLightParams* params);
 
 // Destroys the light.
-void mjrf_destroyLight(mjrfLight* light);
+MJRFAPI void mjrf_destroyLight(mjrfLight* light);
 
 // Activates or deactivates the light.
-void mjrf_setLightActive(mjrfLight* light, mjtBool active);
+MJRFAPI void mjrf_setLightActive(mjrfLight* light, mjtBool active);
 
 // Enables or disables whether or not the light casts shadows.
-void mjrf_setLightCastShadow(mjrfLight* light, mjtBool enabled);
+MJRFAPI void mjrf_setLightCastShadow(mjrfLight* light, mjtBool enabled);
 
 // Sets the RGB color of the light.
-void mjrf_setLightColor(mjrfLight* light, const float color[3]);
+MJRFAPI void mjrf_setLightColor(mjrfLight* light, const float color[3]);
 
 // Sets the intensity of the light, in candela.
-void mjrf_setLightIntensity(mjrfLight* light, float intensity);
+MJRFAPI void mjrf_setLightIntensity(mjrfLight* light, float intensity);
 
 // Sets the effective range of the light, in meters.
-void mjrf_setLightRange(mjrfLight* light, float range);
+MJRFAPI void mjrf_setLightRange(mjrfLight* light, float range);
 
 // Sets the cutoff angle of the light, in degrees. Only used for spot lights.
-void mjrf_setLightCutoff(mjrfLight* light, float cutoff);
+MJRFAPI void mjrf_setLightCutoff(mjrfLight* light, float cutoff);
 
 // Sets the softness of the light, in the range [0, 1]. Only used for spot lights.
-void mjrf_setLightSoftness(mjrfLight* light, float softness);
+MJRFAPI void mjrf_setLightSoftness(mjrfLight* light, float softness);
 
 // Sets the radius of the light bulb.
-void mjrf_setLightBulbRadius(mjrfLight* light, float radius);
+MJRFAPI void mjrf_setLightBulbRadius(mjrfLight* light, float radius);
 
 // Sets the resolution of the light's shadow map, in texels.
-void mjrf_setLightShadowMapSize(mjrfLight* light, int map_size);
+MJRFAPI void mjrf_setLightShadowMapSize(mjrfLight* light, int map_size);
 
 // Sets the position and direction of the light.
-void mjrf_setLightPose(mjrfLight* light, const float position[3], const float direction[3]);
+MJRFAPI void mjrf_setLightPose(mjrfLight* light, const float position[3], const float direction[3]);
 
 // Returns the type of the light (mjrLightType).
-int mjrf_getLightType(const mjrfLight* light);
+MJRFAPI int mjrf_getLightType(const mjrfLight* light);
 
 // Material properties for a renderable (mjrfRenderable).
 typedef struct mjrfMaterial_ {
@@ -587,7 +588,7 @@ typedef struct mjrfMaterial_ {
 } mjrfMaterial;
 
 // Initializes the mjrfMaterial to default values.
-void mjrf_defaultMaterial(mjrfMaterial* material);
+MJRFAPI void mjrf_defaultMaterial(mjrfMaterial* material);
 
 // Parameters for creating a renderable (mjrfRenderable).
 typedef struct mjrfRenderableParams_ {
@@ -597,42 +598,42 @@ typedef struct mjrfRenderableParams_ {
 } mjrfRenderableParams;
 
 // Initializes the mjrfRenderableParams to default values.
-void mjrf_defaultRenderableParams(mjrfRenderableParams* params);
+MJRFAPI void mjrf_defaultRenderableParams(mjrfRenderableParams* params);
 
 // Creates a renderable with the given parameters.
-mjrfRenderable* mjrf_createRenderable(mjrfContext* ctx, const mjrfRenderableParams* params);
+MJRFAPI mjrfRenderable* mjrf_createRenderable(mjrfContext* ctx, const mjrfRenderableParams* params);
 
 // Destroys the renderable.
-void mjrf_destroyRenderable(mjrfRenderable* renderable);
+MJRFAPI void mjrf_destroyRenderable(mjrfRenderable* renderable);
 
 // Sets the mesh of the renderable.
-void mjrf_setRenderableMesh(mjrfRenderable* renderable, const mjrfMesh* mesh, int elem_offset,
-                            int elem_count);
+MJRFAPI void mjrf_setRenderableMesh(mjrfRenderable* renderable, const mjrfMesh* mesh,
+                                    int elem_offset, int elem_count);
 
 // Sets the mesh of the renderable to a built-in mesh based on the geom type. Note: using the same
 // parameters (nstack, nslice, nquad) will have better performance as the internal mesh data can be
 // shared across renderables.
 // [type: mjtGeom]
-void mjrf_setRenderableGeomMesh(mjrfRenderable* renderable, int type, int nstack, int nslice,
-                                int nquad);
+MJRFAPI void mjrf_setRenderableGeomMesh(mjrfRenderable* renderable, int type, int nstack,
+                                        int nslice, int nquad);
 
 // Sets the material properties and textures of the renderable.
-void mjrf_setRenderableMaterial(mjrfRenderable* renderable, const mjrfMaterial* material);
+MJRFAPI void mjrf_setRenderableMaterial(mjrfRenderable* renderable, const mjrfMaterial* material);
 
 // Copies the material properties of the renderable into the given mjrfMaterial.
-void mjrf_getRenderableMaterial(mjrfRenderable* renderable, mjrfMaterial* material);
+MJRFAPI void mjrf_getRenderableMaterial(mjrfRenderable* renderable, mjrfMaterial* material);
 
 // Sets the position and rotation of the renderable.
-void mjrf_setRenderablePose(mjrfRenderable* renderable, const float position[3],
-                            const float rotation[9]);
+MJRFAPI void mjrf_setRenderablePose(mjrfRenderable* renderable, const float position[3],
+                                    const float rotation[9]);
 
 // Sets the size of the renderable. Note that, for most renderables, this is equivalent to setting
 // the scale. However, for some geom-based renderables, the size scale is not applied uniformly
 // (e.g. the spherical ends of a capsule are scaled such that they always remain spherical).
-void mjrf_setRenderableSize(mjrfRenderable* renderable, const float size[3]);
+MJRFAPI void mjrf_setRenderableSize(mjrfRenderable* renderable, const float size[3]);
 
 // Enables or disables whether or not the renderable casts shadows.
-void mjrf_setRenderableCastShadow(mjrfRenderable* renderable, mjtBool enabled);
+MJRFAPI void mjrf_setRenderableCastShadow(mjrfRenderable* renderable, mjtBool enabled);
 
 // Parameters for creating a render target (mjrfRenderTarget).
 typedef struct mjrfRenderTargetConfig_ {
@@ -643,16 +644,17 @@ typedef struct mjrfRenderTargetConfig_ {
 } mjrfRenderTargetConfig;
 
 // Initializes the mjrfRenderTargetConfig to default values.
-void mjrf_defaultRenderTargetConfig(mjrfRenderTargetConfig* config);
+MJRFAPI void mjrf_defaultRenderTargetConfig(mjrfRenderTargetConfig* config);
 
 // Creates a render target for the filament renderer.
-mjrfRenderTarget* mjrf_createRenderTarget(mjrfContext* ctx, const mjrfRenderTargetConfig* config);
+MJRFAPI mjrfRenderTarget* mjrf_createRenderTarget(mjrfContext* ctx,
+                                                  const mjrfRenderTargetConfig* config);
 
 // Destroys the render target.
-void mjrf_destroyRenderTarget(mjrfRenderTarget* render_target);
+MJRFAPI void mjrf_destroyRenderTarget(mjrfRenderTarget* render_target);
 
 // Resizes the render target to the given width and height.
-void mjrf_resizeRenderTarget(mjrfRenderTarget* render_target, int width, int height);
+MJRFAPI void mjrf_resizeRenderTarget(mjrfRenderTarget* render_target, int width, int height);
 
 #if defined(__cplusplus)
 }  // extern "C"
