@@ -138,6 +138,7 @@ cc_test(
     data = ["//test/engine/testdata/collision_convex:test_mjcf"],
     deps = [
         "//:mujoco",
+        "//src/engine:ccd_deps",
         "//src/engine:engine_collision_convex",
         "//test:fixture",
         "@googletest//:gtest_main",

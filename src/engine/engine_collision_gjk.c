@@ -388,13 +388,19 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
 }
 
 
+// return 1 if CCD object is a geom or site (which can carry a shape margin)
+static inline int hasShapeMargin(const mjCCDObj* obj) {
+  return obj->geom >= 0 || obj->site >= 0;
+}
+
+
 // compute the support point in obj1 and obj2 for Minkowski difference
 static inline void support(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
                            int* index1, int* index2, mjCCDObj* obj1, mjCCDObj* obj2,
                            const mjtNum dir[3], const mjtNum dir_neg[3]) {
   // obj1
   obj1->support(vert1, obj1, dir);
-  if (obj1->margin > 0 && obj1->geom >= 0) {
+  if (obj1->margin > 0 && hasShapeMargin(obj1)) {
     mjtNum margin = 0.5 * obj1->margin;
     vert1[0] += dir[0] * margin;
     vert1[1] += dir[1] * margin;
@@ -403,7 +409,7 @@ static inline void support(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
 
   // obj2
   obj2->support(vert2, obj2, dir_neg);
-  if (obj2->margin > 0 && obj2->geom >= 0) {
+  if (obj2->margin > 0 && hasShapeMargin(obj2)) {
     mjtNum margin = 0.5 * obj2->margin;
     vert2[0] += dir_neg[0] * margin;
     vert2[1] += dir_neg[1] * margin;
@@ -2773,8 +2779,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
   mjtNum wit_dir[3], normal[3];
 
   // remaining uninflated margins (capsule edges are already inflated via x1/x2)
-  mjtNum margin1 = (obj1->geom >= 0 && obj1->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj1->margin : 0;
-  mjtNum margin2 = (obj2->geom >= 0 && obj2->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj2->margin : 0;
+  mjtNum margin1 = (hasShapeMargin(obj1) && obj1->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj1->margin : 0;
+  mjtNum margin2 = (hasShapeMargin(obj2) && obj2->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj2->margin : 0;
   mjtNum margin = margin1 + margin2;
 
   int nx;
@@ -2853,13 +2859,13 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
   // special handling for sphere, capsule, and margin (shrink to underlying geom)
   if (obj1->geom_type == mjGEOM_SPHERE || obj2->geom_type == mjGEOM_SPHERE ||
       obj1->geom_type == mjGEOM_CAPSULE || obj2->geom_type == mjGEOM_CAPSULE ||
-      (obj1->geom >= 0 && obj2->geom >= 0 && (obj1->margin > 0 || obj2->margin > 0))) {
+      (hasShapeMargin(obj1) && hasShapeMargin(obj2) && (obj1->margin > 0 || obj2->margin > 0))) {
     void (*support1)(mjtNum*, struct _mjCCDObj*, const mjtNum*) = obj1->support;
     void (*support2)(mjtNum*, struct _mjCCDObj*, const mjtNum*) = obj2->support;
     mjtNum full_margin1 = 0, full_margin2 = 0;
     mjtNum margin1 = obj1->margin, margin2 = obj2->margin;
 
-    if (obj1->geom >= 0) {
+    if (hasShapeMargin(obj1)) {
       full_margin1 = 0.5 * margin1;
       obj1->margin = 0;
     }
@@ -2871,7 +2877,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
       obj1->support = mjc_lineSupport;
     }
 
-    if (obj2->geom >= 0) {
+    if (hasShapeMargin(obj2)) {
       full_margin2 = 0.5 * margin2;
       obj2->margin = 0;
     }

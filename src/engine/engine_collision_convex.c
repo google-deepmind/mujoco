@@ -146,6 +146,7 @@ void mjccd_center(const void *obj, ccd_vec3_t *center) {
 // center function for convex collision algorithms
 void mjc_center(mjtNum res[3], const mjCCDObj *obj) {
   int g = obj->geom;
+  int s = obj->site;
   int f = obj->flex;
   int e = obj->elem;
   int v = obj->vert;
@@ -161,8 +162,8 @@ void mjc_center(mjtNum res[3], const mjCCDObj *obj) {
     return;
   }
 
-  // return geom position
-  if (g >= 0) {
+  // return geom or site position
+  if (g >= 0 || s >= 0) {
     mji_copy3(res, obj->pos);
     return;
   }
@@ -555,10 +556,9 @@ void mjccd_support(const void *_obj, const ccd_vec3_t *_dir, ccd_vec3_t *vec) {
   mjCCDObj *obj = (mjCCDObj *)_obj;
   mjtNum *res = vec->v;
   const mjtNum *dir = _dir->v;
-  int g = obj->geom;
 
-  if (g < 0) {
-    int f = obj->flex;
+  int f = obj->flex;
+  if (f >= 0) {
     int dim = obj->data.flex.dim[f];
 
     // flex element
@@ -826,6 +826,7 @@ static void mjc_initCCDObjSupport(mjCCDObj* obj, const mjModel* m, int dataid) {
 // initialize a CCD object
 void mjc_initCCDObj(mjCCDObj* obj, const mjModel* m, const mjData* d, int g, mjtNum margin) {
   obj->geom = g;
+  obj->site = -1;
   obj->margin = margin;
   obj->center = mjc_center;
   obj->vertindex = -1;
@@ -862,6 +863,7 @@ void mjc_initCCDObj(mjCCDObj* obj, const mjModel* m, const mjData* d, int g, mjt
 // initialize a CCD object from a site
 void mjc_initCCDObjSite(mjCCDObj* obj, const mjModel* m, const mjData* d, int s, mjtNum margin) {
   obj->geom = -1;
+  obj->site = s;
   obj->margin = margin;
   obj->center = mjc_center;
   obj->vertindex = -1;

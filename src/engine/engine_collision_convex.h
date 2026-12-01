@@ -38,6 +38,7 @@ extern "C" {
 // internal object type for convex collision detection
 struct _mjCCDObj {
   int geom;
+  int site;
   int geom_type;
   mjtNum size[4];
   mjtNum pos[3];

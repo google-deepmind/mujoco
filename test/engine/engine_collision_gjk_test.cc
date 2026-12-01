@@ -3482,4 +3482,90 @@ TEST_F(MjGjkTest, CylinderOnBoxAtRest) {
   EXPECT_NEAR(data->qacc[0], 0.0, MjTol(1e-12, 1e-5));
 }
 
+TEST_F(MjGjkTest, SiteCcdDistanceAndMargin) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="g_sphere" type="sphere" pos="0 0 0" size="0.2"/>
+      <site name="s_sep" type="sphere" pos="1 0 0" size="0.3"/>
+      <site name="s_overlap" type="box" pos="0.05 0 0" size="0.1 0.1 0.1"/>
+      <site name="s_deep" type="box" pos="0.18 0 0" size="0.1 0.1 0.1"/>
+      <site name="s_box2" type="box" pos="0.37 0 0" size="0.1 0.1 0.1"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, testing::NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int g_sphere = mj_name2id(model.get(), mjOBJ_GEOM, "g_sphere");
+  int s_sep = mj_name2id(model.get(), mjOBJ_SITE, "s_sep");
+  int s_overlap = mj_name2id(model.get(), mjOBJ_SITE, "s_overlap");
+  int s_deep = mj_name2id(model.get(), mjOBJ_SITE, "s_deep");
+  int s_box2 = mj_name2id(model.get(), mjOBJ_SITE, "s_box2");
+
+  mjCCDConfig config;
+  config.max_iterations = model->opt.ccd_iterations;
+  config.tolerance = model->opt.ccd_tolerance;
+  config.max_contacts = 1;
+  config.dist_cutoff = 2.0;
+  config.npolygonmax = model->npolygonmax;
+  config.nmeshdegmax = model->nmeshdegmax;
+  std::vector<uint8_t> buffer(mjc_ccdSize(
+      config.npolygonmax, config.nmeshdegmax, config.max_iterations));
+  config.buffer = buffer.data();
+
+  mjtNum tol = MjTol(1e-14, 1e-6);
+
+  // separated geom vs site (dist = 1.0 - 0.2 - 0.3 = 0.5)
+  mjCCDObj obj1, obj2;
+  mjc_initCCDObj(&obj1, model.get(), data.get(), g_sphere, 0);
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_sep, 0);
+  mjCCDStatus status;
+  mjtNum dist = mjc_ccd(&config, &status, &obj1, &obj2);
+  EXPECT_NEAR(dist, 0.5, tol);
+  EXPECT_NEAR(status.x1[0], 0.2, tol);
+  EXPECT_NEAR(status.x2[0], 0.7, tol);
+
+  // deeply overlapping geom vs site: sphere center (0,0,0) is inside box
+  // [-0.05, 0.15], so shrunk cores overlap and EPA must run (dist = -0.25)
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_overlap, 0);
+  mjCCDStatus overlap_status;
+  dist = mjc_ccd(&config, &overlap_status, &obj1, &obj2);
+  EXPECT_GT(overlap_status.epa_iterations, 0);
+  EXPECT_NEAR(dist, -0.25, MjTol(1e-7, 1e-5));
+
+  // box site vs box site with non-zero margin: core separation is 0.12,
+  // combined margin is 0.20 -> shallow margin-inflated penetration (-0.08)
+  // via the shrink-margin path without invoking EPA
+  mjc_initCCDObjSite(&obj1, model.get(), data.get(), s_overlap, 0.2);
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_box2, 0.2);
+  mjCCDStatus margin_overlap_status;
+  dist = mjc_ccd(&config, &margin_overlap_status, &obj1, &obj2);
+  EXPECT_EQ(margin_overlap_status.epa_iterations, 0);
+  EXPECT_NEAR(dist, -0.08, tol);
+
+  // separated site vs site with non-zero margin (0.55 - 0.1 = 0.45)
+  mjc_initCCDObjSite(&obj1, model.get(), data.get(), s_overlap, 0.1);
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_sep, 0.1);
+  mjCCDStatus margin_sep_status;
+  dist = mjc_ccd(&config, &margin_sep_status, &obj1, &obj2);
+  EXPECT_NEAR(dist, 0.45, tol);
+
+  // deeply overlapping box sites with non-zero margin and max_contacts = 4:
+  // core overlap is 0.07 + combined margin 0.05 = 0.12 -> exercises EPA
+  // support() with site margin > 0 and multicontact() margin inflation
+  config.max_contacts = 4;
+  mjc_initCCDObjSite(&obj1, model.get(), data.get(), s_overlap, 0.05);
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_deep, 0.05);
+  mjCCDStatus deep_margin_status;
+  dist = mjc_ccd(&config, &deep_margin_status, &obj1, &obj2);
+  EXPECT_GT(deep_margin_status.epa_iterations, 0);
+  ASSERT_EQ(deep_margin_status.nx, 4);
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_NEAR(deep_margin_status.dist[i], -0.12, MjTol(1e-7, 1e-5));
+  }
+}
+
 }  // namespace mujoco

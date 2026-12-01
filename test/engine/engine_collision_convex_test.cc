@@ -22,6 +22,7 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <ccd/vec3.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mujoco.h>
 #include "test/fixture.h"
@@ -626,6 +627,42 @@ TEST_F(MjcConvexTest, HillclimbWarmStartMatchesBruteForce) {
     }
     EXPECT_EQ(mju_dot3(res_warm, dir), best_dot);
   }
+}
+
+TEST_F(MjcConvexTest, SiteCCDObjCenterAndSupport) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="sphere_s" type="sphere" pos="1 2 3" size="0.4"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int sphere_s = mj_name2id(model.get(), mjOBJ_SITE, "sphere_s");
+
+  // valid site sets site id, center returns site_xpos, and libccd support works
+  mjCCDObj site_obj;
+  mjc_initCCDObjSite(&site_obj, model.get(), data.get(), sphere_s, 0);
+  EXPECT_EQ(site_obj.geom, -1);
+  EXPECT_EQ(site_obj.site, sphere_s);
+  ASSERT_NE(site_obj.support, nullptr);
+
+  mjtNum center[3];
+  mjc_center(center, &site_obj);
+  EXPECT_MJTNUM_EQ(center[0], 1.0);
+  EXPECT_MJTNUM_EQ(center[1], 2.0);
+  EXPECT_MJTNUM_EQ(center[2], 3.0);
+
+  ccd_vec3_t dir = {{1, 0, 0}};
+  ccd_vec3_t sup;
+  mjccd_support(&site_obj, &dir, &sup);
+  EXPECT_MJTNUM_EQ(sup.v[0], 1.4);
+  EXPECT_MJTNUM_EQ(sup.v[1], 2.0);
+  EXPECT_MJTNUM_EQ(sup.v[2], 3.0);
 }
 
 }  // namespace
