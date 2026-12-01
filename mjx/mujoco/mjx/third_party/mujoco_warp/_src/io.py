@@ -801,8 +801,14 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   if (mjm.opt.enableflags & mujoco.mjtEnableBit.mjENBL_SLEEP) and mjm.opt.solver != mujoco.mjtSolver.mjSOL_NEWTON:
     raise ValueError(f"sleeping requires the Newton solver (got solver={types.SolverType(mjm.opt.solver).name})")
 
+  # TODO(team): support sites in collision sensors once site CCD is implemented.
   collision_sensors = (mujoco.mjtSensor.mjSENS_GEOMDIST, mujoco.mjtSensor.mjSENS_GEOMNORMAL, mujoco.mjtSensor.mjSENS_GEOMFROMTO)
   is_collision_sensor = np.isin(mjm.sensor_type, collision_sensors)
+  if is_collision_sensor.any() and (
+    (mjm.sensor_objtype[is_collision_sensor] == mujoco.mjtObj.mjOBJ_SITE).any()
+    or (mjm.sensor_reftype[is_collision_sensor] == mujoco.mjtObj.mjOBJ_SITE).any()
+  ):
+    raise NotImplementedError("Sites are not supported in collision sensors (distance, normal, fromto).")
 
   def not_implemented(objtype, objid, geomtype):
     if objtype == mujoco.mjtObj.mjOBJ_BODY:

@@ -5,6 +5,11 @@ Changelog
 Upcoming Version (not yet released)
 -----------------------------------
 
+Engine
+^^^^^^
+- Added site support (:at:`site1` / :at:`site2`, :ref:`mjOBJ_SITE<mjtObj>`) to the :ref:`distance<sensor-distance>`,
+  :ref:`normal<sensor-normal>`, and :ref:`fromto<sensor-fromto>` :ref:`collision sensors<collision-sensors>`.
+
 Deformables
 ^^^^^^^^^^^
 - :ref:`Passive<flex-contact-passive>` :ref:`flex<deformable-flex>` contact stiffness is now weighted by rest-state

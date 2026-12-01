@@ -2951,6 +2951,8 @@
             <attribute name="geom2" type="reference" reference_namespace="geom"/>
             <attribute name="body1" type="reference" reference_namespace="body"/>
             <attribute name="body2" type="reference" reference_namespace="body"/>
+            <attribute name="site1" type="reference" reference_namespace="site"/>
+            <attribute name="site2" type="reference" reference_namespace="site"/>
           </attributes>
         </element>
         <element name="normal" repeated="true" namespace="sensor">
@@ -2967,6 +2969,8 @@
             <attribute name="geom2" type="reference" reference_namespace="geom"/>
             <attribute name="body1" type="reference" reference_namespace="body"/>
             <attribute name="body2" type="reference" reference_namespace="body"/>
+            <attribute name="site1" type="reference" reference_namespace="site"/>
+            <attribute name="site2" type="reference" reference_namespace="site"/>
           </attributes>
         </element>
         <element name="fromto" repeated="true" namespace="sensor">
@@ -2983,6 +2987,8 @@
             <attribute name="geom2" type="reference" reference_namespace="geom"/>
             <attribute name="body1" type="reference" reference_namespace="body"/>
             <attribute name="body2" type="reference" reference_namespace="body"/>
+            <attribute name="site1" type="reference" reference_namespace="site"/>
+            <attribute name="site2" type="reference" reference_namespace="site"/>
           </attributes>
         </element>
         <element name="contact" repeated="true" namespace="sensor">

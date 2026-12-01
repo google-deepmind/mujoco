@@ -2756,5 +2756,264 @@ TEST_F(SensorTest, EnergyPosIncludesSleepingSprings) {
   EXPECT_NEAR(d->energy[0], 5.0, MjTol(1e-7, 1e-4));
 }
 
+TEST_F(SensorTest, SiteDistanceNormalFromto) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="unit_box" vertex="0 0 0  0.2 0 0  0 0.2 0  0.2 0.2 0
+                                    0 0 0.2  0.2 0 0.2  0 0.2 0.2  0.2 0.2 0.2"/>
+    </asset>
+    <worldbody>
+      <geom name="plane" type="plane" size="1 1 1"/>
+      <geom name="sphere_g" type="sphere" pos="0 0 1" size="0.2"/>
+      <site name="sphere_s" type="sphere" pos="1 0 1" size="0.3"/>
+      <site name="box_s" type="box" pos="0.15 0 1" size="0.1 0.1 0.1"/>
+      <site name="mesh_s" type="mesh" mesh="unit_box" pos="0 2 0"/>
+      <geom name="near_mesh" type="sphere" pos="0.1 2.4 0.1" size="0.1"/>
+      <site name="pen_plane_s" type="sphere" pos="0 -2 0.1" size="0.25"/>
+      <body name="pair_body" pos="0 0 1">
+        <geom name="far_g" type="sphere" pos="-2 0 0" size="0.1"/>
+        <geom name="close_g" type="sphere" pos="0.4 0 0" size="0.1"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <!-- separated geom-site and site-geom -->
+      <distance name="d_gs" geom1="sphere_g" site2="sphere_s" cutoff="2"/>
+      <normal   name="n_gs" geom1="sphere_g" site2="sphere_s" cutoff="2"/>
+      <fromto   name="f_gs" geom1="sphere_g" site2="sphere_s" cutoff="2"/>
+      <distance name="d_sg" site1="sphere_s" geom2="sphere_g" cutoff="2"/>
+      <normal   name="n_sg" site1="sphere_s" geom2="sphere_g" cutoff="2"/>
+      <!-- overlapping geom-site with cutoff=0 (reports negative penetration) -->
+      <distance name="d_overlap" geom1="sphere_g" site2="box_s" cutoff="0"/>
+      <normal   name="n_overlap" geom1="sphere_g" site2="box_s" cutoff="0"/>
+      <!-- separated beyond cutoff -->
+      <distance name="d_far" geom1="sphere_g" site2="sphere_s" cutoff="0.2"/>
+      <normal   name="n_far" geom1="sphere_g" site2="sphere_s" cutoff="0.2"/>
+      <fromto   name="f_far" geom1="sphere_g" site2="sphere_s" cutoff="0.2"/>
+      <!-- body-site picks closest geom in body -->
+      <distance name="d_bs" body1="pair_body" site2="sphere_s" cutoff="2"/>
+      <!-- site-site -->
+      <distance name="d_ss" site1="box_s" site2="sphere_s" cutoff="2"/>
+      <!-- geom vs mesh site (mesh vertices span [0, 0.2]^3 -> y in [2.0, 2.2]) -->
+      <distance name="d_mesh" geom1="near_mesh" site2="mesh_s" cutoff="2"/>
+      <fromto   name="f_mesh" geom1="near_mesh" site2="mesh_s" cutoff="2"/>
+      <!-- plane vs separated site (both orders) -->
+      <distance name="d_ps" geom1="plane" site2="sphere_s" cutoff="2"/>
+      <normal   name="n_ps" geom1="plane" site2="sphere_s" cutoff="2"/>
+      <fromto   name="f_ps" geom1="plane" site2="sphere_s" cutoff="2"/>
+      <distance name="d_sp" site1="sphere_s" geom2="plane" cutoff="2"/>
+      <normal   name="n_sp" site1="sphere_s" geom2="plane" cutoff="2"/>
+      <!-- plane vs penetrating site (dist = -0.15) -->
+      <distance name="d_ps_pen" geom1="plane" site2="pen_plane_s" cutoff="0"/>
+      <normal   name="n_ps_pen" geom1="plane" site2="pen_plane_s" cutoff="0"/>
+      <fromto   name="f_ps_pen" geom1="plane" site2="pen_plane_s" cutoff="0"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model_ptr = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model_ptr.get(), NotNull()) << error;
+  MjDataPtr data_ptr = MakeData(model_ptr);
+  mjModel* m = model_ptr.get();
+  mjData* d = data_ptr.get();
+  mj_forward(m, d);
+
+  auto by_name = [&](const char* name) {
+    int id = mj_name2id(m, mjOBJ_SENSOR, name);
+    EXPECT_GE(id, 0) << name;
+    return GetSensor(m, d, id);
+  };
+
+  mjtNum tol = MjTol(1e-6, 1e-4);
+  // sphere_g (x=0, r=0.2) to sphere_s (x=1, r=0.3): dist = 0.5
+  EXPECT_NEAR(by_name("d_gs")[0], 0.5, tol);
+  EXPECT_THAT(by_name("n_gs"),
+              Pointwise(MjNear(1e-6, 1e-4), vector<mjtNum>{1, 0, 0}));
+  EXPECT_THAT(by_name("f_gs"), Pointwise(MjNear(1e-6, 1e-4),
+                                         vector<mjtNum>{0.2, 0, 1, 0.7, 0, 1}));
+  EXPECT_NEAR(by_name("d_sg")[0], 0.5, tol);
+  EXPECT_THAT(by_name("n_sg"),
+              Pointwise(MjNear(1e-6, 1e-4), vector<mjtNum>{-1, 0, 0}));
+
+  // sphere_g (x in [-0.2, 0.2]) vs box_s (x in [0.05, 0.25]): -0.15
+  EXPECT_NEAR(by_name("d_overlap")[0], -0.15, tol);
+  EXPECT_THAT(by_name("n_overlap"),
+              Pointwise(MjNear(1e-6, 1e-4), vector<mjtNum>{-1, 0, 0}));
+
+  // separated beyond cutoff=0.2
+  EXPECT_NEAR(by_name("d_far")[0], 0.2, tol);
+  EXPECT_THAT(by_name("n_far"),
+              Pointwise(MjNear(1e-6, 1e-4), vector<mjtNum>{0, 0, 0}));
+  EXPECT_THAT(by_name("f_far"),
+              Pointwise(MjNear(1e-6, 1e-4), vector<mjtNum>{0, 0, 0, 0, 0, 0}));
+
+  // pair_body close_g (x=0.4, r=0.1) to sphere_s (x=1.0, r=0.3): dist = 0.2
+  EXPECT_NEAR(by_name("d_bs")[0], 0.2, tol);
+
+  // box_s (x_max=0.25) to sphere_s (x_min=0.7): dist = 0.45
+  EXPECT_NEAR(by_name("d_ss")[0], 0.45, tol);
+
+  // near_mesh (y=2.4, r=0.1 -> y_min=2.3) to mesh_s (y_max=2.2): dist = 0.1
+  EXPECT_NEAR(by_name("d_mesh")[0], 0.1, tol);
+  EXPECT_THAT(by_name("f_mesh"),
+              Pointwise(MjNear(1e-5, 1e-4),
+                        vector<mjtNum>{0.1, 2.3, 0.1, 0.1, 2.2, 0.1}));
+
+  // plane (z=0) to sphere_s (z=1, r=0.3): dist = 0.7
+  EXPECT_NEAR(by_name("d_ps")[0], 0.7, tol);
+  EXPECT_THAT(by_name("n_ps"),
+              Pointwise(MjNear(1e-6, 1e-4), vector<mjtNum>{0, 0, 1}));
+  EXPECT_THAT(by_name("f_ps"), Pointwise(MjNear(1e-6, 1e-4),
+                                         vector<mjtNum>{1, 0, 0, 1, 0, 0.7}));
+  EXPECT_NEAR(by_name("d_sp")[0], 0.7, tol);
+  EXPECT_THAT(by_name("n_sp"),
+              Pointwise(MjNear(1e-6, 1e-4), vector<mjtNum>{0, 0, -1}));
+
+  // plane (z=0) to pen_plane_s (z=0.1, r=0.25 -> z_min=-0.15): dist = -0.15
+  EXPECT_NEAR(by_name("d_ps_pen")[0], -0.15, tol);
+  EXPECT_THAT(by_name("n_ps_pen"),
+              Pointwise(MjNear(1e-6, 1e-4), vector<mjtNum>{0, 0, -1}));
+  EXPECT_THAT(
+      by_name("f_ps_pen"),
+      Pointwise(MjNear(1e-6, 1e-4), vector<mjtNum>{0, -2, 0, 0, -2, -0.15}));
+
+  // XML write/read round-trip preserves site1/site2 attributes and readings
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error, sizeof(error));
+  ASSERT_THAT(spec, NotNull()) << error;
+  mjModel* compiled = mj_compile(spec, nullptr);
+  ASSERT_THAT(compiled, NotNull()) << mjs_getError(spec);
+  int xml_size = mj_saveXMLString(spec, nullptr, 0, error, sizeof(error));
+  ASSERT_GT(xml_size, 0) << error;
+  string saved(xml_size + 1, '\0');
+  ASSERT_GE(
+      mj_saveXMLString(spec, saved.data(), saved.size(), error, sizeof(error)),
+      0)
+      << error;
+  mj_deleteModel(compiled);
+  mj_deleteSpec(spec);
+
+  MjModelPtr reloaded =
+      LoadModelFromString(saved.c_str(), error, sizeof(error));
+  ASSERT_THAT(reloaded.get(), NotNull()) << error;
+  MjDataPtr reloaded_data = MakeData(reloaded);
+  mj_forward(reloaded.get(), reloaded_data.get());
+  EXPECT_EQ(reloaded->nsensordata, m->nsensordata);
+  for (int i = 0; i < m->nsensordata; ++i) {
+    EXPECT_NEAR(reloaded_data->sensordata[i], d->sensordata[i], tol);
+  }
+}
+
+TEST_F(SensorTest, BadSiteDistanceSensor) {
+  static constexpr char same_site_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="s1" size="0.1"/>
+    </worldbody>
+    <sensor>
+      <distance site1="s1" site2="s1"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  EXPECT_THAT(LoadModelFromString(same_site_xml, error, sizeof(error)),
+              IsNull());
+  EXPECT_THAT(error, HasSubstr("must be different"));
+
+  static constexpr char duplicate_attr_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="g1" size="0.1"/>
+      <site name="s1" size="0.1"/>
+      <site name="s2" size="0.1"/>
+    </worldbody>
+    <sensor>
+      <distance geom1="g1" site1="s1" site2="s2"/>
+    </sensor>
+  </mujoco>
+  )";
+  EXPECT_THAT(LoadModelFromString(duplicate_attr_xml, error, sizeof(error)),
+              IsNull());
+
+  // SDF geom paired with a site is rejected at compile time
+  static constexpr char sdf_geom_xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="m" builtin="sphere" params="0"/>
+    </asset>
+    <worldbody>
+      <geom name="sdf_g" type="sdf" mesh="m"/>
+      <site name="s1" size="0.1"/>
+    </worldbody>
+    <sensor>
+      <distance geom1="sdf_g" site2="s1"/>
+    </sensor>
+  </mujoco>
+  )";
+  EXPECT_THAT(LoadModelFromString(sdf_geom_xml, error, sizeof(error)),
+              IsNull());
+  EXPECT_THAT(error, HasSubstr("SDF"));
+
+  // body containing an SDF geom paired with a site is rejected
+  static constexpr char sdf_body_xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="m" builtin="sphere" params="0"/>
+    </asset>
+    <worldbody>
+      <body name="b1">
+        <geom name="sdf_g" type="sdf" mesh="m"/>
+      </body>
+      <site name="s1" size="0.1"/>
+    </worldbody>
+    <sensor>
+      <distance body1="b1" site2="s1"/>
+    </sensor>
+  </mujoco>
+  )";
+  EXPECT_THAT(LoadModelFromString(sdf_body_xml, error, sizeof(error)),
+              IsNull());
+  EXPECT_THAT(error, HasSubstr("SDF"));
+
+  // body containing an hfield geom paired with a site is rejected
+  static constexpr char hfield_body_xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <body name="b1">
+        <geom name="hf_g" type="hfield" hfield="hf"/>
+      </body>
+      <site name="s1" size="0.1"/>
+    </worldbody>
+    <sensor>
+      <distance body1="b1" site2="s1"/>
+    </sensor>
+  </mujoco>
+  )";
+  EXPECT_THAT(LoadModelFromString(hfield_body_xml, error, sizeof(error)),
+              IsNull());
+  EXPECT_THAT(error, HasSubstr("height fields"));
+
+  // non-compact-convex site (e.g. type=mjGEOM_SDF via mjSpec) is rejected
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  mjsSite* bad_site = mjs_addSite(world, nullptr);
+  mjs_setName(bad_site->element, "bad_site");
+  bad_site->type = mjGEOM_SDF;
+  mjsGeom* g = mjs_addGeom(world, nullptr);
+  mjs_setName(g->element, "g1");
+  g->size[0] = 0.1;
+  mjsSensor* sensor = mjs_addSensor(spec);
+  sensor->type = mjSENS_GEOMDIST;
+  sensor->objtype = mjOBJ_GEOM;
+  mjs_setString(sensor->objname, "g1");
+  sensor->reftype = mjOBJ_SITE;
+  mjs_setString(sensor->refname, "bad_site");
+  EXPECT_THAT(mj_compile(spec, nullptr), IsNull());
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("not allowed in site"));
+  mj_deleteSpec(spec);
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -2171,6 +2171,26 @@ static const char* validateTreeLayout(const mjModel* m) {
 }
 
 
+// return 1 if geom or body contains an unsupported geom type for site distance sensors
+static int hasUnsupportedSitePairGeom(const mjModel* m, mjtObj type, int id) {
+  if (type == mjOBJ_GEOM) {
+    int gtype = m->geom_type[id];
+    return gtype != mjGEOM_PLANE && !mju_isCompactConvexGeom(gtype);
+  }
+  if (type == mjOBJ_BODY) {
+    int start = m->body_geomadr[id];
+    int end = start + m->body_geomnum[id];
+    for (int g = start; g < end; g++) {
+      int gtype = m->geom_type[g];
+      if (gtype != mjGEOM_PLANE && !mju_isCompactConvexGeom(gtype)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+
 // return 1 if the objects of sensor i have the types that its sensor type reads, 0 otherwise;
 // the ids of the objects are validated against these types, assumes they were already validated
 static int validSensorObjects(const mjModel* m, int i) {
@@ -2254,8 +2274,20 @@ static int validSensorObjects(const mjModel* m, int i) {
   case mjSENS_GEOMDIST:
   case mjSENS_GEOMNORMAL:
   case mjSENS_GEOMFROMTO:
-    return (objtype == mjOBJ_BODY || objtype == mjOBJ_GEOM) &&
-           (reftype == mjOBJ_BODY || reftype == mjOBJ_GEOM);
+    if (!((objtype == mjOBJ_BODY || objtype == mjOBJ_GEOM || objtype == mjOBJ_SITE) &&
+          (reftype == mjOBJ_BODY || reftype == mjOBJ_GEOM || reftype == mjOBJ_SITE))) {
+      return 0;
+    }
+    if (m->sensor_refid[i] < 0) {
+      return 0;
+    }
+    if (objtype == mjOBJ_SITE && hasUnsupportedSitePairGeom(m, reftype, m->sensor_refid[i])) {
+      return 0;
+    }
+    if (reftype == mjOBJ_SITE && hasUnsupportedSitePairGeom(m, objtype, m->sensor_objid[i])) {
+      return 0;
+    }
+    return 1;
 
   case mjSENS_CONTACT:
     return (objtype == mjOBJ_UNKNOWN || objtype == mjOBJ_SITE || objtype == mjOBJ_BODY ||

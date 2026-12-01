@@ -979,18 +979,19 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
     sensordata[0] = mj_insideSite(m, d, refid, xpos);
     break;
 
-  case mjSENS_GEOMDIST:                               // signed distance between two geoms
-  case mjSENS_GEOMNORMAL:                             // normal direction between two geoms
-  case mjSENS_GEOMFROMTO:                             // segment between two geoms
+  case mjSENS_GEOMDIST:                               // signed distance between two geoms/sites
+  case mjSENS_GEOMNORMAL:                             // normal direction between two geoms/sites
+  case mjSENS_GEOMFROMTO:                             // segment between two geoms/sites
     {
       mjtNum cutoff = m->sensor_cutoff[i];
 
       // initialize outputs
       mjtNum dist = cutoff;    // collision distance
-      mjtNum fromto[6] = {0};  // segment between geoms
+      mjtNum fromto[6] = {0};  // segment between objects
 
-      // get lists of geoms to collide
+      // get lists of objects to collide
       int n1, id1;
+      mjtObj t1 = (objtype == mjOBJ_SITE) ? mjOBJ_SITE : mjOBJ_GEOM;
       if (objtype == mjOBJ_BODY) {
         n1 = m->body_geomnum[objid];
         id1 = m->body_geomadr[objid];
@@ -999,6 +1000,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
         id1 = objid;
       }
       int n2, id2;
+      mjtObj t2 = (reftype == mjOBJ_SITE) ? mjOBJ_SITE : mjOBJ_GEOM;
       if (reftype == mjOBJ_BODY) {
         n2 = m->body_geomnum[refid];
         id2 = m->body_geomadr[refid];
@@ -1008,10 +1010,10 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
       }
 
       // collide all pairs
-      for (int geom1=id1; geom1 < id1+n1; geom1++) {
-        for (int geom2=id2; geom2 < id2+n2; geom2++) {
+      for (int idx1=id1; idx1 < id1+n1; idx1++) {
+        for (int idx2=id2; idx2 < id2+n2; idx2++) {
           mjtNum fromto_new[6] = {0};
-          mjtNum dist_new = mj_geomDistance(m, d, geom1, geom2, cutoff, fromto_new);
+          mjtNum dist_new = mj_objectDistance(m, d, t1, idx1, t2, idx2, cutoff, fromto_new);
           if (dist_new < dist) {
             dist = dist_new;
             mju_copy(fromto, fromto_new, 6);

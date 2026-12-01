@@ -2692,11 +2692,13 @@ void mjXReader::Sensor(XMLElement* section) {
       sensor->intprm[0] = dataspec;
     } else if (type == "distance" || type == "normal" || type == "fromto") {
       bool has_body1 = ReadAttrTxt(elem, "body1", objname);
+      bool has_site1 = ReadAttrTxt(elem, "site1", objname);
       ReadAttrTxt(elem, "geom1", objname);
-      sensor->objtype = has_body1 ? mjOBJ_BODY : mjOBJ_GEOM;
+      sensor->objtype = has_body1 ? mjOBJ_BODY : (has_site1 ? mjOBJ_SITE : mjOBJ_GEOM);
       bool has_body2  = ReadAttrTxt(elem, "body2", refname);
+      bool has_site2  = ReadAttrTxt(elem, "site2", refname);
       ReadAttrTxt(elem, "geom2", refname);
-      sensor->reftype = has_body2 ? mjOBJ_BODY : mjOBJ_GEOM;
+      sensor->reftype = has_body2 ? mjOBJ_BODY : (has_site2 ? mjOBJ_SITE : mjOBJ_GEOM);
       if (type == "distance") {
         sensor->type = mjSENS_GEOMDIST;
       } else if (type == "normal") {

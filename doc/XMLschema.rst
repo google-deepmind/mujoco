@@ -4667,6 +4667,12 @@
             .. grid-item::
                :ref:`body2<sensor-distance-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-distance-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-distance-site2>`
+
 
       .. dropdown:: :ref:`normal<sensor-normal>` |*|
 
@@ -4709,6 +4715,12 @@
             .. grid-item::
                :ref:`body2<sensor-normal-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-normal-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-normal-site2>`
+
 
       .. dropdown:: :ref:`fromto<sensor-fromto>` |*|
 
@@ -4750,6 +4762,12 @@
 
             .. grid-item::
                :ref:`body2<sensor-fromto-body2>`
+
+            .. grid-item::
+               :ref:`site1<sensor-fromto-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-fromto-site2>`
 
 
       .. dropdown:: :ref:`contact<sensor-contact>` |*|

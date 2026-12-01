@@ -10071,21 +10071,42 @@ void mjCSensor::Compile(void) {
     case mjSENS_GEOMDIST:
     case mjSENS_GEOMNORMAL:
     case mjSENS_GEOMFROMTO:
-      // must be attached to body or geom
-      if ((objtype != mjOBJ_BODY && objtype != mjOBJ_GEOM) ||
-          (reftype != mjOBJ_BODY && reftype != mjOBJ_GEOM)) {
-        throw mjCError(this, "sensor must be attached to body or geom");
+      // must be attached to body, geom, or site
+      if ((objtype != mjOBJ_BODY && objtype != mjOBJ_GEOM && objtype != mjOBJ_SITE) ||
+          (reftype != mjOBJ_BODY && reftype != mjOBJ_GEOM && reftype != mjOBJ_SITE)) {
+        throw mjCError(this, "sensor must be attached to body, geom, or site");
       }
 
       // objects must be different
       if (objtype == reftype && obj == ref) {
-        throw mjCError(this, "1st body/geom must be different from 2nd body/geom");
+        throw mjCError(this, "1st body/geom/site must be different from 2nd body/geom/site");
       }
 
       // height fields are not necessarily convex and are not yet supported
       if ((objtype == mjOBJ_GEOM && static_cast<mjCGeom*>(obj)->Type() == mjGEOM_HFIELD) ||
           (reftype == mjOBJ_GEOM && static_cast<mjCGeom*>(ref)->Type() == mjGEOM_HFIELD)) {
         throw mjCError(this, "height fields are not supported in geom distance sensors");
+      }
+
+      if (objtype == mjOBJ_SITE || reftype == mjOBJ_SITE) {
+        // site distance queries use CCD/plane support and do not go through the
+        // geom-only hfield/SDF collision routines
+        auto has_geom_type = [](mjtObj t, mjCBase* o, mjtGeom geom_type) {
+          if (t == mjOBJ_GEOM) { return static_cast<mjCGeom*>(o)->Type() == geom_type; }
+          if (t == mjOBJ_BODY) {
+            for (const mjCGeom* geom : static_cast<const mjCBody*>(o)->GetList<mjCGeom>()) {
+              if (geom->Type() == geom_type) { return true; }
+            }
+          }
+          return false;
+        };
+        if (has_geom_type(objtype, obj, mjGEOM_HFIELD) ||
+            has_geom_type(reftype, ref, mjGEOM_HFIELD)) {
+          throw mjCError(this, "height fields are not supported in geom distance sensors");
+        }
+        if (has_geom_type(objtype, obj, mjGEOM_SDF) || has_geom_type(reftype, ref, mjGEOM_SDF)) {
+          throw mjCError(this, "SDF geoms are not supported with sites in geom distance sensors");
+        }
       }
       break;
 

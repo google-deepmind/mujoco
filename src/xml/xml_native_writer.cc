@@ -35,7 +35,6 @@
 #include "engine/engine_io.h"
 #include "engine/engine_plugin.h"
 #include "engine/engine_support.h"
-#include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_model.h"
@@ -3199,20 +3198,22 @@ void mjXWriter::Sensor(XMLElement* root) {
         if (sensor->intprm[0]) { WriteAttrTxt(elem, "enclosed", "true"); }
         break;
       case mjSENS_GEOMDIST:
-        elem = InsertEnd(section, "distance");
-        WriteAttrTxt(elem, sensor->objtype == mjOBJ_BODY ? "body1" : "geom1", base->get_objname());
-        WriteAttrTxt(elem, sensor->reftype == mjOBJ_BODY ? "body2" : "geom2", base->get_refname());
-        break;
       case mjSENS_GEOMNORMAL:
-        elem = InsertEnd(section, "normal");
-        WriteAttrTxt(elem, sensor->objtype == mjOBJ_BODY ? "body1" : "geom1", base->get_objname());
-        WriteAttrTxt(elem, sensor->reftype == mjOBJ_BODY ? "body2" : "geom2", base->get_refname());
+      case mjSENS_GEOMFROMTO: {
+        const char* tag   = sensor->type == mjSENS_GEOMDIST
+                                ? "distance"
+                                : (sensor->type == mjSENS_GEOMNORMAL ? "normal" : "fromto");
+        const char* attr1 = sensor->objtype == mjOBJ_BODY
+                                ? "body1"
+                                : (sensor->objtype == mjOBJ_SITE ? "site1" : "geom1");
+        const char* attr2 = sensor->reftype == mjOBJ_BODY
+                                ? "body2"
+                                : (sensor->reftype == mjOBJ_SITE ? "site2" : "geom2");
+        elem              = InsertEnd(section, tag);
+        WriteAttrTxt(elem, attr1, base->get_objname());
+        WriteAttrTxt(elem, attr2, base->get_refname());
         break;
-      case mjSENS_GEOMFROMTO:
-        elem = InsertEnd(section, "fromto");
-        WriteAttrTxt(elem, sensor->objtype == mjOBJ_BODY ? "body1" : "geom1", base->get_objname());
-        WriteAttrTxt(elem, sensor->reftype == mjOBJ_BODY ? "body2" : "geom2", base->get_refname());
-        break;
+      }
       case mjSENS_CONTACT: {
         elem = InsertEnd(section, "contact");
         if (sensor->objtype == mjOBJ_BODY) {

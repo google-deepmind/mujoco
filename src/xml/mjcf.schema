@@ -2040,38 +2040,44 @@ element insidesite : mjsSensor (output=custom) {
 
 element distance : mjsSensor (output=L) {
   use sensor_base
-  exclusive geom1 body1
-  oneof geom1 body1
-  exclusive geom2 body2
-  oneof geom2 body2
+  exclusive geom1 body1 site1
+  oneof geom1 body1 site1
+  exclusive geom2 body2 site2
+  oneof geom2 body2 site2
   geom1              : ref<geom>
   geom2              : ref<geom>
   body1              : ref<body>
   body2              : ref<body>
+  site1              : ref<site>
+  site2              : ref<site>
 }
 
 element normal : mjsSensor (output=1) {
   use sensor_base
-  exclusive geom1 body1
-  oneof geom1 body1
-  exclusive geom2 body2
-  oneof geom2 body2
+  exclusive geom1 body1 site1
+  oneof geom1 body1 site1
+  exclusive geom2 body2 site2
+  oneof geom2 body2 site2
   geom1              : ref<geom>
   geom2              : ref<geom>
   body1              : ref<body>
   body2              : ref<body>
+  site1              : ref<site>
+  site2              : ref<site>
 }
 
 element fromto : mjsSensor (output=L) {
   use sensor_base
-  exclusive geom1 body1
-  oneof geom1 body1
-  exclusive geom2 body2
-  oneof geom2 body2
+  exclusive geom1 body1 site1
+  oneof geom1 body1 site1
+  exclusive geom2 body2 site2
+  oneof geom2 body2 site2
   geom1              : ref<geom>
   geom2              : ref<geom>
   body1              : ref<body>
   body2              : ref<body>
+  site1              : ref<site>
+  site2              : ref<site>
 }
 
 element sensor_contact : mjsSensor (xml=contact, output=custom) {

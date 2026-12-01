@@ -1030,6 +1030,75 @@ TEST_F(ValidateReferencesTest, SitesAndNonEmptyMeshes) {
   EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
 }
 
+TEST_F(ValidateReferencesTest, SiteCollisionSensorsRejectHfieldAndSdf) {
+  static const char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="m" builtin="sphere" params="0"/>
+      <hfield name="hf" nrow="2" ncol="2" size="1 1 1 0.1"/>
+    </asset>
+    <worldbody>
+      <body name="b_geom">
+        <geom name="g_sphere" type="sphere" size="0.1"/>
+      </body>
+      <body name="b_hf">
+        <geom name="g_hf" type="hfield" hfield="hf"/>
+      </body>
+      <body name="b_sdf">
+        <geom name="g_sdf" type="sdf" mesh="m"/>
+      </body>
+      <site name="s" type="sphere" size="0.1"/>
+    </worldbody>
+    <sensor>
+      <distance name="d" site1="s" geom2="g_sphere"/>
+    </sensor>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull())
+      << "Failed to load model: " << error.data();
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  int g_sphere = mj_name2id(model.get(), mjOBJ_GEOM, "g_sphere");
+  int g_hf = mj_name2id(model.get(), mjOBJ_GEOM, "g_hf");
+  int g_sdf = mj_name2id(model.get(), mjOBJ_GEOM, "g_sdf");
+  int b_hf = mj_name2id(model.get(), mjOBJ_BODY, "b_hf");
+  int b_sdf = mj_name2id(model.get(), mjOBJ_BODY, "b_sdf");
+
+  // site vs hfield geom
+  model->sensor_refid[0] = g_hf;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("sensor_objtype"));
+
+  // site vs SDF geom
+  model->sensor_refid[0] = g_sdf;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("sensor_objtype"));
+
+  // site vs body containing hfield geom
+  model->sensor_reftype[0] = mjOBJ_BODY;
+  model->sensor_refid[0] = b_hf;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("sensor_objtype"));
+
+  // site vs body containing SDF geom (reversed obj/ref order)
+  model->sensor_objtype[0] = mjOBJ_BODY;
+  model->sensor_objid[0] = b_sdf;
+  model->sensor_reftype[0] = mjOBJ_SITE;
+  model->sensor_refid[0] = 0;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("sensor_objtype"));
+
+  // negative refid rejected
+  model->sensor_objtype[0] = mjOBJ_SITE;
+  model->sensor_objid[0] = 0;
+  model->sensor_reftype[0] = mjOBJ_GEOM;
+  model->sensor_refid[0] = -1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("sensor_objtype"));
+
+  // valid site vs sphere geom passes again
+  model->sensor_refid[0] = g_sphere;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
 TEST_F(ValidateReferencesTest, FlexPlasticMode) {
   static const char xml[] = R"(
   <mujoco>
