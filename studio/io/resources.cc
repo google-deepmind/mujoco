@@ -26,6 +26,8 @@
 
 #if defined(_WIN32) || defined(__CYGWIN__)
   #include <windows.h>
+  #undef min
+  #undef max
 #else
   #include <dlfcn.h>
 #endif
