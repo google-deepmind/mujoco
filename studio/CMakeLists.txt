@@ -145,7 +145,10 @@ if(NOT TARGET mujoco_studio_assets)
                 "${CMAKE_BINARY_DIR}/_deps/atkinson_hyperlegible_mono-src/fonts/ttf/AtkinsonHyperlegibleMono-Regular.ttf"
                 "${STUDIO_ASSETS_STAGE_DIR}"
         COMMENT "Staging Studio fonts into ${STUDIO_ASSETS_STAGE_DIR}")
-    if(MUJOCO_USE_FILAMENT)
+    # On macOS framework builds, Filament shaders and IBL already live inside
+    # mujoco.framework/Versions/A/Resources/assets, so only Studio fonts need to
+    # be copied into MuJoCoStudio.app/Contents/Resources/assets.
+    if(MUJOCO_USE_FILAMENT AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
         add_custom_command(TARGET mujoco_studio_assets POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/../src/render/filament/assets

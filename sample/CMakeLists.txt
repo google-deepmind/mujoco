@@ -132,14 +132,18 @@ if(MUJOCO_USE_FILAMENT AND NOT SAMPLE_STANDALONE)
   endif()
 
   # Deploy Filament assets (compiled shaders, IBL) next to the binary so the
-  # Filament backend can load them at runtime.
-  add_dependencies(render mujoco_filament_assets)
-  add_custom_command(
-    TARGET render POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-      ${CMAKE_BINARY_DIR}/src/render/filament/assets
-      $<TARGET_FILE_DIR:render>/assets
-    COMMENT "Deploying Filament assets for render sample")
+  # Filament backend can load them at runtime. On macOS framework builds, render
+  # is embedded in MuJoCo.app and libmujoco_filament loads assets directly from
+  # the embedded mujoco.framework/Versions/A/Resources/assets.
+  if(NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
+    add_dependencies(render mujoco_filament_assets)
+    add_custom_command(
+      TARGET render POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_BINARY_DIR}/src/render/filament/assets
+        $<TARGET_FILE_DIR:render>/assets
+      COMMENT "Deploying Filament assets for render sample")
+  endif()
 endif()
 
 if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
