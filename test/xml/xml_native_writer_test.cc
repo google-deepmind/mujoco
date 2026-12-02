@@ -1020,6 +1020,65 @@ TEST_F(XMLWriterTest, WritesDefaults) {
   EXPECT_THAT(saved_xml, HasSubstr("<geom density=\"100\"/>"));
 }
 
+// a class which gives its geoms a mass keeps doing so in the saved file, also
+// when that mass is zero and its density is zero too, and child classes compare
+// their mass against their parent
+TEST_F(XMLWriterTest, WritesMassOfDefaults) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="massless">
+        <geom mass="0" density="0"/>
+      </default>
+      <default class="heavy">
+        <geom type="box" mass="5"/>
+        <default class="heavy_red">
+          <geom rgba="1 0 0 1"/>
+        </default>
+        <default class="heavier">
+          <geom mass="10"/>
+        </default>
+      </default>
+    </default>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom size=".1"/>
+        <geom class="massless" size=".2"/>
+      </body>
+      <body pos="2 0 0">
+        <freejoint/>
+        <geom class="heavy" size=".5 .5 .5"/>
+        <geom class="heavy" size=".5 .5 .5" pos="0 0 1" mass="1000"/>
+      </body>
+      <body pos="4 0 0">
+        <freejoint/>
+        <geom class="heavy_red" size=".5 .5 .5"/>
+      </body>
+      <body pos="6 0 0">
+        <freejoint/>
+        <geom class="heavier" size=".5 .5 .5"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  std::string saved_xml = SaveAndReadXml(model.get());
+  EXPECT_THAT(saved_xml, HasSubstr(R"(<geom mass="0" density="0"/>)"));
+  EXPECT_THAT(saved_xml, HasSubstr(R"(<geom type="box" mass="5"/>)"));
+  EXPECT_THAT(saved_xml, HasSubstr(R"(<geom rgba="1 0 0 1"/>)"));
+  EXPECT_THAT(saved_xml, HasSubstr(R"(<geom mass="10"/>)"));
+
+  MjModelPtr reloaded = LoadModelFromString(saved_xml.c_str());
+  ASSERT_THAT(reloaded.get(), NotNull()) << saved_xml;
+  for (int i = 0; i < model->nbody; i++) {
+    EXPECT_NEAR(reloaded->body_mass[i], model->body_mass[i], MjTol(1e-12, 1e-5))
+        << "body " << i << "\n"
+        << saved_xml;
+  }
+}
+
 TEST_F(XMLWriterTest, WritesActuatorDefaults) {
   static constexpr char xml[] = R"(
   <mujoco>
@@ -1848,6 +1907,46 @@ TEST_F(XMLWriterTest, WritesHfield) {
   for (int i = 0; i < size; ++i) {
     EXPECT_THAT(mtemp->hfield_data[i], FloatEq(model->hfield_data[i]));
   }
+}
+
+TEST_F(XMLWriterTest, WritesHfieldRejectsDimensionOverflow) {
+  mjSpec* spec = mj_makeSpec();
+  spec->compiler.savecompiled = 0;
+  mjsHField* hf = mjs_addHField(spec);
+  mjs_setName(hf->element, "hf");
+  hf->nrow = 1073741825;  // 1073741825 * 4 wraps to 4 in 32-bit int
+  hf->ncol = 4;
+  hf->size[0] = hf->size[1] = hf->size[2] = hf->size[3] = 1.0;
+  const float elevation[4] = {0.0f, 1.0f, 2.0f, 3.0f};
+  mjs_setFloat(hf->userdata, elevation, 4);
+
+  std::array<char, 1024> xml_buf;
+  std::array<char, 1024> error;
+  EXPECT_EQ(mj_saveXMLString(spec, xml_buf.data(), xml_buf.size(), error.data(),
+                             error.size()),
+            -1);
+  EXPECT_THAT(error.data(), HasSubstr("invalid hfield dimensions"));
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, WritesHfieldRejectsMismatchedElevation) {
+  mjSpec* spec = mj_makeSpec();
+  spec->compiler.savecompiled = 0;
+  mjsHField* hf = mjs_addHField(spec);
+  mjs_setName(hf->element, "hf");
+  hf->nrow = 4;
+  hf->ncol = 4;
+  hf->size[0] = hf->size[1] = hf->size[2] = hf->size[3] = 1.0;
+  const float elevation[2] = {0.0f, 1.0f};
+  mjs_setFloat(hf->userdata, elevation, 2);
+
+  std::array<char, 1024> xml_buf;
+  std::array<char, 1024> error;
+  EXPECT_EQ(mj_saveXMLString(spec, xml_buf.data(), xml_buf.size(), error.data(),
+                             error.size()),
+            -1);
+  EXPECT_THAT(error.data(), HasSubstr("elevation data length must match"));
+  mj_deleteSpec(spec);
 }
 
 TEST_F(XMLWriterTest, WritesLight) {
@@ -2698,6 +2797,46 @@ TEST_F(XMLWriterTest, WritesCameraOutputDefault) {
   EXPECT_EQ(mtemp->cam_output[0], mjCAMOUT_RGB);
   EXPECT_EQ(mtemp->cam_output[1], mjCAMOUT_DEPTH | mjCAMOUT_DIST);
   EXPECT_EQ(mtemp->cam_output[2], mjCAMOUT_SEG);
+}
+
+TEST_F(XMLWriterTest, WritesCameraDistortion) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="fisheye">
+        <camera projection="fisheye"
+                distortion="0.1 -0.02 0.003 -0.0004"/>
+      </default>
+    </default>
+    <worldbody>
+      <camera name="pinhole"/>
+      <camera name="fisheye" class="fisheye"/>
+      <camera name="explicit" projection="fisheye"
+              distortion="0.25 0.5"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  std::string saved_xml = SaveAndReadXml(model.get());
+
+  // the default projection is not written
+  EXPECT_THAT(saved_xml, Not(HasSubstr("projection=\"perspective\"")));
+
+  // round trip
+  MjModelPtr mtemp = LoadModelFromString(saved_xml);
+  ASSERT_THAT(mtemp.get(), NotNull());
+  ASSERT_EQ(mtemp->ncam, 3);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_EQ(mtemp->cam_projection[i], model->cam_projection[i]);
+    for (int j = 0; j < mjNDISTCOEF; j++) {
+      EXPECT_EQ(mtemp->cam_distortion[mjNDISTCOEF * i + j],
+                model->cam_distortion[mjNDISTCOEF * i + j]);
+    }
+  }
+  EXPECT_EQ(mtemp->cam_projection[0], mjPROJ_PERSPECTIVE);
+  EXPECT_EQ(mtemp->cam_projection[2], mjPROJ_FISHEYE);
+  EXPECT_FLOAT_EQ(mtemp->cam_distortion[2 * mjNDISTCOEF + 1], 0.5);
 }
 
 // the energy sensors are saved under the names which the reader knows
@@ -4609,6 +4748,193 @@ TEST_F(XMLWriterTest, HeadlightActiveRoundTrip) {
     mj_deleteModel(model);
     mj_deleteSpec(spec);
   }
+}
+
+TEST_F(XMLWriterTest, MeshFaceTexcoordRoundTrip) {
+  // tetrahedron with 4 vertices and 12 distinct per-corner UVs
+  const float vert[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const int face[] = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+  const float texcoord[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+                            0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+  const int facetexcoord[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+
+  mjSpec* spec = mj_makeSpec();
+  mjsMesh* mesh = mjs_addMesh(spec, nullptr);
+  mjs_setName(mesh->element, "tet");
+  mjs_setFloat(mesh->uservert, vert, 12);
+  mjs_setInt(mesh->userface, face, 12);
+  mjs_setFloat(mesh->usertexcoord, texcoord, 24);
+  mjs_setInt(mesh->userfacetexcoord, facetexcoord, 12);
+
+  // normal inline mesh with per-vertex UVs should not emit facetexcoord
+  const float simple_tc[] = {0, 0, 1, 0, 0, 1, 1, 1};
+  mjsMesh* simple = mjs_addMesh(spec, nullptr);
+  mjs_setName(simple->element, "simple");
+  mjs_setFloat(simple->uservert, vert, 12);
+  mjs_setInt(simple->userface, face, 12);
+  mjs_setFloat(simple->usertexcoord, simple_tc, 8);
+
+  mjsGeom* geom = mjs_addGeom(mjs_findBody(spec, "world"), nullptr);
+  geom->type = mjGEOM_MESH;
+  mjs_setString(geom->meshname, "tet");
+
+  std::array<char, 1024> error;
+
+  // uncompiled save round-trips cleanly
+  spec->compiler.savecompiled = 0;
+  std::string saved_uncompiled = SaveToString(spec);
+  EXPECT_THAT(saved_uncompiled,
+              HasSubstr("facetexcoord=\"0 1 2 3 4 5 6 7 8 9 10 11\""));
+  MjModelPtr reloaded_uncompiled =
+      LoadModelFromString(saved_uncompiled.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded_uncompiled.get(), NotNull()) << error.data() << "\n"
+                                                    << saved_uncompiled;
+  EXPECT_EQ(reloaded_uncompiled->mesh_texcoordnum[0], 12);
+  EXPECT_THAT(AsVector(reloaded_uncompiled->mesh_facetexcoord, 12),
+              ElementsAre(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11));
+  EXPECT_EQ(reloaded_uncompiled->mesh_texcoordnum[1], 4);
+  EXPECT_THAT(AsVector(reloaded_uncompiled->mesh_facetexcoord + 12, 12),
+              ElementsAre(0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3));
+
+  // compiled save round-trips cleanly for both savecompiled=0 and 1
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  for (int savecompiled : {0, 1}) {
+    spec->compiler.savecompiled = savecompiled;
+    std::string saved = SaveToString(spec);
+    EXPECT_THAT(saved, HasSubstr("facetexcoord=\"0 1 2 3 4 5 6 7 8 9 10 11\""));
+    MjModelPtr reloaded =
+        LoadModelFromString(saved.c_str(), error.data(), error.size());
+    ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
+    EXPECT_EQ(reloaded->mesh_texcoordnum[0], 12);
+    EXPECT_THAT(AsVector(reloaded->mesh_facetexcoord, 12),
+                ElementsAre(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11));
+  }
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, MeshFaceTexcoordSameCountPreservesMapping) {
+  // ntexcoord == nvert, but facetexcoord permutes corner UVs
+  const float vert[] = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const int face[] = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+  const float texcoord[] = {0, 0, 0.25f, 0.25f, 0.5f, 0.5f, 0.75f, 0.75f};
+  const int facetexcoord[] = {3, 2, 1, 3, 1, 0, 2, 0, 3, 1, 0, 2};
+
+  mjSpec* spec = mj_makeSpec();
+  mjsMesh* mesh = mjs_addMesh(spec, nullptr);
+  mjs_setName(mesh->element, "tet");
+  mjs_setFloat(mesh->uservert, vert, 12);
+  mjs_setInt(mesh->userface, face, 12);
+  mjs_setFloat(mesh->usertexcoord, texcoord, 8);
+  mjs_setInt(mesh->userfacetexcoord, facetexcoord, 12);
+  mjsGeom* geom = mjs_addGeom(mjs_findBody(spec, "world"), nullptr);
+  geom->type = mjGEOM_MESH;
+  mjs_setString(geom->meshname, "tet");
+
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+
+  std::array<char, 1024> error;
+  std::string saved = SaveToString(spec);
+  MjModelPtr reloaded =
+      LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
+  EXPECT_THAT(AsVector(reloaded->mesh_facetexcoord, 12),
+              ElementsAre(3, 2, 1, 3, 1, 0, 2, 0, 3, 1, 0, 2));
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLWriterTest, FricMixRoundTrip) {
+  struct Case {
+    const char* attr;
+    mjtFricMix expected;
+    bool authored_present;
+    bool compiled_present;
+  };
+  const Case cases[] = {
+      {"max", mjFRICMIX_MAX, true, false},
+      {"geometric", mjFRICMIX_GEOMETRIC, true, true},
+      {"min", mjFRICMIX_MIN, true, true},
+  };
+  for (const auto& c : cases) {
+    std::string xml = std::string("<mujoco><option fricmix=\"") + c.attr +
+                      "\"/><worldbody><geom size=\".1\"/></worldbody></mujoco>";
+    std::array<char, 1024> error;
+    mjSpec* spec =
+        mj_parseXMLString(xml.c_str(), nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << error.data();
+    mjModel* model = mj_compile(spec, nullptr);
+    ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(model->opt.fricmix, c.expected);
+
+    // authored round-trip (savecompiled = 0)
+    spec->compiler.savecompiled = 0;
+    std::string saved_authored = SaveToString(spec);
+    std::string needle = std::string("fricmix=\"") + c.attr + "\"";
+    if (c.authored_present) {
+      EXPECT_THAT(saved_authored, HasSubstr(needle));
+    }
+    MjModelPtr reloaded_authored =
+        LoadModelFromString(saved_authored, error.data(), error.size());
+    ASSERT_THAT(reloaded_authored.get(), NotNull()) << error.data();
+    EXPECT_EQ(reloaded_authored->opt.fricmix, c.expected);
+
+    // compiled round-trip (savecompiled = 1)
+    std::string saved_compiled = SaveAndReadXml(model);
+    if (c.compiled_present) {
+      EXPECT_THAT(saved_compiled, HasSubstr(needle));
+    } else {
+      EXPECT_THAT(saved_compiled, Not(HasSubstr("fricmix=")));
+    }
+    MjModelPtr reloaded_compiled =
+        LoadModelFromString(saved_compiled, error.data(), error.size());
+    ASSERT_THAT(reloaded_compiled.get(), NotNull()) << error.data();
+    EXPECT_EQ(reloaded_compiled->opt.fricmix, c.expected);
+
+    mj_deleteModel(model);
+    mj_deleteSpec(spec);
+  }
+}
+
+TEST_F(XMLWriterTest, OptionSolMixRoundTrip) {
+  std::array<char, 1024> error;
+
+  // Default average is omitted from saved XML
+  MjModelPtr m_default =
+      LoadModelFromString("<mujoco/>", error.data(), error.size());
+  ASSERT_THAT(m_default.get(), NotNull()) << error.data();
+  EXPECT_EQ(m_default->opt.solmix, mjSOLMIX_AVERAGE);
+  EXPECT_THAT(SaveAndReadXml(m_default.get()), Not(HasSubstr("solmix")));
+
+  // Non-default series is emitted and round-trips through authored & compiled
+  // save
+  mjSpec* spec = mj_parseXMLString("<mujoco><option solmix='series'/></mujoco>",
+                                   nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  EXPECT_EQ(spec->option.solmix, mjSOLMIX_SERIES);
+
+  spec->compiler.savecompiled = 0;
+  std::string saved_uncompiled = SaveToString(spec);
+  EXPECT_THAT(saved_uncompiled, HasSubstr("solmix=\"series\""));
+
+  spec->compiler.savecompiled = 1;
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->opt.solmix, mjSOLMIX_SERIES);
+  std::string saved_compiled = SaveToString(spec);
+  EXPECT_THAT(saved_compiled, HasSubstr("solmix=\"series\""));
+
+  MjModelPtr reloaded =
+      LoadModelFromString(saved_compiled.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data();
+  EXPECT_EQ(reloaded->opt.solmix, mjSOLMIX_SERIES);
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
 }
 
 }  // namespace

@@ -20,6 +20,7 @@
 #include <ctime>
 #endif
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -43,7 +44,6 @@ constexpr char kMsgForceControl[] = "force_control";
 constexpr char kMsgHeartbeat[] = "heartbeat";
 constexpr char kMsgStateAck[] = "state_ack";
 constexpr char kMsgGrant[] = "grant";
-constexpr char kMsgMaxSpectatorsPrefix[] = "max_spectators=";
 // The model bundles the page may prefetch, "prefetch=<crc32>:<bytes>,...";
 // handled by the page's JS (index.html), which owns the model cache.
 constexpr char kMsgPrefetchPrefix[] = "prefetch=";
@@ -75,6 +75,7 @@ double Session::DefaultClock() {
 }
 
 void Session::Connect(std::unique_ptr<WebSocket> socket) {
+  session_accepted_ = false;
   socket_ = std::move(socket);
 }
 
@@ -104,6 +105,7 @@ bool ParseRoster(const char* text, Roster* roster) {
              &parsed.max_spectators) != 5) {
     return false;
   }
+  parsed.max_spectators = std::max(0, parsed.max_spectators);
   // role is "controller", "spectator", or "none" (when nobody controls).
   parsed.spectator = strcmp(role, "spectator") == 0;
   *roster = parsed;
@@ -125,12 +127,19 @@ void Session::OnSessionText(const char* text) {
     // /ui closed: an in-flight claim must not be aborted, and an established
     // controller is never demoted here (the kWsCloseControllerTaken close path
     // handles that).
-    if (role_ == SessionRole::kClaiming && roster.spectator) {
-      if (remote_ui_state_ == RemoteUiState::kNoSocket ||
-          remote_ui_state_ == RemoteUiState::kClosedOrError) {
-        LOG(Info, "Roster says spectator; settling");
-        SetRole(SessionRole::kSpectating);
-        callbacks_.ShutdownRemoteUi();
+    if (role_ == SessionRole::kClaiming) {
+      if (roster.spectator) {
+        if (remote_ui_state_ == RemoteUiState::kNoSocket ||
+            remote_ui_state_ == RemoteUiState::kClosedOrError) {
+          LOG(Info, "Roster says spectator; settling");
+          SetRole(SessionRole::kSpectating);
+          callbacks_.ShutdownRemoteUi();
+        }
+      } else if (remote_ui_state_ == RemoteUiState::kNoSocket) {
+        // Nobody controls the session yet; start claiming /ui now that /state
+        // has been accepted.
+        callbacks_.ConnectRemoteUi();
+        remote_ui_state_ = RemoteUiState::kConnecting;
       }
     }
   } else if (strcmp(text, kMsgGrant) == 0) {
@@ -173,6 +182,10 @@ void Session::Update() {
     for (const WebSocket::Frame& frame : socket_->TakeFrames()) {
       server_close_code_ = 0;
       server_close_reason_.clear();
+      if (!session_accepted_) {
+        session_accepted_ = true;
+        callbacks_.OnSessionAccepted();
+      }
       if (frame.is_text) {
         OnSessionText(frame.text.c_str());
       } else {
@@ -201,6 +214,7 @@ void Session::Update() {
             code, server_close_reason_.c_str());
       }
       socket_.reset();
+      session_accepted_ = false;
     }
   }
 
@@ -304,12 +318,6 @@ void Session::ReleaseControl() {
 void Session::SetCameraMode(int mode) { callbacks_.SetCameraMode(mode); }
 
 void Session::SetFpsCap(int fps_cap) { callbacks_.SetFpsCap(fps_cap); }
-
-void Session::SetMaxSpectators(int count) {
-  char msg[48];
-  snprintf(msg, sizeof(msg), "%s%d", kMsgMaxSpectatorsPrefix, count);
-  SendText(msg);
-}
 
 void Session::SetTheme(const char* theme) {
   theme_ = theme;

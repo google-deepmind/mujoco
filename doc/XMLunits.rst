@@ -354,8 +354,6 @@
      - :math:`M`
    * - :ref:`body/geom/density<body-geom-density>`
      - *varies*
-   * - :ref:`body/geom/solmix<body-geom-solmix>`
-     - :math:`1`
    * - :ref:`body/geom/solref<body-geom-solref>`
      - :math:`T,\ 1` or :math:`T^{-2},\ T^{-1}`
    * - :ref:`body/geom/solimp<body-geom-solimp>`
@@ -436,6 +434,8 @@
      - :math:`1`
    * - :ref:`body/camera/sensorsize<body-camera-sensorsize>`
      - :math:`L`
+   * - :ref:`body/camera/distortion<body-camera-distortion>`
+     - :math:`1`
    * - :ref:`body/camera/user<body-camera-user>`
      - *other*
    * - :ref:`body/light/pos<body-light-pos>`
@@ -518,8 +518,6 @@
      - :math:`L`
    * - :ref:`flexcomp/contact/friction<flexcomp-contact-friction>`
      - :math:`1,\ L,\ L`
-   * - :ref:`flexcomp/contact/solmix<flexcomp-contact-solmix>`
-     - :math:`1`
    * - :ref:`flexcomp/contact/solref<flexcomp-contact-solref>`
      - :math:`T,\ 1` or :math:`T^{-2},\ T^{-1}`
    * - :ref:`flexcomp/contact/solimp<flexcomp-contact-solimp>`
@@ -596,6 +594,8 @@
      - :math:`1`
    * - :ref:`tendon/spatial/user<tendon-spatial-user>`
      - *other*
+   * - :ref:`spatial/geom/turns<spatial-geom-turns>`
+     - :math:`1`
    * - :ref:`spatial/pulley/divisor<spatial-pulley-divisor>`
      - :math:`1`
    * - :ref:`tendon/fixed/range<tendon-fixed-range>`

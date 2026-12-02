@@ -26,7 +26,9 @@
 #include "engine/engine_inline.h"
 #include "engine/engine_core_util.h"
 #include "engine/engine_core_smooth.h"
+#include "engine/engine_crossplatform.h"
 #include "engine/engine_memory.h"
+#include "engine/engine_simd.h"
 #include "engine/engine_sleep.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
@@ -37,12 +39,6 @@
 #ifdef MEMORY_SANITIZER
   #include <sanitizer/msan_interface.h>
 #endif
-
-#ifdef mjUSEPLATFORMSIMD
-  #if defined(__AVX__) && !defined(mjUSESINGLE)
-    #define mjUSEAVX
-  #endif  // defined(__AVX__) && !defined(mjUSESINGLE)
-#endif  // mjUSEPLATFORMSIMD
 
 
 //-------------------------- utility functions -----------------------------------------------------
@@ -162,15 +158,157 @@ static int arenaAllocEfc(const mjModel* m, mjData* d) {
   return 1;
 }
 
+
+// mix 3D contact friction according to fricmix rule
+void mj_mixFriction(mjtNum fri[3], const mjtNum friction1[3], const mjtNum friction2[3],
+                    int fricmix) {
+  for (int i=0; i < 3; i++) {
+    switch ((mjtFricMix) fricmix) {
+    case mjFRICMIX_MAX:
+    default:
+      fri[i] = mju_max(friction1[i], friction2[i]);
+      break;
+    case mjFRICMIX_GEOMETRIC: {
+      mjtNum fri1 = friction1[i] > 0 ? friction1[i] : 0;
+      mjtNum fri2 = friction2[i] > 0 ? friction2[i] : 0;
+      fri[i] = mju_sqrt(fri1*fri2);
+      break;
+    }
+    case mjFRICMIX_MIN:
+      fri[i] = mju_min(friction1[i], friction2[i]);
+      break;
+    }
+  }
+}
+
+
+// mix contact solver reference parameters according to solmix rule
+void mj_mixSolRef(mjtNum solref[mjNREF], const mjtNum solref1[mjNREF],
+                  const mjtNum solref2[mjNREF], int solmix) {
+  mjtNum r10 = solref1[0], r11 = solref1[1];
+  mjtNum r20 = solref2[0], r21 = solref2[1];
+
+  switch ((mjtSolMix) solmix) {
+  case mjSOLMIX_SERIES: {
+    int std1 = (r10 > 0 && r11 > 0);
+    int std2 = (r20 > 0 && r21 > 0);
+    int dir1 = (r10 <= 0 && r11 <= 0);
+    int dir2 = (r20 <= 0 && r21 <= 0);
+
+    // valid standard, direct, or mixed inputs; malformed mixed-sign falls through to legacy
+    if ((std1 || dir1) && (std2 || dir2)) {
+      // pure-damper edge cases (k1 == 0 or k2 == 0; standard always has k > 0)
+      int k1_zero = (dir1 && r10 == 0);
+      int k2_zero = (dir2 && r20 == 0);
+      if (k1_zero || k2_zero) {
+        mjtNum b;
+        if (k1_zero && k2_zero) {
+          mjtNum b1 = -r11;
+          mjtNum b2 = -r21;
+          if (b1 > 0 && b2 > 0) {
+            mjtNum lo = mju_min(b1, b2);
+            mjtNum hi = mju_max(b1, b2);
+            b = lo / (0.5*(1 + lo/hi));
+          } else {
+            b = 0;
+          }
+        } else {
+          b = k1_zero ? -r11 : -r21;
+        }
+        solref[0] = 0;
+        solref[1] = (b > 0) ? -b : 0;
+        return;
+      }
+
+      // positive stiffness on both sides: s_i = 1 / sqrt(k_i), z_i = damping ratio
+      mjtNum s1 = std1 ? r10*r11 : 1 / mju_sqrt(-r10);
+      mjtNum s2 = std2 ? r20*r21 : 1 / mju_sqrt(-r20);
+      mjtNum z1 = std1 ? r11 : 0.5*(-r11)*s1;
+      mjtNum z2 = std2 ? r21 : 0.5*(-r21)*s2;
+      mjtNum smax = mju_max(s1, s2);
+      if (smax > 0) {
+        mjtNum u1 = s1 / smax;
+        mjtNum u2 = s2 / smax;
+        mjtNum c1 = u1*u1;
+        mjtNum c2 = u2*u2;
+        mjtNum csum = c1 + c2;
+        mjtNum zeta = (c1*z1 + c2*z2) / csum;
+        mjtNum s = smax*mju_sqrt(0.5*csum);
+
+        // stay in standard format when both inputs are standard (preserves refsafe clamping)
+        if (std1 && std2) {
+          solref[0] = s / zeta;
+          solref[1] = zeta;
+        } else {
+          mjtNum inv_s = 1 / s;
+          mjtNum b = 2*inv_s*zeta;
+          solref[0] = -(inv_s*inv_s);
+          solref[1] = (b > 0) ? -b : 0;
+        }
+        return;
+      }
+    }
+    break;
+  }
+
+  case mjSOLMIX_AVERAGE:
+  default:
+    break;
+  }
+
+  // legacy average (standard) / min (direct or mixed)
+  if (r10 > 0 && r20 > 0) {
+    solref[0] = 0.5*(r10 + r20);
+    solref[1] = 0.5*(r11 + r21);
+  } else {
+    solref[0] = mju_min(r10, r20);
+    solref[1] = mju_min(r11, r21);
+  }
+}
+
+
+// mix contact solver impedance parameters according to solmix rule
+void mj_mixSolImp(mjtNum solimp[mjNIMP], const mjtNum solimp1[mjNIMP],
+                  const mjtNum solimp2[mjNIMP], int solmix) {
+  switch ((mjtSolMix) solmix) {
+  case mjSOLMIX_SERIES:
+    // d0 and dw: harmonic mean (average of series compliances R = (1-d)/d)
+    for (int i=0; i < 2; i++) {
+      mjtNum d1 = solimp1[i];
+      mjtNum d2 = solimp2[i];
+      if (d1 > 0 && d2 > 0) {
+        mjtNum lo = mju_min(d1, d2);
+        mjtNum hi = mju_max(d1, d2);
+        solimp[i] = lo / (0.5*(1 + lo/hi));
+      } else {
+        solimp[i] = 0;
+      }
+    }
+
+    // shape parameters (width, midpoint, power): arithmetic average
+    for (int i=2; i < mjNIMP; i++) {
+      solimp[i] = 0.5*(solimp1[i] + solimp2[i]);
+    }
+    return;
+
+  case mjSOLMIX_AVERAGE:
+  default:
+    for (int i=0; i < mjNIMP; i++) {
+      solimp[i] = 0.5*(solimp1[i] + solimp2[i]);
+    }
+    return;
+  }
+}
+
+
 // compute contact condim, solref, solimp, friction, adhesion
 void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* solimp,
                      mjtNum* friction, mjtNum* adhesion, int g1, int g2, int f1, int f2) {
-  mjtNum fri[3];
+  mjtNum fri[3] = {0, 0, 0};
 
   // get parameters from geom1 or flex1
   int priority1 =           (f1 < 0) ? m->geom_priority[g1]     : m->flex_priority[f1];
   int condim1 =             (f1 < 0) ? m->geom_condim[g1]       : m->flex_condim[f1];
-  mjtNum solmix1 =          (f1 < 0) ? m->geom_solmix[g1]       : m->flex_solmix[f1];
   const mjtNum* solref1 =   (f1 < 0) ? m->geom_solref+g1*mjNREF : m->flex_solref+f1*mjNREF;
   const mjtNum* solimp1 =   (f1 < 0) ? m->geom_solimp+g1*mjNIMP : m->flex_solimp+f1*mjNIMP;
   const mjtNum* friction1 = (f1 < 0) ? m->geom_friction+g1*3    : m->flex_friction+f1*3;
@@ -179,7 +317,6 @@ void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* soli
   // get parameters from geom2 or flex2
   int priority2 =           (f2 < 0) ? m->geom_priority[g2]     : m->flex_priority[f2];
   int condim2 =             (f2 < 0) ? m->geom_condim[g2]       : m->flex_condim[f2];
-  mjtNum solmix2 =          (f2 < 0) ? m->geom_solmix[g2]       : m->flex_solmix[f2];
   const mjtNum* solref2 =   (f2 < 0) ? m->geom_solref+g2*mjNREF : m->flex_solref+f2*mjNREF;
   const mjtNum* solimp2 =   (f2 < 0) ? m->geom_solimp+g2*mjNIMP : m->flex_solimp+f2*mjNIMP;
   const mjtNum* friction2 = (f2 < 0) ? m->geom_friction+g2*3    : m->flex_friction+f2*3;
@@ -209,41 +346,14 @@ void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* soli
     // condim: max
     *condim = mjMAX(condim1, condim2);
 
-    // compute solver mix factor
-    mjtNum mix;
-    if (solmix1 >= mjMINVAL && solmix2 >= mjMINVAL) {
-      mix = solmix1 / (solmix1 + solmix2);
-    } else if (solmix1 < mjMINVAL && solmix2 < mjMINVAL) {
-      mix = 0.5;
-    } else if (solmix1 < mjMINVAL) {
-      mix = 0.0;
-    } else {
-      mix = 1.0;
-    }
+    // reference
+    mj_mixSolRef(solref, solref1, solref2, m->opt.solmix);
 
-    // reference standard: mix
-    if (solref1[0] > 0 && solref2[0] > 0) {
-      for (int i=0; i < mjNREF; i++) {
-        solref[i] = mix*solref1[i] + (1-mix)*solref2[i];
-      }
-    }
+    // impedance
+    mj_mixSolImp(solimp, solimp1, solimp2, m->opt.solmix);
 
-    // reference direct: min
-    else {
-      for (int i=0; i < mjNREF; i++) {
-        solref[i] = mju_min(solref1[i], solref2[i]);
-      }
-    }
-
-    // impedance: mix
-    for (int i=0; i < mjNIMP; i++) {
-      solimp[i] = mix*solimp1[i] + (1-mix)*solimp2[i];
-    }
-
-    // friction: max
-    for (int i=0; i < 3; i++) {
-      fri[i] = mju_max(friction1[i], friction2[i]);
-    }
+    // friction: mix according to fricmix
+    mj_mixFriction(fri, friction1, friction2, m->opt.fricmix);
   }
 
   // unpack 5D friction
@@ -1031,8 +1141,8 @@ void mj_Jdotv(const mjModel* m, mjData* d, mjtNum* result) {
           // sparse: translational and rotational
           mjtNum* jacr1 = (type == mjEQ_WELD) ? jacrdot1 : NULL;
           mjtNum* jacr2 = (type == mjEQ_WELD) ? jacrdot2 : NULL;
-          mj_jacDotSparse(m, d, jacdot1, jacr1, pos1, body1, NV, chain);
-          mj_jacDotSparse(m, d, jacdot2, jacr2, pos2, body2, NV, chain);
+          mj_jacDotSparse(m, d, jacdot1, jacr1, pos1, body1, NV, chain, /*flg_skipcommon=*/0);
+          mj_jacDotSparse(m, d, jacdot2, jacr2, pos2, body2, NV, chain, /*flg_skipcommon=*/0);
 
           // translational jdv = jacDot * qvel
           mju_dotSparseX3(jdv1, jdv1+1, jdv1+2, jacdot1, jacdot1+NV, jacdot1+2*NV,
@@ -1473,35 +1583,76 @@ static int noDofs(const mjModel* m, const int* body, int n) {
 }
 
 
-// compute Jacobian for contact, return number of DOFs affected
+// return 1 and populate bid[2] if contact has a single non-interpolated, non-twist body per side
+static inline int contactSingleBody(const mjModel* m, const mjContact* con, int bid[2]) {
+  for (int side=0; side < 2; side++) {
+    if (con->geom[side] >= 0) {
+      bid[side] = m->geom_bodyid[con->geom[side]];
+    } else if (con->vert[side] >= 0 && m->flex_interp[con->flex[side]] == 0 &&
+               !mj_rodHasTwist(m, con->flex[side])) {
+      bid[side] = m->flex_vertbodyid[m->flex_vertadr[con->flex[side]] + con->vert[side]];
+    } else {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
+static inline int contactPairNnz(const mjModel* m, int b1, int b2);
+static int mj_jacSumCount(const mjModel* m, mjData* d, int* chain, int n, const int* body);
+
+
+// compute contact Jacobian (or count NV only when jacdifp == NULL) from precomputed bodies/weights
+// (negative weights for side 0, positive for side 1)
+int mj_contactJacobianBodies(const mjModel* m, mjData* d, const mjContact* con, int dim,
+                             int nb, const int* bid, const mjtNum* bweight,
+                             mjtNum* jacdifp, mjtNum* jacdifr, int* chain) {
+  // no relative dofs: return 0
+  if (!nb || noDofs(m, bid, nb)) {
+    return 0;
+  }
+  if (!jacdifp) {
+    return mj_isSparse(m) ? mj_jacSumCount(m, d, chain, nb, bid) : m->nv;
+  }
+
+  // combine weighted Jacobians
+  int rot = (dim > 3 && jacdifr);
+  int NV = mj_jacSum(m, d, chain, nb, bid, bweight, con->pos, jacdifp, jacdifr, rot);
+  if (NV > 0) {
+    for (int side = 0; side < 2; side++) {
+      if (con->flex[side] >= 0 && mj_rodHasTwist(m, con->flex[side])) {
+        mj_rodContactJac(m, d, con, side, NV, mj_isSparse(m) ? chain : NULL,
+                         jacdifp, rot ? jacdifr : NULL);
+      }
+    }
+  }
+  return NV;
+}
+
+
+// compute Jacobian for contact (or count NV only when jacdifp == NULL), return number of DOFs
 int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, int dim,
                        mjtNum* jacdifp, mjtNum* jacdifr,
                        mjtNum* jac1p, mjtNum* jac2p,
                        mjtNum* jac1r, mjtNum* jac2r, int* chain) {
   // special case: single body on each side
-  if ((con->geom[0] >= 0 || (con->vert[0] >= 0 && m->flex_interp[con->flex[0]] == 0 &&
-                             !mj_rodHasTwist(m, con->flex[0]))) &&
-      (con->geom[1] >= 0 || (con->vert[1] >= 0 && m->flex_interp[con->flex[1]] == 0 &&
-                             !mj_rodHasTwist(m, con->flex[1])))) {
-    // get bodies
-    int bid[2];
-    for (int side=0; side < 2; side++) {
-      bid[side] = (con->geom[side] >= 0) ?
-                  m->geom_bodyid[con->geom[side]] :
-                  m->flex_vertbodyid[m->flex_vertadr[con->flex[side]] + con->vert[side]];
-    }
-
+  int body[2];
+  if (contactSingleBody(m, con, body)) {
     // no relative dofs: return 0
-    if (noDofs(m, bid, 2)) {
+    if (noDofs(m, body, 2)) {
       return 0;
+    }
+    if (!jacdifp) {
+      return mj_isSparse(m) ? contactPairNnz(m, body[0], body[1]) : m->nv;
     }
 
     // compute Jacobian differences, skipping common DOFs
-    if (dim > 3) {
-      return mj_jacDifPair(m, d, chain, bid[0], bid[1], con->pos, con->pos,
+    if (dim > 3 && jacdifr && jac1r && jac2r) {
+      return mj_jacDifPair(m, d, chain, body[0], body[1], con->pos, con->pos,
                            jac1p, jac2p, jacdifp, jac1r, jac2r, jacdifr, mj_isSparse(m), 1);
     } else {
-      return mj_jacDifPair(m, d, chain, bid[0], bid[1], con->pos, con->pos,
+      return mj_jacDifPair(m, d, chain, body[0], body[1], con->pos, con->pos,
                            jac1p, jac2p, jacdifp, NULL, NULL, NULL, mj_isSparse(m), 1);
     }
   }
@@ -1511,54 +1662,809 @@ int mj_contactJacobian(const mjModel* m, mjData* d, const mjContact* con, int di
     // get bodies and weights, negative sign for first side of contact
     int bid[2*mjMAXFLEXINTERPW];
     mjtNum bweight[2*mjMAXFLEXINTERPW];
-    int nb = mj_contactBodyWeight(m, d, con, 0, bid, bweight);
-    mju_scl(bweight, bweight, -1, nb);
-    nb += mj_contactBodyWeight(m, d, con, 1, bid+nb, bweight+nb);
+    int nb = mj_contactBodyWeight(m, d, con, 0, bid, jacdifp ? bweight : NULL);
+    if (jacdifp) {
+      mju_scl(bweight, bweight, -1, nb);
+    }
+    nb += mj_contactBodyWeight(m, d, con, 1, bid+nb, jacdifp ? bweight+nb : NULL);
+    return mj_contactJacobianBodies(m, d, con, dim, nb, bid, jacdifp ? bweight : NULL,
+                                    jacdifp, jacdifr, chain);
+  }
+}
 
-    // no relative dofs: return 0
-    if (noDofs(m, bid, nb)) {
-      return 0;
+
+// return row count and constraint type for a contact with given dim and cone
+static inline int contactRowInfo(int* type, int dim, int ispyramid) {
+  if (dim == 1) {
+    *type = mjCNSTR_CONTACT_FRICTIONLESS;
+    return 1;
+  } else if (ispyramid) {
+    *type = mjCNSTR_CONTACT_PYRAMIDAL;
+    return 2*(dim - 1);
+  } else {
+    *type = mjCNSTR_CONTACT_ELLIPTIC;
+    return dim;
+  }
+}
+
+
+// return last DOF index of body's weld body, or -1 if static
+static inline int bodyLastDof(const mjModel* m, int body) {
+  int b = m->body_weldid[body];
+  return m->body_dofnum[b] ? m->body_dofadr[b] + m->body_dofnum[b] - 1 : -1;
+}
+
+
+// count nonzeros in one body's sparse ancestor DOF chain
+static inline int contactSideNnz(const mjModel* m, int body) {
+  // simple or world/static body: contiguous own DOFs only
+  if (m->body_simple[body]) {
+    return m->body_dofnum[body];
+  }
+
+  // walk ancestor DOFs to root
+  const int* dof_parentid = m->dof_parentid;
+  int da = bodyLastDof(m, body);
+  int n = 0;
+  while (da >= 0) {
+    da = dof_parentid[da];
+    n++;
+  }
+  return n;
+}
+
+
+// count nonzeros between two same-tree DOFs down to their LCA (outlined off cross-tree path)
+static mjNOINLINE int sameTreeNnz(const int* dof_parentid, int da1, int da2) {
+  int NV = 0;
+  while (da1 != da2) {
+    if (da2 > da1) {
+      da2 = dof_parentid[da2];
+    } else {
+      da1 = dof_parentid[da1];
+    }
+    NV++;
+  }
+  return NV;
+}
+
+
+// count nonzeros in the sparse DOF chain of a single-body-per-side contact
+static inline int contactPairNnz(const mjModel* m, int b1, int b2) {
+  // different kinematic trees (or one static side): chains are disjoint
+  if (m->body_treeid[b1] != m->body_treeid[b2]) {
+    return contactSideNnz(m, b1) + contactSideNnz(m, b2);
+  }
+
+  // same tree: walk ancestor chains until they meet at the lowest common ancestor
+  return sameTreeNnz(m->dof_parentid, bodyLastDof(m, b1), bodyLastDof(m, b2));
+}
+
+
+// shared context for per-contact Jacobian helpers
+typedef struct {
+  const mjModel* m;
+  const mjData* d;
+  const mjContact* con;
+  int ispyramid;
+} mjContactCtx;
+
+
+// lazily allocated stack scratch buffers for flex/multi-body contacts
+typedef struct {
+  mjtNum* jac;
+  mjtNum* jacdifp;
+  mjtNum* jacdifr;
+  mjtNum* jac1p;
+  mjtNum* jac2p;
+  mjtNum* jac1r;
+  mjtNum* jac2r;
+  int* chain;
+} mjContactScratch;
+
+
+// populate contact constraint metadata rows starting at nefc
+static inline void setContactMeta(mjData* d, const mjContact* con, int conid,
+                                  int nefc, int nrows, int type) {
+  // set pos and margin
+  if (type == mjCNSTR_CONTACT_ELLIPTIC) {
+    d->efc_pos[nefc] = con->dist;
+    d->efc_margin[nefc] = con->includemargin;
+    for (int r=1; r < nrows; r++) {
+      d->efc_pos[nefc+r] = 0;
+      d->efc_margin[nefc+r] = 0;
+    }
+  } else {
+    for (int r=0; r < nrows; r++) {
+      d->efc_pos[nefc+r] = con->dist;
+      d->efc_margin[nefc+r] = con->includemargin;
+    }
+  }
+
+  // set frictionloss, type and id
+  for (int r=0; r < nrows; r++) {
+    d->efc_frictionloss[nefc+r] = 0;
+    d->efc_type[nefc+r] = type;
+    d->efc_id[nefc+r] = conid;
+  }
+}
+
+
+// negate 3x3 contact frame
+static inline void negFrame(mjtNum Fneg[9], const mjtNum F[9]) {
+  for (int k=0; k < 9; k++) {
+    Fneg[k] = -F[k];
+  }
+}
+
+
+// compute one DOF's translational contact Jacobian column: jp = cdof[3..5] + cross(cdof[0..2], off)
+static inline void computeContactDof(mjtNum jp[3], const mjtNum* cdof, const mjtNum offset[3]) {
+  mjtNum tmp[3];
+  mji_cross(tmp, cdof, offset);
+  mji_add3(jp, cdof+3, tmp);
+}
+
+
+// write rotated dim=3 contact Jacobian column into row-strided J at column col, return normal j[0]
+static inline mjtNum writeContactDof3(mjtNum* restrict J, int stride, int col,
+                                      const mjtNum F[9], const mjtNum friction[5],
+                                      int ispyramid, const mjtNum jp[3]) {
+  mjtNum j[3];
+  mji_mulMatVec3(j, F, jp);
+
+  // pyramidal friction cone
+  if (ispyramid) {
+    mjtNum mu0 = friction[0], mu1 = friction[1];
+    J[0*stride+col] = j[0] + j[1]*mu0;
+    J[1*stride+col] = j[0] + j[1]*(-mu0);
+    J[2*stride+col] = j[0] + j[2]*mu1;
+    J[3*stride+col] = j[0] + j[2]*(-mu1);
+  }
+
+  // elliptic friction cone
+  else {
+    J[0*stride+col] = j[0];
+    J[1*stride+col] = j[1];
+    J[2*stride+col] = j[2];
+  }
+  return j[0];
+}
+
+
+// write rotational contact Jacobian rows (dim > 3) for one DOF at column col
+static inline void writeContactDofRot(mjtNum* restrict J, int stride, int col,
+                                      const mjtNum F[9], const mjContact* con, int ispyramid,
+                                      mjtNum j0, const mjtNum jr[3]) {
+  int dim = mjMIN(con->dim, 6);
+
+  // pyramidal friction cone
+  if (ispyramid) {
+    for (int k=3; k < dim; k++) {
+      mjtNum jk = mju_dot3(F + 3*(k-3), jr);
+      mjtNum muk = con->friction[k-1];
+      J[(2*k-2)*stride+col] = j0 + jk*muk;
+      J[(2*k-1)*stride+col] = j0 + jk*(-muk);
+    }
+  }
+
+  // elliptic friction cone
+  else {
+    for (int r=3; r < dim; r++) {
+      J[r*stride+col] = mju_dot3(F + 3*(r-3), jr);
+    }
+  }
+}
+
+
+// rotate one DOF of a contact Jacobian into signed frame F and write rows at column col
+static inline void writeContactDof(mjtNum* restrict J, int stride, int col,
+                                   const mjtNum F[9], const mjContact* con, int ispyramid,
+                                   const mjtNum jp[3], const mjtNum jr[3]) {
+  int dim = con->dim;
+
+  // rotate into contact frame and write directly into d->efc_J
+  if (dim == 1) {
+    J[col] = mju_dot3(F, jp);
+  } else {
+    mjtNum j0 = writeContactDof3(J, stride, col, F, con->friction, ispyramid, jp);
+
+    // torsional and rolling rows
+    if (dim > 3) {
+      writeContactDofRot(J, stride, col, F, con, ispyramid, j0, jr);
+    }
+  }
+}
+
+
+// rotate 3xNV Jacobian rows by the first nr (1..3) rows of 3x3 frame F: res = F[0:nr,:] * src
+static inline void rotateJac3(mjtNum* restrict res, const mjtNum F[9],
+                              const mjtNum* restrict src, int nr, int NV) {
+  const mjtNum* s0 = src;
+  const mjtNum* s1 = src + NV;
+  const mjtNum* s2 = src + 2*NV;
+
+  // 3-row fast path: read src once for all three frame rows
+  if (nr == 3) {
+    mjtNum* r0 = res;
+    mjtNum* r1 = res + NV;
+    mjtNum* r2 = res + 2*NV;
+    int c = 0;
+
+    // 4-wide SIMD: r_i[c..c+3] = F[3*i+0]*s0 + F[3*i+1]*s1 + F[3*i+2]*s2
+    for (; c+4 <= NV; c += 4) {
+      mjtNum4 v0 = v4_load(s0+c), v1 = v4_load(s1+c), v2 = v4_load(s2+c);
+      v4_store(r0+c, v4_lincomb3(v0, v1, v2, F[0], F[1], F[2]));
+      v4_store(r1+c, v4_lincomb3(v0, v1, v2, F[3], F[4], F[5]));
+      v4_store(r2+c, v4_lincomb3(v0, v1, v2, F[6], F[7], F[8]));
     }
 
-    // combine weighted Jacobians
-    int NV = mj_jacSum(m, d, chain, nb, bid, bweight, con->pos, jacdifp, jacdifr, dim > 3);
-    if (NV > 0) {
-      for (int side = 0; side < 2; side++) {
-        if (con->flex[side] >= 0 && mj_rodHasTwist(m, con->flex[side])) {
-          mj_rodContactJac(m, d, con, side, NV, mj_isSparse(m) ? chain : NULL,
-                           jacdifp, dim > 3 ? jacdifr : NULL);
+    // scalar tail
+    for (; c < NV; c++) {
+      mjtNum v0 = s0[c], v1 = s1[c], v2 = s2[c];
+      r0[c] = F[0]*v0 + F[1]*v1 + F[2]*v2;
+      r1[c] = F[3]*v0 + F[4]*v1 + F[5]*v2;
+      r2[c] = F[6]*v0 + F[7]*v1 + F[8]*v2;
+    }
+  }
+
+  // 1- or 2-row path (dim == 1 or rotational rows for dim == 4)
+  else {
+    for (int r=0; r < nr; r++) {
+      mjtNum* rr = res + r*NV;
+      mjtNum f0 = F[3*r+0], f1 = F[3*r+1], f2 = F[3*r+2];
+      int c = 0;
+
+      // 4-wide SIMD: rr[c..c+3] = f0*s0 + f1*s1 + f2*s2
+      for (; c+4 <= NV; c += 4) {
+        mjtNum4 v0 = v4_load(s0+c), v1 = v4_load(s1+c), v2 = v4_load(s2+c);
+        v4_store(rr+c, v4_lincomb3(v0, v1, v2, f0, f1, f2));
+      }
+
+      // scalar tail
+      for (; c < NV; c++) {
+        rr[c] = f0*s0[c] + f1*s1[c] + f2*s2[c];
+      }
+    }
+  }
+}
+
+
+// general (flex/multi-body) contact instantiation (outlined off rigid fast path)
+static mjNOINLINE void instantiateContactGeneral(const mjModel* m, mjData* d, mjContact* con,
+                                                 int conid, int issparse, int ispyramid,
+                                                 mjContactScratch* scratch) {
+  int dim = con->dim, nv = m->nv;
+  mjtNum cpos[6], cmargin[6];
+
+  // lazily allocate stack scratch once for the contact loop (caller marks/frees stack)
+  if (!scratch->jac) {
+    scratch->jac = mjSTACKALLOC(d, 6*nv, mjtNum);
+    scratch->jacdifp = mjSTACKALLOC(d, 3*nv, mjtNum);
+    scratch->jacdifr = mjSTACKALLOC(d, 3*nv, mjtNum);
+    scratch->jac1p = mjSTACKALLOC(d, 3*nv, mjtNum);
+    scratch->jac2p = mjSTACKALLOC(d, 3*nv, mjtNum);
+    scratch->jac1r = mjSTACKALLOC(d, 3*nv, mjtNum);
+    scratch->jac2r = mjSTACKALLOC(d, 3*nv, mjtNum);
+    scratch->chain = issparse ? mjSTACKALLOC(d, nv, int) : NULL;
+  }
+
+  mjtNum* jac = scratch->jac;
+  mjtNum* jacdifp = scratch->jacdifp;
+  mjtNum* jacdifr = scratch->jacdifr;
+  int* chain = scratch->chain;
+
+  int NV = mj_contactJacobian(m, d, con, dim, jacdifp, jacdifr,
+                              scratch->jac1p, scratch->jac2p,
+                              scratch->jac1r, scratch->jac2r, chain);
+
+  // skip contact if no DOFs affected
+  if (NV == 0) {
+    con->efc_address = -1;
+    con->exclude = 3;
+    return;
+  }
+
+  // rotate Jacobian differences to contact frame
+  rotateJac3(jac, con->frame, jacdifp, dim > 1 ? 3 : 1, NV);
+  if (dim > 3) {
+    rotateJac3(jac + 3*NV, con->frame, jacdifr, dim-3, NV);
+  }
+
+  // make frictionless contact
+  if (dim == 1) {
+    // add constraint
+    mj_addConstraint(m, d, jac, &(con->dist), &(con->includemargin), 0,
+                     1, mjCNSTR_CONTACT_FRICTIONLESS, conid,
+                     issparse ? NV : 0,
+                     issparse ? chain : NULL);
+  }
+
+  // make pyramidal friction cone
+  else if (ispyramid) {
+    // pos = dist
+    cpos[0] = cpos[1] = con->dist;
+    cmargin[0] = cmargin[1] = con->includemargin;
+
+    // one pair per friction dimension
+    for (int k=1; k < con->dim; k++) {
+      // Jacobian for pair of opposing pyramid edges
+      mju_addScl(jacdifp, jac, jac + k*NV, con->friction[k-1], NV);
+      mju_addScl(jacdifp + NV, jac, jac + k*NV, -con->friction[k-1], NV);
+
+      // add constraint
+      mj_addConstraint(m, d, jacdifp, cpos, cmargin, 0,
+                       2, mjCNSTR_CONTACT_PYRAMIDAL, conid,
+                       issparse ? NV : 0,
+                       issparse ? chain : NULL);
+    }
+  }
+
+  // make elliptic friction cone
+  else {
+    // normal pos = dist, all others 0
+    mju_zero(cpos, con->dim);
+    mju_zero(cmargin, con->dim);
+    cpos[0] = con->dist;
+    cmargin[0] = con->includemargin;
+
+    // add constraint
+    mj_addConstraint(m, d, jac, cpos, cmargin, 0,
+                     con->dim, mjCNSTR_CONTACT_ELLIPTIC, conid,
+                     issparse ? NV : 0,
+                     issparse ? chain : NULL);
+  }
+}
+
+
+// dense single-body-per-side contact instantiation: fuse Jacobian walk, frame rotation, and cone
+static void instantiateContactDense(const mjModel* m, mjData* d, const mjContact* con,
+                                    int conid, const int bid[2], int ispyramid) {
+  int nv = m->nv, dim = con->dim, nefc = d->nefc;
+  int da1 = bodyLastDof(m, bid[0]);
+  int da2 = bodyLastDof(m, bid[1]);
+
+  mjtNum offset1[3], offset2[3];
+  if (da1 >= 0) {
+    mji_sub3(offset1, con->pos, d->subtree_com + 3*m->body_rootid[bid[0]]);
+  }
+  if (da2 >= 0) {
+    mji_sub3(offset2, con->pos, d->subtree_com + 3*m->body_rootid[bid[1]]);
+  }
+
+  int type, nrows = contactRowInfo(&type, dim, ispyramid);
+
+  // zero output rows once; only affected non-common ancestor DOFs are written
+  mjtNum* J = d->efc_J + nefc*nv;
+  mju_zero(J, nrows*nv);
+
+  const mjtNum* F = con->frame;
+  const int* dof_parentid = m->dof_parentid;
+  const mjtNum* cdof_all = d->cdof;
+  while (da1 >= 0 || da2 >= 0) {
+    // common ancestor: body 1 and body 2 share subtree_com so jac2 - jac1 == 0
+    if (da1 == da2) {
+      break;
+    }
+
+    int dof;
+    mjtNum jp[3], jr[3];
+    if (da2 > da1) {
+      dof = da2;
+      da2 = dof_parentid[da2];
+      const mjtNum* cdof = cdof_all + 6*dof;
+      mjtNum tmp[3];
+      mji_cross(tmp, cdof, offset2);
+      mji_add3(jp, cdof + 3, tmp);
+      if (dim > 3) {
+        mji_copy3(jr, cdof);
+      }
+    } else {
+      dof = da1;
+      da1 = dof_parentid[da1];
+      const mjtNum* cdof = cdof_all + 6*dof;
+      mjtNum tmp[3];
+      mji_cross(jp, cdof, offset1);
+      mji_add3(tmp, cdof + 3, jp);
+      mji_scl3(jp, tmp, -1);
+      if (dim > 3) {
+        mji_scl3(jr, cdof, -1);
+      }
+    }
+
+    // rotate into contact frame and write directly into d->efc_J
+    if (dim == 1) {
+      J[dof] = mju_dot3(F, jp);
+    } else {
+      mjtNum j[3];
+      mji_mulMatVec3(j, F, jp);
+      if (ispyramid) {
+        mjtNum mu0 = con->friction[0], mu1 = con->friction[1];
+        J[0*nv + dof] = j[0] + j[1]*mu0;
+        J[1*nv + dof] = j[0] + j[1]*(-mu0);
+        J[2*nv + dof] = j[0] + j[2]*mu1;
+        J[3*nv + dof] = j[0] + j[2]*(-mu1);
+        if (dim > 3) {
+          for (int k=3; k < dim; k++) {
+            mjtNum jk = mju_dot3(F + 3*(k-3), jr);
+            mjtNum muk = con->friction[k-1];
+            J[(2*k-2)*nv + dof] = j[0] + jk*muk;
+            J[(2*k-1)*nv + dof] = j[0] + jk*(-muk);
+          }
+        }
+      } else {
+        J[0*nv + dof] = j[0];
+        J[1*nv + dof] = j[1];
+        J[2*nv + dof] = j[2];
+        if (dim > 3) {
+          for (int r=3; r < dim; r++) {
+            J[r*nv + dof] = mju_dot3(F + 3*(r-3), jr);
+          }
         }
       }
     }
-    return NV;
+  }
+
+  // set constraint metadata
+  setContactMeta(d, con, conid, nefc, nrows, type);
+  d->nefc = nefc + nrows;
+}
+
+
+// write one simple body's DOFs into shifted J and ind (outlined to keep slider loop small)
+static mjNOINLINE void writeContactSimpleSide(mjtNum* restrict J, int* restrict ind, int NV,
+                                              int body, const mjtNum F[9],
+                                              const mjContactCtx* ctx) {
+  const mjModel* m = ctx->m;
+  const mjData* d = ctx->d;
+  const mjContact* con = ctx->con;
+  const mjtNum* cdof_all = d->cdof;
+  int adr = m->body_dofadr[body];
+  int n = m->body_dofnum[body];
+  int dim = con->dim, ispyramid = ctx->ispyramid;
+
+  // simple body has contiguous own DOFs
+  for (int k=0; k < n; k++) {
+    ind[k] = adr + k;
+  }
+
+  // simple slider body with dim > 1: angular cdof is zero, so jp = cdof[3..5] and jr = 0
+  if (m->body_simple[body] == 2) {
+    mjtNum jr[3] = {0, 0, 0};
+    for (int k=0; k < n; k++) {
+      writeContactDof(J, NV, k, F, con, ispyramid, cdof_all + 6*(adr+k) + 3, jr);
+    }
+    return;
+  }
+
+  // compute point-to-com offset
+  mjtNum offset[3];
+  mji_sub3(offset, con->pos, d->subtree_com + 3*m->body_rootid[body]);
+
+  // freejoint body: first 3 DOFs have jp = I_3 and jr = 0, so F * jp = F
+  int k0 = 0;
+  if (m->body_jntnum[body] == 1 && m->jnt_type[m->body_jntadr[body]] == mjJNT_FREE) {
+    k0 = 3;
+
+    // frictionless contact
+    if (dim == 1) {
+      mji_copy3(J, F);
+    }
+
+    // pyramidal friction cone
+    else if (ispyramid) {
+      mjtNum mu0 = con->friction[0], mu1 = con->friction[1];
+      for (int k=0; k < 3; k++) {
+        mjtNum j0 = F[k], j1 = F[3+k], j2 = F[6+k];
+        J[0*NV+k] = j0 + j1*mu0;
+        J[1*NV+k] = j0 + j1*(-mu0);
+        J[2*NV+k] = j0 + j2*mu1;
+        J[3*NV+k] = j0 + j2*(-mu1);
+        for (int r=3; r < dim; r++) {
+          J[(2*r-2)*NV+k] = j0;
+          J[(2*r-1)*NV+k] = j0;
+        }
+      }
+    }
+
+    // elliptic friction cone
+    else {
+      mji_copy3(J, F);
+      mji_copy3(J + NV, F + 3);
+      mji_copy3(J + 2*NV, F + 6);
+      for (int r=3; r < dim; r++) {
+        mji_zero3(J + r*NV);
+      }
+    }
+  }
+
+  // remaining simple-body DOFs (freejoint rotational 3..5, hinge, ball)
+  if (dim == 3) {
+    for (int k=k0; k < n; k++) {
+      mjtNum jp[3];
+      computeContactDof(jp, cdof_all + 6*(adr+k), offset);
+      writeContactDof3(J, NV, k, F, con->friction, ispyramid, jp);
+    }
+  }
+
+  // general dim path (dim == 1, 4, 6)
+  else {
+    for (int k=k0; k < n; k++) {
+      const mjtNum* cdof = cdof_all + 6*(adr+k);
+      mjtNum jp[3];
+      computeContactDof(jp, cdof, offset);
+      writeContactDof(J, NV, k, F, con, ispyramid, jp, cdof);
+    }
+  }
+}
+
+
+// write articulated ancestor chain into shifted J and ind (outlined off simple-body fast path)
+static mjNOINLINE void writeContactChainSparse(mjtNum* restrict J, int* restrict ind, int NV,
+                                               int n, int body, const mjtNum F[9],
+                                               const mjContactCtx* ctx) {
+  const mjModel* m = ctx->m;
+  const mjData* d = ctx->d;
+  const mjContact* con = ctx->con;
+  const mjtNum* cdof_all = d->cdof;
+  const int* dof_parentid = m->dof_parentid;
+  int da = bodyLastDof(m, body);
+
+  mjtNum offset[3];
+  mji_sub3(offset, con->pos, d->subtree_com + 3*m->body_rootid[body]);
+
+  // walk ancestor DOFs backwards into [0, n)
+  for (int ci=n-1; ci >= 0; ci--) {
+    int dof = da;
+    da = dof_parentid[da];
+    ind[ci] = dof;
+    const mjtNum* cdof = cdof_all + 6*dof;
+    mjtNum jp[3];
+    computeContactDof(jp, cdof, offset);
+    writeContactDof(J, NV, ci, F, con, ctx->ispyramid, jp, cdof);
+  }
+}
+
+
+// write one sparse contact side into shifted J and ind
+static inline void writeContactSideSparse(mjtNum* restrict J, int* restrict ind, int NV,
+                                          int n, int body, const mjtNum F[9],
+                                          const mjContactCtx* ctx) {
+  const mjModel* m = ctx->m;
+
+  // simple slider body with frictionless contact: direct dot product with slide axes
+  if (m->body_simple[body] == 2 && ctx->con->dim == 1) {
+    int adr = m->body_dofadr[body];
+    const mjtNum* cdof_all = ctx->d->cdof;
+    for (int k=0; k < n; k++) {
+      ind[k] = adr + k;
+      J[k] = mju_dot3(F, cdof_all + 6*(adr+k) + 3);
+    }
+    return;
+  }
+
+  // other simple bodies (freejoint, hinge, ball, frictional slider)
+  if (m->body_simple[body]) {
+    writeContactSimpleSide(J, ind, NV, body, F, ctx);
+  }
+
+  // articulated ancestor chain
+  else {
+    writeContactChainSparse(J, ind, NV, n, body, F, ctx);
+  }
+}
+
+
+// merge two same-tree ancestor chains into J and ind (outlined off cross-tree fast path)
+static mjNOINLINE int writeContactSameTreeSparse(mjtNum* restrict J, int* restrict ind,
+                                                 const int bid[2], const mjContactCtx* ctx) {
+  const mjModel* m = ctx->m;
+  const mjData* d = ctx->d;
+  const mjContact* con = ctx->con;
+  int da1 = bodyLastDof(m, bid[0]);
+  int da2 = bodyLastDof(m, bid[1]);
+  const int* dof_parentid = m->dof_parentid;
+  const mjtNum* cdof_all = d->cdof;
+
+  // count nonzeros before writing directly into CSR rows
+  int NV = sameTreeNnz(dof_parentid, da1, da2);
+  if (!NV) {
+    return 0;
+  }
+
+  mjtNum offset1[3], offset2[3], Fneg[9];
+  mji_sub3(offset1, con->pos, d->subtree_com + 3*m->body_rootid[bid[0]]);
+  mji_sub3(offset2, con->pos, d->subtree_com + 3*m->body_rootid[bid[1]]);
+  negFrame(Fneg, con->frame);
+
+  // merge descending chains backwards into [0, NV)
+  int ci = NV - 1;
+  while (da1 != da2) {
+    int dof;
+    const mjtNum* F;
+    const mjtNum* offset;
+    if (da2 > da1) {
+      dof = da2;
+      da2 = dof_parentid[da2];
+      F = con->frame;
+      offset = offset2;
+    } else {
+      dof = da1;
+      da1 = dof_parentid[da1];
+      F = Fneg;
+      offset = offset1;
+    }
+    ind[ci] = dof;
+    const mjtNum* cdof = cdof_all + 6*dof;
+    mjtNum jp[3];
+    computeContactDof(jp, cdof, offset);
+    writeContactDof(J, NV, ci, F, con, ctx->ispyramid, jp, cdof);
+    ci--;
+  }
+  return NV;
+}
+
+
+// copy first row's column indices across rows 1..nrows-1 (outlined for dim > 3)
+static mjNOINLINE void copyContactColindMany(int* restrict ind, int NV, int nrows) {
+  for (int r=1; r < nrows; r++) {
+    mju_copyInt(ind + r*NV, ind, NV);
+  }
+}
+
+
+// duplicate first row's column indices across rows 1..nrows-1 of a sparse contact block
+static inline void copyContactColind(int* restrict ind, int NV, int nrows) {
+  // single row: nothing to duplicate
+  if (nrows == 1) {
+    return;
+  }
+
+  // elliptic dim == 3 (3 rows)
+  else if (nrows == 3) {
+    int* restrict ind1 = ind + NV;
+    int* restrict ind2 = ind + 2*NV;
+    for (int k=0; k < NV; k++) {
+      int c = ind[k];
+      ind1[k] = c;
+      ind2[k] = c;
+    }
+  }
+
+  // pyramidal dim == 3 (4 rows)
+  else if (nrows == 4) {
+    int* restrict ind1 = ind + NV;
+    int* restrict ind2 = ind + 2*NV;
+    int* restrict ind3 = ind + 3*NV;
+    for (int k=0; k < NV; k++) {
+      int c = ind[k];
+      ind1[k] = c;
+      ind2[k] = c;
+      ind3[k] = c;
+    }
+  }
+
+  // higher-dim contacts (dim == 4, 6)
+  else {
+    copyContactColindMany(ind, NV, nrows);
+  }
+}
+
+
+// sparse contact instantiation loop (outlined from mj_instantiateContact)
+static mjNOINLINE void instantiateContactSparse(const mjModel* m, mjData* d, int ispyramid) {
+  int ncon = d->ncon;
+  int nefc = d->nefc;
+  int adr0 = nefc ? d->efc_J_rowadr[nefc-1] + d->efc_J_rownnz[nefc-1] : 0;
+
+  // zero jac sentinel only (avoids = {0} YMM stores on rigid path; rest set on first use)
+  mjContactScratch scratch;
+  scratch.jac = NULL;
+
+  // find contacts to be included
+  for (int i=0; i < ncon; i++) {
+    mjContact* con = d->contact + i;
+    if (con->exclude) {
+      continue;
+    }
+
+    // flex or multi-body contact
+    int bid[2];
+    if (!contactSingleBody(m, con, bid)) {
+      if (!scratch.jac) {
+        mj_markStack(d);
+      }
+      d->nefc = nefc;
+      con->efc_address = nefc;
+      instantiateContactGeneral(m, d, con, i, /*issparse=*/1, ispyramid, &scratch);
+      nefc = d->nefc;
+      adr0 = nefc ? d->efc_J_rowadr[nefc-1] + d->efc_J_rownnz[nefc-1] : 0;
+      continue;
+    }
+
+    // skip contacts between welded or static bodies
+    if (noDofs(m, bid, 2)) {
+      con->efc_address = -1;
+      con->exclude = 3;
+      continue;
+    }
+
+    int type, nrows = contactRowInfo(&type, con->dim, ispyramid);
+    mjtNum* J = d->efc_J + adr0;
+    int* ind = d->efc_J_colind + adr0;
+    int t1 = m->body_treeid[bid[0]];
+    int t2 = m->body_treeid[bid[1]];
+    mjContactCtx ctx = {m, d, con, ispyramid};
+    int NV;
+
+    // different trees (or static/world side): DOF intervals are disjoint and ordered by treeid
+    if (t1 != t2) {
+      int n1 = contactSideNnz(m, bid[0]);
+      int n2 = contactSideNnz(m, bid[1]);
+      NV = n1 + n2;
+
+      // place lower-treeid side first so column indices stay ascending
+      int s1 = t1 < t2 ? 0 : n2;
+      int s2 = t2 < t1 ? 0 : n1;
+      if (n1) {
+        mjtNum Fneg[9];
+        negFrame(Fneg, con->frame);
+        writeContactSideSparse(J+s1, ind+s1, NV, n1, bid[0], Fneg, &ctx);
+      }
+      if (n2) {
+        writeContactSideSparse(J+s2, ind+s2, NV, n2, bid[1], con->frame, &ctx);
+      }
+    }
+
+    // same tree (self-collision): merge descending chains backwards to common ancestor
+    else {
+      NV = writeContactSameTreeSparse(J, ind, bid, &ctx);
+    }
+
+    // skip contact if no DOFs affected
+    if (!NV) {
+      con->efc_address = -1;
+      con->exclude = 3;
+      continue;
+    }
+
+    // set CSR row descriptors and duplicate column indices across remaining rows
+    con->efc_address = nefc;
+    for (int r=0; r < nrows; r++) {
+      d->efc_J_rowadr[nefc+r] = adr0 + r*NV;
+      d->efc_J_rownnz[nefc+r] = NV;
+    }
+    copyContactColind(ind, NV, nrows);
+
+    // set constraint metadata
+    setContactMeta(d, con, i, nefc, nrows, type);
+    nefc += nrows;
+    adr0 += nrows*NV;
+  }
+
+  d->nefc = nefc;
+  if (scratch.jac) {
+    mj_freeStack(d);
   }
 }
 
 
 // frictionless and frictional contacts
 void mj_instantiateContact(const mjModel* m, mjData* d) {
-  int ispyramid = mj_isPyramidal(m), issparse = mj_isSparse(m), ncon = d->ncon;
-  int dim, NV, nv = m->nv, *chain = NULL;
-  mjContact* con;
-  mjtNum cpos[6], cmargin[6], *jac, *jacdifp, *jacdifr, *jac1p, *jac2p, *jac1r, *jac2r;
-
-  if (mjDISABLED(mjDSBL_CONTACT) || ncon == 0 || nv == 0) {
+  int ncon = d->ncon;
+  if (mjDISABLED(mjDSBL_CONTACT) || ncon == 0 || m->nv == 0) {
     return;
   }
 
-  mj_markStack(d);
-
-  // allocate Jacobian
-  jac = mjSTACKALLOC(d, 6*nv, mjtNum);
-  jacdifp = mjSTACKALLOC(d, 3*nv, mjtNum);
-  jacdifr = mjSTACKALLOC(d, 3*nv, mjtNum);
-  jac1p = mjSTACKALLOC(d, 3*nv, mjtNum);
-  jac2p = mjSTACKALLOC(d, 3*nv, mjtNum);
-  jac1r = mjSTACKALLOC(d, 3*nv, mjtNum);
-  jac2r = mjSTACKALLOC(d, 3*nv, mjtNum);
-  if (issparse) {
-    chain = mjSTACKALLOC(d, nv, int);
+  int ispyramid = mj_isPyramidal(m);
+  if (mj_isSparse(m)) {
+    instantiateContactSparse(m, d, ispyramid);
+    return;
   }
+
+  // zero jac sentinel only (avoids = {0} YMM stores on rigid path; rest set on first use)
+  mjContactScratch scratch;
+  scratch.jac = NULL;
 
   // find contacts to be included
   for (int i=0; i < ncon; i++) {
@@ -1567,71 +2473,31 @@ void mj_instantiateContact(const mjModel* m, mjData* d) {
     }
 
     // get contact info, save efc_address
-    con = d->contact + i;
-    dim = con->dim;
+    mjContact* con = d->contact + i;
     con->efc_address = d->nefc;
-    NV = mj_contactJacobian(m, d, con, dim, jacdifp, jacdifr,
-                            jac1p, jac2p, jac1r, jac2r, chain);
 
-    // skip contact if no DOFs affected
-    if (NV == 0) {
-      con->efc_address = -1;
-      con->exclude = 3;
+    // dense single-body-per-side fast path: bypass scratch buffers and mju_mulMatMat
+    int bid[2];
+    if (contactSingleBody(m, con, bid)) {
+      if (noDofs(m, bid, 2)) {
+        con->efc_address = -1;
+        con->exclude = 3;
+        continue;
+      }
+      instantiateContactDense(m, d, con, i, bid, ispyramid);
       continue;
     }
 
-    // rotate Jacobian differences to contact frame
-    mju_mulMatMat(jac, con->frame, jacdifp, dim > 1 ? 3 : 1, 3, NV);
-    if (dim > 3) {
-      mju_mulMatMat(jac + 3*NV, con->frame, jacdifr, dim-3, 3, NV);
+    // flex or multi-body contact
+    if (!scratch.jac) {
+      mj_markStack(d);
     }
-
-    // make frictionless contact
-    if (dim == 1) {
-      // add constraint
-      mj_addConstraint(m, d, jac, &(con->dist), &(con->includemargin), 0,
-                       1, mjCNSTR_CONTACT_FRICTIONLESS, i,
-                       issparse ? NV : 0,
-                       issparse ? chain : NULL);
-    }
-
-    // make pyramidal friction cone
-    else if (ispyramid) {
-      // pos = dist
-      cpos[0] = cpos[1] = con->dist;
-      cmargin[0] = cmargin[1] = con->includemargin;
-
-      // one pair per friction dimension
-      for (int k=1; k < con->dim; k++) {
-        // Jacobian for pair of opposing pyramid edges
-        mju_addScl(jacdifp, jac, jac + k*NV, con->friction[k-1], NV);
-        mju_addScl(jacdifp + NV, jac, jac + k*NV, -con->friction[k-1], NV);
-
-        // add constraint
-        mj_addConstraint(m, d, jacdifp, cpos, cmargin, 0,
-                         2, mjCNSTR_CONTACT_PYRAMIDAL, i,
-                         issparse ? NV : 0,
-                         issparse ? chain : NULL);
-      }
-    }
-
-    // make elliptic friction cone
-    else {
-      // normal pos = dist, all others 0
-      mju_zero(cpos, con->dim);
-      mju_zero(cmargin, con->dim);
-      cpos[0] = con->dist;
-      cmargin[0] = con->includemargin;
-
-      // add constraint
-      mj_addConstraint(m, d, jac, cpos, cmargin, 0,
-                       con->dim, mjCNSTR_CONTACT_ELLIPTIC, i,
-                       issparse ? NV : 0,
-                       issparse ? chain : NULL);
-    }
+    instantiateContactGeneral(m, d, con, i, /*issparse=*/0, ispyramid, &scratch);
   }
 
-  mj_freeStack(d);
+  if (scratch.jac) {
+    mj_freeStack(d);
+  }
 }
 
 
@@ -1843,122 +2709,54 @@ void mj_diagApprox(const mjModel* m, mjData* d) {
 }
 
 
-// get solref, solimp for specified constraint
-static void getsolparam(const mjModel* m, const mjData* d, int i,
-                        mjtNum* solref, mjtNum* solreffriction, mjtNum* solimp) {
-  // get constraint id
-  int id = d->efc_id[i];
-
-  // clear solreffriction (applies only to contacts)
-  mju_zero(solreffriction, mjNREF);
-
-  // extract solver parameters from corresponding model element
-  switch ((mjtConstraint) d->efc_type[i]) {
-  case mjCNSTR_EQUALITY:
-    mju_copy(solref, m->eq_solref+mjNREF*id, mjNREF);
-    mju_copy(solimp, m->eq_solimp+mjNIMP*id, mjNIMP);
-    break;
-
-  case mjCNSTR_LIMIT_JOINT:
-    mju_copy(solref, m->jnt_solref+mjNREF*id, mjNREF);
-    mju_copy(solimp, m->jnt_solimp+mjNIMP*id, mjNIMP);
-    break;
-
-  case mjCNSTR_FRICTION_DOF:
-    mju_copy(solref, m->dof_solref+mjNREF*id, mjNREF);
-    mju_copy(solimp, m->dof_solimp+mjNIMP*id, mjNIMP);
-    break;
-
-  case mjCNSTR_LIMIT_TENDON:
-    mju_copy(solref, m->tendon_solref_lim+mjNREF*id, mjNREF);
-    mju_copy(solimp, m->tendon_solimp_lim+mjNIMP*id, mjNIMP);
-    break;
-
-  case mjCNSTR_FRICTION_TENDON:
-    mju_copy(solref, m->tendon_solref_fri+mjNREF*id, mjNREF);
-    mju_copy(solimp, m->tendon_solimp_fri+mjNIMP*id, mjNIMP);
-    break;
-
-  case mjCNSTR_CONTACT_FRICTIONLESS:
-  case mjCNSTR_CONTACT_PYRAMIDAL:
-  case mjCNSTR_CONTACT_ELLIPTIC:
-    mju_copy(solref, d->contact[id].solref, mjNREF);
-    mju_copy(solreffriction, d->contact[id].solreffriction, mjNREF);
-    mju_copy(solimp, d->contact[id].solimp, mjNIMP);
-  }
+// validate and clamp solref, return 1 if valid (no mixed-sign warning), 0 if replaced with default
+static inline int clampSolRef(mjtNum* solref, const mjtNum* raw, int refsafe, int metric,
+                              mjtNum min_ref0, int is_friction) {
+  mjtNum r0 = raw[0], r1 = raw[1];
+  int valid = 1;
 
   // check reference format: standard or direct, cannot be mixed
-  if ((solref[0] > 0) ^ (solref[1] > 0)) {
-    mju_warning("mixed solref format, replacing with default");
-    mj_defaultSolRefImp(solref, NULL);
+  if ((r0 > 0) ^ (r1 > 0)) {
+    valid = 0;
+    if (is_friction) {
+      mju_warning("solreffriction values should have the same sign, replacing with default");
+      r0 = r1 = 0;  // default solreffriction is (0, 0)
+    } else {
+      mju_warning("mixed solref format, replacing with default");
+      mj_defaultSolRefImp(solref, NULL);
+      r0 = solref[0];
+      r1 = solref[1];
+    }
   }
 
   // integrator safety: impose ref[0]>=2*timestep for standard format. Not applied under
   // the discrete integrator: implicitly treated rows (mj_makeImpedance) are stable at
   // any timeconst, and timeconst -> 0 is their rigid limit
-  int metric = mj_isMetric(m);
-  if (!mjDISABLED(mjDSBL_REFSAFE) && solref[0] > 0 && !metric) {
-    solref[0] = mju_max(solref[0], 2*m->opt.timestep);
+  if (refsafe && r0 > 0 && !metric) {
+    r0 = mju_max(r0, min_ref0);
   }
 
-  // check reference format: standard or direct, cannot be mixed
-  if ((solreffriction[0] > 0) ^ (solreffriction[1] > 0)) {
-    mju_warning("solreffriction values should have the same sign, replacing with default");
-    mju_zero(solreffriction, mjNREF);  // default solreffriction is (0, 0)
-  }
-
-  // integrator safety: impose ref[0]>=2*timestep for standard format
-  if (!mjDISABLED(mjDSBL_REFSAFE) && solreffriction[0] > 0 && !metric) {
-    solreffriction[0] = mju_max(solreffriction[0], 2*m->opt.timestep);
-  }
-
-  // enforce constraints on solimp
-  solimp[0] = mju_min(mjMAXIMP, mju_max(mjMINIMP, solimp[0]));
-  solimp[1] = mju_min(mjMAXIMP, mju_max(mjMINIMP, solimp[1]));
-  solimp[2] = mju_max(0, solimp[2]);
-  solimp[3] = mju_min(mjMAXIMP, mju_max(mjMINIMP, solimp[3]));
-  solimp[4] = mju_max(1, solimp[4]);
+  solref[0] = r0;
+  solref[1] = r1;
+  return valid;
 }
 
 
-// get pos and dim for specified constraint
-static void getposdim(const mjModel* m, const mjData* d, int i, mjtNum* pos, int* dim) {
-  // get id of constraint-related object
-  int id = d->efc_id[i];
-
-  // set (dim, pos) for common case
-  *dim = 1;
-  *pos = d->efc_pos[i];
-
-  // change (dim, distance) for special cases
-  switch ((mjtConstraint) d->efc_type[i]) {
-  case mjCNSTR_CONTACT_ELLIPTIC:
-    *dim = d->contact[id].dim;
-    break;
-
-  case mjCNSTR_CONTACT_PYRAMIDAL:
-    *dim = 2*(d->contact[id].dim-1);
-    break;
-
-  case mjCNSTR_EQUALITY:
-    if (m->eq_type[id] == mjEQ_WELD) {
-      *dim = 6;
-      *pos = mju_norm(d->efc_pos+i, 6);
-    } else if (m->eq_type[id] == mjEQ_CONNECT) {
-      *dim = 3;
-      *pos = mju_norm(d->efc_pos+i, 3);
-    }
-    break;
-  default:
-    // already handled
-    break;
+// compute B from clamped solref and solimp[1]
+static inline mjtNum computeB(const mjtNum* ref, mjtNum dmax) {
+  // standard: B = 2 / (d_width*timeconst)
+  if (ref[1] > 0) {
+    return 2 / mju_max(mjMINVAL, dmax*ref[0]);
   }
+
+  // direct: B = -solref[1] / d_width
+  return -ref[1] / mju_max(mjMINVAL, dmax);
 }
 
 
 // return a to the power of b, quick return for powers 1 and 2
 // solimp[4] == 2 is the default, so these branches are common
-static mjtNum power(mjtNum a, mjtNum b) {
+static inline mjtNum power(mjtNum a, mjtNum b) {
   if (b == 1) {
     return a;
   } else if (b == 2) {
@@ -1968,55 +2766,90 @@ static mjtNum power(mjtNum a, mjtNum b) {
 }
 
 
-// compute impedance and derivative for one constraint
-static void getimpedance(const mjtNum* solimp, mjtNum pos, mjtNum margin,
-                         mjtNum* imp, mjtNum* impP) {
+// compute impedance and derivative for one constraint using precomputed power denominators (a, b)
+static inline void getimpedance(const mjtNum* solimp, mjtNum pos, mjtNum margin,
+                                int is_flat, mjtNum a, mjtNum b, mjtNum* imp, mjtNum* impP) {
   // flat function
-  if (solimp[0] == solimp[1] || solimp[2] <= mjMINVAL) {
+  if (is_flat) {
     *imp = 0.5*(solimp[0] + solimp[1]);
     *impP = 0;
     return;
   }
 
-  // x = abs((pos-margin) / width)
-  mjtNum x = (pos-margin) / solimp[2];
-  mjtNum sgn = 1;
-  if (x < 0) {
-    x = -x;
-    sgn = -1;
+  // zero error: exact quick return without dividing by width
+  mjtNum dif = pos - margin;
+  if (dif == 0) {
+    *imp = solimp[0];
+    *impP = 0;
+    return;
   }
 
-  // fully saturated
+  // saturated error: quick return without dividing by width
+  mjtNum abs_dif = mju_abs(dif);
+  if (abs_dif >= solimp[2]) {
+    *imp = solimp[1];
+    *impP = 0;
+    return;
+  }
+
+  // x = abs((pos-margin) / width)
+  mjtNum x = abs_dif / solimp[2];
+  mjtNum sgn = (dif < 0) ? -1 : 1;
+
+  // fully saturated (handles rounding of abs_dif / width up to 1)
   if (x >= 1 || x <= 0) {
     *imp = (x >= 1 ? solimp[1] : solimp[0]);
     *impP = 0;
     return;
   }
 
-  // linear
+  // quadratic (default: solimp[4] == 2)
   mjtNum y, yP;
-  if (solimp[4] == 1) {
+  if (solimp[4] == 2) {
+    // y(x) = a*x^2 if x <= midpoint
+    if (x <= solimp[3]) {
+      y = a*(x*x);
+      yP = 2*a*x;
+    }
+
+    // y(x) = 1 - b*(1-x)^2 if x > midpoint
+    else {
+      mjtNum omx = 1 - x;
+      y = 1 - b*(omx*omx);
+      yP = 2*b*omx;
+    }
+  }
+
+  // linear
+  else if (solimp[4] == 1) {
     y = x;
     yP = 1;
   }
 
   // y(x) = a*x^p if x<=midpoint
   else if (x <= solimp[3]) {
-    mjtNum a = 1/power(solimp[3], solimp[4]-1);
     y = a*power(x, solimp[4]);
     yP = solimp[4] * a*power(x, solimp[4]-1);
   }
 
   // y(x) = 1-b*(1-x)^p if x>midpoint
   else {
-    mjtNum b = 1/power(1-solimp[3], solimp[4]-1);
-    y = 1-b*power(1-x, solimp[4]);
+    y = 1 - b*power(1-x, solimp[4]);
     yP = solimp[4] * b*power(1-x, solimp[4]-1);
   }
 
   // scale
   *imp = solimp[0] + y*(solimp[1]-solimp[0]);
   *impP = yP * sgn * (solimp[1]-solimp[0]) / solimp[2];
+}
+
+
+// write K, B, I = imp, P = imp' to one efc_KBIP row
+static inline void setKBIP(mjtNum* kbip, mjtNum K, mjtNum B, mjtNum imp, mjtNum impP) {
+  kbip[0] = K;
+  kbip[1] = B;
+  kbip[2] = imp;
+  kbip[3] = impP;
 }
 
 
@@ -2028,149 +2861,354 @@ static inline mjtNum implicitFactor(const mjtNum* kbip, mjtNum h) {
 
 // compute efc_R, efc_D, efc_KBIP, adjust efc_diagA
 void mj_makeImpedance(const mjModel* m, mjData* d) {
-  int dim, nefc = d->nefc;
-  mjtNum *R = d->efc_R, *KBIP = d->efc_KBIP;
-  mjtNum pos, imp, impP, Rpy, solref[mjNREF], solreffriction[mjNREF], solimp[mjNIMP];
+  int nefc = d->nefc;
+  if (!nefc) {
+    return;
+  }
+
+  mjtNum* restrict R = d->efc_R;
+  mjtNum* restrict D = d->efc_D;
+  mjtNum* restrict diagA = d->efc_diagA;
+  mjtNum* restrict KBIP = d->efc_KBIP;
+  const mjtNum* restrict efc_pos = d->efc_pos;
+  const mjtNum* restrict efc_margin = d->efc_margin;
+  const int* restrict efc_type = d->efc_type;
+  const int* restrict efc_id = d->efc_id;
+  mjContact* restrict contact = d->contact;
+
+  // hoist model-wide options outside the constraint loop
   int metric = mj_isMetric(m);
+  int refsafe = !mjDISABLED(mjDSBL_REFSAFE);
   mjtNum h = m->opt.timestep;
+  mjtNum h2 = h*h;
+  mjtNum min_ref0 = 2*h;
+  mjtNum impratio = m->opt.impratio;
+  int impratio_is_one = (impratio == 1);
+  mjtNum impratio_den = mju_max(mjMINVAL, impratio);
+  mjtNum rmin_ratio = (1 - mjMAXIMP) / mjMAXIMP;
 
-  // set efc_R, efc_KBIP
+  // per-call cache of validated/clamped (solref, solimp) and derived K, B, power denominators
+  int cache_valid = 0;
+  int c_flat = 0;
+  mjtNum prev_sr[mjNREF] = {0, 0};
+  mjtNum prev_si[mjNIMP] = {0, 0, 0, 0, 0};
+  mjtNum solref[mjNREF] = {0, 0};
+  mjtNum solimp[mjNIMP] = {0, 0, 0, 0, 0};
+  mjtNum c_K = 0, c_B = 0, c_a = 2, c_b = 2;
+
+  // single fused pass: set efc_KBIP, efc_R, efc_D, contact.mu, and adjust efc_diagA
   for (int i=0; i < nefc; i++) {
-    // get solref and solimp
-    getsolparam(m, d, i, solref, solreffriction, solimp);
+    // set (dim, pos) for common case and extract raw solver parameters
+    int tp = efc_type[i];
+    int id = efc_id[i];
+    int dim = 1;
+    int is_friction = 0;
+    int is_unilateral = 0;
+    mjtNum pos = efc_pos[i];
+    const mjtNum* raw_sr = NULL;
+    const mjtNum* raw_srf = NULL;
+    const mjtNum* raw_si = NULL;
+    mjContact* con = NULL;
 
-    // get pos and dim
-    getposdim(m, d, i, &pos, &dim);
-
-    // get imp and impP
-    getimpedance(solimp, pos, d->efc_margin[i], &imp, &impP);
-
-    // set R and KBIP for all constraint dimensions
-    for (int j=0; j < dim; j++) {
-      // R = (1-imp)/imp * diagApprox
-      R[i+j] = mju_max(mjMINVAL, (1-imp)*d->efc_diagA[i+j]/imp);
-
-      // constraint type
-      int tp = d->efc_type[i+j];
-
-      // elliptic contacts use solreffriction in non-normal directions, if non-zero
-      int elliptic_friction = (tp == mjCNSTR_CONTACT_ELLIPTIC) && (j > 0);
-      mjtNum* ref = elliptic_friction && (solreffriction[0] || solreffriction[1]) ?
-                    solreffriction : solref;
-
-      // friction: K = 0
-      if (tp == mjCNSTR_FRICTION_DOF || tp == mjCNSTR_FRICTION_TENDON || elliptic_friction) {
-        KBIP[4*(i+j)] = 0;
+    // extract solver parameters, pos, and dim from corresponding model element
+    switch ((mjtConstraint) tp) {
+    case mjCNSTR_EQUALITY:
+      raw_sr = m->eq_solref + mjNREF*id;
+      raw_si = m->eq_solimp + mjNIMP*id;
+      if (m->eq_type[id] == mjEQ_WELD) {
+        dim = 6;
+        pos = mju_norm(efc_pos+i, 6);
+      } else if (m->eq_type[id] == mjEQ_CONNECT) {
+        dim = 3;
+        pos = mju_norm(efc_pos+i, 3);
       }
+      break;
+
+    case mjCNSTR_LIMIT_JOINT:
+      raw_sr = m->jnt_solref + mjNREF*id;
+      raw_si = m->jnt_solimp + mjNIMP*id;
+      is_unilateral = 1;
+      break;
+
+    case mjCNSTR_FRICTION_DOF:
+      raw_sr = m->dof_solref + mjNREF*id;
+      raw_si = m->dof_solimp + mjNIMP*id;
+      is_friction = 1;
+      break;
+
+    case mjCNSTR_LIMIT_TENDON:
+      raw_sr = m->tendon_solref_lim + mjNREF*id;
+      raw_si = m->tendon_solimp_lim + mjNIMP*id;
+      is_unilateral = 1;
+      break;
+
+    case mjCNSTR_FRICTION_TENDON:
+      raw_sr = m->tendon_solref_fri + mjNREF*id;
+      raw_si = m->tendon_solimp_fri + mjNIMP*id;
+      is_friction = 1;
+      break;
+
+    case mjCNSTR_CONTACT_FRICTIONLESS:
+      con = contact + id;
+      raw_sr = con->solref;
+      raw_srf = con->solreffriction;
+      raw_si = con->solimp;
+      is_unilateral = 1;
+      break;
+
+    case mjCNSTR_CONTACT_PYRAMIDAL:
+      con = contact + id;
+      raw_sr = con->solref;
+      raw_srf = con->solreffriction;
+      raw_si = con->solimp;
+      dim = 2*(con->dim - 1);
+      is_unilateral = 1;
+      break;
+
+    case mjCNSTR_CONTACT_ELLIPTIC:
+      con = contact + id;
+      raw_sr = con->solref;
+      raw_srf = con->solreffriction;
+      raw_si = con->solimp;
+      dim = con->dim;
+      is_unilateral = 1;
+      break;
+    }
+
+    // reuse clamped solref/solimp and precomputed K, B when raw params match previous constraint
+    if (!cache_valid ||
+        raw_sr[0] != prev_sr[0] || raw_sr[1] != prev_sr[1] ||
+        raw_si[0] != prev_si[0] || raw_si[1] != prev_si[1] ||
+        raw_si[2] != prev_si[2] || raw_si[3] != prev_si[3] ||
+        raw_si[4] != prev_si[4]) {
+      int valid = clampSolRef(solref, raw_sr, refsafe, metric, min_ref0, /*is_friction=*/0);
+
+      // enforce constraints on solimp
+      solimp[0] = mju_min(mjMAXIMP, mju_max(mjMINIMP, raw_si[0]));
+      solimp[1] = mju_min(mjMAXIMP, mju_max(mjMINIMP, raw_si[1]));
+      solimp[2] = mju_max(0, raw_si[2]);
+      solimp[3] = mju_min(mjMAXIMP, mju_max(mjMINIMP, raw_si[3]));
+      solimp[4] = mju_max(1, raw_si[4]);
 
       // standard: K = 1 / (d_width^2 * timeconst^2 * dampratio^2)
-      else if (ref[0] > 0)
-        KBIP[4*(i+j)] = 1 / mju_max(mjMINVAL, solimp[1]*solimp[1] * ref[0]*ref[0] * ref[1]*ref[1]);
+      // direct:   K = -solref[0] / d_width^2
+      if (solref[0] > 0) {
+        c_K = 1 / mju_max(mjMINVAL,
+                          solimp[1]*solimp[1] * solref[0]*solref[0] * solref[1]*solref[1]);
+      } else {
+        c_K = -solref[0] / mju_max(mjMINVAL, solimp[1]*solimp[1]);
+      }
+      c_B = computeB(solref, solimp[1]);
 
-      // direct: K = -solref[0] / d_width^2
-      else {
-        KBIP[4*(i+j)] = -ref[0] / mju_max(mjMINVAL, solimp[1]*solimp[1]);
+      // precompute impedance flat flag and power denominators
+      c_flat = (solimp[0] == solimp[1] || solimp[2] <= mjMINVAL);
+      if (solimp[4] == 2) {
+        c_a = (solimp[3] == 0.5) ? 2 : 1 / solimp[3];
+        c_b = (solimp[3] == 0.5) ? 2 : 1 / (1 - solimp[3]);
+      } else if (solimp[4] != 1) {
+        c_a = 1 / power(solimp[3], solimp[4] - 1);
+        c_b = 1 / power(1 - solimp[3], solimp[4] - 1);
       }
 
-      // standard: B = 2 / (d_width*timeconst)
-      if (ref[1] > 0) {
-        KBIP[4*(i+j)+1] = 2 / mju_max(mjMINVAL, solimp[1]*ref[0]);
+      // update cache only for valid (non-mixed) solref so warnings still fire
+      if (valid) {
+        prev_sr[0] = raw_sr[0];
+        prev_sr[1] = raw_sr[1];
+        prev_si[0] = raw_si[0];
+        prev_si[1] = raw_si[1];
+        prev_si[2] = raw_si[2];
+        prev_si[3] = raw_si[3];
+        prev_si[4] = raw_si[4];
+        cache_valid = 1;
+      } else {
+        cache_valid = 0;
       }
+    }
 
-      // direct: B = -solref[1] / d_width
-      else {
-        KBIP[4*(i+j)+1] = -ref[1] / mju_max(mjMINVAL, solimp[1]);
+    // validate contact solreffriction only when non-zero (zero is the default and always valid)
+    mjtNum srf[mjNREF] = {0, 0};
+    int has_srf = 0;
+    if (raw_srf && (raw_srf[0] != 0 || raw_srf[1] != 0)) {
+      clampSolRef(srf, raw_srf, refsafe, metric, min_ref0, /*is_friction=*/1);
+      has_srf = (srf[0] != 0 || srf[1] != 0);
+    }
+
+    // get imp and impP
+    mjtNum imp, impP;
+    getimpedance(solimp, pos, efc_margin[i], c_flat, c_a, c_b, &imp, &impP);
+    mjtNum om_imp = 1 - imp;
+
+    // per-constraint K, B (hoisted out of j < dim; friction: K = 0)
+    mjtNum K0 = is_friction ? 0 : c_K;
+    mjtNum B0 = c_B;
+
+    // discrete: implicit row factor and refsafe clamping (hoisted out of j < dim)
+    mjtNum f_unclamped = 1, f0 = 1;
+    if (metric) {
+      f0 = f_unclamped = 1 + h*B0 + h2*K0*imp;
+
+      // refsafe: a contact or limit row whose spring the step cannot resolve
+      // (h^2*K*I > 1) rebounds on impact with restitution (h^2*K*I - 1)/f. Replace it
+      // by the resolved row: timeconst shortened to the stiffest zero-restitution
+      // value, damping ratio kept (K /= excess, B /= sqrt(excess)), damping bounded by
+      // the impedance ceiling so that the statics stay exact
+      if (refsafe && solref[0] > 0 && K0 > 0 && is_unilateral) {
+        mjtNum excess = h2*K0*imp;
+        if (excess > 1) {
+          mjtNum fmax = mjMAXIMP*om_imp / mju_max(mjMINVAL, imp*(1 - mjMAXIMP));
+          K0 = 1 / (h2*imp);
+          B0 = mju_min(B0/mju_sqrt(excess), mju_max(0, fmax-2)/h);
+          f0 = 1 + h*B0 + h2*K0*imp;
+        }
       }
+    }
 
-      // I = imp, P = imp'
-      KBIP[4*(i+j)+2] = imp;
-      KBIP[4*(i+j)+3] = impP;
+    // pyramidal: common R matching friction impedance of elliptic model
+    if (tp == mjCNSTR_CONTACT_PYRAMIDAL) {
+      // R = (1-imp)/imp * diagApprox for row 0
+      mjtNum R0 = mju_max(mjMINVAL, om_imp*diagA[i]/imp);
 
       // discrete: implicit row factor R <- R/f (matching reference in mj_referenceConstraint).
       // Floor at mjMAXIMP ceiling to keep weights well-conditioned as timeconst -> 0
       if (metric) {
-        mjtNum* kbip = KBIP + 4*(i+j);
+        mjtNum Rmin = mju_max(mjMINVAL, rmin_ratio*diagA[i]);
+        R0 = mju_max(R0/f0, Rmin);
+      }
 
-        // refsafe: a contact or limit row whose spring the step cannot resolve
-        // (h^2*K*I > 1) rebounds on impact with restitution (h^2*K*I - 1)/f. Replace it
-        // by the resolved row: timeconst shortened to the stiffest zero-restitution
-        // value, damping ratio kept (K /= excess, B /= sqrt(excess)), damping bounded by
-        // the impedance ceiling so that the statics stay exact
-        if (!mjDISABLED(mjDSBL_REFSAFE) && ref[0] > 0 && kbip[0] > 0 &&
-            (tp == mjCNSTR_LIMIT_JOINT          ||
-             tp == mjCNSTR_LIMIT_TENDON         ||
-             tp == mjCNSTR_CONTACT_FRICTIONLESS ||
-             tp == mjCNSTR_CONTACT_PYRAMIDAL    ||
-             tp == mjCNSTR_CONTACT_ELLIPTIC)) {
-          mjtNum excess = (h*h)*kbip[0]*kbip[2];
-          if (excess > 1) {
-            mjtNum fmax = mjMAXIMP*(1-kbip[2]) / mju_max(mjMINVAL, kbip[2]*(1-mjMAXIMP));
-            kbip[0] = 1 / (h*h*kbip[2]);
-            kbip[1] = mju_min(kbip[1]/mju_sqrt(excess), mju_max(0, fmax-2)/h);
-          }
+      // set R[1] = R[0]/impratio and mu of regularized cone = mu[1]*sqrt(R[1]/R[0])
+      const mjtNum* friction = con->friction;
+      mjtNum mu;
+      if (impratio_is_one) {
+        mu = friction[0];
+      } else {
+        mjtNum R1 = R0 / impratio_den;
+        mu = friction[0] * mju_sqrt(R1 / R0);
+      }
+      con->mu = mu;
+
+      // D0_el = 2*(dim-1)*D_py : normal match
+      // D0_el = 2*mu^2*D_py    : friction match
+      mjtNum Rpy = 2*mu*mu*R0;
+
+      // set D = 1 / R and adjust diagA so that R = (1-imp)/imp * diagA
+      mjtNum Dpy = 1 / Rpy;
+      mjtNum dApy = Rpy * imp / om_imp;
+
+      // assign KBIP, Rpy, Dpy, diagA to all pyramidal rows
+      for (int j=0; j < dim; j++) {
+        setKBIP(KBIP + 4*(i+j), K0, B0, imp, impP);
+        R[i+j] = Rpy;
+        D[i+j] = Dpy;
+        diagA[i+j] = dApy;
+      }
+    }
+
+    // elliptic: normal row uses (K0, B0), friction rows use (0, Bf) and scaled R
+    else if (tp == mjCNSTR_CONTACT_ELLIPTIC) {
+      // R = (1-imp)/imp * diagApprox for normal row
+      mjtNum R_base = mju_max(mjMINVAL, om_imp*diagA[i]/imp);
+      mjtNum R0, R0_unclamped;
+
+      // discrete: implicit row factor R <- R/f (matching reference in mj_referenceConstraint).
+      // Floor at mjMAXIMP ceiling to keep weights well-conditioned as timeconst -> 0
+      if (metric) {
+        mjtNum Rmin = mju_max(mjMINVAL, rmin_ratio*diagA[i]);
+        R0_unclamped = mju_max(R_base/f_unclamped, Rmin);
+        R0 = (f0 == f_unclamped) ? R0_unclamped : mju_max(R_base/f0, Rmin);
+      } else {
+        R0_unclamped = R0 = R_base;
+      }
+
+      // normal row: set KBIP, R, D = 1 / R, and adjust diagA so that R = (1-imp)/imp * diagA
+      setKBIP(KBIP + 4*i, K0, B0, imp, impP);
+      mjtNum D0 = 1 / R0;
+      mjtNum dA0 = R0 * imp / om_imp;
+      R[i] = R0;
+      D[i] = D0;
+      diagA[i] = dA0;
+
+      // elliptic contacts use solreffriction in non-normal directions, if non-zero
+      mjtNum Bf = has_srf ? computeB(srf, solimp[1]) : c_B;
+
+      // set R[1] = R[0]/impratio (using unclamped normal R[0]) and mu = mu[1]*sqrt(R[1]/R[0])
+      const mjtNum* friction = con->friction;
+      mjtNum R1 = impratio_is_one ? R0_unclamped : R0_unclamped / impratio_den;
+      mjtNum D1, dA1;
+      if (R1 == R0) {
+        con->mu = friction[0];
+        D1 = D0;
+        dA1 = dA0;
+      } else {
+        con->mu = friction[0] * mju_sqrt(R1 / R0);
+        D1 = 1 / R1;
+        dA1 = R1 * imp / om_imp;
+      }
+
+      // first friction row (friction: K = 0)
+      setKBIP(KBIP + 4*(i+1), 0, Bf, imp, impP);
+      R[i+1] = R1;
+      D[i+1] = D1;
+      diagA[i+1] = dA1;
+
+      // set remaining R's such that R[j]*mu[j]^2 = R[1]*mu[1]^2
+      mjtNum mu0 = friction[0];
+      mjtNum num = (R1*mu0)*mu0;
+      for (int j=1; j < dim-1; j++) {
+        setKBIP(KBIP + 4*(i+j+1), 0, Bf, imp, impP);
+
+        // reuse R[1] when friction is 1, or previous row when equal, else scale
+        mjtNum fj = friction[j];
+        if (mu0 == 1 && fj == 1) {
+          R[i+j+1] = R1;
+          D[i+j+1] = D1;
+          diagA[i+j+1] = dA1;
+        } else if (j > 1 && fj == friction[j-1]) {
+          R[i+j+1] = R[i+j];
+          D[i+j+1] = D[i+j];
+          diagA[i+j+1] = diagA[i+j];
+        } else {
+          mjtNum Rj = num / (fj*fj);
+          R[i+j+1] = Rj;
+          D[i+j+1] = 1 / Rj;
+          diagA[i+j+1] = Rj * imp / om_imp;
         }
+      }
+    }
 
-        mjtNum f = implicitFactor(kbip, h);
-        mjtNum Rmin = mju_max(mjMINVAL, (1-mjMAXIMP)*d->efc_diagA[i+j]/mjMAXIMP);
-        R[i+j] = mju_max(R[i+j]/f, Rmin);
+    // scalar / non-frictional-contact constraints (equality, friction, limit, frictionless)
+    else {
+      mjtNum prev_dA = -1;
+      mjtNum r = 0, dval = 0, da_new = 0;
+      for (int j=0; j < dim; j++) {
+        setKBIP(KBIP + 4*(i+j), K0, B0, imp, impP);
+
+        // recompute R, D, diagA only when diagA changes across constraint rows
+        mjtNum dAj = diagA[i+j];
+        if (j == 0 || dAj != prev_dA) {
+          prev_dA = dAj;
+
+          // R = (1-imp)/imp * diagApprox
+          r = mju_max(mjMINVAL, om_imp*dAj/imp);
+
+          // discrete: implicit row factor R <- R/f (matching reference in mj_referenceConstraint).
+          // Floor at mjMAXIMP ceiling to keep weights well-conditioned as timeconst -> 0
+          if (metric) {
+            mjtNum Rmin = mju_max(mjMINVAL, rmin_ratio*dAj);
+            r = mju_max(r/f0, Rmin);
+          }
+
+          // set D = 1 / R and adjust diagA so that R = (1-imp)/imp * diagA
+          dval = 1 / r;
+          da_new = r * imp / om_imp;
+        }
+        R[i+j] = r;
+        D[i+j] = dval;
+        diagA[i+j] = da_new;
       }
     }
 
     // skip the rest of this constraint
-    i += (dim-1);
-  }
-
-  // frictional contacts: adjust R in friction dimensions, set contact master mu
-  for (int i=d->ne+d->nf; i < nefc; i++) {
-    if (d->efc_type[i] == mjCNSTR_CONTACT_PYRAMIDAL ||
-        d->efc_type[i] == mjCNSTR_CONTACT_ELLIPTIC) {
-      // extract id, dim, mu
-      int id = d->efc_id[i];
-      dim = d->contact[id].dim;
-      mjtNum* friction = d->contact[id].friction;
-
-      // set R[1] = R[0]/impratio
-      R[i+1] = R[i]/mju_max(mjMINVAL, m->opt.impratio);
-
-      // set mu of regularized cone = mu[1]*sqrt(R[1]/R[0])
-      d->contact[id].mu = friction[0] * mju_sqrt(R[i+1]/R[i]);
-
-      // elliptic
-      if (d->efc_type[i] == mjCNSTR_CONTACT_ELLIPTIC) {
-        // set remaining R's such that R[j]*mu[j]^2 = R[1]*mu[1]^2
-        for (int j=1; j < dim-1; j++) {
-          R[i+j+1] = R[i+1]*friction[0]*friction[0]/(friction[j]*friction[j]);
-        }
-
-        // skip the rest of this contact
-        i += (dim-1);
-      }
-
-      // pyramidal: common R matching friction impedance of elliptic model
-      else {
-        // D0_el = 2*(dim-1)*D_py : normal match
-        // D0_el = 2*mu^2*D_py    : friction match
-        Rpy = 2*d->contact[id].mu*d->contact[id].mu*R[i];
-
-        // assign Rpy to all pyramidal R
-        for (int j=0; j < 2*(dim-1); j++) {
-          R[i+j] = Rpy;
-        }
-
-        // skip the rest of this contact
-        i += 2*(dim-1) - 1;
-      }
-    }
-  }
-
-  // set D = 1 / R
-  for (int i=0; i < nefc; i++) {
-    d->efc_D[i] = 1 / R[i];
-  }
-
-  // adjust diagA so that R = (1-imp)/imp * diagA
-  for (int i=0; i < nefc; i++) {
-    d->efc_diagA[i] = R[i] * KBIP[4*i+2] / (1-KBIP[4*i+2]);
+    i += (dim - 1);
   }
 }
 
@@ -2181,13 +3219,119 @@ static void mj_makeYNumeric(const mjModel* m, mjData* d, int flg_diagexact);
 static void mj_makeARSymbolic(const mjModel* m, mjData* d);
 static void mj_makeARNumeric(const mjModel* m, mjData* d);
 
+
+// accumulate scalar J^2/dms and J^2/dm
+static inline void accumDiagRatio(mjtNum* num, mjtNum* den,
+                                  mjtNum J, mjtNum dms, mjtNum dm) {
+  mjtNum J2 = J*J;
+  mjtNum td = J2 / dm;
+  *den += td;
+  *num += (dms == dm) ? td : J2 / dms;
+}
+
+
+// accumulate 4-wide J^2/dms and J^2/dm in sequential lane order
+static inline void accumDiagRatio4(mjtNum* num, mjtNum* den,
+                                   mjtNum4 vJ, mjtNum4 vdms, mjtNum4 vdm) {
+  // scalar equivalent: for k=0..3: num += J[k]*J[k] / dms[k]; den += J[k]*J[k] / dm[k]
+  mjtNum4 vJ2 = v4_mul(vJ, vJ);
+  mjtNum4 vtd = v4_div(vJ2, vdm);
+  mjtNum4 vtn = v4_all(v4_cmpeq(vdms, vdm)) ? vtd : v4_div(vJ2, vdms);
+  *num = v4_addseq(*num, vtn);
+  *den = v4_addseq(*den, vtd);
+}
+
+
+// scale approximate diagonal by per-row diagonal-class metric ratio
+//  outlined to keep mj_regularizeConstraint free of AVX spills on non-metric solves
+static mjNOINLINE void scaleDiagApproxMetric(const mjModel* m, mjData* d) {
+  int nefc = d->nefc, nv = m->nv;
+  mj_markStack(d);
+
+  // precompute per-dof clamped denominators
+  mjtNum* dm  = mjSTACKALLOC(d, 2*nv, mjtNum);
+  mjtNum* dms = dm + nv;
+  for (int c=0; c < nv; c++) {
+    mjtNum Mdiag = d->M[m->M_rowadr[c] + m->M_rownnz[c] - 1];
+    mjtNum Msum  = Mdiag + d->efm_sdiag[c];
+    dm[c]  = mjMAX(mjMINVAL, Mdiag);
+    dms[c] = mjMAX(mjMINVAL, Msum);
+  }
+
+  // sparse Jacobian
+  if (mj_isSparse(m)) {
+    for (int r=0; r < nefc; r++) {
+      int rownnz = d->efc_J_rownnz[r];
+      int rowadr = d->efc_J_rowadr[r];
+      const mjtNum* Jrow = d->efc_J + rowadr;
+      const int* colind  = d->efc_J_colind + rowadr;
+      mjtNum num = 0, den = 0;
+
+      // 4-wide SIMD division over row nonzeros
+      int a = 0;
+      for (; a+4 <= rownnz; a += 4) {
+        mjtNum4 vJ = v4_load(Jrow+a);
+        int c0 = colind[a+0], c1 = colind[a+1], c2 = colind[a+2], c3 = colind[a+3];
+        mjtNum4 vdms = v4_set(dms[c0], dms[c1], dms[c2], dms[c3]);
+        mjtNum4 vdm  = v4_set(dm[c0],  dm[c1],  dm[c2],  dm[c3]);
+        accumDiagRatio4(&num, &den, vJ, vdms, vdm);
+      }
+
+      // scalar remainder
+      for (; a < rownnz; a++) {
+        int c = colind[a];
+        accumDiagRatio(&num, &den, Jrow[a], dms[c], dm[c]);
+      }
+
+      // scale row diagonal approximation
+      if (den > mjMINVAL) {
+        d->efc_diagA[r] *= num / den;
+      }
+    }
+  }
+
+  // dense Jacobian
+  else {
+    mjtNum4 vzero = v4_splat(0);
+    for (int r=0; r < nefc; r++) {
+      const mjtNum* Jrow = d->efc_J + r*nv;
+      mjtNum num = 0, den = 0;
+
+      // 4-wide SIMD division, skipping all-zero chunks
+      int a = 0;
+      for (; a+4 <= nv; a += 4) {
+        mjtNum4 vJ = v4_load(Jrow+a);
+        if (v4_all(v4_cmpeq(vJ, vzero))) {
+          continue;
+        }
+        accumDiagRatio4(&num, &den, vJ, v4_load(dms+a), v4_load(dm+a));
+      }
+
+      // scalar remainder
+      for (; a < nv; a++) {
+        if (Jrow[a]) {
+          accumDiagRatio(&num, &den, Jrow[a], dms[a], dm[a]);
+        }
+      }
+
+      // scale row diagonal approximation
+      if (den > mjMINVAL) {
+        d->efc_diagA[r] *= num / den;
+      }
+    }
+  }
+
+  mj_freeStack(d);
+}
+
+
 // compute constraint regularization in the current solve metric: efc_diagA (approximate,
 // or exact under diagexact), then R, D, KBIP. Under the discrete integrator this runs at
 // the actuation stage, where the effective metric is final; islands are discovered at the
 // position stage, so their R/D copies are refreshed here. flg_AR: assemble the dual's AR
 // (forward path); inverse dynamics never consumes it and passes 0
 void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR) {
-  int nefc = d->nefc, nv = m->nv;
+  int nefc = d->nefc;
   if (!nefc) {
     return;
   }
@@ -2204,25 +3348,7 @@ void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR) {
   if (!mjENABLED(mjENBL_DIAGEXACT)) {
     mj_diagApprox(m, d);
     if (mj_isMetric(m) && d->efm_sdiag) {
-      int is_sparse = mj_isSparse(m);
-      for (int r=0; r < nefc; r++) {
-        mjtNum num = 0, den = 0;
-        int rownnz = is_sparse ? d->efc_J_rownnz[r] : nv;
-        int rowadr = is_sparse ? d->efc_J_rowadr[r] : r*nv;
-        for (int a=0; a < rownnz; a++) {
-          int c = is_sparse ? d->efc_J_colind[rowadr + a] : a;
-          mjtNum J = d->efc_J[rowadr + a];
-          if (!J) {
-            continue;
-          }
-          mjtNum Mdiag = d->M[m->M_rowadr[c] + m->M_rownnz[c] - 1];
-          num += J*J / mju_max(mjMINVAL, Mdiag + d->efm_sdiag[c]);
-          den += J*J / mju_max(mjMINVAL, Mdiag);
-        }
-        if (den > mjMINVAL) {
-          d->efc_diagA[r] *= num / den;
-        }
-      }
+      scaleDiagApproxMetric(m, d);
     }
   }
 
@@ -2235,7 +3361,7 @@ void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR) {
   }
 
   // refresh island copies of R and D
-  if (d->nisland) {
+  if (d->nisland && d->iefc_D != d->efc_D) {
     mju_gather(d->iefc_D, d->efc_D, d->map_iefc2efc, nefc);
     mju_gather(d->iefc_R, d->efc_R, d->map_iefc2efc, nefc);
   }
@@ -2247,6 +3373,21 @@ void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR) {
 // count the non-zero columns of the Jacobian returned by mj_jacSum
 static int mj_jacSumCount(const mjModel* m, mjData* d, int* chain,
                           int n, const int* body) {
+  if (n <= 0) {
+    return 0;
+  }
+
+  // fast path when all dynamic welded bodies lie in distinct kinematic trees
+  int dyn_bw[2*mjMAXFLEXINTERPW];
+  int u = mj_jacDisjointBodies(m, n, body, NULL, dyn_bw, NULL, 2*mjMAXFLEXINTERPW);
+  if (u >= 0) {
+    int NV = 0;
+    for (int i=0; i < u; i++) {
+      NV += contactSideNnz(m, dyn_bw[i]);
+    }
+    return NV;
+  }
+
   int nv = m->nv, NV;
 
   mj_markStack(d);
@@ -2507,34 +3648,27 @@ static int mj_nc(const mjModel* m, mjData* d, int* nnz) {
   // sleep filtering
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
 
-  mj_markStack(d);
-  int *chain = mjSTACKALLOC(d, m->nv, int);
+  int has_flex = m->nflex > 0;
+  int* chain = NULL;
 
   for (int i=0; i < ncon; i++) {
     mjContact* con = d->contact + i;
 
-    // Passive path: flex-flex (including self-collision) and flex-vs-static-geometry, where every
-    // dof is a metric-carried flex vertex so the Hessian is assembled in full. Flex-vs-moving-body
-    // stays on the constraint solver. Passive if either flex asks for it.
-    {
-      int f0 = con->flex[0], f1 = con->flex[1];
-      int wants = (f0 > -1 && mj_effFlexContactPossible(m, f0)) ||
-                  (f1 > -1 && mj_effFlexContactPossible(m, f1));
-      int ok = (f0 > -1 && f1 > -1);   // flex-flex, or a flex with itself
-      for (int s = 0; s < 2 && !ok; s++) {
-        if (con->flex[s] < 0 && con->geom[s] > -1) {
-          ok = (m->body_weldid[m->geom_bodyid[con->geom[s]]] == 0);   // welded to the world
-        }
-      }
-      if (wants && ok) {
-        con->efc_address = -1;
-        con->exclude = 4;
-      }
-    }
-
     // skip if excluded
     if (con->exclude) {
       continue;
+    }
+
+    // Passive path: any contact involving a flex with passive contact enabled (flex-flex,
+    // self-collision, or flex-vs-geom, static or moving). Passive if either flex asks for it.
+    if (has_flex) {
+      int f0 = con->flex[0], f1 = con->flex[1];
+      if ((f0 > -1 && mj_effFlexContactPossible(m, f0)) ||
+          (f1 > -1 && mj_effFlexContactPossible(m, f1))) {
+        con->efc_address = -1;
+        con->exclude = 4;
+        continue;
+      }
     }
 
     // check for contact with sleeping tree; SHOULD NOT OCCUR
@@ -2565,20 +3699,10 @@ static int mj_nc(const mjModel* m, mjData* d, int* nnz) {
     int NV = 0;
     if (nnz) {
       // single body on each side (geom-geom or flex vert-vert): skip common dofs
-      if ((con->geom[0] >= 0 || (con->vert[0] >= 0 && m->flex_interp[con->flex[0]] == 0 &&
-                                 !mj_rodHasTwist(m, con->flex[0]))) &&
-          (con->geom[1] >= 0 || (con->vert[1] >= 0 && m->flex_interp[con->flex[1]] == 0 &&
-                                 !mj_rodHasTwist(m, con->flex[1])))) {
-        // get bodies
-        int bid[2];
-        for (int side=0; side < 2; side++) {
-          bid[side] = (con->geom[side] >= 0) ?
-                      m->geom_bodyid[con->geom[side]] :
-                      m->flex_vertbodyid[m->flex_vertadr[con->flex[side]] + con->vert[side]];
-        }
-        if (!noDofs(m, bid, 2)) {
-          NV = mj_jacDifPair(m, NULL, chain, bid[0], bid[1], NULL, NULL,
-                             NULL, NULL, NULL, NULL, NULL, NULL, mj_isSparse(m), 1);
+      int body[2];
+      if (contactSingleBody(m, con, body)) {
+        if (!noDofs(m, body, 2)) {
+          NV = contactPairNnz(m, body[0], body[1]);
         }
       }
 
@@ -2591,6 +3715,11 @@ static int mj_nc(const mjModel* m, mjData* d, int* nnz) {
 
         // count non-zeros in merged chain
         if (!noDofs(m, bid, nb)) {
+          // lazily allocate scratch chain for flex elements
+          if (!chain) {
+            mj_markStack(d);
+            chain = mjSTACKALLOC(d, m->nv, int);
+          }
           NV = mj_jacSumCount(m, d, chain, nb, bid);
         }
       }
@@ -2617,7 +3746,9 @@ static int mj_nc(const mjModel* m, mjData* d, int* nnz) {
     *nnz += nnzc;
   }
 
-  mj_freeStack(d);
+  if (chain) {
+    mj_freeStack(d);
+  }
   return nc;
 }
 
@@ -2730,10 +3861,11 @@ static void computeY_fill(mjtNum* Y, int* Y_colind,
 
 
 // in-place sparse back-substitution:  Y <- Y * M^{-1/2}
-static void computeY_backsub(mjtNum* Y, const int* Y_rownnz, const int* Y_rowadr,
-                             const int* Y_colind, int nefc,
-                             const mjtNum* qLD, const int* M_rownnz, const int* M_rowadr,
-                             const int* M_colind, const mjtNum* sqrtInvD) {
+static void computeY_backsub(mjtNum* restrict Y, const int* restrict Y_rownnz,
+                             const int* restrict Y_rowadr, const int* restrict Y_colind,
+                             int nefc, const mjtNum* restrict qLD,
+                             const int* restrict M_rownnz, const int* restrict M_rowadr,
+                             const int* restrict M_colind, const mjtNum* restrict sqrtInvD) {
   for (int r=0; r < nefc; r++) {
     int nnzY = Y_rownnz[r];
     int adrY = Y_rowadr[r];
@@ -2993,13 +4125,14 @@ static void mj_makeARSymbolic(const mjModel* m, mjData* d) {
 
     mj_markStack(d);
 
-    // Y transposed, pattern only
+    // Y transposed, pattern and row supernodes
     int* YT_rownnz = mjSTACKALLOC(d, nv, int);
     int* YT_rowadr = mjSTACKALLOC(d, nv, int);
     int* YT_colind = mjSTACKALLOC(d, d->nY, int);
+    int* YT_rowsuper = mjSTACKALLOC(d, nv, int);
     mju_transposeSparse(NULL, NULL, nefc, nv,
-                        YT_rownnz, YT_rowadr, YT_colind, NULL,
-                        d->efc_Y_rownnz, d->efc_Y_rowadr, d->efc_Y_colind);
+                        YT_rownnz, YT_rowadr, YT_colind, YT_rowsuper,
+                        d->efc_Y_rownnz, d->efc_Y_rowadr, d->efc_Y_colind, Y_rowsuper);
 
     // allocate AR row nonzeros and addresses on arena
     d->efc_AR_rownnz = mj_arenaAllocByte(d, sizeof(int) * nefc, _Alignof(int));
@@ -3014,7 +4147,7 @@ static void mj_makeARSymbolic(const mjModel* m, mjData* d) {
     int* diagind = mjSTACKALLOC(d, nefc, int);
     d->nA = mju_sqrMatTDSparseSymbolic(
         d->efc_AR_rownnz, d->efc_AR_rowadr, NULL, diagind,
-        nv, nefc, YT_rownnz, YT_rowadr, YT_colind, NULL,
+        nv, nefc, YT_rownnz, YT_rowadr, YT_colind, YT_rowsuper,
         d->efc_Y_rownnz, d->efc_Y_rowadr, d->efc_Y_colind, Y_rowsuper, d);
 
     // allocate A values and column indices on arena
@@ -3030,7 +4163,7 @@ static void mj_makeARSymbolic(const mjModel* m, mjData* d) {
     // A = Y * Y': symbolic phase
     mju_sqrMatTDSparseSymbolic(
         d->efc_AR_rownnz, d->efc_AR_rowadr, d->efc_AR_colind, diagind,
-        nv, nefc, YT_rownnz, YT_rowadr, YT_colind, NULL,
+        nv, nefc, YT_rownnz, YT_rowadr, YT_colind, YT_rowsuper,
         d->efc_Y_rownnz, d->efc_Y_rowadr, d->efc_Y_colind, Y_rowsuper, d);
 
     mj_freeStack(d);
@@ -3073,7 +4206,7 @@ static void mj_makeARNumeric(const mjModel* m, mjData* d) {
     mjtNum* YT = mjSTACKALLOC(d, d->nY, mjtNum);
     mju_transposeSparse(YT, d->efc_Y, nefc, nv,
                         YT_rownnz, YT_rowadr, YT_colind, NULL,
-                        d->efc_Y_rownnz, d->efc_Y_rowadr, d->efc_Y_colind);
+                        d->efc_Y_rownnz, d->efc_Y_rowadr, d->efc_Y_colind, Y_rowsuper);
 
     // diagonal positions, recovered from the stored pattern (rows are sorted)
     int* diagind = mjSTACKALLOC(d, nefc, int);
@@ -3159,7 +4292,7 @@ void mj_projectConstraint(const mjModel* m, mjData* d) {
     mj_makeImpedance(m, d);
 
     // re-gather island D/R
-    if (d->nisland) {
+    if (d->nisland && d->iefc_D != d->efc_D) {
       mju_gather(d->iefc_D, d->efc_D, d->map_iefc2efc, d->nefc);
       mju_gather(d->iefc_R, d->efc_R, d->map_iefc2efc, d->nefc);
     }
@@ -3296,13 +4429,567 @@ void mj_referenceConstraint(const mjModel* m, mjData* d) {
 
 //---------------------------- update constraint state ---------------------------------------------
 
+// compute 4-bit top (satisfied) and bottom (quadratic) zone masks for 4 elliptic contacts
+static inline void ellipticZoneMasks(mjtNum4 vmu, mjtNum4 vN, mjtNum4 vT,
+                                     int* top_bits, int* bot_bits) {
+  mjtNum4 vzero = v4_splat(0);
+  mjtMask4 m_tle0 = v4_cmple(vT, vzero);
+
+  // top zone: N >= mu*T || (T <= 0 && N >= 0)
+  mjtMask4 m_top = v4_or(v4_cmpge(vN, v4_mul(vmu, vT)),
+                         v4_and(m_tle0, v4_cmpge(vN, vzero)));
+
+  // bottom zone: !top && (mu*N + T <= 0 || (T <= 0 && N < 0))
+  mjtMask4 m_bot = v4_andnot(m_top,
+                             v4_or(v4_cmple(v4_add(v4_mul(vmu, vN), vT), vzero),
+                                   v4_and(m_tle0, v4_cmplt(vN, vzero))));
+  *top_bits = v4_movemask(m_top);
+  *bot_bits = v4_movemask(m_bot);
+}
+
+
+// satisfied update for n = 4*dim contiguous rows (all 4 contacts in top zone)
+static inline void updateEllipticAllTop(int i, int n, int* state, mjtNum* force) {
+  // zero force and replicate state in all cone dimensions
+  for (int k=0; k < n; k++) {
+    force[i+k] = 0;
+    state[i+k] = mjCNSTRSTATE_SATISFIED;
+  }
+}
+
+
+// quadratic update for n = 4*dim contiguous rows (all 4 contacts in bottom zone)
+static inline void updateEllipticAllBottom(int i, int n, const mjtNum* D,
+                                           const mjtNum* jar, int* state, mjtNum* force,
+                                           int flg_cost, mjtNum* s) {
+  // scalar equivalent: force[r] = -D[r]*jar[r], cost += 0.5*D[r]*jar[r]*jar[r]
+  if (flg_cost) {
+    mjtNum4 vhalf = v4_splat(0.5);
+    mjtNum acc = *s;
+    for (int k=0; k < n; k += 4) {
+      mjtNum4 vj = v4_load(jar+i+k);
+      mjtNum4 vd = v4_load(D+i+k);
+      v4_store(force+i+k, v4_mul(v4_xorsign(vd, 1, 1, 1, 1), vj));
+
+      // compute 4 cost terms in SIMD, accumulate sequentially to match scalar FP order
+      mjtNum c[4];
+      v4_store(c, v4_mul(v4_mul(v4_mul(vhalf, vd), vj), vj));
+      acc = (((acc + c[0]) + c[1]) + c[2]) + c[3];
+    }
+    *s = acc;
+  } else {
+    for (int k=0; k < n; k += 4) {
+      mjtNum4 vj = v4_load(jar+i+k);
+      mjtNum4 vd = v4_load(D+i+k);
+      v4_store(force+i+k, v4_mul(v4_xorsign(vd, 1, 1, 1, 1), vj));
+    }
+  }
+
+  // replicate state in all cone dimensions
+  for (int k=0; k < n; k++) {
+    state[i+k] = mjCNSTRSTATE_QUADRATIC;
+  }
+}
+
+
+// compute 4-wide middle-zone (cone) normal force and accumulate cost in scalar lane order
+static inline void ellipticConeNormal4(mjtNum4 vD0, mjtNum4 vmu, mjtNum4 vN, mjtNum4 vT,
+                                       int flg_cost, mjtNum4* vfn, mjtNum* s) {
+  // cost: 0.5*D0/(mu*mu*(1+mu*mu))*(N-mu*T)^2
+  mjtNum4 vmu2 = v4_mul(vmu, vmu);
+  mjtNum4 vDm = v4_div(vD0, v4_mul(vmu2, v4_add(v4_splat(1), vmu2)));
+  mjtNum4 vNmT = v4_sub(vN, v4_mul(vmu, vT));
+  if (flg_cost) {
+    mjtNum c[4];
+    v4_store(c, v4_mul(v4_mul(v4_mul(v4_splat(0.5), vDm), vNmT), vNmT));
+    *s = (((*s + c[0]) + c[1]) + c[2]) + c[3];
+  }
+
+  // force: - ds/djar = dU/djar * ds/dU  (dU/djar = diag(mu, friction))
+  *vfn = v4_mul(v4_mul(v4_xorsign(vDm, 1, 1, 1, 1), vNmT), vmu);
+}
+
+
+// scalar update for one elliptic contact with precomputed N, T, and tangent vector U
+static inline void updateEllipticLane(int r, int dim, const mjContact* con,
+                                      mjtNum N, mjtNum T, const mjtNum* U,
+                                      int is_top, int is_bot,
+                                      const mjtNum* D, const mjtNum* jar,
+                                      int* state, mjtNum* force, int flg_cost, mjtNum* s) {
+  int st;
+
+  // top zone
+  if (is_top) {
+    for (int k=0; k < dim; k++) {
+      force[r+k] = 0;
+    }
+    st = mjCNSTRSTATE_SATISFIED;
+  }
+
+  // bottom zone
+  else if (is_bot) {
+    for (int k=0; k < dim; k++) {
+      mjtNum jk = jar[r+k], dk = D[r+k];
+      force[r+k] = -dk*jk;
+      if (flg_cost) {
+        *s += (mjtNum)0.5*dk*jk*jk;
+      }
+    }
+    st = mjCNSTRSTATE_QUADRATIC;
+  }
+
+  // middle zone
+  else {
+    // cost: 0.5*D0/(mu*mu*(1+mu*mu))*(N-mu*T)^2
+    mjtNum mu = con->mu;
+    const mjtNum* friction = con->friction;
+    mjtNum Dm = D[r] / (mu*mu*(1 + mu*mu));
+    mjtNum NmT = N - mu*T;
+    if (flg_cost) {
+      *s += (mjtNum)0.5*Dm*NmT*NmT;
+    }
+
+    // force: - ds/djar = dU/djar * ds/dU  (dU/djar = diag(mu, friction))
+    // unit tangent vector: Uhat[k-1] = U[k-1] / T
+    mjtNum fn = -Dm*NmT*mu;
+    force[r] = fn;
+    for (int k=1; k < dim; k++) {
+      force[r+k] = -fn*(U[k-1] / T)*friction[k-1];
+    }
+    st = mjCNSTRSTATE_CONE;
+  }
+
+  // replicate state in all cone dimensions
+  for (int k=0; k < dim; k++) {
+    state[r+k] = st;
+  }
+}
+
+
+// 4-wide batched update for 4 contiguous dim=3 elliptic contacts
+static inline void updateEllipticBatch3(int i, const mjContact* c0, const mjContact* c1,
+                                        const mjContact* c2, const mjContact* c3,
+                                        const mjtNum* D, const mjtNum* jar,
+                                        int* state, mjtNum* force, int flg_cost, mjtNum* s) {
+  // load and deinterleave 4 contacts (normal + 2 tangents)
+  mjtNum4 vj0, vj1, vj2;
+  v4_load4x3(jar+i, &vj0, &vj1, &vj2);
+  mjtNum4 vf0 = v4_set(c0->friction[0], c1->friction[0], c2->friction[0], c3->friction[0]);
+  mjtNum4 vf1 = v4_set(c0->friction[1], c1->friction[1], c2->friction[1], c3->friction[1]);
+  mjtNum4 vmu = v4_set(c0->mu, c1->mu, c2->mu, c3->mu);
+
+  // map to regular dual cone space and decompose into normal N and tangent norm T
+  mjtNum4 vU1 = v4_mul(vj1, vf0);
+  mjtNum4 vU2 = v4_mul(vj2, vf1);
+  mjtNum4 vT = v4_sqrt(v4_add(v4_mul(vU1, vU1), v4_mul(vU2, vU2)));
+  mjtNum4 vN = v4_mul(vj0, vmu);
+
+  // classify all 4 contacts into top, bottom, or middle (cone) zones
+  int top_bits, bot_bits;
+  ellipticZoneMasks(vmu, vN, vT, &top_bits, &bot_bits);
+
+  // all 4 in top zone
+  if (top_bits == 15) {
+    updateEllipticAllTop(i, 12, state, force);
+    return;
+  }
+
+  // all 4 in bottom zone
+  if (bot_bits == 15) {
+    updateEllipticAllBottom(i, 12, D, jar, state, force, flg_cost, s);
+    return;
+  }
+
+  // all 4 in middle (cone) zone: 4-wide SIMD divisions
+  if ((top_bits | bot_bits) == 0) {
+    mjtNum4 vD0 = v4_set(D[i+0], D[i+3], D[i+6], D[i+9]);
+    mjtNum4 vfn;
+    ellipticConeNormal4(vD0, vmu, vN, vT, flg_cost, &vfn, s);
+
+    // unit tangent vector Uhat = U / T
+    // force: - ds/djar = dU/djar * ds/dU  (dU/djar = diag(mu, friction))
+    mjtNum4 vnegfn = v4_xorsign(vfn, 1, 1, 1, 1);
+    mjtNum4 vft0 = v4_mul(v4_mul(vnegfn, v4_div(vU1, vT)), vf0);
+    mjtNum4 vft1 = v4_mul(v4_mul(vnegfn, v4_div(vU2, vT)), vf1);
+
+    // store interleaved forces
+    mjtNum fn[4], ft0[4], ft1[4];
+    v4_store(fn, vfn);
+    v4_store(ft0, vft0);
+    v4_store(ft1, vft1);
+    for (int lane=0; lane < 4; lane++) {
+      int r = i + 3*lane;
+      force[r+0] = fn[lane];
+      force[r+1] = ft0[lane];
+      force[r+2] = ft1[lane];
+    }
+
+    // replicate state in all cone dimensions
+    for (int k=0; k < 12; k++) {
+      state[i+k] = mjCNSTRSTATE_CONE;
+    }
+    return;
+  }
+
+  // mixed zones: reuse 4-wide N, T, U1, U2
+  const mjContact* cons[4] = {c0, c1, c2, c3};
+  mjtNum N[4], T[4], U1[4], U2[4];
+  v4_store(N, vN);
+  v4_store(T, vT);
+  v4_store(U1, vU1);
+  v4_store(U2, vU2);
+
+  for (int lane=0; lane < 4; lane++) {
+    int bit = 1 << lane;
+    mjtNum u[2] = {U1[lane], U2[lane]};
+    updateEllipticLane(i + 3*lane, 3, cons[lane], N[lane], T[lane], u,
+                       top_bits & bit, bot_bits & bit, D, jar, state, force, flg_cost, s);
+  }
+}
+
+
+// 4-wide batched update for 4 contiguous dim=4 elliptic contacts
+static inline void updateEllipticBatch4(int i, const mjContact* c0, const mjContact* c1,
+                                        const mjContact* c2, const mjContact* c3,
+                                        const mjtNum* D, const mjtNum* jar,
+                                        int* state, mjtNum* force, int flg_cost, mjtNum* s) {
+  // load and transpose 4 contacts (normal + 3 tangents) into lane-major vectors
+  mjtNum4 vj0 = v4_load(jar+i+0);
+  mjtNum4 vj1 = v4_load(jar+i+4);
+  mjtNum4 vj2 = v4_load(jar+i+8);
+  mjtNum4 vj3 = v4_load(jar+i+12);
+  v4_transpose(&vj0, &vj1, &vj2, &vj3);
+
+  mjtNum4 vf0 = v4_load3(c0->friction);
+  mjtNum4 vf1 = v4_load3(c1->friction);
+  mjtNum4 vf2 = v4_load3(c2->friction);
+  mjtNum4 vf3 = v4_load3(c3->friction);
+  v4_transpose(&vf0, &vf1, &vf2, &vf3);
+  mjtNum4 vmu = v4_set(c0->mu, c1->mu, c2->mu, c3->mu);
+
+  // map to regular dual cone space and decompose into normal N and tangent norm T
+  mjtNum4 vU1 = v4_mul(vj1, vf0);
+  mjtNum4 vU2 = v4_mul(vj2, vf1);
+  mjtNum4 vU3 = v4_mul(vj3, vf2);
+  mjtNum4 vT = v4_sqrt(v4_add(v4_add(v4_mul(vU1, vU1), v4_mul(vU2, vU2)), v4_mul(vU3, vU3)));
+  mjtNum4 vN = v4_mul(vj0, vmu);
+
+  // classify all 4 contacts into top, bottom, or middle (cone) zones
+  int top_bits, bot_bits;
+  ellipticZoneMasks(vmu, vN, vT, &top_bits, &bot_bits);
+
+  // all 4 in top zone
+  if (top_bits == 15) {
+    updateEllipticAllTop(i, 16, state, force);
+    return;
+  }
+
+  // all 4 in bottom zone
+  if (bot_bits == 15) {
+    updateEllipticAllBottom(i, 16, D, jar, state, force, flg_cost, s);
+    return;
+  }
+
+  // all 4 in middle (cone) zone: 4-wide SIMD divisions + transpose store
+  if ((top_bits | bot_bits) == 0) {
+    mjtNum4 vD0 = v4_set(D[i+0], D[i+4], D[i+8], D[i+12]);
+    mjtNum4 vfn;
+    ellipticConeNormal4(vD0, vmu, vN, vT, flg_cost, &vfn, s);
+
+    // unit tangent vector Uhat = U / T
+    // force: - ds/djar = dU/djar * ds/dU  (dU/djar = diag(mu, friction))
+    mjtNum4 vnegfn = v4_xorsign(vfn, 1, 1, 1, 1);
+    mjtNum4 vft0 = v4_mul(v4_mul(vnegfn, v4_div(vU1, vT)), vf0);
+    mjtNum4 vft1 = v4_mul(v4_mul(vnegfn, v4_div(vU2, vT)), vf1);
+    mjtNum4 vft2 = v4_mul(v4_mul(vnegfn, v4_div(vU3, vT)), vf2);
+
+    // transpose back to per-contact order and store forces
+    v4_transpose(&vfn, &vft0, &vft1, &vft2);
+    v4_store(force+i+0, vfn);
+    v4_store(force+i+4, vft0);
+    v4_store(force+i+8, vft1);
+    v4_store(force+i+12, vft2);
+
+    // replicate state in all cone dimensions
+    for (int k=0; k < 16; k++) {
+      state[i+k] = mjCNSTRSTATE_CONE;
+    }
+    return;
+  }
+
+  // mixed zones: reuse 4-wide N, T, U1..U3
+  const mjContact* cons[4] = {c0, c1, c2, c3};
+  mjtNum N[4], T[4], U1[4], U2[4], U3[4];
+  v4_store(N, vN);
+  v4_store(T, vT);
+  v4_store(U1, vU1);
+  v4_store(U2, vU2);
+  v4_store(U3, vU3);
+
+  for (int lane=0; lane < 4; lane++) {
+    int bit = 1 << lane;
+    mjtNum u[3] = {U1[lane], U2[lane], U3[lane]};
+    updateEllipticLane(i + 4*lane, 4, cons[lane], N[lane], T[lane], u,
+                       top_bits & bit, bot_bits & bit, D, jar, state, force, flg_cost, s);
+  }
+}
+
+
+// 4-wide batched update for 4 contiguous dim=6 elliptic contacts
+static inline void updateEllipticBatch6(int i, const mjContact* c0, const mjContact* c1,
+                                        const mjContact* c2, const mjContact* c3,
+                                        const mjtNum* D, const mjtNum* jar,
+                                        int* state, mjtNum* force, int flg_cost, mjtNum* s) {
+  // load and transpose 4 contacts (normal + 5 tangents) into lane-major vectors
+  mjtNum4 vj0 = v4_load(jar+i+0);
+  mjtNum4 vj1 = v4_load(jar+i+6);
+  mjtNum4 vj2 = v4_load(jar+i+12);
+  mjtNum4 vj3 = v4_load(jar+i+18);
+  v4_transpose(&vj0, &vj1, &vj2, &vj3);
+  mjtNum4 vj4 = v4_set(jar[i+4], jar[i+10], jar[i+16], jar[i+22]);
+  mjtNum4 vj5 = v4_set(jar[i+5], jar[i+11], jar[i+17], jar[i+23]);
+
+  mjtNum4 vf0 = v4_load(c0->friction);
+  mjtNum4 vf1 = v4_load(c1->friction);
+  mjtNum4 vf2 = v4_load(c2->friction);
+  mjtNum4 vf3 = v4_load(c3->friction);
+  v4_transpose(&vf0, &vf1, &vf2, &vf3);
+  mjtNum4 vf4 = v4_set(c0->friction[4], c1->friction[4], c2->friction[4], c3->friction[4]);
+  mjtNum4 vmu = v4_set(c0->mu, c1->mu, c2->mu, c3->mu);
+
+  // map to regular dual cone space and decompose into normal N and tangent norm T
+  // match mju_norm(U+1, 5) fixed (l0+l2)+(l1+l3)+l4 reduction order
+  mjtNum4 vU1 = v4_mul(vj1, vf0);
+  mjtNum4 vU2 = v4_mul(vj2, vf1);
+  mjtNum4 vU3 = v4_mul(vj3, vf2);
+  mjtNum4 vU4 = v4_mul(vj4, vf3);
+  mjtNum4 vU5 = v4_mul(vj5, vf4);
+  mjtNum4 vTsqr = v4_add(v4_add(v4_mul(vU1, vU1), v4_mul(vU3, vU3)),
+                         v4_add(v4_mul(vU2, vU2), v4_mul(vU4, vU4)));
+  mjtNum4 vT = v4_sqrt(v4_add(vTsqr, v4_mul(vU5, vU5)));
+  mjtNum4 vN = v4_mul(vj0, vmu);
+
+  // classify all 4 contacts into top, bottom, or middle (cone) zones
+  int top_bits, bot_bits;
+  ellipticZoneMasks(vmu, vN, vT, &top_bits, &bot_bits);
+
+  // all 4 in top zone
+  if (top_bits == 15) {
+    updateEllipticAllTop(i, 24, state, force);
+    return;
+  }
+
+  // all 4 in bottom zone
+  if (bot_bits == 15) {
+    updateEllipticAllBottom(i, 24, D, jar, state, force, flg_cost, s);
+    return;
+  }
+
+  // all 4 in middle (cone) zone: 4-wide SIMD divisions
+  if ((top_bits | bot_bits) == 0) {
+    mjtNum4 vD0 = v4_set(D[i+0], D[i+6], D[i+12], D[i+18]);
+    mjtNum4 vfn;
+    ellipticConeNormal4(vD0, vmu, vN, vT, flg_cost, &vfn, s);
+
+    // unit tangent vector Uhat = U / T
+    // force: - ds/djar = dU/djar * ds/dU  (dU/djar = diag(mu, friction))
+    mjtNum4 vnegfn = v4_xorsign(vfn, 1, 1, 1, 1);
+    mjtNum4 vft0 = v4_mul(v4_mul(vnegfn, v4_div(vU1, vT)), vf0);
+    mjtNum4 vft1 = v4_mul(v4_mul(vnegfn, v4_div(vU2, vT)), vf1);
+    mjtNum4 vft2 = v4_mul(v4_mul(vnegfn, v4_div(vU3, vT)), vf2);
+    mjtNum4 vft3 = v4_mul(v4_mul(vnegfn, v4_div(vU4, vT)), vf3);
+    mjtNum4 vft4 = v4_mul(v4_mul(vnegfn, v4_div(vU5, vT)), vf4);
+
+    // transpose first 4 rows back to per-contact order and store all 6 rows per contact
+    mjtNum ft3[4], ft4[4];
+    v4_store(ft3, vft3);
+    v4_store(ft4, vft4);
+    v4_transpose(&vfn, &vft0, &vft1, &vft2);
+    v4_store(force+i+0, vfn);
+    force[i+4] = ft3[0];
+    force[i+5] = ft4[0];
+    v4_store(force+i+6, vft0);
+    force[i+10] = ft3[1];
+    force[i+11] = ft4[1];
+    v4_store(force+i+12, vft1);
+    force[i+16] = ft3[2];
+    force[i+17] = ft4[2];
+    v4_store(force+i+18, vft2);
+    force[i+22] = ft3[3];
+    force[i+23] = ft4[3];
+
+    // replicate state in all cone dimensions
+    for (int k=0; k < 24; k++) {
+      state[i+k] = mjCNSTRSTATE_CONE;
+    }
+    return;
+  }
+
+  // mixed zones: reuse 4-wide N, T, U1..U5
+  const mjContact* cons[4] = {c0, c1, c2, c3};
+  mjtNum N[4], T[4], U1[4], U2[4], U3[4], U4[4], U5[4];
+  v4_store(N, vN);
+  v4_store(T, vT);
+  v4_store(U1, vU1);
+  v4_store(U2, vU2);
+  v4_store(U3, vU3);
+  v4_store(U4, vU4);
+  v4_store(U5, vU5);
+
+  for (int lane=0; lane < 4; lane++) {
+    int bit = 1 << lane;
+    mjtNum u[5] = {U1[lane], U2[lane], U3[lane], U4[lane], U5[lane]};
+    updateEllipticLane(i + 6*lane, 6, cons[lane], N[lane], T[lane], u,
+                       top_bits & bit, bot_bits & bit, D, jar, state, force, flg_cost, s);
+  }
+}
+
+
+// check whether 4 contiguous elliptic contacts of dimension dim start at row i
+static inline int matchEllipticBatch4(int i, int nefc, int dim,
+                                      const int* type, const int* id,
+                                      const mjContact* contact, const mjContact* cons[4]) {
+  if (i + 4*dim > nefc ||
+      type[i+0*dim] != mjCNSTR_CONTACT_ELLIPTIC ||
+      type[i+1*dim] != mjCNSTR_CONTACT_ELLIPTIC ||
+      type[i+2*dim] != mjCNSTR_CONTACT_ELLIPTIC ||
+      type[i+3*dim] != mjCNSTR_CONTACT_ELLIPTIC) {
+    return 0;
+  }
+  cons[0] = contact + id[i+0*dim];
+  cons[1] = contact + id[i+1*dim];
+  cons[2] = contact + id[i+2*dim];
+  cons[3] = contact + id[i+3*dim];
+  return cons[0]->dim == dim && cons[1]->dim == dim &&
+         cons[2]->dim == dim && cons[3]->dim == dim;
+}
+
+
+// scalar update for a single elliptic contact (inline tangent norm, avoids mju_norm/mju_dot call)
+static inline void updateEllipticScalar(int i, const mjContact* con,
+                                        const mjtNum* D, const mjtNum* jar,
+                                        int* state, mjtNum* force, int flg_cost, mjtNum* s) {
+  // get contact parameters
+  mjtNum mu = con->mu;
+  const mjtNum* friction = con->friction;
+  int dim = con->dim;
+
+  // map to regular dual cone space and decompose into normal and tangent
+  mjtNum U[5];
+  mjtNum N = jar[i]*mu;
+  for (int j=1; j < dim; j++) {
+    U[j-1] = jar[i+j]*friction[j-1];
+  }
+
+  // match mju_norm(U, dim-1) reduction order bit-for-bit
+  mjtNum Tsqr;
+  if (dim == 3) {
+    Tsqr = U[0]*U[0] + U[1]*U[1];
+  } else if (dim == 4) {
+    Tsqr = (U[0]*U[0] + U[1]*U[1]) + U[2]*U[2];
+  } else if (dim == 6) {
+    Tsqr = ((U[0]*U[0] + U[2]*U[2]) + (U[1]*U[1] + U[3]*U[3])) + U[4]*U[4];
+  } else {
+    Tsqr = mju_dot(U, U, dim-1);
+  }
+  mjtNum T = mju_sqrt(Tsqr);
+
+  // classify zone and delegate to per-contact lane updater
+  int is_top = (N >= mu*T || (T <= 0 && N >= 0));
+  int is_bot = (!is_top && (mu*N + T <= 0 || (T <= 0 && N < 0)));
+  updateEllipticLane(i, dim, con, N, T, U, is_top, is_bot, D, jar, state, force, flg_cost, s);
+}
+
+
+// update contacts from first elliptic cone, outlined to avoid stack realignment in caller
+static mjNOINLINE mjtNum updateEllipticContacts(int start, int nefc,
+                                                const mjtNum* D, const mjtNum* jar,
+                                                const int* type, const int* id,
+                                                const mjContact* contact, int* state,
+                                                mjtNum* force, int flg_cost, mjtNum s) {
+  int i = start;
+  while (i < nefc) {
+    // non-negative constraint
+    if (type[i] != mjCNSTR_CONTACT_ELLIPTIC) {
+      // constraint is satisfied: no cost
+      if (jar[i] >= 0) {
+        force[i] = 0;
+        state[i] = mjCNSTRSTATE_SATISFIED;
+      }
+
+      // quadratic
+      else {
+        force[i] = -D[i]*jar[i];
+        if (flg_cost) {
+          s += 0.5*D[i]*jar[i]*jar[i];
+        }
+        state[i] = mjCNSTRSTATE_QUADRATIC;
+      }
+      i++;
+      continue;
+    }
+
+    // contact with elliptic cone: 4-wide batch by dim (3, 4, 6), else scalar
+    const mjContact* c0 = contact + id[i];
+    const mjContact* cons[4];
+    int dim = c0->dim;
+
+    if (dim == 3) {
+      // 4-wide batched path for contiguous dim=3 elliptic contacts
+      while (matchEllipticBatch4(i, nefc, 3, type, id, contact, cons)) {
+        updateEllipticBatch3(i, cons[0], cons[1], cons[2], cons[3],
+                             D, jar, state, force, flg_cost, &s);
+        i += 12;
+      }
+
+      // scalar tail for remaining contiguous dim=3 elliptic contacts
+      while (i < nefc && type[i] == mjCNSTR_CONTACT_ELLIPTIC && (contact + id[i])->dim == 3) {
+        updateEllipticScalar(i, contact + id[i], D, jar, state, force, flg_cost, &s);
+        i += 3;
+      }
+    } else if (dim == 4) {
+      // 4-wide batched path for contiguous dim=4 elliptic contacts
+      while (matchEllipticBatch4(i, nefc, 4, type, id, contact, cons)) {
+        updateEllipticBatch4(i, cons[0], cons[1], cons[2], cons[3],
+                             D, jar, state, force, flg_cost, &s);
+        i += 16;
+      }
+
+      // scalar tail for remaining contiguous dim=4 elliptic contacts
+      while (i < nefc && type[i] == mjCNSTR_CONTACT_ELLIPTIC && (contact + id[i])->dim == 4) {
+        updateEllipticScalar(i, contact + id[i], D, jar, state, force, flg_cost, &s);
+        i += 4;
+      }
+    } else if (dim == 6) {
+      // 4-wide batched path for contiguous dim=6 elliptic contacts
+      while (matchEllipticBatch4(i, nefc, 6, type, id, contact, cons)) {
+        updateEllipticBatch6(i, cons[0], cons[1], cons[2], cons[3],
+                             D, jar, state, force, flg_cost, &s);
+        i += 24;
+      }
+
+      // scalar tail for remaining contiguous dim=6 elliptic contacts
+      while (i < nefc && type[i] == mjCNSTR_CONTACT_ELLIPTIC && (contact + id[i])->dim == 6) {
+        updateEllipticScalar(i, contact + id[i], D, jar, state, force, flg_cost, &s);
+        i += 6;
+      }
+    } else {
+      // fallback scalar update for other elliptic dimensions
+      updateEllipticScalar(i, c0, D, jar, state, force, flg_cost, &s);
+      i += dim;
+    }
+  }
+  return s;
+}
+
+
 // compute efc_state, efc_force
-//  optional: cost(qacc) = s_hat(jar); cone Hessians
+//  optional: cost(qacc) = s_hat(jar)
 void mj_constraintUpdate_impl(int ne, int nf, int nefc,
                               const mjtNum* D, const mjtNum* R, const mjtNum* floss,
                               const mjtNum* jar, const int* type, const int* id,
-                              mjContact* contact, int* state, mjtNum* force, mjtNum cost[1],
-                              int flg_coneHessian) {
+                              const mjContact* contact, int* state, mjtNum* force,
+                              mjtNum cost[1]) {
   mjtNum s = 0;
 
   // no constraints: clear cost, return
@@ -3313,183 +5000,86 @@ void mj_constraintUpdate_impl(int ne, int nf, int nefc,
     return;
   }
 
-  // compute unconstrained efc_force
-  for (int i=0; i < nefc; i++) {
+  // ==== equality
+  for (int i=0; i < ne; i++) {
     force[i] = -D[i]*jar[i];
+    if (cost) {
+      s += 0.5*D[i]*jar[i]*jar[i];
+    }
+    state[i] = mjCNSTRSTATE_QUADRATIC;
   }
 
-  // update constraints
-  for (int i=0; i < nefc; i++) {
-    // ==== equality
-    if (i < ne) {
+  // ==== friction
+  for (int i=ne; i < ne + nf; i++) {
+    // linear negative
+    if (jar[i] <= -R[i]*floss[i]) {
+      if (cost) {
+        s += -0.5*R[i]*floss[i]*floss[i] - floss[i]*jar[i];
+      }
+
+      force[i] = floss[i];
+      state[i] = mjCNSTRSTATE_LINEARNEG;
+    }
+
+    // linear positive
+    else if (jar[i] >= R[i]*floss[i]) {
+      if (cost) {
+        s += -0.5*R[i]*floss[i]*floss[i] + floss[i]*jar[i];
+      }
+
+      force[i] = -floss[i];
+      state[i] = mjCNSTRSTATE_LINEARPOS;
+    }
+
+    // quadratic
+    else {
+      force[i] = -D[i]*jar[i];
       if (cost) {
         s += 0.5*D[i]*jar[i]*jar[i];
       }
       state[i] = mjCNSTRSTATE_QUADRATIC;
-      continue;
     }
+  }
 
-    // ==== friction
-    if (i < ne + nf) {
-      // linear negative
-      if (jar[i] <= -R[i]*floss[i]) {
-        if (cost) {
-          s += -0.5*R[i]*floss[i]*floss[i] - floss[i]*jar[i];
-        }
-
-        force[i] = floss[i];
-        state[i] = mjCNSTRSTATE_LINEARNEG;
-      }
-
-      // linear positive
-      else if (jar[i] >= R[i]*floss[i]) {
-        if (cost) {
-          s += -0.5*R[i]*floss[i]*floss[i] + floss[i]*jar[i];
-        }
-
-        force[i] = -floss[i];
-        state[i] = mjCNSTRSTATE_LINEARPOS;
-      }
-
-      // quadratic
-      else {
-        if (cost) {
-          s += 0.5*D[i]*jar[i]*jar[i];
-        }
-        state[i] = mjCNSTRSTATE_QUADRATIC;
-      }
-      continue;
-    }
-
-    // ==== contact
-
-    // non-negative constraint
-    if (type[i] != mjCNSTR_CONTACT_ELLIPTIC) {
-      // constraint is satisfied: no cost
+  // ==== contact: fast path when no elliptic contacts exist (contact == NULL)
+  if (!contact) {
+    for (int i=ne + nf; i < nefc; i++) {
       if (jar[i] >= 0) {
         force[i] = 0;
-
         state[i] = mjCNSTRSTATE_SATISFIED;
-      }
-
-      // quadratic
-      else {
+      } else {
+        force[i] = -D[i]*jar[i];
         if (cost) {
           s += 0.5*D[i]*jar[i]*jar[i];
         }
         state[i] = mjCNSTRSTATE_QUADRATIC;
       }
     }
-
-    // contact with elliptic cone
-    else {
-      // get contact
-      mjContact* con = contact + id[i];
-      mjtNum mu = con->mu, *friction = con->friction;
-      int dim = con->dim;
-
-      // map to regular dual cone space
-      mjtNum U[6];
-      U[0] = jar[i]*mu;
-      for (int j=1; j < dim; j++) {
-        U[j] = jar[i+j]*friction[j-1];
-      }
-
-      // decompose into normal and tangent
-      mjtNum N = U[0];
-      mjtNum T = mju_norm(U+1, dim-1);
-
-      // top zone
-      if (N >= mu*T || (T <= 0 && N >= 0)) {
-        mju_zero(force+i, dim);
-        state[i] = mjCNSTRSTATE_SATISFIED;
-      }
-
-      // bottom zone
-      else if (mu*N+T <= 0 || (T <= 0 && N < 0)) {
-        if (cost) {
-          for (int j=0; j < dim; j++) {
-            s += 0.5*D[i+j]*jar[i+j]*jar[i+j];
-          }
-        }
-        state[i] = mjCNSTRSTATE_QUADRATIC;
-      }
-
-      // middle zone
-      else {
-        // cost: 0.5*D0/(mu*mu*(1+mu*mu))*(N-mu*T)^2
-        mjtNum Dm = D[i]/(mu*mu*(1+mu*mu));
-        mjtNum NmT = N - mu*T;
-
-        if (cost) {
-          s += 0.5*Dm*NmT*NmT;
-        }
-
-        // unit tangent vector
-        mjtNum Uhat[5];
-        for (int j=1; j < dim; j++) {
-          Uhat[j-1] = U[j] / T;
-        }
-
-        // force: - ds/djar = dU/djar * ds/dU  (dU/djar = diag(mu, friction))
-        force[i] = -Dm*NmT*mu;
-        for (int j=1; j < dim; j++) {
-          force[i+j] = -force[i]*Uhat[j-1]*friction[j-1];
-        }
-
-        // set state
-        state[i] = mjCNSTRSTATE_CONE;
-
-        // cone Hessian
-        if (flg_coneHessian) {
-          // get Hessian pointer
-          mjtNum* H = contact[id[i]].H;
-
-          // set first row: (1, -mu * Uhat)
-          H[0] = 1;
-          for (int j=1; j < dim; j++) {
-            H[j] = -mu*Uhat[j-1];
-          }
-
-          // set upper block: (mu*N/T) * Uhat*Uhat'
-          mjtNum scl = mu*(N/T);
-          for (int k=1; k < dim; k++) {
-            for (int j=k; j < dim; j++) {
-              H[k*dim+j] = scl*Uhat[j-1]*Uhat[k-1];
-            }
-          }
-
-          // add to diagonal: (mu^2 - mu*N/T) * I
-          scl = mu*mu - scl;
-          for (int j=1; j < dim; j++) {
-            H[j*(dim+1)] += scl;
-          }
-
-          // pre and post multiply by diag(mu, friction), scale by Dm
-          for (int k=0; k < dim; k++) {
-            scl = Dm * (k == 0 ? mu : friction[k-1]);
-            for (int j=k; j < dim; j++) {
-              H[k*dim+j] *= scl * (j == 0 ? mu : friction[j-1]);
-            }
-          }
-
-          // make symmetric: copy upper into lower
-          for (int k=0; k < dim; k++) {
-            for (int j=k+1; j < dim; j++) {
-              H[j*dim+k] = H[k*dim+j];
-            }
-          }
-        }
-      }
-
-      // replicate state in all cone dimensions
-      for (int j=1; j < dim; j++) {
-        state[i+j] = state[i];
-      }
-
-      // advance to end of contact
-      i += (dim-1);
+    if (cost) {
+      *cost = s;
     }
+    return;
+  }
+
+  // update contact constraints (general path with elliptic cones)
+  int i = ne + nf;
+  while (i < nefc && type[i] != mjCNSTR_CONTACT_ELLIPTIC) {
+    if (jar[i] >= 0) {
+      force[i] = 0;
+      state[i] = mjCNSTRSTATE_SATISFIED;
+    } else {
+      force[i] = -D[i]*jar[i];
+      if (cost) {
+        s += 0.5*D[i]*jar[i]*jar[i];
+      }
+      state[i] = mjCNSTRSTATE_QUADRATIC;
+    }
+    i++;
+  }
+
+  // contacts with elliptic cones (outlined to keep this function small)
+  if (i < nefc) {
+    s = updateEllipticContacts(i, nefc, D, jar, type, id, contact, state, force, cost != NULL, s);
   }
 
   // assign cost
@@ -3500,11 +5090,10 @@ void mj_constraintUpdate_impl(int ne, int nf, int nefc,
 
 
 // compute efc_state, efc_force, qfrc_constraint
-// optional: cost(qacc) = s_hat(jar) where jar = Jac*qacc-aref; cone Hessians
-void mj_constraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar,
-                         mjtNum cost[1], int flg_coneHessian) {
+// optional: cost(qacc) = s_hat(jar) where jar = Jac*qacc-aref
+void mj_constraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar, mjtNum cost[1]) {
   mj_constraintUpdate_impl(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
                            jar, d->efc_type, d->efc_id, d->contact, d->efc_state, d->efc_force,
-                           cost, flg_coneHessian);
+                           cost);
   mj_mulJacTVec(m, d, d->qfrc_constraint, d->efc_force);
 }

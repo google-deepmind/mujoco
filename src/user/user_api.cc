@@ -29,6 +29,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -122,10 +123,7 @@ mjSpec* mj_parse(
     };
 
     if (resource == nullptr) {
-      if (error) {
-        strncpy(error, "could not allocate memory", error_sz);
-        error[error_sz - 1] = '\0';
-      }
+      if (error) { mju_strncpy(error, "could not allocate memory", error_sz); }
       return nullptr;
     }
 
@@ -141,10 +139,7 @@ mjSpec* mj_parse(
     };
 
     if (resource->name == nullptr) {
-      if (error) {
-        strncpy(error, "could not allocate memory", error_sz);
-        error[error_sz - 1] = '\0';
-      }
+      if (error) { mju_strncpy(error, "could not allocate memory", error_sz); }
       return nullptr;
     }
     memcpy(resource->name, fullname.c_str(), sizeof(char) * (n + 1));
@@ -153,12 +148,29 @@ mjSpec* mj_parse(
   mjSpec* spec = mju_decodeResource(resource, content_type, vfs, error, error_sz);
   if (spec == nullptr) {
     if (error && error_sz > 0 && !error[0]) {
-      strncpy(error, "could not decode content", error_sz);
-      error[error_sz - 1] = '\0';
+      mju_strncpy(error, "could not decode content", error_sz);
     }
   }
   return spec;
 }
+
+
+// get encoded file size without throwing filesystem errors across the C API
+static mjtSize encoded_file_size(const char* filename, char* error, int error_sz) {
+  std::error_code ec;
+  auto            size = std::filesystem::file_size(filename, ec);
+  if (ec) {
+    if (error && error_sz > 0) {
+      std::snprintf(error,
+                    error_sz,
+                    "could not determine encoded file size: %s",
+                    ec.message().c_str());
+    }
+    return -1;
+  }
+  return static_cast<mjtSize>(size);
+}
+
 
 // Encode spec or model as MJCF XML.
 //
@@ -178,8 +190,7 @@ static mjtSize encode_xml(
   } else {
     if (!m) {
       if (error) {
-        strncpy(error, "model is required for XML encoding when spec is null", error_sz);
-        error[error_sz - 1] = '\0';
+        mju_strncpy(error, "model is required for XML encoding when spec is null", error_sz);
       }
       return -1;
     }
@@ -189,7 +200,7 @@ static mjtSize encode_xml(
     // MJB, this will return fail and we return -1.
     if (!mj_saveLastXML(filename, m, error, error_sz)) { return -1; }
   }
-  return static_cast<mjtSize>(std::filesystem::file_size(filename));
+  return encoded_file_size(filename, error, error_sz);
 }
 
 // Encode model as MJB (MuJoCo binary format).
@@ -197,14 +208,11 @@ static mjtSize encode_xml(
 // Returns file size in bytes on success, -1 on failure.
 static mjtSize encode_mjb(const mjModel* m, const char* filename, char* error, int error_sz) {
   if (!m) {
-    if (error) {
-      strncpy(error, "model is required for MJB encoding", error_sz);
-      error[error_sz - 1] = '\0';
-    }
+    if (error) { mju_strncpy(error, "model is required for MJB encoding", error_sz); }
     return -1;
   }
   mj_saveModel(m, filename, nullptr, 0);
-  return static_cast<mjtSize>(std::filesystem::file_size(filename));
+  return encoded_file_size(filename, error, error_sz);
 }
 
 // Encode model as human-readable TXT (via mj_printModel).
@@ -212,14 +220,11 @@ static mjtSize encode_mjb(const mjModel* m, const char* filename, char* error, i
 // Returns file size in bytes on success, -1 on failure.
 static mjtSize encode_txt(const mjModel* m, const char* filename, char* error, int error_sz) {
   if (!m) {
-    if (error) {
-      strncpy(error, "model is required for TXT encoding", error_sz);
-      error[error_sz - 1] = '\0';
-    }
+    if (error) { mju_strncpy(error, "model is required for TXT encoding", error_sz); }
     return -1;
   }
   mj_printModel(m, filename);
-  return static_cast<mjtSize>(std::filesystem::file_size(filename));
+  return encoded_file_size(filename, error, error_sz);
 }
 
 // encode spec/model to file
@@ -252,10 +257,7 @@ mjtSize mj_encode(const mjSpec*  s,
 
   const mjpEncoder* encoder = mjp_findEncoder(filename, content_type);
   if (!encoder) {
-    if (error) {
-      strncpy(error, "no encoder found", error_sz);
-      error[error_sz - 1] = '\0';
-    }
+    if (error) { mju_strncpy(error, "no encoder found", error_sz); }
     return -1;
   }
 
@@ -265,10 +267,7 @@ mjtSize mj_encode(const mjSpec*  s,
 
   const mjtSize nbytes = encoder->encode(s, m, vfs, &resource);
   if (nbytes < 0 || !resource.data) {
-    if (error) {
-      strncpy(error, "encoder failed", error_sz);
-      error[error_sz - 1] = '\0';
-    }
+    if (error) { mju_strncpy(error, "encoder failed", error_sz); }
     return -1;
   }
 
@@ -276,10 +275,7 @@ mjtSize mj_encode(const mjSpec*  s,
   encoder->close_resource(&resource);
 
   if (written != nbytes) {
-    if (error && error[0] == '\0') {
-      strncpy(error, "write failed", error_sz);
-      error[error_sz - 1] = '\0';
-    }
+    if (error && error_sz > 0 && error[0] == '\0') { mju_strncpy(error, "write failed", error_sz); }
     return -1;
   }
 
@@ -478,92 +474,11 @@ mjModel* mj_embedAssets(const mjModel* m, char* error, int error_sz) {
   }
 
   // a new model, with ntexdata and nbuffer for the embedded textures
-  mjModel* dest = nullptr;
-  mj_makeModel(&dest,
-               m->nq,
-               m->nv,
-               m->nu,
-               m->nactuator,
-               m->nout,
-               m->na,
-               m->nbody,
-               m->nbvh,
-               m->nbvhstatic,
-               m->nbvhdynamic,
-               m->noct,
-               m->njnt,
-               m->ntree,
-               m->nM,
-               m->nB,
-               m->nC,
-               m->nD,
-               m->ngeom,
-               m->nsite,
-               m->ncam,
-               m->nlight,
-               m->nflex,
-               m->nflexnode,
-               m->nflexvert,
-               m->nflexedge,
-               m->nflexelem,
-               m->nflexelemdata,
-               m->nflexstiffness,
-               m->nflexbending,
-               m->nefm0dof,
-               m->nefm0L,
-               m->nefmCvert,
-               m->nflexelemedge,
-               m->nflexshelldata,
-               m->nflextexcoord,
-               m->nJfe,
-               m->nmesh,
-               m->nmeshvert,
-               m->nmeshnormal,
-               m->nmeshtexcoord,
-               m->nmeshface,
-               m->nmeshgraph,
-               m->nmeshpoly,
-               m->nmeshpolyvert,
-               m->nmeshpolymap,
-               m->nskin,
-               m->nskinvert,
-               m->nskintexvert,
-               m->nskinface,
-               m->nskinbone,
-               m->nskinbonevert,
-               m->nhfield,
-               m->nhfielddata,
-               m->ntex,
-               ntexdata,
-               m->nmat,
-               m->npair,
-               m->nexclude,
-               m->neq,
-               m->ntendon,
-               m->nJten,
-               m->nwrap,
-               m->nsensor,
-               m->nnumeric,
-               m->nnumericdata,
-               m->ntext,
-               m->ntextdata,
-               m->ntuple,
-               m->ntupledata,
-               m->nkey,
-               m->nmocap,
-               m->nplugin,
-               m->npluginattr,
-               m->nuser_body,
-               m->nuser_jnt,
-               m->nuser_geom,
-               m->nuser_site,
-               m->nuser_cam,
-               m->nuser_tendon,
-               m->nuser_actuator,
-               m->nuser_sensor,
-               m->nnames,
-               m->npaths,
-               m->nplastic);
+  mjModel* dest  = nullptr;
+  mjModel  sizes = *m;
+  sizes.ntexdata = ntexdata;
+  mj_makeModel(&dest, &sizes);
+
   if (!dest) {
     free_pixels();
     CopyError(error, error_sz, "could not allocate model");
@@ -1503,6 +1418,10 @@ int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, int npar
           return -1;
         }
       }
+      if (mjuu_gridSize(count) < 0) {
+        m->SetError(mjCError(0, "Grid count too large"));
+        return -1;
+      }
       meshC->MakeGrid(count, spacing, dim, false);
       if ((dim == 3 ? mesh->usertet : mesh->userface)->empty()) {
         m->SetError(mjCError(0, "Failed to create grid mesh"));
@@ -1537,6 +1456,10 @@ int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, int npar
           m->SetError(mjCError(0, "Box/cylinder/ellipsoid count must be at least 2"));
           return -1;
         }
+      }
+      if (mjuu_gridSize(count) < 0) {
+        m->SetError(mjCError(0, "Box/cylinder/ellipsoid count too large"));
+        return -1;
       }
       if (builtin == mjMESH_BUILTIN_BOX) {
         meshC->MakeBox(count, spacing, dim, false, true);
@@ -1574,6 +1497,10 @@ int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, int npar
       }
       if (count[2] != 1) {
         m->SetError(mjCError(0, "Square/disc count[2] must be 1"));
+        return -1;
+      }
+      if (mjuu_gridSize(count) < 0) {
+        m->SetError(mjCError(0, "Square/disc count too large"));
         return -1;
       }
       if (builtin == mjMESH_BUILTIN_SQUARE) {
@@ -2600,6 +2527,7 @@ mjsElement* mjs_getWrapTarget(const mjsWrap* wrap) {
   switch (cwrap->Type()) {
     case mjWRAP_SPHERE:
     case mjWRAP_CYLINDER:
+    case mjWRAP_SPOOL:
       type = mjOBJ_GEOM;
       break;
     case mjWRAP_SITE:

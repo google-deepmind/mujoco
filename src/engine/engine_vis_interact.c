@@ -15,6 +15,7 @@
 #include "engine/engine_vis_interact.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
@@ -355,11 +356,12 @@ void mjv_moveCamera(const mjModel* m, int action, mjtNum reldx, mjtNum reldy, mj
     convert2D(vec, action, reldx, reldy, forward);
 
     // compute scaling: rendered lookat displacement = mouse displacement
-    mju_sub3(dif, cam->lookat, headpos);
-    scl = cameraFrustumHeight(m, cam) * mju_dot3(dif, forward);
-
-    // multiply by mystery coefficient TODO: b/346130949
-    if (cam->orthographic) scl *= 0.15;
+    if (cam->orthographic) {
+      scl = cameraFrustumHeight(m, cam);
+    } else {
+      mju_sub3(dif, cam->lookat, headpos);
+      scl = cameraFrustumHeight(m, cam) * mju_dot3(dif, forward);
+    }
 
     // move lookat point in opposite direction
     mju_addToScl3(cam->lookat, vec, -scl);
@@ -652,11 +654,12 @@ void mjv_initPerturb(const mjModel* m, mjData* d, const mjvScene* scn, mjvPertur
   mjv_cameraInModel(headpos, forward, NULL, scn);
 
   // compute scaling: rendered pert->refselpos displacement = mouse displacement
-  mju_sub3(dif, pert->refselpos, headpos);
-  pert->scale = mjv_frustumHeight(scn) * mju_dot3(dif, forward);
-
-  // multiply by mystery coefficient TODO: b/346130949
-  if (scn->camera[0].orthographic) pert->scale *= 0.15;
+  if (scn->camera[0].orthographic) {
+    pert->scale = mjv_frustumHeight(scn);
+  } else {
+    mju_sub3(dif, pert->refselpos, headpos);
+    pert->scale = mjv_frustumHeight(scn) * mju_dot3(dif, forward);
+  }
 
   mj_freeStack(d);
 }
@@ -836,6 +839,12 @@ mjvGLCamera mjv_averageCamera(const mjvGLCamera* cam1, const mjvGLCamera* cam2) 
     cam.orthographic = cam1->orthographic;
   }
 
+  // projection and lens distortion: both views of a stereo camera have the same lens
+  cam.projection = cam1->projection;
+  for (int i=0; i < mjNDISTCOEF; i++) {
+    cam.distortion[i] = cam1->distortion[i];
+  }
+
   return cam;
 }
 
@@ -844,25 +853,46 @@ mjvGLCamera mjv_averageCamera(const mjvGLCamera* cam1, const mjvGLCamera* cam2) 
 mjvGLCamera mjv_camera2GLCamera(const mjModel* model, const mjData* data,
                                 const mjvCamera* mjv_camera) {
   mjvGLCamera gl_camera;
+  memset(&gl_camera, 0, sizeof(mjvGLCamera));
   gl_camera.orthographic = mjv_camera->orthographic;
+  gl_camera.projection = mjv_camera->orthographic ? mjPROJ_ORTHOGRAPHIC : mjPROJ_PERSPECTIVE;
   if (mjv_camera->type == mjCAMERA_FIXED) {
     const int cid = mjv_camera->fixedcamid;
     if (cid < 0 || cid >= model->ncam) {
       mjERROR("fixed camera id is outside valid range");
     }
+    gl_camera.projection = model->cam_projection[cid];
     gl_camera.orthographic = model->cam_projection[cid] == mjPROJ_ORTHOGRAPHIC;
+    for (int i=0; i < mjNDISTCOEF; i++) {
+      gl_camera.distortion[i] = model->cam_distortion[mjNDISTCOEF*cid + i];
+    }
+  } else if (mjv_camera->type == mjCAMERA_TRACKING) {
+    const int bid = mjv_camera->trackbodyid;
+    if (bid < 0 || bid >= model->nbody) {
+      mjERROR("track body id is outside valid range");
+    }
   }
 
   mjtNum headpos[3], forward[3], up[3];
   mjv_cameraFrame(headpos, forward, up, NULL, data, mjv_camera);
+
+  float zver[2], zhor[2], zclip[2];
+  mjv_cameraFrustum(zver, zhor, zclip, model, mjv_camera);
+
+  // move the eye of an orthographic free or tracking camera behind the model
+  if (gl_camera.orthographic &&
+      (mjv_camera->type == mjCAMERA_FREE || mjv_camera->type == mjCAMERA_TRACKING)) {
+    const mjtNum* lookat = (mjv_camera->type == mjCAMERA_TRACKING)
+                           ? data->subtree_com + 3*mjv_camera->trackbodyid
+                           : mjv_camera->lookat;
+    mjv_orthographicEye(headpos, zclip, model, lookat, forward);
+  }
+
   for (int i = 0; i < 3; i++) {
     gl_camera.pos[i] = (float)(headpos[i]);
     gl_camera.forward[i] = (float)forward[i];
     gl_camera.up[i] = (float)up[i];
   }
-
-  float zver[2], zhor[2], zclip[2];
-  mjv_cameraFrustum(zver, zhor, zclip, model, mjv_camera);
   gl_camera.frustum_top = zver[0];
   gl_camera.frustum_bottom = -zver[1];
   gl_camera.frustum_center = (zhor[1] - zhor[0]) / 2;

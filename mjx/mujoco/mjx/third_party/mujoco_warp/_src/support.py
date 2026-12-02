@@ -20,12 +20,15 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src import math
 from mujoco.mjx.third_party.mujoco_warp._src.collision_primitive_core import tri_weights
 from mujoco.mjx.third_party.mujoco_warp._src.math import motion_cross
-from mujoco.mjx.third_party.mujoco_warp._src.types import FLEX_INTERP_PHYS_JAC
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
+from mujoco.mjx.third_party.mujoco_warp._src.types import BiasType
 from mujoco.mjx.third_party.mujoco_warp._src.types import ConeType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Data
+from mujoco.mjx.third_party.mujoco_warp._src.types import DeterminismType
+from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import DynType
+from mujoco.mjx.third_party.mujoco_warp._src.types import GainType
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
@@ -187,17 +190,16 @@ def compute_interp_cell_quat(
 
           idx += 1
 
-  if wp.static(FLEX_INTERP_PHYS_JAC):
-    node_0 = nstart + (ci * order) * ny_g * nz_g + (cj * order) * nz_g + (ck * order)
-    node_last = nstart + ((ci + 1) * order) * ny_g * nz_g + ((cj + 1) * order) * nz_g + ((ck + 1) * order)
-    dref = flex_node0[node_last] - flex_node0[node_0]
-    for c in range(3):
-      dc = dref[c]
-      if dc > MJ_MINVAL:
-        inv_dc = 1.0 / dc
-        F[0, c] *= inv_dc
-        F[1, c] *= inv_dc
-        F[2, c] *= inv_dc
+  node_0 = nstart + (ci * order) * ny_g * nz_g + (cj * order) * nz_g + (ck * order)
+  node_last = nstart + ((ci + 1) * order) * ny_g * nz_g + ((cj + 1) * order) * nz_g + ((ck + 1) * order)
+  dref = flex_node0[node_last] - flex_node0[node_0]
+  for c in range(3):
+    dc = dref[c]
+    if dc > MJ_MINVAL:
+      inv_dc = 1.0 / dc
+      F[0, c] *= inv_dc
+      F[1, c] *= inv_dc
+      F[2, c] *= inv_dc
 
   return mat33_to_quat_polar(F)
 
@@ -371,7 +373,7 @@ def rod_edge_director(
   flex_rodedge_vert: wp.array[wp.vec2i],
   # Data in:
   plastic_in: wp.array2d[float],
-  xmat_in: wp.array2d[wp.mat33],
+  xquat_in: wp.array2d[wp.quat],
   flexvert_xpos_in: wp.array2d[wp.vec3],
   flex_rod_frame0_loc_in: wp.array3d[wp.vec3],
   flex_rod_frame0_ref_in: wp.array3d[wp.vec3],
@@ -410,7 +412,7 @@ def rod_edge_director(
       if wp.dot(t0_loc, t0_loc) < 0.25:
         return False, wp.vec3(0.0), wp.vec3(0.0), wp.vec3(0.0)
       b0 = flex_vertbodyid[va + verts_k[0]]
-      R_b0 = xmat_in[worldid, b0]
+      R_b0 = math.quat_to_mat(xquat_in[worldid, b0])
       t0 = R_b0 @ t0_loc
       u0 = R_b0 @ flex_rod_frame0_loc_in[worldid, f, 1]
       ok_pt, u_out, v_out = rod_parallel_transport(t0, t_out, u0)
@@ -423,7 +425,7 @@ def rod_edge_director(
       if wp.dot(tT_loc, tT_loc) < 0.25:
         return False, wp.vec3(0.0), wp.vec3(0.0), wp.vec3(0.0)
       bT = flex_vertbodyid[va + verts_k[1]]
-      R_bT = xmat_in[worldid, bT]
+      R_bT = math.quat_to_mat(xquat_in[worldid, bT])
       tT = R_bT @ tT_loc
       uT = R_bT @ flex_rod_tail_loc_in[worldid, f, 1]
       ok_pt, u_out, v_out = rod_parallel_transport(tT, t_out, uT)
@@ -481,7 +483,7 @@ def rod_chain_edge_director(
   flex_rodedge_vert: wp.array[wp.vec2i],
   # Data in:
   plastic_in: wp.array2d[float],
-  xmat_in: wp.array2d[wp.mat33],
+  xquat_in: wp.array2d[wp.quat],
   flexvert_xpos_in: wp.array2d[wp.vec3],
   flex_rod_frame0_loc_in: wp.array3d[wp.vec3],
   flex_rod_frame0_ref_in: wp.array3d[wp.vec3],
@@ -516,7 +518,7 @@ def rod_chain_edge_director(
       if wp.dot(tc_loc, tc_loc) < 0.25:
         return False, False, z3, z3, z3, z3, 0.0
       bc = flex_vertbodyid[va + verts_e[0]]
-      R_bc = xmat_in[worldid, bc]
+      R_bc = math.quat_to_mat(xquat_in[worldid, bc])
       tc = R_bc @ tc_loc
       uc = R_bc @ flex_rod_frame0_loc_in[worldid, f, 1]
     else:
@@ -524,7 +526,7 @@ def rod_chain_edge_director(
       if wp.dot(tc_loc, tc_loc) < 0.25:
         return False, False, z3, z3, z3, z3, 0.0
       bc = flex_vertbodyid[va + verts_e[1]]
-      R_bc = xmat_in[worldid, bc]
+      R_bc = math.quat_to_mat(xquat_in[worldid, bc])
       tc = R_bc @ tc_loc
       uc = R_bc @ flex_rod_tail_loc_in[worldid, f, 1]
     ok_pt, ue, ve = rod_parallel_transport(tc, te, uc)
@@ -577,7 +579,7 @@ def rod_box_elem(
   # Data in:
   qpos_in: wp.array2d[float],
   plastic_in: wp.array2d[float],
-  xmat_in: wp.array2d[wp.mat33],
+  xquat_in: wp.array2d[wp.quat],
   flexvert_xpos_in: wp.array2d[wp.vec3],
   flex_rod_frame0_loc_in: wp.array3d[wp.vec3],
   flex_rod_frame0_ref_in: wp.array3d[wp.vec3],
@@ -609,7 +611,7 @@ def rod_box_elem(
     flex_rod_edgenum,
     flex_rodedge_vert,
     plastic_in,
-    xmat_in,
+    xquat_in,
     flexvert_xpos_in,
     flex_rod_frame0_loc_in,
     flex_rod_frame0_ref_in,
@@ -855,14 +857,70 @@ def _append_body_weight_zero(
   return wp.vec4i(body_ids[0], body_ids[1], body_ids[2], b), 4
 
 
+@wp.func
+def eff_tendon_possible(
+  # Model:
+  opt_disableflags: int,
+  tendon_actuatorid: wp.array[int],
+  tendon_stiffness: wp.array2d[float],
+  tendon_stiffnesspoly: wp.array2d[wp.vec2],
+  tendon_damping: wp.array2d[float],
+  tendon_dampingpoly: wp.array2d[wp.vec2],
+  # In:
+  worldid: int,
+  tenid: int,
+) -> bool:
+  if not (opt_disableflags & DisableBit.SPRING):
+    if tendon_stiffness[worldid % tendon_stiffness.shape[0], tenid] != 0.0:
+      return True
+    spoly = tendon_stiffnesspoly[worldid % tendon_stiffnesspoly.shape[0], tenid]
+    if spoly[0] != 0.0 or spoly[1] != 0.0:
+      return True
+  if not (opt_disableflags & DisableBit.DAMPER):
+    if tendon_damping[worldid % tendon_damping.shape[0], tenid] != 0.0 or tendon_actuatorid[tenid] != -1:
+      return True
+    dpoly = tendon_dampingpoly[worldid % tendon_dampingpoly.shape[0], tenid]
+    if dpoly[0] != 0.0 or dpoly[1] != 0.0:
+      return True
+  return False
+
+
+@wp.func
+def eff_actuator_possible(
+  # Model:
+  opt_disableflags: int,
+  actuator_gaintype: wp.array[int],
+  actuator_biastype: wp.array[int],
+  # In:
+  actid: int,
+) -> bool:
+  if opt_disableflags & DisableBit.ACTUATION:
+    return False
+  gaintype = actuator_gaintype[actid]
+  biastype = actuator_biastype[actid]
+  return (
+    biastype == BiasType.AFFINE
+    or biastype == BiasType.DCMOTOR
+    or biastype == BiasType.MUSCLE
+    or gaintype == GainType.AFFINE
+    or gaintype == GainType.SO3
+    or gaintype == GainType.MUSCLE
+    or gaintype == GainType.DCMOTOR
+  )
+
+
+@wp.func
+def mul_m_indices(entry: wp.uint64):
+  return wp.int32(entry), wp.int32(entry >> wp.uint64(32))
+
+
 @cache_kernel
 def mul_m_kernel(check_skip: bool):
   @wp.kernel(module="unique", grid_stride=False)
   def _mul_m(
     # Model:
     M_mulm_rowadr: wp.array[int],
-    M_mulm_col: wp.array[int],
-    M_mulm_madr: wp.array[int],
+    M_mulm_entry: wp.array[wp.uint64],
     # Data in:
     M_in: wp.array2d[float],
     # In:
@@ -883,8 +941,7 @@ def mul_m_kernel(check_skip: bool):
     start = M_mulm_rowadr[dofid]
     end = M_mulm_rowadr[dofid + 1]
     for k in range(start, end):
-      col = M_mulm_col[k]
-      madr = M_mulm_madr[k]
+      col, madr = mul_m_indices(M_mulm_entry[k])
       acc += M_in[worldid, madr] * vec[worldid, col]
 
     res[worldid, dofid] = acc
@@ -956,13 +1013,13 @@ def mul_m(
     wp.launch(
       mul_m_kernel(check_skip),
       dim=(d.nworld, m.nv),
-      inputs=[m.M_mulm_rowadr, m.M_mulm_col, m.M_mulm_madr, M, vec, skip],
+      inputs=[m.M_mulm_rowadr, m.M_mulm_entry, M, vec, skip],
       outputs=[res],
     )
 
 
 @wp.kernel
-def _apply_ft(
+def _apply_ft_gather(
   # Model:
   body_rootid: wp.array[int],
   dof_bodyid: wp.array[int],
@@ -1001,11 +1058,77 @@ def _apply_ft(
     qfrc_out[worldid, dofid] = accumul
 
 
-def apply_ft(m: Model, d: Data, ft: wp.array2d[wp.spatial_vector], qfrc: wp.array2d[float], flg_add: bool):
+@cache_kernel
+def _apply_ft_scatter(nv: int, deterministic: bool = False):
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+    module_options["deterministic_max_records"] = nv
+
+  @wp.kernel(module="unique", module_options=module_options)
+  def kernel(
+    # Model:
+    body_rootid: wp.array[int],
+    body_weldid: wp.array[int],
+    body_dofnum: wp.array[int],
+    body_dofadr: wp.array[int],
+    dof_parentid: wp.array[int],
+    # Data in:
+    xipos_in: wp.array2d[wp.vec3],
+    subtree_com_in: wp.array2d[wp.vec3],
+    cdof_in: wp.array2d[wp.spatial_vector],
+    # In:
+    ft_in: wp.array2d[wp.spatial_vector],
+    # Out:
+    qfrc_out: wp.array2d[float],
+  ):
+    worldid, bodyid = wp.tid()
+
+    # J' ft over the ancestor dofs of bodies with a wrench
+    ft = ft_in[worldid, bodyid]
+    if ft == wp.spatial_vector():
+      return
+    weldid = body_weldid[bodyid]
+    dofnum = body_dofnum[weldid]
+    if dofnum == 0:
+      return
+
+    force = wp.spatial_top(ft)
+    offset = xipos_in[worldid, bodyid] - subtree_com_in[worldid, body_rootid[bodyid]]
+    torque = wp.spatial_bottom(ft) + wp.cross(offset, force)
+
+    dofid = body_dofadr[weldid] + dofnum - 1
+    while dofid >= 0:
+      cdof = cdof_in[worldid, dofid]
+      qfrc = wp.dot(wp.spatial_bottom(cdof), force) + wp.dot(wp.spatial_top(cdof), torque)
+      wp.atomic_add(qfrc_out[worldid], dofid, qfrc)
+      dofid = dof_parentid[dofid]
+
+  return kernel
+
+
+def apply_ft(
+  m: Model, d: Data, ft: wp.array2d[wp.spatial_vector], qfrc: wp.array2d[float], flg_add: bool, sparse: bool = False
+):
+  """Maps body wrenches ft to dof space; sparse: most wrenches are zero."""
+  if not sparse:
+    # dense wrenches: a thread per dof gathers its subtree
+    wp.launch(
+      _apply_ft_gather,
+      dim=(d.nworld, m.nv),
+      inputs=[m.body_rootid, m.dof_bodyid, m.body_subtreenum, d.xipos, d.subtree_com, d.cdof, ft, flg_add],
+      outputs=[qfrc],
+    )
+    return
+
+  # sparse wrenches: a thread per body scatters to its ancestor dofs, zero wrenches cost one load
+  if not flg_add:
+    qfrc.zero_()
+  det_atomics = bool(m.opt.deterministic & DeterminismType.ATOMICS)
   wp.launch(
-    kernel=_apply_ft,
-    dim=(d.nworld, m.nv),
-    inputs=[m.body_rootid, m.dof_bodyid, m.body_subtreenum, d.xipos, d.subtree_com, d.cdof, ft, flg_add],
+    _apply_ft_scatter(m.nv if det_atomics else 0, det_atomics),
+    dim=(d.nworld, m.nbody),
+    inputs=[m.body_rootid, m.body_weldid, m.body_dofnum, m.body_dofadr, m.dof_parentid, d.xipos, d.subtree_com, d.cdof, ft],
     outputs=[qfrc],
   )
 
@@ -1019,11 +1142,11 @@ def xfrc_accumulate(m: Model, d: Data, qfrc: wp.array2d[float]):
     d: The data object containing the current state and output arrays (device).
     qfrc: Total applied force mapped to dof space.
   """
-  apply_ft(m, d, d.xfrc_applied, qfrc, True)
+  apply_ft(m, d, d.xfrc_applied, qfrc, True, sparse=True)
 
 
 @wp.func
-def _decode_pyramid(njmax_in: int, pyramid: wp.array[float], efc_address: int, mu: vec5, condim: int) -> wp.spatial_vector:
+def _decode_pyramid(pyramid: wp.array[float], efc_address: int, mu: vec5, condim: int) -> wp.spatial_vector:
   """Converts pyramid representation to contact force."""
   force = wp.spatial_vector()
 
@@ -1034,14 +1157,8 @@ def _decode_pyramid(njmax_in: int, pyramid: wp.array[float], efc_address: int, m
   force[0] = float(0.0)
   for i in range(condim - 1):
     adr = 2 * i + efc_address
-    if adr < njmax_in:
-      dir1 = pyramid[adr]
-    else:
-      dir1 = 0.0
-    if adr + 1 < njmax_in:
-      dir2 = pyramid[adr + 1]
-    else:
-      dir2 = 0.0
+    dir1 = pyramid[adr]
+    dir2 = pyramid[adr + 1]
     force[0] += dir1 + dir2
     force[i + 1] = (dir1 - dir2) * mu[i]
 
@@ -1059,7 +1176,6 @@ def contact_force_fn(
   contact_efc_address_in: wp.array2d[int],
   contact_adhesion_in: wp.array[float],
   efc_force_in: wp.array2d[float],
-  njmax_in: int,
   nacon_in: wp.array[int],
   # In:
   worldid: int,
@@ -1068,13 +1184,15 @@ def contact_force_fn(
 ) -> wp.spatial_vector:
   """Extract 6D force:torque for one contact, in contact frame by default."""
   force = wp.spatial_vector(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  if contact_id < 0 or contact_id >= wp.min(nacon_in[0], contact_dim_in.shape[0]):
+    return force
+
   condim = contact_dim_in[contact_id]
   efc_address = contact_efc_address_in[contact_id, 0]
 
-  if contact_id >= 0 and contact_id <= nacon_in[0] and efc_address >= 0:
+  if efc_address >= 0:
     if opt_cone == ConeType.PYRAMIDAL:
       force = _decode_pyramid(
-        njmax_in,
         efc_force_in[worldid],
         efc_address,
         contact_friction_in[contact_id],
@@ -1082,8 +1200,7 @@ def contact_force_fn(
       )
     else:
       for i in range(condim):
-        if contact_efc_address_in[contact_id, i] < njmax_in:
-          force[i] = efc_force_in[worldid, contact_efc_address_in[contact_id, i]]
+        force[i] = efc_force_in[worldid, contact_efc_address_in[contact_id, i]]
 
     # report net interface force: solver cone force minus adhesive pull
     force[0] -= contact_adhesion_in[contact_id]
@@ -1109,7 +1226,6 @@ def contact_force_kernel(
   contact_worldid_in: wp.array[int],
   contact_adhesion_in: wp.array[float],
   efc_force_in: wp.array2d[float],
-  njmax_in: int,
   nacon_in: wp.array[int],
   # In:
   contact_ids: wp.array[int],
@@ -1121,7 +1237,8 @@ def contact_force_kernel(
 
   contactid = contact_ids[tid]
 
-  if contactid >= nacon_in[0]:
+  if contactid < 0 or contactid >= wp.min(nacon_in[0], contact_worldid_in.shape[0]):
+    out[tid] = wp.spatial_vector(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     return
 
   worldid = contact_worldid_in[contactid]
@@ -1134,7 +1251,6 @@ def contact_force_kernel(
     contact_efc_address_in,
     contact_adhesion_in,
     efc_force_in,
-    njmax_in,
     nacon_in,
     worldid,
     contactid,
@@ -1164,7 +1280,6 @@ def contact_force(m: Model, d: Data, contact_ids: wp.array[int], to_world_frame:
       d.contact.worldid,
       d.contact.adhesion,
       d.efc.force,
-      d.njmax,
       d.nacon,
       contact_ids,
       to_world_frame,
@@ -1738,6 +1853,8 @@ def eval_basis_trilinear(local: wp.vec3, node_idx: int) -> float:
   return _phi(local[0], i) * _phi(local[1], j) * _phi(local[2], k)
 
 
+# Warp zero-initializes kernel locals in every thread: only use these in functions called for
+# interpolated flexes
 MAX_INTERP_BODIES = 64
 vec_interp_body = wp.types.vector(length=MAX_INTERP_BODIES, dtype=int)
 vec_interp_weight = wp.types.vector(length=MAX_INTERP_BODIES, dtype=float)
@@ -1771,8 +1888,10 @@ def add_interp_point_weights(
   # Model:
   body_weldid: wp.array[int],
   flex_nodebodyid: wp.array[int],
+  flex_cellempty: wp.array[bool],
   # In:
   coord: wp.vec3,
+  celladr: int,
   scale: float,
   cn: wp.vec3i,
   nstart: int,
@@ -1782,19 +1901,46 @@ def add_interp_point_weights(
   local_bodies: vec_interp_body,
   local_weights: vec_interp_weight,
 ) -> tuple[int, vec_interp_body, vec_interp_weight]:
-  """Accumulates trilinear cell node body weights at reference coord (with Coons TFI in shell mode)."""
+  """Accumulates trilinear cell node body weights at reference coord (with Coons TFI in shell mode).
+
+  The weights are evaluated in the active cell of coord (see mju_flexActiveCell): its natural cell,
+  or the nearest non-empty cell if that cell is empty (celladr: address in flex_cellempty,
+  -1: no cells), in which case local coordinates are extrapolated within [-0.02, 1.02]^3
+  (see mju_cellLookup).
+  """
   if scale == 0.0:
     return local_nb, local_bodies, local_weights
   cx = cn[0]
   cy = cn[1]
   cz = cn[2]
-  ci = wp.clamp(int(wp.floor(coord[0] * float(cx))), 0, cx - 1)
-  cj = wp.clamp(int(wp.floor(coord[1] * float(cy))), 0, cy - 1)
-  ck = wp.clamp(int(wp.floor(coord[2] * float(cz))), 0, cz - 1)
+  uc = wp.vec3(coord[0] * float(cx), coord[1] * float(cy), coord[2] * float(cz))
+  ci = wp.clamp(int(wp.floor(uc[0])), 0, cx - 1)
+  cj = wp.clamp(int(wp.floor(uc[1])), 0, cy - 1)
+  ck = wp.clamp(int(wp.floor(uc[2])), 0, cz - 1)
+  lo = float(0.0)
+  hi = float(1.0)
+  if celladr >= 0:
+    if flex_cellempty[celladr + ci * cy * cz + cj * cz + ck]:
+      # nearest non-empty cell (first minimum in cell order), extrapolated
+      best = float(MJ_MAXVAL)
+      for cc in range(cx * cy * cz):
+        if not flex_cellempty[celladr + cc]:
+          d = uc - wp.vec3(
+            wp.clamp(uc[0], float(cc // (cy * cz)), float(cc // (cy * cz) + 1)),
+            wp.clamp(uc[1], float((cc // cz) % cy), float((cc // cz) % cy + 1)),
+            wp.clamp(uc[2], float(cc % cz), float(cc % cz + 1)),
+          )
+          if wp.dot(d, d) < best:
+            best = wp.dot(d, d)
+            ci = cc // (cy * cz)
+            cj = (cc // cz) % cy
+            ck = cc % cz
+            lo = -0.02
+            hi = 1.02
   local = wp.vec3(
-    wp.clamp(coord[0] * float(cx) - float(ci), 0.0, 1.0),
-    wp.clamp(coord[1] * float(cy) - float(cj), 0.0, 1.0),
-    wp.clamp(coord[2] * float(cz) - float(ck), 0.0, 1.0),
+    wp.clamp(uc[0] - float(ci), lo, hi),
+    wp.clamp(uc[1] - float(cj), lo, hi),
+    wp.clamp(uc[2] - float(ck), lo, hi),
   )
   cy1 = cy + 1
   cz1 = cz + 1
@@ -1828,9 +1974,7 @@ def add_interp_point_weights(
             bid = flex_nodebodyid[nidx]
             if use_weld:
               bid = body_weldid[bid]
-            local_nb, local_bodies, local_weights = add_interp_weight(
-              local_nb, local_bodies, local_weights, bid, w_tfi
-            )
+            local_nb, local_bodies, local_weights = add_interp_weight(local_nb, local_bodies, local_weights, bid, w_tfi)
   return local_nb, local_bodies, local_weights
 
 
@@ -1841,10 +1985,12 @@ def add_flex_interp_weights(
   flex_dim: wp.array[int],
   flex_interp: wp.array[int],
   flex_cellnum: wp.array[wp.vec3i],
+  flex_celladr: wp.array[int],
   flex_nodeadr: wp.array[int],
   flex_vertadr: wp.array[int],
   flex_elemdataadr: wp.array[int],
   flex_nodebodyid: wp.array[int],
+  flex_cellempty: wp.array[bool],
   flex_elem: wp.array[int],
   flex_vert0: wp.array[wp.vec3],
   # Data in:
@@ -1861,7 +2007,11 @@ def add_flex_interp_weights(
   local_bodies: vec_interp_body,
   local_weights: vec_interp_weight,
 ) -> tuple[int, vec_interp_body, vec_interp_weight]:
-  """Accumulates interpolated flex contact side bodies and weights at the blended reference coord."""
+  """Accumulates interpolated flex contact side bodies and weights at the blended reference coord.
+
+  As in mj_contactBodyWeight, the weights are the cell basis at the blended reference coordinates
+  of the contact vertex or element vertices, in their active cell.
+  """
   coord = wp.vec3(0.0)
   if vert_id >= 0:
     coord = flex_vert0[flex_vertadr[f] + vert_id]
@@ -1881,7 +2031,9 @@ def add_flex_interp_weights(
   return add_interp_point_weights(
     body_weldid,
     flex_nodebodyid,
+    flex_cellempty,
     coord,
+    flex_celladr[f],
     scale,
     flex_cellnum[f],
     flex_nodeadr[f],
@@ -2094,16 +2246,15 @@ def compute_interp_face_quat(
       t1 += node_pos * grad0
       t2 += node_pos * grad1
 
-  if wp.static(FLEX_INTERP_PHYS_JAC):
-    axis0 = (normal_axis + 1) % 3
-    axis1 = (normal_axis + 2) % 3
-    dref = flex_node0[nstart + gidx1] - flex_node0[nstart + gidx0]
-    d0 = dref[axis0]
-    d1 = dref[axis1]
-    if d0 > MJ_MINVAL:
-      t1 = t1 / d0
-    if d1 > MJ_MINVAL:
-      t2 = t2 / d1
+  axis0 = (normal_axis + 1) % 3
+  axis1 = (normal_axis + 2) % 3
+  dref = flex_node0[nstart + gidx1] - flex_node0[nstart + gidx0]
+  d0 = dref[axis0]
+  d1 = dref[axis1]
+  if d0 > MJ_MINVAL:
+    t1 = t1 / d0
+  if d1 > MJ_MINVAL:
+    t2 = t2 / d1
 
   normal = wp.cross(t1, t2)
 
@@ -2286,6 +2437,7 @@ def contact_bodies_and_weights(
   flex_dim: wp.array[int],
   flex_interp: wp.array[int],
   flex_cellnum: wp.array[wp.vec3i],
+  flex_celladr: wp.array[int],
   flex_nodeadr: wp.array[int],
   flex_vertadr: wp.array[int],
   flex_elemadr: wp.array[int],
@@ -2293,6 +2445,7 @@ def contact_bodies_and_weights(
   flex_elemdataadr: wp.array[int],
   flex_nodebodyid: wp.array[int],
   flex_vertbodyid: wp.array[int],
+  flex_cellempty: wp.array[bool],
   flex_elem: wp.array[int],
   flex_vert0: wp.array[wp.vec3],
   flex_rod_has_twist: wp.array[bool],
@@ -2332,10 +2485,12 @@ def contact_bodies_and_weights(
       flex_dim,
       flex_interp,
       flex_cellnum,
+      flex_celladr,
       flex_nodeadr,
       flex_vertadr,
       flex_elemdataadr,
       flex_nodebodyid,
+      flex_cellempty,
       flex_elem,
       flex_vert0,
       flexvert_xpos_in,

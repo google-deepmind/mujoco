@@ -8091,6 +8091,58 @@ TEST_F(MujocoTest, DifferentUnitsAllowed) {
   mj_deleteModel(copied_model);
 }
 
+// an attached model fits its geoms to meshes with its own fitaabb, as it does
+// when it is compiled on its own
+TEST_F(MujocoTest, AttachedModelFitsGeomsWithItsOwnSettings) {
+  static constexpr char child_xml[] = R"(
+  <mujoco>
+    <compiler fitaabb="true"/>
+    <asset>
+      <mesh name="tetrahedron" vertex="0 0 0  1 0 0  0 2 0  0 0 3"/>
+    </asset>
+    <worldbody>
+      <body name="child">
+        <geom type="box" mesh="tetrahedron"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  static constexpr char parent_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <frame name="frame"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr expected =
+      LoadModelFromString(child_xml, error.data(), error.size());
+  ASSERT_THAT(expected.get(), NotNull()) << error.data();
+
+  mjSpec* child = mj_parseXMLString(child_xml, 0, error.data(), error.size());
+  ASSERT_THAT(child, NotNull()) << error.data();
+  mjSpec* spec = mj_parseXMLString(parent_xml, 0, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  ASSERT_THAT(mjs_attach(mjs_findFrame(spec, "frame")->element,
+                         mjs_findBody(child, "child")->element, "child_", ""),
+              NotNull())
+      << mjs_getError(spec);
+
+  mjModel* model = mj_compile(spec, 0);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_NEAR(model->geom_size[i], expected->geom_size[i],
+                MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(model->geom_pos[i], expected->geom_pos[i], MjTol(1e-12, 1e-5));
+  }
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+  mj_deleteSpec(child);
+}
+
 TEST_F(MujocoTest, DifferentOptionsInAttachedFrame) {
   static constexpr char xml_parent[] = R"(
   <mujoco>
@@ -8768,6 +8820,73 @@ TEST_F(MujocoTest, CompilationWarningsClearedOnRecompile) {
 
   mj_deleteModel(m);
   mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, MjEncodeFileWriteErrors) {
+  mjSpec* spec = mj_makeSpec();
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull());
+
+  // neither native writer creates a missing parent directory
+  std::filesystem::path missing =
+      std::filesystem::path(testing::TempDir()) / "MjEncodeFileWriteErrors";
+  ASSERT_FALSE(std::filesystem::exists(missing));
+  mock_warning_handler.ExpectWarnings("Could not");
+  for (const char* name : {"test.mjb", "test.txt"}) {
+    std::string filename = (missing / name).string();
+    SCOPED_TRACE(filename);
+    char error[256] = {};
+    mjtSize written = 0;
+    EXPECT_NO_THROW(written =
+                        mj_encode(nullptr, model, filename.c_str(), nullptr,
+                                  nullptr, error, sizeof(error)));
+    EXPECT_EQ(written, -1);
+    EXPECT_THAT(error, HasSubstr("could not determine encoded file size"));
+    EXPECT_FALSE(std::filesystem::exists(filename));
+
+    // the diagnostic buffer is optional
+    EXPECT_NO_THROW(written = mj_encode(nullptr, model, filename.c_str(),
+                                        nullptr, nullptr, nullptr, 0));
+    EXPECT_EQ(written, -1);
+  }
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(MujocoTest, MjEncodeErrorBufferBounds) {
+  const std::pair<const char*, const char*> cases[] = {
+      {"test.xml", "model is required for XML encoding when spec is null"},
+      {"test.mjb", "model is required for MJB encoding"},
+      {"test.txt", "model is required for TXT encoding"},
+      {"test.unregistered", "no encoder found"},
+  };
+  for (const auto& [filename, message] : cases) {
+    SCOPED_TRACE(filename);
+    for (int size : {-1, 0, 1, 2, 128}) {
+      SCOPED_TRACE(size);
+      std::array<char, 130> error;
+      error.fill('x');
+      EXPECT_EQ(mj_encode(nullptr, nullptr, filename, nullptr, nullptr,
+                          error.data() + 1, size),
+                -1);
+      EXPECT_EQ(error.front(), 'x');
+      EXPECT_EQ(error.back(), 'x');
+      if (size > 0) {
+        EXPECT_EQ(error[size + 1], 'x');
+        EXPECT_EQ(error[size], '\0');
+        EXPECT_EQ(std::string(error.data() + 1),
+                  std::string(message).substr(0, size - 1));
+      } else {
+        for (char value : error) {
+          EXPECT_EQ(value, 'x');
+        }
+      }
+    }
+    EXPECT_EQ(
+        mj_encode(nullptr, nullptr, filename, nullptr, nullptr, nullptr, 0),
+        -1);
+  }
 }
 
 TEST_F(MujocoTest, MjEncodeNativeFormats) {

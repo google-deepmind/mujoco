@@ -492,6 +492,26 @@ Types of flex self-collisions midphase.
 .. mujoco-include:: mjtFlexSelf
 
 
+.. _mjtFricMix:
+
+mjtFricMix
+~~~~~~~~~~
+
+Friction mixing rules for equal-priority contact pairs. Used in ``m->opt.fricmix``.
+
+.. mujoco-include:: mjtFricMix
+
+
+.. _mjtSolMix:
+
+mjtSolMix
+~~~~~~~~~
+
+Solver parameter mixing rules for equal-priority contact pairs. Used in ``m->opt.solmix``.
+
+.. mujoco-include:: mjtSolMix
+
+
 .. _mjtSDFType:
 
 mjtSDFType

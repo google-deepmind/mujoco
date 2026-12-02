@@ -485,6 +485,42 @@ The damping polynomial takes the anti-symmetrized form (where :math:`v` is veloc
   then ``jnt_stiffness[i] = a``, ``jnt_stiffnesspoly[i*mjNPOLY] = b`` and ``jnt_stiffnesspoly[i*mjNPOLY + 1] = c``.
   A future breaking change of the C-API may unify the linear and higher-order coefficients into a single array.
 
+.. _geCable:
+
+Cables
+^^^^^^
+
+A :ref:`spatial<tendon-spatial>` tendon with :ref:`springlength<tendon-spatial-springlength>` :at-val:`"0 L"`,
+:math:`L > 0`, is a *cable*: an elastic, pull-only tendon (distinct from 1D deformable :ref:`flex<deformable-flex>`
+rods such as ``model/flex/cable.xml``) that pulls when stretched beyond :math:`L` and applies no force when slack;
+:ref:`fixed<tendon-fixed>` tendons are never cables. Its spring and damper are combined into a single pull-only
+tension. Let :math:`x = l - L` be the stretch, :math:`S = f_s(x)` the spring force magnitude for :math:`x > 0`
+(including the stiffness :ref:`polynomial<gePolynomial>`), and :math:`D = f_d(v)` the damper force (including the
+damping polynomial and the damping of actuators acting on the tendon), positive when the cable lengthens. The tension is
+
+.. math::
+   T = \begin{cases}
+     0 & x \leq 0 \ \textrm{or} \ S \leq 0 \\
+     S \left(1 + \dfrac{D}{\sqrt{S^2 + D^2}}\right) & D \leq 0 \\
+     S \left(1 + \dfrac{2D}{\sqrt{4S^2 + D^2}}\right) & D > 0
+   \end{cases}
+
+and the force along the tendon is :math:`-T`. The tension is never negative (the cable never pushes), is bounded by
+:math:`3S`, vanishes continuously as :math:`x \to 0`, and is twice continuously differentiable across :math:`D = 0`. For
+small :math:`|D|` it equals the usual :math:`S + D`. The spring part is reported in ``mjData.qfrc_spring`` (:math:`-S`)
+and the rest in ``mjData.qfrc_damper`` (:math:`-(T - S)`). Disabling springs (:ref:`spring<option-flag-spring>`)
+removes the force entirely; disabling dampers (:ref:`damper<option-flag-damper>`) gives :math:`T = S`.
+
+- A cable with zero stiffness applies no force, including from its damping or from actuator damping on the tendon;
+  the compiler warns when such damping is present.
+- If a non-monotone stiffness polynomial gives a non-positive spring force :math:`S \leq 0`, the cable tension is zero
+  while the reported potential energy (``mjData.energy[0]``) still integrates the polynomial.
+- Damping does not act on a slack cable, and bounding the tension by :math:`3S` limits how much damping can act on a
+  taut one: heavy damping buys nothing beyond a damping ratio of about 1.
+- Prefer :ref:`integrator<option-integrator>` ``discrete``. With coarse time steps, keep the damping ratio of each
+  cable below about 3, and lower for antagonist cables acting on the same body, to avoid a step-to-step tension
+  oscillation.
+
 .. _geIntegration:
 
 Numerical integration
@@ -682,13 +718,14 @@ Discrete-time (``discrete``)
    :at:`solref` at any timestep. A contact or limit row whose spring is stiffer than the timestep can resolve
    (:at:`timeconst` :math:`\times` :at:`dampratio` :math:`< h`) would however rebound on impact, so under this
    integrator the :ref:`refsafe<option-flag-refsafe>` flag replaces such rows by the resolved row: the stiffest
-   zero-restitution spring for the timestep at the authored damping ratio.
-   Rows with :at:`timeconst` :math:`\times` :at:`dampratio` :math:`\ge h` and equality rows are left as authored; with
-   :at:`refsafe` disabled, every row is honored and :at:`timeconst` :math:`\to 0` approaches the rigid-constraint limit
-   (the violation is removed in one step) rather than an instability. The row's effective impedance is capped at the
-   maximum impedance ``mjMAXIMP``, which keeps the constraint weights well-conditioned. The cost is extra damping of the
-   constraint response, growing with :math:`h/\mathtt{timeconst}`; the specified damping ratio is recovered as
-   :math:`h \to 0`.
+   zero-restitution spring for the timestep at the authored damping ratio. (For elliptic contacts, tangential friction
+   rows evaluate their regularizing impedance prior to this normal-row replacement, preserving their authored stiction
+   stiffness even when the normal row is clamped.) Rows with :at:`timeconst` :math:`\times` :at:`dampratio`
+   :math:`\ge h` and equality rows are left as authored; with :at:`refsafe` disabled, every row is honored and
+   :at:`timeconst` :math:`\to 0` approaches the rigid-constraint limit (the violation is removed in one step) rather
+   than an instability. The row's effective impedance is capped at the maximum impedance ``mjMAXIMP``, which keeps the
+   constraint weights well-conditioned. The cost is extra damping of the constraint response, growing with
+   :math:`h/\mathtt{timeconst}`; the specified damping ratio is recovered as :math:`h \to 0`.
 
    The :math:`h^2K` term makes ``discrete`` the only integrator which is implicit in *position*: joint, tendon and flex
    stiffness and actuator position feedback are stable at timesteps far beyond the explicit stability limit
@@ -698,10 +735,12 @@ Discrete-time (``discrete``)
    gains (clamped to the stabilizing sign), flex elasticity and damping, and the dissipative drag component of fluid
    forces. Terms which fit inside the sparsity pattern of :math:`M` (the joint diagonals, the fluid drag blocks) join
    its tree-structured factorization with no fill-in and add no cost to the solve; the couplings introduced by tendon,
-   actuator and flex terms are applied matrix-free inside the iterative solvers. This split determines solver support:
-   ``CG`` is matrix-free and requires only products with :math:`\widehat{M}`, and ``Newton`` merges the metric directly
-   into its Hessian, while the dual ``PGS`` and :ref:`noslip<option-noslip_iterations>` solvers require an explicit
-   factorization.
+   actuator and flex terms are applied matrix-free inside the iterative solvers. This split determines solver behavior
+   for both the unconstrained smooth solve (``qacc_smooth``) and the constraint solve: ``CG`` stays iterative and
+   matrix-free (requiring only products with :math:`\widehat{M}` and a cheap preconditioner, such as block-SGS on 3D
+   flexes), whereas ``Newton`` solves ``qacc_smooth`` directly by Cholesky (using a 3x3-block sparse factor on covered
+   1D/2D flexes and general sparse or dense Cholesky otherwise) and merges the metric directly into its Hessian. The
+   dual ``PGS`` and :ref:`noslip<option-noslip_iterations>` solvers require an explicit factorization.
 
    Under ``PGS``, tendon and actuator terms are therefore excluded from the metric and their forces integrate
    explicitly, like the sparsity-pattern restriction of ``implicit`` above. Noslip post-processing under a primal solver
@@ -1873,7 +1912,7 @@ single-shot pipeline
   The single-shot pipeline is used in conjunction with the native CCD pipeline, i.e., when the
   :ref:`nativeccd<option-flag-nativeccd>` flag is enabled. As this pipeline is one-shot and most of the geom analysis
   is done at compilation time, there is very little performance overhead. Supported geoms are capsules, cylinders,
-  boxes, and meshes.
+  boxes, meshes, and height fields.
 
 .. _coSpeculative:
 

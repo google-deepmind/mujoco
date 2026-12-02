@@ -92,6 +92,7 @@ class FakeStateWebSocket : public WebSocket {
 
 class FakeSessionCallbacks : public Session::Callbacks {
  public:
+  void OnSessionAccepted() override { ++session_accepted_calls; }
   bool ReadyForPayload() override { return ready_for_payload; }
 
   void OnPayload(const StatePayloadView& view) override {
@@ -107,6 +108,7 @@ class FakeSessionCallbacks : public Session::Callbacks {
   void ShutdownRemoteUi() override { ++shutdown_ui_calls; }
   void SetCameraMode(int mode) override { last_camera_mode = mode; }
 
+  int session_accepted_calls = 0;
   int payload_count = 0;
   uint32_t last_payload_crc = 0;
   int model_changed_count = 0;
@@ -211,7 +213,8 @@ TEST_F(WebClientSessionTest, RosterSettlesClaimingAndGrantProtectsFreshClaim) {
   session_.HandleRemoteUiState(RemoteUiState::kClosedOrError, 1006);
   EXPECT_EQ(callbacks_.connect_ui_calls, 1);
   session_.HandleRemoteUiState(RemoteUiState::kClosedOrError, 1006);
-  ws->PushText("viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=8");
+  ws->PushText(
+      "viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=8");
   session_.Update();
   EXPECT_EQ(session_.Role(), SessionRole::kClaiming);
   EXPECT_EQ(callbacks_.shutdown_ui_calls, 0);
@@ -313,6 +316,81 @@ TEST_F(WebClientSessionTest,
   session_.Update();
   EXPECT_EQ(session_.ServerCloseCode(), 0);
   EXPECT_TRUE(session_.ServerCloseReason().empty());
+}
+
+TEST_F(WebClientSessionTest,
+       SessionAcceptedFiresOncePerConnectionAndGatesInitialUiClaim) {
+  // A connection closed as full before delivering any message neither accepts
+  // the session nor attempts to claim /ui.
+  FakeStateWebSocket* rejected = ConnectSocket();
+  rejected->state = ReadyState::kClosed;
+  rejected->close_code = kWsCloseSessionFull;
+  rejected->close_reason = "session full";
+  session_.Update();
+  EXPECT_EQ(callbacks_.session_accepted_calls, 0);
+  EXPECT_EQ(callbacks_.connect_ui_calls, 0);
+  EXPECT_FALSE(session_.SessionAccepted());
+  EXPECT_EQ(session_.ServerCloseCode(), kWsCloseSessionFull);
+
+  // Once a later connection is accepted with no controller (role=none),
+  // OnSessionAccepted fires once and the session claims /ui.
+  FakeStateWebSocket* accepted = ConnectSocket();
+  EXPECT_FALSE(session_.SessionAccepted());
+  accepted->PushText(
+      "viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=0");
+  accepted->PushText(
+      "viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=0");
+  session_.Update();
+  EXPECT_EQ(callbacks_.session_accepted_calls, 1);
+  EXPECT_EQ(callbacks_.connect_ui_calls, 1);
+  EXPECT_TRUE(session_.SessionAccepted());
+  EXPECT_EQ(session_.Role(), SessionRole::kClaiming);
+
+  // Closing the accepted socket clears SessionAccepted() until a new socket is
+  // accepted.
+  accepted->state = ReadyState::kClosed;
+  session_.Update();
+  EXPECT_FALSE(session_.SessionAccepted());
+
+  // A brand-new session that is accepted directly as a spectator settles
+  // without ever attempting to open /ui.
+  FakeSessionCallbacks spec_callbacks;
+  Session spec_session(spec_callbacks, &FakeClock);
+  auto spec_ws_owner = std::make_unique<FakeStateWebSocket>();
+  FakeStateWebSocket* spec_ws = spec_ws_owner.get();
+  spec_session.Connect(std::move(spec_ws_owner));
+  spec_ws->PushText(
+      "viewers=2;role=spectator;queue_pos=0;queue_len=0;max_spectators=8");
+  spec_session.Update();
+  EXPECT_EQ(spec_callbacks.session_accepted_calls, 1);
+  EXPECT_EQ(spec_callbacks.connect_ui_calls, 0);
+  EXPECT_EQ(spec_session.Role(), SessionRole::kSpectating);
+}
+
+TEST_F(WebClientSessionTest, ParsesMaxSpectatorsAndClampsNegativeValues) {
+  FakeStateWebSocket* ws = ConnectSocket();
+
+  // Host disabled spectators (max_spectators=0).
+  ws->PushText(
+      "viewers=1;role=controller;queue_pos=0;queue_len=0;max_spectators=0");
+  session_.Update();
+  SessionView view;
+  session_.FillView(&view);
+  EXPECT_EQ(view.max_spectators, 0);
+
+  // Explicit positive limit.
+  ws->PushText(
+      "viewers=1;role=controller;queue_pos=0;queue_len=0;max_spectators=4");
+  session_.Update();
+  session_.FillView(&view);
+  EXPECT_EQ(view.max_spectators, 4);
+
+  // Negative limits clamp to 0.
+  ws->PushText(
+      "viewers=1;role=controller;queue_pos=0;queue_len=0;max_spectators=-3");
+  session_.Update();
+  session_.FillView(&view);
+  EXPECT_EQ(view.max_spectators, 0);
 }
 
 }  // namespace

@@ -15,6 +15,8 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_SORT_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_SORT_H_
 
+#include <string.h>  // IWYU pragma: keep
+
 // threshold size of a run to do insertion sort on
 #define _mjRUNSIZE 32
 

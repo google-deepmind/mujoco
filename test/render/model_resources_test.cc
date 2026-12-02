@@ -18,7 +18,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <span>
 #include <string>
 #include <string_view>
@@ -29,6 +28,7 @@
 #include "absl/strings/substitute.h"
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
+#include "src/render/filament/support/mjrf_ptr.h"
 #include "src/render/filament/support/model_lights.h"
 #include "src/render/filament/support/model_renderables.h"
 #include "src/render/filament/support/renderer.h"
@@ -273,117 +273,183 @@ TEST_F(ModelTextureTest, MissingByReferenceTextureWarns) {
   EXPECT_EQ(RenderModel(renderer, missing_resources), expected);
 }
 
-// End-to-end MJCF test verifying mjrf_configureSceneFromModel wires
-// vis.map.haze and vis.rgba.haze so an infinite ground plane blends smoothly
-// into a gradient skybox under post-processing without a brightness jump at the
-// horizon.
-TEST_F(ModelTextureTest, ConfigureSceneHazeBlendsIntoGradientSkybox) {
-  static constexpr char kXml[] = R"(
-  <mujoco>
-    <visual>
-      <map haze="0.5" zfar="100"/>
-      <rgba haze="0.15 0.25 0.35 1"/>
-    </visual>
-    <asset>
-      <texture type="skybox" builtin="gradient" rgb1=".3 .5 .7" rgb2="0 0 0"
-          width="32" height="512"/>
-      <texture name="grid" type="2d" builtin="checker" width="64" height="64"
-          rgb1=".8 .8 .8" rgb2=".6 .6 .6"/>
-      <material name="grid" texture="grid" texrepeat="1 1" texuniform="true"/>
-    </asset>
-    <worldbody>
-      <light pos="0 0 10" dir="0 0 -1" directional="true"/>
-      <geom type="plane" size="0 0 0.05" material="grid"/>
-    </worldbody>
-  </mujoco>
+TEST_F(ModelTextureTest, InvalidObjectConfigsWarnAndReturnNull) {
+  Renderer renderer(MakeOffscreenConfig());
+  mjrfContext* ctx = renderer.GetContext();
+
+  // Default texture config has 0x0 dimensions.
+  mjrfTextureConfig tex_cfg;
+  mjrf_defaultTextureConfig(&tex_cfg);
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Invalid texture dimensions")))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createTexture(ctx, &tex_cfg), IsNull());
+
+  // Unknown pixel format.
+  tex_cfg.width = 4;
+  tex_cfg.height = 4;
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("Unsupported format")))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createTexture(ctx, &tex_cfg), IsNull());
+
+  // Non-RGB cubemap and non-1x6 cubemap dimensions.
+  tex_cfg.sampler_type = mjTEXTURE_CUBE;
+  tex_cfg.format = mjPIXEL_FORMAT_RGBA8;
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Only support RGB cubemaps")))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createTexture(ctx, &tex_cfg), IsNull());
+
+  tex_cfg.format = mjPIXEL_FORMAT_RGB8;
+  tex_cfg.height = 8;
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Cube maps must contain 6 square images")))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createTexture(ctx, &tex_cfg), IsNull());
+
+  // Invalid mesh configs: 0 vertices, no positions, normals + interleaved.
+  mjrfMeshConfig mesh_cfg;
+  mjrf_defaultMeshConfig(&mesh_cfg);
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("Mesh has no vertices")))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createMesh(ctx, &mesh_cfg), IsNull());
+
+  mesh_cfg.max_vertices = 3;
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("Mesh has no positions")))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createMesh(ctx, &mesh_cfg), IsNull());
+
+  mesh_cfg.num_attributes = 2;
+  mesh_cfg.interleaved = true;
+  mesh_cfg.attributes[0] = {mjVERTEX_ATTRIBUTE_USAGE_POSITION,
+                            mjVERTEX_ATTRIBUTE_TYPE_FLOAT3};
+  mesh_cfg.attributes[1] = {mjVERTEX_ATTRIBUTE_USAGE_NORMAL,
+                            mjVERTEX_ATTRIBUTE_TYPE_FLOAT3};
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr(
+                  "Cannot support normals with interleaved vertex attributes")))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createMesh(ctx, &mesh_cfg), IsNull());
+
+  // Invalid render target config and light params.
+  mjrfRenderTargetConfig rt_cfg;
+  mjrf_defaultRenderTargetConfig(&rt_cfg);
+  rt_cfg.color_format = mjPIXEL_FORMAT_KTX;
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Unsupported render target color format")))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createRenderTarget(ctx, &rt_cfg), IsNull());
+
+  mjrfLightParams light_params;
+  mjrf_defaultLightParams(&light_params);
+  light_params.type = 99;
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("Unsupported light type")))
+      .WillOnce(Return());
+  EXPECT_THAT(mjrf_createLight(ctx, &light_params), IsNull());
+}
+
+TEST_F(ModelTextureTest, MismatchedUploadsWarnAndReleasePayload) {
+  Renderer renderer(MakeOffscreenConfig());
+  mjrfContext* ctx = renderer.GetContext();
+
+  mjrfTextureConfig tex_cfg;
+  mjrf_defaultTextureConfig(&tex_cfg);
+  tex_cfg.width = 2;
+  tex_cfg.height = 2;
+  tex_cfg.format = mjPIXEL_FORMAT_RGB8;
+  UniquePtr<mjrfTexture> tex = CreateTexture(ctx, tex_cfg);
+  ASSERT_THAT(tex.get(), NotNull());
+
+  int tex_released = 0;
+  auto* heap_bytes = new uint8_t[3]{1, 2, 3};
+  struct ReleaseCtx {
+    uint8_t* ptr;
+    int* count;
+  } tex_release_ctx{heap_bytes, &tex_released};
+
+  mjrfTextureData tex_data;
+  mjrf_defaultTextureData(&tex_data);
+  tex_data.bytes = heap_bytes;
+  tex_data.num_bytes = 3;  // Expected 2 * 2 * 3 = 12.
+  tex_data.user_data = &tex_release_ctx;
+  tex_data.release = +[](void* user) {
+    auto* c = static_cast<ReleaseCtx*>(user);
+    delete[] c->ptr;
+    ++(*c->count);
+  };
+
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Texture size does not match data size")))
+      .WillOnce(Return());
+  mjrf_uploadTexture(tex.get(), &tex_data);
+  EXPECT_EQ(tex_released, 1);
+
+  mjrfMeshConfig mesh_cfg;
+  mjrf_defaultMeshConfig(&mesh_cfg);
+  mesh_cfg.max_vertices = 3;
+  mesh_cfg.max_indices = 3;
+  mesh_cfg.num_attributes = 1;
+  mesh_cfg.attributes[0] = {mjVERTEX_ATTRIBUTE_USAGE_POSITION,
+                            mjVERTEX_ATTRIBUTE_TYPE_FLOAT3};
+  UniquePtr<mjrfMesh> mesh = CreateMesh(ctx, mesh_cfg);
+  ASSERT_THAT(mesh.get(), NotNull());
+
+  int mesh_released = 0;
+  auto* heap_verts = new uint8_t[36]{};
+  ReleaseCtx mesh_release_ctx{heap_verts, &mesh_released};
+
+  mjrfMeshData mesh_data;
+  mjrf_defaultMeshData(&mesh_data);
+  mesh_data.num_vertices = 2;  // Mismatch with max_vertices = 3.
+  mesh_data.vertices[0] = heap_verts;
+  mesh_data.user_data = &mesh_release_ctx;
+  mesh_data.release = +[](void* user) {
+    auto* c = static_cast<ReleaseCtx*>(user);
+    delete[] c->ptr;
+    ++(*c->count);
+  };
+
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Vertex count does not match config")))
+      .WillOnce(Return());
+  mjrf_uploadMesh(mesh.get(), &mesh_data);
+  EXPECT_EQ(mesh_released, 1);
+}
+
+TEST_F(ModelTextureTest, InvalidUploadIndicesAndModelMismatchWarn) {
+  static constexpr char kAssets[] = R"(
+      <texture name="srgb_r8" type="2d" file="test-pattern.png"
+          nchannel="1" colorspace="sRGB"/>
+      <hfield name="hf" nrow="2" ncol="2" size="1 1 1 0.1"/>
   )";
-  std::array<char, 1024> error;
-  MjModelPtr model = LoadModelFromString(kXml, error.data(), error.size());
-  ASSERT_THAT(model, NotNull()) << error.data();
-  mjData* data = mj_makeData(model.get());
-  mj_forward(model.get(), data);
+  MjModelPtr model = LoadTexturedModel(kAssets, "", false);
+  MjModelPtr other = LoadTexturedModel("", "", false);
+  ASSERT_THAT(model, NotNull());
+  ASSERT_THAT(other, NotNull());
 
   Renderer renderer(MakeOffscreenConfig());
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("Unsupported format")))
+      .WillOnce(Return());
   ModelResources resources(model.get(), renderer.GetContext());
-  mjrfScene* scene = renderer.GetScene("scene");
-  mjrf_configureSceneFromModel(scene, model.get());
-  ModelRenderables renderables(scene, &resources);
-  ModelLights lights(scene, &resources);
-  renderables.Update(data);
-  lights.Update(data);
-  mj_deleteData(data);
+  EXPECT_THAT(resources.GetTexture(0), IsNull());
 
-  constexpr int kWidth = 64;
-  constexpr int kHeight = 256;
-  mjrfRenderTargetConfig config;
-  mjrf_defaultRenderTargetConfig(&config);
-  config.width = kWidth;
-  config.height = kHeight;
-  config.color_format = mjPIXEL_FORMAT_RGB8;
-  config.depth_format = mjPIXEL_FORMAT_DEPTH32F;
-  Renderer::RenderTargetHandle target =
-      renderer.CreateRenderTarget("haze_target", config);
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("Model mismatch")))
+      .Times(3)
+      .WillRepeatedly(Return());
+  resources.UploadMesh(other.get(), 0);
+  resources.UploadTexture(other.get(), 0);
+  resources.UploadHeightField(other.get(), 0);
 
-  Renderer::View views[1];
-  Renderer::View& view = views[0];
-  view.render_target = target;
-  view.scene = renderer.GetSceneHandle("scene");
-  view.post_processing = true;
-  view.shadows = false;
-  view.reflections = false;
-  view.camera.orthographic = false;
-  view.camera.pos[0] = 15.3f;
-  view.camera.pos[1] = -27.8f;
-  view.camera.pos[2] = 20.0f;
-  view.camera.forward[1] = 1.0f;
-  view.camera.up[2] = 1.0f;
-  view.camera.frustum_width = 0.1f;
-  view.camera.frustum_bottom = -0.1f;
-  view.camera.frustum_top = 0.1f;
-  view.camera.frustum_near = 0.1f;
-  view.camera.frustum_far = 100.0f;
-
-  view.haze = false;
-  renderer.Render(views);
-  std::span<const std::byte> raw_no_haze = renderer.GetPixels(target);
-  std::vector<uint8_t> no_haze(
-      reinterpret_cast<const uint8_t*>(raw_no_haze.data()),
-      reinterpret_cast<const uint8_t*>(raw_no_haze.data()) +
-          raw_no_haze.size());
-
-  view.haze = true;
-  renderer.Render(views);
-  std::span<const std::byte> raw_with_haze = renderer.GetPixels(target);
-  std::vector<uint8_t> with_haze(
-      reinterpret_cast<const uint8_t*>(raw_with_haze.data()),
-      reinterpret_cast<const uint8_t*>(raw_with_haze.data()) +
-          raw_with_haze.size());
-
-  EXPECT_NE(with_haze, no_haze);
-
-  // Without haze, the bright checker plane meets the dark skybox at row ~164
-  // with a sharp single-row luminance jump; with haze matching the skybox
-  // horizon color, the horizon discontinuity disappears and the lower cone
-  // spreads the transition smoothly across ~37 rows.
-  auto max_step_in_band = [&](const std::vector<uint8_t>& img) {
-    int max_diff = 0;
-    for (int y = 145; y < 195; ++y) {
-      for (int c = 0; c < 3; ++c) {
-        int a = img[(y * kWidth + kWidth / 2) * 3 + c];
-        int b = img[((y + 1) * kWidth + kWidth / 2) * 3 + c];
-        max_diff = std::max(max_diff, std::abs(a - b));
-      }
-    }
-    return max_diff;
-  };
-  EXPECT_GT(max_step_in_band(no_haze), 80);
-  EXPECT_LT(max_step_in_band(with_haze), 35);
-
-  for (int c = 0; c < 3; ++c) {
-    int sky_above_rim = with_haze[(160 * kWidth + kWidth / 2) * 3 + c];
-    int haze_at_rim = with_haze[(164 * kWidth + kWidth / 2) * 3 + c];
-    EXPECT_NEAR(haze_at_rim, sky_above_rim, 10);
-  }
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("Invalid mesh index")))
+      .WillOnce(Return());
+  resources.UploadMesh(model.get(), -1);
+  EXPECT_CALL(mock_warning_handler, Warn(HasSubstr("Invalid texture index")))
+      .WillOnce(Return());
+  resources.UploadTexture(model.get(), 99);
+  EXPECT_CALL(mock_warning_handler,
+              Warn(HasSubstr("Invalid height field index")))
+      .WillOnce(Return());
+  resources.UploadHeightField(model.get(), -1);
 }
 
 }  // namespace

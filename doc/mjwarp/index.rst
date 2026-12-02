@@ -89,6 +89,13 @@ Installation
 
     pip install mujoco-warp
 
+MJWarp depends only on the core MuJoCo bindings (:ref:`mujoco-core <PyInstallation>`). The ``mjwarp-viewer`` and
+``mjwarp-record`` tools require the ``viewer`` extra:
+
+.. code-block:: shell
+
+    pip install "mujoco-warp[viewer]"
+
 **From source:**
 
 .. code-block:: shell
@@ -131,7 +138,7 @@ These MJWarp variants mirror their MuJoCo counterparts but have a few key differ
 #. :class:`mjw.Model <mujoco_warp.Model>` and :class:`mjw.Data <mujoco_warp.Data>` contain Warp arrays that are copied
    onto device.
 #. Some fields are missing from :class:`mjw.Model <mujoco_warp.Model>` and :class:`mjw.Data <mujoco_warp.Data>` for
-   features that are unsupported.
+   features that are unsupported or omitted for GPU performance (see `Differences from MuJoCo`_).
 
 Batch sizes
 -----------
@@ -214,7 +221,7 @@ Benchmark an environment with _`testspeed`
 
 .. _mjwViewer:
 
-Interactive environment simulation with MJWarp
+Interactive environment simulation with MJWarp (requires ``mujoco-warp[viewer]``)
 
 .. code-block:: shell
 
@@ -463,6 +470,11 @@ Overflow detection
 MJWarp relies on fixed-size buffer allocations (`nconmax`_ / `naconmax`_, `njmax`_, ``nccdmax`` / ``naccdmax``,
 ``nvmax``, :attr:`Option.contact_sensor_maxmatch <mujoco_warp.Option.contact_sensor_maxmatch>`) for high-throughput GPU
 execution. When simulation demands exceed these pre-allocated limits, an overflow occurs, leading to undefined behavior.
+MJWarp also detects numerical acceleration instability (:attr:`OverflowType.BADQACC <mujoco_warp.OverflowType.BADQACC>`,
+when ``qacc`` is ``NaN``, ``Inf``, or exceeds ``mjMAXVAL``).
+
+Unlike MuJoCo (CPU), MJWarp does not automatically reset unstable worlds: worlds continue integrating and will
+propagate ``NaN``/``Inf`` unless explicitly reset.
 
 MJWarp tracks overflows per world in :attr:`Data.overflow <mujoco_warp.Data.overflow>`, a 1D Warp array of shape
 ``(nworld,)`` storing bitmasks of :class:`mjw.OverflowType <mujoco_warp.OverflowType>`.
@@ -470,7 +482,7 @@ MJWarp tracks overflows per world in :attr:`Data.overflow <mujoco_warp.Data.over
 :attr:`Data.overflow <mujoco_warp.Data.overflow>` is initialized to zero upon creation and cleared on
 :func:`mjw.reset_data <mujoco_warp.reset_data>`.
 
-.. rubric:: Checking for overflows programmatically
+.. rubric:: Checking for overflows and resetting unstable worlds
 
 .. code-block:: python
 
@@ -482,8 +494,13 @@ MJWarp tracks overflows per world in :attr:`Data.overflow <mujoco_warp.Data.over
    # check worlds for any overflow
    any_overflow = np.any(overflow != 0)
 
-   # check for each world for (narrowphase) contact overflow
+   # check each world for (narrowphase) contact overflow
    has_contact_overflow = (overflow & mjw.OverflowType.NARROWPHASE) != 0
+
+   # auto-reset worlds that became numerically unstable
+   badqacc = (overflow & int(mjw.OverflowType.BADQACC)) != 0
+   if np.any(badqacc):
+     mjw.reset_data(m, d, reset=wp.array(badqacc, dtype=bool))
 
 .. rubric:: Controlling warnings
 
@@ -879,6 +896,7 @@ rendering specific fields, and output buffers.
         splat_rgba=rgba,              # Optional (nsplat, 4) 3DGS RGB color and opacity
         splat_adr=adr,                # Optional (ngroup+1,) group offsets for per-world splats
         splat_group_id=group_id,      # Optional (nworld,) splat group index per world
+        backend="warp",               # Ray-casting backend ("warp" or "optix")
     )
 
 Each :class:`mjw.RenderContext <mujoco_warp.RenderContext>` parameter can be applied globally or per camera.
@@ -912,6 +930,22 @@ return processed and reshaped RGB and depth data for a given camera batched for 
     mjw.get_rgb(rc, rgb_data=rgb_data, cam_id=cam_index)
 
 A complete example can be found in the MJWarp tutorial |notebook| |open in colab|.
+
+OptiX Backend
+-------------
+
+An optional hardware-accelerated ray-casting backend built on `warp-optix <https://github.com/NVIDIA/warp-optix>`__ is
+available on NVIDIA RTX GPUs. Install with:
+
+.. code-block:: shell
+
+    pip install "mujoco-warp[optix]"
+
+Pass ``backend="optix"`` to :func:`mjw.create_render_context <mujoco_warp.create_render_context>` (or
+``--render_backend=optix`` to `testspeed`_). If OptiX is unavailable or the scene uses unsupported features (such as
+flexes or 3D Gaussian splats), MJWarp warns and falls back to ``backend="warp"``. OptiX rendering cannot be recorded
+into CUDA graphs (``wp.ScopedCapture``), and :func:`mjw.ray <mujoco_warp.ray>` / :func:`mjw.rays <mujoco_warp.rays>`
+require ``backend="warp"``.
 
 Benchmarks
 ----------
@@ -1012,6 +1046,61 @@ Notes
   :ref:`mesh<body-geom-mesh>` or :ref:`heightfield <body-geom-hfield>`.
 - **Scaling**: Rendering scales linearly with resolution (total pixel count) and camera count.
 
+.. _mjwDeterminism:
+
+Determinism
+===========
+
+By default, GPU execution in MJWarp is non-deterministic (:attr:`DeterminismType.NONE <mujoco_warp.DeterminismType.NONE>`)
+for maximum throughput, as parallel threads allocate contacts, constraints, and atomic reductions in non-deterministic
+order. Bitwise run-to-run reproducibility on GPU can be configured via
+:attr:`Option.deterministic <mujoco_warp.Option.deterministic>` using
+:class:`mjw.DeterminismType <mujoco_warp.DeterminismType>`:
+
+- ``NONE``: Default non-deterministic execution for maximum throughput.
+- ``CONTACTS``: Canonical GPU sorting of detected contacts (``Data.contact``).
+- ``CONSTRAINT``: Canonical GPU sorting of constraint rows (``Data.efc``) and dependent constraint indices.
+- ``ATOMICS``: Deterministic floating-point atomic reductions and ordered counter reservations across kernels.
+- ``ALL``: ``CONTACTS | CONSTRAINT | ATOMICS`` for bitwise run-to-run reproducible GPU simulation.
+
+Setting ``m.opt.deterministic = True`` enables :attr:`DeterminismType.ALL <mujoco_warp.DeterminismType.ALL>` (``False``
+sets :attr:`DeterminismType.NONE <mujoco_warp.DeterminismType.NONE>`), or individual flags can be combined as a bitmask:
+
+.. code-block:: python
+
+  m = mjw.put_model(mjm)
+  m.opt.deterministic = True  # shorthand for mjw.DeterminismType.ALL
+
+  # or enable specific stages
+  m.opt.deterministic = mjw.DeterminismType.CONTACTS | mjw.DeterminismType.CONSTRAINT
+
+  with wp.ScopedCapture() as capture:
+    mjw.step(m, d)
+
+Command-line tools (`testspeed`_, ``mjwarp-viewer``) accept ``--override="opt.deterministic=True"`` or a bitmask such as
+``--override="opt.deterministic=CONTACTS|CONSTRAINT"``. For batch rendering of deformable :ref:`flex <deformable-flex>`
+meshes, pass ``deterministic=True`` to :func:`mjw.create_render_context <mujoco_warp.create_render_context>` to enable
+deterministic flex BVH vertex-normal accumulation during context creation (:func:`mjw.refit_bvh <mujoco_warp.refit_bvh>`
+uses ``m.opt.deterministic``).
+
+.. rubric:: Scope and performance
+
+- **Overhead**: Contact and constraint sorting and deterministic atomics add GPU memory and kernel overhead, so
+  ``DeterminismType.NONE`` remains the default.
+- **Reproducibility guarantees**: ``DeterminismType.ALL`` provides bitwise run-to-run reproducibility on the same GPU
+  with the same ``nworld`` (including :ref:`CUDA graph capture <mjwGC>` and replay), provided contact and constraint
+  buffers do not :ref:`overflow <mjwOverflow>`. Changing ``nworld`` or the GPU architecture can change thread scheduling
+  and reduction grouping. CPU execution (``wp.set_device("cpu")``) is deterministic by default.
+
+.. admonition:: Warmstart state
+  :class: note
+
+  Solver warmstarting stores primal accelerations in :attr:`Data.qacc_warmstart <mujoco_warp.Data.qacc_warmstart>`. When
+  resetting worlds or replaying states for bitwise reproducibility, reset or restore ``qacc_warmstart`` alongside
+  ``qpos`` and ``qvel`` (e.g., via :func:`mjw.reset_data <mujoco_warp.reset_data>` or
+  :func:`mjw.set_state <mujoco_warp.set_state>` with :ref:`mjSTATE_INTEGRATION <mjtState>`), unless warmstarts are
+  :ref:`disabled <option-flag-warmstart>`.
+
 .. _mjwFAQ:
 
 Frequently Asked Questions
@@ -1038,10 +1127,13 @@ details.
 
 For examples that train policies with MJWarp physics, please see:
 
+- `MuJoCo Playground <https://playground.mujoco.org>`__: Train directly with
+  MJWarp using PyTorch and `reaf-sim <https://reaf-sim.readthedocs.io>`__ (or
+  via :ref:`MJX <mjx>` in
+  `rss2025 <https://github.com/google-deepmind/mujoco_playground/tree/main/rss2025>`__).
 - `Isaac Lab <https://github.com/isaac-sim/IsaacLab>`__: Train via
   `Newton API <https://github.com/newton-physics/newton>`__.
 - `mjlab <https://github.com/mujocolab/mjlab>`__: Train directly with MJWarp using PyTorch.
-- `MuJoCo Playground <https://github.com/google-deepmind/mujoco_playground>`__: Train via :ref:`MJX API <mjx>`.
 
 Features
 --------
@@ -1083,17 +1175,16 @@ reinforcement learning example.
 
 **Is MJWarp on GPU deterministic?**
 
-No. There may be ordering or *small* numerical differences between results computed by different executions of the same
-code. This is characteristic of non-deterministic atomic operations on GPU. Set device to CPU with
-``wp.set_device("cpu")`` for deterministic results.
-
-Developments for deterministic results on GPU are tracked in this
-`GitHub issue <https://github.com/google-deepmind/mujoco_warp/issues/562>`__.
+Not by default, to maximize GPU throughput, though bitwise run-to-run reproducibility on GPU can be enabled by setting
+``m.opt.deterministic = True`` (:attr:`DeterminismType.ALL <mujoco_warp.DeterminismType.ALL>`). See
+:ref:`Determinism <mjwDeterminism>` for configuration options and trade-offs.
 
 **How are orientations represented?**
 
 Orientations are represented as unit quaternions and follow :ref:`MuJoCo's conventions<siLayout>`:
-``w, x, y, z`` or ``scalar, vector``.
+``w, x, y, z`` or ``scalar, vector``. :class:`mjw.Data <mujoco_warp.Data>` stores Cartesian orientations of bodies,
+body inertias, geoms, and sites as quaternions (``xquat``, ``xiquat``, ``geom_xquat``, ``site_xquat``) and omits the
+corresponding rotation matrix fields (``xmat``, ``ximat``, ``geom_xmat``, ``site_xmat``).
 
 .. admonition:: ``wp.quat``
   :class: note
@@ -1135,7 +1226,11 @@ MJWarp utilizes single precision `float32
 double precision (float64) representation for :ref:`mjtNum`. Solver settings, including iterations, collision detection,
 and small friction values may be sensitive to differences in floating point representation.
 
-If you encounter unexpected results, including NaNs, please open a GitHub issue.
+If you encounter unexpected results, including NaNs, note that MuJoCo (CPU) automatically resets ``mjData`` on
+``mjWARN_BADQACC`` unless :ref:`mjDSBL_AUTORESET <mjtDisablebit>` is set, whereas MJWarp does not auto-reset
+unstable worlds (it sets :attr:`OverflowType.BADQACC <mujoco_warp.OverflowType.BADQACC>` in
+:attr:`Data.overflow <mujoco_warp.Data.overflow>` and continues stepping). If you encounter unexpected physics bugs,
+please open a GitHub issue.
 
 **How to fix simulation runtime warnings?**
 
@@ -1192,6 +1287,15 @@ Differences from MuJoCo
 
 This section notes differences between MJWarp and MuJoCo.
 
+Orientations
+------------
+
+To reduce GPU memory bandwidth, :class:`mjw.Data <mujoco_warp.Data>` stores Cartesian orientations of bodies, body
+inertias, geoms, and sites as unit quaternions (``xquat``, ``xiquat``, ``geom_xquat``, and ``site_xquat``) and omits
+the :ref:`mjData` rotation matrix fields (``xmat``, ``ximat``, ``geom_xmat``, and ``site_xmat``).
+:func:`mjw.get_data_into <mujoco_warp.get_data_into>` populates these rotation matrices when copying data to
+:ref:`mjData`.
+
 Warmstart
 ---------
 
@@ -1206,6 +1310,15 @@ MJWarp performs a per-tree factorization of the inertia matrix that is stored in
 determines if Warp's ``U'U`` Cholesky factorization
 `wp.tile_cholesky <https://nvidia.github.io/warp/stable/language_reference/_generated/warp.tile_cholesky.html>`__,
 MuJoCo's sparse reverse-mode ``L'DL`` routine, or a simple diagonal inverse routine is employed.
+
+Discrete smooth solve
+---------------------
+
+Under ``integrator="discrete"`` with ``solver="Newton"``, MuJoCo solves the unconstrained smooth acceleration
+``qacc_smooth`` directly by Cholesky when the 3x3-block sparse factor does not cover the metric. MJWarp keeps
+parallel Jacobi-preconditioned CG in ``eff_solve`` for non-covered 3D and articulated flexes, since serial
+per-world factorizations or sweeps over large ``nv`` underperform parallel GPU matvecs; both converge to the
+same ``qacc_smooth`` within ``opt.tolerance``.
 
 Options
 -------
@@ -1222,7 +1335,8 @@ exceptions:
 :ref:`disableflags <option-flag>` has the following differences:
 
 - :ref:`mjDSBL_MIDPHASE <mjtDisablebit>` is not available.
-- :ref:`mjDSBL_AUTORESET <mjtDisablebit>` is not available.
+- :ref:`mjDSBL_AUTORESET <mjtDisablebit>` has no effect: auto-reset on instability is not implemented, so worlds are never
+  reset automatically.
 - :ref:`mjDSBL_NATIVECCD <mjtDisablebit>` changes the default box-box collider from CCD to a primitive collider.
 
 :ref:`enableflags <option-flag>` has the following differences:
@@ -1240,7 +1354,8 @@ Additional MJWarp-only options are available:
 - ``run_collision_detection``: use collision detection routine
 - ``contact_sensor_maxmatch``: maximum number of contacts for contact sensor matching criteria
 - ``warn_overflow``: warn if simulation overflow is encountered
-- ``deterministic``: bitmask for deterministic execution (:class:`mjw.DeterminismType <mujoco_warp.DeterminismType>`)
+- ``deterministic``: bitmask for :ref:`deterministic execution <mjwDeterminism>`
+  (:class:`mjw.DeterminismType <mujoco_warp.DeterminismType>`)
 
 .. admonition:: Fluid model
   :class: note

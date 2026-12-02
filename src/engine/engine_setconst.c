@@ -29,6 +29,7 @@
 #include "engine/engine_memory.h"
 #include "engine/engine_metric.h"
 #include "engine/engine_sleep.h"
+#include "engine/engine_sort.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_solve.h"
@@ -66,23 +67,7 @@ static void mj_setM0(mjModel* m, mjData* d) {
 
 // helper function to get the tree id of a wrap object
 static int GetWrapBodyTreeId(const mjModel* m, int wrap_index) {
-  int bodyid = -1;
-  int objid = m->wrap_objid[wrap_index];
-  switch ((mjtWrap)m->wrap_type[wrap_index]) {
-  case mjWRAP_JOINT:
-    bodyid = m->jnt_bodyid[objid];
-    break;
-  case mjWRAP_SITE:
-    bodyid = m->site_bodyid[objid];
-    break;
-  case mjWRAP_SPHERE:
-  case mjWRAP_CYLINDER:
-    bodyid = m->geom_bodyid[objid];
-    break;
-  case mjWRAP_PULLEY:
-  case mjWRAP_NONE:
-    break;
-  }
+  int bodyid = mj_wrapBodyId(m, wrap_index);
   return (bodyid != -1) ? m->body_treeid[bodyid] : -1;
 }
 
@@ -829,23 +814,27 @@ static void makeTendonSparse(mjModel* m) {
       }
       rownnz[i] = num;
     } else {
-      // spatial tendon: collect used dofs from wrap object bodies
+      // spatial tendon: find lowest common ancestor of all wrap object bodies
+      int lca = -1;
+      for (int j = 0; j < num; j++) {
+        int bodyid = mj_wrapBodyId(m, adr + j);
+        if (bodyid >= 0) {
+          lca = lca < 0 ? bodyid : mj_bodyLCA(m, lca, bodyid);
+        }
+      }
+      if (lca < 0) {
+        lca = 0;
+      }
+
+      // collect used dofs from wrap object bodies up to lca (exclusive)
       int nnz = 0;
       for (int j = 0; j < num; j++) {
-        int type = m->wrap_type[adr + j];
+        int bodyid = mj_wrapBodyId(m, adr + j);
 
-        // get body id from site or geom wrap object
-        int bodyid = -1;
-        if (type == mjWRAP_SITE) {
-          bodyid = m->site_bodyid[m->wrap_objid[adr + j]];
-        } else if (type == mjWRAP_SPHERE || type == mjWRAP_CYLINDER) {
-          bodyid = m->geom_bodyid[m->wrap_objid[adr + j]];
-        }
-
-        // walk up the body tree, collecting used dofs
-        if (bodyid > 0) {
+        // walk up the body tree to lca, collecting used dofs
+        if (bodyid > lca) {
           int bid = bodyid;
-          while (bid > 0) {
+          while (bid > lca) {
             int bdofadr = m->body_dofadr[bid];
             int bdofnum = m->body_dofnum[bid];
             for (int k = 0; k < bdofnum; k++) {
@@ -955,17 +944,293 @@ static void makeFlexSparse(mjModel* m, mjData* d) {
 }
 
 
-// run kinematics in qpos0, which the quantities that depend on qpos0 use
-static void kinematics0(mjModel* m, mjData* d) {
+// spool wraps: set the winding constant to the winding angle in qpos0 in the sense of the hinge,
+// the branch of the angle between the anchor site and the next site (or the center of the next
+// cylinder) around the cylinder axis that is nearest to the current constant; assumes the
+// kinematics in qpos0
+static void setSpool0(mjModel* m, mjData* d) {
+  for (int i=0; i < m->nwrap; i++) {
+    if (m->wrap_type[i] != mjWRAP_SPOOL) {
+      continue;
+    }
+
+    // sites in the plane of the frame of the cylinder
+    int geomid = m->wrap_objid[i];
+    const mjtNum* xpos = d->geom_xpos + 3*geomid;
+    const mjtNum* xmat = d->geom_xmat + 9*geomid;
+    mjtNum p[2][2];
+    for (int k=0; k < 2; k++) {
+      int id = m->wrap_objid[k ? i+1 : i-1];
+      int site = (m->wrap_type[k ? i+1 : i-1] == mjWRAP_SITE);
+      const mjtNum* x = site ? d->site_xpos + 3*id : d->geom_xpos + 3*id;
+      mjtNum dif[3] = {x[0] - xpos[0], x[1] - xpos[1], x[2] - xpos[2]};
+      p[k][0] = xmat[0]*dif[0] + xmat[3]*dif[1] + xmat[6]*dif[2];
+      p[k][1] = xmat[1]*dif[0] + xmat[4]*dif[1] + xmat[7]*dif[2];
+    }
+
+    // hinge axis along or against the cylinder axis
+    int bodyid = m->geom_bodyid[geomid];
+    const mjtNum* axis = d->xaxis + 3*(m->body_jntadr[bodyid] + m->body_jntnum[bodyid] - 1);
+    int sgn = (axis[0]*xmat[2] + axis[1]*xmat[5] + axis[2]*xmat[8] < 0 ? -1 : 1);
+
+    // angle from the next point to the anchor around the hinge axis, branch nearest to the constant
+    mjtNum angle = -sgn*mju_atan2(p[0][0]*p[1][1] - p[0][1]*p[1][0],
+                                  p[0][0]*p[1][0] + p[0][1]*p[1][1]);
+    m->wrap_prm[i] = angle + 2*mjPI*mju_round((m->wrap_prm[i] - angle) / (2*mjPI));
+  }
+}
+
+
+// run kinematics in qpos0, which the quantities that depend on qpos0 use; with spool, set the
+// winding constants of spool wraps first
+static void kinematics0(mjModel* m, mjData* d, int spool) {
   // run computations in qpos0
   mju_copy(d->qpos, m->qpos0, m->nq);
   mj_kinematics(m, d);
   mj_comPos(m, d);
+  if (spool) {
+    setSpool0(m, d);
+  }
 
   // run remaining computations
   mj_tendon(m, d);
   mj_flexSkip(m, d, 0);
   mj_transmission(m, d);
+}
+
+
+// sort three ints ascending
+static inline void sort3Int(int* a, int* b, int* c) {
+  int t;
+  if (*a > *b) {
+    t = *a;
+    *a = *b;
+    *b = t;
+  }
+  if (*b > *c) {
+    t = *b;
+    *b = *c;
+    *c = t;
+  }
+  if (*a > *b) {
+    t = *a;
+    *a = *b;
+    *b = t;
+  }
+}
+
+
+// triangle area 0.5 * ||(p1 - p0) x (p2 - p0)||
+static mjtNum triArea(const mjtNum p0[3], const mjtNum p1[3], const mjtNum p2[3]) {
+  mjtNum e1[3], e2[3], cr[3];
+  mju_sub3(e1, p1, p0);
+  mju_sub3(e2, p2, p0);
+  mju_cross(cr, e1, e2);
+  return 0.5 * mju_norm3(cr);
+}
+
+
+// tetrahedron volume |det(p1 - p0, p2 - p0, p3 - p0)| / 6
+static mjtNum tetVolume(const mjtNum p0[3], const mjtNum p1[3],
+                        const mjtNum p2[3], const mjtNum p3[3]) {
+  mjtNum e1[3], e2[3], e3[3], cr[3];
+  mju_sub3(e1, p1, p0);
+  mju_sub3(e2, p2, p0);
+  mju_sub3(e3, p3, p0);
+  mju_cross(cr, e1, e2);
+  return mju_abs(mju_dot3(cr, e3)) / 6;
+}
+
+
+// sorted boundary face entry for 3D flex shell lookup
+typedef struct {
+  int v[3];
+  mjtNum area;
+} mjShellFace;
+
+
+static int shellFaceCmp(const mjShellFace* a, const mjShellFace* b, void* context) {
+  (void)context;
+  if (a->v[0] != b->v[0]) {
+    return a->v[0] < b->v[0] ? -1 : 1;
+  }
+  if (a->v[1] != b->v[1]) {
+    return a->v[1] < b->v[1] ? -1 : 1;
+  }
+  if (a->v[2] != b->v[2]) {
+    return a->v[2] < b->v[2] ? -1 : 1;
+  }
+  return 0;
+}
+
+mjSORT(shellFaceSort, mjShellFace, shellFaceCmp);
+
+
+// compute rest-state contact quadrature weights flexvert_weight0 and flexelem_weight0
+static void setFlexContactWeights(mjModel* m, mjData* d) {
+  mju_zero(m->flexvert_weight0, m->nflexvert);
+  mju_zero(m->flexelem_weight0, m->nflexelem);
+
+  for (int f=0; f < m->nflex; f++) {
+    int dim = m->flex_dim[f];
+    int vadr = m->flex_vertadr[f], nvert = m->flex_vertnum[f];
+    int eadr = m->flex_elemadr[f], nelem = m->flex_elemnum[f];
+    int edataadr = m->flex_elemdataadr[f];
+    if (nvert <= 0 || nelem <= 0 || vadr < 0 || eadr < 0 || edataadr < 0) {
+      continue;
+    }
+
+    const mjtNum* vx = d->flexvert_xpos + 3*vadr;
+    mjtNum* vw = m->flexvert_weight0 + vadr;
+    mjtNum* ew = m->flexelem_weight0 + eadr;
+
+    if (dim == 1) {
+      // 1D: arc-length quadrature
+      mjtNum total = 0;
+      for (int e=0; e < nelem; e++) {
+        const int* el = m->flex_elem + edataadr + 2*e;
+        mjtNum len = mju_dist3(vx + 3*el[0], vx + 3*el[1]);
+        ew[e] = len;
+        vw[el[0]] += 0.5 * len;
+        vw[el[1]] += 0.5 * len;
+        total += len;
+      }
+      if (total > mjMINVAL) {
+        mju_scl(vw, vw, 1/total, nvert);
+        mju_scl(ew, ew, 1/total, nelem);
+      } else {
+        mju_fill(vw, 1/(mjtNum)nvert, nvert);
+        mju_fill(ew, 1/(mjtNum)nelem, nelem);
+      }
+    } else if (dim == 2) {
+      // 2D: surface triangle area quadrature
+      mjtNum total = 0;
+      for (int e=0; e < nelem; e++) {
+        const int* el = m->flex_elem + edataadr + 3*e;
+        mjtNum area = triArea(vx + 3*el[0], vx + 3*el[1], vx + 3*el[2]);
+        ew[e] = area;
+        mjtNum third = area / 3;
+        vw[el[0]] += third;
+        vw[el[1]] += third;
+        vw[el[2]] += third;
+        total += area;
+      }
+      if (total > mjMINVAL) {
+        mju_scl(vw, vw, 1/total, nvert);
+        mju_scl(ew, ew, 1/total, nelem);
+      } else {
+        mju_fill(vw, 1/(mjtNum)nvert, nvert);
+        mju_fill(ew, 1/(mjtNum)nelem, nelem);
+      }
+    } else if (dim == 3) {
+      // 3D: boundary surface area quadrature, with volume fallback for interior vertices/tets
+      mj_markStack(d);
+      mjtNum total_area = 0;
+      int nshell = m->flex_shellnum[f];
+      if (nshell > 0 && m->flex_shelldataadr[f] >= 0) {
+        const int* shell = m->flex_shell + m->flex_shelldataadr[f];
+        mjShellFace* faces = mjSTACKALLOC(d, nshell, mjShellFace);
+        mjShellFace* buf = mjSTACKALLOC(d, nshell, mjShellFace);
+
+        // collect canonical shell face triples and accumulate dual vertex areas
+        for (int s=0; s < nshell; s++) {
+          int a = shell[3*s+0], b = shell[3*s+1], c = shell[3*s+2];
+          mjtNum area = triArea(vx + 3*a, vx + 3*b, vx + 3*c);
+          mjtNum third = area / 3;
+          vw[a] += third;
+          vw[b] += third;
+          vw[c] += third;
+          total_area += area;
+          sort3Int(&a, &b, &c);
+          faces[s].v[0] = a;
+          faces[s].v[1] = b;
+          faces[s].v[2] = c;
+          faces[s].area = area;
+        }
+
+        // match each tet's four faces against the sorted shell faces via binary search
+        if (total_area > mjMINVAL) {
+          shellFaceSort(faces, buf, nshell, NULL);
+          static const int face[4][3] = {{0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
+          for (int e=0; e < nelem; e++) {
+            const int* el = m->flex_elem + edataadr + 4*e;
+            mjtNum earea = 0;
+            for (int k=0; k < 4; k++) {
+              mjShellFace key;
+              key.v[0] = el[face[k][0]];
+              key.v[1] = el[face[k][1]];
+              key.v[2] = el[face[k][2]];
+              sort3Int(&key.v[0], &key.v[1], &key.v[2]);
+              int lo = 0, hi = nshell - 1;
+              while (lo <= hi) {
+                int mid = lo + (hi - lo) / 2;
+                int cmp = shellFaceCmp(faces + mid, &key, NULL);
+                if (cmp < 0) {
+                  lo = mid + 1;
+                } else if (cmp > 0) {
+                  hi = mid - 1;
+                } else {
+                  earea += faces[mid].area;
+                  break;
+                }
+              }
+            }
+            ew[e] = earea;
+          }
+          mju_scl(vw, vw, 1/total_area, nvert);
+          mju_scl(ew, ew, 1/total_area, nelem);
+        } else {
+          mju_zero(vw, nvert);
+        }
+      }
+
+      // volume fallback for interior vertices/tets (or degenerate surface)
+      int need_vol = (total_area <= mjMINVAL);
+      for (int v=0; v < nvert && !need_vol; v++) {
+        if (vw[v] <= 0) {
+          need_vol = 1;
+        }
+      }
+      for (int e=0; e < nelem && !need_vol; e++) {
+        if (ew[e] <= 0) {
+          need_vol = 1;
+        }
+      }
+      if (need_vol) {
+        mjtNum* vvol = mjSTACKALLOC(d, nvert, mjtNum);
+        mju_zero(vvol, nvert);
+        mjtNum total_vol = 0;
+        for (int e=0; e < nelem; e++) {
+          const int* el = m->flex_elem + edataadr + 4*e;
+          mjtNum vol = tetVolume(vx + 3*el[0], vx + 3*el[1], vx + 3*el[2], vx + 3*el[3]);
+          mjtNum quarter = 0.25 * vol;
+          vvol[el[0]] += quarter;
+          vvol[el[1]] += quarter;
+          vvol[el[2]] += quarter;
+          vvol[el[3]] += quarter;
+          total_vol += vol;
+        }
+        if (total_vol > mjMINVAL) {
+          for (int v=0; v < nvert; v++) {
+            if (vw[v] <= 0) {
+              vw[v] = vvol[v] / total_vol;
+            }
+          }
+          for (int e=0; e < nelem; e++) {
+            if (ew[e] <= 0) {
+              const int* el = m->flex_elem + edataadr + 4*e;
+              ew[e] = tetVolume(vx + 3*el[0], vx + 3*el[1],
+                                vx + 3*el[2], vx + 3*el[3]) / total_vol;
+            }
+          }
+        } else if (total_area <= mjMINVAL) {
+          mju_fill(vw, 1/(mjtNum)nvert, nvert);
+          mju_fill(ew, 1/(mjtNum)nelem, nelem);
+        }
+      }
+      mj_freeStack(d);
+    }
+  }
 }
 
 
@@ -978,6 +1243,7 @@ static void setKinematics0(mjModel* m, mjData* d) {
       mju_zero(m->flexedge_length0 + m->flex_edgeadr[f], m->flex_edgenum[f]);
     }
   }
+  setFlexContactWeights(m, d);
   mju_copy(m->tendon_length0, d->ten_length, m->ntendon);
   mju_copy(m->actuator_length0, d->actuator_length, m->nout);
 
@@ -1471,7 +1737,7 @@ static void setEfm0Factor(mjModel* m, mjData* d) {
                          Hu_rownnz, Hu_rowadr, Hu_colind, nbd, d);
 
   // numeric factorization
-  mjtNum* scratch = mjSTACKALLOC(d, nbd, mjtNum);
+  int* scratch = mjSTACKALLOC(d, nbd, int);
   int rank = mju_cholFactorNumeric(m->efm0_L, nbd, mjMINVAL,
                                    m->efm0_L_rownnz, m->efm0_L_rowadr, m->efm0_L_colind,
                                    LT_rownnz, LT_rowadr, LT_colind, LT_map, L_super,
@@ -1723,7 +1989,7 @@ void mj_setConstGroups(mjModel* m, mjData* d, int groups) {
 
   // set quantities that depend on qpos0
   if (groups & (mjSCGROUP_KIN0 | mjSCGROUP_INERT0)) {
-    kinematics0(m, d);
+    kinematics0(m, d, groups & mjSCGROUP_KIN0);
     if (groups & mjSCGROUP_KIN0) {
       setKinematics0(m, d);
       setDofLength(m, d);

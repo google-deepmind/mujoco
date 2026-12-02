@@ -88,7 +88,7 @@ class TileSet:
 @dataclasses.dataclass(frozen=True)
 @tree_util.register_pytree_node_class
 class BlockDim:
-  """Block dimension 'block_dim' settings for wp.launch_tiled.
+  """Block dimension settings for kernel launches.
 
   TODO(team): experimental and may be removed
 
@@ -96,6 +96,7 @@ class BlockDim:
     segmented_sort: segmented sort block dimension (collision_driver)
     nxn_broadphase: NXN broadphase block dimension (collision_driver)
     convex_ccd: convex CCD kernel block dimension (collision_convex)
+    flex_fps: flex contact FPS block dimension (collision_flex)
     island_dsu: island discovery DSU block dimension (island)
     ray: ray block dimension (ray)
     contact_sort: contact sort block dimension (sensor)
@@ -105,6 +106,7 @@ class BlockDim:
       dimension (smooth)
     cholesky_solve: Cholesky solve block dimension (smooth)
     small_cholesky: scalar small-block Cholesky block dimension (smooth)
+    factor_LD_sparse_fused: sparse LDL factorization block dimension (smooth)
     solve_LD_sparse_fused: solve LD sparse fused block dimension (smooth)
     update_gradient_cholesky: update gradient Cholesky block dimension (solver)
     update_gradient_cholesky_blocked: update gradient Cholesky blocked block
@@ -114,18 +116,25 @@ class BlockDim:
     update_gradient_JTDAJ_dense: update gradient JTDAJ dense block dimension
       (solver)
     linesearch_iterative: linesearch iterative block dimension (solver)
+    update_constraint_qfrc_gradient_sparse_tiled: sparse gradient block
+      dimension (solver)
     update_gradient_grad: update gradient grad block dimension (solver)
-    solve_beta_accumulate: solve beta accumulate block dimension (solver)
     solve_search_update_cg: solve search update CG block dimension (solver)
     solve_init_search_cg: solve init search CG block dimension (solver)
     contact_jac_tiled: contact Jacobian tiled block dimension (solver)
+    noslip_solve: noslip solve block dimension, one thread per world (solver)
+    warmstart_cost: discrete warmstart cost comparison block dimension (solver)
+    contact_jac_sparse: sparse contact Jacobian block dimension (constraint)
     eff_pcg: effective-metric PCG block dimension (derivative)
+    discrete_free_gyro: discrete free-body gyroscopic solve block dimension
+      (forward)
     render: render block dimension (render)
   """
 
   segmented_sort: int = 128
   nxn_broadphase: int = 128
   convex_ccd: int = 64
+  flex_fps: int = 256
   island_dsu: int = 32
   ray: int = 64
   contact_sort: int = 64
@@ -134,18 +143,23 @@ class BlockDim:
   cholesky_factorize_solve: int = 32
   cholesky_solve: int = 64
   small_cholesky: int = 64
+  factor_LD_sparse_fused: int = 64
   solve_LD_sparse_fused: int = 128
-  update_gradient_cholesky: int = 64
+  update_gradient_cholesky: int = 32
   update_gradient_cholesky_blocked: int = 32
   update_gradient_JTDAJ_sparse: int = 128
   update_gradient_JTDAJ_dense: int = 128
   linesearch_iterative: int = 32
+  update_constraint_qfrc_gradient_sparse_tiled: int = 32
   update_gradient_grad: int = 256
-  solve_beta_accumulate: int = 256
   solve_search_update_cg: int = 256
   solve_init_search_cg: int = 256
   contact_jac_tiled: int = 32
+  noslip_solve: int = 32
+  warmstart_cost: int = 256
+  contact_jac_sparse: int = 128
   eff_pcg: int = 128
+  discrete_free_gyro: int = 128
   render: int = 64
 
   def tree_flatten(self):
@@ -189,13 +203,16 @@ class ModelWarp(PyTreeNode):
   D_rowadr: np.ndarray
   D_rownnz: np.ndarray
   M_elemid: np.ndarray
-  M_fullm_i: np.ndarray
-  M_fullm_j: np.ndarray
   M_hinit_i: np.ndarray
-  M_mulm_col: np.ndarray
-  M_mulm_madr: np.ndarray
+  M_mulm_entry: np.ndarray
   M_mulm_rowadr: np.ndarray
+  M_tile_colmask: np.ndarray
+  M_tile_full: bool
+  M_tile_offdiag: np.ndarray
   M_tiles: Tuple[TileSet, ...]
+  Minv_block_adr: np.ndarray
+  Minv_block_dofmax: int
+  Minv_block_total: int
   actuator_armature: jax.Array
   actuator_ctrladr: np.ndarray
   actuator_ctrlnum: np.ndarray
@@ -217,23 +234,39 @@ class ModelWarp(PyTreeNode):
   body_isdofancestor: np.ndarray
   body_subtreenum: np.ndarray
   body_tree: Tuple[np.ndarray, ...]
+  bvh_child: np.ndarray
+  bvh_nodeid: np.ndarray
   callback: Callback
   cam_projection: np.ndarray
   collision_sensor_adr: np.ndarray
   dof_length: np.ndarray
-  dof_tri_col: np.ndarray
-  dof_tri_row: np.ndarray
+  dof_subtreenum: np.ndarray
   efm0_L: np.ndarray
   efm0_L_colind: np.ndarray
   efm0_L_rowadr: np.ndarray
   efm0_L_rownnz: np.ndarray
   efm0_active: bool
   efm0_dofid: np.ndarray
+  efm_BT_adr: np.ndarray
+  efm_BT_off: np.ndarray
+  efm_BT_row: np.ndarray
   efm_K_colind: np.ndarray
   efm_K_rowadr: np.ndarray
   efm_K_rownnz: np.ndarray
+  efm_L_K_src: np.ndarray
+  efm_L_M_src: np.ndarray
+  efm_L_colind: np.ndarray
+  efm_L_dofid: np.ndarray
+  efm_L_rowadr: np.ndarray
+  efm_L_rownnz: np.ndarray
+  efm_all_covered_or_twist: bool
+  efm_chol_active: bool
   efm_con_max_dof: int
+  efm_con_stride: int
   efm_dofid: np.ndarray
+  efm_general_csr: bool
+  efm_max_chain: int
+  efm_prec_exact: bool
   eq_connect_adr: np.ndarray
   eq_flex_adr: np.ndarray
   eq_flexstrain_adr: np.ndarray
@@ -244,7 +277,13 @@ class ModelWarp(PyTreeNode):
   flex_bend_interp_map: np.ndarray
   flex_bending: np.ndarray
   flex_bendingadr: np.ndarray
+  flex_bvh_tree: Tuple[np.ndarray, ...]
+  flex_bvhadr: np.ndarray
+  flex_bvhflexid: np.ndarray
+  flex_bvhnum: np.ndarray
   flex_cell_map: np.ndarray
+  flex_celladr: np.ndarray
+  flex_cellempty: np.ndarray
   flex_cellnum: np.ndarray
   flex_centered: np.ndarray
   flex_conaffinity: np.ndarray
@@ -307,8 +346,8 @@ class ModelWarp(PyTreeNode):
   flex_simple: np.ndarray
   flex_size: np.ndarray
   flex_solimp: np.ndarray
-  flex_solmix: np.ndarray
   flex_solref: np.ndarray
+  flex_stiff_possible: np.ndarray
   flex_stiffness: np.ndarray
   flex_stiffnessadr: np.ndarray
   flex_vert: np.ndarray
@@ -325,9 +364,11 @@ class ModelWarp(PyTreeNode):
   flexedge_invweight0: np.ndarray
   flexedge_length0: np.ndarray
   flexedge_rigid: np.ndarray
+  flexelem_weight0: np.ndarray
   flexstrain_J_colind: np.ndarray
   flexstrain_J_rowadr: np.ndarray
   flexstrain_J_rownnz: np.ndarray
+  flexvert_weight0: np.ndarray
   flg_adhesion: bool
   geom_adhesion: jax.Array
   geom_pair_type_count: Tuple[int, ...]
@@ -338,12 +379,14 @@ class ModelWarp(PyTreeNode):
   has_3d_flex: bool
   has_actuator_dcmotor: bool
   has_actuator_wrap: bool
+  has_cylinder_geom: bool
   has_efm_actuator: bool
   has_ellipsoid_geom: bool
   has_flex_edge_stiff_damp: bool
   has_flex_passive: bool
   has_flex_selfcollide: bool
   has_flex_snh: bool
+  has_flex_stiff: bool
   has_fluid: bool
   has_non_simple_flex: bool
   has_plane_geom: bool
@@ -364,8 +407,10 @@ class ModelWarp(PyTreeNode):
   mapM2M: np.ndarray
   mat_texrepeat: jax.Array
   mat_texuniform: jax.Array
+  max_efc_J_rownnz: int
   max_flex_dim: int
   max_ten_J_rownnz: int
+  max_wrap_chain: int
   mesh_polyadr: np.ndarray
   mesh_polymap: np.ndarray
   mesh_polymapadr: np.ndarray
@@ -381,13 +426,19 @@ class ModelWarp(PyTreeNode):
   nacttrnbody: int
   nactuator: int
   nbranch: int
+  nbvh: int
+  nbvhdynamic: int
+  nbvhstatic: int
   nefm0L: int
   nefm0dof: int
+  nefmBT: int
   nefmK: int
+  nefmL: int
   nefmdof: int
   neq_flexstrain: int
   nflexbend_interp: int
   nflexbending: int
+  nflexcell: int
   nflexedge: int
   nflexelem: int
   nflexelemdata: int
@@ -427,6 +478,9 @@ class ModelWarp(PyTreeNode):
   qLD_all_updates: np.ndarray
   qLD_block_adr: np.ndarray
   qLD_block_total: int
+  qLD_fused_level_adr: np.ndarray
+  qLD_fused_pair_adr: np.ndarray
+  qLD_fused_pairs: np.ndarray
   qLD_level_offsets: np.ndarray
   qLD_updates: Tuple[np.ndarray, ...]
   rangefinder_sensor_adr: np.ndarray
@@ -460,10 +514,9 @@ class ModelWarp(PyTreeNode):
   ten_J_colind: np.ndarray
   ten_J_rowadr: np.ndarray
   ten_J_rownnz: np.ndarray
-  ten_wrapadr_site: np.ndarray
-  ten_wrapnum_site: np.ndarray
   tendon_actuatorid: np.ndarray
   tendon_geom_adr: np.ndarray
+  tendon_geom_wrapadr: np.ndarray
   tendon_jnt_adr: np.ndarray
   tendon_limited_adr: np.ndarray
   tendon_plasticadr: np.ndarray
@@ -474,11 +527,14 @@ class ModelWarp(PyTreeNode):
   tree_dofnum: np.ndarray
   tree_sleep_policy: np.ndarray
   weld_tactile_id: np.ndarray
+  wrap_chain_adr: np.ndarray
   wrap_geom_adr: np.ndarray
+  wrap_geom_lca: np.ndarray
   wrap_jnt_adr: np.ndarray
   wrap_pulley_scale: np.ndarray
   wrap_site_adr: np.ndarray
   wrap_site_pair_adr: np.ndarray
+  wrap_site_pair_lca: np.ndarray
 
 
 class DataWarp(PyTreeNode):
@@ -494,8 +550,6 @@ class DataWarp(PyTreeNode):
   cMa: jax.Array
   cacc: jax.Array
   cdof_dof: jax.Array
-  cdof_tri_col: jax.Array
-  cdof_tri_row: jax.Array
   cfrc_ext: jax.Array
   cfrc_int: jax.Array
   cinert: jax.Array
@@ -518,15 +572,12 @@ class DataWarp(PyTreeNode):
   contact__type: jax.Array
   contact__vert: jax.Array
   contact__worldid: jax.Array
-  cqLD: jax.Array
   cqacc: jax.Array
   cqacc_smooth: jax.Array
   cqacc_warmstart: jax.Array
   cqfrc_constraint: jax.Array
   cqfrc_smooth: jax.Array
   crb: jax.Array
-  crhs: jax.Array
-  cx: jax.Array
   dof_awake_ind: jax.Array
   dof_cdof: jax.Array
   dof_frictionadr: jax.Array
@@ -554,6 +605,7 @@ class DataWarp(PyTreeNode):
   efc__vel: jax.Array
   efc_islandid: jax.Array
   efm_K_val: jax.Array
+  efm_L_val: jax.Array
   efm_as: jax.Array
   efm_c: jax.Array
   efm_ca: jax.Array
@@ -588,6 +640,7 @@ class DataWarp(PyTreeNode):
   flexnode_xpos: jax.Array
   flexvert_hessian: jax.Array
   flexvert_xpos: jax.Array
+  geom_xquat: jax.Array
   island_dofadr: jax.Array
   island_idofadr: jax.Array
   island_iefcadr: jax.Array
@@ -634,6 +687,7 @@ class DataWarp(PyTreeNode):
   qfrc_adhesion: jax.Array
   qfrc_damper: jax.Array
   qfrc_spring: jax.Array
+  site_xquat: jax.Array
   solver_niter: jax.Array
   subtree_angmom: jax.Array
   subtree_linvel: jax.Array
@@ -646,6 +700,7 @@ class DataWarp(PyTreeNode):
   tree_island: jax.Array
   wrap_obj: jax.Array
   wrap_xpos: jax.Array
+  xiquat: jax.Array
   _jax_token: jax.Array = dataclasses.field(
       default_factory=lambda: jax.numpy.zeros((), dtype=jax.numpy.int32)
   )
@@ -653,8 +708,6 @@ class DataWarp(PyTreeNode):
 
 
 DATA_NON_VMAP = {
-    'cdof_tri_col',
-    'cdof_tri_row',
     'contact__adhesion',
     'contact__dim',
     'contact__dist',
@@ -731,8 +784,6 @@ _NDIM = {
         'cdof': 3,
         'cdof_dof': 2,
         'cdof_dot': 3,
-        'cdof_tri_col': 1,
-        'cdof_tri_row': 1,
         'cfrc_ext': 3,
         'cfrc_int': 3,
         'cinert': 3,
@@ -755,17 +806,14 @@ _NDIM = {
         'contact__type': 1,
         'contact__vert': 2,
         'contact__worldid': 1,
-        'cqLD': 3,
         'cqacc': 2,
         'cqacc_smooth': 2,
         'cqacc_warmstart': 2,
         'cqfrc_constraint': 2,
         'cqfrc_smooth': 2,
         'crb': 3,
-        'crhs': 3,
         'ctrl': 2,
         'cvel': 3,
-        'cx': 3,
         'dof_awake_ind': 2,
         'dof_cdof': 2,
         'dof_frictionadr': 2,
@@ -793,6 +841,7 @@ _NDIM = {
         'efc__vel': 2,
         'efc_islandid': 2,
         'efm_K_val': 2,
+        'efm_L_val': 2,
         'efm_as': 2,
         'efm_c': 2,
         'efm_ca': 2,
@@ -828,8 +877,8 @@ _NDIM = {
         'flexnode_xpos': 3,
         'flexvert_hessian': 3,
         'flexvert_xpos': 3,
-        'geom_xmat': 4,
         'geom_xpos': 3,
+        'geom_xquat': 3,
         'history': 2,
         'island_dofadr': 2,
         'island_idofadr': 2,
@@ -895,8 +944,8 @@ _NDIM = {
         'qpos': 2,
         'qvel': 2,
         'sensordata': 2,
-        'site_xmat': 4,
         'site_xpos': 3,
+        'site_xquat': 3,
         'solver_niter': 1,
         'subtree_angmom': 3,
         'subtree_com': 3,
@@ -916,9 +965,8 @@ _NDIM = {
         'xanchor': 3,
         'xaxis': 3,
         'xfrc_applied': 3,
-        'ximat': 4,
         'xipos': 3,
-        'xmat': 4,
+        'xiquat': 3,
         'xpos': 3,
         'xquat': 3,
     },
@@ -929,15 +977,18 @@ _NDIM = {
         'D_rownnz': 1,
         'M_colind': 1,
         'M_elemid': 2,
-        'M_fullm_i': 1,
-        'M_fullm_j': 1,
         'M_hinit_i': 1,
-        'M_mulm_col': 1,
-        'M_mulm_madr': 1,
+        'M_mulm_entry': 2,
         'M_mulm_rowadr': 1,
         'M_rowadr': 1,
         'M_rownnz': 1,
+        'M_tile_colmask': 3,
+        'M_tile_full': 0,
+        'M_tile_offdiag': 1,
         'M_tiles': -1,
+        'Minv_block_adr': 1,
+        'Minv_block_dofmax': 0,
+        'Minv_block_total': 0,
         'actuator_acc0': 2,
         'actuator_actadr': 1,
         'actuator_actearly': 1,
@@ -972,27 +1023,33 @@ _NDIM = {
         'block_dim__cholesky_factorize': 0,
         'block_dim__cholesky_factorize_solve': 0,
         'block_dim__cholesky_solve': 0,
+        'block_dim__contact_jac_sparse': 0,
         'block_dim__contact_jac_tiled': 0,
         'block_dim__contact_sort': 0,
         'block_dim__convex_ccd': 0,
+        'block_dim__discrete_free_gyro': 0,
         'block_dim__eff_pcg': 0,
         'block_dim__energy_vel_kinetic': 0,
+        'block_dim__factor_LD_sparse_fused': 0,
+        'block_dim__flex_fps': 0,
         'block_dim__island_dsu': 0,
         'block_dim__linesearch_iterative': 0,
+        'block_dim__noslip_solve': 0,
         'block_dim__nxn_broadphase': 0,
         'block_dim__ray': 0,
         'block_dim__render': 0,
         'block_dim__segmented_sort': 0,
         'block_dim__small_cholesky': 0,
         'block_dim__solve_LD_sparse_fused': 0,
-        'block_dim__solve_beta_accumulate': 0,
         'block_dim__solve_init_search_cg': 0,
         'block_dim__solve_search_update_cg': 0,
+        'block_dim__update_constraint_qfrc_gradient_sparse_tiled': 0,
         'block_dim__update_gradient_JTDAJ_dense': 0,
         'block_dim__update_gradient_JTDAJ_sparse': 0,
         'block_dim__update_gradient_cholesky': 0,
         'block_dim__update_gradient_cholesky_blocked': 0,
         'block_dim__update_gradient_grad': 0,
+        'block_dim__warmstart_cost': 0,
         'body_branch_start': 1,
         'body_branches': 1,
         'body_conaffinity': 1,
@@ -1026,6 +1083,8 @@ _NDIM = {
         'body_tree': -1,
         'body_treeid': 1,
         'body_weldid': 1,
+        'bvh_child': 2,
+        'bvh_nodeid': 1,
         'cam_bodyid': 1,
         'cam_fovy': 2,
         'cam_intrinsic': 3,
@@ -1052,20 +1111,34 @@ _NDIM = {
         'dof_parentid': 1,
         'dof_solimp': 3,
         'dof_solref': 3,
+        'dof_subtreenum': 1,
         'dof_treeid': 1,
-        'dof_tri_col': 1,
-        'dof_tri_row': 1,
         'efm0_L': 1,
         'efm0_L_colind': 1,
         'efm0_L_rowadr': 1,
         'efm0_L_rownnz': 1,
         'efm0_active': 0,
         'efm0_dofid': 1,
+        'efm_BT_adr': 1,
+        'efm_BT_off': 1,
+        'efm_BT_row': 1,
         'efm_K_colind': 1,
         'efm_K_rowadr': 1,
         'efm_K_rownnz': 1,
+        'efm_L_K_src': 1,
+        'efm_L_M_src': 1,
+        'efm_L_colind': 1,
+        'efm_L_dofid': 1,
+        'efm_L_rowadr': 1,
+        'efm_L_rownnz': 1,
+        'efm_all_covered_or_twist': 0,
+        'efm_chol_active': 0,
         'efm_con_max_dof': 0,
+        'efm_con_stride': 0,
         'efm_dofid': 1,
+        'efm_general_csr': 0,
+        'efm_max_chain': 0,
+        'efm_prec_exact': 0,
         'eq_active0': 1,
         'eq_connect_adr': 1,
         'eq_data': 3,
@@ -1085,7 +1158,13 @@ _NDIM = {
         'flex_bend_interp_map': 2,
         'flex_bending': 1,
         'flex_bendingadr': 1,
+        'flex_bvh_tree': -1,
+        'flex_bvhadr': 1,
+        'flex_bvhflexid': 1,
+        'flex_bvhnum': 1,
         'flex_cell_map': 2,
+        'flex_celladr': 1,
+        'flex_cellempty': 1,
         'flex_cellnum': 2,
         'flex_centered': 1,
         'flex_conaffinity': 1,
@@ -1153,8 +1232,8 @@ _NDIM = {
         'flex_simple': 1,
         'flex_size': 2,
         'flex_solimp': 2,
-        'flex_solmix': 1,
         'flex_solref': 2,
+        'flex_stiff_possible': 1,
         'flex_stiffness': 1,
         'flex_stiffnessadr': 1,
         'flex_vert': 2,
@@ -1174,9 +1253,11 @@ _NDIM = {
         'flexedge_invweight0': 1,
         'flexedge_length0': 1,
         'flexedge_rigid': 1,
+        'flexelem_weight0': 1,
         'flexstrain_J_colind': 1,
         'flexstrain_J_rowadr': 1,
         'flexstrain_J_rownnz': 1,
+        'flexvert_weight0': 1,
         'flg_adhesion': 0,
         'flg_surfacevel': 0,
         'geom_aabb': 4,
@@ -1201,7 +1282,6 @@ _NDIM = {
         'geom_rgba': 3,
         'geom_size': 3,
         'geom_solimp': 3,
-        'geom_solmix': 2,
         'geom_solref': 3,
         'geom_surfacevel': 3,
         'geom_type': 1,
@@ -1210,12 +1290,14 @@ _NDIM = {
         'has_3d_flex': 0,
         'has_actuator_dcmotor': 0,
         'has_actuator_wrap': 0,
+        'has_cylinder_geom': 0,
         'has_efm_actuator': 0,
         'has_ellipsoid_geom': 0,
         'has_flex_edge_stiff_damp': 0,
         'has_flex_passive': 0,
         'has_flex_selfcollide': 0,
         'has_flex_snh': 0,
+        'has_flex_stiff': 0,
         'has_fluid': 0,
         'has_non_simple_flex': 0,
         'has_plane_geom': 0,
@@ -1285,8 +1367,10 @@ _NDIM = {
         'mat_texid': 3,
         'mat_texrepeat': 3,
         'mat_texuniform': 2,
+        'max_efc_J_rownnz': 0,
         'max_flex_dim': 0,
         'max_ten_J_rownnz': 0,
+        'max_wrap_chain': 0,
         'mesh_face': 2,
         'mesh_faceadr': 1,
         'mesh_graph': 1,
@@ -1322,10 +1406,15 @@ _NDIM = {
         'nactuator': 0,
         'nbody': 0,
         'nbranch': 0,
+        'nbvh': 0,
+        'nbvhdynamic': 0,
+        'nbvhstatic': 0,
         'ncam': 0,
         'nefm0L': 0,
         'nefm0dof': 0,
+        'nefmBT': 0,
         'nefmK': 0,
+        'nefmL': 0,
         'nefmdof': 0,
         'neq': 0,
         'neq_flexstrain': 0,
@@ -1333,6 +1422,7 @@ _NDIM = {
         'nflex': 0,
         'nflexbend_interp': 0,
         'nflexbending': 0,
+        'nflexcell': 0,
         'nflexedge': 0,
         'nflexelem': 0,
         'nflexelemdata': 0,
@@ -1400,6 +1490,7 @@ _NDIM = {
         'opt__deterministic': 0,
         'opt__disableflags': 0,
         'opt__enableflags': 0,
+        'opt__fricmix': 0,
         'opt__graph_conditional': 0,
         'opt__gravity': 2,
         'opt__impratio_invsqrt': 1,
@@ -1416,6 +1507,7 @@ _NDIM = {
         'opt__sdf_initpoints': 0,
         'opt__sdf_iterations': 0,
         'opt__sleep_tolerance': 1,
+        'opt__solmix': 0,
         'opt__solver': 0,
         'opt__timestep': 1,
         'opt__tolerance': 1,
@@ -1439,6 +1531,9 @@ _NDIM = {
         'qLD_all_updates': 2,
         'qLD_block_adr': 1,
         'qLD_block_total': 0,
+        'qLD_fused_level_adr': 1,
+        'qLD_fused_pair_adr': 1,
+        'qLD_fused_pairs': 2,
         'qLD_level_offsets': 1,
         'qLD_updates': -1,
         'qpos0': 2,
@@ -1489,8 +1584,6 @@ _NDIM = {
         'ten_J_colind': 1,
         'ten_J_rowadr': 1,
         'ten_J_rownnz': 1,
-        'ten_wrapadr_site': 1,
-        'ten_wrapnum_site': 1,
         'tendon_actfrclimited': 1,
         'tendon_actfrcrange': 3,
         'tendon_actuatorid': 1,
@@ -1500,6 +1593,7 @@ _NDIM = {
         'tendon_dampingpoly': 3,
         'tendon_frictionloss': 2,
         'tendon_geom_adr': 1,
+        'tendon_geom_wrapadr': 1,
         'tendon_invweight0': 2,
         'tendon_jnt_adr': 1,
         'tendon_length0': 2,
@@ -1524,13 +1618,16 @@ _NDIM = {
         'tree_dofnum': 1,
         'tree_sleep_policy': 1,
         'weld_tactile_id': 1,
+        'wrap_chain_adr': 1,
         'wrap_geom_adr': 1,
+        'wrap_geom_lca': 2,
         'wrap_jnt_adr': 1,
         'wrap_objid': 1,
-        'wrap_prm': 1,
+        'wrap_prm': 2,
         'wrap_pulley_scale': 1,
         'wrap_site_adr': 1,
         'wrap_site_pair_adr': 1,
+        'wrap_site_pair_lca': 1,
         'wrap_type': 1,
     },
     'Option': {
@@ -1542,6 +1639,7 @@ _NDIM = {
         'deterministic': 0,
         'disableflags': 0,
         'enableflags': 0,
+        'fricmix': 0,
         'graph_conditional': 0,
         'gravity': 2,
         'impratio_invsqrt': 1,
@@ -1558,6 +1656,7 @@ _NDIM = {
         'sdf_initpoints': 0,
         'sdf_iterations': 0,
         'sleep_tolerance': 1,
+        'solmix': 0,
         'solver': 0,
         'timestep': 1,
         'tolerance': 1,
@@ -1587,8 +1686,6 @@ _BATCH_DIM = {
         'cdof': True,
         'cdof_dof': True,
         'cdof_dot': True,
-        'cdof_tri_col': False,
-        'cdof_tri_row': False,
         'cfrc_ext': True,
         'cfrc_int': True,
         'cinert': True,
@@ -1611,17 +1708,14 @@ _BATCH_DIM = {
         'contact__type': False,
         'contact__vert': False,
         'contact__worldid': False,
-        'cqLD': True,
         'cqacc': True,
         'cqacc_smooth': True,
         'cqacc_warmstart': True,
         'cqfrc_constraint': True,
         'cqfrc_smooth': True,
         'crb': True,
-        'crhs': True,
         'ctrl': True,
         'cvel': True,
-        'cx': True,
         'dof_awake_ind': True,
         'dof_cdof': True,
         'dof_frictionadr': True,
@@ -1649,6 +1743,7 @@ _BATCH_DIM = {
         'efc__vel': True,
         'efc_islandid': True,
         'efm_K_val': True,
+        'efm_L_val': True,
         'efm_as': True,
         'efm_c': True,
         'efm_ca': True,
@@ -1684,8 +1779,8 @@ _BATCH_DIM = {
         'flexnode_xpos': True,
         'flexvert_hessian': True,
         'flexvert_xpos': True,
-        'geom_xmat': True,
         'geom_xpos': True,
+        'geom_xquat': True,
         'history': True,
         'island_dofadr': True,
         'island_idofadr': True,
@@ -1751,8 +1846,8 @@ _BATCH_DIM = {
         'qpos': True,
         'qvel': True,
         'sensordata': True,
-        'site_xmat': True,
         'site_xpos': True,
+        'site_xquat': True,
         'solver_niter': True,
         'subtree_angmom': True,
         'subtree_com': True,
@@ -1772,9 +1867,8 @@ _BATCH_DIM = {
         'xanchor': True,
         'xaxis': True,
         'xfrc_applied': True,
-        'ximat': True,
         'xipos': True,
-        'xmat': True,
+        'xiquat': True,
         'xpos': True,
         'xquat': True,
     },
@@ -1785,15 +1879,18 @@ _BATCH_DIM = {
         'D_rownnz': False,
         'M_colind': False,
         'M_elemid': False,
-        'M_fullm_i': False,
-        'M_fullm_j': False,
         'M_hinit_i': False,
-        'M_mulm_col': False,
-        'M_mulm_madr': False,
+        'M_mulm_entry': False,
         'M_mulm_rowadr': False,
         'M_rowadr': False,
         'M_rownnz': False,
+        'M_tile_colmask': False,
+        'M_tile_full': False,
+        'M_tile_offdiag': False,
         'M_tiles': False,
+        'Minv_block_adr': False,
+        'Minv_block_dofmax': False,
+        'Minv_block_total': False,
         'actuator_acc0': True,
         'actuator_actadr': False,
         'actuator_actearly': False,
@@ -1828,27 +1925,33 @@ _BATCH_DIM = {
         'block_dim__cholesky_factorize': False,
         'block_dim__cholesky_factorize_solve': False,
         'block_dim__cholesky_solve': False,
+        'block_dim__contact_jac_sparse': False,
         'block_dim__contact_jac_tiled': False,
         'block_dim__contact_sort': False,
         'block_dim__convex_ccd': False,
+        'block_dim__discrete_free_gyro': False,
         'block_dim__eff_pcg': False,
         'block_dim__energy_vel_kinetic': False,
+        'block_dim__factor_LD_sparse_fused': False,
+        'block_dim__flex_fps': False,
         'block_dim__island_dsu': False,
         'block_dim__linesearch_iterative': False,
+        'block_dim__noslip_solve': False,
         'block_dim__nxn_broadphase': False,
         'block_dim__ray': False,
         'block_dim__render': False,
         'block_dim__segmented_sort': False,
         'block_dim__small_cholesky': False,
         'block_dim__solve_LD_sparse_fused': False,
-        'block_dim__solve_beta_accumulate': False,
         'block_dim__solve_init_search_cg': False,
         'block_dim__solve_search_update_cg': False,
+        'block_dim__update_constraint_qfrc_gradient_sparse_tiled': False,
         'block_dim__update_gradient_JTDAJ_dense': False,
         'block_dim__update_gradient_JTDAJ_sparse': False,
         'block_dim__update_gradient_cholesky': False,
         'block_dim__update_gradient_cholesky_blocked': False,
         'block_dim__update_gradient_grad': False,
+        'block_dim__warmstart_cost': False,
         'body_branch_start': False,
         'body_branches': False,
         'body_conaffinity': False,
@@ -1882,6 +1985,8 @@ _BATCH_DIM = {
         'body_tree': False,
         'body_treeid': False,
         'body_weldid': False,
+        'bvh_child': False,
+        'bvh_nodeid': False,
         'cam_bodyid': False,
         'cam_fovy': True,
         'cam_intrinsic': True,
@@ -1908,20 +2013,34 @@ _BATCH_DIM = {
         'dof_parentid': False,
         'dof_solimp': True,
         'dof_solref': True,
+        'dof_subtreenum': False,
         'dof_treeid': False,
-        'dof_tri_col': False,
-        'dof_tri_row': False,
         'efm0_L': False,
         'efm0_L_colind': False,
         'efm0_L_rowadr': False,
         'efm0_L_rownnz': False,
         'efm0_active': False,
         'efm0_dofid': False,
+        'efm_BT_adr': False,
+        'efm_BT_off': False,
+        'efm_BT_row': False,
         'efm_K_colind': False,
         'efm_K_rowadr': False,
         'efm_K_rownnz': False,
+        'efm_L_K_src': False,
+        'efm_L_M_src': False,
+        'efm_L_colind': False,
+        'efm_L_dofid': False,
+        'efm_L_rowadr': False,
+        'efm_L_rownnz': False,
+        'efm_all_covered_or_twist': False,
+        'efm_chol_active': False,
         'efm_con_max_dof': False,
+        'efm_con_stride': False,
         'efm_dofid': False,
+        'efm_general_csr': False,
+        'efm_max_chain': False,
+        'efm_prec_exact': False,
         'eq_active0': False,
         'eq_connect_adr': False,
         'eq_data': True,
@@ -1941,7 +2060,13 @@ _BATCH_DIM = {
         'flex_bend_interp_map': False,
         'flex_bending': False,
         'flex_bendingadr': False,
+        'flex_bvh_tree': False,
+        'flex_bvhadr': False,
+        'flex_bvhflexid': False,
+        'flex_bvhnum': False,
         'flex_cell_map': False,
+        'flex_celladr': False,
+        'flex_cellempty': False,
         'flex_cellnum': False,
         'flex_centered': False,
         'flex_conaffinity': False,
@@ -2009,8 +2134,8 @@ _BATCH_DIM = {
         'flex_simple': False,
         'flex_size': False,
         'flex_solimp': False,
-        'flex_solmix': False,
         'flex_solref': False,
+        'flex_stiff_possible': False,
         'flex_stiffness': False,
         'flex_stiffnessadr': False,
         'flex_vert': False,
@@ -2030,9 +2155,11 @@ _BATCH_DIM = {
         'flexedge_invweight0': False,
         'flexedge_length0': False,
         'flexedge_rigid': False,
+        'flexelem_weight0': False,
         'flexstrain_J_colind': False,
         'flexstrain_J_rowadr': False,
         'flexstrain_J_rownnz': False,
+        'flexvert_weight0': False,
         'flg_adhesion': False,
         'flg_surfacevel': False,
         'geom_aabb': True,
@@ -2057,7 +2184,6 @@ _BATCH_DIM = {
         'geom_rgba': True,
         'geom_size': True,
         'geom_solimp': True,
-        'geom_solmix': True,
         'geom_solref': True,
         'geom_surfacevel': True,
         'geom_type': False,
@@ -2066,12 +2192,14 @@ _BATCH_DIM = {
         'has_3d_flex': False,
         'has_actuator_dcmotor': False,
         'has_actuator_wrap': False,
+        'has_cylinder_geom': False,
         'has_efm_actuator': False,
         'has_ellipsoid_geom': False,
         'has_flex_edge_stiff_damp': False,
         'has_flex_passive': False,
         'has_flex_selfcollide': False,
         'has_flex_snh': False,
+        'has_flex_stiff': False,
         'has_fluid': False,
         'has_non_simple_flex': False,
         'has_plane_geom': False,
@@ -2141,8 +2269,10 @@ _BATCH_DIM = {
         'mat_texid': True,
         'mat_texrepeat': True,
         'mat_texuniform': True,
+        'max_efc_J_rownnz': False,
         'max_flex_dim': False,
         'max_ten_J_rownnz': False,
+        'max_wrap_chain': False,
         'mesh_face': False,
         'mesh_faceadr': False,
         'mesh_graph': False,
@@ -2178,10 +2308,15 @@ _BATCH_DIM = {
         'nactuator': False,
         'nbody': False,
         'nbranch': False,
+        'nbvh': False,
+        'nbvhdynamic': False,
+        'nbvhstatic': False,
         'ncam': False,
         'nefm0L': False,
         'nefm0dof': False,
+        'nefmBT': False,
         'nefmK': False,
+        'nefmL': False,
         'nefmdof': False,
         'neq': False,
         'neq_flexstrain': False,
@@ -2189,6 +2324,7 @@ _BATCH_DIM = {
         'nflex': False,
         'nflexbend_interp': False,
         'nflexbending': False,
+        'nflexcell': False,
         'nflexedge': False,
         'nflexelem': False,
         'nflexelemdata': False,
@@ -2256,6 +2392,7 @@ _BATCH_DIM = {
         'opt__deterministic': False,
         'opt__disableflags': False,
         'opt__enableflags': False,
+        'opt__fricmix': False,
         'opt__graph_conditional': False,
         'opt__gravity': True,
         'opt__impratio_invsqrt': True,
@@ -2272,6 +2409,7 @@ _BATCH_DIM = {
         'opt__sdf_initpoints': False,
         'opt__sdf_iterations': False,
         'opt__sleep_tolerance': True,
+        'opt__solmix': False,
         'opt__solver': False,
         'opt__timestep': True,
         'opt__tolerance': True,
@@ -2295,6 +2433,9 @@ _BATCH_DIM = {
         'qLD_all_updates': False,
         'qLD_block_adr': False,
         'qLD_block_total': False,
+        'qLD_fused_level_adr': False,
+        'qLD_fused_pair_adr': False,
+        'qLD_fused_pairs': False,
         'qLD_level_offsets': False,
         'qLD_updates': False,
         'qpos0': True,
@@ -2345,8 +2486,6 @@ _BATCH_DIM = {
         'ten_J_colind': False,
         'ten_J_rowadr': False,
         'ten_J_rownnz': False,
-        'ten_wrapadr_site': False,
-        'ten_wrapnum_site': False,
         'tendon_actfrclimited': False,
         'tendon_actfrcrange': True,
         'tendon_actuatorid': False,
@@ -2356,6 +2495,7 @@ _BATCH_DIM = {
         'tendon_dampingpoly': True,
         'tendon_frictionloss': True,
         'tendon_geom_adr': False,
+        'tendon_geom_wrapadr': False,
         'tendon_invweight0': True,
         'tendon_jnt_adr': False,
         'tendon_length0': True,
@@ -2380,13 +2520,16 @@ _BATCH_DIM = {
         'tree_dofnum': False,
         'tree_sleep_policy': False,
         'weld_tactile_id': False,
+        'wrap_chain_adr': False,
         'wrap_geom_adr': False,
+        'wrap_geom_lca': False,
         'wrap_jnt_adr': False,
         'wrap_objid': False,
-        'wrap_prm': False,
+        'wrap_prm': True,
         'wrap_pulley_scale': False,
         'wrap_site_adr': False,
         'wrap_site_pair_adr': False,
+        'wrap_site_pair_lca': False,
         'wrap_type': False,
     },
     'Option': {
@@ -2398,6 +2541,7 @@ _BATCH_DIM = {
         'deterministic': False,
         'disableflags': False,
         'enableflags': False,
+        'fricmix': False,
         'graph_conditional': False,
         'gravity': True,
         'impratio_invsqrt': True,
@@ -2414,6 +2558,7 @@ _BATCH_DIM = {
         'sdf_initpoints': False,
         'sdf_iterations': False,
         'sleep_tolerance': True,
+        'solmix': False,
         'solver': False,
         'timestep': True,
         'tolerance': True,

@@ -623,6 +623,7 @@ class mjCBody : public mjCBody_, private mjsBody {
   friend class mjCEquality;
   friend class mjCPair;
   friend class mjCModel;
+  friend class mjCTendon;
   friend class mjXReader;
   friend class mjXWriter;
   friend class mjXURDF;
@@ -772,6 +773,9 @@ class mjCBody : public mjCBody_, private mjsBody {
   void PointToLocal(void);
   void NameSpace_(const mjCModel* m, bool propagate = true);
   void CopyPlugin();
+  bool TreeListsUnindexed() const;
+  template <typename T>
+  void AppendTreeObject(std::vector<T*>& ml, const std::vector<T*>& bl, T* obj);
 
   // copy src list of elements into dst; set body, model and frame
   template <typename T>
@@ -862,6 +866,7 @@ class mjCJoint : public mjCJoint_, private mjsJoint {
   friend class mjCFlex;
   friend class mjCModel;
   friend class mjCSensor;
+  friend class mjCTendon;
   friend class mjXWriter;
   friend class mjXURDF;
 
@@ -949,6 +954,7 @@ class mjCGeom : public mjCGeom_, private mjsGeom {
   friend class mjCPair;
   friend class mjCBody;
   friend class mjCModel;
+  friend class mjCTendon;
   friend class mjCWrap;
   friend class mjXWriter;
   friend class mjXURDF;
@@ -1025,6 +1031,7 @@ class mjCSite : public mjCSite_, private mjsSite {
   friend class mjCDef;
   friend class mjCBody;
   friend class mjCModel;
+  friend class mjCTendon;
   friend class mjXWriter;
   friend class mjXURDF;
 
@@ -1290,6 +1297,11 @@ class mjCFlex : public mjCFlex_, private mjsFlex {
   int                  PlasticMode() const;
   int                  PlasticStretchNum() const;
 
+  // number of finite cells of an interpolated flex, 0 otherwise
+  int NumCells() const {
+    return interpolated ? spec.cellcount[0] * spec.cellcount[1] * spec.cellcount[2] : 0;
+  }
+
   // gauge of the lowest frame or body which contains the bodies of the vertices and nodes
   mjCGauge BodyGauge() const;
 
@@ -1461,6 +1473,7 @@ class mjCMesh : public mjCMesh_, private mjsMesh {
   const std::vector<float>&  UserTexcoord() const { return spec_texcoord_; }
   const std::vector<int>&    Face() const { return face_; }
   const std::vector<int>&    UserFace() const { return spec_face_; }
+  const std::vector<int>&    UserFaceTexcoord() const { return spec_facetexcoord_; }
   const std::vector<double>& Node() const { return node_; }
   const std::vector<double>& UserNode() const { return spec_node_; }
   std::vector<double>&       UserNode() { return spec_node_; }
@@ -2092,6 +2105,12 @@ class mjCTendon : public mjCTendon_, private mjsTendon {
 
   // scale the compiled copy by the gauge, or back
   void ApplyGauge(bool inverse = false);
+
+  // check the geom at path position i, which is in a chain of consecutive geoms
+  void CheckChainGeom(int i) const;
+
+  // check the spool at path position i
+  void CheckSpoolGeom(int i) const;
 };
 
 

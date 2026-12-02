@@ -163,7 +163,9 @@ MjVisualRgbaWrapper::MjWrapper()
       X(constraint),
       X(slidercrank),
       X(crankbroken),
-      X(frustum) {}
+      X(frustum),
+      X(bv),
+      X(bvactive) {}
 
 MjVisualRgbaWrapper::MjWrapper(raw::MjVisualRgba* ptr, py::handle owner)
     : WrapperBase(ptr, owner),
@@ -189,7 +191,9 @@ MjVisualRgbaWrapper::MjWrapper(raw::MjVisualRgba* ptr, py::handle owner)
       X(constraint),
       X(slidercrank),
       X(crankbroken),
-      X(frustum) {}
+      X(frustum),
+      X(bv),
+      X(bvactive) {}
 #undef X
 
 MjVisualRgbaWrapper::MjWrapper(const MjVisualRgbaWrapper& other)
@@ -568,7 +572,6 @@ MjContactWrapper::MjWrapper()
       X(solreffriction),
       X(solimp),
       X(surfacevel),
-      X(H),
       X(geom),
       X(flex),
       X(elem),
@@ -583,7 +586,6 @@ MjContactWrapper::MjWrapper(raw::MjContact* ptr, py::handle owner)
       X(solreffriction),
       X(solimp),
       X(surfacevel),
-      X(H),
       X(geom),
       X(flex),
       X(elem),
@@ -1142,10 +1144,18 @@ MjvCameraWrapper::MjWrapper(const MjvCameraWrapper& other)
 // ==================== MJVGLCAMERA ============================================
 #define X(var) var(InitPyArray(ptr_->var, owner_))
 MjvGLCameraWrapper::MjWrapper()
-    : WrapperBase(new raw::MjvGLCamera{}), X(pos), X(forward), X(up) {}
+    : WrapperBase(new raw::MjvGLCamera{}),
+      X(pos),
+      X(forward),
+      X(up),
+      X(distortion) {}
 
 MjvGLCameraWrapper::MjWrapper(raw::MjvGLCamera* ptr, py::handle owner)
-    : WrapperBase(ptr, owner), X(pos), X(forward), X(up) {}
+    : WrapperBase(ptr, owner),
+      X(pos),
+      X(forward),
+      X(up),
+      X(distortion) {}
 #undef X
 
 MjvGLCameraWrapper::MjWrapper(raw::MjvGLCamera&& other) : MjvGLCameraWrapper() {
@@ -1228,7 +1238,8 @@ MjvOptionWrapper::MjWrapper()
       X(actuatorgroup),
       X(flexgroup),
       X(skingroup),
-      X(flags) {}
+      X(flags),
+      X(offset) {}
 #undef X
 
 MjvOptionWrapper::MjWrapper(const MjvOptionWrapper& other)

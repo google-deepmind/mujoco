@@ -810,6 +810,92 @@ class SupportTest(parameterized.TestCase):
           atol=1e-5,
       )
 
+  def test_wrap_chain_degenerate_grad(self):
+    """Tests finite gradients of _sweep and _chain_tangent at zero inputs."""
+    # _sweep with a point coinciding with the center (arctan2(0, 0))
+    c = jp.array([0.3, -0.2])
+    other = jp.array([1.1, 0.5])
+    for a, b in ((c, other), (other, c), (c, c)):
+      val = support._sweep(c, a, b)
+      self.assertEqual(float(val), 0.0)
+      for g in jax.grad(support._sweep, argnums=(0, 1, 2))(c, a, b):
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # _chain_tangent with concentric circles (dif == [0, 0]): pinched opposite
+    # sides, same side with unequal radii, and same side with equal radii
+    def _tan_loss(ci, ri, cj, rj, oi, oj):
+      ti, tj, u = support._chain_tangent(ci, ri, oi, cj, rj, oj)
+      return jp.sum(ti) + jp.sum(tj) + jp.sum(u)
+
+    for ri, rj, oi, oj in (
+        (0.2, 0.3, 1.0, -1.0),
+        (0.2, 0.3, 1.0, 1.0),
+        (0.2, 0.2, 1.0, 1.0),
+    ):
+      grads = jax.grad(_tan_loss, argnums=(0, 1, 2, 3))(
+          c,
+          jp.array(ri),
+          c,
+          jp.array(rj),
+          jp.array(oi),
+          jp.array(oj),
+      )
+      for g in grads:
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # end-to-end wrap_chain with concentric pinched circles and endpoint at
+    # a circle center
+    def _chain_len(end, center, radius, side):
+      return support.wrap_chain(end, center, radius, side)[0]
+
+    end = jp.array([0.0, 0.0, 1.0, 0.0])
+    center = jp.array([[0.0, 0.0], [0.0, 0.0]])
+    radius = jp.array([0.2, 0.3])
+    side = jp.array([[0.0, 1.0], [0.0, -1.0]])
+    for g in jax.grad(_chain_len, argnums=(0, 1, 2, 3))(
+        end, center, radius, side
+    ):
+      self.assertTrue(np.all(np.isfinite(g)))
+
+  def test_wrap_spool_degenerate_grad(self):
+    """Tests finite gradients of spool wrap helpers at degenerate inputs."""
+    # _winding_angle with a zero vector (arctan2(0, 0))
+    z = jp.zeros(2)
+    v = jp.array([0.04, 0.0])
+    for p, q in ((z, v), (v, z), (z, z)):
+      self.assertEqual(float(support._winding_angle(p, q)), 0.0)
+      for g in jax.grad(support._winding_angle, argnums=(0, 1))(p, q):
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # wrap_spool_circle with fairlead or anchor on axis, and rad == 0
+    def _wsc_loss(d, wind, rad):
+      wlen, pnt = support.wrap_spool_circle(d, wind, rad)
+      return wlen + jp.sum(pnt)
+
+    for d, rad in (
+        (jp.array([0.04, 0.0, 0.0, 0.0]), jp.array(0.04)),
+        (jp.array([0.0, 0.0, 0.2, 0.0]), jp.array(0.04)),
+        (jp.array([0.04, 0.0, 0.0, 0.0]), jp.array(0.0)),
+        (jp.array([0.0, 0.0, 0.2, 0.0]), jp.array(0.0)),
+    ):
+      for g in jax.grad(_wsc_loss, argnums=(0, 1, 2))(d, jp.array(6.0), rad):
+        self.assertTrue(np.all(np.isfinite(g)))
+
+    # wrap_spool with fairlead on cylinder axis, positive and zero radius
+    def _ws_loss(x0, x1, xpos, xmat, size, wind):
+      wlen, p0, p1 = support.wrap_spool(x0, x1, xpos, xmat, size, wind)
+      return wlen + jp.sum(p0) + jp.sum(p1)
+
+    xpos = jp.array([0.1, -0.2, 0.3])
+    xmat = jp.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    x0 = xpos + xmat @ jp.array([0.04, 0.0, 0.0])
+    x1 = xpos + xmat @ jp.array([0.0, 0.0, 0.5])
+    for size in (jp.array(0.04), jp.array(0.0)):
+      for g in jax.grad(_ws_loss, argnums=(0, 1, 2, 3, 4, 5))(
+          x0, x1, xpos, xmat, size, jp.array(6.0)
+      ):
+        self.assertTrue(np.all(np.isfinite(g)))
+
 
 if __name__ == '__main__':
   absltest.main()

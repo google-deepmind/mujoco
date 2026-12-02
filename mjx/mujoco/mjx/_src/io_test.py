@@ -270,6 +270,36 @@ class ModelIOTest(parameterized.TestCase):
     mx = mjx.put_model(m)
     self.assertTrue(mx.opt.enableflags & EnableBit.IPC)
 
+  def test_spool_idler(self):
+    """A spool followed by idlers is supported."""
+    mx = mjx.put_model(
+        mujoco.MjModel.from_xml_string("""
+        <mujoco>
+        <worldbody>
+          <body>
+            <joint axis="0 1 0"/>
+            <geom name="drum" type="cylinder" size=".04 .03" zaxis="0 1 0"/>
+            <site name="anchor" pos="0 0 .04"/>
+          </body>
+          <geom name="idler" type="cylinder" size=".02 .02" pos=".15 0 .08" zaxis="0 1 0"/>
+          <site name="side" pos=".15 0 .11"/>
+          <site name="load" pos=".3 0 -.1"/>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="anchor"/>
+            <geom geom="drum" turns="2"/>
+            <geom geom="idler" sidesite="side"/>
+            <site site="load"/>
+          </spatial>
+        </tendon>
+        </mujoco>
+      """),
+        impl='jax',
+    )
+    self.assertEqual(mx.wrap_type[1], mujoco.mjtWrap.mjWRAP_SPOOL)
+    self.assertEqual(mx.wrap_type[2], mujoco.mjtWrap.mjWRAP_CYLINDER)
+
   def test_pgs_not_implemented(self):
     with self.assertRaises(NotImplementedError):
       mjx.put_model(
@@ -310,6 +340,36 @@ class ModelIOTest(parameterized.TestCase):
         </mujoco>"""),
           impl='jax',
       )
+
+  @parameterized.parameters('max', 'geometric', 'min')
+  def test_fricmix_backend_support(self, fricmix):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <option fricmix="{fricmix}"/>
+        <worldbody>
+          <geom size="0.1"/>
+        </worldbody>
+      </mujoco>""")
+    mx_jax = mjx.put_model(m, impl='jax')
+    self.assertEqual(mx_jax.opt.fricmix, m.opt.fricmix)
+    if mjxw.WARP_INSTALLED and mjx_io.has_cuda_gpu_device():
+      mx_warp = mjx.put_model(m, impl='warp')
+      self.assertEqual(mx_warp.opt.fricmix, m.opt.fricmix)
+
+  @parameterized.parameters('average', 'series')
+  def test_solmix_backend_support(self, solmix):
+    m = mujoco.MjModel.from_xml_string(f"""
+      <mujoco>
+        <option solmix="{solmix}"/>
+        <worldbody>
+          <geom size="0.1"/>
+        </worldbody>
+      </mujoco>""")
+    mx_jax = mjx.put_model(m, impl='jax')
+    self.assertEqual(mx_jax.opt.solmix, m.opt.solmix)
+    if mjxw.WARP_INSTALLED and mjx_io.has_cuda_gpu_device():
+      mx_warp = mjx.put_model(m, impl='warp')
+      self.assertEqual(mx_warp.opt.solmix, m.opt.solmix)
 
   def test_wrap_inside(self):
     m = test_util.load_test_file('tendon/wrap_sidesite.xml')

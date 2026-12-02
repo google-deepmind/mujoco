@@ -438,6 +438,473 @@ mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3],
 }
 
 
+
+//------------------------------ chain wrapping ----------------------------------------------------
+
+// planar chain: element 0 is the start point, or a start circle that the path leaves with a given
+// orientation, elements 1..m are the circles, element m+1 is the end point; the polyline passes
+// through the start point (or center), the sidesites projected onto their circles and the end point
+typedef struct {
+  int m;                 // number of circles
+  const mjtNum* end;     // endpoints (4)
+  const mjtNum* center;  // circle centers (2*m)
+  const mjtNum* radius;  // circle radii (m)
+  mjtNum* poly;          // polyline points (2*(m+2))
+  mjtNum* pre;           // prefix sums of polyline winding angles around each center (m*(m+2))
+  int* keep;             // 1 if the circle can be touched (m)
+  int* orient;           // local turn sign of the polyline at each sidesite (m)
+  mjtNum r0;             // radius of the start circle, 0 for a start point
+  int o0;                // orientation in which the path leaves the start circle
+  mjtNum* start;         // point where the path leaves the start circle (2, optional)
+} WrapChain;
+
+
+// center of chain element i
+static const mjtNum* chain_center(const WrapChain* c, int i) {
+  return i == 0 ? c->end : (i > c->m ? c->end+2 : c->center+2*(i-1));
+}
+
+
+// radius of chain element i, 0 for endpoints
+static mjtNum chain_radius(const WrapChain* c, int i) {
+  return i == 0 ? c->r0 : (i > c->m ? 0 : c->radius[i-1]);
+}
+
+
+// local orientation of chain element i, 0 for endpoints, that of the start circle for element 0
+static int chain_orient(const WrapChain* c, int i) {
+  return i == 0 ? c->o0 : (i > c->m ? 0 : c->orient[i-1]);
+}
+
+
+// signed angle swept by the segment a -> b around c, in (-pi, pi]
+static mjtNum sweep(const mjtNum c[2], const mjtNum a[2], const mjtNum b[2]) {
+  mjtNum p[2] = {a[0]-c[0], a[1]-c[1]};
+  mjtNum q[2] = {b[0]-c[0], b[1]-c[1]};
+  return winding_angle(p, q);
+}
+
+
+// winding angle of the polyline from element i to element j around the center of circle k
+static mjtNum chain_winding(const WrapChain* c, int k, int i, int j) {
+  const mjtNum* pre = c->pre + (k-1)*(c->m+2);
+  return pre[j] - pre[i];
+}
+
+
+// distance between 2D points
+static mjtNum dist2d(const mjtNum a[2], const mjtNum b[2]) {
+  return mju_sqrt((b[0]-a[0])*(b[0]-a[0]) + (b[1]-a[1])*(b[1]-a[1]));
+}
+
+
+// squared distance from point p to segment a-b
+static mjtNum seg_dist2(const mjtNum p[2], const mjtNum a[2], const mjtNum b[2]) {
+  mjtNum ab[2] = {b[0]-a[0], b[1]-a[1]};
+  mjtNum ap[2] = {p[0]-a[0], p[1]-a[1]};
+  mjtNum dd = ab[0]*ab[0] + ab[1]*ab[1];
+  mjtNum t = dd > 0 ? mju_clip((ap[0]*ab[0] + ap[1]*ab[1]) / dd, 0, 1) : 0;
+  mjtNum e[2] = {ap[0] - t*ab[0], ap[1] - t*ab[1]};
+  return e[0]*e[0] + e[1]*e[1];
+}
+
+
+// common tangent leaving element i with orientation oi and arriving at element j with orientation
+// oj (1: counterclockwise, -1: clockwise, ignored for endpoints): tangent points ti, tj and unit
+// direction u; overlapping circles on opposite sides are pinched at a common point
+static void chain_tangent(mjtNum ti[2], mjtNum tj[2], mjtNum u[2], const WrapChain* c,
+                          int i, int oi, int j, int oj) {
+  const mjtNum* ci = chain_center(c, i);
+  const mjtNum* cj = chain_center(c, j);
+  mjtNum ri = chain_radius(c, i), rj = chain_radius(c, j);
+  mjtNum dif[2] = {cj[0]-ci[0], cj[1]-ci[1]};
+  mjtNum dist = mju_sqrt(dif[0]*dif[0] + dif[1]*dif[1]);
+
+  // tangent line: dot(dif, w) = oi*ri - oj*rj, with w the right perpendicular of u
+  mjtNum rho = oi*ri - oj*rj;
+  mjtNum x = dist > mjMINVAL ? rho/dist : (rho < 0 ? -2 : 2);
+  mjtNum phi = mju_atan2(dif[1], dif[0]) + mju_asin(mju_clip(x, -1, 1));
+  u[0] = mju_cos(phi);
+  u[1] = mju_sin(phi);
+
+  // tangent points: the outward normal is o*w at both ends
+  ti[0] = ci[0] + oi*ri*u[1];
+  ti[1] = ci[1] - oi*ri*u[0];
+  tj[0] = cj[0] + oj*rj*u[1];
+  tj[1] = cj[1] - oj*rj*u[0];
+
+  // no cross tangent (overlapping circles, opposite sides): pinch at the radius-weighted point
+  if (mju_abs(x) >= 1 && oi*oj < 0 && ri > 0 && rj > 0) {
+    mjtNum rsum = ri + rj;
+    ti[0] = tj[0] = (rj*ci[0] + ri*cj[0]) / rsum;
+    ti[1] = tj[1] = (rj*ci[1] + ri*cj[1]) / rsum;
+  }
+}
+
+
+// check the straight piece from element i (point ti) to element j (point tj) against circle k: the
+// piece must clear k, and when closed onto the polyline points of i and j, it must have the same
+// winding angle around the center of k as the polyline (same homotopy class)
+static int chain_check(const WrapChain* c, int k, int i, const mjtNum ti[2],
+                       int j, const mjtNum tj[2]) {
+  const mjtNum* ck = chain_center(c, k);
+  mjtNum rk = c->radius[k-1];
+  if (seg_dist2(ck, ti, tj) < rk*rk) {
+    return 0;
+  }
+  mjtNum w = sweep(ck, c->poly+2*i, ti) + sweep(ck, ti, tj) + sweep(ck, tj, c->poly+2*j);
+  return mju_abs(w - chain_winding(c, k, i, j)) < mjPI;
+}
+
+
+// check a straight piece against the touchable circles other than its ends: all, or between them
+static int chain_valid(const WrapChain* c, int i, const mjtNum ti[2], int j, const mjtNum tj[2],
+                       int all) {
+  for (int k=1; k <= c->m; k++) {
+    if (!c->keep[k-1] || k == i || k == j || (!all && (k < i || k > j))) {
+      continue;
+    }
+    if (!chain_check(c, k, i, ti, j, tj)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
+// signed arc angle on circle a, entered from element h and left towards element b: the winding
+// angle of the polyline from h to b around the center of a, minus that of the rest of the path
+// closed onto the polyline (tangent pieces h -> a and a -> b, arcs on h and b)
+static mjtNum chain_angle(const WrapChain* c, int h, const mjtNum th[2], const mjtNum tin[2],
+                          int a, const mjtNum tout[2], const mjtNum tb[2], int b) {
+  const mjtNum* ca = chain_center(c, a);
+  mjtNum rest = sweep(ca, c->poly+2*h, th) + sweep(ca, th, tin) +
+                sweep(ca, tout, tb) + sweep(ca, tb, c->poly+2*b);
+  return chain_winding(c, a, h, b) - rest;
+}
+
+
+// 1 if circle k is lifted off by the tangent from element i to element j, local orientations
+static int chain_lifted(const WrapChain* c, int k, int i, int j) {
+  mjtNum ti[2], tj[2], u[2];
+  chain_tangent(ti, tj, u, c, i, chain_orient(c, i), j, chain_orient(c, j));
+  return chain_check(c, k, i, ti, j, tj);
+}
+
+
+// two-chain funnel over the touchable circles with local orientations: the circles on each side of
+// the path form a chain beyond the apex; each element is pushed once and popped or passed by the
+// apex at most once; returns the number of path elements, written to elem
+static int chain_funnel(int* elem, int* left, int* right, const WrapChain* c) {
+  int npath = 0, nleft = 0, nright = 0, hleft = 0, hright = 0;
+  elem[npath++] = 0;
+
+  // add elements, the end point to the left chain
+  for (int v=1; v <= c->m+1; v++) {
+    if (v <= c->m && !c->keep[v-1]) {
+      continue;
+    }
+    int ccw = chain_orient(c, v) >= 0;
+    int* same = ccw ? left : right;
+    int* other = ccw ? right : left;
+    int* nsame = ccw ? &nleft : &nright;
+    int* hsame = ccw ? &hleft : &hright;
+    int* nother = ccw ? &nright : &nleft;
+    int* hother = ccw ? &hright : &hleft;
+
+    // pop the own chain while its tail is lifted off
+    while (*nsame > *hsame) {
+      int prev = *nsame - *hsame > 1 ? same[*nsame-2] : elem[npath-1];
+      if (!chain_lifted(c, same[*nsame-1], prev, v)) {
+        break;
+      }
+      (*nsame)--;
+    }
+
+    // own chain emptied: advance the apex along the other chain while its head is touched
+    if (*nsame == *hsame) {
+      while (*nother > *hother && !chain_lifted(c, other[*hother], elem[npath-1], v)) {
+        elem[npath++] = other[(*hother)++];
+      }
+    }
+
+    // push
+    same[(*nsame)++] = v;
+  }
+
+  // path: apex chain followed by the left chain, which ends with the end point
+  for (int q=hleft; q < nleft; q++) {
+    elem[npath++] = left[q];
+  }
+  return npath;
+}
+
+
+// shortest path through the DAG of valid tangent pieces between the nodes start, (circle,
+// orientation) for both orientations of each touchable circle, and end, with arc angles that agree
+// with their orientations; returns the number of path elements (0 if none), written to elem, ori
+static int chain_dp(int* elem, int* ori, const WrapChain* c, int all,
+                    mjtNum* scratch, int* iscratch) {
+  int m = c->m;
+
+  // nodes
+  int n = 0;
+  int* nelem = iscratch;
+  int* nori = iscratch + 2*m+2;
+  nelem[n] = 0;
+  nori[n++] = c->o0;
+  for (int k=1; k <= m; k++) {
+    if (c->keep[k-1]) {
+      nelem[n] = k;
+      nori[n++] = 1;
+      nelem[n] = k;
+      nori[n++] = -1;
+    }
+  }
+  nelem[n] = m+1;
+  nori[n++] = 0;
+
+  // tangent pieces and their validity
+  int* valid = nori + 2*m+2;
+  int* arg = valid + n*n;
+  mjtNum* tan = scratch;
+  mjtNum* best = scratch + 4*n*n;
+  for (int a=0; a < n; a++) {
+    for (int b=0; b < n; b++) {
+      int ab = a*n + b;
+      best[ab] = mjMAXVAL;
+      arg[ab] = -1;
+      valid[ab] = 0;
+      if (nelem[a] < nelem[b]) {
+        mjtNum u[2];
+        chain_tangent(tan+4*ab, tan+4*ab+2, u, c, nelem[a], nori[a], nelem[b], nori[b]);
+        valid[ab] = chain_valid(c, nelem[a], tan+4*ab, nelem[b], tan+4*ab+2, all);
+      }
+    }
+  }
+
+  // first piece from the start point
+  for (int b=1; b < n; b++) {
+    if (valid[b]) {
+      best[b] = dist2d(tan+4*b, tan+4*b+2);
+    }
+  }
+
+  // shortest path ending with piece a -> b, over the previous element h
+  for (int a=1; a < n-1; a++) {
+    mjtNum ra = chain_radius(c, nelem[a]);
+    for (int b=a+1; b < n; b++) {
+      int ab = a*n + b;
+      if (!valid[ab]) {
+        continue;
+      }
+      mjtNum len = dist2d(tan+4*ab, tan+4*ab+2);
+      for (int h=0; h < a; h++) {
+        int ha = h*n + a;
+        if (nelem[h] >= nelem[a] || best[ha] >= mjMAXVAL) {
+          continue;
+        }
+        mjtNum alpha = chain_angle(c, nelem[h], tan+4*ha, tan+4*ha+2,
+                                   nelem[a], tan+4*ab, tan+4*ab+2, nelem[b]);
+        if (nori[a]*alpha < -mjMINVAL) {
+          continue;
+        }
+        mjtNum cand = best[ha] + ra*mju_abs(alpha) + len;
+        if (cand < best[ab]) {
+          best[ab] = cand;
+          arg[ab] = h;
+        }
+      }
+    }
+  }
+
+  // shortest last piece
+  int last = -1;
+  mjtNum bestlen = mjMAXVAL;
+  for (int a=0; a < n-1; a++) {
+    if (best[a*n+n-1] < bestlen) {
+      bestlen = best[a*n+n-1];
+      last = a;
+    }
+  }
+  if (last < 0) {
+    return 0;
+  }
+
+  // backtrack, reverse
+  int npath = 0;
+  elem[npath] = m+1;
+  ori[npath++] = 0;
+  for (int a=last, b=n-1; a >= 0;) {
+    elem[npath] = nelem[a];
+    ori[npath++] = nori[a];
+    int h = arg[a*n+b];
+    b = a;
+    a = h;
+  }
+  for (int q=0; q < npath/2; q++) {
+    int tmp = elem[q];
+    elem[q] = elem[npath-1-q];
+    elem[npath-1-q] = tmp;
+    tmp = ori[q];
+    ori[q] = ori[npath-1-q];
+    ori[npath-1-q] = tmp;
+  }
+  return npath;
+}
+
+
+// tangent points, arc angles and segment directions of the path through npath elements with
+// orientations ori; returns the length, sets consistent to 1 if every arc angle agrees with its
+// orientation and every piece is valid against all touchable circles
+static mjtNum chain_path(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir, int* consistent,
+                         const WrapChain* c, const int* elem, const int* ori, int npath) {
+  if (c->m) {
+    mju_zero(pnt, 4*c->m);
+    mju_zero(angle, c->m);
+    for (int k=0; k < c->m; k++) {
+      active[k] = 0;
+    }
+  }
+
+  mjtNum len = 0, prev[4] = {0};
+  *consistent = 1;
+  for (int q=0; q < npath-1; q++) {
+    // straight piece
+    mjtNum cur[4];
+    chain_tangent(cur, cur+2, dir+2*q, c, elem[q], ori[q], elem[q+1], ori[q+1]);
+    len += dist2d(cur, cur+2);
+    if (q == 0 && c->start) {
+      mju_copy(c->start, cur, 2);
+    }
+    if (*consistent && !chain_valid(c, elem[q], cur, elem[q+1], cur+2, 1)) {
+      *consistent = 0;
+    }
+
+    // arc on the circle where the piece starts
+    if (q > 0) {
+      int a = elem[q];
+      mjtNum alpha = chain_angle(c, elem[q-1], prev, prev+2, a, cur, cur+2, elem[q+1]);
+      if (ori[q]*alpha < -mjMINVAL) {
+        *consistent = 0;
+      }
+      len += c->radius[a-1] * mju_abs(alpha);
+      angle[a-1] = alpha;
+      active[a-1] = 1;
+      mju_copy(pnt+4*(a-1), prev+2, 2);
+      mju_copy(pnt+4*(a-1)+2, cur, 2);
+    }
+    mju_copy(prev, cur, 4);
+  }
+
+  return len;
+}
+
+
+// planar wrap over a chain of circles, see mju_wrapChain; the start is a circle of radius r0 with
+// center end[0..1] that the path leaves with orientation o0 at the point written to start, or a
+// point if r0 is 0; the polyline through the side sites starts at poly0, or at end[0..1] if NULL
+static mjtNum wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
+                        const mjtNum end[4], int m, const mjtNum* center, const mjtNum* radius,
+                        const mjtNum* side, mjtNum r0, int o0, mjtNum start[2],
+                        const mjtNum poly0[2], mjtNum* scratch, int* iscratch) {
+  WrapChain c = {m, end, center, radius, scratch, scratch + 2*(m+2), iscratch, iscratch + m,
+                 r0, r0 > 0 ? o0 : 0, start};
+  mjtNum* dpscratch = c.pre + m*(m+2);
+  int* elem = iscratch + 2*m;
+  int* ori = elem + m+2;
+  int* left = ori + m+2;
+  int* right = left + m+2;
+  int* dpiscratch = right + m+2;
+
+  // polyline: endpoints, sidesites projected onto their circles (direction only)
+  mju_copy(c.poly, poly0 ? poly0 : end, 2);
+  mju_copy(c.poly+2*(m+1), end+2, 2);
+  for (int k=0; k < m; k++) {
+    mjtNum dif[2] = {side[2*k]-center[2*k], side[2*k+1]-center[2*k+1]};
+    mju_normalize(dif, 2);
+    c.poly[2*k+2] = center[2*k] + radius[k]*dif[0];
+    c.poly[2*k+3] = center[2*k+1] + radius[k]*dif[1];
+  }
+
+  // prefix windings, local turn signs
+  for (int k=0; k < m; k++) {
+    mjtNum* pre = c.pre + k*(m+2);
+    pre[0] = 0;
+    for (int q=0; q < m+1; q++) {
+      pre[q+1] = pre[q] + sweep(center+2*k, c.poly+2*q, c.poly+2*q+2);
+    }
+    c.orient[k] = pre[k+2] - pre[k] > 0 ? 1 : -1;
+  }
+
+  // touchable circles: positive radius, no endpoint inside, not contained in another circle
+  for (int k=0; k < m; k++) {
+    const mjtNum* ck = center+2*k;
+    mjtNum rk = radius[k];
+    c.keep[k] = rk >= mjMINVAL &&
+                dist2d(end, ck) >= rk &&
+                dist2d(end+2, ck) >= rk;
+    for (int j=0; j < m && c.keep[k]; j++) {
+      if (j != k && dist2d(ck, center+2*j) + rk <= radius[j] && (rk < radius[j] || j < k)) {
+        c.keep[k] = 0;
+      }
+    }
+  }
+
+  // funnel with local orientations, verified
+  int consistent;
+  int npath = chain_funnel(elem, left, right, &c);
+  for (int q=0; q < npath; q++) {
+    ori[q] = chain_orient(&c, elem[q]);
+  }
+  mjtNum len = chain_path(pnt, angle, active, dir, &consistent, &c, elem, ori, npath);
+  if (consistent) {
+    return len;
+  }
+
+  // fallback: shortest valid path, checked against all circles or only those it passes
+  for (int all=1; all >= 0; all--) {
+    npath = chain_dp(elem, ori, &c, all, dpscratch, dpiscratch);
+    if (npath) {
+      return chain_path(pnt, angle, active, dir, &consistent, &c, elem, ori, npath);
+    }
+  }
+
+  // no valid path (out-of-order geodesic or overlapping circles): touch all circles
+  npath = 0;
+  elem[npath++] = 0;
+  for (int k=1; k <= m; k++) {
+    if (c.keep[k-1]) {
+      elem[npath++] = k;
+    }
+  }
+  elem[npath++] = m+1;
+  for (int q=0; q < npath; q++) {
+    ori[q] = chain_orient(&c, elem[q]);
+  }
+  return chain_path(pnt, angle, active, dir, &consistent, &c, elem, ori, npath);
+}
+
+
+// planar wrap over a chain of circles, see header
+mjtNum mju_wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
+                     const mjtNum end[4], int m, const mjtNum* center, const mjtNum* radius,
+                     const mjtNum* side, mjtNum* scratch, int* iscratch) {
+  return wrapChain(pnt, angle, active, dir, end, m, center, radius, side, 0, 0, NULL, NULL,
+                   scratch, iscratch);
+}
+
+
+// planar wrap over a chain of circles that starts on a circle, see header
+mjtNum mju_wrapChainCircle(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir, mjtNum start[2],
+                           const mjtNum end[4], const mjtNum center0[2], mjtNum r0, int o0, int m,
+                           const mjtNum* center, const mjtNum* radius, const mjtNum* side,
+                           mjtNum* scratch, int* iscratch) {
+  return wrapChain(pnt, angle, active, dir, end, m, center, radius, side, r0, o0, start, center0,
+                   scratch, iscratch);
+}
+
+
 //------------------------------ misc geometry -----------------------------------------------------
 
 // all 3 semi-axes of a geom
@@ -649,30 +1116,12 @@ void mju_evalBasisArray(mjtNum* basis, const mjtNum x[3], int order) {
 //   returns: number of nodes per cell (order+1)^3
 int mju_cellLookup(const mjtNum coord[3], const int cellnum[3], int order, int cell,
                    mjtNum local[3], int* nodeindices) {
-  int cx = cellnum[0], cy = cellnum[1], cz = cellnum[2];
+  int cy = cellnum[1], cz = cellnum[2];
 
-  // find containing cell
-  int ci = (int)mju_floor(coord[0] * cx);
-  int cj = (int)mju_floor(coord[1] * cy);
-  int ck = (int)mju_floor(coord[2] * cz);
-  ci = mjMIN(ci, cx - 1); ci = mjMAX(ci, 0);
-  cj = mjMIN(cj, cy - 1); cj = mjMAX(cj, 0);
-  ck = mjMIN(ck, cz - 1); ck = mjMAX(ck, 0);
-
-  // if precomputed cell differs from natural cell, redirect and extrapolate within [-0.02, 1.02]
-  if (cell >= 0 && cell != ci * cy * cz + cj * cz + ck) {
-    ck = cell % cz;
-    cj = (cell / cz) % cy;
-    ci = cell / (cy * cz);
-    const mjtNum kMaxExtrap = 0.02;  // must match kSliverMargin in user_flexcomp.cc
-    local[0] = mju_clip(coord[0] * cx - ci, -kMaxExtrap, 1 + kMaxExtrap);
-    local[1] = mju_clip(coord[1] * cy - cj, -kMaxExtrap, 1 + kMaxExtrap);
-    local[2] = mju_clip(coord[2] * cz - ck, -kMaxExtrap, 1 + kMaxExtrap);
-  } else {
-    local[0] = mju_clip(coord[0] * cx - ci, 0, 1);
-    local[1] = mju_clip(coord[1] * cy - cj, 0, 1);
-    local[2] = mju_clip(coord[2] * cz - ck, 0, 1);
-  }
+  // find containing cell and local coordinates
+  int ijk[3];
+  mju_flexCellLocal(ijk, local, coord, cellnum, cell);
+  int ci = ijk[0], cj = ijk[1], ck = ijk[2];
 
   // build node indices for this cell
   if (nodeindices) {
@@ -698,6 +1147,44 @@ int mju_cellLookup(const mjtNum coord[3], const int cellnum[3], int order, int c
 
   int npc = (order + 1) * (order + 1) * (order + 1);
   return npc;
+}
+
+
+// active cell of a point at [0,1]^3 parametric coordinates coord: its (clamped) natural cell if
+// that cell is not empty, otherwise the nearest non-empty cell (distance to the cell box in cell
+// units, first minimum in cell order); cellempty can be NULL (no empty cells)
+int mju_flexActiveCell(const mjtNum coord[3], const int cellnum[3], const mjtBool* cellempty) {
+  int cx = cellnum[0], cy = cellnum[1], cz = cellnum[2];
+  int ci = mjMAX(0, mjMIN(cx - 1, (int)mju_floor(coord[0] * cx)));
+  int cj = mjMAX(0, mjMIN(cy - 1, (int)mju_floor(coord[1] * cy)));
+  int ck = mjMAX(0, mjMIN(cz - 1, (int)mju_floor(coord[2] * cz)));
+  int cell = ci*cy*cz + cj*cz + ck;
+  if (!cellempty || !cellempty[cell]) {
+    return cell;
+  }
+
+  // nearest non-empty cell
+  mjtNum u[3] = {coord[0] * cx, coord[1] * cy, coord[2] * cz};
+  mjtNum best = mjMAXVAL;
+  for (int i=0; i < cx; i++) {
+    mjtNum dx = u[0] - mju_clip(u[0], i, i + 1);
+    for (int j=0; j < cy; j++) {
+      mjtNum dy = u[1] - mju_clip(u[1], j, j + 1);
+      for (int k=0; k < cz; k++) {
+        int c = i*cy*cz + j*cz + k;
+        if (cellempty[c]) {
+          continue;
+        }
+        mjtNum dz = u[2] - mju_clip(u[2], k, k + 1);
+        mjtNum dist2 = dx*dx + dy*dy + dz*dz;
+        if (dist2 < best) {
+          best = dist2;
+          cell = c;
+        }
+      }
+    }
+  }
+  return cell;
 }
 
 

@@ -114,8 +114,9 @@ inline constexpr int geomtype_sz = 9;
 inline constexpr mjMap projection_map[] = {
   {"perspective",   mjPROJ_PERSPECTIVE},
   {"orthographic",  mjPROJ_ORTHOGRAPHIC},
+  {"fisheye",       mjPROJ_FISHEYE},
 };
-inline constexpr int projection_sz = 2;
+inline constexpr int projection_sz = 3;
 
 // enum camlight
 inline constexpr mjMap camlight_map[] = {
@@ -182,6 +183,13 @@ inline constexpr mjMap solver_map[] = {
   {"Newton",  mjSOL_NEWTON},
 };
 inline constexpr int solver_sz = 3;
+
+// enum solmix
+inline constexpr mjMap solmix_map[] = {
+  {"average",  mjSOLMIX_AVERAGE},
+  {"series",   mjSOLMIX_SERIES},
+};
+inline constexpr int solmix_sz = 2;
 
 // enum equality
 inline constexpr mjMap equality_map[] = {
@@ -479,6 +487,14 @@ inline constexpr mjMap flexself_map[] = {
   {"auto",    mjFLEXSELF_AUTO},
 };
 inline constexpr int flexself_sz = 5;
+
+// enum fricmix
+inline constexpr mjMap fricmix_map[] = {
+  {"max",        mjFRICMIX_MAX},
+  {"geometric",  mjFRICMIX_GEOMETRIC},
+  {"min",        mjFRICMIX_MIN},
+};
+inline constexpr int fricmix_sz = 3;
 
 // enum elastic2d
 inline constexpr mjMap elastic2d_map[] = {

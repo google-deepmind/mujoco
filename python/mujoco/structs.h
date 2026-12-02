@@ -648,7 +648,6 @@ class MjWrapper<raw::MjContact> : public WrapperBase<raw::MjContact> {
   X(solreffriction);
   X(solimp);
   X(surfacevel);
-  X(H);
   X(geom);
   X(flex);
   X(elem);
@@ -824,6 +823,7 @@ class MjWrapper<raw::MjvGLCamera> : public WrapperBase<raw::MjvGLCamera> {
   X(pos);
   X(forward);
   X(up);
+  X(distortion);
   #undef X
 };
 
@@ -909,6 +909,7 @@ class MjWrapper<raw::MjvOption> : public WrapperBase<raw::MjvOption> {
   X(flexgroup);
   X(skingroup);
   X(flags);
+  X(offset);
   #undef X
 };
 

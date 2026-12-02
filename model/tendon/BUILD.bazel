@@ -1,0 +1,10 @@
+# Description:
+#   Tendon examples: a winch whose rope winds around a drum, an elbow driven over idlers.
+
+licenses(["notice"])
+
+filegroup(
+    name = "tendon",
+    srcs = glob(["**/*.xml"]),
+    visibility = ["//:visibility"],
+)

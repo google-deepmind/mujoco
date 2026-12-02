@@ -38,8 +38,6 @@ if(NOT pxr_FOUND)
 endif()
 
 if(WIN32)
-  add_compile_definitions(NOMINMAX)
-
   # Link pure-C++ USD libraries against CPython's version-independent
   # python3.lib forwarder (PEP 384) and suppress pyconfig.h's auto-linked
   # python3XX.lib so bundled USD DLLs load under any Python 3.11+ interpreter.

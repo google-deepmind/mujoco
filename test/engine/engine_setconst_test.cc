@@ -178,9 +178,10 @@ std::map<std::string, Access> SetConstAccess(const mjModel* m, mjData* d) {
 // which adds a mark may need another model here
 std::vector<std::string> SetConstModels() {
   std::vector<std::string> models;
-  for (const char* xml : {"flex/bag.xml", "flex/mechanisms/cantilever.xml",
-                          "flex/mechanisms/dipper.xml", "flex/poncho.xml",
-                          "slider_crank/slider_crank.xml"}) {
+  for (const char* xml :
+       {"flex/bag.xml", "flex/mechanisms/cantilever.xml",
+        "flex/mechanisms/dipper.xml", "flex/poncho.xml",
+        "slider_crank/slider_crank.xml", "tendon/winch.xml"}) {
     models.push_back(GetModelPath(xml));
   }
   for (const char* xml :
@@ -1717,6 +1718,132 @@ TEST_F(SetConstTest, SetLengthRangeMultiOutputActuator) {
     EXPECT_MJTNUM_EQ(m->actuator_lengthrange[i], orient_lr[i]);
   }
   EXPECT_LT(m->actuator_lengthrange[2 * 3], m->actuator_lengthrange[2 * 3 + 1]);
+}
+
+TEST_F(SetConstTest, FlexContactWeights) {
+  // 1D non-uniform chain (lengths 0.1 and 0.3), 2D non-uniform mesh (areas 0.01
+  // and 0.03), and 3D 3x3x3 grid (26 boundary vertices + 1 interior vertex,
+  // 32 boundary tets + 8 interior tets).
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="f1d" type="direct" dim="1" mass="1"
+                point="0 0 0  0.1 0 0  0.4 0 0"
+                element="0 1  1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="f2d" type="direct" dim="2" mass="1"
+                point="0 0 1  0.1 0 1  0.4 0 1  0 0.2 1"
+                element="0 1 3  1 2 3">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="f3d" type="grid" dim="3" count="3 3 3"
+                spacing="0.1 0.1 0.1" mass="1" pos="0 0 2">
+        <contact selfcollide="none" activelayers="2"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // 1D: segment lengths 0.1 and 0.3 -> elem weights {0.25, 0.75},
+  // vertex weights {0.125, 0.5, 0.375}.
+  int v1 = m->flex_vertadr[0], e1 = m->flex_elemadr[0];
+  EXPECT_NEAR(m->flexelem_weight0[e1 + 0], 0.25, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexelem_weight0[e1 + 1], 0.75, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 0], 0.125, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 1], 0.5, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 2], 0.375, MjTol(1e-12, 1e-6));
+
+  // 2D: triangle areas 0.01 and 0.03 -> elem weights {0.25, 0.75},
+  // vertex weights {1/12, 1/3, 1/4, 1/3}.
+  int v2 = m->flex_vertadr[1], e2 = m->flex_elemadr[1];
+  EXPECT_NEAR(m->flexelem_weight0[e2 + 0], 0.25, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexelem_weight0[e2 + 1], 0.75, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v2 + 0], 1.0 / 12.0, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v2 + 1], 1.0 / 3.0, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v2 + 2], 0.25, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v2 + 3], 1.0 / 3.0, MjTol(1e-12, 1e-6));
+
+  // 3D: boundary vertices and elemlayer==0 tets each sum to 1; interior vertex
+  // and elemlayer>0 tets get positive volume fallback weights.
+  int v3 = m->flex_vertadr[2], nv3 = m->flex_vertnum[2];
+  int e3 = m->flex_elemadr[2], ne3 = m->flex_elemnum[2];
+  std::vector<bool> on_shell(nv3, false);
+  const int* shell = m->flex_shell + m->flex_shelldataadr[2];
+  for (int s = 0; s < m->flex_shellnum[2]; s++) {
+    on_shell[shell[3 * s + 0]] = true;
+    on_shell[shell[3 * s + 1]] = true;
+    on_shell[shell[3 * s + 2]] = true;
+  }
+  mjtNum sum_bvert = 0;
+  int n_interior_vert = 0;
+  for (int v = 0; v < nv3; v++) {
+    mjtNum w = m->flexvert_weight0[v3 + v];
+    EXPECT_GT(w, 0);
+    if (on_shell[v]) {
+      sum_bvert += w;
+    } else {
+      n_interior_vert++;
+    }
+  }
+  EXPECT_EQ(n_interior_vert, 1);
+  EXPECT_NEAR(sum_bvert, 1.0, MjTol(1e-12, 1e-5));
+
+  mjtNum sum_belem = 0;
+  int n_interior_elem = 0;
+  for (int e = 0; e < ne3; e++) {
+    mjtNum w = m->flexelem_weight0[e3 + e];
+    EXPECT_GT(w, 0);
+    if (m->flex_elemlayer[e3 + e] == 0) {
+      sum_belem += w;
+    } else {
+      n_interior_elem++;
+    }
+  }
+  EXPECT_GT(n_interior_elem, 0);
+  EXPECT_NEAR(sum_belem, 1.0, MjTol(1e-12, 1e-5));
+
+  // Moving vertex 2 of f1d from x=0.4 to x=0.2 via body_pos and rerunning
+  // mj_setConst must recompute equal segment weights {0.5, 0.5}.
+  int b_last = m->flex_vertbodyid[v1 + 2];
+  m->body_pos[3 * b_last + 0] = 0.2;
+  mj_setConst(m.get(), d.get());
+  EXPECT_NEAR(m->flexelem_weight0[e1 + 0], 0.5, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexelem_weight0[e1 + 1], 0.5, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 0], 0.25, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 1], 0.5, MjTol(1e-12, 1e-6));
+  EXPECT_NEAR(m->flexvert_weight0[v1 + 2], 0.25, MjTol(1e-12, 1e-6));
+
+  // 3D fan mesh where every shell triangle shares vertex 0 (exercises sorted
+  // shell-face binary search): 4 tets around central axis (0, 1) forming a
+  // square bipyramid. All 4 tets are identical so each gets elem weight 0.25.
+  static constexpr char fan_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="fan" type="direct" dim="3" mass="1"
+                point="0 0 0  0 0 1  1 0 0  0 1 0  -1 0 0  0 -1 0"
+                element="0 1 2 3  0 1 3 4  0 1 4 5  0 1 5 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr mf = LoadModelFromString(fan_xml, error, sizeof(error));
+  ASSERT_THAT(mf.get(), NotNull()) << error;
+  ASSERT_EQ(mf->flex_elemnum[0], 4);
+  for (int e = 0; e < 4; e++) {
+    EXPECT_NEAR(mf->flexelem_weight0[e], 0.25, MjTol(1e-12, 1e-6));
+  }
+  mjtNum sum_v = 0;
+  for (int v = 0; v < mf->flex_vertnum[0]; v++) {
+    EXPECT_GT(mf->flexvert_weight0[v], 0);
+    sum_v += mf->flexvert_weight0[v];
+  }
+  EXPECT_NEAR(sum_v, 1.0, MjTol(1e-12, 1e-6));
 }
 
 }  // namespace

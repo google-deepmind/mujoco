@@ -17,6 +17,7 @@
 
 #include <vector>
 
+#include <mujoco/mjexport.h>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "render/filament/support/mjrf_ptr.h"
@@ -27,14 +28,17 @@ namespace mujoco {
 // Manages Light entities in an mjrfScene for an mjModel.
 class ModelLights {
  public:
-  ModelLights(mjrfScene* scene, ModelResources* model_resources);
-  ~ModelLights();
+  MJRFAPI ModelLights(mjrfScene* scene, ModelResources* model_resources);
+  MJRFAPI ~ModelLights();
 
   // Updates the state of the lights in the scene.
-  void Update(const mjData* data = nullptr);
+  MJRFAPI void Update(const mjData* data = nullptr);
+
+  // Sets the visualization options for lights, applied on the next Update().
+  MJRFAPI void SetOptions(const mjvOption& opt);
 
   // Returns the light with the given index in the mjModel.
-  mjrfLight* GetLight(int index);
+  MJRFAPI mjrfLight* GetLight(int index);
 
   // Returns the intensity the headlight should be given, in lux. The headlight
   // is a render request option rather than a scene light, so callers pass this
@@ -54,18 +58,19 @@ class ModelLights {
 
   mjrfScene* scene_ = nullptr;
   ModelResources* model_resources_ = nullptr;
+  mjvOption vopts_;
 
   UniquePtr<mjrfLight> fallback_ibl_{nullptr, nullptr};
-  UniquePtr<mjrfLight> fallback_directional_{nullptr, nullptr};
   UniquePtr<mjrfTexture> fallback_ibl_texture_{nullptr, nullptr};
   std::vector<UniquePtr<mjrfLight>> lights_;
   int shadowsize_ = 0;
   int shadow_map_size_ = 0;
-  float fallback_head_light_intensity_ = 40'000.f;
+  float fallback_head_light_intensity_ = 150'000.f;
   float headlight_intensity_ = 0.f;
-  float fallback_scene_light_intensity_ = 80'000.f;
+  float fallback_scene_light_intensity_ = 120'000.f;
   float fallback_intensity_ = 0.f;
-  float fallback_environment_light_intensity_ = 5'000.f;
+  float fallback_environment_light_intensity_ = 30'000.f;
+  float fallback_environment_light_diffuse_scale_ = 0.2f;
 };
 
 }  // namespace mujoco

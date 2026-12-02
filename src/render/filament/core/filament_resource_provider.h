@@ -12,25 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef MUJOCO_SRC_RENDER_FILAMENT_CORE_TYPES_H_
-#define MUJOCO_SRC_RENDER_FILAMENT_CORE_TYPES_H_
+#ifndef MUJOCO_SRC_RENDER_FILAMENT_CORE_FILAMENT_RESOURCE_PROVIDER_H_
+#define MUJOCO_SRC_RENDER_FILAMENT_CORE_FILAMENT_RESOURCE_PROVIDER_H_
 
-#if defined(__cplusplus)
-extern "C" {
-#endif
+namespace mujoco {
 
-// These types are only forward declared in the API. We define them concretely
-// here to allow us to use them in the core classes.
-struct mjrfContext_ {};
-struct mjrfTexture_ {};
-struct mjrfMesh_ {};
-struct mjrfScene_ {};
-struct mjrfLight_ {};
-struct mjrfRenderable_ {};
-struct mjrfRenderTarget_ {};
+// Registers the default "filament:" mjpResourceProvider if none is registered.
+void RegisterFilamentResourceProvider();
 
-#if defined(__cplusplus)
-}  // extern "C"
-#endif
+}  // namespace mujoco
 
-#endif  // MUJOCO_SRC_RENDER_FILAMENT_CORE_TYPES_H_
+#endif  // MUJOCO_SRC_RENDER_FILAMENT_CORE_FILAMENT_RESOURCE_PROVIDER_H_

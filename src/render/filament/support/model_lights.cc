@@ -43,12 +43,15 @@ static UniquePtr<mjrfTexture> CreateFallbackIndirectLightTexture(
   mjResource* resource =
       mju_openResource("", filename.c_str(), nullptr, nullptr, 0);
   if (!resource) {
-    mju_error("Failed to open resource: %s", filename.c_str());
+    mju_warning("Failed to open resource: %s", filename.c_str());
+    return {nullptr, nullptr};
   }
   const void* bytes = nullptr;
   const int nbytes = mju_readResource(resource, &bytes);
   if (bytes == nullptr || nbytes <= 0) {
-    mju_error("Failed to read resource: %s", filename.c_str());
+    mju_warning("Failed to read resource: %s", filename.c_str());
+    mju_closeResource(resource);
+    return {nullptr, nullptr};
   }
 
   mjrfTextureConfig config;
@@ -60,6 +63,10 @@ static UniquePtr<mjrfTexture> CreateFallbackIndirectLightTexture(
   config.color_space = mjCOLORSPACE_AUTO;
 
   auto texture = CreateTexture(ctx, config);
+  if (!texture) {
+    mju_closeResource(resource);
+    return texture;
+  }
 
   mjrfTextureData payload;
   mjrf_defaultTextureData(&payload);
@@ -100,6 +107,7 @@ static void SetLightColorAndIntensity(mjrfLight* light, const mjModel* model,
 
 ModelLights::ModelLights(mjrfScene* scene, ModelResources* model_resources)
     : scene_(scene), model_resources_(model_resources) {
+  mjv_defaultOption(&vopts_);
   const mjModel* model = model_resources->GetModel();
   shadowsize_ = model->vis.quality.shadowsize;
   fallback_head_light_intensity_ =
@@ -111,22 +119,23 @@ ModelLights::ModelLights(mjrfScene* scene, ModelResources* model_resources)
   fallback_environment_light_intensity_ =
       ReadElement(model, "filament.fallback.environment_light_intensity",
                   fallback_environment_light_intensity_);
+  fallback_environment_light_diffuse_scale_ =
+      ReadElement(model, "filament.fallback.environment_light_diffuse_scale",
+                  fallback_environment_light_diffuse_scale_);
   Prepare();
 }
 
 ModelLights::~ModelLights() {
   for (auto& iter : lights_) {
-    mjrf_removeSceneLight(scene_, iter.get());
+    if (iter) {
+      mjrf_removeSceneLight(scene_, iter.get());
+    }
   }
   lights_.clear();
   if (fallback_ibl_) {
     mjrf_removeSceneLight(scene_, fallback_ibl_.get());
   }
   fallback_ibl_.reset();
-  if (fallback_directional_) {
-    mjrf_removeSceneLight(scene_, fallback_directional_.get());
-  }
-  fallback_directional_.reset();
 }
 
 void ModelLights::Prepare() {
@@ -141,12 +150,9 @@ void ModelLights::Prepare() {
   shadow_map_size_ = default_shadow_map_size;
 
   bool has_image_based_light = false;
-  bool has_directional_light = false;
   float total_light_intensity = 0.0f;
   for (int i = 0; i < model->nlight; ++i) {
     total_light_intensity += model->light_intensity[i];
-    has_directional_light |= model->light_type[i] == mjLIGHT_DIRECTIONAL;
-
     if (model->light_type[i] == mjLIGHT_IMAGE) {
       mjrfLightParams params;
       mjrf_defaultLightParams(&params);
@@ -154,7 +160,9 @@ void ModelLights::Prepare() {
       params.texture = model_resources_->GetTexture(model->light_texid[i]);
       params.intensity = model->light_intensity[i];
       auto light_obj = CreateLight(ctx, params);
-      mjrf_addSceneLight(scene_, light_obj.get());
+      if (light_obj) {
+        mjrf_addSceneLight(scene_, light_obj.get());
+      }
       lights_.emplace_back(std::move(light_obj));
       has_image_based_light = true;
     } else {
@@ -175,26 +183,11 @@ void ModelLights::Prepare() {
       }
 
       auto light_obj = CreateLight(ctx, params);
-      mjrf_addSceneLight(scene_, light_obj.get());
+      if (light_obj) {
+        mjrf_addSceneLight(scene_, light_obj.get());
+      }
       lights_.emplace_back(std::move(light_obj));
     }
-  }
-
-  // Workaround for an upstream filament bug, present since 1.74.0
-  // (https://github.com/google/filament/issues/10249): under the non-PCF
-  // shadow types (VSM/DPCF/PCSS), a scene where a punctual (spot/point) light
-  // casts shadows renders fully black unless a directional light is also
-  // present. Mere presence suffices: zero intensity, shadows off. Keep
-  // filament's directional slot occupied with an invisible light whenever the
-  // model has no directional light.
-  if (!has_directional_light) {
-    mjrfLightParams params;
-    mjrf_defaultLightParams(&params);
-    params.type = mjLIGHT_DIRECTIONAL;
-    params.cast_shadow = 0;
-    params.intensity = 0.0f;
-    fallback_directional_ = CreateLight(ctx, params);
-    mjrf_addSceneLight(scene_, fallback_directional_.get());
   }
 
   if (!has_image_based_light && total_light_intensity > 0.0f) {
@@ -205,7 +198,9 @@ void ModelLights::Prepare() {
     params.type = mjLIGHT_IMAGE;
     params.intensity = 10.0f;
     fallback_ibl_ = CreateLight(ctx, params);
-    mjrf_addSceneLight(scene_, fallback_ibl_.get());
+    if (fallback_ibl_) {
+      mjrf_addSceneLight(scene_, fallback_ibl_.get());
+    }
   }
 
   // There are no "physical" lights in the scene which means we're likely
@@ -220,8 +215,11 @@ void ModelLights::Prepare() {
     params.type = mjLIGHT_IMAGE;
     params.texture = fallback_ibl_texture_.get();
     params.intensity = fallback_environment_light_intensity_;
+    params.image_diffuse_scale = fallback_environment_light_diffuse_scale_;
     fallback_ibl_ = CreateLight(ctx, params);
-    mjrf_addSceneLight(scene_, fallback_ibl_.get());
+    if (fallback_ibl_) {
+      mjrf_addSceneLight(scene_, fallback_ibl_.get());
+    }
 
     // The headlight is a render request option, not a scene light; publish its
     // intensity for the renderer to pass along.
@@ -248,9 +246,15 @@ void ModelLights::UpdateShadowMapSize() {
     shadowsize_ = model->vis.quality.shadowsize;
     shadow_map_size_ = std::min(shadowsize_, 2048);
     for (auto& light : lights_) {
-      mjrf_setLightShadowMapSize(light.get(), shadow_map_size_);
+      if (light) {
+        mjrf_setLightShadowMapSize(light.get(), shadow_map_size_);
+      }
     }
   }
+}
+
+void ModelLights::SetOptions(const mjvOption& opt) {
+  vopts_ = opt;
 }
 
 void ModelLights::Update(const mjData* data) {
@@ -264,9 +268,13 @@ void ModelLights::Update(const mjData* data) {
     total_light_intensity += model->light_intensity[i];
   }
 
+  const float3 offset = ReadFloat3(vopts_.offset);
   for (int i = 0; i < model->nlight; ++i) {
     mjrfLight* light = lights_[i].get();
-    const float3 pos = ReadFloat3(data->light_xpos, i);
+    if (!light) {
+      continue;
+    }
+    const float3 pos = ReadFloat3(data->light_xpos, i) + offset;
     const float3 dir = ReadFloat3(data->light_xdir, i);
     mjrf_setLightPose(light, pos.v, dir.v);
 

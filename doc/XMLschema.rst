@@ -104,6 +104,12 @@
          .. grid-item::
             :ref:`actuatorgroupdisable<option-actuatorgroupdisable>`
 
+         .. grid-item::
+            :ref:`fricmix<option-fricmix>`
+
+         .. grid-item::
+            :ref:`solmix<option-solmix>`
+
 
       .. dropdown:: :ref:`flag<option-flag>` :octicon:`dot`
 
@@ -409,6 +415,9 @@
 
             .. grid-item::
                :ref:`face<asset-mesh-face>`
+
+            .. grid-item::
+               :ref:`facetexcoord<asset-mesh-facetexcoord>`
 
             .. grid-item::
                :ref:`refpos<asset-mesh-refpos>`
@@ -921,9 +930,6 @@
                :ref:`shellinertia<body-geom-shellinertia>`
 
             .. grid-item::
-               :ref:`solmix<body-geom-solmix>`
-
-            .. grid-item::
                :ref:`solref<body-geom-solref>`
 
             .. grid-item::
@@ -1147,6 +1153,9 @@
 
             .. grid-item::
                :ref:`sensorsize<body-camera-sensorsize>`
+
+            .. grid-item::
+               :ref:`distortion<body-camera-distortion>`
 
             .. grid-item::
                :ref:`user<body-camera-user>`
@@ -1410,9 +1419,6 @@
                   :ref:`friction<flexcomp-contact-friction>`
 
                .. grid-item::
-                  :ref:`solmix<flexcomp-contact-solmix>`
-
-               .. grid-item::
                   :ref:`solref<flexcomp-contact-solref>`
 
                .. grid-item::
@@ -1552,9 +1558,6 @@
 
                .. grid-item::
                   :ref:`friction<flex-contact-friction>`
-
-               .. grid-item::
-                  :ref:`solmix<flex-contact-solmix>`
 
                .. grid-item::
                   :ref:`solref<flex-contact-solref>`
@@ -2023,6 +2026,9 @@
 
                .. grid-item::
                   :ref:`sidesite<spatial-geom-sidesite>`
+
+               .. grid-item::
+                  :ref:`turns<spatial-geom-turns>`
 
 
          .. dropdown:: :ref:`pulley<spatial-pulley>` |*|
@@ -4661,6 +4667,12 @@
             .. grid-item::
                :ref:`body2<sensor-distance-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-distance-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-distance-site2>`
+
 
       .. dropdown:: :ref:`normal<sensor-normal>` |*|
 
@@ -4703,6 +4715,12 @@
             .. grid-item::
                :ref:`body2<sensor-normal-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-normal-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-normal-site2>`
+
 
       .. dropdown:: :ref:`fromto<sensor-fromto>` |*|
 
@@ -4744,6 +4762,12 @@
 
             .. grid-item::
                :ref:`body2<sensor-fromto-body2>`
+
+            .. grid-item::
+               :ref:`site1<sensor-fromto-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-fromto-site2>`
 
 
       .. dropdown:: :ref:`contact<sensor-contact>` |*|
@@ -5556,9 +5580,6 @@
                :ref:`shellinertia<default-geom-shellinertia>`
 
             .. grid-item::
-               :ref:`solmix<default-geom-solmix>`
-
-            .. grid-item::
                :ref:`solref<default-geom-solref>`
 
             .. grid-item::
@@ -5725,6 +5746,9 @@
 
             .. grid-item::
                :ref:`sensorsize<default-camera-sensorsize>`
+
+            .. grid-item::
+               :ref:`distortion<default-camera-distortion>`
 
             .. grid-item::
                :ref:`user<default-camera-user>`

@@ -24,9 +24,8 @@
 #include "engine/engine_collision_driver.h"
 #include "engine/engine_collision_gjk.h"
 #include "engine/engine_collision_primitive.h"
-#include "engine/engine_core_util.h"
 #include "engine/engine_crossplatform.h"
-#include "engine/engine_memory.h"
+#include "engine/engine_inline.h"
 #include "engine/engine_memory.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
@@ -34,17 +33,10 @@
 #include "engine/engine_util_sparse.h"
 #include "engine/engine_util_spatial.h"
 
-#ifdef mjUSEPLATFORMSIMD
-  #if defined(__AVX__) && !defined(mjUSESINGLE)
-    #define mjUSEAVX
-    #include "immintrin.h"
-  #endif
-#endif
-
 //-------------------------- Constants -------------------------------------------------------------
 
- #define mjVERSION 4000001
-#define mjVERSIONSTRING "4.0.1"
+ #define mjVERSION 4001001
+#define mjVERSIONSTRING "4.1.1"
 
 // names of disable flags
 const char* mjDISABLESTRING[mjNDISABLE] = {
@@ -459,58 +451,37 @@ void mj_addM(const mjModel* m, mjData* d, mjtNum* dst,
 void mj_applyFT(const mjModel* m, mjData* d,
                 const mjtNum force[3], const mjtNum torque[3],
                 const mjtNum point[3], int body, mjtNum* qfrc_target) {
-  int nv = m->nv;
-
-  // allocate local variables
-  mj_markStack(d);
-  mjtNum* jacp = force ? mjSTACKALLOC(d, 3*nv, mjtNum) : NULL;
-  mjtNum* jacr = torque ? mjSTACKALLOC(d, 3*nv, mjtNum) : NULL;
-  mjtNum* qforce = mjSTACKALLOC(d, nv, mjtNum);
-
   // make sure body is in range
   if (body < 0 || body >= m->nbody) {
     mjERROR("invalid body %d", body);
+    return;
   }
 
-  // sparse case
-  if (mj_isSparse(m)) {
-    // construct chain and sparse Jacobians
-    int* chain = mjSTACKALLOC(d, nv, int);
-    int NV = mj_bodyChain(m, body, chain);
-    mj_jacSparse(m, d, jacp, jacr, point, body, NV, chain, /*flg_skipcommon=*/0);
+  // body_weldid is the nearest ancestor with DOFs (or world/mocap), so
+  // body_dofnum[b] == 0 means there are no ancestor DOFs
+  int b = m->body_weldid[body];
+  if (!m->nv || (!force && !torque) || m->body_dofnum[b] == 0) {
+    return;
+  }
 
-    // compute J'*f and accumulate
+  mjtNum offset[3];
+  if (force) {
+    mji_sub3(offset, point, d->subtree_com + 3*m->body_rootid[body]);
+  }
+
+  // backward pass over ancestor DOFs (matches mj_jac + mju_mulMatTVec)
+  for (int da=m->body_dofadr[b]+m->body_dofnum[b]-1; da >= 0; da=m->dof_parentid[da]) {
+    const mjtNum* cdof = d->cdof + 6*da;
     if (force) {
-      mju_mulMatTVec(qforce, jacp, force, 3, NV);
-      for (int i=0; i < NV; i++) {
-        qfrc_target[chain[i]] += qforce[i];
-      }
+      mjtNum jacp[3];
+      mji_cross(jacp, cdof, offset);
+      mji_addTo3(jacp, cdof+3);
+      qfrc_target[da] += mju_dot3(jacp, force);
     }
     if (torque) {
-      mju_mulMatTVec(qforce, jacr, torque, 3, NV);
-      for (int i=0; i < NV; i++) {
-        qfrc_target[chain[i]] += qforce[i];
-      }
+      qfrc_target[da] += mju_dot3(cdof, torque);
     }
   }
-
-  // dense case
-  else {
-    // compute Jacobians
-    mj_jac(m, d, jacp, jacr, point, body);
-
-    // compute J'*f and accumulate
-    if (force) {
-      mju_mulMatTVec(qforce, jacp, force, 3, nv);
-      mju_addTo(qfrc_target, qforce, nv);
-    }
-    if (torque) {
-      mju_mulMatTVec(qforce, jacr, torque, 3, nv);
-      mju_addTo(qfrc_target, qforce, nv);
-    }
-  }
-
-  mj_freeStack(d);
 }
 
 
@@ -536,9 +507,9 @@ void mj_xfrcAccumulate(const mjModel* m, mjData* d, mjtNum* qfrc) {
 
 //-------------------------- miscellaneous ---------------------------------------------------------
 
-// returns the smallest distance between two geoms (using nativeccd)
-static mjtNum mj_geomDistanceCCD(const mjModel* m, mjData* d, int g1, int g2,
-                                 mjtNum distmax, mjtNum fromto[6]) {
+// returns the smallest distance between two CCD objects (using nativeccd)
+static mjtNum ccdDistance(const mjModel* m, mjData* d, mjCCDObj* obj1,
+                          mjCCDObj* obj2, mjtNum distmax, mjtNum fromto[6]) {
   mj_markStack(d);
   mjCCDConfig config;
   mjCCDStatus status;
@@ -549,14 +520,10 @@ static mjtNum mj_geomDistanceCCD(const mjModel* m, mjData* d, int g1, int g2,
   config.npolygonmax = 0;
   config.nmeshdegmax = 0;
   config.max_contacts = 1;        // want contacts
-  config.dist_cutoff = distmax;   // want geom distances
+  config.dist_cutoff = distmax;   // want distances
   config.buffer = mj_stackAllocByte(d, mjc_ccdSize(0, 0, config.max_iterations), sizeof(mjtNum));
 
-  mjCCDObj obj1, obj2;
-  mjc_initCCDObj(&obj1, m, d, g1, 0);
-  mjc_initCCDObj(&obj2, m, d, g2, 0);
-
-  mjtNum dist = mjc_ccd(&config, &status, &obj1, &obj2);
+  mjtNum dist = mjc_ccd(&config, &status, obj1, obj2);
   mj_freeStack(d);
 
   // witness points are only computed if dist <= distmax
@@ -594,7 +561,10 @@ mjtNum mj_geomDistance(const mjModel* m, mjData* d, int geom1, int geom2, mjtNum
   // use nativeccd if flag is enabled
   if (!mjDISABLED(mjDSBL_NATIVECCD)) {
     if (func == mjc_Convex || func == mjc_BoxBox) {
-      return mj_geomDistanceCCD(m, d, geom1, geom2, distmax, fromto);
+      mjCCDObj obj1, obj2;
+      mjc_initCCDObj(&obj1, m, d, geom1, 0);
+      mjc_initCCDObj(&obj2, m, d, geom2, 0);
+      return ccdDistance(m, d, &obj1, &obj2, distmax, fromto);
     }
   }
 
@@ -619,6 +589,77 @@ mjtNum mj_geomDistance(const mjModel* m, mjData* d, int geom1, int geom2, mjtNum
   }
 
   return dist;
+}
+
+
+// returns the smallest distance between a plane geom and a site
+static mjtNum planeSiteDistance(const mjModel* m, mjData* d, int plane_id,
+                                int site_id, int flip, mjtNum distmax,
+                                mjtNum fromto[6]) {
+  mjCCDObj site_obj;
+  mjc_initCCDObjSite(&site_obj, m, d, site_id, 0);
+
+  const mjtNum* pmat = d->geom_xmat + 9*plane_id;
+  const mjtNum* ppos = d->geom_xpos + 3*plane_id;
+  mjtNum normal[3] = {pmat[2], pmat[5], pmat[8]};
+  mjtNum neg_normal[3] = {-normal[0], -normal[1], -normal[2]};
+
+  mjtNum pt_site[3];
+  site_obj.support(pt_site, &site_obj, neg_normal);
+
+  mjtNum diff[3];
+  mju_sub3(diff, pt_site, ppos);
+  mjtNum dist = mju_dot3(diff, normal);
+  if (dist >= distmax) {
+    return distmax;
+  }
+
+  if (fromto) {
+    mjtNum pt_plane[3];
+    mju_addScl3(pt_plane, pt_site, normal, -dist);
+    if (flip) {
+      mju_copy3(fromto, pt_site);
+      mju_copy3(fromto+3, pt_plane);
+    } else {
+      mju_copy3(fromto, pt_plane);
+      mju_copy3(fromto+3, pt_site);
+    }
+  }
+  return dist;
+}
+
+
+// returns the smallest distance between two objects (geom or site)
+mjtNum mj_objectDistance(const mjModel* m, mjData* d, mjtObj type1, int id1,
+                         mjtObj type2, int id2, mjtNum distmax,
+                         mjtNum fromto[6]) {
+  if (fromto) mju_zero(fromto, 6);
+
+  if (type1 == mjOBJ_GEOM && type2 == mjOBJ_GEOM) {
+    return mj_geomDistance(m, d, id1, id2, distmax, fromto);
+  }
+
+  // plane geom vs site: use site support function along -plane_normal
+  if (type1 == mjOBJ_GEOM && m->geom_type[id1] == mjGEOM_PLANE) {
+    return planeSiteDistance(m, d, id1, id2, /*flip=*/0, distmax, fromto);
+  }
+  if (type2 == mjOBJ_GEOM && m->geom_type[id2] == mjGEOM_PLANE) {
+    return planeSiteDistance(m, d, id2, id1, /*flip=*/1, distmax, fromto);
+  }
+
+  mjCCDObj obj1, obj2;
+  if (type1 == mjOBJ_SITE) {
+    mjc_initCCDObjSite(&obj1, m, d, id1, 0);
+  } else {
+    mjc_initCCDObj(&obj1, m, d, id1, 0);
+  }
+  if (type2 == mjOBJ_SITE) {
+    mjc_initCCDObjSite(&obj2, m, d, id2, 0);
+  } else {
+    mjc_initCCDObj(&obj2, m, d, id2, 0);
+  }
+
+  return ccdDistance(m, d, &obj1, &obj2, distmax, fromto);
 }
 
 
@@ -929,6 +970,7 @@ void mju_camIntrinsics(const mjModel* m, int camid,
 
   switch (projection) {
   case mjPROJ_PERSPECTIVE:
+  case mjPROJ_FISHEYE:
     if (sensorsize[0] && sensorsize[1]) {
       // intrinsic-based perspective camera
       *fx = intrinsic[0] / sensorsize[0] * width;

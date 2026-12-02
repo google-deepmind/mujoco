@@ -100,6 +100,7 @@ class mjCModel_ : public mjsElement {
   mjtSize nefmCvert;       // number of sparse metric factor ordering slots
   mjtSize nflexelemedge;   // number of element edges in all flexes
   mjtSize nflexshelldata;  // number of shell fragment vertex ids in all flexes
+  mjtSize nflexcell;       // number of finite cells in all interpolated flexes
   mjtSize nflextexcoord;   // number of vertex texture coordinates in all flexes
   mjtSize nJfe;            // number of non-zeros in sparse flex edge constraint Jacobian
   mjtSize nmeshvert;       // number of vertices in all meshes
@@ -173,7 +174,9 @@ class mjCModel : public mjCModel_, private mjSpec {
   friend class mjCFrame;
   friend class mjCJoint;
   friend class mjCEquality;
+  friend class mjCPair;
   friend class mjCMesh;
+  friend class mjCPair;
   friend class mjCSkin;
   friend class mjCSite;
   friend class mjCTendon;
@@ -457,7 +460,9 @@ class mjCModel : public mjCModel_, private mjSpec {
   void CopyObjects(mjModel*);           // copy objects outside kinematic tree
   void CopyTree(mjModel*);              // copy objects inside kinematic tree
   void FinalizeSimple(mjModel* m);      // finalize simple bodies/dofs including tendon information
-  void CopyPlugins(mjModel*);           // copy plugin data
+  static mjtByte SimpleBodyLevel(
+      const mjCBody* pb);                 // classify candidate simple body by its joints
+  void CopyPlugins(mjModel*);             // copy plugin data
   int  CountTendonDofs(const mjModel* m,  // compute number of dofs for a given tendon
                        int            id);
   int  CountNJmom(const mjModel* m);  // compute number of non-zeros in actuator_moment matrix

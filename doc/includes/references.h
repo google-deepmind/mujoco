@@ -49,7 +49,6 @@ typedef struct mjContact_ {        // result of collision detection functions
 
   // internal storage used by solver
   mjtNum  mu;                      // friction of regularized cone, set by mj_makeConstraint
-  mjtNum  H[36];                   // cone Hessian, set by mj_constraintUpdate
 
   // contact descriptors set by mj_collideXXX
   int     dim;                     // contact space dimensionality: 1, 3, 4 or 6
@@ -128,6 +127,7 @@ typedef struct mjData_ {
   int     efm_active;        // effective metric M+K: 0 off, 1 on, 2 on with general flex CSR
   int     nefmK;             // number of non-zeros in effective-stiffness CSR
   int     nefmcon;           // packed length of the contact rank-1 rows
+  int     nefmconK;          // size of efm_conK (packed aggregated contact CSR)
   int     nefmT;             // number of tendons with terms in the metric
   int     nefmA;             // number of actuators with terms in the metric
   int     nefmdof;           // number of covered vertex triples in the effective metric
@@ -236,7 +236,7 @@ typedef struct mjData_ {
   mjtNum*  bvh_aabb_dyn;       // global bounding box (center, size)             (nbvhdynamic x 6)
 
   // AL contact state carried across steps (flag ipc, not in mjtState)
-  mjtNum*  flexvert_lambda;    // flex contact multiplier                        (nflexvert x 1)
+  mjtNum*  flexvert_lambda;    // weighted sum of flex contact multipliers       (nflexvert x 1)
   int*     flexvert_conage;    // flex contact age: <0 loaded, >0 steps since    (nflexvert x 1)
 
   // computed by mj_fwdPosition/mj_tendon
@@ -423,6 +423,7 @@ typedef struct mjData_ {
   int*    efm_dofid;         // block k -> dof address of its vertex triple      (nefmdof x 1)
   int*    efm_con_ind;       // contact rows, packed [nnz, conid, colind...]     (nefmcon x 1)
   mjtNum* efm_con_val;       // contact rows, packed [scale, force, val...]      (nefmcon x 1)
+  mjtNum* efm_conK;          // packed aggregated contact lower-triangle CSR     (nefmconK x 1)
   mjtNum* efm_L;             // packed Cholesky factor of M+K or island lists    (nefmL x 1)
 
   //-------------------- arena-allocated: POSITION, VELOCITY, CONTROL/ACCELERATION dependent
@@ -503,6 +504,10 @@ typedef struct mjOption_ {        // physics options
   // sdf collision settings
   int sdf_initpoints;             // number of starting points for gradient descent
   int sdf_iterations;             // max number of iterations for gradient descent
+
+  // contact mixing settings
+  int fricmix;                    // friction mixing rule for contact pairs (mjtFricMix)
+  int solmix;                     // solver parameter mixing rule for contact pairs (mjtSolMix)
 } mjOption;
 typedef struct mjVisual_ {        // visualization options
   struct {                        // global parameters
@@ -645,6 +650,7 @@ typedef struct mjModel_ {
   mjtSize nefmCvert;              // number of sparse metric factor ordering slots
   mjtSize nflexelemedge;          // number of element edge ids in all flexes
   mjtSize nflexshelldata;         // number of shell fragment vertex ids in all flexes
+  mjtSize nflexcell;              // number of finite cells in all interpolated flexes
   mjtSize nflextexcoord;          // number of vertices with texture coordinates
   mjtSize nJfe;                   // number of non-zeros in sparse flexedge Jacobian matrix
   mjtSize nmesh;                  // number of meshes
@@ -838,7 +844,6 @@ typedef struct mjModel_ {
   int*      geom_plugin;          // plugin instance id; -1: not in use       (ngeom x 1)
   mjtByte*  geom_sameframe;       // same frame as body (mjtSameframe)        (ngeom x 1)
   mjtBool*  geom_castshadow;      // does geom cast shadows                   (ngeom x 1)
-  mjtNum*   geom_solmix;          // mixing coef for solref/imp in geom pair  (ngeom x 1)
   mjtNum*   geom_solref;          // constraint solver reference: contact     (ngeom x mjNREF)
   mjtNum*   geom_solimp;          // constraint solver impedance: contact     (ngeom x mjNIMP)
   mjtNum*   geom_size;            // geom-specific size parameters            (ngeom x 3)
@@ -884,6 +889,7 @@ typedef struct mjModel_ {
   int*      cam_output;           // output types (mjtCamOut bit flags)       (ncam x 1)
   float*    cam_sensorsize;       // sensor size: length [width, height]      (ncam x 2)
   float*    cam_intrinsic;        // [focal length; principal point]          (ncam x 4)
+  float*    cam_distortion;       // lens distortion coefficients             (ncam x mjNDISTCOEF)
   mjtNum*   cam_user;             // user data                                (ncam x nuser_cam)
 
   // lights
@@ -915,7 +921,6 @@ typedef struct mjModel_ {
   int*      flex_conaffinity;     // flex contact affinity                    (nflex x 1)
   int*      flex_condim;          // contact dimensionality (1, 3, 4, 6)      (nflex x 1)
   int*      flex_priority;        // flex contact priority                    (nflex x 1)
-  mjtNum*   flex_solmix;          // mix coef for solref/imp in contact pair  (nflex x 1)
   mjtNum*   flex_solref;          // constraint solver reference: contact     (nflex x mjNREF)
   mjtNum*   flex_solimp;          // constraint solver impedance: contact     (nflex x mjNIMP)
   mjtNum*   flex_friction;        // friction for (slide, spin, roll)         (nflex x 3)
@@ -931,6 +936,7 @@ typedef struct mjModel_ {
   int*      flex_group;           // group for visibility                     (nflex x 1)
   int*      flex_interp;          // interpolation (0: vertex, 1: nodes)      (nflex x 1)
   int*      flex_cellnum;         // finite cell num per dimension            (nflex x 3)
+  int*      flex_celladr;         // first cell address; -1: not interpolated (nflex x 1)
   int*      flex_nodeadr;         // first node address                       (nflex x 1)
   int*      flex_nodenum;         // number of nodes                          (nflex x 1)
   int*      flex_vertadr;         // first vertex address                     (nflex x 1)
@@ -951,6 +957,7 @@ typedef struct mjModel_ {
   int*      flex_nodebodyid;      // node body ids                            (nflexnode x 1)
   int*      flex_vertbodyid;      // vertex body ids                          (nflexvert x 1)
   int*      flex_vertcell;        // finite cell index for vertex; -1: none   (nflexvert x 1)
+  mjtBool*  flex_cellempty;       // is finite cell empty (pruned)            (nflexcell x 1)
   int*      flex_edge;            // edge vertex ids (2 per edge)             (nflexedge x 2)
   int*      flex_edgeflap;        // adjacent vertex ids (dim=2 only)         (nflexedge x 2)
   int*      flex_elem;            // element vertex ids (dim+1 per elem)      (nflexelemdata x 1)
@@ -964,6 +971,8 @@ typedef struct mjModel_ {
   mjtNum*   flex_node0;           // Cartesian node positions in qpos0        (nflexnode x 3)
   mjtNum*   flexedge_length0;     // edge lengths in qpos0                    (nflexedge x 1)
   mjtNum*   flexedge_invweight0;  // edge inv. weight in qpos0                (nflexedge x 1)
+  mjtNum*   flexvert_weight0;     // vertex contact quadrature weights        (nflexvert x 1)
+  mjtNum*   flexelem_weight0;     // element contact quadrature weights       (nflexelem x 1)
   mjtNum*   flex_radius;          // radius around primitive element          (nflex x 1)
   mjtNum*   flex_size;            // vertex bounding box half sizes in qpos0  (nflex x 3)
   mjtNum*   flex_stiffness;       // finite element stiffness matrix          (nflexstiffness x 1)
@@ -1147,7 +1156,7 @@ typedef struct mjModel_ {
   // list of all wrap objects in tendon paths
   int*      wrap_type;            // wrap object type (mjtWrap)               (nwrap x 1)
   int*      wrap_objid;           // object id: geom, site, joint             (nwrap x 1)
-  mjtNum*   wrap_prm;             // divisor, joint coef, or site id          (nwrap x 1)
+  mjtNum*   wrap_prm;             // divisor, coef, site id, winding          (nwrap x 1)
 
   // actuators
   int*      actuator_trntype;     // transmission type (mjtTrn)               (nactuator x 1)
@@ -1572,14 +1581,14 @@ typedef struct mjrfLight_ mjrfLight;
 typedef struct mjrfRenderable_ mjrfRenderable;
 typedef struct mjrfRenderTarget_ mjrfRenderTarget;
 typedef enum mjrGraphicsApi_ {
-  mjGRAPHICS_API_DEFAULT = 0,   // default (platform-dependent)
-  mjGRAPHICS_API_OPENGL,        // desktop, mobile (GLES), web (WebGL)
-  mjGRAPHICS_API_VULKAN,        // vulkan
+  mjGRAPHICS_API_DEFAULT = 0,     // default (platform-dependent)
+  mjGRAPHICS_API_OPENGL,          // desktop, mobile (GLES), web (WebGL)
+  mjGRAPHICS_API_VULKAN,          // vulkan
 } mjrGraphicsApi;
 typedef struct mjrfContextConfig_ {
-  int graphics_api;                  // rendering graphics API [mjrGraphicsApi]
-  mjtBool software_rendering;        // force backend to use software rendering
-  void* native_window;               // platform-dependent window handle (or nullptr for windowless)
+  int graphics_api;               // rendering graphics API [mjrGraphicsApi]
+  mjtBool software_rendering;     // force backend to use software rendering
+  void* native_window;            // platform-dependent window handle (or nullptr for windowless)
 } mjrfContextConfig;
 typedef enum mjrDrawMode_ {
   mjDRAW_MODE_DEFAULT,                // default colors and lighting
@@ -1605,8 +1614,8 @@ typedef enum mjrToneMapper_ {
 } mjrToneMapper;
 typedef enum mjrShadowType_ {
   mjSHADOW_TYPE_NONE = 0,
-  mjSHADOW_TYPE_HARD,          // hard shadows (percentage-closer filtered)
-  mjSHADOW_TYPE_SOFT,          // soft shadows (percentage-closer soft shadows)
+  mjSHADOW_TYPE_HARD,             // hard shadows (percentage-closer filtered)
+  mjSHADOW_TYPE_SOFT,             // soft shadows (percentage-closer soft shadows)
 } mjrShadowType;
 typedef enum mjrAmbientOcclusionType_ {
   mjAMBIENT_OCCLUSION_TYPE_NONE = 0,
@@ -1621,98 +1630,99 @@ typedef struct mjrfShadowOpts_ {
   int type;                       // shadow algorithm type [mjrShadowType]; defaults to hard
 } mjrfShadowOpts;
 typedef struct mjrfMaterialOpts_ {
-  int rgb_color_type;               // color space for material.color [mjrColorSpace]
-  mjtBool enable_textures;          // whether or not to display textures
+  int rgb_color_type;             // color space for material.color [mjrColorSpace]
+  mjtBool enable_textures;        // whether or not to display textures
 } mjrfMaterialOpts;
 typedef struct mjrfHeadlightOpts_ {
-  float strength;                    // headlight strength, non-positive = off
+  mjtBool enable;                 // whether or not to enable the headlight
+  float intensity;                // headlight intensity, defaults to 100,000
 } mjrfHeadlightOpts;
 typedef struct mjrfSkyboxOpts_ {
   mjtBool enable;                 // enables skybox rendering, enabled by default
 } mjrfSkyboxOpts;
 typedef struct mjrfHazeOpts_ {
-  mjtBool enable;               // enables haze effects; enabled by default
-  float color[3];               // haze color; defaults to white
-  float ratio;                  // distance-to-horizon ratio covered by haze; defaults to 0.3
-  int slices;                   // number of slices for haze cone; defaults to 28
+  mjtBool enable;                 // enables haze effects; enabled by default
+  float color[4];                 // haze color; defaults to white
+  float ratio;                    // distance-to-horizon ratio covered by haze; defaults to 0.3
+  int slices;                     // number of slices for haze cone; defaults to 28
 } mjrfHazeOpts;
 typedef struct mjrfFogOpts_ {
-  mjtBool enable;              // enables fog effects
-  float color[3];              // fog color; defaults to white
-  float density;               // fog density; defaults to 0.1
-  float max_opacity;           // maximum opacity of the fog [0, 1]; defaults to 1.0
-  float distance;              // distance between camera and fog start
-  float cutoff;                // point at which fog is no longer rendered; defaults to infinity
-  float height;                // height of the fog floor
-  float height_falloff;        // fog dissipation with altitude; defaults to 1.0
+  mjtBool enable;                 // enables fog effects
+  float color[3];                 // fog color; defaults to white
+  float density;                  // fog density; defaults to 0.1
+  float max_opacity;              // maximum opacity of the fog [0, 1]; defaults to 1.0
+  float distance;                 // distance between camera and fog start
+  float cutoff;                   // point at which fog is no longer rendered; defaults to infinity
+  float height;                   // height of the fog floor
+  float height_falloff;           // fog dissipation with altitude; defaults to 1.0
 } mjrfFogOpts;
 typedef struct mjrfBloomOpts_ {
-  mjtBool enable;                // enables bloom effects
-  int quality;                   // quality [mjrQuality]
-  float strength;                // bloom strength [0, 1]; defaults to 0.1
-  int levels;                    // number of blur levels; defaults to 6
-  mjtBool lens_flare;            // render screen-space lens flare
-  mjtBool starburst;             // render starburst on lens flare
+  mjtBool enable;                 // enables bloom effects
+  int quality;                    // quality [mjrQuality]
+  float strength;                 // bloom strength [0, 1]; defaults to 0.1
+  int levels;                     // number of blur levels; defaults to 6
+  mjtBool lens_flare;             // render screen-space lens flare
+  mjtBool starburst;              // render starburst on lens flare
 } mjrfBloomOpts;
 typedef struct mjrfVignetteOpts_ {
-  mjtBool enable;                   // enables vignette effects
-  float color[4];                   // vignette color
-  float mid_point;                  // controls size of vignette [0, 1]; defaults to 0.5
-  float roundness;                  // shape rect (0), oval(0.5), circle(1) [0, 1]; defaults to 0.5
-  float feather;                    // softening amount [0, 1]; defaults to 0.5
+  mjtBool enable;                 // enables vignette effects
+  float color[4];                 // vignette color
+  float mid_point;                // controls size of vignette [0, 1]; defaults to 0.5
+  float roundness;                // shape rect (0), oval(0.5), circle(1) [0, 1]; defaults to 0.5
+  float feather;                  // softening amount [0, 1]; defaults to 0.5
 } mjrfVignetteOpts;
 typedef struct mjrfReflectionOpts_ {
-  mjtBool enable;                     // enables reflections on planes; enabled by default
+  mjtBool enable;                 // enables reflections on planes; enabled by default
 } mjrfReflectionOpts;
 typedef struct mjrfDepthOfFieldOpts_ {
-  mjtBool enable;                       // enables depth of field
-  float blur_strength;                  // strength of blurring [0, 1]; defaults to 1.0
-  float focus_distance;                 // distance from camera to focal plane; defaults to 1.0
-  float aspect_ratio;                   // aspect ratio of the circle of confusion; defaults to 1.0
-  float max_aperture_diameter;          // maximum aperture diameter; defaults to 0.01
+  mjtBool enable;                 // enables depth of field
+  float blur_strength;            // strength of blurring [0, 1]; defaults to 1.0
+  float focus_distance;           // distance from camera to focal plane; defaults to 1.0
+  float aspect_ratio;             // aspect ratio of the circle of confusion; defaults to 1.0
+  float max_aperture_diameter;    // maximum aperture diameter; defaults to 0.01
 } mjrfDepthOfFieldOpts;
 typedef struct mjrfDitheringOpts_ {
-  int type;                          // dithering type [mjrDitheringType]; defaults to temporal
+  int type;                       // dithering type [mjrDitheringType]; defaults to temporal
 } mjrfDitheringOpts;
 typedef struct mjrfColorGradingOpts_ {
-  int tone_mapper;                   // tone mapping [mjrToneMapper]; defaults to pbr neutral
-  int output_color_space;            // output color space [mjrColorSpace]; defaults to srgb
-  float exposure;                    // exposure adjustment, in stops
-  float night_adaptation;            // scotopic adaptation factor [0, 1]
-  float contrast;                    // contrast adjustment [0, 2]; defaults to 1.0
-  float vibrance;                    // vibrance adjustment [0, 2]; defaults to 1.0
-  float saturation;                  // saturation adjustment [0, 2]; defaults to 1.0
-  float temperature;                 // white balance temperature [-1, 1]
-  float tint;                        // white balance tint [-1, 1]
-  float out_red[3];                  // channel mixer red output [-2, 2]; defaults to [1, 0, 0]
-  float out_green[3];                // channel mixer green output [-2, 2]; defaults to [0, 1, 0]
-  float out_blue[3];                 // channel mixer blue output [-2, 2]; defaults to [0, 0, 1]
-  float shadows[4];                  // shadow color/luminance shift; defaults to [1, 1, 1, 0]
-  float midtones[4];                 // midtone color/luminance shift; defaults to [1, 1, 1, 0]
-  float highlights[4];               // highlight color/luminance shift; defaults to [1, 1, 1, 0]
-  float tonal_ranges[4];             // tonal range boundaries; defaults to [0, 0.333, 0.550, 1]
-  float slope[3];                    // ASC CDL slope; defaults to [1, 1, 1]
-  float offset[3];                   // ASC CDL offset; defaults to [0, 0, 0]
-  float power[3];                    // ASC CDL power; defaults to [1, 1, 1]
-  float shadow_gamma[3];             // gamma adjustment of shadows; defaults to [1, 1, 1]
-  float mid_point[3];                // shadows/highlights boundaries; defaults to [1, 1, 1]
-  float highlight_scale[3];          // scale of highlights; defaults to [1, 1, 1]
+  int tone_mapper;                // tone mapping [mjrToneMapper]; defaults to pbr neutral
+  int output_color_space;         // output color space [mjrColorSpace]; defaults to srgb
+  float exposure;                 // exposure adjustment, in stops
+  float night_adaptation;         // scotopic adaptation factor [0, 1]
+  float contrast;                 // contrast adjustment [0, 2]; defaults to 1.0
+  float vibrance;                 // vibrance adjustment [0, 2]; defaults to 1.0
+  float saturation;               // saturation adjustment [0, 2]; defaults to 1.0
+  float temperature;              // white balance temperature [-1, 1]
+  float tint;                     // white balance tint [-1, 1]
+  float out_red[3];               // channel mixer red output [-2, 2]; defaults to [1, 0, 0]
+  float out_green[3];             // channel mixer green output [-2, 2]; defaults to [0, 1, 0]
+  float out_blue[3];              // channel mixer blue output [-2, 2]; defaults to [0, 0, 1]
+  float shadows[4];               // shadow color/luminance shift; defaults to [1, 1, 1, 0]
+  float midtones[4];              // midtone color/luminance shift; defaults to [1, 1, 1, 0]
+  float highlights[4];            // highlight color/luminance shift; defaults to [1, 1, 1, 0]
+  float tonal_ranges[4];          // tonal range boundaries; defaults to [0, 0.333, 0.550, 1]
+  float slope[3];                 // ASC CDL slope; defaults to [1, 1, 1]
+  float offset[3];                // ASC CDL offset; defaults to [0, 0, 0]
+  float power[3];                 // ASC CDL power; defaults to [1, 1, 1]
+  float shadow_gamma[3];          // gamma adjustment of shadows; defaults to [1, 1, 1]
+  float mid_point[3];             // shadows/highlights boundaries; defaults to [1, 1, 1]
+  float highlight_scale[3];       // scale of highlights; defaults to [1, 1, 1]
 } mjrfColorGradingOpts;
 typedef struct mjrfAntialiasingOpts_ {
-  mjtBool fxaa_enable;                  // enable fast-approximate antialiasing; enabled by default
-  mjtBool tsaa_enable;                  // enable temporal antialiasing
-  int msaa_samples;                     // number of multisample antialiasing samples, 0 to disable
+  mjtBool fxaa_enable;            // enable fast-approximate antialiasing; enabled by default
+  mjtBool tsaa_enable;            // enable temporal antialiasing
+  int msaa_samples;               // number of multisample antialiasing samples, 0 to disable
 } mjrfAntialiasingOpts;
 typedef struct mjrfAmbientOcclusionOpts_ {
-  int type;                                 // type; scalable by default [mjrAmbientOcclusionType]
-  mjtBool ssct_enable;                      // whether or not to enable screen space cone tracing
-  float strength;                           // ambient occlusion intensity [0, 1]; defaults to 1.0
-  float power;                              // power/contrast; defaults to 0.3
-  int quality;                              // overall quality [mjrQuality]
-  int low_pass_filter;                      // smoothness quality; defaults to medium [mjrQuality]
-  int upsampling;                           // upsampling quality [mjrQuality]
-  float radius;                             // radius in meters [0, ~10]; defaults to 1.0
-  mjtBool bent_normals;                     // enables bent normals
+  int type;                       // type; scalable by default [mjrAmbientOcclusionType]
+  mjtBool ssct_enable;            // whether or not to enable screen space cone tracing
+  float strength;                 // ambient occlusion intensity [0, 1]; defaults to 1.0
+  float power;                    // power/contrast; defaults to 0.3
+  int quality;                    // overall quality [mjrQuality]
+  int low_pass_filter;            // smoothness quality; defaults to medium [mjrQuality]
+  int upsampling;                 // upsampling quality [mjrQuality]
+  float radius;                   // radius in meters [0, ~10]; defaults to 1.0
+  mjtBool bent_normals;           // enables bent normals
 } mjrfAmbientOcclusionOpts;
 typedef struct mjrfRenderOpts_ {
   mjrfAmbientOcclusionOpts ambient_occlusion;
@@ -1732,98 +1742,99 @@ typedef struct mjrfRenderOpts_ {
   mjtBool post_processing;        // all post-processing effects; enabled by default
 } mjrfRenderOpts;
 typedef struct mjrfRenderRequest_ {
-  mjrfScene* scene;                  // scene to render
-  mjrCamera camera;                  // camera (viewpoint) from which to render scene
-  mjrRect viewport;                  // viewport (rect area) into which to render
-  mjrfRenderTarget* target;          // target used for rendering (or nullptr for window rendering)
-  int draw_mode;                     // method to use for drawing objects [mjrDrawMode]
-  mjtBool post_processing;           // enable post processing, enabled by default
-  mjtBool reflections;               // enable reflections, enabled by default
-  mjtBool shadows;                   // enable shadows, enabled by default
-  mjtBool skybox;                    // enable skybox rendering, enabled by default
-  mjtBool haze;                      // enable horizon haze, enabled by default
+  mjrfScene* scene;               // scene to render
+  mjrCamera camera;               // camera (viewpoint) from which to render scene
+  mjrRect viewport;               // viewport (rect area) into which to render
+  mjrfRenderTarget* target;       // target used for rendering (or nullptr for window rendering)
+  int draw_mode;                  // method to use for drawing objects [mjrDrawMode]
+  mjtBool post_processing;        // enable post processing, enabled by default
+  mjtBool reflections;            // enable reflections, enabled by default
+  mjtBool shadows;                // enable shadows, enabled by default
+  mjtBool skybox;                 // enable skybox rendering, enabled by default
+  mjtBool haze;                   // enable horizon haze, enabled by default
 
   // The headlight is a directional light aligned with this request's camera. It
   // is a property of the request rather than of the scene, so that a scene
   // rendered from several cameras is not lit by any one of them.
-  mjtBool headlight;                 // enable the headlight, disabled by default
-  float headlight_color[3];          // headlight color, RGB
-  float headlight_intensity;         // headlight intensity, in lux
+  mjtBool headlight;              // enable the headlight, disabled by default
+  float headlight_color[3];       // headlight color, RGB
+  float headlight_intensity;      // headlight intensity, in lux
 } mjrfRenderRequest;
 typedef struct mjrfReadPixelsRequest_ {
-  mjrfRenderTarget* target;              // render target from which to read the image pixels
-  void* output;                          // buffer into which the pixels will be stored
-  mjtSize num_bytes;                     // size of output buffer
-  mjrfCallback read_completed;           // callback when read is complete; can use to free output
-  void* user_data;                       // user data for read_completed_callback
+  mjrfRenderTarget* target;       // render target from which to read the image pixels
+  void* output;                   // buffer into which the pixels will be stored
+  mjtSize num_bytes;              // size of output buffer
+  mjrfCallback read_completed;    // callback when read is complete; can use to free output
+  void* user_data;                // user data for read_completed_callback
 } mjrfReadRequest;
 typedef struct mjrfFrameStats_ {
   double frame_rate;              // frame rate, in frames per second
 } mjrfFrameStats;
 typedef struct mjrfTextureConfig_ {
-  int width;                         // texture width or num of bytes for compressed data (e.g. KTX)
-  int height;                        // texture height or 0 for compressed data (e.g. KTX)
-  int format;                        // pixel format (e.g. RGB8, RGBA8, KTX, etc.) [mjrPixelFormat]
-  int color_space;                   // color space (e.g. LINEAR, sRGB, etc.) [mjrColorSpace]
-  int sampler_type;                  // texture sampler (e.g. 2D, cube, etc.) [mjrSamplerType]
+  int width;                      // texture width or num of bytes for compressed data (e.g. KTX)
+  int height;                     // texture height or 0 for compressed data (e.g. KTX)
+  int format;                     // pixel format (e.g. RGB8, RGBA8, KTX, etc.) [mjrPixelFormat]
+  int color_space;                // color space (e.g. LINEAR, sRGB, etc.) [mjrColorSpace]
+  int sampler_type;               // texture sampler (e.g. 2D, cube, etc.) [mjrSamplerType]
 } mjrfTextureConfig;
 typedef struct mjrfTextureData_ {
-  const void* bytes;               // pointer to image data, or nullptr for empty texture
-  mjtSize num_bytes;               // number of bytes in the image data
-  mjrfCallback release;            // callback when data has finished uploading
-  void* user_data;                 // user data for release callback
+  const void* bytes;              // pointer to image data, or nullptr for empty texture
+  mjtSize num_bytes;              // number of bytes in the image data
+  mjrfCallback release;           // callback when data has finished uploading
+  void* user_data;                // user data for release callback
 } mjrfTextureData;
 typedef struct mjrfMeshConfig_ {
-  mjtSize max_vertices;         // maximum number of vertices
-  mjtSize max_indices;          // maximum number of indices
-  int num_attributes;           // number of defined attributes
+  mjtSize max_vertices;           // maximum number of vertices
+  mjtSize max_indices;            // maximum number of indices
+  int num_attributes;             // number of defined attributes
   mjrVertexAttribute attributes[mjMAX_VERTEX_ATTRIBUTES];  // per-vertex attribute information
-  mjtBool interleaved;          // true if vertex attributes are interleaved
-  int index_type;               // index data format (e.g. UINT16 or UINT32) [mjrIndexType]
-  int primitive_type;           // index interpretation (e.g. TRIANGLES) [mjrMeshPrimitiveType]
+  mjtBool interleaved;            // true if vertex attributes are interleaved
+  int index_type;                 // index data format (e.g. UINT16 or UINT32) [mjrIndexType]
+  int primitive_type;             // index interpretation (e.g. TRIANGLES) [mjrMeshPrimitiveType]
 } mjrfMeshConfig;
 typedef struct mjrfMeshData_ {
-  mjtSize num_vertices;         // number of vertices
+  mjtSize num_vertices;           // number of vertices
   const void* vertices[mjMAX_VERTEX_ATTRIBUTES];  // per-vertex attribute data arrays
-  mjtSize num_indices;          // number of indices
-  const void* indices;          // indices data array
-  mjtBool compute_bounds;       // if true, compute bounds from vertex positions
-  float bounds_min[3];          // min/max bounds; assume unset if bounds_min == bounds_max
+  mjtSize num_indices;            // number of indices
+  const void* indices;            // indices data array
+  mjtBool compute_bounds;         // if true, compute bounds from vertex positions
+  float bounds_min[3];            // min/max bounds; assume unset if bounds_min == bounds_max
   float bounds_max[3];
-  mjrfCallback release;         // callback when data has finished uploading
-  void* user_data;              // user data for release callback
+  mjrfCallback release;           // callback when data has finished uploading
+  void* user_data;                // user data for release callback
 } mjrfMeshData;
 typedef struct mjrfSceneParams_ {
   char unused;  // ensure min size of 1 for C/C++ compatibility
 } mjrfSceneParams;
 typedef struct mjrfLightParams_ {
-  int type;                        // type of light (e.g. spot, point, image, etc.) [mjrLightType]
-  const mjrfTexture* texture;      // texture; only for image lights
-  float color[3];                  // RGB color
-  float intensity;                 // light intensity, in candela
-  mjtBool cast_shadow;             // if true, cast shadows
-  float range;                     // effective range of light, in meters
-  float cutoff;                    // spot light cone angle, in degrees
-  float softness;                  // spot light edge softness, fraction of cone angle in [0, 1]
-  int shadow_map_size;             // size of shadow map texture, 0 to use default size
-  float bulb_radius;               // bulb radius, used for soft shadows
+  int type;                       // type of light (e.g. spot, point, image, etc.) [mjrLightType]
+  const mjrfTexture* texture;     // texture; only for image lights
+  float color[3];                 // RGB color
+  float intensity;                // light intensity, in candela
+  mjtBool cast_shadow;            // if true, cast shadows
+  float range;                    // effective range of light, in meters
+  float cutoff;                   // spot light cone angle, in degrees
+  float softness;                 // spot light edge softness, fraction of cone angle in [0, 1]
+  int shadow_map_size;            // size of shadow map texture, 0 to use default size
+  float bulb_radius;              // bulb radius, used for soft shadows
+  float image_diffuse_scale;      // image light diffuse factor, default to 1.0
 } mjrfLightParams;
 typedef struct mjrfMaterial_ {
-  float color[4];               // object color; defaults to white
-  int32_t segmentation_id;      // ID for segmentation rendering; maps to RGB8 color (i.e. 24 bits)
-  int32_t island_id;            // ID to which the renderable belongs
-  int sleep_state;              // sleep state of the renderable [mjtSleepState]
-  float uv_scale[3];            // scale applied to UV coordinates; defaults to (1,1,1)
-  float uv_offset[3];           // offset applied to UV coordinates; defaults to (0,0,0)
-  float scissor[4];             // if non-zero, applies scissor testing when rendering
-  float metallic;               // metallic factory [0, 1]; disabled if < 0
-  float roughness;              // roughness factor [0, 1]; disabled if < 0
-  float specular;               // specular factor [0, 1]; disabled if < 0
-  float glossiness;             // glossiness factor [0, 1]; disabled if < 0
-  float emissive;               // emissive/glow factor [0, 1]; disabled if < 0
-  float reflectance;            // blend factor for reflective surfaces [0, 1]; applies to planes
-  mjtBool decor;                // ux/decor element: unlit, drawn on the decor layer, no shadows
-  mjtBool selected;             // for "selected" ux elements, adds additional styling
+  float color[4];                 // object color; defaults to white
+  int32_t segmentation_id;        // ID for segmentation rendering; maps to RGB8 (lower 24 bits)
+  int32_t island_id;              // ID to which the renderable belongs
+  int sleep_state;                // sleep state of the renderable [mjtSleepState]
+  float uv_scale[3];              // scale applied to UV coordinates; defaults to (1,1,1)
+  float uv_offset[3];             // offset applied to UV coordinates; defaults to (0,0,0)
+  float scissor[4];               // if non-zero, applies scissor testing when rendering
+  float metallic;                 // metallic factory [0, 1]; disabled if < 0
+  float roughness;                // roughness factor [0, 1]; disabled if < 0
+  float specular;                 // specular factor [0, 1]; disabled if < 0
+  float glossiness;               // glossiness factor [0, 1]; disabled if < 0
+  float emissive;                 // emissive/glow factor [0, 1]; disabled if < 0
+  float reflectance;              // blend factor for reflective surfaces [0, 1]; applies to planes
+  mjtBool decor;                  // ux/decor element: unlit, drawn on the decor layer, no shadows
+  mjtBool selected;               // for "selected" ux elements, adds additional styling
   const mjrfTexture* color_texture;       // color/albedo texture (RGB8)
   const mjrfTexture* opacity_texture;     // opacity texture (A8)
   const mjrfTexture* normal_texture;      // normal map texture (RGB8)
@@ -1838,15 +1849,15 @@ typedef struct mjrfMaterial_ {
   float haze_ratio;                // horizon haze ratio [0, 1]; disabled if < 0 (internal)
 } mjrfMaterial;
 typedef struct mjrfRenderableParams_ {
-  mjtBool cast_shadow;                  // if true, casts shadows
-  mjtBool receive_shadow;               // if true, receives shadows
-  uint16_t blend_order;                 // controls draw order for transparent objects [0, 8]
+  mjtBool cast_shadow;            // if true, casts shadows
+  mjtBool receive_shadow;         // if true, receives shadows
+  uint16_t blend_order;           // controls draw order for transparent objects [0, 8]
 } mjrfRenderableParams;
 typedef struct mjrfRenderTargetConfig_ {
-  int width;                              // texture width
-  int height;                             // texture height
-  int color_format;                       // pixel format for color buffer [mjrPixelFormat]
-  int depth_format;                       // pixel format for depth buffer [mjrPixelFormat]
+  int width;                      // texture width
+  int height;                     // texture height
+  int color_format;               // pixel format for color buffer [mjrPixelFormat]
+  int depth_format;               // pixel format for depth buffer [mjrPixelFormat]
 } mjrfRenderTargetConfig;
 typedef enum mjtGeomInertia {      // type of inertia inference
   mjINERTIA_VOLUME = 0,            // mass distributed in the volume
@@ -2149,7 +2160,6 @@ typedef struct mjsGeom_ {          // geom specification
   int condim;                      // contact dimensionality
   int priority;                    // contact priority
   double friction[3];              // one-sided friction coefficients: slide, roll, spin
-  double solmix;                   // solver mixing for contact pairs
   mjtNum solref[mjNREF];           // solver reference
   mjtNum solimp[mjNIMP];           // solver impedance
   double margin;                   // margin for contact detection
@@ -2224,6 +2234,9 @@ typedef struct mjsCamera_ {        // camera specification
   float principal_length[2];       // principal point (length)
   float principal_pixel[2];        // principal point (pixel)
 
+  // lens distortion
+  float distortion[mjNDISTCOEF];   // lens distortion coefficients
+
   // other
   mjDoubleVec* userdata;           // user data
   mjString* info;                  // message appended to compiler errors
@@ -2265,7 +2278,6 @@ typedef struct mjsFlex_ {          // flex specification
   int condim;                      // contact dimensionality
   int priority;                    // contact priority
   double friction[3];              // one-sided friction coefficients: slide, roll, spin
-  double solmix;                   // solver mixing for contact pairs
   mjtNum solref[mjNREF];           // solver reference
   mjtNum solimp[mjNIMP];           // solver impedance
   double margin;                   // margin for contact detection
@@ -2488,6 +2500,7 @@ typedef struct mjsTendon_ {        // tendon specification
 typedef struct mjsWrap_ {          // wrapping object specification
   mjsElement* element;             // element type
   mjtWrap type;                    // wrap type
+  double turns;                    // turns wound on a cylinder in qpos0; nan: ordinary wrap
   mjString* info;                  // message appended to errors
 } mjsWrap;
 typedef struct mjsActuator_ {      // actuator specification
@@ -2681,12 +2694,14 @@ typedef enum mjtGeom {            // type of geometric shape
   mjGEOM_SKIN,                    // skin
   mjGEOM_LABEL,                   // text label
   mjGEOM_TRIANGLE,                // triangle
+  mjGEOM_DISC,                    // disc or annulus (outer, inner radius)
 
   mjGEOM_NONE         = 1001      // missing geom type
 } mjtGeom;
 typedef enum mjtProjection {      // type of camera projection
   mjPROJ_PERSPECTIVE  = 0,        // perspective
-  mjPROJ_ORTHOGRAPHIC             // orthographic
+  mjPROJ_ORTHOGRAPHIC,            // orthographic
+  mjPROJ_FISHEYE                  // fisheye (Kannala-Brandt)
 } mjtProjection;
 typedef enum mjtCamLight {        // tracking mode for camera and light
   mjCAMLIGHT_FIXED    = 0,        // pos and rot fixed in body
@@ -2765,7 +2780,8 @@ typedef enum mjtWrap {            // type of tendon wrap object
   mjWRAP_PULLEY,                  // pulley used to split tendon
   mjWRAP_SITE,                    // pass through site
   mjWRAP_SPHERE,                  // wrap around sphere
-  mjWRAP_CYLINDER                 // wrap around (infinite) cylinder
+  mjWRAP_CYLINDER,                // wrap around (infinite) cylinder
+  mjWRAP_SPOOL                    // wind around cylinder on a hinge, any number of turns
 } mjtWrap;
 typedef enum mjtTrn {             // type of actuator transmission
   mjTRN_JOINT         = 0,        // force on joint
@@ -2998,6 +3014,15 @@ typedef enum mjtFlexSelf {        // mode for flex selfcollide
   mjFLEXSELF_SAP,                 // use SAP in midphase
   mjFLEXSELF_AUTO                 // choose between BVH and SAP automatically
 } mjtFlexSelf;
+typedef enum mjtFricMix {         // friction mixing rule for contact pairs
+  mjFRICMIX_MAX       = 0,        // maximum: max(f1, f2)
+  mjFRICMIX_GEOMETRIC,            // geometric mean: sqrt(f1 * f2)
+  mjFRICMIX_MIN                   // minimum: min(f1, f2)
+} mjtFricMix;
+typedef enum mjtSolMix {          // solver parameter mixing rule for contact pairs
+  mjSOLMIX_AVERAGE    = 0,        // arithmetic average (legacy default)
+  mjSOLMIX_SERIES                 // viscoelastic series compliance (soft dominates)
+} mjtSolMix;
 typedef enum mjtSDFType {         // signed distance function (SDF) type
   mjSDFTYPE_SINGLE    = 0,        // single SDF
   mjSDFTYPE_INTERSECTION,         // max(A, B)
@@ -3516,8 +3541,10 @@ typedef struct mjvGLCamera_ {     // OpenGL camera
   float    frustum_near;          // near
   float    frustum_far;           // far
 
-  // orthographic / perspective
-  int      orthographic;          // 0: perspective; 1: orthographic
+  // projection and lens distortion; the frustum bounds distorted normalized image coordinates
+  int      orthographic;          // 0: perspective/fisheye; 1: orthographic
+  int      projection;            // camera projection (mjtProjection)
+  float    distortion[mjNDISTCOEF];  // lens distortion coefficients
 } mjvGLCamera;
 typedef struct mjvGeom_ {         // abstract geom
   // type info
@@ -3586,6 +3613,7 @@ typedef struct mjvOption_ {          // abstract visualization options
   mjtByte  flags[mjNVISFLAG];        // visualization flags (indexed by mjtVisFlag)
   int      bvh_depth;                // depth of the bounding volume hierarchy to be visualized
   int      flex_layer;               // element layer to be visualized for 3D flex
+  float    offset[3];                // offset added to rendered positions
 } mjvOption;
 typedef struct mjvScene_ {        // abstract scene passed to OpenGL renderer
   // abstract geoms
@@ -3872,10 +3900,11 @@ void mjrf_defaultColorGradingOpts(mjrfColorGradingOpts* opts);
 void mjrf_defaultAntialiasingOpts(mjrfAntialiasingOpts* opts);
 void mjrf_defaultAmbientOcclusionOpts(mjrfAmbientOcclusionOpts* opts);
 void mjrf_defaultRenderOpts(mjrfRenderOpts* opts);
+void mjrf_modelRenderOpts(mjrfRenderOpts* opts, const mjModel* model);
 void mjrf_defaultRenderRequest(mjrfRenderRequest* request);
 void mjrf_defaultReadRequest(mjrfReadRequest* request);
 mjrfFrameHandle mjrf_render(mjrfContext* ctx, const mjrfRenderRequest* req, int nreq,
-                      const mjrfReadRequest* read_req, int nread_req);
+                            const mjrfReadRequest* read_req, int nread_req);
 void mjrf_waitForFrame(mjrfContext* ctx, mjrfFrameHandle frame);
 void mjrf_flush(mjrfContext* ctx);
 void mjrf_setClearColor(mjrfContext* ctx, const float color[3]);
@@ -3922,18 +3951,19 @@ void mjrf_defaultMaterial(mjrfMaterial* material);
 void mjrf_defaultRenderableParams(mjrfRenderableParams* params);
 mjrfRenderable* mjrf_createRenderable(mjrfContext* ctx, const mjrfRenderableParams* params);
 void mjrf_destroyRenderable(mjrfRenderable* renderable);
-void mjrf_setRenderableMesh(mjrfRenderable* renderable, const mjrfMesh* mesh, int elem_offset,
-                      int elem_count);
-void mjrf_setRenderableGeomMesh(mjrfRenderable* renderable, int type, int nstack, int nslice,
-                          int nquad);
+void mjrf_setRenderableMesh(mjrfRenderable* renderable, const mjrfMesh* mesh,
+                            int elem_offset, int elem_count);
+void mjrf_setRenderableGeomMesh(mjrfRenderable* renderable, int type, int nstack,
+                                int nslice, int nquad);
 void mjrf_setRenderableMaterial(mjrfRenderable* renderable, const mjrfMaterial* material);
 void mjrf_getRenderableMaterial(mjrfRenderable* renderable, mjrfMaterial* material);
 void mjrf_setRenderablePose(mjrfRenderable* renderable, const float position[3],
-                      const float rotation[9]);
+                            const float rotation[9]);
 void mjrf_setRenderableSize(mjrfRenderable* renderable, const float size[3]);
 void mjrf_setRenderableCastShadow(mjrfRenderable* renderable, mjtBool enabled);
 void mjrf_defaultRenderTargetConfig(mjrfRenderTargetConfig* config);
-mjrfRenderTarget* mjrf_createRenderTarget(mjrfContext* ctx, const mjrfRenderTargetConfig* config);
+mjrfRenderTarget* mjrf_createRenderTarget(mjrfContext* ctx,
+                                          const mjrfRenderTargetConfig* config);
 void mjrf_destroyRenderTarget(mjrfRenderTarget* render_target);
 void mjrf_resizeRenderTarget(mjrfRenderTarget* render_target, int width, int height);
 void mj_defaultVFS(mjVFS* vfs);
@@ -4065,8 +4095,7 @@ void mj_makeConstraint(const mjModel* m, mjData* d);
 void mj_island(const mjModel* m, mjData* d);
 void mj_projectConstraint(const mjModel* m, mjData* d);
 void mj_referenceConstraint(const mjModel* m, mjData* d);
-void mj_constraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar,
-                         mjtNum cost[1], int flg_coneHessian);
+void mj_constraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar, mjtNum cost[1]);
 int mj_stateSize(const mjModel* m, int sig);
 void mj_getState(const mjModel* m, const mjData* d, mjtNum* state, int sig);
 void mj_extractState(const mjModel* m, const mjtNum* src, int srcsig,
@@ -4356,6 +4385,10 @@ int mju_boxQP(mjtNum* res, mjtNum* R, int* index, const mjtNum* H, const mjtNum*
               const mjtNum* lower, const mjtNum* upper);
 void mju_boxQPmalloc(mjtNum** res, mjtNum** R, int** index, mjtNum** H, mjtNum** g, int n,
                      mjtNum** lower, mjtNum** upper);
+int mju_QP(mjtNum* res, mjtNum* dual, int* active, mjtNum* work, const mjtNum* H,
+           const mjtNum* g, int n, const mjtNum* lower, const mjtNum* upper,
+           const mjtNum* A, const mjtNum* alower, const mjtNum* aupper, int m,
+           const mjtNum* threshold, const mjtNum* compliance);
 mjtNum mju_muscleGain(mjtNum len, mjtNum vel, const mjtNum lengthrange[2],
                       mjtNum acc0, const mjtNum prm[9]);
 mjtNum mju_muscleBias(mjtNum len, const mjtNum lengthrange[2],

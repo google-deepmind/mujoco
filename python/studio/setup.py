@@ -59,6 +59,15 @@ def get_mujoco_lib_pattern():
     return 'libmujoco.so.*'
 
 
+def get_filament_lib_patterns():
+  if platform.system() == 'Windows':
+    return ('mujoco_filament.dll',)
+  elif platform.system() == 'Darwin':
+    return ('libmujoco_filament*.dylib',)
+  else:
+    return ('libmujoco_filament.so*',)
+
+
 def start_and_end(iterable):
   it = iter(iterable)
   while True:
@@ -131,6 +140,7 @@ class BuildCMakeExtension(build_ext.build_ext):
     for ext in self.extensions:
       assert ext.name.startswith(EXT_PREFIX)
       self.build_extension(ext)
+    self._copy_filament_library()
     self._copy_studio_assets()
 
   def _find_mujoco(self):
@@ -153,6 +163,94 @@ class BuildCMakeExtension(build_ext.build_ext):
         return library_path, include_path, None
     raise RuntimeError('Cannot find MuJoCo library and/or include paths')
 
+  def _copy_filament_library(self):
+    dst_dir = os.path.join(self.build_lib, 'mujoco')
+    os.makedirs(dst_dir, exist_ok=True)
+    copied = []
+    seen_realpaths = set()
+    cfg_subdirs = ('Debug', 'Release') if self.debug else ('Release',)
+    bin_dir = os.path.join(os.environ[MUJOCO_PATH], 'bin')
+    search_dirs = [self._mujoco_library_path]
+    if self._mujoco_library_path:
+      search_dirs.extend(
+          os.path.join(self._mujoco_library_path, cfg) for cfg in cfg_subdirs
+      )
+    search_dirs.append(bin_dir)
+    search_dirs.extend(os.path.join(bin_dir, cfg) for cfg in cfg_subdirs)
+
+    def _copy_matches(directory, filenames):
+      for pattern in get_filament_lib_patterns():
+        matches = sorted(
+            fnmatch.filter(filenames, pattern),
+            key=lambda f: os.path.islink(os.path.join(directory, f)),
+        )
+        for filename in matches:
+          src_path = os.path.join(directory, filename)
+          if os.path.islink(src_path) and self._is_apple:
+            continue
+          real_src = os.path.realpath(src_path)
+          if real_src in seen_realpaths:
+            continue
+          seen_realpaths.add(real_src)
+          dst_path = os.path.join(dst_dir, filename)
+          shutil.copyfile(src_path, dst_path)
+          copied.append(dst_path)
+
+    for directory in search_dirs:
+      if not directory or not os.path.isdir(directory):
+        continue
+      _copy_matches(directory, os.listdir(directory))
+      if copied:
+        break
+
+    if not copied:
+      for directory, subdirs, filenames in os.walk(os.environ[MUJOCO_PATH]):
+        subdirs[:] = [d for d in subdirs if not d.endswith('.app')]
+        _copy_matches(directory, filenames)
+        if copied:
+          break
+
+    if not copied:
+      raise RuntimeError(
+          'Cannot find mujoco_filament shared library in MUJOCO_PATH'
+      )
+
+    if self._is_apple and os.path.isdir(self._mujoco_library_path):
+      mujoco_dylibs = fnmatch.filter(
+          os.listdir(self._mujoco_library_path), 'libmujoco.*.dylib'
+      )
+      for dylib_path in copied:
+        if not dylib_path.endswith('.dylib'):
+          continue
+        dylib_name = os.path.basename(dylib_path)
+        subprocess.check_call(
+            ['install_name_tool', '-id', f'@rpath/{dylib_name}', dylib_path]
+        )
+        for mj_dylib in mujoco_dylibs:
+          subprocess.check_call([
+              'install_name_tool',
+              '-change',
+              f'@rpath/mujoco.framework/Versions/A/{mj_dylib}',
+              f'@rpath/{mj_dylib}',
+              dylib_path,
+          ])
+        otool_out = subprocess.check_output(
+            ['otool', '-l', dylib_path], text=True
+        )
+        for rpath in dict.fromkeys(
+            re.findall(
+                r'cmd LC_RPATH\s+cmdsize \d+\s+path ([^\n]+?) \(offset \d+\)',
+                otool_out,
+            )
+        ):
+          if not rpath.startswith('@'):
+            subprocess.check_call(
+                ['install_name_tool', '-delete_rpath', rpath, dylib_path]
+            )
+        subprocess.check_call(
+            ['codesign', '--force', '--sign', '-', dylib_path]
+        )
+
   def _copy_studio_assets(self):
     assets_src = None
     for directory, subdirs, _ in os.walk(os.environ[MUJOCO_PATH]):
@@ -163,13 +261,21 @@ class BuildCMakeExtension(build_ext.build_ext):
           break
 
     if assets_src:
-      dst = os.path.join(
-          os.path.dirname(self.get_ext_fullpath(self.extensions[0].name)),
-          'studio/assets',
-      )
-      if os.path.exists(dst):
-        shutil.rmtree(dst)
-      shutil.copytree(assets_src, dst)
+      studio_dst = os.path.join(self.build_lib, 'mujoco', 'studio', 'assets')
+      filament_dst = os.path.join(self.build_lib, 'mujoco', 'assets')
+      for dst in (studio_dst, filament_dst):
+        if os.path.exists(dst):
+          shutil.rmtree(dst)
+      for entry in os.scandir(assets_src):
+        if not entry.is_file():
+          continue
+        dst = (
+            filament_dst
+            if entry.name.endswith(('.filamat', '.ktx'))
+            else studio_dst
+        )
+        os.makedirs(dst, exist_ok=True)
+        shutil.copy2(entry.path, os.path.join(dst, entry.name))
     else:
       print('Warning: Studio assets not found in MUJOCO_PATH. Skipping.')
 
@@ -195,6 +301,9 @@ class BuildCMakeExtension(build_ext.build_ext):
         '-DMUJOCO_PYTHON_BUILD_STUDIO:BOOL=ON',
     ]
 
+    cmake_args.append(
+        f'-DMUJOCO_BIN_DIR:PATH={os.path.join(os.environ[MUJOCO_PATH], "bin")}'
+    )
     if self._mujoco_framework_path is not None:
       cmake_args.extend([
           f'-DMUJOCO_FRAMEWORK_DIR:PATH={self._mujoco_framework_path}',
@@ -248,12 +357,17 @@ class BuildCMakeExtension(build_ext.build_ext):
     rel_path = rel_ext_name.replace('.', '/')
     filename = os.path.basename(dest_path)
     rel_dir = os.path.dirname(rel_path)
+    build_cfg = 'Debug' if self.debug else 'Release'
 
-    build_path = os.path.join(self.build_temp, rel_dir, filename)
-    if os.path.exists(build_path):
-      shutil.copyfile(build_path, dest_path)
-    else:
-      raise RuntimeError(f'Extension {ext.name} was not built by CMake.')
+    for candidate in (
+        os.path.join(self.build_temp, rel_dir, filename),
+        os.path.join(self.build_temp, rel_dir, build_cfg, filename),
+        os.path.join(self.build_temp, build_cfg, rel_dir, filename),
+    ):
+      if os.path.exists(candidate):
+        shutil.copyfile(candidate, dest_path)
+        return
+    raise RuntimeError(f'Extension {ext.name} was not built by CMake.')
 
 
 setuptools.setup(

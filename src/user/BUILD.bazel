@@ -37,6 +37,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-fexceptions",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -64,6 +65,7 @@ cc_library(
         "@marchingcubecpp",
         "//:libmujoco_hdrs",
         "//src/cc:array_safety",
+        "//src/engine:engine_core",
         "//src/engine:engine_core_util",
         "//src/engine:engine_crossplatform",
         "//src/engine:engine_forward",
@@ -90,6 +92,7 @@ cc_library(
     conlyopts = ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -115,6 +118,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-fexceptions",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -144,6 +148,7 @@ cc_library(
     conlyopts = ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -173,6 +178,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-Wshadow",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -204,6 +210,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-fexceptions",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [

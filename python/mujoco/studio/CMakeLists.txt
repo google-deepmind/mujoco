@@ -18,11 +18,16 @@ if(NOT TARGET mujoco::platform)
 endif()
 
 set(STUDIO_COMMON_LIBS
+  Eigen3::Eigen
+  mujoco
   mujoco::platform
+  raw
   structs_header
   _render_filament_header
 )
 
+# Note: mujoco._render_filament is defined in ../CMakeLists.txt so it builds
+# against mujoco::filament without depending on mujoco::platform.
 mujoco_pybind11_module(_studio
   studio.cc
   native_viewer.cc
@@ -62,10 +67,9 @@ set_target_properties(implot PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/implot"
 )
 
-# Workaround for duplicate symbol error (wp_fractional_scale_manager_v1_interface)
-# when linking both GLFW (via Filament) and SDL2 statically on Linux.
+mujoco_fixup_filament_rpath(_studio)
+
 if(UNIX AND NOT APPLE)
-  target_link_options(_studio PRIVATE "-Wl,--allow-multiple-definition")
   set_property(TARGET _studio APPEND PROPERTY INSTALL_RPATH "$ORIGIN/..")
 endif()
 
@@ -78,8 +82,8 @@ if(APPLE)
   # wrong for these, which are installed below it -- in
   # mujoco/studio/, mujoco/studio/dear_imgui/ and so on --
   # while libmujoco stays at the root. So append the hop back up to the root.
-  set_property(TARGET _studio APPEND PROPERTY BUILD_RPATH "@loader_path/..")
+  set_property(TARGET _studio APPEND PROPERTY INSTALL_RPATH "@loader_path/..")
   foreach(target dear_imgui implot)
-    set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "@loader_path/../..")
+    set_property(TARGET ${target} APPEND PROPERTY INSTALL_RPATH "@loader_path/../..")
   endforeach()
 endif()

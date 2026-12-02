@@ -89,6 +89,15 @@ namespace mujoco::python::studio {
 
 void InitNativeViewer(pybind11::module_& m) {
   pybind11::module_::import("mujoco._structs");
+  // Pre-import _render_filament when available so PyContext and PyScene are
+  // registered in pybind11 before ImguiBridge and ModelScene bind them.
+  try {
+    pybind11::module_::import("mujoco._render_filament");
+  } catch (const pybind11::error_already_set& e) {
+    if (!e.matches(PyExc_ModuleNotFoundError)) {
+      throw;
+    }
+  }
   {
     py::class_<ImguiBridge> cls(m, "ImguiBridge", py::module_local());
     cls.def(py::init(&MakeImguiBridge), py::arg("ctx"), py::arg("scene"),

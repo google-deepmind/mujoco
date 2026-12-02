@@ -112,7 +112,7 @@ def construct_ts_from_defaults(
     ):
       raise ValueError(f"{enabled_obs_name} is missing.")
 
-    obs_type, indices = measured_signal_mapping[enabled_obs_name]
+    obs_type, _ = measured_signal_mapping[enabled_obs_name]
 
     if obs_type != enabled_obs_type:
       raise ValueError(
@@ -129,9 +129,10 @@ def construct_ts_from_defaults(
       )
 
     elif obs_type == timeseries.SignalType.MjSensor:
+      sensor_indices = pred_sensordata.get_indices(enabled_obs_name)[1]
       target_indices = selected_measured_signal_mapping[enabled_obs_name][1]
       predicted_data_out[:, ..., target_indices] = pred_sensordata.data[
-          :, ..., indices
+          :, ..., sensor_indices
       ]
 
     elif (
@@ -354,7 +355,8 @@ def model_residual(
   if initial_ndim == 1:
     res_array = res_array.ravel()
   else:
-    res_array = res_array.reshape(res_array.shape[0], -1)
+    # Each candidate contains the residuals from all of its trajectory chunks.
+    res_array = res_array.reshape(n_fd, -1)
 
   return res_array.T, pred_sensordatas, measured_sensordatas
 
@@ -376,12 +378,7 @@ def build_residual_fn(**captured_kwargs):
   """
 
   def built_residual_fn(x, params, **kwargs):
-    return residual(
-        x,
-        params,
-        **captured_kwargs,
-        **kwargs,
-    )
+    return residual(x, params, **(captured_kwargs | kwargs))
 
   return built_residual_fn
 

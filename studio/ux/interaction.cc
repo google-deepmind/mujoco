@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <utility>
 #include <vector>
 
 #include <mujoco/mujoco.h>
@@ -23,17 +25,44 @@
 #include "engine/engine_util_misc.h"
 #include "engine/engine_vis_interact.h"
 #include "engine/engine_vis_visualize.h"
+#include "studio/sim/batch_view.h"
+#include "studio/sim/batched_model.h"
 
 namespace mujoco::studio {
 
-static mjtNum CalculateMovementScale(const mjModel* m, const mjvCamera* cam) {
+float PortraitFovScale(const mjvCamera* camera, float aspect_ratio) {
+  if (camera != nullptr && (camera->type == mjCAMERA_FREE || camera->type == mjCAMERA_TRACKING) &&
+      aspect_ratio > 0.0f && aspect_ratio < 1.0f) {
+    return 1.0f / aspect_ratio;
+  }
+  return 1.0f;
+}
+
+mjrCamera ViewCamera(const mjModel* m, const mjData* d, const mjvCamera* camera,
+                     float aspect_ratio) {
+  mjrCamera gl_camera = mjv_camera2GLCamera(m, d, camera);
+  const float scale = PortraitFovScale(camera, aspect_ratio);
+  if (scale != 1.0f && gl_camera.frustum_width == 0.0f) {
+    gl_camera.frustum_top *= scale;
+    gl_camera.frustum_bottom *= scale;
+  }
+  return gl_camera;
+}
+
+// Returns the height of the visible area, in world units, at the given depth
+// along the camera's forward axis.
+static mjtNum FrustumHeightAtDepth(const mjModel* m, const mjvCamera* cam, mjtNum depth) {
   float zclip[2] = {0, 0}, zver[2] = {0, 0};
   mjv_cameraFrustum(zver, nullptr, zclip, m, cam);
-  if (cam->orthographic) {
-    // TODO(b/346130949): multiply by mystery coefficient
-    return (zver[1] + zver[0]) * 0.15;
+  bool orthographic = cam->orthographic;
+  if (cam->type == mjCAMERA_FIXED && cam->fixedcamid >= 0 && cam->fixedcamid < m->ncam) {
+    orthographic = m->cam_projection[cam->fixedcamid] == mjPROJ_ORTHOGRAPHIC;
+  }
+  if (orthographic) {
+    // The orthographic frustum is already in world units at any depth.
+    return zver[1] + zver[0];
   } else if (zclip[0] >= mjMINVAL) {
-    return (zver[1] + zver[0]) / zclip[0];
+    return (zver[1] + zver[0]) / zclip[0] * depth;
   } else {
     mjERROR("mjvScene frustum_near too small");
     return 0;
@@ -119,12 +148,13 @@ void InitPerturb(const mjModel* m, const mjData* d, const mjvCamera* cam, mjvPer
   // compute scaling: rendered pert->refselpos displacement = mouse displacement
   mjtNum dif[3];
   mju_sub3(dif, pert->refselpos, headpos);
-  pert->scale = CalculateMovementScale(m, cam) * mju_dot3(dif, forward);
+  pert->scale = FrustumHeightAtDepth(m, cam, mju_dot3(dif, forward));
   pert->active = active;
 }
 
 void MovePerturb(const mjModel* m, const mjData* d, const mjvCamera* cam, mjvPerturb* pert,
-                 mjtMouse action, mjtNum reldx, mjtNum reldy) {
+                 mjtMouse action, mjtNum reldx, mjtNum reldy, float aspect_ratio) {
+  reldy *= PortraitFovScale(cam, aspect_ratio);
   const mjtNum xaxis[3] = {1, 0, 0};
   const mjtNum yaxis[3] = {0, 1, 0};
   const mjtNum zaxis[3] = {0, 0, 1};
@@ -212,7 +242,8 @@ void MovePerturb(const mjModel* m, const mjData* d, const mjvCamera* cam, mjvPer
 }
 
 void MoveCamera(const mjModel* m, const mjData* d, mjvCamera* cam, CameraMotion motion, mjtNum dx,
-                mjtNum dy) {
+                mjtNum dy, float aspect_ratio) {
+  const mjtNum pan_dy = dy * PortraitFovScale(cam, aspect_ratio);
   switch (motion) {
     case CameraMotion::ZOOM:
       mjv_moveCamera(m, mjMOUSE_ZOOM, 0, dy, cam);
@@ -232,36 +263,40 @@ void MoveCamera(const mjModel* m, const mjData* d, mjvCamera* cam, CameraMotion 
       mjv_moveCamera(m, mjMOUSE_TURN_V, 0, dy, cam);
       break;
     case CameraMotion::PLANAR_MOVE_V:
-      mjv_moveCamera(m, mjMOUSE_MOVE_V, dx, dy, cam);
+      mjv_moveCamera(m, mjMOUSE_MOVE_V, dx, pan_dy, cam);
       break;
     case CameraMotion::PLANAR_MOVE_H:
-      mjv_moveCamera(m, mjMOUSE_MOVE_H, dx, dy, cam);
+      mjv_moveCamera(m, mjMOUSE_MOVE_H, dx, pan_dy, cam);
       break;
   }
 }
 
-static void MakePickRay(mjtNum pos[3], mjtNum ray[3], const mjModel* m, const mjData* d,
-                        const mjvCamera* camera, float relx, float rely, float aspect_ratio) {
-  mjtNum forward[3], up[3], right[3];
-  mjv_cameraFrame(pos, forward, up, right, d, camera);
+static void MakePickRay(mjtNum pos[3], mjtNum ray[3], const mjrCamera& camera, float relx,
+                        float rely, float aspect_ratio) {
+  pos[0] = camera.pos[0];
+  pos[1] = camera.pos[1];
+  pos[2] = camera.pos[2];
+  const mjtNum forward[3] = {camera.forward[0], camera.forward[1], camera.forward[2]};
+  const mjtNum up[3] = {camera.up[0], camera.up[1], camera.up[2]};
+  mjtNum right[3];
+  mju_cross(right, forward, up);
 
-  float zver[2], zhor[2], zclip[2] = {0, 0};
-  mjv_cameraFrustum(zver, zhor, zclip, m, camera);
+  // Compute frustum halfwidth to match viewport aspect ratio when unset.
+  const mjtNum frustum_height =
+      static_cast<mjtNum>(camera.frustum_top) - static_cast<mjtNum>(camera.frustum_bottom);
+  const mjtNum half_width = camera.frustum_width ? static_cast<mjtNum>(camera.frustum_width)
+                                                 : 0.5 * aspect_ratio * frustum_height;
 
-  // compute frustum halfwidth to match viewport aspect ratio
-  mjtNum half_width = 0.5 * aspect_ratio * (zver[0] + zver[1]);
-  mjtNum frustum_center = (zhor[1] - zhor[0]) / 2;
+  // Compute up and right offsets from normalized cursor.
+  const mjtNum d_up = static_cast<mjtNum>(camera.frustum_bottom) + rely * frustum_height;
+  const mjtNum d_right = static_cast<mjtNum>(camera.frustum_center) + (2 * relx - 1) * half_width;
 
-  // compute up and right offsets from normalized cursor
-  mjtNum d_up = -zver[0] + rely * (zver[0] + zver[1]);
-  mjtNum d_right = frustum_center + (2 * relx - 1) * half_width;
-
-  if (camera->orthographic) {
+  if (camera.orthographic) {
     mju_copy3(ray, forward);
     mju_addToScl3(pos, up, d_up);
     mju_addToScl3(pos, right, d_right);
   } else {
-    mju_scl3(ray, forward, zclip[0]);
+    mju_scl3(ray, forward, camera.frustum_near);
     mju_addToScl3(ray, up, d_up);
     mju_addToScl3(ray, right, d_right);
     mju_normalize3(ray);
@@ -412,30 +447,46 @@ static void MakeSkin(const mjModel* m, const mjData* d, const mjvOption* opt, in
   }
 }
 
-static PickResult PickSkin(const mjModel* m, const mjData* d, const mjtNum ray_pos[3],
-                           const mjtNum ray_dir[3], const mjvOption* vis_options) {
-  PickResult result;
-  if (!vis_options->flags[mjVIS_SKIN]) {
-    return result;
+struct PreparedSkin {
+  int skin_id = -1;
+  std::vector<float> vertices;
+};
+
+static std::vector<PreparedSkin> PrepareSkins(const mjModel* m, const mjData* d,
+                                              const mjvOption* vis_options) {
+  std::vector<PreparedSkin> skins;
+  if (!vis_options->flags[mjVIS_SKIN] || m->nskin <= 0) {
+    return skins;
   }
 
-  std::vector<float> vertex_buffer;
   std::vector<float> normal_buffer;
-
+  skins.reserve(m->nskin);
   for (int i = 0; i < m->nskin; i++) {
     const int skin_group = mjMAX(0, mjMIN(mjNGROUP - 1, m->skin_group[i]));
     if (!vis_options->skingroup[skin_group]) {
       continue;
     }
 
-    vertex_buffer.resize(3 * m->skin_vertnum[i]);
+    PreparedSkin prepared;
+    prepared.skin_id = i;
+    prepared.vertices.resize(3 * m->skin_vertnum[i]);
+    float* skinnormal = nullptr;
     if (m->skin_inflate[i]) {
       normal_buffer.resize(3 * m->skin_vertnum[i]);
+      skinnormal = normal_buffer.data();
     }
+    MakeSkin(m, d, vis_options, i, skinnormal, prepared.vertices.data());
+    skins.push_back(std::move(prepared));
+  }
+  return skins;
+}
 
-    float* skinvert = vertex_buffer.data();
-    float* skinnormal = m->skin_inflate[i] ? normal_buffer.data() : nullptr;
-    MakeSkin(m, d, vis_options, i, skinnormal, skinvert);
+static PickResult PickSkin(const mjModel* m, const mjtNum ray_pos[3], const mjtNum ray_dir[3],
+                           const std::vector<PreparedSkin>& prepared_skins) {
+  PickResult result;
+  for (const PreparedSkin& prepared : prepared_skins) {
+    const int i = prepared.skin_id;
+    const float* skinvert = prepared.vertices.data();
 
     int vertid;
     mjtNum test_dist =
@@ -472,16 +523,20 @@ static PickResult PickSkin(const mjModel* m, const mjData* d, const mjtNum ray_p
   return result;
 }
 
-PickResult Pick(const mjModel* m, const mjData* d, const mjvCamera* camera, float x, float y,
-                float aspect_ratio, const mjvOption* vis_options) {
-  mjtNum ray_pos[3];
-  mjtNum ray_dir[3];
-  MakePickRay(ray_pos, ray_dir, m, d, camera, x, 1.0 - y, aspect_ratio);
+static void FwdKinematicsAll(mjModel* m, mjData* d) {
+  const int enableflags = m->opt.enableflags;
+  m->opt.enableflags &= ~mjENBL_SLEEP;
+  mj_fwdKinematics(m, d);
+  m->opt.enableflags = enableflags;
+}
 
+static PickResult PickRay(const mjModel* m, const mjData* d, const mjtNum ray_pos[3],
+                          const mjtNum ray_dir[3], const mjvOption* vis_options,
+                          const std::vector<PreparedSkin>& prepared_skins) {
   PickResult results[3];
   results[0] = PickGeom(m, d, ray_pos, ray_dir, vis_options);
   results[1] = PickFlex(m, d, ray_pos, ray_dir, vis_options);
-  results[2] = PickSkin(m, d, ray_pos, ray_dir, vis_options);
+  results[2] = PickSkin(m, ray_pos, ray_dir, prepared_skins);
 
   PickResult best_result;
   for (int i = 0; i < 3; i++) {
@@ -493,6 +548,191 @@ PickResult Pick(const mjModel* m, const mjData* d, const mjvCamera* camera, floa
     }
   }
   return best_result;
+}
+
+static PickResult PickSingleRay(const mjModel* m, const mjData* d, const mjrCamera& camera, float x,
+                                float y, float aspect_ratio, const mjvOption* vis_options,
+                                const std::vector<PreparedSkin>& prepared_skins) {
+  mjtNum ray_pos[3];
+  mjtNum ray_dir[3];
+  MakePickRay(ray_pos, ray_dir, camera, x, 1.0f - y, aspect_ratio);
+  return PickRay(m, d, ray_pos, ray_dir, vis_options, prepared_skins);
+}
+
+static bool IsNonPlaneHit(const mjModel* m, const PickResult& hit) {
+  if (hit.dist < 0) {
+    return false;
+  }
+  if (hit.geom >= 0 && hit.geom < m->ngeom && m->geom_type[hit.geom] == mjGEOM_PLANE) {
+    return false;
+  }
+  return true;
+}
+
+PickResult Pick(const mjModel* m, const mjData* d, const mjrCamera& camera, float x, float y,
+                float aspect_ratio, const mjvOption* vis_options, float tolerance) {
+  const std::vector<PreparedSkin> prepared_skins = PrepareSkins(m, d, vis_options);
+  const PickResult center =
+      PickSingleRay(m, d, camera, x, y, aspect_ratio, vis_options, prepared_skins);
+  if (!(tolerance > 0.0f) || !(aspect_ratio > 0.0f) || IsNonPlaneHit(m, center)) {
+    return center;
+  }
+
+  const float tolerance_x = tolerance / aspect_ratio;
+  const float tolerance_y = tolerance;
+
+  // Concentric screen-space ring sampling: 4 rings with 6 * ring samples
+  // (60 extra rays max on a miss, ~5.5 CSS px radial / ~5.8 CSS px arc spacing
+  // at 22 px radius — ~1 mm on a phone screen). Keeps miss-tap cost 2.8x lower
+  // than 7 rings (168 rays), which matters on dense flex scenes where
+  // mj_rayFlex has no BVH. Each sample casts a true 3D camera ray so occluded
+  // portions of geoms cannot be hit through foreground geometry.
+  constexpr int kNumRings = 4;
+  constexpr int kSamplesPerRing = 6;
+  PickResult fallback_static;
+  int fallback_static_ring = 0;
+
+  for (int ring = 1; ring <= kNumRings; ++ring) {
+    const float radius_frac = static_cast<float>(ring) / static_cast<float>(kNumRings);
+    const int num_samples = kSamplesPerRing * ring;
+    PickResult best_dynamic;
+
+    for (int s = 0; s < num_samples; ++s) {
+      const double angle = (2.0 * mjPI * static_cast<double>(s)) / static_cast<double>(num_samples);
+      const float sx = x + tolerance_x * radius_frac * static_cast<float>(std::cos(angle));
+      const float sy = y + tolerance_y * radius_frac * static_cast<float>(std::sin(angle));
+      if (sx < 0.0f || sx > 1.0f || sy < 0.0f || sy > 1.0f) {
+        continue;
+      }
+
+      const PickResult candidate =
+          PickSingleRay(m, d, camera, sx, sy, aspect_ratio, vis_options, prepared_skins);
+      if (!IsNonPlaneHit(m, candidate)) {
+        continue;
+      }
+      if (candidate.body > 0) {
+        if (best_dynamic.dist < 0 || candidate.dist < best_dynamic.dist) {
+          best_dynamic = candidate;
+        }
+      } else if (fallback_static.dist < 0 ||
+                 (ring == fallback_static_ring && candidate.dist < fallback_static.dist)) {
+        fallback_static = candidate;
+        fallback_static_ring = ring;
+      }
+    }
+
+    if (best_dynamic.dist >= 0) {
+      return best_dynamic;
+    }
+  }
+
+  if (fallback_static.dist >= 0) {
+    return fallback_static;
+  }
+  return center;
+}
+PickResult Pick(const mjModel* m, const mjData* d, const mjvCamera* camera, float x, float y,
+                float aspect_ratio, const mjvOption* vis_options, float tolerance) {
+  return Pick(m, d, mjv_camera2GLCamera(m, d, camera), x, y, aspect_ratio, vis_options, tolerance);
+}
+
+static void ToSimLocalRay(const mjtNum ray_pos[3], const mjtNum ray_dir[3], const BatchView& batch,
+                          int sim_idx, mjtNum local_pos[3], mjtNum local_dir[3]) {
+  local_pos[0] = ray_pos[0] - batch.offsets[3 * sim_idx + 0];
+  local_pos[1] = ray_pos[1] - batch.offsets[3 * sim_idx + 1];
+  local_pos[2] = ray_pos[2] - batch.offsets[3 * sim_idx + 2];
+  mju_copy3(local_dir, ray_dir);
+}
+
+// Uses `scratch_data` to pose the other simulations and the ViewCamera
+// projection for `camera`. On a hit, `*sim` receives the hit simulation's index
+// (or `batch.active_sim` when `(m, d)` is hit) and `PickResult::point` is
+// returned in the hit simulation's local (un-offset) frame rather than scene
+// world coordinates.
+PickResult PickBatch(mjModel* m, const mjData* d, mjData* scratch_data, const BatchView& batch,
+                     const mjvCamera* camera, float x, float y, float aspect_ratio,
+                     const mjvOption* vis_options, int* sim) {
+  mjtNum ray_pos[3];
+  mjtNum ray_dir[3];
+  MakePickRay(ray_pos, ray_dir, ViewCamera(m, d, camera, aspect_ratio), x, 1.0f - y, aspect_ratio);
+
+  const bool has_active = batch.active_sim >= 0 && batch.active_sim < batch.nsim;
+  const bool active_posed = has_active && batch.offsets != nullptr;
+
+  // Fixed and tracking cameras are defined in the active simulation's local
+  // frame; lift their pick ray into scene world space so all sims share one
+  // ray frame.
+  if (active_posed && camera->type != mjCAMERA_FREE) {
+    ray_pos[0] += batch.offsets[3 * batch.active_sim + 0];
+    ray_pos[1] += batch.offsets[3 * batch.active_sim + 1];
+    ray_pos[2] += batch.offsets[3 * batch.active_sim + 2];
+  }
+
+  mjtNum active_ray_pos[3] = {ray_pos[0], ray_pos[1], ray_pos[2]};
+  mjtNum active_ray_dir[3] = {ray_dir[0], ray_dir[1], ray_dir[2]};
+  if (active_posed) {
+    ToSimLocalRay(ray_pos, ray_dir, batch, batch.active_sim, active_ray_pos, active_ray_dir);
+  }
+
+  PickResult best =
+      PickRay(m, d, active_ray_pos, active_ray_dir, vis_options, PrepareSkins(m, d, vis_options));
+  int hit_sim = (best.dist >= 0) ? (has_active ? batch.active_sim : -1) : -1;
+  if (batch.nsim <= (has_active ? 1 : 0) || batch.others_hidden || batch.states == nullptr ||
+      batch.offsets == nullptr || scratch_data == nullptr) {
+    if (sim != nullptr) {
+      *sim = hit_sim;
+    }
+    return best;
+  }
+  const int state_size = mj_stateSize(m, batch.state_sig);
+  if (state_size <= 0) {
+    if (sim != nullptr) {
+      *sim = hit_sim;
+    }
+    return best;
+  }
+
+  // The other simulations are drawn without their static geometry, so they
+  // are picked without it too; only (m, d)'s static geometry is picked.
+  mjvOption others_options = *vis_options;
+  others_options.flags[mjVIS_STATIC] = 0;
+  // Saves the model's own fields when it is not a row of the batch.
+  std::vector<std::byte> own_fields;
+  if (!has_active && !batch.model_fields.empty()) {
+    SaveBatchedModelFields(m, batch.model_fields, &own_fields);
+  }
+
+  for (int i = 0; i < batch.nsim; ++i) {
+    if (i == batch.active_sim) {
+      continue;
+    }
+    if (!batch.model_fields.empty()) {
+      ApplyBatchedModelFields(m, batch.model_fields, i);
+    }
+    mj_setState(m, scratch_data, batch.states + i * state_size, batch.state_sig);
+    FwdKinematicsAll(m, scratch_data);
+    mjtNum ray_pos_i[3];
+    mjtNum ray_dir_i[3];
+    ToSimLocalRay(ray_pos, ray_dir, batch, i, ray_pos_i, ray_dir_i);
+    PickResult picked = PickRay(m, scratch_data, ray_pos_i, ray_dir_i, &others_options,
+                                PrepareSkins(m, scratch_data, &others_options));
+    if (picked.dist >= 0 && (best.dist < 0 || picked.dist < best.dist)) {
+      best = picked;
+      hit_sim = i;
+    }
+  }
+
+  if (!batch.model_fields.empty()) {
+    if (has_active) {
+      ApplyBatchedModelFields(m, batch.model_fields, batch.active_sim);
+    } else {
+      RestoreBatchedModelFields(m, batch.model_fields, own_fields);
+    }
+  }
+  if (sim != nullptr) {
+    *sim = hit_sim;
+  }
+  return best;
 }
 
 int SetCamera(const mjModel* m, mjvCamera* camera, int request_idx) {

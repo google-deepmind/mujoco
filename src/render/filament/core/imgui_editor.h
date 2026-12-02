@@ -15,13 +15,20 @@
 #ifndef MUJOCO_SRC_RENDER_FILAMENT_CORE_IMGUI_EDITOR_H_
 #define MUJOCO_SRC_RENDER_FILAMENT_CORE_IMGUI_EDITOR_H_
 
+#include <imgui.h>
+#include <mujoco/mjexport.h>
 #include <mujoco/mjrfilament.h>
 
 namespace mujoco {
 
 // Draws an ImGui editor for the given scene, exposing filament-specific
 // settings. A debugging aid for MuJoCo Studio; not part of the public API.
-void DrawSceneEditor(mjrfScene* scene);
+// Because Dear ImGui keeps GImGui and allocator callbacks per DSO, callers
+// outside libmujoco_filament must pass their active context and allocators.
+MJRFAPI void DrawSceneEditor(mjrfScene* scene, ImGuiContext* imgui_context,
+                             ImGuiMemAllocFunc alloc_fn,
+                             ImGuiMemFreeFunc free_fn,
+                             void* alloc_user_data = nullptr);
 
 }  // namespace mujoco
 
