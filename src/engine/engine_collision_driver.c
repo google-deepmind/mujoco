@@ -748,8 +748,9 @@ static inline void assignGroup(mjData* d, mjcPairArena* arena, int start) {
 }
 
 
-// return 1 if allocating up to n pairs fits within 25% of remaining free arena + narrowphase stack
-static inline int canAllocPairs(const mjData* d, const mjcPairArena* arena, size_t n) {
+// return 1 if allocating up to n pairs (each reserving up to maxcon precontacts) fits within
+// 25% of remaining free arena + narrowphase stack
+static inline int canAllocPairs(const mjData* d, const mjcPairArena* arena, size_t n, int maxcon) {
   if (!n) {
     return 1;
   }
@@ -757,15 +758,15 @@ static inline int canAllocPairs(const mjData* d, const mjcPairArena* arena, size
                       ? (d->narena - d->pstack - d->parena) : 0;
 
   // narrowphase copies pairs onto the stack while arena is live, then allocates ncon + con buffers
-  size_t stack_per_pair = sizeof(mjcPair) + sizeof(int) + sizeof(mjPreContact);
-  size_t existing_stack = (size_t)arena->npair * stack_per_pair;
+  size_t existing_stack = (size_t)arena->npair *
+                          (sizeof(mjcPair) + sizeof(int) + 4 * sizeof(mjPreContact));
   if (existing_stack >= free_bytes) {
     return 0;
   }
 
   // cap any single expansion to 25% of remaining net space so unrelated pairs and stack stay safe
   size_t budget = (free_bytes - existing_stack) / 4;
-  size_t per_pair = sizeof(mjcPair) + stack_per_pair;
+  size_t per_pair = 2 * sizeof(mjcPair) + sizeof(int) + (size_t)maxcon * sizeof(mjPreContact);
   return n <= budget / per_pair;
 }
 
@@ -798,7 +799,7 @@ static void pushGeomGeom(const mjModel* m, mjData* d, mjcPairArena* arena,
       return;
     }
     size_t max_prism = 2 * (size_t)(rmax - rmin) * (size_t)(cmax - cmin);
-    if (!canAllocPairs(d, arena, max_prism)) {
+    if (!canAllocPairs(d, arena, max_prism, mjc_maxContacts(m, type1, type2))) {
       // fall back to single unexpanded pair (serial mjc_ConvexHField) to avoid arena/stack blowup
       pushPairArena(d, arena, &pair);
       return;
@@ -887,7 +888,7 @@ static void pushGeomElem(const mjModel* m, mjData* d, mjcPairArena* arena,
       return;
     }
     size_t max_prism = 2 * (size_t)(rmax - rmin) * (size_t)(cmax - cmin);
-    if (!canAllocPairs(d, arena, max_prism)) {
+    if (!canAllocPairs(d, arena, max_prism, 1)) {
       // fall back to single unexpanded pair (serial hfield-elem loop) to avoid arena/stack blowup
       pushPairArena(d, arena, &pair);
       return;
@@ -3148,7 +3149,7 @@ static inline int pairMaxContact(const mjModel* m, const mjcPair* pair) {
       int g1 = pair->geom_geom.g1;
       int g2 = pair->geom_geom.g2;
       if (pair->geom_geom.sub_g1 >= 0 || pair->geom_geom.sub_g2 >= 0) {
-        return 1;
+        return mjc_maxContacts(m, m->geom_type[g1], m->geom_type[g2]);
       }
       int ipair = pair->geom_geom.ipair;
       mjtNum margin = getMargin(m, g1, g2, ipair);

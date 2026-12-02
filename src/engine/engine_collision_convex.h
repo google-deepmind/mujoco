@@ -72,7 +72,7 @@ struct _mjCCDObj {
 
     // hfield prism data
     struct {
-      mjtNum prism[6][3];
+      mjtNum prism[18];
       const float* hfield_data;
       int hfield_nrow;
       int hfield_ncol;
@@ -117,6 +117,9 @@ void mjc_pointSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]);
 
 // support function for line (capsule)
 void mjc_lineSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]);
+
+// return number of contacts supported by a single pass of narrowphase
+int mjc_maxContacts(const mjModel* m, int type1, int type2);
 
 // pairwise geom collision functions using ccd
 int mjc_PlaneConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtNum margin);

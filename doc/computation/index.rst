@@ -1912,7 +1912,7 @@ single-shot pipeline
   The single-shot pipeline is used in conjunction with the native CCD pipeline, i.e., when the
   :ref:`nativeccd<option-flag-nativeccd>` flag is enabled. As this pipeline is one-shot and most of the geom analysis
   is done at compilation time, there is very little performance overhead. Supported geoms are capsules, cylinders,
-  boxes, and meshes.
+  boxes, meshes, and height fields.
 
 .. _coSpeculative:
 

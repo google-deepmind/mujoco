@@ -7,6 +7,8 @@ Upcoming Version (not yet released)
 
 Engine
 ^^^^^^
+- Added :ref:`multiccd<coMultiCCD>` support for :ref:`height field<asset-hfield>` prisms in the native CCD pipeline,
+  producing up to 4 contacts per prism for boxes, meshes, and cylinders, and up to 2 contacts for capsules.
 - Added site support (:at:`site1` / :at:`site2`, :ref:`mjOBJ_SITE<mjtObj>`) to the :ref:`distance<sensor-distance>`,
   :ref:`normal<sensor-normal>`, and :ref:`fromto<sensor-fromto>` :ref:`collision sensors<collision-sensors>`.
 

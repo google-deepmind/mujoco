@@ -665,5 +665,107 @@ TEST_F(MjcConvexTest, SiteCCDObjCenterAndSupport) {
   EXPECT_MJTNUM_EQ(sup.v[2], 3.0);
 }
 
+TEST_F(MjcConvexTest, HFieldBoxMultiContact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="2 2 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="-0.6 0.6 0.095">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Box rests strictly inside a single hfield triangle: multicontact must
+  // produce all 4 corners.
+  ASSERT_EQ(data->ncon, 4);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[2].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].frame[2], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[2].frame[2], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].frame[2], 1.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldTiltedMultiContact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="2 2 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <body pos="0.3 -0.2 0.5" euler="15 -10 25">
+        <geom name="terrain" type="hfield" hfield="hf"/>
+      </body>
+      <body pos="0.3 -0.2 0.5" euler="15 -10 25">
+        <body pos="-0.6 0.6 0.095">
+          <joint type="slide" axis="0 0 1"/>
+          <geom type="box" size="0.1 0.1 0.1"/>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int g_hf = mj_name2id(model.get(), mjOBJ_GEOM, "terrain");
+  const mjtNum* xmat = data->geom_xmat + 9 * g_hf;
+
+  ASSERT_EQ(data->ncon, 4);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[2].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[0], xmat[2], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[1], xmat[5], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], xmat[8], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].frame[0], xmat[2], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].frame[1], xmat[5], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].frame[2], xmat[8], MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldCapsuleMultiContact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="2 2 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="-0.6 0.6 0.045">
+        <freejoint/>
+        <geom type="capsule" size="0.05 0.15" euler="0 90 0"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Horizontal capsule resting strictly inside a single hfield triangle
+  // produces 2 contacts.
+  ASSERT_EQ(data->ncon, 2);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].frame[2], 1.0, MjTol(1e-6, 1e-5));
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -154,7 +154,7 @@ void mjc_center(mjtNum res[3], const mjCCDObj *obj) {
   if (obj->geom_type == mjGEOM_HFIELD) {
     mjtNum lcen[3] = {0, 0, 0};
     for (int i=0; i < 6; i++) {
-      mji_addTo3(lcen, obj->data.hfield.prism[i]);
+      mji_addTo3(lcen, obj->data.hfield.prism + 3*i);
     }
     mju_scl3(lcen, lcen, 1.0/6.0);
     mji_mulMatVec3(res, obj->mat, lcen);
@@ -468,21 +468,21 @@ static void mjc_prism_support(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3])
 
   int istart, ibest;
   mjtNum best, tmp;
-  mjtNum (*prism)[3] = obj->data.hfield.prism;
+  const mjtNum* prism = obj->data.hfield.prism;
 
   // find best vertex in halfspace determined by local_dir.z
   istart = local_dir[2] < 0 ? 0 : 3;
   ibest = istart;
-  best = mju_dot3(prism[istart], local_dir);
+  best = mju_dot3(prism + 3*istart, local_dir);
   for (int i=1; i < 3; i++) {
-    if ((tmp = mju_dot3(prism[istart + i], local_dir)) > best) {
+    if ((tmp = mju_dot3(prism + 3*(istart + i), local_dir)) > best) {
       ibest = istart + i;
       best = tmp;
     }
   }
 
   obj->vertindex = ibest;
-  localToGlobal(res, obj->mat, prism[ibest], obj->pos);
+  localToGlobal(res, obj->mat, prism + 3*ibest, obj->pos);
 }
 
 
@@ -500,15 +500,15 @@ static void mjc_initHFieldPrism(mjCCDObj* obj, int prism_id) {
   int gc[3] = {c, c + tri, c + 1};
   int gr[3] = {r + 1 - tri, r, r + 1};
 
-  mjtNum (*prism)[3] = obj->data.hfield.prism;
+  mjtNum* prism = obj->data.hfield.prism;
   for (int k = 0; k < 3; k++) {
     mjtNum x = dx * gc[k] - obj->size[0];
     mjtNum y = dy * gr[k] - obj->size[1];
     mjtNum z = hdata[gr[k] * (nc + 1) + gc[k]] * obj->size[2];
-    prism[k][0] = prism[3 + k][0] = x;
-    prism[k][1] = prism[3 + k][1] = y;
-    prism[k][2] = -obj->size[3];
-    prism[3 + k][2] = z;
+    prism[3*k + 0] = prism[3*(3 + k) + 0] = x;
+    prism[3*k + 1] = prism[3*(3 + k) + 1] = y;
+    prism[3*k + 2] = -obj->size[3];
+    prism[3*(3 + k) + 2] = z;
   }
   obj->data.hfield.prism_id = prism_id;
 }
@@ -944,15 +944,13 @@ static void mju_rotateFrame(const mjtNum origin[3], const mjtNum rot[9],
 
 
 // return number of contacts supported by a single pass of narrowphase
-static int maxContacts(const mjModel* m, const mjCCDObj* obj1, const mjCCDObj* obj2) {
+int mjc_maxContacts(const mjModel* m, int type1, int type2) {
   // single pass not supported for libccd
   if (mjDISABLED(mjDSBL_NATIVECCD)) {
     return 1;
   }
 
   // always return up to 8 contacts for box-box collision in one pass
-  int type1 = obj1->geom_type;
-  int type2 = obj2->geom_type;
   if (type1 == mjGEOM_BOX && type2 == mjGEOM_BOX) {
     return 8;
   }
@@ -963,8 +961,10 @@ static int maxContacts(const mjModel* m, const mjCCDObj* obj1, const mjCCDObj* o
   }
 
   // geoms with flat faces
-  int hasface1 = (type1 == mjGEOM_BOX || type1 == mjGEOM_MESH || type1 == mjGEOM_CYLINDER);
-  int hasface2 = (type2 == mjGEOM_BOX || type2 == mjGEOM_MESH || type2 == mjGEOM_CYLINDER);
+  int hasface1 = (type1 == mjGEOM_BOX || type1 == mjGEOM_MESH || type1 == mjGEOM_CYLINDER ||
+                  type1 == mjGEOM_HFIELD);
+  int hasface2 = (type2 == mjGEOM_BOX || type2 == mjGEOM_MESH || type2 == mjGEOM_CYLINDER ||
+                  type2 == mjGEOM_HFIELD);
 
   // geoms with only edges
   int hasedge1 = (type1 == mjGEOM_CAPSULE);
@@ -998,7 +998,7 @@ int mjc_SubConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int su
   if (sub_g2 >= 0 && obj2.geom_type == mjGEOM_HFIELD) {
     mjc_initHFieldPrism(&obj2, sub_g2);
   }
-  int max_contacts = (sub_g1 >= 0 || sub_g2 >= 0) ? 1 : maxContacts(m, &obj1, &obj2);
+  int max_contacts = mjc_maxContacts(m, obj1.geom_type, obj2.geom_type);
 
   // ellipsoid (including sphere) geoms don't require multiple contacts
   int isellipsoid1 = (obj1.geom_type == mjGEOM_ELLIPSOID || obj1.geom_type == mjGEOM_SPHERE);
