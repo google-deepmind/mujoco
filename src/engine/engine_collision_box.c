@@ -115,7 +115,9 @@ static mjtNum segmentBoxDepth(mjtNum n[3], const mjtNum p[3], const mjtNum u[3],
     mjtNum cp = mju_dot3(c, p);
     mjtNum d = mju_abs(h[0]*c[0]) + mju_abs(h[1]*c[1]) + mju_abs(h[2]*c[2]) +
                L*mju_abs(mju_dot3(c, u)) - mju_abs(cp);
-    if (d < depth) {
+
+    // the first face always counts, so a NaN input gives a NaN depth
+    if (k == 0 || d < depth) {
       depth = d;
       mji_scl3(n, c, cp < 0 ? -1 : 1);
     }
