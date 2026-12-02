@@ -677,7 +677,8 @@ PickResult PickBatch(mjModel* m, const mjData* d, mjData* scratch_data, const Ba
   PickResult best =
       PickRay(m, d, active_ray_pos, active_ray_dir, vis_options, PrepareSkins(m, d, vis_options));
   int hit_sim = (best.dist >= 0) ? (has_active ? batch.active_sim : -1) : -1;
-  if (batch.nsim <= (has_active ? 1 : 0) || batch.others_hidden || batch.states == nullptr ||
+  if (batch.nsim <= (has_active ? 1 : 0) ||
+      batch.others_visibility == BatchView::OthersVisibility::kHidden || batch.states == nullptr ||
       batch.offsets == nullptr || scratch_data == nullptr) {
     if (sim != nullptr) {
       *sim = hit_sim;

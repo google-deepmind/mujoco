@@ -21,6 +21,7 @@ import enum
 import logging
 from typing import Any
 import mujoco
+from mujoco.studio import batch
 from mujoco.studio import endpoints
 from mujoco.studio import hot_reload
 from mujoco.studio import messages
@@ -153,6 +154,8 @@ class Viewer(abc.ABC):
     self.perturb = perturb or mujoco.MjvPerturb()
     self.vis_options = vis_options or mujoco.MjvOption()
     self.extra_geoms = extra_geoms or []
+    # The simulations of a batched simulation, if the sim side streams them.
+    self.batch = batch.Batch()
     if render_flags is not None:
       self.render_flags = render_flags
     else:
@@ -222,7 +225,7 @@ class Viewer(abc.ABC):
 
   def get_sim_snapshots(self) -> list[messages.Snapshot]:
     """Returns all pending latest snapshots from the simulation, one per type."""
-    return self._endpoint.get_sim_snapshots()
+    return list(self._endpoint.get_sim_snapshots())
 
   def dispatch(self, message: messages.Message) -> None:
     """Dispatches a message to registered handlers in priority order."""
@@ -241,6 +244,7 @@ class Viewer(abc.ABC):
     """Deep-copies the incoming model so the Viewer owns its data."""
     self.load_model(event.model, event.path)
     self.extra_geoms.clear()
+    self.batch.reset()
     self.dispatch(
         messages.PostModelEvent(
             model=self.model, data=self.data, path=event.path
@@ -255,10 +259,19 @@ class Viewer(abc.ABC):
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_state(self, event: messages.StateSnapshot) -> None:
     """Applies incoming simulation state to the viewer's model/data."""
+    if self.batch.apply_snapshot(event, self.model, self.data):
+      return
     state_size = mujoco.mj_stateSize(self.model, event.state_sig)
     if len(event.state) == state_size:
       mujoco.mj_setState(self.model, self.data, event.state, event.state_sig)
       mujoco.mj_forward(self.model, self.data)
+
+  @messages.handler(priority=messages.Priority.CRITICAL)
+  def _on_batch_model_fields(
+      self, event: messages.BatchModelFieldsSnapshot
+  ) -> None:
+    """Takes the per-simulation model fields of the batched simulation."""
+    self.batch.apply_model_fields(event, self.model, self.data)
 
   @abc.abstractmethod
   def prepare_next_frame(self) -> bool:

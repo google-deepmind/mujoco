@@ -20,6 +20,8 @@
 # bindings and mouse behaviour, the event handling functions will delegate to
 # code shared with the C++ studio application.
 
+from collections.abc import Callable
+import copy
 from typing import Any
 
 import mujoco
@@ -28,6 +30,37 @@ from mujoco.studio import ux
 import numpy as np
 
 from mujoco.studio.dear_imgui import dear_imgui as imgui
+
+PickFn = Callable[
+    [
+        mujoco.MjModel,
+        mujoco.MjData,
+        mujoco.MjvCamera,
+        float,
+        float,
+        float,
+        mujoco.MjvOption,
+        float,
+    ],
+    ux.PickResult,
+]
+
+
+def pick_view(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    camera: mujoco.MjvCamera,
+    x: float,
+    y: float,
+    aspect_ratio: float,
+    vis_options: mujoco.MjvOption,
+    tolerance: float = 0.0,
+) -> ux.PickResult:
+  """Picks the object under the cursor through the Studio view of `camera`."""
+  view_camera = ux.view_camera(model, data, camera, aspect_ratio)
+  return ux.Pick(
+      model, data, view_camera, x, y, aspect_ratio, vis_options, tolerance
+  )
 
 
 def handle_vis_options_keyboard_events(
@@ -380,12 +413,30 @@ def handle_keyboard_events(
   return False, cam_speed
 
 
+def _camera_in_sim_frame(
+    camera: mujoco.MjvCamera, active_offset: np.ndarray | None
+) -> mujoco.MjvCamera:
+  """Returns `camera` shifted into the active simulation's local frame."""
+  if (
+      active_offset is None
+      or camera.type != int(mujoco.mjtCamera.mjCAMERA_FREE)
+  ):
+    return camera
+  local_cam = copy.copy(camera)
+  local_cam.lookat[:] = (
+      np.asarray(camera.lookat, dtype=np.float64) - active_offset
+  )
+  return local_cam
+
+
 def handle_camera_tracking_mouse_events(
     model: mujoco.MjModel,
     data: mujoco.MjData,
     camera: mujoco.MjvCamera,
     vis_options: mujoco.MjvOption,
     ux_state: ux.UxState,
+    pick_fn: PickFn = pick_view,
+    active_offset_fn: Callable[[], np.ndarray | None] | None = None,
 ) -> None:
   """Handles mouse events for camera tracking."""
   io = imgui.GetIO()
@@ -406,18 +457,21 @@ def handle_camera_tracking_mouse_events(
 
   # Right double click.
   if imgui.IsMouseDoubleClicked(imgui.MouseButton.Right):
-    view_camera = ux.view_camera(model, data, camera, aspect_ratio)
-    picked = ux.Pick(
+    picked = pick_fn(
         model,
         data,
-        view_camera,
+        camera,
         mouse_x,
         mouse_y,
         aspect_ratio,
         vis_options,
         tol,
     )
-    camera.lookat[:] = picked.point
+    lookat = np.array(picked.point, dtype=np.float64)
+    active_offset = active_offset_fn() if active_offset_fn is not None else None
+    if active_offset is not None:
+      lookat = lookat + active_offset
+    camera.lookat[:] = lookat
     if picked.body > 0 and io.KeyCtrl:
       # Switch camera to tracking mode and track the selected body.
       camera.type = int(mujoco.mjtCamera.mjCAMERA_TRACKING)
@@ -434,6 +488,8 @@ def handle_mouse_events(
     perturb: mujoco.MjvPerturb,
     ux_state: ux.UxState,
     move_camera: bool = True,
+    pick_fn: PickFn = pick_view,
+    active_offset_fn: Callable[[], np.ndarray | None] | None = None,
 ) -> None:
   """Handles mouse events.
 
@@ -447,6 +503,9 @@ def handle_mouse_events(
     move_camera: Whether drags and scrolls move the camera. False when the
       viewer's client moves it itself (Viewer.client_camera); picking and
       perturbation are handled either way.
+    pick_fn: Callback used to pick an object under the mouse cursor.
+    active_offset_fn: Optional callback returning the active simulation's `(3,)`
+      scene offset so perturbations and camera lookat use the right frame.
   """
   io = imgui.GetIO()
   if io.WantCaptureMouse:
@@ -508,12 +567,16 @@ def handle_mouse_events(
           if action in move_actions
           else mujoco.mjtPertBit.mjPERT_ROTATE
       )
+      active_offset = (
+          active_offset_fn() if active_offset_fn is not None else None
+      )
+      perturb_cam = _camera_in_sim_frame(camera, active_offset)
       if active != perturb.active:
-        ux.InitPerturb(model, data, camera, perturb, active)
+        ux.InitPerturb(model, data, perturb_cam, perturb, active)
       ux.MovePerturb(
           model,
           data,
-          camera,
+          perturb_cam,
           perturb,
           action,
           mouse_dx,
@@ -532,16 +595,15 @@ def handle_mouse_events(
 
   # Left double click.
   if imgui.IsMouseDoubleClicked(imgui.MouseButton.Left):
-    view_camera = ux.view_camera(model, data, camera, aspect_ratio)
     tol = (
         ux.TOUCH_PICK_TOLERANCE_PX / io.DisplaySize.y
         if ux.is_touch_screen()
         else 0.0
     )
-    picked = ux.Pick(
+    picked = pick_fn(
         model,
         data,
-        view_camera,
+        camera,
         mouse_x,
         mouse_y,
         aspect_ratio,
@@ -563,5 +625,11 @@ def handle_mouse_events(
       perturb.skinselect = -1
 
   handle_camera_tracking_mouse_events(
-      model, data, camera, vis_options, ux_state
+      model,
+      data,
+      camera,
+      vis_options,
+      ux_state,
+      pick_fn=pick_fn,
+      active_offset_fn=active_offset_fn,
   )

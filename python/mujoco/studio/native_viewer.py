@@ -88,7 +88,7 @@ class NativeViewer(viewer_protocol.Viewer):
         mjrf.ContextConfig(graphics_api=mjrf.GraphicsApi.GRAPHICS_API_OPENGL)
     )
     self._renderer = renderer.Renderer(mjrf_ctx)
-    self._model_scene = None
+    self._model_scene: _viewer.BatchedModelScene | None = None
     self._imgui_bridge = _viewer.ImguiBridge(
         mjrf_ctx, self._renderer.scene('ux')
     )
@@ -115,8 +115,11 @@ class NativeViewer(viewer_protocol.Viewer):
     """Re-initializes the renderer if the model object has changed."""
     if id(model) != self._renderer_model_id:
       self._model_scene = None
-      self._model_scene = _viewer.ModelScene(
-          self._renderer.context, self._renderer.scene('scn'), model
+      self._model_scene = _viewer.BatchedModelScene(
+          self._renderer.context,
+          self._renderer.scene('scn'),
+          model,
+          draw_labels=True,
       )
       self._renderer_model_id = id(model)
 
@@ -151,6 +154,7 @@ class NativeViewer(viewer_protocol.Viewer):
           self.camera,
           self.vis_options,
           self.extra_geoms,
+          self.batch.view(self.model),
       )
     self._imgui_bridge.update()
 
@@ -169,6 +173,10 @@ class NativeViewer(viewer_protocol.Viewer):
 
     aspect_ratio = width / height if height > 0 else 1.0
     gl_camera = ux.view_camera(self.model, self.data, self.camera, aspect_ratio)
+    if self.camera.type != int(mujoco.mjtCamera.mjCAMERA_FREE):
+      active_offset = self.batch.active_offset(self.model)
+      if active_offset is not None:
+        gl_camera.pos[:] += active_offset
 
     scene_view = renderer.View(
         scene='scn',

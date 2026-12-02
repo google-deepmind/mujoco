@@ -20,6 +20,7 @@ import logging
 import os
 from typing import Any, Callable, Iterable
 import mujoco
+from mujoco.studio import batch_source
 from mujoco.studio import endpoints
 from mujoco.studio import hot_reload
 from mujoco.studio import messages
@@ -53,6 +54,33 @@ class SimInitEvent(messages.Event):
   """
 
   handle: 'ViewerHandle'
+
+
+@dataclasses.dataclass
+class _BatchStream:
+  """What `ViewerHandle` keeps between syncs about streaming `handle.batch`.
+
+  A fresh instance is the reset state for a new model.
+  """
+
+  # Global indices of the simulations streamed in `BatchStates`; None until the
+  # first sync, which picks the first `DEFAULT_NSIM`.
+  ids: np.ndarray | None = None
+
+  # The `BatchSelectSnapshot.seq` last applied, echoed in `BatchStates.seq`.
+  seq: int = 0
+
+  # The last `BatchModelFieldsSnapshot` sent, to skip unchanged ones.
+  last_fields: messages.BatchModelFieldsSnapshot | None = None
+
+
+def _clamp_shown_ids(ids: np.ndarray | None, nsim: int) -> np.ndarray:
+  """Filters `ids` to `0 .. nsim - 1`, or the first `DEFAULT_NSIM`."""
+  if ids is not None:
+    valid = ids[(ids >= 0) & (ids < nsim)]
+    if len(valid) > 0:
+      return valid
+  return np.arange(min(batch_source.DEFAULT_NSIM, nsim), dtype=np.int64)
 
 
 class ViewerHandle:
@@ -92,6 +120,9 @@ class ViewerHandle:
     # model.opt edits across step handlers without deep-copying model.opt on
     # every step when options are unchanged.
     self._last_opt: mujoco.MjOption | None = None
+    # Optional source of batched simulations (e.g. MjBatchSource(batch)).
+    self.batch: batch_source.BatchSource | None = None
+    self._batch_stream = _BatchStream()
 
     # Model files on disk (from model_path or set_model(watch=...)) to watch for
     # changes; Python plugin .py files are watched by hot_reload.tick() instead.
@@ -223,8 +254,8 @@ class ViewerHandle:
       model: The new model, or an ``MjSpec`` to compile.
       path: The file that produced ``model``, if any; see ``ModelEvent.path``.
       data: The data for ``model``; a fresh ``MjData`` is created when None.
-      watch: Extra files read by a Python scene while building ``model`` (e.g.
-        a base XML loaded with ``MjSpec.from_file('robot.xml')`` to make the
+      watch: Extra files read by a Python scene while building ``model`` (e.g. a
+        base XML loaded with ``MjSpec.from_file('robot.xml')`` to make the
         initial spec). A model file loaded via ``path`` is already watched
         automatically; ``watch`` lets a Python scene (where ``path`` is empty)
         also trigger ``reload()`` when those files or their ``<include>``s and
@@ -325,6 +356,7 @@ class ViewerHandle:
         self._watched = ()
         self._model_files = None
         self._last_opt = copy.deepcopy(self.model.opt)
+        self._batch_stream = _BatchStream()
         self._sim_endpoint.send_to_viewer(messages.ModelEvent(model=self.model))
         self._sim_plugins.dispatch(
             messages.PostModelEvent(model=self.model, data=self.data)
@@ -371,6 +403,7 @@ class ViewerHandle:
         self._sim_plugins.dispatch(event_cls(model=self.model, data=self.data))
         if not self._is_running:  # A step handler closed the handle.
           return self.model, self.data
+      batch_states = self._sync_batch()
       if (
           self._is_running
           and self.model is model_before_step
@@ -402,14 +435,112 @@ class ViewerHandle:
       )
       self._sim_endpoint.send_to_viewer(
           messages.StateSnapshot(
-              state=integration_state, state_sig=integration_sig
+              state=integration_state,
+              state_sig=integration_sig,
+              batch=batch_states,
           ),
       )
 
     return self.model, self.data
 
+  def _matching_batch(
+      self,
+  ) -> tuple[batch_source.BatchSource, mujoco.MjModel, mujoco.MjData] | None:
+    """Returns `(batch, model, data)` when a matching batch is attached."""
+    if (
+        self.batch is None
+        or self.model is None
+        or self.data is None
+        or not self.batch.matches(self.model)
+    ):
+      return None
+    return self.batch, self.model, self.data
+
+  def _shown_ids(self) -> np.ndarray | None:
+    """Returns the ids of the simulations to stream for `self.batch`, or None.
+
+    The viewer's selection, filtered to the batch, or the first `DEFAULT_NSIM`
+    before it selects; the active simulation is always among them.
+    """
+    stream = self._batch_stream
+    # Bail out if no matching non-empty batch is attached; clear cached fields
+    # because the viewer resets its batch state on a `batch=None` snapshot.
+    matched = self._matching_batch()
+    if matched is None:
+      stream.last_fields = None
+      return None
+    batch, _, _ = matched
+    nsim = batch.nsim
+    if nsim <= 0:
+      stream.last_fields = None
+      return None
+
+    # Clamp the viewer's selection and slide the window to include active_sim.
+    ids = _clamp_shown_ids(stream.ids, nsim)
+    active = batch.active_sim
+    if active is not None and active >= 0:
+      active = min(max(int(active), 0), nsim - 1)
+      if active not in ids:
+        k = len(ids)
+        start = min(max(active - k + 1, 0), max(nsim - k, 0))
+        ids = np.arange(start, start + k, dtype=np.int64)
+    stream.ids = ids
+    return ids
+
+  def _sync_batch_fields(self, ids: np.ndarray) -> None:
+    """Sends `BatchModelFieldsSnapshot` for `ids` when changed."""
+    assert self.batch is not None and self.model is not None
+    stream = self._batch_stream
+    fields = self.batch.model_fields(self.model, ids)
+    # Fast path: source returned the same cached dict with unchanged ids.
+    last = stream.last_fields
+    if (
+        last is not None
+        and fields is last.fields
+        and np.array_equal(ids, last.ids)
+    ):
+      return
+    had_fields = last is not None and bool(last.fields)
+    if not fields and not had_fields:
+      return
+    snap = messages.BatchModelFieldsSnapshot(fields=fields, ids=ids)
+    if snap != last:
+      stream.last_fields = snap if fields else None
+      self._sim_endpoint.send_to_viewer(snap)
+
+  def _init_batch_after_model(self) -> None:
+    ids = self._shown_ids()
+    if ids is None:
+      return
+    assert self.batch is not None and self.model is not None
+    assert self.data is not None
+    self.batch.sync_active(self.model, self.data)
+    self._sync_batch_fields(ids)
+
+  def _sync_batch(self) -> messages.BatchStates | None:
+    ids = self._shown_ids()
+    if ids is None:
+      return None
+    assert self.batch is not None and self.model is not None
+    assert self.data is not None
+    stream = self._batch_stream
+    self.batch.sync_active(self.model, self.data)
+    self._sync_batch_fields(ids)
+    rows, state_sig = self.batch.states(self.model, ids)
+    status = self.batch.status(ids)
+    return messages.BatchStates(
+        ids=ids,
+        states=rows,
+        state_sig=state_sig,
+        active_sim=self.batch.active_sim,
+        nsim=self.batch.nsim,
+        seq=stream.seq,
+        status=status,
+    )
+
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_model(self, event: messages.ModelEvent) -> None:
+    """Applies a newly loaded model and dispatches `PostModelEvent`."""
     if event.model is not self.model:
       # Only needed when ModelEvent is dispatched without calling set_model().
       self.model = event.model
@@ -419,11 +550,13 @@ class ViewerHandle:
       self._watch_model([event.path] if event.path else [])
       mujoco.mj_forward(self.model, self.data)
     assert self.model is not None and self.data is not None
+    self._batch_stream = _BatchStream()
     self.dispatch(
         messages.PostModelEvent(
             model=self.model, data=self.data, path=event.path
         )
     )
+    self._init_batch_after_model()
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_load_model(self, event: messages.LoadModelEvent) -> None:
@@ -463,15 +596,53 @@ class ViewerHandle:
         if forward:
           mujoco.mj_forward(self.model, self.data)
 
+  def _apply_batch_state(self, state: np.ndarray, state_sig: int) -> None:
+    matched = self._matching_batch()
+    if matched is not None:
+      batch, model, data = matched
+      batch.apply_state(model, data, state, state_sig)
+
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_state(self, event: messages.StateEvent) -> bool:
     self._set_state(event.state, event.state_sig, forward=True)
+    self._apply_batch_state(event.state, event.state_sig)
     return True
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_perturb(self, snapshot: messages.PerturbSnapshot) -> bool:
     self._set_state(snapshot.state, snapshot.state_sig, forward=False)
+    self._apply_batch_state(snapshot.state, snapshot.state_sig)
     return True
+
+  @messages.handler(priority=messages.Priority.INTERNAL)
+  def _on_batch_select(self, event: messages.BatchSelectSnapshot) -> None:
+    """Applies the viewer's active-simulation and shown-simulation selection."""
+    # Always record seq so stale snapshots are ignored even before batch ready.
+    self._batch_stream.seq = event.seq
+    matched = self._matching_batch()
+    if matched is None:
+      return
+    batch, model, data = matched
+
+    # Clamp the requested IDs to the batch.
+    nsim = batch.nsim
+    self._batch_stream.ids = (
+        _clamp_shown_ids(np.asarray(event.ids, dtype=np.int64), nsim)
+        if nsim > 0
+        else np.empty(0, dtype=np.int64)
+    )
+
+    # Switch the active simulation and forward any resulting model.opt change.
+    active_sim = (
+        None
+        if event.active_sim is None or event.active_sim < 0
+        else event.active_sim
+    )
+    with self.send_if_changes(
+        lambda: messages.MjOptionSnapshot(opt=copy.deepcopy(model.opt))
+    ):
+      batch.set_active_sim(active_sim, model, data)
+    self._last_opt = copy.deepcopy(model.opt)
 
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_reset(self, event: messages.ResetEvent) -> None:
@@ -487,6 +658,10 @@ class ViewerHandle:
       else:
         mujoco.mj_resetData(self.model, self.data)
       mujoco.mj_forward(self.model, self.data)
+      matched = self._matching_batch()
+      if matched is not None:
+        batch, model, data = matched
+        batch.reset(model, data, event.key)
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_exit(self, _: messages.ExitEvent) -> None:
@@ -497,6 +672,10 @@ class ViewerHandle:
     if self.model is not None:
       self.model.opt = event.opt
       self._last_opt = copy.deepcopy(event.opt)
+      matched = self._matching_batch()
+      if matched is not None:
+        batch, model, _ = matched
+        batch.apply_opt(model, event.opt)
     return True
 
   @messages.handler(priority=messages.Priority.INTERNAL)
@@ -511,6 +690,10 @@ class ViewerHandle:
     data = mujoco.MjData(self.model)
     mujoco.mj_setState(self.model, data, event.state, sig)
     mujoco.mj_setKeyframe(self.model, data, event.key)
+    matched = self._matching_batch()
+    if matched is not None:
+      batch, model, _ = matched
+      batch.set_keyframe(model, data, event.key)
     return True
 
   @messages.handler(priority=messages.Priority.INTERNAL)

@@ -169,6 +169,75 @@ def _get_state(
   return state
 
 
+def _optional_array_equal(a: np.ndarray | None, b: np.ndarray | None) -> bool:
+  if a is None or b is None:
+    return a is b
+  return np.array_equal(a, b)
+
+
+# The mjtState components a batched simulation streams per sim so that the
+# viewer can pose it: positions and mocap bodies; the rest is not drawn.
+BATCH_STATE_SIG = (
+    int(mujoco.mjtState.mjSTATE_QPOS)
+    | int(mujoco.mjtState.mjSTATE_MOCAP_POS)
+    | int(mujoco.mjtState.mjSTATE_MOCAP_QUAT)
+)
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class BatchStates:
+  """The poses of the selected simulations of a batch, in `StateSnapshot`.
+
+  A batched simulation (`mujoco.batch.Batch`, `mujoco_warp`, ...) steps `nsim`
+  rollouts of one model. One of them, `active_sim` (or `None` when `(model,
+  data)` is a separate primary simulation and the batch holds candidate rollouts
+  around it), is mirrored into the enclosing `StateSnapshot.state`; this payload
+  carries the poses of the `nshown` simulations in `ids` so the viewer can draw
+  them all in one scene (see `batch.py`). `ids` is what the viewer asked for
+  with `BatchSelectSnapshot`: a contiguous range by default, or any list typed
+  into the Batch panel.
+
+  Attributes:
+    ids: `(nshown,)` int64 indices into `0 .. nsim - 1` of the simulations in
+      `states`.
+    states: `(nshown, mj_stateSize(model, state_sig))` float64, one
+      `mj_getState` row per `ids[i]`.
+    state_sig: The mjtState signature of each row, e.g. `BATCH_STATE_SIG`.
+    active_sim: Global simulation index mirrored into `StateSnapshot.state` (in
+      `ids`), or `None` if `(model, data)` is not one of the batch's
+      simulations.
+    nsim: Total number of simulations in the batch; the viewer may ask for a
+      different subset of `nshown` simulations with `BatchSelectSnapshot`.
+    seq: The `BatchSelectSnapshot.seq` last applied by the sim side. Lets the
+      viewer ignore snapshots built before its latest selection, including rapid
+      back-and-forth switches.
+    status: Optional `(nshown,)` int32 `mjtWarning` per `ids[i]` (0 = ok);
+      simulations with non-zero status are ghosted and listed in the Batch
+      panel.
+  """
+
+  ids: np.ndarray
+  states: np.ndarray
+  state_sig: int
+  active_sim: int | None = 0
+  nsim: int = 0
+  seq: int = 0
+  status: np.ndarray | None = None
+
+  def __eq__(self, other: object) -> bool:
+    if not isinstance(other, BatchStates):
+      return NotImplemented
+    return (
+        self.state_sig == other.state_sig
+        and self.active_sim == other.active_sim
+        and self.nsim == other.nsim
+        and self.seq == other.seq
+        and np.array_equal(self.ids, other.ids)
+        and np.array_equal(self.states, other.states)
+        and _optional_array_equal(self.status, other.status)
+    )
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class StateSnapshot(Snapshot):
   """A snapshot message that transports a MuJoCo state.
@@ -176,16 +245,21 @@ class StateSnapshot(Snapshot):
   Attributes:
     state: The state vector, see mj_getState.
     state_sig: The mjtState signature of `state`.
+    batch: Optional poses of the selected simulations of a batch, captured on
+      the same step as `state`.
   """
 
   state: np.ndarray
   state_sig: int
+  batch: BatchStates | None = None
 
   def __eq__(self, other: object) -> bool:
     if not isinstance(other, StateSnapshot):
       return NotImplemented
-    return self.state_sig == other.state_sig and np.array_equal(
-        self.state, other.state
+    return (
+        self.state_sig == other.state_sig
+        and np.array_equal(self.state, other.state)
+        and self.batch == other.batch
     )
 
 
@@ -450,6 +524,69 @@ class ThreadPoolEvent(Event):
   nthread: int
 
 
+@dataclasses.dataclass(frozen=True, eq=False)
+class BatchModelFieldsSnapshot(Snapshot):
+  """Per-simulation mjModel fields of a batched simulation, sim to viewer.
+
+  Domain randomization gives some model arrays a value per simulation (sizes,
+  colors, local frames, mesh or material ids). This snapshot carries the
+  render-relevant ones for the `nshown` simulations in `ids` (the same `ids` as
+  `BatchStates`). It is cheap to resend (the viewer only rebuilds what changed),
+  so send it when `ids` or the fields change or after every reset.
+
+  Attributes:
+    fields: Model field name to `(nshown, *field_shape)` array, e.g.
+      `{'geom_rgba': (nshown, ngeom, 4), 'geom_size': (nshown, ngeom, 3)}`.
+      Unsupported fields are ignored by the viewer.
+    ids: `(nshown,)` int64 global simulation indices that rows `0 .. nshown - 1`
+      of `fields` belong to.
+  """
+
+  fields: dict[str, np.ndarray]
+  ids: np.ndarray
+
+  def __eq__(self, other: object) -> bool:
+    if not isinstance(other, BatchModelFieldsSnapshot):
+      return NotImplemented
+    return (
+        np.array_equal(self.ids, other.ids)
+        and self.fields.keys() == other.fields.keys()
+        and all(
+            np.array_equal(v, other.fields[k]) for k, v in self.fields.items()
+        )
+    )
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class BatchSelectSnapshot(Snapshot):
+  """Asks a batched simulation which simulations to stream, viewer to sim.
+
+  Sent when the selection changes; only the latest one matters, so a burst of
+  selections applies just the last.
+
+  Attributes:
+    active_sim: Global simulation index to mirror into `(model, data)` from now
+      on, or `None` if `(model, data)` is not one of the batch's simulations.
+    ids: `(nshown,)` int64 global simulation indices to stream in `BatchStates`
+      (includes `active_sim` when `active_sim is not None`).
+    seq: Monotonic counter incremented on every viewer-side active-simulation
+      selection, echoed back in `BatchStates.seq` once applied.
+  """
+
+  active_sim: int | None
+  ids: np.ndarray
+  seq: int = 0
+
+  def __eq__(self, other: object) -> bool:
+    if not isinstance(other, BatchSelectSnapshot):
+      return NotImplemented
+    return (
+        self.active_sim == other.active_sim
+        and self.seq == other.seq
+        and np.array_equal(self.ids, other.ids)
+    )
+
+
 @dataclasses.dataclass(frozen=True)
 class PreStepEvent(Event):
   """Lifecycle event dispatched by ViewerHandle.sync before StepEvent.
@@ -565,8 +702,8 @@ class ExitEvent(Event):
   """An event requesting to exit.
 
   Attributes:
-    reason: A one-line summary of the exception that ended the sending side
-      (see describe_exception), or empty for a normal exit.
+    reason: A one-line summary of the exception that ended the sending side (see
+      describe_exception), or empty for a normal exit.
   """
 
   reason: str = ''

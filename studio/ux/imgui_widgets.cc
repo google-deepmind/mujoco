@@ -460,11 +460,17 @@ static ImVec2 ClipSpaceToRectCoordinates(float x, float y, const ImVec4& rect) {
 }
 
 void DrawTextAt(const char* text, float x, float y, float z) {
+  if (!ImGui::GetCurrentContext()) {
+    return;
+  }
   const ImVec2& display_size = ImGui::GetIO().DisplaySize;
   DrawTextAtInRect(text, x, y, z, ImVec4(0.0f, 0.0f, display_size.x, display_size.y));
 }
 
 void DrawTextAtInRect(const char* text, float x, float y, float z, const ImVec4& rect) {
+  if (!ImGui::GetCurrentContext()) {
+    return;
+  }
   if (text == nullptr || text[0] == '\0' || rect.z <= 0.0f || rect.w <= 0.0f) {
     return;
   }

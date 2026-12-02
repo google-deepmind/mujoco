@@ -212,7 +212,12 @@ std::optional<mjrCamera> BatchedModelScene::SyncPrimary(
                             /*draw_text_at_fn=*/nullptr, extra_geoms);
   if (draw_text_at_fn_ && camera && viewport.height > 0) {
     const float aspect = static_cast<float>(viewport.width) / static_cast<float>(viewport.height);
-    const mjrCamera gl_camera = ViewCamera(model, data, camera, aspect);
+    mjrCamera gl_camera = ViewCamera(model, data, camera, aspect);
+    if (vis_options != nullptr && camera->type != mjCAMERA_FREE) {
+      gl_camera.pos[0] += vis_options->offset[0];
+      gl_camera.pos[1] += vis_options->offset[1];
+      gl_camera.pos[2] += vis_options->offset[2];
+    }
     model_decorations_.ProjectLabels(gl_camera, viewport, draw_text_at_fn_);
     return gl_camera;
   }
@@ -245,8 +250,9 @@ void BatchedModelScene::Sync(mjModel* model, mjData* data, mjrRect viewport,
   const bool has_active = batch->active_sim >= 0;
 
   // Without an active sim every row is drawn; with one, the others.
-  const bool draw_others = !batch->others_hidden && batch->nsim > (has_active ? 1 : 0) &&
-                           batch->states != nullptr && batch->offsets != nullptr;
+  const bool draw_others = batch->others_visibility != BatchView::OthersVisibility::kHidden &&
+                           batch->nsim > (has_active ? 1 : 0) && batch->states != nullptr &&
+                           batch->offsets != nullptr;
 
   // The active simulation is drawn at its own offset, which replaces any
   // offset in `vis_options`.
@@ -312,7 +318,7 @@ void BatchedModelScene::Sync(mjModel* model, mjData* data, mjrRect viewport,
   } else {
     mjv_defaultOption(&inputs.options);
   }
-  if (batch->others_ghosted) {
+  if (batch->others_visibility == BatchView::OthersVisibility::kTransparent) {
     inputs.options.flags[mjVIS_TRANSPARENT] = 1;
   }
   inputs.vis_alpha = model->vis.map.alpha;

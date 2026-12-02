@@ -24,6 +24,7 @@
 #ifndef MUJOCO_STUDIO_SIM_BATCH_VIEW_H_
 #define MUJOCO_STUDIO_SIM_BATCH_VIEW_H_
 
+#include <cstdint>
 #include <span>  // NOLINT
 
 #include <mujoco/mujoco.h>
@@ -33,6 +34,14 @@ namespace mujoco::studio {
 
 // Viewer input for a batch of simulations of a single mjModel.
 struct BatchView {
+  // How non-active simulations are drawn relative to the active one.
+  // Explicit values are serialized in the web state payload; do not renumber.
+  enum class OthersVisibility : uint8_t {
+    kHidden = 0,
+    kVisible = 1,
+    kTransparent = 2,
+  };
+
   // Number of simulations in the batch; rows are indexed in [0, nsim).
   int nsim = 0;
 
@@ -40,11 +49,9 @@ struct BatchView {
   // decorations, or -1 if (model, data) is separate from the batch rows.
   int active_sim = 0;
 
-  // Whether to hide all simulations other than active_sim.
-  bool others_hidden = false;
-
-  // Whether to draw the other simulations with mjVIS_TRANSPARENT.
-  bool others_ghosted = false;
+  // Whether non-active simulations are hidden, visible, or drawn transparent
+  // (mjVIS_TRANSPARENT).
+  OthersVisibility others_visibility = OthersVisibility::kVisible;
 
   // Whether to draw decorations (contacts, frames, labels, forces, ...) on the
   // other simulations.

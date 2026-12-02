@@ -317,7 +317,7 @@ TEST_F(BatchedModelSceneTest, RePosesOtherSimsWhenTheirInputsChange) {
   EXPECT_GT(PixelAtX(pixels, +1.2)[0], 100);
 
   // And a change in the render options (ghosting makes it translucent).
-  batch.others_ghosted = true;
+  batch.others_visibility = BatchView::OthersVisibility::kTransparent;
   const auto ghosted = PixelAtX(SyncAndRender(&batch), +1.2);
   EXPECT_LT(ghosted[0], 200);
   EXPECT_GT(ghosted[2], 40);  // The blue floor shows through.
@@ -357,14 +357,14 @@ TEST_F(BatchedModelSceneTest, HidesAndRestoresOtherSims) {
   // Initial sync draws sim 1.
   EXPECT_GT(PixelAtX(SyncAndRender(&batch), +1.2)[1], 100);
 
-  // others_hidden hides sim 1 while keeping active sim 0 visible.
-  batch.others_hidden = true;
+  // Hiding non-active sims hides sim 1 while keeping active sim 0 visible.
+  batch.others_visibility = BatchView::OthersVisibility::kHidden;
   auto pixels = SyncAndRender(&batch);
   EXPECT_GT(PixelAtX(pixels, -1.2)[0], 100);
   EXPECT_LT(PixelAtX(pixels, +1.2)[1], 30);
 
-  // Turning others_hidden back off restores sim 1 even with identical states.
-  batch.others_hidden = false;
+  // Restoring visibility draws sim 1 again even with identical states.
+  batch.others_visibility = BatchView::OthersVisibility::kVisible;
   EXPECT_GT(PixelAtX(SyncAndRender(&batch), +1.2)[1], 100);
 
   // Passing nullptr removes the non-active simulations from the scene.
@@ -1054,6 +1054,96 @@ TEST_F(BatchedModelSceneTest, ProjectsOtherSimLabelsWithPrimaryCameraAcrossPause
   ASSERT_EQ(paused_xs.size(), 2);
   EXPECT_NEAR(paused_xs[0], -0.5f, 1e-3f);
   EXPECT_NEAR(paused_xs[1], 0.0f, 1e-3f);
+}
+
+TEST_F(BatchedModelSceneTest, OffsetsLabelProjectionCameraForFixedAndTrackingCameras) {
+  struct DrawnLabel {
+    std::string text;
+    float x;
+  };
+  std::vector<DrawnLabel> labels;
+  LoadModel(kSceneXml, [&](const char* text, float x, float /*y*/, float /*z*/) {
+    labels.push_back({text, x});
+  });
+
+  mjModel* m = holder_->model();
+  mjData* d = holder_->data();
+  mj_forward(m, d);
+
+  // Passive sim 0 is at x = -1.0 and active sim 1 is at x = +1.0.
+  const float offsets[6] = {-1.0f, 0.0f, 0.0f, +1.0f, 0.0f, 0.0f};
+  const mjtNum states[2] = {0.0, 0.0};
+  vis_options_.label = mjLABEL_BODY;
+
+  BatchView batch;
+  batch.nsim = 2;
+  batch.active_sim = 1;
+  batch.others_decorated = true;
+  batch.offsets = offsets;
+  batch.state_sig = mjSTATE_QPOS;
+  batch.states = states;
+
+  auto box_label_xs = [&]() {
+    std::vector<float> xs;
+    for (const DrawnLabel& l : labels) {
+      if (l.text == "box_body") {
+        xs.push_back(l.x);
+      }
+    }
+    return xs;
+  };
+
+  // Fixed orthographic camera (half-width 2.0) lifts with active sim 1 to
+  // x = +1.0, so active sim 1 lands at clip x = 0.0 and passive sim 0 (at
+  // x = -1.0) lands at clip x = -1.0.
+  SyncAndRender(&batch);
+  auto fixed_xs = box_label_xs();
+  ASSERT_EQ(fixed_xs.size(), 2);
+  EXPECT_NEAR(fixed_xs[0], 0.0f, 1e-3f);
+  EXPECT_NEAR(fixed_xs[1], -1.0f, 1e-3f);
+
+  // Paused second sync keeps projecting both labels with the offset camera.
+  labels.clear();
+  SyncAndRender(&batch);
+  auto paused_xs = box_label_xs();
+  ASSERT_EQ(paused_xs.size(), 2);
+  EXPECT_NEAR(paused_xs[0], 0.0f, 1e-3f);
+  EXPECT_NEAR(paused_xs[1], -1.0f, 1e-3f);
+
+  // Tracking camera on box_body also lifts with active sim 1, keeping active
+  // sim 1 centered at clip x = 0.0 and passive sim 0 to its left.
+  mjvCamera tracking_cam;
+  mjv_defaultCamera(&tracking_cam);
+  tracking_cam.type = mjCAMERA_TRACKING;
+  tracking_cam.trackbodyid = mj_name2id(m, mjOBJ_BODY, "box_body");
+  tracking_cam.distance = 6.0;
+  tracking_cam.azimuth = 90.0;
+  tracking_cam.elevation = -90.0;
+  camera_ = tracking_cam;
+  labels.clear();
+  SyncAndRender(&batch);
+  auto tracking_xs = box_label_xs();
+  ASSERT_EQ(tracking_xs.size(), 2);
+  EXPECT_NEAR(tracking_xs[0], 0.0f, 1e-3f);
+  EXPECT_LT(tracking_xs[1], -0.1f);
+
+  // Free camera stays in scene world space (centered at x = 0.0), so active
+  // sim 1 (+1.0) and passive sim 0 (-1.0) project symmetrically around 0.
+  mjvCamera free_cam;
+  mjv_defaultFreeCamera(m, &free_cam);
+  free_cam.lookat[0] = 0.0;
+  free_cam.lookat[1] = 0.0;
+  free_cam.lookat[2] = 0.0;
+  free_cam.distance = 6.0;
+  free_cam.azimuth = 90.0;
+  free_cam.elevation = -90.0;
+  camera_ = free_cam;
+  labels.clear();
+  SyncAndRender(&batch);
+  auto free_xs = box_label_xs();
+  ASSERT_EQ(free_xs.size(), 2);
+  EXPECT_GT(free_xs[0], 0.1f);
+  EXPECT_NEAR(free_xs[0], -free_xs[1], 1e-3f);
 }
 
 }  // namespace
