@@ -16,6 +16,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Xml;
 using UnityEngine;
@@ -37,6 +38,17 @@ public static class MjEngineTool {
 
   public static string MakeLocaleInvariant(FormattableString interpolated) {
     return FormattableString.Invariant(interpolated);
+  }
+
+  // Converts a native null-terminated ANSI/UTF-8 char* pointer to a managed string without freeing it.
+  public static string PtrToStringAnsi(IntPtr ptr) {
+    return ptr == IntPtr.Zero ? null : Marshal.PtrToStringAnsi(ptr);
+  }
+
+  // Looks up the name of a MuJoCo object by type and id, returning null if unnamed or invalid.
+  public static unsafe string MjId2Name(
+      MujocoLib.mjModel_* model, MujocoLib.mjtObj type, int id) {
+    return PtrToStringAnsi(MujocoLib.mj_id2name(model, (int)type, id));
   }
 
   // Loads a model from the specified file.
