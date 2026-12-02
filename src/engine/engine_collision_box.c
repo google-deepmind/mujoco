@@ -686,16 +686,12 @@ int mjc_CapsuleBox(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g
 // relative penalty applied to edge-axis separation on near-ties with the best face axis
 #define mjBOXBOX_EDGEBIAS 1e-6
 
-// vertex capacity for face clipping: a 4-gon clipped by 4 half-planes has at most 8
-// vertices, each of which may become a contact (mjMAXCONPAIR is far above that)
-#define mjBOXBOX_MAXVERT 12
-
 // clip polygon *cur (nin vertices) against the half-plane sign*v[coord] <= limit; when
 // every vertex is already inside, *cur is left untouched (no copies, the common resting
-// case); otherwise the result is written to spare and the buffers are swapped; vertices
-// are (x, y, z) with z interpolated as an attribute; returns the vertex count
-static int clipHalfPlane(int nin, mjtNum (**cur)[3], mjtNum (**spare)[3],
-                         int coord, mjtNum sign, mjtNum limit) {
+// case); otherwise the result is written to spare and the buffers are swapped; all three
+// coordinates are interpolated; returns the vertex count (at most mjBOXBOX_MAXVERT)
+int mjc_clipHalfPlane(int nin, mjtNum (**cur)[3], mjtNum (**spare)[3],
+                      int coord, mjtNum sign, mjtNum limit) {
   mjtNum (*in)[3] = *cur;
   mjtNum d[mjBOXBOX_MAXVERT];
   int all_inside = 1;
@@ -1047,10 +1043,10 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
   int nvert = 4;
   mjtNum (*cur)[3] = poly[0];
   mjtNum (*spare)[3] = poly[1];
-  nvert = clipHalfPlane(nvert, &cur, &spare, 0, 1, sizeref[ax]);
-  nvert = clipHalfPlane(nvert, &cur, &spare, 0, -1, sizeref[ax]);
-  nvert = clipHalfPlane(nvert, &cur, &spare, 1, 1, sizeref[ay]);
-  nvert = clipHalfPlane(nvert, &cur, &spare, 1, -1, sizeref[ay]);
+  nvert = mjc_clipHalfPlane(nvert, &cur, &spare, 0, 1, sizeref[ax]);
+  nvert = mjc_clipHalfPlane(nvert, &cur, &spare, 0, -1, sizeref[ax]);
+  nvert = mjc_clipHalfPlane(nvert, &cur, &spare, 1, 1, sizeref[ay]);
+  nvert = mjc_clipHalfPlane(nvert, &cur, &spare, 1, -1, sizeref[ay]);
 
   // accept vertices within the margin band, dropping near-duplicates produced by clipping
   // at polygon corners; duplicate radius is relative to the reference face scale

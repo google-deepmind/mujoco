@@ -753,13 +753,56 @@ def _collide_geom_triangle_detect(
     return
 
   if gtype == int(GeomType.BOX):
-    box_dists, box_poss, box_nrms = collision_primitive_core.box_triangle(pos, rot, size_val, t1, t2, t3, tri_radius, margin)
-    for i in range(11):
+    box_rotT = wp.transpose(rot)
+    v0 = box_rotT @ (t1 - pos)
+    v1 = box_rotT @ (t2 - pos)
+    v2 = box_rotT @ (t3 - pos)
+    separated, regime2, valid_tri, plane_straddles, touch, best_gap, best_axis, best_kind, best_idx = (
+      collision_primitive_core.box_triangle_sat(v0, v1, v2, size_val, tri_radius, margin, nbr_mask)
+    )
+    if separated:
+      return
+    if regime2:
+      ncon, r2_d, r2_p, r2_n = collision_primitive_core.box_triangle_regime2(
+        v0, v1, v2, t1, t2, t3, pos, rot, size_val, tri_radius, margin, touch, best_gap, best_axis, best_kind, best_idx
+      )
+      for i in range(ncon):
+        _write_candidate(
+          max_candidates,
+          r2_d[i],
+          r2_p[i],
+          r2_n,
+          geomid,
+          -1,
+          flexid,
+          elemid,
+          vertex_id,
+          worldid,
+          warn_overflow,
+          overflow_out,
+          cand_dist_out,
+          cand_pos_out,
+          cand_nrm_out,
+          cand_geom_out,
+          cand_flex_out,
+          cand_elem_out,
+          cand_vert_out,
+          cand_worldid_out,
+          ncand_out,
+        )
+      return
+
+    rbound = tri_radius + margin
+    vi = int(0)
+    while vi < 3:
+      v_i = v0 if vi == 0 else (v1 if vi == 1 else v2)
+      t_i = t1 if vi == 0 else (t2 if vi == 1 else t3)
+      d_v, p_v, n_v = collision_primitive_core.box_triangle_vertex(v_i, t_i, rot, size_val, tri_radius, rbound)
       _write_candidate(
         max_candidates,
-        box_dists[i],
-        box_poss[i],
-        box_nrms[i],
+        d_v,
+        p_v,
+        n_v,
         geomid,
         -1,
         flexid,
@@ -778,6 +821,85 @@ def _collide_geom_triangle_detect(
         cand_worldid_out,
         ncand_out,
       )
+      vi += 1
+
+    ci = int(0)
+    while ci < 8:
+      d_c, p_c, n_c = collision_primitive_core.box_triangle_corner(ci, pos, rot, size_val, v0, v1, v2, tri_radius, rbound)
+      _write_candidate(
+        max_candidates,
+        d_c,
+        p_c,
+        n_c,
+        geomid,
+        -1,
+        flexid,
+        elemid,
+        vertex_id,
+        worldid,
+        warn_overflow,
+        overflow_out,
+        cand_dist_out,
+        cand_pos_out,
+        cand_nrm_out,
+        cand_geom_out,
+        cand_flex_out,
+        cand_elem_out,
+        cand_vert_out,
+        cand_worldid_out,
+        ncand_out,
+      )
+      ci += 1
+
+    ak = int(0)
+    while ak < 9:
+      a = ak // 3
+      k = ak % 3
+      ak += 1
+      has_nbr = (nbr_mask & (1 << k)) != 0
+      nbr_k = nbr0 if k == 0 else (nbr1 if k == 1 else nbr2)
+      n_e, ed, ep, en = collision_primitive_core.box_triangle_edge_pair(
+        a,
+        k,
+        pos,
+        rot,
+        box_rotT,
+        size_val,
+        v0,
+        v1,
+        v2,
+        tri_radius,
+        rbound,
+        touch,
+        valid_tri,
+        plane_straddles,
+        has_nbr,
+        nbr_k,
+      )
+      for m in range(n_e):
+        _write_candidate(
+          max_candidates,
+          ed[m],
+          ep[m],
+          en[m],
+          geomid,
+          -1,
+          flexid,
+          elemid,
+          vertex_id,
+          worldid,
+          warn_overflow,
+          overflow_out,
+          cand_dist_out,
+          cand_pos_out,
+          cand_nrm_out,
+          cand_geom_out,
+          cand_flex_out,
+          cand_elem_out,
+          cand_vert_out,
+          cand_worldid_out,
+          ncand_out,
+        )
     return
 
 
@@ -2594,7 +2716,7 @@ def _flex_narrowphase_elem_detect(warn_overflow: int, has_cylinder_geom: bool, h
         nbr0 = wp.vec3(0.0, 0.0, 0.0)
         nbr1 = wp.vec3(0.0, 0.0, 0.0)
         nbr2 = wp.vec3(0.0, 0.0, 0.0)
-        if gtype == int(GeomType.CAPSULE):
+        if gtype == int(GeomType.CAPSULE) or gtype == int(GeomType.BOX):
           ee_adr = flex_elemedgeadr[flexid]
           if ee_adr >= 0 and flex_elemedge.shape[0] > 0 and flex_edgeflap.shape[0] > 0:
             eadr = flex_edgeadr[flexid]

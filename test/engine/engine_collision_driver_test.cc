@@ -18,6 +18,7 @@
 #include "src/engine/engine_collision_nonconvex.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -3807,6 +3808,749 @@ TEST_F(MjCollisionTest, Flex2DCapsuleDegenerateNoNaN) {
     }
   }
   EXPECT_NEAR(d->contact[0].dist, -0.02, MjTol(1e-10, 1e-5));
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxEdgeCrossing) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="box" pos="0.5 -0.08 0">
+        <freejoint/>
+        <geom name="box" type="box" size="0.1 0.1 0.5"/>
+      </body>
+      <flexcomp name="tri" type="direct" dim="2" radius="0.03"
+                point="0 0 0  1 0 0  0 1 0" element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+
+  // 1. Box +y face (y = -0.02) facing triangle edge (t1, t2) at y = 0, with all
+  // triangle vertices and box corners far away.
+  d->qpos[1] = -0.12;
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 2);
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_NEAR(d->contact[i].dist, -0.01, tol);
+    EXPECT_NEAR(d->contact[i].frame[0], 0, tol);
+    EXPECT_NEAR(d->contact[i].frame[1], 1, tol);
+    EXPECT_NEAR(d->contact[i].frame[2], 0, tol);
+    // Midpoint between the box face (y = -0.02) and the inflated triangle.
+    EXPECT_NEAR(d->contact[i].pos[1], -0.025, tol);
+  }
+  // Both vertical edges x = 0.4 and x = 0.6 of the +y face must generate
+  // symmetric support contacts (sgneps handles zero transverse component).
+  EXPECT_NEAR(mju_abs(d->contact[0].pos[0] - d->contact[1].pos[0]), 0.2, tol);
+
+  // 2. Rotated box (45 deg about z): single vertical box edge at (0.5, -0.02)
+  // approaches edge (t1, t2) with all vertices and corners far away.
+  const mjtNum s2 = mju_sqrt(2.0);
+  mjtNum qpos_rot[7] = {0.5,
+                        static_cast<mjtNum>(-0.1 * s2 - 0.02),
+                        0,
+                        mju_cos(mjPI / 8),
+                        0,
+                        0,
+                        mju_sin(mjPI / 8)};
+  mju_copy(d->qpos, qpos_rot, 7);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 1);
+  EXPECT_NEAR(d->contact[0].dist, -0.01, tol);
+  EXPECT_NEAR(d->contact[0].frame[0], 0, tol);
+  EXPECT_NEAR(d->contact[0].frame[1], 1, tol);
+  EXPECT_NEAR(d->contact[0].frame[2], 0, tol);
+  EXPECT_NEAR(d->contact[0].pos[0], 0.5, tol);
+  EXPECT_NEAR(d->contact[0].pos[1], -0.025, tol);
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxPiercingAndInteriorEdge) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="box" pos="-0.2 0.5 0.08">
+        <freejoint/>
+        <geom name="box" type="box" size="0.05 0.05 0.1"/>
+      </body>
+      <flexcomp name="cloth" type="direct" dim="2" radius="0.005"
+                point="0 0 0  0 1 0  -1 0.5 0  1 0.5 0"
+                element="0 1 2  1 0 3">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+
+  // Box bottom face penetrates 0.02 below z = 0 near the shared interior edge
+  // x = 0: must exit along -z with multi-point support and no opposing lateral
+  // contact from the adjacent triangle.
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 4);
+  for (int i = 0; i < d->ncon; ++i) {
+    EXPECT_NEAR(d->contact[i].dist, -0.025, tol);
+    EXPECT_NEAR(d->contact[i].frame[0], 0, tol);
+    EXPECT_NEAR(d->contact[i].frame[1], 0, tol);
+    EXPECT_NEAR(d->contact[i].frame[2], -1, tol);
+  }
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxNoPhantomVertexAndDegenerate) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="box" pos="0 0 0">
+        <freejoint/>
+        <geom name="box" type="box" size="0.1 0.1 0.1"/>
+      </body>
+      <flexcomp name="tri" type="direct" dim="2" radius="0.005"
+                point="0.1045 0.1045 0  0.5 0.5 0  0.5 0.1045 0"
+                element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Vertex 0 is 0.0045 outside two box faces (Euclidean distance 0.00636 >
+  // rt = 0.005): must emit zero contacts (no L-infinity phantom penetration).
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->ncon, 0);
+
+  // Collapsed triangle (v1 == v0) touching the box must emit finite contacts.
+  d->qpos[7 + 0] = -0.002;
+  d->qpos[7 + 1] = -0.002;
+  d->qpos[7 + 3] = 0.1025 - 0.5;
+  d->qpos[7 + 4] = 0.1025 - 0.5;
+  mj_forward(m.get(), d.get());
+  ASSERT_GE(d->ncon, 1);
+  for (int i = 0; i < d->ncon; ++i) {
+    EXPECT_TRUE(std::isfinite(d->contact[i].dist));
+    for (int j = 0; j < 3; ++j) {
+      EXPECT_TRUE(std::isfinite(d->contact[i].pos[j]));
+      EXPECT_TRUE(std::isfinite(d->contact[i].frame[j]));
+    }
+  }
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxThinPiercing) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="thin" pos="0 0 0.08">
+        <freejoint/>
+        <geom name="thin" type="box" size="0.005 0.1 0.1"/>
+      </body>
+      <body name="plate" pos="0 0 2">
+        <freejoint/>
+        <geom name="plate" type="box" size="0.5 0.5 0.01"/>
+      </body>
+      <flexcomp name="tri" type="direct" dim="2" radius="0.005"
+                point="-3 -3 0  3 -3 0  0 3 0" element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+
+  // 1. Thin box pushed 0.02 into the triangle, deeper than its thickness: the
+  // triangle crosses both thin faces, which are not valid exits.
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 4);
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_NEAR(d->contact[i].dist, -0.025, tol);
+    EXPECT_NEAR(d->contact[i].frame[0], 0, tol);
+    EXPECT_NEAR(d->contact[i].frame[1], 0, tol);
+    EXPECT_NEAR(d->contact[i].frame[2], -1, tol);
+    EXPECT_NEAR(mju_abs(d->contact[i].pos[0]), 0.005, tol);
+    EXPECT_NEAR(mju_abs(d->contact[i].pos[1]), 0.1, tol);
+    EXPECT_NEAR(d->contact[i].pos[2], -0.0075, tol);
+  }
+
+  // 2. Thin plate tilted by 20 degrees about y, its lowest edge 0.03 below the
+  // triangle: exits along the triangle normal with the four corners of the
+  // lowest side face, which all penetrate.
+  const mjtNum angle = 20 * mjPI / 180;
+  const mjtNum height = 0.5 * mju_sin(angle) + 0.01 * mju_cos(angle) - 0.03;
+  d->qpos[2] = 2;
+  mjtNum qpos_plate[7] = {
+      0, 0, height, mju_cos(angle / 2), 0, mju_sin(angle / 2), 0};
+  mju_copy(d->qpos + 7, qpos_plate, 7);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 4);
+  std::vector<mjtNum> dist;
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_NEAR(d->contact[i].frame[0], 0, tol);
+    EXPECT_NEAR(d->contact[i].frame[1], 0, tol);
+    EXPECT_NEAR(d->contact[i].frame[2], -1, tol);
+    EXPECT_NEAR(mju_abs(d->contact[i].pos[1]), 0.5, tol);
+    dist.push_back(d->contact[i].dist);
+  }
+  std::sort(dist.begin(), dist.end());
+  EXPECT_NEAR(dist[0], -0.035, tol);
+  EXPECT_NEAR(dist[1], -0.035, tol);
+  EXPECT_NEAR(dist[2], -0.035 + 0.02 * mju_cos(angle), tol);
+  EXPECT_NEAR(dist[3], -0.035 + 0.02 * mju_cos(angle), tol);
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxNormalExitEdgeDeeperThanCorner) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="box">
+        <freejoint/>
+        <geom name="box" type="box" size="0.4 0.2 0.3"/>
+      </body>
+      <flexcomp name="tri" type="direct" dim="2" radius="0"
+                point="0.16 0.06 -0.2  -0.09 0.31 0.15  0.56 -0.34 0.38"
+                element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+  const mjtNum sqrt2 = mju_sqrt(2);
+
+  // Triangle in the plane x + y = 0.22 - 2 * offset. The box edge (0.4, 0.2, z)
+  // pierces it, (0.38 + 2 * offset) / sqrt(2) deep along the triangle normal,
+  // which is the exit. The deepest corner (0.4, 0.2, 0.3) is not under the
+  // triangle, and the only corner that is, (0.4, -0.2, 0.3), is much shallower:
+  // it must not stand for the whole contact. A second contact is the middle of
+  // the part of the piercing edge that is under the triangle, z in
+  // [-0.1275, 0.15 + 0.23 * 0.6 / 1.3].
+  const mjtNum zmid = 0.5 * (-0.1275 + 0.15 + 0.23 * 0.6 / 1.3);
+  struct Case {
+    mjtNum offset;
+    mjtNum radius;
+    mjtNum margin;
+  };
+  const Case cases[] = {{0, 0, 0.05}, {0, 0.02, 0}, {0.02, 0, 0}};
+  for (const Case& c : cases) {
+    m->geom_margin[0] = c.margin;
+    m->flex_radius[0] = c.radius;
+    const mjtNum deep = -(0.38 + 2 * c.offset) / sqrt2 - c.radius;
+    const mjtNum shallow = (0.02 - 2 * c.offset) / sqrt2 - c.radius;
+
+    // same result for every cyclic order of the triangle vertices
+    for (int shift = 0; shift < 3; ++shift) {
+      const mjtNum point[3][3] = {
+          {0.16, 0.06, -0.2}, {-0.09, 0.31, 0.15}, {0.56, -0.34, 0.38}};
+      for (int v = 0; v < 3; ++v) {
+        mjtNum* qpos = d->qpos + 7 + 3 * v;
+        mju_sub3(qpos, point[(v + shift) % 3], point[v]);
+        qpos[0] -= c.offset;
+        qpos[1] -= c.offset;
+      }
+      mj_forward(m.get(), d.get());
+      ASSERT_EQ(d->ncon, 2) << "offset " << c.offset << " shift " << shift;
+      for (int i = 0; i < 2; ++i) {
+        EXPECT_NEAR(d->contact[i].frame[0], 1 / sqrt2, tol);
+        EXPECT_NEAR(d->contact[i].frame[1], 1 / sqrt2, tol);
+        EXPECT_NEAR(d->contact[i].frame[2], 0, tol);
+      }
+
+      // piercing edge
+      int ideep = d->contact[0].dist < d->contact[1].dist ? 0 : 1;
+      const mjContact& edge = d->contact[ideep];
+      EXPECT_NEAR(edge.dist, deep, tol) << "offset " << c.offset;
+      EXPECT_NEAR(edge.pos[0], 0.4 + 0.5 * deep / sqrt2, tol);
+      EXPECT_NEAR(edge.pos[1], 0.2 + 0.5 * deep / sqrt2, tol);
+      EXPECT_NEAR(edge.pos[2], zmid, tol);
+
+      // corner under the triangle
+      const mjContact& corner = d->contact[1 - ideep];
+      EXPECT_NEAR(corner.dist, shallow, tol) << "offset " << c.offset;
+      EXPECT_NEAR(corner.pos[0], 0.4 + 0.5 * shallow / sqrt2, tol);
+      EXPECT_NEAR(corner.pos[1], -0.2 + 0.5 * shallow / sqrt2, tol);
+      EXPECT_NEAR(corner.pos[2], 0.3, tol);
+    }
+  }
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxNormalExitDeepestOnLessAlignedFace) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="box">
+        <freejoint/>
+        <geom name="box" type="box" size="1 1 1"/>
+      </body>
+      <flexcomp name="sheet" type="direct" dim="2" radius="0"
+                point="0.88 0.6 1.2  0.88 1.2 0.6  0.25 1.25 1.25  1.6 0.5 0.5"
+                element="0 1 2  1 0 3">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+  const mjtNum norm = mju_sqrt(262);
+
+  // Flat sheet in the plane 10 x + 9 y + 9 z = 25, which the box corner
+  // (1, 1, 1) pierces 3 / sqrt(262) deep. The corner is under the second
+  // triangle, which exits through the face +x, 0.12 deep, with the two points
+  // of its edge x = 0.88 that are over that face. The first triangle, across
+  // that interior edge, which is not an exit, exits along the normal. No box
+  // corner is under it, and neither is the face +x, which the normal is most
+  // aligned with: the deepest box point under it, (0.88 + 1 / 9, 1, 1), is on
+  // the faces +y and +z, and 0.1 * sqrt(262) / 9 deep.
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 3);
+  int nfirst = 0;
+  for (int i = 0; i < d->ncon; ++i) {
+    const mjContact& con = d->contact[i];
+    if (con.elem[0] != 0 && con.elem[1] != 0) {
+      EXPECT_NEAR(con.dist, -0.12, tol);
+      EXPECT_NEAR(con.frame[0], 1, tol);
+      EXPECT_NEAR(con.frame[1], 0, tol);
+      EXPECT_NEAR(con.frame[2], 0, tol);
+      EXPECT_NEAR(con.pos[0], 0.94, tol);
+      EXPECT_NEAR(con.pos[1] + con.pos[2], 1.8, tol);
+      EXPECT_NEAR(mju_abs(con.pos[1] - con.pos[2]), 0.2, tol);
+      continue;
+    }
+    nfirst++;
+    EXPECT_NEAR(con.dist, -0.1 * norm / 9, tol);
+    EXPECT_NEAR(con.frame[0], 10 / norm, tol);
+    EXPECT_NEAR(con.frame[1], 9 / norm, tol);
+    EXPECT_NEAR(con.frame[2], 9 / norm, tol);
+    EXPECT_NEAR(con.pos[0], 0.88 + 1.0 / 18, tol);
+    EXPECT_NEAR(con.pos[1], 0.95, tol);
+    EXPECT_NEAR(con.pos[2], 0.95, tol);
+  }
+  EXPECT_EQ(nfirst, 1);
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxGrazingAndRefinedFacePreference) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="box">
+        <freejoint/>
+        <geom name="box" type="box" size="1 1 1"/>
+      </body>
+      <flexcomp name="tri" type="direct" dim="2" radius="0.001"
+                point="1 -0.5 0  1 0.5 0  1 0 2" element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+  const mjtNum point[3][3] = {{1, -0.5, 0}, {1, 0.5, 0}, {1, 0, 2}};
+  auto set_triangle = [&](const mjtNum vert[3][3]) {
+    for (int v = 0; v < 3; ++v) {
+      mju_sub3(d->qpos + 7 + 3 * v, vert[v], point[v]);
+    }
+  };
+
+  // 1. Triangle leaning over the box edge x = z = 1, its core eps away from the
+  // edge (half the touching tolerance). The part of the triangle above the +z
+  // face clears that face by 0.005 > radius, which is not an exit: the contact
+  // along +x must survive.
+  const bool single = sizeof(mjtNum) == sizeof(float);
+  const mjtNum eps = single ? 1e-6 : 1e-12;
+  const mjtNum slope = 200 * eps;
+  const mjtNum grazing[3][3] = {{1 + slope + eps, -0.5, 0},
+                                {1 + slope + eps, 0.5, 0},
+                                {1 - slope + eps, 0, 2}};
+  set_triangle(grazing);
+  mj_forward(m.get(), d.get());
+  ASSERT_GE(d->ncon, 1);
+  for (int i = 0; i < d->ncon; ++i) {
+    EXPECT_NEAR(d->contact[i].dist, -0.001, 2 * slope + tol);
+    EXPECT_NEAR(d->contact[i].frame[0], 1, tol);
+    EXPECT_NEAR(d->contact[i].frame[1], 0, tol);
+    EXPECT_NEAR(d->contact[i].frame[2], 0, 2 * slope + tol);
+  }
+
+  // 2. Boundary edge crossing the +x face at a shallow angle: the edge axis
+  // (0.3658 deep) beats the +x face of the SAT (0.5 deep), but is not 5% better
+  // than the +x face refined to its lateral prism (0.3667 deep), which is
+  // preferred and yields a two-point patch.
+  const mjtNum shallow[3][3] = {{0.5, -3, 0}, {0.9, 3, 0}, {3, 0, 0}};
+  set_triangle(shallow);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 2);
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_NEAR(d->contact[i].frame[0], 1, tol);
+    EXPECT_NEAR(d->contact[i].frame[1], 0, tol);
+    EXPECT_NEAR(d->contact[i].frame[2], 0, tol);
+  }
+  const mjtNum deep = mjMIN(d->contact[0].dist, d->contact[1].dist);
+  const mjtNum shal = mjMAX(d->contact[0].dist, d->contact[1].dist);
+  EXPECT_NEAR(deep, -11.0 / 30 - 0.001, tol);
+  EXPECT_NEAR(shal, -7.0 / 30 - 0.001, tol);
+
+  // 3. Boundary edge axis within 8 degrees of +x, 0.10166 deep. The +x face
+  // refined to its lateral prism (0.1020 deep) is preferred to it. The +y face
+  // (0.1018 deep) is shallower than +x but not than the edge axis, and must not
+  // replace +x. Mirrored about x = y, +y is preferred in the same way: the
+  // result does not depend on the order of the faces.
+  const mjtNum near_x[3][3] = {
+      {2, 0.95, 0}, {0.9063, 0.8982, 0}, {0.898, 1, 0}};
+  for (int mirror = 0; mirror < 2; ++mirror) {
+    mjtNum vert[3][3];
+    for (int v = 0; v < 3; ++v) {
+      vert[v][0] = near_x[v][mirror];
+      vert[v][1] = near_x[v][1 - mirror];
+      vert[v][2] = 0;
+    }
+    set_triangle(vert);
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 2) << "mirror " << mirror;
+    for (int i = 0; i < 2; ++i) {
+      const mjtNum* frame = d->contact[i].frame;
+      EXPECT_NEAR(frame[0], 1 - mirror, tol) << "mirror " << mirror;
+      EXPECT_NEAR(frame[1], mirror, tol) << "mirror " << mirror;
+      EXPECT_NEAR(frame[2], 0, tol) << "mirror " << mirror;
+    }
+    const mjtNum dist_min = mjMIN(d->contact[0].dist, d->contact[1].dist);
+    const mjtNum dist_max = mjMAX(d->contact[0].dist, d->contact[1].dist);
+    EXPECT_NEAR(dist_min, -0.103, tol) << "mirror " << mirror;
+    EXPECT_NEAR(dist_max, -0.0947, tol) << "mirror " << mirror;
+  }
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxInteriorEdgeSeparatingCores) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="box">
+        <freejoint/>
+        <geom name="box" type="box" size="1 1 1"/>
+      </body>
+      <flexcomp name="ridge" type="direct" dim="2" radius="0.001"
+                point="0.5 -1 1.5  1.5 1 0.5  3 0 0.5  0.5 0 3"
+                element="0 1 2  1 0 3">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+
+  // Two triangles meet at a ridge that passes the box edge x = z = 1 at a
+  // distance delta / sqrt(2), around the touching tolerance. The ridge is an
+  // interior edge, which is not an exit, and the exits of both triangles are
+  // deep (0.34 along their normals). But the ridge separates the cores: each
+  // triangle touches the box, whatever side of the tolerance delta is on.
+  const bool single = sizeof(mjtNum) == sizeof(float);
+  const mjtNum touch = 3 * (single ? 1e-6 : 1e-12);
+  for (int i = 0; i < 9; ++i) {
+    const mjtNum delta = (0.8 + 0.1 * i) * touch;
+    d->qpos[7 + 2] = delta;  // z of the first vertex
+    d->qpos[7 + 3] = delta;  // x of the second vertex
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 2) << "delta " << delta;
+    for (int c = 0; c < 2; ++c) {
+      EXPECT_NEAR(d->contact[c].dist, -0.001, 2 * touch + tol)
+          << "delta " << delta;
+    }
+
+    // inside the tolerance, the contact is along the edge axis; in single
+    // precision the range is a few ulps wide and i = 4 may be outside of it
+    if (i == 4 && !single) {
+      const mjtNum axis = mju_sqrt(0.5);
+      for (int c = 0; c < 2; ++c) {
+        EXPECT_NEAR(d->contact[c].frame[0], axis, tol);
+        EXPECT_NEAR(d->contact[c].frame[1], 0, tol);
+        EXPECT_NEAR(d->contact[c].frame[2], axis, tol);
+        EXPECT_NEAR(d->contact[c].pos[0], 1 - 0.0005 * axis, tol);
+        EXPECT_NEAR(d->contact[c].pos[1], 0, tol);
+        EXPECT_NEAR(d->contact[c].pos[2], 1 - 0.0005 * axis, tol);
+      }
+    }
+  }
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxOppositeFaceAndPerpendicularTriangle) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="box">
+        <freejoint/>
+        <geom name="box" type="box" size="1 1 0.5"/>
+      </body>
+      <flexcomp name="tri" type="direct" dim="2" radius="0.001"
+                point="0 0 0  1 0 0  0 1 0" element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+  const mjtNum point[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+  auto set_triangle = [&](const mjtNum vert[3][3], int shift) {
+    for (int v = 0; v < 3; ++v) {
+      mju_sub3(d->qpos + 7 + 3 * v, vert[(v + shift) % 3], point[v]);
+    }
+  };
+
+  // 1. Triangle crossing the box near its center. The boundary edge axis
+  // (0, -0.6, -0.8) is 1.05 deep. The best face axis is the triangle normal,
+  // 1.0912 deep and within 8 degrees of the opposite direction: it is not a
+  // substitute for the edge axis, which would flip the normal.
+  const mjtNum crossing[3][3] = {
+      {1.75, -0.25, 0}, {-1, 1.75, -1.25}, {0.25, -1.25, 1}};
+
+  // 2. Triangle perpendicular to the +z face, with two vertices above each
+  // other 0.05 and 0.5 below the face: they are one contact, the deeper one,
+  // whatever the order of the vertices.
+  const mjtNum upright[3][3] = {{0, 0, 0.45}, {0, 0, 0}, {0.5, 0, 0.2}};
+
+  for (int shift = 0; shift < 3; ++shift) {
+    set_triangle(crossing, shift);
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 1) << "shift " << shift;
+    EXPECT_NEAR(d->contact[0].dist, -1.051, tol) << "shift " << shift;
+    EXPECT_NEAR(d->contact[0].frame[0], 0, tol) << "shift " << shift;
+    EXPECT_NEAR(d->contact[0].frame[1], -0.6, tol) << "shift " << shift;
+    EXPECT_NEAR(d->contact[0].frame[2], -0.8, tol) << "shift " << shift;
+
+    set_triangle(upright, shift);
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 2) << "shift " << shift;
+    const int deep = d->contact[0].dist < d->contact[1].dist ? 0 : 1;
+    const mjContact& con_deep = d->contact[deep];
+    const mjContact& con_shal = d->contact[1 - deep];
+    EXPECT_NEAR(con_deep.dist, -0.501, tol) << "shift " << shift;
+    EXPECT_NEAR(con_shal.dist, -0.301, tol) << "shift " << shift;
+    const mjtNum pos_deep[3] = {0, 0, 0.2495};
+    const mjtNum pos_shal[3] = {0.5, 0, 0.3495};
+    for (int j = 0; j < 3; ++j) {
+      EXPECT_NEAR(con_deep.frame[j], j == 2, tol) << "shift " << shift;
+      EXPECT_NEAR(con_shal.frame[j], j == 2, tol) << "shift " << shift;
+      EXPECT_NEAR(con_deep.pos[j], pos_deep[j], tol) << "shift " << shift;
+      EXPECT_NEAR(con_shal.pos[j], pos_shal[j], tol) << "shift " << shift;
+    }
+  }
+}
+
+// Clips a triangle to a box centered at the origin, returns the vertex count
+// of the clipped polygon (0 if the triangle and the box are disjoint).
+int ClipTriangleToBox(const mjtNum tri[3][3], const mjtNum size[3]) {
+  std::vector<std::array<mjtNum, 3>> poly;
+  for (int i = 0; i < 3; ++i) {
+    poly.push_back({tri[i][0], tri[i][1], tri[i][2]});
+  }
+  for (int j = 0; j < 3; ++j) {
+    for (int si = 0; si < 2; ++si) {
+      const mjtNum s = si ? 1 : -1;
+      std::vector<std::array<mjtNum, 3>> out;
+      for (size_t k = 0; k < poly.size(); ++k) {
+        const std::array<mjtNum, 3>& p = poly[k];
+        const std::array<mjtNum, 3>& q = poly[(k + 1) % poly.size()];
+        const mjtNum dp = s * p[j] - size[j];
+        const mjtNum dq = s * q[j] - size[j];
+        if (dp <= 0) {
+          out.push_back(p);
+        }
+        if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) {
+          const mjtNum t = dp / (dp - dq);
+          out.push_back({p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]),
+                         p[2] + t * (q[2] - p[2])});
+        }
+      }
+      poly = out;
+    }
+  }
+  return poly.size();
+}
+
+TEST_F(MjCollisionTest, Flex2DBoxRandomPiercing) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="box">
+        <freejoint/>
+        <geom name="box" type="box" size="0.3 0.3 0.3"/>
+      </body>
+      <flexcomp name="tri" type="direct" dim="2" radius="0"
+                point="0 0 0  1 0 0  0 1 0" element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-9, 1e-4);
+  const mjtNum point[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+
+  // deterministic pseudo-random numbers in [0, 1)
+  auto rnd = [](int i, int k) {
+    const double x = std::sin(12.9898 * i + 78.233 * k + 0.5) * 43758.5453;
+    return static_cast<mjtNum>(x - std::floor(x));
+  };
+
+  // Random triangles piercing random boxes, many of them thin. Whatever exit
+  // the narrowphase picks, it is never deeper than the exit along the triangle
+  // normal, it separates the shapes, it is not flipped, and it does not depend
+  // on the order of the triangle vertices.
+  int npierce = 0;
+  for (int i = 0; i < 500; ++i) {
+    mjtNum size[3];
+    for (int j = 0; j < 3; ++j) {
+      size[j] = 0.01 + 0.29 * rnd(i, j) * rnd(i, j);
+      m->geom_size[j] = size[j];
+    }
+    mjtNum quat[4], plane[4];
+    for (int k = 0; k < 4; ++k) {
+      quat[k] = rnd(i, 3 + k) - 0.5;
+      plane[k] = rnd(i, 20 + k) - 0.5;
+    }
+    mju_normalize4(quat);
+    mju_zero3(d->qpos);
+    mju_copy4(d->qpos + 3, quat);
+    // triangle around a point near the box, in a random plane
+    mju_normalize4(plane);
+    const mjtNum xaxis[3] = {1, 0, 0};
+    const mjtNum yaxis[3] = {0, 1, 0};
+    mjtNum u[3], w[3];
+    mju_rotVecQuat(u, xaxis, plane);
+    mju_rotVecQuat(w, yaxis, plane);
+    mjtNum vert[3][3];
+    for (int v = 0; v < 3; ++v) {
+      const mjtNum angle = 2 * mjPI * v / 3 + 1.6 * (rnd(i, 10 + v) - 0.5);
+      const mjtNum radius = 0.05 + 1.45 * rnd(i, 13 + v) * rnd(i, 13 + v);
+      for (int j = 0; j < 3; ++j) {
+        vert[v][j] = 0.4 * (rnd(i, 7 + j) - 0.5) +
+                     radius * (mju_cos(angle) * u[j] + mju_sin(angle) * w[j]);
+      }
+    }
+
+    int ncon0 = 0;
+    mjtNum dist0 = 0;
+    mjtNum normal0[3] = {0, 0, 0};
+    for (int shift = 0; shift < 3; ++shift) {
+      for (int v = 0; v < 3; ++v) {
+        mju_sub3(d->qpos + 7 + 3 * v, vert[(v + shift) % 3], point[v]);
+      }
+      mj_forward(m.get(), d.get());
+
+      // triangle in the box frame
+      mjtNum tri[3][3];
+      for (int v = 0; v < 3; ++v) {
+        mjtNum dif[3];
+        mju_sub3(dif, d->flexvert_xpos + 3 * v, d->geom_xpos);
+        mju_mulMatTVec3(tri[v], d->geom_xmat, dif);
+      }
+      mjtNum e1[3], e2[3], nh[3];
+      mju_sub3(e1, tri[1], tri[0]);
+      mju_sub3(e2, tri[2], tri[0]);
+      mju_cross(nh, e1, e2);
+      if (shift == 0) {
+        if (mju_normalize3(nh) < 1e-3 || !ClipTriangleToBox(tri, size)) {
+          break;
+        }
+        npierce++;
+      } else {
+        mju_normalize3(nh);
+      }
+
+      ASSERT_GE(d->ncon, 1) << "trial " << i;
+      mjtNum dist = d->contact[0].dist;
+      for (int c = 1; c < d->ncon; ++c) {
+        dist = mju_min(dist, d->contact[c].dist);
+        EXPECT_NEAR(mju_dot3(d->contact[c].frame, d->contact[0].frame), 1, tol)
+            << "trial " << i;
+      }
+      mjtNum normal[3];
+      mju_mulMatTVec3(normal, d->geom_xmat, d->contact[0].frame);
+
+      // depth of the exit that moves the triangle along a given direction
+      auto depth = [&](const mjtNum dir[3], mjtNum sign) {
+        mjtNum rho = 0;
+        mjtNum pmin = mjMAXVAL;
+        for (int j = 0; j < 3; ++j) {
+          rho += size[j] * mju_abs(dir[j]);
+          pmin = mju_min(pmin, sign * mju_dot3(dir, tri[j]));
+        }
+        return rho - pmin;
+      };
+
+      // never deeper than the shallower exit along the triangle normal
+      EXPECT_GE(dist, -mju_min(depth(nh, 1), depth(nh, -1)) - tol)
+          << "trial " << i;
+
+      if (mju_abs(mju_dot3(normal, nh)) > 1 - tol) {
+        // exit along the triangle normal: not flipped
+        EXPECT_LE(depth(normal, 1), depth(normal, -1) + tol) << "trial " << i;
+      }
+
+      // the deepest contact separates the triangle from the box
+      mjtNum moved[3][3];
+      for (int v = 0; v < 3; ++v) {
+        mju_addScl3(moved[v], tri[v], normal, -dist + tol);
+      }
+      EXPECT_EQ(ClipTriangleToBox(moved, size), 0) << "trial " << i;
+
+      // same result for every cyclic order of the triangle vertices
+      if (shift == 0) {
+        ncon0 = d->ncon;
+        dist0 = dist;
+        mju_copy3(normal0, d->contact[0].frame);
+      } else {
+        EXPECT_EQ(d->ncon, ncon0) << "trial " << i;
+        EXPECT_NEAR(dist, dist0, tol) << "trial " << i;
+        EXPECT_NEAR(mju_dot3(d->contact[0].frame, normal0), 1, tol)
+            << "trial " << i;
+      }
+    }
+  }
+  EXPECT_GT(npierce, 200);
 }
 
 }  // namespace

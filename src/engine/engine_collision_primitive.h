@@ -34,6 +34,15 @@ void mjc_triWeights(mjtNum w[3], const mjtNum p[3], const mjtNum a[3], const mjt
 int mjc_segWeights(mjtNum w[4], const mjtNum a[3], const mjtNum b[3], const mjtNum c[3],
                    const mjtNum d[3]);
 
+// vertex capacity of the polygons clipped by mjc_clipHalfPlane: a 4-gon clipped by 4 half-planes
+// has at most 8 vertices, a triangle clipped by 6 half-planes at most 9
+#define mjBOXBOX_MAXVERT 12
+
+// clip polygon *cur (nin vertices, max mjBOXBOX_MAXVERT) against sign*v[coord] <= limit;
+// swap *cur and *spare if any vertex is clipped; return the output vertex count
+int mjc_clipHalfPlane(int nin, mjtNum (**cur)[3], mjtNum (**spare)[3],
+                      int coord, mjtNum sign, mjtNum limit);
+
 
 // raw collision functions (called by mjc_XXX)
 int mjraw_SphereCapsule(mjPreContact* con, mjtNum margin, const mjtNum* pos1, const mjtNum* mat1,

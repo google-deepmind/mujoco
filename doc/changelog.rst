@@ -20,6 +20,10 @@ Deformables
   vertices/elements, and split evenly across multiple contacts from the same colliding pair). Previously, contact
   stiffness scaled uniformly with vertex count (shrinking with 3D mesh refinement and biasing forces toward denser
   triangulations). Existing models using passive flex contacts can change behavior.
+- Fixed box collision against 2D :ref:`flexes<deformable-flex>`. Previously, a box edge crossing a triangle edge
+  produced no contact, a box piercing a triangle could get a flipped normal, and triangle vertices near a box edge
+  produced phantom contacts. A box resting on or piercing a triangle now gets a multi-point contact patch. Existing
+  models with box--2D-flex contacts can change behavior.
 
 Rendering
 ^^^^^^^^^

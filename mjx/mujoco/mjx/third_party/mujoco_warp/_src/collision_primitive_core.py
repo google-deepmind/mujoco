@@ -24,9 +24,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat23
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat43
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat83
-from mujoco.mjx.third_party.mujoco_warp._src.types import mat113
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec8
-from mujoco.mjx.third_party.mujoco_warp._src.types import vec11
 
 wp.set_module_options({"enable_backward": False})
 
@@ -1578,95 +1576,642 @@ def sphere_triangle(
 
 
 @wp.func
-def box_triangle(
+def box_triangle_sat(
   # In:
+  v0: wp.vec3,
+  v1: wp.vec3,
+  v2: wp.vec3,
+  box_size: wp.vec3,
+  tri_radius: float,
+  margin: float,
+  nbr_mask: int,
+) -> Tuple[bool, bool, bool, bool, float, float, wp.vec3, int, int]:
+  """13-axis box-local SAT for box-triangle collision.
+
+  Args:
+    v0: First triangle vertex in box-local coordinates.
+    v1: Second triangle vertex in box-local coordinates.
+    v2: Third triangle vertex in box-local coordinates.
+    box_size: Half-sizes of the box.
+    tri_radius: Triangle (flex element) radius.
+    margin: Collision margin.
+    nbr_mask: 3-bit mask; bit k is 1 if Stencil2D edge k has a neighbour triangle.
+
+  Returns:
+    - separated: True if strictly separated beyond tri_radius + margin.
+    - regime2: True if core shapes intersect or touch within rounding.
+    - valid_tri: True if the triangle has non-degenerate area.
+    - plane_straddles: True if the box straddles the triangle plane.
+    - touch: Relative touching tolerance in box-local units.
+    - best_gap: Signed separation along the winning regime-2 exit axis.
+    - best_axis: Unit winning regime-2 exit axis in box-local frame (box to tri).
+    - best_kind: 0 = box face, 1 = triangle normal, 2 = box edge x triangle edge.
+    - best_idx: Packed feature index (6*imin + 2*j + si for kind 0, 3*a + k for kind 2).
+  """
+  rbound = tri_radius + margin
+  scale = wp.max(box_size[0], wp.max(box_size[1], box_size[2]))
+  scale = wp.max(scale, wp.max(wp.abs(v0[0]), wp.max(wp.abs(v0[1]), wp.abs(v0[2]))))
+  scale = wp.max(scale, wp.max(wp.abs(v1[0]), wp.max(wp.abs(v1[1]), wp.abs(v1[2]))))
+  scale = wp.max(scale, wp.max(wp.abs(v2[0]), wp.max(wp.abs(v2[1]), wp.abs(v2[2]))))
+  touch = _BOXBOX_SEPEPS * scale
+
+  maxgap = -MJ_MAXVAL
+  best_gap = -MJ_MAXVAL
+  best_axis = wp.vec3(-1.0, 0.0, 0.0)
+  best_kind = int(0)
+  best_idx = int(0)
+
+  # 6 box face axes (- before + on exact ties)
+  for j in range(3):
+    for si in range(2):
+      s = -1.0 if si == 0 else 1.0
+      imin = int(0)
+      gmin = s * v0[j]
+      val1 = s * v1[j]
+      if val1 < gmin:
+        gmin = val1
+        imin = 1
+      val2 = s * v2[j]
+      if val2 < gmin:
+        gmin = val2
+        imin = 2
+      gap = gmin - box_size[j]
+      if gap > rbound:
+        return True, False, False, False, touch, best_gap, best_axis, best_kind, best_idx
+      if gap > maxgap:
+        maxgap = gap
+      if gap > best_gap:
+        best_gap = gap
+        best_axis = wp.vec3(0.0)
+        best_axis[j] = s
+        best_kind = 0
+        best_idx = 6 * imin + 2 * j + si
+
+  # triangle plane normal (+-N) with full 3-vertex projection
+  e1 = v1 - v0
+  e2 = v2 - v0
+  tn = wp.cross(e1, e2)
+  tn2 = wp.dot(tn, tn)
+  valid_tri = tn2 > _BOXBOX_PAREPS * wp.dot(e1, e1) * wp.dot(e2, e2)
+  plane_straddles = bool(False)
+  if valid_tri:
+    nh = tn / wp.sqrt(tn2)
+    rho = box_size[0] * wp.abs(nh[0]) + box_size[1] * wp.abs(nh[1]) + box_size[2] * wp.abs(nh[2])
+    p0 = wp.dot(nh, v0)
+    p1 = wp.dot(nh, v1)
+    p2 = wp.dot(nh, v2)
+    pmin = wp.min(p0, wp.min(p1, p2))
+    pmax = wp.max(p0, wp.max(p1, p2))
+    plane_straddles = pmin <= rho and pmax >= -rho
+    for si in range(2):
+      s = -1.0 if si == 0 else 1.0
+      gap = (-pmax - rho) if si == 0 else (pmin - rho)
+      if gap > rbound:
+        return True, False, valid_tri, plane_straddles, touch, best_gap, best_axis, best_kind, best_idx
+      if gap > maxgap:
+        maxgap = gap
+      if gap > best_gap:
+        best_gap = gap
+        best_axis = nh * s
+        best_kind = 1
+        best_idx = 0
+
+  best_face_gap = best_gap
+  best_face_axis = best_axis
+  best_face_kind = best_kind
+  best_face_idx = best_idx
+
+  # 9 edge-cross axes: box axis a x Stencil2D triangle edge k
+  ak = int(0)
+  while ak < 9:
+    a = ak // 3
+    k = ak % 3
+    ak += 1
+    b = (a + 1) % 3
+    c = (a + 2) % 3
+    te0 = v1 if k == 0 else (v2 if k == 1 else v0)
+    te1 = v2 if k == 0 else (v0 if k == 1 else v1)
+    opp = v0 if k == 0 else (v1 if k == 1 else v2)
+    f = te1 - te0
+    ax = wp.vec3(0.0)
+    ax[b] = -f[c]
+    ax[c] = f[b]
+    ax2 = ax[b] * ax[b] + ax[c] * ax[c]
+    if ax2 <= _BOXBOX_PAREPS * wp.dot(f, f):
+      continue
+    inv = 1.0 / wp.sqrt(ax2)
+    ax[b] *= inv
+    ax[c] *= inv
+    rho = box_size[b] * wp.abs(ax[b]) + box_size[c] * wp.abs(ax[c])
+    pe0 = wp.dot(ax, te0)
+    pe1 = wp.dot(ax, te1)
+    peo = wp.dot(ax, opp)
+    pmin = wp.min(peo, wp.min(pe0, pe1))
+    pmax = wp.max(peo, wp.max(pe0, pe1))
+    is_boundary = (nbr_mask & (1 << k)) == 0
+    for si in range(2):
+      s = -1.0 if si == 0 else 1.0
+      gap = (-pmax - rho) if si == 0 else (pmin - rho)
+      if gap > rbound:
+        return True, False, valid_tri, plane_straddles, touch, best_gap, best_axis, best_kind, best_idx
+      if gap > maxgap:
+        maxgap = gap
+      # only edges whose edge (not opposite vertex) is supporting can win regime 2; an interior
+      # edge is not an exit, it can only win by separating the cores
+      if (is_boundary or gap > 0.0) and s * (peo - pe0) >= -touch:
+        thresh = best_gap + _BOXBOX_EDGEBIAS * (-best_face_gap) if (best_kind != 2 and best_face_gap < 0.0) else best_gap
+        if gap > thresh:
+          best_gap = gap
+          best_axis = ax * s
+          best_kind = 2
+          best_idx = 3 * a + k
+
+  # substitute the best face axis when a winning edge axis is nearly parallel to it
+  # (within ~8 degrees) unless the edge is better by 5% of face depth, matching box_box;
+  # the axes are signed exit directions: a face axis pointing the opposite way is no substitute
+  if (
+    best_kind == 2
+    and wp.dot(best_axis, best_face_axis) > 0.99
+    and best_gap < best_face_gap + 0.05 * wp.abs(best_face_gap) + MJ_MINVAL
+  ):
+    best_kind = best_face_kind
+    best_gap = best_face_gap
+    best_axis = best_face_axis
+    best_idx = best_face_idx
+
+  return False, maxgap <= touch, valid_tri, plane_straddles, touch, best_gap, best_axis, best_kind, best_idx
+
+
+@wp.func
+def box_triangle_vertex(
+  # In:
+  v: wp.vec3,
+  vert_world: wp.vec3,
+  box_rot: wp.mat33,
+  box_size: wp.vec3,
+  tri_radius: float,
+  rbound: float,
+) -> Tuple[float, wp.vec3, wp.vec3]:
+  """Regime-1 exact clamped Euclidean distance from triangle vertex v to box."""
+  p = wp.vec3(
+    wp.clamp(v[0], -box_size[0], box_size[0]),
+    wp.clamp(v[1], -box_size[1], box_size[1]),
+    wp.clamp(v[2], -box_size[2], box_size[2]),
+  )
+  vec = v - p
+  dst = wp.length(vec)
+  if dst <= MJ_MINVAL or dst > rbound:
+    return MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+  nrm = box_rot @ (vec / dst)
+  dist = dst - tri_radius
+  cpos = vert_world - nrm * (tri_radius + 0.5 * dist)
+  return dist, cpos, nrm
+
+
+@wp.func
+def box_triangle_corner(
+  # In:
+  corner_idx: int,
   box_pos: wp.vec3,
   box_rot: wp.mat33,
   box_size: wp.vec3,
+  v0: wp.vec3,
+  v1: wp.vec3,
+  v2: wp.vec3,
+  tri_radius: float,
+  rbound: float,
+) -> Tuple[float, wp.vec3, wp.vec3]:
+  """Regime-1 box corner vs. triangle in box-local coordinates."""
+  corner = wp.vec3(
+    box_size[0] if (corner_idx & 1) != 0 else -box_size[0],
+    box_size[1] if (corner_idx & 2) != 0 else -box_size[1],
+    box_size[2] if (corner_idx & 4) != 0 else -box_size[2],
+  )
+  w = tri_weights(corner, v0, v1, v2)
+  q = w[0] * v0 + w[1] * v1 + w[2] * v2
+  dif = q - corner
+  dst = wp.length(dif)
+  if dst > rbound:
+    return MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+  nloc = wp.vec3(1.0, 0.0, 0.0) if dst < MJ_MINVAL else dif / dst
+  dist = dst - tri_radius
+  nrm = box_rot @ nloc
+  cpos = box_pos + box_rot @ (corner + nloc * (0.5 * dist))
+  return dist, cpos, nrm
+
+
+@wp.func
+def box_triangle_edge_pair(
+  # In:
+  a: int,
+  k: int,
+  box_pos: wp.vec3,
+  box_rot: wp.mat33,
+  box_rotT: wp.mat33,
+  box_size: wp.vec3,
+  v0: wp.vec3,
+  v1: wp.vec3,
+  v2: wp.vec3,
+  tri_radius: float,
+  rbound: float,
+  touch: float,
+  valid_tri: bool,
+  plane_straddles: bool,
+  has_nbr: bool,
+  nbr_world: wp.vec3,
+) -> Tuple[int, wp.vec2, mat23, mat23]:
+  """Regime-1 support box-edge (axis a) x Stencil2D triangle edge k with normal-cone test."""
+  dists = wp.vec2(MJ_MAXVAL, MJ_MAXVAL)
+  poss = mat23()
+  nrms = mat23()
+
+  b = (a + 1) % 3
+  c = (a + 2) % 3
+  te0 = v1 if k == 0 else (v2 if k == 1 else v0)
+  te1 = v2 if k == 0 else (v0 if k == 1 else v1)
+  f = te1 - te0
+  ax = wp.vec3(0.0)
+  ax[b] = -f[c]
+  ax[c] = f[b]
+  ax2 = ax[b] * ax[b] + ax[c] * ax[c]
+  if ax2 <= _BOXBOX_PAREPS * wp.dot(f, f):
+    return 0, dists, poss, nrms
+  inv = 1.0 / wp.sqrt(ax2)
+  ax[b] *= inv
+  ax[c] *= inv
+  if wp.dot(ax, te0) < 0.0:
+    ax[b] = -ax[b]
+    ax[c] = -ax[c]
+
+  # ax is unit in the (b, c) plane, so at most one component can be <= _BOXBOX_SGNEPS
+  amb_b = wp.abs(ax[b]) <= _BOXBOX_SGNEPS
+  amb_c = wp.abs(ax[c]) <= _BOXBOX_SGNEPS
+  ncand = 2 if (amb_b or amb_c) else 1
+  sb0 = -1.0 if amb_b else (1.0 if ax[b] > 0.0 else -1.0)
+  sc0 = -1.0 if amb_c else (1.0 if ax[c] > 0.0 else -1.0)
+
+  cnt = int(0)
+  ci = int(0)
+  while ci < ncand:
+    sb = (1.0 if ci == 1 else -1.0) if amb_b else sb0
+    sc = (1.0 if ci == 1 else -1.0) if amb_c else sc0
+    ci += 1
+
+    be0 = wp.vec3(0.0)
+    be1 = wp.vec3(0.0)
+    be0[a] = -box_size[a]
+    be1[a] = box_size[a]
+    be0[b] = sb * box_size[b]
+    be1[b] = sb * box_size[b]
+    be0[c] = sc * box_size[c]
+    be1[c] = sc * box_size[c]
+
+    nseg, w0, _w1 = _segment_weights(be0, be1, te0, te1)
+    if (
+      nseg != 1
+      or w0[0] <= MJ_MINVAL
+      or w0[0] >= 1.0 - MJ_MINVAL
+      or w0[1] <= MJ_MINVAL
+      or w0[1] >= 1.0 - MJ_MINVAL
+    ):
+      continue
+    p = be0 + w0[0] * (be1 - be0)
+    q = te0 + w0[1] * (te1 - te0)
+    vec = q - p
+    # normal-cone check: vec must point outward from the box edge
+    if vec[b] * sb < -touch or vec[c] * sc < -touch:
+      continue
+    dst = wp.length(vec)
+    if dst <= MJ_MINVAL or dst > rbound:
+      continue
+    nloc = vec / dst
+    # skip interior edge pushed from the neighbour triangle's side when straddling plane
+    if has_nbr and valid_tri and plane_straddles:
+      nloc_nbr = box_rotT @ (nbr_world - box_pos)
+      if wp.dot(nloc, nloc_nbr - q) < 0.0:
+        continue
+    dist = dst - tri_radius
+    nrm = box_rot @ nloc
+    cpos = box_pos + box_rot @ (q - nloc * (tri_radius + 0.5 * dist))
+    dists[cnt] = dist
+    poss[cnt] = cpos
+    nrms[cnt] = nrm
+    cnt += 1
+
+  return cnt, dists, poss, nrms
+
+
+@wp.func
+def _box_triangle_clip(
+  # In:
+  nin: int,
+  poly: mat83,
+  normal: wp.vec3,
+  point: wp.vec3,
+) -> Tuple[int, mat83]:
+  """Clips a convex polygon against the half-space dot(normal, v - point) <= 0.
+
+  Args:
+    nin: Number of input vertices.
+    poly: Input polygon vertices (one per row).
+    normal: Outward normal of the half-space.
+    point: Point on the boundary of the half-space.
+
+  Returns:
+    - Number of output vertices.
+    - Output polygon vertices (one per row).
+  """
+  d = vec8()
+  for k in range(nin):
+    d[k] = wp.dot(normal, poly[k] - point)
+
+  out = mat83()
+  nout = int(0)
+  for k in range(nin):
+    k1 = wp.where(k + 1 == nin, 0, k + 1)
+    dp = d[k]
+    dq = d[k1]
+
+    # emit the vertex if inside
+    if dp <= 0.0 and nout < _BOXBOX_MAXVERT:
+      out[nout] = poly[k]
+      nout += 1
+
+    # emit the intersection if the edge strictly crosses the plane
+    if ((dp < 0.0 and dq > 0.0) or (dp > 0.0 and dq < 0.0)) and nout < _BOXBOX_MAXVERT:
+      out[nout] = poly[k] + (poly[k1] - poly[k]) * (dp / (dp - dq))
+      nout += 1
+  return nout, out
+
+
+@wp.func
+def box_triangle_regime2(
+  # In:
+  v0: wp.vec3,
+  v1: wp.vec3,
+  v2: wp.vec3,
   t1: wp.vec3,
   t2: wp.vec3,
   t3: wp.vec3,
+  box_pos: wp.vec3,
+  box_rot: wp.mat33,
+  box_size: wp.vec3,
   tri_radius: float,
   margin: float,
-) -> Tuple[vec11, mat113, mat113]:
-  """Core contact geometry calculation for box-triangle collision.
+  touch: float,
+  best_gap: float,
+  best_axis: wp.vec3,
+  best_kind: int,
+  best_idx: int,
+) -> Tuple[int, vec8, mat83, wp.vec3]:
+  """Regime-2 manifold for intersecting/touching box and triangle along best_axis."""
+  dists = vec8(MJ_MAXVAL)
+  poss = mat83()
+  cnt = int(0)
 
-  Port of mjraw_BoxTriangle from engine_collision_primitive.c
+  # winning box face of the SAT, if any
+  best_imin = best_idx // 6
+  best_j = (best_idx % 6) // 2
+  best_s = 1.0 if (best_idx % 2) == 1 else -1.0
 
-  Args:
-    box_pos: Center position of the box.
-    box_rot: Orientation matrix of the box.
-    box_size: Half-sizes of the box.
-    t1: Triangle vertex positions.
-    t2: Triangle vertex positions.
-    t3: Triangle vertex positions.
-    tri_radius: Triangle (flex element) radius.
-    margin: Collision margin for filtering contacts.
+  # refine the box face depths: only the part of the triangle inside the lateral prism of a face
+  # has to clear that face, the rest slides past the box (the SAT vertex projections overestimate
+  # the depth); clip against the 4 side planes only, never against the face and its opposite
+  face_poly = mat83()
+  nface = int(0)
 
-  Returns:
-    - Vector of contact distances (MJ_MAXVAL for unpopulated contacts): triangle
-      vertices 0-2, then box corners 3-10.
-    - Matrix of contact positions (one per row).
-    - Matrix of contact normal vectors (one per row).
-  """
-  contact_dist = vec11(MJ_MAXVAL)
-  contact_pos = mat113()
-  contact_normal = mat113()
+  # exit of the SAT: every refined face is compared with it, not with a face preferred to it
+  # earlier, so that the result does not depend on the order of the faces
+  sat_gap = best_gap
+  sat_axis = best_axis
+  sat_kind = best_kind
+  j = int(0)
+  while j < 3:
+    ax0 = (j + 1) % 3
+    ay0 = (j + 2) % 3
+    poly = mat83()
+    poly[0] = v0
+    poly[1] = v1
+    poly[2] = v2
+    npoly = int(3)
+    npoly, poly = _box_box_clip(npoly, poly, ax0, 1.0, box_size[ax0])
+    npoly, poly = _box_box_clip(npoly, poly, ax0, -1.0, box_size[ax0])
+    npoly, poly = _box_box_clip(npoly, poly, ay0, 1.0, box_size[ay0])
+    npoly, poly = _box_box_clip(npoly, poly, ay0, -1.0, box_size[ay0])
+    if npoly > 0:
+      si = int(0)
+      while si < 2:
+        s = -1.0 if si == 0 else 1.0
+        gmin = s * poly[0, j]
+        m = int(1)
+        while m < npoly:
+          gmin = wp.min(gmin, s * poly[m, j])
+          m += 1
+        gap = gmin - box_size[j]
 
-  box_rotT = wp.transpose(box_rot)
+        # grazing cores: a prism part clear of its face is not an exit
+        if gap <= touch:
+          # the shallowest refined face wins if it is shallower than the exit of the SAT; if none
+          # is, a refined face is preferred over a nearly parallel winning edge axis, as in the SAT
+          prefer = sat_kind == 2 and s * sat_axis[j] > 0.99 and sat_gap < gap + 0.05 * wp.abs(gap) + MJ_MINVAL
+          if gap > wp.max(best_gap, sat_gap) or (prefer and best_gap <= sat_gap):
+            best_gap = gap
+            best_axis = wp.vec3(0.0)
+            best_axis[j] = s
+            best_kind = 0
+            best_j = j
+            best_s = s
+        si += 1
 
-  for vi in range(3):
-    vert = wp.vec3(0.0)
-    if vi == 0:
-      vert = t1
-    elif vi == 1:
-      vert = t2
-    else:
-      vert = t3
+    # keep the clipped polygon of the winning face for the manifold
+    if best_kind == 0 and best_j == j:
+      face_poly = poly
+      nface = npoly
+    j += 1
 
-    diff = vert - box_pos
-    local = box_rotT @ diff
+  nrm = box_rot @ best_axis
 
-    maxaxis = 0
-    maxval = wp.abs(local[0]) - box_size[0]
-    for j in range(1, 3):
-      val = wp.abs(local[j]) - box_size[j]
-      if val > maxval:
-        maxval = val
-        maxaxis = j
+  if best_kind == 0:
+    # box face axis best_j with sign best_s: vertices of the triangle clipped to the face prism
+    ax0 = (best_j + 1) % 3
+    ay0 = (best_j + 2) % 3
+    accepted = mat83()
+    naccept = int(0)
+    # clipped vertices are rounded relative to the size of the triangle, not of the box
+    dupe2 = _BOXBOX_DUPEPS * (box_size[ax0] * box_size[ax0] + box_size[ay0] * box_size[ay0]) + touch * touch
+    m = int(0)
+    while m < nface and cnt < 8:
+      q_loc = face_poly[m]
+      dist = best_s * q_loc[best_j] - box_size[best_j] - tri_radius
+      if dist <= margin:
+        # vertices above each other along the face axis are one contact: keep the deepest
+        idx = int(cnt)
+        qa = int(0)
+        while qa < naccept:
+          dx = q_loc[ax0] - accepted[qa, ax0]
+          dy = q_loc[ay0] - accepted[qa, ay0]
+          if dx * dx + dy * dy <= dupe2:
+            idx = qa
+            break
+          qa += 1
+        if idx == cnt or dist < dists[idx]:
+          if idx == cnt:
+            accepted[naccept] = q_loc
+            naccept += 1
+            cnt += 1
+          dists[idx] = dist
+          poss[idx] = box_pos + box_rot @ q_loc - nrm * (tri_radius + 0.5 * dist)
+      m += 1
 
-    inside = maxval - tri_radius <= margin
-    for j in range(3):
-      if wp.abs(local[j]) > box_size[j] + margin + tri_radius:
-        inside = False
+    # fallback if the triangle misses the face prism: closest vertex found by the SAT
+    if cnt == 0 and best_gap - tri_radius <= margin:
+      dist = best_gap - tri_radius
+      t_min = t1 if best_imin == 0 else (t2 if best_imin == 1 else t3)
+      dists[0] = dist
+      poss[0] = t_min - nrm * (tri_radius + 0.5 * dist)
+      cnt = 1
 
-    if inside:
-      nrm_local = wp.vec3(0.0)
-      nrm_local[maxaxis] = wp.where(local[maxaxis] > 0.0, 1.0, -1.0)
+  elif best_kind == 1:
+    # triangle plane normal axis: emit box corners projecting inside triangle
+    plane_d = wp.min(wp.dot(best_axis, v0), wp.min(wp.dot(best_axis, v1), wp.dot(best_axis, v2)))
+    hmin = float(MJ_MAXVAL)
+    i = int(0)
+    while i < 8 and cnt < 8:
+      corner = wp.vec3(
+        box_size[0] if (i & 1) != 0 else -box_size[0],
+        box_size[1] if (i & 2) != 0 else -box_size[1],
+        box_size[2] if (i & 4) != 0 else -box_size[2],
+      )
+      i += 1
+      h = plane_d - wp.dot(best_axis, corner)
+      dist = h - tri_radius
+      if dist > margin:
+        continue
+      q_proj = corner + best_axis * h
+      w = tri_weights(q_proj, v0, v1, v2)
+      q = w[0] * v0 + w[1] * v1 + w[2] * v2
+      dif = q_proj - q
+      if wp.dot(dif, dif) <= touch * touch:
+        hmin = wp.min(hmin, h)
+        dists[cnt] = dist
+        poss[cnt] = box_pos + box_rot @ (corner + best_axis * (0.5 * dist))
+        cnt += 1
 
-      nrm_global = box_rot @ nrm_local
-      d = maxval - tri_radius
-      offset = tri_radius + d * 0.5
-      p = vert - nrm_global * offset
+    # the deepest box corner is not under the triangle: a box edge or face crosses the triangle
+    # deeper than the corners above; add the deepest box point under the triangle
+    if cnt < 8 and (cnt == 0 or hmin > best_gap + touch):
+      # outward side planes of the prism that the triangle sweeps along the normal
+      side = wp.mat33()
+      k = int(0)
+      while k < 3:
+        e0 = v1 if k == 0 else (v2 if k == 1 else v0)
+        e1 = v2 if k == 0 else (v0 if k == 1 else v1)
+        opp = v0 if k == 0 else (v1 if k == 1 else v2)
+        side_k = wp.cross(e1 - e0, best_axis)
+        if wp.dot(side_k, opp - e0) > 0.0:
+          side_k = -side_k
+        side[k] = side_k
+        k += 1
 
-      contact_dist[vi] = d
-      contact_pos[vi] = p
-      contact_normal[vi] = nrm_global
+      # the point is on a box face that the normal points out of: clip each of them to the
+      # prism, starting with the most aligned one, which keeps a point as deep as on the others
+      fj = int(0)
+      if wp.abs(best_axis[1]) > wp.abs(best_axis[0]) + _BOXBOX_SGNEPS:
+        fj = 1
+      if wp.abs(best_axis[2]) > wp.abs(best_axis[fj]) + _BOXBOX_SGNEPS:
+        fj = 2
+      hdeep = float(MJ_MAXVAL)
+      xdeep = wp.vec3(0.0)
+      ndeep = int(0)
+      jj = int(0)
+      while jj < 3:
+        j = (fj + jj) % 3
+        jj += 1
+        if wp.abs(best_axis[j]) <= _BOXBOX_SGNEPS:
+          continue
+        ja = (j + 1) % 3
+        jb = (j + 2) % 3
+        ic = int(0)
+        while ic < 4:
+          p = wp.vec3(0.0)
+          p[j] = box_size[j] if best_axis[j] > 0.0 else -box_size[j]
+          p[ja] = box_size[ja] if (ic == 1 or ic == 2) else -box_size[ja]
+          p[jb] = box_size[jb] if ic >= 2 else -box_size[jb]
+          face_poly[ic] = p
+          ic += 1
+        nface = int(4)
+        k = int(0)
+        while k < 3:
+          e0 = v1 if k == 0 else (v2 if k == 1 else v0)
+          nface, face_poly = _box_triangle_clip(nface, face_poly, side[k], e0)
+          k += 1
 
-  for i in range(8):
-    vec = wp.vec3(
-      wp.where(i & 1, box_size[0], -box_size[0]),
-      wp.where(i & 2, box_size[1], -box_size[1]),
-      wp.where(i & 4, box_size[2], -box_size[2]),
-    )
-    corner = box_rot @ vec + box_pos
+        # deepest vertices of the clipped face, averaged if several are equally deep
+        hface = float(MJ_MAXVAL)
+        m = int(0)
+        while m < nface:
+          hface = wp.min(hface, plane_d - wp.dot(best_axis, face_poly[m]))
+          m += 1
+        if hface >= hdeep - touch:
+          continue
+        hdeep = hface
+        ndeep = int(0)
+        xdeep = wp.vec3(0.0)
+        m = int(0)
+        while m < nface:
+          if plane_d - wp.dot(best_axis, face_poly[m]) <= hdeep + touch:
+            xdeep += face_poly[m]
+            ndeep += 1
+          m += 1
 
-    d, p, n = sphere_triangle(corner, 0.0, t1, t2, t3, tri_radius, margin)
-    contact_dist[3 + i] = d
-    contact_pos[3 + i] = p
-    contact_normal[3 + i] = n
+      if ndeep > 0 and hdeep < hmin - touch and hdeep - tri_radius <= margin:
+        dist = hdeep - tri_radius
+        dists[cnt] = dist
+        poss[cnt] = box_pos + box_rot @ (xdeep / float(ndeep) + best_axis * (0.5 * dist))
+        cnt += 1
+      elif cnt == 0 and best_gap - tri_radius <= margin:
+        # fallback if no box face is under the triangle: point of the triangle closest to the
+        # deepest box corner
+        deep = wp.vec3(
+          box_size[0] if best_axis[0] >= 0.0 else -box_size[0],
+          box_size[1] if best_axis[1] >= 0.0 else -box_size[1],
+          box_size[2] if best_axis[2] >= 0.0 else -box_size[2],
+        )
+        w = tri_weights(deep, v0, v1, v2)
+        q_loc = w[0] * v0 + w[1] * v1 + w[2] * v2
+        dist = best_gap - tri_radius
+        dists[0] = dist
+        poss[0] = box_pos + box_rot @ q_loc - nrm * (tri_radius + 0.5 * dist)
+        cnt = 1
 
-  return contact_dist, contact_pos, contact_normal
+  else:
+    # edge axis: box edge along best_a x triangle edge best_k
+    dist = best_gap - tri_radius
+    if dist <= margin:
+      a = best_idx // 3
+      k = best_idx % 3
+      b = (a + 1) % 3
+      c = (a + 2) % 3
+      sb = 1.0 if best_axis[b] >= 0.0 else -1.0
+      sc = 1.0 if best_axis[c] >= 0.0 else -1.0
+      be0 = wp.vec3(0.0)
+      be1 = wp.vec3(0.0)
+      be0[a] = -box_size[a]
+      be1[a] = box_size[a]
+      be0[b] = sb * box_size[b]
+      be1[b] = sb * box_size[b]
+      be0[c] = sc * box_size[c]
+      be1[c] = sc * box_size[c]
+      te0 = v1 if k == 0 else (v2 if k == 1 else v0)
+      te1 = v2 if k == 0 else (v0 if k == 1 else v1)
+      nseg, w0, w1 = _segment_weights(be0, be1, te0, te1)
+      ts = 0.5 * (w0[1] + w1[1]) if nseg == 2 else w0[1]
+      q_loc = te0 + ts * (te1 - te0)
+      dists[0] = dist
+      poss[0] = box_pos + box_rot @ q_loc - nrm * (tri_radius + 0.5 * dist)
+      cnt = 1
+
+  return cnt, dists, poss, nrm
 
 
 @wp.func

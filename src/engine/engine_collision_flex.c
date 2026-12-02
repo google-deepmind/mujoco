@@ -54,91 +54,673 @@ static int sphereTriangle(mjPreContact* con, mjtNum margin, const mjtNum* s,
 }
 
 
-// box : triangle with radius
+// populate nbr[k] with the opposite vertex of the adjacent triangle across Stencil2D edge k,
+// or NULL on a boundary edge
+static void triNeighbors(const mjModel* m, const mjtNum* vertxpos, int f, int e,
+                         const int* edata, const mjtNum* nbr[3]) {
+  nbr[0] = nbr[1] = nbr[2] = NULL;
+  if (m->flex_elemedge && m->flex_edgeflap && m->flex_elemedgeadr[f] >= 0) {
+    const int* eedge = m->flex_elemedge + m->flex_elemedgeadr[f] + 3*e;
+    int eadr = m->flex_edgeadr[f];
+    for (int k=0; k < 3; k++) {
+      const int* flap = m->flex_edgeflap + 2*(eadr + eedge[k]);
+      if (flap[0] >= 0 && flap[1] >= 0) {
+        int vnbr = (flap[0] == edata[k]) ? flap[1] : flap[0];
+        nbr[k] = vertxpos + 3*vnbr;
+      }
+    }
+  }
+}
+
+
+// clip convex polygon *cur (nin vertices, max mjBOXBOX_MAXVERT) against dot(nrm, x - pnt) <= 0;
+// the result is written to *spare and the buffers are swapped; returns the vertex count
+static int clipPlane(int nin, mjtNum (**cur)[3], mjtNum (**spare)[3],
+                     const mjtNum nrm[3], const mjtNum pnt[3]) {
+  mjtNum (*in)[3] = *cur;
+  mjtNum (*out)[3] = *spare;
+  mjtNum d[mjBOXBOX_MAXVERT];
+  for (int k=0; k < nin; k++) {
+    mjtNum dif[3];
+    mji_sub3(dif, in[k], pnt);
+    d[k] = mju_dot3(nrm, dif);
+  }
+
+  int nout = 0;
+  for (int k=0; k < nin; k++) {
+    int k1 = (k + 1 == nin) ? 0 : k + 1;
+
+    // emit the vertex if inside
+    if (d[k] <= 0 && nout < mjBOXBOX_MAXVERT) {
+      mji_copy3(out[nout++], in[k]);
+    }
+
+    // emit the intersection if the edge strictly crosses the plane
+    if (((d[k] < 0 && d[k1] > 0) || (d[k] > 0 && d[k1] < 0)) && nout < mjBOXBOX_MAXVERT) {
+      mjtNum dif[3];
+      mji_sub3(dif, in[k1], in[k]);
+      mji_addScl3(out[nout++], in[k], dif, d[k] / (d[k] - d[k1]));
+    }
+  }
+  *cur = out;
+  *spare = in;
+  return nout;
+}
+
+
+// box : triangle with radius; nbr[k] is the opposite vertex of the adjacent
+// triangle across Stencil2D edge k ((t2, t3), (t3, t1), (t1, t2)), or NULL on a boundary
 static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
                        const mjtNum* mat, const mjtNum* size, const mjtNum* t1,
-                       const mjtNum* t2, const mjtNum* t3, mjtNum rt) {
-  int cnt = 0;
-  const mjtNum* vert[3] = {t1, t2, t3};
+                       const mjtNum* t2, const mjtNum* t3, mjtNum rt,
+                       const mjtNum* const nbr[3]) {
+#ifdef mjUSESINGLE
+  const mjtNum touch_rel = 1e-6f;
+  const mjtNum pareps = 1e-7f;
+  const mjtNum sgneps = 1e-5f;
+  const mjtNum dupeps = 1e-10f;
+#else
+  const mjtNum touch_rel = 1e-12;
+  const mjtNum pareps = 1e-16;
+  const mjtNum sgneps = 1e-9;
+  const mjtNum dupeps = 1e-14;
+#endif
+  const mjtNum edgebias = 1e-6;
+  const mjtNum rbound = rt + margin;
 
-  for (int i = 0; i < 3; i++) {
-    // map vertex to box local frame
-    mjtNum diff[3], local[3];
-    mju_sub3(diff, vert[i], pos);
-    mju_mulMatTVec3(local, mat, diff);
-
-    // find max penetration / closest face
-    int maxaxis = 0;
-    mjtNum maxval = mju_abs(local[0]) - size[0];
-    for (int j = 1; j < 3; j++) {
-      mjtNum val = mju_abs(local[j]) - size[j];
-      if (val > maxval) {
-        maxval = val;
-        maxaxis = j;
+  // transform triangle vertices to box-local frame
+  const mjtNum* tri[3] = {t1, t2, t3};
+  mjtNum v[3][3];
+  mjtNum scale = mjMAX(size[0], mjMAX(size[1], size[2]));
+  for (int i=0; i < 3; i++) {
+    mjtNum diff[3];
+    mji_sub3(diff, tri[i], pos);
+    mji_mulMatTVec3(v[i], mat, diff);
+    for (int j=0; j < 3; j++) {
+      mjtNum av = mju_abs(v[i][j]);
+      if (av > scale) {
+        scale = av;
       }
     }
+  }
+  mjtNum touch = touch_rel * scale;
 
-    // contact distance: dist = maxval - rt
-    // strictly, we only care if dist < margin
-    if (maxval - rt > margin) {
-      continue;
-    }
+  // 13-axis SAT in box-local frame; maxgap tracks true separation over all axes,
+  // while best_* tracks the winning regime-2 exit axis (faces, boundary edges, and
+  // interior edges that separate the cores)
+  // best_kind: 0 = box face, 1 = triangle normal, 2 = box edge x triangle edge
+  mjtNum maxgap = -mjMAXVAL;
+  mjtNum best_gap = -mjMAXVAL;
+  mjtNum best_axis[3] = {-1, 0, 0};
+  int best_kind = 0;
+  int best_j = 0;
+  int best_s = -1;
+  int best_imin = 0;
+  int best_a = 0;
+  int best_k = 0;
 
-    // check if within other dimensions (with margin/radius)
-    int inside = 1;
-    for (int j = 0; j < 3; j++) {
-      if (mju_abs(local[j]) > size[j] + margin + rt) {
-        inside = 0;
-        break;
+  // 6 box face axes (- before + on exact ties)
+  for (int j=0; j < 3; j++) {
+    for (int si=0; si < 2; si++) {
+      mjtNum s = (si == 0) ? -1 : 1;
+      int imin = 0;
+      mjtNum gmin = s * v[0][j];
+      for (int i=1; i < 3; i++) {
+        mjtNum val = s * v[i][j];
+        if (val < gmin) {
+          gmin = val;
+          imin = i;
+        }
       }
-    }
-    if (!inside) {
-      continue;
-    }
-
-    // create contact
-    if (cnt < mjMAXCONPAIR) {
-      // normal in local frame
-      mjtNum nrm_local[3] = {0, 0, 0};
-      nrm_local[maxaxis] = (local[maxaxis] > 0 ? 1 : -1);
-
-      // normal in global frame (from Box to Triangle)
-      mju_mulMatVec3(con[cnt].normal, mat, nrm_local);
-
-      // distance
-      con[cnt].dist = maxval - rt;
-
-      // position: v - nrm * (rt + dist/2)
-      mjtNum offset = rt + con[cnt].dist * 0.5;
-      mji_addScl3(con[cnt].pos, vert[i], con[cnt].normal, -offset);
-
-      // frame details
-      mju_zero3(con[cnt].tangent);
-
-      cnt++;
+      mjtNum gap = gmin - size[j];
+      if (gap > rbound) {
+        return 0;
+      }
+      if (gap > maxgap) {
+        maxgap = gap;
+      }
+      if (gap > best_gap) {
+        best_gap = gap;
+        best_axis[0] = best_axis[1] = best_axis[2] = 0;
+        best_axis[j] = s;
+        best_kind = 0;
+        best_j = j;
+        best_s = (si == 0) ? -1 : 1;
+        best_imin = imin;
+      }
     }
   }
 
-  // check box corners against triangle
-  for (int i = 0; i < 8; i++) {
-    if (cnt >= mjMAXCONPAIR) {
-      break;
+  // triangle plane normal (+-N) with full 3-vertex projection
+  mjtNum e1[3], e2[3], tn[3];
+  mji_sub3(e1, v[1], v[0]);
+  mji_sub3(e2, v[2], v[0]);
+  mji_cross(tn, e1, e2);
+  mjtNum tn2 = mju_dot3(tn, tn);
+  int valid_tri = (tn2 > pareps * mju_dot3(e1, e1) * mju_dot3(e2, e2));
+  int plane_straddles = 0;
+  if (valid_tri) {
+    mjtNum nh[3];
+    mju_scl3(nh, tn, 1 / mju_sqrt(tn2));
+    mjtNum rho = size[0]*mju_abs(nh[0]) + size[1]*mju_abs(nh[1]) + size[2]*mju_abs(nh[2]);
+    mjtNum p0 = mju_dot3(nh, v[0]);
+    mjtNum p1 = mju_dot3(nh, v[1]);
+    mjtNum p2 = mju_dot3(nh, v[2]);
+    mjtNum pmin = mjMIN(p0, mjMIN(p1, p2));
+    mjtNum pmax = mjMAX(p0, mjMAX(p1, p2));
+    plane_straddles = (pmin <= rho && pmax >= -rho);
+    for (int si=0; si < 2; si++) {
+      mjtNum s = (si == 0) ? -1 : 1;
+      mjtNum gap = (si == 0) ? (-pmax - rho) : (pmin - rho);
+      if (gap > rbound) {
+        return 0;
+      }
+      if (gap > maxgap) {
+        maxgap = gap;
+      }
+      if (gap > best_gap) {
+        best_gap = gap;
+        mji_scl3(best_axis, nh, s);
+        best_kind = 1;
+      }
+    }
+  }
+  mjtNum best_face_gap = best_gap;
+  mjtNum best_face_axis[3];
+  mji_copy3(best_face_axis, best_axis);
+  int best_face_kind = best_kind;
+
+  // 9 edge-cross axes: box axis a x Stencil2D triangle edge k
+  for (int a=0; a < 3; a++) {
+    int b = (a + 1) % 3;
+    int c = (a + 2) % 3;
+    for (int k=0; k < 3; k++) {
+      const mjtNum* te0 = v[(k + 1) % 3];
+      const mjtNum* te1 = v[(k + 2) % 3];
+      const mjtNum* opp = v[k];
+      mjtNum f[3];
+      mji_sub3(f, te1, te0);
+      mjtNum ax[3] = {0, 0, 0};
+      ax[b] = -f[c];
+      ax[c] = f[b];
+      mjtNum ax2 = ax[b]*ax[b] + ax[c]*ax[c];
+      if (ax2 <= pareps * mju_dot3(f, f)) {
+        continue;
+      }
+      mjtNum inv = 1 / mju_sqrt(ax2);
+      ax[b] *= inv;
+      ax[c] *= inv;
+      mjtNum rho = size[b]*mju_abs(ax[b]) + size[c]*mju_abs(ax[c]);
+      mjtNum pe0 = mju_dot3(ax, te0);
+      mjtNum pe1 = mju_dot3(ax, te1);
+      mjtNum peo = mju_dot3(ax, opp);
+      mjtNum pmin = mjMIN(peo, mjMIN(pe0, pe1));
+      mjtNum pmax = mjMAX(peo, mjMAX(pe0, pe1));
+      for (int si=0; si < 2; si++) {
+        mjtNum s = (si == 0) ? -1 : 1;
+        mjtNum gap = (si == 0) ? (-pmax - rho) : (pmin - rho);
+        if (gap > rbound) {
+          return 0;
+        }
+        if (gap > maxgap) {
+          maxgap = gap;
+        }
+        // only edges whose edge (not opposite vertex) is supporting can win regime 2; an
+        // interior edge is not an exit, it can only win by separating the cores
+        if ((!nbr[k] || gap > 0) && s*(peo - pe0) >= -touch) {
+          mjtNum thresh = (best_kind != 2 && best_face_gap < 0)
+                              ? best_gap + edgebias * (-best_face_gap)
+                              : best_gap;
+          if (gap > thresh) {
+            best_gap = gap;
+            mji_scl3(best_axis, ax, s);
+            best_kind = 2;
+            best_a = a;
+            best_k = k;
+          }
+        }
+      }
+    }
+  }
+
+  // substitute the best face axis when a winning edge axis is nearly parallel to it
+  // (within ~8 degrees) unless the edge is better by 5% of face depth, matching mjraw_BoxBox;
+  // the axes are signed exit directions: a face axis pointing the opposite way is no substitute
+  if (best_kind == 2 && mju_dot3(best_axis, best_face_axis) > 0.99 &&
+      best_gap < best_face_gap + 0.05*mju_abs(best_face_gap) + mjMINVAL) {
+    best_kind = best_face_kind;
+    best_gap = best_face_gap;
+    mji_copy3(best_axis, best_face_axis);
+  }
+
+  int cnt = 0;
+
+  // regime 1: core box and core triangle are separated
+  if (maxgap > touch) {
+    // (a) triangle vertices vs. box: exact clamped Euclidean distance
+    for (int i=0; i < 3; i++) {
+      if (cnt >= mjMAXCONPAIR) {
+        break;
+      }
+      mjtNum p[3], vec[3];
+      for (int j=0; j < 3; j++) {
+        p[j] = mjMAX(-size[j], mjMIN(size[j], v[i][j]));
+      }
+      mji_sub3(vec, v[i], p);
+      mjtNum dst = mju_normalize3(vec);
+      if (dst <= mjMINVAL || dst > rbound) {
+        continue;
+      }
+      con[cnt].dist = dst - rt;
+      mji_mulMatVec3(con[cnt].normal, mat, vec);
+      mji_addScl3(con[cnt].pos, tri[i], con[cnt].normal, -(rt + 0.5*con[cnt].dist));
+      mji_zero3(con[cnt].tangent);
+      cnt++;
     }
 
-    // get corner in local coordinates
-    mjtNum vec[3];
-    vec[0] = (i & 1 ? size[0] : -size[0]);
-    vec[1] = (i & 2 ? size[1] : -size[1]);
-    vec[2] = (i & 4 ? size[2] : -size[2]);
+    // (b) 8 box corners vs. triangle (in box-local frame)
+    for (int i=0; i < 8; i++) {
+      if (cnt >= mjMAXCONPAIR) {
+        break;
+      }
+      mjtNum corner[3] = {
+        (i & 1) ? size[0] : -size[0],
+        (i & 2) ? size[1] : -size[1],
+        (i & 4) ? size[2] : -size[2]
+      };
+      mjtNum w[3], q[3], dif[3];
+      mjc_triWeights(w, corner, v[0], v[1], v[2]);
+      for (int j=0; j < 3; j++) {
+        q[j] = w[0]*v[0][j] + w[1]*v[1][j] + w[2]*v[2][j];
+      }
+      mji_sub3(dif, q, corner);
+      mjtNum dst = mju_normalize3(dif);
+      if (dst > rbound) {
+        continue;
+      }
+      con[cnt].dist = dst - rt;
+      mji_mulMatVec3(con[cnt].normal, mat, dif);
+      mjtNum cloc[3];
+      mji_addScl3(cloc, corner, dif, 0.5*con[cnt].dist);
+      mji_mulMatVec3(con[cnt].pos, mat, cloc);
+      mji_addTo3(con[cnt].pos, pos);
+      mji_zero3(con[cnt].tangent);
+      cnt++;
+    }
 
-    // get corner in global coordinates relative to box center
-    mjtNum corner[3];
-    mju_mulMatVec3(corner, mat, vec);
-    mju_addTo3(corner, pos);
+    // (c) 9 support box-edge x triangle-edge pairs with normal-cone filtering
+    for (int a=0; a < 3; a++) {
+      int b = (a + 1) % 3;
+      int c = (a + 2) % 3;
+      for (int k=0; k < 3; k++) {
+        const mjtNum* te0 = v[(k + 1) % 3];
+        const mjtNum* te1 = v[(k + 2) % 3];
+        mjtNum f[3];
+        mji_sub3(f, te1, te0);
+        mjtNum ax[3] = {0, 0, 0};
+        ax[b] = -f[c];
+        ax[c] = f[b];
+        mjtNum ax2 = ax[b]*ax[b] + ax[c]*ax[c];
+        if (ax2 <= pareps * mju_dot3(f, f)) {
+          continue;
+        }
+        mjtNum inv = 1 / mju_sqrt(ax2);
+        ax[b] *= inv;
+        ax[c] *= inv;
+        mjtNum pe = mju_dot3(ax, te0);
+        if (pe < 0) {
+          ax[b] = -ax[b];
+          ax[c] = -ax[c];
+        }
 
-    // check collision with triangle (radius 0 for corner)
-    if (sphereTriangle(con + cnt, margin, corner, 0, t1, t2, t3, rt)) {
-      // mjraw_SphereTriangle normal points from Sphere (Corner) to Triangle.
+        // select support box edge signs (both signs if component is near zero)
+        int sbs[2], scs[2];
+        int nsb = 1, nsc = 1;
+        if (mju_abs(ax[b]) <= sgneps) {
+          sbs[0] = -1; sbs[1] = 1; nsb = 2;
+        } else {
+          sbs[0] = (ax[b] > 0) ? 1 : -1;
+        }
+        if (mju_abs(ax[c]) <= sgneps) {
+          scs[0] = -1; scs[1] = 1; nsc = 2;
+        } else {
+          scs[0] = (ax[c] > 0) ? 1 : -1;
+        }
+
+        for (int isb=0; isb < nsb; isb++) {
+          for (int isc=0; isc < nsc; isc++) {
+            if (cnt >= mjMAXCONPAIR) {
+              break;
+            }
+            mjtNum sb = sbs[isb], sc = scs[isc];
+            mjtNum be0[3], be1[3];
+            be0[a] = -size[a]; be1[a] = size[a];
+            be0[b] = sb*size[b]; be1[b] = sb*size[b];
+            be0[c] = sc*size[c]; be1[c] = sc*size[c];
+            mjtNum w[4];
+            int nseg = mjc_segWeights(w, be0, be1, te0, te1);
+            if (nseg != 1 || w[0] <= mjMINVAL || w[0] >= 1 - mjMINVAL ||
+                w[1] <= mjMINVAL || w[1] >= 1 - mjMINVAL) {
+              continue;
+            }
+            mjtNum p[3], q[3], vec[3];
+            for (int j=0; j < 3; j++) {
+              p[j] = be0[j] + w[0]*(be1[j] - be0[j]);
+              q[j] = te0[j] + w[1]*(te1[j] - te0[j]);
+            }
+            mji_sub3(vec, q, p);
+            // normal-cone check: vec must point outward from the box edge
+            if (vec[b]*sb < -touch || vec[c]*sc < -touch) {
+              continue;
+            }
+            mjtNum dst = mju_normalize3(vec);
+            if (dst <= mjMINVAL || dst > rbound) {
+              continue;
+            }
+            // skip interior edge pushed from the neighbour triangle's side when straddling plane
+            if (nbr[k] && valid_tri && plane_straddles) {
+              mjtNum ndiff[3], nloc[3], onbr[3];
+              mji_sub3(ndiff, nbr[k], pos);
+              mji_mulMatTVec3(nloc, mat, ndiff);
+              mji_sub3(onbr, nloc, q);
+              if (mju_dot3(vec, onbr) < 0) {
+                continue;
+              }
+            }
+            con[cnt].dist = dst - rt;
+            mji_mulMatVec3(con[cnt].normal, mat, vec);
+            mjtNum cloc[3];
+            mji_addScl3(cloc, q, vec, -(rt + 0.5*con[cnt].dist));
+            mji_mulMatVec3(con[cnt].pos, mat, cloc);
+            mji_addTo3(con[cnt].pos, pos);
+            mji_zero3(con[cnt].tangent);
+            cnt++;
+          }
+        }
+      }
+    }
+    return cnt;
+  }
+
+  // regime 2: core shapes intersect or touch; emit manifold along best_axis
+
+  // refine the box face depths: only the part of the triangle inside the lateral prism of a face
+  // has to clear that face, the rest slides past the box (the SAT vertex projections overestimate
+  // the depth); clip against the 4 side planes only, never against the face and its opposite
+  mjtNum lat[3][2][mjBOXBOX_MAXVERT][3];
+  mjtNum (*latcur[3])[3];
+  int nlat[3];
+
+  // exit of the SAT: every refined face is compared with it, not with a face preferred to it
+  // earlier, so that the result does not depend on the order of the faces
+  const mjtNum sat_gap = best_gap;
+  const int sat_kind = best_kind;
+  mjtNum sat_axis[3];
+  mji_copy3(sat_axis, best_axis);
+  for (int j=0; j < 3; j++) {
+    int ax0 = (j + 1) % 3;
+    int ay0 = (j + 2) % 3;
+    mjtNum (*spare)[3] = lat[j][1];
+    latcur[j] = lat[j][0];
+    for (int i=0; i < 3; i++) {
+      mji_copy3(latcur[j][i], v[i]);
+    }
+    nlat[j] = 3;
+    nlat[j] = mjc_clipHalfPlane(nlat[j], &latcur[j], &spare, ax0, 1, size[ax0]);
+    nlat[j] = mjc_clipHalfPlane(nlat[j], &latcur[j], &spare, ax0, -1, size[ax0]);
+    nlat[j] = mjc_clipHalfPlane(nlat[j], &latcur[j], &spare, ay0, 1, size[ay0]);
+    nlat[j] = mjc_clipHalfPlane(nlat[j], &latcur[j], &spare, ay0, -1, size[ay0]);
+    if (!nlat[j]) {
+      continue;
+    }
+    for (int si=0; si < 2; si++) {
+      mjtNum s = (si == 0) ? -1 : 1;
+      mjtNum gmin = s * latcur[j][0][j];
+      for (int m=1; m < nlat[j]; m++) {
+        mjtNum val = s * latcur[j][m][j];
+        if (val < gmin) {
+          gmin = val;
+        }
+      }
+      mjtNum gap = gmin - size[j];
+
+      // grazing cores: a prism part clear of its face is not an exit
+      if (gap > touch) {
+        continue;
+      }
+
+      // the shallowest refined face wins if it is shallower than the exit of the SAT; if none
+      // is, a refined face is preferred over a nearly parallel winning edge axis, as above
+      int prefer = (sat_kind == 2 && s*sat_axis[j] > 0.99 &&
+                    sat_gap < gap + 0.05*mju_abs(gap) + mjMINVAL);
+      if (gap > mjMAX(best_gap, sat_gap) || (prefer && best_gap <= sat_gap)) {
+        best_gap = gap;
+        best_axis[0] = best_axis[1] = best_axis[2] = 0;
+        best_axis[j] = s;
+        best_kind = 0;
+        best_j = j;
+        best_s = (si == 0) ? -1 : 1;
+      }
+    }
+  }
+
+  mjtNum nrm[3];
+  mji_mulMatVec3(nrm, mat, best_axis);
+
+  if (best_kind == 0) {
+    // box face axis best_j with sign best_s: vertices of the triangle clipped to the face prism
+    int ax0 = (best_j + 1) % 3;
+    int ay0 = (best_j + 2) % 3;
+    mjtNum (*cur)[3] = latcur[best_j];
+    mjtNum accepted[mjBOXBOX_MAXVERT][2];
+    int naccept = 0;
+    // clipped vertices are rounded relative to the size of the triangle, not of the box
+    mjtNum dupe2 = dupeps * (size[ax0]*size[ax0] + size[ay0]*size[ay0]) + touch*touch;
+    for (int m=0; m < nlat[best_j] && cnt < mjMAXCONPAIR; m++) {
+      mjtNum dist = best_s*cur[m][best_j] - size[best_j] - rt;
+      if (dist > margin) {
+        continue;
+      }
+      // vertices above each other along the face axis are one contact: keep the deepest
+      int idx = cnt;
+      for (int q=0; q < naccept; q++) {
+        mjtNum dx = cur[m][ax0] - accepted[q][0];
+        mjtNum dy = cur[m][ay0] - accepted[q][1];
+        if (dx*dx + dy*dy <= dupe2) {
+          idx = q;
+          break;
+        }
+      }
+      if (idx < cnt) {
+        if (dist >= con[idx].dist) {
+          continue;
+        }
+      } else {
+        accepted[naccept][0] = cur[m][ax0];
+        accepted[naccept][1] = cur[m][ay0];
+        naccept++;
+        cnt++;
+      }
+
+      con[idx].dist = dist;
+      mji_mulMatVec3(con[idx].pos, mat, cur[m]);
+      mji_addTo3(con[idx].pos, pos);
+      mji_addToScl3(con[idx].pos, nrm, -(rt + 0.5*dist));
+      mji_copy3(con[idx].normal, nrm);
+      mji_zero3(con[idx].tangent);
+    }
+
+    // fallback if the triangle misses the face prism: closest vertex found by the SAT
+    if (cnt == 0 && best_gap - rt <= margin) {
+      mjtNum dist = best_gap - rt;
+      con[cnt].dist = dist;
+      mji_addScl3(con[cnt].pos, tri[best_imin], nrm, -(rt + 0.5*dist));
+      mji_copy3(con[cnt].normal, nrm);
+      mji_zero3(con[cnt].tangent);
+      cnt++;
+    }
+  } else if (best_kind == 1) {
+    // triangle plane normal axis: emit box corners projecting inside triangle
+    mjtNum plane_d = mjMIN(mju_dot3(best_axis, v[0]),
+                           mjMIN(mju_dot3(best_axis, v[1]), mju_dot3(best_axis, v[2])));
+    mjtNum hmin = mjMAXVAL;
+    for (int i=0; i < 8 && cnt < mjMAXCONPAIR; i++) {
+      mjtNum corner[3] = {
+        (i & 1) ? size[0] : -size[0],
+        (i & 2) ? size[1] : -size[1],
+        (i & 4) ? size[2] : -size[2]
+      };
+      mjtNum h = plane_d - mju_dot3(best_axis, corner);
+      mjtNum dist = h - rt;
+      if (dist > margin) {
+        continue;
+      }
+      mjtNum q_proj[3], w[3], q[3], dif[3];
+      mji_addScl3(q_proj, corner, best_axis, h);
+      mjc_triWeights(w, q_proj, v[0], v[1], v[2]);
+      for (int j=0; j < 3; j++) {
+        q[j] = w[0]*v[0][j] + w[1]*v[1][j] + w[2]*v[2][j];
+      }
+      mji_sub3(dif, q_proj, q);
+      if (mju_dot3(dif, dif) <= touch*touch) {
+        hmin = mjMIN(hmin, h);
+        con[cnt].dist = dist;
+        mjtNum cloc[3];
+        mji_addScl3(cloc, corner, best_axis, 0.5*dist);
+        mji_mulMatVec3(con[cnt].pos, mat, cloc);
+        mji_addTo3(con[cnt].pos, pos);
+        mji_copy3(con[cnt].normal, nrm);
+        mji_zero3(con[cnt].tangent);
+        cnt++;
+      }
+    }
+
+    // the deepest box corner is not under the triangle: a box edge or face crosses the triangle
+    // deeper than the corners above; add the deepest box point under the triangle
+    if (cnt < mjMAXCONPAIR && (cnt == 0 || hmin > best_gap + touch)) {
+      // outward side planes of the prism that the triangle sweeps along the normal
+      mjtNum side[3][3];
+      for (int k=0; k < 3; k++) {
+        mjtNum edge[3], opp[3];
+        mji_sub3(edge, v[(k+2)%3], v[(k+1)%3]);
+        mji_sub3(opp, v[k], v[(k+1)%3]);
+        mji_cross(side[k], edge, best_axis);
+        if (mju_dot3(side[k], opp) > 0) {
+          mji_cross(side[k], best_axis, edge);
+        }
+      }
+
+      // the point is on a box face that the normal points out of: clip each of them to the
+      // prism, starting with the most aligned one, which keeps a point as deep as on the others
+      int fj = (mju_abs(best_axis[1]) > mju_abs(best_axis[0]) + sgneps) ? 1 : 0;
+      if (mju_abs(best_axis[2]) > mju_abs(best_axis[fj]) + sgneps) {
+        fj = 2;
+      }
+      mjtNum hdeep = mjMAXVAL;
+      mjtNum xdeep[3] = {0, 0, 0};
+      int ndeep = 0;
+      for (int jj=0; jj < 3; jj++) {
+        int j = (fj + jj) % 3;
+        if (mju_abs(best_axis[j]) <= sgneps) {
+          continue;
+        }
+        int ja = (j + 1) % 3;
+        int jb = (j + 2) % 3;
+        mjtNum poly[2][mjBOXBOX_MAXVERT][3];
+        mjtNum (*cur)[3] = poly[0];
+        mjtNum (*spare)[3] = poly[1];
+        for (int i=0; i < 4; i++) {
+          cur[i][j] = (best_axis[j] > 0) ? size[j] : -size[j];
+          cur[i][ja] = (i == 1 || i == 2) ? size[ja] : -size[ja];
+          cur[i][jb] = (i >= 2) ? size[jb] : -size[jb];
+        }
+        int npoly = 4;
+        for (int k=0; k < 3; k++) {
+          npoly = clipPlane(npoly, &cur, &spare, side[k], v[(k+1)%3]);
+        }
+
+        // deepest vertices of the clipped face, averaged if several are equally deep
+        mjtNum hface = mjMAXVAL;
+        for (int m=0; m < npoly; m++) {
+          hface = mjMIN(hface, plane_d - mju_dot3(best_axis, cur[m]));
+        }
+        if (hface >= hdeep - touch) {
+          continue;
+        }
+        hdeep = hface;
+        ndeep = 0;
+        mji_zero3(xdeep);
+        for (int m=0; m < npoly; m++) {
+          if (plane_d - mju_dot3(best_axis, cur[m]) <= hdeep + touch) {
+            mji_addTo3(xdeep, cur[m]);
+            ndeep++;
+          }
+        }
+      }
+
+      if (ndeep && hdeep < hmin - touch && hdeep - rt <= margin) {
+        mjtNum scl = 1 / (mjtNum)ndeep;
+        mjtNum dist = hdeep - rt;
+        mjtNum cloc[3];
+        mji_scl3(cloc, xdeep, scl);
+        mji_addToScl3(cloc, best_axis, 0.5*dist);
+        con[cnt].dist = dist;
+        mji_mulMatVec3(con[cnt].pos, mat, cloc);
+        mji_addTo3(con[cnt].pos, pos);
+        mji_copy3(con[cnt].normal, nrm);
+        mji_zero3(con[cnt].tangent);
+        cnt++;
+      } else if (cnt == 0 && best_gap - rt <= margin) {
+        // fallback if no box face is under the triangle: point of the triangle closest to the
+        // deepest box corner
+        mjtNum deep[3] = {
+          best_axis[0] >= 0 ? size[0] : -size[0],
+          best_axis[1] >= 0 ? size[1] : -size[1],
+          best_axis[2] >= 0 ? size[2] : -size[2]
+        };
+        mjtNum w[3], q_loc[3];
+        mjc_triWeights(w, deep, v[0], v[1], v[2]);
+        for (int j=0; j < 3; j++) {
+          q_loc[j] = w[0]*v[0][j] + w[1]*v[1][j] + w[2]*v[2][j];
+        }
+        mjtNum dist = best_gap - rt;
+        con[cnt].dist = dist;
+        mji_mulMatVec3(con[cnt].pos, mat, q_loc);
+        mji_addTo3(con[cnt].pos, pos);
+        mji_addToScl3(con[cnt].pos, nrm, -(rt + 0.5*dist));
+        mji_copy3(con[cnt].normal, nrm);
+        mji_zero3(con[cnt].tangent);
+        cnt++;
+      }
+    }
+  } else {
+    // edge axis: box edge along best_a x triangle edge best_k
+    mjtNum dist = best_gap - rt;
+    if (dist <= margin) {
+      int a = best_a;
+      int b = (a + 1) % 3;
+      int c = (a + 2) % 3;
+      mjtNum sb = (best_axis[b] >= 0) ? 1 : -1;
+      mjtNum sc = (best_axis[c] >= 0) ? 1 : -1;
+      mjtNum be0[3], be1[3];
+      be0[a] = -size[a]; be1[a] = size[a];
+      be0[b] = sb*size[b]; be1[b] = sb*size[b];
+      be0[c] = sc*size[c]; be1[c] = sc*size[c];
+      const mjtNum* te0 = v[(best_k + 1) % 3];
+      const mjtNum* te1 = v[(best_k + 2) % 3];
+      mjtNum w[4];
+      int nseg = mjc_segWeights(w, be0, be1, te0, te1);
+      mjtNum ts = (nseg == 2) ? 0.5*(w[1] + w[3]) : w[1];
+      mjtNum q_loc[3];
+      for (int j=0; j < 3; j++) {
+        q_loc[j] = te0[j] + ts*(te1[j] - te0[j]);
+      }
+      con[cnt].dist = dist;
+      mji_mulMatVec3(con[cnt].pos, mat, q_loc);
+      mji_addTo3(con[cnt].pos, pos);
+      mji_addToScl3(con[cnt].pos, nrm, -(rt + 0.5*dist));
+      mji_copy3(con[cnt].normal, nrm);
+      mji_zero3(con[cnt].tangent);
       cnt++;
     }
   }
@@ -988,27 +1570,19 @@ int mjc_SubGeomElem(const mjModel* m, mjData* d, mjPreContact* con, int g, int s
   // box : triangle
   else if (type == mjGEOM_BOX && dim == 2) {
     const mjtNum* vertxpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
+    const mjtNum* nbr[3];
+    triNeighbors(m, vertxpos, f, e, edata, nbr);
     ncon = boxTriangle(con, margin, d->geom_xpos + 3*g,
-                             d->geom_xmat + 9*g, m->geom_size + 3*g,
-                             vertxpos + 3*edata[0], vertxpos + 3*edata[1],
-                             vertxpos + 3*edata[2], m->flex_radius[f]);
+                       d->geom_xmat + 9*g, m->geom_size + 3*g,
+                       vertxpos + 3*edata[0], vertxpos + 3*edata[1],
+                       vertxpos + 3*edata[2], m->flex_radius[f], nbr);
   }
 
   // capsule : triangle
   else if (type == mjGEOM_CAPSULE && dim == 2) {
     const mjtNum* vertxpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
-    const mjtNum* nbr[3] = {NULL, NULL, NULL};
-    if (m->flex_elemedge && m->flex_edgeflap && m->flex_elemedgeadr[f] >= 0) {
-      const int* eedge = m->flex_elemedge + m->flex_elemedgeadr[f] + 3*e;
-      int eadr = m->flex_edgeadr[f];
-      for (int k=0; k < 3; k++) {
-        const int* flap = m->flex_edgeflap + 2*(eadr + eedge[k]);
-        if (flap[0] >= 0 && flap[1] >= 0) {
-          int vnbr = (flap[0] == edata[k]) ? flap[1] : flap[0];
-          nbr[k] = vertxpos + 3*vnbr;
-        }
-      }
-    }
+    const mjtNum* nbr[3];
+    triNeighbors(m, vertxpos, f, e, edata, nbr);
     ncon = capsuleTriangle(con, margin, d->geom_xpos + 3*g, d->geom_xmat + 9*g,
                            m->geom_size + 3*g, vertxpos + 3*edata[0],
                            vertxpos + 3*edata[1], vertxpos + 3*edata[2],
