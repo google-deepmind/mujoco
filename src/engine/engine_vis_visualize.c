@@ -2315,11 +2315,6 @@ static void addPerturbGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
   }
 
   if ((pert->active | pert->active2) & mjPERT_ROTATE) {
-    mjvGeom* thisgeom = acquireGeom(scn, pert->select, mjCAT_DECOR, mjOBJ_UNKNOWN);
-    if (!thisgeom) {
-      return;
-    }
-
     // prepare color, use inertia color
     float rgba[4];
     mixcolor(rgba, m->vis.rgba.inertia,
@@ -2343,9 +2338,27 @@ static void addPerturbGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
     mjtNum mat[9];
     mju_quat2Mat(mat, pert->refquat);
     mju_addTo3(pos, d->xipos+3*pert->select);
-    mjv_initGeom(thisgeom, mjGEOM_LINEBOX, sz, pos, mat, rgba);
 
-    releaseGeom(&thisgeom, scn);
+    // box corners in world frame
+    mjtNum corner[8][3];
+    for (int i=0; i < 8; i++) {
+      mjtNum local[3] = {(i & 1 ? sz[0] : -sz[0]),
+                         (i & 2 ? sz[1] : -sz[1]),
+                         (i & 4 ? sz[2] : -sz[2])};
+      mju_mulMatVec3(corner[i], mat, local);
+      mju_addTo3(corner[i], pos);
+    }
+
+    // box edges as thin capsules (line primitives are too thin in some renderers)
+    mjtNum width = 0.5 * scl * m->vis.scale.constraint;
+    for (int i=0; i < 8; i++) {
+      for (int bit=1; bit < 8; bit <<= 1) {
+        if (!(i & bit)) {
+          addConnector(scn, mjGEOM_CAPSULE, width, corner[i], corner[i | bit], rgba,
+                       pert->select, mjCAT_DECOR, mjOBJ_UNKNOWN);
+        }
+      }
+    }
   }
 }
 
