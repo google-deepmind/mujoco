@@ -191,7 +191,7 @@ public class MjcfImporter {
         if (child.Name == "fixed") {
           CreateGameObjectWithUniqueName<MjFixedTendon>(tendonsParentObject, child);
         } else if (child.Name == "spatial") {
-          CreateGameObjectWithUniqueName<MjSpatialTendon>(tendonsParentObject, child);
+          ParseSpatialTendon(tendonsParentObject, child);
         } else {
           Debug.Log($"Tendon type {child.Name} not supported.");
         }
@@ -241,6 +241,35 @@ public class MjcfImporter {
       var renderer = gameObject.AddComponent<MeshRenderer>();
       renderer.sharedMaterial = DefaultMujocoMaterial;
     }
+  }
+
+  protected virtual void ParseSpatialTendon(GameObject parentObject, XmlElement child) {
+    var gameObject = CreateGameObjectWithUniqueName<MjSpatialTendon>(parentObject, child);
+    var tendon = gameObject.GetComponent<MjSpatialTendon>();
+    var renderer = ConfigureSpatialTendonRenderer(tendon);
+    renderer.sharedMaterial = DefaultMujocoMaterial;
+    if (child.HasAttribute("rgba")) {
+      var propBlock = new MaterialPropertyBlock();
+      propBlock.SetColor("_Color", tendon.Rgba);
+      propBlock.SetColor("_BaseColor", tendon.Rgba);
+      renderer.SetPropertyBlock(propBlock);
+    }
+    if (tendon.Group > 2) {
+      renderer.enabled = false;
+    }
+    tendon.UpdateEditModeLineRenderer();
+  }
+
+  protected static LineRenderer ConfigureSpatialTendonRenderer(MjSpatialTendon tendon) {
+    var renderer = tendon.gameObject.AddComponent<LineRenderer>();
+    renderer.useWorldSpace = true;
+    renderer.startWidth = tendon.Width * 2.0f;
+    renderer.endWidth = tendon.Width * 2.0f;
+    renderer.startColor = tendon.Rgba;
+    renderer.endColor = tendon.Rgba;
+    renderer.numCapVertices = 4;
+    renderer.numCornerVertices = 4;
+    return renderer;
   }
 
   private GameObject CreateGameObjectInParent(string name, GameObject parentObject) {
