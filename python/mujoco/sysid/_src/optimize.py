@@ -38,6 +38,8 @@ def _warn_if_ill_conditioned(
   to cond(J) ~ 1e6, well below the float64 limit (~1e16). ``eps`` defaults to
   the finite-difference step used by the backends.
   """
+  # Residual evaluation updates its ParameterDict for each perturbed candidate.
+  initial_params = initial_params.copy()
   x0 = initial_params.as_vector()
   bounds = initial_params.get_bounds()
 
