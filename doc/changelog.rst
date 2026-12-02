@@ -361,6 +361,12 @@ Bug fixes
 37. :commit:`3f8569e2b` Fixed Filament cube textures with ``texuniform`` being scaled inversely; they now match the
     classic renderer.
 
+Bug fixes
+^^^^^^^^^
+- The USD decoder now resolves ``PhysicsFilteredPairsAPI`` relationships on bodies, colliders and articulation
+  roots, and honors ``newton:selfCollisionEnabled``. Collider pairs that cannot be represented by a body exclusion
+  produce a warning and are skipped, preserving unrelated contacts (:issue:`3917`).
+
 Version 4.0.1 (November 11, 2026)
 ---------------------------------
 
