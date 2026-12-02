@@ -4864,7 +4864,6 @@ TEST_F(MujocoTest, AttachSpecToBody) {
 
 TEST_F(MujocoTest, PreserveState) {
   std::array<char, 1000> er;
-  std::string field = "";
 
   static constexpr char xml_full[] = R"(
   <mujoco>
@@ -5018,7 +5017,6 @@ TEST_F(MujocoTest, PreserveState) {
 
 TEST_F(MujocoTest, RecompileAttach) {
   std::array<char, 1000> er;
-  std::string field = "";
 
   static constexpr char xml[] = R"(
   <mujoco>
