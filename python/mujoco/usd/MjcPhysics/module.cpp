@@ -19,6 +19,7 @@ PXR_NAMESPACE_USING_DIRECTIVE
 
 TF_WRAP_MODULE {
   TF_WRAP(MjcPhysicsActuator);
+  TF_WRAP(MjcPhysicsCameraAPI);
   TF_WRAP(MjcPhysicsCollisionAPI);
   TF_WRAP(MjcPhysicsEqualityAPI);
   TF_WRAP(MjcPhysicsEqualityConnectAPI);

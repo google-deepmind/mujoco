@@ -193,6 +193,7 @@ add_library(
   MjcPhysics/module.cpp
   MjcPhysics/moduleDeps.cc
   MjcPhysics/wrapActuator.cpp
+  MjcPhysics/wrapCameraAPI.cpp
   MjcPhysics/wrapCollisionAPI.cpp
   MjcPhysics/wrapEqualityAPI.cpp
   MjcPhysics/wrapEqualityConnectAPI.cpp

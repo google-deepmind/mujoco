@@ -64,6 +64,7 @@ struct MjcPhysicsTokensType {
   ///
   /// Fallback value for MjcPhysicsSceneAPI::GetInertiaFromGeomAttr(), Fallback
   /// value for MjcPhysicsSceneAPI::GetJacobianAttr(), Fallback value for
+  /// MjcPhysicsCameraAPI::GetProjectionAttr(), Fallback value for
   /// MjcPhysicsActuator::GetMjcActLimitedAttr(), Fallback value for
   /// MjcPhysicsActuator::GetMjcCtrlLimitedAttr(), Fallback value for
   /// MjcPhysicsActuator::GetMjcForceLimitedAttr(), Fallback value for
@@ -122,10 +123,15 @@ struct MjcPhysicsTokensType {
   ///
   /// Possible value for MjcPhysicsActuator::GetMjcDynTypeAttr()
   const TfToken filterexact;
+  /// \brief "fisheye"
+  ///
+  /// Possible value for MjcPhysicsCameraAPI::GetProjectionAttr()
+  const TfToken fisheye;
   /// \brief "fixed"
   ///
-  /// Fallback value for MjcPhysicsActuator::GetMjcGainTypeAttr(), Possible
-  /// value for MjcPhysicsTendon::GetTypeAttr()
+  /// Fallback value for MjcPhysicsCameraAPI::GetModeAttr(), Fallback value for
+  /// MjcPhysicsActuator::GetMjcGainTypeAttr(), Possible value for
+  /// MjcPhysicsTendon::GetTypeAttr()
   const TfToken fixed;
   /// \brief "implicit"
   ///
@@ -301,6 +307,10 @@ struct MjcPhysicsTokensType {
   ///
   /// MjcPhysicsJointAPI, MjcPhysicsTendon
   const TfToken mjcDamping;
+  /// \brief "mjc:distortion"
+  ///
+  /// MjcPhysicsCameraAPI
+  const TfToken mjcDistortion;
   /// \brief "mjc:dynPrm"
   ///
   /// MjcPhysicsActuator
@@ -454,6 +464,10 @@ struct MjcPhysicsTokensType {
   ///
   /// MjcPhysicsActuator
   const TfToken mjcInheritRange;
+  /// \brief "mjc:ipd"
+  ///
+  /// MjcPhysicsCameraAPI
+  const TfToken mjcIpd;
   /// \brief "mjc:jointInParent"
   ///
   /// MjcPhysicsActuator
@@ -478,6 +492,10 @@ struct MjcPhysicsTokensType {
   ///
   /// MjcPhysicsMeshCollisionAPI
   const TfToken mjcMaxhullvert;
+  /// \brief "mjc:mode"
+  ///
+  /// MjcPhysicsCameraAPI
+  const TfToken mjcMode;
   /// \brief "mjc:mpos"
   ///
   /// MjcPhysicsKeyframe
@@ -590,6 +608,10 @@ struct MjcPhysicsTokensType {
   ///
   /// MjcPhysicsSceneAPI
   const TfToken mjcOptionWind;
+  /// \brief "mjc:output"
+  ///
+  /// MjcPhysicsCameraAPI
+  const TfToken mjcOutput;
   /// \brief "mjc:path"
   ///
   /// MjcPhysicsTendon
@@ -614,6 +636,10 @@ struct MjcPhysicsTokensType {
   ///
   /// MjcPhysicsCollisionAPI
   const TfToken mjcPriority;
+  /// \brief "mjc:projection"
+  ///
+  /// MjcPhysicsCameraAPI
+  const TfToken mjcProjection;
   /// \brief "mjc:qpos"
   ///
   /// MjcPhysicsKeyframe
@@ -638,6 +664,10 @@ struct MjcPhysicsTokensType {
   ///
   /// MjcPhysicsActuator
   const TfToken mjcRefSite;
+  /// \brief "mjc:resolution"
+  ///
+  /// MjcPhysicsCameraAPI
+  const TfToken mjcResolution;
   /// \brief "mjc:rgba"
   ///
   /// MjcPhysicsTendon
@@ -704,7 +734,8 @@ struct MjcPhysicsTokensType {
   const TfToken mjcStiffness;
   /// \brief "mjc:target"
   ///
-  /// MjcPhysicsActuator, MjcPhysicsEqualityAPI, MjcPhysicsEqualityJointAPI
+  /// MjcPhysicsCameraAPI, MjcPhysicsActuator, MjcPhysicsEqualityAPI,
+  /// MjcPhysicsEqualityJointAPI
   const TfToken mjcTarget;
   /// \brief "mjc:torqueScale"
   ///
@@ -738,6 +769,14 @@ struct MjcPhysicsTokensType {
   /// Fallback value for MjcPhysicsActuator::GetMjcBiasTypeAttr(), Fallback
   /// value for MjcPhysicsActuator::GetMjcDynTypeAttr()
   const TfToken none;
+  /// \brief "orthographic"
+  ///
+  /// Possible value for MjcPhysicsCameraAPI::GetProjectionAttr()
+  const TfToken orthographic;
+  /// \brief "perspective"
+  ///
+  /// Possible value for MjcPhysicsCameraAPI::GetProjectionAttr()
+  const TfToken perspective;
   /// \brief "pgs"
   ///
   /// Possible value for MjcPhysicsSceneAPI::GetSolverAttr(),  This token
@@ -770,6 +809,22 @@ struct MjcPhysicsTokensType {
   ///
   /// Fallback value for MjcPhysicsTendon::GetTypeAttr()
   const TfToken spatial;
+  /// \brief "targetbody"
+  ///
+  /// Possible value for MjcPhysicsCameraAPI::GetModeAttr()
+  const TfToken targetbody;
+  /// \brief "targetbodycom"
+  ///
+  /// Possible value for MjcPhysicsCameraAPI::GetModeAttr()
+  const TfToken targetbodycom;
+  /// \brief "track"
+  ///
+  /// Possible value for MjcPhysicsCameraAPI::GetModeAttr()
+  const TfToken track;
+  /// \brief "trackcom"
+  ///
+  /// Possible value for MjcPhysicsCameraAPI::GetModeAttr()
+  const TfToken trackcom;
   /// \brief "true"
   ///
   /// Possible value for MjcPhysicsSceneAPI::GetInertiaFromGeomAttr(), Possible
@@ -790,6 +845,10 @@ struct MjcPhysicsTokensType {
   ///
   /// Schema identifier and family for MjcPhysicsActuator
   const TfToken MjcActuator;
+  /// \brief "MjcCameraAPI"
+  ///
+  /// Schema identifier and family for MjcPhysicsCameraAPI
+  const TfToken MjcCameraAPI;
   /// \brief "MjcCollisionAPI"
   ///
   /// Schema identifier and family for MjcPhysicsCollisionAPI

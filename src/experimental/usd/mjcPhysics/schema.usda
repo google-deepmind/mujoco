@@ -693,6 +693,90 @@ class "MjcImageableAPI"
     )
 }
 
+class "MjcCameraAPI"
+(
+    customData = {
+        string className = "CameraAPI"
+        token[] apiSchemaCanOnlyApplyTo = ["Camera"]
+    }
+    doc = """API describing the attributes of a MuJoCo camera that UsdGeomCamera
+    does not express. The pinhole projection (projection, focalLength, the
+    apertures and aperture offsets) is taken from the Camera prim."""
+
+    inherits = </APISchemaBase>
+)
+{
+    uniform int2 mjc:resolution = (1, 1) (
+        customData = {
+            string apiName = "Resolution"
+        }
+        displayName = "Resolution"
+        doc = """Resolution of the camera image in pixels (width, height)."""
+    )
+
+    uniform token[] mjc:output = ["rgb"] (
+        customData = {
+            string apiName = "Output"
+        }
+        displayName = "Output"
+        doc = """Types of images produced by the camera, any of "rgb", "depth",
+        "distance", "normal" and "segmentation"."""
+    )
+
+    uniform token mjc:mode = "fixed" (
+        customData = {
+            string apiName = "Mode"
+        }
+        displayName = "Mode"
+        doc = """How the camera tracks its target: "fixed" moves with its body,
+        "track" and "trackcom" follow the body (or its subtree center of mass)
+        at a fixed world offset, and "targetbody" and "targetbodycom" point at
+        the body targeted by mjc:target (or its subtree center of mass)."""
+        allowedTokens = ["fixed", "track", "trackcom", "targetbody", "targetbodycom"]
+    )
+
+    rel mjc:target (
+        customData = {
+            string apiName = "Target"
+        }
+        doc = """Body targeted by the camera in the "targetbody" and
+        "targetbodycom" modes."""
+    )
+
+    uniform double mjc:ipd = 0.068 (
+        customData = {
+            string apiName = "Ipd"
+        }
+        displayName = "Inter-Pupillary Distance"
+        doc = """Distance between the left and right viewpoints in stereoscopic
+        rendering, in scene units."""
+    )
+
+    uniform token mjc:projection = "auto" (
+        customData = {
+            string apiName = "Projection"
+        }
+        displayName = "Camera Projection"
+        doc = """MuJoCo camera projection override. "auto" (default) defers to
+        UsdGeomCamera.projection; otherwise overrides it with "perspective"
+        (with optional Brown-Conrady mjc:distortion), "orthographic", or
+        "fisheye" (Kannala-Brandt fisheye model of OpenCV's cv::fisheye, with
+        mjc:distortion = [k1, k2, k3, k4]). The pinhole parameters of the
+        Camera prim map distorted normalized image coordinates to the image."""
+        allowedTokens = ["auto", "perspective", "orthographic", "fisheye"]
+    )
+
+    uniform float[] mjc:distortion = [] (
+        customData = {
+            string apiName = "Distortion"
+        }
+        displayName = "Lens Distortion Coefficients"
+        doc = """Lens distortion coefficients for the camera projection model,
+        at most 8: Brown-Conrady [k1, k2, p1, p2, k3, k4, k5, k6] for
+        "perspective", or Kannala-Brandt [k1, k2, k3, k4] for "fisheye"."""
+    )
+}
+
 class "MjcCollisionAPI"
 (
     customData = {

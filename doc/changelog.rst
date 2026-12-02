@@ -36,6 +36,12 @@ Python bindings
   ``libmujoco_filament``, so importing ``mujoco.mjrf`` or ``mujoco.rendering.filament`` no longer loads MuJoCo Studio or
   SDL2.
 
+OpenUSD
+^^^^^^^
+- Added the :doc:`mjcPhysics <OpenUSD/mjcPhysics>` ``MjcCameraAPI`` for the camera attributes that ``UsdGeomCamera``
+  does not express: resolution, output types, tracking mode and target, inter-pupillary distance, projection override,
+  and lens distortion coefficients.
+
 Version 4.1.0 (December 1, 2026)
 --------------------------------
 
