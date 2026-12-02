@@ -122,7 +122,7 @@ if(NOT EMSCRIPTEN)
     if(UNIX AND NOT APPLE)
         target_link_options(${MUJOCO_FILAMENT_TARGET_NAME} PRIVATE "-Wl,--exclude-libs,ALL")
         set_target_properties(${MUJOCO_FILAMENT_TARGET_NAME} PROPERTIES
-            BUILD_RPATH "$ORIGIN"
+            BUILD_WITH_INSTALL_RPATH TRUE
             INSTALL_RPATH "$ORIGIN"
         )
     elseif(APPLE)
@@ -131,12 +131,12 @@ if(NOT EMSCRIPTEN)
                 LIBRARY_OUTPUT_DIRECTORY "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}/mujoco.framework/Versions/A"
                 BUILD_WITH_INSTALL_NAME_DIR TRUE
                 INSTALL_NAME_DIR "@rpath/mujoco.framework/Versions/A"
-                BUILD_RPATH "@loader_path;@loader_path/../../.."
+                BUILD_WITH_INSTALL_RPATH TRUE
                 INSTALL_RPATH "@loader_path;@loader_path/../../.."
             )
         else()
             set_target_properties(${MUJOCO_FILAMENT_TARGET_NAME} PROPERTIES
-                BUILD_RPATH "@loader_path"
+                BUILD_WITH_INSTALL_RPATH TRUE
                 INSTALL_RPATH "@loader_path"
             )
         endif()
