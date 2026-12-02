@@ -41,6 +41,8 @@ OpenUSD
 - Added the :doc:`mjcPhysics <OpenUSD/mjcPhysics>` ``MjcCameraAPI`` for the camera attributes that ``UsdGeomCamera``
   does not express: resolution, output types, tracking mode and target, inter-pupillary distance, projection override,
   and lens distortion coefficients.
+- The USD decoder now imports ``UsdGeomCamera`` prims as cameras, including their aperture offsets and ``MjcCameraAPI``
+  attributes.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------
