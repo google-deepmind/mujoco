@@ -204,6 +204,10 @@ rendering and UI through non-blocking message endpoints:
         `MySceneGui` demonstrating a hot-reloading scene built in Python paired
         with UI (run `viewer.py --hot_reload=all` with
         `--plugins=python/mujoco/sample/studio/python_scene.py`).
+    -   `python/mujoco/sample/studio/batch_sims.py` — `BatchSims` stepping a
+        `mujoco.batch.Batch` with randomized colors, masses, inertias, and
+        initial states attached to `ViewerHandle.batch` via `MjBatchSource`
+        (`viewer.py --model=... --plugins=python/mujoco/sample/studio/batch_sims.py`).
 
 ## 2. Launching Python Viewers
 
@@ -262,6 +266,13 @@ launch_web.run(
 > loops, or a pure non-physics mesh/asset viewer via a `NullSimulation` plugin
 > that throttles each iteration without calling `mj_step`), pass individual
 > plugins and manage pacing explicitly.
+>
+> A stepping plugin can also take over from `StepControl` while it stays in the
+> plugin list (as with `viewer.py --plugins=my_sim.py`, which always loads
+> `studio_app.SIM_PLUGINS`): a `StepEvent` handler at the default `USER`
+> priority runs before `StepControl`'s (`INTERNAL`), so returning `True` from it
+> consumes the event and `StepControl` neither steps nor sleeps; the plugin then
+> paces itself. `python/mujoco/sample/studio/batch_sims.py` does this.
 
 ### Non-Blocking Launchers (`launch_web.launch`, `launch_native.launch`, `launch_passive.launch`)
 
@@ -392,6 +403,38 @@ and grow them.
 > (`MjSpec` built in code, no XML); if the file is generated anyway and its
 > formatting does not matter, `spec.to_xml()` can replace step 3. Say so
 > briefly if asked, but do not build anything more elaborate up front.
+
+### Batched Simulations (`ViewerHandle.batch`)
+
+Attach a batched simulation to `self.handle.batch` so Studio streams selected
+simulation states and per-simulation model overrides into one scene (with
+grid layout, transparency, picking, and active-simulation switching in the
+Batch panel):
+
+```python
+from mujoco import batch as mujoco_batch
+from mujoco.studio import batch_source
+
+batch = mujoco_batch.Batch(model, nsim=16)
+batch.expand('geom_rgba')[:, model.geom_bodyid != 0, :3] = colors
+self.handle.batch = batch_source.MjBatchSource(batch, active_sim=0)
+```
+
+-   **Standard `mujoco.batch.Batch` (`MjBatchSource`)**: Pass `active_sim=0` to
+    mirror one simulation into `(handle.model, handle.data)` for inspection and
+    perturbation, or `active_sim=None` to keep `(handle.model, handle.data)` as
+    a separate primary simulation and draw the batch as superimposed rollouts.
+-   **Per-simulation model fields**: Visual fields expanded via
+    `batch.expand(...)` (such as `geom_rgba`, `geom_size`, `geom_pos`, camera,
+    light, and material fields in `batch_fields.SUPPORTED_MODEL_FIELDS`) stream
+    to the viewer automatically; after editing static physics fields such as
+    `body_mass` and `body_inertia`, call `batch.set_const()`.
+-   **Custom or GPU backends (`BatchSource`)**: Implement
+    `batch_source.BatchSource` (`nsim`, `active_sim`, and `states`, plus
+    optional `model_fields`, `status`, `set_active_sim`, `apply_state`,
+    `reset`, `apply_opt`, and `set_keyframe` hooks). See
+    `python/mujoco/sample/studio/batch_sims.py` for a runnable hot-reloadable
+    example.
 
 ### C++ Studio Plugins & `LaunchStudio`
 
