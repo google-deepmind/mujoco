@@ -15,6 +15,7 @@
 #include "headless_ui_session.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -117,8 +118,7 @@ class HeadlessUiSessionTest : public ::testing::Test {
         session->QueueClipboard(text);
       }
     };
-    platform_io.Platform_GetClipboardTextFn =
-        [](ImGuiContext*) -> const char* {
+    platform_io.Platform_GetClipboardTextFn = [](ImGuiContext*) -> const char* {
       const auto* session = static_cast<const HeadlessUiSession*>(
           ImGui::GetPlatformIO().Platform_ClipboardUserData);
       return session ? session->GetClipboardText() : nullptr;
@@ -871,6 +871,29 @@ TEST_F(HeadlessUiSessionTest, TracksTouchScreenSourceAndDoubleClickThresholds) {
   EXPECT_FLOAT_EQ(io.MouseDoubleClickMaxDist, 6.0f);
   EXPECT_FLOAT_EQ(io.MouseSingleClickDelay, 0.50f);
   EndFrame("Disconnected");
+}
+
+TEST_F(HeadlessUiSessionTest, PropagatesAndResetsStatusBarWindow) {
+  StartSession();
+
+  netui::Input input;
+  input.screen_size[0] = 1280;
+  input.screen_size[1] = 720;
+  input.status_bar_window[0] = 360;
+  input.status_bar_window[1] = 688;
+  input.status_bar_window[2] = 740;
+  input.status_bar_window[3] = 32;
+  ASSERT_TRUE(PushInput(input));
+  BeginFrame();
+  EXPECT_EQ(session_.StatusBarWindow(),
+            (std::array<float, 4>{360.0f, 688.0f, 740.0f, 32.0f}));
+  EndFrame("WithStatusBarWindow");
+
+  session_.EndSession();
+  BeginFrame();
+  EXPECT_EQ(session_.StatusBarWindow(),
+            (std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}));
+  EndFrame("Ended");
 }
 }  // namespace
 }  // namespace mujoco::studio

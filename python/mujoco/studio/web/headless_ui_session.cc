@@ -370,6 +370,12 @@ void HeadlessUiSession::ApplyOneInput(const netui::Input& input) {
   if (input.screen_size[0] > 0 && input.screen_size[1] > 0) {
     io.DisplaySize = ImVec2(input.screen_size[0], input.screen_size[1]);
   }
+  status_bar_window_ = {
+      static_cast<float>(input.status_bar_window[0]),
+      static_cast<float>(input.status_bar_window[1]),
+      static_cast<float>(input.status_bar_window[2]),
+      static_cast<float>(input.status_bar_window[3]),
+  };
   if (std::isfinite(input.framebuffer_scale) &&
       input.framebuffer_scale > 0.0f) {
     const float scale =
@@ -446,6 +452,7 @@ void HeadlessUiSession::ReleaseInput() {
   io.MouseDoubleClickTime = 0.30f;
   io.MouseDoubleClickMaxDist = 6.0f;
   io.MouseSingleClickDelay = 0.50f;
+  status_bar_window_ = {0.0f, 0.0f, 0.0f, 0.0f};
   has_previous_input_ = false;
 }
 
@@ -464,7 +471,8 @@ void HeadlessUiSession::CaptureFrame(ImGuiMouseCursor mouse_cursor) {
   // Textures first: the draw frame refers to them by the IDs assigned here.
   std::vector<netui::Bytes> textures = CollectTextureChanges(resend_all);
   netui::SerializedFrame frame;
-  netui::SerializeDrawData(ImGui::GetDrawData(), mouse_cursor, &frame);
+  netui::SerializeDrawData(ImGui::GetDrawData(), mouse_cursor, &frame,
+                           /*status_bar_window_name=*/"StatusBar");
 
   std::lock_guard<std::mutex> lock(mutex_);
   if (!session_active_ || session_id_ != frame_session_id_) {
