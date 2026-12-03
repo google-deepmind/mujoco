@@ -5259,9 +5259,14 @@ TEST_F(CoreSmoothTest, DynamicBVHRefitMatchesLeafBounds) {
     const mjtNum* bvh = d->bvh_aabb_dyn + 6 * (bvhadr - m->nbvhstatic);
 
     // Compute exact leaf subtree [lo, hi] bounds for every node
+    const mjtNum* elem_aabb = d->flexelem_aabb + 6 * m->flex_elemadr[f];
     std::vector<mjtNum> lo(3 * bvhnum), hi(3 * bvhnum);
     for (int i = bvhnum - 1; i >= 0; --i) {
-      if (m->bvh_nodeid[bvhadr + i] >= 0) {
+      int nid = m->bvh_nodeid[bvhadr + i];
+      if (nid >= 0) {
+        for (int k = 0; k < 6; ++k) {
+          EXPECT_MJTNUM_EQ(bvh[6 * i + k], elem_aabb[6 * nid + k]);
+        }
         for (int k = 0; k < 3; ++k) {
           lo[3 * i + k] = bvh[6 * i + k] - bvh[6 * i + 3 + k];
           hi[3 * i + k] = bvh[6 * i + k] + bvh[6 * i + 3 + k];

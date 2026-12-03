@@ -722,6 +722,7 @@ cc_library(
         ":engine_crossplatform",
         ":engine_inline",
         ":engine_memory",
+        ":engine_simd",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",

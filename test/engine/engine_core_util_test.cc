@@ -541,6 +541,15 @@ TEST_F(FlexGatherStateTest, FlexInterpVertBitExactParity) {
   static constexpr char xml[] = R"(
   <mujoco>
     <worldbody>
+      <flexcomp name="vol1_single" type="grid" count="3 3 3" spacing=".1 .1 .1"
+                pos="0 -1 0" dim="3" mass="1" radius="0.01" dof="trilinear"
+                cellcount="1 1 1"/>
+      <flexcomp name="vol2_single" type="grid" count="3 3 3" spacing=".1 .1 .1"
+                pos="1 -1 0" dim="3" mass="1" radius="0.01" dof="quadratic"
+                cellcount="1 1 1"/>
+      <flexcomp name="vol1_large" type="grid" count="6 6 4" spacing=".1 .1 .1"
+                pos="2 -1 0" dim="3" mass="1" radius="0.01" dof="trilinear"
+                cellcount="5 5 3"/>
       <flexcomp name="vol1" type="grid" count="3 3 3" spacing=".1 .1 .1"
                 dim="3" mass="1" radius="0.01" dof="trilinear" cellcount="2 2 2"/>
       <flexcomp name="vol2" type="grid" count="4 4 4" spacing=".1 .1 .1" pos="1 0 0"
@@ -603,6 +612,44 @@ TEST_F(FlexGatherStateTest, FlexInterpVertBitExactParity) {
         std::memcmp(actual.data(), ref.data(), actual.size() * sizeof(mjtNum)),
         0)
         << "bit-exact mismatch on flex " << f;
+
+    // also exercise uncached vertcell (-1) and out-of-[0,1] fallback paths
+    if (nvert >= 4) {
+      std::vector<int> saved_cell(m->flex_vertcell + vadr,
+                                  m->flex_vertcell + vadr + nvert);
+      std::vector<mjtNum> saved_vert0(m->flex_vert0 + 3 * vadr,
+                                      m->flex_vert0 + 3 * (vadr + nvert));
+      m->flex_vertcell[vadr + 1] = -1;
+      m->flex_vert0[3 * (vadr + 2) + 0] = -0.01;
+      m->flex_vert0[3 * (vadr + 3) + 2] = 1.01;
+      mj_flexInterpVert(m.get(), f, nodevec.data(), actual.data());
+      for (int v = 0; v < nvert; v++) {
+        int g = vadr + v;
+        int cell = m->flex_vertcell[g];
+        const mjtNum* coord = m->flex_vert0 + 3 * g;
+        if (cell < 0) {
+          cell = mju_flexActiveCell(coord, m->flex_cellnum + 3 * f, cellempty);
+        }
+        int idx[27];
+        mjtNum local[3], basis[27];
+        int npc = mju_cellLookup(coord, m->flex_cellnum + 3 * f, order, cell,
+                                 local, idx);
+        mju_evalBasisArray(basis, local, order);
+        mjtNum* res = ref.data() + 3 * v;
+        mju_zero3(res);
+        for (int j = 0; j < npc; j++) {
+          mju_addToScl3(res, nodevec.data() + 3 * idx[j], basis[j]);
+        }
+      }
+      std::memcpy(m->flex_vertcell + vadr, saved_cell.data(),
+                  saved_cell.size() * sizeof(int));
+      std::memcpy(m->flex_vert0 + 3 * vadr, saved_vert0.data(),
+                  saved_vert0.size() * sizeof(mjtNum));
+      EXPECT_EQ(std::memcmp(actual.data(), ref.data(),
+                            actual.size() * sizeof(mjtNum)),
+                0)
+          << "bit-exact mismatch on fallback path of flex " << f;
+    }
 
     // verify the transpose scatter is the adjoint of the gather:
     // <vfrc, gather(u)> == <scatter(vfrc), u>, zeroing whole vertices so the
