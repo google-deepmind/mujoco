@@ -60,7 +60,9 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 if(MSVC)
   add_compile_options(/Gy /Gw /Oi)
-  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  # Ninja already parallelizes per translation unit, and ccache skips caching
+  # when /MP is passed.
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_GENERATOR MATCHES "Visual Studio")
     add_compile_options(/MP)
   endif()
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")

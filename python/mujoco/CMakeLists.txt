@@ -49,7 +49,9 @@ add_link_options(${CMDLINE_LINK_OPTIONS})
 
 if(MSVC)
   add_compile_options(/Gy /Gw /Oi)
-  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  # Ninja already parallelizes per translation unit, and ccache skips caching
+  # when /MP is passed.
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_GENERATOR MATCHES "Visual Studio")
     add_compile_options(/MP)
   endif()
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -449,7 +451,7 @@ macro(mujoco_pybind11_module name)
       endif()
     endif()
   endif()
-  set_target_properties(${name} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  set_target_properties(${name} PROPERTIES LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}>")
   if(APPLE)
     set_target_properties(
       ${name} PROPERTIES INSTALL_RPATH "@loader_path" BUILD_WITH_INSTALL_RPATH TRUE
