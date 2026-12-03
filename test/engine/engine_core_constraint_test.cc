@@ -3465,5 +3465,100 @@ TEST_F(CoreConstraintTest, SolMix) {
   EXPECT_NEAR(d_ser->efc_KBIP[2], mjMINIMP, MjTol(1e-8, 1e-5));
 }
 
+// Verify con_diag reuse and mj_regularizeConstraint(flg_diag) never
+// double-scale efc_diagA across mj_forward, mj_forwardSkip, mj_step1/mj_step2,
+// mj_forward + mj_step2 (batch continuation), and mj_inverse / mj_inverseSkip.
+TEST_F(CoreConstraintTest, FlexContactDiagApproxSkipAndStep2) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002"/>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <flexcomp name="pad" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
+                pos="0 0 0.045" dim="3" mass="1" radius="0.01" dof="trilinear"
+                cellcount="1 1 1">
+        <elasticity young="1e4" poisson="0.2" damping="1.0"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  for (int jac : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    for (int diagexact : {0, 1}) {
+      m->opt.jacobian = jac;
+      if (diagexact) {
+        m->opt.enableflags |= mjENBL_DIAGEXACT;
+      } else {
+        m->opt.enableflags &= ~mjENBL_DIAGEXACT;
+      }
+
+      // Full forward vs skip re-entries from POS and VEL stages.
+      MjDataPtr d_fwd = MakeData(m);
+      mj_forward(m.get(), d_fwd.get());
+      ASSERT_GT(d_fwd->ncon, 0);
+      ASSERT_GT(d_fwd->nefc, 0);
+
+      MjDataPtr d_skip = MakeData(m);
+      mj_forward(m.get(), d_skip.get());
+      mj_forwardSkip(m.get(), d_skip.get(), mjSTAGE_POS, 0);
+      EXPECT_EQ(std::memcmp(d_fwd->efc_diagA, d_skip->efc_diagA,
+                            d_fwd->nefc * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_fwd->efc_R, d_skip->efc_R,
+                            d_fwd->nefc * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_fwd->qacc, d_skip->qacc, m->nv * sizeof(mjtNum)),
+                0);
+
+      mj_forwardSkip(m.get(), d_skip.get(), mjSTAGE_VEL, 0);
+      EXPECT_EQ(std::memcmp(d_fwd->efc_diagA, d_skip->efc_diagA,
+                            d_fwd->nefc * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_fwd->qacc, d_skip->qacc, m->nv * sizeof(mjtNum)),
+                0);
+
+      // mj_step vs mj_step1 + mj_step2 vs mj_forward + mj_step2.
+      MjDataPtr d_step = MakeData(m);
+      mj_step(m.get(), d_step.get());
+
+      MjDataPtr d_split = MakeData(m);
+      mj_step1(m.get(), d_split.get());
+      mj_step2(m.get(), d_split.get());
+      EXPECT_EQ(
+          std::memcmp(d_step->qpos, d_split->qpos, m->nq * sizeof(mjtNum)), 0);
+      EXPECT_EQ(
+          std::memcmp(d_step->qvel, d_split->qvel, m->nv * sizeof(mjtNum)), 0);
+
+      MjDataPtr d_cont = MakeData(m);
+      mj_forward(m.get(), d_cont.get());
+      mj_step2(m.get(), d_cont.get());
+      EXPECT_EQ(std::memcmp(d_step->qpos, d_cont->qpos, m->nq * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_step->qvel, d_cont->qvel, m->nv * sizeof(mjtNum)),
+                0);
+
+      // mj_inverse vs mj_inverseSkip(mjSTAGE_VEL).
+      MjDataPtr d_inv = MakeData(m);
+      mju_copy(d_inv->qacc, d_fwd->qacc, m->nv);
+      mj_inverse(m.get(), d_inv.get());
+
+      MjDataPtr d_inv_skip = MakeData(m);
+      mju_copy(d_inv_skip->qacc, d_fwd->qacc, m->nv);
+      mj_inverse(m.get(), d_inv_skip.get());
+      mj_inverseSkip(m.get(), d_inv_skip.get(), mjSTAGE_VEL, 0);
+      EXPECT_EQ(std::memcmp(d_inv->efc_diagA, d_inv_skip->efc_diagA,
+                            d_inv->nefc * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_inv->qfrc_inverse, d_inv_skip->qfrc_inverse,
+                            m->nv * sizeof(mjtNum)),
+                0);
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

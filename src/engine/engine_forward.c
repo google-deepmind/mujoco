@@ -2672,7 +2672,7 @@ void mj_forwardSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) 
   mj_fwdActuation(m, d);
   mj_effActuation(m, d, /*flg_factor=*/1);
   if (mj_isMetric(m)) {
-    mj_regularizeConstraint(m, d, /*flg_AR=*/1);
+    mj_regularizeConstraint(m, d, /*flg_AR=*/1, /*flg_diag=*/skipstage >= mjSTAGE_POS);
     mj_referenceConstraint(m, d);
   }
   mj_fwdAcceleration(m, d);
@@ -2780,7 +2780,7 @@ void mj_step2(const mjModel* m, mjData* d) {
   mj_fwdActuation(m, d);
   mj_effActuation(m, d, /*flg_factor=*/1);
   if (mj_isMetric(m)) {
-    mj_regularizeConstraint(m, d, /*flg_AR=*/1);
+    mj_regularizeConstraint(m, d, /*flg_AR=*/1, /*flg_diag=*/1);
     mj_referenceConstraint(m, d);
   }
   mj_fwdAcceleration(m, d);

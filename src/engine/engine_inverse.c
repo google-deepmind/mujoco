@@ -261,7 +261,7 @@ void mj_inverseSkip(const mjModel* m, mjData* d,
   // exact constraint diagonal
   mj_effActuation(m, d, /*flg_factor=*/mjENABLED(mjENBL_DIAGEXACT));
   if (mj_isMetric(m)) {
-    mj_regularizeConstraint(m, d, /*flg_AR=*/0);
+    mj_regularizeConstraint(m, d, /*flg_AR=*/0, /*flg_diag=*/skipstage >= mjSTAGE_POS);
     mj_referenceConstraint(m, d);
   }
 

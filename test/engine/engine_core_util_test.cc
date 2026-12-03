@@ -1818,5 +1818,178 @@ TEST_F(JacobianTest, JacSumSparseMatchesDense) {
   }
 }
 
+// Verify dense mj_jacSum matches explicit weighted sum of per-body mj_jac
+// across simple translation bodies, non-simple slide descendants, shared
+// ancestor chains, welded bodies, and static/zero-weight entries.
+TEST_F(JacobianTest, JacSumDenseMatchesPerBodyJac) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option jacobian="dense"/>
+    <worldbody>
+      <body name="static_b" pos="0 0 0.2">
+        <geom size="0.05"/>
+      </body>
+      <body name="simple_slide" pos="0.1 0.2 0.3" euler="15 -25 40">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <geom size="0.05"/>
+      </body>
+      <body name="hand" pos="-0.2 0.1 0.4">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="hinge" axis="0 1 0"/>
+        <geom size="0.04"/>
+        <body name="finger" pos="0.1 0 0">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size="0.03"/>
+          <body name="pad_node0" pos="0.05 0 0">
+            <joint type="slide" axis="1 0 0"/>
+            <joint type="slide" axis="0 1 0"/>
+            <joint type="slide" axis="0 0 1"/>
+            <geom size="0.02"/>
+          </body>
+          <body name="pad_node1" pos="0.05 0.05 0">
+            <joint type="slide" axis="1 0 0"/>
+            <joint type="slide" axis="0 1 0"/>
+            <joint type="slide" axis="0 0 1"/>
+            <geom size="0.02"/>
+          </body>
+          <body name="pad_welded" pos="0 0.05 0">
+            <geom size="0.02"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  for (int i = 0; i < m->nq; i++) {
+    d->qpos[i] = 0.15 * ((i % 4) - 1.5);
+  }
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+
+  int b_static = mj_name2id(m.get(), mjOBJ_BODY, "static_b");
+  int b_simple = mj_name2id(m.get(), mjOBJ_BODY, "simple_slide");
+  int b_finger = mj_name2id(m.get(), mjOBJ_BODY, "finger");
+  int b_node0 = mj_name2id(m.get(), mjOBJ_BODY, "pad_node0");
+  int b_node1 = mj_name2id(m.get(), mjOBJ_BODY, "pad_node1");
+  int b_welded = mj_name2id(m.get(), mjOBJ_BODY, "pad_welded");
+  ASSERT_EQ(m->body_simple[b_simple], 2);
+  ASSERT_EQ(m->body_simple[b_node0], 0);
+  ASSERT_EQ(m->body_simple[b_node1], 0);
+
+  const int bodies[] = {b_static, b_simple, b_node0, b_node1,
+                        b_finger, b_welded, b_node0};
+  const mjtNum weights[] = {
+      static_cast<mjtNum>(0.5),  static_cast<mjtNum>(-0.35),
+      static_cast<mjtNum>(0.25), static_cast<mjtNum>(0.4),
+      static_cast<mjtNum>(0.0),  static_cast<mjtNum>(-0.6),
+      static_cast<mjtNum>(0.15)};
+  const int n = static_cast<int>(sizeof(bodies) / sizeof(bodies[0]));
+  const mjtNum point[3] = {static_cast<mjtNum>(0.07),
+                           static_cast<mjtNum>(-0.11),
+                           static_cast<mjtNum>(0.29)};
+  const int nv = m->nv;
+
+  for (int flg_rot : {0, 1}) {
+    std::vector<mjtNum> jp(3 * nv, 99), jr(3 * nv, 99);
+    int NV = mj_jacSum(m.get(), d.get(), nullptr, n, bodies, weights, point,
+                       jp.data(), flg_rot ? jr.data() : nullptr, flg_rot);
+    EXPECT_EQ(NV, nv);
+
+    // Reference: direct weighted sum of per-body mj_jac calls.
+    std::vector<mjtNum> ref_p(3 * nv, 0), ref_r(3 * nv, 0);
+    std::vector<mjtNum> tp(3 * nv), tr(3 * nv);
+    for (int k = 0; k < n; k++) {
+      mj_jac(m.get(), d.get(), tp.data(), flg_rot ? tr.data() : nullptr, point,
+             bodies[k]);
+      mju_addToScl(ref_p.data(), tp.data(), weights[k], 3 * nv);
+      if (flg_rot) {
+        mju_addToScl(ref_r.data(), tr.data(), weights[k], 3 * nv);
+      }
+    }
+    EXPECT_THAT(jp, Pointwise(MjNear(1e-13, 1e-6), ref_p));
+    if (flg_rot) {
+      EXPECT_THAT(jr, Pointwise(MjNear(1e-13, 1e-6), ref_r));
+    }
+  }
+}
+
+// Verify shell-mode mj_flexInterpWeights and mj_contactBodyWeight hash table
+// deduplication when > 8 boundary nodes contribute to a contact point.
+TEST_F(FlexGatherStateTest, FlexInterpWeightsShellHash) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <flexcomp name="sh2" type="grid" count="5 5 5" spacing="0.1 0.1 0.1"
+                pos="0 0 0.22" euler="15 25 10" dim="3" mass="1" radius="0.01"
+                dof="quadratic" cellcount="2 2 2">
+        <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_LT(m->flex_interp[0], 0);
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // Interior coordinate in a 2x2x2 quadratic shell touches > 8 boundary nodes.
+  const mjtNum coord[3] = {static_cast<mjtNum>(0.37), static_cast<mjtNum>(0.41),
+                           static_cast<mjtNum>(0.29)};
+  int node[mjMAXFLEXINTERPW];
+  mjtNum weight[mjMAXFLEXINTERPW];
+  int nn = mj_flexInterpWeights(m.get(), 0, coord, node, weight);
+  ASSERT_GT(nn, 8);
+  ASSERT_LE(nn, mjMAXFLEXINTERPW);
+
+  // Keys must be unique and weights must sum to 1 (partition of unity).
+  mjtNum sum = 0;
+  for (int i = 0; i < nn; i++) {
+    sum += weight[i];
+    for (int j = i + 1; j < nn; j++) {
+      EXPECT_NE(node[i], node[j]);
+    }
+  }
+  EXPECT_NEAR(sum, 1.0, MjTol(1e-12, 1e-5));
+
+  // Verify mj_contactBodyWeight on active shell contacts deduplicates bodies,
+  // preserves partition of unity, and exercises the >8 hash path.
+  ASSERT_GT(d->ncon, 0);
+  int checked_shell = 0;
+  int max_nb = 0;
+  for (int c = 0; c < d->ncon; c++) {
+    const mjContact* con = d->contact + c;
+    for (int side = 0; side < 2; side++) {
+      if (con->flex[side] == 0) {
+        int bid[mjMAXFLEXINTERPW];
+        mjtNum bw[mjMAXFLEXINTERPW];
+        int nb = mj_contactBodyWeight(m.get(), d.get(), con, side, bid, bw);
+        ASSERT_GT(nb, 0);
+        max_nb = std::max(max_nb, nb);
+        mjtNum bsum = 0;
+        for (int i = 0; i < nb; i++) {
+          bsum += bw[i];
+          for (int j = i + 1; j < nb; j++) {
+            EXPECT_NE(bid[i], bid[j]);
+          }
+        }
+        EXPECT_NEAR(bsum, 1.0, MjTol(1e-12, 1e-5));
+        checked_shell++;
+      }
+    }
+  }
+  EXPECT_GT(checked_shell, 0);
+  EXPECT_GT(max_nb, 8);
+}
+
 }  // namespace
 }  // namespace mujoco

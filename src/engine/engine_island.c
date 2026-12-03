@@ -359,15 +359,53 @@ static int isFlexEquality(const mjModel* m, int efc_type, int efc_id) {
 }
 
 
+// return the single tree id shared by all bodies of flex f, or -2 if multi-tree / twist-rod
+static int flexSingleTree(const mjModel* m, int f) {
+  if (mj_rodHasTwist(m, f)) {
+    return -2;
+  }
+  int num, adr;
+  const int* bodyid;
+  if (m->flex_interp[f]) {
+    num = m->flex_nodenum[f];
+    adr = m->flex_nodeadr[f];
+    bodyid = m->flex_nodebodyid;
+  } else {
+    num = m->flex_vertnum[f];
+    adr = m->flex_vertadr[f];
+    bodyid = m->flex_vertbodyid;
+  }
+  if (!num || !bodyid) {
+    return -1;
+  }
+  int tree = m->body_treeid[bodyid[adr]];
+  for (int j=1; j < num; j++) {
+    if (m->body_treeid[bodyid[adr+j]] != tree) {
+      return -2;
+    }
+  }
+  return tree;
+}
+
+
+// tree id of one side of a contact (-1 static, -2 multi-tree flex)
+static inline int contactSideTree(const mjModel* m, const mjContact* con,
+                                  const int* flex_tree, int side) {
+  return con->geom[side] >= 0 ? m->body_treeid[m->geom_bodyid[con->geom[side]]]
+                              : flex_tree[con->flex[side]];
+}
+
+
 // activate and union the trees of the bodies of a contact, return the first tree, -1 if none:
 // with flexes a contact can span many trees, and the values of its Jacobian rows can vanish
-// (e.g. contact point on a hinge axis), so the trees cannot be found by scanning the rows
+// (e.g. contact point on a hinge axis), so dense rows cannot be scanned for trees
 static int unionContactTrees(const mjModel* m, const mjData* d, int* parent,
-                             const mjContact* con) {
-  // geom-geom: trees of the two geom bodies
-  if (con->geom[0] >= 0 && con->geom[1] >= 0) {
-    int tree1 = m->body_treeid[m->geom_bodyid[con->geom[0]]];
-    int tree2 = m->body_treeid[m->geom_bodyid[con->geom[1]]];
+                             const mjContact* con, const int* flex_tree, int efc_row) {
+  // single tree on each side (geom or single-tree flex)
+  int t0 = contactSideTree(m, con, flex_tree, 0);
+  int t1 = contactSideTree(m, con, flex_tree, 1);
+  if (t0 >= -1 && t1 >= -1) {
+    int tree1 = t0, tree2 = t1;
     if (tree1 < 0) {
       tree1 = tree2;
       tree2 = -1;
@@ -383,7 +421,28 @@ static int unionContactTrees(const mjModel* m, const mjData* d, int* parent,
     return tree1;
   }
 
-  // flex: get bodies of both sides
+  // sparse flex contact with an instantiated efc row: colind holds every structural dynamic DOF
+  if (efc_row >= 0 && mj_isSparse(m)) {
+    int rownnz = d->efc_J_rownnz[efc_row];
+    const int* colind = d->efc_J_colind + d->efc_J_rowadr[efc_row];
+    int tree1 = -1, prev = -1;
+    for (int j=0; j < rownnz; j++) {
+      int tree2 = m->dof_treeid[colind[j]];
+      if (tree2 == prev) {
+        continue;
+      }
+      prev = tree2;
+      if (tree1 < 0) {
+        tree1 = tree2;
+        if (parent[tree1] == -1) parent[tree1] = tree1;
+      } else if (tree2 != tree1) {
+        dsuMerge(parent, tree1, tree2);
+      }
+    }
+    return tree1;
+  }
+
+  // dense multi-tree flex: get bodies of both sides
   int body[2*mjMAXFLEXINTERPW];
   int nb = mj_contactBodyWeight(m, d, con, 0, body, NULL);
   nb += mj_contactBodyWeight(m, d, con, 1, body+nb, NULL);
@@ -428,7 +487,7 @@ static void unionTendonTrees(const mjModel* m, const mjData* d, int* parent, int
 
 // activate and union all trees with direct incidence in a constraint
 static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* restrict parent,
-                                        int* restrict efc_tree, int* err_i) {
+                                        int* restrict efc_tree, const int* flex_tree, int* err_i) {
   int nefc = d->nefc;
   const int* restrict efc_type_arr = d->efc_type;
   const int* restrict efc_id_arr = d->efc_id;
@@ -453,7 +512,7 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
     if (efc_type == mjCNSTR_CONTACT_FRICTIONLESS ||
         efc_type == mjCNSTR_CONTACT_PYRAMIDAL ||
         efc_type == mjCNSTR_CONTACT_ELLIPTIC) {
-      int tree = unionContactTrees(m, d, parent, contact + efc_id);
+      int tree = unionContactTrees(m, d, parent, contact + efc_id, flex_tree, i);
       if (tree < 0) {
         *err_i = efc_id;
         return "contact %d is between two static bodies";
@@ -567,6 +626,14 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
       if (con->exclude != 4) {
         continue;
       }
+      int t0 = contactSideTree(m, con, flex_tree, 0);
+      int t1 = contactSideTree(m, con, flex_tree, 1);
+      if (t0 >= -1 && t1 >= -1) {
+        if (t0 >= 0 && t1 >= 0 && t0 != t1 && d->tree_awake[t0] && d->tree_awake[t1]) {
+          dsuMerge(parent, t0, t1);
+        }
+        continue;
+      }
       int body[2*mjMAXFLEXINTERPW];
       int nb = mj_contactBodyWeight(m, d, con, 0, body, NULL);
       nb += mj_contactBodyWeight(m, d, con, 1, body+nb, NULL);
@@ -659,9 +726,16 @@ void mj_island(const mjModel* m, mjData* d) {
   // union direct tree incidence and assign deterministic components
   int* efc_tree = mjSTACKALLOC(d, nefc, int);
   int* parent = mjSTACKALLOC(d, ntree, int);
+  int* flex_tree = NULL;
+  if (m->nflex && d->ncon) {
+    flex_tree = mjSTACKALLOC(d, m->nflex, int);
+    for (int f=0; f < m->nflex; f++) {
+      flex_tree[f] = flexSingleTree(m, f);
+    }
+  }
   mju_fillInt(parent, -1, ntree);
   int err_i = -1;
-  const char* err_msg = unionConstraintTrees(m, d, parent, efc_tree, &err_i);
+  const char* err_msg = unionConstraintTrees(m, d, parent, efc_tree, flex_tree, &err_i);
   if (err_msg) {
     mj_freeStack(d);
     mjERROR(err_msg, err_i);

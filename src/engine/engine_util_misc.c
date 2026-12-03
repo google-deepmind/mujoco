@@ -1155,6 +1155,9 @@ int mju_cellLookup(const mjtNum coord[3], const int cellnum[3], int order, int c
 // units, first minimum in cell order); cellempty can be NULL (no empty cells)
 int mju_flexActiveCell(const mjtNum coord[3], const int cellnum[3], const mjtBool* cellempty) {
   int cx = cellnum[0], cy = cellnum[1], cz = cellnum[2];
+  if (cx == 1 && cy == 1 && cz == 1) {
+    return 0;
+  }
   int ci = mjMAX(0, mjMIN(cx - 1, (int)mju_floor(coord[0] * cx)));
   int cj = mjMAX(0, mjMIN(cy - 1, (int)mju_floor(coord[1] * cy)));
   int ck = mjMAX(0, mjMIN(cz - 1, (int)mju_floor(coord[2] * cz)));

@@ -1755,10 +1755,6 @@ typedef struct {
   mjtNum* jac;
   mjtNum* jacdifp;
   mjtNum* jacdifr;
-  mjtNum* jac1p;
-  mjtNum* jac2p;
-  mjtNum* jac1r;
-  mjtNum* jac2r;
   int* chain;
 } mjContactScratch;
 
@@ -1933,7 +1929,7 @@ static inline void rotateJac3(mjtNum* restrict res, const mjtNum F[9],
 // general (flex/multi-body) contact instantiation (outlined off rigid fast path)
 static mjNOINLINE void instantiateContactGeneral(const mjModel* m, mjData* d, mjContact* con,
                                                  int conid, int issparse, int ispyramid,
-                                                 mjContactScratch* scratch) {
+                                                 mjContactScratch* scratch, mjtNum* con_diag) {
   int dim = con->dim, nv = m->nv;
   mjtNum cpos[6], cmargin[6];
 
@@ -1942,10 +1938,6 @@ static mjNOINLINE void instantiateContactGeneral(const mjModel* m, mjData* d, mj
     scratch->jac = mjSTACKALLOC(d, 6*nv, mjtNum);
     scratch->jacdifp = mjSTACKALLOC(d, 3*nv, mjtNum);
     scratch->jacdifr = mjSTACKALLOC(d, 3*nv, mjtNum);
-    scratch->jac1p = mjSTACKALLOC(d, 3*nv, mjtNum);
-    scratch->jac2p = mjSTACKALLOC(d, 3*nv, mjtNum);
-    scratch->jac1r = mjSTACKALLOC(d, 3*nv, mjtNum);
-    scratch->jac2r = mjSTACKALLOC(d, 3*nv, mjtNum);
     scratch->chain = issparse ? mjSTACKALLOC(d, nv, int) : NULL;
   }
 
@@ -1954,9 +1946,24 @@ static mjNOINLINE void instantiateContactGeneral(const mjModel* m, mjData* d, mj
   mjtNum* jacdifr = scratch->jacdifr;
   int* chain = scratch->chain;
 
-  int NV = mj_contactJacobian(m, d, con, dim, jacdifp, jacdifr,
-                              scratch->jac1p, scratch->jac2p,
-                              scratch->jac1r, scratch->jac2r, chain);
+  // get bodies and weights once; optionally save (tran, rot) for mj_diagApprox
+  int bid[2*mjMAXFLEXINTERPW];
+  mjtNum bweight[2*mjMAXFLEXINTERPW];
+  int nb0 = mj_contactBodyWeight(m, d, con, 0, bid, bweight);
+  int nb1 = mj_contactBodyWeight(m, d, con, 1, bid+nb0, bweight+nb0);
+  int nb = nb0 + nb1;
+  if (con_diag) {
+    mjtNum tran = 0, rot = 0;
+    for (int k=0; k < nb; k++) {
+      tran += m->body_invweight0[2*bid[k]] * bweight[k];
+      rot += m->body_invweight0[2*bid[k]+1] * bweight[k];
+    }
+    con_diag[2*conid] = tran;
+    con_diag[2*conid+1] = rot;
+  }
+  mju_scl(bweight, bweight, -1, nb0);
+  int NV = mj_contactJacobianBodies(m, d, con, dim, nb, bid, bweight,
+                                    jacdifp, jacdifr, chain);
 
   // skip contact if no DOFs affected
   if (NV == 0) {
@@ -2351,8 +2358,9 @@ static inline void copyContactColind(int* restrict ind, int NV, int nrows) {
 }
 
 
-// sparse contact instantiation loop (outlined from mj_instantiateContact)
-static mjNOINLINE void instantiateContactSparse(const mjModel* m, mjData* d, int ispyramid) {
+// sparse contact instantiation loop (outlined from instantiateContact)
+static mjNOINLINE void instantiateContactSparse(const mjModel* m, mjData* d, int ispyramid,
+                                                mjtNum* con_diag) {
   int ncon = d->ncon;
   int nefc = d->nefc;
   int adr0 = nefc ? d->efc_J_rowadr[nefc-1] + d->efc_J_rownnz[nefc-1] : 0;
@@ -2376,7 +2384,7 @@ static mjNOINLINE void instantiateContactSparse(const mjModel* m, mjData* d, int
       }
       d->nefc = nefc;
       con->efc_address = nefc;
-      instantiateContactGeneral(m, d, con, i, /*issparse=*/1, ispyramid, &scratch);
+      instantiateContactGeneral(m, d, con, i, /*issparse=*/1, ispyramid, &scratch, con_diag);
       nefc = d->nefc;
       adr0 = nefc ? d->efc_J_rowadr[nefc-1] + d->efc_J_rownnz[nefc-1] : 0;
       continue;
@@ -2449,8 +2457,8 @@ static mjNOINLINE void instantiateContactSparse(const mjModel* m, mjData* d, int
 }
 
 
-// frictionless and frictional contacts
-void mj_instantiateContact(const mjModel* m, mjData* d) {
+// frictionless and frictional contacts, optionally saving flex (tran, rot) into con_diag
+static void instantiateContact(const mjModel* m, mjData* d, mjtNum* con_diag) {
   int ncon = d->ncon;
   if (mjDISABLED(mjDSBL_CONTACT) || ncon == 0 || m->nv == 0) {
     return;
@@ -2458,7 +2466,7 @@ void mj_instantiateContact(const mjModel* m, mjData* d) {
 
   int ispyramid = mj_isPyramidal(m);
   if (mj_isSparse(m)) {
-    instantiateContactSparse(m, d, ispyramid);
+    instantiateContactSparse(m, d, ispyramid, con_diag);
     return;
   }
 
@@ -2492,7 +2500,7 @@ void mj_instantiateContact(const mjModel* m, mjData* d) {
     if (!scratch.jac) {
       mj_markStack(d);
     }
-    instantiateContactGeneral(m, d, con, i, /*issparse=*/0, ispyramid, &scratch);
+    instantiateContactGeneral(m, d, con, i, /*issparse=*/0, ispyramid, &scratch, con_diag);
   }
 
   if (scratch.jac) {
@@ -2501,10 +2509,16 @@ void mj_instantiateContact(const mjModel* m, mjData* d) {
 }
 
 
+// frictionless and frictional contacts
+void mj_instantiateContact(const mjModel* m, mjData* d) {
+  instantiateContact(m, d, NULL);
+}
+
+
 //------------------------ compute constraint parameters -------------------------------------------
 
-// compute diagApprox
-void mj_diagApprox(const mjModel* m, mjData* d) {
+// compute diagApprox, optionally reusing precomputed flex contact (tran, rot) from con_diag
+static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
   int id, dim, b1, b2, f, weldcnt = 0;
   int nefc = d->nefc;
   mjtNum tran, rot, fri, *dA = d->efc_diagA;
@@ -2665,17 +2679,26 @@ void mj_diagApprox(const mjModel* m, mjData* d) {
       dim = con->dim;
 
       // add the average translation and rotation components from both sides
-      tran = rot = 0;
-      for (int side=0; side < 2; side++) {
-        // get bodies and weights
-        int bid[mjMAXFLEXINTERPW];
-        mjtNum bweight[mjMAXFLEXINTERPW];
-        int nb = mj_contactBodyWeight(m, d, con, side, bid, bweight);
-
-        // add weighted average over bodies
-        for (int k=0; k < nb; k++) {
-          tran += m->body_invweight0[2*bid[k]] * bweight[k];
-          rot += m->body_invweight0[2*bid[k]+1] * bweight[k];
+      {
+        int sbid[2];
+        if (contactSingleBody(m, con, sbid)) {
+          tran = m->body_invweight0[2*sbid[0]] + m->body_invweight0[2*sbid[1]];
+          rot = m->body_invweight0[2*sbid[0]+1] + m->body_invweight0[2*sbid[1]+1];
+        } else if (con_diag) {
+          // instantiateContact and diagApprox both gate on contactSingleBody, so con_diag is filled
+          tran = con_diag[2*id];
+          rot = con_diag[2*id+1];
+        } else {
+          tran = rot = 0;
+          for (int side=0; side < 2; side++) {
+            int bid[mjMAXFLEXINTERPW];
+            mjtNum bweight[mjMAXFLEXINTERPW];
+            int nb = mj_contactBodyWeight(m, d, con, side, bid, bweight);
+            for (int k=0; k < nb; k++) {
+              tran += m->body_invweight0[2*bid[k]] * bweight[k];
+              rot += m->body_invweight0[2*bid[k]+1] * bweight[k];
+            }
+          }
         }
       }
 
@@ -2706,6 +2729,12 @@ void mj_diagApprox(const mjModel* m, mjData* d) {
       }
     }
   }
+}
+
+
+// compute diagApprox
+void mj_diagApprox(const mjModel* m, mjData* d) {
+  diagApprox(m, d, NULL);
 }
 
 
@@ -3329,8 +3358,9 @@ static mjNOINLINE void scaleDiagApproxMetric(const mjModel* m, mjData* d) {
 // or exact under diagexact), then R, D, KBIP. Under the discrete integrator this runs at
 // the actuation stage, where the effective metric is final; islands are discovered at the
 // position stage, so their R/D copies are refreshed here. flg_AR: assemble the dual's AR
-// (forward path); inverse dynamics never consumes it and passes 0
-void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR) {
+// (forward path); inverse dynamics never consumes it and passes 0. flg_diag: recompute
+// unscaled efc_diagA before metric scaling (0 when mj_makeConstraint just populated it)
+void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR, int flg_diag) {
   int nefc = d->nefc;
   if (!nefc) {
     return;
@@ -3346,7 +3376,9 @@ void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR) {
 
   // approximate diagonal, corrected per row by the diagonal-class metric ratio
   if (!mjENABLED(mjENBL_DIAGEXACT)) {
-    mj_diagApprox(m, d);
+    if (flg_diag) {
+      mj_diagApprox(m, d);
+    }
     if (mj_isMetric(m) && d->efm_sdiag) {
       scaleDiagApproxMetric(m, d);
     }
@@ -3924,12 +3956,20 @@ void mj_makeConstraint(const mjModel* m, mjData* d) {
   // clear tendon_efcadr
   mju_fillInt(d->tendon_efcadr, -1, m->ntendon);
 
+  // reuse flex contact (tran, rot) between instantiateContact and diagApprox
+  int need_diag = !mj_isMetric(m) || !mjENABLED(mjENBL_DIAGEXACT);
+  mjtNum* con_diag = NULL;
+  if (need_diag && m->nflex && d->ncon) {
+    mj_markStack(d);
+    con_diag = mjSTACKALLOC(d, 2*d->ncon, mjtNum);
+  }
+
   // reset nefc for the instantiation functions, instantiate all elements of Jacobian
   d->nefc = 0;
   mj_instantiateEquality(m, d);
   mj_instantiateFriction(m, d, 0, NULL);
   mj_instantiateLimit(m, d, 0, NULL);
-  mj_instantiateContact(m, d);
+  instantiateContact(m, d, con_diag);
 
   // check sparse allocation
   if (mj_isSparse(m)) {
@@ -3965,24 +4005,26 @@ void mj_makeConstraint(const mjModel* m, mjData* d) {
   d->maxuse_con = mjMAX(d->maxuse_con, d->ncon);
   d->maxuse_efc = mjMAX(d->maxuse_efc, d->nefc);
 
-  // no constraints: return
-  if (!d->nefc) {
-    return;
+  if (d->nefc) {
+    // compute supernodes of J
+    if (mj_isSparse(m)) {
+      mju_superSparse(d->nefc, d->efc_J_rowsuper, d->efc_J_rownnz, d->efc_J_rowadr,
+                      d->efc_J_colind);
+    }
+
+    // compute approximate diagonal; under the discrete integrator, scaling and impedance
+    // follow at the actuation stage (mj_regularizeConstraint) once the solve metric is final
+    if (need_diag) {
+      diagApprox(m, d, con_diag);
+    }
+    if (!mj_isMetric(m)) {
+      // compute KBIP, D, R, adjust diagA
+      mj_makeImpedance(m, d);
+    }
   }
 
-  // compute supernodes of J
-  if (mj_isSparse(m)) {
-    mju_superSparse(d->nefc, d->efc_J_rowsuper, d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind);
-  }
-
-  // compute regularization; under the discrete integrator this happens at the
-  // actuation stage (mj_regularizeConstraint), where the solve metric is final
-  if (!mj_isMetric(m)) {
-    // compute diagApprox
-    mj_diagApprox(m, d);
-
-    // compute KBIP, D, R, adjust diagA
-    mj_makeImpedance(m, d);
+  if (con_diag) {
+    mj_freeStack(d);
   }
 }
 

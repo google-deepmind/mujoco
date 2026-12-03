@@ -567,27 +567,37 @@ int mj_jacDifPair(const mjModel* m, const mjData* d, int* chain,
 }
 
 
-// sort dynamic welded bodies by tree_dofadr and merge duplicates (summing weights when non-NULL);
-// return unique count if all distinct welded bodies lie in distinct trees and fit in maxn, else -1
+// sort dynamic welded bodies by treeid (which orders tree_dofadr) and merge duplicates (summing
+// weights when non-NULL); return unique count if all distinct welded bodies lie in distinct trees
+// and fit in maxn, else -1
 int mj_jacDisjointBodies(const mjModel* m, int n, const int* body, const mjtNum* weight,
                          int* out_bw, mjtNum* out_w, int maxn) {
   int u = 0;
   int has_w = (weight != NULL && out_w != NULL);
+  const int* treeid = m->body_treeid;
   for (int i=0; i < n; i++) {
     int bw = m->body_weldid[body[i]];
     if (m->body_dofnum[bw] == 0) {
       continue;
     }
-    int t = m->body_treeid[bw];
-    int key = m->tree_dofadr[t];
-    int j = u - 1;
-    while (j >= 0 && m->tree_dofadr[m->body_treeid[out_bw[j]]] > key) {
-      j--;
+    int t = treeid[bw];
+    int lo = 0, hi = u;
+    if (u && treeid[out_bw[u-1]] < t) {
+      lo = u;
+    } else {
+      while (lo < hi) {
+        int mid = (lo + hi) >> 1;
+        if (treeid[out_bw[mid]] < t) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
     }
-    if (j >= 0 && m->body_treeid[out_bw[j]] == t) {
-      if (out_bw[j] == bw) {
+    if (lo < u && treeid[out_bw[lo]] == t) {
+      if (out_bw[lo] == bw) {
         if (has_w) {
-          out_w[j] += weight[i];
+          out_w[lo] += weight[i];
         }
         continue;
       }
@@ -596,15 +606,16 @@ int mj_jacDisjointBodies(const mjModel* m, int n, const int* body, const mjtNum*
     if (u >= maxn) {
       return -1;
     }
-    for (int k=u-1; k > j; k--) {
-      out_bw[k+1] = out_bw[k];
+    if (lo < u) {
+      int cnt = u - lo;
+      memmove(out_bw + lo + 1, out_bw + lo, cnt * sizeof(int));
       if (has_w) {
-        out_w[k+1] = out_w[k];
+        memmove(out_w + lo + 1, out_w + lo, cnt * sizeof(mjtNum));
       }
     }
-    out_bw[j+1] = bw;
+    out_bw[lo] = bw;
     if (has_w) {
-      out_w[j+1] = weight[i];
+      out_w[lo] = weight[i];
     }
     u++;
   }
@@ -622,9 +633,50 @@ int mj_jacSum(const mjModel* m, mjData* d, int* chain,
     return 0;
   }
 
+  // dense: accumulate each body's ancestor chain directly without per-body mj_jac / memset
+  if (!mj_isSparse(m)) {
+    mju_zero(jacp, 3*nv);
+    if (flg_rot) {
+      mju_zero(jacr, 3*nv);
+    }
+
+    for (int k=0; k < n; k++) {
+      mjtNum w = weight[k];
+      int b = m->body_weldid[body[k]];
+      if (!w || !m->body_dofnum[b]) {
+        continue;
+      }
+
+      mjtNum offset[3];
+      mji_sub3(offset, point, d->subtree_com+3*m->body_rootid[b]);
+      int j = m->body_dofadr[b] + m->body_dofnum[b] - 1;
+      while (j >= 0) {
+        const mjtNum* cdof = d->cdof + 6*j;
+        if (!cdof[0] && !cdof[1] && !cdof[2]) {
+          jacp[j+0*nv] += w * cdof[3];
+          jacp[j+1*nv] += w * cdof[4];
+          jacp[j+2*nv] += w * cdof[5];
+        } else {
+          if (flg_rot) {
+            jacr[j+0*nv] += w * cdof[0];
+            jacr[j+1*nv] += w * cdof[1];
+            jacr[j+2*nv] += w * cdof[2];
+          }
+          mjtNum tmp[3];
+          mji_cross(tmp, cdof, offset);
+          jacp[j+0*nv] += w * (cdof[3] + tmp[0]);
+          jacp[j+1*nv] += w * (cdof[4] + tmp[1]);
+          jacp[j+2*nv] += w * (cdof[5] + tmp[2]);
+        }
+        j = m->dof_parentid[j];
+      }
+    }
+    return nv;
+  }
+
   // sparse disjoint-tree fast path: avoid O(n^2) mju_addToSparseMat merges when all dynamic
   // welded bodies lie in distinct kinematic trees (the common case for flex contacts)
-  if (mj_isSparse(m)) {
+  {
     int dyn_bw[2*mjMAXFLEXINTERPW];
     mjtNum dyn_w[2*mjMAXFLEXINTERPW];
     int u = mj_jacDisjointBodies(m, n, body, weight, dyn_bw, dyn_w, 2*mjMAXFLEXINTERPW);
@@ -702,79 +754,52 @@ int mj_jacSum(const mjModel* m, mjData* d, int* chain,
     }
   }
 
+  // sparse general merge (shared kinematic trees)
   mj_markStack(d);
   mjtNum* jtmp = mjSTACKALLOC(d, flg_rot ? 6*nv : 3*nv, mjtNum);
+  mjtNum* jac = mjSTACKALLOC(d, flg_rot ? 6*nv : 3*nv, mjtNum);
+  mjtNum* buf = mjSTACKALLOC(d, flg_rot ? 6*nv : 3*nv, mjtNum);
+  int* buf_ind = mjSTACKALLOC(d, nv, int);
+  int* bodychain = mjSTACKALLOC(d, nv, int);
 
-  // sparse
-  if (mj_isSparse(m)) {
-    // the sparse merge produces one packed [jacp; jacr] block; split into the outputs at the end
-    mjtNum* jac = mjSTACKALLOC(d, flg_rot ? 6*nv : 3*nv, mjtNum);
-    mjtNum* buf = mjSTACKALLOC(d, flg_rot ? 6*nv : 3*nv, mjtNum);
-    int* buf_ind = mjSTACKALLOC(d, nv, int);
-    int* bodychain = mjSTACKALLOC(d, nv, int);
-
-    // set first (rotational rows packed right after the translational rows, at offset 3*NV)
-    NV = mj_bodyChain(m, body[0], chain);
-    if (NV) {
-      // get Jacobian
-      mjtNum* jr = flg_rot ? jac + 3*NV : NULL;
-      if (m->body_simple[body[0]]) {
-        mj_jacSparseSimple(m, d, jac, jr, point, body[0], 1, NV, 0);
-      } else {
-        mj_jacSparse(m, d, jac, jr, point, body[0], NV, chain, /*flg_skipcommon=*/0);
-      }
-
-      // apply weight
-      mju_scl(jac, jac, weight[0], flg_rot ? 6*NV : 3*NV);
+  // set first (rotational rows packed right after the translational rows, at offset 3*NV)
+  NV = mj_bodyChain(m, body[0], chain);
+  if (NV) {
+    // get Jacobian
+    mjtNum* jr = flg_rot ? jac + 3*NV : NULL;
+    if (m->body_simple[body[0]]) {
+      mj_jacSparseSimple(m, d, jac, jr, point, body[0], 1, NV, 0);
+    } else {
+      mj_jacSparse(m, d, jac, jr, point, body[0], NV, chain, /*flg_skipcommon=*/0);
     }
 
-    // accumulate remaining
-    for (int i=1; i < n; i++) {
-      // get body chain and Jacobian
-      int bodyNV = mj_bodyChain(m, body[i], bodychain);
-      if (!bodyNV) {
-        continue;
-      }
-      mjtNum* jr = flg_rot ? jtmp + 3*bodyNV : NULL;
-      if (m->body_simple[body[i]]) {
-        mj_jacSparseSimple(m, d, jtmp, jr, point, body[i], 1, bodyNV, 0);
-      } else {
-        mj_jacSparse(m, d, jtmp, jr, point, body[i], bodyNV, bodychain, /*flg_skipcommon=*/0);
-      }
-
-      // combine sparse matrices
-      NV = mju_addToSparseMat(jac, jtmp, nv, flg_rot ? 6 : 3, weight[i],
-                              NV, bodyNV, chain, bodychain, buf, buf_ind);
-    }
-
-    // split the packed block into the separate output buffers (each NV-packed)
-    mju_copy(jacp, jac, 3*NV);
-    if (flg_rot) {
-      mju_copy(jacr, jac + 3*NV, 3*NV);
-    }
+    // apply weight
+    mju_scl(jac, jac, weight[0], flg_rot ? 6*NV : 3*NV);
   }
 
-  // dense
-  else {
-    mjtNum* jr = flg_rot ? jtmp + 3*nv : NULL;
-
-    // set first
-    mj_jac(m, d, jacp, flg_rot ? jacr : NULL, point, body[0]);
-    mju_scl(jacp, jacp, weight[0], 3*nv);
-    if (flg_rot) {
-      mju_scl(jacr, jacr, weight[0], 3*nv);
+  // accumulate remaining
+  for (int i=1; i < n; i++) {
+    // get body chain and Jacobian
+    int bodyNV = mj_bodyChain(m, body[i], bodychain);
+    if (!bodyNV) {
+      continue;
+    }
+    mjtNum* jr = flg_rot ? jtmp + 3*bodyNV : NULL;
+    if (m->body_simple[body[i]]) {
+      mj_jacSparseSimple(m, d, jtmp, jr, point, body[i], 1, bodyNV, 0);
+    } else {
+      mj_jacSparse(m, d, jtmp, jr, point, body[i], bodyNV, bodychain, /*flg_skipcommon=*/0);
     }
 
-    // accumulate remaining
-    for (int i=1; i < n; i++) {
-      mj_jac(m, d, jtmp, jr, point, body[i]);
-      mju_addToScl(jacp, jtmp, weight[i], 3*nv);
-      if (flg_rot) {
-        mju_addToScl(jacr, jr, weight[i], 3*nv);
-      }
-    }
+    // combine sparse matrices
+    NV = mju_addToSparseMat(jac, jtmp, nv, flg_rot ? 6 : 3, weight[i],
+                            NV, bodyNV, chain, bodychain, buf, buf_ind);
+  }
 
-    NV = nv;
+  // split the packed block into the separate output buffers (each NV-packed)
+  mju_copy(jacp, jac, 3*NV);
+  if (flg_rot) {
+    mju_copy(jacr, jac + 3*NV, 3*NV);
   }
 
   mj_freeStack(d);
@@ -948,13 +973,14 @@ static int flexPointBasis(const mjModel* m, int f, const mjtNum coord[3], int ce
   if (order < 1 || order > 2) {
     flexOrderError(order, f);
   }
+  const int* cellnum = m->flex_cellnum + 3*f;
   if (cell < 0) {
     int adr = m->flex_celladr[f];
     const mjtBool* cellempty = adr < 0 ? NULL : m->flex_cellempty + adr;
-    cell = mju_flexActiveCell(coord, m->flex_cellnum + 3*f, cellempty);
+    cell = mju_flexActiveCell(coord, cellnum, cellempty);
   }
   mjtNum local[3];
-  int npc = mju_cellLookup(coord, m->flex_cellnum + 3*f, order, cell, local, nodeindices);
+  int npc = mju_cellLookup(coord, cellnum, order, cell, local, nodeindices);
   mju_evalBasisArray(basis, local, order);
   return npc;
 }
@@ -1258,32 +1284,36 @@ static void flexInterpVertT(const mjModel* m, int f, const mjtNum* vertvec, mjtN
 }
 
 
-// append (k, w) to (key, weight) or add w to existing key; return updated count
-static int flexAddWeight(int* key, mjtNum* weight, int n, int cap, int k, mjtNum w) {
-  for (int i=0; i < n; i++) {
-    if (key[i] == k) {
-      weight[i] += w;
+// append (k, w) or add w to existing key via 256-slot open-addressed index table
+_Static_assert(mjMAXFLEXINTERPW <= 127, "mjMAXFLEXINTERPW must fit in signed char hash slot");
+static inline int flexAddWeightHash(int* key, mjtNum* weight, signed char slot[256],
+                                    int n, int cap, int k, mjtNum w) {
+  unsigned h = ((unsigned)k * 2654435761u) >> 24;
+  for (;; h = (h + 1) & 255) {
+    int idx = slot[h];
+    if (idx < 0) {
+      if (n >= cap) {
+        mjERROR("too many interpolation weights (max %d)", cap);
+      }
+      slot[h] = (signed char)n;
+      key[n] = k;
+      weight[n] = w;
+      return n + 1;
+    }
+    if (key[idx] == k) {
+      weight[idx] += w;
       return n;
     }
   }
-  if (n >= cap) {
-    mjERROR("too many interpolation weights (max %d)", cap);
-  }
-  key[n] = k;
-  weight[n] = w;
-  return n + 1;
 }
 
 
-// lattice node weights of a point at [0,1]^3 reference coordinates coord of interpolated flex f in
-// its active cell, consistent with mj_flexInterpVert; node are local lattice node indices (only
-// boundary nodes for shell-mode flexes)
-//   returns the number of weights, at most mjMAXFLEXINTERPW
-int mj_flexInterpWeights(const mjModel* m, int f, const mjtNum coord[3],
-                         int* node, mjtNum* weight) {
+// lattice node weights of coord in active cell (or precomputed cell >= 0)
+static int flexInterpWeightsCell(const mjModel* m, int f, const mjtNum coord[3], int cell,
+                                 int* node, mjtNum* weight) {
   int cnode[27];
   mjtNum cweight[27];
-  int npc = flexPointBasis(m, f, coord, -1, cnode, cweight);
+  int npc = flexPointBasis(m, f, coord, cell, cnode, cweight);
 
   // volume mode: the cell nodes are distinct degrees of freedom
   if (m->flex_interp[f] > 0) {
@@ -1302,6 +1332,8 @@ int mj_flexInterpWeights(const mjModel* m, int f, const mjtNum coord[3],
   int dims[3];
   flexLattice(m, f, dims);
   int nx = dims[0], ny = dims[1], nz = dims[2];
+  signed char slot[256];
+  memset(slot, -1, sizeof(slot));
   int nn = 0;
   for (int q=0; q < npc; q++) {
     if (!cweight[q]) {
@@ -1314,13 +1346,23 @@ int mj_flexInterpWeights(const mjModel* m, int f, const mjtNum coord[3],
       mjtNum tw[26];
       int nt = flexTFINode(nx, ny, nz, i, j, k, tidx, tw);
       for (int t=0; t < nt; t++) {
-        nn = flexAddWeight(node, weight, nn, mjMAXFLEXINTERPW, tidx[t], cweight[q]*tw[t]);
+        nn = flexAddWeightHash(node, weight, slot, nn, mjMAXFLEXINTERPW, tidx[t], cweight[q]*tw[t]);
       }
     } else {
-      nn = flexAddWeight(node, weight, nn, mjMAXFLEXINTERPW, n, cweight[q]);
+      nn = flexAddWeightHash(node, weight, slot, nn, mjMAXFLEXINTERPW, n, cweight[q]);
     }
   }
   return nn;
+}
+
+
+// lattice node weights of a point at [0,1]^3 reference coordinates coord of interpolated flex f in
+// its active cell, consistent with mj_flexInterpVert; node are local lattice node indices (only
+// boundary nodes for shell-mode flexes)
+//   returns the number of weights, at most mjMAXFLEXINTERPW
+int mj_flexInterpWeights(const mjModel* m, int f, const mjtNum coord[3],
+                         int* node, mjtNum* weight) {
+  return flexInterpWeightsCell(m, f, coord, -1, node, weight);
 }
 
 
@@ -1396,22 +1438,31 @@ int mj_contactBodyWeight(const mjModel* m, const mjData* d, const mjContact* con
     if (!m->flex_nodebodyid) {
       return 0;
     }
-    mjtNum coord[3] = {0, 0, 0};
-    for (int i=0; i < nw; i++) {
-      mju_addToScl3(coord, m->flex_vert0 + 3*vid[i], vweight[i]);
+    mjtNum coord[3];
+    int cell = -1;
+    if (nw == 1) {
+      mji_copy3(coord, m->flex_vert0+3*vid[0]);
+      cell = m->flex_vertcell[vid[0]];
+    } else {
+      mju_zero3(coord);
+      for (int i=0; i < nw; i++) {
+        mji_addToScl3(coord, m->flex_vert0+3*vid[i], vweight[i]);
+      }
     }
     int node[mjMAXFLEXINTERPW];
     mjtNum nweight[mjMAXFLEXINTERPW], wtmp[mjMAXFLEXINTERPW];
-    int nn = mj_flexInterpWeights(m, f, coord, node, nweight);
+    int nn = flexInterpWeightsCell(m, f, coord, cell, node, nweight);
 
     // map lattice nodes to their bodies, merging nodes that share a body
     int nstart = m->flex_nodeadr[f];
     mjtNum* bw = weight ? weight : wtmp;
+    signed char slot[256];
+    memset(slot, -1, sizeof(slot));
     int nb = 0;
     for (int q=0; q < nn; q++) {
       if (nweight[q]) {
-        nb = flexAddWeight(body, bw, nb, mjMAXFLEXINTERPW,
-                           m->flex_nodebodyid[nstart + node[q]], nweight[q]);
+        nb = flexAddWeightHash(body, bw, slot, nb, mjMAXFLEXINTERPW,
+                               m->flex_nodebodyid[nstart+node[q]], nweight[q]);
       }
     }
     return nb;
