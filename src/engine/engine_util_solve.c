@@ -1141,19 +1141,23 @@ static mjALWAYS_INLINE void cholStore(mjtNum* p, mjtNum4 v, int width) {
 }
 
 
-// broadcast ns x batch update weights into SIMD vectors (ns, batch are compile-time constants)
+// broadcast ns x batch update weights directly from descendant rows (ns, batch compile-time const)
+//  s_off = nlead + ns - 2 is the offset of column r in each descendant row p[b]
 static mjALWAYS_INLINE
-void cholSplatScales(int ns, int batch, mjtNum4 s4[3][4], mjtNum s[3][4]) {
+void cholSplatScales(mjtNum4 s4[3][4], int ns, int batch, int s_off,
+                     const mjtNum* restrict p0, const mjtNum* restrict p1,
+                     const mjtNum* restrict p2, const mjtNum* restrict p3) {
+  const mjtNum* restrict p[4] = {p0, p1, p2, p3};
   for (int t=0; t < ns; t++) {
     for (int b=0; b < batch; b++) {
-      s4[t][b] = v4_splat(s[t][b]);
+      s4[t][b] = v4_splat(p[b][s_off-t]);
     }
   }
 }
 
 
 // update width (3 or 4) consecutive elements of ns target rows from batch descendant rows
-//   scalar equivalent: dptr[t][dst+k] -= sum_b s[t][b] * p[b][src+k],  for k < width
+//   scalar equivalent: dptr[t][dst+k] -= sum_b p[b][s_off-t] * p[b][src+k],  for k < width
 static mjALWAYS_INLINE
 void cholUpdateStepSIMD(int ns, int batch, int width,
                         mjtNum* restrict dptr0, mjtNum* restrict dptr1, mjtNum* restrict dptr2,
@@ -1185,14 +1189,15 @@ void cholUpdateStepSIMD(int ns, int batch, int width,
 }
 
 
-// update one element of ns target rows from batch descendant rows (scalar cholUpdateStepSIMD)
+// update one element of ns target rows from batch descendant rows (s_off = nlead + ns - 2 is the
+// offset of column r in p[b]; reading scales directly avoids live XMM copies across SIMD loops)
 static mjALWAYS_INLINE
-void cholUpdateStepScalar(int ns, int batch,
+void cholUpdateStepScalar(int ns, int batch, int s_off,
                           mjtNum* restrict dptr0, mjtNum* restrict dptr1, mjtNum* restrict dptr2,
                           int dst,
                           const mjtNum* restrict p0, const mjtNum* restrict p1,
                           const mjtNum* restrict p2, const mjtNum* restrict p3,
-                          int src, mjtNum s[3][4]) {
+                          int src) {
   mjtNum* restrict dptr[3] = {dptr0, dptr1, dptr2};
   const mjtNum* restrict p[4] = {p0, p1, p2, p3};
 
@@ -1206,34 +1211,70 @@ void cholUpdateStepScalar(int ns, int batch,
   for (int t=0; t < ns; t++) {
     mjtNum a = dptr[t][dst];
     for (int b=0; b < batch; b++) {
-      a -= s[t][b] * v[b];
+      a -= p[b][s_off-t] * v[b];
     }
     dptr[t][dst] = a;
   }
 }
 
 
+// update triangular supernode tail (columns nlead .. nlead+ns-2 at target offsets tail_pos..;
+// s_off = nlead + ns - 2 is the offset of column r in each descendant row p[b])
+static mjALWAYS_INLINE
+void cholUpdateTail(int ns, int batch, int s_off, int tail_pos,
+                    mjtNum* restrict dptr0, mjtNum* restrict dptr1,
+                    const mjtNum* restrict p0, const mjtNum* restrict p1,
+                    const mjtNum* restrict p2, const mjtNum* restrict p3) {
+  const mjtNum* restrict p[4] = {p0, p1, p2, p3};
+
+  // column r-(ns-2-u) has descendant value p[b][nlead+u] == p[b][s_off-(ns-2-u)]
+  for (int u=0; u < ns-1; u++) {
+    int pos = tail_pos + u;
+    int col_t = ns - 2 - u;
+    mjtNum v[4];
+    for (int b=0; b < batch; b++) {
+      v[b] = p[b][s_off-col_t];
+    }
+    mjtNum a0 = dptr0[pos];
+    for (int b=0; b < batch; b++) {
+      a0 -= p[b][s_off] * v[b];
+    }
+    dptr0[pos] = a0;
+
+    // row r-1 diagonal update for ns == 3
+    if (u == 0 && ns >= 3) {
+      mjtNum a1 = dptr1[pos];
+      for (int b=0; b < batch; b++) {
+        a1 -= v[b] * v[b];
+      }
+      dptr1[pos] = a1;
+    }
+  }
+}
+
+
 // contiguous update of ns target rows from batch descendant rows (ns, batch compile-time constants)
 static mjALWAYS_INLINE
-void cholContigUpdate(int ns, int batch, int n,
+void cholContigUpdate(int ns, int batch, int n, int s_off,
                       mjtNum* restrict dptr0, mjtNum* restrict dptr1, mjtNum* restrict dptr2,
                       const mjtNum* restrict p0, const mjtNum* restrict p1,
-                      const mjtNum* restrict p2, const mjtNum* restrict p3,
-                      mjtNum s[3][4]) {
-  // 4-wide SIMD loop
-  int i = 0;
-  if (n >= 4) {
+                      const mjtNum* restrict p2, const mjtNum* restrict p3) {
+  // 4-wide SIMD loop (mask remainder to 0..3 so the compiler does not vectorize the tail)
+  int n4 = n & ~3;
+  if (n4 > 0) {
     mjtNum4 s4[3][4];
-    cholSplatScales(ns, batch, s4, s);
+    cholSplatScales(s4, ns, batch, s_off, p0, p1, p2, p3);
 
-    for (; i <= n-4; i += 4) {
+    for (int i=0; i < n4; i += 4) {
       cholUpdateStepSIMD(ns, batch, 4, dptr0, dptr1, dptr2, i, p0, p1, p2, p3, i, s4);
     }
   }
 
-  // scalar remainder
-  for (; i < n; i++) {
-    cholUpdateStepScalar(ns, batch, dptr0, dptr1, dptr2, i, p0, p1, p2, p3, i, s);
+  // scalar remainder (0..3)
+  int rem = n & 3;
+  for (int t=0; t < rem; t++) {
+    int i = n4 + t;
+    cholUpdateStepScalar(ns, batch, s_off, dptr0, dptr1, dptr2, i, p0, p1, p2, p3, i);
   }
 }
 
@@ -1243,21 +1284,14 @@ static mjALWAYS_INLINE
 void cholSuffixUpdate(int ns, int batch, int nlead,
                       mjtNum* restrict dptr0, mjtNum* restrict dptr1, mjtNum* restrict dptr2,
                       const mjtNum* restrict p0, const mjtNum* restrict p1,
-                      const mjtNum* restrict p2, const mjtNum* restrict p3,
-                      mjtNum s[3][4]) {
-  // leading columns shared by all ns rows
-  cholContigUpdate(ns, batch, nlead, dptr0, dptr1, dptr2, p0, p1, p2, p3, s);
+                      const mjtNum* restrict p2, const mjtNum* restrict p3) {
+  int s_off = nlead + ns - 2;
 
-  // triangular tail: column nlead+u is present in rows t <= ns-2-u
-  for (int u=0; u < ns-1; u++) {
-    int idx = nlead + u;
-    mjtNum v[4] = {p0[idx], (batch >= 2) ? p1[idx] : 0,
-                   (batch >= 3) ? p2[idx] : 0, (batch >= 4) ? p3[idx] : 0};
-    for (int b=0; b < batch; b++) dptr0[idx] -= s[0][b] * v[b];
-    if (u == 0 && ns >= 3) {
-      for (int b=0; b < batch; b++) dptr1[idx] -= s[1][b] * v[b];
-    }
-  }
+  // leading columns shared by all ns rows
+  cholContigUpdate(ns, batch, nlead, s_off, dptr0, dptr1, dptr2, p0, p1, p2, p3);
+
+  // triangular tail
+  cholUpdateTail(ns, batch, s_off, nlead, dptr0, dptr1, p0, p1, p2, p3);
 }
 
 
@@ -1268,23 +1302,24 @@ void cholMappedUpdate(int ns, int batch, int nlead, int L_nnz,
                       const int* restrict pos_map, const int* restrict colptr,
                       mjtNum* restrict dptr0, mjtNum* restrict dptr1, mjtNum* restrict dptr2,
                       const mjtNum* restrict p0, const mjtNum* restrict p1,
-                      const mjtNum* restrict p2, const mjtNum* restrict p3,
-                      mjtNum s[3][4]) {
-  // leading columns shared by all ns rows at identical pos_map[colptr[i]]
-  if (nlead >= 4 && pos_map[colptr[nlead-1]] == pos_map[colptr[0]] + nlead - 1) {
-    // entire leading segment is contiguous in pos_map
-    int pos0 = pos_map[colptr[0]];
-    cholContigUpdate(ns, batch, nlead, dptr0+pos0, (ns >= 2) ? dptr1+pos0 : NULL,
-                     (ns >= 3) ? dptr2+pos0 : NULL, p0, p1, p2, p3, s);
+                      const mjtNum* restrict p2, const mjtNum* restrict p3) {
+  int s_off = nlead + ns - 2;
+
+  // short leading segment: skip SIMD scale broadcasts
+  if (nlead < 3) {
+    for (int i=0; i < nlead; i++) {
+      int pos = pos_map[colptr[i]];
+      cholUpdateStepScalar(ns, batch, s_off, dptr0, dptr1, dptr2, pos, p0, p1, p2, p3, i);
+    }
   } else {
     // scan pos_map for 4-wide and 3-wide contiguous runs, else update a single column
     mjtNum4 s4[3][4];
-    cholSplatScales(ns, batch, s4, s);
+    cholSplatScales(s4, ns, batch, s_off, p0, p1, p2, p3);
     int i = 0;
     while (i < nlead) {
       int pos = pos_map[colptr[i]];
 
-      // 4-wide contiguous run (pos_map is strictly ascending, so all 4 are consecutive)
+      // 4-wide contiguous run
       if (i + 4 <= nlead && pos_map[colptr[i+3]] == pos + 3) {
         cholUpdateStepSIMD(ns, batch, 4, dptr0, dptr1, dptr2, pos, p0, p1, p2, p3, i, s4);
         i += 4;
@@ -1298,27 +1333,14 @@ void cholMappedUpdate(int ns, int batch, int nlead, int L_nnz,
 
       // single column
       else {
-        cholUpdateStepScalar(ns, batch, dptr0, dptr1, dptr2, pos, p0, p1, p2, p3, i, s);
+        cholUpdateStepScalar(ns, batch, s_off, dptr0, dptr1, dptr2, pos, p0, p1, p2, p3, i);
         i++;
       }
     }
   }
 
   // triangular tail: column r - (ns - 2 - u) sits at offset L_nnz - ns + 1 + u
-  for (int u=0; u < ns-1; u++) {
-    int idx = nlead + u;
-    int pos = L_nnz - ns + 1 + u;
-    mjtNum v[4] = {p0[idx], (batch >= 2) ? p1[idx] : 0,
-                   (batch >= 3) ? p2[idx] : 0, (batch >= 4) ? p3[idx] : 0};
-    mjtNum a0 = dptr0[pos];
-    for (int b=0; b < batch; b++) a0 -= s[0][b] * v[b];
-    dptr0[pos] = a0;
-    if (u == 0 && ns >= 3) {
-      mjtNum a1 = dptr1[pos];
-      for (int b=0; b < batch; b++) a1 -= s[1][b] * v[b];
-      dptr1[pos] = a1;
-    }
-  }
+  cholUpdateTail(ns, batch, s_off, L_nnz - ns + 1, dptr0, dptr1, p0, p1, p2, p3);
 }
 
 
@@ -1329,6 +1351,70 @@ void cholInitMappedH(int ns, int r, int s_start, int L_nnz, const int* restrict 
                      const mjtNum* restrict H, const int* restrict H_rownnz,
                      const int* restrict H_rowadr, const int* restrict H_colind,
                      int* restrict mapped, int* restrict pos_map) {
+  // fast path for ns=3: verify identical lower-triangle H columns, then merge-fill without memset
+  if (ns == 3 && s_start == 0) {
+    int h0 = H_rowadr[r],   n0 = H_rownnz[r];
+    int h1 = H_rowadr[r-1], n1 = H_rownnz[r-1];
+    int h2 = H_rowadr[r-2], n2 = H_rownnz[r-2];
+    int r2 = r - 2;
+    const int* restrict ci0 = H_colind + h0;
+    const int* restrict ci1 = H_colind + h1;
+    const int* restrict ci2 = H_colind + h2;
+    int n_min = n0 < n1 ? n0 : n1;
+    if (n2 < n_min) {
+      n_min = n2;
+    }
+
+    // scan lower-triangle H columns up to r-2 for an exact match across all 3 rows
+    int n_match = 0;
+    while (n_match < n_min) {
+      int c = ci2[n_match];
+      if (c > r2) {
+        break;
+      }
+      if (ci0[n_match] != c || ci1[n_match] != c) {
+        n_match = -1;
+        break;
+      }
+      n_match++;
+    }
+
+    // verify all three rows have no further columns <= r-2, then merge-fill in registers
+    if (n_match >= 0 &&
+        (n_match == n2 || ci2[n_match] > r2) &&
+        (n_match == n1 || ci1[n_match] > r2) &&
+        (n_match == n0 || ci0[n_match] > r2)) {
+      const mjtNum* restrict v0 = H + h0;
+      const mjtNum* restrict v1 = H + h1;
+      const mjtNum* restrict v2 = H + h2;
+      int n_off = L_nnz - 3;
+      int j = 0;
+
+      // merge-fill H entries into L, zeroing fill-in gaps
+      for (int i=0; i < n_match; i++) {
+        int c = ci2[i];
+        while (L_colptr[j] < c) {
+          Lptr0[j] = Lptr1[j] = Lptr2[j] = 0;
+          j++;
+        }
+        Lptr0[j] = v0[i];  Lptr1[j] = v1[i];  Lptr2[j] = v2[i];
+        j++;
+      }
+      while (j <= n_off) {
+        Lptr0[j] = Lptr1[j] = Lptr2[j] = 0;
+        j++;
+      }
+
+      // fill remaining intra-supernode entries at columns r-1 and r
+      Lptr1[n_off+1] = (n_match < n1 && ci1[n_match] == r-1) ? v1[n_match] : 0;
+      int i0 = n_match;
+      Lptr0[n_off+1] = (i0 < n0 && ci0[i0] == r-1) ? v0[i0++] : 0;
+      Lptr0[n_off+2] = (i0 < n0 && ci0[i0] == r) ? v0[i0] : 0;
+      return;
+    }
+  }
+
+  // general fallback: map each row individually via pos_map
   mjtNum* restrict Lptr_s[3] = {Lptr0, Lptr1, Lptr2};
   if (!*mapped) {
     for (int i=0; i < L_nnz; i++) {
@@ -1372,7 +1458,6 @@ int cholMappedRunImpl(int ns, int k, int LT_nnz, int LT_adr, int L_nnz,
     *mapped = 1;
   }
 
-  const int max_batch = (ns == 3) ? 3 : 4;
   do {
     int c0 = LT_colind[LT_adr+k];
     int idx0 = LT_map[LT_adr+k];
@@ -1384,11 +1469,10 @@ int cholMappedRunImpl(int ns, int k, int LT_nnz, int LT_adr, int L_nnz,
     }
 
     const mjtNum* p[4] = {L + c0_adr, NULL, NULL, NULL};
-    int idx[4] = {idx0, 0, 0, 0};
     int batch = 1;
     int prev_c = c0, prev_adr = c0_adr;
 
-    while (k + batch < LT_nnz && batch < max_batch) {
+    while (k + batch < LT_nnz && batch < 4) {
       int next_c = LT_colind[LT_adr+k+batch];
       int next_idx = LT_map[LT_adr+k+batch];
       int next_adr = L_rowadr[next_c];
@@ -1401,33 +1485,26 @@ int cholMappedRunImpl(int ns, int k, int LT_nnz, int LT_adr, int L_nnz,
       prev_c = next_c;
       prev_adr = next_adr;
       p[batch] = L + next_adr;
-      idx[batch] = next_idx;
       batch++;
     }
 
     int nlead = num_cols - (ns - 1);
-    mjtNum s[3][4];
-    for (int t=0; t < ns; t++) {
-      for (int b=0; b < batch; b++) {
-        s[t][b] = L[idx[b] - t];
-      }
-    }
     switch (batch) {
       case 1:
         cholMappedUpdate(ns, 1, nlead, L_nnz, pos_map, colptr, Lptr0, Lptr1, Lptr2,
-                         p[0], p[1], p[2], p[3], s);
+                         p[0], NULL, NULL, NULL);
         break;
       case 2:
         cholMappedUpdate(ns, 2, nlead, L_nnz, pos_map, colptr, Lptr0, Lptr1, Lptr2,
-                         p[0], p[1], p[2], p[3], s);
+                         p[0], p[1], NULL, NULL);
         break;
       case 3:
         cholMappedUpdate(ns, 3, nlead, L_nnz, pos_map, colptr, Lptr0, Lptr1, Lptr2,
-                         p[0], p[1], p[2], p[3], s);
+                         p[0], p[1], p[2], NULL);
         break;
       case 4:
         cholMappedUpdate(ns, 4, nlead, L_nnz, pos_map, colptr, Lptr0, Lptr1, Lptr2,
-                         p[0], p[1], p[2], p[3], s);
+                         p[0], p[1], p[2], p[3]);
         break;
     }
     k += batch;
@@ -1471,120 +1548,21 @@ static mjNOINLINE int cholMappedRun3(
 }
 
 
-// factor supernode of size ns (1, 2, or 3) starting at row r; return rank decrement (force inline)
-static mjALWAYS_INLINE
-int cholFactorSupernode(
-    int r, int ns, mjtNum mindiag, mjtNum* restrict L,
-    const int* restrict L_rownnz, const int* restrict L_rowadr, const int* restrict L_colind,
-    const int* restrict LT_rownnz, const int* restrict LT_rowadr,
-    const int* restrict LT_colind, const int* restrict LT_map,
-    const mjtNum* restrict H,
-    const int* restrict H_rownnz, const int* restrict H_rowadr, const int* restrict H_colind,
-    int* restrict pos_map) {
-  int L_adr = L_rowadr[r];
-  int L_nnz = L_rownnz[r];
-  const int* restrict L_colptr = L_colind + L_adr;
-  int LT_adr = LT_rowadr[r];
-  int LT_nnz = LT_rownnz[r];
-
-  mjtNum* restrict Lptr0 = L + L_adr;
-  mjtNum* restrict Lptr1 = (ns >= 2) ? L + L_rowadr[r-1] : NULL;
-  mjtNum* restrict Lptr2 = (ns >= 3) ? L + L_rowadr[r-2] : NULL;
+// general fallback for factoring ns=2 supernodes or any rank-deficient / NaN pivot
+//  (outlined from hot ns=3 and ns=1 paths)
+static mjNOINLINE
+int cholFactorSupernodeGeneral(int ns, int L_nnz, mjtNum mindiag,
+                               mjtNum* restrict Lptr0, mjtNum* restrict Lptr1,
+                               mjtNum* restrict Lptr2) {
   mjtNum* restrict Lptr_s[3] = {Lptr0, Lptr1, Lptr2};
-
-  // initialize L rows for the supernode from H (copy if no fill-in, else outlined map into L)
-  int mapped = 0;
-  for (int s=0; s < ns; s++) {
-    int row = r - s;
-    int nnz_s = L_nnz - s;
-    int h_adr = H_rowadr[row];
-    int h_nnz = H_rownnz[row];
-    if (h_nnz >= nnz_s && H_colind[h_adr+nnz_s-1] == row) {
-      mju_copy(Lptr_s[s], H+h_adr, nnz_s);
-    } else {
-      cholInitMappedH(ns, r, s, L_nnz, L_colptr, Lptr0, Lptr1, Lptr2,
-                      H, H_rownnz, H_rowadr, H_colind, &mapped, pos_map);
-      break;
-    }
-  }
-
-  // accumulate updates from descendant rows c > r in LT[r] (skip k=0 diagonal entry);
-  // cap batch at 3 when ns == 3 so 3*3 broadcast scalars + row/descendant vectors fit in 16 YMM regs
-  const int max_batch = (ns == 3) ? 3 : 4;
-  int k = 1;
-  while (k < LT_nnz) {
-    int c0 = LT_colind[LT_adr+k];
-    int idx0 = LT_map[LT_adr+k];
-    int c0_adr = L_rowadr[c0];
-    int num_cols = idx0 - c0_adr + 1;
-    int col0 = L_colind[c0_adr];
-
-    // by Cholesky elimination, cols(L[c, 0:r]) is a subset of cols(L[r, 0:r]) ending at r;
-    // it matches the suffix L_colptr[L_nnz-num_cols .. L_nnz-1] iff its first column matches
-    if (L_colptr[L_nnz-num_cols] == col0) {
-      const mjtNum* p[4] = {L + c0_adr, NULL, NULL, NULL};
-      int idx[4] = {idx0, 0, 0, 0};
-      int batch = 1;
-      while (k + batch < LT_nnz && batch < max_batch) {
-        int next_c = LT_colind[LT_adr+k+batch];
-        int next_idx = LT_map[LT_adr+k+batch];
-        int next_adr = L_rowadr[next_c];
-        if (next_idx - next_adr + 1 != num_cols || L_colind[next_adr] != col0) {
-          break;
-        }
-        p[batch] = L + next_adr;
-        idx[batch] = next_idx;
-        batch++;
-      }
-
-      int off = L_nnz - num_cols;
-      int nlead = num_cols - (ns - 1);
-      mjtNum* restrict dptr0 = Lptr0 + off;
-      mjtNum* restrict dptr1 = (ns >= 2) ? Lptr1 + off : NULL;
-      mjtNum* restrict dptr2 = (ns >= 3) ? Lptr2 + off : NULL;
-      mjtNum s[3][4];
-      for (int t=0; t < ns; t++) {
-        for (int b=0; b < batch; b++) {
-          s[t][b] = L[idx[b] - t];
-        }
-      }
-      switch (batch) {
-        case 1:
-          cholSuffixUpdate(ns, 1, nlead, dptr0, dptr1, dptr2, p[0], p[1], p[2], p[3], s);
-          break;
-        case 2:
-          cholSuffixUpdate(ns, 2, nlead, dptr0, dptr1, dptr2, p[0], p[1], p[2], p[3], s);
-          break;
-        case 3:
-          cholSuffixUpdate(ns, 3, nlead, dptr0, dptr1, dptr2, p[0], p[1], p[2], p[3], s);
-          break;
-        case 4:
-          cholSuffixUpdate(ns, 4, nlead, dptr0, dptr1, dptr2, p[0], p[1], p[2], p[3], s);
-          break;
-      }
-      k += batch;
-    }
-
-    // non-suffix run: outlined per ns so hot suffix loop stays small and spill-free
-    else if (ns == 3) {
-      k = cholMappedRun3(k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
-                         L_colind, LT_colind, LT_map, Lptr0, Lptr1, Lptr2, &mapped, pos_map);
-    } else if (ns == 2) {
-      k = cholMappedRun2(k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
-                         L_colind, LT_colind, LT_map, Lptr0, Lptr1, &mapped, pos_map);
-    } else {
-      k = cholMappedRun1(k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
-                         L_colind, LT_colind, LT_map, Lptr0, &mapped, pos_map);
-    }
-  }
-
-  // factor supernode rows r, r-1, ... and fuse scaling with intra-supernode elimination
   int rank_dec = 0;
   int n_off = L_nnz - ns;
   for (int s=0; s < ns; s++) {
     mjtNum* restrict row_s = Lptr_s[s];
     int nnz_s = L_nnz - s;
     mjtNum diag = row_s[nnz_s-1];
+
+    // clamp rank-deficient or NaN pivot
     int deficient = !(diag >= mindiag);
     if (deficient) {
       diag = mindiag;
@@ -1594,6 +1572,7 @@ int cholFactorSupernode(
     if (deficient) {
       mju_zero(row_s, nnz_s-1);
     } else {
+      // scale intra-supernode off-diagonal entries
       mjtNum L_rr_inv = 1.0 / L_rr;
       mjtNum s_st[3] = {0, 0, 0};
       for (int t=s+1; t < ns; t++) {
@@ -1615,8 +1594,190 @@ int cholFactorSupernode(
     }
     row_s[nnz_s-1] = L_rr;
   }
-
   return rank_dec;
+}
+
+
+// factor 3x3 supernode diagonal block and solve off-diagonal rows in one SIMD pass
+//  returns rank decrement (delegates to cholFactorSupernodeGeneral on rank deficiency or NaN)
+static mjALWAYS_INLINE
+int cholFactorDiag3(mjtNum* restrict Lptr0, mjtNum* restrict Lptr1, mjtNum* restrict Lptr2,
+                    int L_nnz, mjtNum mindiag) {
+  int n_off = L_nnz - 3;
+  mjtNum d00 = Lptr0[n_off+2];
+  if (!(d00 >= mindiag)) {
+    return cholFactorSupernodeGeneral(3, L_nnz, mindiag, Lptr0, Lptr1, Lptr2);
+  }
+  mjtNum L00 = mju_sqrt(d00);
+  mjtNum inv0 = 1.0 / L00;
+  mjtNum s01 = Lptr0[n_off+1] * inv0;
+  mjtNum s02 = Lptr0[n_off+0] * inv0;
+  mjtNum d11 = Lptr1[n_off+1] - s01*s01;
+  if (!(d11 >= mindiag)) {
+    return cholFactorSupernodeGeneral(3, L_nnz, mindiag, Lptr0, Lptr1, Lptr2);
+  }
+  mjtNum L11 = mju_sqrt(d11);
+  mjtNum inv1 = 1.0 / L11;
+  mjtNum s12 = (Lptr1[n_off+0] - s01*s02) * inv1;
+  mjtNum d22 = (Lptr2[n_off+0] - s02*s02) - s12*s12;
+  if (!(d22 >= mindiag)) {
+    return cholFactorSupernodeGeneral(3, L_nnz, mindiag, Lptr0, Lptr1, Lptr2);
+  }
+  mjtNum L22 = mju_sqrt(d22);
+  mjtNum inv2 = 1.0 / L22;
+
+  // write factored 3x3 diagonal block
+  Lptr0[n_off+2] = L00;  Lptr0[n_off+1] = s01;  Lptr0[n_off+0] = s02;
+  Lptr1[n_off+1] = L11;  Lptr1[n_off+0] = s12;  Lptr2[n_off+0] = L22;
+
+  // fused single-pass off-diagonal triangular solve (bit-exact with mju_scl + mju_addToScl)
+  //   scalar equivalent:
+  //     r0 = Lptr0[i]*inv0;
+  //     r1 = (Lptr1[i] + r0*(-s01))*inv1;
+  //     r2 = ((Lptr2[i] + r0*(-s02)) + r1*(-s12))*inv2;
+  mjtNum ns01 = -s01, ns02 = -s02, ns12 = -s12;
+
+  // 4-wide SIMD pass (mask remainder to 0..3 so the compiler does not vectorize the tail)
+  int n4 = n_off & ~3;
+  if (n4 > 0) {
+    mjtNum4 vinv0 = v4_splat(inv0), vinv1 = v4_splat(inv1), vinv2 = v4_splat(inv2);
+    mjtNum4 vns01 = v4_splat(ns01), vns02 = v4_splat(ns02), vns12 = v4_splat(ns12);
+    for (int i=0; i < n4; i += 4) {
+      mjtNum4 r0 = v4_mul(v4_load(Lptr0+i), vinv0);
+      mjtNum4 r1 = v4_mul(v4_add(v4_load(Lptr1+i), v4_mul(r0, vns01)), vinv1);
+      mjtNum4 r2 = v4_mul(v4_add(v4_add(v4_load(Lptr2+i), v4_mul(r0, vns02)),
+                                 v4_mul(r1, vns12)), vinv2);
+      v4_store(Lptr0+i, r0);
+      v4_store(Lptr1+i, r1);
+      v4_store(Lptr2+i, r2);
+    }
+  }
+
+  // scalar remainder (0..3)
+  int rem = n_off & 3;
+  for (int t=0; t < rem; t++) {
+    int i = n4 + t;
+    mjtNum r0 = Lptr0[i] * inv0;
+    mjtNum r1 = (Lptr1[i] + r0*ns01) * inv1;
+    mjtNum r2 = ((Lptr2[i] + r0*ns02) + r1*ns12) * inv2;
+    Lptr0[i] = r0;  Lptr1[i] = r1;  Lptr2[i] = r2;
+  }
+  return 0;
+}
+
+
+// factor supernode of size ns (1, 2, or 3) starting at row r; return rank decrement (force inline)
+static mjALWAYS_INLINE
+int cholFactorSupernode(
+    int r, int ns, mjtNum mindiag, mjtNum* restrict L,
+    const int* restrict L_rownnz, const int* restrict L_rowadr, const int* restrict L_colind,
+    const int* restrict LT_rownnz, const int* restrict LT_rowadr,
+    const int* restrict LT_colind, const int* restrict LT_map,
+    const mjtNum* restrict H,
+    const int* restrict H_rownnz, const int* restrict H_rowadr, const int* restrict H_colind,
+    int* restrict pos_map) {
+  int L_adr = L_rowadr[r];
+  int L_nnz = L_rownnz[r];
+  const int* restrict L_colptr = L_colind + L_adr;
+  int LT_adr = LT_rowadr[r];
+  int LT_nnz = LT_rownnz[r];
+  int mapped = 0;
+
+  mjtNum* restrict Lptr0 = L + L_adr;
+  mjtNum* restrict Lptr1 = (ns >= 2) ? L + L_rowadr[r-1] : NULL;
+  mjtNum* restrict Lptr2 = (ns >= 3) ? L + L_rowadr[r-2] : NULL;
+  mjtNum* restrict Lptr_s[3] = {Lptr0, Lptr1, Lptr2};
+
+  // initialize L rows for the supernode from H (copy if no fill-in, else outlined map into L)
+  for (int s=0; s < ns; s++) {
+    int row = r - s;
+    int nnz_s = L_nnz - s;
+    int h_adr = H_rowadr[row];
+    int h_nnz = H_rownnz[row];
+    if (h_nnz >= nnz_s && H_colind[h_adr+nnz_s-1] == row) {
+      mju_copy(Lptr_s[s], H+h_adr, nnz_s);
+    } else {
+      cholInitMappedH(ns, r, s, L_nnz, L_colptr, Lptr0, Lptr1, Lptr2,
+                      H, H_rownnz, H_rowadr, H_colind, &mapped, pos_map);
+      break;
+    }
+  }
+
+  // accumulate updates from descendant rows c > r in LT[r] (skip k=0 diagonal entry)
+  int k = 1;
+  while (k < LT_nnz) {
+    int c0 = LT_colind[LT_adr+k];
+    int idx0 = LT_map[LT_adr+k];
+    int c0_adr = L_rowadr[c0];
+    int num_cols = idx0 - c0_adr + 1;
+    int col0 = L_colind[c0_adr];
+
+    // by Cholesky elimination, cols(L[c, 0:r]) is a subset of cols(L[r, 0:r]) ending at r;
+    // it matches the suffix L_colptr[L_nnz-num_cols .. L_nnz-1] iff its first column matches
+    if (L_colptr[L_nnz-num_cols] == col0) {
+      const mjtNum* p[4] = {L + c0_adr, NULL, NULL, NULL};
+      int batch = 1;
+      while (k + batch < LT_nnz && batch < 4) {
+        int next_c = LT_colind[LT_adr+k+batch];
+        int next_idx = LT_map[LT_adr+k+batch];
+        int next_adr = L_rowadr[next_c];
+        if (next_idx - next_adr + 1 != num_cols || L_colind[next_adr] != col0) {
+          break;
+        }
+        p[batch] = L + next_adr;
+        batch++;
+      }
+
+      int off = L_nnz - num_cols;
+      int nlead = num_cols - (ns - 1);
+      mjtNum* restrict dptr0 = Lptr0 + off;
+      mjtNum* restrict dptr1 = (ns >= 2) ? Lptr1 + off : NULL;
+      mjtNum* restrict dptr2 = (ns >= 3) ? Lptr2 + off : NULL;
+      switch (batch) {
+        case 1:
+          cholSuffixUpdate(ns, 1, nlead, dptr0, dptr1, dptr2, p[0], NULL, NULL, NULL);
+          break;
+        case 2:
+          cholSuffixUpdate(ns, 2, nlead, dptr0, dptr1, dptr2, p[0], p[1], NULL, NULL);
+          break;
+        case 3:
+          cholSuffixUpdate(ns, 3, nlead, dptr0, dptr1, dptr2, p[0], p[1], p[2], NULL);
+          break;
+        case 4:
+          cholSuffixUpdate(ns, 4, nlead, dptr0, dptr1, dptr2, p[0], p[1], p[2], p[3]);
+          break;
+      }
+      k += batch;
+    }
+
+    // non-suffix run: outlined per ns so hot suffix loop stays small and spill-free
+    else if (ns == 3) {
+      k = cholMappedRun3(k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
+                         L_colind, LT_colind, LT_map, Lptr0, Lptr1, Lptr2, &mapped, pos_map);
+    } else if (ns == 2) {
+      k = cholMappedRun2(k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
+                         L_colind, LT_colind, LT_map, Lptr0, Lptr1, &mapped, pos_map);
+    } else {
+      k = cholMappedRun1(k, LT_nnz, LT_adr, L_nnz, L_colptr, L, L_rownnz, L_rowadr,
+                         L_colind, LT_colind, LT_map, Lptr0, &mapped, pos_map);
+    }
+  }
+
+  // factor supernode diagonal block and scale off-diagonal rows
+  if (ns == 3) {
+    return cholFactorDiag3(Lptr0, Lptr1, Lptr2, L_nnz, mindiag);
+  } else if (ns == 1) {
+    mjtNum d00 = Lptr0[L_nnz-1];
+    if (!(d00 >= mindiag)) {
+      return cholFactorSupernodeGeneral(1, L_nnz, mindiag, Lptr0, NULL, NULL);
+    }
+    mjtNum L00 = mju_sqrt(d00);
+    mju_scl(Lptr0, Lptr0, 1.0 / L00, L_nnz-1);
+    Lptr0[L_nnz-1] = L00;
+    return 0;
+  }
+
+  return cholFactorSupernodeGeneral(ns, L_nnz, mindiag, Lptr0, Lptr1, Lptr2);
 }
 
 
@@ -1637,37 +1798,36 @@ int mju_cholFactorNumeric(mjtNum* restrict L, int n, mjtNum mindiag,
   // backpass over rows
   int ns;
   for (int r=n-1; r >= 0; r -= ns) {
-    int L_adr = L_rowadr[r];
-    int L_nnz = L_rownnz[r];
-    mjtNum* restrict Lptr = L + L_adr;
-
     int LT_nnz = LT_rownnz[r];
 
-    // lower triangle of H[r] has no fill-in iff its L_nnz-th column is the diagonal r
-    int H_adr = H_rowadr[r];
-    int H_nnz = H_rownnz[r];
-    int H_nofill = (H_nnz >= L_nnz && H_colind[H_adr+L_nnz-1] == r);
-
     // leaf fast path: no updates from rows c > r and no fill-in on row r
-    if (LT_nnz == 1 && H_nofill) {
-      ns = 1;
-      const mjtNum* restrict Hptr = H + H_adr;
-      mjtNum diag = Hptr[L_nnz-1];
-      int deficient = !(diag >= mindiag);
-      if (deficient) {
-        diag = mindiag;
-        rank--;
-      }
+    if (LT_nnz == 1) {
+      int L_nnz = L_rownnz[r];
+      int H_adr = H_rowadr[r];
+      int H_nnz = H_rownnz[r];
 
-      // scale off-diagonals directly from H into L; clear if rank-deficient
-      mjtNum L_rr = mju_sqrt(diag);
-      if (deficient) {
-        mju_zero(Lptr, L_nnz-1);
-      } else {
-        mju_scl(Lptr, Hptr, 1.0 / L_rr, L_nnz-1);
+      // lower triangle of H[r] has no fill-in iff its L_nnz-th column is the diagonal r
+      if (H_nnz >= L_nnz && H_colind[H_adr+L_nnz-1] == r) {
+        ns = 1;
+        mjtNum* restrict Lptr = L + L_rowadr[r];
+        const mjtNum* restrict Hptr = H + H_adr;
+        mjtNum diag = Hptr[L_nnz-1];
+        int deficient = !(diag >= mindiag);
+        if (deficient) {
+          diag = mindiag;
+          rank--;
+        }
+
+        // scale off-diagonals directly from H into L; clear if rank-deficient
+        mjtNum L_rr = mju_sqrt(diag);
+        if (deficient) {
+          mju_zero(Lptr, L_nnz-1);
+        } else {
+          mju_scl(Lptr, Hptr, 1.0 / L_rr, L_nnz-1);
+        }
+        Lptr[L_nnz-1] = L_rr;
+        continue;
       }
-      Lptr[L_nnz-1] = L_rr;
-      continue;
     }
 
     // supernode size from the symbolic phase

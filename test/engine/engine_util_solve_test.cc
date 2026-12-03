@@ -2694,6 +2694,176 @@ TEST_F(EngineUtilSolveTest, CholFactorNumericSupernodeNonSuffix) {
   }
 }
 
+// Verify mju_cholFactorNumeric on cholInitMappedH matching/mismatching H
+// patterns, multi-batch suffix and mapped updates, and rank-deficient / NaN
+// pivots at every position within ns=1,2,3 supernodes.
+TEST_F(EngineUtilSolveTest, CholFactorNumericSupernodeAndDeficient) {
+  MjModelPtr model = LoadModelFromString("<mujoco/>");
+  MjDataPtr d = MakeData(model);
+
+  std::mt19937_64 rng(99);
+  std::normal_distribution<double> normal(0.0, 1.0);
+  const mjtNum eps = MjTol(1e-10, 5e-3);
+
+  // helper: run symbolic + numeric factorization on CSR H and compare against
+  // mju_cholFactorSparse
+  auto check_csr = [&](int n, const vector<mjtNum>& H_val,
+                       const vector<int>& H_rownnz, const vector<int>& H_rowadr,
+                       const vector<int>& H_colind, bool expect_full_rank,
+                       const std::string& ctx) {
+    vector<int> L_rownnz(n), L_rowadr(n), LT_rownnz(n), LT_rowadr(n);
+    int l_nnz = mju_cholFactorSymbolic(
+        nullptr, L_rownnz.data(), L_rowadr.data(), nullptr, LT_rownnz.data(),
+        LT_rowadr.data(), nullptr, nullptr, H_rownnz.data(), H_rowadr.data(),
+        H_colind.data(), n, d.get());
+    vector<int> L_colind(l_nnz), LT_colind(l_nnz), LT_map(l_nnz), L_super(n);
+    mju_cholFactorSymbolic(L_colind.data(), L_rownnz.data(), L_rowadr.data(),
+                           LT_colind.data(), LT_rownnz.data(), LT_rowadr.data(),
+                           LT_map.data(), L_super.data(), H_rownnz.data(),
+                           H_rowadr.data(), H_colind.data(), n, d.get());
+
+    vector<mjtNum> L_num(l_nnz), L_ref(l_nnz);
+    vector<int> scratch(n, 0x7f7f7f7f);
+    int rank_num = mju_cholFactorNumeric(
+        L_num.data(), n, mjMINVAL, L_rownnz.data(), L_rowadr.data(),
+        L_colind.data(), LT_rownnz.data(), LT_rowadr.data(), LT_colind.data(),
+        LT_map.data(), L_super.data(), H_val.data(), H_rownnz.data(),
+        H_rowadr.data(), H_colind.data(), scratch.data());
+
+    vector<int> L_ref_rownnz(n), L_ref_colind(l_nnz);
+    for (int r = 0; r < n; r++) {
+      int lower_nnz = 0;
+      for (int i = 0; i < H_rownnz[r]; i++) {
+        int c = H_colind[H_rowadr[r] + i];
+        if (c <= r) {
+          L_ref[L_rowadr[r] + lower_nnz] = H_val[H_rowadr[r] + i];
+          L_ref_colind[L_rowadr[r] + lower_nnz] = c;
+          lower_nnz++;
+        }
+      }
+      L_ref_rownnz[r] = lower_nnz;
+    }
+    int rank_ref =
+        mju_cholFactorSparse(L_ref.data(), n, mjMINVAL, L_ref_rownnz.data(),
+                             L_rowadr.data(), L_ref_colind.data(), d.get());
+
+    EXPECT_EQ(rank_num, rank_ref) << ctx;
+    if (expect_full_rank) {
+      EXPECT_EQ(rank_num, n) << ctx;
+    }
+    for (int i = 0; i < l_nnz; i++) {
+      EXPECT_NEAR(L_num[i], L_ref[i], eps) << ctx << " idx=" << i;
+    }
+  };
+
+  // helper: convert dense H to CSR and verify via check_csr
+  auto check_matrix = [&](int n, const vector<mjtNum>& H_dense) {
+    int max_nnz = n * n;
+    vector<mjtNum> H_val(max_nnz);
+    vector<int> H_rownnz(n), H_rowadr(n), H_colind(max_nnz);
+    ASSERT_EQ(
+        mju_dense2sparse(H_val.data(), H_dense.data(), n, n, H_rownnz.data(),
+                         H_rowadr.data(), H_colind.data(), max_nnz),
+        0);
+    int h_nnz = H_rowadr[n - 1] + H_rownnz[n - 1];
+    H_val.resize(h_nnz);
+    H_colind.resize(h_nnz);
+    check_csr(n, H_val, H_rownnz, H_rowadr, H_colind,
+              /*expect_full_rank=*/true, "n=" + std::to_string(n));
+  };
+
+  // 1. Multi-batch suffix and mapped updates plus fill-in in cholInitMappedH.
+  {
+    // 12-row dense trailing block + leading sparse blocks of sizes 3, 2, 1, 3,
+    // 6, 3 creating multi-batch suffix and non-contiguous mapped updates into
+    // leading ns=3 supernodes.
+    vector<int> bsize = {3, 2, 1, 3, 6, 3, 3, 12};
+    int nb = bsize.size();
+    vector<int> badr(nb + 1, 0);
+    for (int p = 0; p < nb; p++) badr[p + 1] = badr[p] + bsize[p];
+    int n = badr[nb];
+    vector<mjtNum> A(n * n, 0);
+    // connect trailing 12-row block to blocks 0, 2, 3, 4, 6 (non-contiguous
+    // gaps at blocks 1 and 5) and couple block 6 to blocks 1 and 5 so fill-in
+    // occurs in cholInitMappedH.
+    vector<int> active = {0, 2, 3, 4, 6, 7};
+    for (int r = 0; r < n; r++) A[r * n + r] = 2.0;
+    for (int p : active) {
+      for (int q : active) {
+        if (q > p) continue;
+        for (int a = badr[p]; a < badr[p + 1]; a++) {
+          for (int b = badr[q]; b < badr[q + 1]; b++) {
+            A[a * n + b] = 0.2 * normal(rng);
+          }
+        }
+      }
+    }
+    for (int a = badr[5]; a < badr[7]; a++) {
+      for (int b = badr[1]; b < badr[2]; b++) {
+        A[a * n + b] = 0.2 * normal(rng);
+      }
+    }
+    vector<mjtNum> H(n * n, 0);
+    mju_mulMatMatT(H.data(), A.data(), A.data(), n, n, n);
+    for (int i = 0; i < n; i++) H[i * n + i] += n;
+    check_matrix(n, H);
+
+    // Zero off-diagonal pairs in ns=3 blocks to exercise cholInitMappedH
+    // fallbacks: block 5 (s_start=0, ci0 != ci2), block 4 (s_start=0,
+    // ci1 != ci2), and block 6 (s_start=2 after mju_copy on s=0,1), plus
+    // missing intra-supernode (r, r-1) on the block 3 fast path.
+    H[badr[5] * n + badr[1]] = H[badr[1] * n + badr[5]] = 0;
+    H[(badr[4] + 1) * n + badr[0]] = H[badr[0] * n + badr[4] + 1] = 0;
+    H[badr[6] * n + badr[1]] = H[badr[1] * n + badr[6]] = 0;
+    H[(badr[3] + 2) * n + badr[3] + 1] = H[(badr[3] + 1) * n + badr[3] + 2] = 0;
+    check_matrix(n, H);
+  }
+
+  // 2. Rank-deficient and NaN pivots at every position s=0,1,2 of ns=1,2,3
+  //    supernodes (exercises cholFactorSupernodeGeneral fallback).
+  const mjtNum nan = std::numeric_limits<mjtNum>::quiet_NaN();
+  for (int bs : {1, 2, 3}) {
+    int n = bs * 3;
+    for (int bad_pos = 0; bad_pos < bs; bad_pos++) {
+      for (int use_nan : {0, 1}) {
+        vector<mjtNum> A(n * n, 0);
+        for (int i = 0; i < n; i++) {
+          for (int j = 0; j <= i; j++) {
+            A[i * n + j] = 0.3 * normal(rng);
+          }
+        }
+        vector<mjtNum> H(n * n, 0);
+        mju_mulMatMatT(H.data(), A.data(), A.data(), n, n, n);
+        for (int i = 0; i < n; i++) H[i * n + i] += 2 * n;
+
+        // corrupt pivot in middle supernode (rows bs .. 2*bs-1)
+        int r = 2 * bs - 1 - bad_pos;
+        H[r * n + r] = use_nan ? nan : -1.0;
+
+        // build full CSR including explicit NaN diagonal if use_nan
+        vector<mjtNum> H_val;
+        vector<int> H_rownnz(n), H_rowadr(n), H_colind;
+        for (int i = 0; i < n; i++) {
+          H_rowadr[i] = H_colind.size();
+          for (int j = 0; j < n; j++) {
+            if (H[i * n + j] != 0 || i == j) {
+              H_val.push_back(H[i * n + j]);
+              H_colind.push_back(j);
+            }
+          }
+          H_rownnz[i] = static_cast<int>(H_colind.size()) - H_rowadr[i];
+        }
+
+        std::string ctx = "bs=" + std::to_string(bs) +
+                          " bad_pos=" + std::to_string(bad_pos) +
+                          " nan=" + std::to_string(use_nan);
+        check_csr(n, H_val, H_rownnz, H_rowadr, H_colind,
+                  /*expect_full_rank=*/false, ctx);
+      }
+    }
+  }
+}
+
 // ----------------------------- dense LU --------------------------------------
 
 // mju_cholFactorSymbolicBlocked on a block pattern computes the same L arrays,
