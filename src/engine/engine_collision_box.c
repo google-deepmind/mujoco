@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <math.h>
-
 #include <mujoco/mjtype.h>
 #include "engine/engine_collision_primitive.h"
 #include "engine/engine_inline.h"
@@ -348,91 +346,6 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
 
   // penetration = -bestdist;
 
-
-  for (j = 0; j < 3; j++) {
-    if (j == 2) {
-      typedef union {
-        struct {
-          mjtNum x, y;
-        };
-        mjtNum c[2];
-      } d2;
-      d2 p, s, dd /*, c, tmp1*/;
-      mjtNum uu, vv, w, ee1, best /* ,e2 */, l /* , e3, e4 */;
-
-      bestdist = bestdistmax;
-
-      p.x = pos[0];
-      p.y = pos[1];
-      dd.x = halfaxis[0];
-      dd.y = halfaxis[1];
-      s.x = size2[0];
-      s.y = size2[1];
-
-      l = sqrt(dd.x * dd.x + dd.y * dd.y);
-
-      uu = dd.x * s.y;
-      vv = dd.y * s.x;
-      w = dd.x * p.y - dd.y * p.x;
-
-
-      best = -1;
-
-      ee1 = +uu - vv;
-      if ((ee1 < 0) == (w < 0)) {
-        if (best < mju_abs(ee1)) {
-          best = mju_abs(ee1);
-          c1 = 0;
-        }
-      }
-      ee1 = -uu - vv;
-      if ((ee1 < 0) == (w < 0)) {
-        if (best < mju_abs(ee1)) {
-          best = mju_abs(ee1);
-          c1 = 1;
-        }
-      }
-      ee1 = +uu + vv;
-      if ((ee1 < 0) == (w < 0)) {
-        if (best < mju_abs(ee1)) {
-          best = mju_abs(ee1);
-          c1 = 2;
-        }
-      }
-      ee1 = -uu + vv;
-      if ((ee1 < 0) == (w < 0)) {
-        if (best < mju_abs(ee1)) {
-          best = mju_abs(ee1);
-          c1 = 3;
-        }
-      }
-
-      // c.x = s.x * ((c1 / 2) ? -1 : 1);
-      // c.y = s.y * ((c1 % 2) ? -1 : 1);
-
-      ee1 = mju_abs(w) / l;
-      // e2 = best / l;
-
-      // printf("%g %g      %g %g     %g %g\n",c.x,c.y,d.x,d.y,e1,e2);
-
-      // tmp1.x = c.x - p.x;
-      // tmp1.y = c.y - p.y;
-      ee1 = dd.x * dd.x + dd.y * dd.y;
-      // e2 = tmp1.x * d.x + tmp1.y * d.y;
-      // e3 = e2 / e1;
-
-
-      // printf("%g %g      %g %g     %g %g %g \n",c.x,c.y,d.x,d.y,e1,e2,e3);
-
-      ee1 = p.x + (+s.y - p.y) / dd.y * dd.x;
-      // e2 = p.x + (-s.y - p.y) / d.y * d.x;
-      // e3 = p.y + (+s.x - p.x) / d.x * d.y;
-      // e4 = p.y + (-s.x - p.x) / d.x * d.y;
-
-
-      // printf("%g %g     %g %g\n",e1,e2,e3,e4);
-    }
-  }
 
   // goto skip;   // allow only the closest contact
 
