@@ -51,6 +51,7 @@ def _render_shim(
     # Model
     nworld: int,
     block_dim: mjwp_types.BlockDim,
+    cam_distortion: wp.array2d[mjwp_types.vec8],
     cam_fovy: wp.array2d[float],
     cam_intrinsic: wp.array2d[wp.vec4],
     cam_projection: wp.array[int],
@@ -104,6 +105,7 @@ def _render_shim(
   _d.efc = _e
   _d.contact = _c
   _m.block_dim = block_dim
+  _m.cam_distortion = cam_distortion
   _m.cam_fovy = cam_fovy
   _m.cam_intrinsic = cam_intrinsic
   _m.cam_projection = cam_projection
@@ -167,6 +169,7 @@ def _render_jax_impl(m: types.Model, d: types.Data, ctx: RenderContextPytree):
       vmap_method=None,
       in_out_argnames=set([]),
       stage_in_argnames=set([
+          'cam_distortion',
           'cam_fovy',
           'cam_intrinsic',
           'cam_xmat',
@@ -203,6 +206,7 @@ def _render_jax_impl(m: types.Model, d: types.Data, ctx: RenderContextPytree):
   out = jf(
       render_ctx.nworld,
       m._impl.block_dim,
+      m._impl.cam_distortion,
       m.cam_fovy,
       m.cam_intrinsic,
       m._impl.cam_projection,

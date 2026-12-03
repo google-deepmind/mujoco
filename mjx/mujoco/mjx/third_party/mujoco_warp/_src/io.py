@@ -719,8 +719,21 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       raise NotImplementedError(f"{names} not supported.")
 
   # TODO(team): remove version check once mujoco >= 4.0.2 is required.
-  if util_pkg.check_version("mujoco>=4.0.2") and (mjm.cam_distortion != 0).any():
-    raise NotImplementedError("Camera lens distortion coefficients are not supported.")
+  if util_pkg.check_version("mujoco>=4.0.2"):
+    perspective_distorted = (mjm.cam_projection == mujoco.mjtProjection.mjPROJ_PERSPECTIVE) & (
+      mjm.cam_distortion != 0
+    ).any(axis=1)
+    if perspective_distorted.any():
+      raise NotImplementedError("Perspective camera lens distortion is not supported.")
+
+    for sid in range(mjm.nsensor):
+      stype = mjm.sensor_type[sid]
+      if stype == mujoco.mjtSensor.mjSENS_RANGEFINDER and mjm.sensor_objtype[sid] == mujoco.mjtObj.mjOBJ_CAMERA:
+        if mjm.cam_projection[mjm.sensor_objid[sid]] == mujoco.mjtProjection.mjPROJ_FISHEYE:
+          raise NotImplementedError("Camera rangefinder sensor is not supported for fisheye cameras.")
+      elif stype == mujoco.mjtSensor.mjSENS_CAMPROJECTION and mjm.sensor_reftype[sid] == mujoco.mjtObj.mjOBJ_CAMERA:
+        if mjm.cam_projection[mjm.sensor_refid[sid]] == mujoco.mjtProjection.mjPROJ_FISHEYE:
+          raise NotImplementedError("Camprojection sensor is not supported for fisheye cameras.")
 
   # opt: check supported features in scalar types
   for field, field_type, mj_type in (
@@ -889,6 +902,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   if not util_pkg.check_version("mujoco>=4.1.1.dev0"):
     m.flexvert_weight0 = np.zeros(mjm.nflexvert, dtype=np.float32)
     m.flexelem_weight0 = np.zeros(mjm.nflexelem, dtype=np.float32)
+  # TODO(team): remove once mujoco >= 4.0.2 is required.
+  if m.cam_distortion is None:
+    m.cam_distortion = np.zeros((mjm.ncam, 8), dtype=np.float32)
 
   m.opt = opt
   m.callback = types.Callback()

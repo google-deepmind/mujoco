@@ -46,6 +46,13 @@ Rendering
 - Desktop CMake builds and release archives now build ``mujoco_filament`` as a shared library
   (``libmujoco_filament.{so,dylib}``, ``mujoco_filament.{dll,lib}``) with ``MJRFAPI`` symbol exports in
   ``mjrfilament.h`` (define ``MJRF_STATIC`` when linking a static ``mujoco_filament`` library).
+- Added Kannala-Brandt :ref:`fisheye<body-camera-projection>` camera projection
+  :ref:`distortion<body-camera-distortion>` to the :doc:`MuJoCo Warp <mjwarp/index>`
+  :ref:`batch renderer <mjwBatchRendering>`.
+
+  .. image:: images/mjwarp/fisheye.png
+     :align: center
+     :width: 100%
 
 Python bindings
 ^^^^^^^^^^^^^^^

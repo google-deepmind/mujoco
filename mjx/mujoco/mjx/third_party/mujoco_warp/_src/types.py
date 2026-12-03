@@ -248,10 +248,13 @@ class ProjectionType(enum.IntEnum):
   Attributes:
     PERSPECTIVE: perspective projection
     ORTHOGRAPHIC: orthographic projection
+    FISHEYE: fisheye (Kannala-Brandt) projection, coefficients: k1 k2 k3 k4
   """
 
   PERSPECTIVE = mujoco.mjtProjection.mjPROJ_PERSPECTIVE
   ORTHOGRAPHIC = mujoco.mjtProjection.mjPROJ_ORTHOGRAPHIC
+  # TODO(team): use mujoco.mjtProjection.mjPROJ_FISHEYE once mujoco >= 4.0.2 is required.
+  FISHEYE = 2
 
 
 class Stage(enum.IntEnum):
@@ -1434,6 +1437,7 @@ class Model:
     cam_resolution: resolution: pixels [width, height]       (ncam, 2)
     cam_sensorsize: sensor size: length [width, height]      (ncam, 2)
     cam_intrinsic: [focal length; principal point]           (*, ncam, 4)
+    cam_distortion: lens distortion coefficients             (*, ncam, 8)
     light_mode: light tracking mode (CamLightType)           (nlight,)
     light_bodyid: id of light's body                         (nlight,)
     light_targetbodyid: id of targeted body; -1: none        (nlight,)
@@ -2054,6 +2058,7 @@ class Model:
   cam_resolution: array("ncam", wp.vec2i)
   cam_sensorsize: array("ncam", wp.vec2)
   cam_intrinsic: array("*", "ncam", wp.vec4)
+  cam_distortion: array("*", "ncam", vec8)
   light_mode: array("nlight", int)
   light_bodyid: array("nlight", int)
   light_targetbodyid: array("nlight", int)
@@ -3155,6 +3160,9 @@ class RenderContext:
     has_orthographic_camera: True iff any actively rendering camera uses
       orthographic projection. When False, the kernel skips the ray origin
       offset since it is always zero for perspective-only scenes.
+    has_lens_distortion: True iff any actively rendering camera has a lens
+      distortion model. When False, the kernel skips the check for pixels
+      that see no ray.
     enable_vertex_normals: when True, shade meshes from their authored vertex
       normals, matching mjr_uploadMesh; when False, use the face normal.
     enable_specular: when True, evaluate the Phong specular highlight per
@@ -3258,6 +3266,7 @@ class RenderContext:
   light_attenuation_is_default: bool
   has_spot_lights: bool
   has_orthographic_camera: bool
+  has_lens_distortion: bool
   splat_position: array("*", wp.vec3)
   splat_rotation: array("*", wp.quat)
   splat_scale: array("*", wp.vec3)

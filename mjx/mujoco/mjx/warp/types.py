@@ -237,6 +237,7 @@ class ModelWarp(PyTreeNode):
   bvh_child: np.ndarray
   bvh_nodeid: np.ndarray
   callback: Callback
+  cam_distortion: jax.Array
   cam_projection: np.ndarray
   collision_sensor_adr: np.ndarray
   dof_length: np.ndarray
@@ -1086,6 +1087,7 @@ _NDIM = {
         'bvh_child': 2,
         'bvh_nodeid': 1,
         'cam_bodyid': 1,
+        'cam_distortion': 3,
         'cam_fovy': 2,
         'cam_intrinsic': 3,
         'cam_mat0': 4,
@@ -1988,6 +1990,7 @@ _BATCH_DIM = {
         'bvh_child': False,
         'bvh_nodeid': False,
         'cam_bodyid': False,
+        'cam_distortion': True,
         'cam_fovy': True,
         'cam_intrinsic': True,
         'cam_mat0': True,

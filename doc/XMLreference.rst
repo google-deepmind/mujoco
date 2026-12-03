@@ -3489,7 +3489,8 @@ and the +Y axis points up. Thus the frame position and orientation are the key a
 
    Lens distortion is currently ignored by the classic OpenGL renderer and by camera sensors, and attaching a
    :ref:`rangefinder<sensor-rangefinder>` or :ref:`camprojection<sensor-camprojection>` sensor to a :at-val:`fisheye`
-   camera is rejected at compile time. Support will be provided by the Filament and MuJoCo Warp renderers.
+   camera is rejected at compile time. Fisheye rendering is supported by the :doc:`MuJoCo Warp <mjwarp/index>` batch
+   renderer (see :ref:`Batch Rendering <mjwBatchRendering>`), with Filament support to come.
 
 .. _body-camera-ipd:
 

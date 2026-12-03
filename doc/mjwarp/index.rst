@@ -847,6 +847,8 @@ Per-world height fields, materials, and textures can be similarly formulated.
   MJWarp enables per-world asset functionality but does not provide utilities for construction of dependent per-world
   field variants. Construction is left to the user or environment authoring frameworks.
 
+.. _mjwBatchRendering:
+
 Batch Rendering
 ===============
 
@@ -864,6 +866,20 @@ Key features:
   `light_type`, `light_castshadow`, `light_xpos`, `light_xdir`.
 - **Heterogeneous multi-camera**: Multiple cameras per world and each camera can have a different resolution
   (`cam_resolution`), field of view (`cam_fovy`, `cam_sensorsize`, `cam_intrinsic`), and output mode (`cam_output`).
+- **Fisheye projection / lens distortion**: Native single-pass ray-traced Kannala-Brandt fisheye rendering for cameras
+  with :ref:`projection="fisheye" <body-camera-projection>` (``cam_projection``, ``cam_distortion``), supporting fields
+  of view of 180° or more and per-world distortion randomization (``use_precomputed_rays=False``). Pixels outside the
+  valid lens horizon render black, and planar depth is non-positive for rays at 90° or more from the optical axis.
+  Camera sensors (:ref:`rangefinder <sensor-rangefinder>`, :ref:`camprojection <sensor-camprojection>`) do not model
+  lens distortion.
+
+  .. figure:: ../images/mjwarp/fisheye.png
+     :align: center
+
+     ALOHA workbench scene rendered by the MJWarp batch renderer from the same camera pose using pinhole (58°),
+     full-frame Kannala-Brandt fisheye (150°), and circular ultra-wide fisheye (215°, showing single-pass ray tracing
+     beyond 180° and the black fold-over horizon).
+
 - **Domain Randomization**: Per-world :class:`mjw.Model <mujoco_warp.Model>` fields (see
   :ref:`Batched Model Fields <mjwBatch>` above): `geom_matid`, `geom_size`, `geom_rgba`, `mat_texid`, `mat_texrepeat`,
   `mat_rgba`.
