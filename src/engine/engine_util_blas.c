@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include <mujoco/mjtype.h>
+#include "engine/engine_crossplatform.h"
 #include "engine/engine_simd.h"
 
 
@@ -584,87 +585,182 @@ mjtNum mju_dot(const mjtNum* vec1, const mjtNum* vec2, int n) {
 
 //------------------------------ matrix-vector operations ------------------------------------------
 
-
-
-// compute 64-bit nonzero column mask for a dense row (nc <= 64)
-static inline uint64_t rowNonzeroMask64(const mjtNum* row, int nc) {
-  uint64_t mask = 0;
+// compute 4-column group nonzero mask (up to 64 groups, nc <= 256) and 0..3 tail mask:
+//   tmask: output 3-bit mask for trailing columns (nc & ~3)..(nc - 1)
+//   row:   input dense row of length nc
+//   nc:    number of columns (<= 256)
+static inline uint64_t rowNonzeroGroupMask(unsigned* tmask, const mjtNum* row, int nc) {
+  uint64_t gmask = 0;
   int k = 0;
-  int nc_4 = nc - 4;
-  if (nc_4 >= 0) {
+  int gb = 0;
+  if (nc >= 4) {
     mjtNum4 zero = v4_splat(0);
-    for (; k <= nc_4; k += 4) {
-      mjtNum4 v = v4_load(row + k);
-      uint64_t m4 = (uint64_t)v4_movemask(v4_not(v4_cmpeq(v, zero)));
-      mask |= m4 << k;
+
+    // batch 4 groups (16 cols): lane g of s is sum(|row[k+4*g..+3]|), nonzero iff group g is
+    for (; k <= nc - 16; k += 16, gb += 4) {
+      mjtNum4 v0 = v4_abs(v4_load(row + k + 0));
+      mjtNum4 v1 = v4_abs(v4_load(row + k + 4));
+      mjtNum4 v2 = v4_abs(v4_load(row + k + 8));
+      mjtNum4 v3 = v4_abs(v4_load(row + k + 12));
+      v4_transpose(&v0, &v1, &v2, &v3);
+      mjtNum4 s = v4_add(v4_add(v0, v1), v4_add(v2, v3));
+      uint64_t b4 = (uint64_t)v4_movemask(v4_not(v4_cmpeq(s, zero)));
+      gmask |= b4 << gb;
+    }
+
+    // remaining 4-col groups
+    for (; k <= nc - 4; k += 4, gb++) {
+      gmask |= (uint64_t)v4_any(v4_not(v4_cmpeq(v4_load(row + k), zero))) << gb;
     }
   }
-  for (; k < nc; k++) {
-    if (row[k]) {
-      mask |= (uint64_t)1 << k;
+
+  // explicit 0..3 tail (a loop triggers bloated auto-vectorized shift codegen)
+  int rem = nc - k;
+  unsigned tm = 0;
+  if (rem == 3) {
+    tm = (unsigned)(row[k+0] != 0) |
+         ((unsigned)(row[k+1] != 0) << 1) |
+         ((unsigned)(row[k+2] != 0) << 2);
+  } else if (rem == 2) {
+    tm = (unsigned)(row[k+0] != 0) | ((unsigned)(row[k+1] != 0) << 1);
+  } else if (rem == 1) {
+    tm = (unsigned)(row[k] != 0);
+  }
+  *tmask = tm;
+  return gmask;
+}
+
+
+// SIMD dot product for a compile-time nrows (4 or 8) block of rows, matching mju_dot order:
+//   res:        output slice of length nrows
+//   mp:         row pointers for the nrows rows (each of length nc >= 4)
+//   vec:        input vector of length nc
+//   nc:         number of columns (>= 4)
+//   rem, n4:    tail length nc & 3 and SIMD prefix length nc - rem
+//   v0, v1, v2: hoisted tail entries vec[n4..nc-1] (0 when unused)
+//   nrows:      compile-time block height (4 or 8)
+static inline void mulMatVecBlock(mjtNum* res, const mjtNum* const* mp, const mjtNum* vec,
+                                  int nc, int rem, int n4, mjtNum v0, mjtNum v1, mjtNum v2,
+                                  int nrows) {
+  // 4-wide SIMD accumulation
+  int nc_4 = nc - 4;
+  mjtNum4 v = v4_load(vec);
+  mjtNum4 s[8];
+  for (int j=0; j < nrows; j++) {
+    s[j] = v4_mul(v4_load(mp[j]), v);
+  }
+  for (int i=4; i <= nc_4; i += 4) {
+    v = v4_load(vec + i);
+    for (int j=0; j < nrows; j++) {
+      s[j] = v4_add(s[j], v4_mul(v4_load(mp[j] + i), v));
     }
   }
-  return mask;
+
+  // horizontal reduction
+  mjtNum r[8];
+  for (int j=0; j < nrows; j++) {
+    r[j] = v4_sum(s[j]);
+  }
+
+  // scalar tail matching mju_dot's res += (a + b + c) reduction order
+  if (rem == 3) {
+    for (int j=0; j < nrows; j++) {
+      r[j] += mp[j][n4+0]*v0 + mp[j][n4+1]*v1 + mp[j][n4+2]*v2;
+    }
+  } else if (rem == 2) {
+    for (int j=0; j < nrows; j++) {
+      r[j] += mp[j][n4+0]*v0 + mp[j][n4+1]*v1;
+    }
+  } else if (rem == 1) {
+    for (int j=0; j < nrows; j++) {
+      r[j] += mp[j][n4]*v0;
+    }
+  }
+  for (int j=0; j < nrows; j++) {
+    res[j] = r[j];
+  }
 }
 
 
 // multiply matrix and vector
 void mju_mulMatVec(mjtNum* res, const mjtNum* mat, const mjtNum* vec, int nr, int nc) {
   int r = 0;
-  int nc_4 = nc - 4;
-  if (nc_4 >= 0) {
+  const mjtNum* m0 = mat;
+  if (nc >= 4 && nr >= 4) {
     int nr_4 = nr - 4;
-    for (; r <= nr_4; r += 4) {
-      const mjtNum* m0 = mat + (r+0)*nc;
-      const mjtNum* m1 = mat + (r+1)*nc;
-      const mjtNum* m2 = mat + (r+2)*nc;
-      const mjtNum* m3 = mat + (r+3)*nc;
-      mjtNum4 v = v4_load(vec);
-      mjtNum4 s0 = v4_mul(v4_load(m0), v);
-      mjtNum4 s1 = v4_mul(v4_load(m1), v);
-      mjtNum4 s2 = v4_mul(v4_load(m2), v);
-      mjtNum4 s3 = v4_mul(v4_load(m3), v);
-      int i = 4;
-      for (; i <= nc_4; i += 4) {
-        v = v4_load(vec + i);
-        s0 = v4_add(s0, v4_mul(v4_load(m0 + i), v));
-        s1 = v4_add(s1, v4_mul(v4_load(m1 + i), v));
-        s2 = v4_add(s2, v4_mul(v4_load(m2 + i), v));
-        s3 = v4_add(s3, v4_mul(v4_load(m3 + i), v));
+    int nr_8 = nr - 8;
+    int rem = nc & 3;
+    int n4 = nc - rem;
+    int stride4 = 4*nc;
+    int stride8 = 8*nc;
+    mjtNum v0 = (rem >= 1) ? vec[n4+0] : 0;
+    mjtNum v1 = (rem >= 2) ? vec[n4+1] : 0;
+    mjtNum v2 = (rem == 3) ? vec[n4+2] : 0;
+    const mjtNum* mp[8];
+    mp[0] = m0;          mp[1] = m0 + nc;
+    mp[2] = m0 + 2*nc;   mp[3] = m0 + 3*nc;
+
+    // 8-row SIMD dot products to amortize vec loads, matching mju_dot reduction order
+    if (nr_8 >= 0) {
+      mp[4] = mp[0] + stride4; mp[5] = mp[1] + stride4;
+      mp[6] = mp[2] + stride4; mp[7] = mp[3] + stride4;
+      for (; r <= nr_8; r += 8) {
+        mulMatVecBlock(res + r, mp, vec, nc, rem, n4, v0, v1, v2, 8);
+        for (int j=0; j < 8; j++) {
+          mp[j] += stride8;
+        }
       }
-      mjtNum r0 = v4_sum(s0);
-      mjtNum r1 = v4_sum(s1);
-      mjtNum r2 = v4_sum(s2);
-      mjtNum r3 = v4_sum(s3);
-      int rem = nc - i;
-      if (rem == 3) {
-        mjtNum v0 = vec[i+0], v1 = vec[i+1], v2 = vec[i+2];
-        r0 += m0[i+0]*v0 + m0[i+1]*v1 + m0[i+2]*v2;
-        r1 += m1[i+0]*v0 + m1[i+1]*v1 + m1[i+2]*v2;
-        r2 += m2[i+0]*v0 + m2[i+1]*v1 + m2[i+2]*v2;
-        r3 += m3[i+0]*v0 + m3[i+1]*v1 + m3[i+2]*v2;
-      } else if (rem == 2) {
-        mjtNum v0 = vec[i+0], v1 = vec[i+1];
-        r0 += m0[i+0]*v0 + m0[i+1]*v1;
-        r1 += m1[i+0]*v0 + m1[i+1]*v1;
-        r2 += m2[i+0]*v0 + m2[i+1]*v1;
-        r3 += m3[i+0]*v0 + m3[i+1]*v1;
-      } else if (rem == 1) {
-        mjtNum v0 = vec[i];
-        r0 += m0[i]*v0;
-        r1 += m1[i]*v0;
-        r2 += m2[i]*v0;
-        r3 += m3[i]*v0;
-      }
-      res[r+0] = r0;
-      res[r+1] = r1;
-      res[r+2] = r2;
-      res[r+3] = r3;
+      m0 = mp[0];
+    }
+
+    // remaining 4-row block
+    if (r <= nr_4) {
+      mulMatVecBlock(res + r, mp, vec, nc, rem, n4, v0, v1, v2, 4);
+      r += 4;
+      m0 += stride4;
     }
   }
-  for (; r < nr; r++) {
-    res[r] = mju_dot(mat + r*nc, vec, nc);
+  for (; r < nr; r++, m0 += nc) {
+    res[r] = mju_dot(m0, vec, nc);
   }
+}
+
+
+// accumulate nact active rows into a compile-time nv4 (1..8) SIMD strip with overlapping last vec:
+//   rc:    output strip res + c (length off + 4)
+//   rows:  pointers to active source rows (nact entries; reads rows[k] + c)
+//   vals:  active scalar weights corresponding to rows (nact entries)
+//   nact:  number of active rows in this chunk
+//   c:     starting column offset of the strip within each row
+//   off:   column offset of the last 4-wide vector relative to c (may overlap 4*(nv4-2))
+//   first: 1 on the first chunk (zero-initialize accumulators), 0 to accumulate onto rc
+//   nv4:   compile-time number of 4-wide vectors in the strip (1..8)
+static inline void mulMatTVecStrip(mjtNum* rc, const mjtNum* const* rows, const mjtNum* vals,
+                                   unsigned nact, int c, int off, int first, int nv4) {
+  mjtNum4 a[8];
+  if (first) {
+    mjtNum4 z = v4_splat(0);
+    for (int j=0; j < nv4; j++) {
+      a[j] = z;
+    }
+  } else {
+    for (int j=0; j < nv4 - 1; j++) {
+      a[j] = v4_load(rc + 4*j);
+    }
+    a[nv4 - 1] = v4_load(rc + off);
+  }
+  for (unsigned k=0; k < nact; k++) {
+    const mjtNum* row = rows[k] + c;
+    mjtNum4 s = v4_splat(vals[k]);
+    for (int j=0; j < nv4 - 1; j++) {
+      a[j] = v4_add(a[j], v4_mul(v4_load(row + 4*j), s));
+    }
+    a[nv4 - 1] = v4_add(a[nv4 - 1], v4_mul(v4_load(row + off), s));
+  }
+  for (int j=0; j < nv4 - 1; j++) {
+    v4_store(rc + 4*j, a[j]);
+  }
+  v4_store(rc + off, a[nv4 - 1]);
 }
 
 
@@ -682,12 +778,13 @@ void mju_mulMatTVec(mjtNum* res, const mjtNum* mat, const mjtNum* vec, int nr, i
   const mjtNum* rows[128];
   mjtNum vals[128];
   int first = 1;
+  const mjtNum* row_ptr = mat;
   for (int r0=0; r0 < nr; ) {
-    int nact = 0;
-    for (; r0 < nr && nact < 128; r0++) {
+    unsigned nact = 0;
+    for (; r0 < nr && nact < 128; r0++, row_ptr += nc) {
       mjtNum v = vec[r0];
       if (v) {
-        rows[nact] = mat + r0*nc;
+        rows[nact] = row_ptr;
         vals[nact] = v;
         nact++;
       }
@@ -699,104 +796,62 @@ void mju_mulMatTVec(mjtNum* res, const mjtNum* mat, const mjtNum* vec, int nr, i
       break;
     }
 
-    int c = 0;
-    for (; c <= nc - 24; c += 24) {
-      mjtNum4 a0 = first ? v4_splat(0) : v4_load(res + c + 0);
-      mjtNum4 a1 = first ? v4_splat(0) : v4_load(res + c + 4);
-      mjtNum4 a2 = first ? v4_splat(0) : v4_load(res + c + 8);
-      mjtNum4 a3 = first ? v4_splat(0) : v4_load(res + c + 12);
-      mjtNum4 a4 = first ? v4_splat(0) : v4_load(res + c + 16);
-      mjtNum4 a5 = first ? v4_splat(0) : v4_load(res + c + 20);
-      for (int k=0; k < nact; k++) {
-        const mjtNum* row = rows[k] + c;
-        mjtNum4 s = v4_splat(vals[k]);
-        a0 = v4_add(a0, v4_mul(v4_load(row + 0), s));
-        a1 = v4_add(a1, v4_mul(v4_load(row + 4), s));
-        a2 = v4_add(a2, v4_mul(v4_load(row + 8), s));
-        a3 = v4_add(a3, v4_mul(v4_load(row + 12), s));
-        a4 = v4_add(a4, v4_mul(v4_load(row + 16), s));
-        a5 = v4_add(a5, v4_mul(v4_load(row + 20), s));
+    // process disjoint column strips up to 32 wide, overlapping the last 4-wide vector
+    if (nc >= 4) {
+      int c = 0;
+      while (c < nc) {
+        // pick 16 instead of 32 when 33..35 cols remain so the final strip stays >= 4 and disjoint
+        int rem = nc - c;
+        int step = (rem > 32) ? ((rem >= 36) ? 32 : 16) : rem;
+        int nv4 = (step + 3) >> 2;
+        int off = step - 4;
+        mjtNum* rc = res + c;
+        switch (nv4) {
+          case 8:  mulMatTVecStrip(rc, rows, vals, nact, c, off, first, 8); break;
+          case 7:  mulMatTVecStrip(rc, rows, vals, nact, c, off, first, 7); break;
+          case 6:  mulMatTVecStrip(rc, rows, vals, nact, c, off, first, 6); break;
+          case 5:  mulMatTVecStrip(rc, rows, vals, nact, c, off, first, 5); break;
+          case 4:  mulMatTVecStrip(rc, rows, vals, nact, c, off, first, 4); break;
+          case 3:  mulMatTVecStrip(rc, rows, vals, nact, c, off, first, 3); break;
+          case 2:  mulMatTVecStrip(rc, rows, vals, nact, c, off, first, 2); break;
+          default: mulMatTVecStrip(rc, rows, vals, nact, c, 0,   first, 1); break;
+        }
+        c += step;
       }
-      v4_store(res + c + 0, a0);
-      v4_store(res + c + 4, a1);
-      v4_store(res + c + 8, a2);
-      v4_store(res + c + 12, a3);
-      v4_store(res + c + 16, a4);
-      v4_store(res + c + 20, a5);
-    }
-    if (c <= nc - 16) {
-      mjtNum4 a0 = first ? v4_splat(0) : v4_load(res + c + 0);
-      mjtNum4 a1 = first ? v4_splat(0) : v4_load(res + c + 4);
-      mjtNum4 a2 = first ? v4_splat(0) : v4_load(res + c + 8);
-      mjtNum4 a3 = first ? v4_splat(0) : v4_load(res + c + 12);
-      for (int k=0; k < nact; k++) {
-        const mjtNum* row = rows[k] + c;
-        mjtNum4 s = v4_splat(vals[k]);
-        a0 = v4_add(a0, v4_mul(v4_load(row + 0), s));
-        a1 = v4_add(a1, v4_mul(v4_load(row + 4), s));
-        a2 = v4_add(a2, v4_mul(v4_load(row + 8), s));
-        a3 = v4_add(a3, v4_mul(v4_load(row + 12), s));
+    } else {
+      // narrow matrices (nc < 4)
+      if (nc == 3) {
+        mjtNum s0 = first ? 0 : res[0];
+        mjtNum s1 = first ? 0 : res[1];
+        mjtNum s2 = first ? 0 : res[2];
+        for (unsigned k=0; k < nact; k++) {
+          const mjtNum* row = rows[k];
+          mjtNum v = vals[k];
+          s0 += row[0]*v;
+          s1 += row[1]*v;
+          s2 += row[2]*v;
+        }
+        res[0] = s0;
+        res[1] = s1;
+        res[2] = s2;
+      } else if (nc == 2) {
+        mjtNum s0 = first ? 0 : res[0];
+        mjtNum s1 = first ? 0 : res[1];
+        for (unsigned k=0; k < nact; k++) {
+          const mjtNum* row = rows[k];
+          mjtNum v = vals[k];
+          s0 += row[0]*v;
+          s1 += row[1]*v;
+        }
+        res[0] = s0;
+        res[1] = s1;
+      } else {
+        mjtNum s0 = first ? 0 : res[0];
+        for (unsigned k=0; k < nact; k++) {
+          s0 += rows[k][0]*vals[k];
+        }
+        res[0] = s0;
       }
-      v4_store(res + c + 0, a0);
-      v4_store(res + c + 4, a1);
-      v4_store(res + c + 8, a2);
-      v4_store(res + c + 12, a3);
-      c += 16;
-    }
-    if (c <= nc - 8) {
-      mjtNum4 a0 = first ? v4_splat(0) : v4_load(res + c + 0);
-      mjtNum4 a1 = first ? v4_splat(0) : v4_load(res + c + 4);
-      for (int k=0; k < nact; k++) {
-        const mjtNum* row = rows[k] + c;
-        mjtNum4 s = v4_splat(vals[k]);
-        a0 = v4_add(a0, v4_mul(v4_load(row + 0), s));
-        a1 = v4_add(a1, v4_mul(v4_load(row + 4), s));
-      }
-      v4_store(res + c + 0, a0);
-      v4_store(res + c + 4, a1);
-      c += 8;
-    }
-    if (c <= nc - 4) {
-      mjtNum4 a0 = first ? v4_splat(0) : v4_load(res + c);
-      for (int k=0; k < nact; k++) {
-        mjtNum4 s = v4_splat(vals[k]);
-        a0 = v4_add(a0, v4_mul(v4_load(rows[k] + c), s));
-      }
-      v4_store(res + c, a0);
-      c += 4;
-    }
-    int rem = nc - c;
-    if (rem == 3) {
-      mjtNum s0 = first ? 0 : res[c+0];
-      mjtNum s1 = first ? 0 : res[c+1];
-      mjtNum s2 = first ? 0 : res[c+2];
-      for (int k=0; k < nact; k++) {
-        const mjtNum* row = rows[k] + c;
-        mjtNum v = vals[k];
-        s0 += row[0]*v;
-        s1 += row[1]*v;
-        s2 += row[2]*v;
-      }
-      res[c+0] = s0;
-      res[c+1] = s1;
-      res[c+2] = s2;
-    } else if (rem == 2) {
-      mjtNum s0 = first ? 0 : res[c+0];
-      mjtNum s1 = first ? 0 : res[c+1];
-      for (int k=0; k < nact; k++) {
-        const mjtNum* row = rows[k] + c;
-        mjtNum v = vals[k];
-        s0 += row[0]*v;
-        s1 += row[1]*v;
-      }
-      res[c+0] = s0;
-      res[c+1] = s1;
-    } else if (rem == 1) {
-      mjtNum s0 = first ? 0 : res[c];
-      for (int k=0; k < nact; k++) {
-        s0 += rows[k][c]*vals[k];
-      }
-      res[c] = s0;
     }
     first = 0;
   }
@@ -883,6 +938,97 @@ void mju_mulMatMatT(mjtNum* res, const mjtNum* mat1, const mjtNum* mat2,
 }
 
 
+// accumulate lower-triangle 4x8 and 4x4 register tiles for 4-row group g..g+3:
+//   res:       output matrix (nc x nc)
+//   nc:        matrix column count
+//   gb:        row group index (g = 4*gb)
+//   gr:        active source row pointers (ng entries)
+//   gs:        packed 4-tuples row[g..g+3]*dj for each active row (4*ng entries)
+//   ng:        number of active rows
+//   col_mask:  bitmask of active 4-column groups across gr[0..ng-1]
+//   flg_upper: if 0, clear strictly-upper entries written by the 4x4 diagonal block
+static inline void sqrMatTDTile4(mjtNum* restrict res, int nc, int gb,
+                                 const mjtNum* const* gr, const mjtNum* gs,
+                                 unsigned ng, uint64_t col_mask, int flg_upper) {
+  int g = gb << 2;
+  mjtNum* r0 = res + (g+0)*nc;
+  mjtNum* r1 = res + (g+1)*nc;
+  mjtNum* r2 = res + (g+2)*nc;
+  mjtNum* r3 = res + (g+3)*nc;
+
+  // lower-triangle column groups 0..gb; pair adjacent active groups into 4x8 tiles
+  uint64_t cm = col_mask & (~(uint64_t)0 >> (63 - gb));
+  while (cm) {
+    int cb = mju_ctz64(cm);
+    int c = cb << 2;
+    if ((cm >> cb) & 2) {
+      // 4x8 tile: scalar equivalent res[g+r, c+j] += (row[g+r]*dj) * row[c+j]
+      mjtNum4 a00 = v4_load(r0 + c + 0);
+      mjtNum4 a01 = v4_load(r0 + c + 4);
+      mjtNum4 a10 = v4_load(r1 + c + 0);
+      mjtNum4 a11 = v4_load(r1 + c + 4);
+      mjtNum4 a20 = v4_load(r2 + c + 0);
+      mjtNum4 a21 = v4_load(r2 + c + 4);
+      mjtNum4 a30 = v4_load(r3 + c + 0);
+      mjtNum4 a31 = v4_load(r3 + c + 4);
+      for (unsigned k=0; k < ng; k++) {
+        const mjtNum* rk = gr[k] + c;
+        mjtNum4 v0 = v4_load(rk + 0);
+        mjtNum4 v1 = v4_load(rk + 4);
+        mjtNum4 sv = v4_load(gs + 4*k);
+        mjtNum4 s0 = v4_shuffle(sv, 0, 0, 0, 0);
+        mjtNum4 s1 = v4_shuffle(sv, 1, 1, 1, 1);
+        mjtNum4 s2 = v4_shuffle(sv, 2, 2, 2, 2);
+        mjtNum4 s3 = v4_shuffle(sv, 3, 3, 3, 3);
+        a00 = v4_add(a00, v4_mul(v0, s0));
+        a01 = v4_add(a01, v4_mul(v1, s0));
+        a10 = v4_add(a10, v4_mul(v0, s1));
+        a11 = v4_add(a11, v4_mul(v1, s1));
+        a20 = v4_add(a20, v4_mul(v0, s2));
+        a21 = v4_add(a21, v4_mul(v1, s2));
+        a30 = v4_add(a30, v4_mul(v0, s3));
+        a31 = v4_add(a31, v4_mul(v1, s3));
+      }
+      v4_store(r0 + c + 0, a00);
+      v4_store(r0 + c + 4, a01);
+      v4_store(r1 + c + 0, a10);
+      v4_store(r1 + c + 4, a11);
+      v4_store(r2 + c + 0, a20);
+      v4_store(r2 + c + 4, a21);
+      v4_store(r3 + c + 0, a30);
+      v4_store(r3 + c + 4, a31);
+      cm &= ~((uint64_t)3 << cb);
+    } else {
+      // 4x4 tile
+      mjtNum4 a0 = v4_load(r0 + c);
+      mjtNum4 a1 = v4_load(r1 + c);
+      mjtNum4 a2 = v4_load(r2 + c);
+      mjtNum4 a3 = v4_load(r3 + c);
+      for (unsigned k=0; k < ng; k++) {
+        mjtNum4 v0 = v4_load(gr[k] + c);
+        mjtNum4 sv = v4_load(gs + 4*k);
+        a0 = v4_add(a0, v4_mul(v0, v4_shuffle(sv, 0, 0, 0, 0)));
+        a1 = v4_add(a1, v4_mul(v0, v4_shuffle(sv, 1, 1, 1, 1)));
+        a2 = v4_add(a2, v4_mul(v0, v4_shuffle(sv, 2, 2, 2, 2)));
+        a3 = v4_add(a3, v4_mul(v0, v4_shuffle(sv, 3, 3, 3, 3)));
+      }
+      v4_store(r0 + c, a0);
+      v4_store(r1 + c, a1);
+      v4_store(r2 + c, a2);
+      v4_store(r3 + c, a3);
+      cm &= cm - 1;
+    }
+  }
+
+  // clear strictly-upper entries written by the 4x4 diagonal block
+  if (!flg_upper) {
+    r0[g+1] = 0; r0[g+2] = 0; r0[g+3] = 0;
+    r1[g+2] = 0; r1[g+3] = 0;
+    r2[g+3] = 0;
+  }
+}
+
+
 // compute M'*diag*M (diag=NULL: compute M'*M), upper triangle optional
 void mju_sqrMatTD_impl(mjtNum* restrict res, const mjtNum* restrict mat,
                        const mjtNum* restrict diag, int nr, int nc, int flg_upper) {
@@ -890,29 +1036,49 @@ void mju_sqrMatTD_impl(mjtNum* restrict res, const mjtNum* restrict mat,
   mju_zero(res, nc*nc);
 
   // small/medium nc: collect active rows in chunks and compute lower triangle in 4x8/4x4 tiles
-  if (nc > 0 && nc <= 64) {
+  if (nc > 0 && nc <= 256) {
     const mjtNum* act_row[64];
     mjtNum act_dj[64];
-    uint64_t act_mask[64];
+    uint64_t act_gmask[64];
+    uint64_t group_rows[64];
+    int g_end = nc & ~3;
 
     int j = 0;
+    const mjtNum* mat_j = mat;
     while (j < nr) {
-      int nact = 0;
-      uint64_t touched = 0;
-      for (; j < nr && nact < 64; j++) {
+      unsigned nact = 0;
+      uint64_t touched_g = 0;
+      unsigned touched_t = 0;
+      uint64_t tail_rows[3] = {0, 0, 0};
+      for (; j < nr && nact < 64; j++, mat_j += nc) {
         mjtNum dj = diag ? diag[j] : 1;
         if (!dj) {
           continue;
         }
-        const mjtNum* mat_j = mat + j*nc;
-        uint64_t mask = rowNonzeroMask64(mat_j, nc);
-        if (!mask) {
+        unsigned tmask = 0;
+        uint64_t gmask = rowNonzeroGroupMask(&tmask, mat_j, nc);
+        if ((gmask | tmask) == 0) {
           continue;
         }
         act_row[nact] = mat_j;
         act_dj[nact] = dj;
-        act_mask[nact] = mask;
-        touched |= mask;
+        act_gmask[nact] = gmask;
+
+        // lazily record active row bit per touched 4-column group (avoids zeroing group_rows)
+        uint64_t rbit = (uint64_t)1 << nact;
+        for (uint64_t nt = gmask & ~touched_g; nt; nt &= nt - 1) {
+          group_rows[mju_ctz64(nt)] = rbit;
+        }
+        for (uint64_t ex = gmask & touched_g; ex; ex &= ex - 1) {
+          group_rows[mju_ctz64(ex)] |= rbit;
+        }
+        touched_g |= gmask;
+        touched_t |= tmask;
+        if (tmask) {
+          if (tmask & 1) tail_rows[0] |= rbit;
+          if (tmask & 2) tail_rows[1] |= rbit;
+          if (tmask & 4) tail_rows[2] |= rbit;
+        }
         nact++;
       }
 
@@ -921,134 +1087,61 @@ void mju_sqrMatTD_impl(mjtNum* restrict res, const mjtNum* restrict mat,
       }
 
       // process 4-row groups g..g+3 in 4x8 and 4x4 register tiles
-      int g = 0;
-      for (; g <= nc - 4; g += 4) {
-        uint64_t gmask = (uint64_t)0xFU << g;
-        if ((touched & gmask) == 0) {
-          continue;
-        }
+      for (uint64_t tg = touched_g; tg; tg &= tg - 1) {
+        int gb = mju_ctz64(tg);
+        int g = gb << 2;
 
+        // gather active rows and scaled 4-tuples row[g..g+3]*dj
         const mjtNum* gr[64];
-        mjtNum gs0[64], gs1[64], gs2[64], gs3[64];
-        int ng = 0;
+        mjtNum gs[64*4];
+        const mjtNum** grp = gr;
+        mjtNum* gsp = gs;
         uint64_t col_mask = 0;
-        for (int a=0; a < nact; a++) {
-          if (act_mask[a] & gmask) {
-            const mjtNum* row = act_row[a];
-            mjtNum dj = act_dj[a];
-            gr[ng] = row;
-            gs0[ng] = row[g+0] * dj;
-            gs1[ng] = row[g+1] * dj;
-            gs2[ng] = row[g+2] * dj;
-            gs3[ng] = row[g+3] * dj;
-            col_mask |= act_mask[a];
-            ng++;
-          }
+        for (uint64_t rows = group_rows[gb]; rows; rows &= rows - 1) {
+          unsigned a = (unsigned)mju_ctz64(rows);
+          const mjtNum* row = act_row[a];
+          *grp++ = row;
+          v4_store(gsp, v4_mul(v4_load(row + g), v4_splat(act_dj[a])));
+          gsp += 4;
+          col_mask |= act_gmask[a];
         }
+        unsigned ng = (unsigned)(grp - gr);
 
-        mjtNum* r0 = res + (g+0)*nc;
-        mjtNum* r1 = res + (g+1)*nc;
-        mjtNum* r2 = res + (g+2)*nc;
-        mjtNum* r3 = res + (g+3)*nc;
-
-        int c = 0;
-        while (c <= g) {
-          if (((col_mask >> c) & 0xFU) == 0) {
-            c += 4;
-            continue;
-          }
-          if (c <= g - 4 && ((col_mask >> (c+4)) & 0xFU)) {
-            mjtNum4 a00 = v4_load(r0 + c + 0);
-            mjtNum4 a01 = v4_load(r0 + c + 4);
-            mjtNum4 a10 = v4_load(r1 + c + 0);
-            mjtNum4 a11 = v4_load(r1 + c + 4);
-            mjtNum4 a20 = v4_load(r2 + c + 0);
-            mjtNum4 a21 = v4_load(r2 + c + 4);
-            mjtNum4 a30 = v4_load(r3 + c + 0);
-            mjtNum4 a31 = v4_load(r3 + c + 4);
-            for (int k=0; k < ng; k++) {
-              const mjtNum* rk = gr[k] + c;
-              mjtNum4 v0 = v4_load(rk + 0);
-              mjtNum4 v1 = v4_load(rk + 4);
-              mjtNum4 s0 = v4_splat(gs0[k]);
-              mjtNum4 s1 = v4_splat(gs1[k]);
-              mjtNum4 s2 = v4_splat(gs2[k]);
-              mjtNum4 s3 = v4_splat(gs3[k]);
-              a00 = v4_add(a00, v4_mul(v0, s0));
-              a01 = v4_add(a01, v4_mul(v1, s0));
-              a10 = v4_add(a10, v4_mul(v0, s1));
-              a11 = v4_add(a11, v4_mul(v1, s1));
-              a20 = v4_add(a20, v4_mul(v0, s2));
-              a21 = v4_add(a21, v4_mul(v1, s2));
-              a30 = v4_add(a30, v4_mul(v0, s3));
-              a31 = v4_add(a31, v4_mul(v1, s3));
-            }
-            v4_store(r0 + c + 0, a00);
-            v4_store(r0 + c + 4, a01);
-            v4_store(r1 + c + 0, a10);
-            v4_store(r1 + c + 4, a11);
-            v4_store(r2 + c + 0, a20);
-            v4_store(r2 + c + 4, a21);
-            v4_store(r3 + c + 0, a30);
-            v4_store(r3 + c + 4, a31);
-            c += 8;
-          } else {
-            mjtNum4 a0 = v4_load(r0 + c);
-            mjtNum4 a1 = v4_load(r1 + c);
-            mjtNum4 a2 = v4_load(r2 + c);
-            mjtNum4 a3 = v4_load(r3 + c);
-            for (int k=0; k < ng; k++) {
-              mjtNum4 v0 = v4_load(gr[k] + c);
-              a0 = v4_add(a0, v4_mul(v0, v4_splat(gs0[k])));
-              a1 = v4_add(a1, v4_mul(v0, v4_splat(gs1[k])));
-              a2 = v4_add(a2, v4_mul(v0, v4_splat(gs2[k])));
-              a3 = v4_add(a3, v4_mul(v0, v4_splat(gs3[k])));
-            }
-            v4_store(r0 + c, a0);
-            v4_store(r1 + c, a1);
-            v4_store(r2 + c, a2);
-            v4_store(r3 + c, a3);
-            c += 4;
-          }
-        }
-
-        // clear strictly-upper entries written by the 4x4 diagonal block
-        if (!flg_upper) {
-          r0[g+1] = 0; r0[g+2] = 0; r0[g+3] = 0;
-          r1[g+2] = 0; r1[g+3] = 0;
-          r2[g+3] = 0;
-        }
+        sqrMatTDTile4(res, nc, gb, gr, gs, ng, col_mask, flg_upper);
       }
 
       // process remaining 0..3 rows (use 8-col strips where possible to avoid latency stalls)
-      for (int i=g; i < nc; i++) {
-        if (((touched >> i) & 1) == 0) {
+      for (int t=0; t < nc - g_end; t++) {
+        if ((touched_t & (1u << t)) == 0) {
           continue;
         }
+        int i = g_end + t;
+
+        // gather active rows and scaled row[i]*dj
         const mjtNum* r_i[64];
         mjtNum s_i[64];
-        int ni = 0;
+        const mjtNum** rip = r_i;
+        mjtNum* sip = s_i;
         uint64_t col_mask = 0;
-        for (int a=0; a < nact; a++) {
-          if ((act_mask[a] >> i) & 1) {
-            r_i[ni] = act_row[a];
-            s_i[ni] = act_row[a][i] * act_dj[a];
-            col_mask |= act_mask[a];
-            ni++;
-          }
+        for (uint64_t rows = tail_rows[t]; rows; rows &= rows - 1) {
+          unsigned a = (unsigned)mju_ctz64(rows);
+          const mjtNum* row = act_row[a];
+          *rip++ = row;
+          *sip++ = row[i] * act_dj[a];
+          col_mask |= act_gmask[a];
         }
+        unsigned ni = (unsigned)(rip - r_i);
         mjtNum* res_i = res + i*nc;
-        int len = i + 1;
-        int c = 0;
-        while (c <= len - 4) {
-          if (((col_mask >> c) & 0xFU) == 0) {
-            c += 4;
-            continue;
-          }
-          if (c <= len - 8 && ((col_mask >> (c+4)) & 0xFU)) {
+
+        // 1x8 and 1x4 SIMD strips over full column groups
+        uint64_t cm = col_mask;
+        while (cm) {
+          int cb = mju_ctz64(cm);
+          int c = cb << 2;
+          if ((cm >> cb) & 2) {
             mjtNum4 a0 = v4_load(res_i + c + 0);
             mjtNum4 a1 = v4_load(res_i + c + 4);
-            for (int k=0; k < ni; k++) {
+            for (unsigned k=0; k < ni; k++) {
               const mjtNum* rk = r_i[k] + c;
               mjtNum4 sv = v4_splat(s_i[k]);
               a0 = v4_add(a0, v4_mul(v4_load(rk + 0), sv));
@@ -1056,23 +1149,25 @@ void mju_sqrMatTD_impl(mjtNum* restrict res, const mjtNum* restrict mat,
             }
             v4_store(res_i + c + 0, a0);
             v4_store(res_i + c + 4, a1);
-            c += 8;
+            cm &= ~((uint64_t)3 << cb);
           } else {
             mjtNum4 a0 = v4_load(res_i + c);
-            for (int k=0; k < ni; k++) {
+            for (unsigned k=0; k < ni; k++) {
               mjtNum4 sv = v4_splat(s_i[k]);
               a0 = v4_add(a0, v4_mul(v4_load(r_i[k] + c), sv));
             }
             v4_store(res_i + c, a0);
-            c += 4;
+            cm &= cm - 1;
           }
         }
-        for (; c < len; c++) {
-          mjtNum a0 = res_i[c];
-          for (int k=0; k < ni; k++) {
-            a0 += r_i[k][c] * s_i[k];
+
+        // remaining 1..3 lower-triangle scalar columns
+        for (int c=0; c <= t; c++) {
+          mjtNum a0 = res_i[g_end+c];
+          for (unsigned k=0; k < ni; k++) {
+            a0 += r_i[k][g_end+c] * s_i[k];
           }
-          res_i[c] = a0;
+          res_i[g_end+c] = a0;
         }
       }
     }

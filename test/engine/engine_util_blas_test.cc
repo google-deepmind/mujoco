@@ -511,7 +511,8 @@ TEST_F(EngineUtilBlasTest, MjuMulMatVecAndTVecExact) {
   std::uniform_real_distribution<mjtNum> dist(-2.0, 2.0);
   std::uniform_real_distribution<mjtNum> prob(0.0, 1.0);
 
-  for (int nc : {1, 2, 3, 4, 5, 7, 9, 16, 18, 24, 27, 31, 32, 49, 64, 67}) {
+  for (int nc : {1,  2,  3,  4,  5,  6,  7,  9,  16, 18, 24, 27,
+                 30, 31, 32, 33, 34, 35, 36, 48, 49, 64, 66, 67}) {
     for (int nr : {0, 1, 3, 4, 5, 17, 135, 300}) {
       std::vector<mjtNum> mat(nr * nc, 0);
       std::vector<mjtNum> x(nc, 0);
@@ -561,7 +562,8 @@ TEST_F(EngineUtilBlasTest, MjuSqrMatTDExact) {
   std::uniform_real_distribution<mjtNum> dist(-2.0, 2.0);
   std::uniform_real_distribution<mjtNum> prob(0.0, 1.0);
 
-  for (int nc : {1, 2, 3, 4, 5, 8, 9, 15, 18, 27, 49, 63, 64, 67}) {
+  for (int nc : {1,  2,  3,  4,  5,   8,   9,   15,  18,  27, 49,
+                 63, 64, 66, 67, 100, 128, 131, 255, 256, 257}) {
     for (int nr : {0, 1, 7, 135, 300}) {
       std::vector<mjtNum> mat(nr * nc, 0);
       std::vector<mjtNum> diag(nr, 0);

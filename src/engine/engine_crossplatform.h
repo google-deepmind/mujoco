@@ -18,9 +18,11 @@
 // IWYU pragma: begin_keep
 #if !defined(__cplusplus)
   #include <stddef.h>
+  #include <stdint.h>
   #include <stdlib.h>
 #else
   #include <cstddef>
+  #include <cstdint>
   #include <cstdlib>
 #endif
 // IWYU pragma: end_keep
@@ -138,6 +140,21 @@
   #define mj_atomic_store_bool(ptr, val) __atomic_store_n(ptr, val, __ATOMIC_RELEASE)
   #define mj_atomic_exchange_bool(ptr, val) __atomic_exchange_n(ptr, val, __ATOMIC_ACQ_REL)
 #endif
+
+// count trailing zeros in a nonzero 64-bit integer
+static inline int mju_ctz64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_ctzll(x);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+  unsigned long b = 0;
+  _BitScanForward64(&b, x);
+  return (int)b;
+#else
+  int b = 0;
+  while (!((x >> b) & 1ULL)) b++;
+  return b;
+#endif
+}
 
 #ifdef __cplusplus
 extern "C" {

@@ -21,6 +21,7 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjtype.h>
+#include "engine/engine_crossplatform.h"  // IWYU pragma: export
 #include "engine/engine_simd.h"
 
 #ifdef __cplusplus
@@ -208,18 +209,6 @@ int mju_popcount64(uint64_t x) {
   x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
   x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
   return (int)((x * 0x0101010101010101ULL) >> 56);
-#endif
-}
-
-// count trailing zeros in 64-bit integer
-static inline
-int mju_ctz64(uint64_t x) {
-#if defined(__GNUC__) || defined(__clang__)
-  return __builtin_ctzll(x);
-#else
-  int b = 0;
-  while (!((x >> b) & 1ULL)) b++;
-  return b;
 #endif
 }
 
