@@ -21,7 +21,7 @@
 
   <visual>
     <map force="0.1" zfar="30"/>
-    <rgba haze="0.15 0.25 0.35 1"/>
+    <rgba haze=".12 .16 .20 1"/>
     <quality shadowsize="4096"/>
     <global offwidth="800" offheight="800"/>
   </visual>
@@ -31,8 +31,6 @@
   </default>
 
   <worldbody>
-    <light directional="false" diffuse=".2 .2 .2" specular="0 0 0" pos="0 0 5" dir="0 0 -1"/>
-
     <flexcomp name="f1" type="direct" rgba=".8 .2 .2 1" radius="0.01" dim="2" pos="0 0 2"
               mass="1"
          point="0 0 0
