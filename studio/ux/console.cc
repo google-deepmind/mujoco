@@ -33,6 +33,7 @@
 #include <mujoco/mujoco.h>
 #include "studio/ux/clipboard.h"
 #include "studio/ux/imgui_widgets.h"
+#include "studio/ux/theme.h"
 
 namespace mujoco::studio {
 namespace {
@@ -73,18 +74,6 @@ std::string_view LevelPrefix(mjtLogLevel level) {
       return "DEBUG: ";
   }
   return "DEBUG: ";  // Levels out of range, which Python can pass.
-}
-
-// Returns the text color for console lines and counts at the given level.
-ImVec4 ConsoleTextColor(mjtLogLevel level) {
-  const bool is_dark = ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x < 0.5f;
-  if (level >= mjLOG_ERROR) {
-    return is_dark ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : ImVec4(0.8f, 0.1f, 0.1f, 1.0f);
-  }
-  if (level == mjLOG_WARNING) {
-    return is_dark ? ImVec4(1.0f, 0.8f, 0.2f, 1.0f) : ImVec4(0.7f, 0.45f, 0.0f, 1.0f);
-  }
-  return ImGui::GetStyleColorVec4(ImGuiCol_Text);
 }
 
 }  // namespace
@@ -304,8 +293,8 @@ void Console::WindowGui() {
 
       const bool do_scroll = auto_scroll_ && scroll_to_bottom_ && num_lines > 0;
       scroll_to_bottom_ = false;
-      const ImVec4 warning_color = ConsoleTextColor(mjLOG_WARNING);
-      const ImVec4 error_color = ConsoleTextColor(mjLOG_ERROR);
+      const ImVec4 warning_color = LogLevelColor(mjLOG_WARNING);
+      const ImVec4 error_color = LogLevelColor(mjLOG_ERROR);
       const ImVec4 line_num_color = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
 
       ImGuiListClipper clipper;
@@ -361,9 +350,9 @@ void Console::StatusGui(bool* show_console) {
   // The status bar owns the frame padding (see StatusBarGui).
   ScopedStyle style;
   if (counts.errors > 0) {
-    style.Color(ImGuiCol_Text, ConsoleTextColor(mjLOG_ERROR));
+    style.Color(ImGuiCol_Text, LogLevelColor(mjLOG_ERROR));
   } else if (counts.warnings > 0) {
-    style.Color(ImGuiCol_Text, ConsoleTextColor(mjLOG_WARNING));
+    style.Color(ImGuiCol_Text, LogLevelColor(mjLOG_WARNING));
   }
 
   if (show_console && *show_console) {

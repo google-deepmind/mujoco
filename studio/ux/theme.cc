@@ -19,6 +19,7 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>  // ImTrunc
+#include <mujoco/mujoco.h>
 
 namespace mujoco::studio {
 
@@ -274,4 +275,18 @@ std::optional<GuiTheme> ParseTheme(std::string_view key) {
   return std::nullopt;
 }
 
+ImVec4 LogLevelColor(mjtLogLevel level) {
+  const bool is_dark = ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x < 0.5f;
+  switch (level) {
+    case mjLOG_DEBUG:
+      return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+    case mjLOG_WARNING:
+      return is_dark ? ImVec4(1.0f, 0.8f, 0.2f, 1.0f) : ImVec4(0.7f, 0.45f, 0.0f, 1.0f);
+    case mjLOG_ERROR:
+      return is_dark ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : ImVec4(0.8f, 0.1f, 0.1f, 1.0f);
+    case mjLOG_INFO:
+    default:
+      return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+  }
+}
 }  // namespace mujoco::studio

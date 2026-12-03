@@ -23,6 +23,7 @@
 #include <string_view>
 
 #include <imgui.h>
+#include <mujoco/mujoco.h>
 
 namespace mujoco::studio {
 
@@ -46,6 +47,11 @@ const char* ThemeKey(GuiTheme theme);
 // Parses a lowercase theme key, or std::nullopt if unrecognized.
 std::optional<GuiTheme> ParseTheme(std::string_view key);
 
+// Returns the themed text color for a MuJoCo log level. Debug and info read
+// directly from the active ImGui style (ImGuiCol_TextDisabled / ImGuiCol_Text);
+// warnings and errors adapt to the active theme's window background luminance
+// because Dear ImGui has no dedicated warning or error color slot.
+ImVec4 LogLevelColor(mjtLogLevel level);
 }  // namespace mujoco::studio
 
 #endif  // MUJOCO_STUDIO_UX_THEME_H_
