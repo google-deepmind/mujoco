@@ -1027,9 +1027,31 @@ void mju_camPixelRay(mjtNum origin[3], mjtNum direction[3],
 
 // evaluate the deformation gradient at p using the nodal dof values
 void mju_defGradient(mjtNum res[9], const mjtNum p[3], const mjtNum* dof, int order) {
+  mju_zero(res, 9);
+  if (order == 1) {
+    mjtNum p0[2] = {1 - p[0], p[0]};
+    mjtNum p1[2] = {1 - p[1], p[1]};
+    mjtNum p2[2] = {1 - p[2], p[2]};
+    const mjtNum dp[2] = {-1, 1};
+    int idx = 0;
+    for (int i=0; i < 2; i++) {
+      for (int j=0; j < 2; j++) {
+        for (int k=0; k < 2; k++) {
+          mjtNum g0 = dp[i] * p1[j] * p2[k];
+          mjtNum g1 = p0[i] * dp[j] * p2[k];
+          mjtNum g2 = p0[i] * p1[j] * dp[k];
+          const mjtNum* x = dof + 3*idx;
+          res[0] += x[0] * g0;  res[1] += x[0] * g1;  res[2] += x[0] * g2;
+          res[3] += x[1] * g0;  res[4] += x[1] * g1;  res[5] += x[1] * g2;
+          res[6] += x[2] * g0;  res[7] += x[2] * g1;  res[8] += x[2] * g2;
+          idx++;
+        }
+      }
+    }
+    return;
+  }
   int idx = 0;
   mjtNum gradient[3];
-  mju_zero(res, 9);
   for (int i = 0; i <= order; i++) {
     for (int j = 0; j <= order; j++) {
       for (int k = 0; k <= order; k++) {
@@ -1384,20 +1406,8 @@ void mju_flexGatherFaceState(int order, int cx, int cy, int cz,
     if (xpos0_g && order > 0) {
       mjtNum d0 = xpos0_g[3*gidx1 + na0] - xpos0_g[3*gidx0 + na0];
       mjtNum d1 = xpos0_g[3*gidx1 + na1] - xpos0_g[3*gidx0 + na1];
-      mjtNum t1[3] = {0, 0, 0};
-      mjtNum t2[3] = {0, 0, 0};
-      int idx = 0;
-      for (int l0 = 0; l0 <= order; l0++) {
-        for (int l1 = 0; l1 <= order; l1++) {
-          mjtNum grad0 = dphi(0.5, l0, order) * phi(0.5, l1, order);
-          mjtNum grad1 = phi(0.5, l0, order) * dphi(0.5, l1, order);
-          for (int d = 0; d < 3; d++) {
-            t1[d] += xpos_f[3*idx + d] * grad0;
-            t2[d] += xpos_f[3*idx + d] * grad1;
-          }
-          idx++;
-        }
-      }
+      mjtNum t1[3], t2[3];
+      mju_flexFaceCenterTangents(t1, t2, xpos_f, order);
       if (d0 > mjMINVAL) mju_scl3(t1, t1, 1 / d0);
       if (d1 > mjMINVAL) mju_scl3(t2, t2, 1 / d1);
       mjtNum normal[3];

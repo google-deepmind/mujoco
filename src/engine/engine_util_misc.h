@@ -214,6 +214,44 @@ static inline void mju_flexCellLocal(int ijk[3], mjtNum local[3], const mjtNum c
   ijk[1] = cj;
   ijk[2] = ck;
 }
+
+// evaluate 2D face tangent vectors (t1, t2) at face center (0.5, 0.5)
+static inline void mju_flexFaceCenterTangents(mjtNum t1[3], mjtNum t2[3],
+                                              const mjtNum* xpos_f, int order) {
+  if (order == 1) {
+    for (int c=0; c < 3; c++) {
+      t1[c] = ((-0.5*xpos_f[0+c] - 0.5*xpos_f[3+c]) +
+               0.5*xpos_f[6+c]) + 0.5*xpos_f[9+c];
+      t2[c] = ((-0.5*xpos_f[0+c] + 0.5*xpos_f[3+c]) -
+               0.5*xpos_f[6+c]) + 0.5*xpos_f[9+c];
+    }
+    return;
+  }
+  t1[0] = t1[1] = t1[2] = 0;
+  t2[0] = t2[1] = t2[2] = 0;
+  int idx = 0;
+  for (int l0=0; l0 <= order; l0++) {
+    for (int l1=0; l1 <= order; l1++) {
+      mjtNum grad0 = mju_flexDphi(0.5, l0, order) * mju_flexPhi(0.5, l1, order);
+      mjtNum grad1 = mju_flexPhi(0.5, l0, order) * mju_flexDphi(0.5, l1, order);
+      for (int c=0; c < 3; c++) {
+        t1[c] += xpos_f[3*idx+c] * grad0;
+        t2[c] += xpos_f[3*idx+c] * grad1;
+      }
+      idx++;
+    }
+  }
+}
+
+// return 1 if the 3 translational cdof axes starting at dof da form the 3x3 identity matrix
+static inline int mju_cdofSlideIsEye(const mjtNum* cdof, int da) {
+  const mjtNum* c0 = cdof + 6*(da+0) + 3;
+  const mjtNum* c1 = cdof + 6*(da+1) + 3;
+  const mjtNum* c2 = cdof + 6*(da+2) + 3;
+  return c0[0] == 1 && c0[1] == 0 && c0[2] == 0 &&
+         c1[0] == 0 && c1[1] == 1 && c1[2] == 0 &&
+         c2[0] == 0 && c2[1] == 0 && c2[2] == 1;
+}
 // ----------------------------- Base64 ------------------------------------------------------------
 
 // encode data as Base64 into buf (including padding and null char)

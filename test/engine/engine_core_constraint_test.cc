@@ -3560,5 +3560,111 @@ TEST_F(CoreConstraintTest, FlexContactDiagApproxSkipAndStep2) {
   }
 }
 
+// Verify mjEQ_FLEXSTRAIN fast path (distinct simple 3-DOF slider bodies, both
+// identity and rotated slide frames, 3D volume and 2D shell) matches the
+// general cell_pos_and_jac / cell_strain_jacobian path in sparse and dense
+// mode.
+TEST_F(CoreConstraintTest, FlexStrainFastPathMatchesGeneral) {
+  static constexpr const char* kXmls[] = {
+      // 3D trilinear volume, identity node frames (all_eye == 1)
+      R"(
+      <mujoco>
+        <option jacobian="sparse"/>
+        <worldbody>
+          <flexcomp name="vol_eye" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
+                    dim="3" dof="trilinear" mass="1">
+            <edge equality="strain" solref="0.001 1"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+      // 3D trilinear volume, rotated node frames (all_eye == 0)
+      R"(
+      <mujoco>
+        <option jacobian="sparse"/>
+        <worldbody>
+          <flexcomp name="vol_rot" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
+                    euler="90 30 0" dim="3" dof="trilinear" mass="1">
+            <edge equality="strain" solref="0.001 1"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+      // 2D trilinear shell, rotated node frames (order == 1 face tangents)
+      R"(
+      <mujoco>
+        <option jacobian="sparse"/>
+        <worldbody>
+          <flexcomp name="shell_rot" type="grid" count="2 2 2"
+                    spacing="0.1 0.1 0.1" euler="45 90 0" dim="3"
+                    dof="trilinear" mass="1">
+            <edge equality="strain" solref="0.001 1"/>
+            <elasticity young="1e3" poisson="0.25" elastic2d="bend"
+                        thickness="0.02"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+  };
+
+  for (const char* xml : kXmls) {
+    for (int jac : {mjJAC_SPARSE, mjJAC_DENSE}) {
+      std::array<char, 1024> error;
+      MjModelPtr m_fast = LoadModelFromString(xml, error.data(), error.size());
+      ASSERT_THAT(m_fast.get(), NotNull()) << error.data();
+      MjModelPtr m_gen = LoadModelFromString(xml, error.data(), error.size());
+      ASSERT_THAT(m_gen.get(), NotNull()) << error.data();
+
+      m_fast->opt.jacobian = jac;
+      m_gen->opt.jacobian = jac;
+      for (int b = 1; b < m_gen->nbody; b++) {
+        m_gen->body_simple[b] = 0;
+      }
+
+      MjDataPtr d_fast = MakeData(m_fast);
+      MjDataPtr d_gen = MakeData(m_gen);
+      for (int i = 0; i < m_fast->nq; i++) {
+        mjtNum delta = 0.01 * (mju_Halton(i + 1, 2) - 0.5);
+        d_fast->qpos[i] += delta;
+        d_gen->qpos[i] += delta;
+      }
+
+      mj_forward(m_fast.get(), d_fast.get());
+      mj_forward(m_gen.get(), d_gen.get());
+      ASSERT_GT(d_fast->nefc, 0);
+      ASSERT_EQ(d_fast->nefc, d_gen->nefc);
+
+      int nv = m_fast->nv;
+      int nefc = d_fast->nefc;
+      for (int r = 0; r < nefc; r++) {
+        EXPECT_NEAR(d_fast->efc_pos[r], d_gen->efc_pos[r], MjTol(1e-13, 1e-6))
+            << "row " << r;
+      }
+
+      // Compare full Jacobian matrix (reconstructed from sparse or dense).
+      std::vector<mjtNum> J_fast(nefc * nv, 0), J_gen(nefc * nv, 0);
+      if (jac == mjJAC_SPARSE) {
+        for (int r = 0; r < nefc; r++) {
+          EXPECT_EQ(d_fast->efc_J_rownnz[r], d_gen->efc_J_rownnz[r]);
+          for (int k = 0; k < d_fast->efc_J_rownnz[r]; k++) {
+            int adr = d_fast->efc_J_rowadr[r] + k;
+            J_fast[r * nv + d_fast->efc_J_colind[adr]] = d_fast->efc_J[adr];
+          }
+          for (int k = 0; k < d_gen->efc_J_rownnz[r]; k++) {
+            int adr = d_gen->efc_J_rowadr[r] + k;
+            J_gen[r * nv + d_gen->efc_J_colind[adr]] = d_gen->efc_J[adr];
+          }
+        }
+      } else {
+        mju_copy(J_fast.data(), d_fast->efc_J, nefc * nv);
+        mju_copy(J_gen.data(), d_gen->efc_J, nefc * nv);
+      }
+      for (int i = 0; i < nefc * nv; i++) {
+        EXPECT_NEAR(J_fast[i], J_gen[i], MjTol(1e-13, 1e-6)) << "idx " << i;
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

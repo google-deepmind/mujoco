@@ -893,21 +893,10 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
         int na1 = (normal_axis + 2) % 3;
 
         // compute corotational rotation from 2D deformation gradient at face center
-        mjtNum d0 = refpos_e[3*(npe - 1) + na0] - refpos_e[na0];
-        mjtNum d1 = refpos_e[3*(npe - 1) + na1] - refpos_e[na1];
-        mjtNum t1[3] = {0, 0, 0}, t2[3] = {0, 0, 0};
-        int idx = 0;
-        for (int l0 = 0; l0 <= order; l0++) {
-          for (int l1 = 0; l1 <= order; l1++) {
-            mjtNum grad0 = mju_flexDphi(0.5, l0, order) * mju_flexPhi(0.5, l1, order);
-            mjtNum grad1 = mju_flexPhi(0.5, l0, order) * mju_flexDphi(0.5, l1, order);
-            for (int c = 0; c < 3; c++) {
-              t1[c] += xpos_e[3*idx + c] * grad0;
-              t2[c] += xpos_e[3*idx + c] * grad1;
-            }
-            idx++;
-          }
-        }
+        mjtNum d0 = refpos_e[3*(npe-1)+na0] - refpos_e[na0];
+        mjtNum d1 = refpos_e[3*(npe-1)+na1] - refpos_e[na1];
+        mjtNum t1[3], t2[3];
+        mju_flexFaceCenterTangents(t1, t2, xpos_e, order);
         if (d0 > mjMINVAL) mju_scl3(t1, t1, 1 / d0);
         if (d1 > mjMINVAL) mju_scl3(t2, t2, 1 / d1);
         mjtNum normal[3];
@@ -943,15 +932,63 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
         mju_negQuat(elem_quat, elem_quat);
       }
 
-      // build per-element sparse chain and node Jacobians
-      int* elem_chain = mjSTACKALLOC(d, nv, int);
-      int elem_nnz = 0;
-      mjtNum* elem_node_jac = cell_pos_and_jac(m, d, f, npe, gindices, nv, xpos_e, elem_chain,
-                                               &elem_nnz);
+      // check fast path: all element nodes sit on distinct simple 3-DOF slider bodies
+      // (body_simple == 2 => J_n is 3x3 cdof[3..5] at body_dofadr[b]+0..2, zero cross product)
+      int all_simple = 1, all_eye = 1;
+      int node_da[125], order_idx[125], node_slot[125];
+      for (int n=0; n < npe; n++) {
+        int b = m->body_weldid[bodyid[gindices[n]]];
+        if (m->body_simple[b] != 2 || m->body_dofnum[b] != 3) {
+          all_simple = 0;
+          break;
+        }
+        node_da[n] = m->body_dofadr[b];
+        order_idx[n] = n;
+      }
+      if (all_simple) {
+        for (int k=1; k < npe; k++) {
+          int key = order_idx[k], kd = node_da[key], j = k - 1;
+          while (j >= 0 && node_da[order_idx[j]] > kd) {
+            order_idx[j+1] = order_idx[j];
+            j--;
+          }
+          order_idx[j+1] = key;
+        }
+        for (int k=1; k < npe; k++) {
+          if (node_da[order_idx[k]] == node_da[order_idx[k-1]]) {
+            all_simple = 0;
+            break;
+          }
+        }
+      }
 
+      // build per-element sparse chain and node Jacobians
+      int elem_nnz = 0;
+      int* elem_chain = NULL;
+      mjtNum* elem_node_jac = NULL;
+      mjtNum* dSdx_local = NULL;
+      if (all_simple) {
+        elem_nnz = 3 * npe;
+        elem_chain = mjSTACKALLOC(d, elem_nnz, int);
+        for (int k=0; k < npe; k++) {
+          int n = order_idx[k];
+          int da = node_da[n];
+          node_slot[n] = 3*k;
+          elem_chain[3*k+0] = da+0;
+          elem_chain[3*k+1] = da+1;
+          elem_chain[3*k+2] = da+2;
+          if (all_eye && !mju_cdofSlideIsEye(d->cdof, da)) {
+            all_eye = 0;
+          }
+        }
+      } else {
+        elem_chain = mjSTACKALLOC(d, nv, int);
+        elem_node_jac = cell_pos_and_jac(m, d, f, npe, gindices, nv, xpos_e, elem_chain,
+                                         &elem_nnz);
+        dSdx_local = mjSTACKALLOC(d, 3*npe, mjtNum);
+      }
 
       mjtNum* strain_jac = mjSTACKALLOC(d, elem_nnz, mjtNum);
-      mjtNum* dSdx_local = mjSTACKALLOC(d, 3*npe, mjtNum);
 
       // for dense mode: allocate and zero a dense Jacobian buffer once
       mjtNum* dense_jac = NULL;
@@ -997,13 +1034,28 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
         }
         cpos[0] = residual;
 
-        // rotate eigenvector to world frame for Jacobian
-        for (int n = 0; n < npe; n++) {
-          mju_rotVecQuat(dSdx_local + 3*n, eigvec + 3*n, elem_quat_inv);
+        // rotate eigenvector to world frame and contract with node Jacobians
+        if (all_simple) {
+          if (all_eye) {
+            for (int n=0; n < npe; n++) {
+              mju_rotVecQuat(strain_jac + node_slot[n], eigvec + 3*n, elem_quat_inv);
+            }
+          } else {
+            for (int n=0; n < npe; n++) {
+              mjtNum v[3];
+              mju_rotVecQuat(v, eigvec + 3*n, elem_quat_inv);
+              int da = node_da[n], s = node_slot[n];
+              strain_jac[s+0] = mju_dot3(v, d->cdof + 6*(da+0) + 3);
+              strain_jac[s+1] = mju_dot3(v, d->cdof + 6*(da+1) + 3);
+              strain_jac[s+2] = mju_dot3(v, d->cdof + 6*(da+2) + 3);
+            }
+          }
+        } else {
+          for (int n=0; n < npe; n++) {
+            mju_rotVecQuat(dSdx_local + 3*n, eigvec + 3*n, elem_quat_inv);
+          }
+          cell_strain_jacobian(npe, elem_nnz, dSdx_local, elem_node_jac, strain_jac);
         }
-
-        // contract with elem_node_jac to get sparse Jacobian
-        cell_strain_jacobian(npe, elem_nnz, dSdx_local, elem_node_jac, strain_jac);
 
         if (issparse) {
           mj_addConstraint(m, d, strain_jac, cpos, 0, 0, 1, mjCNSTR_EQUALITY, i,
