@@ -4842,69 +4842,148 @@ static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[
 
 
 // add scl * val' * val (lower triangle) into sparse symmetric matrix H
-static void primalAddRowOuterSparse(mjtNum* restrict H, const int* restrict H_rowadr,
-                                    const int* restrict H_colind, int nnz,
-                                    const int* restrict cols, const mjtNum* restrict val,
+static void primalAddRowOuterSparse(mjtNum* restrict H, const int* restrict H_rownnz,
+                                    const int* restrict H_rowadr, const int* restrict H_colind,
+                                    int nnz, const int* restrict cols, const mjtNum* restrict val,
                                     mjtNum scl) {
   for (int a=0; a < nnz; a++) {
     mjtNum va = scl * val[a];
     if (!va) {
       continue;
     }
-    int r = cols[a];
-    int adr = H_rowadr[r];
+    int r = cols[a], adr = H_rowadr[r], hnnz = H_rownnz[r];
     const int* restrict hcol = H_colind + adr;
     mjtNum* restrict hval = H + adr;
-    int k = 0;
-    for (int b=0; b <= a; b++) {
+    mjtNum4 vva = v4_splat(va);
+    int k = 0, b = 0;
+    while (b <= a) {
+      // suffix pigeonhole: H is lower-triangular with full diagonal (hcol[hnnz-1] == cols[a]),
+      // so hcol[hnnz-1-(a-b)] == cols[b] implies cols[b..a] is a contiguous suffix of hcol
+      int suf = hnnz - 1 - (a - b);
+      if (hcol[suf] == cols[b]) {
+        mjtNum* restrict dst = hval + suf;
+        for (; b+4 <= a+1; b += 4, dst += 4) {
+          v4_store(dst, v4_add(v4_load(dst), v4_mul(vva, v4_load(val+b))));
+        }
+        for (; b <= a; b++, dst++) {
+          *dst += va * val[b];
+        }
+        break;
+      }
+
+      // advance k in hcol to match cols[b]
       int cb = cols[b];
       while (hcol[k] < cb) {
         k++;
       }
-      hval[k] += va * val[b];
+
+      // 4-wide pigeonhole: hcol[k]==cols[b] and hcol[k+3]==cols[b+3] => 4 contiguous matches
+      if (b+3 <= a && hcol[k+3] == cols[b+3]) {
+        do {
+          v4_store(hval+k, v4_add(v4_load(hval+k), v4_mul(vva, v4_load(val+b))));
+          b += 4;
+          k += 4;
+        } while (b+3 <= a && hcol[k] == cols[b] && hcol[k+3] == cols[b+3]);
+      } else {
+        hval[k] += va * val[b];
+        b++;
+        k++;
+      }
+    }
+  }
+}
+
+
+// 4-wide dot product of column block b..b+3 of LTJ (nrow x nnz) with splatted vla[0..nrow-1]
+// scalar equivalent: sum_{c=0}^{nrow-1} la[c] * LTJ[c*nnz+b+lane]
+static mjALWAYS_INLINE mjtNum4 primalConeDot4(const mjtNum4* vla, const mjtNum* restrict LTJ,
+                                              int nrow, int nnz, int b) {
+  mjtNum4 vs = v4_mul(vla[0], v4_load(LTJ+b));
+  for (int c=1; c < nrow; c++) {
+    vs = v4_add(vs, v4_mul(vla[c], v4_load(LTJ+c*nnz+b)));
+  }
+  return vs;
+}
+
+
+// scalar dot product of column b of LTJ (nrow x nnz) with la[0..nrow-1]
+static mjALWAYS_INLINE mjtNum primalConeDot1(const mjtNum* la, const mjtNum* restrict LTJ,
+                                             int nrow, int nnz, int b) {
+  mjtNum s = la[0]*LTJ[b];
+  for (int c=1; c < nrow; c++) {
+    s += la[c]*LTJ[c*nnz+b];
+  }
+  return s;
+}
+
+
+// add LTJ' * LTJ (nrow x nnz, nrow in 1..5, lower triangle) into sparse symmetric H
+static mjALWAYS_INLINE void primalAddConeOuterSparseN(
+    mjtNum* restrict H, const int* restrict H_rownnz, const int* restrict H_rowadr,
+    const int* restrict H_colind, int nnz, const int* restrict cols,
+    const mjtNum* restrict LTJ, int nrow) {
+  for (int a=0; a < nnz; a++) {
+    int r = cols[a], adr = H_rowadr[r], hnnz = H_rownnz[r];
+    const int* restrict hcol = H_colind + adr;
+    mjtNum* restrict hval = H + adr;
+    mjtNum la[5];
+    mjtNum4 vla[5];
+    for (int c=0; c < nrow; c++) {
+      la[c] = LTJ[c*nnz+a];
+      vla[c] = v4_splat(la[c]);
+    }
+    int k = 0, b = 0;
+    while (b <= a) {
+      // suffix pigeonhole: if hcol[hnnz-1-(a-b)] == cols[b], cols[b..a] is contiguous suffix
+      int suf = hnnz - 1 - (a - b);
+      if (hcol[suf] == cols[b]) {
+        mjtNum* restrict dst = hval + suf;
+        for (; b+4 <= a+1; b += 4, dst += 4) {
+          v4_store(dst, v4_add(v4_load(dst), primalConeDot4(vla, LTJ, nrow, nnz, b)));
+        }
+        for (; b <= a; b++, dst++) {
+          *dst += primalConeDot1(la, LTJ, nrow, nnz, b);
+        }
+        break;
+      }
+
+      // advance k in hcol to match cols[b]
+      int cb = cols[b];
+      while (hcol[k] < cb) {
+        k++;
+      }
+
+      // 4-wide pigeonhole: hcol[k]==cols[b] and hcol[k+3]==cols[b+3] => 4 contiguous matches
+      if (b+3 <= a && hcol[k+3] == cols[b+3]) {
+        do {
+          v4_store(hval+k, v4_add(v4_load(hval+k), primalConeDot4(vla, LTJ, nrow, nnz, b)));
+          b += 4;
+          k += 4;
+        } while (b+3 <= a && hcol[k] == cols[b] && hcol[k+3] == cols[b+3]);
+      } else {
+        hval[k] += primalConeDot1(la, LTJ, nrow, nnz, b);
+        b++;
+        k++;
+      }
     }
   }
 }
 
 
 // add LTJ' * LTJ (nrow x nnz, lower triangle) into sparse symmetric matrix H
-static void primalAddConeOuterSparse(mjtNum* restrict H, const int* restrict H_rowadr,
-                                     const int* restrict H_colind, int nrow, int nnz,
-                                     const int* restrict cols, const mjtNum* restrict LTJ) {
-  for (int a=0; a < nnz; a++) {
-    int r = cols[a];
-    int adr = H_rowadr[r];
-    const int* restrict hcol = H_colind + adr;
-    mjtNum* restrict hval = H + adr;
-    int k = 0;
-    if (nrow == 2) {
-      mjtNum la0 = LTJ[a], la1 = LTJ[nnz+a];
-      const mjtNum* restrict l0 = LTJ;
-      const mjtNum* restrict l1 = LTJ + nnz;
-      for (int b=0; b <= a; b++) {
-        int cb = cols[b];
-        while (hcol[k] < cb) {
-          k++;
-        }
-        hval[k] += la0*l0[b] + la1*l1[b];
-      }
-    } else {
-      mjtNum la[5];
-      for (int c=0; c < nrow; c++) {
-        la[c] = LTJ[c*nnz+a];
-      }
-      for (int b=0; b <= a; b++) {
-        int cb = cols[b];
-        while (hcol[k] < cb) {
-          k++;
-        }
-        mjtNum s = 0;
-        for (int c=0; c < nrow; c++) {
-          s += la[c] * LTJ[c*nnz+b];
-        }
-        hval[k] += s;
-      }
-    }
+static void primalAddConeOuterSparse(mjtNum* restrict H, const int* restrict H_rownnz,
+                                     const int* restrict H_rowadr, const int* restrict H_colind,
+                                     int nrow, int nnz, const int* restrict cols,
+                                     const mjtNum* restrict LTJ) {
+  // specialize compile-time nrow for condim = 3, 6, 4 elliptic cones
+  if (nrow == 2) {
+    primalAddConeOuterSparseN(H, H_rownnz, H_rowadr, H_colind, nnz, cols, LTJ, 2);
+  } else if (nrow == 5) {
+    primalAddConeOuterSparseN(H, H_rownnz, H_rowadr, H_colind, nnz, cols, LTJ, 5);
+  } else if (nrow == 3) {
+    primalAddConeOuterSparseN(H, H_rownnz, H_rowadr, H_colind, nnz, cols, LTJ, 3);
+  } else {
+    primalAddConeOuterSparseN(H, H_rownnz, H_rowadr, H_colind, nnz, cols, LTJ, nrow);
   }
 }
 
@@ -4924,32 +5003,45 @@ static void primalAddRowOuterDense(mjtNum* restrict H, const mjtNum* restrict ro
 }
 
 
-// compute row a (b=0..a) of LTJ'*LTJ (nrow x nnz) into out (add if flg_add, set if 0);
-// mjALWAYS_INLINE constant-folds flg_add and fuses common nrow=2,5 cases into one pass
-static mjALWAYS_INLINE void primalConeOuterRow(mjtNum* restrict out, const mjtNum* restrict LTJ,
-                                               int nrow, int nnz, int a, int flg_add) {
-  if (nrow == 2) {
-    const mjtNum* restrict l0 = LTJ, * restrict l1 = LTJ + nnz;
-    mjtNum la0 = l0[a], la1 = l1[a];
-    for (int b=0; b <= a; b++) {
-      mjtNum s = la0*l0[b] + la1*l1[b];
-      out[b] = flg_add ? out[b] + s : s;
+// add lower triangle of LTJ'*LTJ (nrow x nnz, nrow in 1..5) into dense H (nv x nv)
+//  when cols != NULL, scatter through cols[0..nnz-1] using 4-wide SIMD on contiguous runs
+static mjALWAYS_INLINE void primalAddConeOuterDenseN(
+    mjtNum* restrict H, const mjtNum* restrict LTJ, int nnz, int nv,
+    int lo, const int* restrict cols, int nrow) {
+  for (int a=0; a < nnz; a++) {
+    mjtNum la[5];
+    mjtNum4 vla[5];
+    for (int c=0; c < nrow; c++) {
+      la[c] = LTJ[c*nnz+a];
+      vla[c] = v4_splat(la[c]);
     }
-  } else if (nrow == 5) {
-    const mjtNum* restrict l0 = LTJ, * restrict l1 = LTJ + nnz, * restrict l2 = LTJ + 2*nnz;
-    const mjtNum* restrict l3 = LTJ + 3*nnz, * restrict l4 = LTJ + 4*nnz;
-    mjtNum la0 = l0[a], la1 = l1[a], la2 = l2[a], la3 = l3[a], la4 = l4[a];
-    for (int b=0; b <= a; b++) {
-      mjtNum s = la0*l0[b] + la1*l1[b] + la2*l2[b] + la3*l3[b] + la4*l4[b];
-      out[b] = flg_add ? out[b] + s : s;
-    }
-  } else {
-    if (!flg_add) {
-      mju_zero(out, a+1);
-    }
-    for (int r=0; r < nrow; r++) {
-      const mjtNum* restrict lr = LTJ + r*nnz;
-      mju_addToScl(out, lr, lr[a], a+1);
+    if (!cols) {
+      // contiguous columns [lo..lo+nnz-1]
+      mjtNum* restrict dst = H + (lo+a)*nv + lo;
+      int b = 0;
+      for (; b+4 <= a+1; b += 4, dst += 4) {
+        v4_store(dst, v4_add(v4_load(dst), primalConeDot4(vla, LTJ, nrow, nnz, b)));
+      }
+      for (; b <= a; b++, dst++) {
+        *dst += primalConeDot1(la, LTJ, nrow, nnz, b);
+      }
+    } else {
+      // non-contiguous columns: 4-wide SIMD on contiguous runs
+      mjtNum* restrict dst = H + cols[a]*nv;
+      int b = 0;
+      while (b <= a) {
+        int cb = cols[b];
+        if (b+3 <= a && cols[b+3] == cb+3) {
+          do {
+            v4_store(dst+cb, v4_add(v4_load(dst+cb), primalConeDot4(vla, LTJ, nrow, nnz, b)));
+            b += 4;
+            cb += 4;
+          } while (b+3 <= a && cols[b] == cb && cols[b+3] == cb+3);
+        } else {
+          dst[cb] += primalConeDot1(la, LTJ, nrow, nnz, b);
+          b++;
+        }
+      }
     }
   }
 }
@@ -4958,15 +5050,24 @@ static mjALWAYS_INLINE void primalConeOuterRow(mjtNum* restrict out, const mjtNu
 // add (V*J)' * (V*J) (lower triangle) into dense symmetric matrix H (nv x nv)
 static void primalAddConeOuterDense(mjtNum* restrict H, const mjtNum* restrict J,
                                     const mjtNum V[30], int nrow, int dim, int nv,
-                                    mjtNum* restrict LTJ, mjtNum* restrict rowbuf,
-                                    int* restrict cols) {
+                                    mjtNum* restrict LTJ, int* restrict cols) {
   // collect nonzero columns across the contact's dim Jacobian rows
   int nnz = 0;
-  for (int k=0; k < nv; k++) {
-    for (int c=0; c < dim; c++) {
-      if (J[c*nv+k]) {
+  if (dim == 3) {
+    // common dim=3 contact fast path
+    const mjtNum* restrict j0 = J, * restrict j1 = J + nv, * restrict j2 = J + 2*nv;
+    for (int k=0; k < nv; k++) {
+      if (j0[k] || j1[k] || j2[k]) {
         cols[nnz++] = k;
-        break;
+      }
+    }
+  } else {
+    for (int k=0; k < nv; k++) {
+      for (int c=0; c < dim; c++) {
+        if (J[c*nv+k]) {
+          cols[nnz++] = k;
+          break;
+        }
       }
     }
   }
@@ -4977,20 +5078,21 @@ static void primalAddConeOuterDense(mjtNum* restrict H, const mjtNum* restrict J
   // compute compact LTJ (nrow x nnz) = V * J[:, cols] and add lower triangle of LTJ' * LTJ into H
   int lo = cols[0];
   int contiguous = (cols[nnz-1] - lo + 1 == nnz);
+  const int* scols = contiguous ? NULL : cols;
   if (contiguous) {
     primalConeMulJ(LTJ, V, J + lo, nrow, dim, nnz, nv, NULL);
-    for (int a=0; a < nnz; a++) {
-      primalConeOuterRow(H + (lo+a)*nv + lo, LTJ, nrow, nnz, a, /*flg_add=*/1);
-    }
   } else {
     primalConeMulJ(LTJ, V, J, nrow, dim, nnz, nv, cols);
-    for (int a=0; a < nnz; a++) {
-      primalConeOuterRow(rowbuf, LTJ, nrow, nnz, a, /*flg_add=*/0);
-      mjtNum* restrict dst = H + cols[a]*nv;
-      for (int b=0; b <= a; b++) {
-        dst[cols[b]] += rowbuf[b];
-      }
-    }
+  }
+  // specialize compile-time nrow for condim = 3, 6, 4 elliptic cones
+  if (nrow == 2) {
+    primalAddConeOuterDenseN(H, LTJ, nnz, nv, lo, scols, 2);
+  } else if (nrow == 5) {
+    primalAddConeOuterDenseN(H, LTJ, nnz, nv, lo, scols, 5);
+  } else if (nrow == 3) {
+    primalAddConeOuterDenseN(H, LTJ, nnz, nv, lo, scols, 3);
+  } else {
+    primalAddConeOuterDenseN(H, LTJ, nnz, nv, lo, scols, nrow);
   }
 }
 
@@ -5120,13 +5222,13 @@ static void HessianConeFolded(mjData* d, mjPrimalContext* ctx) {
           int nnz = ctx->J_rownnz[i];
           if (nnz > 0) {
             primalConeMulJ(ctx->LTJ, V, ctx->HJ+ctx->J_rowadr[i], nrow, dim, nnz, nnz, NULL);
-            primalAddConeOuterSparse(Hcone, ctx->H_rowadr, ctx->H_colind, nrow, nnz,
+            primalAddConeOuterSparse(Hcone, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, nrow, nnz,
                                      ctx->HJ_colind+ctx->J_rowadr[i], ctx->LTJ);
             ctx->nupdate += nrow;
           }
         } else {
           primalAddConeOuterDense(Hcone, ctx->J+i*nv, V, nrow, dim, nv,
-                                  ctx->LTJ, ctx->cholupd, ctx->dense_cols);
+                                  ctx->LTJ, ctx->dense_cols);
           ctx->nupdate += nrow;
         }
       }
@@ -5328,7 +5430,7 @@ static void HessianIncremental(mjData* d, mjPrimalContext* ctx, const int* oldst
         mjtNum scl = flag_update ? ctx->efc_D[i] : -ctx->efc_D[i];
         if (ctx->is_sparse) {
           int nnz = ctx->J_rownnz[i], adr = ctx->J_rowadr[i];
-          primalAddRowOuterSparse(ctx->H, ctx->H_rowadr, ctx->H_colind, nnz,
+          primalAddRowOuterSparse(ctx->H, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, nnz,
                                   ctx->HJ_colind+adr, ctx->HJ+adr, scl);
         } else {
           primalAddRowOuterDense(ctx->H, ctx->J+i*nv, scl, nv);
