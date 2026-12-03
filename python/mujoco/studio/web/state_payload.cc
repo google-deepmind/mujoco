@@ -23,11 +23,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <mujoco/mujoco.h>
+#include "studio/sim/batch_view.h"
+#include "studio/sim/batched_model.h"
 
 namespace mujoco::studio {
 namespace {
@@ -152,14 +155,19 @@ std::vector<std::byte> SerializeStatePayload(
     const mjvOption& vis_options, const mjOption& opt, const mjVisual& vis,
     const mjStatistic& stat, const std::vector<uint8_t>& render_flags,
     const mjvGeom* extra_geoms, size_t extra_geom_count,
-    const ViewerInputState& viewer_input) {
+    const ViewerInputState& viewer_input,
+    const std::vector<StateBlock>& extra_blocks) {
   extra_geom_count =
       extra_geom_count > kMaxExtraGeoms ? kMaxExtraGeoms : extra_geom_count;
+  size_t extra_bytes = 0;
+  for (const StateBlock& block : extra_blocks) {
+    extra_bytes += sizeof(StateBlockHeader) + block.size;
+  }
   std::vector<std::byte> buffer;
-  buffer.reserve(MaxStatePayloadSize(physics_bytes));
+  buffer.reserve(MaxStatePayloadSize(physics_bytes) + extra_bytes);
 
   StatePayloadHeader header;
-  header.nblocks = extra_geom_count > 0 ? 4 : 3;
+  header.nblocks = (extra_geom_count > 0 ? 4 : 3) + extra_blocks.size();
   header.model_crc32 = model_crc32;
   AppendBytes(buffer, &header, sizeof(header));
 
@@ -187,6 +195,10 @@ std::vector<std::byte> SerializeStatePayload(
 
   AppendStateBlock(buffer, kTagViewerInput, &viewer_input,
                    sizeof(viewer_input));
+
+  for (const StateBlock& block : extra_blocks) {
+    AppendStateBlock(buffer, block.tag, block.data, block.size);
+  }
 
   return buffer;
 }
@@ -232,6 +244,10 @@ bool ParseStatePayload(const void* data, size_t size, StatePayloadView* out) {
       case kTagViewerInput:
         if (block.size != sizeof(ViewerInputState)) return false;
         memcpy(&out->viewer_input, payload, sizeof(ViewerInputState));
+        break;
+      case kTagBatchStates:
+        out->batch_states = payload;
+        out->batch_states_bytes = block.size;
         break;
       default:
         break;  // Unknown tag: skip.
@@ -333,6 +349,258 @@ bool ParseModelBundle(const void* data, size_t size, ModelBundleView* out) {
     out->resources.push_back(resource);
   }
   return true;
+}
+
+bool ParseBatchStates(const std::byte* data, size_t size, const mjModel* model,
+                      BatchStatesView* out) {
+  if (data == nullptr || model == nullptr || size < sizeof(BatchStatesHeader)) {
+    return false;
+  }
+  memcpy(&out->header, data, sizeof(BatchStatesHeader));
+  const BatchStatesHeader& h = out->header;
+  constexpr int kMaxStateSig = 1 << mjNSTATE;
+  if (h.nsim == 0 ||
+      h.nsim > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
+      h.active_sim < -1 || h.active_sim >= static_cast<int32_t>(h.nsim) ||
+      h.state_sig < 0 || h.state_sig >= kMaxStateSig ||
+      h.others_visibility >
+          static_cast<uint8_t>(BatchView::OthersVisibility::kTransparent)) {
+    return false;
+  }
+  const int state_size = mj_stateSize(model, h.state_sig);
+  if (state_size <= 0) {
+    return false;
+  }
+  out->state_size = static_cast<size_t>(state_size);
+  const bool has_status = (h.flags & kBatchHasStatus) != 0;
+  // Check exact payload size with division so untrusted nsim cannot wrap
+  // 32-bit size_t on wasm32.
+  const size_t remaining = size - sizeof(BatchStatesHeader);
+  const size_t per_sim_fixed =
+      3 * sizeof(float) + (has_status ? sizeof(int32_t) : 0);
+  const size_t per_sim = remaining / h.nsim;
+  if (remaining % h.nsim != 0 || per_sim < per_sim_fixed ||
+      (per_sim - per_sim_fixed) % sizeof(mjtNum) != 0 ||
+      (per_sim - per_sim_fixed) / sizeof(mjtNum) != out->state_size) {
+    return false;
+  }
+  const size_t offsets_bytes = 3 * sizeof(float) * h.nsim;
+  const size_t states_bytes = sizeof(mjtNum) * out->state_size * h.nsim;
+  out->offsets = data + sizeof(BatchStatesHeader);
+  out->states = out->offsets + offsets_bytes;
+  out->status = has_status ? out->states + states_bytes : nullptr;
+  return true;
+}
+
+bool ParseBatchModelFields(const std::byte* data, size_t size,
+                           BatchModelFieldsView* out) {
+  out->fields.clear();
+  if (data == nullptr || size < sizeof(BatchModelFieldsHeader)) {
+    return false;
+  }
+  memcpy(&out->header, data, sizeof(BatchModelFieldsHeader));
+  const BatchModelFieldsHeader& h = out->header;
+  if (h.nsim == 0) {
+    return false;
+  }
+  constexpr size_t kMinEntryBytes = sizeof(uint16_t) + sizeof(uint32_t);
+  if (h.nfields > (size - sizeof(BatchModelFieldsHeader)) / kMinEntryBytes) {
+    return false;
+  }
+  out->fields.reserve(h.nfields);
+  size_t offset = sizeof(BatchModelFieldsHeader);
+  for (uint32_t i = 0; i < h.nfields; ++i) {
+    uint16_t name_len = 0;
+    if (size - offset < sizeof(name_len)) {
+      return false;
+    }
+    memcpy(&name_len, data + offset, sizeof(name_len));
+    offset += sizeof(name_len);
+    if (size - offset < name_len) {
+      return false;
+    }
+    BatchModelFieldView field;
+    field.name = std::string_view(reinterpret_cast<const char*>(data + offset),
+                                  name_len);
+    offset += name_len;
+    uint32_t sim_bytes = 0;
+    if (size - offset < sizeof(sim_bytes)) {
+      return false;
+    }
+    memcpy(&sim_bytes, data + offset, sizeof(sim_bytes));
+    offset += sizeof(sim_bytes);
+    if (sim_bytes > (size - offset) / h.nsim) {
+      return false;
+    }
+    const size_t total = static_cast<size_t>(sim_bytes) * h.nsim;
+    field.data = data + offset;
+    field.sim_bytes = sim_bytes;
+    offset += total;
+    out->fields.push_back(field);
+  }
+  return offset == size;
+}
+
+std::vector<std::byte> PackBatchStates(const BatchView& batch,
+                                       size_t state_size, uint32_t fields_seq) {
+  if (batch.nsim <= 0) {
+    mju_error("PackBatchStates requires batch.nsim > 0, got %d", batch.nsim);
+  }
+  const uint32_t n = static_cast<uint32_t>(batch.nsim);
+  bool has_status = false;
+  for (uint32_t i = 0; batch.status != nullptr && i < n; ++i) {
+    has_status |= batch.status[i] != 0;
+  }
+  BatchStatesHeader header;
+  header.nsim = n;
+  header.active_sim = batch.active_sim;
+  header.state_sig = batch.state_sig;
+  uint8_t flags = 0;
+  if (batch.others_decorated) flags |= kBatchOthersDecorated;
+  if (has_status) flags |= kBatchHasStatus;
+  header.flags = flags;
+  header.others_visibility = static_cast<uint8_t>(batch.others_visibility);
+  header.fields_seq = batch.model_fields.empty() ? 0 : fields_seq;
+
+  std::vector<std::byte> out;
+  out.reserve(sizeof(header) + 3 * sizeof(float) * n +
+              sizeof(mjtNum) * state_size * n +
+              (has_status ? sizeof(int32_t) * n : 0));
+  AppendBytes(out, &header, sizeof(header));
+  AppendBytes(out, batch.offsets, 3 * sizeof(float) * n);
+  AppendBytes(out, batch.states, sizeof(mjtNum) * state_size * n);
+  if (has_status) {
+    static_assert(sizeof(int) == sizeof(int32_t));
+    AppendBytes(out, batch.status, sizeof(int32_t) * n);
+  }
+  return out;
+}
+
+std::vector<std::byte> PackBatchModelFields(const BatchView& batch,
+                                            uint32_t seq) {
+  if (batch.nsim <= 0) {
+    mju_error("PackBatchModelFields requires batch.nsim > 0, got %d",
+              batch.nsim);
+  }
+  if (batch.model_fields.size() > std::numeric_limits<uint32_t>::max()) {
+    mju_error("PackBatchModelFields: too many model fields (%zu)",
+              batch.model_fields.size());
+  }
+  const uint32_t n = static_cast<uint32_t>(batch.nsim);
+  BatchModelFieldsHeader header;
+  header.seq = seq;
+  header.nsim = n;
+  header.nfields = static_cast<uint32_t>(batch.model_fields.size());
+
+  size_t total_bytes = sizeof(header);
+  for (const BatchedModelField& field : batch.model_fields) {
+    if (field.name.size() > std::numeric_limits<uint16_t>::max()) {
+      mju_error("PackBatchModelFields: field name too long (%zu)",
+                field.name.size());
+    }
+    if (field.sim_bytes > std::numeric_limits<uint32_t>::max()) {
+      mju_error("PackBatchModelFields: field sim_bytes too large (%zu)",
+                field.sim_bytes);
+    }
+    const uint16_t name_len = static_cast<uint16_t>(field.name.size());
+    const uint32_t sim_bytes = static_cast<uint32_t>(field.sim_bytes);
+    total_bytes += sizeof(name_len) + name_len + sizeof(sim_bytes) +
+                   static_cast<size_t>(sim_bytes) * n;
+  }
+
+  std::vector<std::byte> out;
+  out.reserve(total_bytes);
+  AppendBytes(out, &header, sizeof(header));
+  for (const BatchedModelField& field : batch.model_fields) {
+    const uint16_t name_len = static_cast<uint16_t>(field.name.size());
+    const uint32_t sim_bytes = static_cast<uint32_t>(field.sim_bytes);
+    AppendBytes(out, &name_len, sizeof(name_len));
+    AppendBytes(out, field.name.data(), name_len);
+    AppendBytes(out, &sim_bytes, sizeof(sim_bytes));
+    AppendBytes(out, field.data, static_cast<size_t>(sim_bytes) * n);
+  }
+  return out;
+}
+
+bool BatchPayload::SetStates(const std::byte* data, size_t size,
+                             const mjModel* model) {
+  ClearStates();
+  BatchStatesView parsed;
+  if (!ParseBatchStates(data, size, model, &parsed)) {
+    return false;
+  }
+  const uint32_t n = parsed.header.nsim;
+  header_ = parsed.header;
+  offsets_.resize(3 * n);
+  memcpy(offsets_.data(), parsed.offsets, 3 * n * sizeof(float));
+  states_.resize(n * parsed.state_size);
+  memcpy(states_.data(), parsed.states, n * parsed.state_size * sizeof(mjtNum));
+  static_assert(sizeof(int) == sizeof(int32_t));
+  if (parsed.status != nullptr) {
+    status_.resize(n);
+    memcpy(status_.data(), parsed.status, n * sizeof(int32_t));
+  }
+  has_states_ = true;
+  return true;
+}
+
+void BatchPayload::ClearStates() {
+  has_states_ = false;
+  offsets_.clear();
+  states_.clear();
+  status_.clear();
+}
+
+bool BatchPayload::SetFields(const std::byte* data, size_t size) {
+  ClearFields();
+  BatchModelFieldsView parsed;
+  if (!ParseBatchModelFields(data, size, &parsed)) {
+    return false;
+  }
+  fields_.reserve(parsed.fields.size());
+  for (const BatchModelFieldView& f : parsed.fields) {
+    Field& field = fields_.emplace_back();
+    field.name = std::string(f.name);
+    field.sim_bytes = f.sim_bytes;
+    field.data.assign(f.data, f.data + f.sim_bytes * parsed.header.nsim);
+  }
+  field_views_.reserve(fields_.size());
+  for (const Field& field : fields_) {
+    field_views_.push_back({field.name, field.data.data(), field.sim_bytes});
+  }
+  fields_seq_ = parsed.header.seq;
+  fields_nsim_ = parsed.header.nsim;
+  has_fields_ = true;
+  return true;
+}
+
+void BatchPayload::ClearFields() {
+  has_fields_ = false;
+  fields_seq_ = 0;
+  fields_nsim_ = 0;
+  field_views_.clear();
+  fields_.clear();
+}
+
+const BatchView* BatchPayload::view() {
+  if (!has_states_) {
+    return nullptr;
+  }
+  view_.nsim = static_cast<int>(header_.nsim);
+  view_.active_sim = static_cast<int>(header_.active_sim);
+  view_.others_visibility =
+      static_cast<BatchView::OthersVisibility>(header_.others_visibility);
+  view_.others_decorated = (header_.flags & kBatchOthersDecorated) != 0;
+  view_.offsets = offsets_.data();
+  view_.state_sig = header_.state_sig;
+  view_.states = states_.data();
+  view_.status = status_.empty() ? nullptr : status_.data();
+  if (has_fields_ && fields_nsim_ == header_.nsim) {
+    view_.model_fields = field_views_;
+  } else {
+    view_.model_fields = {};
+  }
+  return &view_;
 }
 
 }  // namespace mujoco::studio

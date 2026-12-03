@@ -45,7 +45,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, NamedTuple
 import webbrowser
 import zlib
 
@@ -177,6 +177,18 @@ def _pick_drop_root(paths: list[str]) -> str | None:
   return shallow[0]
 
 
+class _BatchFieldsKey(NamedTuple):
+  """Identifies the per-simulation model fields published to the web server.
+
+  A new key means the browser has to fetch the fields again: another model,
+  another version of the fields, or another number of simulations.
+  """
+
+  model_crc32: int
+  fields_seq: int
+  nsim: int
+
+
 class WebViewer(viewer_protocol.Viewer):
   """Simulation-agnostic web viewer for MuJoCo models."""
 
@@ -255,6 +267,10 @@ class WebViewer(viewer_protocol.Viewer):
     # than once per network round trip.
     self._client_camera = client_camera.ClientCameraSync()
     self.client_camera = self._client_camera
+
+    # The per-simulation model fields last published to the server, or None; see
+    # _batch_blocks.
+    self._batch_fields_key: _BatchFieldsKey | None = None
 
     # Files dropped onto the browser page arrive here from the server thread as
     # a dict of relative path -> bytes.
@@ -422,6 +438,7 @@ class WebViewer(viewer_protocol.Viewer):
                 self.camera
             ),
         ),
+        self._batch_blocks(),
     )
     self._web_server.update_state(payload)
 
@@ -443,6 +460,34 @@ class WebViewer(viewer_protocol.Viewer):
         and time.monotonic() >= self._next_state_time
     ):
       self._publish_state()
+
+  def _batch_blocks(self) -> list[tuple[int, bytes]]:
+    """The batched simulation's simulation poses as a payload block, if any.
+
+    The poses stream with every frame. The per-simulation model fields change
+    rarely, so they are published to the web server instead, which serves them
+    at `/model?batch_fields`; the poses block carries their sequence number and
+    the browser fetches them when it changes.
+
+    Returns:
+      The extra blocks for `serialize_state_payload`.
+    """
+    view = self.batch.view(self.model)
+    fields = None
+    key = None
+    if view is not None and view.model_fields:
+      key = _BatchFieldsKey(self._model_crc32, view.fields_seq, view.nsim)
+      if key != self._batch_fields_key:
+        fields = state_payload.pack_batch_model_fields(view, self.model)
+    if key != self._batch_fields_key and self._web_server is not None:
+      self._batch_fields_key = key
+      self._web_server.update_batch_fields(fields)
+    if view is None:
+      return []
+    return [(
+        state_payload.TAG_BATCH_STATES,
+        state_payload.pack_batch_states(view, self.model),
+    )]
 
   def close(self) -> None:
     self._stop_server()

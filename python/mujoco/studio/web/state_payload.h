@@ -52,6 +52,8 @@
 #include <vector>
 
 #include <mujoco/mujoco.h>
+#include "studio/sim/batch_view.h"
+#include "studio/sim/batched_model.h"
 
 namespace mujoco::studio {
 
@@ -78,6 +80,7 @@ enum StateBlockTag : uint32_t {
   kTagRenderState = 2,   // fixed-size block of kRenderStateSize bytes
   kTagExtraGeoms = 3,    // n x mjvGeom (n = size / sizeof(mjvGeom))
   kTagViewerInput = 4,   // ViewerInputState
+  kTagBatchStates = 5,   // the simulations of a batch; see BatchStatesHeader
 };
 
 // What a browser that moves the camera itself (the controller) needs to map
@@ -141,6 +144,56 @@ struct StateBlockHeader {
 };
 static_assert(sizeof(StateBlockHeader) == 8);
 
+// The poses of the simulations of a batch (see batch.py and BatchedModelScene),
+// streamed with every frame as the kTagBatchStates block:
+//
+//   [BatchStatesHeader][f32 offsets[3 * nsim]]
+//   [mjtNum states[nsim * state_size]]
+//   (when flags & kBatchHasStatus) [i32 status[nsim]]
+//
+// with state_size = mj_stateSize(model, state_sig). Written by PackBatchStates
+// and read by ParseBatchStates; this header is the format's one definition.
+constexpr uint8_t kBatchOthersDecorated = 1 << 0;
+constexpr uint8_t kBatchHasStatus = 1 << 1;
+
+struct BatchStatesHeader {
+  uint32_t nsim = 0;
+  int32_t active_sim = 0;  // 0 .. nsim - 1, or -1 if (model, data) is separate
+  int32_t state_sig = 0;
+  uint8_t flags = 0;  // kBatch* bitmask
+  uint8_t others_visibility =
+      static_cast<uint8_t>(BatchView::OthersVisibility::kVisible);
+  uint8_t reserved[2] = {};
+  // Sequence of the per-simulation model fields these simulations go with (see
+  // BatchModelFieldsHeader::seq); 0 when there are none. The browser fetches
+  // the fields from the server (GET /model?batch_fields) when it changes.
+  uint32_t fields_seq = 0;
+};
+static_assert(sizeof(BatchStatesHeader) == 20);
+
+// The per-sim model fields of a batched simulation, served by the web server
+// next to the model rather than streamed with every state payload, since they
+// change rarely:
+//
+//   [BatchModelFieldsHeader] then nfields times
+//   [u16 name_len][name][u32 sim_bytes][nsim * sim_bytes]
+//
+// Written by PackBatchModelFields and read by ParseBatchModelFields.
+struct BatchModelFieldsHeader {
+  uint32_t seq = 0;  // changes when fields do; equal payloads may be skipped
+  uint32_t nsim = 0;
+  uint32_t nfields = 0;
+  uint32_t reserved = 0;
+};
+static_assert(sizeof(BatchModelFieldsHeader) == 16);
+
+// An extra tagged block appended to a payload by the serializer.
+struct StateBlock {
+  uint32_t tag = 0;
+  const void* data = nullptr;
+  size_t size = 0;
+};
+
 // Fixed byte size of the render state block appended after physics state.
 // These are plain C structs of int/float/double members whose total size is
 // fixed, independent of the model and generally negligible compared to the size
@@ -158,13 +211,15 @@ constexpr uint32_t kMaxExtraGeoms = 1024;
 size_t MaxStatePayloadSize(size_t physics_bytes);
 
 // Serialize the complete state payload sent over the state WebSocket.
+// `extra_blocks` are appended verbatim after the standard blocks.
 std::vector<std::byte> SerializeStatePayload(
     uint32_t model_crc32, int32_t physics_spec, const void* physics,
     size_t physics_bytes, const mjvCamera& camera, const mjvPerturb& perturb,
     const mjvOption& vis_options, const mjOption& opt, const mjVisual& vis,
     const mjStatistic& stat, const std::vector<uint8_t>& render_flags,
     const mjvGeom* extra_geoms, size_t extra_geom_count,
-    const ViewerInputState& viewer_input);
+    const ViewerInputState& viewer_input,
+    const std::vector<StateBlock>& extra_blocks = {});
 
 // Parsed view into a serialized payload. Pointers alias the input buffer and
 // are NOT guaranteed to be aligned; so you must memcpy the data out before use.
@@ -177,12 +232,108 @@ struct StatePayloadView {
   const std::byte* extra_geoms = nullptr;   // extra_geom_count * sizeof(mjvGeom)
   size_t extra_geom_count = 0;
   ViewerInputState viewer_input;  // copied out; zeros if the block is missing
+  const std::byte* batch_states = nullptr;  // kTagBatchStates block payload
+  size_t batch_states_bytes = 0;
 };
 
 // Parses a payload produced by SerializeStatePayload. Returns false if the
 // buffer is malformed (bad magic/version or out-of-bounds block). Blocks
 // with unknown tags are skipped.
 bool ParseStatePayload(const void* data, size_t size, StatePayloadView* out);
+
+// A decoded kTagBatchStates block; pointers alias the payload, unaligned.
+struct BatchStatesView {
+  BatchStatesHeader header;
+  const std::byte* offsets = nullptr;  // 3 * nsim floats
+  const std::byte* states = nullptr;   // nsim * state_size mjtNum
+  const std::byte* status = nullptr;   // nsim int32_t when kBatchHasStatus set
+  size_t state_size = 0;               // mjtNum per simulation
+};
+
+// Decodes a kTagBatchStates block. Returns false if malformed or if the rows do
+// not match `model` (mj_stateSize of the header's state_sig).
+bool ParseBatchStates(const std::byte* data, size_t size, const mjModel* model,
+                      BatchStatesView* out);
+
+// One field of a decoded simulation model fields payload; aliases the payload.
+struct BatchModelFieldView {
+  std::string_view name;
+  const std::byte* data = nullptr;  // nsim * sim_bytes
+  size_t sim_bytes = 0;
+};
+
+// A decoded simulation model fields payload.
+struct BatchModelFieldsView {
+  BatchModelFieldsHeader header;
+  std::vector<BatchModelFieldView> fields;
+};
+
+// Decodes a simulation model fields payload (GET /model?batch_fields). Returns
+// false if malformed.
+bool ParseBatchModelFields(const std::byte* data, size_t size,
+                           BatchModelFieldsView* out);
+
+// Packs `batch` into a kTagBatchStates block. `state_size` is the number of
+// mjtNum per row of batch.states (mj_stateSize(model, batch.state_sig)).
+// `fields_seq` goes into the header when the batch has model fields, else 0;
+// the status array is written only when a simulation's status is nonzero.
+std::vector<std::byte> PackBatchStates(const BatchView& batch,
+                                       size_t state_size, uint32_t fields_seq);
+
+// Packs batch.model_fields into a BatchModelFieldsHeader payload with sequence
+// `seq`.
+std::vector<std::byte> PackBatchModelFields(const BatchView& batch,
+                                            uint32_t seq);
+
+// The simulations of a batch, decoded from the wire format into buffers of its
+// own (the payloads' pointers are unaligned) and exposed as the BatchView that
+// BatchedModelScene draws and PickBatch picks. The poses come with every frame
+// (a kTagBatchStates block); the per-sim model fields come on their own when
+// their sequence changes and are kept across frames. Used by the browser
+// client; the native viewer's Python bindings read the Python BatchView
+// directly (batch_view_py.h).
+class BatchPayload {
+ public:
+  // Replaces the poses with a kTagBatchStates block. Returns false, leaving no
+  // poses, if `data` is malformed or its rows are not for `model`.
+  bool SetStates(const std::byte* data, size_t size, const mjModel* model);
+  void ClearStates();
+
+  // Replaces the per-sim model fields with a BatchModelFieldsHeader payload.
+  // Returns false, leaving no fields, if `data` is malformed.
+  bool SetFields(const std::byte* data, size_t size);
+  void ClearFields();
+
+  bool has_states() const { return has_states_; }
+  const BatchStatesHeader& header() const { return header_; }
+  bool has_fields() const { return has_fields_; }
+  uint32_t fields_seq() const { return fields_seq_; }
+  uint32_t fields_nsim() const { return fields_nsim_; }
+
+  // Returns the batch to draw, or nullptr without poses. The fields are part of
+  // it when they are for the same number of simulations. Valid until the next
+  // Set* or Clear* call.
+  const BatchView* view();
+
+ private:
+  struct Field {
+    std::string name;
+    size_t sim_bytes = 0;
+    std::vector<std::byte> data;
+  };
+
+  bool has_states_ = false;
+  BatchStatesHeader header_;
+  std::vector<float> offsets_;
+  std::vector<mjtNum> states_;
+  std::vector<int> status_;
+  bool has_fields_ = false;
+  uint32_t fields_seq_ = 0;
+  uint32_t fields_nsim_ = 0;
+  std::vector<Field> fields_;
+  std::vector<BatchedModelField> field_views_;
+  BatchView view_;
+};
 
 // A decoded render state block.
 struct RenderStateView {
@@ -277,6 +428,8 @@ class StateQueue {
     RenderStateView render_state{};
     std::vector<mjvGeom> extra_geoms;
     ViewerInputState viewer_input;
+    bool has_batch_states = false;
+    std::vector<std::byte> batch_states;
   };
 
   void Push(const StatePayloadView& view) {
@@ -297,6 +450,12 @@ class StateQueue {
                   view.extra_geom_count * sizeof(mjvGeom));
     }
     slot.viewer_input = view.viewer_input;
+    slot.has_batch_states = view.batch_states != nullptr;
+    slot.batch_states.resize(view.batch_states_bytes);
+    if (view.batch_states_bytes > 0 && view.batch_states != nullptr) {
+      std::memcpy(slot.batch_states.data(), view.batch_states,
+                  view.batch_states_bytes);
+    }
     if (size_ == kMaxDepth) {
       head_ = (head_ + 1) % kMaxDepth;
     } else {
@@ -317,6 +476,8 @@ class StateQueue {
     }
     out->extra_geoms.swap(slot.extra_geoms);
     out->viewer_input = slot.viewer_input;
+    out->has_batch_states = slot.has_batch_states;
+    out->batch_states.swap(slot.batch_states);
     head_ = (head_ + 1) % kMaxDepth;
     --size_;
     return true;

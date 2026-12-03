@@ -623,14 +623,29 @@ def _run_server(
 
       GET /model?crc32=N[&total_bytes|&offset_bytes=X&size_bytes=Y]
 
+    Per-sim model fields of a batched simulation (see batch.py), fetched when
+    the fields sequence in a state payload changes:
+
+      GET /model?batch_fields  -> packed fields, or 404 when there are none
+
     Args:
       query_string: The request's query string, possibly empty.
 
     Returns:
       The HTTP response.
     """
-    # total_bytes is a bare flag: keep blank values so it survives parsing.
+    # total_bytes and batch_fields are bare flags: keep blank values so they
+    # survive parsing alongside query parameters like sid.
     params = urllib.parse.parse_qs(query_string, keep_blank_values=True)
+    if "batch_fields" in params:
+      fields = server.batch_fields  # Snapshot: update_batch_fields() races.
+      if not fields:
+        return Response(404, "Not Found", Headers(), b"no batch fields\n")
+      headers = _http_headers(
+          "application/octet-stream", len(fields), cacheable=False
+      )
+      return Response(200, "OK", headers, fields)
+
     if "crc32" in params:
       try:
         mjb_data = server.cached_model(int(params["crc32"][0]))
@@ -1497,6 +1512,9 @@ class WebServer:
     self.static_files_dir = static_files_dir or _find_static_files_dir()
     self.mjb_data = mjb_data
     self.max_spectators = max_spectators
+    # The per-simulation model fields of a batched simulation, served at
+    # /model?batch_fields; see update_batch_fields().
+    self.batch_fields: bytes | None = None
 
     # Dropped-file bytes travel from the server thread back to the viewer thread
     # through this queue.
@@ -1706,6 +1724,17 @@ class WebServer:
     with self._state_lock:
       camera, self._client_camera = self._client_camera, None
     return camera
+
+  def update_batch_fields(self, fields: bytes | None) -> None:
+    """Swaps the per-simulation model fields served at /model?batch_fields.
+
+    Called from the viewer thread whenever they change.
+
+    Args:
+      fields: The packed fields (`state_payload.pack_batch_model_fields`), or
+        None to remove them.
+    """
+    self.batch_fields = fields
 
   def start(self) -> None:
     """Starts the server on a background daemon thread."""

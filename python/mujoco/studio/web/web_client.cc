@@ -48,7 +48,7 @@
 #include "render/filament/support/renderer.h"
 #include "studio/hal/graphics_mode.h"
 #include "studio/hal/window.h"
-#include "studio/render/model_scene.h"
+#include "studio/render/batched_model_scene.h"
 #include "studio/sim/model_holder.h"
 #include "studio/ux/camera_control.h"
 #include "studio/ux/clipboard.h"
@@ -137,7 +137,7 @@ struct App {
   // they were rewritten to (see RegisterBundledTextures). Must outlive the
   // model, which points into it.
   std::vector<char> model_paths;
-  std::unique_ptr<mujoco::studio::ModelScene> model_scene;
+  std::unique_ptr<mujoco::studio::BatchedModelScene> model_scene;
   std::unique_ptr<mujoco::ImguiBridge> imgui_bridge;
   mjvPerturb perturb;
   mjvCamera camera;
@@ -182,6 +182,17 @@ struct App {
 
   // User-injected geoms received with the state payload.
   std::vector<mjvGeom> extra_geoms;
+
+  // The simulations of a batch received with the state payload
+  // (kTagBatchStates). The per-sim model fields are fetched separately (GET
+  // /model?batch_fields) when the payload's fields sequence changes, and kept
+  // across frames.
+  mujoco::studio::BatchPayload batch;
+  bool batch_fields_fetching = false;
+  uint32_t batch_fields_wanted_seq = 0;
+  uint32_t batch_fields_failed_seq = 0;
+  int batch_fields_failures = 0;
+  double next_batch_fields_retry_ms = 0.0;
 
   ModelDownloadStatus download_status;
   bool initial_model_loaded = false;
@@ -245,6 +256,9 @@ bool IsFilamentReady() {
   return g_app.renderer && g_app.model_holder && g_app.model_holder->ok();
 }
 
+void FetchBatchFields(uint32_t seq);
+void ApplyBatchFields(const std::byte* data, size_t size);
+
 // Enqueues a parsed state payload to be applied on the next rendered frame.
 // Called via AppCallbacks::OnPayload after Session validates model CRC and
 // payload readiness.
@@ -263,6 +277,92 @@ void ApplyStatePayload(const StatePayloadView& view) {
     }
   }
   g_app.state_queue.Push(view);
+}
+
+constexpr double kBatchFieldsRetryDelayMs = 2000.0;
+constexpr int kMaxBatchFieldsFailures = 2;  // initial try + one delayed retry
+
+void ResetBatchFieldsRetry() {
+  g_app.batch_fields_failed_seq = 0;
+  g_app.batch_fields_failures = 0;
+  g_app.next_batch_fields_retry_ms = 0.0;
+}
+
+void RecordBatchFieldsFailure() {
+  if (g_app.batch_fields_wanted_seq == 0) {
+    return;
+  }
+  if (g_app.batch_fields_failed_seq == g_app.batch_fields_wanted_seq) {
+    ++g_app.batch_fields_failures;
+  } else {
+    g_app.batch_fields_failed_seq = g_app.batch_fields_wanted_seq;
+    g_app.batch_fields_failures = 1;
+  }
+  g_app.next_batch_fields_retry_ms =
+      g_app.batch_fields_failures < kMaxBatchFieldsFailures
+          ? emscripten_get_now() + kBatchFieldsRetryDelayMs
+          : 0.0;
+}
+
+// Fetches the per-sim model fields with sequence `seq` from the server (GET
+// /model?batch_fields) unless a fetch is already in flight or `seq` is waiting
+// on its retry delay / already exhausted retries. The response is kept only if
+// it still carries the sequence the latest poses ask for; a stale one is
+// dropped and the next poses trigger another fetch.
+void FetchBatchFields(uint32_t seq) {
+  if (g_app.batch_fields_fetching) {
+    return;
+  }
+  if (seq == g_app.batch_fields_failed_seq) {
+    if (g_app.batch_fields_failures >= kMaxBatchFieldsFailures ||
+        emscripten_get_now() < g_app.next_batch_fields_retry_ms) {
+      return;
+    }
+  } else if (g_app.batch_fields_failed_seq != 0) {
+    ResetBatchFieldsRetry();
+  }
+  g_app.batch_fields_fetching = true;
+  g_app.batch_fields_wanted_seq = seq;
+  emscripten_fetch_attr_t attr;
+  emscripten_fetch_attr_init(&attr);
+  snprintf(attr.requestMethod, sizeof(attr.requestMethod), "GET");
+  attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY;
+  attr.withCredentials = EM_TRUE;  // Same origin as the page.
+  attr.onsuccess = [](emscripten_fetch_t* fetch) {
+    g_app.batch_fields_fetching = false;
+    ApplyBatchFields(reinterpret_cast<const std::byte*>(fetch->data),
+                     static_cast<size_t>(fetch->numBytes));
+    emscripten_fetch_close(fetch);
+  };
+  attr.onerror = [](emscripten_fetch_t* fetch) {
+    g_app.batch_fields_fetching = false;
+    RecordBatchFieldsFailure();
+    LOG(Warning, "Fetching simulation fields failed (HTTP %d)", fetch->status);
+    emscripten_fetch_close(fetch);
+  };
+  const std::string url = "/model?batch_fields&sid=" + GetSessionId();
+  emscripten_fetch(&attr, url.c_str());
+}
+
+// Keeps a fetched per-simulation model fields payload if it is the one wanted.
+void ApplyBatchFields(const std::byte* data, size_t size) {
+  mujoco::studio::BatchModelFieldsHeader header;
+  if (size < sizeof(header)) {
+    RecordBatchFieldsFailure();
+    LOG(Warning, "Malformed simulation fields payload (%zu bytes)", size);
+    return;
+  }
+  memcpy(&header, data, sizeof(header));
+  if (g_app.batch_fields_wanted_seq == 0 ||
+      header.seq != g_app.batch_fields_wanted_seq) {
+    return;  // Superseded or cleared across a model reload.
+  }
+  if (!g_app.batch.SetFields(data, size)) {
+    RecordBatchFieldsFailure();
+    LOG(Warning, "Malformed simulation fields payload (%zu bytes)", size);
+    return;
+  }
+  ResetBatchFieldsRetry();
 }
 
 void SetSpectatorCameraMode(int mode) {
@@ -527,6 +627,10 @@ void AppCallbacks::OnModelChanged(uint32_t model_crc32) {
   // page restores the unsigned value.
   g_app.download_status.is_downloading = true;
   g_app.state_queue.Clear();
+  g_app.batch.ClearStates();
+  g_app.batch.ClearFields();
+  g_app.batch_fields_wanted_seq = 0;
+  ResetBatchFieldsRetry();
   EM_ASM({ reloadModel($0); }, model_crc32);
 }
 
@@ -626,6 +730,16 @@ static mujoco::Renderer::View GetSceneView() {
                                  : 1.0f;
   view.camera =
       mujoco::studio::ViewCamera(model, data, &g_app.camera, aspect_ratio);
+  if (g_app.camera.type != mjCAMERA_FREE) {
+    if (const mujoco::studio::BatchView* batch = g_app.batch.view();
+        batch != nullptr && batch->active_sim >= 0 &&
+        batch->active_sim < batch->nsim && batch->offsets != nullptr) {
+      const float* offset = batch->offsets + 3 * batch->active_sim;
+      view.camera.pos[0] += offset[0];
+      view.camera.pos[1] += offset[1];
+      view.camera.pos[2] += offset[2];
+    }
+  }
   view.rel_viewport[1] = (viewport.bottom + 0.5f) / height;
   view.rel_viewport[3] = (viewport.height + 0.5f) / height;
   if (g_app.render_flags[mjRND_SEGMENT]) {
@@ -879,6 +993,29 @@ void MainLoopImpl() {
       }
       g_app.extra_geoms.swap(g_app.scratch_state.extra_geoms);
       g_app.viewer_input = g_app.scratch_state.viewer_input;
+      g_app.batch.ClearStates();
+      if (!g_app.scratch_state.has_batch_states) {
+        g_app.batch.ClearFields();
+        ResetBatchFieldsRetry();
+      } else if (g_app.batch.SetStates(g_app.scratch_state.batch_states.data(),
+                                       g_app.scratch_state.batch_states.size(),
+                                       model)) {
+        if (g_app.batch.header().fields_seq == 0) {
+          g_app.batch.ClearFields();
+          ResetBatchFieldsRetry();
+        }
+      }
+    }
+
+    if (g_app.initial_model_loaded && !g_app.download_status.is_downloading &&
+        g_app.batch.has_states()) {
+      const mujoco::studio::BatchStatesHeader& h = g_app.batch.header();
+      if (h.fields_seq != 0 &&
+          (!g_app.batch.has_fields() ||
+           h.fields_seq != g_app.batch.fields_seq() ||
+           h.nsim != g_app.batch.fields_nsim())) {
+        FetchBatchFields(h.fields_seq);
+      }
     }
 
     const int width = FramebufferWidth();
@@ -891,7 +1028,7 @@ void MainLoopImpl() {
         g_app.model_scene->Sync(
             g_app.model_holder->model(), g_app.model_holder->data(),
             SceneViewport(width, height), &g_app.vis_options, &g_app.perturb,
-            &g_app.camera, std::span(g_app.extra_geoms));
+            &g_app.camera, std::span(g_app.extra_geoms), g_app.batch.view());
       }
       can_submit = true;
     }
@@ -963,10 +1100,14 @@ void MainLoopImpl() {
 
 void SetupScene(mjModel* m) {
   g_app.model_scene.reset();
+  g_app.batch.ClearStates();
+  g_app.batch.ClearFields();
+  g_app.batch_fields_wanted_seq = 0;
+  ResetBatchFieldsRetry();
   if (m) {
     // 3D labels project into the scene rect, not the whole window: the
     // scene renders above the role bar.
-    g_app.model_scene = std::make_unique<mujoco::studio::ModelScene>(
+    g_app.model_scene = std::make_unique<mujoco::studio::BatchedModelScene>(
         g_app.renderer->GetContext(), g_app.renderer->GetScene("studio"), m,
         [](const char* text, float x, float y, float z) {
           mujoco::studio::DrawTextAtInRect(text, x, y, z, g_app.scene_rect);

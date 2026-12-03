@@ -20,21 +20,26 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <mujoco/mujoco.h>
 #include "structs.h"
+#include "studio/batch_view_py.h"
 #include "state_payload.h"
 #include <pybind11/pybind11.h>
+#include <pybind11/pytypes.h>
 #include <pybind11/stl.h>
 
 namespace py = pybind11;
 
 // Serialize the complete state WebSocket payload (see state_payload.h):
-// physics state, render state, extra geoms and viewer input as tagged blocks.
+// physics state, render state, extra geoms and viewer input as tagged blocks,
+// followed by `extra_blocks`, a list of (tag, bytes) pairs appended verbatim.
 static py::bytes SerializeStatePayload(
     uint32_t model_crc32, int physics_spec, const py::bytes& physics_state,
     const mujoco::python::MjvCameraWrapper& camera,
@@ -42,7 +47,8 @@ static py::bytes SerializeStatePayload(
     const mujoco::python::MjvOptionWrapper& vis_options,
     const mujoco::python::MjModelWrapper& model,
     const std::vector<uint8_t>& render_flags, const py::iterable& extra_geoms,
-    const mujoco::studio::ViewerInputState& viewer_input) {
+    const mujoco::studio::ViewerInputState& viewer_input,
+    const std::vector<std::pair<uint32_t, py::bytes>>& extra_blocks) {
   std::vector<mjvGeom> geoms;
   geoms.reserve(py::len_hint(extra_geoms));
   for (py::handle item : extra_geoms) {
@@ -54,6 +60,19 @@ static py::bytes SerializeStatePayload(
   }
 
   std::string physics = physics_state;
+  // Copy the block bytes out while holding the GIL.
+  std::vector<std::string> block_bytes;
+  block_bytes.reserve(extra_blocks.size());
+  for (const auto& [tag, data] : extra_blocks) {
+    block_bytes.emplace_back(data);
+  }
+  std::vector<mujoco::studio::StateBlock> blocks;
+  blocks.reserve(extra_blocks.size());
+  for (size_t i = 0; i < extra_blocks.size(); ++i) {
+    blocks.push_back(
+        {extra_blocks[i].first, block_bytes[i].data(), block_bytes[i].size()});
+  }
+
   std::vector<std::byte> buffer;
   {
     py::gil_scoped_release no_gil;
@@ -61,7 +80,7 @@ static py::bytes SerializeStatePayload(
         model_crc32, physics_spec, physics.data(), physics.size(),
         *camera.get(), *perturb.get(), *vis_options.get(), model.get()->opt,
         model.get()->vis, model.get()->stat, render_flags, geoms.data(),
-        geoms.size(), viewer_input);
+        geoms.size(), viewer_input, blocks);
   }
   return py::bytes(reinterpret_cast<const char*>(buffer.data()), buffer.size());
 }
@@ -133,6 +152,49 @@ static py::tuple ParseModelBundle(const py::bytes& bundle) {
       resources);
 }
 
+// Reads a batch.BatchView, raising ValueError when it holds no simulations or
+// its state shape does not match `model`.
+static std::unique_ptr<mujoco::studio::PyBatchView> RequireBatchView(
+    py::handle view, const mujoco::python::MjModelWrapper& model) {
+  std::unique_ptr<mujoco::studio::PyBatchView> batch =
+      mujoco::studio::ReadBatchView(view, model.get());
+  if (batch == nullptr) {
+    throw py::value_error("batch view has no valid simulations");
+  }
+  return batch;
+}
+
+// Packs a batch.BatchView's poses into a kTagBatchStates block.
+static py::bytes PackBatchStates(
+    py::handle view, const mujoco::python::MjModelWrapper& model) {
+  std::unique_ptr<mujoco::studio::PyBatchView> batch =
+      RequireBatchView(view, model);
+  const uint32_t fields_seq = view.attr("fields_seq").cast<uint32_t>();
+  const size_t state_size = static_cast<size_t>(batch->states.shape(1));
+  std::vector<std::byte> buffer;
+  {
+    py::gil_scoped_release no_gil;
+    buffer =
+        mujoco::studio::PackBatchStates(batch->batch, state_size, fields_seq);
+  }
+  return py::bytes(reinterpret_cast<const char*>(buffer.data()), buffer.size());
+}
+
+// Packs a batch.BatchView's per-simulation model fields into the payload the
+// web server serves at /model?batch_fields.
+static py::bytes PackBatchModelFields(
+    py::handle view, const mujoco::python::MjModelWrapper& model) {
+  std::unique_ptr<mujoco::studio::PyBatchView> batch =
+      RequireBatchView(view, model);
+  const uint32_t seq = view.attr("fields_seq").cast<uint32_t>();
+  std::vector<std::byte> buffer;
+  {
+    py::gil_scoped_release no_gil;
+    buffer = mujoco::studio::PackBatchModelFields(batch->batch, seq);
+  }
+  return py::bytes(reinterpret_cast<const char*>(buffer.data()), buffer.size());
+}
+
 namespace mujoco::python::studio {
 
 void InitStatePayload(py::module_& m) {
@@ -182,11 +244,23 @@ void InitStatePayload(py::module_& m) {
         py::arg("model_crc32"), py::arg("physics_spec"),
         py::arg("physics_state"), py::arg("camera"), py::arg("perturb"),
         py::arg("vis_options"), py::arg("model"), py::arg("render_flags"),
-        py::arg("extra_geoms"), py::arg("viewer_input"));
+        py::arg("extra_geoms"), py::arg("viewer_input"),
+        py::arg("extra_blocks") =
+            std::vector<std::pair<uint32_t, py::bytes>>());
   m.def("max_state_payload_size", &MaxStatePayloadSize);
   m.def("serialize_model_bundle", &SerializeModelBundle);
   m.def("parse_model_bundle", &ParseModelBundle);
+  m.def("pack_batch_states", &PackBatchStates, py::arg("view"),
+        py::arg("model"),
+        "Packs a batch.BatchView's poses, layout and status into the "
+        "TAG_BATCH_STATES block of a state payload.");
+  m.def("pack_batch_model_fields", &PackBatchModelFields, py::arg("view"),
+        py::arg("model"),
+        "Packs a batch.BatchView's per-simulation model fields into the "
+        "payload served at /model?batch_fields.");
   m.attr("MAX_EXTRA_GEOMS") = mujoco::studio::kMaxExtraGeoms;
+  m.attr("TAG_BATCH_STATES") =
+      static_cast<uint32_t>(mujoco::studio::kTagBatchStates);
 }
 
 }  // namespace mujoco::python::studio
