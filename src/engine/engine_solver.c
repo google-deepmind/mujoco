@@ -1742,8 +1742,9 @@ typedef struct {
   // CG arrays (PrimalAllocate, CG only)
   mjtNum* gradold;        // previous gradient                            (nv x 1)
   mjtNum* Mgradold;       // previous preconditioned gradient             (nv x 1)
-  mjtNum* graddif;        // grad - gradold                               (nv x 1)
+#ifdef mjCG_PRP
   mjtNum* Mgraddif;       // M\(grad - gradold)                           (nv x 1)
+#endif
 
   // Newton arrays, known-size (PrimalAllocate)
   mjtNum* D;              // constraint inertia                           (nefc x 1)
@@ -1830,6 +1831,7 @@ typedef struct {
   int LSiter;             // number of linesearch iterations
   int LSresult;           // linesearch result
   mjtNum LSslope;         // linesearch slope at solution
+  mjtNum snorm;           // search vector length from PrimalSearch
 } mjPrimalContext;
 
 
@@ -2348,8 +2350,9 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
     } else {
       CARVE_NUM(ctx->gradold,  nv);
       CARVE_NUM(ctx->Mgradold, nv);
-      CARVE_NUM(ctx->graddif,  nv);
+#ifdef mjCG_PRP
       CARVE_NUM(ctx->Mgraddif, nv);
+#endif
     }
 
     // constraint state and Jacobian transpose (sparse)
@@ -2509,8 +2512,18 @@ static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
 // update grad = M*qacc - qfrc_smooth - qfrc_constraint
 static void PrimalUpdateGrad(mjPrimalContext* ctx) {
   int nv = ctx->nv;
-  for (int i=0; i < nv; i++) {
-    ctx->grad[i] = ctx->Ma[i] - ctx->qfrc_smooth[i] - ctx->qfrc_constraint[i];
+  mjtNum* restrict grad = ctx->grad;
+  const mjtNum* restrict Ma = ctx->Ma;
+  const mjtNum* restrict smooth = ctx->qfrc_smooth;
+  const mjtNum* restrict constraint = ctx->qfrc_constraint;
+  int i = 0;
+  for (; i+4 <= nv; i += 4) {
+    v4_store(grad+i, v4_sub(v4_sub(v4_load(Ma+i), v4_load(smooth+i)), v4_load(constraint+i)));
+  }
+
+  // scalar tail
+  for (; i < nv; i++) {
+    grad[i] = Ma[i] - smooth[i] - constraint[i];
   }
 }
 
@@ -3887,6 +3900,7 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
 
   // save search vector length, check
   mjtNum snorm = mju_norm(ctx->search, nv);
+  ctx->snorm = snorm;
   if (snorm < mjMINVAL) {
     ctx->LSresult = 1;                          // search vector too small
     return 0;
@@ -5376,6 +5390,84 @@ static void HessianIncremental(mjData* d, mjPrimalContext* ctx, const int* oldst
 }
 
 
+#ifndef mjCG_PRP
+// compute Hager-Zhang conjugate gradient beta from ctx->{grad,gradold,Mgrad,Mgradold,search,snorm}
+// and grad_norm = ||grad||
+static mjtNum primalHagerZhangBeta(const mjPrimalContext* ctx, mjtNum grad_norm) {
+  int nv = ctx->nv;
+  const mjtNum* restrict g   = ctx->grad;
+  const mjtNum* restrict go  = ctx->gradold;
+  const mjtNum* restrict Mg  = ctx->Mgrad;
+  const mjtNum* restrict Mgo = ctx->Mgradold;
+  const mjtNum* restrict sr  = ctx->search;
+
+  // fuse y = grad - gradold, My = Mgrad - Mgradold, and 4 inner products in mju_dot order
+  mjtNum d_dot_y = 0, y_dot_My = 0, y_dot_Mgrad = 0, d_dot_grad = 0;
+  int k = 0;
+  if (nv >= 4) {
+    mjtNum4 vg  = v4_load(g);
+    mjtNum4 vMg = v4_load(Mg);
+    mjtNum4 vs  = v4_load(sr);
+    mjtNum4 vy  = v4_sub(vg, v4_load(go));
+    mjtNum4 vMy = v4_sub(vMg, v4_load(Mgo));
+    mjtNum4 s_dy  = v4_mul(vs, vy);
+    mjtNum4 s_yMy = v4_mul(vy, vMy);
+    mjtNum4 s_yMg = v4_mul(vy, vMg);
+    mjtNum4 s_dg  = v4_mul(vs, vg);
+    for (k = 4; k+4 <= nv; k += 4) {
+      vg  = v4_load(g+k);
+      vMg = v4_load(Mg+k);
+      vs  = v4_load(sr+k);
+      vy  = v4_sub(vg, v4_load(go+k));
+      vMy = v4_sub(vMg, v4_load(Mgo+k));
+      s_dy  = v4_add(s_dy,  v4_mul(vs, vy));
+      s_yMy = v4_add(s_yMy, v4_mul(vy, vMy));
+      s_yMg = v4_add(s_yMg, v4_mul(vy, vMg));
+      s_dg  = v4_add(s_dg,  v4_mul(vs, vg));
+    }
+    d_dot_y     = v4_sum(s_dy);
+    y_dot_My    = v4_sum(s_yMy);
+    y_dot_Mgrad = v4_sum(s_yMg);
+    d_dot_grad  = v4_sum(s_dg);
+  }
+
+  // scalar remainder accumulated separately to match mju_dot's tail association
+  if (k < nv) {
+    mjtNum y = g[k] - go[k];
+    mjtNum my = Mg[k] - Mgo[k];
+    mjtNum t_dy = sr[k]*y, t_yMy = y*my, t_yMg = y*Mg[k], t_dg = sr[k]*g[k];
+    for (k++; k < nv; k++) {
+      y = g[k] - go[k];
+      my = Mg[k] - Mgo[k];
+      t_dy  += sr[k]*y;
+      t_yMy += y*my;
+      t_yMg += y*Mg[k];
+      t_dg  += sr[k]*g[k];
+    }
+    d_dot_y     += t_dy;
+    y_dot_My    += t_yMy;
+    y_dot_Mgrad += t_yMg;
+    d_dot_grad  += t_dg;
+  }
+
+  // restart to steepest descent if conjugacy is lost
+  if (d_dot_y < mjMINVAL) {
+    return 0;
+  }
+
+  // primary Hager-Zhang beta coefficient
+  const mjtNum eta = 0.01;
+  mjtNum beta_hz = (y_dot_Mgrad - 2*(y_dot_My/d_dot_y)*d_dot_grad) / d_dot_y;
+
+  // dynamic truncation threshold to ensure d is not orthogonal to grad
+  mjtNum eta_k = -1.0 / mju_max(mjMINVAL, ctx->snorm * mju_min(eta, grad_norm));
+
+  // apply lower bound
+  return mju_max(eta_k, beta_hz);
+}
+#endif
+
+
 // driver
 static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, int flg_Newton) {
   int iter = 0;
@@ -5482,12 +5574,12 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
       if (!flg_done) {
         // PrimalAllocate unconditionally carves cholupd[nv], cholscratch[nv] (sparse) /
         // L[nv*nv] (dense), and LTJ[5*nv] (elliptic) when flg_Newton is set; reuse them
-        // for the 4 CG vectors now that Newton is disabled
+        // for the CG vectors now that Newton is disabled
         ctx.gradold  = ctx.cholupd;
         ctx.Mgradold = ctx.is_sparse ? ctx.cholscratch : ctx.L;
-        mjtNum* cg_buf = ctx.LTJ ? ctx.LTJ : mjSTACKALLOC(d, 2*nv, mjtNum);
-        ctx.graddif  = cg_buf;
-        ctx.Mgraddif = cg_buf + nv;
+#ifdef mjCG_PRP
+        ctx.Mgraddif = ctx.LTJ ? ctx.LTJ : mjSTACKALLOC(d, nv, mjtNum);
+#endif
       }
     }
   }
@@ -5514,10 +5606,14 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
     mju_addToScl(ctx.Ma, ctx.Mv, alpha, nv);
     mju_addToScl(ctx.Jaref, ctx.Jv, alpha, nefc);
 
-    // save old
+    // save old (pointer-swap in CG since PrimalUpdateGradient overwrites grad and Mgrad)
     if (!flg_Newton) {
-      mju_copy(ctx.gradold, ctx.grad, nv);
-      mju_copy(ctx.Mgradold, ctx.Mgrad, nv);
+      mjtNum* tmp = ctx.gradold;
+      ctx.gradold = ctx.grad;
+      ctx.grad = tmp;
+      tmp = ctx.Mgradold;
+      ctx.Mgradold = ctx.Mgrad;
+      ctx.Mgrad = tmp;
     }
     mju_copyInt(oldstate, ctx.efc_state, nefc);
 
@@ -5536,7 +5632,8 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
 
     // scale improvement, gradient, save stats
     mjtNum improvement = scale * ls_improvement;
-    mjtNum gradient = scale * mju_norm(ctx.grad, nv);
+    mjtNum grad_norm = mju_norm(ctx.grad, nv);
+    mjtNum gradient = scale * grad_norm;
     saveStats(m, d, island, iter, improvement, gradient, ctx.LSslope,
               ctx.nactive, nchange, ctx.LSiter, ctx.nupdate);
 
@@ -5560,36 +5657,7 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
     } else {
 #ifndef mjCG_PRP
       // Hager-Zhang conjugate direction update
-      mjtNum d_dot_y, y_dot_My, y_dot_Mgrad, d_dot_grad;
-      mjtNum beta_hz;
-      mjtNum d_norm, grad_norm, eta_k;
-      const mjtNum eta = 0.01;
-
-      // graddif = grad - gradold, Mgraddif = Mgrad - Mgradold
-      mju_sub(ctx.graddif, ctx.grad, ctx.gradold, nv);
-      mju_sub(ctx.Mgraddif, ctx.Mgrad, ctx.Mgradold, nv);
-
-      // compute d'*y; restart to steepest descent if conjugacy is lost
-      d_dot_y = mju_dot(ctx.search, ctx.graddif, nv);
-      if (d_dot_y < mjMINVAL) {
-        beta = 0;
-      } else {
-        // compute remaining inner products for the HZ formula
-        y_dot_My = mju_dot(ctx.graddif, ctx.Mgraddif, nv);
-        y_dot_Mgrad = mju_dot(ctx.graddif, ctx.Mgrad, nv);
-        d_dot_grad = mju_dot(ctx.search, ctx.grad, nv);
-
-        // primary Hager-Zhang beta coefficient
-        beta_hz = (y_dot_Mgrad - 2*(y_dot_My/d_dot_y)*d_dot_grad) / d_dot_y;
-
-        // dynamic truncation threshold to ensure d is not orthogonal to grad
-        d_norm = mju_norm(ctx.search, nv);
-        grad_norm = mju_norm(ctx.grad, nv);
-        eta_k = -1.0 / mju_max(mjMINVAL, d_norm * mju_min(eta, grad_norm));
-
-        // apply lower bound
-        beta = mju_max(eta_k, beta_hz);
-      }
+      beta = primalHagerZhangBeta(&ctx, grad_norm);
 #else
       // Polak-Ribiere-Plus conjugate direction update
       mju_sub(ctx.Mgraddif, ctx.Mgrad, ctx.Mgradold, nv);
@@ -5602,9 +5670,20 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
       }
 #endif
 
-      // update
-      for (int i=0; i < nv; i++) {
-        ctx.search[i] = -ctx.Mgrad[i] + beta*ctx.search[i];
+      // update search = -Mgrad + beta*search
+      mjtNum* restrict search = ctx.search;
+      const mjtNum* restrict Mgrad = ctx.Mgrad;
+      int i = 0;
+      if (nv >= 4) {
+        mjtNum4 vbeta = v4_splat(beta);
+        for (; i+4 <= nv; i += 4) {
+          // flip sign bit on all 4 lanes to negate Mgrad, matching -Mgrad[i]
+          mjtNum4 vnMg = v4_xorsign(v4_load(Mgrad+i), 1, 1, 1, 1);
+          v4_store(search+i, v4_add(vnMg, v4_mul(vbeta, v4_load(search+i))));
+        }
+      }
+      for (; i < nv; i++) {
+        search[i] = -Mgrad[i] + beta*search[i];
       }
     }
   }
