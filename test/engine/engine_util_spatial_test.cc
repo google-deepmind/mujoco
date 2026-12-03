@@ -643,5 +643,258 @@ TEST_F(MakeFrameTest, ParallelAndNearParallelOrthonormal) {
   ExpectOrthonormalFrame(near_frame, ortho_tol);
 }
 
+using CrossTest = MujocoTest;
+
+TEST_F(CrossTest, KnownValue) {
+  const mjtNum a[3] = {1, 2, 3};
+  const mjtNum b[3] = {4, 5, 6};
+  const mjtNum expected[3] = {-3, 6, -3};
+
+  mjtNum res[3];
+  mju_cross(res, a, b);
+  EXPECT_THAT(res, Pointwise(MjNear(1e-12, 1e-5), expected));
+}
+
+using SubQuatTest = MujocoTest;
+
+TEST_F(SubQuatTest, KnownRotation) {
+  const mjtNum qa[4] = {1, 0, 0, 0};
+  const mjtNum s = mju_sqrt(0.5);
+  const mjtNum qb[4] = {s, 0, 0, s};  // 90 degree rotation about z
+  const mjtNum expected[3] = {0, 0, -mjPI / 2};
+
+  mjtNum res[3];
+  mju_subQuat(res, qa, qb);
+  EXPECT_THAT(res, Pointwise(MjNear(1e-15, 1e-6), expected));
+}
+
+TEST_F(SubQuatTest, InverseRelation) {
+  const mjtNum qa[4] = {0.5, 0.5, 0.5, 0.5};
+  const mjtNum s = mju_sqrt(0.5);
+  const mjtNum qb[4] = {s, 0, s, 0};
+
+  mjtNum res[3];
+  mju_subQuat(res, qa, qb);
+
+  // rotating qb by res in its local frame recovers qa
+  mjtNum quat[4] = {qb[0], qb[1], qb[2], qb[3]};
+  mju_quatIntegrate(quat, res, 1);
+  EXPECT_THAT(quat, Pointwise(MjNear(1e-12, 1e-5), qa));
+}
+
+TEST_F(SubQuatTest, EqualQuaternions) {
+  const mjtNum quat[4] = {0.5, -0.5, 0.5, -0.5};
+
+  mjtNum res[3];
+  mju_subQuat(res, quat, quat);
+  EXPECT_THAT(res, Pointwise(MjNear(0, 0), {0, 0, 0}));
+}
+
+using Mat2QuatTest = MujocoTest;
+
+TEST_F(Mat2QuatTest, Branches) {
+  // the four quaternions select the four branches of mju_mat2Quat
+  const mjtNum quats[4][4] = {
+      {1, 0, 0, 0},
+      {0.1, 0.9, 0.2, 0.3},
+      {0.1, 0.2, 0.9, 0.3},
+      {0.1, 0.2, 0.3, 0.9},
+  };
+
+  for (const auto& q : quats) {
+    mjtNum quat[4] = {q[0], q[1], q[2], q[3]};
+    mju_normalize4(quat);
+
+    mjtNum mat[9], res[4];
+    mju_quat2Mat(mat, quat);
+    mju_mat2Quat(res, mat);
+    EXPECT_THAT(res, Pointwise(MjNear(1e-15, 1e-6), quat));
+  }
+}
+
+using DerivQuatTest = MujocoTest;
+
+TEST_F(DerivQuatTest, KnownValue) {
+  const mjtNum quat[4] = {0.5, 0.5, 0.5, 0.5};
+  const mjtNum vel[3] = {1, 2, 3};
+  const mjtNum expected[4] = {-1.5, 0, 1, 0.5};
+
+  mjtNum res[4];
+  mju_derivQuat(res, quat, vel);
+  EXPECT_THAT(res, Pointwise(MjNear(1e-12, 1e-5), expected));
+}
+
+TEST_F(DerivQuatTest, IsTangent) {
+  const mjtNum quat[4] = {0.5, 0.5, 0.5, 0.5};
+  const mjtNum vel[3] = {0.3, -0.7, 1.1};
+
+  mjtNum res[4];
+  mju_derivQuat(res, quat, vel);
+  EXPECT_NEAR(mju_dot(quat, res, 4), 0, MjTol(1e-14, 1e-7));
+}
+
+using QuatZ2VecTest = MujocoTest;
+
+TEST_F(QuatZ2VecTest, Degenerate) {
+  const mjtNum zero[3] = {0, 0, 0};
+  const mjtNum z[3] = {0, 0, 1};
+  const mjtNum neg_z[3] = {0, 0, -1};
+  const mjtNum x[3] = {1, 0, 0};
+  const mjtNum s = mju_sqrt(0.5);
+
+  mjtNum quat[4];
+  mju_quatZ2Vec(quat, zero);
+  EXPECT_THAT(quat, Pointwise(MjNear(0, 0), {1, 0, 0, 0}));
+
+  mju_quatZ2Vec(quat, z);
+  EXPECT_THAT(quat, Pointwise(MjNear(0, 0), {1, 0, 0, 0}));
+
+  mju_quatZ2Vec(quat, neg_z);
+  EXPECT_THAT(quat, Pointwise(MjNear(0, 0), {0, 1, 0, 0}));
+
+  const mjtNum expected_x[4] = {s, 0, s, 0};
+  mju_quatZ2Vec(quat, x);
+  EXPECT_THAT(quat, Pointwise(MjNear(1e-15, 1e-6), expected_x));
+}
+
+TEST_F(QuatZ2VecTest, General) {
+  const mjtNum vec[3] = {1, 2, 3};
+  const mjtNum z[3] = {0, 0, 1};
+
+  mjtNum vec_normalized[3] = {vec[0], vec[1], vec[2]};
+  mju_normalize3(vec_normalized);
+
+  mjtNum quat[4], rotated[3];
+  mju_quatZ2Vec(quat, vec);
+  mju_rotVecQuat(rotated, z, quat);
+  EXPECT_THAT(rotated, Pointwise(MjNear(1e-15, 1e-7), vec_normalized));
+  EXPECT_NEAR(mju_norm(quat, 4), 1, MjTol(1e-14, 1e-6));
+}
+
+using MulInertVecTest = MujocoTest;
+
+TEST_F(MulInertVecTest, PureMass) {
+  const mjtNum inertia[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 2.5};
+  const mjtNum vec[6] = {1, 2, 3, 4, 5, 6};
+  const mjtNum expected[6] = {0, 0, 0, 10, 12.5, 15};
+
+  mjtNum res[6];
+  mju_mulInertVec(res, inertia, vec);
+  EXPECT_THAT(res, Pointwise(MjNear(1e-12, 1e-5), expected));
+}
+
+TEST_F(MulInertVecTest, FullMatrix) {
+  const mjtNum inertia[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  const mjtNum vec[6] = {0.3, -0.7, 1.1, 2.0, -1.0, 0.5};
+
+  // dense form of the 6x6 inertia matrix
+  // clang-format off
+  const mjtNum mat[36] = {
+      1, 4, 5, 0, -9, 8,
+      4, 2, 6, 9, 0, -7,
+      5, 6, 3, -8, 7, 0,
+      0, 9, -8, 10, 0, 0,
+      -9, 0, 7, 0, 10, 0,
+      8, -7, 0, 0, 0, 10,
+  };
+  // clang-format on
+
+  mjtNum expected[6] = {0};
+  for (int i = 0; i < 6; i++) {
+    for (int j = 0; j < 6; j++) {
+      expected[i] += mat[6 * i + j] * vec[j];
+    }
+  }
+
+  mjtNum res[6];
+  mju_mulInertVec(res, inertia, vec);
+  EXPECT_THAT(res, Pointwise(MjNear(1e-12, 1e-5), expected));
+}
+
+using TransformSpatialTest = MujocoTest;
+
+TEST_F(TransformSpatialTest, Translation) {
+  const mjtNum oldpos[3] = {0, 0, 0};
+  const mjtNum newpos[3] = {1, 2, 3};
+  const mjtNum vec[6] = {1, 0, 0, 4, 5, 6};
+  const mjtNum identity[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum expected[2][6] = {
+      {1, 0, 0, 4, 2, 8},   // motion
+      {4, -6, 3, 4, 5, 6},  // force
+  };
+
+  for (int flg_force : {0, 1}) {
+    mjtNum res[6];
+    mju_transformSpatial(res, vec, flg_force, newpos, oldpos, nullptr);
+    EXPECT_THAT(res, Pointwise(MjNear(1e-12, 1e-5), expected[flg_force]));
+
+    // an identity rotation is equivalent to omitting the rotation
+    mju_transformSpatial(res, vec, flg_force, newpos, oldpos, identity);
+    EXPECT_THAT(res, Pointwise(MjNear(1e-12, 1e-5), expected[flg_force]));
+  }
+}
+
+TEST_F(TransformSpatialTest, Rotation) {
+  const mjtNum pos[3] = {0, 0, 0};
+  const mjtNum vec[6] = {1, 2, 3, 4, 5, 6};
+  const mjtNum expected[6] = {2, -1, 3, 5, -4, 6};
+
+  // new frame axes expressed in the old frame: 90 degree rotation about z
+  const mjtNum rot_z90[9] = {0, -1, 0, 1, 0, 0, 0, 0, 1};
+
+  // a pure rotation acts identically on motion and force vectors
+  for (int flg_force : {0, 1}) {
+    mjtNum res[6];
+    mju_transformSpatial(res, vec, flg_force, pos, pos, rot_z90);
+    EXPECT_THAT(res, Pointwise(MjNear(1e-12, 1e-5), expected));
+  }
+}
+
+TEST_F(TransformSpatialTest, RoundTrip) {
+  const mjtNum oldpos[3] = {1, -2, 3};
+  const mjtNum newpos[3] = {4, 5, -6};
+  const mjtNum vec[6] = {1, 2, 3, 4, 5, 6};
+  const mjtNum rot_z90[9] = {0, -1, 0, 1, 0, 0, 0, 0, 1};
+  const mjtNum rot_z90_t[9] = {0, 1, 0, -1, 0, 0, 0, 0, 1};
+  const mjtNum zero[3] = {0, 0, 0};
+
+  // position of the old frame origin, expressed in the new frame
+  mjtNum shift[3], oldpos_in_new[3];
+  mju_sub3(shift, oldpos, newpos);
+  mju_mulMatTVec3(oldpos_in_new, rot_z90, shift);
+
+  for (int flg_force : {0, 1}) {
+    // transform to the new frame and back
+    mjtNum res[6], back[6];
+    mju_transformSpatial(res, vec, flg_force, newpos, oldpos, rot_z90);
+    mju_transformSpatial(back, res, flg_force, oldpos_in_new, zero, rot_z90_t);
+    EXPECT_THAT(back, Pointwise(MjNear(1e-12, 1e-5), vec));
+  }
+}
+
+TEST_F(TransformSpatialTest, PowerInvariance) {
+  const mjtNum oldpos[3] = {1, -2, 3};
+  const mjtNum newpos[3] = {4, 5, -6};
+  const mjtNum motion[6] = {1, 2, 3, 4, 5, 6};
+  const mjtNum force[6] = {-3, 2, 5, 7, -11, 13};
+
+  // new frame axes expressed in the old frame: 90 and 45 degrees about z
+  const mjtNum c = mju_sqrt(0.5);
+  const mjtNum rots[2][9] = {
+      {0, -1, 0, 1, 0, 0, 0, 0, 1},
+      {c, -c, 0, c, c, 0, 0, 0, 1},
+  };
+
+  for (const auto& rot : rots) {
+    mjtNum motion_new[6], force_new[6];
+    mju_transformSpatial(motion_new, motion, /*flg_force=*/0, newpos, oldpos,
+                         rot);
+    mju_transformSpatial(force_new, force, /*flg_force=*/1, newpos, oldpos,
+                         rot);
+    EXPECT_NEAR(mju_dot(force_new, motion_new, 6), mju_dot(force, motion, 6),
+                MjTol(1e-12, 1e-4));
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -3068,6 +3068,11 @@ TEST_F(Eig3Test, ConvergesAtAnyScale) {
     Eig3Residual(&recon, &orth, mat, eigval, eigvec);
     EXPECT_LE(recon, MjTol(1e-13, 3e-5)) << "scale " << scale;
     EXPECT_LE(orth, MjTol(5e-14, 5e-6)) << "scale " << scale;
+
+    // eigvec is the rotation matrix of quat
+    mjtNum quat_mat[9];
+    mju_quat2Mat(quat_mat, quat);
+    EXPECT_THAT(quat_mat, Pointwise(MjNear(0, 0), eigvec)) << "scale " << scale;
   }
 }
 
