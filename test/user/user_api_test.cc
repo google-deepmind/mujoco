@@ -8438,6 +8438,31 @@ TEST_F(MujocoTest, RenameDefaultUpdatesReferencesAndRoundTrips) {
   EXPECT_EQ(std::string(mjs_getString(body->childclass)), "new");
   EXPECT_EQ(mjs_getDefault(other_geom->element), other);
 
+  // a copy of the renamed spec, as made by Python's spec.copy(), saves and
+  // reloads too: the copy rebuilds its class map from the defaults' names
+  {
+    std::array<char, 1024> copy_err;
+    mjSpec* copy = mj_copySpec(spec);
+    ASSERT_THAT(copy, NotNull());
+    mjModel* copy_compiled = mj_compile(copy, nullptr);
+    ASSERT_THAT(copy_compiled, NotNull()) << mjs_getError(copy);
+    std::string copy_xml = SaveAndReadXml(copy);
+    EXPECT_THAT(copy_xml, Not(HasSubstr("\"old\"")));
+    mjSpec* copy_reloaded = mj_parseXMLString(copy_xml.c_str(), nullptr,
+                                              copy_err.data(), copy_err.size());
+    ASSERT_THAT(copy_reloaded, NotNull()) << copy_err.data() << "\n" << copy_xml;
+    mjModel* copy_model = mj_compile(copy_reloaded, nullptr);
+    ASSERT_THAT(copy_model, NotNull()) << mjs_getError(copy_reloaded);
+    ASSERT_EQ(copy_model->ngeom, copy_compiled->ngeom);
+    for (int i = 0; i < 4 * copy_compiled->ngeom; i++) {
+      EXPECT_EQ(copy_model->geom_rgba[i], copy_compiled->geom_rgba[i]);
+    }
+    mj_deleteModel(copy_model);
+    mj_deleteSpec(copy_reloaded);
+    mj_deleteModel(copy_compiled);
+    mj_deleteSpec(copy);
+  }
+
   // the saved XML loads again and compiles to the same values
   mjModel* model = mj_compile(spec, nullptr);
   ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
