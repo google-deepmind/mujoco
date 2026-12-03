@@ -1324,7 +1324,7 @@ static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, i
     }
 
     // sleeping tree: skip
-    if (sleep_filter && mj_sleepState(m, d, mjOBJ_DOF, i) == mjS_ASLEEP) {
+    if (sleep_filter && mj_dofSleepState(m, d, i) == mjS_ASLEEP) {
       continue;
     }
 
@@ -1352,7 +1352,7 @@ static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, i
   for (int i=0; i < m->ntendon; i++) {
     if (m->tendon_frictionloss[i] > 0) {
       // sleeping tendon: skip
-      if (sleep_filter && mj_sleepState(m, d, mjOBJ_TENDON, i) == mjS_ASLEEP) {
+      if (sleep_filter && mj_tendonSleepState(m, d, i) == mjS_ASLEEP) {
         continue;
       }
 
@@ -1420,7 +1420,7 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
     }
 
     // sleeping tree: skip
-    if (sleep_filter && mj_sleepState(m, d, mjOBJ_JOINT, i) == mjS_ASLEEP) {
+    if (sleep_filter && mj_jointSleepState(m, d, i) == mjS_ASLEEP) {
       continue;
     }
 
@@ -1520,7 +1520,7 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
     }
 
     // sleeping tendon: skip
-    if (sleep_filter && mj_sleepState(m, d, mjOBJ_TENDON, i) == mjS_ASLEEP) {
+    if (sleep_filter && mj_tendonSleepState(m, d, i) == mjS_ASLEEP) {
       continue;
     }
 

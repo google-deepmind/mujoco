@@ -1038,7 +1038,7 @@ void mj_tendon(const mjModel* m, mjData* d) {
   int wrapcount = 0;
   for (int i=0; i < nten; i++) {
     // skip sleeping tendon
-    if (sleep_filter && mj_sleepState(m, d, mjOBJ_TENDON, i) == mjS_ASLEEP) {
+    if (sleep_filter && mj_tendonSleepState(m, d, i) == mjS_ASLEEP) {
       continue;
     }
 
@@ -1389,9 +1389,10 @@ void mj_transmission(const mjModel* m, mjData* d) {
     int nnz, adr = rowadr[out];
 
     // skip sleeping actuator: zero all rows of its output block
-    if (sleep_filter && mj_sleepState(m, d, mjOBJ_ACTUATOR, i) == mjS_ASLEEP) {
-      for (int k=0; k < m->actuator_outnum[i]; k++) {
-        rowadr[out+k] = out+k == 0 ? 0 : rowadr[out+k-1] + rownnz[out+k-1];
+    if (sleep_filter && mj_actuatorSleepState(m, d, i) == mjS_ASLEEP) {
+      rownnz[out] = 0;
+      for (int k=1; k < m->actuator_outnum[i]; k++) {
+        rowadr[out+k] = adr;
         rownnz[out+k] = 0;
       }
       continue;
@@ -1935,7 +1936,7 @@ void mj_tendonArmature(const mjModel* m, mjData* d) {
 
   for (int k=0; k < ntendon; k++) {
     // skip sleeping tendon
-    if (sleep_filter && mj_sleepState(m, d, mjOBJ_TENDON, k) == mjS_ASLEEP) {
+    if (sleep_filter && mj_tendonSleepState(m, d, k) == mjS_ASLEEP) {
       continue;
     }
 
@@ -1960,7 +1961,7 @@ void mj_tendonArmature(const mjModel* m, mjData* d) {
       // M[i,:] += armature * ten_J[i] * ten_J
       int i = J_colind[j];
       // TODO: wake trees coupled by two-tree armature tendons in mj_wakeTendon
-      if (sleep_filter && mj_sleepState(m, d, mjOBJ_DOF, i) == mjS_ASLEEP) {
+      if (sleep_filter && mj_dofSleepState(m, d, i) == mjS_ASLEEP) {
         continue;
       }
       int M_adr = M_rowadr[i];
@@ -3136,7 +3137,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
       }
 
       // sleeping tendon: no path
-      if (sleep_filter && mj_sleepState(m, d, mjOBJ_TENDON, t) == mjS_ASLEEP) {
+      if (sleep_filter && mj_tendonSleepState(m, d, t) == mjS_ASLEEP) {
         continue;
       }
 
@@ -3212,7 +3213,7 @@ void mj_tendonBias(const mjModel* m, mjData* d, mjtNum* qfrc) {
   // add bias term due to tendon armature
   for (int i=0; i < ntendon; i++) {
     // skip sleeping tendon
-    if (sleep && mj_sleepState(m, d, mjOBJ_TENDON, i) == mjS_ASLEEP) {
+    if (sleep && mj_tendonSleepState(m, d, i) == mjS_ASLEEP) {
       continue;
     }
 
@@ -3237,7 +3238,7 @@ void mj_tendonBias(const mjModel* m, mjData* d, mjtNum* qfrc) {
       const mjtNum* ten_J = d->ten_J + adr;
       for (int j=0; j < nnz; j++) {
         int dof = colind[j];
-        if (sleep_filter && mj_sleepState(m, d, mjOBJ_DOF, dof) == mjS_ASLEEP) {
+        if (sleep_filter && mj_dofSleepState(m, d, dof) == mjS_ASLEEP) {
           continue;
         }
         qfrc[dof] += coef * ten_J[j];

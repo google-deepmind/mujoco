@@ -22,6 +22,7 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 #include "engine/engine_core_util.h"
+#include "engine/engine_crossplatform.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
@@ -790,82 +791,52 @@ int mj_sleep(const mjModel* m, mjData* d) {
 
 //-------------------------------- sleep state -----------------------------------------------------
 
-// return sleep state of tendon i
-static mjtSleepState mj_tendonSleepState(const mjModel* m, const mjData* d, int i) {
-  int treenum = m->tendon_treenum[i];
-
-  // no trees: tendon is static
-  if (treenum == 0) {
-    return mjS_STATIC;
-  }
-
-  // single tree: awake if tree is awake, asleep otherwise
-  int id1 = m->tendon_treeid[2*i];
-  if (treenum == 1) {
-    return d->tree_awake[id1] ? mjS_AWAKE : mjS_ASLEEP;
-  }
-
-  // two trees: asleep only if both are asleep
-  int id2 = m->tendon_treeid[2*i+1];
-  if (treenum == 2) {
-    return (d->tree_awake[id1] || d->tree_awake[id2]) ? mjS_AWAKE : mjS_ASLEEP;
-  }
-
-  return mjS_AWAKE;
-}
-
-
-// return sleep state of actuator i
-static mjtSleepState mj_actuatorSleepState(const mjModel* m, const mjData* d, int i) {
-  mjtSleepState s1, s2;
-  int trnid = m->actuator_trnid[i*2];
+// return sleep state of non-joint/non-tendon actuator i (outlined to keep mj_sleepState compact)
+static mjNOINLINE mjtSleepState actuatorSleepStateOther(const mjModel* m, const mjData* d, int i) {
+  int trnid = m->actuator_trnid[2*i];
+  int trnid2 = m->actuator_trnid[2*i+1];
 
   switch ((mjtTrn)m->actuator_trntype[i]) {
-  case mjTRN_JOINT:
-  case mjTRN_JOINTINPARENT:
-    return mj_sleepState(m, d, mjOBJ_JOINT, trnid);
-
-  case mjTRN_SLIDERCRANK:
-    s1 = mj_sleepState(m, d, mjOBJ_SITE, trnid);
-    s2 = mj_sleepState(m, d, mjOBJ_SITE, m->actuator_trnid[i*2+1]);
+  case mjTRN_SLIDERCRANK: {
+    mjtSleepState s1 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid]];
+    mjtSleepState s2 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid2]];
     return (s1 == mjS_AWAKE || s2 == mjS_AWAKE) ? mjS_AWAKE : mjS_ASLEEP;
+  }
 
-  case mjTRN_TENDON:
-    return mj_tendonSleepState(m, d, trnid);
-
-  case mjTRN_SITE:
-    if (m->actuator_trnid[i*2+1] == -1) {
-      return mj_sleepState(m, d, mjOBJ_SITE, trnid);
+  case mjTRN_SITE: {
+    mjtSleepState s1 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid]];
+    if (trnid2 == -1) {
+      return s1;
     }
-    s1 = mj_sleepState(m, d, mjOBJ_SITE, trnid);
-    s2 = mj_sleepState(m, d, mjOBJ_SITE, m->actuator_trnid[i*2+1]);
+    mjtSleepState s2 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid2]];
     if (s1 == mjS_AWAKE || s2 == mjS_AWAKE) {
       return mjS_AWAKE;
     }
     return (s1 == mjS_ASLEEP || s2 == mjS_ASLEEP) ? mjS_ASLEEP : mjS_STATIC;
-
-  case mjTRN_SO3:
-    // ball joint target or site + refsite target
-    if (m->actuator_trnid[i*2+1] == -1) {
-      return mj_sleepState(m, d, mjOBJ_JOINT, trnid);
-    }
-    s1 = mj_sleepState(m, d, mjOBJ_SITE, trnid);
-    s2 = mj_sleepState(m, d, mjOBJ_SITE, m->actuator_trnid[i*2+1]);
-    return (s1 == mjS_AWAKE || s2 == mjS_AWAKE) ? mjS_AWAKE : mjS_ASLEEP;
-
-  case mjTRN_BODY:
-    return mj_sleepState(m, d, mjOBJ_BODY, trnid);
-
-  case mjTRN_UNDEFINED:
-    return mjS_AWAKE;
   }
 
-  return mjS_AWAKE;
+  case mjTRN_SO3: {
+    // ball joint target or site + refsite target
+    if (trnid2 == -1) {
+      return mj_jointSleepState(m, d, trnid);
+    }
+    mjtSleepState s1 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid]];
+    mjtSleepState s2 = (mjtSleepState) d->body_awake[m->site_bodyid[trnid2]];
+    return (s1 == mjS_AWAKE || s2 == mjS_AWAKE) ? mjS_AWAKE : mjS_ASLEEP;
+  }
+
+  case mjTRN_BODY:
+    return (mjtSleepState) d->body_awake[trnid];
+
+  case mjTRN_UNDEFINED:
+  default:
+    return mjS_AWAKE;
+  }
 }
 
 
-// return sleep state of equality i
-static mjtSleepState mj_equalitySleepState(const mjModel* m, const mjData* d, int i) {
+// return sleep state of equality i (outlined to keep mj_sleepState compact on simple-object paths)
+static mjNOINLINE mjtSleepState mj_equalitySleepState(const mjModel* m, const mjData* d, int i) {
   mjtEq eqtype = m->eq_type[i];
   mjtObj objtype;
 
@@ -927,8 +898,8 @@ static mjtSleepState mj_subtreeSleepState(const mjModel* m, const mjData* d, int
 }
 
 
-// return sleep state of sensor i (AWAKE or ASLEEP, never STATIC)
-static mjtSleepState mj_sensorSleepState(const mjModel* m, const mjData* d, int i) {
+// return sleep state of sensor i (AWAKE or ASLEEP, never STATIC; outlined from mj_sleepState)
+static mjNOINLINE mjtSleepState mj_sensorSleepState(const mjModel* m, const mjData* d, int i) {
   mjtSensor type = m->sensor_type[i];
   mjtObj objtype = m->sensor_objtype[i];
   mjtObj reftype = m->sensor_reftype[i];
@@ -1005,10 +976,63 @@ static mjtSleepState mj_sensorSleepState(const mjModel* m, const mjData* d, int 
 }
 
 
+// return sleep state of flex i (outlined to keep mj_sleepState compact on simple-object paths)
+static mjNOINLINE mjtSleepState mj_flexSleepState(const mjModel* m, const mjData* d, int i) {
+  // scan all dynamic bodies: awake if any is awake, asleep if all are asleep, else static
+  int num, adr;
+  const int* bodyid;
+  if (m->flex_interp[i]) {
+    num = m->flex_nodenum[i];
+    adr = m->flex_nodeadr[i];
+    bodyid = m->flex_nodebodyid;
+  } else {
+    num = m->flex_vertnum[i];
+    adr = m->flex_vertadr[i];
+    bodyid = m->flex_vertbodyid;
+  }
+  int has_asleep = 0;
+  for (int j = 0; j < num; j++) {
+    int b = bodyid[adr+j];
+    if (m->body_treeid[b] >= 0) {
+      if (d->body_awake[b] == mjS_AWAKE) {
+        return mjS_AWAKE;
+      }
+      has_asleep = 1;
+    }
+  }
+  if (mj_rodHasTwist(m, i)) {
+    int nedge = (int)m->flex_bending[m->flex_bendingadr[i]] + 1;
+    for (int e = 0; e < nedge; e++) {
+      int jnt = mj_rodChainTwistJnt(m, i, e);
+      if (jnt >= 0) {
+        int b = m->jnt_bodyid[jnt];
+        if (m->body_treeid[b] >= 0) {
+          if (d->body_awake[b] == mjS_AWAKE) {
+            return mjS_AWAKE;
+          }
+          has_asleep = 1;
+        }
+      }
+    }
+  }
+  return has_asleep ? mjS_ASLEEP : mjS_STATIC;
+}
+
+
+// outline error buffer so mj_sleepState stays stackless on hot paths
+static mjNOINLINE mjtSleepState sleepStateError(mjtObj type) {
+  const char* typename = mju_type2Str(type);
+  if (typename) {
+    mjERROR("unsupported object type '%s'", typename);
+  } else {
+    mjERROR("unsupported object type %d", type);
+  }
+  return mjS_AWAKE;
+}
+
+
 // return sleep state of object i
 mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int i) {
-  const char* typename;
-
   switch (type) {
 
   // simple types
@@ -1016,11 +1040,11 @@ mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int 
   case mjOBJ_XBODY:
     return (mjtSleepState) d->body_awake[i];
   case mjOBJ_JOINT:
-    return (mjtSleepState) d->body_awake[m->jnt_bodyid[i]];
+    return mj_jointSleepState(m, d, i);
   case mjOBJ_SITE:
     return (mjtSleepState) d->body_awake[m->site_bodyid[i]];
   case mjOBJ_DOF:
-    return (mjtSleepState) d->body_awake[m->dof_bodyid[i]];
+    return mj_dofSleepState(m, d, i);
   case mjOBJ_GEOM:
     return (mjtSleepState) d->body_awake[m->geom_bodyid[i]];
   case mjOBJ_CAMERA:
@@ -1035,51 +1059,22 @@ mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int 
     return mj_equalitySleepState(m, d, i);
   case mjOBJ_TENDON:
     return mj_tendonSleepState(m, d, i);
-  case mjOBJ_ACTUATOR:
-    return mj_actuatorSleepState(m, d, i);
+  case mjOBJ_ACTUATOR: {
+    // handle joint/tendon directly rather than calling mj_actuatorSleepState (which falls back
+    // here for other transmission types, avoiding recursion and extra MJAPI exports)
+    mjtTrn trntype = (mjtTrn) m->actuator_trntype[i];
+    if (trntype == mjTRN_JOINT || trntype == mjTRN_JOINTINPARENT) {
+      return mj_jointSleepState(m, d, m->actuator_trnid[2*i]);
+    }
+    if (trntype == mjTRN_TENDON) {
+      return mj_tendonSleepState(m, d, m->actuator_trnid[2*i]);
+    }
+    return actuatorSleepStateOther(m, d, i);
+  }
   case mjOBJ_SENSOR:
     return mj_sensorSleepState(m, d, i);
-
-  case mjOBJ_FLEX: {
-    // scan all dynamic bodies: awake if any is awake, asleep if all are asleep, else static
-    int num, adr;
-    const int* bodyid;
-    if (m->flex_interp[i]) {
-      num = m->flex_nodenum[i];
-      adr = m->flex_nodeadr[i];
-      bodyid = m->flex_nodebodyid;
-    } else {
-      num = m->flex_vertnum[i];
-      adr = m->flex_vertadr[i];
-      bodyid = m->flex_vertbodyid;
-    }
-    int has_asleep = 0;
-    for (int j = 0; j < num; j++) {
-      int b = bodyid[adr+j];
-      if (m->body_treeid[b] >= 0) {
-        if (d->body_awake[b] == mjS_AWAKE) {
-          return mjS_AWAKE;
-        }
-        has_asleep = 1;
-      }
-    }
-    if (mj_rodHasTwist(m, i)) {
-      int nedge = (int)m->flex_bending[m->flex_bendingadr[i]] + 1;
-      for (int e = 0; e < nedge; e++) {
-        int jnt = mj_rodChainTwistJnt(m, i, e);
-        if (jnt >= 0) {
-          int b = m->jnt_bodyid[jnt];
-          if (m->body_treeid[b] >= 0) {
-            if (d->body_awake[b] == mjS_AWAKE) {
-              return mjS_AWAKE;
-            }
-            has_asleep = 1;
-          }
-        }
-      }
-    }
-    return has_asleep ? mjS_ASLEEP : mjS_STATIC;
-  }
+  case mjOBJ_FLEX:
+    return mj_flexSleepState(m, d, i);
 
   // undefined sleep state, return AWAKE
   case mjOBJ_UNKNOWN:
@@ -1087,12 +1082,6 @@ mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int 
 
   // unsupported
   default:
-    typename = mju_type2Str(type);
-    if (typename) {
-      mjERROR("unsupported object type '%s'", typename);
-    } else {
-      mjERROR("unsupported object type %d", type);
-    }
-    return mjS_AWAKE;
+    return sleepStateError(type);
   }
 }

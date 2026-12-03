@@ -1670,5 +1670,118 @@ TEST_F(SleepTest, SleepTopicLoggingTruncatesSafelyWithManyTrees) {
 #endif
 }
 
+TEST_F(SleepTest, InlineHelpersMatchSleepState) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <site name="ws0" pos="0 0 0"/>
+      <site name="ws1" pos="0 1 0"/>
+      <body name="b0" pos="1 0 0">
+        <joint name="j0" type="hinge"/>
+        <geom type="sphere" size="0.1"/>
+        <site name="s0" pos="0 0 0"/>
+      </body>
+      <body name="b1" pos="2 0 0" sleep="init">
+        <joint name="j1" type="hinge"/>
+        <geom type="sphere" size="0.1"/>
+        <site name="s1" pos="0 0 0"/>
+      </body>
+      <body name="b2" pos="3 0 0" sleep="init">
+        <joint name="j2" type="hinge"/>
+        <geom type="sphere" size="0.1"/>
+        <site name="s2" pos="0 0 0"/>
+      </body>
+      <body name="b3" pos="4 0 0" sleep="init">
+        <joint name="j3" type="ball"/>
+        <geom type="sphere" size="0.1"/>
+        <site name="s3" pos="0 0 0"/>
+      </body>
+      <body name="b4" pos="5 0 0">
+        <joint name="j4" type="hinge"/>
+        <geom type="sphere" size="0.1"/>
+      </body>
+      <body name="b5" pos="6 0 0">
+        <joint name="j5" type="hinge"/>
+        <geom type="sphere" size="0.1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t_static">
+        <site site="ws0"/>
+        <site site="ws1"/>
+      </spatial>
+      <fixed name="t_one_awake">
+        <joint joint="j0" coef="1"/>
+      </fixed>
+      <fixed name="t_one_asleep">
+        <joint joint="j1" coef="1"/>
+      </fixed>
+      <fixed name="t_two_mixed">
+        <joint joint="j0" coef="1"/>
+        <joint joint="j1" coef="1"/>
+      </fixed>
+      <fixed name="t_two_asleep">
+        <joint joint="j1" coef="1"/>
+        <joint joint="j2" coef="1"/>
+      </fixed>
+      <fixed name="t_three">
+        <joint joint="j0" coef="1"/>
+        <joint joint="j4" coef="1"/>
+        <joint joint="j5" coef="1"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <motor joint="j0"/>
+      <motor joint="j1"/>
+      <motor jointinparent="j3"/>
+      <motor tendon="t_static"/>
+      <motor tendon="t_one_awake"/>
+      <motor tendon="t_one_asleep"/>
+      <motor tendon="t_two_mixed"/>
+      <motor tendon="t_two_asleep"/>
+      <motor tendon="t_three"/>
+      <motor site="s0"/>
+      <motor site="s1" refsite="s2"/>
+      <motor site="ws0" refsite="ws1"/>
+      <adhesion body="b1" ctrlrange="0 1"/>
+      <motor cranksite="s1" slidersite="s2" cranklength="1"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  for (int i = 0; i < m->njnt; i++) {
+    EXPECT_EQ(mj_jointSleepState(m.get(), d.get(), i),
+              mj_sleepState(m.get(), d.get(), mjOBJ_JOINT, i));
+  }
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_EQ(mj_dofSleepState(m.get(), d.get(), i),
+              mj_sleepState(m.get(), d.get(), mjOBJ_DOF, i));
+  }
+  for (int i = 0; i < m->ntendon; i++) {
+    EXPECT_EQ(mj_tendonSleepState(m.get(), d.get(), i),
+              mj_sleepState(m.get(), d.get(), mjOBJ_TENDON, i));
+  }
+  for (int i = 0; i < m->nactuator; i++) {
+    EXPECT_EQ(mj_actuatorSleepState(m.get(), d.get(), i),
+              mj_sleepState(m.get(), d.get(), mjOBJ_ACTUATOR, i));
+  }
+
+  // verify expected tendon states across 0, 1, 2, >2 trees
+  EXPECT_EQ(mj_tendonSleepState(m.get(), d.get(), 0), mjS_STATIC);
+  EXPECT_EQ(mj_tendonSleepState(m.get(), d.get(), 1), mjS_AWAKE);
+  EXPECT_EQ(mj_tendonSleepState(m.get(), d.get(), 2), mjS_ASLEEP);
+  EXPECT_EQ(mj_tendonSleepState(m.get(), d.get(), 3), mjS_AWAKE);
+  EXPECT_EQ(mj_tendonSleepState(m.get(), d.get(), 4), mjS_ASLEEP);
+  EXPECT_EQ(mj_tendonSleepState(m.get(), d.get(), 5), mjS_AWAKE);
+}
+
 }  // namespace
 }  // namespace mujoco

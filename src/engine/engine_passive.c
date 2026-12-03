@@ -1014,7 +1014,7 @@ static void mj_springdamper(const mjModel* m, mjData* d) {
   // tendon-level spring-dampers
   for (int i=0; i < ntendon; i++) {
     // skip sleeping or static tendon
-    if (sleep_filter && mj_sleepState(m, d, mjOBJ_TENDON, i) != mjS_AWAKE) {
+    if (sleep_filter && mj_tendonSleepState(m, d, i) != mjS_AWAKE) {
       continue;
     }
 
