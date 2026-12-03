@@ -14,6 +14,11 @@ Engine
 
 Deformables
 ^^^^^^^^^^^
+- 1D :ref:`flexes<deformable-flex>` (ropes, cables) can now use the experimental :ref:`IPC<option-flag-ipc>` contact
+  mode (``<flag ipc="enable"/>``), keeping positive-radius circular 1D flexes intersection-free when tying knots or
+  under fast impact. Supported pairs use physical-radius standoffs (1D self-contact, 1D-1D, 1D-2D cloth, and static
+  plane/sphere/capsule/box/mesh geoms), couple sliding friction into 1D DER rod twist DOFs, and share the IPC
+  restriction that vertices must be attached to static or slide-only bodies. Added the ``model/flex/knot.xml`` example.
 - :ref:`Passive<flex-contact-passive>` :ref:`flex<deformable-flex>` contact stiffness is now weighted by rest-state
   surface quadrature (new ``mjModel.flexvert_weight0`` and ``mjModel.flexelem_weight0`` fields computed in
   :ref:`mj_setConst`, using dual boundary-triangle area on the surface with a volume fallback for 3D interior

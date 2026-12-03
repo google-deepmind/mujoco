@@ -389,10 +389,11 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
         slip threshold; `condim="1"` for frictionless; `condim` 4/6 stay
         passive as sliding-only; `discrete` + `Newton`/`CG`, `sleep`+`island`
         ok in C, `drape.xml`, `pinch.xml`).
-    -   *2D IPC (`<flag ipc="enable"/>`):* Experimental barrier 2D contact with
+    -   *1D/2D IPC (`<flag ipc="enable"/>`):* Experimental barrier contact for
+        `dim="2"` and positive-radius circular `dim="1"` flexes with
         isotropic lagged Coulomb sliding friction (`condim >= 3`, `1e-3` m/s
         slip threshold; `condim="1"` for frictionless; `discrete` +
-        `Newton`/`CG`; no `sleep`/`fwdinv`, `bag.xml`).
+        `Newton`/`CG`; no `sleep`/`fwdinv`, `bag.xml`, `knot.xml`).
 -   **`type="mesh"` vs. `type="gmsh"`:** `type="mesh"` loads surface triangles
     (`dim="2"` XML default; **Python `make_flex` defaults `dim=3`**, pass `2`!).
     `dim="3"` connects faces to `origin` (star-convex; **omitting `origin`
@@ -505,7 +506,7 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 ## 9. Reference Models ([`model/flex/`](../../../model/flex/))
 
 -   **1D rods & mechanisms:** `cable.xml`, `coil.xml`, `curved_rods.xml`,
-    `belt.xml`, `pulley.xml`, `mechanisms/cantilever.xml`,
+    `knot.xml` (`ipc`), `belt.xml`, `pulley.xml`, `mechanisms/cantilever.xml`,
     `mechanisms/slidercrank.xml`, `mechanisms/dipper.xml`.
 -   **2D cloth & shells:** `drape.xml` (`passive="true"`), `pinch.xml` (`efc`
     vs. `passive="true"`), `poncho*.xml`,

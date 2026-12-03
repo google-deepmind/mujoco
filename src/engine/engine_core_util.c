@@ -3016,10 +3016,18 @@ static int rodEdgeTwistJnt(const mjtNum* b, int nhinge, int root_clamped, int e)
     return -1;
   }
   if (e == 0) {
-    int jnt1 = (int)b[1 + 7];
+    const mjtNum* h0 = b + 1;
+    if (h0[3] >= 0) {
+      return -1;
+    }
+    int jnt1 = (int)h0[7];
     return (!root_clamped && jnt1 >= 1) ? (jnt1 - 1) : -1;
   }
-  return (int)b[1 + mjROD_HINGE_SIZE*(e - 1) + 7];
+  const mjtNum* h = b + 1 + mjROD_HINGE_SIZE*(e - 1);
+  if (h[3] >= 0) {
+    return -1;
+  }
+  return (int)h[7];
 }
 
 
@@ -3840,7 +3848,7 @@ int mj_rodEdgeTwistJnt(const mjModel* m, int f, int e, int* sgn_out) {
   }
   const mjtNum* b = m->flex_bending + m->flex_bendingadr[f];
   int nhinge = (int)b[0];
-  if (nhinge <= 0) {
+  if (nhinge <= 0 || b[1 + 3] >= 0) {
     return -1;
   }
   const mjtNum* last_hinge = b + 1 + mjROD_HINGE_SIZE*(nhinge - 1);
@@ -3872,10 +3880,8 @@ int mj_rodEdgeTwistJnt(const mjModel* m, int f, int e, int* sgn_out) {
   if (c_target < 0) {
     return -1;
   }
-  int va = m->flex_vertadr[f];
-  int root_clamped =
-      (m->flex_vertbodyid[va + (int)b[1 + 0]] == m->flex_vertbodyid[va + (int)b[1 + 1]]);
-  return rodEdgeTwistJnt(b, nhinge, root_clamped, c_target);
+  int jnt = rodEdgeTwistJnt(b, nhinge, rodRootClamped(m, f, b), c_target);
+  return (jnt >= 0 && jnt < m->njnt) ? jnt : -1;
 }
 
 

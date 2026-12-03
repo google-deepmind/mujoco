@@ -7,20 +7,22 @@ passive flex contact and [IPC contact](https://mujoco.readthedocs.io/en/latest/X
 
 Click any image to open the model in the browser viewer at [live.mujoco.org](https://live.mujoco.org).
 
-## 1D rods and cables
+## 1D rods, cables, and knots
 
 <p float="left">
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/knot.xml" title="Open knot.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/knot.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/curved_rods.xml" title="Open curved_rods.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/curved_rods.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/cable.xml" title="Open cable.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/cable.png" width="32%"></a>
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/belt.xml" title="Open belt.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/belt.png" width="32%"></a>
 </p>
 <p float="left">
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/belt.xml" title="Open belt.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/belt.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/coil.xml" title="Open coil.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/coil.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/pulley.xml" title="Open pulley.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/pulley.png" width="32%"></a>
 </p>
 
 | Model | Elasticity / contact | DOFs | Timestep | Description |
 | --- | --- | --- | --- | --- |
+| [`knot.xml`](knot.xml) | Circular DER, edge equalities, IPC | 697 | 2 ms | Actuated overhand knot (self-contact) and two-rope reef knot tightened intersection-free under IPC |
 | [`curved_rods.xml`](curved_rods.xml) | Circular DER, edge equalities | 283 | 2 ms | Four rods preserving curved rest shapes: closed ring, planar wave, pinned arc, and pinned hook |
 | [`cable.xml`](cable.xml) | Circular DER, edge equalities, self-contact | 157 | 2 ms | 41-vertex rod pinned at one end and connected to a slider, driven by a twist motor |
 | [`belt.xml`](belt.xml) | Box-section DER, edge equalities, self-contact | 76 | 1 ms | Flat rectangular ribbon (`section="box"`) twisted in zero gravity |
@@ -159,4 +161,5 @@ descriptions and material parameters.
 
 ## Changelog
 
+* 03-12-2026: Added `knot.xml`.
 * 02-12-2026: Initial README with preview images and live viewer links.

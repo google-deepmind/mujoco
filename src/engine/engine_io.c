@@ -3208,6 +3208,33 @@ const char* mj_validateReferences(const mjModel* m) {
       }
     }
     int dim = m->flex_dim[f];
+    if (dim == 1 && m->flex_bendingadr[f] >= 0) {
+      mjtNum nhinge = m->flex_bending[m->flex_bendingadr[f]];
+      if (!(nhinge >= 0 && nhinge < (1 << 28))) {
+        return "Invalid model: rod hinge count out of bounds.";
+      }
+      mjtSize nbend = boundedProduct((int)nhinge, mjROD_HINGE_SIZE, INT_MAX - 1);
+      if (nbend < 0 || !validRange(m->flex_bendingadr[f], 1 + nbend, m->nflexbending)) {
+        return "Invalid model: flex_bendingadr out of bounds.";
+      }
+      int nvert = m->flex_vertnum[f];
+      const mjtNum* bend = m->flex_bending + m->flex_bendingadr[f] + 1;
+      for (int h=0; h < (int)nhinge; h++) {
+        const mjtNum* hinge = bend + (mjtSize)mjROD_HINGE_SIZE * h;
+        for (int k=0; k < 3; k++) {
+          if (!(hinge[k] >= 0 && (double)hinge[k] < (double)nvert)) {
+            return "Invalid model: rod hinge vertex out of bounds.";
+          }
+        }
+        if (hinge[3] != -1 && !(hinge[3] >= 0 && (double)hinge[3] < (double)nvert)) {
+          return "Invalid model: rod hinge vertex out of bounds.";
+        }
+        if (hinge[3] < 0 &&
+            hinge[7] != -1 && !(hinge[7] >= 0 && (double)hinge[7] < (double)m->njnt)) {
+          return "Invalid model: rod twist joint out of bounds.";
+        }
+      }
+    }
     mjtSize nplastic = 0;
     if (m->flex_interp[f] > 0) {
       nplastic = 6 * (mjtSize)ncell;
@@ -3222,10 +3249,6 @@ const char* mj_validateReferences(const mjModel* m) {
       nplastic = 3 * 2 * (nyz + nxz + nxy);
     } else if (dim == 1) {
       if (m->flex_plasticadr[f] >= 0 && m->flex_bendingadr[f] >= 0) {
-        mjtNum nhinge = m->flex_bending[m->flex_bendingadr[f]];
-        if (!(nhinge >= 0 && nhinge < (1 << 28))) {
-          return "Invalid model: rod hinge count out of bounds.";
-        }
         nplastic = mj_rodStateSize(m, f);
       }
     } else {

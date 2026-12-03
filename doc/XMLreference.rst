@@ -794,19 +794,25 @@ from its default.
    that no :ref:`state specification<mjtState>` covers, so :ref:`mj_getState` and :ref:`mj_setState` do not capture
    its full state and exact replay from a saved state is not supported. The mode solves its subproblems with a primal
    solver (``Newton`` by default, or ``CG``), so :ref:`solver<option-solver>` cannot be ``PGS``, and it cannot be
-   combined with the ``fwdinv`` or ``sleep`` flags. It applies model-wide: every flex the mode supports has its contact
-   solved this way. Contacts between two supported flexes, and between a supported flex and a static plane, sphere,
-   capsule, box or mesh, are resolved by the mode and the collision pipeline does not generate them; contacts with
-   moving bodies and with the other geom types keep their constraint rows. Pairs with combined ``condim >= 3`` carry
+   combined with the ``fwdinv`` or ``sleep`` flags. It applies model-wide: every supported flex (non-interpolated
+   ``dim="2"``, and positive-radius circular ``dim="1"``) has its contact solved this way, while interpolated,
+   zero-radius 1D, and box-section 1D flexes stay native. Contacts between two supported flexes, and between a
+   supported flex and a static plane, sphere, capsule, box or mesh (plus static cylinders and ellipsoids for
+   ``dim="2"``), are resolved by the mode and the collision pipeline does not generate them; contacts with moving
+   bodies and with the other geom types keep their constraint rows. Pairs with combined ``condim >= 3`` carry
    isotropic lagged Coulomb sliding friction using the pair's first ``friction`` coefficient (regularized below
-   ``1e-3`` m/s and evaluated from the normal load and slip velocity at the start of the step); ``condim="1"`` keeps a
-   pair frictionless, and torsional and rolling friction are not modelled.
-   The usual collision filtering applies to the pairs the mode resolves: none with the ``contact`` flag disabled, the
+   ``1e-3`` m/s and evaluated from the normal load and slip velocity at the start of the step); on circular 1D DER
+   rods this sliding friction also couples into the rod's explicit axial twist DOFs. ``condim="1"`` keeps a pair
+   frictionless, and torsional and rolling contact friction (``condim="4"`` / ``"6"``) are not modelled. The usual
+   collision filtering applies to the pairs the mode resolves: none with the ``contact`` flag disabled, the
    contype/conaffinity rule of contact :ref:`selection<coSelection>` between a flex and a geom or between two flexes,
-   and each flex's ``selfcollide`` for its self-contact. A pinned flex vertex may ride a static body or a body reached
-   through slide joints only, whose points move on the straight segments the mode sweeps; a hinge, ball or free joint
-   on that chain is an error. The mode assumes metre-scale models with millimetre-thick flexes: its detection band, rest
-   gap between flex surfaces and convergence speed are fixed at 3 mm, 1 mm and 0.05 m/s.
+   and each flex's ``selfcollide`` for its self-contact. For self-colliding 1D flexes, rest edge lengths should be at
+   least ``2 * radius`` (shorter segments start with non-adjacent edges inside the physical standoff and trigger a
+   compile warning). For all supported flexes (both 1D and 2D), free vertices cannot sit under a jointed body, and a
+   pinned vertex may ride a static body or a body reached through slide joints only, whose points move on the straight
+   segments the mode sweeps; a hinge, ball or free joint on that chain is an error. The mode assumes metre-scale models
+   with millimetre-thick flexes: its detection band and convergence speed are fixed at 3 mm and 0.05 m/s, and its rest
+   standoff is capped at 1 mm for 2D flexes while pairs involving a 1D flex use the flex's physical radius.
    Contact is passive under this flag whatever :ref:`passive<flex-contact-passive>` says, since the flag replaces
    the penalty form of passive contact — the same contact law with the multiplier held at zero — with the
    augmented-Lagrangian solve, rather than returning any flex to the constraint solver. Flex contact is solved by a
@@ -815,10 +821,10 @@ from its default.
    multipliers are updated between solves, re-linearizing contact at trial positions, and every committed position
    update is verified intersection-free by continuous collision detection, so flex contact cannot tunnel. Rigid bodies
    are carried through the same position-level step with their contacts kept in the constraint solver, and a model
-   without 2D flexes takes that step as well. Supported for dim-2 flexes: a flex with edge equality constraints keeps
-   its elasticity in the constraint solver, while :ref:`elastic2d<flex-elasticity-elastic2d>` elasticity is integrated
-   implicitly through the effective metric.
-   Under this flag the constraint stage of :ref:`mj_forward` is skipped for a model with a 2D flex: after
+   without supported flexes takes that step as well. Supported for dim-2 flexes: a flex with edge equality constraints
+   keeps its elasticity in the constraint solver, while :ref:`elastic2d<flex-elasticity-elastic2d>` elasticity is
+   integrated implicitly through the effective metric.
+   Under this flag the constraint stage of :ref:`mj_forward` is skipped for a model with a supported flex: after
    :ref:`mj_forward`, ``mjData.qacc`` holds the free-flight acceleration and the acceleration-stage sensors are
    computed from it. The step recomputes those sensors from its own acceleration and constraint force before it
    commits, so after :ref:`mj_step` they read as under the plain ``discrete`` integrator; a user or plugin sensor

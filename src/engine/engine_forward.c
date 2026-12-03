@@ -23,6 +23,7 @@
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
 #include <mujoco/mjplugin.h>
 #include "engine/engine_callback.h"
+#include "engine/engine_collision_continuous.h"
 #include "engine/engine_collision_driver.h"
 #include "engine/engine_core_constraint.h"
 #include "engine/engine_core_smooth.h"
@@ -2600,12 +2601,12 @@ void mj_implicit(const mjModel* m, mjData* d) {
 
 //-------------------------- top-level API ---------------------------------------------------------
 
-// under the ipc flag a model with a dim-2 flex takes its constraint solves inside mj_ipc, so the
-// forward pipeline skips its own (mj_ipc would discard it); a rigid-only model keeps it
+// under the ipc flag a model with an IPC-owned flex takes its constraint solves inside mj_ipc, so
+// the forward pipeline skips its own (mj_ipc would discard it); a rigid-only model keeps it
 static int ipcSkipConstraint(const mjModel* m) {
   if (!mjENABLED(mjENBL_IPC)) return 0;
   for (int i = 0; i < m->nflex; i++) {
-    if (m->flex_dim[i] == 2) return 1;
+    if (mjc_ipcOwnsFlexFlex(m, i, i)) return 1;
   }
   return 0;
 }

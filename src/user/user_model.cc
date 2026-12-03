@@ -7370,6 +7370,45 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
     throw mjCError(0, "%s", validationerr);
   }
 
+  // warn when a self-colliding 1D circular flex under IPC has edge length < 2*radius:
+  // only adjacent edges are excluded from self-contact, so edges two apart start inside
+  // the 2*radius physical standoff
+  if ((enableflags & mjENBL_IPC) && !(disableflags & mjDSBL_CONTACT)) {
+    for (int f = 0; f < m->nflex; f++) {
+      if (m->flex_dim[f] != 1 ||
+          m->flex_interp[f] ||
+          m->flex_rigid[f] ||
+          m->flex_radius[f] <= 0 ||
+          m->flex_edgenum[f] < 3 ||
+          m->flex_selfcollide[f] == mjFLEXSELF_NONE ||
+          !(m->flex_contype[f] & m->flex_conaffinity[f]) ||
+          mj_rodBoxSize(m, f, nullptr)) {
+        continue;
+      }
+      mjtNum thresh     = (1 - 1e-6) * 2 * m->flex_radius[f];
+      mjtNum minlen     = thresh;
+      bool   short_edge = false;
+      int    ea         = m->flex_edgeadr[f];
+      for (int e = 0; e < m->flex_edgenum[f]; e++) {
+        if (!m->flexedge_rigid[ea + e] && m->flexedge_length0[ea + e] < minlen) {
+          minlen     = m->flexedge_length0[ea + e];
+          short_edge = true;
+        }
+      }
+      if (short_edge) {
+        char msg[256];
+        snprintf(msg,
+                 sizeof(msg),
+                 "IPC mode: 1D flex '%s' has self-collision enabled with rest edge length %g "
+                 "< 2*radius (%g); non-adjacent edges start inside the physical standoff",
+                 flexes_[f]->name.c_str(),
+                 (double)minlen,
+                 (double)(2 * m->flex_radius[f]));
+        AddWarning(msg, flexes_[f]);
+      }
+    }
+  }
+
   // delete partial mjData (no plugins), make a complete one
   mj_deleteData(d);
   d = nullptr;

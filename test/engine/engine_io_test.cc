@@ -602,6 +602,81 @@ TEST_F(ValidateReferencesTest, SpoolHinge) {
   EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
 }
 
+TEST_F(ValidateReferencesTest, RodBendingRange) {
+  static const char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="rod" type="grid" dim="1" count="5 1 1"
+                spacing="0.03 1 1" radius="0.005" mass="0.02">
+        <elasticity young="1e6" shear="5e5"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull())
+      << "Failed to load model: " << error.data();
+  ASSERT_GE(model->flex_bendingadr[0], 0);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // Truncating nflexbending below 1 + nhinge * mjROD_HINGE_SIZE is rejected
+  // even when flex_plasticadr is -1.
+  int saved_nbend = model->nflexbending;
+  mjtNum saved_nhinge = model->flex_bending[model->flex_bendingadr[0]];
+  model->nflexbending = 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_bendingadr"));
+  model->nflexbending = saved_nbend;
+
+  model->flex_bending[model->flex_bendingadr[0]] =
+      std::numeric_limits<mjtNum>::quiet_NaN();
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("rod hinge count"));
+  model->flex_bending[model->flex_bendingadr[0]] = 1e30;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("rod hinge count"));
+  model->flex_bending[model->flex_bendingadr[0]] = saved_nhinge;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // Per-hinge vertex and twist-joint indices are bounds- and NaN-checked.
+  mjtNum* hinge = model->flex_bending + model->flex_bendingadr[0] + 1;
+  const mjtNum nan = std::numeric_limits<mjtNum>::quiet_NaN();
+  for (int k = 0; k < 3; k++) {
+    mjtNum saved = hinge[k];
+    for (mjtNum bad : {mjtNum(-1), mjtNum(model->flex_vertnum[0]), nan}) {
+      hinge[k] = bad;
+      EXPECT_THAT(mj_validateReferences(model.get()),
+                  HasSubstr("rod hinge vertex"));
+    }
+    hinge[k] = saved;
+  }
+  {
+    mjtNum saved = hinge[3];
+    for (mjtNum bad :
+         {mjtNum(-2), mjtNum(-0.5), mjtNum(model->flex_vertnum[0]), nan}) {
+      hinge[3] = bad;
+      EXPECT_THAT(mj_validateReferences(model.get()),
+                  HasSubstr("rod hinge vertex"));
+    }
+    // Pair record (hinge[3] >= 0) stores curvature in hinge[7], not a joint id.
+    mjtNum saved_jnt = hinge[7];
+    hinge[3] = 0;
+    hinge[7] = mjtNum(model->njnt + 100);
+    EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+    hinge[3] = saved;
+    hinge[7] = saved_jnt;
+  }
+  {
+    mjtNum saved = hinge[7];
+    for (mjtNum bad : {mjtNum(-2), mjtNum(-0.5), mjtNum(model->njnt), nan}) {
+      hinge[7] = bad;
+      EXPECT_THAT(mj_validateReferences(model.get()),
+                  HasSubstr("rod twist joint"));
+    }
+    hinge[7] = saved;
+  }
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
 TEST_F(ValidateReferencesTest, GeomCondim) {
   static const char xml[] = R"(
   <mujoco>

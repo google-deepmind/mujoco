@@ -1255,7 +1255,7 @@ void mj_collision(const mjModel* m, mjData* d) {
     if (!m->flex_rigid[f] && (m->flex_contype[f] & m->flex_conaffinity[f])) {
       // skip if flex has no dofs or is asleep
       if (!hasAwakeDofs(m, d, nbody+f, sleep_filter)) continue;
-      // under the ipc flag the IPC step resolves a dim-2 flex's self-contact itself
+      // under the ipc flag the IPC step resolves an IPC-owned flex's self-contact itself
       if (mjc_ipcOwnsFlexFlex(m, f, f)) continue;
 
       // active element collisions; for an interpolated flex with at most 2 cells along every

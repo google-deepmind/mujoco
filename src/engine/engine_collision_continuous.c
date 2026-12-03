@@ -436,6 +436,19 @@ mjtNum mjc_pairGap(const mjcFlexPair* pair, const mjModel* m, const mjData* d, c
       *nidx = 2;
       return dd - featRadius(m, pair->g);  // as above, a capsule axis standing in for an edge
     }
+    case mjcGEOM_CORNER_EDGE: {  // static geom corner/sphere center gv[idx0] vs 1D flex edge a,b
+      const mjtNum* corner = &gv[3 * pair->idx[0]];
+      int a = pair->idx[1], b = pair->idx[2];
+      mjtNum cp1[3], cp2[3], st[2],
+          dd = mjc_SegSeg(corner, corner, &x[3 * a], &x[3 * b], cp1, cp2, st);
+      gapNormal(n, cp1, cp2, dd);
+      idv[0] = a;
+      idv[1] = b;
+      cw[0] = -(1 - st[1]);
+      cw[1] = -st[1];
+      *nidx = 2;
+      return dd - featRadius(m, pair->g);
+    }
     default:
       mju_error("mjc_pairGap: unknown pair type %d", pair->type);
       return 0;
@@ -461,6 +474,7 @@ int mjc_pairVerts(int* v, const mjcFlexPair* pair) {
       off = 1;
       break;
     case mjcGEOM_EDGE_EDGE:
+    case mjcGEOM_CORNER_EDGE:
       nv = 2;
       off = 1;
       break;
@@ -474,21 +488,35 @@ int mjc_pairVerts(int* v, const mjcFlexPair* pair) {
 
 
 // per-contact barrier activation distance d_hat. Never exceeds the global band, but shrinks to the
-// thinnest participating radius: a thin flex (e.g. a drawstring sitting in a thick bag's sleeve)
-// then gets a proportionally thin barrier zone instead of resting deep inside the thick neighbour's
-// zone (which keeps it permanently active + ratchets kappa -> ill-conditioned). Geom features carry
-// no radius (excluded by mjc_pairVerts), so geom/flex and sphere/flex contacts keep the global
-// band.
+// thinnest participating positive radius: a thin flex (e.g. a drawstring sitting in a thick bag's
+// sleeve) then gets a proportionally thin barrier zone instead of resting deep inside the thick
+// neighbour's zone (which keeps it permanently active + ratchets kappa -> ill-conditioned). Zero
+// radii are ignored when another participant carries a positive radius so mixed pairs do not
+// collapse the band to zero. Geom features carry no radius (excluded by mjc_pairVerts), so
+// geom/flex and sphere/flex contacts keep the global band.
 mjtNum mjc_pairBand(const mjcFlexPair* pair, const mjtNum* radii, mjtNum band) {
   int vv[4];
   int nvv = mjc_pairVerts(vv, pair);
   mjtNum g = band;
+  int has_pos = 0;
   for (int q=0; q < nvv; q++) {
-    if (radii[vv[q]] < g) {
+    if (radii[vv[q]] > 0) has_pos = 1;
+  }
+  for (int q=0; q < nvv; q++) {
+    if ((!has_pos || radii[vv[q]] > 0) && radii[vv[q]] < g) {
       g = radii[vv[q]];
     }
   }
   return g;
+}
+
+
+// per-pair narrowing of the detection band between two flex radii: thinner positive radius capped
+// by band (ignoring zero when the other flex has positive radius)
+static inline mjtNum pairMinBand(mjtNum r1, mjtNum r2, mjtNum band) {
+  if (r1 > 0 && r2 > 0) return mju_min(band, mju_min(r1, r2));
+  if (r1 > 0 || r2 > 0) return mju_min(band, r1 > 0 ? r1 : r2);
+  return 0;
 }
 
 
@@ -526,6 +554,10 @@ static mjtNum conGapAdv(const mjcFlexPair* con, const mjModel* m, const mjData* 
     case mjcGEOM_EDGE_EDGE: {
       const mjtNum* eg = &ge[6 * con->idx[0]];
       return mjc_SegSeg(eg, eg + 3, P[0], P[1], c1, c2, st) - featRadius(m, con->g);
+    }
+    case mjcGEOM_CORNER_EDGE: {
+      const mjtNum* corner = &gv[3 * con->idx[0]];
+      return mjc_SegSeg(corner, corner, P[0], P[1], c1, c2, st) - featRadius(m, con->g);
     }
     default:
       mju_error("conGapAdv: unknown pair type %d", con->type);
@@ -641,6 +673,7 @@ static mjtNum bandOffset(const mjcFlexPair* con, const mjtNum* radii) {
     case mjcGEOM_CORNER_TRI:
       return radii[con->idx[1]];  // flex triangle radius
     case mjcGEOM_EDGE_EDGE:
+    case mjcGEOM_CORNER_EDGE:
       return radii[con->idx[1]];  // flex edge radius
     default:
       return 0.0;
@@ -835,15 +868,36 @@ static int maskFiltered(int contype1, int conaffinity1, int contype2, int conaff
 }
 
 
+// whether flex f is handled by the IPC step: non-interpolated dim-2 flexes and positive-radius
+// circular-section dim-1 flexes (interpolated, zero-radius 1D, and box-section 1D flexes stay
+// native)
+static inline int ipcFlexSupported(const mjModel* m, int f) {
+  if (m->flex_interp[f]) return 0;
+  return m->flex_dim[f] == 2 ||
+         (m->flex_dim[f] == 1 && m->flex_radius[f] > 0 && !mj_rodBoxSize(m, f, NULL));
+}
+
+
+// whether static geom type is handled by IPC for a flex of dimension dim: dim-1 segments only
+// have edge-interior pairs for planes, spheres, capsules, boxes and meshes (cylinders and
+// ellipsoids lack geom edge/corner features and stay native for dim 1)
+static inline int ipcGeomSupported(int dim, int type) {
+  if (!mjc_GeomSupported(type)) return 0;
+  if (dim == 1 && (type == mjGEOM_CYLINDER || type == mjGEOM_ELLIPSOID)) return 0;
+  return 1;
+}
+
+
 // the pairs the IPC step owns under the ipc flag (see the header)
 int mjc_ipcOwnsFlexFlex(const mjModel* m, int f1, int f2) {
-  return mjENABLED(mjENBL_IPC) && m->flex_dim[f1] == 2 && m->flex_dim[f2] == 2;
+  return mjENABLED(mjENBL_IPC) && ipcFlexSupported(m, f1) && ipcFlexSupported(m, f2);
 }
 
 
 int mjc_ipcOwnsFlexGeom(const mjModel* m, int f, int g) {
-  return mjENABLED(mjENBL_IPC) && m->flex_dim[f] == 2 &&
-         m->body_weldid[m->geom_bodyid[g]] == 0 && mjc_GeomSupported(m->geom_type[g]);
+  return mjENABLED(mjENBL_IPC) && ipcFlexSupported(m, f) &&
+         m->body_weldid[m->geom_bodyid[g]] == 0 &&
+         ipcGeomSupported(m->flex_dim[f], m->geom_type[g]);
 }
 
 
@@ -952,6 +1006,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
       for (int v=0; v < cx->nfv; v++) {  // free points and points riding a moving body
         if (cx->fidx[v] < 0 && !(cx->pjnv && cx->pjnv[v] > 0)) continue;
         int f = cx->flist[cx->pt2flex[v]];
+        if (!ipcGeomSupported(m->flex_dim[f], m->geom_type[gi])) continue;
         if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], m->flex_contype[f],
                          m->flex_conaffinity[f]))
           continue;
@@ -973,6 +1028,8 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   // query flex fk's element BVH
   int k = u->k;
   int fk = cx->flist[k];
+  int dim_k = m->flex_dim[fk];
+  int ned_k = (dim_k == 2) ? 3 : 1;
   int ne_k = m->flex_elemnum[fk], ea_k = m->flex_edgeadr[fk], off_k = cx->fxadr[k];
   const int* el_k = m->flex_elem + m->flex_elemdataadr[fk];
   const int* eme_k = m->flex_elemedge + m->flex_elemedgeadr[fk];
@@ -984,27 +1041,35 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   int* stampG = w->stampG;
 
   // (rigid sphere-vs-flex-triangle hard contact removed in increment A -- see note above.)
-  // geom-corner vs flex triangle (type 3); geom is static (one-sided) -> tighter threshGeom (a
-  // convex-decomposition bin's ~1600 edges otherwise produce hundreds of thousands of
-  // candidates). Only the flex side moves: its reach grows by the flex's travel, and its BVH
-  // query by the staleness of the tree as well.
+  // geom-corner vs flex triangle (dim 2, type 3) or sphere-center vs 1D flex edge (dim 1, type 5;
+  // box/mesh corners and capsule endpoints are already covered by their edges in candGEDGE).
+  // Geom is static (one-sided) -> tighter threshGeom. Only the flex side moves: its reach grows by
+  // the flex's travel, and its BVH query by the staleness of the tree as well.
   // A feature carries its geom (con.g) for the masks and for the radius a sphere centre or
   // capsule axis stands inside the surface, which widens its query box.
   mjtNum reachG = cx->threshGeom + fsweep_k, boxG = reachG + rk + fstale_k;
   if (u->kind == candCORNER) {
     for (int c=u->lo; c < u->hi; c++) {
       int gi = cx->gvgeom[c];
+      if (dim_k == 1 && m->geom_type[gi] != mjGEOM_SPHERE) continue;
       if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
       mjtNum bx = boxG + featRadius(m, gi);
       mjtNum qhvG[3] = {bx, bx, bx};
       int n = bvhBox(m, d, fk, &gv[3 * c], qhvG, stk, outel, ne_k);
       for (int i=0; i < n; i++) {
         int e = outel[i];
-        mjcFlexPair con = {mjcGEOM_CORNER_TRI,
-                           {c, off_k + el_k[3 * e], off_k + el_k[3 * e + 1],
-                            off_k + el_k[3 * e + 2]},
-                           gi};
-        addCand(con, m, d, x, gv, ge, radii, reachG, dfrom, dto, ghat, sink);
+        if (dim_k == 2) {
+          mjcFlexPair con = {mjcGEOM_CORNER_TRI,
+                             {c, off_k + el_k[3 * e], off_k + el_k[3 * e + 1],
+                              off_k + el_k[3 * e + 2]},
+                             gi};
+          addCand(con, m, d, x, gv, ge, radii, reachG, dfrom, dto, ghat, sink);
+        } else {
+          mjcFlexPair con = {mjcGEOM_CORNER_EDGE,
+                             {c, off_k + el_k[2 * e], off_k + el_k[2 * e + 1], 0},
+                             gi};
+          addCand(con, m, d, x, gv, ge, radii, reachG, dfrom, dto, ghat, sink);
+        }
       }
     }
     return;
@@ -1026,8 +1091,8 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
       int qid = ++w->qid;
       for (int i=0; i < n; i++) {
         int e = outel[i];
-        for (int j=0; j < 3; j++) {
-          int e2 = eme_k[3 * e + j];
+        for (int j=0; j < ned_k; j++) {
+          int e2 = eme_k[ned_k * e + j];
           if (stampG[e2] == qid) continue;
           stampG[e2] = qid;
           mjcFlexPair con = {mjcGEOM_EDGE_EDGE,
@@ -1042,15 +1107,16 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   }
 
   // flex vertex vs flex triangle (type 0): self (same flex) + inter-flex, both under fok.
-  // Asymmetric (vert vs tri), so all verts query every flex's BVH -- both directions are
+  // Asymmetric (vert vs tri), so all verts query every dim-2 flex's BVH -- both directions are
   // distinct contacts.
   if (u->kind == candVERT) {
+    if (dim_k != 2) return;
     for (int v=u->lo; v < u->hi; v++) {
       int kv = cx->pt2flex[v];
       if (!cx->fok[k * nfd + kv]) continue;  // filtered flex pair
-      // per-pair band: the thinner flex sets it, capped by the global band; the reach adds the
-      // travel of both sides, the BVH query the tree's staleness as well
-      mjtNum thv = 3.0 * mju_min(ghat, mju_min(radii[v], rk)) + dl[v] + fsweep_k;
+      // per-pair band: the thinner positive flex sets it, capped by the global band; the reach
+      // adds the travel of both sides, the BVH query the tree's staleness as well
+      mjtNum thv = 3.0 * pairMinBand(radii[v], rk, ghat) + dl[v] + fsweep_k;
       mjtNum bv = thv + radii[v] + fstale_k;
       mjtNum qh[3] = {bv, bv, bv};
       int n = bvhBox(m, d, fk, &x[3 * v], qh, stk, outel, ne_k);
@@ -1079,7 +1145,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     int a1 = off_j + m->flex_edge[2 * (ea_j + e1)],
         b1 = off_j + m->flex_edge[2 * (ea_j + e1) + 1];
     // per-pair band plus the travel of both sides; the query adds the tree's staleness
-    mjtNum the = 3.0 * mju_min(ghat, mju_min(radii[a1], rk)) + (dl[a1] > dl[b1] ? dl[a1] : dl[b1]) +
+    mjtNum the = 3.0 * pairMinBand(radii[a1], rk, ghat) + (dl[a1] > dl[b1] ? dl[a1] : dl[b1]) +
                  fsweep_k;
     mjtNum qc[3], qh[3];
     for (int kk=0; kk < 3; kk++) {
@@ -1090,8 +1156,8 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     int qid = ++w->qid;
     for (int i=0; i < n; i++) {
       int e = outel[i];
-      for (int j=0; j < 3; j++) {
-        int e2 = eme_k[3 * e + j];
+      for (int j=0; j < ned_k; j++) {
+        int e2 = eme_k[ned_k * e + j];
         if (self && e2 <= e1) continue;  // canonical within a flex
         if (stampG[e2] == qid) continue;
         stampG[e2] = qid;
@@ -1135,7 +1201,9 @@ static int candUnits(const candCtx* cx, candUnit* out, int nsplit, int minchunk)
     if (m->flex_bvhadr[fk] < 0 || m->flex_elemnum[fk] == 0) continue;
     nu = candSegment(out, nu, candCORNER, k, 0, cx->ngv, CAND_CHUNK(cx->ngv));
     nu = candSegment(out, nu, candGEDGE, k, 0, cx->nge, CAND_CHUNK(cx->nge));
-    nu = candSegment(out, nu, candVERT, k, 0, cx->nfv, CAND_CHUNK(cx->nfv));
+    if (m->flex_dim[fk] == 2) {
+      nu = candSegment(out, nu, candVERT, k, 0, cx->nfv, CAND_CHUNK(cx->nfv));
+    }
     for (int kj=0; kj <= k; kj++) {
       if (!cx->fok[k * cx->nfd + kj]) continue;
       int en = m->flex_edgenum[cx->flist[kj]];
@@ -1233,7 +1301,7 @@ int mjc_candidates(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* g
   // in their own solver block and carry no continuous contact yet. Soft flex-rigid contact is a
   // separate next increment.)
 
-  // ---- BVH-based candidates over ALL dim-2 flexes: geom-feature and flex-vs-flex VT/EE.
+  // ---- BVH-based candidates over ALL IPC flexes: geom-feature and flex-vs-flex VT/EE.
   // Each query is against one flex's element BVH (bvhBox); triangle/edge vertices are mapped
   // from the queried flex's local indices to the combined free-point space (fxadr[k] + local).
   // flex-vs-flex contact is SELF when the querying vertex/edge is in the queried flex (gated by

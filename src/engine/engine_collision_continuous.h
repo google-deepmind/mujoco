@@ -46,11 +46,12 @@ extern "C" {
 // vertices and hull edges, a sphere's centre and a capsule's axis endpoints and axis; the last
 // three stand the geom's radius inside its surface, which the gap subtracts.
 typedef enum {
-  mjcFLEX_VERT_TRI   = 0,  // flex vertex vs flex triangle
-  mjcFLEX_EDGE_EDGE  = 1,  // flex edge vs flex edge
-  mjcFLEX_VERT_GEOM  = 2,  // flex vertex vs geom surface
-  mjcGEOM_CORNER_TRI = 3,  // geom corner feature vs flex triangle
-  mjcGEOM_EDGE_EDGE  = 4,  // geom edge feature vs flex edge
+  mjcFLEX_VERT_TRI     = 0,  // flex vertex vs flex triangle
+  mjcFLEX_EDGE_EDGE    = 1,  // flex edge vs flex edge
+  mjcFLEX_VERT_GEOM    = 2,  // flex vertex vs geom surface
+  mjcGEOM_CORNER_TRI   = 3,  // geom corner feature vs flex triangle
+  mjcGEOM_EDGE_EDGE    = 4,  // geom edge feature vs flex edge
+  mjcGEOM_CORNER_EDGE  = 5,  // geom corner/sphere feature vs 1D flex edge
 } mjcFlexPairType;
 
 // One candidate contact pair: the geometric identity only.
@@ -72,7 +73,7 @@ int mjc_pairVerts(int* v, const mjcFlexPair* pair);
 
 // per-pair detection band: min over the pair's flex radii and `band` (see the header note on
 // midsurface gaps for why the radii enter the band and not the gap)
-mjtNum mjc_pairBand(const mjcFlexPair* pair, const mjtNum* radii, mjtNum band);
+MJAPI mjtNum mjc_pairBand(const mjcFlexPair* pair, const mjtNum* radii, mjtNum band);
 
 // Gap of a pair at configuration x, plus the gradient's direction n and its vertex weights:
 // dg/d(vertex idv[p]) = cw[p]*n, p < *nidx. gv/ge are the precomputed world-space geom corners and
@@ -96,9 +97,11 @@ MJAPI mjtNum mjc_pairGap(const mjcFlexPair* pair, const mjModel* m, const mjData
 // rides a moving body (pjnv[point] > 0; pjnv may be NULL when no point does): a point pinned to
 // a static body never moves towards them.
 // Under the ipc flag the IPC step detects and resolves these pairs itself, so the native pipeline
-// neither generates nor keeps a contact for them: two dim-2 flexes (a flex with itself included),
-// and a dim-2 flex against a static geom of a type the mode supports. Flex against a moving body,
-// against a dim-1 flex and against the other geom types stay native, with their friction.
+// neither generates nor keeps a contact for them: two non-interpolated dim-2 or positive-radius
+// circular dim-1 flexes (a flex with itself included), and such a flex against a static geom of a
+// type the mode supports (for dim 1, cylinders and ellipsoids stay native since they lack geom
+// edge/corner features). Flex against a moving body, interpolated flexes, zero-radius or
+// box-section 1D flexes, dim-3 flexes and the other geom types stay native, with their friction.
 MJAPI int mjc_ipcOwnsFlexFlex(const mjModel* m, int f1, int f2);
 MJAPI int mjc_ipcOwnsFlexGeom(const mjModel* m, int f, int g);
 
