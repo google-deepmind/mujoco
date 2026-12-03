@@ -1086,29 +1086,22 @@ int mju_cholFactorSymbolicBlocked(int* restrict L_colind, int* restrict L_rownnz
     return nnz;
   }
 
-  // filling phase: the diagonal block and cursor of q, then the walk from its upper columns
+  // filling phase: write row 0 of each block during the random-access tree walk, then
+  // copy off-diagonal column indices and fill diagonal blocks sequentially per block
   for (int q = nb - 1; q >= 0; q--) {
     int x = BT_adr[q];
     parent[q] = -1;
     flag[q] = q;
     count[q] = (L_rownnz[bs*q] - 1) / bs;
-    int off = bs*count[q];
-    for (int c = 0; c < bs; c++) {
-      for (int b = 0; b <= c; b++) {
-        L_colind[L_rowadr[bs*q + c] + off + b] = bs*q + b;
-      }
-    }
     int end = rowadr[q] + rownnz[q];
     for (int j = upperStart(colind, rowadr[q], end, q); j < end; j++) {
       int p = colind[j];
       while (flag[p] != q) {
         flag[p] = q;
         int ip = --count[p];
-        for (int c = 0; c < bs; c++) {
-          int* col = L_colind + L_rowadr[bs*p + c] + bs*ip;
-          for (int b = 0; b < bs; b++) {
-            col[b] = bs*q + b;
-          }
+        int* col = L_colind + L_rowadr[bs*p] + bs*ip;
+        for (int b = 0; b < bs; b++) {
+          col[b] = bs*q + b;
         }
         BT_row[x] = p;
         BT_off[x++] = bs*ip;
@@ -1118,6 +1111,20 @@ int mju_cholFactorSymbolicBlocked(int* restrict L_colind, int* restrict L_rownnz
           break;
         }
         p = par;
+      }
+    }
+  }
+  for (int p = 0; p < nb; p++) {
+    int off = L_rownnz[bs*p] - 1;
+    int* col0 = L_colind + L_rowadr[bs*p];
+    col0[off] = bs*p;
+    for (int c = 1; c < bs; c++) {
+      int* colc = L_colind + L_rowadr[bs*p + c];
+      if (off > 0) {
+        mju_copyInt(colc, col0, off);
+      }
+      for (int b = 0; b <= c; b++) {
+        colc[off + b] = bs*p + b;
       }
     }
   }

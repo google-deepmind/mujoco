@@ -316,6 +316,7 @@ cc_library(
         ":engine_inline",
         ":engine_memory",
         ":engine_plugin",
+        ":engine_simd",
         ":engine_sleep",
         ":engine_support",
         ":engine_util_blas",

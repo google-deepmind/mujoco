@@ -22,6 +22,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -5335,6 +5336,97 @@ TEST_F(DerivativeTest, EffMetricPositiveSemidefinite) {
       S[i * nv + i] += eps;
     }
     EXPECT_EQ(mju_cholFactor(S.data(), nv, 0.5 * eps), nv);
+  }
+}
+
+// Verify single-pass simple assembly (efm_K via mjd_flexStiff_assembleGenArena)
+// matches two-pass mjd_flexStiff_assemble bit-for-bit and reproduces the
+// matrix-free operators when participating bodies have mixed identity and
+// rotated frames (all_eye == 0, mixed slot_eye).
+TEST_F(DerivativeTest, FlexStiffAssembleSimpleRotatedAndSinglePass) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002" solver="CG"/>
+    <worldbody>
+      <flexcomp name="cloth_eye" type="grid" count="3 3 1" spacing="0.1 0.1 1"
+                radius="0.005" dim="2" mass="0.1" pos="-0.4 0 0.5">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="5e3" poisson="0.3" thickness="0.01" damping="0.02"
+                    elastic2d="both"/>
+      </flexcomp>
+      <body name="rot_frame" pos="0.4 0 0.5" euler="25 -40 15">
+        <flexcomp name="cloth_rot" type="grid" count="3 3 1" spacing="0.1 0.1 1"
+                  radius="0.005" dim="2" mass="0.1">
+          <contact selfcollide="none" contype="0" conaffinity="0"/>
+          <elasticity young="4e3" poisson="0.25" thickness="0.01" damping="0.01"
+                      elastic2d="both"/>
+        </flexcomp>
+      </body>
+      <body name="rod_frame" pos="0 0.4 0.5" euler="-30 20 50">
+        <flexcomp name="rod_rot" type="grid" count="5 1 1" spacing="0.1 0.1 0.1"
+                  radius="0.005" dim="1" mass="0.1">
+          <contact selfcollide="none" contype="0" conaffinity="0"/>
+          <elasticity young="1e4" poisson="0.3" damping="0.01"/>
+        </flexcomp>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  int nv = model->nv;
+  MjDataPtr data = MakeData(model);
+  for (int i = 0; i < nv; i++) {
+    data->qpos[i] += 0.015 * (mju_Halton(i + 1, 2) - 0.5);
+  }
+  mj_forward(model.get(), data.get());
+  ASSERT_GT(data->nefmK, 0);
+  ASSERT_EQ(data->efm_active, 1);
+
+  mjtNum h = model->opt.timestep;
+  mjtNum s1 = h * h, s2 = h;
+  std::vector<int> rownnz(nv), rowadr(nv);
+  int nnz = mjd_flexStiff_assemble(model.get(), data.get(), rownnz.data(),
+                                   rowadr.data(), nullptr, nullptr, s1, s2,
+                                   /*flg_bend=*/1, /*flg_stretch=*/1, nullptr);
+  ASSERT_EQ(nnz, data->nefmK);
+  std::vector<int> colind(nnz);
+  std::vector<mjtNum> val(nnz);
+  mjd_flexStiff_assemble(model.get(), data.get(), rownnz.data(), rowadr.data(),
+                         colind.data(), val.data(), s1, s2, /*flg_bend=*/1,
+                         /*flg_stretch=*/1, nullptr);
+
+  for (int i = 0; i < nv; i++) {
+    EXPECT_EQ(data->efm_K_rownnz[i], rownnz[i]) << "row " << i;
+    EXPECT_EQ(data->efm_K_rowadr[i], rowadr[i]) << "row " << i;
+  }
+  for (int k = 0; k < nnz; k++) {
+    EXPECT_EQ(data->efm_K_colind[k], colind[k]) << "col " << k;
+    EXPECT_EQ(data->efm_K_val[k], val[k]) << "val " << k;
+  }
+
+  // CSR product must match matrix-free operators on rotated + identity frames.
+  std::vector<mjtNum> vec(nv), res_op(nv, 0), res_csr(nv, 0);
+  for (int i = 0; i < nv; i++) {
+    vec[i] = mju_Halton(i + 1, 3) - 0.5;
+  }
+  mjd_flexBend_mul(model.get(), data.get(), res_op.data(), vec.data(), s1, s2);
+  mjd_flexStretch_mul(model.get(), data.get(), res_op.data(), vec.data(), s1,
+                      s2);
+  mjtNum norm = 0;
+  for (int i = 0; i < nv; i++) {
+    mjtNum sum = 0;
+    for (int k = 0; k < rownnz[i]; k++) {
+      sum += val[rowadr[i] + k] * vec[colind[rowadr[i] + k]];
+    }
+    res_csr[i] = sum;
+    norm = mju_max(norm, mju_abs(res_op[i]));
+  }
+  ASSERT_GT(norm, 0);
+  mjtNum tol = MjTol(1e-11, 1e-4) * norm;
+  for (int i = 0; i < nv; i++) {
+    EXPECT_NEAR(res_csr[i], res_op[i], tol) << "dof " << i;
   }
 }
 

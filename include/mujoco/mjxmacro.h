@@ -990,7 +990,7 @@
     X( flex_bendingadr,      mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_shellnum,        0,          mjSC_IN,    0,          0          ) \
     X( flex_shelldataadr,    0,          mjSC_IN,    0,          0          ) \
-    X( flex_nodebodyid,      mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( flex_nodebodyid,      mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_vertbodyid,      mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_vertcell,        0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_edge,            mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \

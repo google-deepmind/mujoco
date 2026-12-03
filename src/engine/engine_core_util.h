@@ -488,41 +488,6 @@ static inline void mj_stretchStiffness(mjtNum metric[36], mjtNum tension[6], con
   }
 }
 
-
-// evaluate the corresponding 3x3 world-frame vertex-pair block for sparse assembly
-static inline void mj_stretchStiffnessBlock(mjtNum block[9], const mjtNum metric[36],
-                                            const mjtNum tension[6], mjtNum edgevec[6][3],
-                                            int dim, int i, int j, mjtNum scale) {
-  int nedge = dim == 2 ? 3 : 6;
-  const int (*edge)[2] = mj_stretchEdges[dim-2];
-  mju_zero(block, 9);
-  for (int a = 0; a < nedge; a++) {
-    mjtNum sa = (i == edge[a][0]) ? 1 : ((i == edge[a][1]) ? -1 : 0);
-    if (!sa) continue;
-    for (int b = 0; b < nedge; b++) {
-      mjtNum sb = (j == edge[b][0]) ? 1 : ((j == edge[b][1]) ? -1 : 0);
-      if (!sb) continue;
-      mjtNum w = 2*scale*metric[nedge*a + b]*sa*sb;
-      for (int r = 0; r < 3; r++) {
-        for (int c = 0; c < 3; c++) {
-          block[3*r+c] += w*edgevec[a][r]*edgevec[b][c];
-        }
-      }
-    }
-  }
-  mjtNum geo = 0;
-  for (int a = 0; a < nedge; a++) {
-    mjtNum sa = (i == edge[a][0]) ? 1 : ((i == edge[a][1]) ? -1 : 0);
-    mjtNum sb = (j == edge[a][0]) ? 1 : ((j == edge[a][1]) ? -1 : 0);
-    if (!sa || !sb) continue;
-    geo += tension[a]*sa*sb;
-  }
-  geo *= scale;
-  block[0] += geo;
-  block[4] += geo;
-  block[8] += geo;
-}
-
 //-------------------------- Stable Neo-Hookean tetrahedra ---------------------
 
 // Standard 3D elements use a 24-number flex_stiffness record. StVK stores its

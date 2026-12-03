@@ -188,11 +188,12 @@ mjtBool mjd_flexStiff_active(const mjModel* m, int f, int flg_bend, int flg_stre
 mjtBool mjd_flexStiff_activeGen(const mjModel* m, int f, int flg_bend, int flg_stretch,
                                 int flg_general);
 
-// mjd_flexStiff_assembleGen with flg_general == 1 in one pass: fills rownnz and rowadr (nv),
-// allocates colind and val (nnz) from the arena and fills them; returns nnz
+// single-pass mjd_flexStiff_assembleGen: fills rownnz and rowadr (nv), allocates colind and val
+// (nnz) from the arena once the pattern is known, and fills them; returns nnz
 int mjd_flexStiff_assembleGenArena(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                    int** colind, mjtNum** val, mjtNum s1, mjtNum s2,
-                                   int flg_bend, int flg_stretch, const mjtNum* Krot);
+                                   int flg_bend, int flg_stretch, const mjtNum* Krot,
+                                   int flg_general);
 
 // upper bound on the stack bytes of the pattern passes of the general assembly (no values)
 size_t mjd_flexStiff_assembleGenStack(const mjModel* m, int flg_bend, int flg_stretch,
