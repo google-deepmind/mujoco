@@ -269,16 +269,16 @@ void RoleWindow::DrawBar(const SessionView& view, SessionActions& actions,
     // control actions fit within 350-360 px without clipping.
     DrawRoleChip(view);
     if (view.role == SessionRole::kSpectating) {
-      StatusSeparatorGui();
+      StatusBarSeparator();
       DrawCameraToken(view, actions, compact);
     } else if (!compact && view.role == SessionRole::kControlling) {
-      StatusSeparatorGui();
+      StatusBarSeparator();
       DrawCapacityToken(view);
     }
     if (!compact) {
-      StatusSeparatorGui();
+      StatusBarSeparator();
       DrawDataRate(view);
-      StatusSeparatorGui();
+      StatusBarSeparator();
       DrawFpsCapToken(view, actions);
     }
 

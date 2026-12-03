@@ -238,14 +238,14 @@ void RescaleDock(float ratio) {
   }
 }
 
-ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
+ImVec4 ConfigureDockingLayout(bool show_toolbar, float status_bar_height) {
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   const float scale = ImGui::GetWindowDpiScale();
   const float font_scale = ImGui::GetIO().FontGlobalScale;
 
   const float kPropertiesRelHeight = 0.3f;
   const float kToolsBarHeight = show_toolbar ? 36.f * scale * font_scale : 0.0f;
-  const float status_bar_height = show_status_bar ? kStatusBarHeight * scale * font_scale : 0.0f;
+  const float reserved_bottom = std::max(0.0f, status_bar_height);
 
   // Lay out from the absolute viewport origin with an explicitly computed
   // menu bar height, NOT from WorkPos/WorkSize: the work area only reflects
@@ -257,7 +257,7 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
   const ImVec2 toolbar_pos{viewport->Pos.x, viewport->Pos.y + menu_bar_height};
   const ImVec2 dockspace_pos{viewport->Pos.x, viewport->Pos.y + menu_bar_height + kToolsBarHeight};
   const ImVec2 dockspace_size{
-      viewport->Size.x, viewport->Size.y - menu_bar_height - kToolsBarHeight - status_bar_height};
+      viewport->Size.x, viewport->Size.y - menu_bar_height - kToolsBarHeight - reserved_bottom};
   // Apply DPI-scaled pixel floors only when the viewport can fit both panels
   // and the 3D scene (>= 720 dp leaves > 30% for the central viewport).
   constexpr float kMinOptionsWidth = 248.f;
@@ -362,18 +362,6 @@ ImVec4 ConfigureDockingLayout(bool show_toolbar, bool show_status_bar) {
     ImGui::SetNextWindowPos(toolbar_pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(viewport->Size.x, 36.f * scale * font_scale), ImGuiCond_Always);
     ImGui::Begin("ToolBar", nullptr, kFixedFlags);
-    ImGui::End();
-  }
-
-  // StatusBar is fixed at the bottom.
-  if (show_status_bar) {
-    ScopedStyle style;
-    style.Var(ImGuiStyleVar_WindowBorderSize, 1.0f);
-    style.Var(ImGuiStyleVar_WindowRounding, 0.0f);
-    style.Var(ImGuiStyleVar_WindowMinSize, ImVec2(1, 1));
-    ImGui::SetNextWindowPos(ImVec2(0, viewport->Size.y - status_bar_height), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(viewport->Size.x, status_bar_height), ImGuiCond_Always);
-    ImGui::Begin("StatusBar", nullptr, kFixedFlags);
     ImGui::End();
   }
 

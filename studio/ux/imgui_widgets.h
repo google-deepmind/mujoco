@@ -861,10 +861,6 @@ void DrawTextAt(const char* text, float x, float y, float z);
 // into part of the window.
 void DrawTextAtInRect(const char* text, float x, float y, float z, const ImVec4& rect);
 
-// Height of Studio's status bar (and of the web viewer's role bar, which
-// stands in for it) in logical pixels, before DPI and font scaling.
-constexpr float kStatusBarHeight = 32.0f;
-
 // Grid position for overlays within a viewport rectangle.
 enum class OverlayPos {
   kTopLeft,

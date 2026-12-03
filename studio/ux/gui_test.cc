@@ -46,7 +46,7 @@ DockWidths StepDockFrame(ImGuiContext* ctx, float dpi_scale) {
   ImGui::SetCurrentContext(ctx);
   ImGui::GetMainViewport()->DpiScale = dpi_scale;
   ImGui::NewFrame();
-  ConfigureDockingLayout(false, false);
+  ConfigureDockingLayout(/*show_toolbar=*/false);
   const ImGuiID root_id = ImGui::GetID("Root");
   ImGui::EndFrame();
   ImGuiDockNode* root = ImGui::DockBuilderGetNode(root_id);
@@ -117,6 +117,24 @@ TEST(GuiTest, ConfigureDockingLayoutRescalesAcrossInterleavedContexts) {
 
   ImGui::DestroyContext(ctx_b);
   ImGui::DestroyContext(ctx_a);
+}
+
+TEST(GuiTest, ConfigureDockingLayoutReservesStatusBarHeight) {
+  auto measure_dock_height = [](float status_bar_height) {
+    ImGuiContext* ctx = CreateDockTestContext(ImVec2(1280.0f, 720.0f));
+    ImGui::NewFrame();
+    ConfigureDockingLayout(/*show_toolbar=*/false, status_bar_height);
+    ImGuiWindow* dock_win = ImGui::FindWindowByName("Dockspace");
+    EXPECT_NE(dock_win, nullptr);
+    const float h = dock_win ? dock_win->Size.y : 0.0f;
+    ImGui::EndFrame();
+    ImGui::DestroyContext(ctx);
+    return h;
+  };
+
+  const float full_h = measure_dock_height(0.0f);
+  EXPECT_FLOAT_EQ(measure_dock_height(-10.0f), full_h);
+  EXPECT_FLOAT_EQ(measure_dock_height(40.0f), full_h - 40.0f);
 }
 
 }  // namespace

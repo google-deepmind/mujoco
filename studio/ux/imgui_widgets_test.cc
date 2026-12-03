@@ -24,6 +24,7 @@
 #include "testing/base/public/gunit.h"
 #include <imgui.h>
 #include "studio/ux/gui.h"
+#include "studio/ux/status_bar.h"
 
 namespace mujoco::studio {
 namespace {
@@ -247,7 +248,7 @@ TEST(DrawTextAtTest, RendersBehindDockedPanelsMenuAndStatusBars) {
       ImGui::TextUnformatted("File");
       ImGui::EndMainMenuBar();
     }
-    ConfigureDockingLayout(/*show_toolbar=*/true, /*show_status_bar=*/true);
+    ConfigureDockingLayout(/*show_toolbar=*/true, StatusBarHeight());
     if (ImGui::Begin("ToolBar")) {
       ImGui::TextUnformatted("Toolbar");
     }
@@ -260,10 +261,10 @@ TEST(DrawTextAtTest, RendersBehindDockedPanelsMenuAndStatusBars) {
       ImGui::TextUnformatted("Inspector Panel");
     }
     ImGui::End();
-    if (ImGui::Begin("StatusBar")) {
+    if (BeginStatusBarWindow()) {
       ImGui::TextUnformatted("Running");
+      EndStatusBarWindow();
     }
-    ImGui::End();
 
     // Match App::Render() order: 3D labels are emitted after BuildGui().
     DrawTextAt("scene_geom_label", 0.0f, 0.0f, 0.0f);

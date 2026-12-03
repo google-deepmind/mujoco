@@ -654,9 +654,12 @@ class App(plugin.ViewerPlugin):
     # dockspace exists before any plugin's BuildGuiEvent handler submits
     # windows, instead of relying on App's Priority.CRITICAL.
     ux.setup_theme(self.theme)
+    status_bar_height = (
+        ux.status_bar_height() if self.config.show_status_bar else 0.0
+    )
     workspace_rect = ux.configure_docking_layout(
         show_toolbar=self.config.show_toolbar,
-        show_status_bar=self.config.show_status_bar,
+        status_bar_height=status_bar_height,
     )
 
     io = imgui.GetIO()
@@ -879,9 +882,14 @@ class App(plugin.ViewerPlugin):
 
       # -- Status bar ---------------------------------------------------------
       if self.config.show_status_bar:
-        self.config.show_console = ux.status_bar_gui(
-            self.status, self.config.show_console
-        )
+        if ux.begin_status_bar_window():
+          imgui.TextUnformatted(self.status)
+          ux.end_status_bar_window()
+        if ux.begin_status_bar_window(ux.StatusBarAlignment.RIGHT):
+          self.config.show_console = ux.console_status_gui(
+              self.config.show_console
+          )
+          ux.end_status_bar_window()
 
     # Mirrored for viewers whose client moves the camera (client_camera), after
     # everything above that can switch the camera mode.

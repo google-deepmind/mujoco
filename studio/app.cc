@@ -1312,7 +1312,8 @@ void App::BuildGui() {
 
   ImGui::GetIO().FontGlobalScale = ui_.font_scale;
 
-  const ImVec4 workspace_rect = ConfigureDockingLayout(tmp_.toolbar, tmp_.status_bar);
+  const ImVec4 workspace_rect =
+      ConfigureDockingLayout(tmp_.toolbar, tmp_.status_bar ? StatusBarHeight() : 0.0f);
 
   // Place charts in bottom right corner of the workspace.
   const ImVec2 chart_size(250, 500);
@@ -2161,7 +2162,15 @@ void App::StatusBarGui() {
   } else {
     status_text = "Running";
   }
-  mujoco::studio::StatusBarGui(status_text, &tmp_.console);
+
+  if (BeginStatusBarWindow()) {
+    ImGui::TextUnformatted(status_text);
+    EndStatusBarWindow();
+  }
+  if (BeginStatusBarWindow(StatusBarAlignment::kRight)) {
+    Console::Get().StatusGui(&tmp_.console);
+    EndStatusBarWindow();
+  }
 }
 
 void App::MainMenuGui() {
