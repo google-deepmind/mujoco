@@ -61,29 +61,39 @@ def _compile_step(m, d):
 
 def _make_warp_step_fn(mjm, m, d, graph, ctrls=None):
   ctrlid = 0
-  opt = copy.copy(mjm.opt)
+  opt = copy.deepcopy(mjm.opt)
+  sig = int(mujoco.mjtState.mjSTATE_INTEGRATION) & ~int(mujoco.mjtState.mjSTATE_PLUGIN)
+  state_size = mujoco.mj_stateSize(mjm, sig)
+  cur_state = np.empty(state_size, dtype=np.float64)
+  last_state: np.ndarray | None = None
+  with wp.ScopedDevice(d.time.device):
+    state_wp = wp.empty((1, state_size), dtype=float)
+    active = wp.array([True] + [False] * (d.nworld - 1), dtype=bool) if d.nworld > 1 else None
 
   def step_fn(mjm, mjd):
-    nonlocal ctrlid, opt, m, graph
+    nonlocal ctrlid, opt, m, graph, last_state
     if ctrls is not None and ctrlid < len(ctrls):
       mjd.ctrl[:] = ctrls[ctrlid]
       ctrlid += 1
-    if mjm.opt != opt:
-      opt = copy.copy(mjm.opt)
-      m = mjw.put_model(mjm)
-      graph = _compile_step(m, d) if wp.get_device().is_cuda else None
-    wp.copy(d.ctrl, wp.array([mjd.ctrl.astype(np.float32)]))
-    wp.copy(d.act, wp.array([mjd.act.astype(np.float32)]))
-    wp.copy(d.xfrc_applied, wp.array([mjd.xfrc_applied], dtype=wp.spatial_vector))
-    wp.copy(d.qpos, wp.array([mjd.qpos.astype(np.float32)]))
-    wp.copy(d.qvel, wp.array([mjd.qvel.astype(np.float32)]))
-    wp.copy(d.time, wp.array([mjd.time], dtype=wp.float32))
-    if graph is None:
-      mjw.step(m, d)
-    else:
-      wp.capture_launch(graph)
-      wp.synchronize()
+    mujoco.mj_getState(mjm, mjd, cur_state, sig)
+    dirty = last_state is None or not np.array_equal(cur_state, last_state)
+    with wp.ScopedDevice(d.time.device):
+      if mjm.opt != opt:
+        opt = copy.deepcopy(mjm.opt)
+        m = mjw.put_model(mjm)
+        graph = _compile_step(m, d)
+      if dirty:
+        state_wp.assign(cur_state[None, :])
+        mjw.set_state(m, d, state_wp, sig, active=active)
+      if graph is None:
+        mjw.step(m, d)
+      else:
+        wp.capture_launch(graph)
+        wp.synchronize()
     mjw.get_data_into(mjd, mjm, d)
+    if last_state is None:
+      last_state = np.empty(state_size, dtype=np.float64)
+    mujoco.mj_getState(mjm, mjd, last_state, sig)
 
   return step_fn
 
