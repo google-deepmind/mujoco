@@ -15,6 +15,7 @@
 // Tests for engine/engine_collision_box.c.
 
 #include <cmath>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -956,6 +957,24 @@ TEST_F(MjCollisionBoxTest, CapsuleCenterlineInBoxMatchesConvex) {
     EXPECT_NEAR(mj_geomDistance(model.get(), data.get(), 0, 1, 1, nullptr),
                 dist, 5e-3)
         << "iteration " << it;
+  }
+}
+
+TEST_F(MjCollisionBoxTest, CapsuleBoxNaNPose) {
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kCapsuleBox, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  // NaN position or orientation of a capsule whose centerline is in the box
+  mjPreContact precon[mjMAXCONPAIR];
+  for (int i : {0, 3}) {
+    mj_resetData(model.get(), data.get());
+    data->qpos[i] = std::numeric_limits<mjtNum>::quiet_NaN();
+    mj_kinematics(model.get(), data.get());
+    EXPECT_EQ(mjc_CapsuleBox(model.get(), data.get(), precon, 1, 0, 0), 0);
+    mj_forward(model.get(), data.get());
+    EXPECT_EQ(data->ncon, 0);
   }
 }
 
