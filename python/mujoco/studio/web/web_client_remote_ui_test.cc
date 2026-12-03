@@ -22,6 +22,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -56,15 +57,28 @@ class FakeWebSocket : public WebSocket {
     sent_text.emplace_back(text);
     return true;
   }
-  std::vector<Bytes> TakeMessages() override {
-    std::vector<Bytes> messages;
-    messages.swap(received);
-    return messages;
+  std::vector<Frame> TakeFrames() override {
+    std::vector<Frame> frames;
+    frames.swap(received_frames);
+    return frames;
+  }
+
+  void PushBinary(Bytes data) {
+    Frame frame;
+    frame.binary = std::move(data);
+    received_frames.push_back(std::move(frame));
+  }
+
+  void PushText(std::string text) {
+    Frame frame;
+    frame.is_text = true;
+    frame.text = std::move(text);
+    received_frames.push_back(std::move(frame));
   }
 
   std::vector<Bytes> sent;             // Binary messages, oldest first.
   std::vector<std::string> sent_text;  // Text messages, oldest first.
-  std::vector<Bytes> received;         // Taken by the next TakeMessages().
+  std::vector<Frame> received_frames;  // Taken by TakeFrames, arrival order.
   ReadyState state = ReadyState::kOpen;
   int close_code = 0;
 };
@@ -107,8 +121,12 @@ class FakeCallbacks : public RemoteUi::Callbacks {
   }
 
   bool GpuReady() override { return gpu_ready; }
+  void OnTheme(std::string_view server_theme) override {
+    received_themes.emplace_back(server_theme);
+  }
 
   std::unordered_map<uintptr_t, UploadedTexture> textures;
+  std::vector<std::string> received_themes;
   uintptr_t next_handle = 100;
   int upload_calls = 0;
   bool gpu_ready = true;
@@ -598,8 +616,8 @@ TEST_F(RemoteUiTest, SocketHandshakeReceiveAndInputRoundTrip) {
   const netui::Bytes draw_msg = netui::EncodeDrawFrame(
       RenderSerializedFrame("Streamed over socket", 1), 1);
   const uint64_t expected_bytes = tex_msg.size() + draw_msg.size();
-  socket->received.push_back(tex_msg);
-  socket->received.push_back(draw_msg);
+  socket->PushBinary(tex_msg);
+  socket->PushBinary(draw_msg);
 
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/3);
   ASSERT_NE(remote_ui_.RemoteDrawData(), nullptr);
@@ -659,16 +677,16 @@ TEST_F(RemoteUiTest, DropsMessagesThatAreNotOneCommand) {
       MakeTextureMsg(5, netui::Texture::Action::kCreate,
                      netui::Texture::Format::kRgba8, 2, 2, pixels);
 
-  socket->received.emplace_back(message.begin(),
-                                message.begin() + 4);  // Shorter than a header.
-  socket->received.emplace_back(message.begin(), message.end() - 1);
+  socket->PushBinary(netui::Bytes(
+      message.begin(), message.begin() + 4));  // Shorter than a header.
+  socket->PushBinary(netui::Bytes(message.begin(), message.end() - 1));
   netui::Bytes doubled = message;
   doubled.insert(doubled.end(), message.begin(), message.end());
-  socket->received.push_back(std::move(doubled));  // Two commands.
+  socket->PushBinary(std::move(doubled));  // Two commands.
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
   EXPECT_EQ(callbacks_.upload_calls, 0);
 
-  socket->received.push_back(message);
+  socket->PushBinary(message);
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
   EXPECT_EQ(callbacks_.upload_calls, 1);
 }
@@ -714,15 +732,14 @@ TEST_F(RemoteUiTest, AcksEachBatchOfMessagesHoldingADrawFrame) {
 
   // Textures alone are not acked: the server waits for the frame's ack.
   std::vector<uint8_t> pixels(4 * 4 * 4, 200);
-  socket->received.push_back(MakeTextureMsg(1, netui::Texture::Action::kCreate,
-                                            netui::Texture::Format::kRgba8, 4,
-                                            4, pixels));
+  socket->PushBinary(MakeTextureMsg(1, netui::Texture::Action::kCreate,
+                                    netui::Texture::Format::kRgba8, 4, 4,
+                                    pixels));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
   EXPECT_TRUE(socket->sent_text.empty());
 
   const netui::SerializedFrame serialized = RenderSerializedFrame("Acked", 1);
-  socket->received.push_back(
-      netui::EncodeDrawFrame(serialized, /*frame_index=*/1));
+  socket->PushBinary(netui::EncodeDrawFrame(serialized, /*frame_index=*/1));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/3);
   EXPECT_EQ(socket->sent_text, std::vector<std::string>{"ui_ack=1"});
 
@@ -733,11 +750,53 @@ TEST_F(RemoteUiTest, AcksEachBatchOfMessagesHoldingADrawFrame) {
   // Frames received together get one ack, for the newest: the server only
   // waits for that one.
   for (uint64_t frame_index : {2, 3}) {
-    socket->received.push_back(netui::EncodeDrawFrame(serialized, frame_index));
+    socket->PushBinary(netui::EncodeDrawFrame(serialized, frame_index));
   }
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/5);
   EXPECT_EQ(socket->sent_text,
             (std::vector<std::string>{"ui_ack=1", "ui_ack=3"}));
+}
+
+TEST_F(RemoteUiTest, SendsThemeOnlyWhenPickedWhileConnected) {
+  FakeWebSocket* first = ConnectFakeSocket();
+  first->state = ReadyState::kConnecting;
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
+  remote_ui_.SendTheme("dark");
+  EXPECT_TRUE(first->sent.empty());
+  EXPECT_TRUE(first->sent_text.empty());
+
+  // Connecting sends Hello and waits for Studio to push its theme rather than
+  // sending an unsolicited browser theme.
+  first->state = ReadyState::kOpen;
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
+  ASSERT_EQ(first->sent.size(), 1u);
+  EXPECT_EQ(CommandIn<netui::Hello>(first->sent[0]).header.kind,
+            netui::MessageKind::kHello);
+  EXPECT_TRUE(first->sent_text.empty());
+
+  // Picking a theme while connected sends immediately on /ui.
+  remote_ui_.SendTheme("light");
+  EXPECT_EQ(first->sent_text, std::vector<std::string>{"theme=light"});
+
+  // Changing theme while disconnected does not send, and reconnecting sends no
+  // unsolicited theme either.
+  remote_ui_.Shutdown();
+  remote_ui_.SendTheme("classic");
+  FakeWebSocket* second = ConnectFakeSocket();
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/3);
+  EXPECT_TRUE(second->sent_text.empty());
+}
+
+TEST_F(RemoteUiTest, ReceivesServerThemeWithoutEchoing) {
+  FakeWebSocket* socket = ConnectFakeSocket();
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
+  EXPECT_TRUE(socket->sent_text.empty());
+
+  // Server-pushed theme invokes OnTheme without echoing back over /ui.
+  socket->PushText("theme=light");
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
+  EXPECT_EQ(callbacks_.received_themes, std::vector<std::string>{"light"});
+  EXPECT_TRUE(socket->sent_text.empty());
 }
 
 TEST_F(RemoteUiTest, ClampsScreenSizeAndPreservesFloatMousePosition) {
@@ -763,16 +822,16 @@ TEST_F(RemoteUiTest, CopiesClipboardMessagesAndInterceptsOpenUrls) {
   FakeWebSocket* socket = ConnectFakeSocket();
   ImGui::SetClipboardText("");
 
-  socket->received.push_back(netui::EncodeClipboard("camera_xml"));
+  socket->PushBinary(netui::EncodeClipboard("camera_xml"));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
   EXPECT_STREQ(ImGui::GetClipboardText(), "camera_xml");
   EXPECT_TRUE(socket->sent_text.empty());  // Clipboard messages are not acked.
 
   // URLs marked with Clipboard::kOpenUrl open in the browser (or, for other
   // schemes, are refused) instead of overwriting the clipboard.
-  socket->received.push_back(
+  socket->PushBinary(
       netui::EncodeClipboard("https://mujoco.org", /*open_url=*/true));
-  socket->received.push_back(
+  socket->PushBinary(
       netui::EncodeClipboard("javascript:alert(1)", /*open_url=*/true));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
   EXPECT_STREQ(ImGui::GetClipboardText(), "camera_xml");
@@ -959,7 +1018,7 @@ TEST_F(RemoteUiTest, SessionAcceptanceMouseCursorAndTextureCleanupOnShutdown) {
 
   netui::Hello server_hello;
   const auto hello_bytes = std::as_bytes(std::span(&server_hello, 1));
-  socket->received.emplace_back(hello_bytes.begin(), hello_bytes.end());
+  socket->PushBinary(netui::Bytes(hello_bytes.begin(), hello_bytes.end()));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
   EXPECT_TRUE(remote_ui_.IsSessionAccepted());
 

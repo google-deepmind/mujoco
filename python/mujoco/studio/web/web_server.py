@@ -154,8 +154,6 @@ _SESSION_FULL_HTML = textwrap.dedent("""\
     </html>
     """).encode("utf-8")
 
-# Controller-only message prefix carrying the UI theme ("light", "dark", ...).
-_THEME_PREFIX = "theme="
 # Sent to the page whose control claim the controller slot is reserved for.
 _GRANT_MESSAGE = "grant"
 # Sent by the browser after applying each state payload (keep in sync:
@@ -185,6 +183,8 @@ _STATE_MAX_IN_FLIGHT = 8
 # most one frame in flight. The index tells the ack of the frame in flight from
 # a late ack of an older one, which must not release the next frame.
 _UI_ACK_PREFIX = "ui_ack="
+# Text message prefix on /ui for theme sync both ways ("light", "dark", ...).
+_THEME_PREFIX = "theme="
 
 # A lost ack must not stall a stream forever; after this long the next payload
 # is sent unacked, and so is the next UI frame if the page still sends input
@@ -910,12 +910,6 @@ def _run_server(
             await grant_next()
       elif text == _SessionMessage.HEARTBEAT:
         pass  # last_heartbeat is updated for every message.
-      elif text.startswith(_THEME_PREFIX):
-        if sid != controller_sid:
-          return  # Only the controller drives the remote UI.
-        theme = text[len(_THEME_PREFIX) :]
-        if theme in _THEMES:
-          server.set_theme(theme)
 
     async def enforce_activity() -> None:
       """Releases a silent controller when someone waits; kicks silent tabs."""
@@ -1009,6 +1003,10 @@ def _run_server(
           control_queue.remove(sid)
         active_ui_ws = ws
         controller_sid = sid
+        # Push Studio's active theme to the connecting controller.
+        sent_theme = server._current_theme()  # pylint: disable=protected-access
+        if sent_theme is not None:
+          await ws.send(f"{_THEME_PREFIX}{sent_theme}")
         last_controller_input[0] = loop_time()
         await broadcast_roster()
         logger.debug("[UiStream] Session started.")
@@ -1022,7 +1020,7 @@ def _run_server(
         frame_sent_ack = ""  # The browser's ack of that frame.
 
         async def send_frames() -> None:
-          nonlocal frame_sent_at, frame_sent_ack
+          nonlocal frame_sent_at, frame_sent_ack, sent_theme
           while True:
             await ui_frame_ready.wait()
             try:
@@ -1037,6 +1035,10 @@ def _run_server(
               if last_controller_input[0] <= frame_sent_at:
                 continue
             ui_frame_ready.clear()
+            theme = server._current_theme()  # pylint: disable=protected-access
+            if theme is not None and theme != sent_theme:
+              sent_theme = theme
+              await ws.send(f"{_THEME_PREFIX}{theme}")
             messages = ui.take_messages()
             if messages:  # Ends with a frame (textures, if any, go first).
               frame_acked.clear()
@@ -1046,12 +1048,18 @@ def _run_server(
               await ws.send(message)
 
         async def receive_input() -> None:
+          nonlocal sent_theme
           async for message in ws:
             if isinstance(message, bytes):
               last_controller_input[0] = loop_time()
               ui.push_input(message)
             elif message == frame_sent_ack:  # Not a late ack of an older one.
               frame_acked.set()
+            elif message.startswith(_THEME_PREFIX):
+              theme = message[len(_THEME_PREFIX) :]
+              if theme in _THEMES:
+                sent_theme = theme
+                server._set_incoming_theme(theme)  # pylint: disable=protected-access
 
         done, pending = await asyncio.wait(
             [
@@ -1527,7 +1535,8 @@ class WebServer:
     self._viewer_count: int = 0
     self._wake_state_streams: Callable[[], Any] | None = None
     self._client_camera: bytes | None = None
-    self._pending_theme: str | None = None
+    self._theme: str | None = None  # Active UI theme (pushed to /ui)
+    self._incoming_theme: str | None = None  # Browser pick waiting for viewer
 
     # Model bundles by crc32 (see _serve_model), least recently used first,
     # including the current model. add_model() announces bundles browsers may
@@ -1702,17 +1711,32 @@ class WebServer:
       items = self._prefetch_items()
     return _PREFETCH_PREFIX + ",".join(f"{c}:{n}" for c, n in items)
 
-  def set_theme(self, theme: str) -> None:
+  def _set_incoming_theme(self, theme: str) -> None:
     """Records a UI theme picked by the controller browser."""
     with self._state_lock:
-      self._pending_theme = theme
+      self._theme = theme
+      self._incoming_theme = theme
 
   def pop_theme(self) -> str | None:
     """Returns and clears any UI theme picked by the controller browser."""
     with self._state_lock:
-      theme = self._pending_theme
-      self._pending_theme = None
+      theme = self._incoming_theme
+      self._incoming_theme = None
       return theme
+
+  def send_theme(self, theme: str) -> None:
+    """Sets Studio's active theme and wakes /ui to push it to the controller."""
+    if theme not in _THEMES:
+      raise ValueError(f"Unknown theme: {theme!r}")
+    with self._state_lock:
+      self._theme = theme
+      self._incoming_theme = None
+    self.notify_ui_frame()
+
+  def _current_theme(self) -> str | None:
+    """Returns Studio's active UI theme, or None before one has been set."""
+    with self._state_lock:
+      return self._theme
 
   def set_client_camera(self, camera: bytes) -> None:
     """Records the latest camera sent by the controlling browser."""

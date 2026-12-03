@@ -19,6 +19,9 @@
 // needs to look like Studio (the web viewer's browser-side UI) can depend on
 // this without pulling in the full GUI library.
 
+#include <optional>
+#include <string_view>
+
 #include <imgui.h>
 
 namespace mujoco::studio {
@@ -36,6 +39,12 @@ void SetupTheme(GuiTheme theme);
 
 // "Light", "Dark" or "Classic".
 const char* ThemeName(GuiTheme theme);
+
+// Lowercase key for storage and wire protocols: "light", "dark" or "classic".
+const char* ThemeKey(GuiTheme theme);
+
+// Parses a lowercase theme key, or std::nullopt if unrecognized.
+std::optional<GuiTheme> ParseTheme(std::string_view key);
 
 }  // namespace mujoco::studio
 

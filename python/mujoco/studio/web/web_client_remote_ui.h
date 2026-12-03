@@ -56,6 +56,9 @@ class RemoteUi {
 
     // True once the GPU context can accept texture uploads.
     virtual bool GpuReady() = 0;
+
+    // Called when the server pushes Studio's theme over /ui.
+    virtual void OnTheme(std::string_view theme) {}
   };
 
   explicit RemoteUi(Callbacks& callbacks) : callbacks_(callbacks) {}
@@ -102,6 +105,10 @@ class RemoteUi {
   // Forwards text from a browser "paste" event to the remote UI over /ui (or
   // applies it to the local ImGui context when a local overlay captures keys).
   void SendBrowserPaste(std::string_view text);
+
+  // Sends a browser-initiated theme name ("light", "dark" or "classic") over
+  // /ui if a session is open.
+  void SendTheme(std::string_view theme);
 
   // Uploads any CPU-buffered textures without GPU handles yet once the GPU
   // context becomes ready.

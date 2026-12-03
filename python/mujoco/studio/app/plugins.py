@@ -276,6 +276,7 @@ class App(plugin.ViewerPlugin):
     install_console_hooks()
     self.theme = ux.load_settings(def_theme=self.theme)
     ux.setup_theme(self.theme)
+    self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
     self.align_camera()
     self.viewer.dispatch(InitEvent(app=self))
 
@@ -677,8 +678,13 @@ class App(plugin.ViewerPlugin):
             ux.save_settings(self.theme)
           if imgui.MenuItem('Reset Config'):
             ux.reset_config()
+            prev_theme = self.theme
+            # Update self.theme first so _on_theme skips save_settings and
+            # leaves the reset ini file clean while still notifying listeners.
             self.theme = ux.load_settings(def_theme=ux.GuiTheme.LIGHT)
             ux.setup_theme(self.theme)
+            if self.theme != prev_theme:
+              self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
           imgui.Separator()
           if imgui.MenuItem('Options', 'Tab', self.config.show_options):
             self.config.show_options = not self.config.show_options
@@ -700,10 +706,9 @@ class App(plugin.ViewerPlugin):
           if imgui.MenuItem('Console', '', self.config.show_console):
             self.config.show_console = not self.config.show_console
           imgui.Separator()
-          changed, self.theme = ux.theme_menu_gui(self.theme)
+          changed, theme = ux.theme_menu_gui(self.theme)
           if changed:
-            ux.setup_theme(self.theme)
-            ux.save_settings(self.theme)
+            self.viewer.dispatch(plugin.ThemeEvent(theme=theme))
           imgui.EndMenu()
         if imgui.BeginMenu('Help'):
           version = f'Version {mujoco.mj_versionString()}'
@@ -920,6 +925,10 @@ class App(plugin.ViewerPlugin):
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_theme(self, event: plugin.ThemeEvent) -> None:
+    # Startup (_on_viewer_init) and Reset Config update self.theme before
+    # dispatching so this returns early without re-saving the config file.
+    if event.theme == self.theme:
+      return
     self.theme = event.theme
     ux.setup_theme(self.theme)
     ux.save_settings(self.theme)

@@ -60,6 +60,8 @@ namespace {
 // Sent as a text message after receiving draw frames, followed by the index of
 // the newest (netui::DrawFrame::frame_index).
 constexpr std::string_view kMsgUiAckPrefix = "ui_ack=";
+// Text message prefix on /ui for theme sync both ways ("light", "dark", ...).
+constexpr std::string_view kMsgThemePrefix = "theme=";
 
 // Converts `value` to the integer type T, clamped to T's range. Casting an
 // out-of-range float is undefined (and can trap in WebAssembly).
@@ -167,8 +169,18 @@ void RemoteUi::ReceiveAndProcessCommands(int frame) {
 
   // Everything received, in order: a compressed draw frame needs the one
   // before it, and the draw frames need the textures sent before them.
-  for (const WebSocket::Bytes& message : socket_->TakeMessages()) {
-    ProcessMessage(message);
+  for (const WebSocket::Frame& msg : socket_->TakeFrames()) {
+    if (msg.is_text) {
+      std::string_view text = msg.text;
+      if (text.starts_with(kMsgThemePrefix)) {
+        text.remove_prefix(kMsgThemePrefix.size());
+        if (!text.empty()) {
+          callbacks_.OnTheme(text);
+        }
+      }
+    } else {
+      ProcessMessage(msg.binary);
+    }
   }
   // Flow control: the server keeps at most one draw frame in flight, and sends
   // the next (newest) one once this page acks it by its index. Without it, a
@@ -666,6 +678,14 @@ void RemoteUi::SendBrowserPaste(std::string_view text) {
     if (socket_ && handshake_sent_ && ConnectionState() == ReadyState::kOpen) {
       socket_->SendBinary(netui::EncodeClipboard(text, /*open_url=*/false));
     }
+  }
+}
+
+void RemoteUi::SendTheme(std::string_view theme) {
+  if (!theme.empty() && socket_ && handshake_sent_ &&
+      ConnectionState() == ReadyState::kOpen) {
+    socket_->SendText(
+        (std::string(kMsgThemePrefix) + std::string(theme)).c_str());
   }
 }
 

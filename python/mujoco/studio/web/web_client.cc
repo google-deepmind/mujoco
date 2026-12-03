@@ -32,6 +32,7 @@
 #include <initializer_list>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -77,6 +78,7 @@ extern "C" GLenum __wrap_glGetError(void) { return GL_NO_ERROR; }
 using ::mujoco::studio::DisconnectNotice;
 using ::mujoco::studio::GuiTheme;
 using ::mujoco::studio::OpenWebSocket;
+using ::mujoco::studio::ParseTheme;
 using ::mujoco::studio::RemoteUi;
 using ::mujoco::studio::RemoteUiState;
 using ::mujoco::studio::RoleWindow;
@@ -84,6 +86,7 @@ using ::mujoco::studio::Session;
 using ::mujoco::studio::SessionRole;
 using ::mujoco::studio::SessionView;
 using ::mujoco::studio::StatePayloadView;
+using ::mujoco::studio::ThemeKey;
 
 // How a spectating page drives its camera. The free modes control the local
 // camera directly; kSpecCamFollow mirrors the controller's camera from the
@@ -116,6 +119,7 @@ class AppCallbacks final : public RemoteUi::Callbacks,
   uintptr_t UploadTexture(uintptr_t current, const std::byte* rgba,
                           uint32_t width, uint32_t height) override;
   bool GpuReady() override;
+  void OnTheme(std::string_view theme) override;
 
   // Session::Callbacks
   void OnSessionAccepted() override;
@@ -528,24 +532,11 @@ void HandleControllerCameraInput() {
 }
 
 // Styles the browser's local ImGui context (the role bar and notices) with
-// one of the Studio themes. Picked with the role bar's theme button and
-// remembered in localStorage so it survives page reloads (every model change
-// reloads the page). The remote UI follows this page's theme while it
-// controls (see Session::SetTheme).
+// one of the Studio themes. Remembered in localStorage for spectators and
+// reconnects; while this page controls, Studio pushes its active theme on /ui
+// connect and View -> Theme changes, and picking a theme in the role bar sends
+// it back over /ui (see RemoteUi::SendTheme).
 constexpr char kThemeStorageKey[] = "mjwv_theme";
-
-// The theme's key in localStorage: "light", "dark" or "classic".
-const char* ThemeStorageValue(GuiTheme theme) {
-  switch (theme) {
-    case GuiTheme::kLight:
-      return "light";
-    case GuiTheme::kClassic:
-      return "classic";
-    case GuiTheme::kDark:
-      return "dark";
-  }
-  return "dark";
-}
 
 // The theme stored by a previous page load, or dark.
 GuiTheme LoadTheme() {
@@ -553,10 +544,7 @@ GuiTheme LoadTheme() {
                              "localStorage.getItem('" + kThemeStorageKey +
                              "') || ''; } catch (e) { return ''; } })()";
   const char* name = emscripten_run_script_string(script.c_str());
-  const std::string stored = name != nullptr ? name : "";
-  if (stored == "light") return GuiTheme::kLight;
-  if (stored == "classic") return GuiTheme::kClassic;
-  return GuiTheme::kDark;
+  return ParseTheme(name != nullptr ? name : "").value_or(GuiTheme::kDark);
 }
 
 void ApplyTheme(GuiTheme theme) {
@@ -566,11 +554,9 @@ void ApplyTheme(GuiTheme theme) {
   // whole page, bar included.
   mujoco::studio::SetupTheme(theme);
   const std::string script = std::string("try { localStorage.setItem('") +
-                             kThemeStorageKey + "', '" +
-                             ThemeStorageValue(theme) + "'); } catch (e) {}";
+                             kThemeStorageKey + "', '" + ThemeKey(theme) +
+                             "'); } catch (e) {}";
   emscripten_run_script(script.c_str());
-  // The remote UI follows this page's theme while it controls.
-  g_app.session.SetTheme(ThemeStorageValue(theme));
 }
 
 // --- AppCallbacks method bodies (see the class declaration above App). ---
@@ -589,6 +575,13 @@ uintptr_t AppCallbacks::UploadTexture(uintptr_t current, const std::byte* rgba,
 }
 
 bool AppCallbacks::GpuReady() { return IsFilamentReady(); }
+
+void AppCallbacks::OnTheme(std::string_view theme_name) {
+  if (std::optional<GuiTheme> theme = ParseTheme(theme_name);
+      theme && *theme != g_app.theme) {
+    ApplyTheme(*theme);
+  }
+}
 
 constexpr double kInitialModelRetryDelayMs = 2000.0;
 
@@ -686,6 +679,7 @@ void BuildBrowserGui() {
   g_app.role_window.Draw(view, g_app.session, &theme);
   if (theme != g_app.theme) {
     ApplyTheme(theme);
+    g_app.remote_ui.SendTheme(ThemeKey(theme));
   }
 }
 

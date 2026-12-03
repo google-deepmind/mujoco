@@ -194,12 +194,6 @@ class Session : public SessionActions {
   void SetCameraMode(int mode) override;
   void SetFpsCap(int fps_cap) override;
 
-  // Remembers this page's theme name ("light", "dark" or "classic") and sends
-  // it to the server, which applies it to the remote UI if this page controls.
-  // Sent again whenever this page gains control, so the remote UI matches the
-  // page's theme from the first frame.
-  void SetTheme(const char* theme);
-
   // Sends the controller's locally moved camera to the viewer as a
   // ClientCameraMessage (state_payload.h). The viewer adopts it unless it
   // changed the camera itself since `generation`
@@ -212,9 +206,6 @@ class Session : public SessionActions {
   // Sends a session message (control requests, acks, activity reports) to the
   // server as a text frame. Dropped silently while not connected.
   void SendText(const char* text);
-
-  // Sends theme_ (see SetTheme).
-  void SendTheme();
 
   // Updates the role and mirrors it into JS (Module.isSpectator), which gates
   // controller-only page behavior (model drag-and-drop upload).
@@ -229,7 +220,6 @@ class Session : public SessionActions {
 
   std::unique_ptr<WebSocket> socket_;
   std::string server_close_reason_;
-  std::string theme_;  // See SetTheme.
 
   uint64_t bytes_accum_ = 0;
   double last_message_time_ = 0;

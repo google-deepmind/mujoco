@@ -14,6 +14,9 @@
 
 #include "studio/ux/theme.h"
 
+#include <optional>
+#include <string_view>
+
 #include <imgui.h>
 #include <imgui_internal.h>  // ImTrunc
 
@@ -250,6 +253,25 @@ const char* ThemeName(GuiTheme theme) {
       return "Classic";
   }
   return "Dark";
+}
+
+const char* ThemeKey(GuiTheme theme) {
+  switch (theme) {
+    case GuiTheme::kLight:
+      return "light";
+    case GuiTheme::kDark:
+      return "dark";
+    case GuiTheme::kClassic:
+      return "classic";
+  }
+  return "dark";
+}
+
+std::optional<GuiTheme> ParseTheme(std::string_view key) {
+  if (key == "light") return GuiTheme::kLight;
+  if (key == "dark") return GuiTheme::kDark;
+  if (key == "classic") return GuiTheme::kClassic;
+  return std::nullopt;
 }
 
 }  // namespace mujoco::studio

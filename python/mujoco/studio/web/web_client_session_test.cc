@@ -58,8 +58,6 @@ class FakeStateWebSocket : public WebSocket {
     return true;
   }
 
-  std::vector<Bytes> TakeMessages() override { return {}; }
-
   std::vector<Frame> TakeFrames() override {
     std::vector<Frame> out;
     out.swap(frames);

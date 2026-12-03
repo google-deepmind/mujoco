@@ -71,9 +71,7 @@ _MODEL_EXTENSIONS = ('.xml', '.urdf', '.mjb', '.mjz', '.zip')
 _STATE_FRAME_PERIOD = 1.0 / 60.0
 
 _THEMES = {
-    'light': ux.GuiTheme.LIGHT,
-    'dark': ux.GuiTheme.DARK,
-    'classic': ux.GuiTheme.CLASSIC,
+    name.lower(): member for name, member in ux.GuiTheme.__members__.items()
 }
 
 
@@ -261,6 +259,7 @@ class WebViewer(viewer_protocol.Viewer):
     # The persistent single-port server (HTTP + /ui + /state + /drop).
     self._model_crc32 = 0
     self._model_dirty = False
+    self._theme = ux.GuiTheme.LIGHT
     self._next_state_time = 0.0
 
     # The browser moves the camera locally at the browser's frame rate rather
@@ -279,18 +278,20 @@ class WebViewer(viewer_protocol.Viewer):
     # Temp dir holding the most recent drop's files; removed when the next drop
     # supersedes it (its model is already parsed) and on close.
     self._drop_dir = None
-    self._start_server()
-    _print_url_banner(self._host, self._http_port)
-    if config.open_browser:
-      _open_browser(self._http_port)
+    self._web_server: web_server.WebServer | None = self._create_server()
 
-    # Dispatch lifecycle event so handlers can cache the viewer reference.
+    # Dispatch lifecycle event so handlers can cache the viewer reference and
+    # announce their loaded theme before the server starts accepting clients.
     try:
       self.dispatch(viewer_protocol.ViewerInitEvent(viewer=self))
       self._publish_state()
+      self._web_server.start()
     except BaseException:
-      self.close()  # The server is already up; nothing else will stop it.
+      self.close()
       raise
+    _print_url_banner(self._host, self._http_port)
+    if config.open_browser:
+      _open_browser(self._http_port)
 
   @property
   def host(self) -> str:
@@ -306,8 +307,8 @@ class WebViewer(viewer_protocol.Viewer):
   # Server lifecycle.
   # ---------------------------------------------------------------------------
 
-  def _start_server(self) -> None:
-    """Creates and starts the web server, serving the current model.
+  def _create_server(self) -> web_server.WebServer:
+    """Creates the web server for the current model without starting it yet.
 
     The server thread is started once and persists.  On model changes, call
     _update_model() to swap the model bytes served at /model without restarting
@@ -319,14 +320,15 @@ class WebViewer(viewer_protocol.Viewer):
     # changes, the browser refetches /model by reloading the page.
     self._model_crc32 = zlib.crc32(mjb_data)
 
-    self._web_server = web_server.WebServer(
+    server = web_server.WebServer(
         http_sock=self._http_sock,
         ui=self._headless_ui,
         mjb_data=mjb_data,
         drop_queue=self._drop_queue,
         max_spectators=self.config.max_spectators,
     )
-    self._web_server.start()
+    server.send_theme(self._theme.name.lower())
+    return server
 
   def _update_model(self) -> None:
     """Swaps the model bytes served at /model without restarting the server."""
@@ -384,9 +386,18 @@ class WebViewer(viewer_protocol.Viewer):
     if self._web_server is None:
       return
     theme = _THEMES.get(self._web_server.pop_theme() or '')
-    if theme is not None:
+    if theme is not None and theme != self._theme:
+      self._theme = theme
       ux.setup_theme(theme)
       self.dispatch(viewer_protocol.ThemeEvent(theme=theme))
+
+  @messages.handler(priority=messages.Priority.INTERNAL)
+  def _on_theme(self, event: viewer_protocol.ThemeEvent) -> None:
+    """Pushes Studio-initiated theme changes to the controller browser."""
+    if self._web_server is None or event.theme == self._theme:
+      return
+    self._theme = event.theme
+    self._web_server.send_theme(event.theme.name.lower())
 
   # ---------------------------------------------------------------------------
   # Viewer interface.
