@@ -4440,8 +4440,10 @@ TEST_F(FrameScaleTest, Flexes) {
   }
 }
 
-// a cloth in a frame of the given scale, in the given gravity
-static std::string Cloth(double scale, double gravity) {
+// a cloth in a frame of the given scale, in the given gravity, with the given
+// attributes of its elasticity
+static std::string Cloth(double scale, double gravity,
+                         const char* elasticity = "") {
   return absl::StrFormat(R"(
   <mujoco>
     <option gravity="0 0 %.17g"/>
@@ -4451,7 +4453,7 @@ static std::string Cloth(double scale, double gravity) {
           <flexcomp type="grid" count="4 4 1" spacing="0.1 0.1 0.1"
                     radius="0.01" name="cloth" dim="2" mass="0.5">
             <elasticity young="1e3" poisson="0.2" thickness="0.01"
-                        damping="0.01" elastic2d="stretch"/>
+                        damping="0.01" elastic2d="stretch" %s/>
             <edge equality="false" damping="0.1"/>
             <contact contype="0" conaffinity="0"/>
             <pin id="0 3"/>
@@ -4461,32 +4463,76 @@ static std::string Cloth(double scale, double gravity) {
     </worldbody>
   </mujoco>
   )",
-                         gravity, scale);
+                         gravity, scale, elasticity);
 }
 
-// a scaled cloth moves like the original in proportionally scaled gravity
+// a scaled cloth moves like the original in proportionally scaled gravity,
+// also if its shear modulus is given
 TEST_F(FrameScaleTest, FlexSimilarity) {
   constexpr double s = 1.7;
   constexpr double g = -9.81;
   std::array<char, 1024> error;
-  MjModelPtr m0 =
-      LoadModelFromString(Cloth(1, g / s), error.data(), error.size());
-  ASSERT_THAT(m0.get(), NotNull()) << error.data();
-  MjModelPtr m1 = LoadModelFromString(Cloth(s, g), error.data(), error.size());
-  ASSERT_THAT(m1.get(), NotNull()) << error.data();
-  ASSERT_GT(m0->nq, 0);
-  MjDataPtr d0 = MakeData(m0);
-  MjDataPtr d1 = MakeData(m1);
-  for (int step = 0; step < 300; step++) {
-    mj_step(m0.get(), d0.get());
-    mj_step(m1.get(), d1.get());
-    for (int i = 0; i < m0->nq; i++) {
-      EXPECT_NEAR(d1->qpos[i] / s, d0->qpos[i], MjTol(1e-10, 1e-4))
-          << "step " << step << ", qpos " << i;
+  for (const char* elasticity : {"", R"(shear="40")"}) {
+    SCOPED_TRACE(elasticity);
+    MjModelPtr m0 = LoadModelFromString(Cloth(1, g / s, elasticity),
+                                        error.data(), error.size());
+    ASSERT_THAT(m0.get(), NotNull()) << error.data();
+    MjModelPtr m1 = LoadModelFromString(Cloth(s, g, elasticity), error.data(),
+                                        error.size());
+    ASSERT_THAT(m1.get(), NotNull()) << error.data();
+    ASSERT_GT(m0->nq, 0);
+    MjDataPtr d0 = MakeData(m0);
+    MjDataPtr d1 = MakeData(m1);
+    for (int step = 0; step < 300; step++) {
+      mj_step(m0.get(), d0.get());
+      mj_step(m1.get(), d1.get());
+      for (int i = 0; i < m0->nq; i++) {
+        EXPECT_NEAR(d1->qpos[i] / s, d0->qpos[i], MjTol(1e-10, 1e-4))
+            << "step " << step << ", qpos " << i;
+      }
+      if (HasFailure()) break;
     }
-    if (HasFailure()) break;
+    EXPECT_GT(std::abs(d0->qpos[m0->nq - 1]), 0.01);
   }
-  EXPECT_GT(std::abs(d0->qpos[m0->nq - 1]), 0.01);
+}
+
+// the shear modulus scales like Young's modulus: a rod whose shear modulus is
+// the isotropic one, given explicitly, is the same rod at any scale
+TEST_F(FrameScaleTest, FlexShearModulus) {
+  std::array<char, 1024> error;
+  for (double scale : {1.0, 2.0}) {
+    SCOPED_TRACE(scale);
+    MjModelPtr rod[2];
+    for (int explicit_shear = 0; explicit_shear < 2; explicit_shear++) {
+      std::string xml =
+          absl::StrFormat(R"(
+      <mujoco>
+        <worldbody>
+          <frame scale="%.17g">
+            <body name="holder" pos="0 0 1">
+              <flexcomp name="rod" type="grid" dim="1" count="4 1 1"
+                        spacing="0.1 0.1 0.1" radius="0.01" mass="1">
+                <contact selfcollide="none" contype="0" conaffinity="0"/>
+                <elasticity young="1e7" poisson="0.25" %s/>
+              </flexcomp>
+            </body>
+          </frame>
+        </worldbody>
+      </mujoco>
+      )",
+                          scale, explicit_shear ? R"(shear="4e6")" : "");
+      rod[explicit_shear] =
+          LoadModelFromString(xml, error.data(), error.size());
+      ASSERT_THAT(rod[explicit_shear].get(), NotNull()) << error.data();
+    }
+    ASSERT_GT(rod[0]->nflexbending, 0);
+    ASSERT_NEAR(rod[0]->flex_radius[0], 0.01 * scale, MjTol(1e-15, 2e-9));
+    ASSERT_EQ(rod[1]->nflexbending, rod[0]->nflexbending);
+    for (int i = 0; i < rod[0]->nflexbending; i++) {
+      EXPECT_MJTNUM_EQ(rod[1]->flex_bending[i], rod[0]->flex_bending[i])
+          << "entry " << i;
+    }
+  }
 }
 
 // a skin scales with its bones, which must have the same scale

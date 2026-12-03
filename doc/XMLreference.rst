@@ -4730,10 +4730,33 @@ for elastic damping, except for 1D flexes with zero :ref:`damping<flex-elasticit
 .. _flex-elasticity-shear:
 
 :at:`shear`: :at-val:`real(1), "0"`
-   Shear modulus :math:`G` used for the torsional stiffness of 1D flexes, units of
-   :math:`\textrm{pressure}=\textrm{force}/\textrm{area}`. Must be non-negative. If zero, the isotropic value
-   :math:`G = E / (2 (1 + \nu))` is computed from :ref:`young<flex-elasticity-young>` and
-   :ref:`poisson<flex-elasticity-poisson>`; if positive, it overrides that value. Ignored for 2D and 3D flexes.
+   Shear modulus :math:`G`, units of :math:`\textrm{pressure}=\textrm{force}/\textrm{area}`. Must be non-negative. If
+   zero, the isotropic value :math:`G = E / (2 (1 + \nu))` is computed from :ref:`young<flex-elasticity-young>` and
+   :ref:`poisson<flex-elasticity-poisson>`; if positive, it overrides that value:
+
+   - In 1D flexes, it is the modulus of the torsional stiffness.
+   - In flexes whose membrane stretches (:ref:`elastic2d<flex-elasticity-elastic2d>` **stretch** or **both**), it is the
+     in-plane shear modulus in the material axes. The membrane is then orthotropic, like woven cloth, which shears
+     along its bias far more easily than it stretches along its threads: its energy density becomes
+     :math:`\mu \, \textrm{tr}(\varepsilon^2) + \frac{\lambda^*}{2} \textrm{tr}(\varepsilon)^2 + 2 (G - \mu)
+     \varepsilon_{12}^2`, where :math:`\varepsilon_{12}` is the shear strain in the material axes. Stretching along the
+     material axes and bending are unchanged.
+
+     The material axes are attached to the flex. In a non-interpolated 2D flex they are given by its texture
+     coordinates: in each triangle, the first axis is the direction along which :math:`u` increases at constant
+     :math:`v`, and the second is perpendicular to it in the plane of the triangle. :ref:`flexcomp<body-flexcomp>`
+     generates texture coordinates for the types **grid**, **square** and **disc** if none are given, such that the
+     first axis of a **grid** is its x axis; other types and :ref:`flex<deformable-flex>` must be given
+     :ref:`texcoord<deformable-flex-texcoord>`. It is a compiler error if the texture coordinates are missing, if those
+     of a triangle are degenerate, or if stretching is plastic (first value of :ref:`yield<flex-elasticity-yield>`). In
+     an interpolated flex, the material axes are the in-plane axes of each outer face of its grid.
+
+     .. warning::
+        The texture coordinates of a mesh are often laid out for rendering, for example as an atlas whose islands are
+        rotated independently. The material axes then differ from one island to the next. When setting :at:`shear` on
+        such a mesh, give the flex texture coordinates which follow the weave.
+
+   Other flexes do not use the shear modulus.
 
 .. _flex-elasticity-damping:
 

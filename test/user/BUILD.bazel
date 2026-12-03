@@ -190,6 +190,7 @@ cc_test(
         "//:mujoco",
         "//src/engine:engine_core_util",
         "//src/user:user_model",
+        "//src/xml:xml_numeric_format",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],

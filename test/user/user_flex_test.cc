@@ -31,6 +31,7 @@
 #include <mujoco/mujoco.h>
 #include "src/engine/engine_core_util.h"
 #include "src/user/user_flexcomp.h"
+#include "src/xml/xml_numeric_format.h"
 #include "test/fixture.h"
 
 namespace mujoco {
@@ -5263,6 +5264,229 @@ TEST_F(UserFlexTest, RodShearModulus) {
   m = LoadModelFromString(xml, error, sizeof(error));
   EXPECT_THAT(m.get(), IsNull());
   EXPECT_THAT(error, HasSubstr("shear modulus must be non-negative"));
+}
+
+// a flex with the given attributes of its flexcomp and of its elasticity
+static std::string ShearFlex(const std::string& flexcomp,
+                             const std::string& elasticity) {
+  static constexpr char xml_template[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="flex" radius="0.01" mass="1" %s>
+        <contact selfcollide="none"/>
+        <elasticity young="1e5" poisson="0.3" thickness="0.01" %s/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char xml[4096];
+  std::snprintf(xml, sizeof(xml), xml_template, flexcomp.c_str(),
+                elasticity.c_str());
+  return xml;
+}
+
+static constexpr char kShearGrid[] =
+    R"(type="grid" dim="2" count="3 3 1" spacing="0.1 0.1 0.1")";
+static constexpr char kShearSquare[] =
+    R"(type="direct" dim="2" point="0 0 0  1 0 0  1 1 0  0 1 0"
+                element="0 1 2  0 2 3")";
+static constexpr char kShearBoth[] = R"(elastic2d="both" shear="5e3" )";
+
+// the shear modulus of a 2D membrane is rejected where it cannot be honored,
+// rather than silently ignored
+TEST_F(UserFlexTest, ShellShearModulusValidation) {
+  std::array<char, 1024> error;
+  auto load = [&error](const std::string& xml) {
+    return LoadModelFromString(xml.c_str(), error.data(), error.size());
+  };
+  const std::string both = kShearBoth;
+  const std::string square = kShearSquare;
+
+  MjModelPtr m = load(ShearFlex(kShearGrid, R"(elastic2d="both" shear="-1")"));
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("shear modulus must be non-negative"));
+
+  // stretching plasticity, but not bending plasticity
+  for (const char* yield : {R"(yield="0.01")", R"(yield="0.01 0")"}) {
+    m = load(ShearFlex(kShearGrid, both + yield));
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr("not supported with stretching yield"));
+  }
+  m = load(ShearFlex(kShearGrid, both + R"(yield="0 0.01")"));
+  EXPECT_THAT(m.get(), NotNull()) << error.data();
+
+  // material axes: missing, degenerate, given
+  m = load(ShearFlex(square, both));
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("requires texcoord"));
+  m = load(ShearFlex(square + R"( texcoord="0 0  1 0  2 0  3 0")", both));
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("texcoord in element 0"));
+  m = load(ShearFlex(square + R"( texcoord="0 0  1 0  1 1  0 1")", both));
+  EXPECT_THAT(m.get(), NotNull()) << error.data();
+}
+
+// grids and discs generate the texture coordinates which give their material
+// axes, also through mjs_makeFlex; interpolated shells take their axes from
+// their lattice; closed surfaces have none
+TEST_F(UserFlexTest, ShellShearModulusAxes) {
+  std::array<char, 1024> error;
+  auto load = [&error](const std::string& xml) {
+    return LoadModelFromString(xml.c_str(), error.data(), error.size());
+  };
+  const std::string spacing = R"( spacing="0.1 0.1 0.1")";
+
+  for (const char* type :
+       {R"(type="grid" dim="2" count="3 3 1")",
+        R"(type="square" count="3 3 1")", R"(type="disc" count="5 5 1")"}) {
+    MjModelPtr m = load(ShearFlex(type + spacing, kShearBoth));
+    ASSERT_THAT(m.get(), NotNull()) << type << ": " << error.data();
+    EXPECT_GT(m->nflextexcoord, 0) << type;
+  }
+  for (const char* type : {R"(type="box" dim="2" count="3 3 3")",
+                           R"(type="cylinder" dim="2" count="5 5 3")",
+                           R"(type="ellipsoid" dim="2" count="5 5 5")"}) {
+    MjModelPtr m = load(ShearFlex(type + spacing, kShearBoth));
+    EXPECT_THAT(m.get(), IsNull()) << type;
+    EXPECT_THAT(error.data(), HasSubstr("requires texcoord")) << type;
+  }
+
+  // mjs_makeFlex returns the flex after making its vertices: the elasticity is
+  // only set afterwards
+  for (const char* type : {"grid", "square", "disc"}) {
+    mjSpec* spec = mj_makeSpec();
+    int count[3] = {3, 3, 1};
+    double spacing3[3] = {0.1, 0.1, 0.1};
+    mjsFlex* flex =
+        mjs_makeFlex(mjs_findBody(spec, "world"), "cloth", type, 2, nullptr,
+                     count, nullptr, spacing3, nullptr, 0.01, 1.0, 0.005, 0, 0,
+                     0, 3, nullptr, nullptr, nullptr, nullptr, nullptr);
+    ASSERT_THAT(flex, NotNull()) << type << ": " << mjs_getError(spec);
+    flex->young = 1e5;
+    flex->poisson = 0.3;
+    flex->shear = 5e3;
+    flex->thickness = 0.01;
+    flex->selfcollide = mjFLEXSELF_NONE;
+    MjModelPtr m(mj_compile(spec, nullptr));
+    EXPECT_THAT(m.get(), NotNull()) << type << ": " << mjs_getError(spec);
+    mj_deleteSpec(spec);
+  }
+
+  // interpolated shells need no texture coordinates, and may be plastic
+  for (const char* shell : {R"(type="box" dim="2" dof="trilinear")",
+                            R"(type="grid" dim="3" dof="trilinear")",
+                            R"(type="grid" dim="3" dof="quadratic")"}) {
+    const std::string flexcomp = shell + spacing + R"( count="3 3 3")";
+    for (const char* yield : {"", R"(yield="0.01")"}) {
+      MjModelPtr m = load(ShearFlex(flexcomp, std::string(kShearBoth) + yield));
+      EXPECT_THAT(m.get(), NotNull()) << shell << ": " << error.data();
+    }
+  }
+}
+
+// a 2D flex which does not stretch needs no material axes, and a 3D flex does
+// not use the shear modulus
+TEST_F(UserFlexTest, ShellShearModulusUnused) {
+  std::array<char, 1024> error;
+  auto load = [&error](const std::string& xml) {
+    return LoadModelFromString(xml.c_str(), error.data(), error.size());
+  };
+  for (const char* unused :
+       {R"(elastic2d="bend" shear="5e3")", R"(shear="5e3")"}) {
+    MjModelPtr m = load(ShearFlex(kShearSquare, unused));
+    EXPECT_THAT(m.get(), NotNull()) << error.data();
+  }
+
+  const std::string solid =
+      R"(type="grid" dim="3" count="3 3 3" spacing="0.1 0.1 0.1" )";
+  for (const char* dof : {"", R"(dof="trilinear")"}) {
+    SCOPED_TRACE(dof);
+    MjModelPtr plain = load(ShearFlex(solid + dof, ""));
+    ASSERT_THAT(plain.get(), NotNull()) << error.data();
+    MjModelPtr m = load(ShearFlex(solid + dof, R"(shear="5e3")"));
+    ASSERT_THAT(m.get(), NotNull()) << error.data();
+    ASSERT_EQ(m->nflexstiffness, plain->nflexstiffness);
+    for (int i = 0; i < m->nflexstiffness; i++) {
+      EXPECT_EQ(m->flex_stiffness[i], plain->flex_stiffness[i]) << i;
+    }
+  }
+}
+
+// the material axes do not depend on the unit of length, nor on that of the
+// texture coordinates
+TEST_F(UserFlexTest, ShellShearModulusUnits) {
+  std::array<char, 1024> error;
+  auto load = [&error](double length, double uv, const char* shear) {
+    static constexpr char xml_template[] = R"(
+    <mujoco>
+      <worldbody>
+        <flexcomp name="sheet" type="direct" dim="2" radius="%.17g" mass="1"
+                  point="0 0 0  %.17g 0 0  %.17g %.17g 0  0 %.17g 0"
+                  texcoord="0 0  %.9g %.9g  %.9g 0  %.9g %.9g"
+                  element="0 1 2  0 2 3">
+          <contact selfcollide="none"/>
+          <elasticity young="1e5" poisson="0.3" thickness="0.01"
+                      elastic2d="stretch" %s/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+    )";
+    char xml[2048];
+    std::snprintf(xml, sizeof(xml), xml_template, 0.01 * length, length,
+                  1.25 * length, length, length, uv, uv, 2 * uv, uv, -uv,
+                  shear);
+    return LoadModelFromString(xml, error.data(), error.size());
+  };
+  static constexpr char kShear[] = R"(shear="5e3")";
+  MjModelPtr unit = load(1, 1, kShear);
+  ASSERT_THAT(unit.get(), NotNull()) << error.data();
+  const mjtNum norm = mju_norm(unit->flex_stiffness, unit->nflexstiffness);
+  ASSERT_GT(norm, 0);
+
+  // at a given thickness the metric scales as 1 / length^2; texture
+  // coordinates scaled by powers of two are the same floats, scaled
+  for (double length : {1.0, 1e-2}) {
+    for (double uv : {1.0, 1048576.0, 1.0 / 1048576}) {
+      SCOPED_TRACE(testing::Message() << "length " << length << ", uv " << uv);
+      MjModelPtr m = load(length, uv, kShear);
+      ASSERT_THAT(m.get(), NotNull()) << error.data();
+      ASSERT_EQ(m->nflexstiffness, unit->nflexstiffness);
+      for (int i = 0; i < m->nflexstiffness; i++) {
+        EXPECT_NEAR(m->flex_stiffness[i] * length * length,
+                    unit->flex_stiffness[i], MjTol(2e-15, 2e-7) * norm);
+      }
+    }
+  }
+}
+
+// a saved orthotropic sheet reloads with the same material axes
+TEST_F(UserFlexTest, ShellShearModulusSaved) {
+  FullFloatPrecision full_precision;
+  std::array<char, 1024> error;
+  const std::string xml = ShearFlex(
+      std::string(kShearGrid) + R"( axisangle="1 2 3 40")", kShearBoth);
+  using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
+  SpecPtr spec(
+      mj_parseXMLString(xml.c_str(), nullptr, error.data(), error.size()),
+      mj_deleteSpec);
+  ASSERT_THAT(spec.get(), NotNull()) << error.data();
+  MjModelPtr m1(mj_compile(spec.get(), nullptr));
+  ASSERT_THAT(m1.get(), NotNull()) << mjs_getError(spec.get());
+  std::array<char, 32768> saved;
+  ASSERT_GE(mj_saveXMLString(spec.get(), saved.data(), saved.size(),
+                             error.data(), error.size()),
+            0)
+      << error.data();
+  EXPECT_THAT(saved.data(), HasSubstr("shear="));
+  EXPECT_THAT(saved.data(), HasSubstr("texcoord="));
+  MjModelPtr m2 = LoadModelFromString(saved.data(), error.data(), error.size());
+  ASSERT_THAT(m2.get(), NotNull()) << error.data();
+  ASSERT_EQ(m2->nflexstiffness, m1->nflexstiffness);
+  const mjtNum norm = mju_norm(m1->flex_stiffness, m1->nflexstiffness);
+  for (int i = 0; i < m1->nflexstiffness; i++) {
+    EXPECT_NEAR(m2->flex_stiffness[i], m1->flex_stiffness[i],
+                MjTol(1e-15, 1e-6) * norm);
+  }
 }
 
 // the compiler binds the per-edge twist hinges of a 1D rod by name and

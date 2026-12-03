@@ -29,6 +29,12 @@ Deformables
   produced no contact, a box piercing a triangle could get a flipped normal, and triangle vertices near a box edge
   produced phantom contacts. A box resting on or piercing a triangle now gets a multi-point contact patch. Existing
   models with box--2D-flex contacts can change behavior.
+- :ref:`shear<flex-elasticity-shear>` now also sets the in-plane shear modulus of 2D :ref:`flexes<deformable-flex>`
+  which stretch, interpolated ones included, making their membrane orthotropic like woven cloth. The material axes are
+  given by the texture coordinates, or by the grid of an interpolated flex. Previously these flexes ignored
+  :at:`shear`: existing models which set it can change behavior, or fail to compile without texture coordinates.
+- Fixed the :ref:`shear<flex-elasticity-shear>` modulus of 1D flexes in a scaled :ref:`frame<frame-scale>`. Previously
+  it was not scaled with :ref:`young<flex-elasticity-young>`, so that twisting a rod was 4 times too soft at scale 2.
 
 Rendering
 ^^^^^^^^^

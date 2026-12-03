@@ -1432,6 +1432,224 @@ TEST_F(ElasticityTest, ShellBendingCylinder) {
   }
 }
 
+// A unit-area sheet of irregular triangles in the xy plane whose vertices are
+// multiples of 1/8, so that texture coordinates which are integer combinations
+// of x and y are exact in single precision.
+static std::string OrthotropicSheet(const std::string& elasticity,
+                                    const std::string& texcoord,
+                                    const std::string& pose = "") {
+  static constexpr double xy[9][2] = {{0, 0},   {0.5, 0},       {1, 0},
+                                      {0, 0.5}, {0.625, 0.375}, {1, 0.5},
+                                      {0, 1},   {0.5, 1},       {1, 1}};
+  std::string point, uv;
+  for (const double* v : xy) {
+    char text[100];
+    std::snprintf(text, sizeof(text), "%g %g 0 ", v[0], v[1]);
+    point += text;
+    if (texcoord == "rotated") {  // u increases along (4, 3) / 5
+      std::snprintf(text, sizeof(text), "%g %g ", 4 * v[0] + 3 * v[1],
+                    -3 * v[0] + 4 * v[1]);
+    } else if (texcoord == "mirrored") {  // same axis, left-handed
+      std::snprintf(text, sizeof(text), "%g %g ", 4 * v[0] + 3 * v[1],
+                    3 * v[0] - 4 * v[1]);
+    } else {  // "skewed", v = y: u increases along x
+      std::snprintf(text, sizeof(text), "%g %g ", v[0] + v[1], v[1]);
+    }
+    uv += text;
+  }
+  static constexpr char xml_template[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="sheet" type="direct" dim="2" radius=".001" mass="1" %s
+                point="%s"
+                texcoord="%s"
+                element="0 1 4 0 4 3 1 2 5 1 5 4 3 4 7 3 7 6 4 5 8 4 8 7">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+        <elasticity young="1e5" poisson="0.3" thickness="0.01"
+                    elastic2d="stretch" %s/>
+        <edge equality="false"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char xml[4096];
+  std::snprintf(xml, sizeof(xml), xml_template, pose.c_str(), point.c_str(),
+                uv.c_str(), elasticity.c_str());
+  return xml;
+}
+
+// Work rate of the membrane forces of a sheet in the xy plane along the affine
+// path x(l) = x0 + l * A * x0, at l = 1.
+static mjtNum MembraneWorkRate(const MjModelPtr& m, const mjtNum A[4]) {
+  MjDataPtr d = MakeData(m);
+  std::vector<int> qadr = FlexVertexQpos(m.get(), 0);
+  EXPECT_FALSE(qadr.empty());
+  mj_forward(m.get(), d.get());
+  std::vector<mjtNum> dq(m->nq, 0);
+  for (int v = 0; v < m->flex_vertnum[0]; v++) {
+    const mjtNum* x = d->flexvert_xpos + 3 * (m->flex_vertadr[0] + v);
+    dq[qadr[3 * v + 0]] = A[0] * x[0] + A[1] * x[1];
+    dq[qadr[3 * v + 1]] = A[2] * x[0] + A[3] * x[1];
+  }
+  mju_copy(d->qpos, dq.data(), m->nq);
+  mj_forward(m.get(), d.get());
+  return -mju_dot(d->qfrc_spring, dq.data(), m->nv);
+}
+
+// Derivative along the same path of the plane-stress Saint Venant-Kirchhoff
+// energy density with shear modulus G in the material frame whose first axis
+// is (c, s): psi = mu tr(E^2) + lambda/2 tr(E)^2 + 2 (G - mu) E_12^2. The
+// strain is uniform, so the work rate of the forces is this times the volume,
+// exactly and at any strain.
+static mjtNum MembraneEnergyRate(const mjtNum A[4], mjtNum young,
+                                 mjtNum poisson, mjtNum G, mjtNum c, mjtNum s) {
+  const mjtNum F[4] = {1 + A[0], A[1], A[2], 1 + A[3]};
+  mjtNum E[4], dE[4];
+  for (int i = 0; i < 2; i++) {
+    for (int j = 0; j < 2; j++) {
+      E[2 * i + j] = (F[i] * F[j] + F[2 + i] * F[2 + j] - (i == j)) / 2;
+      dE[2 * i + j] = (A[i] * F[j] + A[2 + i] * F[2 + j] + F[i] * A[j] +
+                       F[2 + i] * A[2 + j]) /
+                      2;
+    }
+  }
+  auto shear = [c, s](const mjtNum* T) {
+    return -c * s * T[0] + c * c * T[1] - s * s * T[2] + c * s * T[3];
+  };
+  const mjtNum mu = young / (2 * (1 + poisson));
+  const mjtNum lambda = young * poisson / (1 - poisson * poisson);
+  return 2 * mu * (E[0] * dE[0] + 2 * E[1] * dE[1] + E[3] * dE[3]) +
+         lambda * (E[0] + E[3]) * (dE[0] + dE[3]) +
+         4 * (G - mu) * shear(E) * shear(dE);
+}
+
+// An explicit shear modulus makes the membrane of a 2D flex orthotropic in the
+// material frame given by its texture coordinates.
+TEST_F(ElasticityTest, ShellMembraneOrthotropicShear) {
+  const mjtNum young = 1e5, poisson = 0.3, thickness = 0.01, area = 1;
+  const mjtNum G_iso = young / (2 * (1 + poisson));
+  char error[1024] = {0};
+  auto load = [&error](const std::string& xml) {
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    return m;
+  };
+  auto shear = [](mjtNum G) {
+    char text[100];
+    std::snprintf(text, sizeof(text), R"(shear="%.17g")",
+                  static_cast<double>(G));
+    return std::string(text);
+  };
+  auto norm = [](const mjModel* m) {
+    return mju_norm(m->flex_stiffness, m->nflexstiffness);
+  };
+
+  // zero is the isotropic modulus, bit for bit; given explicitly, the
+  // isotropic modulus gives the isotropic membrane whatever the material axes
+  MjModelPtr isotropic = load(OrthotropicSheet("", "rotated"));
+  MjModelPtr zero = load(OrthotropicSheet(R"(shear="0")", "rotated"));
+  MjModelPtr same = load(OrthotropicSheet(shear(G_iso), "rotated"));
+  ASSERT_GT(isotropic->nflexstiffness, 0);
+  ASSERT_EQ(zero->nflexstiffness, isotropic->nflexstiffness);
+  ASSERT_EQ(same->nflexstiffness, isotropic->nflexstiffness);
+  for (int i = 0; i < isotropic->nflexstiffness; i++) {
+    EXPECT_EQ(zero->flex_stiffness[i], isotropic->flex_stiffness[i]);
+    EXPECT_NEAR(same->flex_stiffness[i], isotropic->flex_stiffness[i],
+                MjTol(1e-15, 4e-9) * norm(isotropic.get()));
+  }
+
+  // finite stretches, shears and rotations in the plane
+  const mjtNum deformations[4][4] = {{0.2, 0, 0, 0},
+                                     {0, 0.3, 0, 0},
+                                     {0.2, 0.1, -0.05, 0.15},
+                                     {0.02, -0.4, 0.35, -0.03}};
+  const mjtNum tol = MjTol(1e-15, 5e-7) * young * thickness * area;
+
+  // the material axis is the direction along which u increases at constant v
+  struct Axes {
+    const char* texcoord;
+    mjtNum c, s;
+  };
+  for (const Axes& axes : {Axes{"rotated", 0.8, 0.6},
+                           Axes{"mirrored", 0.8, 0.6}, Axes{"skewed", 1, 0}}) {
+    for (mjtNum factor : {mjtNum(0.01), mjtNum(0.1), mjtNum(1), mjtNum(5)}) {
+      const mjtNum G = factor * G_iso;
+      SCOPED_TRACE(testing::Message() << axes.texcoord << ", G " << G);
+      MjModelPtr m = load(OrthotropicSheet(shear(G), axes.texcoord));
+      for (const mjtNum* A : deformations) {
+        EXPECT_NEAR(
+            MembraneWorkRate(m, A),
+            area * thickness *
+                MembraneEnergyRate(A, young, poisson, G, axes.c, axes.s),
+            tol);
+      }
+
+      // the stretching metric of every triangle is positive definite
+      const mjtNum* k = m->flex_stiffness + m->flex_stiffnessadr[0];
+      for (int t = 0; t < m->flex_elemnum[0]; t++, k += 21) {
+        EXPECT_GT(k[0], 0);
+        EXPECT_GT(k[0] * k[3] - k[1] * k[1], 0);
+        EXPECT_GT(k[0] * (k[3] * k[5] - k[4] * k[4]) -
+                      k[1] * (k[1] * k[5] - k[2] * k[4]) +
+                      k[2] * (k[1] * k[4] - k[2] * k[3]),
+                  0);
+      }
+    }
+  }
+
+  // the axes matter: the same sheet with other axes is another material
+  MjModelPtr rotated = load(OrthotropicSheet(shear(0.1 * G_iso), "rotated"));
+  MjModelPtr skewed = load(OrthotropicSheet(shear(0.1 * G_iso), "skewed"));
+  EXPECT_GT(std::abs(MembraneWorkRate(rotated, deformations[0]) -
+                     MembraneWorkRate(skewed, deformations[0])),
+            mjtNum(1e-3) * young * thickness * area);
+
+  // the material moves with the sheet: a rigid motion leaves the metric of
+  // every triangle unchanged, as it does that of the isotropic sheet (this
+  // quaternion permutes the axes exactly)
+  const std::string pose = R"(pos="0.3 -0.2 0.5" quat="0.5 0.5 0.5 0.5")";
+  MjModelPtr moved =
+      load(OrthotropicSheet(shear(0.1 * G_iso), "rotated", pose));
+  MjModelPtr moved_isotropic = load(OrthotropicSheet("", "rotated", pose));
+  ASSERT_EQ(moved->nflexstiffness, rotated->nflexstiffness);
+  ASSERT_EQ(moved_isotropic->nflexstiffness, isotropic->nflexstiffness);
+  for (int i = 0; i < rotated->nflexstiffness; i++) {
+    EXPECT_NEAR(moved->flex_stiffness[i], rotated->flex_stiffness[i],
+                MjTol(1e-15, 1e-6) * norm(rotated.get()));
+    EXPECT_NEAR(moved_isotropic->flex_stiffness[i],
+                isotropic->flex_stiffness[i],
+                MjTol(1e-15, 1e-6) * norm(isotropic.get()));
+  }
+
+  // procedural types generate their texture coordinates: the first material
+  // axis of a grid is its own x axis, here rotated by 30 degrees about z
+  const mjtNum G = 0.05 * G_iso;
+  static constexpr char grid_template[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="sheet" type="grid" dim="2" count="3 3 1"
+                spacing="0.5 0.5 1" radius=".001" mass="1"
+                axisangle="0 0 1 30">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+        <elasticity young="1e5" poisson="0.3" thickness="0.01"
+                    elastic2d="stretch" %s/>
+        <edge equality="false"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char grid_xml[1024];
+  std::snprintf(grid_xml, sizeof(grid_xml), grid_template, shear(G).c_str());
+  MjModelPtr grid = load(grid_xml);
+  for (const mjtNum* A : deformations) {
+    EXPECT_NEAR(MembraneWorkRate(grid, A),
+                area * thickness *
+                    MembraneEnergyRate(A, young, poisson, G, std::cos(mjPI / 6),
+                                       std::sin(mjPI / 6)),
+                tol);
+  }
+}
+
 // Evaluate the expanded energy independently of the engine's derivative
 // helpers.
 static mjtNum SNHElementEnergy(const mjtNum* k, const mjtNum s[6], mjtNum J) {
@@ -2294,6 +2512,110 @@ TEST_F(ElasticityTest, TrilinearShellElastic2d) {
     EXPECT_GT(node_frc, 1e-2)
         << "expected nonzero stretch force on x-face interior node "
         << node_idx;
+  }
+}
+
+// Interpolated 2D shells (trilinear and quadratic) honor elasticity/shear in
+// their face-local lattice axes, cache stiffness per shear modulus, and are
+// invariant to rigid pose.
+TEST_F(ElasticityTest, InterpShellOrthotropicShear) {
+  const mjtNum young = 1e4, poisson = 0.3, thickness = 0.01;
+  const mjtNum G_iso = young / (2 * (1 + poisson));
+  const mjtNum L = 0.2;
+  char error[1024] = {0};
+
+  auto load_shell = [&](const char* dof, const std::string& shear_attr,
+                        const std::string& pose = "") {
+    static constexpr char xml_template[] = R"(
+    <mujoco>
+      <option gravity="0 0 0"/>
+      <worldbody>
+        <flexcomp name="shell" type="grid" dim="3" dof="%s" count="3 3 3"
+                  cellcount="1 1 1" spacing="0.1 0.1 0.1" radius="0.001"
+                  mass="1" %s>
+          <contact contype="0" conaffinity="0" selfcollide="none"/>
+          <elasticity young="1e4" poisson="0.3" thickness="0.01"
+                      elastic2d="stretch" %s/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+    )";
+    char xml[1024];
+    std::snprintf(xml, sizeof(xml), xml_template, dof, pose.c_str(),
+                  shear_attr.c_str());
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    return m;
+  };
+  auto fmt_shear = [](mjtNum G) {
+    char text[100];
+    std::snprintf(text, sizeof(text), R"(shear="%.17g")",
+                  static_cast<double>(G));
+    return std::string(text);
+  };
+  auto affine_energy = [](const MjModelPtr& m, const mjtNum A[9]) -> mjtNum {
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    std::vector<mjtNum> dq(m->nq, 0);
+    int nadr = m->flex_nodeadr[0];
+    for (int n = 0; n < m->flex_nodenum[0]; n++) {
+      int b = m->flex_nodebodyid[nadr + n];
+      if (m->body_jntnum[b] != 3) continue;
+      int qadr = m->jnt_qposadr[m->body_jntadr[b]];
+      const mjtNum* x = d->xpos + 3 * b;
+      mju_mulMatVec3(dq.data() + qadr, A, x);
+    }
+    mju_copy(d->qpos, dq.data(), m->nq);
+    mj_forward(m.get(), d.get());
+    return -mju_dot(d->qfrc_spring, dq.data(), m->nv) / 2;
+  };
+
+  for (const char* dof : {"trilinear", "quadratic"}) {
+    SCOPED_TRACE(dof);
+    MjModelPtr iso = load_shell(dof, "");
+    MjModelPtr zero = load_shell(dof, R"(shear="0")");
+    MjModelPtr same = load_shell(dof, fmt_shear(G_iso));
+    ASSERT_GT(iso->nflexstiffness, 0);
+    ASSERT_EQ(zero->nflexstiffness, iso->nflexstiffness);
+    ASSERT_EQ(same->nflexstiffness, iso->nflexstiffness);
+    const mjtNum norm = mju_norm(iso->flex_stiffness, iso->nflexstiffness);
+    for (int i = 0; i < iso->nflexstiffness; i++) {
+      EXPECT_EQ(zero->flex_stiffness[i], iso->flex_stiffness[i]);
+      EXPECT_NEAR(same->flex_stiffness[i], iso->flex_stiffness[i],
+                  MjTol(1e-15, 4e-8) * norm);
+    }
+
+    // uniaxial stretch along x: 4 side faces stretch, 2 x-faces translate;
+    // energy is invariant to shear
+    const mjtNum eps = 1e-4;
+    const mjtNum Ax[9] = {eps, 0, 0, 0, 0, 0, 0, 0, 0};
+    const mjtNum expected_uniaxial = 4 * young / (2 * (1 - poisson * poisson)) *
+                                     eps * eps * L * L * thickness;
+    // symmetric xy shear: 2 z-faces shear (gamma_xy = 2*eps), 4 side faces
+    // rotate rigidly; energy scales linearly with G = shear
+    const mjtNum Axy[9] = {0, eps, 0, eps, 0, 0, 0, 0, 0};
+    for (mjtNum factor : {mjtNum(0.05), mjtNum(1), mjtNum(4)}) {
+      const mjtNum G = factor * G_iso;
+      MjModelPtr m = load_shell(dof, fmt_shear(G));
+      EXPECT_NEAR(affine_energy(m, Ax), expected_uniaxial,
+                  MjTol(4e-12, 1e-3) * expected_uniaxial)
+          << "uniaxial x, G=" << G;
+      const mjtNum expected_shear = 4 * G * eps * eps * L * L * thickness;
+      EXPECT_NEAR(affine_energy(m, Axy), expected_shear,
+                  MjTol(1e-6, 1e-3) * expected_shear)
+          << "xy shear, G=" << G;
+    }
+
+    // rigid pose leaves compiled stiffness unchanged
+    MjModelPtr soft = load_shell(dof, fmt_shear(mjtNum(0.1) * G_iso));
+    MjModelPtr moved =
+        load_shell(dof, fmt_shear(mjtNum(0.1) * G_iso),
+                   R"(pos="0.3 -0.2 0.5" quat="0.5 0.5 0.5 0.5")");
+    ASSERT_EQ(moved->nflexstiffness, soft->nflexstiffness);
+    for (int i = 0; i < soft->nflexstiffness; i++) {
+      EXPECT_NEAR(moved->flex_stiffness[i], soft->flex_stiffness[i],
+                  MjTol(1e-15, 1e-6) * norm);
+    }
   }
 }
 

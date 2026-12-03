@@ -96,6 +96,7 @@ class mjCFlexcomp {
   bool         has_flatskin;  // whether flatskin was explicitly specified
   bool         yield_single;  // whether yield has one value, for stretching and bending
   bool         file_or_mesh;  // file could also have been a mesh name (mjs_makeFlex)
+  bool         gen_texcoord;  // generate texcoord for 2D grids/discs (mjs_makeFlex)
 
   // pin specifications
   std::vector<int> pinid;         // ids of points to pin

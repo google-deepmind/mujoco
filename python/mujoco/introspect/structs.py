@@ -8926,7 +8926,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='shear',
                  type=ValueType(name='double'),
-                 doc='1D torsion shear modulus; 0: young / (2 (1 + poisson))',
+                 doc='shear modulus (1D torsion, 2D in-plane); 0: isotropic',
              ),
              StructFieldDecl(
                  name='damping',

@@ -85,6 +85,7 @@ mjCFlexcomp::mjCFlexcomp(void) {
   has_flatskin = false;
   yield_single = false;
   file_or_mesh = false;
+  gen_texcoord = false;
 
   mjs_defaultPlugin(&plugin);
   mjs_defaultOrientation(&alt);
@@ -1017,10 +1018,19 @@ static void AppendMeshSpec(const mjsMesh&       mesh,
 }
 
 
+// whether a grid or disc needs texture coordinates: to render a material, or as the material
+// axes of a 2D membrane whose shear modulus is given (gen_texcoord: it may be given later)
+static bool NeedTexcoord(const mjsFlex* flex, int dim, mjtDof doftype, bool gen_texcoord) {
+  bool interp = doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC;
+  bool axes   = dim == 2 && !interp && (gen_texcoord || (flex->shear > 0 && flex->elastic2d >= 2));
+  return !flex->material->empty() || axes;
+}
+
+
 // make grid
 bool mjCFlexcomp::MakeGrid(char* error, int error_sz) {
   int  dim     = def.Flex().spec.dim;
-  bool needtex = texcoord.empty() && !def.spec.flex->material->empty();
+  bool needtex = texcoord.empty() && NeedTexcoord(def.spec.flex, dim, doftype, gen_texcoord);
   bool circle  = dim == 1 && type == mjFCOMPTYPE_CIRCLE;
 
   mjCMesh mesh;
@@ -1042,7 +1052,7 @@ bool mjCFlexcomp::MakeGrid(char* error, int error_sz) {
 bool mjCFlexcomp::MakeSquare(char* error, int error_sz) {
   // set 2D
   def.spec.flex->dim = 2;
-  bool needtex       = texcoord.empty() && !def.spec.flex->material->empty();
+  bool needtex       = texcoord.empty() && NeedTexcoord(def.spec.flex, 2, doftype, gen_texcoord);
 
   mjCMesh mesh;
   if (type == mjFCOMPTYPE_DISC) {
@@ -1528,8 +1538,57 @@ void inline ComputeBasis<Stencil3D>(double        basis[9],
   }
 }
 
+// in-plane material frame (d1, d2) of a triangle, from its texture coordinates: d1 is the unit
+// tangent along which u increases at constant v, and d2 completes the right-handed frame with the
+// normal; returns false if the triangle or its texture coordinates are degenerate
+static bool MaterialFrame2D(double        d1[3],
+                            double        d2[3],
+                            const double* x,
+                            const int     v[3],
+                            const float*  texcoord,
+                            const int     elemtexcoord[3]) {
+  // texture coordinates are floats: edges which are parallel within their precision are degenerate
+  static constexpr double kMinSin = 1e-6;
+
+  // edges and normal of the triangle
+  const double* x0    = x + 3 * v[0];
+  const double* x1    = x + 3 * v[1];
+  const double* x2    = x + 3 * v[2];
+  double        e1[3] = {x1[0] - x0[0], x1[1] - x0[1], x1[2] - x0[2]};
+  double        e2[3] = {x2[0] - x0[0], x2[1] - x0[1], x2[2] - x0[2]};
+  double        normal[3];
+  mjuu_crossvec(normal, e1, e2);
+  double area2 = std::sqrt(mjuu_dot3(normal, normal));
+  if (!(area2 > 0)) { return false; }
+
+  // edges in texture space
+  const float* t0  = texcoord + 2 * elemtexcoord[0];
+  const float* t1  = texcoord + 2 * elemtexcoord[1];
+  const float* t2  = texcoord + 2 * elemtexcoord[2];
+  double       du1 = (double)t1[0] - t0[0], dv1 = (double)t1[1] - t0[1];
+  double       du2 = (double)t2[0] - t0[0], dv2 = (double)t2[1] - t0[1];
+
+  // relative test, which also fails for non-finite texture coordinates
+  double det   = du1 * dv2 - du2 * dv1;
+  double scale = (du1 * du1 + dv1 * dv1) * (du2 * du2 + dv2 * dv2);
+  if (!(det * det > kMinSin * kMinSin * scale)) { return false; }
+
+  // derivative of the position with respect to u at constant v, up to a positive factor
+  double sign = det > 0 ? 1 : -1;
+  for (int i = 0; i < 3; i++) { d1[i] = sign * (dv2 * e1[i] - dv1 * e2[i]); }
+  double norm = std::sqrt(mjuu_dot3(d1, d1));
+  if (!(norm > 0)) { return false; }
+  for (int i = 0; i < 3; i++) { d1[i] /= norm; }
+
+  // d2 = unit normal x d1
+  mjuu_crossvec(d2, normal, d1);
+  for (int i = 0; i < 3; i++) { d2[i] /= area2; }
+  return true;
+}
+
 // compute stiffness for a single element
 //   thickness: shell thickness for triangles, unused for tetrahedra
+//   shear, d1, d2: in-plane shear modulus of triangles in the material frame (d1, d2); 0: isotropic
 template <typename T>
 void inline ComputeStiffness(std::vector<double>&       stiffness,
                              const std::vector<double>& body_pos,
@@ -1537,7 +1596,10 @@ void inline ComputeStiffness(std::vector<double>&       stiffness,
                              int                        t,
                              double                     E,
                              double                     nu,
-                             double                     thickness = 1) {
+                             double                     thickness = 1,
+                             double                     shear     = 0,
+                             const double*              d1        = nullptr,
+                             const double*              d2        = nullptr) {
   // element measure: triangle area times thickness, or tetrahedron volume
   double volume  = ComputeVolume<T>(body_pos.data(), v);
   double measure = std::abs(volume) * (T::kNumVerts == 3 ? thickness : 1);
@@ -1566,6 +1628,25 @@ void inline ComputeStiffness(std::vector<double>&       stiffness,
 
   // compute metric tensor
   MetricTensor<T>(stiffness.data(), t, mu_k, la_k, basis, T::kNumVerts == 4 ? 24 : 21);
+
+  // orthotropic membrane: the shear modulus in the frame (d1, d2) is G = shear instead of mu,
+  // which adds 2 * (G - mu) * measure * E_12^2 to the energy; with q_e = d1' basis_e d2,
+  // 2 * E_12 = sum_e s_e q_e, so the metric gains the rank-1 term 2 * (G - mu) * measure * q q'
+  if (T::kNumVerts == 3 && shear > 0 && d1 && d2) {
+    double q[T::kNumEdges] = {0};
+    for (int e = 0; e < T::kNumEdges; e++) {
+      for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) { q[e] += d1[i] * basis[e][3 * i + j] * d2[j]; }
+      }
+    }
+    double delta_g = 2 * (shear - mu) * measure;
+    int    id      = 0;
+    for (int ed1 = 0; ed1 < T::kNumEdges; ed1++) {
+      for (int ed2 = ed1; ed2 < T::kNumEdges; ed2++) {
+        stiffness[21 * t + id++] += delta_g * q[ed1] * q[ed2];
+      }
+    }
+  }
 }
 
 // stable Neo-Hookean quadratic metric and three signed-volume/cubic coefficients
@@ -2278,13 +2359,15 @@ void inline ComputeLinearStiffness(std::vector<double>&       K,
 //   order:  interpolation order (1 or 2)
 //   thickness: shell thickness
 //   normal_axis: axis perpendicular to the face (0=x, 1=y, 2=z)
+//   shear:  in-plane shear modulus in the face axes (axis0, axis1); 0: isotropic
 void inline ComputeLinearStiffness2D(std::vector<double>& K,
                                      const double*        pos,
                                      double               E,
                                      double               nu,
                                      int                  order,
                                      double               thickness,
-                                     int                  normal_axis) {
+                                     int                  normal_axis,
+                                     double               shear = 0) {
   int nbasis = order + 1;
   int npe    = nbasis * nbasis;  // nodes per face element
   int ndof   = 3 * npe;
@@ -2353,6 +2436,10 @@ void inline ComputeLinearStiffness2D(std::vector<double>& K,
 
               K[ndof * (3 * i + k) + 3 * j + l] -= la * trace(du) * trace(dv) * dvol;
               K[ndof * (3 * i + k) + 3 * j + l] -= 2 * mu * trace(inner(sym(du), sym(dv))) * dvol;
+              if (shear > 0) {
+                K[ndof * (3 * i + k) + 3 * j + l] -=
+                    4 * (shear - mu) * sym(du)[axis0][axis1] * sym(dv)[axis0][axis1] * dvol;
+              }
               mjuu_zerovec(du[k].data(), 3);
               mjuu_zerovec(dv[l].data(), 3);
             }
@@ -2830,6 +2917,7 @@ void mjCFlex::ApplyGauge() {
   friction[1]     *= fl;
   friction[2]     *= fl;
   young           *= g.Force(-1, 1);
+  shear           *= g.Force(-1, 1);
   edgestiffness   *= g.Force(0, 1);
   edgedamping     *= g.Force(0, 1);
 }
@@ -2864,6 +2952,7 @@ std::string mjCFlex::ComputeStiffnessCacheKey(const std::vector<double>& nodexpo
 
   combine(std::hash<double>{}(young));
   combine(std::hash<double>{}(poisson));
+  combine(std::hash<double>{}((elastic2d >= 2 && !has_strain_eq) ? shear : 0.0));
   combine(std::hash<int>{}(dim));
   combine(std::hash<int>{}(spec.order));
   combine(std::hash<int>{}(spec.cellcount[0]));
@@ -3645,6 +3734,19 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       throw mjCError(this, "Poisson ratio must be in [0, 0.5)");
     }
 
+    // an explicit shear modulus makes the membrane of a non-interpolated 2D flex orthotropic, with
+    // material axes given by the texture coordinates
+    if (shear > 0 && !interpolated && dim == 2 && elastic2d >= 2) {
+      if (stressyield[0] > 0) {
+        throw mjCError(this, "shear modulus of a 2d flex is not supported with stretching yield");
+      }
+      if (texcoord_.empty()) {
+        throw mjCError(this,
+                       "shear modulus of a 2d flex requires texcoord, which defines the material "
+                       "axes");
+      }
+    }
+
     // Mocap poses do not supply velocities, so they cannot define elastic damping or the
     // implicit shift consistently. Dynamic articulated attachments have ordinary Jacobians.
     // Undamped 1D rod bending allows mocap attachments: its forces depend only on positions,
@@ -3669,13 +3771,30 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     for (unsigned int t = 0; t < nelem; t++) {
       if (interpolated) { continue; }
       if (dim == 2 && elastic2d >= 2 && thickness > 0) {
+        const int* v = elem_.data() + (dim + 1) * t;
+        double     d1[3], d2[3];
+        if (shear > 0 && !MaterialFrame2D(d1,
+                                          d2,
+                                          vertxpos.data(),
+                                          v,
+                                          texcoord_.data(),
+                                          elemtexcoord_.data() + 3 * t)) {
+          throw mjCError(this,
+                         "degenerate triangle or texcoord in element %d, cannot define the "
+                         "material axes",
+                         nullptr,
+                         t);
+        }
         ComputeStiffness<Stencil2D>(stiffness,
                                     vertxpos,
-                                    elem_.data() + (dim + 1) * t,
+                                    v,
                                     t,
                                     young,
                                     poisson,
-                                    thickness);
+                                    thickness,
+                                    shear,
+                                    shear > 0 ? d1 : nullptr,
+                                    shear > 0 ? d2 : nullptr);
       } else if (dim == 3) {
         if (elastic3d == 1) {
           ComputeSNH(stiffness, vertxpos, elem_.data() + 4 * t, t, young, poisson);
@@ -4199,7 +4318,8 @@ void mjCFlex::Compile(const mjVFS* vfs) {
                                  K_poisson,
                                  spec.order,
                                  thickness,
-                                 normal_axis);
+                                 normal_axis,
+                                 has_strain_eq ? 0 : shear);
       } else {
         alphas = (fe < static_cast<int>(cell_alphas.size()) && !cell_alphas[fe].empty())
                      ? &cell_alphas[fe]

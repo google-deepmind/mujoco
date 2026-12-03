@@ -251,6 +251,18 @@ elem_attr = ' '.join(map(str, elems))  # <flexcomp dim="2" type="direct" point=.
     defaults to `"none"`** (zero elastic force on `dof="full"` cloth!) and
     `thickness` defaults to `-1` (error): set `"both"`/`"stretch"`/`"bend"` with
     `thickness > 0`.
+-   **Woven cloth (`shear`):** Woven fabric shears along its bias far more
+    easily than it stretches along its threads. On 2D flexes and interpolated
+    shells with `elastic2d="stretch"`/`"both"`, `<elasticity shear="G"/>` sets
+    the in-plane shear modulus alone (`0` = isotropic
+    `young / (2*(1 + poisson))`): stretching along the material axes and
+    bending stay isotropic. On interpolated shells, material axes follow the
+    boundary lattice faces; on non-interpolated 2D flexes, they come from
+    `texcoord` (first axis: `u` increasing at constant `v`), so they move with
+    the flex. `grid`/`square`/`disc` generate it (`grid`: first axis = its
+    `x`, including via `make_flex`); other types and `<flex>` must supply
+    `texcoord`. On non-interpolated 2D flexes, missing/degenerate `texcoord` or
+    stretching `yield` with `shear > 0` is a compile error.
 -   **Interpolated shells (`trilinear`/`quadratic`, `dim="2"` or `"3"`):**
     `elastic2d != "none"` selects boundary-face shell mode and auto-pins
     interior nodes (`bunny_shell.xml`). **Standalone shells need

@@ -596,6 +596,56 @@ class SkillClaimsTest(absltest.TestCase):
     self.assertLess(abs(end_twist_err(True)), 1e-3)
     self.assertAlmostEqual(end_twist_err(False), -1.0 / (n - 1), delta=2e-3)
 
+  def test_shear_makes_2d_membrane_orthotropic_along_texcoord(self):
+    young, poisson, eps = 1e5, 0.3, 1e-5
+    g_iso = young / (2 * (1 + poisson))
+
+    def sheet(elasticity: str, texcoord: str = '') -> mujoco.MjModel:
+      return mujoco.MjModel.from_xml_string(f"""<mujoco>
+        <worldbody>
+          <flexcomp name="s" type="direct" dim="2" radius="0.001" mass="1"
+                    point="0 0 0 1 0 0 1 1 0 0 1 0" element="0 1 2 0 2 3"
+                    {texcoord}>
+            <contact contype="0" conaffinity="0" selfcollide="none"/>
+            <elasticity young="{young}" poisson="{poisson}" thickness="0.01"
+                        elastic2d="stretch" {elasticity}/>
+            <edge equality="false"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>""")
+
+    def energy(m: mujoco.MjModel, gradient) -> float:
+      d = mujoco.MjData(m)
+      mujoco.mj_forward(m, d)
+      u = eps * d.flexvert_xpos[:, :2] @ np.asarray(gradient, dtype=float).T
+      for v in range(m.nflexvert):
+        adr = m.jnt_qposadr[m.body_jntadr[m.flex_vertbodyid[v]]]
+        d.qpos[adr : adr + 2] = u[v]
+      mujoco.mj_forward(m, d)
+      return float(-0.5 * d.qfrc_spring @ d.qpos)
+
+    stretch_x, shear_xy = [[1, 0], [0, 0]], [[0, 1], [0, 0]]
+    along_xy = 'texcoord="0 0 1 0 1 1 0 1"'
+    along_bias = 'texcoord="0 0 1 -1 2 0 1 1"'  # u = x + y, v = y - x
+    iso = sheet('')
+    soft = sheet(f'shear="{0.1 * g_iso}"', along_xy)
+    bias = sheet(f'shear="{0.1 * g_iso}"', along_bias)
+
+    # Only the shear along the material axes softens, by G / G_iso.
+    self.assertAlmostEqual(
+        energy(soft, stretch_x) / energy(iso, stretch_x), 1.0, delta=1e-3
+    )
+    self.assertAlmostEqual(
+        energy(soft, shear_xy) / energy(iso, shear_xy), 0.1, delta=1e-3
+    )
+    # The axes follow texcoord: on the bias, stretching along x softens.
+    self.assertLess(energy(bias, stretch_x) / energy(iso, stretch_x), 0.9)
+    self.assertAlmostEqual(
+        energy(bias, shear_xy) / energy(iso, shear_xy), 1.0, delta=1e-3
+    )
+    with self.assertRaisesRegex(ValueError, 'requires texcoord'):
+      sheet(f'shear="{0.1 * g_iso}"')
+
 
 if __name__ == '__main__':
   absltest.main()
