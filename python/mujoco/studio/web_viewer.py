@@ -380,6 +380,11 @@ class WebViewer(viewer_protocol.Viewer):
     mjb_data = state_payload.serialize_model_bundle(event.model)
     self._web_server.add_model(mjb_data)
 
+  @property
+  def status_bar_window(self) -> tuple[float, float, float, float] | None:
+    """Browser-reported ``(x, y, w, h)`` rect for the remote StatusBar window."""
+    return self._headless_ui.status_bar_window()
+
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_update(self, _: messages.UpdateEvent) -> None:
     """Applies any UI theme picked by the controller browser."""
@@ -463,7 +468,7 @@ class WebViewer(viewer_protocol.Viewer):
       self._web_server.notify_ui_frame()
 
   def sync_idle(self) -> None:
-    """Streams state to spectators when no /ui controller drives frames."""
+    """Streams state to spectators when nobody controls."""
     if self._web_server is None:
       return
     if self._model_dirty or (

@@ -347,7 +347,7 @@ void Console::StatusGui(bool* show_console) {
                 "Logs: %" PRId64 " | Warnings: %" PRId64 " | Errors: %" PRId64 "###ConsoleStatus",
                 counts.messages, counts.warnings, counts.errors);
 
-  // The status bar owns the frame padding (see StatusBarGui).
+  // The status bar owns the frame padding (see BeginStatusBarWindow).
   ScopedStyle style;
   if (counts.errors > 0) {
     style.Color(ImGuiCol_Text, LogLevelColor(mjLOG_ERROR));

@@ -1132,5 +1132,97 @@ TEST_F(RemoteUiTest, PreservesPhysicalModifierKeysUnderMacOsBehaviors) {
   const netui::Input sent_touch = CommandIn<netui::Input>(socket->sent[2]);
   EXPECT_NE(sent_touch.header.flags & netui::Input::kTouchScreen, 0u);
 }
+
+TEST_F(RemoteUiTest, ClipsRegularStatusBarAndOverlayListsSeparately) {
+  FakeWebSocket* socket = ConnectFakeSocket();
+  RegisterDummyTexture(/*tex_id=*/1);
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.AddMousePosEvent(500.0f, 690.0f);
+  remote_ui_.SetScreenArea(1280.0f, 720.0f);
+  const ImVec4 status_bar_window(360.0f, 688.0f, 740.0f, 32.0f);
+  remote_ui_.SetStatusBarBounds(/*bar_height=*/32.0f, status_bar_window);
+
+  // Build two frames (Dear ImGui hides a brand-new AlwaysAutoResize tooltip on
+  // Frame 1 to measure it) with a regular window overlapping the bottom bar,
+  // an embedded StatusBar wider than status_bar_window, and a tooltip.
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10.0f, 660.0f));
+    ImGui::SetNextWindowSize(ImVec2(200.0f, 60.0f));
+    ImGui::Begin("Floating");
+    ImGui::TextUnformatted("Regular");
+    ImGui::End();
+
+    ImGui::SetNextWindowPos(ImVec2(300.0f, 688.0f));
+    ImGui::SetNextWindowSize(ImVec2(900.0f, 32.0f));
+    ImGui::Begin("StatusBar");
+    ImGui::TextUnformatted("Status");
+    ImGui::End();
+
+    ImGui::SetNextWindowPos(ImVec2(500.0f, 680.0f));
+    ImGui::BeginTooltip();
+    ImGui::TextUnformatted("Tip");
+    ImGui::EndTooltip();
+
+    if (frame == 1) {
+      remote_ui_.CaptureAndSendInput();
+    }
+    ImGui::Render();
+  }
+
+  // Sent Input carries full viewport + status_bar_window.
+  ASSERT_GE(socket->sent.size(), 2u);
+  const netui::Input sent = CommandIn<netui::Input>(socket->sent.back());
+  EXPECT_EQ(sent.screen_size[0], 1280);
+  EXPECT_EQ(sent.screen_size[1], 720);
+  EXPECT_EQ(sent.status_bar_window[0], 360);
+  EXPECT_EQ(sent.status_bar_window[1], 688);
+  EXPECT_EQ(sent.status_bar_window[2], 740);
+  EXPECT_EQ(sent.status_bar_window[3], 32);
+
+  netui::SerializedFrame serialized;
+  netui::SerializeDrawData(ImGui::GetDrawData(), ImGuiMouseCursor_Arrow,
+                           &serialized, /*status_bar_window_name=*/"StatusBar");
+  remote_ui_.ProcessDrawFrameMessage(
+      netui::EncodeDrawFrame(serialized, /*frame_index=*/1));
+  ImDrawData* draw_data = remote_ui_.RemoteDrawData();
+  ASSERT_NE(draw_data, nullptr);
+  ASSERT_EQ(draw_data->CmdLists.Size, 3);
+  EXPECT_FALSE(remote_ui_.IsOverlayList(0));
+  EXPECT_FALSE(remote_ui_.IsOverlayList(1));
+  EXPECT_TRUE(remote_ui_.IsOverlayList(2));
+  EXPECT_FALSE(remote_ui_.IsOverlayList(-1));
+  EXPECT_FALSE(remote_ui_.IsOverlayList(3));
+
+  // Regular window is clipped above y = 688 (720 - 32).
+  ASSERT_GT(draw_data->CmdLists[0]->CmdBuffer.Size, 0);
+  for (const ImDrawCmd& cmd : draw_data->CmdLists[0]->CmdBuffer) {
+    EXPECT_LE(cmd.ClipRect.w, 688.0f);
+  }
+  // StatusBar is clipped to [360, 688, 1100, 720].
+  ASSERT_GT(draw_data->CmdLists[1]->CmdBuffer.Size, 0);
+  for (const ImDrawCmd& cmd : draw_data->CmdLists[1]->CmdBuffer) {
+    EXPECT_GE(cmd.ClipRect.x, 360.0f);
+    EXPECT_GE(cmd.ClipRect.y, 688.0f);
+    EXPECT_LE(cmd.ClipRect.z, 1100.0f);
+    EXPECT_LE(cmd.ClipRect.w, 720.0f);
+  }
+  // Tooltip overlay may extend into the full 720px viewport.
+  ASSERT_GT(draw_data->CmdLists[2]->CmdBuffer.Size, 0);
+  bool tooltip_past_scene = false;
+  for (const ImDrawCmd& cmd : draw_data->CmdLists[2]->CmdBuffer) {
+    if (cmd.ClipRect.w > 688.0f) tooltip_past_scene = true;
+  }
+  EXPECT_TRUE(tooltip_past_scene);
+
+  // Collapsing status_bar_window width to 0 immediately drops StatusBar
+  // commands.
+  remote_ui_.SetStatusBarBounds(/*bar_height=*/32.0f,
+                                ImVec4(0.0f, 688.0f, 0.0f, 32.0f));
+  EXPECT_EQ(draw_data->CmdLists[1]->CmdBuffer.Size, 0);
+}
 }  // namespace
 }  // namespace mujoco::studio

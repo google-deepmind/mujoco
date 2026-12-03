@@ -163,9 +163,9 @@ struct App {
   bool camera_generation_valid = false;
 
   // The part of the canvas above the role bar, in logical pixels (x, y,
-  // width, height): the 3D scene renders into it, the remote UI lays out in
-  // it, 3D labels project into it. Refreshed every frame from the bar's
-  // height, which follows the font scale.
+  // width, height): the 3D scene renders into it, 3D labels project into it,
+  // and regular remote windows are clipped to it. Refreshed every frame from
+  // the bar's height, which follows the font scale.
   ImVec4 scene_rect = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
 
   Telemetry telemetry;
@@ -889,15 +889,18 @@ void MainLoopImpl() {
 
   // Process incoming UI data BEFORE the ImGui frame: textures and draw
   // frames must be ready before we start the local ImGui frame and render.
-  // The role bar's height (it follows the font scale) sets this frame's
-  // scene rect: the remote UI lays out in it and its draw data is clipped
-  // to it, so the streamed Studio UI never runs under the bar.
+  // The role bar's height (it follows the font scale) sets `scene_rect` above
+  // the bar; the remote UI receives the full viewport size alongside the role
+  // bar bounds so regular windows clip above the bar while the embedded
+  // StatusBar renders in `status_bar_window`.
   if (g_app.window) {
+    const float win_w = static_cast<float>(g_app.window->GetWidth());
+    const float win_h = static_cast<float>(g_app.window->GetHeight());
     const float bar_h = g_app.role_window.BarHeight();
-    g_app.scene_rect = ImVec4(
-        0.0f, 0.0f, static_cast<float>(g_app.window->GetWidth()),
-        std::max(0.0f, static_cast<float>(g_app.window->GetHeight()) - bar_h));
-    g_app.remote_ui.SetScreenArea(g_app.scene_rect.z, g_app.scene_rect.w);
+    g_app.scene_rect = ImVec4(0.0f, 0.0f, win_w, std::max(0.0f, win_h - bar_h));
+    g_app.remote_ui.SetScreenArea(win_w, win_h);
+    g_app.remote_ui.SetStatusBarBounds(bar_h,
+                                       g_app.role_window.StatusBarWindow());
   }
   g_app.remote_ui.ReceiveAndProcessCommands(g_app.frame_count);
 
@@ -930,6 +933,12 @@ void MainLoopImpl() {
   }
 
   BuildBrowserGui();
+  // Refresh the remote status-bar clip rect immediately so any resize or
+  // role-cluster width change this frame never overlaps local bar controls.
+  if (g_app.window) {
+    g_app.remote_ui.SetStatusBarBounds(g_app.role_window.BarHeight(),
+                                       g_app.role_window.StatusBarWindow());
+  }
 
   // Sync the 3D scene before ImGui::Render() because ModelScene::Sync() calls
   // DrawTextAt, which emits 3D label text into the active ImGui frame via
@@ -1050,7 +1059,13 @@ void MainLoopImpl() {
         local_lists.push_back(local_draw_data->CmdLists[i]);
       }
 
-      // Clear and rebuild: 3D scene labels first, then remote, then local UI.
+      // Clear and rebuild in back-to-front order:
+      // 1. 3D scene labels.
+      // 2. Opaque bottom bar backdrop (behind the embedded remote StatusBar).
+      // 3. Regular remote windows and embedded StatusBar.
+      // 4. Local bottom bar clusters (left/right controls or fallback bar).
+      // 5. Remote popups and tooltips (so they draw above the bar clusters).
+      // 6. Local overlays (combo popups, toasts, disconnect notices).
       local_draw_data->CmdLists.resize(0);
       local_draw_data->TotalVtxCount = 0;
       local_draw_data->TotalIdxCount = 0;
@@ -1059,22 +1074,56 @@ void MainLoopImpl() {
         return list->_OwnerName != nullptr &&
                std::strncmp(list->_OwnerName, "labels", 6) == 0;
       };
+      auto is_bar_bg_list = [](const ImDrawList* list) {
+        return list->_OwnerName != nullptr &&
+               std::strcmp(list->_OwnerName, "##RoleBarBg") == 0;
+      };
+      auto is_bar_cluster_list = [](const ImDrawList* list) {
+        return list->_OwnerName != nullptr &&
+               (std::strcmp(list->_OwnerName, "##RoleBarLeft") == 0 ||
+                std::strcmp(list->_OwnerName, "##RoleBarRight") == 0 ||
+                std::strcmp(list->_OwnerName, "##RoleBar") == 0);
+      };
 
-      // 3D scene labels (background).
+      // 1. 3D scene labels (background).
       for (int i = 0; i < local_lists.Size; ++i) {
         if (is_label_list(local_lists[i])) {
           local_draw_data->AddDrawList(local_lists[i]);
         }
       }
 
-      // Remote draw lists.
-      for (int i = 0; i < remote_draw_data->CmdLists.Size; ++i) {
-        local_draw_data->AddDrawList(remote_draw_data->CmdLists[i]);
+      // 2. Opaque bottom bar backdrop (behind remote StatusBar).
+      for (int i = 0; i < local_lists.Size; ++i) {
+        if (is_bar_bg_list(local_lists[i])) {
+          local_draw_data->AddDrawList(local_lists[i]);
+        }
       }
 
-      // Local browser overlay draw lists (foreground).
+      // 3. Regular remote windows and embedded StatusBar.
+      for (int i = 0; i < remote_draw_data->CmdLists.Size; ++i) {
+        if (!g_app.remote_ui.IsOverlayList(i)) {
+          local_draw_data->AddDrawList(remote_draw_data->CmdLists[i]);
+        }
+      }
+
+      // 4. Local bottom bar clusters.
       for (int i = 0; i < local_lists.Size; ++i) {
-        if (!is_label_list(local_lists[i])) {
+        if (is_bar_cluster_list(local_lists[i])) {
+          local_draw_data->AddDrawList(local_lists[i]);
+        }
+      }
+
+      // 5. Remote popups and tooltips (above local bar clusters).
+      for (int i = 0; i < remote_draw_data->CmdLists.Size; ++i) {
+        if (g_app.remote_ui.IsOverlayList(i)) {
+          local_draw_data->AddDrawList(remote_draw_data->CmdLists[i]);
+        }
+      }
+
+      // 6. Foreground local overlays (local combo popups, toasts, notices).
+      for (int i = 0; i < local_lists.Size; ++i) {
+        if (!is_label_list(local_lists[i]) && !is_bar_bg_list(local_lists[i]) &&
+            !is_bar_cluster_list(local_lists[i])) {
           local_draw_data->AddDrawList(local_lists[i]);
         }
       }

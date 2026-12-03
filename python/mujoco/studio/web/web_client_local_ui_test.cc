@@ -70,16 +70,52 @@ class LocalUiLayoutTest : public ::testing::Test {
     GuiTheme theme = GuiTheme::kDark;
     role_window.Draw(view, actions, &theme);
 
-    ImGuiWindow* bar = ImGui::FindWindowByName("##RoleBar");
-    ASSERT_NE(bar, nullptr);
-    EXPECT_FLOAT_EQ(bar->Size.x, viewport_w);
-    const float max_allowed_x =
-        bar->Pos.x + bar->Size.x - bar->WindowPadding.x + 0.5f;
-    EXPECT_LE(bar->DC.IdealMaxPos.x, max_allowed_x)
-        << "Overflow at viewport_w=" << viewport_w
-        << " role=" << static_cast<int>(view.role)
-        << " downloading=" << view.is_downloading
-        << " retry=" << view.retry_count;
+    const ImVec4 status_bar_window = role_window.StatusBarWindow();
+    const bool split_controller_bar = status_bar_window.z > 0.0f;
+    if (view.role != SessionRole::kControlling || view.is_downloading ||
+        viewport_w < 560.0f) {
+      EXPECT_FALSE(split_controller_bar);
+    }
+    if (view.role == SessionRole::kControlling && !view.is_downloading &&
+        viewport_w >= 1000.0f) {
+      EXPECT_TRUE(split_controller_bar);
+      EXPECT_GT(status_bar_window.z, 200.0f);
+    }
+
+    if (split_controller_bar) {
+      ImGuiWindow* bg = ImGui::FindWindowByName("##RoleBarBg");
+      ImGuiWindow* left = ImGui::FindWindowByName("##RoleBarLeft");
+      ImGuiWindow* right = ImGui::FindWindowByName("##RoleBarRight");
+      ASSERT_NE(bg, nullptr);
+      ASSERT_NE(left, nullptr);
+      ASSERT_NE(right, nullptr);
+      EXPECT_TRUE(bg->Active);
+      EXPECT_TRUE(left->Active);
+      EXPECT_TRUE(right->Active);
+      EXPECT_FLOAT_EQ(bg->Size.x, viewport_w);
+      EXPECT_NE(bg->Flags & ImGuiWindowFlags_NoInputs, 0);
+      EXPECT_LE(left->DC.IdealMaxPos.x, left->Pos.x + left->Size.x + 0.5f)
+          << "Left cluster overflow at viewport_w=" << viewport_w;
+      EXPECT_LE(right->DC.IdealMaxPos.x, right->Pos.x + right->Size.x + 0.5f)
+          << "Right cluster overflow at viewport_w=" << viewport_w;
+      EXPECT_LE(left->Pos.x + left->Size.x, right->Pos.x + 0.5f);
+      EXPECT_FLOAT_EQ(status_bar_window.w, role_window.BarHeight());
+      EXPECT_GE(status_bar_window.x, left->Pos.x + left->Size.x - 0.5f);
+      EXPECT_LE(status_bar_window.x + status_bar_window.z, right->Pos.x + 0.5f);
+    } else {
+      ImGuiWindow* bar = ImGui::FindWindowByName("##RoleBar");
+      ASSERT_NE(bar, nullptr);
+      EXPECT_TRUE(bar->Active);
+      EXPECT_FLOAT_EQ(bar->Size.x, viewport_w);
+      const float max_allowed_x =
+          bar->Pos.x + bar->Size.x - bar->WindowPadding.x + 0.5f;
+      EXPECT_LE(bar->DC.IdealMaxPos.x, max_allowed_x)
+          << "Overflow at viewport_w=" << viewport_w
+          << " role=" << static_cast<int>(view.role)
+          << " downloading=" << view.is_downloading
+          << " retry=" << view.retry_count;
+      EXPECT_FLOAT_EQ(status_bar_window.z, 0.0f);
+    }
     ImGui::Render();
   }
 
@@ -139,6 +175,23 @@ TEST_F(LocalUiLayoutTest,
   }
 }
 
+TEST_F(LocalUiLayoutTest, ControllerBarFallsBackWithoutOverlapAtMediumWidths) {
+  for (float width : {560.0f, 580.0f, 600.0f, 640.0f, 680.0f, 720.0f, 800.0f}) {
+    for (int queue_len : {0, 5}) {
+      for (double staleness : {0.02, 5.0}) {
+        SessionView controlling{};
+        controlling.is_downloading = false;
+        controlling.role = SessionRole::kControlling;
+        controlling.viewers = 4;
+        controlling.max_spectators = 16;
+        controlling.queue_len = queue_len;
+        controlling.seconds_since_last_payload = staleness;
+        ExpectRoleBarFitsOnFirstFrame(width, controlling);
+      }
+    }
+  }
+}
+
 TEST_F(LocalUiLayoutTest,
        DisconnectNoticeWrapsWithinNarrowPhoneViewportAndHitTestsCleanly) {
   ImGuiIO& io = ImGui::GetIO();
@@ -175,6 +228,51 @@ TEST_F(LocalUiLayoutTest,
     EXPECT_LE(win->Size.x, 360.0f - 24.0f + 0.5f);
     ImGui::Render();
   }
+}
+
+TEST_F(LocalUiLayoutTest,
+       ControllerMiddleOpeningLeavesMouseUncapturedForRemoteStatusBar) {
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  RoleWindow role_window;
+  NoopActions actions;
+  GuiTheme theme = GuiTheme::kDark;
+  SessionView view{};
+  view.is_downloading = false;
+  view.role = SessionRole::kControlling;
+  view.viewers = 2;
+  view.max_spectators = 8;
+
+  // Frame 1 establishes the left/right cluster windows and status_bar_window.
+  ImGui::NewFrame();
+  role_window.Draw(view, actions, &theme);
+  ImGui::Render();
+
+  const ImVec4 status_bar_window = role_window.StatusBarWindow();
+  ASSERT_GT(status_bar_window.z, 200.0f);
+
+  // Hovering inside status_bar_window leaves WantCaptureMouse false so /ui
+  // forwards mouse input straight to headless Dear ImGui's StatusBar window.
+  io.AddMousePosEvent(status_bar_window.x + status_bar_window.z * 0.5f,
+                      status_bar_window.y + status_bar_window.w * 0.5f);
+  ImGui::NewFrame();
+  EXPECT_FALSE(io.WantCaptureMouse);
+  role_window.Draw(view, actions, &theme);
+  ImGui::Render();
+
+  // Hovering the left or right local cluster captures the mouse locally.
+  io.AddMousePosEvent(20.0f, status_bar_window.y + status_bar_window.w * 0.5f);
+  ImGui::NewFrame();
+  EXPECT_TRUE(io.WantCaptureMouse);
+  role_window.Draw(view, actions, &theme);
+  ImGui::Render();
+
+  io.AddMousePosEvent(1260.0f,
+                      status_bar_window.y + status_bar_window.w * 0.5f);
+  ImGui::NewFrame();
+  EXPECT_TRUE(io.WantCaptureMouse);
+  role_window.Draw(view, actions, &theme);
+  ImGui::Render();
 }
 
 }  // namespace

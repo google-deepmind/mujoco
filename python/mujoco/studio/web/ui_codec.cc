@@ -448,10 +448,12 @@ void SerializeDrawData(const ImDrawData* draw_data, int mouse_cursor,
       for (int w = 0; w < live_ctx->Windows.Size; ++w) {
         const ImGuiWindow* window = live_ctx->Windows[w];
         if (window->DrawList != cmd_list) continue;
-        if (!status_bar_window_name.empty() && window->Name != nullptr &&
-            status_bar_window_name == window->Name) {
+        const ImGuiWindow* root =
+            window->RootWindow != nullptr ? window->RootWindow : window;
+        if (!status_bar_window_name.empty() && root->Name != nullptr &&
+            status_bar_window_name == root->Name) {
           list_flags |= DrawList::kFlagStatusBar;
-        } else if ((window->Flags &
+        } else if ((root->Flags &
                     (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip)) != 0) {
           list_flags |= DrawList::kFlagOverlay;
         }

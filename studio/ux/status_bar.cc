@@ -53,15 +53,18 @@ float BarScale() {
   return dpi * ImGui::GetIO().FontGlobalScale;
 }
 
+constexpr float kSeparatorGap = 6.0f;
+constexpr char kSeparatorText[] = "\xC2\xB7";
+
 void DrawSeparator(bool leading) {
-  const float gap = 6.0f * BarScale();
+  const float gap = kSeparatorGap * BarScale();
   if (leading) {
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + gap);
   } else {
     ImGui::SameLine(0.0f, gap);
   }
   ImGui::AlignTextToFramePadding();
-  ImGui::TextDisabled("\xC2\xB7");
+  ImGui::TextDisabled("%s", kSeparatorText);
   ImGui::SameLine(0.0f, gap);
 }
 
@@ -71,33 +74,38 @@ float StatusBarHeight() { return std::floor(kStatusBarHeight * BarScale()); }
 
 void StatusBarSeparator() { DrawSeparator(/*leading=*/false); }
 
+float StatusBarSeparatorWidth() {
+  return 2.0f * kSeparatorGap * BarScale() + ImGui::CalcTextSize(kSeparatorText).x;
+}
+
 bool BeginStatusBarWindow(StatusBarAlignment align, const ImVec4* status_bar_window) {
   const bool embedded = status_bar_window != nullptr;
   if (embedded && (status_bar_window->z <= 0.0f || status_bar_window->w <= 0.0f)) {
     return false;
   }
 
-  constexpr float kBorder = 1.0f;
   const float scale = BarScale();
 
   // Push FramePadding first so GetFrameHeight() reflects the bar's padding.
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                      ImVec2((embedded ? 6.0f : 8.0f) * scale, 2.0f * scale));
+                      ImVec2((embedded ? kStatusBarEmbeddedFramePadding.x : 8.0f) * scale,
+                             kStatusBarEmbeddedFramePadding.y * scale));
   const float bar_h = embedded ? status_bar_window->w : StatusBarHeight();
-  const float vpad =
-      std::floor(std::max(0.0f, (bar_h - 2.0f * kBorder - ImGui::GetFrameHeight()) * 0.5f));
+  const float vpad = std::floor(
+      std::max(0.0f, (bar_h - 2.0f * kStatusBarBorder - ImGui::GetFrameHeight()) * 0.5f));
   if (embedded) {
-    ImGui::SetNextWindowPos(ImVec2(status_bar_window->x, status_bar_window->y + kBorder),
+    ImGui::SetNextWindowPos(ImVec2(status_bar_window->x, status_bar_window->y + kStatusBarBorder),
                             ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(status_bar_window->z, std::max(1.0f, bar_h - 2.0f * kBorder)),
-                             ImGuiCond_Always);
+    ImGui::SetNextWindowSize(
+        ImVec2(status_bar_window->z, std::max(1.0f, bar_h - 2.0f * kStatusBarBorder)),
+        ImGuiCond_Always);
   } else {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x, vp->Pos.y + vp->Size.y - bar_h), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(vp->Size.x, bar_h), ImGuiCond_Always);
   }
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, embedded ? 0.0f : kBorder);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, embedded ? 0.0f : kStatusBarBorder);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(embedded ? 0.0f : 8.0f * scale, vpad));
 
