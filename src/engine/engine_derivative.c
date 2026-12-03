@@ -4436,8 +4436,37 @@ static inline void mjd_magnus_force(
 // symmetric part, with positive eigenvalues clamped to 0. The symmetric part is indefinite
 // where the drag coefficient varies quickly with the direction of motion (slender shapes)
 static void dragDissipative(mjtNum D[9]) {
-  mjtNum eigval[3], eigvec[9], quat[4];
   mju_symmetrize(D, D, 3);
+
+  // fast path: LDL^T on (-D - tol*I); strict positivity guarantees mju_eig3 sees eigval[0] < 0
+  mjtNum a00 = -D[0], a01 = -D[1], a02 = -D[2];
+  mjtNum a11 = -D[4], a12 = -D[5], a22 = -D[8];
+  mjtNum trace = a00 + a11 + a22;
+  if (trace > 0) {
+    // safety margin for Jacobi and FP rounding so mju_eig3 cannot find eigval[0] > 0
+#ifdef mjUSESINGLE
+    mjtNum tol = trace * 1e-4f;
+#else
+    mjtNum tol = trace * 1e-12;
+#endif
+
+    // Sylvester criterion via 3x3 LDL^T Schur pivots b00, p1, p2 on (-D - tol*I)
+    mjtNum b00 = a00 - tol;
+    if (b00 > 0) {
+      mjtNum l10 = a01 / b00;
+      mjtNum p1 = (a11 - tol) - l10*a01;
+      if (p1 > 0) {
+        mjtNum l20 = a02 / b00;
+        mjtNum s21 = a12 - l20*a01;
+        mjtNum p2 = (a22 - tol) - l20*a02 - (s21 / p1)*s21;
+        if (p2 > 0) {
+          return;
+        }
+      }
+    }
+  }
+
+  mjtNum eigval[3], eigvec[9], quat[4];
   mju_eig3(eigval, eigvec, quat, D);
 
   // eigenvalues are in decreasing order: nothing to clamp

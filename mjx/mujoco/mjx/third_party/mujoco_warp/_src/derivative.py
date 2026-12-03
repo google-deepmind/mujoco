@@ -1145,6 +1145,27 @@ def _drag_dissipative(deriv: wp.mat33) -> wp.mat33:
   shapes; the discrete metric keeps its dissipative part.
   """
   sym = 0.5 * (deriv + wp.transpose(deriv))
+
+  # fast path: LDL^T on (-sym - tol*I); strict positivity means sym is already NSD
+  a = -sym
+  trace = wp.trace(a)
+  if trace > 0.0:
+    # safety margin for float32 rounding and Jacobi tolerance
+    tol = trace * 1.0e-4
+
+    # Sylvester criterion via 3x3 LDL^T Schur pivots b00, p1, p2 on (-sym - tol*I)
+    b00 = a[0, 0] - tol
+    if b00 > 0.0:
+      inv_b00 = 1.0 / b00
+      l10 = a[0, 1] * inv_b00
+      p1 = (a[1, 1] - tol) - l10 * a[0, 1]
+      if p1 > 0.0:
+        l20 = a[0, 2] * inv_b00
+        s21 = a[1, 2] - l20 * a[0, 1]
+        p2 = (a[2, 2] - tol) - l20 * a[0, 2] - (s21 / p1) * s21
+        if p2 > 0.0:
+          return sym
+
   eigvec, eigval = wp.eig3(sym)
   if eigval[0] <= 0.0 and eigval[1] <= 0.0 and eigval[2] <= 0.0:
     return sym
