@@ -421,6 +421,7 @@ class App(plugin.ViewerPlugin):
         self.ux_state,
         pick_fn=self._pick_scene,
         active_offset_fn=lambda: self.viewer.batch.active_offset(self.model),
+        bottom_inset=self._status_bar_bottom_inset(),
     )
 
   def set_active_sim(self, index: int) -> None:
@@ -569,6 +570,7 @@ class App(plugin.ViewerPlugin):
         move_camera=self.viewer.client_camera is None,
         pick_fn=self._pick_scene,
         active_offset_fn=lambda: self.viewer.batch.active_offset(self.model),
+        bottom_inset=self._status_bar_bottom_inset(),
     )
 
   def reset_physics(self) -> None:

@@ -437,23 +437,22 @@ def handle_camera_tracking_mouse_events(
     ux_state: ux.UxState,
     pick_fn: PickFn = pick_view,
     active_offset_fn: Callable[[], np.ndarray | None] | None = None,
+    bottom_inset: float = 0.0,
 ) -> None:
   """Handles mouse events for camera tracking."""
   io = imgui.GetIO()
-  if imgui.GetIO().WantCaptureMouse:
+  if io.WantCaptureMouse:
     return
 
-  if io.DisplaySize.x <= 0 or io.DisplaySize.y <= 0:
+  scene_w = io.DisplaySize.x
+  scene_h = io.DisplaySize.y - max(0.0, bottom_inset)
+  if scene_w <= 0 or scene_h <= 0 or io.MousePos.y >= scene_h:
     return
 
-  mouse_x = io.MousePos.x / io.DisplaySize.x
-  mouse_y = io.MousePos.y / io.DisplaySize.y
-  aspect_ratio = io.DisplaySize.x / io.DisplaySize.y
-  tol = (
-      ux.TOUCH_PICK_TOLERANCE_PX / io.DisplaySize.y
-      if ux.is_touch_screen()
-      else 0.0
-  )
+  mouse_x = io.MousePos.x / scene_w
+  mouse_y = io.MousePos.y / scene_h
+  aspect_ratio = scene_w / scene_h
+  tol = ux.TOUCH_PICK_TOLERANCE_PX / scene_h if ux.is_touch_screen() else 0.0
 
   # Right double click.
   if imgui.IsMouseDoubleClicked(imgui.MouseButton.Right):
@@ -490,6 +489,7 @@ def handle_mouse_events(
     move_camera: bool = True,
     pick_fn: PickFn = pick_view,
     active_offset_fn: Callable[[], np.ndarray | None] | None = None,
+    bottom_inset: float = 0.0,
 ) -> None:
   """Handles mouse events.
 
@@ -506,19 +506,24 @@ def handle_mouse_events(
     pick_fn: Callback used to pick an object under the mouse cursor.
     active_offset_fn: Optional callback returning the active simulation's `(3,)`
       scene offset so perturbations and camera lookat use the right frame.
+    bottom_inset: Bottom viewport pixels occupied by an external bar outside the
+      3D scene viewport (0 when the scene fills the full display).
   """
   io = imgui.GetIO()
   if io.WantCaptureMouse:
     return
 
-  if io.DisplaySize.x <= 0 or io.DisplaySize.y <= 0:
+  scene_w = io.DisplaySize.x
+  scene_h = io.DisplaySize.y - max(0.0, bottom_inset)
+  if scene_w <= 0 or scene_h <= 0:
+    perturb.active = 0
     return
 
-  mouse_x = io.MousePos.x / io.DisplaySize.x
-  mouse_y = io.MousePos.y / io.DisplaySize.y
-  mouse_dx = io.MouseDelta.x / io.DisplaySize.x
-  mouse_dy = io.MouseDelta.y / io.DisplaySize.y
-  aspect_ratio = io.DisplaySize.x / io.DisplaySize.y
+  mouse_x = io.MousePos.x / scene_w
+  mouse_y = io.MousePos.y / scene_h
+  mouse_dx = io.MouseDelta.x / scene_w
+  mouse_dy = io.MouseDelta.y / scene_h
+  aspect_ratio = scene_w / scene_h
 
   is_mouse_moving = mouse_dx != 0.0 or mouse_dy != 0.0
   is_any_mouse_down = (
@@ -533,7 +538,11 @@ def handle_mouse_events(
     perturb.active = 0
 
   # Handle perturbation mouse actions.
-  if is_mouse_dragging and io.KeyCtrl:
+  if (
+      is_mouse_dragging
+      and io.KeyCtrl
+      and (perturb.active != 0 or io.MousePos.y < scene_h)
+  ):
     if perturb.select > 0:
       action = int(mujoco.mjtMouse.mjMOUSE_NONE)
       if imgui.IsMouseDown(imgui.MouseButton.Left):
@@ -594,12 +603,10 @@ def handle_mouse_events(
     )
 
   # Left double click.
-  if imgui.IsMouseDoubleClicked(imgui.MouseButton.Left):
-    tol = (
-        ux.TOUCH_PICK_TOLERANCE_PX / io.DisplaySize.y
-        if ux.is_touch_screen()
-        else 0.0
-    )
+  if io.MousePos.y < scene_h and imgui.IsMouseDoubleClicked(
+      imgui.MouseButton.Left
+  ):
+    tol = ux.TOUCH_PICK_TOLERANCE_PX / scene_h if ux.is_touch_screen() else 0.0
     picked = pick_fn(
         model,
         data,
@@ -632,4 +639,5 @@ def handle_mouse_events(
       ux_state,
       pick_fn=pick_fn,
       active_offset_fn=active_offset_fn,
+      bottom_inset=bottom_inset,
   )
