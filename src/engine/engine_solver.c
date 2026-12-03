@@ -731,15 +731,16 @@ static mjtNum inertiaScale(const mjModel* m, const mjData* d, int island) {
 // finalize scalar update with costChange check; return negative costChange (improvement)
 static inline mjtNum pgsScalarCostChange(mjtNum* f_slot, mjtNum oldf, mjtNum newf,
                                          mjtNum res0, mjtNum diag) {
+  // store newf immediately so subsequent rows do not stall on costChange
+  *f_slot = newf;
   mjtNum delta = newf - oldf;
   mjtNum change = 0.5*delta*delta*diag + delta*res0;
 
   // positive change: restore force
-  if (change > 1e-10) {
-    newf = oldf;
-    change = 0;
+  if (mjUNLIKELY(change > 1e-10)) {
+    *f_slot = oldf;
+    return 0;
   }
-  *f_slot = newf;
   return -change;
 }
 
