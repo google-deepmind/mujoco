@@ -37,9 +37,11 @@
 namespace mujoco {
 namespace {
 
+using ::testing::Contains;
 using ::testing::DoubleNear;
 using ::testing::HasSubstr;
 using ::testing::IsNull;
+using ::testing::Not;
 using ::testing::NotNull;
 using ::testing::Pointwise;
 using UserFlexTest = MujocoTest;
@@ -5487,6 +5489,78 @@ TEST_F(UserFlexTest, ShellShearModulusSaved) {
     EXPECT_NEAR(m2->flex_stiffness[i], m1->flex_stiffness[i],
                 MjTol(1e-15, 1e-6) * norm);
   }
+}
+
+// the compiler reports sliver triangles, whose stretching stiffness single
+// precision does not resolve
+TEST_F(UserFlexTest, SliverTriangleWarning) {
+  mock_warning_handler.ExpectWarnings();
+
+  // compiler warnings for a regular grid followed by a single triangle
+  auto warnings = [](const std::string& point,
+                     const std::string& attributes = "") {
+    const std::string xml = R"(
+    <mujoco>
+      <worldbody>
+        <flexcomp name="grid" count="3 3 1" spacing="0.1 0.1 0.1">
+          <contact selfcollide="none"/>
+          <elasticity young="1e5" poisson="0.3" thickness="0.002"
+                      elastic2d="both"/>
+        </flexcomp>
+        <flexcomp name="triangle" type="direct" element="0 1 2" point=")" +
+                            point + R"(" )" + attributes + R"(>
+          <contact selfcollide="none"/>
+          <elasticity young="1e5" poisson="0.3" thickness="0.002"
+                      elastic2d="stretch"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
+    SpecPtr spec(
+        mj_parseXMLString(xml.c_str(), nullptr, error.data(), error.size()),
+        mj_deleteSpec);
+    EXPECT_THAT(spec.get(), NotNull()) << error.data();
+    MjModelPtr m(mj_compile(spec.get(), nullptr));
+    EXPECT_THAT(m.get(), NotNull()) << mjs_getError(spec.get());
+    std::vector<std::string> result;
+    for (int i = 0; i < mjs_numWarnings(spec.get()); i++) {
+      result.push_back(mjs_getWarning(spec.get(), i));
+    }
+    return result;
+  };
+
+  // smallest angle of 0.11 degrees, and a right triangle with 0.57 degrees
+  for (const char* point :
+       {"0 0 0  0.1 0 0  0.05 0.0001 0", "0 0 0  0.1 0 0  0.1 0.001 0"}) {
+    EXPECT_THAT(
+        warnings(point),
+        Contains(HasSubstr("flex 'triangle' has sliver triangles (1 of 1)")))
+        << point;
+  }
+
+  // the smallest eigenvalue of an extreme sliver is below roundoff: the ratio
+  // which is reported is not negative
+  for (const char* point :
+       {"0 0 0  0.1 0 0  0.05 3e-6 0", "0 0 0  1 0 0  0.5 1e-6 0"}) {
+    const std::vector<std::string> extreme = warnings(point);
+    EXPECT_THAT(extreme, Contains(HasSubstr("sliver triangles (1 of 1)")))
+        << point;
+    EXPECT_THAT(extreme, Not(Contains(HasSubstr("ratio -")))) << point;
+  }
+
+  // neither a triangle with a smallest angle of 3 degrees nor the grid
+  EXPECT_THAT(warnings("0 0 0  0.1 0 0  0.05 0.0026204 0"),
+              Not(Contains(HasSubstr("sliver"))));
+
+  // a rigid flex has no elastic forces
+  EXPECT_THAT(warnings("0 0 0  0.1 0 0  0.05 0.0001 0", R"(rigid="true")"),
+              Not(Contains(HasSubstr("sliver"))));
+
+  // a degenerate triangle has no finite stiffness, which is not this warning
+  EXPECT_THAT(warnings("0 0 0  0.1 0 0  0.05 0 0"),
+              Not(Contains(HasSubstr("sliver"))));
 }
 
 // the compiler binds the per-edge twist hinges of a 1D rod by name and

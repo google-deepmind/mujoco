@@ -35,6 +35,8 @@ Deformables
   :at:`shear`: existing models which set it can change behavior, or fail to compile without texture coordinates.
 - Fixed the :ref:`shear<flex-elasticity-shear>` modulus of 1D flexes in a scaled :ref:`frame<frame-scale>`. Previously
   it was not scaled with :ref:`young<flex-elasticity-young>`, so that twisting a rod was 4 times too soft at scale 2.
+- The compiler now warns about sliver triangles in 2D :ref:`flexes<deformable-flex>` which stretch. Below about 1
+  degree, the stiffness of a triangle is too ill-conditioned for single precision, so that forces on it are inaccurate.
 
 Rendering
 ^^^^^^^^^

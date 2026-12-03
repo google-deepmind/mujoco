@@ -263,6 +263,13 @@ elem_attr = ' '.join(map(str, elems))  # <flexcomp dim="2" type="direct" point=.
     `x`, including via `make_flex`); other types and `<flex>` must supply
     `texcoord`. On non-interpolated 2D flexes, missing/degenerate `texcoord` or
     stretching `yield` with `shear > 0` is a compile error.
+-   **Triangle quality:** Avoid sliver triangles from surface reconstructions:
+    the condition number of a triangle's stretching metric grows as
+    `1/angle^4` (and with `G_iso/G`). It exceeds what `float32` (`MJWarp`)
+    resolves (`1/eps = 8e6`) for every triangle below `~1 deg`, and for
+    elongated ones up to `~3 deg` (`~7 deg` at `shear = 0.01 * G_iso`). The
+    compiler warns about such triangles: forces on them are inaccurate in
+    `float32` and rollouts diverge from CPU. Remesh, e.g. with `TriWild`.
 -   **Interpolated shells (`trilinear`/`quadratic`, `dim="2"` or `"3"`):**
     `elastic2d != "none"` selects boundary-face shell mode and auto-pins
     interior nodes (`bunny_shell.xml`). **Standalone shells need

@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -1647,6 +1648,21 @@ void inline ComputeStiffness(std::vector<double>&       stiffness,
       }
     }
   }
+}
+
+// ratio of the smallest to the largest eigenvalue of the stretching metric of a triangle (the
+// leading 3x3 block of its stiffness, in squared edge lengths), which decreases as angle^4 for a
+// sliver; returns 1 if the metric is not finite, which is the case for a degenerate triangle;
+// the metric is positive definite: a smallest eigenvalue below roundoff is clamped to 0
+static double MetricEigenvalueRatio(const double* k) {
+  double mat[9] = {k[0], k[1], k[2], k[1], k[3], k[4], k[2], k[4], k[5]};
+  for (double value : mat) {
+    if (!std::isfinite(value)) { return 1; }
+  }
+  double eigval[3], eigvec[9], quat[4];
+  mjuu_eig3(eigval, eigvec, quat, mat);
+  double largest = std::max({eigval[0], eigval[1], eigval[2]});
+  return largest > 0 ? std::max(0.0, std::min({eigval[0], eigval[1], eigval[2]})) / largest : 1;
 }
 
 // stable Neo-Hookean quadratic metric and three signed-volume/cubic coefficients
@@ -3768,6 +3784,8 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     if (!interpolated && dim > 1) { stiffness.assign((dim == 3 ? 24 : 21) * nelem, 0); }
 
     // geometrically nonlinear elasticity
+    int    nsliver      = 0;
+    double sliver_ratio = 1;
     for (unsigned int t = 0; t < nelem; t++) {
       if (interpolated) { continue; }
       if (dim == 2 && elastic2d >= 2 && thickness > 0) {
@@ -3795,6 +3813,15 @@ void mjCFlex::Compile(const mjVFS* vfs) {
                                     shear,
                                     shear > 0 ? d1 : nullptr,
                                     shear > 0 ? d2 : nullptr);
+
+        // single precision does not resolve the smallest eigenvalue of the metric of a sliver
+        if (!rigid) {
+          double ratio = MetricEigenvalueRatio(stiffness.data() + 21 * t);
+          if (ratio < std::numeric_limits<float>::epsilon()) {
+            nsliver++;
+            sliver_ratio = std::min(sliver_ratio, ratio);
+          }
+        }
       } else if (dim == 3) {
         if (elastic3d == 1) {
           ComputeSNH(stiffness, vertxpos, elem_.data() + 4 * t, t, young, poisson);
@@ -3802,6 +3829,22 @@ void mjCFlex::Compile(const mjVFS* vfs) {
           ComputeStiffness<Stencil3D>(stiffness, vertxpos, elem_.data() + 4 * t, t, young, poisson);
         }
       }
+    }
+    if (nsliver) {
+      char counts[100];
+      std::snprintf(counts, sizeof(counts), "%d of %d", nsliver, nelem);
+      char ratio[100];
+      std::snprintf(ratio, sizeof(ratio), "%.3g", sliver_ratio);
+      model->AddWarning("flex '" +
+                            name +
+                            "' has sliver triangles (" +
+                            counts +
+                            "), whose stretching stiffness is too ill-conditioned for single "
+                            "precision (smallest eigenvalue ratio " +
+                            ratio +
+                            "): forces on them are inaccurate in single precision, as in MuJoCo "
+                            "Warp; remesh to remove them",
+                        this);
     }
 
     // rod bending and torsion stiffness (1D, not interpolated or rigid)
