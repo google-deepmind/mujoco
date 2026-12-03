@@ -310,6 +310,48 @@ TEST_F(Mat2RotTest, HalfTurnFromIdentity) {
   }
 }
 
+TEST_F(Mat2RotTest, FastQuadraticConvergenceAnisotropicStretch) {
+  // Strongly anisotropic stretch with rotations in both the SPD Hessian basin
+  // (<= 90 deg, quadratic convergence in <= 10 iters) and the indefinite basin
+  // (> 90 deg, fallback to SPD basin then quadratic convergence).
+  const mjtNum angles[5] = {mjPI / 6, mjPI / 3, mjPI / 2, 2 * mjPI / 3,
+                            0.9 * mjPI};
+  const int max_iters[5] = {10, 10, 20, 149, 149};
+  const mjtNum axes[5][3] = {
+      {1, 0, 0}, {0, 1, -1}, {1, 2, -1}, {-2, 1, 3}, {1, -3, 2}};
+  const mjtNum diag[3] = {50, 1, 0.02};
+  for (int i = 0; i < 5; i++) {
+    mjtNum axis[3] = {axes[i][0], axes[i][1], axes[i][2]};
+    mju_normalize3(axis);
+    mjtNum target[4], rot[9];
+    mju_axisAngle2Quat(target, axis, angles[i]);
+    mju_quat2Mat(rot, target);
+
+    // Build symmetric SPD stretch S = Q * diag * Q^T and M = rot * S.
+    mjtNum qS[4] = {0.7, -0.3, 0.5, 0.4};
+    mju_normalize4(qS);
+    mjtNum Q[9], QS[9], S[9], mat[9];
+    mju_quat2Mat(Q, qS);
+    for (int r = 0; r < 3; r++) {
+      for (int c = 0; c < 3; c++) {
+        QS[3 * r + c] = Q[3 * r + c] * diag[c];
+      }
+    }
+    mjtNum QT[9];
+    mji_transpose3(QT, Q);
+    mji_mulMatMat3(S, QS, QT);
+    mji_mulMatMat3(mat, rot, S);
+
+    mjtNum quat[4] = {1, 0, 0, 0};
+    int niter = mju_mat2Rot(quat, mat);
+    EXPECT_LE(niter, max_iters[i]) << "case " << i;
+    mjtNum res[9];
+    mju_quat2Mat(res, quat);
+    EXPECT_THAT(res, Pointwise(MjNear(1e-12, 1e-4), rot));
+    EXPECT_NEAR(mju_norm(quat, 4), 1, MjTol(1e-12, 1e-6));
+  }
+}
+
 using DerivExpmapTest = MujocoTest;
 
 // mju_derivExpmap is the rate of the rotation vector log(exp(expmap) * exp(t *
