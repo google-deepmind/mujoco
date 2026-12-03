@@ -145,6 +145,7 @@ class Viewer(abc.ABC):
     self.load_model(model)
 
     # Visual state.
+    self.show_status_bar = True
     self.camera = camera or mujoco.MjvCamera()
     self.cam_speed = ux.MIN_FLY_SPEED
     self.client_camera: client_camera.ClientCameraSync | None = None
@@ -230,6 +231,11 @@ class Viewer(abc.ABC):
   def dispatch(self, message: messages.Message) -> None:
     """Dispatches a message to registered handlers in priority order."""
     self.plugins.dispatch(message)
+
+  @property
+  def status_bar_window(self) -> tuple[float, float, float, float] | None:
+    """Browser-provided ``(x, y, w, h)`` rect for StatusBar, or None natively."""
+    return None
 
   def load_model(self, model: mujoco.MjModel, model_path: str = '') -> None:
     """Deep-copies a model and creates fresh data for the viewer."""

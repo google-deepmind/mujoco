@@ -647,6 +647,11 @@ class App(plugin.ViewerPlugin):
       # Forward single-step requests as events (reliable, never dropped).
       self._forward_single_step()
 
+  def _status_bar_bottom_inset(self) -> float:
+    """Returns bottom viewport pixels reserved by an external status bar."""
+    window = self.viewer.status_bar_window
+    return window[3] if window is not None else 0.0
+
   def build_gui(self) -> None:
     """Emit full Studio UI."""
     # TODO(matijak): Consider adding a PreBuildGuiEvent and moving the theme and
@@ -654,7 +659,8 @@ class App(plugin.ViewerPlugin):
     # dockspace exists before any plugin's BuildGuiEvent handler submits
     # windows, instead of relying on App's Priority.CRITICAL.
     ux.setup_theme(self.theme)
-    status_bar_height = (
+    self.viewer.show_status_bar = self.config.show_status_bar
+    status_bar_height = self._status_bar_bottom_inset() or (
         ux.status_bar_height() if self.config.show_status_bar else 0.0
     )
     workspace_rect = ux.configure_docking_layout(
@@ -882,10 +888,15 @@ class App(plugin.ViewerPlugin):
 
       # -- Status bar ---------------------------------------------------------
       if self.config.show_status_bar:
-        if ux.begin_status_bar_window():
+        status_bar_window = self.viewer.status_bar_window
+        if ux.begin_status_bar_window(
+            ux.StatusBarAlignment.LEFT, status_bar_window
+        ):
           imgui.TextUnformatted(self.status)
           ux.end_status_bar_window()
-        if ux.begin_status_bar_window(ux.StatusBarAlignment.RIGHT):
+        if ux.begin_status_bar_window(
+            ux.StatusBarAlignment.RIGHT, status_bar_window
+        ):
           self.config.show_console = ux.console_status_gui(
               self.config.show_console
           )
