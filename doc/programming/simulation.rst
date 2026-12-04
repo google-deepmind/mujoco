@@ -123,9 +123,9 @@ Now if we call :ref:`mj_step`, our control callback will be executed whenever th
 signal is needed by the simulation pipeline, and as a result we will end up simulating the controlled dynamics.
 
 Instead of relying on a control callback, we could set the control vector ``mjData.ctrl`` directly. Alternatively we
-could set applied forces as explained in :ref:`state and control <siStateControl>`. If we could compute these control-
-related quantities before ``mj_step`` is called, then the simulation loop for the controlled dynamics (without using a
-control callback) would become
+could set applied forces as explained in :ref:`state and control <siStateControl>`. If we could compute these
+control-related quantities before ``mj_step`` is called, then the simulation loop for the controlled dynamics (without
+using a control callback) would become
 
 .. code-block:: C
 
@@ -135,8 +135,8 @@ control callback) would become
    }
 
 Why would we not be able to compute the controls before ``mj_step`` is called? After all, isn't this what causality
-means? The answer is subtle but important, and has to do with the fact that we are simulating in discrete time. The top-
-level simulation function ``mj_step`` does two things: compute the :ref:`forward dynamics <siForward>` in
+means? The answer is subtle but important, and has to do with the fact that we are simulating in discrete time. The
+top-level simulation function ``mj_step`` does two things: compute the :ref:`forward dynamics <siForward>` in
 continuous time, and then integrate over a time period specified by ``mjModel.opt.timestep``. Forward dynamics computes
 the acceleration ``mjData.qacc`` at time ``mjData.time``, given the :ref:`state and control <siStateControl>` at time
 ``mjData.time``. The numerical integrator then advances the state and time to ``mjData.time + mjModel.opt.timestep``.
@@ -370,7 +370,7 @@ Warmstart accelerations: ``qacc_warmstart``
   a negligible effect on speed and can be :ref:`disabled<option-flag-warmstart>`.
 
   Because our optimization problem is :ref:`strictly convex<Solver>` with a single global minimum, different solver
-  initialization have no perceptible effect on the solution, assuming that convergence was achieved. The effect becomes
+  initializations have no perceptible effect on the solution, assuming that convergence was achieved. The effect becomes
   significant if numerical convergence is not achieved, either due to slow convergence or if
   :ref:`iterations<option-iterations>` or :ref:`tolerance<option-tolerance>` are capped, as is sometimes done in
   :ref:`MJX<MjxPerformance>`.
@@ -532,8 +532,8 @@ inverse dynamics (with the acceleration computed at the previous time step) to w
 solver in forward dynamics.
 
 The inputs to inverse dynamics are the same as the state vector in forward dynamics as illustrated in :ref:`state and
-control <siStateControl>`, but without ``mjData.act`` and ``mjData.time``. Assuming no callbacks that depend on user-
-defined state variables, the inputs to inverse dynamics are the following fields of mjData:
+control <siStateControl>`, but without ``mjData.act`` and ``mjData.time``. Assuming no callbacks that depend on
+user-defined state variables, the inputs to inverse dynamics are the following fields of mjData:
 
 ::
 
@@ -790,7 +790,7 @@ Exceptions to the general rule that **integer** types are **not safe to change**
        zero, but not vice versa.
    * - ``geom_contype`` |br| ``geom_conaffinity``
      - Unsafe
-     - This is a possible to do safely if ``body_contype`` and ``body_conaffinity`` of the parent body are updated to be
+     - This is possible to do safely if ``body_contype`` and ``body_conaffinity`` of the parent body are updated to be
        the bitwise OR over all child geoms.
    * - ``geom_condim`` |br| ``geom_priority`` |br| ``geom_castshadow``
      - Safe
@@ -962,7 +962,7 @@ k < A_rownnz[r]. Normally m*n storage is not necessary (assuming the matrix is i
 for the worst-case scenario. Furthermore, in operations that can change the sparsity pattern, it is more efficient to
 spread out the data so that we do not have to perform many memory moves when inserting new data. We call this sparse
 layout "uncompressed". It is still a valid layout, but instead of A_rowadr[r] = A_rowadr[r-1] + A_rownnz[r] which is
-the standard convention, we set A_rowadr[r] = r*n. MuJoCo uses sparse matrices internally
+the standard convention, we set A_rowadr[r] = r*n.
 
 To represent 3D orientations and rotations, MuJoCo uses unit quaternions -- namely 4D unit vectors arranged as q = (w,
 x, y, z). Here (x, y, z) is the rotation axis unit vector scaled by sin(a/2), where a is the rotation angle in
@@ -993,7 +993,7 @@ correct way to do it is the hard way:
    mju_copy(myqposqvel, d->qpos, m->nq + m->nv);
 
 The :ref:`X Macros <tyXMacro>` defined in the optional header file ``mjxmacro.h`` can be used to automate allocation of
-data structure that match mjModel and mjData, for example when writing a MuJoCo wrapper for a scripting language.
+data structures that match mjModel and mjData, for example when writing a MuJoCo wrapper for a scripting language.
 
 .. _siStack:
 
@@ -1265,7 +1265,7 @@ information about the constraint state and line search.
 
 When the option :at:`fwdinv` is enabled in ``mjModel.opt.enableflags``, the field ``mjData.fwdinv`` is also populated.
 It contains the difference between the forward and inverse dynamics, in terms of generalized forces and constraint
-forces. Recall that that the inverse dynamics use analytical formulas and are always exact, thus any discrepancy is
+forces. Recall that the inverse dynamics use analytical formulas and are always exact, thus any discrepancy is
 due to poor convergence of the iterative solver in the forward dynamics. The numbers in ``mjData.solver`` near
 termination have similar order-of-magnitude as the numbers in ``mjData.fwdinv``, but nevertheless these are two
 different diagnostics.
@@ -1563,7 +1563,7 @@ Coordinate frames and transformations
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 There are multiple coordinate frames used in MuJoCo. The top-level distinction is between joint coordinates and
-Cartesian coordinates. The mapping from the vector of joints coordinates to the Cartesian positions and orientations
+Cartesian coordinates. The mapping from the vector of joint coordinates to the Cartesian positions and orientations
 of all bodies is called forward kinematics and is the first step in the physics pipeline. The opposite mapping is
 called inverse kinematics but it is not uniquely defined and is not implemented in MuJoCo. Recall that mappings
 between the tangent spaces (i.e., joint velocities and forces to Cartesian velocities and forces) are given by the body
@@ -1600,7 +1600,7 @@ analogous quaternion utility functions :ref:`mju_mulQuat`, :ref:`mju_negQuat` an
 
 Finally, there is the com-based frame. This is used to represent 6D spatial vectors containing a 3D angular velocity
 or acceleration or torque, followed by a 3D linear velocity or acceleration or force. Note the backwards order:
-rotation followed by translation. ``mjData.cdof`` and ``mjData.cacc`` are example of such vectors; the names start with
+rotation followed by translation. ``mjData.cdof`` and ``mjData.cacc`` are examples of such vectors; the names start with
 "c". These vectors play a key role in the multi-joint dynamics computation. Explaining this is beyond our scope here;
 see Featherstone's excellent `slides <http://royfeatherstone.org/spatial>`__ on the subject. In general, the user should
 avoid working with such quantities directly. Instead use the functions :ref:`mj_objectVelocity`,

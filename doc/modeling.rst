@@ -115,7 +115,7 @@ use class "sub" unless specified otherwise. So the ellipsoid uses class "sub". T
 which overrides the default settings. The cylinder specifies defaults class "main", and so it uses "main" instead of
 "sub", even though the latter was specified in the childclass attribute of the body containing the geom.
 
-Now we describe the general rules. MuJoCo supports unlimited number of defaults classes, created by possibly nested
+Now we describe the general rules. MuJoCo supports an unlimited number of defaults classes, created by possibly nested
 :ref:`default <default>` elements in the XML. Each class has a unique name -- which is a required
 attribute except for the top-level class whose name is "main" if left undefined. Each class also has a complete
 collection of dummy model elements, with their attributes set as follows. When a defaults class is defined within
@@ -178,7 +178,7 @@ rotation, while the others are initialized in the special undefined state. Thus 
 specified by the user, the frame is not rotated.
 
 :at:`quat`: :at-val:`real(4), "1 0 0 0"`
-   If the quaternion is known, this is the preferred was to specify the frame orientation because it does not involve
+   If the quaternion is known, this is the preferred way to specify the frame orientation because it does not involve
    conversions. Instead it is normalized to unit length and copied into mjModel during compilation. When a model is
    saved as MJCF in the canonical notation (:ref:`savecanonical<compiler-savecanonical>`), or with the values which
    compilation made (:ref:`savecompiled<compiler-savecompiled>`), all frame orientations are expressed as quaternions
@@ -366,8 +366,8 @@ see :ref:`Friction<CSolverFriction>`.
    can go unstable. This is enforced internally, unless the :ref:`refsafe<option-flag-refsafe>` attribute of :ref:`flag
    <option-flag>` is set to false. The :math:`\text{dampratio}` parameter would normally be set to 1, corresponding to
    critical damping. Smaller values result in under-damped or bouncy constraints, while larger values result in
-   over-damped constraints. Combining :eq:`eq:solref_standard` with :eq:`eq:constraint`, we can derive the following
-   If the reference acceleration is given using the positive number format and the impedance is constant
+   over-damped constraints. Combining :eq:`eq:solref_standard` with :eq:`eq:constraint`, we can derive the following:
+   if the reference acceleration is given using the positive number format and the impedance is constant
    :math:`d = d_0 = d_\mathrm{w}`, then the penetration depth at rest is
 
    .. math::
@@ -387,7 +387,7 @@ see :ref:`Friction<CSolverFriction>`.
       \end{aligned}
 
    Similarly to the derivation following :eq:`eq:solref_standard`, if the reference acceleration is given using the
-   impedance is constant, then the penetration depth at rest is
+   direct format and the impedance is constant, then the penetration depth at rest is
 
    .. math::
       r = \frac{\au (1 - d)}{\text{stiffness}}
@@ -567,9 +567,9 @@ User parameters
 
 A number of MJCF elements have the optional attribute :at:`user`, which defines a custom element-specific parameter
 array. This interacts with the corresponding "nuser_XXX" attribute of the :ref:`size <size>` element. If for example we
-set :at:`nuser_geom` to 5, then every geom in mjModel will have a custom array of 5 real-valued parameters. These geom-
-specific parameters are either defined in the MJCF file via the :at:`user` attribute of :ref:`geom <body-geom>`, or set
-to 0 by the compiler if this attribute is omitted. The default value of all "nuser_XXX" attributes is -1, which
+set :at:`nuser_geom` to 5, then every geom in mjModel will have a custom array of 5 real-valued parameters. These
+geom-specific parameters are either defined in the MJCF file via the :at:`user` attribute of :ref:`geom <body-geom>`, or
+set to 0 by the compiler if this attribute is omitted. The default value of all "nuser_XXX" attributes is -1, which
 instructs the compiler to automatically set this value to the length of the maximum associated :at:`user` attribute
 defined in the model. MuJoCo does not use these parameters in any internal computations; instead they are available for
 custom computations. The parser allows arrays of arbitrary length in the XML, and the compiler later resizes them to
@@ -637,7 +637,7 @@ general guidelines and observations:
    be Newton, CG or PGS). The main solver updates all unknowns. In contrast, the NoSlip solver updates only the
    constraint forces in friction dimensions, and ignores constraint regularization. This has the effect of suppressing
    the drift or slip caused by the soft-constraint model. However, this cascade of optimization steps is no longer
-   solving a well-defined optimization problem (or any other problem); instead it is just an adhoc mechanism. While it
+   solving a well-defined optimization problem (or any other problem); instead it is just an ad hoc mechanism. While it
    usually does its job, we have seen some instabilities in models with more complex interactions among multiple
    contacts.
 -  PGS has a setup cost (in terms of CPU time) for computing the inverse inertia in constraint space. Similarly, Newton
@@ -872,7 +872,7 @@ is the most common implementation of actuators with velocity semantics, rather t
 often quite unstable (both in real life and in simulation).
 
 In the case of integrated-velocity actuators, it is often desirable to *clamp* the activation state, since otherwise the
-position target would keep integrating beyond the joint limits, leading to loss of controllabillity. (On purely
+position target would keep integrating beyond the joint limits, leading to loss of controllability. (On purely
 rotational transmissions, the setpoint wraps on the circle and stays bounded without clamping; see
 :ref:`gear<actuator-general-gear>`.) To see the effect of activation clamping, load the example model below:
 
@@ -917,7 +917,7 @@ effort can do so with a single line of XML in the actuator section:
 .. code-block:: xml
 
    <actuator>
-       <muscle name="mymuscle" tendon="mytendon">
+       <muscle name="mymuscle" tendon="mytendon"/>
    </actuator>
 
 Biological muscles look very different from each other, yet behave in remarkably similar ways once certain scaling is
@@ -934,9 +934,9 @@ sense when attached to tendon or joint transmissions. For concreteness we will a
 First we discuss length and length scaling. The range of feasible lengths of the transmission (i.e., MuJoCo tendon) will
 play an important role; see :ref:`Length range <CLengthRange>` section above. In biomechanics, a muscle and a tendon are
 attached in series and form a muscle-tendon actuator. Our convention is somewhat different: in MuJoCo the entity that
-has spatial properties (in particular length and velocity) is the tendon, while the muscle is an abstract force-
-generating mechanism that pulls on the tendon. Thus the tendon length in MuJoCo corresponds to the muscle+tendon length
-in biomechanics. We assume that the biological tendon is inelastic, with constant length :math:`L_T`, while the
+has spatial properties (in particular length and velocity) is the tendon, while the muscle is an abstract
+force-generating mechanism that pulls on the tendon. Thus the tendon length in MuJoCo corresponds to the muscle+tendon
+length in biomechanics. We assume that the biological tendon is inelastic, with constant length :math:`L_T`, while the
 biological muscle length :math:`L_M` varies over time. The MuJoCo tendon length is the sum of the biological muscle and
 tendon lengths:
 
@@ -1575,7 +1575,7 @@ with ``dt = 0.1`` and ``nsample = 2``, there is no functional difference between
 changes behavior. By allowing higher order interpolation, the effect of delays becomes continuous (``interp = linear``)
 and differentiable (``interp = cubic``).
 
-Note that interpolation does not makes sense for some types of sensors, for example sensors that report integer values
+Note that interpolation does not make sense for some types of sensors, for example sensors that report integer values
 (e.g. :ref:`insidesite<sensor-insidesite>`).
 
 .. _CCamera:
@@ -1597,7 +1597,7 @@ Projection
    :ref:`fovy<body-camera-fovy>` attribute is interpreted as the vertical extent in length units rather than degrees.
 
 Intrinsics
-   Camera intrinsics are specified using :ref:`ipd<body-camera-ipd>` (inter-pupilary distance, required for
+   Camera intrinsics are specified using :ref:`ipd<body-camera-ipd>` (inter-pupillary distance, required for
    stereoscopic rendering and VR) and :ref:`fovy<body-camera-fovy>` (vertical field of view, in degrees).
 
    The above specification implies a perfect point camera with no aberrations. However when calibrating real cameras,
@@ -1703,7 +1703,7 @@ than full flexes and can result in significantly faster simulation times, especi
                 radius=".0" rgba="0 .7 .7 1" name="softbody" dim="3" mass="7">
          <contact condim="3" solref="0.01 1" solimp=".95 .99 .0001" selfcollide="none"/>
          <edge damping="1"/>
-         <elasticity poisson="0.2" young="5e4">
+         <elasticity poisson="0.2" young="5e4"/>
       </flexcomp>
    </worldbody>
 
@@ -1755,7 +1755,7 @@ to undesirable consequences in this case. The user has to make sure that models 
 in this sense; local vs. global coordinates is another compatibility requirement.
 
 Finally, as explained next, element names must be unique among all elements of the same type. So for example if the
-same geom name is used in two models, and one model is included in the other, this will result in compile error.
+same geom name is used in two models, and one model is included in the other, this will result in a compile error.
 Including the same XML file more than once is a parsing error. The reason for this restriction is that we want to
 avoid repeated element names as well as infinite recursion caused by inclusion.
 
@@ -1809,7 +1809,7 @@ URDF specifies effort limits on joints and has no actuator model, so a joint's `
 joint-level clamp or move the limit to the actuators' :ref:`forcerange<actuator-general-forcerange>` (see
 :ref:`CForceRange`).
 
-Note that the while MJCF models are checked against a custom XML schema by the parser, URDF models are not. Even the
+Note that while MJCF models are checked against a custom XML schema by the parser, URDF models are not. Even the
 MuJoCo-specific elements embedded in the URDF file are not checked. As a result, mis-typed attribute names are
 silently ignored, which can result in major confusion if the typo remains unnoticed.
 
@@ -1863,8 +1863,8 @@ device, allowing the user to move mocap bodies around:
 The key thing to understand about mocap bodies is that the simulator treats them as being fixed. We are causing them to
 move from one simulation time step to the next by updating their position and orientation directly, but as far as the
 physics model is concerned their position and orientation are constant. So what happens if we make contact with a
-regular dynamic body, as in the particle examples provided with the MuJoCo distribution (recall that in those example we
-have a capsule probe which is a mocap body that we move with the mouse). A contact between two regular bodies will
+regular dynamic body, as in the particle examples provided with the MuJoCo distribution (recall that in those examples
+we have a capsule probe which is a mocap body that we move with the mouse). A contact between two regular bodies will
 experience penetration as well as relative velocity, while contact with a mocap body is missing the relative velocity
 component because the simulator does not know that the mocap body itself is moving. So the resulting contact force is
 smaller and it takes longer for the contact to push the dynamic object away. Also, in more complex simulations the fact

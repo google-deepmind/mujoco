@@ -503,7 +503,7 @@ adjust it properly through the XML.
 .. _option-noslip_tolerance:
 
 :at:`noslip_tolerance`: :at-val:`real, "1e-6"`
-   Tolerance threshold used for early termination of the Noslip solver.
+   Tolerance threshold used for early termination of the NoSlip solver.
 
 .. _option-ccd_iterations:
 
@@ -680,7 +680,7 @@ from its default.
 
 :at:`midphase`: :at-val:`[disable, enable], "enable"`
    This flag disables the mid-phase collision filtering using a static AABB bounding volume hierarchy (a BVH binary
-   tree). If disabled, all geoms pairs that are allowed to collide are checked for collisions.
+   tree). If disabled, all geom pairs that are allowed to collide are checked for collisions.
 
 .. _option-flag-nativeccd:
 
@@ -693,7 +693,7 @@ from its default.
 :at:`island`: :at-val:`[disable, enable], "enable"`
    This flag enables discovery and construction of constraint islands: disjoint sets of constraints and
    degrees-of-freedom that do not interact and can be solved independently. Islanding is not yet supported by the PGS
-   solver. See :ref:`soIsland` for more details. The :ref:`mjVIS_ISLAND <mjtVisFlag>` enables
+   solver. See :ref:`soIsland` for more details. The :ref:`mjVIS_ISLAND <mjtVisFlag>` flag enables
    `island visualization <https://youtu.be/Vc1tq0fFvQA>`__.
 
 .. _option-flag-eulerdamp:
@@ -1033,7 +1033,7 @@ has any effect. The settings here are global and apply to the entire model.
 :at:`alignfree`: :at-val:`[false, true], "false"`
    This attribute toggles the default behaviour of an optimization that applies to bodies with a
    :ref:`free joint<body-freejoint>` and no child bodies.
-   When true, the body frame and free joint will automatically be aligned with inertial frame, which leads to both
+   When true, the body frame and free joint will automatically be aligned with the inertial frame, which leads to both
    faster and more stable simulation. See :ref:`freejoint/align<body-freejoint-align>` for details.
 
 .. _compiler-inertiagrouprange:
@@ -2782,8 +2782,8 @@ of type :at:`free`.
 .. _body-freejoint-align:
 
 :at:`align`: :at-val:`[false, true, auto], "auto"`
-   When set to :at-val:`true`, the body frame and free joint will automatically be aligned with inertial frame. When set
-   to :at-val:`false`, no alignment will occur. When set to :at-val:`auto`, the compiler's
+   When set to :at-val:`true`, the body frame and free joint will automatically be aligned with the inertial frame. When
+   set to :at-val:`false`, no alignment will occur. When set to :at-val:`auto`, the compiler's
    :ref:`alignfree<compiler-alignfree>` global attribute will be respected.
 
    Inertial frame alignment is an optimization only applies to bodies with a free joint and no child bodies ("simple
@@ -3499,7 +3499,7 @@ and the +Y axis points up. Thus the frame position and orientation are the key a
 .. _body-camera-ipd:
 
 :at:`ipd`: :at-val:`real, "0.068"`
-   Inter-pupilary distance. This attribute only has an effect during stereoscopic rendering. It specifies the distance
+   Inter-pupillary distance. This attribute only has an effect during stereoscopic rendering. It specifies the distance
    between the left and right viewpoints. Each viewpoint is shifted by +/- half of the distance specified here, along
    the X axis of the camera frame.
 
@@ -9892,7 +9892,7 @@ is effectively a miscellaneous subsection.
 .. _visual-global-ipd:
 
 :at:`ipd`: :at-val:`real, "0.068"`
-   This attribute specifies the inter-pupilary distance of the free camera. It only affects the rendering in
+   This attribute specifies the inter-pupillary distance of the free camera. It only affects the rendering in
    stereoscopic mode. The left and right viewpoints are offset by half of this value in the corresponding direction.
 
 .. _visual-global-azimuth:
