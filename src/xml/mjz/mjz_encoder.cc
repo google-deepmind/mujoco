@@ -234,7 +234,7 @@ std::unordered_map<std::string, AssetEntry> CollectAssets(const mjSpec* spec,
 
         const fs::path owning_spec_dir{owning_spec->modelfiledir ? *owning_spec->modelfiledir : ""};
         const fs::path raw_path{file_str};
-        const fs::path  prefix_dir{use_meshdir ? *comp->meshdir : *comp->texturedir};
+        const fs::path prefix_dir{use_meshdir ? *comp->meshdir : *comp->texturedir};
         const fs::path& root_dir = use_meshdir ? mesh_dir : texture_dir;
 
         // full path of the asset relative to its spec, or absolute/URI if the raw path is not
