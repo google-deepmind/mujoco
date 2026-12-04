@@ -5970,5 +5970,71 @@ TEST_F(UserFlexTest, Flex2DEdgeFlapPopulatedWithoutBending) {
   EXPECT_EQ(nboundary, 4);
 }
 
+// an interpolated flex with a single vertbody: the body is the frame of all
+// vertices, the flex is not rigid and compiles like the same flex with the body
+// named once per vertex
+TEST_F(UserFlexTest, InterpolatedSingleVertBody) {
+  std::string nodes;
+  for (int i = 0; i < 8; i++) {
+    nodes += "<body name='n" + std::to_string(i) + "' pos='" +
+             std::to_string(0.3 * (i / 4)) + " " +
+             std::to_string(0.2 * ((i / 2) % 2)) + " " +
+             std::to_string(1 + 0.2 * (i % 2)) +
+             "'><joint type='slide' axis='1 0 0'/>"
+             "<geom size='.01' mass='.1' contype='0' conaffinity='0'/></body>";
+  }
+  auto xml = [&](const char* body) {
+    return "<mujoco><worldbody>" + nodes +
+           "</worldbody><deformable>"
+           "<flex name='f' dim='1' body='" +
+           body +
+           "' dof='trilinear' "
+           "node='n0 n1 n2 n3 n4 n5 n6 n7' element='0 1  1 2  2 3' "
+           "vertex='.02 .05 1.05  .1 .07 1.08  .2 .09 1.1  .28 .11 1.12'>"
+           "<edge stiffness='50'/></flex></deformable></mujoco>";
+  };
+  std::array<char, 1024> error;
+  MjModelPtr one =
+      LoadModelFromString(xml("world").c_str(), error.data(), error.size());
+  ASSERT_THAT(one.get(), NotNull()) << error.data();
+  MjModelPtr per = LoadModelFromString(xml("world world world world").c_str(),
+                                       error.data(), error.size());
+  ASSERT_THAT(per.get(), NotNull()) << error.data();
+  EXPECT_EQ(one->flex_rigid[0], 0);
+  EXPECT_EQ(one->flex_interp[0], 1);
+  EXPECT_EQ(AsVector(one->flex_vertbodyid, one->nflexvert),
+            AsVector(per->flex_vertbodyid, per->nflexvert));
+  EXPECT_EQ(AsVector(one->flexedge_length0, one->nflexedge),
+            AsVector(per->flexedge_length0, per->nflexedge));
+}
+
+// a rigid flex with an edge passive term on a moving body: no edge Jacobian
+// rows, loads and steps
+TEST_F(UserFlexTest, RigidFlexEdgeDampingOnMovingBody) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="pad">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f" dim="2" body="pad" vertex="0 0 0  .1 0 0  0 .1 0" element="0 1 2">
+        <edge damping="1"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(kXml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  EXPECT_EQ(m->flex_rigid[0], 1);
+  EXPECT_EQ(m->nJfe, 0);
+  MjDataPtr d = MakeData(m);
+  mj_step(m.get(), d.get());
+  EXPECT_NEAR(m->flexedge_length0[0], std::sqrt(0.02), MjTol(1e-12, 1e-6));
+}
+
 }  // namespace
 }  // namespace mujoco

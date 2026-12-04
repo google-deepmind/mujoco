@@ -2694,8 +2694,7 @@ int mjCFlex::PlasticNum() const {
     double yng  = compiled ? young : spec.young;
     int    el2d = compiled ? elastic2d : spec.elastic2d;
     double thk  = compiled ? thickness : spec.thickness;
-    bool   rgd  = compiled ? rigid : (!spec_vert_.empty() && spec_vertbody_.size() == 1);
-    if (rgd || yld <= 0 || yng <= 0 || has_strain_eq) { return 0; }
+    if (yld <= 0 || yng <= 0 || has_strain_eq) { return 0; }
     if (model) {
       for (auto* equality : model->Equalities()) {
         if (equality->spec.type == mjEQ_FLEXSTRAIN && *equality->spec.name1 == name) { return 0; }
@@ -3463,8 +3462,9 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     nvert    = (int)vertbody_.size();
   } else {
     nvert = (int)vert_.size() / 3;
+    // an interpolated flex moves with its nodes: a single vertbody is the frame of all vertices
     if (vertbody_.size() == 1) {
-      rigid = true;
+      rigid = !interpolated;
     } else if (vertbody_.size() != nvert) {
       throw mjCError(this, "vertbody size must be 1 or nvert");
     }
@@ -3646,7 +3646,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   vertxpos = std::vector<double>(3 * nvert);
   for (int i = 0; i < nvert; i++) {
     // get body id, set vertxpos = body.xpos0
-    int b = rigid ? vertbodyid[0] : vertbodyid[i];
+    int b = vertbodyid.size() == 1 ? vertbodyid[0] : vertbodyid[i];
     mjuu_copyvec(vertxpos.data() + 3 * i, model->Bodies()[b]->xpos0, 3);
 
     // add vertex offset within body if not centered
@@ -3655,12 +3655,12 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       mjuu_rotVecQuat(offset, vert_.data() + 3 * i, model->Bodies()[b]->xquat0);
       mjuu_addtovec(vertxpos.data() + 3 * i, offset, 3);
     }
+  }
 
-    if (interpolated) {
-      // this should happen in ResolveReferences but we need a body id in this loop to compute
-      // the global vertex position, this is a hack since it is the id of the parent body
-      vertbodyid[i] = -1;
-    }
+  if (interpolated) {
+    // this should happen in ResolveReferences but we need a body id in this loop to compute
+    // the global vertex position, this is a hack since it is the id of the parent body
+    vertbodyid.assign(nvert, -1);
   }
 
   // compute global node positions

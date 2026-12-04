@@ -449,6 +449,76 @@ TEST_F(FlexGatherStateTest, InterpWeightsUseActiveCell) {
   }
 }
 
+// An element contact only weights nodes of cells its element touches, also
+// when the element's vertices lie on an interior cell face and the blended
+// reference coordinate rounds past it.
+TEST_F(FlexGatherStateTest, ContactBodyWeightStaysInElementCells) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="blob" type="grid" dim="3" count="3 6 2"
+                spacing="0.04 0.02 0.04" cellcount="1 5 1" mass="0.4"
+                radius="0.005" dof="trilinear">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // node layer along y of each node body (1 x 5 x 1 cells, 2 x 6 x 2 nodes)
+  const int f = 0, cy = 5, vadr = m->flex_vertadr[f];
+  std::map<int, int> layer;
+  for (int n = 0; n < m->flex_nodenum[f]; n++) {
+    layer[m->flex_nodebodyid[m->flex_nodeadr[f] + n]] = (n / 2) % (cy + 1);
+  }
+
+  mjContact con = {};
+  con.geom[0] = con.geom[1] = -1;
+  con.flex[0] = f;
+  con.flex[1] = -1;
+  con.vert[0] = con.vert[1] = con.elem[1] = -1;
+  int body[mjMAXFLEXINTERPW];
+  mjtNum bweight[mjMAXFLEXINTERPW];
+  int nfar = 0;
+  for (int e = 0; e < m->flex_elemnum[f]; e++) {
+    const int* edata = m->flex_elem + m->flex_elemdataadr[f] + 4 * e;
+    bool allowed[cy + 1] = {false};
+    for (int k = 0; k < 4; k++) {
+      int c = std::floor(m->flex_vert0[3 * (vadr + edata[k]) + 1] * cy);
+      c = std::clamp(c, 0, cy - 1);
+      allowed[c] = allowed[c + 1] = true;
+    }
+
+    // points on each face of the element
+    con.elem[0] = e;
+    for (int skip = 0; skip < 4; skip++) {
+      for (int i = 1; i < 8; i++) {
+        for (int j = 1; i + j < 8; j++) {
+          const mjtNum lambda[3] = {i / 8.0f, j / 8.0f, (8 - i - j) / 8.0f};
+          mju_zero3(con.pos);
+          for (int k = 0, q = 0; k < 4; k++) {
+            if (k != skip) {
+              mju_addToScl3(con.pos, d->flexvert_xpos + 3 * (vadr + edata[k]),
+                            lambda[q++]);
+            }
+          }
+          int nb =
+              mj_contactBodyWeight(m.get(), d.get(), &con, 0, body, bweight);
+          for (int b = 0; b < nb; b++) {
+            nfar += !allowed[layer[body[b]]];
+          }
+        }
+      }
+    }
+  }
+  EXPECT_EQ(nfar, 0);
+}
+
 // Coons TFI of shell-mode flexes reproduces affine motions of the boundary:
 // with the boundary nodes moved by an affine map, the (pinned) interior lattice
 // nodes and all vertices follow the same map, for trilinear and quadratic

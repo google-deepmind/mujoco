@@ -37,6 +37,9 @@ Deformables
   it was not scaled with :ref:`young<flex-elasticity-young>`, so that twisting a rod was 4 times too soft at scale 2.
 - The compiler now warns about sliver triangles in 2D :ref:`flexes<deformable-flex>` which stretch. Below about 1
   degree, the stiffness of a triangle is too ill-conditioned for single precision, so that forces on it are inaccurate.
+- Fixed a crash when compiling an interpolated :ref:`flex<deformable-flex>` whose vertices are given in a single body.
+- Fixed a load error ("flexedge_J_rownnz too small") for a rigid :ref:`flex<deformable-flex>` with edge stiffness or
+  damping on a moving body.
 
 Rendering
 ^^^^^^^^^

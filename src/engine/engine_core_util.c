@@ -1449,6 +1449,17 @@ int mj_contactBodyWeight(const mjModel* m, const mjData* d, const mjContact* con
       for (int i=0; i < nw; i++) {
         mji_addToScl3(coord, m->flex_vert0+3*vid[i], vweight[i]);
       }
+
+      // clip to the box of the blended vertices: rounding can carry the convex blend past a cell
+      // face the vertices lie on, adding roundoff weights on nodes of a cell the element misses
+      for (int k=0; k < 3; k++) {
+        mjtNum lo = m->flex_vert0[3*vid[0]+k], hi = lo;
+        for (int i=1; i < nw; i++) {
+          lo = mju_min(lo, m->flex_vert0[3*vid[i]+k]);
+          hi = mju_max(hi, m->flex_vert0[3*vid[i]+k]);
+        }
+        coord[k] = mju_clip(coord[k], lo, hi);
+      }
     }
     int node[mjMAXFLEXINTERPW];
     mjtNum nweight[mjMAXFLEXINTERPW], wtmp[mjMAXFLEXINTERPW];

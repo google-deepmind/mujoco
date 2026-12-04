@@ -2022,9 +2022,16 @@ def add_flex_interp_weights(
     w_elem = flex_elem_weights(
       flex_dim, flex_vertadr, flex_elemdataadr, flex_elem, flexvert_xpos_in, f, elem_id, con_pos, worldid
     )
+    lo = flex_vert0[vert_adr_f + flex_elem[edata_adr]]
+    hi = lo
     for vi in range(dim_f + 1):
-      v_idx = flex_elem[edata_adr + vi]
-      coord += w_elem[vi] * flex_vert0[vert_adr_f + v_idx]
+      v0 = flex_vert0[vert_adr_f + flex_elem[edata_adr + vi]]
+      coord += w_elem[vi] * v0
+      lo = wp.min(lo, v0)
+      hi = wp.max(hi, v0)
+
+    # clip to the box of the blended vertices: rounding can carry the convex blend past a cell face
+    coord = wp.min(wp.max(coord, lo), hi)
   else:
     return local_nb, local_bodies, local_weights
 

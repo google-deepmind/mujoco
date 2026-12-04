@@ -1017,7 +1017,7 @@
     X( flex_edgestiffness,   mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_edgedamping,     mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_edgeequality,    mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
-    X( flex_rigid,           mjSC_IN,    0,          0,          mjSC_IN    ) \
+    X( flex_rigid,           mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flexedge_rigid,       0,          0,          mjSC_IN,    0          ) \
     X( flex_centered,        0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_bvhadr,          0,          mjSC_IN,    mjSC_IN,    0          ) \

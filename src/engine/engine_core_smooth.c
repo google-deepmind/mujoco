@@ -744,10 +744,12 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
     }
 
     // skip edge Jacobian if no built-in passive force is needed
-    int skipjacobian = m->flex_edgeequality[f] != 1 &&
-                       !m->flex_edgedamping[f] &&
-                       !m->flex_edgestiffness[f] &&
-                       !m->flex_damping[f];
+    // rigid flex: no forces, no Jacobian rows allocated
+    int skipjacobian = m->flex_rigid[f] ||
+                       (m->flex_edgeequality[f] != 1 &&
+                        !m->flex_edgedamping[f] &&
+                        !m->flex_edgestiffness[f] &&
+                        !m->flex_damping[f]);
 
     // process edges of this flex
     int vbase = m->flex_vertadr[f];
