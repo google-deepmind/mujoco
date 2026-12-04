@@ -2585,38 +2585,45 @@ static const char* validateActuators(const mjModel* m) {
 
 
 // validate num nodes of a bounding volume hierarchy at address adr, whose leaves have ids
-// smaller than nleaf; return 1 if valid, 0 otherwise
+// smaller than nleaf; return 1 if valid strict DFS preorder, 0 otherwise
 static int validBvh(const mjModel* m, int adr, int num, int nleaf) {
   // the root is read without checking the number of nodes
   if (num == 0) {
     return adr == -1;
   }
+  if (num < 0 || (num & 1) == 0) {
+    return 0;
+  }
 
-  for (int i=0; i < num; i++) {
+  int cap = (num + 1) / 2;
+  int* sidx = (int*)mju_malloc((size_t)cap * sizeof(int));
+  int valid = 1, sp = 0;
+  for (int i=num-1; i >= 0; i--) {
     const int* child = m->bvh_child + 2*((mjtSize)adr + i);
     int nodeid = m->bvh_nodeid[adr+i];
 
     // leaf: no children, the id of its element
     if (child[0] == -1 && child[1] == -1) {
-      if (nodeid < 0 || nodeid >= nleaf) {
-        return 0;
+      if (nodeid < 0 || nodeid >= nleaf || sp >= cap) {
+        valid = 0;
+        break;
       }
-      continue;
+      sidx[sp++] = i;
     }
 
-    // internal node: no id, two children which are both used without checks; they are local
-    // and after their parent, the traversal stays in the tree and terminates
-    if (nodeid != -1) {
-      return 0;
-    }
-    for (int k=0; k < 2; k++) {
-      if (child[k] <= i || child[k] >= num) {
-        return 0;
+    // internal node: no id, strict DFS preorder (left = i+1, right follows left subtree)
+    else {
+      if (nodeid != -1 || sp < 2 || child[0] != sidx[sp-1] || child[1] != sidx[sp-2]) {
+        valid = 0;
+        break;
       }
+      sidx[sp-2] = i;
+      sp--;
     }
   }
+  mju_free(sidx);
 
-  return 1;
+  return valid && sp == 1;
 }
 
 

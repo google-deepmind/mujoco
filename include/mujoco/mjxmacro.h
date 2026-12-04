@@ -915,7 +915,7 @@
     X( body_conaffinity,     mjSC_OUT,   0,          0,          0          ) \
     X( body_bvhadr,          mjSC_IN,    0,          0,          0          ) \
     X( body_bvhnum,          mjSC_IN,    0,          0,          0          ) \
-    X( bvh_child,            mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
+    X( bvh_child,            mjSC_IN,    0,          0,          0          ) \
     X( bvh_nodeid,           mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
     X( bvh_aabb,             mjSC_OUT,   0,          0,          0          ) \
     X( jnt_type,             0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \

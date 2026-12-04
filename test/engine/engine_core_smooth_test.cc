@@ -5538,5 +5538,106 @@ TEST_F(CoreSmoothTest, SpoolAnchorBodyMismatchNoOOB) {
   }
 }
 
+// Verify bit-exact flexelem_aabb and dynamic BVH updates across dim=1,2,3
+// (including boundary lastvert loads, size-3 subtrees, and activelayers
+// subsets).
+TEST_F(CoreSmoothTest, FlexDynamicBVHBitExact) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="rod" type="grid" dim="1" count="9 1 1"
+                spacing="0.05 0.05 0.05" pos="-1 0 0.5" radius="0.004" mass="1">
+        <edge equality="true"/>
+        <contact selfcollide="bvh"/>
+      </flexcomp>
+      <flexcomp name="cloth" type="grid" dim="2" count="9 9 1"
+                spacing="0.04 0.04 0.04" pos="0 0 0.5" radius="0.004" mass="1">
+        <edge equality="true"/>
+        <contact selfcollide="bvh"/>
+      </flexcomp>
+      <flexcomp name="tet_sub" type="grid" dim="3" count="4 4 4"
+                spacing="0.04 0.04 0.04" pos="1 0 0.5" radius="0.004" mass="1"
+                dof="trilinear" cellcount="2 2 2">
+        <elasticity young="1e4" poisson="0.2"/>
+        <contact selfcollide="bvh" activelayers="1"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+
+  for (int i = 0; i < m->nv; ++i) {
+    d->qvel[i] = 0.2 * std::sin(0.5 * i + 0.1);
+  }
+  mj_integratePos(m, d->qpos, d->qvel, 0.05);
+  mj_kinematics(m, d);
+  mj_flex(m, d);
+
+  auto check_bvh_exact = [&](int f) {
+    int bvhadr = m->flex_bvhadr[f];
+    int bvhnum = m->flex_bvhnum[f];
+    ASSERT_GE(bvhadr, 0);
+    ASSERT_GT(bvhnum, 0);
+    const mjtNum* bvh = d->bvh_aabb_dyn + 6 * (bvhadr - m->nbvhstatic);
+    const mjtNum* elem_aabb = d->flexelem_aabb + 6 * m->flex_elemadr[f];
+    std::vector<mjtNum> lo(3 * bvhnum), hi(3 * bvhnum);
+    for (int i = bvhnum - 1; i >= 0; --i) {
+      int nid = m->bvh_nodeid[bvhadr + i];
+      if (nid >= 0) {
+        for (int k = 0; k < 6; ++k) {
+          EXPECT_MJTNUM_EQ(bvh[6 * i + k], elem_aabb[6 * nid + k]);
+        }
+        for (int k = 0; k < 3; ++k) {
+          lo[3 * i + k] = bvh[6 * i + k] - bvh[6 * i + 3 + k];
+          hi[3 * i + k] = bvh[6 * i + k] + bvh[6 * i + 3 + k];
+        }
+      } else {
+        int c0 = m->bvh_child[2 * (bvhadr + i)];
+        int c1 = m->bvh_child[2 * (bvhadr + i) + 1];
+        ASSERT_GT(c0, i);
+        ASSERT_GT(c1, i);
+        for (int k = 0; k < 3; ++k) {
+          lo[3 * i + k] = std::min(lo[3 * c0 + k], lo[3 * c1 + k]);
+          hi[3 * i + k] = std::max(hi[3 * c0 + k], hi[3 * c1 + k]);
+          EXPECT_MJTNUM_EQ(bvh[6 * i + k],
+                           (mjtNum)0.5 * (hi[3 * i + k] + lo[3 * i + k]));
+          EXPECT_MJTNUM_EQ(bvh[6 * i + 3 + k],
+                           (mjtNum)0.5 * (hi[3 * i + k] - lo[3 * i + k]));
+        }
+      }
+    }
+  };
+
+  // Verify flexelem_aabb and MakeBVH trees for dim=1, dim=2, and dim=3 subset.
+  ASSERT_EQ(m->nflex, 3);
+  for (int f = 0; f < m->nflex; ++f) {
+    int dim = m->flex_dim[f];
+    int elemnum = m->flex_elemnum[f];
+    const int* edata = m->flex_elem + m->flex_elemdataadr[f];
+    const mjtNum* vert = d->flexvert_xpos + 3 * m->flex_vertadr[f];
+    const mjtNum* eaabb = d->flexelem_aabb + 6 * m->flex_elemadr[f];
+    mjtNum pad = m->flex_radius[f];
+    for (int e = 0; e < elemnum; ++e) {
+      for (int k = 0; k < 3; ++k) {
+        mjtNum vlo = vert[3 * edata[e * (dim + 1)] + k];
+        mjtNum vhi = vlo;
+        for (int j = 1; j <= dim; ++j) {
+          mjtNum v = vert[3 * edata[e * (dim + 1) + j] + k];
+          vlo = std::min(vlo, v);
+          vhi = std::max(vhi, v);
+        }
+        EXPECT_MJTNUM_EQ(eaabb[6 * e + k], (mjtNum)0.5 * (vhi + vlo));
+        EXPECT_MJTNUM_EQ(eaabb[6 * e + 3 + k], (mjtNum)0.5 * (vhi - vlo) + pad);
+      }
+    }
+    check_bvh_exact(f);
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

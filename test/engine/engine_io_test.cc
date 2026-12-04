@@ -2396,6 +2396,8 @@ TEST_F(ValidateReferencesTest, LocalIndices) {
   ASSERT_GT(model->mesh_bvhnum[0], 1);
   ASSERT_EQ(model->bvh_nodeid[bvhadr], -1);
   EXPECT_INVALID(bvh_child[2 * bvhadr], -1, "hierarchy of a mesh");
+  EXPECT_INVALID(bvh_child[2 * bvhadr], model->bvh_child[2 * bvhadr + 1],
+                 "hierarchy of a mesh");
   EXPECT_INVALID(bvh_nodeid[bvhadr], 0, "hierarchy of a mesh");
   int leaf = bvhadr + model->mesh_bvhnum[0] - 1;
   ASSERT_GE(model->bvh_nodeid[leaf], 0);
