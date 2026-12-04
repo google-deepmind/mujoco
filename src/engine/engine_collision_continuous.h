@@ -97,11 +97,12 @@ MJAPI mjtNum mjc_pairGap(const mjcFlexPair* pair, const mjModel* m, const mjData
 // rides a moving body (pjnv[point] > 0; pjnv may be NULL when no point does): a point pinned to
 // a static body never moves towards them.
 // Under the ipc flag the IPC step detects and resolves these pairs itself, so the native pipeline
-// neither generates nor keeps a contact for them: two non-interpolated dim-2 or positive-radius
-// circular dim-1 flexes (a flex with itself included), and such a flex against a static geom of a
-// type the mode supports (for dim 1, cylinders and ellipsoids stay native since they lack geom
-// edge/corner features). Flex against a moving body, interpolated flexes, zero-radius or
-// box-section 1D flexes, dim-3 flexes and the other geom types stay native, with their friction.
+// neither generates nor keeps a contact for them: two dim-2 flexes (vertex or interpolated),
+// interpolated dim-3 flexes (via their boundary shell), or positive-radius circular dim-1 flexes
+// (a flex with itself included), and such a flex against a static geom of a type the mode supports
+// (for dim 1, cylinders and ellipsoids stay native since they lack geom edge/corner features).
+// Flex against a moving body, non-interpolated dim-3 flexes, zero-radius or box-section 1D flexes,
+// and the other geom types stay native, with their friction.
 MJAPI int mjc_ipcOwnsFlexFlex(const mjModel* m, int f1, int f2);
 MJAPI int mjc_ipcOwnsFlexGeom(const mjModel* m, int f, int g);
 

@@ -187,8 +187,12 @@ MJAPI void mju_flexGatherState(const mjModel* m, const mjData* d, int f, mjtNum*
 // world position of (global) lattice node n of interpolated flex f
 MJAPI void mj_flexNodePos(const mjModel* m, const mjData* d, int f, int n, mjtNum pos[3]);
 
+// complete a lattice node vector (3*nodenum) in place: interior nodes of shell-mode flexes
+// (flex_interp < 0) are filled by Coons TFI from the boundary nodes (no-op for volume mode)
+MJAPI void mj_flexInterpNodes(const mjModel* m, int f, mjtNum* nodevec);
+
 // vertex vectors (3*vertnum) of interpolated flex f from a lattice node vector whose interior nodes
-// of shell-mode flexes are complete (as from mju_flexGatherState)
+// of shell-mode flexes are complete (as from mj_flexInterpNodes or mju_flexGatherState)
 MJAPI void mj_flexInterpVert(const mjModel* m, int f, const mjtNum* nodevec, mjtNum* vertvec);
 
 // lattice node weights of a point at [0,1]^3 reference coordinates coord of interpolated flex f in

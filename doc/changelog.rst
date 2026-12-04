@@ -14,6 +14,11 @@ Engine
 
 Deformables
 ^^^^^^^^^^^
+- Interpolated :ref:`flexes<deformable-flex>` (``dof="trilinear"`` and ``dof="quadratic"``, both volume and shell
+  modes, ``dim="2"`` surface meshes and ``dim="3"`` tetrahedral meshes via their boundary shell) can now use the
+  experimental :ref:`IPC<option-flag-ipc>` contact mode (``<flag ipc="enable"/>``), enabling intersection-free contact
+  and lagged Coulomb friction for deformable and almost-rigid concave geometries without convex decomposition or SDFs.
+  Lattice nodes may ride static bodies or slide-only articulated chains.
 - 1D :ref:`flexes<deformable-flex>` (ropes, cables) can now use the experimental :ref:`IPC<option-flag-ipc>` contact
   mode (``<flag ipc="enable"/>``), keeping positive-radius circular 1D flexes intersection-free when tying knots or
   under fast impact. Supported pairs use physical-radius standoffs (1D self-contact, 1D-1D, 1D-2D cloth, and static

@@ -408,11 +408,14 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
         slip threshold; `condim="1"` for frictionless; `condim` 4/6 stay
         passive as sliding-only; `discrete` + `Newton`/`CG`, `sleep`+`island`
         ok in C, `drape.xml`, `pinch.xml`).
-    -   *1D/2D IPC (`<flag ipc="enable"/>`):* Experimental barrier contact for
-        `dim="2"` and positive-radius circular `dim="1"` flexes with
-        isotropic lagged Coulomb sliding friction (`condim >= 3`, `1e-3` m/s
-        slip threshold; `condim="1"` for frictionless; `discrete` +
-        `Newton`/`CG`; no `sleep`/`fwdinv`, `bag.xml`, `knot.xml`).
+    -   *IPC (`<flag ipc="enable"/>`):* Experimental barrier AL+CCD contact for
+        `dim="2"` flexes, interpolated (`trilinear`/`quadratic`, volume or
+        shell) `dim="2"`/`"3"` flexes (including almost-rigid concave ABD
+        meshes), and positive-radius circular `dim="1"` flexes with isotropic
+        lagged Coulomb sliding friction (`condim >= 3`, `1e-3` m/s slip
+        threshold; `condim="1"` for frictionless; `discrete` + `Newton`/`CG`;
+        static or slide-only parent bodies; no `sleep`/`fwdinv`; `bag.xml`,
+        `knot.xml`).
 -   **`type="mesh"` vs. `type="gmsh"`:** `type="mesh"` loads surface triangles
     (`dim="2"` XML default; **Python `make_flex` defaults `dim=3`**, pass `2`!).
     `dim="3"` connects faces to `origin` (star-convex; **omitting `origin`

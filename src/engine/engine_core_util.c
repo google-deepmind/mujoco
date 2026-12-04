@@ -987,7 +987,7 @@ static int flexPointBasis(const mjModel* m, int f, const mjtNum coord[3], int ce
 
 
 // complete a lattice node vector in place: interior nodes of shell-mode flexes follow the boundary
-static void flexInterpNodes(const mjModel* m, int f, mjtNum* nodevec) {
+void mj_flexInterpNodes(const mjModel* m, int f, mjtNum* nodevec) {
   if (m->flex_interp[f] >= 0) {
     return;
   }
@@ -1247,7 +1247,7 @@ void mj_flexInterpVert(const mjModel* m, int f, const mjtNum* nodevec, mjtNum* v
 }
 
 
-// transpose of flexInterpNodes followed by mj_flexInterpVert: accumulate vertex vectors onto the
+// transpose of mj_flexInterpNodes followed by mj_flexInterpVert: accumulate vertex vectors onto the
 // lattice nodes, then fold interior nodes of shell-mode flexes onto the boundary
 static void flexInterpVertT(const mjModel* m, int f, const mjtNum* vertvec, mjtNum* nodevec) {
   int interp = m->flex_interp[f];
@@ -2026,7 +2026,7 @@ static void flexPointMap(const mjModel* m, const mjData* d, int body, const mjtN
 // path walks the same motion axes as mj_jac, including every ancestor and the vertex offset.
 // Gather overwrites 3*nvert world components; scatter adds to nv generalized components.
 // For an interpolated flex (flex_interp != 0), the map factors through the lattice nodes: DOFs <->
-// lattice nodes, then lattice nodes <-> vertices via flexInterpNodes, mj_flexInterpVert and
+// lattice nodes, then lattice nodes <-> vertices via mj_flexInterpNodes, mj_flexInterpVert and
 // flexInterpVertT.
 static void flexMap(const mjModel* m, mjData* d, int f, mjtNum* res,
                     const mjtNum* vec, mjtNum scale, int transpose) {
@@ -2055,7 +2055,7 @@ static void flexMap(const mjModel* m, mjData* d, int f, mjtNum* res,
       mj_flexNodePos(m, d, f, nadr + i, point);
       flexPointMap(m, d, m->flex_nodebodyid[nadr + i], point, node_vec + 3*i, vec, 1, 0);
     }
-    flexInterpNodes(m, f, node_vec);
+    mj_flexInterpNodes(m, f, node_vec);
     mj_flexInterpVert(m, f, node_vec, res);
   }
 
@@ -2116,9 +2116,9 @@ void mju_flexGatherState(const mjModel* m, const mjData* d, int f, mjtNum* xpos,
   }
 
   // shell mode: interior nodes follow the boundary
-  flexInterpNodes(m, f, xpos);
+  mj_flexInterpNodes(m, f, xpos);
   if (vel) {
-    flexInterpNodes(m, f, vel);
+    mj_flexInterpNodes(m, f, vel);
   }
 }
 

@@ -2529,11 +2529,12 @@ TEST_F(IpcTest, MergeActiveSetDedupsByPairIdentity) {
 //---------------------------------- 1D flex IPC
 //-----------------------------------------------
 
-// Ownership rules for dim-1 flexes under mjENBL_IPC: positive-radius circular
-// dim-1 flexes are owned (with each other, with non-interpolated dim-2 flexes,
-// and against static planes/spheres/capsules/boxes/meshes), while interpolated
-// flexes (any dim), zero-radius dim-1 flexes, box-section 1D rods, dynamic
-// geoms, and static cylinders/ellipsoids against dim-1 flexes stay native.
+// Ownership rules under mjENBL_IPC: positive-radius circular dim-1 flexes,
+// dim-2 flexes (vertex and interpolated), and interpolated dim-3 flexes are
+// owned (with each other and against static supported geoms), while
+// non-interpolated dim-3 flexes, zero-radius dim-1 flexes, box-section 1D rods,
+// dynamic geoms, and static cylinders/ellipsoids against dim-1 flexes stay
+// native.
 TEST_F(IpcTest, Dim1OwnershipAndExclusions) {
   constexpr char kXml[] = R"(
     <mujoco>
@@ -2568,6 +2569,16 @@ TEST_F(IpcTest, Dim1OwnershipAndExclusions) {
           <elasticity young="2e3" poisson="0.2" thickness="0.005"
                       elastic2d="both"/>
         </flexcomp>
+        <flexcomp name="interp3d" type="grid" dim="3" dof="trilinear"
+                  count="2 2 2" cellcount="1 1 1" spacing="0.035 0.035 0.035"
+                  pos="0 0.8 0.1" radius="0.003" mass="0.25">
+          <elasticity young="2e3" poisson="0.2"/>
+        </flexcomp>
+        <flexcomp name="tet3d" type="grid" dim="3" count="2 2 2"
+                  spacing="0.035 0.035 0.035" pos="0 -0.8 0.1" radius="0.003"
+                  mass="0.25">
+          <elasticity young="2e3" poisson="0.2"/>
+        </flexcomp>
       </worldbody>
     </mujoco>
   )";
@@ -2579,6 +2590,8 @@ TEST_F(IpcTest, Dim1OwnershipAndExclusions) {
   int f_box = mj_name2id(m, mjOBJ_FLEX, "box_rod");
   int f_cloth = mj_name2id(m, mjOBJ_FLEX, "cloth");
   int f_interp2d = mj_name2id(m, mjOBJ_FLEX, "interp2d");
+  int f_interp3d = mj_name2id(m, mjOBJ_FLEX, "interp3d");
+  int f_tet3d = mj_name2id(m, mjOBJ_FLEX, "tet3d");
   int g_floor = mj_name2id(m, mjOBJ_GEOM, "floor");
   int g_cyl = mj_name2id(m, mjOBJ_GEOM, "cyl");
   int g_ell = mj_name2id(m, mjOBJ_GEOM, "ell");
@@ -2601,15 +2614,28 @@ TEST_F(IpcTest, Dim1OwnershipAndExclusions) {
   EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_box, f_rope), 0);
   EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_box, g_floor), 0);
 
-  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_interp2d, f_interp2d), 0);
-  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_interp2d, f_cloth), 0);
-  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_interp2d, g_floor), 0);
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_interp2d, f_interp2d), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_interp2d, f_cloth), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_interp2d, f_rope), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_interp2d, f_interp3d), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_interp2d, g_floor), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_interp2d, g_cyl), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_interp2d, g_ell), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_interp2d, g_ball), 0);
 
-  // Stepping with an interpolated 2D flex present under IPC must not index
-  // body_*[-1] (flex_vertbodyid == -1).
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_interp3d, f_interp3d), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_interp3d, g_floor), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_interp3d, g_ball), 0);
+
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_tet3d, f_tet3d), 0);
+  EXPECT_EQ(mjc_ipcOwnsFlexFlex(m, f_tet3d, f_interp3d), 0);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_tet3d, g_floor), 0);
+
+  // Stepping with owned and native flexes together under IPC succeeds cleanly.
   mjData* d = mj_makeData(m);
   for (int s = 0; s < 5; s++) {
     mj_step(m, d);
+    EXPECT_FALSE(d->warning[mjWARN_BADQACC].number);
   }
   mj_deleteData(d);
 
@@ -3570,6 +3596,967 @@ TEST_F(IpcTest, Dim1JointedPinError) {
     EXPECT_THAT(error,
                 testing::HasSubstr("free vertices under a jointed body"));
   }
+}
+
+// High-speed drop of both dim=2 (surface box) and dim=3 (tet grid with interior
+// vertices and boundary flex_shell) trilinear flexes onto a static plane under
+// Newton and CG: zero native contacts, zero tunneling, and Newton/CG agreement.
+TEST_F(IpcTest, InterpTrilinear2dAnd3dDropAndBounce) {
+  auto make_xml = [](const char* solver, const char* type, int dim) {
+    std::ostringstream oss;
+    oss << R"(
+      <mujoco>
+        <option timestep="0.002" integrator="discrete" solver=")"
+        << solver << R"(" iterations="200">
+          <flag ipc="enable"/>
+        </option>
+        <worldbody>
+          <geom name="floor" type="plane" size="2 2 0.1" condim="1"/>
+          <flexcomp name="block" type=")"
+        << type << R"(" dim=")" << dim
+        << R"(" dof="trilinear" count="3 3 3" cellcount="1 1 1"
+                    spacing="0.025 0.025 0.025" pos="0 0 0.06" radius="0.001"
+                    mass="0.3">
+            <elasticity young="5e4" poisson="0.2" damping="0.005"/>
+            <contact selfcollide="none" condim="1"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+    )";
+    return oss.str();
+  };
+
+  for (int dim : {2, 3}) {
+    const char* type = (dim == 2) ? "box" : "grid";
+    mjtNum zcom_end[2] = {0, 0};
+    for (int si = 0; si < 2; si++) {
+      const char* solver = (si == 0) ? "Newton" : "CG";
+      std::string xml = make_xml(solver, type, dim);
+      mjModel* m = Load(xml.c_str());
+      ASSERT_THAT(m, NotNull());
+      mjData* d = mj_makeData(m);
+      int f = mj_name2id(m, mjOBJ_FLEX, "block");
+      if (dim == 3) {
+        ASSERT_GT(m->flex_shellnum[f], 0);
+      }
+
+      // Fast downward initial velocity so free flight would cross z=0 in ~4
+      // steps.
+      for (int i = 0; i < m->nv; i += 3) {
+        d->qvel[i + 2] = -2.0;
+      }
+
+      mjtNum zmin_all = 1e9;
+      for (int s = 0; s < 150; s++) {
+        mj_step(m, d);
+        ASSERT_EQ(d->ncon, 0)
+            << "dim=" << dim << " solver=" << solver << " step=" << s;
+        ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+        int va = m->flex_vertadr[f], nv = m->flex_vertnum[f];
+        for (int v = 0; v < nv; v++) {
+          mjtNum z = d->flexvert_xpos[3 * (va + v) + 2];
+          if (z < zmin_all) zmin_all = z;
+        }
+      }
+      EXPECT_GT(zmin_all, 0.0)
+          << "dim=" << dim << " solver=" << solver << " tunneled through plane";
+
+      int va = m->flex_vertadr[f], nv = m->flex_vertnum[f];
+      mjtNum zmin_end = 1e9, zsum = 0;
+      for (int v = 0; v < nv; v++) {
+        mjtNum z = d->flexvert_xpos[3 * (va + v) + 2];
+        if (z < zmin_end) zmin_end = z;
+        zsum += z;
+      }
+      EXPECT_GT(zmin_end, 0.0);
+      EXPECT_LT(zmin_end, 0.015)
+          << "dim=" << dim << " solver=" << solver << " did not settle";
+      zcom_end[si] = zsum / nv;
+
+      mj_deleteData(d);
+      mj_deleteModel(m);
+    }
+    EXPECT_NEAR(zcom_end[0], zcom_end[1], 1e-3)
+        << "dim=" << dim << " Newton and CG disagree";
+  }
+}
+
+// Quadratic volume mode (dim=2 and dim=3) and Coons TFI shell mode
+// (flex_interp < 0, elastic2d="bend" on a 2x2x2 lattice) under IPC against
+// static box/plane/sphere geoms.
+TEST_F(IpcTest, InterpQuadraticAndShellMode) {
+  // 1) Quadratic dim=2 box resting on a static box corner/edge + plane.
+  constexpr char kQuad2dXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1" condim="1"/>
+        <geom name="pedestal" type="box" size="0.025 0.025 0.02" pos="0 0 0.02"
+              condim="1"/>
+        <flexcomp name="qbox" type="box" dim="2" dof="quadratic"
+                  count="3 3 3" cellcount="1 1 1" spacing="0.03 0.03 0.03"
+                  pos="0.01 0 0.085" radius="0.001" mass="0.3">
+          <elasticity young="5e4" poisson="0.2" damping="0.005"/>
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  {
+    mjModel* m = Load(kQuad2dXml);
+    ASSERT_THAT(m, NotNull());
+    int f = mj_name2id(m, mjOBJ_FLEX, "qbox");
+    ASSERT_EQ(m->flex_interp[f], 2);
+    mjData* d = mj_makeData(m);
+    int va = m->flex_vertadr[f], nv = m->flex_vertnum[f];
+    mjtNum zmin_all = 1e9;
+    for (int s = 0; s < 120; s++) {
+      mj_step(m, d);
+      ASSERT_EQ(d->ncon, 0);
+      ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+      for (int v = 0; v < nv; v++) {
+        zmin_all = std::min(zmin_all, d->flexvert_xpos[3 * (va + v) + 2]);
+      }
+    }
+    EXPECT_GT(zmin_all, 0.035) << "quadratic dim=2 box tunneled into pedestal";
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  }
+
+  // 2) Quadratic dim=3 tet grid dropped onto a static plane.
+  constexpr char kQuad3dXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1" condim="1"/>
+        <flexcomp name="qtet" type="grid" dim="3" dof="quadratic"
+                  count="3 3 3" cellcount="1 1 1" spacing="0.025 0.025 0.025"
+                  pos="0 0 0.06" radius="0.001" mass="0.3">
+          <elasticity young="5e4" poisson="0.2" damping="0.005"/>
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  {
+    mjModel* m = Load(kQuad3dXml);
+    ASSERT_THAT(m, NotNull());
+    int f = mj_name2id(m, mjOBJ_FLEX, "qtet");
+    ASSERT_EQ(m->flex_interp[f], 2);
+    mjData* d = mj_makeData(m);
+    int va = m->flex_vertadr[f], nv = m->flex_vertnum[f];
+    mjtNum zmin_all = 1e9;
+    for (int s = 0; s < 120; s++) {
+      mj_step(m, d);
+      ASSERT_EQ(d->ncon, 0);
+      ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+      for (int v = 0; v < nv; v++) {
+        zmin_all = std::min(zmin_all, d->flexvert_xpos[3 * (va + v) + 2]);
+      }
+    }
+    EXPECT_GT(zmin_all, 0.0);
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  }
+
+  // 3) Shell mode (flex_interp == -1, 2x2x2 lattice with TFI interior node)
+  // dropped onto a static sphere.
+  constexpr char kShellXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="ball" type="sphere" size="0.04" pos="0 0 0.04" condim="1"/>
+        <flexcomp name="shell" type="box" dim="2" dof="trilinear"
+                  count="3 3 3" cellcount="2 2 2" spacing="0.03 0.03 0.03"
+                  pos="0 0 0.135" radius="0.001" mass="0.2">
+          <elasticity young="5e4" poisson="0.2" thickness="0.005"
+                      elastic2d="both"/>
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  {
+    mjModel* m = Load(kShellXml);
+    ASSERT_THAT(m, NotNull());
+    int f = mj_name2id(m, mjOBJ_FLEX, "shell");
+    ASSERT_EQ(m->flex_interp[f], -1);
+    mjData* d = mj_makeData(m);
+    int va = m->flex_vertadr[f], nv = m->flex_vertnum[f];
+    mjtNum min_r = 1e9;
+    for (int s = 0; s < 150; s++) {
+      mj_step(m, d);
+      ASSERT_EQ(d->ncon, 0);
+      ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+      for (int v = 0; v < nv; v++) {
+        const mjtNum* p = d->flexvert_xpos + 3 * (va + v);
+        mjtNum dx = p[0], dy = p[1], dz = p[2] - 0.04;
+        min_r = std::min(min_r, mju_sqrt(dx * dx + dy * dy + dz * dz));
+      }
+    }
+    EXPECT_GT(min_r, 0.039) << "shell-mode flex penetrated static sphere";
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  }
+}
+
+// Almost-rigid 1-cell trilinear ABD peg (young=1e7) inserted into a closed
+// concave chamfered pocket (rigid dim=2 mesh, no CoACD/SDF) with initial
+// lateral misalignment: hits the chamfer, self-aligns, slides past the vertical
+// cavity walls without tunneling or jamming, and seats at the cavity floor.
+TEST_F(IpcTest, InterpConcaveInsertion) {
+  constexpr char kXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <!-- Concave chamfered pocket in Y in [-0.05, 0.05] with closed end walls:
+             cavity floor z=0.02, inner walls x=+/-0.025 up to z=0.113,
+             45-deg entry chamfers to (+/-0.032, 0.12), outer top lips to +/-0.08 -->
+        <flexcomp name="socket" type="direct" dim="2" rigid="true"
+                  radius="0.0005" mass="1"
+                  point="-0.08  -0.05 0.12   -0.08  0.05 0.12
+                         -0.032 -0.05 0.12   -0.032 0.05 0.12
+                         -0.025 -0.05 0.113  -0.025 0.05 0.113
+                         -0.025 -0.05 0.02   -0.025 0.05 0.02
+                          0.025 -0.05 0.02    0.025 0.05 0.02
+                          0.025 -0.05 0.113   0.025 0.05 0.113
+                          0.032 -0.05 0.12    0.032 0.05 0.12
+                          0.08  -0.05 0.12    0.08  0.05 0.12"
+                  element="0 1 2   1 3 2
+                           2 3 4   3 5 4
+                           4 5 6   5 7 6
+                           6 7 8   7 9 8
+                           8 9 10  9 11 10
+                           10 11 12  11 13 12
+                           12 13 14  13 15 14
+                           4 6 8   4 8 10
+                           5 9 7   5 11 9">
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+        <!-- Almost-rigid 44mm-wide solid peg starting 4mm off-center above the 50mm cavity -->
+        <flexcomp name="peg" type="grid" dim="3" dof="trilinear"
+                  count="2 2 2" cellcount="1 1 1" spacing="0.044 0.044 0.06"
+                  pos="0.004 0 0.155" radius="0.0005" mass="0.2">
+          <elasticity young="1e7" poisson="0.3" damping="0.001"/>
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  int f_peg = mj_name2id(m, mjOBJ_FLEX, "peg");
+  int va = m->flex_vertadr[f_peg], nv = m->flex_vertnum[f_peg];
+
+  mjtNum zmin_all = 1e9;
+  mjtNum xmax_inside = 0;
+  for (int s = 0; s < 250; s++) {
+    mj_step(m, d);
+    ASSERT_EQ(d->ncon, 0) << "step " << s;
+    ASSERT_FALSE(d->warning[mjWARN_BADQACC].number) << "step " << s;
+    for (int v = 0; v < nv; v++) {
+      const mjtNum* p = d->flexvert_xpos + 3 * (va + v);
+      zmin_all = std::min(zmin_all, p[2]);
+      if (p[2] < 0.112) {
+        xmax_inside = std::max(xmax_inside, mju_abs(p[0]));
+      }
+    }
+  }
+
+  // Zero floor or wall tunneling throughout the entire insertion.
+  EXPECT_GT(zmin_all, 0.0195) << "peg tunneled through cavity floor";
+  EXPECT_LT(xmax_inside, 0.0255) << "peg tunneled through cavity side wall";
+
+  // Peg self-aligned into the concave cavity and seated on the floor.
+  mjtNum zmin_end = 1e9, xsum = 0;
+  for (int v = 0; v < nv; v++) {
+    const mjtNum* p = d->flexvert_xpos + 3 * (va + v);
+    zmin_end = std::min(zmin_end, p[2]);
+    xsum += p[0];
+  }
+  EXPECT_GT(zmin_end, 0.02);
+  EXPECT_LT(zmin_end, 0.03) << "peg jammed instead of seating at cavity floor";
+  EXPECT_LT(mju_abs(xsum / nv), 0.0035) << "peg did not center in cavity";
+  // Almost-rigid ABD preserves its bottom edge length (0.044 m) within 1%.
+  mjtNum edge[3];
+  mju_sub3(edge, d->flexvert_xpos + 3 * (va + 4), d->flexvert_xpos + 3 * va);
+  EXPECT_NEAR(mju_norm3(edge), 0.044, 0.0005);
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// Inter-flex collisions involving interpolated flexes:
+// 1) Two free trilinear ABDs colliding in zero gravity conserve linear momentum
+//    and separate cleanly (guards ptbody == -1 for shared world parent).
+// 2) A 1D circular rope and a 2D cloth dropped onto a trilinear block stay on
+//    top of it without tunneling.
+TEST_F(IpcTest, InterpInterFlexMomentumAndMixedDim) {
+  // 1) Zero-gravity head-on collision between two trilinear ABDs.
+  constexpr char kMomentumXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton"
+              gravity="0 0 0">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <flexcomp name="a" type="grid" dim="3" dof="trilinear"
+                  count="2 2 2" cellcount="1 1 1" spacing="0.04 0.04 0.04"
+                  pos="-0.03 0 0" radius="0.001" mass="0.4">
+          <elasticity young="5e4" poisson="0.2" damping="0.001"/>
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+        <flexcomp name="b" type="grid" dim="3" dof="trilinear"
+                  count="2 2 2" cellcount="1 1 1" spacing="0.04 0.04 0.04"
+                  pos="0.03 0 0" radius="0.001" mass="0.4">
+          <elasticity young="5e4" poisson="0.2" damping="0.001"/>
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  {
+    mjModel* m = Load(kMomentumXml);
+    ASSERT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    int fa = mj_name2id(m, mjOBJ_FLEX, "a");
+    int fb = mj_name2id(m, mjOBJ_FLEX, "b");
+    // Give block a vx = +1.0, block b vx = -0.5.
+    int half = m->nv / 2;
+    for (int i = 0; i < half; i += 3) d->qvel[i] = 1.0;
+    for (int i = half; i < m->nv; i += 3) d->qvel[i] = -0.5;
+    mj_forward(m, d);
+
+    auto momentum = [&](mjtNum p[3]) {
+      p[0] = p[1] = p[2] = 0;
+      for (int i = 0; i < m->nv; i++) {
+        mjtNum mi = d->M[m->M_rowadr[i] + m->M_rownnz[i] - 1];
+        p[i % 3] += mi * d->qvel[i];
+      }
+    };
+    mjtNum p0[3], p1[3];
+    momentum(p0);
+
+    mjtNum min_gap = 1e9;
+    for (int s = 0; s < 60; s++) {
+      mj_step(m, d);
+      ASSERT_EQ(d->ncon, 0);
+      ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+      mjtNum axmax = -1e9, bxmin = 1e9;
+      for (int v = 0; v < m->flex_vertnum[fa]; v++) {
+        axmax =
+            std::max(axmax, d->flexvert_xpos[3 * (m->flex_vertadr[fa] + v)]);
+      }
+      for (int v = 0; v < m->flex_vertnum[fb]; v++) {
+        bxmin =
+            std::min(bxmin, d->flexvert_xpos[3 * (m->flex_vertadr[fb] + v)]);
+      }
+      min_gap = std::min(min_gap, bxmin - axmax);
+    }
+    momentum(p1);
+    EXPECT_GT(min_gap, 0.0) << "two trilinear ABDs penetrated each other";
+    for (int c = 0; c < 3; c++) {
+      EXPECT_NEAR(p1[c], p0[c], MjTol(1e-7, 1e-4))
+          << "momentum axis " << c << " not conserved";
+    }
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  }
+
+  // 2) 1D rope and 2D cloth dropped onto a trilinear block on a floor.
+  constexpr char kMixedXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1" condim="1"/>
+        <flexcomp name="block" type="grid" dim="3" dof="trilinear"
+                  count="2 2 2" cellcount="1 1 1" spacing="0.12 0.12 0.04"
+                  pos="0 0 0.022" radius="0.001" mass="1.0">
+          <elasticity young="1e5" poisson="0.2" damping="0.005"/>
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+        <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+                  spacing="0.03 0.03 1" pos="-0.02 0 0.075" radius="0.002"
+                  mass="0.03">
+          <elasticity young="5e3" poisson="0.2" thickness="0.002"
+                      elastic2d="both" damping="0.001"/>
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+        <flexcomp name="rope" type="grid" dim="1" count="4 1 1"
+                  spacing="0.025 1 1" pos="0.02 0 0.08" radius="0.004"
+                  mass="0.02">
+          <edge equality="true" solref="0.004 1"/>
+          <contact selfcollide="none" condim="1"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  {
+    mjModel* m = Load(kMixedXml);
+    ASSERT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    int f_blk = mj_name2id(m, mjOBJ_FLEX, "block");
+    int f_cl = mj_name2id(m, mjOBJ_FLEX, "cloth");
+    int f_rp = mj_name2id(m, mjOBJ_FLEX, "rope");
+    for (int s = 0; s < 120; s++) {
+      mj_step(m, d);
+      ASSERT_EQ(d->ncon, 0);
+      ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+    }
+    mjtNum blk_top = -1e9;
+    for (int v = 0; v < m->flex_vertnum[f_blk]; v++) {
+      blk_top = std::max(
+          blk_top, d->flexvert_xpos[3 * (m->flex_vertadr[f_blk] + v) + 2]);
+    }
+    mjtNum cl_min = 1e9, rp_min = 1e9;
+    for (int v = 0; v < m->flex_vertnum[f_cl]; v++) {
+      cl_min = std::min(cl_min,
+                        d->flexvert_xpos[3 * (m->flex_vertadr[f_cl] + v) + 2]);
+    }
+    for (int v = 0; v < m->flex_vertnum[f_rp]; v++) {
+      rp_min = std::min(rp_min,
+                        d->flexvert_xpos[3 * (m->flex_vertadr[f_rp] + v) + 2]);
+    }
+    EXPECT_GT(cl_min, blk_top - 0.002) << "cloth tunneled into trilinear block";
+    EXPECT_GT(rp_min, blk_top) << "rope tunneled into trilinear block";
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  }
+}
+
+// Multi-cell (>= 3 cells along one axis) interpolated flex with
+// selfcollide="auto" excludes neighboring cells cleanly while resolving
+// self-contact when non-neighbor cells are driven into each other; with
+// selfcollide="none", the same ends cross through each other.
+TEST_F(IpcTest, InterpMultiCellSelfCollision) {
+  auto run = [&](const char* selfcollide, mjtNum* out_left_max,
+                 mjtNum* out_right_min) {
+    std::ostringstream oss;
+    oss << R"(
+      <mujoco>
+        <option timestep="0.002" integrator="discrete" solver="Newton"
+                gravity="0 0 0">
+          <flag ipc="enable"/>
+        </option>
+        <worldbody>
+          <flexcomp name="bar" type="box" dim="2" dof="trilinear"
+                    count="4 2 2" cellcount="3 1 1" spacing="0.03 0.03 0.03"
+                    pos="0 0 0.1" radius="0.001" mass="0.3">
+            <elasticity young="2e3" poisson="0.1" damping="0.005"/>
+            <contact selfcollide=")"
+        << selfcollide << R"(" condim="1"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+    )";
+    mjModel* m = Load(oss.str().c_str());
+    ASSERT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    int f = mj_name2id(m, mjOBJ_FLEX, "bar");
+    int na = m->flex_nodeadr[f], nn = m->flex_nodenum[f];
+
+    // Bend the bar into a U by driving the two end-layer node columns (+x and
+    // -x) upward in +z and inward toward x = 0 so cell 0 and cell 2 collide.
+    mj_forward(m, d);
+    for (int ln = 0; ln < nn; ln++) {
+      int bid = m->flex_nodebodyid[na + ln];
+      int da = m->body_dofadr[bid];
+      mjtNum x0 = d->xpos[3 * bid];
+      if (x0 < -0.04) {
+        d->qvel[da + 0] = 0.8;
+        d->qvel[da + 2] = 1.5;
+      } else if (x0 > 0.04) {
+        d->qvel[da + 0] = -0.8;
+        d->qvel[da + 2] = 1.5;
+      }
+    }
+    for (int s = 0; s < 50; s++) {
+      mj_step(m, d);
+      ASSERT_EQ(d->ncon, 0);
+      ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+    }
+    mjtNum left_max = -1e9, right_min = 1e9;
+    int va = m->flex_vertadr[f], nv = m->flex_vertnum[f];
+    for (int v = 0; v < nv; v++) {
+      mjtNum u0 = m->flex_vert0[3 * (va + v)];
+      mjtNum xv = d->flexvert_xpos[3 * (va + v)];
+      if (u0 < 0.01) left_max = std::max(left_max, xv);
+      if (u0 > 0.99) right_min = std::min(right_min, xv);
+    }
+    *out_left_max = left_max;
+    *out_right_min = right_min;
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  };
+
+  mjtNum left_auto = 0, right_auto = 0;
+  mjtNum left_none = 0, right_none = 0;
+  run("auto", &left_auto, &right_auto);
+  run("none", &left_none, &right_none);
+
+  EXPECT_LT(left_auto, right_auto) << "bar ends crossed through each other";
+  EXPECT_GT(left_none, right_none)
+      << "selfcollide=\"none\" ends did not cross (self-contact not exercised)";
+}
+
+// Friction on a trilinear block sliding along a plane slows translational
+// motion, couples off-center bottom friction into forward pitching torque
+// (top moves faster than bottom), and reports the delivered force in
+// d->qfrc_constraint.
+TEST_F(IpcTest, InterpFrictionRollingAndConstraintForce) {
+  auto run = [&](int condim, mjtNum mu, mjtNum* out_x, mjtNum* out_pitch,
+                 mjtNum* out_fx_con) {
+    std::ostringstream oss;
+    oss << R"(
+      <mujoco>
+        <option timestep="0.002" integrator="discrete" solver="Newton">
+          <flag ipc="enable"/>
+        </option>
+        <worldbody>
+          <geom name="floor" type="plane" size="5 5 0.1"
+                friction=")"
+        << mu << R"(" condim=")" << condim << R"("/>
+          <flexcomp name="cube" type="grid" dim="3" dof="trilinear"
+                    count="2 2 2" cellcount="1 1 1" spacing="0.03 0.03 0.09"
+                    pos="0 0 0.0465" radius="0.001" mass="0.4">
+            <elasticity young="5e5" poisson="0.2" damping="0.005"/>
+            <contact selfcollide="none" friction=")"
+        << mu << R"(" condim=")" << condim << R"("/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+    )";
+    mjModel* m = Load(oss.str().c_str());
+    ASSERT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    // Let the block settle briefly, then launch horizontally in +x.
+    for (int s = 0; s < 15; s++) mj_step(m, d);
+    for (int i = 0; i < m->nv; i += 3) d->qvel[i] = 1.0;
+
+    mjtNum fx_sum = 0;
+    for (int s = 0; s < 40; s++) {
+      mj_step(m, d);
+      ASSERT_EQ(d->ncon, 0);
+      ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+      if (s == 5) {
+        for (int i = 0; i < m->nv; i += 3) fx_sum += d->qfrc_constraint[i];
+      }
+    }
+    int f = mj_name2id(m, mjOBJ_FLEX, "cube");
+    int va = m->flex_vertadr[f], nv = m->flex_vertnum[f];
+    mjtNum xmean = 0, xtop = 0, xbot = 0;
+    int ntop = 0, nbot = 0;
+    for (int v = 0; v < nv; v++) {
+      mjtNum x = d->flexvert_xpos[3 * (va + v)];
+      mjtNum z0 = m->flex_vert0[3 * (va + v) + 2];
+      xmean += x / nv;
+      if (z0 > 0.9) {
+        xtop += x;
+        ntop++;
+      }
+      if (z0 < 0.1) {
+        xbot += x;
+        nbot++;
+      }
+    }
+    *out_x = xmean;
+    *out_pitch = xtop / ntop - xbot / nbot;
+    *out_fx_con = fx_sum;
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  };
+
+  mjtNum x_slip = 0, pitch_slip = 0, fx_slip = 0;
+  mjtNum x_fric = 0, pitch_fric = 0, fx_fric = 0;
+  run(1, 0.0, &x_slip, &pitch_slip, &fx_slip);
+  run(3, 0.8, &x_fric, &pitch_fric, &fx_fric);
+
+  EXPECT_LT(x_fric, x_slip - 0.015) << "friction did not decelerate block";
+  EXPECT_GT(pitch_fric, pitch_slip + 0.005)
+      << "bottom friction did not induce forward rolling pitch";
+  EXPECT_LT(fx_fric, -0.5)
+      << "qfrc_constraint did not report opposing horizontal friction force";
+  EXPECT_NEAR(fx_slip, 0.0, MjTol(1e-6, 1e-4));
+}
+
+// Interpolated flex parented under a sliding body (gripper_trilinear pattern:
+// back nodes pinned to the slide carrier, front nodes free) compresses cleanly
+// against a static wall under IPC, while an interpolated flex parented under a
+// hinge body is refused with mjERROR.
+TEST_F(IpcTest, InterpSlideParentAndNonSlideError) {
+  constexpr char kSlideXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton"
+              gravity="0 0 0">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="wall" type="plane" pos="0 0 0" zaxis="1 0 0" size="1 1 0.1"
+              condim="1"/>
+        <body name="carrier" pos="0.06 0 0">
+          <joint name="slide" type="slide" axis="1 0 0"/>
+          <geom type="box" size="0.005 0.02 0.02" pos="0.03 0 0" mass="0.2"
+                contype="0" conaffinity="0"/>
+          <flexcomp name="pad" type="grid" dim="3" dof="trilinear"
+                    count="2 2 2" cellcount="1 1 1" spacing="0.04 0.04 0.04"
+                    pos="0 0 0" radius="0.001" mass="0.1">
+            <elasticity young="5e4" poisson="0.2" damping="0.005"/>
+            <contact selfcollide="none" condim="1"/>
+            <pin id="4 5 6 7"/>
+          </flexcomp>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+  {
+    mjModel* m = Load(kSlideXml);
+    ASSERT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    int f = mj_name2id(m, mjOBJ_FLEX, "pad");
+    int va = m->flex_vertadr[f], nv = m->flex_vertnum[f];
+    // Push the slide carrier and pad toward the wall at x = 0.
+    d->qvel[0] = -0.8;
+    mjtNum xmin_all = 1e9;
+    for (int s = 0; s < 100; s++) {
+      mj_step(m, d);
+      ASSERT_EQ(d->ncon, 0);
+      ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+      for (int v = 0; v < nv; v++) {
+        xmin_all = std::min(xmin_all, d->flexvert_xpos[3 * (va + v)]);
+      }
+    }
+    EXPECT_GT(xmin_all, 0.0) << "slide-parented pad tunneled through wall";
+    EXPECT_GT(d->qvel[0], -0.1) << "wall did not arrest slide carrier";
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  }
+
+  // Friction pulled back through a slide chain (npjnv > 0 in ipc_addInterpRow
+  // via ipc_tangentRow): pressing a 2-slide carrier into a wall with condim=3
+  // decelerates its tangential slide compared to condim=1.
+  {
+    auto run_slide_fric = [&](int condim, mjtNum mu, mjtNum* out_y,
+                              mjtNum* out_vy, mjtNum* out_fy_con) {
+      std::ostringstream oss;
+      oss << R"(
+        <mujoco>
+          <option timestep="0.002" integrator="discrete" solver="Newton"
+                  gravity="0 0 0">
+            <flag ipc="enable"/>
+          </option>
+          <worldbody>
+            <geom name="wall" type="plane" pos="0 0 0" zaxis="1 0 0"
+                  size="1 1 0.1" condim=")"
+          << condim << R"(" friction=")" << mu << R"("/>
+            <body name="carrier" pos="0.022 0 0">
+              <joint name="slide_x" type="slide" axis="1 0 0"/>
+              <joint name="slide_y" type="slide" axis="0 1 0"/>
+              <geom type="box" size="0.005 0.02 0.02" pos="0.03 0 0" mass="0.2"
+                    contype="0" conaffinity="0"/>
+              <flexcomp name="pad" type="grid" dim="3" dof="trilinear"
+                        count="2 2 2" cellcount="1 1 1" spacing="0.04 0.04 0.04"
+                        pos="0 0 0" radius="0.001" mass="0.1">
+                <elasticity young="5e4" poisson="0.2" damping="0.005"/>
+                <contact selfcollide="none" condim=")"
+          << condim << R"(" friction=")" << mu << R"("/>
+                <pin id="4 5 6 7"/>
+              </flexcomp>
+            </body>
+          </worldbody>
+        </mujoco>
+      )";
+      mjModel* m = Load(oss.str().c_str());
+      ASSERT_THAT(m, NotNull());
+      mjData* d = mj_makeData(m);
+      // Press the carrier into the wall along -x, then launch along +y.
+      for (int s = 0; s < 20; s++) {
+        d->qfrc_applied[0] = -4.0;
+        mj_step(m, d);
+      }
+      for (int i = 0; i < m->nv; i++) {
+        if (m->jnt_axis[3 * m->dof_jntid[i] + 1] > 0.5) d->qvel[i] = 1.0;
+      }
+      mjtNum fy_sum = 0;
+      for (int s = 0; s < 40; s++) {
+        d->qfrc_applied[0] = -4.0;
+        mj_step(m, d);
+        ASSERT_EQ(d->ncon, 0);
+        ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+        if (s == 5) fy_sum = d->qfrc_constraint[1];
+      }
+      *out_y = d->qpos[1];
+      *out_vy = d->qvel[1];
+      *out_fy_con = fy_sum;
+      mj_deleteData(d);
+      mj_deleteModel(m);
+    };
+    mjtNum y_slip = 0, vy_slip = 0, fy_slip = 0;
+    mjtNum y_fric = 0, vy_fric = 0, fy_fric = 0;
+    run_slide_fric(1, 0.0, &y_slip, &vy_slip, &fy_slip);
+    run_slide_fric(3, 0.8, &y_fric, &vy_fric, &fy_fric);
+    EXPECT_LT(y_fric, y_slip - 0.01)
+        << "slide-chain friction did not decelerate carrier";
+    EXPECT_LT(vy_fric, vy_slip - 0.1)
+        << "slide-chain friction did not slow carrier velocity";
+    EXPECT_LT(fy_fric, -0.5)
+        << "qfrc_constraint did not report opposing slide-chain friction";
+    EXPECT_NEAR(fy_slip, 0.0, MjTol(1e-6, 1e-4));
+  }
+
+  constexpr char kHingeXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <body name="arm" pos="0 0 0.2">
+          <joint name="hinge" type="hinge" axis="0 1 0"/>
+          <geom type="sphere" size="0.01" mass="0.1" contype="0" conaffinity="0"/>
+          <flexcomp name="pad" type="box" dim="2" dof="trilinear"
+                    count="2 2 2" cellcount="1 1 1" spacing="0.03 0.03 0.03"
+                    pos="0 0 0" radius="0.001" mass="0.1">
+            <elasticity young="1e4" poisson="0.2"/>
+            <pin id="0"/>
+          </flexcomp>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+  {
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(kHingeXml, error, sizeof(error));
+    EXPECT_THAT(m.get(), testing::IsNull());
+    EXPECT_THAT(error, testing::HasSubstr("slide joints only"));
+  }
+}
+
+// Single-threaded and multi-threaded IPC steps are bit-exact on a mixed
+// dim=2 + dim=3 interpolated flex scene colliding with each other and static
+// geoms.
+TEST_F(IpcTest, InterpThreadedBitExact) {
+  constexpr char kXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1" friction="0.4"/>
+        <geom name="step" type="box" size="0.04 0.04 0.015" pos="0.02 0 0.015"
+              friction="0.4"/>
+        <flexcomp name="bottom" type="grid" dim="3" dof="trilinear"
+                  count="3 3 3" cellcount="1 1 1" spacing="0.025 0.025 0.025"
+                  pos="0 0 0.065" radius="0.001" mass="0.3">
+          <elasticity young="5e4" poisson="0.2" damping="0.005"/>
+          <contact selfcollide="none" friction="0.4"/>
+        </flexcomp>
+        <flexcomp name="top" type="box" dim="2" dof="trilinear"
+                  count="2 2 2" cellcount="1 1 1" spacing="0.04 0.04 0.04"
+                  pos="0 0 0.125" radius="0.001" mass="0.2">
+          <elasticity young="5e4" poisson="0.2" damping="0.005"/>
+          <contact selfcollide="none" friction="0.4"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d1 = mj_makeData(m);
+  mjData* d4 = mj_makeData(m);
+  mju_threadpool(d4, 4);
+
+  for (int s = 0; s < 80; s++) {
+    mj_step(m, d1);
+    mj_step(m, d4);
+    ASSERT_EQ(d1->ncon, 0);
+    ASSERT_EQ(d4->ncon, 0);
+  }
+  for (int i = 0; i < m->nq; i++) {
+    EXPECT_EQ(d1->qpos[i], d4->qpos[i]) << "qpos[" << i << "]";
+  }
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_EQ(d1->qvel[i], d4->qvel[i]) << "qvel[" << i << "]";
+    EXPECT_EQ(d1->qfrc_constraint[i], d4->qfrc_constraint[i])
+        << "qfrc_constraint[" << i << "]";
+  }
+
+  mj_deleteData(d4);
+  mj_deleteData(d1);
+  mj_deleteModel(m);
+}
+
+// Dynamic interpolated flex landing and sliding on a genuinely static
+// interpolated flex obstacle (flex_interp > 0 with all nodes on world,
+// flex_dyn == 0).
+TEST_F(IpcTest, InterpStaticInterpObstacle) {
+  auto run = [&](int condim, mjtNum mu, mjtNum* out_x, mjtNum* out_zmin) {
+    std::ostringstream oss;
+    oss << R"(
+      <mujoco>
+        <option timestep="0.002" integrator="discrete" solver="Newton">
+          <flag ipc="enable"/>
+        </option>
+        <worldbody>
+          <flexcomp name="base" type="grid" dim="3" dof="trilinear"
+                    count="3 3 2" cellcount="1 1 1" spacing="0.08 0.08 0.02"
+                    pos="0 0 0.01" radius="0.001" mass="1.0">
+            <elasticity young="1e6" poisson="0.2" damping="0.01"/>
+            <contact selfcollide="none" condim=")"
+        << condim << R"(" friction=")" << mu << R"("/>
+            <pin id="0 1 2 3 4 5 6"/>
+          </flexcomp>
+          <flexcomp name="slider" type="grid" dim="3" dof="trilinear"
+                    count="2 2 2" cellcount="1 1 1" spacing="0.025 0.025 0.025"
+                    pos="0 0 0.036" radius="0.001" mass="0.3">
+            <elasticity young="5e5" poisson="0.2" damping="0.005"/>
+            <contact selfcollide="none" condim=")"
+        << condim << R"(" friction=")" << mu << R"("/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+    )";
+    // Reassign the single unpinned node of `base` to world via mjSpec so
+    // `base` remains interpolated (flex_interp > 0) while all nodes are static
+    // (flex_dyn == 0). (Pinning all 8 in <flexcomp> lowers to flex_rigid = 1.)
+    mjSpec* spec = mj_parseXMLString(oss.str().c_str(), nullptr, nullptr, 0);
+    ASSERT_THAT(spec, NotNull());
+    mjsFlex* fbase = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "base"));
+    ASSERT_THAT(fbase, NotNull());
+    // Copy the last node's body world position into its local node offset on
+    // world before reparenting it to world.
+    mjsBody* n7 = mjs_asBody(
+        mjs_findElement(spec, mjOBJ_BODY, (*fbase->nodebody)[7].c_str()));
+    ASSERT_THAT(n7, NotNull());
+    (*fbase->nodebody)[7] = "world";
+    (*fbase->node)[21] = n7->pos[0];
+    (*fbase->node)[22] = n7->pos[1];
+    (*fbase->node)[23] = n7->pos[2];
+    MjModelPtr m(mj_compile(spec, nullptr));
+    mj_deleteSpec(spec);
+    ASSERT_THAT(m.get(), NotNull());
+    mjData* d = mj_makeData(m.get());
+    int f_base = mj_name2id(m.get(), mjOBJ_FLEX, "base");
+    int f_slid = mj_name2id(m.get(), mjOBJ_FLEX, "slider");
+    ASSERT_GT(m->flex_interp[f_base], 0);
+    for (int ln = 0; ln < m->flex_nodenum[f_base]; ln++) {
+      ASSERT_EQ(m->flex_nodebodyid[m->flex_nodeadr[f_base] + ln], 0);
+    }
+    for (int s = 0; s < 20; s++) mj_step(m.get(), d);
+    int na_s = m->flex_nodeadr[f_slid], nn_s = m->flex_nodenum[f_slid];
+    for (int ln = 0; ln < nn_s; ln++) {
+      int da = m->body_dofadr[m->flex_nodebodyid[na_s + ln]];
+      d->qvel[da + 0] = 0.6;
+    }
+    mjtNum zmin = 1e9;
+    int va = m->flex_vertadr[f_slid], nv = m->flex_vertnum[f_slid];
+    for (int s = 0; s < 40; s++) {
+      mj_step(m.get(), d);
+      ASSERT_EQ(d->ncon, 0);
+      ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+      for (int v = 0; v < nv; v++) {
+        zmin = std::min(zmin, d->flexvert_xpos[3 * (va + v) + 2]);
+      }
+    }
+    mjtNum xmean = 0;
+    for (int v = 0; v < nv; v++) {
+      xmean += d->flexvert_xpos[3 * (va + v)] / nv;
+    }
+    *out_x = xmean;
+    *out_zmin = zmin;
+    mj_deleteData(d);
+  };
+
+  mjtNum x_slip = 0, zmin_slip = 0;
+  mjtNum x_fric = 0, zmin_fric = 0;
+  run(1, 0.0, &x_slip, &zmin_slip);
+  run(3, 0.8, &x_fric, &zmin_fric);
+
+  // Static base top is at z = 0.02 (radius 0.001).
+  EXPECT_GT(zmin_slip, 0.019) << "slider tunneled into static interp obstacle";
+  EXPECT_GT(zmin_fric, 0.019) << "slider tunneled into static interp obstacle";
+  EXPECT_LT(x_fric, x_slip - 0.008)
+      << "friction against static interp obstacle did not decelerate slider";
+}
+
+// A 0-dof child body welded to a 3-slide node body shares the parent's weld
+// root: both nodes take the articulated slide-chain path rather than treating
+// the welded child node as static.
+TEST_F(IpcTest, InterpWeldedChildNodeFollowsSlideBody) {
+  constexpr char kXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton"
+              gravity="0 0 -9.81">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" size="2 2 0.1" condim="1"/>
+        <body name="carrier" pos="-0.02 -0.02 0.03">
+          <joint name="sx" type="slide" axis="1 0 0"/>
+          <joint name="sy" type="slide" axis="0 1 0"/>
+          <joint name="sz" type="slide" axis="0 0 1"/>
+          <inertial pos="0 0 0" mass="0.2" diaginertia="1e-4 1e-4 1e-4"/>
+          <body name="welded" pos="0 0 0"/>
+        </body>
+        <flexcomp name="pad" type="grid" dim="3" dof="trilinear"
+                  count="2 2 2" cellcount="1 1 1" spacing="0.04 0.04 0.04"
+                  pos="0 0 0.05" radius="0.001" mass="0.2">
+          <elasticity young="5e4" poisson="0.2" damping="0.005"/>
+          <contact selfcollide="none" condim="1"/>
+          <pin id="0 1"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  mjSpec* spec = mj_parseXMLString(kXml, nullptr, nullptr, 0);
+  ASSERT_THAT(spec, NotNull());
+  mjsFlex* flex = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "pad"));
+  ASSERT_THAT(flex, NotNull());
+  // Attach node 0 to the 3-slide carrier (zero local offset) and node 1 to its
+  // 0-dof welded child.
+  (*flex->nodebody)[0] = "carrier";
+  (*flex->nodebody)[1] = "welded";
+  (*flex->node)[0] = 0.0;
+  (*flex->node)[1] = 0.0;
+  (*flex->node)[2] = 0.0;
+  (*flex->node)[3] = 0.0;
+  (*flex->node)[4] = 0.0;
+  (*flex->node)[5] = 0.04;
+  MjModelPtr m(mj_compile(spec, nullptr));
+  mj_deleteSpec(spec);
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* d = mj_makeData(m.get());
+
+  int f = mj_name2id(m.get(), mjOBJ_FLEX, "pad");
+  int carrier = mj_name2id(m.get(), mjOBJ_BODY, "carrier");
+  int welded = mj_name2id(m.get(), mjOBJ_BODY, "welded");
+  ASSERT_EQ(m->body_weldid[welded], carrier);
+  ASSERT_EQ(m->flex_nodebodyid[m->flex_nodeadr[f] + 0], carrier);
+  ASSERT_EQ(m->flex_nodebodyid[m->flex_nodeadr[f] + 1], welded);
+
+  int va = m->flex_vertadr[f], nv = m->flex_vertnum[f];
+  mjtNum zmin = 1e9;
+  for (int s = 0; s < 100; s++) {
+    mj_step(m.get(), d);
+    ASSERT_EQ(d->ncon, 0);
+    ASSERT_FALSE(d->warning[mjWARN_BADQACC].number);
+    for (int v = 0; v < nv; v++) {
+      zmin = std::min(zmin, d->flexvert_xpos[3 * (va + v) + 2]);
+    }
+  }
+  // Carrier must descend under gravity and stop cleanly above the floor.
+  EXPECT_LT(d->xpos[3 * carrier + 2], 0.02);
+  EXPECT_GT(zmin, 0.0) << "welded-child pad tunneled through floor";
+  mj_deleteData(d);
 }
 
 }  // namespace

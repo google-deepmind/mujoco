@@ -658,6 +658,7 @@ cc_library(
     ],
     deps = [
         ":engine_collision_convex",
+        ":engine_collision_flex",
         ":engine_collision_primitive",
         ":engine_collision_raysdf",
         ":engine_core",
