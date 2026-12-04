@@ -266,7 +266,6 @@ static void ipc_flexLamUpdate(const mjModel* m, const mjtNum* x, const mjtNum* x
                               const int* pt2vg, int npt) {
   for (int c=0; c < ncand; c++) {
     ipcCon* con = &cand[c];
-    mjtNum mu = ipc_muPair(con, mass);
     mjtNum lam0 = con->lam;
     mjtNum craw = con->ld0 - ipc_pairStandoff(m, pt2flex, flist, IPC_PAIR(con), rad, ghat);
     for (int p=0; p < con->lniv; p++) {
@@ -274,7 +273,12 @@ static void ipc_flexLamUpdate(const mjModel* m, const mjtNum* x, const mjtNum* x
       for (int k=0; k < 3; k++)
         craw += con->lcw[p] * con->ln[k] * (x[3 * v + k] - xfree[3 * v + k]);
     }
-    if (craw - lam0 / mu > 0) {  // inactive
+    if (lam0 == 0 && craw > 0) {  // inactive, zero-lambda fast path (skip ipc_muPair + div)
+      con->cnt += (con->cnt >= 0) ? 1 : -1;
+      continue;
+    }
+    mjtNum mu = ipc_muPair(con, mass);
+    if (craw - (lam0 ? lam0 / mu : 0) > 0) {  // inactive
       con->lam = 0;
       con->cnt += (con->cnt >= 0) ? 1 : -1;
     } else {  // active
@@ -491,13 +495,14 @@ static mjtNum ipc_contactCost(const mjModel* m, const mjtNum* x, const mjtNum* x
   mjtNum E = 0;
   for (int c=0; c < nacon; c++) {
     const ipcCon* con = &acon[c];
-    mjtNum mu = ipc_muPair(con, mass);
     mjtNum craw = con->ld0 - ipc_pairStandoff(m, pt2flex, flist, IPC_PAIR(con), rad, ghat);
     for (int p=0; p < con->lniv; p++) {
       int v = con->liv[p];
       for (int k=0; k < 3; k++)
         craw += con->lcw[p] * con->ln[k] * (x[3 * v + k] - xfree[3 * v + k]);
     }
+    if (con->lam == 0 && craw >= 0) continue;  // inactive zero-lambda pair: zero cost
+    mjtNum mu = ipc_muPair(con, mass);
     mjtNum dd = mjd_flexContactResidual(mu, craw, 0, con->lam);  // the wall at lam/mu
     if (dd < 0) {  // one-sided, as the pair's row: no cost outside the wall
       int cexp = ipc_cntExp(con->cnt);
@@ -516,8 +521,8 @@ static mjtNum ipc_contactCost(const mjModel* m, const mjtNum* x, const mjtNum* x
 static mjtNum ipc_pairResidual(const mjModel* m, const ipcCon* con, const mjtNum* x,
                                const mjtNum* xfree, const mjtNum* mass, const mjtNum* rad,
                                mjtNum ghat, const int* pt2flex, const int* flist) {
-  mjtNum r = con->ld0 - ipc_pairStandoff(m, pt2flex, flist, IPC_PAIR(con), rad, ghat) -
-             con->lam / ipc_muPair(con, mass);
+  mjtNum r = con->ld0 - ipc_pairStandoff(m, pt2flex, flist, IPC_PAIR(con), rad, ghat);
+  if (con->lam != 0) r -= con->lam / ipc_muPair(con, mass);
   for (int p=0; p < con->lniv; p++) {
     int v = con->liv[p];
     for (int k=0; k < 3; k++)
@@ -1974,8 +1979,9 @@ void mj_ipc(const mjModel* m, mjData* d) {
   for (int outer=0; outer < outer_cap && nown > 0; outer++) {  // nown: rigid-only runs too
     ipcCon* wcon = aset;  // the working set is the persistent active set
     int wncon = naset;
-    // linearize the pairs at xfree (Eq. 10): c(x) is linear in x for this iteration
-    {
+    // linearize the pairs at xfree (Eq. 10): c(x) is linear in x for this iteration.
+    // On outer == 0, aset was already linearized at xfree (= xold) above before ipc_seedLambda.
+    if (outer > 0) {
       ipcGapArg ga = {wcon, NULL, NULL, wncon, 0, xfree, gv, ge, rad};
       ipc_gapLoop(m, d, &ga);
     }
@@ -2035,11 +2041,31 @@ void mj_ipc(const mjModel* m, mjData* d) {
         // multipliers fixed, an omitted pair the proposal does not violate has zero energy and
         // gradient there, so the restricted minimizer is the full one; the omitted pairs are
         // then checked once per solve instead of on every CG iteration.
+        int x_at_xfree = (outer == 0 && naset > 0 && !npa);
         char* inws = mjSTACKALLOC(d, cap, char);
         for (int c=0; c < nacon; c++) {
           const ipcCon* con = &wcon[c];
-          inws[c] = (ipc_pairResidual(m, con, xtil, xfree, mass, rad, ghat, pt2flex, flist1d) < 0 ||
-                     ipc_pairResidual(m, con, x, xfree, mass, rad, ghat, pt2flex, flist1d) < 0);
+          mjtNum rbase = con->ld0 - ipc_pairStandoff(m, pt2flex, flist1d, IPC_PAIR(con), rad, ghat);
+          if (con->lam != 0) rbase -= con->lam / ipc_muPair(con, mass);
+          mjtNum rtil = rbase;
+          for (int p=0; p < con->lniv; p++) {
+            int v = con->liv[p];
+            for (int k=0; k < 3; k++)
+              rtil += con->lcw[p] * con->ln[k] * (xtil[3 * v + k] - xfree[3 * v + k]);
+          }
+          if (rtil < 0) {
+            inws[c] = 1;
+          } else if (x_at_xfree) {
+            inws[c] = (rbase < 0);
+          } else {
+            mjtNum rx = rbase;
+            for (int p=0; p < con->lniv; p++) {
+              int v = con->liv[p];
+              for (int k=0; k < 3; k++)
+                rx += con->lcw[p] * con->ln[k] * (x[3 * v + k] - xfree[3 * v + k]);
+            }
+            inws[c] = (rx < 0);
+          }
         }
         mjtNum* ws_entry = mjSTACKALLOC(d, m->nv, mjtNum);
         mju_copy(ws_entry, d->qacc_warmstart, m->nv);
