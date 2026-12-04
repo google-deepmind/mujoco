@@ -1365,13 +1365,16 @@ TEST_F(SleepTest, CameraSensorsTrackAwakeTarget) {
     mj_forward(reference_model.get(), reference.get());
     ASSERT_EQ(data->body_awake[1], mjS_ASLEEP);
     ASSERT_EQ(data->body_awake[2], mjS_AWAKE);
-    EXPECT_EQ(mj_sleepState(model.get(), data.get(), mjOBJ_CAMERA, 0), mjS_AWAKE);
+    EXPECT_EQ(mj_sleepState(model.get(), data.get(), mjOBJ_CAMERA, 0),
+              mjS_AWAKE);
     for (int sensor = 0; sensor < model->nsensor; sensor++) {
-      EXPECT_EQ(mj_sleepState(model.get(), data.get(), mjOBJ_SENSOR, sensor), mjS_AWAKE);
+      EXPECT_EQ(mj_sleepState(model.get(), data.get(), mjOBJ_SENSOR, sensor),
+                mjS_AWAKE);
     }
     EXPECT_THAT(AsVector(data->sensordata, model->nsensordata),
-                ::testing::Pointwise(MjNear(1e-12, 1e-5),
-                                     AsVector(reference->sensordata, model->nsensordata)));
+                ::testing::Pointwise(
+                    MjNear(1e-12, 1e-5),
+                    AsVector(reference->sensordata, model->nsensordata)));
   }
 }
 
@@ -1405,11 +1408,13 @@ TEST_F(SleepTest, CameraLightSleepState) {
   int target = mj_name2id(model.get(), mjOBJ_BODY, "target");
   int static_body = mj_name2id(model.get(), mjOBJ_BODY, "static");
 
-  auto expect_state = [&](mjtCamLight mode, int body, int target_body, mjtSleepState expected) {
+  auto expect_state = [&](mjtCamLight mode, int body, int target_body,
+                          mjtSleepState expected) {
     model->cam_mode[0] = model->light_mode[0] = mode;
     model->cam_bodyid[0] = model->light_bodyid[0] = body;
     model->cam_targetbodyid[0] = model->light_targetbodyid[0] = target_body;
-    EXPECT_EQ(mj_sleepState(model.get(), data.get(), mjOBJ_CAMERA, 0), expected);
+    EXPECT_EQ(mj_sleepState(model.get(), data.get(), mjOBJ_CAMERA, 0),
+              expected);
     EXPECT_EQ(mj_sleepState(model.get(), data.get(), mjOBJ_LIGHT, 0), expected);
     EXPECT_EQ(mj_sleepState(model.get(), data.get(), mjOBJ_SENSOR, 0),
               expected == mjS_ASLEEP ? mjS_ASLEEP : mjS_AWAKE);
@@ -1417,7 +1422,8 @@ TEST_F(SleepTest, CameraLightSleepState) {
               expected == mjS_AWAKE ? mjS_AWAKE : mjS_ASLEEP);
   };
 
-  // Fixed and track modes ignore the target. COM tracking uses the whole subtree.
+  // Fixed and track modes ignore the target. COM tracking uses the whole
+  // subtree.
   expect_state(mjCAMLIGHT_FIXED, 1, target, mjS_ASLEEP);
   expect_state(mjCAMLIGHT_TRACK, 1, target, mjS_ASLEEP);
   expect_state(mjCAMLIGHT_TRACKCOM, 1, target, mjS_ASLEEP);
