@@ -72,6 +72,11 @@ OpenUSD
 - The USD decoder now imports ``UsdGeomCamera`` prims as cameras, including their aperture offsets and ``MjcCameraAPI``
   attributes.
 
+Bug fixes
+^^^^^^^^^
+- Fixed NaN accelerations and a spurious ill-conditioning warning under the discrete integrator with
+  :ref:`tolerance<option-tolerance>` set to 0.
+
 Version 4.1.0 (December 1, 2026)
 --------------------------------
 

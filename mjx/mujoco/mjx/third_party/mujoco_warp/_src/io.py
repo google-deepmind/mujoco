@@ -965,7 +965,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.efm_general_csr = efm_general_csr
   m.efm_max_chain = efm_max_chain
   m.has_flex_edge_stiff_damp = bool(
-    any(not mjm.flex_rigid[f] and (mjm.flex_edgestiffness[f] > 0 or mjm.flex_edgedamping[f] > 0) for f in range(mjm.nflex))
+    any(not mjm.flex_rigid[f] and (mjm.flex_edgestiffness[f] != 0 or mjm.flex_edgedamping[f] != 0) for f in range(mjm.nflex))
   )
   m.has_tendon_stiffness = bool(mjm.ntendon > 0 and (np.any(m.tendon_stiffness != 0) or np.any(m.tendon_stiffnesspoly != 0)))
   tendon_actuator = mjm.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON

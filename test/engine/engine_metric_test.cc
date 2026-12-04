@@ -2406,5 +2406,69 @@ TEST_F(MetricTest, EffMulAddIslandSingleAndMixedParity) {
   }
 }
 
+// mj_effSolve with tolerance="0" must not produce NaN or false mjWARN_INERTIA
+TEST_F(MetricTest, EffSolveToleranceZeroNoNaNOrWarning) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" solver="CG" tolerance="0" timestep="0.002"/>
+    <worldbody>
+      <body pos="0 0 0">
+        <joint name="j0" type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02"
+              contype="0" conaffinity="0"/>
+        <body pos="0.2 0 0">
+          <joint name="j1" type="hinge" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02"
+                contype="0" conaffinity="0"/>
+          <body pos="0.2 0 0">
+            <joint name="j2" type="hinge" axis="0 1 0"/>
+            <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02"
+                  contype="0" conaffinity="0"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="t" stiffness="30" damping="1.324">
+        <joint joint="j0" coef="1.0"/>
+        <joint joint="j1" coef="1.3"/>
+        <joint joint="j2" coef="1.6"/>
+      </fixed>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m, NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  for (mjtNum damp : {static_cast<mjtNum>(1.300), static_cast<mjtNum>(1.324)}) {
+    m->tendon_damping[0] = damp;
+    std::vector<mjtNum> ref(m->nv);
+    m->opt.tolerance = 1e-8;
+    mj_resetData(m.get(), d.get());
+    for (int i = 0; i < m->nq; i++) {
+      d->qpos[i] = 0.3 * mju_sin(1.0 + i);
+      d->qvel[i] = mju_cos(2.0 + i);
+    }
+    mj_forward(m.get(), d.get());
+    ASSERT_GT(d->nefmT, 0);
+    mju_copy(ref.data(), d->qacc_smooth, m->nv);
+
+    m->opt.tolerance = 0;
+    mj_resetData(m.get(), d.get());
+    for (int i = 0; i < m->nq; i++) {
+      d->qpos[i] = 0.3 * mju_sin(1.0 + i);
+      d->qvel[i] = mju_cos(2.0 + i);
+    }
+    mj_forward(m.get(), d.get());
+    EXPECT_EQ(d->warning[mjWARN_INERTIA].number, 0);
+    for (int i = 0; i < m->nv; i++) {
+      EXPECT_TRUE(std::isfinite(d->qacc_smooth[i])) << "dof " << i;
+      EXPECT_NEAR(d->qacc_smooth[i], ref[i], MjTol(1e-7, 1e-4)) << "dof " << i;
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

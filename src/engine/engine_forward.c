@@ -2448,7 +2448,7 @@ void mj_checkDiscrete(const mjModel* m) {
     return;
   }
   for (int f=0; f < m->nflex; f++) {
-    if (!m->flex_rigid[f] && (m->flex_edgestiffness[f] > 0 || m->flex_edgedamping[f] > 0)) {
+    if (!m->flex_rigid[f] && (m->flex_edgestiffness[f] != 0 || m->flex_edgedamping[f] != 0)) {
       mjERROR("discrete integrator: flex edge stiffness and damping are not supported; "
               "use <elasticity> or <edge equality> instead");
     }

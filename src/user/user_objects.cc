@@ -7458,7 +7458,7 @@ void mjCEquality::Compile(void) {
     if (flex->dim > 1 && flex->elastic2d != 1 && flex->young > 0) {
       throw mjCError(this, "flex constraints and elasticity (young) cannot both be present");
     }
-    if (flex->edgestiffness > 0) {
+    if (flex->edgestiffness != 0) {
       throw mjCError(this, "flex constraints and edge stiffness cannot both be present");
     }
     if (type == mjEQ_FLEXSTRAIN) {

@@ -2102,25 +2102,75 @@ TEST_F(UserFlexTest, FlexConstraintsAndElasticityError) {
 }
 
 TEST_F(UserFlexTest, FlexConstraintsAndEdgeStiffnessError) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <worldbody>
-      <flexcomp name="test" type="grid" count="3 1 1" spacing="1 1 1"
-                radius="0.01" dim="1">
-        <edge stiffness="10"/>
-      </flexcomp>
-    </worldbody>
-    <equality>
-      <flex flex="test"/>
-    </equality>
-  </mujoco>
-  )";
-  std::array<char, 1024> error;
-  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
-  EXPECT_THAT(m.get(), IsNull());
-  EXPECT_THAT(
-      error.data(),
-      HasSubstr("flex constraints and edge stiffness cannot both be present"));
+  static const char* const kXmls[] = {
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="test" type="grid" count="3 1 1" spacing="1 1 1"
+                    radius="0.01" dim="1">
+            <edge stiffness="10"/>
+          </flexcomp>
+        </worldbody>
+        <equality>
+          <flex flex="test"/>
+        </equality>
+      </mujoco>
+      )",
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="test" type="grid" count="3 1 1" spacing="1 1 1"
+                    radius="0.01" dim="1">
+            <edge stiffness="-10"/>
+          </flexcomp>
+        </worldbody>
+        <equality>
+          <flex flex="test"/>
+        </equality>
+      </mujoco>
+      )",
+  };
+  for (const char* xml : kXmls) {
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(
+        error.data(),
+        HasSubstr(
+            "flex constraints and edge stiffness cannot both be present"));
+  }
+}
+
+TEST_F(UserFlexTest, EdgeStiffnessDimGreaterThanOneError) {
+  static const char* const kXmls[] = {
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="cloth" type="grid" count="3 3 1" spacing=".1 .1 .1"
+                    radius=".01" dim="2">
+            <edge stiffness="5"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="cloth" type="grid" count="3 3 1" spacing=".1 .1 .1"
+                    radius=".01" dim="2">
+            <edge stiffness="-5"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+  };
+  for (const char* xml : kXmls) {
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(error.data(),
+                HasSubstr("edge stiffness only available for dim=1"));
+  }
 }
 
 struct FlexDampingCase {

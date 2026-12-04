@@ -5709,6 +5709,26 @@ TEST_F(ForwardTest, FlexEdgeStiffnessDampingDisallowedInDiscrete) {
         </worldbody>
       </mujoco>
       )",
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="rope" type="grid" count="3 1 1" spacing=".1 .1 .1"
+                    radius=".01" dim="1" mass="1">
+            <edge stiffness="-10"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="rope" type="grid" count="3 1 1" spacing=".1 .1 .1"
+                    radius=".01" dim="1" mass="1">
+            <edge damping="-1"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
   };
   char error[1024];
   auto forward_error = MjuErrorMessageFrom(mj_forward);

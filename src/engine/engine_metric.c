@@ -3630,7 +3630,9 @@ void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
   // every covered model would run to opt.iterations and then warn.
   mjtNum tolerance = mju_max(m->opt.tolerance, 1e-5);
 #else
-  mjtNum tolerance = m->opt.tolerance;
+  // double cannot resolve a relative residual below ~1e-16: without a floor tolerance=0 would
+  // run every solve to opt.iterations and warn
+  mjtNum tolerance = mju_max(m->opt.tolerance, 1e-15);
 #endif
   mjtNum tol = tolerance*tolerance*bn;
   int capped = 1;   // cleared by either exit below; still set means the cap was reached
@@ -3655,6 +3657,8 @@ void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
       if (mju_dot(r, r, nv) < tol) { capped = 0; break; }
       effBlockApply(m, d, NULL, z, r);
       mjtNum rznew = mju_dot(r, z, nv);
+      // residual exhausted: r'z underflowed to zero, next direction would be 0/0
+      if (rznew <= 0) { capped = 0; break; }
       mju_addScl(p, z, p, rznew/rz, nv);
       rz = rznew;
     }
