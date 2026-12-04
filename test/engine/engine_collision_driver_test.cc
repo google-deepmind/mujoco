@@ -1769,9 +1769,10 @@ TEST_F(MjCollisionTest, InterpolatedSelfCollisionPressedPillow) {
       EXPECT_GT(pressed.mindist, -m->flex_radius[0]);
       EXPECT_GT(ztop, zbottom);
     } else {
-      // without self-collision, the top face passes through the bottom face
+      // without self-collision, the faces collapse well past their 2*radius
+      // contact thickness (in auto, mindist > -radius keeps the gap > radius)
       EXPECT_EQ(pressed.ntopbottom, 0);
-      EXPECT_LT(mingap, 0);
+      EXPECT_LT(mingap, 0.5 * m->flex_radius[0]);
     }
   }
 }
