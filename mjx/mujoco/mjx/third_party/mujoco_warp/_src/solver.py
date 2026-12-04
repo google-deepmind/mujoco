@@ -2423,7 +2423,8 @@ def _update_constraint_init_qfrc_constraint_blocks(
     module_options["deterministic_max_records"] = max_records
   scatter = _scatter_qfrc_blocks(compact)
 
-  @wp.kernel(module="unique", module_options=module_options)
+  # bound registers to fit block_dim when launching larger than the block_dim=32 occupancy probe
+  @wp.kernel(module="unique", module_options=module_options, launch_bounds=block_dim if block_dim > 32 else None)
   def kernel(
     # Data in:
     efc_jtdaj_adr_in: wp.array2d[int],
@@ -2935,7 +2936,7 @@ def _update_qfrc_constraint_blocks(m: types.Model, d: types.Data, ctx: SolverCon
   # one thread block per world, sized for a single resident wave: more waves only add scan barriers
   block_dim = 1
   if device.is_cuda:
-    # occupancy follows the registers, which do not depend on the block size
+    # probe at block_dim=32; the launch kernel caps registers to fit block_dim via launch_bounds
     probe = _update_constraint_init_qfrc_constraint_blocks(sc, 32, 1 if det_atomics else 0, det_atomics)
     block_size, _ = wp.get_suggested_block_size(probe, device)
     block_dim = max(1, min(block_size, efc_threads_per_world(d.nworld, d.njmax, device, probe, num_waves=1)))
