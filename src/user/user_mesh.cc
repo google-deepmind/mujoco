@@ -756,6 +756,18 @@ void mjCMesh::TryCompile(const mjVFS* vfs) {
   CopyFromSpec();
   mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
 
+  // spec-authored data is merged and validated only on a cache miss, while the cache is keyed
+  // by the file and stores the merged result; such meshes must neither read nor write it
+  const bool cacheable = cache != nullptr &&
+                         spec_vert_.empty() &&
+                         spec_normal_.empty() &&
+                         spec_texcoord_.empty() &&
+                         spec_face_.empty() &&
+                         spec_facenormal_.empty() &&
+                         spec_facetexcoord_.empty() &&
+                         spec_node_.empty() &&
+                         spec_tet_.empty();
+
   // check maxhullvert
   if (maxhullvert_ != -1 && maxhullvert_ < 4) {
     throw mjCError(this, "maxhullvert must be larger than 3");
@@ -793,7 +805,7 @@ void mjCMesh::TryCompile(const mjVFS* vfs) {
     content_type_ = GetAssetContentType(resource_->name, content_type_);
 
     // try loading from cache
-    if (cache != nullptr && LoadCachedMesh(cache, resource_)) {
+    if (cacheable && LoadCachedMesh(cache, resource_)) {
       mju_closeResource(resource_);
       resource_ = nullptr;
       fromCache = true;
@@ -854,7 +866,7 @@ void mjCMesh::TryCompile(const mjVFS* vfs) {
   if (!fromCache) {
     CheckInitialMesh();
     Process();
-    if (!file_.empty()) { CacheMesh(cache, resource_); }
+    if (!file_.empty() && cacheable) { CacheMesh(cache, resource_); }
   } else {
     // When a mesh is loaded from the cache, has no octree but needs one,
     // we need to compute it here. If inversely it has an octree but we *do not*
