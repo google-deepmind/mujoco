@@ -14,6 +14,7 @@
 
 #include "engine/engine_solver.h"
 
+#include <float.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -3677,6 +3678,14 @@ static mjtNum primalSecantAlpha(const mjPrimalPnt* pl, const mjPrimalPnt* pr,
 }
 
 
+// relative rounding margin for line-search steps that land on an evaluated bracket end
+#ifdef mjUSESINGLE
+  #define PRIMAL_LS_ENDTOL (16*FLT_EPSILON)
+#else
+  #define PRIMAL_LS_ENDTOL (16*DBL_EPSILON)
+#endif
+
+
 // bracketed 1-eval/iter 3-tier search (Newton -> Illinois secant -> midpoint)
 // kept out-of-line so mj_solPrimal stays compact for the common 1-step exit
 static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrimalPnt* p1,
@@ -3754,12 +3763,16 @@ static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrima
 
     // tier 0: try untried in-bracket Newton step from the shallower-slope endpoint
     if (tier == TIER_NEWTON) {
+      // keep steps out of rounding range of the far endpoint, which is already evaluated,
+      // unless its own Newton step is shorter (it is at the minimum)
+      mjtNum margin = PRIMAL_LS_ENDTOL*mju_max(mju_abs(lo), mju_abs(hi));
+
       // compute Newton candidate from left endpoint if not yet tried
       mjtNum alpha_l = 0;
       int valid_l = 0;
       if (!tried_l) {
         alpha_l = pl.alpha - pl.deriv[0]/pl.deriv[1];
-        valid_l = (alpha_l > lo && alpha_l < hi);
+        valid_l = (alpha_l > lo && alpha_l < hi - mju_min(margin, pr.deriv[0]/pr.deriv[1]));
       }
 
       // compute Newton candidate from right endpoint if not yet tried
@@ -3767,7 +3780,7 @@ static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrima
       int valid_r = 0;
       if (!tried_r) {
         alpha_r = pr.alpha - pr.deriv[0]/pr.deriv[1];
-        valid_r = (alpha_r > lo && alpha_r < hi);
+        valid_r = (alpha_r > lo + mju_min(margin, -pl.deriv[0]/pl.deriv[1]) && alpha_r < hi);
       }
 
       // pick the valid candidate with smaller |deriv[0]| (closer to the minimum)
@@ -4003,8 +4016,10 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
 
     // on overshoot, stay inside (0, p1.alpha) and hand off to bracket search after 2 steps
     if (bracketed) {
-      int in_bracket = (p1.alpha > 0) ? (next > 0 && next < p1.alpha)
-                                      : (next < 0 && next > p1.alpha);
+      // a step back onto alpha = 0 (p0, already evaluated) can round to just inside
+      mjtNum margin = PRIMAL_LS_ENDTOL*mju_abs(p1.alpha);
+      int in_bracket = (p1.alpha > 0) ? (next > margin && next < p1.alpha)
+                                      : (next < -margin && next > p1.alpha);
       if (!in_bracket || nstep >= 2) {
         break;
       }

@@ -15,6 +15,7 @@
 // Tests for engine/engine_solver.c
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -2316,6 +2317,85 @@ TEST_F(SolverTest, NewtonLineSearchCrossesEllipticConeBoundaries) {
     EXPECT_NEAR(limited->qacc[i], reference->qacc[i], MjTol(1e-10, 5e-3))
         << "dof " << i;
     EXPECT_NEAR(restarted->qacc[i], reference->qacc[i], MjTol(1e-10, 5e-3))
+        << "dof " << i;
+  }
+}
+
+// A frictionloss row in its linear zone at both ends of a line-search bracket
+// makes the Newton step from one end land on the other end, up to rounding. If
+// the search spends an evaluation there, a small ls_iterations budget makes the
+// result depend on rounding: a 1-ulp change in qvel moves qacc by O(1).
+TEST_F(SolverTest, NewtonLineSearchSkipsStepOntoBracketEnd) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0" integrator="implicitfast"
+            iterations="3" ls_iterations="5" tolerance="1e-8"/>
+    <default>
+      <joint armature="0.0004" damping="0.01" frictionloss="0.01"/>
+      <geom type="capsule" size="0.008" contype="0" conaffinity="0"/>
+      <position kp="2" kv="0.1"/>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="j1" axis="1 0 0"/>
+        <geom fromto="0 0 0 0 0 0.02"/>
+        <body pos="0 0 0.02">
+          <joint name="j2" axis="0 1 0"/>
+          <geom fromto="0 0 0 0 0 0.045"/>
+          <body pos="0 0 0.045">
+            <joint name="j3" axis="0 1 0"/>
+            <geom fromto="0 0 0 0 0 0.03"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j1"/>
+      <position joint="j2"/>
+      <position joint="j3"/>
+    </actuator>
+  </mujoco>
+  )";
+  constexpr mjtNum qpos[] = {
+      static_cast<mjtNum>(0.008105850269110499),
+      static_cast<mjtNum>(0.03650937152215876),
+      static_cast<mjtNum>(0.21402005306264466),
+  };
+  constexpr mjtNum qvel[] = {
+      static_cast<mjtNum>(0.5449021889697508),
+      static_cast<mjtNum>(0.3856235244536516),
+      static_cast<mjtNum>(0.5241472677207901),
+  };
+  constexpr mjtNum ctrl[] = {
+      static_cast<mjtNum>(0.02907687627244686),
+      static_cast<mjtNum>(0.06962093582898732),
+      static_cast<mjtNum>(0.2354957926775919),
+  };
+  constexpr mjtNum warmstart[] = {
+      static_cast<mjtNum>(-60.626062350343446),
+      static_cast<mjtNum>(33.49921712874748),
+      static_cast<mjtNum>(-60.95025626816017),
+  };
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+
+  auto solve = [&](mjtNum qvel2) {
+    MjDataPtr data = MakeData(model);
+    mju_copy(data->qpos, qpos, model->nq);
+    mju_copy(data->qvel, qvel, model->nv);
+    mju_copy(data->ctrl, ctrl, model->nu);
+    mju_copy(data->qacc_warmstart, warmstart, model->nv);
+    data->qvel[2] = qvel2;
+    mj_forward(model.get(), data.get());
+    return data;
+  };
+
+  MjDataPtr data = solve(qvel[2]);
+  MjDataPtr nudged = solve(std::nextafter(qvel[2], mjMAXVAL));
+  for (int i = 0; i < model->nv; i++) {
+    EXPECT_NEAR(nudged->qacc[i], data->qacc[i], MjTol(1e-13, 2e-4))
         << "dof " << i;
   }
 }
