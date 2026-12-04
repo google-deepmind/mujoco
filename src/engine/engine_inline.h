@@ -238,7 +238,13 @@ mjtNum mji__normalize4(mjtNum vec[4]) {
   mjtNum v1 = vec[1];
   mjtNum v2 = vec[2];
   mjtNum v3 = vec[3];
-  mjtNum norm = mju_sqrt((v0*v0 + v1*v1) + (v2*v2 + v3*v3));
+  mjtNum norm2 = (v0*v0 + v1*v1) + (v2*v2 + v3*v3);
+
+  // fast path: already within mjMINVAL of unit norm (sqrt is DCE'd when return value unused)
+  if (mju_abs(norm2 - 1) <= (mjtNum)1.5 * mjMINVAL) {
+    return mju_sqrt(norm2);
+  }
+  mjtNum norm = mju_sqrt(norm2);
 
   if (norm < mjMINVAL) {
     v4_store(vec, v4_set(1, 0, 0, 0));

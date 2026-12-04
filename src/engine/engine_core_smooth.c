@@ -15,6 +15,7 @@
 #include "engine/engine_core_smooth.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #include <mujoco/mjdata.h>
@@ -37,6 +38,18 @@
 
 
 //--------------------------- position -------------------------------------------------------------
+
+// return 1 iff all 3 elements are +0.0 (excludes -0.0 for signed-zero bit-exactness)
+static inline int isZero3(const mjtNum v[3]) {
+#ifdef mjUSESINGLE
+  uint32_t b[3];
+#else
+  uint64_t b[3];
+#endif
+  memcpy(b, v, sizeof(b));
+  return (b[0] | b[1] | b[2]) == 0;
+}
+
 
 // forward kinematics part 1: bodies
 void mj_kinematics1(const mjModel* m, mjData* d) {
@@ -114,13 +127,22 @@ void mj_kinematics1(const mjModel* m, mjData* d) {
         int jid = jntadr + j;
         int qadr = m->jnt_qposadr[jid];
         mjtJoint jtype = m->jnt_type[jid];
+        const mjtNum* jpos = m->jnt_pos + 3*jid;
+        int zero_jpos = isZero3(jpos);
 
         // compute axis in global frame; ball jnt_axis is (0,0,1), set by compiler
         mji_rotVecQuat(xaxis, m->jnt_axis+3*jid, xquat);
 
-        // compute anchor in global frame
-        mji_rotVecQuat(xanchor, m->jnt_pos+3*jid, xquat);
-        mji_addTo3(xanchor, xpos);
+        // compute anchor in global frame (for +0.0 jnt_pos, rotVecQuat is +0.0; "+ 0"
+        // canonicalizes -0.0 to +0.0 to match mji_addTo3(xanchor, xpos))
+        if (zero_jpos) {
+          xanchor[0] = xpos[0] + 0;
+          xanchor[1] = xpos[1] + 0;
+          xanchor[2] = xpos[2] + 0;
+        } else {
+          mji_rotVecQuat(xanchor, jpos, xquat);
+          mji_addTo3(xanchor, xpos);
+        }
 
         // apply joint transformation
         switch (jtype) {
@@ -143,10 +165,14 @@ void mj_kinematics1(const mjModel* m, mjData* d) {
             // apply rotation
             mju_mulQuat(xquat, xquat, qloc);
 
-            // correct for off-center rotation
-            mjtNum vec[3];
-            mji_rotVecQuat(vec, m->jnt_pos+3*jid, xquat);
-            mji_sub3(xpos, xanchor, vec);
+            // correct for off-center rotation (for +0.0 jnt_pos, xanchor already normalized -0.0)
+            if (zero_jpos) {
+              mji_copy3(xpos, xanchor);
+            } else {
+              mjtNum vec[3];
+              mji_rotVecQuat(vec, jpos, xquat);
+              mji_sub3(xpos, xanchor, vec);
+            }
           }
           break;
 
