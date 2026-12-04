@@ -538,3 +538,35 @@ def test_compound_body_with_six_dofs_is_not_a_free_joint():
     TimeSeries.from_names(
         np.array([0.0]), np.zeros((1, 7)), model, ["compound_qpos"]
     )
+
+
+@pytest.mark.parametrize("dtype", [np.uint32, np.uint64, np.int64, np.float64])
+@pytest.mark.parametrize("resample", [False, True])
+def test_timestamp_order_accepts_strictly_increasing(dtype, resample):
+  """Strictly increasing timestamps are accepted for signed and unsigned dtypes."""
+  times = np.array([0, 1, 2], dtype=dtype)
+  if resample:
+    source_times = np.arange(4, dtype=float)
+    source = TimeSeries(source_times, source_times[:, None])
+    result = source.resample(new_times=times)
+  else:
+    result = TimeSeries(times, times.astype(float)[:, None])
+
+  np.testing.assert_array_equal(result.times, times)
+  np.testing.assert_allclose(result.data[:, 0], times)
+
+
+@pytest.mark.parametrize("dtype", [np.uint32, np.uint64, np.int64, np.float64])
+@pytest.mark.parametrize("resample", [False, True])
+@pytest.mark.parametrize("values", [[0, 0, 2], [2, 1, 3]])
+def test_timestamp_order_rejects_non_increasing(dtype, resample, values):
+  """Duplicate or descending timestamps are rejected for all numeric dtypes."""
+  times = np.array(values, dtype=dtype)
+  if resample:
+    source_times = np.arange(4, dtype=float)
+    source = TimeSeries(source_times, source_times[:, None])
+    with pytest.raises(ValueError, match="new_times must be strictly increasing"):
+      source.resample(new_times=times)
+  else:
+    with pytest.raises(ValueError, match="times must be strictly increasing"):
+      TimeSeries(times, times.astype(float)[:, None])
