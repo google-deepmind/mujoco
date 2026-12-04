@@ -106,6 +106,53 @@ MJAPI mjtNum mjc_pairGap(const mjcFlexPair* pair, const mjModel* m, const mjData
 MJAPI int mjc_ipcOwnsFlexFlex(const mjModel* m, int f1, int f2);
 MJAPI int mjc_ipcOwnsFlexGeom(const mjModel* m, int f, int g);
 
+// Per-flex surface topology for mjc_candidates (dim-1/2 alias mjModel; dim-3 is built lazily).
+typedef struct {
+  int is_dim3;                    // 1 if dim-3 shell tables below are populated
+  int built;                      // 1 if surface tables are populated (dim-3 is built lazily)
+  int ned;                        // edges per surface element (3 for dim >= 2, 1 for dim 1)
+  int edgenum;                    // number of surface edges
+  const int* tri;                 // surface triangles (3 ints each; flex_elem or flex_shell)
+  const int* edge;                // surface edges (2 ints each; flex_edge or stack sedge)
+  const int* triedge;             // surface edge ids per element/tri (flex_elemedge or striedge)
+  const int* tet_tri;             // dim-3 only: up to 4 shell tri ids per tet (4 * elemnum)
+  const unsigned char* tet_cnt;   // dim-3 only: shell tri count per tet (0..4, elemnum)
+} mjcCandSurf;
+
+// Per-step static broad-phase topology hoisted across repeated mjc_candidates calls in one step
+// (all arrays live on the caller's mjData stack frame; lazy dim-3 surface tables are allocated
+// into the same frame before each call's inner scratch mark).
+typedef struct {
+  int nfd, nfv, maxbvh, maxel, maxen;
+  char* fdyn;            // 1 if flex k has any dynamic vertex                               (nfd)
+  char* is_surf;         // 1 if point lies on surface (NULL if no dim-3 flex)               (nfv)
+  char* fok;             // static flex-pair filter (masks, selfcollide, static-static)  (nfd*nfd)
+  char* fok_live;        // per-call active flex-pair filter after root-AABB cull        (nfd*nfd)
+  char* geom_live;       // per-call flag: flex k has overlapping static geom features       (nfd)
+  int* vcell_lo;         // per-point cell range lo (NULL if no interp self-col)           (3*nfv)
+  int* vcell_hi;         // per-point cell range hi (NULL if no interp self-col)           (3*nfv)
+  int* ptbody;           // body of each point (-1 for interpolated flexes)              (npt_all)
+  mjtNum* dl;            // per-point sweep travel scratch                                   (nfv)
+  mjtNum* fsweep;        // per-flex max travel scratch                                      (nfd)
+  mjtNum* fstale;        // per-flex max BVH staleness scratch                               (nfd)
+  mjtNum* rmax;          // per-flex max vertex radius scratch                               (nfd)
+  mjtNum* fbox;          // per-flex dynamic vert box [c(3), h(3), marg] (<0 if none)      (7*nfd)
+  mjcCandSurf* surf;     // per-flex surface tables                                          (nfd)
+} mjcCandTopo;
+
+// initialize per-step broad-phase topology on the caller's mjData stack frame
+MJAPI void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv,
+                            const int* fidx, const int* pjnv, const int* flist, const int* fxadr,
+                            int nfd);
+
+// mjc_candidates reusing a per-step mjcCandTopo (caller's stack frame stays active across calls)
+MJAPI int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* gv,
+                             const mjtNum* ge, const int* gvgeom, const int* gegeom, int ngv,
+                             int nge, const mjtNum* radii, mjtNum thresh, mjtNum threshGeom,
+                             const mjtNum* dfrom, const mjtNum* dto, mjtNum ghat, int nfv, int npt,
+                             const int* fidx, const int* pjnv, const int* flist, const int* fxadr,
+                             int nfd, const int* pt2flex, mjcCandTopo* topo, mjcFlexPair** cand);
+
 MJAPI int mjc_candidates(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* gv,
                          const mjtNum* ge, const int* gvgeom, const int* gegeom, int ngv, int nge,
                          const mjtNum* radii, mjtNum thresh, mjtNum threshGeom,

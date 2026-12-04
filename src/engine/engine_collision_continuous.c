@@ -513,12 +513,11 @@ mjtNum mjc_pairBand(const mjcFlexPair* pair, const mjtNum* radii, mjtNum band) {
 }
 
 
-// per-pair narrowing of the detection band between two flex radii: thinner positive radius capped
-// by band (ignoring zero when the other flex has positive radius)
-static inline mjtNum pairMinBand(mjtNum r1, mjtNum r2, mjtNum band) {
-  if (r1 > 0 && r2 > 0) return mju_min(band, mju_min(r1, r2));
-  if (r1 > 0 || r2 > 0) return mju_min(band, r1 > 0 ? r1 : r2);
-  return 0;
+// conservative upper bound on pairBand4 for a query feature with positive-or-zero max radius r
+// against a flex whose max vertex radius is rmax_other (matches mjc_pairBand's zero-ignoring rule)
+static inline mjtNum pairBandUpper(mjtNum r, mjtNum rmax_other, mjtNum band) {
+  mjtNum rb = r > 0 ? r : rmax_other;
+  return rb > 0 ? mju_min(band, rb) : 0;
 }
 
 
@@ -754,34 +753,52 @@ static void sinkPush(candSink* s, const mjcFlexPair* con) {
 // pushes of one type are adjacent, so *base + *nc indexes them as an array. Once the arena is full
 // sink->full is set and nothing more is pushed. (A threaded broad phase pushes into per-task block
 // lists instead, see candSink.)
+// inline pair detection band for a 4-vertex flex-flex pair (matches mjc_pairBand exactly)
+static inline mjtNum pairBand4(const int idx[4], const mjtNum* radii, mjtNum band) {
+  mjtNum r0 = radii[idx[0]], r1 = radii[idx[1]], r2 = radii[idx[2]], r3 = radii[idx[3]];
+  if (r0 == r1 && r1 == r2 && r2 == r3) {
+    return r0 < band ? r0 : band;
+  }
+  int has_pos = (r0 > 0) | (r1 > 0) | (r2 > 0) | (r3 > 0);
+  mjtNum g = band;
+  if ((!has_pos || r0 > 0) && r0 < g) g = r0;
+  if ((!has_pos || r1 > 0) && r1 < g) g = r1;
+  if ((!has_pos || r2 > 0) && r2 < g) g = r2;
+  if ((!has_pos || r3 > 0) && r3 < g) g = r3;
+  return g;
+}
+
+
 static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mjtNum* x,
                     const mjtNum* gv, const mjtNum* ge, const mjtNum* radii, mjtNum thresh,
                     const mjtNum* dfrom, const mjtNum* dto, mjtNum ghat, candSink* sink) {
   if (sink->full) return;
+  mjtNum bo = bandOffset(&con, radii);
+
   // flex-flex pre-test: the distance between the two features' bounding boxes bounds their
   // (midsurface) gap from below, so a pair whose boxes are beyond the detection threshold below
   // fails it in any case. The margin keeps the test clear of the exact distance's round-off
   if (con.type <= mjcFLEX_EDGE_EDGE) {
     int n1 = con.type == mjcFLEX_EDGE_EDGE ? 2 : 1;
-    mjtNum lim = bandOffset(&con, radii) + thresh;
-    lim += 1e-9 * (lim > 0 ? lim : -lim) + 1e-12;
     mjtNum dist2 = 0;
     for (int c=0; c < 3; c++) {
       mjtNum lo1 = x[3 * con.idx[0] + c], hi1 = lo1;
-      for (int q=1; q < n1; q++) {
-        mjtNum v = x[3 * con.idx[q] + c];
+      if (n1 == 2) {
+        mjtNum v = x[3 * con.idx[1] + c];
         if (v < lo1) lo1 = v;
-        if (v > hi1) hi1 = v;
+        else if (v > hi1) hi1 = v;
       }
       mjtNum lo2 = x[3 * con.idx[n1] + c], hi2 = lo2;
       for (int q=n1+1; q < 4; q++) {
         mjtNum v = x[3 * con.idx[q] + c];
         if (v < lo2) lo2 = v;
-        if (v > hi2) hi2 = v;
+        else if (v > hi2) hi2 = v;
       }
       mjtNum gap = lo2 - hi1 > lo1 - hi2 ? lo2 - hi1 : lo1 - hi2;
       if (gap > 0) dist2 += gap * gap;
     }
+    mjtNum lim = bo + thresh;
+    lim += 1e-9 * mju_abs(lim) + 1e-12;
     if (lim > 0 && dist2 > lim * lim) return;
   }
   mjtNum n[3], cw[4];
@@ -791,7 +808,6 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
   // the pre-midsurface convention; add that back HERE (and only here) so the broad-phase reaches
   // exactly as far as it used to. This offset belongs to the band, NOT to the rest target
   // -- the rest target (mjc_standoff(mjc_pairBand)) is unchanged and must stay that way.
-  mjtNum bo = bandOffset(&con, radii);
   if (g >= bo + thresh) return;
 
   // KEEP penetrating geom pairs (g < 0): the normal is still defined there and the solver's
@@ -815,15 +831,19 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
   for (int q=0; q < nvv; q++)
     for (int c=0; c < 3; c++) dv[q][c] = dto[3 * vv[q] + c] - dfrom[3 * vv[q] + c];
   int i0 = n1 ? 0 : 4, i1 = n1 ? n1 : 5, j0 = nvv > n1 ? n1 : 4, j1 = nvv > n1 ? nvv : 5;
-  mjtNum bound = 0;
+  mjtNum bound2 = 0;
   for (int i=i0; i < i1; i++)
     for (int j=j0; j < j1; j++) {
-      mjtNum dd[3];
-      mju_sub3(dd, dv[i], dv[j]);
-      mjtNum l = mju_sqrt(mju_dot3(dd, dd));
-      if (l > bound) bound = l;
+      mjtNum d0 = dv[i][0] - dv[j][0];
+      mjtNum d1 = dv[i][1] - dv[j][1];
+      mjtNum d2 = dv[i][2] - dv[j][2];
+      mjtNum l2 = d0 * d0 + d1 * d1 + d2 * d2;
+      if (l2 > bound2) bound2 = l2;
     }
-  if (g < bo + mjc_pairBand(&con, radii, ghat) + bound) {
+  mjtNum bound = bound2 > 0 ? mju_sqrt(bound2) : 0;
+  mjtNum pb = con.type <= mjcFLEX_EDGE_EDGE ? pairBand4(con.idx, radii, ghat)
+                                            : mjc_pairBand(&con, radii, ghat);
+  if (g < bo + pb + bound) {
     sinkPush(sink, &con);
   }
 }
@@ -839,24 +859,40 @@ static int bvhBox(const mjModel* m, const mjData* d, int f, const mjtNum* c, con
                   int* stack, int* out, int maxout) {
   int bvhadr = m->flex_bvhadr[f];
   if (bvhadr < 0) return 0;
+  const mjtNum* aabb = d->bvh_aabb_dyn + 6 * (bvhadr - m->nbvhstatic);
+  mjtNum cx = c[0], cy = c[1], cz = c[2];
+  mjtNum hx = h[0], hy = h[1], hz = h[2];
+  if (mju_abs(aabb[0] - cx) > aabb[3] + hx ||
+      mju_abs(aabb[1] - cy) > aabb[4] + hy ||
+      mju_abs(aabb[2] - cz) > aabb[5] + hz) {
+    return 0;
+  }
   const int* child = m->bvh_child + 2 * bvhadr;
   const int* nodeid = m->bvh_nodeid + bvhadr;
-  const mjtNum* aabb = d->bvh_aabb_dyn + 6 * (bvhadr - m->nbvhstatic);
   int ns = 0, nout = 0;
   stack[ns++] = 0;
   while (ns) {
     int node = stack[--ns];
-    const mjtNum* na = aabb + 6 * node;  // [center(3), halfsize(3)]
-    if (mju_abs(na[0] - c[0]) > na[3] + h[0] || mju_abs(na[1] - c[1]) > na[4] + h[1] ||
-        mju_abs(na[2] - c[2]) > na[5] + h[2])
-      continue;  // box-box separation -> prune
     int c0 = child[2 * node], c1 = child[2 * node + 1];
     if (c0 < 0 && c1 < 0) {
       if (nout < maxout) out[nout++] = nodeid[node];
-    }  // leaf -> element id
-    else {
-      if (c0 >= 0) stack[ns++] = c0;
-      if (c1 >= 0) stack[ns++] = c1;
+    } else {
+      if (c0 >= 0) {
+        const mjtNum* na = aabb + 6 * c0;
+        if (mju_abs(na[0] - cx) <= na[3] + hx &&
+            mju_abs(na[1] - cy) <= na[4] + hy &&
+            mju_abs(na[2] - cz) <= na[5] + hz) {
+          stack[ns++] = c0;
+        }
+      }
+      if (c1 >= 0) {
+        const mjtNum* na = aabb + 6 * c1;
+        if (mju_abs(na[0] - cx) <= na[3] + hx &&
+            mju_abs(na[1] - cy) <= na[4] + hy &&
+            mju_abs(na[2] - cz) <= na[5] + hz) {
+          stack[ns++] = c1;
+        }
+      }
     }
   }
   return nout;
@@ -927,27 +963,20 @@ static inline int vertCellShared(const int* lo, const int* hi, int u, int v) {
 }
 
 
-// per-flex surface topology for broad-phase BVH queries: for dim 1 and dim 2 the pointers alias
-// m->flex_elem/edge/elemedge directly; for dim 3 they reference stack-built boundary shell tables
-// mapping each boundary tetrahedron to its 0..4 shell triangles and deduplicated surface edges
-typedef struct {
-  int is_dim3;                    // 1 if dim-3 shell tables below are populated
-  int ned;                        // edges per surface element (3 for dim >= 2, 1 for dim 1)
-  int edgenum;                    // number of surface edges
-  const int* tri;                 // surface triangles (3 ints each; flex_elem or flex_shell)
-  const int* edge;                // surface edges (2 ints each; flex_edge or stack sedge)
-  const int* triedge;             // surface edge ids per element/tri (flex_elemedge or striedge)
-  const int* tet_tri;             // dim-3 only: up to 4 shell tri ids per tet (4 * elemnum)
-  const unsigned char* tet_cnt;   // dim-3 only: shell tri count per tet (0..4, elemnum)
-} candSurf;
+// pack three sorted vertex indices into a 64-bit hash key (exact for nv < 2^21)
+static inline uint64_t packFaceKey(int a, int b, int c) {
+  return ((uint64_t)a << 42) | ((uint64_t)b << 21) | (uint64_t)c;
+}
 
 
 // build dim-3 boundary surface tables on the caller's mjData stack frame: maps each boundary
 // tetrahedron (elemlayer == 0) to its 0..4 shell triangles in m->flex_shell and deduplicates the
 // boundary edges of those shell triangles. Temporary hash tables live in an inner stack frame.
-static void buildDim3Surf(const mjModel* m, mjData* d, int fk, candSurf* out) {
+static void buildDim3Surf(const mjModel* m, mjData* d, int fk, const char* is_surf_local,
+                          mjcCandSurf* out) {
   int ne = m->flex_elemnum[fk];
   int ns = m->flex_shellnum[fk];
+  int nv = m->flex_vertnum[fk];
   const int* el = m->flex_elem + m->flex_elemdataadr[fk];
   const int* layer = m->flex_elemlayer + m->flex_elemadr[fk];
   const int* shell = m->flex_shell + m->flex_shelldataadr[fk];
@@ -960,35 +989,63 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, candSurf* out) {
 
   mj_markStack(d);
   // 1) hash all shell faces by their sorted vertex triple -> 1-based shell triangle index
-  int fcap = 8;
-  while (fcap < 2 * ns + 8) fcap <<= 1;
+  int fbits = 3;
+  while ((1 << fbits) < 2 * ns + 8) fbits++;
+  int fcap = 1 << fbits;
+  int fshift = 64 - fbits;
   uint64_t fmask = (uint64_t)(fcap - 1);
+  int packed = (nv < (1 << 21));
   int* ftab = mjSTACKALLOC(d, fcap, int);
+  uint64_t* fkey = mjSTACKALLOC(d, fcap, uint64_t);
   for (int i=0; i < fcap; i++) ftab[i] = 0;
   for (int s=0; s < ns; s++) {
     int a = shell[3 * s], b = shell[3 * s + 1], c = shell[3 * s + 2];
     sort3i(&a, &b, &c);
-    uint64_t h = (((uint64_t)a * 1000003ull + (uint64_t)b) * 1000003ull + (uint64_t)c) & fmask;
+    uint64_t key = packed ? packFaceKey(a, b, c)
+                          : (((uint64_t)a * 1000003ull + (uint64_t)b) * 1000003ull + (uint64_t)c);
+    uint64_t h = (key * 11400714819323198485ull) >> fshift;
     while (ftab[h] != 0) h = (h + 1) & fmask;
     ftab[h] = s + 1;
+    fkey[h] = key;
   }
 
-  // 2) match each boundary tet's 4 faces against ftab
+  // 2) match each boundary tet's faces against ftab; skip interior vertices via is_surf_local
   static const int kTetFace[4][3] = {{0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
   for (int e=0; e < ne; e++) {
     if (layer[e] != 0) continue;
     const int* tev = el + 4 * e;
-    for (int f=0; f < 4; f++) {
+    int f_lo = 0, f_hi = 4;
+    if (is_surf_local) {
+      int s0 = is_surf_local[tev[0]], s1 = is_surf_local[tev[1]];
+      int s2 = is_surf_local[tev[2]], s3 = is_surf_local[tev[3]];
+      int nsv = s0 + s1 + s2 + s3;
+      if (nsv < 3) continue;
+      if (nsv == 3) {
+        // only the single face opposite the lone interior vertex can be a shell face
+        int f_only = !s3 ? 0 : (!s2 ? 1 : (!s1 ? 2 : 3));
+        f_lo = f_only;
+        f_hi = f_only + 1;
+      }
+    }
+    for (int f=f_lo; f < f_hi; f++) {
       int a = tev[kTetFace[f][0]], b = tev[kTetFace[f][1]], c = tev[kTetFace[f][2]];
       sort3i(&a, &b, &c);
-      uint64_t h = (((uint64_t)a * 1000003ull + (uint64_t)b) * 1000003ull + (uint64_t)c) & fmask;
+      uint64_t key = packed ? packFaceKey(a, b, c)
+                            : (((uint64_t)a * 1000003ull + (uint64_t)b) * 1000003ull + (uint64_t)c);
+      uint64_t h = (key * 11400714819323198485ull) >> fshift;
       while (ftab[h] != 0) {
-        int s = ftab[h] - 1;
-        int sa = shell[3 * s], sb = shell[3 * s + 1], sc = shell[3 * s + 2];
-        sort3i(&sa, &sb, &sc);
-        if (sa == a && sb == b && sc == c) {
-          tet_tri[4 * e + tet_cnt[e]++] = s;
-          break;
+        if (fkey[h] == key) {
+          int s = ftab[h] - 1;
+          if (packed) {
+            tet_tri[4 * e + tet_cnt[e]++] = s;
+            break;
+          }
+          int sa = shell[3 * s], sb = shell[3 * s + 1], sc = shell[3 * s + 2];
+          sort3i(&sa, &sb, &sc);
+          if (sa == a && sb == b && sc == c) {
+            tet_tri[4 * e + tet_cnt[e]++] = s;
+            break;
+          }
         }
         h = (h + 1) & fmask;
       }
@@ -996,10 +1053,13 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, candSurf* out) {
   }
 
   // 3) deduplicate boundary shell edges
-  int ecap = 8;
-  while (ecap < 6 * ns + 8) ecap <<= 1;
+  int ebits = 3;
+  while ((1 << ebits) < 6 * ns + 8) ebits++;
+  int ecap = 1 << ebits;
+  int eshift = 64 - ebits;
   uint64_t emask = (uint64_t)(ecap - 1);
   int* etab = mjSTACKALLOC(d, ecap, int);
+  uint64_t* ekey = mjSTACKALLOC(d, ecap, uint64_t);
   for (int i=0; i < ecap; i++) etab[i] = 0;
   int nse = 0;
   for (int s=0; s < ns; s++) {
@@ -1007,12 +1067,12 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, candSurf* out) {
     for (int j=0; j < 3; j++) {
       int u = sv[j], v = sv[(j + 1) % 3];
       if (u > v) { int t = u; u = v; v = t; }
-      uint64_t h = ((uint64_t)u * 1000003ull + (uint64_t)v) & emask;
+      uint64_t key = ((uint64_t)u << 32) | (uint64_t)v;
+      uint64_t h = (key * 11400714819323198485ull) >> eshift;
       int eid = -1;
       while (etab[h] != 0) {
-        int cand_e = etab[h] - 1;
-        if (sedge[2 * cand_e] == u && sedge[2 * cand_e + 1] == v) {
-          eid = cand_e;
+        if (ekey[h] == key) {
+          eid = etab[h] - 1;
           break;
         }
         h = (h + 1) & emask;
@@ -1022,6 +1082,7 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, candSurf* out) {
         sedge[2 * eid] = u;
         sedge[2 * eid + 1] = v;
         etab[h] = eid + 1;
+        ekey[h] = key;
       }
       striedge[3 * s + j] = eid;
     }
@@ -1029,6 +1090,7 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, candSurf* out) {
   mj_freeStack(d);
 
   out->is_dim3 = 1;
+  out->built = 1;
   out->ned = 3;
   out->edgenum = nse;
   out->tri = shell;
@@ -1036,6 +1098,151 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, candSurf* out) {
   out->triedge = striedge;
   out->tet_tri = tet_tri;
   out->tet_cnt = tet_cnt;
+}
+
+
+// initialize per-step broad-phase topology on the caller's mjData stack frame
+void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, const int* fidx,
+                      const int* pjnv, const int* flist, const int* fxadr, int nfd) {
+  topo->nfd = nfd;
+  topo->nfv = nfv;
+  topo->maxbvh = 1;
+  topo->maxel = 1;
+  topo->maxen = 1;
+
+  int nfd1 = nfd > 0 ? nfd : 1;
+  int nfv1 = nfv > 0 ? nfv : 1;
+  topo->dl = mjSTACKALLOC(d, nfv1, mjtNum);
+  topo->fsweep = mjSTACKALLOC(d, nfd1, mjtNum);
+  topo->fstale = mjSTACKALLOC(d, nfd1, mjtNum);
+  topo->rmax = mjSTACKALLOC(d, nfd1, mjtNum);
+  topo->fbox = mjSTACKALLOC(d, 7 * nfd1, mjtNum);
+  topo->fdyn = mjSTACKALLOC(d, nfd1, char);
+  topo->geom_live = mjSTACKALLOC(d, nfd1, char);
+  topo->fok = mjSTACKALLOC(d, nfd > 0 ? nfd * nfd : 1, char);
+  topo->fok_live = mjSTACKALLOC(d, nfd > 0 ? nfd * nfd : 1, char);
+  topo->surf = mjSTACKALLOC(d, nfd1, mjcCandSurf);
+
+  int has_dim3 = 0;
+  for (int k=0; k < nfd; k++) {
+    int fk = flist[k], off_k = fxadr[k], nv_k = m->flex_vertnum[fk];
+    if (m->flex_dim[fk] == 3) has_dim3 = 1;
+    char dyn = 0;
+    for (int lv=0; lv < nv_k; lv++) {
+      int v = off_k + lv;
+      if (fidx[v] >= 0 || (pjnv && pjnv[v] > 0)) {
+        dyn = 1;
+        break;
+      }
+    }
+    topo->fdyn[k] = dyn;
+    topo->geom_live[k] = 0;
+
+    if (m->flex_bvhnum[fk] > topo->maxbvh) topo->maxbvh = m->flex_bvhnum[fk];
+    if (m->flex_elemnum[fk] > topo->maxel) topo->maxel = m->flex_elemnum[fk];
+
+    mjcCandSurf* sk = &topo->surf[k];
+    if (m->flex_dim[fk] == 3) {
+      sk->is_dim3 = 1;
+      sk->built = 0;
+      sk->ned = 3;
+      sk->edgenum = 0;
+      sk->tri = NULL;
+      sk->edge = NULL;
+      sk->triedge = NULL;
+      sk->tet_tri = NULL;
+      sk->tet_cnt = NULL;
+    } else {
+      sk->is_dim3 = 0;
+      sk->built = 1;
+      sk->ned = (m->flex_dim[fk] == 2) ? 3 : 1;
+      sk->edgenum = m->flex_edgenum[fk];
+      sk->tri = m->flex_elem + m->flex_elemdataadr[fk];
+      sk->edge = m->flex_edge + 2 * m->flex_edgeadr[fk];
+      sk->triedge = m->flex_elemedge + m->flex_elemedgeadr[fk];
+      sk->tet_tri = NULL;
+      sk->tet_cnt = NULL;
+      if (sk->edgenum > topo->maxen) topo->maxen = sk->edgenum;
+    }
+  }
+
+  // surface-vertex mask (dim-3 flexes collide via their boundary shell only)
+  topo->is_surf = NULL;
+  if (has_dim3 && nfv > 0) {
+    char* is_surf = mjSTACKALLOC(d, nfv, char);
+    for (int k=0; k < nfd; k++) {
+      int fk = flist[k], off_k = fxadr[k], nv_k = m->flex_vertnum[fk];
+      if (m->flex_dim[fk] != 3) {
+        for (int lv=0; lv < nv_k; lv++) is_surf[off_k + lv] = 1;
+      } else {
+        for (int lv=0; lv < nv_k; lv++) is_surf[off_k + lv] = 0;
+        int ns = m->flex_shellnum[fk];
+        const int* shell = m->flex_shell + m->flex_shelldataadr[fk];
+        for (int s=0; s < ns; s++) {
+          is_surf[off_k + shell[3 * s]] = 1;
+          is_surf[off_k + shell[3 * s + 1]] = 1;
+          is_surf[off_k + shell[3 * s + 2]] = 1;
+        }
+      }
+    }
+    topo->is_surf = is_surf;
+  }
+
+  // static flex-pair filter fok[k*nfd+kj]: masks, selfcollide, <=2-cell interpolated self skip,
+  // and static-vs-static skip (pairs with zero dynamic vertices carry no DOFs and zero motion)
+  int has_interp_self = 0;
+  for (int k=0; k < nfd; k++) {
+    for (int kj=0; kj < nfd; kj++) {
+      int fk = flist[k], fj = flist[kj];
+      int ok = (topo->fdyn[k] || topo->fdyn[kj]) &&
+               !maskFiltered(m->flex_contype[fk], m->flex_conaffinity[fk], m->flex_contype[fj],
+                             m->flex_conaffinity[fj]);
+      if (kj == k) {
+        ok = ok && (m->flex_selfcollide[fk] != mjFLEXSELF_NONE);
+        if (ok && m->flex_interp[fk]) {
+          const int* cn = m->flex_cellnum + 3 * fk;
+          if (cn[0] <= 2 && cn[1] <= 2 && cn[2] <= 2) {
+            ok = 0;
+          } else {
+            has_interp_self = 1;
+          }
+        }
+      }
+      topo->fok[k * nfd + kj] = ok;
+    }
+  }
+
+  // per-point cell ranges for self-colliding interpolated flexes with >= 3 cells on some axis
+  topo->vcell_lo = NULL;
+  topo->vcell_hi = NULL;
+  if (has_interp_self && nfv > 0) {
+    topo->vcell_lo = mjSTACKALLOC(d, 3 * nfv, int);
+    topo->vcell_hi = mjSTACKALLOC(d, 3 * nfv, int);
+    for (int k=0; k < nfd; k++) {
+      int fk = flist[k];
+      if (!m->flex_interp[fk] || !topo->fok[k * nfd + k]) continue;
+      int off_k = fxadr[k], nv_k = m->flex_vertnum[fk];
+      for (int lv=0; lv < nv_k; lv++) {
+        mjc_vertCellRange(m, fk, lv, topo->vcell_lo + 3 * (off_k + lv),
+                          topo->vcell_hi + 3 * (off_k + lv));
+      }
+    }
+  }
+
+  // body of each point (-1 for interpolated flexes, whose vertices have no body)
+  int npt_all = 0;
+  for (int k=0; k < nfd; k++) {
+    int top = fxadr[k] + m->flex_vertnum[flist[k]];
+    if (top > npt_all) npt_all = top;
+  }
+  topo->ptbody = mjSTACKALLOC(d, npt_all > 0 ? npt_all : 1, int);
+  for (int k=0; k < nfd; k++) {
+    int fk = flist[k];
+    int interp = (m->flex_interp[fk] != 0);
+    for (int lv=0; lv < m->flex_vertnum[fk]; lv++) {
+      topo->ptbody[fxadr[k] + lv] = interp ? -1 : m->flex_vertbodyid[m->flex_vertadr[fk] + lv];
+    }
+  }
 }
 
 
@@ -1061,15 +1268,19 @@ typedef struct {
   const int* fxadr;
   int nfd;
   const int* pt2flex;
-  const mjtNum* dl;      // per point travel                                         (nfv)
-  const mjtNum* fsweep;  // per flex largest travel                                  (nfd)
-  const mjtNum* fstale;  // per flex largest distance from the BVH's configuration   (nfd)
-  const int* fok;        // flex-pair filter                                         (nfd*nfd)
-  const int* ptbody;     // body of each point                                       (npt_all)
-  const candSurf* surf;  // per-flex surface topology                                (nfd)
-  const char* is_surf;   // 1 if point lies on a surface (NULL when no dim-3 flex)   (nfv)
-  const int* vcell_lo;   // per-point cell range lo (NULL when no interp self-col)   (3*nfv)
-  const int* vcell_hi;   // per-point cell range hi (NULL when no interp self-col)   (3*nfv)
+  const mjtNum* dl;        // per point travel                                       (nfv)
+  const mjtNum* fsweep;    // per flex largest travel                                (nfd)
+  const mjtNum* fstale;    // per flex largest distance from the BVH's configuration (nfd)
+  const mjtNum* rmax;      // per flex max vertex radius                             (nfd)
+  const mjtNum* fbox;      // per flex dynamic vert box [c(3), h(3), marg]           (7*nfd)
+  const char* fdyn;        // 1 if flex k has any dynamic vertex                     (nfd)
+  const char* geom_live;   // 1 if flex k overlaps any static geom corner/edge       (nfd)
+  const char* fok;         // active flex-pair filter (after root-AABB cull)         (nfd*nfd)
+  const int* ptbody;       // body of each point                                     (npt_all)
+  const mjcCandSurf* surf; // per-flex surface topology & ownership masks            (nfd)
+  const char* is_surf;     // 1 if point lies on a surface (NULL when no dim-3 flex) (nfv)
+  const int* vcell_lo;     // per-point cell range lo (NULL when no interp self-col) (3*nfv)
+  const int* vcell_hi;     // per-point cell range hi (NULL when no interp self-col) (3*nfv)
   // the points that meet the static geoms: their bounding box and largest margin (padded), so a
   // geom whose box misses the padded point box has no candidate; npg: number of such points
   mjtNum pglo[3], pghi[3], pgmarg;
@@ -1084,19 +1295,27 @@ typedef struct {
   int qid;
 } candScratch;
 
-// work units of the broad phase, in the serial order: the point-vs-static-geom tests over geoms
-// [lo, hi), then per queried flex k its geom corners, geom edges, vertices and, per flex kj <= k,
-// the edges of flex kj, each over the index range [lo, hi)
+// work units of the broad phase, in the serial order: point-vs-static-geom, geom corners & edges
+// against dynamic flex BVHs, per-flex-pair vertex-vs-triangle and edge-vs-edge BVH queries
 enum { candGEOMVERT = 0, candCORNER, candGEDGE, candVERT, candEDGE };
 typedef struct {
   int kind, k, kj, lo, hi;
 } candUnit;
 
 
-// test one vertex-vs-triangle candidate (dim-2 element or dim-3 shell triangle)
-static inline void candVertTri(const candCtx* cx, int k, int kv, int v, int A, int B, int C,
-                               mjtNum thv, int check_cell, candSink* sink) {
-  if (kv == k && (v == A || v == B || v == C)) return;  // the self-adjacent triangle
+// test whether two [center(3), halfsize(3)] AABBs overlap with symmetric padding pad
+static inline int aabbOverlap(const mjtNum* aa, const mjtNum* ab, mjtNum pad) {
+  return mju_abs(aa[0] - ab[0]) <= aa[3] + ab[3] + pad &&
+         mju_abs(aa[1] - ab[1]) <= aa[4] + ab[4] + pad &&
+         mju_abs(aa[2] - ab[2]) <= aa[5] + ab[5] + pad;
+}
+
+
+// test one vertex-vs-triangle candidate (dim-2 element or dim-3 shell triangle) using local
+// triangle travel (max dl of A,B,C) for tight addCand culling
+static inline void candVertTri(const candCtx* cx, int kt, int kv, int v, int A, int B, int C,
+                               mjtNum pb_v, int check_cell, candSink* sink) {
+  if (kv == kt && (v == A || v == B || v == C)) return;  // the self-adjacent triangle
   if (check_cell && (vertCellShared(cx->vcell_lo, cx->vcell_hi, v, A) ||
                      vertCellShared(cx->vcell_lo, cx->vcell_hi, v, B) ||
                      vertCellShared(cx->vcell_lo, cx->vcell_hi, v, C))) {
@@ -1105,16 +1324,22 @@ static inline void candVertTri(const candCtx* cx, int k, int kv, int v, int A, i
   if (sameBody(cx->ptbody, v, A) || sameBody(cx->ptbody, v, B) || sameBody(cx->ptbody, v, C)) {
     return;  // vertex rides on the body of a triangle vertex
   }
+  const mjtNum* dl = cx->dl;
+  mjtNum dlt = dl[A];
+  if (dl[B] > dlt) dlt = dl[B];
+  if (dl[C] > dlt) dlt = dl[C];
+  mjtNum thv = pb_v + dl[v] + dlt;
+  thv += 1e-9 * mju_abs(thv) + 1e-12;
   mjcFlexPair con = {mjcFLEX_VERT_TRI, {v, A, B, C}, -1};
   addCand(con, cx->m, cx->d, cx->x, cx->gv, cx->ge, cx->radii, thv, cx->dfrom, cx->dto, cx->ghat,
           sink);
 }
 
 
-// test one flex-edge vs flex-edge candidate after BVH lookup
+// test one flex-edge vs flex-edge candidate after BVH lookup, using local edge travel
 static inline void candEdgePair(const candCtx* cx, int self, int e1, int a1, int b1, int off_k,
-                                const int* edge_k, int e2, mjtNum the, int check_cell, int qid,
-                                int* stampG, candSink* sink) {
+                                const int* edge_k, int e2, mjtNum pb_e1, mjtNum d1, int check_cell,
+                                int qid, int* stampG, candSink* sink) {
   if (self && e2 <= e1) return;  // canonical within a flex
   if (stampG[e2] == qid) return;
   stampG[e2] = qid;
@@ -1130,6 +1355,9 @@ static inline void candEdgePair(const candCtx* cx, int self, int e1, int a1, int
       sameBody(cx->ptbody, b1, a2) || sameBody(cx->ptbody, b1, b2)) {
     return;  // endpoints ride on one body
   }
+  mjtNum d2 = cx->dl[a2] > cx->dl[b2] ? cx->dl[a2] : cx->dl[b2];
+  mjtNum the = pb_e1 + d1 + d2;
+  the += 1e-9 * mju_abs(the) + 1e-12;
   mjcFlexPair con = {mjcFLEX_EDGE_EDGE, {a1, b1, a2, b2}, -1};
   addCand(con, cx->m, cx->d, cx->x, cx->gv, cx->ge, cx->radii, the, cx->dfrom, cx->dto, cx->ghat,
           sink);
@@ -1151,65 +1379,95 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   int nfd = cx->nfd;
 
   if (u->kind == candGEOMVERT) {
+    if (!cx->npg) return;
     for (int gi=u->lo; gi < u->hi; gi++) {  // free point (flex vert) vs STATIC geom
       if (m->geom_contype[gi] == 0 && m->geom_conaffinity[gi] == 0) continue;  // non-colliding
-      if (!mjc_GeomSupported(m->geom_type[gi])) continue;  // its native rows are kept instead
+      int gtype = m->geom_type[gi];
+      if (!mjc_GeomSupported(gtype)) continue;  // its native rows are kept instead
       if (m->body_weldid[m->geom_bodyid[gi]] != 0)
         continue;  // STATIC geoms ONLY: a MOVABLE rigid geom (ball/limb) is a soft type-3
                    // contact, never a frozen penetration-free obstacle
-      // geom-level cull: bound the points by the geom's true world AABB (the rotated local
-      // geom_aabb) + per-point margin, before the per-face distance. Much tighter than the
-      // bounding sphere for the elongated convex-decomposition slabs. Planes are infinite -> no
-      // cull (their distance is O(1) anyway).
-      int isplane = (m->geom_type[gi] == mjGEOM_PLANE);
-      mjtNum wc[3], wh[3];
-      if (!isplane) {
-        const mjtNum* la = m->geom_aabb + 6 * gi;
-        const mjtNum* gp = d->geom_xpos + 3 * gi;
-        const mjtNum* gR = d->geom_xmat + 9 * gi;
-        mju_mulMatVec3(wc, gR, la);
-        for (int k=0; k < 3; k++) wc[k] += gp[k];  // world AABB center
-        for (int k=0; k < 3; k++)
-          wh[k] = mju_abs(gR[3 * k]) * la[3] + mju_abs(gR[3 * k + 1]) * la[4] +
-                  mju_abs(gR[3 * k + 2]) * la[5];
-        // geom-level cull against the box of all the points: a point in the geom's box widened
-        // by its margin lies in the point box, so a geom whose box misses it has no candidate
-        int miss = 0;
-        for (int k=0; k < 3; k++) {
-          if (wc[k] - wh[k] - cx->pgmarg > cx->pghi[k] || wc[k] + wh[k] + cx->pgmarg < cx->pglo[k])
-            miss = 1;
+      const mjtNum* gp = d->geom_xpos + 3 * gi;
+      const mjtNum* gR = d->geom_xmat + 9 * gi;
+      int gct = m->geom_contype[gi], gca = m->geom_conaffinity[gi];
+
+      if (gtype == mjGEOM_PLANE) {
+        mjtNum pn[3] = {gR[2], gR[5], gR[8]};
+        mjtNum apn[3] = {mju_abs(pn[0]), mju_abs(pn[1]), mju_abs(pn[2])};
+        for (int k=0; k < nfd && !sink->full; k++) {
+          const mjtNum* fb = cx->fbox + 7 * k;
+          if (fb[6] < 0) continue;
+          int fk = cx->flist[k];
+          if (!ipcGeomSupported(m->flex_dim[fk], gtype)) continue;
+          if (maskFiltered(gct, gca, m->flex_contype[fk], m->flex_conaffinity[fk])) continue;
+          mjtNum dmin = pn[0] * (fb[0] - gp[0]) + pn[1] * (fb[1] - gp[1]) +
+                        pn[2] * (fb[2] - gp[2]) -
+                        (apn[0] * fb[3] + apn[1] * fb[4] + apn[2] * fb[5]);
+          if (dmin > fb[6]) continue;
+          int off_k = cx->fxadr[k], nv_k = m->flex_vertnum[fk];
+          for (int lv=0; lv < nv_k && !sink->full; lv++) {
+            int v = off_k + lv;
+            if (cx->fidx[v] < 0 && !(cx->pjnv && cx->pjnv[v] > 0)) continue;
+            if (cx->is_surf && !cx->is_surf[v]) continue;
+            mjtNum g = pn[0] * (x[3 * v + 0] - gp[0]) + pn[1] * (x[3 * v + 1] - gp[1]) +
+                       pn[2] * (x[3 * v + 2] - gp[2]);
+            mjtNum rv = radii[v];
+            mjtNum pb = rv < ghat ? rv : ghat;
+            if (g < rv + (cx->thresh + dl[v]) && g < rv + pb + dl[v]) {
+              mjcFlexPair con = {mjcFLEX_VERT_GEOM, {v, 0, 0, 0}, gi};
+              sinkPush(sink, &con);
+            }
+          }
         }
-        if (miss) continue;
+        continue;
       }
-      if (!cx->npg) continue;
-      for (int v=0; v < cx->nfv; v++) {  // free points and points riding a moving body
-        if (cx->fidx[v] < 0 && !(cx->pjnv && cx->pjnv[v] > 0)) continue;
-        if (cx->is_surf && !cx->is_surf[v]) continue;  // skip dim-3 interior vertices
-        int f = cx->flist[cx->pt2flex[v]];
-        if (!ipcGeomSupported(m->flex_dim[f], m->geom_type[gi])) continue;
-        if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], m->flex_contype[f],
-                         m->flex_conaffinity[f]))
-          continue;
-        mjtNum reach = cx->thresh + dl[v];  // the point's own travel: the geom is static
-        mjtNum marg = reach + radii[v];
-        if (!isplane) {  // world-AABB cull
+
+      // non-plane static geom: compute rotated world AABB once and cull against point & flex boxes
+      const mjtNum* la = m->geom_aabb + 6 * gi;
+      mjtNum wc[3], wh[3];
+      mju_mulMatVec3(wc, gR, la);
+      for (int c=0; c < 3; c++) wc[c] += gp[c];
+      for (int c=0; c < 3; c++)
+        wh[c] = mju_abs(gR[3 * c]) * la[3] + mju_abs(gR[3 * c + 1]) * la[4] +
+                mju_abs(gR[3 * c + 2]) * la[5];
+      if (wc[0] - wh[0] - cx->pgmarg > cx->pghi[0] || wc[0] + wh[0] + cx->pgmarg < cx->pglo[0] ||
+          wc[1] - wh[1] - cx->pgmarg > cx->pghi[1] || wc[1] + wh[1] + cx->pgmarg < cx->pglo[1] ||
+          wc[2] - wh[2] - cx->pgmarg > cx->pghi[2] || wc[2] + wh[2] + cx->pgmarg < cx->pglo[2]) {
+        continue;
+      }
+      mjtNum gbox[6] = {wc[0], wc[1], wc[2], wh[0], wh[1], wh[2]};
+      for (int k=0; k < nfd && !sink->full; k++) {
+        const mjtNum* fb = cx->fbox + 7 * k;
+        if (fb[6] < 0) continue;
+        int fk = cx->flist[k];
+        if (!ipcGeomSupported(m->flex_dim[fk], gtype)) continue;
+        if (maskFiltered(gct, gca, m->flex_contype[fk], m->flex_conaffinity[fk])) continue;
+        if (!aabbOverlap(fb, gbox, fb[6])) continue;
+        int off_k = cx->fxadr[k], nv_k = m->flex_vertnum[fk];
+        for (int lv=0; lv < nv_k && !sink->full; lv++) {
+          int v = off_k + lv;
+          if (cx->fidx[v] < 0 && !(cx->pjnv && cx->pjnv[v] > 0)) continue;
+          if (cx->is_surf && !cx->is_surf[v]) continue;
+          mjtNum reach = cx->thresh + dl[v];
+          mjtNum marg = reach + radii[v];
           if (mju_abs(x[3 * v] - wc[0]) > wh[0] + marg ||
               mju_abs(x[3 * v + 1] - wc[1]) > wh[1] + marg ||
-              mju_abs(x[3 * v + 2] - wc[2]) > wh[2] + marg)
+              mju_abs(x[3 * v + 2] - wc[2]) > wh[2] + marg) {
             continue;
+          }
+          mjcFlexPair con = {mjcFLEX_VERT_GEOM, {v, 0, 0, 0}, gi};
+          addCand(con, m, d, x, gv, ge, radii, reach, dfrom, dto, ghat, sink);
         }
-        mjcFlexPair con = {mjcFLEX_VERT_GEOM, {v, 0, 0, 0}, gi};
-        addCand(con, m, d, x, gv, ge, radii, reach, dfrom, dto, ghat, sink);
       }
     }
     return;
   }
 
-  // query flex fk's element BVH
+  // query flex fk's element BVH (candCORNER, candGEDGE, candVERT, candEDGE)
   int k = u->k;
   int fk = cx->flist[k];
   int dim_k = m->flex_dim[fk];
-  const candSurf* sk = &cx->surf[k];
+  const mjcCandSurf* sk = &cx->surf[k];
   int ned_k = sk->ned;
   int ne_k = m->flex_elemnum[fk], off_k = cx->fxadr[k];
   const int* tri_k = sk->tri;
@@ -1222,14 +1480,9 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   int* outel = w->outel;
   int* stampG = w->stampG;
 
-  // (rigid sphere-vs-flex-triangle hard contact removed in increment A -- see note above.)
-  // geom-corner vs flex triangle (dim >= 2, type 3) or sphere-center vs 1D flex edge (dim 1, type
-  // 5; box/mesh corners and capsule endpoints are already covered by their edges in candGEDGE).
-  // Geom is static (one-sided) -> tighter threshGeom. Only the flex side moves: its reach grows by
-  // the flex's travel, and its BVH query by the staleness of the tree as well.
-  // A feature carries its geom (con.g) for the masks and for the radius a sphere centre or
-  // capsule axis stands inside the surface, which widens its query box.
-  mjtNum reachG = cx->threshGeom + fsweep_k, boxG = reachG + rk + fstale_k;
+  mjtNum rmax_k = cx->rmax[k];
+  mjtNum dr_k = rmax_k > rk ? rmax_k - rk : 0;
+  mjtNum reachG = cx->threshGeom + fsweep_k, boxG = reachG + rk + fstale_k + dr_k;
   if (u->kind == candCORNER) {
     for (int c=u->lo; c < u->hi; c++) {
       int gi = cx->gvgeom[c];
@@ -1268,7 +1521,6 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     return;
   }
 
-  // geom-edge vs flex edge (type 4); dedup the shared triangle edges per query via stampG.
   if (u->kind == candGEDGE) {
     for (int c=u->lo; c < u->hi; c++) {
       int gi = cx->gegeom[c];
@@ -1314,21 +1566,21 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     return;
   }
 
-  // flex vertex vs flex triangle (type 0): self (same flex) + inter-flex, both under fok.
-  // Asymmetric (vert vs tri), so all surface verts query every dim >= 2 flex's BVH -- both
-  // directions are distinct contacts.
+  // flex vertex (of flex kj) vs flex triangle (of flex k): self + inter-flex, both under fok.
+  // Query box uses 1*pairBandUpper (matching addCand's exact acceptance band); bvhBox culls against
+  // the target flex's root AABB on entry.
   if (u->kind == candVERT) {
     if (dim_k < 2) return;
-    int interp_self = (cx->vcell_lo != NULL && m->flex_interp[fk] != 0);
-    for (int v=u->lo; v < u->hi; v++) {
+    int kv = u->kj;
+    int check_cell = (kv == k && cx->vcell_lo != NULL && m->flex_interp[fk] != 0);
+    int off_v = cx->fxadr[kv];
+    for (int lv=u->lo; lv < u->hi; lv++) {
+      int v = off_v + lv;
       if (cx->is_surf && !cx->is_surf[v]) continue;  // skip dim-3 interior vertices
-      int kv = cx->pt2flex[v];
-      if (!cx->fok[k * nfd + kv]) continue;  // filtered flex pair
-      int check_cell = (kv == k && interp_self);
-      // per-pair band: the thinner positive flex sets it, capped by the global band; the reach
-      // adds the travel of both sides, the BVH query the tree's staleness as well
-      mjtNum thv = 3.0 * pairMinBand(radii[v], rk, ghat) + dl[v] + fsweep_k;
-      mjtNum bv = thv + radii[v] + fstale_k;
+      mjtNum rv = radii[v];
+      mjtNum pb = pairBandUpper(rv, rmax_k, ghat);
+      mjtNum bv = pb + dl[v] + fsweep_k + rv + fstale_k + dr_k;
+      bv += 1e-9 * mju_abs(bv) + 1e-12;
       mjtNum qh[3] = {bv, bv, bv};
       int n = bvhBox(m, d, fk, &x[3 * v], qh, stk, outel, ne_k);
       for (int i=0; i < n; i++) {
@@ -1338,35 +1590,36 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
           for (int t=0; t < tc; t++) {
             int s = sk->tet_tri[4 * e + t];
             candVertTri(cx, k, kv, v, off_k + tri_k[3 * s], off_k + tri_k[3 * s + 1],
-                        off_k + tri_k[3 * s + 2], thv, check_cell, sink);
+                        off_k + tri_k[3 * s + 2], pb, check_cell, sink);
           }
         } else {
           candVertTri(cx, k, kv, v, off_k + tri_k[3 * e], off_k + tri_k[3 * e + 1],
-                      off_k + tri_k[3 * e + 2], thv, check_cell, sink);
+                      off_k + tri_k[3 * e + 2], pb, check_cell, sink);
         }
       }
     }
     return;
   }
 
-  // flex edge vs flex edge (type 1): symmetric, so canonical -- querying flex kj <= k, and e2 >
-  // e1 within a flex. Self (kj==k) and inter-flex (kj<k) both under fok.
+  // flex edge (of flex kj) vs flex edge (of flex k): for inter-flex pairs, candUnits picks the
+  // smaller edge set as kj so fewer edges query the larger BVH; for self-contact (kj==k), e2 > e1
   int kj = u->kj;
   int self = (kj == k);
-  if (!cx->fok[k * nfd + kj]) return;  // filtered flex pair
   int check_cell = (self && cx->vcell_lo != NULL && m->flex_interp[fk] != 0);
-  const candSurf* sj = &cx->surf[kj];
+  const mjcCandSurf* sj = &cx->surf[kj];
   const int* edge_j = sj->edge;
   int off_j = cx->fxadr[kj];
   for (int e1=u->lo; e1 < u->hi; e1++) {
     int a1 = off_j + edge_j[2 * e1], b1 = off_j + edge_j[2 * e1 + 1];
-    // per-pair band plus the travel of both sides; the query adds the tree's staleness
-    mjtNum the = 3.0 * pairMinBand(radii[a1], rk, ghat) + (dl[a1] > dl[b1] ? dl[a1] : dl[b1]) +
-                 fsweep_k;
+    mjtNum r1 = radii[a1] > radii[b1] ? radii[a1] : radii[b1];
+    mjtNum pb = pairBandUpper(r1, rmax_k, ghat);
+    mjtNum d1 = dl[a1] > dl[b1] ? dl[a1] : dl[b1];
+    mjtNum pad = pb + d1 + fsweep_k + r1 + fstale_k + dr_k;
+    pad += 1e-9 * mju_abs(pad) + 1e-12;
     mjtNum qc[3], qh[3];
     for (int kk=0; kk < 3; kk++) {
       qc[kk] = 0.5 * (x[3 * a1 + kk] + x[3 * b1 + kk]);
-      qh[kk] = 0.5 * mju_abs(x[3 * a1 + kk] - x[3 * b1 + kk]) + the + radii[a1] + fstale_k;
+      qh[kk] = 0.5 * mju_abs(x[3 * a1 + kk] - x[3 * b1 + kk]) + pad;
     }
     int n = bvhBox(m, d, fk, qc, qh, stk, outel, ne_k);
     int qid = ++w->qid;
@@ -1377,13 +1630,13 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
         for (int t=0; t < tc; t++) {
           int s = sk->tet_tri[4 * e + t];
           for (int j=0; j < 3; j++) {
-            candEdgePair(cx, self, e1, a1, b1, off_k, edge_k, triedge_k[3 * s + j], the,
+            candEdgePair(cx, self, e1, a1, b1, off_k, edge_k, triedge_k[3 * s + j], pb, d1,
                          check_cell, qid, stampG, sink);
           }
         }
       } else {
         for (int j=0; j < ned_k; j++) {
-          candEdgePair(cx, self, e1, a1, b1, off_k, edge_k, triedge_k[ned_k * e + j], the,
+          candEdgePair(cx, self, e1, a1, b1, off_k, edge_k, triedge_k[ned_k * e + j], pb, d1,
                        check_cell, qid, stampG, sink);
         }
       }
@@ -1414,15 +1667,27 @@ static int candUnits(const candCtx* cx, candUnit* out, int nsplit, int minchunk)
   for (int k=0; k < cx->nfd; k++) {
     int fk = cx->flist[k];
     if (m->flex_bvhadr[fk] < 0 || m->flex_elemnum[fk] == 0) continue;
-    nu = candSegment(out, nu, candCORNER, k, 0, cx->ngv, CAND_CHUNK(cx->ngv));
-    nu = candSegment(out, nu, candGEDGE, k, 0, cx->nge, CAND_CHUNK(cx->nge));
+    if (cx->geom_live[k]) {
+      nu = candSegment(out, nu, candCORNER, k, 0, cx->ngv, CAND_CHUNK(cx->ngv));
+      nu = candSegment(out, nu, candGEDGE, k, 0, cx->nge, CAND_CHUNK(cx->nge));
+    }
     if (m->flex_dim[fk] >= 2) {
-      nu = candSegment(out, nu, candVERT, k, 0, cx->nfv, CAND_CHUNK(cx->nfv));
+      for (int kv=0; kv < cx->nfd; kv++) {
+        if (!cx->fok[k * cx->nfd + kv]) continue;
+        int nvk = m->flex_vertnum[cx->flist[kv]];
+        nu = candSegment(out, nu, candVERT, k, kv, nvk, CAND_CHUNK(nvk));
+      }
     }
     for (int kj=0; kj <= k; kj++) {
       if (!cx->fok[k * cx->nfd + kj]) continue;
-      int en = cx->surf[kj].edgenum;
-      nu = candSegment(out, nu, candEDGE, k, kj, en, CAND_CHUNK(en));
+      // for inter-flex EE, query the smaller edge set against the larger flex's BVH
+      int qt = k, qe = kj;
+      if (kj < k && cx->surf[k].edgenum < cx->surf[kj].edgenum) {
+        qt = kj;
+        qe = k;
+      }
+      int en = cx->surf[qe].edgenum;
+      nu = candSegment(out, nu, candEDGE, qt, qe, en, CAND_CHUNK(en));
     }
   }
 #undef CAND_CHUNK
@@ -1446,85 +1711,164 @@ static void candTask(const mjModel* m, mjData* unused, void* arg, int thread_id,
 }
 
 
-// build the candidate-contact list: every pair whose gap can enter the detection band along the
-// sweep dfrom -> dto. The reach of each query is the base threshold plus the travel of the points
-// involved, taken per point (|dto - dfrom|) and per queried flex (the largest travel of its points,
-// plus how far its points sit from the configuration its BVH was built at, the state's), so the
-// bounds are conservative for the sweep however far a proposal flings a vertex, without inflating
-// every query by the fastest vertex anywhere. Flex-flex and geom-feature-vs-flex pairs are found by
-// querying the flex element BVH (bvhBox). The native collision filtering applies: nothing with
-// contact (or constraints) disabled, pairs under the contype/conaffinity rule, self-contact under
-// the flex's selfcollide, and no flex-flex pair between features with points on one body.
-// When a thread pool is bound to d, the work units run in parallel into per-unit block lists on the
-// stack and are then pushed onto the arena in the serial order.
-int mjc_candidates(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* gv,
-                   const mjtNum* ge, const int* gvgeom, const int* gegeom, int ngv, int nge,
-                   const mjtNum* radii, mjtNum thresh, mjtNum threshGeom, const mjtNum* dfrom,
-                   const mjtNum* dto, mjtNum ghat, int nfv, int npt, const int* fidx,
-                   const int* pjnv, const int* flist, const int* fxadr, int nfd,
-                   const int* pt2flex, mjcFlexPair** cand) {
-  (void)npt;  // increment A: candidates are flex-only (npt==nfv); rigid bodies have no hard contact
+// build the candidate-contact list reusing a per-step mjcCandTopo on the caller's stack frame
+int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* gv,
+                       const mjtNum* ge, const int* gvgeom, const int* gegeom, int ngv, int nge,
+                       const mjtNum* radii, mjtNum thresh, mjtNum threshGeom,
+                       const mjtNum* dfrom, const mjtNum* dto, mjtNum ghat, int nfv, int npt,
+                       const int* fidx, const int* pjnv, const int* flist, const int* fxadr,
+                       int nfd, const int* pt2flex, mjcCandTopo* topo, mjcFlexPair** cand) {
+  (void)npt;
   int nc = 0, full = 0;
   *cand = NULL;
   if (mjDISABLED(mjDSBL_CONSTRAINT) || mjDISABLED(mjDSBL_CONTACT)) return 0;  // as mj_collision
-  mj_markStack(d);
-  // the sweep: travel per point, and per flex the largest travel of its points (fsweep) and the
-  // largest distance of its points from the BVH's configuration (fstale)
-  mjtNum* dl = mjSTACKALLOC(d, nfv > 0 ? nfv : 1, mjtNum);
-  mjtNum* fsweep = mjSTACKALLOC(d, nfd > 0 ? nfd : 1, mjtNum);
-  mjtNum* fstale = mjSTACKALLOC(d, nfd > 0 ? nfd : 1, mjtNum);
-  int has_dim3 = 0;
+
+  // 1) per-point sweep travel (dl), per-flex max travel (fsweep), BVH staleness (fstale) and rmax
+  mjtNum* dl = topo->dl;
+  mjtNum* fsweep = topo->fsweep;
+  mjtNum* fstale = topo->fstale;
+  mjtNum* rmax = topo->rmax;
   for (int k=0; k < nfd; k++) {
-    fsweep[k] = fstale[k] = 0;
-    if (m->flex_dim[flist[k]] == 3) has_dim3 = 1;
-  }
-  for (int v=0; v < nfv; v++) {
-    int k = pt2flex[v];
-    int vg = m->flex_vertadr[flist[k]] + v - fxadr[k];
-    mjtNum dd[3], ds[3];
-    for (int c=0; c < 3; c++) {
-      dd[c] = dto[3 * v + c] - dfrom[3 * v + c];
-      ds[c] = x[3 * v + c] - d->flexvert_xpos[3 * vg + c];
+    int fk = flist[k], off_k = fxadr[k], nv_k = m->flex_vertnum[fk], va_k = m->flex_vertadr[fk];
+    mjtNum sw2 = 0, st2 = 0, rm = 0;
+    for (int lv=0; lv < nv_k; lv++) {
+      int v = off_k + lv, vg = va_k + lv;
+      mjtNum d0 = dto[3 * v + 0] - dfrom[3 * v + 0];
+      mjtNum d1 = dto[3 * v + 1] - dfrom[3 * v + 1];
+      mjtNum d2 = dto[3 * v + 2] - dfrom[3 * v + 2];
+      mjtNum dd2 = d0 * d0 + d1 * d1 + d2 * d2;
+      mjtNum s0 = x[3 * v + 0] - d->flexvert_xpos[3 * vg + 0];
+      mjtNum s1 = x[3 * v + 1] - d->flexvert_xpos[3 * vg + 1];
+      mjtNum s2 = x[3 * v + 2] - d->flexvert_xpos[3 * vg + 2];
+      mjtNum ss2 = s0 * s0 + s1 * s1 + s2 * s2;
+      dl[v] = dd2 > 0 ? mju_sqrt(dd2) : 0;
+      if (dd2 > sw2) sw2 = dd2;
+      if (ss2 > st2) st2 = ss2;
+      if (radii[v] > rm) rm = radii[v];
     }
-    dl[v] = mju_sqrt(mju_dot3(dd, dd));
-    mjtNum stale = mju_sqrt(mju_dot3(ds, ds));
-    if (dl[v] > fsweep[k]) fsweep[k] = dl[v];
-    if (stale > fstale[k]) fstale[k] = stale;
+    fsweep[k] = sw2 > 0 ? mju_sqrt(sw2) : 0;
+    fstale[k] = st2 > 0 ? mju_sqrt(st2) : 0;
+    rmax[k] = rm;
   }
-  // surface-vertex mask (dim-3 flexes collide via their boundary shell only, skipping interior
-  // vertices); NULL when no dim-3 IPC flex is present
-  char* is_surf = NULL;
-  if (has_dim3 && nfv > 0) {
-    is_surf = mjSTACKALLOC(d, nfv, char);
-    for (int k=0; k < nfd; k++) {
-      int fk = flist[k], off_k = fxadr[k], nv_k = m->flex_vertnum[fk];
-      if (m->flex_dim[fk] != 3) {
-        for (int lv=0; lv < nv_k; lv++) is_surf[off_k + lv] = 1;
-      } else {
-        for (int lv=0; lv < nv_k; lv++) is_surf[off_k + lv] = 0;
-        int ns = m->flex_shellnum[fk];
-        const int* shell = m->flex_shell + m->flex_shelldataadr[fk];
-        for (int s=0; s < ns; s++) {
-          is_surf[off_k + shell[3 * s]] = 1;
-          is_surf[off_k + shell[3 * s + 1]] = 1;
-          is_surf[off_k + shell[3 * s + 2]] = 1;
+
+  // 2) flex-pair root-AABB cull and per-flex geom-feature overlap check (before lazy surf build)
+  int any_bvh = 0, need_stamp = 0;
+  for (int k=0; k < nfd; k++) {
+    int fk = flist[k];
+    int ba = m->flex_bvhadr[fk], ne_k = m->flex_elemnum[fk];
+    char gl = 0;
+    if (topo->fdyn[k] && ba >= 0 && ne_k > 0 && (ngv > 0 || nge > 0)) {
+      const mjtNum* ra = d->bvh_aabb_dyn + 6 * (ba - m->nbvhstatic);
+      mjtNum dr = rmax[k] > m->flex_radius[fk] ? rmax[k] - m->flex_radius[fk] : 0;
+      mjtNum boxG = threshGeom + fsweep[k] + m->flex_radius[fk] + fstale[k] + dr;
+      int ct_k = m->flex_contype[fk], ca_k = m->flex_conaffinity[fk], dim_k = m->flex_dim[fk];
+      for (int c=0; c < ngv && !gl; c++) {
+        int gi = gvgeom[c];
+        if (dim_k == 1 && m->geom_type[gi] != mjGEOM_SPHERE) continue;
+        if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
+        mjtNum bx = boxG + featRadius(m, gi);
+        if (mju_abs(ra[0] - gv[3 * c + 0]) <= ra[3] + bx &&
+            mju_abs(ra[1] - gv[3 * c + 1]) <= ra[4] + bx &&
+            mju_abs(ra[2] - gv[3 * c + 2]) <= ra[5] + bx) {
+          gl = 1;
         }
+      }
+      for (int c=0; c < nge && !gl; c++) {
+        int gi = gegeom[c];
+        if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
+        const mjtNum* p0 = &ge[6 * c];
+        const mjtNum* p1 = &ge[6 * c + 3];
+        mjtNum bx = boxG + featRadius(m, gi);
+        mjtNum qbox[6] = {
+            0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2]),
+            0.5 * mju_abs(p1[0] - p0[0]) + bx, 0.5 * mju_abs(p1[1] - p0[1]) + bx,
+            0.5 * mju_abs(p1[2] - p0[2]) + bx};
+        if (aabbOverlap(ra, qbox, 0)) gl = 1;
+      }
+    }
+    topo->geom_live[k] = gl;
+    if (gl) {
+      any_bvh = 1;
+      if (nge > 0) need_stamp = 1;
+    }
+
+    for (int kj=0; kj <= k; kj++) {
+      int ok = topo->fok[k * nfd + kj];
+      if (ok) {
+        int fj = flist[kj], bb = m->flex_bvhadr[fj];
+        if (ba < 0 || bb < 0 || ne_k == 0 || m->flex_elemnum[fj] == 0) {
+          ok = 0;
+        } else if (kj < k) {
+          const mjtNum* ra = d->bvh_aabb_dyn + 6 * (ba - m->nbvhstatic);
+          const mjtNum* rb = d->bvh_aabb_dyn + 6 * (bb - m->nbvhstatic);
+          mjtNum rk = rmax[k], rj = rmax[kj];
+          mjtNum drk = rk > m->flex_radius[fk] ? rk - m->flex_radius[fk] : 0;
+          mjtNum drj = rj > m->flex_radius[fj] ? rj - m->flex_radius[fj] : 0;
+          mjtNum pad = pairBandUpper(rk > rj ? rk : rj, 0, ghat) + fsweep[k] + fsweep[kj] +
+                       fstale[k] + fstale[kj] + drk + drj;
+          pad += 1e-9 * mju_abs(pad) + 1e-12;
+          if (!aabbOverlap(ra, rb, pad)) ok = 0;
+        }
+      }
+      topo->fok_live[k * nfd + kj] = ok;
+      topo->fok_live[kj * nfd + k] = ok;
+      if (ok) {
+        any_bvh = 1;
+        need_stamp = 1;
       }
     }
   }
-  candCtx cx = {m, d, x, gv, ge, gvgeom, gegeom, ngv, nge, radii, thresh, threshGeom, dfrom, dto,
-                ghat, nfv, fidx, pjnv, flist, fxadr, nfd, pt2flex, dl, fsweep, fstale, NULL, NULL,
-                NULL, is_surf, NULL, NULL, {0, 0, 0}, {0, 0, 0}, 0, 0};
-  for (int v=0; v < nfv; v++) {
-    if (fidx[v] < 0 && !(pjnv && pjnv[v] > 0)) continue;
-    if (is_surf && !is_surf[v]) continue;
-    mjtNum marg = thresh + dl[v] + radii[v];
-    if (!cx.npg || marg > cx.pgmarg) cx.pgmarg = marg;
-    for (int k=0; k < 3; k++) {
-      if (!cx.npg || x[3 * v + k] < cx.pglo[k]) cx.pglo[k] = x[3 * v + k];
-      if (!cx.npg || x[3 * v + k] > cx.pghi[k]) cx.pghi[k] = x[3 * v + k];
+
+  // 3) lazily build dim-3 boundary surface tables into the caller's stack frame
+  // (persists across cand0 / candN within mj_ipc, freed when the caller releases its frame)
+  for (int k=0; k < nfd; k++) {
+    if (topo->surf[k].built) continue;
+    int need = topo->geom_live[k];
+    for (int kj=0; !need && kj < nfd; kj++) {
+      if (topo->fok_live[k * nfd + kj]) need = 1;
     }
-    cx.npg++;
+    if (!need) continue;
+    const char* is_surf_local = topo->is_surf ? topo->is_surf + fxadr[k] : NULL;
+    buildDim3Surf(m, d, flist[k], is_surf_local, &topo->surf[k]);
+    if (topo->surf[k].edgenum > topo->maxen) topo->maxen = topo->surf[k].edgenum;
+  }
+
+  mj_markStack(d);
+  candCtx cx = {m, d, x, gv, ge, gvgeom, gegeom, ngv, nge, radii, thresh, threshGeom, dfrom, dto,
+                ghat, nfv, fidx, pjnv, flist, fxadr, nfd, pt2flex, dl, fsweep, fstale, rmax,
+                topo->fbox, topo->fdyn, topo->geom_live, topo->fok_live, topo->ptbody, topo->surf,
+                topo->is_surf, topo->vcell_lo, topo->vcell_hi, {0, 0, 0}, {0, 0, 0}, 0, 0};
+  for (int k=0; k < nfd; k++) {
+    mjtNum* fb = topo->fbox + 7 * k;
+    fb[6] = -1;
+    if (!topo->fdyn[k]) continue;
+    int off_k = fxadr[k], nv_k = m->flex_vertnum[flist[k]];
+    mjtNum flo[3] = {0, 0, 0}, fhi[3] = {0, 0, 0}, fmarg = 0;
+    int fnpg = 0;
+    for (int lv=0; lv < nv_k; lv++) {
+      int v = off_k + lv;
+      if (fidx[v] < 0 && !(pjnv && pjnv[v] > 0)) continue;
+      if (topo->is_surf && !topo->is_surf[v]) continue;
+      mjtNum marg = thresh + dl[v] + radii[v];
+      if (!fnpg || marg > fmarg) fmarg = marg;
+      for (int c=0; c < 3; c++) {
+        mjtNum xv = x[3 * v + c];
+        if (!fnpg || xv < flo[c]) flo[c] = xv;
+        if (!fnpg || xv > fhi[c]) fhi[c] = xv;
+      }
+      fnpg++;
+    }
+    if (fnpg > 0) {
+      for (int c=0; c < 3; c++) {
+        fb[c] = 0.5 * (flo[c] + fhi[c]);
+        fb[3 + c] = 0.5 * (fhi[c] - flo[c]);
+        if (!cx.npg || flo[c] < cx.pglo[c]) cx.pglo[c] = flo[c];
+        if (!cx.npg || fhi[c] > cx.pghi[c]) cx.pghi[c] = fhi[c];
+      }
+      if (!cx.npg || fmarg > cx.pgmarg) cx.pgmarg = fmarg;
+      fb[6] = fmarg + 1e-9 * mju_abs(fmarg) + 1e-9;
+      cx.npg += fnpg;
+    }
   }
   // pad clear of the per-point test's round-off
   cx.pgmarg += 1e-9 * mju_abs(cx.pgmarg) + 1e-9;
@@ -1533,164 +1877,87 @@ int mjc_candidates(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* g
 
   // free point (flex vert) vs STATIC geom; serially before the scratch below is allocated, as the
   // arena it fills ends at the stack
-  if (nthread < 2) {
+  if (nthread < 2 && cx.npg > 0) {
     candUnit u = {candGEOMVERT, 0, 0, 0, m->ngeom};
     candRun(&cx, &u, NULL, &arena);
   }
 
-  // (Rigid sphere-sphere and sphere-vs-flex HARD contacts removed in increment A: rigid bodies live
-  // in their own solver block and carry no continuous contact yet. Soft flex-rigid contact is a
-  // separate next increment.)
-
-  // ---- BVH-based candidates over ALL IPC flexes: geom-feature and flex-vs-flex VT/EE.
-  // Each query is against one flex's element BVH (bvhBox); triangle/edge vertices are mapped
-  // from the queried flex's local indices to the combined free-point space (fxadr[k] + local).
-  // flex-vs-flex contact is SELF when the querying vertex/edge is in the queried flex (gated by
-  // that flex's selfcollide and self-compatible masks) and INTER-FLEX otherwise (gated by the
-  // two flexes' masks). Scratch buffers are sized for the largest flex. ----
-  candSurf* surf = mjSTACKALLOC(d, nfd > 0 ? nfd : 1, candSurf);
-  int maxbvh = 1, maxel = 1, maxen = 1;
-  for (int k=0; k < nfd; k++) {
-    int fk = flist[k];
-    if (m->flex_dim[fk] == 3) {
-      buildDim3Surf(m, d, fk, &surf[k]);
-    } else {
-      surf[k].is_dim3 = 0;
-      surf[k].ned = (m->flex_dim[fk] == 2) ? 3 : 1;
-      surf[k].edgenum = m->flex_edgenum[fk];
-      surf[k].tri = m->flex_elem + m->flex_elemdataadr[fk];
-      surf[k].edge = m->flex_edge + 2 * m->flex_edgeadr[fk];
-      surf[k].triedge = m->flex_elemedge + m->flex_elemedgeadr[fk];
-      surf[k].tet_tri = NULL;
-      surf[k].tet_cnt = NULL;
+  // BVH-based candidates: geom features and flex-vs-flex VT/EE
+  if (nthread < 2) {
+    if (any_bvh) {
+      int* stk = mjSTACKALLOC(d, topo->maxbvh, int);
+      int* outel = mjSTACKALLOC(d, topo->maxel, int);
+      int* stampG = need_stamp ? mjSTACKALLOC(d, topo->maxen, int) : NULL;
+      if (stampG) {
+        for (int e=0; e < topo->maxen; e++) stampG[e] = -1;
+      }
+      candScratch w = {stk, outel, stampG, 0};
+      int nu = candUnits(&cx, NULL, 1, INT_MAX);
+      if (nu > 0) {
+        candUnit* units = mjSTACKALLOC(d, nu, candUnit);
+        candUnits(&cx, units, 1, INT_MAX);
+        for (int i=0; i < nu && !arena.full; i++) candRun(&cx, units + i, &w, &arena);
+      }
     }
-    if (m->flex_bvhnum[fk] > maxbvh) maxbvh = m->flex_bvhnum[fk];
-    if (m->flex_elemnum[fk] > maxel) maxel = m->flex_elemnum[fk];
-    if (surf[k].edgenum > maxen) maxen = surf[k].edgenum;
-  }
-  // flex-pair filter fok[k*nfd+kj]: flex flist[kj] against flex flist[k]'s elements.
-  // For an interpolated flex with at most 2 cells along every axis, every cell pair is adjacent
-  // and shares a lattice node (matching native engine_collision_driver.c), so self-contact is off.
-  int* fok = mjSTACKALLOC(d, nfd > 0 ? nfd * nfd : 1, int);
-  int has_interp_self = 0;
-  for (int k=0; k < nfd; k++) {
-    for (int kj=0; kj < nfd; kj++) {
-      int fk = flist[k], fj = flist[kj];
-      int ok = !maskFiltered(m->flex_contype[fk], m->flex_conaffinity[fk], m->flex_contype[fj],
-                             m->flex_conaffinity[fj]);
-      if (kj == k) {
-        ok = ok && (m->flex_selfcollide[fk] != mjFLEXSELF_NONE);
-        if (ok && m->flex_interp[fk]) {
-          const int* cn = m->flex_cellnum + 3 * fk;
-          if (cn[0] <= 2 && cn[1] <= 2 && cn[2] <= 2) {
-            ok = 0;
-          } else {
-            has_interp_self = 1;
+  } else {
+    int gchunk = m->ngeom / (4*nthread) > 1 ? (m->ngeom + 4*nthread - 1) / (4*nthread) : 1;
+    int ng = cx.npg > 0 ? candSegment(NULL, 0, candGEOMVERT, 0, 0, m->ngeom, gchunk) : 0;
+    int nb = any_bvh ? candUnits(&cx, NULL, 4*nthread, 16) : 0;
+    int nu = ng + nb;
+    if (nu > 0) {
+      candUnit* units = mjSTACKALLOC(d, nu, candUnit);
+      if (ng > 0) candSegment(units, 0, candGEOMVERT, 0, 0, m->ngeom, gchunk);
+      if (nb > 0) candUnits(&cx, units + ng, 4*nthread, 16);
+      candSink* sinks = mjSTACKALLOC(d, nu, candSink);
+      candScratch* scratch = mjSTACKALLOC(d, nthread, candScratch);
+      size_t nbvh = any_bvh ? (size_t)topo->maxbvh : 0;
+      size_t nel = any_bvh ? (size_t)topo->maxel : 0;
+      size_t nst = need_stamp ? (size_t)topo->maxen : 0;
+      size_t per_thr = nbvh + nel + nst;
+      size_t nscr = (size_t)nthread * per_thr;
+      int* sbuf = mjSTACKALLOC(d, nscr > 0 ? nscr : 1, int);
+      for (int t=0; t < nthread; t++) {
+        int* base = sbuf + (size_t)t * per_thr;
+        int* p = base;
+        int* stk = nbvh ? p : NULL; p += nbvh;
+        int* outel = nel ? p : NULL; p += nel;
+        int* stampG = nst ? p : NULL;
+        if (stampG) {
+          for (size_t e=0; e < nst; e++) stampG[e] = -1;
+        }
+        candScratch w = {stk, outel, stampG, 0};
+        scratch[t] = w;
+      }
+      // reserve up to half of the remaining stack space for candidate blocks so the other half stays
+      // free for the contiguous arena merge (and the inner mju_dispatch stack frame)
+      size_t avail = mj_stackBytesAvailable(d);
+      size_t frame = 2 * mj_stackFrameBytes() + mj_stackBytes(sizeof(candBlock), _Alignof(candBlock));
+      size_t maxblocks = avail > frame ? (avail - frame) / (2 * sizeof(candBlock)) : 0;
+      candBlockPool pool = {NULL, 0, maxblocks};
+      if (maxblocks > 0) {
+        pool.blocks = mjSTACKALLOC(d, maxblocks, candBlock);
+      } else {
+        full = 1;
+      }
+      for (int i=0; i < nu; i++) {
+        candSink s = {d, NULL, NULL, 0, &pool, -1, -1};
+        sinks[i] = s;
+      }
+      candTaskArg targ = {&cx, units, scratch, sinks};
+      if (!full) {
+        mju_dispatch(m, d, candTask, &targ, nu);
+      }
+      for (int i=0; i < nu && !arena.full; i++) {
+        for (int b=sinks[i].head; b >= 0 && !arena.full; b = pool.blocks[b].next) {
+          const candBlock* blk = &pool.blocks[b];
+          for (int j=0; j < blk->n && !arena.full; j++) {
+            sinkPush(&arena, &blk->pairs[j]);
           }
         }
       }
-      fok[k * nfd + kj] = ok;
-    }
-  }
-
-  // per-point cell ranges for self-colliding interpolated flexes with >= 3 cells on some axis
-  int* vcell_lo = NULL;
-  int* vcell_hi = NULL;
-  if (has_interp_self && nfv > 0) {
-    vcell_lo = mjSTACKALLOC(d, 3 * nfv, int);
-    vcell_hi = mjSTACKALLOC(d, 3 * nfv, int);
-    for (int k=0; k < nfd; k++) {
-      int fk = flist[k];
-      if (!m->flex_interp[fk] || !fok[k * nfd + k]) continue;
-      int off_k = fxadr[k], nv_k = m->flex_vertnum[fk];
-      for (int lv=0; lv < nv_k; lv++) {
-        mjc_vertCellRange(m, fk, lv, vcell_lo + 3 * (off_k + lv), vcell_hi + 3 * (off_k + lv));
+      for (int i=0; i < nu; i++) {
+        if (sinks[i].full) full = 1;
       }
-    }
-  }
-
-  // body of each point (-1 for interpolated flexes, whose vertices have no body). Two features
-  // whose points share a body move rigidly together, e.g. a vertex pinned onto another flex's
-  // vertex body or two vertices pinned to one parent: like geoms on one body, they do not collide
-  int npt_all = 0;
-  for (int k=0; k < nfd; k++) {
-    int top = fxadr[k] + m->flex_vertnum[flist[k]];
-    if (top > npt_all) npt_all = top;
-  }
-  int* ptbody = mjSTACKALLOC(d, npt_all > 0 ? npt_all : 1, int);
-  for (int k=0; k < nfd; k++) {
-    int fk = flist[k];
-    int interp = (m->flex_interp[fk] != 0);
-    for (int lv=0; lv < m->flex_vertnum[fk]; lv++) {
-      ptbody[fxadr[k] + lv] = interp ? -1 : m->flex_vertbodyid[m->flex_vertadr[fk] + lv];
-    }
-  }
-  cx.fok = fok;
-  cx.ptbody = ptbody;
-  cx.surf = surf;
-  cx.vcell_lo = vcell_lo;
-  cx.vcell_hi = vcell_hi;
-
-  if (nthread < 2) {
-    // serial: each segment as a single unit, onto the arena
-    int* stk = mjSTACKALLOC(d, maxbvh, int);
-    int* outel = mjSTACKALLOC(d, maxel, int);
-    int* stampG = mjSTACKALLOC(d, maxen, int);
-    for (int e=0; e < maxen; e++) stampG[e] = -1;
-    candScratch w = {stk, outel, stampG, 0};
-    int nu = candUnits(&cx, NULL, 1, INT_MAX);
-    candUnit* units = mjSTACKALLOC(d, nu > 0 ? nu : 1, candUnit);
-    candUnits(&cx, units, 1, INT_MAX);
-    for (int i=0; i < nu && !arena.full; i++) candRun(&cx, units + i, &w, &arena);
-  } else {
-    // threaded: the point-vs-geom units (one per geom chunk), then the BVH units, each into its
-    // own block list on the stack; after dispatch, blocks are copied onto the arena in serial order
-    int gchunk = m->ngeom / (4*nthread) > 1 ? (m->ngeom + 4*nthread - 1) / (4*nthread) : 1;
-    int ng = candSegment(NULL, 0, candGEOMVERT, 0, 0, m->ngeom, gchunk);
-    int nb = candUnits(&cx, NULL, 4*nthread, 16);
-    int nu = ng + nb;
-    candUnit* units = mjSTACKALLOC(d, nu > 0 ? nu : 1, candUnit);
-    candSegment(units, 0, candGEOMVERT, 0, 0, m->ngeom, gchunk);
-    candUnits(&cx, units + ng, 4*nthread, 16);
-    candSink* sinks = mjSTACKALLOC(d, nu > 0 ? nu : 1, candSink);
-    candScratch* scratch = mjSTACKALLOC(d, nthread, candScratch);
-    size_t nscr = (size_t)nthread * (size_t)(maxbvh + maxel + maxen);
-    int* sbuf = mjSTACKALLOC(d, nscr > 0 ? nscr : 1, int);
-    for (int t=0; t < nthread; t++) {
-      int* base = sbuf + (size_t)t * (size_t)(maxbvh + maxel + maxen);
-      candScratch w = {base, base + maxbvh, base + maxbvh + maxel, 0};
-      for (int e=0; e < maxen; e++) w.stampG[e] = -1;
-      scratch[t] = w;
-    }
-    // reserve up to half of the remaining stack space for candidate blocks so the other half stays
-    // free for the contiguous arena merge (and the inner mju_dispatch stack frame)
-    size_t avail = mj_stackBytesAvailable(d);
-    size_t frame = 2 * mj_stackFrameBytes() + mj_stackBytes(sizeof(candBlock), _Alignof(candBlock));
-    size_t maxblocks = avail > frame ? (avail - frame) / (2 * sizeof(candBlock)) : 0;
-    candBlockPool pool = {NULL, 0, maxblocks};
-    if (maxblocks > 0) {
-      pool.blocks = mjSTACKALLOC(d, maxblocks, candBlock);
-    } else if (nu > 0) {
-      full = 1;
-    }
-    for (int i=0; i < nu; i++) {
-      candSink s = {d, NULL, NULL, 0, &pool, -1, -1};
-      sinks[i] = s;
-    }
-    candTaskArg targ = {&cx, units, scratch, sinks};
-    if (!full) {
-      mju_dispatch(m, d, candTask, &targ, nu);
-    }
-    for (int i=0; i < nu && !arena.full; i++) {
-      for (int b=sinks[i].head; b >= 0 && !arena.full; b = pool.blocks[b].next) {
-        const candBlock* blk = &pool.blocks[b];
-        for (int j=0; j < blk->n && !arena.full; j++) {
-          sinkPush(&arena, &blk->pairs[j]);
-        }
-      }
-    }
-    for (int i=0; i < nu; i++) {
-      if (sinks[i].full) full = 1;
     }
   }
   if (arena.full) full = 1;
@@ -1701,6 +1968,28 @@ int mjc_candidates(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* g
                 "there can pass through. Increase the model's memory attribute. Time = %.4f",
                 nc, d->time);
   }
+  return nc;
+}
+
+
+// standalone candidate-contact query (allocates a temporary per-call mjcCandTopo on the stack)
+int mjc_candidates(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* gv,
+                   const mjtNum* ge, const int* gvgeom, const int* gegeom, int ngv, int nge,
+                   const mjtNum* radii, mjtNum thresh, mjtNum threshGeom, const mjtNum* dfrom,
+                   const mjtNum* dto, mjtNum ghat, int nfv, int npt, const int* fidx,
+                   const int* pjnv, const int* flist, const int* fxadr, int nfd,
+                   const int* pt2flex, mjcFlexPair** cand) {
+  if (mjDISABLED(mjDSBL_CONSTRAINT) || mjDISABLED(mjDSBL_CONTACT)) {
+    *cand = NULL;
+    return 0;
+  }
+  mj_markStack(d);
+  mjcCandTopo topo;
+  mjc_candTopoInit(m, d, &topo, nfv, fidx, pjnv, flist, fxadr, nfd);
+  int nc = mjc_candidatesTopo(m, d, x, gv, ge, gvgeom, gegeom, ngv, nge, radii, thresh, threshGeom,
+                              dfrom, dto, ghat, nfv, npt, fidx, pjnv, flist, fxadr, nfd, pt2flex,
+                              &topo, cand);
+  mj_freeStack(d);
   return nc;
 }
 

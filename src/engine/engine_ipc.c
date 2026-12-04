@@ -1872,11 +1872,14 @@ void mj_ipc(const mjModel* m, mjData* d) {
   // one on a many-piece convex bin produces hundreds of thousands of candidates
   mjtNum threshGeom = ghat;
   // the candidates live on the arena, pushed one at a time by the broad phase (mjc_candidates),
-  // so every query yields an exactly sized array with nothing reserved up front
+  // so every query yields an exactly sized array with nothing reserved up front; per-step static
+  // topology (dim-3 surface tables, ownership masks, filters) is hoisted once across the step
+  mjcCandTopo ctopo;
+  mjc_candTopoInit(m, d, &ctopo, nfv, fidx, pjnv, flist, fxadr, nfd);
   mjcFlexPair* cand;
-  int ncand = mjc_candidates(m, d, x, gv, ge, gvgeom, gegeom, ngv, nge, rad, thresh, threshGeom,
-                             xold, xtil, ghat, nfv, npt, fidx, pjnv, flist, fxadr, nfd, pt2flex,
-                             &cand);
+  int ncand = mjc_candidatesTopo(m, d, x, gv, ge, gvgeom, gegeom, ngv, nge, rad, thresh,
+                                 threshGeom, xold, xtil, ghat, nfv, npt, fidx, pjnv, flist, fxadr,
+                                 nfd, pt2flex, &ctopo, &cand);
   // with no candidate within the margin the predictor is collision-free and a better start
   // than xold
   if (ncand == 0) {
@@ -2190,8 +2193,9 @@ void mj_ipc(const mjModel* m, mjData* d) {
         dxp[3 * v + c] = (fidx[v] >= 0 || pjnv[v] > 0) ? x[3 * v + c] - xfree[3 * v + c] : 0;
     // re-query over the swept segment xfree -> x: the base reach is the band, extended per point by
     // its travel, so a pair the proposal crosses is a candidate however far it flings the point
-    ncand = mjc_candidates(m, d, xfree, gv, ge, gvgeom, gegeom, ngv, nge, rad, 3 * ghat, 3 * ghat,
-                           xfree, x, ghat, nfv, npt, fidx, pjnv, flist, fxadr, nfd, pt2flex, &cand);
+    ncand = mjc_candidatesTopo(m, d, xfree, gv, ge, gvgeom, gegeom, ngv, nge, rad, 3 * ghat,
+                               3 * ghat, xfree, x, ghat, nfv, npt, fidx, pjnv, flist, fxadr, nfd,
+                               pt2flex, &ctopo, &cand);
     // per-query scratch: the gap at xfree, the closing flag from mjc_advance and the admission
     // mask handed to the merge
     mj_markStack(d);
