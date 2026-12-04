@@ -1014,9 +1014,9 @@ static void flexInterpNodes(const mjModel* m, int f, mjtNum* nodevec) {
 
 // compute base lattice node index and 1D basis values p[axis][0..order] for a point in grid
 // (cell resolution shared with mju_cellLookup via mju_flexCellLocal)
-static inline int flexPointBase1D(const mjModel* m, int f, const mjtNum coord[3],
-                                  const int cellnum[3], int cell, int order,
-                                  int nyz_g, int nz_g, mjtNum p[3][3]) {
+static mjALWAYS_INLINE int flexPointBase1D(const mjModel* m, int f, const mjtNum coord[3],
+                                           const int cellnum[3], int cell, int order,
+                                           int nyz_g, int nz_g, mjtNum p[3][3]) {
   if (cell < 0) {
     int adr = m->flex_celladr[f];
     const mjtBool* cellempty = adr < 0 ? NULL : m->flex_cellempty + adr;
@@ -1114,9 +1114,9 @@ static inline void flexEvalVert4Same(mjtNum* restrict out,
 
 // evaluate interpolated vertex vectors for compile-time order 1 (trilinear) or 2 (quadratic)
 // in 4-vertex SoA SIMD for same-cell quads (bit-exact with mju_evalBasisArray)
-static inline void flexInterpVertOrder(const mjModel* m, int f, int order,
-                                       const mjtNum* restrict nvec,
-                                       mjtNum* restrict vvec) {
+static mjALWAYS_INLINE void flexInterpVertOrder(const mjModel* m, int f, int order,
+                                                const mjtNum* restrict nvec,
+                                                mjtNum* restrict vvec) {
   int nvert = m->flex_vertnum[f];
   if (!nvert) {
     return;
@@ -1200,8 +1200,9 @@ static inline void flexInterpVertOrder(const mjModel* m, int f, int order,
 
 
 // transpose-accumulate vertex vectors onto lattice nodes for compile-time order 1 or 2
-static inline void flexInterpVertTOrder(const mjModel* m, int f, int order,
-                                        const mjtNum* restrict vvec, mjtNum* restrict nvec) {
+static mjALWAYS_INLINE void flexInterpVertTOrder(const mjModel* m, int f, int order,
+                                                 const mjtNum* restrict vvec,
+                                                 mjtNum* restrict nvec) {
   const int* cellnum = m->flex_cellnum + 3*f;
   int nz_g = cellnum[2]*order + 1;
   int nyz_g = (cellnum[1]*order + 1) * nz_g;
