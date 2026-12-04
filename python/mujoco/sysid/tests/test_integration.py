@@ -274,3 +274,49 @@ def test_check_conditioning(residual_fn, expect_warning, caplog):
     )
   fired = any("cond(J^T J)" in r.message for r in caplog.records)
   assert fired is expect_warning
+
+
+def test_single_observation_native_motor_gain_calibration():
+  """A single force observation is enough to calibrate a motor gain."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint name="slide" type="slide"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator><motor name="motor" joint="slide"/></actuator>
+    <sensor><jointactuatorfrc name="force" joint="slide"/></sensor>
+  </mujoco>
+  """)
+  model = spec.compile()
+  initial_state = sysid.create_initial_state(model, np.array([0.2]))
+  control = sysid.TimeSeries(np.array([0.0, 0.01]), np.full((2, 1), 2.0))
+  state, sensor = rollout.rollout(
+      model, mujoco.MjData(model), initial_state, control.data[:-1]
+  )
+  sequence = sysid.ModelSequences(
+      "motor",
+      spec,
+      "measurement",
+      initial_state,
+      control,
+      sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+  )
+  def set_gain(model_spec, p):
+    model_spec.actuator("motor").gainprm[0] = p.value[0]
+
+  params = sysid.ParameterDict()
+  params.add(sysid.Parameter("gain", 1.5, 0.5, 2.0, modifier=set_gain))
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[sequence], n_threads=1
+  )
+
+  optimized, result = sysid.optimize(
+      params, residual_fn, optimizer="scipy", verbose=False, max_iters=20
+  )
+
+  np.testing.assert_allclose(optimized["gain"].value, [1.0], atol=1e-6)
+  assert np.isfinite(result.fun).all()

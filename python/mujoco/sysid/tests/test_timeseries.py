@@ -570,3 +570,36 @@ def test_timestamp_order_rejects_non_increasing(dtype, resample, values):
   else:
     with pytest.raises(ValueError, match="times must be strictly increasing"):
       TimeSeries(times, times.astype(float)[:, None])
+
+
+@pytest.mark.parametrize("sample_shape", [(), (1,), (3,), (2, 3)])
+def test_single_sample_linear_interpolation(sample_shape):
+  """Linear interpolation of a single sample holds that sample."""
+  value = np.full(sample_shape, 2.5)
+  series = TimeSeries(np.array([0.5]), value[None])
+  query = np.array([[0.0, 0.5], [1.0, 0.5]])
+
+  actual = series.interpolate(query)
+  _, scalar = series.get(0.5)
+  resampled = series.resample(new_times=np.array([0.0, 0.5, 1.0]))
+
+  np.testing.assert_array_equal(
+      actual, np.full(query.shape + sample_shape, 2.5)
+  )
+  np.testing.assert_array_equal(scalar, value)
+  np.testing.assert_array_equal(
+      resampled.data, np.full((3,) + sample_shape, 2.5)
+  )
+  actual[...] = 9.0
+  np.testing.assert_array_equal(series.data, value[None])
+
+
+def test_single_sample_does_not_bypass_interpolation_method_validation():
+  """A single sample still goes through interpolation method validation."""
+  series = TimeSeries(np.array([0.5]), np.array([[2.5]]))
+
+  with pytest.raises(ValueError):
+    series.interpolate(0.5, method="cubic")
+  with pytest.raises(NotImplementedError):
+    series.interpolate(0.5, method="invalid")
+  np.testing.assert_array_equal(series.interpolate(0.5, method="zoh"), [[2.5]])
