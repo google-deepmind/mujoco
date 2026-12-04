@@ -54,6 +54,10 @@ Rendering
      :align: center
      :width: 100%
 
+- Fixed Filament box mirrors reflecting and clipping at the box's center rather than its front face. Previously, thick
+  mirrors displaced their reflections, and a thin geom flush against a mirror's back could appear in the reflection
+  once the camera was far enough away. Geoms entirely behind a mirror are now also hidden from its reflection.
+
 Python bindings
 ^^^^^^^^^^^^^^^
 - Decoupled ``mujoco._render_filament`` from ``mujoco.studio._studio`` into a standalone extension module linked against
