@@ -46,17 +46,21 @@ mjtNum boxProjection(mjtNum point[3], const mjtNum box[6]) {
   }
 
   // in-place projection inside the box if outside
+  // clamp: far from the box the subtraction cancels, error ~ulp(|r|) can exceed eps in float
   if ( q[0] >= 0 ) {
     dist_sqr += q[0] * q[0];
     point[0] -= r[0] > 0 ? (q[0]+eps) : -(q[0]+eps);
+    point[0] = mju_clip(point[0], box[0] - box[3], box[0] + box[3]);
   }
   if ( q[1] >= 0 ) {
     dist_sqr += q[1] * q[1];
     point[1] -= r[1] > 0 ? (q[1]+eps) : -(q[1]+eps);
+    point[1] = mju_clip(point[1], box[1] - box[4], box[1] + box[4]);
   }
   if ( q[2] >= 0 ) {
     dist_sqr += q[2] * q[2];
     point[2] -= r[2] > 0 ? (q[2]+eps) : -(q[2]+eps);
+    point[2] = mju_clip(point[2], box[2] - box[5], box[2] + box[5]);
   }
 
   return mju_sqrt(dist_sqr);

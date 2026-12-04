@@ -2557,6 +2557,113 @@ TEST_F(SensorTest, TactileSpinningContactVelocity) {
   EXPECT_GT(total_tangent_slip, 0.0);
 }
 
+// Test tactile sensor against a plugin-less SDF geom and a heightfield
+TEST_F(SensorTest, TactileSdfAndHfieldPartner) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="slab" vertex="-.1 -.1 -.05  .1 -.1 -.05  -.1 .1 -.05
+                                 .1 .1 -.05  -.1 -.1 .05  .1 -.1 .05
+                                 -.1 .1 .05  .1 .1 .05"/>
+      <mesh name="taxels" vertex="-.02 -.02 -.01  .02 -.02 -.01
+                                   -.02 .02 -.01  .02 .02 -.01  0 0 .01"/>
+      <hfield name="terrain" nrow="4" ncol="4" size=".5 .5 .02 .05"/>
+    </asset>
+    <worldbody>
+      <geom type="sdf" mesh="slab"/>
+      <geom type="hfield" hfield="terrain" pos="1 0 0"/>
+      <body pos="0 0 .055">
+        <freejoint/>
+        <geom name="pad1" type="box" size=".03 .03 .01"/>
+      </body>
+      <body pos="1 0 .005">
+        <freejoint/>
+        <geom name="pad2" type="box" size=".03 .03 .01"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <tactile name="sdf" geom="pad1" mesh="taxels"/>
+      <tactile name="hfield" geom="pad2" mesh="taxels"/>
+    </sensor>
+  </mujoco>
+  )";
+
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // both pads are in contact
+  int pad1 = mj_name2id(m.get(), mjOBJ_GEOM, "pad1");
+  int pad2 = mj_name2id(m.get(), mjOBJ_GEOM, "pad2");
+  int ncon1 = 0, ncon2 = 0;
+  for (int i = 0; i < d->ncon; i++) {
+    ncon1 += d->contact[i].geom[0] == pad1 || d->contact[i].geom[1] == pad1;
+    ncon2 += d->contact[i].geom[0] == pad2 || d->contact[i].geom[1] == pad2;
+  }
+  ASSERT_GT(ncon1, 0);
+  ASSERT_GT(ncon2, 0);
+
+  // some taxels penetrate the sdf
+  vector sdf = GetSensor(m.get(), d.get(), "sdf");
+  EXPECT_GT(*std::max_element(sdf.begin(), sdf.begin() + 5), 0);
+
+  // heightfield partner is skipped
+  vector hfield = GetSensor(m.get(), d.get(), "hfield");
+  for (mjtNum v : hfield) {
+    EXPECT_EQ(v, 0);
+  }
+}
+
+// Test that touch sensors on a box site and the same box as a mesh site agree
+TEST_F(SensorTest, TouchMeshSite) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="zone" vertex="-.05 -.05 -.06  .05 -.05 -.06  -.05 .05 -.06
+                                .05 .05 -.06  -.05 -.05 -.02  .05 -.05 -.02
+                                -.05 .05 -.02  .05 .05 -.02"/>
+    </asset>
+    <worldbody>
+      <geom type="plane" size="1 1 .1"/>
+      <body pos="0 0 .049">
+        <freejoint/>
+        <geom type="sphere" size=".01" pos=".03 .03 -.04"/>
+        <geom type="sphere" size=".01" pos="-.03 -.03 -.04"/>
+        <geom type="sphere" size=".01" pos=".09 0 -.04"/>
+        <site name="box" type="box" size=".05 .05 .02" pos="0 0 -.04"/>
+        <site name="mesh" type="mesh" mesh="zone"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <touch name="box" site="box"/>
+      <touch name="mesh" site="mesh"/>
+    </sensor>
+  </mujoco>
+  )";
+
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 3);
+
+  // total normal force, the zone excludes one contact
+  mjtNum total = 0;
+  for (int i = 0; i < d->ncon; i++) {
+    mjtNum f[6];
+    mj_contactForce(m.get(), d.get(), i, f);
+    total += f[0];
+  }
+  mjtNum box = GetSensor(m.get(), d.get(), "box")[0];
+  mjtNum mesh = GetSensor(m.get(), d.get(), "mesh")[0];
+  EXPECT_GT(box, 0);
+  EXPECT_LT(box, total);
+  EXPECT_NEAR(mesh, box, MjTol(1e-12, 1e-5));
+}
+
 // Test that contact and touch sensors work with Flex contacts.
 TEST_F(SensorTest, FlexContactSensors) {
   static constexpr char xml[] = R"(

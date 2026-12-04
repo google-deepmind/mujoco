@@ -79,6 +79,9 @@ Bug fixes
 ^^^^^^^^^
 - Fixed NaN accelerations and a spurious ill-conditioning warning under the discrete integrator with
   :ref:`tolerance<option-tolerance>` set to 0.
+- Fixed crashes in sensors: the :ref:`tactile<sensor-tactile>` sensor aborted on contact with an SDF geom without a
+  plugin (it now uses the mesh octree) or a height field (now skipped), and the :ref:`touch<sensor-touch>` sensor
+  aborted on a mesh site.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

@@ -55,6 +55,10 @@ MJAPI mjtNum mju_rayTriangle(mjtNum v[][3], const mjtNum lpnt[3], const mjtNum l
 MJAPI mjtNum mj_rayMesh(const mjModel* m, const mjData* d, int geomid,
                         const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]);
 
+// intersect ray with mesh site, compute normal if given
+mjtNum mj_raySiteMesh(const mjModel* m, const mjData* d, int siteid,
+                      const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]);
+
 // intersect ray with primitive geom, no meshes or hfields, compute normal if given
 MJAPI mjtNum mju_rayGeom(const mjtNum pos[3], const mjtNum mat[9], const mjtNum size[3],
                          const mjtNum pnt[3], const mjtNum vec[3], int geomtype,

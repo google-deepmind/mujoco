@@ -2360,8 +2360,8 @@ def _sensor_tactile(
     contact_type = geom_type[geom]
     other_dataid = geom_dataid[worldid % geom_dataid.shape[0], geom]
 
-    # Gracefully skip mesh geoms without octrees (matches MuJoCo C)
-    if contact_type == GeomType.MESH and mesh_octadr[other_dataid] == -1:
+    # Gracefully skip mesh geoms without octrees and heightfields (matches MuJoCo C)
+    if (contact_type == GeomType.MESH and mesh_octadr[other_dataid] == -1) or contact_type == GeomType.HFIELD:
       continue
 
     body = geom_bodyid[geom]

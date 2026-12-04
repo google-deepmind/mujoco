@@ -118,11 +118,16 @@ static void* tactile_taxel_batch(const mjModel* m, mjData* d, void* args) {
       mjtGeom geomtype[2] = {mjGEOM_SDF, mjGEOM_SPHERE};
       const mjpPlugin* sdf_ptr[2] = {NULL, NULL};
       if (m->geom_type[geom] == mjGEOM_SDF) {
-        sdf_instance[0] = m->geom_plugin[geom];
-        sdf_ptr[0] = mjc_getSDF(m, geom);
+        // plugin, or mesh octree if the geom has no plugin
+        int instance = m->geom_plugin[geom];
+        sdf_ptr[0] = instance == -1 ? NULL : mjc_getSDF(m, geom);
+        sdf_instance[0] = instance == -1 ? m->geom_dataid[geom] : instance;
       } else if (m->geom_type[geom] == mjGEOM_MESH) {
         sdf_instance[0] = m->geom_dataid[geom];
         geomtype[0] = (mjtGeom)m->geom_type[geom];
+      } else if (m->geom_type[geom] == mjGEOM_HFIELD) {
+        // no point-to-heightfield distance: skip
+        continue;
       } else {
         sdf_instance[0] = geom;
         geomtype[0] = (mjtGeom)m->geom_type[geom];
@@ -1341,9 +1346,15 @@ static void mj_computeSensorAcc(const mjModel* m, mjData* d, int i, mjtNum* sens
         }
 
         // add if ray-zone intersection (always true when con->pos inside zone)
-        if (mju_rayGeom(d->site_xpos+3*objid, d->site_xmat+9*objid,
-                        m->site_size+3*objid, con->pos, conray,
-                        m->site_type[objid], NULL) >= 0) {
+        mjtNum hit;
+        if (m->site_type[objid] == mjGEOM_MESH) {
+          hit = mj_raySiteMesh(m, d, objid, con->pos, conray, NULL);
+        } else {
+          hit = mju_rayGeom(d->site_xpos+3*objid, d->site_xmat+9*objid,
+                            m->site_size+3*objid, con->pos, conray,
+                            m->site_type[objid], NULL);
+        }
+        if (hit >= 0) {
           sensordata[0] += conforce[0];
         }
       }

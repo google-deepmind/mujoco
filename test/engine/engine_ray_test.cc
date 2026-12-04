@@ -859,6 +859,40 @@ TEST_F(RayTest, RaySdfNonUnitVector) {
   EXPECT_NEAR(dist_double, dist_unit / 2.0, MjTol(1e-5, 1e-4));
 }
 
+// far from an octree SDF box, the projected point must land inside the root box
+TEST_F(RayTest, RayOctreeSdfFarStart) {
+  static constexpr char kModel[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube" scale=".08 .08 .08"
+            vertex="-1 -1 -1  1 -1 -1  -1 1 -1  1 1 -1
+                    -1 -1  1  1 -1  1  -1 1  1  1 1  1"/>
+    </asset>
+    <worldbody>
+      <geom type="sdf" mesh="cube"/>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kModel, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  ASSERT_GT(model->mesh_octnum[0], 0);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  mjtNum pnt[3] = {0.01, 0.02, 400};
+  mjtNum vec[3] = {0, 0, -1};
+  int geomid = -1;
+  mjtNum dist = mj_ray(model.get(), data.get(), pnt, vec, nullptr, 1, -1,
+                       &geomid, nullptr);
+
+  // in single precision the march may miss at this range, but must not error
+  if (geomid != -1 || sizeof(mjtNum) == sizeof(double)) {
+    EXPECT_EQ(geomid, 0);
+    EXPECT_NEAR(dist, 399.92, 1e-3);
+  }
+}
+
 TEST_F(RayTest, MultiRayShortRayOutputsInitialized) {
   static constexpr char kPlaneXml[] = R"(
   <mujoco>
