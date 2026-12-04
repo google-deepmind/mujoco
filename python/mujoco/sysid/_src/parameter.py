@@ -395,7 +395,7 @@ class ParameterDict:
     """
     for param in self.parameters.values():
       if not param.frozen:
-        param.value = param.sample(rng)
+        param.update_from_vector(param.sample(rng))
 
   def compare_parameters(
       self,
