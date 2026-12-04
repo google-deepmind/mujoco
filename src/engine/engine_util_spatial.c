@@ -16,10 +16,12 @@
 
 #include <math.h>
 
+#include "engine/engine_crossplatform.h"
+#include <mujoco/mjtype.h>
 #include "engine/engine_inline.h"
+#include "engine/engine_simd.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
-#include "engine/engine_util_spatial_avx.h"  // IWYU pragma: keep
 
 
 //------------------------------ quaternion operations ---------------------------------------------
@@ -31,76 +33,66 @@ void mju_rotVecQuat(mjtNum res[3], const mjtNum vec[3], const mjtNum quat[4]) {
     mju_zero3(res);
   }
 
-  // null quat: copy vec
-  else if (quat[0] == 1 && quat[1] == 0 && quat[2] == 0 && quat[3] == 0) {
-    mji_copy3(res, vec);
-  }
-
   // regular processing
   else {
+    mjtNum v0 = vec[0], v1 = vec[1], v2 = vec[2];
+    mjtNum q0 = quat[0], q1 = quat[1], q2 = quat[2], q3 = quat[3];
+
     // tmp = q_w * v + cross(q_xyz, v)
     mjtNum tmp[3] = {
-      quat[0]*vec[0] + quat[2]*vec[2] - quat[3]*vec[1],
-      quat[0]*vec[1] + quat[3]*vec[0] - quat[1]*vec[2],
-      quat[0]*vec[2] + quat[1]*vec[1] - quat[2]*vec[0]
+      q0*v0 + q2*v2 - q3*v1,
+      q0*v1 + q3*v0 - q1*v2,
+      q0*v2 + q1*v1 - q2*v0
     };
 
     // res = v + 2 * cross(q_xyz, t)
-    res[0] = vec[0] + 2 * (quat[2]*tmp[2] - quat[3]*tmp[1]);
-    res[1] = vec[1] + 2 * (quat[3]*tmp[0] - quat[1]*tmp[2]);
-    res[2] = vec[2] + 2 * (quat[1]*tmp[1] - quat[2]*tmp[0]);
+    res[0] = v0 + 2 * (q2*tmp[2] - q3*tmp[1]);
+    res[1] = v1 + 2 * (q3*tmp[0] - q1*tmp[2]);
+    res[2] = v2 + 2 * (q1*tmp[1] - q2*tmp[0]);
   }
 }
 
 
 // negate quaternion
 void mju_negQuat(mjtNum res[4], const mjtNum quat[4]) {
-#ifdef mjUSEAVX
-  mju_negQuat_avx(res, quat);
-#else
-  res[0] = quat[0];
-  res[1] = -quat[1];
-  res[2] = -quat[2];
-  res[3] = -quat[3];
-#endif
+  v4_store(res, v4_xorsign(v4_load(quat), 0, 1, 1, 1));
 }
 
 
 // multiply quaternions
 void mju_mulQuat(mjtNum res[4], const mjtNum qa[4], const mjtNum qb[4]) {
-#ifdef mjUSEAVX
-  mju_mulQuat_avx(res, qa, qb);
-#else
-  mjtNum tmp[4] = {
-    (qa[0]*qb[0] - qa[1]*qb[1]) + (-qa[2]*qb[2] - qa[3]*qb[3]),
-    (qa[0]*qb[1] + qa[1]*qb[0]) + ( qa[2]*qb[3] - qa[3]*qb[2]),
-    (qa[0]*qb[2] - qa[1]*qb[3]) + ( qa[2]*qb[0] + qa[3]*qb[1]),
-    (qa[0]*qb[3] + qa[1]*qb[2]) + (-qa[2]*qb[1] + qa[3]*qb[0])
-  };
-  res[0] = tmp[0];
-  res[1] = tmp[1];
-  res[2] = tmp[2];
-  res[3] = tmp[3];
-#endif
+  mjtNum4 vb = v4_load(qb);
+  mjtNum4 va0 = v4_splat(qa[0]);
+  mjtNum4 va1 = v4_splat(qa[1]);
+  mjtNum4 va2 = v4_splat(qa[2]);
+  mjtNum4 va3 = v4_splat(qa[3]);
+
+  mjtNum4 vb1 = v4_shuffle(vb, 1, 0, 3, 2);
+  mjtNum4 vb2 = v4_shuffle(vb, 2, 3, 0, 1);
+  mjtNum4 vb3 = v4_shuffle(vb, 3, 2, 1, 0);
+
+  mjtNum4 t0 = v4_mul(va0, vb);
+  mjtNum4 t1 = v4_mul(v4_xorsign(va1, 1, 0, 1, 0), vb1);
+  mjtNum4 t2 = v4_mul(v4_xorsign(va2, 1, 0, 0, 1), vb2);
+  mjtNum4 t3 = v4_mul(v4_xorsign(va3, 1, 1, 0, 0), vb3);
+
+  v4_store(res, v4_add(v4_add(t0, t1), v4_add(t2, t3)));
 }
 
 
 // multiply quaternion and axis
 void mju_mulQuatAxis(mjtNum res[4], const mjtNum quat[4], const mjtNum axis[3]) {
-#ifdef mjUSEAVX
-  mju_mulQuatAxis_avx(res, quat, axis);
-#else
-  mjtNum tmp[4] = {
-    -quat[1]*axis[0] - quat[2]*axis[1] - quat[3]*axis[2],
-     quat[0]*axis[0] - quat[3]*axis[1] + quat[2]*axis[2],
-     quat[3]*axis[0] + quat[0]*axis[1] - quat[1]*axis[2],
-    -quat[2]*axis[0] + quat[1]*axis[1] + quat[0]*axis[2]
-  };
-  res[0] = tmp[0];
-  res[1] = tmp[1];
-  res[2] = tmp[2];
-  res[3] = tmp[3];
-#endif
+  mjtNum4 vq = v4_load(quat);
+  mjtNum4 vx0 = v4_splat(axis[0]);
+  mjtNum4 vx1 = v4_splat(axis[1]);
+  mjtNum4 vx2 = v4_splat(axis[2]);
+
+  mjtNum4 c0 = v4_xorsign(v4_shuffle(vq, 1, 0, 3, 2), 1, 0, 0, 1);
+  mjtNum4 c1 = v4_xorsign(v4_shuffle(vq, 2, 3, 0, 1), 1, 1, 0, 0);
+  mjtNum4 c2 = v4_xorsign(v4_shuffle(vq, 3, 2, 1, 0), 1, 0, 1, 0);
+
+  mjtNum4 s01 = v4_add(v4_mul(c0, vx0), v4_mul(c1, vx1));
+  v4_store(res, v4_add(s01, v4_mul(c2, vx2)));
 }
 
 
@@ -440,85 +432,178 @@ int mju_eig3Tol(mjtNum eigval[3], mjtNum eigvec[9], mjtNum quat[4], const mjtNum
 }
 
 
+// convert unit quaternion to 3x3 rotation matrix (double precision)
+static inline void mat2Rot_quat2Mat(double R[9], const double q[4]) {
+  double q00 = q[0]*q[0], q01 = q[0]*q[1], q02 = q[0]*q[2], q03 = q[0]*q[3];
+  double q11 = q[1]*q[1], q12 = q[1]*q[2], q13 = q[1]*q[3];
+  double q22 = q[2]*q[2], q23 = q[2]*q[3], q33 = q[3]*q[3];
+  R[0] = q00 + q11 - q22 - q33;
+  R[1] = 2*(q12 - q03);
+  R[2] = 2*(q13 + q02);
+  R[3] = 2*(q12 + q03);
+  R[4] = q00 - q11 + q22 - q33;
+  R[5] = 2*(q23 - q01);
+  R[6] = 2*(q13 - q02);
+  R[7] = 2*(q23 + q01);
+  R[8] = q00 - q11 - q22 + q33;
+}
+
+
+// compute A = R' * M for 3x3 matrices (double precision)
+static inline void mat2Rot_mulMatTMat3(double A[9], const double R[9], const double M[9]) {
+  for (int i=0; i<3; i++) {
+    for (int j=0; j<3; j++) {
+      A[3*i+j] = R[i]*M[j] + R[3+i]*M[3+j] + R[6+i]*M[6+j];
+    }
+  }
+}
+
+
+// right-multiply unit quaternion q by (r0, r1, r2, r3) and renormalize (double precision)
+static inline void mat2Rot_mulQuatNorm(double q[4], double r0, double r1, double r2, double r3) {
+  double n0 = q[0]*r0 - q[1]*r1 - q[2]*r2 - q[3]*r3;
+  double n1 = q[0]*r1 + q[1]*r0 + q[2]*r3 - q[3]*r2;
+  double n2 = q[0]*r2 - q[1]*r3 + q[2]*r0 + q[3]*r1;
+  double n3 = q[0]*r3 + q[1]*r2 - q[2]*r1 + q[3]*r0;
+  double inv = 1.0 / sqrt(n0*n0 + n1*n1 + n2*n2 + n3*n3);
+  q[0] = n0 * inv;
+  q[1] = n1 * inv;
+  q[2] = n2 * inv;
+  q[3] = n3 * inv;
+}
+
+
+// solve Riemannian Hessian system (tr(S)*I - S) * w = g via 3x3 adjugate if SPD
+// S is symmetric: {s00, s11, s22, s01, s02, s12}; returns 1 if SPD, 0 otherwise
+static inline int mat2Rot_solveSPD3(double w[3], const double s[6], const double g[3],
+                                    double eps) {
+  double h00 = s[1] + s[2], h11 = s[0] + s[2], h22 = s[0] + s[1];
+  double h01 = -s[3],       h02 = -s[4],       h12 = -s[5];
+  double c00 = h11*h22 - h12*h12;
+  double c01 = h02*h12 - h01*h22;
+  double c02 = h01*h12 - h02*h11;
+  double det = h00*c00 + h01*c01 + h02*c02;
+
+  double scale = fabs(s[0]) + fabs(s[1]) + fabs(s[2]) + (double)mjMINVAL;
+  double tol = eps * scale;
+  double tol2 = tol * scale;
+  double tol3 = tol2 * scale;
+  if (!(h00 > tol && (h00*h11 - h01*h01) > tol2 && det > tol3)) {
+    return 0;
+  }
+
+  double c11 = h00*h22 - h02*h02;
+  double c12 = h01*h02 - h00*h12;
+  double c22 = h00*h11 - h01*h01;
+  double inv_det = 1.0 / det;
+  w[0] = (c00*g[0] + c01*g[1] + c02*g[2]) * inv_det;
+  w[1] = (c01*g[0] + c11*g[1] + c12*g[2]) * inv_det;
+  w[2] = (c02*g[0] + c12*g[1] + c22*g[2]) * inv_det;
+  return 1;
+}
+
+
 // extract 3D rotation from an arbitrary 3x3 matrix
-#ifdef mjUSESINGLE
-static const mjtNum rotEPS = 1e-6f;
-#else
-static const mjtNum rotEPS = 1e-9;
-#endif
 int mju_mat2Rot(mjtNum quat[4], const mjtNum mat[9]) {
-  // Müller, Matthias, Jan Bender, Nuttapong Chentanez, and Miles Macklin.
-  // "A robust method to extract the rotational part of deformations."
-  // In Proceedings of the 9th International Conference on Motion in Games,
-  // pp. 55-60. 2016.
+  // Based on Müller, Matthias, Jan Bender, Nuttapong Chentanez, and Miles Macklin,
+  // "A robust method to extract the rotational part of deformations,"
+  // Proceedings of the 9th International Conference on Motion in Games, pp. 55-60, 2016;
+  // extended with exact 3x3 Riemannian Newton steps on SO(3) when tr(S)*I - S is SPD.
+  //
+  // Internal arithmetic intentionally stays in double even under mjUSESINGLE: float32
+  // cancellation in the 3x3 adjugate/determinant stalls Newton convergence on anisotropic M.
+  static const double kRotEps = 1e-9;
+  static const double kMaxNewtonAngle = 1.5;   // fallback to Muller step when |w| > 1.5 rad
+  static const double kTaylorAngle = 0.2;      // use degree-6 Taylor for |w| < 0.2 rad
+#ifdef mjUSESINGLE
+  static const double kEigEps = 1e-6;
+#else
+  static const double kEigEps = 1e-9;
+#endif
+  static const double kMinVal = (double)mjMINVAL;
+
+  double q[4] = {quat[0], quat[1], quat[2], quat[3]};
+  double M[9] = {mat[0], mat[1], mat[2],
+                 mat[3], mat[4], mat[5],
+                 mat[6], mat[7], mat[8]};
+  double qn = sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]);
+  if (qn < kMinVal) {
+    q[0] = 1;
+    q[1] = 0;
+    q[2] = 0;
+    q[3] = 0;
+  } else {
+    double inv = 1.0 / qn;
+    q[0] *= inv;
+    q[1] *= inv;
+    q[2] *= inv;
+    q[3] *= inv;
+  }
 
   int iter;
-  mju_normalize4(quat);
-  mjtNum col1_mat[3] = {mat[0], mat[3], mat[6]};
-  mjtNum col2_mat[3] = {mat[1], mat[4], mat[7]};
-  mjtNum col3_mat[3] = {mat[2], mat[5], mat[8]};
-  for (iter = 0; iter < 500; iter++) {
-    mjtNum rot[9];
-    mju_quat2Mat(rot, quat);
-    mjtNum col1_rot[3] = {rot[0], rot[3], rot[6]};
-    mjtNum col2_rot[3] = {rot[1], rot[4], rot[7]};
-    mjtNum col3_rot[3] = {rot[2], rot[5], rot[8]};
-    mjtNum omega[3], vec1[3], vec2[3], vec3[3];
-    mji_cross(vec1, col1_rot, col1_mat);
-    mji_cross(vec2, col2_rot, col2_mat);
-    mji_cross(vec3, col3_rot, col3_mat);
-    mji_add3(omega, vec1, vec2);
-    mji_addTo3(omega, vec3);
-    mjtNum dot[3] = {mju_dot3(col1_rot, col1_mat),
-                     mju_dot3(col2_rot, col2_mat),
-                     mju_dot3(col3_rot, col3_mat)};
-    mjtNum trace = dot[0] + dot[1] + dot[2];
-    mju_scl3(omega, omega, 1.0 / (mju_abs(trace) + mjMINVAL));
-    mjtNum w = mju_normalize3(omega);
-    if (w < rotEPS) {
-      mjtNum A[9], sym[9];
-      mji_mulMatTMat3(A, rot, mat);
-      sym[0] = A[0];
-      sym[1] = 0.5 * (A[1] + A[3]);
-      sym[2] = 0.5 * (A[2] + A[6]);
-      sym[3] = sym[1];
-      sym[4] = A[4];
-      sym[5] = 0.5 * (A[5] + A[7]);
-      sym[6] = sym[2];
-      sym[7] = sym[5];
-      sym[8] = A[8];
+  for (iter=0; iter<500; iter++) {
+    double R[9], A[9];
+    mat2Rot_quat2Mat(R, q);
+    mat2Rot_mulMatTMat3(A, R, M);
 
-      // fast path: T = tr(S)*I - S is strictly positive definite iff rotation maximizes tr(R'*M)
-      mjtNum T00 = sym[4] + sym[8], T11 = sym[0] + sym[8], T22 = sym[0] + sym[4];
-      mjtNum detT = T00 * (T11 * T22 - sym[5] * sym[5]) - sym[1] * sym[1] * T22 -
-                    sym[2] * sym[2] * T11 - 2 * sym[1] * sym[2] * sym[5];
-      mjtNum scale = mju_abs(sym[0]) + mju_abs(sym[4]) + mju_abs(sym[8]) + mjMINVAL;
-      mjtNum tol = rotEPS * scale, tol2 = tol * scale, tol3 = tol2 * scale;
-      if (T00 > tol && (T00 * T11 - sym[1] * sym[1]) > tol2 && detT > tol3) {
+    // body-frame gradient g = skew(A) and symmetric part S = 0.5*(A + A')
+    double g[3] = {A[7] - A[5], A[2] - A[6], A[3] - A[1]};
+    double s[6] = {A[0], A[4], A[8],
+                   0.5*(A[1] + A[3]), 0.5*(A[2] + A[6]), 0.5*(A[5] + A[7])};
+    double trace = s[0] + s[1] + s[2];
+    double inv_tr = 1.0 / (fabs(trace) + kMinVal);
+
+    double w[3], w2;
+    if (mat2Rot_solveSPD3(w, s, g, kRotEps)) {
+      w2 = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
+      if (w2 < kRotEps*kRotEps) {
         break;
       }
-
-      mjtNum eigval[3], eigvec[9], qtmp[4];
-      mju_eig3(eigval, eigvec, qtmp, sym);
-      if (eigval[0] <= trace + rotEPS * (mju_abs(eigval[0]) + mju_abs(trace) + mjMINVAL)) {
-        break;
+      if (w2 > kMaxNewtonAngle*kMaxNewtonAngle) {
+        w[0] = g[0] * inv_tr;
+        w[1] = g[1] * inv_tr;
+        w[2] = g[2] * inv_tr;
+        w2 = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
       }
+    } else {
+      w[0] = g[0] * inv_tr;
+      w[1] = g[1] * inv_tr;
+      w[2] = g[2] * inv_tr;
+      w2 = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
+      if (sqrt(w2) < kRotEps) {
+        mjtNum sym[9] = {(mjtNum)s[0], (mjtNum)s[3], (mjtNum)s[4],
+                         (mjtNum)s[3], (mjtNum)s[1], (mjtNum)s[5],
+                         (mjtNum)s[4], (mjtNum)s[5], (mjtNum)s[2]};
+        mjtNum eigval[3], eigvec[9], qtmp[4];
+        mju_eig3(eigval, eigvec, qtmp, sym);
+        double e0 = (double)eigval[0];
+        if (e0 <= trace + kEigEps*(fabs(e0) + fabs(trace) + kMinVal)) {
+          break;
+        }
 
-      // stationary point (minimum or saddle): flip 180 degrees about rot * top eigenvector, which
-      // strictly increases the trace
-      mjtNum v_max[3] = {eigvec[0], eigvec[3], eigvec[6]};
-      mjtNum axis[3];
-      mji_mulMatVec3(axis, rot, v_max);
-      mjtNum qflip[4] = {0, axis[0], axis[1], axis[2]};
-      mju_mulQuat(quat, qflip, quat);
-      mju_normalize4(quat);
-      continue;
+        // stationary point (minimum or saddle): flip 180 degrees about top eigenvector of S
+        mat2Rot_mulQuatNorm(q, 0, eigvec[0], eigvec[3], eigvec[6]);
+        continue;
+      }
     }
-    mjtNum qrot[4];
-    mji_axisAngle2Quat(qrot, omega, w);
-    mju_mulQuat(quat, qrot, quat);
-    mju_normalize4(quat);
+
+    // body-frame quaternion update: degree-6 Taylor avoids sin/cos for |omega| < kTaylorAngle
+    double cw, sw;
+    if (w2 < kTaylorAngle*kTaylorAngle) {
+      cw = 1.0 - w2*(0.125 - w2*((1.0/384.0) - w2*(1.0/46080.0)));
+      sw = 0.5 - w2*((1.0/48.0) - w2*((1.0/3840.0) - w2*(1.0/645120.0)));
+    } else {
+      double wn = sqrt(w2);
+      cw = cos(0.5*wn);
+      sw = sin(0.5*wn) / wn;
+    }
+    mat2Rot_mulQuatNorm(q, cw, w[0]*sw, w[1]*sw, w[2]*sw);
   }
+
+  quat[0] = (mjtNum)q[0];
+  quat[1] = (mjtNum)q[1];
+  quat[2] = (mjtNum)q[2];
+  quat[3] = (mjtNum)q[3];
   return iter;
 }
 
@@ -722,18 +807,24 @@ void mju_transformSpatial(mjtNum res[6], const mjtNum vec[6], int flg_force,
 }
 
 
+// outline error buffer so mju_makeFrame stays small enough to inline under LTO
+static mjNOINLINE void makeFrameError(void) {
+  mjERROR("xaxis of contact frame undefined");
+}
+
+
 // make 3D frame given x-axis (normal) and possibly y-axis (tangent 1)
 void mju_makeFrame(mjtNum frame[9]) {
   mjtNum tmp[3];
 
   // normalize xaxis
   if (mju_normalize3(frame) < 0.5) {
-    mjERROR("xaxis of contact frame undefined");
+    makeFrameError();
   }
 
   // if yaxis undefined, set yaxis to (0,1,0) if possible, otherwise (0,0,1)
   if (mju_dot3(frame+3, frame+3) < 0.25) {
-    mju_zero3(frame+3);
+    mji_zero3(frame+3);
 
     if (frame[1] < 0.5 && frame[1] > -0.5) {
       frame[4] = 1;
@@ -742,13 +833,40 @@ void mju_makeFrame(mjtNum frame[9]) {
     }
   }
 
-  // make yaxis orthogonal to xaxis
-  mji_scl3(tmp, frame, mju_dot3(frame, frame+3));
-  mji_subFrom3(frame+3, tmp);
-  mju_normalize3(frame+3);
-
-  // zaxis = cross(xaxis, yaxis)
-  mji_cross(frame+6, frame, frame+3);
+  // make yaxis orthogonal to xaxis; double cross product avoids cancellation along xaxis
+#ifdef mjUSESINGLE
+  const mjtNum eps_sqr = 1e-12f;
+#else
+  const mjtNum eps_sqr = mjMINVAL*mjMINVAL;
+#endif
+  mji_cross(tmp, frame, frame+3);
+  if (mju_dot3(tmp, tmp) < eps_sqr) {
+    // fallback: zaxis = xaxis x (1,0,0), or xaxis x (0,1,0) if xaxis is parallel to (1,0,0)
+    mjtNum norm2 = frame[1]*frame[1] + frame[2]*frame[2];
+    if (norm2 >= eps_sqr) {
+      frame[6] = 0;
+      frame[7] = frame[2];
+      frame[8] = -frame[1];
+    } else {
+      frame[6] = -frame[2];
+      frame[7] = 0;
+      frame[8] = frame[0];
+      norm2 = frame[0]*frame[0] + frame[2]*frame[2];
+    }
+    mjtNum inv = 1 / mju_sqrt(norm2);
+    frame[6] *= inv;
+    frame[7] *= inv;
+    frame[8] *= inv;
+    mji_cross(frame+3, frame+6, frame);
+  } else {
+    // second cross product annihilates parallel rounding error in tmp before normalizing yaxis
+    mji_cross(frame+3, tmp, frame);
+    mjtNum inv = 1 / mju_sqrt(mju_dot3(frame+3, frame+3));
+    frame[3] *= inv;
+    frame[4] *= inv;
+    frame[5] *= inv;
+    mji_cross(frame+6, frame, frame+3);
+  }
 }
 
 

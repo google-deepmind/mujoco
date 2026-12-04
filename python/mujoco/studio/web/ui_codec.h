@@ -39,7 +39,7 @@ namespace mujoco::studio::netui {
 using Bytes = std::vector<std::byte>;
 using BytesView = std::span<const std::byte>;
 
-inline constexpr uint8_t kCodecVersion = 1;
+inline constexpr uint8_t kCodecVersion = 2;
 
 // Upper bound (16 MiB) on any single wire message accepted by decoders.
 inline constexpr size_t kMaxMessageBytes = 16u * 1024u * 1024u;
@@ -71,6 +71,7 @@ struct Input {
   // MessageHeader::flags bits.
   static constexpr uint16_t kRequestKeyframe = 1u << 0;
   static constexpr uint16_t kMacOsBehaviors = 1u << 1;
+  static constexpr uint16_t kTouchScreen = 1u << 2;
 
   // Fixed capacities sized above Dear ImGui's named key count so the wire ABI
   // stays stable across Dear ImGui updates.
@@ -86,13 +87,19 @@ struct Input {
   uint32_t char_count = 0;
   uint32_t mouse_down_mask = 0;
   uint16_t screen_size[2] = {};
+  // Rectangle inside the browser's bottom role bar where the remote "StatusBar"
+  // window is placed, in logical pixels: [x, y, width, height] (see
+  // studio/ux/status_bar.h). Width is 0 when no embedded status bar window is
+  // available (e.g. compact viewport or downloading); height still reports the
+  // role bar height so docking stays above it.
+  uint16_t status_bar_window[4] = {};
 
   bool IsKeyDown(int key_offset) const {
     if (key_offset < 0 || key_offset >= static_cast<int>(kMaxKeys)) {
       return false;
     }
-    return (keys_down[key_offset / 64] &
-            (uint64_t{1} << (key_offset % 64))) != 0;
+    return (keys_down[key_offset / 64] & (uint64_t{1} << (key_offset % 64))) !=
+           0;
   }
 
   void SetKeyDown(int key_offset, bool down = true) {
@@ -146,6 +153,34 @@ struct Texture {
 
 // Followed immediately on the wire by `header.size - sizeof(Clipboard)` bytes
 // of UTF-8 text.
+//
+// Clipboard flow over /ui:
+//
+// Copy and open URL (server -> browser). The headless UI's SetClipboardText
+// callback queues a kClipboard message. The browser copies its text to the OS
+// clipboard, or opens it in a new tab when kOpenUrl is set.
+//
+// Paste (browser -> whichever UI has keyboard focus). index.html takes the text
+// from the DOM "paste" event and hands it to RemoteUi::SendBrowserPaste():
+// - Browser (WASM) UI, i.e. a local overlay such as the role bar: the text
+//   becomes the local Dear ImGui clipboard and the paste shortcut is
+//   synthesized there. Nothing is sent to the server.
+// - Remote (Python) UI: the text is sent as a kClipboard message.
+//   HeadlessUiSession::ApplyInput() makes it the headless Dear ImGui clipboard
+//   and synthesizes the paste shortcut there.
+//
+// Why paste works this way:
+// - The text comes from the "paste" event because browsers do not let a page
+//   poll the OS clipboard, and navigator.clipboard.readText() is async, needs a
+//   permission prompt, and is blocked on plain HTTP.
+// - index.html stops Ctrl+V / Cmd+V keydowns before SDL2 sees them, for two
+//   reasons. Emscripten's SDL2 calls preventDefault() on any keydown with
+//   ctrlKey, which would suppress the "paste" event. And keydown fires before
+//   "paste", so a forwarded Ctrl+V would run Dear ImGui's paste shortcut before
+//   the new text arrives.
+// - Neither UI therefore sees the real V key press (and Edit -> Paste has no
+//   key event at all), so the shortcut is synthesized once the text is in
+//   place; see QueuePasteShortcut() in the Studio clipboard.h.
 struct Clipboard {
   // MessageHeader::flags bits.
   //
@@ -162,6 +197,11 @@ struct Clipboard {
 struct DrawFrame {
   // MessageHeader::flags bits.
   static constexpr uint16_t kCompressed = 1u << 0;
+  // Trailing 8-byte-aligned block of interactive window HitRegions follows the
+  // draw lists: `{uint32_t count, uint32_t reserved}` then `count` HitRegions.
+  static constexpr uint16_t kHasHitRegions = 1u << 1;
+  // True when an ImGui popup or modal is open in this frame (captures input).
+  static constexpr uint16_t kHasOpenPopup = 1u << 2;
 
   MessageHeader header{sizeof(DrawFrame), 0, MessageKind::kDrawFrame,
                        kCodecVersion};
@@ -170,6 +210,15 @@ struct DrawFrame {
   uint32_t list_count = 0;
   float display_pos[2] = {};
   float display_size[2] = {};
+};
+
+// Interactive window hit region in ImGui screen coordinates: outer bounds
+// [min_x, min_y, max_x, max_y] (including resize border padding) and an
+// optional passthrough hole (empty when hole[2] <= hole[0] || hole[3] <=
+// hole[1], e.g. for a dockspace central node).
+struct HitRegion {
+  float rect[4] = {};
+  float hole[4] = {};
 };
 
 // Quantized vertex: position relative to the draw list's `ref_pos` in exact
@@ -206,7 +255,24 @@ struct DrawCommand {
 };
 
 struct DrawList {
+  // The remote UI lays out against the full viewport height so the embedded
+  // status bar can live inside the browser's bottom role bar, while the browser
+  // clips regular remote windows above the role bar so floating panels cannot
+  // bleed into it. These flags let the browser distinguish the two exceptions
+  // without inferring window roles from non-portable group_id hashes:
+  //
+  // Embedded status bar list: clip to the browser's current status_bar_window
+  // (and drop immediately if its width collapses to zero), so a frame delayed
+  // by network RTT never overlaps adjacent local bar controls during resizes.
+  static constexpr uint32_t kFlagStatusBar = 1u << 0;
+  // Remote popup or tooltip list: clip to the full viewport and composite above
+  // the local role bar clusters so tooltips and menus opened from the embedded
+  // status bar are neither cut off at the bar edge nor hidden behind local
+  // buttons.
+  static constexpr uint32_t kFlagOverlay = 1u << 1;
+
   uint64_t group_id = 0;
+  uint32_t flags = 0;
   float ref_pos[2] = {};
   std::vector<Vert> verts;
   std::vector<uint16_t> indices;
@@ -218,6 +284,8 @@ struct DecodedFrame {
   float display_pos[2] = {};
   float display_size[2] = {};
   std::vector<DrawList> lists;
+  std::vector<HitRegion> hit_regions;
+  bool has_open_popup = false;
 };
 
 // Canonical byte representation of a single window's draw list (padded to an
@@ -233,6 +301,8 @@ struct SerializedFrame {
   float display_pos[2] = {};
   float display_size[2] = {};
   std::vector<SerializedList> lists;
+  std::vector<HitRegion> hit_regions;
+  bool has_open_popup = false;
 
   void Clear() {
     mouse_cursor = 0;
@@ -241,13 +311,20 @@ struct SerializedFrame {
     display_size[0] = 0.0f;
     display_size[1] = 0.0f;
     lists.clear();
+    hit_regions.clear();
+    has_open_popup = false;
   }
 };
 
 // Converts Dear ImGui's rendered draw lists into `out` (one 8-byte-aligned
 // byte buffer per window). Safe to call when `draw_data` is null or empty.
+// When `draw_data` belongs to the live ImGui context, popup and tooltip lists
+// are tagged with `DrawList::kFlagOverlay`, and if `status_bar_window_name` is
+// non-empty the matching window's draw list is tagged with
+// `DrawList::kFlagStatusBar`.
 void SerializeDrawData(const ImDrawData* draw_data, int mouse_cursor,
-                       SerializedFrame* out);
+                       SerializedFrame* out,
+                       std::string_view status_bar_window_name = {});
 
 // Encodes `frame` into a single kDrawFrame wire message with `frame_index`.
 // When `prev_frame` is non-null, RLE-delta-compresses each draw list against

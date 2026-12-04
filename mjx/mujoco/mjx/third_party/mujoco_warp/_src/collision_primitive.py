@@ -964,14 +964,11 @@ def plane_cylinder_wrapper(
   nacon_out: wp.array[int],
 ):
   """Calculates contacts between a cylinder and a plane."""
-  # cylinder axis
-  cylinder_axis = wp.vec3(cylinder.rot[0, 2], cylinder.rot[1, 2], cylinder.rot[2, 2])
-
   dist, pos, normal = plane_cylinder(
     plane.normal,
     plane.pos,
     cylinder.pos,
-    cylinder_axis,
+    cylinder.rot,
     cylinder.size[0],  # radius
     cylinder.size[1],  # half_height
   )
@@ -1289,11 +1286,12 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
   @wp.kernel(module="unique", enable_backward=False)
   def primitive_narrowphase(
     # Model:
+    opt_fricmix: int,
+    opt_solmix: int,
     geom_type: wp.array[int],
     geom_condim: wp.array[int],
     geom_dataid: wp.array2d[int],
     geom_priority: wp.array[int],
-    geom_solmix: wp.array2d[float],
     geom_solref: wp.array2d[wp.vec2],
     geom_solimp: wp.array2d[vec5],
     geom_size: wp.array2d[wp.vec3],
@@ -1325,7 +1323,7 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
     pair_friction: wp.array2d[vec5],
     # Data in:
     geom_xpos_in: wp.array2d[wp.vec3],
-    geom_xmat_in: wp.array2d[wp.mat33],
+    geom_xquat_in: wp.array2d[wp.quat],
     naconmax_in: int,
     ncollision_in: wp.array[int],
     # In:
@@ -1359,9 +1357,10 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
     worldid = collision_worldid_in[tid]
 
     _, margin, gap, condim, friction, solref, solreffriction, solimp, adhesion = contact_params(
+      opt_fricmix,
+      opt_solmix,
       geom_condim,
       geom_priority,
-      geom_solmix,
       geom_solref,
       geom_solimp,
       geom_friction,
@@ -1401,7 +1400,7 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
       mesh_polymapnum,
       mesh_polymap,
       geom_xpos_in,
-      geom_xmat_in,
+      geom_xquat_in,
       geoms,
       worldid,
     )
@@ -1483,11 +1482,12 @@ def primitive_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_ta
     _primitive_narrowphase(primitive_collision_types, primitive_collision_func),
     dim=d.naconmax,
     inputs=[
+      m.opt.fricmix,
+      m.opt.solmix,
       m.geom_type,
       m.geom_condim,
       m.geom_dataid,
       m.geom_priority,
-      m.geom_solmix,
       m.geom_solref,
       m.geom_solimp,
       m.geom_size,
@@ -1518,7 +1518,7 @@ def primitive_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_ta
       m.pair_adhesion,
       m.pair_friction,
       d.geom_xpos,
-      d.geom_xmat,
+      d.geom_xquat,
       d.naconmax,
       d.ncollision,
       ctx.collision_pair,

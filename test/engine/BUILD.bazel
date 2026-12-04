@@ -22,10 +22,14 @@ cc_library(
         "-Wunused",
         "-Wvla",
         "-Wimplicit-fallthrough",
-    ],
+    ] + select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-Wno-psabi"],
+    }),
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -36,6 +40,27 @@ cc_library(
     ],
 )
 
+cc_library(
+    name = "flex_test_fixture",
+    testonly = True,
+    hdrs = ["flex_test_fixture.h"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT,
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+    ],
+    cxxopts = ["-std=c++20"],
+    deps = [
+        "//:mujoco",
+        "//src/engine:engine_core_util",
+        "//src/engine:engine_derivative",
+        "//src/engine:engine_util_sparse",
+        "//test:fixture",
+        "@googletest//:gtest",
+    ],
+)
+
 cc_test(
     name = "engine_collision_box_test",
     srcs = ["engine_collision_box_test.cc"],
@@ -43,6 +68,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -67,6 +93,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -86,6 +113,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -104,11 +132,13 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = ["//test/engine/testdata/collision_convex:test_mjcf"],
     deps = [
         "//:mujoco",
+        "//src/engine:ccd_deps",
         "//src/engine:engine_collision_convex",
         "//test:fixture",
         "@googletest//:gtest_main",
@@ -122,6 +152,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -140,6 +171,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -148,6 +180,7 @@ cc_test(
     deps = [
         "//:mujoco",
         "//src/engine:engine_collision",
+        "//src/engine:engine_collision_convex",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
@@ -160,6 +193,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -181,6 +215,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -206,9 +241,11 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
+        "//model/tendon",
         "//test/engine/testdata:actuation/orientation.xml",
         "//test/engine/testdata:actuation/refsite.xml",
         "//test/engine/testdata:actuation/refsite_free.xml",
@@ -237,6 +274,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -245,6 +283,7 @@ cc_test(
         "//test/testdata:test_mjcf",
     ],
     deps = [
+        ":flex_test_fixture",
         "//:mujoco",
         "//src/engine:engine_core",
         "//src/engine:engine_core_util",
@@ -266,6 +305,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -299,6 +339,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -320,6 +361,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -343,6 +385,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -363,6 +406,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -377,12 +421,35 @@ cc_test(
 )
 
 cc_test(
+    name = "engine_metric_test",
+    srcs = ["engine_metric_test.cc"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT,
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+    ],
+    cxxopts = ["-std=c++20"],
+    deps = [
+        ":flex_test_fixture",
+        "//:mujoco",
+        "//src/engine:engine_core_util",
+        "//src/engine:engine_derivative",
+        "//src/engine:engine_util_blas",
+        "//src/engine:engine_util_sparse",
+        "//test:fixture",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "engine_plugin_test",
     srcs = ["engine_plugin_test.cc"],
     conlyopts = ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -390,6 +457,7 @@ cc_test(
         "//plugin/actuator:register",
         "//plugin/sdf:register",
         "//plugin/sensor:register",
+        "//src/engine:engine_io_hdrs",
         "//src/engine:engine_plugin",
         "//test:fixture",
         "@abseil-cpp//absl/strings",
@@ -405,6 +473,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -426,6 +495,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -443,6 +513,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = ["//test/engine/testdata/ray:test_mjcf"],
@@ -462,6 +533,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = ["//test/engine/testdata/sensor:test_mjcf"],
@@ -482,11 +554,13 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
         "//model/flex",
         "//model/slider_crank",
+        "//model/tendon",
         "//test/engine/testdata:derivative/dcmotor.xml",
         "//test/engine/testdata:flex_setconst.xml",
         "//test/engine/testdata/core_constraint:test_mjcf",
@@ -509,6 +583,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -529,6 +604,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -538,6 +614,7 @@ cc_test(
     ],
     deps = [
         "//:mujoco",
+        "//src/engine:engine_derivative",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
@@ -550,6 +627,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -573,6 +651,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -589,6 +668,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -606,12 +686,34 @@ cc_test(
 )
 
 cc_test(
+    name = "engine_simd_test",
+    srcs = ["engine_simd_test.cc"],
+    conlyopts = ["-std=c11"],
+    copts = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["-Wno-psabi"],
+    }) + [
+        "-I" + MJ_ROOT,
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+    ],
+    cxxopts = ["-std=c++20"],
+    deps = [
+        "//:mjtype_hdrs",
+        "//src/engine:engine_simd",
+        "//test:fixture",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "engine_thread_test",
     srcs = ["engine_thread_test.cc"],
     conlyopts = ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -634,6 +736,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -651,6 +754,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -668,6 +772,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -685,6 +790,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -706,6 +812,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -725,6 +832,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
@@ -742,11 +850,13 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
         "//src/engine:engine_core_util",
+        "//src/engine:engine_util_misc",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
@@ -759,6 +869,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [
@@ -766,6 +877,7 @@ cc_test(
     ],
     deps = [
         "//:libmujoco_hdrs",
+        "//src/engine:engine_vis",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
@@ -778,6 +890,7 @@ cc_test(
     copts = [
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
     ],
     cxxopts = ["-std=c++20"],
     data = [

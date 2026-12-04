@@ -1,41 +1,114 @@
-<mujoco>
-  <include file="scene.xml"/>
-  <option timestep="0.002"/>
-  <worldbody>
-    <body name="gripper" pos="0 0 0.5">
-      <joint name="lift" type="slide" axis="0 0 1" damping="50"/>
-      <geom type="box" size="0.2 0.05 0.02" rgba="0.5 0.5 0.5 1"/> <!-- base -->
+<!-- Copyright 2026 DeepMind Technologies Limited
 
-      <body name="left_finger" pos="-0.1 0 -0.1">
-        <joint name="left_slide" type="slide" axis="1 0 0" damping="10"/>
-        <geom type="box" size="0.02 0.1 0.1" rgba="0.8 0.2 0.2 1"/>
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="Pinch">
+  <include file="scene.xml"/>
+
+  <!-- Side-by-side comparison of standard (efc, blue) vs. passive (green) flex contact on a
+       two-finger pinch-and-lift of a 2D cloth. Lower `lift`, close `grasp`, then raise `lift`. -->
+  <option timestep="0.002" cone="elliptic" impratio="10" integrator="discrete" solver="Newton"/>
+
+  <size memory="20M"/>
+
+  <statistic center="0 0 .20" extent=".65"/>
+
+  <default>
+    <default class="finger">
+      <joint type="slide" range="0 0.098" damping="2"/>
+      <geom type="capsule" fromto="0 -0.055 0 0 0.055 0" size="0.010" mass="0.08"
+            rgba=".88 .62 .18 1" condim="3" friction="0.8"/>
+    </default>
+    <default class="strut">
+      <geom type="box" size="0.007 0.014 0.055" mass="0" rgba=".42 .45 .50 1"
+            contype="0" conaffinity="0"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <!-- Small central ridges so the cloths naturally form a graspable crest -->
+    <geom name="ridge_efc" type="capsule" fromto="0 -0.36 0.014 0 -0.20 0.014" size="0.014"
+          rgba=".35 .38 .42 1" condim="1"/>
+    <geom name="ridge_passive" type="capsule" fromto="0 0.20 0.014 0 0.36 0.014" size="0.014"
+          rgba=".35 .38 .42 1" condim="1"/>
+
+    <body name="gripper" pos="0 0 0.20">
+      <joint name="lift" type="slide" axis="0 0 1" range="-0.03 0.40" damping="20"/>
+      <geom name="rail" type="box" size="0.02 0.36 0.015" pos="0 0 0.02" mass="0.4"
+            rgba=".28 .30 .34 1" contype="0" conaffinity="0"/>
+
+      <!-- Standard (efc) gripper at y = -0.28 -->
+      <geom name="head_efc" type="box" size="0.12 0.035 0.018" pos="0 -0.28 0" mass="0.2"
+            rgba=".22 .52 .86 1" contype="0" conaffinity="0"/>
+      <body name="left_efc" pos="-0.11 -0.28 -0.144" childclass="finger">
+        <joint name="left_slide_efc" axis="1 0 0"/>
+        <geom class="strut" pos="-0.006 0 0.072"/>
+        <geom name="pad_left_efc"/>
+      </body>
+      <body name="right_efc" pos="0.11 -0.28 -0.144" childclass="finger">
+        <joint name="right_slide_efc" axis="-1 0 0"/>
+        <geom class="strut" pos="0.006 0 0.072"/>
+        <geom name="pad_right_efc"/>
       </body>
 
-      <body name="right_finger" pos="0.1 0 -0.1">
-        <joint name="right_slide" type="slide" axis="-1 0 0" damping="10"/>
-        <geom type="box" size="0.02 0.1 0.1" rgba="0.8 0.2 0.2 1"/>
+      <!-- Passive gripper at y = +0.28 -->
+      <geom name="head_passive" type="box" size="0.12 0.035 0.018" pos="0 0.28 0" mass="0.2"
+            rgba=".20 .68 .35 1" contype="0" conaffinity="0"/>
+      <body name="left_passive" pos="-0.11 0.28 -0.144" childclass="finger">
+        <joint name="left_slide_passive" axis="1 0 0"/>
+        <geom class="strut" pos="-0.006 0 0.072"/>
+        <geom name="pad_left_passive"/>
+      </body>
+      <body name="right_passive" pos="0.11 0.28 -0.144" childclass="finger">
+        <joint name="right_slide_passive" axis="-1 0 0"/>
+        <geom class="strut" pos="0.006 0 0.072"/>
+        <geom name="pad_right_passive"/>
       </body>
     </body>
 
-    <flexcomp name="cloth" type="grid" dim="2" count="9 9 1" spacing="0.05 0.05 0.05"
-              pos="0 0 0.1" radius="0.01">
-      <edge equality="true"/>
+    <!-- Standard (efc) cloth -->
+    <flexcomp name="cloth_efc" type="grid" dim="2" count="9 9 1" spacing="0.04 0.04 0.04"
+              pos="0 -0.28 0.036" radius="0.006" mass="0.12" rgba=".22 .52 .86 1">
+      <contact selfcollide="auto" passive="false" condim="3" friction="0.8"/>
+      <elasticity young="3e3" poisson="0.2" thickness="1.5e-3" elastic2d="both" damping="0.01"/>
+    </flexcomp>
+
+    <!-- Passive cloth -->
+    <flexcomp name="cloth_passive" type="grid" dim="2" count="9 9 1" spacing="0.04 0.04 0.04"
+              pos="0 0.28 0.036" radius="0.006" mass="0.12" rgba=".20 .68 .35 1">
+      <contact selfcollide="auto" passive="true" condim="3" friction="0.8"/>
+      <elasticity young="3e3" poisson="0.2" thickness="1.5e-3" elastic2d="both" damping="0.01"/>
     </flexcomp>
   </worldbody>
 
   <equality>
-    <joint joint1="right_slide" joint2="left_slide"/>
+    <joint joint1="right_slide_efc" joint2="left_slide_efc"/>
+    <joint joint1="right_slide_passive" joint2="left_slide_passive"/>
   </equality>
 
   <tendon>
     <fixed name="grasp">
-      <joint joint="right_slide" coef="1"/>
-      <joint joint="left_slide" coef="1"/>
+      <joint joint="left_slide_efc" coef="0.5"/>
+      <joint joint="right_slide_efc" coef="0.5"/>
+      <joint joint="left_slide_passive" coef="0.5"/>
+      <joint joint="right_slide_passive" coef="0.5"/>
     </fixed>
   </tendon>
 
   <actuator>
-    <position name="lift" joint="lift" kp="600" dampratio="1" ctrlrange="-1 1"/>
-    <position name="grasp" tendon="grasp" kp="200" dampratio="1" ctrlrange="0 1"/>
+    <position name="lift" joint="lift" kp="600" dampratio="1" ctrlrange="-0.05 0.40"/>
+    <position name="grasp" tendon="grasp" kp="400" dampratio="1" ctrlrange="0 0.30"
+              forcerange="-8 8"/>
   </actuator>
 </mujoco>

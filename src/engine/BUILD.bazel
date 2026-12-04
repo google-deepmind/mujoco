@@ -58,7 +58,13 @@ _C_CONLYOPTS = [
     "-Wunused",
     "-Wvla",
     "-Wimplicit-fallthrough",
-]
+] + select({
+    "@platforms//os:windows": [],
+    "//conditions:default": [
+        "-fno-math-errno",
+        "-Wno-psabi",
+    ],
+})
 
 cc_library(
     name = "engine",
@@ -67,6 +73,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -77,7 +84,6 @@ cc_library(
     local_defines = [
         "MUJOCO_DLL_EXPORTS",
         "_GNU_SOURCE",
-        "mjUSEPLATFORMSIMD",
     ],
     visibility = [":_api_visibility"],
     deps = [
@@ -115,6 +121,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -125,7 +132,6 @@ cc_library(
     local_defines = [
         "MUJOCO_DLL_EXPORTS",
         "_GNU_SOURCE",
-        "mjUSEPLATFORMSIMD",
     ],
     deps = [
         ":engine_core_util",
@@ -150,6 +156,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -160,7 +167,6 @@ cc_library(
     local_defines = [
         "MUJOCO_DLL_EXPORTS",
         "_GNU_SOURCE",
-        "mjUSEPLATFORMSIMD",
     ],
     deps = [
         ":engine_core",
@@ -170,6 +176,7 @@ cc_library(
         ":engine_io",
         ":engine_memory",
         ":engine_sleep",
+        ":engine_sort",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
@@ -195,6 +202,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -242,6 +250,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -256,9 +265,11 @@ cc_library(
     deps = [
         ":engine_core",
         ":engine_core_util",
+        ":engine_crossplatform",
         ":engine_derivative",
-        ":engine_macro",
+        ":engine_inline",
         ":engine_memory",
+        ":engine_simd",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
@@ -285,6 +296,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -304,6 +316,7 @@ cc_library(
         ":engine_inline",
         ":engine_memory",
         ":engine_plugin",
+        ":engine_simd",
         ":engine_sleep",
         ":engine_support",
         ":engine_util_blas",
@@ -323,6 +336,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -362,6 +376,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-Wshadow",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -384,6 +399,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -396,6 +412,7 @@ cc_library(
         "_GNU_SOURCE",
     ],
     deps = [
+        ":engine_crossplatform",
         "//:libmujoco_hdrs",
     ],
 )
@@ -413,6 +430,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -425,6 +443,7 @@ cc_library(
         "_GNU_SOURCE",
     ],
     deps = [
+        ":engine_inline",
         ":engine_memory",
         ":engine_plugin",
         ":engine_util_blas",
@@ -446,6 +465,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -467,16 +487,18 @@ cc_library(
         ":engine_collision_raysdf",
         ":engine_core",
         ":engine_core_util",
+        ":engine_crossplatform",
         ":engine_inline",
         ":engine_macro",
         ":engine_memory",
+        ":engine_simd",
         ":engine_sleep",
         ":engine_sort",
         ":engine_thread",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
-        ":engine_util_solve",
+        ":engine_util_sparse",
         ":engine_util_spatial",
         "//:libmujoco_hdrs",
     ],
@@ -491,6 +513,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -507,6 +530,7 @@ cc_library(
         ":engine_inline",
         ":engine_util_blas",
         ":engine_util_misc",
+        "//:mjtype_hdrs",
     ],
 )
 
@@ -515,14 +539,17 @@ cc_library(
     srcs = [
         "engine_collision_convex.c",
         "engine_collision_gjk.c",
+        "engine_collision_nonconvex.c",
     ],
     hdrs = [
         "engine_collision_convex.h",
         "engine_collision_gjk.h",
+        "engine_collision_nonconvex.h",
     ],
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -556,6 +583,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -584,6 +612,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -615,6 +644,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -628,6 +658,7 @@ cc_library(
     ],
     deps = [
         ":engine_collision_convex",
+        ":engine_collision_flex",
         ":engine_collision_primitive",
         ":engine_collision_raysdf",
         ":engine_core",
@@ -655,6 +686,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-Wshadow",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -675,6 +707,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -688,8 +721,10 @@ cc_library(
     ],
     deps = [
         ":engine_collision_primitive",
+        ":engine_crossplatform",
         ":engine_inline",
         ":engine_memory",
+        ":engine_simd",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
@@ -712,6 +747,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -722,7 +758,6 @@ cc_library(
     local_defines = [
         "MUJOCO_DLL_EXPORTS",
         "_GNU_SOURCE",
-        "mjUSEPLATFORMSIMD",
     ],
     deps = [
         ":engine_core_util",
@@ -731,6 +766,7 @@ cc_library(
         ":engine_inline",
         ":engine_macro",
         ":engine_memory",
+        ":engine_simd",
         ":engine_sleep",
         ":engine_util_blas",
         ":engine_util_errmem",
@@ -748,6 +784,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -764,7 +801,6 @@ cc_library(
         ":engine_memory",
         ":engine_util_errmem",
         ":engine_util_misc",
-        ":engine_util_sparse",
         "//:libmujoco_hdrs",
     ],
 )
@@ -776,6 +812,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -791,8 +828,8 @@ cc_library(
         ":engine_collision",
         ":engine_collision_convex",
         ":engine_collision_primitive",
-        ":engine_core_util",
         ":engine_crossplatform",
+        ":engine_inline",
         ":engine_memory",
         ":engine_util_blas",
         ":engine_util_errmem",
@@ -816,6 +853,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -853,6 +891,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -881,6 +920,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -905,6 +945,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-Wshadow",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -930,6 +971,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -950,6 +992,7 @@ cc_library(
         ":engine_memory",
         ":engine_plugin",
         ":engine_sleep",
+        ":engine_support",
         ":engine_thread",
         ":engine_util_blas",
         ":engine_util_errmem",
@@ -965,6 +1008,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-Wshadow",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -989,6 +1033,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1014,6 +1059,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1043,6 +1089,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-Wshadow",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1062,12 +1109,41 @@ cc_library(
 )
 
 cc_library(
+    name = "engine_simd",
+    hdrs = ["engine_simd.h"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-Wshadow",
+        "-ffp-contract=off",
+        "-fvisibility=hidden",
+    ],
+    cxxopts = [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
+    ],
+    # Header-only: `defines` (not `local_defines`) propagates to dependents.
+    defines = [
+        "mjUSEPLATFORMSIMD",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
+    ],
+    deps = [
+        "//:mjtype_hdrs",
+    ],
+)
+
+cc_library(
     name = "engine_sleep",
     srcs = ["engine_sleep.c"],
     hdrs = ["engine_sleep.h"],
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1081,6 +1157,7 @@ cc_library(
     ],
     deps = [
         ":engine_core_util",
+        ":engine_crossplatform",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
@@ -1097,6 +1174,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-Wshadow",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1113,13 +1191,11 @@ cc_library(
 cc_library(
     name = "engine_util_blas",
     srcs = ["engine_util_blas.c"],
-    hdrs = [
-        "engine_util_blas.h",
-        "engine_util_blas_avx.h",
-    ],
+    hdrs = ["engine_util_blas.h"],
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1130,9 +1206,10 @@ cc_library(
     local_defines = [
         "MUJOCO_DLL_EXPORTS",
         "_GNU_SOURCE",
-        "mjUSEPLATFORMSIMD",
     ],
     deps = [
+        ":engine_crossplatform",
+        ":engine_simd",
         "//:mjtype_hdrs",
     ],
 )
@@ -1144,6 +1221,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1172,6 +1250,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1198,13 +1277,11 @@ cc_library(
     srcs = [
         "engine_util_sparse.c",
     ],
-    hdrs = [
-        "engine_util_sparse.h",
-        "engine_util_sparse_avx.h",
-    ],
+    hdrs = ["engine_util_sparse.h"],
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1215,11 +1292,11 @@ cc_library(
     local_defines = [
         "MUJOCO_DLL_EXPORTS",
         "_GNU_SOURCE",
-        "mjUSEPLATFORMSIMD",
     ],
     deps = [
         ":engine_crossplatform",
         ":engine_memory",
+        ":engine_simd",
         ":engine_util_blas",
         ":engine_util_misc",
         "//:libmujoco_hdrs",
@@ -1233,32 +1310,7 @@ cc_library(
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
-        "-fvisibility=hidden",
-    ],
-    cxxopts = [
-        "-fvisibility-inlines-hidden",
-        "-std=c++20",
-    ],
-    linkstatic = True,
-    local_defines = [
-        "MUJOCO_DLL_EXPORTS",
-        "_GNU_SOURCE",
-    ],
-    deps = [
-        ":engine_inline",
-        ":engine_util_blas",
-        ":engine_util_errmem",
-        "//:mjtype_hdrs",
-    ],
-)
-
-cc_library(
-    name = "engine_util_solve",
-    srcs = ["engine_util_solve.c"],
-    hdrs = ["engine_util_solve.h"],
-    conlyopts = _C_CONLYOPTS + ["-std=c11"],
-    copts = [
-        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
@@ -1273,34 +1325,26 @@ cc_library(
     deps = [
         ":engine_crossplatform",
         ":engine_inline",
-        ":engine_memory",
+        ":engine_simd",
         ":engine_util_blas",
         ":engine_util_errmem",
-        ":engine_util_misc",
-        ":engine_util_sparse",
-        ":engine_util_spatial",
-        "//:libmujoco_hdrs",
+        "//:mjtype_hdrs",
     ],
 )
 
 cc_library(
-    name = "engine_inline",
-    hdrs = [
-        "engine_inline.h",
-        "engine_util_spatial_avx.h",
-    ],
-    conlyopts = ["-std=c11"],
+    name = "engine_util_solve",
+    srcs = ["engine_util_solve.c"],
+    hdrs = ["engine_util_solve.h"],
+    conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
-    ],
-    # Header-only: `defines` (not `local_defines`) propagates to dependents.
-    defines = [
-        "mjUSEPLATFORMSIMD",
     ],
     linkstatic = True,
     local_defines = [
@@ -1308,6 +1352,37 @@ cc_library(
         "_GNU_SOURCE",
     ],
     deps = [
+        ":engine_crossplatform",
+        ":engine_memory",
+        ":engine_simd",
+        ":engine_util_blas",
+        ":engine_util_errmem",
+        ":engine_util_misc",
+        ":engine_util_sparse",
+        "//:libmujoco_hdrs",
+    ],
+)
+
+cc_library(
+    name = "engine_inline",
+    hdrs = ["engine_inline.h"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fvisibility=hidden",
+    ],
+    cxxopts = [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
+    ],
+    deps = [
+        ":engine_simd",
         ":engine_util_blas",
         "//:mjtype_hdrs",
     ],
@@ -1321,6 +1396,7 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-Wshadow",
+        "-ffp-contract=off",
         "-fvisibility=hidden",
     ],
     cxxopts = [

@@ -206,17 +206,24 @@ def _wp_to_np_type(wp_field: Any, name: str = '') -> Any:
 
   # warp arrays
   if isinstance(wp_field, wp.array):
-    return wp_field.numpy()
+    arr = wp_field.numpy()
+    if arr.dtype == np.uint64:
+      # Pack uint64 as (..., 2) uint32 so jax_enable_x64=False does not
+      # truncate the upper 32 bits.
+      return arr.view(np.uint32).reshape(*arr.shape, 2)
+    return arr
 
   # static
   if isinstance(wp_field, (float, np.floating)):
     return np.float32(wp_field)
   if isinstance(wp_field, np.ndarray):
-    return (
-        wp_field.astype(np.float32)
-        if np.issubdtype(wp_field.dtype, np.floating)
-        else wp_field
-    )
+    if np.issubdtype(wp_field.dtype, np.floating):
+      return wp_field.astype(np.float32)
+    if wp_field.dtype == np.uint64:
+      # Pack uint64 as (..., 2) uint32 so jax_enable_x64=False does not
+      # truncate the upper 32 bits.
+      return wp_field.view(np.uint32).reshape(*wp_field.shape, 2)
+    return wp_field
   static_types = (bool, int, float, np.bool, np.int32, np.int64,
                   np.float32, np.float64)  # fmt: skip
   is_static = lambda x: isinstance(x, static_types)
@@ -227,7 +234,7 @@ def _wp_to_np_type(wp_field: Any, name: str = '') -> Any:
   if isinstance(wp_field, tuple) and len(wp_field) == 0:
     return ()
   if isinstance(wp_field, tuple) and isinstance(wp_field[0], wp.array):
-    return tuple(f.numpy() for f in wp_field)
+    return tuple(_wp_to_np_type(f, name) for f in wp_field)
   if isinstance(wp_field, tuple) and isinstance(
       wp_field[0], mjwp_types.TileSet
   ):
@@ -266,6 +273,12 @@ def _put_option(
   if o.cone not in set(types.ConeType):
     raise NotImplementedError(f'{mujoco.mjtCone(o.cone)}')
 
+  if o.fricmix not in set(types.FricMix):
+    raise NotImplementedError(f'{mujoco.mjtFricMix(o.fricmix)}')
+
+  if o.solmix not in set(types.SolMix):
+    raise NotImplementedError(f'{mujoco.mjtSolMix(o.solmix)}')
+
   if o.jacobian not in set(types.JacobianType):
     raise NotImplementedError(f'{mujoco.mjtJacobian(o.jacobian)}')
 
@@ -283,6 +296,8 @@ def _put_option(
   }
   fields['integrator'] = types.IntegratorType(o.integrator)
   fields['cone'] = types.ConeType(o.cone)
+  fields['fricmix'] = types.FricMix(o.fricmix)
+  fields['solmix'] = types.SolMix(o.solmix)
   fields['solver'] = types.SolverType(o.solver)
   fields['disableflags'] = types.DisableBit(o.disableflags)
   fields['enableflags'] = types.EnableBit(o.enableflags)
@@ -415,7 +430,11 @@ def _put_model_jax(
           f'{[mj_type(m) for m in missing]} not supported'
       )
 
-  mj_field_names = {f.name for f in types.Model.fields() if f.name != '_impl'}
+  mj_field_names = {
+      f.name
+      for f in types.Model.fields()
+      if f.name != '_impl'
+  }
   fields = {f: getattr(m, f) for f in mj_field_names}
   fields['cam_mat0'] = fields['cam_mat0'].reshape((-1, 3, 3))
   fields['opt'] = _put_option(m.opt, types.Impl.JAX)
@@ -424,6 +443,11 @@ def _put_model_jax(
   fields_jax = {}
   fields_jax['dof_hasfrictionloss'] = fields['dof_frictionloss'] > 0
   fields_jax['tendon_hasfrictionloss'] = fields['tendon_frictionloss'] > 0
+  fields_jax['tendon_iscable'] = (
+      (fields['tendon_type'] == types.TendonType.SPATIAL)
+      & (fields['tendon_lengthspring'][:, 0] == 0)
+      & (fields['tendon_lengthspring'][:, 1] > 0)
+  )
   fields_jax['geom_rbound_hfield'] = fields['geom_rbound']
 
   # spatial tendon wrap inside
@@ -432,17 +456,20 @@ def _put_model_jax(
   fields_jax['wrap_inside_z_init'] = 1.0 - 1.0e-5
   fields_jax['is_wrap_inside'] = np.zeros(0, dtype=bool)
   if m.nsite:
-    # find sphere or cylinder geoms (if any exist)
+    # find sphere, cylinder or spool geoms (if any exist)
     (wrap_id_geom,) = np.nonzero(
         (m.wrap_type == mujoco.mjtWrap.mjWRAP_SPHERE)
         | (m.wrap_type == mujoco.mjtWrap.mjWRAP_CYLINDER)
+        | (m.wrap_type == mujoco.mjtWrap.mjWRAP_SPOOL)
     )
     wrap_objid_geom = m.wrap_objid[wrap_id_geom]
     geom_pos = m.geom_pos[wrap_objid_geom]
     geom_size = m.geom_size[wrap_objid_geom, 0]
 
-    # find sidesites (if any exist)
-    side_id = np.round(m.wrap_prm[wrap_id_geom]).astype(int)
+    # find sidesites (if any exist); a spool has none, its wrap_prm is an angle
+    is_spool = m.wrap_type[wrap_id_geom] == mujoco.mjtWrap.mjWRAP_SPOOL
+    side_id = np.where(is_spool, -1, np.round(m.wrap_prm[wrap_id_geom]))
+    side_id = side_id.astype(int)
     side = m.site_pos[side_id]
 
     # wrap inside flag
@@ -478,7 +505,11 @@ def _put_model_warp(
     mw = mjwp.put_model(m, batch_sizes=batch_sizes)  # pylint: disable=undefined-variable
 
   batch_sizes = batch_sizes or {}
-  fields = {f.name for f in types.Model.fields() if f.name != '_impl'}
+  fields = {
+      f.name
+      for f in types.Model.fields()
+      if f.name != '_impl'
+  }
   fields = {f: getattr(m, f) for f in fields}
   # Grab MJW private Option fields, and assume that public MjOption fields are
   # directly compatible with MJXW.
@@ -502,8 +533,8 @@ def _put_model_warp(
         k not in batch_sizes and mjxw.types._BATCH_DIM['Model'].get(k, False)
     ):
       field = field.reshape(field.shape[1:])
-    if k == 'geom_dataid' and field.ndim > 1:
-      # Batched geom_dataid is not supported in MJX.
+    if k in ('geom_dataid', 'wrap_prm') and field.ndim > 1:
+      # Batched geom_dataid and wrap_prm are not supported in MJX.
       field = field[0]
     fields[k] = field
 
@@ -535,7 +566,11 @@ def _put_model_cpp(
 ) -> types.Model:
   """Puts mujoco.MjModel onto a device, resulting in mjx.Model."""
 
-  mj_field_names = {f.name for f in types.Model.fields() if f.name != '_impl'}
+  mj_field_names = {
+      f.name
+      for f in types.Model.fields()
+      if f.name != '_impl'
+  }
   fields = {f: getattr(m, f) for f in mj_field_names}
   fields['cam_mat0'] = fields['cam_mat0'].reshape((-1, 3, 3))
   fields['opt'] = _put_option(m.opt, impl=types.Impl.JAX)
@@ -810,7 +845,16 @@ def _make_data_warp(
 
   fields = _make_data_public_fields(m)  # pyrefly: ignore[bad-argument-type]
   for k in fields:
-    if k in {'userdata', 'plugin_state', 'history'}:
+    # Skip public Data fields that are omitted from mjwarp.Data.
+    if k in {
+        'userdata',
+        'plugin_state',
+        'history',
+        'xmat',
+        'ximat',
+        'geom_xmat',
+        'site_xmat',
+    }:
       continue
     if not hasattr(dw, k):
       raise ValueError(f'Public data field {k} not found in Warp data.')
@@ -1245,6 +1289,9 @@ def _put_data_warp(
       _impl=mjxw.types.DataWarp(**impl_fields),
   )
 
+  # Cast host MjData float64 fields omitted from mjwarp.Data (e.g. xmat, ximat,
+  # geom_xmat, site_xmat) to float32 to match Warp outputs under jax_enable_x64.
+  data = _tree_to_float32(data)
   data = jax.device_put(data, device=device)
   return data
 

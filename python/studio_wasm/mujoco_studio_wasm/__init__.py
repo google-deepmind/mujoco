@@ -15,7 +15,7 @@
 
 import os as _os
 
-__version__ = '4.0.2'
+__version__ = '4.1.1'
 DIST_DIR = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'dist')
 
 del _os

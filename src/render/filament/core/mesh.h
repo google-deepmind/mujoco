@@ -25,13 +25,16 @@
 #include <math/vec4.h>
 #include <mujoco/mjrfilament.h>
 #include "render/filament/core/releaser.h"
-#include "render/filament/core/types.h"
+#include "render/filament/private/types.h"
 
 namespace mujoco {
 
 // Owns a filament Vertex and Index buffer representing a geometry mesh.
 class Mesh : public mjrfMesh {
  public:
+  // Validates the given mesh config, emitting mju_warning on failure.
+  static bool ValidateConfig(const mjrfMeshConfig& config);
+
   // Creates a Mesh from the given MeshData.
   Mesh(filament::Engine* engine, const mjrfMeshConfig& config);
   ~Mesh();

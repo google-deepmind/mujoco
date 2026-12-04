@@ -103,6 +103,10 @@ void mj_defaultOption(mjOption* opt) {
   // sdf collisions
   opt->sdf_initpoints     = 40;
   opt->sdf_iterations     = 10;
+
+  // contact mixing
+  opt->fricmix            = mjFRICMIX_MAX;
+  opt->solmix             = mjSOLMIX_AVERAGE;
 }
 
 

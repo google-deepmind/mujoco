@@ -25,7 +25,7 @@ set(MSVC_INCREMENTAL_DEFAULT ON)
 
 project(
   mujoco_simulate
-  VERSION 4.0.2
+  VERSION 4.1.1
   DESCRIPTION "MuJoCo simulate binaries"
   HOMEPAGE_URL "https://mujoco.org"
 )
@@ -146,6 +146,9 @@ if(SIMULATE_BUILD_EXECUTABLE)
       PRE_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco.ico
               ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    add_custom_command(
+      TARGET simulate
       POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E rm ${CMAKE_CURRENT_SOURCE_DIR}/mujoco.ico
     )
@@ -192,6 +195,10 @@ if(SIMULATE_BUILD_EXECUTABLE)
                    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:simulate>
       )
     endmacro()
+
+    if(TARGET mujoco_filament)
+      add_dependencies(simulate mujoco_filament)
+    endif()
 
     # Embed mujoco.framework inside the App bundle ane move the icon file over too.
     add_custom_command(

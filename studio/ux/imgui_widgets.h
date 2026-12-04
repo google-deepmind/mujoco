@@ -15,11 +15,14 @@
 #ifndef MUJOCO_STUDIO_UX_IMGUI_WIDGETS_H_
 #define MUJOCO_STUDIO_UX_IMGUI_WIDGETS_H_
 
+#include <cctype>
+#include <cinttypes>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -78,11 +81,14 @@ inline void CenteredBanner(const char* text, const ImVec4& color) {
 
 // FontAwesome icon codes.
 static constexpr const char ICON_FA_ADJUST[] = "\xEF\x81\x82";
+static constexpr const char ICON_FA_ANCHOR[] = "\xEF\x84\xBD";
 static constexpr const char ICON_FA_ARROWS[] = "\xEF\x81\x87";
 static constexpr const char ICON_FA_CAMERA[] = "\xEF\x80\xBD";
 static constexpr const char ICON_FA_CARET_LEFT[] = "\xEF\x83\x99";
 static constexpr const char ICON_FA_CARET_RIGHT[] = "\xEF\x83\x9A";
 static constexpr const char ICON_FA_CHECK_SQUARE_O[] = "\xEF\x81\x9D";
+static constexpr const char ICON_FA_CHEVRON_LEFT[] = "\xEF\x81\x93";
+static constexpr const char ICON_FA_CHEVRON_RIGHT[] = "\xEF\x81\x94";
 static constexpr const char ICON_FA_CIRCLE_O[] = "\xEF\x84\x8C";
 static constexpr const char ICON_FA_CIRCLE[] = "\xEF\x84\x91";
 static constexpr const char ICON_FA_COMMENT[] = "\xEF\x83\xA5";
@@ -91,12 +97,15 @@ static constexpr const char ICON_FA_CROSSHAIRS[] = "\xEF\x81\x9B";
 static constexpr const char ICON_FA_DIAMOND[] = "\xEF\x88\x99";
 static constexpr const char ICON_FA_DOWNLOAD[] = "\xEF\x80\x99";
 static constexpr const char ICON_FA_EJECT[] = "\xEF\x81\x92";
+static constexpr const char ICON_FA_ELLIPSIS_V[] = "\xEF\x85\x82";
 static constexpr const char ICON_FA_EXCLAMATION_TRIANGLE[] = "\xEF\x81\xB1";
 static constexpr const char ICON_FA_FAST_FORWARD[] = "\xEF\x81\x90";
 static constexpr const char ICON_FA_FLASK[] = "\xEF\x83\x83";
+static constexpr const char ICON_FA_INFO_CIRCLE[] = "\xEF\x81\x9A";
 static constexpr const char ICON_FA_MAGIC[] = "\xEF\x83\x90";
 static constexpr const char ICON_FA_MOON[] = "\xEF\x86\x86";
 static constexpr const char ICON_FA_PAINT_BRUSH[] = "\xEF\x87\xBC";
+static constexpr const char ICON_FA_PARAGRAPH[] = "\xEF\x87\x9D";
 static constexpr const char ICON_FA_PAUSE[] = "\xEF\x81\x8C";
 static constexpr const char ICON_FA_PLAY[] = "\xEF\x81\x8B";
 static constexpr const char ICON_FA_PLUS[] = "\xEF\x81\xA7";
@@ -105,6 +114,7 @@ static constexpr const char ICON_FA_REPEAT[] = "\xEF\x80\x9E";
 static constexpr const char ICON_FA_SQUARE_O[] = "\xEF\x87\x9B";
 static constexpr const char ICON_FA_SUN[] = "\xEF\x86\x85";
 static constexpr const char ICON_FA_TACHOMETER[] = "\xEF\x83\xA4";
+static constexpr const char ICON_FA_TIMES_CIRCLE[] = "\xEF\x81\x97";
 static constexpr const char ICON_FA_TRASH_CAN[] = "\xEF\x87\xB8";
 static constexpr const char ICON_FA_UNDO[] = "\xEF\x83\xA2";
 static constexpr const char ICON_FA_UPLOAD[] = "\xEF\x82\x93";
@@ -418,7 +428,7 @@ class ImGui_SpecElementTable : public ImGui_DataPtrTable {
       }
     } else if constexpr (std::is_same_v<T, int64_t>) {
       if (read_only_) {
-        ImGui::Text("%lld", val);
+        ImGui::Text("%" PRId64, val);
       } else {
         if (ImGui::InputScalarN("##", ImGuiDataType_S64, &val, 1)) {
           modified_ = true;
@@ -486,6 +496,77 @@ bool ImGui_Checkbox(const char* name, T& value) {
 }
 
 template <typename T>
+std::string PrettyEnumName(std::string_view name) {
+  // remove the lower case "mj?" prefix from the enum name
+  std::string_view enum_name = enum_utils::n<T>();
+  while (!enum_name.empty() && enum_name[0] >= 'a' && enum_name[0] <= 'z') {
+    enum_name.remove_prefix(1);
+  }
+  // remove the lower case "mj?" prefix from the identifier
+  while (!name.empty() && name[0] >= 'a' && name[0] <= 'z') {
+    name.remove_prefix(1);
+  }
+  while (!name.empty()) {
+    char c = name[0];
+    if (c == '_') {
+      name.remove_prefix(1);
+    } else if (!enum_name.empty() && c == std::toupper(enum_name[0])) {
+      name.remove_prefix(1);
+      enum_name.remove_prefix(1);
+    } else {
+      break;
+    }
+  }
+  if (name[0] == '_') {
+    name.remove_prefix(1);
+  }
+  // Convert all characters to lower case, except for the first letter and
+  // any letter that is preceded by an underscore. Then convert all underscores
+  // to spaces.
+  std::string res(name);
+  for (size_t i = 0; i < res.size(); ++i) {
+    if (res[i] == '_') {
+      res[i] = ' ';
+    } else if (i > 0 && name[i - 1] != '_') {
+      res[i] = std::tolower(res[i]);
+    }
+  }
+  return res;
+}
+
+template <typename T>
+bool ImGui_EnumCombo(const char* name, int& value) {
+  static_assert(std::is_enum_v<T>);
+
+  T enum_value = static_cast<T>(value);
+  bool modified = false;
+  auto preview = PrettyEnumName<T>(enum_utils::enum_to_string(enum_value));
+  const int flags = ImGuiComboFlags_NoArrowButton;
+  if (ImGui::BeginCombo(name, preview.c_str(), flags)) {
+    for (const auto& [v, n] : enum_utils::entries_v<T>) {
+      auto value_name = PrettyEnumName<T>(n);
+      if (ImGui::Selectable(value_name.c_str(), value == v)) {
+        value = v;
+        modified = true;
+      }
+    }
+    ImGui::EndCombo();
+  }
+  return modified;
+}
+
+template <typename T>
+bool ImGui_EnumCombo(const char* name, T& value) {
+  static_assert(std::is_enum_v<T>);
+  int int_value = static_cast<int>(value);
+  bool modified = ImGui_EnumCombo<T>(name, int_value);
+  if (modified) {
+    value = static_cast<T>(int_value);
+  }
+  return modified;
+}
+
+template <typename T>
 bool ImGui_ButtonToggle(const char* label, T* boolean, const ImVec2& size = ImVec2(0, 0)) {
   static_assert(std::is_integral_v<T>, "Toggle only supports integral types.");
 
@@ -498,6 +579,26 @@ bool ImGui_ButtonToggle(const char* label, T* boolean, const ImVec2& size = ImVe
                           std::string(*boolean ? ICON_FA_CHECK_SQUARE_O : ICON_FA_SQUARE_O) + "  " +
                           label;
   if (ImGui::Button(txt.c_str(), size)) {
+    *boolean = !(*boolean);
+    return true;
+  }
+  return false;
+}
+
+// Compact icon-only (or short-label) toolbar toggle that flips *boolean and
+// highlights using the theme's active button color while on (unlike
+// ImGui_ButtonToggle's checkbox-styled panel button or ImGui_ColorButton's
+// caller-managed custom-accent button).
+template <typename T>
+bool ImGui_IconToggle(const char* label, T* boolean, const ImVec2& size = ImVec2(0, 0)) {
+  static_assert(std::is_integral_v<T>, "Toggle only supports integral types.");
+
+  ScopedStyle style;
+  if (*boolean) {
+    style.Color(ImGuiCol_Button, ImGuiCol_ButtonActive);
+    style.Color(ImGuiCol_ButtonHovered, ImGuiCol_ButtonActive);
+  }
+  if (ImGui::Button(label, size)) {
     *boolean = !(*boolean);
     return true;
   }
@@ -657,11 +758,12 @@ bool ImGui_LogStepper(const char* name, T* value, ImGuiOpts<T> opts = {}) {
   return changed;
 }
 
-// Returns true if the given chord is has _just_ been pressed in this frame.
+// Returns true if the given chord has _just_ been pressed in this frame and
+// has not been claimed by an active widget or focused ImGui::Shortcut().
 // (This is opposed to "Pressed" which means the chord is active, i.e. the user
 // is holding down the keys.)
 inline bool ImGui_IsChordJustPressed(ImGuiKeyChord chord) {
-  return ImGui::IsKeyChordPressed(chord, 0);
+  return ImGui::IsKeyChordPressed(chord, ImGuiInputFlags_None, ImGuiKeyOwner_NoOwner);
 }
 
 // Stateful button that displays the given color when active, and shows a
@@ -739,9 +841,6 @@ inline bool BeginBoxSection(const char* id, ImGuiTableFlags extra_flags = 0) {
 
 inline void EndBoxSection() { ImGui::EndTable(); }
 
-// Saves the given contents to the clipboard if the clipboard is available.
-void MaybeSaveToClipboard(const std::string& contents);
-
 // Returns the expected width of a UI label based on MuJoCo visualization flags.
 float GetExpectedLabelWidth();
 
@@ -790,10 +889,6 @@ void DrawTextAt(const char* text, float x, float y, float z);
 // into part of the window.
 void DrawTextAtInRect(const char* text, float x, float y, float z, const ImVec4& rect);
 
-// Height of Studio's status bar (and of the web viewer's role bar, which
-// stands in for it) in logical pixels, before DPI and font scaling.
-constexpr float kStatusBarHeight = 32.0f;
-
 // Grid position for overlays within a viewport rectangle.
 enum class OverlayPos {
   kTopLeft,
@@ -822,6 +917,19 @@ void EndOverlay();
 void TextOverlay(const char* id, OverlayPos pos, ImVec4 workspace_rect, const char* text,
                  ImVec4 color = ImVec4(0, 0, 0, 0), float font_scale = 1.0f, float alpha = 0.8f,
                  float min_width = 0.0f);
+
+// Strips any unconsumed left-mouse button events queued in Dear ImGui's
+// InputEventsQueue when `io.MouseDown[ImGuiMouseButton_Left]` is still false
+// (e.g. a single-finger TouchScreen press held back by ImGui's input-trickle
+// rule on Frame N when a second finger lands on Frame N+1).
+void StripUnconsumedTouchMousePress();
+
+// Returns true if `pos` (in ImGui screen coordinates) hits any visible,
+// mouse-interactive Dear ImGui window (respecting dockspace passthrough holes),
+// or if any popup/modal is open. Used to hit-test a multi-touch gesture's
+// initial midpoint even on frames where the synthetic cursor is parked
+// off-screen to cancel a single-finger press.
+bool HitTestImGuiWindows(ImVec2 pos);
 
 }  // namespace mujoco::studio
 

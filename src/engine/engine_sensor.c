@@ -118,11 +118,16 @@ static void* tactile_taxel_batch(const mjModel* m, mjData* d, void* args) {
       mjtGeom geomtype[2] = {mjGEOM_SDF, mjGEOM_SPHERE};
       const mjpPlugin* sdf_ptr[2] = {NULL, NULL};
       if (m->geom_type[geom] == mjGEOM_SDF) {
-        sdf_instance[0] = m->geom_plugin[geom];
-        sdf_ptr[0] = mjc_getSDF(m, geom);
+        // plugin, or mesh octree if the geom has no plugin
+        int instance = m->geom_plugin[geom];
+        sdf_ptr[0] = instance == -1 ? NULL : mjc_getSDF(m, geom);
+        sdf_instance[0] = instance == -1 ? m->geom_dataid[geom] : instance;
       } else if (m->geom_type[geom] == mjGEOM_MESH) {
         sdf_instance[0] = m->geom_dataid[geom];
         geomtype[0] = (mjtGeom)m->geom_type[geom];
+      } else if (m->geom_type[geom] == mjGEOM_HFIELD) {
+        // no point-to-heightfield distance: skip
+        continue;
       } else {
         sdf_instance[0] = geom;
         geomtype[0] = (mjtGeom)m->geom_type[geom];
@@ -979,18 +984,19 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
     sensordata[0] = mj_insideSite(m, d, refid, xpos);
     break;
 
-  case mjSENS_GEOMDIST:                               // signed distance between two geoms
-  case mjSENS_GEOMNORMAL:                             // normal direction between two geoms
-  case mjSENS_GEOMFROMTO:                             // segment between two geoms
+  case mjSENS_GEOMDIST:                               // signed distance between two geoms/sites
+  case mjSENS_GEOMNORMAL:                             // normal direction between two geoms/sites
+  case mjSENS_GEOMFROMTO:                             // segment between two geoms/sites
     {
       mjtNum cutoff = m->sensor_cutoff[i];
 
       // initialize outputs
       mjtNum dist = cutoff;    // collision distance
-      mjtNum fromto[6] = {0};  // segment between geoms
+      mjtNum fromto[6] = {0};  // segment between objects
 
-      // get lists of geoms to collide
+      // get lists of objects to collide
       int n1, id1;
+      mjtObj t1 = (objtype == mjOBJ_SITE) ? mjOBJ_SITE : mjOBJ_GEOM;
       if (objtype == mjOBJ_BODY) {
         n1 = m->body_geomnum[objid];
         id1 = m->body_geomadr[objid];
@@ -999,6 +1005,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
         id1 = objid;
       }
       int n2, id2;
+      mjtObj t2 = (reftype == mjOBJ_SITE) ? mjOBJ_SITE : mjOBJ_GEOM;
       if (reftype == mjOBJ_BODY) {
         n2 = m->body_geomnum[refid];
         id2 = m->body_geomadr[refid];
@@ -1008,10 +1015,10 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
       }
 
       // collide all pairs
-      for (int geom1=id1; geom1 < id1+n1; geom1++) {
-        for (int geom2=id2; geom2 < id2+n2; geom2++) {
+      for (int idx1=id1; idx1 < id1+n1; idx1++) {
+        for (int idx2=id2; idx2 < id2+n2; idx2++) {
           mjtNum fromto_new[6] = {0};
-          mjtNum dist_new = mj_geomDistance(m, d, geom1, geom2, cutoff, fromto_new);
+          mjtNum dist_new = mj_objectDistance(m, d, t1, idx1, t2, idx2, cutoff, fromto_new);
           if (dist_new < dist) {
             dist = dist_new;
             mju_copy(fromto, fromto_new, 6);
@@ -1339,9 +1346,15 @@ static void mj_computeSensorAcc(const mjModel* m, mjData* d, int i, mjtNum* sens
         }
 
         // add if ray-zone intersection (always true when con->pos inside zone)
-        if (mju_rayGeom(d->site_xpos+3*objid, d->site_xmat+9*objid,
-                        m->site_size+3*objid, con->pos, conray,
-                        m->site_type[objid], NULL) >= 0) {
+        mjtNum hit;
+        if (m->site_type[objid] == mjGEOM_MESH) {
+          hit = mj_raySiteMesh(m, d, objid, con->pos, conray, NULL);
+        } else {
+          hit = mju_rayGeom(d->site_xpos+3*objid, d->site_xmat+9*objid,
+                            m->site_size+3*objid, con->pos, conray,
+                            m->site_type[objid], NULL);
+        }
+        if (hit >= 0) {
           sensordata[0] += conforce[0];
         }
       }
@@ -1515,7 +1528,7 @@ static void compute_or_read_sensor(const mjModel* m, mjData* d, int i, mjtNum* s
 // compute user sensors: call user callback and apply cutoff
 static void compute_user_sensors(const mjModel* m, mjData* d, mjtStage stage) {
   if (mjcb_sensor) {
-    mjcb_sensor(m, d, stage);
+    mj_callSensor(m, d, stage);
   }
 
   // apply cutoff to user sensors

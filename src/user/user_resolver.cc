@@ -369,6 +369,8 @@ void VisitConflicts(mjSpec* parent, const mjSpec* child, Resolver& r) {
   r("cone", po.cone, co.cone, d.cone);
   r("jacobian", po.jacobian, co.jacobian, d.jacobian);
   r("solver", po.solver, co.solver, d.solver);
+  r("fricmix", po.fricmix, co.fricmix, d.fricmix);
+  r("solmix", po.solmix, co.solmix, d.solmix);
 
   // unmergeable arrays
   r("gravity", po.gravity, co.gravity, d.gravity);

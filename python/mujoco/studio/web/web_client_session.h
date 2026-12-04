@@ -75,8 +75,7 @@ class SessionActions {
   virtual void LeaveQueue() = 0;
   virtual void StealControl() = 0;
   virtual void ReleaseControl() = 0;
-  virtual void SetCameraMode(int mode) = 0;      // mode is [SpectatorCamMode].
-  virtual void SetMaxSpectators(int count) = 0;  // Already clamped by the UI.
+  virtual void SetCameraMode(int mode) = 0;  // mode is [SpectatorCamMode].
   virtual void SetFpsCap(int fps_cap) = 0;  // 30, 60, 120, or 0 (Uncapped).
 };
 
@@ -86,7 +85,7 @@ struct Roster {
   int viewers = 0;
   int queue_pos = 0;  // 1-based position in the control queue; 0 = unqueued.
   int queue_len = 0;
-  int max_spectators = 8;  // Runtime spectator limit.
+  int max_spectators = 0;  // Host-configured spectator limit (0 = disabled).
   bool spectator = false;  // The server's view: true = another page controls.
 };
 
@@ -108,6 +107,9 @@ class Session : public SessionActions {
   class Callbacks {
    public:
     virtual ~Callbacks() = default;
+    // Called once per /state connection when the server accepts this browser
+    // (on the first received message), before any state payloads are applied.
+    virtual void OnSessionAccepted() = 0;
     // Payloads are dropped until this returns true (model loaded).
     virtual bool ReadyForPayload() = 0;
     // Applies a parsed payload to the application.
@@ -145,6 +147,10 @@ class Session : public SessionActions {
   bool Connected() const {
     return socket_ && socket_->GetReadyState() == WebSocket::ReadyState::kOpen;
   }
+
+  // True after the server has accepted this /state connection (delivered at
+  // least one message) and the socket has not closed.
+  bool SessionAccepted() const { return session_accepted_; }
 
   // Close code from the server deliberately ending this connection (4000-4999),
   // or 0 if none. Cleared on the next received message.
@@ -186,14 +192,7 @@ class Session : public SessionActions {
   void StealControl() override;
   void ReleaseControl() override;
   void SetCameraMode(int mode) override;
-  void SetMaxSpectators(int count) override;
   void SetFpsCap(int fps_cap) override;
-
-  // Remembers this page's theme name ("light", "dark" or "classic") and sends
-  // it to the server, which applies it to the remote UI if this page controls.
-  // Sent again whenever this page gains control, so the remote UI matches the
-  // page's theme from the first frame.
-  void SetTheme(const char* theme);
 
   // Sends the controller's locally moved camera to the viewer as a
   // ClientCameraMessage (state_payload.h). The viewer adopts it unless it
@@ -208,9 +207,6 @@ class Session : public SessionActions {
   // server as a text frame. Dropped silently while not connected.
   void SendText(const char* text);
 
-  // Sends theme_ (see SetTheme).
-  void SendTheme();
-
   // Updates the role and mirrors it into JS (Module.isSpectator), which gates
   // controller-only page behavior (model drag-and-drop upload).
   void SetRole(SessionRole role);
@@ -224,7 +220,6 @@ class Session : public SessionActions {
 
   std::unique_ptr<WebSocket> socket_;
   std::string server_close_reason_;
-  std::string theme_;  // See SetTheme.
 
   uint64_t bytes_accum_ = 0;
   double last_message_time_ = 0;
@@ -241,6 +236,7 @@ class Session : public SessionActions {
   std::optional<uint32_t> model_crc32_;
 
   int server_close_code_ = 0;
+  bool session_accepted_ = false;
   // Consecutive rejected /ui claims; the page eventually stops claiming and
   // settles into spectating.
   int ui_reject_count_ = 0;

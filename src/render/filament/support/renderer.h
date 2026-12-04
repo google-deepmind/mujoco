@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <mujoco/mjexport.h>
 #include <mujoco/mjrfilament.h>
 #include "render/filament/support/mjrf_ptr.h"
 
@@ -33,8 +34,8 @@ namespace mujoco {
 // render a scene.
 class Renderer {
  public:
-  Renderer(const mjrfContextConfig& config);
-  ~Renderer();
+  MJRFAPI Renderer(const mjrfContextConfig& config);
+  MJRFAPI ~Renderer();
 
   // Strongly-typed handles for different types of resources.
   enum class Kind { Scene, RenderTarget };
@@ -54,30 +55,31 @@ class Renderer {
 
   // Returns the scene with the given name. If no such scene exists, creates
   // a new scene with the given name.
-  mjrfScene* GetScene(std::string_view name);
+  MJRFAPI mjrfScene* GetScene(std::string_view name);
 
   // Returns the scene associated with the given handle, or nullptr if the
   // handle is invalid.
-  mjrfScene* GetScene(SceneHandle handle);
+  MJRFAPI mjrfScene* GetScene(SceneHandle handle);
 
   // Returns the handle of the scene with the given name, or kInvalidScene if no
   // such scene exists.
-  SceneHandle GetSceneHandle(std::string_view name) const;
+  MJRFAPI SceneHandle GetSceneHandle(std::string_view name) const;
 
   // Adds a new render target with the given name and config. Returns the handle
   // of the new target.
-  RenderTargetHandle CreateRenderTarget(std::string_view name,
-                                        const mjrfRenderTargetConfig& config);
+  MJRFAPI RenderTargetHandle CreateRenderTarget(
+      std::string_view name, const mjrfRenderTargetConfig& config);
 
   // Resizes the specified render target.
-  void ResizeRenderTarget(RenderTargetHandle handle, int width, int height);
+  MJRFAPI void ResizeRenderTarget(RenderTargetHandle handle, int width,
+                                  int height);
 
   // Returns the pixels of the render target with the given handle.
-  std::span<const std::byte> GetPixels(RenderTargetHandle handle);
+  MJRFAPI std::span<const std::byte> GetPixels(RenderTargetHandle handle);
 
   // Returns the render target with the given name, or kInvalidRenderTarget if
   // no such target exists.
-  RenderTargetHandle GetRenderTargetHandle(std::string_view name) const;
+  MJRFAPI RenderTargetHandle GetRenderTargetHandle(std::string_view name) const;
 
   // Represents a single view to render. Views can be rendered in parallel to
   // different viewports in different render targets.
@@ -114,7 +116,7 @@ class Renderer {
   };
 
   // Renders the given views.
-  void Render(std::span<const View> views);
+  MJRFAPI void Render(std::span<const View> views);
 
   float GetGpuFrameMs() const { return gpu_frame_ms_; }
 

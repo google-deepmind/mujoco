@@ -255,6 +255,7 @@ configure_mujoco() {
 
     cd build &&
     cmake .. \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         ${ipo_off} \
         -DCMAKE_INSTALL_PREFIX:STRING=${TMPDIR}/mujoco_install \
@@ -331,6 +332,7 @@ configure_samples() {
 
     cd build &&
     cmake .. \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         -Dmujoco_ROOT:STRING=${TMPDIR}/mujoco_install \
         ${CCACHE_ARGS} \
@@ -355,6 +357,7 @@ configure_simulate() {
 
     cd build &&
     cmake .. \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         -Dmujoco_ROOT:STRING=${TMPDIR}/mujoco_install \
         ${CCACHE_ARGS} \
@@ -373,6 +376,7 @@ build_simulate() {
 configure_studio() {
     echo "Configuring Studio..."
     cmake -B build \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF \
         -DUSE_STATIC_LIBCXX=OFF \
@@ -465,7 +469,7 @@ build_python_bindings() {
     fi
     MUJOCO_PATH="${TMPDIR}/mujoco_install" \
     MUJOCO_PLUGIN_PATH="${TMPDIR}/mujoco_install/mujoco_plugin" \
-    MUJOCO_CMAKE_ARGS="-DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
+    MUJOCO_CMAKE_ARGS="--no-warn-unused-cli -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
     pip wheel -v --no-deps --no-build-isolation "${sdists[@]}"
     _populate_ext_deps_cache "${py_deps_dir}"
     rm -rf "${py_deps_dir}"
@@ -519,8 +523,12 @@ smoke_test_python_bindings() {
     [[ -f "${doc_dir}/skills/python/SKILL.md" ]]
     python -c "import mujoco; m = mujoco.MjModel.from_xml_string('<mujoco/>'); mujoco.mj_step(m, mujoco.MjData(m))"
     if _has_studio_platform build; then
-        echo "Smoke testing Studio Python modules..."
-        python -c "import mujoco._render_filament, mujoco.studio.window, mujoco.studio.ux, mujoco.studio.sim, mujoco.studio.native_viewer, mujoco.studio.web.headless_ui, mujoco.studio.web.state_payload"
+        echo "Smoke testing Studio and Filament Python modules..."
+        # Test Studio and Filament in separate processes so each verifies its
+        # own shared-library lookup (e.g. mujoco_filament.dll from studio/) and
+        # pybind11 type registration without relying on prior imports.
+        python -c "import mujoco.studio.window, mujoco.studio.ux, mujoco.studio.sim, mujoco.studio.native_viewer, mujoco.studio.web.headless_ui, mujoco.studio.web.state_payload"
+        python -c "import mujoco._render_filament, mujoco.mjrf, mujoco.rendering.filament"
     fi
 }
 
@@ -541,6 +549,7 @@ _build_wasm_threads() {  # $1 = ON | OFF
     _setup_ext_deps_args "${dir}"
     echo "Build MuJoCo with Emscripten (MUJOCO_WASM_THREADS=${mode})..."
     emcmake cmake -B "${dir}" \
+        --no-warn-unused-cli \
         -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF \
         -DMUJOCO_WASM_THREADS=${mode} \
         ${CCACHE_ARGS} \
@@ -637,6 +646,7 @@ build_mujoco_live() {
     local ext_deps_args=()
     _setup_ext_deps_args build_host
     cmake -S . -B build_host -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE=Release \
         -DUSE_STATIC_LIBCXX=OFF \
         -DMUJOCO_BUILD_STUDIO=ON \
@@ -652,6 +662,7 @@ build_mujoco_live() {
     echo "Building desktop WASM app..."
     _setup_ext_deps_args build_wasm
     emcmake cmake -S . -B build_wasm -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE=Release \
         -DMUJOCO_BUILD_STUDIO=ON \
         -DMUJOCO_USE_FILAMENT=ON \
@@ -665,6 +676,7 @@ build_mujoco_live() {
     echo "Building iOS WASM app..."
     _setup_ext_deps_args build_wasm_ios
     emcmake cmake -S . -B build_wasm_ios -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE=Release \
         -DMUJOCO_BUILD_STUDIO=ON \
         -DMUJOCO_USE_FILAMENT=ON \
@@ -743,7 +755,7 @@ _build_python_wheel() {
     _setup_ext_deps_args
     MUJOCO_PATH="${prefix}" \
     MUJOCO_PLUGIN_PATH="${prefix}/mujoco_plugin" \
-    MUJOCO_CMAKE_ARGS="-DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
+    MUJOCO_CMAKE_ARGS="--no-warn-unused-cli -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
     pip wheel -v --no-deps -w python/dist "${sdists[@]}"
     _populate_ext_deps_cache "${py_deps_dir}"
     rm -rf "${py_deps_dir}"
@@ -810,6 +822,7 @@ _configure_studio_host() {
     local ext_deps_args=()
     _setup_ext_deps_args build_host
     cmake -S . -B build_host -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF \
         -DUSE_STATIC_LIBCXX=OFF \
@@ -842,7 +855,7 @@ build_studio_platform_libs() {
     _configure_studio_host
     echo "Building the Studio platform libraries, assets and engine plugins..."
     cmake --build build_host -j"${NJOBS}" \
-        --target mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator sensor sdf_plugin
+        --target mujoco_filament mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator sensor sdf_plugin
 }
 
 
@@ -903,7 +916,7 @@ install_studio_platform() {
     #    the app, which the Python builds do not need and may not have built.
     local component
     for component in runtime dev Unspecified; do
-        cmake --install "${build_dir}" --prefix "${prefix}" --component "${component}"
+        cmake --install "${build_dir}" --config Release --prefix "${prefix}" --component "${component}"
     done
 
     # 2. Engine plugins (setup.py packages them from MUJOCO_PLUGIN_PATH).
@@ -917,7 +930,7 @@ install_studio_platform() {
     #    build looks each one up by name with find_library().
     mkdir -p "${prefix}/lib"
     find "${build_dir}" -path "${prefix}" -prune -o \
-        \( -name "*.a" -o -name "*.lib" \) ! -name "mujoco.lib" \
+        \( -name "*.a" -o -name "*.lib" \) ! -name "mujoco.lib" ! -name "mujoco_filament.lib" \
         -exec cp -p {} "${prefix}/lib/" \;
 
     # 4. Source-tree headers for studio / platform / filament-compat / render.
@@ -991,10 +1004,12 @@ build_studio_wasm() {
         local ext_deps_args=()
         _setup_ext_deps_args build_wasm "${host_dir}/_deps"
         emcmake cmake -S . -B build_wasm -G Ninja \
+            --no-warn-unused-cli \
             -DCMAKE_BUILD_TYPE:STRING=Release \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF \
             -DMUJOCO_BUILD_STUDIO=ON \
             -DMUJOCO_USE_FILAMENT=ON \
+            -DMUJOCO_WASM_THREADS=OFF \
             -DMUJOCO_BUILD_TESTS_WASM=OFF \
             -DMUJOCO_NATIVE_BUILD_DIR:PATH="${host_dir}" \
             ${CCACHE_ARGS} \
@@ -1019,6 +1034,7 @@ build_engine() {
     local ext_deps_args=()
     _setup_ext_deps_args build
     cmake -S . -B build -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         ${ipo_off} \
         -DCMAKE_INSTALL_PREFIX:PATH="${prefix}" \
@@ -1052,6 +1068,7 @@ build_simulate_app() {
         echo "Configuring the engine + simulate build..."
         local ipo_off="-DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF"
         cmake -S . -B build_simulate -G Ninja \
+            --no-warn-unused-cli \
             -DCMAKE_BUILD_TYPE:STRING=Release \
             ${ipo_off} \
             -DMUJOCO_BUILD_SIMULATE=ON \
@@ -1068,10 +1085,10 @@ build_simulate_app() {
 }
 
 
-# The Python Studio viewer: platform libraries, SDK, then the Studio Python
-# modules (_studio bundling _render_filament/ux/sim/window/headless_ui/
-# state_payload, plus dear_imgui and implot) built into a wheel and installed.
-# The browser client and the C++ app are not built.
+# The Python Studio viewer: platform libraries, SDK, then the Filament and
+# Studio Python modules (_render_filament, _studio bundling ux/sim/window/
+# native_viewer_cc/headless_ui/state_payload, plus dear_imgui and implot) built
+# into a wheel and installed. The browser client and the C++ app are not built.
 build_studio_python() {
     echo "Building the Studio platform for Python..."
     build_studio_platform_libs

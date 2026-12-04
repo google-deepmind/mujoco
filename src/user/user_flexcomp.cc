@@ -14,12 +14,14 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -84,6 +86,7 @@ mjCFlexcomp::mjCFlexcomp(void) {
   has_flatskin = false;
   yield_single = false;
   file_or_mesh = false;
+  gen_texcoord = false;
 
   mjs_defaultPlugin(&plugin);
   mjs_defaultOrientation(&alt);
@@ -220,6 +223,11 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     if (count[i] < 1 || ((doftype == mjFCOMPDOF_RADIAL && count[i] < 2) && dflex->dim == 3)) {
       return comperr(error, "Count too small", error_sz);
     }
+  }
+  if (mjuu_gridSize(count) < 0) {
+    return comperr(error,
+                   "Count too large, the number of grid points must fit in an int",
+                   error_sz);
   }
 
   // check spacing
@@ -407,10 +415,19 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       cy = cellcount[1];
       cz = cellcount[2];
     }
-    count_check[0] = cx * order + 1;
-    count_check[1] = cy * order + 1;
-    count_check[2] = cz * order + 1;
-    nnode          = count_check[0] * count_check[1] * count_check[2];
+
+    // nodes are indexed with ints
+    int ncell[3] = {cx, cy, cz};
+    for (int k = 0; k < 3; k++) {
+      bool valid     = ncell[k] >= 0 && ncell[k] <= (INT_MAX - 1) / order;
+      count_check[k] = valid ? ncell[k] * order + 1 : -1;
+    }
+    nnode = mjuu_gridSize(count_check);
+    if (nnode < 0) {
+      return comperr(error,
+                     "cellcount is negative or too large, the number of nodes must fit in an int",
+                     error_sz);
+    }
   }
   int npin = nnode ? nnode : npnt;
   pinned   = vector<bool>(std::max(npnt, nnode), rigid);
@@ -1002,10 +1019,19 @@ static void AppendMeshSpec(const mjsMesh&       mesh,
 }
 
 
+// whether a grid or disc needs texture coordinates: to render a material, or as the material
+// axes of a 2D membrane whose shear modulus is given (gen_texcoord: it may be given later)
+static bool NeedTexcoord(const mjsFlex* flex, int dim, mjtDof doftype, bool gen_texcoord) {
+  bool interp = doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC;
+  bool axes   = dim == 2 && !interp && (gen_texcoord || (flex->shear > 0 && flex->elastic2d >= 2));
+  return !flex->material->empty() || axes;
+}
+
+
 // make grid
 bool mjCFlexcomp::MakeGrid(char* error, int error_sz) {
   int  dim     = def.Flex().spec.dim;
-  bool needtex = texcoord.empty() && !def.spec.flex->material->empty();
+  bool needtex = texcoord.empty() && NeedTexcoord(def.spec.flex, dim, doftype, gen_texcoord);
   bool circle  = dim == 1 && type == mjFCOMPTYPE_CIRCLE;
 
   mjCMesh mesh;
@@ -1027,7 +1053,7 @@ bool mjCFlexcomp::MakeGrid(char* error, int error_sz) {
 bool mjCFlexcomp::MakeSquare(char* error, int error_sz) {
   // set 2D
   def.spec.flex->dim = 2;
-  bool needtex       = texcoord.empty() && !def.spec.flex->material->empty();
+  bool needtex       = texcoord.empty() && NeedTexcoord(def.spec.flex, 2, doftype, gen_texcoord);
 
   mjCMesh mesh;
   if (type == mjFCOMPTYPE_DISC) {
@@ -1125,7 +1151,7 @@ bool mjCFlexcomp::MakeMesh(
     } catch (mjCError err) { return comperr(error, err.message, error_sz); }
   } else {
     // strip path
-    if (!file.empty() && model->spec.strippath) { file = mjuu_strippath(file); }
+    if (!file.empty() && model->spec.strippath) { file = mjuu_stripLocalPath(file); }
 
     // file is required
     if (file.empty()) { return comperr(error, "File is required", error_sz); }
@@ -1513,8 +1539,57 @@ void inline ComputeBasis<Stencil3D>(double        basis[9],
   }
 }
 
+// in-plane material frame (d1, d2) of a triangle, from its texture coordinates: d1 is the unit
+// tangent along which u increases at constant v, and d2 completes the right-handed frame with the
+// normal; returns false if the triangle or its texture coordinates are degenerate
+static bool MaterialFrame2D(double        d1[3],
+                            double        d2[3],
+                            const double* x,
+                            const int     v[3],
+                            const float*  texcoord,
+                            const int     elemtexcoord[3]) {
+  // texture coordinates are floats: edges which are parallel within their precision are degenerate
+  static constexpr double kMinSin = 1e-6;
+
+  // edges and normal of the triangle
+  const double* x0    = x + 3 * v[0];
+  const double* x1    = x + 3 * v[1];
+  const double* x2    = x + 3 * v[2];
+  double        e1[3] = {x1[0] - x0[0], x1[1] - x0[1], x1[2] - x0[2]};
+  double        e2[3] = {x2[0] - x0[0], x2[1] - x0[1], x2[2] - x0[2]};
+  double        normal[3];
+  mjuu_crossvec(normal, e1, e2);
+  double area2 = std::sqrt(mjuu_dot3(normal, normal));
+  if (!(area2 > 0)) { return false; }
+
+  // edges in texture space
+  const float* t0  = texcoord + 2 * elemtexcoord[0];
+  const float* t1  = texcoord + 2 * elemtexcoord[1];
+  const float* t2  = texcoord + 2 * elemtexcoord[2];
+  double       du1 = (double)t1[0] - t0[0], dv1 = (double)t1[1] - t0[1];
+  double       du2 = (double)t2[0] - t0[0], dv2 = (double)t2[1] - t0[1];
+
+  // relative test, which also fails for non-finite texture coordinates
+  double det   = du1 * dv2 - du2 * dv1;
+  double scale = (du1 * du1 + dv1 * dv1) * (du2 * du2 + dv2 * dv2);
+  if (!(det * det > kMinSin * kMinSin * scale)) { return false; }
+
+  // derivative of the position with respect to u at constant v, up to a positive factor
+  double sign = det > 0 ? 1 : -1;
+  for (int i = 0; i < 3; i++) { d1[i] = sign * (dv2 * e1[i] - dv1 * e2[i]); }
+  double norm = std::sqrt(mjuu_dot3(d1, d1));
+  if (!(norm > 0)) { return false; }
+  for (int i = 0; i < 3; i++) { d1[i] /= norm; }
+
+  // d2 = unit normal x d1
+  mjuu_crossvec(d2, normal, d1);
+  for (int i = 0; i < 3; i++) { d2[i] /= area2; }
+  return true;
+}
+
 // compute stiffness for a single element
 //   thickness: shell thickness for triangles, unused for tetrahedra
+//   shear, d1, d2: in-plane shear modulus of triangles in the material frame (d1, d2); 0: isotropic
 template <typename T>
 void inline ComputeStiffness(std::vector<double>&       stiffness,
                              const std::vector<double>& body_pos,
@@ -1522,7 +1597,10 @@ void inline ComputeStiffness(std::vector<double>&       stiffness,
                              int                        t,
                              double                     E,
                              double                     nu,
-                             double                     thickness = 1) {
+                             double                     thickness = 1,
+                             double                     shear     = 0,
+                             const double*              d1        = nullptr,
+                             const double*              d2        = nullptr) {
   // element measure: triangle area times thickness, or tetrahedron volume
   double volume  = ComputeVolume<T>(body_pos.data(), v);
   double measure = std::abs(volume) * (T::kNumVerts == 3 ? thickness : 1);
@@ -1551,6 +1629,40 @@ void inline ComputeStiffness(std::vector<double>&       stiffness,
 
   // compute metric tensor
   MetricTensor<T>(stiffness.data(), t, mu_k, la_k, basis, T::kNumVerts == 4 ? 24 : 21);
+
+  // orthotropic membrane: the shear modulus in the frame (d1, d2) is G = shear instead of mu,
+  // which adds 2 * (G - mu) * measure * E_12^2 to the energy; with q_e = d1' basis_e d2,
+  // 2 * E_12 = sum_e s_e q_e, so the metric gains the rank-1 term 2 * (G - mu) * measure * q q'
+  if (T::kNumVerts == 3 && shear > 0 && d1 && d2) {
+    double q[T::kNumEdges] = {0};
+    for (int e = 0; e < T::kNumEdges; e++) {
+      for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) { q[e] += d1[i] * basis[e][3 * i + j] * d2[j]; }
+      }
+    }
+    double delta_g = 2 * (shear - mu) * measure;
+    int    id      = 0;
+    for (int ed1 = 0; ed1 < T::kNumEdges; ed1++) {
+      for (int ed2 = ed1; ed2 < T::kNumEdges; ed2++) {
+        stiffness[21 * t + id++] += delta_g * q[ed1] * q[ed2];
+      }
+    }
+  }
+}
+
+// ratio of the smallest to the largest eigenvalue of the stretching metric of a triangle (the
+// leading 3x3 block of its stiffness, in squared edge lengths), which decreases as angle^4 for a
+// sliver; returns 1 if the metric is not finite, which is the case for a degenerate triangle;
+// the metric is positive definite: a smallest eigenvalue below roundoff is clamped to 0
+static double MetricEigenvalueRatio(const double* k) {
+  double mat[9] = {k[0], k[1], k[2], k[1], k[3], k[4], k[2], k[4], k[5]};
+  for (double value : mat) {
+    if (!std::isfinite(value)) { return 1; }
+  }
+  double eigval[3], eigvec[9], quat[4];
+  mjuu_eig3(eigval, eigvec, quat, mat);
+  double largest = std::max({eigval[0], eigval[1], eigval[2]});
+  return largest > 0 ? std::max(0.0, std::min({eigval[0], eigval[1], eigval[2]})) / largest : 1;
 }
 
 // stable Neo-Hookean quadratic metric and three signed-volume/cubic coefficients
@@ -2263,13 +2375,15 @@ void inline ComputeLinearStiffness(std::vector<double>&       K,
 //   order:  interpolation order (1 or 2)
 //   thickness: shell thickness
 //   normal_axis: axis perpendicular to the face (0=x, 1=y, 2=z)
+//   shear:  in-plane shear modulus in the face axes (axis0, axis1); 0: isotropic
 void inline ComputeLinearStiffness2D(std::vector<double>& K,
                                      const double*        pos,
                                      double               E,
                                      double               nu,
                                      int                  order,
                                      double               thickness,
-                                     int                  normal_axis) {
+                                     int                  normal_axis,
+                                     double               shear = 0) {
   int nbasis = order + 1;
   int npe    = nbasis * nbasis;  // nodes per face element
   int ndof   = 3 * npe;
@@ -2338,6 +2452,10 @@ void inline ComputeLinearStiffness2D(std::vector<double>& K,
 
               K[ndof * (3 * i + k) + 3 * j + l] -= la * trace(du) * trace(dv) * dvol;
               K[ndof * (3 * i + k) + 3 * j + l] -= 2 * mu * trace(inner(sym(du), sym(dv))) * dvol;
+              if (shear > 0) {
+                K[ndof * (3 * i + k) + 3 * j + l] -=
+                    4 * (shear - mu) * sym(du)[axis0][axis1] * sym(dv)[axis0][axis1] * dvol;
+              }
               mjuu_zerovec(du[k].data(), 3);
               mjuu_zerovec(dv[l].data(), 3);
             }
@@ -2576,8 +2694,7 @@ int mjCFlex::PlasticNum() const {
     double yng  = compiled ? young : spec.young;
     int    el2d = compiled ? elastic2d : spec.elastic2d;
     double thk  = compiled ? thickness : spec.thickness;
-    bool   rgd  = compiled ? rigid : (!spec_vert_.empty() && spec_vertbody_.size() == 1);
-    if (rgd || yld <= 0 || yng <= 0 || has_strain_eq) { return 0; }
+    if (yld <= 0 || yng <= 0 || has_strain_eq) { return 0; }
     if (model) {
       for (auto* equality : model->Equalities()) {
         if (equality->spec.type == mjEQ_FLEXSTRAIN && *equality->spec.name1 == name) { return 0; }
@@ -2815,6 +2932,7 @@ void mjCFlex::ApplyGauge() {
   friction[1]     *= fl;
   friction[2]     *= fl;
   young           *= g.Force(-1, 1);
+  shear           *= g.Force(-1, 1);
   edgestiffness   *= g.Force(0, 1);
   edgedamping     *= g.Force(0, 1);
 }
@@ -2849,6 +2967,7 @@ std::string mjCFlex::ComputeStiffnessCacheKey(const std::vector<double>& nodexpo
 
   combine(std::hash<double>{}(young));
   combine(std::hash<double>{}(poisson));
+  combine(std::hash<double>{}((elastic2d >= 2 && !has_strain_eq) ? shear : 0.0));
   combine(std::hash<int>{}(dim));
   combine(std::hash<int>{}(spec.order));
   combine(std::hash<int>{}(spec.cellcount[0]));
@@ -3292,13 +3411,16 @@ void mjCFlex::Compile(const mjVFS* vfs) {
 
   // set nelem; check sizes
   if (dim < 1 || dim > 3) { throw mjCError(this, "dim must be 1, 2 or 3"); }
+  if (condim != 1 && condim != 3 && condim != 4 && condim != 6) {
+    throw mjCError(this, "invalid condim in flex");
+  }
   if (elem_.empty()) { throw mjCError(this, "elem is empty"); }
   if (elem_.size() % (dim + 1)) { throw mjCError(this, "elem size must be multiple of (dim+1)"); }
   if (vertbody_.empty() && !interpolated) {
     throw mjCError(this, "vertbody and nodebody are both empty");
   }
   if (vert_.size() % 3) { throw mjCError(this, "vert size must be a multiple of 3"); }
-  if (edgestiffness > 0 && dim > 1) {
+  if (edgestiffness != 0 && dim > 1) {
     throw mjCError(this, "edge stiffness only available for dim=1, please use <elasticity>");
   }
   nelem = (int)elem_.size() / (dim + 1);
@@ -3340,8 +3462,9 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     nvert    = (int)vertbody_.size();
   } else {
     nvert = (int)vert_.size() / 3;
+    // an interpolated flex moves with its nodes: a single vertbody is the frame of all vertices
     if (vertbody_.size() == 1) {
-      rigid = true;
+      rigid = !interpolated;
     } else if (vertbody_.size() != nvert) {
       throw mjCError(this, "vertbody size must be 1 or nvert");
     }
@@ -3360,9 +3483,16 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       throw mjCError(this, "cellcount cannot be 0 in any dimension when interpolation order > 0");
     }
 
-    int expected_nodes = (spec.cellcount[0] * spec.order + 1) *
-                         (spec.cellcount[1] * spec.order + 1) *
-                         (spec.cellcount[2] * spec.order + 1);
+    int node_count[3];
+    for (int k = 0; k < 3; k++) {
+      bool valid    = spec.cellcount[k] > 0 && spec.cellcount[k] <= (INT_MAX - 1) / spec.order;
+      node_count[k] = valid ? spec.cellcount[k] * spec.order + 1 : -1;
+    }
+    int expected_nodes = mjuu_gridSize(node_count);
+    if (expected_nodes < 0) {
+      throw mjCError(this,
+                     "cellcount is negative or too large, the number of nodes must fit in an int");
+    }
     if (nnode != expected_nodes) {
       std::string msg = "number of nodes (" +
                         std::to_string(nnode) +
@@ -3516,7 +3646,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   vertxpos = std::vector<double>(3 * nvert);
   for (int i = 0; i < nvert; i++) {
     // get body id, set vertxpos = body.xpos0
-    int b = rigid ? vertbodyid[0] : vertbodyid[i];
+    int b = vertbodyid.size() == 1 ? vertbodyid[0] : vertbodyid[i];
     mjuu_copyvec(vertxpos.data() + 3 * i, model->Bodies()[b]->xpos0, 3);
 
     // add vertex offset within body if not centered
@@ -3525,12 +3655,12 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       mjuu_rotVecQuat(offset, vert_.data() + 3 * i, model->Bodies()[b]->xquat0);
       mjuu_addtovec(vertxpos.data() + 3 * i, offset, 3);
     }
+  }
 
-    if (interpolated) {
-      // this should happen in ResolveReferences but we need a body id in this loop to compute
-      // the global vertex position, this is a hack since it is the id of the parent body
-      vertbodyid[i] = -1;
-    }
+  if (interpolated) {
+    // this should happen in ResolveReferences but we need a body id in this loop to compute
+    // the global vertex position, this is a hack since it is the id of the parent body
+    vertbodyid.assign(nvert, -1);
   }
 
   // compute global node positions
@@ -3620,6 +3750,19 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       throw mjCError(this, "Poisson ratio must be in [0, 0.5)");
     }
 
+    // an explicit shear modulus makes the membrane of a non-interpolated 2D flex orthotropic, with
+    // material axes given by the texture coordinates
+    if (shear > 0 && !interpolated && dim == 2 && elastic2d >= 2) {
+      if (stressyield[0] > 0) {
+        throw mjCError(this, "shear modulus of a 2d flex is not supported with stretching yield");
+      }
+      if (texcoord_.empty()) {
+        throw mjCError(this,
+                       "shear modulus of a 2d flex requires texcoord, which defines the material "
+                       "axes");
+      }
+    }
+
     // Mocap poses do not supply velocities, so they cannot define elastic damping or the
     // implicit shift consistently. Dynamic articulated attachments have ordinary Jacobians.
     // Undamped 1D rod bending allows mocap attachments: its forces depend only on positions,
@@ -3641,16 +3784,44 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     if (!interpolated && dim > 1) { stiffness.assign((dim == 3 ? 24 : 21) * nelem, 0); }
 
     // geometrically nonlinear elasticity
+    int    nsliver      = 0;
+    double sliver_ratio = 1;
     for (unsigned int t = 0; t < nelem; t++) {
       if (interpolated) { continue; }
       if (dim == 2 && elastic2d >= 2 && thickness > 0) {
+        const int* v = elem_.data() + (dim + 1) * t;
+        double     d1[3], d2[3];
+        if (shear > 0 && !MaterialFrame2D(d1,
+                                          d2,
+                                          vertxpos.data(),
+                                          v,
+                                          texcoord_.data(),
+                                          elemtexcoord_.data() + 3 * t)) {
+          throw mjCError(this,
+                         "degenerate triangle or texcoord in element %d, cannot define the "
+                         "material axes",
+                         nullptr,
+                         t);
+        }
         ComputeStiffness<Stencil2D>(stiffness,
                                     vertxpos,
-                                    elem_.data() + (dim + 1) * t,
+                                    v,
                                     t,
                                     young,
                                     poisson,
-                                    thickness);
+                                    thickness,
+                                    shear,
+                                    shear > 0 ? d1 : nullptr,
+                                    shear > 0 ? d2 : nullptr);
+
+        // single precision does not resolve the smallest eigenvalue of the metric of a sliver
+        if (!rigid) {
+          double ratio = MetricEigenvalueRatio(stiffness.data() + 21 * t);
+          if (ratio < std::numeric_limits<float>::epsilon()) {
+            nsliver++;
+            sliver_ratio = std::min(sliver_ratio, ratio);
+          }
+        }
       } else if (dim == 3) {
         if (elastic3d == 1) {
           ComputeSNH(stiffness, vertxpos, elem_.data() + 4 * t, t, young, poisson);
@@ -3658,6 +3829,22 @@ void mjCFlex::Compile(const mjVFS* vfs) {
           ComputeStiffness<Stencil3D>(stiffness, vertxpos, elem_.data() + 4 * t, t, young, poisson);
         }
       }
+    }
+    if (nsliver) {
+      char counts[100];
+      std::snprintf(counts, sizeof(counts), "%d of %d", nsliver, nelem);
+      char ratio[100];
+      std::snprintf(ratio, sizeof(ratio), "%.3g", sliver_ratio);
+      model->AddWarning("flex '" +
+                            name +
+                            "' has sliver triangles (" +
+                            counts +
+                            "), whose stretching stiffness is too ill-conditioned for single "
+                            "precision (smallest eigenvalue ratio " +
+                            ratio +
+                            "): forces on them are inaccurate in single precision, as in MuJoCo "
+                            "Warp; remesh to remove them",
+                        this);
     }
 
     // rod bending and torsion stiffness (1D, not interpolated or rigid)
@@ -3867,8 +4054,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   // geometry (volume mode only) (survives XML round-trips where flexcomp data
   // is lost)
   if (interpolated && !elastic2d && cell_empty.empty()) {
-    int cx = spec.cellcount[0], cy = spec.cellcount[1], cz = spec.cellcount[2];
-    if (cx * cy * cz >= 1) {
+    if (mjuu_gridSize(spec.cellcount) >= 1) {
       // as in flexcomp: vertices in the frame of the grid, cells dividing the box of the nodes
       std::vector<double> vertxpos_local(3 * nvert);
       for (int j = 0; j < nvert; j++) {
@@ -4175,7 +4361,8 @@ void mjCFlex::Compile(const mjVFS* vfs) {
                                  K_poisson,
                                  spec.order,
                                  thickness,
-                                 normal_axis);
+                                 normal_axis,
+                                 has_strain_eq ? 0 : shear);
       } else {
         alphas = (fe < static_cast<int>(cell_alphas.size()) && !cell_alphas[fe].empty())
                      ? &cell_alphas[fe]
@@ -4291,37 +4478,16 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       }
     }
 
-    // assign each vertex to its containing active cell (or nearest active cell if pruned)
-    int cx = spec.cellcount[0], cy = spec.cellcount[1], cz = spec.cellcount[2];
+    // assign each vertex to its active cell: containing cell, or nearest non-empty cell if pruned
+    std::unique_ptr<mjtBool[]> cellempty;
+    if (!cell_empty.empty()) {
+      cellempty = std::make_unique<mjtBool[]>(cell_empty.size());
+      std::copy(cell_empty.begin(), cell_empty.end(), cellempty.get());
+    }
     for (int j = 0; j < nvert; j++) {
-      const double* coord = vert0_.data() + 3 * j;
-      int           ci    = std::clamp(static_cast<int>(std::floor(coord[0] * cx)), 0, cx - 1);
-      int           cj    = std::clamp(static_cast<int>(std::floor(coord[1] * cy)), 0, cy - 1);
-      int           ck    = std::clamp(static_cast<int>(std::floor(coord[2] * cz)), 0, cz - 1);
-      int           c     = ci * cy * cz + cj * cz + ck;
-      if (!cell_empty.empty() && cell_empty[c]) {
-        double u[3]       = {coord[0] * cx, coord[1] * cy, coord[2] * cz};
-        double best_dist2 = mjMAXVAL;
-        for (int ni = 0; ni < cx; ni++) {
-          double dx = u[0] - std::clamp(u[0], static_cast<double>(ni), static_cast<double>(ni + 1));
-          for (int nj = 0; nj < cy; nj++) {
-            double dy =
-                u[1] - std::clamp(u[1], static_cast<double>(nj), static_cast<double>(nj + 1));
-            for (int nk = 0; nk < cz; nk++) {
-              int nc = ni * cy * cz + nj * cz + nk;
-              if (cell_empty[nc]) { continue; }
-              double dz =
-                  u[2] - std::clamp(u[2], static_cast<double>(nk), static_cast<double>(nk + 1));
-              double dist2 = dx * dx + dy * dy + dz * dz;
-              if (dist2 < best_dist2) {
-                best_dist2 = dist2;
-                c          = nc;
-              }
-            }
-          }
-        }
-      }
-      vertcell_[j] = c;
+      mjtNum coord[3];
+      for (int k = 0; k < 3; k++) { coord[k] = static_cast<mjtNum>(vert0_[3 * j + k]); }
+      vertcell_[j] = mju_flexActiveCell(coord, spec.cellcount, cellempty.get());
     }
   } else {
     // non-interpolated: use BVH bounding box (original behavior)
@@ -4942,7 +5108,14 @@ void mjCFlex::ComputeCellEmpty(
   int cx     = spec.cellcount[0];
   int cy     = spec.cellcount[1];
   int cz     = spec.cellcount[2];
-  int ncells = cx * cy * cz;
+  int ncells = mjuu_gridSize(spec.cellcount);
+  if (ncells <= 0) {
+    cell_empty.clear();
+    cell_full.clear();
+    cell_vol.clear();
+    cell_alphas.clear();
+    return;
+  }
 
   double dx = minmax[3] - minmax[0];
   double dy = minmax[4] - minmax[1];
@@ -4954,7 +5127,7 @@ void mjCFlex::ComputeCellEmpty(
   cell_alphas.assign(ncells, {});
 
   int nvpe = fdim + 1;
-  if (nvpe <= 0 || ne <= 0 || ncells <= 0) { return; }
+  if (nvpe <= 0 || ne <= 0) { return; }
 
   std::string fcm_cache_key = ComputeFcmCacheKey(vpos, elems, ne, fdim, minmax);
   if (LoadCachedFcmGeometry(fcm_cache_key)) { return; }

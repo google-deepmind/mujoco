@@ -778,23 +778,16 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
 }
 
 
-// ray vs axis-aligned bounding box using slab method
-// see Ericson, Real-time Collision Detection section 5.3.3.
-int mju_raySlab(const mjtNum aabb[6], const mjtNum xpos[3],
-                const mjtNum xmat[9], const mjtNum pnt[3], const mjtNum vec[3]) {
-  mjtNum tmin = 0.0, tmax = INFINITY;
+// ray vs local axis-aligned bounding box with precomputed inverse direction
+static inline int raySlab(const mjtNum aabb[6], const mjtNum src[3], const mjtNum invdir[3]) {
+  mjtNum tmin = 0, tmax = INFINITY;
 
   // compute min and max
   mjtNum min[3] = {aabb[0] - aabb[3], aabb[1] - aabb[4], aabb[2] - aabb[5]};
   mjtNum max[3] = {aabb[0] + aabb[3], aabb[1] + aabb[4], aabb[2] + aabb[5]};
 
-  // compute ray in local coordinates
-  mjtNum src[3], dir[3];
-  ray_map(xpos, xmat, pnt, vec, src, dir);
-
   // check intersections
-  mjtNum invdir[3] = {1.0 / dir[0], 1.0 / dir[1], 1.0 / dir[2]};
-  for (int d = 0; d < 3; d++) {
+  for (int d=0; d < 3; d++) {
     mjtNum t1 = (min[d] - src[d]) * invdir[d];
     mjtNum t2 = (max[d] - src[d]) * invdir[d];
     mjtNum minval = t1 < t2 ? t1 : t2;
@@ -807,22 +800,32 @@ int mju_raySlab(const mjtNum aabb[6], const mjtNum xpos[3],
 }
 
 
-// ray vs tree intersection
-mjtNum mju_rayTree(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3],
-                   const mjtNum vec[3], mjtNum normal[3]) {
+// ray vs axis-aligned bounding box using slab method
+// see Ericson, Real-time Collision Detection section 5.3.3.
+int mju_raySlab(const mjtNum aabb[6], const mjtNum xpos[3],
+                const mjtNum xmat[9], const mjtNum pnt[3], const mjtNum vec[3]) {
+  // compute ray in local coordinates
+  mjtNum src[3], dir[3];
+  ray_map(xpos, xmat, pnt, vec, src, dir);
+
+  // check intersections
+  mjtNum invdir[3] = {1 / dir[0], 1 / dir[1], 1 / dir[2]};
+  return raySlab(aabb, src, invdir);
+}
+
+
+// ray vs tree intersection, mesh meshid posed at (pos, mat)
+static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const mjtNum pos[3],
+                           const mjtNum mat[9], const mjtNum pnt[3], const mjtNum vec[3],
+                           mjtNum normal[3]) {
   // clear normal if given
   if (normal) mju_zero3(normal);
 
   int mark_active = m->vis.global.bvactive;
-  const int meshid = m->geom_dataid[id];
   const int bvhadr = m->mesh_bvhadr[meshid];
   const int* faceid = m->bvh_nodeid + bvhadr;
   const mjtNum* bvh = m->bvh_aabb + 6*bvhadr;
   const int* child = m->bvh_child + 2*bvhadr;
-
-  if (meshid == -1) {
-    mjERROR("mesh id of geom %d is -1", meshid);  // SHOULD NOT OCCUR
-  }
 
   // initialize stack
   int stack[mjMAXTREEDEPTH];
@@ -830,9 +833,10 @@ mjtNum mju_rayTree(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3
   stack[nstack] = 0;
   nstack++;
 
-  // map to local frame
+  // map to local frame and precompute inverse direction
   mjtNum lpnt[3], lvec[3];
-  ray_map(d->geom_xpos+3*id, d->geom_xmat+9*id, pnt, vec, lpnt, lvec);
+  ray_map(pos, mat, pnt, vec, lpnt, lvec);
+  mjtNum invdir[3] = {1 / lvec[0], 1 / lvec[1], 1 / lvec[2]};
 
   // construct basis vectors of normal plane
   mjtNum b0[3] = {1, 1, 1}, b1[3];
@@ -858,7 +862,7 @@ mjtNum mju_rayTree(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3
     int node = stack[nstack];
 
     // intersection test
-    int intersect = mju_raySlab(bvh+6*node, d->geom_xpos+3*id, d->geom_xmat+9*id, pnt, vec);
+    int intersect = raySlab(bvh+6*node, lpnt, invdir);
 
     // if no intersection, skip
     if (!intersect) {
@@ -904,7 +908,7 @@ mjtNum mju_rayTree(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3
     for (int i=0; i < 2; i++) {
       if (child[2*node+i] != -1) {
         if (nstack >= mjMAXTREEDEPTH) {
-          mjERROR("BVH stack depth exceeded in geom %d.", id);
+          mjERROR("BVH stack depth exceeded in mesh %d.", meshid);
         }
         stack[nstack] = child[2*node+i];
         nstack++;
@@ -914,10 +918,40 @@ mjtNum mju_rayTree(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3
 
   // rotate normal to global frame
   if (normal && x >= 0) {
-    mju_mulMatVec3(normal, d->geom_xmat+9*id, normal);
+    mju_mulMatVec3(normal, mat, normal);
   }
 
   return x;
+}
+
+
+// ray vs tree intersection
+mjtNum mju_rayTree(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3],
+                   const mjtNum vec[3], mjtNum normal[3]) {
+  const int meshid = m->geom_dataid[id];
+  if (meshid == -1) {
+    mjERROR("mesh id of geom %d is -1", id);  // SHOULD NOT OCCUR
+  }
+  return ray_meshTree(m, d, meshid, d->geom_xpos+3*id, d->geom_xmat+9*id, pnt, vec, normal);
+}
+
+
+// intersect ray with mesh site, compute normal if given
+mjtNum mj_raySiteMesh(const mjModel* m, const mjData* d, int siteid, const mjtNum pnt[3],
+                      const mjtNum vec[3], mjtNum normal[3]) {
+  const int meshid = m->site_dataid[siteid];
+  if (m->site_type[siteid] != mjGEOM_MESH || meshid == -1) {
+    mjERROR("site %d is not a mesh site", siteid);
+  }
+
+  // compose site frame with canonical mesh frame
+  mjtNum pos[3], mat[9], meshmat[9];
+  mju_quat2Mat(meshmat, m->mesh_quat+4*meshid);
+  mju_mulMatMat3(mat, d->site_xmat+9*siteid, meshmat);
+  mju_mulMatVec3(pos, d->site_xmat+9*siteid, m->mesh_pos+3*meshid);
+  mju_addTo3(pos, d->site_xpos+3*siteid);
+
+  return ray_meshTree(m, d, meshid, pos, mat, pnt, vec, normal);
 }
 
 

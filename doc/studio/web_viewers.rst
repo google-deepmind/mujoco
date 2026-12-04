@@ -138,9 +138,12 @@ Multiple browsers can connect to the same ``WebViewer`` URL simultaneously, coor
   current controller to a spectator.
 - **Max spectators & outgoing bandwidth**: Because the server streams the 60 Hz ``/state`` payload to every connected
   browser, total outgoing simulation bandwidth scales with the viewer count and is reported in the Role UI as ``Sim Data
-  Rate``. The controller can adjust **Max Spectators** at runtime from ``0`` to ``32`` (default ``8``) to cap outgoing
-  simulation state traffic; excess spectators are disconnected newest-first with a *Session is full* notice and retry
-  automatically until a slot frees up.
+  Rate``. Pass ``ViewerConfig(max_spectators=...)`` or ``--max_spectators`` (``0`` to ``32``, default ``32``) to cap
+  how many spectators may watch alongside the controller (for example, ``0`` to disable spectators altogether for
+  single-user sessions); the Role UI shows the connected count against this limit. When the session is at capacity, new
+  browsers visiting ``/`` receive a lightweight session-full page instead of the WebAssembly client, ``/model`` returns
+  ``503 Service Unavailable`` for unadmitted browsers so surplus connections do not download model bundles, and surplus
+  WebSocket connections close with a *Session is full* notice and retry automatically until a slot frees up.
 - **Idle disconnects & reconnection**: Hidden or backgrounded browser tabs pause their rendering loop and stop sending
   traffic. If a controller tab sends no input for **90 seconds** while someone is waiting in the control queue, control
   is automatically handed off; if a spectator tab sends no 30-second heartbeat for **5 minutes**, it is disconnected to

@@ -51,7 +51,11 @@ void mjuu_setvec(double* dest, double x, double y);
 // copy real-valued vector
 template <class T1, class T2>
 void mjuu_copyvec(T1* dest, const T2* src, int n) {
-  std::copy(src, src + n, dest);
+  if constexpr (std::is_same_v<T1, T2>) {
+    std::copy(src, src + n, dest);
+  } else {
+    for (int i = 0; i < n; i++) { dest[i] = static_cast<T1>(src[i]); }
+  }
 }
 
 // add to double array
@@ -65,6 +69,10 @@ void mjuu_zerovec(float* dest, int n);
 
 // dot-product in 3D
 double mjuu_dot3(const double* a, const double* b);
+
+// number of points of a grid with count[i] points along axis i; -1 if a count is not positive
+// or if the number does not fit in an int
+int mjuu_gridSize(const int count[3]);
 
 // distance between 3D points
 double mjuu_dist3(const double* a, const double* b);
@@ -285,20 +293,24 @@ std::vector<uint8_t> FileToMemory(const char* filename);
 template <typename T>
 std::string VectorToString(const std::vector<T>& v);
 
-// convert string to vector
+// convert string to vector, optionally reporting parse error code (0, EDOM, EINVAL, ERANGE)
 template <typename T>
-std::vector<T> StringToVector(char* cs);
+std::vector<T> StringToVector(const char* cs, int* err = nullptr);
 template <typename T>
-std::vector<T> StringToVector(const std::string& s);
+std::vector<T> StringToVector(const std::string& s, int* err = nullptr);
 template <>
-std::vector<std::string> StringToVector(char* cs);
+std::vector<std::string> StringToVector(const char* cs, int* err);
 template <>
-std::vector<std::string> StringToVector(const std::string& s);
+std::vector<std::string> StringToVector(const std::string& s, int* err);
 
 }  // namespace mujoco::user
 
-// strip path from filename
+// strip path from filename (use when deriving asset names, which are always basenames)
 std::string mjuu_strippath(std::string filename);
+
+// strip path from filename, unless a registered resource provider claims the name
+// (use when applying strippath to asset file paths)
+std::string mjuu_stripLocalPath(std::string filename);
 
 // strip extension from filename
 std::string mjuu_stripext(std::string filename);

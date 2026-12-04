@@ -58,6 +58,52 @@ int mj_flexBody(const mjModel* m, const mjContact* con, int side);
 // return sleep state of object i
 MJAPI mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int i);
 
+
+// return sleep state of joint i
+static inline mjtSleepState mj_jointSleepState(const mjModel* m, const mjData* d, int i) {
+  return (mjtSleepState) d->body_awake[m->jnt_bodyid[i]];
+}
+
+
+// return sleep state of dof i
+static inline mjtSleepState mj_dofSleepState(const mjModel* m, const mjData* d, int i) {
+  return (mjtSleepState) d->body_awake[m->dof_bodyid[i]];
+}
+
+
+// return sleep state of tendon i
+static inline mjtSleepState mj_tendonSleepState(const mjModel* m, const mjData* d, int i) {
+  int treenum = m->tendon_treenum[i];
+
+  // single tree: awake if tree is awake, asleep otherwise
+  if (treenum == 1) {
+    return d->tree_awake[m->tendon_treeid[2*i]] ? mjS_AWAKE : mjS_ASLEEP;
+  }
+
+  // two trees: asleep only if both are asleep
+  if (treenum == 2) {
+    int id1 = m->tendon_treeid[2*i];
+    int id2 = m->tendon_treeid[2*i+1];
+    return (d->tree_awake[id1] || d->tree_awake[id2]) ? mjS_AWAKE : mjS_ASLEEP;
+  }
+
+  // no trees: static; >2 trees: always awake
+  return treenum == 0 ? mjS_STATIC : mjS_AWAKE;
+}
+
+
+// return sleep state of actuator i
+static inline mjtSleepState mj_actuatorSleepState(const mjModel* m, const mjData* d, int i) {
+  mjtTrn trntype = (mjtTrn) m->actuator_trntype[i];
+  if (trntype == mjTRN_JOINT || trntype == mjTRN_JOINTINPARENT) {
+    return mj_jointSleepState(m, d, m->actuator_trnid[2*i]);
+  }
+  if (trntype == mjTRN_TENDON) {
+    return mj_tendonSleepState(m, d, m->actuator_trnid[2*i]);
+  }
+  return mj_sleepState(m, d, mjOBJ_ACTUATOR, i);
+}
+
 #ifdef __cplusplus
 }
 #endif

@@ -217,8 +217,10 @@ typedef struct mjvGLCamera_ {     // OpenGL camera
   float    frustum_near;          // near
   float    frustum_far;           // far
 
-  // orthographic / perspective
-  int      orthographic;          // 0: perspective; 1: orthographic
+  // projection and lens distortion; the frustum bounds distorted normalized image coordinates
+  int      orthographic;          // 0: perspective/fisheye; 1: orthographic
+  int      projection;            // camera projection (mjtProjection)
+  float    distortion[mjNDISTCOEF];  // lens distortion coefficients
 } mjvGLCamera;
 
 
@@ -299,6 +301,7 @@ typedef struct mjvOption_ {          // abstract visualization options
   mjtByte  flags[mjNVISFLAG];        // visualization flags (indexed by mjtVisFlag)
   int      bvh_depth;                // depth of the bounding volume hierarchy to be visualized
   int      flex_layer;               // element layer to be visualized for 3D flex
+  float    offset[3];                // offset added to rendered positions
 } mjvOption;
 
 

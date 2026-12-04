@@ -25,6 +25,7 @@ extern "C" {
 #endif
 
 #define mjMAXCURVE 64  // maximum number of points along a curve (catenary or geodesic)
+#define mjMAXSPOOL 512 // maximum number of points along the turns of a spool wrap
 
 // set (type, size, pos, mat) connector-type geom between given points
 //  assume that mjv_initGeom was already called to set all other properties
@@ -67,16 +68,26 @@ MJAPI void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], m
 MJAPI void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2],  const mjModel* m,
                              const mjvCamera* cam);
 
+// moves the eye of an orthographic free or tracking camera behind the model, extends zfar to match
+void mjv_orthographicEye(mjtNum headpos[3], float zclip[2], const mjModel* m,
+                         const mjtNum lookat[3], const mjtNum forward[3]);
+
 // determines if tendon should be rendered as a catenary curve and, if so, computes its length
 MJAPI int mjv_isCatenary(const mjModel* m, const mjData* d, int i, mjtNum* length);
 
-// computes points along a catenary curve
+// computes points along a catenary curve; returns 0 if catenary is NULL or ncatenary is too small
+// (needs at least 2 points, or 3 for a near-vertical hanging-bead approximation)
 MJAPI int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3],
                        mjtNum length, mjtNum* catenary, int ncatenary);
 
 // computes points along a wrapped geodesic curve on a sphere or cylinder
 MJAPI int mjv_geodesic(mjtNum* pts, int npts, const mjtNum xpos[3], const mjtNum xmat[9],
                        mjtNum radius, int type, const mjtNum wpnt[12]);
+
+// computes points along the turns of a spool wrap of tendon i, from the wrap point at address adr
+// of the path in mjData to the next; returns number of points, 0 if the wrap is not a spool wrap
+// or if pts is NULL or npts < 2
+MJAPI int mjv_spool(const mjModel* m, const mjData* d, int i, int adr, mjtNum* pts, int npts);
 
 // convert HSV to RGB
 MJAPI void mjv_hsv2rgb(float *RGB, float H, float S, float V);

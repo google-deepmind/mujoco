@@ -51,6 +51,12 @@ int mj_mergeChainSimple(const mjModel* m, int* chain, int b1, int b2);
 // get body chain
 int mj_bodyChain(const mjModel* m, int body, int* chain);
 
+// lowest common ancestor of two bodies
+int mj_bodyLCA(const mjModel* m, int b1, int b2);
+
+// body id of a wrap object, or -1 if none
+int mj_wrapBodyId(const mjModel* m, int wrap_index);
+
 
 //-------------------------- Jacobians -------------------------------------------------------------
 
@@ -95,7 +101,7 @@ void mj_jacSparseSimple(const mjModel* m, const mjData* d,
 // compute 3/6-by-NV sparse Jacobian time derivative of global point attached to given body
 MJAPI void mj_jacDotSparse(const mjModel* m, const mjData* d,
                            mjtNum* jacp, mjtNum* jacr, const mjtNum* point, int body,
-                           int NV, const int* chain);
+                           int NV, const int* chain, int flg_skipcommon);
 
 // dense or sparse Jacobian difference for two body points: pos2 - pos1, global
 MJAPI int mj_jacDifPair(const mjModel* m, const mjData* d, int* chain,
@@ -104,10 +110,15 @@ MJAPI int mj_jacDifPair(const mjModel* m, const mjData* d, int* chain,
                         mjtNum* jac1r, mjtNum* jac2r, mjtNum* jacdifr,
                         int issparse, int flg_skipcommon);
 
+// sort dynamic welded bodies by tree_dofadr and merge duplicates (summing weights when non-NULL);
+// return unique count if all distinct welded bodies lie in distinct trees and fit in maxn, else -1
+int mj_jacDisjointBodies(const mjModel* m, int n, const int* body, const mjtNum* weight,
+                         int* out_bw, mjtNum* out_w, int maxn);
+
 // dense or sparse weighted sum of multiple body Jacobians at same point
-int mj_jacSum(const mjModel* m, mjData* d, int* chain,
-              int n, const int* body, const mjtNum* weight,
-              const mjtNum point[3], mjtNum* jacp, mjtNum* jacr, int flg_rot);
+MJAPI int mj_jacSum(const mjModel* m, mjData* d, int* chain,
+                    int n, const int* body, const mjtNum* weight,
+                    const mjtNum point[3], mjtNum* jacp, mjtNum* jacr, int flg_rot);
 
 // compute bodies and weights of one side of a contact, return number of bodies
 //   the weights interpolate the side at the contact point; weight can be NULL
@@ -176,12 +187,16 @@ MJAPI void mju_flexGatherState(const mjModel* m, const mjData* d, int f, mjtNum*
 // world position of (global) lattice node n of interpolated flex f
 MJAPI void mj_flexNodePos(const mjModel* m, const mjData* d, int f, int n, mjtNum pos[3]);
 
+// complete a lattice node vector (3*nodenum) in place: interior nodes of shell-mode flexes
+// (flex_interp < 0) are filled by Coons TFI from the boundary nodes (no-op for volume mode)
+MJAPI void mj_flexInterpNodes(const mjModel* m, int f, mjtNum* nodevec);
+
 // vertex vectors (3*vertnum) of interpolated flex f from a lattice node vector whose interior nodes
-// of shell-mode flexes are complete (as from mju_flexGatherState)
+// of shell-mode flexes are complete (as from mj_flexInterpNodes or mju_flexGatherState)
 MJAPI void mj_flexInterpVert(const mjModel* m, int f, const mjtNum* nodevec, mjtNum* vertvec);
 
-// lattice node weights of a point at [0,1]^3 reference coordinates coord of interpolated flex f;
-// return number of weights (<= mjMAXFLEXINTERPW)
+// lattice node weights of a point at [0,1]^3 reference coordinates coord of interpolated flex f in
+// its active cell (mju_flexActiveCell); return number of weights (<= mjMAXFLEXINTERPW)
 MJAPI int mj_flexInterpWeights(const mjModel* m, int f, const mjtNum coord[3],
                                int* node, mjtNum* weight);
 
@@ -191,6 +206,11 @@ MJAPI void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum res
 
 // count the number of length limit violations for tendon i (0, 1 or 2)
 int tendonLimit(const mjModel* m, const mjtNum* ten_length, int i);
+
+// cable (spatial tendon i with spring range [0, L], L > 0): pull-only spring-damper forces and
+// tension derivatives w.r.t. length and velocity (all outputs optional); return 0 if not a cable
+MJAPI int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
+                         mjtNum* frc_spring, mjtNum* frc_damper, mjtNum* dTdx, mjtNum* dTdv);
 
 // compute spring and damper forces along tendon i, zero when disabled
 void mj_tendonSpringDamper(const mjModel* m, const mjData* d, int i,
@@ -242,6 +262,9 @@ MJAPI int mj_effFlexPossible(const mjModel* m, int f);
 
 // does any flex need the implicit metric treatment: elastic stiffness or passive contact
 int mj_effFlexAny(const mjModel* m);
+
+// damping of flex f in the metric: flex_damping clamped at 0
+mjtNum mj_effFlexDamping(const mjModel* m, int f);
 
 // can this tendon contribute to the metric (model-level; mirrored by island discovery
 // and the sleep wake rule)
@@ -467,41 +490,6 @@ static inline void mj_stretchStiffness(mjtNum metric[36], mjtNum tension[6], con
   for (int e = 0; e < nedge; e++) {
     tension[e] = mju_max(tension[e], 0);
   }
-}
-
-
-// evaluate the corresponding 3x3 world-frame vertex-pair block for sparse assembly
-static inline void mj_stretchStiffnessBlock(mjtNum block[9], const mjtNum metric[36],
-                                            const mjtNum tension[6], mjtNum edgevec[6][3],
-                                            int dim, int i, int j, mjtNum scale) {
-  int nedge = dim == 2 ? 3 : 6;
-  const int (*edge)[2] = mj_stretchEdges[dim-2];
-  mju_zero(block, 9);
-  for (int a = 0; a < nedge; a++) {
-    mjtNum sa = (i == edge[a][0]) ? 1 : ((i == edge[a][1]) ? -1 : 0);
-    if (!sa) continue;
-    for (int b = 0; b < nedge; b++) {
-      mjtNum sb = (j == edge[b][0]) ? 1 : ((j == edge[b][1]) ? -1 : 0);
-      if (!sb) continue;
-      mjtNum w = 2*scale*metric[nedge*a + b]*sa*sb;
-      for (int r = 0; r < 3; r++) {
-        for (int c = 0; c < 3; c++) {
-          block[3*r+c] += w*edgevec[a][r]*edgevec[b][c];
-        }
-      }
-    }
-  }
-  mjtNum geo = 0;
-  for (int a = 0; a < nedge; a++) {
-    mjtNum sa = (i == edge[a][0]) ? 1 : ((i == edge[a][1]) ? -1 : 0);
-    mjtNum sb = (j == edge[a][0]) ? 1 : ((j == edge[a][1]) ? -1 : 0);
-    if (!sa || !sb) continue;
-    geo += tension[a]*sa*sb;
-  }
-  geo *= scale;
-  block[0] += geo;
-  block[4] += geo;
-  block[8] += geo;
 }
 
 //-------------------------- Stable Neo-Hookean tetrahedra ---------------------

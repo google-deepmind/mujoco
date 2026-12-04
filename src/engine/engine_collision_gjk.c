@@ -61,20 +61,23 @@ typedef struct {
 } Vertex;
 
 // subdistance algorithm for GJK that computes the barycentric coordinates of the point in a
-// simplex closest to the origin
+// simplex closest to the origin; writes the affine-hull projection to p_out and returns its
+// vertex count (2 or 3) when valid, or 0 otherwise
 // implementation adapted from Montanari et al, ToG 2017
-static void subdistance(mjtNum lambda[4], int n, const mjtNum simplex[12]);
+static inline int subdistance(mjtNum lambda[4], mjtNum p_out[3], int n, const mjtNum simplex[12]);
 
 // compute the barycentric coordinates of the closest point to the origin in the n-simplex,
-// for n = 3, 2, 1 respectively
-static void S3D(mjtNum lambda[4], const mjtNum s1[3], const mjtNum s2[3], const mjtNum s3[3],
-                const mjtNum s4[3]);
-static void S2D(mjtNum lambda[3], const mjtNum s1[3], const mjtNum s2[3], const mjtNum s3[3]);
-static void S1D(mjtNum lambda[2], const mjtNum s1[3], const mjtNum s2[3]);
+// for n = 3, 2, 1 respectively; write affine-hull projection to p_out and return its vertex count
+static int S3D(mjtNum lambda[4], mjtNum p_out[3], const mjtNum s1[3], const mjtNum s2[3],
+               const mjtNum s3[3], const mjtNum s4[3]);
+static int S2D(mjtNum lambda[3], mjtNum p_out[3], const mjtNum s1[3], const mjtNum s2[3],
+               const mjtNum s3[3]);
+static inline int S1D(mjtNum lambda[2], mjtNum p_out[3], const mjtNum s1[3], const mjtNum s2[3]);
 
 // compute the support point for GJK
-static void gjkSupport(Vertex* v, mjCCDObj* obj1, mjCCDObj* obj2,
-                       const mjtNum x_k[3], mjtNum x_norm);
+static inline void gjkSupport(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
+                              int* index1, int* index2, mjCCDObj* obj1, mjCCDObj* obj2,
+                              const mjtNum x_k[3], mjtNum x_norm);
 
 // compute the linear combination of up to 4 3D vectors
 static inline void lincomb(mjtNum res[3], const mjtNum* coef, int n, const mjtNum v1[3],
@@ -248,14 +251,9 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
 
   for (; k < kmax; k++) {
     // compute the kth support point
-    Vertex v;
-    gjkSupport(&v, obj1, obj2, x_k, x_norm);
     mjtNum* s_k = simplex + 3*n;
-    copy3(s_k, v.vert);
-    copy3(simplex1 + 3*n, v.vert1);
-    copy3(simplex2 + 3*n, v.vert2);
-    index1[n] = v.index1;
-    index2[n] = v.index2;
+    gjkSupport(s_k, simplex1 + 3*n, simplex2 + 3*n, index1 + n, index2 + n,
+               obj1, obj2, x_k, x_norm);
 
     // the lower bound on distance between the two geoms is (lower / x_norm)
     // if lower > 0, then the geoms are separated
@@ -278,22 +276,35 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
       }
     }
 
-    // stopping criteria using the Frank-Wolfe duality gap given by
-    //  |f(x_k) - f(x_min)|^2 <= < grad f(x_k), (x_k - s_k) >
-    if (k > 0) {
-      mjtNum diff[3] = {x_k[0] - s_k[0], x_k[1] - s_k[1], x_k[2] - s_k[2]};
-      if (dot3(x_k, diff) < epsilon) {
+    // first iteration (0-simplex): x_next = s_k
+    if (n == 0) {
+      n = 1;
+      lambda[0] = 1;
+      mjtNum x_next_norm = norm3(s_k);
+      copy3(x_k, s_k);
+      x_norm = x_next_norm;
+      if (x_next_norm < mjMINVAL) {
         break;
       }
+      continue;
+    }
+
+    // stopping criteria using the Frank-Wolfe duality gap given by
+    //  |f(x_k) - f(x_min)|^2 <= < grad f(x_k), (x_k - s_k) >
+    mjtNum diff[3] = {x_k[0] - s_k[0], x_k[1] - s_k[1], x_k[2] - s_k[2]};
+    if (dot3(x_k, diff) < epsilon) {
+      break;
     }
 
     // run the distance subalgorithm to compute the barycentric coordinates
     // of the closest point to the origin in the simplex
-    subdistance(lambda, n + 1, simplex);
+    int m = n + 1;
+    mjtNum p_out[3];
+    int p_dim = subdistance(lambda, p_out, m, simplex);
 
     // remove vertices from the simplex no longer needed
     n = 0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < m; i++) {
       if (!lambda[i]) continue;
       if (n != i) {
         copy3(simplex + 3*n, simplex + 3*i);
@@ -324,21 +335,27 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
 
     // get the next iteration of x_k
     mjtNum x_next[3];
-    int fallback = 1;
-    if (n == 3) {
-      fallback = projectOriginPlane(x_next, simplex + 0, simplex + 3, simplex + 6);
-    } else if (n == 2) {
-      fallback = projectOriginLine(x_next, simplex + 0, simplex + 3);
-    }
-    if (fallback) {
-      lincomb(x_next, lambda, n, simplex + 0, simplex + 3, simplex + 6, simplex + 9);
+    if (p_dim == n) {
+      // reuse affine-hull projection computed in subdistance
+      copy3(x_next, p_out);
+    } else {
+      // recompute projection if simplex shrunk via underflow or subdistance did not project
+      int fallback = 1;
+      if (n == 3) {
+        fallback = projectOriginPlane(x_next, simplex + 0, simplex + 3, simplex + 6);
+      } else if (n == 2) {
+        fallback = projectOriginLine(x_next, simplex + 0, simplex + 3);
+      }
+      if (fallback) {
+        lincomb(x_next, lambda, n, simplex + 0, simplex + 3, simplex + 6, simplex + 9);
+      }
     }
 
     // x_k has converged to minimum or is within tolerance for contact
     // a 0-simplex can't seed EPA, only stop if it's at the origin
     mjtNum x_next_norm = norm3(x_next);
     mjtNum tol = n > 1 ? min_norm : mjMINVAL;
-    if (x_next_norm < tol || (k > 0 && mju_abs(x_next_norm - x_norm) < mjMINVAL)) {
+    if (x_next_norm < tol || mju_abs(x_next_norm - x_norm) < mjMINVAL) {
       copy3(x_k, x_next);
       x_norm = x_next_norm;
       break;
@@ -355,9 +372,10 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
 
   // GJK exited early; do a final separation check
   if (!status->separated && n < 4 && x_norm >= mjMINVAL) {
-    Vertex tmp;
-    gjkSupport(&tmp, obj1, obj2, x_k, x_norm);
-    if (dot3(x_k, tmp.vert) > 0) {
+    mjtNum tmp_v[3], tmp_v1[3], tmp_v2[3];
+    int tmp_i1, tmp_i2;
+    gjkSupport(tmp_v, tmp_v1, tmp_v2, &tmp_i1, &tmp_i2, obj1, obj2, x_k, x_norm);
+    if (dot3(x_k, tmp_v) > 0) {
       status->separated = 1;
     }
   }
@@ -370,45 +388,53 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
 }
 
 
+// return 1 if CCD object is a geom or site (which can carry a shape margin)
+static inline int hasShapeMargin(const mjCCDObj* obj) {
+  return obj->geom >= 0 || obj->site >= 0;
+}
+
+
 // compute the support point in obj1 and obj2 for Minkowski difference
-static inline void support(Vertex* v, mjCCDObj* obj1, mjCCDObj* obj2,
+static inline void support(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
+                           int* index1, int* index2, mjCCDObj* obj1, mjCCDObj* obj2,
                            const mjtNum dir[3], const mjtNum dir_neg[3]) {
   // obj1
-  obj1->support(v->vert1, obj1, dir);
-  if (obj1->margin > 0 && obj1->geom >= 0) {
+  obj1->support(vert1, obj1, dir);
+  if (obj1->margin > 0 && hasShapeMargin(obj1)) {
     mjtNum margin = 0.5 * obj1->margin;
-    v->vert1[0] += dir[0] * margin;
-    v->vert1[1] += dir[1] * margin;
-    v->vert1[2] += dir[2] * margin;
+    vert1[0] += dir[0] * margin;
+    vert1[1] += dir[1] * margin;
+    vert1[2] += dir[2] * margin;
   }
 
   // obj2
-  obj2->support(v->vert2, obj2, dir_neg);
-  if (obj2->margin > 0 && obj2->geom >= 0) {
+  obj2->support(vert2, obj2, dir_neg);
+  if (obj2->margin > 0 && hasShapeMargin(obj2)) {
     mjtNum margin = 0.5 * obj2->margin;
-    v->vert2[0] += dir_neg[0] * margin;
-    v->vert2[1] += dir_neg[1] * margin;
-    v->vert2[2] += dir_neg[2] * margin;
+    vert2[0] += dir_neg[0] * margin;
+    vert2[1] += dir_neg[1] * margin;
+    vert2[2] += dir_neg[2] * margin;
   }
 
   // compute S_{A-B}(dir) = S_A(dir) - S_B(-dir)
-  sub3(v->vert, v->vert1, v->vert2);
+  sub3(vert, vert1, vert2);
 
   // copy vertex indices of discrete geoms
-  v->index1 = obj1->vertindex;
-  v->index2 = obj2->vertindex;
+  *index1 = obj1->vertindex;
+  *index2 = obj2->vertindex;
 }
 
 
 // compute the support points in obj1 and obj2 for the kth approximation point
-static inline void gjkSupport(Vertex* v, mjCCDObj* obj1, mjCCDObj* obj2,
+static inline void gjkSupport(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
+                              int* index1, int* index2, mjCCDObj* obj1, mjCCDObj* obj2,
                               const mjtNum x_k[3], mjtNum x_norm) {
   mjtNum dir[3], dir_neg[3];
 
   // mjc_support requires a normalized direction
   scl3(dir_neg, x_k, 1 / x_norm);
   scl3(dir, dir_neg, -1);
-  support(v, obj1, obj2, dir, dir_neg);
+  support(vert, vert1, vert2, index1, index2, obj1, obj2, dir, dir_neg);
 }
 
 
@@ -427,7 +453,7 @@ static int epaSupport(Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2,
 
   int n = pt->nverts++;
   Vertex* v = pt->verts + n;
-  support(v, obj1, obj2, dir, dir_neg);
+  support(v->vert, v->vert1, v->vert2, &v->index1, &v->index2, obj1, obj2, dir, dir_neg);
   return n;
 }
 
@@ -525,9 +551,10 @@ static inline int sameSign2(mjtNum a, mjtNum b) {
 
 
 // subdistance algorithm for GJK that computes the barycentric coordinates of the point in a
-// simplex closest to the origin
+// simplex closest to the origin; writes the affine-hull projection to p_out and returns its
+// vertex count (2 or 3) when valid, or 0 otherwise
 // implementation adapted from Montanari et al, ToG 2017
-static inline void subdistance(mjtNum lambda[4], int n, const mjtNum simplex[12]) {
+static inline int subdistance(mjtNum lambda[4], mjtNum p_out[3], int n, const mjtNum simplex[12]) {
   lambda[0] = lambda[1] = lambda[2] = lambda[3] = 0;
   const mjtNum* s1 = simplex + 0;
   const mjtNum* s2 = simplex + 3;
@@ -536,23 +563,21 @@ static inline void subdistance(mjtNum lambda[4], int n, const mjtNum simplex[12]
 
   switch (n) {
   case 4:
-     S3D(lambda, s1, s2, s3, s4);
-     break;
+    return S3D(lambda, p_out, s1, s2, s3, s4);
   case 3:
-     S2D(lambda, s1, s2, s3);
-      break;
+    return S2D(lambda, p_out, s1, s2, s3);
   case 2:
-     S1D(lambda, s1, s2);
-     break;
+    return S1D(lambda, p_out, s1, s2);
   default:
     lambda[0] = 1;
-    break;
+    return 0;
   }
 }
 
 
-static void S3D(mjtNum lambda[4], const mjtNum s1[3], const mjtNum s2[3],
-                const mjtNum s3[3], const mjtNum s4[3]) {
+// compute barycentric coordinates of closest point to origin in a 3-simplex; return p_out dim
+static int S3D(mjtNum lambda[4], mjtNum p_out[3], const mjtNum s1[3], const mjtNum s2[3],
+               const mjtNum s3[3], const mjtNum s4[3]) {
   // the matrix M is given by
   //  [[ s1_x, s2_x, s3_x, s4_x ],
   //   [ s1_y, s2_y, s3_y, s4_y ],
@@ -582,15 +607,17 @@ static void S3D(mjtNum lambda[4], const mjtNum s1[3], const mjtNum s2[3],
     lambda[1] = C42 / m_det;
     lambda[2] = C43 / m_det;
     lambda[3] = C44 / m_det;
-    return;
+    return 0;
   }
 
   // find the smallest distance, and use the corresponding barycentric coordinates
   mjtNum dmin = mjMAX_LIMIT;
+  int best_dim = 0;
+  mjtNum best_p[3] = {0, 0, 0};
 
   if (!comp1) {
-    mjtNum lambda_2d[3], x[3];
-    S2D(lambda_2d, s2, s3, s4);
+    mjtNum lambda_2d[3], p_2d[3], x[3];
+    int p_dim = S2D(lambda_2d, p_2d, s2, s3, s4);
     lincomb(x, lambda_2d, 3, s2, s3, s4, NULL);
     mjtNum d = dot3(x, x);
     lambda[0] = 0;
@@ -598,11 +625,13 @@ static void S3D(mjtNum lambda[4], const mjtNum s1[3], const mjtNum s2[3],
     lambda[2] = lambda_2d[1];
     lambda[3] = lambda_2d[2];
     dmin = d;
+    best_dim = p_dim;
+    if (p_dim) copy3(best_p, p_2d);
   }
 
   if (!comp2) {
-    mjtNum lambda_2d[3], x[3];
-    S2D(lambda_2d, s1, s3, s4);
+    mjtNum lambda_2d[3], p_2d[3], x[3];
+    int p_dim = S2D(lambda_2d, p_2d, s1, s3, s4);
     lincomb(x, lambda_2d, 3, s1, s3, s4, NULL);
     mjtNum d = dot3(x, x);
     if (d < dmin) {
@@ -611,12 +640,14 @@ static void S3D(mjtNum lambda[4], const mjtNum s1[3], const mjtNum s2[3],
       lambda[2] = lambda_2d[1];
       lambda[3] = lambda_2d[2];
       dmin = d;
+      best_dim = p_dim;
+      if (p_dim) copy3(best_p, p_2d);
     }
   }
 
   if (!comp3) {
-    mjtNum lambda_2d[3], x[3];
-    S2D(lambda_2d, s1, s2, s4);
+    mjtNum lambda_2d[3], p_2d[3], x[3];
+    int p_dim = S2D(lambda_2d, p_2d, s1, s2, s4);
     lincomb(x, lambda_2d, 3, s1, s2, s4, NULL);
     mjtNum d = dot3(x, x);
     if (d < dmin) {
@@ -625,12 +656,14 @@ static void S3D(mjtNum lambda[4], const mjtNum s1[3], const mjtNum s2[3],
       lambda[2] = 0;
       lambda[3] = lambda_2d[2];
       dmin = d;
+      best_dim = p_dim;
+      if (p_dim) copy3(best_p, p_2d);
     }
   }
 
   if (!comp4) {
-    mjtNum lambda_2d[3], x[3];
-    S2D(lambda_2d, s1, s2, s3);
+    mjtNum lambda_2d[3], p_2d[3], x[3];
+    int p_dim = S2D(lambda_2d, p_2d, s1, s2, s3);
     lincomb(x, lambda_2d, 3, s1, s2, s3, NULL);
     mjtNum d = dot3(x, x);
     if (d < dmin) {
@@ -638,17 +671,26 @@ static void S3D(mjtNum lambda[4], const mjtNum s1[3], const mjtNum s2[3],
       lambda[1] = lambda_2d[1];
       lambda[2] = lambda_2d[2];
       lambda[3] = 0;
+      best_dim = p_dim;
+      if (p_dim) copy3(best_p, p_2d);
     }
   }
+
+  if (best_dim) copy3(p_out, best_p);
+  return best_dim;
 }
 
 
-static void S2D(mjtNum lambda[3], const mjtNum s1[3], const mjtNum s2[3], const mjtNum s3[3]) {
+// compute barycentric coordinates of closest point to origin in a 2-simplex; return p_out dim
+static int S2D(mjtNum lambda[3], mjtNum p_out[3], const mjtNum s1[3], const mjtNum s2[3],
+               const mjtNum s3[3]) {
   int comp1 = 0, comp2 = 0, comp3 = 0;
 
-  // project origin onto affine hull of the simplex
+  // project origin onto affine hull of the simplex (plane)
   mjtNum p_o[3];
-  if (!projectOriginPlane(p_o, s1, s2, s3)) {
+  int proj_err = projectOriginPlane(p_o, s1, s2, s3);
+
+  if (!proj_err) {
     // Below are the minors M_i4 of the matrix M given by
     // [[ s1_x, s2_x, s3_x, s4_x ],
     //  [ s1_y, s2_y, s3_y, s4_y ],
@@ -732,27 +774,32 @@ static void S2D(mjtNum lambda[3], const mjtNum s1[3], const mjtNum s2[3], const 
       lambda[0] = C31 / m_det;
       lambda[1] = C32 / m_det;
       lambda[2] = C33 / m_det;
-      return;
+      copy3(p_out, p_o);
+      return 3;
     }
   }
 
   // find the smallest distance, and use the corresponding barycentric coordinates
   mjtNum dmin = mjMAX_LIMIT;
+  int best_dim = 0;
+  mjtNum best_p[3] = {0, 0, 0};
 
   if (!comp1) {
-    mjtNum lambda_1d[2], x[3];
-    S1D(lambda_1d, s2, s3);
+    mjtNum lambda_1d[2], p_1d[3], x[3];
+    int p_dim = S1D(lambda_1d, p_1d, s2, s3);
     lincomb(x, lambda_1d, 2, s2, s3, NULL, NULL);
     mjtNum d = dot3(x, x);
     lambda[0] = 0;
     lambda[1] = lambda_1d[0];
     lambda[2] = lambda_1d[1];
     dmin = d;
+    best_dim = p_dim;
+    if (p_dim) copy3(best_p, p_1d);
   }
 
   if (!comp2) {
-    mjtNum lambda_1d[2], x[3];
-    S1D(lambda_1d, s1, s3);
+    mjtNum lambda_1d[2], p_1d[3], x[3];
+    int p_dim = S1D(lambda_1d, p_1d, s1, s3);
     lincomb(x, lambda_1d, 2, s1, s3, NULL, NULL);
     mjtNum d = dot3(x, x);
     if (d < dmin) {
@@ -760,30 +807,38 @@ static void S2D(mjtNum lambda[3], const mjtNum s1[3], const mjtNum s2[3], const 
       lambda[1] = 0;
       lambda[2] = lambda_1d[1];
       dmin = d;
+      best_dim = p_dim;
+      if (p_dim) copy3(best_p, p_1d);
     }
   }
 
   if (!comp3) {
-    mjtNum lambda_1d[2], x[3];
-    S1D(lambda_1d, s1, s2);
+    mjtNum lambda_1d[2], p_1d[3], x[3];
+    int p_dim = S1D(lambda_1d, p_1d, s1, s2);
     lincomb(x, lambda_1d, 2, s1, s2, NULL, NULL);
     mjtNum d = dot3(x, x);
     if (d < dmin) {
       lambda[0] = lambda_1d[0];
       lambda[1] = lambda_1d[1];
       lambda[2] = 0;
+      best_dim = p_dim;
+      if (p_dim) copy3(best_p, p_1d);
     }
   }
+
+  if (best_dim) copy3(p_out, best_p);
+  return best_dim;
 }
 
 
-static void S1D(mjtNum lambda[2], const mjtNum s1[3], const mjtNum s2[3]) {
+// compute barycentric coordinates of closest point to origin in a 1-simplex; return p_out dim
+static inline int S1D(mjtNum lambda[2], mjtNum p_out[3], const mjtNum s1[3], const mjtNum s2[3]) {
   // find projection of origin onto the 1-simplex:
   mjtNum p_o[3];
   if (projectOriginLine(p_o, s1, s2)) {
     lambda[0] = 0;
     lambda[1] = 1;
-    return;
+    return 0;
   }
 
   // find the axis with the largest projection "shadow" of the simplex
@@ -812,6 +867,8 @@ static void S1D(mjtNum lambda[2], const mjtNum s1[3], const mjtNum s2[3]) {
   if (comp1 && comp2) {
     lambda[0] = C1 / mu_max;
     lambda[1] = C2 / mu_max;
+    copy3(p_out, p_o);
+    return 2;
   } else if (comp1) {
     lambda[0] = 1;
     lambda[1] = 0;
@@ -819,6 +876,7 @@ static void S1D(mjtNum lambda[2], const mjtNum s1[3], const mjtNum s2[3]) {
     lambda[0] = 0;
     lambda[1] = 1;
   }
+  return 0;
 }
 
 
@@ -904,12 +962,12 @@ static inline void replaceBestSimplex3(Polytope* pt, mjCCDObj* obj1, mjCCDObj* o
     return;
   }
 
-  mjtNum l1[3], l2[3], p1[3], p2[3];
-  S2D(l1, v1, va, vb);
+  mjtNum l1[3], l2[3], p1[3], p2[3], p_o[3];
+  S2D(l1, p_o, v1, va, vb);
   lincomb(p1, l1, 3, v1, va, vb, NULL);
   mjtNum d1 = dot3(p1, p1);
 
-  S2D(l2, v2, vb, va);
+  S2D(l2, p_o, v2, vb, va);
   lincomb(p2, l2, 3, v2, vb, va, NULL);
   mjtNum d2 = dot3(p2, p2);
 
@@ -1500,28 +1558,39 @@ static inline int getEdge(Face* face, int vertex) {
 
 // recursive call to build horizon; return 1 if face is visible from w otherwise 0
 static int horizonRec(Polytope* pt, Face* face, int e) {
-    // v is visible from w so it is deleted and adjacent faces are checked
-    mjtNum tol = mjMINEPATOL * mju_sqrt(face->dist2);
-    mjtNum vis_tol = tol > mjMINVAL ? tol : mjMINVAL;
-    if (dot3(face->v, pt->horizon.w) - face->dist2 > vis_tol) {
-      int verts[3] = EPA_VERT_EXPAND(face->verts);
-      deleteFace(pt, face);
-      int ret = 1;
+  // v is visible from w so it is deleted and adjacent faces are checked
+  mjtNum diff = dot3(face->v, pt->horizon.w) - face->dist2;
+  if (diff > mjMINVAL) {
+    // vis_tol = max(mjMINEPATOL * sqrt(dist2), mjMINVAL); in f64 mjMINEPATOL == mjMINVAL,
+    // so sqrt is only needed when dist2 > 1
+#ifndef mjUSESINGLE
+    if (face->dist2 > 1)
+#endif
+    {
+      mjtNum tol = mjMINEPATOL * mju_sqrt(face->dist2);
+      if (diff <= (tol > mjMINVAL ? tol : mjMINVAL)) {
+        return 0;
+      }
+    }
 
-      // recursively search the adjacent faces on the next two edges
-      for (int k = 1; k < 3; k++) {
-        int i = (e + k) % 3;
-        Face* adjFace = &pt->faces[face->adj[i]];
-        if (adjFace->index > -2) {
-          int adjEdge = getEdge(adjFace, verts[(i + 1) % 3]);
-          int r = horizonRec(pt, adjFace, adjEdge);
-          if (r < 0 || (!r && !addEdge(pt, face->adj[i], adjEdge))) {
-            ret = -1;
-          }
+    int verts[3] = EPA_VERT_EXPAND(face->verts);
+    deleteFace(pt, face);
+    int ret = 1;
+
+    // recursively search the adjacent faces on the next two edges
+    for (int k = 1; k < 3; k++) {
+      int i = (e + k) % 3;
+      Face* adjFace = &pt->faces[face->adj[i]];
+      if (adjFace->index > -2) {
+        int adjEdge = getEdge(adjFace, verts[(i + 1) % 3]);
+        int r = horizonRec(pt, adjFace, adjEdge);
+        if (r < 0 || (!r && !addEdge(pt, face->adj[i], adjEdge))) {
+          ret = -1;
         }
       }
-      return ret;
     }
+    return ret;
+  }
   return 0;
 }
 
@@ -2503,6 +2572,94 @@ static inline void inflate(int nx, mjtNum* x1, mjtNum* x2, mjtNum* dist,
 }
 
 
+// compute possible face normal of an hfield prism given up to 3 vertices;
+// only top/bottom faces are handled (vertical side walls, including hfield perimeter skirts,
+// fall back to a single contact)
+static int hfieldNormals(mjtNum* res, int resind[3], int dim, const mjCCDObj* obj,
+                         const int vi[3]) {
+  const mjtNum* prism = obj->data.hfield.prism;
+
+  int top = 1, bottom = 1;
+  for (int i = 0; i < dim; i++) {
+    if (vi[i] < 3 || vi[i] > 5) top = 0;
+    if (vi[i] < 0 || vi[i] > 2) bottom = 0;
+  }
+  if (top) {
+    mjtNum e1[3], e2[3], local[3];
+    sub3(e1, prism + 12, prism + 9);
+    sub3(e2, prism + 15, prism + 9);
+    cross3(local, e1, e2);
+    mju_normalize3(local);
+    globalcoord(res, obj->mat, NULL, local[0], local[1], local[2]);
+    resind[0] = 0;
+    return 1;
+  }
+  if (bottom) {
+    globalcoord(res, obj->mat, NULL, 0, 0, -1);
+    resind[0] = 1;
+    return 1;
+  }
+  return 0;
+}
+
+
+// compute possible edge normals of an hfield prism top or bottom triangle
+static int hfieldEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const mjCCDObj* obj,
+                             mjtNum v[9], const int vi[3]) {
+  const mjtNum* prism = obj->data.hfield.prism;
+  int v1i = vi[0];
+  if (v1i < 0 || v1i > 5) {
+    return 0;
+  }
+
+  int base = (v1i >= 3) ? 3 : 0;
+  globalcoord(v, obj->mat, obj->pos, prism[3*v1i + 0], prism[3*v1i + 1], prism[3*v1i + 2]);
+  if (dim == 2) {
+    int v2i = vi[1];
+    if (v2i < base || v2i > base + 2 || v2i == v1i) {
+      return 0;
+    }
+    globalcoord(v + 3, obj->mat, obj->pos, prism[3*v2i + 0], prism[3*v2i + 1], prism[3*v2i + 2]);
+    copy3(endverts, v + 3);
+    sub3(res, v + 3, v);
+    mju_normalize3(res);
+    return 1;
+  }
+  if (dim == 1) {
+    int cnt = 0;
+    for (int k = base; k < base + 3; k++) {
+      if (k == v1i) continue;
+      globalcoord(endverts + 3*cnt, obj->mat, obj->pos,
+                  prism[3*k + 0], prism[3*k + 1], prism[3*k + 2]);
+      sub3(res + 3*cnt, endverts + 3*cnt, v);
+      mju_normalize3(res + 3*cnt);
+      cnt++;
+    }
+    return cnt;
+  }
+  return 0;
+}
+
+
+// recover top (ind == 0) or bottom (ind == 1) triangle vertices of an hfield prism in global frame
+static int hfieldFace(mjtNum* res, const mjCCDObj* obj, int ind) {
+  const mjtNum* prism = obj->data.hfield.prism;
+  if (ind == 0) {
+    globalcoord(res + 0, obj->mat, obj->pos, prism[9], prism[10], prism[11]);
+    globalcoord(res + 3, obj->mat, obj->pos, prism[15], prism[16], prism[17]);
+    globalcoord(res + 6, obj->mat, obj->pos, prism[12], prism[13], prism[14]);
+    return 3;
+  }
+  if (ind == 1) {
+    globalcoord(res + 0, obj->mat, obj->pos, prism[0], prism[1], prism[2]);
+    globalcoord(res + 3, obj->mat, obj->pos, prism[3], prism[4], prism[5]);
+    globalcoord(res + 6, obj->mat, obj->pos, prism[6], prism[7], prism[8]);
+    return 3;
+  }
+  return 0;
+}
+
+
 // compute possible edge normals of a geom
 static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, mjCCDObj* obj,
                                   mjtNum* triface, const int* trifacei, const mjtNum* x) {
@@ -2510,6 +2667,8 @@ static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, mjCCDO
     return boxEdgeNormals(res, endverts, dim, obj, triface, trifacei);
   } else if (obj->geom_type == mjGEOM_MESH) {
     return meshEdgeNormals(res, endverts, dim, obj, triface, trifacei);
+  } else if (obj->geom_type == mjGEOM_HFIELD) {
+    return hfieldEdgeNormals(res, endverts, dim, obj, triface, trifacei);
   } else if (obj->geom_type == mjGEOM_CYLINDER) {
     return cylinderEdgeNormals(res, dim, obj);
   } else if (obj->geom_type == mjGEOM_CAPSULE) {
@@ -2548,6 +2707,10 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
   if (obj1->geom_type == mjGEOM_CAPSULE || obj2->geom_type == mjGEOM_CAPSULE) {
     nmeshdegmax = nmeshdegmax < 2 ? 2 : nmeshdegmax;
     npolygonmax = npolygonmax < 2 ? 2 : npolygonmax;
+  }
+  if (obj1->geom_type == mjGEOM_HFIELD || obj2->geom_type == mjGEOM_HFIELD) {
+    nmeshdegmax = nmeshdegmax < 2 ? 2 : nmeshdegmax;
+    npolygonmax = npolygonmax < 3 ? 3 : npolygonmax;
   }
 
   int triface1i[3] = {0}, triface2i[3] = {0};
@@ -2608,6 +2771,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
     nnorms1 = boxNormals(n1, idx1, nface1, obj1, triface1i, dir_neg);
   } else if (obj1->geom_type == mjGEOM_MESH) {
     nnorms1 = meshNormals(n1, idx1, nface1, obj1, triface1i);
+  } else if (obj1->geom_type == mjGEOM_HFIELD) {
+    nnorms1 = hfieldNormals(n1, idx1, nface1, obj1, triface1i);
   } else if (obj1->geom_type == mjGEOM_CYLINDER) {
     nnorms1 = cylinderNormals(n1, idx1, nface1, obj1, triface1i, dir_neg);
   } else if (obj1->geom_type == mjGEOM_PLANE) {
@@ -2617,6 +2782,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
     nnorms2 = boxNormals(n2, idx2, nface2, obj2, triface2i, dir);
   } else if (obj2->geom_type == mjGEOM_MESH) {
     nnorms2 = meshNormals(n2, idx2, nface2, obj2, triface2i);
+  } else if (obj2->geom_type == mjGEOM_HFIELD) {
+    nnorms2 = hfieldNormals(n2, idx2, nface2, obj2, triface2i);
   } else if (obj2->geom_type == mjGEOM_CYLINDER) {
     nnorms2 = cylinderNormals(n2, idx2, nface2, obj2, triface2i, dir);
   } else if (obj2->geom_type == mjGEOM_PLANE) {
@@ -2674,6 +2841,9 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
     } else if (obj1->geom_type == mjGEOM_MESH) {
       int ind = (edgecon2 ? idx1[j] : idx1[i]);
       nface1 = meshFace(face1, obj1, ind);
+    } else if (obj1->geom_type == mjGEOM_HFIELD) {
+      int ind = (edgecon2 ? idx1[j] : idx1[i]);
+      nface1 = hfieldFace(face1, obj1, ind);
     } else if (obj1->geom_type == mjGEOM_CYLINDER) {
       int ind = (edgecon2 ? idx1[j] : idx1[i]);
       nface1 = cylinderFace(face1, obj1, ind);
@@ -2699,6 +2869,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
       nface2 = boxFace(face2, obj2, idx2[j]);
     } else if (obj2->geom_type == mjGEOM_MESH) {
       nface2 = meshFace(face2, obj2, idx2[j]);
+    } else if (obj2->geom_type == mjGEOM_HFIELD) {
+      nface2 = hfieldFace(face2, obj2, idx2[j]);
     } else if (obj2->geom_type == mjGEOM_CYLINDER) {
       nface2 = cylinderFace(face2, obj2, idx2[j]);
     } else if (obj2->geom_type == mjGEOM_PLANE) {
@@ -2710,8 +2882,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
   mjtNum wit_dir[3], normal[3];
 
   // remaining uninflated margins (capsule edges are already inflated via x1/x2)
-  mjtNum margin1 = (obj1->geom >= 0 && obj1->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj1->margin : 0;
-  mjtNum margin2 = (obj2->geom >= 0 && obj2->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj2->margin : 0;
+  mjtNum margin1 = (hasShapeMargin(obj1) && obj1->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj1->margin : 0;
+  mjtNum margin2 = (hasShapeMargin(obj2) && obj2->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj2->margin : 0;
   mjtNum margin = margin1 + margin2;
 
   int nx;
@@ -2790,13 +2962,13 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
   // special handling for sphere, capsule, and margin (shrink to underlying geom)
   if (obj1->geom_type == mjGEOM_SPHERE || obj2->geom_type == mjGEOM_SPHERE ||
       obj1->geom_type == mjGEOM_CAPSULE || obj2->geom_type == mjGEOM_CAPSULE ||
-      (obj1->geom >= 0 && obj2->geom >= 0 && (obj1->margin > 0 || obj2->margin > 0))) {
+      (hasShapeMargin(obj1) && hasShapeMargin(obj2) && (obj1->margin > 0 || obj2->margin > 0))) {
     void (*support1)(mjtNum*, struct _mjCCDObj*, const mjtNum*) = obj1->support;
     void (*support2)(mjtNum*, struct _mjCCDObj*, const mjtNum*) = obj2->support;
     mjtNum full_margin1 = 0, full_margin2 = 0;
     mjtNum margin1 = obj1->margin, margin2 = obj2->margin;
 
-    if (obj1->geom >= 0) {
+    if (hasShapeMargin(obj1)) {
       full_margin1 = 0.5 * margin1;
       obj1->margin = 0;
     }
@@ -2808,7 +2980,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
       obj1->support = mjc_lineSupport;
     }
 
-    if (obj2->geom >= 0) {
+    if (hasShapeMargin(obj2)) {
       full_margin2 = 0.5 * margin2;
       obj2->margin = 0;
     }

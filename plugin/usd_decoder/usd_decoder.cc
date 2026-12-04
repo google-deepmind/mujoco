@@ -21,9 +21,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <mujoco/experimental/usd/mjcPhysics/actuator.h>
+#include <mujoco/experimental/usd/mjcPhysics/cameraAPI.h>
 #include <mujoco/experimental/usd/mjcPhysics/collisionAPI.h>
 #include <mujoco/experimental/usd/mjcPhysics/equalityAPI.h>
 #include <mujoco/experimental/usd/mjcPhysics/equalityConnectAPI.h>
@@ -44,19 +46,24 @@
 #include "material_parsing.h"
 #include "newton_tokens.h"
 #include <pxr/base/gf/declare.h>
+#include <pxr/base/gf/camera.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/matrix4f.h>
 #include <pxr/base/gf/rotation.h>
+#include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/tf/staticData.h>
 #include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/tf/token.h>
+#include <pxr/base/vt/array.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/usd/common.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/primFlags.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usd/timeCode.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usd/usdGeom/capsule.h>
 #include <pxr/usd/usdGeom/cube.h>
 #include <pxr/usd/usdGeom/cylinder.h>
@@ -1025,11 +1032,6 @@ void ParseMjcPhysicsCollisionAPI(
   auto condim_attr = collision_api.GetConDimAttr();
   if (condim_attr.HasAuthoredValue()) {
     condim_attr.Get(&geom->condim);
-  }
-
-  auto solmix_attr = collision_api.GetSolMixAttr();
-  if (solmix_attr.HasAuthoredValue()) {
-    solmix_attr.Get(&geom->solmix);
   }
 
   auto solref_attr = collision_api.GetSolRefAttr();
@@ -2638,6 +2640,212 @@ void ParseSite(mjSpec* spec, const pxr::UsdPrim& prim,
   }
 }
 
+struct ParsedMjcCameraAPI {
+  bool has_resolution = false;
+  std::optional<mjtProjection> proj_override;
+};
+
+ParsedMjcCameraAPI ParseMjcPhysicsCameraAPI(
+    mjsCamera* camera, const pxr::MjcPhysicsCameraAPI& camera_api) {
+  ParsedMjcCameraAPI result;
+  const pxr::UsdPrim prim = camera_api.GetPrim();
+  const char* path = prim.GetPath().GetText();
+
+  // An authored attribute may have no default value (e.g. if it is blocked).
+  auto resolution_attr = camera_api.GetResolutionAttr();
+  pxr::GfVec2i resolution(0, 0);
+  if (resolution_attr.HasAuthoredValue() && resolution_attr.Get(&resolution)) {
+    camera->resolution[0] = resolution[0];
+    camera->resolution[1] = resolution[1];
+    result.has_resolution = true;
+  }
+
+  auto output_attr = camera_api.GetOutputAttr();
+  pxr::VtArray<TfToken> outputs;
+  if (output_attr.HasAuthoredValue() && output_attr.Get(&outputs)) {
+    static const std::pair<const char*, int> kOutputs[] = {
+        {"rgb", mjCAMOUT_RGB},          {"depth", mjCAMOUT_DEPTH},
+        {"distance", mjCAMOUT_DIST},    {"normal", mjCAMOUT_NORMAL},
+        {"segmentation", mjCAMOUT_SEG},
+    };
+    camera->output = 0;
+    for (const TfToken& output : outputs) {
+      bool known = false;
+      for (const auto& [name, bit] : kOutputs) {
+        if (output == name) {
+          camera->output |= bit;
+          known = true;
+        }
+      }
+      if (!known) {
+        mju_warning("Camera %s has unknown mjc:output '%s', ignoring it.", path,
+                    output.GetText());
+      }
+    }
+  }
+
+  auto mode_attr = camera_api.GetModeAttr();
+  TfToken mode;
+  if (mode_attr.HasAuthoredValue() && mode_attr.Get(&mode)) {
+    if (mode == MjcPhysicsTokens->fixed) {
+      camera->mode = mjCAMLIGHT_FIXED;
+    } else if (mode == MjcPhysicsTokens->track) {
+      camera->mode = mjCAMLIGHT_TRACK;
+    } else if (mode == MjcPhysicsTokens->trackcom) {
+      camera->mode = mjCAMLIGHT_TRACKCOM;
+    } else if (mode == MjcPhysicsTokens->targetbody) {
+      camera->mode = mjCAMLIGHT_TARGETBODY;
+    } else if (mode == MjcPhysicsTokens->targetbodycom) {
+      camera->mode = mjCAMLIGHT_TARGETBODYCOM;
+    } else {
+      mju_warning("Camera %s has unknown mjc:mode '%s', using 'fixed'.", path,
+                  mode.GetText());
+    }
+  }
+
+  // Bodies are named by their prim paths.
+  pxr::SdfPathVector targets;
+  camera_api.GetTargetRel().GetTargets(&targets);
+  if (targets.size() > 1) {
+    mju_warning("Camera %s has multiple mjc:target bodies, using the first.",
+                path);
+  }
+  if (!targets.empty()) {
+    mjs_setString(camera->targetbody, targets[0].GetAsString().c_str());
+  }
+
+  auto ipd_attr = camera_api.GetIpdAttr();
+  double ipd = 0;
+  if (ipd_attr.HasAuthoredValue() && ipd_attr.Get(&ipd)) {
+    camera->ipd = ipd;
+  }
+
+  auto projection_attr = camera_api.GetProjectionAttr();
+  TfToken projection;
+  if (projection_attr.Get(&projection) &&
+      projection != MjcPhysicsTokens->auto_) {
+    if (projection == MjcPhysicsTokens->perspective) {
+      result.proj_override = mjPROJ_PERSPECTIVE;
+    } else if (projection == MjcPhysicsTokens->orthographic) {
+      result.proj_override = mjPROJ_ORTHOGRAPHIC;
+    } else if (projection == MjcPhysicsTokens->fisheye) {
+      result.proj_override = mjPROJ_FISHEYE;
+    } else {
+      mju_warning("Camera %s has unknown mjc:projection '%s', ignoring it.",
+                  path, projection.GetText());
+    }
+  }
+
+  auto distortion_attr = camera_api.GetDistortionAttr();
+  pxr::VtArray<float> coef;
+  if (distortion_attr.HasAuthoredValue() && distortion_attr.Get(&coef)) {
+    if (coef.size() > mjNDISTCOEF) {
+      mju_warning(
+          "Camera %s has %zu mjc:distortion values, using the first %d.", path,
+          coef.size(), mjNDISTCOEF);
+    }
+    for (int i = 0; i < mjNDISTCOEF; ++i) {
+      camera->distortion[i] =
+          static_cast<size_t>(i) < coef.size() ? coef[i] : 0;
+    }
+  }
+
+  return result;
+}
+
+// Sets the projection of a MuJoCo camera from a UsdGeomCamera. USD expresses
+// the focal length and apertures in tenths of scene units
+// (GfCamera::FOCAL_LENGTH_UNIT and GfCamera::APERTURE_UNIT). A perspective or
+// fisheye camera with a resolution or an off-center aperture is converted to
+// MuJoCo's intrinsic parameters (sensorsize, focal, principal), so that the
+// image keeps its aspect ratio and principal point; otherwise only its vertical
+// field of view is kept, and the aspect ratio follows the rendered viewport, as
+// for MJCF cameras with fovy.
+void ParseUsdGeomCameraProjection(mjsCamera* camera, const pxr::UsdPrim& prim,
+                                  const ParsedMjcCameraAPI& mjc_camera) {
+  const pxr::GfCamera gf_camera =
+      pxr::UsdGeomCamera(prim).GetCamera(pxr::UsdTimeCode::Default());
+  const double aperture_unit = pxr::GfCamera::APERTURE_UNIT;
+  const double focal_unit = pxr::GfCamera::FOCAL_LENGTH_UNIT;
+  const double width = gf_camera.GetHorizontalAperture() * aperture_unit;
+  const double height = gf_camera.GetVerticalAperture() * aperture_unit;
+  const double offset_x =
+      gf_camera.GetHorizontalApertureOffset() * aperture_unit;
+  const double offset_y = gf_camera.GetVerticalApertureOffset() * aperture_unit;
+  const double focal = gf_camera.GetFocalLength() * focal_unit;
+  const char* path = prim.GetPath().GetText();
+
+  // negated comparisons also reject NaNs
+  if (!(width > 0) || !(height > 0) || !std::isfinite(width) ||
+      !std::isfinite(height) || !std::isfinite(offset_x) ||
+      !std::isfinite(offset_y)) {
+    mju_warning(
+        "Camera %s has a non-positive or non-finite aperture, using the "
+        "default fovy.",
+        path);
+    return;
+  }
+
+  const mjtProjection proj = mjc_camera.proj_override.value_or(
+      gf_camera.GetProjection() == pxr::GfCamera::Orthographic
+          ? mjPROJ_ORTHOGRAPHIC
+          : mjPROJ_PERSPECTIVE);
+
+  if (proj == mjPROJ_ORTHOGRAPHIC) {
+    camera->proj = mjPROJ_ORTHOGRAPHIC;
+    camera->fovy = height;
+    if (offset_x != 0 || offset_y != 0) {
+      mju_warning(
+          "Camera %s is orthographic with an aperture offset, which MuJoCo "
+          "does not support; ignoring the offset.",
+          path);
+    }
+    return;
+  }
+
+  camera->proj = proj;
+  if (!(focal > 0) || !std::isfinite(focal)) {
+    mju_warning(
+        "Camera %s has a non-positive or non-finite focal length, using the "
+        "default fovy.",
+        path);
+    return;
+  }
+
+  if (mjc_camera.has_resolution || offset_x != 0 || offset_y != 0) {
+    // The image window spans [offset - aperture/2, offset + aperture/2] in USD.
+    // MuJoCo's principal point is the offset of the image center from the
+    // optical axis horizontally, and of the optical axis from the image center
+    // vertically.
+    camera->sensor_size[0] = width;
+    camera->sensor_size[1] = height;
+    camera->focal_length[0] = focal;
+    camera->focal_length[1] = focal;
+    camera->principal_length[0] = offset_x;
+    camera->principal_length[1] = -offset_y;
+  } else {
+    camera->fovy = 2 * std::atan2(height / 2, focal) * 180 / mjPI;
+  }
+}
+
+void ParseCamera(mjSpec* spec, const pxr::UsdPrim& prim,
+                 const pxr::UsdPrim& parent_prim, mjsBody* parent,
+                 pxr::UsdGeomXformCache& xform_cache) {
+  mjsCamera* camera = mjs_addCamera(parent, nullptr);
+  mjs_setName(camera->element, prim.GetPath().GetAsString().c_str());
+
+  // USD and MuJoCo cameras both look along their -Z axis, with +Y up.
+  SetLocalPoseFromPrim(prim, parent_prim, camera, xform_cache);
+  SetUsdPrimPathUserValue(camera->element, prim.GetPath());
+
+  ParsedMjcCameraAPI mjc_camera;
+  if (prim.HasAPI<pxr::MjcPhysicsCameraAPI>()) {
+    pxr::MjcPhysicsCameraAPI camera_api(prim);
+    mjc_camera = ParseMjcPhysicsCameraAPI(camera, camera_api);
+  }
+  ParseUsdGeomCameraProjection(camera, prim, mjc_camera);
+}
+
 void ParseMjcPhysicsKeyframe(mjSpec* spec,
                              const pxr::MjcPhysicsKeyframe& keyframe) {
   auto prim = keyframe.GetPrim();
@@ -2867,6 +3075,11 @@ void PopulateSpecFromTree(pxr::UsdStageRefPtr stage, mjSpec* spec,
   for (const auto& site_path : current_node->sites) {
     ParseSite(spec, stage->GetPrimAtPath(site_path), body_prim_for_xform,
               current_mj_body, caches.xform_cache);
+  }
+
+  for (const auto& camera_path : current_node->cameras) {
+    ParseCamera(spec, stage->GetPrimAtPath(camera_path), body_prim_for_xform,
+                current_mj_body, caches.xform_cache);
   }
 
   // Recurse through children.

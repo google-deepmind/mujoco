@@ -571,6 +571,256 @@ TEST_F(UtilMiscTest, WrapCircleSidesiteContinuity) {
   }
 }
 
+// planar chain wrap: outputs of mju_wrapChain
+struct ChainWrap {
+  mjtNum length;
+  std::vector<mjtNum> pnt, angle, dir;
+  std::vector<int> active;
+};
+
+static ChainWrap WrapChain(const mjtNum end[4],
+                           const std::vector<mjtNum>& center,
+                           const std::vector<mjtNum>& radius,
+                           const std::vector<mjtNum>& side) {
+  int m = radius.size();
+  int nn = 2 * m + 2;
+  ChainWrap w;
+  w.pnt.resize(4 * m);
+  w.angle.resize(m);
+  w.dir.resize(2 * m + 2);
+  w.active.resize(m);
+  std::vector<mjtNum> scratch(6 * nn * nn);
+  std::vector<int> iscratch(4 * nn * nn);
+  w.length = mju_wrapChain(w.pnt.data(), w.angle.data(), w.active.data(),
+                           w.dir.data(), end, m, center.data(), radius.data(),
+                           side.data(), scratch.data(), iscratch.data());
+  return w;
+}
+
+// a chain of one circle reproduces mju_wrap with a cylinder
+TEST_F(UtilMiscTest, WrapChainSingleMatchesWrap) {
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum r = 0.5;
+  int nwrap = 0, nstraight = 0;
+  for (int k0 = 0; k0 < 12; k0++) {
+    for (int k1 = 0; k1 < 12; k1++) {
+      for (int ks = 0; ks < 12; ks++) {
+        for (mjtNum rho0 : {0.6, 1.5}) {
+          for (mjtNum rho1 : {0.8, 2.0}) {
+            mjtNum a0 = 2 * mjPI * k0 / 12 + 0.11,
+                   a1 = 2 * mjPI * k1 / 12 + 0.37;
+            mjtNum as = 2 * mjPI * ks / 12 + 0.23;
+            const mjtNum x0[3] = {rho0 * mju_cos(a0), rho0 * mju_sin(a0), 0};
+            const mjtNum x1[3] = {rho1 * mju_cos(a1), rho1 * mju_sin(a1), 0};
+            const mjtNum side[3] = {3 * r * mju_cos(as), 3 * r * mju_sin(as),
+                                    0};
+            mjtNum wpnt[6];
+            mjtNum wlen =
+                mju_wrap(wpnt, x0, x1, xpos, xmat, r, mjWRAP_CYLINDER, side);
+
+            const mjtNum end[4] = {x0[0], x0[1], x1[0], x1[1]};
+            ChainWrap w = WrapChain(end, {0, 0}, {r}, {side[0], side[1]});
+            if (wlen < 0) {
+              nstraight++;
+              EXPECT_EQ(w.active[0], 0);
+              EXPECT_NEAR(w.length, mju_dist3(x0, x1), MjTol(1e-12, 1e-5));
+            } else {
+              nwrap++;
+              EXPECT_EQ(w.active[0], 1);
+              mjtNum len = mju_dist3(x0, wpnt) + wlen + mju_dist3(wpnt + 3, x1);
+              EXPECT_NEAR(w.length, len, MjTol(1e-12, 1e-5));
+              EXPECT_NEAR(r * mju_abs(w.angle[0]), wlen, MjTol(1e-12, 1e-5));
+              for (int i = 0; i < 2; i++) {
+                EXPECT_NEAR(w.pnt[i], wpnt[i], MjTol(1e-12, 1e-5));
+                EXPECT_NEAR(w.pnt[2 + i], wpnt[3 + i], MjTol(1e-12, 1e-5));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_GT(nwrap, 100);
+  EXPECT_GT(nstraight, 100);
+}
+
+// two circles of radius r at distance dist, endpoints below them: direct
+// tangent (both wrapped on top) and cross tangent (top, then bottom)
+TEST_F(UtilMiscTest, WrapChainTwoCircles) {
+  const mjtNum r = 0.5, dist = 3, a = 2, h = 1;
+  const std::vector<mjtNum> center = {0, 0, dist, 0};
+  const std::vector<mjtNum> radius = {r, r};
+
+  // tangent from p0 = (-a, -h) touches circle 0 at angle theta, then wraps
+  // clockwise
+  mjtNum d0 = mju_sqrt(a * a + h * h);
+  mjtNum tlen = mju_sqrt(d0 * d0 - r * r);
+  mjtNum theta = mju_atan2(-h, -a) - mju_acos(r / d0) + 2 * mjPI;
+
+  // direct tangent: horizontal bridge over both tops
+  {
+    const mjtNum end[4] = {-a, -h, dist + a, -h};
+    ChainWrap w = WrapChain(end, center, radius, {0, 1, dist, 1});
+    mjtNum alpha = theta - mjPI / 2;
+    EXPECT_NEAR(w.length, 2 * tlen + 2 * r * alpha + dist, MjTol(1e-12, 1e-5));
+    EXPECT_THAT(w.active, ElementsAre(1, 1));
+    EXPECT_NEAR(w.angle[0], -alpha, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(w.angle[1], -alpha, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(w.pnt[2], 0, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(w.pnt[3], r, MjTol(1e-12, 1e-5));
+  }
+
+  // cross tangent: through the midpoint between the circles
+  {
+    const mjtNum end[4] = {-a, -h, dist + a, h};
+    ChainWrap w = WrapChain(end, center, radius, {0, 1, dist, -1});
+    mjtNum beta = mju_acos(r / (dist / 2));
+    mjtNum alpha = theta - beta;
+    mjtNum bridge = 2 * mju_sqrt(dist * dist / 4 - r * r);
+    EXPECT_NEAR(w.length, 2 * tlen + 2 * r * alpha + bridge,
+                MjTol(1e-12, 1e-5));
+    EXPECT_THAT(w.active, ElementsAre(1, 1));
+    EXPECT_NEAR(w.angle[0], -alpha, MjTol(1e-12, 1e-5));
+    EXPECT_NEAR(w.angle[1], alpha, MjTol(1e-12, 1e-5));
+  }
+}
+
+// chains against the shortest homotopic path computed by a brute-force solver
+// (Dijkstra in the universal cover over the tangent visibility graph)
+TEST_F(UtilMiscTest, WrapChainOracle) {
+  struct Case {
+    std::vector<mjtNum> end, center, radius, side;
+    std::vector<int> active;
+    mjtNum length;
+  };
+  const std::vector<Case> cases = {
+      // alternating sides: the single-stack counterexample
+      {{0, 0, 6, 4},
+       {2, 1.5, 4, 1},
+       {0.3, 0.3},
+       {2, 1, 4, 1.5},
+       {1, 0},
+       7.21908492246325},
+      // ordered chains
+      {{-0.544, -0.138, 9.183, 0.596},
+       {2.682, 0.886, 6.314, 1.267},
+       {0.698, 0.954},
+       {1.706, -0.114, 7.24, 2.935},
+       {1, 1},
+       10.7688036556468},
+      {{-1.649, -1.362, 6.419, -1.445},
+       {2.283, -1.461, 4.35, 1.249},
+       {0.635, 0.373},
+       {1.42, -2.393, 3.845, 1.799},
+       {1, 0},
+       8.15104852976751},
+      {{-1.309, 0.711, 5.348, 1.764},
+       {1.299, 1.447, 3.643, 1.384},
+       {0.368, 0.898},
+       {1.889, 1.01, 2.939, -0.268},
+       {0, 1},
+       7.13723903827538},
+      {{-0.795, 1.023, 8.162, 1.768},
+       {1.412, 0.863, 4.438, -1.473, 6.03, 1.366},
+       {0.876, 0.493, 0.237},
+       {1.914, 2.542, 4.954, -2.313, 5.804, 1.783},
+       {1, 1, 1},
+       13.5448750260884},
+      {{-1.886, 0.181, 11.173, -0.733},
+       {3.057, -1.39, 5.534, -0.478, 9.515, -0.48},
+       {0.838, 0.957, 0.689},
+       {4.309, -0.276, 4.827, 1.3, 8.653, -1.554},
+       {0, 1, 1},
+       13.4696993670808},
+      {{-1.24, 1.354, 11.626, 0.927},
+       {2.712, 0.101, 4.45, 0.282, 7.248, -0.235, 10.685, -1.402},
+       {0.239, 0.525, 0.861, 0.245},
+       {2.835, -0.361, 3.707, -0.459, 8.359, 1.081, 10.49, -1.85},
+       {1, 1, 1, 0},
+       13.2925138080526},
+      {{-1.983, 1.839, 13.297, -0.003},
+       {3.061, 1.057, 6.012, -0.036, 9.234, -0.627, 11.334, -0.369},
+       {0.563, 0.981, 0.784, 0.523},
+       {3.885, 1.823, 4.963, 1.622, 8.805, -2.134, 11.88, -1.261},
+       {1, 1, 1, 1},
+       16.4852257852013},
+      {{-1.371, -1.954, 14.028, -0.997},
+       {2.584, 0.779, 5.739, -0.657, 8.858, 0.573, 12.273, 0.449},
+       {0.756, 0.491, 0.589, 0.435},
+       {2.472, -0.728, 6.024, -1.597, 8.505, -0.55, 12.671, -0.324},
+       {0, 0, 0, 0},
+       15.4287086303423},
+      // disordered chains, the funnel fails verification
+      {{2.288, -3.603, 4.894, 4.819},
+       {1.252, 0.367, 3.762, -1.538, -2.163, -2.411},
+       {1.089, 0.415, 1.082},
+       {2.384, -1.493, 4.59, -1.463, -3.689, -3.945},
+       {0, 1, 1},
+       23.0906889606785},
+      {{-1.347, 3.023, 0.043, 1.571},
+       {-0.278, -0.425, 2.552, 2.692, -0.797, -3.463},
+       {0.819, 1.011, 0.559},
+       {1.306, -0.012, 3.933, 4.168, 0.189, -3.988},
+       {0, 0, 0},
+       2.01007562046805},
+  };
+  for (int i = 0; i < cases.size(); i++) {
+    const Case& c = cases[i];
+    ChainWrap w = WrapChain(c.end.data(), c.center, c.radius, c.side);
+    EXPECT_THAT(w.active, ElementsAreArray(c.active)) << "case " << i;
+    EXPECT_NEAR(w.length, c.length, MjTol(1e-12, 1e-5)) << "case " << i;
+  }
+}
+
+// overlapping circles on opposite sides are pinched: the length is continuous
+// with a continuous slope as the circles move through touching
+TEST_F(UtilMiscTest, WrapChainPinch) {
+  const mjtNum r = 0.6, touch = 2 * r;
+  auto length = [&](mjtNum dist) {
+    const mjtNum end[4] = {-2, -1.5, dist + 2, 1.5};
+    return WrapChain(end, {0, 0, dist, 0}, {r, r}, {0, 1, dist, -1});
+  };
+
+  // pinched: both arcs end at the midpoint, the bridge direction is vertical
+  ChainWrap w = length(1);
+  EXPECT_THAT(w.active, ElementsAre(1, 1));
+  EXPECT_NEAR(w.pnt[2], 0.5, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(w.pnt[4], 0.5, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(w.pnt[3], 0, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(w.dir[2], 0, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(w.dir[3], -1, MjTol(1e-12, 1e-5));
+
+  // slopes just above and below touching
+  const mjtNum h = 1e-4;
+  mjtNum above = (length(touch + 2 * h).length - length(touch + h).length) / h;
+  mjtNum below = (length(touch - h).length - length(touch - 2 * h).length) / h;
+  EXPECT_NEAR(above, below, 0.05);
+  EXPECT_NEAR(length(touch + h).length, length(touch - h).length, 1e-3);
+}
+
+// degenerate chains: endpoints inside circles, contained or coincident circles
+TEST_F(UtilMiscTest, WrapChainDegenerate) {
+  const mjtNum end[4] = {-2, 0, 2, 0};
+
+  // endpoint inside a circle: that circle is lifted
+  ChainWrap w = WrapChain(end, {-2, 0.2, 0, 0}, {0.5, 0.5}, {-2, 1, 0, 1});
+  EXPECT_THAT(w.active, ElementsAre(0, 1));
+
+  // contained circle: lifted
+  w = WrapChain(end, {0, 0, 0.1, 0}, {1, 0.3}, {0, 2, 0.1, 2});
+  EXPECT_THAT(w.active, ElementsAre(1, 0));
+
+  // coincident circles, zero radius: finite
+  for (const ChainWrap& v :
+       {WrapChain(end, {0, 0, 0, 0}, {0.5, 0.5}, {0, 1, 0, -1}),
+        WrapChain(end, {0, 0, 1, 0}, {0, 0.5}, {0, 1, 1, -1})}) {
+    EXPECT_TRUE(std::isfinite(v.length));
+    for (mjtNum x : v.pnt) EXPECT_TRUE(std::isfinite(x));
+    for (mjtNum x : v.dir) EXPECT_TRUE(std::isfinite(x));
+  }
+}
+
 // compute time constant as in Millard et al. (2013)
 // https://doi.org/10.1115/1.4023390
 mjtNum muscleDynamicsMillard(mjtNum ctrl, mjtNum act, const mjtNum prm[2]) {
@@ -589,6 +839,73 @@ mjtNum muscleDynamicsMillard(mjtNum ctrl, mjtNum act, const mjtNum prm[2]) {
 
   // filter output
   return (ctrlclamp - act) / mjMAX(mjMINVAL, tau);
+}
+
+// planar chain starting on a circle of radius r0 (or at a point if r0 == 0)
+TEST_F(UtilMiscTest, WrapChainCircle) {
+  // zero circles: tangent from start circle to end point in orientation o0
+  mjtNum dir[2], start[2];
+  std::vector<mjtNum> scratch(24);
+  std::vector<int> iscratch(16);
+  const mjtNum end0[4] = {0, 0, 2, 0};
+  const mjtNum r0 = 1, tangent = mju_sqrt(mjtNum(3)),
+               liftoff = mju_acos(mjtNum(0.5));
+  for (int o0 : {-1, 1}) {
+    mjtNum len = mju_wrapChainCircle(nullptr, nullptr, nullptr, dir, start,
+                                     end0, end0, r0, o0, 0, nullptr, nullptr,
+                                     nullptr, scratch.data(), iscratch.data());
+    EXPECT_NEAR(len, tangent, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(start[0], r0 * mju_cos(liftoff), MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(start[1], -o0 * r0 * mju_sin(liftoff), MjTol(1e-14, 1e-6));
+  }
+
+  // one circle: matches a two-circle mju_wrapChain where the first circle has
+  // the same radius, orientation and side
+  const mjtNum c[2] = {3, 0.5};
+  const mjtNum r = 0.5;
+  const mjtNum end[4] = {0, 0, 5, -0.5};
+  for (int o0 : {-1, 1}) {
+    const mjtNum side1[2] = {3, 2};
+    mjtNum pnt[4], angle, dir1[4], start1[2];
+    int active;
+    std::vector<mjtNum> s1(6 * 16);
+    std::vector<int> is1(4 * 16);
+    mjtNum len =
+        mju_wrapChainCircle(pnt, &angle, &active, dir1, start1, end, end, r0,
+                            o0, 1, c, &r, side1, s1.data(), is1.data());
+    EXPECT_EQ(active, 1);
+
+    // compare with two-circle mju_wrapChain starting just inside the tangent
+    // segment leaving circle 0 in orientation o0
+    const mjtNum step = 0.01;
+    const mjtNum e2[4] = {start1[0] + step * dir1[0],
+                          start1[1] + step * dir1[1], end[2], end[3]};
+    const mjtNum side2[4] = {0, o0 * 2 * r0, side1[0], side1[1]};
+    ChainWrap w = WrapChain(e2, {0, 0, c[0], c[1]}, {r0, r},
+                            {side2[0], side2[1], side2[2], side2[3]});
+    EXPECT_NEAR(len, w.length + step, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(angle, w.angle[1], MjTol(1e-13, 1e-5));
+  }
+
+  // r0 == 0 with center0 != end[0..1]: starts at end[0..1], decides sides from
+  // center0
+  const mjtNum c3[2] = {3, 0}, e3[4] = {1, 1, 5, 1}, side3[2] = {3, 1};
+  const mjtNum c0[2] = {4, -2};
+  mjtNum pnt[4], angle, dir3[4];
+  int active;
+  std::vector<mjtNum> s3(6 * 16);
+  std::vector<int> is3(4 * 16);
+  mjtNum len =
+      mju_wrapChainCircle(pnt, &angle, &active, dir3, nullptr, e3, c0, 0, 0, 1,
+                          c3, &r, side3, s3.data(), is3.data());
+  // from e3 alone it lifts off, but from c0 the polyline goes CCW around c3
+  ChainWrap w_from_e3 =
+      WrapChain(e3, {c3[0], c3[1]}, {r}, {side3[0], side3[1]});
+  ChainWrap w_ccw = WrapChain(e3, {c3[0], c3[1]}, {r}, {3, -1});
+  EXPECT_EQ(w_from_e3.active[0], 0);
+  EXPECT_EQ(active, 1);
+  EXPECT_GT(angle, 0);
+  EXPECT_NEAR(len, w_ccw.length, MjTol(1e-14, 1e-6));
 }
 
 TEST_F(UtilMiscTest, SmoothMuscleDynamics) {
@@ -2060,6 +2377,22 @@ TEST_F(UtilMiscTest, Type2StrAndStr2TypeRoundTrip) {
   }
   EXPECT_STREQ(mju_type2Str(mjOBJ_FRAME), "frame");
   EXPECT_EQ(mju_str2Type("frame"), mjOBJ_FRAME);
+}
+
+TEST_F(UtilMiscTest, IsCompactConvexGeom) {
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_PLANE));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_HFIELD));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_SPHERE));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_CAPSULE));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_ELLIPSOID));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_CYLINDER));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_BOX));
+  EXPECT_TRUE(mju_isCompactConvexGeom(mjGEOM_MESH));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_SDF));
+  EXPECT_FALSE(mju_isCompactConvexGeom(-1));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjNGEOMTYPES));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_ARROW));
+  EXPECT_FALSE(mju_isCompactConvexGeom(mjGEOM_NONE));
 }
 
 }  // namespace

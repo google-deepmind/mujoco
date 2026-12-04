@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
 #include "studio/sim/sim_history.h"
 #include "studio/sim/sim_profiler.h"
@@ -77,7 +78,10 @@ void RescaleDock(float ratio);
 //
 // Returns the size and position of the remaining workspace area which can then
 // be used to place additional elements (e.g. floating charts).
-ImVec4 ConfigureDockingLayout(bool show_toolbar = true, bool show_status_bar = false);
+// Reserves `status_bar_height` logical pixels below the dockspace (0 when no
+// status bar is shown). Creating and positioning the "StatusBar" window is
+// owned by BeginStatusBarWindow().
+ImVec4 ConfigureDockingLayout(bool show_toolbar = true, float status_bar_height = 0.0f);
 
 // logarithmically spaced real-time slow-down coefficients (percent)
 // clang-format off
@@ -213,6 +217,9 @@ void GroupsGui(const mjModel* model, mjvOption* vis_options, float min_width);
 // of flags are closely related.
 void RenderingGui(const mjModel* model, mjvOption* vis_options, mjtByte* render_flags,
                   float min_width);
+
+// UX for the mjrfRenderOpts struct and the draw mode.
+void RenderOptsGui(mjrfRenderOpts* render_opts, mjrDrawMode* draw_mode);
 
 // UX for controlling the mjvOption and mjvCamera settings used for visualizing
 // scenes (mjvScene).

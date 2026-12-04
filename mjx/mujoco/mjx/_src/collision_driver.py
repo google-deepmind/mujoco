@@ -72,11 +72,13 @@ from mujoco.mjx._src.types import Contact
 from mujoco.mjx._src.types import Data
 from mujoco.mjx._src.types import DataJAX
 from mujoco.mjx._src.types import DisableBit
+from mujoco.mjx._src.types import FricMix
 from mujoco.mjx._src.types import GeomType
 from mujoco.mjx._src.types import Impl
 from mujoco.mjx._src.types import Model
 from mujoco.mjx._src.types import ModelJAX
 from mujoco.mjx._src.types import OptionJAX
+from mujoco.mjx._src.types import SolMix
 # pylint: enable=g-importing-member
 import numpy as np
 
@@ -249,6 +251,89 @@ def _geom_groups(
   return groups
 
 
+def _mix_solref(
+    solref1: jax.Array, solref2: jax.Array, solmix: SolMix
+) -> jax.Array:
+  """Mix contact solver reference parameters for equal-priority pairs."""
+  solref_standard = 0.5 * (solref1 + solref2)
+  solref_direct = jp.minimum(solref1, solref2)
+  is_standard = (solref1[:, [0, 0]] > 0) & (solref2[:, [0, 0]] > 0)
+  legacy = jp.where(is_standard, solref_standard, solref_direct)
+
+  if solmix != SolMix.SERIES:
+    return legacy
+
+  r10, r11 = solref1[:, 0], solref1[:, 1]
+  r20, r21 = solref2[:, 0], solref2[:, 1]
+  std1 = (r10 > 0) & (r11 > 0)
+  std2 = (r20 > 0) & (r21 > 0)
+  dir1 = (r10 <= 0) & (r11 <= 0)
+  dir2 = (r20 <= 0) & (r21 <= 0)
+  valid = (std1 | dir1) & (std2 | dir2)
+
+  # pure-damper edge cases (k1 == 0 or k2 == 0)
+  k1_zero = dir1 & (r10 == 0)
+  k2_zero = dir2 & (r20 == 0)
+  any_k_zero = k1_zero | k2_zero
+  both_k_zero = k1_zero & k2_zero
+  b1 = jp.maximum(-r11, 0.0)
+  b2 = jp.maximum(-r21, 0.0)
+  both_b_pos = (b1 > 0) & (b2 > 0)
+  b_sum = jp.where(both_b_pos, b1 + b2, 1.0)
+  b_harm = jp.where(both_b_pos, 2.0 * b1 * b2 / b_sum, 0.0)
+  b_damper = jp.where(both_k_zero, b_harm, jp.where(k1_zero, b1, b2))
+  solref_damper = jp.stack([jp.zeros_like(r10), -b_damper], axis=-1)
+
+  # positive stiffness on both sides: s_i = 1 / sqrt(k_i), z_i = damping ratio
+  # double-where guards keep sqrt and divisions finite for jax.grad
+  neg_r10 = jp.where(dir1 & (r10 < 0), -r10, 1.0)
+  neg_r20 = jp.where(dir2 & (r20 < 0), -r20, 1.0)
+  s1 = jp.where(std1, r10 * r11, 1.0 / jp.sqrt(neg_r10))
+  s2 = jp.where(std2, r20 * r21, 1.0 / jp.sqrt(neg_r20))
+  z1 = jp.where(std1, r11, 0.5 * (-r11) * s1)
+  z2 = jp.where(std2, r21, 0.5 * (-r21) * s2)
+
+  smax = jp.maximum(s1, s2)
+  has_smax = smax > 0
+  smax_safe = jp.where(has_smax, smax, 1.0)
+  u1 = s1 / smax_safe
+  u2 = s2 / smax_safe
+  c1 = u1 * u1
+  c2 = u2 * u2
+  csum = jp.where(has_smax, c1 + c2, 1.0)
+  zeta = (c1 * z1 + c2 * z2) / csum
+  s = smax_safe * jp.sqrt(0.5 * csum)
+
+  # standard output when both inputs are standard; direct (-k, -b) otherwise
+  both_std = std1 & std2
+  zeta_safe = jp.where(both_std & (zeta > 0), zeta, 1.0)
+  out_std = jp.stack([s / zeta_safe, zeta], axis=-1)
+
+  inv_s = 1.0 / jp.where(s > 0, s, 1.0)
+  b_out = jp.maximum(2.0 * inv_s * zeta, 0.0)
+  out_dir = jp.stack([-(inv_s * inv_s), -b_out], axis=-1)
+  solref_spring = jp.where(both_std[:, None], out_std, out_dir)
+
+  solref_series = jp.where(any_k_zero[:, None], solref_damper, solref_spring)
+  return jp.where((valid & (any_k_zero | has_smax))[:, None], solref_series, legacy)
+
+
+def _mix_solimp(
+    solimp1: jax.Array, solimp2: jax.Array, solmix: SolMix
+) -> jax.Array:
+  """Mix contact solver impedance parameters for equal-priority pairs."""
+  avg = 0.5 * (solimp1 + solimp2)
+  if solmix != SolMix.SERIES:
+    return avg
+
+  d1 = solimp1[:, :2]
+  d2 = solimp2[:, :2]
+  both_pos = (d1 > 0) & (d2 > 0)
+  d_sum = jp.where(both_pos, d1 + d2, 1.0)
+  d_harm = jp.where(both_pos, 2.0 * d1 * d2 / d_sum, 0.0)
+  return jp.concatenate([d_harm, avg[:, 2:]], axis=-1)
+
+
 def _contact_groups(m: Model, d: Data) -> Dict[FunctionKey, Contact]:
   """Returns contact groups to check for collisions.
 
@@ -283,24 +368,23 @@ def _contact_groups(m: Model, d: Data) -> Dict[FunctionKey, Contact]:
     if geom1.size > 0 and geom2.size > 0:
       # other contacts get their params from geom fields
       margin = m.geom_margin[geom1] + m.geom_margin[geom2]
-      solmix1, solmix2 = m.geom_solmix[geom1], m.geom_solmix[geom2]
-      mix = solmix1 / (solmix1 + solmix2)
-      mix = jp.where((solmix1 < eps) & (solmix2 < eps), 0.5, mix)
-      mix = jp.where((solmix1 < eps) & (solmix2 >= eps), 0.0, mix)
-      mix = jp.where((solmix1 >= eps) & (solmix2 < eps), 1.0, mix)
-      mix = mix[:, None]  # for correct broadcasting
-      # friction: max
-      friction = jp.maximum(m.geom_friction[geom1], m.geom_friction[geom2])
+      # friction: mix according to opt.fricmix
+      f1, f2 = m.geom_friction[geom1], m.geom_friction[geom2]
+      if m.opt.fricmix == FricMix.GEOMETRIC:
+        prod = jp.maximum(f1, 0.0) * jp.maximum(f2, 0.0)
+        friction = jp.where(
+            prod > 0.0, jp.sqrt(jp.where(prod > 0.0, prod, 1.0)), 0.0
+        )
+      elif m.opt.fricmix == FricMix.MIN:
+        friction = jp.minimum(f1, f2)
+      else:
+        friction = jp.maximum(f1, f2)
       solref1, solref2 = m.geom_solref[geom1], m.geom_solref[geom2]
-      # reference standard: mix
-      solref_standard = mix * solref1 + (1 - mix) * solref2
-      # reference direct: min
-      solref_direct = jp.minimum(solref1, solref2)
-      is_standard = (solref1[:, [0, 0]] > 0) & (solref2[:, [0, 0]] > 0)
-      solref = jp.where(is_standard, solref_standard, solref_direct)
+      solref = _mix_solref(solref1, solref2, m.opt.solmix)
       solreffriction = jp.zeros(geom1.shape + (mujoco.mjNREF,))
-      # impedance: mix
-      solimp = mix * m.geom_solimp[geom1] + (1 - mix) * m.geom_solimp[geom2]
+      solimp = _mix_solimp(
+          m.geom_solimp[geom1], m.geom_solimp[geom2], m.opt.solmix
+      )
 
       pri = m.geom_priority[geom1] != m.geom_priority[geom2]
       if pri.any():

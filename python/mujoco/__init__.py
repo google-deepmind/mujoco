@@ -32,8 +32,18 @@ import zipfile
 # For more information, see: https://github.com/google-deepmind/mujoco/issues/2119
 __path__ = __import__('pkgutil').extend_path(__path__, __name__)
 
+_DLL_DIRS = []
 _SYSTEM = platform.system()
 if _SYSTEM == 'Windows':
+  # Register package directories so extension modules in subpackages (such as
+  # mujoco/studio/_studio.pyd) can find DLLs installed in mujoco/.
+  if hasattr(os, 'add_dll_directory'):
+    for _pkg_dir in __path__:
+      if os.path.isdir(_pkg_dir):
+        try:
+          _DLL_DIRS.append(os.add_dll_directory(_pkg_dir))
+        except OSError:
+          pass
   _dll_path = os.path.join(os.path.dirname(__file__), 'mujoco.dll')
   if os.path.exists(_dll_path):
     ctypes.WinDLL(_dll_path)
@@ -53,7 +63,7 @@ elif _SYSTEM == 'Darwin':
         'machine. This is not supported by MuJoCo. Please install and run a '
         'native, arm64 build of Python.')
 
-_EXPECTED_VERSION = '4.0.2'
+_EXPECTED_VERSION = '4.1.1'
 try:
   from mujoco._version import __version__ as _core_version
   import mujoco._specs

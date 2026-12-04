@@ -648,7 +648,6 @@ class MjWrapper<raw::MjContact> : public WrapperBase<raw::MjContact> {
   X(solreffriction);
   X(solimp);
   X(surfacevel);
-  X(H);
   X(geom);
   X(flex);
   X(elem);
@@ -824,6 +823,7 @@ class MjWrapper<raw::MjvGLCamera> : public WrapperBase<raw::MjvGLCamera> {
   X(pos);
   X(forward);
   X(up);
+  X(distortion);
   #undef X
 };
 
@@ -909,6 +909,7 @@ class MjWrapper<raw::MjvOption> : public WrapperBase<raw::MjvOption> {
   X(flexgroup);
   X(skingroup);
   X(flags);
+  X(offset);
   #undef X
 };
 
@@ -1164,6 +1165,93 @@ std::enable_if_t<is_mj_struct_list_v<T>, MjStructList<T>>
 static InitPyArray(T (&buf)[N], pybind11::handle owner) {
   return MjStructList<T>(buf, N, owner);
 }
+
+// Defined inline in this header because raw::MjVisualHeadlight and
+// raw::MjVisualRgba are aliases of unnamed structs and MSVC cannot link
+// out-of-line specializations across translation units.
+namespace _impl {
+#define X(var) var(InitPyArray(ptr_->var, owner_))
+inline MjVisualHeadlightWrapper::MjWrapper()
+    : WrapperBase(new raw::MjVisualHeadlight{}),
+      X(ambient),
+      X(diffuse),
+      X(specular) {}
+
+inline MjVisualHeadlightWrapper::MjWrapper(raw::MjVisualHeadlight* ptr,
+                                           pybind11::handle owner)
+    : WrapperBase(ptr, owner), X(ambient), X(diffuse), X(specular) {}
+#undef X
+
+inline MjVisualHeadlightWrapper::MjWrapper(
+    const MjVisualHeadlightWrapper& other)
+    : MjVisualHeadlightWrapper() {
+  *this->ptr_ = *other.ptr_;
+}
+
+#define X(var) var(InitPyArray(ptr_->var, owner_))
+inline MjVisualRgbaWrapper::MjWrapper()
+    : WrapperBase(new raw::MjVisualRgba{}),
+      X(fog),
+      X(haze),
+      X(force),
+      X(inertia),
+      X(joint),
+      X(actuator),
+      X(actuatornegative),
+      X(actuatorpositive),
+      X(com),
+      X(camera),
+      X(light),
+      X(selectpoint),
+      X(connect),
+      X(contactpoint),
+      X(contactforce),
+      X(contactfriction),
+      X(contacttorque),
+      X(contactgap),
+      X(rangefinder),
+      X(constraint),
+      X(slidercrank),
+      X(crankbroken),
+      X(frustum),
+      X(bv),
+      X(bvactive) {}
+
+inline MjVisualRgbaWrapper::MjWrapper(raw::MjVisualRgba* ptr,
+                                      pybind11::handle owner)
+    : WrapperBase(ptr, owner),
+      X(fog),
+      X(haze),
+      X(force),
+      X(inertia),
+      X(joint),
+      X(actuator),
+      X(actuatornegative),
+      X(actuatorpositive),
+      X(com),
+      X(camera),
+      X(light),
+      X(selectpoint),
+      X(connect),
+      X(contactpoint),
+      X(contactforce),
+      X(contactfriction),
+      X(contacttorque),
+      X(contactgap),
+      X(rangefinder),
+      X(constraint),
+      X(slidercrank),
+      X(crankbroken),
+      X(frustum),
+      X(bv),
+      X(bvactive) {}
+#undef X
+
+inline MjVisualRgbaWrapper::MjWrapper(const MjVisualRgbaWrapper& other)
+    : MjVisualRgbaWrapper() {
+  *this->ptr_ = *other.ptr_;
+}
+}  // namespace _impl
 
 // Helpers for defining array/tuple properties in pybind11 classes.
 //

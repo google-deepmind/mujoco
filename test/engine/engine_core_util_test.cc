@@ -17,14 +17,19 @@
 #include "src/engine/engine_core_util.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <limits>
+#include <map>
+#include <string>
 #include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <mujoco/mjdata.h>
 #include <mujoco/mujoco.h>
+#include "src/engine/engine_util_misc.h"
 #include "test/fixture.h"
 
 namespace mujoco {
@@ -263,6 +268,257 @@ TEST_F(FlexGatherStateTest, InterpWeightsMatchVertexPositions) {
   EXPECT_GT(nsample, 0);
 }
 
+// body weights of the lattice node weights of a point of interpolated flex f
+static std::map<int, mjtNum> NodeBodyWeights(const mjModel* m, int f,
+                                             const int* node,
+                                             const mjtNum* weight, int nn) {
+  std::map<int, mjtNum> bw;
+  for (int q = 0; q < nn; q++) {
+    bw[m->flex_nodebodyid[m->flex_nodeadr[f] + node[q]]] += weight[q];
+  }
+  return bw;
+}
+
+// expect equal body weights (missing bodies have zero weight)
+static void ExpectBodyWeightsNear(std::map<int, mjtNum> actual,
+                                  std::map<int, mjtNum> expected, mjtNum tol,
+                                  const std::string& msg) {
+  for (const auto& [b, w] : expected) {
+    EXPECT_NEAR(actual[b], w, tol) << msg << " body " << b;
+  }
+  for (const auto& [b, w] : actual) {
+    EXPECT_NEAR(w, expected[b], tol) << msg << " body " << b;
+  }
+}
+
+// For a volume-mode flex with an empty (pruned) cell, the active cell of a
+// point is its natural cell, or the nearest non-empty cell if that is empty.
+// The compiler uses this rule for flex_vertcell, and the runtime for any
+// reference point: interpolation weights reproduce the vertex positions, also
+// for redirected vertices, and contact weights use the active cell of the
+// contact point's blended reference coordinates.
+TEST_F(FlexGatherStateTest, InterpWeightsUseActiveCell) {
+  // Cell 1 (x in [0.5, 1]) only contains a 1% sliver x in [0.5, 0.505] and is
+  // pruned as empty, so vertices 1, 3, 5, 7 (x = 0.5) and 8..11 (x = 0.505)
+  // are redirected to cell 0.
+  static constexpr char kSliverXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body name="parent">
+        <inertial mass="1" pos="0 0 0" diaginertia="0.01 0.01 0.01"/>
+        <flexcomp name="sliver" type="direct" dim="3" dof="DOF_TYPE" mass="1.0"
+                  cellcount="2 1 1" radius="0.001"
+                  point="0.0 0 0  0.5 0 0  0.0 1 0  0.5 1 0
+                         0.0 0 1  0.5 0 1  0.0 1 1  0.5 1 1
+                         0.505 0 0  0.505 1 0  0.505 0 1  0.505 1 1
+                         1.0 0.5 0.5"
+                  element="0 1 2 4  3 2 1 7  5 1 4 7  6 2 4 7  1 2 4 7
+                           1 8 3 5  9 3 8 11  10 8 5 11  7 3 5 11  8 3 5 11">
+          <pin id="0 2 4 6"/>
+          <contact selfcollide="none"/>
+          <elasticity young="1e4" poisson="0.3" elastic2d="none"/>
+        </flexcomp>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  for (const char* dof : {"trilinear", "quadratic"}) {
+    std::string xml = kSliverXml;
+    xml.replace(xml.find("DOF_TYPE"), 8, dof);
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << dof << ": " << error;
+    ASSERT_EQ(m->nflex, 1);
+    int f = 0;
+    ASSERT_GT(m->flex_interp[f], 0) << dof << ": expected volume mode";
+    const int* cellnum = m->flex_cellnum + 3 * f;
+    ASSERT_EQ(m->nflexcell, 2);
+    ASSERT_EQ(m->flex_celladr[f], 0);
+    const mjtBool* cellempty = m->flex_cellempty + m->flex_celladr[f];
+    EXPECT_FALSE(cellempty[0]) << dof;
+    EXPECT_TRUE(cellempty[1]) << dof;
+
+    // natural cell of a point
+    auto natural_cell = [&](const mjtNum* coord) {
+      int c[3];
+      for (int i = 0; i < 3; i++) {
+        c[i] = (int)mju_floor(coord[i] * cellnum[i]);
+        c[i] = std::max(0, std::min(cellnum[i] - 1, c[i]));
+      }
+      return c[0] * cellnum[1] * cellnum[2] + c[1] * cellnum[2] + c[2];
+    };
+
+    // (a) the compiler's flex_vertcell is the active cell of each vertex, and
+    // some vertices are redirected away from their natural cell
+    int vadr = m->flex_vertadr[f];
+    std::vector<int> redirected;
+    for (int v = 0; v < m->flex_vertnum[f]; v++) {
+      const mjtNum* coord = m->flex_vert0 + 3 * (vadr + v);
+      EXPECT_EQ(mju_flexActiveCell(coord, cellnum, cellempty),
+                m->flex_vertcell[vadr + v])
+          << dof << " vertex " << v;
+      if (m->flex_vertcell[vadr + v] != natural_cell(coord)) {
+        redirected.push_back(v);
+      }
+    }
+    ASSERT_FALSE(redirected.empty()) << dof;
+    ASSERT_NE(std::find(redirected.begin(), redirected.end(), 8),
+              redirected.end())
+        << dof;
+
+    // perturbed configuration
+    MjDataPtr d = MakeData(m);
+    for (int i = 0; i < m->nq; i++) {
+      d->qpos[i] = m->qpos0[i] + 0.02 * (mju_Halton(i + 1, 2) - 0.5);
+    }
+    mj_forward(m.get(), d.get());
+
+    mjContact con = {};
+    con.geom[0] = con.geom[1] = -1;
+    con.flex[0] = f;
+    con.flex[1] = -1;
+    con.vert[1] = con.elem[1] = -1;
+    int body[mjMAXFLEXINTERPW];
+    mjtNum bweight[mjMAXFLEXINTERPW];
+
+    for (int v = 0; v < m->flex_vertnum[f]; v++) {
+      // (b) weights at the reference coordinates reproduce d->flexvert_xpos
+      int gv = vadr + v;
+      int node[mjMAXFLEXINTERPW];
+      mjtNum weight[mjMAXFLEXINTERPW];
+      int nn = mj_flexInterpWeights(m.get(), f, m->flex_vert0 + 3 * gv, node,
+                                    weight);
+      ASSERT_GT(nn, 0);
+      mjtNum recon[3] = {0, 0, 0};
+      for (int q = 0; q < nn; q++) {
+        mjtNum pos[3];
+        mj_flexNodePos(m.get(), d.get(), f, m->flex_nodeadr[f] + node[q], pos);
+        mju_addToScl3(recon, pos, weight[q]);
+      }
+      for (int c = 0; c < 3; c++) {
+        EXPECT_NEAR(recon[c], d->flexvert_xpos[3 * gv + c], MjTol(1e-10, 1e-5))
+            << dof << " vertex " << v;
+      }
+
+      // (c) vertex contact: contact weights are the vertex weights
+      con.vert[0] = v;
+      con.elem[0] = -1;
+      mju_copy3(con.pos, d->flexvert_xpos + 3 * gv);
+      int nb = mj_contactBodyWeight(m.get(), d.get(), &con, 0, body, bweight);
+      std::map<int, mjtNum> actual;
+      for (int i = 0; i < nb; i++) {
+        actual[body[i]] += bweight[i];
+      }
+      ExpectBodyWeightsNear(actual,
+                            NodeBodyWeights(m.get(), f, node, weight, nn),
+                            MjTol(1e-12, 1e-5),
+                            std::string(dof) + " vertex " + std::to_string(v));
+    }
+
+    // (d) element contact in element 5 (1 8 3 5), whose interior lies in the
+    // empty cell 1: the weights are the basis of the nearest active cell 0 at
+    // the blended reference coordinates
+    const int e = 5;
+    const int* edata = m->flex_elem + m->flex_elemdataadr[f] + 4 * e;
+    const mjtNum lambda[4] = {0.25, 0.25, 0.25, 0.25};
+    con.vert[0] = -1;
+    con.elem[0] = e;
+    mju_zero3(con.pos);
+    mjtNum coord[3] = {0, 0, 0};
+    for (int i = 0; i < 4; i++) {
+      mju_addToScl3(con.pos, d->flexvert_xpos + 3 * (vadr + edata[i]),
+                    lambda[i]);
+      mju_addToScl3(coord, m->flex_vert0 + 3 * (vadr + edata[i]), lambda[i]);
+    }
+    ASSERT_EQ(natural_cell(coord), 1) << dof;
+    ASSERT_EQ(mju_flexActiveCell(coord, cellnum, cellempty), 0) << dof;
+    int order = m->flex_interp[f];
+    int node[27];
+    mjtNum local[3], basis[27];
+    int npc = mju_cellLookup(coord, cellnum, order, 0, local, node);
+    mju_evalBasisArray(basis, local, order);
+    int nb = mj_contactBodyWeight(m.get(), d.get(), &con, 0, body, bweight);
+    std::map<int, mjtNum> actual;
+    for (int i = 0; i < nb; i++) {
+      actual[body[i]] += bweight[i];
+    }
+    ExpectBodyWeightsNear(actual, NodeBodyWeights(m.get(), f, node, basis, npc),
+                          MjTol(1e-10, 1e-5), std::string(dof) + " element 5");
+  }
+}
+
+// An element contact only weights nodes of cells its element touches, also
+// when the element's vertices lie on an interior cell face and the blended
+// reference coordinate rounds past it.
+TEST_F(FlexGatherStateTest, ContactBodyWeightStaysInElementCells) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="blob" type="grid" dim="3" count="3 6 2"
+                spacing="0.04 0.02 0.04" cellcount="1 5 1" mass="0.4"
+                radius="0.005" dof="trilinear">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // node layer along y of each node body (1 x 5 x 1 cells, 2 x 6 x 2 nodes)
+  const int f = 0, cy = 5, vadr = m->flex_vertadr[f];
+  std::map<int, int> layer;
+  for (int n = 0; n < m->flex_nodenum[f]; n++) {
+    layer[m->flex_nodebodyid[m->flex_nodeadr[f] + n]] = (n / 2) % (cy + 1);
+  }
+
+  mjContact con = {};
+  con.geom[0] = con.geom[1] = -1;
+  con.flex[0] = f;
+  con.flex[1] = -1;
+  con.vert[0] = con.vert[1] = con.elem[1] = -1;
+  int body[mjMAXFLEXINTERPW];
+  mjtNum bweight[mjMAXFLEXINTERPW];
+  int nfar = 0;
+  for (int e = 0; e < m->flex_elemnum[f]; e++) {
+    const int* edata = m->flex_elem + m->flex_elemdataadr[f] + 4 * e;
+    bool allowed[cy + 1] = {false};
+    for (int k = 0; k < 4; k++) {
+      int c = std::floor(m->flex_vert0[3 * (vadr + edata[k]) + 1] * cy);
+      c = std::clamp(c, 0, cy - 1);
+      allowed[c] = allowed[c + 1] = true;
+    }
+
+    // points on each face of the element
+    con.elem[0] = e;
+    for (int skip = 0; skip < 4; skip++) {
+      for (int i = 1; i < 8; i++) {
+        for (int j = 1; i + j < 8; j++) {
+          const mjtNum lambda[3] = {i / 8.0f, j / 8.0f, (8 - i - j) / 8.0f};
+          mju_zero3(con.pos);
+          for (int k = 0, q = 0; k < 4; k++) {
+            if (k != skip) {
+              mju_addToScl3(con.pos, d->flexvert_xpos + 3 * (vadr + edata[k]),
+                            lambda[q++]);
+            }
+          }
+          int nb =
+              mj_contactBodyWeight(m.get(), d.get(), &con, 0, body, bweight);
+          for (int b = 0; b < nb; b++) {
+            nfar += !allowed[layer[body[b]]];
+          }
+        }
+      }
+    }
+  }
+  EXPECT_EQ(nfar, 0);
+}
+
 // Coons TFI of shell-mode flexes reproduces affine motions of the boundary:
 // with the boundary nodes moved by an affine map, the (pinned) interior lattice
 // nodes and all vertices follow the same map, for trilinear and quadratic
@@ -348,6 +604,145 @@ TEST_F(FlexGatherStateTest, ShellTFIReproducesAffineMotion) {
             << "flex " << f << " vertex " << v;
       }
     }
+  }
+}
+
+TEST_F(FlexGatherStateTest, FlexInterpVertBitExactParity) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="vol1_single" type="grid" count="3 3 3" spacing=".1 .1 .1"
+                pos="0 -1 0" dim="3" mass="1" radius="0.01" dof="trilinear"
+                cellcount="1 1 1"/>
+      <flexcomp name="vol2_single" type="grid" count="3 3 3" spacing=".1 .1 .1"
+                pos="1 -1 0" dim="3" mass="1" radius="0.01" dof="quadratic"
+                cellcount="1 1 1"/>
+      <flexcomp name="vol1_large" type="grid" count="6 6 4" spacing=".1 .1 .1"
+                pos="2 -1 0" dim="3" mass="1" radius="0.01" dof="trilinear"
+                cellcount="5 5 3"/>
+      <flexcomp name="vol1" type="grid" count="3 3 3" spacing=".1 .1 .1"
+                dim="3" mass="1" radius="0.01" dof="trilinear" cellcount="2 2 2"/>
+      <flexcomp name="vol2" type="grid" count="4 4 4" spacing=".1 .1 .1" pos="1 0 0"
+                dim="3" mass="1" radius="0.01" dof="quadratic" cellcount="2 2 2"/>
+      <flexcomp name="sh1" type="grid" count="4 4 4" spacing=".1 .1 .1" pos="0 1 0"
+                dim="3" mass="1" radius="0.01" dof="trilinear" cellcount="3 3 3">
+        <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="sh2" type="grid" count="4 4 4" spacing=".1 .1 .1" pos="1 1 0"
+                dim="3" mass="1" radius="0.01" dof="quadratic" cellcount="2 2 2">
+        <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  for (int f = 0; f < m->nflex; f++) {
+    int interp = m->flex_interp[f];
+    int order = interp < 0 ? -interp : interp;
+    const int nnode = m->flex_nodenum[f];
+    const int nvert = m->flex_vertnum[f];
+    std::vector<mjtNum> nodevec(3 * nnode);
+    for (int i = 0; i < 3 * nnode; i++) {
+      nodevec[i] = static_cast<mjtNum>(((i * 37) % 97) * 0.031 - 1.2);
+    }
+
+    std::vector<mjtNum> actual(3 * nvert);
+    mj_flexInterpVert(m.get(), f, nodevec.data(), actual.data());
+
+    std::vector<mjtNum> ref(3 * nvert);
+    const int adr = m->flex_celladr[f];
+    const mjtBool* cellempty = adr < 0 ? nullptr : m->flex_cellempty + adr;
+    const int vadr = m->flex_vertadr[f];
+    for (int v = 0; v < nvert; v++) {
+      int g = vadr + v;
+      int cell = m->flex_vertcell[g];
+      const mjtNum* coord = m->flex_vert0 + 3 * g;
+      if (cell < 0) {
+        cell = mju_flexActiveCell(coord, m->flex_cellnum + 3 * f, cellempty);
+      }
+      int idx[27];
+      mjtNum local[3], basis[27];
+      int npc = mju_cellLookup(coord, m->flex_cellnum + 3 * f, order, cell,
+                               local, idx);
+      mju_evalBasisArray(basis, local, order);
+      mjtNum* res = ref.data() + 3 * v;
+      mju_zero3(res);
+      for (int j = 0; j < npc; j++) {
+        mju_addToScl3(res, nodevec.data() + 3 * idx[j], basis[j]);
+      }
+    }
+    EXPECT_EQ(
+        std::memcmp(actual.data(), ref.data(), actual.size() * sizeof(mjtNum)),
+        0)
+        << "bit-exact mismatch on flex " << f;
+
+    // also exercise uncached vertcell (-1) and out-of-[0,1] fallback paths
+    if (nvert >= 4) {
+      std::vector<int> saved_cell(m->flex_vertcell + vadr,
+                                  m->flex_vertcell + vadr + nvert);
+      std::vector<mjtNum> saved_vert0(m->flex_vert0 + 3 * vadr,
+                                      m->flex_vert0 + 3 * (vadr + nvert));
+      m->flex_vertcell[vadr + 1] = -1;
+      m->flex_vert0[3 * (vadr + 2) + 0] = -0.01;
+      m->flex_vert0[3 * (vadr + 3) + 2] = 1.01;
+      mj_flexInterpVert(m.get(), f, nodevec.data(), actual.data());
+      for (int v = 0; v < nvert; v++) {
+        int g = vadr + v;
+        int cell = m->flex_vertcell[g];
+        const mjtNum* coord = m->flex_vert0 + 3 * g;
+        if (cell < 0) {
+          cell = mju_flexActiveCell(coord, m->flex_cellnum + 3 * f, cellempty);
+        }
+        int idx[27];
+        mjtNum local[3], basis[27];
+        int npc = mju_cellLookup(coord, m->flex_cellnum + 3 * f, order, cell,
+                                 local, idx);
+        mju_evalBasisArray(basis, local, order);
+        mjtNum* res = ref.data() + 3 * v;
+        mju_zero3(res);
+        for (int j = 0; j < npc; j++) {
+          mju_addToScl3(res, nodevec.data() + 3 * idx[j], basis[j]);
+        }
+      }
+      std::memcpy(m->flex_vertcell + vadr, saved_cell.data(),
+                  saved_cell.size() * sizeof(int));
+      std::memcpy(m->flex_vert0 + 3 * vadr, saved_vert0.data(),
+                  saved_vert0.size() * sizeof(mjtNum));
+      EXPECT_EQ(std::memcmp(actual.data(), ref.data(),
+                            actual.size() * sizeof(mjtNum)),
+                0)
+          << "bit-exact mismatch on fallback path of flex " << f;
+    }
+
+    // verify the transpose scatter is the adjoint of the gather:
+    // <vfrc, gather(u)> == <scatter(vfrc), u>, zeroing whole vertices so the
+    // skip path in the transpose kernel is exercised
+    std::vector<mjtNum> vfrc(3 * nvert);
+    for (int i = 0; i < 3 * nvert; i++) {
+      vfrc[i] = ((i / 3) % 7 == 0)
+                    ? mjtNum(0.0)
+                    : static_cast<mjtNum>(((i * 19) % 53) * 0.017 - 0.4);
+    }
+    std::vector<mjtNum> u(m->nv);
+    for (int i = 0; i < m->nv; i++) {
+      u[i] = static_cast<mjtNum>(((i * 23) % 61) * 0.013 - 0.35);
+    }
+    std::vector<mjtNum> gu(3 * nvert);
+    mj_flexGather(m.get(), d.get(), f, gu.data(), u.data());
+    std::vector<mjtNum> qout(m->nv, 0.0);
+    mj_flexScatter(m.get(), d.get(), f, qout.data(), vfrc.data(), mjtNum(1.0));
+    ASSERT_FALSE(mju_isZero(qout.data(), m->nv)) << "flex " << f;
+    mjtNum lhs = mju_dot(vfrc.data(), gu.data(), 3 * nvert);
+    mjtNum rhs = mju_dot(qout.data(), u.data(), m->nv);
+    EXPECT_NEAR(lhs, rhs, MjTol(1e-10, 1e-4) * (1 + std::abs(lhs)))
+        << "flex " << f;
   }
 }
 
@@ -839,7 +1234,8 @@ TEST_F(JacobianTest, JacDotSparse) {
     std::vector<mjtNum> jacp_sparse(3 * NV);
     std::vector<mjtNum> jacr_sparse(3 * NV);
     mj_jacDotSparse(model.get(), data.get(), jacp_sparse.data(),
-                    jacr_sparse.data(), point, bodyid, NV, chain.data());
+                    jacr_sparse.data(), point, bodyid, NV, chain.data(),
+                    /*flg_skipcommon=*/0);
 
     // expand sparse to dense and compare
     std::vector<mjtNum> jacp_expanded(3 * nv, 0);
@@ -1316,6 +1712,353 @@ TEST_F(FlexGatherStateTest, GatherScatterCellInterpolated) {
       }
     }
   }
+}
+
+// Verify sparse mj_jacSum disjoint-tree fast path and same-tree fallback match
+// dense mj_jacSum across simple sliders (including rotated), free bodies,
+// articulated chains, duplicate welded bodies, zero weights, and flg_rot.
+TEST_F(JacobianTest, JacSumSparseMatchesDense) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="static_b" pos="0.1 0.2 0.3">
+        <geom size="0.05"/>
+      </body>
+      <body name="slider_rot" pos="0.2 0.1 0.4" euler="15 25 35">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <geom size="0.05"/>
+      </body>
+      <body name="slider_2" pos="-0.2 0.3 0.2">
+        <joint type="slide" axis="0 0 1"/>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size="0.05"/>
+      </body>
+      <body name="free_b" pos="0.3 -0.2 0.5">
+        <freejoint name="free_j"/>
+        <geom size="0.05"/>
+      </body>
+      <body name="arm_root" pos="-0.3 -0.1 0.6">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02"/>
+        <body name="arm_child" pos="0.2 0 0">
+          <joint type="hinge" axis="0 0 1"/>
+          <geom type="capsule" fromto="0 0 0 0 0.2 0" size="0.02"/>
+          <body name="arm_welded" pos="0 0.1 0">
+            <geom size="0.02"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  for (int i = 0; i < m->nq; i++) {
+    d->qpos[i] += 0.1 * ((i % 5) - 2);
+  }
+  int j_free = mj_name2id(m.get(), mjOBJ_JOINT, "free_j");
+  ASSERT_GE(j_free, 0);
+  mju_normalize4(d->qpos + m->jnt_qposadr[j_free] + 3);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+
+  int b_static = mj_name2id(m.get(), mjOBJ_BODY, "static_b");
+  int b_srot = mj_name2id(m.get(), mjOBJ_BODY, "slider_rot");
+  int b_s2 = mj_name2id(m.get(), mjOBJ_BODY, "slider_2");
+  int b_free = mj_name2id(m.get(), mjOBJ_BODY, "free_b");
+  int b_arm0 = mj_name2id(m.get(), mjOBJ_BODY, "arm_root");
+  int b_arm1 = mj_name2id(m.get(), mjOBJ_BODY, "arm_child");
+  int b_armw = mj_name2id(m.get(), mjOBJ_BODY, "arm_welded");
+  ASSERT_EQ(m->body_simple[b_srot], 2);
+  ASSERT_EQ(m->body_simple[b_s2], 2);
+  ASSERT_EQ(m->body_simple[b_free], 1);
+  ASSERT_EQ(m->body_simple[b_arm1], 0);
+
+  struct Case {
+    std::vector<int> bodies;
+    std::vector<mjtNum> weights;
+  };
+  const std::vector<Case> cases = {
+      // Unsorted disjoint trees: sliders + free + articulated + static + zero w
+      {{b_armw, b_free, b_static, b_srot, b_s2}, {0.4, -1.0, 0.5, 0.6, 0.0}},
+      // Duplicate welded bodies (arm_child and arm_welded share body_weldid)
+      {{b_srot, b_arm1, b_armw, b_srot}, {0.3, 0.25, -0.75, 0.2}},
+      // Same-tree fallback (arm_root and arm_child are distinct welded bodies
+      // in one tree)
+      {{b_arm0, b_srot, b_arm1, b_free}, {0.5, 0.3, -0.8, 1.0}},
+      // Static-only bodies
+      {{0, b_static}, {-1.0, 1.0}},
+  };
+
+  int nv = m->nv;
+  const mjtNum point[3] = {0.12, -0.08, 0.35};
+  for (const Case& tc : cases) {
+    for (int flg_rot : {0, 1}) {
+      // Sparse
+      m->opt.jacobian = mjJAC_SPARSE;
+      std::vector<int> chain(nv, -1);
+      std::vector<mjtNum> jp_s(3 * nv, 0), jr_s(3 * nv, 0);
+      int NV = mj_jacSum(m.get(), d.get(), chain.data(),
+                         static_cast<int>(tc.bodies.size()), tc.bodies.data(),
+                         tc.weights.data(), point, jp_s.data(),
+                         flg_rot ? jr_s.data() : nullptr, flg_rot);
+      for (int k = 1; k < NV; k++) {
+        EXPECT_GT(chain[k], chain[k - 1]);
+      }
+
+      // Dense reference
+      m->opt.jacobian = mjJAC_DENSE;
+      std::vector<mjtNum> jp_d(3 * nv, 0), jr_d(3 * nv, 0);
+      mj_jacSum(m.get(), d.get(), nullptr, static_cast<int>(tc.bodies.size()),
+                tc.bodies.data(), tc.weights.data(), point, jp_d.data(),
+                flg_rot ? jr_d.data() : nullptr, flg_rot);
+
+      std::vector<mjtNum> jp_exp(3 * nv, 0), jr_exp(3 * nv, 0);
+      for (int k = 0; k < NV; k++) {
+        for (int r = 0; r < 3; r++) {
+          jp_exp[r * nv + chain[k]] = jp_s[r * NV + k];
+          if (flg_rot) {
+            jr_exp[r * nv + chain[k]] = jr_s[r * NV + k];
+          }
+        }
+      }
+      EXPECT_THAT(jp_exp, Pointwise(MjNear(1e-12, 1e-5), jp_d));
+      if (flg_rot) {
+        EXPECT_THAT(jr_exp, Pointwise(MjNear(1e-12, 1e-5), jr_d));
+      }
+    }
+  }
+
+  // Exercise the raised 2*mjMAXFLEXINTERPW fast-path cap (n = 150 > 128) and
+  // fallback above the cap (n = 210 > 2*mjMAXFLEXINTERPW).
+  {
+    constexpr int kBodies = 210;
+    std::string big_xml = "<mujoco><worldbody>";
+    for (int i = 0; i < kBodies; i++) {
+      std::string s = std::to_string(i);
+      big_xml += "<body name=\"b" + s + "\" pos=\"" + std::to_string(0.05 * i) +
+                 " 0 0.1\">"
+                 "<joint type=\"slide\" axis=\"1 0 0\"/>"
+                 "<joint type=\"slide\" axis=\"0 1 0\"/>"
+                 "<geom size=\"0.01\"/></body>";
+    }
+    big_xml += "</worldbody></mujoco>";
+    MjModelPtr bm = LoadModelFromString(big_xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(bm.get(), NotNull()) << error;
+    MjDataPtr bd = MakeData(bm);
+    mj_kinematics(bm.get(), bd.get());
+    mj_comPos(bm.get(), bd.get());
+
+    for (int count : {150, kBodies}) {
+      std::vector<int> bodies(count);
+      std::vector<mjtNum> weights(count);
+      // Reverse order to exercise sorting across all trees.
+      for (int i = 0; i < count; i++) {
+        bodies[i] = count - i;
+        weights[i] = (i % 2 == 0 ? 1.0 : -1.0) * (0.1 + 0.01 * (i % 13));
+      }
+      int bnv = bm->nv;
+      bm->opt.jacobian = mjJAC_SPARSE;
+      std::vector<int> chain(bnv, -1);
+      std::vector<mjtNum> jp_s(3 * bnv, 0);
+      int NV =
+          mj_jacSum(bm.get(), bd.get(), chain.data(), count, bodies.data(),
+                    weights.data(), point, jp_s.data(), nullptr, /*flg_rot=*/0);
+      EXPECT_EQ(NV, 2 * count);
+      for (int k = 1; k < NV; k++) {
+        EXPECT_GT(chain[k], chain[k - 1]);
+      }
+
+      bm->opt.jacobian = mjJAC_DENSE;
+      std::vector<mjtNum> jp_d(3 * bnv, 0);
+      mj_jacSum(bm.get(), bd.get(), nullptr, count, bodies.data(),
+                weights.data(), point, jp_d.data(), nullptr, /*flg_rot=*/0);
+      std::vector<mjtNum> jp_exp(3 * bnv, 0);
+      for (int k = 0; k < NV; k++) {
+        for (int r = 0; r < 3; r++) {
+          jp_exp[r * bnv + chain[k]] = jp_s[r * NV + k];
+        }
+      }
+      EXPECT_THAT(jp_exp, Pointwise(MjNear(1e-12, 1e-5), jp_d));
+    }
+  }
+}
+
+// Verify dense mj_jacSum matches explicit weighted sum of per-body mj_jac
+// across simple translation bodies, non-simple slide descendants, shared
+// ancestor chains, welded bodies, and static/zero-weight entries.
+TEST_F(JacobianTest, JacSumDenseMatchesPerBodyJac) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option jacobian="dense"/>
+    <worldbody>
+      <body name="static_b" pos="0 0 0.2">
+        <geom size="0.05"/>
+      </body>
+      <body name="simple_slide" pos="0.1 0.2 0.3" euler="15 -25 40">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <geom size="0.05"/>
+      </body>
+      <body name="hand" pos="-0.2 0.1 0.4">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="hinge" axis="0 1 0"/>
+        <geom size="0.04"/>
+        <body name="finger" pos="0.1 0 0">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size="0.03"/>
+          <body name="pad_node0" pos="0.05 0 0">
+            <joint type="slide" axis="1 0 0"/>
+            <joint type="slide" axis="0 1 0"/>
+            <joint type="slide" axis="0 0 1"/>
+            <geom size="0.02"/>
+          </body>
+          <body name="pad_node1" pos="0.05 0.05 0">
+            <joint type="slide" axis="1 0 0"/>
+            <joint type="slide" axis="0 1 0"/>
+            <joint type="slide" axis="0 0 1"/>
+            <geom size="0.02"/>
+          </body>
+          <body name="pad_welded" pos="0 0.05 0">
+            <geom size="0.02"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  for (int i = 0; i < m->nq; i++) {
+    d->qpos[i] = 0.15 * ((i % 4) - 1.5);
+  }
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+
+  int b_static = mj_name2id(m.get(), mjOBJ_BODY, "static_b");
+  int b_simple = mj_name2id(m.get(), mjOBJ_BODY, "simple_slide");
+  int b_finger = mj_name2id(m.get(), mjOBJ_BODY, "finger");
+  int b_node0 = mj_name2id(m.get(), mjOBJ_BODY, "pad_node0");
+  int b_node1 = mj_name2id(m.get(), mjOBJ_BODY, "pad_node1");
+  int b_welded = mj_name2id(m.get(), mjOBJ_BODY, "pad_welded");
+  ASSERT_EQ(m->body_simple[b_simple], 2);
+  ASSERT_EQ(m->body_simple[b_node0], 0);
+  ASSERT_EQ(m->body_simple[b_node1], 0);
+
+  const int bodies[] = {b_static, b_simple, b_node0, b_node1,
+                        b_finger, b_welded, b_node0};
+  const mjtNum weights[] = {
+      static_cast<mjtNum>(0.5),  static_cast<mjtNum>(-0.35),
+      static_cast<mjtNum>(0.25), static_cast<mjtNum>(0.4),
+      static_cast<mjtNum>(0.0),  static_cast<mjtNum>(-0.6),
+      static_cast<mjtNum>(0.15)};
+  const int n = static_cast<int>(sizeof(bodies) / sizeof(bodies[0]));
+  const mjtNum point[3] = {static_cast<mjtNum>(0.07),
+                           static_cast<mjtNum>(-0.11),
+                           static_cast<mjtNum>(0.29)};
+  const int nv = m->nv;
+
+  for (int flg_rot : {0, 1}) {
+    std::vector<mjtNum> jp(3 * nv, 99), jr(3 * nv, 99);
+    int NV = mj_jacSum(m.get(), d.get(), nullptr, n, bodies, weights, point,
+                       jp.data(), flg_rot ? jr.data() : nullptr, flg_rot);
+    EXPECT_EQ(NV, nv);
+
+    // Reference: direct weighted sum of per-body mj_jac calls.
+    std::vector<mjtNum> ref_p(3 * nv, 0), ref_r(3 * nv, 0);
+    std::vector<mjtNum> tp(3 * nv), tr(3 * nv);
+    for (int k = 0; k < n; k++) {
+      mj_jac(m.get(), d.get(), tp.data(), flg_rot ? tr.data() : nullptr, point,
+             bodies[k]);
+      mju_addToScl(ref_p.data(), tp.data(), weights[k], 3 * nv);
+      if (flg_rot) {
+        mju_addToScl(ref_r.data(), tr.data(), weights[k], 3 * nv);
+      }
+    }
+    EXPECT_THAT(jp, Pointwise(MjNear(1e-13, 1e-6), ref_p));
+    if (flg_rot) {
+      EXPECT_THAT(jr, Pointwise(MjNear(1e-13, 1e-6), ref_r));
+    }
+  }
+}
+
+// Verify shell-mode mj_flexInterpWeights and mj_contactBodyWeight hash table
+// deduplication when > 8 boundary nodes contribute to a contact point.
+TEST_F(FlexGatherStateTest, FlexInterpWeightsShellHash) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <flexcomp name="sh2" type="grid" count="5 5 5" spacing="0.1 0.1 0.1"
+                pos="0 0 0.22" euler="15 25 10" dim="3" mass="1" radius="0.01"
+                dof="quadratic" cellcount="2 2 2">
+        <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_LT(m->flex_interp[0], 0);
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // Interior coordinate in a 2x2x2 quadratic shell touches > 8 boundary nodes.
+  const mjtNum coord[3] = {static_cast<mjtNum>(0.37), static_cast<mjtNum>(0.41),
+                           static_cast<mjtNum>(0.29)};
+  int node[mjMAXFLEXINTERPW];
+  mjtNum weight[mjMAXFLEXINTERPW];
+  int nn = mj_flexInterpWeights(m.get(), 0, coord, node, weight);
+  ASSERT_GT(nn, 8);
+  ASSERT_LE(nn, mjMAXFLEXINTERPW);
+
+  // Keys must be unique and weights must sum to 1 (partition of unity).
+  mjtNum sum = 0;
+  for (int i = 0; i < nn; i++) {
+    sum += weight[i];
+    for (int j = i + 1; j < nn; j++) {
+      EXPECT_NE(node[i], node[j]);
+    }
+  }
+  EXPECT_NEAR(sum, 1.0, MjTol(1e-12, 1e-5));
+
+  // Verify mj_contactBodyWeight on active shell contacts deduplicates bodies,
+  // preserves partition of unity, and exercises the >8 hash path.
+  ASSERT_GT(d->ncon, 0);
+  int checked_shell = 0;
+  int max_nb = 0;
+  for (int c = 0; c < d->ncon; c++) {
+    const mjContact* con = d->contact + c;
+    for (int side = 0; side < 2; side++) {
+      if (con->flex[side] == 0) {
+        int bid[mjMAXFLEXINTERPW];
+        mjtNum bw[mjMAXFLEXINTERPW];
+        int nb = mj_contactBodyWeight(m.get(), d.get(), con, side, bid, bw);
+        ASSERT_GT(nb, 0);
+        max_nb = std::max(max_nb, nb);
+        mjtNum bsum = 0;
+        for (int i = 0; i < nb; i++) {
+          bsum += bw[i];
+          for (int j = i + 1; j < nb; j++) {
+            EXPECT_NE(bid[i], bid[j]);
+          }
+        }
+        EXPECT_NEAR(bsum, 1.0, MjTol(1e-12, 1e-5));
+        checked_shell++;
+      }
+    }
+  }
+  EXPECT_GT(checked_shell, 0);
+  EXPECT_GT(max_nb, 8);
 }
 
 }  // namespace

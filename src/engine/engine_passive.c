@@ -186,8 +186,10 @@ static void mj_flexPassiveInterp(const mjModel* m, mjData* d, int f,
     int bid = bodyid[i];
     int nidx = i + m->flex_nodeadr[f];
 
-    // fast path: node at body origin (not pinned), direct DOF write
-    if (m->body_dofnum[bid] > 0 &&
+    // fast path: node at the origin of its own body with ordered XYZ slides and no moving
+    // ancestors (J = R_body), direct DOF write; otherwise (e.g. nodes on or under a jointed
+    // parent) the force must also reach the ancestor dofs
+    if (m->body_dofnum[bid] == 3 && mj_flexBodySimple(m, bid) &&
         (m->flex_centered[f] ||
          (m->flex_node[3*nidx+0] == 0 &&
           m->flex_node[3*nidx+1] == 0 &&
@@ -250,6 +252,14 @@ static void mj_flexPassiveBendInterp(const mjModel* m, mjData* d, int f,
     return;
   }
 
+  mjtNum kD = m->opt.timestep > 0 ? m->flex_damping[f] / m->opt.timestep : 0;
+  if (enbl_damper && kD > 0) {
+    mju_warning("Bending damping is not yet supported for interpolated flex shells.");
+  }
+  if (!enbl_spring) {
+    return;
+  }
+
   // read bending edge data
   const mjtNum* bdata = m->flex_bending + bendingadr;
   int nedge = (int)bdata[0];
@@ -264,14 +274,11 @@ static void mj_flexPassiveBendInterp(const mjModel* m, mjData* d, int f,
 
   mj_markStack(d);
 
-  // gather global state
+  // gather global positions
   mjtNum* xpos_g = mjSTACKALLOC(d, 3*nodenum, mjtNum);
-  mjtNum* vel_g = mjSTACKALLOC(d, 3*nodenum, mjtNum);
   mjtNum* frc_g = mjSTACKALLOC(d, 3*nodenum, mjtNum);
-  mjtNum* dmp_g = mjSTACKALLOC(d, 3*nodenum, mjtNum);
-  mju_flexGatherState(m, d, f, xpos_g, vel_g);
+  mju_flexGatherState(m, d, f, xpos_g, NULL);
   mju_zero(frc_g, 3*nodenum);
-  mju_zero(dmp_g, 3*nodenum);
 
   // precompute per-face cache: each face appears in multiple bending edges,
   // so caching avoids redundant position gathering and quaternion computation
@@ -295,17 +302,6 @@ static void mj_flexPassiveBendInterp(const mjModel* m, mjData* d, int f,
     }
   }
 
-  // per-edge temporaries
-  mjtNum* xpos_A = mjSTACKALLOC(d, 3*npe, mjtNum);
-  mjtNum* xpos_B = mjSTACKALLOC(d, 3*npe, mjtNum);
-  int* gidx_A = mjSTACKALLOC(d, npe, int);
-  int* gidx_B = mjSTACKALLOC(d, npe, int);
-
-  mjtNum kD = m->opt.timestep > 0 ? m->flex_damping[f] / m->opt.timestep : 0;
-  if (enbl_damper && kD > 0) {
-    mju_warning("Bending damping is not yet supported for interpolated flex shells.");
-  }
-
   for (int e = 0; e < nedge; e++) {
     const mjtNum* edata = bdata + 1 + e * BEND_EDGE_SIZE;
     int fe_A = (int)edata[0];
@@ -317,14 +313,14 @@ static void mj_flexPassiveBendInterp(const mjModel* m, mjData* d, int f,
 
     if (stiffness == 0) continue;
 
-    // look up cached face data instead of recomputing
-    mju_copy(xpos_A, face_xpos + fe_A * 3*npe, 3*npe);
-    mju_copy(xpos_B, face_xpos + fe_B * 3*npe, 3*npe);
-    mju_copyInt(gidx_A, face_gidx + fe_A * npe, npe);
-    mju_copyInt(gidx_B, face_gidx + fe_B * npe, npe);
-    mjtNum quat_A[4], quat_B[4];
-    mju_copy(quat_A, face_quat + fe_A * 4, 4);
-    mju_copy(quat_B, face_quat + fe_B * 4, 4);
+    // look up cached face data directly (no per-edge copy)
+    const mjtNum* xpos_A = face_xpos + fe_A * 3*npe;
+    const mjtNum* xpos_B = face_xpos + fe_B * 3*npe;
+    const int* gidx_A = face_gidx + fe_A * npe;
+    const int* gidx_B = face_gidx + fe_B * npe;
+    const mjtNum* quat_A = face_quat + fe_A * 4;
+    mjtNum quat_B[4];
+    mju_copy4(quat_B, face_quat + fe_B * 4);
 
 
     // compute deformed normals at edge midpoint
@@ -429,25 +425,18 @@ static void mj_flexPassiveBendInterp(const mjModel* m, mjData* d, int f,
     int bid = bodyid[i];
     int nidx = i + m->flex_nodeadr[f];
 
-    // fast path: node at body origin, direct DOF write
-    if (m->body_dofnum[bid] > 0 &&
+    // fast path: node at the origin of its own body with ordered XYZ slides and no moving
+    // ancestors (J = R_body), direct DOF write
+    if (m->body_dofnum[bid] == 3 && mj_flexBodySimple(m, bid) &&
         (m->flex_centered[f] ||
          (m->flex_node[3*nidx+0] == 0 &&
           m->flex_node[3*nidx+1] == 0 &&
           m->flex_node[3*nidx+2] == 0))) {
-      if (enbl_spring) {
-        mjtNum qfrc_loc[3];
-        mju_mulMatTVec3(qfrc_loc, d->xmat+9*bid, frc_g+3*i);
-        mji_addTo3(d->qfrc_spring + m->body_dofadr[bid], qfrc_loc);
-      }
-      if (enbl_damper) {
-        mjtNum qdmp_loc[3];
-        mju_mulMatTVec3(qdmp_loc, d->xmat+9*bid, dmp_g+3*i);
-        mji_addTo3(d->qfrc_damper + m->body_dofadr[bid], qdmp_loc);
-      }
+      mjtNum qfrc_loc[3];
+      mju_mulMatTVec3(qfrc_loc, d->xmat+9*bid, frc_g+3*i);
+      mji_addTo3(d->qfrc_spring + m->body_dofadr[bid], qfrc_loc);
     } else {
-      if (enbl_spring) mj_applyFT(m, d, frc_g+3*i, 0, xpos_g+3*i, bid, d->qfrc_spring);
-      if (enbl_damper) mj_applyFT(m, d, dmp_g+3*i, 0, xpos_g+3*i, bid, d->qfrc_damper);
+      mj_applyFT(m, d, frc_g+3*i, 0, xpos_g+3*i, bid, d->qfrc_spring);
     }
   }
 
@@ -1011,7 +1000,7 @@ static void mj_springdamper(const mjModel* m, mjData* d) {
   // tendon-level spring-dampers
   for (int i=0; i < ntendon; i++) {
     // skip sleeping or static tendon
-    if (sleep_filter && mj_sleepState(m, d, mjOBJ_TENDON, i) != mjS_AWAKE) {
+    if (sleep_filter && mj_tendonSleepState(m, d, i) != mjS_AWAKE) {
       continue;
     }
 
@@ -1116,7 +1105,7 @@ int mj_contactPassive(const mjModel* m, mjData* d) {
     return 0;
   }
 
-  mj_effContactForce(d, d->qfrc_spring);
+  mj_effContactPassive(m, d);
   return 1;
 }
 
@@ -1266,7 +1255,7 @@ void mj_passive(const mjModel* m, mjData* d) {
 
   // user callback: add custom passive forces
   if (mjcb_passive) {
-    mjcb_passive(m, d);
+    mj_callPassive(m, d);
   }
 
   // plugin: add custom passive forces

@@ -179,6 +179,39 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     np.testing.assert_array_equal(state, py_state)
     np.testing.assert_array_equal(sensordata, py_sensordata)
 
+  @parameterized.parameters(1, 2)
+  def test_data_accepts_a_sequence(self, num_workers):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    data = [mujoco.MjData(model) for _ in range(num_workers)]
+    initial_state = randn(4, nstate)
+
+    state_list, sensordata_list = rollout.rollout(
+        model, data, initial_state, nstep=2
+    )
+    state_tuple, sensordata_tuple = rollout.rollout(
+        model, tuple(data), initial_state, nstep=2
+    )
+    np.testing.assert_array_equal(state_list, state_tuple)
+    np.testing.assert_array_equal(sensordata_list, sensordata_tuple)
+
+    try:
+      state_persistent, sensordata_persistent = rollout.rollout(
+          model, tuple(data), initial_state, nstep=2, persistent_pool=True
+      )
+    finally:
+      rollout.shutdown_persistent_pool()
+    np.testing.assert_array_equal(state_list, state_persistent)
+    np.testing.assert_array_equal(sensordata_list, sensordata_persistent)
+
+    nthread = num_workers if num_workers > 1 else 0
+    with rollout.Rollout(nthread=nthread) as rollout_:
+      state_obj, sensordata_obj = rollout_.rollout(
+          model, tuple(data), initial_state, nstep=2
+      )
+    np.testing.assert_array_equal(state_list, state_obj)
+    np.testing.assert_array_equal(sensordata_list, sensordata_obj)
+
   @parameterized.parameters(ALL_MODELS.keys())
   def test_one_rollout(self, model_name):
     nstep = 3  # number of timesteps
@@ -788,6 +821,25 @@ class MuJoCoRolloutTest(parameterized.TestCase):
           nstep=-1,
           skip_checks=True,
       )
+
+  def test_explicit_single_step(self):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    data = mujoco.MjData(model)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    initial_state = zeros(nstate)
+    control = zeros(3, model.nu)
+
+    with self.assertRaisesRegex(ValueError, 'dimension 1 inferred as 1'):
+      rollout.rollout(model, data, initial_state, control, nstep=1)
+
+    # With no explicit step count, infer it from the control trajectory.
+    state, _ = rollout.rollout(model, data, initial_state, control)
+    self.assertEqual(state.shape, (1, 3, nstate))
+
+    state, _ = rollout.rollout(
+        model, data, initial_state, control[:1], nstep=1
+    )
+    self.assertEqual(state.shape, (1, 1, nstate))
 
   def test_chunk_size_validation(self):
     model = mujoco.MjModel.from_xml_string(TEST_XML)

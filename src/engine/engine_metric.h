@@ -30,9 +30,12 @@ extern "C" {
 //
 //   ind = [nnz, conid, colind...]      val = [scale, force, val...]
 //
-// scale is the curvature the metric applies, force the pair's force along the row, conid the
-// contact it came from. Apply the published forces: res += force * row over the rows.
-MJAPI void mj_effContactForce(const mjData* d, mjtNum* res);
+// scale is the curvature the metric applies, force the pair's force along the row. For a normal
+// row conid >= 0 is its index in d->contact; a pair with friction under load is followed by its
+// two tangent rows with conid = ~i (< 0), whose velocity-dependent damping scale h*c and force
+// -c*(row.qvel) are refreshed at the velocity stage by mj_effContactPassive (and skipped by the
+// positional shift in mj_effShift).
+MJAPI void mj_effContactPassive(const mjModel* m, mjData* d);
 
 // actuation-stage refresh of the metric: actuator gains, their shift, the backbone (factored
 // if flg_factor)
@@ -63,8 +66,8 @@ int mj_effRank1Next(const mjModel* m, const mjData* d, mjEffRank1Iter* it,
                     mjEffRank1* e, int flg_contact);
 
 // island-local metric product res += S*vec, vectors in island-local dof coordinates
-void mj_effMulAddIsland(const mjModel* m, mjData* d, mjtNum* res,
-                        const mjtNum* vec, int island);
+MJAPI void mj_effMulAddIsland(const mjModel* m, mjData* d, mjtNum* res,
+                              const mjtNum* vec, int island);
 
 // implicit effective metric Mtilde = M + (h^2+h*d)*K: per-step arena object (see mjdata.h efm_*)
 // build (or deactivate, active==0); the gate decision belongs to the caller
@@ -79,10 +82,27 @@ MJAPI void mj_effShift(const mjModel* m, mjData* d);
 MJAPI void mj_effMulAdd(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                         int flg_contact);
 
-// solve (M + B) x = b by PCG preconditioned with mj_effPrec, to opt.tolerance on the relative
-// residual; x = M^-1 b when the metric is inactive. Warns (mjWARN_INERTIA) if the iteration cap
-// is reached before convergence, in which case x is returned under-converged.
+// solve (M + B) x = b: directly by Cholesky under solver=Newton (3x3-block effChol when covered,
+// else general sparse or dense Cholesky), or by PCG preconditioned with mj_effPrec to
+// opt.tolerance on the relative residual; x = M^-1 b when the metric is inactive. Warns
+// (mjWARN_INERTIA) if the PCG iteration cap is reached before convergence, in which case x is
+// returned under-converged.
 MJAPI void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b);
+
+// stack bytes mj_effLower takes on an island of size nv with nr1 rank-1 rows and nR nonzeros
+size_t mj_effLowerScratch(int nv, int nr1, int nR);
+
+// upper bound on nonzeros in lower-triangular CSR of S (or M + S if flg_addM); writes rank-1
+// row count, nonzero count, and whether aggregated contact CSR is used into *nr1_out, *nR_out,
+// and *flg_conK_out
+MJAPI int mj_effLowerCap(const mjModel* m, mjData* d, int island, int flg_addM,
+                         int* nr1_out, int* nR_out, int* flg_conK_out);
+
+// build lower-triangular + diagonal CSR of discrete metric S (or M + S if flg_addM), returning nnz;
+// nr1, nR, and flg_conK must come from the matching mj_effLowerCap call
+MJAPI int mj_effLower(const mjModel* m, mjData* d, int island, int flg_addM,
+                      int nr1, int nR, int flg_conK,
+                      int* S_rownnz, int* S_rowadr, int* S_colind, mjtNum* S_val);
 
 // apply the metric preconditioner: x ~= (M + B)^-1 b, a cheap fixed linear operator, NOT a solve.
 // Exact only when the metric is inactive (x = M^-1 b); otherwise approximate by construction.
@@ -108,14 +128,14 @@ MJAPI size_t mj_effPrecScratch(const mjModel* m, const mjData* d);
 
 // length of the per-dof diagonal fold for covered flex triples and 1D DER rod twist chains,
 // 0 if none
-int mj_effFoldDiagSize(const mjModel* m, const mjData* d, int island);
+MJAPI int mj_effFoldDiagSize(const mjModel* m, const mjData* d, int island);
 
 // fold the passive-contact and efc row diagonals (D > 0, active or not) into a solver-owned
 // per-dof diagonal L (mj_effFoldDiagSize) for covered flex triples and 1D DER rod twist chains;
 // returns 1 when folded, 0 if none
-int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int island, int nefc,
-                   const mjtNum* efc_D, int is_sparse, const mjtNum* J,
-                   const int* J_rownnz, const int* J_rowadr, const int* J_colind);
+MJAPI int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int island, int nefc,
+                         const mjtNum* efc_D, int is_sparse, const mjtNum* J,
+                         const int* J_rownnz, const int* J_rowadr, const int* J_colind);
 
 // mj_effPrec with the folded per-dof diagonal L (mj_effPrecFold)
 void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,

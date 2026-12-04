@@ -15,6 +15,9 @@
 # the pre-rewrite box-box collider, linked only into the box-box tests so the rewrite is
 # measured against it rather than asserted to be better; see boxbox_legacy.h
 add_library(boxbox_legacy STATIC boxbox_legacy.h boxbox_legacy.c)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR (CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT MSVC))
+  target_compile_options(boxbox_legacy PRIVATE -Wno-psabi)
+endif()
 target_include_directories(boxbox_legacy PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 target_include_directories(boxbox_legacy PRIVATE ${mujoco_SOURCE_DIR}/include ${mujoco_SOURCE_DIR}/src)
 target_compile_definitions(boxbox_legacy PUBLIC MJSTATIC)
@@ -58,6 +61,8 @@ mujoco_test(engine_io_test ADDITIONAL_LINK_LIBRARIES absl::str_format)
 
 mujoco_test(engine_ipc_test)
 
+mujoco_test(engine_metric_test)
+
 mujoco_test(
   engine_plugin_test
   ADDITIONAL_LINK_LIBRARIES
@@ -81,6 +86,13 @@ mujoco_test(
 mujoco_test(engine_sensor_test)
 
 mujoco_test(engine_setconst_test)
+
+mujoco_test(engine_simd_test)
+target_compile_options(
+  engine_simd_test
+  PRIVATE ${AVX_COMPILE_OPTIONS}
+          $<$<CXX_COMPILER_ID:GNU>:-Wno-psabi>
+)
 
 mujoco_test(engine_sleep_test)
 

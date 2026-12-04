@@ -17,22 +17,13 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <optional>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
-#include <filament/Engine.h>
-#include <math/mat3.h>
-#include <math/vec3.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mujoco.h>
-#include "render/filament/core/filament_context.h"
-#include "render/filament/core/light.h"
-#include "render/filament/core/mesh.h"
-#include "render/filament/core/render_target.h"
-#include "render/filament/core/renderable.h"
-#include "render/filament/core/scene_view.h"
-#include "render/filament/core/texture.h"
-#include "render/filament/support/filament_util.h"
+#include "render/filament/private/types.h"
 
 template <int N>
 static void setf(float (&arr)[N], const std::array<float, N>& values) {
@@ -40,60 +31,10 @@ static void setf(float (&arr)[N], const std::array<float, N>& values) {
     arr[i] = values[i];
   }
 }
+
 template <int N>
 static void setf(float (&arr)[N], const float* values) {
   std::memcpy(arr, values, sizeof(arr));
-}
-
-template <typename E>
-static std::optional<E> parse_enum(std::string_view name) {
-  static_assert(std::is_enum_v<E>, "Unsupported enum type");
-  if (name.empty()) {
-    return std::nullopt;
-  }
-  if constexpr (std::is_same_v<E, mjrShadowType>) {
-    if (name == "none") return mjSHADOW_TYPE_NONE;
-    if (name == "hard") return mjSHADOW_TYPE_HARD;
-    if (name == "soft") return mjSHADOW_TYPE_SOFT;
-    // legacy names
-    if (name == "pcf") return mjSHADOW_TYPE_HARD;
-    if (name == "pcss") return mjSHADOW_TYPE_SOFT;
-  } else if constexpr (std::is_same_v<E, mjrToneMapper>) {
-    if (name == "aces") return mjTONE_MAPPER_ACES;
-    if (name == "aces_legacy") return mjTONE_MAPPER_ACES_LEGACY;
-    if (name == "filmic") return mjTONE_MAPPER_FILMIC;
-    if (name == "linear") return mjTONE_MAPPER_LINEAR;
-    if (name == "pbr_neutral") return mjTONE_MAPPER_PBR_NEUTRAL;
-  } else if constexpr (std::is_same_v<E, mjrColorSpace>) {
-    if (name == "linear") return mjCOLORSPACE_LINEAR;
-    if (name == "srgb") return mjCOLORSPACE_SRGB;
-  } else if constexpr (std::is_same_v<E, mjrQuality>) {
-    if (name == "low") return mjQUALITY_LOW;
-    if (name == "medium") return mjQUALITY_MEDIUM;
-    if (name == "high") return mjQUALITY_HIGH;
-    if (name == "ultra") return mjQUALITY_ULTRA;
-  } else if constexpr (std::is_same_v<E, mjrAmbientOcclusionType>) {
-    if (name == "none") return mjAMBIENT_OCCLUSION_TYPE_NONE;
-    if (name == "scalable") return mjAMBIENT_OCCLUSION_TYPE_SCALABLE;
-    if (name == "ground_truth") return mjAMBIENT_OCCLUSION_TYPE_GROUND_TRUTH;
-  } else if constexpr (std::is_same_v<E, mjrDitheringType>) {
-    if (name == "none") return mjDITHERING_TYPE_NONE;
-    if (name == "temporal") return mjDITHERING_TYPE_TEMPORAL;
-  } else {
-    static_assert(std::is_same_v<E, void>, "Unsupported enum type");
-  }
-  return std::nullopt;
-}
-
-static const char* BackendName(filament::Engine::Backend backend) {
-  switch (backend) {
-    case filament::Engine::Backend::OPENGL:
-      return "opengl";
-    case filament::Engine::Backend::VULKAN:
-      return "vulkan";
-    default:
-      return "unknown";
-  }
 }
 
 // Helper class for reading values from mjModel custom fields.
@@ -103,24 +44,122 @@ struct ModelReader {
   // Reads a scalar value from the model.
   template <typename T>
   void operator()(T& value, const char* name) {
-    value = mujoco::ReadElement(model, name, value);
+    const int id = mj_name2id(model, mjOBJ_NUMERIC, name);
+    if (id < 0) {
+      return;
+    }
+    if (model->numeric_size[id] != 1) {
+      mju_warning("Invalid numeric size for '%s': expected 1, got %d", name,
+                  model->numeric_size[id]);
+      return;
+    }
+    const mjtNum* ptr = model->numeric_data + model->numeric_adr[id];
+    if constexpr (std::is_same_v<T, bool>) {
+      value = static_cast<T>(*ptr != 0);
+    } else if constexpr (std::is_arithmetic_v<T>) {
+      value = static_cast<T>(*ptr);
+    }
   }
+
   // Reads a vector value from the model.
   template <typename T, size_t N>
   void operator()(T (&arr)[N], const char* name) {
-    mujoco::ReadElement<T>(model, name, arr);
+    const int id = mj_name2id(model, mjOBJ_NUMERIC, name);
+    if (id < 0) {
+      return;
+    }
+    if (model->numeric_size[id] != static_cast<int>(N)) {
+      mju_warning("Invalid numeric size for '%s': expected %d, got %d", name,
+                  static_cast<int>(N), model->numeric_size[id]);
+      return;
+    }
+    const mjtNum* ptr = model->numeric_data + model->numeric_adr[id];
+    for (int i = 0; i < static_cast<int>(N); ++i) {
+      arr[i] = static_cast<T>(ptr[i]);
+    }
   }
+
   // Reads an enum value from the model (stored as a string).
   template <typename T>
   void operator()(int& value, const char* name, T e) {
-    std::string_view id = mujoco::ReadElement<const char*>(model, name, "");
-    const std::optional<T> tmp = parse_enum<T>(id);
-    if (tmp.has_value()) {
-      value = static_cast<int>(tmp.value());
+    const int id = mj_name2id(model, mjOBJ_TEXT, name);
+    if (id < 0) {
+      return;
     }
+    std::string_view txt = model->text_data + model->text_adr[id];
+    if (txt.empty()) {
+      return;
+    }
+    if constexpr (std::is_same_v<T, mjrShadowType>) {
+      if (txt == "none") { value = mjSHADOW_TYPE_NONE; return; }
+      if (txt == "hard") { value = mjSHADOW_TYPE_HARD; return; }
+      if (txt == "soft") { value = mjSHADOW_TYPE_SOFT; return; }
+      // legacy names
+      if (txt == "pcf") { value = mjSHADOW_TYPE_HARD; return; }
+      if (txt == "pcss") { value = mjSHADOW_TYPE_SOFT; return; }
+    } else if constexpr (std::is_same_v<T, mjrToneMapper>) {
+      if (txt == "aces") { value = mjTONE_MAPPER_ACES; return; }
+      if (txt == "aces_legacy") { value = mjTONE_MAPPER_ACES_LEGACY; return; }
+      if (txt == "filmic") { value = mjTONE_MAPPER_FILMIC; return; }
+      if (txt == "linear") { value = mjTONE_MAPPER_LINEAR; return; }
+      if (txt == "pbr_neutral") { value = mjTONE_MAPPER_PBR_NEUTRAL; return; }
+    } else if constexpr (std::is_same_v<T, mjrColorSpace>) {
+      if (txt == "linear") { value = mjCOLORSPACE_LINEAR; return; }
+      if (txt == "srgb") { value = mjCOLORSPACE_SRGB; return; }
+    } else if constexpr (std::is_same_v<T, mjrQuality>) {
+      if (txt == "low") { value = mjQUALITY_LOW; return; }
+      if (txt == "medium") { value = mjQUALITY_MEDIUM; return; }
+      if (txt == "high") { value = mjQUALITY_HIGH; return; }
+      if (txt == "ultra") { value = mjQUALITY_ULTRA; return; }
+    } else if constexpr (std::is_same_v<T, mjrAmbientOcclusionType>) {
+      if (txt == "none") { value = mjAMBIENT_OCCLUSION_TYPE_NONE; return; }
+      if (txt == "scalable") { value = mjAMBIENT_OCCLUSION_TYPE_SCALABLE; return; }
+      if (txt == "ground_truth") { value = mjAMBIENT_OCCLUSION_TYPE_GROUND_TRUTH; return; }
+    } else if constexpr (std::is_same_v<T, mjrDitheringType>) {
+      if (txt == "none") { value = mjDITHERING_TYPE_NONE; return; }
+      if (txt == "temporal") { value = mjDITHERING_TYPE_TEMPORAL; return; }
+    } else {
+      static_assert(std::is_same_v<T, void>, "Unsupported enum type");
+    }
+    mju_warning("Unsupported enum value for %s: %s", name, txt.data());
   }
+
   const mjModel* model;
 };
+
+// Calls the function on the object. Warns if either object or function is null.
+template <auto Function, typename T, typename... Args>
+static auto Call(T* obj, const char* fname, Args&&... args) {
+  using Result = decltype((obj->vtable->*Function)(obj, std::forward<Args>(args)...));
+  if (obj == nullptr) {
+    mju_warning("Invalid (nullptr) object: %s", fname);
+    if constexpr (std::is_void_v<Result>) {
+      return;
+    } else {
+      return Result{};
+    }
+  } else if (obj->vtable == nullptr) {
+    mju_warning("Invalid vtable: %s", fname);
+    if constexpr (std::is_void_v<Result>) {
+      return;
+    } else {
+      return Result{};
+    }
+  } else if (obj->vtable->*Function == nullptr) {
+    mju_warning("Not implemented: %s", fname);
+    if constexpr (std::is_void_v<Result>) {
+      return;
+    } else {
+      return Result{};
+    }
+  } else {
+    return (obj->vtable->*Function)(obj, std::forward<Args>(args)...);
+  }
+}
+
+#define MJRF_CALL(obj, func, ...)                           \
+  Call<&std::remove_cvref_t<decltype(*obj->vtable)>::func>( \
+      obj, #func __VA_OPT__(, ) __VA_ARGS__)
 
 extern "C" {
 
@@ -162,6 +201,7 @@ void mjrf_defaultLightParams(mjrfLightParams* params) {
   params->softness = 0.0f;
   params->bulb_radius = 0.0f;
   params->shadow_map_size = 2048;
+  params->image_diffuse_scale = 1.0f;
 }
 
 void mjrf_defaultMaterial(mjrfMaterial* material) {
@@ -215,7 +255,7 @@ void mjrf_defaultShadowOpts(mjrfShadowOpts* opts) {
 
 void mjrf_defaultMaterialOpts(mjrfMaterialOpts* opts) {
   std::memset(opts, 0, sizeof(mjrfMaterialOpts));
-  opts->rgb_color_type = mjCOLORSPACE_SRGB;
+  opts->rgb_color_type = mjCOLORSPACE_LINEAR;
   opts->enable_textures = true;
 }
 
@@ -333,6 +373,7 @@ void mjrf_defaultAmbientOcclusionOpts(mjrfAmbientOcclusionOpts* opts) {
 }
 
 void mjrf_defaultRenderOpts(mjrfRenderOpts* opts) {
+  std::memset(opts, 0, sizeof(mjrfRenderOpts));
   mjrf_defaultAmbientOcclusionOpts(&opts->ambient_occlusion);
   mjrf_defaultAntialiasingOpts(&opts->antialiasing);
   mjrf_defaultBloomOpts(&opts->bloom);
@@ -350,252 +391,222 @@ void mjrf_defaultRenderOpts(mjrfRenderOpts* opts) {
   opts->post_processing = true;
 }
 
-mjrfContext* mjrf_createContext(const mjrfContextConfig* config) {
-  return new mujoco::FilamentContext(config);
-}
-
 void mjrf_destroyContext(mjrfContext* ctx) {
-  delete mujoco::FilamentContext::downcast(ctx);
+  MJRF_CALL(ctx, destroyContext);
 }
 
 void mjrf_getRendererInfo(mjrfContext* ctx, mjrRendererInfo* info) {
   memset(info, 0, sizeof(mjrRendererInfo));
   info->renderer = "filament";
-  info->backend = ctx ? BackendName(mujoco::FilamentContext::downcast(ctx)->GetBackend()) : "";
+  info->backend = "";
+  MJRF_CALL(ctx, getRendererInfo, info);
 }
 
 mjrfTexture* mjrf_createTexture(mjrfContext* ctx,
                                 const mjrfTextureConfig* config) {
-  return new mujoco::Texture(
-      mujoco::FilamentContext::downcast(ctx)->GetEngine(), *config);
+  return MJRF_CALL(ctx, createTexture, config);
 }
 
 void mjrf_destroyTexture(mjrfTexture* texture) {
-  delete mujoco::Texture::downcast(texture);
+  MJRF_CALL(texture, destroyTexture);
 }
 
 mjrfMesh* mjrf_createMesh(mjrfContext* ctx, const mjrfMeshConfig* config) {
-  return new mujoco::Mesh(mujoco::FilamentContext::downcast(ctx)->GetEngine(),
-                          *config);
+  return MJRF_CALL(ctx, createMesh, config);
 }
 
-void mjrf_destroyMesh(mjrfMesh* mesh) { delete mujoco::Mesh::downcast(mesh); }
+void mjrf_destroyMesh(mjrfMesh* mesh) {
+  MJRF_CALL(mesh, destroyMesh);
+}
 
 mjrfScene* mjrf_createScene(mjrfContext* ctx, const mjrfSceneParams* params) {
-  return new mujoco::SceneView(
-      mujoco::FilamentContext::downcast(ctx)->GetObjectManager(),
-      mujoco::FilamentContext::downcast(ctx)->GetMaterialManager(), *params);
+  return MJRF_CALL(ctx, createScene, params);
 }
 
 void mjrf_destroyScene(mjrfScene* scene) {
-  delete mujoco::SceneView::downcast(scene);
+  MJRF_CALL(scene, destroyScene);
 }
 
 mjrfLight* mjrf_createLight(mjrfContext* ctx, const mjrfLightParams* params) {
-  return new mujoco::Light(mujoco::FilamentContext::downcast(ctx)->GetEngine(),
-                           *params);
+  return MJRF_CALL(ctx, createLight, params);
 }
 
 void mjrf_destroyLight(mjrfLight* light) {
-  delete mujoco::Light::downcast(light);
+  MJRF_CALL(light, destroyLight);
 }
 
 mjrfRenderable* mjrf_createRenderable(mjrfContext* ctx,
                                       const mjrfRenderableParams* params) {
-  return new mujoco::Renderable(
-      mujoco::FilamentContext::downcast(ctx)->GetEngine(), *params,
-      mujoco::FilamentContext::downcast(ctx)->GetMaterialManager());
+  return MJRF_CALL(ctx, createRenderable, params);
 }
 
 void mjrf_destroyRenderable(mjrfRenderable* renderable) {
-  delete mujoco::Renderable::downcast(renderable);
+  MJRF_CALL(renderable, destroyRenderable);
 }
 
 mjrfRenderTarget* mjrf_createRenderTarget(
     mjrfContext* ctx, const mjrfRenderTargetConfig* config) {
-  return new mujoco::RenderTarget(
-      mujoco::FilamentContext::downcast(ctx)->GetEngine(), *config);
+  return MJRF_CALL(ctx, createRenderTarget, config);
 }
 
 void mjrf_destroyRenderTarget(mjrfRenderTarget* render_target) {
-  delete mujoco::RenderTarget::downcast(render_target);
+  MJRF_CALL(render_target, destroyRenderTarget);
 }
 
 void mjrf_uploadTexture(mjrfTexture* texture, const mjrfTextureData* data) {
-  mujoco::Texture::downcast(texture)->Upload(*data);
+  MJRF_CALL(texture, uploadTexture, data);
 }
 
 void mjrf_uploadMesh(mjrfMesh* mesh, const mjrfMeshData* data) {
-  mujoco::Mesh::downcast(mesh)->Upload(*data);
+  MJRF_CALL(mesh, uploadMesh, data);
 }
 
 int mjrf_getTextureWidth(const mjrfTexture* texture) {
-  return mujoco::Texture::downcast(texture)->GetWidth();
+  return MJRF_CALL(texture, getTextureWidth);
 }
 
 int mjrf_getTextureHeight(const mjrfTexture* texture) {
-  return mujoco::Texture::downcast(texture)->GetHeight();
+  return MJRF_CALL(texture, getTextureHeight);
 }
 
 int mjrf_getTextureSamplerType(const mjrfTexture* texture) {
-  return mujoco::Texture::downcast(texture)->GetSamplerType();
+  return MJRF_CALL(texture, getTextureSamplerType);
 }
 
 void mjrf_setLightActive(mjrfLight* light, mjtBool active) {
-  if (active) {
-    mujoco::Light::downcast(light)->Enable();
-  } else {
-    mujoco::Light::downcast(light)->Disable();
-  }
+  MJRF_CALL(light, setLightActive, active);
 }
 
 void mjrf_setLightCastShadow(mjrfLight* light, mjtBool enabled) {
-  mujoco::Light::downcast(light)->SetShadowsEnabled(enabled);
+  MJRF_CALL(light, setLightCastShadow, enabled);
 }
 
 void mjrf_setLightColor(mjrfLight* light, const float color[3]) {
-  mujoco::Light::downcast(light)->SetColor({color[0], color[1], color[2]});
+  MJRF_CALL(light, setLightColor, color);
 }
 
 void mjrf_setLightIntensity(mjrfLight* light, float intensity) {
-  mujoco::Light::downcast(light)->SetIntensity(intensity);
+  MJRF_CALL(light, setLightIntensity, intensity);
 }
 
 void mjrf_setLightRange(mjrfLight* light, float range) {
-  mujoco::Light::downcast(light)->SetRange(range);
+  MJRF_CALL(light, setLightRange, range);
 }
 
 void mjrf_setLightCutoff(mjrfLight* light, float cutoff) {
-  mujoco::Light::downcast(light)->SetCutoffAngle(cutoff);
+  MJRF_CALL(light, setLightCutoff, cutoff);
 }
 
 void mjrf_setLightSoftness(mjrfLight* light, float softness) {
-  mujoco::Light::downcast(light)->SetSoftness(softness);
+  MJRF_CALL(light, setLightSoftness, softness);
 }
 
 void mjrf_setLightBulbRadius(mjrfLight* light, float radius) {
-  mujoco::Light::downcast(light)->SetBulbRadius(radius);
+  MJRF_CALL(light, setLightBulbRadius, radius);
 }
 
 void mjrf_setLightShadowMapSize(mjrfLight* light, int map_size) {
-  mujoco::Light::downcast(light)->SetShadowMapSize(map_size);
+  MJRF_CALL(light, setLightShadowMapSize, map_size);
 }
 
 void mjrf_setLightPose(mjrfLight* light, const float position[3],
-                            const float direction[3]) {
-  mujoco::Light::downcast(light)->SetTransform(
-      {position[0], position[1], position[2]},
-      {direction[0], direction[1], direction[2]});
+                       const float direction[3]) {
+  MJRF_CALL(light, setLightPose, position, direction);
 }
 
 int mjrf_getLightType(const mjrfLight* light) {
-  return mujoco::Light::downcast(light)->GetType();
+  return MJRF_CALL(light, getLightType);
 }
 
 void mjrf_setRenderableMesh(mjrfRenderable* renderable, const mjrfMesh* mesh,
                             int elem_offset, int elem_count) {
-  mujoco::Renderable::downcast(renderable)
-      ->SetMesh(mujoco::Mesh::downcast(mesh), elem_offset, elem_count);
+  MJRF_CALL(renderable, setRenderableMesh, mesh, elem_offset, elem_count);
 }
 
 void mjrf_setRenderableGeomMesh(mjrfRenderable* renderable, int type,
                                 int nstack, int nslice, int nquad) {
-  mujoco::Renderable::downcast(renderable)
-      ->SetGeomMesh(static_cast<mjtGeom>(type), nstack, nslice, nquad);
+  MJRF_CALL(renderable, setRenderableGeomMesh, type, nstack, nslice, nquad);
 }
 
 void mjrf_setRenderableMaterial(mjrfRenderable* renderable,
                                 const mjrfMaterial* material) {
-  mujoco::Renderable::downcast(renderable)->UpdateMaterial(*material);
+  MJRF_CALL(renderable, setRenderableMaterial, material);
 }
 
 void mjrf_getRenderableMaterial(mjrfRenderable* renderable,
                                 mjrfMaterial* material) {
-  *material = mujoco::Renderable::downcast(renderable)->GetMaterial();
+  MJRF_CALL(renderable, getRenderableMaterial, material);
 }
 
 void mjrf_setRenderablePose(mjrfRenderable* renderable,
                             const float position[3],
                             const float rotation[9]) {
-  const filament::math::float3 fposition{position[0], position[1], position[2]};
-  const filament::math::mat3f frotation{rotation[0], rotation[3], rotation[6],
-                                        rotation[1], rotation[4], rotation[7],
-                                        rotation[2], rotation[5], rotation[8]};
-  mujoco::Renderable::downcast(renderable)->SetTransform(fposition, frotation);
+  MJRF_CALL(renderable, setRenderablePose, position, rotation);
 }
 
 void mjrf_setRenderableSize(mjrfRenderable* renderable, const float size[3]) {
-  const filament::math::float3 fsize{size[0], size[1], size[2]};
-  mujoco::Renderable::downcast(renderable)->SetSize(fsize);
+  MJRF_CALL(renderable, setRenderableSize, size);
 }
 
 void mjrf_setRenderableCastShadow(mjrfRenderable* renderable, mjtBool enabled) {
-  mujoco::Renderable::downcast(renderable)->SetCastShadows(enabled);
+  MJRF_CALL(renderable, setRenderableCastShadow, enabled);
 }
 
 void mjrf_addSceneLight(mjrfScene* scene, mjrfLight* light) {
-  mujoco::SceneView::downcast(scene)->AddToScene(
-      mujoco::Light::downcast(light));
+  MJRF_CALL(scene, addSceneLight, light);
 }
 
 void mjrf_removeSceneLight(mjrfScene* scene, mjrfLight* light) {
-  mujoco::SceneView::downcast(scene)->RemoveFromScene(
-      mujoco::Light::downcast(light));
+  MJRF_CALL(scene, removeSceneLight, light);
 }
 
 void mjrf_addSceneRenderable(mjrfScene* scene, mjrfRenderable* renderable) {
-  mujoco::SceneView::downcast(scene)->AddToScene(
-      mujoco::Renderable::downcast(renderable));
+  MJRF_CALL(scene, addSceneRenderable, renderable);
 }
 
 void mjrf_removeSceneRenderable(mjrfScene* scene,
-                                    mjrfRenderable* renderable) {
-  mujoco::SceneView::downcast(scene)->RemoveFromScene(
-      mujoco::Renderable::downcast(renderable));
+                                mjrfRenderable* renderable) {
+  MJRF_CALL(scene, removeSceneRenderable, renderable);
 }
 
 void mjrf_setSceneSkybox(mjrfScene* scene, const mjrfTexture* texture) {
-  mujoco::SceneView::downcast(scene)->SetSkybox(
-      mujoco::Texture::downcast(texture));
+  MJRF_CALL(scene, setSceneSkybox, texture);
 }
 
 void mjrf_configureSceneFromModel(mjrfScene* scene, const mjModel* model) {
-  mujoco::SceneView::downcast(scene)->Configure(model);
+  MJRF_CALL(scene, configureSceneFromModel, model);
 }
 
 void mjrf_setSceneMsaa(mjrfScene* scene, int samples) {
-  mujoco::SceneView::downcast(scene)->SetMsaa(samples);
+  MJRF_CALL(scene, setSceneMsaa, samples);
 }
 
 void mjrf_resizeRenderTarget(mjrfRenderTarget* render_target, int width,
                              int height) {
-  mujoco::RenderTarget::downcast(render_target)->Prepare(width, height);
+  MJRF_CALL(render_target, resizeRenderTarget, width, height);
 }
 
 mjrfFrameHandle mjrf_render(mjrfContext* ctx, const mjrfRenderRequest* req,
                             int nreq, const mjrfReadRequest* read_req,
                             int nread_req) {
-  return mujoco::FilamentContext::downcast(ctx)->Render(
-      {req, static_cast<size_t>(nreq)},
-      {read_req, static_cast<size_t>(nread_req)});
+  return MJRF_CALL(ctx, render, req, nreq, read_req, nread_req);
 }
 
 void mjrf_waitForFrame(mjrfContext* ctx, mjrfFrameHandle frame) {
-  mujoco::FilamentContext::downcast(ctx)->WaitForFrame(frame);
+  MJRF_CALL(ctx, waitForFrame, frame);
 }
 
 void mjrf_flush(mjrfContext* ctx) {
-  mujoco::FilamentContext::downcast(ctx)->Flush();
+  MJRF_CALL(ctx, flush);
 }
 
 void mjrf_setClearColor(mjrfContext* ctx, const float color[3]) {
-  mujoco::FilamentContext::downcast(ctx)->SetClearColor(
-      {color[0], color[1], color[2], 1.0f});
+  MJRF_CALL(ctx, setClearColor, color);
 }
 
 void mjrf_getFrameStats(mjrfContext* ctx, mjrfFrameHandle frame,
                         mjrfFrameStats* stats_out) {
-  mujoco::FilamentContext::downcast(ctx)->GetFrameStats(frame, stats_out);
+  MJRF_CALL(ctx, getFrameStats, frame, stats_out);
 }
 
 void mjrf_modelRenderOpts(mjrfRenderOpts* opts, const mjModel* model) {
@@ -618,7 +629,7 @@ void mjrf_modelRenderOpts(mjrfRenderOpts* opts, const mjModel* model) {
   // to match the classic renderer or not.
   auto& headlight = model->vis.headlight;
 
-  float headlight_base_intensity = 100'000.f;
+  float headlight_base_intensity = 150'000.f;
   read(headlight_base_intensity, "filament.fallback.head_light_intensity");
   const float headlight_strength =
       (headlight.diffuse[0] + headlight.diffuse[1] + headlight.diffuse[2]) /

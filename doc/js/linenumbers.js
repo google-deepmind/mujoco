@@ -40,6 +40,7 @@ const SRCS = [
   'render/classic/render_gl2.c',
   'render/classic/render_gl3.c',
   'render/classic/render_util.c',
+  'render/filament/core/vtable.cc',
   'render/filament/mjrfilament.cc',
   'render/noop/render_noop.c',
   'ui/ui_main.c',

@@ -492,6 +492,26 @@ Types of flex self-collisions midphase.
 .. mujoco-include:: mjtFlexSelf
 
 
+.. _mjtFricMix:
+
+mjtFricMix
+~~~~~~~~~~
+
+Friction mixing rules for equal-priority contact pairs. Used in ``m->opt.fricmix``.
+
+.. mujoco-include:: mjtFricMix
+
+
+.. _mjtSolMix:
+
+mjtSolMix
+~~~~~~~~~
+
+Solver parameter mixing rules for equal-priority contact pairs. Used in ``m->opt.solmix``.
+
+.. mujoco-include:: mjtSolMix
+
+
 .. _mjtSDFType:
 
 mjtSDFType
@@ -2822,3 +2842,48 @@ the fields is as follows:
 
 ``face_globalid[3*numface]``
    For each face of the convex hull, this contains the indices of the three vertices in the full mesh
+
+.. _tyNotesEqData:
+
+Equality data
+^^^^^^^^^^^^^
+
+Each equality constraint has :ref:`mjNEQDATA<glNumericSizes>` real-valued parameters in ``mjModel.eq_data`` (and in
+``mjsEquality.data`` before compilation). Their meaning depends on the constraint type ``eq_type`` and, for connect and
+weld constraints, on whether they are defined between bodies or sites (``eq_objtype``). Entries not listed below are
+unused.
+
+``mjEQ_CONNECT``:
+  ``data[0-2]``: Anchor point in the frame of body1 (:ref:`anchor<equality-connect-anchor>`).
+
+  ``data[3-5]``: The same point in the frame of body2, computed by :ref:`mj_setConst`.
+
+  Connect constraints between sites use no data.
+
+``mjEQ_WELD``:
+  ``data[0-2]``: Weld point in the frame of body2 (:ref:`anchor<equality-weld-anchor>`).
+
+  ``data[3-5]``: Position of the weld point in the frame of body1 (position part of
+  :ref:`relpose<equality-weld-relpose>`).
+
+  ``data[6-9]``: Orientation of body2 relative to body1 (quaternion part of :ref:`relpose<equality-weld-relpose>`).
+
+  ``data[10]``: :ref:`torquescale<equality-weld-torquescale>`.
+
+  ``data[11]``: Nonzero if :ref:`mj_setConst` computes ``data[3-9]`` from the configuration ``qpos0``. The compiler sets
+  it for welds between bodies without a specified :at:`relpose`. To set the relative pose of such a weld directly,
+  zero ``data[11]`` first, otherwise :ref:`mj_setConst` overwrites it.
+
+  Weld constraints between sites use only ``data[10]``.
+
+``mjEQ_JOINT``, ``mjEQ_TENDON``:
+  ``data[0-4]``: Coefficients :math:`a_0 \ldots a_4` of the quartic polynomial coupling the two coordinates
+  (:ref:`polycoef<equality-joint-polycoef>`). The reference values :math:`y_0, x_0` are taken from ``qpos0`` for
+  joints and ``tendon_length0`` for tendons. If there is no second object, only :math:`a_0` is used.
+
+``mjEQ_FLEX``:
+  No data.
+
+``mjEQ_FLEXSTRAIN``:
+  ``data[0-2]``: Grid index of the constrained cell (:ref:`cell<equality-flexstrain-cell>`). For shell flexes,
+  ``data[0]`` is the index of the constrained face and ``data[1-2]`` are -1.

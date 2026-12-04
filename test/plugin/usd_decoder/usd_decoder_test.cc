@@ -27,6 +27,9 @@
 #include <mujoco/mujoco.h>
 #include "test/fixture.h"
 #include <pxr/base/arch/fileSystem.h>
+#include <pxr/base/gf/camera.h>
+#include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/range2d.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
@@ -36,6 +39,8 @@
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/relationship.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usd/timeCode.h>
+#include <pxr/usd/usdGeom/camera.h>
 
 namespace mujoco {
 namespace {
@@ -1404,6 +1409,273 @@ def MjcKeyframe "rollout" {
   EXPECT_MJTNUM_EQ(model->key_qpos[rollout1_id], 3.0);
   EXPECT_MJTNUM_EQ(model->key_qvel[rollout1_id], 5.0);
   EXPECT_MJTNUM_EQ(model->key_ctrl[rollout1_id], 0.75);
+}
+
+class UsdCameraTest : public MujocoTest {
+ public:
+  static void SetUpTestSuite() {
+#ifdef USD_DECODER_PLUGIN_PATH
+    mj_loadPluginLibrary(USD_DECODER_PLUGIN_PATH);
+#endif
+  }
+
+ protected:
+  void SetUp() override {
+    directory_ = pxr::ArchMakeTmpSubdir(
+        std::filesystem::temp_directory_path().string(), "usd_camera");
+    ASSERT_FALSE(directory_.empty());
+  }
+
+  void TearDown() override {
+    if (!directory_.empty()) {
+      std::filesystem::remove_all(directory_);
+    }
+  }
+
+  // Parses a stage whose layer is `usda` and compiles it.
+  MjModelPtr Compile(const std::string& usda) {
+    stage_ = pxr::UsdStage::CreateInMemory();
+    EXPECT_TRUE(stage_->GetRootLayer()->ImportFromString(usda));
+    const std::string path = directory_ + "/camera.usda";
+    EXPECT_TRUE(stage_->GetRootLayer()->Export(path));
+    char error[1024] = {};
+    std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)> spec(
+        mj_parse(path.c_str(), nullptr, nullptr, error, sizeof(error)),
+        mj_deleteSpec);
+    if (!spec) {
+      ADD_FAILURE() << error;
+      return nullptr;
+    }
+    MjModelPtr model(mj_compile(spec.get(), nullptr));
+    EXPECT_NE(model, nullptr) << mjs_getError(spec.get());
+    return model;
+  }
+
+  std::string directory_;
+  pxr::UsdStageRefPtr stage_;
+};
+
+TEST_F(UsdCameraTest, PerspectiveCamerasKeepFieldOfViewAndPose) {
+  auto model = Compile(R"(#usda 1.0
+(metersPerUnit = 1)
+def Xform "body" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {
+    double3 xformOp:translate = (1, 2, 3)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    def Sphere "geom" (prepend apiSchemas = ["PhysicsCollisionAPI"]) {
+        double radius = 0.1
+    }
+    def Camera "camera" {
+        float focalLength = 18
+        float horizontalAperture = 20
+        float verticalAperture = 15
+        double3 xformOp:translate = (0, 0, 1)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+def Camera "world_camera" {
+    float focalLength = 50
+    float horizontalAperture = 36
+    float verticalAperture = 24
+}
+)");
+  ASSERT_NE(model, nullptr);
+  ASSERT_EQ(model->ncam, 2);
+
+  const int body = mj_name2id(model.get(), mjOBJ_BODY, "/body");
+  const int camera = mj_name2id(model.get(), mjOBJ_CAMERA, "/body/camera");
+  ASSERT_GE(camera, 0);
+  EXPECT_EQ(model->cam_bodyid[camera], body);
+  EXPECT_NEAR(model->cam_pos[3 * camera + 2], 1, 1e-6);
+  EXPECT_EQ(model->cam_projection[camera], mjPROJ_PERSPECTIVE);
+  EXPECT_NEAR(model->cam_fovy[camera], 2 * std::atan(7.5 / 18) * 180 / mjPI,
+              1e-4);
+  EXPECT_EQ(model->cam_sensorsize[2 * camera + 1], 0);
+  EXPECT_EQ(model->cam_distortion[mjNDISTCOEF * camera], 0);
+
+  const int world_camera =
+      mj_name2id(model.get(), mjOBJ_CAMERA, "/world_camera");
+  ASSERT_GE(world_camera, 0);
+  EXPECT_EQ(model->cam_bodyid[world_camera], 0);
+  EXPECT_NEAR(model->cam_fovy[world_camera],
+              2 * std::atan(12.0 / 50) * 180 / mjPI, 1e-4);
+}
+
+// A resolution or an aperture offset makes the camera use MuJoCo's intrinsics,
+// whose frustum must match the frustum of the USD camera.
+TEST_F(UsdCameraTest, ResolutionAndApertureOffsetUseIntrinsics) {
+  auto model = Compile(R"(#usda 1.0
+(metersPerUnit = 1)
+def Camera "camera" (prepend apiSchemas = ["MjcCameraAPI"]) {
+    float focalLength = 20
+    float horizontalAperture = 20.955
+    float verticalAperture = 15.716
+    float horizontalApertureOffset = 1
+    float verticalApertureOffset = -0.5
+    uniform int2 mjc:resolution = (640, 480)
+}
+)");
+  ASSERT_NE(model, nullptr);
+  ASSERT_EQ(model->ncam, 1);
+  EXPECT_EQ(model->cam_resolution[0], 640);
+  EXPECT_EQ(model->cam_resolution[1], 480);
+  EXPECT_NEAR(model->cam_sensorsize[0], 2.0955, 1e-6);
+  EXPECT_NEAR(model->cam_sensorsize[1], 1.5716, 1e-6);
+  EXPECT_NEAR(model->cam_intrinsic[0], 2.0, 1e-6);
+  EXPECT_NEAR(model->cam_intrinsic[1], 2.0, 1e-6);
+  EXPECT_NEAR(model->cam_intrinsic[2], 0.1, 1e-6);
+  EXPECT_NEAR(model->cam_intrinsic[3], 0.05, 1e-6);
+
+  // The window of the USD frustum is at unit distance from the camera.
+  const pxr::GfRange2d window =
+      pxr::UsdGeomCamera::Get(stage_, pxr::SdfPath("/camera"))
+          .GetCamera(pxr::UsdTimeCode::Default())
+          .GetFrustum()
+          .GetWindow();
+  mjvCamera camera;
+  mjv_defaultCamera(&camera);
+  camera.type = mjCAMERA_FIXED;
+  camera.fixedcamid = 0;
+  float zver[2], zhor[2], zclip[2];
+  mjv_cameraFrustum(zver, zhor, zclip, model.get(), &camera);
+  EXPECT_NEAR(-zhor[0] / zclip[0], window.GetMin()[0], 1e-5);
+  EXPECT_NEAR(zhor[1] / zclip[0], window.GetMax()[0], 1e-5);
+  EXPECT_NEAR(-zver[1] / zclip[0], window.GetMin()[1], 1e-5);
+  EXPECT_NEAR(zver[0] / zclip[0], window.GetMax()[1], 1e-5);
+}
+
+TEST_F(UsdCameraTest, MjcCameraAPIAttributes) {
+  auto model = Compile(R"(#usda 1.0
+(metersPerUnit = 1)
+def Xform "target" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {
+    def Sphere "geom" (prepend apiSchemas = ["PhysicsCollisionAPI"]) {
+        double radius = 0.1
+    }
+}
+def Camera "camera" (prepend apiSchemas = ["MjcCameraAPI"]) {
+    float focalLength = 10
+    float horizontalAperture = 20
+    float verticalAperture = 20
+    uniform token[] mjc:output = ["depth", "segmentation"]
+    uniform token mjc:mode = "targetbody"
+    rel mjc:target = </target>
+    uniform double mjc:ipd = 0.1
+    uniform token mjc:projection = "fisheye"
+    uniform float[] mjc:distortion = [0.1, -0.02, 0.003, -0.0004]
+}
+)");
+  ASSERT_NE(model, nullptr);
+  ASSERT_EQ(model->ncam, 1);
+  EXPECT_EQ(model->cam_output[0], mjCAMOUT_DEPTH | mjCAMOUT_SEG);
+  EXPECT_EQ(model->cam_mode[0], mjCAMLIGHT_TARGETBODY);
+  EXPECT_EQ(model->cam_targetbodyid[0],
+            mj_name2id(model.get(), mjOBJ_BODY, "/target"));
+  EXPECT_NEAR(model->cam_ipd[0], 0.1, 1e-6);
+  EXPECT_EQ(model->cam_projection[0], mjPROJ_FISHEYE);
+  const float expected[mjNDISTCOEF] = {0.1, -0.02, 0.003, -0.0004};
+  for (int i = 0; i < mjNDISTCOEF; ++i) {
+    EXPECT_FLOAT_EQ(model->cam_distortion[i], expected[i]);
+  }
+  // Without a resolution or an aperture offset, the field of view is kept.
+  EXPECT_NEAR(model->cam_fovy[0], 90, 1e-4);
+  EXPECT_EQ(model->cam_sensorsize[1], 0);
+}
+
+TEST_F(UsdCameraTest, OrthographicCamera) {
+  auto model = Compile(R"(#usda 1.0
+(metersPerUnit = 1)
+def Camera "camera" {
+    token projection = "orthographic"
+    float horizontalAperture = 40
+    float verticalAperture = 30
+}
+)");
+  ASSERT_NE(model, nullptr);
+  ASSERT_EQ(model->ncam, 1);
+  EXPECT_EQ(model->cam_projection[0], mjPROJ_ORTHOGRAPHIC);
+  EXPECT_NEAR(model->cam_fovy[0], 3.0, 1e-6);
+}
+
+TEST_F(UsdCameraTest, TooManyDistortionCoefficientsWarns) {
+  mock_warning_handler.ExpectWarnings("mjc:distortion values");
+  auto model = Compile(R"(#usda 1.0
+(metersPerUnit = 1)
+def Camera "camera" (prepend apiSchemas = ["MjcCameraAPI"]) {
+    uniform token mjc:projection = "fisheye"
+    uniform float[] mjc:distortion = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+}
+)");
+  ASSERT_NE(model, nullptr);
+  for (int i = 0; i < mjNDISTCOEF; ++i) {
+    EXPECT_EQ(model->cam_distortion[i], i + 1);
+  }
+}
+
+// Attributes without a default value (e.g. blocked with None) are ignored, so
+// the camera keeps its MuJoCo defaults and emits no warnings.
+TEST_F(UsdCameraTest, BlockedAttributesAreIgnored) {
+  auto model = Compile(R"(#usda 1.0
+(metersPerUnit = 1)
+def Camera "camera" (prepend apiSchemas = ["MjcCameraAPI"]) {
+    float focalLength = 10
+    float horizontalAperture = 20
+    float verticalAperture = 20
+    uniform int2 mjc:resolution = None
+    uniform token[] mjc:output = None
+    uniform token mjc:mode = None
+    uniform double mjc:ipd = None
+    uniform token mjc:projection = None
+    uniform float[] mjc:distortion = None
+}
+)");
+  ASSERT_NE(model, nullptr);
+  ASSERT_EQ(model->ncam, 1);
+  EXPECT_EQ(model->cam_resolution[0], 1);
+  EXPECT_EQ(model->cam_resolution[1], 1);
+  EXPECT_EQ(model->cam_output[0], mjCAMOUT_RGB);
+  EXPECT_EQ(model->cam_mode[0], mjCAMLIGHT_FIXED);
+  EXPECT_NEAR(model->cam_ipd[0], 0.068, 1e-6);
+  EXPECT_EQ(model->cam_projection[0], mjPROJ_PERSPECTIVE);
+  EXPECT_NEAR(model->cam_fovy[0], 90, 1e-4);
+  EXPECT_EQ(model->cam_sensorsize[1], 0);
+}
+
+TEST_F(UsdCameraTest, AutoProjectionDefersToUsdGeomCamera) {
+  auto model = Compile(R"(#usda 1.0
+(metersPerUnit = 1)
+def Camera "ortho_auto" (prepend apiSchemas = ["MjcCameraAPI"]) {
+    token projection = "orthographic"
+    float horizontalAperture = 40
+    float verticalAperture = 30
+    uniform token mjc:projection = "auto"
+}
+def Camera "ortho_unauthored" (prepend apiSchemas = ["MjcCameraAPI"]) {
+    token projection = "orthographic"
+    float horizontalAperture = 40
+    float verticalAperture = 30
+}
+)");
+  ASSERT_NE(model, nullptr);
+  ASSERT_EQ(model->ncam, 2);
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(model->cam_projection[i], mjPROJ_ORTHOGRAPHIC);
+    EXPECT_NEAR(model->cam_fovy[i], 3.0, 1e-6);
+  }
+}
+
+TEST_F(UsdCameraTest, NonFiniteProjectionWarns) {
+  mock_warning_handler.ExpectWarnings("non-finite focal length");
+  auto model = Compile(R"(#usda 1.0
+(metersPerUnit = 1)
+def Camera "camera" {
+    float focalLength = nan
+    float horizontalAperture = 20
+    float verticalAperture = 20
+}
+)");
+  ASSERT_NE(model, nullptr);
+  ASSERT_EQ(model->ncam, 1);
+  EXPECT_TRUE(std::isfinite(model->cam_fovy[0]));
+  EXPECT_EQ(model->cam_sensorsize[1], 0);
 }
 
 }  // namespace

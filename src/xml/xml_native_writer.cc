@@ -16,7 +16,9 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -33,7 +35,6 @@
 #include "engine/engine_io.h"
 #include "engine/engine_plugin.h"
 #include "engine/engine_support.h"
-#include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_model.h"
@@ -685,10 +686,12 @@ void mjXWriter::OneMesh(XMLElement* elem, const mjCMesh* mesh, mjCDef* def) {
     WriteAttrTxt(elem, "name", mesh->name);
     if (mesh->classname != "main") { WriteAttrTxt(elem, "class", mesh->classname); }
     WriteAttrTxt(elem, "vertex", Numbers(vert));
-    if (mesh->ntexcoord() == mesh->nvert() && mesh->FaceTexcoord() == mesh->Face()) {
-      WriteAttrTxt(elem, "texcoord", Numbers(mesh->Texcoord()));
-    }
+    if (!mesh->Texcoord().empty()) { WriteAttrTxt(elem, "texcoord", Numbers(mesh->Texcoord())); }
     WriteAttrTxt(elem, "face", Numbers(mesh->Face()));
+    if (!mesh->FaceTexcoord().empty() &&
+        (mesh->ntexcoord() != mesh->nvert() || mesh->FaceTexcoord() != mesh->Face())) {
+      WriteAttrTxt(elem, "facetexcoord", Numbers(mesh->FaceTexcoord()));
+    }
   }
 
   // regular
@@ -722,6 +725,12 @@ void mjXWriter::OneMesh(XMLElement* elem, const mjCMesh* mesh, mjCDef* def) {
     if (!mesh->UserFace().empty()) {
       text = Numbers(mesh->UserFace());
       WriteAttrTxt(elem, "face", text);
+    }
+
+    // write face texcoord data
+    if (!mesh->UserFaceTexcoord().empty()) {
+      text = Numbers(mesh->UserFaceTexcoord());
+      WriteAttrTxt(elem, "facetexcoord", text);
     }
   }
 
@@ -1077,7 +1086,11 @@ void mjXWriter::OneGeom(XMLElement* elem, const mjCGeom* geom, mjCDef* def, stri
     if (mjGEOMINFO[geom->type]) {
       WriteAttr(elem, "size", mjGEOMINFO[geom->type], geom->size, def->Geom().size);
     }
-    if (mjuu_defined(geom->mass)) { mass = geom->GetVolume() * def->Geom().density; }
+    // the mass which the geom takes from its class if none is written
+    if (mjuu_defined(geom->mass)) {
+      mass = mjuu_defined(def->Geom().mass) ? def->Geom().mass
+                                            : geom->GetVolume() * def->Geom().density;
+    }
 
     // pose: undo the mesh transformation, then the frame
     double pos[3], quat[4];
@@ -1113,7 +1126,17 @@ void mjXWriter::OneGeom(XMLElement* elem, const mjCGeom* geom, mjCDef* def, stri
   if (geom->type != mjGEOM_MESH) {
     WriteAttrKey(elem, "shellinertia", bool_map, 2, geom->typeinertia, def->Geom().typeinertia);
   }
-  if (mjuu_defined(geom->mass)) {
+  if (writingdefaults) {
+    // a class is not compiled: write the mass and density which it gives
+    if (mjuu_defined(geom->mass)) {
+      WriteAttr(elem,
+                "mass",
+                1,
+                &geom->mass,
+                mjuu_defined(def->Geom().mass) ? &def->Geom().mass : nullptr);
+    }
+    WriteAttr(elem, "density", 1, &geom->density, &def->Geom().density);
+  } else if (mjuu_defined(geom->mass)) {
     WriteAttr(elem, "mass", 1, &geom->mass_, &mass);
   } else {
     WriteAttr(elem, "density", 1, &geom->density, &def->Geom().density);
@@ -2457,8 +2480,15 @@ void mjXWriter::Asset(XMLElement* root) {
       const std::vector<float>& userdata =
           authored_ ? phfield->spec_userdata_ : phfield->get_userdata();
       if (!userdata.empty()) {
+        if (nrow <= 0 || ncol <= 0 || (int64_t)nrow * (int64_t)ncol > INT_MAX) {
+          throw mjXError(0, "invalid hfield dimensions in XML write");
+        }
+        size_t npix = (size_t)nrow * (size_t)ncol;
+        if (userdata.size() != npix) {
+          throw mjXError(0, "elevation data length must match nrow*ncol");
+        }
         // copy in reverse row order, so XML string is top-to-bottom
-        std::vector<float> flipped(nrow * ncol);
+        std::vector<float> flipped(npix);
         for (int i = 0; i < nrow; i++) {
           int flip = nrow - 1 - i;
           for (int j = 0; j < ncol; j++) { flipped[i * ncol + j] = userdata[flip * ncol + j]; }
@@ -2881,9 +2911,14 @@ void mjXWriter::Tendon(XMLElement* root) {
 
         case mjWRAP_SPHERE:
         case mjWRAP_CYLINDER:
+        case mjWRAP_SPOOL:
           wrapelem = InsertEnd(elem, "geom");
           WriteAttrTxt(wrapelem, "geom", authored_ ? wrap->name : wrap->obj->name);
           if (!wrap->sidesite.empty()) { WriteAttrTxt(wrapelem, "sidesite", wrap->sidesite); }
+          // turns exactly: rounding a large value can change the path by a turn
+          if (mjuu_defined(wrap->spec.turns)) {
+            WriteAttrTxt(wrapelem, "turns", mujoco::ShortestNumber(wrap->spec.turns));
+          }
           break;
 
         case mjWRAP_PULLEY:
@@ -2929,11 +2964,9 @@ void mjXWriter::Sensor(XMLElement* root) {
 
   // write all sensors
   for (int i = 0; i < num; i++) {
-    XMLElement*      elem          = 0;
-    mjCSensor*       base          = model->Sensors()[i];
-    const mjsSensor* sensor        = Values<mjsSensor>(base);
-    string           instance_name = "";
-    string           plugin_name   = "";
+    XMLElement*      elem   = 0;
+    mjCSensor*       base   = model->Sensors()[i];
+    const mjsSensor* sensor = Values<mjsSensor>(base);
 
     // write sensor type and type-specific attributes
     switch (sensor->type) {
@@ -3165,20 +3198,22 @@ void mjXWriter::Sensor(XMLElement* root) {
         if (sensor->intprm[0]) { WriteAttrTxt(elem, "enclosed", "true"); }
         break;
       case mjSENS_GEOMDIST:
-        elem = InsertEnd(section, "distance");
-        WriteAttrTxt(elem, sensor->objtype == mjOBJ_BODY ? "body1" : "geom1", base->get_objname());
-        WriteAttrTxt(elem, sensor->reftype == mjOBJ_BODY ? "body2" : "geom2", base->get_refname());
-        break;
       case mjSENS_GEOMNORMAL:
-        elem = InsertEnd(section, "normal");
-        WriteAttrTxt(elem, sensor->objtype == mjOBJ_BODY ? "body1" : "geom1", base->get_objname());
-        WriteAttrTxt(elem, sensor->reftype == mjOBJ_BODY ? "body2" : "geom2", base->get_refname());
+      case mjSENS_GEOMFROMTO: {
+        const char* tag   = sensor->type == mjSENS_GEOMDIST
+                                ? "distance"
+                                : (sensor->type == mjSENS_GEOMNORMAL ? "normal" : "fromto");
+        const char* attr1 = sensor->objtype == mjOBJ_BODY
+                                ? "body1"
+                                : (sensor->objtype == mjOBJ_SITE ? "site1" : "geom1");
+        const char* attr2 = sensor->reftype == mjOBJ_BODY
+                                ? "body2"
+                                : (sensor->reftype == mjOBJ_SITE ? "site2" : "geom2");
+        elem              = InsertEnd(section, tag);
+        WriteAttrTxt(elem, attr1, base->get_objname());
+        WriteAttrTxt(elem, attr2, base->get_refname());
         break;
-      case mjSENS_GEOMFROMTO:
-        elem = InsertEnd(section, "fromto");
-        WriteAttrTxt(elem, sensor->objtype == mjOBJ_BODY ? "body1" : "geom1", base->get_objname());
-        WriteAttrTxt(elem, sensor->reftype == mjOBJ_BODY ? "body2" : "geom2", base->get_refname());
-        break;
+      }
       case mjSENS_CONTACT: {
         elem = InsertEnd(section, "contact");
         if (sensor->objtype == mjOBJ_BODY) {

@@ -911,7 +911,6 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(solreffriction);
   X(solimp);
   X(surfacevel);
-  X(H);
   X(geom);
   X(flex);
   X(elem);
@@ -957,7 +956,6 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(mjtNum, adhesion);
   XN(mjtNum, surfacevel);
   X(mjtNum, mu);
-  XN(mjtNum, H);
   X(int, dim);
   X(int, geom1);
   X(int, geom2);
@@ -986,9 +984,9 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   mjData.def("__copy__",
              [](const MjDataWrapper& other) { return MjDataWrapper(other); });
   mjData.def("__deepcopy__", [](const MjDataWrapper& other, py::dict memo) {
-    // Use copy.deepcopy(model) to make a model that Python is aware of.
-    py::object new_model_py =
-        py::cast(other.model()).attr("__deepcopy__")(memo);
+    // Preserve shared models in the object graph using deepcopy's memo.
+    py::object new_model_py = py::module_::import("copy").attr("deepcopy")(
+        py::cast(other.model()), memo);
     return MjDataWrapper(other, new_model_py.cast<MjModelWrapper*>());
   });
   mjData.def_property_readonly_static("_all_fields", [](py::object) {
@@ -1309,12 +1307,14 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(frustum_near);
   X(frustum_far);
   X(orthographic);
+  X(projection);
 #undef X
 
 #define X(var) DefinePyArray(mjvGLCamera, #var, &MjvGLCameraWrapper::var)
   X(pos);
   X(forward);
   X(up);
+  X(distortion);
 #undef X
 
   // ==================== MJVGEOM ==============================================
@@ -1432,6 +1432,7 @@ This is useful for example when the MJB is not available as a file on disk.)"));
   X(flexgroup);
   X(skingroup);
   X(flags);
+  X(offset);
 #undef X
 
   // ==================== MJVSCENE =============================================

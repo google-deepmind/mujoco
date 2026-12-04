@@ -165,6 +165,7 @@ enum geomtype : mjtGeom {
 enum projection : mjtProjection {
   perspective    = mjPROJ_PERSPECTIVE
   orthographic   = mjPROJ_ORTHOGRAPHIC
+  fisheye        = mjPROJ_FISHEYE
 }
 
 enum camlight : mjtCamLight {
@@ -217,6 +218,11 @@ enum solver : mjtSolver {
   PGS      = mjSOL_PGS
   CG       = mjSOL_CG
   Newton   = mjSOL_NEWTON
+}
+
+enum solmix : mjtSolMix {
+  average     = mjSOLMIX_AVERAGE
+  series      = mjSOLMIX_SERIES
 }
 
 enum equality : mjtEq {
@@ -458,6 +464,12 @@ enum flexself : mjtFlexSelf {
   auto     = mjFLEXSELF_AUTO
 }
 
+enum fricmix : mjtFricMix {
+  max       = mjFRICMIX_MAX
+  geometric = mjFRICMIX_GEOMETRIC
+  min       = mjFRICMIX_MIN
+}
+
 enum elastic2d {
   none      = 0
   bend      = 1
@@ -645,6 +657,8 @@ element option : mjOption {
   sdf_iterations     : int = 10
   sdf_initpoints     : int = 40
   actuatorgroupdisable : int[] (reading=custom)   # bits of disableactuator
+  fricmix            : enum<fricmix> = max
+  solmix             : enum<solmix> = average
   child flag ?
 }
 
@@ -902,6 +916,7 @@ element mesh : mjsMesh {
   normal             : float[] (nodefault, field=usernormal, dim=1)
   texcoord           : float[] (nodefault, field=usertexcoord, dim=1)
   face               : int[] (nodefault, field=userface)
+  facetexcoord       : int[] (nodefault, field=userfacetexcoord)
   refpos             : double[3] (nodefault, dim=1)
   refquat            : double[4] = {1, 0, 0, 0} (nodefault, dim=1)
   scale              : double[3] = {1, 1, 1} (dim=L)
@@ -1096,7 +1111,6 @@ element geom : mjsGeom {
   mass               : double (writing=custom, dim=M)  # mass/density: one is saved
   density            : double = 1000 (writing=custom, dim=custom)
   shellinertia       : bool (field=typeinertia, writing=custom)  # saved unless mesh
-  solmix             : double = 1 (dim=1)
   solref             : double[1..mjNREF] = {0.02, 1} (dim=solref)
   solimp             : double[1..mjNIMP] = {0.9, 0.95, 0.001, 0.5, 2} (dim="1, 1, L, 1, 1")
   margin             : double (dim=L)
@@ -1157,6 +1171,7 @@ element camera : mjsCamera {
   principal          : float[2] (field=principal_length, writing=custom, dim=L)
   principalpixel     : float[2] (field=principal_pixel, writing=custom, dim=1)
   sensorsize         : float[2] (field=sensor_size, writing=custom, dim=L)
+  distortion         : float[1..mjNDISTCOEF] (dim=1)  # lens distortion coefficients
   user               : double[] (field=userdata, dim=opaque)
   exclusive fovy sensorsize
 }
@@ -1248,7 +1263,6 @@ element flexcomp_contact : mjsFlex (xml=contact) {
   condim             : int = 3
   priority           : int
   friction           : double[1..3] = {1, 0.005, 0.0001} (dim="1, L, L")
-  solmix             : double = 1 (dim=1)
   solref             : double[1..mjNREF] = {0.02, 1} (dim=solref)
   solimp             : double[1..mjNIMP] = {0.9, 0.95, 0.001, 0.5, 2} (dim="1, 1, L, 1, 1")
   margin             : double (dim=L)
@@ -1374,6 +1388,7 @@ element spatial_site (xml=site) {
 element spatial_geom (xml=geom) {
   geom               : ref<geom> (required)
   sidesite           : ref<site>
+  turns              : double (dim=1)  # turns around a spool in qpos0, makes the geom a spool
 }
 
 # read via the mjs_wrapPulley constructor: attributes are arguments
@@ -2025,38 +2040,44 @@ element insidesite : mjsSensor (output=custom) {
 
 element distance : mjsSensor (output=L) {
   use sensor_base
-  exclusive geom1 body1
-  oneof geom1 body1
-  exclusive geom2 body2
-  oneof geom2 body2
+  exclusive geom1 body1 site1
+  oneof geom1 body1 site1
+  exclusive geom2 body2 site2
+  oneof geom2 body2 site2
   geom1              : ref<geom>
   geom2              : ref<geom>
   body1              : ref<body>
   body2              : ref<body>
+  site1              : ref<site>
+  site2              : ref<site>
 }
 
 element normal : mjsSensor (output=1) {
   use sensor_base
-  exclusive geom1 body1
-  oneof geom1 body1
-  exclusive geom2 body2
-  oneof geom2 body2
+  exclusive geom1 body1 site1
+  oneof geom1 body1 site1
+  exclusive geom2 body2 site2
+  oneof geom2 body2 site2
   geom1              : ref<geom>
   geom2              : ref<geom>
   body1              : ref<body>
   body2              : ref<body>
+  site1              : ref<site>
+  site2              : ref<site>
 }
 
 element fromto : mjsSensor (output=L) {
   use sensor_base
-  exclusive geom1 body1
-  oneof geom1 body1
-  exclusive geom2 body2
-  oneof geom2 body2
+  exclusive geom1 body1 site1
+  oneof geom1 body1 site1
+  exclusive geom2 body2 site2
+  oneof geom2 body2 site2
   geom1              : ref<geom>
   geom2              : ref<geom>
   body1              : ref<body>
   body2              : ref<body>
+  site1              : ref<site>
+  site2              : ref<site>
 }
 
 element sensor_contact : mjsSensor (xml=contact, output=custom) {

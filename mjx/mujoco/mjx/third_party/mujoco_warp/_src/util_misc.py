@@ -23,8 +23,10 @@ from mujoco.mjx.third_party.mujoco_warp._src import math
 from mujoco.mjx.third_party.mujoco_warp._src import types
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
+from mujoco.mjx.third_party.mujoco_warp._src.types import CtrlInput
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import ObjType
+from mujoco.mjx.third_party.mujoco_warp._src.types import TendonType
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import WrapType
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec10
@@ -223,6 +225,66 @@ def wrap_circle(end: wp.vec4, side: wp.vec2, radius: float) -> Tuple[float, wp.v
 
   # return curve length
   return length_circle(pnt0, pnt1, ind, radius), pnt0, pnt1
+
+
+@wp.func
+def _wrap_spool_circle(
+  # In:
+  end: wp.vec4,
+  wind: float,
+  radius: float,
+) -> Tuple[float, wp.vec2, wp.vec2]:
+  """2D winding wrap: the path starts at the first point, fixed to the circle, and winds around it.
+
+  Args:
+    end: Two 2D points.
+    wind: Predicted winding angle from the first point to the second around the origin; the
+          winding angle is the branch of the angle between the points that is nearest to it.
+    radius: Circle radius.
+
+  Returns:
+    Length of circular wrap or -1.0 if no wrap, pair of 2D wrap points.
+  """
+  end0 = wp.vec2(end[0], end[1])
+  end1 = wp.vec2(end[2], end[3])
+
+  sqlen0 = wp.dot(end0, end0)
+  sqlen1 = wp.dot(end1, end1)
+  sqrad = radius * radius
+
+  # first point at origin, second point inside circle, or circle too small: no wrap
+  if (sqlen0 < MJ_MINVAL) or (sqlen1 < sqrad) or (radius < MJ_MINVAL):
+    return -1.0, wp.vec2(MJ_MAXVAL), wp.vec2(MJ_MAXVAL)
+
+  # winding angle: the branch of the angle between the endpoints that is nearest to the prediction
+  winding = _winding_angle(end0, end1)
+  winding += 2.0 * wp.pi * wp.round((wind - winding) / (2.0 * wp.pi))
+
+  # lengths of the tangent segments; a first point inside the circle is treated as on the circle
+  sqrt0 = wp.sqrt(wp.max(0.0, sqlen0 - sqrad))
+  sqrt1 = wp.sqrt(sqlen1 - sqrad)
+
+  # wrap angle: winding angle minus the angles of the tangent segments; not positive: no wrap
+  angle = wp.abs(winding) - wp.atan2(sqrt0, radius) - wp.atan2(sqrt1, radius)
+  if angle <= 0.0:
+    return -1.0, wp.vec2(MJ_MAXVAL), wp.vec2(MJ_MAXVAL)
+
+  # tangent points in the orientation of the winding, or projection of a first point inside
+  sgn = wp.where(winding > 0.0, -1.0, 1.0)
+  if sqlen0 > sqrad:
+    pnt0 = wp.vec2(
+      (end[0] * sqrad + sgn * radius * end[1] * sqrt0) / sqlen0,
+      (end[1] * sqrad - sgn * radius * end[0] * sqrt0) / sqlen0,
+    )
+  else:
+    pnt0 = end0 * (radius / wp.sqrt(sqlen0))
+
+  pnt1 = wp.vec2(
+    (end[2] * sqrad - sgn * radius * end[3] * sqrt1) / sqlen1,
+    (end[3] * sqrad + sgn * radius * end[2] * sqrt1) / sqlen1,
+  )
+
+  return radius * angle, pnt0, pnt1
 
 
 @wp.func
@@ -473,6 +535,500 @@ def wrap(
     # correct wlen for height
     height = wp.abs(res1[2] - res0[2])
     wlen = wp.sqrt(wlen * wlen + height * height)
+
+  # map back to global frame: wpnt
+  wpnt0 = mat @ res0 + pos
+  wpnt1 = mat @ res1 + pos
+
+  return wlen, wpnt0, wpnt1
+
+
+# planar chain: element 0 is the start point, or a start circle that the path leaves with a given
+# orientation, elements 1..m are the circles, element m + 1 is the end point; the polyline passes
+# through the start point (or center), the sidesites projected onto their circles and the end point
+
+
+@wp.func
+def _chain_circle(end: wp.vec4, circle: wp.array[wp.vec3], m: int, i: int, r0: float) -> wp.vec3:
+  """Center and radius of chain element i, radius r0 for the start, 0 for the end point."""
+  if i == 0:
+    return wp.vec3(end[0], end[1], r0)
+  if i > m:
+    return wp.vec3(end[2], end[3], 0.0)
+  return circle[i - 1]
+
+
+@wp.func
+def _sweep(c: wp.vec2, a: wp.vec2, b: wp.vec2) -> float:
+  """Signed angle swept by the segment a -> b around c, in (-pi, pi]."""
+  return _winding_angle(a - c, b - c)
+
+
+@wp.func
+def _chain_winding(pre: wp.array[float], m: int, k: int, i: int, j: int) -> float:
+  """Winding angle of the polyline from element i to element j around the center of circle k."""
+  adr = (k - 1) * (m + 2)
+  return pre[adr + j] - pre[adr + i]
+
+
+@wp.func
+def _seg_dist2(p: wp.vec2, a: wp.vec2, b: wp.vec2) -> float:
+  """Squared distance from point p to segment a-b."""
+  ab = b - a
+  ap = p - a
+  dd = wp.dot(ab, ab)
+  t = float(0.0)
+  if dd > 0.0:
+    t = wp.clamp(wp.dot(ap, ab) / dd, 0.0, 1.0)
+  e = ap - t * ab
+  return wp.dot(e, e)
+
+
+@wp.func
+def _chain_tangent(
+  # In:
+  end: wp.vec4,
+  circle: wp.array[wp.vec3],
+  m: int,
+  i: int,
+  oi: int,
+  j: int,
+  oj: int,
+  r0: float,
+) -> Tuple[wp.vec4, wp.vec2]:
+  """Common tangent from element i to element j.
+
+  Args:
+    end: Endpoints.
+    circle: Circle centers and radii.
+    m: Number of circles.
+    i: Element where the tangent leaves.
+    oi: Orientation at i (1: counterclockwise, -1: clockwise, ignored for endpoints).
+    j: Element where the tangent arrives.
+    oj: Orientation at j.
+    r0: Radius of the start circle, 0 for a start point.
+
+  Returns:
+    Tangent points (ti, tj) and unit direction; overlapping circles on opposite sides are pinched at
+    a common point.
+  """
+  ci3 = _chain_circle(end, circle, m, i, r0)
+  cj3 = _chain_circle(end, circle, m, j, r0)
+  ci = wp.vec2(ci3[0], ci3[1])
+  cj = wp.vec2(cj3[0], cj3[1])
+  ri = ci3[2]
+  rj = cj3[2]
+  dif = cj - ci
+  dist = wp.sqrt(wp.dot(dif, dif))
+
+  # tangent line: dif . w = oi * ri - oj * rj, with w the right perpendicular of u
+  rho = float(oi) * ri - float(oj) * rj
+  x = wp.where(rho < 0.0, -2.0, 2.0)
+  if dist > MJ_MINVAL:
+    x = rho / dist
+  phi = wp.atan2(dif[1], dif[0]) + wp.asin(wp.clamp(x, -1.0, 1.0))
+  u = wp.vec2(wp.cos(phi), wp.sin(phi))
+
+  # tangent points: the outward normal is o * w at both ends
+  sri = float(oi) * ri
+  srj = float(oj) * rj
+  tan = wp.vec4(ci[0] + sri * u[1], ci[1] - sri * u[0], cj[0] + srj * u[1], cj[1] - srj * u[0])
+
+  # no cross tangent (overlapping circles, opposite sides): pinch at the radius-weighted point
+  if wp.abs(x) >= 1.0 and oi * oj < 0 and ri > 0.0 and rj > 0.0:
+    pinch = (rj * ci + ri * cj) / (ri + rj)
+    tan = wp.vec4(pinch[0], pinch[1], pinch[0], pinch[1])
+
+  return tan, u
+
+
+@wp.func
+def _chain_check(
+  # In:
+  circle: wp.array[wp.vec3],
+  poly: wp.array[wp.vec2],
+  pre: wp.array[float],
+  m: int,
+  k: int,
+  i: int,
+  ti: wp.vec2,
+  j: int,
+  tj: wp.vec2,
+) -> bool:
+  """Checks the straight piece from element i (point ti) to element j (point tj) against circle k.
+
+  The piece must clear k, and when closed onto the polyline points of i and j, it must have the same
+  winding angle around the center of k as the polyline.
+  """
+  ck3 = circle[k - 1]
+  ck = wp.vec2(ck3[0], ck3[1])
+  rk = ck3[2]
+  if _seg_dist2(ck, ti, tj) < rk * rk:
+    return False
+  w = _sweep(ck, poly[i], ti) + _sweep(ck, ti, tj) + _sweep(ck, tj, poly[j])
+  return wp.abs(w - _chain_winding(pre, m, k, i, j)) < wp.pi
+
+
+@wp.func
+def _chain_valid(
+  # In:
+  circle: wp.array[wp.vec3],
+  poly: wp.array[wp.vec2],
+  pre: wp.array[float],
+  orient: wp.array[int],
+  m: int,
+  i: int,
+  ti: wp.vec2,
+  j: int,
+  tj: wp.vec2,
+  check_all: bool,
+) -> bool:
+  """Checks a straight piece against the touchable circles other than its ends: all, or between."""
+  for k in range(1, m + 1):
+    if orient[k - 1] == 0 or k == i or k == j or (not check_all and (k < i or k > j)):
+      continue
+    if not _chain_check(circle, poly, pre, m, k, i, ti, j, tj):
+      return False
+  return True
+
+
+@wp.func
+def _chain_angle(
+  # In:
+  circle: wp.array[wp.vec3],
+  poly: wp.array[wp.vec2],
+  pre: wp.array[float],
+  m: int,
+  h: int,
+  tha: wp.vec4,
+  a: int,
+  tab: wp.vec4,
+  b: int,
+) -> float:
+  """Signed arc angle on circle a, entered by the piece tha from element h, left by the piece tab.
+
+  The winding angle of the polyline from h to b around the center of a, minus that of the rest of
+  the path closed onto the polyline (tangent pieces h -> a and a -> b, arcs on h and b).
+  """
+  ca3 = circle[a - 1]
+  ca = wp.vec2(ca3[0], ca3[1])
+  th = wp.vec2(tha[0], tha[1])
+  tin = wp.vec2(tha[2], tha[3])
+  tout = wp.vec2(tab[0], tab[1])
+  tb = wp.vec2(tab[2], tab[3])
+  rest = _sweep(ca, poly[h], th) + _sweep(ca, th, tin) + _sweep(ca, tout, tb) + _sweep(ca, tb, poly[b])
+  return _chain_winding(pre, m, a, h, b) - rest
+
+
+@wp.func
+def _chain_dp(
+  # In:
+  end: wp.vec4,
+  circle: wp.array[wp.vec3],
+  poly: wp.array[wp.vec2],
+  pre: wp.array[float],
+  orient: wp.array[int],
+  m: int,
+  r0: float,
+  o0: int,
+  check_all: bool,
+  # Out:
+  node_out: wp.array[wp.vec2i],
+  tan_out: wp.array[wp.vec4],
+  best_out: wp.array[float],
+  arg_out: wp.array[int],
+  path_out: wp.array[wp.vec2i],
+) -> int:
+  """Shortest path through the DAG of valid tangent pieces.
+
+  The nodes are start, (circle, orientation) for both orientations of each touchable circle, and
+  end; arc angles must agree with their orientations.
+
+  Returns:
+    Number of path elements (0 if none), written to path_out as (element, orientation).
+  """
+  # nodes
+  node_out[0] = wp.vec2i(0, o0)
+  n = int(1)
+  for k in range(1, m + 1):
+    if orient[k - 1] != 0:
+      node_out[n] = wp.vec2i(k, 1)
+      node_out[n + 1] = wp.vec2i(k, -1)
+      n += 2
+  node_out[n] = wp.vec2i(m + 1, 0)
+  n += 1
+
+  # tangent pieces and their validity: arg is -2 for invalid pieces
+  for a in range(n - 1):
+    na = node_out[a]
+    for b in range(a + 1, n):
+      ab = a * n + b
+      best_out[ab] = MJ_MAXVAL
+      arg_out[ab] = -2
+      nb = node_out[b]
+      if na[0] < nb[0]:
+        tan, u = _chain_tangent(end, circle, m, na[0], na[1], nb[0], nb[1], r0)
+        tan_out[ab] = tan
+        ti = wp.vec2(tan[0], tan[1])
+        tj = wp.vec2(tan[2], tan[3])
+        if _chain_valid(circle, poly, pre, orient, m, na[0], ti, nb[0], tj, check_all):
+          arg_out[ab] = -1
+
+  # first piece from the start point
+  for b in range(1, n):
+    if arg_out[b] != -2:
+      t0b = tan_out[b]
+      best_out[b] = wp.length(wp.vec2(t0b[2] - t0b[0], t0b[3] - t0b[1]))
+
+  # shortest path ending with piece a -> b, over the previous element h
+  for a in range(1, n - 1):
+    na = node_out[a]
+    ra = circle[na[0] - 1][2]
+    for b in range(a + 1, n):
+      ab = a * n + b
+      if arg_out[ab] == -2:
+        continue
+      tab = tan_out[ab]
+      length = wp.length(wp.vec2(tab[2] - tab[0], tab[3] - tab[1]))
+      nb = node_out[b]
+      for h in range(a):
+        ha = h * n + a
+        nh = node_out[h]
+        best_ha = best_out[ha]
+        if nh[0] >= na[0] or best_ha >= MJ_MAXVAL:
+          continue
+        alpha = _chain_angle(circle, poly, pre, m, nh[0], tan_out[ha], na[0], tab, nb[0])
+        if float(na[1]) * alpha < -MJ_MINVAL:
+          continue
+        cand = best_ha + ra * wp.abs(alpha) + length
+        if cand < best_out[ab]:
+          best_out[ab] = cand
+          arg_out[ab] = h
+
+  # shortest last piece
+  last = int(-1)
+  bestlen = float(MJ_MAXVAL)
+  for a in range(n - 1):
+    best_a = best_out[a * n + n - 1]
+    if best_a < bestlen:
+      bestlen = best_a
+      last = a
+  if last < 0:
+    return 0
+
+  # path length
+  npath = int(1)
+  ia = int(last)
+  ib = int(n - 1)
+  for _step in range(n):
+    if ia < 0:
+      break
+    npath += 1
+    ih = arg_out[ia * n + ib]
+    ib = ia
+    ia = ih
+
+  # backtrack, writing from the end
+  path_out[npath - 1] = wp.vec2i(m + 1, 0)
+  q = int(npath - 2)
+  ia = int(last)
+  ib = int(n - 1)
+  for _step in range(n):
+    if ia < 0:
+      break
+    path_out[q] = node_out[ia]
+    q -= 1
+    ih = arg_out[ia * n + ib]
+    ib = ia
+    ia = ih
+
+  return npath
+
+
+@wp.func
+def wrap_chain(
+  # In:
+  end: wp.vec4,
+  m: int,
+  circle: wp.array[wp.vec3],
+  poly: wp.array[wp.vec2],
+  r0: float,
+  o0: int,
+  # Out:
+  pre_out: wp.array[float],
+  orient_out: wp.array[int],
+  node_out: wp.array[wp.vec2i],
+  tan_out: wp.array[wp.vec4],
+  best_out: wp.array[float],
+  arg_out: wp.array[int],
+  path_out: wp.array[wp.vec2i],
+) -> int:
+  """Planar wrap over a chain of circles.
+
+  The shortest path from the start to the end point that is homotopic, in the plane minus the
+  circles, to the polyline through the sidesites projected onto their circles; circles are visited
+  in order, and lifted off when the path does not touch them. Unlike MuJoCo, the path is always
+  computed with the dynamic program (MuJoCo first tries a funnel, verified against the same
+  conditions).
+
+  Args:
+    end: Start and end points, the start is the center of the start circle if r0 > 0.
+    m: Number of circles.
+    circle: Circle centers and radii (m,).
+    poly: Polyline: start point, sidesites projected onto their circles, end point (m + 2,).
+    r0: Radius of the start circle that the path leaves, 0 for a start point.
+    o0: Orientation in which the path leaves the start circle (1: counterclockwise, -1: clockwise).
+    pre_out: Prefix sums of polyline winding angles around each center (m * (m + 2),).
+    orient_out: Local turn sign of the polyline at each sidesite, 0 if not touchable (m,).
+    node_out: Scratch for the path nodes (2 * m + 2,).
+    tan_out: Scratch for the tangent pieces ((2 * m + 2)^2,).
+    best_out: Scratch for the shortest path lengths ((2 * m + 2)^2,).
+    arg_out: Scratch for the shortest path predecessors ((2 * m + 2)^2,).
+    path_out: Path elements and orientations (m + 2,).
+
+  Returns:
+    Number of path elements.
+  """
+  # prefix windings, local turn signs
+  for k in range(m):
+    ck3 = circle[k]
+    ck = wp.vec2(ck3[0], ck3[1])
+    adr = k * (m + 2)
+    w = float(0.0)
+    pre_out[adr] = 0.0
+    for q in range(m + 1):
+      w += _sweep(ck, poly[q], poly[q + 1])
+      pre_out[adr + q + 1] = w
+
+  # touchable circles: positive radius, no endpoint inside, not contained in another circle
+  end0 = wp.vec2(end[0], end[1])
+  end1 = wp.vec2(end[2], end[3])
+  for k in range(m):
+    ck3 = circle[k]
+    ck = wp.vec2(ck3[0], ck3[1])
+    rk = ck3[2]
+    keep = bool(rk >= MJ_MINVAL and wp.length(end0 - ck) >= rk and wp.length(end1 - ck) >= rk)
+    if keep:
+      for j in range(m):
+        cj3 = circle[j]
+        rj = cj3[2]
+        if j != k and wp.length(ck - wp.vec2(cj3[0], cj3[1])) + rk <= rj and (rk < rj or j < k):
+          keep = False
+          break
+    adr = k * (m + 2)
+    turn = pre_out[adr + k + 2] - pre_out[adr + k]
+    orient_out[k] = wp.where(keep, wp.where(turn > 0.0, 1, -1), 0)
+
+  # shortest valid path, checked against all circles or only those it passes
+  npath = _chain_dp(end, circle, poly, pre_out, orient_out, m, r0, o0, True, node_out, tan_out, best_out, arg_out, path_out)
+  if npath == 0:
+    npath = _chain_dp(
+      end, circle, poly, pre_out, orient_out, m, r0, o0, False, node_out, tan_out, best_out, arg_out, path_out
+    )
+  if npath > 0:
+    return npath
+
+  # no valid path (out-of-order geodesic or overlapping circles): touch all circles
+  path_out[0] = wp.vec2i(0, o0)
+  nall = int(1)
+  for k in range(1, m + 1):
+    o = orient_out[k - 1]
+    if o != 0:
+      path_out[nall] = wp.vec2i(k, o)
+      nall += 1
+  path_out[nall] = wp.vec2i(m + 1, 0)
+  return nall + 1
+
+
+@wp.func
+def chain_piece(
+  # In:
+  end: wp.vec4,
+  m: int,
+  circle: wp.array[wp.vec3],
+  poly: wp.array[wp.vec2],
+  pre: wp.array[float],
+  path: wp.array[wp.vec2i],
+  q: int,
+  prev: wp.vec4,
+  r0: float,
+) -> Tuple[wp.vec4, wp.vec2, float]:
+  """Straight piece q of a chain path, see wrap_chain.
+
+  Args:
+    end: Start and end points.
+    m: Number of circles.
+    circle: Circle centers and radii (m,).
+    poly: Polyline (m + 2,).
+    pre: Prefix sums of polyline winding angles (m * (m + 2),).
+    path: Path elements and orientations.
+    q: Piece index.
+    prev: Tangent points of piece q - 1 (ignored for q = 0).
+    r0: Radius of the start circle, 0 for a start point.
+
+  Returns:
+    Tangent points of the piece, its unit direction, and the signed arc angle on the circle where
+    the piece starts (counterclockwise is positive, 0 for q = 0).
+  """
+  e0 = path[q]
+  e1 = path[q + 1]
+  tan, u = _chain_tangent(end, circle, m, e0[0], e0[1], e1[0], e1[1], r0)
+  alpha = float(0.0)
+  if q > 0:
+    alpha = _chain_angle(circle, poly, pre, m, path[q - 1][0], prev, e0[0], tan, e1[0])
+  return tan, u, alpha
+
+
+@wp.func
+def wrap_spool(
+  # In:
+  x0: wp.vec3,
+  x1: wp.vec3,
+  pos: wp.vec3,
+  mat: wp.mat33,
+  radius: float,
+  wind: float,
+) -> Tuple[float, wp.vec3, wp.vec3]:
+  """Wind tendon around a cylinder, starting at a point fixed to it, by any number of turns.
+
+  Args:
+    x0: 3D endpoint, fixed to the cylinder.
+    x1: 3D endpoint.
+    pos: Position of geom.
+    mat: Orientation of geom.
+    radius: Geom radius.
+    wind: Predicted winding angle from x0 to x1 around the cylinder axis; the winding angle is the
+          branch of the angle between the endpoints that is nearest to it.
+
+  Returns:
+    Length of wrap else -1.0 if no wrap, pair of 3D wrap points.
+  """
+  # map sites to wrap object's local frame
+  matT = wp.transpose(mat)
+  p0 = matT @ (x0 - pos)
+  p1 = matT @ (x1 - pos)
+
+  # too close to origin: return
+  if (wp.norm_l2(p0) < MJ_MINVAL) or (wp.norm_l2(p1) < MJ_MINVAL):
+    return -1.0, wp.vec3(MJ_MAXVAL), wp.vec3(MJ_MAXVAL)
+
+  # wind in the plane of the cylinder
+  wlen, pnt0, pnt1 = _wrap_spool_circle(wp.vec4(p0[0], p0[1], p1[0], p1[1]), wind, radius)
+
+  # no wrap: return
+  if wlen < 0.0:
+    return -1.0, wp.vec3(MJ_MAXVAL), wp.vec3(MJ_MAXVAL)
+
+  # correct along z: the height is linear in the length of the path
+  L0 = wp.length(wp.vec2(p0[0], p0[1]) - pnt0)
+  L1 = wp.length(wp.vec2(p1[0], p1[1]) - pnt1)
+  inv_length = math.safe_div(1.0, L0 + wlen + L1)
+  res0 = wp.vec3(pnt0[0], pnt0[1], p0[2] + (p1[2] - p0[2]) * L0 * inv_length)
+  res1 = wp.vec3(pnt1[0], pnt1[1], p0[2] + (p1[2] - p0[2]) * (L0 + wlen) * inv_length)
+
+  # correct wlen for height
+  height = res1[2] - res0[2]
+  wlen = wp.sqrt(wlen * wlen + height * height)
 
   # map back to global frame: wpnt
   wpnt0 = mat @ res0 + pos
@@ -847,7 +1403,29 @@ def lugre_stribeck(velocity: float, F_C: float, F_S: float, v_S: float) -> float
 
 
 @wp.func
+def clamp_ctrl(
+  # Model:
+  actuator_ctrllimited: wp.array[bool],
+  actuator_ctrlrange: wp.array2d[wp.vec2],
+  # Data in:
+  ctrl_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  adr: int,
+  dsbl_clampctrl: int,
+) -> float:
+  u = ctrl_in[worldid, adr]
+  if actuator_ctrllimited[adr] and not dsbl_clampctrl:
+    ctrlrange = actuator_ctrlrange[worldid % actuator_ctrlrange.shape[0], adr]
+    u = wp.clamp(u, ctrlrange[0], ctrlrange[1])
+  return u
+
+
+@wp.func
 def unpack_servo_inputs(
+  # Model:
+  actuator_ctrllimited: wp.array[bool],
+  actuator_ctrlrange: wp.array2d[wp.vec2],
   # Data in:
   ctrl_in: wp.array2d[float],
   # In:
@@ -855,29 +1433,39 @@ def unpack_servo_inputs(
   uadr: int,
   spec: int,
   u_first: float,
+  dsbl_clampctrl: int,
 ) -> wp.vec4:
   out = wp.vec4(0.0, 0.0, 0.0, 0.0)
   adr = uadr
   first_set = False
-  if (spec & 1) != 0:  # POS
-    out[0] = u_first if not first_set else ctrl_in[worldid, adr]
+  if (spec & CtrlInput.POS) != 0:
+    out[0] = u_first
     first_set = True
     adr += 1
-  if (spec & 2) != 0:  # VEL
-    out[1] = u_first if not first_set else ctrl_in[worldid, adr]
+  if (spec & CtrlInput.VEL) != 0:
+    out[1] = (
+      u_first if not first_set else clamp_ctrl(actuator_ctrllimited, actuator_ctrlrange, ctrl_in, worldid, adr, dsbl_clampctrl)
+    )
     first_set = True
     adr += 1
-  if (spec & 4) != 0:  # FF
-    out[2] = u_first if not first_set else ctrl_in[worldid, adr]
+  if (spec & CtrlInput.FF) != 0:
+    out[2] = (
+      u_first if not first_set else clamp_ctrl(actuator_ctrllimited, actuator_ctrlrange, ctrl_in, worldid, adr, dsbl_clampctrl)
+    )
     first_set = True
     adr += 1
-  if (spec & 8) != 0:  # VOLTAGE
-    out[3] = u_first if not first_set else ctrl_in[worldid, adr]
+  if (spec & CtrlInput.VOLTAGE) != 0:
+    out[3] = (
+      u_first if not first_set else clamp_ctrl(actuator_ctrllimited, actuator_ctrlrange, ctrl_in, worldid, adr, dsbl_clampctrl)
+    )
   return out
 
 
 @wp.func
 def dcmotor_voltage(
+  # Model:
+  actuator_ctrllimited: wp.array[bool],
+  actuator_ctrlrange: wp.array2d[wp.vec2],
   # Data in:
   ctrl_in: wp.array2d[float],
   # In:
@@ -889,11 +1477,21 @@ def dcmotor_voltage(
   velocity: float,
   x_I: float,
   gainprm: types.vec10,
+  dsbl_clampctrl: int,
 ) -> float:
   voltage = 0.0
-  u4 = unpack_servo_inputs(ctrl_in, worldid, uadr, spec, u_first)
+  u4 = unpack_servo_inputs(
+    actuator_ctrllimited,
+    actuator_ctrlrange,
+    ctrl_in,
+    worldid,
+    uadr,
+    spec,
+    u_first,
+    dsbl_clampctrl,
+  )
 
-  if (spec & 7) != 0:  # POS (1) | VEL (2) | FF (4)
+  if (spec & (CtrlInput.POS | CtrlInput.VEL | CtrlInput.FF)) != 0:
     kp = gainprm[4]
     ki = gainprm[5]
     kd = gainprm[6]
@@ -1135,6 +1733,87 @@ def tendon_damping_total(
   damping += tendon_damping[worldid % tendon_damping.shape[0], tenid]
   dpoly += tendon_dampingpoly[worldid % tendon_dampingpoly.shape[0], tenid]
   return damping, dpoly
+
+
+@wp.func
+def tendon_cable(
+  # In:
+  tendon_type: int,
+  lower: float,
+  upper: float,
+  length: float,
+  velocity: float,
+  stiffness: float,
+  spoly: wp.vec2,
+  damping: float,
+  dpoly: wp.vec2,
+  dsbl_spring: bool,
+  dsbl_damper: bool,
+) -> Tuple[bool, float, float, float, float, float]:
+  """Returns the pull-only spring-damper of a cable: spatial tendon with spring range [0, L], L > 0.
+
+  With spring S = x * poly(x) at stretch x > 0 and damper D = v * poly(v), the tension is
+  T = S * (1 + g * phi(D / (g * S))), phi(z) = z / sqrt(1 + z^2), g = 1 if D <= 0, g = 2 if D > 0,
+  and T = 0 if x <= 0 or S <= 0.
+
+  Returns:
+    is_cable: whether the tendon is a cable, other outputs are zero if not
+    frc: -T
+    frc_spring: -S
+    frc_damper: -(T - S)
+    dTdx: derivative of T w.r.t. tendon length
+    dTdv: derivative of T w.r.t. tendon velocity
+  """
+  is_cable = tendon_type == TendonType.SPATIAL and lower == 0.0 and upper > 0.0
+  frc = float(0.0)
+  frc_spring = float(0.0)
+  frc_damper = float(0.0)
+  dTdx = float(0.0)
+  dTdv = float(0.0)
+
+  x = length - upper
+  S = float(0.0)
+  if is_cable and x > 0.0 and not dsbl_spring:
+    S = x * _poly_force(stiffness, spoly, x, 0)
+
+  if S > 0.0:
+    has_damper = not dsbl_damper and (damping != 0.0 or dpoly[0] != 0.0 or dpoly[1] != 0.0)
+    D = float(0.0)
+    if has_damper:
+      D = velocity * _poly_force(damping, dpoly, velocity, 1)
+
+    # tension T and its partials T_S, T_D, saturated outside the band |z| < 4096
+    g = wp.where(D > 0.0, 2.0, 1.0)
+    T_S = wp.where(D > 0.0, 3.0, 0.0)
+    T_D = float(0.0)
+    T = wp.where(D > 0.0, 3.0 * S, 0.0)
+    frc_damper = wp.where(D > 0.0, -2.0 * S, S)
+    ds = D / S
+    in_band = wp.abs(ds) < 4096.0 * g
+    if in_band:
+      z = ds / g
+      r2 = 1.0 / (1.0 + z * z)
+      r = wp.sqrt(r2)
+      u = z * r
+      if D > 0.0:
+        T_S = 1.0 + 2.0 * u * u * u
+        T = S * (1.0 + 2.0 * u)
+        frc_damper = wp.max(-D * r, -2.0 * S)
+      else:
+        a = r2 / (1.0 - u)  # 1 + u, without cancellation
+        T_S = a * (1.0 - u + u * u)  # 1 + u^3
+        T = S * a
+        frc_damper = wp.where(D < 0.0, wp.min(-D * r, S), 0.0)
+      T_D = r2 * r
+
+    frc = -T
+    frc_spring = -S
+    if T_S != 0.0:
+      dTdx = T_S * _poly_force_deriv(stiffness, spoly, x, 0)
+    if T_D != 0.0 and has_damper:
+      dTdv = T_D * _poly_force_deriv(damping, dpoly, velocity, 1)
+
+  return is_cable, frc, frc_spring, frc_damper, dTdx, dTdv
 
 
 @wp.func
