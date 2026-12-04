@@ -576,25 +576,29 @@ def arrays2traj(
     ctrl_mapping: Signal mapping for control data.
   """
   nbatch = state.shape[0]
-  # TODO(kevin): When is np.tile/atleast_2d/etc necessary?
-  # initial_states = np.tile(initial_states, (nbatch, 1))
-  # control = np.tile(control, (nbatch, 1, 1))
-  # control_times = np.tile(control_times, (nbatch, 1))
   initial_states = np.atleast_2d(initial_states)
-  if control.ndim == 2:
-    control = control[np.newaxis, :, :]
-  control_times = np.atleast_2d(control_times)
+  initial_states = np.broadcast_to(
+      initial_states, (nbatch, initial_states.shape[-1])
+  )
+  control = np.broadcast_to(control, (nbatch, *control.shape[-2:]))
+  control_times = np.broadcast_to(
+      control_times, (nbatch, control_times.shape[-1])
+  )
 
   if isinstance(models, mujoco.MjModel):
     models_list = [models] * nbatch
   else:
     models_list = list(models)
+    if len(models_list) == 1:
+      models_list *= nbatch
 
   return [
       SystemTrajectory(
           model=models_list[i],
           control=timeseries.TimeSeries(
-              control_times[i], control[i], signal_mapping=ctrl_mapping
+              control_times[i],
+              control[i],
+              signal_mapping=ctrl_mapping,
           ),
           # NOTE(kevin): When using mjSTATE_FULLPHYSICS, the first element of
           # the state corresponds to the simulation time. The reason we do not
