@@ -4559,5 +4559,88 @@ TEST_F(IpcTest, InterpWeldedChildNodeFollowsSlideBody) {
   mj_deleteData(d);
 }
 
+// A pinned flex on a sliding tree (npa > 0) in active contact with friction
+// alongside an unconstrained spinning free rigid body must restore d->xpos /
+// d->xmat to q_n before mj_fwdConstraint so mj_discreteGyro matches a
+// standalone discrete rollout of the free rigid body.
+TEST_F(IpcTest, PinnedFlexWithFreeBodyMatchesDiscreteGyro) {
+  constexpr char kWithFlex[] = R"(
+    <mujoco>
+      <option timestep="0.005" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" size="5 5 0.1" friction="0.5"/>
+        <body name="carrier" pos="0 0 0.002">
+          <inertial pos="0 0 0" mass="0.2" diaginertia="1e-4 1e-4 1e-4"/>
+          <joint name="cx" type="slide" axis="1 0 0"/>
+          <joint name="cz" type="slide" axis="0 0 1"/>
+          <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+                    spacing="0.05 0.05 0.05" pos="0 0 0" radius="0.001"
+                    rigid="true">
+            <contact friction="0.5"/>
+          </flexcomp>
+        </body>
+        <body name="spinner" pos="2 0 1">
+          <freejoint name="spin"/>
+          <inertial pos="0.05 -0.03 0.02" mass="1.0"
+                    diaginertia="2e-3 3e-3 4e-3"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+  constexpr char kFreeOnly[] = R"(
+    <mujoco>
+      <option timestep="0.005" integrator="discrete" solver="Newton"/>
+      <worldbody>
+        <body name="spinner" pos="2 0 1">
+          <freejoint name="spin"/>
+          <inertial pos="0.05 -0.03 0.02" mass="1.0"
+                    diaginertia="2e-3 3e-3 4e-3"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+  mjModel* mf = Load(kWithFlex);
+  ASSERT_THAT(mf, NotNull());
+  mjModel* mr = Load(kFreeOnly);
+  ASSERT_THAT(mr, NotNull());
+  mjData* df = mj_makeData(mf);
+  mjData* dr = mj_makeData(mr);
+
+  int jcx = mj_name2id(mf, mjOBJ_JOINT, "cx");
+  int jf = mj_name2id(mf, mjOBJ_JOINT, "spin");
+  int jr = mj_name2id(mr, mjOBJ_JOINT, "spin");
+  ASSERT_GE(jcx, 0);
+  ASSERT_GE(jf, 0);
+  ASSERT_GE(jr, 0);
+  df->qvel[mf->jnt_dofadr[jcx]] = 0.5;
+  int qf = mf->jnt_qposadr[jf], vf = mf->jnt_dofadr[jf];
+  int qr = mr->jnt_qposadr[jr], vr = mr->jnt_dofadr[jr];
+  const mjtNum v0[6] = {1.0, -2.0, 3.0, 20.0, -15.0, 10.0};
+  for (int i = 0; i < 6; i++) {
+    df->qvel[vf + i] = v0[i];
+    dr->qvel[vr + i] = v0[i];
+  }
+
+  for (int s = 0; s < 30; s++) {
+    mj_step(mf, df);
+    mj_step(mr, dr);
+  }
+  for (int i = 0; i < 7; i++) {
+    EXPECT_NEAR(df->qpos[qf + i], dr->qpos[qr + i], MjTol(1e-10, 1e-4))
+        << "qpos[" << i << "]";
+  }
+  for (int i = 0; i < 6; i++) {
+    EXPECT_NEAR(df->qvel[vf + i], dr->qvel[vr + i], MjTol(1e-9, 1e-3))
+        << "qvel[" << i << "]";
+  }
+
+  mj_deleteData(dr);
+  mj_deleteData(df);
+  mj_deleteModel(mr);
+  mj_deleteModel(mf);
+}
+
 }  // namespace
 }  // namespace mujoco

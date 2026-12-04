@@ -1739,7 +1739,8 @@ void mj_ipc(const mjModel* m, mjData* d) {
           int NV = npjnv[ni], a0 = npjadr[ni];
           for (int c=0; c < 3; c++) {
             mjtNum s = 0;
-            for (int j=0; j < NV; j++) s += npjac[3 * a0 + c * NV + j] * d->qvel[npjdof[a0 + j]];
+            for (int j=0; j < NV; j++)
+              s += npjac[3 * a0 + c * NV + j] * d->qvel[npjdof[a0 + j]];
             nxbuf[3 * ln + c] = s;
           }
         } else {
@@ -1858,9 +1859,14 @@ void mj_ipc(const mjModel* m, mjData* d) {
       xold[3 * v + c] = vx[3 * pt2vg[v] + c];
   ipc_points(m, d, wtil, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own, isflexdof,
              wtmp, inp, xtil);
-  // start from the committed, collision-free state
-  ipc_points(m, d, w, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own, isflexdof,
-             wtmp, inp, x);
+  // start from the committed, collision-free state (when npa > 0, ipc_points restores tree poses to q_n)
+  if (!npa) {
+    for (int i=0; i < 3 * nstate; i++)
+      x[i] = xold[i];
+  } else {
+    ipc_points(m, d, w, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own, isflexdof,
+               wtmp, inp, x);
+  }
 
   mjtNum ih2 = 1.0 / (h * h);
   char* ageload = mjSTACKALLOC(d, (npt > 0 ? npt : 1), char);  // ipc_ageStep temp
@@ -1885,8 +1891,12 @@ void mj_ipc(const mjModel* m, mjData* d) {
   if (ncand == 0) {
     for (int i=0; i < m->nv; i++)
       if (isflexdof[i]) w[i] = wtil[i];  // the trees keep their zero tangent
-    ipc_points(m, d, w, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own, isflexdof,
-               wtmp, inp, x);
+    if (!na_artic) {
+      for (int i=0; i < 3 * nstate; i++) x[i] = xtil[i];
+    } else {
+      ipc_points(m, d, w, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own, isflexdof,
+                 wtmp, inp, x);
+    }
   }
   // seed the persistent active set from the first broad phase, warm-starting lam and the age
   // from the per-vertex stores
@@ -1939,8 +1949,14 @@ void mj_ipc(const mjModel* m, mjData* d) {
         wtil[i] = own[i] ? d->qvel[i] + h * d->qacc_smooth[i] : 0;
       ipc_points(m, d, wtil, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
                  isflexdof, wtmp, inp, xtil);
-      ipc_points(m, d, w, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
-                 isflexdof, wtmp, inp, x);
+      // w is still 0 here (naset > 0 -> ncand > 0); when npa > 0, restore tree poses to q_n
+      if (!npa) {
+        for (int i=0; i < 3 * nstate; i++)
+          x[i] = xold[i];
+      } else {
+        ipc_points(m, d, w, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
+                   isflexdof, wtmp, inp, x);
+      }
     } else {
       efm_c_saved = NULL;
       qacc_smooth_saved = NULL;
@@ -2160,25 +2176,39 @@ void mj_ipc(const mjModel* m, mjData* d) {
         newton_converged_out = newton_converged;
       }
       // line search on the merit, the solve's own objective at the trial state (ipc_merit). The
-      // full linearized step overshoots into penetration and the CCD advance then collapses
-      mjtNum E0 = ipc_merit(m, d, x, w, own, xfree, h, nefc_qp, mass, rad, ghat, pt2flex, flist1d,
-                            wcon, wncon);
-      mjtNum alpha = 1.0;
-      // monotone decrease with slop, up to 8 halvings, always accepting the final trial
-      for (int ls=0; ls < 8; ls++) {
-        for (int i=0; i < m->nv; i++)
-          wn[i] = own[i] ? w[i] + alpha * ddw[i] : 0;
-        ipc_points(m, d, wn, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
-                   isflexdof, wtmp, inp, xn);
-        mjtNum Etr = ipc_merit(m, d, xn, wn, own, xfree, h, nefc_qp, mass, rad, ghat, pt2flex,
-                               flist1d, wcon, wncon);
-        if (Etr <= E0 + 1e-12 || newton_converged) break;
-        alpha *= 0.5;
+      // full linearized step overshoots into penetration and the CCD advance then collapses.
+      // When newton_converged is set, alpha = 1.0 (wprop / xprop) is accepted unconditionally.
+      if (newton_converged) {
+        mju_copy(w, wprop, m->nv);
+        for (int i=0; i < 3 * nstate; i++)
+          x[i] = xprop[i];
+        last_ls_alpha = 1.0;
+      } else {
+        mjtNum E0 = ipc_merit(m, d, x, w, own, xfree, h, nefc_qp, mass, rad, ghat, pt2flex, flist1d,
+                              wcon, wncon);
+        mjtNum alpha = 1.0;
+        // monotone decrease with slop, up to 8 halvings, always accepting the final trial
+        for (int ls=0; ls < 8; ls++) {
+          if (ls == 0) {
+            mju_copy(wn, wprop, m->nv);
+            for (int i=0; i < 3 * nstate; i++)
+              xn[i] = xprop[i];
+          } else {
+            for (int i=0; i < m->nv; i++)
+              wn[i] = own[i] ? w[i] + alpha * ddw[i] : 0;
+            ipc_points(m, d, wn, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
+                       isflexdof, wtmp, inp, xn);
+          }
+          mjtNum Etr = ipc_merit(m, d, xn, wn, own, xfree, h, nefc_qp, mass, rad, ghat, pt2flex,
+                                 flist1d, wcon, wncon);
+          if (Etr <= E0 + 1e-12) break;
+          alpha *= 0.5;
+        }
+        mju_copy(w, wn, m->nv);  // always accept the final trial
+        for (int i=0; i < 3 * nstate; i++)
+          x[i] = xn[i];
+        last_ls_alpha = alpha;
       }
-      mju_copy(w, wn, m->nv);  // always accept the final trial
-      for (int i=0; i < 3 * nstate; i++)
-        x[i] = xn[i];
-      last_ls_alpha = alpha;
     }
     // non-penetration advance, in this order: multiplier update on the persistent set, re-query
     // the candidates at xfree over the swept segment xfree -> x, CCD fraction, merge the admitted
@@ -2299,24 +2329,37 @@ void mj_ipc(const mjModel* m, mjData* d) {
     // no CCD. When a newly added 1D pair is violated at x, hold xfree outside the standoff so the
     // next outer iteration solves against it without committing unopposed overlap.
     if (!new_1d_viol) {
+      int full_advance = 1;
       for (int i=0; i < m->nv; i++) {
         if (!own[i]) continue;
-        if (!isflexdof[i] && !apinned[m->dof_treeid[i]])
+        if (!isflexdof[i] && !apinned[m->dof_treeid[i]]) {
           wfree[i] = w[i];
-        else if (ac > IPC_ALPHA_LB)
-          wfree[i] += ac * (w[i] - wfree[i]);
+        } else if (ac > IPC_ALPHA_LB) {
+          if (ac >= 1.0) {
+            wfree[i] = w[i];
+          } else {
+            wfree[i] += ac * (w[i] - wfree[i]);
+            full_advance = 0;
+          }
+        } else {
+          full_advance = 0;
+        }
       }
-      ipc_points(m, d, wfree, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
-                 isflexdof, wtmp, inp, xfree);
       beta = beta + (1.0 - beta) * ac;
+      if (beta >= 1.0 - 1e-6 && (last_ls_alpha >= 1.0 - 1e-9 || newton_converged_out)) {
+        break;  // step complete: xfree is not read again
+      }
+      if (full_advance) {
+        for (int i=0; i < 3 * nstate; i++) xfree[i] = x[i];
+      } else {
+        ipc_points(m, d, wfree, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
+                   isflexdof, wtmp, inp, xfree);
+      }
     }
     // terminate once the advance is complete and the full step was accepted or both blocks
     // converged. A partial advance commits only part of the motion while time still advances by h,
     // which reads as slow motion; partial advances are fine within the loop, and a frozen CCD
     // leaves through the stall path below
-    if (!new_1d_viol && beta >= 1.0 - 1e-6 &&
-        (last_ls_alpha >= 1.0 - 1e-9 || newton_converged_out))
-      break;
     if (new_1d_viol) {
       // holding xfree to re-solve against newly admitted 1D pairs is not a CCD stall
     } else if (ac > IPC_ALPHA_LB) {
