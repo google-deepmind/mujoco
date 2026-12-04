@@ -66,6 +66,11 @@ Rendering
   mirrors displaced their reflections, and a thin geom flush against a mirror's back could appear in the reflection
   once the camera was far enough away. Geoms entirely behind a mirror are now also hidden from its reflection.
 
+Studio
+^^^^^^
+- Expanded the features of the Studio console UI to include widgets for text/topic filtering, line wrapping,
+  auto-scroll control, warning/error navigation, and more.
+
 Python bindings
 ^^^^^^^^^^^^^^^
 - Decoupled ``mujoco._render_filament`` from ``mujoco.studio._studio`` into a standalone extension module linked against
