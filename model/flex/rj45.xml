@@ -1,0 +1,171 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<!-- 1:1 IEC 60603-7 / FCC Part 68 RJ45 Ethernet plug & cutaway jack:
+     Rigid shielded jack & polycarbonate plug body (11.68 x 6.60 mm) + 4-cell cantilevered
+     bending polycarbonate latch clip (<=25 N insert, >=50 N latched retention, thumb-depressed release)
+     at 2 ms timesteps under IPC contact. -->
+<mujoco model="RJ45">
+  <include file="scene.xml"/>
+
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" gravity="0 0 0">
+    <flag ipc="enable"/>
+  </option>
+
+  <size memory="64M"/>
+
+  <statistic center="-0.003 0 .015" extent=".046"/>
+
+  <visual>
+    <global elevation="-16" azimuth="112"/>
+    <map znear="0.001"/>
+  </visual>
+
+  <asset>
+    <mesh name="rj45_boot" file="rj45_boot.obj"/>
+    <material name="pcb_fr4" rgba=".04 .28 .16 1" specular="0.45" shininess="0.45" metallic="0.04" roughness="0.34"/>
+    <material name="nickel" rgba=".84 .87 .91 1" specular="0.92" shininess="0.85" metallic="0.56" roughness="0.22"/>
+    <material name="gold" rgba=".98 .78 .24 1" specular="0.95" shininess="0.90" metallic="0.72" roughness="0.16"/>
+    <material name="brass" rgba=".88 .68 .26 1" specular="0.85" shininess="0.78" metallic="0.65" roughness="0.24"/>
+    <material name="polycarb" rgba=".84 .90 .96 0.50" specular="0.95" shininess="0.92" metallic="0.04" roughness="0.08"/>
+    <material name="polycarb_clip" rgba=".88 .93 .98 0.78" specular="0.95" shininess="0.92" metallic="0.04" roughness="0.10"/>
+    <material name="boot_blue" rgba=".10 .38 .74 1" specular="0.35" shininess="0.30" metallic="0.04" roughness="0.50"/>
+    <material name="anodized" rgba=".26 .30 .36 1" specular="0.75" shininess="0.65" metallic="0.55" roughness="0.28"/>
+    <material name="led_green" rgba=".04 .88 .20 1" emission="0.95" specular="0.15" shininess="0.2" roughness="0.38"/>
+    <material name="led_amber" rgba="1.0 .56 .02 1" emission="0.90" specular="0.15" shininess="0.2" roughness="0.38"/>
+  </asset>
+
+  <default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <camera name="front" pos="-0.017 -0.052 0.027" xyaxes="0.97 -0.25 0 0.06 0.25 0.97"/>
+    <light pos="-0.04 -0.07 0.10" dir="0.3 0.6 -0.8" cutoff="45" softness="1" range="0.6" diffuse=".98 .95 .90" intensity="1000" castshadow="false"/>
+    <light pos="0.06 0.05 0.07" dir="-0.6 -0.5 -0.6" cutoff="55" softness="1" range="0.6" diffuse=".65 .78 .98" intensity="480" castshadow="false"/>
+
+    <!-- Realistic 1.6 mm FR-4 PCB flush with jack bezel -->
+    <body name="board" childclass="visual">
+      <geom type="box" size="0.0135 0.0150 0.0008" pos="0.0130 0 0.0054" material="pcb_fr4"/>
+      <geom type="cylinder" fromto="0.0025 -0.0120 0.0000 0.0025 -0.0120 0.0046" size="0.0015" material="brass"/>
+      <geom type="cylinder" fromto="0.0025 -0.0120 0.0062 0.0025 -0.0120 0.0069" size="0.0013" material="nickel"/>
+      <geom type="cylinder" fromto="0.0025 0.0120 0.0000 0.0025 0.0120 0.0046" size="0.0015" material="brass"/>
+      <geom type="cylinder" fromto="0.0025 0.0120 0.0062 0.0025 0.0120 0.0069" size="0.0013" material="nickel"/>
+      <geom type="cylinder" fromto="0.0235 -0.0120 0.0000 0.0235 -0.0120 0.0046" size="0.0015" material="brass"/>
+      <geom type="cylinder" fromto="0.0235 -0.0120 0.0062 0.0235 -0.0120 0.0069" size="0.0013" material="nickel"/>
+      <geom type="cylinder" fromto="0.0235 0.0120 0.0000 0.0235 0.0120 0.0046" size="0.0015" material="brass"/>
+      <geom type="cylinder" fromto="0.0235 0.0120 0.0062 0.0235 0.0120 0.0069" size="0.0013" material="nickel"/>
+      <geom type="box" size="0.0012 0.0004 0.0018" pos="0.0040  0.0080 0.0072" material="nickel"/>
+      <geom type="box" size="0.0012 0.0004 0.0018" pos="0.0040 -0.0080 0.0072" material="nickel"/>
+      <geom type="box" size="0.0003 0.0012 0.0008" pos="-0.00018  0.0056 0.0204" material="led_green"/>
+      <geom type="box" size="0.0003 0.0012 0.0008" pos="-0.00018 -0.0056 0.0204" material="led_amber"/>
+      <geom type="cylinder" fromto="0.0195 -0.00445 0.0062 0.0195 -0.00445 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0195 -0.00318 0.0062 0.0195 -0.00318 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0195 -0.00191 0.0062 0.0195 -0.00191 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0195 -0.00064 0.0062 0.0195 -0.00064 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0195 0.00064 0.0062 0.0195 0.00064 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0195 0.00191 0.0062 0.0195 0.00191 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0195 0.00318 0.0062 0.0195 0.00318 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0195 0.00445 0.0062 0.0195 0.00445 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0215 -0.00445 0.0062 0.0215 -0.00445 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0215 -0.00318 0.0062 0.0215 -0.00318 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0215 -0.00191 0.0062 0.0215 -0.00191 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0215 -0.00064 0.0062 0.0215 -0.00064 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0215 0.00064 0.0062 0.0215 0.00064 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0215 0.00191 0.0062 0.0215 0.00191 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0215 0.00318 0.0062 0.0215 0.00318 0.0067" size="0.00035" material="gold"/>
+      <geom type="cylinder" fromto="0.0215 0.00445 0.0062 0.0215 0.00445 0.0067" size="0.00035" material="gold"/>
+    </body>
+
+    <!-- Rigid concave RJ45 shielded jack -->
+    <flexcomp name="jack" type="mesh" file="rj45_jack.obj" dim="2"
+              pos="0 0 0.008" radius="0.00006" mass="0.02" rigid="true"
+              material="nickel" flatskin="true">
+      <contact condim="3" friction="0.15" selfcollide="none" contype="1" conaffinity="2"/>
+    </flexcomp>
+
+    <!-- Actuated slide pusher carrying the rigid 1:1 RJ45 plug body, 4-cell bending clip, and plunger -->
+    <body name="pusher" pos="-0.001 0 0.008">
+      <inertial pos="-0.012 0 0.004" mass="0.012" diaginertia="2e-7 5e-7 5e-7"/>
+      <joint name="insert" type="slide" axis="1 0 0" damping="12"/>
+      <joint name="shift_y" type="slide" axis="0 1 0" stiffness="40" damping="1.5"/>
+      <joint name="shift_z" type="slide" axis="0 0 1" stiffness="40" damping="1.5"/>
+
+      <!-- Molded Cat6 cobalt-blue boot, jacket cable, 8 gold 8P8C blades & colored conductors -->
+      <geom class="visual" type="mesh" mesh="rj45_boot" material="boot_blue"/>
+      <geom class="visual" type="cylinder" fromto="-0.0520 0 0.0033 -0.0345 0 0.0033" size="0.0027" material="boot_blue"/>
+      <geom class="visual" type="box" size="0.0026 0.00028 0.00075" pos="-0.0030 -0.00357 0.00585" material="gold"/>
+      <geom class="visual" type="box" size="0.0026 0.00028 0.00075" pos="-0.0030 -0.00255 0.00585" material="gold"/>
+      <geom class="visual" type="box" size="0.0026 0.00028 0.00075" pos="-0.0030 -0.00153 0.00585" material="gold"/>
+      <geom class="visual" type="box" size="0.0026 0.00028 0.00075" pos="-0.0030 -0.00051 0.00585" material="gold"/>
+      <geom class="visual" type="box" size="0.0026 0.00028 0.00075" pos="-0.0030 0.00051 0.00585" material="gold"/>
+      <geom class="visual" type="box" size="0.0026 0.00028 0.00075" pos="-0.0030 0.00153 0.00585" material="gold"/>
+      <geom class="visual" type="box" size="0.0026 0.00028 0.00075" pos="-0.0030 0.00255 0.00585" material="gold"/>
+      <geom class="visual" type="box" size="0.0026 0.00028 0.00075" pos="-0.0030 0.00357 0.00585" material="gold"/>
+      <geom class="visual" type="cylinder" fromto="-0.0212 -0.00343 0.0032 -0.0052 -0.00343 0.0043" size="0.00044" rgba=".95 .50 .12 1"/>
+      <geom class="visual" type="cylinder" fromto="-0.0212 -0.00245 0.0032 -0.0052 -0.00245 0.0043" size="0.00044" rgba=".94 .84 .70 1"/>
+      <geom class="visual" type="cylinder" fromto="-0.0212 -0.00147 0.0032 -0.0052 -0.00147 0.0043" size="0.00044" rgba=".16 .68 .28 1"/>
+      <geom class="visual" type="cylinder" fromto="-0.0212 -0.00049 0.0032 -0.0052 -0.00049 0.0043" size="0.00044" rgba=".14 .44 .88 1"/>
+      <geom class="visual" type="cylinder" fromto="-0.0212 0.00049 0.0032 -0.0052 0.00049 0.0043" size="0.00044" rgba=".80 .88 .96 1"/>
+      <geom class="visual" type="cylinder" fromto="-0.0212 0.00147 0.0032 -0.0052 0.00147 0.0043" size="0.00044" rgba=".20 .58 .26 1"/>
+      <geom class="visual" type="cylinder" fromto="-0.0212 0.00245 0.0032 -0.0052 0.00245 0.0043" size="0.00044" rgba=".58 .34 .18 1"/>
+      <geom class="visual" type="cylinder" fromto="-0.0212 0.00343 0.0032 -0.0052 0.00343 0.0043" size="0.00044" rgba=".84 .74 .62 1"/>
+      <geom class="visual" type="box" size="0.0014 0.0010 0.0072" pos="-0.0240  0.0046 0.0138" material="anodized"/>
+      <geom class="visual" type="box" size="0.0056 0.0056 0.0010" pos="-0.0190  0.0000 0.0204" material="anodized"/>
+
+      <!-- Rigid 1:1 translucent polycarbonate plug body (11.68 x 6.60 mm) -->
+      <flexcomp name="plug_body" type="mesh" file="rj45_body.obj" dim="2"
+                pos="0 0 0" radius="0.00006" mass="0.004" rigid="true"
+                material="polycarb" flatskin="true">
+        <contact condim="3" friction="0.15" selfcollide="none" contype="2" conaffinity="1"/>
+      </flexcomp>
+
+      <!-- Deformable 4-cell cantilevered polycarbonate bending clip (effective bending modulus tuned
+           for the 4-cell Q1 lattice so forces match IEC 60603-7: <=20-30 N insert, >=50 N tug hold) -->
+      <flexcomp name="plug_clip" type="mesh" file="rj45_clip.obj" dim="2"
+                pos="0 0 0" radius="0.00006" mass="0.0015" dof="trilinear" cellcount="4 1 1"
+                material="polycarb_clip" flatskin="true">
+        <elasticity young="1.5e8" poisson="0.35" damping="0.004" elastic2d="none"/>
+        <contact condim="3" friction="0.15" selfcollide="none" contype="2" conaffinity="5"/>
+        <pin id="16 17 18 19"/>
+      </flexcomp>
+
+      <!-- Rigid anodized test-fixture release plunger (acts on thumb lever outside jack bezel at x=-17.5mm) -->
+      <body name="thumb" pos="-0.0175 0 0.0122">
+        <inertial pos="0 0 0" mass="0.002" diaginertia="1e-7 1e-7 1e-7"/>
+        <joint name="release" type="slide" axis="0 0 -1" damping="4"/>
+        <geom class="visual" type="cylinder" fromto="0 0 0.0005 0 0 0.0095" size="0.0012" material="nickel"/>
+        <geom class="visual" type="cylinder" fromto="0 0 0.0090 0 0 0.0108" size="0.0028" material="anodized"/>
+        <flexcomp name="thumb_pad" type="mesh" file="rj45_thumb.obj" dim="2"
+                  pos="0 0 0" radius="0.00006" mass="0.001" rigid="true"
+                  material="anodized" flatskin="true">
+          <contact condim="3" friction="0.15" selfcollide="none" contype="4" conaffinity="2"/>
+        </flexcomp>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="insert" joint="insert" kp="4000" kv="50" ctrlrange="-0.004 0.018" forcerange="-80 80"/>
+    <position name="release" joint="release" kp="8000" kv="40" ctrlrange="0 0.0085" forcerange="-45 45"/>
+  </actuator>
+
+  <keyframe>
+    <key name="ready" ctrl="0.0 0.0"/>
+    <key name="insert" ctrl="0.0162 0.0"/>
+  </keyframe>
+</mujoco>

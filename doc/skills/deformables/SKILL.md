@@ -409,13 +409,17 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
         passive as sliding-only; `discrete` + `Newton`/`CG`, `sleep`+`island`
         ok in C, `drape.xml`, `pinch.xml`).
     -   *IPC (`<flag ipc="enable"/>`):* Experimental barrier AL+CCD contact for
-        `dim="2"` flexes, interpolated (`trilinear`/`quadratic`, volume or
-        shell) `dim="2"`/`"3"` flexes (including almost-rigid concave ABD
-        meshes), and positive-radius circular `dim="1"` flexes with isotropic
-        lagged Coulomb sliding friction (`condim >= 3`, `1e-3` m/s slip
-        threshold; `condim="1"` for frictionless; `discrete` + `Newton`/`CG`;
-        static or slide-only parent bodies; no `sleep`/`fwdinv`; `bag.xml`,
-        `knot.xml`).
+        `dim="2"` flexes (including `rigid="true"` concave housings/plugs with 0
+        extra flex DOFs on static or pure slide-only bodies), interpolated
+        (`trilinear`/`quadratic`, volume or shell) `dim="2"`/`"3"` flexes
+        (e.g., multi-cell cantilevered latches or almost-rigid ABD meshes), and
+        positive-radius circular `dim="1"` flexes with isotropic lagged Coulomb
+        sliding friction (`condim >= 3`, `1e-3` m/s slip threshold; `condim="1"`
+        for frictionless; `discrete` + `Newton`/`CG`; static or slide-only
+        parent bodies; no `sleep`/`fwdinv`). For `dim="2"` flex-flex pairs, IPC
+        rest standoff is `min(r1, r2, 1 mm)`, so size `radius` strictly below
+        the tightest physical clearance in 1:1 connector assemblies (`bag.xml`,
+        `knot.xml`, `osfp.xml`, `usbc.xml`, `rj45.xml`).
 -   **`type="mesh"` vs. `type="gmsh"`:** `type="mesh"` loads surface triangles
     (`dim="2"` XML default; **Python `make_flex` defaults `dim=3`**, pass `2`!).
     `dim="3"` connects faces to `origin` (star-convex; **omitting `origin`
@@ -534,6 +538,9 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
     vs. `passive="true"`), `poncho*.xml`,
     `flag.xml`, `plate.xml`, `basket.xml` (`type="box" dim="2"`), `bag*.xml`
     (`ipc`), `bunny_shell.xml`, `gripper_2d.xml` (`2d`).
+-   **Concave IPC connectors:** `osfp.xml`, `usbc.xml`, `rj45.xml`
+    (`rigid="true"` 1:1 housings/plugs on static or slide-only bodies +
+    `4 x 1 x 1` `dof="trilinear"` cantilevered spring latches under `ipc`).
 -   **3D solids & plasticity:** `trilinear.xml`, `quadratic.xml`, `bunny_*.xml`,
     `strain.xml`, `hollow_vs_solid.xml`, `sphere_*.xml`, `gripper*.xml`,
     `../plastic/clay.xml` (`yield`, `CG` at `nv = 6349`), `jelly.xml`,
