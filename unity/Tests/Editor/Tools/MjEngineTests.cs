@@ -36,6 +36,23 @@ namespace Mujoco {
   }
 
   [TestFixture]
+  public class MjEngineToolNativeLibraryTests {
+
+    [Test]
+    public void LoadedLibraryMatchesTheBindings() {
+      Assert.That(MujocoLib.mj_version(), Is.EqualTo(MujocoLib.mjVERSION_HEADER));
+      Assert.That(() => MjEngineTool.CheckNativeLibraryVersion(), Throws.Nothing);
+    }
+
+    [Test]
+    public void MismatchedLibraryVersionThrows() {
+      Assert.That(
+          () => MjEngineTool.CheckNativeLibraryVersion(MujocoLib.mjVERSION_HEADER - 1),
+          Throws.InvalidOperationException);
+    }
+  }
+
+  [TestFixture]
   public class MjEngineToolTransformHelpersTests {
     [TestCase(1, 2, 3)]
     [TestCase(-1, -2, -3)]
