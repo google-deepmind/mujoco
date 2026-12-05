@@ -371,6 +371,48 @@ public class MjcfImporterTests {
   }
 
   [Test]
+  public void ImportedSpatialTendonConfiguresLineRendererAndGroupVisibility() {
+    var mjcfString = @"<mujoco>
+      <worldbody>
+        <body name='slider1' pos='0 0 1'>
+          <site name='s_origin' pos='0 0 0'/>
+        </body>
+        <site name='s_insert' pos='1 2 3'/>
+      </worldbody>
+      <tendon>
+        <spatial name='slider1' rgba='0 0.1 1 1' width='0.005'>
+          <site site='s_origin'/>
+          <site site='s_insert'/>
+        </spatial>
+        <spatial name='hidden_tendon' group='3'>
+          <site site='s_origin'/>
+          <site site='s_insert'/>
+        </spatial>
+      </tendon>
+    </mujoco>";
+    _sceneRoot = _importer.ImportString(name: string.Empty, mjcfString: mjcfString);
+    var tendons = _sceneRoot.GetComponentsInChildren<MjSpatialTendon>();
+    Assert.That(tendons.Length, Is.EqualTo(2));
+
+    var visibleRenderer = tendons[0].GetComponent<LineRenderer>();
+    Assert.That(visibleRenderer, Is.Not.Null);
+    Assert.That(visibleRenderer.enabled, Is.True);
+    Assert.That(visibleRenderer.startWidth, Is.EqualTo(0.01f).Within(1e-5f));
+    Assert.That(visibleRenderer.startColor.b, Is.EqualTo(1.0f).Within(1e-5f));
+    Assert.That(visibleRenderer.positionCount, Is.EqualTo(2));
+    Assert.That(
+        Vector3.Distance(visibleRenderer.GetPosition(0), new Vector3(0, 1, 0)),
+        Is.LessThan(1e-4f));
+    Assert.That(
+        Vector3.Distance(visibleRenderer.GetPosition(1), new Vector3(1, 3, 2)),
+        Is.LessThan(1e-4f));
+
+    var hiddenRenderer = tendons[1].GetComponent<LineRenderer>();
+    Assert.That(hiddenRenderer, Is.Not.Null);
+    Assert.That(hiddenRenderer.enabled, Is.False);
+  }
+
+  [Test]
   public void NodeHandlerCalledForMatchingelements() {
     var mjcfString = @"<mujoco>
       <worldbody>
