@@ -1896,6 +1896,27 @@ def tendon_dot(m: Model, d: Data) -> jax.Array:
       site_bodyid1,
   )
 
+  # shared ancestor dofs move both points rigidly and cancel in J and Jdot
+  noncommon = np.ones((wrap_id_site_pair.size, m.nv), dtype=bool)
+  for k, (b0, b1) in enumerate(zip(site_bodyid0, site_bodyid1)):
+    b0 = m.body_weldid[b0]
+    b1 = m.body_weldid[b1]
+    da0 = (
+        m.body_dofadr[b0] + m.body_dofnum[b0] - 1 if m.body_dofnum[b0] else -1
+    )
+    da1 = (
+        m.body_dofadr[b1] + m.body_dofnum[b1] - 1 if m.body_dofnum[b1] else -1
+    )
+    while da0 != da1:
+      if da0 > da1:
+        da0 = m.dof_parentid[da0]
+      else:
+        da1 = m.dof_parentid[da1]
+    while da0 >= 0:
+      noncommon[k, da0] = False
+      da0 = m.dof_parentid[da0]
+  momentdots = jp.where(noncommon, momentdots, 0.0)
+
   if wrap_id_site_pair.size:
     divisor_site_pair = divisor[wrap_id_site_pair]
     momentdots /= divisor_site_pair[:, None]

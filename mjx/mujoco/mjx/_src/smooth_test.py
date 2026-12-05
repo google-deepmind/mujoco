@@ -768,6 +768,55 @@ class TendonTest(parameterized.TestCase):
     dx = mjx.tendon_bias(mx, dx)
     _assert_eq(dx.qfrc_bias, d.qfrc_bias, 'qfrc_bias')
 
+  def test_tendon_dot_zero_length_segment(self):
+    """Tests MJX tendon_dot / tendon_bias matches MuJoCo sparse at zero length."""
+    xml = """
+    <mujoco>
+      <option jacobian="sparse"/>
+      <worldbody>
+        <site name="s0" pos="0.1 0.2 1.0"/>
+        <body name="c1" pos="0 0 0.5">
+          <joint name="h1"/>
+          <geom type="capsule" fromto="0 0 0 0.25 0 0" size="0.02" mass="0.3"
+                contype="0" conaffinity="0"/>
+          <site name="s1" pos="0.25 0.125 0"/>
+          <body name="c2" pos="0.5 0 0">
+            <joint name="h2" axis="0 1 1"/>
+            <geom type="capsule" fromto="0 0 0 -0.25 0 0" size="0.02" mass="0.3"
+                  contype="0" conaffinity="0"/>
+            <site name="s2" pos="-0.25 0.125 0"/>
+          </body>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="t" armature="0.5">
+          <site site="s0"/>
+          <site site="s1"/>
+          <site site="s2"/>
+        </spatial>
+        <spatial name="t_rev" armature="0.5">
+          <site site="s2"/>
+          <site site="s1"/>
+          <site site="s0"/>
+        </spatial>
+      </tendon>
+    </mujoco>
+    """
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    mx = mjx.put_model(m)
+
+    for h2 in (0.0, 1e-3, -1e-3, 0.4):
+      mujoco.mj_resetData(m, d)
+      d.qpos[:] = [0.3, h2]
+      d.qvel[:] = [0.7, -0.5]
+      mujoco.mj_forward(m, d)
+      dx = mjx.put_data(m, d)
+      dx = dx.tree_replace({'qfrc_bias': jp.zeros(m.nv)})
+      dx = mjx.rne(mx, dx)
+      dx = mjx.tendon_bias(mx, dx)
+      _assert_eq(dx.qfrc_bias, d.qfrc_bias, f'qfrc_bias (h2={h2})')
+
   @parameterized.parameters('sphere', 'cylinder')
   def test_tendon_wrap_sidesite(self, geomtype):
     """Tests that the sidesite selects the wrap homotopy class as in MuJoCo."""

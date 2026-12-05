@@ -1200,8 +1200,10 @@ void mjCModel::ComputeSparseSizes() {
   }
 
   // tendon-armature-based demotion, including the armature of actuators on the tendon
-  for (const auto* tendon : tendons_) {
-    bool armature = tendon->armature > 0;
+  std::vector<bool> tendon_has_armature(tendons_.size(), false);
+  for (std::size_t t = 0; t < tendons_.size(); t++) {
+    const auto* tendon   = tendons_[t];
+    bool        armature = tendon->armature > 0;
     for (const auto* actuator : actuators_) {
       if (actuator->trntype == mjTRN_TENDON &&
           actuator->trnid[0] == tendon->id &&
@@ -1209,6 +1211,7 @@ void mjCModel::ComputeSparseSizes() {
         armature = true;
       }
     }
+    tendon_has_armature[t] = armature;
     if (armature) {
       for (const auto* wrap : tendon->path) {
         int bodyId = GetBodyIdFromWrap(wrap);
@@ -1248,46 +1251,69 @@ void mjCModel::ComputeSparseSizes() {
   nJten = 0;
   if (nv > 0) {
     std::vector<bool> dof_bitmap(nv, false);
-    for (const auto* tendon : tendons_) {
+    for (std::size_t t = 0; t < tendons_.size(); t++) {
+      const auto* tendon = tendons_[t];
+      std::fill(dof_bitmap.begin(), dof_bitmap.end(), false);
+      int nnz = 0;
       if (tendon->Type() == mjTENDON_FIXED) {
-        nJten += tendon->path.size();
-        continue;
-      }
-
-      // find lowest common ancestor of all wrap object bodies
-      int lca = -1;
-      for (const auto* wrap : tendon->path) {
-        int bodyid = GetBodyIdFromWrap(wrap);
-        if (bodyid >= 0) {
-          if (lca < 0) {
-            lca = bodyid;
-          } else {
-            while (lca != bodyid) {
-              if (lca > bodyid) {
-                lca = bodies_[lca]->GetParent()->id;
-              } else {
-                bodyid = bodies_[bodyid]->GetParent()->id;
+        for (const auto* wrap : tendon->path) {
+          dof_bitmap[static_cast<const mjCJoint*>(wrap->obj)->dofadr_] = true;
+        }
+        nnz = tendon->path.size();
+      } else {
+        // find lowest common ancestor of all wrap object bodies
+        int lca = -1;
+        for (const auto* wrap : tendon->path) {
+          int bodyid = GetBodyIdFromWrap(wrap);
+          if (bodyid >= 0) {
+            if (lca < 0) {
+              lca = bodyid;
+            } else {
+              while (lca != bodyid) {
+                if (lca > bodyid) {
+                  lca = bodies_[lca]->GetParent()->id;
+                } else {
+                  bodyid = bodies_[bodyid]->GetParent()->id;
+                }
               }
             }
           }
         }
-      }
-      if (lca < 0) { lca = 0; }
+        if (lca < 0) { lca = 0; }
 
-      std::fill(dof_bitmap.begin(), dof_bitmap.end(), false);
-      for (const auto* wrap : tendon->path) {
-        int bodyid = GetBodyIdFromWrap(wrap);
-        if (bodyid > lca) {
-          mjCBody* b = bodies_[bodyid];
-          while (b && b->id > lca) {
-            for (const auto* jnt : b->joints) {
-              for (int k = 0; k < jnt->nv(); k++) { dof_bitmap[jnt->dofadr_ + k] = true; }
+        for (const auto* wrap : tendon->path) {
+          int bodyid = GetBodyIdFromWrap(wrap);
+          if (bodyid > lca) {
+            mjCBody* b = bodies_[bodyid];
+            while (b && b->id > lca) {
+              for (const auto* jnt : b->joints) {
+                for (int k = 0; k < jnt->nv(); k++) { dof_bitmap[jnt->dofadr_ + k] = true; }
+              }
+              b = b->GetParent();
             }
-            b = b->GetParent();
           }
         }
+        for (int j = 0; j < nv; j++) { nnz += dof_bitmap[j]; }
       }
-      for (int j = 0; j < nv; j++) { nJten += dof_bitmap[j]; }
+      nJten += nnz;
+
+      // warn if tendon armature spans multiple kinematic branches or trees (cross-branch inertia
+      // coupling is not represented in the sparse mass matrix)
+      if (tendon_has_armature[t] && nnz > 1) {
+        int max_dof = nv - 1;
+        while (max_dof >= 0 && !dof_bitmap[max_dof]) { max_dof--; }
+        int on_chain = 0;
+        for (int d = max_dof; d >= 0; d = dof_parentid_pre[d]) { on_chain += dof_bitmap[d]; }
+        if (on_chain < nnz) {
+          AddWarning("tendon '" +
+                         tendon->name +
+                         "' (id = " +
+                         std::to_string(tendon->id) +
+                         "): armature on a tendon spanning multiple kinematic branches or trees, "
+                         "inertial coupling between branches is not modeled",
+                     tendon);
+        }
+      }
     }
   }
 }

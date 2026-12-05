@@ -11,6 +11,12 @@ Engine
   producing up to 4 contacts per prism for boxes, meshes, and cylinders, and up to 2 contacts for capsules.
 - Added site support (:at:`site1` / :at:`site2`, :ref:`mjOBJ_SITE<mjtObj>`) to the :ref:`distance<sensor-distance>`,
   :ref:`normal<sensor-normal>`, and :ref:`fromto<sensor-fromto>` :ref:`collision sensors<collision-sensors>`.
+- Fixed spatial tendon :ref:`armature<tendon-spatial-armature>` bias forces at zero-length segments in dense Jacobian
+  mode, MJX, and MuJoCo Warp so all layouts and backends agree with sparse mode.
+- Compiling a model with :ref:`tendon<tendon-spatial-armature>` or :ref:`actuator<actuator-general-armature>` armature
+  across multiple kinematic branches or trees now warns that cross-branch inertia coupling is not modeled.
+- Nonzero :ref:`actuator armature<actuator-general-armature>` on a geom-wrapping spatial tendon now raises a named
+  compile error instead of failing with a generic engine error during compilation.
 
 Deformables
 ^^^^^^^^^^^

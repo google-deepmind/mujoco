@@ -5623,7 +5623,10 @@ example model <https://github.com/google-deepmind/mujoco/blob/main/test/engine/t
    (*right*) an equivalent 1-dof model with an armature-bearing tendon. Like joint :ref:`armature<body-joint-armature>`,
    this added inertia is only associated with changes in tendon length, and would not affect the dynamics of a moving
    fixed-length tendon. Because the tendon Jacobian :math:`J` is position-dependent, tendon armature leads to an
-   additional bias-force term :math:`c = m J \dot{J}^T \dot{q}`.
+   additional bias-force term :math:`c = m J \dot{J}^T \dot{q}`. Tendon armature is not supported on spatial tendons
+   with geom wrapping. When a tendon's DOFs span multiple kinematic branches or trees, inertial coupling between
+   branches is not included in the inertia matrix (each branch still receives its own contribution) and the compiler
+   emits a warning.
 
 .. _tendon-spatial-user:
 
@@ -5988,7 +5991,10 @@ specify them independently.
    only). This is the actual inertia of the spinning element inside the actuator (e.g., a rotor). The contributed value
    is scaled by :ref:`gear<actuator-general-gear>` squared, because the gear ratio scales both forces and velocities,
    leading to reflected inertia. See
-   :ref:`joint<body-joint-armature>` and :ref:`tendon<tendon-fixed-armature>` armature for more details.
+   :ref:`joint<body-joint-armature>` and :ref:`tendon<tendon-fixed-armature>` armature for more details. For tendon
+   transmissions, nonzero actuator armature is not supported on spatial tendons with geom wrapping; when the tendon's
+   DOFs span multiple kinematic branches or trees, inertial coupling between branches is not included in the inertia
+   matrix (each branch still receives its own contribution) and the compiler emits a warning.
 
    See also the note in :ref:`damping<actuator-general-damping>` regarding multiple actuators acting on the same
    transmission target.

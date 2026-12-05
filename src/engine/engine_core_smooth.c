@@ -1406,6 +1406,24 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
         // chain rule, first term: Jdot += d/dt(jac2 - jac1) * dpnt
         mju_mulMatTVec(tmp, jacdif, dpnt, 3, nv);
 
+        // zero shared ancestor dofs when dvel is zeroed (no second-term cancellation)
+        if (norm <= mjMINVAL) {
+          int b0 = m->body_weldid[wbody[0]];
+          int b1 = m->body_weldid[wbody[1]];
+          int da0 = m->body_dofnum[b0] ? m->body_dofadr[b0] + m->body_dofnum[b0] - 1 : -1;
+          int da1 = m->body_dofnum[b1] ? m->body_dofadr[b1] + m->body_dofnum[b1] - 1 : -1;
+          while (da0 != da1) {
+            if (da0 > da1) {
+              da0 = m->dof_parentid[da0];
+            } else {
+              da1 = m->dof_parentid[da1];
+            }
+          }
+          for (int da=da0; da >= 0; da = m->dof_parentid[da]) {
+            tmp[da] = 0;
+          }
+        }
+
         res += mju_dot(tmp, vec, nv) / divisor;
 
         // get endpoint Jacobians, subtract

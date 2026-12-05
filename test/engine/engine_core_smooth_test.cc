@@ -876,10 +876,95 @@ TEST_F(CoreSmoothTest, SpatialTendonSharedAncestorsSpool) {
   mj_deleteData(d);
 }
 
+TEST_F(CoreSmoothTest, TendonDotZeroLengthSegmentDenseSparseAgree) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="s0" pos="0.1 0.2 1.0"/>
+      <body name="c1" pos="0 0 0.5">
+        <joint name="h1"/>
+        <geom type="capsule" fromto="0 0 0 0.25 0 0" size="0.02" mass="0.3"
+              contype="0" conaffinity="0"/>
+        <site name="s1" pos="0.25 0.125 0"/>
+        <body name="c2" pos="0.5 0 0">
+          <joint name="h2" axis="0 1 1"/>
+          <geom type="capsule" fromto="0 0 0 -0.25 0 0" size="0.02" mass="0.3"
+                contype="0" conaffinity="0"/>
+          <site name="s2" pos="-0.25 0.125 0"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t" armature="0.5">
+        <site site="s0"/>
+        <site site="s1"/>
+        <site site="s2"/>
+      </spatial>
+      <spatial name="t_rev" armature="0.5">
+        <site site="s2"/>
+        <site site="s1"/>
+        <site site="s0"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // h2 == 0 makes segment s1-s2 zero-length while h1 is common to c1 and c2
+  const std::array<std::array<mjtNum, 4>, 4> states = {{
+      {static_cast<mjtNum>(0.3), static_cast<mjtNum>(0.0),
+       static_cast<mjtNum>(0.7), static_cast<mjtNum>(-0.5)},
+      {static_cast<mjtNum>(0.3), static_cast<mjtNum>(1e-6),
+       static_cast<mjtNum>(0.7), static_cast<mjtNum>(-0.5)},
+      {static_cast<mjtNum>(0.3), static_cast<mjtNum>(-1e-6),
+       static_cast<mjtNum>(0.7), static_cast<mjtNum>(-0.5)},
+      {static_cast<mjtNum>(-0.4), static_cast<mjtNum>(0.6),
+       static_cast<mjtNum>(-1.2), static_cast<mjtNum>(0.9)},
+  }};
+
+  for (const auto& st : states) {
+    m->opt.jacobian = mjJAC_DENSE;
+    mj_resetData(m.get(), d.get());
+    d->qpos[0] = st[0];
+    d->qpos[1] = st[1];
+    d->qvel[0] = st[2];
+    d->qvel[1] = st[3];
+    mj_forward(m.get(), d.get());
+    std::vector<mjtNum> dot_dense(m->ntendon);
+    for (int t = 0; t < m->ntendon; t++) {
+      dot_dense[t] = mj_tendonDot(m.get(), d.get(), t, d->qvel);
+    }
+    std::vector<mjtNum> bias_dense(d->qfrc_bias, d->qfrc_bias + m->nv);
+
+    m->opt.jacobian = mjJAC_SPARSE;
+    mj_resetData(m.get(), d.get());
+    d->qpos[0] = st[0];
+    d->qpos[1] = st[1];
+    d->qvel[0] = st[2];
+    d->qvel[1] = st[3];
+    mj_forward(m.get(), d.get());
+    std::vector<mjtNum> dot_sparse(m->ntendon);
+    for (int t = 0; t < m->ntendon; t++) {
+      dot_sparse[t] = mj_tendonDot(m.get(), d.get(), t, d->qvel);
+    }
+    std::vector<mjtNum> bias_sparse(d->qfrc_bias, d->qfrc_bias + m->nv);
+
+    EXPECT_THAT(dot_dense, Pointwise(MjNear(1e-12, 1e-5), dot_sparse))
+        << "h2=" << st[1];
+    EXPECT_THAT(bias_dense, Pointwise(MjNear(1e-12, 1e-5), bias_sparse))
+        << "h2=" << st[1];
+  }
+}
+
 static const char* const kTen_offtree =
     "engine/testdata/core_smooth/ten_armature_offtree.xml";
 
 TEST_F(CoreSmoothTest, TendonArmature) {
+  mock_warning_handler.ExpectWarnings(
+      "inertial coupling between branches is not modeled");
   const std::string xml_path = GetTestDataFilePath(kTen_offtree);
   char error[1024];
   mjModel* m = mj_loadXML(xml_path.c_str(), nullptr, error, sizeof(error));
@@ -4667,6 +4752,8 @@ TEST_F(CoreSmoothTest, TendonArmatureAndBiasSkipSleepingDof) {
     </tendon>
   </mujoco>
   )";
+  mock_warning_handler.ExpectWarnings(
+      "inertial coupling between branches is not modeled");
   char error[1024];
   MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
   ASSERT_THAT(model.get(), NotNull()) << error;
@@ -4761,6 +4848,8 @@ TEST_F(CoreSmoothTest, TendonBiasTwoTreeArmatureInversePopulatesSleepingDof) {
     </tendon>
   </mujoco>
   )";
+  mock_warning_handler.ExpectWarnings(
+      "inertial coupling between branches is not modeled");
   char error[1024];
   MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
   ASSERT_THAT(model.get(), NotNull()) << error;

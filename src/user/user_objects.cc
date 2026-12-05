@@ -9176,6 +9176,24 @@ void mjCActuator::Compile(void) {
                    name.c_str(),
                    id);
   }
+  if (armature != 0 && trntype == mjTRN_TENDON) {
+    const mjCTendon* pten = static_cast<const mjCTendon*>(ptarget);
+    for (const mjCWrap* wrap : pten->path) {
+      if (wrap->Type() == mjWRAP_SPHERE ||
+          wrap->Type() == mjWRAP_CYLINDER ||
+          wrap->Type() == mjWRAP_SPOOL) {
+        char msg[400];
+        mju::sprintf_arr(msg,
+                         "geom wrapping on tendon '%s' (id = %d) is not supported by armature "
+                         "in actuator '%s' (id = %d)",
+                         pten->name.c_str(),
+                         pten->id,
+                         name.c_str(),
+                         id);
+        throw mjCError(this, "%s", msg);
+      }
+    }
+  }
 
   // handle inheritrange
   if (((gaintype == mjGAIN_FIXED && gainprm[0] == -biasprm[1]) || gaintype == mjGAIN_PID) &&

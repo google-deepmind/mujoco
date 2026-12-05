@@ -2828,16 +2828,17 @@ def _accumulate_jac_dot_chain(
   dpnt: wp.vec3,
   dvel: wp.vec3,
   bodyid: int,
+  stop_bodyid: int,
   rowadr: int,
   rownnz: int,
   scale: float,
   worldid: int,
 ) -> float:
-  """Walk body chain from bodyid to root, accumulate Jdot' * qvel contributions."""
+  """Walk body chain from bodyid up to stop_bodyid (exclusive), accumulate Jdot' * qvel."""
   dot = float(0.0)
   ptr = rownnz - 1
   bid = bodyid
-  while bid > 0:
+  while bid > 0 and bid != stop_bodyid:
     bdofadr = body_dofadr[bid]
     bdofnum = body_dofnum[bid]
     # iterate DOFs in this body in descending order
@@ -2871,6 +2872,16 @@ def _accumulate_jac_dot_chain(
         dot += Jdot * qvel_in[worldid, dof]
     bid = body_parentid[bid]
   return dot
+
+
+@wp.func
+def _body_lca(body_parentid: wp.array[int], b0: int, b1: int) -> int:
+  while b0 != b1:
+    if b0 > b1:
+      b0 = body_parentid[b0]
+    else:
+      b1 = body_parentid[b1]
+  return b0
 
 
 @wp.func
@@ -2953,6 +2964,8 @@ def _tendon_dot(
 
       # dpnt = 3D position difference, normalize; dvel = d / dt (dpnt)
       dpnt, norm = math.normalize_with_norm(wpnt1 - wpnt0)
+      if norm < MJ_MINVAL:
+        dpnt = wp.vec3(1.0, 0.0, 0.0)
       dvel = pvel_lin1 - pvel_lin0
       dvel += dpnt * (-wp.dot(dpnt, dvel))
       if norm > MJ_MINVAL:
@@ -2960,52 +2973,59 @@ def _tendon_dot(
       else:
         dvel = wp.vec3(0.0)
 
+      # lowest common ancestor body (shared ancestor dofs cancel in J and Jdot)
+      ancestor = _body_lca(body_parentid, wbody0, wbody1)
+
       # body0 contributes with negative sign, body1 with positive
       inv_divisor = math.safe_div(float(1.0), divisor)
-      dot_total += _accumulate_jac_dot_chain(
-        body_parentid,
-        body_dofnum,
-        body_dofadr,
-        jnt_type,
-        jnt_dofadr,
-        dof_jntid,
-        ten_J_colind,
-        qvel_in,
-        cdof_in,
-        cvel_in,
-        cdof_dot_in,
-        offset0,
-        pvel_lin0,
-        dpnt,
-        dvel,
-        wbody0,
-        rowadr,
-        rownnz,
-        -inv_divisor,
-        worldid,
-      )
-      dot_total += _accumulate_jac_dot_chain(
-        body_parentid,
-        body_dofnum,
-        body_dofadr,
-        jnt_type,
-        jnt_dofadr,
-        dof_jntid,
-        ten_J_colind,
-        qvel_in,
-        cdof_in,
-        cvel_in,
-        cdof_dot_in,
-        offset1,
-        pvel_lin1,
-        dpnt,
-        dvel,
-        wbody1,
-        rowadr,
-        rownnz,
-        inv_divisor,
-        worldid,
-      )
+      if wbody0 != ancestor:
+        dot_total += _accumulate_jac_dot_chain(
+          body_parentid,
+          body_dofnum,
+          body_dofadr,
+          jnt_type,
+          jnt_dofadr,
+          dof_jntid,
+          ten_J_colind,
+          qvel_in,
+          cdof_in,
+          cvel_in,
+          cdof_dot_in,
+          offset0,
+          pvel_lin0,
+          dpnt,
+          dvel,
+          wbody0,
+          ancestor,
+          rowadr,
+          rownnz,
+          -inv_divisor,
+          worldid,
+        )
+      if wbody1 != ancestor:
+        dot_total += _accumulate_jac_dot_chain(
+          body_parentid,
+          body_dofnum,
+          body_dofadr,
+          jnt_type,
+          jnt_dofadr,
+          dof_jntid,
+          ten_J_colind,
+          qvel_in,
+          cdof_in,
+          cvel_in,
+          cdof_dot_in,
+          offset1,
+          pvel_lin1,
+          dpnt,
+          dvel,
+          wbody1,
+          ancestor,
+          rowadr,
+          rownnz,
+          inv_divisor,
+          worldid,
+        )
 
     # TODO(team): j += 2 if geom wrapping
     j += 1
@@ -5400,16 +5420,6 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
           )
 
   return kernel
-
-
-@wp.func
-def _body_lca(body_parentid: wp.array[int], b0: int, b1: int) -> int:
-  while b0 != b1:
-    if b0 > b1:
-      b0 = body_parentid[b0]
-    else:
-      b1 = body_parentid[b1]
-  return b0
 
 
 @cache_kernel

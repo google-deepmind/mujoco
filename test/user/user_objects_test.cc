@@ -2919,6 +2919,263 @@ TEST_F(TendonTest,
   mj_deleteSpec(parent);
 }
 
+TEST_F(TendonTest, ActuatorArmatureRejectsGeomWrappingTendon) {
+  for (const char* geom_type : {"sphere", "cylinder"}) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        <site name="s0" pos="-0.12 0 0.9"/>
+        <body name="link" pos="0 0 1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.3" size="0.02"/>
+          <geom name="wrap" type=")") +
+                      geom_type +
+                      R"(" size="0.06 0.06" pos="0 0 -0.15"/>
+          <site name="s2" pos="0.12 0 -0.25"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="wrap_ten">
+          <site site="s0"/>
+          <geom geom="wrap"/>
+          <site site="s2"/>
+        </spatial>
+      </tendon>
+      <actuator>
+        <motor name="wrap_act" tendon="wrap_ten" armature="0.05"/>
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull()) << geom_type;
+    EXPECT_THAT(error.data(), HasSubstr("wrap_ten"));
+    EXPECT_THAT(error.data(), HasSubstr("wrap_act"));
+    EXPECT_THAT(error.data(), HasSubstr("geom wrapping"));
+  }
+
+  // spool wrap with actuator armature is also rejected
+  {
+    static constexpr char xml_spool[] = R"(
+    <mujoco>
+      <worldbody>
+        <site name="s0" pos="0.2 0 0"/>
+        <body name="drum">
+          <joint name="j1"/>
+          <geom name="g" type="cylinder" size="0.05 0.05"/>
+          <site name="s1" pos="0.05 0 0"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="spool_ten">
+          <site site="s1"/>
+          <geom geom="g" turns="1"/>
+          <site site="s0"/>
+        </spatial>
+      </tendon>
+      <actuator>
+        <motor name="spool_act" tendon="spool_ten" armature="0.05"/>
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml_spool, error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr("spool_ten"));
+    EXPECT_THAT(error.data(), HasSubstr("spool_act"));
+    EXPECT_THAT(error.data(), HasSubstr("geom wrapping"));
+  }
+
+  // control: zero actuator armature on geom-wrapping tendon compiles
+  {
+    static constexpr char xml_ok[] = R"(
+    <mujoco>
+      <worldbody>
+        <site name="s0" pos="-0.12 0 0.9"/>
+        <body name="link" pos="0 0 1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.3" size="0.02"/>
+          <geom name="wrap" size="0.06" pos="0 0 -0.15"/>
+          <site name="s2" pos="0.12 0 -0.25"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="wrap_ten">
+          <site site="s0"/>
+          <geom geom="wrap"/>
+          <site site="s2"/>
+        </spatial>
+      </tendon>
+      <actuator>
+        <motor name="wrap_act" tendon="wrap_ten"/>
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml_ok, error.data(), error.size());
+    EXPECT_THAT(m.get(), NotNull()) << error.data();
+  }
+}
+
+TEST_F(TendonTest, TendonArmatureWarnsOnMultiBranchAndMultiTree) {
+  const std::vector<std::pair<const char*, const char*>> warned = {
+      // spatial tendon with own armature spanning sibling branches
+      {"cross_spatial", R"(
+      <mujoco>
+        <worldbody>
+          <body name="base">
+            <joint name="j0"/>
+            <geom size="0.05"/>
+            <body name="armA" pos="0.1 0 0">
+              <joint name="jA" axis="0 1 0"/>
+              <geom size="0.05"/>
+              <site name="sA" pos="0.2 0 0"/>
+            </body>
+            <body name="armB" pos="-0.1 0 0">
+              <joint name="jB" axis="1 0 0"/>
+              <geom size="0.05"/>
+              <site name="sB" pos="-0.2 0 0"/>
+            </body>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="cross_spatial" armature="0.8">
+            <site site="sA"/>
+            <site site="sB"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+      )"},
+      // fixed tendon with own armature spanning two trees
+      {"two_tree_fixed", R"(
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="j1" type="slide"/>
+            <geom size="0.1"/>
+          </body>
+          <body>
+            <joint name="j2" type="slide"/>
+            <geom size="0.1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="two_tree_fixed" armature="1.0">
+            <joint joint="j1" coef="1"/>
+            <joint joint="j2" coef="-1"/>
+          </fixed>
+        </tendon>
+      </mujoco>
+      )"},
+      // actuator armature on sibling-branch fixed tendon
+      {"act_fixed", R"(
+      <mujoco>
+        <worldbody>
+          <body name="base">
+            <joint name="j0"/>
+            <geom size="0.05"/>
+            <body name="a" pos="0.1 0 0">
+              <joint name="jA"/>
+              <geom size="0.05"/>
+            </body>
+            <body name="b" pos="-0.1 0 0">
+              <joint name="jB"/>
+              <geom size="0.05"/>
+            </body>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="act_fixed">
+            <joint joint="jA" coef="1"/>
+            <joint joint="jB" coef="1"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <motor tendon="act_fixed" armature="0.5"/>
+        </actuator>
+      </mujoco>
+      )"},
+  };
+  for (const auto& [name, xml] : warned) {
+    mock_warning_handler.ExpectWarnings(
+        "inertial coupling between branches is not modeled");
+    std::array<char, 1024> error;
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << name << ": " << error.data();
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << name << ": " << mjs_getError(spec);
+    EXPECT_EQ(mjs_numWarnings(spec), 1) << name;
+    EXPECT_THAT(mjs_getWarning(spec, 0), HasSubstr(name));
+    EXPECT_THAT(mjs_getWarning(spec, 0),
+                HasSubstr("inertial coupling between branches is not modeled"));
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+
+    MjModelPtr m2 = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m2.get(), NotNull()) << name << ": " << error.data();
+    EXPECT_THAT(error.data(), HasSubstr(name));
+    EXPECT_THAT(error.data(),
+                HasSubstr("inertial coupling between branches is not modeled"));
+    testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+  }
+
+  // controls: single-chain armature tendons and zero-armature multi-branch
+  // tendons compile without warning
+  {
+    static constexpr char xml[] = R"(
+    <mujoco>
+      <worldbody>
+        <body name="base">
+          <joint name="j0"/>
+          <geom size="0.05"/>
+          <site name="s0"/>
+          <body name="a" pos="0.1 0 0">
+            <joint name="jA"/>
+            <geom size="0.05"/>
+            <site name="sA"/>
+          </body>
+          <body name="b" pos="-0.1 0 0">
+            <joint name="jB"/>
+            <geom size="0.05"/>
+            <site name="sB"/>
+          </body>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="chain_spatial" armature="0.5">
+          <site site="s0"/>
+          <site site="sA"/>
+        </spatial>
+        <fixed name="chain_fixed" armature="0.5">
+          <joint joint="j0" coef="1"/>
+          <joint joint="jA" coef="1"/>
+        </fixed>
+        <spatial name="cross_no_arm">
+          <site site="sA"/>
+          <site site="sB"/>
+        </spatial>
+        <fixed name="cross_fixed_no_arm">
+          <joint joint="jA" coef="1"/>
+          <joint joint="jB" coef="1"/>
+        </fixed>
+      </tendon>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << error.data();
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(mjs_numWarnings(spec), 0);
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+
+    MjModelPtr m2 = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m2.get(), NotNull()) << error.data();
+    EXPECT_STREQ(error.data(), "");
+  }
+}
+
 // a two-cylinder chain; each test replaces one attribute or element to make it
 // invalid
 static constexpr char kChainXml[] = R"(
