@@ -29,9 +29,6 @@ MJAPI void mjd_smooth_velFD(const mjModel* m, mjData* d, mjtNum eps);
 // add forward finite difference approximation of (d qfrc_passive / d qvel) to qDeriv
 MJAPI void mjd_passive_velFD(const mjModel* m, mjData* d, mjtNum eps);
 
-// advance simulation using control callback, skipstage is mjtStage
-MJAPI void mj_stepSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor);
-
 // finite differenced transition matrices (control theory notation)
 MJAPI void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool centered,
                             mjtNum* A, mjtNum* B, mjtNum* C, mjtNum* D);

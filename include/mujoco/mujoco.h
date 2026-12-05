@@ -1538,6 +1538,10 @@ MJAPI void mjc_gradient(const mjModel* m, const mjData* d, const mjSDF* s, mjtNu
 
 //---------------------------------- Derivatives ---------------------------------------------------
 
+// Advance simulation using control callback, skipping stages that have already been computed.
+// skipstage is mjtStage, and skipsensor specifies whether sensor computations are skipped.
+MJAPI void mj_stepSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor);
+
 // Finite differenced transition matrices (control theory notation)
 //   d(x_next) = A*dx + B*du
 //   d(sensor) = C*dx + D*du
