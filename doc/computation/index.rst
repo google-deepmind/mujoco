@@ -1564,13 +1564,51 @@ representations of the constraint Jacobian and related matrices.
 
 .. _soNoSlip:
 
-**NoSlip** : post-processing pass
-   This is not a standalone solver but a post-processing step, enabled by setting ``noslip_iterations`` to a positive
-   value in :ref:`option <option>`. After the main solver (Newton, CG, or PGS) has converged, the NoSlip solver
-   re-solves the friction dimensions only, using a PGS sweep with :math:`R = 0` (i.e., hard constraints) in those
-   dimensions. This suppresses the contact slip that is inherent to soft-constraint models. However, this cascade of
-   optimization steps no longer solves a single well-defined optimization problem; it is an ad-hoc correction that can
-   occasionally cause instabilities in models with complex multi-contact interactions.
+**NoSlip** : friction slip suppression
+   Enabled by setting :ref:`noslip_iterations<option-noslip_iterations>` to a positive value. Because the
+   soft-constraint formulation allows slow slip in sticking friction dimensions, NoSlip suppresses it by post-processing
+   the soft solution (the primal mode does this inside the main solver). Removing friction compliance makes
+   :ref:`inverse dynamics<moInverse>` ill-defined, since inverse dynamics requires soft constraints. NoSlip has two
+   modes:
+
+   - **Dual pass (default).** After the main solver (Newton, CG, or PGS) has converged, NoSlip re-solves the friction
+     dimensions only, using PGS sweeps with :math:`R = 0` (hard constraints) while holding normal forces fixed (sliding
+     contacts keep their soft normal forces). This requires the dual matrix :math:`AR`, which Newton and CG do not
+     otherwise build. Because this cascade of solves no longer minimizes a single objective, it can occasionally cause
+     instabilities in complex multi-contact systems. Under the ``discrete`` integrator, :math:`AR` uses only the
+     diagonal ``qH`` backbone (disallowing flexes), so the dual pass can over-predict friction on models with multi-DOF
+     tendon or actuator stiffness or damping (bodies held by friction may creep against the load); with Newton or CG,
+     prefer the primal loop there.
+   - **Primal loop** (:ref:`primalnoslip<option-flag-primalnoslip>` flag, Newton and CG). After each solve, the
+     reference acceleration of the friction dimensions is shifted by :math:`R_F f_F` (or its antisymmetric tangential
+     projection for pyramidal cones) and the same convex problem is solved again, warm-started and reusing the Hessian
+     factorization. This is the method of multipliers applied to the friction dimensions: the friction force (or
+     tangential pyramid component) is the multiplier and :math:`R_F^{-1}` the penalty weight. The first pass solves the
+     soft problem (at a relaxed tolerance when further passes follow), and further passes converge to the solution with
+     :math:`R_F = 0` in the friction dimensions while normal forces stay soft, so unlike the dual pass the limit solves
+     a single convex problem. Sliding contacts are part of this loop as well as sticking ones: with elliptic cones the
+     sliding solution no longer depends on ``impratio``, and with pyramidal cones the dependence is reduced rather than
+     removed. Normal forces are solved together with friction throughout. Because it never builds :math:`AR` (which is
+     expensive and otherwise unused by Newton and CG), the primal loop can be much cheaper than the dual pass, and under
+     the ``discrete`` integrator it uses the full metric, including coupled tendons, actuators and flexes. In this mode
+     :ref:`noslip_iterations<option-noslip_iterations>` is the maximum number of passes (1 to 5 are typical) rather than
+     PGS sweeps, :ref:`noslip_tolerance<option-noslip_tolerance>` is the threshold on the change of the shift on active
+     friction dimensions between passes, and :ref:`iterations<option-iterations>` caps the total solver iterations over
+     all passes.
+
+   The primal loop is off by default because the dual pass holds some constraints better:
+
+   - Torsional and rolling friction (``condim`` 4 or 6) with small coefficients, including the defaults. Both elliptic
+     and pyramidal contact parameterizations scale their effective regularization as :math:`(\mu_0 / \mu_j)^2`, so with
+     small coefficients the primal loop barely reduces their slip even after many passes, while the dual pass holds
+     them (especially with elliptic cones).
+   - ``frictionloss`` and soft constraints in general. Each pass leaves a fraction :math:`1 - d` of the remaining slip
+     of an uncoupled row, where :math:`d` is the impedance (0.1 at the default :ref:`solimp<CSolverImpedance>`), and
+     the default :ref:`noslip_tolerance<option-noslip_tolerance>` can stop the passes earlier. The dual pass is exact
+     in one sweep on such a row.
+
+   The primal loop is not implemented in MJX, and in MuJoCo Warp it is slower than the dual pass on very small models,
+   with the CG solver, and with Newton and elliptic cones at large batch sizes.
 
 **Warmstart**
    Before solving, the solver warmstarts the constraint forces from the previous time step. It evaluates the cost of

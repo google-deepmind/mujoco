@@ -44,7 +44,7 @@ std::vector<const char*> MJCF[] = {
             "damper", "gravity", "clampctrl", "warmstart", "filterparent", "actuation", "refsafe",
             "sensor", "midphase", "eulerdamp", "autoreset", "nativeccd", "island", "multiccd",
             "override", "energy", "fwdinv", "invdiscrete", "sleep", "diagexact", "ipc",
-            "speculative"},
+            "speculative", "primalnoslip"},
     {">"},
 
     {"size", "*", "memory", "njmax", "nconmax", "nstack", "nuserdata", "nkey", "nuser_body",

@@ -768,7 +768,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   if (mjm.opt.enableflags & mujoco.mjtEnableBit.mjENBL_SLEEP) and (mjm.eq_type == mujoco.mjtEq.mjEQ_FLEX).any():
     raise NotImplementedError("Flex equality constraints are not supported with sleeping enabled.")
 
-  if mjm.opt.noslip_iterations > 0:
+  if mjm.opt.noslip_iterations > 0 and not (mjm.opt.enableflags & types.EnableBit.PRIMALNOSLIP):
     if mjm.opt.integrator == mujoco.mjtIntegrator.mjINT_DISCRETE:
       raise NotImplementedError("noslip solver not implemented for the discrete integrator.")
 

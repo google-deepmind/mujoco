@@ -200,6 +200,9 @@
             .. grid-item::
                :ref:`speculative<option-flag-speculative>`
 
+            .. grid-item::
+               :ref:`primalnoslip<option-flag-primalnoslip>`
+
 
    .. dropdown:: :ref:`compiler<compiler>` |*|
 

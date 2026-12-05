@@ -89,8 +89,9 @@ typedef enum mjtEnableBit {       // enable optional feature bitflags
   mjENBL_DIAGEXACT    = 1<<5,     // exact diagonal of constraint inertia
   mjENBL_IPC          = 1<<6,     // IPC flex contact mode of the discrete integrator
   mjENBL_SPECULATIVE  = 1<<7,     // speculative contacts
+  mjENBL_PRIMALNOSLIP = 1<<8,     // primal NoSlip solver for Newton and CG
 
-  mjNENABLE           = 8         // number of enable flags
+  mjNENABLE           = 9         // number of enable flags
 } mjtEnableBit;
 
 

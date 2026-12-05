@@ -693,6 +693,7 @@ element flag {
   diagexact          : enum<enable> = disable
   ipc                : enum<enable> = disable
   speculative        : enum<enable> = disable
+  primalnoslip       : enum<enable> = disable
 }
 
 

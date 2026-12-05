@@ -1288,8 +1288,9 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       break;
     }
 
-    // run noslip solver per island if enabled
-    if (m->opt.noslip_iterations > 0) {
+    // run dual noslip solver per island if enabled (with mjENBL_PRIMALNOSLIP, Newton/CG handle
+    // noslip inside mj_solPrimal)
+    if (m->opt.noslip_iterations > 0 && (solver == mjSOL_PGS || !mjENABLED(mjENBL_PRIMALNOSLIP))) {
       for (int island=0; island < nisland; island++) {
         mj_solNoSlip_island(m, d, island, m->opt.noslip_iterations);
       }
@@ -1312,14 +1313,15 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       break;
     }
 
-    // run noslip solver if enabled
-    if (m->opt.noslip_iterations > 0) {
+    // run dual noslip solver if enabled (with mjENBL_PRIMALNOSLIP, Newton/CG handle noslip inside
+    // mj_solPrimal)
+    if (m->opt.noslip_iterations > 0 && (solver == mjSOL_PGS || !mjENABLED(mjENBL_PRIMALNOSLIP))) {
       mj_solNoSlip(m, d, m->opt.noslip_iterations);
     }
   }
 
   // dual solvers: map efc_force to joint space (always monolithic)
-  if (solver == mjSOL_PGS || m->opt.noslip_iterations > 0) {
+  if (mj_isDual(m)) {
     mj_dualFinish(m, d);
   }
 
@@ -2453,13 +2455,14 @@ void mj_checkDiscrete(const mjModel* m) {
               "use <elasticity> or <edge equality> instead");
     }
   }
-  if (m->opt.solver == mjSOL_PGS || m->opt.noslip_iterations > 0) {
+  if (mj_isDual(m)) {
     // the dual solvers assemble the constraint-space AR from an explicit factorization of
     // the metric, and the only factor is the qH backbone. Under PGS the tendon and
     // actuator classes are therefore excluded from the metric and integrate explicitly
-    // (mj_effCouplings), and the backbone IS the metric; under a primal solver, the
-    // noslip post-pass consumes the backbone AR as an approximation. Flex cannot be
-    // excluded: explicit flex elasticity is the divergence the metric exists to prevent
+    // (mj_effCouplings), and the backbone IS the metric; under a primal solver without
+    // mjENBL_PRIMALNOSLIP, the noslip post-pass consumes the backbone AR as an approximation.
+    // Flex cannot be excluded: explicit flex elasticity is the divergence the metric exists
+    // to prevent
     if (mj_effFlexAny(m)) {
       mjERROR("discrete integrator: PGS and noslip not yet supported with flex");
     }

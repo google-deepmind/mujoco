@@ -4091,6 +4091,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .value("mjENBL_DIAGEXACT", mjENBL_DIAGEXACT)
     .value("mjENBL_IPC", mjENBL_IPC)
     .value("mjENBL_SPECULATIVE", mjENBL_SPECULATIVE)
+    .value("mjENBL_PRIMALNOSLIP", mjENBL_PRIMALNOSLIP)
     .value("mjNENABLE", mjNENABLE);
   enum_<mjtEq>("mjtEq")
     .value("mjEQ_CONNECT", mjEQ_CONNECT)

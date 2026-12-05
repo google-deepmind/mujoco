@@ -495,15 +495,24 @@ adjust it properly through the XML.
 .. _option-noslip_iterations:
 
 :at:`noslip_iterations`: :at-val:`int, "0"`
-   Maximum number of iterations of the NoSlip solver. This is a post-processing step executed after the main solver. It
-   uses a modified PGS method to suppress slip/drift in friction dimensions resulting from the soft-constraint model.
-   The default setting 0 disables this post-processing step. See the :ref:`NoSlip solver<soNoSlip>` for its mechanics
-   and tradeoffs, and :ref:`slow slippage<CSlowSlippage>` for practical guidance.
+   Maximum number of iterations of the :ref:`NoSlip<soNoSlip>` solver, which suppresses the slip/drift in friction
+   dimensions resulting from the soft-constraint model. The default setting 0 disables NoSlip. By default NoSlip is a
+   post-processing step that runs PGS sweeps over the friction dimensions after the main solver, and this attribute is
+   the maximum number of sweeps. With the :ref:`primalnoslip<option-flag-primalnoslip>` flag and the Newton or CG
+   solver, NoSlip runs inside the main solver and this attribute is the maximum number of passes, where each pass solves
+   the full problem again from a warm start. One pass does more than one sweep, so choose the value again when setting
+   the flag; 1 to 5 passes are typical. Under the ``discrete`` integrator the default NoSlip uses an approximate matrix
+   and can over-predict friction on models with multi-DOF tendon or actuator stiffness or damping; with Newton or CG,
+   prefer :ref:`primalnoslip<option-flag-primalnoslip>` there. See :ref:`NoSlip<soNoSlip>` for mechanics and tradeoffs,
+   and :ref:`slow slippage<CSlowSlippage>` for practical guidance.
 
 .. _option-noslip_tolerance:
 
 :at:`noslip_tolerance`: :at-val:`real, "1e-6"`
-   Tolerance threshold used for early termination of the Noslip solver.
+   Early-termination threshold for NoSlip. By default (or with PGS), dual post-processing sweeps stop when the
+   per-sweep cost improvement falls below this threshold. When :ref:`primalnoslip<option-flag-primalnoslip>` is
+   enabled with Newton or CG, outer proximal passes stop when the change of the reference shift on active friction rows
+   (measured in shift energy) falls below this threshold.
 
 .. _option-ccd_iterations:
 
@@ -778,7 +787,7 @@ from its default.
    :ref:`impedance<soParameters>` computation, which can improve solver quality for models with complex kinematic
    coupling. See :ref:`Diagonal approximation <soExactDiag>` for details on the approximation errors that this flag
    eliminates. The cost is one back-substitution with the Cholesky factor of the mass matrix per active constraint row;
-   if dual solvers are used (:ref:`PGS<option-solver>` or :ref:`NoSlip<option-noslip_iterations>`), the cost is
+   if dual solvers are used (:ref:`PGS<option-solver>` or dual :ref:`NoSlip<option-noslip_iterations>`), the cost is
    negligible since :math:`Y` is computed anyway. Consider enabling this flag when observing divergence or poor
    constraint quality, particularly in models with highly anisotropic body inertias or bodies operating far from the
    initial configuration ``qpos0``.
@@ -839,6 +848,37 @@ from its default.
 :at:`speculative`: :at-val:`[disable, enable], "disable"`
    This flag enables speculative contacts for fast-moving convex geoms, adding contacts before impact to prevent
    tunneling through thin obstacles within a single timestep. See :ref:`speculative contacts<coSpeculative>` for more
+   details.
+
+.. _option-flag-primalnoslip:
+
+:at:`primalnoslip`: :at-val:`[disable, enable], "disable"`
+   This flag runs :ref:`NoSlip<soNoSlip>` inside the Newton or CG solver instead of as a dual PGS post-processing pass.
+   This is faster on contact-rich models (about 2x faster on the
+   `Roman arch <https://github.com/google-deepmind/mujoco/tree/main/model/arch/>`__ example model), because the dual
+   matrix :math:`AR` is not built, and it solves normal forces together with friction instead of holding them fixed.
+   Under the ``discrete`` integrator it uses the full metric, including coupled tendons, actuators and flexes, where the
+   default NoSlip uses an approximation. The flag has no effect if :ref:`noslip_iterations<option-noslip_iterations>` is
+   0 or the solver is PGS.
+
+   With the flag set, :ref:`noslip_iterations<option-noslip_iterations>` is the maximum number of passes, each a
+   warm-started solve of the full problem (1 to 5 are typical), rather than the number of PGS sweeps;
+   :ref:`noslip_tolerance<option-noslip_tolerance>` is the threshold on the change of the shift on active friction
+   dimensions between passes; and :ref:`iterations<option-iterations>` caps the total solver iterations over all passes.
+   Sliding contacts are part of the loop: with elliptic cones their normal force no longer depends on
+   :ref:`impratio<option-impratio>`, and with pyramidal cones the dependence is reduced rather than removed.
+
+   The flag is off by default because the default NoSlip holds some constraints better:
+
+   - Torsional and rolling friction (``condim`` 4 or 6) with small coefficients, including the defaults, are not held
+     with the flag set, with either elliptic or pyramidal cones. With elliptic cones the default NoSlip holds them in
+     one sweep.
+   - ``frictionloss`` and soft constraints in general need more passes: each pass leaves a fraction :math:`1 - d` of the
+     remaining slip of an uncoupled row, where :math:`d` is the impedance (0.1 at the default
+     :ref:`solimp<CSolverImpedance>`). The default NoSlip is exact in one sweep on such a row.
+
+   The flag is not implemented in MJX, and in MuJoCo Warp it is slower than the default NoSlip on very small models,
+   with the CG solver, and with Newton and elliptic cones at large batch sizes. See :ref:`NoSlip<soNoSlip>` for
    details.
 
 .. _compiler:

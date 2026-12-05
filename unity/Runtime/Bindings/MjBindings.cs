@@ -160,7 +160,8 @@ public enum mjtEnableBit : int{
   mjENBL_DIAGEXACT = 32,
   mjENBL_IPC = 64,
   mjENBL_SPECULATIVE = 128,
-  mjNENABLE = 8,
+  mjENBL_PRIMALNOSLIP = 256,
+  mjNENABLE = 9,
 }
 public enum mjtJoint : int{
   mjJNT_FREE = 0,

@@ -354,11 +354,14 @@ class EnableBit(enum.IntFlag):
     ENERGY: energy computation
     INVDISCRETE: discrete-time inverse dynamics
     SLEEP: sleeping
+    PRIMALNOSLIP: primal NoSlip solver for Newton and CG
   """
 
   ENERGY = mujoco.mjtEnableBit.mjENBL_ENERGY
   INVDISCRETE = mujoco.mjtEnableBit.mjENBL_INVDISCRETE
   SLEEP = mujoco.mjtEnableBit.mjENBL_SLEEP
+  # TODO(team): use mujoco.mjtEnableBit.mjENBL_PRIMALNOSLIP when mujoco>=4.1.1 is required
+  PRIMALNOSLIP = 1 << 8
   # unsupported: OVERRIDE, FWDINV, ISLAND, DIAGEXACT
 
 

@@ -4154,7 +4154,8 @@ static void mj_makeYNumeric(const mjModel* m, mjData* d, int flg_diagexact) {
   // factor of the solve metric: the qH backbone under discrete, else qLD. The backbone is
   // all the dual solvers see: under PGS the coupling classes are excluded from the metric
   // (mj_effCouplings) so the backbone IS the metric; flex is rejected (mj_checkDiscrete);
-  // under a primal solver the noslip post-pass consumes this AR as an approximation
+  // under a primal solver without mjENBL_PRIMALNOSLIP the noslip post-pass consumes this AR as an
+  // approximation
   const mjtNum* factor = d->qLD;
   if (mj_effUseQH(d)) {
     factor = d->qH;

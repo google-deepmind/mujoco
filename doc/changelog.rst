@@ -7,6 +7,14 @@ Upcoming Version (not yet released)
 
 Engine
 ^^^^^^
+- Added the :ref:`primalnoslip<option-flag-primalnoslip>` enable flag (:ref:`mjENBL_PRIMALNOSLIP<mjtEnableBit>`), which
+  runs :ref:`NoSlip<soNoSlip>` inside the Newton and CG solvers instead of as a dual PGS post-processing pass. This is
+  faster, by 1.2x to 2.1x on the `house of cards <https://github.com/google-deepmind/mujoco/tree/main/model/cards/>`__
+  and `arch <https://github.com/google-deepmind/mujoco/tree/main/model/arch/>`__ example models, solves normal forces
+  together with friction, and under the ``discrete`` integrator uses the full metric, including coupled tendons,
+  actuators and flexes. The flag is off by default, since the default NoSlip is better at holding torsional and rolling
+  friction with small coefficients and soft ``frictionloss``; see :ref:`NoSlip<soNoSlip>` for details. Also available
+  in MuJoCo Warp, not in MJX.
 - Added :ref:`multiccd<coMultiCCD>` support for :ref:`height field<asset-hfield>` prisms in the native CCD pipeline,
   producing up to 4 contacts per prism for boxes, meshes, and cylinders, and up to 2 contacts for capsules.
 - Added site support (:at:`site1` / :at:`site2`, :ref:`mjOBJ_SITE<mjtObj>`) to the :ref:`distance<sensor-distance>`,
@@ -93,6 +101,13 @@ OpenUSD
   and lens distortion coefficients.
 - The USD decoder now imports ``UsdGeomCamera`` prims as cameras, including their aperture offsets and ``MjcCameraAPI``
   attributes.
+
+Models
+^^^^^^
+- Enabled :ref:`primalnoslip<option-flag-primalnoslip>` NoSlip in the
+  `house of cards <https://github.com/google-deepmind/mujoco/tree/main/model/cards/>`__ (about 1.2x faster) and
+  `arch <https://github.com/google-deepmind/mujoco/tree/main/model/arch/>`__ (Roman: about 2.1x faster, with less
+  creep; Gothic: about 1.8x faster) example models.
 
 Bug fixes
 ^^^^^^^^^

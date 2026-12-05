@@ -72,7 +72,8 @@ const char* mjENABLESTRING[mjNENABLE] = {
   "Sleep",
   "DiagExact",
   "IPC",
-  "Speculative"
+  "Speculative",
+  "PrimalNoSlip"
 };
 
 
