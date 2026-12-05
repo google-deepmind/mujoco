@@ -8446,6 +8446,33 @@ TEST_F(MujocoTest, DeleteForeignElement) {
   mj_deleteSpec(owner);
 }
 
+TEST_F(MujocoTest, DeleteWorldBody) {
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  ASSERT_THAT(world, NotNull());
+  mjsBody* child = mjs_addBody(world, nullptr);
+  mjsGeom* geom = mjs_addGeom(child, nullptr);
+  geom->size[0] = 1;
+
+  // deleting the world body fails without modifying the spec
+  EXPECT_EQ(mjs_delete(spec, world->element), -1);
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("cannot remove the world body"));
+
+  // deleting the spec's own model element also fails cleanly
+  EXPECT_EQ(mjs_delete(spec, spec->element), -1);
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("model cannot be deleted"));
+
+  // the spec remains valid and compiles
+  EXPECT_EQ(mjs_findBody(spec, "world"), world);
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->nbody, 2);
+  EXPECT_EQ(model->ngeom, 1);
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
 TEST_F(MujocoTest, ErrorWhenCompilingOrphanedSpec) {
   static constexpr char xml[] = R"(
   <mujoco>
