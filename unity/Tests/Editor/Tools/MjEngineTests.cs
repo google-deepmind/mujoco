@@ -33,6 +33,27 @@ namespace Mujoco {
           (MujocoLib.mjModel_)Marshal.PtrToStructure(new IntPtr(modelPtr), typeof(MujocoLib.mjModel_));
       Assert.That(model.nbody, Is.EqualTo(3));
     }
+
+    [Test]
+    public unsafe void EqualityEntriesFollowTheNativeLayout() {
+      var modelPtr = MjEngineTool.LoadModelFromString(
+          "<mujoco><worldbody>" +
+          "<body name='a'><freejoint/><geom size='0.1'/></body>" +
+          "<body name='b' pos='1 0 0'><freejoint/><geom size='0.1'/></body>" +
+          "</worldbody><equality>" +
+          "<weld body1='a' relpose='4 5 6 1 0 0 0'/>" +
+          "<weld body1='b' relpose='1 2 3 1 0 0 0'/>" +
+          "</equality></mujoco>");
+      try {
+        // Weld data: anchor (0-2), relative position (3-5), relative quaternion (6-9), ...
+        var secondWeld = MjEngineTool.MjEqualityAtEntry(modelPtr->eq_data, 1);
+        Assert.That(secondWeld[3], Is.EqualTo(1));
+        Assert.That(secondWeld[4], Is.EqualTo(2));
+        Assert.That(secondWeld[5], Is.EqualTo(3));
+      } finally {
+        MujocoLib.mj_deleteModel(modelPtr);
+      }
+    }
   }
 
   [TestFixture]
