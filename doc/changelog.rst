@@ -445,6 +445,13 @@ Bug fixes
 37. :commit:`3f8569e2b` Fixed Filament cube textures with ``texuniform`` being scaled inversely; they now match the
     classic renderer.
 
+Bug fixes
+^^^^^^^^^
+- Reading ``classname`` or ``signature`` of an element of a default class in the Python bindings, such as
+  ``spec.default.actuator.classname``, no longer crashes: ``classname`` returns ``None`` and ``signature`` raises
+  ``ValueError``. :ref:`mjs_getSpec` and :ref:`mjs_getDefault` now return ``NULL`` for such elements, which belong to
+  no model. Contribution by :github:user:`mfinean`.
+
 Version 4.0.1 (November 11, 2026)
 ---------------------------------
 
