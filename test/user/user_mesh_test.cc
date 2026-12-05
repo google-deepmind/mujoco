@@ -2908,5 +2908,216 @@ TEST_F(MjCMeshTest, CachedMeshParityVisualCollisionAndSdf) {
   mj_setCacheCapacity(cache, old_capacity);
 }
 
+constexpr char kInlineTexcoordB[] =
+    "texcoord=\"0 0 1 0 0 1 1 1 0.25 0.25 0.75 0.25 0.25 0.75 0.75 0.75\"";
+constexpr char kInlineTexcoordC[] =
+    "texcoord=\"0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1 0.15 0.25 0.35 0.45 0.55 "
+    "0.65\"";
+constexpr char kRepeatedFace[] =
+    "face=\"0 1 2 0 1 2 0 1 2 0 1 2 0 1 2 0 1 2 0 1 2 0 1 2 "
+    "0 1 2 0 1 2 0 1 2 0 1 2\"";
+
+// save, clear, and restore the global cache for each test
+class ScopedMeshCache {
+ public:
+  ScopedMeshCache()
+      : cache_(mj_getCache()),
+        capacity_(cache_ ? mj_getCacheCapacity(cache_) : 0) {
+    if (!cache_) {
+      return;
+    }
+    mj_clearCache(cache_);
+    mj_setCacheCapacity(cache_,
+                        std::max<std::size_t>(capacity_, std::size_t{1} << 20));
+  }
+
+  ~ScopedMeshCache() {
+    if (!cache_) {
+      return;
+    }
+    mj_clearCache(cache_);
+    mj_setCacheCapacity(cache_, capacity_);
+  }
+
+  ScopedMeshCache(const ScopedMeshCache&) = delete;
+  ScopedMeshCache& operator=(const ScopedMeshCache&) = delete;
+
+  mjCache* cache() const { return cache_; }
+  void Clear() const { mj_clearCache(cache_); }
+
+ private:
+  mjCache* cache_;
+  std::size_t capacity_;
+};
+
+std::string CachedMeshXml(const char* attrs) {
+  return absl::StrFormat(
+      R"(<mujoco>
+  <asset>
+    <mesh name="mesh" file="%s" %s/>
+  </asset>
+  <worldbody>
+    <geom type="mesh" mesh="mesh"/>
+  </worldbody>
+</mujoco>)",
+      GetTestDataFilePath(kCubeCompletePath), attrs);
+}
+
+std::vector<mjtNum> MeshTexcoords(const mjModel& model) {
+  if (model.nmesh < 1 || model.mesh_texcoordnum[0] <= 0 ||
+      model.mesh_texcoordadr[0] < 0) {
+    return {};
+  }
+  const float* texcoord = model.mesh_texcoord + 2 * model.mesh_texcoordadr[0];
+  std::vector<mjtNum> result(2 * model.mesh_texcoordnum[0]);
+  for (int i = 0; i < 2 * model.mesh_texcoordnum[0]; i++) {
+    result[i] = texcoord[i];
+  }
+  return result;
+}
+
+std::vector<int> MeshFacetexcoords(const mjModel& model) {
+  if (model.nmesh < 1 || model.mesh_facenum[0] <= 0 ||
+      model.mesh_faceadr[0] < 0) {
+    return {};
+  }
+  const int* facetexcoord = model.mesh_facetexcoord + 3 * model.mesh_faceadr[0];
+  return {facetexcoord, facetexcoord + 3 * model.mesh_facenum[0]};
+}
+
+TEST_F(MjCMeshTest, CachedMeshPreservesInlineTexcoord) {
+  ScopedMeshCache cache;
+  ASSERT_THAT(cache.cache(), NotNull());
+  std::array<char, 1024> error;
+
+  MjModelPtr cold_b = LoadModelFromString(CachedMeshXml(kInlineTexcoordB),
+                                          error.data(), error.size());
+  ASSERT_THAT(cold_b.get(), NotNull()) << error.data();
+  ASSERT_EQ(cold_b->nmesh, 1);
+  ASSERT_EQ(cold_b->mesh_texcoordnum[0], 8);
+  ASSERT_GE(cold_b->mesh_texcoordadr[0], 0);
+  const std::vector<mjtNum> cold_uv = MeshTexcoords(*cold_b);
+  ASSERT_EQ(cold_uv.size(), 16);
+  const std::vector<int> cold_face_uv = MeshFacetexcoords(*cold_b);
+  ASSERT_EQ(cold_face_uv.size(), 36);
+
+  cache.Clear();
+  error.fill('\0');
+  MjModelPtr a =
+      LoadModelFromString(CachedMeshXml(""), error.data(), error.size());
+  ASSERT_THAT(a.get(), NotNull()) << error.data();
+  ASSERT_EQ(a->mesh_texcoordnum[0], 0);
+  ASSERT_GT(mj_getCacheSize(cache.cache()), 0);
+
+  error.fill('\0');
+  MjModelPtr warm_b = LoadModelFromString(CachedMeshXml(kInlineTexcoordB),
+                                          error.data(), error.size());
+  ASSERT_THAT(warm_b.get(), NotNull()) << error.data();
+  ASSERT_EQ(warm_b->mesh_texcoordnum[0], 8);
+  ASSERT_GE(warm_b->mesh_texcoordadr[0], 0);
+  EXPECT_THAT(MeshTexcoords(*warm_b),
+              ::testing::Pointwise(MjNear(1e-6, 1e-5), cold_uv));
+  EXPECT_EQ(MeshFacetexcoords(*warm_b), cold_face_uv);
+}
+
+TEST_F(MjCMeshTest, CachedMeshDoesNotContaminateFileOnlyMesh) {
+  ScopedMeshCache cache;
+  ASSERT_THAT(cache.cache(), NotNull());
+  std::array<char, 1024> error;
+
+  MjModelPtr cold_a =
+      LoadModelFromString(CachedMeshXml(""), error.data(), error.size());
+  ASSERT_THAT(cold_a.get(), NotNull()) << error.data();
+  ASSERT_EQ(cold_a->mesh_texcoordnum[0], 0);
+
+  cache.Clear();
+  error.fill('\0');
+  MjModelPtr b = LoadModelFromString(CachedMeshXml(kInlineTexcoordB),
+                                     error.data(), error.size());
+  ASSERT_THAT(b.get(), NotNull()) << error.data();
+  ASSERT_EQ(b->mesh_texcoordnum[0], 8);
+
+  error.fill('\0');
+  MjModelPtr warm_a =
+      LoadModelFromString(CachedMeshXml(""), error.data(), error.size());
+  ASSERT_THAT(warm_a.get(), NotNull()) << error.data();
+  ASSERT_EQ(warm_a->mesh_texcoordnum[0], 0);
+  EXPECT_EQ(MeshFacetexcoords(*warm_a), MeshFacetexcoords(*cold_a));
+}
+
+TEST_F(MjCMeshTest, CachedMeshRejectsRepeatedFileData) {
+  ScopedMeshCache cache;
+  ASSERT_THAT(cache.cache(), NotNull());
+  std::array<char, 1024> error;
+
+  error.fill('\0');
+  MjModelPtr cold_d = LoadModelFromString(CachedMeshXml(kRepeatedFace),
+                                          error.data(), error.size());
+  EXPECT_THAT(cold_d.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("repeated face specification"));
+
+  cache.Clear();
+  error.fill('\0');
+  MjModelPtr a =
+      LoadModelFromString(CachedMeshXml(""), error.data(), error.size());
+  ASSERT_THAT(a.get(), NotNull()) << error.data();
+  ASSERT_GT(mj_getCacheSize(cache.cache()), 0);
+  const std::size_t cache_size = mj_getCacheSize(cache.cache());
+
+  error.fill('\0');
+  MjModelPtr warm_d = LoadModelFromString(CachedMeshXml(kRepeatedFace),
+                                          error.data(), error.size());
+  EXPECT_THAT(warm_d.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("repeated face specification"));
+  EXPECT_EQ(mj_getCacheSize(cache.cache()), cache_size);
+
+  error.fill('\0');
+  MjModelPtr warm_a =
+      LoadModelFromString(CachedMeshXml(""), error.data(), error.size());
+  ASSERT_THAT(warm_a.get(), NotNull()) << error.data();
+  EXPECT_EQ(warm_a->mesh_texcoordnum[0], 0);
+  EXPECT_EQ(MeshFacetexcoords(*warm_a), MeshFacetexcoords(*a));
+}
+
+TEST_F(MjCMeshTest, CachedMeshPreservesDistinctInlineData) {
+  ScopedMeshCache cache;
+  ASSERT_THAT(cache.cache(), NotNull());
+  std::array<char, 1024> error;
+
+  MjModelPtr cold_b = LoadModelFromString(CachedMeshXml(kInlineTexcoordB),
+                                          error.data(), error.size());
+  ASSERT_THAT(cold_b.get(), NotNull()) << error.data();
+  ASSERT_EQ(cold_b->mesh_texcoordnum[0], 8);
+
+  cache.Clear();
+  error.fill('\0');
+  MjModelPtr cold_c = LoadModelFromString(CachedMeshXml(kInlineTexcoordC),
+                                          error.data(), error.size());
+  ASSERT_THAT(cold_c.get(), NotNull()) << error.data();
+  ASSERT_EQ(cold_c->mesh_texcoordnum[0], 8);
+
+  const std::vector<mjtNum> cold_b_uv = MeshTexcoords(*cold_b);
+  const std::vector<mjtNum> cold_c_uv = MeshTexcoords(*cold_c);
+  ASSERT_EQ(cold_b_uv.size(), 16);
+  ASSERT_EQ(cold_c_uv.size(), 16);
+  ASSERT_NE(cold_b_uv, cold_c_uv);
+
+  cache.Clear();
+  error.fill('\0');
+  MjModelPtr b = LoadModelFromString(CachedMeshXml(kInlineTexcoordB),
+                                     error.data(), error.size());
+  ASSERT_THAT(b.get(), NotNull()) << error.data();
+  ASSERT_EQ(b->mesh_texcoordnum[0], 8);
+
+  error.fill('\0');
+  MjModelPtr c = LoadModelFromString(CachedMeshXml(kInlineTexcoordC),
+                                     error.data(), error.size());
+  ASSERT_THAT(c.get(), NotNull()) << error.data();
+  ASSERT_EQ(c->mesh_texcoordnum[0], 8);
+  EXPECT_THAT(MeshTexcoords(*c),
+              ::testing::Pointwise(MjNear(1e-6, 1e-5), cold_c_uv));
+  EXPECT_EQ(MeshFacetexcoords(*c), MeshFacetexcoords(*cold_c));
+}
+
 }  // namespace
 }  // namespace mujoco
