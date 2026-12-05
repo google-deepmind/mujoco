@@ -6768,7 +6768,7 @@ rotational transmissions, setpoints are interpreted on the circle, as for :ref:`
 integrated setpoint is re-anchored to a bounded representative at each timestep, so clamping is not required for
 winding targets.
 
-This element has one custom attribute in addition to the common attributes:
+This element has four custom attribute in addition to the common attributes:
 
 .. _actuator-intvelocity-name:
 
