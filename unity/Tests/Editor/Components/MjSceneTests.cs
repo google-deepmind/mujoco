@@ -39,8 +39,14 @@ public class MjSceneGenerationTests {
     _fakeBodyB.enabled = true;
     var mjcf = _scene.CreateScene(skipCompile:true);
 
-    var first = _fakeBodyA.GetInstanceID() < _fakeBodyB.GetInstanceID() ? _fakeBodyA : _fakeBodyB;
-    var second = _fakeBodyA.GetInstanceID() < _fakeBodyB.GetInstanceID() ? _fakeBodyB : _fakeBodyA;
+#if UNITY_6000_5_OR_NEWER
+    var aBeforeB =
+        EntityId.ToULong(_fakeBodyA.GetEntityId()) < EntityId.ToULong(_fakeBodyB.GetEntityId());
+#else
+    var aBeforeB = _fakeBodyA.GetInstanceID() < _fakeBodyB.GetInstanceID();
+#endif
+    var first = aBeforeB ? _fakeBodyA : _fakeBodyB;
+    var second = aBeforeB ? _fakeBodyB : _fakeBodyA;
 
     int firstIndex = int.Parse(first.MujocoName.Replace("component_", ""));
     int secondIndex = int.Parse(second.MujocoName.Replace("component_", ""));
@@ -100,14 +106,18 @@ public class MjSceneGenerationTests {
     _fakeBodyA.enabled = true;
     _fakeBodyB.enabled = true;
     var mjcf = _scene.CreateScene(skipCompile:true);
-    // Three components are already in this scene: body, joint and inertia (see SetUp function below)
-    var mjcfFakeBodyB = mjcf.SelectNodes("/mujoco/worldbody/body")[1] as XmlElement;
-    var mjcfFakeBodyA = mjcf.SelectNodes("/mujoco/worldbody/body/body")[0] as XmlElement;
-    Assert.That(mjcfFakeBodyA, Is.Not.Null);
+    // Sibling roots are ordered by object id, and that order differs between Unity versions, so the
+    // bodies are looked up by name instead of by position.
+    var mjcfFakeBodyB = mjcf.SelectSingleNode(
+        $"/mujoco/worldbody/body[@name='{_fakeBodyB.MujocoName}']") as XmlElement;
     Assert.That(mjcfFakeBodyB, Is.Not.Null);
-    // B is the parent, so it appears first in the XML
-    Assert.That(mjcfFakeBodyB.GetAttribute("name"), Is.EqualTo("component_3"));
-    Assert.That(mjcfFakeBodyA.GetAttribute("name"), Is.EqualTo("component_4"));
+    var mjcfFakeBodyA = mjcfFakeBodyB.SelectSingleNode(
+        $"body[@name='{_fakeBodyA.MujocoName}']") as XmlElement;
+    Assert.That(mjcfFakeBodyA, Is.Not.Null);
+    // B is the parent, so it is named directly before A.
+    int bIndex = int.Parse(_fakeBodyB.MujocoName.Replace("component_", ""));
+    int aIndex = int.Parse(_fakeBodyA.MujocoName.Replace("component_", ""));
+    Assert.That(aIndex, Is.EqualTo(bIndex + 1));
   }
 
   [Test]
