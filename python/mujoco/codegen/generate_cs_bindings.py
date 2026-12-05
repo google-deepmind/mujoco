@@ -16,7 +16,6 @@
 
 import re
 import sys
-import ctypes
 
 from absl import app
 from absl import flags
@@ -127,7 +126,7 @@ C_TO_CS_TYPE = {
     'unsigned int': 'uint',
     'float': 'float',
     'double': 'double',
-    'char': 'char',
+    'char': 'sbyte',
     'unsigned char': 'byte',
     'size_t': 'UIntPtr',
     'int64_t': 'Int64',
@@ -137,7 +136,7 @@ C_TO_CS_TYPE = {
     'mjtNum': 'double',
     'mjtByte': 'byte',
     'mjtBool': 'byte',
-    'mjtSize': 'UInt64' if ctypes.sizeof(ctypes.c_size_t) == 8 else 'UInt32',
+    'mjtSize': 'Int64',
 }
 
 PYTHON_TYPE_TO_CS_TYPE = {
@@ -548,8 +547,6 @@ def _field_to_cs_member(field, known_structs):
       if _is_opaque_type(inner.name):
         return f'  public void* {name};\n'
       cs_type = _resolve_type_name(inner.name)
-      if inner.name == 'char' and not field_type.is_const:
-        return f'  public char* {name};\n'
       return f'  public {cs_type}* {name};\n'
     elif isinstance(inner, ast_nodes.PointerType):
       inner_cs = _resolve_cs_type(inner)
@@ -560,11 +557,22 @@ def _field_to_cs_member(field, known_structs):
   return f'  public int {name};\n'
 
 
-def _anonymous_union_to_cs(union_decl, known_structs):
-  result = ''
-  for sub_field in union_decl.fields:
-    result += _field_to_cs_member(sub_field, known_structs)
-  return result
+def _union_field_to_cs_member(field, known_structs):
+  member = _field_to_cs_member(field, known_structs)
+  return '  [FieldOffset(0)]\n' + member
+
+
+def _anonymous_union_type_name(parent_typename, union_index, total_unions):
+  stem = parent_typename.rstrip('_')
+  if total_unions == 1:
+    return f'{stem}Union_'
+  return f'{stem}Union{union_index}_'
+
+
+def _anonymous_union_field_name(union_index, total_unions):
+  if total_unions == 1:
+    return 'union_'
+  return f'union{union_index}_'
 
 
 def _anonymous_struct_to_cs(struct_decl, known_structs):
@@ -575,8 +583,29 @@ def _anonymous_struct_to_cs(struct_decl, known_structs):
 
 
 def _emit_anonymous_sub_structs(output, struct_decl, known_structs):
-  """Emits separate struct declarations for anonymous sub-structs."""
+  """Emits separate struct declarations for anonymous sub-structs and unions."""
+  parent_typename = _get_struct_typename(struct_decl)
+  total_unions = sum(
+      1
+      for f in struct_decl.fields
+      if isinstance(f, ast_nodes.AnonymousUnionDecl)
+  )
+  union_index = 0
+
   for field in struct_decl.fields:
+    if isinstance(field, ast_nodes.AnonymousUnionDecl):
+      union_type_name = _anonymous_union_type_name(
+          parent_typename, union_index, total_unions
+      )
+      union_index += 1
+      output.write('\n[StructLayout(LayoutKind.Explicit)]\n')
+      output.write(f'public unsafe struct {union_type_name} {{\n')
+      for sub_field in field.fields:
+        output.write(_union_field_to_cs_member(sub_field, known_structs))
+      output.write('}\n')
+      known_structs.add(union_type_name)
+      continue
+
     if not isinstance(field, ast_nodes.StructFieldDecl):
       continue
     if not isinstance(
@@ -585,11 +614,16 @@ def _emit_anonymous_sub_structs(output, struct_decl, known_structs):
     ):
       continue
     sub_type_name = field.name
-    output.write('\n[StructLayout(LayoutKind.Sequential)]\n')
+    is_union = isinstance(field.type, ast_nodes.AnonymousUnionDecl)
+    layout = 'Explicit' if is_union else 'Sequential'
+    output.write(f'\n[StructLayout(LayoutKind.{layout})]\n')
     output.write(f'public unsafe struct {sub_type_name} {{\n')
     for sub_field in field.type.fields:
       if isinstance(sub_field, ast_nodes.StructFieldDecl):
-        output.write(_field_to_cs_member(sub_field, known_structs))
+        if is_union:
+          output.write(_union_field_to_cs_member(sub_field, known_structs))
+        else:
+          output.write(_field_to_cs_member(sub_field, known_structs))
       elif isinstance(
           sub_field,
           (ast_nodes.AnonymousUnionDecl, ast_nodes.AnonymousStructDecl),
@@ -600,42 +634,56 @@ def _emit_anonymous_sub_structs(output, struct_decl, known_structs):
     known_structs.add(sub_type_name)
 
 
+def _write_single_struct(output, struct_decl, known_structs):
+  """Writes a single struct declaration and any anonymous nested types."""
+  typename = _get_struct_typename(struct_decl)
+  _emit_anonymous_sub_structs(output, struct_decl, known_structs)
+
+  total_unions = sum(
+      1
+      for f in struct_decl.fields
+      if isinstance(f, ast_nodes.AnonymousUnionDecl)
+  )
+  union_index = 0
+
+  output.write('\n[StructLayout(LayoutKind.Sequential)]\n')
+  output.write(f'public unsafe struct {typename} {{\n')
+
+  for field in struct_decl.fields:
+    if isinstance(field, ast_nodes.StructFieldDecl):
+      if field.array_extent is not None:
+        cs_type = _resolve_cs_type(field.type)
+        name = _mangle_name(field.name)
+        output.write(f'  public {cs_type} {name};\n')
+      else:
+        output.write(_field_to_cs_member(field, known_structs))
+    elif isinstance(field, ast_nodes.AnonymousUnionDecl):
+      union_type_name = _anonymous_union_type_name(
+          typename, union_index, total_unions
+      )
+      union_field_name = _anonymous_union_field_name(union_index, total_unions)
+      union_index += 1
+      output.write(f'  public {union_type_name} {union_field_name};\n')
+    elif isinstance(field, ast_nodes.AnonymousStructDecl):
+      output.write(_anonymous_struct_to_cs(field, known_structs))
+
+  output.write('}\n')
+  known_structs.add(typename)
+
+
 def _write_structs(output, known_structs):
   """Writes struct declarations to a file."""
   output.write('\n// ' + '-' * 31 + 'struct declarations' + '-' * 27 + '\n')
+  for stub in _STUB_STRUCTS:
+    if stub not in known_structs:
+      output.write('\n[StructLayout(LayoutKind.Sequential)]\n')
+      output.write(f'public unsafe struct {stub} {{}}\n')
+      known_structs.add(stub)
+
   for struct_name, struct_decl in introspect_structs.STRUCTS.items():
     if _is_omitted_struct(struct_name):
       continue
-
-    typename = _get_struct_typename(struct_decl)
-
-    _emit_anonymous_sub_structs(output, struct_decl, known_structs)
-
-    output.write('\n[StructLayout(LayoutKind.Sequential)]\n')
-    output.write(f'public unsafe struct {typename} {{\n')
-
-    for field in struct_decl.fields:
-      if isinstance(field, ast_nodes.StructFieldDecl):
-        if field.array_extent is not None:
-          cs_type = _resolve_cs_type(field.type)
-          name = _mangle_name(field.name)
-          output.write(f'  public {cs_type} {name};\n')
-        else:
-          output.write(_field_to_cs_member(field, known_structs))
-      elif isinstance(
-          field, (ast_nodes.AnonymousUnionDecl, ast_nodes.AnonymousStructDecl)
-      ):
-        for sub_field in field.fields:
-          output.write(_field_to_cs_member(sub_field, known_structs))
-
-    output.write('}\n')
-    known_structs.add(typename)
-
-  for stub in _STUB_STRUCTS:
-    if stub not in known_structs:
-      output.write(f'\n[StructLayout(LayoutKind.Sequential)]\n')
-      output.write(f'public unsafe struct {stub} {{}}\n')
-      known_structs.add(stub)
+    _write_single_struct(output, struct_decl, known_structs)
 
 
 def _func_param_to_cs(param):

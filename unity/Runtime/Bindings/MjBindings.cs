@@ -911,13 +911,28 @@ public enum mjtSection : int{
 // -------------------------------struct declarations---------------------------
 
 [StructLayout(LayoutKind.Sequential)]
+public unsafe struct _mjVFS {}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct mjuiItemSingle_ {}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct mjuiItemMulti_ {}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct mjuiItemSlider_ {}
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct mjuiItemEdit_ {}
+
+[StructLayout(LayoutKind.Sequential)]
 public unsafe struct mjLogMessage_ {
   public int level;
   public int topic;
-  public fixed char subject[1024];
-  public char* body;
-  public char* func;
-  public char* file;
+  public fixed sbyte subject[1024];
+  public sbyte* body;
+  public sbyte* func;
+  public sbyte* file;
   public int line;
   public byte timestamp;
 }
@@ -926,7 +941,7 @@ public unsafe struct mjLogMessage_ {
 public unsafe struct mjLogConfig_ {
   public byte logto_console;
   public byte logto_file;
-  public fixed char logfile[1024];
+  public fixed sbyte logfile[1024];
   public int topics;
 }
 
@@ -1106,105 +1121,105 @@ public unsafe struct mjStatistic_ {
 
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct mjModel_ {
-  public UInt64 nq;
-  public UInt64 nv;
-  public UInt64 nu;
-  public UInt64 nactuator;
-  public UInt64 nout;
-  public UInt64 na;
-  public UInt64 nbody;
-  public UInt64 nbvh;
-  public UInt64 nbvhstatic;
-  public UInt64 nbvhdynamic;
-  public UInt64 noct;
-  public UInt64 njnt;
-  public UInt64 ntree;
-  public UInt64 nM;
-  public UInt64 nB;
-  public UInt64 nC;
-  public UInt64 nD;
-  public UInt64 ngeom;
-  public UInt64 nsite;
-  public UInt64 ncam;
-  public UInt64 nlight;
-  public UInt64 nflex;
-  public UInt64 nflexnode;
-  public UInt64 nflexvert;
-  public UInt64 nflexedge;
-  public UInt64 nflexelem;
-  public UInt64 nflexelemdata;
-  public UInt64 nflexstiffness;
-  public UInt64 nflexbending;
-  public UInt64 nefm0dof;
-  public UInt64 nefm0L;
-  public UInt64 nefmCvert;
-  public UInt64 nflexelemedge;
-  public UInt64 nflexshelldata;
-  public UInt64 nflexcell;
-  public UInt64 nflextexcoord;
-  public UInt64 nJfe;
-  public UInt64 nmesh;
-  public UInt64 nmeshvert;
-  public UInt64 nmeshnormal;
-  public UInt64 nmeshtexcoord;
-  public UInt64 nmeshface;
-  public UInt64 nmeshgraph;
-  public UInt64 nmeshpoly;
-  public UInt64 nmeshpolyvert;
-  public UInt64 nmeshpolymap;
-  public UInt64 nskin;
-  public UInt64 nskinvert;
-  public UInt64 nskintexvert;
-  public UInt64 nskinface;
-  public UInt64 nskinbone;
-  public UInt64 nskinbonevert;
-  public UInt64 nhfield;
-  public UInt64 nhfielddata;
-  public UInt64 ntex;
-  public UInt64 ntexdata;
-  public UInt64 nmat;
-  public UInt64 npair;
-  public UInt64 nexclude;
-  public UInt64 neq;
-  public UInt64 ntendon;
-  public UInt64 nJten;
-  public UInt64 nwrap;
-  public UInt64 nsensor;
-  public UInt64 nnumeric;
-  public UInt64 nnumericdata;
-  public UInt64 ntext;
-  public UInt64 ntextdata;
-  public UInt64 ntuple;
-  public UInt64 ntupledata;
-  public UInt64 nkey;
-  public UInt64 nmocap;
-  public UInt64 nplugin;
-  public UInt64 npluginattr;
-  public UInt64 nuser_body;
-  public UInt64 nuser_jnt;
-  public UInt64 nuser_geom;
-  public UInt64 nuser_site;
-  public UInt64 nuser_cam;
-  public UInt64 nuser_tendon;
-  public UInt64 nuser_actuator;
-  public UInt64 nuser_sensor;
-  public UInt64 nnames;
-  public UInt64 npaths;
-  public UInt64 nplastic;
-  public UInt64 nnames_map;
-  public UInt64 nJmom;
-  public UInt64 ngravcomp;
-  public UInt64 nemax;
-  public UInt64 njmax;
-  public UInt64 nconmax;
-  public UInt64 npolygonmax;
-  public UInt64 nmeshdegmax;
-  public UInt64 nuserdata;
-  public UInt64 nsensordata;
-  public UInt64 npluginstate;
-  public UInt64 nhistory;
-  public UInt64 narena;
-  public UInt64 nbuffer;
+  public Int64 nq;
+  public Int64 nv;
+  public Int64 nu;
+  public Int64 nactuator;
+  public Int64 nout;
+  public Int64 na;
+  public Int64 nbody;
+  public Int64 nbvh;
+  public Int64 nbvhstatic;
+  public Int64 nbvhdynamic;
+  public Int64 noct;
+  public Int64 njnt;
+  public Int64 ntree;
+  public Int64 nM;
+  public Int64 nB;
+  public Int64 nC;
+  public Int64 nD;
+  public Int64 ngeom;
+  public Int64 nsite;
+  public Int64 ncam;
+  public Int64 nlight;
+  public Int64 nflex;
+  public Int64 nflexnode;
+  public Int64 nflexvert;
+  public Int64 nflexedge;
+  public Int64 nflexelem;
+  public Int64 nflexelemdata;
+  public Int64 nflexstiffness;
+  public Int64 nflexbending;
+  public Int64 nefm0dof;
+  public Int64 nefm0L;
+  public Int64 nefmCvert;
+  public Int64 nflexelemedge;
+  public Int64 nflexshelldata;
+  public Int64 nflexcell;
+  public Int64 nflextexcoord;
+  public Int64 nJfe;
+  public Int64 nmesh;
+  public Int64 nmeshvert;
+  public Int64 nmeshnormal;
+  public Int64 nmeshtexcoord;
+  public Int64 nmeshface;
+  public Int64 nmeshgraph;
+  public Int64 nmeshpoly;
+  public Int64 nmeshpolyvert;
+  public Int64 nmeshpolymap;
+  public Int64 nskin;
+  public Int64 nskinvert;
+  public Int64 nskintexvert;
+  public Int64 nskinface;
+  public Int64 nskinbone;
+  public Int64 nskinbonevert;
+  public Int64 nhfield;
+  public Int64 nhfielddata;
+  public Int64 ntex;
+  public Int64 ntexdata;
+  public Int64 nmat;
+  public Int64 npair;
+  public Int64 nexclude;
+  public Int64 neq;
+  public Int64 ntendon;
+  public Int64 nJten;
+  public Int64 nwrap;
+  public Int64 nsensor;
+  public Int64 nnumeric;
+  public Int64 nnumericdata;
+  public Int64 ntext;
+  public Int64 ntextdata;
+  public Int64 ntuple;
+  public Int64 ntupledata;
+  public Int64 nkey;
+  public Int64 nmocap;
+  public Int64 nplugin;
+  public Int64 npluginattr;
+  public Int64 nuser_body;
+  public Int64 nuser_jnt;
+  public Int64 nuser_geom;
+  public Int64 nuser_site;
+  public Int64 nuser_cam;
+  public Int64 nuser_tendon;
+  public Int64 nuser_actuator;
+  public Int64 nuser_sensor;
+  public Int64 nnames;
+  public Int64 npaths;
+  public Int64 nplastic;
+  public Int64 nnames_map;
+  public Int64 nJmom;
+  public Int64 ngravcomp;
+  public Int64 nemax;
+  public Int64 njmax;
+  public Int64 nconmax;
+  public Int64 npolygonmax;
+  public Int64 nmeshdegmax;
+  public Int64 nuserdata;
+  public Int64 nsensordata;
+  public Int64 npluginstate;
+  public Int64 nhistory;
+  public Int64 narena;
+  public Int64 nbuffer;
   public byte flg_gravcomp;
   public byte flg_surfacevel;
   public byte flg_adhesion;
@@ -1516,7 +1531,7 @@ public unsafe struct mjModel_ {
   public int* tex_height;
   public int* tex_width;
   public int* tex_nchannel;
-  public UInt64* tex_adr;
+  public Int64* tex_adr;
   public byte* tex_data;
   public int* tex_pathadr;
   public int* tex_contenttypeadr;
@@ -1644,14 +1659,14 @@ public unsafe struct mjModel_ {
   public int* plugin;
   public int* plugin_stateadr;
   public int* plugin_statenum;
-  public char* plugin_attr;
+  public sbyte* plugin_attr;
   public int* plugin_attradr;
   public int* numeric_adr;
   public int* numeric_size;
   public double* numeric_data;
   public int* text_adr;
   public int* text_size;
-  public char* text_data;
+  public sbyte* text_data;
   public int* tuple_adr;
   public int* tuple_size;
   public int* tuple_objtype;
@@ -1688,9 +1703,9 @@ public unsafe struct mjModel_ {
   public int* name_tupleadr;
   public int* name_keyadr;
   public int* name_pluginadr;
-  public char* names;
+  public sbyte* names;
   public int* names_map;
-  public char* paths;
+  public sbyte* paths;
   public int* B_rownnz;
   public int* B_rowadr;
   public int* B_colind;
@@ -1764,16 +1779,16 @@ public unsafe struct mjSolverStat_ {
 
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct mjData_ {
-  public UInt64 narena;
-  public UInt64 nbuffer;
+  public Int64 narena;
+  public Int64 nbuffer;
   public int nplugin;
   public UIntPtr pstack;
   public UIntPtr pbase;
   public UIntPtr parena;
   public UIntPtr threadpool;
   public byte threadlock;
-  public UInt64 maxuse_stack;
-  public UInt64 maxuse_arena;
+  public Int64 maxuse_stack;
+  public Int64 maxuse_arena;
   public int maxuse_con;
   public int maxuse_efc;
   public mjSolverStat_ solver0;
@@ -6022,7 +6037,7 @@ public unsafe struct mjsCompiler_ {
   public byte balanceinertia;
   public byte fitaabb;
   public byte degree;
-  public fixed char eulerseq[3];
+  public fixed sbyte eulerseq[3];
   public byte discardvisual;
   public byte usethread;
   public byte fusestatic;
@@ -6119,7 +6134,7 @@ public unsafe struct mjvGeom_ {
   public float reflectance;
   public fixed float texrepeat[2];
   public byte castshadow;
-  public fixed char label[100];
+  public fixed sbyte label[100];
   public float camdist;
   public float modelrbound;
   public byte transparent;
@@ -6324,12 +6339,12 @@ public unsafe struct mjvFigure_ {
   public fixed float textrgb[3];
   public fixed float linergb[100 * 3];
   public fixed float range[2 * 2];
-  public fixed char xformat[20];
-  public fixed char yformat[20];
-  public fixed char minwidth[20];
-  public fixed char title[1000];
-  public fixed char xlabel[100];
-  public fixed char linename[100 * 100];
+  public fixed sbyte xformat[20];
+  public fixed sbyte yformat[20];
+  public fixed sbyte minwidth[20];
+  public fixed sbyte title[1000];
+  public fixed sbyte xlabel[100];
+  public fixed sbyte linename[100 * 100];
   public int legendoffset;
   public int subplot;
   public fixed int highlight[2];
@@ -6353,8 +6368,8 @@ public unsafe struct mjrRect_ {
 
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct mjrRendererInfo_ {
-  public char* renderer;
-  public char* backend;
+  public sbyte* renderer;
+  public sbyte* backend;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -6479,7 +6494,7 @@ public unsafe struct mjuiState_ {
   public int dragrect;
   public int dragbutton;
   public int dropcount;
-  public char** droppaths;
+  public sbyte** droppaths;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -6531,26 +6546,35 @@ public unsafe struct mjuiThemeColor_ {
   public fixed float cursor[3];
 }
 
+[StructLayout(LayoutKind.Explicit)]
+public unsafe struct mjuiItemUnion_ {
+  [FieldOffset(0)]
+  public mjuiItemSingle_ single;
+  [FieldOffset(0)]
+  public mjuiItemMulti_ multi;
+  [FieldOffset(0)]
+  public mjuiItemSlider_ slider;
+  [FieldOffset(0)]
+  public mjuiItemEdit_ edit;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct mjuiItem_ {
   public int type;
-  public fixed char name[40];
+  public fixed sbyte name[40];
   public int state;
   public void* pdata;
   public int sectionid;
   public int itemid;
   public int userid;
-  public mjuiItemSingle_ single;
-  public mjuiItemMulti_ multi;
-  public mjuiItemSlider_ slider;
-  public mjuiItemEdit_ edit;
+  public mjuiItemUnion_ union_;
   public mjrRect_ rect;
   public int skip;
 }
 
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct mjuiSection_ {
-  public fixed char name[40];
+  public fixed sbyte name[40];
   public int state;
   public int modifier;
   public int shortcut;
@@ -6783,7 +6807,7 @@ public unsafe struct mjUI_ {
   public int edititem;
   public int editcursor;
   public int editscroll;
-  public fixed char edittext[300];
+  public fixed sbyte edittext[300];
   public mjuiItem_* editchanged;
   public int nsect;
   public mjuiSection_ sect0;
@@ -6801,27 +6825,12 @@ public unsafe struct mjUI_ {
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct mjuiDef_ {
   public int type;
-  public fixed char name[40];
+  public fixed sbyte name[40];
   public int state;
   public void* pdata;
-  public fixed char other[300];
+  public fixed sbyte other[300];
   public int otherint;
 }
-
-[StructLayout(LayoutKind.Sequential)]
-public unsafe struct _mjVFS {}
-
-[StructLayout(LayoutKind.Sequential)]
-public unsafe struct mjuiItemSingle_ {}
-
-[StructLayout(LayoutKind.Sequential)]
-public unsafe struct mjuiItemMulti_ {}
-
-[StructLayout(LayoutKind.Sequential)]
-public unsafe struct mjuiItemSlider_ {}
-
-[StructLayout(LayoutKind.Sequential)]
-public unsafe struct mjuiItemEdit_ {}
 
 // ------------------------------Function declarations--------------------------
 
@@ -6865,7 +6874,7 @@ public static unsafe extern void mj_clearCache(mjCache_* cache);
 public static unsafe extern mjModel_* mj_loadXML([MarshalAs(UnmanagedType.LPStr)]string filename, void* vfs, StringBuilder error, int error_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
-public static unsafe extern UInt64 mj_encode(void* s, mjModel_* m, [MarshalAs(UnmanagedType.LPStr)]string filename, [MarshalAs(UnmanagedType.LPStr)]string content_type, void* vfs, StringBuilder error, int error_sz);
+public static unsafe extern Int64 mj_encode(void* s, mjModel_* m, [MarshalAs(UnmanagedType.LPStr)]string filename, [MarshalAs(UnmanagedType.LPStr)]string content_type, void* vfs, StringBuilder error, int error_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern int mj_loadTexture(mjModel_* m, int id, byte** data, int* width, int* height, int* colorspace, StringBuilder error, int error_sz);
@@ -6919,19 +6928,19 @@ public static unsafe extern void mj_defaultVisual(mjVisual_* vis);
 public static unsafe extern mjModel_* mj_copyModel(mjModel_* dest, mjModel_* src);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
-public static unsafe extern void mj_saveModel(mjModel_* m, [MarshalAs(UnmanagedType.LPStr)]string filename, void* buffer, UInt64 buffer_sz);
+public static unsafe extern void mj_saveModel(mjModel_* m, [MarshalAs(UnmanagedType.LPStr)]string filename, void* buffer, Int64 buffer_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern mjModel_* mj_loadModel([MarshalAs(UnmanagedType.LPStr)]string filename, void* vfs);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
-public static unsafe extern mjModel_* mj_loadModelBuffer(void* buffer, UInt64 buffer_sz);
+public static unsafe extern mjModel_* mj_loadModelBuffer(void* buffer, Int64 buffer_sz);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern void mj_deleteModel(mjModel_* m);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
-public static unsafe extern UInt64 mj_sizeModel(mjModel_* m);
+public static unsafe extern Int64 mj_sizeModel(mjModel_* m);
 
 [DllImport("mujoco", CallingConvention = CallingConvention.Cdecl)]
 public static unsafe extern mjData_* mj_makeData(mjModel_* m);
