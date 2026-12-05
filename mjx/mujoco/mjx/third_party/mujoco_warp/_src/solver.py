@@ -6855,12 +6855,20 @@ def _noslip_add(nv: int, vec_in: wp.array[float], scale: float, vec_out: wp.arra
       vec_out[k] += scale * vec_in[k]
 
 
+# relative convergence tolerance on ||v||^2 for the QCQP solvers
+_QCQP_TOL = 1.0e-6
+
+
 @wp.func
 def _qcqp2(Ain: types.mat55, bin: types.vec5, d: types.vec5, r: float):
   """Solves min 0.5 x' A x + x' b s.t.
 
   sum (x_i / d_i)^2 <= r^2 in 2 dimensions (mju_QCQP2).
   """
+  # degenerate radius
+  if not (r > 0.0):
+    return types.vec5(0.0), False
+
   # scale A, b so that constraint becomes x' x <= r^2
   b1 = bin[0] * d[0]
   b2 = bin[1] * d[1]
@@ -6869,9 +6877,11 @@ def _qcqp2(Ain: types.mat55, bin: types.vec5, d: types.vec5, r: float):
   A12 = Ain[0, 1] * d[0] * d[1]
 
   # Newton iteration
+  r2 = r * r
   la = float(0.0)
   v1 = float(0.0)
   v2 = float(0.0)
+  active = bool(False)
   for _ in range(20):
     # det(A + la)
     det = (A11 + la) * (A22 + la) - A12 * A12
@@ -6890,23 +6900,32 @@ def _qcqp2(Ain: types.mat55, bin: types.vec5, d: types.vec5, r: float):
     v1 = -P11 * b1 - P12 * b2
     v2 = -P12 * b1 - P22 * b2
 
-    # check for convergence, or initial solution inside constraint set
-    val = v1 * v1 + v2 * v2 - r * r
-    if val < 1.0e-10:
+    # check for initial solution inside constraint set
+    v1sq = v1 * v1
+    v2sq = v2 * v2
+    nrm2 = v1sq + v2sq
+    if nrm2 <= r2:
       break
 
-    # deriv = -2 v' P v
-    deriv = -2.0 * (P11 * v1 * v1 + 2.0 * P12 * v1 * v2 + P22 * v2 * v2)
-
-    # compute update, exit if too small
-    delta = -val / deriv
-    if delta < 1.0e-10:
+    # outside constraint set: solution is constrained, check for convergence
+    active = True
+    if nrm2 <= r2 * (1.0 + _QCQP_TOL):
       break
 
-    la += delta
+    # vPv = v' P v
+    vPv = P11 * v1sq + 2.0 * P12 * v1 * v2 + P22 * v2sq
+
+    # Newton step on 1/r - 1/||v||, exit if denominator underflows or no progress
+    if not (vPv > 0.0):
+      break
+    la_new = la + (nrm2 / vPv) * ((wp.sqrt(nrm2) - r) / r)
+    if not (la_new > la) or not wp.isfinite(la_new):
+      break
+
+    la = la_new
 
   # undo scaling
-  return types.vec5(v1 * d[0], v2 * d[1], 0.0, 0.0, 0.0), la != 0.0
+  return types.vec5(v1 * d[0], v2 * d[1], 0.0, 0.0, 0.0), active
 
 
 @wp.func
@@ -6915,6 +6934,10 @@ def _qcqp3(Ain: types.mat55, bin: types.vec5, d: types.vec5, r: float):
 
   sum (x_i / d_i)^2 <= r^2 in 3 dimensions (mju_QCQP3).
   """
+  # degenerate radius
+  if not (r > 0.0):
+    return types.vec5(0.0), False
+
   # scale A, b so that constraint becomes x' x <= r^2
   b1 = bin[0] * d[0]
   b2 = bin[1] * d[1]
@@ -6927,10 +6950,12 @@ def _qcqp3(Ain: types.mat55, bin: types.vec5, d: types.vec5, r: float):
   A23 = Ain[1, 2] * d[1] * d[2]
 
   # Newton iteration
+  r2 = r * r
   la = float(0.0)
   v1 = float(0.0)
   v2 = float(0.0)
   v3 = float(0.0)
+  active = bool(False)
   for _ in range(20):
     # unscaled P
     P11 = (A22 + la) * (A33 + la) - A23 * A23
@@ -6961,23 +6986,33 @@ def _qcqp3(Ain: types.mat55, bin: types.vec5, d: types.vec5, r: float):
     v2 = -P12 * b1 - P22 * b2 - P23 * b3
     v3 = -P13 * b1 - P23 * b2 - P33 * b3
 
-    # check for convergence, or initial solution inside constraint set
-    val = v1 * v1 + v2 * v2 + v3 * v3 - r * r
-    if val < 1.0e-10:
+    # check for initial solution inside constraint set
+    v1sq = v1 * v1
+    v2sq = v2 * v2
+    v3sq = v3 * v3
+    nrm2 = v1sq + v2sq + v3sq
+    if nrm2 <= r2:
       break
 
-    # deriv = -2 v' P v
-    deriv = -2.0 * (P11 * v1 * v1 + P22 * v2 * v2 + P33 * v3 * v3) - 4.0 * (P12 * v1 * v2 + P13 * v1 * v3 + P23 * v2 * v3)
-
-    # compute update, exit if too small
-    delta = -val / deriv
-    if delta < 1.0e-10:
+    # outside constraint set: solution is constrained, check for convergence
+    active = True
+    if nrm2 <= r2 * (1.0 + _QCQP_TOL):
       break
 
-    la += delta
+    # vPv = v' P v
+    vPv = P11 * v1sq + P22 * v2sq + P33 * v3sq + 2.0 * (P12 * v1 * v2 + P13 * v1 * v3 + P23 * v2 * v3)
+
+    # Newton step on 1/r - 1/||v||, exit if denominator underflows or no progress
+    if not (vPv > 0.0):
+      break
+    la_new = la + (nrm2 / vPv) * ((wp.sqrt(nrm2) - r) / r)
+    if not (la_new > la) or not wp.isfinite(la_new):
+      break
+
+    la = la_new
 
   # undo scaling
-  return types.vec5(v1 * d[0], v2 * d[1], v3 * d[2], 0.0, 0.0), la != 0.0
+  return types.vec5(v1 * d[0], v2 * d[1], v3 * d[2], 0.0, 0.0), active
 
 
 @wp.func
@@ -7006,6 +7041,10 @@ def _qcqp5(Ain: types.mat55, bin: types.vec5, d: types.vec5, r: float):
   """
   # constant loop bounds let Warp unroll the loops and keep A and Ala in registers
 
+  # degenerate radius
+  if not (r > 0.0):
+    return types.vec5(0.0), False
+
   # scale A, b so that constraint becomes x' x <= r^2
   b = wp.cw_mul(bin, d)
   A = types.mat55()
@@ -7014,8 +7053,10 @@ def _qcqp5(Ain: types.mat55, bin: types.vec5, d: types.vec5, r: float):
       A[i, j] = Ain[i, j] * d[i] * d[j]
 
   # Newton iteration
+  r2 = r * r
   res = types.vec5(0.0)
   la = float(0.0)
+  active = bool(False)
   for _ in range(20):
     # make A + la
     Ala = A
@@ -7040,26 +7081,31 @@ def _qcqp5(Ain: types.mat55, bin: types.vec5, d: types.vec5, r: float):
     # res = -Ala \ b
     res = -_chol_solve5(Ala, b)
 
-    # val = b' Ala^-2 b - r^2
-    val = wp.dot(res, res) - r * r
-
-    # check for convergence, or initial solution inside constraint set
-    if val < 1.0e-10:
+    # check for initial solution inside constraint set
+    nrm2 = wp.dot(res, res)
+    if nrm2 <= r2:
       break
 
-    # deriv = -2 b' Ala^-3 b
+    # outside constraint set: solution is constrained, check for convergence
+    active = True
+    if nrm2 <= r2 * (1.0 + _QCQP_TOL):
+      break
+
+    # vPv = b' Ala^-3 b
     tmp = _chol_solve5(Ala, res)
-    deriv = -2.0 * wp.dot(res, tmp)
+    vPv = wp.dot(res, tmp)
 
-    # compute update, exit if too small
-    delta = -val / deriv
-    if delta < 1.0e-10:
+    # Newton step on 1/r - 1/||v||, exit if denominator underflows or no progress
+    if not (vPv > 0.0):
+      break
+    la_new = la + (nrm2 / vPv) * ((wp.sqrt(nrm2) - r) / r)
+    if not (la_new > la) or not wp.isfinite(la_new):
       break
 
-    la += delta
+    la = la_new
 
   # undo scaling
-  return wp.cw_mul(res, d), la != 0.0
+  return wp.cw_mul(res, d), active
 
 
 # rounding a new force to float32 moves the cost by ~eps * |force * gradient|

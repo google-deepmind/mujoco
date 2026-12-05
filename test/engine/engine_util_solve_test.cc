@@ -85,6 +85,154 @@ TEST_F(QCQP3Test, DegenerateAMatrix) {
   EXPECT_EQ(res[2], 0);
 }
 
+TEST_F(QCQP2Test, NonPositiveRadiusZeroed) {
+  const mjtNum nan_val = std::numeric_limits<mjtNum>::quiet_NaN();
+  for (int n : {2, 3, 5}) {
+    mjtNum Ain[25]{0}, bin[5]{1, -1, 2, -2, 3}, d[5]{1, 1, 1, 1, 1};
+    for (int i = 0; i < n; i++) {
+      Ain[i * n + i] = static_cast<mjtNum>(i + 2);
+    }
+    for (mjtNum r :
+         {static_cast<mjtNum>(0), static_cast<mjtNum>(-1), nan_val}) {
+      mjtNum res[5]{99, 99, 99, 99, 99};
+      int active = (n == 2)   ? mju_QCQP2(res, Ain, bin, d, r)
+                   : (n == 3) ? mju_QCQP3(res, Ain, bin, d, r)
+                              : mju_QCQP(res, Ain, bin, d, r, n);
+      EXPECT_EQ(active, 0);
+      for (int i = 0; i < n; i++) {
+        EXPECT_EQ(res[i], 0);
+      }
+    }
+  }
+}
+
+TEST_F(QCQP2Test, SmallRadiusRespectsCone) {
+  // With tiny r, absolute tolerance ||v||^2 - r^2 < 1e-10 would leave an
+  // unconstrained vector far outside the friction cone.
+  const mjtNum Ain[4]{1, 0, 0, 1};
+  const mjtNum bin[2]{-5e-6, 0};
+  const mjtNum d[2]{1, 1};
+  const mjtNum r = 1e-6;
+  mjtNum res[2]{0, 0};
+
+  EXPECT_EQ(mju_QCQP2(res, Ain, bin, d, r), 1);
+  EXPECT_NEAR(res[0], r, MjTol(1e-15, 1e-11));
+  EXPECT_NEAR(res[1], 0, MjTol(1e-15, 1e-11));
+}
+
+TEST_F(QCQP2Test, IllConditionedScaling) {
+  // Anisotropic d causes delta = -val/deriv < 1e-10 under naive Newton.
+  const mjtNum Ain[4]{1.0, 0.05, 0.05, 0.02};
+  const mjtNum bin[2]{-2.0, -50.0};
+  const mjtNum d[2]{1.0, 1e-4};
+  const mjtNum r = 1.0;
+  mjtNum res[2]{0, 0};
+
+  EXPECT_EQ(mju_QCQP2(res, Ain, bin, d, r), 1);
+  const mjtNum norm = mju_sqrt((res[0] / d[0]) * (res[0] / d[0]) +
+                               (res[1] / d[1]) * (res[1] / d[1]));
+  EXPECT_NEAR(norm, r, MjTol(1e-9, 1e-4));
+}
+
+using QCQPTest = MujocoTest;
+
+// Verify constrained KKT optimality: A*x + b = -la * x / d^2 with la >= 0.
+void ExpectQCQPOptimal(const mjtNum* Ain, const mjtNum* bin, const mjtNum* d,
+                       mjtNum r, int n, const mjtNum* res, int active) {
+  mjtNum v[5], g[5];
+  mjtNum norm2 = 0;
+  for (int i = 0; i < n; i++) {
+    v[i] = res[i] / d[i];
+    norm2 += v[i] * v[i];
+    mjtNum ax = 0;
+    for (int j = 0; j < n; j++) {
+      ax += Ain[i * n + j] * res[j];
+    }
+    g[i] = (ax + bin[i]) * d[i];
+  }
+  const mjtNum norm = mju_sqrt(norm2);
+  if (active == 0) {
+    EXPECT_LE(norm, r * (1 + MjTol(1e-9, 1e-4)));
+    for (int i = 0; i < n; i++) {
+      EXPECT_NEAR(g[i], 0, MjTol(1e-7, 1e-2));
+    }
+    return;
+  }
+  EXPECT_NEAR(norm, r, r * MjTol(1e-9, 1e-3));
+  const mjtNum g_dot_v = mju_dot(g, v, n);
+  const mjtNum la = -g_dot_v / norm2;
+  EXPECT_GE(la, -MjTol(1e-9, 1e-4));
+  mjtNum g_norm = mju_sqrt(mju_dot(g, g, n));
+  mjtNum err2 = 0;
+  for (int i = 0; i < n; i++) {
+    const mjtNum ri = g[i] + la * v[i];
+    err2 += ri * ri;
+  }
+  EXPECT_LE(mju_sqrt(err2), std::max<mjtNum>(1, g_norm) * MjTol(1e-8, 1e-3));
+}
+
+TEST_F(QCQPTest, Condim6TinyRollingFrictionNoStall) {
+  // Reproduces a condim=6 elliptic contact block with default rolling friction
+  // d = [1, 1, 0.005, 1e-4, 1e-4], whose 5th Cholesky pivot (~1.19e-10) sits
+  // just above mju_cholFactor's 1e-10 threshold. Under naive Newton on
+  // ||v||^2 - r^2, iter 0 produces delta ~ 6e-11 < 1e-10, stalling with la=0
+  // and returning an unflagged solution >1e5*r outside the cone.
+  const mjtNum d[5]{1.0, 1.0, 0.005, 1e-4, 1e-4};
+  const mjtNum Ain[25]{
+      0.80, 0.12,  -0.05, 0.02, -0.01, 0.12,  0.65,   0.08,  -0.01,
+      0.03, -0.05, 0.08,  2.50, 0.10,  -0.08, 0.02,   -0.01, 0.10,
+      1.20, 0.15,  -0.01, 0.03, -0.08, 0.15,  0.0365,
+  };
+  const mjtNum bin[5]{15.0, -8.0, 12.0, -5.0, 18.0};
+  const mjtNum r = 95.5;
+  mjtNum res[5]{0};
+
+  int active = mju_QCQP(res, Ain, bin, d, r, 5);
+  EXPECT_EQ(active, 1);
+  ExpectQCQPOptimal(Ain, bin, d, r, 5, res, active);
+}
+
+TEST_F(QCQPTest, UnconstrainedAndConstrainedRandom) {
+  std::mt19937_64 rng(42);
+  std::normal_distribution<double> normal(0.0, 1.0);
+  for (int trial = 0; trial < 50; trial++) {
+    for (int n : {2, 3, 5}) {
+      mjtNum G[25]{0}, Ain[25]{0}, bin[5]{0}, d[5]{0}, res[5]{0};
+      for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+          G[i * n + j] = normal(rng);
+        }
+        bin[i] = 5.0 * normal(rng);
+      }
+      for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+          mjtNum s = (i == j) ? 0.5 : 0.0;
+          for (int k = 0; k < n; k++) {
+            s += G[k * n + i] * G[k * n + j];
+          }
+          Ain[i * n + j] = s;
+        }
+      }
+      d[0] = 1.0;
+      d[1] = 1.0;
+      if (n >= 3) d[2] = 0.01;
+      if (n == 5) {
+        d[3] = 1e-3;
+        d[4] = 1e-3;
+      }
+      const mjtNum r = (trial % 2 == 0) ? 1.5 : 100.0;
+      int active = 0;
+      if (n == 2) {
+        active = mju_QCQP2(res, Ain, bin, d, r);
+      } else if (n == 3) {
+        active = mju_QCQP3(res, Ain, bin, d, r);
+      } else {
+        active = mju_QCQP(res, Ain, bin, d, r, n);
+      }
+      ExpectQCQPOptimal(Ain, bin, d, r, n, res, active);
+    }
+  }
+}
 // --------------------------- mju_boxQP ---------------------------------------
 
 using BoxQPTest = MujocoTest;

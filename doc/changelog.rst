@@ -95,6 +95,9 @@ Bug fixes
 - Fixed crashes in sensors: the :ref:`tactile<sensor-tactile>` sensor aborted on contact with an SDF geom without a
   plugin (it now uses the mesh octree) or a height field (now skipped), and the :ref:`touch<sensor-touch>` sensor
   aborted on a mesh site.
+- Fixed the elliptic cone friction solver used by PGS and :ref:`noslip<option-noslip_iterations>` returning forces far
+  outside the friction cone for badly scaled contacts, e.g. :at:`condim` 6 with small rolling friction. The solver now
+  uses a better-conditioned Newton step and a relative convergence tolerance.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

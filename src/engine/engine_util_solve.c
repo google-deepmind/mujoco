@@ -14,6 +14,7 @@
 
 #include "engine/engine_util_solve.h"
 
+#include <math.h>
 #include <stdio.h>
 
 #include <mujoco/mjdata.h>
@@ -2714,13 +2715,29 @@ void mju_solve3(mjtNum x[3], const mjtNum A[9], const mjtNum b[3]) {
 
 //---------------------------------- QCQP ----------------------------------------------------------
 
+// relative convergence tolerance on ||v||^2 for mju_QCQP*
+#ifdef mjUSESINGLE
+  #define mjQCQP_TOL 1e-6f
+#else
+  #define mjQCQP_TOL 1e-10
+#endif
+
+
 // solve QCQP in 2 dimensions:
 //  min  0.5*x'*A*x + x'*b  s.t.  sum (xi/di)^2 <= r^2
 // return 0 if unconstrained, 1 if constrained
 int mju_QCQP2(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
               const mjtNum* d, mjtNum r) {
   mjtNum A11, A22, A12, b1, b2;
-  mjtNum P11, P22, P12, det, detinv, v1, v2, la, val, deriv;
+  mjtNum P11, P22, P12, det, detinv, v1, v2, la, nrm2, vPv, r2 = r*r;
+  int flg_active = 0;
+
+  // degenerate radius
+  if (!(r > 0)) {
+    res[0] = 0;
+    res[1] = 0;
+    return 0;
+  }
 
   // scale A,b so that constraint becomes x'*x <= r*r
   b1 = bin[0]*d[0];
@@ -2752,32 +2769,42 @@ int mju_QCQP2(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
     v1 = -P11*b1 - P12*b2;
     v2 = -P12*b1 - P22*b2;
 
-    // val = v'*v - r*r
-    val = v1*v1 + v2*v2 - r*r;
+    // nrm2 = v'*v
+    mjtNum v1sq = v1*v1, v2sq = v2*v2;
+    nrm2 = v1sq + v2sq;
 
-    // check for convergence, or initial solution inside constraint set
-    if (val < 1e-10) {
+    // check for initial solution inside constraint set
+    if (nrm2 <= r2) {
       break;
     }
 
-    // deriv = -2 * v' * P * v
-    deriv = -2.0*(P11*v1*v1 + 2.0*P12*v1*v2 + P22*v2*v2);
+    // outside constraint set: solution is constrained, check for convergence
+    flg_active = 1;
+    if (nrm2 <= r2*(1 + mjQCQP_TOL)) {
+      break;
+    }
 
-    // compute update, exit if too small
-    mjtNum delta = -val/deriv;
-    if (delta < 1e-10) {
+    // vPv = v' * P * v
+    vPv = P11*v1sq + 2.0*P12*v1*v2 + P22*v2sq;
+
+    // Newton step on 1/r - 1/||v||, exit if denominator underflows or no progress
+    if (!(vPv > 0)) {
+      break;
+    }
+    mjtNum la_new = la + (nrm2 / vPv)*((mju_sqrt(nrm2) - r) / r);
+    if (!(la_new > la) || !isfinite(la_new)) {
       break;
     }
 
     // update
-    la += delta;
+    la = la_new;
   }
 
   // undo scaling
   res[0] = v1*d[0];
   res[1] = v2*d[1];
 
-  return (la != 0);
+  return flg_active;
 }
 
 
@@ -2787,7 +2814,16 @@ int mju_QCQP2(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
 int mju_QCQP3(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
               const mjtNum* d, mjtNum r) {
   mjtNum A11, A22, A33, A12, A13, A23, b1, b2, b3;
-  mjtNum P11, P22, P33, P12, P13, P23, det, detinv, v1, v2, v3, la, val, deriv;
+  mjtNum P11, P22, P33, P12, P13, P23, det, detinv, v1, v2, v3, la, nrm2, vPv, r2 = r*r;
+  int flg_active = 0;
+
+  // degenerate radius
+  if (!(r > 0)) {
+    res[0] = 0;
+    res[1] = 0;
+    res[2] = 0;
+    return 0;
+  }
 
   // scale A,b so that constraint becomes x'*x <= r*r
   b1 = bin[0]*d[0];
@@ -2838,26 +2874,35 @@ int mju_QCQP3(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
     v2 = -P12*b1 - P22*b2 - P23*b3;
     v3 = -P13*b1 - P23*b2 - P33*b3;
 
-    // val = v'*v - r*r
-    val = v1*v1 + v2*v2 + v3*v3 - r*r;
+    // nrm2 = v'*v
+    mjtNum v1sq = v1*v1, v2sq = v2*v2, v3sq = v3*v3;
+    nrm2 = v1sq + v2sq + v3sq;
 
-    // check for convergence, or initial solution inside constraint set
-    if (val < 1e-10) {
+    // check for initial solution inside constraint set
+    if (nrm2 <= r2) {
       break;
     }
 
-    // deriv = -2 * v' * P * v
-    deriv = -2.0*(P11*v1*v1 + P22*v2*v2 + P33*v3*v3)
-            -4.0*(P12*v1*v2 + P13*v1*v3 + P23*v2*v3);
+    // outside constraint set: solution is constrained, check for convergence
+    flg_active = 1;
+    if (nrm2 <= r2*(1 + mjQCQP_TOL)) {
+      break;
+    }
 
-    // compute update, exit if too small
-    mjtNum delta = -val/deriv;
-    if (delta < 1e-10) {
+    // vPv = v' * P * v
+    vPv = P11*v1sq + P22*v2sq + P33*v3sq + 2.0*(P12*v1*v2 + P13*v1*v3 + P23*v2*v3);
+
+    // Newton step on 1/r - 1/||v||, exit if denominator underflows or no progress
+    if (!(vPv > 0)) {
+      break;
+    }
+    mjtNum la_new = la + (nrm2 / vPv)*((mju_sqrt(nrm2) - r) / r);
+    if (!(la_new > la) || !isfinite(la_new)) {
       break;
     }
 
     // update
-    la += delta;
+    la = la_new;
   }
 
   // undo scaling
@@ -2865,7 +2910,7 @@ int mju_QCQP3(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
   res[1] = v2*d[1];
   res[2] = v3*d[2];
 
-  return (la != 0);
+  return flg_active;
 }
 
 
@@ -2875,11 +2920,18 @@ int mju_QCQP3(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
 int mju_QCQP(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
              const mjtNum* d, mjtNum r, int n) {
   mjtNum A[25], Ala[25], b[5];
-  mjtNum la, val, deriv, tmp[5];
+  mjtNum la, nrm2, vPv, tmp[5], r2 = r*r;
+  int flg_active = 0;
 
   // check size
   if (n > 5) {
     mjERROR("n is only supported up to 5");
+  }
+
+  // degenerate radius
+  if (!(r > 0)) {
+    mju_zero(res, n);
+    return 0;
   }
 
   // scale A,b so that constraint becomes x'*x <= r*r
@@ -2910,26 +2962,35 @@ int mju_QCQP(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
     mju_cholSolve(res, Ala, b, n);
     mju_scl(res, res, -1, n);
 
-    // val = b' * Ala^-2 * b - r*r
-    val = mju_dot(res, res, n) - r*r;
+    // nrm2 = b' * Ala^-2 * b
+    nrm2 = mju_dot(res, res, n);
 
-    // check for convergence, or initial solution inside constraint set
-    if (val < 1e-10) {
+    // check for initial solution inside constraint set
+    if (nrm2 <= r2) {
       break;
     }
 
-    // deriv = -2 * b' * Ala^-3 * b
-    mju_cholSolve(tmp, Ala, res, n);
-    deriv = -2.0 * mju_dot(res, tmp, n);
+    // outside constraint set: solution is constrained, check for convergence
+    flg_active = 1;
+    if (nrm2 <= r2*(1 + mjQCQP_TOL)) {
+      break;
+    }
 
-    // compute update, exit if too small
-    mjtNum delta = -val/deriv;
-    if (delta < 1e-10) {
+    // vPv = b' * Ala^-3 * b
+    mju_cholSolve(tmp, Ala, res, n);
+    vPv = mju_dot(res, tmp, n);
+
+    // Newton step on 1/r - 1/||v||, exit if denominator underflows or no progress
+    if (!(vPv > 0)) {
+      break;
+    }
+    mjtNum la_new = la + (nrm2 / vPv)*((mju_sqrt(nrm2) - r) / r);
+    if (!(la_new > la) || !isfinite(la_new)) {
       break;
     }
 
     // update
-    la += delta;
+    la = la_new;
   }
 
   // undo scaling
@@ -2937,7 +2998,7 @@ int mju_QCQP(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
     res[i] = res[i] * d[i];
   }
 
-  return (la != 0);
+  return flg_active;
 }
 
 

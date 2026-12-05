@@ -158,7 +158,8 @@ MJAPI int mju_QCQP3(mjtNum* res, const mjtNum* Ain, const mjtNum* bin, const mjt
 // solve QCQP in n<=5 dimensions:
 //  min  0.5*x'*A*x + x'*b  s.t.  sum (xi/di)^2 <= r^2
 // return 0 if unconstrained, 1 if constrained
-int mju_QCQP(mjtNum* res, const mjtNum* Ain, const mjtNum* bin, const mjtNum* d, mjtNum r, int n);
+MJAPI int mju_QCQP(mjtNum* res, const mjtNum* Ain, const mjtNum* bin, const mjtNum* d,
+                   mjtNum r, int n);
 
 // solve box-constrained Quadratic Program
 //  min 0.5*x'*H*x + x'*g  s.t. lower <= x <=upper
