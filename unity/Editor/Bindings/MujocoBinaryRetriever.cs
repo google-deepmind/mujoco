@@ -33,33 +33,79 @@ public class MujocoBinaryRetriever {
     foreach (var packageInfo in packageRegistrationEventArgs.added) {
       if (packageInfo.name.Equals("org.mujoco")) {
         var mujocoPath = packageInfo.assetPath;
+        var resolvedPath = string.IsNullOrEmpty(packageInfo.resolvedPath)
+            ? mujocoPath
+            : packageInfo.resolvedPath;
         if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) {
           if (AssetDatabase.LoadMainAssetAtPath(mujocoPath + "/mujoco.dylib") == null) {
-            File.Copy(
+            TryImportNativeLibrary(
                 "/Applications/MuJoCo.app/Contents/Frameworks" +
                 "/mujoco.framework/Versions/Current/libmujoco.4.1.1.dylib",
-                mujocoPath + "/mujoco.dylib");
-            AssetDatabase.Refresh();
+                resolvedPath,
+                "mujoco.dylib");
           }
         } else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) {
           if (AssetDatabase.LoadMainAssetAtPath(mujocoPath + "/libmujoco.so") == null) {
-            File.Copy(
+            TryImportNativeLibrary(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) +
                 "/.mujoco/mujoco-4.1.1/lib/libmujoco.so.4.1.1",
-                mujocoPath + "/libmujoco.so");
-            AssetDatabase.Refresh();
+                resolvedPath,
+                "libmujoco.so");
           }
         } else {
           if (AssetDatabase.LoadMainAssetAtPath(mujocoPath + "/mujoco.dll") == null) {
-            File.Copy(
+            TryImportNativeLibrary(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) +
                 "\\MuJoCo\\bin\\mujoco.dll",
-                mujocoPath + "\\mujoco.dll");
-            AssetDatabase.Refresh();
+                resolvedPath,
+                "mujoco.dll");
           }
         }
       }
     }
+  }
+
+  public static bool TryImportNativeLibrary(
+      string sourceFilePath,
+      string targetDirectoryPath,
+      string targetFileName,
+      bool refreshAssetDatabase = true) {
+    if (string.IsNullOrEmpty(targetDirectoryPath) || !Directory.Exists(targetDirectoryPath)) {
+      return false;
+    }
+
+    var targetFilePath = Path.Combine(targetDirectoryPath, targetFileName);
+    var changed = false;
+
+    if (!File.Exists(targetFilePath)) {
+      if (string.IsNullOrEmpty(sourceFilePath) || !File.Exists(sourceFilePath)) {
+        return false;
+      }
+      File.Copy(sourceFilePath, targetFilePath);
+      changed = true;
+    }
+
+    var metaFilePath = targetFilePath + ".meta";
+    if (!File.Exists(metaFilePath)) {
+      WritePluginMetaFile(metaFilePath);
+      changed = true;
+    }
+
+    if (changed && refreshAssetDatabase) {
+      AssetDatabase.Refresh();
+    }
+
+    return changed;
+  }
+
+  public static void WritePluginMetaFile(string metaFilePath) {
+    var guid = Guid.NewGuid().ToString("N");
+    File.WriteAllText(
+        metaFilePath,
+        $"fileFormatVersion: 2\n" +
+        $"guid: {guid}\n" +
+        $"PluginImporter:\n" +
+        $"  serializedVersion: 2\n");
   }
 }
 }
