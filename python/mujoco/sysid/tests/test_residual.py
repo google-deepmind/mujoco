@@ -107,6 +107,35 @@ def test_thread_count_override_preserves_native_residual(gain_problem):
   np.testing.assert_array_equal(actual[1][0][0].data, expected[1][0][0].data)
 
 
+@pytest.mark.parametrize(
+    "weights, expected_gain",
+    [
+        ({"position": 0.0, "velocity": 1.0}, 1.0),
+        ({"position": 1.0, "velocity": 0.0}, 1.5),
+    ],
+)
+def test_sensor_weights_reach_signal_transform(
+    gain_problem, weights, expected_gain
+):
+  sequence, params, _ = gain_problem
+  transform = sysid.SignalTransform(normalize=False)
+  transform.gain("*", params["gain"], target="predicted")
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[sequence],
+      modify_residual=transform.apply,
+      sensor_weights=weights,
+      n_threads=1,
+  )
+
+  fitted, result = sysid.optimize(
+      params, residual_fn, optimizer="scipy", verbose=False
+  )
+
+  assert result.success
+  np.testing.assert_allclose(fitted["gain"].value, expected_gain, atol=1e-6)
+  np.testing.assert_allclose(result.fun, 0.0, atol=1e-7)
+
+
 def test_save_results_can_request_all_signals(gain_problem, tmp_path):
   sequence, params, residual_fn = gain_problem
   opt_params, result = sysid.optimize(
