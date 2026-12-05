@@ -16,6 +16,7 @@
 
 #include "src/engine/engine_util_blas.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -612,6 +613,278 @@ TEST_F(EngineUtilBlasTest, MjuSqrMatTDExact) {
       }
     }
   }
+}
+
+TEST_F(EngineUtilBlasTest, MjuVec3Arithmetic) {
+  mjtNum z[3] = {1, -2, 3};
+  mju_zero3(z);
+  EXPECT_THAT(z, ElementsAre(0, 0, 0));
+
+  const mjtNum a[3] = {1.5, -2.25, 3.75};
+  const mjtNum b[3] = {-0.5, 4.25, 1.25};
+
+  mjtNum copy[3] = {0, 0, 0};
+  mju_copy3(copy, a);
+  EXPECT_THAT(copy, ElementsAre(1.5, -2.25, 3.75));
+  EXPECT_EQ(mju_equal3(a, copy), 1);
+
+  // mju_equal3 uses strict < mjMINVAL per component.
+  const mjtNum origin[3] = {0, 0, 0};
+  const mjtNum near_origin[3] = {mjMINVAL / 2, -mjMINVAL / 2, 0};
+  EXPECT_EQ(mju_equal3(origin, near_origin), 1);
+  for (int axis = 0; axis < 3; ++axis) {
+    mjtNum diff_origin[3] = {0, 0, 0};
+    diff_origin[axis] = mjMINVAL * 2;
+    EXPECT_EQ(mju_equal3(origin, diff_origin), 0) << "axis=" << axis;
+
+    mjtNum diff_a[3] = {a[0], a[1], a[2]};
+    diff_a[axis] += mjtNum(1e-3);
+    EXPECT_EQ(mju_equal3(a, diff_a), 0) << "axis=" << axis;
+  }
+
+  // mju_scl3 out-of-place and in-place
+  mjtNum res[3] = {0, 0, 0};
+  mju_scl3(res, a, -2);
+  EXPECT_THAT(res, ElementsAre(-3.0, 4.5, -7.5));
+  mju_copy3(res, a);
+  mju_scl3(res, res, -2);
+  EXPECT_THAT(res, ElementsAre(-3.0, 4.5, -7.5));
+
+  // mju_add3 out-of-place and in-place
+  mju_add3(res, a, b);
+  EXPECT_THAT(res, ElementsAre(1.0, 2.0, 5.0));
+  mju_copy3(res, a);
+  mju_add3(res, res, b);
+  EXPECT_THAT(res, ElementsAre(1.0, 2.0, 5.0));
+  mju_copy3(res, b);
+  mju_add3(res, a, res);
+  EXPECT_THAT(res, ElementsAre(1.0, 2.0, 5.0));
+
+  // mju_sub3 out-of-place and in-place
+  mju_sub3(res, a, b);
+  EXPECT_THAT(res, ElementsAre(2.0, -6.5, 2.5));
+  mju_copy3(res, a);
+  mju_sub3(res, res, b);
+  EXPECT_THAT(res, ElementsAre(2.0, -6.5, 2.5));
+  mju_copy3(res, b);
+  mju_sub3(res, a, res);
+  EXPECT_THAT(res, ElementsAre(2.0, -6.5, 2.5));
+
+  // mju_addTo3 and mju_subFrom3 (including self-aliasing)
+  mju_copy3(res, a);
+  mju_addTo3(res, b);
+  EXPECT_THAT(res, ElementsAre(1.0, 2.0, 5.0));
+  mju_subFrom3(res, b);
+  EXPECT_THAT(res, ElementsAre(1.5, -2.25, 3.75));
+  mju_addTo3(res, res);
+  EXPECT_THAT(res, ElementsAre(3.0, -4.5, 7.5));
+  mju_subFrom3(res, res);
+  EXPECT_THAT(res, ElementsAre(0, 0, 0));
+
+  // mju_addToScl3 and mju_addScl3 (out-of-place and in-place)
+  mju_copy3(res, a);
+  mju_addToScl3(res, b, 2);
+  EXPECT_THAT(res, ElementsAre(0.5, 6.25, 6.25));
+  mju_copy3(res, a);
+  mju_addToScl3(res, res, 2);
+  EXPECT_THAT(res, ElementsAre(4.5, -6.75, 11.25));
+
+  mju_addScl3(res, a, b, -2);
+  EXPECT_THAT(res, ElementsAre(2.5, -10.75, 1.25));
+  mju_copy3(res, a);
+  mju_addScl3(res, res, b, -2);
+  EXPECT_THAT(res, ElementsAre(2.5, -10.75, 1.25));
+  mju_copy3(res, b);
+  mju_addScl3(res, a, res, -2);
+  EXPECT_THAT(res, ElementsAre(2.5, -10.75, 1.25));
+}
+
+TEST_F(EngineUtilBlasTest, MjuVec3NormDotDist) {
+  const mjtNum u[3] = {1, -2, 3};
+  const mjtNum v[3] = {4, 5, 2};
+  EXPECT_EQ(mju_dot3(u, v), 0);
+  EXPECT_EQ(mju_dot3(u, u), 14);
+
+  const mjtNum p1[3] = {1, 2, 3};
+  const mjtNum p2[3] = {4, 6, 3};
+  EXPECT_EQ(mju_dist3(p1, p1), 0);
+  EXPECT_EQ(mju_dist3(p1, p2), 5);
+  EXPECT_EQ(mju_dist3(p2, p1), 5);
+
+  const mjtNum nvec[3] = {3, -4, 12};
+  EXPECT_EQ(mju_norm3(nvec), 13);
+  const mjtNum zvec[3] = {0, 0, 0};
+  EXPECT_EQ(mju_norm3(zvec), 0);
+
+  // mju_normalize3 on general vector (norm = 5)
+  mjtNum g[3] = {3, 4, 0};
+  EXPECT_MJTNUM_EQ(mju_normalize3(g), 5);
+  EXPECT_NEAR(g[0], 0.6, MjTol(1e-15, 1e-6));
+  EXPECT_NEAR(g[1], 0.8, MjTol(1e-15, 1e-6));
+  EXPECT_EQ(g[2], 0);
+
+  // mju_normalize3 on non-dyadic vector
+  mjtNum h[3] = {1, -2, 3};
+  mjtNum expected_norm = std::sqrt(mjtNum(14));
+  EXPECT_NEAR(mju_normalize3(h), expected_norm, MjTol(1e-15, 1e-6));
+  EXPECT_NEAR(mju_norm3(h), 1.0, MjTol(1e-15, 1e-6));
+
+  // zero and tiny vectors fall back to [1, 0, 0]
+  mjtNum zero[3] = {0, 0, 0};
+  EXPECT_EQ(mju_normalize3(zero), 0);
+  EXPECT_THAT(zero, ElementsAre(1, 0, 0));
+
+  mjtNum tiny[3] = {0, mjMINVAL / 2, 0};
+  EXPECT_EQ(mju_normalize3(tiny), mjMINVAL / 2);
+  EXPECT_THAT(tiny, ElementsAre(1, 0, 0));
+}
+
+TEST_F(EngineUtilBlasTest, MjuMulMatVec3AndTVec3) {
+  const mjtNum mat[9] = {1, 2, -1, 0, 3, 4, -2, 1, 5};
+  const mjtNum vec[3] = {2, -1, 3};
+
+  mjtNum res[3] = {0, 0, 0};
+  mju_mulMatVec3(res, mat, vec);
+  EXPECT_THAT(res, ElementsAre(-3, 9, 10));
+
+  // in-place aliasing res == vec
+  mjtNum inplace[3] = {2, -1, 3};
+  mju_mulMatVec3(inplace, mat, inplace);
+  EXPECT_THAT(inplace, ElementsAre(-3, 9, 10));
+
+  mju_mulMatTVec3(res, mat, vec);
+  EXPECT_THAT(res, ElementsAre(-4, 4, 9));
+
+  mjtNum inplace_t[3] = {2, -1, 3};
+  mju_mulMatTVec3(inplace_t, mat, inplace_t);
+  EXPECT_THAT(inplace_t, ElementsAre(-4, 4, 9));
+
+  // orthogonal rotation matrix: M^T * (M * v) == v
+  const mjtNum c = std::cos(mjtNum(0.7));
+  const mjtNum s = std::sin(mjtNum(0.7));
+  const mjtNum rot[9] = {c, -s, 0, s, c, 0, 0, 0, 1};
+  mjtNum rotated[3], round_trip[3];
+  mju_mulMatVec3(rotated, rot, vec);
+  mju_mulMatTVec3(round_trip, rot, rotated);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_NEAR(round_trip[i], vec[i], MjTol(1e-14, 1e-5)) << "i=" << i;
+  }
+}
+
+TEST_F(EngineUtilBlasTest, MjuVec4Ops) {
+  mjtNum q[4] = {1, 2, 3, 4};
+  mju_zero4(q);
+  EXPECT_THAT(q, ElementsAre(0, 0, 0, 0));
+
+  mju_unit4(q);
+  EXPECT_THAT(q, ElementsAre(1, 0, 0, 0));
+
+  const mjtNum src[4] = {-0.5, 1.25, -2.5, 3.75};
+  mju_copy4(q, src);
+  EXPECT_THAT(q, ElementsAre(-0.5, 1.25, -2.5, 3.75));
+}
+
+TEST_F(EngineUtilBlasTest, MjuZeroAndCopy) {
+  constexpr int kMaxN = 17;
+  constexpr mjtNum kSentinel = 999.0;
+
+  for (int n : {0, 1, 3, 4, 5, kMaxN}) {
+    std::vector<mjtNum> dst(n + 2, kSentinel);
+    mju_zero(dst.data() + 1, n);
+    EXPECT_EQ(dst[0], kSentinel) << "n=" << n;
+    EXPECT_EQ(dst[n + 1], kSentinel) << "n=" << n;
+    for (int i = 0; i < n; ++i) {
+      EXPECT_EQ(dst[i + 1], 0) << "n=" << n << " i=" << i;
+    }
+
+    std::vector<mjtNum> src(n);
+    for (int i = 0; i < n; ++i) {
+      src[i] = static_cast<mjtNum>(i * 3 - 5) * static_cast<mjtNum>(0.25);
+    }
+    std::fill(dst.begin(), dst.end(), kSentinel);
+    mju_copy(dst.data() + 1, src.data(), n);
+    EXPECT_EQ(dst[0], kSentinel) << "n=" << n;
+    EXPECT_EQ(dst[n + 1], kSentinel) << "n=" << n;
+    for (int i = 0; i < n; ++i) {
+      EXPECT_EQ(dst[i + 1], src[i]) << "n=" << n << " i=" << i;
+    }
+  }
+}
+
+TEST_F(EngineUtilBlasTest, MjuNorm) {
+  const mjtNum empty[1] = {42};
+  EXPECT_EQ(mju_norm(empty, 0), 0);
+
+  const mjtNum v3[3] = {3, -4, 12};
+  EXPECT_EQ(mju_norm(v3, 3), 13);
+
+  const mjtNum v5[5] = {1, -2, 3, -4, 5};
+  mjtNum expected = std::sqrt(mjtNum(1 + 4 + 9 + 16 + 25));
+  EXPECT_NEAR(mju_norm(v5, 5), expected, MjTol(1e-14, 1e-5));
+}
+
+TEST_F(EngineUtilBlasTest, MjuTranspose) {
+  const mjtNum mat[6] = {1, 2, 3, 4, 5, 6};
+  mjtNum tr[6] = {0};
+  mju_transpose(tr, mat, 2, 3);
+  EXPECT_THAT(tr, ElementsAre(1, 4, 2, 5, 3, 6));
+
+  mjtNum rt[6] = {0};
+  mju_transpose(rt, tr, 3, 2);
+  EXPECT_THAT(rt, ElementsAre(1, 2, 3, 4, 5, 6));
+
+  // row and column vectors
+  const mjtNum vec[4] = {1, -2, 3, -4};
+  mjtNum col[4] = {0};
+  mju_transpose(col, vec, 1, 4);
+  EXPECT_THAT(col, ElementsAre(1, -2, 3, -4));
+
+  // zero-dimension no-op
+  mjtNum sentinel[1] = {77};
+  mju_transpose(sentinel, mat, 0, 3);
+  mju_transpose(sentinel, mat, 2, 0);
+  EXPECT_EQ(sentinel[0], 77);
+}
+
+TEST_F(EngineUtilBlasTest, MjuSqrMatTD) {
+  // M is 3x2, diag is [2, -1, 3]
+  const mjtNum mat[6] = {1, 2, 3, 4, -1, 5};
+  const mjtNum diag[3] = {2, -1, 3};
+  mjtNum res[4] = {0};
+
+  // M' * diag * M = [2*1 - 9 + 3*1, 2*2 - 12 - 3*5; ..., 2*4 - 16 + 3*25]
+  //               = [-4, -23; -23, 67]
+  mju_sqrMatTD(res, mat, diag, 3, 2);
+  EXPECT_THAT(res, ElementsAre(-4, -23, -23, 67));
+
+  // diag == nullptr computes M' * M = [1+9+1, 2+12-5; 2+12-5, 4+16+25]
+  //                                = [11, 9; 9, 45]
+  mju_sqrMatTD(res, mat, nullptr, 3, 2);
+  EXPECT_THAT(res, ElementsAre(11, 9, 9, 45));
+
+  // nr == 0 clears output
+  mju_sqrMatTD(res, mat, diag, 0, 2);
+  EXPECT_THAT(res, ElementsAre(0, 0, 0, 0));
+}
+
+TEST_F(EngineUtilBlasTest, MjuMulMatMatRectangular) {
+  // A (2x3) with a zero entry to exercise sparse skip, B (3x4)
+  const mjtNum a[6] = {1, 0, -2, 3, 4, 0};
+  const mjtNum b[12] = {2, -1, 0, 4, 1, 3, -2, 0, 5, 2, 1, -1};
+  mjtNum res[8] = {0};
+
+  mju_mulMatMat(res, a, b, 2, 3, 4);
+  EXPECT_THAT(res, ElementsAre(-8, -5, -2, 6, 10, 9, -8, 12));
+
+  // A (2x3) * C^T (4x3 -> 3x4)
+  const mjtNum c[12] = {2, 1, 5, -1, 3, 2, 0, -2, 1, 4, 0, -1};
+  mju_mulMatMatT(res, a, c, 2, 3, 4);
+  EXPECT_THAT(res, ElementsAre(-8, -5, -2, 6, 10, 9, -8, 12));
+
+  // D^T (3x2 -> 2x3) * B (3x4)
+  const mjtNum d[6] = {1, 3, 0, 4, -2, 0};
+  mju_mulMatTMat(res, d, b, 3, 2, 4);
+  EXPECT_THAT(res, ElementsAre(-8, -5, -2, 6, 10, 9, -8, 12));
 }
 
 }  // namespace
