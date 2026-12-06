@@ -1409,6 +1409,8 @@ void mjCModel::Clear() {
   nmeshtexcoord  = 0;
   nmeshface      = 0;
   nmeshgraph     = 0;
+  nmeshhullvert  = 0;
+  nmeshhullblk   = 0;
   nmeshpoly      = 0;
   nmeshpolyvert  = 0;
   nmeshpolymap   = 0;
@@ -2491,6 +2493,8 @@ void mjCModel::SetSizes() {
     nmeshface     += meshes[i]->nface();
     nmeshtexcoord += (meshes[i]->HasTexcoord() ? meshes[i]->ntexcoord() : 0);
     nmeshgraph    += meshes[i]->szgraph();
+    nmeshhullvert += meshes[i]->nhullvert();
+    nmeshhullblk  += meshes[i]->nhullblk();
     nmeshpoly     += meshes[i]->npolygon();
     nmeshpolyvert += meshes[i]->npolygonvert();
     nmeshpolymap  += meshes[i]->npolygonmap();
@@ -3526,15 +3530,17 @@ void mjCModel::CopyObjects(mjModel* m) {
   }
 
   // meshes
-  oct_adr      = 0;
-  vert_adr     = 0;
-  normal_adr   = 0;
-  texcoord_adr = 0;
-  face_adr     = 0;
-  graph_adr    = 0;
-  poly_adr     = 0;
-  polyvert_adr = 0;
-  polymap_adr  = 0;
+  oct_adr          = 0;
+  vert_adr         = 0;
+  normal_adr       = 0;
+  texcoord_adr     = 0;
+  face_adr         = 0;
+  graph_adr        = 0;
+  int hullvert_adr = 0;
+  int hullblk_adr  = 0;
+  poly_adr         = 0;
+  polyvert_adr     = 0;
+  polymap_adr      = 0;
   for (int i = 0; i < nmesh; i++) {
     // get pointer
     mjCMesh* pme = meshes[i];
@@ -3551,6 +3557,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->mesh_faceadr[i]     = face_adr;
     m->mesh_facenum[i]     = pme->nface();
     m->mesh_graphadr[i]    = (pme->szgraph() ? graph_adr : -1);
+    m->mesh_hullvertadr[i] = (pme->nhullvert() ? hullvert_adr : -1);
     m->mesh_bvhnum[i]      = pme->tree().Nbvh();
     m->mesh_bvhadr[i]      = pme->tree().Nbvh() ? bvh_adr : -1;
     m->mesh_octnum[i]      = pme->octree().NumNodes();
@@ -3581,7 +3588,7 @@ void mjCModel::CopyObjects(mjModel* m) {
       const int*   graph         = m->mesh_graph + graph_adr;
       int          numgraphvert  = graph[0];
       const int*   vert_globalid = graph + 2 + numgraphvert;
-      const float* verts         = m->mesh_vert + 3 * vert_adr;
+      const float* verts         = m->mesh_vert + 3 * (mjtSize)vert_adr;
 
       // map the 27 features (8 vertices, 6 faces, 12 edges) of a unit cube to the farthest
       // vertex in the mesh
@@ -3604,6 +3611,48 @@ void mjCModel::CopyObjects(mjModel* m) {
               k++;
             }
           }
+        }
+      }
+
+      // build 4-wide SoA edge blocks for SIMD hill-climbing (skip small meshes)
+      if (pme->nhullvert()) {
+        const int* vert_edgeadr = graph + 2;
+        const int* edge_localid = graph + 2 + 2 * numgraphvert;
+        int*       hullblk      = m->mesh_hullblk + 2 * (mjtSize)hullvert_adr;
+        for (int local_id = 0; local_id < numgraphvert; local_id++) {
+          int b0  = hullblk_adr;
+          int e0  = vert_edgeadr[local_id];
+          int deg = 0;
+          while (edge_localid[e0 + deg] >= 0) deg++;
+          int   ug = vert_globalid[local_id];
+          float ux = verts[3 * ug + 0];
+          float uy = verts[3 * ug + 1];
+          float uz = verts[3 * ug + 2];
+
+          // pack neighbors into 4-wide SoA blocks [x4, y4, z4]
+          for (int off = 0; off < deg; off += 4) {
+            float* ev = m->mesh_hulledge_vert + 12 * (mjtSize)hullblk_adr;
+            int*   ei = m->mesh_hulledge_id + 4 * (mjtSize)hullblk_adr;
+            for (int k = 0; k < 4; k++) {
+              if (off + k < deg) {
+                int nb    = edge_localid[e0 + off + k];
+                int ng    = vert_globalid[nb];
+                ev[0 + k] = verts[3 * ng + 0];
+                ev[4 + k] = verts[3 * ng + 1];
+                ev[8 + k] = verts[3 * ng + 2];
+                ei[k]     = nb;
+              } else {
+                // pad tail lanes with owner vertex (dot <= current max, preserves exact argmax)
+                ev[0 + k] = ux;
+                ev[4 + k] = uy;
+                ev[8 + k] = uz;
+                ei[k]     = local_id;
+              }
+            }
+            hullblk_adr++;
+          }
+          hullblk[2 * local_id + 0] = b0;
+          hullblk[2 * local_id + 1] = hullblk_adr;
         }
       }
     }
@@ -3649,6 +3698,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     texcoord_adr += (pme->HasTexcoord() ? pme->ntexcoord() : 0);
     face_adr     += pme->nface();
     graph_adr    += pme->szgraph();
+    hullvert_adr += pme->nhullvert();
     bvh_adr      += pme->tree().Nbvh();
     oct_adr      += pme->octree().NumNodes();
   }

@@ -2383,6 +2383,9 @@ TEST_F(ValidateReferencesTest, LocalIndices) {
                  model->mesh_vertnum[0], "mesh_graph face");
   EXPECT_INVALID(mesh_extrema[0], numvert, "mesh_extrema");
 
+  // small mesh (< mjMESH_HILLCLIMB_MIN) skips hull blocks
+  EXPECT_EQ(model->mesh_hullvertadr[0], -1);
+
   // bounding volume hierarchies
   int bvhadr = model->mesh_bvhadr[0];
   ASSERT_GT(model->mesh_bvhnum[0], 0);
@@ -2464,6 +2467,57 @@ TEST_F(ValidateReferencesTest, FlexNodeBodies) {
   // the vertices of an interpolated flex have no body, or a valid one
   ASSERT_EQ(model->flex_vertbodyid[0], -1);
   EXPECT_INVALID(flex_vertbodyid[0], model->nbody, "flex_vertbodyid");
+}
+
+TEST_F(ValidateReferencesTest, MeshHullBlocks) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="ico" vertex="
+         0  1  1.618   0 -1  1.618   0  1 -1.618   0 -1 -1.618
+         1  1.618  0  -1  1.618  0   1 -1.618  0  -1 -1.618  0
+         1.618  0  1  -1.618  0  1   1.618  0 -1  -1.618  0 -1"/>
+    </asset>
+    <worldbody>
+      <geom name="mesh" type="mesh" mesh="ico"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull())
+      << "Failed to load model: " << error.data();
+  ASSERT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  int graphadr = model->mesh_graphadr[0];
+  ASSERT_GE(graphadr, 0);
+  int numvert = model->mesh_graph[graphadr];
+  ASSERT_EQ(model->mesh_hullvertadr[0], 0);
+  ASSERT_EQ(model->nmeshhullvert, numvert);
+  ASSERT_GT(model->nmeshhullblk, 0);
+
+  EXPECT_INVALID(mesh_hullvertadr[0], -2, "mesh_hullvertadr");
+  EXPECT_INVALID(mesh_hullvertadr[0], model->nmeshhullvert, "mesh_hullvertadr");
+  EXPECT_INVALID(mesh_hullvertadr[0], 1, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hullblk[0], -1, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hullblk[1], -1, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hullblk[1], model->nmeshhullblk + 1, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hulledge_id[0], -1, "mesh_hulledge_id");
+  EXPECT_INVALID(mesh_hulledge_id[0], numvert, "mesh_hulledge_id");
+  EXPECT_INVALID(mesh_graphadr[0], -1, "mesh_hullvertadr");
+
+  // overlapping or gapped block ranges are rejected, so validation stays linear
+  EXPECT_INVALID(mesh_hullblk[2], 0, "mesh_hullblk");
+  EXPECT_INVALID(mesh_hullblk[2], model->mesh_hullblk[2] + 1, "mesh_hullblk");
+  std::vector<int> saved(model->mesh_hullblk,
+                         model->mesh_hullblk + 2 * numvert);
+  for (int j = 0; j < numvert; j++) {
+    model->mesh_hullblk[2 * j] = 0;
+    model->mesh_hullblk[2 * j + 1] = model->nmeshhullblk;
+  }
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("mesh_hullblk"));
+  std::copy(saved.begin(), saved.end(), model->mesh_hullblk);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
 }
 
 // A 1D rod with plastic state reads its hinge count from flex_bending.

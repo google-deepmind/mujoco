@@ -528,6 +528,19 @@ void v4_load4x3(const mjtNum* p, mjtNum4* c0, mjtNum4* c1, mjtNum4* c2) {
 }
 
 
+// load 4 contiguous float32 values and widen to mjtNum4
+mjSIMD_ATTR
+mjtNum4 v4_load_f32(const float* p) {
+  mjtFloat4_vec_ f;
+  memcpy(&f, p, sizeof(f));
+#ifdef mjUSESINGLE
+  return v4_wrap_(f);
+#else
+  return v4_wrap_(__builtin_convertvector(f, mjtNum4_f64));
+#endif
+}
+
+
 // load and deinterleave 4 contiguous 3D float32 vertices into 3 mjtNum4 vectors
 mjSIMD_ATTR
 void v4_load3_f32(const float* p, mjtNum4* vx, mjtNum4* vy, mjtNum4* vz) {
@@ -973,6 +986,13 @@ void v4_load4x3(const mjtNum* p, mjtNum4* c0, mjtNum4* c1, mjtNum4* c2) {
 }
 
 
+// load 4 contiguous float32 values and widen to mjtNum4
+static inline
+mjtNum4 v4_load_f32(const float* p) {
+  return v4_wrap_(_mm_loadu_ps(p));
+}
+
+
 // load and deinterleave 4 contiguous 3D float32 vertices into 3 mjtNum4 vectors
 static inline
 void v4_load3_f32(const float* p, mjtNum4* vx, mjtNum4* vy, mjtNum4* vz) {
@@ -1292,6 +1312,13 @@ void v4_load4x3(const mjtNum* p, mjtNum4* c0, mjtNum4* c1, mjtNum4* c2) {
   *c0 = v4_combine_(_mm_shuffle_pd(r0, r1, 2), _mm_shuffle_pd(r3, r4, 2));
   *c1 = v4_combine_(_mm_shuffle_pd(r0, r2, 1), _mm_shuffle_pd(r3, r5, 1));
   *c2 = v4_combine_(_mm_shuffle_pd(r1, r2, 2), _mm_shuffle_pd(r4, r5, 2));
+}
+
+
+// load 4 contiguous float32 values and widen to mjtNum4
+static inline
+mjtNum4 v4_load_f32(const float* p) {
+  return v4_wrap_(_mm256_cvtps_pd(_mm_loadu_ps(p)));
 }
 
 
@@ -1618,6 +1645,13 @@ void v4_load4x3(const mjtNum* p, mjtNum4* c0, mjtNum4* c1, mjtNum4* c2) {
   *c0 = v4_set(p[0], p[3], p[6], p[9]);
   *c1 = v4_set(p[1], p[4], p[7], p[10]);
   *c2 = v4_set(p[2], p[5], p[8], p[11]);
+}
+
+
+// load 4 contiguous float32 values and widen to mjtNum4
+static inline
+mjtNum4 v4_load_f32(const float* p) {
+  return v4_set((mjtNum)p[0], (mjtNum)p[1], (mjtNum)p[2], (mjtNum)p[3]);
 }
 
 

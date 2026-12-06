@@ -1159,6 +1159,16 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='number of ints in mesh auxiliary data',
              ),
              StructFieldDecl(
+                 name='nmeshhullvert',
+                 type=ValueType(name='mjtSize'),
+                 doc='number of hull vertices in all meshes',
+             ),
+             StructFieldDecl(
+                 name='nmeshhullblk',
+                 type=ValueType(name='mjtSize'),
+                 doc='number of 4-wide hull edge blocks in all meshes',
+             ),
+             StructFieldDecl(
                  name='nmeshpoly',
                  type=ValueType(name='mjtSize'),
                  doc='number of polygons in all meshes',
@@ -3476,6 +3486,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('nmesh',),
              ),
              StructFieldDecl(
+                 name='mesh_hullvertadr',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='hull vertex address; -1: no hull blocks',
+                 array_extent=('nmesh',),
+             ),
+             StructFieldDecl(
                  name='mesh_extrema',
                  type=PointerType(
                      inner_type=ValueType(name='int'),
@@ -3538,6 +3556,30 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='convex graph data',
                  array_extent=('nmeshgraph',),
+             ),
+             StructFieldDecl(
+                 name='mesh_hullblk',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='hull vertex block [start, end)',
+                 array_extent=('nmeshhullvert', 2),
+             ),
+             StructFieldDecl(
+                 name='mesh_hulledge_vert',
+                 type=PointerType(
+                     inner_type=ValueType(name='float'),
+                 ),
+                 doc='4-wide SoA neighbor coords (x4,y4,z4)',
+                 array_extent=('nmeshhullblk', 12),
+             ),
+             StructFieldDecl(
+                 name='mesh_hulledge_id',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='4-wide neighbor local ids',
+                 array_extent=('nmeshhullblk', 4),
              ),
              StructFieldDecl(
                  name='mesh_scale',

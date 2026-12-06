@@ -29,6 +29,7 @@
 #include "engine/engine_macro.h"
 #include "engine/engine_memory.h"
 #include "engine/engine_inline.h"
+#include "engine/engine_simd.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
@@ -404,18 +405,17 @@ static void mjc_meshSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
 // mesh support function via hill climbing
 static void mjc_hillclimbSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
   int numvert = obj->data.mesh.graph[0];
-  const int* vert_edgeadr = obj->data.mesh.graph + 2;
-  const int* vert_globalid = obj->data.mesh.graph  + 2 + numvert;
-  const int* edge_localid = obj->data.mesh.graph + 2 + 2*numvert;
+  const int* vert_globalid = obj->data.mesh.graph + 2 + numvert;
   const float* verts = obj->data.mesh.vert;
+  const int* hullblk = obj->data.mesh.hullblk;
+  const float* edgevert = obj->data.mesh.hulledge_vert;
+  const int* edgeid = obj->data.mesh.hulledge_id;
   const mjtNum* pos = obj->pos;
   const mjtNum* mat = obj->mat;
 
   // rotate dir to geom local frame
   mjtNum local_dir[3];
   mulMatTVec3(local_dir, mat, dir);
-
-  int prev = -1;
 
   // map continuous direction to discrete 3x3x3 grid (-1, 0, 1) indices
   int cx = (local_dir[0] > 0.4) - (local_dir[0] < -0.4) + 1;
@@ -434,18 +434,39 @@ static void mjc_hillclimbSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[
     }
   }
 
-  // hillclimb until no change
-  while (imax != prev) {
+  // hillclimb until no change using 4-wide SoA edge blocks
+  // scalar equivalent: dot3f(local_dir, edge_vert[k]) > max
+  mjtNum4 dx = v4_splat(local_dir[0]);
+  mjtNum4 dy = v4_splat(local_dir[1]);
+  mjtNum4 dz = v4_splat(local_dir[2]);
+  mjtNum4 vmax = v4_splat(max);
+  int prev;
+  do {
     prev = imax;
-    int subidx;
-    for (int i = vert_edgeadr[imax]; (subidx = edge_localid[i]) >= 0; i++) {
-      mjtNum vdot = dot3f(local_dir, verts + 3*vert_globalid[subidx]);
-      if (vdot > max) {
-        max = vdot;
-        imax = subidx;  // update maximum vertex index
+    int b0 = hullblk[2*imax];
+    int b1 = hullblk[2*imax+1];
+    for (int b=b0; b < b1; b++) {
+      const float* ev = edgevert + 12*(mjtSize)b;
+      mjtNum4 vx = v4_load_f32(ev + 0);
+      mjtNum4 vy = v4_load_f32(ev + 4);
+      mjtNum4 vz = v4_load_f32(ev + 8);
+      mjtNum4 vdot = v4_add(v4_add(v4_mul(dx, vx), v4_mul(dy, vy)), v4_mul(dz, vz));
+
+      // update only if a lane beats max (padded owner-vertex lanes never trigger strict >)
+      if (v4_any(v4_cmpgt(vdot, vmax))) {
+        mjtNum dots[4];
+        v4_store(dots, vdot);
+        const int* ids = edgeid + 4*(mjtSize)b;
+        for (int k=0; k < 4; k++) {
+          if (dots[k] > max) {
+            max = dots[k];
+            imax = ids[k];
+          }
+        }
+        vmax = v4_splat(max);
       }
     }
-  }
+  } while (imax != prev);
 
   // record vertex index of maximum (local id)
   obj->meshindex = imax;
@@ -767,20 +788,27 @@ static void mjc_initCCDObjSupport(mjCCDObj* obj, const mjModel* m, int dataid) {
   case mjGEOM_MESH:
   case mjGEOM_SDF:
     if (dataid >= 0) {
-      int graphadr = m->mesh_graphadr[dataid];
       int vertadr = m->mesh_vertadr[dataid];
       int polyadr = m->mesh_polyadr[dataid];
-      if (graphadr < 0 || m->mesh_vertnum[dataid] < mjMESH_HILLCLIMB_MIN) {
+      int nvert = m->mesh_vertnum[dataid];
+
+      // small meshes use brute-force search, skip graph and hull lookups
+      int graphadr = nvert < mjMESH_HILLCLIMB_MIN ? -1 : m->mesh_graphadr[dataid];
+      int hvadr = graphadr < 0 ? -1 : m->mesh_hullvertadr[dataid];
+      if (hvadr < 0) {
         obj->data.mesh.graph = NULL;
         obj->data.mesh.extrema = NULL;
         obj->support = mjc_meshSupport;
       } else {
         obj->data.mesh.graph = m->mesh_graph + graphadr;
-        obj->data.mesh.extrema = m->mesh_extrema + 27 * dataid;
+        obj->data.mesh.extrema = m->mesh_extrema + 27*dataid;
+        obj->data.mesh.hullblk = m->mesh_hullblk + 2*(mjtSize)hvadr;
+        obj->data.mesh.hulledge_vert = m->mesh_hulledge_vert;
+        obj->data.mesh.hulledge_id = m->mesh_hulledge_id;
         obj->support = mjc_hillclimbSupport;
       }
       obj->data.mesh.vert = m->mesh_vert + 3*vertadr;
-      obj->data.mesh.nvert = m->mesh_vertnum[dataid];
+      obj->data.mesh.nvert = nvert;
       obj->data.mesh.mpolymapadr = m->mesh_polymapadr + vertadr;
       obj->data.mesh.mpolymapnum = m->mesh_polymapnum + vertadr;
       obj->data.mesh.polymap = m->mesh_polymap;

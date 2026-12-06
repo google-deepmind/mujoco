@@ -121,6 +121,7 @@ typedef struct {
   mjtNum ld0, ln[3], lcw[4];   // per-outer linearization at xfree
   int liv[4], lniv;
   int cnt;                     // active-set state machine
+  int dup_rep;                 // -1 if live, else canonical representative index in aset
 } ipcCon;
 #define IPC_PAIR(con) ((const mjcFlexPair*)(con))
 // IPC_PAIR is a layout pun, so the shared prefix must stay put: a reorder of either struct
@@ -260,12 +261,18 @@ static void ipc_ageStep(int* age, const ipcCon* aset, int naset, const int* pt2v
 //   inactive (c_raw - lam/mu > 0): lam = 0, the quiet counter advances
 //   active:                        lam -= c_raw*mu, the counter marks the pair loaded
 // with no clamp on lam. Then sink lam into the per-vertex store for the next step's warm start.
-static void ipc_flexLamUpdate(const mjModel* m, const mjtNum* x, const mjtNum* xfree,
+static void ipc_flexLamUpdate(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* xfree,
                               const mjtNum* rad, mjtNum ghat, const int* pt2flex, const int* flist,
                               const mjtNum* mass, ipcCon* cand, int ncand, mjtNum* pal,
                               const int* pt2vg, int npt) {
+  int has_dup = 0;
   for (int c=0; c < ncand; c++) {
     ipcCon* con = &cand[c];
+    if (con->dup_rep >= 0) {
+      con->lam = 0;
+      has_dup = 1;
+      continue;
+    }
     mjtNum lam0 = con->lam;
     mjtNum craw = con->ld0 - ipc_pairStandoff(m, pt2flex, flist, IPC_PAIR(con), rad, ghat);
     for (int p=0; p < con->lniv; p++) {
@@ -293,6 +300,30 @@ static void ipc_flexLamUpdate(const mjModel* m, const mjtNum* x, const mjtNum* x
     const ipcCon* con = &cand[c];
     for (int p=0; p < con->lniv; p++)
       pal[pt2vg[con->liv[p]]] += con->lam * mju_abs(con->lcw[p]);
+  }
+  // sync age counters and split each active representative's multiplier equally across its
+  // coincident seam group in O(ncand) so inactive duplicates age/evict in lockstep and separating
+  // pairs stay warm-started; if they stay coincident, ipc_seamDedup re-sums them
+  if (has_dup) {
+    mj_markStack(d);
+    int* gcnt = mjSTACKALLOC(d, ncand, int);
+    for (int c=0; c < ncand; c++) gcnt[c] = 1;
+    for (int c=0; c < ncand; c++) {
+      int r = cand[c].dup_rep;
+      if (r >= 0) gcnt[r]++;
+    }
+    for (int c=0; c < ncand; c++) {
+      if (gcnt[c] > 1 && cand[c].lam > 0) cand[c].lam /= gcnt[c];
+    }
+    for (int c=0; c < ncand; c++) {
+      int r = cand[c].dup_rep;
+      if (r >= 0) {
+        cand[c].lam = cand[r].lam > 0 ? cand[r].lam : 0;
+        cand[c].cnt = cand[r].cnt;
+        cand[c].dup_rep = -1;
+      }
+    }
+    mj_freeStack(d);
   }
 }
 
@@ -495,6 +526,7 @@ static mjtNum ipc_contactCost(const mjModel* m, const mjtNum* x, const mjtNum* x
   mjtNum E = 0;
   for (int c=0; c < nacon; c++) {
     const ipcCon* con = &acon[c];
+    if (con->dup_rep >= 0) continue;
     mjtNum craw = con->ld0 - ipc_pairStandoff(m, pt2flex, flist, IPC_PAIR(con), rad, ghat);
     for (int p=0; p < con->lniv; p++) {
       int v = con->liv[p];
@@ -548,6 +580,141 @@ static void ipc_tangentQacc(const mjModel* m, const mjData* d, const mjtNum* w, 
   mju_copy(qacc, d->qacc_smooth, m->nv);
   for (int i=0; i < m->nv; i++)
     if (own[i]) qacc[i] = (w[i] - d->qvel[i]) / h;
+}
+
+
+// Suppress exact coincident-support same-type duplicates after ipc_gapLoop (e.g., two
+// mjcFLEX_VERT_TRI, two mjcFLEX_EDGE_EDGE, or two mjcGEOM_CORNER_TRI pairs sharing a seam edge or
+// vertex). All pairs remain in aset for CCD; suppressed duplicates transfer their multiplier lam
+// to their canonical representative and are skipped by the inner solve, merit, multiplier update,
+// and friction, eliminating seam stiffness spikes without negative weights.
+static void ipc_seamDedup(mjData* d, ipcCon* aset, int naset, const mjtNum* mass) {
+  int nnonvg = 0;
+  for (int c=0; c < naset; c++) {
+    aset[c].dup_rep = -1;
+    if (aset[c].type != mjcFLEX_VERT_GEOM) nnonvg++;
+  }
+  if (nnonvg <= 1) return;
+
+  mj_markStack(d);
+  int* key_v = mjSTACKALLOC(d, 4 * naset, int);
+  mjtNum* key_w = mjSTACKALLOC(d, 4 * naset, mjtNum);
+  int* key_n = mjSTACKALLOC(d, naset, int);
+  int* key_g = mjSTACKALLOC(d, naset, int);
+  int* key_f = mjSTACKALLOC(d, naset, int);
+  mjtNum* key_sgn = mjSTACKALLOC(d, naset, mjtNum);
+
+  int cap = 16;
+  while (cap < 2 * nnonvg) cap <<= 1;
+  int mask = cap - 1;
+  int* htab = mjSTACKALLOC(d, cap, int);
+  for (int i=0; i < cap; i++) htab[i] = -1;
+  int* next = mjSTACKALLOC(d, naset, int);
+
+  for (int c=0; c < naset; c++) {
+    ipcCon* con = &aset[c];
+    // mjcFLEX_VERT_GEOM pairs are already unique per (vertex, geom) in aset
+    if (con->type == mjcFLEX_VERT_GEOM) continue;
+    int* kv = key_v + 4 * c;
+    mjtNum* kw = key_w + 4 * c;
+    int kn = 0;
+    for (int p=0; p < con->lniv; p++) {
+      if (mju_abs(con->lcw[p]) > 1e-6) {
+        kv[kn] = con->liv[p];
+        kw[kn] = con->lcw[p];
+        kn++;
+      }
+    }
+    if (!kn) continue;
+    // sort active vertices ascending together with their weights
+    for (int i=1; i < kn; i++) {
+      int v = kv[i], j = i - 1;
+      mjtNum w = kw[i];
+      while (j >= 0 && kv[j] > v) {
+        kv[j + 1] = kv[j];
+        kw[j + 1] = kw[j];
+        j--;
+      }
+      kv[j + 1] = v;
+      kw[j + 1] = w;
+    }
+    // normalize sign by the smallest active vertex so swapped edge-edge / vert-tri sides match
+    mjtNum sgn = kw[0] >= 0 ? 1.0 : -1.0;
+    if (sgn < 0) {
+      for (int i=0; i < kn; i++) kw[i] = -kw[i];
+    }
+    key_n[c] = kn;
+    key_sgn[c] = sgn;
+    if (con->type <= mjcFLEX_EDGE_EDGE) {
+      key_g[c] = -(int)con->type - 1;
+      key_f[c] = -1;
+    } else {
+      key_g[c] = (con->gi << 3) | (int)con->type;
+      key_f[c] = con->idx[0];
+    }
+
+    uint32_t h = (uint32_t)(kn * 2654435761u) ^ (uint32_t)(key_g[c] * 2246822519u) ^
+                 (uint32_t)(key_f[c] * 3266489917u);
+    for (int i=0; i < kn; i++) h = h * 31u + (uint32_t)kv[i];
+    int slot = (int)(h & (uint32_t)mask);
+
+    int found = -1;
+    for (int cur = htab[slot]; cur >= 0; cur = next[cur]) {
+      if (key_n[cur] != kn || key_g[cur] != key_g[c] || key_f[cur] != key_f[c]) continue;
+      int eq = 1;
+      for (int i=0; i < kn; i++) {
+        if (key_v[4 * cur + i] != kv[i] || mju_abs(key_w[4 * cur + i] - kw[i]) > 1e-5) {
+          eq = 0;
+          break;
+        }
+      }
+      if (!eq) continue;
+      mjtNum gtol = 1e-6 * mju_max(1.0, mju_abs(aset[cur].ld0));
+      if (mju_abs(aset[cur].ld0 - con->ld0) > gtol) continue;
+      mjtNum dot = mju_dot3(aset[cur].ln, con->ln) * (key_sgn[cur] * sgn);
+      if (dot < 0.999) continue;
+      found = cur;
+      break;
+    }
+    if (found < 0) {
+      next[c] = htab[slot];
+      htab[slot] = c;
+    } else {
+      int ec = ipc_cntExp(con->cnt), ef = ipc_cntExp(aset[found].cnt);
+      mjtNum muc = ipc_muPair(con, mass), muf = ipc_muPair(&aset[found], mass);
+      if (ec < ef || (ec == ef && (muc > muf * (1.0 + 1e-6) ||
+                                   (mju_abs(muc - muf) <= 1e-6 * muf &&
+                                    con->lam > aset[found].lam)))) {
+        con->lam += aset[found].lam;
+        aset[found].lam = 0;
+        aset[found].dup_rep = c;
+        if (htab[slot] == found) {
+          htab[slot] = c;
+        } else {
+          for (int p = htab[slot]; p >= 0; p = next[p]) {
+            if (next[p] == found) {
+              next[p] = c;
+              break;
+            }
+          }
+        }
+        next[c] = next[found];
+      } else {
+        aset[found].lam += con->lam;
+        con->lam = 0;
+        con->dup_rep = found;
+      }
+    }
+  }
+  // flatten dup_rep chains (when a representative was promoted mid-loop)
+  for (int c=0; c < naset; c++) {
+    int r = aset[c].dup_rep;
+    if (r >= 0) {
+      while (aset[r].dup_rep >= 0) r = aset[r].dup_rep;
+      aset[c].dup_rep = r;
+    }
+  }
+  mj_freeStack(d);
 }
 
 
@@ -1141,6 +1308,7 @@ static void ipc_seedLambda(const mjModel* m, mjData* d, ipcCon* aset, int naset,
     ipcCon* con = &aset[c];
     con->lam = 0;
     eng[c] = 0;
+    if (con->dup_rep >= 0) continue;
     if (mju_dot3(con->ln, con->ln) < 0.25) continue;
     mjtNum smax = 0;
     for (int p=0; p < con->lniv; p++) {
@@ -1244,6 +1412,7 @@ static int ipc_friction(const mjModel* m, mjData* d, const ipcCon* aset, int nas
   for (int c=0; c < naset; c++) {
     const ipcCon* con = &aset[c];
     rest[c] = 0;
+    if (con->dup_rep >= 0) continue;
     if (con->lam <= 0 || mju_dot3(con->ln, con->ln) < 0.25) continue;
     mjtNum delta = ipc_pairStandoff(m, pt2flex, flist1d, IPC_PAIR(con), rad, ghat);
     if (con->ld0 - delta > IPC_FRIC_REST * delta) continue;
@@ -1934,6 +2103,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     ipc_ensureInterpVerts(m, inp, aset, naset, pt2flex, pt2vg, mass);
     ipcGapArg ga = {aset, NULL, NULL, naset, 0, xfree, gv, ge, rad};
     ipc_gapLoop(m, d, &ga);
+    ipc_seamDedup(d, aset, naset, mass);
     ipc_seedLambda(m, d, aset, naset, d->flexvert_lambda, mass, rad, ghat, pt2flex, flist1d, pt2vg,
                    npt);
     if (d->efm_active && m->nv > 0) {
@@ -1984,6 +2154,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     if (outer > 0) {
       ipcGapArg ga = {wcon, NULL, NULL, wncon, 0, xfree, gv, ge, rad};
       ipc_gapLoop(m, d, &ga);
+      ipc_seamDedup(d, wcon, wncon, mass);
     }
     // x persists across outer iterations (the paper's warm start)
     int flex_converged_out = 0, artic_converged_out = 0, newton_converged_out = 0;
@@ -2045,6 +2216,10 @@ void mj_ipc(const mjModel* m, mjData* d) {
         char* inws = mjSTACKALLOC(d, cap, char);
         for (int c=0; c < nacon; c++) {
           const ipcCon* con = &wcon[c];
+          if (con->dup_rep >= 0) {
+            inws[c] = 0;
+            continue;
+          }
           mjtNum rbase = con->ld0 - ipc_pairStandoff(m, pt2flex, flist1d, IPC_PAIR(con), rad, ghat);
           if (con->lam != 0) rbase -= con->lam / ipc_muPair(con, mass);
           mjtNum rtil = rbase;
@@ -2160,7 +2335,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
         // the omitted pairs' most violated row at the proposal
         int nadd = 0;
         for (int c=0; c < nacon; c++) {
-          if (inws[c]) continue;
+          if (inws[c] || wcon[c].dup_rep >= 0) continue;
           const ipcCon* con = &wcon[c];
           mjtNum r = ipc_pairResidual(m, con, xprop, xfree, mass, rad, ghat, pt2flex, flist1d);
           if (r < -IPC_WS_TOL) {
@@ -2239,7 +2414,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     // non-penetration advance, in this order: multiplier update on the persistent set, re-query
     // the candidates at xfree over the swept segment xfree -> x, CCD fraction, merge the admitted
     // candidates, advance xfree by that fraction
-    ipc_flexLamUpdate(m, x, xfree, rad, ghat, pt2flex, flist1d, mass, aset, naset,
+    ipc_flexLamUpdate(m, d, x, xfree, rad, ghat, pt2flex, flist1d, mass, aset, naset,
                       d->flexvert_lambda, pt2vg, npt);
     ipc_ageStep(d->flexvert_conage, aset, naset, pt2vg, npt, ageload);
     // the sweep x - xfree per point, the pinned points on articulated bodies included; a point

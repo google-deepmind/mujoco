@@ -1149,6 +1149,8 @@ public unsafe struct mjModel_ {
   public UInt64 nmeshtexcoord;
   public UInt64 nmeshface;
   public UInt64 nmeshgraph;
+  public UInt64 nmeshhullvert;
+  public UInt64 nmeshhullblk;
   public UInt64 nmeshpoly;
   public UInt64 nmeshpolyvert;
   public UInt64 nmeshpolymap;
@@ -1462,6 +1464,7 @@ public unsafe struct mjModel_ {
   public int* mesh_texcoordadr;
   public int* mesh_texcoordnum;
   public int* mesh_graphadr;
+  public int* mesh_hullvertadr;
   public int* mesh_extrema;
   public float* mesh_vert;
   public float* mesh_normal;
@@ -1470,6 +1473,9 @@ public unsafe struct mjModel_ {
   public int* mesh_facenormal;
   public int* mesh_facetexcoord;
   public int* mesh_graph;
+  public int* mesh_hullblk;
+  public float* mesh_hulledge_vert;
+  public int* mesh_hulledge_id;
   public double* mesh_scale;
   public double* mesh_pos;
   public double* mesh_quat;

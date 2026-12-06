@@ -109,6 +109,8 @@ class mjCModel_ : public mjsElement {
   mjtSize nmeshface;       // number of triangular faces in all meshes
   mjtSize nmeshpoly;       // number of polygon faces in all meshes
   mjtSize nmeshgraph;      // number of ints in mesh auxiliary data
+  mjtSize nmeshhullvert;   // number of hull vertices in all meshes
+  mjtSize nmeshhullblk;    // number of 4-wide hull edge blocks in all meshes
   mjtSize nmeshpolyvert;   // number of vertices in all polygon faces
   mjtSize nmeshpolymap;    // number of polygons in vertex map
   mjtSize nskinvert;       // number of vertices in all skins

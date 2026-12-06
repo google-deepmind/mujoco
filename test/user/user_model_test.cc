@@ -817,6 +817,7 @@ TEST_F(UserModelTest, MeshExtremaValidIndices) {
   int mesh_id = mj_name2id(model.get(), mjOBJ_MESH, "test_mesh");
   EXPECT_NE(mesh_id, -1);
   EXPECT_NE(model->mesh_graphadr[mesh_id], -1);
+  EXPECT_EQ(model->mesh_hullvertadr[mesh_id], -1);
 
   const float* verts = model->mesh_vert + 3 * model->mesh_vertadr[mesh_id];
   const int* graph = model->mesh_graph + model->mesh_graphadr[mesh_id];
@@ -845,6 +846,59 @@ TEST_F(UserModelTest, MeshExtremaValidIndices) {
         }
         k++;
       }
+    }
+  }
+}
+
+TEST_F(UserModelTest, MeshHullBlocksValid) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="ico" vertex="
+         0  1  1.618   0 -1  1.618   0  1 -1.618   0 -1 -1.618
+         1  1.618  0  -1  1.618  0   1 -1.618  0  -1 -1.618  0
+         1.618  0  1  -1.618  0  1   1.618  0 -1  -1.618  0 -1"/>
+    </asset>
+    <worldbody>
+      <geom name="ico_geom" type="mesh" mesh="ico"/>
+    </worldbody>
+  </mujoco>)";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+
+  int mesh_id = mj_name2id(model.get(), mjOBJ_MESH, "ico");
+  ASSERT_NE(mesh_id, -1);
+  ASSERT_GE(model->mesh_graphadr[mesh_id], 0);
+  ASSERT_EQ(model->mesh_hullvertadr[mesh_id], 0);
+
+  const float* verts = model->mesh_vert + 3 * model->mesh_vertadr[mesh_id];
+  const int* graph = model->mesh_graph + model->mesh_graphadr[mesh_id];
+  int numvert = graph[0];
+  const int* vert_edgeadr = graph + 2;
+  const int* vert_globalid = graph + 2 + numvert;
+  const int* edge_localid = graph + 2 + 2 * numvert;
+
+  EXPECT_EQ(model->nmeshhullvert, numvert);
+  for (int u = 0; u < numvert; u++) {
+    int b0 = model->mesh_hullblk[2 * u];
+    int b1 = model->mesh_hullblk[2 * u + 1];
+    int deg = 0;
+    while (edge_localid[vert_edgeadr[u] + deg] >= 0) deg++;
+    ASSERT_EQ(b1 - b0, (deg + 3) / 4);
+    for (int off = 0; off < (b1 - b0) * 4; off++) {
+      int b = b0 + off / 4;
+      int k = off % 4;
+      int expected_id = (off < deg) ? edge_localid[vert_edgeadr[u] + off] : u;
+      int expected_gid = vert_globalid[expected_id];
+      EXPECT_EQ(model->mesh_hulledge_id[4 * b + k], expected_id);
+      EXPECT_EQ(model->mesh_hulledge_vert[12 * b + 0 + k],
+                verts[3 * expected_gid + 0]);
+      EXPECT_EQ(model->mesh_hulledge_vert[12 * b + 4 + k],
+                verts[3 * expected_gid + 1]);
+      EXPECT_EQ(model->mesh_hulledge_vert[12 * b + 8 + k],
+                verts[3 * expected_gid + 2]);
     }
   }
 }

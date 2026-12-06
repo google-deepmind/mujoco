@@ -68,6 +68,9 @@ struct _mjCCDObj {
       const mjtNum* polynormal;
       const int* graph;
       const int* extrema;
+      const int* hullblk;
+      const float* hulledge_vert;
+      const int* hulledge_id;
     } mesh;
 
     // hfield prism data

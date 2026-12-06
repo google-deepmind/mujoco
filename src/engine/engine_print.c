@@ -380,6 +380,9 @@ static size_t sizeMesh(const mjModel* m) {
   nbytes += sizeof(int)    * 3*m->nmeshface;      // mesh_facenormal
   nbytes += sizeof(int)    * 3*m->nmeshface;      // mesh_facetexcoord
   nbytes += sizeof(int)    * m->nmeshgraph;       // mesh_graph
+  nbytes += sizeof(int)    * 2*m->nmeshhullvert;  // mesh_hullblk
+  nbytes += sizeof(float)  * 12*m->nmeshhullblk;  // mesh_hulledge_vert
+  nbytes += sizeof(int)    * 4*m->nmeshhullblk;   // mesh_hulledge_id
   nbytes += sizeof(mjtNum) * 3*m->nmeshpoly;      // mesh_polynormal
   nbytes += sizeof(int)    * m->nmeshpoly;        // mesh_polyvertadr
   nbytes += sizeof(int)    * m->nmeshpoly;        // mesh_polyvertnum

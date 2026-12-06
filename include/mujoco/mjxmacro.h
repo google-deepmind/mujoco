@@ -206,6 +206,8 @@
     X( nmeshtexcoord )        \
     X( nmeshface )            \
     X( nmeshgraph )           \
+    X( nmeshhullvert )        \
+    X( nmeshhullblk )         \
     X( nmeshpoly )            \
     X( nmeshpolyvert )        \
     X( nmeshpolymap )         \
@@ -574,6 +576,7 @@
     X   ( int,     mesh_texcoordadr,      nmesh,         1                    ) \
     X   ( int,     mesh_texcoordnum,      nmesh,         1                    ) \
     X   ( int,     mesh_graphadr,         nmesh,         1                    ) \
+    X   ( int,     mesh_hullvertadr,      nmesh,         1                    ) \
     X   ( int,     mesh_extrema,          nmesh,         27                   ) \
     XNV ( float,   mesh_vert,             nmeshvert,     3                    ) \
     XNV ( float,   mesh_normal,           nmeshnormal,   3                    ) \
@@ -582,6 +585,9 @@
     XNV ( int,     mesh_facenormal,       nmeshface,     3                    ) \
     XNV ( int,     mesh_facetexcoord,     nmeshface,     3                    ) \
     XNV ( int,     mesh_graph,            nmeshgraph,    1                    ) \
+    XNV ( int,     mesh_hullblk,          nmeshhullvert, 2                    ) \
+    XNV ( float,   mesh_hulledge_vert,    nmeshhullblk,  12                   ) \
+    XNV ( int,     mesh_hulledge_id,      nmeshhullblk,  4                    ) \
     X   ( mjtNum,  mesh_scale,            nmesh,         3                    ) \
     X   ( mjtNum,  mesh_pos,              nmesh,         3                    ) \
     X   ( mjtNum,  mesh_quat,             nmesh,         4                    ) \

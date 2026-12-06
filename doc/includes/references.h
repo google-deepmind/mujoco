@@ -659,6 +659,8 @@ typedef struct mjModel_ {
   mjtSize nmeshtexcoord;          // number of texcoords in all meshes
   mjtSize nmeshface;              // number of triangular faces in all meshes
   mjtSize nmeshgraph;             // number of ints in mesh auxiliary data
+  mjtSize nmeshhullvert;          // number of hull vertices in all meshes
+  mjtSize nmeshhullblk;           // number of 4-wide hull edge blocks in all meshes
   mjtSize nmeshpoly;              // number of polygons in all meshes
   mjtSize nmeshpolyvert;          // number of vertices in all polygons
   mjtSize nmeshpolymap;           // number of polygons in vertex map
@@ -1014,6 +1016,7 @@ typedef struct mjModel_ {
   int*      mesh_texcoordadr;     // texcoord data address; -1: no texcoord   (nmesh x 1)
   int*      mesh_texcoordnum;     // number of texcoord                       (nmesh x 1)
   int*      mesh_graphadr;        // graph data address; -1: no graph         (nmesh x 1)
+  int*      mesh_hullvertadr;     // hull vertex address; -1: no hull blocks  (nmesh x 1)
   int*      mesh_extrema;         // extremum vertices in 3x3x3 directions    (nmesh x 27)
   float*    mesh_vert;            // vertex positions for all meshes          (nmeshvert x 3)
   float*    mesh_normal;          // normals for all meshes                   (nmeshnormal x 3)
@@ -1022,6 +1025,9 @@ typedef struct mjModel_ {
   int*      mesh_facenormal;      // normal face data                         (nmeshface x 3)
   int*      mesh_facetexcoord;    // texture face data                        (nmeshface x 3)
   int*      mesh_graph;           // convex graph data                        (nmeshgraph x 1)
+  int*      mesh_hullblk;         // hull vertex block [start, end)           (nmeshhullvert x 2)
+  float*    mesh_hulledge_vert;   // 4-wide SoA neighbor coords (x4,y4,z4)    (nmeshhullblk x 12)
+  int*      mesh_hulledge_id;     // 4-wide neighbor local ids                (nmeshhullblk x 4)
   mjtNum*   mesh_scale;           // scaling applied to asset vertices        (nmesh x 3)
   mjtNum*   mesh_pos;             // translation applied to asset vertices    (nmesh x 3)
   mjtNum*   mesh_quat;            // rotation applied to asset vertices       (nmesh x 4)

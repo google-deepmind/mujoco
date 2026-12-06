@@ -5383,6 +5383,9 @@ def _JTDACJ_sparse(
 
 
 def _jtdaj_groups_per_world(nworld: int, max_groups: int, kernel: wp.Kernel, min_groups: int = 1) -> int:
+  # CPU occupancy is (1, 1); keep group count independent of nworld for deterministic reduction order.
+  if not wp.get_device().is_cuda:
+    return min_groups
   # Per-world work is sized for capacity and often idle, so cap groups at a few resident waves.
   block_size, min_grid_size = wp.get_suggested_block_size(kernel)
   device_warps = max(1, block_size * min_grid_size // _JTDAJ_THREADS_PER_GROUP)
