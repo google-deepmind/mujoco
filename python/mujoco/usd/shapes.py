@@ -16,8 +16,9 @@
 
 from typing import Any, Dict, Optional, Tuple, Union
 
-import mujoco
 import numpy as np
+
+import mujoco
 
 
 def get_triangle_uvs(
@@ -265,8 +266,8 @@ class TriangleMesh:
     self.vertices = self.vertices * scale
 
   def get_center(self):
-    center = np.mean(self.vertices, axis=0)
-    return center
+    """Returns the midpoint of the mesh's axis-aligned bounds."""
+    return (self.vertices.min(axis=0) + self.vertices.max(axis=0)) / 2
 
   def __add__(self, other):
     if isinstance(other, TriangleMesh):
