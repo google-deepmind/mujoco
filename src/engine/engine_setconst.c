@@ -1329,7 +1329,6 @@ static void setInertia0(mjModel* m, mjData* d) {
   mj_markStack(d);
   mjtNum* jac = mjSTACKALLOC(d, 6*nv, mjtNum);
   mjtNum* tmp = mjSTACKALLOC(d, 6*nv, mjtNum);
-  mjtNum* moment = mjSTACKALLOC(d, nv, mjtNum);
 
   // compute dof_M0 for CRB algorithm
   mj_setM0(m, d);
@@ -1337,6 +1336,44 @@ static void setInertia0(mjModel* m, mjData* d) {
   // factorize the inertia matrix
   mj_makeM(m, d);
   mj_factorM(m, d);
+
+  // Only general bodies and joints need solves; avoid tree scratch for simple models.
+  int block_diagonal = 0;
+  if (m->ntree > 1) {
+    for (int i=1; i < m->nbody; i++) {
+      if (m->body_simple[i] != 2 && m->body_dofnum[m->body_weldid[i]]) {
+        block_diagonal = 1;
+        break;
+      }
+    }
+  }
+
+  // Check the actual factor sparsity before restricting solves to a tree.
+  // Unlike a kinematic tree, a general factor need not be block diagonal by tree.
+  for (int i=0; i < nv && block_diagonal; i++) {
+    int tree = m->dof_treeid[i];
+    int first = m->tree_dofadr[tree];
+    int last = first + m->tree_dofnum[tree];
+    int end = m->M_rowadr[i] + m->M_rownnz[i];
+    for (int a=m->M_rowadr[i]; a < end; a++) {
+      if (m->M_colind[a] < first || m->M_colind[a] >= last) {
+        block_diagonal = 0;
+        break;
+      }
+    }
+  }
+
+  // mj_solveLD's indexed single-vector path retains global column indices, while
+  // traversing only the selected rows. Its multiple-vector stride is nv, so solve
+  // each row separately rather than passing a tree size as the full-model stride.
+  int* tree_index = NULL;
+  if (block_diagonal) {
+    mj_markStack(d);
+    tree_index = mjSTACKALLOC(d, nv, int);
+    for (int i=0; i < nv; i++) {
+      tree_index[i] = i;
+    }
+  }
 
   // compute body_invweight0
   m->body_invweight0[0] = m->body_invweight0[1] = 0.0;
@@ -1359,10 +1396,25 @@ static void setInertia0(mjModel* m, mjData* d) {
     // general body: full inertia
     else {
       if (nv) {
-        // inverse spatial inertia: A = J*inv(M)*J'
-        mj_jacBodyCom(m, d, jac, jac+3*nv, i);
-        mj_solveM(m, d, tmp, jac, 6);
-        mju_mulMatMatT(A, jac, tmp, 6, nv, 6);
+        if (tree_index) {
+          int tree = m->body_treeid[i];
+          int first = m->tree_dofadr[tree];
+          int n = m->tree_dofnum[tree];
+
+          // In this case the body's Jacobian and the solve both stay in the tree.
+          mj_jacSparse(m, d, jac, jac+3*n, d->xipos+3*i, i, n, tree_index+first, 0);
+          for (int j=0; j < 6; j++) {
+            mju_copy(tmp+j*nv+first, jac+j*n, n);
+            mj_solveLD(tmp+j*nv, d->qLD, d->qLDiagInv, n, 1,
+                       m->M_rownnz, m->M_rowadr, m->M_colind, tree_index+first);
+            A[j*7] = mju_dot(jac+j*n, tmp+j*nv+first, n);
+          }
+        } else {
+          // inverse spatial inertia: A = J*inv(M)*J'
+          mj_jacBodyCom(m, d, jac, jac+3*nv, i);
+          mj_solveM(m, d, tmp, jac, 6);
+          mju_mulMatMatT(A, jac, tmp, 6, nv, 6);
+        }
       }
 
       // average diagonal and assign
@@ -1399,12 +1451,25 @@ static void setInertia0(mjModel* m, mjData* d) {
 
       // inverse joint inertia:  A = J*inv(M)*J'
       if (nv) {
-        mju_zero(jac, dnum*nv);
-        for (int j=0; j < dnum; j++) {
-          jac[j*(nv+1) + id] = 1;
+        if (tree_index) {
+          int tree = m->dof_treeid[id];
+          int first = m->tree_dofadr[tree];
+          int n = m->tree_dofnum[tree];
+          for (int j=0; j < dnum; j++) {
+            mju_zero(tmp+j*nv+first, n);
+            tmp[j*nv+id+j] = 1;
+            mj_solveLD(tmp+j*nv, d->qLD, d->qLDiagInv, n, 1,
+                       m->M_rownnz, m->M_rowadr, m->M_colind, tree_index+first);
+            A[j*(dnum+1)] = tmp[j*nv+id+j];
+          }
+        } else {
+          mju_zero(jac, dnum*nv);
+          for (int j=0; j < dnum; j++) {
+            jac[j*(nv+1) + id] = 1;
+          }
+          mj_solveM(m, d, tmp, jac, dnum);
+          mju_mulMatMatT(A, jac, tmp, dnum, nv, dnum);
         }
-        mj_solveM(m, d, tmp, jac, dnum);
-        mju_mulMatMatT(A, jac, tmp, dnum, nv, dnum);
       }
 
       // average diagonal and assign
@@ -1421,6 +1486,12 @@ static void setInertia0(mjModel* m, mjData* d) {
       }
     }
   }
+
+  // Reuse the tree-index scratch for the full-model actuator moment.
+  if (tree_index) {
+    mj_freeStack(d);
+  }
+  mjtNum* moment = mjSTACKALLOC(d, nv, mjtNum);
 
   // compute flexedge_invweight0, tendon_invweight0, actuator_acc0
   mju_zero(m->flexedge_invweight0, m->nflexedge);
