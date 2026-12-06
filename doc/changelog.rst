@@ -25,6 +25,9 @@ Engine
   across multiple kinematic branches or trees now warns that cross-branch inertia coupling is not modeled.
 - Nonzero :ref:`actuator armature<actuator-general-armature>` on a geom-wrapping spatial tendon now raises a named
   compile error instead of failing with a generic engine error during compilation.
+- Fixed ``mjData.efc_state`` with :ref:`constraint islands<soIsland>` enabled: the constraint states were not copied
+  back from the island-ordered solver arrays, so ``efc_state`` held stale warm-start values, or uninitialized memory
+  with warmstart disabled (:issue:`4071`).
 
 Deformables
 ^^^^^^^^^^^
