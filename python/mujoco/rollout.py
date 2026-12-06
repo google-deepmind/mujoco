@@ -124,6 +124,8 @@ class Rollout:
 
     if not isinstance(model, mujoco.MjModel):
       model = list(model)
+      if not model:
+        raise ValueError('The list of model instances is empty')
 
     # check control_spec
     if control_spec & ~mujoco.mjtState.mjSTATE_USER.value:
