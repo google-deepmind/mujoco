@@ -28,6 +28,7 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
+#include "engine/engine_callback.h"
 #include "engine/engine_collision_continuous.h"
 #include "engine/engine_core_constraint.h"
 #include "engine/engine_core_smooth.h"
@@ -1544,7 +1545,30 @@ static void ipc_gapLoop(const mjModel* m, mjData* d, ipcGapArg* a) {
 }
 
 
+// attribute elapsed IPC time to a single timer and return the current timestamp
+static mjtNum ipc_tick(mjData* d, mjtNum t0, int timer) {
+  if (!mjcb_time) return 0;
+  mjtNum t1 = mj_callTime();
+  d->timer[timer].duration += t1 - t0;
+  return t1;
+}
+
+
+// attribute elapsed IPC collision time to position, collision, and broad/narrow sub-timer
+static mjtNum ipc_tickCol(mjData* d, mjtNum t0, int sub) {
+  if (!mjcb_time) return 0;
+  mjtNum t1 = mj_callTime();
+  mjtNum dt = t1 - t0;
+  d->timer[mjTIMER_POSITION].duration += dt;
+  d->timer[mjTIMER_POS_COLLISION].duration += dt;
+  d->timer[sub].duration += dt;
+  return t1;
+}
+
+
 void mj_ipc(const mjModel* m, mjData* d) {
+  mjtNum ipc_tm = mjcb_time ? mj_callTime() : 0;
+  int con_num = d->timer[mjTIMER_CONSTRAINT].number;
   mjtNum h = m->opt.timestep;
   // every IPC-owned flex (dim-1 circular, dim-2, and interpolated dim-2/3) takes part; their
   // vertices are concatenated in flex order and fxadr[k] is the offset of flex flist[k]. A model
@@ -2054,12 +2078,14 @@ void mj_ipc(const mjModel* m, mjData* d) {
   // the candidates live on the arena, pushed one at a time by the broad phase (mjc_candidates),
   // so every query yields an exactly sized array with nothing reserved up front; per-step static
   // topology (dim-3 surface tables, ownership masks, filters) is hoisted once across the step
+  ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_ADVANCE);
   mjcCandTopo ctopo;
   mjc_candTopoInit(m, d, &ctopo, nfv, fidx, pjnv, flist, fxadr, nfd);
   mjcFlexPair* cand;
   int ncand = mjc_candidatesTopo(m, d, x, gv, ge, gvgeom, gegeom, ngv, nge, rad, thresh,
                                  threshGeom, xold, xtil, ghat, nfv, npt, fidx, pjnv, flist, fxadr,
                                  nfd, pt2flex, &ctopo, &cand);
+  ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_BROAD);
   // with no candidate within the margin the predictor is collision-free and a better start
   // than xold
   if (ncand == 0) {
@@ -2099,6 +2125,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
   // metric (ipc_friction), saving efm_c and qacc_smooth to restore at commit
   mjtNum* efm_c_saved = NULL;
   mjtNum* qacc_smooth_saved = NULL;
+  ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_ADVANCE);
   if (naset) {
     ipc_ensureInterpVerts(m, inp, aset, naset, pt2flex, pt2vg, mass);
     ipcGapArg ga = {aset, NULL, NULL, naset, 0, xfree, gv, ge, rad};
@@ -2106,6 +2133,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     ipc_seamDedup(d, aset, naset, mass);
     ipc_seedLambda(m, d, aset, naset, d->flexvert_lambda, mass, rad, ghat, pt2flex, flist1d, pt2vg,
                    npt);
+    ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_NARROW);
     if (d->efm_active && m->nv > 0) {
       efm_c_saved = mjSTACKALLOC(d, m->nv, mjtNum);
       qacc_smooth_saved = mjSTACKALLOC(d, m->nv, mjtNum);
@@ -2136,6 +2164,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
       efm_c_saved = NULL;
       qacc_smooth_saved = NULL;
     }
+    ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_CONSTRAINT);
   }
   // outer loop (the paper's Alg. 1): one discrete solve per iteration; beta accumulates the
   // fraction of the motion the committed position has absorbed
@@ -2155,6 +2184,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
       ipcGapArg ga = {wcon, NULL, NULL, wncon, 0, xfree, gv, ge, rad};
       ipc_gapLoop(m, d, &ga);
       ipc_seamDedup(d, wcon, wncon, mass);
+      ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_NARROW);
     }
     // x persists across outer iterations (the paper's warm start)
     int flex_converged_out = 0, artic_converged_out = 0, newton_converged_out = 0;
@@ -2321,7 +2351,9 @@ void mj_ipc(const mjModel* m, mjData* d) {
         mj_markStack(d);
         ipc_efcPublish(m, d, &saved, npair, esnpt, esbase, esw, esD, esref, esxadr, esxnum, esxdof,
                        esxval);
+        ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_CONSTRAINT);
         mj_fwdConstraint(m, d);  // monolithic primal solve (islands disabled under IPC)
+        ipc_tm = mjcb_time ? mj_callTime() : 0;
         ipc_efcRowForce(m, d, saved.nefc, qfrc_rows);  // the pairs' share of the solve's force
         ipc_efcRestore(d, &saved);
         mj_freeStack(d);
@@ -2417,6 +2449,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     ipc_flexLamUpdate(m, d, x, xfree, rad, ghat, pt2flex, flist1d, mass, aset, naset,
                       d->flexvert_lambda, pt2vg, npt);
     ipc_ageStep(d->flexvert_conage, aset, naset, pt2vg, npt, ageload);
+    ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_CONSTRAINT);
     // the sweep x - xfree per point, the pinned points on articulated bodies included; a point
     // pinned to a static body does not move (its xfree can differ from x by round-off)
     for (int v=0; v < npt; v++)
@@ -2427,6 +2460,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     ncand = mjc_candidatesTopo(m, d, xfree, gv, ge, gvgeom, gegeom, ngv, nge, rad, 3 * ghat,
                                3 * ghat, xfree, x, ghat, nfv, npt, fidx, pjnv, flist, fxadr, nfd,
                                pt2flex, &ctopo, &cand);
+    ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_BROAD);
     // per-query scratch: the gap at xfree, the closing flag from mjc_advance and the admission
     // mask handed to the merge
     mj_markStack(d);
@@ -2525,6 +2559,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     }
     aset = (ipcCon*)((char*)d->arena + aset_off);
     d->parena = aset_off + naset * sizeof(ipcCon);
+    ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_NARROW);
     // advance the committed tangent by the CCD fraction on the flex dofs and on a tree carrying
     // pinned points; the other trees take their iterate, as their contacts are native rows with
     // no CCD. When a newly added 1D pair is violated at x, hold xfree outside the standoff so the
@@ -2569,6 +2604,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
       stalled = 1;
       break;
     }  // CCD froze: warn below
+    ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_ADVANCE);
   }
   // restore the position-dependent fields to q_n: the solve ran FK at trial configurations, and
   // a step leaves them at the pre-step configuration
@@ -2662,4 +2698,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     mju_warning("IPC: 1D standoff hold cap (%d) reached; step advanced with residual 1D overlap. "
                 "Time = %.4f", IPC_HOLD_MAX, d->time);
   }
+  (void)ipc_tick(d, ipc_tm, mjTIMER_ADVANCE);
+  d->timer[mjTIMER_ADVANCE].number++;
+  d->timer[mjTIMER_CONSTRAINT].number = con_num;
 }

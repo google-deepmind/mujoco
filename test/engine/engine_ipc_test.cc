@@ -4707,5 +4707,123 @@ TEST_F(IpcTest, SeamDeduplicationSmoothSliding) {
   mj_deleteModel(m);
 }
 
+// IPC partitions work across ADVANCE, POSITION/POS_COLLISION (COL_BROAD and
+// COL_NARROW), and CONSTRAINT while counting CONSTRAINT and ADVANCE once per
+// step for both flex (nfd > 0) and rigid-only (nfd == 0) models, as well as
+// standalone mj_forward calls.
+TEST_F(IpcTest, IpcTimerAttribution) {
+  static mjtNum mock_clock = 0;
+  mock_clock = 0;
+  struct ScopedTimer {
+    mjfTime prev;
+    ScopedTimer() : prev(mjcb_time) {
+      mjcb_time = []() -> mjtNum {
+        mock_clock += 1;
+        return mock_clock;
+      };
+    }
+    ~ScopedTimer() { mjcb_time = prev; }
+  } scoped_timer;
+
+  constexpr char kFlexIpc[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom type="plane" size="2 2 0.1"/>
+        <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+                  spacing="0.05 0.05 0.05" pos="0 0 0.002" radius="0.002"
+                  mass="0.1">
+          <elasticity young="1e4" poisson="0.2" thickness="2e-3"
+                      elastic2d="both" damping="1e-3"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  mjModel* mf = Load(kFlexIpc);
+  ASSERT_THAT(mf, NotNull());
+  mjData* df = mj_makeData(mf);
+
+  // standalone mj_forward must record a non-zero CONSTRAINT count alongside
+  // mj_fwdAcceleration's duration even when ipcSkipConstraint skips the solve
+  mj_forward(mf, df);
+  EXPECT_EQ(df->timer[mjTIMER_CONSTRAINT].number, 1);
+  EXPECT_GT(df->timer[mjTIMER_CONSTRAINT].duration, 0);
+
+  for (int i = 0; i < mjNTIMER; i++) {
+    df->timer[i].duration = 0;
+    df->timer[i].number = 0;
+  }
+  constexpr int kSteps = 3;
+  for (int s = 0; s < kSteps; s++) {
+    mj_step(mf, df);
+  }
+  EXPECT_EQ(df->timer[mjTIMER_STEP].number, kSteps);
+  EXPECT_EQ(df->timer[mjTIMER_POSITION].number, kSteps);
+  EXPECT_EQ(df->timer[mjTIMER_POS_COLLISION].number, kSteps);
+  EXPECT_EQ(df->timer[mjTIMER_COL_BROAD].number, kSteps);
+  EXPECT_EQ(df->timer[mjTIMER_COL_NARROW].number, kSteps);
+  EXPECT_EQ(df->timer[mjTIMER_CONSTRAINT].number, kSteps);
+  EXPECT_EQ(df->timer[mjTIMER_ADVANCE].number, kSteps);
+
+  EXPECT_GT(df->timer[mjTIMER_ADVANCE].duration, 0);
+  EXPECT_GT(df->timer[mjTIMER_CONSTRAINT].duration, 0);
+  // mj_collision + IPC candidate/CCD sweeps each add ticks to broad & narrow
+  EXPECT_GT(df->timer[mjTIMER_COL_BROAD].duration, kSteps);
+  EXPECT_GT(df->timer[mjTIMER_COL_NARROW].duration, kSteps);
+
+  mjtNum sum_top = df->timer[mjTIMER_POSITION].duration +
+                   df->timer[mjTIMER_VELOCITY].duration +
+                   df->timer[mjTIMER_ACTUATION].duration +
+                   df->timer[mjTIMER_CONSTRAINT].duration +
+                   df->timer[mjTIMER_ADVANCE].duration;
+  EXPECT_GE(df->timer[mjTIMER_STEP].duration, sum_top);
+
+  mjtNum sum_pos = df->timer[mjTIMER_POS_KINEMATICS].duration +
+                   df->timer[mjTIMER_POS_INERTIA].duration +
+                   df->timer[mjTIMER_POS_COLLISION].duration +
+                   df->timer[mjTIMER_POS_MAKE].duration +
+                   df->timer[mjTIMER_POS_PROJECT].duration;
+  EXPECT_GE(df->timer[mjTIMER_POSITION].duration, sum_pos);
+
+  mjtNum sum_col = df->timer[mjTIMER_COL_BROAD].duration +
+                   df->timer[mjTIMER_COL_NARROW].duration;
+  EXPECT_GE(df->timer[mjTIMER_POS_COLLISION].duration, sum_col);
+
+  mj_deleteData(df);
+  mj_deleteModel(mf);
+
+  // rigid-only model with mjENBL_IPC (nfd == 0): fwdConstraintStage and mj_ipc
+  // both call mj_fwdConstraint, yet CONSTRAINT.number must stay 1 per step
+  constexpr char kRigidIpc[] = R"(
+    <mujoco>
+      <option timestep="0.005" integrator="discrete" solver="Newton">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom type="plane" size="2 2 0.1"/>
+        <body pos="0 0 0.05">
+          <freejoint/>
+          <geom type="sphere" size="0.05" mass="1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )";
+  mjModel* mr = Load(kRigidIpc);
+  ASSERT_THAT(mr, NotNull());
+  mjData* dr = mj_makeData(mr);
+  for (int s = 0; s < kSteps; s++) {
+    mj_step(mr, dr);
+  }
+  EXPECT_EQ(dr->timer[mjTIMER_CONSTRAINT].number, kSteps);
+  EXPECT_EQ(dr->timer[mjTIMER_ADVANCE].number, kSteps);
+  EXPECT_GT(dr->timer[mjTIMER_CONSTRAINT].duration, 0);
+  EXPECT_GT(dr->timer[mjTIMER_ADVANCE].duration, 0);
+
+  mj_deleteData(dr);
+  mj_deleteModel(mr);
+}
+
 }  // namespace
 }  // namespace mujoco

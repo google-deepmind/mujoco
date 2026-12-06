@@ -9370,5 +9370,110 @@ TEST_F(ForwardTest, RungeKuttaStage0ActuatorState) {
   EXPECT_NEAR(d->act[bristle_adr], expected_bristle, MjTol(1e-12, 1e-5));
 }
 
+// discrete effective-metric and deferred constraint/acceleration work is
+// attributed to existing mjTIMER buckets without inflating .number counts
+TEST_F(ForwardTest, DiscreteMetricTimers) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete"/>
+    <worldbody>
+      <geom type="plane" size="2 2 .1"/>
+      <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+                spacing=".05 .05 .05" pos="0 0 .003" radius=".005" mass=".1">
+        <elasticity young="1e4" poisson=".2" thickness="2e-3" elastic2d="both"
+                    damping="1e-3"/>
+      </flexcomp>
+      <body pos=".5 0 .1">
+        <joint name="j" type="slide" axis="0 0 1" stiffness="50"/>
+        <geom type="sphere" size=".05" mass=".2"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j" kp="20"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+
+  static mjtNum mock_clock = 0;
+  mock_clock = 0;
+  struct ScopedTimer {
+    mjfTime prev;
+    ScopedTimer() : prev(mjcb_time) {
+      mjcb_time = []() -> mjtNum {
+        mock_clock += 1;
+        return mock_clock;
+      };
+    }
+    ~ScopedTimer() { mjcb_time = prev; }
+  } scoped_timer;
+
+  constexpr int kSteps = 3;
+  for (int i = 0; i < kSteps; i++) {
+    mj_step(m, d);
+  }
+  ASSERT_GT(d->efm_active, 0);
+
+  for (int i = mjTIMER_STEP; i <= mjTIMER_POS_PROJECT; i++) {
+    if (i == mjTIMER_INVERSE) continue;
+    EXPECT_EQ(d->timer[i].number, kSteps) << "timer " << i;
+  }
+  // mj_makeM + mj_factorM + mj_effBuild each record at least 1 tick per step
+  EXPECT_GE(d->timer[mjTIMER_POS_INERTIA].duration, 3 * kSteps);
+  // mj_fwdActuation + mj_effActuation, and the deferred constraint
+  // preparation with mj_fwdAcceleration + mj_fwdConstraint: 2 ticks per step
+  EXPECT_GE(d->timer[mjTIMER_ACTUATION].duration, 2 * kSteps);
+  EXPECT_GE(d->timer[mjTIMER_CONSTRAINT].duration, 2 * kSteps);
+  EXPECT_GT(d->timer[mjTIMER_POS_MAKE].duration, 0);
+  EXPECT_GT(d->timer[mjTIMER_VELOCITY].duration, 0);
+  EXPECT_GT(d->timer[mjTIMER_ADVANCE].duration, 0);
+
+  mjtNum sum_top = d->timer[mjTIMER_POSITION].duration +
+                   d->timer[mjTIMER_VELOCITY].duration +
+                   d->timer[mjTIMER_ACTUATION].duration +
+                   d->timer[mjTIMER_CONSTRAINT].duration +
+                   d->timer[mjTIMER_ADVANCE].duration;
+  EXPECT_GE(d->timer[mjTIMER_STEP].duration, sum_top);
+
+  mjtNum sum_pos = d->timer[mjTIMER_POS_KINEMATICS].duration +
+                   d->timer[mjTIMER_POS_INERTIA].duration +
+                   d->timer[mjTIMER_POS_COLLISION].duration +
+                   d->timer[mjTIMER_POS_MAKE].duration +
+                   d->timer[mjTIMER_POS_PROJECT].duration;
+  EXPECT_GE(d->timer[mjTIMER_POSITION].duration, sum_pos);
+
+  // a call that skips the position and velocity stages adds nothing to their
+  // timers: the deferred constraint preparation is timed under CONSTRAINT,
+  // whose count is incremented by the same call
+  const mjTimerStat pos = d->timer[mjTIMER_POSITION];
+  const mjTimerStat make = d->timer[mjTIMER_POS_MAKE];
+  const mjTimerStat vel = d->timer[mjTIMER_VELOCITY];
+  const mjTimerStat act = d->timer[mjTIMER_ACTUATION];
+  const mjTimerStat con = d->timer[mjTIMER_CONSTRAINT];
+  mj_forwardSkip(m, d, mjSTAGE_VEL, 0);
+  EXPECT_EQ(d->timer[mjTIMER_POSITION].number, pos.number);
+  EXPECT_MJTNUM_EQ(d->timer[mjTIMER_POSITION].duration, pos.duration);
+  EXPECT_EQ(d->timer[mjTIMER_POS_MAKE].number, make.number);
+  EXPECT_MJTNUM_EQ(d->timer[mjTIMER_POS_MAKE].duration, make.duration);
+  EXPECT_EQ(d->timer[mjTIMER_VELOCITY].number, vel.number);
+  EXPECT_MJTNUM_EQ(d->timer[mjTIMER_VELOCITY].duration, vel.duration);
+  EXPECT_EQ(d->timer[mjTIMER_ACTUATION].number, act.number + 1);
+  EXPECT_GE(d->timer[mjTIMER_ACTUATION].duration - act.duration, 2);
+  EXPECT_EQ(d->timer[mjTIMER_CONSTRAINT].number, con.number + 1);
+  EXPECT_GE(d->timer[mjTIMER_CONSTRAINT].duration - con.duration, 2);
+
+  // mj_invPosition also attributes mj_effBuild to POS_INERTIA
+  mjtNum inertia_before = d->timer[mjTIMER_POS_INERTIA].duration;
+  int inertia_num_before = d->timer[mjTIMER_POS_INERTIA].number;
+  mj_invPosition(m, d);
+  EXPECT_EQ(d->timer[mjTIMER_POS_INERTIA].number, inertia_num_before + 1);
+  EXPECT_GE(d->timer[mjTIMER_POS_INERTIA].duration - inertia_before, 3);
+}
+
 }  // namespace
 }  // namespace mujoco

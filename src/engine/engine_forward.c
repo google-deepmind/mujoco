@@ -174,7 +174,9 @@ void mj_fwdPosition(const mjModel* m, mjData* d) {
   // implicit effective metric Mtilde = M + K: build (or deactivate) for this step. Arena
   // lifetime and skip semantics mirror the constraint data: built once per position stage,
   // value-refreshed in the velocity stage, consumed downstream.
+  TM_RESTART;
   mj_effBuild(m, d, mj_isMetric(m), /*flg_factor=*/1);
+  TM_ADD(mjTIMER_POS_INERTIA);
 
   TM_END1(mjTIMER_POSITION);
 }
@@ -2624,9 +2626,27 @@ static void fwdConstraintStage(const mjModel* m, mjData* d) {
   if (ipcSkipConstraint(m)) {
     mju_copy(d->qacc, d->qacc_smooth, m->nv);
     mju_zeroInt(d->solver_niter, mjNISLAND);
+    d->timer[mjTIMER_CONSTRAINT].number++;
   } else {
     mj_fwdConstraint(m, d);
   }
+}
+
+
+// effective actuation, deferred discrete constraint prep, and smooth acceleration
+static void fwdMetricAcc(const mjModel* m, mjData* d, int flg_diag) {
+  TM_START;
+  mj_effActuation(m, d, /*flg_factor=*/1);
+  TM_ADD(mjTIMER_ACTUATION);
+
+  // timed with the constraint stage, whose count is incremented by every caller
+  TM_RESTART;
+  if (mj_isMetric(m)) {
+    mj_regularizeConstraint(m, d, /*flg_AR=*/1, flg_diag);
+    mj_referenceConstraint(m, d);
+  }
+  mj_fwdAcceleration(m, d);
+  TM_ADD(mjTIMER_CONSTRAINT);
 }
 
 
@@ -2673,12 +2693,7 @@ void mj_forwardSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) 
   }
 
   mj_fwdActuation(m, d);
-  mj_effActuation(m, d, /*flg_factor=*/1);
-  if (mj_isMetric(m)) {
-    mj_regularizeConstraint(m, d, /*flg_AR=*/1, /*flg_diag=*/skipstage >= mjSTAGE_POS);
-    mj_referenceConstraint(m, d);
-  }
-  mj_fwdAcceleration(m, d);
+  fwdMetricAcc(m, d, /*flg_diag=*/skipstage >= mjSTAGE_POS);
   fwdConstraintStage(m, d);
   if (!skipsensor) {
     d->flg_rnepost = 0;  // clear flag for lazy evaluation
@@ -2781,12 +2796,7 @@ void mj_step1(const mjModel* m, mjData* d) {
 void mj_step2(const mjModel* m, mjData* d) {
   TM_START;
   mj_fwdActuation(m, d);
-  mj_effActuation(m, d, /*flg_factor=*/1);
-  if (mj_isMetric(m)) {
-    mj_regularizeConstraint(m, d, /*flg_AR=*/1, /*flg_diag=*/1);
-    mj_referenceConstraint(m, d);
-  }
-  mj_fwdAcceleration(m, d);
+  fwdMetricAcc(m, d, /*flg_diag=*/1);
   fwdConstraintStage(m, d);
   d->flg_rnepost = 0;  // clear flag for lazy evaluation
   mj_sensorAcc(m, d);
