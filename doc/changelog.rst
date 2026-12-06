@@ -26,7 +26,7 @@ Engine
 - Nonzero :ref:`actuator armature<actuator-general-armature>` on a geom-wrapping spatial tendon now raises a named
   compile error instead of failing with a generic engine error during compilation.
 - Added 4-wide SoA convex hull edge block fields to :ref:`mjModel` (``nmeshhullvert``, ``nmeshhullblk``,
-  ``mesh_hullvertadr``, ``mesh_hullblk``, ``mesh_hulgedge_vert``, ``mesh_hulledge_id``) for meshes with at least
+  ``mesh_hullvertadr``, ``mesh_hullblk``, ``mesh_hulledge_vert``, ``mesh_hulledge_id``) for meshes with at least
   10 vertices.
 - Fixed ``mjData.efc_state`` with :ref:`constraint islands<soIsland>` enabled: the constraint states were not copied
   back from the island-ordered solver arrays, so ``efc_state`` held stale warm-start values, or uninitialized memory
