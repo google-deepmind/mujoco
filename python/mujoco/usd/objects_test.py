@@ -19,6 +19,7 @@ from absl.testing import parameterized
 import numpy as np
 
 import mujoco
+from mujoco.usd import shapes
 
 try:
   from mujoco.usd import exporter as exporter_module
@@ -28,6 +29,11 @@ except ModuleNotFoundError:
 
 @absltest.skipIf(exporter_module is None, 'USD library is not available.')
 class ObjectsTest(parameterized.TestCase):
+
+  def test_vertex_center_preserves_odd_resolution_sampling(self):
+    mesh = shapes.TriangleMesh.create_cylinder(1.0, 2.0, None, 3)
+    # The vertex mean is distinct from the bounds center for this triangle.
+    np.testing.assert_allclose(mesh.get_center(), [0.2, 0.0, 1.0], atol=1e-14)
 
   def _export(self, xml):
     model = mujoco.MjModel.from_xml_string(xml)
@@ -50,6 +56,7 @@ class ObjectsTest(parameterized.TestCase):
 
   @parameterized.named_parameters(
       ('box', 'box', '0.2 0.3 0.4', [0.2, 0.3, 0.4]),
+      ('plane', 'plane', '0.2 0.3 1.0', [0.2, 0.3, 0.0005]),
       ('sphere', 'sphere', '0.4', [0.4, 0.4, 0.4]),
       ('ellipsoid', 'ellipsoid', '0.2 0.4 0.6', [0.2, 0.4, 0.6]),
       ('cylinder', 'cylinder', '0.4 0.6', [0.4, 0.4, 0.6]),

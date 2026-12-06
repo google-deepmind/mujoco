@@ -266,6 +266,10 @@ class TriangleMesh:
     self.vertices = self.vertices * scale
 
   def get_center(self):
+    center = np.mean(self.vertices, axis=0)
+    return center
+
+  def get_bounds_center(self):
     """Returns the midpoint of the mesh's axis-aligned bounds."""
     return (self.vertices.min(axis=0) + self.vertices.max(axis=0)) / 2
 
