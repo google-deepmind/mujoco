@@ -959,6 +959,95 @@ TEST_F(UtilMiscTest, MuscleGainLength) {
   EXPECT_EQ(mju_muscleGainLength(2.0, lmin, lmax), 0);
 }
 
+TEST_F(UtilMiscTest, MuscleGain) {
+  const mjtNum lengthrange[2] = {0, 1};
+  const mjtNum prm[9] = {0, 1, 10, 0, 0.5, 1.5, 2, 1.5, 1.4};
+  const mjtNum tol = MjTol(1e-12, 1e-5);
+
+  // length curve at zero velocity
+  EXPECT_NEAR(mju_muscleGain(1.0, 0, lengthrange, 1, prm), -10, tol);
+  EXPECT_NEAR(mju_muscleGain(0.75, 0, lengthrange, 1, prm), -5, tol);
+  EXPECT_NEAR(mju_muscleGain(0.4, 0, lengthrange, 1, prm), 0, tol);
+  EXPECT_NEAR(mju_muscleGain(1.6, 0, lengthrange, 1, prm), 0, tol);
+
+  // velocity curve at optimal length
+  EXPECT_NEAR(mju_muscleGain(1.0, -3, lengthrange, 1, prm), 0, tol);
+  EXPECT_NEAR(mju_muscleGain(1.0, -2, lengthrange, 1, prm), 0, tol);
+  EXPECT_NEAR(mju_muscleGain(1.0, -1, lengthrange, 1, prm), -2.5, tol);
+  EXPECT_NEAR(mju_muscleGain(1.0, 0.4, lengthrange, 1, prm), -13, tol);
+  EXPECT_NEAR(mju_muscleGain(1.0, 2, lengthrange, 1, prm), -14, tol);
+  EXPECT_NEAR(mju_muscleGain(1.0, 5, lengthrange, 1, prm), -14, tol);
+}
+
+TEST_F(UtilMiscTest, MuscleGainNegativeForceUsesScale) {
+  const mjtNum lengthrange[2] = {0, 1};
+  const mjtNum prm[9] = {0, 1, -1, 100, 0.5, 1.5, 2, 1.5, 1.4};
+
+  EXPECT_NEAR(mju_muscleGain(1.0, 0, lengthrange, 5, prm), -20,
+              MjTol(1e-12, 1e-5));
+}
+
+TEST_F(UtilMiscTest, MuscleGainNormalizesLength) {
+  const mjtNum lengthrange[2] = {1, 3};
+  const mjtNum prm[9] = {0, 1, 10, 0, 0.5, 1.5, 2, 1.5, 1.4};
+
+  EXPECT_NEAR(mju_muscleGain(3.0, 0, lengthrange, 1, prm), -10,
+              MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(mju_muscleGain(2.5, 0, lengthrange, 1, prm), -5,
+              MjTol(1e-12, 1e-5));
+}
+
+TEST_F(UtilMiscTest, MuscleBias) {
+  const mjtNum lengthrange[2] = {0, 1};
+  const mjtNum prm[9] = {0, 1, 10, 0, 0.5, 1.5, 2, 1.5, 1.4};
+  const mjtNum tol = MjTol(1e-12, 1e-5);
+
+  // no passive force up to the optimal length
+  EXPECT_NEAR(mju_muscleBias(0.5, lengthrange, 1, prm), 0, tol);
+  EXPECT_NEAR(mju_muscleBias(1.0, lengthrange, 1, prm), 0, tol);
+
+  // quadratic region up to b = 0.5*(1+lmax) = 1.25
+  EXPECT_NEAR(mju_muscleBias(1.125, lengthrange, 1, prm), -1.875, tol);
+  EXPECT_NEAR(mju_muscleBias(1.25, lengthrange, 1, prm), -7.5, tol);
+
+  // linear region beyond b
+  EXPECT_NEAR(mju_muscleBias(1.75, lengthrange, 1, prm), -37.5, tol);
+}
+
+TEST_F(UtilMiscTest, MuscleBiasNegativeForceUsesScale) {
+  const mjtNum lengthrange[2] = {0, 1};
+  const mjtNum prm[9] = {0, 1, -1, 100, 0.5, 1.5, 2, 1.5, 1.4};
+
+  EXPECT_NEAR(mju_muscleBias(1.25, lengthrange, 5, prm), -15,
+              MjTol(1e-12, 1e-5));
+}
+
+TEST_F(UtilMiscTest, Sign) {
+  EXPECT_EQ(mju_sign(-2.5), -1);
+  EXPECT_EQ(mju_sign(0), 0);
+  EXPECT_EQ(mju_sign(3), 1);
+}
+
+TEST_F(UtilMiscTest, InsertionSort) {
+  mjtNum list[6] = {3, -1, 2, 2, 0, 5};
+  mju_insertionSort(list, 6);
+  EXPECT_THAT(list, ElementsAre(-1, 0, 2, 2, 3, 5));
+
+  mjtNum single[1] = {7};
+  mju_insertionSort(single, 1);
+  EXPECT_EQ(single[0], 7);
+}
+
+TEST_F(UtilMiscTest, InsertionSortInt) {
+  int list[6] = {3, -1, 2, 2, 0, 5};
+  mju_insertionSortInt(list, 6);
+  EXPECT_THAT(list, ElementsAre(-1, 0, 2, 2, 3, 5));
+
+  int sorted[3] = {1, 2, 3};
+  mju_insertionSortInt(sorted, 3);
+  EXPECT_THAT(sorted, ElementsAre(1, 2, 3));
+}
+
 TEST_F(UtilMiscTest, MjuSparseMap) {
   // nr = 3
   // src = [[1, 2, 0],
