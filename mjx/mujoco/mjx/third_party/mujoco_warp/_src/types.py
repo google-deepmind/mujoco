@@ -1309,6 +1309,8 @@ class Model:
     nmeshnormal: number of normals in all meshes
     nmeshface: number of faces for all meshes
     nmeshgraph: number of ints in mesh auxiliary data
+    nmeshhullvert: number of hull vertices in all meshes
+    nmeshhullblk: number of 4-wide hull edge blocks in all meshes
     nmeshpoly: number of polygons in all meshes
     nmeshpolyvert: number of vertices in all polygons
     nmeshpolymap: number of polygons in vertex map
@@ -1537,10 +1539,14 @@ class Model:
     mesh_normaladr: first normal address                     (nmesh,)
     mesh_normalnum: number of normals                        (nmesh,)
     mesh_graphadr: graph data address; -1: no graph          (nmesh,)
+    mesh_hullvertadr: hull vertex address; -1: no blocks     (nmesh,)
     mesh_vert: vertex positions for all meshes               (nmeshvert, 3)
     mesh_normal: normals for all meshes                      (nmeshnormal, 3)
     mesh_face: face indices for all meshes                   (nface, 3)
     mesh_graph: convex graph data                            (nmeshgraph,)
+    mesh_hullblk: hull vertex block [start, end)             (nmeshhullvert, 2)
+    mesh_hulledge_vert: 4-wide neighbor coords (x4,y4,z4)    (nmeshhullblk, 12)
+    mesh_hulledge_id: 4-wide neighbor local ids              (nmeshhullblk, 4)
     mesh_pos: translation applied to asset vertices          (nmesh, 3)
     mesh_quat: rotation applied to asset vertices            (nmesh, 4)
     mesh_polynum: number of polygons per mesh                (nmesh,)
@@ -1930,6 +1936,8 @@ class Model:
   nmeshnormal: int
   nmeshface: int
   nmeshgraph: int
+  nmeshhullvert: int
+  nmeshhullblk: int
   nmeshpoly: int
   nmeshpolyvert: int
   nmeshpolymap: int
@@ -2158,10 +2166,14 @@ class Model:
   mesh_normaladr: array("nmesh", int)
   mesh_normalnum: array("nmesh", int)
   mesh_graphadr: array("nmesh", int)
+  mesh_hullvertadr: array("nmesh", int)
   mesh_vert: array("nmeshvert", wp.vec3)
   mesh_normal: array("nmeshnormal", wp.vec3)
   mesh_face: array("nmeshface", wp.vec3i)
   mesh_graph: array("nmeshgraph", int)
+  mesh_hullblk: array("nmeshhullvert", wp.vec2i)
+  mesh_hulledge_vert: array("nmeshhullblk", vec12)
+  mesh_hulledge_id: array("nmeshhullblk", wp.vec4i)
   mesh_pos: array("nmesh", wp.vec3)
   mesh_quat: array("nmesh", wp.quat)
   mesh_polynum: array("nmesh", int)

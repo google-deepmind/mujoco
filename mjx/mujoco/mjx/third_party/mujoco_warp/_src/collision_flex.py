@@ -47,6 +47,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat23
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec12
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import event_scope
 
@@ -909,8 +910,12 @@ def _collide_mesh_convex(
   mesh_vertadr: wp.array[int],
   mesh_vertnum: wp.array[int],
   mesh_graphadr: wp.array[int],
+  mesh_hullvertadr: wp.array[int],
   mesh_vert: wp.array[wp.vec3],
   mesh_graph: wp.array[int],
+  mesh_hullblk: wp.array[wp.vec2i],
+  mesh_hulledge_vert: wp.array[vec12],
+  mesh_hulledge_id: wp.array[wp.vec4i],
   mesh_polyadr: wp.array[int],
   mesh_polynormal: wp.array[wp.vec3],
   mesh_polyvertadr: wp.array[int],
@@ -967,8 +972,12 @@ def _collide_mesh_convex(
   geom1.vertadr = wp.where(did >= 0, mesh_vertadr[did], -1)
   geom1.vertnum = wp.where(did >= 0, mesh_vertnum[did], -1)
   geom1.graphadr = wp.where(did >= 0, mesh_graphadr[did], -1)
+  geom1.hullvertadr = wp.where(did >= 0, mesh_hullvertadr[did], -1)
   geom1.vert = mesh_vert
   geom1.graph = mesh_graph
+  geom1.hullblk = mesh_hullblk
+  geom1.hulledge_vert = mesh_hulledge_vert
+  geom1.hulledge_id = mesh_hulledge_id
 
   dist, ncontact, w1, w2, _ = ccd(
     tolerance,
@@ -2288,8 +2297,12 @@ def _flex_narrowphase_elem_detect(warn_overflow: int, has_cylinder_geom: bool, h
     mesh_vertadr: wp.array[int],
     mesh_vertnum: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullvertadr: wp.array[int],
     mesh_vert: wp.array[wp.vec3],
     mesh_graph: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_vert: wp.array[vec12],
+    mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_polyadr: wp.array[int],
     mesh_polynormal: wp.array[wp.vec3],
     mesh_polyvertadr: wp.array[int],
@@ -2603,8 +2616,12 @@ def _flex_narrowphase_elem_detect(warn_overflow: int, has_cylinder_geom: bool, h
           mesh_vertadr,
           mesh_vertnum,
           mesh_graphadr,
+          mesh_hullvertadr,
           mesh_vert,
           mesh_graph,
+          mesh_hullblk,
+          mesh_hulledge_vert,
+          mesh_hulledge_id,
           mesh_polyadr,
           mesh_polynormal,
           mesh_polyvertadr,
@@ -4185,8 +4202,12 @@ def _detect_elem_geom_candidates(
       m.mesh_vertadr,
       m.mesh_vertnum,
       m.mesh_graphadr,
+      m.mesh_hullvertadr,
       m.mesh_vert,
       m.mesh_graph,
+      m.mesh_hullblk,
+      m.mesh_hulledge_vert,
+      m.mesh_hulledge_id,
       m.mesh_polyadr,
       m.mesh_polynormal,
       m.mesh_polyvertadr,

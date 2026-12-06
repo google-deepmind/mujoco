@@ -23,7 +23,6 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
-
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -372,6 +371,10 @@ def _forward_shim(
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_id: wp.array[wp.vec4i],
+    mesh_hulledge_vert: wp.array[mjwp_types.vec12],
+    mesh_hullvertadr: wp.array[int],
     mesh_normal: wp.array[wp.vec3],
     mesh_normaladr: wp.array[int],
     mesh_normalnum: wp.array[int],
@@ -1115,6 +1118,10 @@ def _forward_shim(
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
   _m.mesh_graphadr = mesh_graphadr
+  _m.mesh_hullblk = mesh_hullblk
+  _m.mesh_hulledge_id = mesh_hulledge_id
+  _m.mesh_hulledge_vert = mesh_hulledge_vert
+  _m.mesh_hullvertadr = mesh_hullvertadr
   _m.mesh_normal = mesh_normal
   _m.mesh_normaladr = mesh_normaladr
   _m.mesh_normalnum = mesh_normalnum
@@ -2712,6 +2719,10 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.mesh_faceadr,
       m.mesh_graph,
       m.mesh_graphadr,
+      m._impl.mesh_hullblk,
+      m._impl.mesh_hulledge_id,
+      m._impl.mesh_hulledge_vert,
+      m._impl.mesh_hullvertadr,
       m.mesh_normal,
       m.mesh_normaladr,
       m.mesh_normalnum,
@@ -3659,6 +3670,10 @@ def _step_shim(
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_id: wp.array[wp.vec4i],
+    mesh_hulledge_vert: wp.array[mjwp_types.vec12],
+    mesh_hullvertadr: wp.array[int],
     mesh_normal: wp.array[wp.vec3],
     mesh_normaladr: wp.array[int],
     mesh_normalnum: wp.array[int],
@@ -4418,6 +4433,10 @@ def _step_shim(
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
   _m.mesh_graphadr = mesh_graphadr
+  _m.mesh_hullblk = mesh_hullblk
+  _m.mesh_hulledge_id = mesh_hulledge_id
+  _m.mesh_hulledge_vert = mesh_hulledge_vert
+  _m.mesh_hullvertadr = mesh_hullvertadr
   _m.mesh_normal = mesh_normal
   _m.mesh_normaladr = mesh_normaladr
   _m.mesh_normalnum = mesh_normalnum
@@ -6056,6 +6075,10 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.mesh_faceadr,
       m.mesh_graph,
       m.mesh_graphadr,
+      m._impl.mesh_hullblk,
+      m._impl.mesh_hulledge_id,
+      m._impl.mesh_hulledge_vert,
+      m._impl.mesh_hullvertadr,
       m.mesh_normal,
       m.mesh_normaladr,
       m.mesh_normalnum,

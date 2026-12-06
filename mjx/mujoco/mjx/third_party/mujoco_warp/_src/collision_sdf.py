@@ -30,6 +30,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import Model
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec8
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec8i
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec12
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec_pluginattr
 from mujoco.mjx.third_party.mujoco_warp._src.util_misc import halton
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import event_scope
@@ -800,9 +801,13 @@ def _sdf_narrowphase(
   mesh_faceadr: wp.array[int],
   mesh_octadr: wp.array[int],
   mesh_graphadr: wp.array[int],
+  mesh_hullvertadr: wp.array[int],
   mesh_vert: wp.array[wp.vec3],
   mesh_face: wp.array[wp.vec3i],
   mesh_graph: wp.array[int],
+  mesh_hullblk: wp.array[wp.vec2i],
+  mesh_hulledge_vert: wp.array[vec12],
+  mesh_hulledge_id: wp.array[wp.vec4i],
   mesh_polynum: wp.array[int],
   mesh_polyadr: wp.array[int],
   mesh_polynormal: wp.array[wp.vec3],
@@ -894,8 +899,12 @@ def _sdf_narrowphase(
     mesh_vertadr,
     mesh_vertnum,
     mesh_graphadr,
+    mesh_hullvertadr,
     mesh_vert,
     mesh_graph,
+    mesh_hullblk,
+    mesh_hulledge_vert,
+    mesh_hulledge_id,
     mesh_polynum,
     mesh_polyadr,
     mesh_polynormal,
@@ -1105,9 +1114,13 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
       m.mesh_faceadr,
       m.mesh_octadr,
       m.mesh_graphadr,
+      m.mesh_hullvertadr,
       m.mesh_vert,
       m.mesh_face,
       m.mesh_graph,
+      m.mesh_hullblk,
+      m.mesh_hulledge_vert,
+      m.mesh_hulledge_id,
       m.mesh_polynum,
       m.mesh_polyadr,
       m.mesh_polynormal,

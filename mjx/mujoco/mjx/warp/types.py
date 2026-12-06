@@ -412,6 +412,10 @@ class ModelWarp(PyTreeNode):
   max_flex_dim: int
   max_ten_J_rownnz: int
   max_wrap_chain: int
+  mesh_hullblk: np.ndarray
+  mesh_hulledge_id: np.ndarray
+  mesh_hulledge_vert: np.ndarray
+  mesh_hullvertadr: np.ndarray
   mesh_polyadr: np.ndarray
   mesh_polymap: np.ndarray
   mesh_polymapadr: np.ndarray
@@ -455,6 +459,8 @@ class ModelWarp(PyTreeNode):
   nmaxcondim: int
   nmaxpyramid: int
   nmeshdegmax: int
+  nmeshhullblk: int
+  nmeshhullvert: int
   noct: int
   nplugin: int
   npolygonmax: int
@@ -1377,6 +1383,10 @@ _NDIM = {
         'mesh_faceadr': 1,
         'mesh_graph': 1,
         'mesh_graphadr': 1,
+        'mesh_hullblk': 2,
+        'mesh_hulledge_id': 2,
+        'mesh_hulledge_vert': 2,
+        'mesh_hullvertadr': 1,
         'mesh_normal': 2,
         'mesh_normaladr': 1,
         'mesh_normalnum': 1,
@@ -1451,6 +1461,8 @@ _NDIM = {
         'nmeshdegmax': 0,
         'nmeshface': 0,
         'nmeshgraph': 0,
+        'nmeshhullblk': 0,
+        'nmeshhullvert': 0,
         'nmeshnormal': 0,
         'nmeshpoly': 0,
         'nmeshpolymap': 0,
@@ -2280,6 +2292,10 @@ _BATCH_DIM = {
         'mesh_faceadr': False,
         'mesh_graph': False,
         'mesh_graphadr': False,
+        'mesh_hullblk': False,
+        'mesh_hulledge_id': False,
+        'mesh_hulledge_vert': False,
+        'mesh_hullvertadr': False,
         'mesh_normal': False,
         'mesh_normaladr': False,
         'mesh_normalnum': False,
@@ -2354,6 +2370,8 @@ _BATCH_DIM = {
         'nmeshdegmax': False,
         'nmeshface': False,
         'nmeshgraph': False,
+        'nmeshhullblk': False,
+        'nmeshhullvert': False,
         'nmeshnormal': False,
         'nmeshpoly': False,
         'nmeshpolymap': False,
