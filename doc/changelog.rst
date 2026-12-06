@@ -25,6 +25,9 @@ Engine
   across multiple kinematic branches or trees now warns that cross-branch inertia coupling is not modeled.
 - Nonzero :ref:`actuator armature<actuator-general-armature>` on a geom-wrapping spatial tendon now raises a named
   compile error instead of failing with a generic engine error during compilation.
+- Added 4-wide SoA convex hull edge block fields to :ref:`mjModel` (``nmeshhullvert``, ``nmeshhullblk``,
+  ``mesh_hullvertadr``, ``mesh_hullblk``, ``mesh_hulledge_vert``, ``mesh_hulledge_id``) for meshes with at least
+  10 vertices.
 
 Deformables
 ^^^^^^^^^^^

@@ -63,6 +63,7 @@ cc_library(
         ":user_vfs",
         "@lodepng",
         "@marchingcubecpp",
+        "//src/engine:engine_collision_convex",
         "//:libmujoco_hdrs",
         "//src/cc:array_safety",
         "//src/engine:engine_core",

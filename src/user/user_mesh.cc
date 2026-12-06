@@ -58,6 +58,7 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjplugin.h>
 #include <mujoco/mjtype.h>
+#include "engine/engine_collision_convex.h"
 #include "engine/engine_crossplatform.h"  // IWYU pragma: keep
 #include "engine/engine_plugin.h"
 #include "engine/engine_util_errmem.h"
@@ -955,6 +956,27 @@ void mjCMesh::CopyTexcoord(float* arr) const {
 
 void mjCMesh::CopyGraph(int* arr) const {
   std::copy(graph_, graph_ + szgraph_, arr);
+}
+
+
+int mjCMesh::nhullvert() const {
+  if (!szgraph_ || nvert() < mjMESH_HILLCLIMB_MIN) return 0;
+  return graph_[0];
+}
+
+
+int mjCMesh::nhullblk() const {
+  int numvert = nhullvert();
+  if (!numvert) return 0;
+  const int* vert_edgeadr = graph_ + 2;
+  const int* edge_localid = graph_ + 2 + 2 * numvert;
+  int        nb           = 0;
+  for (int v = 0; v < numvert; v++) {
+    int deg = 0;
+    for (int i = vert_edgeadr[v]; edge_localid[i] >= 0; i++) deg++;
+    nb += (deg + 3) >> 2;
+  }
+  return nb;
 }
 
 

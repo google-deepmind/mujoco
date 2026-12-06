@@ -1518,6 +1518,10 @@ class mjCMesh : public mjCMesh_, private mjsMesh {
   // return size of graph data in ints
   int szgraph() const { return szgraph_; }
 
+  // return number of hull vertices and 4-wide edge blocks for SIMD hill-climbing
+  int nhullvert() const;
+  int nhullblk() const;
+
   // bounding volume hierarchy tree
   const mjCBoundingVolumeHierarchy& tree() { return tree_; }
 

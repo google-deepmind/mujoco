@@ -588,6 +588,8 @@ void VerifyBackendParity(const std::vector<Vec4>& vecs) {
     check_f32_widen(svx, bvx, "load3_f32_x");
     check_f32_widen(svy, bvy, "load3_f32_y");
     check_f32_widen(svz, bvz, "load3_f32_z");
+    check_f32_widen(simd_scalar::v4_load_f32(fa), Backend::v4_load_f32(fa),
+                    "load_f32");
 
     auto sfa = simd_scalar::f4_load(fa);
     auto sfb = simd_scalar::f4_load(fb);
@@ -680,6 +682,11 @@ void VerifyBackendParity(const std::vector<Vec4>& vecs) {
           << "op: misaligned_v4_load3_f32 off=" << off;
     }
 
+    simd_scalar::v4_store(so, simd_scalar::v4_load_f32(pad_f32.data() + off));
+    Backend::v4_store(bo, Backend::v4_load_f32(pad_f32.data() + off));
+    EXPECT_EQ(std::memcmp(so, bo, sizeof(so)), 0)
+        << "op: misaligned_v4_load_f32 off=" << off;
+
     std::fill(out_f32_s.begin(), out_f32_s.end(), 0.0f);
     std::fill(out_f32_b.begin(), out_f32_b.end(), 0.0f);
     simd_scalar::f4_store(out_f32_s.data() + off,
@@ -758,6 +765,7 @@ void VerifyBackendParity(const std::vector<Vec4>& vecs) {
                            mjtNum4* c2) {                                     \
       Ns::v4_load4x3(p, c0, c1, c2);                                          \
     }                                                                         \
+    static mjtNum4 v4_load_f32(const float* p) { return Ns::v4_load_f32(p); } \
     static void v4_load3_f32(const float* p, mjtNum4* vx, mjtNum4* vy,        \
                              mjtNum4* vz) {                                   \
       Ns::v4_load3_f32(p, vx, vy, vz);                                        \

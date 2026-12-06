@@ -4192,6 +4192,18 @@ struct MjModel {
   void set_nmeshgraph(int value) {
     ptr_->nmeshgraph = static_cast<mjtSize>(value);
   }
+  int nmeshhullvert() const {
+    return static_cast<int>(ptr_->nmeshhullvert);
+  }
+  void set_nmeshhullvert(int value) {
+    ptr_->nmeshhullvert = static_cast<mjtSize>(value);
+  }
+  int nmeshhullblk() const {
+    return static_cast<int>(ptr_->nmeshhullblk);
+  }
+  void set_nmeshhullblk(int value) {
+    ptr_->nmeshhullblk = static_cast<mjtSize>(value);
+  }
   int nmeshpoly() const {
     return static_cast<int>(ptr_->nmeshpoly);
   }
@@ -5299,6 +5311,9 @@ struct MjModel {
   emscripten::val mesh_graphadr() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nmesh, ptr_->mesh_graphadr));
   }
+  emscripten::val mesh_hullvertadr() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nmesh, ptr_->mesh_hullvertadr));
+  }
   emscripten::val mesh_extrema() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nmesh * 27, ptr_->mesh_extrema));
   }
@@ -5322,6 +5337,15 @@ struct MjModel {
   }
   emscripten::val mesh_graph() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nmeshgraph, ptr_->mesh_graph));
+  }
+  emscripten::val mesh_hullblk() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nmeshhullvert * 2, ptr_->mesh_hullblk));
+  }
+  emscripten::val mesh_hulledge_vert() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nmeshhullblk * 12, ptr_->mesh_hulledge_vert));
+  }
+  emscripten::val mesh_hulledge_id() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nmeshhullblk * 4, ptr_->mesh_hulledge_id));
   }
   emscripten::val mesh_scale() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nmesh * 3, ptr_->mesh_scale));
