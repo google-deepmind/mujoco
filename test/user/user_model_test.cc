@@ -931,6 +931,86 @@ TEST_F(UserModelTest, ConvexHullForPairCollisionMeshes) {
   EXPECT_NE(model->mesh_graphadr[mesh_in_pair_id], -1);
 }
 
+TEST_F(UserModelTest, MasklessMeshAndSdfPairsProduceContacts) {
+  constexpr char sphere[] = R"(
+    <geom name="sphere" pos=".1 .1 .1" size=".02" contype="0" conaffinity="0"/>)";
+  constexpr char pair[] = R"(
+    <contact><pair geom1="sphere" geom2="mesh"/></contact>)";
+
+  for (const char* type : {"mesh", "sdf"}) {
+    for (bool mesh_on_world : {false, true}) {
+      for (bool paired : {false, true}) {
+        SCOPED_TRACE(::testing::Message() << "type=" << type
+                     << ", mesh_on_world=" << mesh_on_world << ", paired=" << paired);
+        const std::string mesh = absl::StrFormat(
+            R"(<geom name="mesh" type="%s" mesh="m" contype="0" conaffinity="0"/>)", type);
+        const std::string xml = absl::StrFormat(R"(
+          <mujoco>
+            <compiler usethread="false"/>
+            <asset>
+              <mesh name="m" inertia="exact" vertex="0 0 0  1 0 0  0 1 0  0 0 1"
+                    face="0 2 1  0 1 3  0 3 2  1 2 3"/>
+              <mesh name="unpaired" inertia="exact" vertex="0 0 0  1 0 0  0 1 0  0 0 1"
+                    face="0 2 1  0 1 3  0 3 2  1 2 3"/>
+            </asset>
+            <worldbody>
+              <geom name="unpaired" type="mesh" mesh="unpaired" pos="4 0 0"
+                    contype="0" conaffinity="0"/>
+              %s
+              <body>
+                <freejoint/>
+                %s
+              </body>
+            </worldbody>
+            %s
+          </mujoco>)", mesh_on_world ? mesh : sphere, mesh_on_world ? sphere : mesh,
+          paired ? pair : "");
+
+        std::array<char, 1024> error;
+        MjModelPtr model = LoadModelFromString(xml.c_str(), error.data(), error.size());
+        ASSERT_THAT(model.get(), NotNull()) << error.data();
+        int mesh_id = mj_name2id(model.get(), mjOBJ_MESH, "m");
+        int unpaired_id = mj_name2id(model.get(), mjOBJ_MESH, "unpaired");
+        ASSERT_GE(mesh_id, 0);
+        ASSERT_GE(unpaired_id, 0);
+        EXPECT_EQ(model->mesh_graphadr[mesh_id] >= 0, paired);
+        EXPECT_EQ(model->mesh_graphadr[unpaired_id], -1);
+        EXPECT_EQ(model->npair, paired ? 1 : 0);
+
+        MjDataPtr data = MakeData(model);
+        mj_forward(model.get(), data.get());
+        EXPECT_EQ(data->ncon > 0, paired);
+      }
+    }
+  }
+}
+
+TEST_F(UserModelTest, PrimitivePairsStillValidateBothEndpoints) {
+  const std::pair<const char*, const char*> cases[] = {
+      {R"(<pair geom1="missing" geom2="b"/>)", "geom 'missing' not found"},
+      {R"(<pair geom1="a" geom2="missing"/>)", "geom 'missing' not found"},
+      {R"(<pair geom1="a" geom2="b" condim="2"/>)", "invalid condim in contact pair"},
+  };
+  for (const auto& [pair, expected_error] : cases) {
+    SCOPED_TRACE(pair);
+    const std::string xml = absl::StrFormat(R"(
+      <mujoco>
+        <worldbody>
+          <geom name="a" size=".1" contype="0" conaffinity="0"/>
+          <body>
+            <freejoint/>
+            <geom name="b" size=".1" contype="0" conaffinity="0"/>
+          </body>
+        </worldbody>
+        <contact>%s</contact>
+      </mujoco>)", pair);
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(model.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr(expected_error));
+  }
+}
+
 // ------------- test automatic inference of nuser_xxx -------------------------
 
 using UserDataTest = MujocoTest;
