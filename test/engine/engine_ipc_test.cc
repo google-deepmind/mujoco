@@ -4642,5 +4642,70 @@ TEST_F(IpcTest, PinnedFlexWithFreeBodyMatchesDiscreteGyro) {
   mj_deleteModel(mf);
 }
 
+// Flex-on-flex sliding across shared triangle edges/vertices: seam
+// deduplication keeps normal-force ripple bounded and penetration-free without
+// warnings.
+TEST_F(IpcTest, SeamDeduplicationSmoothSliding) {
+  static constexpr char kXml[] = R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton"
+              iterations="200" tolerance="1e-8">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <flexcomp name="bed" type="grid" count="12 6 1" spacing="0.04 0.04 0.04"
+                  pos="0 0 0" dim="2" radius="0.001" rigid="true">
+          <contact condim="3" friction="0.2" selfcollide="none"/>
+        </flexcomp>
+        <flexcomp name="pad" type="grid" count="4 4 1" spacing="0.02 0.02 0.02"
+                  pos="-0.12 0 0.003" dim="2" mass="0.2" radius="0.001">
+          <elasticity young="1e5" poisson="0.3" damping="0.02"/>
+          <contact condim="3" friction="0.2" selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )";
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  for (int i = 0; i < m->nv; i += 3) {
+    d->qvel[i] = 0.5;
+  }
+
+  constexpr int kSteps = 200;
+  constexpr int kWarmup = 40;
+  double sum_fz = 0;
+  double sum_fz2 = 0;
+  int nsample = 0;
+  int pad_v0 = m->flex_vertadr[1];
+  int pad_nv = m->flex_vertnum[1];
+  for (int s = 0; s < kSteps; s++) {
+    mj_step(m, d);
+    for (int v = 0; v < pad_nv; v++) {
+      EXPECT_GT(d->flexvert_xpos[3 * (pad_v0 + v) + 2], 0.0);
+    }
+    if (s >= kWarmup) {
+      double fz = 0;
+      for (int i = 2; i < m->nv; i += 3) {
+        fz += d->qfrc_constraint[i];
+      }
+      sum_fz += fz;
+      sum_fz2 += fz * fz;
+      nsample++;
+    }
+  }
+  double mean_fz = sum_fz / nsample;
+  double rms_fz =
+      std::sqrt(std::max(0.0, sum_fz2 / nsample - mean_fz * mean_fz));
+  EXPECT_NEAR(mean_fz, 0.2 * 9.81, MjTol(0.05, 0.1));
+  EXPECT_LT(rms_fz, 0.15);
+  for (int w = 0; w < mjNWARNING; w++) {
+    EXPECT_EQ(d->warning[w].number, 0) << "warning " << w;
+  }
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
 }  // namespace
 }  // namespace mujoco
