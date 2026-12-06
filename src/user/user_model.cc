@@ -813,9 +813,7 @@ mjCModel& mjCModel::RemoveSubtree(const T& subtree) {
 
 
 mjCModel& mjCModel::operator-=(const mjCBody& subtree) {
-  if (&subtree == bodies_[0]) {
-    throw mjCError(nullptr, "cannot remove the world body");
-  }
+  if (&subtree == bodies_[0]) { throw mjCError(nullptr, "cannot remove the world body"); }
   return RemoveSubtree(subtree);
 }
 
@@ -933,9 +931,7 @@ static void DeleteInstances(std::vector<T*>& instances, const T* primary) {
 
 // remove the element from the model
 void mjCModel::operator-=(mjsElement* el) {
-  if (el->elemtype == mjOBJ_MODEL) {
-    throw mjCError(nullptr, "model cannot be deleted");
-  }
+  if (el->elemtype == mjOBJ_MODEL) { throw mjCError(nullptr, "model cannot be deleted"); }
   if (el->elemtype != mjOBJ_DEFAULT) {
     if (static_cast<mjCBase*>(el)->model != this) {
       throw mjCError(nullptr, "element is not in this model");
@@ -945,9 +941,7 @@ void mjCModel::operator-=(mjsElement* el) {
       throw mjCError(nullptr, "default is not in this model");
     }
   }
-  if (el == bodies_[0]) {
-    throw mjCError(nullptr, "cannot remove the world body");
-  }
+  if (el == bodies_[0]) { throw mjCError(nullptr, "cannot remove the world body"); }
 
   mjCModel oldmodel(*this);
   oldmodel.ProcessLists(/*checkrepeat=*/false);
