@@ -865,6 +865,11 @@ Exceptions to the general rule that **real-valued** types **are safe to change**
      - Safe with :ref:`mj_setConst`.
      - A geom which did not collide when the model was compiled, in a body whose other geoms did, cannot be made to
        collide.
+   * - ``geom_adhesion`` |br| ``pair_adhesion``
+     - Safe.
+     - If passing from a state where all geoms and pairs have zero adhesion to a state where some have non-zero
+       adhesion (or vice-versa), the ``flg_adhesion`` flag in :ref:`mjModel` must be updated. This can be done
+       directly or by calling :ref:`mj_setConst`. While the flag is 0, contacts have no adhesion.
    * - ``geom_surfacevel``
      - Safe.
      - If passing from a state where all geoms have zero surface velocity to a state where some geoms have

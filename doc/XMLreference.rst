@@ -625,17 +625,17 @@ from its default.
 
 :at:`spring`: :at-val:`[disable, enable], "enable"`
    This flag disables passive joint, tendon and flex springs. If passive :ref:`damper <option-flag-damper>` forces are
-   also disabled, **all** passive forces are disabled, including gravity compensation, fluid forces, forces computed by
-   the :ref:`mjcb_passive` callback, and forces computed by :ref:`plugins <exPlugin>` when passed the
-   :ref:`mjPLUGIN_PASSIVE<mjtPluginCapabilityBit>` capability flag.
+   also disabled, **all** passive forces are disabled, including gravity compensation, fluid forces, contact
+   :ref:`adhesion<body-geom-adhesion>`, forces computed by the :ref:`mjcb_passive` callback, and forces computed by
+   :ref:`plugins <exPlugin>` when passed the :ref:`mjPLUGIN_PASSIVE<mjtPluginCapabilityBit>` capability flag.
 
 .. _option-flag-damper:
 
 :at:`damper`: :at-val:`[disable, enable], "enable"`
    This flag disables passive joint, tendon and flex dampers. If passive :ref:`spring <option-flag-spring>` forces are
-   also disabled, **all** passive forces are disabled, including gravity compensation, fluid forces, forces computed by
-   the :ref:`mjcb_passive` callback, and forces computed by :ref:`plugins <exPlugin>` when passed the
-   :ref:`mjPLUGIN_PASSIVE<mjtPluginCapabilityBit>` capability flag.
+   also disabled, **all** passive forces are disabled, including gravity compensation, fluid forces, contact
+   :ref:`adhesion<body-geom-adhesion>`, forces computed by the :ref:`mjcb_passive` callback, and forces computed by
+   :ref:`plugins <exPlugin>` when passed the :ref:`mjPLUGIN_PASSIVE<mjtPluginCapabilityBit>` capability flag.
 
 .. _option-flag-gravity:
 
@@ -3157,9 +3157,10 @@ helps clarify the role of bodies and geoms in MuJoCo.
    the desired interaction range. This can be used to model magnets. Resting penetration is unaffected by adhesion (the
    compression behavior of the contact is unchanged; only a tensile branch is added), and :ref:`mj_contactForce` reports
    the net interface force, whose normal component can be negative under tension. The underlying model is described in
-   the :ref:`Computation chapter<soAdhesion>`. For adhesion as a *controlled* force — switched on and off like a vacuum
-   gripper, dividing a total force between a body's contacts and pressing the bodies together — see the :ref:`adhesion
-   actuator<actuator-adhesion>`.
+   the :ref:`Computation chapter<soAdhesion>`. Adhesion is a passive force: it is off when both the
+   :ref:`spring<option-flag-spring>` and :ref:`damper<option-flag-damper>` flags are disabled. For adhesion as a
+   *controlled* force — switched on and off like a vacuum gripper, dividing a total force between a body's contacts and
+   pressing the bodies together — see the :ref:`adhesion actuator<actuator-adhesion>`.
 
 .. _body-geom-fromto:
 

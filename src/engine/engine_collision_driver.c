@@ -3178,6 +3178,11 @@ static void mj_setContact(const mjModel* m, const mjData* d, mjContact* con,
                           const mjtNum* solref, const mjtNum* solreffriction,
                           const mjtNum* solimp, const mjtNum* friction,
                           mjtNum adhesion, int speculative) {
+  // no adhesion if flagged off or if all passive forces are disabled
+  if (!m->flg_adhesion || (mjDISABLED(mjDSBL_SPRING) && mjDISABLED(mjDSBL_DAMPER))) {
+    adhesion = 0;
+  }
+
   // set parameters
   con->dim = condim;
   con->includemargin = includemargin;
