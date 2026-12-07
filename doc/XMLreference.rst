@@ -2421,8 +2421,8 @@ defined. Its body name is automatically defined as "world".
    policy as follows:
 
    - A tree which is affected by actuators is not allowed to sleep (overridable).
-   - Trees which are connected by tendons which have non-zero stiffness and damping are not allowed to sleep
-     (overridable).
+   - Trees connected to another tree by a tendon with non-zero stiffness or damping, or by a tendon with an actuator
+     that has non-zero damping or armature, are not allowed to sleep (not overridable).
    - Trees which are connected by tendons which connect more than two trees are not allowed to sleep (not overridable).
    - Constraint-free :ref:`flexes<ElemFlex>` are not allowed to sleep (not overridable).
    - All other trees are allowed to sleep (overridable).
