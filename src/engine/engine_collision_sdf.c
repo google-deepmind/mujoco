@@ -1093,7 +1093,7 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
   const mjtNum* size2 = m->geom_aabb + 6*g2;
 
   int cnt = 0;
-  mjtNum x[3], y[3], dist, vec1[3], vec2[3];
+  mjtNum x[3], y[3], vec1[3], vec2[3];
   mjtNum aabb1[6] = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
   mjtNum aabb2[6] = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
   mjtNum aabb[6]  = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
@@ -1195,15 +1195,51 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 
     // gradient descent - we use a special function of the two SDF as objective
     sdf.type = mjSDFTYPE_COLLISION;
-    dist = stepGradient(x, m, &sdf, d, m->opt.sdf_iterations);
+    stepGradient(x, m, &sdf, d, m->opt.sdf_iterations);
 
-    // inexact SDFs can yield spurious collisions, filter them by projecting on the midsurface
+    // refine the candidate and reject non-overlap or an invalid gradient
     sdf.type = mjSDFTYPE_INTERSECTION;
-    dist = stepGradient(x, m, &sdf, d, 1);
+    if (stepGradient(x, m, &sdf, d, 1) > 0) {
+      continue;
+    }
 
-    // contact point and normal - we use the midsurface where SDF1=SDF2 as zero level set
-    sdf.type = mjSDFTYPE_MIDSURFACE;
-    cnt = addPreContact(contacts, con + cnt, x, pos2, quat2, dist, cnt, m, &sdf, d, 0);
+    // reconstruct a contact from both SDFs, in the coordinate frame of g2
+    mju_mulMatVec3(y, sdf.relmat, x);
+    mju_addTo3(y, sdf.relpos);
+    mjtNum A = geomDistance(m, d, sdf.plugin[0], sdf.id[0], x, sdf.geomtype[0]);
+    mjtNum B = geomDistance(m, d, sdf.plugin[1], sdf.id[1], y, sdf.geomtype[1]);
+
+    mjtNum gradA[3], gradB[3], normal[3];
+    geomGradient(gradA, m, d, sdf.plugin[0], sdf.id[0], x, sdf.geomtype[0]);
+    geomGradient(gradB, m, d, sdf.plugin[1], sdf.id[1], y, sdf.geomtype[1]);
+    mju_mulMatTVec3(gradB, sdf.relmat, gradB);
+    if (!(mju_normalize3(gradA) >= mjMINVAL) || !(mju_normalize3(gradB) >= mjMINVAL)) {
+      continue;
+    }
+
+    // normal points from g1 (B) to g2 (A)
+    mju_sub3(normal, gradB, gradA);
+    mjtNum norm = mju_normalize3(normal);
+    if (!(norm >= mjMINVAL)) {
+      continue;
+    }
+
+    // x can favor either surface. Approximate the witnesses by x-A*gradA
+    // and x-B*gradB, then use their midpoint and separation along the normal.
+    for (int k=0; k < 3; k++) {
+      x[k] -= 0.5 * (A*gradA[k] + B*gradB[k]);
+    }
+    if (isknown(contacts, x, cnt)) {
+      continue;
+    }
+    mju_copy3(contacts + 3*cnt, x);
+
+    con[cnt].dist = 0.5 * (A+B) * norm;
+    mju_rotVecQuat(con[cnt].normal, normal, quat2);
+    mju_rotVecQuat(con[cnt].pos, x, quat2);
+    mju_addTo3(con[cnt].pos, pos2);
+    mju_zero3(con[cnt].tangent);
+    cnt++;
 
     if (cnt >= mjMAXCONPAIR) {
       break;
