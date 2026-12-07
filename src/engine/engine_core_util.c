@@ -3339,7 +3339,7 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
   // initial reference frame (t0_ref, u0_ref, v0_ref) on edge 0
   mjtNum e0_ref[3], frame_loc[9] = {0}, t0_ref[3], u0_ref[3], v0_ref[3];
   mju_sub3(e0_ref, xpos0 + 3, xpos0);
-  mju_mulMatTVec3(frame_loc, R0_0, e0_ref);
+  mji_mulMatTVec3(frame_loc, R0_0, e0_ref);
   if (mju_normalize3(frame_loc) < mjMINVAL) {
     mjROD_FREE();
     return 0;
@@ -3352,9 +3352,9 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
     u_loc[c] = c0*frame_loc[3 + c] + s0*frame_loc[6 + c];
     v_loc[c] = -s0*frame_loc[3 + c] + c0*frame_loc[6 + c];
   }
-  mju_mulMatVec3(t0_ref, d->xmat + 9*b0, frame_loc);
-  mju_mulMatVec3(u0_ref, d->xmat + 9*b0, u_loc);
-  mju_mulMatVec3(v0_ref, d->xmat + 9*b0, v_loc);
+  mji_mulMatVec3(t0_ref, d->xmat + 9*b0, frame_loc);
+  mji_mulMatVec3(u0_ref, d->xmat + 9*b0, u_loc);
+  mji_mulMatVec3(v0_ref, d->xmat + 9*b0, v_loc);
 
   // propagate reference Bishop frame along reference edges to get om0 and (t_ref, u_ref) per edge
   mjtNum* om0 = ptr; ptr += 2*nhinge;
@@ -3362,9 +3362,9 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
   mjtNum* t_ref = ptr; ptr += 3*nedge;
   mjtNum* u_ref = ptr; ptr += 3*nedge;
   mjtNum v_prev_ref[3];
-  mju_mulMatVec3(t_ref, R0_0, frame_loc);
-  mju_mulMatVec3(u_ref, R0_0, u_loc);
-  mju_mulMatVec3(v_prev_ref, R0_0, v_loc);
+  mji_mulMatVec3(t_ref, R0_0, frame_loc);
+  mji_mulMatVec3(u_ref, R0_0, u_loc);
+  mji_mulMatVec3(v_prev_ref, R0_0, v_loc);
   for (int h = 0; need_ref_chain && h < nhinge; h++) {
     if (need_eval && b[1 + mjROD_HINGE_SIZE*h + 6] > 0) {
       mjtNum kb_ref[3];
@@ -3387,11 +3387,11 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
   if (tail_clamped) {
     mjtNum pT[3], qT[4], R0_T[9], loc[3], R_rel[9];
     rodBodyPose0(m, bT, pT, qT);
-    mju_quat2Mat(R0_T, qT);
+    mji_quat2Mat(R0_T, qT);
     mju_mulMatMatT3(R_rel, d->xmat + 9*bT, R0_T);
-    mju_mulMatVec3(loc, R_rel, t_ref + 3*nhinge);
+    mji_mulMatVec3(loc, R_rel, t_ref + 3*nhinge);
     mji_copy3(tT_ref, loc);
-    mju_mulMatVec3(loc, R_rel, u_ref + 3*nhinge);
+    mji_mulMatVec3(loc, R_rel, u_ref + 3*nhinge);
     mji_copy3(uT_ref, loc);
   }
 
@@ -3593,7 +3593,7 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
         } else {
           mjtNum n[3] = {kb_all[3*h+0]/r, kb_all[3*h+1]/r, kb_all[3*h+2]/r};
           mjtNum Wn[3];
-          mju_mulMatVec3(Wn, Wd_h, n);
+          mji_mulMatVec3(Wn, Wd_h, n);
           mjtNum keff2 = mju_dot3(n, Wn);
           for (int r_i = 0; r_i < 3; r_i++) {
             for (int c_i = 0; c_i < 3; c_i++) {

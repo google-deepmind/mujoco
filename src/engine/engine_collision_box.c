@@ -701,7 +701,7 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
   mji_mulMatTVec3(pos21, mat1, tmp);
   mji_sub3(tmp, pos1, pos2);
   mji_mulMatTVec3(pos12, mat2, tmp);
-  mju_mulMatTMat3(rot, mat1, mat2);
+  mji_mulMatTMat3(rot, mat1, mat2);
   for (int i = 0; i < 9; i++) {
     rotabs[i] = mju_abs(rot[i]);
   }
