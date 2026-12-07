@@ -63,12 +63,11 @@ default `make_data` flex buffer heuristics, or supported flex features
         `12x`-`85x` slower in `eff_solve` and `2.1x`-`31x` slower per step on an
         A100 on `floppy.xml` `nworld=1/64/1024` and `clay.xml` `nworld=1/64`,
         despite ~3x fewer iterations). The remaining 3 scenes are held back at
-        `nworld=1` by: (1) single-thread `efm0_L` triangular solve
-        (`poncho_edgeequality.xml` `123` ms/step), (2) Cholesky fill-in on
-        self-colliding cloth and dense 3D contact (`poncho.xml` `100` ms/step,
-        `poncho_edgeequality.xml` `123` ms/step, `gripper.xml` `28.6` ms/step),
-        and (3) constraint-solver overhead when passive-contact cloth has
-        `nefc == 0`.
+        `nworld=1` by: (1) Cholesky fill-in on self-colliding cloth and dense
+        3D contact (`poncho.xml` `100` ms/step, `poncho_edgeequality.xml`
+        `123` ms/step at baseline before `efm0_L` removal, `gripper.xml`
+        `28.6` ms/step), and (2) constraint-solver overhead when passive-contact
+        cloth has `nefc == 0`.
     -   **`CG` + `discrete` (Track A, 5 runnable scenes: `bunny_multicell.xml`,
         `bunny_shell.xml`, `floppy.xml`, `press.xml`,
         `model/plastic/clay.xml`):** Although both solvers check `improvement <

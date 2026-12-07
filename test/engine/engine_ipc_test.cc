@@ -1675,17 +1675,23 @@ TEST_F(IpcTest, NativeRowsKeptForUnsupportedGeoms) {
 
 // mj_effMulAdd's measured stack use stays within mj_effMulAddScratch on both
 // matrix-free fallback paths: a bending-only 2D flex and a 3D trilinear
-// interpolated flex parented to a hinged body, neither assembled into efm_K
+// interpolated flex, each parented to a hinged body so neither assembles into
+// efm_K.
 TEST_F(IpcTest, MulAddScratchBounds) {
   static constexpr char kBendStretch[] = R"(
   <mujoco>
     <option integrator="discrete" solver="CG" timestep=".002"/>
     <worldbody>
-      <flexcomp name="sheet" type="grid" dim="2" count="4 4 1"
-                spacing=".05 .05 1" radius=".005" mass=".1">
-        <contact selfcollide="none"/>
-        <elasticity young="1e4" thickness="1e-2" elastic2d="bend"/>
-      </flexcomp>
+      <body name="root" pos="0 0 .5">
+        <joint type="hinge"/>
+        <geom type="sphere" size=".02" mass=".1"/>
+        <flexcomp name="sheet" type="grid" dim="2" count="4 4 1"
+                  spacing=".05 .05 1" radius=".005" mass=".1">
+          <contact selfcollide="none"/>
+          <elasticity young="1e4" thickness="1e-2" elastic2d="bend"/>
+          <pin id="0"/>
+        </flexcomp>
+      </body>
     </worldbody>
   </mujoco>
   )";

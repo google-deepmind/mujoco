@@ -5,6 +5,18 @@ Changelog
 Upcoming Version (not yet released)
 -----------------------------------
 
+.. admonition:: Breaking API changes
+   :class: attention
+
+   - Removed the compile-time constant bending factor fields from ``mjModel`` (``nefm0dof``, ``nefm0L``,
+     ``efm0_dofid``, ``efm0_L_rownnz``, ``efm0_L_rowadr``, ``efm0_L_colind``, ``efm0_L``) and the corresponding
+     MuJoCo Warp fields. Bending-only 2D flexes under the ``discrete`` integrator now assemble into the standard
+     per-step ``efm_K`` CSR matrix under both ``Newton`` and ``CG``, speeding up discrete ``CG`` on bending-only
+     2D cloth by ~1.8x--2.1x.
+
+     **Migration:** Remove any direct reads of ``mjModel.efm0_*`` or ``nefm0*``; use the standard ``mjData.efm_K_*``
+     effective-metric fields instead.
+
 Engine
 ^^^^^^
 - Added the :ref:`primalnoslip<option-flag-primalnoslip>` enable flag (:ref:`mjENBL_PRIMALNOSLIP<mjtEnableBit>`), which

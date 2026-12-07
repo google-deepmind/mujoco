@@ -2173,19 +2173,14 @@ mjtBool mjd_flexPassiveContact_any(const mjModel* m) {
 }
 
 // does ANY flex contribute assemblable implicit stiffness? (cheap existence check for the
-// solver gate: stretch stiffness on a standard flex, or -- when Krot will be supplied -- an
-// operator-processed interp flex)
+// solver gate: bending or stretch stiffness on a standard flex, or -- when Krot will be
+// supplied -- an operator-processed interp flex)
 mjtBool mjd_flexStiff_any(const mjModel* m, int flg_interp) {
   for (int f = 0; f < m->nflex; f++) {
     if (flg_interp && mjd_flexInterp_processed(m, f)) {
       return 1;
     }
-    if (!m->flex_interp[f] && !m->flex_rigid[f] && m->flex_dim[f] >= 2 &&
-        m->flex_stiffnessadr[f] >= 0 && m->flex_stiffness[m->flex_stiffnessadr[f]] != 0 &&
-        mj_flexSimple(m, f)) {
-      return 1;
-    }
-    if (flexRod_active(m, f) && mj_flexSimple(m, f)) {
+    if (mjd_flexStiff_activeGen(m, f, /*flg_bend=*/1, /*flg_stretch=*/1, /*flg_general=*/0)) {
       return 1;
     }
   }

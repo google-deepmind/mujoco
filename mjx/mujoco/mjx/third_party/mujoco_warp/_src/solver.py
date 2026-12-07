@@ -5395,7 +5395,7 @@ def _jtdaj_groups_per_world(nworld: int, max_groups: int, kernel: wp.Kernel, min
 def _update_mgrad_cg(m: types.Model, d: types.Data, ctx: SolverContext):
   """Computes Mgrad = M^-1 grad for CG (accounting for discrete effective metric)."""
   if m.opt.integrator == types.IntegratorType.DISCRETE:
-    if m.nefmK > 0 or m.nflexrodhinge > 0 or m.efm0_active or (m.opt.enableflags & types.EnableBit.SLEEP):
+    if m.nefmK > 0 or m.nflexrodhinge > 0 or (m.opt.enableflags & types.EnableBit.SLEEP):
       derivative.eff_prec(
         m,
         d,

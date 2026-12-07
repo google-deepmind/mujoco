@@ -1093,37 +1093,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.efm_K_rownnz = efm_d.efm_K_rownnz if efm_d else np.zeros(mjm.nv, dtype=np.int32)
   m.efm_K_rowadr = efm_d.efm_K_rowadr if efm_d else np.zeros(mjm.nv, dtype=np.int32)
   m.efm_K_colind = efm_d.efm_K_colind if (efm_d and efm_d.efm_K_colind is not None) else np.zeros(0, dtype=np.int32)
-  has_stretch_or_interp = any(
-    not mjm.flex_rigid[f]
-    and mjm.flex_edgeequality[f] != 3
-    and (
-      _flex_has_stiffness(mjm, f)
-      if mjm.flex_interp[f] != 0
-      else (
-        mjm.flex_stiffnessadr[f] >= 0
-        and np.any(
-          mjm.flex_stiffness[
-            mjm.flex_stiffnessadr[f] : mjm.flex_stiffnessadr[f]
-            + (types.FLEX_STIFFNESS_3D if mjm.flex_dim[f] == 3 else 21) * mjm.flex_elemnum[f]
-          ]
-          != 0
-        )
-      )
-    )
-    for f in range(mjm.nflex)
-  )
-  m.efm0_active = bool(
-    mjm.nefm0dof > 0
-    and not has_stretch_or_interp
-    and not m.has_flex_passive
-    and not m.has_non_simple_flex
-    and not m.efm_general_csr
-  )
-  m.nefmdof = int(efm_d.nefmdof) if (efm_d and not m.efm0_active) else 0
-  m.efm_dofid = (
-    efm_d.efm_dofid if (efm_d and not m.efm0_active and efm_d.efm_dofid is not None) else np.zeros(0, dtype=np.int32)
-  )
-  chol_info = _get_efm_chol_info(mjm, efm_d if not m.efm0_active else None)
+  m.nefmdof = int(efm_d.nefmdof) if efm_d else 0
+  m.efm_dofid = efm_d.efm_dofid if (efm_d and efm_d.efm_dofid is not None) else np.zeros(0, dtype=np.int32)
+  chol_info = _get_efm_chol_info(mjm, efm_d)
   m.efm_chol_active = bool(chol_info["active"])
   m.nefmL = int(chol_info["nefmL"])
   m.nefmBT = int(chol_info["nefmBT"])

@@ -42,7 +42,6 @@ _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
 
-
 @ffi.format_args_for_warp
 def _forward_shim(
     # Model
@@ -149,12 +148,6 @@ def _forward_shim(
     dof_solref: wp.array2d[wp.vec2],
     dof_subtreenum: wp.array[int],
     dof_treeid: wp.array[int],
-    efm0_L: wp.array[float],
-    efm0_L_colind: wp.array[int],
-    efm0_L_rowadr: wp.array[int],
-    efm0_L_rownnz: wp.array[int],
-    efm0_active: bool,
-    efm0_dofid: wp.array[int],
     efm_BT_adr: wp.array[int],
     efm_BT_off: wp.array[int],
     efm_BT_row: wp.array[int],
@@ -404,7 +397,6 @@ def _forward_shim(
     nbvhdynamic: int,
     nbvhstatic: int,
     ncam: int,
-    nefm0dof: int,
     nefmK: int,
     nefmL: int,
     nefmdof: int,
@@ -896,12 +888,6 @@ def _forward_shim(
   _m.dof_solref = dof_solref
   _m.dof_subtreenum = dof_subtreenum
   _m.dof_treeid = dof_treeid
-  _m.efm0_L = efm0_L
-  _m.efm0_L_colind = efm0_L_colind
-  _m.efm0_L_rowadr = efm0_L_rowadr
-  _m.efm0_L_rownnz = efm0_L_rownnz
-  _m.efm0_active = efm0_active
-  _m.efm0_dofid = efm0_dofid
   _m.efm_BT_adr = efm_BT_adr
   _m.efm_BT_off = efm_BT_off
   _m.efm_BT_row = efm_BT_row
@@ -1151,7 +1137,6 @@ def _forward_shim(
   _m.nbvhdynamic = nbvhdynamic
   _m.nbvhstatic = nbvhstatic
   _m.ncam = ncam
-  _m.nefm0dof = nefm0dof
   _m.nefmK = nefmK
   _m.nefmL = nefmL
   _m.nefmdof = nefmdof
@@ -2497,12 +2482,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.dof_solref,
       m._impl.dof_subtreenum,
       m.dof_treeid,
-      m._impl.efm0_L,
-      m._impl.efm0_L_colind,
-      m._impl.efm0_L_rowadr,
-      m._impl.efm0_L_rownnz,
-      m._impl.efm0_active,
-      m._impl.efm0_dofid,
       m._impl.efm_BT_adr,
       m._impl.efm_BT_off,
       m._impl.efm_BT_row,
@@ -2752,7 +2731,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.nbvhdynamic,
       m._impl.nbvhstatic,
       m.ncam,
-      m._impl.nefm0dof,
       m._impl.nefmK,
       m._impl.nefmL,
       m._impl.nefmdof,
@@ -3443,12 +3421,6 @@ def _step_shim(
     dof_solref: wp.array2d[wp.vec2],
     dof_subtreenum: wp.array[int],
     dof_treeid: wp.array[int],
-    efm0_L: wp.array[float],
-    efm0_L_colind: wp.array[int],
-    efm0_L_rowadr: wp.array[int],
-    efm0_L_rownnz: wp.array[int],
-    efm0_active: bool,
-    efm0_dofid: wp.array[int],
     efm_BT_adr: wp.array[int],
     efm_BT_off: wp.array[int],
     efm_BT_row: wp.array[int],
@@ -3704,7 +3676,6 @@ def _step_shim(
     nbvhdynamic: int,
     nbvhstatic: int,
     ncam: int,
-    nefm0dof: int,
     nefmK: int,
     nefmL: int,
     nefmdof: int,
@@ -4206,12 +4177,6 @@ def _step_shim(
   _m.dof_solref = dof_solref
   _m.dof_subtreenum = dof_subtreenum
   _m.dof_treeid = dof_treeid
-  _m.efm0_L = efm0_L
-  _m.efm0_L_colind = efm0_L_colind
-  _m.efm0_L_rowadr = efm0_L_rowadr
-  _m.efm0_L_rownnz = efm0_L_rownnz
-  _m.efm0_active = efm0_active
-  _m.efm0_dofid = efm0_dofid
   _m.efm_BT_adr = efm_BT_adr
   _m.efm_BT_off = efm_BT_off
   _m.efm_BT_row = efm_BT_row
@@ -4467,7 +4432,6 @@ def _step_shim(
   _m.nbvhdynamic = nbvhdynamic
   _m.nbvhstatic = nbvhstatic
   _m.ncam = ncam
-  _m.nefm0dof = nefm0dof
   _m.nefmK = nefmK
   _m.nefmL = nefmL
   _m.nefmdof = nefmdof
@@ -5848,12 +5812,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.dof_solref,
       m._impl.dof_subtreenum,
       m.dof_treeid,
-      m._impl.efm0_L,
-      m._impl.efm0_L_colind,
-      m._impl.efm0_L_rowadr,
-      m._impl.efm0_L_rownnz,
-      m._impl.efm0_active,
-      m._impl.efm0_dofid,
       m._impl.efm_BT_adr,
       m._impl.efm_BT_off,
       m._impl.efm_BT_row,
@@ -6109,7 +6067,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.nbvhdynamic,
       m._impl.nbvhstatic,
       m.ncam,
-      m._impl.nefm0dof,
       m._impl.nefmK,
       m._impl.nefmL,
       m._impl.nefmdof,

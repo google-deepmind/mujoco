@@ -1298,8 +1298,6 @@ class Model:
     nflexelemdata: number of element vertex ids in all flexes
     nflexstiffness: number of stiffness parameters in all flexes
     nflexbending: number of bending parameters in all flexes
-    nefm0dof: number of zero-mass flex DOFs
-    nefm0L: number of non-zeros in zero-mass flex Cholesky factor
     nflexelemedge: number of element edge ids in all flexes
     nflexshelldata: number of shell fragment vertex ids in all flexes
     nflexcell: number of finite cells in all interpolated flexes
@@ -1514,11 +1512,6 @@ class Model:
     flex_size: vertex bounding box half sizes in qpos0       (nflex, 3)
     flex_stiffness: finite element stiffness matrix          (nflexstiffness,)
     flex_bending: bending stiffness                          (nflexbending,)
-    efm0_dofid: zero-mass flex DOF indices                   (nefm0dof,)
-    efm0_L_rownnz: row non-zeros in zero-mass flex factor    (nefm0dof,)
-    efm0_L_rowadr: row addresses in zero-mass flex factor    (nefm0dof,)
-    efm0_L_colind: column indices in zero-mass flex factor   (nefm0L,)
-    efm0_L: zero-mass flex Cholesky factor                   (nefm0L,)
     flex_damping: Rayleigh's damping coefficient             (nflex,)
     flex_yield: plastic yield strain (stretch, bend; 0: elastic) (nflex, 2)
     flex_edgestiffness: edge stiffness                       (nflex,)
@@ -1736,7 +1729,6 @@ class Model:
     has_efm_actuator: whether any actuator contributes effective metric coupling
     has_actuator_wrap: whether any wrap-eligible rotational actuator is present
     has_actuator_dcmotor: whether any DC motor actuator is present
-    efm0_active: whether zero-mass flex Cholesky preconditioner is active
     efm_chol_active: whether 1D rod effective Cholesky preconditioner is active
     efm_all_covered_or_twist: whether all DOFs are covered by efm_L or 1D rod twist
     efm_prec_exact: whether eff_prec is exact for the effective metric
@@ -1925,8 +1917,6 @@ class Model:
   nflexstiffness: int
   nflexbending: int
 
-  nefm0dof: int
-  nefm0L: int
   nflexelemedge: int
   nflexshelldata: int
   nflexcell: int
@@ -2141,11 +2131,6 @@ class Model:
   flex_size: array("nflex", wp.vec3)
   flex_stiffness: array("nflexstiffness", float)
   flex_bending: array("nflexbending", float)
-  efm0_dofid: array("nefm0dof", int)
-  efm0_L_rownnz: array("nefm0dof", int)
-  efm0_L_rowadr: array("nefm0dof", int)
-  efm0_L_colind: array("nefm0L", int)
-  efm0_L: array("nefm0L", float)
   flex_damping: array("nflex", float)
   flex_yield: array("nflex", wp.vec2)
   flex_edgestiffness: array("nflex", float)
@@ -2360,7 +2345,6 @@ class Model:
   has_efm_actuator: bool
   has_actuator_wrap: bool
   has_actuator_dcmotor: bool
-  efm0_active: bool
   efm_chol_active: bool
   efm_all_covered_or_twist: bool
   efm_prec_exact: bool

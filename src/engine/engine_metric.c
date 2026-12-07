@@ -522,19 +522,17 @@ static int effCholNoMF(const mjData* d) {
 
 // per-island flex/triple lists, packed into efm_L when islands are active, IPC is disabled and no
 // sparse factor is reserved (effCholReserve):
-//   [EFF_ISLAND_TAG][nisland, nb, nbd, nflex, cov_adr, cov_ind, bend_adr, ...]
+//   [EFF_ISLAND_TAG][nisland, nb, nflex, cov_adr, cov_ind, flex_adr, flex_ind]
 typedef struct {
-  int nisland, nb, nbd, nflex;
+  int nisland, nb, nflex;
   int *cov_adr, *cov_ind;    // covered block indices k in [0, nefmdof) per island
-  int *bend_adr, *bend_ind;  // bending dof indices b in [0, nefm0dof) per island
   int *flex_adr, *flex_ind;  // matrix-free flex indices f in [0, nflex) per island
 } mjEffIsland;
 
 static int effIslandTail(const mjModel* m, const mjData* d, int nb) {
   int nisland = d->nisland;
-  int nbd = nb ? 0 : m->nefm0dof;
   int nflex = m->nflex;
-  size_t ints = 4 + 3*(size_t)(nisland + 1) + (size_t)nb + (size_t)nbd + (size_t)nflex;
+  size_t ints = 3 + 2*(size_t)(nisland + 1) + (size_t)nb + (size_t)nflex;
   size_t npack = (sizeof(int)*ints + sizeof(mjtNum) - 1) / sizeof(mjtNum);
   return EFF_HDR + (int)npack;
 }
@@ -542,13 +540,10 @@ static int effIslandTail(const mjModel* m, const mjData* d, int nb) {
 static void effIslandPackLayout(int* A, mjEffIsland* isl) {
   isl->nisland = A[0];
   isl->nb = A[1];
-  isl->nbd = A[2];
-  isl->nflex = A[3];
-  int* p = A + 4;
+  isl->nflex = A[2];
+  int* p = A + 3;
   isl->cov_adr = p;   p += isl->nisland + 1;
   isl->cov_ind = p;   p += isl->nb;
-  isl->bend_adr = p;  p += isl->nisland + 1;
-  isl->bend_ind = p;  p += isl->nbd;
   isl->flex_adr = p;  p += isl->nisland + 1;
   isl->flex_ind = p;
 }
@@ -2456,12 +2451,10 @@ static void effTwistSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* 
 static void effBlockApply(const mjModel* m, mjData* d, const mjtNum* L, mjtNum* x,
                           const mjtNum* b) {
   int nv = m->nv;
-  int nbd = m->nefm0dof;
-  int flg_bend = nbd && !d->nefmdof;
 
   // every dof a covered triple: folded diagonal (CG) or sparse factor (1D/2D) is the whole
   // preconditioner
-  if (3*d->nefmdof == nv && !flg_bend) {
+  if (3*d->nefmdof == nv) {
     if (L) {
       int sleep_dof = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
       if (sleep_dof) {
@@ -2486,7 +2479,7 @@ static void effBlockApply(const mjModel* m, mjData* d, const mjtNum* L, mjtNum* 
       return;
     }
   }
-  int need_stack = (x == b) || flg_bend;
+  int need_stack = (x == b);
   if (need_stack) {
     mj_markStack(d);
   }
@@ -2501,17 +2494,12 @@ static void effBlockApply(const mjModel* m, mjData* d, const mjtNum* L, mjtNum* 
   int use_fold = (L != NULL) && (d->nefmdof > 0);
 
   // dofs no factor covers: backbone solve, using the qH backbone factor when diagonal
-  // terms exist, else qLD. PCG requires symmetry, so dofs covered by L, effChol, or efm0_L are
+  // terms exist, else qLD. PCG requires symmetry, so dofs covered by L or effChol are
   // zeroed before the sweep
   mju_copy(x, rhs, nv);
   if (use_chol || use_fold) {
     for (int k = 0; k < d->nefmdof; k++) {
       mju_zero(x + d->efm_dofid[k], 3);
-    }
-  }
-  if (flg_bend) {
-    for (int i = 0; i < nbd; i++) {
-      x[m->efm0_dofid[i]] = 0;
     }
   }
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < nv;
@@ -2541,20 +2529,6 @@ static void effBlockApply(const mjModel* m, mjData* d, const mjtNum* L, mjtNum* 
     }
   } else if (use_chol) {
     effCholApply(d, &cs, x, rhs, effCholStepValues(d, &cs));
-  }
-
-  // bending-only: exact (M + K_bend)^-1 on the dofs the constant factor covers
-  if (flg_bend) {
-    mjtNum* bfr = mjSTACKALLOC(d, nbd, mjtNum);
-    mjtNum* bfz = mjSTACKALLOC(d, nbd, mjtNum);
-    for (int i = 0; i < nbd; i++) {
-      bfr[i] = rhs[m->efm0_dofid[i]];
-    }
-    mju_cholSolveSparse(bfz, m->efm0_L, bfr, nbd,
-                        m->efm0_L_rownnz, m->efm0_L_rowadr, m->efm0_L_colind);
-    for (int i = 0; i < nbd; i++) {
-      x[m->efm0_dofid[i]] = bfz[i];
-    }
   }
   if (need_stack) {
     mj_freeStack(d);
@@ -3895,9 +3869,6 @@ size_t mj_effPrecScratch(const mjModel* m, const mjData* d) {
   }
   size_t apply = mj_stackFrameBytes() + mj_stackBytes(sn*m->nv, an) +
                  mjMAX(effCholApplyScratch(m, d), twist_apply);
-  if (m->nefm0dof && !d->nefmdof) {
-    apply += 2*mj_stackBytes(sn*m->nefm0dof, an);
-  }
   return apply;
 }
 
@@ -4363,8 +4334,8 @@ static int flexMatrixFree(const mjModel* m, const mjData* d, int f, int interp_a
 }
 
 
-// build CSR-style per-island lists of covered triples, bending-only dofs, and matrix-free flexes
-// in the tail of d->efm_L once per step, avoiding O(nefmdof + nefm0dof + nflex) scans per island
+// build CSR-style per-island lists of covered triples and matrix-free flexes
+// in the tail of d->efm_L once per step, avoiding O(nefmdof + nflex) scans per island
 // per CG iteration
 static void effIslandBuild(const mjModel* m, mjData* d) {
   int nisland = d->nisland;
@@ -4379,8 +4350,7 @@ static void effIslandBuild(const mjModel* m, mjData* d) {
   int* A = (int*)(tail + EFF_HDR);
   A[0] = nisland;
   A[1] = nb;
-  A[2] = nb ? 0 : m->nefm0dof;
-  A[3] = m->nflex;
+  A[2] = m->nflex;
   mjEffIsland isl;
   effIslandPackLayout(A, &isl);
 
@@ -4404,29 +4374,6 @@ static void effIslandBuild(const mjModel* m, mjData* d) {
     isl.cov_adr[c] = isl.cov_adr[c - 1];
   }
   isl.cov_adr[0] = 0;
-
-  mju_zeroInt(isl.bend_adr, nisland + 1);
-  if (!nb && m->nefm0dof) {
-    for (int i=0; i < m->nefm0dof; i++) {
-      int island = d->dof_island[m->efm0_dofid[i]];
-      if (island >= 0 && island < nisland) {
-        isl.bend_adr[island + 1]++;
-      }
-    }
-    for (int c=0; c < nisland; c++) {
-      isl.bend_adr[c + 1] += isl.bend_adr[c];
-    }
-    for (int i=0; i < m->nefm0dof; i++) {
-      int island = d->dof_island[m->efm0_dofid[i]];
-      if (island >= 0 && island < nisland) {
-        isl.bend_ind[isl.bend_adr[island]++] = i;
-      }
-    }
-    for (int c=nisland; c > 0; c--) {
-      isl.bend_adr[c] = isl.bend_adr[c - 1];
-    }
-    isl.bend_adr[0] = 0;
-  }
 
   mju_zeroInt(isl.flex_adr, nisland + 1);
   int gen_csr = efmGeneralCSR(d);
@@ -4742,8 +4689,6 @@ void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, i
   int nv = d->island_nv[island];
   int idofadr = d->island_idofadr[island];
   const int* idof2dof = d->map_idof2dof + idofadr;
-  int nbd = m->nefm0dof;
-  int flg_bend = nbd && !d->nefmdof;
 
   mjEffIsland isl;
   int has_isl = effIslandStep(d, &isl);
@@ -4760,7 +4705,6 @@ void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, i
   mjEffChol cs;
   int use_chol = !L && has_cov && effCholReady(m, d, /*is_island=*/1, &cs);
   int use_fold = (L != NULL) && has_cov;
-  int has_bend = flg_bend && has_isl && (isl.bend_adr[island] < isl.bend_adr[island + 1]);
   int has_twist = 0;
   if (d->efm_sdiag) {
     for (int f = 0; f < m->nflex; f++) {
@@ -4771,9 +4715,9 @@ void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, i
     }
   }
 
-  // no folded diagonal, sparse-factor, bending-only, or rod-twist blocks in this island: the
+  // no folded diagonal, sparse-factor, or rod-twist blocks in this island: the
   // gathered backbone factor is all
-  if (!use_chol && !use_fold && !has_bend && !has_twist) {
+  if (!use_chol && !use_fold && !has_twist) {
     if (x != b) {
       mju_copy(x, b, nv);
     }
@@ -4806,13 +4750,6 @@ void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, i
       }
     }
   }
-  if (has_bend) {
-    int p_end = isl.bend_adr[island + 1];
-    for (int p=isl.bend_adr[island]; p < p_end; p++) {
-      int gdof = m->efm0_dofid[isl.bend_ind[p]];
-      x[d->map_dof2idof[gdof] - idofadr] = 0;
-    }
-  }
   mj_solveLD(x, qLD, qLDiagInv, nv, 1, M_rownnz, M_rowadr, M_colind, NULL);
   if (has_twist) {
     effTwistSolve(m, d, x, rhs, island, L);
@@ -4843,26 +4780,6 @@ void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, i
     }
   } else if (use_chol) {
     effCholApplyIsland(d, &cs, island, x, rhs);
-  }
-
-  // bending-only constant factor restricted to the island
-  if (has_bend) {
-    mjtNum* bfr = mjSTACKALLOC(d, nbd, mjtNum);
-    mjtNum* bfz = mjSTACKALLOC(d, nbd, mjtNum);
-    mju_zero(bfr, nbd);
-    int p_end = isl.bend_adr[island + 1];
-    for (int p=isl.bend_adr[island]; p < p_end; p++) {
-      int i = isl.bend_ind[p];
-      int gdof = m->efm0_dofid[i];
-      bfr[i] = rhs[d->map_dof2idof[gdof] - idofadr];
-    }
-    mju_cholSolveSparse(bfz, m->efm0_L, bfr, nbd,
-                        m->efm0_L_rownnz, m->efm0_L_rowadr, m->efm0_L_colind);
-    for (int p=isl.bend_adr[island]; p < p_end; p++) {
-      int i = isl.bend_ind[p];
-      int gdof = m->efm0_dofid[i];
-      x[d->map_dof2idof[gdof] - idofadr] = bfz[i];
-    }
   }
   mj_freeStack(d);
 }
@@ -5308,11 +5225,9 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
     mju_zero(d->efm_fluid, m->nC);
   }
 
-  // assemble the standard-flex part of B into CSR (constant during the step). With stretch or
-  // assemblable interp present, assemble the FULL matrix (bending included): one CSR then
-  // serves both the matvec and the per-step factor. Bending-only models keep the stencil
-  // operator + the constant mj_setConst factor. The stiffness (s1) and damping (s2) parts enter
-  // only when their forces are enabled; the structure does not depend on the flags
+  // assemble the standard-flex part of B into CSR (constant during the step). The stiffness (s1)
+  // and damping (s2) parts enter only when their forces are enabled; the structure does not depend
+  // on the flags
   mjtNum s1 = mjDISABLED(mjDSBL_SPRING) ? 0 : h*h;
   mjtNum s2 = mjDISABLED(mjDSBL_DAMPER) ? 0 : h;
 
@@ -5325,13 +5240,13 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
   d->efm_K_rownnz = EFMALLOC(int, nv);
   d->efm_K_rowadr = EFMALLOC(int, nv);
 
-  // Newton consumes the metric as an explicit sparse matrix inside its Hessian: force full
-  // CSR assembly, including bending-only flexes and general articulated flex attachments
+  // assemble flex stiffness CSR (simple flexes for all solvers; general articulated attachments
+  // under Newton)
   int assemble_any = mjd_flexStiff_any(m, krot != NULL) || mjd_flexPassiveContact_any(m);
-  if (m->opt.solver == mjSOL_NEWTON) {
+  if (gen_csr) {
     for (int f=0; !assemble_any && f < m->nflex; f++) {
-      assemble_any = mjd_flexStiff_activeGen(m, f, /*flg_bend=*/1, /*flg_stretch=*/1, gen_csr) ||
-                     (gen_csr && mjd_flexInterp_processed(m, f));
+      assemble_any = mjd_flexStiff_activeGen(m, f, /*flg_bend=*/1, /*flg_stretch=*/1, 1) ||
+                     mjd_flexInterp_processed(m, f);
     }
   }
   if (assemble_any) {

@@ -40,19 +40,19 @@ using ::testing::NotNull;
 using ::testing::Pointwise;
 using MetricTest = MujocoTest;
 
-TEST_P(FlexFrameTest, ConstantBendingFactor) {
+TEST_P(FlexFrameTest, BendingSolve) {
   ASSERT_NO_FATAL_FAILURE(LoadPatch("bend"));
-  ExpectBendingFactorInverse();
+  ExpectBendingSolveInverse();
 }
 
-TEST_P(FlexFrameTest, ConstantBendingFactorAfterFrameChange) {
+TEST_P(FlexFrameTest, BendingSolveAfterFrameChange) {
   ASSERT_NO_FATAL_FAILURE(LoadPatch("bend"));
   int body = mj_name2id(model.get(), mjOBJ_BODY, "v1");
   const mjtNum rotation[4] = {0.5, 0.5, 0.5, 0.5};
   mju_copy4(model->body_quat + 4 * body, rotation);
   mj_setConst(model.get(), data.get());
   mj_forward(model.get(), data.get());
-  ExpectBendingFactorInverse();
+  ExpectBendingSolveInverse();
 }
 
 INSTANTIATE_TEST_SUITE_P(Frames, FlexFrameTest, FlexFrameCases(),
@@ -509,8 +509,8 @@ TEST_F(MetricTest, EffSolve) {
   EXPECT_GT(data->nefmdof, 0);
   EXPECT_LT(solve_residual(model.get(), data.get()), MjTol(1e-8, 1e-4));
 
-  // bending-only cloth: no CSR or per-step factor, constant factor covers,
-  // exact
+  // bending-only cloth: assembles into the standard efm_K CSR and solves within
+  // tolerance
   static const char* const kXmlBend = R"(
   <mujoco>
     <option solver="CG" integrator="discrete"/>
@@ -528,9 +528,8 @@ TEST_F(MetricTest, EffSolve) {
   data = MakeData(model);
   mj_forward(model.get(), data.get());
   ASSERT_GE(data->efm_active, 1);
-  EXPECT_EQ(data->nefmK, 0);
-  EXPECT_EQ(data->nefmdof, 0);
-  EXPECT_GT(model->nefm0dof, 0);
+  EXPECT_GT(data->nefmK, 0);
+  EXPECT_GT(data->nefmdof, 0);
   EXPECT_LT(solve_residual(model.get(), data.get()), MjTol(1e-8, 1e-4));
 
   // A cloth under a jointed parent uses the matrix-free attachment mapping;

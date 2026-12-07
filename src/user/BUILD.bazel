@@ -81,7 +81,6 @@ cc_library(
         "//src/engine:engine_support",
         "//src/engine:engine_util_errmem",
         "//src/engine:engine_util_misc",
-        "//src/engine:engine_util_solve",
         "@qhull//:libqhull_r",
     ],
 )
