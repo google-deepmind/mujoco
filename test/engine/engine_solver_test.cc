@@ -3389,5 +3389,95 @@ TEST_F(SolverTest, PrimalNoSlipCondim46) {
   }
 }
 
+// Under Newton, the zero-iteration duality-gap certificate requires the
+// gradient criterion. When the initial gradient is above tolerance,
+// mj_solPrimal must skip the CG preconditioner solve (avoiding lazy effChol
+// fills under discrete metric) while preserving zero-iteration exits when the
+// warmstart is already converged.
+TEST_F(SolverTest, NewtonSkipsCgPreconditionerWhenGradientNotSmall) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" solver="Newton" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="cloth" type="grid" count="5 5 1" spacing="0.05 0.05 0.05"
+                pos="0 0 1" euler="15 10 0" radius="0.01" dim="2"
+                mass="0.5" dof="full">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+        <elasticity young="1e3" poisson="0.2" damping="0.05" elastic2d="bend"
+                    thickness="0.01"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  model->opt.tolerance = MjTol(1e-8, 1e-4);
+  MjDataPtr data = MakeData(model);
+
+  // Give vertices opposing velocities so edge constraints are strongly active
+  // and neither qacc_warmstart=0 nor qacc_smooth is near the constrained
+  // optimum (in both double and single precision across platforms).
+  for (int i = 0; i < model->nv; i++) {
+    data->qvel[i] = (i % 2 == 0 ? 1.0 : -1.0) * (1 + (i % 5));
+  }
+  mj_forward(model.get(), data.get());
+  mj_fwdAcceleration(model.get(), data.get());
+  ASSERT_GT(data->nefc, 0);
+  ASSERT_GT(data->nefmL, 0);
+
+  // Mark the lazy 3x3 sparse Cholesky factor pending and start far from the
+  // solution: Newton must skip PrimalUpdateMgrad(0) and leave efm_L pending.
+  mju_zero(data->qacc_warmstart, model->nv);
+  data->efm_L[0] = 2;
+  mj_fwdConstraint(model.get(), data.get());
+  EXPECT_GT(data->solver_niter[0], 0);
+  EXPECT_EQ(data->efm_L[0], 2);
+
+  // Obtain a solution whose gradient is strictly below test_tol (in float32,
+  // stopping on improvement < test_tol can leave scale*||grad|| slightly above
+  // test_tol on the first solve).
+  const mjtNum test_tol = MjTol(1e-8, 1e-4);
+  model->opt.tolerance = MjTol(1e-10, 1e-6);
+  mju_copy(data->qacc_warmstart, data->qacc, model->nv);
+  mj_fwdConstraint(model.get(), data.get());
+  std::vector<mjtNum> qacc_star(data->qacc, data->qacc + model->nv);
+  model->opt.tolerance = test_tol;
+
+  // Starting from the converged solution via mj_forwardSkip (qacc_smooth
+  // skipped): the zero-iteration certificate uses the backbone factor without
+  // filling efm_L.
+  mju_copy(data->qacc_warmstart, qacc_star.data(), model->nv);
+  data->efm_L[0] = 2;
+  mj_forwardSkip(model.get(), data.get(), mjSTAGE_VEL, /*skipsensor=*/1);
+  EXPECT_EQ(data->solver_niter[0], 0);
+  EXPECT_EQ(data->efm_L[0], 2);
+
+  // Public mj_fwdConstraint does not skip qacc_smooth: a converged start runs
+  // the full zero-iteration certificate (filling efm_L).
+  mj_fwdAcceleration(model.get(), data.get());
+  mju_copy(data->qacc_warmstart, qacc_star.data(), model->nv);
+  data->efm_L[0] = 2;
+  mj_fwdConstraint(model.get(), data.get());
+  EXPECT_EQ(data->solver_niter[0], 0);
+  EXPECT_EQ(data->efm_L[0], 1);
+
+  // Under coldstart (mjDSBL_WARMSTART), a non-converged start still skips
+  // PrimalUpdateMgrad(0), whereas a converged start fills efm_L.
+  model->opt.disableflags |= mjDSBL_WARMSTART;
+  data->efm_L[0] = 2;
+  mju_zero(data->qacc_smooth, model->nv);
+  mj_fwdConstraint(model.get(), data.get());
+  EXPECT_GT(data->solver_niter[0], 0);
+  EXPECT_EQ(data->efm_L[0], 2);
+
+  mju_copy(data->qacc_smooth, qacc_star.data(), model->nv);
+  mj_fwdConstraint(model.get(), data.get());
+  EXPECT_EQ(data->solver_niter[0], 0);
+  EXPECT_EQ(data->efm_L[0], 1);
+}
+
 }  // namespace
 }  // namespace mujoco

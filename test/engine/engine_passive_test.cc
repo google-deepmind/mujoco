@@ -5730,6 +5730,8 @@ TEST_F(ElasticityTest, RodBendingMetricCholesky) {
   }
 
   mj_forward(m.get(), d.get());
+  // constrained discrete Newton skips qacc_smooth; compute on demand
+  mj_fwdAcceleration(m.get(), d.get());
   EXPECT_EQ(d->warning[mjWARN_INERTIA].number, 0);
   EXPECT_EQ(d->nefmdof, 39);
   ASSERT_GT(d->nefmL, 0);
@@ -5792,6 +5794,8 @@ TEST_F(ElasticityTest, RodBendingMetricCholesky) {
     d->qvel[i] = 0.1 * mju_cos(0.7 * i + 0.4);
   }
   mj_forward(m.get(), d.get());
+  // constrained discrete Newton skips qacc_smooth; compute on demand
+  mj_fwdAcceleration(m.get(), d.get());
   EXPECT_EQ(d->warning[mjWARN_INERTIA].number, 0);
   EXPECT_EQ(d->nefmdof, 8);
   ASSERT_GT(d->nefmL, 0);

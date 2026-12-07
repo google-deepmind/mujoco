@@ -1891,7 +1891,8 @@ static void scanConeRuns(mjPrimalContext* ctx) {
 
 
 // set sizes and pointers to mjData arrays in mjPrimalContext
-static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* ctx, int island) {
+static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* ctx,
+                           int island, int flg_skip_smooth) {
   // clear everything
   memset(ctx, 0, sizeof(mjPrimalContext));
 
@@ -1914,7 +1915,7 @@ static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* c
     // dof arrays
     ctx->qfrc_smooth      = d->qfrc_smooth;
     ctx->qfrc_constraint  = d->qfrc_constraint;
-    ctx->qacc_smooth      = d->qacc_smooth;
+    ctx->qacc_smooth      = flg_skip_smooth ? NULL : d->qacc_smooth;
     ctx->qacc             = d->qacc;
 
     // inertia
@@ -1957,7 +1958,7 @@ static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* c
     int idofadr           = d->island_idofadr[island];
     ctx->qfrc_smooth      = d->ifrc_smooth       + idofadr;
     ctx->qfrc_constraint  = d->ifrc_constraint   + idofadr;
-    ctx->qacc_smooth      = d->iacc_smooth       + idofadr;
+    ctx->qacc_smooth      = flg_skip_smooth ? NULL : d->iacc_smooth + idofadr;
     ctx->qacc             = d->iacc              + idofadr;
 
     // efc arrays
@@ -2500,8 +2501,10 @@ static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
 
   // add Gauss cost, set in quadratic[0]
   mjtNum Gauss = 0;
-  for (int i=0; i < nv; i++) {
-    Gauss += 0.5 * (ctx->Ma[i] - ctx->qfrc_smooth[i]) * (ctx->qacc[i] - ctx->qacc_smooth[i]);
+  if (ctx->qacc_smooth) {
+    for (int i=0; i < nv; i++) {
+      Gauss += 0.5 * (ctx->Ma[i] - ctx->qfrc_smooth[i]) * (ctx->qacc[i] - ctx->qacc_smooth[i]);
+    }
   }
 
   ctx->quadGauss[0] = Gauss;
@@ -5659,7 +5662,7 @@ static mjtNum primalProxShift(const mjPrimalContext* ctx, const mjtNum* prox_shi
 // initialize Newton Hessian (or fall back to CG if arena exhausted)
 static void primalInitNewton(const mjModel* m, mjData* d, mjPrimalContext* ctx,
                              int* flg_Newton, int* flg_hessian_ready, int* flg_done,
-                             int flg_gap, int flg_gradient, mjtNum tol) {
+                             int flg_gap, int flg_gradient, int flg_mgrad_ready, mjtNum tol) {
   int nv = ctx->nv;
   if (MakeHessian(m, d, ctx)) {
     FactorizeHessian(d, ctx, /*flg_recompute=*/0);
@@ -5674,6 +5677,10 @@ static void primalInitNewton(const mjModel* m, mjData* d, mjPrimalContext* ctx,
     // arena exhausted during Hessian/Cholesky setup: fall back to CG
     // (conservative discrete metric gate: P != Mtilde with off-diagonal coupling)
     *flg_Newton = 0;
+    if (!flg_mgrad_ready) {
+      PrimalUpdateMgrad(ctx, /*flg_Newton=*/0);
+      flg_gap = mju_max(0, 0.5*ctx->scale*mju_dot(ctx->grad, ctx->Mgrad, nv)) < tol;
+    }
     *flg_done = flg_gap && (!ctx->flg_metric || flg_gradient);
   }
 }
@@ -5866,14 +5873,15 @@ static int primalSolvePass(const mjModel* m, mjData* d, mjPrimalContext* ctx,
 
 
 // driver
-static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, int flg_Newton) {
+static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, int flg_Newton,
+                         int flg_skip_smooth) {
   int total_iter = 0;
   int flg_hessian_ready = 0;
   mjPrimalContext ctx;
   mj_markStack(d);
 
   // make context
-  PrimalPointers(m, d, &ctx, island);
+  PrimalPointers(m, d, &ctx, island, flg_skip_smooth);
 
   // unconstrained metric island: mj_fwdAcceleration already solved
   // (M + S)*qacc_smooth = qfrc_smooth - qfrc_bias via mj_effSolve (which includes all metric
@@ -5944,16 +5952,6 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
     ctx.epL = NULL;
   }
 
-  // Mgrad = M \ grad: the CG preconditioned gradient, also the convergence certificate
-  PrimalUpdateMgrad(&ctx, /*flg_Newton=*/0);
-
-  // convergence certificate: when !ctx.flg_metric the cost is strongly convex in the M-norm,
-  // bounding suboptimality by duality gap at current constraint forces:
-  //   cost(qacc) - cost* <= 0.5 * grad'*M^-1*grad
-  // under discrete metric Mgrad = P^-1 grad where P does not bound Hessian, so gap bound
-  // only holds when !ctx.flg_metric. if below tolerance (e.g. good warmstart), skip main loop
-  int flg_gap = mju_max(0, 0.5*scale*mju_dot(ctx.grad, ctx.Mgrad, nv)) < m->opt.tolerance;
-
   // the gap bounds the *cost* suboptimality; on stiff constraints this permits force
   // errors of order sqrt(2*gap*stiffness). Newton solutions are characteristically
   // force-accurate, so Newton zero-iteration exits also require the gradient criterion;
@@ -5962,13 +5960,41 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
   // preconditioner P != Mtilde when off-diagonal terms couple, so zero-iteration exits
   // also require the gradient criterion (remaining sound when P is diagonal)
   int flg_gradient = scale*mju_norm(ctx.grad, nv) < m->opt.tolerance;
+
+  // Mgrad = M \ grad: the CG preconditioned gradient, also the convergence certificate.
+  // under Newton, the certificate requires flg_gradient, so skip the CG preconditioner solve
+  // when flg_gradient is false (Newton computes H \ grad below; only the arena-exhaustion CG
+  // fallback needs M \ grad in that case)
+  int flg_gap = 0;
+  int skip_smooth = flg_Newton && flg_skip_smooth;
+  int flg_mgrad_ready = !flg_Newton || flg_gradient;
+  if (flg_mgrad_ready) {
+    // when qacc_smooth was skipped under constrained discrete Newton, check the zero-iteration
+    // certificate with the already-factored backbone qLD/qH instead of triggering a
+    // lazy effCholFill; defer full PrimalUpdateMgrad to the CG fallback if needed
+    if (skip_smooth) {
+      mju_copy(ctx.Mgrad, ctx.grad, nv);
+      mj_solveLD(ctx.Mgrad, ctx.qLD, ctx.qLDiagInv, nv, 1,
+                 ctx.M_rownnz, ctx.M_rowadr, ctx.M_colind, NULL);
+      flg_mgrad_ready = 0;
+    } else {
+      PrimalUpdateMgrad(&ctx, /*flg_Newton=*/0);
+    }
+
+    // convergence certificate: when !ctx.flg_metric the cost is strongly convex in the M-norm,
+    // bounding suboptimality by duality gap at current constraint forces:
+    //   cost(qacc) - cost* <= 0.5 * grad'*M^-1*grad
+    // under discrete metric Mgrad = P^-1 grad where P does not bound Hessian, so gap bound
+    // only holds when !ctx.flg_metric. if below tolerance (e.g. good warmstart), skip main loop
+    flg_gap = mju_max(0, 0.5*scale*mju_dot(ctx.grad, ctx.Mgrad, nv)) < m->opt.tolerance;
+  }
   int flg_certificate = flg_gap && (!(flg_Newton || ctx.flg_metric) || flg_gradient);
   int flg_done = flg_certificate;
 
   // Newton: compute and factorize Hessian, Mgrad = H \ grad
   if (!flg_done && flg_Newton) {
     primalInitNewton(m, d, &ctx, &flg_Newton, &flg_hessian_ready, &flg_done,
-                     flg_gap, flg_gradient, m->opt.tolerance);
+                     flg_gap, flg_gradient, flg_mgrad_ready, m->opt.tolerance);
   }
 
   // start both with preconditioned gradient
@@ -6023,7 +6049,8 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
         if (!flg_done) {
           if (flg_Newton && !flg_hessian_ready) {
             primalInitNewton(m, d, &ctx, &flg_Newton, &flg_hessian_ready, &flg_done,
-                             flg_gap, flg_gradient, inner_tol);
+                             flg_gap, flg_gradient, /*flg_mgrad_ready=*/!skip_smooth,
+                             inner_tol);
           }
           if (!flg_done) {
             mju_scl(ctx.search, ctx.Mgrad, -1, nv);
@@ -6066,10 +6093,8 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
       used_pred = 1;
     } else if (flg_Newton) {
       if (!flg_hessian_ready) {
-        PrimalUpdateMgrad(&ctx, /*flg_Newton=*/0);
-        flg_gap = mju_max(0, 0.5*scale*mju_dot(ctx.grad, ctx.Mgrad, nv)) < inner_tol;
         primalInitNewton(m, d, &ctx, &flg_Newton, &flg_hessian_ready, &flg_done,
-                         flg_gap, flg_gradient, inner_tol);
+                         /*flg_gap=*/0, flg_gradient, /*flg_mgrad_ready=*/0, inner_tol);
       } else {
         HessianIncremental(d, &ctx, oldstate);
         PrimalUpdateMgrad(&ctx, /*flg_Newton=*/1);
@@ -6100,7 +6125,7 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
         flg_done = flg_gap && (!(flg_Newton || ctx.flg_metric) || flg_gradient);
         if (!flg_done && flg_Newton && !flg_hessian_ready) {
           primalInitNewton(m, d, &ctx, &flg_Newton, &flg_hessian_ready, &flg_done,
-                           flg_gap, flg_gradient, inner_tol);
+                           flg_gap, flg_gradient, /*flg_mgrad_ready=*/1, inner_tol);
         }
       }
       if (!flg_done) {
@@ -6137,23 +6162,24 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
 
 // CG entry point
 void mj_solCG(const mjModel* m, mjData* d, int maxiter) {
-  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/0);
+  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/0, /*flg_skip_smooth=*/0);
 }
 
 
 // CG entry point (one island)
 void mj_solCG_island(const mjModel* m, mjData* d, int island, int maxiter) {
-  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/0);
+  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/0, /*flg_skip_smooth=*/0);
 }
 
 
 // Newton entry point
-void mj_solNewton(const mjModel* m, mjData* d, int maxiter) {
-  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/1);
+void mj_solNewton(const mjModel* m, mjData* d, int maxiter, int flg_skip_smooth) {
+  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/1, flg_skip_smooth);
 }
 
 
 // Newton entry point (one island)
-void mj_solNewton_island(const mjModel* m, mjData* d, int island, int maxiter) {
-  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/1);
+void mj_solNewton_island(const mjModel* m, mjData* d, int island, int maxiter,
+                         int flg_skip_smooth) {
+  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/1, flg_skip_smooth);
 }

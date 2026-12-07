@@ -3550,8 +3550,8 @@ void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
   }
 
   // pre-fill aggregated contact CSR single-threaded before parallel island solves read it
-  if (d->threadpool && d->nefc > 0 && effConKReserved(d) && d->efm_conK[0] == EFF_CONK_PENDING) {
-    effConKEnsure(d);
+  if (d->threadpool) {
+    mj_effEnsureConK(d);
   }
 
   // backbone-only metric (no tendon, actuator, contact or flex couplings): the qH solve inside the
@@ -3813,6 +3813,41 @@ void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, c
 // then runs monolithically, unless sleep needs the island path
 int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver) {
   return solver == mjSOL_CG && d->efm_active && !mjENABLED(mjENBL_SLEEP) && effCholReserved(d);
+}
+
+
+// return 1 when forward dynamics can skip qacc_smooth and efc_b under constrained discrete Newton:
+// requires active effective metric, Newton solver, warmstart enabled, no IPC, no dual NoSlip,
+// positive iteration budget, nefc > 0, and every awake DOF belonging to a constrained island
+// (or monolithic Newton with all DOFs awake)
+int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d) {
+  if (!d->efm_active || m->opt.solver != mjSOL_NEWTON || mjDISABLED(mjDSBL_WARMSTART) ||
+      mjENABLED(mjENBL_IPC) || m->opt.iterations <= 0 || d->nefc == 0 ||
+      (m->opt.noslip_iterations > 0 && !mjENABLED(mjENBL_PRIMALNOSLIP))) {
+    return 0;
+  }
+  if (d->nisland > 0) {
+    int nv_expected = mjENABLED(mjENBL_SLEEP) ? d->nv_awake : m->nv;
+    if (d->nidof != nv_expected) {
+      return 0;
+    }
+    for (int i=0; i < d->nisland; i++) {
+      if (d->island_nefc[i] == 0) {
+        return 0;
+      }
+    }
+  } else if (mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv) {
+    return 0;
+  }
+  return 1;
+}
+
+
+// pre-fill aggregated contact CSR single-threaded before parallel island solves read it
+void mj_effEnsureConK(mjData* d) {
+  if (d->nefc > 0 && effConKReserved(d) && d->efm_conK[0] == EFF_CONK_PENDING) {
+    effConKEnsure(d);
+  }
 }
 
 
