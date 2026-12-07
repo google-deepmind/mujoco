@@ -50,6 +50,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat43
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec12
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import event_scope
 
@@ -71,8 +72,12 @@ def _hfield_filter(
   mesh_vertadr: wp.array[int],
   mesh_vertnum: wp.array[int],
   mesh_graphadr: wp.array[int],
+  mesh_hullvertadr: wp.array[int],
   mesh_vert: wp.array[wp.vec3],
   mesh_graph: wp.array[int],
+  mesh_hullblk: wp.array[wp.vec2i],
+  mesh_hulledge_vert: wp.array[vec12],
+  mesh_hulledge_id: wp.array[wp.vec4i],
   hfield_size: wp.array[wp.vec4],
   # Data in:
   geom_xpos_in: wp.array2d[wp.vec3],
@@ -137,8 +142,12 @@ def _hfield_filter(
     geom2.vertadr = wp.where(dataid >= 0, mesh_vertadr[dataid], -1)
     geom2.vertnum = wp.where(dataid >= 0, mesh_vertnum[dataid], -1)
     geom2.graphadr = wp.where(dataid >= 0, mesh_graphadr[dataid], -1)
+    geom2.hullvertadr = wp.where(dataid >= 0, mesh_hullvertadr[dataid], -1)
     geom2.vert = mesh_vert
     geom2.graph = mesh_graph
+    geom2.hullblk = mesh_hullblk
+    geom2.hulledge_vert = mesh_hulledge_vert
+    geom2.hulledge_id = mesh_hulledge_id
 
   # use support functions for tight AABB bounds
   xmax = support(geom2, geomtype2, wp.vec3(1.0, 0.0, 0.0)).point[0]
@@ -195,8 +204,12 @@ def ccd_hfield_kernel_builder(
     mesh_vertadr: wp.array[int],
     mesh_vertnum: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullvertadr: wp.array[int],
     mesh_vert: wp.array[wp.vec3],
     mesh_graph: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_vert: wp.array[vec12],
+    mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_polynum: wp.array[int],
     mesh_polyadr: wp.array[int],
     mesh_polynormal: wp.array[wp.vec3],
@@ -279,8 +292,12 @@ def ccd_hfield_kernel_builder(
       mesh_vertadr,
       mesh_vertnum,
       mesh_graphadr,
+      mesh_hullvertadr,
       mesh_vert,
       mesh_graph,
+      mesh_hullblk,
+      mesh_hulledge_vert,
+      mesh_hulledge_id,
       hfield_size,
       geom_xpos_in,
       geom_xquat_in,
@@ -334,8 +351,12 @@ def ccd_hfield_kernel_builder(
       mesh_vertadr,
       mesh_vertnum,
       mesh_graphadr,
+      mesh_hullvertadr,
       mesh_vert,
       mesh_graph,
+      mesh_hullblk,
+      mesh_hulledge_vert,
+      mesh_hulledge_id,
       mesh_polynum,
       mesh_polyadr,
       mesh_polynormal,
@@ -1061,8 +1082,12 @@ def ccd_kernel_builder(
     mesh_vertadr: wp.array[int],
     mesh_vertnum: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullvertadr: wp.array[int],
     mesh_vert: wp.array[wp.vec3],
     mesh_graph: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_vert: wp.array[vec12],
+    mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_polynum: wp.array[int],
     mesh_polyadr: wp.array[int],
     mesh_polynormal: wp.array[wp.vec3],
@@ -1157,8 +1182,12 @@ def ccd_kernel_builder(
         mesh_vertadr,
         mesh_vertnum,
         mesh_graphadr,
+        mesh_hullvertadr,
         mesh_vert,
         mesh_graph,
+        mesh_hullblk,
+        mesh_hulledge_vert,
+        mesh_hulledge_id,
         mesh_polynum,
         mesh_polyadr,
         mesh_polynormal,
@@ -1403,8 +1432,12 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
           m.mesh_vertadr,
           m.mesh_vertnum,
           m.mesh_graphadr,
+          m.mesh_hullvertadr,
           m.mesh_vert,
           m.mesh_graph,
+          m.mesh_hullblk,
+          m.mesh_hulledge_vert,
+          m.mesh_hulledge_id,
           m.mesh_polynum,
           m.mesh_polyadr,
           m.mesh_polynormal,
@@ -1485,8 +1518,12 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
           m.mesh_vertadr,
           m.mesh_vertnum,
           m.mesh_graphadr,
+          m.mesh_hullvertadr,
           m.mesh_vert,
           m.mesh_graph,
+          m.mesh_hullblk,
+          m.mesh_hulledge_vert,
+          m.mesh_hulledge_id,
           m.mesh_polynum,
           m.mesh_polyadr,
           m.mesh_polynormal,

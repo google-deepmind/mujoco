@@ -557,6 +557,10 @@ int mju_mat2Rot(mjtNum quat[4], const mjtNum mat[9]) {
     if (mat2Rot_solveSPD3(w, s, g, kRotEps)) {
       w2 = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
       if (w2 < kRotEps*kRotEps) {
+        // polish with the already-computed Newton step (|w| < 1e-9 => w^2/8 < DBL_EPSILON/2)
+        if (w2 > 0) {
+          mat2Rot_mulQuatNorm(q, 1.0, 0.5*w[0], 0.5*w[1], 0.5*w[2]);
+        }
         break;
       }
       if (w2 > kMaxNewtonAngle*kMaxNewtonAngle) {
@@ -570,7 +574,7 @@ int mju_mat2Rot(mjtNum quat[4], const mjtNum mat[9]) {
       w[1] = g[1] * inv_tr;
       w[2] = g[2] * inv_tr;
       w2 = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
-      if (sqrt(w2) < kRotEps) {
+      if (w2 < kRotEps*kRotEps) {
         mjtNum sym[9] = {(mjtNum)s[0], (mjtNum)s[3], (mjtNum)s[4],
                          (mjtNum)s[3], (mjtNum)s[1], (mjtNum)s[5],
                          (mjtNum)s[4], (mjtNum)s[5], (mjtNum)s[2]};

@@ -23,7 +23,6 @@
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
 #include "engine/engine_core_smooth.h"
 #include "engine/engine_core_util.h"
-#include "engine/engine_derivative.h"
 #include "engine/engine_forward.h"
 #include "engine/engine_io.h"
 #include "engine/engine_memory.h"
@@ -32,7 +31,6 @@
 #include "engine/engine_sort.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
-#include "engine/engine_util_solve.h"
 #include "engine/engine_util_misc.h"
 #include "engine/engine_util_sparse.h"
 #include "engine/engine_util_spatial.h"
@@ -931,7 +929,7 @@ static void makeFlexSparse(mjModel* m, mjData* d) {
 
       // get sparsity
       int NV = mj_jacDifPair(m, d, chain, b1, b2, dummy_pos, dummy_pos, NULL,
-                             NULL, NULL, NULL, NULL, NULL, /*issparse=*/1, /*skipcommon=*/0);
+                             NULL, NULL, NULL, NULL, NULL, /*issparse=*/1, /*flg_skipcommon=*/0);
 
       // copy sparsity info
       rownnz[ebase + e] = NV;
@@ -1577,186 +1575,13 @@ static void setDofLength(mjModel* m, mjData* d) {
 }
 
 
-// run computations in qpos_spring, whose frames setEfm0Factor uses
+// run computations in qpos_spring, whose frames mj_effCholSetConst uses
 static void setSpring(mjModel* m, mjData* d) {
   mju_copy(d->qpos, m->qpos_spring, m->nq);
   mj_kinematics(m, d);
   mj_comPos(m, d);
   mj_tendon(m, d);
   mj_transmission(m, d);
-}
-
-
-// constant part of the implicit effective metric factor (currently dim-2 bending): sparse
-// reverse-Cholesky of M + (h^2 + h*damping)*K_bend over
-// the dofs of unpinned vertices of standard dim-2 flexes with bending. The matrix is constant
-// (flat-rest bending stiffness, independent point masses), so it is computed here once and reused
-// by the implicit-flex constraint solve every step. Bending couples full 3x3 blocks when vertex
-// frames differ. Row order (body order, coordinate fastest) and the fill count must match the
-// compiler's symbolic sizing (checked below).
-static void setEfm0Factor(mjModel* m, mjData* d) {
-  int nbd = m->nefm0dof;
-  if (!nbd) {
-    return;
-  }
-  mj_markStack(d);
-  mjtNum h = m->opt.timestep;
-
-  // enumerate covered vertices: compact slot per unpinned vertex of qualifying flexes
-  // (filter matches the compiler's sizing and, for bending, mjd_flexStiff_active in
-  // engine_derivative.c: constant bending stencils exist only for dim-2 flexes; 1D rod
-  // bending is state-dependent and assembled per step)
-  int* bodyslot = mjSTACKALLOC(d, m->nbody, int);
-  for (int b=0; b < m->nbody; b++) {
-    bodyslot[b] = -1;
-  }
-  for (int f=0; f < m->nflex; f++) {
-    if (m->flex_interp[f] || m->flex_rigid[f] || m->flex_dim[f] != 2 ||
-        m->flex_bendingadr[f] < 0 || !mj_flexSimple(m, f)) {
-      continue;
-    }
-    for (int lv=0; lv < m->flex_vertnum[f]; lv++) {
-      int gv = m->flex_vertadr[f] + lv;
-      int wid = m->body_weldid[m->flex_vertbodyid[gv]];
-      if (m->body_dofnum[wid] == 3) {
-        bodyslot[wid] = 1;
-      }
-    }
-  }
-  int nfree = 0;
-  for (int b=0; b < m->nbody; b++) {
-    if (bodyslot[b] > 0) {
-      int s = nfree++;
-      bodyslot[b] = s;
-      int da = m->body_dofadr[b];
-      for (int k=0; k < 3; k++) {
-        m->efm0_dofid[3*s + k] = da + k;
-      }
-    }
-  }
-  if (3*nfree != nbd) {
-    mj_freeStack(d);
-    mjERROR("constant metric factor dof count mismatch: compiler sized %d, engine found %d",
-            nbd, 3*nfree);
-    return;
-  }
-
-  // assemble the bending-only stiffness K = (h^2 + h*damping)*K_bend over all dofs with the
-  // shared stencil walker from engine_derivative. Only fixed-frame attachments participate;
-  // their orientations were computed by setSpring. As in the per-step metric, the h^2 and
-  // h*damping parts enter only when the spring and damper forces are enabled.
-  mjtNum s1 = mjDISABLED(mjDSBL_SPRING) ? 0 : h*h;
-  mjtNum s2 = mjDISABLED(mjDSBL_DAMPER) ? 0 : h;
-  int nv = m->nv;
-  int* K_rownnz = mjSTACKALLOC(d, nv, int);
-  int* K_rowadr = mjSTACKALLOC(d, nv, int);
-  int nK = mjd_flexStiff_assemble(m, d, K_rownnz, K_rowadr, NULL, NULL, s1, s2,
-                                  /*flg_bend=*/1, /*flg_stretch=*/0, NULL);
-  int* K_colind = mjSTACKALLOC(d, nK > 0 ? nK : 1, int);
-  mjtNum* K_val = mjSTACKALLOC(d, nK > 0 ? nK : 1, mjtNum);
-  mjd_flexStiff_assemble(m, d, K_rownnz, K_rowadr, K_colind, K_val, s1, s2, 1, 0, NULL);
-
-  // inverse map: dof address -> compact factor row (monotone: slots follow dof order)
-  int* dofrow = mjSTACKALLOC(d, nv, int);
-  for (int i=0; i < nv; i++) {
-    dofrow[i] = -1;
-  }
-  for (int r=0; r < nbd; r++) {
-    dofrow[m->efm0_dofid[r]] = r;
-  }
-
-  // Compact K_bend to covered rows, retaining full off-diagonal blocks Q_ij * R_i^T * R_j.
-  // Only same-body blocks are diagonal, even when several vertices share a weld parent.
-  // Keep structural zeros between bodies so the pattern is independent of their orientations.
-  // H = M + (h^2+h*d)*K_bend in compact dof indices: lower CSR (values) + upper CSR (pattern)
-  int nHl = 0, nHu = 0;
-  for (int r=0; r < nbd; r++) {
-    int dof = m->efm0_dofid[r];
-    for (int c=0; c < K_rownnz[dof]; c++) {
-      int rc = dofrow[K_colind[K_rowadr[dof] + c]];
-      if (rc < 0 || (rc != r && rc/3 == r/3)) continue;
-      if (rc < r) nHl++;
-      else if (rc > r) nHu++;
-    }
-  }
-  nHl += nbd;  // diagonals: always present, also for rows without bending entries
-  int* Hl_rownnz = mjSTACKALLOC(d, nbd, int);
-  int* Hl_rowadr = mjSTACKALLOC(d, nbd, int);
-  int* Hl_colind = mjSTACKALLOC(d, nHl, int);
-  mjtNum* Hl_val  = mjSTACKALLOC(d, nHl, mjtNum);
-  int* Hu_rownnz = mjSTACKALLOC(d, nbd, int);
-  int* Hu_rowadr = mjSTACKALLOC(d, nbd, int);
-  int* Hu_colind = mjSTACKALLOC(d, nHu > 0 ? nHu : 1, int);
-
-  int ladr = 0, uadr = 0;
-  for (int r=0; r < nbd; r++) {
-    int dof = m->efm0_dofid[r];
-    Hl_rowadr[r] = ladr;
-    Hu_rowadr[r] = uadr;
-    mjtNum diag = 0;
-    // B columns are dof-ascending, so filtered lower/upper columns stay ascending
-    for (int c=0; c < K_rownnz[dof]; c++) {
-      int adr = K_rowadr[dof] + c;
-      int rc = dofrow[K_colind[adr]];
-      if (rc < 0 || (rc != r && rc/3 == r/3)) continue;
-      if (rc < r) {
-        Hl_colind[ladr] = rc;
-        Hl_val[ladr++] = K_val[adr];
-      } else if (rc > r) {
-        Hu_colind[uadr++] = rc;
-      } else {
-        diag = K_val[adr];
-      }
-    }
-    // diagonal last: composite point mass + armature + bending diagonal
-    Hl_colind[ladr] = r;
-    Hl_val[ladr++] = m->dof_M0[dof] + diag;
-    Hl_rownnz[r] = ladr - Hl_rowadr[r];
-    Hu_rownnz[r] = uadr - Hu_rowadr[r];
-  }
-
-  // symbolic factorization: counting phase (from the upper-triangle pattern)
-  int* LT_rownnz = mjSTACKALLOC(d, nbd, int);
-  int* LT_rowadr = mjSTACKALLOC(d, nbd, int);
-  int nnz = mju_cholFactorSymbolic(NULL, m->efm0_L_rownnz, m->efm0_L_rowadr,
-                                   NULL, LT_rownnz, LT_rowadr, NULL, NULL,
-                                   Hu_rownnz, Hu_rowadr, Hu_colind, nbd, d);
-  if (nnz != m->nefm0L) {
-    mj_freeStack(d);
-    mjERROR("constant metric factor size mismatch: compiler sized %d, symbolic found %d",
-            (int)m->nefm0L, nnz);
-    return;
-  }
-
-  // symbolic factorization: filling phase
-  int* LT_colind = mjSTACKALLOC(d, nnz, int);
-  int* LT_map = mjSTACKALLOC(d, nnz, int);
-  int* L_super = mjSTACKALLOC(d, nbd, int);
-  mju_cholFactorSymbolic(m->efm0_L_colind, m->efm0_L_rownnz, m->efm0_L_rowadr,
-                         LT_colind, LT_rownnz, LT_rowadr, LT_map, L_super,
-                         Hu_rownnz, Hu_rowadr, Hu_colind, nbd, d);
-
-  // numeric factorization
-  int* scratch = mjSTACKALLOC(d, nbd, int);
-  int rank = mju_cholFactorNumeric(m->efm0_L, nbd, mjMINVAL,
-                                   m->efm0_L_rownnz, m->efm0_L_rowadr, m->efm0_L_colind,
-                                   LT_rownnz, LT_rowadr, LT_colind, LT_map, L_super,
-                                   Hl_val, Hl_rownnz, Hl_rowadr, Hl_colind, scratch);
-  if (rank != nbd) {
-    // The factor is consumed only when no per-step flex stiffness is assembled (bending-only
-    // models): with stretch (or assemblable interp) present, mj_effBuild assembles the full
-    // metric every step and the per-step blocks replace this factor, so a singular
-    // M + K_bend (e.g. vanishing vertex masses) is harmless there.
-    if (mjd_flexStiff_any(m, mjd_flexInterpAssemblable(m))) {
-      mj_freeStack(d);
-      return;
-    }
-    mj_freeStack(d);
-    mjERROR("constant metric factor is rank-deficient (%d of %d)", rank, nbd);
-    return;
-  }
-
-  mj_freeStack(d);
 }
 
 
@@ -2011,9 +1836,6 @@ void mj_setConstGroups(mjModel* m, mjData* d, int groups) {
   }
 
   if (groups & mjSCGROUP_SPRING) {
-    // precompute the constant part of the implicit effective metric factor
-    setEfm0Factor(m, d);
-
     // the vertex ordering of the metric's sparse factor
     mj_effCholSetConst(m, d);
   }

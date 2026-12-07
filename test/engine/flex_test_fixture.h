@@ -222,18 +222,19 @@ class FlexFrameTest : public MujocoTest,
     }
   }
 
-  void ExpectBendingFactorInverse() {
-    // Bending-only models use the constant factor, without per-step block
-    // preconditioning.
-    ASSERT_EQ(data->nefmdof, 0);
-    ASSERT_EQ(model->nefm0dof, model->nv);
+  void ExpectBendingSolveInverse() {
+    // Bending-only models assemble into efm_K and solve (M + K_bend) x = rhs
+    // accurately via mj_effSolve across all body frame configurations.
+    ASSERT_EQ(3 * data->nefmdof, model->nv);
     int nv = model->nv;
     std::vector<mjtNum> rhs(nv), solution(nv), product(nv);
     mjtNum h = model->opt.timestep;
+    mjtNum saved_tol = model->opt.tolerance;
+    model->opt.tolerance = 0;
     for (int col = 0; col < nv; col++) {
       mju_zero(rhs.data(), nv);
       rhs[col] = 1;
-      mj_effPrec(model.get(), data.get(), solution.data(), rhs.data());
+      mj_effSolve(model.get(), data.get(), solution.data(), rhs.data());
       mj_mulM(model.get(), data.get(), product.data(), solution.data());
       mjd_flexBend_mul(model.get(), data.get(), product.data(), solution.data(),
                        h * h, h);
@@ -242,6 +243,7 @@ class FlexFrameTest : public MujocoTest,
             << row << ", " << col;
       }
     }
+    model->opt.tolerance = saved_tol;
   }
 
   MjModelPtr model;

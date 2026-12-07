@@ -1316,8 +1316,9 @@ Warmstart
 ---------
 
 If warmstarts are not :ref:`disabled <option-flag-warmstart>`, the MJWarp solver warmstart always initializes the
-acceleration with ``qacc_warmstart``. In contrast, MuJoCo performs a comparison between ``qacc_smooth`` and
-``qacc_warmstart`` to determine which one is utilized for the initialization.
+acceleration with ``qacc_warmstart``. In contrast, MuJoCo generally compares ``qacc_smooth`` and ``qacc_warmstart`` to
+choose the lower-cost initialization, except on constrained :ref:`discrete<geIntegration>` Newton steps where MuJoCo
+also starts directly from ``qacc_warmstart`` (see :ref:`Warmstart<soWarmstart>`).
 
 Inertia matrix factorization
 ----------------------------

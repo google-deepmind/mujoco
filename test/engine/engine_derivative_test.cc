@@ -3387,7 +3387,7 @@ TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
   }
   EXPECT_GT(force, 0);
 
-  // stepping stays finite for both bending-only (efm0_L) and bending+stretching
+  // stepping stays finite for both bending-only and bending+stretching
   for (int step = 0; step < 10; step++) {
     mj_step(model.get(), data.get());
   }

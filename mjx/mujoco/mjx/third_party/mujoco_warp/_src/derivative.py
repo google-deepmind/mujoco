@@ -3915,62 +3915,6 @@ def _eff_add_efmK_qH_diag(
 
 
 @wp.kernel
-def _eff_zero_efm0_dofs(
-  # Model:
-  efm0_dofid: wp.array[int],
-  # Out:
-  vec_out: wp.array2d[float],
-):
-  worldid, k = wp.tid()
-  vec_out[worldid, efm0_dofid[k]] = 0.0
-
-
-@wp.kernel
-def _eff_prec_efm0_solve(
-  # Model:
-  nefm0dof: int,
-  efm0_dofid: wp.array[int],
-  efm0_L_rownnz: wp.array[int],
-  efm0_L_rowadr: wp.array[int],
-  efm0_L_colind: wp.array[int],
-  efm0_L: wp.array[float],
-  # In:
-  vec_in: wp.array2d[float],
-  # Out:
-  res_out: wp.array2d[float],
-):
-  worldid = wp.tid()
-  for r in range(nefm0dof):
-    dof_r = efm0_dofid[r]
-    res_out[worldid, dof_r] = vec_in[worldid, dof_r]
-
-  i = nefm0dof - 1
-  while i >= 0:
-    adr = efm0_L_rowadr[i]
-    nnz = efm0_L_rownnz[i]
-    diag_idx = adr + nnz - 1
-    dof_i = efm0_dofid[i]
-    val_i = res_out[worldid, dof_i] / efm0_L[diag_idx]
-    res_out[worldid, dof_i] = val_i
-    if val_i != 0.0:
-      for j in range(nnz - 1):
-        c = efm0_L_colind[adr + j]
-        res_out[worldid, efm0_dofid[c]] -= efm0_L[adr + j] * val_i
-    i -= 1
-
-  for i in range(nefm0dof):
-    adr = efm0_L_rowadr[i]
-    nnz = efm0_L_rownnz[i]
-    diag_idx = adr + nnz - 1
-    dof_i = efm0_dofid[i]
-    acc = res_out[worldid, dof_i]
-    for j in range(nnz - 1):
-      c = efm0_L_colind[adr + j]
-      acc -= efm0_L[adr + j] * res_out[worldid, efm0_dofid[c]]
-    res_out[worldid, dof_i] = acc / efm0_L[diag_idx]
-
-
-@wp.kernel
 def _eff_chol_fill(
   # Model:
   efm_L_M_src: wp.array[int],
@@ -6058,70 +6002,12 @@ def eff_prec(
   skip: Optional[wp.array] = None,
   chol_scratch: Optional[wp.array] = None,
 ):
-  """Preconditions residual using backbone qHLD, folded diagonal, efm0_L, efm_L, or 1D rod twist."""
+  """Preconditions residual using backbone qHLD, folded diagonal, efm_L, or 1D rod twist."""
   has_rod_twist = m.nflexrodedge > 0 and not (
     (m.opt.disableflags & DisableBit.SPRING) and (m.opt.disableflags & DisableBit.DAMPER)
   )
   has_tw_diag = tw_diag is not None
   tw_in = tw_diag if has_tw_diag else d.qH
-  if m.efm0_active:
-    if m.nefm0dof < m.nv:
-      wp.copy(res, vec)
-      wp.launch(
-        _eff_zero_efm0_dofs,
-        dim=(d.nworld, m.nefm0dof),
-        inputs=[m.efm0_dofid],
-        outputs=[res],
-      )
-      smooth.solve_LD(m, d, d.qHLD, d.qHDiagInv, res, res, x_scratch=x_scratch)
-      if has_rod_twist:
-        wp.launch(
-          _eff_twist_solve(has_tw_diag),
-          dim=(d.nworld, m.nflex),
-          inputs=[
-            m.opt.timestep,
-            m.opt.disableflags,
-            m.jnt_dofadr,
-            m.dof_treeid,
-            m.tree_dofnum,
-            m.flex_bendingadr,
-            m.flex_bending,
-            m.flex_damping,
-            m.flex_rigid,
-            m.M_rownnz,
-            m.M_rowadr,
-            m.flex_rod_has_twist,
-            m.flex_rod_edgeadr,
-            m.flex_rod_edgenum,
-            m.flex_rodedge_jnt,
-            d.qH,
-            vec,
-            tw_in,
-          ],
-          outputs=[d.flex_rodedge_tridiag, res],
-        )
-    wp.launch(
-      _eff_prec_efm0_solve,
-      dim=d.nworld,
-      inputs=[
-        m.nefm0dof,
-        m.efm0_dofid,
-        m.efm0_L_rownnz,
-        m.efm0_L_rowadr,
-        m.efm0_L_colind,
-        m.efm0_L,
-        vec,
-      ],
-      outputs=[res],
-    )
-    if m.opt.enableflags & EnableBit.SLEEP:
-      wp.launch(
-        zero_sleeping_dofs,
-        dim=(d.nworld, m.nv),
-        inputs=[m.dof_treeid, d.tree_awake],
-        outputs=[res],
-      )
-    return
 
   if m.efm_chol_active and not has_tw_diag:
     if chol_scratch is None:
@@ -6354,7 +6240,6 @@ def eff_solve(
     m.nefmK > 0
     or m.nflexrodhinge > 0
     or m.has_non_simple_flex
-    or m.efm0_active
     or passive.flex_passive_contact(m)
     or not m.flex_interp_assemblable
   )

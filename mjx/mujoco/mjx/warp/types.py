@@ -242,12 +242,6 @@ class ModelWarp(PyTreeNode):
   collision_sensor_adr: np.ndarray
   dof_length: np.ndarray
   dof_subtreenum: np.ndarray
-  efm0_L: np.ndarray
-  efm0_L_colind: np.ndarray
-  efm0_L_rowadr: np.ndarray
-  efm0_L_rownnz: np.ndarray
-  efm0_active: bool
-  efm0_dofid: np.ndarray
   efm_BT_adr: np.ndarray
   efm_BT_off: np.ndarray
   efm_BT_row: np.ndarray
@@ -412,6 +406,10 @@ class ModelWarp(PyTreeNode):
   max_flex_dim: int
   max_ten_J_rownnz: int
   max_wrap_chain: int
+  mesh_hullblk: np.ndarray
+  mesh_hulledge_id: np.ndarray
+  mesh_hulledge_vert: np.ndarray
+  mesh_hullvertadr: np.ndarray
   mesh_polyadr: np.ndarray
   mesh_polymap: np.ndarray
   mesh_polymapadr: np.ndarray
@@ -430,8 +428,6 @@ class ModelWarp(PyTreeNode):
   nbvh: int
   nbvhdynamic: int
   nbvhstatic: int
-  nefm0L: int
-  nefm0dof: int
   nefmBT: int
   nefmK: int
   nefmL: int
@@ -455,6 +451,8 @@ class ModelWarp(PyTreeNode):
   nmaxcondim: int
   nmaxpyramid: int
   nmeshdegmax: int
+  nmeshhullblk: int
+  nmeshhullvert: int
   noct: int
   nplugin: int
   npolygonmax: int
@@ -1115,12 +1113,6 @@ _NDIM = {
         'dof_solref': 3,
         'dof_subtreenum': 1,
         'dof_treeid': 1,
-        'efm0_L': 1,
-        'efm0_L_colind': 1,
-        'efm0_L_rowadr': 1,
-        'efm0_L_rownnz': 1,
-        'efm0_active': 0,
-        'efm0_dofid': 1,
         'efm_BT_adr': 1,
         'efm_BT_off': 1,
         'efm_BT_row': 1,
@@ -1377,6 +1369,10 @@ _NDIM = {
         'mesh_faceadr': 1,
         'mesh_graph': 1,
         'mesh_graphadr': 1,
+        'mesh_hullblk': 2,
+        'mesh_hulledge_id': 2,
+        'mesh_hulledge_vert': 2,
+        'mesh_hullvertadr': 1,
         'mesh_normal': 2,
         'mesh_normaladr': 1,
         'mesh_normalnum': 1,
@@ -1412,8 +1408,6 @@ _NDIM = {
         'nbvhdynamic': 0,
         'nbvhstatic': 0,
         'ncam': 0,
-        'nefm0L': 0,
-        'nefm0dof': 0,
         'nefmBT': 0,
         'nefmK': 0,
         'nefmL': 0,
@@ -1451,6 +1445,8 @@ _NDIM = {
         'nmeshdegmax': 0,
         'nmeshface': 0,
         'nmeshgraph': 0,
+        'nmeshhullblk': 0,
+        'nmeshhullvert': 0,
         'nmeshnormal': 0,
         'nmeshpoly': 0,
         'nmeshpolymap': 0,
@@ -2018,12 +2014,6 @@ _BATCH_DIM = {
         'dof_solref': True,
         'dof_subtreenum': False,
         'dof_treeid': False,
-        'efm0_L': False,
-        'efm0_L_colind': False,
-        'efm0_L_rowadr': False,
-        'efm0_L_rownnz': False,
-        'efm0_active': False,
-        'efm0_dofid': False,
         'efm_BT_adr': False,
         'efm_BT_off': False,
         'efm_BT_row': False,
@@ -2280,6 +2270,10 @@ _BATCH_DIM = {
         'mesh_faceadr': False,
         'mesh_graph': False,
         'mesh_graphadr': False,
+        'mesh_hullblk': False,
+        'mesh_hulledge_id': False,
+        'mesh_hulledge_vert': False,
+        'mesh_hullvertadr': False,
         'mesh_normal': False,
         'mesh_normaladr': False,
         'mesh_normalnum': False,
@@ -2315,8 +2309,6 @@ _BATCH_DIM = {
         'nbvhdynamic': False,
         'nbvhstatic': False,
         'ncam': False,
-        'nefm0L': False,
-        'nefm0dof': False,
         'nefmBT': False,
         'nefmK': False,
         'nefmL': False,
@@ -2354,6 +2346,8 @@ _BATCH_DIM = {
         'nmeshdegmax': False,
         'nmeshface': False,
         'nmeshgraph': False,
+        'nmeshhullblk': False,
+        'nmeshhullvert': False,
         'nmeshnormal': False,
         'nmeshpoly': False,
         'nmeshpolymap': False,

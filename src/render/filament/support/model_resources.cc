@@ -14,7 +14,6 @@
 
 #include "render/filament/support/model_resources.h"
 
-#include <algorithm>
 #include <cfloat>
 #include <cstddef>
 #include <cstdint>
@@ -48,7 +47,7 @@ enum class MeshType {
 };
 
 struct MeshBuilder {
-  MeshBuilder(int nvertices) : nvertices(nvertices) {
+  void Reserve(int nvertices) {
     positions.reserve(nvertices);
     orientations.reserve(nvertices);
     uvs.reserve(nvertices);
@@ -63,7 +62,8 @@ struct MeshBuilder {
     bounds_max = max(bounds_max, position);
   }
 
-  int nvertices = 0;
+  int NumVertices() const { return static_cast<int>(positions.size()); }
+
   float3 bounds_min = {FLT_MAX, FLT_MAX, FLT_MAX};
   float3 bounds_max = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
   std::vector<float3> positions;
@@ -89,10 +89,7 @@ static void FillConvexHullBuffer(MeshBuilder& builder, const mjModel* model,
                                  int meshid) {
   const int numvert = model->mesh_graph[model->mesh_graphadr[meshid]];
   const int numface = model->mesh_graph[model->mesh_graphadr[meshid] + 1];
-  if (builder.nvertices != numface * 3) {
-    mju_error("Invalid vertex count (%d vs %d).", builder.nvertices, numface * 3);
-    return;
-  }
+  builder.Reserve(3 * numface);
 
   const int dataadr = model->mesh_graphadr[meshid] + 2;
   const int vertadr = model->mesh_vertadr[meshid];
@@ -118,10 +115,7 @@ static void FillConvexHullBuffer(MeshBuilder& builder, const mjModel* model,
 static void FillMeshBuffer(MeshBuilder& builder, const mjModel* model, int meshid) {
   const int faceadr = model->mesh_faceadr[meshid];
   const int facenum = model->mesh_facenum[meshid];
-  if (builder.nvertices != facenum * 3) {
-    mju_error("Invalid vertex count (%d vs %d).", builder.nvertices, facenum * 3);
-    return;
-  }
+  builder.Reserve(3 * facenum);
 
   const int vertadr = model->mesh_vertadr[meshid];
   const float* vertices = model->mesh_vert + (3 * vertadr);
@@ -194,12 +188,10 @@ static void FillHeightFieldBuffer(MeshBuilder& builder, const mjModel* model,
     return float3{x, y, z};
   };
 
-  // For each quad defined by 4 points in the height field, we will create 4
-  // triangles by introducing a vertex in the middle of the quad.
+  // Split each grid cell into 2 triangles along the (a, c) diagonal to match
+  // the height field collision geometry.
   //     a---b
-  //     |\ /|
-  //     | m |
-  //     |/ \|
+  //     | \ |
   //     d---c
   for (int row = 0; row < nrow - 1; ++row) {
     for (int col = 0; col < ncol - 1; ++col) {
@@ -207,39 +199,8 @@ static void FillHeightFieldBuffer(MeshBuilder& builder, const mjModel* model,
       const float3 b = get_pos(row, col + 1);
       const float3 c = get_pos(row + 1, col + 1);
       const float3 d = get_pos(row + 1, col);
-
-      const float mid_x = (a.x + b.x) * 0.5f;
-      const float mid_y = (a.y + d.y) * 0.5f;
-
-      // To determine the height of the middle vertex, we look at the heights
-      // of the opposing corners (i.e. {a, c} and {b, d}). Our goal is to avoid
-      // creating any odd bumps or valleys in the height field if possible.
-      //
-      // If one of the two opposing corners are of the same height, then we
-      // set the middle vertex such that we're effectively rendering two
-      // triangles, preventing an odd bump. Otherwise, we use the higher
-      // midpoint between two opposing corners to prevent valleys.
-      //     0---0      0---0      6---4
-      //     |\  |      |  /|      |\ /|
-      //     | 0 |      | 0 |      | 7 |
-      //     |  \|      |/  |      |/ \|
-      //     2---0      0---2      0---8
-      float mid_z = 0;
-      if (a.z == c.z && b.z != d.z) {
-        mid_z = a.z;
-      } else if (a.z != c.z && b.z == d.z) {
-        mid_z = b.z;
-      } else {
-        const float mid_z_ac = (a.z + c.z) * 0.5f;
-        const float mid_z_bd = (b.z + d.z) * 0.5f;
-        mid_z = std::max(mid_z_ac, mid_z_bd);
-      }
-
-      const float3 mid = {mid_x, mid_y, mid_z};
-      append_tri(a, b, mid);
-      append_tri(b, c, mid);
-      append_tri(c, d, mid);
-      append_tri(d, a, mid);
+      append_tri(d, a, c);
+      append_tri(a, b, c);
     }
   }
   // Build the left edge.
@@ -290,27 +251,6 @@ static void FillHeightFieldBuffer(MeshBuilder& builder, const mjModel* model,
   }
 }
 
-static int CalculateHeightFieldVertexCount(const mjModel* model, int hfieldid) {
-  const int nrow = model->hfield_nrow[hfieldid];
-  const int ncol = model->hfield_ncol[hfieldid];
-
-  // For details, see the logic in FillHeightFieldBuffer for how many vertices
-  // we need. But, in general...
-
-  // We use 4 triangles (i.e. 12 vertices) per quad.
-  const int surface_count = 12 * (nrow - 1) * (ncol - 1);
-  // We use 1 quad (i.e. 6 vertices) per edge element. We double this because
-  // we have two edges per dimension (e.g. left/right and front/back).
-  const int edge_count = (12 * (nrow - 1)) + (12 * (ncol - 1));
-  // We use 1 quad (i.e. 6 vertices) per base element. We use the visualization
-  // quality as the size rather than the height field dimensions.
-  const int base_count =
-      6 * model->vis.quality.numquads * model->vis.quality.numquads;
-
-  const int total_count = surface_count + edge_count + base_count;
-  return total_count;
-}
-
 static bool IsValidIndex(const mjModel* model, int id, MeshType mesh_type) {
   switch (mesh_type) {
     case MeshType::kNormal:
@@ -322,17 +262,6 @@ static bool IsValidIndex(const mjModel* model, int id, MeshType mesh_type) {
   }
 }
 
-static int GetNumVertices(const mjModel* model, int id, MeshType mesh_type) {
-  switch (mesh_type) {
-    case MeshType::kNormal:
-      return 3 * model->mesh_facenum[id];
-    case MeshType::kConvexHull:
-      return 3 * model->mesh_graph[model->mesh_graphadr[id] + 1];
-    case MeshType::kHeightField:
-      return CalculateHeightFieldVertexCount(model, id);
-  }
-}
-
 static UniquePtr<mjrfMesh> BuildMesh(mjrfContext* ctx, const mjModel* model,
                                      int id, MeshType mesh_type) {
   if (!IsValidIndex(model, id, mesh_type)) {
@@ -340,7 +269,20 @@ static UniquePtr<mjrfMesh> BuildMesh(mjrfContext* ctx, const mjModel* model,
     return {nullptr, nullptr};
   }
 
-  const int num_vertices = GetNumVertices(model, id, mesh_type);
+  // Fill the vertex buffer first so the mesh is sized by what was appended.
+  MeshBuilder* builder = new MeshBuilder();
+  switch (mesh_type) {
+    case MeshType::kNormal:
+      FillMeshBuffer(*builder, model, id);
+      break;
+    case MeshType::kConvexHull:
+      FillConvexHullBuffer(*builder, model, id);
+      break;
+    case MeshType::kHeightField:
+      FillHeightFieldBuffer(*builder, model, id);
+      break;
+  }
+  const int num_vertices = builder->NumVertices();
 
   mjrfMeshConfig config;
   mjrf_defaultMeshConfig(&config);
@@ -360,20 +302,8 @@ static UniquePtr<mjrfMesh> BuildMesh(mjrfContext* ctx, const mjModel* model,
 
   auto mesh = CreateMesh(ctx, config);
   if (!mesh) {
+    delete builder;
     return mesh;
-  }
-
-  MeshBuilder* builder = new MeshBuilder(num_vertices);
-  switch (mesh_type) {
-    case MeshType::kNormal:
-      FillMeshBuffer(*builder, model, id);
-      break;
-    case MeshType::kConvexHull:
-      FillConvexHullBuffer(*builder, model, id);
-      break;
-    case MeshType::kHeightField:
-      FillHeightFieldBuffer(*builder, model, id);
-      break;
   }
 
   mjrfMeshData data;

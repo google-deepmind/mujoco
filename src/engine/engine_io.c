@@ -3077,7 +3077,6 @@ const char* mj_validateReferences(const mjModel* m) {
   VALIDATE_SPARSE(B,          m->nbody,       m->nv,       m->nB,     1);
   VALIDATE_SPARSE(ten_J,      m->ntendon,     m->nv,       m->nJten,  0);
   VALIDATE_SPARSE(flexedge_J, m->nflexedge,   m->nv,       m->nJfe,   1);
-  VALIDATE_SPARSE(efm0_L,     m->nefm0dof,    m->nefm0dof, m->nefm0L, 1);
   #undef VALIDATE_SPARSE
 
   // special logic that doesn't fit in the macro:
@@ -3212,11 +3211,6 @@ const char* mj_validateReferences(const mjModel* m) {
   for (int i=0; i < m->nD; i++) {
     if (m->mapM2D[i] < -1 || m->mapM2D[i] >= m->nC) {
       return "Invalid model: mapM2D out of bounds.";
-    }
-  }
-  for (int i=0; i < m->nefm0dof; i++) {
-    if (m->efm0_dofid[i] < 0 || m->efm0_dofid[i] >= m->nv) {
-      return "Invalid model: efm0_dofid out of bounds.";
     }
   }
   for (int i=0; i < m->nefmCvert; i++) {

@@ -1089,16 +1089,6 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='number of bending parameters in all flexes',
              ),
              StructFieldDecl(
-                 name='nefm0dof',
-                 type=ValueType(name='mjtSize'),
-                 doc='number of dofs covered by the constant metric factor',
-             ),
-             StructFieldDecl(
-                 name='nefm0L',
-                 type=ValueType(name='mjtSize'),
-                 doc='number of non-zeros in the constant metric factor',
-             ),
-             StructFieldDecl(
                  name='nefmCvert',
                  type=ValueType(name='mjtSize'),
                  doc='number of sparse metric factor ordering slots',
@@ -3204,46 +3194,6 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='bending stiffness',
                  array_extent=('nflexbending',),
-             ),
-             StructFieldDecl(
-                 name='efm0_dofid',
-                 type=PointerType(
-                     inner_type=ValueType(name='int'),
-                 ),
-                 doc='constant metric factor row->dof address',
-                 array_extent=('nefm0dof',),
-             ),
-             StructFieldDecl(
-                 name='efm0_L_rownnz',
-                 type=PointerType(
-                     inner_type=ValueType(name='int'),
-                 ),
-                 doc='constant metric factor row nonzeros',
-                 array_extent=('nefm0dof',),
-             ),
-             StructFieldDecl(
-                 name='efm0_L_rowadr',
-                 type=PointerType(
-                     inner_type=ValueType(name='int'),
-                 ),
-                 doc='constant metric factor row addresses',
-                 array_extent=('nefm0dof',),
-             ),
-             StructFieldDecl(
-                 name='efm0_L_colind',
-                 type=PointerType(
-                     inner_type=ValueType(name='int'),
-                 ),
-                 doc='constant metric factor column indices',
-                 array_extent=('nefm0L',),
-             ),
-             StructFieldDecl(
-                 name='efm0_L',
-                 type=PointerType(
-                     inner_type=ValueType(name='mjtNum'),
-                 ),
-                 doc='factor of M + (dt^2+dt*d)*K_bend',
-                 array_extent=('nefm0L',),
              ),
              StructFieldDecl(
                  name='efmC_perm',

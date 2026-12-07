@@ -145,6 +145,13 @@ void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
 // the sparse factor, which leaves no room for the per-island lists, and sleep is off
 int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver);
 
+// return 1 when forward dynamics can skip qacc_smooth and efc_b under constrained discrete Newton
+// (warmstart enabled, no IPC, no dual NoSlip, every awake DOF in a constrained island)
+int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d);
+
+// pre-fill aggregated contact CSR single-threaded before parallel island solves read it
+void mj_effEnsureConK(mjData* d);
+
 
 #ifdef __cplusplus
 }

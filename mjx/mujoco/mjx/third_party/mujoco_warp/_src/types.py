@@ -1298,8 +1298,6 @@ class Model:
     nflexelemdata: number of element vertex ids in all flexes
     nflexstiffness: number of stiffness parameters in all flexes
     nflexbending: number of bending parameters in all flexes
-    nefm0dof: number of zero-mass flex DOFs
-    nefm0L: number of non-zeros in zero-mass flex Cholesky factor
     nflexelemedge: number of element edge ids in all flexes
     nflexshelldata: number of shell fragment vertex ids in all flexes
     nflexcell: number of finite cells in all interpolated flexes
@@ -1309,6 +1307,8 @@ class Model:
     nmeshnormal: number of normals in all meshes
     nmeshface: number of faces for all meshes
     nmeshgraph: number of ints in mesh auxiliary data
+    nmeshhullvert: number of hull vertices in all meshes
+    nmeshhullblk: number of 4-wide hull edge blocks in all meshes
     nmeshpoly: number of polygons in all meshes
     nmeshpolyvert: number of vertices in all polygons
     nmeshpolymap: number of polygons in vertex map
@@ -1512,11 +1512,6 @@ class Model:
     flex_size: vertex bounding box half sizes in qpos0       (nflex, 3)
     flex_stiffness: finite element stiffness matrix          (nflexstiffness,)
     flex_bending: bending stiffness                          (nflexbending,)
-    efm0_dofid: zero-mass flex DOF indices                   (nefm0dof,)
-    efm0_L_rownnz: row non-zeros in zero-mass flex factor    (nefm0dof,)
-    efm0_L_rowadr: row addresses in zero-mass flex factor    (nefm0dof,)
-    efm0_L_colind: column indices in zero-mass flex factor   (nefm0L,)
-    efm0_L: zero-mass flex Cholesky factor                   (nefm0L,)
     flex_damping: Rayleigh's damping coefficient             (nflex,)
     flex_yield: plastic yield strain (stretch, bend; 0: elastic) (nflex, 2)
     flex_edgestiffness: edge stiffness                       (nflex,)
@@ -1537,10 +1532,14 @@ class Model:
     mesh_normaladr: first normal address                     (nmesh,)
     mesh_normalnum: number of normals                        (nmesh,)
     mesh_graphadr: graph data address; -1: no graph          (nmesh,)
+    mesh_hullvertadr: hull vertex address; -1: no blocks     (nmesh,)
     mesh_vert: vertex positions for all meshes               (nmeshvert, 3)
     mesh_normal: normals for all meshes                      (nmeshnormal, 3)
     mesh_face: face indices for all meshes                   (nface, 3)
     mesh_graph: convex graph data                            (nmeshgraph,)
+    mesh_hullblk: hull vertex block [start, end)             (nmeshhullvert, 2)
+    mesh_hulledge_vert: 4-wide neighbor coords (x4,y4,z4)    (nmeshhullblk, 12)
+    mesh_hulledge_id: 4-wide neighbor local ids              (nmeshhullblk, 4)
     mesh_pos: translation applied to asset vertices          (nmesh, 3)
     mesh_quat: rotation applied to asset vertices            (nmesh, 4)
     mesh_polynum: number of polygons per mesh                (nmesh,)
@@ -1730,7 +1729,6 @@ class Model:
     has_efm_actuator: whether any actuator contributes effective metric coupling
     has_actuator_wrap: whether any wrap-eligible rotational actuator is present
     has_actuator_dcmotor: whether any DC motor actuator is present
-    efm0_active: whether zero-mass flex Cholesky preconditioner is active
     efm_chol_active: whether 1D rod effective Cholesky preconditioner is active
     efm_all_covered_or_twist: whether all DOFs are covered by efm_L or 1D rod twist
     efm_prec_exact: whether eff_prec is exact for the effective metric
@@ -1919,8 +1917,6 @@ class Model:
   nflexstiffness: int
   nflexbending: int
 
-  nefm0dof: int
-  nefm0L: int
   nflexelemedge: int
   nflexshelldata: int
   nflexcell: int
@@ -1930,6 +1926,8 @@ class Model:
   nmeshnormal: int
   nmeshface: int
   nmeshgraph: int
+  nmeshhullvert: int
+  nmeshhullblk: int
   nmeshpoly: int
   nmeshpolyvert: int
   nmeshpolymap: int
@@ -2133,11 +2131,6 @@ class Model:
   flex_size: array("nflex", wp.vec3)
   flex_stiffness: array("nflexstiffness", float)
   flex_bending: array("nflexbending", float)
-  efm0_dofid: array("nefm0dof", int)
-  efm0_L_rownnz: array("nefm0dof", int)
-  efm0_L_rowadr: array("nefm0dof", int)
-  efm0_L_colind: array("nefm0L", int)
-  efm0_L: array("nefm0L", float)
   flex_damping: array("nflex", float)
   flex_yield: array("nflex", wp.vec2)
   flex_edgestiffness: array("nflex", float)
@@ -2158,10 +2151,14 @@ class Model:
   mesh_normaladr: array("nmesh", int)
   mesh_normalnum: array("nmesh", int)
   mesh_graphadr: array("nmesh", int)
+  mesh_hullvertadr: array("nmesh", int)
   mesh_vert: array("nmeshvert", wp.vec3)
   mesh_normal: array("nmeshnormal", wp.vec3)
   mesh_face: array("nmeshface", wp.vec3i)
   mesh_graph: array("nmeshgraph", int)
+  mesh_hullblk: array("nmeshhullvert", wp.vec2i)
+  mesh_hulledge_vert: array("nmeshhullblk", vec12)
+  mesh_hulledge_id: array("nmeshhullblk", wp.vec4i)
   mesh_pos: array("nmesh", wp.vec3)
   mesh_quat: array("nmesh", wp.quat)
   mesh_polynum: array("nmesh", int)
@@ -2348,7 +2345,6 @@ class Model:
   has_efm_actuator: bool
   has_actuator_wrap: bool
   has_actuator_dcmotor: bool
-  efm0_active: bool
   efm_chol_active: bool
   efm_all_covered_or_twist: bool
   efm_prec_exact: bool

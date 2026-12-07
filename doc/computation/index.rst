@@ -738,9 +738,12 @@ Discrete-time (``discrete``)
    actuator and flex terms are applied matrix-free inside the iterative solvers. This split determines solver behavior
    for both the unconstrained smooth solve (``qacc_smooth``) and the constraint solve: ``CG`` stays iterative and
    matrix-free (requiring only products with :math:`\widehat{M}` and a cheap preconditioner, such as block-SGS on 3D
-   flexes), whereas ``Newton`` solves ``qacc_smooth`` directly by Cholesky (using a 3x3-block sparse factor on covered
-   1D/2D flexes and general sparse or dense Cholesky otherwise) and merges the metric directly into its Hessian. The
-   dual ``PGS`` and :ref:`noslip<option-noslip_iterations>` solvers require an explicit factorization.
+   flexes), whereas ``Newton`` merges the metric directly into its Hessian and solves ``qacc_smooth`` directly by
+   Cholesky (using a 3x3-block sparse factor on covered 1D/2D flexes and general sparse or dense Cholesky otherwise)
+   whenever an unconstrained acceleration is needed. On constrained ``discrete`` Newton steps, :ref:`mj_forward` and
+   :ref:`mj_step` skip computing ``qacc_smooth`` and ``efc_b`` (setting both to zero) and start Newton directly from
+   ``qacc_warmstart``; see :ref:`Warmstart<soWarmstart>` for the exact conditions and on-demand computation. The dual
+   ``PGS`` and :ref:`noslip<option-noslip_iterations>` solvers require an explicit factorization.
 
    Under ``PGS``, tendon and actuator terms are therefore excluded from the metric and their forces integrate
    explicitly, like the sparsity-pattern restriction of ``implicit`` above. Noslip post-processing under a primal solver
@@ -1610,12 +1613,25 @@ representations of the constraint Jacobian and related matrices.
    The primal loop is not implemented in MJX, and in MuJoCo Warp it is slower than the dual pass on very small models,
    with the CG solver, and with Newton and elliptic cones at large batch sizes.
 
+.. _soWarmstart:
+
 **Warmstart**
    Before solving, the solver warmstarts the constraint forces from the previous time step. It evaluates the cost of
    the warmstarted forces and compares it against the cost of zero forces (i.e., the unconstrained solution
    ``qacc_smooth``). The lower-cost initialization is used. This dual warmstart strategy is robust: it quickly
    bootstraps the solver when constraints persist across time steps, but avoids carrying over stale forces from
    constraints that have disappeared.
+
+   Under the :ref:`discrete<geIntegration>` integrator with the ``Newton`` solver, :ref:`mj_forward` and :ref:`mj_step`
+   do not compute ``qacc_smooth`` or ``efc_b`` (setting both to zero) and start Newton directly from ``qacc_warmstart``
+   when all of the following hold: the effective metric is active, :ref:`warmstart<option-flag-warmstart>` is enabled,
+   :ref:`IPC<option-flag-ipc>` is off, :ref:`NoSlip<soNoSlip>` is off or in primal mode
+   (:ref:`primalnoslip<option-flag-primalnoslip>`), :ref:`iterations<option-iterations>` is positive, ``nefc > 0``, and
+   either :ref:`islands<option-flag-island>` are discovered with every awake DOF in a constrained island or monolithic
+   Newton runs (e.g., with :ref:`islands<option-flag-island>` disabled) with all DOFs awake (including when
+   :ref:`sleep<option-flag-sleep>` is off). To obtain ``qacc_smooth`` on such steps, call :ref:`mj_fwdAcceleration`
+   after :ref:`mj_forward`; ``efc_b`` can then be computed as :math:`J \cdot \mathtt{qacc\_smooth} - \mathtt{efc\_aref}`
+   (e.g., via :ref:`mj_mulJacVec`).
 
    Because every zone of the piecewise-quadratic cost has curvature of at least :math:`M`, the cost is strongly convex
    in the :math:`M`-norm, which bounds the suboptimality of any point by the duality gap at its constraint forces:

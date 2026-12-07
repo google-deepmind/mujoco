@@ -32,7 +32,6 @@
 #include <mutex>
 #include <new>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -60,7 +59,6 @@
 #include "engine/engine_setconst.h"
 #include "engine/engine_support.h"
 #include "engine/engine_util_errmem.h"
-#include "engine/engine_util_solve.h"
 #include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_objects.h"
@@ -1396,8 +1394,6 @@ void mjCModel::Clear() {
   nflexelemdata  = 0;
   nflexstiffness = 0;
   nflexbending   = 0;
-  nefm0dof       = 0;
-  nefm0L         = 0;
   nefmCvert      = 0;
   nflexelemedge  = 0;
   nflexshelldata = 0;
@@ -2384,94 +2380,6 @@ void mjCModel::SetSizes() {
       }
       for (mjCBody* b : bodies_in_jac) { nJfe += b->dofnum; }
     }
-  }
-
-  // bending factor sizes: symbolic reverse-Cholesky count on the (M + K_bend) pattern.
-  // Each flap couples full 3x3 blocks: its vertex bodies can have different orientations.
-  // The count must match the symbolic factorization performed in mj_setConst (asserted there).
-  std::vector<int> body_slot(bodies_.size(), -1);
-  for (int i = 0; i < nflex; i++) {
-    if (flexes_[i]->interpolated || flexes_[i]->rigid || !flexes_[i]->IsSimple()) { continue; }
-    if (flexes_[i]->dim == 2 && !flexes_[i]->bending.empty()) {
-      const mjCFlex* fl = flexes_[i];
-      for (int v = 0; v < fl->nvert; v++) {
-        int wid = bodies_[fl->vertbodyid[v]]->weldid;
-        if (bodies_[wid]->dofnum == 3) { body_slot[wid] = 1; }
-      }
-    }
-  }
-  int nfree = 0;
-  for (int b = 0; b < (int)bodies_.size(); b++) {
-    if (body_slot[b] > 0) { body_slot[b] = nfree++; }
-  }
-  if (nfree) {
-    // vertex adjacency from 4-vertex flap stencils across all qualifying flexes
-    std::vector<std::set<int>> adj(nfree);
-    for (int i = 0; i < nflex; i++) {
-      if (flexes_[i]->interpolated || flexes_[i]->rigid || !flexes_[i]->IsSimple()) { continue; }
-      if (flexes_[i]->dim == 2 && !flexes_[i]->bending.empty()) {
-        const mjCFlex*   fl = flexes_[i];
-        std::vector<int> slot(fl->nvert, -1);
-        for (int v = 0; v < fl->nvert; v++) {
-          slot[v] = body_slot[bodies_[fl->vertbodyid[v]]->weldid];
-        }
-        for (const auto& flap : fl->flaps) {
-          if (flap.vertices[3] < 0) { continue; }
-          for (int a = 0; a < 4; a++) {
-            int sa = slot[flap.vertices[a]];
-            if (sa < 0) continue;
-            for (int b = 0; b < 4; b++) {
-              int sb = slot[flap.vertices[b]];
-              if (sb >= 0 && sb != sa) { adj[sa].insert(sb); }
-            }
-          }
-        }
-      }
-    }
-
-    // Expand each off-diagonal vertex block to all coordinate pairs. Diagonal blocks are
-    // diagonal (R_b^T * R_b = I); any off-coordinate factor fill is counted symbolically.
-    int                           n = 3 * nfree;
-    std::vector<std::vector<int>> upper(n);
-    for (int s = 0; s < nfree; s++) {
-      for (int t : adj[s]) {
-        if (t > s) {
-          for (int k = 0; k < 3; k++) {
-            for (int l = 0; l < 3; l++) { upper[3 * s + k].push_back(3 * t + l); }
-          }
-        }
-      }
-    }
-    for (auto& row : upper) { std::sort(row.begin(), row.end()); }
-
-    // flatten the pattern to CSR and count fill with the engine's symbolic factorization
-    // (d == NULL: no mjData exists yet, scratch is heap-allocated)
-    std::vector<int> u_rownnz(n), u_rowadr(n), u_colind;
-    int              u_nnz = 0;
-    for (int r = 0; r < n; r++) { u_nnz += (int)upper[r].size(); }
-    u_colind.reserve(u_nnz);
-    for (int r = 0; r < n; r++) {
-      u_rownnz[r] = (int)upper[r].size();
-      u_rowadr[r] = (int)u_colind.size();
-      u_colind.insert(u_colind.end(), upper[r].begin(), upper[r].end());
-    }
-    std::vector<int> L_rownnz(n), L_rowadr(n), LT_rownnz(n), LT_rowadr(n);
-    mjtSize          nnz = mju_cholFactorSymbolic(NULL,
-                                                  L_rownnz.data(),
-                                                  L_rowadr.data(),
-                                                  NULL,
-                                                  LT_rownnz.data(),
-                                                  LT_rowadr.data(),
-                                                  NULL,
-                                                  NULL,
-                                                  u_rownnz.data(),
-                                                  u_rowadr.data(),
-                                                  u_colind.data(),
-                                                  n,
-                                                  NULL);
-
-    nefm0dof = n;
-    nefm0L   = nnz;
   }
 
   // sparse metric factor ordering slots, filled by mj_setConst

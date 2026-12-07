@@ -3740,6 +3740,9 @@ def fwd_actuation(m: Model, d: Data):
       ],
       outputs=[d.qfrc_actuator],
     )
+
+  # actuator-level gravity compensation and limits, applies without actuators
+  if not (m.opt.disableflags & DisableBit.ACTUATION):
     gravity_enabled = not (m.opt.disableflags & DisableBit.GRAVITY)
     wp.launch(
       _qfrc_actuator_gravcomp_limits,
@@ -3755,6 +3758,7 @@ def fwd_actuation(m: Model, d: Data):
       ],
       outputs=[d.qfrc_actuator],
     )
+
   if m.opt.integrator == IntegratorType.DISCRETE:
     derivative.eff_actuation(m, d)
     constraint.regularize_constraint(m, d)

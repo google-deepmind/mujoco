@@ -179,6 +179,45 @@ def _dense_J_to_sparse(
       adr += cols.size
 
 
+def _mesh_hull_blocks(mjm: mujoco.MjModel) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+  """Packs 4-wide SoA hull edge blocks from mesh_graph, as the MuJoCo compiler does.
+
+  Each hull vertex owns a [start, end) range of blocks holding up to 4 neighbors, stored as
+  (x0..3, y0..3, z0..3) with tail lanes padded by the owner vertex.
+  """
+  hullvertadr = np.full(mjm.nmesh, -1, dtype=np.int32)
+  hullblk, edge_vert, edge_id = [], [], []
+  for i in range(mjm.nmesh):
+    graphadr = mjm.mesh_graphadr[i]
+    if graphadr < 0 or mjm.mesh_vertnum[i] < 10:  # mjMESH_HILLCLIMB_MIN
+      continue
+    graph = mjm.mesh_graph[graphadr:]
+    numvert = graph[0]
+    vert_edgeadr = graph[2 : 2 + numvert]
+    vert_globalid = graph[2 + numvert : 2 + 2 * numvert]
+    edge_localid = graph[2 + 2 * numvert :]
+    vert = mjm.mesh_vert[mjm.mesh_vertadr[i] :]
+    hullvertadr[i] = len(hullblk)
+    for v in range(numvert):
+      e0 = vert_edgeadr[v]
+      deg = 0
+      while edge_localid[e0 + deg] >= 0:
+        deg += 1
+      nblk = (deg + 3) // 4
+      ids = np.full(4 * nblk, v, dtype=np.int32)
+      ids[:deg] = edge_localid[e0 : e0 + deg]
+      ids = ids.reshape(nblk, 4)
+      hullblk.append((len(edge_id), len(edge_id) + nblk))
+      edge_id.extend(ids)
+      edge_vert.extend(vert[vert_globalid[ids]].transpose(0, 2, 1).reshape(nblk, 12))
+  return (
+    hullvertadr,
+    np.array(hullblk, dtype=np.int32).reshape(-1, 2),
+    np.array(edge_vert, dtype=np.float32).reshape(-1, 12),
+    np.array(edge_id, dtype=np.int32).reshape(-1, 4),
+  )
+
+
 def _flex_has_stiffness(mjm: mujoco.MjModel, f: int) -> bool:
   """Whether flex f has a nonzero stretch stiffness record, see mj_flexHasStiffness."""
   adr = int(mjm.flex_stiffnessadr[f])
@@ -899,6 +938,11 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     m.flex_celladr = np.array([sum(ncell[:f]) if ncell[f] else -1 for f in range(mjm.nflex)], dtype=np.int32)
     m.flex_cellempty = np.zeros(m.nflexcell, dtype=bool)
   # TODO(team): remove once mujoco >= 4.1.1 is required.
+  if m.mesh_hullvertadr is None:
+    m.mesh_hullvertadr, m.mesh_hullblk, m.mesh_hulledge_vert, m.mesh_hulledge_id = _mesh_hull_blocks(mjm)
+    m.nmeshhullvert = len(m.mesh_hullblk)
+    m.nmeshhullblk = len(m.mesh_hulledge_id)
+  # TODO(team): remove once mujoco >= 4.1.1 is required.
   if not util_pkg.check_version("mujoco>=4.1.1.dev0"):
     m.flexvert_weight0 = np.zeros(mjm.nflexvert, dtype=np.float32)
     m.flexelem_weight0 = np.zeros(mjm.nflexelem, dtype=np.float32)
@@ -1049,37 +1093,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.efm_K_rownnz = efm_d.efm_K_rownnz if efm_d else np.zeros(mjm.nv, dtype=np.int32)
   m.efm_K_rowadr = efm_d.efm_K_rowadr if efm_d else np.zeros(mjm.nv, dtype=np.int32)
   m.efm_K_colind = efm_d.efm_K_colind if (efm_d and efm_d.efm_K_colind is not None) else np.zeros(0, dtype=np.int32)
-  has_stretch_or_interp = any(
-    not mjm.flex_rigid[f]
-    and mjm.flex_edgeequality[f] != 3
-    and (
-      _flex_has_stiffness(mjm, f)
-      if mjm.flex_interp[f] != 0
-      else (
-        mjm.flex_stiffnessadr[f] >= 0
-        and np.any(
-          mjm.flex_stiffness[
-            mjm.flex_stiffnessadr[f] : mjm.flex_stiffnessadr[f]
-            + (types.FLEX_STIFFNESS_3D if mjm.flex_dim[f] == 3 else 21) * mjm.flex_elemnum[f]
-          ]
-          != 0
-        )
-      )
-    )
-    for f in range(mjm.nflex)
-  )
-  m.efm0_active = bool(
-    mjm.nefm0dof > 0
-    and not has_stretch_or_interp
-    and not m.has_flex_passive
-    and not m.has_non_simple_flex
-    and not m.efm_general_csr
-  )
-  m.nefmdof = int(efm_d.nefmdof) if (efm_d and not m.efm0_active) else 0
-  m.efm_dofid = (
-    efm_d.efm_dofid if (efm_d and not m.efm0_active and efm_d.efm_dofid is not None) else np.zeros(0, dtype=np.int32)
-  )
-  chol_info = _get_efm_chol_info(mjm, efm_d if not m.efm0_active else None)
+  m.nefmdof = int(efm_d.nefmdof) if efm_d else 0
+  m.efm_dofid = efm_d.efm_dofid if (efm_d and efm_d.efm_dofid is not None) else np.zeros(0, dtype=np.int32)
+  chol_info = _get_efm_chol_info(mjm, efm_d)
   m.efm_chol_active = bool(chol_info["active"])
   m.nefmL = int(chol_info["nefmL"])
   m.nefmBT = int(chol_info["nefmBT"])

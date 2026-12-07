@@ -192,8 +192,6 @@
     X( nflexelemdata )        \
     X( nflexstiffness )       \
     X( nflexbending )         \
-    X( nefm0dof )             \
-    X( nefm0L )               \
     X( nefmCvert )            \
     X( nflexelemedge )        \
     X( nflexshelldata )       \
@@ -539,11 +537,6 @@
     X   ( mjtNum,  flex_size,             nflex,         3                    ) \
     X   ( mjtNum,  flex_stiffness,        nflexstiffness, 1                   ) \
     X   ( mjtNum,  flex_bending,          nflexbending,  1                    ) \
-    X   ( int,     efm0_dofid,            nefm0dof,      1                    ) \
-    X   ( int,     efm0_L_rownnz,         nefm0dof,      1                    ) \
-    X   ( int,     efm0_L_rowadr,         nefm0dof,      1                    ) \
-    X   ( int,     efm0_L_colind,         nefm0L,        1                    ) \
-    X   ( mjtNum,  efm0_L,                nefm0L,        1                    ) \
     X   ( int,     efmC_perm,             nefmCvert,     1                    ) \
     X   ( mjtNum,  flex_damping,          nflex,         1                    ) \
     X   ( mjtNum,  flex_yield,            nflex,         2                    ) \
@@ -1013,11 +1006,6 @@
     X( flex_radius,          0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_stiffness,       mjSC_IN,    0,          0,          mjSC_IN    ) \
     X( flex_bending,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
-    X( efm0_dofid,           0,          0,          0,          mjSC_OUT   ) \
-    X( efm0_L_rownnz,        0,          0,          0,          mjSC_OUT   ) \
-    X( efm0_L_rowadr,        0,          0,          0,          mjSC_OUT   ) \
-    X( efm0_L_colind,        0,          0,          0,          mjSC_OUT   ) \
-    X( efm0_L,               0,          0,          0,          mjSC_OUT   ) \
     X( efmC_perm,            0,          0,          0,          mjSC_OUT   ) \
     X( flex_damping,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_edgestiffness,   mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \

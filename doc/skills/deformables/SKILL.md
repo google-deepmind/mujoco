@@ -500,8 +500,8 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
     across all 16 scenes (`13` `Newton`, plus `3` `CG` on `basket`/`plate`/
     `sphere_full`). **`Newton` + `discrete`** beats 1 CPU core at `1` world on
     2/13 scenes (up to `3.1x`) and 1D rods use exact sparse `effChol` (`1.2`-
-    `2.8` ms at `1`, `1.9x`-`8.0x` at `64`), while cloth/3D contact fill-in and
-    `efm0_L` hold back 3 scenes; **`CG` + `discrete`** (`bunny_multicell`,
+    `2.8` ms at `1`, `1.9x`-`8.0x` at `64`), while cloth/3D contact fill-in
+    holds back 3 scenes; **`CG` + `discrete`** (`bunny_multicell`,
     `bunny_shell`, `floppy`, `press`, `clay`) beats `Newton` on H100 and reaches
     `23.7x`-`60.7x` CPU throughput at `64` worlds when
     `solver_niter < iterations`. Unlike CPU, other `discrete` flexes keep

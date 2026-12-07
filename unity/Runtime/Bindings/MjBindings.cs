@@ -1135,8 +1135,6 @@ public unsafe struct mjModel_ {
   public UInt64 nflexelemdata;
   public UInt64 nflexstiffness;
   public UInt64 nflexbending;
-  public UInt64 nefm0dof;
-  public UInt64 nefm0L;
   public UInt64 nefmCvert;
   public UInt64 nflexelemedge;
   public UInt64 nflexshelldata;
@@ -1429,11 +1427,6 @@ public unsafe struct mjModel_ {
   public double* flex_size;
   public double* flex_stiffness;
   public double* flex_bending;
-  public int* efm0_dofid;
-  public int* efm0_L_rownnz;
-  public int* efm0_L_rowadr;
-  public int* efm0_L_colind;
-  public double* efm0_L;
   public int* efmC_perm;
   public double* flex_damping;
   public double* flex_yield;

@@ -136,6 +136,7 @@ void mj_fwdPosition(const mjModel* m, mjData* d) {
 
   // clear position-dependent flags for lazy evaluation
   d->flg_energypos = 0;
+  d->flg_energyvel = 0;  // kinetic energy depends on M, e_kinetic is a position-stage sensor
 
   TM_START;
   mj_fwdKinematics(m, d);
@@ -174,7 +175,9 @@ void mj_fwdPosition(const mjModel* m, mjData* d) {
   // implicit effective metric Mtilde = M + K: build (or deactivate) for this step. Arena
   // lifetime and skip semantics mirror the constraint data: built once per position stage,
   // value-refreshed in the velocity stage, consumed downstream.
+  TM_RESTART;
   mj_effBuild(m, d, mj_isMetric(m), /*flg_factor=*/1);
+  TM_ADD(mjTIMER_POS_INERTIA);
 
   TM_END1(mjTIMER_POSITION);
 }
@@ -363,6 +366,31 @@ static mjtNum slewLimit(mjtNum u, mjtNum u_prev, mjtNum slew_s, mjtNum dt,
 }
 
 
+// add actuator-level gravity compensation to qfrc_actuator, clamp to joint-level limits
+static void actGravcomp(const mjModel* m, mjData* d) {
+  // actuator-level gravity compensation
+  if (m->flg_gravcomp && !mjDISABLED(mjDSBL_GRAVITY) && mju_norm3(m->opt.gravity)) {
+    // number of dofs for each joint type: {mjJNT_FREE, mjJNT_BALL, mjJNT_SLIDE, mjJNT_HINGE}
+    static const int jnt_dofnum[4] = {6, 3, 1, 1};
+    int njnt = m->njnt;
+    for (int i=0; i < njnt; i++) {
+      // skip if gravcomp added as passive force
+      if (!m->jnt_actgravcomp[i]) {
+        continue;
+      }
+
+      // add gravcomp force
+      int dofnum = jnt_dofnum[m->jnt_type[i]];
+      int dofadr = m->jnt_dofadr[i];
+      mju_addTo(d->qfrc_actuator + dofadr, d->qfrc_gravcomp + dofadr, dofnum);
+    }
+  }
+
+  // clamp qfrc_actuator to joint-level actuator force limits
+  clampVec(d->qfrc_actuator, m->jnt_actfrcrange, m->jnt_actfrclimited, m->njnt, m->jnt_dofadr);
+}
+
+
 // (qpos, qvel, ctrl, act) => (qfrc_actuator, actuator_force, act_dot)
 void mj_fwdActuation(const mjModel* m, mjData* d) {
   TM_START;
@@ -378,6 +406,11 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
   // disabled or no actuation: return
   if (nactuator == 0 || mjDISABLED(mjDSBL_ACTUATION)) {
     mju_zero(d->qfrc_actuator, nv);
+
+    // actuator-level gravity compensation applies without actuators
+    if (!mjDISABLED(mjDSBL_ACTUATION)) {
+      actGravcomp(m, d);
+    }
     TM_END(mjTIMER_ACTUATION);
     return;
   }
@@ -984,34 +1017,16 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
   mju_mulMatTVecSparse(d->qfrc_actuator, d->actuator_moment, force, nout, nv,
                        d->moment_rownnz, d->moment_rowadr, d->moment_colind);
 
-  // actuator-level gravity compensation
-  if (m->flg_gravcomp && !mjDISABLED(mjDSBL_GRAVITY) && mju_norm3(m->opt.gravity)) {
-    // number of dofs for each joint type: {mjJNT_FREE, mjJNT_BALL, mjJNT_SLIDE, mjJNT_HINGE}
-    static const int jnt_dofnum[4] = {6, 3, 1, 1};
-    int njnt = m->njnt;
-    for (int i=0; i < njnt; i++) {
-      // skip if gravcomp added as passive force
-      if (!m->jnt_actgravcomp[i]) {
-        continue;
-      }
-
-      // add gravcomp force
-      int dofnum = jnt_dofnum[m->jnt_type[i]];
-      int dofadr = m->jnt_dofadr[i];
-      mju_addTo(d->qfrc_actuator + dofadr, d->qfrc_gravcomp + dofadr, dofnum);
-    }
-  }
-
-  // clamp qfrc_actuator to joint-level actuator force limits
-  clampVec(d->qfrc_actuator, m->jnt_actfrcrange, m->jnt_actfrclimited, m->njnt, m->jnt_dofadr);
+  // actuator-level gravity compensation, clamp to joint-level actuator force limits
+  actGravcomp(m, d);
 
   mj_freeStack(d);
   TM_END(mjTIMER_ACTUATION);
 }
 
 
-// add up all non-constraint forces, compute qacc_smooth
-void mj_fwdAcceleration(const mjModel* m, mjData* d) {
+// add up all non-constraint forces, compute qacc_smooth (unless skip_smooth is set)
+static void fwdAcceleration(const mjModel* m, mjData* d, int skip_smooth) {
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
   int nv;
   const int* index;
@@ -1038,6 +1053,19 @@ void mj_fwdAcceleration(const mjModel* m, mjData* d) {
   // the linearly-implicit dynamics, (M + K)*qacc_smooth = qfrc_smooth + c, so the constraint
   // solver, the no-constraint shortcut and the warmstart all see one consistent metric.
   if (d->efm_active) {
+    if (skip_smooth) {
+      if (!sleep_filter) {
+        mju_zero(d->qacc_smooth, nv);
+      } else {
+        for (int i=0; i < nv; i++) {
+          d->qacc_smooth[index[i]] = 0;
+        }
+      }
+      if (d->threadpool) {
+        mj_effEnsureConK(d);
+      }
+      return;
+    }
     mj_markStack(d);
     mjtNum* qfrc_eff = mjSTACKALLOC(d, m->nv, mjtNum);
     if (!sleep_filter) {
@@ -1073,6 +1101,12 @@ void mj_fwdAcceleration(const mjModel* m, mjData* d) {
   // qacc_smooth = M \ qfrc_smooth
   mj_solveLD(d->qacc_smooth, d->qLD, d->qLDiagInv, nv, 1,
              m->M_rownnz, m->M_rowadr, m->M_colind, index);
+}
+
+
+// add up all non-constraint forces, compute qacc_smooth
+void mj_fwdAcceleration(const mjModel* m, mjData* d) {
+  fwdAcceleration(m, d, /*skip_smooth=*/0);
 }
 
 
@@ -1165,7 +1199,8 @@ static void warmstart(const mjModel* m, mjData* d) {
 // mju_dispatch callback: solve one island
 static void solveIslandTask(const mjModel* m, mjData* d, void* arg, int thread_id, int island) {
   if (m->opt.solver == mjSOL_NEWTON) {
-    mj_solNewton_island(m, d, island, m->opt.iterations);
+    int skip_smooth = arg ? *(const int*)arg : 0;
+    mj_solNewton_island(m, d, island, m->opt.iterations, skip_smooth);
   } else if (m->opt.solver == mjSOL_CG) {
     mj_solCG_island(m, d, island, m->opt.iterations);
   } else {
@@ -1214,7 +1249,8 @@ static void mj_discreteGyro(const mjModel* m, mjData* d) {
 
 
 // compute efc_b, efc_force, qfrc_constraint; update qacc
-static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg_island) {
+static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg_island,
+                          int skip_smooth) {
   TM_START;
   int nv = m->nv, nefc = d->nefc, nisland = d->nisland, nidof;
 
@@ -1231,12 +1267,24 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     return;
   }
 
-  // compute efc_b = J*qacc_smooth - aref
-  mj_mulJacVec(m, d, d->efc_b, d->qacc_smooth);
-  mju_subFrom(d->efc_b, d->efc_aref, nefc);
+  // when qacc_smooth was skipped (constrained discrete Newton), zero efc_b and start directly
+  // from qacc_warmstart (sleeping DOFs stay at zero)
+  if (skip_smooth) {
+    mju_zero(d->efc_b, nefc);
+    mju_copy(d->qacc, d->qacc_warmstart, nv);
+    if (d->nisland > 0 && d->nidof < nv) {
+      for (int i=d->nidof; i < nv; i++) {
+        d->qacc[d->map_idof2dof[i]] = 0;
+      }
+    }
+  } else {
+    // compute efc_b = J*qacc_smooth - aref
+    mj_mulJacVec(m, d, d->efc_b, d->qacc_smooth);
+    mju_subFrom(d->efc_b, d->efc_aref, nefc);
 
-  // warmstart solver
-  warmstart(m, d);
+    // warmstart solver
+    warmstart(m, d);
+  }
   mju_zeroInt(d->solver_niter, mjNISLAND);
 
   // check if islands are supported: IPC solves its subproblem monolithically, and so does CG
@@ -1248,7 +1296,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
   if (islands_supported) {
     switch ((mjtSolver) solver) {
     case mjSOL_PGS:
-      mju_dispatch(m, d, solveIslandTask, NULL, nisland);
+      mju_dispatch(m, d, solveIslandTask, &skip_smooth, nisland);
       break;
 
     case mjSOL_CG:
@@ -1257,11 +1305,19 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       nidof = d->nidof;
       if (nisland == 1 && nidof == nv) {
         mju_copy(d->ifrc_smooth,     d->qfrc_smooth,     nv);
-        mju_copy(d->iacc_smooth,     d->qacc_smooth,     nv);
+        if (skip_smooth) {
+          mju_zero(d->iacc_smooth,   nv);
+        } else {
+          mju_copy(d->iacc_smooth,   d->qacc_smooth,     nv);
+        }
         mju_copy(d->iacc,            d->qacc,            nv);
       } else {
         mju_gather(d->ifrc_smooth,     d->qfrc_smooth,     d->map_idof2dof, nidof);
-        mju_gather(d->iacc_smooth,     d->qacc_smooth,     d->map_idof2dof, nidof);
+        if (skip_smooth) {
+          mju_zero(d->iacc_smooth,   nidof);
+        } else {
+          mju_gather(d->iacc_smooth,   d->qacc_smooth,     d->map_idof2dof, nidof);
+        }
         mju_gather(d->iacc,            d->qacc,            d->map_idof2dof, nidof);
       }
 
@@ -1270,7 +1326,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
         mju_gather(d->iefc_aref,       d->efc_aref,        d->map_iefc2efc, nefc);
       }
 
-      mju_dispatch(m, d, solveIslandTask, NULL, nisland);
+      mju_dispatch(m, d, solveIslandTask, &skip_smooth, nisland);
 
       // copy back solver outputs (scatter dofs since ni <= nv)
       if (nisland == 1 && nidof == nv) {
@@ -1285,7 +1341,6 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       if (d->efc_force != d->iefc_force) {
         mju_gather(d->efc_force, d->iefc_force, d->map_efc2iefc, nefc);
       }
-
       // gather efc_state unless single-island aliasing shares the buffer
       if (d->efc_state != d->iefc_state) {
         mju_gatherInt(d->efc_state, d->iefc_state, d->map_efc2iefc, nefc);
@@ -1314,7 +1369,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       break;
 
     case mjSOL_NEWTON:                  // Newton
-      mj_solNewton(m, d, m->opt.iterations);
+      mj_solNewton(m, d, m->opt.iterations, skip_smooth);
       break;
     }
 
@@ -1335,13 +1390,17 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
 }
 
 // forward constraint solve, using the model's own solver and island policy
-void mj_fwdConstraint(const mjModel* m, mjData* d) {
+static void fwdConstraintChecked(const mjModel* m, mjData* d, int skip_smooth) {
   // check for invalid solver type; the condition mirrors fwdConstraint's early-out
   if (d->nefc && m->opt.solver != mjSOL_PGS &&
       m->opt.solver != mjSOL_CG && m->opt.solver != mjSOL_NEWTON) {
-    mjERROR("unknown solver type %d", m->opt.solver);
+    mju_error("mj_fwdConstraint: unknown solver type %d", m->opt.solver);
   }
-  fwdConstraint(m, d, (mjtSolver)m->opt.solver, !mjDISABLED(mjDSBL_ISLAND));
+  fwdConstraint(m, d, (mjtSolver)m->opt.solver, !mjDISABLED(mjDSBL_ISLAND), skip_smooth);
+}
+
+void mj_fwdConstraint(const mjModel* m, mjData* d) {
+  fwdConstraintChecked(m, d, /*skip_smooth=*/0);
 }
 
 
@@ -2625,13 +2684,34 @@ static int ipcSkipConstraint(const mjModel* m) {
 // the constraint stage, unless the IPC mode owns it (ipcSkipConstraint): then qacc stays at the
 // free-flight acceleration, the integrator computes the step and recomputes the acceleration-stage
 // sensors from it (mj_ipc)
-static void fwdConstraintStage(const mjModel* m, mjData* d) {
+static void fwdConstraintStage(const mjModel* m, mjData* d, int skip_smooth) {
   if (ipcSkipConstraint(m)) {
     mju_copy(d->qacc, d->qacc_smooth, m->nv);
     mju_zeroInt(d->solver_niter, mjNISLAND);
+    d->timer[mjTIMER_CONSTRAINT].number++;
   } else {
-    mj_fwdConstraint(m, d);
+    fwdConstraintChecked(m, d, skip_smooth);
   }
+}
+
+
+// effective actuation, deferred discrete constraint prep, and smooth acceleration;
+// returns 1 when qacc_smooth was skipped (threaded into fwdConstraintStage)
+static int fwdMetricAcc(const mjModel* m, mjData* d, int flg_diag) {
+  TM_START;
+  mj_effActuation(m, d, /*flg_factor=*/1);
+  TM_ADD(mjTIMER_ACTUATION);
+
+  // timed with the constraint stage, whose count is incremented by every caller
+  TM_RESTART;
+  if (mj_isMetric(m)) {
+    mj_regularizeConstraint(m, d, /*flg_AR=*/1, flg_diag);
+    mj_referenceConstraint(m, d);
+  }
+  int skip_smooth = mj_effSkipQaccSmooth(m, d);
+  fwdAcceleration(m, d, skip_smooth);
+  TM_ADD(mjTIMER_CONSTRAINT);
+  return skip_smooth;
 }
 
 
@@ -2678,13 +2758,8 @@ void mj_forwardSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) 
   }
 
   mj_fwdActuation(m, d);
-  mj_effActuation(m, d, /*flg_factor=*/1);
-  if (mj_isMetric(m)) {
-    mj_regularizeConstraint(m, d, /*flg_AR=*/1, /*flg_diag=*/skipstage >= mjSTAGE_POS);
-    mj_referenceConstraint(m, d);
-  }
-  mj_fwdAcceleration(m, d);
-  fwdConstraintStage(m, d);
+  int skip_smooth = fwdMetricAcc(m, d, /*flg_diag=*/skipstage >= mjSTAGE_POS);
+  fwdConstraintStage(m, d, skip_smooth);
   if (!skipsensor) {
     d->flg_rnepost = 0;  // clear flag for lazy evaluation
     mj_sensorAcc(m, d);
@@ -2786,13 +2861,8 @@ void mj_step1(const mjModel* m, mjData* d) {
 void mj_step2(const mjModel* m, mjData* d) {
   TM_START;
   mj_fwdActuation(m, d);
-  mj_effActuation(m, d, /*flg_factor=*/1);
-  if (mj_isMetric(m)) {
-    mj_regularizeConstraint(m, d, /*flg_AR=*/1, /*flg_diag=*/1);
-    mj_referenceConstraint(m, d);
-  }
-  mj_fwdAcceleration(m, d);
-  fwdConstraintStage(m, d);
+  int skip_smooth = fwdMetricAcc(m, d, /*flg_diag=*/1);
+  fwdConstraintStage(m, d, skip_smooth);
   d->flg_rnepost = 0;  // clear flag for lazy evaluation
   mj_sensorAcc(m, d);
   mj_checkAcc(m, d);

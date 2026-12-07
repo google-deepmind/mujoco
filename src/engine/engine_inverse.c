@@ -43,6 +43,7 @@ void mj_invPosition(const mjModel* m, mjData* d) {
 
   // clear flag for lazy evaluation
   d->flg_energypos = 0;
+  d->flg_energyvel = 0;  // kinetic energy depends on M, e_kinetic is a position-stage sensor
 
   mj_kinematics(m, d);
   mj_comPos(m, d);
@@ -72,7 +73,9 @@ void mj_invPosition(const mjModel* m, mjData* d) {
   TM_ADD(mjTIMER_POS_KINEMATICS);
 
   // implicit effective metric: multiply-only build (no factorization) for the inverse
+  TM_RESTART;
   mj_effBuild(m, d, mj_isMetric(m), /*flg_factor=*/0);
+  TM_ADD(mjTIMER_POS_INERTIA);
 
   TM_END1(mjTIMER_POSITION);
 }

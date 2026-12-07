@@ -3339,7 +3339,7 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
   // initial reference frame (t0_ref, u0_ref, v0_ref) on edge 0
   mjtNum e0_ref[3], frame_loc[9] = {0}, t0_ref[3], u0_ref[3], v0_ref[3];
   mju_sub3(e0_ref, xpos0 + 3, xpos0);
-  mju_mulMatTVec3(frame_loc, R0_0, e0_ref);
+  mji_mulMatTVec3(frame_loc, R0_0, e0_ref);
   if (mju_normalize3(frame_loc) < mjMINVAL) {
     mjROD_FREE();
     return 0;
@@ -3352,9 +3352,9 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
     u_loc[c] = c0*frame_loc[3 + c] + s0*frame_loc[6 + c];
     v_loc[c] = -s0*frame_loc[3 + c] + c0*frame_loc[6 + c];
   }
-  mju_mulMatVec3(t0_ref, d->xmat + 9*b0, frame_loc);
-  mju_mulMatVec3(u0_ref, d->xmat + 9*b0, u_loc);
-  mju_mulMatVec3(v0_ref, d->xmat + 9*b0, v_loc);
+  mji_mulMatVec3(t0_ref, d->xmat + 9*b0, frame_loc);
+  mji_mulMatVec3(u0_ref, d->xmat + 9*b0, u_loc);
+  mji_mulMatVec3(v0_ref, d->xmat + 9*b0, v_loc);
 
   // propagate reference Bishop frame along reference edges to get om0 and (t_ref, u_ref) per edge
   mjtNum* om0 = ptr; ptr += 2*nhinge;
@@ -3362,9 +3362,9 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
   mjtNum* t_ref = ptr; ptr += 3*nedge;
   mjtNum* u_ref = ptr; ptr += 3*nedge;
   mjtNum v_prev_ref[3];
-  mju_mulMatVec3(t_ref, R0_0, frame_loc);
-  mju_mulMatVec3(u_ref, R0_0, u_loc);
-  mju_mulMatVec3(v_prev_ref, R0_0, v_loc);
+  mji_mulMatVec3(t_ref, R0_0, frame_loc);
+  mji_mulMatVec3(u_ref, R0_0, u_loc);
+  mji_mulMatVec3(v_prev_ref, R0_0, v_loc);
   for (int h = 0; need_ref_chain && h < nhinge; h++) {
     if (need_eval && b[1 + mjROD_HINGE_SIZE*h + 6] > 0) {
       mjtNum kb_ref[3];
@@ -3387,11 +3387,11 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
   if (tail_clamped) {
     mjtNum pT[3], qT[4], R0_T[9], loc[3], R_rel[9];
     rodBodyPose0(m, bT, pT, qT);
-    mju_quat2Mat(R0_T, qT);
+    mji_quat2Mat(R0_T, qT);
     mju_mulMatMatT3(R_rel, d->xmat + 9*bT, R0_T);
-    mju_mulMatVec3(loc, R_rel, t_ref + 3*nhinge);
+    mji_mulMatVec3(loc, R_rel, t_ref + 3*nhinge);
     mji_copy3(tT_ref, loc);
-    mju_mulMatVec3(loc, R_rel, u_ref + 3*nhinge);
+    mji_mulMatVec3(loc, R_rel, u_ref + 3*nhinge);
     mji_copy3(uT_ref, loc);
   }
 
@@ -3593,7 +3593,7 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
         } else {
           mjtNum n[3] = {kb_all[3*h+0]/r, kb_all[3*h+1]/r, kb_all[3*h+2]/r};
           mjtNum Wn[3];
-          mju_mulMatVec3(Wn, Wd_h, n);
+          mji_mulMatVec3(Wn, Wd_h, n);
           mjtNum keff2 = mju_dot3(n, Wn);
           for (int r_i = 0; r_i < 3; r_i++) {
             for (int c_i = 0; c_i < 3; c_i++) {
@@ -3712,6 +3712,104 @@ int mj_rodChain(const mjModel* m, mjData* d, int f, mjtNum* energy_out,
                 mjtNum* state_out) {
   return rodChain(m, d, d, f, energy_out, frc, qfrc_out, Wk_out, Wd_out, state_out, NULL,
                   ktheta_out);
+}
+
+
+// bending energy of a single rod hinge: k |kb|^2 (straight) or smoothed k (|kb| - kb0)^2 (curved)
+static mjtNum rodHingeEnergy(const mjtNum kb[3], mjtNum k, mjtNum kb0) {
+  if (kb0 == 0) {
+    return k * mju_dot3(kb, kb);
+  }
+  mjtNum e2 = mjROD_SMOOTH * mjROD_SMOOTH;
+  mjtNum gam = mju_sqrt(1 + e2);
+  mjtNum c = mju_norm3(kb) / kb0;
+  mjtNum rho = mju_sqrt(c*c + e2);
+  mjtNum diff = (rho - gam) * kb0;
+  return k * diff * diff;
+}
+
+
+// bending and dihedral torsion energy of a rod hinge pair in om space
+static mjtNum rodPairEnergy(const mjtNum om[4], mjtNum w0, mjtNum w1, const mjtNum prm[4]) {
+  mjtNum r0a = prm[0], r0b = prm[1], tc = prm[2], ts = prm[3];
+  mjtNum kt = mju_sqrt(tc*tc + ts*ts);
+  if (w0 <= 0 && w1 <= 0 && kt <= 0) {
+    return 0;
+  }
+
+  mjtNum e2 = mjROD_SMOOTH * mjROD_SMOOTH;
+  mjtNum gam = mju_sqrt(1 + e2);
+  mjtNum energy = 0;
+
+  mjtNum ra2 = om[0]*om[0] + om[1]*om[1];
+  mjtNum rhoa = 0;
+  if (r0a > 0) {
+    mjtNum ca = mju_sqrt(ra2) / r0a;
+    rhoa = mju_sqrt(ca*ca + e2);
+    mjtNum diff = (rhoa - gam) * r0a;
+    energy += w0 * diff * diff;
+  } else {
+    energy += w0 * ra2;
+  }
+
+  mjtNum rb2 = om[2]*om[2] + om[3]*om[3];
+  mjtNum rhob = 0;
+  if (r0b > 0) {
+    mjtNum cb = mju_sqrt(rb2) / r0b;
+    rhob = mju_sqrt(cb*cb + e2);
+    mjtNum diff = (rhob - gam) * r0b;
+    energy += w1 * diff * diff;
+  } else {
+    energy += w1 * rb2;
+  }
+
+  if (kt > 0) {
+    mjtNum alpa = r0a > 0 ? gam / (rhoa * r0a) : 0;
+    mjtNum alpb = r0b > 0 ? gam / (rhob * r0b) : 0;
+    mjtNum nta[2] = {alpa * om[0], alpa * om[1]};
+    mjtNum ntb[2] = {alpb * om[2], alpb * om[3]};
+    mjtNum rna[2] = {(tc*nta[0] - ts*nta[1]) / kt, (ts*nta[0] + tc*nta[1]) / kt};
+    mjtNum dx = rna[0] - ntb[0];
+    mjtNum dy = rna[1] - ntb[1];
+    energy += kt * (dx*dx + dy*dy);
+  }
+  return energy;
+}
+
+
+// potential energy (bending and twist) of a 1D flex rod
+mjtNum mj_rodEnergy(const mjModel* m, mjData* d, int f) {
+  int bendingadr = m->flex_bendingadr[f];
+  if (bendingadr < 0) {
+    return 0;
+  }
+
+  mjtNum energy = 0;
+  if (mj_rodChain(m, d, f, &energy, NULL, NULL, NULL, NULL, NULL, NULL)) {
+    return energy;
+  }
+
+  const mjtNum* b = m->flex_bending + bendingadr;
+  int nhinge = (int)b[0];
+  const mjtNum* xpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
+  for (int h=0; h < nhinge; h++) {
+    const mjtNum* hinge = b + 1 + mjROD_HINGE_SIZE*h;
+    int v[4] = {(int)hinge[0], (int)hinge[1], (int)hinge[2], (int)hinge[3]};
+    if (mj_rodHingeVert(hinge) == 3) {
+      mjtNum kb[3];
+      if (!mj_rodHinge(xpos + 3*v[0], xpos + 3*v[1], xpos + 3*v[2], kb, NULL)) {
+        continue;
+      }
+      energy += rodHingeEnergy(kb, hinge[4], hinge[6]);
+    } else {
+      mjtNum om[4];
+      if (!mj_rodPair(xpos + 3*v[0], xpos + 3*v[1], xpos + 3*v[2], xpos + 3*v[3], om, NULL)) {
+        continue;
+      }
+      energy += rodPairEnergy(om, hinge[4], hinge[5], hinge + 6);
+    }
+  }
+  return energy;
 }
 
 

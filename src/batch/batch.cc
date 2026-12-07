@@ -278,8 +278,8 @@ FieldTable ModelFields(const mjModel* m) {
   MJSETCONST_ARRAYS
 #undef X
 
-  // the options are an input of every group: mj_setConst reads the timestep and the spring,
-  // damper and midphase disable flags (in setEfm0Factor and mj_flexSkip), and no other option
+  // the options are an input of every group: mj_setConst reads the solver (in mj_effCholSetConst)
+  // and midphase disable flag (in mj_flexSkip), and no other option
   // TODO(tassa): the disable flags should not change the constants, e.g. the compiler could
   // clear them while it runs mj_setConst; then only the timestep would be an input, of the
   // spring group, and the other options of no group

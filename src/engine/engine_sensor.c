@@ -1799,7 +1799,7 @@ void mj_energyPos(const mjModel* m, mjData* d) {
           // convert quaternion difference into angular "velocity"
           mju_copy4(quat, d->qpos+padr);
           mju_normalize4(quat);
-          mju_subQuat(dif, d->qpos + padr, qspring);
+          mju_subQuat(dif, quat, qspring);
           x = mju_norm3(dif);
           d->energy[0] += mju_polyPotential(stiffness, poly, x, mjNPOLY, 0);
 
@@ -1835,22 +1835,29 @@ void mj_energyPos(const mjModel* m, mjData* d) {
     }
   }
 
-  // add flex-level edge springs
+  // add flex-level edge springs and 1D rod bending energy
   if (!mjDISABLED(mjDSBL_SPRING)) {
     for (int i=0; i < m->nflex; i++) {
-      stiffness = m->flex_edgestiffness[i];
-      if (m->flex_rigid[i] || m->flex_interp[i] || stiffness == 0) {
+      if (m->flex_rigid[i] || m->flex_interp[i]) {
         continue;
       }
 
       // process non-rigid edges of this flex
-      int flex_edgeadr = m->flex_edgeadr[i];
-      int flex_edgenum = m->flex_edgenum[i];
-      for (int e=flex_edgeadr; e < flex_edgeadr+flex_edgenum; e++) {
-        if (!m->flexedge_rigid[e]) {
-          mjtNum displacement = m->flexedge_length0[e] - d->flexedge_length[e];
-          d->energy[0] += 0.5*stiffness*displacement*displacement;
-        };
+      stiffness = m->flex_edgestiffness[i];
+      if (stiffness != 0) {
+        int flex_edgeadr = m->flex_edgeadr[i];
+        int flex_edgenum = m->flex_edgenum[i];
+        for (int e=flex_edgeadr; e < flex_edgeadr+flex_edgenum; e++) {
+          if (!m->flexedge_rigid[e]) {
+            mjtNum displacement = m->flexedge_length0[e] - d->flexedge_length[e];
+            d->energy[0] += 0.5*stiffness*displacement*displacement;
+          }
+        }
+      }
+
+      // 1D discrete elastic rod bending and twist energy
+      if (m->flex_dim[i] == 1 && m->flex_bendingadr[i] >= 0) {
+        d->energy[0] += mj_rodEnergy(m, d, i);
       }
     }
   }
