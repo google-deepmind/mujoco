@@ -87,6 +87,48 @@ else()
   set(AVX_COMPILE_OPTIONS)
 endif()
 
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR (CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT MSVC))
+  set(MUJOCO_MATH_COMPILE_OPTIONS -ffp-contract=off -fno-math-errno)
+else()
+  set(MUJOCO_MATH_COMPILE_OPTIONS)
+endif()
+
+# Enable LSE-dispatched outline atomics on aarch64 ELF targets (keeps armv8-a compatibility).
+function(get_outline_atomics_option OUTPUT_VAR)
+  if(APPLE OR WIN32 OR EMSCRIPTEN)
+    set("${OUTPUT_VAR}" PARENT_SCOPE)
+    return()
+  endif()
+  if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set("${OUTPUT_VAR}" PARENT_SCOPE)
+    return()
+  endif()
+  if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+    set("${OUTPUT_VAR}" PARENT_SCOPE)
+    return()
+  endif()
+  include(CheckCSourceCompiles)
+  set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} -moutline-atomics")
+  check_c_source_compiles(
+    "
+    int main(void) {
+      int x = 0;
+      int expected = 0;
+      __atomic_fetch_add(&x, 1, __ATOMIC_ACQ_REL);
+      return __atomic_compare_exchange_n(&x, &expected, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+  "
+    CAN_BUILD_OUTLINE_ATOMICS
+  )
+  if(CAN_BUILD_OUTLINE_ATOMICS)
+    set("${OUTPUT_VAR}" -moutline-atomics PARENT_SCOPE)
+  else()
+    set("${OUTPUT_VAR}" PARENT_SCOPE)
+  endif()
+endfunction()
+
+get_outline_atomics_option(MUJOCO_OUTLINE_ATOMICS_OPTION)
+
 option(MUJOCO_BUILD_MACOS_FRAMEWORKS "Build libraries as macOS Frameworks" OFF)
 
 # Get some extra link options.

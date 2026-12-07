@@ -145,6 +145,8 @@ findorfetch(
 target_include_directories(
   qhullstatic_r INTERFACE $<BUILD_INTERFACE:${qhull_SOURCE_DIR}/src/libqhull_r>
 )
+target_compile_options(qhullstatic_r PRIVATE ${AVX_COMPILE_OPTIONS})
+target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_MATH_COMPILE_OPTIONS})
 target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
 target_link_options(qhullstatic_r PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
 
@@ -230,6 +232,8 @@ if(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
   unset(CMAKE_POLICY_VERSION_MINIMUM)
   unset(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
 endif()
+target_compile_options(ccd PRIVATE ${AVX_COMPILE_OPTIONS})
+target_compile_options(ccd PRIVATE ${MUJOCO_MATH_COMPILE_OPTIONS})
 target_compile_options(ccd PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
 target_link_options(ccd PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
 
