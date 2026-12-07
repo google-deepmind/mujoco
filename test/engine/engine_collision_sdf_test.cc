@@ -16,6 +16,8 @@
 
 #include "src/engine/engine_collision_sdf.h"
 
+#include <cmath>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
@@ -242,7 +244,7 @@ TEST_F(SdfTest, PenetrationContactPositionIsMidpoint) {
   }
 }
 
-TEST_F(SdfTest, SdfSdfParallelSurfaceReconstruction) {
+TEST_F(SdfTest, ParallelSlabsRecoverDepthMidpointAndNormal) {
   // Exact slabs isolate reconstruction from octree interpolation and edges.
   mjpPlugin plugin;
   mjp_defaultPlugin(&plugin);
@@ -310,6 +312,48 @@ TEST_F(SdfTest, SdfSdfParallelSurfaceReconstruction) {
         EXPECT_NEAR(con[i].normal[2], swap ? 1 : -1, MjTol(1e-9, 2e-6));
       }
     }
+  }
+}
+
+TEST_F(SdfTest, NestedToriKeepPenetratingContact) {
+  // Tori with the same centerline have identical gradients even when one
+  // tube lies entirely inside the other.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.sdf.torus">
+        <instance name="outer"><config key="radius2" value=".020"/></instance>
+        <instance name="inner"><config key="radius2" value=".009"/></instance>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="outer"><plugin instance="outer"/></mesh>
+      <mesh name="inner"><plugin instance="inner"/></mesh>
+    </asset>
+    <worldbody>
+      <geom name="outer" type="sdf" mesh="outer"><plugin instance="outer"/></geom>
+      <body>
+        <freejoint/>
+        <geom name="inner" type="sdf" mesh="inner"><plugin instance="inner"/></geom>
+      </body>
+    </worldbody>
+    <sensor><distance geom1="outer" geom2="inner" cutoff=".1"/></sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+  // A 1 micron offset makes the gradients differ slightly. Both poses should
+  // retain at least 8 mm of the 9 mm depth available in the inner tube.
+  for (mjtNum offset : {0.0, 1e-6}) {
+    SCOPED_TRACE(offset);
+    data->qpos[0] = offset;
+    mj_forward(model.get(), data.get());
+    EXPECT_GT(data->ncon, 0);
+    EXPECT_LE(data->sensordata[0], -.008);
+    EXPECT_TRUE(std::isfinite(data->sensordata[0]));
   }
 }
 
