@@ -235,6 +235,8 @@ if(NOT EMSCRIPTEN)
     target_link_options(
       mujoco PRIVATE "-Wl,--version-script,${CMAKE_CURRENT_SOURCE_DIR}/mujoco.lds"
     )
+    # Bind internal function calls directly to bypass the PLT.
+    target_link_options(mujoco PRIVATE -Wl,-Bsymbolic-functions)
     set_property(
       TARGET mujoco
       APPEND
