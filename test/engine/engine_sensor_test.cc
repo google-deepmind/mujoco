@@ -609,6 +609,39 @@ TEST_F(SensorTest, KineticEnergy) {
               MjTol(1e-7, 1e-2));
 }
 
+// e_kinetic is current with the energy flag enabled (lazy flag cleared)
+TEST_F(SensorTest, KineticEnergyFlagEnabled) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag energy="enable"/>
+    </option>
+    <worldbody>
+      <body>
+        <joint type="slide"/>
+        <geom size=".1" mass="2"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <e_kinetic/>
+    </sensor>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+
+  for (int i = 1; i <= 2; i++) {
+    data->qvel[0] = i;
+    mj_forward(model.get(), data.get());
+    EXPECT_NEAR(data->sensordata[0], i * i, MjTol(1e-12, 1e-5));
+  }
+  for (int i = 1; i <= 2; i++) {
+    data->qvel[0] = i;
+    mj_inverse(model.get(), data.get());
+    EXPECT_NEAR(data->sensordata[0], i * i, MjTol(1e-12, 1e-5));
+  }
+}
+
 TEST_F(SensorTest, PolyStiffnessEnergy) {
   static constexpr char xml[] = R"(
   <mujoco>

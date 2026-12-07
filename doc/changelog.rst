@@ -134,6 +134,10 @@ Bug fixes
 - Fixed the elliptic cone friction solver used by PGS and :ref:`noslip<option-noslip_iterations>` returning forces far
   outside the friction cone for badly scaled contacts, e.g. :at:`condim` 6 with small rolling friction. The solver now
   uses a better-conditioned Newton step and a relative convergence tolerance.
+- Fixed actuator-level gravity compensation (:ref:`actuatorgravcomp<body-joint-actuatorgravcomp>`) in models without
+  actuators. Previously the compensating force was dropped and the body fell under gravity.
+- Fixed the :ref:`e_kinetic<sensor-e_kinetic>` sensor with ``<flag energy="enable"/>``: it returned the kinetic energy
+  of the previous :ref:`mj_forward` or :ref:`mj_inverse` call.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

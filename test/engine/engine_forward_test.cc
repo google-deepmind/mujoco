@@ -1572,6 +1572,40 @@ TEST_F(ActuatorTest, ActuatorGravcomp) {
   EXPECT_EQ(data->sensordata[1], 1.5);
 }
 
+// Actuator-level gravity compensation applies without actuators
+TEST_F(ActuatorTest, ActuatorGravcompNoActuators) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body gravcomp="1">
+        <joint type="slide" axis="0 0 1" actuatorfrcrange="-2 2"
+               actuatorgravcomp="true"/>
+        <geom type="box" size=".05 .05 .05" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  model->opt.gravity[2] = -1;
+
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->qfrc_actuator[0], 1);
+  EXPECT_EQ(data->qfrc_passive[0], 0);
+  EXPECT_NEAR(data->qacc[0], 0, MjTol(1e-12, 1e-6));
+
+  // joint-level actuator force clamp
+  model->opt.gravity[2] = -9.81;
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->qfrc_actuator[0], 2);
+
+  // disabled actuation drops the compensation
+  model->opt.disableflags |= mjDSBL_ACTUATION;
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->qfrc_actuator[0], 0);
+  EXPECT_EQ(data->qfrc_passive[0], 0);
+}
+
 // Check that dampratio works as expected
 TEST_F(ActuatorTest, DampRatio) {
   static constexpr char xml[] = R"(

@@ -136,6 +136,7 @@ void mj_fwdPosition(const mjModel* m, mjData* d) {
 
   // clear position-dependent flags for lazy evaluation
   d->flg_energypos = 0;
+  d->flg_energyvel = 0;  // kinetic energy depends on M, e_kinetic is a position-stage sensor
 
   TM_START;
   mj_fwdKinematics(m, d);
@@ -365,6 +366,31 @@ static mjtNum slewLimit(mjtNum u, mjtNum u_prev, mjtNum slew_s, mjtNum dt,
 }
 
 
+// add actuator-level gravity compensation to qfrc_actuator, clamp to joint-level limits
+static void actGravcomp(const mjModel* m, mjData* d) {
+  // actuator-level gravity compensation
+  if (m->flg_gravcomp && !mjDISABLED(mjDSBL_GRAVITY) && mju_norm3(m->opt.gravity)) {
+    // number of dofs for each joint type: {mjJNT_FREE, mjJNT_BALL, mjJNT_SLIDE, mjJNT_HINGE}
+    static const int jnt_dofnum[4] = {6, 3, 1, 1};
+    int njnt = m->njnt;
+    for (int i=0; i < njnt; i++) {
+      // skip if gravcomp added as passive force
+      if (!m->jnt_actgravcomp[i]) {
+        continue;
+      }
+
+      // add gravcomp force
+      int dofnum = jnt_dofnum[m->jnt_type[i]];
+      int dofadr = m->jnt_dofadr[i];
+      mju_addTo(d->qfrc_actuator + dofadr, d->qfrc_gravcomp + dofadr, dofnum);
+    }
+  }
+
+  // clamp qfrc_actuator to joint-level actuator force limits
+  clampVec(d->qfrc_actuator, m->jnt_actfrcrange, m->jnt_actfrclimited, m->njnt, m->jnt_dofadr);
+}
+
+
 // (qpos, qvel, ctrl, act) => (qfrc_actuator, actuator_force, act_dot)
 void mj_fwdActuation(const mjModel* m, mjData* d) {
   TM_START;
@@ -380,6 +406,11 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
   // disabled or no actuation: return
   if (nactuator == 0 || mjDISABLED(mjDSBL_ACTUATION)) {
     mju_zero(d->qfrc_actuator, nv);
+
+    // actuator-level gravity compensation applies without actuators
+    if (!mjDISABLED(mjDSBL_ACTUATION)) {
+      actGravcomp(m, d);
+    }
     TM_END(mjTIMER_ACTUATION);
     return;
   }
@@ -986,26 +1017,8 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
   mju_mulMatTVecSparse(d->qfrc_actuator, d->actuator_moment, force, nout, nv,
                        d->moment_rownnz, d->moment_rowadr, d->moment_colind);
 
-  // actuator-level gravity compensation
-  if (m->flg_gravcomp && !mjDISABLED(mjDSBL_GRAVITY) && mju_norm3(m->opt.gravity)) {
-    // number of dofs for each joint type: {mjJNT_FREE, mjJNT_BALL, mjJNT_SLIDE, mjJNT_HINGE}
-    static const int jnt_dofnum[4] = {6, 3, 1, 1};
-    int njnt = m->njnt;
-    for (int i=0; i < njnt; i++) {
-      // skip if gravcomp added as passive force
-      if (!m->jnt_actgravcomp[i]) {
-        continue;
-      }
-
-      // add gravcomp force
-      int dofnum = jnt_dofnum[m->jnt_type[i]];
-      int dofadr = m->jnt_dofadr[i];
-      mju_addTo(d->qfrc_actuator + dofadr, d->qfrc_gravcomp + dofadr, dofnum);
-    }
-  }
-
-  // clamp qfrc_actuator to joint-level actuator force limits
-  clampVec(d->qfrc_actuator, m->jnt_actfrcrange, m->jnt_actfrclimited, m->njnt, m->jnt_dofadr);
+  // actuator-level gravity compensation, clamp to joint-level actuator force limits
+  actGravcomp(m, d);
 
   mj_freeStack(d);
   TM_END(mjTIMER_ACTUATION);

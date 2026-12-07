@@ -43,6 +43,7 @@ void mj_invPosition(const mjModel* m, mjData* d) {
 
   // clear flag for lazy evaluation
   d->flg_energypos = 0;
+  d->flg_energyvel = 0;  // kinetic energy depends on M, e_kinetic is a position-stage sensor
 
   mj_kinematics(m, d);
   mj_comPos(m, d);
