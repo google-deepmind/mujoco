@@ -4831,5 +4831,198 @@ TEST_F(IpcTest, IpcTimerAttribution) {
   mj_deleteModel(mr);
 }
 
+// Helper to build a watertight closed box [-L/2, L/2]^3 flexcomp direct mesh.
+static void BuildBoxMeshStrings(double L, const std::vector<double>& xs,
+                                const std::vector<double>& ys,
+                                const std::vector<double>& zs,
+                                std::string& points, std::string& elements) {
+  int nx = static_cast<int>(xs.size()) - 1;
+  int ny = static_cast<int>(ys.size()) - 1;
+  int nz = static_cast<int>(zs.size()) - 1;
+  std::vector<int> vid((nx + 1) * (ny + 1) * (nz + 1), -1);
+  auto idx = [&](int i, int j, int k) {
+    return (i * (ny + 1) + j) * (nz + 1) + k;
+  };
+  std::ostringstream ps, es;
+  int nvert = 0;
+  for (int i = 0; i <= nx; i++) {
+    for (int j = 0; j <= ny; j++) {
+      for (int k = 0; k <= nz; k++) {
+        if (i == 0 || i == nx || j == 0 || j == ny || k == 0 || k == nz) {
+          vid[idx(i, j, k)] = nvert++;
+          ps << xs[i] * L << " " << ys[j] * L << " " << zs[k] * L << " ";
+        }
+      }
+    }
+  }
+  auto add_quad = [&](int a, int b, int c, int d) {
+    es << a << " " << b << " " << c << " " << a << " " << c << " " << d << " ";
+  };
+  for (int i = 0; i < nx; i++) {
+    for (int j = 0; j < ny; j++) {
+      add_quad(vid[idx(i, j, 0)], vid[idx(i, j + 1, 0)],
+               vid[idx(i + 1, j + 1, 0)], vid[idx(i + 1, j, 0)]);
+      add_quad(vid[idx(i, j, nz)], vid[idx(i + 1, j, nz)],
+               vid[idx(i + 1, j + 1, nz)], vid[idx(i, j + 1, nz)]);
+    }
+  }
+  for (int i = 0; i < nx; i++) {
+    for (int k = 0; k < nz; k++) {
+      add_quad(vid[idx(i, 0, k)], vid[idx(i + 1, 0, k)],
+               vid[idx(i + 1, 0, k + 1)], vid[idx(i, 0, k + 1)]);
+      add_quad(vid[idx(i, ny, k)], vid[idx(i, ny, k + 1)],
+               vid[idx(i + 1, ny, k + 1)], vid[idx(i + 1, ny, k)]);
+    }
+  }
+  for (int j = 0; j < ny; j++) {
+    for (int k = 0; k < nz; k++) {
+      add_quad(vid[idx(0, j, k)], vid[idx(0, j, k + 1)],
+               vid[idx(0, j + 1, k + 1)], vid[idx(0, j + 1, k)]);
+      add_quad(vid[idx(nx, j, k)], vid[idx(nx, j + 1, k)],
+               vid[idx(nx, j + 1, k + 1)], vid[idx(nx, j, k + 1)]);
+    }
+  }
+  points = ps.str();
+  elements = es.str();
+}
+
+// A symmetric 1-cell trilinear cube whose bottom face is 12x more finely
+// triangulated on x < 0 than on x > 0 must impact and settle without
+// mesh-density-induced tilt or CG conditioning blow-up.
+TEST_F(IpcTest, InterpolatedAsymmetricMeshSymmetricContact) {
+  std::vector<double> xs;
+  for (int i = 0; i <= 12; i++) xs.push_back(-0.5 + 0.5 * i / 12.0);
+  xs.push_back(0.5);
+  std::vector<double> ys = {-0.5, -0.25, 0.0, 0.25, 0.5};
+  std::vector<double> zs = {-0.5, 0.0, 0.5};
+  std::string pts, elems;
+  BuildBoxMeshStrings(0.1, xs, ys, zs, pts, elems);
+
+  std::ostringstream ss;
+  ss << R"(<mujoco>
+    <option timestep="0.002" integrator="discrete" solver="CG"
+            iterations="200" tolerance="1e-8">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="1 1 0.1"/>
+      <flexcomp name="blk" type="direct" point=")"
+     << pts << R"(" element=")" << elems
+     << R"(" dim="2" dof="trilinear" cellcount="1 1 1" pos="0 0 0.08"
+            mass="1.0" radius="0.001">
+        <elasticity young="1e5" poisson="0.3" damping="0.01"/>
+        <contact condim="1" selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+
+  mjModel* m = Load(ss.str().c_str());
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+
+  int nnode = m->flex_nodenum[0];
+  int n0 = m->flex_nodeadr[0];
+  double zmid = 0;
+  for (int i = 0; i < nnode; i++) zmid += m->flex_node0[3 * (n0 + i) + 2];
+  zmid /= nnode;
+
+  double max_tilt = 0;
+  int max_iter = 0;
+  for (int s = 0; s < 120; s++) {
+    mj_step(m, d);
+    double zl = 0, zr = 0;
+    int nl = 0, nr = 0;
+    for (int i = 0; i < nnode; i++) {
+      int b = m->flex_nodebodyid[n0 + i];
+      const mjtNum* p0 = m->flex_node0 + 3 * (n0 + i);
+      if (p0[2] < zmid) {
+        if (p0[0] < 0) {
+          zl += d->xpos[3 * b + 2];
+          nl++;
+        } else {
+          zr += d->xpos[3 * b + 2];
+          nr++;
+        }
+      }
+    }
+    max_tilt = std::max(max_tilt, std::fabs(zl / nl - zr / nr));
+    max_iter = std::max(max_iter, d->solver_niter[0]);
+  }
+  double fl = 0, fr = 0;
+  for (int i = 0; i < nnode; i++) {
+    int da = m->body_dofadr[m->flex_nodebodyid[n0 + i]];
+    if (da < 0) continue;
+    if (m->flex_node0[3 * (n0 + i)] < 0) {
+      fl += d->qfrc_constraint[da + 2];
+    } else {
+      fr += d->qfrc_constraint[da + 2];
+    }
+  }
+  EXPECT_LT(max_tilt, MjTol(2e-6, 1e-4));
+  EXPECT_NEAR(fl, fr, MjTol(0.05, 0.1));
+  EXPECT_NEAR(fl + fr, 9.81, MjTol(0.05, 0.1));
+  EXPECT_LE(max_iter, 25);
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// Refining the fine surface mesh of an interpolated flex (from 26 to 578
+// vertices on the same 2x2x2 lattice) preserves equilibrium height and keeps
+// CG iteration count bounded rather than growing with fine-mesh density.
+TEST_F(IpcTest, InterpolatedRefinementBoundedCG) {
+  auto run_res = [&](int N, double* zmean_out, int* max_iter_out) {
+    std::vector<double> xs(N + 1), ys(N + 1);
+    for (int i = 0; i <= N; i++) {
+      xs[i] = ys[i] = -0.5 + static_cast<double>(i) / N;
+    }
+    int nz = std::max(2, N / 2);
+    std::vector<double> zs(nz + 1);
+    for (int i = 0; i <= nz; i++) zs[i] = -0.5 + static_cast<double>(i) / nz;
+    std::string pts, elems;
+    BuildBoxMeshStrings(0.1, xs, ys, zs, pts, elems);
+
+    std::ostringstream ss;
+    ss << R"(<mujoco>
+      <option timestep="0.002" integrator="discrete" solver="CG"
+              iterations="200" tolerance="1e-8">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom type="plane" size="1 1 0.1"/>
+        <flexcomp name="blk" type="direct" point=")"
+       << pts << R"(" element=")" << elems
+       << R"(" dim="2" dof="trilinear" cellcount="2 2 2" pos="0 0 0.08"
+              mass="1.0" radius="0.001">
+          <elasticity young="1e5" poisson="0.3" damping="0.01"/>
+          <contact condim="1" selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    mjModel* m = Load(ss.str().c_str());
+    ASSERT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    int max_iter = 0;
+    for (int s = 0; s < 120; s++) {
+      mj_step(m, d);
+      max_iter = std::max(max_iter, d->solver_niter[0]);
+    }
+    double zmean = 0;
+    int nv = m->flex_vertnum[0];
+    for (int v = 0; v < nv; v++) zmean += d->flexvert_xpos[3 * v + 2];
+    *zmean_out = zmean / nv;
+    *max_iter_out = max_iter;
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  };
+
+  double z_coarse = 0, z_fine = 0;
+  int it_coarse = 0, it_fine = 0;
+  run_res(2, &z_coarse, &it_coarse);
+  run_res(12, &z_fine, &it_fine);
+  EXPECT_NEAR(z_coarse, z_fine, MjTol(1e-4, 5e-4));
+  EXPECT_LE(it_fine, 25);
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include <mujoco/mjdata.h>
+#include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 #include "engine/engine_callback.h"
@@ -56,6 +57,8 @@
 #define IPC_WS_TOL 1e-8              // round-off guard on the working set's residual test (m)
 #define IPC_FRIC_REST 0.1            // friction: a pair rests while its gap exceeds its standoff
                                      // by no more than this fraction of the standoff
+#define IPC_ELASTIC_MU_SCALE 20.0    // elastic stiffness floor for interpolated IPC nodes:
+                                     // mu_eff >= IPC_ELASTIC_MU_SCALE * K_diag (timestep-invariant)
 
 // The three constants below are absolute lengths and speeds, tuned on metre-scale models with
 // millimetre-thick flexes at 1-2 ms steps; a model at another scale needs them rescaled.
@@ -725,6 +728,7 @@ static void ipc_seamDedup(mjData* d, ipcCon* aset, int naset, const mjtNum* mass
 typedef struct {
   int nfd;             // number of IPC flexes
   int maxnode;         // largest flex_nodenum among interpolated IPC flexes
+  int maxw;            // max mj_flexInterpWeights count across interpolated IPC flexes
   const int* flist;    // IPC flex ids                                                 (nfd)
   const int* fxadr;    // free-point offset of each IPC flex                           (nfd)
   const int* fnadr;    // node offset of each IPC flex (-1 if not interpolated)        (nfd)
@@ -736,13 +740,105 @@ typedef struct {
   const int* npjdof;   // chain dof indices                                            (nnpj)
   const mjtNum* npjac; // 3 x npjnv constant world Jacobian per chain node             (3*nnpj)
   const mjtNum* nmass; // per-node effective mass (0 for static/interior nodes)        (nfn)
+  mjtNum* narea;       // per-node active-patch weighted dual area                     (nfn)
+  mjtNum* varea;       // per-point rest boundary dual area (lazy per flex)            (npt)
+  char* fareadone;     // per-flex flag: rest dual areas computed                      (nfd)
   int* vxdof;          // per-point dynamic node dof bound (-1 = not yet computed)     (npt)
   mjtNum* nxbuf;       // scratch buffer for one flex's node positions                 (3*maxnode)
 } ipcInterp;
 
 
-// lazily compute effective mass (1 / sum_j w_j^2 / m_j) and dynamic-dof count vxdof[v] for any
-// interpolated-flex vertex touched by the active set aset; vertices never in contact are skipped
+// Compute timestep- and solver-independent elastic stiffness floor in mass units for every node
+// of interpolated flex fi directly from m->flex_stiffness (stored as -K, negative restoring-force
+// convention):
+//   emass[ln] = (IPC_ELASTIC_MU_SCALE / mjFLEXCONTACT_OMEGA2) * sum_fe (-tr(K_fe[ln, ln])) / 3.
+// Reading the unscaled rest element stiffness avoids h*damping inflation and Newton-vs-CG CSR
+// assembly differences, and tr(R K_aa R^T) = tr(K_aa) is exact under corotation.
+static void ipc_flexNodeElasticMass(const mjModel* m, int fi, mjtNum* emass) {
+  int nn = m->flex_nodenum[fi];
+  for (int ln=0; ln < nn; ln++) emass[ln] = 0;
+  if (mjDISABLED(mjDSBL_SPRING) || !mjd_flexInterp_processed(m, fi)) return;
+
+  int order = m->flex_interp[fi];
+  int shell = order < 0;
+  order = shell ? -order : order;
+  int cx = m->flex_cellnum[3 * fi + 0];
+  int cy = m->flex_cellnum[3 * fi + 1];
+  int cz = m->flex_cellnum[3 * fi + 2];
+  int ny_g = cy * order + 1;
+  int nz_g = cz * order + 1;
+  int npe = shell ? (order + 1) * (order + 1)
+                  : (order + 1) * (order + 1) * (order + 1);
+  int nelem = shell ? 2 * (cy * cz + cx * cz + cx * cy) : cx * cy * cz;
+  int dim_e = 3 * npe;
+  const mjtNum* K = m->flex_stiffness + m->flex_stiffnessadr[fi];
+  mjtNum scale = IPC_ELASTIC_MU_SCALE / (3.0 * mjFLEXCONTACT_OMEGA2);
+
+  int gindices[27];  // max npe = (2+1)^3 for quadratic 3D
+  for (int fe=0; fe < nelem; fe++) {
+    const mjtNum* k_elem = K + (size_t)fe * dim_e * dim_e;
+    if (!shell && k_elem[0] == 0) continue;  // empty cell in volume mode
+    if (shell) {
+      mju_flexGatherFaceState(order, cx, cy, cz, fe, NULL, NULL, NULL,
+                              NULL, NULL, NULL, gindices, NULL);
+    } else {
+      int ci = fe / (cy * cz);
+      int cj = (fe / cz) % cy;
+      int ck = fe % cz;
+      int local = 0;
+      for (int li=0; li <= order; li++) {
+        int gi_off = (ci * order + li) * ny_g * nz_g;
+        for (int lj=0; lj <= order; lj++) {
+          int gj_off = gi_off + (cj * order + lj) * nz_g + ck * order;
+          for (int lk=0; lk <= order; lk++) {
+            gindices[local++] = gj_off + lk;
+          }
+        }
+      }
+    }
+    for (int a=0; a < npe; a++) {
+      int i0 = 3 * a;
+      mjtNum tr = -(k_elem[(i0 + 0) * dim_e + (i0 + 0)] +
+                    k_elem[(i0 + 1) * dim_e + (i0 + 1)] +
+                    k_elem[(i0 + 2) * dim_e + (i0 + 2)]);
+      if (tr > 0) emass[gindices[a]] += scale * tr;
+    }
+  }
+}
+
+
+// compute rest boundary dual area per vertex of a dim=2 or dim=3 flex
+static void ipc_flexVertArea(const mjModel* m, int fk, mjtNum* varea) {
+  int nv = m->flex_vertnum[fk], v0 = m->flex_vertadr[fk];
+  for (int lv=0; lv < nv; lv++) varea[lv] = 0;
+  int ntri = 0;
+  const int* tri = NULL;
+  if (m->flex_dim[fk] == 2) {
+    ntri = m->flex_elemnum[fk];
+    tri = m->flex_elem + m->flex_elemdataadr[fk];
+  } else if (m->flex_dim[fk] == 3 && m->flex_shellnum[fk] > 0 && m->flex_shelldataadr[fk] >= 0) {
+    ntri = m->flex_shellnum[fk];
+    tri = m->flex_shell + m->flex_shelldataadr[fk];
+  }
+  for (int t=0; t < ntri; t++) {
+    int a = tri[3 * t + 0], b = tri[3 * t + 1], c = tri[3 * t + 2];
+    const mjtNum* xa = m->flex_vert0 + 3 * (v0 + a);
+    const mjtNum* xb = m->flex_vert0 + 3 * (v0 + b);
+    const mjtNum* xc = m->flex_vert0 + 3 * (v0 + c);
+    mjtNum ab[3], ac[3], cr[3];
+    mju_sub3(ab, xb, xa);
+    mju_sub3(ac, xc, xa);
+    mju_cross(cr, ab, ac);
+    mjtNum a3 = (1.0 / 6.0) * mju_norm3(cr);  // triangle area / 3
+    varea[a] += a3;
+    varea[b] += a3;
+    varea[c] += a3;
+  }
+}
+
+
+// lazily compute effective mass (1 / sum_j w_j^2 / m_j), rest dual areas (once per flex), and
+// dynamic-dof count vxdof[v] for any interpolated-flex vertex touched by the active set aset
 static void ipc_ensureInterpVerts(const mjModel* m, const ipcInterp* inp, const ipcCon* aset,
                                   int naset, const int* pt2flex, const int* pt2vg, mjtNum* mass) {
   if (!inp || !naset) return;
@@ -757,6 +853,10 @@ static void ipc_ensureInterpVerts(const mjModel* m, const ipcInterp* inp, const 
         continue;
       }
       int fk = inp->flist[k];
+      if (!inp->fareadone[k]) {
+        inp->fareadone[k] = 1;
+        ipc_flexVertArea(m, fk, inp->varea + inp->fxadr[k]);
+      }
       int cnode[mjMAXFLEXINTERPW];
       mjtNum cweight[mjMAXFLEXINTERPW];
       int nn = mj_flexInterpWeights(m, fk, m->flex_vert0 + 3 * pt2vg[v], cnode, cweight);
@@ -788,6 +888,113 @@ static void ipc_ensureInterpVerts(const mjModel* m, const ipcInterp* inp, const 
       }
     }
   }
+}
+
+
+// Active-area effective mass for interpolated IPC flexes:
+//   S_j^act = sum_{u active} |w_{u,j}| A_u,   m_v = A_v / sum_{j dyn} (|w_{v,j}| S_j^act / m_j).
+// Reduces identically to 1 / sum(w_j^2 / m_j) for an isolated point contact (preserving stiffness
+// on sharp bumps/ridges), while giving uniform surface-density stiffness m_v / A_v = m / S^act on
+// flat, refined, or non-uniformly triangulated contact patches.
+static void ipc_updateActiveAreaMass(const mjModel* m, mjData* d, const ipcInterp* inp,
+                                     const ipcCon* aset, int naset, const mjtNum* rad, mjtNum ghat,
+                                     const int* pt2flex, const int* flist1d, const int* pt2vg,
+                                     int npt, int nfn, mjtNum* mass) {
+  if (!inp || !naset) return;
+  mj_markStack(d);
+  char* vact = mjSTACKALLOC(d, npt > 0 ? npt : 1, char);
+  char* vseen = mjSTACKALLOC(d, npt > 0 ? npt : 1, char);
+  int* seenlist = mjSTACKALLOC(d, npt > 0 ? npt : 1, int);
+  int nseen = 0;
+  for (int i=0; i < npt; i++) {
+    vact[i] = 0;
+    vseen[i] = 0;
+  }
+  for (int i=0; i < nfn; i++) inp->narea[i] = 0;
+
+  for (int c=0; c < naset; c++) {
+    const ipcCon* con = &aset[c];
+    if (con->dup_rep >= 0) continue;
+    int vv[4], nvv = mjc_pairVerts(vv, IPC_PAIR(con));
+    for (int p=0; p < nvv; p++) {
+      int v = vv[p];
+      if (inp->fnadr[pt2flex[v]] < 0) continue;
+      if (!vseen[v]) {
+        vseen[v] = 1;
+        seenlist[nseen++] = v;
+      }
+    }
+    mjtNum delta = ipc_pairStandoff(m, pt2flex, flist1d, IPC_PAIR(con), rad, ghat);
+    if (con->lam > 0 || con->ld0 - delta <= 3 * delta) {
+      // mark only vertices with nonzero linearized contact weight so corner/edge hits do not
+      // inflate S_j^act with uninvolved triangle vertices
+      for (int p=0; p < con->lniv; p++) {
+        if (mju_abs(con->lcw[p]) <= 1e-6) continue;
+        int v = con->liv[p];
+        if (inp->fnadr[pt2flex[v]] < 0) continue;
+        vact[v] = 1;
+      }
+    }
+  }
+  if (!nseen) {
+    mj_freeStack(d);
+    return;
+  }
+
+  // cache mj_flexInterpWeights once per seen vertex across the area-accumulation and mass passes
+  int maxw = inp->maxw;
+  int* wnn = mjSTACKALLOC(d, nseen, int);
+  int* wnode = mjSTACKALLOC(d, nseen * maxw, int);
+  mjtNum* wval = mjSTACKALLOC(d, nseen * maxw, mjtNum);
+
+  for (int i=0; i < nseen; i++) {
+    int v = seenlist[i];
+    int k = pt2flex[v], fk = inp->flist[k], n0 = inp->fnadr[k];
+    int* cn = wnode + i * maxw;
+    mjtNum* cw = wval + i * maxw;
+    int nn = mj_flexInterpWeights(m, fk, m->flex_vert0 + 3 * pt2vg[v], cn, cw);
+    wnn[i] = nn;
+    if (vact[v] && inp->varea[v] > 0) {
+      mjtNum av = inp->varea[v];
+      for (int q=0; q < nn; q++) {
+        inp->narea[n0 + cn[q]] += mju_abs(cw[q]) * av;
+      }
+    }
+  }
+
+  for (int i=0; i < nseen; i++) {
+    int v = seenlist[i];
+    int k = pt2flex[v], n0 = inp->fnadr[k];
+    int nn = wnn[i];
+    const int* cn = wnode + i * maxw;
+    const mjtNum* cw = wval + i * maxw;
+    mjtNum inv_m = 0, inv_m_act = 0, m_dyn_max = 0;
+    for (int q=0; q < nn; q++) {
+      mjtNum wq = cw[q];
+      if (wq == 0) continue;
+      int ni = n0 + cn[q];
+      if (inp->ndofadr[ni] < 0 && inp->npjnv[ni] <= 0) continue;
+      if (inp->nmass[ni] > 0) {
+        inv_m += (wq * wq) / inp->nmass[ni];
+        if (inp->nmass[ni] > m_dyn_max) m_dyn_max = inp->nmass[ni];
+        if (vact[v] && inp->narea[ni] > 0) {
+          inv_m_act += mju_abs(wq) * inp->narea[ni] / inp->nmass[ni];
+        }
+      }
+    }
+    if (vact[v] && inv_m_act > 0 && inp->varea[v] > 0) {
+      mjtNum mv = inp->varea[v] / inv_m_act;
+      mjtNum mcap = 1e4 * m_dyn_max;
+      mass[v] = mv < mcap ? mv : mcap;
+    } else if (inv_m > 0) {
+      mjtNum mv = 1.0 / inv_m;
+      mjtNum mcap = 1e4 * m_dyn_max;
+      mass[v] = mv < mcap ? mv : mcap;
+    } else {
+      mass[v] = 0;
+    }
+  }
+  mj_freeStack(d);
 }
 
 
@@ -1652,6 +1859,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
   int* nbody = NULL;
   int* ndofadr = NULL;
   mjtNum* nmass = NULL;
+  mjtNum* nemass = NULL;
   int* vxdof = NULL;
   if (has_interp) {
     nnodebody = mjSTACKALLOC(d, (m->nbody > 0 ? m->nbody : 1), int);
@@ -1670,6 +1878,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     nbody = mjSTACKALLOC(d, nfn_a, int);
     ndofadr = mjSTACKALLOC(d, nfn_a, int);
     nmass = mjSTACKALLOC(d, nfn_a, mjtNum);
+    nemass = mjSTACKALLOC(d, nfn_a, mjtNum);
     vxdof = mjSTACKALLOC(d, (npt > 0 ? npt : 1), int);
     for (int v=0; v < npt; v++) vxdof[v] = 0;
   }
@@ -1688,6 +1897,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
         pbody[v] = -1;
       }
       int na_k = m->flex_nodeadr[fi], nn_k = m->flex_nodenum[fi], n0 = fnadr[k];
+      ipc_flexNodeElasticMass(m, fi, nemass + n0);
       for (int ln=0; ln < nn_k; ln++) {
         int ni = n0 + ln, ng = na_k + ln;
         int nbid = m->flex_nodebodyid[ng];
@@ -1707,7 +1917,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
         if (slides) {
           int da = m->body_dofadr[nbid];
           ndofadr[ni] = da;
-          nmass[ni] = d->M[m->M_rowadr[da] + m->M_rownnz[da] - 1];
+          nmass[ni] = d->M[m->M_rowadr[da] + m->M_rownnz[da] - 1] + nemass[ni];
           isflexvert[nbid] = 1;
         }
       }
@@ -1885,8 +2095,15 @@ void mj_ipc(const mjModel* m, mjData* d) {
     if (has_interp) {
       for (int ni=0; ni < nfn; ni++) {
         if (npjnv[ni] > 0) {
-          int wb = m->body_weldid[nbody[ni]];
+          int nbid = nbody[ni];
+          int wb = m->body_weldid[nbid];
           nmass[ni] = m->body_subtreemass[wb] / npin[wb];
+          int ja = m->body_jntadr[nbid];
+          if (wb == nbid && m->body_dofnum[nbid] == 3 && m->body_jntnum[nbid] == 3 &&
+              m->jnt_type[ja] == mjJNT_SLIDE && m->jnt_type[ja + 1] == mjJNT_SLIDE &&
+              m->jnt_type[ja + 2] == mjJNT_SLIDE && npin[wb] == 1) {
+            nmass[ni] += nemass[ni];
+          }
         }
       }
     }
@@ -1917,6 +2134,10 @@ void mj_ipc(const mjModel* m, mjData* d) {
     int* npjdof = mjSTACKALLOC(d, (nnpj > 0 ? nnpj : 1), int);
     mjtNum* npjac = mjSTACKALLOC(d, (nnpj > 0 ? 3 * nnpj : 1), mjtNum);
     mjtNum* nxbuf = mjSTACKALLOC(d, (maxnode > 0 ? 3 * maxnode : 1), mjtNum);
+    mjtNum* narea = mjSTACKALLOC(d, (nfn > 0 ? nfn : 1), mjtNum);
+    mjtNum* varea = mjSTACKALLOC(d, (npt > 0 ? npt : 1), mjtNum);
+    char* fareadone = mjSTACKALLOC(d, (nfd > 0 ? nfd : 1), char);
+    for (int k=0; k < nfd; k++) fareadone[k] = 0;
     for (int ni=0, adr = 0; ni < nfn; ni++) {
       if (npjnv[ni] <= 0) continue;
       int NV = mj_bodyChain(m, nbody[ni], chain);
@@ -1964,8 +2185,17 @@ void mj_ipc(const mjModel* m, mjData* d) {
         if (flex_dyn) fidx[v] = nfree++;
       }
     }
+    int maxw = 8;
+    for (int k=0; k < nfd; k++) {
+      if (fnadr[k] < 0) continue;
+      int o = m->flex_interp[flist[k]];
+      int w = (o < 0) ? mjMAXFLEXINTERPW : (o + 1) * (o + 1) * (o + 1);
+      if (w > mjMAXFLEXINTERPW) w = mjMAXFLEXINTERPW;
+      if (w > maxw) maxw = w;
+    }
     inp_storage.nfd = nfd;
     inp_storage.maxnode = maxnode;
+    inp_storage.maxw = maxw;
     inp_storage.flist = flist;
     inp_storage.fxadr = fxadr;
     inp_storage.fnadr = fnadr;
@@ -1977,6 +2207,9 @@ void mj_ipc(const mjModel* m, mjData* d) {
     inp_storage.npjdof = npjdof;
     inp_storage.npjac = npjac;
     inp_storage.nmass = nmass;
+    inp_storage.narea = narea;
+    inp_storage.varea = varea;
+    inp_storage.fareadone = fareadone;
     inp_storage.vxdof = vxdof;
     inp_storage.nxbuf = nxbuf;
     inp = &inp_storage;
@@ -2131,6 +2364,8 @@ void mj_ipc(const mjModel* m, mjData* d) {
     ipcGapArg ga = {aset, NULL, NULL, naset, 0, xfree, gv, ge, rad};
     ipc_gapLoop(m, d, &ga);
     ipc_seamDedup(d, aset, naset, mass);
+    ipc_updateActiveAreaMass(m, d, inp, aset, naset, rad, ghat, pt2flex, flist1d, pt2vg, npt, nfn,
+                             mass);
     ipc_seedLambda(m, d, aset, naset, d->flexvert_lambda, mass, rad, ghat, pt2flex, flist1d, pt2vg,
                    npt);
     ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_NARROW);
@@ -2184,6 +2419,8 @@ void mj_ipc(const mjModel* m, mjData* d) {
       ipcGapArg ga = {wcon, NULL, NULL, wncon, 0, xfree, gv, ge, rad};
       ipc_gapLoop(m, d, &ga);
       ipc_seamDedup(d, wcon, wncon, mass);
+      ipc_updateActiveAreaMass(m, d, inp, wcon, wncon, rad, ghat, pt2flex, flist1d, pt2vg, npt, nfn,
+                               mass);
       ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_NARROW);
     }
     // x persists across outer iterations (the paper's warm start)
