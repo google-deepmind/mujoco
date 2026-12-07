@@ -352,6 +352,54 @@ TEST_F(Mat2RotTest, FastQuadraticConvergenceAnisotropicStretch) {
   }
 }
 
+TEST_F(Mat2RotTest, FinalNewtonPolish) {
+  // Sub-threshold rotation (angle < kRotEps = 1e-9): the stopping check fires
+  // on iteration 0, and the final polish step must still be applied.
+  const mjtNum tiny = static_cast<mjtNum>(5e-10);
+  mjtNum axis[3] = {1, -2, 3};
+  mju_normalize3(axis);
+  mjtNum target[4], rot[9];
+  mju_axisAngle2Quat(target, axis, tiny);
+  mju_quat2Mat(rot, target);
+
+  mjtNum quat[4] = {1, 0, 0, 0};
+  EXPECT_EQ(mju_mat2Rot(quat, rot), 0);
+  EXPECT_NEAR(quat[0], target[0], MjTol(1e-14, 1e-6));
+  for (int i = 1; i < 4; i++) {
+    EXPECT_NEAR(quat[i], target[i], MjTol(1e-14, 1e-14));
+  }
+
+  // Sweep across iteration-count boundaries on a tilted, stretched, sheared
+  // matrix (residual stays near round-off instead of jumping up to ~1e-9).
+  const mjtNum S[9] = {
+      static_cast<mjtNum>(1.03),  static_cast<mjtNum>(0.02),
+      static_cast<mjtNum>(-0.01), static_cast<mjtNum>(0.02),
+      static_cast<mjtNum>(1.01),  static_cast<mjtNum>(0.03),
+      static_cast<mjtNum>(-0.01), static_cast<mjtNum>(0.03),
+      static_cast<mjtNum>(0.5),
+  };
+  int prev_iter = -1;
+  int iter_changes = 0;
+  for (int k = 0; k <= 150; k++) {
+    mjtNum phi = static_cast<mjtNum>(k * 0.01);
+    mjtNum qref[4], Rref[9], mat[9];
+    mju_axisAngle2Quat(qref, axis, phi);
+    mju_quat2Mat(Rref, qref);
+    mji_mulMatMat3(mat, Rref, S);
+
+    mjtNum q[4] = {1, 0, 0, 0};
+    int niter = mju_mat2Rot(q, mat);
+    if (prev_iter >= 0 && niter != prev_iter) {
+      iter_changes++;
+    }
+    prev_iter = niter;
+    mjtNum res[9];
+    mju_quat2Mat(res, q);
+    EXPECT_THAT(res, Pointwise(MjNear(1e-14, 2e-6), Rref)) << "k=" << k;
+  }
+  EXPECT_GT(iter_changes, 0);
+}
+
 using DerivExpmapTest = MujocoTest;
 
 // mju_derivExpmap is the rate of the rotation vector log(exp(expmap) * exp(t *
