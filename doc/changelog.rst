@@ -77,6 +77,9 @@ Deformables
 - Fixed a crash when compiling an interpolated :ref:`flex<deformable-flex>` whose vertices are given in a single body.
 - Fixed a load error ("flexedge_J_rownnz too small") for a rigid :ref:`flex<deformable-flex>` with edge stiffness or
   damping on a moving body.
+- :ref:`mj_energyPos` (and the :ref:`e_potential<sensor-e_potential>` sensor) now includes bending and twist elastic
+  energy for 1D :ref:`flexes<deformable-flex>` (discrete elastic rods), in both CPU MuJoCo and MuJoCo Warp. Previously
+  only edge-stretch energy was summed.
 
 Rendering
 ^^^^^^^^^

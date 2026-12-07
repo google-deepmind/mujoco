@@ -29,6 +29,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.island import is_repeated_fixed_sup
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXCONPAIR
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
+from mujoco.mjx.third_party.mujoco_warp._src.types import ROD_HINGE_SIZE
 from mujoco.mjx.third_party.mujoco_warp._src.types import ConDataField
 from mujoco.mjx.third_party.mujoco_warp._src.types import ConeType
 from mujoco.mjx.third_party.mujoco_warp._src.types import ConstraintType
@@ -190,6 +191,112 @@ def _cam_projection(
       denom = MJ_MINVAL
 
   return wp.vec2(pixel_x, pixel_y) / denom + 0.5 * wp.vec2(float(res[0]), float(res[1]))
+
+
+# smoothing of curved rod references at zero curvature, relative to the reference curvature
+_ROD_SMOOTH = 1.0e-4
+
+
+@wp.func
+def _rod_hinge_kb(xa: wp.vec3, xv: wp.vec3, xb: wp.vec3) -> Tuple[bool, wp.vec3]:
+  """Curvature binormal kb = 2 e0 x e1 / (|e0||e1| + e0.e1) of a 1D rod hinge."""
+  e0 = xv - xa
+  e1 = xb - xv
+  l0 = wp.length(e0)
+  l1 = wp.length(e1)
+  denom = l0 * l1 + wp.dot(e0, e1)
+  if l0 < MJ_MINVAL or l1 < MJ_MINVAL or denom < MJ_MINVAL:
+    return False, wp.vec3(0.0)
+  return True, (2.0 / denom) * wp.cross(e0, e1)
+
+
+@wp.func
+def _rod_hinge_energy(kb: wp.vec3, k: float, kb0: float) -> float:
+  """Bending energy of a single rod hinge: k |kb|^2 (straight) or smoothed k (|kb| - kb0)^2."""
+  if kb0 == 0.0:
+    return k * wp.dot(kb, kb)
+  e2 = wp.static(_ROD_SMOOTH * _ROD_SMOOTH)
+  gam = wp.static((1.0 + _ROD_SMOOTH * _ROD_SMOOTH) ** 0.5)
+  c = wp.length(kb) / kb0
+  rho = wp.sqrt(c * c + e2)
+  diff = (rho - gam) * kb0
+  return k * diff * diff
+
+
+@wp.func
+def _rod_pair_energy(
+  # In:
+  x0: wp.vec3,
+  x1: wp.vec3,
+  x2: wp.vec3,
+  x3: wp.vec3,
+  w0: float,
+  w1: float,
+  prm: wp.vec4,
+) -> float:
+  """Bending and dihedral torsion energy of a rod hinge pair."""
+  r0a = prm[0]
+  r0b = prm[1]
+  tc = prm[2]
+  ts = prm[3]
+  kt = wp.sqrt(tc * tc + ts * ts)
+  if w0 <= 0.0 and w1 <= 0.0 and kt <= 0.0:
+    return 0.0
+
+  oka, kba = _rod_hinge_kb(x0, x1, x2)
+  okb, kbb = _rod_hinge_kb(x1, x2, x3)
+  edge = x2 - x1
+  ledge = wp.length(edge)
+  if not oka or not okb or ledge < MJ_MINVAL:
+    return 0.0
+
+  u, v = math.orthogonals(edge / ledge)
+  om0 = wp.dot(kba, u)
+  om1 = wp.dot(kba, v)
+  om2 = wp.dot(kbb, u)
+  om3 = wp.dot(kbb, v)
+
+  e2 = wp.static(_ROD_SMOOTH * _ROD_SMOOTH)
+  gam = wp.static((1.0 + _ROD_SMOOTH * _ROD_SMOOTH) ** 0.5)
+  energy = float(0.0)
+
+  ra2 = om0 * om0 + om1 * om1
+  rhoa = float(0.0)
+  if r0a > 0.0:
+    ca = wp.sqrt(ra2) / r0a
+    rhoa = wp.sqrt(ca * ca + e2)
+    da = (rhoa - gam) * r0a
+    energy += w0 * da * da
+  else:
+    energy += w0 * ra2
+
+  rb2 = om2 * om2 + om3 * om3
+  rhob = float(0.0)
+  if r0b > 0.0:
+    cb = wp.sqrt(rb2) / r0b
+    rhob = wp.sqrt(cb * cb + e2)
+    db = (rhob - gam) * r0b
+    energy += w1 * db * db
+  else:
+    energy += w1 * rb2
+
+  if kt > 0.0:
+    alpa = float(0.0)
+    if r0a > 0.0:
+      alpa = gam / (rhoa * r0a)
+    alpb = float(0.0)
+    if r0b > 0.0:
+      alpb = gam / (rhob * r0b)
+    nta0 = alpa * om0
+    nta1 = alpa * om1
+    ntb0 = alpb * om2
+    ntb1 = alpb * om3
+    inv_kt = 1.0 / kt
+    dx = (tc * nta0 - ts * nta1) * inv_kt - ntb0
+    dy = (ts * nta0 + tc * nta1) * inv_kt - ntb1
+    energy += kt * (dx * dx + dy * dy)
+
+  return energy
 
 
 @wp.kernel
@@ -3380,6 +3487,226 @@ def _energy_pos_passive_flex(deterministic: bool = False):
   return kernel
 
 
+@cache_kernel
+def _energy_pos_passive_flex_rod(deterministic: bool = False):
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+
+  @wp.kernel(module="unique", module_options=module_options)
+  def kernel(
+    # Model:
+    qpos0: wp.array2d[float],
+    jnt_qposadr: wp.array[int],
+    flex_dim: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_vertadr: wp.array[int],
+    flex_bendingadr: wp.array[int],
+    flex_plasticadr: wp.array[int],
+    flex_vertbodyid: wp.array[int],
+    flex_bending: wp.array[float],
+    flex_rigid: wp.array[bool],
+    flex_rod_is_chain: wp.array[bool],
+    flex_rod_root_clamped: wp.array[bool],
+    flex_rod_tail_clamped: wp.array[bool],
+    flex_rod_hingeadr: wp.array[int],
+    flex_rod_edgeadr: wp.array[int],
+    flex_rod_edgenum: wp.array[int],
+    flex_rodedge_vert: wp.array[wp.vec2i],
+    flex_rodedge_jnt: wp.array[int],
+    # Data in:
+    qpos_in: wp.array2d[float],
+    plastic_in: wp.array2d[float],
+    xquat_in: wp.array2d[wp.quat],
+    flexvert_xpos_in: wp.array2d[wp.vec3],
+    flex_rod_ref_ok_in: wp.array2d[bool],
+    flex_rod_frame0_loc_in: wp.array3d[wp.vec3],
+    flex_rod_frame0_ref_in: wp.array3d[wp.vec3],
+    flex_rod_tail_loc_in: wp.array3d[wp.vec3],
+    flex_rodhinge_om0_in: wp.array2d[wp.vec2],
+    # Data out:
+    energy_out: wp.array[wp.vec2],
+  ):
+    """Bending and twist potential energy of 1D discrete elastic rods (mj_rodEnergy)."""
+    worldid, f = wp.tid()
+    if flex_rigid[f] or flex_interp[f] != 0 or flex_dim[f] != 1:
+      return
+    bendingadr = flex_bendingadr[f]
+    if bendingadr < 0:
+      return
+    nhinge = int(flex_bending[bendingadr])
+    if nhinge <= 0:
+      return
+
+    va = flex_vertadr[f]
+    hadr = flex_rod_hingeadr[f]
+    eadr = flex_rod_edgeadr[f]
+    nedge = flex_rod_edgenum[f]
+
+    # open DER rod chain path (matches mj_rodChain)
+    energy = float(0.0)
+    chain_ok = bool(False)
+    if flex_rod_is_chain[f] and flex_rod_ref_ok_in[worldid, f] and hadr >= 0 and eadr >= 0 and nedge == nhinge + 1:
+      z3 = wp.vec3(0.0)
+      ok0, anc0, _tp0, t0, u0, v0, _l0 = support.rod_chain_edge_director(
+        flex_vertadr,
+        flex_plasticadr,
+        flex_vertbodyid,
+        flex_rod_root_clamped,
+        flex_rod_tail_clamped,
+        flex_rod_edgeadr,
+        flex_rod_edgenum,
+        flex_rodedge_vert,
+        plastic_in,
+        xquat_in,
+        flexvert_xpos_in,
+        flex_rod_frame0_loc_in,
+        flex_rod_frame0_ref_in,
+        flex_rod_tail_loc_in,
+        worldid,
+        f,
+        0,
+        z3,
+        z3,
+      )
+      if ok0:
+        chain_ok = bool(True)
+        padr = flex_plasticadr[f]
+        q0_id = worldid % qpos0.shape[0]
+        jnt0 = flex_rodedge_jnt[eadr]
+        theta0 = float(0.0)
+        if jnt0 >= 0:
+          p0 = jnt_qposadr[jnt0]
+          theta0 = qpos_in[worldid, p0] - qpos0[q0_id, p0]
+        c0 = wp.cos(theta0)
+        s0 = wp.sin(theta0)
+
+        for h in range(nhinge):
+          ok1, anc1, _tp1, t1, u1, v1, _l1 = support.rod_chain_edge_director(
+            flex_vertadr,
+            flex_plasticadr,
+            flex_vertbodyid,
+            flex_rod_root_clamped,
+            flex_rod_tail_clamped,
+            flex_rod_edgeadr,
+            flex_rod_edgenum,
+            flex_rodedge_vert,
+            plastic_in,
+            xquat_in,
+            flexvert_xpos_in,
+            flex_rod_frame0_loc_in,
+            flex_rod_frame0_ref_in,
+            flex_rod_tail_loc_in,
+            worldid,
+            f,
+            h + 1,
+            t0,
+            u0,
+          )
+          if not ok1:
+            chain_ok = bool(False)
+            break
+          ok_pth, u_trans, v_trans = support.rod_parallel_transport(t0, t1, u0)
+          if not ok_pth:
+            chain_ok = bool(False)
+            break
+
+          b_h = bendingadr + 1 + ROD_HINGE_SIZE * h
+          v0_h = va + int(flex_bending[b_h + 0])
+          v1_h = va + int(flex_bending[b_h + 1])
+          v2_h = va + int(flex_bending[b_h + 2])
+          ok_kb, kb_h = _rod_hinge_kb(
+            flexvert_xpos_in[worldid, v0_h],
+            flexvert_xpos_in[worldid, v1_h],
+            flexvert_xpos_in[worldid, v2_h],
+          )
+          if not ok_kb:
+            chain_ok = bool(False)
+            break
+
+          dpsi_h = wp.atan2(wp.dot(u1, v_trans), wp.dot(u1, u_trans))
+          if padr >= 0 and anc0 and anc1:
+            psi_prev = plastic_in[worldid, padr + 6 * nedge + h]
+            dpsi_h -= 2.0 * wp.pi * wp.round((dpsi_h - psi_prev) / (2.0 * wp.pi))
+
+          jnt1 = flex_rodedge_jnt[eadr + h + 1]
+          theta1 = float(0.0)
+          if jnt1 >= 0:
+            p1 = jnt_qposadr[jnt1]
+            theta1 = qpos_in[worldid, p1] - qpos0[q0_id, p1]
+          c1 = wp.cos(theta1)
+          s1 = wp.sin(theta1)
+
+          k1 = flex_bending[b_h + 4]
+          k2 = k1 + flex_bending[b_h + 5]
+          kt = flex_bending[b_h + 8]
+          om0_h = flex_rodhinge_om0_in[worldid, hadr + h]
+          w1_0 = om0_h[0]
+          w2_0 = om0_h[1]
+
+          om0_0 = wp.dot(kb_h, u0)
+          om0_1 = wp.dot(kb_h, v0)
+          dw1_0 = (c0 * om0_0 + s0 * om0_1) - w1_0
+          dw2_0 = (-s0 * om0_0 + c0 * om0_1) - w2_0
+
+          om1_0 = wp.dot(kb_h, u1)
+          om1_1 = wp.dot(kb_h, v1)
+          dw1_1 = (c1 * om1_0 + s1 * om1_1) - w1_0
+          dw2_1 = (-s1 * om1_0 + c1 * om1_1) - w2_0
+
+          dtheta = theta1 - theta0 + dpsi_h
+          energy += (
+            0.5 * (k1 * (dw1_0 * dw1_0 + dw1_1 * dw1_1) + k2 * (dw2_0 * dw2_0 + dw2_1 * dw2_1))
+            + kt * dtheta * dtheta
+          )
+
+          anc0 = anc1
+          t0 = t1
+          u0 = u1
+          v0 = v1
+          theta0 = theta1
+          c0 = c1
+          s0 = s1
+
+    if not chain_ok:
+      energy = float(0.0)
+      for h in range(nhinge):
+        adr = bendingadr + 1 + ROD_HINGE_SIZE * h
+        gv0 = va + int(flex_bending[adr + 0])
+        gv1 = va + int(flex_bending[adr + 1])
+        gv2 = va + int(flex_bending[adr + 2])
+        v3_loc = int(flex_bending[adr + 3])
+        if v3_loc < 0:
+          ok_fkb, kb = _rod_hinge_kb(
+            flexvert_xpos_in[worldid, gv0],
+            flexvert_xpos_in[worldid, gv1],
+            flexvert_xpos_in[worldid, gv2],
+          )
+          if ok_fkb:
+            energy += _rod_hinge_energy(kb, flex_bending[adr + 4], flex_bending[adr + 6])
+        else:
+          prm = wp.vec4(
+            flex_bending[adr + 6],
+            flex_bending[adr + 7],
+            flex_bending[adr + 8],
+            flex_bending[adr + 9],
+          )
+          energy += _rod_pair_energy(
+            flexvert_xpos_in[worldid, gv0],
+            flexvert_xpos_in[worldid, gv1],
+            flexvert_xpos_in[worldid, gv2],
+            flexvert_xpos_in[worldid, va + v3_loc],
+            flex_bending[adr + 4],
+            flex_bending[adr + 5],
+            prm,
+          )
+
+    if energy != 0.0:
+      wp.atomic_add(energy_out, worldid, wp.vec2(energy, 0.0))
+
+  return kernel
+
+
 def energy_pos(m: Model, d: Data):
   """Position-dependent energy (potential)."""
   wp.launch(_energy_pos_zero, dim=d.nworld, outputs=[d.energy])
@@ -3441,6 +3768,43 @@ def energy_pos(m: Model, d: Data):
       ],
       outputs=[d.energy],
     )
+
+    # add 1D discrete elastic rod bending and twist energy
+    if m.nflexrodhinge > 0:
+      wp.launch(
+        _energy_pos_passive_flex_rod(bool(m.opt.deterministic & DeterminismType.ATOMICS)),
+        dim=(d.nworld, m.nflex),
+        inputs=[
+          m.qpos0,
+          m.jnt_qposadr,
+          m.flex_dim,
+          m.flex_interp,
+          m.flex_vertadr,
+          m.flex_bendingadr,
+          m.flex_plasticadr,
+          m.flex_vertbodyid,
+          m.flex_bending,
+          m.flex_rigid,
+          m.flex_rod_is_chain,
+          m.flex_rod_root_clamped,
+          m.flex_rod_tail_clamped,
+          m.flex_rod_hingeadr,
+          m.flex_rod_edgeadr,
+          m.flex_rod_edgenum,
+          m.flex_rodedge_vert,
+          m.flex_rodedge_jnt,
+          d.qpos,
+          d.plastic,
+          d.xquat,
+          d.flexvert_xpos,
+          d.flex_rod_ref_ok,
+          d.flex_rod_frame0_loc,
+          d.flex_rod_frame0_ref,
+          d.flex_rod_tail_loc,
+          d.flex_rodhinge_om0,
+        ],
+        outputs=[d.energy],
+      )
 
 
 @cache_kernel

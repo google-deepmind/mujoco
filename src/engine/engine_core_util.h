@@ -351,6 +351,9 @@ MJAPI int mj_rodChain(const mjModel* m, mjData* d, int f, mjtNum* energy_out,
                       mjtNum* Wk_out, mjtNum* Wd_out, mjtNum* ktheta_out,
                       mjtNum* state_out);
 
+// potential energy (bending and twist) of a 1D flex rod
+mjtNum mj_rodEnergy(const mjModel* m, mjData* d, int f);
+
 // size of the time-parallel state of a 1D DER rod in d->plastic (6*nedge + nhinge, or 0 if none)
 int mj_rodStateSize(const mjModel* m, int f);
 

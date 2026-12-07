@@ -3715,6 +3715,104 @@ int mj_rodChain(const mjModel* m, mjData* d, int f, mjtNum* energy_out,
 }
 
 
+// bending energy of a single rod hinge: k |kb|^2 (straight) or smoothed k (|kb| - kb0)^2 (curved)
+static mjtNum rodHingeEnergy(const mjtNum kb[3], mjtNum k, mjtNum kb0) {
+  if (kb0 == 0) {
+    return k * mju_dot3(kb, kb);
+  }
+  mjtNum e2 = mjROD_SMOOTH * mjROD_SMOOTH;
+  mjtNum gam = mju_sqrt(1 + e2);
+  mjtNum c = mju_norm3(kb) / kb0;
+  mjtNum rho = mju_sqrt(c*c + e2);
+  mjtNum diff = (rho - gam) * kb0;
+  return k * diff * diff;
+}
+
+
+// bending and dihedral torsion energy of a rod hinge pair in om space
+static mjtNum rodPairEnergy(const mjtNum om[4], mjtNum w0, mjtNum w1, const mjtNum prm[4]) {
+  mjtNum r0a = prm[0], r0b = prm[1], tc = prm[2], ts = prm[3];
+  mjtNum kt = mju_sqrt(tc*tc + ts*ts);
+  if (w0 <= 0 && w1 <= 0 && kt <= 0) {
+    return 0;
+  }
+
+  mjtNum e2 = mjROD_SMOOTH * mjROD_SMOOTH;
+  mjtNum gam = mju_sqrt(1 + e2);
+  mjtNum energy = 0;
+
+  mjtNum ra2 = om[0]*om[0] + om[1]*om[1];
+  mjtNum rhoa = 0;
+  if (r0a > 0) {
+    mjtNum ca = mju_sqrt(ra2) / r0a;
+    rhoa = mju_sqrt(ca*ca + e2);
+    mjtNum diff = (rhoa - gam) * r0a;
+    energy += w0 * diff * diff;
+  } else {
+    energy += w0 * ra2;
+  }
+
+  mjtNum rb2 = om[2]*om[2] + om[3]*om[3];
+  mjtNum rhob = 0;
+  if (r0b > 0) {
+    mjtNum cb = mju_sqrt(rb2) / r0b;
+    rhob = mju_sqrt(cb*cb + e2);
+    mjtNum diff = (rhob - gam) * r0b;
+    energy += w1 * diff * diff;
+  } else {
+    energy += w1 * rb2;
+  }
+
+  if (kt > 0) {
+    mjtNum alpa = r0a > 0 ? gam / (rhoa * r0a) : 0;
+    mjtNum alpb = r0b > 0 ? gam / (rhob * r0b) : 0;
+    mjtNum nta[2] = {alpa * om[0], alpa * om[1]};
+    mjtNum ntb[2] = {alpb * om[2], alpb * om[3]};
+    mjtNum rna[2] = {(tc*nta[0] - ts*nta[1]) / kt, (ts*nta[0] + tc*nta[1]) / kt};
+    mjtNum dx = rna[0] - ntb[0];
+    mjtNum dy = rna[1] - ntb[1];
+    energy += kt * (dx*dx + dy*dy);
+  }
+  return energy;
+}
+
+
+// potential energy (bending and twist) of a 1D flex rod
+mjtNum mj_rodEnergy(const mjModel* m, mjData* d, int f) {
+  int bendingadr = m->flex_bendingadr[f];
+  if (bendingadr < 0) {
+    return 0;
+  }
+
+  mjtNum energy = 0;
+  if (mj_rodChain(m, d, f, &energy, NULL, NULL, NULL, NULL, NULL, NULL)) {
+    return energy;
+  }
+
+  const mjtNum* b = m->flex_bending + bendingadr;
+  int nhinge = (int)b[0];
+  const mjtNum* xpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
+  for (int h=0; h < nhinge; h++) {
+    const mjtNum* hinge = b + 1 + mjROD_HINGE_SIZE*h;
+    int v[4] = {(int)hinge[0], (int)hinge[1], (int)hinge[2], (int)hinge[3]};
+    if (mj_rodHingeVert(hinge) == 3) {
+      mjtNum kb[3];
+      if (!mj_rodHinge(xpos + 3*v[0], xpos + 3*v[1], xpos + 3*v[2], kb, NULL)) {
+        continue;
+      }
+      energy += rodHingeEnergy(kb, hinge[4], hinge[6]);
+    } else {
+      mjtNum om[4];
+      if (!mj_rodPair(xpos + 3*v[0], xpos + 3*v[1], xpos + 3*v[2], xpos + 3*v[3], om, NULL)) {
+        continue;
+      }
+      energy += rodPairEnergy(om, hinge[4], hinge[5], hinge + 6);
+    }
+  }
+  return energy;
+}
+
+
 // return 1 if 1D flex f is an open DER rod chain with per-edge twist DOFs or box section, 0 else
 int mj_rodHasTwist(const mjModel* m, int f) {
   if (m->flex_dim[f] != 1 || m->flex_interp[f] || m->flex_elemnum[f] <= 0 ||
