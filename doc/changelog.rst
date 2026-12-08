@@ -178,6 +178,8 @@ Bug fixes
   actuators. Previously the compensating force was dropped and the body fell under gravity.
 - Fixed the :ref:`e_kinetic<sensor-e_kinetic>` sensor with ``<flag energy="enable"/>``: it returned the kinetic energy
   of the previous :ref:`mj_forward` or :ref:`mj_inverse` call.
+- Fixed :ref:`mj_rayHfield` missing grazing horizontal rays along ``z=0`` and ``z=size[2]`` in single precision.
+  Previously, box exit-face rounding could clip the ray segment short of triangles touching the top-box boundary.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

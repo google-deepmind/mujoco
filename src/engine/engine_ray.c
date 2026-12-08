@@ -165,9 +165,9 @@ static mjtNum ray_quad(mjtNum a, mjtNum b, mjtNum c, mjtNum x[2]) {
 }
 
 
-// intersect ray with triangle
-mjtNum mju_rayTriangle(mjtNum v[][3], const mjtNum lpnt[3], const mjtNum lvec[3],
-                       const mjtNum b0[3], const mjtNum b1[3], mjtNum normal[3]) {
+// intersect ray with triangle (internal inline core used by mju_rayTriangle and callers in TU)
+static inline mjtNum ray_triangle(mjtNum v[][3], const mjtNum lpnt[3], const mjtNum lvec[3],
+                                  const mjtNum b0[3], const mjtNum b1[3], mjtNum normal[3]) {
   // clear normal if given
   if (normal) mju_zero3(normal);
 
@@ -235,6 +235,13 @@ mjtNum mju_rayTriangle(mjtNum v[][3], const mjtNum lpnt[3], const mjtNum lvec[3]
   }
 
   return x;
+}
+
+
+// intersect ray with triangle
+mjtNum mju_rayTriangle(mjtNum v[][3], const mjtNum lpnt[3], const mjtNum lvec[3],
+                       const mjtNum b0[3], const mjtNum b1[3], mjtNum normal[3]) {
+  return ray_triangle(v, lpnt, lvec, b0, b1, normal);
 }
 
 
@@ -598,6 +605,178 @@ static mjtNum ray_box(const mjtNum pos[3], const mjtNum mat[9], const mjtNum siz
 }
 
 
+// ray/hfield invariants shared across cell traversal in mj_rayHfield
+typedef struct {
+  const float* data;
+  int ncol;
+  const mjtNum* size;
+  mjtNum d[2];
+  mjtNum inv_d[2];
+  const mjtNum* lpnt;
+  const mjtNum* lvec;
+  const mjtNum* b0;
+  const mjtNum* b1;
+  mjtNum pad;
+} mjRayHfield;
+
+
+// intersect ray with both triangles of hfield cell (r, c), updating x and normal_local
+static inline void ray_hfieldCell(const mjRayHfield* hf, int r, int c,
+                                  mjtNum zmin, mjtNum zmax,
+                                  mjtNum* x, mjtNum* normal_local) {
+  int ncol = hf->ncol;
+  const float* data = hf->data;
+  const mjtNum* size = hf->size;
+  float f00 = data[r*ncol+c];
+  float f01 = data[r*ncol+c+1];
+  float f10 = data[(r+1)*ncol+c];
+  float f11 = data[(r+1)*ncol+c+1];
+
+  // quick vertical reject against cell elevation range
+  float fmin = f00 < f01 ? f00 : f01;
+  float fmax = f00 > f01 ? f00 : f01;
+  if (f10 < fmin) fmin = f10;
+  if (f10 > fmax) fmax = f10;
+  if (f11 < fmin) fmin = f11;
+  if (f11 > fmax) fmax = f11;
+  if (zmin > (mjtNum)fmax*size[2] || zmax < (mjtNum)fmin*size[2]) {
+    return;
+  }
+
+  mjtNum x0 = hf->d[0]*c - size[0];
+  mjtNum x1 = hf->d[0]*(c+1) - size[0];
+  mjtNum y0 = hf->d[1]*r - size[1];
+  mjtNum y1 = hf->d[1]*(r+1) - size[1];
+  mjtNum z00 = f00*size[2];
+  mjtNum z01 = f01*size[2];
+  mjtNum z10 = f10*size[2];
+  mjtNum z11 = f11*size[2];
+  mjtNum normal_tri[3];
+  mjtNum* p_norm = normal_local ? normal_tri : NULL;
+
+  // first triangle: swap v1 and v2 for consistent CCW winding (normals point up)
+  mjtNum va[3][3] = {
+    {x0, y0, z00},
+    {x1, y0, z01},
+    {x1, y1, z11}
+  };
+  mjtNum sol = ray_triangle(va, hf->lpnt, hf->lvec, hf->b0, hf->b1, p_norm);
+  if (sol >= 0 && (*x < 0 || sol < *x)) {
+    *x = sol;
+    if (normal_local) mju_copy3(normal_local, normal_tri);
+  }
+
+  // second triangle
+  mjtNum vb[3][3] = {
+    {x0, y0, z00},
+    {x1, y1, z11},
+    {x0, y1, z10}
+  };
+  sol = ray_triangle(vb, hf->lpnt, hf->lvec, hf->b0, hf->b1, p_norm);
+  if (sol >= 0 && (*x < 0 || sol < *x)) {
+    *x = sol;
+    if (normal_local) mju_copy3(normal_local, normal_tri);
+  }
+}
+
+
+// clamp floor(u) to [lo, hi] without float-to-int overflow or NaN UB
+static inline int ray_clampFloor(mjtNum u, int lo, int hi) {
+  if (!(u > lo)) {
+    return lo;
+  }
+  if (u >= hi) {
+    return hi;
+  }
+  return (int)mju_floor(u);
+}
+
+
+// walk heightfield cells along major axis (0 = column/x, 1 = row/y) with early exit
+static inline void ray_hfieldSweep(const mjRayHfield* hf, int major,
+                                   const int lo[2], const int hi[2],
+                                   mjtNum t_start, mjtNum t_bound,
+                                   mjtNum* x, mjtNum* normal_local) {
+  int minor = 1 - major;
+  mjtNum dmaj = hf->d[major];
+  mjtNum smaj = hf->size[major];
+  mjtNum smin = hf->size[minor];
+  mjtNum inv_lmaj = 1 / hf->lvec[major];
+  mjtNum pad = hf->pad;
+  int step = hf->lvec[major] > 0 ? 1 : -1;
+  int i_start = step > 0 ? lo[major] : hi[major];
+  int i_end = step > 0 ? hi[major] : lo[major];
+  int cell[2];
+
+  for (int k=i_start; ; k += step) {
+    mjtNum p_lo = step > 0 ? dmaj*k - smaj - pad : dmaj*(k+1) - smaj + pad;
+    mjtNum p_hi = step > 0 ? dmaj*(k+1) - smaj + pad : dmaj*k - smaj - pad;
+    mjtNum t_lo = (p_lo - hf->lpnt[major])*inv_lmaj;
+    mjtNum t_hi = (p_hi - hf->lpnt[major])*inv_lmaj;
+    if (t_lo < t_start) t_lo = t_start;
+    if (t_hi > t_bound) t_hi = t_bound;
+
+    // cells are ordered along the ray: stop once past best hit or side wall
+    if (t_lo > t_bound || (*x >= 0 && t_lo > *x)) {
+      break;
+    }
+
+    if (t_lo <= t_hi) {
+      mjtNum ua = hf->lpnt[minor] + t_lo*hf->lvec[minor];
+      mjtNum ub = hf->lpnt[minor] + t_hi*hf->lvec[minor];
+      int j_lo = ray_clampFloor((mjMIN(ua, ub) - pad + smin)*hf->inv_d[minor],
+                                lo[minor], hi[minor]);
+      int j_hi = ray_clampFloor((mjMAX(ua, ub) + pad + smin)*hf->inv_d[minor],
+                                lo[minor], hi[minor]);
+      mjtNum za = hf->lpnt[2] + t_lo*hf->lvec[2];
+      mjtNum zb = hf->lpnt[2] + t_hi*hf->lvec[2];
+      mjtNum zmin = mjMIN(za, zb) - pad;
+      mjtNum zmax = mjMAX(za, zb) + pad;
+      cell[major] = k;
+      for (int j=j_lo; j <= j_hi; j++) {
+        cell[minor] = j;
+        ray_hfieldCell(hf, cell[1], cell[0], zmin, zmax, x, normal_local);
+      }
+    }
+
+    if (k == i_end) {
+      break;
+    }
+  }
+}
+
+
+// compute ray slab entry/exit [t_lo, t_hi] against axis-aligned box [lo, hi] in local frame
+static inline int ray_slabRange(const mjtNum lpnt[3], const mjtNum lvec[3],
+                                const mjtNum lo[3], const mjtNum hi[3],
+                                mjtNum* t_lo, mjtNum* t_hi) {
+  mjtNum tmin = 0, tmax = INFINITY;
+  for (int i=0; i < 3; i++) {
+    if (lvec[i] == 0) {
+      if (lpnt[i] < lo[i] || lpnt[i] > hi[i]) {
+        return 0;
+      }
+      continue;
+    }
+    mjtNum t1 = (lo[i] - lpnt[i]) / lvec[i];
+    mjtNum t2 = (hi[i] - lpnt[i]) / lvec[i];
+    if (t1 > t2) {
+      mjtNum tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+  }
+  if (!isfinite(tmax) || tmin > tmax) {
+    return 0;
+  }
+  *t_lo = tmin;
+  *t_hi = tmax;
+  return 1;
+}
+
+
 // intersect ray with hfield, compute normal if given
 mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
                     const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]) {
@@ -616,121 +795,95 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
   const mjtNum* size = m->hfield_size + 4*hid;
   const float* data = m->hfield_data + m->hfield_adr[hid];
 
-  // compute size and pos of base box
-  mjtNum base_size[3] = {size[0], size[1], size[3]*0.5};
   const mjtNum* xmat = d->geom_xmat + 9*geomid;
   const mjtNum* xpos = d->geom_xpos + 3*geomid;
+
+  // compute size and pos of base box
+  mjtNum base_size[3] = {size[0], size[1], size[3]*(mjtNum)0.5};
   mjtNum base_pos[3] = {
-    xpos[0] - xmat[2]*size[3]*0.5,
-    xpos[1] - xmat[5]*size[3]*0.5,
-    xpos[2] - xmat[8]*size[3]*0.5
+    xpos[0] - xmat[2]*base_size[2],
+    xpos[1] - xmat[5]*base_size[2],
+    xpos[2] - xmat[8]*base_size[2]
   };
 
   // compute size and pos of top box
-  mjtNum top_size[3] = {size[0], size[1], size[2]*0.5};
+  mjtNum top_size[3] = {size[0], size[1], size[2]*(mjtNum)0.5};
   mjtNum top_pos[3] = {
-    xpos[0] + xmat[2]*size[2]*0.5,
-    xpos[1] + xmat[5]*size[2]*0.5,
-    xpos[2] + xmat[8]*size[2]*0.5
+    xpos[0] + xmat[2]*top_size[2],
+    xpos[1] + xmat[5]*top_size[2],
+    xpos[2] + xmat[8]*top_size[2]
   };
 
-  // init: intersection with base box
-  mjtNum normal_base[3];
-  mjtNum x = ray_box(base_pos, xmat, base_size, pnt, vec,
-                     NULL, normal ? normal_base : NULL);
-
-  // check top box: done if no intersection or degenerate dimensions
+  // check top box: fall back to base box alone if no intersection or degenerate dimensions
   mjtNum all[6];
   mjtNum top_intersect = ray_box(top_pos, xmat, top_size, pnt, vec, all, NULL);
   if (top_intersect < 0 || nrow < 2 || ncol < 2) {
-    if (normal && x >= 0) mju_copy3(normal, normal_base);
-    return x;
+    return ray_box(base_pos, xmat, base_size, pnt, vec, NULL, normal);
   }
 
   // map to local frame
   mjtNum lpnt[3], lvec[3];
   ray_map(xpos, xmat, pnt, vec, lpnt, lvec);
 
-  // construct basis vectors of normal plane
-  mjtNum b0[3] = {1, 1, 1}, b1[3];
-  if (mju_abs(lvec[0]) >= mju_abs(lvec[1]) &&
-      mju_abs(lvec[0]) >= mju_abs(lvec[2])) {
-    b0[0] = 0;
-  } else if (mju_abs(lvec[1]) >= mju_abs(lvec[2])) {
-    b0[1] = 0;
-  } else {
-    b0[2] = 0;
-  }
-  mju_addScl3(b1, b0, lvec, -mju_dot3(lvec, b0)/mju_dot3(lvec, lvec));
-  mju_normalize3(b1);
-  mju_cross(b0, b1, lvec);
-  mju_normalize3(b0);
-
-  // find ray segment intersecting top box
-  mjtNum seg[2] = {0, top_intersect};
-  for (int i=0; i < 6; i++) {
-    if (all[i] > seg[1]) {
-      seg[0] = top_intersect;
-      seg[1] = all[i];
+  // find ray segment intersecting top box using slab bounds
+  const mjtNum box_lo[3] = {-size[0], -size[1], 0};
+  const mjtNum box_hi[3] = {size[0], size[1], size[2]};
+  mjtNum tmin = 0, tmax = 0;
+  if (!ray_slabRange(lpnt, lvec, box_lo, box_hi, &tmin, &tmax)) {
+    tmin = top_intersect;
+    tmax = top_intersect;
+    for (int i=0; i < 6; i++) {
+      if (all[i] > tmax) tmax = all[i];
+    }
+    if (mju_abs(lpnt[0]) <= size[0] && mju_abs(lpnt[1]) <= size[1] &&
+        lpnt[2] >= 0 && lpnt[2] <= size[2]) {
+      tmin = 0;
     }
   }
 
-  // project segment endpoints in horizontal plane, discretize
-  mjtNum dx = (2.0*size[0]) / (ncol-1);
-  mjtNum dy = (2.0*size[1]) / (nrow-1);
-  mjtNum SX[2], SY[2];
-  for (int i=0; i < 2; i++) {
-    SX[i] = (lpnt[0] + seg[i]*lvec[0] + size[0]) / dx;
-    SY[i] = (lpnt[1] + seg[i]*lvec[1] + size[1]) / dy;
-  }
+  // coordinate tolerance to keep cell bounds and vertical rejection watertight
+#ifdef mjUSESINGLE
+  const mjtNum eps = 1e-4f;
+#else
+  const mjtNum eps = 1e-11;
+#endif
+  mjtNum scale = mju_abs(lpnt[0]) + mju_abs(lpnt[1]) + mju_abs(lpnt[2]) +
+                 tmax*(mju_abs(lvec[0]) + mju_abs(lvec[1]) + mju_abs(lvec[2])) +
+                 size[0] + size[1] + size[2];
+  mjtNum pad = eps*scale;
 
-  // compute ranges, with +1 padding
-  int cmin = mjMAX(0,     (int)mju_floor(mjMIN(SX[0], SX[1]))-1);
-  int cmax = mjMIN(ncol-1, (int)mju_ceil(mjMAX(SX[0], SX[1]))+1);
-  int rmin = mjMAX(0,     (int)mju_floor(mjMIN(SY[0], SY[1]))-1);
-  int rmax = mjMIN(nrow-1, (int)mju_ceil(mjMAX(SY[0], SY[1]))+1);
+  // widen segment for triangles right on z=0 or z=size[2]
+  const mjtNum pad_lo[3] = {-size[0] - pad, -size[1] - pad, -pad};
+  const mjtNum pad_hi[3] = {size[0] + pad, size[1] + pad, size[2] + pad};
+  mjtNum t_start = tmin, t_end = tmax;
+  ray_slabRange(lpnt, lvec, pad_lo, pad_hi, &t_start, &t_end);
 
-  // local normal, initialize with base box normal (if any), in local frame
+  // defer base box check if ray starts strictly above base (z > pad)
+  mjtNum x = -1;
+  mjtNum normal_base[3];
   mjtNum normal_local[3] = {0, 0, 0};
-  if (normal && x >= 0) {
-    mju_mulMatTVec3(normal_local, xmat, normal_base);
-  }
-
-  // check triangles within bounds
-  for (int r=rmin; r < rmax; r++) {
-    for (int c=cmin; c < cmax; c++) {
-      // triangle normal
-      mjtNum normal_tri[3];
-
-      // first triangle: swap v1 and v2 for consistent CCW winding (normals point up)
-      mjtNum va[3][3] = {
-        {dx*c-size[0], dy*r-size[1], data[r*ncol+c]*size[2]},
-        {dx*(c+1)-size[0], dy*(r+0)-size[1], data[(r+0)*ncol+(c+1)]*size[2]},
-        {dx*(c+1)-size[0], dy*(r+1)-size[1], data[(r+1)*ncol+(c+1)]*size[2]}
-      };
-      mjtNum sol = mju_rayTriangle(va, lpnt, lvec, b0, b1, normal ? normal_tri : NULL);
-      if (sol >= 0 && (x < 0 || sol < x)) {
-        x = sol;
-        if (normal) mju_copy3(normal_local, normal_tri);
-      }
-
-      // second triangle
-      mjtNum vb[3][3] = {
-        {dx*c-size[0], dy*r-size[1], data[r*ncol+c]*size[2]},
-        {dx*(c+1)-size[0], dy*(r+1)-size[1], data[(r+1)*ncol+(c+1)]*size[2]},
-        {dx*(c+0)-size[0], dy*(r+1)-size[1], data[(r+1)*ncol+(c+0)]*size[2]}
-      };
-      sol = mju_rayTriangle(vb, lpnt, lvec, b0, b1, normal ? normal_tri : NULL);
-      if (sol >= 0 && (x < 0 || sol < x)) {
-        x = sol;
-        if (normal) mju_copy3(normal_local, normal_tri);
-      }
+  int base_checked = 0;
+  if (lpnt[2] <= pad) {
+    base_checked = 1;
+    x = ray_box(base_pos, xmat, base_size, pnt, vec, NULL, normal ? normal_base : NULL);
+    if (normal && x >= 0) {
+      mju_mulMatTVec3(normal_local, xmat, normal_base);
     }
   }
 
-  // check viable sides of top box
+  // cell spacing
+  int nc = ncol - 1;
+  int nr = nrow - 1;
+  mjtNum dx = (2*size[0]) / nc;
+  mjtNum dy = (2*size[1]) / nr;
+  mjtNum inv_dx = 1 / dx;
+  mjtNum inv_dy = 1 / dy;
+
+  // check viable sides of top box first to tighten early-exit distance bound
+  mjtNum x_side = -1;
+  int side_id = -1;
   for (int i=0; i < 4; i++) {
-    if (all[i] >= 0 && (all[i] < x || x < 0)) {
+    if (all[i] >= 0 && (x < 0 || all[i] < x) && (x_side < 0 || all[i] < x_side)) {
       // normalized height of intersection point
       mjtNum z = (lpnt[2] + all[i]*lvec[2]) / size[2];
 
@@ -755,17 +908,88 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
 
       // check if point is below line segment
       if (z < z0*(y0+1-y) + z1*(y-y0)) {
-        x = all[i];
+        x_side = all[i];
+        side_id = i;
+      }
+    }
+  }
 
-        // compute normal
-        if (normal) {
-          mju_zero3(normal_local);
-          if (i == 0) normal_local[0] = -1;
-          else if (i == 1) normal_local[0] = 1;
-          else if (i == 2) normal_local[1] = -1;
-          else if (i == 3) normal_local[1] = 1;
+  // clamp traversal stop at closest known base/side hit
+  mjtNum t_bound = t_end;
+  if (x >= 0 && x < t_bound) t_bound = x;
+  if (x_side >= 0 && x_side < t_bound) t_bound = x_side;
+
+  // walk heightfield cells intersected by [t_start, t_bound]
+  if (t_start <= t_bound) {
+    // construct basis vectors of normal plane
+    mjtNum b0[3] = {1, 1, 1}, b1[3];
+    if (mju_abs(lvec[0]) >= mju_abs(lvec[1]) &&
+        mju_abs(lvec[0]) >= mju_abs(lvec[2])) {
+      b0[0] = 0;
+    } else if (mju_abs(lvec[1]) >= mju_abs(lvec[2])) {
+      b0[1] = 0;
+    } else {
+      b0[2] = 0;
+    }
+    mju_addScl3(b1, b0, lvec, -mju_dot3(lvec, b0)/mju_dot3(lvec, lvec));
+    mju_normalize3(b1);
+    mju_cross(b0, b1, lvec);
+    mju_normalize3(b0);
+
+    mjtNum px0 = lpnt[0] + t_start*lvec[0];
+    mjtNum px1 = lpnt[0] + t_bound*lvec[0];
+    mjtNum py0 = lpnt[1] + t_start*lvec[1];
+    mjtNum py1 = lpnt[1] + t_bound*lvec[1];
+    int cmin = ray_clampFloor((mjMIN(px0, px1) - pad + size[0])*inv_dx, 0, nc-1);
+    int cmax = ray_clampFloor((mjMAX(px0, px1) + pad + size[0])*inv_dx, 0, nc-1);
+    int rmin = ray_clampFloor((mjMIN(py0, py1) - pad + size[1])*inv_dy, 0, nr-1);
+    int rmax = ray_clampFloor((mjMAX(py0, py1) + pad + size[1])*inv_dy, 0, nr-1);
+
+    mjRayHfield hf = {data, ncol, size, {dx, dy}, {inv_dx, inv_dy}, lpnt, lvec, b0, b1, pad};
+    int lo[2] = {cmin, rmin};
+    int hi[2] = {cmax, rmax};
+    mjtNum* p_norm = normal ? normal_local : NULL;
+    mjtNum adx = mju_abs(lvec[0])*inv_dx;
+    mjtNum ady = mju_abs(lvec[1])*inv_dy;
+    int multi_cell = (cmax - cmin > 1 || rmax - rmin > 1) && (lvec[0] != 0 || lvec[1] != 0);
+
+    // walk along major horizontal axis when span exceeds 2x2; otherwise check all cells directly
+    if (multi_cell && adx >= ady && isfinite(1 / lvec[0])) {
+      ray_hfieldSweep(&hf, 0, lo, hi, t_start, t_bound, &x, p_norm);
+    } else if (multi_cell && lvec[1] != 0 && isfinite(1 / lvec[1])) {
+      ray_hfieldSweep(&hf, 1, lo, hi, t_start, t_bound, &x, p_norm);
+    } else {
+      mjtNum za = lpnt[2] + t_start*lvec[2];
+      mjtNum zb = lpnt[2] + t_bound*lvec[2];
+      mjtNum zmin = mjMIN(za, zb) - pad;
+      mjtNum zmax = mjMAX(za, zb) + pad;
+      for (int r=rmin; r <= rmax; r++) {
+        for (int c=cmin; c <= cmax; c++) {
+          ray_hfieldCell(&hf, r, c, zmin, zmax, &x, p_norm);
         }
       }
+    }
+  }
+
+  // check deferred base box only if a downward ray can hit it before or at x
+  if (!base_checked && lvec[2] < 0 && (x < 0 || lpnt[2] + x*lvec[2] <= pad)) {
+    mjtNum x_base = ray_box(base_pos, xmat, base_size, pnt, vec,
+                            NULL, normal ? normal_base : NULL);
+    if (x_base >= 0 && (x < 0 || x_base <= x)) {
+      x = x_base;
+      if (normal) mju_mulMatTVec3(normal_local, xmat, normal_base);
+    }
+  }
+
+  // accept closest side-wall hit if closer than base box and surface triangles
+  if (x_side >= 0 && (x < 0 || x_side < x)) {
+    x = x_side;
+    if (normal) {
+      mju_zero3(normal_local);
+      if (side_id == 0) normal_local[0] = -1;
+      else if (side_id == 1) normal_local[0] = 1;
+      else if (side_id == 2) normal_local[1] = -1;
+      else if (side_id == 3) normal_local[1] = 1;
     }
   }
 

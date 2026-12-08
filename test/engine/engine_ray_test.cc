@@ -17,8 +17,12 @@
 #include "src/engine/engine_ray.h"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -1209,6 +1213,227 @@ TEST_F(RayTest, RayTreeRotatedAndBvActive) {
                                   MjNear(xmat[5], 1e-13, 1e-6),
                                   MjNear(xmat[8], 1e-13, 1e-6)));
   EXPECT_TRUE(d->bvh_active[m->mesh_bvhadr[0]]);
+}
+
+TEST_F(RayTest, RayHfieldGridWalkParity) {
+  // Brute-force reference matching MuJoCo's hfield triangulation (for interior
+  // triangles above z=0, plus verifying rays against exact elevation sweep).
+  auto ref_hfield_triangles = [](const mjModel* m, const mjData* d, int geomid,
+                                 const mjtNum pnt[3], const mjtNum vec[3]) {
+    int hid = m->geom_dataid[geomid];
+    int nrow = m->hfield_nrow[hid];
+    int ncol = m->hfield_ncol[hid];
+    const mjtNum* size = m->hfield_size + 4 * hid;
+    const float* data = m->hfield_data + m->hfield_adr[hid];
+    const mjtNum* xpos = d->geom_xpos + 3 * geomid;
+    const mjtNum* xmat = d->geom_xmat + 9 * geomid;
+
+    mjtNum dif[3], lpnt[3], lvec[3];
+    mju_sub3(dif, pnt, xpos);
+    mju_mulMatTVec3(lpnt, xmat, dif);
+    mju_mulMatTVec3(lvec, xmat, vec);
+
+    mjtNum b0[3] = {1, 1, 1}, b1[3];
+    if (mju_abs(lvec[0]) >= mju_abs(lvec[1]) &&
+        mju_abs(lvec[0]) >= mju_abs(lvec[2])) {
+      b0[0] = 0;
+    } else if (mju_abs(lvec[1]) >= mju_abs(lvec[2])) {
+      b0[1] = 0;
+    } else {
+      b0[2] = 0;
+    }
+    mju_addScl3(b1, b0, lvec, -mju_dot3(lvec, b0) / mju_dot3(lvec, lvec));
+    mju_normalize3(b1);
+    mju_cross(b0, b1, lvec);
+    mju_normalize3(b0);
+
+    // Skip triangle scan if ray misses top box (matching mj_rayHfield).
+    mjtNum base_size[3] = {size[0], size[1], size[3] * mjtNum(0.5)};
+    mjtNum base_pos[3] = {xpos[0] - xmat[2] * base_size[2],
+                          xpos[1] - xmat[5] * base_size[2],
+                          xpos[2] - xmat[8] * base_size[2]};
+    mjtNum best =
+        mju_rayGeom(base_pos, xmat, base_size, pnt, vec, mjGEOM_BOX, nullptr);
+    mjtNum top_size[3] = {size[0], size[1], size[2] * mjtNum(0.5)};
+    mjtNum top_pos[3] = {xpos[0] + xmat[2] * top_size[2],
+                         xpos[1] + xmat[5] * top_size[2],
+                         xpos[2] + xmat[8] * top_size[2]};
+    if (mju_rayGeom(top_pos, xmat, top_size, pnt, vec, mjGEOM_BOX, nullptr) <
+        0) {
+      return best;
+    }
+
+    mjtNum dx = (2 * size[0]) / (ncol - 1);
+    mjtNum dy = (2 * size[1]) / (nrow - 1);
+    for (int r = 0; r < nrow - 1; ++r) {
+      for (int c = 0; c < ncol - 1; ++c) {
+        mjtNum va[3][3] = {
+            {dx * c - size[0], dy * r - size[1], data[r * ncol + c] * size[2]},
+            {dx * (c + 1) - size[0], dy * r - size[1],
+             data[r * ncol + (c + 1)] * size[2]},
+            {dx * (c + 1) - size[0], dy * (r + 1) - size[1],
+             data[(r + 1) * ncol + (c + 1)] * size[2]},
+        };
+        mjtNum s = mju_rayTriangle(va, lpnt, lvec, b0, b1, nullptr);
+        if (s >= 0 && (best < 0 || s < best)) best = s;
+        mjtNum vb[3][3] = {
+            {dx * c - size[0], dy * r - size[1], data[r * ncol + c] * size[2]},
+            {dx * (c + 1) - size[0], dy * (r + 1) - size[1],
+             data[(r + 1) * ncol + (c + 1)] * size[2]},
+            {dx * c - size[0], dy * (r + 1) - size[1],
+             data[(r + 1) * ncol + c] * size[2]},
+        };
+        s = mju_rayTriangle(vb, lpnt, lvec, b0, b1, nullptr);
+        if (s >= 0 && (best < 0 || s < best)) best = s;
+      }
+    }
+    // Also include the four vertical side walls (matching mj_rayHfield).
+    const mjtNum eps_wall = MjTol(1e-12, 1e-5);
+    auto check_wall = [&](int axis, mjtNum sign) {
+      if (mju_abs(lvec[axis]) < mjMINVAL) return;
+      mjtNum coord = sign * size[axis];
+      mjtNum t = (coord - lpnt[axis]) / lvec[axis];
+      if (t < 0 || (best >= 0 && t >= best)) return;
+      int other = 1 - axis;
+      mjtNum u = lpnt[other] + t * lvec[other];
+      if (mju_abs(u) > size[other] + eps_wall) return;
+      mjtNum z = (lpnt[2] + t * lvec[2]) / size[2];
+      if (z < 0 || z > 1) return;
+      int n = (axis == 0) ? nrow : ncol;
+      mjtNum dstep = (axis == 0) ? dy : dx;
+      mjtNum y = (u + size[other]) / dstep;
+      int y0 = mjMAX(0, mjMIN(n - 2, (int)mju_floor(y)));
+      int y1 = y0 + 1;
+      float z0, z1;
+      if (axis == 0) {
+        int col = (sign < 0) ? 0 : ncol - 1;
+        z0 = data[y0 * ncol + col];
+        z1 = data[y1 * ncol + col];
+      } else {
+        int row = (sign < 0) ? 0 : nrow - 1;
+        z0 = data[row * ncol + y0];
+        z1 = data[row * ncol + y1];
+      }
+      if (z < z0 * (y0 + 1 - y) + z1 * (y - y0)) {
+        best = t;
+      }
+    };
+    check_wall(0, -1);
+    check_wall(0, 1);
+    check_wall(1, -1);
+    check_wall(1, 1);
+    return best;
+  };
+
+  struct Spec {
+    int nrow;
+    int ncol;
+    std::string euler;
+    std::string pos;
+  };
+  const Spec specs[] = {
+      {2, 2, "0 0 0", "0 0 0"},
+      {9, 13, "0 0 0", "0.5 -0.3 0.2"},
+      {13, 9, "18 -27 42", "-0.4 0.6 0.1"},
+      {2, 19, "0 0 0", "0 0 0"},
+  };
+
+  for (const Spec& sp : specs) {
+    std::string xml = std::string(R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow=")") +
+                      std::to_string(sp.nrow) + R"(" ncol=")" +
+                      std::to_string(sp.ncol) +
+                      R"(" size="2.5 1.8 1.2 0.4"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf" pos=")" +
+                      sp.pos + R"(" euler=")" + sp.euler + R"("/>
+    </worldbody>
+  </mujoco>)";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    for (int r = 0; r < sp.nrow; ++r) {
+      for (int c = 0; c < sp.ncol; ++c) {
+        // Interior elevations across [0, 1] with sharp ridges and exact zeros.
+        float h =
+            (r == 0 || c == 0 || r == sp.nrow - 1 || c == sp.ncol - 1)
+                ? 0.0f
+                : static_cast<float>(0.5 + 0.5 * std::sin(1.3 * r + 0.7 * c));
+        if (r == sp.nrow / 2 && c == sp.ncol / 2) h = 1.0f;
+        m->hfield_data[r * sp.ncol + c] = h;
+      }
+    }
+    MjDataPtr d = MakeData(m);
+    ASSERT_THAT(d.get(), NotNull());
+    mj_forward(m.get(), d.get());
+
+    const mjtNum* xpos = d->geom_xpos;
+    const mjtNum* xmat = d->geom_xmat;
+    const mjtNum sz[4] = {m->hfield_size[0], m->hfield_size[1],
+                          m->hfield_size[2], m->hfield_size[3]};
+    auto to_world = [&](mjtNum lx, mjtNum ly, mjtNum lz, mjtNum out[3],
+                        bool is_dir) {
+      mjtNum lv[3] = {lx, ly, lz};
+      mju_mulMatVec3(out, xmat, lv);
+      if (!is_dir) mju_addTo3(out, xpos);
+    };
+
+    // Sweep diagonal, vertical, axis-parallel, grazing (z=0 and z=size[2]),
+    // starting inside and outside the top box, and non-unit ray vectors.
+    std::vector<std::array<mjtNum, 6>> rays;
+    // Vertical up/down (including above peaks and below base).
+    rays.push_back({0, 0, 4, 0, 0, -1});
+    rays.push_back({mjtNum(1.2), mjtNum(-0.7), mjtNum(0.5), 0, 0, -2});
+    rays.push_back({0, 0, -2, 0, 0, 1});
+    // Horizontal grazing at z = 0 and z = size[2] along +/-x and +/-y.
+    rays.push_back({-4, 0, 0, 1, 0, 0});
+    rays.push_back({4, mjtNum(0.3), sz[2], -1, 0, 0});
+    rays.push_back({0, -4, mjtNum(0.5) * sz[2], 0, 1, 0});
+    rays.push_back({mjtNum(0.4), 4, mjtNum(0.25) * sz[2], 0, -1, 0});
+    // Boundary-edge and distant ray origin (guards float-to-int overflow).
+    rays.push_back({mjtNum(-1e5), 0, mjtNum(0.5) * sz[2], mjtNum(1e3), 0, 0});
+    // Deterministic slanted/inside/outside sweep (perimeter h=0 avoids side
+    // hits).
+    uint32_t rng = static_cast<uint32_t>(17 * sp.nrow + 31 * sp.ncol + 1);
+    auto randf = [&]() -> mjtNum {
+      rng = rng * 1664525u + 1013904223u;
+      return static_cast<mjtNum>((rng >> 8) / double(1u << 24));
+    };
+    for (int k = 0; k < 200; ++k) {
+      mjtNum px = (randf() * 2 - 1) * (sz[0] + 2);
+      mjtNum py = (randf() * 2 - 1) * (sz[1] + 2);
+      mjtNum pz = randf() * (sz[2] + 2) - mjtNum(0.1);
+      mjtNum tx = (randf() * 2 - 1) * sz[0];
+      mjtNum ty = (randf() * 2 - 1) * sz[1];
+      mjtNum tz = randf() * sz[2];
+      mjtNum scale = (k % 3 == 0) ? mjtNum(0.5) : mjtNum(2.5);
+      mjtNum vx = (tx - px) * scale;
+      mjtNum vy = (ty - py) * scale;
+      mjtNum vz = (tz - pz) * scale;
+      if (mju_abs(vx) + mju_abs(vy) + mju_abs(vz) < mjtNum(1e-3)) vz = -1;
+      rays.push_back({px, py, pz, vx, vy, vz});
+    }
+
+    for (size_t k = 0; k < rays.size(); ++k) {
+      mjtNum pnt[3], vec[3], nrm[3] = {0, 0, 0};
+      to_world(rays[k][0], rays[k][1], rays[k][2], pnt, false);
+      to_world(rays[k][3], rays[k][4], rays[k][5], vec, true);
+      mjtNum got = mj_rayHfield(m.get(), d.get(), 0, pnt, vec, nrm);
+      EXPECT_FALSE(std::isnan(got)) << "ray " << k;
+      mjtNum ref = ref_hfield_triangles(m.get(), d.get(), 0, pnt, vec);
+      // Side-wall intersections can differ by 1 ULP between local slab and
+      // ray_box(top_pos), so EXPECT_MJTNUM_EQ uses the default 4-ULP matcher.
+      EXPECT_MJTNUM_EQ(got, ref)
+          << "nrow=" << sp.nrow << " ncol=" << sp.ncol << " ray=" << k;
+      if (got >= 0) {
+        mjtNum nlen = mju_norm3(nrm);
+        EXPECT_NEAR(nlen, 1.0, MjTol(1e-12, 1e-5)) << "ray=" << k;
+      }
+    }
+  }
 }
 
 }  // namespace
