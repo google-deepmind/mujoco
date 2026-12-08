@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -4552,6 +4553,80 @@ TEST_F(MjCollisionTest, Flex2DBoxRandomPiercing) {
     }
   }
   EXPECT_GT(npierce, 200);
+}
+
+TEST_F(MjCollisionTest, FlexPlaneAndSiblingBvActiveParity) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="ground" type="plane" size="0 0 1"/>
+      <geom name="ball" pos="0.3 0.3 0.05" size="0.1"/>
+      <flexcomp name="cloth" type="grid" count="4 4 1" spacing="0.15 0.15 0.1"
+                pos="0.15 0.15 0.0" dim="2" radius="0.02">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  int plane_id = mj_name2id(m.get(), mjOBJ_GEOM, "ground");
+  int ball_id = mj_name2id(m.get(), mjOBJ_GEOM, "ball");
+  ASSERT_GE(plane_id, 0);
+  ASSERT_GE(ball_id, 0);
+
+  m->vis.global.bvactive = 0;
+  MjDataPtr d0 = MakeData(m);
+  std::memset(d0->bvh_active, 0, m->nbvh);
+  mj_forward(m.get(), d0.get());
+
+  m->vis.global.bvactive = 1;
+  MjDataPtr d1 = MakeData(m);
+  mj_forward(m.get(), d1.get());
+
+  // Both plane-flex and sibling sphere-flex contacts must be present.
+  int nplane = 0, nball = 0;
+  for (int i = 0; i < d0->ncon; ++i) {
+    if (d0->contact[i].geom[0] == plane_id) ++nplane;
+    if (d0->contact[i].geom[0] == ball_id) ++nball;
+  }
+  EXPECT_GT(nplane, 0);
+  EXPECT_GT(nball, 0);
+
+  // Contacts must be bit-identical whether plane/SDF leaf pruning ran or not.
+  ASSERT_EQ(d0->ncon, d1->ncon);
+  for (int i = 0; i < d0->ncon; ++i) {
+    EXPECT_EQ(d0->contact[i].geom[0], d1->contact[i].geom[0]);
+    EXPECT_EQ(d0->contact[i].geom[1], d1->contact[i].geom[1]);
+    EXPECT_EQ(d0->contact[i].flex[0], d1->contact[i].flex[0]);
+    EXPECT_EQ(d0->contact[i].flex[1], d1->contact[i].flex[1]);
+    EXPECT_EQ(d0->contact[i].elem[1], d1->contact[i].elem[1]);
+    EXPECT_EQ(d0->contact[i].vert[1], d1->contact[i].vert[1]);
+    EXPECT_EQ(
+        std::memcmp(&d0->contact[i].dist, &d1->contact[i].dist, sizeof(mjtNum)),
+        0);
+    EXPECT_EQ(std::memcmp(d0->contact[i].pos, d1->contact[i].pos,
+                          sizeof(d0->contact[i].pos)),
+              0);
+    EXPECT_EQ(std::memcmp(d0->contact[i].frame, d1->contact[i].frame,
+                          sizeof(d0->contact[i].frame)),
+              0);
+  }
+
+  // With bvactive=1, the plane's BVH leaf is still marked active.
+  int plane_bvh = -1;
+  int adr = m->body_bvhadr[0];
+  int num = m->body_bvhnum[0];
+  for (int j = 0; j < num; ++j) {
+    if (m->bvh_nodeid[adr + j] == plane_id) {
+      plane_bvh = adr + j;
+      break;
+    }
+  }
+  ASSERT_GE(plane_bvh, 0);
+  EXPECT_FALSE(d0->bvh_active[plane_bvh]);
+  EXPECT_TRUE(d1->bvh_active[plane_bvh]);
 }
 
 }  // namespace

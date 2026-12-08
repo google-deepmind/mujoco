@@ -1810,13 +1810,21 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
 
     // body : flex
     else if (isbody1) {
+      // prune flex subtree if leaf geom cannot collide with flex bitmask, or is a plane/SDF when
+      // not marking active BVH nodes (planes/SDFs never generate leaf contacts)
+      if (isleaf1 &&
+          (filterGeomFlex(m, nodeid1, f2) ||
+           (!mark_active && (m->geom_type[nodeid1] == mjGEOM_PLANE ||
+                             m->geom_type[nodeid1] == mjGEOM_SDF)))) {
+        continue;
+      }
+
       // both are leaves
       if (isleaf1 && isleaf2) {
         mjtNum margin = mj_assignMargin(m, m->geom_margin[nodeid1] + m->flex_margin[f2]);
         mjtNum gap = m->geom_gap[nodeid1] + m->flex_gap[f2];
 
-        if (!filterGeomFlex(m, nodeid1, f2) &&
-            !filterSphereBox(d->geom_xpos + 3*nodeid1, m->geom_rbound[nodeid1] + margin + gap,
+        if (!filterSphereBox(d->geom_xpos + 3*nodeid1, m->geom_rbound[nodeid1] + margin + gap,
                              bvh2 + 6*node2)) {
           if (collideOBBAABB(m->geom_aabb + 6*nodeid1, d->geom_xpos + 3*nodeid1,
                              d->geom_xmat + 9*nodeid1, bvh2 + 6*node2, margin + gap)) {
@@ -1833,11 +1841,6 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
             }
           }
         }
-        continue;
-      }
-
-      // prune flex subtree if leaf geom cannot collide with flex bitmask
-      if (isleaf1 && filterGeomFlex(m, nodeid1, f2)) {
         continue;
       }
     }
