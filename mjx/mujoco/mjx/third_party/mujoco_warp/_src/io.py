@@ -472,6 +472,51 @@ def _efm_flex_flags(mjm: mujoco.MjModel) -> tuple[np.ndarray, bool, bool, bool, 
   return flex_simple, has_non_simple_flex, flex_interp_assemblable, efm_general_csr, efm_max_chain
 
 
+def _rod_twist_chain_dofs(
+  mjm: mujoco.MjModel,
+  flex_rod_has_twist: np.ndarray,
+  flex_rod_edgeadr: np.ndarray,
+  flex_rod_edgenum: np.ndarray,
+  flex_rodedge_jnt: np.ndarray,
+) -> tuple[bool, set[int]]:
+  """Returns (all_exact, twist_dofs) matching _eff_twist_solve eligibility."""
+  all_exact = True
+  twist_dofs: set[int] = set()
+  for fi in range(mjm.nflex):
+    if mjm.flex_rigid[fi] or not flex_rod_has_twist[fi]:
+      continue
+    b_adr = int(mjm.flex_bendingadr[fi])
+    if b_adr < 0 or int(mjm.flex_bending[b_adr]) <= 0:
+      continue
+    eadr = int(flex_rod_edgeadr[fi])
+    nedge = int(flex_rod_edgenum[fi])
+    e0 = -1
+    e1 = -2
+    chain_ok = True
+    chain_dofs: list[int] = []
+    for e in range(nedge):
+      jnt = int(flex_rodedge_jnt[eadr + e])
+      dof = int(mjm.jnt_dofadr[jnt]) if jnt >= 0 else -1
+      if dof < 0:
+        if e0 >= 0 and e1 < e0:
+          e1 = e - 1
+        continue
+      if e1 >= e0 and e0 >= 0:
+        chain_ok = False
+        break
+      if e0 < 0:
+        e0 = e
+      if int(mjm.M_rownnz[dof]) != 1 or int(mjm.tree_dofnum[mjm.dof_treeid[dof]]) != 1:
+        chain_ok = False
+        break
+      chain_dofs.append(dof)
+    if e0 < 0 or not chain_ok:
+      all_exact = False
+      continue
+    twist_dofs.update(chain_dofs)
+  return all_exact, twist_dofs
+
+
 def _get_efm_data(
   mjm: mujoco.MjModel,
   efm_general_csr: bool,
@@ -1928,39 +1973,13 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.flex_elem_rodedge = flex_elem_rodedge
   m.flex_vert_rodelem = flex_vert_rodelem
 
-  if m.efm_chol_active:
-    all_twist_chains_exact = True
-    twist_dofs = set()
-    for fi in range(nflex):
-      if mjm.flex_rigid[fi] or not flex_rod_has_twist[fi]:
-        continue
-      b_adr = int(mjm.flex_bendingadr[fi])
-      if b_adr < 0 or int(mjm.flex_bending[b_adr]) <= 0:
-        continue
-      eadr = int(flex_rod_edgeadr[fi])
-      nedge = int(flex_rod_edgenum[fi])
-      e0 = -1
-      e1 = -2
-      for e in range(nedge):
-        jnt = int(m.flex_rodedge_jnt[eadr + e])
-        dof = int(mjm.jnt_dofadr[jnt]) if jnt >= 0 else -1
-        if dof < 0:
-          if e0 >= 0 and e1 < e0:
-            e1 = e - 1
-          continue
-        if e1 >= e0 and e0 >= 0:
-          all_twist_chains_exact = False
-          break
-        if e0 < 0:
-          e0 = e
-        if int(mjm.M_rownnz[dof]) != 1 or int(mjm.tree_dofnum[mjm.dof_treeid[dof]]) != 1:
-          all_twist_chains_exact = False
-          break
-        twist_dofs.add(dof)
-      if e0 < 0 or not all_twist_chains_exact:
-        all_twist_chains_exact = False
-        break
+  all_twist_chains_exact, twist_dofs = (
+    _rod_twist_chain_dofs(mjm, flex_rod_has_twist, flex_rod_edgeadr, flex_rod_edgenum, m.flex_rodedge_jnt)
+    if (m.efm_chol_active or (m.nefmdof > 0 and nflexrodedge > 0))
+    else (True, set())
+  )
 
+  if m.efm_chol_active:
     m.efm_all_covered_or_twist = bool(all_twist_chains_exact and (3 * m.nefmdof + len(twist_dofs) == mjm.nv))
     tendon_diag_only = not (m.has_tendon_stiffness or m.has_tendon_damping) or m.max_ten_J_rownnz <= 1
     actuator_diag_only = True
@@ -1979,6 +1998,66 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   else:
     m.efm_all_covered_or_twist = False
     m.efm_prec_exact = False
+
+  efm_tree_ids: list[int] = []
+  efm_tree_offs: list[int] = []
+  efm_dof2blk = np.full(mjm.nv, -1, dtype=np.int32)
+  efm_tree_val = 0
+  if m.nefmdof > 0:
+    cov = np.sort(m.efm_dofid)
+    ncov = len(cov)
+    for t in range(mjm.ntree):
+      bn = int(mjm.tree_dofnum[t])
+      if bn <= 0 or bn > types.EFM_TREE_BLK_MAX:
+        continue
+      g0 = int(mjm.tree_dofadr[t])
+      cov_idx = int(np.searchsorted(cov, g0))
+      if cov_idx < ncov and int(cov[cov_idx]) < g0 + bn:
+        continue
+      # Exclude 1-DOF rod twist chains statically so tree-block layout stays graph-invariant
+      # even if disableflags is mutated after put_model (remains SPD either way).
+      if bn == 1 and g0 in twist_dofs:
+        continue
+      ntri = (bn * (bn + 1)) // 2
+      if efm_tree_val + ntri > types.EFM_TREE_BLK_CAP:
+        continue
+      bi = len(efm_tree_ids)
+      efm_tree_ids.append(t)
+      efm_tree_offs.append(efm_tree_val)
+      efm_dof2blk[g0 : g0 + bn] = bi
+      efm_tree_val += ntri
+  m.nefm_tree_blk = len(efm_tree_ids)
+  m.nefm_tree_val = efm_tree_val
+  efm_tree_offs_strict = [
+    int(mjm.tree_dofnum[t]) * (int(mjm.tree_dofnum[t]) - 1) // 2 for t in efm_tree_ids if int(mjm.tree_dofnum[t]) > 1
+  ]
+  if efm_tree_offs_strict:
+    # Non-interpolated flex contacts span up to 4 bodies per side (8 trees total).
+    max_row_trees = 8
+    if mjm.neq > 0:
+      known_eq = {
+        int(mujoco.mjtEq.mjEQ_CONNECT),
+        int(mujoco.mjtEq.mjEQ_WELD),
+        int(mujoco.mjtEq.mjEQ_JOINT),
+        int(mujoco.mjtEq.mjEQ_TENDON),
+        int(mujoco.mjtEq.mjEQ_FLEX),
+        int(mujoco.mjtEq.mjEQ_FLEXSTRAIN),
+      }
+      if {int(et) for et in mjm.eq_type} - known_eq:
+        max_row_trees = len(efm_tree_offs_strict)
+    if m.max_ten_J_rownnz > 1:
+      has_eq_ten = mjm.neq > 0 and bool(np.any(mjm.eq_type == int(mujoco.mjtEq.mjEQ_TENDON)))
+      ten_dofs = (2 if has_eq_ten else 1) * m.max_ten_J_rownnz
+      max_row_trees = max(max_row_trees, ten_dofs // 2)
+    if mjm.nflex > 0 and bool(np.any(mjm.flex_interp != 0)):
+      max_row_trees = max(max_row_trees, 2 * types.FLEX_INTERP_MAX_NODES)
+    efm_tree_offs_strict.sort(reverse=True)
+    m.efm_tree_row_off = sum(efm_tree_offs_strict[:max_row_trees])
+  else:
+    m.efm_tree_row_off = 0
+  m.efm_tree_id = np.array(efm_tree_ids, dtype=np.int32)
+  m.efm_tree_off = np.array(efm_tree_offs, dtype=np.int32)
+  m.efm_dof2blk = efm_dof2blk
 
   if not flex_bend_interp_map:
     m.nflexbend_interp = 0

@@ -23,6 +23,7 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
+
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -41,6 +42,7 @@ _e = mjwarp.Constraint(
 _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
+
 
 @ffi.format_args_for_warp
 def _forward_shim(
@@ -164,10 +166,14 @@ def _forward_shim(
     efm_chol_active: bool,
     efm_con_max_dof: int,
     efm_con_stride: int,
+    efm_dof2blk: wp.array[int],
     efm_dofid: wp.array[int],
     efm_general_csr: bool,
     efm_max_chain: int,
     efm_prec_exact: bool,
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_tree_row_off: int,
     eq_connect_adr: wp.array[int],
     eq_data: wp.array2d[mjwp_types.vec12],
     eq_flex_adr: wp.array[int],
@@ -399,6 +405,8 @@ def _forward_shim(
     ncam: int,
     nefmK: int,
     nefmL: int,
+    nefm_tree_blk: int,
+    nefm_tree_val: int,
     nefmdof: int,
     neq: int,
     nflex: int,
@@ -904,10 +912,14 @@ def _forward_shim(
   _m.efm_chol_active = efm_chol_active
   _m.efm_con_max_dof = efm_con_max_dof
   _m.efm_con_stride = efm_con_stride
+  _m.efm_dof2blk = efm_dof2blk
   _m.efm_dofid = efm_dofid
   _m.efm_general_csr = efm_general_csr
   _m.efm_max_chain = efm_max_chain
   _m.efm_prec_exact = efm_prec_exact
+  _m.efm_tree_id = efm_tree_id
+  _m.efm_tree_off = efm_tree_off
+  _m.efm_tree_row_off = efm_tree_row_off
   _m.eq_connect_adr = eq_connect_adr
   _m.eq_data = eq_data
   _m.eq_flex_adr = eq_flex_adr
@@ -1139,6 +1151,8 @@ def _forward_shim(
   _m.ncam = ncam
   _m.nefmK = nefmK
   _m.nefmL = nefmL
+  _m.nefm_tree_blk = nefm_tree_blk
+  _m.nefm_tree_val = nefm_tree_val
   _m.nefmdof = nefmdof
   _m.neq = neq
   _m.nflex = nflex
@@ -2498,10 +2512,14 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.efm_chol_active,
       m._impl.efm_con_max_dof,
       m._impl.efm_con_stride,
+      m._impl.efm_dof2blk,
       m._impl.efm_dofid,
       m._impl.efm_general_csr,
       m._impl.efm_max_chain,
       m._impl.efm_prec_exact,
+      m._impl.efm_tree_id,
+      m._impl.efm_tree_off,
+      m._impl.efm_tree_row_off,
       m._impl.eq_connect_adr,
       m.eq_data,
       m._impl.eq_flex_adr,
@@ -2733,6 +2751,8 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.ncam,
       m._impl.nefmK,
       m._impl.nefmL,
+      m._impl.nefm_tree_blk,
+      m._impl.nefm_tree_val,
       m._impl.nefmdof,
       m.neq,
       m.nflex,
@@ -3437,10 +3457,14 @@ def _step_shim(
     efm_chol_active: bool,
     efm_con_max_dof: int,
     efm_con_stride: int,
+    efm_dof2blk: wp.array[int],
     efm_dofid: wp.array[int],
     efm_general_csr: bool,
     efm_max_chain: int,
     efm_prec_exact: bool,
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_tree_row_off: int,
     eq_connect_adr: wp.array[int],
     eq_data: wp.array2d[mjwp_types.vec12],
     eq_flex_adr: wp.array[int],
@@ -3678,6 +3702,8 @@ def _step_shim(
     ncam: int,
     nefmK: int,
     nefmL: int,
+    nefm_tree_blk: int,
+    nefm_tree_val: int,
     nefmdof: int,
     neq: int,
     nflex: int,
@@ -4193,10 +4219,14 @@ def _step_shim(
   _m.efm_chol_active = efm_chol_active
   _m.efm_con_max_dof = efm_con_max_dof
   _m.efm_con_stride = efm_con_stride
+  _m.efm_dof2blk = efm_dof2blk
   _m.efm_dofid = efm_dofid
   _m.efm_general_csr = efm_general_csr
   _m.efm_max_chain = efm_max_chain
   _m.efm_prec_exact = efm_prec_exact
+  _m.efm_tree_id = efm_tree_id
+  _m.efm_tree_off = efm_tree_off
+  _m.efm_tree_row_off = efm_tree_row_off
   _m.eq_connect_adr = eq_connect_adr
   _m.eq_data = eq_data
   _m.eq_flex_adr = eq_flex_adr
@@ -4434,6 +4464,8 @@ def _step_shim(
   _m.ncam = ncam
   _m.nefmK = nefmK
   _m.nefmL = nefmL
+  _m.nefm_tree_blk = nefm_tree_blk
+  _m.nefm_tree_val = nefm_tree_val
   _m.nefmdof = nefmdof
   _m.neq = neq
   _m.nflex = nflex
@@ -5828,10 +5860,14 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.efm_chol_active,
       m._impl.efm_con_max_dof,
       m._impl.efm_con_stride,
+      m._impl.efm_dof2blk,
       m._impl.efm_dofid,
       m._impl.efm_general_csr,
       m._impl.efm_max_chain,
       m._impl.efm_prec_exact,
+      m._impl.efm_tree_id,
+      m._impl.efm_tree_off,
+      m._impl.efm_tree_row_off,
       m._impl.eq_connect_adr,
       m.eq_data,
       m._impl.eq_flex_adr,
@@ -6069,6 +6105,8 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.ncam,
       m._impl.nefmK,
       m._impl.nefmL,
+      m._impl.nefm_tree_blk,
+      m._impl.nefm_tree_val,
       m._impl.nefmdof,
       m.neq,
       m.nflex,

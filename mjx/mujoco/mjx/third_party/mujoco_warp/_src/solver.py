@@ -115,6 +115,7 @@ def create_solver_context(
     and alloc_mgrad
     and (m.nefmdof > 0 or (m.nflexrodedge > 0 and has_passive))
   )
+  alloc_tree_blk = alloc_tw_diag and m.nefm_tree_blk > 0
 
   h = wp.empty((nworld, nv_pad, nv_pad), dtype=float) if alloc_h else wp.empty((nworld, 0, 0), dtype=float)
   if alloc_hfactor:
@@ -170,6 +171,8 @@ def create_solver_context(
     state_changed_count=wp.empty((nworld,), dtype=int) if alloc_incremental else wp.empty((0,), dtype=int),
     solve_ld_scratch=wp.empty((nworld, nv_pad), dtype=float) if alloc_solve_ld_scratch else None,
     tw_diag=wp.empty((nworld, nv), dtype=float) if alloc_tw_diag else None,
+    tree_blk_val=wp.empty((nworld, m.nefm_tree_val), dtype=float) if alloc_tree_blk else None,
+    tree_blk_active=wp.empty((nworld, m.nefm_tree_blk), dtype=bool) if alloc_tree_blk else None,
     h_tile_nz=h_tile_nz,
     h_row_mask=h_row_mask,
     h_col_mask=h_col_mask,
@@ -5403,6 +5406,8 @@ def _update_mgrad_cg(m: types.Model, d: types.Data, ctx: SolverContext):
         ctx.grad,
         x_scratch=ctx.solve_ld_scratch,
         tw_diag=ctx.tw_diag,
+        tree_blk_val=ctx.tree_blk_val,
+        tree_blk_active=ctx.tree_blk_active,
       )
     else:
       smooth.solve_LD(m, d, d.qHLD, d.qHDiagInv, ctx.Mgrad, ctx.grad, x_scratch=ctx.solve_ld_scratch)
@@ -6298,7 +6303,14 @@ def init_context(
       if passive.flex_passive_contact(m) and ctx.efm_con is None:
         ctx.efm_con = passive.build_efm_con(m, d)
       if ctx.tw_diag is not None and m.opt.solver == types.SolverType.CG:
-        derivative.eff_prec_fold(m, d, tw_diag=ctx.tw_diag, efm_con=ctx.efm_con)
+        derivative.eff_prec_fold(
+          m,
+          d,
+          tw_diag=ctx.tw_diag,
+          efm_con=ctx.efm_con,
+          tree_blk_val=ctx.tree_blk_val,
+          tree_blk_active=ctx.tree_blk_active,
+        )
     if grad:
       d = dataclasses.replace(d, qfrc_smooth=_get_qfrc_smooth_eff(m, d, ctx))
 

@@ -109,13 +109,13 @@ MJAPI int mj_effLower(const mjModel* m, mjData* d, int island, int flg_addM,
 MJAPI void mj_effPrec(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b);
 
 // island-local metric preconditioner x ~= (M + B)_island^-1 b, vectors in
-// island-local dof coordinates; L: folded per-dof diagonal (mj_effPrecFold) or
+// island-local dof coordinates; L: folded preconditioner buffer (mj_effPrecFold) or
 // NULL; qLD/qLDiagInv/M_* are the island's gathered backbone factor
-void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
-                      int island, const mjtNum* L, const mjtNum* qLD,
-                      const mjtNum* qLDiagInv,
-                      const int* M_rownnz, const int* M_rowadr,
-                      const int* M_colind);
+MJAPI void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
+                            int island, const mjtNum* L, const mjtNum* qLD,
+                            const mjtNum* qLDiagInv,
+                            const int* M_rownnz, const int* M_rowadr,
+                            const int* M_colind);
 
 // the model's vertex ordering of the sparse factor, into efmC_perm (from mj_setConst)
 MJAPI void mj_effCholSetConst(mjModel* m, mjData* d);
@@ -126,20 +126,22 @@ MJAPI size_t mj_effMulAddScratch(const mjModel* m, const mjData* d);
 // stack bytes mj_effPrec and mj_effPrecIsland take, at most
 MJAPI size_t mj_effPrecScratch(const mjModel* m, const mjData* d);
 
-// length of the per-dof diagonal fold for covered flex triples and 1D DER rod twist chains,
-// 0 if none
+// length of the folded CG preconditioner buffer (per-dof diagonal for covered flex triples and
+// 1D DER rod twist chains, plus packed Cholesky blocks for uncovered awake trees), 0 if none
 MJAPI int mj_effFoldDiagSize(const mjModel* m, const mjData* d, int island);
 
-// fold the passive-contact and efc row diagonals (D > 0, active or not) into a solver-owned
-// per-dof diagonal L (mj_effFoldDiagSize) for covered flex triples and 1D DER rod twist chains;
-// returns 1 when folded, 0 if none
-MJAPI int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int island, int nefc,
+// fold passive-contact and efc row curvature (D > 0, active or not) into a solver-owned buffer L
+// of length nL (up to mj_effFoldDiagSize; if trimmed to nv+1, tree blocks are omitted): inverted
+// per-dof diagonal on covered flex triples, additive diagonal on 1D DER rod twist chains, and
+// factored dense blocks M_t + S_t + J_t'*D*J_t on touched uncovered awake trees; returns 1 when
+// folded, 0 if none
+MJAPI int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int nL, int island, int nefc,
                          const mjtNum* efc_D, int is_sparse, const mjtNum* J,
                          const int* J_rownnz, const int* J_rowadr, const int* J_colind);
 
-// mj_effPrec with the folded per-dof diagonal L (mj_effPrecFold)
-void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
-                      const mjtNum* L);
+// mj_effPrec with the folded preconditioner buffer L (mj_effPrecFold)
+MJAPI void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
+                            const mjtNum* L);
 
 // a constraint solve with this solver runs monolithically: CG when the step's metric buffer holds
 // the sparse factor, which leaves no room for the per-island lists, and sleep is off

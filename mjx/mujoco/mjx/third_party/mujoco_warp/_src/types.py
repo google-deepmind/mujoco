@@ -58,6 +58,11 @@ _NPLUGINATTR = 128
 # max nodes per interpolated flex cell ((2 + 1)^3 for quadratic)
 FLEX_INTERP_MAX_NODES = 27
 
+# max DOFs per uncovered tree factored into dense discrete CG preconditioner blocks
+EFM_TREE_BLK_MAX = 36
+# max total packed lower-triangle floats per world for uncovered discrete CG tree blocks
+EFM_TREE_BLK_CAP = 16384
+
 
 # TODO(team): add check that all wp.launch_tiled 'block_dim' settings are configurable
 @dataclasses.dataclass
@@ -1682,6 +1687,9 @@ class Model:
     nefmdof: number of covered flex vertex triples
     nefmL: number of non-zeros in 1D rod effective Cholesky factor
     nefmBT: number of off-diagonal 3x3 blocks in 1D rod effective Cholesky factor
+    nefm_tree_blk: number of eligible uncovered tree blocks for discrete CG preconditioning
+    nefm_tree_val: total packed lower-triangle floats per world across eligible tree blocks
+    efm_tree_row_off: per-row upper bound on off-diagonal tree-block writes in sparse efc.J
     efm_K_rownnz: row non-zeros in effective flex stiffness CSR (nv,)
     efm_K_rowadr: row addresses in effective flex stiffness CSR (nv,)
     efm_K_colind: column indices in effective flex stiffness CSR (nefmK,)
@@ -1695,6 +1703,9 @@ class Model:
     efm_BT_off: supernodal update block column offsets (nefmBT,)
     efm_L_M_src: M/qH CSR index for each diagonal block entry in efm_L (nefmL,)
     efm_L_K_src: efm_K CSR index for each entry in efm_L (nefmL,)
+    efm_tree_id: tree index for each eligible uncovered discrete CG block (nefm_tree_blk,)
+    efm_tree_off: packed lower-triangle offset for each eligible tree block (nefm_tree_blk,)
+    efm_dof2blk: eligible uncovered tree block index per DOF, or -1 (nv,)
     callback: custom physics callbacks
     nbranch: number of branches (leaf-to-root paths)
     nv_pad: number of degrees of freedom + padding
@@ -2300,6 +2311,9 @@ class Model:
   nefmdof: int
   nefmL: int
   nefmBT: int
+  nefm_tree_blk: int
+  nefm_tree_val: int
+  efm_tree_row_off: int
   efm_K_rownnz: array("nv", int)
   efm_K_rowadr: array("nv", int)
   efm_K_colind: array("nefmK", int)
@@ -2313,6 +2327,9 @@ class Model:
   efm_BT_off: array("nefmBT", int)
   efm_L_M_src: array("nefmL", int)
   efm_L_K_src: array("nefmL", int)
+  efm_tree_id: array("nefm_tree_blk", int)
+  efm_tree_off: array("nefm_tree_blk", int)
+  efm_dof2blk: array("nv", int)
   callback: Callback
   nbranch: int
   nv_pad: int
@@ -3020,6 +3037,8 @@ class SolverContext:
   flex_scratch: Optional[tuple] = None
   solve_ld_scratch: Optional[wp.array] = None
   tw_diag: Optional[wp.array] = None
+  tree_blk_val: Optional[wp.array] = None
+  tree_blk_active: Optional[wp.array] = None
   # dense elliptic Newton: virtual Hessian rows of cone-state rows (solver._cone_virtual_row)
   cone_coef: Optional[wp.array] = None
   cone_weight: Optional[wp.array] = None

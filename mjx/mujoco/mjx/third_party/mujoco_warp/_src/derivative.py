@@ -35,6 +35,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.passive import geom_semiaxes
 from mujoco.mjx.third_party.mujoco_warp._src.passive import rod_stencil
 from mujoco.mjx.third_party.mujoco_warp._src.passive import rod_stencil_jacobian
 from mujoco.mjx.third_party.mujoco_warp._src.support import next_act
+from mujoco.mjx.third_party.mujoco_warp._src.types import EFM_TREE_BLK_MAX
 from mujoco.mjx.third_party.mujoco_warp._src.types import FLEX_INTERP_MAX_NODES
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import ROD_HINGE_SIZE
@@ -5645,14 +5646,20 @@ def eff_mul_m(
 
 
 @cache_kernel
-def _eff_fold_efc_sparse(nv: int, deterministic: bool = False):
+def _eff_fold_efc_sparse(max_records: int, fold_tree_blk: bool = False, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
-    module_options["deterministic_max_records"] = nv
+    module_options["deterministic_max_records"] = max_records
 
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
+    # Model:
+    tree_dofadr: wp.array[int],
+    tree_dofnum: wp.array[int],
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_dof2blk: wp.array[int],
     # Data in:
     nefc_in: wp.array[int],
     efc_J_rownnz_in: wp.array2d[int],
@@ -5662,19 +5669,43 @@ def _eff_fold_efc_sparse(nv: int, deterministic: bool = False):
     efc_D_in: wp.array2d[float],
     # Out:
     tw_diag_out: wp.array2d[float],
+    tree_blk_val_out: wp.array2d[float],
   ):
     worldid, r = wp.tid()
-    if r >= nefc_in[worldid]:
+    if r >= wp.min(nefc_in[worldid], efc_D_in.shape[1]):
       return
     D = efc_D_in[worldid, r]
-    if D == 0.0:
+    if D <= 0.0:
       return
     adr = efc_J_rowadr_in[worldid, r]
     nnz = efc_J_rownnz_in[worldid, r]
     for a in range(nnz):
       ia = efc_J_colind_in[worldid, 0, adr + a]
       ja = efc_J_in[worldid, 0, adr + a]
-      wp.atomic_add(tw_diag_out, worldid, ia, D * ja * ja)
+      if ja == 0.0:
+        continue
+      dja = D * ja
+      wp.atomic_add(tw_diag_out, worldid, ia, dja * ja)
+      if wp.static(fold_tree_blk):
+        bia = efm_dof2blk[ia]
+        if bia >= 0:
+          t = efm_tree_id[bia]
+          if tree_dofnum[t] > 1:
+            g0 = tree_dofadr[t]
+            off = efm_tree_off[bia]
+            ra = ia - g0
+            for b in range(a):
+              ib = efc_J_colind_in[worldid, 0, adr + b]
+              if efm_dof2blk[ib] == bia:
+                rb = ib - g0
+                row = wp.max(ra, rb)
+                col = wp.min(ra, rb)
+                wp.atomic_add(
+                  tree_blk_val_out,
+                  worldid,
+                  off + (row * (row + 1)) // 2 + col,
+                  dja * efc_J_in[worldid, 0, adr + b],
+                )
 
   return kernel
 
@@ -5693,7 +5724,7 @@ def _eff_fold_tw_diag_efc_dense(
   acc = float(0.0)
   for r in range(nefc):
     D = efc_D_in[worldid, r]
-    if D != 0.0:
+    if D > 0.0:
       j = efc_J_in[worldid, r, dofid]
       if j != 0.0:
         acc += D * j * j
@@ -5701,7 +5732,60 @@ def _eff_fold_tw_diag_efc_dense(
 
 
 @cache_kernel
-def _eff_fold_contact_blocks(max_records: int, deterministic: bool = False):
+def _eff_fold_tree_blk_efc_dense(enable_sleep: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    tree_dofadr: wp.array[int],
+    tree_dofnum: wp.array[int],
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    # Data in:
+    nefc_in: wp.array[int],
+    tree_awake_in: wp.array2d[int],
+    efc_J_in: wp.array3d[float],
+    efc_D_in: wp.array2d[float],
+    # In:
+    tw_diag_in: wp.array2d[float],
+    # Out:
+    tree_blk_val_out: wp.array2d[float],
+  ):
+    worldid, bi = wp.tid()
+    t = efm_tree_id[bi]
+    if wp.static(enable_sleep):
+      if tree_awake_in[worldid, t] == 0:
+        return
+    bn = tree_dofnum[t]
+    if bn <= 1:
+      return
+    g0 = tree_dofadr[t]
+    touched = bool(False)
+    for r in range(bn):
+      if tw_diag_in[worldid, g0 + r] > 0.0:
+        touched = True
+        break
+    if not touched:
+      return
+    off = efm_tree_off[bi]
+    nefc = wp.min(nefc_in[worldid], efc_D_in.shape[1])
+    for row in range(nefc):
+      D = efc_D_in[worldid, row]
+      if D > 0.0:
+        for i in range(1, bn):
+          ji = efc_J_in[worldid, row, g0 + i]
+          if ji != 0.0:
+            dji = D * ji
+            i_off = off + (i * (i + 1)) // 2
+            for j in range(i):
+              jj = efc_J_in[worldid, row, g0 + j]
+              if jj != 0.0:
+                tree_blk_val_out[worldid, i_off + j] += dji * jj
+
+  return kernel
+
+
+@cache_kernel
+def _eff_fold_contact_blocks(max_records: int, fold_tree_blk: bool = False, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
@@ -5710,6 +5794,11 @@ def _eff_fold_contact_blocks(max_records: int, deterministic: bool = False):
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
     # Model:
+    tree_dofadr: wp.array[int],
+    tree_dofnum: wp.array[int],
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_dof2blk: wp.array[int],
     efm_con_stride: int,
     # Data in:
     contact_worldid_in: wp.array[int],
@@ -5725,6 +5814,7 @@ def _eff_fold_contact_blocks(max_records: int, deterministic: bool = False):
     slots: int,
     # Out:
     tw_diag_out: wp.array2d[float],
+    tree_blk_val_out: wp.array2d[float],
   ):
     slot, tid = wp.tid()
     ndense = ndense_in[0]
@@ -5737,9 +5827,28 @@ def _eff_fold_contact_blocks(max_records: int, deterministic: bool = False):
       badr = grp_badr_in[g]
       p = tid
       while p < L:
-        diag = B_pool_in[badr + (p * (p + 1)) // 2 + p]
+        p_off = (p * (p + 1)) // 2
+        dp = efm_con_dof_in[rep, p]
+        diag = B_pool_in[badr + p_off + p]
         if diag != float(0.0):
-          wp.atomic_add(tw_diag_out, worldid, efm_con_dof_in[rep, p], diag)
+          wp.atomic_add(tw_diag_out, worldid, dp, diag)
+        if wp.static(fold_tree_blk):
+          bp = efm_dof2blk[dp]
+          if bp >= 0:
+            t = efm_tree_id[bp]
+            if tree_dofnum[t] > 1:
+              g0 = tree_dofadr[t]
+              off = efm_tree_off[bp]
+              rp = dp - g0
+              for q in range(p):
+                dq = efm_con_dof_in[rep, q]
+                if efm_dof2blk[dq] == bp:
+                  val = B_pool_in[badr + p_off + q]
+                  if val != float(0.0):
+                    rq = dq - g0
+                    row = wp.max(rp, rq)
+                    col = wp.min(rp, rq)
+                    wp.atomic_add(tree_blk_val_out, worldid, off + (row * (row + 1)) // 2 + col, val)
         p += wp.static(CON_MATVEC_THREADS_PER_GROUP)
       d_idx += slots
 
@@ -5747,7 +5856,7 @@ def _eff_fold_contact_blocks(max_records: int, deterministic: bool = False):
 
 
 @cache_kernel
-def _eff_fold_contact_rank1(use_list: bool, max_records: int, deterministic: bool = False):
+def _eff_fold_contact_rank1(use_list: bool, max_records: int, fold_tree_blk: bool = False, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
@@ -5756,6 +5865,11 @@ def _eff_fold_contact_rank1(use_list: bool, max_records: int, deterministic: boo
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
     # Model:
+    tree_dofadr: wp.array[int],
+    tree_dofnum: wp.array[int],
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_dof2blk: wp.array[int],
     efm_con_stride: int,
     # Data in:
     contact_worldid_in: wp.array[int],
@@ -5770,6 +5884,7 @@ def _eff_fold_contact_rank1(use_list: bool, max_records: int, deterministic: boo
     slots: int,
     # Out:
     tw_diag_out: wp.array2d[float],
+    tree_blk_val_out: wp.array2d[float],
   ):
     if wp.static(use_list):
       nrank1 = nrank1_in[0]
@@ -5783,7 +5898,28 @@ def _eff_fold_contact_rank1(use_list: bool, max_records: int, deterministic: boo
           for a in range(nnz):
             ia = efm_con_dof_in[rowid, a]
             va = efm_con_val_in[rowid, a]
-            wp.atomic_add(tw_diag_out, worldid, ia, scale * va * va)
+            sva = scale * va
+            wp.atomic_add(tw_diag_out, worldid, ia, sva * va)
+            if wp.static(fold_tree_blk):
+              ba = efm_dof2blk[ia]
+              if ba >= 0:
+                t = efm_tree_id[ba]
+                if tree_dofnum[t] > 1:
+                  g0 = tree_dofadr[t]
+                  off = efm_tree_off[ba]
+                  ra = ia - g0
+                  for b in range(a):
+                    ib = efm_con_dof_in[rowid, b]
+                    if efm_dof2blk[ib] == ba:
+                      rb = ib - g0
+                      row = wp.max(ra, rb)
+                      col = wp.min(ra, rb)
+                      wp.atomic_add(
+                        tree_blk_val_out,
+                        worldid,
+                        off + (row * (row + 1)) // 2 + col,
+                        sva * efm_con_val_in[rowid, b],
+                      )
         k += slots
       return
 
@@ -5800,7 +5936,339 @@ def _eff_fold_contact_rank1(use_list: bool, max_records: int, deterministic: boo
     for a in range(nnz):
       ia = efm_con_dof_in[rowid, a]
       va = efm_con_val_in[rowid, a]
-      wp.atomic_add(tw_diag_out, worldid, ia, scale * va * va)
+      sva = scale * va
+      wp.atomic_add(tw_diag_out, worldid, ia, sva * va)
+      if wp.static(fold_tree_blk):
+        ba = efm_dof2blk[ia]
+        if ba >= 0:
+          t = efm_tree_id[ba]
+          if tree_dofnum[t] > 1:
+            g0 = tree_dofadr[t]
+            off = efm_tree_off[ba]
+            ra = ia - g0
+            for b in range(a):
+              ib = efm_con_dof_in[rowid, b]
+              if efm_dof2blk[ib] == ba:
+                rb = ib - g0
+                row = wp.max(ra, rb)
+                col = wp.min(ra, rb)
+                wp.atomic_add(
+                  tree_blk_val_out,
+                  worldid,
+                  off + (row * (row + 1)) // 2 + col,
+                  sva * efm_con_val_in[rowid, b],
+                )
+
+  return kernel
+
+
+@cache_kernel
+def _eff_tree_blk_init(has_efmK: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    tree_dofadr: wp.array[int],
+    tree_dofnum: wp.array[int],
+    M_rownnz: wp.array[int],
+    M_rowadr: wp.array[int],
+    M_colind: wp.array[int],
+    efm_K_rownnz: wp.array[int],
+    efm_K_rowadr: wp.array[int],
+    efm_K_colind: wp.array[int],
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    # Data in:
+    qH_in: wp.array2d[float],
+    efm_K_val_in: wp.array2d[float],
+    # Out:
+    tree_blk_val_out: wp.array2d[float],
+  ):
+    worldid, bi = wp.tid()
+    t = efm_tree_id[bi]
+    g0 = tree_dofadr[t]
+    bn = tree_dofnum[t]
+    off = efm_tree_off[bi]
+    ntri = (bn * (bn + 1)) // 2
+    for k in range(ntri):
+      tree_blk_val_out[worldid, off + k] = 0.0
+    for r in range(bn):
+      g = g0 + r
+      r_off = off + (r * (r + 1)) // 2
+      start = M_rowadr[g]
+      nnz = M_rownnz[g]
+      for a in range(nnz):
+        c = M_colind[start + a] - g0
+        tree_blk_val_out[worldid, r_off + c] = qH_in[worldid, start + a]
+    if wp.static(has_efmK):
+      for r in range(bn):
+        g = g0 + r
+        r_off = off + (r * (r + 1)) // 2
+        start = efm_K_rowadr[g]
+        nnz = efm_K_rownnz[g]
+        for a in range(nnz):
+          col = efm_K_colind[start + a]
+          if col > g:
+            break
+          if col >= g0:
+            tree_blk_val_out[worldid, r_off + (col - g0)] += efm_K_val_in[worldid, start + a]
+
+  return kernel
+
+
+@cache_kernel
+def _eff_fold_tree_blk_tendon(max_records: int, deterministic: bool = False):
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+    module_options["deterministic_max_records"] = max_records
+
+  @wp.kernel(module="unique", module_options=module_options)
+  def kernel(
+    # Model:
+    tree_dofadr: wp.array[int],
+    tree_dofnum: wp.array[int],
+    ten_J_rownnz: wp.array[int],
+    ten_J_rowadr: wp.array[int],
+    ten_J_colind: wp.array[int],
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_dof2blk: wp.array[int],
+    # Data in:
+    ten_J_in: wp.array2d[float],
+    efm_ts_in: wp.array2d[float],
+    # Out:
+    tree_blk_val_out: wp.array2d[float],
+  ):
+    worldid, tid = wp.tid()
+    s = efm_ts_in[worldid, tid]
+    if s == 0.0:
+      return
+    adr = ten_J_rowadr[tid]
+    nnz = ten_J_rownnz[tid]
+    for a in range(1, nnz):
+      ia = ten_J_colind[adr + a]
+      ba = efm_dof2blk[ia]
+      if ba < 0:
+        continue
+      t = efm_tree_id[ba]
+      if tree_dofnum[t] <= 1:
+        continue
+      g0 = tree_dofadr[t]
+      off = efm_tree_off[ba]
+      ra = ia - g0
+      sva = s * ten_J_in[worldid, adr + a]
+      for b in range(a):
+        ib = ten_J_colind[adr + b]
+        if efm_dof2blk[ib] == ba:
+          rb = ib - g0
+          row = wp.max(ra, rb)
+          col = wp.min(ra, rb)
+          wp.atomic_add(tree_blk_val_out, worldid, off + (row * (row + 1)) // 2 + col, sva * ten_J_in[worldid, adr + b])
+
+  return kernel
+
+
+@cache_kernel
+def _eff_fold_tree_blk_actuator(max_records: int, deterministic: bool = False):
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+    module_options["deterministic_max_records"] = max_records
+
+  @wp.kernel(module="unique", module_options=module_options)
+  def kernel(
+    # Model:
+    tree_dofadr: wp.array[int],
+    tree_dofnum: wp.array[int],
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_dof2blk: wp.array[int],
+    # Data in:
+    moment_rownnz_in: wp.array2d[int],
+    moment_rowadr_in: wp.array2d[int],
+    moment_colind_in: wp.array2d[int],
+    actuator_moment_in: wp.array2d[float],
+    efm_as_in: wp.array2d[float],
+    # Out:
+    tree_blk_val_out: wp.array2d[float],
+  ):
+    worldid, actid = wp.tid()
+    s = efm_as_in[worldid, actid]
+    if s == 0.0:
+      return
+    adr = moment_rowadr_in[worldid, actid]
+    nnz = moment_rownnz_in[worldid, actid]
+    for a in range(1, nnz):
+      ia = moment_colind_in[worldid, adr + a]
+      ba = efm_dof2blk[ia]
+      if ba < 0:
+        continue
+      t = efm_tree_id[ba]
+      if tree_dofnum[t] <= 1:
+        continue
+      g0 = tree_dofadr[t]
+      off = efm_tree_off[ba]
+      ra = ia - g0
+      sva = s * actuator_moment_in[worldid, adr + a]
+      for b in range(a):
+        ib = moment_colind_in[worldid, adr + b]
+        if efm_dof2blk[ib] == ba:
+          rb = ib - g0
+          row = wp.max(ra, rb)
+          col = wp.min(ra, rb)
+          wp.atomic_add(
+            tree_blk_val_out,
+            worldid,
+            off + (row * (row + 1)) // 2 + col,
+            sva * actuator_moment_in[worldid, adr + b],
+          )
+
+  return kernel
+
+
+@cache_kernel
+def _eff_fold_tree_blk_rod_twist(max_records: int, deterministic: bool = False):
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+    module_options["deterministic_max_records"] = max_records
+
+  @wp.kernel(module="unique", module_options=module_options)
+  def kernel(
+    # Model:
+    opt_timestep: wp.array[float],
+    opt_disableflags: int,
+    jnt_dofadr: wp.array[int],
+    tree_dofadr: wp.array[int],
+    flex_bendingadr: wp.array[int],
+    flex_bending: wp.array[float],
+    flex_damping: wp.array[float],
+    flex_rigid: wp.array[bool],
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_dof2blk: wp.array[int],
+    flex_rod_has_twist: wp.array[bool],
+    flex_rod_edgeadr: wp.array[int],
+    flex_rodedge_jnt: wp.array[int],
+    # Out:
+    tree_blk_val_out: wp.array2d[float],
+  ):
+    worldid, flexid = wp.tid()
+    if flex_rigid[flexid] or not support.rod_has_twist(flex_rod_has_twist, flexid):
+      return
+    h_dt = opt_timestep[worldid % opt_timestep.shape[0]]
+    s1 = 0.0 if (opt_disableflags & DisableBit.SPRING) else h_dt * h_dt
+    s2 = 0.0 if (opt_disableflags & DisableBit.DAMPER) else h_dt
+    scale_f = s1 + s2 * wp.max(0.0, flex_damping[flexid])
+    b_adr = flex_bendingadr[flexid]
+    nhinge = int(flex_bending[b_adr])
+    if scale_f <= 0.0 or nhinge <= 0:
+      return
+    eadr = flex_rod_edgeadr[flexid]
+    for hi in range(nhinge):
+      kt = flex_bending[b_adr + 1 + ROD_HINGE_SIZE * hi + 8]
+      if kt <= 0.0:
+        continue
+      jnt0 = flex_rodedge_jnt[eadr + hi]
+      jnt1 = flex_rodedge_jnt[eadr + hi + 1]
+      dof0 = jnt_dofadr[jnt0] if jnt0 >= 0 else -1
+      dof1 = jnt_dofadr[jnt1] if jnt1 >= 0 else -1
+      if dof0 < 0 or dof1 < 0 or dof0 == dof1:
+        continue
+      bi = efm_dof2blk[dof0]
+      if bi >= 0 and efm_dof2blk[dof1] == bi:
+        g0 = tree_dofadr[efm_tree_id[bi]]
+        r0 = dof0 - g0
+        r1 = dof1 - g0
+        row = wp.max(r0, r1)
+        col = wp.min(r0, r1)
+        wp.atomic_add(tree_blk_val_out, worldid, efm_tree_off[bi] + (row * (row + 1)) // 2 + col, -scale_f * 2.0 * kt)
+
+  return kernel
+
+
+@cache_kernel
+def _eff_tree_blk_factor(enable_sleep: bool, init_diag: bool, has_efmK: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    tree_dofadr: wp.array[int],
+    tree_dofnum: wp.array[int],
+    M_rownnz: wp.array[int],
+    M_rowadr: wp.array[int],
+    efm_K_rownnz: wp.array[int],
+    efm_K_rowadr: wp.array[int],
+    efm_K_colind: wp.array[int],
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    # Data in:
+    tree_awake_in: wp.array2d[int],
+    qH_in: wp.array2d[float],
+    efm_K_val_in: wp.array2d[float],
+    # In:
+    tw_diag_in: wp.array2d[float],
+    # Out:
+    tree_blk_val_out: wp.array2d[float],
+    tree_blk_active_out: wp.array2d[bool],
+  ):
+    """Factors touched awake uncovered tree blocks in-place; diagonal stores 1 / L[i, i]."""
+    worldid, bi = wp.tid()
+    t = efm_tree_id[bi]
+    if wp.static(enable_sleep):
+      if tree_awake_in[worldid, t] == 0:
+        tree_blk_active_out[worldid, bi] = False
+        return
+    g0 = tree_dofadr[t]
+    off = efm_tree_off[bi]
+    if wp.static(init_diag):
+      d_fold = tw_diag_in[worldid, g0]
+      if not (d_fold > 0.0):
+        tree_blk_active_out[worldid, bi] = False
+        return
+      diag = qH_in[worldid, M_rowadr[g0] + M_rownnz[g0] - 1] + d_fold
+      if wp.static(has_efmK):
+        rownnz = efm_K_rownnz[g0]
+        if rownnz > 0:
+          idx = _find_csr_col(efm_K_rowadr[g0], rownnz, g0, efm_K_colind)
+          if idx >= 0:
+            diag += efm_K_val_in[worldid, idx]
+      if not (diag > MJ_MINVAL):
+        tree_blk_active_out[worldid, bi] = False
+        return
+      tree_blk_val_out[worldid, off] = 1.0 / wp.sqrt(diag)
+      tree_blk_active_out[worldid, bi] = True
+      return
+
+    bn = tree_dofnum[t]
+    touched = bool(False)
+    for r in range(bn):
+      if tw_diag_in[worldid, g0 + r] > 0.0:
+        touched = True
+        break
+    if not touched:
+      tree_blk_active_out[worldid, bi] = False
+      return
+    for r in range(bn):
+      d_fold = tw_diag_in[worldid, g0 + r]
+      if d_fold != 0.0:
+        tree_blk_val_out[worldid, off + (r * (r + 1)) // 2 + r] += d_fold
+    for i in range(bn):
+      i_off = off + (i * (i + 1)) // 2
+      for j in range(i):
+        j_off = off + (j * (j + 1)) // 2
+        s = tree_blk_val_out[worldid, i_off + j]
+        for k in range(j):
+          s -= tree_blk_val_out[worldid, i_off + k] * tree_blk_val_out[worldid, j_off + k]
+        tree_blk_val_out[worldid, i_off + j] = s * tree_blk_val_out[worldid, j_off + j]
+      s = tree_blk_val_out[worldid, i_off + i]
+      for k in range(i):
+        lik = tree_blk_val_out[worldid, i_off + k]
+        s -= lik * lik
+      if not (s > MJ_MINVAL):
+        tree_blk_active_out[worldid, bi] = False
+        return
+      tree_blk_val_out[worldid, i_off + i] = 1.0 / wp.sqrt(s)
+    tree_blk_active_out[worldid, bi] = True
 
   return kernel
 
@@ -5866,24 +6334,166 @@ def _eff_apply_covered_fold_diag(
   res_out[worldid, i + 2] = vec_in[worldid, i + 2] * tw_diag_in[worldid, i + 2]
 
 
+@wp.kernel
+def _eff_apply_covered_and_tree_blks(
+  # Model:
+  tree_dofadr: wp.array[int],
+  tree_dofnum: wp.array[int],
+  nefmdof: int,
+  efm_dofid: wp.array[int],
+  efm_tree_id: wp.array[int],
+  efm_tree_off: wp.array[int],
+  # In:
+  vec_in: wp.array2d[float],
+  tw_diag_in: wp.array2d[float],
+  tree_blk_val_in: wp.array2d[float],
+  tree_blk_active_in: wp.array2d[bool],
+  # Out:
+  res_out: wp.array2d[float],
+):
+  """Applies inverted covered-triple diagonals and factored uncovered tree Cholesky solves."""
+  worldid, tid = wp.tid()
+  if tid < nefmdof:
+    i = efm_dofid[tid]
+    res_out[worldid, i] = vec_in[worldid, i] * tw_diag_in[worldid, i]
+    res_out[worldid, i + 1] = vec_in[worldid, i + 1] * tw_diag_in[worldid, i + 1]
+    res_out[worldid, i + 2] = vec_in[worldid, i + 2] * tw_diag_in[worldid, i + 2]
+    return
+  bi = tid - nefmdof
+  if not tree_blk_active_in[worldid, bi]:
+    return
+  t = efm_tree_id[bi]
+  g0 = tree_dofadr[t]
+  bn = tree_dofnum[t]
+  off = efm_tree_off[bi]
+  for i in range(bn):
+    i_off = off + (i * (i + 1)) // 2
+    s = vec_in[worldid, g0 + i]
+    for j in range(i):
+      s -= tree_blk_val_in[worldid, i_off + j] * res_out[worldid, g0 + j]
+    res_out[worldid, g0 + i] = s * tree_blk_val_in[worldid, i_off + i]
+  for _i in range(bn):
+    i = bn - 1 - _i
+    i_off = off + (i * (i + 1)) // 2
+    s = res_out[worldid, g0 + i]
+    for j in range(i + 1, bn):
+      j_off = off + (j * (j + 1)) // 2
+      s -= tree_blk_val_in[worldid, j_off + i] * res_out[worldid, g0 + j]
+    res_out[worldid, g0 + i] = s * tree_blk_val_in[worldid, i_off + i]
+
+
 @event_scope
 def eff_prec_fold(
   m: Model,
   d: Data,
   tw_diag: Optional[wp.array] = None,
   efm_con: Optional[tuple] = None,
+  tree_blk_val: Optional[wp.array] = None,
+  tree_blk_active: Optional[wp.array] = None,
 ):
-  """Folds efc and passive-contact diagonals into tw_diag for flex triples and rod twist."""
+  """Folds efc and passive-contact curvature into tw_diag and uncovered tree Cholesky blocks."""
   if tw_diag is None:
     return
   tw_diag.zero_()
   det_atomics = bool(m.opt.deterministic & DeterminismType.ATOMICS)
+  enable_sleep = bool(m.opt.enableflags & EnableBit.SLEEP)
+  use_tree_blk = tree_blk_val is not None and tree_blk_active is not None and m.nefmdof > 0 and m.nefm_tree_blk > 0
+  has_offdiag = use_tree_blk and m.nefm_tree_val > m.nefm_tree_blk
+  off_cap = m.nefm_tree_val - m.nefm_tree_blk
+  blk_out = tree_blk_val if has_offdiag else tw_diag
+
+  if has_offdiag:
+    wp.launch(
+      _eff_tree_blk_init(m.nefmK > 0),
+      dim=(d.nworld, m.nefm_tree_blk),
+      inputs=[
+        m.tree_dofadr,
+        m.tree_dofnum,
+        m.M_rownnz,
+        m.M_rowadr,
+        m.M_colind,
+        m.efm_K_rownnz,
+        m.efm_K_rowadr,
+        m.efm_K_colind,
+        m.efm_tree_id,
+        m.efm_tree_off,
+        d.qH,
+        d.efm_K_val,
+      ],
+      outputs=[tree_blk_val],
+    )
+    if m.max_ten_J_rownnz > 1:
+      ten_rec = min(m.max_ten_J_rownnz * (m.max_ten_J_rownnz - 1) // 2, off_cap) if det_atomics else 0
+      wp.launch(
+        _eff_fold_tree_blk_tendon(ten_rec, det_atomics),
+        dim=(d.nworld, m.ntendon),
+        inputs=[
+          m.tree_dofadr,
+          m.tree_dofnum,
+          m.ten_J_rownnz,
+          m.ten_J_rowadr,
+          m.ten_J_colind,
+          m.efm_tree_id,
+          m.efm_tree_off,
+          m.efm_dof2blk,
+          d.ten_J,
+          d.efm_ts,
+        ],
+        outputs=[tree_blk_val],
+      )
+    wp.launch(
+      _eff_fold_tree_blk_actuator(off_cap if det_atomics else 0, det_atomics),
+      dim=(d.nworld, m.nactuator),
+      inputs=[
+        m.tree_dofadr,
+        m.tree_dofnum,
+        m.efm_tree_id,
+        m.efm_tree_off,
+        m.efm_dof2blk,
+        d.moment_rownnz,
+        d.moment_rowadr,
+        d.moment_colind,
+        d.actuator_moment,
+        d.efm_as,
+      ],
+      outputs=[tree_blk_val],
+    )
+    if m.nflexrodedge > 0 and not ((m.opt.disableflags & DisableBit.SPRING) and (m.opt.disableflags & DisableBit.DAMPER)):
+      wp.launch(
+        _eff_fold_tree_blk_rod_twist(m.nflexrodedge if det_atomics else 0, det_atomics),
+        dim=(d.nworld, m.nflex),
+        inputs=[
+          m.opt.timestep,
+          m.opt.disableflags,
+          m.jnt_dofadr,
+          m.tree_dofadr,
+          m.flex_bendingadr,
+          m.flex_bending,
+          m.flex_damping,
+          m.flex_rigid,
+          m.efm_tree_id,
+          m.efm_tree_off,
+          m.efm_dof2blk,
+          m.flex_rod_has_twist,
+          m.flex_rod_edgeadr,
+          m.flex_rodedge_jnt,
+        ],
+        outputs=[tree_blk_val],
+      )
 
   if m.is_sparse:
+    # Per-row off-diagonal write bound (m.efm_tree_row_off <= off_cap) avoids sizing
+    # DeterminismType.ATOMICS scatter buffers by the whole-model tree-block budget.
+    efc_rec = (m.nv + (m.efm_tree_row_off if has_offdiag else 0)) if det_atomics else 0
     wp.launch(
-      _eff_fold_efc_sparse(m.nv if det_atomics else 0, det_atomics),
+      _eff_fold_efc_sparse(efc_rec, has_offdiag, det_atomics),
       dim=(d.nworld, d.njmax),
       inputs=[
+        m.tree_dofadr,
+        m.tree_dofnum,
+        m.efm_tree_id,
+        m.efm_tree_off,
+        m.efm_dof2blk,
         d.nefc,
         d.efc.J_rownnz,
         d.efc.J_rowadr,
@@ -5891,7 +6501,7 @@ def eff_prec_fold(
         d.efc.J,
         d.efc.D,
       ],
-      outputs=[tw_diag],
+      outputs=[tw_diag, blk_out],
     )
   else:
     wp.launch(
@@ -5900,22 +6510,48 @@ def eff_prec_fold(
       inputs=[d.nefc, d.efc.J, d.efc.D],
       outputs=[tw_diag],
     )
+    if has_offdiag:
+      wp.launch(
+        _eff_fold_tree_blk_efc_dense(enable_sleep),
+        dim=(d.nworld, m.nefm_tree_blk),
+        inputs=[
+          m.tree_dofadr,
+          m.tree_dofnum,
+          m.efm_tree_id,
+          m.efm_tree_off,
+          d.nefc,
+          d.tree_awake,
+          d.efc.J,
+          d.efc.D,
+          tw_diag,
+        ],
+        outputs=[tree_blk_val],
+      )
 
   if passive.flex_passive_contact(m):
     con_data = efm_con if efm_con is not None else build_efm_con(m, d)
+    row_rec = m.efm_con_max_dof
+    if has_offdiag:
+      row_rec += min(m.efm_con_max_dof * (m.efm_con_max_dof - 1) // 2, off_cap)
     if isinstance(con_data, EfmCon) and con_data.B_pool is not None:
       if con_data.max_dense_groups > 0:
-        base_blk = _eff_fold_contact_blocks(0, False)
+        base_blk = _eff_fold_contact_blocks(0, has_offdiag, False)
         slots_blk = con_group_slots(con_data.max_dense_groups, CON_MATVEC_THREADS_PER_GROUP, base_blk)
         blk_rec = 0
         if det_atomics:
           grp_per_slot = (con_data.max_dense_groups + slots_blk - 1) // slots_blk
           dof_per_lane = (m.efm_con_max_dof + CON_MATVEC_THREADS_PER_GROUP - 1) // CON_MATVEC_THREADS_PER_GROUP
-          blk_rec = grp_per_slot * dof_per_lane
+          per_dof = min(m.efm_con_max_dof, EFM_TREE_BLK_MAX) if has_offdiag else 1
+          blk_rec = grp_per_slot * dof_per_lane * per_dof
         wp.launch(
-          _eff_fold_contact_blocks(blk_rec, det_atomics),
+          _eff_fold_contact_blocks(blk_rec, has_offdiag, det_atomics),
           dim=(slots_blk, CON_MATVEC_THREADS_PER_GROUP),
           inputs=[
+            m.tree_dofadr,
+            m.tree_dofnum,
+            m.efm_tree_id,
+            m.efm_tree_off,
+            m.efm_dof2blk,
             m.efm_con_stride,
             d.contact.worldid,
             con_data.dof,
@@ -5928,17 +6564,22 @@ def eff_prec_fold(
             con_data.B_pool,
             slots_blk,
           ],
-          outputs=[tw_diag],
+          outputs=[tw_diag, blk_out],
         )
       nrowmax = con_data.nnz.shape[0]
       if nrowmax > 0:
-        base_r1 = _eff_fold_contact_rank1(True, 0, False)
+        base_r1 = _eff_fold_contact_rank1(True, 0, has_offdiag, False)
         slots_r1 = con_group_slots(nrowmax, 1, base_r1)
-        r1_rec = ((nrowmax + slots_r1 - 1) // slots_r1) * m.efm_con_max_dof if det_atomics else 0
+        r1_rec = ((nrowmax + slots_r1 - 1) // slots_r1) * row_rec if det_atomics else 0
         wp.launch(
-          _eff_fold_contact_rank1(True, r1_rec, det_atomics),
+          _eff_fold_contact_rank1(True, r1_rec, has_offdiag, det_atomics),
           dim=slots_r1,
           inputs=[
+            m.tree_dofadr,
+            m.tree_dofnum,
+            m.efm_tree_id,
+            m.efm_tree_off,
+            m.efm_dof2blk,
             m.efm_con_stride,
             d.contact.worldid,
             d.nacon,
@@ -5950,14 +6591,19 @@ def eff_prec_fold(
             con_data.nrank1,
             slots_r1,
           ],
-          outputs=[tw_diag],
+          outputs=[tw_diag, blk_out],
         )
     else:
       efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = con_data[:5]
       wp.launch(
-        _eff_fold_contact_rank1(False, m.efm_con_max_dof if det_atomics else 0, det_atomics),
+        _eff_fold_contact_rank1(False, row_rec if det_atomics else 0, has_offdiag, det_atomics),
         dim=efm_con_nnz.shape[0],
         inputs=[
+          m.tree_dofadr,
+          m.tree_dofnum,
+          m.efm_tree_id,
+          m.efm_tree_off,
+          m.efm_dof2blk,
           m.efm_con_stride,
           d.contact.worldid,
           d.nacon,
@@ -5969,7 +6615,7 @@ def eff_prec_fold(
           efm_con_nnz,
           0,
         ],
-        outputs=[tw_diag],
+        outputs=[tw_diag, blk_out],
       )
 
   if m.nefmdof > 0:
@@ -5989,6 +6635,27 @@ def eff_prec_fold(
       ],
       outputs=[tw_diag],
     )
+    if use_tree_blk:
+      wp.launch(
+        _eff_tree_blk_factor(enable_sleep, not has_offdiag, m.nefmK > 0),
+        dim=(d.nworld, m.nefm_tree_blk),
+        inputs=[
+          m.tree_dofadr,
+          m.tree_dofnum,
+          m.M_rownnz,
+          m.M_rowadr,
+          m.efm_K_rownnz,
+          m.efm_K_rowadr,
+          m.efm_K_colind,
+          m.efm_tree_id,
+          m.efm_tree_off,
+          d.tree_awake,
+          d.qH,
+          d.efm_K_val,
+          tw_diag,
+        ],
+        outputs=[tree_blk_val, tree_blk_active],
+      )
 
 
 @event_scope
@@ -6001,6 +6668,8 @@ def eff_prec(
   tw_diag: Optional[wp.array] = None,
   skip: Optional[wp.array] = None,
   chol_scratch: Optional[wp.array] = None,
+  tree_blk_val: Optional[wp.array] = None,
+  tree_blk_active: Optional[wp.array] = None,
 ):
   """Preconditions residual using backbone qHLD, folded diagonal, efm_L, or 1D rod twist."""
   has_rod_twist = m.nflexrodedge > 0 and not (
@@ -6152,12 +6821,31 @@ def eff_prec(
         ],
         outputs=[d.flex_rodedge_tridiag, res],
       )
-    wp.launch(
-      _eff_apply_covered_fold_diag,
-      dim=(d.nworld, m.nefmdof),
-      inputs=[m.efm_dofid, rhs, tw_diag],
-      outputs=[res],
-    )
+    if tree_blk_val is not None and tree_blk_active is not None and m.nefm_tree_blk > 0:
+      wp.launch(
+        _eff_apply_covered_and_tree_blks,
+        dim=(d.nworld, m.nefmdof + m.nefm_tree_blk),
+        inputs=[
+          m.tree_dofadr,
+          m.tree_dofnum,
+          m.nefmdof,
+          m.efm_dofid,
+          m.efm_tree_id,
+          m.efm_tree_off,
+          rhs,
+          tw_diag,
+          tree_blk_val,
+          tree_blk_active,
+        ],
+        outputs=[res],
+      )
+    else:
+      wp.launch(
+        _eff_apply_covered_fold_diag,
+        dim=(d.nworld, m.nefmdof),
+        inputs=[m.efm_dofid, rhs, tw_diag],
+        outputs=[res],
+      )
     if m.opt.enableflags & EnableBit.SLEEP:
       wp.launch(
         zero_sleeping_dofs,

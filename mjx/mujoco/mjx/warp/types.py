@@ -258,10 +258,14 @@ class ModelWarp(PyTreeNode):
   efm_chol_active: bool
   efm_con_max_dof: int
   efm_con_stride: int
+  efm_dof2blk: np.ndarray
   efm_dofid: np.ndarray
   efm_general_csr: bool
   efm_max_chain: int
   efm_prec_exact: bool
+  efm_tree_id: np.ndarray
+  efm_tree_off: np.ndarray
+  efm_tree_row_off: int
   eq_connect_adr: np.ndarray
   eq_flex_adr: np.ndarray
   eq_flexstrain_adr: np.ndarray
@@ -431,6 +435,8 @@ class ModelWarp(PyTreeNode):
   nefmBT: int
   nefmK: int
   nefmL: int
+  nefm_tree_blk: int
+  nefm_tree_val: int
   nefmdof: int
   neq_flexstrain: int
   nflexbend_interp: int
@@ -1129,10 +1135,14 @@ _NDIM = {
         'efm_chol_active': 0,
         'efm_con_max_dof': 0,
         'efm_con_stride': 0,
+        'efm_dof2blk': 1,
         'efm_dofid': 1,
         'efm_general_csr': 0,
         'efm_max_chain': 0,
         'efm_prec_exact': 0,
+        'efm_tree_id': 1,
+        'efm_tree_off': 1,
+        'efm_tree_row_off': 0,
         'eq_active0': 1,
         'eq_connect_adr': 1,
         'eq_data': 3,
@@ -1411,6 +1421,8 @@ _NDIM = {
         'nefmBT': 0,
         'nefmK': 0,
         'nefmL': 0,
+        'nefm_tree_blk': 0,
+        'nefm_tree_val': 0,
         'nefmdof': 0,
         'neq': 0,
         'neq_flexstrain': 0,
@@ -2030,10 +2042,14 @@ _BATCH_DIM = {
         'efm_chol_active': False,
         'efm_con_max_dof': False,
         'efm_con_stride': False,
+        'efm_dof2blk': False,
         'efm_dofid': False,
         'efm_general_csr': False,
         'efm_max_chain': False,
         'efm_prec_exact': False,
+        'efm_tree_id': False,
+        'efm_tree_off': False,
+        'efm_tree_row_off': False,
         'eq_active0': False,
         'eq_connect_adr': False,
         'eq_data': True,
@@ -2312,6 +2328,8 @@ _BATCH_DIM = {
         'nefmBT': False,
         'nefmK': False,
         'nefmL': False,
+        'nefm_tree_blk': False,
+        'nefm_tree_val': False,
         'nefmdof': False,
         'neq': False,
         'neq_flexstrain': False,

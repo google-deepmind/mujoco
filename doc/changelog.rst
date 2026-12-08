@@ -27,6 +27,10 @@ Upcoming Version (not yet released)
 
 Engine
 ^^^^^^
+- Improved ``discrete`` ``CG`` convergence on mixed flex/rigid scenes by preconditioning constrained rigid-body trees
+  alongside flex DOFs, cutting iterations by 24--50% and constraint solve time by 8--29% on CPU (1.25x faster step time
+  on ``model/flex/bag.xml``), and up to 32% faster step time in MuJoCo Warp (1.48x on
+  ``model/flex/poncho_edgeequality.xml``).
 - Added the :ref:`primalnoslip<option-flag-primalnoslip>` enable flag (:ref:`mjENBL_PRIMALNOSLIP<mjtEnableBit>`), which
   runs :ref:`NoSlip<soNoSlip>` inside the Newton and CG solvers instead of as a dual PGS post-processing pass. This is
   faster, by 1.2x to 2.1x on the `house of cards <https://github.com/google-deepmind/mujoco/tree/main/model/cards/>`__
