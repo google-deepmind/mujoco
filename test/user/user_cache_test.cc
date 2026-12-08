@@ -105,6 +105,75 @@ TEST(CacheTest, InsertReplace) {
   EXPECT_THAT(cached_text.value(), StrEq(kUpdatedText));
 }
 
+TEST(CacheTest, InsertReplaceSameTimestamp) {
+  mjCCache cache(kMaxSize);
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  mj_addBufferVFS(&vfs, kFile.c_str(), kText.data(), kText.size());
+  mjResource* resource = mju_openResource("", kFile.c_str(), &vfs, nullptr, 0);
+  ASSERT_THAT(resource, NotNull());
+
+  const std::string first = "first";
+  const std::string second = "second_value";
+  auto p1 = std::make_shared<std::string>(first);
+  auto p2 = std::make_shared<std::string>(second);
+  EXPECT_TRUE(cache.Insert(kModel, kTestId, resource, p1, first.size()));
+  EXPECT_EQ(cache.Size(), first.size());
+
+  // Re-inserting under the same id and identical resource timestamp must
+  // replace the cached payload and update size accounting.
+  EXPECT_TRUE(cache.Insert(kModel, kTestId, resource, p2, second.size()));
+  EXPECT_EQ(cache.Size(), second.size());
+
+  std::string out;
+  EXPECT_TRUE(cache.PopulateData(kTestId, resource, [&out](const void* data) {
+    out = *static_cast<const std::string*>(data);
+    return true;
+  }));
+  EXPECT_THAT(out, StrEq(second));
+
+  // Replacing with an entry that exceeds capacity fails and preserves old data.
+  const std::string huge(kMaxSize + 1, 'x');
+  auto p3 = std::make_shared<std::string>(huge);
+  EXPECT_FALSE(cache.Insert(kModel, kTestId, resource, p3, huge.size()));
+  EXPECT_EQ(cache.Size(), second.size());
+  EXPECT_TRUE(cache.PopulateData(kTestId, resource, [&out](const void* data) {
+    out = *static_cast<const std::string*>(data);
+    return true;
+  }));
+  EXPECT_THAT(out, StrEq(second));
+
+  mju_closeResource(resource);
+  mj_deleteVFS(&vfs);
+}
+
+TEST(CacheTest, PopulateDataRejectedDoesNotIncrementAccess) {
+  mjCCache cache(kMaxSize);
+  CacheText(cache, "foo", "file.xml", "foo.obj", kText);
+  CacheText(cache, "bar", "file.xml", "bar.obj", kText);
+
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  mj_addBufferVFS(&vfs, "foo.obj", kText.data(), kText.size());
+  mjResource* resource = mju_openResource("", "foo.obj", &vfs, nullptr, 0);
+  ASSERT_THAT(resource, NotNull());
+
+  // Rejecting foo twice must not raise its access count above bar.
+  EXPECT_FALSE(
+      cache.PopulateData("foo", resource, [](const void*) { return false; }));
+  EXPECT_FALSE(
+      cache.PopulateData("foo", resource, [](const void*) { return false; }));
+  mju_closeResource(resource);
+  mj_deleteVFS(&vfs);
+
+  // Give bar one accepted read so foo should be evicted on trim.
+  EXPECT_THAT(GetCachedText(cache, "bar", "file.xml", "bar.obj", kText).value(),
+              StrEq(kText));
+  cache.SetCapacity(kText.size());
+  EXPECT_THAT(cache.HasAsset("foo"), IsNull());
+  EXPECT_THAT(cache.HasAsset("bar"), NotNull());
+}
+
 // Trim cache based off of access count
 TEST(CacheTest, Limit1) {
   mjCCache cache(kMaxSize);

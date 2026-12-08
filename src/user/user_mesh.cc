@@ -344,6 +344,7 @@ void mjCMesh::CopyFromSpec() {
   content_type_ = spec_content_type_;
   normal_       = spec_normal_;
   face_         = spec_face_;
+  facenormal_   = spec_facenormal_;
   node_         = spec_node_;
   tet_          = spec_tet_;
   material_     = spec_material_;
@@ -362,6 +363,9 @@ void mjCMesh::CopyFromSpec() {
   szgraph_ = 0;
   center_  = nullptr;
   graph_   = nullptr;
+  polygons_.clear();
+  polygon_normals_.clear();
+  polygon_map_.clear();
   halfedge_.clear();
   tree_ = mjCBoundingVolumeHierarchy();
   face_aabb_.clear();
@@ -498,6 +502,9 @@ void mjCMesh::CacheMesh(mjCCache* cache, const mjResource* resource) {
   mjCMesh* mesh = new mjCMesh();
 
   // mesh properties
+  mesh->content_type_   = content_type_;
+  mesh->instancemap_    = instancemap_;
+  mesh->needhull_       = needhull_;
   mesh->maxhullvert_    = maxhullvert_;
   mesh->inertia         = inertia;
   mesh->smoothnormal    = smoothnormal;
@@ -505,6 +512,14 @@ void mjCMesh::CacheMesh(mjCCache* cache, const mjResource* resource) {
   std::copy(scale, scale + 3, mesh->scale);
   std::copy(refpos, refpos + 3, mesh->refpos);
   std::copy(refquat, refquat + 4, mesh->refquat);
+  mesh->spec_vert_         = spec_vert_;
+  mesh->spec_normal_       = spec_normal_;
+  mesh->spec_texcoord_     = spec_texcoord_;
+  mesh->spec_face_         = spec_face_;
+  mesh->spec_facenormal_   = spec_facenormal_;
+  mesh->spec_facetexcoord_ = spec_facetexcoord_;
+  mesh->spec_node_         = spec_node_;
+  mesh->spec_tet_          = spec_tet_;
 
   // mesh processed data
   mesh->processed_    = processed_;
@@ -535,13 +550,23 @@ void mjCMesh::CacheMesh(mjCCache* cache, const mjResource* resource) {
   mesh->octree_ = octree_;
 
   // calculate estimated size of mesh
+  std::size_t spec_bytes =
+      sizeof(float) * (spec_vert_.size() + spec_normal_.size() + spec_texcoord_.size()) +
+      sizeof(int) * (spec_face_.size() +
+                     spec_facenormal_.size() +
+                     spec_facetexcoord_.size() +
+                     spec_tet_.size()) +
+      sizeof(double) * spec_node_.size();
   std::size_t size = sizeof(mjCMesh) +
+                     spec_bytes +
                      (sizeof(float) * vert_.size()) +
                      (sizeof(float) * normal_.size()) +
                      (sizeof(float) * texcoord_.size()) +
                      (sizeof(int) * face_.size()) +
                      (sizeof(int) * facenormal_.size()) +
                      (sizeof(int) * facetexcoord_.size()) +
+                     (sizeof(double) * node_.size()) +
+                     (sizeof(int) * tet_.size()) +
                      (sizeof(int) * szgraph_) +
                      (sizeof(int) * npolygonvert()) +
                      (sizeof(double) * polygon_normals_.size()) +
@@ -560,23 +585,79 @@ void mjCMesh::CacheMesh(mjCCache* cache, const mjResource* resource) {
 }
 
 
-// id of the mesh in the asset cache: that of its file, and its factor for an instance at another
-// scale
+// id of the mesh in the asset cache: resource name plus a 128-bit digest of all compile inputs
+// checked in LoadCachedMesh so entries with different parameters coexist in mjCCache
 std::string mjCMesh::CacheId(const mjResource* resource) const {
-  const auto& m = instancemap_;
-  if (InstanceDiagonal() && m[0] == m[4] && m[4] == m[8]) {
-    if (m[0] == 1) { return resource->name; }
-    char factor[32];
-    std::snprintf(factor, sizeof(factor), "@%a", m[0]);
-    return std::string(resource->name) + factor;
-  }
-  std::string id = std::string(resource->name) + "@";
-  for (double x : m) {
-    char factor[32];
-    std::snprintf(factor, sizeof(factor), "%a,", x);
-    id += factor;
-  }
-  return id;
+#define X(type, name, dim) +1
+#define XVEC(type, name, dim) +1
+  static_assert((0 MJSMESH_FIELDS) == 22,
+                "a field was added to mjsMesh: decide whether CacheId/LoadCachedMesh hashes it");
+#undef X
+#undef XVEC
+  // mjsMesh fields intentionally excluded from the key:
+  // - element, info, material: do not affect compiled mesh geometry or inertia
+  // - file: represented by resource->name
+  // - plugin: SDF plugin meshes are not stored in the file cache
+  // - needsdf: SDF meshes reuse non-SDF cached entries and upgrade octree_ in place
+  auto mix_pair = [](uint64_t& h1, uint64_t& h2, const void* data, size_t n) {
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; ++i) {
+      h1 = (h1 ^ p[i]) * 1099511628211ULL;
+      h2 = (h2 ^ static_cast<uint64_t>(p[i] + 0x9eU)) * 0xd6e8feb86659fd93ULL;
+    }
+    h1 ^= h1 >> 31;
+    h2 ^= h2 >> 29;
+  };
+  uint64_t h1      = 14695981039346656037ULL;
+  uint64_t h2      = 0x517cc1b727220a95ULL;
+  auto     add_val = [&](auto v) { mix_pair(h1, h2, &v, sizeof(v)); };
+  auto     add_dbl = [&](double x) {
+    double c = (x == 0.0) ? 0.0 : x;
+    mix_pair(h1, h2, &c, sizeof(c));
+  };
+  auto add_flt_vec = [&](const std::vector<float>& v) {
+    add_val(v.size());
+    for (float x : v) {
+      float c = (x == 0.0f) ? 0.0f : x;
+      mix_pair(h1, h2, &c, sizeof(c));
+    }
+  };
+  auto add_dbl_vec = [&](const std::vector<double>& v) {
+    add_val(v.size());
+    for (double x : v) { add_dbl(x); }
+  };
+  auto add_int_vec = [&](const std::vector<int>& v) {
+    add_val(v.size());
+    if (!v.empty()) { mix_pair(h1, h2, v.data(), v.size() * sizeof(int)); }
+  };
+
+  for (double x : instancemap_) { add_dbl(x); }
+  add_val(content_type_.size());
+  if (!content_type_.empty()) { mix_pair(h1, h2, content_type_.data(), content_type_.size()); }
+  add_val(static_cast<int>(needhull_));
+  add_val(maxhullvert_);
+  add_val(static_cast<int>(inertia));
+  add_val(static_cast<int>(smoothnormal));
+  add_val(octree_maxdepth);
+  for (int i = 0; i < 3; ++i) { add_dbl(scale[i]); }
+  for (int i = 0; i < 3; ++i) { add_dbl(refpos[i]); }
+  for (int i = 0; i < 4; ++i) { add_dbl(refquat[i]); }
+  add_flt_vec(spec_vert_);
+  add_flt_vec(spec_normal_);
+  add_flt_vec(spec_texcoord_);
+  add_int_vec(spec_face_);
+  add_int_vec(spec_facenormal_);
+  add_int_vec(spec_facetexcoord_);
+  add_dbl_vec(spec_node_);
+  add_int_vec(spec_tet_);
+
+  char suffix[40];
+  std::snprintf(suffix,
+                sizeof(suffix),
+                "#%016llx%016llx",
+                static_cast<unsigned long long>(h1),
+                static_cast<unsigned long long>(h2));
+  return std::string("mjCMesh:") + resource->name + suffix;
 }
 
 
@@ -794,11 +875,7 @@ void mjCMesh::TryCompile(const mjVFS* vfs) {
     content_type_ = GetAssetContentType(resource_->name, content_type_);
 
     // try loading from cache
-    if (cache != nullptr && LoadCachedMesh(cache, resource_)) {
-      mju_closeResource(resource_);
-      resource_ = nullptr;
-      fromCache = true;
-    }
+    if (cache != nullptr && LoadCachedMesh(cache, resource_)) { fromCache = true; }
 
     if (!fromCache) {
       LoadFromResource(resource_);
@@ -871,6 +948,7 @@ void mjCMesh::TryCompile(const mjVFS* vfs) {
       if (!plugin.active) {
         octree_.ComputeSdfCoeffs(dvert.data(), nvert(), face_.data(), nface(), tree_);
       }
+      if (!file_.empty() && resource_ != nullptr) { CacheMesh(cache, resource_); }
     }
     mesh_timer_[mjCTIMER_MESH_OCTREE] = Seconds(Clock::now() - t0).count();
   }
@@ -1100,6 +1178,10 @@ void mjCMesh::FitGeom(mjCGeom* geom, double center[3]) {
 bool mjCMesh::LoadCachedMesh(mjCCache* cache, const mjResource* resource) {
   auto process_mesh = [&](const void* data) {
     const mjCMesh* mesh = static_cast<const mjCMesh*>(data);
+    // check content type and instance map
+    if (content_type_ != mesh->content_type_) { return false; }
+    if (instancemap_ != mesh->instancemap_) { return false; }
+
     // check if maxhullvert is different
     if (maxhullvert_ != mesh->maxhullvert_) { return false; }
 
@@ -1132,8 +1214,20 @@ bool mjCMesh::LoadCachedMesh(mjCCache* cache, const mjResource* resource) {
       return false;
     }
 
+    // check if inline spec overrides differ
+    if (spec_vert_ != mesh->spec_vert_ ||
+        spec_normal_ != mesh->spec_normal_ ||
+        spec_texcoord_ != mesh->spec_texcoord_ ||
+        spec_face_ != mesh->spec_face_ ||
+        spec_facenormal_ != mesh->spec_facenormal_ ||
+        spec_facetexcoord_ != mesh->spec_facetexcoord_ ||
+        spec_node_ != mesh->spec_node_ ||
+        spec_tet_ != mesh->spec_tet_) {
+      return false;
+    }
+
     // check if need hull
-    if (needhull_ && !mesh->szgraph_) { return false; }
+    if (needhull_ != mesh->needhull_ || (needhull_ && !mesh->szgraph_)) { return false; }
 
     processed_    = mesh->processed_;
     vert_         = mesh->vert_;

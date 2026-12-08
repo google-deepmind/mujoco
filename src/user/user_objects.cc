@@ -6347,8 +6347,8 @@ void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, uns
 
 std::string mjCTexture::GetCacheId(const mjResource* resource, const std::string& asset_type) {
   std::stringstream ss;
-  ss << resource->name << ";ARGS:content_type=" << asset_type << ",nchannel=" << nchannel
-     << ",hflip=" << hflip << ",vflip=" << vflip << ";";
+  ss << "mjCTexture:" << resource->name << ";ARGS:content_type=" << asset_type
+     << ",nchannel=" << nchannel << ",hflip=" << hflip << ",vflip=" << vflip << ";";
   return ss.str();
 }
 

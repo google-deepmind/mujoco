@@ -6884,7 +6884,10 @@ void mjCModel::CompileTree(const mjVFS* vfs, bool textures, bool keyframes) {
 
   // refresh the working copies of the assets, check that those which need a name have one
   if (compileassets) {
-    for (const auto& asset : meshes_) asset->CopyFromSpec();
+    for (const auto& asset : meshes_) {
+      asset->CopyFromSpec();
+      asset->SetNeedHull(false);
+    }
     for (const auto& asset : textures_) asset->CopyFromSpec();
   }
   for (const auto& asset : skins_) asset->CopyFromSpec();
@@ -6897,6 +6900,9 @@ void mjCModel::CompileTree(const mjVFS* vfs, bool textures, bool keyframes) {
   for (mjCMesh* mesh : meshes_) { mesh->SetNeedSDF(false); }
   IndexAssets();
   MakeInstances(/*reuse=*/!compileassets);
+  if (compileassets) {
+    for (mjCMesh* mesh : CompiledMeshes()) { mesh->SetNeedHull(false); }
+  }
   for (mjCHField* hfield : CompiledHFields()) { hfield->CopyFromSpec(); }
 
   // compile pairs for convex hull check

@@ -129,8 +129,8 @@ class mjCCache {
   // the cache
   const std::string* HasAsset(const std::string& id);
 
-  // inserts an asset into the cache, if asset is already in the cache, its data
-  // is updated only if the timestamps disagree
+  // inserts an asset into the cache; if an asset with the same id is already
+  // present, its data and timestamp are replaced
   bool Insert(const std::string&          modelname,
               const std::string&          id,
               const mjResource*           resource,

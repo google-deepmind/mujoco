@@ -184,6 +184,10 @@ Bug fixes
   from pole singularities and its per-body bounding-sphere check could skip visual-only geoms offset from a body's
   colliding geoms.
 - Fixed a crash and wrong results in :ref:`mju_QP` when a constraint multiplier exceeded ``1e30``.
+- Fixed :ref:`mesh<asset-mesh>` asset cache key collisions and dropped updates. Previously, loading the same mesh file
+  with different attributes (:at:`scale`, :at:`refpos`, :at:`refquat`, :at:`inertia`, :at:`smoothnormal`,
+  :at:`maxhullvert`, or inline overrides) missed forever or leaked stale overrides, and SDF octrees computed on a cache
+  hit were not persisted across reloads.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

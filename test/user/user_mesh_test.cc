@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -2905,6 +2906,301 @@ TEST_F(MjCMeshTest, CachedMeshParityVisualCollisionAndSdf) {
   ASSERT_THAT(uncached.get(), NotNull());
   EXPECT_EQ(mj_getCacheSize(cache), 0);
 
+  mj_setCacheCapacity(cache, old_capacity);
+}
+
+TEST_F(MjCMeshTest, CacheKeyIsolationAndHitCounts) {
+  // Valid non-symmetric unit cube OBJ without normals or texcoords so both
+  // smoothnormal and texcoord inline overrides can be tested cleanly.
+  static constexpr char kCubeObj[] =
+      "v -0.5 -0.5 -0.5\n"
+      "v  0.5 -0.5 -0.5\n"
+      "v  0.5  0.5 -0.5\n"
+      "v -0.5  0.5 -0.5\n"
+      "v -0.5 -0.5  0.5\n"
+      "v  0.5 -0.5  0.5\n"
+      "v  0.5  0.5  0.5\n"
+      "v -0.5  0.5  0.5\n"
+      "f 1 3 2\n"
+      "f 1 4 3\n"
+      "f 5 6 7\n"
+      "f 5 7 8\n"
+      "f 1 2 6\n"
+      "f 1 6 5\n"
+      "f 2 3 7\n"
+      "f 2 7 6\n"
+      "f 3 4 8\n"
+      "f 3 8 7\n"
+      "f 4 1 5\n"
+      "f 4 5 8\n";
+  static std::atomic<int> read_count{0};
+  if (!mjp_findProvider("cachecnt://cube.obj")) {
+    static const mjpResourceProvider provider = {
+        .prefix = "cachecnt",
+        .open = [](mjResource* resource) {
+          std::strcpy(resource->timestamp, "v1");
+          return 1;
+        },
+        .read = [](mjResource* resource, const void** buffer) {
+          read_count.fetch_add(1);
+          *buffer = kCubeObj;
+          return static_cast<int>(std::strlen(kCubeObj));
+        },
+        .close = [](mjResource* resource) {},
+        .modified = [](const mjResource* resource, const char* timestamp) {
+          return std::strcmp(timestamp, resource->timestamp) != 0 ? 1 : 0;
+        },
+    };
+    ASSERT_GT(mjp_registerProvider(&provider), 0);
+  }
+  read_count.store(0);
+
+  mjCache* cache = mj_getCache();
+  const std::size_t old_capacity = mj_getCacheCapacity(cache);
+  mj_clearCache(cache);
+  if (old_capacity < (1u << 24)) {
+    mj_setCacheCapacity(cache, 1u << 24);
+  }
+
+  auto make_xml = [](const std::string& mesh_attrs,
+                     const std::string& geom_attrs = "") {
+    return absl::StrFormat(R"(
+    <mujoco>
+      <asset>
+        <mesh name="cube" file="cachecnt://cube.obj" %s/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="cube" %s/>
+      </worldbody>
+    </mujoco>
+    )",
+                           mesh_attrs, geom_attrs);
+  };
+
+  // Baseline load: 1 miss, then reload hits (0 extra reads).
+  const std::string base_xml = make_xml("");
+  MjModelPtr base = LoadModelFromString(base_xml);
+  ASSERT_THAT(base.get(), NotNull());
+  EXPECT_EQ(read_count.load(), 1);
+  const std::size_t base_size = mj_getCacheSize(cache);
+  EXPECT_GT(base_size, 0);
+
+  MjModelPtr base_warm = LoadModelFromString(base_xml);
+  ASSERT_THAT(base_warm.get(), NotNull());
+  EXPECT_EQ(read_count.load(), 1);
+  EXPECT_EQ(mj_getCacheSize(cache), base_size);
+
+  // Changing each compile-affecting attribute misses exactly once and caches.
+  const std::vector<std::string> variants = {
+      "scale=\"2 1 0.5\"",
+      "refpos=\"1 2 3\"",
+      "refquat=\"0.92387953 0 0 0.38268343\"",
+      "inertia=\"shell\"",
+      "smoothnormal=\"true\"",
+      "maxhullvert=\"6\"",
+      "texcoord=\"0 0 1 0 1 1 0 1 0 0 1 0 1 1 0 1\" "
+      "facetexcoord=\"0 2 1 0 3 2 4 5 6 4 6 7 0 1 5 0 5 4 "
+      "1 2 6 1 6 5 2 3 7 2 7 6 3 0 4 3 4 7\"",
+  };
+  int expected_reads = 1;
+  std::size_t prev_size = base_size;
+  for (const std::string& attrs : variants) {
+    const std::string xml = make_xml(attrs);
+    MjModelPtr cold = LoadModelFromString(xml);
+    ASSERT_THAT(cold.get(), NotNull()) << attrs;
+    EXPECT_EQ(read_count.load(), ++expected_reads) << attrs;
+    const std::size_t after_size = mj_getCacheSize(cache);
+    EXPECT_GT(after_size, prev_size) << attrs;
+    prev_size = after_size;
+
+    // Immediate second compile hits without re-reading the file.
+    MjModelPtr warm = LoadModelFromString(xml);
+    ASSERT_THAT(warm.get(), NotNull()) << attrs;
+    EXPECT_EQ(read_count.load(), expected_reads) << attrs;
+    EXPECT_EQ(mj_getCacheSize(cache), after_size) << attrs;
+  }
+
+  // Original baseline and every variant coexist in the cache (all hit).
+  ASSERT_THAT(LoadModelFromString(base_xml).get(), NotNull());
+  for (const std::string& attrs : variants) {
+    ASSERT_THAT(LoadModelFromString(make_xml(attrs)).get(), NotNull()) << attrs;
+  }
+  EXPECT_EQ(read_count.load(), expected_reads);
+
+  // Verify the texcoord override actually populated mesh_texcoord (not stale),
+  // and loading with texcoords BEFORE a bare mesh does not leak texcoords onto
+  // the bare mesh (nor does a cached model/obj mask a wrong content_type).
+  MjModelPtr with_uv = LoadModelFromString(make_xml(variants.back()));
+  ASSERT_THAT(with_uv.get(), NotNull());
+  EXPECT_EQ(base->nmeshtexcoord, 0);
+  EXPECT_GT(with_uv->nmeshtexcoord, 0);
+  {
+    std::array<char, 1024> ct_err{};
+    const std::string bad_ct_xml =
+        make_xml("content_type=\"model/vnd.mujoco.msh\"");
+    MjModelPtr bad_ct =
+        LoadModelFromString(bad_ct_xml, ct_err.data(), ct_err.size());
+    EXPECT_THAT(bad_ct.get(), IsNull());
+    // Cache was already warm for cube.obj as model/obj; mismatched
+    // content_type must miss and fail to decode as MSH rather than hit cache.
+    EXPECT_EQ(read_count.load(), expected_reads + 1);
+    expected_reads = read_count.load();
+  }
+
+  mj_clearCache(cache);
+  read_count.store(0);
+  MjModelPtr uv_first = LoadModelFromString(make_xml(variants.back()));
+  ASSERT_THAT(uv_first.get(), NotNull());
+  EXPECT_GT(uv_first->nmeshtexcoord, 0);
+  MjModelPtr bare_second = LoadModelFromString(base_xml);
+  ASSERT_THAT(bare_second.get(), NotNull());
+  EXPECT_EQ(bare_second->nmeshtexcoord, 0);
+  EXPECT_EQ(read_count.load(), 2);
+  expected_reads = 2;
+  prev_size = mj_getCacheSize(cache);
+
+  // Signed zero in refpos hits the same key as +0.
+  ASSERT_THAT(LoadModelFromString(make_xml("refpos=\"-0 -0 -0\"")).get(),
+              NotNull());
+  EXPECT_EQ(read_count.load(), expected_reads);
+
+  // Verify octree_maxdepth (mjSpec-only field) misses once, then hits.
+  {
+    std::array<char, 1024> depth_err{};
+    mjSpec* ds = mj_parseXMLString(base_xml.c_str(), nullptr, depth_err.data(),
+                                   depth_err.size());
+    ASSERT_THAT(ds, NotNull()) << depth_err.data();
+    mjs_asMesh(mjs_findElement(ds, mjOBJ_MESH, "cube"))->octree_maxdepth = 2;
+    MjModelPtr d_cold(mj_compile(ds, nullptr));
+    ASSERT_THAT(d_cold.get(), NotNull()) << mjs_getError(ds);
+    EXPECT_EQ(read_count.load(), ++expected_reads);
+    const std::size_t depth_size = mj_getCacheSize(cache);
+    EXPECT_GT(depth_size, prev_size);
+    prev_size = depth_size;
+    mj_deleteSpec(ds);
+
+    mjSpec* ds2 = mj_parseXMLString(base_xml.c_str(), nullptr, depth_err.data(),
+                                    depth_err.size());
+    ASSERT_THAT(ds2, NotNull()) << depth_err.data();
+    mjs_asMesh(mjs_findElement(ds2, mjOBJ_MESH, "cube"))->octree_maxdepth = 2;
+    MjModelPtr d_warm(mj_compile(ds2, nullptr));
+    ASSERT_THAT(d_warm.get(), NotNull()) << mjs_getError(ds2);
+    EXPECT_EQ(read_count.load(), expected_reads);
+    EXPECT_EQ(mj_getCacheSize(cache), depth_size);
+    mj_deleteSpec(ds2);
+  }
+
+  // Material does not affect cached mesh geometry and hits the baseline entry.
+  static constexpr char kMatXml[] = R"(
+  <mujoco>
+    <asset>
+      <material name="m" rgba="1 0 0 1"/>
+      <mesh name="cube" file="cachecnt://cube.obj" material="m"/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="cube"/>
+    </worldbody>
+  </mujoco>
+  )";
+  ASSERT_THAT(LoadModelFromString(kMatXml).get(), NotNull());
+  EXPECT_EQ(read_count.load(), expected_reads);
+
+  // Two meshes in the same model sharing a file with different scales coexist
+  // without colliding or thrashing across compiles.
+  static constexpr char kDualXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="a" file="cachecnt://cube.obj" scale="1.5 1.5 1.5"/>
+      <mesh name="b" file="cachecnt://cube.obj" scale="3 3 3"/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="a"/>
+      <geom type="mesh" mesh="b"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr dual1 = LoadModelFromString(kDualXml);
+  ASSERT_THAT(dual1.get(), NotNull());
+  EXPECT_EQ(read_count.load(), expected_reads + 2);
+  expected_reads += 2;
+  MjModelPtr dual2 = LoadModelFromString(kDualXml);
+  ASSERT_THAT(dual2.get(), NotNull());
+  EXPECT_EQ(read_count.load(), expected_reads);
+  EXPECT_NE(AsVector(dual1->mesh_vert, 3 * dual1->mesh_vertnum[0]),
+            AsVector(dual1->mesh_vert + 3 * dual1->mesh_vertadr[1],
+                     3 * dual1->mesh_vertnum[1]));
+
+  // Visual-only mesh compiled before colliding mesh does not drop the hull on
+  // subsequent colliding compiles, and recompiling a spec after disabling
+  // contact clears needhull_ cleanly.
+  mj_clearCache(cache);
+  read_count.store(0);
+  std::array<char, 1024> error{};
+  const std::string vis_xml = make_xml("", "contype=\"0\" conaffinity=\"0\"");
+  MjModelPtr vis1 = LoadModelFromString(vis_xml);
+  ASSERT_THAT(vis1.get(), NotNull());
+  EXPECT_EQ(vis1->mesh_graphadr[0], -1);
+  EXPECT_EQ(read_count.load(), 1);
+  MjModelPtr col1 = LoadModelFromString(base_xml);
+  ASSERT_THAT(col1.get(), NotNull());
+  EXPECT_GE(col1->mesh_graphadr[0], 0);
+  EXPECT_EQ(read_count.load(), 2);
+  // Both visual-only and colliding now hit without re-reading.
+  ASSERT_THAT(LoadModelFromString(vis_xml).get(), NotNull());
+  ASSERT_THAT(LoadModelFromString(base_xml).get(), NotNull());
+  EXPECT_EQ(read_count.load(), 2);
+
+  // Recompiling the same mjSpec after disabling contact drops the stale hull.
+  mjSpec* spec =
+      mj_parseXMLString(base_xml.c_str(), nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  MjModelPtr spec_col(mj_compile(spec, nullptr));
+  ASSERT_THAT(spec_col.get(), NotNull()) << mjs_getError(spec);
+  EXPECT_GE(spec_col->mesh_graphadr[0], 0);
+  mjsGeom* geom = mjs_asGeom(mjs_firstElement(spec, mjOBJ_GEOM));
+  ASSERT_THAT(geom, NotNull());
+  geom->contype = 0;
+  geom->conaffinity = 0;
+  MjModelPtr spec_vis(mj_compile(spec, nullptr));
+  ASSERT_THAT(spec_vis.get(), NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(spec_vis->mesh_graphadr[0], -1);
+  EXPECT_EQ(read_count.load(), 2);
+  mj_deleteSpec(spec);
+
+  // SDF mesh loaded on top of a cached non-SDF entry reuses the cached mesh
+  // without re-reading the file, upgrades the entry with its octree in place,
+  // and leaves cache size unchanged on subsequent reloads.
+  const std::size_t before_sdf_size = mj_getCacheSize(cache);
+  static constexpr char kSdfXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube" file="cachecnt://cube.obj"/>
+    </asset>
+    <worldbody>
+      <geom type="sdf" mesh="cube"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr sdf1 = LoadModelFromString(kSdfXml);
+  ASSERT_THAT(sdf1.get(), NotNull());
+  EXPECT_GT(sdf1->noct, 0);
+  EXPECT_EQ(read_count.load(), 2);
+  const std::size_t after_sdf_size = mj_getCacheSize(cache);
+  EXPECT_GT(after_sdf_size, before_sdf_size);
+  MjModelPtr sdf2 = LoadModelFromString(kSdfXml);
+  ASSERT_THAT(sdf2.get(), NotNull());
+  EXPECT_EQ(read_count.load(), 2);
+  EXPECT_EQ(mj_getCacheSize(cache), after_sdf_size);
+  EXPECT_EQ(AsVector(sdf1->oct_coeff, 8 * sdf1->noct),
+            AsVector(sdf2->oct_coeff, 8 * sdf2->noct));
+  // Re-loading the non-SDF model leaves the cached octree entry intact.
+  MjModelPtr col_after_sdf = LoadModelFromString(base_xml);
+  ASSERT_THAT(col_after_sdf.get(), NotNull());
+  EXPECT_EQ(col_after_sdf->noct, 0);
+  EXPECT_EQ(read_count.load(), 2);
+  EXPECT_EQ(mj_getCacheSize(cache), after_sdf_size);
+
+  mj_clearCache(cache);
   mj_setCacheCapacity(cache, old_capacity);
 }
 
