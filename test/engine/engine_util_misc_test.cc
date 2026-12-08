@@ -571,6 +571,111 @@ TEST_F(UtilMiscTest, WrapCircleSidesiteContinuity) {
   }
 }
 
+// verify sidesite homotopy and orientation match atan2 across octant
+// boundaries, branch cuts, degenerates, and a pseudo-random sweep
+TEST_F(UtilMiscTest, WrapCircleOctantPredicates) {
+  auto wind = [](const mjtNum p[2], const mjtNum q[2]) {
+    return mju_atan2(p[0] * q[1] - p[1] * q[0], p[0] * q[0] + p[1] * q[1]);
+  };
+  const mjtNum xpos[3] = {0, 0, 0};
+  const mjtNum xmat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const mjtNum r = 0.5;
+  int nwrap = 0, nclear = 0;
+
+  auto check_side = [&](const mjtNum x0[3], const mjtNum x1[3],
+                        const mjtNum side[3]) {
+    mjtNum wpnt[6];
+    mjtNum wlen = mju_wrap(wpnt, x0, x1, xpos, xmat, r, mjWRAP_CYLINDER, side);
+    mjtNum s2[2] = {side[0], side[1]};
+    mju_normalize(s2, 2);
+    mju_scl(s2, s2, r, 2);
+    mjtNum wside = wind(x0, s2) + wind(s2, x1);
+    mjtNum wseg = wind(x0, x1);
+    mjtNum dx = x1[0] - x0[0], dy = x1[1] - x0[1];
+    mjtNum dd = dx * dx + dy * dy;
+    mjtNum a = -(dx * x0[0] + dy * x0[1]) / dd;
+    a = a < 0 ? 0 : (a > 1 ? 1 : a);
+    mjtNum tx = a * dx + x0[0], ty = a * dy + x0[1];
+    bool clear = tx * tx + ty * ty > r * r;
+
+    if (clear && mju_abs(wside - wseg) < mjPI) {
+      EXPECT_EQ(wlen, -1);
+      nclear++;
+    } else {
+      EXPECT_GE(wlen, 0);
+      if (wlen >= 0) {
+        // tangent angle from x0 to wpnt[0..1] matches ccw = (wside > 0)
+        int expected_ccw = (wside > 0);
+        mjtNum tangent_cross = x0[0] * wpnt[1] - x0[1] * wpnt[0];
+        EXPECT_EQ(tangent_cross > 0, expected_ccw == 1);
+        nwrap++;
+      }
+    }
+  };
+
+  // octant boundaries and antipodal branch cuts (k*pi/4)
+  const mjtNum angles[] = {0,    mjPI / 4,      mjPI / 2,  3 * mjPI / 4,
+                           mjPI, -3 * mjPI / 4, -mjPI / 2, -mjPI / 4};
+  for (mjtNum a0 : angles) {
+    for (mjtNum a1 : angles) {
+      for (mjtNum as : angles) {
+        mjtNum x0[3] = {mju_cos(a0), mju_sin(a0), 0};
+        mjtNum x1[3] = {static_cast<mjtNum>(1.2) * mju_cos(a1),
+                        static_cast<mjtNum>(1.2) * mju_sin(a1), 0};
+        mjtNum sd[3] = {static_cast<mjtNum>(0.8) * mju_cos(as),
+                        static_cast<mjtNum>(0.8) * mju_sin(as), 0};
+        if (mju_dist3(x0, x1) > 1e-3) {
+          check_side(x0, x1, sd);
+        }
+      }
+    }
+  }
+
+  // near-origin endpoint, z-only sidesite, and inside-wrap boundary
+  const mjtNum xp[3] = {1, 0, 0}, xn[3] = {-1, 0, 0};
+  const mjtNum tiny[3] = {mjMINVAL / 2, 0, 0};
+  const mjtNum s_z[3] = {0, 0, 2};
+  const mjtNum s_in[3] = {0, -0.49, 0}, s_out[3] = {0, -0.51, 0};
+  const mjtNum xi0[3] = {2, 0, 0}, xi1[3] = {-0.7, 0.7, 0};
+  mjtNum wpnt[6];
+  EXPECT_EQ(mju_wrap(wpnt, tiny, xn, xpos, xmat, r, mjWRAP_CYLINDER, s_out),
+            -1);
+  EXPECT_EQ(mju_wrap(wpnt, xi0, xi1, xpos, xmat, r, mjWRAP_CYLINDER, s_in), 0);
+  EXPECT_GT(mju_wrap(wpnt, xi0, xi1, xpos, xmat, r, mjWRAP_CYLINDER, s_out), 0);
+  check_side(xp, xn, s_z);
+  check_side(xp, xn, s_out);
+
+  // exact axis-aligned clear branch cuts (y1 == 0 && x1 < 0): wrap and no-wrap
+  const mjtNum x_bc_wrap[3] = {0, -1.5, 0}, x_bc_clear[3] = {0, 1.5, 0};
+  check_side(xp, x_bc_wrap, xn);
+  check_side(xp, x_bc_clear, xn);
+
+  // pseudo-random sweep covering clear and wrapping configurations
+  uint64_t rng = 0x9e3779b97f4a7c15ULL;
+  auto next_u = [&]() -> mjtNum {
+    rng ^= rng << 13;
+    rng ^= rng >> 7;
+    rng ^= rng << 17;
+    return static_cast<mjtNum>((rng >> 11) * (1.0 / 9007199254740992.0));
+  };
+  for (int k = 0; k < 2000; k++) {
+    mjtNum a0 = (2 * next_u() - 1) * mjPI;
+    mjtNum a1 = (2 * next_u() - 1) * mjPI;
+    mjtNum as = (2 * next_u() - 1) * mjPI;
+    mjtNum r0 = static_cast<mjtNum>(0.55) + next_u() * static_cast<mjtNum>(2);
+    mjtNum r1 = static_cast<mjtNum>(0.55) + next_u() * static_cast<mjtNum>(2);
+    mjtNum rs = static_cast<mjtNum>(0.55) + next_u() * static_cast<mjtNum>(2);
+    mjtNum x0[3] = {r0 * mju_cos(a0), r0 * mju_sin(a0), 0};
+    mjtNum x1[3] = {r1 * mju_cos(a1), r1 * mju_sin(a1), 0};
+    mjtNum sd[3] = {rs * mju_cos(as), rs * mju_sin(as), 0};
+    if (mju_dist3(x0, x1) > 1e-3) {
+      check_side(x0, x1, sd);
+    }
+  }
+  EXPECT_GT(nwrap, 100);
+  EXPECT_GT(nclear, 100);
+}
+
 // planar chain wrap: outputs of mju_wrapChain
 struct ChainWrap {
   mjtNum length;

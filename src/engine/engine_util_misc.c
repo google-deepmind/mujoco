@@ -57,11 +57,23 @@ static mjtBool is_intersect(const mjtNum* p1, const mjtNum* p2,
 }
 
 
+// 2D determinant det([p, q])
+static inline mjtNum det2(const mjtNum p[2], const mjtNum q[2]) {
+  return p[0]*q[1] - p[1]*q[0];
+}
+
+
+// 2D dot product p . q
+static inline mjtNum dot2(const mjtNum p[2], const mjtNum q[2]) {
+  return p[0]*q[0] + p[1]*q[1];
+}
+
+
 // curve length along circle
 static mjtNum length_circle(const mjtNum* p0, const mjtNum* p1, int ind, mjtNum radius) {
   // compute angle between 0 and pi
-  mjtNum cross = p0[1]*p1[0] - p0[0]*p1[1];
-  mjtNum angle = mju_atan2(mju_abs(cross), mju_dot(p0, p1, 2));
+  mjtNum cross = det2(p1, p0);
+  mjtNum angle = mju_atan2(mju_abs(cross), dot2(p0, p1));
 
   // flip if necessary
   if (angle > 1e-6 && ((cross > 0 && ind) || (cross < 0 && !ind))) {
@@ -74,7 +86,70 @@ static mjtNum length_circle(const mjtNum* p0, const mjtNum* p1, int ind, mjtNum 
 
 // signed angle swept from p to q around the origin, in (-pi, pi]
 static mjtNum winding_angle(const mjtNum p[2], const mjtNum q[2]) {
-  return mju_atan2(p[0]*q[1] - p[1]*q[0], p[0]*q[0] + p[1]*q[1]);
+  return mju_atan2(det2(p, q), dot2(p, q));
+}
+
+
+// set *oct in [-4, 3] bounding atan2(y, x) inside [oct*pi/4, (oct+1)*pi/4];
+// returns 1 if valid, 0 for (y == 0 && x <= 0) or NaN so callers fall back to atan2
+static inline int winding_octant(mjtNum y, mjtNum x, int* oct) {
+  if (y > 0) {
+    if (x >= 0) {
+      *oct = y <= x ? 0 : 1;
+      return 1;
+    } else if (x < 0) {  // explicit test so NaN falls through to return 0
+      *oct = y >= -x ? 2 : 3;
+      return 1;
+    }
+  } else if (y < 0) {
+    if (x >= 0) {
+      *oct = -y <= x ? -1 : -2;
+      return 1;
+    } else if (x < 0) {  // explicit test so NaN falls through to return 0
+      *oct = -y >= -x ? -3 : -4;
+      return 1;
+    }
+  } else if (y == 0 && x > 0) {
+    *oct = 0;
+    return 1;
+  }
+  return 0;
+}
+
+
+// return 1 and set *wside = winding(end0->side->end1) if sidesite wraps, else return 0
+static inline int wrap_side_winding(mjtNum* wside, const mjtNum end[4],
+                                    const mjtNum side[2], int clear) {
+  mjtNum y1 = det2(end, side), x1 = dot2(end, side);
+  mjtNum y2 = det2(side, end+2), x2 = dot2(side, end+2);
+
+  // clear segment: compare |w1 + w2 - w3| against pi using w_i in [o_i, o_i+1]*pi/4
+  // gives w1 + w2 - w3 in [diff-1, diff+2]*pi/4 where diff = o1 + o2 - o3:
+  //   diff in [-2, 1]     => |sum| <= 3*pi/4 < pi (no wrap; pi/4 margin)
+  //   diff >= 6 or <= -7  => |sum| >= 5*pi/4 > pi (wrap; extra octant keeps atan2 rounding at
+  //                          diff = 5/-6 away from +-pi; triangles hit {-1,0} or {-9,-8,7,8})
+  if (clear) {
+    mjtNum y3 = det2(end, end+2), x3 = dot2(end, end+2);
+    int o1, o2, o3, diff = 0;
+    int ok = winding_octant(y1, x1, &o1) &&
+             winding_octant(y2, x2, &o2) &&
+             winding_octant(y3, x3, &o3);
+    if (ok) {
+      diff = o1 + o2 - o3;
+      if (diff >= -2 && diff <= 1) {
+        return 0;
+      }
+    }
+    *wside = mju_atan2(y1, x1) + mju_atan2(y2, x2);
+    if ((!ok || (diff < 6 && diff > -7)) &&
+        mju_abs(*wside - mju_atan2(y3, x3)) < mjPI) {
+      return 0;
+    }
+    return 1;
+  }
+
+  *wside = mju_atan2(y1, x1) + mju_atan2(y2, x2);
+  return 1;
 }
 
 
@@ -114,23 +189,42 @@ static mjtNum wrap_circle(mjtNum pnt[4], const mjtNum end[4], const mjtNum* side
   // side: the path is homotopic to the polyline end0 -> side -> end1, whose winding angle around
   // the center determines the wrap orientation; the segment end0 -> end1 is in the same homotopy
   // class iff its winding angle is the same (they differ by multiples of 2*pi)
-  int ccw = 0;
-  mjtNum wside = 0;
   if (side) {
-    wside = winding_angle(end, side) + winding_angle(side, end+2);
-    if (clear && mju_abs(wside - winding_angle(end, end+2)) < mjPI) {
+    mjtNum wside;
+    if (!wrap_side_winding(&wside, end, side, clear)) {
       return -1;
     }
-    ccw = (wside > 0);
-  } else if (clear) {
+
+    // construct sol[wside > 0] (matches i=0/1 in the no-side loop below)
+    mjtNum sqrt0 = mju_sqrt(sqlen0 - sqrad);
+    mjtNum sqrt1 = mju_sqrt(sqlen1 - sqrad);
+    int sgn = wside > 0 ? -1 : 1;
+    pnt[0] = (end[0]*sqrad + sgn*radius*end[1]*sqrt0)/sqlen0;
+    pnt[1] = (end[1]*sqrad - sgn*radius*end[0]*sqrt0)/sqlen0;
+    pnt[2] = (end[2]*sqrad - sgn*radius*end[3]*sqrt1)/sqlen1;
+    pnt[3] = (end[3]*sqrad + sgn*radius*end[2]*sqrt1)/sqlen1;
+
+    // check for intersection
+    if (is_intersect(end, pnt, end+2, pnt+2)) {
+      return -1;
+    }
+
+    // side: the path winds like the polyline, so the arc angle is its winding minus that of the
+    // tangent segments; unlike length_circle, this is accurate for wraps close to 2*pi
+    mjtNum arc = wside - winding_angle(end, pnt) - winding_angle(pnt+2, end+2);
+    return radius*mju_abs(arc);
+  }
+
+  // clear segment without side: no wrap
+  if (clear) {
     return -1;
   }
 
+  // construct the two solutions, compute goodness
   mjtNum sqrt0 = mju_sqrt(sqlen0 - sqrad);
   mjtNum sqrt1 = mju_sqrt(sqlen1 - sqrad);
-
-  // construct the two solutions, compute goodness
   mjtNum sol[2][2][2], good[2];
+  mjtBool isect[2];
   for (int i=0; i < 2; i++) {
     int sgn = (i == 0 ? 1 : -1);
 
@@ -140,36 +234,29 @@ static mjtNum wrap_circle(mjtNum pnt[4], const mjtNum end[4], const mjtNum* side
     sol[i][1][1] = (end[3]*sqrad + sgn*radius*end[2]*sqrt1)/sqlen1;
 
     // goodness: shorter path
-    mju_sub(tmp, sol[i][0], sol[i][1], 2);
-    good[i] = -mju_dot(tmp, tmp, 2);
+    mjtNum tx = sol[i][0][0] - sol[i][1][0];
+    mjtNum ty = sol[i][0][1] - sol[i][1][1];
+    good[i] = -(tx*tx + ty*ty);
 
     // penalize for intersection
-    if (is_intersect(end, sol[i][0], end+2, sol[i][1])) {
+    isect[i] = is_intersect(end, sol[i][0], end+2, sol[i][1]);
+    if (isect[i]) {
       good[i] = -10000;
     }
   }
 
-  // select the solution: with side, by orientation (i=1 is counterclockwise), otherwise the better
-  int i = side ? ccw : (good[0] > good[1] ? 0 : 1);
+  // select the better solution
+  int i = (good[0] > good[1] ? 0 : 1);
+  if (isect[i]) {
+    return -1;
+  }
   pnt[0] = sol[i][0][0];
   pnt[1] = sol[i][0][1];
   pnt[2] = sol[i][1][0];
   pnt[3] = sol[i][1][1];
 
-  // check for intersection
-  if (is_intersect(end, pnt, end+2, pnt+2)) {
-    return -1;
-  }
-
-  // side: the path winds like the polyline, so the arc angle is its winding minus that of the
-  // tangent segments; unlike length_circle, this is accurate for wraps close to 2*pi
-  if (side) {
-    mjtNum arc = wside - winding_angle(end, pnt) - winding_angle(pnt+2, end+2);
-    return radius*mju_abs(arc);
-  }
-
   // return curve length
-  return length_circle(sol[i][0], sol[i][1], i, radius);
+  return length_circle(pnt, pnt+2, i, radius);
 }
 
 
@@ -316,7 +403,8 @@ mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3],
   mju_mulMatTVec3(p[1], xmat, tmp);
 
   // too close to origin: return
-  if (mju_norm3(p[0]) < mjMINVAL || mju_norm3(p[1]) < mjMINVAL) {
+  mjtNum minsq = mjMINVAL*mjMINVAL;
+  if (mju_dot3(p[0], p[0]) < minsq || mju_dot3(p[1], p[1]) < minsq) {
     return -1;
   }
 
@@ -376,29 +464,30 @@ mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3],
   d[2] = mju_dot3(p[1], axis[0]);
   d[3] = mju_dot3(p[1], axis[1]);
 
-  // handle sidesite
+  // handle sidesite and apply wrap
+  mjtNum wlen;
+  mjtNum pnt[4];
   if (side) {
     // side point: apply same projection as x0, x1
     mju_sub3(tmp, side, xpos);
     mju_mulMatTVec3(s, xmat, tmp);
 
-    // side point: project and rescale
-    sd[0] = mju_dot3(s, axis[0]);
-    sd[1] = mju_dot3(s, axis[1]);
-    mju_normalize(sd, 2);
-    mju_scl(sd, sd, radius, 2);
-  }
+    // apply inside wrap
+    if (radius > 0 && mju_dot3(s, s) < radius*radius) {
+      wlen = wrap_inside(pnt, d, radius);
+    }
 
-  // apply inside wrap
-  mjtNum wlen;
-  mjtNum pnt[4];
-  if (side && mju_norm3(s) < radius) {
-    wlen = wrap_inside(pnt, d, radius);
-  }
-
-  // apply circle wrap
-  else {
-    wlen = wrap_circle(pnt, d, (side ? sd : NULL), radius);
+    // apply circle wrap
+    else {
+      // side point: project and rescale
+      sd[0] = mju_dot3(s, axis[0]);
+      sd[1] = mju_dot3(s, axis[1]);
+      mju_normalize(sd, 2);
+      mju_scl(sd, sd, radius, 2);
+      wlen = wrap_circle(pnt, d, sd, radius);
+    }
+  } else {
+    wlen = wrap_circle(pnt, d, NULL, radius);
   }
 
   // no wrap: return
