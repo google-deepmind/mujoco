@@ -180,6 +180,9 @@ Bug fixes
   of the previous :ref:`mj_forward` or :ref:`mj_inverse` call.
 - Fixed :ref:`mj_rayHfield` missing grazing horizontal rays along ``z=0`` and ``z=size[2]`` in single precision.
   Previously, box exit-face rounding could clip the ray segment short of triangles touching the top-box boundary.
+- Fixed :ref:`mj_multiRay` to match :ref:`mj_ray` exactly. Previously, its spherical-coordinate culling could suffer
+  from pole singularities and its per-body bounding-sphere check could skip visual-only geoms offset from a body's
+  colliding geoms.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

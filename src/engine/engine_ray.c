@@ -25,6 +25,8 @@
 #include <mujoco/mjvisualize.h>
 #include "engine/engine_collision_sdf.h"
 #include "engine/engine_memory.h"
+#include "engine/engine_simd.h"
+#include "engine/engine_sort.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
@@ -49,18 +51,6 @@ static void ray_map(const mjtNum pos[3], const mjtNum mat[9],
   lvec[0] = mat[0]*vec[0] + mat[3]*vec[1] + mat[6]*vec[2];
   lvec[1] = mat[1]*vec[0] + mat[4]*vec[1] + mat[7]*vec[2];
   lvec[2] = mat[2]*vec[0] + mat[5]*vec[1] + mat[8]*vec[2];
-}
-
-
-// map to azimuth angle in spherical coordinates
-static mjtNum longitude(const mjtNum vec[3]) {
-  return mju_atan2(vec[1], vec[0]);
-}
-
-
-// map to elevation angle in spherical coordinates
-static mjtNum latitude(const mjtNum vec[3]) {
-  return mju_atan2(mju_sqrt(vec[0]*vec[0] + vec[1]*vec[1]), vec[2]);
 }
 
 
@@ -1587,27 +1577,6 @@ mjtNum mju_raySkin(int nface, int nvert, const int* face, const float* vert,
 }
 
 
-// return 1 if point is inside object-aligned bounding box, 0 otherwise
-static int point_in_box(const mjtNum aabb[6], const mjtNum xpos[3],
-                        const mjtNum xmat[9], const mjtNum pnt[3]) {
-  mjtNum point[3];
-
-  // compute point in local coordinates of the box
-  mju_sub3(point, pnt, xpos);
-  mju_mulMatTVec3(point, xmat, point);
-  mju_subFrom3(point, aabb);
-
-  // check intersections
-  for (int j=0; j < 3; j++) {  // directions
-    if (mju_abs(point[j]) > aabb[3+j]) {
-      return 0;
-    }
-  }
-
-  return 1;
-}
-
-
 //---------------------------- main entry point ----------------------------------------------------
 
 // intersect ray (pnt+x*vec, x>=0) with visible geoms, except geoms on bodyexclude
@@ -1669,197 +1638,53 @@ mjtNum mj_ray(const mjModel* m, const mjData* d, const mjtNum pnt[3], const mjtN
 }
 
 
-// Initializes spherical bounding angles (geom_ba) and flag vector for a given source
-void mju_multiRayPrepare(const mjModel* m, const mjData* d, const mjtNum pnt[3],
-                         const mjtNum ray_xmat[9], const mjtByte* geomgroup, mjtBool flg_static,
-                         int bodyexclude, mjtNum cutoff, mjtNum* geom_ba, int* geom_eliminate) {
-  if (ray_xmat) {
-    mjERROR("ray_xmat is currently unused, should be NULL");
+// entry for sorting bounded geoms front-to-back from ray source
+typedef struct {
+  mjtNum dmin;
+  mjtNum clen;
+  mjtNum rpad;
+  int gid;
+} raySortEntry;
+
+
+// compare bounded geoms by minimum distance to ray origin (tie-break by geom id)
+static inline int raySortCmp(const raySortEntry* a, const raySortEntry* b, void* context) {
+  (void)context;
+  if (a->dmin < b->dmin) {
+    return -1;
   }
-
-  // compute eliminate flag for all geoms
-  for (int geomid=0; geomid < m->ngeom; geomid++)
-    geom_eliminate[geomid] = ray_eliminate(m, d, geomid, geomgroup, flg_static, bodyexclude);
-
-  for (int b=0; b < m->nbody; b++) {
-    // skip precomputation if no bounding volume is available
-    if (m->body_bvhadr[b] == -1) {
-      continue;
-    }
-
-    // loop over child geoms, compute bounding angles
-    for (int i=0; i < m->body_geomnum[b]; i++) {
-      int g = i + m->body_geomadr[b];
-      mjtNum AABB[4] = {mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
-      mjtNum* aabb = m->geom_aabb + 6*g;
-      mjtNum* xpos = d->geom_xpos + 3*g;
-      mjtNum* xmat = d->geom_xmat + 9*g;
-
-      // skip if eliminated by flags
-      if (geom_eliminate[g]) {
-        continue;
-      }
-
-      // add to geom_eliminate if distance of bounding sphere is above cutoff
-      if (m->geom_rbound[g] > 0 &&
-          mju_dist3(d->geom_xpos+3*g, pnt) > cutoff+m->geom_rbound[g]) {
-        geom_eliminate[g] = 1;
-        continue;
-      }
-
-      if (point_in_box(aabb, xpos, xmat, pnt)) {
-        (geom_ba+4*g)[0] = -mjPI;
-        (geom_ba+4*g)[1] = 0;
-        (geom_ba+4*g)[2] = mjPI;
-        (geom_ba+4*g)[3] = mjPI;
-        continue;
-      }
-
-      // loop over box vertices, compute spherical aperture
-      for (int v=0; v < 8; v++) {
-        mjtNum vert[3], box[3];
-        vert[0] = (v&1 ? aabb[0]+aabb[3] : aabb[0]-aabb[3]);
-        vert[1] = (v&2 ? aabb[1]+aabb[4] : aabb[1]-aabb[4]);
-        vert[2] = (v&4 ? aabb[2]+aabb[5] : aabb[2]-aabb[5]);
-
-        // rotate to the world frame
-        mju_mulMatVec3(box, xmat, vert);
-        mju_addTo3(box, xpos);
-
-        // spherical coordinates
-        mju_sub3(vert, box, pnt);
-        mjtNum azimuth = longitude(vert);
-        mjtNum elevation = latitude(vert);
-
-        // update bounds
-        AABB[0] = mju_min(AABB[0], azimuth);
-        AABB[1] = mju_min(AABB[1], elevation);
-        AABB[2] = mju_max(AABB[2], azimuth);
-        AABB[3] = mju_max(AABB[3], elevation);
-      }
-
-      // add distance-dependent angular margin to account for edge/face curvature
-      // margin = atan(max_half_size / dist) bounds the angular deviation of face centers
-      mjtNum max_half = mju_max(aabb[3], mju_max(aabb[4], aabb[5]));
-      mjtNum center[3];
-      mju_mulMatVec3(center, xmat, aabb);
-      mju_addTo3(center, xpos);
-      mjtNum dist = mju_dist3(pnt, center);
-      if (dist > mjMINVAL) {
-        mjtNum margin = mju_atan2(max_half, dist);
-        AABB[0] -= margin;
-        AABB[1] -= margin;
-        AABB[2] += margin;
-        AABB[3] += margin;
-      }
-
-      // azimuth crosses discontinuity, fall back to no angular culling
-      if (AABB[2]-AABB[0] > mjPI) {
-        AABB[0] = -mjPI;
-        AABB[1] = 0;
-        AABB[2] =  mjPI;
-        AABB[3] =  mjPI;
-      }
-
-      // elevation overflow, fall back to no angular culling
-      if (AABB[3]-AABB[1] > mjPI) {
-        AABB[0] = -mjPI;
-        AABB[1] = 0;
-        AABB[2] =  mjPI;
-        AABB[3] =  mjPI;
-      }
-
-      mju_copy(geom_ba+4*g, AABB, 4);
-    }
+  if (a->dmin > b->dmin) {
+    return 1;
   }
+  return a->gid - b->gid;
 }
+mjSORT(rayGeomSort, raySortEntry, raySortCmp);
 
 
-// Performs single ray intersection, compute normal if given
-static mjtNum mju_singleRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum vec[3],
-                            int* ray_eliminate, mjtNum* geom_ba, int geomid[1],
-                            mjtNum normal[3]) {
-  mjtNum dist, newdist;
+// intersect geom g with ray (pnt, rvec) and update closest hit if closer (tie-break by geom id)
+static inline void ray_updateGeom(const mjModel* m, const mjData* d, int g,
+                                  const mjtNum pnt[3], const mjtNum rvec[3], mjtNum len_pad,
+                                  mjtNum* rd, mjtNum* best_w, int* best_gid, mjtNum* n_out) {
   mjtNum normal_local[3];
-  mjtNum* p_normal = normal ? normal_local : NULL;
-
-  // clear result
-  dist = -1;
-  if (geomid) *geomid = -1;
-  if (normal) mju_zero3(normal);
-
-  // get ray spherical coordinates
-  mjtNum azimuth = longitude(vec);
-  mjtNum elevation = latitude(vec);
-
-  // loop over bodies not eliminated by bodyexclude
-  for (int b=0; b < m->nbody; b++) {
-    // exclude body using bounding sphere test
-    if (m->body_bvhadr[b] != -1) {
-      mjtNum* pos = m->bvh_aabb + 6*m->body_bvhadr[b];
-      mjtNum center[3];
-      mjtNum* size = pos + 3;
-      mjtNum ssz = size[0]*size[0] + size[1]*size[1] + size[2]*size[2];
-      mju_mulMatVec3(center, d->ximat+9*b, pos);
-      mju_addTo3(center, d->xipos+3*b);
-      if (ray_sphere(center, NULL, ssz, pnt, vec, NULL) < 0) {
-        continue;
-      }
-    }
-
-    // loop over geoms if bounding sphere test fails
-    for (int g=0; g < m->body_geomnum[b]; g++) {
-      int i = m->body_geomadr[b] + g;
-      if (ray_eliminate[i]) {
-        continue;
-      }
-
-      // exclude geom using bounding angles
-      if (m->body_bvhadr[b] != -1) {
-        mjtNum az_min = (geom_ba+4*i)[0];
-        mjtNum az_max = (geom_ba+4*i)[2];
-        mjtNum el_min = (geom_ba+4*i)[1];
-        mjtNum el_max = (geom_ba+4*i)[3];
-
-        // check elevation
-        if (elevation < el_min || elevation > el_max) {
-          continue;
-        }
-
-        // check azimuth with wraparound
-        mjtNum az_center = (az_min + az_max) * 0.5;
-        mjtNum az_half_width = (az_max - az_min) * 0.5;
-        mjtNum az_diff = azimuth - az_center;
-        if (az_diff > mjPI) az_diff -= 2*mjPI;
-        else if (az_diff < -mjPI) az_diff += 2*mjPI;
-        if (mju_abs(az_diff) > az_half_width) {
-          continue;
-        }
-      }
-
-      // dispatch to type-specific ray function
-      int type = m->geom_type[i];
-      if (type == mjGEOM_MESH) {
-        newdist = mj_rayMesh(m, d, i, pnt, vec, p_normal);
-      } else if (type == mjGEOM_HFIELD) {
-        newdist = mj_rayHfield(m, d, i, pnt, vec, p_normal);
-      } else if (type == mjGEOM_SDF) {
-        newdist = mj_raySdf(m, d, i, pnt, vec, p_normal);
-      } else {
-        newdist = mju_rayGeom(d->geom_xpos+3*i, d->geom_xmat+9*i,
-                              m->geom_size+3*i, pnt, vec, type, p_normal);
-      }
-
-      // update if closer intersection found
-      if (newdist >= 0 && (newdist < dist || dist < 0)) {
-        dist = newdist;
-        if (geomid) *geomid = i;
-        if (normal) mju_copy3(normal, normal_local);
-      }
-    }
+  mjtNum* p_normal = n_out ? normal_local : NULL;
+  int type = m->geom_type[g];
+  mjtNum newdist;
+  if (type == mjGEOM_MESH) {
+    newdist = mj_rayMesh(m, d, g, pnt, rvec, p_normal);
+  } else if (type == mjGEOM_HFIELD) {
+    newdist = mj_rayHfield(m, d, g, pnt, rvec, p_normal);
+  } else if (type == mjGEOM_SDF) {
+    newdist = mj_raySdf(m, d, g, pnt, rvec, p_normal);
+  } else {
+    newdist = mju_rayGeom(d->geom_xpos+3*g, d->geom_xmat+9*g,
+                          m->geom_size+3*g, pnt, rvec, type, p_normal);
   }
-
-  return dist;
+  if (newdist >= 0 && (*rd < 0 || newdist < *rd || (newdist == *rd && g < *best_gid))) {
+    *rd = newdist;
+    *best_gid = g;
+    *best_w = newdist*len_pad;
+    if (n_out) mju_copy3(n_out, normal_local);
+  }
 }
 
 
@@ -1867,27 +1692,188 @@ static mjtNum mju_singleRay(const mjModel* m, mjData* d, const mjtNum pnt[3], co
 void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum* vec,
                  const mjtByte* geomgroup, mjtBool flg_static, int bodyexclude,
                  int* geomid, mjtNum* dist, mjtNum* normal, int nray, mjtNum cutoff) {
-  mj_markStack(d);
+  if (nray <= 0) {
+    return;
+  }
 
-  // allocate source
-  mjtNum* geom_ba = mjSTACKALLOC(d, 4*m->ngeom, mjtNum);
-  int* geom_eliminate = mjSTACKALLOC(d, m->ngeom, int);
-
-  // initialize source
-  mju_multiRayPrepare(m, d, pnt, NULL, geomgroup, flg_static, bodyexclude,
-                      cutoff, geom_ba, geom_eliminate);
-
-  // loop over rays
-  for (int i=0; i < nray; i++) {
-    if (mju_norm3(vec+3*i) < mjMINVAL) {
+  const int ngeom = m->ngeom;
+  if (ngeom == 0) {
+    for (int i=0; i < nray; i++) {
       dist[i] = -1;
       if (geomid) geomid[i] = -1;
       if (normal) mju_zero3(normal+3*i);
-    } else {
-      int* p_geomid = geomid ? geomid + i : NULL;
-      dist[i] = mju_singleRay(m, d, pnt, vec+3*i, geom_eliminate, geom_ba, p_geomid,
-                            normal ? normal+3*i : NULL);
     }
+    return;
+  }
+
+  // tolerance (~1e3 * machine epsilon) for rounding in projection, cone threshold, and distance
+#ifdef mjUSESINGLE
+  const mjtNum bound_eps = 1e-4f;
+#else
+  const mjtNum bound_eps = 1e-12;
+#endif
+
+  mj_markStack(d);
+
+  // collect visible unbounded geoms and visible bounded geoms within cutoff
+  int* unb_gid = mjSTACKALLOC(d, ngeom, int);
+  raySortEntry* order = mjSTACKALLOC(d, ngeom, raySortEntry);
+  int nunb = 0;
+  int nbnd = 0;
+
+  for (int g=0; g < ngeom; g++) {
+    if (ray_eliminate(m, d, g, geomgroup, flg_static, bodyexclude)) {
+      continue;
+    }
+    mjtNum rbound = m->geom_rbound[g];
+    if (rbound <= 0 || m->geom_type[g] == mjGEOM_SDF) {
+      unb_gid[nunb++] = g;
+      continue;
+    }
+
+    // drop bounded geom whose bounding sphere lies strictly beyond cutoff
+    const mjtNum* gpos = d->geom_xpos + 3*g;
+    mjtNum dx = gpos[0] - pnt[0];
+    mjtNum dy = gpos[1] - pnt[1];
+    mjtNum dz = gpos[2] - pnt[2];
+    mjtNum clen = mju_sqrt(dx*dx + dy*dy + dz*dz);
+    if (clen > cutoff + rbound) {
+      continue;
+    }
+
+    mjtNum rpad = rbound + bound_eps*(clen + rbound);
+    order[nbnd].dmin = clen > rpad ? clen - rpad : 0;
+    order[nbnd].clen = clen;
+    order[nbnd].rpad = rpad;
+    order[nbnd].gid = g;
+    nbnd++;
+  }
+
+  // sort bounded geoms front-to-back so near hits prune far blocks early;
+  // use a nested stack frame so tmp is reclaimed before allocating SoA arrays
+  int sorted = (nbnd > 1 && nray >= 4);
+  if (sorted) {
+    mj_markStack(d);
+    raySortEntry* tmp = mjSTACKALLOC(d, nbnd, raySortEntry);
+    rayGeomSort(order, tmp, nbnd, NULL);
+    mj_freeStack(d);
+  }
+
+  // pack bounded geoms into 4-wide SoA cone-cull arrays relative to pnt
+  int nbnd4 = (nbnd + 3) & ~3;
+  int nblk = nbnd4 / 4;
+  mjtNum* cx = NULL;
+  mjtNum* cy = NULL;
+  mjtNum* cz = NULL;
+  mjtNum* thresh = NULL;
+  mjtNum* rpad_arr = NULL;
+  mjtNum* blk_dmin = NULL;
+  int* bnd_gid = NULL;
+  if (nbnd > 0) {
+    cx = mjSTACKALLOC(d, nbnd4, mjtNum);
+    cy = mjSTACKALLOC(d, nbnd4, mjtNum);
+    cz = mjSTACKALLOC(d, nbnd4, mjtNum);
+    thresh = mjSTACKALLOC(d, nbnd4, mjtNum);
+    rpad_arr = mjSTACKALLOC(d, nbnd4, mjtNum);
+    bnd_gid = mjSTACKALLOC(d, nbnd4, int);
+
+    for (int k=0; k < nbnd; k++) {
+      int g = order[k].gid;
+      const mjtNum* gpos = d->geom_xpos + 3*g;
+      mjtNum clen = order[k].clen;
+      mjtNum rpad = order[k].rpad;
+      cx[k] = gpos[0] - pnt[0];
+      cy[k] = gpos[1] - pnt[1];
+      cz[k] = gpos[2] - pnt[2];
+      rpad_arr[k] = rpad;
+      bnd_gid[k] = g;
+
+      // unit ray hits sphere (c, rpad) iff dot(dir, c) >= sqrt(clen^2 - rpad^2)
+      if (clen > rpad) {
+        mjtNum ratio = rpad / clen;
+        thresh[k] = clen*mju_sqrt((1 - ratio)*(1 + ratio)) - bound_eps*clen;
+      } else {
+        thresh[k] = -INFINITY;
+      }
+    }
+
+    // pad tail lanes with impossible threshold so SIMD loop needs no tail branch
+    for (int k=nbnd; k < nbnd4; k++) {
+      cx[k] = 0;
+      cy[k] = 0;
+      cz[k] = 0;
+      thresh[k] = INFINITY;
+      rpad_arr[k] = 0;
+      bnd_gid[k] = -1;
+    }
+
+    if (sorted) {
+      blk_dmin = mjSTACKALLOC(d, nblk, mjtNum);
+      for (int b=0; b < nblk; b++) {
+        blk_dmin[b] = order[4*b].dmin;
+      }
+    }
+  }
+
+  // loop over rays
+  for (int i=0; i < nray; i++) {
+    const mjtNum* rvec = vec + 3*i;
+    mjtNum vec_len = mju_norm3(rvec);
+    if (!(vec_len >= mjMINVAL)) {
+      dist[i] = -1;
+      if (geomid) geomid[i] = -1;
+      if (normal) mju_zero3(normal+3*i);
+      continue;
+    }
+
+    mjtNum rd = -1;
+    mjtNum best_w = INFINITY;
+    mjtNum len_pad = vec_len*(1 + bound_eps);
+    int best_gid = -1;
+    mjtNum* n_out = normal ? normal + 3*i : NULL;
+    if (n_out) mju_zero3(n_out);
+
+    // unbounded geoms (planes and SDFs) first to establish a distance bound
+    for (int k=0; k < nunb; k++) {
+      ray_updateGeom(m, d, unb_gid[k], pnt, rvec, len_pad, &rd, &best_w, &best_gid, n_out);
+    }
+
+    // unit direction splatted for 4-wide bounding-cone dot products
+    mjtNum inv_len = 1 / vec_len;
+    mjtNum4 dx4 = v4_splat(rvec[0]*inv_len);
+    mjtNum4 dy4 = v4_splat(rvec[1]*inv_len);
+    mjtNum4 dz4 = v4_splat(rvec[2]*inv_len);
+
+    // scalar equivalent per geom k:
+    //   proj = dir[0]*cx[k] + dir[1]*cy[k] + dir[2]*cz[k];
+    //   if (proj >= thresh[k] && proj - rpad[k] <= best_w) dispatch(bnd_gid[k]);
+    for (int b=0; b < nblk; b++) {
+      if (sorted && best_w < blk_dmin[b]) {
+        break;
+      }
+      int k = 4*b;
+      mjtNum4 proj = v4_add(v4_add(v4_mul(dx4, v4_load(cx+k)),
+                                   v4_mul(dy4, v4_load(cy+k))),
+                            v4_mul(dz4, v4_load(cz+k)));
+      int mask = v4_movemask(v4_cmpge(proj, v4_load(thresh+k)));
+      if (!mask) {
+        continue;
+      }
+      mjtNum p4[4];
+      v4_store(p4, proj);
+      for (int j=0; j < 4; j++) {
+        if (!(mask & (1 << j))) {
+          continue;
+        }
+        int idx = k + j;
+        if (p4[j] - rpad_arr[idx] <= best_w) {
+          ray_updateGeom(m, d, bnd_gid[idx], pnt, rvec, len_pad, &rd, &best_w, &best_gid, n_out);
+        }
+      }
+    }
+
+    dist[i] = rd;
+    if (geomid) geomid[i] = best_gid;
   }
 
   mj_freeStack(d);

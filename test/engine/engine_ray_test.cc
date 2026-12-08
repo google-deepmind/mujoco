@@ -290,78 +290,52 @@ TEST_F(RayTest, EdgeCases) {
   ASSERT_THAT(d, NotNull());
   mj_forward(m.get(), d.get());
 
-  // spherical bounding box and result arrays
-  mjtNum geom_ba[4];
   mjtNum dist;
   int rgeomid;
-  int flags[1] = {0};
 
-  // pnt contained in bounding box
+  // pnt contained in bounding sphere
   mjtNum pnt1[] = {-1, 0, 0};
-  mju_multiRayPrepare(m.get(), d.get(), pnt1, NULL, NULL, 1, -1, mjMAXVAL,
-                      geom_ba, flags);
-  EXPECT_MJTNUM_EQ(geom_ba[0], -mjPI);
-  EXPECT_MJTNUM_EQ(geom_ba[1], 0);
-  EXPECT_MJTNUM_EQ(geom_ba[2], mjPI);
-  EXPECT_MJTNUM_EQ(geom_ba[3], mjPI);
   mjtNum vec1[] = {1, 0, 0};
   mj_multiRay(m.get(), d.get(), pnt1, vec1, NULL, 1, -1, &rgeomid, &dist,
               nullptr, 1, mjMAXVAL);
+  EXPECT_EQ(rgeomid, 0);
   EXPECT_FLOAT_EQ(dist, 0.1);
 
-  // pnt at phi = Pi, -Pi
+  // pnt facing -x (azimuth discontinuity at phi = +/-pi)
   mjtNum pnt2[] = {-.5, 0, 0};
-  mju_multiRayPrepare(m.get(), d.get(), pnt2, NULL, NULL, 1, -1, mjMAXVAL,
-                      geom_ba, flags);
-  EXPECT_FLOAT_EQ(geom_ba[0], -mjPI);  // atan(y<0, x<0)
-  EXPECT_FLOAT_EQ(geom_ba[2], mjPI);   // atan(y>0, x<0)
   mjtNum vec2[] = {-1, 0, 0};
   mj_multiRay(m.get(), d.get(), pnt2, vec2, NULL, 1, -1, &rgeomid, &dist,
               nullptr, 1, mjMAXVAL);
+  EXPECT_EQ(rgeomid, 0);
   EXPECT_FLOAT_EQ(dist, 0.4);
 
-  // with cutoff
+  // with cutoff just above and below sphere distance (0.5 - 0.1 = 0.4)
   mjtNum cutoff1 = 0.41, cutoff2 = 0.39;
-  mju_multiRayPrepare(m.get(), d.get(), pnt2, NULL, NULL, 1, -1, cutoff1,
-                      geom_ba, flags);
-  EXPECT_EQ(flags[0], 0);
-  mju_multiRayPrepare(m.get(), d.get(), pnt2, NULL, NULL, 1, -1, cutoff2,
-                      geom_ba, flags);
-  EXPECT_EQ(flags[0], 1);
+  mj_multiRay(m.get(), d.get(), pnt2, vec2, NULL, 1, -1, &rgeomid, &dist,
+              nullptr, 1, cutoff1);
+  EXPECT_EQ(rgeomid, 0);
+  EXPECT_FLOAT_EQ(dist, 0.4);
   mj_multiRay(m.get(), d.get(), pnt2, vec2, NULL, 1, -1, &rgeomid, &dist,
               nullptr, 1, cutoff2);
+  EXPECT_EQ(rgeomid, -1);
   EXPECT_FLOAT_EQ(dist, -1);
 
-  // pnt on the boundary of the box
+  // pnt outside box pointing away
   mjtNum pnt3[] = {.1, .1, .05};
-  mju_multiRayPrepare(m.get(), d.get(), pnt3, NULL, NULL, 1, -1, mjMAXVAL,
-                      geom_ba, flags);
-  EXPECT_FLOAT_EQ(geom_ba[1], 0);
-  EXPECT_FLOAT_EQ(geom_ba[3], mjPI);
   mjtNum vec3[] = {1, 1, 0};
   mj_multiRay(m.get(), d.get(), pnt3, vec3, NULL, 1, -1, &rgeomid, &dist,
               nullptr, 1, mjMAXVAL);
+  EXPECT_EQ(rgeomid, -1);
   EXPECT_FLOAT_EQ(dist, -1);
 
-  // size 0 geom
+  // size 0 geom_aabb still intersects via geom_rbound
   mjtNum pnt4[] = {-2, 0, 0};
   m->geom_aabb[0] = m->geom_aabb[1] = m->geom_aabb[2] = 0;
   m->geom_aabb[3] = m->geom_aabb[4] = m->geom_aabb[5] = 0;
-  mju_multiRayPrepare(m.get(), d.get(), pnt4, NULL, NULL, 1, -1, mjMAXVAL,
-                      geom_ba, flags);
-  // margin = atan(max_half / dist) where max_half = max(aabb[3..5])
-  // For a zero-size AABB: max_half = 0, so margin = 0
-  mjtNum dist4 = mju_dist3(pnt4, d->geom_xpos);
-  mjtNum max_half4 =
-      mju_max(m->geom_aabb[3], mju_max(m->geom_aabb[4], m->geom_aabb[5]));
-  mjtNum margin4 = mju_atan2(max_half4, dist4);
-  EXPECT_NEAR(geom_ba[0], 0 - margin4, 1e-6);
-  EXPECT_NEAR(geom_ba[1], mjPI / 2 - margin4, 1e-6);
-  EXPECT_NEAR(geom_ba[2], 0 + margin4, 1e-6);
-  EXPECT_NEAR(geom_ba[3], mjPI / 2 + margin4, 1e-6);
   mjtNum vec4[] = {1, 0, 0};
   mj_multiRay(m.get(), d.get(), pnt4, vec4, NULL, 1, -1, &rgeomid, &dist,
               nullptr, 1, mjMAXVAL);
+  EXPECT_EQ(rgeomid, 0);
   EXPECT_FLOAT_EQ(dist, 0.9);
 }
 
@@ -798,14 +772,6 @@ TEST_F(RayTest, MultiRayOffsetAABBFromGeomOrigin) {
 
   mjtNum pnt[3] = {0.0, 0.0, 0.0};
   mjtNum vec[3] = {1.0, 0.0, 0.9};
-  mjtNum geom_ba[4];
-  int flags[1] = {0};
-  mju_multiRayPrepare(m.get(), d.get(), pnt, nullptr, nullptr, 1, -1, mjMAXVAL,
-                      geom_ba, flags);
-
-  mjtNum theta_ray = mju_atan2(1.0, 0.9);
-  EXPECT_LE(geom_ba[1], theta_ray);
-  EXPECT_GE(geom_ba[3], theta_ray);
 
   int geomid_single = -1, geomid_multi = -1;
   mjtNum dist_single = mj_ray(m.get(), d.get(), pnt, vec, nullptr, 1, -1,
@@ -1433,6 +1399,213 @@ TEST_F(RayTest, RayHfieldGridWalkParity) {
         EXPECT_NEAR(nlen, 1.0, MjTol(1e-12, 1e-5)) << "ray=" << k;
       }
     }
+  }
+}
+
+TEST_F(RayTest, MultiRayParityAndEdgeCases) {
+  // Empty model (ngeom == 0) and zero-ray calls.
+  {
+    static constexpr char kEmpty[] = "<mujoco/>";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(kEmpty, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    ASSERT_THAT(d.get(), NotNull());
+    mj_forward(m.get(), d.get());
+
+    const mjtNum pnt[3] = {0, 0, 0};
+    const mjtNum vec[6] = {1, 0, 0, 0, 1, 0};
+    int gids[2] = {7, 7};
+    mjtNum dists[2] = {5, 5};
+    mjtNum normals[6] = {1, 2, 3, 4, 5, 6};
+    mj_multiRay(m.get(), d.get(), pnt, vec, nullptr, 1, -1, gids, dists,
+                normals, 2, mjMAXVAL);
+    EXPECT_EQ(gids[0], -1);
+    EXPECT_EQ(gids[1], -1);
+    EXPECT_EQ(dists[0], -1);
+    EXPECT_EQ(dists[1], -1);
+    EXPECT_THAT(normals, ElementsAre(0, 0, 0, 0, 0, 0));
+
+    // nray == 0 is a no-op.
+    gids[0] = 42;
+    mj_multiRay(m.get(), d.get(), pnt, vec, nullptr, 1, -1, gids, dists,
+                normals, 0, mjMAXVAL);
+    EXPECT_EQ(gids[0], 42);
+  }
+
+  // Plane + 11 bounded geoms (non-multiple of 4 for all filter cases), incl.
+  // coincident pair where tie_b (box, higher id) has a smaller rbound-based
+  // dmin than tie_a (sphere, lower id) so rayGeomSort visits tie_b first at
+  // exact tie distance 1.5, bounded spheres straddling the +/-z poles,
+  // dynamic/static geoms, group filters, visual-only geom offset from a
+  // colliding geom on the same body, and a mesh.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="tri"
+        vertex="0 -0.4 -0.4  0 0.4 -0.4  0 0 0.5  0.3 0 0"/>
+    </asset>
+    <worldbody>
+      <geom name="floor" type="plane" size="5 5 0.1" group="0"/>
+      <geom name="tie_a" type="sphere" pos="2 0 1" size="0.5" group="0"/>
+      <geom name="tie_b" type="box" pos="2 0 1" size="0.5 0.5 0.5" group="0"/>
+      <geom name="cyl" type="cylinder" pos="-2.1 0.1 1" size="0.25 0.5"
+            euler="15 -20 30" group="1"/>
+      <geom name="box" type="box" pos="0 2.5 1.1" size="0.4 0.2 0.5"
+            euler="0 0 40" group="2"/>
+      <geom name="cap" type="capsule" pos="0.3 -1.8 0.9" size="0.2 0.35"
+            group="0"/>
+      <geom name="tail" type="sphere" pos="0 -3 1" size="0.1" group="0"/>
+      <geom name="pole_hi" type="sphere" pos="0.04 -0.02 3.2" size="0.3"
+            group="0"/>
+      <geom name="pole_lo" type="sphere" pos="-0.03 0.02 0.4" size="0.15"
+            group="0"/>
+      <body name="mixed" pos="0 0 1">
+        <freejoint/>
+        <geom name="small_col" type="sphere" pos="0 0 0.9" size="0.1"/>
+        <geom name="far_vis" type="sphere" pos="-1.2 -1.2 0" size="0.35"
+              contype="0" conaffinity="0"/>
+      </body>
+      <body name="meshbody" pos="1.4 1.3 1.1" euler="10 25 -15">
+        <geom name="meshg" type="mesh" mesh="tri"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  ASSERT_THAT(d.get(), NotNull());
+  mj_forward(m.get(), d.get());
+
+  // 42 rays covering +/-pi azimuth discontinuity, +/-z poles and near-pole
+  // tilts (b/305169525), non-unit lengths, grazing angles, direct tie ray, and
+  // a zero-length ray.
+  constexpr int kNray = 42;
+  mjtNum vec[3 * kNray];
+  for (int i = 0; i < 32; ++i) {
+    double az = -mjPI + (2.0 * mjPI * i) / 31.0;
+    double el = -0.6 + (1.2 * ((i * 7) % 11)) / 10.0;
+    double scale = (i % 3 == 0) ? 0.25 : ((i % 3 == 1) ? 1.0 : 3.5);
+    vec[3 * i + 0] = scale * std::cos(el) * std::cos(az);
+    vec[3 * i + 1] = scale * std::cos(el) * std::sin(az);
+    vec[3 * i + 2] = scale * std::sin(el);
+  }
+  const mjtNum kPoleRays[8][3] = {
+      {0, 0, 1},
+      {0, 0, -1},
+      {mjtNum{1e-4}, 0, 1},
+      {mjtNum{-1e-4}, 0, 1},
+      {0, mjtNum{-1e-4}, 1},
+      {mjtNum{0.08}, mjtNum{-0.05}, 1},
+      {mjtNum{1e-4}, 0, -1},
+      {mjtNum{-1e-4}, mjtNum{1e-4}, mjtNum{-2.5}},
+  };
+  for (int i = 0; i < 8; ++i) {
+    vec[3 * (32 + i) + 0] = kPoleRays[i][0];
+    vec[3 * (32 + i) + 1] = kPoleRays[i][1];
+    vec[3 * (32 + i) + 2] = kPoleRays[i][2];
+  }
+  // Direct tie ray aiming straight at tie_a / tie_b, plus a zero ray.
+  vec[3 * 40 + 0] = 1;
+  vec[3 * 40 + 1] = 0;
+  vec[3 * 40 + 2] = 0;
+  vec[3 * 41 + 0] = 0;
+  vec[3 * 41 + 1] = 0;
+  vec[3 * 41 + 2] = 0;
+
+  const mjtNum pnt[3] = {0, 0, 1};
+  const mjtByte group_mask[mjNGROUP] = {1, 0, 1, 0, 0, 0};
+  const int mixed_id = mj_name2id(m.get(), mjOBJ_BODY, "mixed");
+
+  struct Case {
+    const mjtByte* geomgroup;
+    mjtBool flg_static;
+    int bodyexclude;
+  };
+  const Case cases[] = {
+      {nullptr, 1, -1},
+      {group_mask, 1, -1},
+      {nullptr, 0, -1},
+      {nullptr, 1, mixed_id},
+  };
+  for (const Case& c : cases) {
+    std::vector<int> gids(kNray, -99);
+    std::vector<mjtNum> dists(kNray, -99);
+    std::vector<mjtNum> normals(3 * kNray, -99);
+    mj_multiRay(m.get(), d.get(), pnt, vec, c.geomgroup, c.flg_static,
+                c.bodyexclude, gids.data(), dists.data(), normals.data(), kNray,
+                mjMAXVAL);
+    for (int i = 0; i < kNray - 1; ++i) {
+      int ref_gid = -1;
+      mjtNum ref_n[3] = {0, 0, 0};
+      mjtNum ref_d = mj_ray(m.get(), d.get(), pnt, vec + 3 * i, c.geomgroup,
+                            c.flg_static, c.bodyexclude, &ref_gid, ref_n);
+      EXPECT_EQ(gids[i], ref_gid) << "ray " << i;
+      EXPECT_EQ(std::memcmp(&dists[i], &ref_d, sizeof(mjtNum)), 0)
+          << "ray " << i << " got=" << dists[i] << " ref=" << ref_d;
+      EXPECT_EQ(std::memcmp(&normals[3 * i], ref_n, 3 * sizeof(mjtNum)), 0)
+          << "ray " << i;
+    }
+    // Zero ray returns -1 and zero normal.
+    EXPECT_EQ(gids[kNray - 1], -1);
+    EXPECT_EQ(dists[kNray - 1], -1);
+    EXPECT_EQ(normals[3 * (kNray - 1) + 0], 0);
+    EXPECT_EQ(normals[3 * (kNray - 1) + 1], 0);
+    EXPECT_EQ(normals[3 * (kNray - 1) + 2], 0);
+  }
+
+  // Tie-breaker picks tie_a (lower geom id) over tie_b even when nray >= 4
+  // triggers front-to-back sorting and visits tie_b (larger rbound, smaller
+  // dmin) first at the exact same floating-point hit distance 1.5.
+  {
+    const int id_a = mj_name2id(m.get(), mjOBJ_GEOM, "tie_a");
+    const int id_b = mj_name2id(m.get(), mjOBJ_GEOM, "tie_b");
+    ASSERT_LT(id_a, id_b);
+    ASSERT_GT(m->geom_rbound[id_b], m->geom_rbound[id_a]);
+    int gid[4] = {-1, -1, -1, -1};
+    mjtNum dist[4] = {-1, -1, -1, -1};
+    const mjtNum dirs[12] = {1, 0, 0, 0, 1, 0, 0, -1, 0, -1, 0, 0};
+    mj_multiRay(m.get(), d.get(), pnt, dirs, nullptr, 1, -1, gid, dist, nullptr,
+                4, mjMAXVAL);
+    EXPECT_EQ(gid[0], id_a);
+    EXPECT_EQ(dist[0], mjtNum{1.5});
+  }
+
+  // Nullable geomid and normal pointers.
+  {
+    mjtNum d_out[2] = {-99, -99};
+    mj_multiRay(m.get(), d.get(), pnt, vec + 3 * (kNray - 2), nullptr, 1, -1,
+                nullptr, d_out, nullptr, 2, mjMAXVAL);
+    EXPECT_EQ(d_out[0], mjtNum{1.5});
+    EXPECT_EQ(d_out[1], -1);
+  }
+
+  // Explicit +/-z pole sanity check confirming pole geoms are actually hit.
+  {
+    const mjtNum pole_dirs[12] = {
+        0, 0, 1, 0, 0, -1, mjtNum{1e-4}, 0, 1, mjtNum{-1e-4}, 0, -1};
+    int gid[4] = {-1, -1, -1, -1};
+    mjtNum dist[4] = {-1, -1, -1, -1};
+    mj_multiRay(m.get(), d.get(), pnt, pole_dirs, nullptr, 1, mixed_id, gid,
+                dist, nullptr, 4, mjMAXVAL);
+    EXPECT_EQ(gid[0], mj_name2id(m.get(), mjOBJ_GEOM, "pole_hi"));
+    EXPECT_EQ(gid[1], mj_name2id(m.get(), mjOBJ_GEOM, "pole_lo"));
+    EXPECT_EQ(gid[2], mj_name2id(m.get(), mjOBJ_GEOM, "pole_hi"));
+    EXPECT_EQ(gid[3], mj_name2id(m.get(), mjOBJ_GEOM, "pole_lo"));
+  }
+
+  // Direct hit on offset visual-only geom on a body that also has a small
+  // colliding geom far away from it.
+  {
+    int gid = -1;
+    mjtNum dist = -1;
+    const mjtNum dir[3] = {-1, -1, 0};
+    mj_multiRay(m.get(), d.get(), pnt, dir, nullptr, 1, -1, &gid, &dist,
+                nullptr, 1, mjMAXVAL);
+    EXPECT_EQ(gid, mj_name2id(m.get(), mjOBJ_GEOM, "far_vis"));
+    EXPECT_GT(dist, 0);
   }
 }
 
