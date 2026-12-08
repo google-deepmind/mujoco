@@ -183,6 +183,7 @@ Bug fixes
 - Fixed :ref:`mj_multiRay` to match :ref:`mj_ray` exactly. Previously, its spherical-coordinate culling could suffer
   from pole singularities and its per-body bounding-sphere check could skip visual-only geoms offset from a body's
   colliding geoms.
+- Fixed a crash and wrong results in :ref:`mju_QP` when a constraint multiplier exceeded ``1e30``.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

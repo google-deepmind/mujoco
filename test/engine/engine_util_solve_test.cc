@@ -1667,6 +1667,217 @@ TEST_F(QPTest, SoftInfeasible) {
   }
 }
 
+// large multipliers (> 1e30) do not trigger false yield, infeasibility, or
+// crash
+TEST_F(QPTest, LargeMultipliers) {
+  // hard lower bound with compliance == nullptr and |dual| > 1e30 (used to
+  // SIGSEGV)
+  {
+    mjtNum H[1] = {1};
+    mjtNum g[1] = {2e30};
+    mjtNum lower[1] = {0};
+    mjtNum upper[1] = {mjMAXVAL};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, lower, upper, nullptr,
+                     nullptr, nullptr, 0, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 2e30, -1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], -1);
+  }
+
+  // hard upper bound with compliance == nullptr and dual > 1e30
+  {
+    mjtNum H[1] = {2e30};
+    mjtNum g[1] = {-4e30};
+    mjtNum upper[1] = {0};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 4e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], 1);
+  }
+
+  // hard equality with compliance == nullptr and |dual| > 1e30
+  {
+    for (mjtNum sign : {-1.0, 1.0}) {
+      mjtNum H[1] = {2e30};
+      mjtNum g[1] = {sign * static_cast<mjtNum>(4e30)};
+      mjtNum bound[1] = {0};
+      mjtNum res[1] = {0}, dual[1] = {0};
+      int active[1] = {0};
+      EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, bound, bound,
+                       nullptr, nullptr, nullptr, 0, nullptr, nullptr),
+                1);
+      EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+      EXPECT_NEAR(dual[0] / 4e30, -sign, MjTol(1e-14, 1e-6));
+      EXPECT_EQ(active[0], sign > 0 ? -1 : 1);
+    }
+  }
+
+  // hard constraint with non-null zero compliance array (must stay rigid, not
+  // yield)
+  {
+    QP qp(1, 0);
+    qp.H = {2e30};
+    qp.g = {4e30};
+    qp.lower = {0};
+    qp.threshold = {1.0};
+    qp.compliance = {0.0};
+    EXPECT_EQ(qp.Solve(), 1);
+    EXPECT_NEAR(qp.res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(qp.dual[0] / 4e30, -1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(qp.active[0], -1);
+  }
+
+  // dependent hard constraint replacing an active multiplier > 1e30 (qpAdd)
+  {
+    mjtNum H[1] = {2e30};
+    mjtNum g[1] = {-4e30};
+    mjtNum A[2] = {1, 1};
+    mjtNum aupper[2] = {1, 0};
+    mjtNum res[1] = {0}, dual[3] = {0};
+    int active[3] = {0, 1, 0};  // warmstart looser bound x <= 1 (dual = 2e30)
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, nullptr, A,
+                     nullptr, aupper, 2, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[1], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[2] / 4e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_THAT(active, ElementsAre(0, 0, 1));
+  }
+
+  // linear program (H = 0) with compliance == nullptr and |dual| > 1e30
+  {
+    mjtNum H[1] = {0};
+    mjtNum g[1] = {2e30};
+    mjtNum lower[1] = {0}, upper[1] = {1};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, lower, upper, nullptr,
+                     nullptr, nullptr, 0, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-5));
+    EXPECT_NEAR(dual[0] / 2e30, -1, MjTol(1e-12, 1e-5));
+    EXPECT_EQ(active[0], -1);
+  }
+
+  // soft constraint with yielding excess > 1e30 (zero and nonzero threshold)
+  {
+    mjtNum H[1] = {2e30};
+    mjtNum g[1] = {-4e30};
+    mjtNum upper[1] = {0};
+    mjtNum compliance[1] = {0.5e-30};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+
+    // zero threshold: min 0.5*2e30*x^2 - 4e30*x + 0.5*2e30*x^2 => x = 1,
+    // dual = 2e30
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, nullptr, compliance),
+              1);
+    EXPECT_NEAR(res[0], 1, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 2e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], 2);
+
+    // positive threshold below 4e30: excess = 1.5e30 > 1e30
+    mjtNum threshold[1] = {1e30};
+    active[0] = 0;
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, threshold, compliance),
+              1);
+    EXPECT_NEAR(res[0], 0.75, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 2.5e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], 2);
+
+    // large threshold >= 1e30 holding rigid (g = -2e30)
+    mjtNum threshold_hi[1] = {2.5e30};
+    mjtNum g_small[1] = {-2e30};
+    active[0] = 0;
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g_small, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, threshold_hi, compliance),
+              1);
+    EXPECT_NEAR(res[0], 0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / 2e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], 1);
+
+    // large soft equality with excess > 1e30 (lower side)
+    mjtNum g_pos[1] = {4e30};
+    mjtNum threshold_eq[1] = {1e30};
+    active[0] = 0;
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g_pos, 1, upper, upper,
+                     nullptr, nullptr, nullptr, 0, threshold_eq, compliance),
+              1);
+    EXPECT_NEAR(res[0], -0.75, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR(dual[0] / -2.5e30, 1, MjTol(1e-14, 1e-6));
+    EXPECT_EQ(active[0], -2);
+  }
+
+  // soft dependent constraint reaching threshold > 1e30 inside qpAdd
+  {
+    QP qp(1, 2);
+    qp.H = {2e30};
+    qp.g = {-4e30};
+    qp.A = {1, 1};
+    qp.alower = qp.aupper = {0, 0};
+    qp.threshold = {0, 1.5e30, 1.5e30};
+    qp.compliance = {0, 0.5e-30, 0.5e-30};
+    EXPECT_EQ(qp.Solve(), 2);
+    EXPECT_NEAR(qp.res[0], 1.0 / 6.0, MjTol(1e-14, 1e-6));
+    EXPECT_NEAR((qp.dual[1] + qp.dual[2]) / (11.0 / 3.0 * 1e30), 1,
+                MjTol(1e-14, 1e-6));
+    EXPECT_EQ(qp.Count(2), 2);
+  }
+
+  // step ratio overflowing IEEE max inside qpAdd must not produce NaN via
+  // (+inf) * 0 on an unrelated active constraint
+  {
+#ifdef mjUSESINGLE
+    const mjtNum huge = 1e36f;
+#else
+    const mjtNum huge = 1e306;
+#endif
+    mjtNum H[4] = {huge, 0, 0, 1};
+    mjtNum g[2] = {-2 * huge, -1};
+    mjtNum upper[2] = {mjMAXVAL, 0};
+    mjtNum A[4] = {1, 0, static_cast<mjtNum>(1e-4), 0};
+    mjtNum aupper[2] = {1, 0};
+    mjtNum res[2] = {0, 0}, dual[4] = {0, 0, 0, 0};
+    int active[4] = {0, 1, 1, 0};
+    int status = mju_QP(res, dual, active, nullptr, H, g, 2, nullptr, upper, A,
+                        nullptr, aupper, 2, nullptr, nullptr);
+    EXPECT_EQ(status, -2);
+    for (int i = 0; i < 2; i++) {
+      EXPECT_TRUE(std::isfinite(res[i])) << "res[" << i << "]=" << res[i];
+    }
+    for (int i = 0; i < 4; i++) {
+      EXPECT_TRUE(std::isfinite(dual[i])) << "dual[" << i << "]=" << dual[i];
+    }
+    EXPECT_NEAR(dual[1], 1, MjTol(1e-14, 1e-6));
+  }
+
+#ifndef mjUSESINGLE
+  // far above 1e30 in double precision to verify no finite multiplier sentinel
+  {
+    mjtNum H[1] = {1e100};
+    mjtNum g[1] = {-2e100};
+    mjtNum upper[1] = {0};
+    mjtNum res[1] = {0}, dual[1] = {0};
+    int active[1] = {0};
+    EXPECT_EQ(mju_QP(res, dual, active, nullptr, H, g, 1, nullptr, upper,
+                     nullptr, nullptr, nullptr, 0, nullptr, nullptr),
+              1);
+    EXPECT_NEAR(res[0], 0, 1e-14);
+    EXPECT_NEAR(dual[0] / 2e100, 1, 1e-14);
+    EXPECT_EQ(active[0], 1);
+  }
+#endif
+}
+
 // ------------------------- band matrices -------------------------------------
 
 using BandMatrixTest = MujocoTest;

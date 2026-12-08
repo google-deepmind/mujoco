@@ -3611,7 +3611,6 @@ enum mjtStateQP {
   #define mjQP_XSCALE    1.2e-3f
   #define mjQP_ROUND     1e-6f
 #endif
-#define mjQP_INF        ((mjtNum)1e30)   // unbounded multiplier
 #define mjQP_REFINE     0.01             // relative squared pivot below which it is recomputed
 #define mjQP_ITERBASE   100              // iteration limit is ITERBASE + ITERSCALE*(n+m)
 #define mjQP_ITERSCALE  20
@@ -3686,30 +3685,44 @@ static void qpBounds(const mjQP* q, int c, mjtNum* lo, mjtNum* hi) {
 }
 
 
-// get the range of the multiplier of constraint c in a given state
-static void qpRange(const mjQP* q, int c, int state, mjtNum* lo, mjtNum* hi) {
+// get finite bounds on the multiplier of constraint c in a given state
+static void qpRange(const mjQP* q, int c, int state,
+                    mjtNum* lo, mjtNum* hi, int* haslo, int* hashi) {
   mjtNum w = qpThreshold(q, c);
   int soft = qpSoft(q, c);
+  *lo = *hi = 0;
+  *haslo = *hashi = 0;
   switch (state) {
   case mjQP_EQUALITY:
-    *lo = soft ? -w : -mjQP_INF;
-    *hi = soft ? w : mjQP_INF;
+    if (soft) {
+      *lo = -w;
+      *hi = w;
+      *haslo = *hashi = 1;
+    }
     break;
   case mjQP_RIGID:
     *lo = 0;
-    *hi = soft ? w : mjQP_INF;
+    *haslo = 1;
+    if (soft) {
+      *hi = w;
+      *hashi = 1;
+    }
     break;
   case -mjQP_RIGID:
-    *lo = soft ? -w : -mjQP_INF;
     *hi = 0;
+    *hashi = 1;
+    if (soft) {
+      *lo = -w;
+      *haslo = 1;
+    }
     break;
   case mjQP_YIELD:
     *lo = 0;
-    *hi = mjQP_INF;
+    *haslo = 1;
     break;
   default:  // -mjQP_YIELD
-    *lo = -mjQP_INF;
     *hi = 0;
+    *hashi = 1;
   }
 }
 
@@ -4052,22 +4065,29 @@ static int qpAdd(mjQP* q, int c, int state, mjtNum sign, mjtNum viol) {
     }
 
     // step to the minimum along the direction, if curvature is not negligible
-    mjtNum step = mjQP_INF;
+    mjtNum step = 0;
     mjtNum bound = 0;
     int limit = -3;
     if (pivot2 > mjQP_MINPIVOT*diag && q->nrigid < q->n) {
-      step = viol / pivot2;
-      limit = -2;
+      mjtNum t = viol / pivot2;
+      if (isfinite(t)) {
+        step = t;
+        limit = -2;
+      }
     }
 
     // step to the end of the range of the added multiplier
     mjtNum lo, hi;
-    qpRange(q, c, state, &lo, &hi);
-    mjtNum end = sign > 0 ? hi : lo;
-    if (end < mjQP_INF && end > -mjQP_INF && mju_abs(end - q->lam[c]) < step) {
-      step = mju_abs(end - q->lam[c]);
-      bound = end;
-      limit = -1;
+    int haslo, hashi;
+    qpRange(q, c, state, &lo, &hi, &haslo, &hashi);
+    if (sign > 0 ? hashi : haslo) {
+      mjtNum end = sign > 0 ? hi : lo;
+      mjtNum t = mju_abs(end - q->lam[c]);
+      if (isfinite(t) && (limit == -3 || t < step)) {
+        step = t;
+        bound = end;
+        limit = -1;
+      }
     }
 
     // step to the end of the range of a multiplier in the working set
@@ -4076,13 +4096,13 @@ static int qpAdd(mjQP* q, int c, int state, mjtNum sign, mjtNum viol) {
       if (mju_abs(q->p[i]) <= mjQP_DIRTOL*pmax) {
         continue;
       }
-      qpRange(q, q->ws[i], q->state[q->ws[i]], &lo, &hi);
-      end = q->p[i] > 0 ? hi : lo;
-      if (end >= mjQP_INF || end <= -mjQP_INF) {
+      qpRange(q, q->ws[i], q->state[q->ws[i]], &lo, &hi, &haslo, &hashi);
+      if (!(q->p[i] > 0 ? hashi : haslo)) {
         continue;
       }
+      mjtNum end = q->p[i] > 0 ? hi : lo;
       mjtNum t = mju_max(0, (end - q->lam[q->ws[i]]) / q->p[i]);
-      if (t < step) {
+      if (isfinite(t) && (limit == -3 || t < step)) {
         step = t;
         bound = end;
         limit = i;
@@ -4097,8 +4117,18 @@ static int qpAdd(mjQP* q, int c, int state, mjtNum sign, mjtNum viol) {
 
     // take step, keep multipliers within their ranges
     for (int i=0; i < q->nact; i++) {
-      qpRange(q, q->ws[i], q->state[q->ws[i]], &lo, &hi);
-      q->lam[q->ws[i]] = mju_clip(q->lam[q->ws[i]] + step * q->p[i], lo, hi);
+      qpRange(q, q->ws[i], q->state[q->ws[i]], &lo, &hi, &haslo, &hashi);
+      mjtNum lam = q->lam[q->ws[i]];
+      if (q->p[i] != 0) {
+        lam += step * q->p[i];
+      }
+      if (haslo && lam < lo) {
+        lam = lo;
+      }
+      if (hashi && lam > hi) {
+        lam = hi;
+      }
+      q->lam[q->ws[i]] = lam;
     }
     q->lam[c] += sign * step;
     viol -= pivot2 * step;
@@ -4474,25 +4504,30 @@ int mju_QP(mjtNum* res, mjtNum* dual, int* active, mjtNum* work,
     int blockupper = 0;
     for (int i=0; i < q.nact; i++) {
       mjtNum lo, hi;
-      qpRange(&q, q.ws[i], q.state[q.ws[i]], &lo, &hi);
-      if (q.y[i] >= lo && q.y[i] <= hi) {
+      int haslo, hashi;
+      qpRange(&q, q.ws[i], q.state[q.ws[i]], &lo, &hi, &haslo, &hashi);
+      int below = haslo && q.y[i] < lo;
+      int above = hashi && q.y[i] > hi;
+      if (!below && !above) {
         continue;
       }
       mjtNum lam = q.lam[q.ws[i]];
-      mjtNum end = q.y[i] < lo ? lo : hi;
+      mjtNum end = below ? lo : hi;
       mjtNum a = mju_clip((end - lam) / (q.y[i] - lam), 0, 1);
       if (block < 0 || a < alpha) {
         alpha = a;
         bound = end;
         block = i;
-        blockupper = q.y[i] > hi;
+        blockupper = above;
       }
     }
 
     // blocked: take partial step, change state of blocking constraint
     if (block >= 0) {
-      for (int i=0; i < q.nact; i++) {
-        q.lam[q.ws[i]] += alpha * (q.y[i] - q.lam[q.ws[i]]);
+      if (alpha > 0) {
+        for (int i=0; i < q.nact; i++) {
+          q.lam[q.ws[i]] += alpha * (q.y[i] - q.lam[q.ws[i]]);
+        }
       }
       int c = q.ws[block];
       q.lam[c] = bound;
