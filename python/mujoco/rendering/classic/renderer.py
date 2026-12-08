@@ -52,9 +52,9 @@ class Renderer:
       model: an MjModel instance.
       height: image height in pixels.
       width: image width in pixels.
-      max_geom: Optional integer specifying the maximum number of geoms that can
-        be rendered in the same scene. If None this will be chosen automatically
-        based on the estimated maximum number of renderable geoms in the model.
+      max_geom: Maximum number of geoms that can be rendered in the same scene.
+        This is passed to `mujoco.MjvScene` as `maxgeom`, so it must be an
+        integer.
       font_scale: Optional enum specifying the font scale for text.
 
     Raises:
