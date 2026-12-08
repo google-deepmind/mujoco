@@ -216,6 +216,38 @@ void mj_kinematics1(const mjModel* m, mjData* d) {
 }
 
 
+// map from body local to global Cartesian position, quaternion and matrix (all pointers non-null)
+static mjALWAYS_INLINE void local2GlobalQuat(const mjData* d, mjtNum* restrict xpos,
+                                             mjtNum* restrict xquat, mjtNum* restrict xmat,
+                                             const mjtNum pos[3], const mjtNum quat[4],
+                                             int body, mjtByte sameframe) {
+  mjtSameFrame sf = sameframe;
+
+  // position
+  if (sf == mjSAMEFRAME_BODY) {
+    mji_copy3(xpos, d->xpos+3*body);
+  } else if (sf == mjSAMEFRAME_INERTIA) {
+    mji_copy3(xpos, d->xipos+3*body);
+  } else if (sf == mjSAMEFRAME_NONE || sf == mjSAMEFRAME_BODYROT ||
+             sf == mjSAMEFRAME_INERTIAROT) {
+    mji_mulMatVec3(xpos, d->xmat+9*body, pos);
+    mji_addTo3(xpos, d->xpos+3*body);
+  }
+
+  // orientation
+  if (sf == mjSAMEFRAME_BODYROT || sf == mjSAMEFRAME_BODY) {
+    mji_copy4(xquat, d->xquat+4*body);
+    mji_copy9(xmat, d->xmat+9*body);
+  } else if (sf == mjSAMEFRAME_NONE) {
+    mji_mulQuat(xquat, d->xquat+4*body, quat);
+    mji_quat2Mat(xmat, xquat);
+  } else if (sf == mjSAMEFRAME_INERTIAROT || sf == mjSAMEFRAME_INERTIA) {
+    mji_copy4(xquat, d->xiquat+4*body);
+    mji_copy9(xmat, d->ximat+9*body);
+  }
+}
+
+
 // forward kinematics part 2: body inertias, geoms and sites
 void mj_kinematics2(const mjModel* m, mjData* d) {
   int sleep_enabled = mjENABLED(mjENBL_SLEEP);
@@ -229,9 +261,9 @@ void mj_kinematics2(const mjModel* m, mjData* d) {
     // skip static body
     if (sleep_enabled && d->body_awake[i] == mjS_STATIC) continue;
 
-    mj_local2GlobalQuat(d, d->xipos+3*i, d->xiquat+4*i, d->ximat+9*i,
-                        m->body_ipos+3*i, m->body_iquat+4*i,
-                        i, m->body_sameframe[i]);
+    local2GlobalQuat(d, d->xipos+3*i, d->xiquat+4*i, d->ximat+9*i,
+                     m->body_ipos+3*i, m->body_iquat+4*i,
+                     i, m->body_sameframe[i]);
   }
 
   // compute/copy Cartesian positions and orientations of geoms
@@ -244,9 +276,9 @@ void mj_kinematics2(const mjModel* m, mjData* d) {
     int start = m->body_geomadr[i];
     int end = start + m->body_geomnum[i];
     for (int g=start; g < end; g++) {
-      mj_local2GlobalQuat(d, d->geom_xpos+3*g, d->geom_xquat+4*g, d->geom_xmat+9*g,
-                          m->geom_pos+3*g, m->geom_quat+4*g,
-                          m->geom_bodyid[g], m->geom_sameframe[g]);
+      local2GlobalQuat(d, d->geom_xpos+3*g, d->geom_xquat+4*g, d->geom_xmat+9*g,
+                       m->geom_pos+3*g, m->geom_quat+4*g,
+                       i, m->geom_sameframe[g]);
     }
   }
 
@@ -258,9 +290,9 @@ void mj_kinematics2(const mjModel* m, mjData* d) {
     // skip site in sleeping or static body
     if (sleep_enabled && d->body_awake[bodyid] != mjS_AWAKE) continue;
 
-    mj_local2GlobalQuat(d, d->site_xpos+3*i, d->site_xquat+4*i, d->site_xmat+9*i,
-                        m->site_pos+3*i, m->site_quat+4*i,
-                        bodyid, m->site_sameframe[i]);
+    local2GlobalQuat(d, d->site_xpos+3*i, d->site_xquat+4*i, d->site_xmat+9*i,
+                     m->site_pos+3*i, m->site_quat+4*i,
+                     bodyid, m->site_sameframe[i]);
   }
 }
 

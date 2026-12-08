@@ -1898,10 +1898,10 @@ void mj_objectAcceleration(const mjModel* m, const mjData* d,
 }
 
 
-// map from body local to global Cartesian position, quaternion and matrix
-void mj_local2GlobalQuat(mjData* d, mjtNum* restrict xpos, mjtNum* restrict xquat,
-                         mjtNum* restrict xmat, const mjtNum pos[3], const mjtNum quat[4],
-                         int body, mjtByte sameframe) {
+// map from body local to global Cartesian coordinates
+void mj_local2Global(mjData* d, mjtNum xpos[3], mjtNum xmat[9],
+                     const mjtNum pos[3], const mjtNum quat[4],
+                     int body, mjtByte sameframe) {
   mjtSameFrame sf = sameframe;
 
   // position
@@ -1923,34 +1923,23 @@ void mj_local2GlobalQuat(mjData* d, mjtNum* restrict xpos, mjtNum* restrict xqua
   }
 
   // orientation
-  if ((xquat || xmat) && quat) {
+  if (xmat && quat) {
     mjtNum tmp[4];
-    mjtNum* q = xquat ? xquat : tmp;
     switch (sf) {
     case mjSAMEFRAME_NONE:
-      mji_mulQuat(q, d->xquat+4*body, quat);
-      if (xmat) mji_quat2Mat(xmat, q);
+      mji_mulQuat(tmp, d->xquat+4*body, quat);
+      mji_quat2Mat(xmat, tmp);
       break;
     case mjSAMEFRAME_BODY:
     case mjSAMEFRAME_BODYROT:
-      if (xquat) mji_copy4(xquat, d->xquat+4*body);
-      if (xmat) mji_copy9(xmat, d->xmat+9*body);
+      mji_copy9(xmat, d->xmat+9*body);
       break;
     case mjSAMEFRAME_INERTIA:
     case mjSAMEFRAME_INERTIAROT:
-      if (xquat) mji_copy4(xquat, d->xiquat+4*body);
-      if (xmat) mji_copy9(xmat, d->ximat+9*body);
+      mji_copy9(xmat, d->ximat+9*body);
       break;
     }
   }
-}
-
-
-// map from body local to global Cartesian coordinates
-void mj_local2Global(mjData* d, mjtNum xpos[3], mjtNum xmat[9],
-                     const mjtNum pos[3], const mjtNum quat[4],
-                     int body, mjtByte sameframe) {
-  mj_local2GlobalQuat(d, xpos, NULL, xmat, pos, quat, body, sameframe);
 }
 
 
