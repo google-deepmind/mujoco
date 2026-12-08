@@ -384,3 +384,13 @@ Modeling notes
   stationary intermediate body struck by a fast neighbor acquires its post-impact velocity only after the solver runs.
   In multi-body impact chains (such as Newton's cradle), keep a small clearance between adjacent bodies or choose a
   timestep where a single step's travel does not jump across two gaps at once.
+
+Speculative limits
+------------------
+
+Standard limit rows are instantiated only when the joint is already within :at:`margin` of its limit, so a fast joint
+can cross a hard stop in a single step without the limit's :at:`solref` and :at:`solimp` acting on that step. The
+:ref:`speculative_limits<option-flag-speculative_limits>` flag applies the same prediction to scalar (slide and hinge)
+joints: if the pre-step velocity will carry the joint across the limit during the step, a limit row is created with the
+effective distance from :ref:`spDistance`, landing the joint on the limit at the end of the step. Tendon and
+ball-joint limits are not affected, and the flag is off by default.

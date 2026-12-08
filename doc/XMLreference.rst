@@ -850,6 +850,15 @@ from its default.
    tunneling through thin obstacles within a single timestep. See :ref:`speculative contacts<coSpeculative>` for more
    details.
 
+.. _option-flag-speculative_limits:
+
+:at:`speculative_limits`: :at-val:`[disable, enable], "disable"`
+   This flag enables speculative limits for scalar (slide and hinge) joints. A limit row is instantiated when the
+   joint is predicted to reach or cross its limit within the current timestep, using the pre-step velocity, so the
+   limit's :ref:`solref<option-solref>` and :ref:`solimp<option-solimp>` can act on the crossing step instead of one
+   step later. This prevents fast joints from overshooting hard stops in a single step. Tendon and ball-joint limits
+   are not affected.
+
 .. _option-flag-primalnoslip:
 
 :at:`primalnoslip`: :at-val:`[disable, enable], "disable"`

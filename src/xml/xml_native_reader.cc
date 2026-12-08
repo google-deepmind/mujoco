@@ -444,6 +444,7 @@ void mjXReader::Option(XMLElement* section, mjSpec* s, mjOption* opt) {
     READENBL("ipc",         mjENBL_IPC)
     READENBL("speculative",  mjENBL_SPECULATIVE)
     READENBL("primalnoslip", mjENBL_PRIMALNOSLIP)
+    READENBL("speculative_limits", mjENBL_SPECULATIVE_LIMITS)
     // clang-format on
 #undef READENBL
   }
