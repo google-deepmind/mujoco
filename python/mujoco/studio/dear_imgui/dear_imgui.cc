@@ -14,6 +14,7 @@
 
 #include <cfloat>
 #include <cstdint>
+#include <optional>
 #include <tuple>
 #define NAMESPACE ImGui
 #include "dear_imgui_macros.h"
@@ -916,9 +917,10 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF1(StyleColorsLight, (ImGuiStyle*, dst, = nullptr));
   DEF1(StyleColorsClassic, (ImGuiStyle*, dst, = nullptr));
 
-  DEF3_F(Begin, (ImString, name, ), (bool*, p_open, = nullptr), (ImGuiWindowFlags, flags, = 0), {
-    const auto result = ImGui::Begin(name, p_open, flags);
-    return std::make_tuple(result, *p_open);
+  DEF3_F(Begin, (ImString, name, ), (std::optional<bool>, p_open, = std::nullopt), (ImGuiWindowFlags, flags, = 0), {
+    bool open = p_open.value_or(true);
+    const auto result = ImGui::Begin(name, p_open.has_value() ? &open : nullptr, flags);
+    return std::make_tuple(result, open);
   });
   DEF0(End);
   DEF4(BeginChild, (ImString, str_id, ), (const ImVec2&, size, = ImVec2_Zero), (ImGuiChildFlags, child_flags, = 0), (ImGuiWindowFlags, window_flags, = 0));
@@ -1257,9 +1259,10 @@ PYBIND11_MODULE(dear_imgui, m) {
     return ImGui::SetItemTooltip("%s", txt);
   });
   DEF2(BeginPopup, (ImString, str_id, ), (ImGuiWindowFlags, flags, = 0));
-  DEF3_F(BeginPopupModal, (ImString, name, ), (bool*, p_open, = nullptr), (ImGuiWindowFlags, flags, = 0), {
-    const auto result = ImGui::BeginPopupModal(name, p_open, flags);
-    return std::make_tuple(result, *p_open);
+  DEF3_F(BeginPopupModal, (ImString, name, ), (std::optional<bool>, p_open, = std::nullopt), (ImGuiWindowFlags, flags, = 0), {
+    bool open = p_open.value_or(true);
+    const auto result = ImGui::BeginPopupModal(name, p_open.has_value() ? &open : nullptr, flags);
+    return std::make_tuple(result, open);
   });
   DEF0(EndPopup);
   DEF2(OpenPopup, (ImString, str_id, ), (ImGuiPopupFlags, popup_flags, = 0));
