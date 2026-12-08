@@ -35,6 +35,13 @@ Upcoming Version (not yet released)
      **Migration:** Update any direct reads or writes of ``mjModel.flex_bending`` (for ``dim == 2``,
      ``flex_interp == 0``) to use ``flex_edgenum[f] + 6 * flex_elemnum[f]`` entries per flex, and interpret 2D bending
      entries in ``mjData.plastic`` as radians.
+
+General
+^^^^^^^
+- Removed Intel (``x86_64``) and ``universal2`` support from pre-built macOS releases and nightly Python dev wheels.
+  Pre-built macOS binaries now target Apple Silicon (``arm64``) only, and the release disk image is renamed from
+  ``mujoco-<version>-macos-universal2.dmg`` to ``mujoco-<version>-macos-arm64.dmg``.
+
 Engine
 ^^^^^^
 - Improved ``discrete`` ``CG`` convergence on mixed flex/rigid scenes by preconditioning constrained rigid-body trees
