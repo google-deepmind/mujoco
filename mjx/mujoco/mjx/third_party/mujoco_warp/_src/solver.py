@@ -2105,61 +2105,75 @@ def _solve_skip_empty_efc(
     wp.atomic_sub(nsolving_out, 0, 1)  # kernel_analyzer: ignore[atomic]
 
 
-@wp.kernel(module="unique")
-def _solve_init_search_cg_tiled(
-  # Model:
-  nv: int,
-  opt_tolerance: wp.array[float],
-  opt_integrator: int,
-  # In:
-  ctx_inertia_scale_in: wp.array[float],
-  ctx_grad_in: wp.array2d[float],
-  ctx_grad_dot_in: wp.array[float],
-  ctx_Mgrad_in: wp.array2d[float],
-  # Out:
-  ctx_search_out: wp.array2d[float],
-  ctx_search_dot_out: wp.array[float],
-  ctx_prev_grad_out: wp.array2d[float],
-  ctx_prev_Mgrad_out: wp.array2d[float],
-  ctx_done_out: wp.array[bool],
-  nsolving_out: wp.array[int],
-):
-  worldid, tid = wp.tid()
+@cache_kernel
+def _solve_init_search_cg_tiled(proximal: bool = False):
+  PROXIMAL = proximal
 
-  if ctx_done_out[worldid]:
-    return
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    nv: int,
+    opt_tolerance: wp.array[float],
+    opt_integrator: int,
+    # In:
+    ctx_inertia_scale_in: wp.array[float],
+    ctx_grad_in: wp.array2d[float],
+    ctx_Mgrad_in: wp.array2d[float],
+    # Out:
+    ctx_search_out: wp.array2d[float],
+    ctx_search_dot_out: wp.array[float],
+    ctx_prev_grad_out: wp.array2d[float],
+    ctx_prev_Mgrad_out: wp.array2d[float],
+    ctx_done_out: wp.array[bool],
+    nsolving_out: wp.array[int],
+    prox_tol_out: wp.array[float],
+  ):
+    worldid, tid = wp.tid()
 
-  local_search_dot = float(0.0)
-  local_grad_mgrad = float(0.0)
-  BLOCK_DIM = wp.block_dim()
+    if ctx_done_out[worldid]:
+      return
 
-  for dofid in range(tid, nv, BLOCK_DIM):
-    grad = ctx_grad_in[worldid, dofid]
-    mgrad = ctx_Mgrad_in[worldid, dofid]
-    search = -1.0 * mgrad
-    ctx_search_out[worldid, dofid] = search
-    local_search_dot += search * search
-    local_grad_mgrad += grad * mgrad
+    # Accumulate search' * search, grad' * Mgrad, and grad' * grad in one reduction.
+    local_sums = wp.vec3(0.0, 0.0, 0.0)
+    BLOCK_DIM = wp.block_dim()
 
-    ctx_prev_grad_out[worldid, dofid] = grad
-    ctx_prev_Mgrad_out[worldid, dofid] = mgrad
+    for dofid in range(tid, nv, BLOCK_DIM):
+      grad = ctx_grad_in[worldid, dofid]
+      mgrad = ctx_Mgrad_in[worldid, dofid]
+      search = -1.0 * mgrad
+      ctx_search_out[worldid, dofid] = search
+      local_sums += wp.vec3(search * search, grad * mgrad, grad * grad)
 
-  search_dot_tile = wp.tile(local_search_dot, preserve_type=True)
-  search_dot_sum = wp.tile_reduce(wp.add, search_dot_tile)
-  grad_mgrad_tile = wp.tile(local_grad_mgrad, preserve_type=True)
-  grad_mgrad_sum = wp.tile_reduce(wp.add, grad_mgrad_tile)
+      ctx_prev_grad_out[worldid, dofid] = grad
+      ctx_prev_Mgrad_out[worldid, dofid] = mgrad
 
-  if tid == 0:
-    ctx_search_dot_out[worldid] = search_dot_sum[0]
-    if not ctx_done_out[worldid]:
-      tolerance = opt_tolerance[worldid % opt_tolerance.shape[0]]
+    sums = wp.tile_reduce(wp.add, wp.tile(local_sums, preserve_type=True))[0]
+
+    if tid == 0:
+      ctx_search_dot_out[worldid] = sums[0]
+      opt_tol = opt_tolerance[worldid % opt_tolerance.shape[0]]
       scale = ctx_inertia_scale_in[worldid]
-      flg_gap = wp.max(0.0, 0.5 * scale * grad_mgrad_sum[0]) < tolerance
-      if flg_gap and (
-        opt_integrator != int(types.IntegratorType.DISCRETE.value) or scale * wp.sqrt(ctx_grad_dot_in[worldid]) < tolerance
-      ):
-        ctx_done_out[worldid] = True
-        wp.atomic_sub(nsolving_out, 0, 1)  # kernel_analyzer: ignore[atomic]
+      gap = wp.max(0.0, 0.5 * scale * sums[1])
+      grad_norm = scale * wp.sqrt(sums[2])
+      is_discrete = opt_integrator == int(types.IntegratorType.DISCRETE.value)
+
+      if wp.static(PROXIMAL):
+        tol = prox_tol_out[worldid]
+        done = (gap < tol) and (not is_discrete or grad_norm < tol)
+        if done and tol > opt_tol:
+          tol = opt_tol
+          prox_tol_out[worldid] = tol
+          done = (gap < tol) and (not is_discrete or grad_norm < tol)
+        if done:
+          ctx_done_out[worldid] = True
+        else:
+          wp.atomic_add(nsolving_out, 0, 1)  # kernel_analyzer: ignore[atomic]
+      else:
+        if (gap < opt_tol) and (not is_discrete or grad_norm < opt_tol):
+          ctx_done_out[worldid] = True
+          wp.atomic_sub(nsolving_out, 0, 1)  # kernel_analyzer: ignore[atomic]
+
+  return kernel
 
 
 @cache_kernel
@@ -5916,10 +5930,12 @@ def _solver_iteration(
   ctx: SolverContext,
   nsolving: wp.array[int],
   compact: bool = False,
+  tolerance: wp.array[float] | None = None,
+  proximal: bool = False,
 ):
   # Small sparse pyramidal Newton models can evaluate constraint states,
   # generalized forces, and the gradient together in one block per world.
-  _linesearch(m, d, ctx)
+  _linesearch(m, d, ctx, tolerance=tolerance)
 
   incremental = _use_incremental(m)
   fuse_constraint_update = (
@@ -6009,13 +6025,14 @@ def _solver_iteration(
     _update_gradient(m, d, ctx, compact=compact, grad=not cg)
 
   # Hager-Zhang conjugate direction update
+  tol = m.opt.tolerance if tolerance is None else tolerance
   if m.opt.solver == types.SolverType.CG:
     wp.launch_tiled(
-      _solve_search_update_cg_tiled(int(m.opt.warn_overflow)),
+      _solve_search_update_cg_tiled(int(m.opt.warn_overflow), proximal),
       dim=d.nworld,
       inputs=[
         m.nv,
-        m.opt.tolerance,
+        tol,
         m.opt.iterations,
         ctx.inertia_scale,
         ctx.grad,
@@ -6042,10 +6059,10 @@ def _solver_iteration(
 
   else:
     wp.launch(
-      _solve_done(int(m.opt.warn_overflow)),
+      _solve_done(int(m.opt.warn_overflow), proximal),
       dim=d.nworld,
       inputs=[
-        m.opt.tolerance,
+        tol,
         m.opt.iterations,
         ctx.inertia_scale,
         ctx.grad_dot,
@@ -6345,129 +6362,77 @@ class _ProximalContext:
 
   shift: wp.array2d[float]
   new_shift: wp.array2d[float]
-  old_state: wp.array2d[int]
   tol: wp.array[float]
   maxiter: wp.array[int]
   outer: wp.array[int]
   outer_done: wp.array[bool]
   shift_pending: wp.array[bool]
   pass_start_niter: wp.array[int]
-  need_revert: wp.array[bool]
-  revert_mask: wp.array[bool]
+  skip_mask: wp.array[bool]
   need_commit: wp.array[bool]
   check_shift: wp.array[bool]
   need_shift: wp.array[bool]
-  shift_skip_mask: wp.array[bool]
-  polish_done: wp.array[bool]
-  hess_sync_skip: wp.array[bool]
-  max_dshift: wp.array[float]
-  imp: wp.array[float]
-  nsolving: wp.array[int]
   outer_nsolving: wp.array[int]
 
 
-def _create_proximal_context(m: types.Model, d: types.Data) -> _ProximalContext:
-  nworld = d.nworld
-  njmax = d.njmax
-  return _ProximalContext(
-    shift=wp.zeros((nworld, njmax), dtype=float),
-    new_shift=wp.empty((nworld, njmax), dtype=float),
-    old_state=wp.empty((nworld, njmax), dtype=int) if _use_incremental(m) else wp.empty((nworld, 0), dtype=int),
-    tol=wp.empty((nworld,), dtype=float),
-    maxiter=wp.empty((nworld,), dtype=int),
-    outer=wp.zeros((nworld,), dtype=int),
-    outer_done=wp.zeros((nworld,), dtype=bool),
-    shift_pending=wp.zeros((nworld,), dtype=bool),
-    pass_start_niter=wp.zeros((nworld,), dtype=int),
-    need_revert=wp.zeros((nworld,), dtype=bool),
-    revert_mask=wp.ones((nworld,), dtype=bool),
-    need_commit=wp.zeros((nworld,), dtype=bool),
-    check_shift=wp.zeros((nworld,), dtype=bool),
-    need_shift=wp.zeros((nworld,), dtype=bool),
-    shift_skip_mask=wp.ones((nworld,), dtype=bool),
-    polish_done=wp.zeros((nworld,), dtype=bool),
-    hess_sync_skip=wp.ones((nworld,), dtype=bool),
-    max_dshift=wp.zeros((nworld,), dtype=float),
-    imp=wp.zeros((nworld,), dtype=float),
-    nsolving=wp.zeros((1,), dtype=int),
-    outer_nsolving=wp.full(shape=(1,), value=nworld, dtype=int),
-  )
-
-
-@wp.kernel(grid_stride=True)
-def _prox_init_worlds(
-  # Model:
-  opt_noslip_iterations: int,
-  # Data in:
-  nf_in: wp.array[int],
-  # Out:
-  prox_maxiter_out: wp.array[int],
-):
-  worldid = wp.tid()
-  prox_maxiter_out[worldid] = opt_noslip_iterations if nf_in[worldid] > 0 else 0
-
-
-@wp.kernel(grid_stride=True)
-def _prox_detect_friction_rows(
-  # Model:
-  opt_noslip_iterations: int,
-  # Data in:
-  ne_in: wp.array[int],
-  nefc_in: wp.array[int],
-  efc_type_in: wp.array2d[int],
-  njmax_in: int,
-  # Out:
-  prox_maxiter_out: wp.array[int],
-):
-  worldid, efcid = wp.tid()
-  ne = ne_in[worldid]
-  nefc = wp.min(nefc_in[worldid], njmax_in)
-  if efcid < ne or efcid >= nefc:
-    return
-  tp = efc_type_in[worldid, efcid]
-  if tp == types.ConstraintType.CONTACT_ELLIPTIC.value or tp == types.ConstraintType.CONTACT_PYRAMIDAL.value:
-    prox_maxiter_out[worldid] = opt_noslip_iterations
-
-
 @cache_kernel
-def _prox_init_tol_and_done(is_newton: bool):
+def _prox_init_tiled(is_newton: bool):
   IS_NEWTON = is_newton
 
-  @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
+  @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
     opt_tolerance: wp.array[float],
     opt_iterations: int,
+    opt_noslip_iterations: int,
+    # Data in:
+    ne_in: wp.array[int],
+    nf_in: wp.array[int],
+    nefc_in: wp.array[int],
+    efc_type_in: wp.array2d[int],
+    njmax_in: int,
     # In:
     ctx_inertia_scale_in: wp.array[float],
     ctx_grad_dot_in: wp.array[float],
     ctx_newton_decrement_in: wp.array[float],
-    prox_maxiter_in: wp.array[int],
     # Out:
     ctx_done_out: wp.array[bool],
+    nsolving_out: wp.array[int],
+    prox_maxiter_out: wp.array[int],
     prox_tol_out: wp.array[float],
   ):
-    worldid = wp.tid()
-    opt_tol = opt_tolerance[worldid % opt_tolerance.shape[0]]
-    if prox_maxiter_in[worldid] > 0:
-      prox_tol_out[worldid] = wp.max(opt_tol, 1e-3)
-    else:
-      prox_tol_out[worldid] = opt_tol
+    worldid, tid = wp.tid()
+    BLOCK_DIM = wp.block_dim()
 
-    if ctx_done_out[worldid]:
-      return
+    # Detect whether this world has any frictionloss or contact rows.
+    has_friction = int(1) if nf_in[worldid] > 0 else int(0)
+    if has_friction == 0:
+      ne = ne_in[worldid]
+      nefc = wp.min(nefc_in[worldid], njmax_in)
+      for efcid in range(ne + tid, nefc, BLOCK_DIM):
+        tp = efc_type_in[worldid, efcid]
+        if tp == int(types.ConstraintType.CONTACT_ELLIPTIC.value) or tp == int(types.ConstraintType.CONTACT_PYRAMIDAL.value):
+          has_friction = int(1)
+          break
+      has_friction = wp.tile_reduce(wp.max, wp.tile(has_friction, preserve_type=True))[0]
 
-    if wp.static(IS_NEWTON):
-      if opt_iterations == 0:
-        ctx_done_out[worldid] = True
-      else:
-        scale = ctx_inertia_scale_in[worldid]
-        grad_norm = scale * wp.sqrt(ctx_grad_dot_in[worldid])
-        dec = 0.5 * scale * wp.max(0.0, ctx_newton_decrement_in[worldid])
-        ctx_done_out[worldid] = (grad_norm < opt_tol) and (dec < opt_tol)
-    else:
-      if opt_iterations == 0:
-        ctx_done_out[worldid] = True
+    if tid == 0:
+      maxiter = opt_noslip_iterations if has_friction > 0 else 0
+      prox_maxiter_out[worldid] = maxiter
+      opt_tol = opt_tolerance[worldid % opt_tolerance.shape[0]]
+      prox_tol_out[worldid] = wp.max(opt_tol, 1e-3) if maxiter > 0 else opt_tol
+
+      if not ctx_done_out[worldid]:
+        done = opt_iterations == 0
+        if wp.static(IS_NEWTON):
+          if not done:
+            scale = ctx_inertia_scale_in[worldid]
+            grad_norm = scale * wp.sqrt(ctx_grad_dot_in[worldid])
+            dec = 0.5 * scale * wp.max(0.0, ctx_newton_decrement_in[worldid])
+            done = (grad_norm < opt_tol) and (dec < opt_tol)
+        if done:
+          ctx_done_out[worldid] = True
+          wp.atomic_sub(nsolving_out, 0, 1)  # kernel_analyzer: ignore[atomic]
 
   return kernel
 
@@ -6485,46 +6450,47 @@ def _prox_post_pass_stage1(
   # Out:
   prox_outer_done_out: wp.array[bool],
   prox_shift_pending_out: wp.array[bool],
-  prox_need_revert_out: wp.array[bool],
-  prox_revert_mask_out: wp.array[bool],
+  prox_skip_mask_out: wp.array[bool],
   prox_need_commit_out: wp.array[bool],
   prox_check_shift_out: wp.array[bool],
   prox_outer_nsolving_out: wp.array[int],
 ):
   worldid = wp.tid()
-  prox_need_revert_out[worldid] = False
-  prox_revert_mask_out[worldid] = True
+  prox_skip_mask_out[worldid] = True
   prox_need_commit_out[worldid] = False
   prox_check_shift_out[worldid] = False
 
   if prox_outer_done_out[worldid]:
     return
 
-  if prox_shift_pending_out[worldid]:
+  niter = solver_niter_in[worldid]
+  commit = prox_shift_pending_out[worldid]
+  if commit:
     prox_shift_pending_out[worldid] = False
-    if solver_niter_in[worldid] == prox_pass_start_niter_in[worldid]:
-      prox_need_revert_out[worldid] = True
-      prox_revert_mask_out[worldid] = False
+    if niter == prox_pass_start_niter_in[worldid]:
+      # Zero inner iterations after a shift: revert shift and stop outer loop.
+      prox_skip_mask_out[worldid] = False
       prox_outer_done_out[worldid] = True
       wp.atomic_add(prox_outer_nsolving_out, 0, -1)  # kernel_analyzer: ignore[atomic]
       return
-    prox_need_commit_out[worldid] = True
 
-  if prox_outer_in[worldid] >= prox_maxiter_in[worldid] or solver_niter_in[worldid] >= opt_iterations:
+  if prox_outer_in[worldid] >= prox_maxiter_in[worldid] or niter >= opt_iterations:
     prox_outer_done_out[worldid] = True
     wp.atomic_add(prox_outer_nsolving_out, 0, -1)  # kernel_analyzer: ignore[atomic]
     return
 
+  prox_need_commit_out[worldid] = commit
   prox_check_shift_out[worldid] = True
 
 
 @wp.kernel(grid_stride=True)
 def _prox_revert_and_commit(
   # Data in:
+  ne_in: wp.array[int],
   nefc_in: wp.array[int],
   njmax_in: int,
   # In:
-  prox_need_revert_in: wp.array[bool],
+  prox_skip_mask_in: wp.array[bool],
   prox_need_commit_in: wp.array[bool],
   prox_new_shift_in: wp.array2d[float],
   # Out:
@@ -6532,360 +6498,221 @@ def _prox_revert_and_commit(
   prox_shift_out: wp.array2d[float],
 ):
   worldid, efcid = wp.tid()
-  need_revert = prox_need_revert_in[worldid]
+  need_revert = not prox_skip_mask_in[worldid]
   need_commit = prox_need_commit_in[worldid]
   if not need_revert and not need_commit:
     return
-  if efcid >= wp.min(nefc_in[worldid], njmax_in):
+  if efcid < ne_in[worldid] or efcid >= wp.min(nefc_in[worldid], njmax_in):
     return
   if need_revert:
-    ctx_Jaref_out[worldid, efcid] += prox_new_shift_in[worldid, efcid] - prox_shift_out[worldid, efcid]
-  if need_commit:
+    ds = prox_new_shift_in[worldid, efcid] - prox_shift_out[worldid, efcid]
+    if ds != 0.0:
+      ctx_Jaref_out[worldid, efcid] += ds
+  elif need_commit:
     prox_shift_out[worldid, efcid] = prox_new_shift_in[worldid, efcid]
 
 
-@wp.kernel(grid_stride=True)
-def _prox_set_reverted_grad_scale(
-  # In:
-  prox_need_revert_in: wp.array[bool],
-  # Out:
-  ctx_grad_dot_out: wp.array[float],
-  ctx_grad_scale_out: wp.array[float],
-  ctx_search_unchanged_out: wp.array[bool],
-):
-  worldid = wp.tid()
-  if prox_need_revert_in[worldid]:
-    ctx_grad_dot_out[worldid] = 0.0
-    ctx_grad_scale_out[worldid] = 1.0
-    ctx_search_unchanged_out[worldid] = False
-
-
-@wp.kernel(grid_stride=True)
-def _prox_zero_grad_dot(
-  # In:
-  skip_in: wp.array[bool],
-  # Out:
-  ctx_grad_dot_out: wp.array[float],
-  ctx_newton_decrement_out: wp.array[float],
-  ctx_grad_scale_out: wp.array[float],
-  ctx_search_unchanged_out: wp.array[bool],
-):
-  worldid = wp.tid()
-  if skip_in[worldid]:
-    return
-  ctx_grad_dot_out[worldid] = 0.0
-  ctx_newton_decrement_out[worldid] = 0.0
-  ctx_grad_scale_out[worldid] = 1.0
-  ctx_search_unchanged_out[worldid] = False
-
-
-@wp.kernel(module="unique", enable_backward=False)
-def _prox_compute_shift_tiled(
-  # Data in:
-  ne_in: wp.array[int],
-  nf_in: wp.array[int],
-  nefc_in: wp.array[int],
-  contact_dim_in: wp.array[int],
-  contact_efc_address_in: wp.array2d[int],
-  efc_type_in: wp.array2d[int],
-  efc_id_in: wp.array2d[int],
-  efc_D_in: wp.array2d[float],
-  efc_force_in: wp.array2d[float],
-  efc_state_in: wp.array2d[int],
-  naconmax_in: int,
-  njmax_in: int,
-  nacon_in: wp.array[int],
-  # In:
-  ctx_inertia_scale_in: wp.array[float],
-  prox_check_shift_in: wp.array[bool],
-  prox_shift_in: wp.array2d[float],
-  # Out:
-  prox_new_shift_out: wp.array2d[float],
-  prox_imp_out: wp.array[float],
-  prox_max_dshift_out: wp.array[float],
-):
-  worldid, tid = wp.tid()
-  if not prox_check_shift_in[worldid]:
-    return
-
-  ne = ne_in[worldid]
-  nf = nf_in[worldid]
-  nefc = wp.min(nefc_in[worldid], njmax_in)
-  nacon = wp.min(nacon_in[0], naconmax_in)
-  quad_val = types.ConstraintState.QUADRATIC.value
-  cone_val = types.ConstraintState.CONE.value
-  BLOCK_DIM = wp.block_dim()
-
-  local_imp = float(0.0)
-  local_md = float(0.0)
-
-  for efcid in range(tid, nefc, BLOCK_DIM):
-    new_s = float(0.0)
-    D = float(0.0)
-    active = False
-
-    if efcid >= ne and efcid < ne + nf:
-      D = efc_D_in[worldid, efcid]
-      if D > 0.0:
-        new_s = math.safe_div(efc_force_in[worldid, efcid], D)
-      active = efc_state_in[worldid, efcid] == quad_val
-    elif efcid >= ne + nf:
-      tp = efc_type_in[worldid, efcid]
-      if tp == types.ConstraintType.CONTACT_ELLIPTIC.value:
-        conid = efc_id_in[worldid, efcid]
-        if conid >= 0 and conid < nacon:
-          efcid0 = contact_efc_address_in[conid, 0]
-          if efcid != efcid0:
-            D = efc_D_in[worldid, efcid]
-            if D > 0.0:
-              new_s = math.safe_div(efc_force_in[worldid, efcid], D)
-            if efcid0 >= 0 and efcid0 < nefc:
-              st0 = efc_state_in[worldid, efcid0]
-              active = (st0 == quad_val) or (st0 == cone_val)
-      elif tp == types.ConstraintType.CONTACT_PYRAMIDAL.value:
-        conid = efc_id_in[worldid, efcid]
-        if conid >= 0 and conid < nacon:
-          efcid0 = contact_efc_address_in[conid, 0]
-          if efcid0 >= 0:
-            local = efcid - efcid0
-            pair_idx = local // 2
-            cdim = contact_dim_in[conid]
-            if local >= 0 and pair_idx < cdim - 1:
-              r_pos = contact_efc_address_in[conid, 2 * pair_idx]
-              r_neg = contact_efc_address_in[conid, 2 * pair_idx + 1]
-              if r_pos >= 0 and r_pos < nefc and r_neg >= 0 and r_neg < nefc:
-                D = efc_D_in[worldid, r_pos]
-                if D > 0.0:
-                  diff = 0.5 * math.safe_div(efc_force_in[worldid, r_pos] - efc_force_in[worldid, r_neg], D)
-                  new_s = diff if (local % 2 == 0) else -diff
-                active = (efc_state_in[worldid, r_pos] == quad_val) or (efc_state_in[worldid, r_neg] == quad_val)
-
-    prox_new_shift_out[worldid, efcid] = new_s
-    if active:
-      ds = new_s - prox_shift_in[worldid, efcid]
-      if ds != 0.0:
-        local_md = wp.max(local_md, wp.abs(ds))
-        local_imp += D * ds * ds
-
-  imp_sum = wp.tile_reduce(wp.add, wp.tile(local_imp, preserve_type=True))
-  md_max = wp.tile_reduce(wp.max, wp.tile(local_md, preserve_type=True))
-
-  if tid == 0:
-    prox_imp_out[worldid] = 0.5 * ctx_inertia_scale_in[worldid] * imp_sum[0]
-    prox_max_dshift_out[worldid] = md_max[0]
-
-
-@wp.kernel(module="unique", enable_backward=False)
-def _prox_cg_polish_check_tiled(
-  # Model:
-  nv: int,
-  opt_tolerance: wp.array[float],
-  opt_integrator: int,
-  # In:
-  ctx_inertia_scale_in: wp.array[float],
-  ctx_grad_in: wp.array2d[float],
-  ctx_grad_dot_in: wp.array[float],
-  ctx_Mgrad_in: wp.array2d[float],
-  prox_check_shift_in: wp.array[bool],
-  # Out:
-  prox_polish_done_out: wp.array[bool],
-):
-  worldid, tid = wp.tid()
-  if not prox_check_shift_in[worldid]:
-    return
-
-  local_gm = float(0.0)
-  BLOCK_DIM = wp.block_dim()
-  for dofid in range(tid, nv, BLOCK_DIM):
-    local_gm += ctx_grad_in[worldid, dofid] * ctx_Mgrad_in[worldid, dofid]
-  gm_sum = wp.tile_reduce(wp.add, wp.tile(local_gm, preserve_type=True))
-
-  if tid == 0:
-    opt_tol = opt_tolerance[worldid % opt_tolerance.shape[0]]
-    scale = ctx_inertia_scale_in[worldid]
-    flg_gap = wp.max(0.0, 0.5 * scale * gm_sum[0]) < opt_tol
-    flg_grad = scale * wp.sqrt(ctx_grad_dot_in[worldid]) < opt_tol
-    prox_polish_done_out[worldid] = flg_gap and (
-      opt_integrator != int(types.IntegratorType.DISCRETE.value) or flg_grad
-    )
-
-
 @cache_kernel
-def _prox_post_pass_decide(is_newton: bool, incremental: bool = False):
+def _prox_step_shift_tiled(is_newton: bool, incremental: bool = False):
   IS_NEWTON = is_newton
   INCREMENTAL = incremental
 
-  @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
+  @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
+    nv: int,
     opt_tolerance: wp.array[float],
     opt_noslip_tolerance: wp.array[float],
+    opt_integrator: int,
     # Data in:
     solver_niter_in: wp.array[int],
+    ne_in: wp.array[int],
+    nf_in: wp.array[int],
+    nefc_in: wp.array[int],
+    contact_dim_in: wp.array[int],
+    contact_efc_address_in: wp.array2d[int],
+    efc_type_in: wp.array2d[int],
+    efc_id_in: wp.array2d[int],
+    efc_D_in: wp.array2d[float],
+    efc_force_in: wp.array2d[float],
+    efc_state_in: wp.array2d[int],
+    naconmax_in: int,
+    njmax_in: int,
+    nacon_in: wp.array[int],
     # In:
     ctx_inertia_scale_in: wp.array[float],
+    ctx_grad_in: wp.array2d[float],
     ctx_grad_dot_in: wp.array[float],
+    ctx_Mgrad_in: wp.array2d[float],
     ctx_newton_decrement_in: wp.array[float],
     prox_maxiter_in: wp.array[int],
     prox_check_shift_in: wp.array[bool],
-    prox_polish_done_in: wp.array[bool],
-    prox_imp_in: wp.array[float],
-    prox_max_dshift_in: wp.array[float],
+    prox_shift_in: wp.array2d[float],
     # Out:
+    ctx_Jaref_out: wp.array2d[float],
     ctx_done_out: wp.array[bool],
-    ctx_grad_scale_out: wp.array[float],
-    ctx_search_unchanged_out: wp.array[bool],
+    prox_new_shift_out: wp.array2d[float],
     prox_tol_out: wp.array[float],
     prox_outer_out: wp.array[int],
     prox_outer_done_out: wp.array[bool],
     prox_shift_pending_out: wp.array[bool],
     prox_pass_start_niter_out: wp.array[int],
     prox_need_shift_out: wp.array[bool],
-    prox_shift_skip_mask_out: wp.array[bool],
-    prox_hess_sync_skip_out: wp.array[bool],
+    prox_skip_mask_out: wp.array[bool],
     prox_outer_nsolving_out: wp.array[int],
   ):
-    worldid = wp.tid()
-    prox_need_shift_out[worldid] = False
-    prox_shift_skip_mask_out[worldid] = True
-    prox_hess_sync_skip_out[worldid] = True
-
+    worldid, tid = wp.tid()
     if not prox_check_shift_in[worldid]:
+      if tid == 0:
+        prox_need_shift_out[worldid] = False
+        prox_skip_mask_out[worldid] = True
       return
+
+    ne = ne_in[worldid]
+    nf = nf_in[worldid]
+    nefc = wp.min(nefc_in[worldid], njmax_in)
+    nacon = wp.min(nacon_in[0], naconmax_in)
+    quad_val = int(types.ConstraintState.QUADRATIC.value)
+    cone_val = int(types.ConstraintState.CONE.value)
+    BLOCK_DIM = wp.block_dim()
+
+    # Load tol before tile_reduce barrier so tid == 0 can safely update prox_tol_out afterwards.
+    tol = prox_tol_out[worldid]
+    # Accumulate (D * ds^2, nonzero shift count) in one reduction to avoid a second barrier.
+    local_stats = wp.vec2(0.0, 0.0)
+    single_pass = nefc - ne <= BLOCK_DIM
+    cached_new_s = float(0.0)
+
+    for efcid in range(ne + tid, nefc, BLOCK_DIM):
+      new_s = float(0.0)
+      D = float(0.0)
+      active = bool(False)
+
+      if efcid < ne + nf:
+        D = efc_D_in[worldid, efcid]
+        if D > 0.0:
+          new_s = math.safe_div(efc_force_in[worldid, efcid], D)
+        active = efc_state_in[worldid, efcid] == quad_val
+      else:
+        tp = efc_type_in[worldid, efcid]
+        if tp == int(types.ConstraintType.CONTACT_ELLIPTIC.value):
+          conid = efc_id_in[worldid, efcid]
+          if conid >= 0 and conid < nacon:
+            efcid0 = contact_efc_address_in[conid, 0]
+            if efcid != efcid0:
+              D = efc_D_in[worldid, efcid]
+              if D > 0.0:
+                new_s = math.safe_div(efc_force_in[worldid, efcid], D)
+              if efcid0 >= 0 and efcid0 < nefc:
+                st0 = efc_state_in[worldid, efcid0]
+                active = (st0 == quad_val) or (st0 == cone_val)
+        elif tp == int(types.ConstraintType.CONTACT_PYRAMIDAL.value):
+          conid = efc_id_in[worldid, efcid]
+          if conid >= 0 and conid < nacon:
+            efcid0 = contact_efc_address_in[conid, 0]
+            if efcid0 >= 0:
+              local = efcid - efcid0
+              pair_idx = local // 2
+              cdim = contact_dim_in[conid]
+              if local >= 0 and pair_idx < cdim - 1:
+                r_pos = contact_efc_address_in[conid, 2 * pair_idx]
+                r_neg = contact_efc_address_in[conid, 2 * pair_idx + 1]
+                if r_pos >= 0 and r_pos < nefc and r_neg >= 0 and r_neg < nefc:
+                  D = efc_D_in[worldid, r_pos]
+                  if D > 0.0:
+                    diff = 0.5 * math.safe_div(efc_force_in[worldid, r_pos] - efc_force_in[worldid, r_neg], D)
+                    new_s = diff if (local % 2 == 0) else -diff
+                  active = (efc_state_in[worldid, r_pos] == quad_val) or (efc_state_in[worldid, r_neg] == quad_val)
+
+      if single_pass:
+        cached_new_s = new_s
+      else:
+        prox_new_shift_out[worldid, efcid] = new_s
+      if active:
+        ds = new_s - prox_shift_in[worldid, efcid]
+        if ds != 0.0:
+          local_stats += wp.vec2(D * ds * ds, 1.0)
+
+    stats = wp.tile_reduce(wp.add, wp.tile(local_stats, preserve_type=True))[0]
 
     opt_tol = opt_tolerance[worldid % opt_tolerance.shape[0]]
     noslip_tol = opt_noslip_tolerance[worldid % opt_noslip_tolerance.shape[0]]
-    imp = prox_imp_in[worldid]
-    outer_converged = (prox_max_dshift_in[worldid] == 0.0) or (noslip_tol >= 0.0 and imp < noslip_tol)
+    scale = ctx_inertia_scale_in[worldid]
+    imp = 0.5 * scale * stats[0]
+    outer_converged = (stats[1] == 0.0) or (noslip_tol >= 0.0 and imp < noslip_tol)
 
     if outer_converged:
-      if prox_tol_out[worldid] > opt_tol:
-        prox_tol_out[worldid] = opt_tol
-        if wp.static(IS_NEWTON):
-          scale = ctx_inertia_scale_in[worldid]
-          flg_grad = scale * wp.sqrt(ctx_grad_dot_in[worldid]) < opt_tol
-          flg_dec = 0.5 * scale * wp.max(0.0, ctx_newton_decrement_in[worldid]) < opt_tol
-          polish_done = flg_grad and flg_dec
-        else:
-          polish_done = prox_polish_done_in[worldid]
+      if wp.static(IS_NEWTON):
+        if tid == 0:
+          if tol > opt_tol:
+            prox_tol_out[worldid] = opt_tol
+            flg_grad = scale * wp.sqrt(ctx_grad_dot_in[worldid]) < opt_tol
+            flg_dec = 0.5 * scale * wp.max(0.0, ctx_newton_decrement_in[worldid]) < opt_tol
+            if not (flg_grad and flg_dec):
+              ctx_done_out[worldid] = False
+              prox_need_shift_out[worldid] = False
+              prox_skip_mask_out[worldid] = wp.static(not INCREMENTAL)
+              return
+          prox_outer_done_out[worldid] = True
+          ctx_done_out[worldid] = True
+          prox_need_shift_out[worldid] = False
+          prox_skip_mask_out[worldid] = True
+          wp.atomic_add(prox_outer_nsolving_out, 0, -1)  # kernel_analyzer: ignore[atomic]
+        return
+      else:
+        polish_done = bool(True)
+        if tol > opt_tol:
+          # Compute grad' * Mgrad and grad' * grad lazily only when polishing CG.
+          local_cg = wp.vec2(0.0, 0.0)
+          for dofid in range(tid, nv, BLOCK_DIM):
+            g = ctx_grad_in[worldid, dofid]
+            local_cg += wp.vec2(g * ctx_Mgrad_in[worldid, dofid], g * g)
+          cg_sums = wp.tile_reduce(wp.add, wp.tile(local_cg, preserve_type=True))[0]
+          flg_gap = wp.max(0.0, 0.5 * scale * cg_sums[0]) < opt_tol
+          flg_grad = scale * wp.sqrt(cg_sums[1]) < opt_tol
+          polish_done = flg_gap and (opt_integrator != int(types.IntegratorType.DISCRETE.value) or flg_grad)
+        if tid == 0:
+          if tol > opt_tol:
+            prox_tol_out[worldid] = opt_tol
+          prox_need_shift_out[worldid] = False
+          prox_skip_mask_out[worldid] = True
+          if not polish_done:
+            ctx_done_out[worldid] = False
+          else:
+            prox_outer_done_out[worldid] = True
+            ctx_done_out[worldid] = True
+            wp.atomic_add(prox_outer_nsolving_out, 0, -1)  # kernel_analyzer: ignore[atomic]
+        return
 
-        if not polish_done:
-          ctx_done_out[worldid] = False
-          if wp.static(IS_NEWTON and INCREMENTAL):
-            prox_shift_skip_mask_out[worldid] = False
-            ctx_grad_scale_out[worldid] = 1.0
-            ctx_search_unchanged_out[worldid] = False
-          return
-
-      prox_outer_done_out[worldid] = True
-      ctx_done_out[worldid] = True
-      wp.atomic_add(prox_outer_nsolving_out, 0, -1)  # kernel_analyzer: ignore[atomic]
-      return
-
-    prox_need_shift_out[worldid] = True
-    prox_shift_skip_mask_out[worldid] = False
-    outer_next = prox_outer_out[worldid] + 1
-    prox_outer_out[worldid] = outer_next
-    prox_shift_pending_out[worldid] = True
-    prox_pass_start_niter_out[worldid] = solver_niter_in[worldid]
-    ctx_grad_scale_out[worldid] = 1.0
-    ctx_search_unchanged_out[worldid] = False
-    prox_hess_sync_skip_out[worldid] = False
-    if wp.static(not IS_NEWTON):
-      ctx_done_out[worldid] = False
-
-    if outer_next >= prox_maxiter_in[worldid] or (noslip_tol > 0.0 and imp < 10.0 * noslip_tol):
-      prox_tol_out[worldid] = opt_tol
+    # Apply proximal shift to Jaref in-place across all non-equality rows of this world.
+    if single_pass:
+      efcid = ne + tid
+      if efcid < nefc:
+        prox_new_shift_out[worldid, efcid] = cached_new_s
+        ds = cached_new_s - prox_shift_in[worldid, efcid]
+        if ds != 0.0:
+          ctx_Jaref_out[worldid, efcid] -= ds
     else:
-      prox_tol_out[worldid] = wp.max(opt_tol, wp.min(0.1 * imp, 1e-3))
+      for efcid in range(ne + tid, nefc, BLOCK_DIM):
+        ds = prox_new_shift_out[worldid, efcid] - prox_shift_in[worldid, efcid]
+        if ds != 0.0:
+          ctx_Jaref_out[worldid, efcid] -= ds
 
-  return kernel
-
-
-@cache_kernel
-def _prox_save_old_state_and_shift(incremental: bool):
-  INCREMENTAL = incremental
-
-  @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
-  def kernel(
-    # Data in:
-    nefc_in: wp.array[int],
-    efc_state_in: wp.array2d[int],
-    njmax_in: int,
-    # In:
-    prox_need_shift_in: wp.array[bool],
-    prox_shift_in: wp.array2d[float],
-    prox_new_shift_in: wp.array2d[float],
-    # Out:
-    ctx_Jaref_out: wp.array2d[float],
-    prox_old_state_out: wp.array2d[int],
-  ):
-    worldid, efcid = wp.tid()
-    if not prox_need_shift_in[worldid]:
-      return
-    if efcid >= wp.min(nefc_in[worldid], njmax_in):
-      return
-    if wp.static(INCREMENTAL):
-      prox_old_state_out[worldid, efcid] = efc_state_in[worldid, efcid]
-    ds = prox_new_shift_in[worldid, efcid] - prox_shift_in[worldid, efcid]
-    if ds != 0.0:
-      ctx_Jaref_out[worldid, efcid] -= ds
-
-  return kernel
-
-
-@wp.kernel(module="unique", enable_backward=False)
-def _prox_diff_states_tiled(
-  # Data in:
-  nefc_in: wp.array[int],
-  efc_state_in: wp.array2d[int],
-  njmax_in: int,
-  # In:
-  prox_old_state_in: wp.array2d[int],
-  prox_hess_sync_skip_in: wp.array[bool],
-  # Out:
-  quad_changed_ids_out: wp.array2d[int],
-  quad_changed_count_out: wp.array[int],
-  state_changed_count_out: wp.array[int],
-):
-  worldid, tid = wp.tid()
-  if prox_hess_sync_skip_in[worldid]:
     if tid == 0:
-      quad_changed_count_out[worldid] = 0
-      state_changed_count_out[worldid] = 0
-    return
+      prox_need_shift_out[worldid] = True
+      prox_skip_mask_out[worldid] = False
+      outer_next = prox_outer_out[worldid] + 1
+      prox_outer_out[worldid] = outer_next
+      prox_shift_pending_out[worldid] = True
+      prox_pass_start_niter_out[worldid] = solver_niter_in[worldid]
+      if wp.static(not IS_NEWTON):
+        ctx_done_out[worldid] = False
+      if outer_next >= prox_maxiter_in[worldid] or (noslip_tol > 0.0 and imp < 10.0 * noslip_tol):
+        prox_tol_out[worldid] = opt_tol
+      else:
+        prox_tol_out[worldid] = wp.max(opt_tol, wp.min(0.1 * imp, 1e-3))
 
-  nefc = wp.min(nefc_in[worldid], njmax_in)
-  quad_val = types.ConstraintState.QUADRATIC.value
-  BLOCK_DIM = wp.block_dim()
-
-  local_quad = int(0)
-  local_state = int(0)
-  for efcid in range(tid, nefc, BLOCK_DIM):
-    old_s = prox_old_state_in[worldid, efcid]
-    new_s = efc_state_in[worldid, efcid]
-    if (old_s == quad_val) != (new_s == quad_val):
-      local_quad += 1
-    if old_s != new_s:
-      local_state += 1
-
-  quad_offsets = wp.tile_scan_exclusive(wp.tile(local_quad, preserve_type=True))
-  state_sum = wp.tile_reduce(wp.add, wp.tile(local_state, preserve_type=True))
-  quad_offset = wp.tile_extract(quad_offsets, tid)
-
-  if tid == BLOCK_DIM - 1:
-    quad_changed_count_out[worldid] = quad_offset + local_quad
-  if tid == 0:
-    state_changed_count_out[worldid] = state_sum[0]
-
-  if local_quad > 0:
-    pos = quad_offset
-    for efcid in range(tid, nefc, BLOCK_DIM):
-      old_s = prox_old_state_in[worldid, efcid]
-      new_s = efc_state_in[worldid, efcid]
-      if (old_s == quad_val) != (new_s == quad_val):
-        quad_changed_ids_out[worldid, pos] = efcid
-        pos += 1
+  return kernel
 
 
 @wp.kernel(grid_stride=True)
@@ -6896,177 +6723,29 @@ def _prox_newton_post_shift_done(
   ctx_inertia_scale_in: wp.array[float],
   ctx_grad_dot_in: wp.array[float],
   ctx_newton_decrement_in: wp.array[float],
-  prox_hess_sync_skip_in: wp.array[bool],
+  prox_need_shift_in: wp.array[bool],
   # Out:
   ctx_done_out: wp.array[bool],
+  nsolving_out: wp.array[int],
   prox_tol_out: wp.array[float],
 ):
   worldid = wp.tid()
-  if prox_hess_sync_skip_in[worldid]:
-    return
-  tol = prox_tol_out[worldid]
-  opt_tol = opt_tolerance[worldid % opt_tolerance.shape[0]]
-  scale = ctx_inertia_scale_in[worldid]
-  grad_norm = scale * wp.sqrt(ctx_grad_dot_in[worldid])
-  dec = 0.5 * scale * wp.max(0.0, ctx_newton_decrement_in[worldid])
-  done = (grad_norm < tol) and (dec < tol)
-  if done and tol > opt_tol:
-    tol = opt_tol
-    prox_tol_out[worldid] = tol
-    done = (grad_norm < tol) and (dec < tol)
-  ctx_done_out[worldid] = done
-
-
-@wp.kernel(module="unique", enable_backward=False)
-def _prox_init_search_cg_tiled(
-  # Model:
-  nv: int,
-  opt_tolerance: wp.array[float],
-  opt_integrator: int,
-  # In:
-  ctx_inertia_scale_in: wp.array[float],
-  ctx_grad_in: wp.array2d[float],
-  ctx_grad_dot_in: wp.array[float],
-  ctx_Mgrad_in: wp.array2d[float],
-  # Out:
-  ctx_search_out: wp.array2d[float],
-  ctx_search_dot_out: wp.array[float],
-  ctx_prev_grad_out: wp.array2d[float],
-  ctx_prev_Mgrad_out: wp.array2d[float],
-  ctx_done_out: wp.array[bool],
-  prox_tol_out: wp.array[float],
-):
-  worldid, tid = wp.tid()
-
-  if ctx_done_out[worldid]:
-    return
-
-  local_search_dot = float(0.0)
-  local_grad_mgrad = float(0.0)
-  BLOCK_DIM = wp.block_dim()
-
-  for dofid in range(tid, nv, BLOCK_DIM):
-    grad = ctx_grad_in[worldid, dofid]
-    mgrad = ctx_Mgrad_in[worldid, dofid]
-    search = -1.0 * mgrad
-    ctx_search_out[worldid, dofid] = search
-    local_search_dot += search * search
-    local_grad_mgrad += grad * mgrad
-
-    ctx_prev_grad_out[worldid, dofid] = grad
-    ctx_prev_Mgrad_out[worldid, dofid] = mgrad
-
-  search_dot_tile = wp.tile(local_search_dot, preserve_type=True)
-  search_dot_sum = wp.tile_reduce(wp.add, search_dot_tile)
-  grad_mgrad_tile = wp.tile(local_grad_mgrad, preserve_type=True)
-  grad_mgrad_sum = wp.tile_reduce(wp.add, grad_mgrad_tile)
-
-  if tid == 0:
-    ctx_search_dot_out[worldid] = search_dot_sum[0]
+  if prox_need_shift_in[worldid]:
     tol = prox_tol_out[worldid]
     opt_tol = opt_tolerance[worldid % opt_tolerance.shape[0]]
     scale = ctx_inertia_scale_in[worldid]
     grad_norm = scale * wp.sqrt(ctx_grad_dot_in[worldid])
-    flg_gap = wp.max(0.0, 0.5 * scale * grad_mgrad_sum[0]) < tol
-    flg_grad = grad_norm < tol
-    done = flg_gap and (opt_integrator != int(types.IntegratorType.DISCRETE.value) or flg_grad)
+    dec = 0.5 * scale * wp.max(0.0, ctx_newton_decrement_in[worldid])
+    done = (grad_norm < tol) and (dec < tol)
     if done and tol > opt_tol:
       tol = opt_tol
       prox_tol_out[worldid] = tol
-      flg_gap = wp.max(0.0, 0.5 * scale * grad_mgrad_sum[0]) < tol
-      flg_grad = grad_norm < tol
-      done = flg_gap and (opt_integrator != int(types.IntegratorType.DISCRETE.value) or flg_grad)
+      done = (grad_norm < tol) and (dec < tol)
     ctx_done_out[worldid] = done
-
-
-@wp.kernel(grid_stride=True)
-def _prox_count_nsolving(
-  # In:
-  ctx_done_in: wp.array[bool],
-  # Out:
-  nsolving_out: wp.array[int],
-):
-  worldid = wp.tid()
-  if not ctx_done_in[worldid]:
+  else:
+    done = ctx_done_out[worldid]
+  if not done:
     wp.atomic_add(nsolving_out, 0, 1)  # kernel_analyzer: ignore[atomic]
-
-
-def _prox_solver_iteration(
-  m: types.Model,
-  d: types.Data,
-  ctx: SolverContext,
-  pctx: _ProximalContext,
-  compact: bool = False,
-):
-  _linesearch(m, d, ctx, tolerance=pctx.tol)
-
-  incremental = _use_incremental(m)
-
-  if incremental:
-    wp.launch(
-      _zero_change_counters,
-      dim=d.nworld,
-      outputs=[ctx.quad_changed_count, ctx.state_changed_count],
-    )
-
-  _update_constraint(m, d, ctx, track_changes=incremental, stable_fast=incremental)
-
-  if incremental:
-    _update_gradient_incremental(m, d, ctx, stable_fast=incremental, compact=compact)
-  else:
-    _update_gradient(m, d, ctx, compact=compact)
-
-  if m.opt.solver == types.SolverType.CG:
-    wp.launch_tiled(
-      _solve_search_update_cg_tiled(int(m.opt.warn_overflow), True),
-      dim=d.nworld,
-      inputs=[
-        m.nv,
-        pctx.tol,
-        m.opt.iterations,
-        ctx.inertia_scale,
-        ctx.grad,
-        ctx.Mgrad,
-        ctx.prev_grad,
-        ctx.prev_Mgrad,
-        ctx.search,
-        ctx.improvement,
-        ctx.alpha,
-        ctx.done,
-      ],
-      outputs=[
-        d.solver_niter,
-        d.overflow,
-        ctx.search,
-        ctx.search_dot,
-        ctx.prev_grad,
-        ctx.prev_Mgrad,
-        pctx.nsolving,
-        ctx.done,
-      ],
-      block_dim=m.block_dim.solve_search_update_cg,
-    )
-  else:
-    wp.launch(
-      _solve_done(int(m.opt.warn_overflow), True),
-      dim=d.nworld,
-      inputs=[
-        pctx.tol,
-        m.opt.iterations,
-        ctx.inertia_scale,
-        ctx.grad_dot,
-        ctx.newton_decrement,
-        ctx.improvement,
-        ctx.alpha,
-        ctx.done,
-      ],
-      outputs=[
-        d.solver_niter,
-        d.overflow,
-        pctx.nsolving,
-        ctx.done,
-      ],
-    )
 
 
 def _prox_outer_pass(
@@ -7074,26 +6753,28 @@ def _prox_outer_pass(
   d: types.Data,
   ctx: SolverContext,
   pctx: _ProximalContext,
+  nsolving: wp.array[int],
   compact: bool = False,
 ):
   is_newton = m.opt.solver == types.SolverType.NEWTON
-  is_discrete = m.opt.integrator == types.IntegratorType.DISCRETE
   det_atomics = bool(m.opt.deterministic & types.DeterminismType.ATOMICS)
   incremental = _use_incremental(m)
 
   if m.opt.iterations != 0 and m.opt.graph_conditional:
     wp.capture_while(
-      pctx.nsolving,
-      while_body=_prox_solver_iteration,
+      nsolving,
+      while_body=_solver_iteration,
       m=m,
       d=d,
       ctx=ctx,
-      pctx=pctx,
+      nsolving=nsolving,
       compact=compact,
+      tolerance=pctx.tol,
+      proximal=True,
     )
   else:
     for _ in range(m.opt.iterations):
-      _prox_solver_iteration(m, d, ctx, pctx, compact=compact)
+      _solver_iteration(m, d, ctx, nsolving, compact=compact, tolerance=pctx.tol, proximal=True)
 
   wp.launch(
     _prox_post_pass_stage1,
@@ -7102,8 +6783,7 @@ def _prox_outer_pass(
     outputs=[
       pctx.outer_done,
       pctx.shift_pending,
-      pctx.need_revert,
-      pctx.revert_mask,
+      pctx.skip_mask,
       pctx.need_commit,
       pctx.check_shift,
       pctx.outer_nsolving,
@@ -7113,31 +6793,37 @@ def _prox_outer_pass(
   wp.launch(
     _prox_revert_and_commit,
     dim=(d.nworld, d.njmax),
-    inputs=[d.nefc, d.njmax, pctx.need_revert, pctx.need_commit, pctx.new_shift],
+    inputs=[d.ne, d.nefc, d.njmax, pctx.skip_mask, pctx.need_commit, pctx.new_shift],
     outputs=[ctx.Jaref, pctx.shift],
   )
 
   # Restore consistent constraint forces and gradient for reverted worlds.
-  reverted_ctx = dataclasses.replace(ctx, done=pctx.revert_mask)
+  reverted_ctx = dataclasses.replace(ctx, done=pctx.skip_mask)
   _update_constraint(m, d, reverted_ctx, track_changes=False, stable_fast=False)
   if incremental:
+    # All worlds exited the inner loop (ctx.done == True), so overwriting search_unchanged is safe.
     wp.launch(
-      _prox_set_reverted_grad_scale,
+      _update_gradient_zero_grad_dot(False),
       dim=d.nworld,
-      inputs=[pctx.need_revert],
-      outputs=[ctx.grad_dot, ctx.grad_scale, ctx.search_unchanged],
+      inputs=[d.nefc, ctx.alpha, pctx.skip_mask],
+      outputs=[ctx.grad_dot, ctx.newton_decrement, ctx.grad_scale, ctx.search_unchanged],
     )
     wp.launch(
       _update_gradient_grad(False, det_atomics),
       dim=(d.nworld, m.nv),
-      inputs=[d.qfrc_smooth, d.qfrc_constraint, d.efc.Ma, d.nefc, pctx.revert_mask],
+      inputs=[d.qfrc_smooth, d.qfrc_constraint, d.efc.Ma, d.nefc, pctx.skip_mask],
       outputs=[ctx.grad, ctx.grad_dot],
     )
 
   wp.launch_tiled(
-    _prox_compute_shift_tiled,
+    _prox_step_shift_tiled(is_newton, incremental),
     dim=d.nworld,
     inputs=[
+      m.nv,
+      m.opt.tolerance,
+      m.opt.noslip_tolerance,
+      m.opt.integrator,
+      d.solver_niter,
       d.ne,
       d.nf,
       d.nefc,
@@ -7152,192 +6838,116 @@ def _prox_outer_pass(
       d.njmax,
       d.nacon,
       ctx.inertia_scale,
-      pctx.check_shift,
-      pctx.shift,
-    ],
-    outputs=[pctx.new_shift, pctx.imp, pctx.max_dshift],
-    block_dim=m.block_dim.linesearch_iterative,
-  )
-
-  if not is_newton:
-    wp.launch_tiled(
-      _prox_cg_polish_check_tiled,
-      dim=d.nworld,
-      inputs=[
-        m.nv,
-        m.opt.tolerance,
-        m.opt.integrator,
-        ctx.inertia_scale,
-        ctx.grad,
-        ctx.grad_dot,
-        ctx.Mgrad,
-        pctx.check_shift,
-      ],
-      outputs=[pctx.polish_done],
-      block_dim=m.block_dim.solve_init_search_cg,
-    )
-
-  wp.launch(
-    _prox_post_pass_decide(is_newton, incremental),
-    dim=d.nworld,
-    inputs=[
-      m.opt.tolerance,
-      m.opt.noslip_tolerance,
-      d.solver_niter,
-      ctx.inertia_scale,
+      ctx.grad,
       ctx.grad_dot,
+      ctx.Mgrad,
       ctx.newton_decrement,
       pctx.maxiter,
       pctx.check_shift,
-      pctx.polish_done,
-      pctx.imp,
-      pctx.max_dshift,
+      pctx.shift,
     ],
     outputs=[
+      ctx.Jaref,
       ctx.done,
-      ctx.grad_scale,
-      ctx.search_unchanged,
+      pctx.new_shift,
       pctx.tol,
       pctx.outer,
       pctx.outer_done,
       pctx.shift_pending,
       pctx.pass_start_niter,
       pctx.need_shift,
-      pctx.shift_skip_mask,
-      pctx.hess_sync_skip,
+      pctx.skip_mask,
       pctx.outer_nsolving,
     ],
+    block_dim=m.block_dim.linesearch_iterative,
   )
 
-  wp.launch(
-    _prox_save_old_state_and_shift(incremental),
-    dim=(d.nworld, d.njmax),
-    inputs=[d.nefc, d.efc.state, d.njmax, pctx.need_shift, pctx.shift, pctx.new_shift],
-    outputs=[ctx.Jaref, pctx.old_state],
-  )
-
-  shifted_ctx = dataclasses.replace(ctx, done=pctx.shift_skip_mask)
-  _update_constraint(m, d, shifted_ctx, track_changes=False, stable_fast=False)
-  if not is_newton or incremental:
+  # Re-evaluate constraints, gradient, and Hessian/preconditioner for shifted and polish worlds.
+  if incremental:
     wp.launch(
-      _prox_zero_grad_dot,
+      _zero_change_counters,
       dim=d.nworld,
-      inputs=[pctx.shift_skip_mask],
-      outputs=[ctx.grad_dot, ctx.newton_decrement, ctx.grad_scale, ctx.search_unchanged],
+      outputs=[ctx.quad_changed_count, ctx.state_changed_count],
     )
-    wp.launch(
-      _update_gradient_grad(False, det_atomics),
-      dim=(d.nworld, m.nv),
-      inputs=[d.qfrc_smooth, d.qfrc_constraint, d.efc.Ma, d.nefc, pctx.shift_skip_mask],
-      outputs=[ctx.grad, ctx.grad_dot],
-    )
+  shifted_ctx = dataclasses.replace(ctx, done=pctx.skip_mask)
+  _update_constraint(m, d, shifted_ctx, track_changes=incremental, stable_fast=False)
+  if incremental:
+    # Continuing incremental-Newton worlds have skip_mask == False, so skipped worlds are done.
+    _update_gradient_incremental(m, d, shifted_ctx, stable_fast=False, compact=compact)
+  else:
+    _update_gradient(m, d, shifted_ctx, compact=compact)
 
+  nsolving.zero_()
   if is_newton:
-    if incremental:
-      wp.launch_tiled(
-        _prox_diff_states_tiled,
-        dim=d.nworld,
-        inputs=[d.nefc, d.efc.state, d.njmax, pctx.old_state, pctx.hess_sync_skip],
-        outputs=[ctx.quad_changed_ids, ctx.quad_changed_count, ctx.state_changed_count],
-        block_dim=m.block_dim.linesearch_iterative,
-      )
-      _update_h_incremental(m, d, ctx)
-      # shifted_ctx includes need_polish worlds (which have quad_changed_count == 0 from
-      # _prox_diff_states_tiled) alongside need_shift worlds, so a single stock solve handles both.
-      _cholesky_factorize_solve(m, d, shifted_ctx, skip_unchanged=True, skip_noflip=False, compact=compact)
-    else:
-      hess_ctx = dataclasses.replace(ctx, done=pctx.hess_sync_skip)
-      _update_gradient(m, d, hess_ctx, compact=compact)
-
-    if is_discrete and (m.opt.enableflags & types.EnableBit.SLEEP):
-      wp.launch(
-        derivative.zero_sleeping_dofs,
-        dim=(d.nworld, m.nv),
-        inputs=[m.dof_treeid, d.tree_awake],
-        outputs=[ctx.search],
-      )
-
     wp.launch(
       _prox_newton_post_shift_done,
       dim=d.nworld,
-      inputs=[m.opt.tolerance, ctx.inertia_scale, ctx.grad_dot, ctx.newton_decrement, pctx.hess_sync_skip],
-      outputs=[ctx.done, pctx.tol],
+      inputs=[m.opt.tolerance, ctx.inertia_scale, ctx.grad_dot, ctx.newton_decrement, pctx.need_shift],
+      outputs=[ctx.done, nsolving, pctx.tol],
     )
   else:
-    _update_mgrad_cg(m, d, ctx)
     wp.launch_tiled(
-      _prox_init_search_cg_tiled,
+      _solve_init_search_cg_tiled(True),
       dim=d.nworld,
-      inputs=[
-        m.nv,
-        m.opt.tolerance,
-        m.opt.integrator,
-        ctx.inertia_scale,
-        ctx.grad,
-        ctx.grad_dot,
-        ctx.Mgrad,
-      ],
-      outputs=[ctx.search, ctx.search_dot, ctx.prev_grad, ctx.prev_Mgrad, ctx.done, pctx.tol],
+      inputs=[m.nv, m.opt.tolerance, m.opt.integrator, ctx.inertia_scale, ctx.grad, ctx.Mgrad],
+      outputs=[ctx.search, ctx.search_dot, ctx.prev_grad, ctx.prev_Mgrad, ctx.done, nsolving, pctx.tol],
       block_dim=m.block_dim.solve_init_search_cg,
     )
 
-  pctx.nsolving.zero_()
-  wp.launch(
-    _prox_count_nsolving,
-    dim=d.nworld,
-    inputs=[ctx.done],
-    outputs=[pctx.nsolving],
-  )
 
-
-def _solve_proximal(m: types.Model, d: types.Data, ctx: SolverContext, compact: bool = False):
+def _solve_proximal(
+  m: types.Model,
+  d: types.Data,
+  ctx: SolverContext,
+  nsolving: wp.array[int],
+  compact: bool = False,
+):
   """Proximal primal NoSlip outer loop inside _solve (matches C mj_solPrimal)."""
-  pctx = _create_proximal_context(m, d)
+  pctx = _ProximalContext(
+    shift=wp.zeros((d.nworld, d.njmax), dtype=float),
+    new_shift=wp.empty((d.nworld, d.njmax), dtype=float),
+    tol=wp.empty((d.nworld,), dtype=float),
+    maxiter=wp.empty((d.nworld,), dtype=int),
+    outer=wp.zeros((d.nworld,), dtype=int),
+    outer_done=wp.zeros((d.nworld,), dtype=bool),
+    shift_pending=wp.zeros((d.nworld,), dtype=bool),
+    pass_start_niter=wp.zeros((d.nworld,), dtype=int),
+    skip_mask=wp.ones((d.nworld,), dtype=bool),
+    need_commit=wp.zeros((d.nworld,), dtype=bool),
+    check_shift=wp.zeros((d.nworld,), dtype=bool),
+    need_shift=wp.zeros((d.nworld,), dtype=bool),
+    outer_nsolving=wp.full(shape=(1,), value=d.nworld, dtype=int),
+  )
   is_newton = m.opt.solver == types.SolverType.NEWTON
 
-  wp.launch(
-    _prox_init_worlds,
-    dim=d.nworld,
-    inputs=[m.opt.noslip_iterations, d.nf],
-    outputs=[pctx.maxiter],
-  )
-  wp.launch(
-    _prox_detect_friction_rows,
-    dim=(d.nworld, d.njmax),
-    inputs=[m.opt.noslip_iterations, d.ne, d.nefc, d.efc.type, d.njmax],
-    outputs=[pctx.maxiter],
-  )
-
-  if not is_newton:
-    pctx.nsolving.fill_(d.nworld)
-    wp.launch_tiled(
-      _solve_init_search_cg_tiled,
-      dim=d.nworld,
-      inputs=[m.nv, m.opt.tolerance, m.opt.integrator, ctx.inertia_scale, ctx.grad, ctx.grad_dot, ctx.Mgrad],
-      outputs=[ctx.search, ctx.search_dot, ctx.prev_grad, ctx.prev_Mgrad, ctx.done, pctx.nsolving],
-      block_dim=m.block_dim.solve_init_search_cg,
-    )
-
-  wp.launch(
-    _prox_init_tol_and_done(is_newton),
+  wp.launch_tiled(
+    _prox_init_tiled(is_newton),
     dim=d.nworld,
     inputs=[
       m.opt.tolerance,
       m.opt.iterations,
+      m.opt.noslip_iterations,
+      d.ne,
+      d.nf,
+      d.nefc,
+      d.efc.type,
+      d.njmax,
       ctx.inertia_scale,
       ctx.grad_dot,
       ctx.newton_decrement,
-      pctx.maxiter,
     ],
-    outputs=[ctx.done, pctx.tol],
+    outputs=[ctx.done, nsolving, pctx.maxiter, pctx.tol],
+    block_dim=m.block_dim.linesearch_iterative,
   )
-  pctx.nsolving.zero_()
-  wp.launch(
-    _prox_count_nsolving,
-    dim=d.nworld,
-    inputs=[ctx.done],
-    outputs=[pctx.nsolving],
-  )
+
+  if not is_newton:
+    wp.launch_tiled(
+      _solve_init_search_cg_tiled(False),
+      dim=d.nworld,
+      inputs=[m.nv, m.opt.tolerance, m.opt.integrator, ctx.inertia_scale, ctx.grad, ctx.Mgrad],
+      outputs=[ctx.search, ctx.search_dot, ctx.prev_grad, ctx.prev_Mgrad, ctx.done, nsolving, None],
+      block_dim=m.block_dim.solve_init_search_cg,
+    )
 
   if m.opt.graph_conditional:
     wp.capture_while(
@@ -7347,11 +6957,14 @@ def _solve_proximal(m: types.Model, d: types.Data, ctx: SolverContext, compact: 
       d=d,
       ctx=ctx,
       pctx=pctx,
+      nsolving=nsolving,
       compact=compact,
     )
   else:
+    # A polish pass does not increment outer, and a subsequent shift can raise tol above opt_tol,
+    # so up to 2 * noslip_iterations + 2 interleaved passes can occur without graph conditionals.
     for _ in range(2 * m.opt.noslip_iterations + 2):
-      _prox_outer_pass(m, d, ctx, pctx, compact=compact)
+      _prox_outer_pass(m, d, ctx, pctx, nsolving, compact=compact)
 
 
 @event_scope
@@ -7439,15 +7052,15 @@ def _solve(m: types.Model, d: types.Data, ctx: SolverContext, compact: bool = Fa
   _update_gradient(m, d, ctx, compact=compact)
 
   if (m.opt.enableflags & types.EnableBit.PRIMALNOSLIP) and m.opt.noslip_iterations > 0:
-    _solve_proximal(m, d, ctx, compact=compact)
+    _solve_proximal(m, d, ctx, nsolving, compact=compact)
   else:
     # CG search = -Mgrad
     if m.opt.solver == types.SolverType.CG:
       wp.launch_tiled(
-        _solve_init_search_cg_tiled,
+        _solve_init_search_cg_tiled(False),
         dim=d.nworld,
-        inputs=[m.nv, m.opt.tolerance, m.opt.integrator, ctx.inertia_scale, ctx.grad, ctx.grad_dot, ctx.Mgrad],
-        outputs=[ctx.search, ctx.search_dot, ctx.prev_grad, ctx.prev_Mgrad, ctx.done, nsolving],
+        inputs=[m.nv, m.opt.tolerance, m.opt.integrator, ctx.inertia_scale, ctx.grad, ctx.Mgrad],
+        outputs=[ctx.search, ctx.search_dot, ctx.prev_grad, ctx.prev_Mgrad, ctx.done, nsolving, None],
         block_dim=m.block_dim.solve_init_search_cg,
       )
     if m.opt.iterations != 0 and m.opt.graph_conditional:
