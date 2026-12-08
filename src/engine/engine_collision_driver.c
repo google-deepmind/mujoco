@@ -1404,9 +1404,45 @@ static inline void initOBBFrame(mjOBBFrame* f,
 }
 
 
+#ifdef mjUSESINGLE
+// test separation along a non-infinite face normal of a plane-containing box (mask != 0):
+// use endpoint-interval form when s >= 0.5*|c| so c + s cancels +-0.5*mjMAXVAL cleanly,
+// keeping center-subtraction on small far-from-origin axes (|c| >> s) to avoid inward rounding.
+// guarded to mjUSESINGLE: in f32 ulp(5e9f) = 512 m, whereas in f64 ulp(5e9) ~= 0.95 um and the
+// extra mask dispatch causes the compiler to de-inline sepOBBAxes1/2 from mj_collideTree.
+static inline int sepPlaneAxis(mjtNum p, mjtNum c, mjtNum s, mjtNum bound) {
+  if (s >= (mjtNum)0.5*mju_abs(c)) {
+    mjtNum dhi = p - (c + s);
+    mjtNum dlo = (c - s) - p;
+    return mjMAX(dhi, dlo) > bound;
+  }
+  return s + bound < mju_abs(p - c);
+}
+#endif
+
+
 // test separation along box 1's face normals: |t1 + R*c2 - c1| > s1 + |R|*s2 + margin
+#ifdef mjUSESINGLE
+static inline int sepOBBAxes1(const mjtNum r[3][3], const mjtNum ar[3][3], const mjtNum t1[3],
+                              const mjtNum aabb1[6], const mjtNum aabb2[6], mjtNum margin,
+                              int mask1) {
+  if (mjUNLIKELY(mask1)) {
+    for (int i=0; i < 3; i++) {
+      if (mask1 & (1 << i)) {
+        continue;
+      }
+      mjtNum rc2 = r[i][0]*aabb2[0] + r[i][1]*aabb2[1] + r[i][2]*aabb2[2];
+      mjtNum rs2 = ar[i][0]*aabb2[3] + ar[i][1]*aabb2[4] + ar[i][2]*aabb2[5];
+      if (sepPlaneAxis(t1[i] + rc2, aabb1[i], aabb1[3+i], rs2 + margin)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+#else
 static inline int sepOBBAxes1(const mjtNum r[3][3], const mjtNum ar[3][3], const mjtNum t1[3],
                               const mjtNum aabb1[6], const mjtNum aabb2[6], mjtNum margin) {
+#endif
   for (int i=0; i < 3; i++) {
     mjtNum rc2 = r[i][0]*aabb2[0] + r[i][1]*aabb2[1] + r[i][2]*aabb2[2];
     mjtNum dist = (t1[i] + rc2) - aabb1[i];
@@ -1420,8 +1456,27 @@ static inline int sepOBBAxes1(const mjtNum r[3][3], const mjtNum ar[3][3], const
 
 
 // test separation along box 2's face normals: |t2 - R^T*c1 + c2| > s2 + |R^T|*s1 + margin
+#ifdef mjUSESINGLE
+static inline int sepOBBAxes2(const mjtNum r[3][3], const mjtNum ar[3][3], const mjtNum t2[3],
+                              const mjtNum aabb1[6], const mjtNum aabb2[6], mjtNum margin,
+                              int mask2) {
+  if (mjUNLIKELY(mask2)) {
+    for (int i=0; i < 3; i++) {
+      if (mask2 & (1 << i)) {
+        continue;
+      }
+      mjtNum rtc1 = r[0][i]*aabb1[0] + r[1][i]*aabb1[1] + r[2][i]*aabb1[2];
+      mjtNum rs1 = ar[0][i]*aabb1[3] + ar[1][i]*aabb1[4] + ar[2][i]*aabb1[5];
+      if (sepPlaneAxis(rtc1 - t2[i], aabb2[i], aabb2[3+i], rs1 + margin)) {
+        return 1;
+      }
+    }
+    return 0;
+  }
+#else
 static inline int sepOBBAxes2(const mjtNum r[3][3], const mjtNum ar[3][3], const mjtNum t2[3],
                               const mjtNum aabb1[6], const mjtNum aabb2[6], mjtNum margin) {
+#endif
   for (int i=0; i < 3; i++) {
     mjtNum rtc1 = r[0][i]*aabb1[0] + r[1][i]*aabb1[1] + r[2][i]*aabb1[2];
     mjtNum dist = (t2[i] - rtc1) + aabb2[i];
@@ -1447,12 +1502,20 @@ static inline int collideOBBFrame(const mjtNum aabb1[6], const mjtNum aabb2[6],
   }
 
   // check intersections along box 1's face normals (skip if box 2 is infinite)
+#ifdef mjUSESINGLE
+  if (!mask2 && sepOBBAxes1(f->r, f->ar, f->t1, aabb1, aabb2, margin, mask1)) {
+#else
   if (!mask2 && sepOBBAxes1(f->r, f->ar, f->t1, aabb1, aabb2, margin)) {
+#endif
     return 0;
   }
 
   // check intersections along box 2's face normals (skip if box 1 is infinite)
+#ifdef mjUSESINGLE
+  if (!mask1 && sepOBBAxes2(f->r, f->ar, f->t2, aabb1, aabb2, margin, mask2)) {
+#else
   if (!mask1 && sepOBBAxes2(f->r, f->ar, f->t2, aabb1, aabb2, margin)) {
+#endif
     return 0;
   }
 
@@ -1491,7 +1554,11 @@ static inline int collideOBBLeaf(const mjtNum aabb1[6], const mjtNum aabb2[6],
   if (!mask2) {
     mjtNum t1[3];
     mulMatTVec3(t1, xmat1, dp);
+#ifdef mjUSESINGLE
+    if (sepOBBAxes1(f->r, f->ar, t1, aabb1, aabb2, margin, mask1)) {
+#else
     if (sepOBBAxes1(f->r, f->ar, t1, aabb1, aabb2, margin)) {
+#endif
       return 0;
     }
   }
@@ -1500,7 +1567,11 @@ static inline int collideOBBLeaf(const mjtNum aabb1[6], const mjtNum aabb2[6],
   if (!mask1) {
     mjtNum t2[3];
     mulMatTVec3(t2, xmat2, dp);
+#ifdef mjUSESINGLE
+    if (sepOBBAxes2(f->r, f->ar, t2, aabb1, aabb2, margin, mask2)) {
+#else
     if (sepOBBAxes2(f->r, f->ar, t2, aabb1, aabb2, margin)) {
+#endif
       return 0;
     }
   }
@@ -1521,24 +1592,58 @@ static inline int collideOBBAABB(const mjtNum aabb1[6], const mjtNum xpos1[3],
   // check intersections along box 1's face normals
   if (!mask2) {
     mjtNum dp[3] = {aabb2[0] - xpos1[0], aabb2[1] - xpos1[1], aabb2[2] - xpos1[2]};
-    for (int i=0; i < 3; i++) {
-      mjtNum m0 = xmat1[0+i], m1 = xmat1[3+i], m2 = xmat1[6+i];
-      mjtNum dist = (m0*dp[0] + m1*dp[1] + m2*dp[2]) - aabb1[i];
-      mjtNum rs2 = mju_abs(m0)*aabb2[3] + mju_abs(m1)*aabb2[4] + mju_abs(m2)*aabb2[5];
-      if (aabb1[3+i] + rs2 + margin < mju_abs(dist)) {
-        return 0;
+#ifdef mjUSESINGLE
+    if (mjUNLIKELY(mask1)) {
+      for (int i=0; i < 3; i++) {
+        if (mask1 & (1 << i)) {
+          continue;
+        }
+        mjtNum m0 = xmat1[0+i], m1 = xmat1[3+i], m2 = xmat1[6+i];
+        mjtNum p2 = m0*dp[0] + m1*dp[1] + m2*dp[2];
+        mjtNum rs2 = mju_abs(m0)*aabb2[3] + mju_abs(m1)*aabb2[4] + mju_abs(m2)*aabb2[5];
+        if (sepPlaneAxis(p2, aabb1[i], aabb1[3+i], rs2 + margin)) {
+          return 0;
+        }
+      }
+    } else
+#endif
+    {
+      for (int i=0; i < 3; i++) {
+        mjtNum m0 = xmat1[0+i], m1 = xmat1[3+i], m2 = xmat1[6+i];
+        mjtNum dist = (m0*dp[0] + m1*dp[1] + m2*dp[2]) - aabb1[i];
+        mjtNum rs2 = mju_abs(m0)*aabb2[3] + mju_abs(m1)*aabb2[4] + mju_abs(m2)*aabb2[5];
+        if (aabb1[3+i] + rs2 + margin < mju_abs(dist)) {
+          return 0;
+        }
       }
     }
   }
 
   // check intersections along box 2's world axes
   if (!mask1) {
-    for (int i=0; i < 3; i++) {
-      const mjtNum* row = xmat1 + 3*i;
-      mjtNum wc1 = xpos1[i] + row[0]*aabb1[0] + row[1]*aabb1[1] + row[2]*aabb1[2];
-      mjtNum rs1 = mju_abs(row[0])*aabb1[3] + mju_abs(row[1])*aabb1[4] + mju_abs(row[2])*aabb1[5];
-      if (aabb2[3+i] + rs1 + margin < mju_abs(aabb2[i] - wc1)) {
-        return 0;
+#ifdef mjUSESINGLE
+    if (mjUNLIKELY(mask2)) {
+      for (int i=0; i < 3; i++) {
+        if (mask2 & (1 << i)) {
+          continue;
+        }
+        const mjtNum* row = xmat1 + 3*i;
+        mjtNum wc1 = xpos1[i] + row[0]*aabb1[0] + row[1]*aabb1[1] + row[2]*aabb1[2];
+        mjtNum rs1 = mju_abs(row[0])*aabb1[3] + mju_abs(row[1])*aabb1[4] + mju_abs(row[2])*aabb1[5];
+        if (sepPlaneAxis(wc1, aabb2[i], aabb2[3+i], rs1 + margin)) {
+          return 0;
+        }
+      }
+    } else
+#endif
+    {
+      for (int i=0; i < 3; i++) {
+        const mjtNum* row = xmat1 + 3*i;
+        mjtNum wc1 = xpos1[i] + row[0]*aabb1[0] + row[1]*aabb1[1] + row[2]*aabb1[2];
+        mjtNum rs1 = mju_abs(row[0])*aabb1[3] + mju_abs(row[1])*aabb1[4] + mju_abs(row[2])*aabb1[5];
+        if (aabb2[3+i] + rs1 + margin < mju_abs(aabb2[i] - wc1)) {
+          return 0;
+        }
       }
     }
   }

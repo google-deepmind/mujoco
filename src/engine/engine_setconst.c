@@ -248,6 +248,16 @@ static int geomBound(const mjModel* m, int g, mjtNum aamm[6], mjtNum* rbound) {
 }
 
 
+// return the smallest representable mjtNum strictly greater than x
+static inline mjtNum nextUp(mjtNum x) {
+#ifdef mjUSESINGLE
+  return nextafterf(x, HUGE_VALF);
+#else
+  return nextafter(x, HUGE_VAL);
+#endif
+}
+
+
 // set geom bounds, body collision masks and margins, and the bounding volumes of bodies
 static void setBound(mjModel* m, mjData* d) {
   mj_markStack(d);
@@ -358,8 +368,17 @@ static void setBound(mjModel* m, mjData* d) {
           lo -= kBoundEps;
           hi += kBoundEps;
         }
-        aabb[k] = (hi + lo) / 2;
-        aabb[k+3] = (hi - lo) / 2;
+        mjtNum c = (hi + lo) / 2;
+        mjtNum s = mju_max((hi - lo) / 2, mju_max(hi - c, c - lo));
+
+        // widen s if rounding shrinks [c - s, c + s] inside [lo, hi] (e.g. plane + sibling geom)
+        for (int iter=0; iter < 4 && (c + s < hi || c - s > lo); iter++) {
+          mjtNum step = mju_max(hi - (c + s), (c - s) - lo);
+          mjtNum next = s + step;
+          s = (next > s) ? next : nextUp(s);
+        }
+        aabb[k] = c;
+        aabb[k+3] = s;
       }
     }
   }

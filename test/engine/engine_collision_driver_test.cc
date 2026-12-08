@@ -499,9 +499,7 @@ TEST_F(MjCollisionTest, TestOBBMatchesReference) {
                    static_cast<mjtNum>(0.1)};
   mjtNum all_inf[6] = {0, 0, 0, mjMAXVAL, mjMAXVAL, mjMAXVAL};
   mjtNum p_origin[3] = {0, 0, 0};
-  // In single precision, 0.5 * mjMAXVAL (5e9f) has ULP 512, so z must exceed
-  // 512 to be distinguishable from the plane's center offset.
-  mjtNum p_above[3] = {0, 0, MjEps(0.5, 2000.0)};
+  mjtNum p_above[3] = {0, 0, static_cast<mjtNum>(0.5)};
   mjtNum p_touch[3] = {0, 0, static_cast<mjtNum>(0.05)};
   mjtNum eye[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   mjtNum rot[9];
@@ -530,6 +528,279 @@ TEST_F(MjCollisionTest, TestOBBMatchesReference) {
   EXPECT_EQ(mj_collideOBB(all_inf, box, p_origin, eye, p_above, rot, 0, nullptr,
                           nullptr, nullptr),
             1);
+
+  // Large box touching plane at z=0 with margin (in f32, 5e9f + 255f rounds
+  // down while 5e9f + 256.5f rounds up under center-subtraction).
+  mjtNum big_box[6] = {0, 0, 0, 1, 1, 255};
+  mjtNum p_big[3] = {0, 0, static_cast<mjtNum>(256.5)};
+  EXPECT_EQ(mj_collideOBB(plane, big_box, p_origin, eye, p_big, eye, 2, nullptr,
+                          nullptr, nullptr),
+            1);
+  EXPECT_EQ(mj_collideOBB(big_box, plane, p_big, eye, p_origin, eye, 2, nullptr,
+                          nullptr, nullptr),
+            1);
+
+  // Uncached OBB-vs-world-AABB cases (xpos2/xmat2 = nullptr -> collideOBBAABB)
+  // covering both separation loops against the plane at z in [-mjMAXVAL, 0].
+  mjtNum box_above[6] = {0,
+                         0,
+                         static_cast<mjtNum>(0.5),
+                         static_cast<mjtNum>(0.1),
+                         static_cast<mjtNum>(0.1),
+                         static_cast<mjtNum>(0.1)};
+  mjtNum big_box_world[6] = {0, 0, static_cast<mjtNum>(256.5), 1, 1, 255};
+  EXPECT_EQ(mj_collideOBB(plane, box_above, p_origin, eye, nullptr, nullptr, 0,
+                          nullptr, nullptr, nullptr),
+            0);
+  EXPECT_EQ(mj_collideOBB(plane, big_box_world, p_origin, eye, nullptr, nullptr,
+                          2, nullptr, nullptr, nullptr),
+            1);
+  EXPECT_EQ(mj_collideOBB(box, plane, p_above, rot, nullptr, nullptr, 0,
+                          nullptr, nullptr, nullptr),
+            0);
+  EXPECT_EQ(mj_collideOBB(big_box, plane, p_big, eye, nullptr, nullptr, 2,
+                          nullptr, nullptr, nullptr),
+            1);
+
+  // Far-from-origin finite boxes overlapping by 2^-16 (~15.3 um) in f32 where
+  // c + s rounds down to c + 2^-6 (ulp(1024) = 2^-13): must NOT separate.
+  mjtNum far_aabb[6] = {0, 0, 1024,
+                        1, 1, static_cast<mjtNum>(1.0 / 64 + 1.0 / 32768)};
+  mjtNum near_box[6] = {
+      0, 0, 0, 1, 1, static_cast<mjtNum>(1.0 / 8 - 1.0 / 64 - 1.0 / 65536)};
+  mjtNum p_far[3] = {0, 0, static_cast<mjtNum>(1024.125)};
+  mjtNum near_world[6] = {
+      0, 0, static_cast<mjtNum>(1024.125),
+      1, 1, static_cast<mjtNum>(1.0 / 8 - 1.0 / 64 - 1.0 / 65536)};
+  EXPECT_EQ(mj_collideOBB(near_box, far_aabb, p_far, eye, nullptr, nullptr, 0,
+                          nullptr, nullptr, nullptr),
+            1);
+  EXPECT_EQ(mj_collideOBB(far_aabb, near_world, p_origin, eye, nullptr, nullptr,
+                          0, nullptr, nullptr, nullptr),
+            1);
+  EXPECT_EQ(mj_collideOBB(far_aabb, near_box, p_origin, eye, p_far, eye, 0,
+                          nullptr, nullptr, nullptr),
+            1);
+  EXPECT_EQ(mj_collideOBB(near_box, far_aabb, p_far, eye, p_origin, eye, 0,
+                          nullptr, nullptr, nullptr),
+            1);
+  init = true;
+  EXPECT_EQ(mj_collideOBB(far_aabb, near_box, p_origin, eye, p_far, eye, 0,
+                          product, offset, &init),
+            1);
+  init = true;
+  EXPECT_EQ(mj_collideOBB(near_box, far_aabb, p_far, eye, p_origin, eye, 0,
+                          product, offset, &init),
+            1);
+  mjtNum far_inf_x[6] = {
+      0, 0, 1024, mjMAXVAL, 1, static_cast<mjtNum>(1.0 / 64 + 1.0 / 32768)};
+  EXPECT_EQ(mj_collideOBB(near_box, far_inf_x, p_far, eye, nullptr, nullptr, 0,
+                          nullptr, nullptr, nullptr),
+            1);
+}
+
+TEST_F(MjCollisionTest, PlaneBvhHighAltitudeParity) {
+  // Single-precision BVH nodes holding a plane (aamm z in [-mjMAXVAL, 0]) and
+  // a sibling geom must enclose both ends without rounding shrinkage, and
+  // midphase must match all-to-all (mjDSBL_MIDPHASE) across heights and axes.
+  auto expect_matches_all_to_all = [](const char* xml, int min_con,
+                                      const char* label) {
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(model, NotNull()) << label << ": " << error.data();
+    MjDataPtr d_mid = MakeData(model);
+    MjDataPtr d_all = MakeData(model);
+
+    mj_forward(model.get(), d_mid.get());
+    model->opt.disableflags |= mjDSBL_MIDPHASE;
+    mj_forward(model.get(), d_all.get());
+
+    EXPECT_GE(d_mid->ncon, min_con) << label;
+    EXPECT_EQ(d_mid->ncon, d_all->ncon) << label;
+    for (int i = 0; i < std::min(d_mid->ncon, d_all->ncon); i++) {
+      EXPECT_EQ(std::memcmp(&d_mid->contact[i].dist, &d_all->contact[i].dist,
+                            sizeof(mjtNum)),
+                0)
+          << label << " contact " << i;
+      EXPECT_EQ(std::memcmp(d_mid->contact[i].pos, d_all->contact[i].pos,
+                            3 * sizeof(mjtNum)),
+                0)
+          << label << " contact " << i;
+      EXPECT_EQ(std::memcmp(d_mid->contact[i].frame, d_all->contact[i].frame,
+                            9 * sizeof(mjtNum)),
+                0)
+          << label << " contact " << i;
+    }
+  };
+
+  // Ground plane at z=0 + elevated platform at z=300 + sphere resting on it.
+  expect_matches_all_to_all(R"(
+    <mujoco>
+      <worldbody>
+        <geom name="ground" type="plane" size="0 0 1"/>
+        <geom name="platform" type="box" pos="0 0 300" size="5 5 0.5"/>
+        <body pos="0 0 300.55">
+          <freejoint/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+                            1, "plane300_sphere");
+
+  // Ground plane + platform at z=300 + two-box body (non-single-geom body).
+  expect_matches_all_to_all(R"(
+    <mujoco>
+      <worldbody>
+        <geom name="ground" type="plane" size="0 0 1"/>
+        <geom name="platform" type="box" pos="0 0 300" size="5 5 0.5"/>
+        <body pos="0 0 300.55">
+          <freejoint/>
+          <geom type="box" size="0.1 0.1 0.1"/>
+          <geom type="box" pos="0.5 0 0" size="0.1 0.1 0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+                            8, "plane300_2box");
+
+  // Elevated plane at z=300 + sibling box + box resting directly on plane.
+  expect_matches_all_to_all(R"(
+    <mujoco>
+      <worldbody>
+        <geom name="ground" type="plane" pos="0 0 300" size="0 0 1"/>
+        <geom name="dummy" type="box" pos="0 0 299" size="0.1 0.1 0.1"/>
+        <body pos="0 0 300.05">
+          <freejoint/>
+          <geom type="box" size="0.1 0.1 0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+                            4, "elevated_plane300");
+
+  // Ground plane + elevated sphere at z=300 + flexcomp cloth draping over it.
+  expect_matches_all_to_all(R"(
+    <mujoco>
+      <worldbody>
+        <geom name="ground" type="plane" size="0 0 1"/>
+        <geom name="ball" pos="0 0 300" size="0.5"/>
+        <flexcomp name="cloth" type="grid" count="3 3 1" spacing="0.2 0.2 0.2"
+                  pos="0 0 300.51" dim="2" radius="0.02">
+          <contact condim="3"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+  )",
+                            1, "flex300");
+
+  // Plane at z=-300 + platform at z=0.
+  expect_matches_all_to_all(R"(
+    <mujoco>
+      <worldbody>
+        <geom name="ground" type="plane" pos="0 0 -300" size="0 0 1"/>
+        <geom name="platform" type="box" size="5 5 0.5"/>
+        <body pos="0 0 0.55">
+          <freejoint/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+                            1, "plane_neg300");
+
+  // Tilted plane (45 deg) + platform at z=0.
+  expect_matches_all_to_all(R"(
+    <mujoco>
+      <worldbody>
+        <geom name="ground" type="plane" euler="0 45 0" size="0 0 1"/>
+        <geom name="platform" type="box" size="5 5 0.5"/>
+        <body pos="0 0 0.55">
+          <freejoint/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+                            1, "plane_tilted45");
+
+  // Vertical wall plane (+X normal) + platform at x=300.
+  expect_matches_all_to_all(R"(
+    <mujoco>
+      <worldbody>
+        <geom name="wall" type="plane" euler="0 90 0" size="0 0 1"/>
+        <geom name="platform" type="box" pos="300 0 0" size="0.5 5 5"/>
+        <body pos="300.55 0 0">
+          <freejoint/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+                            1, "wall_x300");
+
+  // Inverted ceiling plane (-Z normal) + platform at z=-300.
+  expect_matches_all_to_all(R"(
+    <mujoco>
+      <worldbody>
+        <geom name="ceiling" type="plane" euler="0 180 0" size="0 0 1"/>
+        <geom name="platform" type="box" pos="0 0 -300" size="5 5 0.5"/>
+        <body pos="0 0 -300.55">
+          <freejoint/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+                            1, "ceiling_zneg300");
+
+  // Plane inside a welded static child body + sibling platform at z=300.
+  expect_matches_all_to_all(R"(
+    <mujoco>
+      <worldbody>
+        <body name="static_env">
+          <geom name="ground" type="plane" size="0 0 1"/>
+          <geom name="platform" type="box" pos="0 0 300" size="5 5 0.5"/>
+        </body>
+        <body pos="0 0 300.55">
+          <freejoint/>
+          <geom size="0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+                            1, "welded_child_plane300");
+
+  // Sweep ULP-band heights (in f32, ulp(5e9) = 512, ulp(1e10) = 1024).
+  for (int h : {1, 255, 256, 257, 300, 511, 512, 513, 768, 1024, 1500}) {
+    char xml[512];
+    std::snprintf(xml, sizeof(xml), R"(
+      <mujoco>
+        <worldbody>
+          <geom type="plane" size="0 0 1"/>
+          <geom type="box" pos="0 0 %d" size="5 5 0.5"/>
+          <body pos="0 0 %d.55">
+            <freejoint/>
+            <geom size="0.1"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    )",
+                  h, h);
+    std::string label = "sweep_z" + std::to_string(h);
+    expect_matches_all_to_all(xml, 1, label.c_str());
+
+    // Worldbody BVH root [c - s, c + s] must enclose both plane and box ends.
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(model, NotNull()) << label << ": " << error.data();
+    ASSERT_GE(model->body_bvhadr[0], 0);
+    const mjtNum* aabb = model->bvh_aabb + 6 * model->body_bvhadr[0];
+    EXPECT_LE(aabb[2] - aabb[5], -mjMAXVAL) << label;
+    EXPECT_GE(aabb[2] + aabb[5],
+              static_cast<mjtNum>(h) + static_cast<mjtNum>(0.5))
+        << label;
+  }
 }
 
 TEST_F(MjCollisionTest, MidphaseMatchesAllToAllMultiGeom) {
