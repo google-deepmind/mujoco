@@ -3,7 +3,7 @@
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts")
 
 licenses(["notice"])
 
@@ -30,7 +30,8 @@ cc_library(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
@@ -49,7 +50,8 @@ cc_library(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
@@ -69,7 +71,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata/collision_box:test_mjcf",
@@ -94,7 +97,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -114,7 +118,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
@@ -133,7 +138,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = ["//test/engine/testdata/collision_convex:test_mjcf"],
     deps = [
@@ -153,7 +159,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
@@ -172,7 +179,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata:collisions.xml",
@@ -194,7 +202,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata:collisions.xml",
@@ -216,7 +225,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata:equality_site_body_compare.xml",
@@ -242,7 +252,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//model/tendon",
@@ -275,7 +286,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata:test_mjcf",
@@ -306,7 +318,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata:actuation/actearly.xml",
@@ -340,7 +353,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/testdata:test_mjcf",
@@ -362,7 +376,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//model/humanoid",
@@ -386,7 +401,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -407,7 +423,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
@@ -428,7 +445,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         ":flex_test_fixture",
@@ -450,7 +468,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -474,7 +493,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata:tendon_springlength.xml",
@@ -496,7 +516,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -514,7 +535,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = ["//test/engine/testdata/ray:test_mjcf"],
     deps = [
@@ -534,7 +556,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = ["//test/engine/testdata/sensor:test_mjcf"],
     deps = [
@@ -555,7 +578,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//model/flex",
@@ -584,7 +608,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata/sleep:test_mjcf",
@@ -605,7 +630,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata/island:test_mjcf",
@@ -628,7 +654,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata/island:test_mjcf",
@@ -652,7 +679,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//src/engine:engine_sort",
@@ -669,7 +697,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//model/humanoid",
@@ -696,7 +725,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mjtype_hdrs",
@@ -714,7 +744,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//model/humanoid",
@@ -737,7 +768,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",
@@ -755,7 +787,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -773,7 +806,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -791,7 +825,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -813,7 +848,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -833,7 +869,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -851,7 +888,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
@@ -870,7 +908,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/testdata:test_mjcf",
@@ -891,7 +930,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     data = [
         "//test/engine/testdata:test_mjcf",

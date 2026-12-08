@@ -9,6 +9,14 @@ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 mujoco_test_tags = ["mujoco"]
 MJ_ROOT = Label("//:BUILD.bazel").workspace_root or "."
 
+def mj_avx_copts():
+    """Returns AVX compile flags for x86_64 targets when :enable_avx is True."""
+    return select({
+        Label("//:windows_x86_64_avx"): ["/arch:AVX"],
+        Label("//:x86_64_avx"): ["-mavx"],
+        "//conditions:default": [],
+    })
+
 def _cc_headers_impl(ctx):
     package = ctx.label.package
     headers = depset(transitive = [

@@ -1,7 +1,7 @@
 # Tests for mujoco/plugin/sdf
 
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts")
 
 licenses(["notice"])
 
@@ -13,7 +13,8 @@ cc_test(
         "-I" + MJ_ROOT,
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
-    ],
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
     cxxopts = ["-std=c++20"],
     deps = [
         "//:mujoco",

@@ -2,7 +2,7 @@
 #   Batched simulation runtime (mjbatch.h).
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts")
 
 licenses(["notice"])
 
@@ -17,8 +17,9 @@ cc_library(
         "-Wshadow",
         "-fexceptions",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
