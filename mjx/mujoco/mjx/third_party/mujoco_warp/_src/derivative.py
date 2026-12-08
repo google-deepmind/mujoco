@@ -52,6 +52,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
 from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
+from mujoco.mjx.third_party.mujoco_warp._src.types import SolverType
 from mujoco.mjx.third_party.mujoco_warp._src.types import TendonType
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat43
@@ -5365,9 +5366,23 @@ def eff_actuation(m: Model, d: Data):
     )
 
   if smooth.skip_qacc_smooth(m, d):
-    return
-
-  if m.efm_chol_active:
+    if m.opt.solver == SolverType.NEWTON:
+      return
+    # CG uses folded tw_diag instead of efm_L_val, so skip the sparse Cholesky factor.
+    # Also skip qHLD when tw_diag covers every DOF without rod twist and solver._update_mgrad_cg
+    # takes the eff_prec path (nefmK > 0 or SLEEP); otherwise _update_mgrad_cg falls back to
+    # solve_LD(qHLD, qHDiagInv).
+    has_rod_twist = m.nflexrodedge > 0 and not (
+      (m.opt.disableflags & DisableBit.SPRING) and (m.opt.disableflags & DisableBit.DAMPER)
+    )
+    if (
+      m.nefmdof > 0
+      and 3 * m.nefmdof == m.nv
+      and not has_rod_twist
+      and (m.nefmK > 0 or bool(m.opt.enableflags & EnableBit.SLEEP))
+    ):
+      return
+  elif m.efm_chol_active:
     chol_scratch = wp.empty((d.nworld, 9 * m.nefmdof), dtype=float)
     wp.launch(
       _eff_chol_fill,

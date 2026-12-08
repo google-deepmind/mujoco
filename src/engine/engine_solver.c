@@ -5976,13 +5976,13 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
   // when flg_gradient is false (Newton computes H \ grad below; only the arena-exhaustion CG
   // fallback needs M \ grad in that case)
   int flg_gap = 0;
-  int skip_smooth = flg_Newton && flg_skip_smooth;
+  int skip_newton_mgrad = flg_Newton && flg_skip_smooth;
   int flg_mgrad_ready = !flg_Newton || flg_gradient;
   if (flg_mgrad_ready) {
     // when qacc_smooth was skipped under constrained discrete Newton, check the zero-iteration
     // certificate with the already-factored backbone qLD/qH instead of triggering a
     // lazy effCholFill; defer full PrimalUpdateMgrad to the CG fallback if needed
-    if (skip_smooth) {
+    if (skip_newton_mgrad) {
       mju_copy(ctx.Mgrad, ctx.grad, nv);
       mj_solveLD(ctx.Mgrad, ctx.qLD, ctx.qLDiagInv, nv, 1,
                  ctx.M_rownnz, ctx.M_rowadr, ctx.M_colind, NULL);
@@ -6059,7 +6059,7 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
         if (!flg_done) {
           if (flg_Newton && !flg_hessian_ready) {
             primalInitNewton(m, d, &ctx, &flg_Newton, &flg_hessian_ready, &flg_done,
-                             flg_gap, flg_gradient, /*flg_mgrad_ready=*/!skip_smooth,
+                             flg_gap, flg_gradient, /*flg_mgrad_ready=*/!skip_newton_mgrad,
                              inner_tol);
           }
           if (!flg_done) {
@@ -6171,14 +6171,14 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
 
 
 // CG entry point
-void mj_solCG(const mjModel* m, mjData* d, int maxiter) {
-  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/0, /*flg_skip_smooth=*/0);
+void mj_solCG(const mjModel* m, mjData* d, int maxiter, int flg_skip_smooth) {
+  mj_solPrimal(m, d, /*island=*/-1, maxiter, /*flg_Newton=*/0, flg_skip_smooth);
 }
 
 
 // CG entry point (one island)
-void mj_solCG_island(const mjModel* m, mjData* d, int island, int maxiter) {
-  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/0, /*flg_skip_smooth=*/0);
+void mj_solCG_island(const mjModel* m, mjData* d, int island, int maxiter, int flg_skip_smooth) {
+  mj_solPrimal(m, d, island, maxiter, /*flg_Newton=*/0, flg_skip_smooth);
 }
 
 

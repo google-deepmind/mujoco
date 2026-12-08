@@ -969,7 +969,7 @@ Compute actuator force qfrc_actuator.
 Add up all non-constraint forces into ``qfrc_smooth`` and compute the unconstrained acceleration ``qacc_smooth``.
 
 :ref:`mj_forward` and :ref:`mj_step` do not compute ``qacc_smooth`` or ``efc_b`` on constrained
-:ref:`discrete<geIntegration>` Newton steps (see :ref:`Warmstart<soWarmstart>`) and set both to zero. To get
+:ref:`discrete<geIntegration>` Newton and CG steps (see :ref:`Warmstart<soWarmstart>`) and set both to zero. To get
 ``qacc_smooth`` in that case, call :ref:`mj_fwdAcceleration` after :ref:`mj_forward`; it always computes it (and
 ``efc_b`` is then ``J * qacc_smooth - efc_aref``, e.g., via :ref:`mj_mulJacVec`).
 

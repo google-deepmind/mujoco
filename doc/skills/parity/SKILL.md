@@ -194,7 +194,7 @@ cause:
 | **2. Tendons & Lengths** | `ten_length`, `actuator_length` | `1e-5` | `1e-4` | Spatial/fixed tendon & transmission lengths |
 | **3. Mass Matrix** | `M` | `1e-8` | `1e-5` | CSR lower triangle (`mjm.M_rownnz`, `mjm.M_colind`); add CRB scale bound |
 | **4. Velocity & Forces** | `actuator_force`, `qfrc_actuator`, `qfrc_bias`, `qfrc_passive` | `1e-3` | `1e-3` | RNE bias, passive springs/dampers, affine actuators; add stiff-actuator bound |
-| **5. Smooth Dynamics** | `qfrc_smooth`, `qacc_smooth` | `1e-3`, `1e-2` | `1e-3` | Unconstrained net force and $M^{-1} q_{\text{frc,smooth}}$; compare on actuation-conditioned CPU `MjData` (under `integrator="discrete"` + `solver="Newton"`, opt in with `m.opt.run_qacc_smooth = True` on MJWarp and `mujoco.mj_fwdAcceleration` on CPU) |
+| **5. Smooth Dynamics** | `qfrc_smooth`, `qacc_smooth` | `1e-3`, `1e-2` | `1e-3` | Unconstrained net force and $M^{-1} q_{\text{frc,smooth}}$; compare on actuation-conditioned CPU `MjData` (under `integrator="discrete"` + `solver="Newton"`/`"CG"`, opt in with `m.opt.run_qacc_smooth = True` on MJWarp and `mujoco.mj_fwdAcceleration` on CPU) |
 | **6. Constraint Dynamics** | `qfrc_constraint`, `qacc` | `1e-1` | `1e-2` | Iterative solver output (CG/Newton stop at `opt.tolerance`); compare on actuation-conditioned CPU `MjData` |
 
 Normalized error is defined as:
@@ -314,7 +314,7 @@ def actuation_conditioned(
   mujoco.mj_forward(mjm, conditioned)
   if (
       mjm.opt.integrator == mujoco.mjtIntegrator.mjINT_DISCRETE
-      and mjm.opt.solver == mujoco.mjtSolver.mjSOL_NEWTON
+      and mjm.opt.solver in (mujoco.mjtSolver.mjSOL_NEWTON, mujoco.mjtSolver.mjSOL_CG)
   ):
     mujoco.mj_fwdAcceleration(mjm, conditioned)
   return conditioned
@@ -417,7 +417,7 @@ def forward_errors(
 
   m, d = put_batched(mjm, mjds)
   if "qacc_smooth" in tolerances:
-    # Under integrator="discrete" + solver="Newton", opt in to qacc_smooth for Stage 5 parity.
+    # Under integrator="discrete" + solver="Newton"/"CG", opt in to qacc_smooth for Stage 5 parity.
     m.opt.run_qacc_smooth = True
   mjw.forward(m, d)
   check_overflow(d)

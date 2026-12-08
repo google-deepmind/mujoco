@@ -368,8 +368,8 @@ Warmstart accelerations: ``qacc_warmstart``
   solver<Solver>` like PGS, these can speed up simulation by reducing the number of iterations required for convergence.
   Note however that the default Newton solver converges so quickly (usually 2-3 iterations), that warmstarts often have
   a negligible effect on speed and can be :ref:`disabled<option-flag-warmstart>`. An exception is the
-  :ref:`discrete<geIntegration>` integrator with ``Newton``, where disabling warmstart also turns off the
-  ``qacc_smooth`` skip (see :ref:`Warmstart<soWarmstart>`), adding 5%--23% overhead on constrained flex scenes.
+  :ref:`discrete<geIntegration>` integrator with ``Newton`` or ``CG``, where disabling warmstart also turns off the
+  ``qacc_smooth`` skip (see :ref:`Warmstart<soWarmstart>`), adding 5%--24% overhead on constrained flex scenes.
 
   Because our optimization problem is :ref:`strictly convex<Solver>` with a single global minimum, different solver
   initialization have no perceptible effect on the solution, assuming that convergence was achieved. The effect becomes

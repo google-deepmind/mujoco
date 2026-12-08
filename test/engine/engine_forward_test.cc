@@ -4391,7 +4391,9 @@ TEST_F(ImplicitIntegratorTest, PassiveFlexContactFriction) {
   static constexpr char xml_format[] = R"(
   <mujoco>
     <option timestep="0.002" integrator="discrete" solver="CG"
-            gravity="%.17g 0 %.17g"/>
+            gravity="%.17g 0 %.17g">
+      <flag warmstart="disable"/>
+    </option>
     <worldbody>
       <geom type="plane" size="5 5 .1" friction="%g" condim="%d"/>
       <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
@@ -6303,6 +6305,8 @@ TEST_F(ForwardTest, DiscreteArticulatedFlexNewtonMatchesCG) {
       }
 #endif
       std::vector<mjtNum> qacc_cg(data->qacc, data->qacc + nv);
+      // constrained discrete CG skips qacc_smooth; compute on demand
+      mj_fwdAcceleration(model.get(), data.get());
       std::vector<mjtNum> smooth_cg(data->qacc_smooth, data->qacc_smooth + nv);
 
       model->opt.solver = mjSOL_NEWTON;
@@ -8066,7 +8070,7 @@ TEST_F(ForwardTest, DiscreteImpedanceInEffectiveMetric) {
     data->qpos[0] = 0.05;  // beyond the upper limit: exactly one active row
     mj_forward(model.get(), data.get());
     ASSERT_EQ(data->nefc, 1);
-    if (solver == mjSOL_NEWTON) {
+    if (solver == mjSOL_NEWTON || solver == mjSOL_CG) {
       mj_fwdAcceleration(model.get(), data.get());
     }
 
@@ -8108,7 +8112,7 @@ TEST_F(ForwardTest, DiscreteImpedanceInEffectiveMetric) {
     data2->qpos[0] = 0.05;
     mj_forward(model2.get(), data2.get());
     ASSERT_EQ(data2->nefc, 1);
-    if (solver == mjSOL_NEWTON) {
+    if (solver == mjSOL_NEWTON || solver == mjSOL_CG) {
       mj_fwdAcceleration(model2.get(), data2.get());
     }
 
@@ -8462,6 +8466,8 @@ TEST_F(ForwardTest, DiscreteImpedanceTendonResidual) {
   mj_forward(model.get(), data.get());
   ASSERT_EQ(data->nefc, 1);
   ASSERT_GT(mju_abs(data->efc_force[0]), 0);  // the row is active
+  // constrained discrete CG skips qacc_smooth; compute on demand
+  mj_fwdAcceleration(model.get(), data.get());
 
   // measured interpolation weight
   mjtNum Ja = data->efc_J[0] * data->qacc[0] + data->efc_J[1] * data->qacc[1];
@@ -9684,17 +9690,13 @@ TEST_F(ForwardTest, DiscreteNewtonQaccSmoothGuardrails) {
       AsVector(data->qacc, model->nv),
       Pointwise(MjNear(1e-8, 1e-3), AsVector(data_ref->qacc, model->nv)));
 
-  // 3. CG, coldstart, dual NoSlip, and disabled constraints all compute
+  // 3. Coldstart, dual NoSlip, and disabled constraints all compute
   // qacc_smooth (gravity on the free ball makes qacc_smooth[2] != 0).
   auto expect_computed = [&]() {
     mju_zero(data->qacc_smooth, model->nv);
     mj_forward(model.get(), data.get());
     EXPECT_NE(data->qacc_smooth[2], 0);
   };
-
-  model->opt.solver = mjSOL_CG;
-  expect_computed();
-  model->opt.solver = mjSOL_NEWTON;
 
   model->opt.disableflags |= mjDSBL_WARMSTART;
   expect_computed();
@@ -9703,8 +9705,8 @@ TEST_F(ForwardTest, DiscreteNewtonQaccSmoothGuardrails) {
   model->opt.disableflags |= mjDSBL_CONSTRAINT;
   expect_computed();
 
-  // Dual noslip (without mjENBL_PRIMALNOSLIP) on a non-flex discrete model
-  // also falls back to computing qacc_smooth.
+  // Dual noslip (without mjENBL_PRIMALNOSLIP) and PGS on a non-flex discrete
+  // model also fall back to computing qacc_smooth.
   constexpr char kRigidXml[] = R"(
   <mujoco>
     <option integrator="discrete" solver="Newton" timestep="0.002"
@@ -9725,6 +9727,203 @@ TEST_F(ForwardTest, DiscreteNewtonQaccSmoothGuardrails) {
   ASSERT_GT(rigid_data->nefc, 0);
   ASSERT_TRUE(rigid_data->efm_active);
   EXPECT_NE(rigid_data->qacc_smooth[0], 0);
+
+  rigid->opt.noslip_iterations = 0;
+  rigid->opt.solver = mjSOL_PGS;
+  mju_zero(rigid_data->qacc_smooth, rigid->nv);
+  mj_forward(rigid.get(), rigid_data.get());
+  EXPECT_NE(rigid_data->qacc_smooth[0], 0);
+}
+
+// Under constrained discrete CG with warmstart enabled, mj_forward/mj_step
+// skips mj_effSolve and efc_b by default (zeroing qacc_smooth and efc_b and
+// avoiding lazy effChol fills) while matching the non-skipped trajectory,
+// handles monolithic CG with unconstrained DOFs, and falls back to computing
+// qacc_smooth when island CG has unconstrained DOFs.
+TEST_F(ForwardTest, DiscreteCGSkipsQaccSmoothByDefault) {
+  constexpr char kClothXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" solver="CG" iterations="200"
+            tolerance="1e-13" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="cloth" type="grid" count="5 5 1" spacing="0.05 0.05 0.05"
+                pos="0 0 1" euler="15 10 0" radius="0.01" dim="2"
+                mass="0.5" dof="full">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+        <elasticity young="1e3" poisson="0.2" damping="0.05" elastic2d="bend"
+                    thickness="0.01"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kClothXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+
+  MjModelPtr model_ref(mj_copyModel(nullptr, model.get()));
+  model_ref->opt.disableflags |= mjDSBL_WARMSTART;
+
+  MjDataPtr data = MakeData(model);
+  MjDataPtr data_ref = MakeData(model_ref);
+
+  const mjtNum sentinel = std::numeric_limits<mjtNum>::infinity();
+  for (int step = 0; step < 15; step++) {
+    for (int i = 0; i < model->nv; i++) {
+      data->qacc_smooth[i] = sentinel;
+    }
+    mj_step(model.get(), data.get());
+    mj_step(model_ref.get(), data_ref.get());
+    ASSERT_GT(data->nefc, 0);
+    ASSERT_GT(data->nefmL, 0);
+    EXPECT_EQ(data->efm_L[0], 2) << "effCholFill must not run at step " << step;
+    for (int i = 0; i < model->nv; i++) {
+      EXPECT_EQ(data->qacc_smooth[i], 0)
+          << "qacc_smooth[" << i << "] not zeroed at step " << step;
+    }
+    for (int i = 0; i < data->nefc; i++) {
+      EXPECT_EQ(data->efc_b[i], 0)
+          << "efc_b[" << i << "] not zeroed at step " << step;
+    }
+  }
+
+  EXPECT_THAT(
+      AsVector(data->qpos, model->nq),
+      Pointwise(MjNear(1e-7, 1e-3), AsVector(data_ref->qpos, model->nq)));
+  EXPECT_THAT(
+      AsVector(data->qvel, model->nv),
+      Pointwise(MjNear(1e-6, 1e-2), AsVector(data_ref->qvel, model->nv)));
+
+  // Calling mj_fwdAcceleration and mj_fwdConstraint directly computes
+  // qacc_smooth and efc_b on demand (compare at the same state).
+  mju_copy(data_ref->qpos, data->qpos, model->nq);
+  mju_copy(data_ref->qvel, data->qvel, model->nv);
+  mj_forward(model.get(), data.get());
+  mj_forward(model_ref.get(), data_ref.get());
+  EXPECT_EQ(data->efm_L[0], 2);
+  mj_fwdAcceleration(model.get(), data.get());
+  EXPECT_EQ(data->efm_L[0], 1);
+  EXPECT_THAT(AsVector(data->qacc_smooth, model->nv),
+              Pointwise(MjNear(1e-10, 1e-4),
+                        AsVector(data_ref->qacc_smooth, model->nv)));
+  mj_fwdConstraint(model.get(), data.get());
+  EXPECT_THAT(AsVector(data->efc_b, data->nefc),
+              Pointwise(MjNear(1e-10, 1e-4),
+                        AsVector(data_ref->efc_b, data_ref->nefc)));
+
+  // Primal NoSlip with CG also skips qacc_smooth and matches reference.
+  model->opt.noslip_iterations = 3;
+  model->opt.enableflags |= mjENBL_PRIMALNOSLIP;
+  model_ref->opt.noslip_iterations = 3;
+  model_ref->opt.enableflags |= mjENBL_PRIMALNOSLIP;
+  mj_resetData(model.get(), data.get());
+  mj_resetData(model_ref.get(), data_ref.get());
+  mj_step(model.get(), data.get());
+  mj_step(model_ref.get(), data_ref.get());
+  EXPECT_EQ(data->efm_L[0], 2);
+  EXPECT_EQ(data->qacc_smooth[0], 0);
+  EXPECT_THAT(
+      AsVector(data->qacc, model->nv),
+      Pointwise(MjNear(1e-6, 1e-2), AsVector(data_ref->qacc, model->nv)));
+
+  // 2D flex + unconstrained free ball: CG runs monolithically (effCholReserved)
+  // so it still skips qacc_smooth and solves the unconstrained free ball too.
+  constexpr char kClothAndBallXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" solver="CG" iterations="200"
+            tolerance="1e-13" timestep="0.002"/>
+    <worldbody>
+      <body name="free_ball" pos="2 0 1">
+        <freejoint/>
+        <geom type="sphere" size="0.05" mass="0.2" contype="0" conaffinity="0"/>
+      </body>
+      <flexcomp name="cloth" type="grid" count="4 4 1" spacing="0.05 0.05 0.05"
+                pos="0 0 1" euler="15 10 0" radius="0.01" dim="2"
+                mass="0.5" dof="full">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+        <elasticity young="1e3" poisson="0.2" damping="0.05" elastic2d="bend"
+                    thickness="0.01"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr mixed =
+      LoadModelFromString(kClothAndBallXml, error, sizeof(error));
+  ASSERT_THAT(mixed.get(), NotNull()) << error;
+  MjModelPtr mixed_ref(mj_copyModel(nullptr, mixed.get()));
+  mixed_ref->opt.disableflags |= mjDSBL_WARMSTART;
+  MjDataPtr mixed_data = MakeData(mixed);
+  MjDataPtr mixed_ref_data = MakeData(mixed_ref);
+  mj_forward(mixed.get(), mixed_data.get());
+  mj_forward(mixed_ref.get(), mixed_ref_data.get());
+  ASSERT_GT(mixed_data->nisland, 0);
+  ASSERT_LT(mixed_data->nidof, mixed->nv);
+  EXPECT_EQ(mixed_data->efm_L[0], 2);
+  EXPECT_EQ(mixed_data->qacc_smooth[2], 0);
+  EXPECT_THAT(
+      AsVector(mixed_data->qacc, mixed->nv),
+      Pointwise(MjNear(1e-6, 1e-2), AsVector(mixed_ref_data->qacc, mixed->nv)));
+
+  // 3D flex + unconstrained free ball: CG uses island solves (no sparse factor)
+  // so nidof < nv must fall back to computing qacc_smooth.
+  constexpr char kTetAndBallXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" solver="CG" iterations="200"
+            tolerance="1e-10" timestep="0.002"/>
+    <worldbody>
+      <geom type="plane" size="5 5 0.1"/>
+      <body name="free_ball" pos="2 0 1">
+        <freejoint/>
+        <geom type="sphere" size="0.05" mass="0.2" contype="0" conaffinity="0"/>
+      </body>
+      <flexcomp name="box" type="grid" count="3 3 3" spacing="0.05 0.05 0.05"
+                pos="0 0 0.04" radius="0.01" dim="3" mass="0.5" dof="full">
+        <contact selfcollide="none"/>
+        <elasticity young="1e4" poisson="0.2" damping="0.05"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr tet = LoadModelFromString(kTetAndBallXml, error, sizeof(error));
+  ASSERT_THAT(tet.get(), NotNull()) << error;
+  MjDataPtr tet_data = MakeData(tet);
+  mj_forward(tet.get(), tet_data.get());
+  ASSERT_GT(tet_data->nisland, 0);
+  ASSERT_LT(tet_data->nidof, tet->nv);
+  EXPECT_NE(tet_data->qacc_smooth[2], 0);
+
+  // With islands disabled, monolithic 3D CG skips qacc_smooth too.
+  tet->opt.disableflags |= mjDSBL_ISLAND;
+  mju_zero(tet_data->qacc_smooth, tet->nv);
+  mj_forward(tet.get(), tet_data.get());
+  EXPECT_EQ(tet_data->qacc_smooth[2], 0);
+
+  // 1D bending rod under CG keeps qacc_smooth (O(N) sparse Cholesky avoids
+  // diagonal-preconditioner stagnation on stiff beams).
+  constexpr char kRodXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" solver="CG" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="rod" type="grid" count="6 1 1" spacing="0.05 0.05 0.05"
+                pos="0 0 1" radius="0.005" dim="1" mass="0.2">
+        <pin id="0 1"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+        <elasticity young="1e6" damping="0.02"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr rod = LoadModelFromString(kRodXml, error, sizeof(error));
+  ASSERT_THAT(rod.get(), NotNull()) << error;
+  MjDataPtr rod_data = MakeData(rod);
+  mj_forward(rod.get(), rod_data.get());
+  ASSERT_GT(rod_data->nefc, 0);
+  EXPECT_EQ(rod_data->efm_L[0], 1);
+  EXPECT_NE(rod_data->qacc_smooth[2], 0);
 }
 
 }  // namespace

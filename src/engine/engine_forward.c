@@ -1198,11 +1198,11 @@ static void warmstart(const mjModel* m, mjData* d) {
 
 // mju_dispatch callback: solve one island
 static void solveIslandTask(const mjModel* m, mjData* d, void* arg, int thread_id, int island) {
+  int skip_smooth = arg ? *(const int*)arg : 0;
   if (m->opt.solver == mjSOL_NEWTON) {
-    int skip_smooth = arg ? *(const int*)arg : 0;
     mj_solNewton_island(m, d, island, m->opt.iterations, skip_smooth);
   } else if (m->opt.solver == mjSOL_CG) {
-    mj_solCG_island(m, d, island, m->opt.iterations);
+    mj_solCG_island(m, d, island, m->opt.iterations, skip_smooth);
   } else {
     mj_solPGS_island(m, d, island, m->opt.iterations);
   }
@@ -1267,12 +1267,12 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     return;
   }
 
-  // when qacc_smooth was skipped (constrained discrete Newton), zero efc_b and start directly
+  // when qacc_smooth was skipped (constrained discrete Newton/CG), zero efc_b and start directly
   // from qacc_warmstart (sleeping DOFs stay at zero)
   if (skip_smooth) {
     mju_zero(d->efc_b, nefc);
     mju_copy(d->qacc, d->qacc_warmstart, nv);
-    if (d->nisland > 0 && d->nidof < nv) {
+    if (mjENABLED(mjENBL_SLEEP) && d->nisland > 0 && d->nidof < nv) {
       for (int i=d->nidof; i < nv; i++) {
         d->qacc[d->map_idof2dof[i]] = 0;
       }
@@ -1364,7 +1364,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       break;
 
     case mjSOL_CG:                      // CG
-      mj_solCG(m, d, m->opt.iterations);
+      mj_solCG(m, d, m->opt.iterations, skip_smooth);
       break;
 
     case mjSOL_NEWTON:                  // Newton

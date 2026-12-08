@@ -1317,8 +1317,8 @@ Warmstart
 
 If warmstarts are not :ref:`disabled <option-flag-warmstart>`, the MJWarp solver warmstart always initializes the
 acceleration with ``qacc_warmstart``. In contrast, MuJoCo generally compares ``qacc_smooth`` and ``qacc_warmstart`` to
-choose the lower-cost initialization, except on constrained :ref:`discrete<geIntegration>` Newton steps where MuJoCo
-also starts directly from ``qacc_warmstart`` (see :ref:`Warmstart<soWarmstart>`).
+choose the lower-cost initialization, except on constrained :ref:`discrete<geIntegration>` Newton and CG steps where
+MuJoCo also starts directly from ``qacc_warmstart`` (see :ref:`Warmstart<soWarmstart>`).
 
 Inertia matrix factorization
 ----------------------------
@@ -1331,11 +1331,12 @@ MuJoCo's sparse reverse-mode ``L'DL`` routine, or a simple diagonal inverse rout
 Discrete smooth solve
 ---------------------
 
-Under ``integrator="discrete"`` with ``solver="Newton"``, ``opt.run_qacc_smooth`` defaults to ``False`` (matching
-MuJoCo's skip in :ref:`Warmstart<soWarmstart>`): when warmstarts are enabled and dual :ref:`NoSlip<soNoSlip>` is
-disabled (including under :ref:`primalnoslip<option-flag-primalnoslip>`), ``mjw.forward`` and ``mjw.step`` skip
-computing ``qacc_smooth`` (leaving it stale) and factorizing the effective metric, and start Newton directly from
-``qacc_warmstart``. Set ``opt.run_qacc_smooth = True`` if ``qacc_smooth`` is needed. When ``qacc_smooth`` is computed
+Under ``integrator="discrete"`` with ``solver="Newton"`` or ``solver="CG"``, ``opt.run_qacc_smooth`` defaults to
+``False`` (matching MuJoCo's skip in :ref:`Warmstart<soWarmstart>`): when warmstarts are enabled and dual
+:ref:`NoSlip<soNoSlip>` is disabled (including under :ref:`primalnoslip<option-flag-primalnoslip>`), ``mjw.forward``
+and ``mjw.step`` skip computing ``qacc_smooth`` (leaving it stale) and unused effective-metric factorizations, and
+start the solver directly from ``qacc_warmstart``. ``CG`` with 1D bending rods keeps computing ``qacc_smooth``. Set
+``opt.run_qacc_smooth = True`` if ``qacc_smooth`` is needed. When ``qacc_smooth`` is computed
 and the 3x3-block sparse factor does not cover the metric, MuJoCo solves it directly by Cholesky whereas MJWarp keeps
 parallel Jacobi-preconditioned CG in ``eff_solve`` for non-covered 3D and articulated flexes, since serial per-world
 factorizations or sweeps over large ``nv`` underperform parallel GPU matvecs; both converge to the same
@@ -1373,9 +1374,10 @@ Additional MJWarp-only options are available:
   (:class:`mjw.BroadphaseFilter <mujoco_warp.BroadphaseFilter>`)
 - ``graph_conditional``: use CUDA graph conditional
 - ``run_collision_detection``: use collision detection routine
-- ``run_qacc_smooth``: compute ``qacc_smooth`` and factorize ``M`` before the Newton solver (defaults to ``False`` for
-  ``integrator="discrete"``, ``True`` otherwise; ignored with ``CG``, disabled warmstart, dual NoSlip, or zero
-  ``njmax`` or ``iterations``)
+- ``run_qacc_smooth``: compute ``qacc_smooth`` and unused metric/inertia factorizations before the solver (defaults to
+  ``False`` for ``integrator="discrete"``, ``True`` otherwise; applies to ``Newton`` and to ``integrator="discrete"``
+  ``CG``, except ``CG`` with 1D bending rods keeps computing ``qacc_smooth``; also ignored with non-discrete ``CG``,
+  disabled warmstart, dual NoSlip, or zero ``njmax`` or ``iterations``)
 - ``contact_sensor_maxmatch``: maximum number of contacts for contact sensor matching criteria
 - ``warn_overflow``: warn if simulation overflow is encountered
 - ``deterministic``: bitmask for :ref:`deterministic execution <mjwDeterminism>`

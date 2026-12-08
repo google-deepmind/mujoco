@@ -35,6 +35,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import DeterminismType
 from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import EqType
+from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
 from mujoco.mjx.third_party.mujoco_warp._src.types import ObjType
@@ -4436,7 +4437,10 @@ def skip_qacc_smooth(m: Model, d: Data) -> bool:
   """Whether qacc_smooth and its factorization are skipped (opt.run_qacc_smooth)."""
   return (
     (not m.opt.run_qacc_smooth)
-    and (m.opt.solver == SolverType.NEWTON)
+    and (
+      m.opt.solver == SolverType.NEWTON
+      or (m.opt.solver == SolverType.CG and m.opt.integrator == IntegratorType.DISCRETE and m.nflexrodhinge == 0)
+    )
     and (not (m.opt.disableflags & DisableBit.WARMSTART))
     and (m.opt.noslip_iterations == 0 or bool(m.opt.enableflags & EnableBit.PRIMALNOSLIP))
     and (m.opt.iterations > 0)

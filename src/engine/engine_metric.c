@@ -4221,17 +4221,27 @@ int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver) {
 }
 
 
-// return 1 when forward dynamics can skip qacc_smooth and efc_b under constrained discrete Newton:
-// requires active effective metric, Newton solver, warmstart enabled, no IPC, no dual NoSlip,
-// positive iteration budget, nefc > 0, and every awake DOF belonging to a constrained island
-// (or monolithic Newton with all DOFs awake)
+// return 1 when forward dynamics can skip qacc_smooth and efc_b under constrained discrete primal
+// solvers (Newton and CG): requires active effective metric, Newton or CG solver, warmstart
+// enabled, no IPC, no dual NoSlip, positive iteration budget, nefc > 0, and every awake DOF
+// belonging to a constrained island (or monolithic solve with all DOFs awake)
 int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d) {
-  if (!d->efm_active || m->opt.solver != mjSOL_NEWTON || mjDISABLED(mjDSBL_WARMSTART) ||
-      mjENABLED(mjENBL_IPC) || m->opt.iterations <= 0 || d->nefc == 0 ||
+  if (!d->efm_active || (m->opt.solver != mjSOL_NEWTON && m->opt.solver != mjSOL_CG) ||
+      mjDISABLED(mjDSBL_WARMSTART) || mjENABLED(mjENBL_IPC) ||
+      m->opt.iterations <= 0 || d->nefc == 0 ||
       (m->opt.noslip_iterations > 0 && !mjENABLED(mjENBL_PRIMALNOSLIP))) {
     return 0;
   }
-  if (d->nisland > 0) {
+  // 1D bending rods have O(N^4) conditioning under CG's diagonal preconditioner, whereas their
+  // O(N) sparse Cholesky qacc_smooth solve is cheap and avoids CG stagnation
+  if (m->opt.solver == mjSOL_CG) {
+    for (int f=0; f < m->nflex; f++) {
+      if (m->flex_dim[f] == 1 && m->flex_bendingadr[f] >= 0 && !m->flex_rigid[f]) {
+        return 0;
+      }
+    }
+  }
+  if (d->nisland > 0 && !mj_effCGMonolithic(m, d, m->opt.solver)) {
     int nv_expected = mjENABLED(mjENBL_SLEEP) ? d->nv_awake : m->nv;
     if (d->nidof != nv_expected) {
       return 0;
