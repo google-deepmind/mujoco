@@ -39,6 +39,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import EFM_TREE_BLK_MAX
 from mujoco.mjx.third_party.mujoco_warp._src.types import FLEX_INTERP_MAX_NODES
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import ROD_HINGE_SIZE
+from mujoco.mjx.third_party.mujoco_warp._src.types import SHELL_BEND_SIZE
 from mujoco.mjx.third_party.mujoco_warp._src.types import BiasType
 from mujoco.mjx.third_party.mujoco_warp._src.types import CtrlInput
 from mujoco.mjx.third_party.mujoco_warp._src.types import Data
@@ -54,7 +55,9 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
 from mujoco.mjx.third_party.mujoco_warp._src.types import TendonType
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat43
+from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec6
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec6i
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec10
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import event_scope
@@ -3380,17 +3383,23 @@ def _eff_flex_bend_stiff(general_csr: bool, max_records: int, deterministic: boo
     flex_interp: wp.array[int],
     flex_vertadr: wp.array[int],
     flex_edgeadr: wp.array[int],
+    flex_edgenum: wp.array[int],
+    flex_elemadr: wp.array[int],
+    flex_elemdataadr: wp.array[int],
+    flex_elemedgeadr: wp.array[int],
     flex_bendingadr: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_edge: wp.array[wp.vec2i],
     flex_edgeflap: wp.array[wp.vec2i],
+    flex_elem: wp.array[int],
+    flex_elemedge: wp.array[int],
     flex_bending: wp.array[float],
     flex_damping: wp.array[float],
     flex_rigid: wp.array[bool],
     efm_K_rownnz: wp.array[int],
     efm_K_rowadr: wp.array[int],
     efm_K_colind: wp.array[int],
-    flex_edgeflexid: wp.array[int],
+    flex_elemflexid: wp.array[int],
     flex_simple: wp.array[bool],
     # Data in:
     xquat_in: wp.array2d[wp.quat],
@@ -3400,9 +3409,9 @@ def _eff_flex_bend_stiff(general_csr: bool, max_records: int, deterministic: boo
     # Data out:
     efm_K_val_out: wp.array2d[float],
   ):
-    worldid, edgeid = wp.tid()
+    worldid, elemid = wp.tid()
 
-    f = flex_edgeflexid[edgeid]
+    f = flex_elemflexid[elemid]
     if f < 0 or flex_interp[f] != 0 or flex_rigid[f] or flex_dim[f] != 2:
       return
     if not wp.static(general_csr) and not flex_simple[f]:
@@ -3412,16 +3421,6 @@ def _eff_flex_bend_stiff(general_csr: bool, max_records: int, deterministic: boo
     if bendingadr < 0:
       return
 
-    flap = flex_edgeflap[edgeid]
-    if flap[1] == -1:
-      return
-
-    local_edgeid = edgeid - flex_edgeadr[f]
-    bend_offset = bendingadr + 17 * local_edgeid
-    # keep only convex stencils so the metric stays SPD
-    if not passive.flex_bend_convex(flex_bending, bend_offset):
-      return
-
     timestep = opt_timestep[worldid % opt_timestep.shape[0]]
     s1 = 0.0 if (opt_disableflags & DisableBit.SPRING) else timestep * timestep
     s2 = 0.0 if (opt_disableflags & DisableBit.DAMPER) else timestep
@@ -3429,78 +3428,116 @@ def _eff_flex_bend_stiff(general_csr: bool, max_records: int, deterministic: boo
     if scale == 0.0:
       return
 
+    local_t = elemid - flex_elemadr[f]
+    m_off = bendingadr + flex_edgenum[f] + SHELL_BEND_SIZE * local_t
+    M0 = flex_bending[m_off + 0]
+    M1 = flex_bending[m_off + 1]
+    M2 = flex_bending[m_off + 2]
+    M3 = flex_bending[m_off + 3]
+    M4 = flex_bending[m_off + 4]
+    M5 = flex_bending[m_off + 5]
+    if M0 == 0.0 and M1 == 0.0 and M2 == 0.0 and M3 == 0.0 and M4 == 0.0 and M5 == 0.0:
+      return
+
+    ed_base = flex_elemdataadr[f] + 3 * local_t
+    ee_base = flex_elemedgeadr[f] + 3 * local_t
+    elem = wp.vec3i(flex_elem[ed_base + 0], flex_elem[ed_base + 1], flex_elem[ed_base + 2])
+    eedge = wp.vec3i(
+      flex_elemedge[ee_base + 0],
+      flex_elemedge[ee_base + 1],
+      flex_elemedge[ee_base + 2],
+    )
+    edgeadr = flex_edgeadr[f]
+    np_, patch = passive.shell_bend_patch(elem, eedge, edgeadr, flex_edgeflap)
+
     vbase = flex_vertadr[f]
-    edge = flex_edge[edgeid]
-    gverts = wp.vec4i(vbase + edge[0], vbase + edge[1], vbase + flap[0], vbase + flap[1])
+    vpos = mat63()
+    for p in range(6):
+      if p < np_:
+        vpos[p] = flexvert_xpos_in[worldid, vbase + patch[p]]
+
+    ei0 = edgeadr + eedge[0]
+    ei1 = edgeadr + eedge[1]
+    ei2 = edgeadr + eedge[2]
+    ok0, _th0, G0 = passive.shell_bend_edge_grad(vpos, np_, patch, flex_edge[ei0], flex_edgeflap[ei0], elem[0])
+    ok1, _th1, G1 = passive.shell_bend_edge_grad(vpos, np_, patch, flex_edge[ei1], flex_edgeflap[ei1], elem[1])
+    ok2, _th2, G2 = passive.shell_bend_edge_grad(vpos, np_, patch, flex_edge[ei2], flex_edgeflap[ei2], elem[2])
+    if not ok0 and not ok1 and not ok2:
+      return
+
+    MG0 = mat63()
+    MG1 = mat63()
+    MG2 = mat63()
+    for p in range(6):
+      if p < np_:
+        g0 = G0[p]
+        g1 = G1[p]
+        g2 = G2[p]
+        MG0[p] = M0 * g0 + M1 * g1 + M2 * g2
+        MG1[p] = M1 * g0 + M3 * g1 + M4 * g2
+        MG2[p] = M2 * g0 + M4 * g1 + M5 * g2
 
     if wp.static(general_csr):
-      bodies = wp.vec4i(0, 0, 0, 0)
-      for k in range(4):
-        raw_bk = flex_vertbodyid[gverts[k]]
-        if raw_bk >= 0:
-          bk = body_weldid[raw_bk]
-          if body_dofnum[bk] > 0:
-            bodies[k] = bk
-      for i in range(4):
-        bi = bodies[i]
-        if bi > 0:
-          pt_i = flexvert_xpos_in[worldid, gverts[i]]
-          for j in range(4):
-            bj = bodies[j]
-            if bj > 0:
-              q = scale * flex_bending[bend_offset + 4 * i + j]
-              if q != 0.0:
-                world_blk = wp.mat33(q, 0.0, 0.0, 0.0, q, 0.0, 0.0, 0.0, q)
-                _scatter_flex_block_gen(
-                  body_rootid,
-                  body_dofnum,
-                  body_dofadr,
-                  dof_parentid,
-                  efm_K_rownnz,
-                  efm_K_rowadr,
-                  efm_K_colind,
-                  subtree_com_in,
-                  cdof_in,
-                  worldid,
-                  bi,
-                  bj,
-                  pt_i,
-                  flexvert_xpos_in[worldid, gverts[j]],
-                  world_blk,
-                  efm_K_val_out,
-                )
-    else:
-      dofs = wp.vec4i(-1, -1, -1, -1)
-      bodies = wp.vec4i(-1, -1, -1, -1)
-      for k in range(4):
-        raw_bk = flex_vertbodyid[gverts[k]]
-        if raw_bk >= 0:
-          bk = body_weldid[raw_bk]
-          bodies[k] = bk
-          if body_dofnum[bk] == 3:
-            dofs[k] = body_dofadr[bk]
-
-      for i in range(4):
-        dof_i = dofs[i]
-        if dof_i >= 0 and efm_K_rownnz[dof_i] > 0:
+      bodies = vec6i(0, 0, 0, 0, 0, 0)
+      for p in range(6):
+        if p < np_:
+          raw_bp = flex_vertbodyid[vbase + patch[p]]
+          if raw_bp >= 0:
+            bp = body_weldid[raw_bp]
+            if body_dofnum[bp] > 0:
+              bodies[p] = bp
+      for i in range(6):
+        if i < np_:
           bi = bodies[i]
-          qi = xquat_in[worldid, bi]
-          R_bi_T = wp.transpose(math.quat_to_mat(qi))
-          for j in range(4):
-            dof_j = dofs[j]
-            if dof_j >= 0:
-              q = scale * flex_bending[bend_offset + 4 * i + j]
-              if q != 0.0:
+          if bi > 0:
+            pt_i = vpos[i]
+            for j in range(6):
+              if j < np_:
                 bj = bodies[j]
-                qj = xquat_in[worldid, bj]
-                if bi == bj or qi == qj:
-                  for r in range(3):
-                    row = dof_i + r
-                    idx = _find_csr_col(efm_K_rowadr[row], efm_K_rownnz[row], dof_j, efm_K_colind)
-                    if idx >= 0:
-                      wp.atomic_add(efm_K_val_out, worldid, idx + r, q)
-                else:
-                  blkd = q * (R_bi_T * math.quat_to_mat(qj))
+                if bj > 0:
+                  world_blk = scale * (wp.outer(G0[i], MG0[j]) + wp.outer(G1[i], MG1[j]) + wp.outer(G2[i], MG2[j]))
+                  _scatter_flex_block_gen(
+                    body_rootid,
+                    body_dofnum,
+                    body_dofadr,
+                    dof_parentid,
+                    efm_K_rownnz,
+                    efm_K_rowadr,
+                    efm_K_colind,
+                    subtree_com_in,
+                    cdof_in,
+                    worldid,
+                    bi,
+                    bj,
+                    pt_i,
+                    vpos[j],
+                    world_blk,
+                    efm_K_val_out,
+                  )
+    else:
+      dofs = vec6i(-1, -1, -1, -1, -1, -1)
+      bodies = vec6i(-1, -1, -1, -1, -1, -1)
+      for p in range(6):
+        if p < np_:
+          raw_bp = flex_vertbodyid[vbase + patch[p]]
+          if raw_bp >= 0:
+            bp = body_weldid[raw_bp]
+            bodies[p] = bp
+            if body_dofnum[bp] == 3:
+              dofs[p] = body_dofadr[bp]
+
+      for i in range(6):
+        if i < np_:
+          dof_i = dofs[i]
+          if dof_i >= 0 and efm_K_rownnz[dof_i] > 0:
+            bi = bodies[i]
+            R_bi_T = wp.transpose(math.quat_to_mat(xquat_in[worldid, bi]))
+            for j in range(6):
+              if j < np_:
+                dof_j = dofs[j]
+                if dof_j >= 0:
+                  block = scale * (wp.outer(G0[i], MG0[j]) + wp.outer(G1[i], MG1[j]) + wp.outer(G2[i], MG2[j]))
+                  blkd = R_bi_T * block * math.quat_to_mat(xquat_in[worldid, bodies[j]])
                   for r in range(3):
                     row = dof_i + r
                     idx = _find_csr_col(efm_K_rowadr[row], efm_K_rownnz[row], dof_j, efm_K_colind)
@@ -4839,8 +4876,12 @@ def eff_build(m: Model, d: Data):
     )
 
     wp.launch(
-      _eff_flex_bend_stiff(gen_csr, (16 * c2 if gen_csr else 144) if det_atomics else 0, det_atomics),
-      dim=(d.nworld, m.nflexedge),
+      _eff_flex_bend_stiff(
+        gen_csr,
+        (36 * c2 if gen_csr else 324) if det_atomics else 0,
+        det_atomics,
+      ),
+      dim=(d.nworld, m.nflexelem),
       inputs=[
         m.opt.timestep,
         m.opt.disableflags,
@@ -4853,17 +4894,23 @@ def eff_build(m: Model, d: Data):
         m.flex_interp,
         m.flex_vertadr,
         m.flex_edgeadr,
+        m.flex_edgenum,
+        m.flex_elemadr,
+        m.flex_elemdataadr,
+        m.flex_elemedgeadr,
         m.flex_bendingadr,
         m.flex_vertbodyid,
         m.flex_edge,
         m.flex_edgeflap,
+        m.flex_elem,
+        m.flex_elemedge,
         m.flex_bending,
         m.flex_damping,
         m.flex_rigid,
         m.efm_K_rownnz,
         m.efm_K_rowadr,
         m.efm_K_colind,
-        m.flex_edgeflexid,
+        m.flex_elemflexid,
         m.flex_simple,
         d.xquat,
         d.subtree_com,

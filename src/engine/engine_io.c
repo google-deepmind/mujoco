@@ -3239,6 +3239,14 @@ const char* mj_validateReferences(const mjModel* m) {
       }
     }
     int dim = m->flex_dim[f];
+    if (dim == 2 && !m->flex_interp[f] && m->flex_bendingadr[f] >= 0) {
+      int nedge = m->flex_edgenum[f];
+      mjtSize ntri = boundedProduct(m->flex_elemnum[f], mjSHELL_BEND_SIZE, INT_MAX);
+      if (nedge < 0 || ntri < 0 || ntri > INT_MAX - nedge ||
+          !validRange(m->flex_bendingadr[f], (mjtSize)nedge + ntri, m->nflexbending)) {
+        return "Invalid model: flex_bendingadr out of bounds.";
+      }
+    }
     if (dim == 1 && m->flex_bendingadr[f] >= 0) {
       mjtNum nhinge = m->flex_bending[m->flex_bendingadr[f]];
       if (!(nhinge >= 0 && nhinge < (1 << 28))) {

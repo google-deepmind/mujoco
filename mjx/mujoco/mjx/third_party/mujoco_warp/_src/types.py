@@ -30,6 +30,7 @@ MJ_MINMU = mujoco.mjMINMU  # minimum friction
 MJ_MINAWAKE = mujoco.mjMINAWAKE  # minimum number of timesteps before sleeping
 FLEX_STIFFNESS_3D = 24  # flex_stiffness values per 3D element
 ROD_HINGE_SIZE = 10  # flex_bending values per 1D rod hinge record
+SHELL_BEND_SIZE = 6  # flex_bending upper-triangle M_T values per 2D triangle
 
 # maximum size (by number of edges) of an horizon in EPA algorithm
 MJ_MAX_EPAHORIZON = 24

@@ -1182,7 +1182,7 @@ TEST_F(SolverTest, Discrete2DFlexNewtonSparseMatchesDense) {
       // per factor plus nH; reordered solver_nnz is well below that bound
       int num_factors = (cone == mjCONE_ELLIPTIC) ? 2 : 1;
       EXPECT_GT(data_sparse->solver_nnz[0], data_sparse->nJ);
-      EXPECT_LT(data_sparse->solver_nnz[0], num_factors * 35000 + 20000);
+      EXPECT_LT(data_sparse->solver_nnz[0], num_factors * 37000 + 20000);
 
       for (int i = 0; i < model->nv; i++) {
         EXPECT_NEAR(data_sparse->qacc_smooth[i], data_dense->qacc_smooth[i],
@@ -1310,7 +1310,7 @@ TEST_F(SolverTest, Discrete2DFlexNewtonThreadPool) {
   // nontrivial perm and have solver_nnz well below natural-order fill (~17.5k)
   for (int isl = 0; isl < 2; isl++) {
     EXPECT_GT(data_single->solver_nnz[isl], 0);
-    EXPECT_LT(data_single->solver_nnz[isl], 12000);
+    EXPECT_LT(data_single->solver_nnz[isl], 13500);
   }
   for (int i = 0; i < model->nv; i++) {
     EXPECT_MJTNUM_EQ(data_threaded->qacc[i], data_single->qacc[i]);

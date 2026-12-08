@@ -983,9 +983,10 @@
     X( flex_edgeadr,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_edgenum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_elemadr,         0,          mjSC_IN,    mjSC_IN,    0          ) \
-    X( flex_elemnum,         0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( flex_elemnum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_elemdataadr,     0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_stiffnessadr,    mjSC_IN,    0,          0,          mjSC_IN    ) \
+    X( flex_elemedgeadr,     0,          0,          0,          mjSC_IN    ) \
     X( flex_bendingadr,      mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_shellnum,        0,          mjSC_IN,    0,          0          ) \
     X( flex_shelldataadr,    0,          mjSC_IN,    0,          0          ) \
@@ -995,11 +996,12 @@
     X( flex_edge,            mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_edgeflap,        0,          0,          0,          mjSC_IN    ) \
     X( flex_elem,            0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( flex_elemedge,        0,          0,          0,          mjSC_IN    ) \
     X( flex_shell,           0,          mjSC_IN,    0,          0          ) \
     X( flex_vert,            0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_vert0,           0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_node,            0,          mjSC_IN,    mjSC_IN,    0          ) \
-    X( flexedge_length0,     0,          mjSC_OUT,   0,          0          ) \
+    X( flexedge_length0,     0,          mjSC_OUT,   0,          mjSC_IN    ) \
     X( flexedge_invweight0,  0,          0,          mjSC_OUT,   0          ) \
     X( flexvert_weight0,     0,          mjSC_OUT,   0,          0          ) \
     X( flexelem_weight0,     0,          mjSC_OUT,   0,          0          ) \

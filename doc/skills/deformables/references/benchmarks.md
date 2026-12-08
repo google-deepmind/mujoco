@@ -177,6 +177,12 @@ Reference center deflection: Navier `0.004062 q a^4 / D = 0.1741` mm (simply
 supported, 1 outer ring pinned) and Taylor-Govindjee `0.001265 q a^4 / D =
 0.0542` mm (clamped, 2 outer rings pinned).
 
+> **Historical note:** This 2D plate section was measured with the old Cubic
+> Shells bending model (prior to the switch to area-weighted $CR_1$ bending,
+> which eliminates the ~1.8x `type="grid"` diagonal anisotropy and restores
+> Poisson coupling). The table and bullets below will be refreshed once the
+> current flex CL series settles.
+
 *Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=plate`
 `--timing_steps=500` (`nefc = 0`).*
 

@@ -677,6 +677,39 @@ TEST_F(ValidateReferencesTest, RodBendingRange) {
   EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
 }
 
+TEST_F(ValidateReferencesTest, Flex2DBendingValidation) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="sheet" type="grid" dim="2" count="3 3 1"
+                spacing="0.1 0.1 0.1" radius="0.005" mass="1">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="bend"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_GE(model->flex_bendingadr[0], 0);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // Truncating nflexbending below edgenum + 6 * elemnum is rejected.
+  int saved_nbend = model->nflexbending;
+  model->nflexbending = model->flex_edgenum[0] + 6 * model->flex_elemnum[0] - 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_bendingadr"));
+  model->nflexbending = saved_nbend;
+
+  // Shifting flex_bendingadr so the M_T block extends past nflexbending is
+  // rejected even when the leading rest-angle entries still fit.
+  int saved_badr = model->flex_bendingadr[0];
+  model->flex_bendingadr[0] = model->nflexbending - model->flex_edgenum[0];
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_bendingadr"));
+  model->flex_bendingadr[0] = saved_badr;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
 TEST_F(ValidateReferencesTest, GeomCondim) {
   static const char xml[] = R"(
   <mujoco>

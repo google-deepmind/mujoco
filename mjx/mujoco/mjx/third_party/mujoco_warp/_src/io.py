@@ -312,6 +312,10 @@ def _eff_flex_stiff_possible(mjm: mujoco.MjModel, f: int) -> bool:
     return True
   if badr < 0:
     return False
+  if mjm.flex_dim[f] == 2 and mjm.flex_interp[f] == 0:
+    start = badr + int(mjm.flex_edgenum[f])
+    end = start + types.SHELL_BEND_SIZE * int(mjm.flex_elemnum[f])
+    return bool(np.any(mjm.flex_bending[start:end] != 0))
   end = mjm.nflexbending
   for g in range(f + 1, mjm.nflex):
     if mjm.flex_bendingadr[g] >= 0:
@@ -874,6 +878,17 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     for fi in range(mjm.nflex):
       if abs(mjm.flex_interp[fi]) == 2:
         raise NotImplementedError("Quadratic flex interpolation (dof=quadratic) is not supported.")
+      # TODO(team): remove once mujoco >= 4.1.1 is required.
+      if mjm.flex_dim[fi] == 2 and mjm.flex_interp[fi] == 0 and mjm.flex_bendingadr[fi] >= 0:
+        badr = int(mjm.flex_bendingadr[fi])
+        bend_end = mjm.nflexbending
+        for g in range(fi + 1, mjm.nflex):
+          if mjm.flex_bendingadr[g] >= 0:
+            bend_end = int(mjm.flex_bendingadr[g])
+            break
+        expected_len = int(mjm.flex_edgenum[fi]) + types.SHELL_BEND_SIZE * int(mjm.flex_elemnum[fi])
+        if not util_pkg.check_version("mujoco>=4.1.1.dev0") or (bend_end - badr) != expected_len:
+          raise NotImplementedError("2D flex CR1 bending requires mujoco>=4.1.1.")
       if mjm.flex_interp[fi] >= 0:
         continue
       bendingadr = mjm.flex_bendingadr[fi]

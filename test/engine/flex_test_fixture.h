@@ -239,7 +239,7 @@ class FlexFrameTest : public MujocoTest,
       mjd_flexBend_mul(model.get(), data.get(), product.data(), solution.data(),
                        h * h, h);
       for (int row = 0; row < nv; row++) {
-        EXPECT_THAT(product[row], MjNear(rhs[row], 1e-12, 2e-6))
+        EXPECT_THAT(product[row], MjNear(rhs[row], 1e-12, 1e-5))
             << row << ", " << col;
       }
     }

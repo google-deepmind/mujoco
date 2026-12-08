@@ -285,6 +285,65 @@ void mj_flexHessian(const mjModel* m, mjData* d, int f);
 void mj_flexHessianMul(const mjModel* m, const mjData* d, int f, mjtNum* res,
                        const mjtNum* vec, mjtNum scale);
 
+//-------------------------- 2D shell bending ------------------------------------------------------
+
+// 2D non-interpolated flex_bending layout (size: edgenum + mjSHELL_BEND_SIZE * elemnum):
+//   [0 .. edgenum-1]:                     rest dihedral angle theta_0 per edge (0 on boundary)
+//   [edgenum + 6*t + 0..5]:               upper triangle [M00, M01, M02, M11, M12, M22] of the
+//                                         3x3 SPD area-weighted Crouzeix-Raviart bending matrix
+//                                         M_T for triangle t, indexed by flex_elemedge[3*t + 0..2]
+#define mjSHELL_BEND_SIZE 6
+
+// wrap an angle into [-pi, pi]
+static inline mjtNum mj_wrapAngle(mjtNum a) {
+  if (a > mjPI || a < -mjPI) {
+    a -= 2 * mjPI * mju_floor((a + mjPI) / (2 * mjPI));
+  }
+  return a;
+}
+
+// signed dihedral angle theta in [-pi, pi] between triangles (x0, x1, x2) and (x1, x0, x3) across
+// shared edge (x0, x1), and its exact gradient grad[0..3] with respect to (x0, x1, x2, x3);
+// regularizes nearly collapsed flaps (altitude/edge < 1e-3); returns 0 if completely degenerate
+int mj_dihedralAngleGrad(const mjtNum x0[3], const mjtNum x1[3],
+                         const mjtNum x2[3], const mjtNum x3[3],
+                         mjtNum* theta_out, mjtNum grad[4][3]);
+
+// collect the up-to-6 unique local vertex ids of triangle t's 2D bending patch (its 3 vertices
+// plus the opposite flap vertices of its interior edges) into patch[0..np-1]; returns np
+static inline int mj_shellBendPatch(const int elem[3], const int eedge[3],
+                                    const int* edgeflap, int patch[6]) {
+  int np = 3;
+  patch[0] = elem[0];
+  patch[1] = elem[1];
+  patch[2] = elem[2];
+  for (int k = 0; k < 3; k++) {
+    const int* flap = edgeflap + 2*eedge[k];
+    if (flap[1] < 0) {
+      continue;
+    }
+    int opp = -1;
+    if (flap[0] == elem[k]) {
+      opp = flap[1];
+    } else if (flap[1] == elem[k]) {
+      opp = flap[0];
+    } else {
+      continue;
+    }
+    int found = 0;
+    for (int i = 0; i < np; i++) {
+      if (patch[i] == opp) {
+        found = 1;
+        break;
+      }
+    }
+    if (!found && np < 6) {
+      patch[np++] = opp;
+    }
+  }
+  return np;
+}
+
 //-------------------------- 1D rod bending --------------------------------------------------------
 
 // per-record data layout in flex_bending for 1D flexes, after a leading record count; a record is a

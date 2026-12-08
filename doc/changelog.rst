@@ -25,6 +25,16 @@ Upcoming Version (not yet released)
      **Migration:** Call :ref:`mj_fwdAcceleration` after :ref:`mj_forward` if ``qacc_smooth`` is needed; ``efc_b`` can
      then be computed as ``J * qacc_smooth - efc_aref`` (e.g., via :ref:`mj_mulJacVec`).
 
+   - Changed the ``mjModel.flex_bending`` layout for non-interpolated 2D flexes from ``17 * flex_edgenum[f]``
+     (Cubic Shells stencils) to ``flex_edgenum[f] + 6 * flex_elemnum[f]``: one rest dihedral angle
+     :math:`\theta_{0,e} \in [-\pi, \pi]` per edge followed by the upper triangle of the symmetric :math:`3 \times 3`
+     area-weighted Crouzeix-Raviart (:math:`CR_1`) bending matrix :math:`M_T` per triangle (indexed by
+     ``flex_elemedge``). Bending plastic states in ``mjData.plastic`` now store wrapped dihedral-angle offsets directly
+     rather than Cubic Shells coefficient offsets.
+
+     **Migration:** Update any direct reads or writes of ``mjModel.flex_bending`` (for ``dim == 2``,
+     ``flex_interp == 0``) to use ``flex_edgenum[f] + 6 * flex_elemnum[f]`` entries per flex, and interpret 2D bending
+     entries in ``mjData.plastic`` as radians.
 Engine
 ^^^^^^
 - Improved ``discrete`` ``CG`` convergence on mixed flex/rigid scenes by preconditioning constrained rigid-body trees
@@ -55,6 +65,11 @@ Engine
 
 Deformables
 ^^^^^^^^^^^
+- 2D flex bending now uses an area-weighted Crouzeix-Raviart (:math:`CR_1`) discretization instead of Cubic Shells (in
+  both MuJoCo and MuJoCo Warp). Previously, bending on structured grids was up to 2.8x stiffer along one diagonal,
+  ignored Poisson coupling (producing wrong-sign anticlastic curvature), carried nonzero rest forces and indefinite
+  stiffness on curved meshes and sharp creases, damped rigid rotations, and clipped bending plasticity near
+  :math:`\pm 1.3` rad. Existing 2D flex models will change behavior.
 - Added 1:1 hardware-scale IPC connector examples: ``model/flex/osfp.xml`` (OSFP-800G transceiver with spring-steel side
   latches and pull-tab cam release), ``model/flex/usbc.xml`` (USB-IF Type-C), and ``model/flex/rj45.xml`` (RJ45 Ethernet
   with cantilevered bending latch and thumb release).

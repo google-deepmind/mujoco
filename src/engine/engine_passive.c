@@ -444,7 +444,7 @@ static void mj_flexPassiveBendInterp(const mjModel* m, mjData* d, int f,
 }
 
 
-// passive forces for flex bending
+// passive forces for 2D flex bending (area-weighted dependent-normal Crouzeix-Raviart)
 static void mj_flexPassiveBend(const mjModel* m, mjData* d, int f,
                                int enbl_spring, int enbl_damper) {
   if (m->flex_dim[f] != 2) {
@@ -463,11 +463,17 @@ static void mj_flexPassiveBend(const mjModel* m, mjData* d, int f,
 
   int vertnum = m->flex_vertnum[f];
   int edgenum = m->flex_edgenum[f];
-  mjtNum* xpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
-  mjtNum* b = m->flex_bending + bendingadr;
+  int elemnum = m->flex_elemnum[f];
+  int edgeadr = m->flex_edgeadr[f];
+  const mjtNum* xpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
+  const mjtNum* b = m->flex_bending + bendingadr;
+  const mjtNum* M_base = b + edgenum;
+  const int* fedge = m->flex_edge + 2*edgeadr;
+  const int* fflap = m->flex_edgeflap + 2*edgeadr;
+  const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
   const mjtNum* bend_plastic = NULL;
   if (m->flex_plasticadr[f] >= 0 && (m->flex_plasticmode[f] & 1)) {
-    int stretch_pnum = (m->flex_plasticmode[f] & 2) ? 3 * m->flex_elemnum[f] : 0;
+    int stretch_pnum = (m->flex_plasticmode[f] & 2) ? 3 * elemnum : 0;
     bend_plastic = d->plastic + m->flex_plasticadr[f] + stretch_pnum;
   }
 
@@ -475,53 +481,95 @@ static void mj_flexPassiveBend(const mjModel* m, mjData* d, int f,
   mjtNum* vvel = enbl_damper ? mjSTACKALLOC(d, 3*vertnum, mjtNum) : NULL;
   mjtNum* spring = enbl_spring ? mjSTACKALLOC(d, 3*vertnum, mjtNum) : NULL;
   mjtNum* damper = enbl_damper ? mjSTACKALLOC(d, 3*vertnum, mjtNum) : NULL;
+  mjtNum* dtheta = enbl_spring ? mjSTACKALLOC(d, edgenum, mjtNum) : NULL;
+  mjtNum* dtheta_dot = enbl_damper ? mjSTACKALLOC(d, edgenum, mjtNum) : NULL;
+  mjtNum* tau_spring = enbl_spring ? mjSTACKALLOC(d, edgenum, mjtNum) : NULL;
+  mjtNum* tau_damp = enbl_damper ? mjSTACKALLOC(d, edgenum, mjtNum) : NULL;
+  mjtNum* grads = mjSTACKALLOC(d, 12*edgenum, mjtNum);
+  mjtByte* valid = mjSTACKALLOC(d, edgenum, mjtByte);
 
   if (enbl_spring) {
     mju_zero(spring, 3*vertnum);
+    mju_zero(dtheta, edgenum);
+    mju_zero(tau_spring, edgenum);
   }
   if (enbl_damper) {
     mju_zero(damper, 3*vertnum);
+    mju_zero(dtheta_dot, edgenum);
+    mju_zero(tau_damp, edgenum);
     mj_flexGather(m, d, f, vvel, d->qvel);
   }
 
+  // pass 1: dihedral angles, angle rates, and vertex gradients per interior edge
   for (int e = 0; e < edgenum; e++) {
-    const int* edge = m->flex_edge + 2*(e+m->flex_edgeadr[f]);
-    const int* flap = m->flex_edgeflap + 2*(e+m->flex_edgeadr[f]);
-    int v[4] = {edge[0], edge[1], flap[0], flap[1]};
-    if (v[3] == -1) {
-      // skip boundary edges
+    valid[e] = 0;
+    const int* flap = fflap + 2*e;
+    if (flap[1] == -1) {
       continue;
     }
+    const int* edge = fedge + 2*e;
+    int v[4] = {edge[0], edge[1], flap[0], flap[1]};
+    mjtNum theta = 0;
+    mjtNum grad[4][3];
+    if (!mj_dihedralAngleGrad(xpos + 3*v[0], xpos + 3*v[1],
+                              xpos + 3*v[2], xpos + 3*v[3],
+                              enbl_spring ? &theta : NULL, grad)) {
+      continue;
+    }
+    valid[e] = 1;
+    mju_copy(grads + 12*e, &grad[0][0], 12);
+    if (enbl_spring) {
+      mjtNum ref = b[e] + (bend_plastic ? bend_plastic[e] : 0);
+      dtheta[e] = mj_wrapAngle(theta - ref);
+    }
+    if (enbl_damper) {
+      mjtNum rate = 0;
+      for (int i = 0; i < 4; i++) {
+        rate += mju_dot3(grad[i], vvel + 3*v[i]);
+      }
+      dtheta_dot[e] = rate;
+    }
+  }
 
-    // flap edges
-    mjtNum ed[3][3];
-    mji_sub3(ed[0], xpos + 3*v[1], xpos + 3*v[0]);
-    mji_sub3(ed[1], xpos + 3*v[2], xpos + 3*v[0]);
-    mji_sub3(ed[2], xpos + 3*v[3], xpos + 3*v[0]);
+  // pass 2: accumulate edge torques tau_e += (M_T * q_T)_k per triangle
+  for (int t = 0; t < elemnum; t++) {
+    const mjtNum* Mt = M_base + mjSHELL_BEND_SIZE*t;
+    int e0 = eedges[3*t + 0];
+    int e1 = eedges[3*t + 1];
+    int e2 = eedges[3*t + 2];
+    if (enbl_spring) {
+      mjtNum q0 = dtheta[e0], q1 = dtheta[e1], q2 = dtheta[e2];
+      tau_spring[e0] += Mt[0]*q0 + Mt[1]*q1 + Mt[2]*q2;
+      tau_spring[e1] += Mt[1]*q0 + Mt[3]*q1 + Mt[4]*q2;
+      tau_spring[e2] += Mt[2]*q0 + Mt[4]*q1 + Mt[5]*q2;
+    }
+    if (enbl_damper) {
+      mjtNum r0 = dtheta_dot[e0], r1 = dtheta_dot[e1], r2 = dtheta_dot[e2];
+      tau_damp[e0] += Mt[0]*r0 + Mt[1]*r1 + Mt[2]*r2;
+      tau_damp[e1] += Mt[1]*r0 + Mt[3]*r1 + Mt[4]*r2;
+      tau_damp[e2] += Mt[2]*r0 + Mt[4]*r1 + Mt[5]*r2;
+    }
+  }
 
-    // forces at the vertices due to curved reference
-    mjtNum frc[4][3];
-    mji_cross(frc[1], ed[1], ed[2]);
-    mji_cross(frc[2], ed[2], ed[0]);
-    mji_cross(frc[3], ed[0], ed[1]);
-    frc[0][0] = -(frc[1][0] + frc[2][0] + frc[3][0]);
-    frc[0][1] = -(frc[1][1] + frc[2][1] + frc[3][1]);
-    frc[0][2] = -(frc[1][2] + frc[2][2] + frc[3][2]);
-
-    // accumulate world-space bending forces per vertex
-    mjtNum b16 = b[17*e+16] + (bend_plastic ? bend_plastic[e] : 0);
-    for (int i = 0; i < 4; i++) {
-      for (int x = 0; x < 3; x++) {
-        for (int j = 0; j < 4; j++) {
-          // thin plate bending force
-          if (enbl_spring) spring[3*v[i]+x] += b[17*e+4*i+j] * xpos[3*v[j]+x];
-
-          // thin plate damping force
-          if (enbl_damper) damper[3*v[i]+x] += b[17*e+4*i+j] * vvel[3*v[j]+x];
-        }
-
-        // curved reference contribution
-        if (enbl_spring) spring[3*v[i]+x] += b16 * frc[i][x];
+  // pass 3: scatter edge torques to the 4 flap vertices
+  for (int e = 0; e < edgenum; e++) {
+    if (!valid[e]) {
+      continue;
+    }
+    const int* edge = fedge + 2*e;
+    const int* flap = fflap + 2*e;
+    int v[4] = {edge[0], edge[1], flap[0], flap[1]};
+    const mjtNum* g = grads + 12*e;
+    if (enbl_spring && tau_spring[e] != 0) {
+      mjtNum ts = tau_spring[e];
+      for (int i = 0; i < 4; i++) {
+        mji_addToScl3(spring + 3*v[i], g + 3*i, ts);
+      }
+    }
+    if (enbl_damper && tau_damp[e] != 0) {
+      mjtNum td = tau_damp[e];
+      for (int i = 0; i < 4; i++) {
+        mji_addToScl3(damper + 3*v[i], g + 3*i, td);
       }
     }
   }

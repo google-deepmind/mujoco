@@ -3206,7 +3206,7 @@ TEST_F(DerivativeTest, FlexBendDerivativesRotated) {
           <pin id="0"/>
           <contact selfcollide="none" contype="0" conaffinity="0"/>
           <elasticity young="1e4" poisson="0.3" thickness="0.01"
-                      elastic2d="bend" damping="0"/>
+                      elastic2d="bend" damping="0.1"/>
         </flexcomp>
       </body>
       <flexcomp name="flat" type="grid" count="3 3 1" spacing="0.1 0.1 0.1"
@@ -3214,7 +3214,7 @@ TEST_F(DerivativeTest, FlexBendDerivativesRotated) {
         <pin id="0"/>
           <contact selfcollide="none" contype="0" conaffinity="0"/>
         <elasticity young="1e4" poisson="0.3" thickness="0.01"
-                    elastic2d="bend" damping="0"/>
+                    elastic2d="bend" damping="0.1"/>
       </flexcomp>
     </worldbody>
   </mujoco>
@@ -3228,25 +3228,20 @@ TEST_F(DerivativeTest, FlexBendDerivativesRotated) {
   ASSERT_EQ(model->nflex, 2);
   MjDataPtr data = MakeData(model);
 
-  // deform both flexes out of plane so the bending stencil carries real force
-  for (int i = 0; i < nv; i++) {
-    data->qpos[i] += 2e-3 * (mju_Halton(i, 2) - 0.5);
-  }
-  mj_forward(model.get(), data.get());
-
   std::vector<mjtNum> vec(nv), res(nv, 0);
   for (int i = 0; i < nv; i++) {
     vec[i] = mju_Halton(i, 3) - 0.5;
   }
-  mjd_flexBend_mul(model.get(), data.get(), res.data(), vec.data(), 1, 0);
-
   mjtNum eps = MjEps(1e-7, 1e-4);
+
+  // 1. At rest (dtheta = 0), Gauss-Newton stiffness mjd_flexBend_mul(1, 0)
+  //    equals the exact position Jacobian -d(qfrc_spring)/dq on both rot and
+  //    flat flexes.
+  mj_forward(model.get(), data.get());
+  mjd_flexBend_mul(model.get(), data.get(), res.data(), vec.data(), 1, 0);
   mjData* perturbed = mj_copyData(NULL, model.get(), data.get());
   mju_addToScl(perturbed->qpos, vec.data(), eps, nv);
   mj_forward(model.get(), perturbed);
-
-  // check each flex on its own: the unrotated one is the control that isolates
-  // the rotation
   for (int f = 0; f < model->nflex; f++) {
     SCOPED_TRACE(model->names + model->name_flexadr[f]);
     mjtNum max_err = 0, scale = 0;
@@ -3255,26 +3250,57 @@ TEST_F(DerivativeTest, FlexBendDerivativesRotated) {
       int adr = model->body_dofadr[body];
       for (int x = 0; x < model->body_dofnum[body]; x++) {
         mjtNum fd =
-            -(perturbed->qfrc_passive[adr + x] - data->qfrc_passive[adr + x]) /
+            -(perturbed->qfrc_spring[adr + x] - data->qfrc_spring[adr + x]) /
             eps;
         max_err = mju_max(max_err, mju_abs(res[adr + x] - fd));
         scale = mju_max(scale, mju_abs(fd));
       }
     }
-    // bending is linear in position, so the difference is exact up to roundoff
     EXPECT_GT(scale, 1e-3)
         << "test should exercise nontrivial bending stiffness";
     EXPECT_LT(max_err, MjTol(1e-4, 1e-2) * scale)
-        << "mjd_flexBend_mul is not the Jacobian of the flex bending force";
+        << "mjd_flexBend_mul is not the rest Jacobian of the bending force";
+  }
+
+  // 2. At a deformed configuration, the velocity derivative
+  //    mjd_flexBend_mul(0, 1) equals the exact damping Jacobian
+  //    -d(qfrc_damper)/dqvel on both rot and flat flexes.
+  for (int i = 0; i < nv; i++) {
+    data->qpos[i] += 2e-3 * (mju_Halton(i, 2) - 0.5);
+  }
+  mj_forward(model.get(), data.get());
+  mju_zero(res.data(), nv);
+  mjd_flexBend_mul(model.get(), data.get(), res.data(), vec.data(), 0, 1);
+  mj_copyData(perturbed, model.get(), data.get());
+  mju_addToScl(perturbed->qvel, vec.data(), eps, nv);
+  mj_forward(model.get(), perturbed);
+  for (int f = 0; f < model->nflex; f++) {
+    SCOPED_TRACE(model->names + model->name_flexadr[f]);
+    mjtNum max_err = 0, scale = 0;
+    for (int k = 0; k < model->flex_vertnum[f]; k++) {
+      int body = model->flex_vertbodyid[model->flex_vertadr[f] + k];
+      int adr = model->body_dofadr[body];
+      for (int x = 0; x < model->body_dofnum[body]; x++) {
+        mjtNum fd =
+            -(perturbed->qfrc_damper[adr + x] - data->qfrc_damper[adr + x]) /
+            eps;
+        max_err = mju_max(max_err, mju_abs(res[adr + x] - fd));
+        scale = mju_max(scale, mju_abs(fd));
+      }
+    }
+    EXPECT_GT(scale, 1e-4) << "test should exercise nontrivial bending damping";
+    EXPECT_LT(max_err, MjTol(1e-4, 1e-2) * scale)
+        << "mjd_flexBend_mul is not the velocity Jacobian of bending damping";
   }
   mj_deleteData(perturbed);
 }
 
-// A rest crease sharper than 90 degrees gives a negative bending stencil (cos
-// theta < 0 in the Cubic Shells energy). The solver metric keeps only the
-// convex stencils, so the bending operator and its assembly stay PSD, while the
-// passive force keeps every stencil.
-TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
+// A rest crease sharper than 90 degrees still has strictly positive
+// semidefinite area-weighted CR1 bending stiffness (unlike Cubic Shells, which
+// went negative past 90 degrees). Both the crease and flat flex carry PSD
+// bending in the solver metric and their matrix-free and assembled operators
+// agree.
+TEST_F(DerivativeTest, FlexBendMetricCreasePSD) {
   static const char* const kXml = R"(
   <mujoco>
     <option timestep="0.005" integrator="discrete" solver="CG"/>
@@ -3300,24 +3326,22 @@ TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
   MjDataPtr data = MakeData(model);
   mj_forward(model.get(), data.get());
 
-  // the interior edge's stencil: negative on the crease, positive on the flat
-  // flex
+  // rest forces vanish on both the sharp crease and the flat flex, and both
+  // carry positive-trace triangle bending stiffness matrices M_T
+  EXPECT_NEAR(mju_norm(data->qfrc_spring, nv), 0, MjTol(1e-12, 1e-6));
   for (int f = 0; f < 2; f++) {
     int interior = 0;
     for (int e = 0; e < model->flex_edgenum[f]; e++) {
       int adr = model->flex_edgeadr[f] + e;
-      if (model->flex_edgeflap[2 * adr + 1] < 0) continue;
-      const mjtNum* b =
-          model->flex_bending + model->flex_bendingadr[f] + 17 * e;
-      mjtNum trace = b[0] + b[5] + b[10] + b[15];
-      if (f == 0) {
-        EXPECT_LT(trace, 0);
-      } else {
-        EXPECT_GT(trace, 0);
-      }
-      interior++;
+      if (model->flex_edgeflap[2 * adr + 1] >= 0) interior++;
     }
     EXPECT_EQ(interior, 1);
+    const mjtNum* M = model->flex_bending + model->flex_bendingadr[f] +
+                      model->flex_edgenum[f];
+    for (int t = 0; t < model->flex_elemnum[f]; t++) {
+      mjtNum trace = M[6 * t + 0] + M[6 * t + 3] + M[6 * t + 5];
+      EXPECT_GT(trace, 0);
+    }
   }
 
   // dense bending operator
@@ -3332,7 +3356,7 @@ TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
     }
   }
 
-  // the crease's dofs carry no metric bending, the flat flex's do
+  // both the sharp crease and the flat flex carry nontrivial PSD bending
   auto dofs = [&](int f, int* first, int* last) {
     int b0 = model->flex_vertbodyid[model->flex_vertadr[f]];
     int b1 = model->flex_vertbodyid[model->flex_vertadr[f] +
@@ -3350,7 +3374,7 @@ TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
       if (i >= f0 && i < f1) flat = mju_max(flat, mju_abs(B[i * nv + j]));
     }
   }
-  EXPECT_EQ(crease, 0);
+  EXPECT_GT(crease, 0);
   EXPECT_GT(flat, 0);
 
   // PSD along any direction, and the assembly agrees

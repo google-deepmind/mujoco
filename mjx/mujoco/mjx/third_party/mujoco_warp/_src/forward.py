@@ -1012,10 +1012,6 @@ def _next_plastic_flex_bend(
     return
 
   eid = edgeid - flex_edgeadr[f]
-  bbase = bending_adr_base + 17 * eid
-  b23 = flex_bending[bbase + 11]
-  if b23 <= MJ_MINVAL:
-    return
 
   edge = flex_edge[edgeid]
   vbase = flex_vertadr[f]
@@ -1050,35 +1046,31 @@ def _next_plastic_flex_bend(
     )
     vpos[j] = flexvert_xpos_in[worldid, v[j]] + timestep * vel
 
+  ok, theta, _grad = passive.dihedral_angle_grad(vpos[0], vpos[1], vpos[2], vpos[3])
+  if not ok:
+    return
+
   ed0 = vpos[1] - vpos[0]
   ed1 = vpos[2] - vpos[0]
   ed2 = vpos[3] - vpos[0]
-  frc2 = wp.cross(ed2, ed0)
-  frc3 = wp.cross(ed0, ed1)
-
-  two_a1 = wp.length(frc3)
-  two_a2 = wp.length(frc2)
+  n1 = wp.cross(ed0, ed1)
+  n2 = wp.cross(ed2, ed0)
   l0 = flexedge_length0[edgeid]
-  denom = two_a1 * two_a2
-  if denom <= MJ_MINVAL or l0 <= MJ_MINVAL:
+  if l0 <= MJ_MINVAL:
     return
 
   yield_ = wp.max(0.0, flex_yield[f][1])
   kappa_yield = 2.0 * yield_ / thickness
-  omega = wp.dot(ed2, frc3)
-  theta = wp.atan2(omega * l0, wp.dot(frc2, frc3))
-  theta_yield = 0.5 * (two_a1 + two_a2) / l0 * kappa_yield
+  theta_yield = 0.5 * (wp.length(n1) + wp.length(n2)) / l0 * kappa_yield
 
   stretch_pnum = 3 * flex_elemnum[f] if (flex_plasticmode[f] & 2) != 0 else 0
   padr = padr_base + stretch_pnum + eid
-  b16_0 = flex_bending[bbase + 16]
   b_p = plastic_in[worldid, padr]
-  theta_p = wp.atan2(-(b16_0 + b_p) * l0, b23)
-  theta_el = theta - theta_p
-  if theta_el > theta_yield or theta_el < -theta_yield:
-    theta_p = theta - theta_yield if theta_el > theta_yield else theta + theta_yield
-    theta_p = wp.clamp(theta_p, -1.3, 1.3)
-    plastic_out[worldid, padr] = -(b23 / l0) * wp.tan(theta_p) - b16_0
+  theta_el = passive.wrap_angle(theta - (flex_bending[bending_adr_base + eid] + b_p))
+  if theta_el > theta_yield:
+    plastic_out[worldid, padr] = passive.wrap_angle(b_p + theta_el - theta_yield)
+  elif theta_el < -theta_yield:
+    plastic_out[worldid, padr] = passive.wrap_angle(b_p + theta_el + theta_yield)
 
 
 @wp.kernel

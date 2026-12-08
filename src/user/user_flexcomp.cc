@@ -1759,89 +1759,174 @@ static void CreateFlapStencil(std::vector<StencilFlap>& flaps,
   }
 }
 
-// cotangent between two edges
-double inline cot(const double* x, int v0, int v1, int v2) {
-  double normal[3];
-  double edge1[3] = {x[3 * v1] - x[3 * v0],
-                     x[3 * v1 + 1] - x[3 * v0 + 1],
-                     x[3 * v1 + 2] - x[3 * v0 + 2]};
-  double edge2[3] = {x[3 * v2] - x[3 * v0],
-                     x[3 * v2 + 1] - x[3 * v0 + 1],
-                     x[3 * v2 + 2] - x[3 * v0 + 2]};
-
-  mjuu_crossvec(normal, edge1, edge2);
-  return mjuu_dot3(edge1, edge2) / sqrt(mjuu_dot3(normal, normal));
-}
-
-// area of a triangle
-double inline ComputeVolume(const double* x, const int v[Stencil2D::kNumVerts]) {
-  double normal[3];
-  double edge1[3] = {x[3 * v[1]] - x[3 * v[0]],
-                     x[3 * v[1] + 1] - x[3 * v[0] + 1],
-                     x[3 * v[1] + 2] - x[3 * v[0] + 2]};
-  double edge2[3] = {x[3 * v[2]] - x[3 * v[0]],
-                     x[3 * v[2] + 1] - x[3 * v[0] + 1],
-                     x[3 * v[2] + 2] - x[3 * v[0] + 2]};
-
-  mjuu_crossvec(normal, edge1, edge2);
-  return sqrt(mjuu_dot3(normal, normal)) / 2;
-}
-
-// compute bending stiffness for a single edge
+// compute area-weighted dependent-normal Crouzeix-Raviart 2D shell bending data:
+//   bending[0 .. nedge-1]:       rest dihedral angle theta_0 per edge (0 for boundary edges)
+//   bending[nedge + 6*t + 0..5]: upper triangle [M00, M01, M02, M11, M12, M22] of the 3x3 SPD
+//                                bending stiffness matrix M_T = A_T B_T^T C_bend B_T per triangle,
+//                                indexed in the order of edgeidx[3*t + 0..2]
 //   rigidity: plate bending rigidity D = E t^3 / (12 (1 - nu^2))
-template <typename T>
-void inline ComputeBending(double* bending, double* pos, const int v[4], double rigidity) {
-  int vadj[3] = {v[1], v[0], v[3]};
+static void ComputeShellBending(std::vector<double>&            bending,
+                                const double*                   pos,
+                                const std::vector<int>&         elem,
+                                const std::vector<int>&         edgeidx,
+                                const std::vector<StencilFlap>& flaps,
+                                double                          rigidity,
+                                double                          poisson) {
+  int ntri  = static_cast<int>(elem.size()) / 3;
+  int nedge = static_cast<int>(flaps.size());
+  bending.assign(nedge + mjSHELL_BEND_SIZE * ntri, 0.0);
 
-  if (v[3] == -1) {
-    // skip boundary edges
-    return;
-  }
-
-  // cotangent operator from Wardetzky at al., "Discrete Quadratic Curvature
-  // Energies", https://cims.nyu.edu/gcl/papers/wardetzky2007dqb.pdf
-
-  double a01    = cot(pos, v[0], v[1], v[2]);
-  double a02    = cot(pos, v[0], v[3], v[1]);
-  double a03    = cot(pos, v[1], v[2], v[0]);
-  double a04    = cot(pos, v[1], v[0], v[3]);
-  double c[4]   = {a03 + a04, a01 + a02, -(a01 + a03), -(a02 + a04)};
-  double volume = ComputeVolume(pos, v) + ComputeVolume(pos, vadj);
-
-  // normalized so that bending a flat sheet into a cylinder of curvature k (an isometry) has
-  // energy density D k^2 / 2, as in Kirchhoff plate theory
-  double stiffness = rigidity / volume;
-
-  // Garg et al., "Cubic Shells", https://cims.nyu.edu/gcl/papers/garg2007cs.pdf
-  const double* v0        = pos + 3 * v[0];
-  const double* v1        = pos + 3 * v[1];
-  const double* v2        = pos + 3 * v[2];
-  const double* v3        = pos + 3 * v[3];
-  double        e0[3]     = {v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]};
-  double        e1[3]     = {v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]};
-  double        e2[3]     = {v3[0] - v0[0], v3[1] - v0[1], v3[2] - v0[2]};
-  double        e3[3]     = {v2[0] - v1[0], v2[1] - v1[1], v2[2] - v1[2]};
-  double        e4[3]     = {v3[0] - v1[0], v3[1] - v1[1], v3[2] - v1[2]};
-  double        t0[3]     = {-(a03 * e1[0] + a01 * e3[0]),
-                             -(a03 * e1[1] + a01 * e3[1]),
-                             -(a03 * e1[2] + a01 * e3[2])};
-  double        t1[3]     = {-(a04 * e2[0] + a02 * e4[0]),
-                             -(a04 * e2[1] + a02 * e4[1]),
-                             -(a04 * e2[2] + a02 * e4[2])};
-  double        sqr       = mjuu_dot3(e0, e0);
-  double        cos_theta = -mjuu_dot3(t0, t1) / sqr;
-
-  for (int v1 = 0; v1 < T::kNumVerts; v1++) {
-    for (int v2 = 0; v2 < T::kNumVerts; v2++) {
-      bending[4 * v1 + v2] += c[v1] * c[v2] * cos_theta * stiffness;
+  // precompute triangle rest areas and unit normals
+  std::vector<double> tri_area(ntri, 0.0);
+  std::vector<double> tri_nrm(3 * ntri, 0.0);
+  for (int t = 0; t < ntri; t++) {
+    const double* p0    = pos + 3 * elem[3 * t + 0];
+    const double* p1    = pos + 3 * elem[3 * t + 1];
+    const double* p2    = pos + 3 * elem[3 * t + 2];
+    double        e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    double        e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    double        cr[3];
+    mjuu_crossvec(cr, e1, e2);
+    double len = sqrt(mjuu_dot3(cr, cr));
+    if (len > mjMINVAL) {
+      tri_area[t]        = 0.5 * len;
+      tri_nrm[3 * t + 0] = cr[0] / len;
+      tri_nrm[3 * t + 1] = cr[1] / len;
+      tri_nrm[3 * t + 2] = cr[2] / len;
     }
   }
 
-  // curved reference coefficient, F/L^2: it multiplies cross products of edges in the engine
-  double n[3];
-  mjuu_crossvec(n, e0, e1);
-  double c23  = c[2] * c[3];
-  bending[16] = -mjuu_dot3(n, e2) * c23 * c23 * stiffness / (sqr * sqr);
+  // map each edge to the two incident triangles corresponding to flaps[e].vertices[2] and [3]
+  std::vector<int> edge_tris(2 * nedge, -1);
+  for (int t = 0; t < ntri; t++) {
+    for (int k = 0; k < 3; k++) {
+      int ei  = edgeidx[3 * t + k];
+      int opp = elem[3 * t + k];
+      if (flaps[ei].vertices[2] == opp && edge_tris[2 * ei + 0] < 0) {
+        edge_tris[2 * ei + 0] = t;
+      } else if (flaps[ei].vertices[3] == opp && edge_tris[2 * ei + 1] < 0) {
+        edge_tris[2 * ei + 1] = t;
+      }
+    }
+  }
+
+  // rest dihedral angles matching mj_dihedralAngleGrad(x0, x1, x2, x3)
+  for (int e = 0; e < nedge; e++) {
+    const int* v = flaps[e].vertices;
+    if (v[3] < 0) { continue; }
+    const double* x0    = pos + 3 * v[0];
+    const double* x1    = pos + 3 * v[1];
+    const double* x2    = pos + 3 * v[2];
+    const double* x3    = pos + 3 * v[3];
+    double        e0[3] = {x1[0] - x0[0], x1[1] - x0[1], x1[2] - x0[2]};
+    double        e1[3] = {x2[0] - x0[0], x2[1] - x0[1], x2[2] - x0[2]};
+    double        e2[3] = {x3[0] - x0[0], x3[1] - x0[1], x3[2] - x0[2]};
+    double        n1[3], n2[3], n1xn2[3];
+    mjuu_crossvec(n1, e0, e1);
+    mjuu_crossvec(n2, e2, e0);
+    double L2    = mjuu_dot3(e0, e0);
+    double n1_sq = mjuu_dot3(n1, n1);
+    double n2_sq = mjuu_dot3(n2, n2);
+    if (L2 <= mjMINVAL * mjMINVAL || n1_sq <= mjMINVAL * mjMINVAL || n2_sq <= mjMINVAL * mjMINVAL) {
+      continue;
+    }
+    mjuu_crossvec(n1xn2, n1, n2);
+    double s   = mjuu_dot3(n1xn2, e0) / sqrt(L2);
+    double c   = mjuu_dot3(n1, n2);
+    double th0 = atan2(s, c);
+    if (std::isfinite(th0)) { bending[e] = th0; }
+  }
+
+  // per-triangle 3x3 SPD bending stiffness M_T = A_T * B_T^T * C_bend * B_T
+  for (int t = 0; t < ntri; t++) {
+    double A_T = tri_area[t];
+    if (A_T <= mjMINVAL) { continue; }
+    const double* p0 = pos + 3 * elem[3 * t + 0];
+    const double* p1 = pos + 3 * elem[3 * t + 1];
+    const double* p2 = pos + 3 * elem[3 * t + 2];
+
+    // local orthonormal 2D frame (u_hat, v_hat, n_hat)
+    double u_hat[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    double u_len    = sqrt(mjuu_dot3(u_hat, u_hat));
+    if (u_len <= mjMINVAL) { continue; }
+    u_hat[0]            /= u_len;
+    u_hat[1]            /= u_len;
+    u_hat[2]            /= u_len;
+    const double* n_hat  = tri_nrm.data() + 3 * t;
+    double        v_hat[3];
+    mjuu_crossvec(v_hat, n_hat, u_hat);
+
+    double dp2[3]       = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    double pts_2d[3][2] = {
+        {0.0, 0.0},
+        {u_len, 0.0},
+        {mjuu_dot3(dp2, u_hat), mjuu_dot3(dp2, v_hat)}
+    };
+
+    // shape-operator strain map B (3x3): [s_uu, s_vv, s_uv]^T = B * dtheta_T
+    // area-weighted CR1: w_k = A_T / (A_T + A_{T_k}) => 2*w_k/h_k = l_k / (A_T + A_{T_k})
+    double B[3][3] = {{0}};
+    for (int k = 0; k < 3; k++) {
+      int ei = edgeidx[3 * t + k];
+      if (flaps[ei].vertices[3] < 0) { continue; }
+      int side = (edge_tris[2 * ei + 0] == t) ? 0 : (edge_tris[2 * ei + 1] == t ? 1 : -1);
+      if (side < 0) { continue; }
+      int t_other = edge_tris[2 * ei + (1 - side)];
+      if (t_other < 0) { continue; }
+      double area_sum = A_T + tri_area[t_other];
+      if (area_sum <= mjMINVAL) { continue; }
+
+      int    a_l = eledge[1][k][0];
+      int    b_l = eledge[1][k][1];
+      double ex  = pts_2d[b_l][0] - pts_2d[a_l][0];
+      double ey  = pts_2d[b_l][1] - pts_2d[a_l][1];
+      double lk  = sqrt(ex * ex + ey * ey);
+      if (lk <= mjMINVAL) { continue; }
+      double nu_u = ey / lk;
+      double nu_v = -ex / lk;
+
+      // align dihedral sign with triangle t's normal so all 3 edges share a consistent convention
+      const int*    fv     = flaps[ei].vertices;
+      const double* fx0    = pos + 3 * fv[0];
+      const double* fx1    = pos + 3 * fv[1];
+      double        fe0[3] = {fx1[0] - fx0[0], fx1[1] - fx0[1], fx1[2] - fx0[2]};
+      double        n_flap[3];
+      if (side == 0) {
+        const double* fx2    = pos + 3 * fv[2];
+        double        fe1[3] = {fx2[0] - fx0[0], fx2[1] - fx0[1], fx2[2] - fx0[2]};
+        mjuu_crossvec(n_flap, fe0, fe1);
+      } else {
+        const double* fx3    = pos + 3 * fv[3];
+        double        fe2[3] = {fx3[0] - fx0[0], fx3[1] - fx0[1], fx3[2] - fx0[2]};
+        mjuu_crossvec(n_flap, fe2, fe0);
+      }
+      double sgn   = (mjuu_dot3(n_hat, n_flap) >= 0.0) ? 1.0 : -1.0;
+      double coeff = sgn * lk / area_sum;
+
+      B[0][k] = coeff * nu_u * nu_u;
+      B[1][k] = coeff * nu_v * nu_v;
+      B[2][k] = coeff * nu_u * nu_v;
+    }
+
+    double M[6];
+    double scale = A_T * rigidity;
+    int    idx   = 0;
+    bool   ok    = true;
+    for (int i = 0; i < 3; i++) {
+      for (int j = i; j < 3; j++) {
+        double val = scale * (B[0][i] * B[0][j] +
+                              B[1][i] * B[1][j] +
+                              poisson * (B[0][i] * B[1][j] + B[1][i] * B[0][j]) +
+                              2.0 * (1.0 - poisson) * B[2][i] * B[2][j]);
+        if (!std::isfinite(val)) { ok = false; }
+        M[idx++] = val;
+      }
+    }
+    if (ok) {
+      double* out = bending.data() + nedge + mjSHELL_BEND_SIZE * t;
+      for (int i = 0; i < 6; i++) { out[i] = M[i]; }
+    }
+  }
 }
 
 // bend angle tolerance of a straight 1D flex vertex in the reference configuration
@@ -4021,16 +4106,10 @@ void mjCFlex::Compile(const mjVFS* vfs) {
 
     // bending stiffness (2D only)
     if (dim == 2 && (elastic2d == 1 || elastic2d == 3) && !interpolated) {
-      bending.assign(nedge * 17, 0);
-
       // plate bending rigidity
       double rigidity = young * thickness * thickness * thickness / (12 * (1 - poisson * poisson));
-      for (unsigned int e = 0; e < nedge; e++) {
-        ComputeBending<StencilFlap>(bending.data() + 17 * e,
-                                    vertxpos.data(),
-                                    flaps[e].vertices,
-                                    rigidity);
-      }
+      ComputeShellBending(bending, vertxpos.data(), elem_, edgeidx_, flaps, rigidity, poisson);
+
       // store 2D shell thickness in unused slot stiffness[6] (stiffness[0:6] holds 2D stretch
       // metric)
       if (stressyield[1] > 0 && !stiffness.empty()) { stiffness[6] = thickness; }

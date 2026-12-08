@@ -905,30 +905,18 @@ TEST_F(ElasticityTest, ElasticEnergyShell) {
   mj_kinematics(m.get(), d.get());
   mj_flex(m.get(), d.get());
 
-  // check that a plane is in the kernel of the energy
+  // check that any in-plane scaling of a flat sheet is in the kernel of the
+  // bending force
   for (mjtNum scale = 1; scale < 4; scale++) {
-    for (int e = 0; e < m->flex_edgenum[0]; e++) {
-      int* edge = m->flex_edge + 2 * (m->flex_edgeadr[0] + e);
-      int* flap = m->flex_edgeflap + 2 * (m->flex_edgeadr[0] + e);
-      int v[4] = {edge[0], edge[1], flap[0], flap[1]};
-      if (v[3] == -1) {
-        continue;
+    for (int v = 0; v < m->flex_vertnum[0]; v++) {
+      int b = m->flex_vertbodyid[v];
+      int qadr = m->jnt_qposadr[m->body_jntadr[b]];
+      for (int c = 0; c < 3; c++) {
+        d->qpos[qadr + c] = (scale - 1) * m->body_pos[3 * b + c];
       }
-      mjtNum energy = 0;
-      mjtNum volume = 1. / 2.;
-      for (int i = 0; i < 4; i++) {
-        for (int j = 0; j < 4; j++) {
-          for (int x = 0; x < 3; x++) {
-            mjtNum elongation1 = scale * d->flexvert_xpos[3 * v[i] + x];
-            mjtNum elongation2 = scale * d->flexvert_xpos[3 * v[j] + x];
-            energy +=
-                m->flex_bending[17 * e + 4 * i + j] * elongation1 * elongation2;
-          }
-        }
-      }
-      EXPECT_NEAR(4 * energy / volume, 0,
-                  MjTol(std::numeric_limits<float>::epsilon(), 6e-4));
     }
+    mj_forward(m.get(), d.get());
+    EXPECT_NEAR(mju_norm(d->qfrc_spring, m->nv), 0, MjTol(1e-12, 1e-6));
   }
 }
 
@@ -1020,58 +1008,47 @@ static MjModelPtr CurvedDiamond(double s, const char* elasticity_extra,
   return m;
 }
 
-// the bending forces of a curved shell, including its curved reference term,
-// scale as s^2 when all lengths are scaled by s
+// the bending forces of a curved shell vanish identically at rest and scale as
+// s^2 under the same angular deformation when all lengths are scaled by s
 TEST_F(ElasticityTest, CurvedShellBendingScaleInvariance) {
   MjModelPtr m1 = CurvedDiamond(1, "", false);
   ASSERT_THAT(m1.get(), NotNull());
 
-  // the curved reference term of the interior hinge is active
+  // the rest dihedral angle of the interior hinge is nonzero
   int interior = -1;
   for (int e = 0; e < m1->flex_edgenum[0]; e++) {
     if (m1->flex_edgeflap[2 * e + 1] != -1) interior = e;
   }
   ASSERT_GE(interior, 0);
-  ASSERT_NE(m1->flex_bending[17 * interior + 16], 0);
+  ASSERT_NE(m1->flex_bending[interior], 0);
 
+  // at the curved rest shape, bending forces vanish identically (no spurious
+  // in-plane residual forces)
   MjDataPtr d1 = MakeData(m1);
   mj_forward(m1.get(), d1.get());
-  std::vector<mjtNum> frc1(d1->qfrc_spring, d1->qfrc_spring + m1->nv);
+  EXPECT_NEAR(mju_norm(d1->qfrc_spring, m1->nv), 0, MjTol(1e-12, 1e-6));
+
+  // deform flap vertex v3 by rotating 0.2 rad around the hinge (x-axis)
+  auto eval_deformed = [](const MjModelPtr& m, double s) {
+    MjDataPtr d = MakeData(m);
+    double y = -0.5 * s, z = 0.2 * s, a = 0.2;
+    d->qpos[3 * 3 + 1] = y * std::cos(a) - z * std::sin(a) - y;
+    d->qpos[3 * 3 + 2] = y * std::sin(a) + z * std::cos(a) - z;
+    mj_forward(m.get(), d.get());
+    return std::vector<mjtNum>(d->qfrc_spring, d->qfrc_spring + m->nv);
+  };
+
+  std::vector<mjtNum> frc1 = eval_deformed(m1, 1.0);
   mjtNum frc1_norm = mju_norm(frc1.data(), m1->nv);
   EXPECT_GT(frc1_norm, 0);
-
-  // at the curved rest shape, the quadratic and cubic terms cancel along the
-  // out-of-plane triangle normals at the flap vertices v2 and v3 (leaving only
-  // in-plane residual forces, as in Garg et al. 2007)
-  const mjtNum* x0 = d1->flexvert_xpos;
-  mjtNum e0[3], e1[3], e2[3], n0[3], n1[3];
-  mju_sub3(e0, x0 + 3, x0);
-  mju_sub3(e1, x0 + 6, x0);
-  mju_sub3(e2, x0 + 9, x0);
-  mju_cross(n0, e0, e1);
-  mju_normalize3(n0);
-  mju_cross(n1, e2, e0);
-  mju_normalize3(n1);
-  EXPECT_NEAR(mju_dot3(frc1.data() + 6, n0), 0, MjTol(1e-8, 1e-4) * frc1_norm);
-  EXPECT_NEAR(mju_dot3(frc1.data() + 9, n1), 0, MjTol(1e-8, 1e-4) * frc1_norm);
-
-  // without the curved reference term, the out-of-plane forces do not cancel
-  mjtNum b16 = m1->flex_bending[17 * interior + 16];
-  m1->flex_bending[17 * interior + 16] = 0;
-  mj_forward(m1.get(), d1.get());
-  EXPECT_GT(std::abs(mju_dot3(d1->qfrc_spring + 6, n0)), 0.1 * frc1_norm);
-  EXPECT_GT(std::abs(mju_dot3(d1->qfrc_spring + 9, n1)), 0.1 * frc1_norm);
-  m1->flex_bending[17 * interior + 16] = b16;
 
   for (double s : {0.1, 10.0}) {
     MjModelPtr m = CurvedDiamond(s, "", false);
     ASSERT_THAT(m.get(), NotNull());
     ASSERT_EQ(m->nv, m1->nv);
-    MjDataPtr d = MakeData(m);
-    mj_forward(m.get(), d.get());
+    std::vector<mjtNum> frc = eval_deformed(m, s);
     for (int i = 0; i < m->nv; i++) {
-      EXPECT_NEAR(d->qfrc_spring[i] / (s * s), frc1[i],
-                  MjTol(1e-8, 1e-4) * frc1_norm)
+      EXPECT_NEAR(frc[i] / (s * s), frc1[i], MjTol(1e-8, 1e-4) * frc1_norm)
           << "scale " << s << ", dof " << i;
     }
   }
@@ -1408,9 +1385,9 @@ TEST_F(ElasticityTest, ShellBendingCylinder) {
       for (int v = 0; v < m->flex_vertnum[0]; v++) xmean += x0[3 * v];
       xmean /= m->flex_vertnum[0];
 
-      // displace by z = k x^2 / 2; for a flat reference the bending force is
-      // linear in the positions, so the energy is -qfrc_spring' dq / 2
-      const mjtNum k = 1e-2;
+      // displace by z = k x^2 / 2 at small curvature so the parabola matches
+      // an isometric cylinder of curvature k to O(k^2)
+      const mjtNum k = 1e-4;
       std::vector<mjtNum> dq(m->nq, 0);
       for (int v = 0; v < m->flex_vertnum[0]; v++) {
         mjtNum x = x0[3 * v] - xmean;
@@ -1429,6 +1406,375 @@ TEST_F(ElasticityTest, ShellBendingCylinder) {
       EXPECT_LT(1 - ratio, prev_error);
       prev_error = 1 - ratio;
     }
+  }
+}
+
+// Area-weighted CR1 shell bending is isotropic on a structured right-triangle
+// grid and captures Poisson coupling: cylindrical bending along X, Y, +45, -45,
+// saddle twist, and spherical bending all match Kirchhoff plate theory.
+TEST_F(ElasticityTest, ShellBendingIsotropyAndPoisson) {
+  const int n = 8;
+  const mjtNum young = 1e5, poisson = 0.3, thickness = 0.01;
+  char xml[1024];
+  std::snprintf(xml, sizeof(xml), R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp type="grid" count="%d %d 1" spacing="%.17g %.17g 1"
+                radius=".001" name="sheet" dim="2" mass="1">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+        <elasticity young="%g" poisson="%g" thickness="%g" elastic2d="bend"/>
+        <edge equality="false"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )",
+                n + 1, n + 1, 1.0 / n, 1.0 / n, young, poisson, thickness);
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+
+  // zero out boundary triangles (those with < 3 interior edges) so the test
+  // measures the exact interior constant-curvature patch test
+  int edgenum = m->flex_edgenum[0];
+  int elemnum = m->flex_elemnum[0];
+  mjtNum area_int = 0;
+  for (int t = 0; t < elemnum; t++) {
+    const int* ee = m->flex_elemedge + 3 * t;
+    bool interior = true;
+    for (int k = 0; k < 3; k++) {
+      if (m->flex_edgeflap[2 * ee[k] + 1] < 0) interior = false;
+    }
+    if (!interior) {
+      mju_zero(m->flex_bending + edgenum + 6 * t, 6);
+    } else {
+      area_int += 0.5 / (n * n);
+    }
+  }
+
+  MjDataPtr d = MakeData(m);
+  std::vector<int> qadr = FlexVertexQpos(m.get(), 0);
+  mj_forward(m.get(), d.get());
+  std::vector<mjtNum> x0(d->flexvert_xpos,
+                         d->flexvert_xpos + 3 * m->flex_vertnum[0]);
+
+  const mjtNum k = 1e-4;
+  const mjtNum D = young * thickness * thickness * thickness /
+                   (12 * (1 - poisson * poisson));
+  struct Mode {
+    const char* name;
+    mjtNum (*zfn)(mjtNum, mjtNum, mjtNum);
+    mjtNum factor;
+  };
+  const Mode modes[] = {
+      {"cyl_x",
+       [](mjtNum x, mjtNum y, mjtNum k) -> mjtNum { return 0.5 * k * x * x; },
+       1},
+      {"cyl_y",
+       [](mjtNum x, mjtNum y, mjtNum k) -> mjtNum { return 0.5 * k * y * y; },
+       1},
+      {"cyl_p45",
+       [](mjtNum x, mjtNum y, mjtNum k) -> mjtNum {
+         return 0.25 * k * (x + y) * (x + y);
+       },
+       1},
+      {"cyl_m45",
+       [](mjtNum x, mjtNum y, mjtNum k) -> mjtNum {
+         return 0.25 * k * (x - y) * (x - y);
+       },
+       1},
+      {"saddle",
+       [](mjtNum x, mjtNum y, mjtNum k) -> mjtNum { return k * x * y; },
+       2 * (1 - poisson)},
+      {"sphere",
+       [](mjtNum x, mjtNum y, mjtNum k) -> mjtNum {
+         return 0.5 * k * (x * x + y * y);
+       },
+       2 * (1 + poisson)},
+  };
+
+  for (const Mode& mode : modes) {
+    std::vector<mjtNum> dq(m->nq, 0);
+    for (int v = 0; v < m->flex_vertnum[0]; v++) {
+      dq[qadr[3 * v + 2]] = mode.zfn(x0[3 * v], x0[3 * v + 1], k);
+    }
+    mju_copy(d->qpos, dq.data(), m->nq);
+    mj_forward(m.get(), d.get());
+    mjtNum energy = -mju_dot(d->qfrc_spring, dq.data(), m->nv) / 2;
+    mjtNum exact = 0.5 * D * k * k * area_int * mode.factor;
+    EXPECT_NEAR(energy / exact, 1.0, MjTol(1e-5, 1e-2)) << mode.name;
+  }
+}
+
+// Bending across the +-pi dihedral branch cut stays smooth, and a nearly
+// collapsed flap stays bounded without NaN or 1/|n|^2 spikes.
+TEST_F(ElasticityTest, ShellBendingCreaseWrapAndCollapsedFlap) {
+  // Two triangles folded at a sharp 174-degree rest crease (near +-pi)
+  const double a0 = 6.0 * mjPI / 180.0;  // 6 deg from 180-deg fold
+  char xml[1024];
+  std::snprintf(xml, sizeof(xml), R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp name="crease" type="direct" dim="2" mass="1" radius="0.01"
+                point="0 0 0  1 0 0  0.5 1 0  0.5 %.17g %.17g"
+                element="0 1 2  1 0 3">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="bend"
+                    damping="1.0"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )",
+                std::cos(a0), std::sin(a0));
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Rotate vertex 3 by -12 deg across the 180-deg fold so theta crosses +-pi
+  const double a1 = -6.0 * mjPI / 180.0;
+  d->qpos[3 * 3 + 1] = std::cos(a1) - std::cos(a0);
+  d->qpos[3 * 3 + 2] = std::sin(a1) - std::sin(a0);
+  mj_forward(m.get(), d.get());
+  mjtNum frc_cross = mju_norm3(d->qfrc_spring + 3 * 3);
+
+  // Rotate vertex 3 by +12 deg away from the 180-deg fold (same |dtheta| = 12
+  // deg)
+  const double a2 = 18.0 * mjPI / 180.0;
+  d->qpos[3 * 3 + 1] = std::cos(a2) - std::cos(a0);
+  d->qpos[3 * 3 + 2] = std::sin(a2) - std::sin(a0);
+  mj_forward(m.get(), d.get());
+  mjtNum frc_away = mju_norm3(d->qfrc_spring + 3 * 3);
+
+  EXPECT_GT(frc_cross, 0);
+  EXPECT_NEAR(frc_cross, frc_away, MjTol(1e-10, 1e-5) * frc_away);
+
+  // Collapse vertex 3 almost onto edge (0, 1) (altitude 1e-7) and verify
+  // forces remain finite and bounded by the aspect-ratio regularization, and
+  // rigid rotation about the shared edge (x-axis) produces zero damping force
+  d->qpos[3 * 3 + 1] = 1e-7 - std::cos(a0);
+  d->qpos[3 * 3 + 2] = -std::sin(a0);
+  const mjtNum omega[3] = {1.0, 0.0, 0.0};
+  mj_fwdPosition(m.get(), d.get());
+  for (int v = 0; v < 4; v++) {
+    mjtNum r[3];
+    mju_sub3(r, d->flexvert_xpos + 3 * v, d->flexvert_xpos);
+    mju_cross(d->qvel + 3 * v, omega, r);
+  }
+  mj_forward(m.get(), d.get());
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_TRUE(std::isfinite(d->qfrc_spring[i]));
+    EXPECT_TRUE(std::isfinite(d->qfrc_damper[i]));
+  }
+  EXPECT_LT(mju_norm(d->qfrc_spring, m->nv), 1e3);
+  EXPECT_NEAR(mju_norm(d->qfrc_damper, m->nv), 0, MjTol(1e-10, 1e-4));
+}
+
+// Free uniaxial bending of a square plate exhibits positive anticlastic ratio
+// (-kappa_y / kappa_x > 0) for poisson = 0.3 and near-zero transverse curvature
+// for poisson = 0.
+TEST_F(ElasticityTest, ShellBendingAnticlasticRatio) {
+  auto measure_ratio = [](double poisson) -> double {
+    char xml[1024];
+    std::snprintf(xml, sizeof(xml), R"(
+    <mujoco>
+      <option gravity="0 0 0" timestep="0.1" integrator="discrete"
+              solver="Newton"/>
+      <worldbody>
+        <flexcomp name="plate" type="grid" dim="2" count="7 7 1"
+                  spacing="0.1 0.1 0.1" radius="0.005" mass="1e-2">
+          <contact selfcollide="none" contype="0" conaffinity="0"/>
+          <elasticity young="1e5" poisson="%.3f" thickness="0.03"
+                      elastic2d="both" damping="0.05"/>
+          <pin id="24"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+    )",
+                  poisson);
+    char error[1024] = {0};
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+
+    // Apply balanced pure bending moments about y along x = 0 and x = L:
+    // +f on columns i = 0, 6 and -f on columns i = 1, 5 (trapezoidal edge
+    // weights 0.5 at corners, 1.0 in interior)
+    const mjtNum f = 1e-3;
+    for (int i = 0; i < 7; i++) {
+      mjtNum sx = (i == 0 || i == 6) ? 1 : ((i == 1 || i == 5) ? -1 : 0);
+      if (sx == 0) continue;
+      for (int j = 0; j < 7; j++) {
+        mjtNum wy = (j == 0 || j == 6) ? 0.5 : 1.0;
+        int vid = i + 7 * j;
+        int bid = m->flex_vertbodyid[vid];
+        int dadr = m->body_dofadr[bid];
+        d->qfrc_applied[dadr + 2] = sx * wy * f;
+      }
+    }
+    for (int step = 0; step < 30; step++) {
+      mj_step(m.get(), d.get());
+    }
+    mj_fwdPosition(m.get(), d.get());
+    auto z_at = [&](int i, int j) {
+      return d->flexvert_xpos[3 * (i + 7 * j) + 2];
+    };
+    double kx = z_at(2, 3) - 2 * z_at(3, 3) + z_at(4, 3);
+    double ky = z_at(3, 2) - 2 * z_at(3, 3) + z_at(3, 4);
+    EXPECT_GT(kx, 1e-6);
+    return -ky / kx;
+  };
+
+  double r_nu03 = measure_ratio(0.3);
+  double r_nu00 = measure_ratio(0.0);
+  EXPECT_GT(r_nu03, 0.15);
+  EXPECT_LT(r_nu03, 0.35);
+  EXPECT_NEAR(r_nu00, 0.0, 0.02);
+}
+
+// Closed 90-degree-crease box has exact zero rest force and PSD bending
+// stiffness (zero negative eigenvalues).
+TEST_F(ElasticityTest, ShellBendingClosedBoxRestAndPSD) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp name="box" type="direct" dim="2" mass="1" radius="0.01"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 1  1 0 1  1 1 1  0 1 1"
+                element="0 2 1  0 3 2  4 5 6  4 6 7
+                         0 1 5  0 5 4  2 3 7  2 7 6
+                         0 4 7  0 7 3  1 2 6  1 6 5">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="bend"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_EQ(m->nv, 24);
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  EXPECT_NEAR(mju_norm(d->qfrc_spring, m->nv), 0, MjTol(1e-12, 1e-5));
+
+  // Assemble the 24x24 bending stiffness matrix via mjd_flexBend_mul
+  const int n = m->nv;
+  std::vector<double> K(n * n, 0.0);
+  std::vector<mjtNum> e(n, 0), col(n, 0);
+  for (int j = 0; j < n; j++) {
+    std::fill(e.begin(), e.end(), 0);
+    std::fill(col.begin(), col.end(), 0);
+    e[j] = 1;
+    mjd_flexBend_mul(m.get(), d.get(), col.data(), e.data(), 1, 0);
+    for (int i = 0; i < n; i++) {
+      K[i * n + j] = static_cast<double>(col[i]);
+    }
+  }
+  double max_abs = 0;
+  for (int i = 0; i < n; i++) {
+    for (int j = 0; j < n; j++) {
+      max_abs = std::max(max_abs, std::abs(K[i * n + j]));
+    }
+  }
+  ASSERT_GT(max_abs, 0);
+  for (int i = 0; i < n; i++) {
+    for (int j = i + 1; j < n; j++) {
+      EXPECT_NEAR(K[i * n + j], K[j * n + i], MjTol(1e-10, 1e-5) * max_abs);
+    }
+  }
+
+  // Symmetric Jacobi eigenvalues: verify all eigenvalues >= -tol
+  for (int sweep = 0; sweep < 50; sweep++) {
+    for (int p = 0; p < n; p++) {
+      for (int q = p + 1; q < n; q++) {
+        double apq = K[p * n + q];
+        if (std::abs(apq) <= 1e-15 * max_abs) continue;
+        double tau = (K[q * n + q] - K[p * n + p]) / (2 * apq);
+        double t = (tau >= 0 ? 1.0 : -1.0) /
+                   (std::abs(tau) + std::sqrt(1.0 + tau * tau));
+        double c = 1.0 / std::sqrt(1.0 + t * t);
+        double s = t * c;
+        double app = K[p * n + p], aqq = K[q * n + q];
+        K[p * n + p] = app - t * apq;
+        K[q * n + q] = aqq + t * apq;
+        K[p * n + q] = K[q * n + p] = 0.0;
+        for (int r = 0; r < n; r++) {
+          if (r == p || r == q) continue;
+          double arp = K[r * n + p], arq = K[r * n + q];
+          K[r * n + p] = K[p * n + r] = c * arp - s * arq;
+          K[r * n + q] = K[q * n + r] = s * arp + c * arq;
+        }
+      }
+    }
+  }
+  double min_eig = K[0], max_eig = K[0];
+  for (int i = 1; i < n; i++) {
+    min_eig = std::min(min_eig, K[i * n + i]);
+    max_eig = std::max(max_eig, K[i * n + i]);
+  }
+  EXPECT_GT(max_eig, 0);
+  EXPECT_GE(min_eig, -MjTol(1e-10, 1e-4) * max_eig);
+}
+
+// Curved-rest 2D bending plasticity yields around a nonzero rest dihedral angle
+// without yielding at rest or under sub-yield perturbations.
+TEST_F(ElasticityTest, ShellBendingCurvedRestPlasticity) {
+  // Two triangles at a 60-degree rest fold
+  const double a0 = 60.0 * mjPI / 180.0;
+  char xml[1024];
+  std::snprintf(xml, sizeof(xml), R"(
+  <mujoco>
+    <option gravity="0 0 0" timestep="0" integrator="Euler"/>
+    <worldbody>
+      <flexcomp name="hinge" type="direct" dim="2" mass="1" radius="0.01"
+                point="0 0 0  1 0 0  0.5 1 0  0.5 %.17g %.17g"
+                element="0 1 2  1 0 3">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.02"
+                    elastic2d="bend" yield="0 0.005"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )",
+                std::cos(a0), std::sin(a0));
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_GT(m->nplastic, 0);
+  MjDataPtr d = MakeData(m);
+
+  // At rest (60 deg) and at a small 1-deg perturbation: no plastic flow
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(mju_norm(d->plastic, m->nplastic), 0);
+  const double a_small = 61.0 * mjPI / 180.0;
+  d->qpos[3 * 3 + 1] = std::cos(a_small) - std::cos(a0);
+  d->qpos[3 * 3 + 2] = std::sin(a_small) - std::sin(a0);
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(mju_norm(d->plastic, m->nplastic), 0);
+
+  // Fold past yield (to 110 deg): plastic angle updates and spring force drops
+  const double a_yield = 110.0 * mjPI / 180.0;
+  d->qpos[3 * 3 + 1] = std::cos(a_yield) - std::cos(a0);
+  d->qpos[3 * 3 + 2] = std::sin(a_yield) - std::sin(a0);
+  mj_forward(m.get(), d.get());
+  mjtNum frc_before = mju_norm(d->qfrc_spring, m->nv);
+  ASSERT_GT(frc_before, 0);
+
+  mj_step(m.get(), d.get());
+  mj_forward(m.get(), d.get());
+  mjtNum frc_after = mju_norm(d->qfrc_spring, m->nv);
+  EXPECT_GT(mju_norm(d->plastic, m->nplastic), 0.1);
+  EXPECT_LT(frc_after, frc_before);
+
+  // Stepping again at the same pose causes no further plastic flow
+  std::vector<mjtNum> saved(d->plastic, d->plastic + m->nplastic);
+  mj_step(m.get(), d.get());
+  for (int i = 0; i < m->nplastic; i++) {
+    EXPECT_NEAR(d->plastic[i], saved[i], MjTol(1e-12, 1e-6));
   }
 }
 
@@ -2641,8 +2987,8 @@ TEST_F(ElasticityTest, PinnedVertexBendingForce) {
   ASSERT_THAT(m.get(), testing::NotNull()) << error;
   MjDataPtr d = MakeData(m);
 
-  // displace a free vertex out of plane to create bending
-  d->qpos[3] = 0.1;
+  // displace a free vertex out of plane (z) to create bending
+  d->qpos[5] = 0.1;
   mj_forward(m.get(), d.get());
 
   // vertex 0 is pinned to the world body (body 0), which has 0 dofs,

@@ -6534,12 +6534,9 @@ void mjCModel::ScaleKeyframe(
       if (flex->interpolated || !flex->spec_nodebody_.empty()) { continue; }
       const mjCGauge g           = flex->BodyGauge();
       const double   f           = g.Shape(1);
-      const double   fb          = g.Force(-1, 1);
       const int      stretch_num = flex->PlasticStretchNum();
       for (int j = 0; j < stretch_num; j++) { scale(plastic[flex->plasticadr_ + j], f * f); }
-      for (int j = stretch_num; j < flex->plasticnum_; j++) {
-        scale(plastic[flex->plasticadr_ + j], fb);
-      }
+      // 2D bending plastic state is a dimensionless dihedral angle (radians): no length scaling
     }
   }
   for (const mjCActuator* actuator : actuators_) {
@@ -6776,25 +6773,26 @@ static void EstimateFlexArena(const mjModel* m,
       add_clique(slots, dim + 1);
     }
 
-    // edges and 2D bending flaps
+    // edges and 2D bending triangle patches (up to 6 vertices per triangle)
     int  edgeadr    = m->flex_edgeadr[f];
     int  edgenum    = m->flex_edgenum[f];
     bool has_bend2d = (dim == 2 && m->flex_bendingadr[f] >= 0);
     for (int e = 0; e < edgenum; e++) {
       int v0       = m->flex_edge[2 * (edgeadr + e) + 0];
       int v1       = m->flex_edge[2 * (edgeadr + e) + 1];
-      int slots[4] = {vslot[v0], vslot[v1], -1, -1};
-      if (has_bend2d) {
-        int f0 = m->flex_edgeflap[2 * (edgeadr + e) + 0];
-        int f1 = m->flex_edgeflap[2 * (edgeadr + e) + 1];
-        if (f0 >= 0 && f1 >= 0) {
-          slots[2] = vslot[f0];
-          slots[3] = vslot[f1];
-          add_clique(slots, 4);
-          continue;
-        }
-      }
+      int slots[2] = {vslot[v0], vslot[v1]};
       add_clique(slots, 2);
+    }
+    if (has_bend2d) {
+      const int* fflap  = m->flex_edgeflap + 2 * edgeadr;
+      const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
+      for (int t = 0; t < m->flex_elemnum[f]; t++) {
+        int patch[6];
+        int np = mj_shellBendPatch(m->flex_elem + eadr + 3 * t, eedges + 3 * t, fflap, patch);
+        int slots[6];
+        for (int k = 0; k < np; k++) { slots[k] = vslot[patch[k]]; }
+        add_clique(slots, np);
+      }
     }
 
     // 1D rod bending (3-vertex single hinges and 4-vertex hinge pairs)

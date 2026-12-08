@@ -1227,21 +1227,38 @@ static int effCholBendFlaps(const mjModel* m, int f) {
   if (scale <= 0) {
     return 0;
   }
-  const mjtNum* bend = m->flex_bending + m->flex_bendingadr[f];
-  int eadr = m->flex_edgeadr[f], vadr = m->flex_vertadr[f];
-  for (int e=0; e < m->flex_edgenum[f]; e++) {
-    const int* flap = m->flex_edgeflap + 2*(eadr + e);
-    if (flap[1] == -1) {
+  const mjtNum* M_base = m->flex_bending + m->flex_bendingadr[f] + m->flex_edgenum[f];
+  const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
+  const int* fflap = m->flex_edgeflap + 2*m->flex_edgeadr[f];
+  const mjtNum* rest = m->flexedge_length0 + m->flex_edgeadr[f];
+  int vadr = m->flex_vertadr[f];
+  static const int diag_idx[3] = {0, 3, 5};
+  for (int t=0; t < m->flex_elemnum[f]; t++) {
+    const mjtNum* Mt = M_base + mjSHELL_BEND_SIZE*t;
+    mjtNum L0 = rest[eedges[3*t + 0]];
+    mjtNum L1 = rest[eedges[3*t + 1]];
+    mjtNum L2 = rest[eedges[3*t + 2]];
+    mjtNum two_A_sq = 0.25 * (L0 + L1 + L2) * (-L0 + L1 + L2) *
+                      (L0 - L1 + L2) * (L0 + L1 - L2);
+    if (two_A_sq <= mjMINVAL*mjMINVAL) {
       continue;
     }
-    mjtNum q = scale * mju_abs(bend[17*e + 11]);
-    int b0 = m->flex_vertbodyid[vadr + flap[0]];
-    int b1 = m->flex_vertbodyid[vadr + flap[1]];
-    mjtNum m0 = (b0 >= 0 && m->body_dofnum[b0] == 3) ? m->dof_M0[m->body_dofadr[b0]] : 0;
-    mjtNum m1 = (b1 >= 0 && m->body_dofnum[b1] == 3) ? m->dof_M0[m->body_dofadr[b1]] : 0;
-    mjtNum mmin = (m0 > 0 && m1 > 0) ? mju_min(m0, m1) : mju_max(m0, m1);
-    if (mmin > 0 && q > 0.05 * mmin) {
-      return 1;
+    mjtNum Ls[3] = {L0, L1, L2};
+    for (int k=0; k < 3; k++) {
+      int e = eedges[3*t + k];
+      const int* flap = fflap + 2*e;
+      if (flap[1] == -1) {
+        continue;
+      }
+      mjtNum q = scale * 2 * mju_abs(Mt[diag_idx[k]]) * (Ls[k] * Ls[k]) / two_A_sq;
+      int b0 = m->flex_vertbodyid[vadr + flap[0]];
+      int b1 = m->flex_vertbodyid[vadr + flap[1]];
+      mjtNum m0 = (b0 >= 0 && m->body_dofnum[b0] == 3) ? m->dof_M0[m->body_dofadr[b0]] : 0;
+      mjtNum m1 = (b1 >= 0 && m->body_dofnum[b1] == 3) ? m->dof_M0[m->body_dofadr[b1]] : 0;
+      mjtNum mmin = (m0 > 0 && m1 > 0) ? mju_min(m0, m1) : mju_max(m0, m1);
+      if (mmin > 0 && q > 0.05 * mmin) {
+        return 1;
+      }
     }
   }
   return 0;
@@ -1258,7 +1275,8 @@ static size_t effCholFlexPairs(const mjModel* m) {
         np += mj_rodHingeVert(bend + 1 + mjROD_HINGE_SIZE*h) == 3 ? 1 : 3;
       }
     } else if (effCholBendFlaps(m, f)) {
-      np += (size_t)m->flex_edgenum[f];
+      // up to 15 vertex pairs per 6-vertex triangle bending patch
+      np += 15 * (size_t)m->flex_elemnum[f];
     }
   }
   return np;
@@ -1359,21 +1377,27 @@ static int effCholGraph(mjData* d, const mjModel* m, int nb, const int* dofid, c
         }
       }
     } else if (effCholBendFlaps(m, f)) {
-      for (int e=0; e < m->flex_edgenum[f]; e++) {
-        const int* flap = m->flex_edgeflap + 2*(m->flex_edgeadr[f]+e);
-        if (flap[1] == -1) {
-          continue;
-        }
-        int kf[2];
-        for (int s=0; s < 2; s++) {
-          int b = m->flex_vertbodyid[m->flex_vertadr[f]+flap[s]];
+      const int* fflap = m->flex_edgeflap + 2*m->flex_edgeadr[f];
+      const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
+      const int* elems = m->flex_elem + m->flex_elemdataadr[f];
+      for (int t=0; t < m->flex_elemnum[f]; t++) {
+        int patch[6];
+        int npatch = mj_shellBendPatch(elems + 3*t, eedges + 3*t, fflap, patch);
+        int kp[6];
+        for (int s=0; s < npatch; s++) {
+          int b = m->flex_vertbodyid[m->flex_vertadr[f] + patch[s]];
           int da = (b >= 0 && m->body_dofnum[b] == 3) ? m->body_dofadr[b] : -1;
-          kf[s] = (da >= 0 && blk[da] >= 0 && dofid[blk[da]] == da) ? blk[da] : -1;
+          kp[s] = (da >= 0 && blk[da] >= 0 && dofid[blk[da]] == da) ? blk[da] : -1;
         }
-        if (kf[0] >= 0 && kf[1] >= 0 && kf[0] != kf[1]) {
-          apair[2*np] = kf[0];
-          apair[2*np+1] = kf[1];
-          np++;
+        for (int i=0; i < npatch; i++) {
+          if (kp[i] < 0) continue;
+          for (int j=i+1; j < npatch; j++) {
+            if (kp[j] >= 0 && kp[i] != kp[j]) {
+              apair[2*np] = kp[i];
+              apair[2*np+1] = kp[j];
+              np++;
+            }
+          }
         }
       }
     }
@@ -4243,8 +4267,11 @@ size_t mj_effMulAddScratch(const mjModel* m, const mjData* d) {
     if (m->flex_interp[f] || m->flex_rigid[f]) continue;
     if (m->flex_dim[f] == 1 && m->flex_bendingadr[f] < 0) continue;
     if (!d->nefmK || !mj_flexSimple(m, f)) {
-      // bending and stretch: the gathered vector and result
+      // bending and stretch: the gathered vector and result, plus per-edge gdotv/tau for 2D bend
       size_t b = frame + 2*mj_stackBytes(sizeof(mjtNum)*3*m->flex_vertnum[f], _Alignof(mjtNum));
+      if (m->flex_dim[f] == 2 && m->flex_bendingadr[f] >= 0) {
+        b += 2*mj_stackBytes(sizeof(mjtNum)*m->flex_edgenum[f], _Alignof(mjtNum));
+      }
       bytes = mjMAX(bytes, b);
     }
   }

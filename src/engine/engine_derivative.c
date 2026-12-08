@@ -1766,16 +1766,7 @@ void mjd_flexInterp_cacheKrot(const mjModel* m, mjData* d, mjtNum* K_rot_out) {
 }
 
 
-// Edge bending stencil s*c*c' (s = cos(theta)*stiffness, Wardetzky cotangent vector c):
-// negative semidefinite at rest creases sharper than 90 degrees (s < 0). Keep only convex
-// stencils (trace s*|c|^2 >= 0) in the solver metric so it stays SPD.
-static inline int flexBendConvex(const mjtNum* stencil) {
-  return stencil[0] + stencil[5] + stencil[10] + stencil[15] >= 0;
-}
-
-
-// compute res += scale * K_bend * vec for standard (non-interp) flex bending, over the convex
-// stencils (flexBendConvex)
+// compute res += scale * K_bend * vec for standard (non-interp) 2D flex bending
 //   scale = s1 + s2 * max(0, flex_damping[f])  per flex
 //   for stiffness+damping: s1=h^2, s2=h  =>  scale = h^2 + h*damping
 //   for stiffness only:    s1=h,   s2=0  =>  scale = h
@@ -1797,36 +1788,78 @@ void mjd_flexBend_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNu
       continue;
     }
 
-    const mjtNum* b = m->flex_bending + bendingadr;
     int vertnum = m->flex_vertnum[f];
     int edgenum = m->flex_edgenum[f];
+    int elemnum = m->flex_elemnum[f];
     int edgeadr = m->flex_edgeadr[f];
+    const mjtNum* xpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
+    const mjtNum* M_base = m->flex_bending + bendingadr + edgenum;
+    const int* fedge = m->flex_edge + 2*edgeadr;
+    const int* fflap = m->flex_edgeflap + 2*edgeadr;
+    const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
 
     mj_markStack(d);
     mjtNum* wvec = mjSTACKALLOC(d, 3*vertnum, mjtNum);
     mjtNum* wres = mjSTACKALLOC(d, 3*vertnum, mjtNum);
+    mjtNum* gdotv = mjSTACKALLOC(d, edgenum, mjtNum);
+    mjtNum* tau = mjSTACKALLOC(d, edgenum, mjtNum);
     mju_zero(wres, 3*vertnum);
+    mju_zero(gdotv, edgenum);
+    mju_zero(tau, edgenum);
 
     mj_flexGather(m, d, f, wvec, vec);
 
+    // pass 1: dihedral gradient dot product g_e . wvec per interior edge
     for (int e = 0; e < edgenum; e++) {
-      const int* edge = m->flex_edge + 2*(e + edgeadr);
-      const int* flap = m->flex_edgeflap + 2*(e + edgeadr);
-      int v[4] = {edge[0], edge[1], flap[0], flap[1]};
-
-      // skip boundary edges (no second flap vertex) and concave stencils
-      if (v[3] == -1 || !flexBendConvex(b + 17*e)) {
+      const int* flap = fflap + 2*e;
+      if (flap[1] == -1) {
         continue;
       }
-
-      // apply 4x4 bending stencil in world space
+      const int* edge = fedge + 2*e;
+      int v[4] = {edge[0], edge[1], flap[0], flap[1]};
+      mjtNum grad[4][3];
+      if (!mj_dihedralAngleGrad(xpos + 3*v[0], xpos + 3*v[1],
+                                xpos + 3*v[2], xpos + 3*v[3], NULL, grad)) {
+        continue;
+      }
+      mjtNum gv = 0;
       for (int i = 0; i < 4; i++) {
-        for (int j = 0; j < 4; j++) {
-          mjtNum q = b[17*e + 4*i + j];
-          for (int x = 0; x < 3; x++) {
-            wres[3*v[i] + x] += q * wvec[3*v[j] + x];
-          }
-        }
+        gv += mju_dot3(grad[i], wvec + 3*v[i]);
+      }
+      gdotv[e] = gv;
+    }
+
+    // pass 2: accumulate edge torques tau += M_T * gdotv_T per triangle
+    for (int t = 0; t < elemnum; t++) {
+      const mjtNum* Mt = M_base + mjSHELL_BEND_SIZE*t;
+      int e0 = eedges[3*t + 0];
+      int e1 = eedges[3*t + 1];
+      int e2 = eedges[3*t + 2];
+      mjtNum q0 = gdotv[e0], q1 = gdotv[e1], q2 = gdotv[e2];
+      tau[e0] += Mt[0]*q0 + Mt[1]*q1 + Mt[2]*q2;
+      tau[e1] += Mt[1]*q0 + Mt[3]*q1 + Mt[4]*q2;
+      tau[e2] += Mt[2]*q0 + Mt[4]*q1 + Mt[5]*q2;
+    }
+
+    // pass 3: scatter edge torques to the 4 flap vertices
+    for (int e = 0; e < edgenum; e++) {
+      mjtNum te = tau[e];
+      if (te == 0) {
+        continue;
+      }
+      const int* flap = fflap + 2*e;
+      if (flap[1] == -1) {
+        continue;
+      }
+      const int* edge = fedge + 2*e;
+      int v[4] = {edge[0], edge[1], flap[0], flap[1]};
+      mjtNum grad[4][3];
+      if (!mj_dihedralAngleGrad(xpos + 3*v[0], xpos + 3*v[1],
+                                xpos + 3*v[2], xpos + 3*v[3], NULL, grad)) {
+        continue;
+      }
+      for (int i = 0; i < 4; i++) {
+        mji_addToScl3(wres + 3*v[i], grad[i], te);
       }
     }
 
@@ -1834,6 +1867,81 @@ void mjd_flexBend_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjtNu
 
     mj_freeStack(d);
   }
+}
+
+
+// precompute dihedral gradients for all interior edges of 2D flex f on caller's stack buffers
+static void shellBendEdgeGrads(const mjModel* m, const mjData* d, int f,
+                               mjtNum* grads, mjtByte* valid) {
+  int edgenum = m->flex_edgenum[f];
+  int edgeadr = m->flex_edgeadr[f];
+  const mjtNum* xpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
+  const int* fedge = m->flex_edge + 2*edgeadr;
+  const int* fflap = m->flex_edgeflap + 2*edgeadr;
+  for (int e = 0; e < edgenum; e++) {
+    valid[e] = 0;
+    const int* flap = fflap + 2*e;
+    if (flap[1] == -1) {
+      continue;
+    }
+    const int* edge = fedge + 2*e;
+    mjtNum grad[4][3];
+    if (!mj_dihedralAngleGrad(xpos + 3*edge[0], xpos + 3*edge[1],
+                              xpos + 3*flap[0], xpos + 3*flap[1], NULL, grad)) {
+      continue;
+    }
+    valid[e] = 1;
+    mju_copy(grads + 12*e, &grad[0][0], 12);
+  }
+}
+
+
+// build local gradient G[3][np][3] and M_T*G[3][np][3] for triangle t's bending patch
+static int shellBendTriPatch(const int elem[3], const int eedge[3],
+                             const int* fedge, const int* fflap,
+                             const mjtNum* grads, const mjtByte* valid,
+                             const mjtNum Mt[6], int patch[6],
+                             mjtNum G[3][6][3], mjtNum MG[3][6][3]) {
+  if (mju_isZero(Mt, 6)) {
+    return 0;
+  }
+  int np = mj_shellBendPatch(elem, eedge, fflap, patch);
+  mju_zero(&G[0][0][0], 3*6*3);
+  int any = 0;
+  for (int k = 0; k < 3; k++) {
+    int ei = eedge[k];
+    if (!valid[ei]) {
+      continue;
+    }
+    const int* flap = fflap + 2*ei;
+    if (flap[0] != elem[k] && flap[1] != elem[k]) {
+      continue;
+    }
+    const int* edge = fedge + 2*ei;
+    int ev[4] = {edge[0], edge[1], flap[0], flap[1]};
+    const mjtNum* g = grads + 12*ei;
+    for (int a = 0; a < 4; a++) {
+      for (int p = 0; p < np; p++) {
+        if (patch[p] == ev[a]) {
+          mji_addTo3(G[k][p], g + 3*a);
+          break;
+        }
+      }
+    }
+    any = 1;
+  }
+  if (!any) {
+    return 0;
+  }
+  for (int p = 0; p < np; p++) {
+    for (int c = 0; c < 3; c++) {
+      mjtNum g0 = G[0][p][c], g1 = G[1][p][c], g2 = G[2][p][c];
+      MG[0][p][c] = Mt[0]*g0 + Mt[1]*g1 + Mt[2]*g2;
+      MG[1][p][c] = Mt[1]*g0 + Mt[3]*g1 + Mt[4]*g2;
+      MG[2][p][c] = Mt[2]*g0 + Mt[4]*g1 + Mt[5]*g2;
+    }
+  }
+  return np;
 }
 
 
@@ -2677,16 +2785,17 @@ static int flexStiff_assembleSimple(const mjModel* m, mjData* d, int* rownnz, in
       }
       continue;
     }
-    // bending stencils: 4-vertex flaps per edge
-    if (flg_bend && m->flex_bendingadr[f] >= 0) {
-      for (int e = 0; e < m->flex_edgenum[f]; e++) {
-        const int* edge = m->flex_edge + 2*(e + m->flex_edgeadr[f]);
-        const int* flap = m->flex_edgeflap + 2*(e + m->flex_edgeadr[f]);
-        if (flap[1] == -1) continue;
-        int v[4] = {edge[0], edge[1], flap[0], flap[1]};
-        for (int i = 0; i < 4; i++) {
-          int si = vslot[m->flex_vertadr[f] + v[i]];
-          if (si >= 0) ncand[si] += 4;
+    // bending stencils: up-to-6-vertex patches per 2D triangle
+    if (flg_bend && dim == 2 && m->flex_bendingadr[f] >= 0) {
+      const int* elems = m->flex_elem + m->flex_elemdataadr[f];
+      const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
+      const int* fflap = m->flex_edgeflap + 2*m->flex_edgeadr[f];
+      for (int t = 0; t < m->flex_elemnum[f]; t++) {
+        int patch[6];
+        int np = mj_shellBendPatch(elems + 3*t, eedges + 3*t, fflap, patch);
+        for (int i = 0; i < np; i++) {
+          int si = vslot[m->flex_vertadr[f] + patch[i]];
+          if (si >= 0) ncand[si] += np;
         }
       }
     }
@@ -2747,17 +2856,18 @@ static int flexStiff_assembleSimple(const mjModel* m, mjData* d, int* rownnz, in
       }
       continue;
     }
-    if (flg_bend && m->flex_bendingadr[f] >= 0) {
-      for (int e = 0; e < m->flex_edgenum[f]; e++) {
-        const int* edge = m->flex_edge + 2*(e + m->flex_edgeadr[f]);
-        const int* flap = m->flex_edgeflap + 2*(e + m->flex_edgeadr[f]);
-        if (flap[1] == -1) continue;
-        int v[4] = {edge[0], edge[1], flap[0], flap[1]};
-        for (int i = 0; i < 4; i++) {
-          int si = vslot[m->flex_vertadr[f] + v[i]];
+    if (flg_bend && dim == 2 && m->flex_bendingadr[f] >= 0) {
+      const int* elems = m->flex_elem + m->flex_elemdataadr[f];
+      const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
+      const int* fflap = m->flex_edgeflap + 2*m->flex_edgeadr[f];
+      for (int t = 0; t < m->flex_elemnum[f]; t++) {
+        int patch[6];
+        int np = mj_shellBendPatch(elems + 3*t, eedges + 3*t, fflap, patch);
+        for (int i = 0; i < np; i++) {
+          int si = vslot[m->flex_vertadr[f] + patch[i]];
           if (si < 0) continue;
-          for (int j = 0; j < 4; j++) {
-            int sj = vslot[m->flex_vertadr[f] + v[j]];
+          for (int j = 0; j < np; j++) {
+            int sj = vslot[m->flex_vertadr[f] + patch[j]];
             if (sj >= 0) cand[cadr[si] + ncand[si]++] = sj;
           }
         }
@@ -2948,56 +3058,54 @@ static int flexStiff_assembleSimple(const mjModel* m, mjData* d, int* rownnz, in
       continue;
     }
 
-    if (flg_bend && m->flex_bendingadr[f] >= 0) {
-      const mjtNum* b = m->flex_bending + m->flex_bendingadr[f];
+    if (flg_bend && m->flex_dim[f] == 2 && m->flex_bendingadr[f] >= 0) {
       int va = m->flex_vertadr[f], ea = m->flex_edgeadr[f], ne = m->flex_edgenum[f];
+      int elemnum = m->flex_elemnum[f];
+      const mjtNum* M_base = m->flex_bending + m->flex_bendingadr[f] + ne;
       const int* fedge = m->flex_edge + 2*ea;
       const int* fflap = m->flex_edgeflap + 2*ea;
-      for (int e=0; e < ne; e++) {
-        if (fflap[2*e+1] == -1) continue;
-        const mjtNum* be = b + 17*e;
-        if (!flexBendConvex(be)) continue;   // values only: the pattern keeps the stencil
-        int vs[4] = {vslot[va+fedge[2*e]], vslot[va+fedge[2*e+1]],
-                     vslot[va+fflap[2*e]], vslot[va+fflap[2*e+1]]};
-        for (int i=0; i < 4; i++) {
-          int si = vs[i];
+      const int* elems = m->flex_elem + m->flex_elemdataadr[f];
+      const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
+
+      mj_markStack((mjData*)d);
+      mjtNum* grads = mjSTACKALLOC((mjData*)d, 12*ne, mjtNum);
+      mjtByte* valid = mjSTACKALLOC((mjData*)d, ne, mjtByte);
+      shellBendEdgeGrads(m, d, f, grads, valid);
+
+      for (int t = 0; t < elemnum; t++) {
+        int patch[6];
+        mjtNum G[3][6][3], MG[3][6][3];
+        int np = shellBendTriPatch(elems + 3*t, eedges + 3*t, fedge, fflap, grads, valid,
+                                   M_base + mjSHELL_BEND_SIZE*t, patch, G, MG);
+        if (!np) continue;
+        for (int i = 0; i < np; i++) {
+          int si = vslot[va + patch[i]];
           if (si < 0) continue;
+          int dsi = vdof[si];
           int bi = slotbody[si];
           int eye_i = slot_eye[si];
-          int dsi = vdof[si];
           mjtNum* r0 = val + rowadr[dsi+0];
           mjtNum* r1 = val + rowadr[dsi+1];
           mjtNum* r2 = val + rowadr[dsi+2];
-          for (int j=0; j < 4; j++) {
-            int sj = vs[j];
+          for (int j = 0; j < np; j++) {
+            int sj = vslot[va + patch[j]];
             if (sj < 0) continue;
-            mjtNum q = scale*be[4*i+j];
-            if (!q) continue;
-            int p3 = 3*flexStiffFindBlock(neigh, nadr, si, sj);
-            // fast path: when bi and bj share the same body orientation, R_bi^T * R_bj = I3
-            if (si == sj || (eye_i && slot_eye[sj])) {
-              r0[p3+0] += q;
-              r1[p3+1] += q;
-              r2[p3+2] += q;
-            } else {
-              int bj = slotbody[sj];
-              const mjtNum* qi = d->xquat + 4*bi;
-              const mjtNum* qj = d->xquat + 4*bj;
-              if (qi[0] == qj[0] && qi[1] == qj[1] && qi[2] == qj[2] && qi[3] == qj[3]) {
-                r0[p3+0] += q;
-                r1[p3+1] += q;
-                r2[p3+2] += q;
-              } else {
-                mjtNum blkd[9];
-                mji_mulMatTMat3(blkd, d->xmat + 9*bi, d->xmat + 9*bj);
-                mji_addToScl3(r0 + p3, blkd + 0, q);
-                mji_addToScl3(r1 + p3, blkd + 3, q);
-                mji_addToScl3(r2 + p3, blkd + 6, q);
+            mjtNum block[9];
+            for (int r = 0; r < 3; r++) {
+              for (int c = 0; c < 3; c++) {
+                block[3*r + c] = G[0][i][r]*MG[0][j][c] +
+                                 G[1][i][r]*MG[1][j][c] +
+                                 G[2][i][r]*MG[2][j][c];
               }
             }
+            int p3 = 3*flexStiffFindBlock(neigh, nadr, si, sj);
+            flexAddRotBlock3x3(r0 + p3, r1 + p3, r2 + p3, block,
+                               d->xmat + 9*bi, d->xmat + 9*slotbody[sj],
+                               eye_i && slot_eye[sj], scale, /*trans=*/0);
           }
         }
       }
+      mj_freeStack((mjData*)d);
     }
 
     if (flg_stretch && m->flex_stiffnessadr[f] >= 0 &&
@@ -3347,34 +3455,50 @@ static void flexStiff_valuesGeneral(const mjModel* m, mjData* d, const int* rown
     }
 
     if (flg_bend && m->flex_dim[f] == 2 && m->flex_bendingadr[f] >= 0) {
-      const mjtNum* b = m->flex_bending + m->flex_bendingadr[f];
-      for (int e = 0; e < m->flex_edgenum[f]; e++) {
-        const int* edge = m->flex_edge + 2*(e + m->flex_edgeadr[f]);
-        const int* flap = m->flex_edgeflap + 2*(e + m->flex_edgeadr[f]);
-        if (flap[1] == -1 || !flexBendConvex(b + 17*e)) {
-          continue;
-        }
-        int v[4] = {edge[0], edge[1], flap[0], flap[1]};
-        for (int i = 0; i < 4; i++) {
-          int gvi = va + v[i], si = vslot[gvi];
+      int ea = m->flex_edgeadr[f], ne = m->flex_edgenum[f], elemnum = m->flex_elemnum[f];
+      const mjtNum* M_base = m->flex_bending + m->flex_bendingadr[f] + ne;
+      const int* fedge = m->flex_edge + 2*ea;
+      const int* fflap = m->flex_edgeflap + 2*ea;
+      const int* elems = m->flex_elem + m->flex_elemdataadr[f];
+      const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
+
+      mj_markStack(d);
+      mjtNum* grads = mjSTACKALLOC(d, 12*ne, mjtNum);
+      mjtByte* valid = mjSTACKALLOC(d, ne, mjtByte);
+      shellBendEdgeGrads(m, d, f, grads, valid);
+
+      for (int t = 0; t < elemnum; t++) {
+        int patch[6];
+        mjtNum G[3][6][3], MG[3][6][3];
+        int np = shellBendTriPatch(elems + 3*t, eedges + 3*t, fedge, fflap, grads, valid,
+                                   M_base + mjSHELL_BEND_SIZE*t, patch, G, MG);
+        if (!np) continue;
+        for (int i = 0; i < np; i++) {
+          int gvi = va + patch[i], si = vslot[gvi];
           if (si < 0 || vjadr[gvi] < 0) continue;
           int Li = badr[si+1] - badr[si];
           const int* Ci = bchain + badr[si];
           const mjtNum* Ji = vjac + 3*vjadr[gvi];
-          for (int j = 0; j < 4; j++) {
-            int gvj = va + v[j], sj = vslot[gvj];
+          for (int j = 0; j < np; j++) {
+            int gvj = va + patch[j], sj = vslot[gvj];
             if (sj < 0 || vjadr[gvj] < 0) continue;
-            mjtNum q = scale*b[17*e + 4*i + j];
-            if (!q) continue;
+            mjtNum block[9];
+            for (int r = 0; r < 3; r++) {
+              for (int c = 0; c < 3; c++) {
+                block[3*r + c] = scale * (G[0][i][r]*MG[0][j][c] +
+                                          G[1][i][r]*MG[1][j][c] +
+                                          G[2][i][r]*MG[2][j][c]);
+              }
+            }
             int Lj = badr[sj+1] - badr[sj];
             const int* Cj = bchain + badr[sj];
             const mjtNum* Jj = vjac + 3*vjadr[gvj];
-            mjtNum block[9] = {q, 0, 0, 0, q, 0, 0, 0, q};
             flexScatterBlockGen(rownnz, rowadr, colind, val, dof_bodyid, Ci, Li, Ji, Cj, Lj, Jj,
                                 block, tmp_bj, cpos);
           }
         }
       }
+      mj_freeStack(d);
     }
 
     if (flg_stretch && m->flex_dim[f] >= 2 && m->flex_stiffnessadr[f] >= 0 &&
@@ -3628,14 +3752,15 @@ static int flexStiff_assembleGeneral(const mjModel* m, mjData* d, int* rownnz, i
       continue;
     }
     if (flg_bend && dim == 2 && m->flex_bendingadr[f] >= 0) {
-      for (int e = 0; e < m->flex_edgenum[f]; e++) {
-        const int* edge = m->flex_edge + 2*(e + m->flex_edgeadr[f]);
-        const int* flap = m->flex_edgeflap + 2*(e + m->flex_edgeadr[f]);
-        if (flap[1] == -1) continue;
-        int v[4] = {edge[0], edge[1], flap[0], flap[1]};
-        for (int i = 0; i < 4; i++) {
-          int si = vslot[m->flex_vertadr[f] + v[i]];
-          if (si >= 0) ncand[si] += 4;
+      const int* elems = m->flex_elem + m->flex_elemdataadr[f];
+      const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
+      const int* fflap = m->flex_edgeflap + 2*m->flex_edgeadr[f];
+      for (int t = 0; t < m->flex_elemnum[f]; t++) {
+        int patch[6];
+        int np = mj_shellBendPatch(elems + 3*t, eedges + 3*t, fflap, patch);
+        for (int i = 0; i < np; i++) {
+          int si = vslot[m->flex_vertadr[f] + patch[i]];
+          if (si >= 0) ncand[si] += np;
         }
       }
     }
@@ -3694,16 +3819,17 @@ static int flexStiff_assembleGeneral(const mjModel* m, mjData* d, int* rownnz, i
       continue;
     }
     if (flg_bend && dim == 2 && m->flex_bendingadr[f] >= 0) {
-      for (int e = 0; e < m->flex_edgenum[f]; e++) {
-        const int* edge = m->flex_edge + 2*(e + m->flex_edgeadr[f]);
-        const int* flap = m->flex_edgeflap + 2*(e + m->flex_edgeadr[f]);
-        if (flap[1] == -1) continue;
-        int v[4] = {edge[0], edge[1], flap[0], flap[1]};
-        for (int i = 0; i < 4; i++) {
-          int si = vslot[m->flex_vertadr[f] + v[i]];
+      const int* elems = m->flex_elem + m->flex_elemdataadr[f];
+      const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
+      const int* fflap = m->flex_edgeflap + 2*m->flex_edgeadr[f];
+      for (int t = 0; t < m->flex_elemnum[f]; t++) {
+        int patch[6];
+        int np = mj_shellBendPatch(elems + 3*t, eedges + 3*t, fflap, patch);
+        for (int i = 0; i < np; i++) {
+          int si = vslot[m->flex_vertadr[f] + patch[i]];
           if (si < 0) continue;
-          for (int j = 0; j < 4; j++) {
-            int sj = vslot[m->flex_vertadr[f] + v[j]];
+          for (int j = 0; j < np; j++) {
+            int sj = vslot[m->flex_vertadr[f] + patch[j]];
             if (sj >= 0) cand[cadr[si] + ncand[si]++] = sj;
           }
         }
@@ -3955,7 +4081,7 @@ size_t mjd_flexStiff_assembleGenStack(const mjModel* m, int flg_bend, int flg_st
     }
     size_t nvrt = m->flex_dim[f] + 1;
     if (flg_bend && m->flex_dim[f] == 2 && m->flex_bendingadr[f] >= 0) {
-      ncand += 16*(size_t)m->flex_edgenum[f];
+      ncand += 36*(size_t)m->flex_elemnum[f];
     }
     if (flg_stretch && m->flex_dim[f] >= 2 && m->flex_stiffnessadr[f] >= 0 &&
         m->flex_stiffness[m->flex_stiffnessadr[f]] != 0) {
