@@ -4438,7 +4438,7 @@ def skip_qacc_smooth(m: Model, d: Data) -> bool:
     (not m.opt.run_qacc_smooth)
     and (m.opt.solver == SolverType.NEWTON)
     and (not (m.opt.disableflags & DisableBit.WARMSTART))
-    and (m.opt.noslip_iterations == 0)
+    and (m.opt.noslip_iterations == 0 or bool(m.opt.enableflags & EnableBit.PRIMALNOSLIP))
     and (m.opt.iterations > 0)
     and (d.njmax > 0)
   )
