@@ -93,10 +93,19 @@ MJ_DEFINE_SHUFFLE_WRAPPERS()
 #endif
 
 #if defined(mjUSEPLATFORMSIMD)
-  #if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12)
+  #if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12 &&       \
+                             (defined(__AVX__) || defined(mjUSESINGLE) || \
+                              (!defined(__x86_64__) && !defined(__i386__))))
     #ifndef mjVECTORIZE
       #error \
           "mjVECTORIZE must be defined by default on Clang/GCC with mjUSEPLATFORMSIMD"
+    #endif
+  #elif defined(__GNUC__) && __GNUC__ >= 12 &&                           \
+      (defined(__x86_64__) || defined(__i386__)) && !defined(__AVX__) && \
+      !defined(mjUSESINGLE)
+    #ifdef mjVECTORIZE
+      #error \
+          "mjVECTORIZE must stay off on GCC x86 without AVX in double precision"
     #endif
   #endif
   #if defined(__AVX__)

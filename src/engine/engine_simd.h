@@ -24,10 +24,14 @@
 
 //------------------------------ backend and FMA configuration -------------------------------------
 
-// select SIMD backend when mjUSEPLATFORMSIMD is enabled
+// select SIMD backend when mjUSEPLATFORMSIMD is enabled; avoid GCC double
+// vector_size(32) on x86 without AVX where GCC spills accumulators to the stack
 #if defined(mjUSEPLATFORMSIMD) && \
     !defined(mjSCALAR) && !defined(mjVECTORIZE) && !defined(mjUSEAVX)
-  #if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12)
+  #if defined(__clang__) || \
+      (defined(__GNUC__) && __GNUC__ >= 12 && \
+       (defined(__AVX__) || defined(mjUSESINGLE) || \
+        (!defined(__x86_64__) && !defined(__i386__))))
     #define mjVECTORIZE
   #endif
   #if defined(__AVX__)
