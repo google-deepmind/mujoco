@@ -847,28 +847,106 @@ mjtNum mj_spoolChainArc(mjtNum wind, const mjtNum anchor[2], const mjtNum entry[
 }
 
 
+// dot product of 3D point translation Jacobian at cdof with unit direction dir
+static inline mjtNum jacDotDir(const mjtNum cdof[6], const mjtNum off[3], const mjtNum dir[3]) {
+  mjtNum cross[3];
+  mji_cross(cross, cdof, off);
+
+  // keep sequential accumulation order matching mju_mulMatTVec for bit-exactness
+  mjtNum val = 0;
+  val += (cdof[3] + cross[0])*dir[0];
+  val += (cdof[4] + cross[1])*dir[1];
+  val += (cdof[5] + cross[2])*dir[2];
+  return val;
+}
+
+
+// walk dof chain *da_ptr descending while > limit, projecting cdof onto dir into Ji;
+// ten_J_colind is a sorted superset of every segment's non-common dof chain so a single cursor
+// ci suffices (unindexed dofs are silently skipped, matching mju_combineSparseInc)
+static inline int tendonWalkChain(const mjModel* m, mjData* d, int adr,
+                                  int* da_ptr, int limit, int ci,
+                                  const mjtNum off[3], const mjtNum dir[3], mjtNum inv_div) {
+  const int* restrict dof_parent = m->dof_parentid;
+  const int* restrict colind = m->ten_J_colind + adr;
+  const mjtNum* restrict cdof_base = d->cdof;
+  mjtNum* restrict Ji = d->ten_J + adr;
+  int unit = (inv_div == 1);  // skip multiply on no-pulley tendons
+  int da = *da_ptr;
+  while (da > limit) {
+    int cur = da;
+    da = dof_parent[cur];
+    while (ci >= 0 && colind[ci] > cur) {
+      ci--;
+    }
+    if (ci < 0) {
+      return -1;
+    }
+    if (colind[ci] == cur) {
+      mjtNum val = jacDotDir(cdof_base + 6*cur, off, dir);
+      Ji[ci--] += unit ? val : inv_div*val;
+    }
+  }
+  *da_ptr = da;
+  return ci;
+}
+
+
 // add to the moment of tendon i the straight segment from point p0 on body b0 to point p1 on body
-// b1 with unit direction dir, divided by divisor
+// b1 with unit direction dir, scaled by inv_div = 1 / divisor
 static void tendonSegment(const mjModel* m, mjData* d, int i, int b0, int b1,
                           const mjtNum p0[3], const mjtNum p1[3], const mjtNum dir[3],
-                          mjtNum divisor, int* chain, mjtNum* jac1, mjtNum* jac2, mjtNum* jacdif,
-                          mjtNum* tmp) {
-  // get endpoint Jacobians, subtract (shared ancestor dofs cancel when dotted with dir)
-  int NV = mj_jacDifPair(m, d, chain, b0, b1, p0, p1, jac1, jac2, jacdif, NULL, NULL, NULL,
-                         /*issparse=*/1, /*flg_skipcommon=*/1);
-
-  // no dofs: skip
-  if (!NV) {
+                          mjtNum inv_div) {
+  // resolve welded bodies; skip if both endpoints share the same dof chain tip
+  int bw0 = m->body_weldid[b0];
+  int bw1 = m->body_weldid[b1];
+  int da0 = m->body_dofnum[bw0] ? m->body_dofadr[bw0] + m->body_dofnum[bw0] - 1 : -1;
+  int da1 = m->body_dofnum[bw1] ? m->body_dofadr[bw1] + m->body_dofnum[bw1] - 1 : -1;
+  int nnz = m->ten_J_rownnz[i];
+  if (da0 == da1 || !nnz) {
     return;
   }
 
-  // apply chain rule to compute tendon Jacobian
-  mju_mulMatTVec(tmp, jacdif, dir, 3, NV);
+  // point-to-subtree-CoM offsets and negated direction for body b0
+  mjtNum off0[3] = {0, 0, 0}, off1[3] = {0, 0, 0};
+  if (da0 >= 0) {
+    mji_sub3(off0, p0, d->subtree_com + 3*m->body_rootid[b0]);
+  }
+  if (da1 >= 0) {
+    mji_sub3(off1, p1, d->subtree_com + 3*m->body_rootid[b1]);
+  }
+  mjtNum dpos[3] = {dir[0], dir[1], dir[2]};
+  mjtNum dneg[3] = {-dir[0], -dir[1], -dir[2]};
 
-  // add to existing
+  // alternate stepping da1 and da0 down to their lowest common ancestor in globally descending
+  // dof order (shared ancestor dofs cancel and need no updates)
   int adr = m->ten_J_rowadr[i];
-  mju_combineSparseInc(d->ten_J+adr, tmp, m->nv, 1, 1/divisor, m->ten_J_rownnz[i], NV,
-                       m->ten_J_colind+adr, chain);
+  int ci = nnz - 1;
+  while (da0 != da1) {
+    ci = tendonWalkChain(m, d, adr, &da1, da0, ci, off1, dpos, inv_div);
+    if (ci < 0) {
+      return;
+    }
+    ci = tendonWalkChain(m, d, adr, &da0, da1, ci, off0, dneg, inv_div);
+    if (ci < 0) {
+      return;
+    }
+  }
+}
+
+
+// accumulate straight-segment moment for tendon i (skipping normalization when welded) and return
+// the segment length computed once via mju_normalize3
+static inline mjtNum tendonSegmentAdd(const mjModel* m, mjData* d, int i, int b0, int b1,
+                                      const mjtNum p0[3], const mjtNum p1[3], mjtNum inv_div) {
+  if (m->body_weldid[b0] == m->body_weldid[b1]) {
+    return mju_dist3(p0, p1);
+  }
+  mjtNum dif[3];
+  mji_sub3(dif, p1, p0);
+  mjtNum len = mju_normalize3(dif);
+  tendonSegment(m, d, i, b0, b1, p0, p1, dif, inv_div);
+  return len;
 }
 
 
@@ -883,8 +961,7 @@ static int isGeomWrap(int type) {
 // last site at wrap address wrapcount, adds its length and moment; returns the number of wrap
 // points written, sets ngeom to the number of geoms
 static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcount, mjtNum divisor,
-                       int* ngeom, int* chain, mjtNum* jac1, mjtNum* jac2, mjtNum* jacdif,
-                       mjtNum* tmp) {
+                       int* ngeom) {
   // spool: the drum precedes the idlers
   int spool = (m->wrap_type[adr+1] == mjWRAP_SPOOL);
   int n = 0;
@@ -1069,8 +1146,7 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
         mju_normalize3(u);
         mju_mulMatVec3(seg, xmat, u);
       }
-      tendonSegment(m, d, i, wbody[k], wbody[k+1], wpnt+3*k, wpnt+3*k+3, seg, divisor,
-                    chain, jac1, jac2, jacdif, tmp);
+      tendonSegment(m, d, i, wbody[k], wbody[k+1], wpnt+3*k, wpnt+3*k+3, seg, 1/divisor);
     }
   }
   d->ten_length[i] += len / divisor;
@@ -1088,23 +1164,13 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
 
 // compute tendon lengths and moments
 void mj_tendon(const mjModel* m, mjData* d) {
-  int nv = m->nv, nten = m->ntendon;
+  int nten = m->ntendon;
   const int *rownnz = m->ten_J_rownnz, *rowadr = m->ten_J_rowadr, *colind = m->ten_J_colind;
   mjtNum *L = d->ten_length, *J = d->ten_J;
 
   if (!nten) {
     return;
   }
-
-  // allocate stack arrays
-  int *chain;
-  mjtNum *jac1, *jac2, *jacdif, *tmp;
-  mj_markStack(d);
-  jac1 = mjSTACKALLOC(d, 3*nv, mjtNum);
-  jac2 = mjSTACKALLOC(d, 3*nv, mjtNum);
-  jacdif = mjSTACKALLOC(d, 3*nv, mjtNum);
-  tmp = mjSTACKALLOC(d, nv, mjtNum);
-  chain = mjSTACKALLOC(d, nv, int);
 
   // clear results
   mju_zero(L, nten);
@@ -1150,6 +1216,7 @@ void mj_tendon(const mjModel* m, mjData* d) {
 
     // process spatial tendon
     mjtNum divisor = 1;
+    mjtNum inv_div = 1;
     int wraptype, j = 0;
     while (j < tendon_num-1) {
       // get 1st and 2nd object
@@ -1163,6 +1230,7 @@ void mj_tendon(const mjModel* m, mjData* d) {
         // get divisor, insert obj=-2
         if (type0 == mjWRAP_PULLEY) {
           divisor = m->wrap_prm[adr+j];
+          inv_div = 1 / divisor;
           mju_zero3(d->wrap_xpos+wrapcount*3);
           d->wrap_obj[wrapcount] = -2;
           d->ten_wrapnum[i]++;
@@ -1177,8 +1245,7 @@ void mj_tendon(const mjModel* m, mjData* d) {
       // spool or chain of consecutive geoms: process site-[spool]-geom-...-geom-site
       if (type1 == mjWRAP_SPOOL || (isGeomWrap(type1) && isGeomWrap(m->wrap_type[adr+j+2]))) {
         int ngeom;
-        int nchain = tendonChain(m, d, i, adr+j, wrapcount, divisor, &ngeom,
-                                 chain, jac1, jac2, jacdif, tmp);
+        int nchain = tendonChain(m, d, i, adr+j, wrapcount, divisor, &ngeom);
         d->ten_wrapnum[i] += nchain;
         wrapcount += nchain;
         j += ngeom + 1;
@@ -1197,10 +1264,9 @@ void mj_tendon(const mjModel* m, mjData* d) {
       // init sequence; assume it starts with site
       mjtNum wlen = -1;
       int wrapid = -1;
-      mjtNum wpnt[12];
-      mji_copy3(wpnt, d->site_xpos+3*id0);
-      int wbody[4];
-      wbody[0] = m->site_bodyid[id0];
+      const mjtNum* site0 = d->site_xpos + 3*id0;
+      int body0 = m->site_bodyid[id0];
+      mjtNum wpnt[6];
 
       // second object is geom: process site-geom-site
       if (type1 == mjWRAP_SPHERE || type1 == mjWRAP_CYLINDER) {
@@ -1216,66 +1282,48 @@ void mj_tendon(const mjModel* m, mjData* d) {
           mjERROR("invalid sideid %d in wrap_prm", sideid);  // SHOULD NOT OCCUR
         }
 
-        wlen = mju_wrap(wpnt+3, d->site_xpos+3*id0, d->site_xpos+3*id1,
+        wlen = mju_wrap(wpnt, site0, d->site_xpos+3*id1,
                         d->geom_xpos+3*wrapid, d->geom_xmat+9*wrapid, m->geom_size[3*wrapid],
                         wraptype, (sideid >= 0 ? d->site_xpos+3*sideid : 0));
       } else {
         wraptype = mjWRAP_NONE;
       }
 
-      // complete sequence, accumulate lengths
-      if (wlen < 0) {
-        mji_copy3(wpnt+3, d->site_xpos+3*id1);
-        wbody[1] = m->site_bodyid[id1];
-        L[i] += mju_dist3(wpnt, wpnt+3) / divisor;
-      } else {
-        mji_copy3(wpnt+9, d->site_xpos+3*id1);
-        wbody[1] = wbody[2] = m->geom_bodyid[wrapid];
-        wbody[3] = m->site_bodyid[id1];
-        L[i] += (mju_dist3(wpnt, wpnt+3) + wlen + mju_dist3(wpnt+6, wpnt+9)) / divisor;
-      }
-
-      // accumulate moments if consecutive points are in different bodies
-      for (int k=0; k < (wlen < 0 ? 1 : 3); k++) {
-        if (wbody[k] != wbody[k+1]) {
-          // get 3D position difference, normalize
-          mjtNum dif[3];
-          mji_sub3(dif, wpnt+3*k+3, wpnt+3*k);
-          mju_normalize3(dif);
-
-          // add segment to moment
-          tendonSegment(m, d, i, wbody[k], wbody[k+1], wpnt+3*k, wpnt+3*k+3, dif, divisor,
-                        chain, jac1, jac2, jacdif, tmp);
-        }
-      }
-
-      // assign to wrap
-      if (wlen < 0) {
-        mji_copy3(d->wrap_xpos+wrapcount*3, wpnt);
-      } else {
-        mji_copy9(d->wrap_xpos+wrapcount*3, wpnt);
-      }
+      // complete sequence, accumulate lengths and moments (reuse norm from mju_normalize3)
+      const mjtNum* site1 = d->site_xpos + 3*id1;
+      int body1 = m->site_bodyid[id1];
+      mji_copy3(d->wrap_xpos+wrapcount*3, site0);
       d->wrap_obj[wrapcount] = -1;
-      if (wlen >= 0) {
+      if (wlen < 0) {
+        mjtNum len = tendonSegmentAdd(m, d, i, body0, body1, site0, site1, inv_div);
+        L[i] += divisor == 1 ? len : len / divisor;  // skip divsd on no-pulley tendons
+        d->ten_wrapnum[i]++;
+        wrapcount++;
+      } else {
+        int bg = m->geom_bodyid[wrapid];
+        mjtNum len0 = tendonSegmentAdd(m, d, i, body0, bg, site0, wpnt, inv_div);
+        mjtNum len1 = tendonSegmentAdd(m, d, i, bg, body1, wpnt+3, site1, inv_div);
+        mjtNum sum = len0 + wlen + len1;
+        L[i] += divisor == 1 ? sum : sum / divisor;  // skip divsd on no-pulley tendons
+        mji_copy3(d->wrap_xpos+wrapcount*3+3, wpnt);
+        mji_copy3(d->wrap_xpos+wrapcount*3+6, wpnt+3);
         d->wrap_obj[wrapcount+1] = d->wrap_obj[wrapcount+2] = wrapid;
+        d->ten_wrapnum[i] += 3;
+        wrapcount += 3;
       }
-      d->ten_wrapnum[i] += (wlen < 0 ? 1 : 3);
-      wrapcount += (wlen < 0 ? 1 : 3);
 
       // advance
       j += (wraptype != mjWRAP_NONE ? 2 : 1);
 
       // assign last site before pulley or tendon end
       if (j == tendon_num-1 || m->wrap_type[adr+j+1] == mjWRAP_PULLEY) {
-        mji_copy3(d->wrap_xpos+wrapcount*3, d->site_xpos+3*id1);
+        mji_copy3(d->wrap_xpos+wrapcount*3, site1);
         d->wrap_obj[wrapcount] = -1;
         d->ten_wrapnum[i]++;
         wrapcount++;
       }
     }
   }
-
-  mj_freeStack(d);
 }
 
 

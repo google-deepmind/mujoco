@@ -600,6 +600,206 @@ TEST_F(CoreSmoothTest, SpatialTendonSharedAncestors) {
   mj_deleteData(d);
 }
 
+// verify sparse ten_J matches dense mj_jac across contiguous, gapped, and empty
+// colind rows, welded/mocap bodies, separate trees, cylinder wrap, and pulleys
+TEST_F(CoreSmoothTest, SpatialTendonJacobianTopology) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="s_world" pos="0.1 -0.2 0.8"/>
+      <body name="weld_world" pos="0.2 0.1 0.5">
+        <geom size=".02"/>
+        <site name="s_ww" pos="0.03 -0.04 0.05"/>
+      </body>
+      <body name="mocap_b" mocap="true" pos="-0.2 0.3 0.7">
+        <geom size=".02"/>
+        <site name="s_mocap" pos="0.01 0.02 -0.01"/>
+      </body>
+      <body name="tree_a" pos="0 0 1">
+        <freejoint/>
+        <geom size=".05"/>
+        <body name="branch_left" pos="-0.2 0 0">
+          <joint axis="0 1 0"/>
+          <geom size=".03"/>
+          <site name="s_left" pos="0 0.05 -0.1"/>
+          <body name="left_welded" pos="0 0 -0.15">
+            <geom size=".02"/>
+            <site name="s_left_w" pos="0.02 -0.03 0"/>
+          </body>
+        </body>
+        <body name="branch_mid" pos="0 0.2 0">
+          <joint axis="1 0 0"/>
+          <joint axis="0 0 1"/>
+          <geom size=".03"/>
+        </body>
+        <body name="branch_right" pos="0.2 0 0">
+          <joint type="ball"/>
+          <geom name="cyl" type="cylinder" size=".06 .05" zaxis="0 1 0"/>
+          <site name="side_cyl" pos="0 0 0.15"/>
+          <site name="s_right" pos="0 -0.04 -0.12"/>
+        </body>
+      </body>
+      <body name="tree_b" pos="0.5 0 1">
+        <joint name="jb" axis="0 1 0"/>
+        <geom size=".04"/>
+        <site name="s_b" pos="-0.05 0.02 -0.08"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="contig_serial">
+        <site site="s_world"/>
+        <site site="s_left_w"/>
+      </spatial>
+      <spatial name="gapped_branch">
+        <site site="s_left"/>
+        <site site="s_right"/>
+      </spatial>
+      <spatial name="gapped_wrap_pulley">
+        <site site="s_left_w"/>
+        <geom geom="cyl" sidesite="side_cyl"/>
+        <site site="s_right"/>
+        <pulley divisor="2.5"/>
+        <site site="s_right"/>
+        <site site="s_b"/>
+      </spatial>
+      <spatial name="world_to_mocap">
+        <site site="s_ww"/>
+        <site site="s_mocap"/>
+      </spatial>
+      <spatial name="same_weld">
+        <site site="s_left"/>
+        <site site="s_left_w"/>
+      </spatial>
+      <spatial name="gapped_branch_rev">
+        <site site="s_right"/>
+        <site site="s_left"/>
+      </spatial>
+      <spatial name="movable_to_mocap">
+        <site site="s_left_w"/>
+        <site site="s_mocap"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+
+  // verify contiguous, gapped, and empty colind row patterns
+  auto is_contig = [m](int t) {
+    int nnz = m->ten_J_rownnz[t], adr = m->ten_J_rowadr[t];
+    return nnz > 0 &&
+           (m->ten_J_colind[adr + nnz - 1] - m->ten_J_colind[adr] == nnz - 1);
+  };
+  int t_contig = mj_name2id(m, mjOBJ_TENDON, "contig_serial");
+  int t_gapped = mj_name2id(m, mjOBJ_TENDON, "gapped_branch");
+  int t_pulley = mj_name2id(m, mjOBJ_TENDON, "gapped_wrap_pulley");
+  EXPECT_TRUE(is_contig(t_contig));
+  EXPECT_FALSE(is_contig(t_gapped));
+  EXPECT_FALSE(is_contig(t_pulley));
+  EXPECT_EQ(m->ten_J_rownnz[mj_name2id(m, mjOBJ_TENDON, "world_to_mocap")], 0);
+  EXPECT_EQ(m->ten_J_rownnz[mj_name2id(m, mjOBJ_TENDON, "same_weld")], 0);
+
+  // perturb all joints so rotations and cylinder wrap are active
+  mjtNum q0[4] = {0.9, 0.2, -0.3, 0.15};
+  mju_normalize4(q0);
+  mju_copy4(d->qpos + 3, q0);
+  d->qpos[7] = 0.4;
+  d->qpos[8] = -0.25;
+  d->qpos[9] = 0.3;
+  mjtNum q1[4] = {0.8, -0.25, 0.35, -0.2};
+  mju_normalize4(q1);
+  mju_copy4(d->qpos + 10, q1);
+  d->qpos[14] = -0.45;
+  mj_kinematics(m, d);
+  mj_comPos(m, d);
+  mj_tendon(m, d);
+  ASSERT_EQ(d->ten_wrapnum[t_pulley],
+            7);  // s_left_w, 2 cyl, s_right, pulley, s_right, s_b
+
+  // build dense reference J from mj_jac on each straight wrap segment
+  int nv = m->nv;
+  std::vector<mjtNum> j0(3 * nv), j1(3 * nv), jdif(3 * nv);
+  auto add_seg = [&](std::vector<mjtNum>& row, int b0, int b1,
+                     const mjtNum p0[3], const mjtNum p1[3], mjtNum divisor) {
+    mjtNum dir[3];
+    mju_sub3(dir, p1, p0);
+    mju_normalize3(dir);
+    mj_jac(m, d, j0.data(), nullptr, p0, b0);
+    mj_jac(m, d, j1.data(), nullptr, p1, b1);
+    mju_sub(jdif.data(), j1.data(), j0.data(), 3 * nv);
+    for (int k = 0; k < nv; k++) {
+      row[k] += (jdif[k] * dir[0] + jdif[nv + k] * dir[1] +
+                 jdif[2 * nv + k] * dir[2]) /
+                divisor;
+    }
+  };
+
+  auto check_dense = [&](int t, const std::vector<mjtNum>& ref) {
+    std::vector<mjtNum> got(nv, 0);
+    mju_sparse2dense(got.data(), d->ten_J, 1, nv, m->ten_J_rownnz + t,
+                     m->ten_J_rowadr + t, m->ten_J_colind);
+    for (int k = 0; k < nv; k++) {
+      EXPECT_NEAR(got[k], ref[k], MjTol(1e-12, 1e-5))
+          << "t=" << t << " k=" << k;
+    }
+  };
+
+  auto s_pos = [&](const char* name) {
+    return d->site_xpos + 3 * mj_name2id(m, mjOBJ_SITE, name);
+  };
+  auto s_body = [&](const char* name) {
+    return m->site_bodyid[mj_name2id(m, mjOBJ_SITE, name)];
+  };
+  const mjtNum* wp = d->wrap_xpos + 3 * d->ten_wrapadr[t_pulley];
+  int b_cyl = m->geom_bodyid[mj_name2id(m, mjOBJ_GEOM, "cyl")];
+
+  std::vector<mjtNum> r0(nv, 0), r1(nv, 0), r2(nv, 0);
+  add_seg(r0, s_body("s_world"), s_body("s_left_w"), s_pos("s_world"),
+          s_pos("s_left_w"), 1);
+  add_seg(r1, s_body("s_left"), s_body("s_right"), s_pos("s_left"),
+          s_pos("s_right"), 1);
+  add_seg(r2, s_body("s_left_w"), b_cyl, wp, wp + 3, 1);
+  add_seg(r2, b_cyl, s_body("s_right"), wp + 6, wp + 9, 1);
+  add_seg(r2, s_body("s_right"), s_body("s_b"), s_pos("s_right"), s_pos("s_b"),
+          2.5);
+  check_dense(t_contig, r0);
+  check_dense(t_gapped, r1);
+  check_dense(t_pulley, r2);
+
+  // reversed cross-branch (da0 > da1, exercises multiple while-loop steps)
+  int t_rev = mj_name2id(m, mjOBJ_TENDON, "gapped_branch_rev");
+  ASSERT_GT(m->body_dofadr[m->body_weldid[s_body("s_right")]],
+            m->body_dofadr[m->body_weldid[s_body("s_left")]]);
+  EXPECT_FALSE(is_contig(t_rev));
+  check_dense(t_rev, r1);
+
+  // movable-to-mocap (da0 >= 0, da1 == -1)
+  int t_mocap = mj_name2id(m, mjOBJ_TENDON, "movable_to_mocap");
+  ASSERT_GT(m->body_dofnum[m->body_weldid[s_body("s_left_w")]], 0);
+  ASSERT_EQ(m->body_dofnum[m->body_weldid[s_body("s_mocap")]], 0);
+  EXPECT_TRUE(is_contig(t_mocap));
+  std::vector<mjtNum> r_mocap(nv, 0);
+  add_seg(r_mocap, s_body("s_left_w"), s_body("s_mocap"), s_pos("s_left_w"),
+          s_pos("s_mocap"), 1);
+  check_dense(t_mocap, r_mocap);
+
+  // cross-body norm reuse vs welded/mocap mju_dist3 lengths
+  EXPECT_NEAR(d->ten_length[t_rev],
+              mju_dist3(s_pos("s_right"), s_pos("s_left")), MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(d->ten_length[t_mocap],
+              mju_dist3(s_pos("s_left_w"), s_pos("s_mocap")),
+              MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(d->ten_length[mj_name2id(m, mjOBJ_TENDON, "same_weld")],
+              mju_dist3(s_pos("s_left"), s_pos("s_left_w")),
+              MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(d->ten_length[mj_name2id(m, mjOBJ_TENDON, "world_to_mocap")],
+              mju_dist3(s_pos("s_ww"), s_pos("s_mocap")), MjTol(1e-12, 1e-5));
+}
+
 TEST_F(CoreSmoothTest, SpatialTendonSharedAncestorsChain) {
   static constexpr char xml[] = R"(
   <mujoco>
