@@ -866,7 +866,9 @@ from its default.
    :ref:`noslip_tolerance<option-noslip_tolerance>` is the threshold on the change of the shift on active friction
    dimensions between passes; and :ref:`iterations<option-iterations>` caps the total solver iterations over all passes.
    Sliding contacts are part of the loop: with elliptic cones their normal force no longer depends on
-   :ref:`impratio<option-impratio>`, and with pyramidal cones the dependence is reduced rather than removed.
+   :ref:`impratio<option-impratio>`, and with pyramidal cones the dependence is reduced rather than removed. Convergence
+   of the passes is not reported: ``mjData.solver`` holds the statistics of the inner solves only, so check the residual
+   slip when choosing the number of passes.
 
    The flag is off by default because the default NoSlip holds some constraints better:
 
