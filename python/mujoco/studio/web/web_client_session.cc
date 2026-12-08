@@ -28,6 +28,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "logging.h"
@@ -62,6 +63,20 @@ constexpr int kMaxUiRejects = 3;
 
 }  // namespace
 
+int ResolveSpectatorCameraMode(std::string_view spec,
+                               std::span<const std::string> model_cameras) {
+  if (spec.empty()) return -1;
+  if (spec == "tumble") return kSpecCamTumble;
+  if (spec == "wasd" || spec == "free") return kSpecCamWasd;
+  if (spec == "follow" || spec == "controller") return kSpecCamFollow;
+  for (size_t i = 0; i < model_cameras.size(); ++i) {
+    if (spec == model_cameras[i]) {
+      return kSpecCamModelBase + static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
 double Session::DefaultClock() {
 #ifdef __EMSCRIPTEN__
   return emscripten_get_now() / 1000.0;
@@ -85,6 +100,7 @@ void Session::SendText(const char* text) {
 }
 
 void Session::SetRole(SessionRole role) {
+  const bool changed = role != role_;
   role_ = role;
 #ifdef __EMSCRIPTEN__
   // Warning: clang-format splits `!==` into `!= =`, so avoid that syntax!
@@ -92,6 +108,9 @@ void Session::SetRole(SessionRole role) {
       { Module.isSpectator = !!$0; },
       role == SessionRole::kControlling ? 0 : 1);
 #endif
+  if (changed) {
+    callbacks_.OnRoleChanged(role);
+  }
 }
 
 bool ParseRoster(const char* text, Roster* roster) {

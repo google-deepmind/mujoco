@@ -131,20 +131,35 @@ TEST_F(LocalUiLayoutTest,
     claiming.role = SessionRole::kClaiming;
     ExpectRoleBarFitsOnFirstFrame(width, claiming);
 
-    // Spectating across all camera modes (unqueued & queued, fresh & stalled).
-    for (int cam_mode : {0, 1, 2}) {
+    // Spectating across built-in and model camera modes (unqueued & queued,
+    // fresh & stalled), including long model camera names on narrow phones.
+    const std::string model_cameras[] = {
+        "wrist_cam_left", "bimanual_vx300s/very_long_wrist_camera"};
+    const int cam_modes[] = {kSpecCamTumble, kSpecCamWasd, kSpecCamFollow,
+                             kSpecCamModelBase, kSpecCamModelBase + 1};
+    for (int cam_mode : cam_modes) {
       for (int queue_pos : {0, 2}) {
         for (double staleness : {0.02, 5.0}) {
           SessionView spectating{};
           spectating.is_downloading = false;
           spectating.role = SessionRole::kSpectating;
           spectating.camera_mode = cam_mode;
+          spectating.model_cameras = model_cameras;
           spectating.queue_pos = queue_pos;
           spectating.queue_len = queue_pos > 0 ? 3 : 0;
           spectating.seconds_since_last_payload = staleness;
           ExpectRoleBarFitsOnFirstFrame(width, spectating);
         }
       }
+    }
+
+    // Out-of-range camera_mode clamps safely when no model cameras exist.
+    {
+      SessionView spectating{};
+      spectating.is_downloading = false;
+      spectating.role = SessionRole::kSpectating;
+      spectating.camera_mode = kSpecCamModelBase + 5;
+      ExpectRoleBarFitsOnFirstFrame(width, spectating);
     }
 
     // Controlling (idle queue & active queue, fresh & stalled, 0 & 16 limit).
