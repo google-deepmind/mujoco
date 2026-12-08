@@ -2713,6 +2713,149 @@ TEST_F(MjCollisionTest, BroadphaseSleepMocapAndStaticPlanes) {
                           GeomPair("mocap_geom", "s1"), GeomPair("s1", "s2")));
 }
 
+TEST_F(MjCollisionTest, BroadphaseSleepMatchesUnfiltered) {
+  auto ordered_geom_pairs = [](const mjData* d) {
+    std::vector<std::pair<int, int>> pairs;
+    pairs.reserve(d->ncon);
+    for (int i = 0; i < d->ncon; ++i) {
+      pairs.emplace_back(d->contact[i].geom[0], d->contact[i].geom[1]);
+    }
+    return pairs;
+  };
+
+  // 1. All dynamic bodies asleep with no mocap bodies: early-exit returns 0.
+  {
+    static constexpr char kAllAsleepXml[] = R"(
+    <mujoco>
+      <option>
+        <flag sleep="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" size="5 5 0.1"/>
+        <body name="wall_body" pos="0 0 0">
+          <geom name="wall" type="plane" size="5 5 0.1"/>
+        </body>
+        <body name="s1" pos="0 0 0.08" sleep="init">
+          <freejoint/>
+          <geom name="g1" size="0.1"/>
+        </body>
+        <body name="s2" pos="0.12 0 0.08" sleep="init">
+          <freejoint/>
+          <geom name="g2" size="0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+    )";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(kAllAsleepXml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    mj_kinematics(m.get(), d.get());
+    mj_comPos(m.get(), d.get());
+    ASSERT_EQ(d->ntree_awake, 0);
+    ASSERT_EQ(m->nmocap, 0);
+    mj_collision(m.get(), d.get());
+    EXPECT_EQ(d->ncon, 0);
+  }
+
+  // 2. Mostly-asleep scene with world/static planes, a mocap plane, sleeping
+  //    bodies, and awake bodies: contacts and order must match disabling sleep
+  //    and filtering out pairs with no awake or mocap body.
+  {
+    static constexpr char kMixedXml[] = R"(
+    <mujoco>
+      <option>
+        <flag sleep="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" size="5 5 0.1"/>
+        <body name="sleep_far" pos="-1.0 0 0.09" sleep="init">
+          <freejoint/>
+          <geom name="g_sleep_far" size="0.1"/>
+        </body>
+        <body name="sleep_near" pos="0.0 0 0.09" sleep="init">
+          <freejoint/>
+          <geom name="g_sleep_near" size="0.1"/>
+        </body>
+        <body name="awake_touch" pos="0.5 0 0.09">
+          <freejoint/>
+          <geom name="g_awake_touch" size="0.1"/>
+        </body>
+        <body name="static_plane_body" pos="0 0 0.01">
+          <geom name="static_plane" type="plane" size="5 5 0.1"/>
+        </body>
+        <body name="mocap_plane_body" mocap="true" pos="0 0 5.0">
+          <geom name="mocap_plane" type="plane" size="5 5 0.1"
+                zaxis="0 0 -1"/>
+        </body>
+        <body name="awake_solo" pos="1.0 0 0.09">
+          <freejoint/>
+          <geom name="g_awake_solo" size="0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+    )";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(kMixedXml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d_sleep = MakeData(m);
+    MjDataPtr d_nosleep = MakeData(m);
+
+    // Move mocap plane and awake_touch into contact with sleeping bodies.
+    int awake_body = mj_name2id(m.get(), mjOBJ_BODY, "awake_touch");
+    int awake_qadr = m->jnt_qposadr[m->body_jntadr[awake_body]];
+    int mocap_body = mj_name2id(m.get(), mjOBJ_BODY, "mocap_plane_body");
+    int mocap_id = m->body_mocapid[mocap_body];
+    d_sleep->qpos[awake_qadr] = d_nosleep->qpos[awake_qadr] = 0.15;
+    d_sleep->mocap_pos[3 * mocap_id + 2] =
+        d_nosleep->mocap_pos[3 * mocap_id + 2] = 0.17;
+
+    mj_kinematics(m.get(), d_sleep.get());
+    mj_comPos(m.get(), d_sleep.get());
+    int sleep_far_body = mj_name2id(m.get(), mjOBJ_BODY, "sleep_far");
+    int sleep_near_body = mj_name2id(m.get(), mjOBJ_BODY, "sleep_near");
+    int static_body = mj_name2id(m.get(), mjOBJ_BODY, "static_plane_body");
+    int awake_solo_body = mj_name2id(m.get(), mjOBJ_BODY, "awake_solo");
+    ASSERT_EQ(d_sleep->body_awake[sleep_far_body], mjS_ASLEEP);
+    ASSERT_EQ(d_sleep->body_awake[sleep_near_body], mjS_ASLEEP);
+    ASSERT_LT(d_sleep->nbody_awake, m->nbody);
+    // Ensure static/mocap planes follow sleeping bodies and both an
+    // always-colliding body and an awake body sit at indices >= nbody_awake.
+    ASSERT_GT(static_body, sleep_near_body);
+    ASSERT_GE(mocap_body, d_sleep->nbody_awake);
+    ASSERT_GE(awake_solo_body, d_sleep->nbody_awake);
+    mj_collision(m.get(), d_sleep.get());
+
+    // Reference: disable sleep and filter using d_sleep's body_awake states.
+    int saved_enbl = m->opt.enableflags;
+    m->opt.enableflags &= ~mjENBL_SLEEP;
+    mj_kinematics(m.get(), d_nosleep.get());
+    mj_comPos(m.get(), d_nosleep.get());
+    mj_collision(m.get(), d_nosleep.get());
+    m->opt.enableflags = saved_enbl;
+
+    auto is_mocap_welded = [&](int b) {
+      return m->body_treeid[b] < 0 && m->body_weldid[b] != 0;
+    };
+    std::vector<std::pair<int, int>> expected;
+    for (int i = 0; i < d_nosleep->ncon; ++i) {
+      int g1 = d_nosleep->contact[i].geom[0];
+      int g2 = d_nosleep->contact[i].geom[1];
+      int b1 = m->geom_bodyid[g1];
+      int b2 = m->geom_bodyid[g2];
+      bool active1 =
+          d_sleep->body_awake[b1] == mjS_AWAKE || is_mocap_welded(b1);
+      bool active2 =
+          d_sleep->body_awake[b2] == mjS_AWAKE || is_mocap_welded(b2);
+      if (active1 || active2) {
+        expected.emplace_back(g1, g2);
+      }
+    }
+    EXPECT_GT(d_nosleep->ncon, d_sleep->ncon);
+    EXPECT_EQ(ordered_geom_pairs(d_sleep.get()), expected);
+  }
+}
+
 TEST_F(MjCollisionTest, BroadphaseSAPMatchesBruteForce) {
   std::string xml = R"(
   <mujoco>

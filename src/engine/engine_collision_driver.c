@@ -3037,19 +3037,29 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < nbody;
   int has_filter = (mjcb_contactfilter != NULL);
 
+  // nothing can collide when all trees are asleep and there are no mocap bodies
+  if (sleep_filter && !d->ntree_awake && !m->nmocap) {
+    return 0;
+  }
+
   mj_markStack(d);
   mjtByte* skip_sap = mjSTACKALLOC(d, nbody, mjtByte);
   memset(skip_sap, 0, nbody);
 
-  // init with pairs involving always-colliding bodies
-  for (int b1=0; b1 < nbody; b1++) {
+  // init with pairs involving always-colliding bodies (static or mocap, never asleep)
+  int nb1 = sleep_filter ? d->nbody_awake : nbody;
+  for (int i1=0; i1 < nb1; i1++) {
+    int b1 = sleep_filter ? d->body_awake_ind[i1] : i1;
     if (!collidable(m, b1) || !alwaysColliding(m, b1)) {
       continue;
     }
     skip_sap[b1] = 1;
 
-    // add b1:b2 pairs that are not welded together
-    for (int b2=0; b2 < nbody; b2++) {
+    // add b1:b2 pairs that are not welded together; world-static b1 skips sleeping b2
+    int filter_b2 = sleep_filter && !m->body_weldid[b1];
+    int nb2 = filter_b2 ? d->nbody_awake : nbody;
+    for (int i2=0; i2 < nb2; i2++) {
+      int b2 = filter_b2 ? d->body_awake_ind[i2] : i2;
       if (!collidable(m, b2) ||
           filterBodyPair(m, d, b1, b2, dsbl_filterparent, sleep_filter)) {
         continue;
