@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -1606,6 +1607,463 @@ TEST_F(RayTest, MultiRayParityAndEdgeCases) {
                 nullptr, 1, mjMAXVAL);
     EXPECT_EQ(gid, mj_name2id(m.get(), mjOBJ_GEOM, "far_vis"));
     EXPECT_GT(dist, 0);
+  }
+}
+
+TEST_F(RayTest, RayMeshAxisParallelAndSignedZero) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="box"
+        vertex="-1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1
+                -1 -1  1  1 -1  1  1 1  1  -1 1  1"/>
+    </asset>
+    <worldbody>
+      <geom name="boxg" type="mesh" mesh="box"/>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  ASSERT_THAT(d.get(), NotNull());
+  mj_forward(m.get(), d.get());
+
+  // Vertices occupy [-1, 1]^3 centered at geom_xpos.
+  // Test both +y and -y axis-parallel directions: when geom_xmat == I and
+  // vec = {-0.0, -1, -0.0}, ray_map produces lvec = {-0.0, -1, -0.0},
+  // exercising invdir = -INFINITY (neg[d] == 1) in raySlabDist.
+  const mjtNum* p = d->geom_xpos;
+  const mjtNum* mat = d->geom_xmat;
+  const mjtNum pzero = 0.0;
+  const mjtNum nzero = -0.0;
+  ASSERT_TRUE(
+      std::signbit(mat[0] * nzero + mat[3] * mjtNum(-1) + mat[6] * nzero));
+  for (mjtNum sy : {mjtNum(1), mjtNum(-1)}) {
+    const mjtNum y0 = p[1] - 3 * sy;
+    for (mjtNum dz : {pzero, nzero}) {
+      const mjtNum dir_y[3] = {dz, sy, dz};
+      const mjtNum p_below_x[3] = {p[0] - 2, y0, p[2]};
+      const mjtNum p_above_x[3] = {p[0] + 2, y0, p[2]};
+      EXPECT_EQ(mj_rayMesh(m.get(), d.get(), 0, p_below_x, dir_y, nullptr), -1);
+      EXPECT_EQ(mj_rayMesh(m.get(), d.get(), 0, p_above_x, dir_y, nullptr), -1);
+
+      // Rays parallel to +/-y grazing the x = +/-1 and z = +/-1 faces.
+      for (mjtNum sx : {mjtNum(-1), mjtNum(0), mjtNum(1)}) {
+        for (mjtNum sz : {mjtNum(-1), mjtNum(0), mjtNum(1)}) {
+          const mjtNum pnt[3] = {p[0] + sx, y0, p[2] + sz};
+          mjtNum got = mj_rayMesh(m.get(), d.get(), 0, pnt, dir_y, nullptr);
+          mjtNum ref = _rayMesh(m.get(), d.get(), 0, pnt, dir_y);
+          EXPECT_MJTNUM_EQ(got, ref)
+              << "sy=" << sy << " sx=" << sx << " sz=" << sz;
+        }
+      }
+    }
+  }
+}
+
+TEST_F(RayTest, RayMeshBvhPruningAndParity) {
+  // 8 parallel double-triangle layers stacked along x = 1..8 so the BVH spans
+  // spatially separated front and back layers.
+  std::string verts, faces;
+  for (int layer = 0; layer < 8; ++layer) {
+    float x = 1.0f + layer;
+    verts += std::to_string(x) + " -2 -2  " + std::to_string(x) + " 2 -2  " +
+             std::to_string(x) + " 2 2  " + std::to_string(x) + " -2 2  ";
+    int b = 4 * layer;
+    faces += std::to_string(b) + " " + std::to_string(b + 2) + " " +
+             std::to_string(b + 1) + "  " + std::to_string(b) + " " +
+             std::to_string(b + 3) + " " + std::to_string(b + 2) + "  ";
+  }
+  std::string xml = R"(
+  <mujoco>
+    <asset>
+      <mesh name="layers" vertex=")" +
+                    verts + R"(" face=")" + faces + R"("/>
+    </asset>
+    <worldbody>
+      <body pos="2 0 0" euler="12 -18 25">
+        <geom name="layers_geom" type="mesh" mesh="layers"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  m->vis.global.bvactive = 1;
+  MjDataPtr d = MakeData(m);
+  ASSERT_THAT(d.get(), NotNull());
+  mj_forward(m.get(), d.get());
+
+  const int gid = mj_name2id(m.get(), mjOBJ_GEOM, "layers_geom");
+  const int bvhadr = m->mesh_bvhadr[0];
+  const int bvhnum = m->mesh_bvhnum[0];
+
+  // Sweep rotated rays + exact triangle parity vs brute-force _rayMesh.
+  const mjtNum* xpos = d->geom_xpos + 3 * gid;
+  for (int i = 0; i < 64; ++i) {
+    mjtNum a = static_cast<mjtNum>(0.1 * i);
+    mjtNum el = static_cast<mjtNum>(-0.8 + 1.6 * ((i * 5) % 13) / 12.0);
+    mjtNum pnt[3] = {
+        xpos[0] + 8 * mju_cos(a) * mju_cos(el),
+        xpos[1] + 8 * mju_sin(a) * mju_cos(el),
+        xpos[2] + 8 * mju_sin(el),
+    };
+    mjtNum vec[3] = {
+        (xpos[0] - pnt[0]) + static_cast<mjtNum>(0.3 * std::sin(i * 1.7)),
+        (xpos[1] - pnt[1]) + static_cast<mjtNum>(0.3 * std::cos(i * 2.3)),
+        (xpos[2] - pnt[2]) + static_cast<mjtNum>(0.2 * std::sin(i * 3.1)),
+    };
+    mjtNum got = mj_rayMesh(m.get(), d.get(), gid, pnt, vec, nullptr);
+    mjtNum ref = _rayMesh(m.get(), d.get(), gid, pnt, vec);
+    EXPECT_MJTNUM_EQ(got, ref) << "ray " << i;
+  }
+
+  // Locate layer 0 centroid and outward face normal (towards the ray origin,
+  // away from the remaining layers).
+  const int f0 = m->mesh_faceadr[0];
+  const int va = m->mesh_vertadr[0];
+  mjtNum wv[3][3];
+  for (int i = 0; i < 3; ++i) {
+    const float* fv = m->mesh_vert + 3 * (va + m->mesh_face[3 * f0 + i]);
+    mjtNum lv[3] = {fv[0], fv[1], fv[2]};
+    mju_mulMatVec3(wv[i], d->geom_xmat + 9 * gid, lv);
+    mju_addTo3(wv[i], xpos);
+  }
+  mjtNum e1[3], e2[3], fn[3];
+  mju_sub3(e1, wv[1], wv[0]);
+  mju_sub3(e2, wv[2], wv[0]);
+  mju_cross(fn, e1, e2);
+  mju_normalize3(fn);
+  mjtNum c0[3] = {(wv[0][0] + wv[1][0] + wv[2][0]) / 3,
+                  (wv[0][1] + wv[1][1] + wv[2][1]) / 3,
+                  (wv[0][2] + wv[1][2] + wv[2][2]) / 3};
+  mjtNum p_mesh[3] = {c0[0] + 2 * fn[0], c0[1] + 2 * fn[1], c0[2] + 2 * fn[2]};
+  mjtNum v_mesh[3] = {-fn[0], -fn[1], -fn[2]};
+
+  auto count_active = [&]() {
+    int count = 0;
+    for (int k = 0; k < bvhnum; ++k) {
+      count += d->bvh_active[bvhadr + k] ? 1 : 0;
+    }
+    return count;
+  };
+
+  // Near-child-first inside mesh from the front (layer 0 -> layer 7):
+  // layer 0 is hit first and the back layers are pruned.
+  std::fill(d->bvh_active, d->bvh_active + m->nbvh, 0);
+  mjtNum d_front = mj_rayMesh(m.get(), d.get(), gid, p_mesh, v_mesh, nullptr);
+  EXPECT_NEAR(d_front, 2.0, MjTol(1e-12, 1e-5));
+  EXPECT_MJTNUM_EQ(d_front, _rayMesh(m.get(), d.get(), gid, p_mesh, v_mesh));
+  const int active_front = count_active();
+  EXPECT_GT(active_front, 0);
+  EXPECT_LT(active_front, bvhnum / 2);
+
+  // Also from the back (layer 7 -> layer 0) so near-child-first works
+  // regardless of child order in the BVH.
+  std::fill(d->bvh_active, d->bvh_active + m->nbvh, 0);
+  mjtNum p_back[3] = {c0[0] - 9 * fn[0], c0[1] - 9 * fn[1], c0[2] - 9 * fn[2]};
+  mjtNum d_back = mj_rayMesh(m.get(), d.get(), gid, p_back, fn, nullptr);
+  EXPECT_NEAR(d_back, 2.0, MjTol(1e-12, 1e-5));
+  EXPECT_MJTNUM_EQ(d_back, _rayMesh(m.get(), d.get(), gid, p_back, fn));
+  const int active_back = count_active();
+  EXPECT_GT(active_back, 0);
+  EXPECT_LT(active_back, bvhnum / 2);
+}
+
+TEST_F(RayTest, RayMeshZeroAndTinyDirection) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="box"
+        vertex="-1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1
+                -1 -1  1  1 -1  1  1 1  1  -1 1  1"/>
+    </asset>
+    <worldbody>
+      <body pos="0.5 -0.3 0.2" euler="15 -22 31">
+        <geom name="boxg" type="mesh" mesh="box"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  m->vis.global.bvactive = 1;
+  MjDataPtr d = MakeData(m);
+  ASSERT_THAT(d.get(), NotNull());
+  mj_forward(m.get(), d.get());
+
+  const int gid = mj_name2id(m.get(), mjOBJ_GEOM, "boxg");
+  const int bvhadr = m->mesh_bvhadr[0];
+  const int bvhnum = m->mesh_bvhnum[0];
+  // Start strictly inside the mesh root AABB.
+  const mjtNum* pnt = d->geom_xpos + 3 * gid;
+
+  // Underflowing, below-threshold, zero, overflowing, infinite, and NaN dirs.
+  const mjtNum tiny = sizeof(mjtNum) == sizeof(double)
+                          ? static_cast<mjtNum>(1e-165)
+                          : static_cast<mjtNum>(1e-23f);
+  const mjtNum overflow = sizeof(mjtNum) == sizeof(double)
+                              ? static_cast<mjtNum>(1e160)
+                              : static_cast<mjtNum>(1e20f);
+  const mjtNum below = mjtNum{0.5} * mjMINVAL;
+  const mjtNum nan_val = std::numeric_limits<mjtNum>::quiet_NaN();
+  const mjtNum inf_val = std::numeric_limits<mjtNum>::infinity();
+  const mjtNum bad_dirs[][3] = {
+      {0, 0, 0},
+      {-mjtNum{0}, -mjtNum{0}, -mjtNum{0}},
+      {tiny, 0, 0},
+      {tiny, tiny, -tiny},
+      {below, 0, 0},
+      {nan_val, 0, 0},
+      {inf_val, 0, 0},
+      {-inf_val, 0, 0},
+      {inf_val, -inf_val, 0},
+      {overflow, 0, 0},
+  };
+  for (const auto& vec : bad_dirs) {
+    std::fill(d->bvh_active, d->bvh_active + m->nbvh, 0);
+    mjtNum nrm[3] = {1, 2, 3};
+    mjtNum got = mj_rayMesh(m.get(), d.get(), gid, pnt, vec, nrm);
+    EXPECT_FALSE(std::isnan(got));
+    EXPECT_EQ(got, mjtNum{-1});
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_FALSE(std::isnan(nrm[i]));
+      EXPECT_EQ(nrm[i], mjtNum{0});
+    }
+    for (int k = 0; k < bvhnum; ++k) {
+      EXPECT_EQ(d->bvh_active[bvhadr + k], 0);
+    }
+  }
+
+  // Non-finite origins with a valid unit direction on a rotated mesh.
+  const mjtNum ok_dir[3] = {1, 0, 0};
+  const mjtNum bad_pnts[][3] = {
+      {-inf_val, 0, 0}, {inf_val, 0, 0}, {0, -inf_val, 0},
+      {nan_val, 0, 0},  {0, nan_val, 0},
+  };
+  for (const auto& bp : bad_pnts) {
+    std::fill(d->bvh_active, d->bvh_active + m->nbvh, 0);
+    mjtNum nrm[3] = {1, 2, 3};
+    mjtNum got = mj_rayMesh(m.get(), d.get(), gid, bp, ok_dir, nrm);
+    EXPECT_FALSE(std::isnan(got));
+    EXPECT_EQ(got, mjtNum{-1});
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_FALSE(std::isnan(nrm[i]));
+      EXPECT_EQ(nrm[i], mjtNum{0});
+    }
+    for (int k = 0; k < bvhnum; ++k) {
+      EXPECT_EQ(d->bvh_active[bvhadr + k], 0);
+    }
+  }
+
+  // Controls: valid unit and large finite (> mjMAXVAL) rays still hit.
+  mjtNum nrm[3] = {0, 0, 0};
+  mjtNum got = mj_rayMesh(m.get(), d.get(), gid, pnt, ok_dir, nrm);
+  EXPECT_GT(got, mjtNum{0});
+  EXPECT_MJTNUM_EQ(got, _rayMesh(m.get(), d.get(), gid, pnt, ok_dir));
+
+  const mjtNum big_dir[3] = {mjtNum{1e11}, 0, 0};
+  mjtNum big_got = mj_rayMesh(m.get(), d.get(), gid, pnt, big_dir, nrm);
+  EXPECT_GT(big_got, mjtNum{0});
+  EXPECT_MJTNUM_EQ(big_got, _rayMesh(m.get(), d.get(), gid, pnt, big_dir));
+}
+
+TEST_F(RayTest, RayMeshFloatNarrowingPruning) {
+  // Double-precision scaling during mjCMesh::Compile writes bvh_aabb at
+  // +/-1.00000007, then narrows mesh_vert to float (+/-1.000000119209f), so
+  // the x = -1 face protrudes ~4.9e-8 outside bvh_aabb in double precision.
+  // "box" tests unpadded root AABB corner-grazing; "plates" is 3-axis
+  // symmetric (CoM = 0, diagonal inertia so axes stay aligned) pairing inner
+  // x = +/-1 plates (faces 0..3) with wider y = +/-1 plates spanning
+  // x in [-1.5, 1.5] (faces 4..7) so rays grazing x = -1 near y = +1 hit
+  // the wider y = +1 face first under unpadded BVH order, tightening max_t
+  // inside ray_meshTree before testing the x = -1 leaf.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="box" scale="1.00000007 1 1"
+        vertex="-1 -1 -1  1 -1 -1  1 1 -1  -1 1 -1
+                -1 -1  1  1 -1  1  1 1  1  -1 1  1"/>
+      <mesh name="plates" inertia="shell" scale="1.00000007 1 1"
+        vertex="-1 -1 -1  -1  1 -1  -1  1  1  -1 -1  1
+                 1 -1 -1   1  1 -1   1  1  1   1 -1  1
+                -1.5  1 -1  1.5  1 -1  1.5  1  1 -1.5  1  1
+                -1.5 -1 -1  1.5 -1 -1  1.5 -1  1 -1.5 -1  1"
+        face="0 1 2  0 2 3  4 6 5  4 7 6
+              8 10 9  8 11 10  12 13 14  12 14 15"/>
+    </asset>
+    <worldbody>
+      <geom name="boxg" type="mesh" mesh="box" group="0"/>
+      <geom name="platesg" type="mesh" mesh="plates" group="1"/>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  ASSERT_THAT(d.get(), NotNull());
+  mj_forward(m.get(), d.get());
+
+  const int box_gid = mj_name2id(m.get(), mjOBJ_GEOM, "boxg");
+  const int plt_gid = mj_name2id(m.get(), mjOBJ_GEOM, "platesg");
+  const int box_mid = m->geom_dataid[box_gid];
+  const int plt_mid = m->geom_dataid[plt_gid];
+  const mjtNum flt_eps = std::numeric_limits<float>::epsilon();
+
+  auto min_x_vert = [&](int mid) {
+    const float* v = m->mesh_vert + 3 * m->mesh_vertadr[mid];
+    float mv = v[0];
+    for (int i = 0; i < m->mesh_vertnum[mid]; ++i) {
+      mv = std::min(mv, v[3 * i]);
+    }
+    return static_cast<mjtNum>(mv);
+  };
+  auto to_world = [&](int gid, const mjtNum lpnt[3], const mjtNum ldir[3],
+                      mjtNum wpnt[3], mjtNum wdir[3]) {
+    mju_mulMatVec3(wpnt, d->geom_xmat + 9 * gid, lpnt);
+    mju_addTo3(wpnt, d->geom_xpos + 3 * gid);
+    mju_mulMatVec3(wdir, d->geom_xmat + 9 * gid, ldir);
+  };
+
+  // Identify the constant local axes of faces 0 and 4 in `plates`
+  // (inertia eigensolver may permute or sign-flip symmetric principal axes).
+  int p_x = 0, p_y = 1;
+  {
+    const float* vp = m->mesh_vert + 3 * m->mesh_vertadr[plt_mid];
+    const float* v0 = vp + 3 * m->mesh_face[3 * m->mesh_faceadr[plt_mid] + 0];
+    const float* v1 = vp + 3 * m->mesh_face[3 * m->mesh_faceadr[plt_mid] + 1];
+    const float* v2 = vp + 3 * m->mesh_face[3 * m->mesh_faceadr[plt_mid] + 2];
+    for (int k = 0; k < 3; ++k) {
+      if (v0[k] == v1[k] && v1[k] == v2[k]) p_x = k;
+    }
+    const float* y0 =
+        vp + 3 * m->mesh_face[3 * (m->mesh_faceadr[plt_mid] + 4) + 0];
+    const float* y1 =
+        vp + 3 * m->mesh_face[3 * (m->mesh_faceadr[plt_mid] + 4) + 1];
+    const float* y2 =
+        vp + 3 * m->mesh_face[3 * (m->mesh_faceadr[plt_mid] + 4) + 2];
+    for (int k = 0; k < 3; ++k) {
+      if (y0[k] == y1[k] && y1[k] == y2[k]) p_y = k;
+    }
+  }
+  const float* vp0 =
+      m->mesh_vert + 3 * (m->mesh_vertadr[plt_mid] +
+                          m->mesh_face[3 * m->mesh_faceadr[plt_mid]]);
+  const mjtNum px_val = static_cast<mjtNum>(vp0[p_x]);
+  const mjtNum px_sgn = px_val < 0 ? mjtNum{1} : mjtNum{-1};
+  const float* vy4 =
+      m->mesh_vert + 3 * (m->mesh_vertadr[plt_mid] +
+                          m->mesh_face[3 * (m->mesh_faceadr[plt_mid] + 4)]);
+  const mjtNum py_val = static_cast<mjtNum>(vy4[p_y]);
+  const mjtNum py_sgn = py_val > 0 ? mjtNum{1} : mjtNum{-1};
+
+  // 1) Unmutated box corner-grazing (f64): ray hits x = vx at t = 0.001 before
+  // exiting y = +1 at t = 0.003; unpadded slab exits y = +1 before entering
+  // bmin_x (~0.0059), reproducing a pre-existing HEAD miss.
+  if (sizeof(mjtNum) == sizeof(double)) {
+    const mjtNum vx = min_x_vert(box_mid);
+    const mjtNum* root = m->bvh_aabb + 6 * m->mesh_bvhadr[box_mid];
+    ASSERT_LT(vx, root[0] - root[3]);
+    const mjtNum pnt[3] = {vx - mjtNum{1e-8}, mjtNum{0.997}, 0};
+    const mjtNum dir[3] = {mjtNum{1e-5}, 1, 0};
+    const mjtNum ref = _rayMesh(m.get(), d.get(), box_gid, pnt, dir);
+    ASSERT_NEAR(ref, 0.001, 1e-6);
+    EXPECT_MJTNUM_EQ(mj_rayMesh(m.get(), d.get(), box_gid, pnt, dir, nullptr),
+                     ref);
+  }
+
+  // 2) Unmutated intra-mesh oblique pruning (f64): wider y plate hits at
+  // t = 0.0125 (< unpadded inner x-leaf slab entry ~0.0149), so ray_meshTree
+  // visits the y plate first and tightens max_t = 0.0125 before testing the
+  // protruding x-plate leaf whose true hit is t = 0.01.
+  if (sizeof(mjtNum) == sizeof(double)) {
+    mjtNum lpnt[3] = {0, 0, 0}, ldir[3] = {0, 0, 0};
+    lpnt[p_x] = px_val - px_sgn * mjtNum{1e-7};
+    lpnt[p_y] = py_val - py_sgn * mjtNum{0.0125};
+    ldir[p_x] = px_sgn * mjtNum{1e-5};
+    ldir[p_y] = py_sgn;
+    mjtNum pnt[3], dir[3];
+    to_world(plt_gid, lpnt, ldir, pnt, dir);
+    const mjtNum ref = _rayMesh(m.get(), d.get(), plt_gid, pnt, dir);
+    ASSERT_NEAR(ref, 0.01, 1e-4);
+    EXPECT_MJTNUM_EQ(mj_rayMesh(m.get(), d.get(), plt_gid, pnt, dir, nullptr),
+                     ref);
+
+    // Same ray via mj_ray and mj_multiRay (isolating platesg in group 1).
+    const mjtByte grp[mjNGROUP] = {0, 1, 0, 0, 0, 0};
+    int hit_gid = -1;
+    const mjtNum hit_ray =
+        mj_ray(m.get(), d.get(), pnt, dir, grp, 1, -1, &hit_gid, nullptr);
+    EXPECT_EQ(hit_gid, plt_gid);
+    EXPECT_MJTNUM_EQ(hit_ray, ref);
+    int mhit = -1;
+    mjtNum mdist = -1;
+    mj_multiRay(m.get(), d.get(), pnt, dir, grp, 1, -1, &mhit, &mdist, nullptr,
+                1, mjMAXVAL);
+    EXPECT_EQ(mhit, plt_gid);
+    EXPECT_MJTNUM_EQ(mdist, ref);
+  }
+
+  // 3) Inward 1-ULP root AABB shift corner-grazing (both f64 and f32): enters
+  // x = vx at t ~ 0.00238, exits y = +1 at t = 0.003; unpadded root slab
+  // enters at t ~ 0.00358 > 0.003.
+  {
+    const mjtNum vx = min_x_vert(box_mid);
+    mjtNum* root = m->bvh_aabb + 6 * m->mesh_bvhadr[box_mid];
+    const mjtNum saved_hx = root[3];
+    root[3] = saved_hx - flt_eps;
+    const mjtNum pnt[3] = {vx - mjtNum{2} * flt_eps, mjtNum{0.997}, 0};
+    const mjtNum dir[3] = {mjtNum{1e-4}, 1, 0};
+    const mjtNum ref = _rayMesh(m.get(), d.get(), box_gid, pnt, dir);
+    ASSERT_GT(ref, 0);
+    ASSERT_LT(ref, mjtNum{0.0029});
+    const mjtNum got = mj_rayMesh(m.get(), d.get(), box_gid, pnt, dir, nullptr);
+    root[3] = saved_hx;
+    EXPECT_MJTNUM_EQ(got, ref);
+  }
+
+  // 4) Inward leaf AABB shift with intra-mesh blocker (both f64 and f32):
+  // shift faces 0 and 1 (the x plate at px_val) inward by 3*flt_eps (strictly
+  // within root-based pad ~6*flt_eps in f64, ~10*flt_eps in f32); wider y plate
+  // hits at t = 0.003 while unpadded x-plate leaf enters at t ~ 0.00375
+  // (true hit t ~ 0.00272). Without slab padding, ray_meshTree prunes the
+  // x-plate leaf and returns the farther y-plate hit t = 0.003.
+  {
+    const int bvhadr = m->mesh_bvhadr[plt_mid];
+    const int bvhnum = m->mesh_bvhnum[plt_mid];
+    int leaf0 = -1, leaf1 = -1;
+    for (int k = 0; k < bvhnum; ++k) {
+      if (m->bvh_nodeid[bvhadr + k] == 0) leaf0 = k;
+      if (m->bvh_nodeid[bvhadr + k] == 1) leaf1 = k;
+    }
+    ASSERT_GE(leaf0, 0);
+    ASSERT_GE(leaf1, 0);
+    mjtNum* a0 = m->bvh_aabb + 6 * (bvhadr + leaf0);
+    mjtNum* a1 = m->bvh_aabb + 6 * (bvhadr + leaf1);
+    const mjtNum saved0 = a0[p_x];
+    const mjtNum saved1 = a1[p_x];
+    a0[p_x] = saved0 + px_sgn * mjtNum{3} * flt_eps;
+    a1[p_x] = saved1 + px_sgn * mjtNum{3} * flt_eps;
+
+    mjtNum lpnt[3] = {0, 0, 0}, ldir[3] = {0, 0, 0};
+    lpnt[p_x] = px_val - px_sgn * mjtNum{8} * flt_eps;
+    lpnt[p_y] = py_val - py_sgn * mjtNum{0.003};
+    ldir[p_x] = px_sgn * mjtNum{3.5e-4};
+    ldir[p_y] = py_sgn;
+    mjtNum pnt[3], dir[3];
+    to_world(plt_gid, lpnt, ldir, pnt, dir);
+    const mjtNum ref = _rayMesh(m.get(), d.get(), plt_gid, pnt, dir);
+    ASSERT_GT(ref, 0);
+    ASSERT_LT(ref, mjtNum{0.0029});
+    const mjtNum got = mj_rayMesh(m.get(), d.get(), plt_gid, pnt, dir, nullptr);
+    a0[p_x] = saved0;
+    a1[p_x] = saved1;
+    EXPECT_MJTNUM_EQ(got, ref);
   }
 }
 

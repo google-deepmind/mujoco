@@ -188,6 +188,8 @@ Bug fixes
   with different attributes (:at:`scale`, :at:`refpos`, :at:`refquat`, :at:`inertia`, :at:`smoothnormal`,
   :at:`maxhullvert`, or inline overrides) missed forever or leaked stale overrides, and SDF octrees computed on a cache
   hit were not persisted across reloads.
+- Fixed :ref:`mj_rayMesh` missing grazing or oblique rays when ``float``-narrowed mesh vertices protrude slightly
+  outside their double-precision BVH bounding boxes.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

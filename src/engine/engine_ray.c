@@ -15,6 +15,7 @@
 
 #include "engine/engine_ray.h"
 
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 
@@ -992,25 +993,27 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
 }
 
 
-// ray vs local axis-aligned bounding box with precomputed inverse direction
-static inline int raySlab(const mjtNum aabb[6], const mjtNum src[3], const mjtNum invdir[3]) {
-  mjtNum tmin = 0, tmax = INFINITY;
+// ray vs local axis-aligned bounding box with precomputed inverse direction and entry distance;
+// src_near/src_far may be offset by +/-pad around src to conservatively widen boxes in position
+// space; returns 1 if ray intersects box within [0, tmax] and writes entry distance to tmin_out
+static inline int raySlabDist(const mjtNum aabb[6], const mjtNum src_near[3],
+                              const mjtNum src_far[3], const mjtNum invdir[3],
+                              const int neg[3], mjtNum tmax, mjtNum* tmin_out) {
+  mjtNum tmin = 0;
 
-  // compute min and max
-  mjtNum min[3] = {aabb[0] - aabb[3], aabb[1] - aabb[4], aabb[2] - aabb[5]};
-  mjtNum max[3] = {aabb[0] + aabb[3], aabb[1] + aabb[4], aabb[2] + aabb[5]};
-
-  // check intersections
+  // test each slab; neg[d] selects the near/far face without a compare-swap and avoids NaN
+  // propagation from 0 * INF when a ray grazes a box face parallel to a coordinate axis
   for (int d=0; d < 3; d++) {
-    mjtNum t1 = (min[d] - src[d]) * invdir[d];
-    mjtNum t2 = (max[d] - src[d]) * invdir[d];
-    mjtNum minval = t1 < t2 ? t1 : t2;
-    mjtNum maxval = t1 < t2 ? t2 : t1;
-    tmin = tmin > minval ? tmin : minval;
-    tmax = tmax < maxval ? tmax : maxval;
+    mjtNum bmin = aabb[d] - aabb[3+d];
+    mjtNum bmax = aabb[d] + aabb[3+d];
+    mjtNum tlo = ((neg[d] ? bmax : bmin) - src_near[d]) * invdir[d];
+    mjtNum thi = ((neg[d] ? bmin : bmax) - src_far[d]) * invdir[d];
+    tmin = tlo > tmin ? tlo : tmin;
+    tmax = thi < tmax ? thi : tmax;
   }
 
-  return tmin <= tmax;
+  *tmin_out = tmin;
+  return tmin <= tmax && tmin < INFINITY;
 }
 
 
@@ -1024,7 +1027,9 @@ int mju_raySlab(const mjtNum aabb[6], const mjtNum xpos[3],
 
   // check intersections
   mjtNum invdir[3] = {1 / dir[0], 1 / dir[1], 1 / dir[2]};
-  return raySlab(aabb, src, invdir);
+  int neg[3] = {invdir[0] < 0, invdir[1] < 0, invdir[2] < 0};
+  mjtNum tmin;
+  return raySlabDist(aabb, src, src, invdir, neg, INFINITY, &tmin);
 }
 
 
@@ -1035,22 +1040,57 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
   // clear normal if given
   if (normal) mju_zero3(normal);
 
-  int mark_active = m->vis.global.bvactive;
   const int bvhadr = m->mesh_bvhadr[meshid];
+  if (bvhadr < 0) {
+    return -1;
+  }
+
+  // slab pruning tolerances: widen BVH faces in position space before dividing by lvec so
+  // float-narrowed mesh_vert (mjCMesh::Compile), AABB c +/- h rounding, and lpnt subtraction error
+  // cannot amplify via 1 / |lvec[d]|; slab_pad absorbs residual t rounding
+#ifdef mjUSESINGLE
+  const mjtNum slab_pad = 1.0f + 1e-4f;
+  const mjtNum aabb_eps = 4.0f*FLT_EPSILON;
+  const mjtNum src_eps  = 4.0f*FLT_EPSILON;
+#else
+  const mjtNum slab_pad = 1.0 + 1e-11;
+  const mjtNum aabb_eps = 4.0*(mjtNum)FLT_EPSILON;
+  const mjtNum src_eps  = 4.0*DBL_EPSILON;
+#endif
+
+  int mark_active = m->vis.global.bvactive;
   const int* faceid = m->bvh_nodeid + bvhadr;
   const mjtNum* bvh = m->bvh_aabb + 6*bvhadr;
   const int* child = m->bvh_child + 2*bvhadr;
 
-  // initialize stack
-  int stack[mjMAXTREEDEPTH];
-  int nstack = 0;
-  stack[nstack] = 0;
-  nstack++;
-
-  // map to local frame and precompute inverse direction
+  // map to local frame, precompute inverse direction and outward-padded slab origins:
+  // shifting near/far origin by +/-pad[d] widens every node box outward in position space using
+  // root bounds (every BVH node lies within root) with zero extra arithmetic per node
   mjtNum lpnt[3], lvec[3];
   ray_map(pos, mat, pnt, vec, lpnt, lvec);
   mjtNum invdir[3] = {1 / lvec[0], 1 / lvec[1], 1 / lvec[2]};
+  int neg[3] = {invdir[0] < 0, invdir[1] < 0, invdir[2] < 0};
+  mjtNum src_near[3], src_far[3];
+  for (int k=0; k < 3; k++) {
+    mjtNum pad = aabb_eps*(mju_abs(bvh[k]) + bvh[3+k]) + src_eps*mju_abs(lpnt[k]);
+    pad += (mjtNum)FLT_MIN;
+    src_near[k] = neg[k] ? lpnt[k] - pad : lpnt[k] + pad;
+    src_far[k]  = neg[k] ? lpnt[k] + pad : lpnt[k] - pad;
+  }
+
+  // test root bounding box before constructing normal-plane basis
+  mjtNum max_t = INFINITY;
+  mjtNum node_tmin = 0;
+  if (!raySlabDist(bvh, src_near, src_far, invdir, neg, max_t, &node_tmin)) {
+    return -1;
+  }
+
+  // reject zero, underflowing, overflowing/infinite, or NaN ray inputs before basis setup
+  mjtNum lvec2 = mju_dot3(lvec, lvec);
+  if (!(lvec2 >= mjMINVAL*mjMINVAL && lvec2 < INFINITY) ||
+      !isfinite(lpnt[0]) || !isfinite(lpnt[1]) || !isfinite(lpnt[2])) {
+    return -1;
+  }
 
   // construct basis vectors of normal plane
   mjtNum b0[3] = {1, 1, 1}, b1[3];
@@ -1061,73 +1101,102 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
   } else {
     b0[2] = 0;
   }
-  mju_addScl3(b1, b0, lvec, -mju_dot3(lvec, b0)/mju_dot3(lvec, lvec));
+  mju_addScl3(b1, b0, lvec, -mju_dot3(lvec, b0)/lvec2);
   mju_normalize3(b1);
   mju_cross(b0, b1, lvec);
   mju_normalize3(b0);
 
+  // init traversal stack (deferred nodes paired with entry distance for lazy pruning)
+  int stack_node[mjMAXTREEDEPTH];
+  mjtNum stack_tmin[mjMAXTREEDEPTH];
+  int nstack = 0;
+  int node = 0;
+
   // init solution
-  mjtNum x = -1, sol;
+  mjtNum x = -1;
   mjtNum normal_local[3];
+  const int faceadr = m->mesh_faceadr[meshid];
+  const int vertadr = m->mesh_vertadr[meshid];
 
-  while (nstack) {
-    // pop from stack
+  while (1) {
+    if (node_tmin <= max_t) {
+      // node is a leaf
+      if (faceid[node] != -1) {
+        int face = faceid[node] + faceadr;
+
+        // get float vertices
+        const float* vf[3];
+        vf[0] = m->mesh_vert + 3*(m->mesh_face[3*face+0] + vertadr);
+        vf[1] = m->mesh_vert + 3*(m->mesh_face[3*face+1] + vertadr);
+        vf[2] = m->mesh_vert + 3*(m->mesh_face[3*face+2] + vertadr);
+
+        // convert to mjtNum
+        mjtNum v[3][3];
+        for (int i=0; i < 3; i++) {
+          for (int j=0; j < 3; j++) {
+            v[i][j] = (mjtNum)vf[i][j];
+          }
+        }
+
+        // solve
+        mjtNum sol = mju_rayTriangle(v, lpnt, lvec, b0, b1, normal ? normal_local : NULL);
+
+        // update closest hit and tighten slab prune bound
+        if (sol >= 0 && (x < 0 || sol < x)) {
+          x = sol;
+          max_t = x*slab_pad + mjMINVAL;
+          if (normal) mju_copy3(normal, normal_local);
+          if (mark_active) d->bvh_active[node + bvhadr] = true;
+        }
+      } else {
+        // used for rendering
+        if (mark_active) {
+          d->bvh_active[node + bvhadr] = true;
+        }
+
+        // test both children, push far child and descend into near child first
+        int c0 = child[2*node+0];
+        int c1 = child[2*node+1];
+        mjtNum t0 = 0, t1 = 0;
+        int h0 = c0 != -1 && raySlabDist(bvh+6*c0, src_near, src_far, invdir, neg, max_t, &t0);
+        int h1 = c1 != -1 && raySlabDist(bvh+6*c1, src_near, src_far, invdir, neg, max_t, &t1);
+        if (h0 && h1) {
+          if (nstack >= mjMAXTREEDEPTH) {
+            mjERROR("BVH stack depth exceeded in mesh %d.", meshid);
+          }
+          if (t0 <= t1) {
+            stack_node[nstack] = c1;
+            stack_tmin[nstack] = t1;
+            nstack++;
+            node = c0;
+            node_tmin = t0;
+          } else {
+            stack_node[nstack] = c0;
+            stack_tmin[nstack] = t0;
+            nstack++;
+            node = c1;
+            node_tmin = t1;
+          }
+          continue;
+        } else if (h0) {
+          node = c0;
+          node_tmin = t0;
+          continue;
+        } else if (h1) {
+          node = c1;
+          node_tmin = t1;
+          continue;
+        }
+      }
+    }
+
+    // pop next candidate
+    if (nstack == 0) {
+      break;
+    }
     nstack--;
-    int node = stack[nstack];
-
-    // intersection test
-    int intersect = raySlab(bvh+6*node, lpnt, invdir);
-
-    // if no intersection, skip
-    if (!intersect) {
-      continue;
-    }
-
-    // node1 is a leaf
-    if (faceid[node] != -1) {
-      int face = faceid[node] + m->mesh_faceadr[meshid];
-
-      // get float vertices
-      float* vf[3];
-      vf[0] = m->mesh_vert + 3*(m->mesh_face[3*face+0] + m->mesh_vertadr[meshid]);
-      vf[1] = m->mesh_vert + 3*(m->mesh_face[3*face+1] + m->mesh_vertadr[meshid]);
-      vf[2] = m->mesh_vert + 3*(m->mesh_face[3*face+2] + m->mesh_vertadr[meshid]);
-
-      // convert to mjtNum
-      mjtNum v[3][3];
-      for (int i=0; i < 3; i++) {
-        for (int j=0; j < 3; j++) {
-          v[i][j] = (mjtNum)vf[i][j];
-        }
-      }
-
-      // solve
-      sol = mju_rayTriangle(v, lpnt, lvec, b0, b1, normal ? normal_local : NULL);
-
-      // update
-      if (sol >= 0 && (x < 0 || sol < x)) {
-        x = sol;
-        if (normal) mju_copy3(normal, normal_local);
-        if (mark_active) d->bvh_active[node + bvhadr] = true;
-      }
-      continue;
-    }
-
-    // used for rendering
-    if (mark_active) {
-      d->bvh_active[node + bvhadr] = true;
-    }
-
-    // add children to the stack
-    for (int i=0; i < 2; i++) {
-      if (child[2*node+i] != -1) {
-        if (nstack >= mjMAXTREEDEPTH) {
-          mjERROR("BVH stack depth exceeded in mesh %d.", meshid);
-        }
-        stack[nstack] = child[2*node+i];
-        nstack++;
-      }
-    }
+    node = stack_node[nstack];
+    node_tmin = stack_tmin[nstack];
   }
 
   // rotate normal to global frame
@@ -1245,17 +1314,9 @@ static mjtNum mj_raySdf(const mjModel* m, const mjData* d, int g,
 // intersect ray with mesh, compute normal if given
 mjtNum mj_rayMesh(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3],
                   const mjtNum vec[3], mjtNum normal[3]) {
-  // clear normal if given
-  if (normal) mju_zero3(normal);
-
   // check geom type
   if (m->geom_type[id] != mjGEOM_MESH) {
     mjERROR("geom with mesh type expected");
-  }
-
-  // bounding box test
-  if (ray_box(d->geom_xpos+3*id, d->geom_xmat+9*id, m->geom_size+3*id, pnt, vec, NULL, NULL) < 0) {
-    return -1;
   }
 
   return mju_rayTree(m, d, id, pnt, vec, normal);
