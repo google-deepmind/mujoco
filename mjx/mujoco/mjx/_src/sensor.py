@@ -66,6 +66,11 @@ def _sensor_contact(
 
   # maximum number of contacts
   ncon = d._impl.ncon  # pyrefly: ignore[missing-attribute]
+  if not ncon:
+    empty_adrs = np.concatenate(
+        [a + np.arange(dim) for a, dim in zip(adr, m.sensor_dim[idx])]
+    )
+    return [jp.zeros(empty_adrs.size, dtype=d.sensordata.dtype)], [empty_adrs]
 
   # active contacts
   dist = d._impl.contact.dist  # pyrefly: ignore[missing-attribute]
@@ -677,9 +682,14 @@ def sensor_acc(m: Model, d: Data) -> Data:
       force, condim_id = support.contact_force_dim(m, d, dim)
       contact_force.append(force)
       condim_ids.append(condim_id)
-    contact_force = jp.concatenate(contact_force)[
-        np.argsort(np.concatenate(condim_ids))
-    ]
+    if contact_force:
+      contact_force = jp.concatenate(contact_force)[
+          np.argsort(np.concatenate(condim_ids))
+      ]
+    else:
+      contact_force = jp.zeros(
+          (d._impl.ncon, 6), dtype=d.sensordata.dtype  # pyrefly: ignore[missing-attribute]
+      )
 
   sensors, adrs = [], []
 
@@ -691,6 +701,11 @@ def sensor_acc(m: Model, d: Data) -> Data:
     data_type = m.sensor_datatype[idx]
 
     if sensor_type == SensorType.TOUCH:
+      if not d._impl.ncon:  # pyrefly: ignore[missing-attribute]
+        sensor = jp.zeros(idx.sum(), dtype=d.sensordata.dtype)
+        sensors.append(sensor)
+        adrs.append(adr)
+        continue
       # get bodies of contact geoms
       conbody = jp.array(m.geom_bodyid)[d._impl.contact.geom]  # pyrefly: ignore[missing-attribute]
 

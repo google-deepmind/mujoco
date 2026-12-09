@@ -400,7 +400,109 @@ class ForwardTest(parameterized.TestCase):
     # env 1: done=False -> s -> qpos=1.0
     np.testing.assert_allclose(merged.qpos, jp.array([[2.0], [1.0]]))
 
+  def test_sensor_acc_no_constraints(self):
+    """Tests mjx.forward and mjx.step update stage-acc sensors with nefc=0."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option gravity="0 0 -9.81" timestep="0.002">
+          <flag contact="disable"/>
+        </option>
+        <worldbody>
+          <body name="b" pos="0 0 1">
+            <joint name="j" type="slide" axis="0 0 1"/>
+            <geom name="g" type="sphere" size="0.1" mass="2"/>
+            <site name="s" pos="0 0 0" size="0.1"/>
+          </body>
+        </worldbody>
+        <actuator>
+          <motor name="act" joint="j" gear="1"/>
+        </actuator>
+        <sensor>
+          <accelerometer site="s"/>
+          <force site="s"/>
+          <torque site="s"/>
+          <framelinacc objtype="body" objname="b"/>
+          <actuatorfrc actuator="act"/>
+          <jointactuatorfrc joint="j"/>
+          <touch site="s"/>
+          <contact data="found force" num="1"/>
+        </sensor>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.ctrl[0] = 7.0
+    mx = mjx.put_model(m)
+    dx0 = mjx.make_data(mx).replace(
+        ctrl=jp.array([7.0]),
+        sensordata=jp.full(m.nsensordata, 99.0),
+    )
+    self.assertEqual(dx0._impl.efc_J.size, 0)
 
+    mujoco.mj_forward(m, d)
+    dx_fwd = jax.jit(mjx.forward)(mx, dx0)
+    np.testing.assert_allclose(dx_fwd.sensordata, d.sensordata, atol=1e-4)
+
+    mujoco.mj_step(m, d)
+    dx_step = jax.jit(mjx.step)(mx, dx0)
+    np.testing.assert_allclose(dx_step.sensordata, d.sensordata, atol=1e-4)
+
+    # Colliding geoms + connect/weld with constraint or equality disabled
+    eq_xml = """
+      <mujoco>
+        <option gravity="0 0 -9.81" timestep="0.002">
+          <flag {flag}="disable"/>
+        </option>
+        <worldbody>
+          <geom name="floor" type="plane" size="1 1 0.1"/>
+          <body name="b1" pos="0 0 0.05">
+            <joint name="j1" type="slide" axis="0 0 1"/>
+            <geom name="g1" type="sphere" size="0.1" mass="2"/>
+            <site name="s1" pos="0 0 0" size="0.1"/>
+          </body>
+          <body name="b2" pos="0.5 0 0.5">
+            <joint name="j2" type="slide" axis="0 0 1"/>
+            <geom name="g2" type="sphere" size="0.1" mass="1"/>
+          </body>
+        </worldbody>
+        <equality>
+          <connect body1="b1" anchor="0 0 0"/>
+          <weld body1="b2"/>
+        </equality>
+        <actuator>
+          <motor name="act" joint="j1" gear="1"/>
+        </actuator>
+        <sensor>
+          <accelerometer site="s1"/>
+          <force site="s1"/>
+          <torque site="s1"/>
+          <framelinacc objtype="body" objname="b1"/>
+          <frameangacc objtype="body" objname="b1"/>
+          <actuatorfrc actuator="act"/>
+          <touch site="s1"/>
+          <contact data="found force" num="1"/>
+        </sensor>
+      </mujoco>
+    """
+    for flag in ('constraint', 'equality'):
+      m_d = mujoco.MjModel.from_xml_string(eq_xml.format(flag=flag))
+      d_d = mujoco.MjData(m_d)
+      d_d.ctrl[0] = 5.0
+      mujoco.mj_forward(m_d, d_d)
+      mx_d = mjx.put_model(m_d)
+      dx_d = mjx.make_data(mx_d).replace(
+          ctrl=jp.array([5.0]),
+          sensordata=jp.full(m_d.nsensordata, 99.0),
+      )
+      dx_out = jax.jit(mjx.forward)(mx_d, dx_d)
+      if flag == 'constraint':
+        self.assertEqual(dx_out._impl.ncon, 0)
+        self.assertEqual(dx_out._impl.efc_J.size, 0)
+        d_got = mjx.get_data(m_d, dx_out)
+        self.assertEqual(d_got.ncon, 0)
+        self.assertEqual(d_got.nefc, 0)
+      np.testing.assert_allclose(
+          dx_out.sensordata, d_d.sensordata, atol=1e-3, rtol=1e-3
+      )
 
 
 class ActuatorTest(parameterized.TestCase):

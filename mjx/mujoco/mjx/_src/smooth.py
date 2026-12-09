@@ -682,7 +682,7 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
   connect_id = m.eq_type == EqType.CONNECT
   nconnect = connect_id.sum()
 
-  if nconnect:
+  if d._impl.ne and nconnect:
     cfrc_connect_force = d._impl.efc_force[: 3 * nconnect].reshape(
         (nconnect, 3)
     )
@@ -731,7 +731,7 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
   weld_id = m.eq_type == EqType.WELD
   nweld = weld_id.sum()
 
-  if nweld:
+  if d._impl.ne and nweld:
     cfrc_weld = d._impl.efc_force[
         3 * nconnect : 3 * nconnect + 6 * nweld
     ].reshape((nweld, 6))
@@ -817,7 +817,7 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
     cfrc_ext_equality.append(jp.vstack([cfrc_com1_weld, cfrc_com2_weld]))
     cfrc_ext_equality_adr.append(jp.concatenate([k1_weld, k2_weld]))
 
-  if nconnect or nweld:
+  if cfrc_ext_equality:
     cfrc_ext = cfrc_ext.at[jp.concatenate(cfrc_ext_equality_adr)].add(
         jp.vstack(cfrc_ext_equality)
     )

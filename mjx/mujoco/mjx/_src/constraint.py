@@ -670,6 +670,10 @@ def make_efc_address(
     m: Union[Model, mujoco.MjModel], dim: np.ndarray, efc_type: np.ndarray
 ) -> np.ndarray:
   """Returns efc_address that maps contacts to constraint row address."""
+  _, _, _, nc = counts(efc_type)
+  if nc == 0:
+    return np.full(dim.size, -1, dtype=int)
+
   offsets = np.array([0], dtype=int)
   for condim in (1, 3, 4, 6):
     n = (dim == condim).sum()
@@ -684,7 +688,6 @@ def make_efc_address(
     else:
       raise ValueError(f'Unknown cone: {m.opt.cone}')
 
-  _, _, _, nc = counts(efc_type)
   address = efc_type.size - nc + np.cumsum(offsets)[:-1]
 
   return address
