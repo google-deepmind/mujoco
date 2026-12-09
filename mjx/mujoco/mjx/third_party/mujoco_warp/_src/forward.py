@@ -936,20 +936,29 @@ def _next_plastic_flex_stretch(
       beta = wp.dot(h_vec, sp_dev) / g_h
       sp_dev = sp_dev - beta * g
 
-      c3, _ = _gram_det_3d(g)
-      c0, grad = _gram_det_3d(sp_dev)
-      c1 = wp.dot(grad, g)
+      # Normalize by max(g) for scale invariance and use w = cbrt(q + sqrt(q^2 - m2^3))
+      # to avoid R^2 overflow in float32 near yield onset (tiny m2).
+      g_max = wp.max(wp.max(wp.max(g[0], g[1]), wp.max(g[2], g[3])), wp.max(g[4], g[5]))
       u = float(1.0)
-      if c3 > MJ_MINVAL:
-        m2 = wp.max(0.0, -c1 / (3.0 * c3))
-        if m2 > MJ_MINVAL:
-          m_val = wp.sqrt(m2)
-          R = (c3 - c0) / (2.0 * c3 * m_val * m2)
-          if R >= 1.0:
-            w_cbrt = wp.pow(R + wp.sqrt(wp.max(0.0, R * R - 1.0)), 1.0 / 3.0)
-            u = m_val * (w_cbrt + 1.0 / w_cbrt)
-          else:
-            u = 2.0 * m_val * wp.cos(wp.acos(wp.max(-1.0, R)) / 3.0)
+      if g_max > MJ_MINVAL:
+        inv_g = 1.0 / g_max
+        g_hat = g * inv_g
+        sp_hat = sp_dev * inv_g
+        c3, _ = _gram_det_3d(g_hat)
+        c0, grad = _gram_det_3d(sp_hat)
+        c1 = wp.dot(grad, g_hat)
+        if c3 > MJ_MINVAL:
+          m2 = wp.max(0.0, -c1 / (3.0 * c3))
+          q = (c3 - c0) / (2.0 * c3)
+          m2_cubed = m2 * m2 * m2
+          q2 = q * q
+          if q >= 0.0 and q2 >= m2_cubed:
+            w = wp.pow(q + wp.sqrt(wp.max(0.0, q2 - m2_cubed)), 1.0 / 3.0)
+            u = w + (m2 / w if w > MJ_MINVAL else 0.0)
+          elif m2 > MJ_MINVAL:
+            m_val = wp.sqrt(m2)
+            R = q / (m_val * m2)
+            u = 2.0 * m_val * wp.cos(wp.acos(wp.clamp(R, -1.0, 1.0)) / 3.0)
       for e in range(6):
         plastic_out[worldid, padr + e] = wp.max(sp_dev[e] + (u - 1.0) * g[e], -0.99 * g[e])
     flex_hessian_valid_out[worldid, f] = False

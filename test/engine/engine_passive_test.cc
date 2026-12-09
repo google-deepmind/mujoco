@@ -8161,6 +8161,57 @@ TEST_F(PlasticityTest, Flex3DStretchPlasticity) {
   }
 }
 
+TEST_F(PlasticityTest, Flex3DYieldOnsetFinite) {
+  // Small (10 mm) tet barely past yield: scale = 1 - yield/eps_eq is tiny,
+  // which previously overflowed R*R in float32 in the depressed cubic solver.
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" integrator="Euler" timestep="0"/>
+    <worldbody>
+      <flexcomp name="tet" type="direct" dim="3" mass="1"
+                point="0 0 0  0.01 0 0  0 0.01 0  0 0 0.01" element="0 1 2 3">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+        <elasticity young="1e5" poisson="0.0" damping="0.01" yield="0.003"/>
+        <pin id="0 1 2"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // eps_eq = (2/3) * E_zz crosses yield=0.003 near dz/L = 0.004490; sweep a
+  // tight band across yield onset so scale = 1 - yield/eps_eq hits ~1e-4.
+  auto gram_det = [](const mjtNum q[6]) {
+    mjtNum a = q[0], b = q[2], c = q[4];
+    mjtNum d = 0.5 * (q[0] + q[2] - q[1]);
+    mjtNum e = 0.5 * (q[0] + q[4] - q[5]);
+    mjtNum f = 0.5 * (q[2] + q[4] - q[3]);
+    return a * (b * c - f * f) - d * (d * c - e * f) + e * (d * f - b * e);
+  };
+  bool yielded = false;
+  for (int i = 0; i < 20; i++) {
+    mj_resetData(m.get(), d.get());
+    d->qpos[2] = static_cast<mjtNum>(0.01 * (0.004488 + 5e-7 * i));
+    mj_step(m.get(), d.get());
+    mjtNum g0[6], gp[6];
+    for (int e = 0; e < 6; e++) {
+      EXPECT_TRUE(std::isfinite(d->plastic[e])) << "i=" << i << " e=" << e;
+      if (d->plastic[e] != 0) yielded = true;
+      int idx = m->flex_elemedge[e];
+      g0[e] = m->flexedge_length0[idx] * m->flexedge_length0[idx];
+      gp[e] = g0[e] + d->plastic[e];
+    }
+    EXPECT_NEAR(gram_det(gp) / gram_det(g0), 1.0, MjTol(1e-10, 1e-4))
+        << "i=" << i;
+    EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+  }
+  EXPECT_TRUE(yielded);
+}
+
 TEST_F(PlasticityTest, Flex2DStretchPlasticity) {
   // Two triangles sharing edge (0, 1) along the x-axis:
   // v0=(0,0,0), v1=(1,0,0), v2=(0.5, 0.5, 0), v3=(0.5, -0.5, 0)

@@ -87,11 +87,7 @@ class SkillClaimsTest(absltest.TestCase):
           self.assertGreater(float(data.xpos[model.body('slider').id, 0]), 0.35)
           twist = float(data.joint('cable_twist').qpos[0])
           self.assertBetween(twist, 0.8, 3.0)
-        elif (
-            'model="soft_and_plastic"' in xml
-            and mujoco.MJTNUM_DTYPE != np.float32
-        ):
-          # 3D dof="full" yield onset overflows R*R in float32 (gramDet3D).
+        elif 'model="soft_and_plastic"' in xml:
           mujoco.mj_step(model, data, 150)
           self.assertGreater(float(np.max(np.abs(data.plastic))), 0.0)
         else:
