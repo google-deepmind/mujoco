@@ -16,7 +16,9 @@
 
 import mujoco
 from mujoco.sysid._src import model_modifier
+from mujoco.sysid._src import parameter
 import numpy as np
+import pytest
 
 
 def test_apply_pgain(arm_spec):
@@ -190,3 +192,52 @@ def test_apply_param_modifiers(box_spec, box_params):
   spec2 = box_spec.copy()
   result = model_modifier.apply_param_modifiers_spec(box_params, spec2)
   assert isinstance(result, mujoco.MjSpec)
+
+
+@pytest.mark.parametrize("compile_model", [False, True])
+def test_frozen_parameter_reaches_model(compile_model):
+  """Frozen parameters still apply their modifiers when building a model."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body name="body">
+        <joint name="slide" type="slide" axis="1 0 0"/>
+        <inertial mass="1" pos="0 0 0" diaginertia="0.01 0.01 0.01"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator><motor name="motor" joint="slide"/></actuator>
+  </mujoco>
+  """)
+  mass = parameter.Parameter(
+      "mass",
+      1.0,
+      0.5,
+      3.0,
+      frozen=True,
+      modifier=lambda s, p: setattr(s.body("body"), "mass", p.value[0]),
+  )
+  mass.value[:] = 2.0
+  gain = parameter.Parameter(
+      "gain",
+      1.0,
+      0.25,
+      2.0,
+      modifier=lambda s, p: s.actuator("motor").gainprm.__setitem__(
+          0, p.value[0]
+      ),
+  )
+  params = parameter.ParameterDict({"mass": mass, "gain": gain})
+  params.update_from_vector(np.array([1.5]))
+
+  if compile_model:
+    model = model_modifier.apply_param_modifiers(params, spec)
+  else:
+    model = model_modifier.apply_param_modifiers_spec(params, spec).compile()
+
+  np.testing.assert_allclose(model.body("body").mass, [2.0])
+  np.testing.assert_allclose(model.actuator("motor").gainprm[0], 1.5)
+  np.testing.assert_array_equal(params.as_vector(), [1.5])
+  np.testing.assert_array_equal(params["mass"].nominal, [1.0])
+  np.testing.assert_array_equal(params["mass"].value, [2.0])
