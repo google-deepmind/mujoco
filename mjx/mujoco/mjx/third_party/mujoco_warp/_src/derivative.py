@@ -338,6 +338,54 @@ def _scatter_flex_block_gen(
     di = dof_parentid[di]
 
 
+@wp.func
+def _is_single_chain(
+  # Model:
+  dof_parentid: wp.array[int],
+  # In:
+  colind: wp.array[int],
+  rowadr: int,
+  rownnz: int,
+) -> bool:
+  """Returns True if sorted DOF indices colind[rowadr:rowadr+rownnz] lie on one ancestor chain."""
+  if rownnz <= 1:
+    return True
+  dof = colind[rowadr + rownnz - 1]
+  for i in range(rownnz - 2, -1, -1):
+    ck = colind[rowadr + i]
+    while dof > ck:
+      dof = dof_parentid[dof]
+    if dof < ck:
+      return False
+  return True
+
+
+@wp.func
+def _is_single_chain_nz(
+  # Model:
+  dof_parentid: wp.array[int],
+  # In:
+  colind: wp.array[int],
+  vals: wp.array[float],
+  rowadr: int,
+  rownnz: int,
+) -> bool:
+  """Returns True if sorted DOF indices with nonzero vals lie on one ancestor chain."""
+  dof = int(-1)
+  for i in range(rownnz - 1, -1, -1):
+    if vals[rowadr + i] == 0.0:
+      continue
+    ck = colind[rowadr + i]
+    if dof < 0:
+      dof = ck
+    else:
+      while dof > ck:
+        dof = dof_parentid[dof]
+      if dof < ck:
+        return False
+  return True
+
+
 @wp.kernel
 def _qderiv_actuator_passive_vel(
   # Model:
@@ -587,6 +635,8 @@ def _qderiv_actuator_passive_actuation_sparse(nM: int, deterministic: bool = Fal
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
     # Model:
+    dof_parentid: wp.array[int],
+    actuator_trntype: wp.array[int],
     M_elemid: wp.array2d[int],
     # Data in:
     moment_rownnz_in: wp.array2d[int],
@@ -606,6 +656,14 @@ def _qderiv_actuator_passive_actuation_sparse(nM: int, deterministic: bool = Fal
 
     rownnz = moment_rownnz_in[worldid, actid]
     rowadr = moment_rowadr_in[worldid, actid]
+
+    trntype = actuator_trntype[actid]
+    if trntype == TrnType.BODY:
+      if not _is_single_chain_nz(dof_parentid, moment_colind_in[worldid], actuator_moment_in[worldid], rowadr, rownnz):
+        return
+    elif trntype != TrnType.JOINT and trntype != TrnType.JOINTINPARENT:
+      if not _is_single_chain(dof_parentid, moment_colind_in[worldid], rowadr, rownnz):
+        return
 
     for i in range(rownnz):
       rowadri = rowadr + i
@@ -703,6 +761,7 @@ def _qderiv_tendon_damping(nM: int, enable_sleep: bool = False, deterministic: b
     # Model:
     opt_timestep: wp.array[float],
     opt_disableflags: int,
+    dof_parentid: wp.array[int],
     dof_treeid: wp.array[int],
     tendon_type: wp.array[int],
     tendon_actuatorid: wp.array[int],
@@ -731,6 +790,11 @@ def _qderiv_tendon_damping(nM: int, enable_sleep: bool = False, deterministic: b
     qDeriv_out: wp.array2d[float],
   ):
     worldid, tenid = wp.tid()
+
+    rownnz = ten_J_rownnz[tenid]
+    rowadr = ten_J_rowadr[tenid]
+    if not _is_single_chain(dof_parentid, ten_J_colind, rowadr, rownnz):
+      return
 
     damping, dpoly = util_misc.tendon_damping_total(
       tendon_actuatorid,
@@ -791,8 +855,6 @@ def _qderiv_tendon_damping(nM: int, enable_sleep: bool = False, deterministic: b
       return
 
     # scatter h * b * J' * J into lower-triangular M-structure qDeriv
-    rownnz = ten_J_rownnz[tenid]
-    rowadr = ten_J_rowadr[tenid]
     for i in range(rownnz):
       sparseid_i = rowadr + i
       Ji = ten_J_in[worldid, sparseid_i]
@@ -1835,6 +1897,8 @@ def deriv_smooth_vel(m: Model, d: Data, out: wp.array2d[float]):
         _qderiv_actuator_passive_actuation_sparse(m.nM if det_atomics else 0, det_atomics),
         dim=(d.nworld, m.nactuator),
         inputs=[
+          m.dof_parentid,
+          m.actuator_trntype,
           m.M_elemid,
           d.moment_rownnz,
           d.moment_rowadr,
@@ -1884,6 +1948,7 @@ def deriv_smooth_vel(m: Model, d: Data, out: wp.array2d[float]):
       inputs=[
         m.opt.timestep,
         m.opt.disableflags,
+        m.dof_parentid,
         m.dof_treeid,
         m.tendon_type,
         m.tendon_actuatorid,

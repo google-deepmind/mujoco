@@ -504,6 +504,50 @@ class ForwardTest(parameterized.TestCase):
           dx_out.sensordata, d_d.sensordata, atol=1e-3, rtol=1e-3
       )
 
+  def test_implicitfast_cross_branch_tendon_dense_vs_c(self):
+    """Documents intentional MJX-vs-C diff on cross-branch damping."""
+    xml = """
+    <mujoco>
+      <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+      <worldbody>
+        <body pos="0 0 1">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size=".05" mass="1"/>
+          <site name="s0"/>
+        </body>
+        <body pos="0 0 2">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size=".05" mass="1"/>
+          <site name="s1"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial damping="100"><site site="s0"/><site site="s1"/></spatial>
+      </tendon>
+    </mujoco>"""
+    m = mujoco.MjModel.from_xml_string(xml)
+    d = mujoco.MjData(m)
+    d.qvel[:] = [-1.0, 1.0]
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+    dx_next = jax.jit(mjx.step)(mx, dx)
+    mujoco.mj_step(m, d)
+    # Both conserve center-of-mass momentum (g = -9.81 exactly):
+    h, b = m.opt.timestep, 100.0
+    np.testing.assert_allclose(0.5 * d.qvel.sum() / h, -9.81, atol=1e-10)
+    np.testing.assert_allclose(
+        0.5 * float(dx_next.qvel.sum()) / h, -9.81, atol=1e-4
+    )
+    # Relative mode: C is explicit (1 - 2*h*b), MJX is dense 1/(1 + 2*h*b).
+    np.testing.assert_allclose(
+        d.qvel[1] - d.qvel[0], 2.0 * (1.0 - 2.0 * h * b), atol=1e-10
+    )
+    np.testing.assert_allclose(
+        float(dx_next.qvel[1] - dx_next.qvel[0]),
+        2.0 / (1.0 + 2.0 * h * b),
+        atol=1e-5,
+    )
+
 
 class ActuatorTest(parameterized.TestCase):
 

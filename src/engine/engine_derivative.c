@@ -4775,6 +4775,81 @@ mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i) {
 }
 
 
+// return 1 if sorted dof indices colind[0..nnz-1] all lie on one ancestor chain
+static int isSingleChain(const int* dof_parentid, const int* colind, int nnz) {
+  if (nnz <= 1) {
+    return 1;
+  }
+  int dof = colind[nnz - 1];
+  for (int k = nnz - 2; k >= 0; k--) {
+    int ck = colind[k];
+    while (dof > ck) {
+      dof = dof_parentid[dof];
+    }
+    if (dof < ck) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
+// return 1 if two welded bodies share a single kinematic chain (one is ancestor of the other)
+static int isSameBodyChain(const mjModel* m, int b0, int b1) {
+  b0 = m->body_weldid[b0];
+  b1 = m->body_weldid[b1];
+  int d0 = m->body_dofnum[b0] ? m->body_dofadr[b0] + m->body_dofnum[b0] - 1 : -1;
+  int d1 = m->body_dofnum[b1] ? m->body_dofadr[b1] + m->body_dofnum[b1] - 1 : -1;
+  if (d0 < 0 || d1 < 0) {
+    return 1;
+  }
+  if (d0 < d1) {
+    int tmp = d0;
+    d0 = d1;
+    d1 = tmp;
+  }
+  while (d0 > d1) {
+    d0 = m->dof_parentid[d0];
+  }
+  return d0 == d1;
+}
+
+
+// return 1 if actuator i acts solely along one ancestor chain (fitted by qDeriv's D sparsity)
+static int actuatorIsSingleChain(const mjModel* m, const mjData* d, int i) {
+  int id = m->actuator_trnid[2*i];
+  switch ((mjtTrn) m->actuator_trntype[i]) {
+  case mjTRN_JOINT:
+  case mjTRN_JOINTINPARENT:
+    return 1;
+
+  case mjTRN_TENDON:
+    return isSingleChain(m->dof_parentid, m->ten_J_colind + m->ten_J_rowadr[id],
+                         m->ten_J_rownnz[id]);
+
+  case mjTRN_SLIDERCRANK:
+    return isSameBodyChain(m, m->site_bodyid[id], m->site_bodyid[m->actuator_trnid[2*i+1]]);
+
+  case mjTRN_SITE:
+  case mjTRN_SO3:
+    {
+      int refid = m->actuator_trnid[2*i+1];
+      return refid < 0 || isSameBodyChain(m, m->site_bodyid[id], m->site_bodyid[refid]);
+    }
+
+  case mjTRN_BODY:
+    {
+      int oadr = m->actuator_outadr[i];
+      return isSingleChain(m->dof_parentid, d->moment_colind + d->moment_rowadr[oadr],
+                           d->moment_rownnz[oadr]);
+    }
+
+  default:
+    return 0;
+  }
+}
+
+
 // add (d qfrc_actuator / d qvel) to qDeriv
 void mjd_actuator_vel(const mjModel* m, mjData* d) {
   int nactuator = m->nactuator;
@@ -4788,6 +4863,11 @@ void mjd_actuator_vel(const mjModel* m, mjData* d) {
   // process actuators
   for (int i=0; i < nactuator; i++) {
     if (mjd_actuatorDerivSkip(m, d, i, sleep_filter)) {
+      continue;
+    }
+
+    // skip actuators whose transmission spans multiple kinematic branches
+    if (!actuatorIsSingleChain(m, d, i)) {
       continue;
     }
 
@@ -5510,6 +5590,12 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
       if (treenum == 1 && !d->tree_awake[id1]) continue;
       int id2 = m->tendon_treeid[2*i+1];
       if (treenum == 2 && !d->tree_awake[id1] && !d->tree_awake[id2]) continue;
+    }
+
+    // exclude tendons spanning multiple kinematic branches (outside D sparsity)
+    if (!isSingleChain(m->dof_parentid, m->ten_J_colind + m->ten_J_rowadr[i],
+                       m->ten_J_rownnz[i])) {
+      continue;
     }
 
     mjtNum B, dTdv;

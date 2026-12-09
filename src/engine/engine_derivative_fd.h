@@ -23,10 +23,12 @@
 extern "C" {
 #endif
 
-// centered finite difference approximation to mjd_smooth_vel
+// centered finite difference approximation to mjd_smooth_vel; retains diagonal and in-branch
+// entries of cross-branch tendon/actuator terms that mjd_smooth_vel omits
 MJAPI void mjd_smooth_velFD(const mjModel* m, mjData* d, mjtNum eps);
 
-// add forward finite difference approximation of (d qfrc_passive / d qvel) to qDeriv
+// add forward finite difference approximation of (d qfrc_passive / d qvel) to qDeriv;
+// retains diagonal and in-branch entries of cross-branch tendons that mjd_passive_vel omits
 MJAPI void mjd_passive_velFD(const mjModel* m, mjData* d, mjtNum eps);
 
 // advance simulation using control callback, skipstage is mjtStage

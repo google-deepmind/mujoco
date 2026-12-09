@@ -218,6 +218,11 @@ Bug fixes
 - Fixed the wrap side of a spatial tendon flipping between steps when a :ref:`side site<spatial-geom-sidesite>` of a
   :ref:`wrapping chain<CWrapChain>` or :ref:`spool<CSpool>` lies on the line through the centers of neighboring
   cylinders. The compiler now warns about such side sites.
+- Fixed the ``implicit`` and ``implicitfast`` :ref:`integrators<geIntegrators>` for tendons and actuators that couple
+  different branches of the kinematic tree. Their velocity-dependent forces were made partly implicit, which acted as
+  spurious inertia and could destabilize the simulation; they are now integrated explicitly, as documented. A model that
+  runs such a force close to its explicit stability limit may need more armature, a smaller timestep or the ``discrete``
+  integrator. MJX, which treats these forces implicitly, is unchanged.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

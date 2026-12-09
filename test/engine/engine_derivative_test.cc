@@ -5719,5 +5719,577 @@ TEST_F(DerivativeTest, FlexInterpKrotAndGeneralAssembleParity) {
               Pointwise(MjNear(1e-12 * scale_p, 1e-4 * scale_p), res_pgen));
 }
 
+// cross-branch velocity-derivative terms are excluded from qDeriv (no diagonal
+// or in-branch entries), while raw finite differences retain their true partial
+TEST_F(DerivativeTest, CrossBranchVelocityDerivExcluded) {
+  auto check_zero_qderiv = [](const char* xml, const char* label,
+                              mjtNum qvel_init = 0.0, bool set_ctrl = false) {
+    char error[1024] = "";
+    MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << label << ": " << error;
+    mjModel* m = model.get();
+    MjDataPtr data = MakeData(model);
+    mjData* d = data.get();
+    for (int i = 0; i < m->nv; i++) {
+      d->qvel[i] = qvel_init * (i % 2 == 0 ? 1.0 : -0.7);
+    }
+    if (set_ctrl && m->nu > 0) {
+      for (int i = 0; i < m->nu; i++) {
+        d->ctrl[i] = 0.5;
+      }
+      for (int i = 0; i < m->na; i++) {
+        d->act[i] = 0.5;
+      }
+    }
+    for (mjtJacobian sparsity : {mjJAC_DENSE, mjJAC_SPARSE}) {
+      m->opt.jacobian = sparsity;
+      mj_forward(m, d);
+      for (int flg_bias : {0, 1}) {
+        mjd_smooth_vel(m, d, flg_bias);
+        for (int k = 0; k < m->nD; k++) {
+          EXPECT_EQ(d->qDeriv[k], 0)
+              << label << " flg_bias=" << flg_bias << " k=" << k;
+        }
+      }
+      mju_zero(d->qDeriv, m->nD);
+      mjd_smooth_velFD(m, d, MjEps(1e-6, 1e-3));
+      EXPECT_GT(mju_norm(d->qDeriv, m->nD), 1e-3) << label;
+    }
+  };
+
+  // spatial tendon linear damping across two trees
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial damping="25">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )",
+                    "spatial_damping");
+
+  // fixed tendon damping spanning sibling branches under a shared parent
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint name="p" type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <body pos="0 0.2 0">
+          <joint name="l" type="slide" axis="1 0 0"/>
+          <geom size=".05" mass="1"/>
+        </body>
+        <body pos="0 -0.2 0">
+          <joint name="r" type="slide" axis="1 0 0"/>
+          <geom size=".05" mass="1"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed damping="40">
+        <joint joint="p" coef="1"/>
+        <joint joint="l" coef="1"/>
+        <joint joint="r" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>
+  )",
+                    "fixed_shared_parent");
+
+  // spatial tendon polynomial damping (dampingpoly, linear damping = 0)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial damping="0 10 5">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )",
+                    "dampingpoly", 1.0);
+
+  // folded actuator damping (mj_actuatorDamping on tendon)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="t" damping="20"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "folded_actuator_damping");
+
+  // pull-only cable (springlength="0 L", taut)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="200" damping="30" springlength="0 0.5">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )",
+                    "cable_taut", 0.5);
+
+  // affine bias_vel + affine gain_vel tendon actuators
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <general tendon="t" biastype="affine" biasprm="0 0 -15"/>
+      <general tendon="t" gaintype="affine" gainprm="0 0 -12"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "affine_tendon", 0.0, true);
+
+  // muscle actuator on cross-branch tendon
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <muscle tendon="t" lengthrange="0.5 1.5" force="200"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "muscle_tendon", 0.2, true);
+
+  // dcmotor (stateless and stateful with actearly) on cross-branch tendon
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <dcmotor tendon="t" motorconst="2" resistance="0.5"/>
+      <dcmotor tendon="t" motorconst="2" resistance="0.5" inductance="0 0.001"
+               input="pos vel" controller="10 0 5"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "dcmotor_tendon", 0.3, true);
+
+  // slidercrank across two independent trees
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="crank"/>
+      </body>
+      <body pos="0 0 1">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+        <site name="slider"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <general cranksite="crank" slidersite="slider" cranklength="1.5"
+               biastype="affine" biasprm="0 0 -15"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "slidercrank", 0.2);
+
+  // site+refsite across two sibling branches (incl. orthogonal zero moment)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="0 1 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <general site="s0" refsite="s1" gear="1 0 0 0 0 0"
+               biastype="affine" biasprm="0 0 -20"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "site_refsite_orthogonal");
+
+  // SO3 orientation with refsite across two branches
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <body pos="1 0 0">
+        <joint axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <orientation site="s0" refsite="s1" kp="10" kv="5"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "so3_refsite");
+
+  // body adhesion contact between two separate trees (excluded)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body name="b0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body name="b1" pos="0 0 0.19">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <general body="b0" biastype="affine" biasprm="0 0 -10"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "body_adhesion_two_trees", 0.1);
+
+  // Verify body adhesion against world (ground plane) stays INCLUDED (single
+  // chain)
+  {
+    static constexpr char kGroundAdhesion[] = R"(
+    <mujoco>
+      <option gravity="0 0 0"/>
+      <worldbody>
+        <geom type="plane" size="1 1 0.1"/>
+        <body name="b0" pos="0 0 0.09">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size="0.1" mass="1"/>
+        </body>
+        <body name="other" pos="5 0 1">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size="0.1" mass="1"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <general body="b0" biastype="affine" biasprm="0 0 -10"/>
+      </actuator>
+    </mujoco>
+    )";
+    char error[1024] = "";
+    MjModelPtr model =
+        LoadModelFromString(kGroundAdhesion, error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    MjDataPtr data = MakeData(model);
+    mj_forward(model.get(), data.get());
+    ASSERT_GT(data->ncon, 0);
+    mjd_smooth_vel(model.get(), data.get(), /*flg_bias=*/0);
+    EXPECT_NEAR(data->qDeriv[model->D_rowadr[0] + model->D_diag[0]], -10,
+                MjTol(1e-12, 1e-5));
+    EXPECT_EQ(data->qDeriv[model->D_rowadr[1] + model->D_diag[1]], 0);
+  }
+}
+
+// spatial tendon whose Jacobian crosses zero stays structurally excluded
+TEST_F(DerivativeTest, CrossBranchStructuralZeroCrossing) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="0 1 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t" damping="20">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+
+  for (mjtNum y : {mjtNum(-0.1), mjtNum(0.0), mjtNum(0.1)}) {
+    d->qpos[0] = 0;
+    d->qpos[1] = y;
+    mj_forward(m, d);
+    if (y == 0) {
+      // second DOF Jacobian is exactly zero, yet tendon remains excluded
+      ASSERT_EQ(d->ten_J[1], 0);
+    }
+    mjd_smooth_vel(m, d, /*flg_bias=*/0);
+    for (int k = 0; k < m->nD; k++) {
+      EXPECT_EQ(d->qDeriv[k], 0) << "y=" << y << " k=" << k;
+    }
+  }
+}
+
+// partially sleeping cross-branch tendon stays excluded (no implicit/explicit
+// flip)
+TEST_F(DerivativeTest, CrossBranchPartialSleepExcluded) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body sleep="allowed">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+  // mutate damping after compile to exercise sleep_filter when one tree sleeps
+  m->tendon_damping[0] = 20;
+  d->qvel[0] = 0.5;
+  mj_forward(m, d);
+  ASSERT_TRUE(d->tree_awake[0]);
+  ASSERT_FALSE(d->tree_awake[1]);
+  mjd_smooth_vel(m, d, /*flg_bias=*/0);
+  // mjd_smooth_vel zeroes only awake rows under sleep_filter; inspect awake
+  // rows so the sleeping row remains uninitialized under MSan
+  for (int i = 0; i < d->nv_awake; i++) {
+    int dof = d->dof_awake_ind[i];
+    int rowadr = m->D_rowadr[dof];
+    int rownnz = m->D_rownnz[dof];
+    for (int k = 0; k < rownnz; k++) {
+      EXPECT_EQ(d->qDeriv[rowadr + k], 0) << "dof=" << dof << " k=" << k;
+    }
+  }
+  // also verify the sleeping row is left untouched (neither zeroed nor written)
+  int sleep_adr = m->D_rowadr[1] + m->D_diag[1];
+  constexpr mjtNum kSentinel = 42;
+  d->qDeriv[sleep_adr] = kSentinel;
+  mjd_smooth_vel(m, d, /*flg_bias=*/0);
+  EXPECT_EQ(d->qDeriv[m->D_rowadr[0] + m->D_diag[0]], 0);
+  EXPECT_EQ(d->qDeriv[sleep_adr], kSentinel);
+}
+
+// single-chain tendons and actuators match raw finite-difference velocity
+// derivatives
+TEST_F(DerivativeTest, SingleChainTermsMatchFD) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <site name="anchor"/>
+      <body pos="0.2 0 0">
+        <joint name="j0" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.4 0 0" size=".03" mass="1"/>
+        <site name="s0" pos="0.2 0 0"/>
+        <body pos="0.4 0 0">
+          <joint name="j1" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0.4 0 0" size=".03" mass="1"/>
+          <site name="s1" pos="0.3 0 0.1"/>
+        </body>
+      </body>
+      <body pos="0 1 0">
+        <freejoint/>
+        <geom size=".1" mass="1"/>
+        <site name="fs" pos="0.05 0 0"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="tfix" damping="3">
+        <joint joint="j0" coef="0.5"/>
+        <joint joint="j1" coef="-0.8"/>
+      </fixed>
+      <spatial name="tspat" damping="2" stiffness="10">
+        <site site="anchor"/>
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+      <spatial name="tfree" damping="4">
+        <site site="anchor"/>
+        <site site="fs"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <general tendon="tfix" biastype="affine" biasprm="0 0 -5"/>
+      <general site="s1" refsite="s0" gear="1 0 0 0 0 0"
+               biastype="affine" biasprm="0 0 -2"/>
+      <orientation site="s1" refsite="s0" kp="5" kv="1.5"/>
+      <dcmotor tendon="tspat" motorconst="1.5" resistance="0.8"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+  d->qpos[0] = 0.4;
+  d->qpos[1] = -0.3;
+  d->qvel[0] = 0.2;
+  d->qvel[1] = -0.4;
+  d->qvel[2] = 0.1;
+  d->qvel[5] = 0.3;
+  mj_forward(m, d);
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  vector<mjtNum> analytic = AsVector(d->qDeriv, m->nD);
+  EXPECT_GT(mju_norm(analytic.data(), m->nD), 1.0);
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_velFD(m, d, MjEps(1e-6, 1e-3));
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-7, 3e-3), analytic));
+}
+
 }  // namespace
 }  // namespace mujoco

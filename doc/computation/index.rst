@@ -685,11 +685,16 @@ Implicit-in-velocity (``implicit``)
    are currently ignored since even though computing them is possible, it is complicated, and numerical tests show that
    including them does not confer much benefit. That said, analytical derivatives of constraint forces are planned for a
    future version. Additionally, we restrict :math:`D` to have the same sparsity pattern as :math:`M`, for computational
-   efficiency. This restriction will exclude damping in tendons which connect bodies that are on different branches of
-   the kinematic tree. Since :math:`D` is not symmetric, we cannot use Cholesky factorization, but because :math:`D` and
-   :math:`M` have the same sparsity pattern corresponding to the topology of the kinematic tree, reverse-order
-   :math:`LU` factorization of :math:`\widehat{M}` is guaranteed to have `no fill-in
-   <https://link.springer.com/book/10.1007/978-1-4899-7560-7>`_.  This factorization is stored ``mjData.qLU``.
+   efficiency. This restriction excludes velocity-dependent tendon and actuator forces (tendon damping, actuator
+   velocity feedback, muscle force-velocity) whose transmission spans different branches of the kinematic tree or
+   different trees. These forces are integrated explicitly. For a single such force this is stable approximately while
+   :math:`h \, b \, J M^{-1} J^T < 2`, where :math:`b` is the damping coefficient and :math:`J` the Jacobian of the
+   tendon or actuator; several such forces combine. The ``discrete`` integrator with the Newton or CG solver does not
+   have this restriction. Since :math:`D` is not symmetric, we cannot use Cholesky factorization, but because :math:`D`
+   and :math:`M` have the same sparsity pattern corresponding to the topology of the kinematic tree, reverse-order
+   :math:`LU` factorization of :math:`\widehat{M}` is guaranteed to have
+   `no fill-in <https://link.springer.com/book/10.1007/978-1-4899-7560-7>`_. This factorization is stored
+   ``mjData.qLU``.
 
 Fast implicit-in-velocity (``implicitfast``)
    For this method, :math:`D` includes derivatives of all forces used in the implicit method, with the exception of the

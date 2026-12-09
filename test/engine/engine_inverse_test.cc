@@ -388,5 +388,83 @@ TEST_F(InverseTest, DiscreteInverseEulerDamperDisabled) {
   EXPECT_LT(d->solver_fwdinv[1], epsilon);
 }
 
+// discrete inverse dynamics self-consistency guard for cross-branch terms,
+// plus check that inverse qDeriv retains only joint damping
+TEST_F(InverseTest, DiscreteInverseCrossBranchTendonAndActuator) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option>
+      <flag invdiscrete="enable"/>
+    </option>
+    <worldbody>
+      <body pos="0 0 1">
+        <joint name="j0" type="slide" axis="0 0 1" damping="1"/>
+        <geom size=".05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <body pos="0.3 0 1.2">
+        <joint name="j1" type="slide" axis="0 0 1" damping="2"/>
+        <geom size=".05" mass="1"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="ts" stiffness="50" damping="15" springlength="0 0.1">
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+      <fixed name="tf" damping="10">
+        <joint joint="j0" coef="0.5"/>
+        <joint joint="j1" coef="0.5"/>
+      </fixed>
+    </tendon>
+    <equality>
+      <joint joint1="j0"/>
+    </equality>
+    <actuator>
+      <general tendon="tf" biastype="affine" biasprm="0 -20 -8"/>
+      <general site="s0" refsite="s1" gear="0 0 1 0 0 0"
+               biastype="affine" biasprm="0 0 -6"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  for (mjtIntegrator integ : {mjINT_IMPLICIT, mjINT_IMPLICITFAST}) {
+    char error[1024] = "";
+    MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    mjModel* m = model.get();
+    m->opt.integrator = integ;
+    MjDataPtr data = MakeData(model);
+    mjData* d = data.get();
+    int nv = m->nv;
+    d->qvel[0] = 0.7;
+    d->qvel[1] = -0.3;
+    d->qfrc_applied[0] = 1.5;
+
+    int nstate = mj_stateSize(m, mjSTATE_INTEGRATION);
+    std::vector<mjtNum> state(nstate), qvel_next(nv), qacc_fd(nv);
+    mj_getState(m, d, state.data(), mjSTATE_INTEGRATION);
+    mj_step(m, d);
+    mju_copy(qvel_next.data(), d->qvel, nv);
+    mj_setState(m, d, state.data(), mjSTATE_INTEGRATION);
+    mju_sub(qacc_fd.data(), qvel_next.data(), d->qvel, nv);
+    mju_scl(qacc_fd.data(), qacc_fd.data(), 1 / m->opt.timestep, nv);
+
+    mj_forward(m, d);
+    ASSERT_GT(d->nefc, 0);
+    mju_copy(d->qacc, qacc_fd.data(), nv);
+    mj_compareFwdInv(m, d);
+    mjtNum tol = MjTol(1e-9, 5e-4);
+    EXPECT_LT(d->solver_fwdinv[0], tol);
+    EXPECT_LT(d->solver_fwdinv[1], tol);
+
+    // fwdinv passes regardless of whether cross-branch terms are in qDeriv;
+    // verify mj_discreteAcc used only joint damping [-1, -2]
+    EXPECT_NEAR(d->qDeriv[m->D_rowadr[0] + m->D_diag[0]], -1, tol);
+    EXPECT_NEAR(d->qDeriv[m->D_rowadr[1] + m->D_diag[1]], -2, tol);
+  }
+}
+
 }  // namespace
 }  // namespace mujoco
