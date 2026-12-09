@@ -7474,19 +7474,10 @@ void mjCEquality::Compile(void) {
       int d1 = static_cast<int>(data[1]);
       int d2 = static_cast<int>(data[2]);
       if (flex->elastic2d) {
-        if (d1 != -1 || d2 != -1) {
-          throw mjCError(this,
-                         "volumetric flex strain equality on shell flex '%s' "
-                         "(elastic2d != 0)",
-                         name1_.c_str());
-        }
-        int nfaces = 2 * (cy * cz + cx * cz + cx * cy);
-        if (d0 < 0 || d0 >= nfaces) {
-          throw mjCError(this,
-                         "flex strain face index out of range in equality constraint %d",
-                         nullptr,
-                         id);
-        }
+        throw mjCError(this,
+                       "flex strain equality is not supported for interpolated shell flex '%s'; "
+                       "use elastic2d='both' instead",
+                       name1_.c_str());
       } else {
         if (d1 == -1 || d2 == -1) {
           throw mjCError(this,

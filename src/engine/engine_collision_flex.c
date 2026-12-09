@@ -1672,6 +1672,24 @@ int mjc_ElemSharedNode(const mjModel* m, int f, int e1, int e2) {
   int dim = m->flex_dim[f];
   const int* edata1 = m->flex_elem + m->flex_elemdataadr[f] + e1*(dim + 1);
   const int* edata2 = m->flex_elem + m->flex_elemdataadr[f] + e2*(dim + 1);
+
+  if (m->flex_interp[f] < 0) {
+    // shell cage mode: shared primary cage triangle node between vertices of e1 and e2
+    const int* vn = m->flex_vertnode + 4*m->flex_cagevertadr[f];
+    for (int i1 = 0; i1 <= dim; i1++) {
+      const int* n1 = vn + 4*edata1[i1];
+      for (int i2 = 0; i2 <= dim; i2++) {
+        const int* n2 = vn + 4*edata2[i2];
+        for (int a = 0; a < 3; a++) {
+          if (n1[a] == n2[0] || n1[a] == n2[1] || n1[a] == n2[2]) {
+            return 1;
+          }
+        }
+      }
+    }
+    return 0;
+  }
+
   int lo1[4][3], hi1[4][3], lo2[4][3], hi2[4][3];
   for (int i = 0; i <= dim; i++) {
     mjc_vertCellRange(m, f, edata1[i], lo1[i], hi1[i]);

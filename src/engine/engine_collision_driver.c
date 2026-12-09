@@ -1258,10 +1258,10 @@ void mj_collision(const mjModel* m, mjData* d) {
       // under the ipc flag the IPC step resolves an IPC-owned flex's self-contact itself
       if (mjc_ipcOwnsFlexFlex(m, f, f)) continue;
 
-      // active element collisions; for an interpolated flex with at most 2 cells along every
-      // axis, all cells are neighbors, so every pair is excluded by mjc_ElemSharedNode
+      // active element collisions; for a volumetric interpolated flex with at most 2 cells along
+      // every axis, all cells are neighbors, so every pair is excluded by mjc_ElemSharedNode
       const int* cellnum = m->flex_cellnum + 3*f;
-      int all_excluded = m->flex_interp[f] && cellnum[0] <= 2 && cellnum[1] <= 2 &&
+      int all_excluded = m->flex_interp[f] > 0 && cellnum[0] <= 2 && cellnum[1] <= 2 &&
                          cellnum[2] <= 2;
       if (m->flex_selfcollide[f] != mjFLEXSELF_NONE && !all_excluded) {
         int group = flexReducible(m, f) ? arena.ngroup++ : -1;
@@ -1270,9 +1270,9 @@ void mj_collision(const mjModel* m, mjData* d) {
         if (!mjDISABLED(mjDSBL_MIDPHASE) &&
             m->flex_selfcollide[f] != mjFLEXSELF_NARROW &&
             (m->flex_bvhadr[f] >= 0 ||
-             (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f]))) {
+             (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f] > 0))) {
           // select midphase mode
-          if (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f]) {
+          if (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f] > 0) {
             mj_collideFlexCellPairs(m, d, &arena, f, group);
           } else if (m->flex_selfcollide[f] == mjFLEXSELF_BVH ||
                      (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_dim[f] == 3)) {

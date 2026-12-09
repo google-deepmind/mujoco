@@ -1241,9 +1241,13 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
       if (kj == k) {
         ok = ok && (m->flex_selfcollide[fk] != mjFLEXSELF_NONE);
         if (ok && m->flex_interp[fk]) {
-          const int* cn = m->flex_cellnum + 3 * fk;
-          if (cn[0] <= 2 && cn[1] <= 2 && cn[2] <= 2) {
-            ok = 0;
+          if (m->flex_interp[fk] > 0) {
+            const int* cn = m->flex_cellnum + 3 * fk;
+            if (cn[0] <= 2 && cn[1] <= 2 && cn[2] <= 2) {
+              ok = 0;
+            } else {
+              has_interp_self = 1;
+            }
           } else {
             has_interp_self = 1;
           }
@@ -1263,9 +1267,19 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
       int fk = flist[k];
       if (!m->flex_interp[fk] || !topo->fok[k * nfd + k]) continue;
       int off_k = fxadr[k], nv_k = m->flex_vertnum[fk];
-      for (int lv=0; lv < nv_k; lv++) {
-        mjc_vertCellRange(m, fk, lv, topo->vcell_lo + 3 * (off_k + lv),
-                          topo->vcell_hi + 3 * (off_k + lv));
+      if (m->flex_interp[fk] < 0) {
+        const int* vn = m->flex_vertnode + 4 * m->flex_cagevertadr[fk];
+        for (int lv=0; lv < nv_k; lv++) {
+          int* dst = topo->vcell_lo + 3 * (off_k + lv);
+          dst[0] = vn[4 * lv + 0];
+          dst[1] = vn[4 * lv + 1];
+          dst[2] = vn[4 * lv + 2];
+        }
+      } else {
+        for (int lv=0; lv < nv_k; lv++) {
+          mjc_vertCellRange(m, fk, lv, topo->vcell_lo + 3 * (off_k + lv),
+                            topo->vcell_hi + 3 * (off_k + lv));
+        }
       }
     }
   }
@@ -1352,15 +1366,32 @@ static inline int aabbOverlap(const mjtNum* aa, const mjtNum* ab, mjtNum pad) {
 }
 
 
+// test whether two vertices share a primary cage triangle node (stored in vcell_lo[3*v])
+static inline int vertCageShared(const int* vcell_lo, int u, int v) {
+  const int* a = vcell_lo + 3 * u;
+  const int* b = vcell_lo + 3 * v;
+  return a[0] == b[0] || a[0] == b[1] || a[0] == b[2] ||
+         a[1] == b[0] || a[1] == b[1] || a[1] == b[2] ||
+         a[2] == b[0] || a[2] == b[1] || a[2] == b[2];
+}
+
+
+static inline int vertInterpShared(const int* vcell_lo, const int* vcell_hi, int check_cell,
+                                   int u, int v) {
+  return check_cell == 2 ? vertCageShared(vcell_lo, u, v)
+                         : vertCellShared(vcell_lo, vcell_hi, u, v);
+}
+
+
 // test one vertex-vs-triangle candidate (dim-2 element or dim-3 shell triangle) using local
 // triangle travel (max dl of A,B,C) for tight addCand culling
 static inline void candVertTri(const candCtx* cx, int kt, int kv, int v, int A, int B, int C,
                                mjtNum pb_v, int check_cell, candSink* sink) {
   if (kv == kt && (v == A || v == B || v == C)) return;  // the self-adjacent triangle
-  if (check_cell && (vertCellShared(cx->vcell_lo, cx->vcell_hi, v, A) ||
-                     vertCellShared(cx->vcell_lo, cx->vcell_hi, v, B) ||
-                     vertCellShared(cx->vcell_lo, cx->vcell_hi, v, C))) {
-    return;  // same or neighboring interpolation cells on one flex
+  if (check_cell && (vertInterpShared(cx->vcell_lo, cx->vcell_hi, check_cell, v, A) ||
+                     vertInterpShared(cx->vcell_lo, cx->vcell_hi, check_cell, v, B) ||
+                     vertInterpShared(cx->vcell_lo, cx->vcell_hi, check_cell, v, C))) {
+    return;  // same or neighboring interpolation cells/cage nodes on one flex
   }
   if (sameBody(cx->ptbody, v, A) || sameBody(cx->ptbody, v, B) || sameBody(cx->ptbody, v, C)) {
     return;  // vertex rides on the body of a triangle vertex
@@ -1401,11 +1432,11 @@ static inline void candEdgePair(const candCtx* cx, int self, int e1, int a1, int
   stampG[e2] = qid;
   int a2 = off_k + edge_k[2 * e2], b2 = off_k + edge_k[2 * e2 + 1];
   if (a1 == a2 || a1 == b2 || b1 == a2 || b1 == b2) return;  // shared vertex -> adjacent, skip
-  if (check_cell && (vertCellShared(cx->vcell_lo, cx->vcell_hi, a1, a2) ||
-                     vertCellShared(cx->vcell_lo, cx->vcell_hi, a1, b2) ||
-                     vertCellShared(cx->vcell_lo, cx->vcell_hi, b1, a2) ||
-                     vertCellShared(cx->vcell_lo, cx->vcell_hi, b1, b2))) {
-    return;  // same or neighboring interpolation cells on one flex
+  if (check_cell && (vertInterpShared(cx->vcell_lo, cx->vcell_hi, check_cell, a1, a2) ||
+                     vertInterpShared(cx->vcell_lo, cx->vcell_hi, check_cell, a1, b2) ||
+                     vertInterpShared(cx->vcell_lo, cx->vcell_hi, check_cell, b1, a2) ||
+                     vertInterpShared(cx->vcell_lo, cx->vcell_hi, check_cell, b1, b2))) {
+    return;  // same or neighboring interpolation cells/cage nodes on one flex
   }
   if (sameBody(cx->ptbody, a1, a2) || sameBody(cx->ptbody, a1, b2) ||
       sameBody(cx->ptbody, b1, a2) || sameBody(cx->ptbody, b1, b2)) {
@@ -1644,7 +1675,8 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   if (u->kind == candVERT) {
     if (dim_k < 2) return;
     int kv = u->kj;
-    int check_cell = (kv == k && cx->vcell_lo != NULL && m->flex_interp[fk] != 0);
+    int check_cell = (kv == k && cx->vcell_lo != NULL && m->flex_interp[fk] != 0)
+                     ? (m->flex_interp[fk] < 0 ? 2 : 1) : 0;
     int off_v = cx->fxadr[kv];
     for (int lv=u->lo; lv < u->hi; lv++) {
       int v = off_v + lv;
@@ -1679,7 +1711,8 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   // smaller edge set as kj so fewer edges query the larger BVH; for self-contact (kj==k), e2 > e1
   int kj = u->kj;
   int self = (kj == k);
-  int check_cell = (self && cx->vcell_lo != NULL && m->flex_interp[fk] != 0);
+  int check_cell = (self && cx->vcell_lo != NULL && m->flex_interp[fk] != 0)
+                   ? (m->flex_interp[fk] < 0 ? 2 : 1) : 0;
   const mjcCandSurf* sj = &cx->surf[kj];
   const int* edge_j = sj->edge;
   int off_j = cx->fxadr[kj];

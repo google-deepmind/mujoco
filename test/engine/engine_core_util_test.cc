@@ -114,13 +114,15 @@ TEST_F(FlexGatherStateTest, mju_flexGatherState_ShellMode) {
   MjDataPtr data = MakeData(model);
   mj_forward(model.get(), data.get());
 
+  // 2x2x2 box shell cage has only the 26 boundary nodes (no interior node)
   int nodenum = model->flex_nodenum[f];
+  ASSERT_EQ(nodenum, 26);
   int nstart = model->flex_nodeadr[f];
 
-  // Move boundary nodes, keep interior node stuck (it is pinned)
+  // Shift all cage nodes by a uniform translation and verify gathered nodes
+  // and 4-node barycentrically tracked mesh vertices move identically
   mjtNum shift[3] = {0.1, 0.2, 0.3};
   for (int i = 0; i < nodenum; i++) {
-    if (i == 13) continue;  // Skip center node
     int b = model->flex_nodebodyid[nstart + i];
     data->xpos[3 * b + 0] += shift[0];
     data->xpos[3 * b + 1] += shift[1];
@@ -129,12 +131,15 @@ TEST_F(FlexGatherStateTest, mju_flexGatherState_ShellMode) {
 
   std::vector<mjtNum> xpos(3 * nodenum);
   mju_flexGatherState(model.get(), data.get(), f, xpos.data(), NULL);
-
-  // Verify that gathered xpos for center node (13) is the TFI reconstructed
-  // position
-  EXPECT_NEAR(xpos[3 * 13 + 0], shift[0], 1e-5);
-  EXPECT_NEAR(xpos[3 * 13 + 1], shift[1], 1e-5);
-  EXPECT_NEAR(xpos[3 * 13 + 2], shift[2], 1e-5);
+  std::vector<mjtNum> vert_shifted(3 * model->flex_vertnum[f]);
+  mj_flexInterpVert(model.get(), f, xpos.data(), vert_shifted.data());
+  for (int v = 0; v < model->flex_vertnum[f]; v++) {
+    for (int c = 0; c < 3; c++) {
+      EXPECT_NEAR(vert_shifted[3 * v + c],
+                  data->flexvert_xpos[3 * v + c] + shift[c], 1e-10)
+          << "vert " << v << " axis " << c;
+    }
+  }
 }
 
 // mj_flexInterpWeights evaluated at vertex reference coordinates reproduces
@@ -161,22 +166,16 @@ TEST_F(FlexGatherStateTest, InterpWeightsMatchVertexPositions) {
         <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
         <contact selfcollide="none"/>
       </flexcomp>
-      <flexcomp name="shell2" type="grid" count="4 4 4" spacing=".1 .1 .1" pos="3 0 0"
-                dim="3" mass="1" radius="0.01" dof="quadratic" cellcount="2 2 2">
-        <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
-        <contact selfcollide="none"/>
-      </flexcomp>
     </worldbody>
   </mujoco>
   )";
   char error[1024];
   MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
   ASSERT_THAT(m.get(), NotNull()) << error;
-  ASSERT_EQ(m->nflex, 4);
+  ASSERT_EQ(m->nflex, 3);
   EXPECT_EQ(m->flex_interp[0], 1);
   EXPECT_EQ(m->flex_interp[1], 2);
   EXPECT_EQ(m->flex_interp[2], -1);
-  EXPECT_EQ(m->flex_interp[3], -2);
 
   // perturbed configuration
   MjDataPtr d = MakeData(m);
@@ -195,27 +194,25 @@ TEST_F(FlexGatherStateTest, InterpWeightsMatchVertexPositions) {
     int ny = m->flex_cellnum[3 * f + 1] * order + 1;
     int nz = m->flex_cellnum[3 * f + 2] * order + 1;
 
-    // at every vertex, mj_flexInterpWeights reproduces d->flexvert_xpos
+    // at every vertex, mj_flexVertWeights reproduces d->flexvert_xpos
     for (int v = 0; v < m->flex_vertnum[f]; v++) {
       int gv = vadr + v;
       int node[mjMAXFLEXINTERPW];
       mjtNum weight[mjMAXFLEXINTERPW];
-      int nn = mj_flexInterpWeights(m.get(), f, m->flex_vert0 + 3 * gv, node,
-                                    weight);
+      int nn = mj_flexVertWeights(m.get(), f, v, node, weight);
       ASSERT_GT(nn, 0);
+      if (m->flex_interp[f] < 0) {
+        EXPECT_LE(nn, 4);
+      }
       mjtNum recon[3] = {0, 0, 0};
+      mjtNum wsum = 0;
       for (int q = 0; q < nn; q++) {
+        wsum += weight[q];
         mjtNum pos[3];
         mj_flexNodePos(m.get(), d.get(), f, m->flex_nodeadr[f] + node[q], pos);
         mju_addToScl3(recon, pos, weight[q]);
-        if (m->flex_interp[f] < 0) {
-          int k = node[q] % nz, j = (node[q] / nz) % ny,
-              i = node[q] / (ny * nz);
-          EXPECT_TRUE(i == 0 || i == nx - 1 || j == 0 || j == ny - 1 ||
-                      k == 0 || k == nz - 1)
-              << "interior node in shell-mode weights, flex " << f;
-        }
       }
+      EXPECT_NEAR(wsum, 1.0, MjTol(1e-12, 1e-5));
       for (int c = 0; c < 3; c++) {
         EXPECT_NEAR(recon[c], d->flexvert_xpos[3 * gv + c], MjTol(1e-10, 1e-5))
             << "flex " << f << " vert " << v;
@@ -223,45 +220,67 @@ TEST_F(FlexGatherStateTest, InterpWeightsMatchVertexPositions) {
       nsample++;
     }
 
-    // at interior points in [0, 1]^3, weights use only boundary nodes in shell
-    // mode and reproduce affine fields
-    for (int s = 0; s < 20; s++) {
-      mjtNum coord[3] = {
-          mju_Halton(s + 1, 2),
-          mju_Halton(s + 1, 3),
-          mju_Halton(s + 1, 5),
-      };
-      int node[mjMAXFLEXINTERPW];
-      mjtNum weight[mjMAXFLEXINTERPW];
-      int nn = mj_flexInterpWeights(m.get(), f, coord, node, weight);
-      ASSERT_GT(nn, 0);
-      mjtNum wsum = 0;
-      mjtNum recon[3] = {0, 0, 0};
-      for (int q = 0; q < nn; q++) {
-        wsum += weight[q];
-        int k = node[q] % nz, j = (node[q] / nz) % ny, i = node[q] / (ny * nz);
-        if (m->flex_interp[f] < 0) {
-          EXPECT_TRUE(i == 0 || i == nx - 1 || j == 0 || j == ny - 1 ||
-                      k == 0 || k == nz - 1)
-              << "interior node in shell-mode weights, flex " << f;
-        }
-        mjtNum ncoord[3] = {
-            (mjtNum)i / (nx - 1),
-            (mjtNum)j / (ny - 1),
-            (mjtNum)k / (nz - 1),
+    // in volume mode, arbitrary interior points in [0, 1]^3 reproduce affine
+    // fields via mj_flexInterpWeights; in shell mode, every vertex's 4-node
+    // binding reproduces affine fields
+    if (m->flex_interp[f] > 0) {
+      for (int s = 0; s < 20; s++) {
+        mjtNum coord[3] = {
+            mju_Halton(s + 1, 2),
+            mju_Halton(s + 1, 3),
+            mju_Halton(s + 1, 5),
         };
-        mjtNum y[3];
-        mju_mulMatVec3(y, A, ncoord);
-        mju_addTo3(y, b);
-        mju_addToScl3(recon, y, weight[q]);
+        int node[mjMAXFLEXINTERPW];
+        mjtNum weight[mjMAXFLEXINTERPW];
+        int nn = mj_flexInterpWeights(m.get(), f, coord, node, weight);
+        ASSERT_GT(nn, 0);
+        mjtNum wsum = 0;
+        mjtNum recon[3] = {0, 0, 0};
+        for (int q = 0; q < nn; q++) {
+          wsum += weight[q];
+          int k = node[q] % nz, j = (node[q] / nz) % ny,
+              i = node[q] / (ny * nz);
+          mjtNum ncoord[3] = {
+              (mjtNum)i / (nx - 1),
+              (mjtNum)j / (ny - 1),
+              (mjtNum)k / (nz - 1),
+          };
+          mjtNum y[3];
+          mju_mulMatVec3(y, A, ncoord);
+          mju_addTo3(y, b);
+          mju_addToScl3(recon, y, weight[q]);
+        }
+        EXPECT_NEAR(wsum, 1.0, MjTol(1e-12, 1e-5));
+        mjtNum expected[3];
+        mju_mulMatVec3(expected, A, coord);
+        mju_addTo3(expected, b);
+        for (int c = 0; c < 3; c++) {
+          EXPECT_NEAR(recon[c], expected[c], MjTol(1e-12, 1e-5))
+              << "flex " << f << " sample " << s;
+        }
       }
-      EXPECT_NEAR(wsum, 1.0, MjTol(1e-12, 1e-5));
-      mjtNum expected[3];
-      mju_mulMatVec3(expected, A, coord);
-      mju_addTo3(expected, b);
-      for (int c = 0; c < 3; c++) {
-        EXPECT_NEAR(recon[c], expected[c], MjTol(1e-12, 1e-5))
-            << "flex " << f << " sample " << s;
+    } else {
+      const mjtNum* node0 = m->flex_node0 + 3 * m->flex_nodeadr[f];
+      for (int v = 0; v < m->flex_vertnum[f]; v++) {
+        int node[4];
+        mjtNum weight[4];
+        int nn = mj_flexVertWeights(m.get(), f, v, node, weight);
+        mjtNum x0[3] = {0, 0, 0}, recon[3] = {0, 0, 0};
+        for (int q = 0; q < nn; q++) {
+          const mjtNum* pn = node0 + 3 * node[q];
+          mju_addToScl3(x0, pn, weight[q]);
+          mjtNum y[3];
+          mju_mulMatVec3(y, A, pn);
+          mju_addTo3(y, b);
+          mju_addToScl3(recon, y, weight[q]);
+        }
+        mjtNum expected[3];
+        mju_mulMatVec3(expected, A, x0);
+        mju_addTo3(expected, b);
+        for (int c = 0; c < 3; c++) {
+          EXPECT_NEAR(recon[c], expected[c], MjTol(1e-12, 1e-5))
+              << "shell flex " << f << " vert " << v;
+        }
       }
     }
   }
@@ -533,7 +552,7 @@ TEST_F(FlexGatherStateTest, ShellTFIReproducesAffineMotion) {
         <contact selfcollide="none"/>
       </flexcomp>
       <flexcomp name="shell2" type="grid" count="4 4 4" spacing=".1 .1 .1" pos="1 0 0"
-                dim="3" mass="1" radius="0.01" dof="quadratic" cellcount="2 2 2">
+                dim="3" mass="1" radius="0.01" dof="trilinear" cellcount="4 4 4">
         <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
         <contact selfcollide="none"/>
       </flexcomp>
@@ -630,7 +649,7 @@ TEST_F(FlexGatherStateTest, FlexInterpVertBitExactParity) {
         <contact selfcollide="none"/>
       </flexcomp>
       <flexcomp name="sh2" type="grid" count="4 4 4" spacing=".1 .1 .1" pos="1 1 0"
-                dim="3" mass="1" radius="0.01" dof="quadratic" cellcount="2 2 2">
+                dim="3" mass="1" radius="0.01" dof="trilinear" cellcount="4 4 4">
         <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
         <contact selfcollide="none"/>
       </flexcomp>
@@ -660,22 +679,35 @@ TEST_F(FlexGatherStateTest, FlexInterpVertBitExactParity) {
     const int adr = m->flex_celladr[f];
     const mjtBool* cellempty = adr < 0 ? nullptr : m->flex_cellempty + adr;
     const int vadr = m->flex_vertadr[f];
-    for (int v = 0; v < nvert; v++) {
-      int g = vadr + v;
-      int cell = m->flex_vertcell[g];
-      const mjtNum* coord = m->flex_vert0 + 3 * g;
-      if (cell < 0) {
-        cell = mju_flexActiveCell(coord, m->flex_cellnum + 3 * f, cellempty);
+    if (interp < 0) {
+      const int cvadr = m->flex_cagevertadr[f];
+      for (int v = 0; v < nvert; v++) {
+        const int* vn = m->flex_vertnode + 4 * (cvadr + v);
+        const mjtNum* vw = m->flex_vertweight + 4 * (cvadr + v);
+        mjtNum* res = ref.data() + 3 * v;
+        mju_zero3(res);
+        for (int k = 0; k < 4; k++) {
+          mju_addToScl3(res, nodevec.data() + 3 * vn[k], vw[k]);
+        }
       }
-      int idx[27];
-      mjtNum local[3], basis[27];
-      int npc = mju_cellLookup(coord, m->flex_cellnum + 3 * f, order, cell,
-                               local, idx);
-      mju_evalBasisArray(basis, local, order);
-      mjtNum* res = ref.data() + 3 * v;
-      mju_zero3(res);
-      for (int j = 0; j < npc; j++) {
-        mju_addToScl3(res, nodevec.data() + 3 * idx[j], basis[j]);
+    } else {
+      for (int v = 0; v < nvert; v++) {
+        int g = vadr + v;
+        int cell = m->flex_vertcell[g];
+        const mjtNum* coord = m->flex_vert0 + 3 * g;
+        if (cell < 0) {
+          cell = mju_flexActiveCell(coord, m->flex_cellnum + 3 * f, cellempty);
+        }
+        int idx[27];
+        mjtNum local[3], basis[27];
+        int npc = mju_cellLookup(coord, m->flex_cellnum + 3 * f, order, cell,
+                                 local, idx);
+        mju_evalBasisArray(basis, local, order);
+        mjtNum* res = ref.data() + 3 * v;
+        mju_zero3(res);
+        for (int j = 0; j < npc; j++) {
+          mju_addToScl3(res, nodevec.data() + 3 * idx[j], basis[j]);
+        }
       }
     }
     EXPECT_EQ(
@@ -684,7 +716,8 @@ TEST_F(FlexGatherStateTest, FlexInterpVertBitExactParity) {
         << "bit-exact mismatch on flex " << f;
 
     // also exercise uncached vertcell (-1) and out-of-[0,1] fallback paths
-    if (nvert >= 4) {
+    // (volume mode only)
+    if (interp > 0 && nvert >= 4) {
       std::vector<int> saved_cell(m->flex_vertcell + vadr,
                                   m->flex_vertcell + vadr + nvert);
       std::vector<mjtNum> saved_vert0(m->flex_vert0 + 3 * vadr,
@@ -1562,7 +1595,7 @@ TEST_F(FlexGatherStateTest, GatherScatterCellInterpolated) {
         <contact selfcollide="none"/>
       </flexcomp>
       <flexcomp name="f4" type="grid" count="4 4 4" spacing=".1 .1 .1" pos="3 0 0"
-                dim="3" mass="1" radius="0.01" dof="quadratic" cellcount="1 1 1">
+                dim="3" mass="1" radius="0.01" dof="trilinear" cellcount="3 3 3">
         <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
         <contact selfcollide="none"/>
       </flexcomp>
@@ -1595,7 +1628,7 @@ TEST_F(FlexGatherStateTest, GatherScatterCellInterpolated) {
           <contact selfcollide="none"/>
         </flexcomp>
         <flexcomp name="f4" type="grid" count="4 4 4" spacing=".1 .1 .1" pos="1.5 0 0"
-                  dim="3" mass="1" radius="0.01" dof="quadratic" cellcount="1 1 1">
+                  dim="3" mass="1" radius="0.01" dof="trilinear" cellcount="3 3 3">
           <pin id="0"/>
           <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
           <contact selfcollide="none"/>
@@ -1670,11 +1703,10 @@ TEST_F(FlexGatherStateTest, GatherScatterCellInterpolated) {
     }
   }
 
-  // Verify that quadratic shell mode (flex_interp == -2, f4 in xml_simple) uses
-  // 27-node quadratic cell interpolation after the TFI of the interior nodes,
-  // rather than piecewise-trilinear sub-cell interpolation: a quadratic
-  // displacement u_x(X) = X^2 on boundary nodes is reproduced exactly at face
-  // vertices X = 1/3 and 2/3.
+  // Verify that trilinear shell mode (flex_interp == -1, f3 in xml_simple) uses
+  // the 26 boundary cage nodes (no interior node) and linear 4-node barycentric
+  // binding reproduces affine displacements u_x(x) = x_0 exactly on all
+  // vertices.
   {
     char error[1024];
     MjModelPtr m = LoadModelFromString(xml_simple, error, sizeof(error));
@@ -1682,18 +1714,18 @@ TEST_F(FlexGatherStateTest, GatherScatterCellInterpolated) {
     MjDataPtr d = MakeData(m);
     mj_forward(m.get(), d.get());
 
-    int f = 3;
-    ASSERT_EQ(m->flex_interp[f], -2);
+    int f = 2;
+    ASSERT_EQ(m->flex_interp[f], -1);
     int nadr = m->flex_nodeadr[f];
     int nodenum = m->flex_nodenum[f];
-    ASSERT_EQ(nodenum, 27);
+    ASSERT_EQ(nodenum, 26);
 
+    const mjtNum* node0 = m->flex_node0 + 3 * nadr;
     std::vector<mjtNum> u(m->nv, 0);
     for (int i = 0; i < nodenum; i++) {
       int b = m->flex_nodebodyid[nadr + i];
       if (b > 0 && m->body_dofnum[b] == 3) {
-        mjtNum X = 0.5 * (i / 9);
-        u[m->body_dofadr[b] + 0] = X * X;
+        u[m->body_dofadr[b] + 0] = node0[3 * i + 0];
       }
     }
 
@@ -1703,13 +1735,8 @@ TEST_F(FlexGatherStateTest, GatherScatterCellInterpolated) {
     mj_flexGather(m.get(), d.get(), f, v_gather.data(), u.data());
 
     for (int v = 0; v < nvert; v++) {
-      const mjtNum* c = m->flex_vert0 + 3 * (vadr + v);
-      // On boundary faces z == 0 or z == 1, u_x depends only on X^2 and is
-      // independent of the interior node, so 27-node quadratic interpolation
-      // reproduces X^2 exactly at X = 1/3 and 2/3.
-      if (std::abs(c[2]) < 1e-6 || std::abs(c[2] - 1.0) < 1e-6) {
-        EXPECT_THAT(v_gather[3 * v + 0], MjNear(c[0] * c[0], 1e-12, 1e-5));
-      }
+      EXPECT_THAT(v_gather[3 * v + 0],
+                  MjNear(d->flexvert_xpos[3 * (vadr + v) + 0], 1e-12, 1e-5));
     }
   }
 }
@@ -1998,7 +2025,7 @@ TEST_F(FlexGatherStateTest, FlexInterpWeightsShellHash) {
       <geom type="plane" size="2 2 0.1"/>
       <flexcomp name="sh2" type="grid" count="5 5 5" spacing="0.1 0.1 0.1"
                 pos="0 0 0.22" euler="15 25 10" dim="3" mass="1" radius="0.01"
-                dof="quadratic" cellcount="2 2 2">
+                dof="trilinear" cellcount="4 4 4">
         <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
         <contact selfcollide="none"/>
       </flexcomp>
@@ -2012,30 +2039,28 @@ TEST_F(FlexGatherStateTest, FlexInterpWeightsShellHash) {
   MjDataPtr d = MakeData(m);
   mj_forward(m.get(), d.get());
 
-  // Interior coordinate in a 2x2x2 quadratic shell touches > 8 boundary nodes.
-  const mjtNum coord[3] = {static_cast<mjtNum>(0.37), static_cast<mjtNum>(0.41),
-                           static_cast<mjtNum>(0.29)};
-  int node[mjMAXFLEXINTERPW];
-  mjtNum weight[mjMAXFLEXINTERPW];
-  int nn = mj_flexInterpWeights(m.get(), 0, coord, node, weight);
-  ASSERT_GT(nn, 8);
-  ASSERT_LE(nn, mjMAXFLEXINTERPW);
-
-  // Keys must be unique and weights must sum to 1 (partition of unity).
-  mjtNum sum = 0;
-  for (int i = 0; i < nn; i++) {
-    sum += weight[i];
-    for (int j = i + 1; j < nn; j++) {
-      EXPECT_NE(node[i], node[j]);
+  // Every vertex in a shell cage binds to at most 4 unique cage nodes whose
+  // weights sum to 1 (partition of unity).
+  for (int v = 0; v < m->flex_vertnum[0]; v++) {
+    int node[mjMAXFLEXINTERPW];
+    mjtNum weight[mjMAXFLEXINTERPW];
+    int nn = mj_flexVertWeights(m.get(), 0, v, node, weight);
+    ASSERT_GT(nn, 0);
+    ASSERT_LE(nn, 4);
+    mjtNum sum = 0;
+    for (int i = 0; i < nn; i++) {
+      sum += weight[i];
+      for (int j = i + 1; j < nn; j++) {
+        EXPECT_NE(node[i], node[j]);
+      }
     }
+    EXPECT_NEAR(sum, 1.0, MjTol(1e-12, 1e-5));
   }
-  EXPECT_NEAR(sum, 1.0, MjTol(1e-12, 1e-5));
 
-  // Verify mj_contactBodyWeight on active shell contacts deduplicates bodies,
-  // preserves partition of unity, and exercises the >8 hash path.
+  // Verify mj_contactBodyWeight on active shell contacts deduplicates bodies
+  // and preserves partition of unity.
   ASSERT_GT(d->ncon, 0);
   int checked_shell = 0;
-  int max_nb = 0;
   for (int c = 0; c < d->ncon; c++) {
     const mjContact* con = d->contact + c;
     for (int side = 0; side < 2; side++) {
@@ -2044,7 +2069,7 @@ TEST_F(FlexGatherStateTest, FlexInterpWeightsShellHash) {
         mjtNum bw[mjMAXFLEXINTERPW];
         int nb = mj_contactBodyWeight(m.get(), d.get(), con, side, bid, bw);
         ASSERT_GT(nb, 0);
-        max_nb = std::max(max_nb, nb);
+        ASSERT_LE(nb, 16);
         mjtNum bsum = 0;
         for (int i = 0; i < nb; i++) {
           bsum += bw[i];
@@ -2058,7 +2083,6 @@ TEST_F(FlexGatherStateTest, FlexInterpWeightsShellHash) {
     }
   }
   EXPECT_GT(checked_shell, 0);
-  EXPECT_GT(max_nb, 8);
 }
 
 }  // namespace

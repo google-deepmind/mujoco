@@ -1398,6 +1398,7 @@ void mjCModel::Clear() {
   nflexelemedge  = 0;
   nflexshelldata = 0;
   nflexcell      = 0;
+  nflexcagevert  = 0;
   nflextexcoord  = 0;
   nJfe           = 0;
   nmeshvert      = 0;
@@ -2356,6 +2357,7 @@ void mjCModel::SetSizes() {
     nflexelemedge  += flexes_[i]->nelem * mjCFlex::kNumEdges[flexes_[i]->dim - 1];
     nflexshelldata += (int)flexes_[i]->shell.size();
     nflexcell      += flexes_[i]->NumCells();
+    if (flexes_[i]->interpolated && flexes_[i]->elastic2d) { nflexcagevert += flexes_[i]->nvert; }
     nflextexcoord  += (flexes_[i]->HasTexcoord() ? flexes_[i]->get_texcoord().size() / 2 : 0);
     nflexstiffness += flexes_[i]->stiffness.size();
     nflexbending   += flexes_[i]->bending.size();
@@ -2387,7 +2389,11 @@ void mjCModel::SetSizes() {
   // covered vertices are disjoint dof triples
   nefmCvert = 0;
   for (int i = 0; i < nflex; i++) {
-    if (flexes_[i]->interpolated || flexes_[i]->rigid) { continue; }
+    if (flexes_[i]->rigid) { continue; }
+    if (flexes_[i]->interpolated) {
+      if (flexes_[i]->elastic2d) { nefmCvert += flexes_[i]->nnode; }
+      continue;
+    }
     if ((flexes_[i]->dim == 1 && !flexes_[i]->bending.empty()) || flexes_[i]->dim >= 2) {
       nefmCvert += flexes_[i]->nvert;
     }
@@ -3612,18 +3618,19 @@ void mjCModel::CopyObjects(mjModel* m) {
   }
 
   // flexes
-  vert_adr      = 0;
-  node_adr      = 0;
-  edge_adr      = 0;
-  elem_adr      = 0;
-  elemdata_adr  = 0;
-  elemedge_adr  = 0;
-  shelldata_adr = 0;
-  cell_adr      = 0;
-  texcoord_adr  = 0;
-  stiffness_adr = 0;
-  bending_adr   = 0;
-  int flex_padr = 0;
+  vert_adr         = 0;
+  node_adr         = 0;
+  edge_adr         = 0;
+  elem_adr         = 0;
+  elemdata_adr     = 0;
+  elemedge_adr     = 0;
+  shelldata_adr    = 0;
+  cell_adr         = 0;
+  int cagevert_adr = 0;
+  texcoord_adr     = 0;
+  stiffness_adr    = 0;
+  bending_adr      = 0;
+  int flex_padr    = 0;
   for (int i = 0; i < njnt; i++) {
     if (joints_[i]->springyield > 0) { flex_padr += joints_[i]->nq(); }
   }
@@ -3780,14 +3787,39 @@ void mjCModel::CopyObjects(mjModel* m) {
     mjuu_copyvec(m->flex_vert0 + 3 * vert_adr, pfl->vert0_.data(), 3 * pfl->nvert);
     memcpy(m->flex_vertcell + vert_adr, pfl->vertcell_.data(), pfl->nvert * sizeof(int));
 
-    // copy empty cell flags of interpolated flexes
-    int ncell           = pfl->NumCells();
-    m->flex_celladr[i]  = ncell ? cell_adr : -1;
-    bool has_cell_empty = (int)pfl->cell_empty.size() == ncell;
-    for (int k = 0; k < ncell; k++) {
-      m->flex_cellempty[cell_adr + k] = has_cell_empty && pfl->cell_empty[k];
+    // copy empty cell flags (volume) or quad diagonal split flags (shell)
+    int ncell          = pfl->NumCells();
+    m->flex_celladr[i] = ncell ? cell_adr : -1;
+    if (pfl->interpolated && pfl->elastic2d) {
+      bool has_cage_diag = (int)pfl->cage_diag_.size() == ncell;
+      for (int k = 0; k < ncell; k++) {
+        m->flex_cellempty[cell_adr + k] = 0;
+        m->flex_cagediag[cell_adr + k]  = has_cage_diag ? pfl->cage_diag_[k] : 0;
+      }
+    } else {
+      bool has_cell_empty = (int)pfl->cell_empty.size() == ncell;
+      for (int k = 0; k < ncell; k++) {
+        m->flex_cellempty[cell_adr + k] = has_cell_empty && pfl->cell_empty[k];
+        m->flex_cagediag[cell_adr + k]  = 0;
+      }
     }
     cell_adr += ncell;
+
+    // copy shell cage vertex binding (shell mode only)
+    if (pfl->interpolated && pfl->elastic2d) {
+      m->flex_cagevertadr[i] = pfl->nvert ? cagevert_adr : -1;
+      if (pfl->nvert) {
+        memcpy(m->flex_vertnode + 4 * cagevert_adr,
+               pfl->vertnode_.data(),
+               4 * pfl->nvert * sizeof(int));
+        mjuu_copyvec(m->flex_vertweight + 4 * cagevert_adr,
+                     pfl->vertweight_.data(),
+                     4 * pfl->nvert);
+      }
+      cagevert_adr += pfl->nvert;
+    } else {
+      m->flex_cagevertadr[i] = -1;
+    }
 
     // copy node0
     mjuu_copyvec(m->flex_node0 + 3 * node_adr, pfl->node0_.data(), 3 * pfl->nnode);
@@ -6531,7 +6563,9 @@ void mjCModel::ScaleKeyframe(
   }
   for (const mjCFlex* flex : flexes_) {
     if (plastic && flex->plasticadr_ >= 0 && flex->plasticnum_ > 0) {
-      if (flex->interpolated || !flex->spec_nodebody_.empty()) { continue; }
+      bool is_interp = flex->interpolated || !flex->spec_nodebody_.empty();
+      bool is_shell  = is_interp && (flex->elastic2d || flex->spec.elastic2d);
+      if (is_interp && !is_shell) { continue; }
       const mjCGauge g           = flex->BodyGauge();
       const double   f           = g.Shape(1);
       const int      stretch_num = flex->PlasticStretchNum();
@@ -6704,54 +6738,84 @@ static void EstimateFlexArena(const mjModel* m,
 
   for (int f = 0; f < m->nflex; f++) {
     if (m->flex_rigid[f]) { continue; }
-    if (m->flex_interp[f]) {
-      int  order      = m->flex_interp[f];
-      bool shell_mode = order < 0;
-      order           = order < 0 ? -order : order;
-      int cx          = m->flex_cellnum[3 * f + 0];
-      int cy          = m->flex_cellnum[3 * f + 1];
-      int cz          = m->flex_cellnum[3 * f + 2];
-      int npe = shell_mode ? (order + 1) * (order + 1) : (order + 1) * (order + 1) * (order + 1);
-      int nelem_fe      = shell_mode ? 2 * (cy * cz + cx * cz + cx * cy) : cx * cy * cz;
-      const int* bodyid = m->flex_nodebodyid + m->flex_nodeadr[f];
+    if (m->flex_interp[f] > 0) {
+      int        order    = m->flex_interp[f];
+      int        cx       = m->flex_cellnum[3 * f + 0];
+      int        cy       = m->flex_cellnum[3 * f + 1];
+      int        cz       = m->flex_cellnum[3 * f + 2];
+      int        npe      = (order + 1) * (order + 1) * (order + 1);
+      int        nelem_fe = cx * cy * cz;
+      const int* bodyid   = m->flex_nodebodyid + m->flex_nodeadr[f];
       int        gindices[125];
       int        slots[125];
       for (int fe = 0; fe < nelem_fe; fe++) {
-        if (shell_mode) {
-          mju_flexGatherFaceState(order,
-                                  cx,
-                                  cy,
-                                  cz,
-                                  fe,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  gindices,
-                                  nullptr);
-        } else {
-          int ci = fe / (cy * cz);
-          int cj = (fe / cz) % cy;
-          int ck = fe % cz;
-          mju_flexGatherCellState(order,
-                                  cy,
-                                  cz,
-                                  ci,
-                                  cj,
-                                  ck,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  nullptr,
-                                  gindices,
-                                  nullptr);
-        }
+        int ci = fe / (cy * cz);
+        int cj = (fe / cz) % cy;
+        int ck = fe % cz;
+        mju_flexGatherCellState(order,
+                                cy,
+                                cz,
+                                ci,
+                                cj,
+                                ck,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                nullptr,
+                                gindices,
+                                nullptr);
         for (int i = 0; i < npe; i++) { slots[i] = body_slot[m->body_weldid[bodyid[gindices[i]]]]; }
         add_clique(slots, npe);
+      }
+      continue;
+    }
+
+    if (m->flex_interp[f] < 0) {
+      int              nadr = m->flex_nodeadr[f];
+      int              nnum = m->flex_nodenum[f];
+      int              nce  = mj_flexCageElemNum(m, f);
+      int              ncg  = mj_flexCageEdgeNum(m, f);
+      std::vector<int> cage_elem(3 * nce);
+      std::vector<int> cage_elemedge(3 * nce);
+      std::vector<int> cage_edge(2 * ncg);
+      std::vector<int> cage_edgeflap(2 * ncg);
+      std::vector<int> scratch(17 * nnum);
+      mj_flexCageTopo(m->flex_cellnum + 3 * f,
+                      m->flex_cagediag + m->flex_celladr[f],
+                      cage_elem.data(),
+                      cage_elemedge.data(),
+                      cage_edge.data(),
+                      cage_edgeflap.data(),
+                      scratch.data());
+      std::vector<int> nslot(nnum, -1);
+      for (int n = 0; n < nnum; n++) {
+        nslot[n] = body_slot[m->body_weldid[m->flex_nodebodyid[nadr + n]]];
+      }
+      for (int e = 0; e < nce; e++) {
+        const int* tri      = cage_elem.data() + 3 * e;
+        int        slots[3] = {nslot[tri[0]], nslot[tri[1]], nslot[tri[2]]};
+        add_clique(slots, 3);
+      }
+      bool has_bend = m->flex_bendingadr[f] >= 0;
+      for (int e = 0; e < ncg; e++) {
+        int n0       = cage_edge[2 * e + 0];
+        int n1       = cage_edge[2 * e + 1];
+        int slots[2] = {nslot[n0], nslot[n1]};
+        add_clique(slots, 2);
+      }
+      if (has_bend) {
+        for (int t = 0; t < nce; t++) {
+          int patch[6];
+          int np = mj_shellBendPatch(cage_elem.data() + 3 * t,
+                                     cage_elemedge.data() + 3 * t,
+                                     cage_edgeflap.data(),
+                                     patch);
+          int slots[6];
+          for (int k = 0; k < np; k++) { slots[k] = nslot[patch[k]]; }
+          add_clique(slots, np);
+        }
       }
       continue;
     }

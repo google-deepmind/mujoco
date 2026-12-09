@@ -65,6 +65,7 @@ cc_test(
         "//:mujoco",
         "//plugin/obj_decoder",
         "//plugin/stl_decoder",
+        "//src/engine:engine_core_util",
         "//test:fixture",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",

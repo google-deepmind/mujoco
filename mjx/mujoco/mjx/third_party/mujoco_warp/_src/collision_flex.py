@@ -1440,14 +1440,36 @@ def _flex_plane_narrowphase(warn_overflow: int):
 @wp.func
 def _exclude_self_collision(
   # Model:
+  flex_interp: wp.array[int],
+  flex_cagevertadr: wp.array[int],
   flex_vertbodyid: wp.array[int],
+  flex_vertnode: wp.array[wp.vec4i],
   # In:
+  flexid: int,
   v1: wp.vec4i,
   n1: int,
   v2: wp.vec4i,
   n2: int,
   vert_adr: int,
 ) -> bool:
+  if flex_interp[flexid] < 0:
+    # shell cage mode: exclude pairs sharing a vertex or any primary cage triangle node
+    cvadr = flex_cagevertadr[flexid]
+    for i in range(n1):
+      idx1 = v1[i]
+      if idx1 >= 0:
+        vn1 = flex_vertnode[cvadr + idx1]
+        for j in range(n2):
+          idx2 = v2[j]
+          if idx1 == idx2:
+            return True
+          if idx2 >= 0:
+            vn2 = flex_vertnode[cvadr + idx2]
+            for a in range(3):
+              na = vn1[a]
+              if na == vn2[0] or na == vn2[1] or na == vn2[2]:
+                return True
+    return False
   for i in range(n1):
     idx1 = v1[i]
     if idx1 >= 0:
@@ -1592,10 +1614,13 @@ def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_d
     flex_gap: wp.array[float],
     flex_selfcollide: wp.array[int],
     flex_dim: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_cagevertadr: wp.array[int],
     flex_vertadr: wp.array[int],
     flex_elemadr: wp.array[int],
     flex_elemdataadr: wp.array[int],
     flex_vertbodyid: wp.array[int],
+    flex_vertnode: wp.array[wp.vec4i],
     flex_elem: wp.array[int],
     flex_radius: wp.array[float],
     flex_bvhadr: wp.array[int],
@@ -1751,7 +1776,18 @@ def _flex_bvh_query(is_self: bool, warn_overflow: int, enable_sat: bool, split_d
         elem2 = elem_adr2 + e2
         v2_indices = _get_element_vertices(flex_elem, dim2, elem_data_adr2 + e2 * (dim2 + 1))
         if wp.static(is_self):
-          if _exclude_self_collision(flex_vertbodyid, v1_indices, dim1 + 1, v2_indices, dim1 + 1, vert_adr1):
+          if _exclude_self_collision(
+            flex_interp,
+            flex_cagevertadr,
+            flex_vertbodyid,
+            flex_vertnode,
+            flexid1,
+            v1_indices,
+            dim1 + 1,
+            v2_indices,
+            dim1 + 1,
+            vert_adr1,
+          ):
             continue
         else:
           shared_body = bool(False)
@@ -4433,10 +4469,13 @@ def _flex_bvh_collision(
       m.flex_gap,
       m.flex_selfcollide,
       m.flex_dim,
+      m.flex_interp,
+      m.flex_cagevertadr,
       m.flex_vertadr,
       m.flex_elemadr,
       m.flex_elemdataadr,
       m.flex_vertbodyid,
+      m.flex_vertnode,
       m.flex_elem,
       m.flex_radius,
       m.flex_bvhadr,

@@ -808,55 +808,36 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
       break;
 
     case mjEQ_FLEXSTRAIN: {
-      // each constraint represents a single element (3D cell or 2D face)
       int f = id[0];
       int nodenum = m->flex_nodenum[f];
       int interp = m->flex_interp[f];
-      int order = interp < 0 ? -interp : interp;
-      int shell_mode = (interp < 0);
-
-      // skip if not interpolated (order == 0 or no nodes)
-      if (!order || !nodenum) {
+      if (interp <= 0 || !nodenum) {
         break;
       }
 
-      // only order 1 (trilinear) and 2 (quadratic) are supported
+      // volume mode: each constraint represents a single 3D cell
+      int order = interp;
       if (order > 2) {
         mjERROR("flex strain constraints only support order 1 and 2, got %d", order);
       }
 
-      int cx = m->flex_cellnum[3*f+0];
       int cy = m->flex_cellnum[3*f+1];
       int cz = m->flex_cellnum[3*f+2];
       int nstart = m->flex_nodeadr[f];
       int* bodyid = m->flex_nodebodyid + nstart;
 
-      // nodes per element and element index
-      int npe;
-      int elem_idx;
-      if (shell_mode) {
-        npe = (order+1) * (order+1);
-        elem_idx = (int)data[0];  // face element index
-      } else {
-        npe = (order+1) * (order+1) * (order+1);
-        int ci = (int)data[0];
-        int cj = (int)data[1];
-        int ck = (int)data[2];
-        elem_idx = ci * cy * cz + cj * cz + ck;
-      }
+      int npe = (order+1) * (order+1) * (order+1);
+      int ci = (int)data[0];
+      int cj = (int)data[1];
+      int ck = (int)data[2];
+      int elem_idx = ci * cy * cz + cj * cz + ck;
 
       mj_markStack(d);
 
       // get element node indices
       int gindices[125];  // max npc = 125 for quadratic
-      if (shell_mode) {
-        mju_flexGatherFaceState(order, cx, cy, cz, elem_idx,
-                                NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
-      } else {
-        int ci = (int)data[0], cj = (int)data[1], ck = (int)data[2];
-        mju_flexGatherCellState(order, cy, cz, ci, cj, ck,
-                                NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
-      }
+      mju_flexGatherCellState(order, cy, cz, ci, cj, ck,
+                              NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
 
       // compute positions only for element nodes (npe << nodenum)
       mjtNum* xpos_e = mjSTACKALLOC(d, 3*npe, mjtNum);
@@ -877,60 +858,21 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
 
       // compute corotational quaternion
       mjtNum elem_quat[4] = {1, 0, 0, 0};
-      if (shell_mode) {
-        // determine face normal axis from elem_idx
-        int face_sizes[6] = {cy*cz, cy*cz, cx*cz, cx*cz, cx*cy, cx*cy};
-        int face_normals[6] = {0, 0, 1, 1, 2, 2};
-        int cumul = 0, normal_axis = 0;
-        for (int ff = 0; ff < 6; ff++) {
-          if (elem_idx < cumul + face_sizes[ff]) {
-            normal_axis = face_normals[ff];
-            break;
-          }
-          cumul += face_sizes[ff];
+      mjtNum center[3] = {0.5, 0.5, 0.5};
+      mjtNum mat[9];
+      mju_defGradient(mat, center, xpos_e, order);
+      for (int col = 0; col < 3; col++) {
+        mjtNum dc = refpos_e[3*(npe - 1) + col] - refpos_e[col];
+        if (dc > mjMINVAL) {
+          mjtNum inv = 1 / dc;
+          mat[0*3 + col] *= inv;
+          mat[1*3 + col] *= inv;
+          mat[2*3 + col] *= inv;
         }
-        int na0 = (normal_axis + 1) % 3;
-        int na1 = (normal_axis + 2) % 3;
-
-        // compute corotational rotation from 2D deformation gradient at face center
-        mjtNum d0 = refpos_e[3*(npe-1)+na0] - refpos_e[na0];
-        mjtNum d1 = refpos_e[3*(npe-1)+na1] - refpos_e[na1];
-        mjtNum t1[3], t2[3];
-        mju_flexFaceCenterTangents(t1, t2, xpos_e, order);
-        if (d0 > mjMINVAL) mju_scl3(t1, t1, 1 / d0);
-        if (d1 > mjMINVAL) mju_scl3(t2, t2, 1 / d1);
-        mjtNum normal[3];
-        mju_cross(normal, t1, t2);
-        mjtNum mat[9] = {0};
-        mjtNum* vecs[3];
-        vecs[na0] = t1;
-        vecs[na1] = t2;
-        vecs[normal_axis] = normal;
-        for (int col = 0; col < 3; col++) {
-          mat[0*3 + col] = vecs[col][0];
-          mat[1*3 + col] = vecs[col][1];
-          mat[2*3 + col] = vecs[col][2];
-        }
-        mju_unit4(elem_quat);
-        mju_mat2Rot(elem_quat, mat);
-        mju_negQuat(elem_quat, elem_quat);
-      } else {
-        mjtNum center[3] = {0.5, 0.5, 0.5};
-        mjtNum mat[9];
-        mju_defGradient(mat, center, xpos_e, order);
-        for (int col = 0; col < 3; col++) {
-          mjtNum dc = refpos_e[3*(npe - 1) + col] - refpos_e[col];
-          if (dc > mjMINVAL) {
-            mjtNum inv = 1 / dc;
-            mat[0*3 + col] *= inv;
-            mat[1*3 + col] *= inv;
-            mat[2*3 + col] *= inv;
-          }
-        }
-        mju_unit4(elem_quat);
-        mju_mat2Rot(elem_quat, mat);
-        mju_negQuat(elem_quat, elem_quat);
       }
+      mju_unit4(elem_quat);
+      mju_mat2Rot(elem_quat, mat);
+      mju_negQuat(elem_quat, elem_quat);
 
       // check fast path: all element nodes sit on distinct simple 3-DOF slider bodies
       // (body_simple == 2 => J_n is 3x3 cdof[3..5] at body_dofadr[b]+0..2, zero cross product)
@@ -2646,49 +2588,31 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
         break;
 
       case mjEQ_FLEXSTRAIN: {
-        // strain constraints: use avg inv weight of element's nodes
         int flex_id = m->eq_obj1id[id];
         int nstart = m->flex_nodeadr[flex_id];
         int interp = m->flex_interp[flex_id];
-        int order = interp < 0 ? -interp : interp;
-        int is_shell = (interp < 0);
-
-        int cx = m->flex_cellnum[3*flex_id+0];
-        int cy = m->flex_cellnum[3*flex_id+1];
-        int cz = m->flex_cellnum[3*flex_id+2];
-
-        // nodes per element
-        int npe;
-        int elem_idx;
-        if (is_shell) {
-          npe = (order+1) * (order+1);
-          elem_idx = (int)m->eq_data[mjNEQDATA*id + 0];
-        } else {
-          npe = (order+1) * (order+1) * (order+1);
-          int ci_cell = (int)m->eq_data[mjNEQDATA*id + 0];
-          int cj_cell = (int)m->eq_data[mjNEQDATA*id + 1];
-          int ck_cell = (int)m->eq_data[mjNEQDATA*id + 2];
-          elem_idx = ci_cell * cy * cz + cj_cell * cz + ck_cell;
+        if (interp <= 0) {
+          break;
         }
 
-        // read neig from flex_stiffness
+        // volume mode: avg inv weight of 3D cell's nodes
+        int order = interp;
+        int cy = m->flex_cellnum[3*flex_id+1];
+        int cz = m->flex_cellnum[3*flex_id+2];
+        int npe = (order+1) * (order+1) * (order+1);
+        int ci_cell = (int)m->eq_data[mjNEQDATA*id + 0];
+        int cj_cell = (int)m->eq_data[mjNEQDATA*id + 1];
+        int ck_cell = (int)m->eq_data[mjNEQDATA*id + 2];
+        int elem_idx = ci_cell * cy * cz + cj_cell * cz + ck_cell;
+
         int ndof_elem = 3 * npe;
         const mjtNum* k_elem = m->flex_stiffness + m->flex_stiffnessadr[flex_id]
                              + elem_idx * ndof_elem * ndof_elem;
         int nconstraint = (int)k_elem[0];
 
-        // get element node indices
         int gindices[125];
-        if (is_shell) {
-          mju_flexGatherFaceState(order, cx, cy, cz, elem_idx,
-                                  NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
-        } else {
-          int ci_cell = (int)m->eq_data[mjNEQDATA*id + 0];
-          int cj_cell = (int)m->eq_data[mjNEQDATA*id + 1];
-          int ck_cell = (int)m->eq_data[mjNEQDATA*id + 2];
-          mju_flexGatherCellState(order, cy, cz, ci_cell, cj_cell, ck_cell,
-                                  NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
-        }
+        mju_flexGatherCellState(order, cy, cz, ci_cell, cj_cell, ck_cell,
+                                NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
 
         mjtNum avg_invweight = 0;
         for (int n = 0; n < npe; n++) {
@@ -3639,31 +3563,21 @@ static int mj_ne(const mjModel* m, mjData* d, int* nnz) {
       break;
 
     case mjEQ_FLEXSTRAIN: {
-      // per-element strain constraints: each equality is one cell or face
       int f = id[0];
       int interp = m->flex_interp[f];
-      int order = interp < 0 ? -interp : interp;
-      int is_shell = (interp < 0);
-      if (!order || !m->flex_nodenum[f]) {
+      if (interp <= 0 || !m->flex_nodenum[f]) {
         break;
       }
 
-      int cx = m->flex_cellnum[3*f+0];
+      // volume mode: per-cell strain constraints
+      int order = interp;
       int cy = m->flex_cellnum[3*f+1];
       int cz = m->flex_cellnum[3*f+2];
-
-      int npe;
-      int elem_idx;
-      if (is_shell) {
-        npe = (order+1) * (order+1);
-        elem_idx = (int)m->eq_data[mjNEQDATA*i + 0];
-      } else {
-        npe = (order+1) * (order+1) * (order+1);
-        int ci_cell = (int)m->eq_data[mjNEQDATA*i + 0];
-        int cj_cell = (int)m->eq_data[mjNEQDATA*i + 1];
-        int ck_cell = (int)m->eq_data[mjNEQDATA*i + 2];
-        elem_idx = ci_cell * cy * cz + cj_cell * cz + ck_cell;
-      }
+      int npe = (order+1) * (order+1) * (order+1);
+      int ci_cell = (int)m->eq_data[mjNEQDATA*i + 0];
+      int cj_cell = (int)m->eq_data[mjNEQDATA*i + 1];
+      int ck_cell = (int)m->eq_data[mjNEQDATA*i + 2];
+      int elem_idx = ci_cell * cy * cz + cj_cell * cz + ck_cell;
 
       // read eigenmode count from flex_stiffness
       int ndof_elem = 3 * npe;
@@ -3675,18 +3589,9 @@ static int mj_ne(const mjModel* m, mjData* d, int* nnz) {
       }
 
       if (nnz) {
-        // get element node body IDs
         int gindices[125];
-        if (is_shell) {
-          mju_flexGatherFaceState(order, cx, cy, cz, elem_idx,
-                                  NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
-        } else {
-          int ci_cell = (int)m->eq_data[mjNEQDATA*i + 0];
-          int cj_cell = (int)m->eq_data[mjNEQDATA*i + 1];
-          int ck_cell = (int)m->eq_data[mjNEQDATA*i + 2];
-          mju_flexGatherCellState(order, cy, cz, ci_cell, cj_cell, ck_cell,
-                                  NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
-        }
+        mju_flexGatherCellState(order, cy, cz, ci_cell, cj_cell, ck_cell,
+                                NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
         int nstart = m->flex_nodeadr[f];
         for (int n = 0; n < npe; n++) {
           cell_bodies[n] = m->flex_nodebodyid[nstart + gindices[n]];

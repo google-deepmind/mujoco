@@ -34,6 +34,7 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mujoco.h>
+#include "src/engine/engine_core_util.h"
 #include "test/fixture.h"
 
 namespace mujoco {
@@ -970,6 +971,9 @@ TEST_F(MjCMeshTest, VolumeSmallAllowedShell) {
 TEST_F(MjCMeshTest, InterpolatedFlexStrainEnergy) {
   for (bool membrane : {false, true}) {
     for (bool quadratic : {false, true}) {
+      if (membrane && quadratic) {
+        continue;
+      }
       for (double poisson : {0.0, 0.25}) {
         SCOPED_TRACE(absl::StrFormat("membrane=%d quadratic=%d poisson=%g",
                                      membrane, quadratic, poisson));
@@ -991,40 +995,92 @@ TEST_F(MjCMeshTest, InterpolatedFlexStrainEnergy) {
         ASSERT_THAT(model.get(), testing::NotNull()) << error;
         int order = quadratic ? 2 : 1;
         int nbasis = order + 1;
-        int nnode = membrane ? nbasis * nbasis : nbasis * nbasis * nbasis;
-        int ndof = 3 * nnode;
         double mu = 1 / (1 + poisson);
         double lambda = membrane
                             ? 2 * poisson / (1 - poisson * poisson)
                             : 2 * poisson / ((1 + poisson) * (1 - 2 * poisson));
-        for (int field = 0; field < (quadratic ? 3 : 2); ++field) {
-          SCOPED_TRACE(absl::StrFormat("field=%d", field));
-          // u_x=x, u_y=x, or u_x=x^2/2. For membranes use each face's in-plane
-          // axes.
-          for (int face = 0; face < (membrane ? 6 : 1); ++face) {
-            int axis0 = membrane ? (face / 2 + 1) % 3 : 0;
-            int axis1 = membrane ? (face / 2 + 2) % 3 : 1;
-            std::vector<double> u(ndof, 0);
+        if (membrane) {
+          // Shell cage uses triangle StVK stretch (21 doubles/tri, leading 3x3
+          // symmetric metric on squared edge length changes ds_e = 2 e0 . du).
+          // Evaluate exact linearized strain energy 0.25 * ds^T K ds on affine
+          // uniaxial (4 side faces stretch) and shear (2 z-faces shear) fields.
+          static constexpr int kTriEdge[3][2] = {{1, 2}, {2, 0}, {0, 1}};
+          int nnode = model->flex_nodenum[0];
+          int ntri = mj_flexCageElemNum(model.get(), 0);
+          std::vector<int> celem_vec(3 * ntri);
+          mj_flexCageTopo(model->flex_cellnum,
+                          model->flex_cagediag + model->flex_celladr[0],
+                          celem_vec.data(), nullptr, nullptr, nullptr, nullptr);
+          const int* celem = celem_vec.data();
+          const mjtNum* kbase =
+              model->flex_stiffness + model->flex_stiffnessadr[0];
+          for (int field = 0; field < 2; ++field) {
+            SCOPED_TRACE(absl::StrFormat("field=%d", field));
+            std::vector<double> u(3 * nnode, 0);
             for (int i = 0; i < nnode; ++i) {
-              int ix = i / (membrane ? nbasis : nbasis * nbasis);
-              double x = static_cast<double>(ix) / order - 0.5;
-              u[3 * i + (field == 1 ? axis1 : axis0)] =
-                  field == 2 ? x * x / 2 : x;
-            }
-            const mjtNum* stiffness = model->flex_stiffness +
-                                      model->flex_stiffnessadr[0] +
-                                      face * ndof * ndof;
-            double energy = 0;
-            for (int i = 0; i < ndof; ++i) {
-              for (int j = 0; j < ndof; ++j) {
-                energy -= 0.5 * u[i] * stiffness[i * ndof + j] * u[j];
+              const mjtNum* p = model->flex_node0 + 3 * i;
+              if (field == 0) {
+                u[3 * i + 0] = p[0];  // uniaxial x: 4 side faces stretch
+              } else {
+                // symmetric xy shear: 2 z-faces shear (gamma_xy = 2), 4 side
+                // faces rotate rigidly
+                u[3 * i + 0] = p[1];
+                u[3 * i + 1] = p[0];
               }
             }
-            double expected = 0.5 * (field == 1 ? mu : lambda + 2 * mu);
-            if (field == 2) expected /= 12;  // integral of x^2 on [-1/2, 1/2]
-            if (membrane) expected *= 0.1;   // thickness
+            double energy = 0;
+            for (int t = 0; t < ntri; ++t) {
+              const int* v = celem + 3 * t;
+              double ds[3];
+              for (int e = 0; e < 3; ++e) {
+                int a = v[kTriEdge[e][0]], b = v[kTriEdge[e][1]];
+                double e0[3], du[3];
+                for (int c = 0; c < 3; ++c) {
+                  e0[c] = model->flex_node0[3 * b + c] -
+                          model->flex_node0[3 * a + c];
+                  du[c] = u[3 * b + c] - u[3 * a + c];
+                }
+                ds[e] = 2 * (e0[0] * du[0] + e0[1] * du[1] + e0[2] * du[2]);
+              }
+              const mjtNum* k = kbase + 21 * t;
+              double K[3][3] = {
+                  {k[0], k[1], k[2]}, {k[1], k[3], k[4]}, {k[2], k[4], k[5]}};
+              for (int i = 0; i < 3; ++i) {
+                for (int j = 0; j < 3; ++j) {
+                  energy += 0.25 * ds[i] * K[i][j] * ds[j];
+                }
+              }
+            }
+            // 4 faces * 0.5 * (lambda + 2*mu) * t for uniaxial;
+            // 2 faces * 0.5 * mu * (2)^2 * t = 4 * mu * t for symmetric shear
+            double expected =
+                (field == 0 ? 4 * 0.5 * (lambda + 2 * mu) : 4 * mu) * 0.1;
             EXPECT_NEAR(energy, expected, MjTol(1e-12, 2e-6));
           }
+          continue;
+        }
+        int nnode = nbasis * nbasis * nbasis;
+        int ndof = 3 * nnode;
+        for (int field = 0; field < (quadratic ? 3 : 2); ++field) {
+          SCOPED_TRACE(absl::StrFormat("field=%d", field));
+          // u_x=x, u_y=x, or u_x=x^2/2.
+          std::vector<double> u(ndof, 0);
+          for (int i = 0; i < nnode; ++i) {
+            int ix = i / (nbasis * nbasis);
+            double x = static_cast<double>(ix) / order - 0.5;
+            u[3 * i + (field == 1 ? 1 : 0)] = field == 2 ? x * x / 2 : x;
+          }
+          const mjtNum* stiffness =
+              model->flex_stiffness + model->flex_stiffnessadr[0];
+          double energy = 0;
+          for (int i = 0; i < ndof; ++i) {
+            for (int j = 0; j < ndof; ++j) {
+              energy -= 0.5 * u[i] * stiffness[i * ndof + j] * u[j];
+            }
+          }
+          double expected = 0.5 * (field == 1 ? mu : lambda + 2 * mu);
+          if (field == 2) expected /= 12;  // integral of x^2 on [-1/2, 1/2]
+          EXPECT_NEAR(energy, expected, MjTol(1e-12, 2e-6));
         }
       }
     }

@@ -907,21 +907,15 @@ mjvGLCamera mjv_camera2GLCamera(const mjModel* model, const mjData* data,
 int mjv_flexBodyId(const mjModel* m, const mjData* d, int flexid, int vertid, mjtNum flexpnt[3]) {
   int flexbodyid = -1;
   if (m->flex_interp[flexid]) {
-    // lattice node with the largest interpolation weight of this vertex
-    // in shell mode, skip nodes without degrees of freedom
-    int gv = m->flex_vertadr[flexid] + vertid;
+    // node with the largest interpolation weight of this vertex
     int node[mjMAXFLEXINTERPW];
     mjtNum weight[mjMAXFLEXINTERPW];
-    int nn = mj_flexInterpWeights(m, flexid, m->flex_vert0 + 3*gv, node, weight);
+    int nn = mj_flexVertWeights(m, flexid, vertid, node, weight);
     int nodeid = -1;
     int nstart = m->flex_nodeadr[flexid];
     mjtNum w = 0;
-    int shell_mode = m->flex_interp[flexid] < 0;
     for (int j = 0; j < nn; j++) {
       int nid = node[j];
-      if (shell_mode && m->body_dofnum[m->flex_nodebodyid[nstart + nid]] == 0) {
-        continue;
-      }
       if (weight[j] > w) {
         w = weight[j];
         nodeid = nid;

@@ -248,11 +248,14 @@ def _flex_vertices(
   nflex: int,
   flex_interp: wp.array[int],
   flex_cellnum: wp.array[wp.vec3i],
+  flex_cagevertadr: wp.array[int],
   flex_nodeadr: wp.array[int],
   flex_vertadr: wp.array[int],
   flex_vertnum: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_vertcell: wp.array[int],
+  flex_vertnode: wp.array[wp.vec4i],
+  flex_vertweight: wp.array[wp.vec4],
   flex_vert: wp.array[wp.vec3],
   flex_vert0: wp.array[wp.vec3],
   flex_centered: wp.array[bool],
@@ -271,8 +274,20 @@ def _flex_vertices(
       break
 
   order = flex_interp[f]
-  if order != 0:
-    # Interpolated flex: vertex position = weighted sum of node positions
+  if order < 0:
+    # Shell cage mode: 4-node linear barycentric binding onto coarse cage nodes
+    cv = flex_cagevertadr[f] + locid
+    vn = flex_vertnode[cv]
+    vw = flex_vertweight[cv]
+    nstart = flex_nodeadr[f]
+    result = wp.vec3(0.0, 0.0, 0.0)
+    for k in range(4):
+      w = vw[k]
+      if w != 0.0:
+        result += w * flexnode_xpos_in[worldid, nstart + vn[k]]
+    flexvert_xpos_out[worldid, vertid] = result
+  elif order > 0:
+    # Volumetric interpolated flex: vertex position = trilinear sum of cell node positions
     coord = flex_vert0[vertid]
     cn = flex_cellnum[f]
     cx = cn[0]
@@ -311,7 +326,6 @@ def _flex_vertices(
     # Accumulate weighted node positions
     result = wp.vec3(0.0, 0.0, 0.0)
     two = int(2)
-    three = int(3)
     for li in range(two):
       for lj in range(two):
         for lk in range(two):
@@ -320,25 +334,8 @@ def _flex_vertices(
             gi = ci + li
             gj = cj + lj
             gk = ck + lk
-            is_int = order < 0 and gi > 0 and gi < cx and gj > 0 and gj < cy and gk > 0 and gk < cz
-            idx_x = wp.vec3i(0, cx, gi)
-            idx_y = wp.vec3i(0, cy, gj)
-            idx_z = wp.vec3i(0, cz, gk)
-            s = float(gi) / float(cx)
-            t = float(gj) / float(cy)
-            u = float(gk) / float(cz)
-            wx = wp.vec3(1.0 - s, s, -1.0)
-            wy = wp.vec3(1.0 - t, t, -1.0)
-            wz = wp.vec3(1.0 - u, u, -1.0)
-            a_start = int(0) if is_int else int(2)
-            for a in range(a_start, three):
-              for b in range(a_start, three):
-                for c in range(a_start, three):
-                  if is_int and a == 2 and b == 2 and c == 2:
-                    continue
-                  w_tfi = w * wx[a] * wy[b] * wz[c] if is_int else w
-                  node_idx = (idx_x[a] * ny_g + idx_y[b]) * nz_g + idx_z[c]
-                  result += w_tfi * flexnode_xpos_in[worldid, nstart + node_idx]
+            node_idx = (gi * ny_g + gj) * nz_g + gk
+            result += w * flexnode_xpos_in[worldid, nstart + node_idx]
 
     flexvert_xpos_out[worldid, vertid] = result
   else:
@@ -519,117 +516,6 @@ def kinematics(m: Model, d: Data):
   """Computes forward kinematics for bodies, inertial frames, geoms, and sites."""
   kinematics1(m, d)
   kinematics2(m, d)
-
-
-@wp.kernel
-def _flex_face_kinematics(
-  # Model:
-  flex_interp: wp.array[int],
-  flex_cellnum: wp.array[wp.vec3i],
-  flex_node0: wp.array[wp.vec3],
-  flex_face_map: wp.array[wp.vec2i],
-  flex_face: wp.array2d[int],
-  # Data in:
-  flexnode_xpos_in: wp.array2d[wp.vec3],
-  # Data out:
-  face_xpos_out: wp.array3d[wp.vec3],
-  face_quat_out: wp.array2d[wp.quat],
-):
-  worldid, face_id = wp.tid()
-
-  mapping = flex_face_map[face_id]
-  f = mapping[0]
-  face_elem_idx = mapping[1]
-
-  order = flex_interp[f]
-  order_abs = -order
-  cellnum = flex_cellnum[f]
-  cx = cellnum[0]
-  cy = cellnum[1]
-  cz = cellnum[2]
-  t1 = wp.vec3(0.0)
-  t2 = wp.vec3(0.0)
-  gidx0 = int(-1)
-  gidx1 = int(-1)
-  for local_idx in range(9):
-    gidx = flex_face[face_id, local_idx]
-    if gidx != -1:
-      if local_idx == 0:
-        gidx0 = gidx
-      gidx1 = gidx
-      node_pos = flexnode_xpos_in[worldid, gidx]
-
-      face_xpos_out[worldid, face_id, local_idx] = node_pos
-
-      l0 = local_idx // (order_abs + 1)
-      l1 = local_idx % (order_abs + 1)
-
-      dphi0 = float(l0 - 1) if order_abs == 2 else (-1.0 + 2.0 * float(l0))
-      dphi1 = float(l1 - 1) if order_abs == 2 else (-1.0 + 2.0 * float(l1))
-      phi0 = wp.where(l0 == 1, 1.0, 0.0) if order_abs == 2 else 0.5
-      phi1 = wp.where(l1 == 1, 1.0, 0.0) if order_abs == 2 else 0.5
-
-      grad0 = dphi0 * phi1
-      grad1 = phi0 * dphi1
-
-      t1 += node_pos * grad0
-      t2 += node_pos * grad1
-    else:
-      face_xpos_out[worldid, face_id, local_idx] = wp.vec3(0.0)
-
-  normal_axis, _, _, _, _, _ = support.get_face_metadata(cx, cy, cz, face_elem_idx, order_abs)
-  axis0 = (normal_axis + 1) % 3
-  axis1 = (normal_axis + 2) % 3
-  if gidx0 != -1 and gidx1 != -1:
-    dref = flex_node0[gidx1] - flex_node0[gidx0]
-    d0 = dref[axis0]
-    d1 = dref[axis1]
-    if d0 > MJ_MINVAL:
-      t1 = t1 / d0
-    if d1 > MJ_MINVAL:
-      t2 = t2 / d1
-
-  normal = wp.cross(t1, t2)
-
-  F = wp.mat33(0.0)
-  if normal_axis == 0:
-    F = wp.mat33(
-      normal[0],
-      t1[0],
-      t2[0],
-      normal[1],
-      t1[1],
-      t2[1],
-      normal[2],
-      t1[2],
-      t2[2],
-    )
-  elif normal_axis == 1:
-    F = wp.mat33(
-      t2[0],
-      normal[0],
-      t1[0],
-      t2[1],
-      normal[1],
-      t1[1],
-      t2[2],
-      normal[2],
-      t1[2],
-    )
-  else:
-    F = wp.mat33(
-      t1[0],
-      t2[0],
-      normal[0],
-      t1[1],
-      t2[1],
-      normal[1],
-      t1[2],
-      t2[2],
-      normal[2],
-    )
-
-  face_quat_out[worldid, face_id] = support.mat33_to_quat_polar(F)
 
 
 @wp.func
@@ -826,11 +712,14 @@ def flex(m: Model, d: Data):
       m.nflex,
       m.flex_interp,
       m.flex_cellnum,
+      m.flex_cagevertadr,
       m.flex_nodeadr,
       m.flex_vertadr,
       m.flex_vertnum,
       m.flex_vertbodyid,
       m.flex_vertcell,
+      m.flex_vertnode,
+      m.flex_vertweight,
       m.flex_vert,
       m.flex_vert0,
       m.flex_centered,
@@ -862,23 +751,6 @@ def flex(m: Model, d: Data):
       d.flexedge_J,
       d.flexedge_length,
       d.flexedge_velocity,
-    ],
-  )
-
-  wp.launch(
-    _flex_face_kinematics,
-    dim=(d.nworld, m.nflexface),
-    inputs=[
-      m.flex_interp,
-      m.flex_cellnum,
-      m.flex_node0,
-      m.flex_face_map,
-      m.flex_face,
-      d.flexnode_xpos,
-    ],
-    outputs=[
-      d.face_xpos,
-      d.face_quat,
     ],
   )
 
@@ -5249,9 +5121,7 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
       wind = -sgn * (wrapprm + (qpos_in[worldid, qadr] - qpos0[worldid % qpos0.shape[0], qadr]))
 
       # wind from the first site, the hinge angle selects the number of turns
-      length_geomgeom, geom_pnt0, geom_pnt1 = util_misc.wrap_spool(
-        site_pnt0, site_pnt1, geom_xpos, geom_xmat, geomsize, wind
-      )
+      length_geomgeom, geom_pnt0, geom_pnt1 = util_misc.wrap_spool(site_pnt0, site_pnt1, geom_xpos, geom_xmat, geomsize, wind)
     else:
       # find wrap object sidesite (if it exists)
       sideid = int(wp.round(wrapprm))

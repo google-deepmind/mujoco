@@ -1283,10 +1283,12 @@ void mj_resetPlastic(const mjModel* m, mjData* d) {
         if (m->flex_interp[f] > 0) {
           n = 6 * m->flex_cellnum[3*f+0] * m->flex_cellnum[3*f+1] * m->flex_cellnum[3*f+2];
         } else if (m->flex_interp[f] < 0) {
-          int cx = m->flex_cellnum[3*f+0];
-          int cy = m->flex_cellnum[3*f+1];
-          int cz = m->flex_cellnum[3*f+2];
-          n = 3 * 2 * (cy*cz + cx*cz + cx*cy);
+          if (m->flex_plasticmode[f] & 2) {
+            n += 3 * mj_flexCageElemNum(m, f);
+          }
+          if (m->flex_plasticmode[f] & 1) {
+            n += mj_flexCageEdgeNum(m, f);
+          }
         } else if (dim == 1) {
           n = mj_rodStateSize(m, f);
         } else {
@@ -2798,7 +2800,7 @@ static const char* validateFlexes(const mjModel* m) {
     if (dim < 1 || dim > 3) {
       return "Invalid model: flex_dim out of bounds.";
     }
-    if (m->flex_interp[f] < -2 || m->flex_interp[f] > 2) {
+    if (m->flex_interp[f] < -1 || m->flex_interp[f] > 2) {
       return "Invalid model: flex_interp out of bounds.";
     }
 
@@ -2923,6 +2925,7 @@ const char* mj_validateReferences(const mjModel* m) {
   X(flex_elemedgeadr,   nflex,          nflexelemedge , 0                      ) \
   X(flex_shelldataadr,  nflex,          nflexshelldata, 0                      ) \
   X(flex_celladr,       nflex,          nflexcell     , 0                      ) \
+  X(flex_cagevertadr,   nflex,          nflexcagevert , 0                      ) \
   X(flex_edge,          nflexedge*2,    nflexvert     , 0                      ) \
   X(flex_elem,          nflexelemdata,  nflexvert     , 0                      ) \
   X(flex_elemedge,      nflexelemedge,  nflexedge     , 0                      ) \
@@ -3223,15 +3226,67 @@ const char* mj_validateReferences(const mjModel* m) {
     if (condim != 1 && condim != 3 && condim != 4 && condim != 6) {
       return "Invalid model: flex_condim out of bounds.";
     }
-    // number of cells of an interpolated flex, computed without overflow
+    // number of cells (volume) or surface quads (shell), computed without overflow
     const int* cellnum = m->flex_cellnum + 3*f;
-    mjtSize ncellsize = boundedProduct(boundedProduct(cellnum[0], cellnum[1], INT_MAX),
-                                       cellnum[2], INT_MAX);
+    mjtSize ncellsize = 0;
+    if (m->flex_interp[f] > 0) {
+      ncellsize = boundedProduct(boundedProduct(cellnum[0], cellnum[1], INT_MAX),
+                                 cellnum[2], INT_MAX);
+    } else if (m->flex_interp[f] < 0) {
+      mjtSize nxy = boundedProduct(cellnum[0], cellnum[1], INT_MAX);
+      mjtSize nyz = boundedProduct(cellnum[1], cellnum[2], INT_MAX);
+      mjtSize nxz = boundedProduct(cellnum[0], cellnum[2], INT_MAX);
+      if (cellnum[0] < 1 || cellnum[1] < 1 || cellnum[2] < 1 ||
+          nxy < 0 || nyz < 0 || nxz < 0 ||
+          nxy > INT_MAX / 54 - nyz || nxy + nyz > INT_MAX / 54 - nxz) {
+        return "Invalid model: flex_cellnum out of bounds.";
+      }
+      ncellsize = 2 * (nxy + nyz + nxz);
+    }
     if (m->flex_interp[f] ? !validRange(m->flex_celladr[f], ncellsize, m->nflexcell)
                           : (m->flex_celladr[f] != -1)) {
       return "Invalid model: flex_celladr out of bounds.";
     }
-    int ncell = m->flex_interp[f] ? (int)ncellsize : 0;
+    if (m->flex_interp[f] < 0) {
+      if (m->flex_edgeequality[f] == 3) {
+        return "Invalid model: shell flex cannot use strain equality.";
+      }
+      if (!validRange(m->flex_cagevertadr[f], m->flex_vertnum[f], m->nflexcagevert)) {
+        return "Invalid model: flex_cagevertadr out of bounds.";
+      }
+      int nn = m->flex_nodenum[f];
+      int ncv = m->flex_vertnum[f];
+      int nce = (int)(2 * ncellsize);
+      int ncg = (int)(3 * ncellsize);
+      if (nn != (int)ncellsize + 2) {
+        return "Invalid model: shell flex_nodenum does not match flex_cellnum.";
+      }
+      const int* vn = m->flex_vertnode + 4*m->flex_cagevertadr[f];
+      for (int v=0; v < 4*ncv; v++) {
+        if (vn[v] < 0 || vn[v] >= nn) {
+          return "Invalid model: flex_vertnode out of bounds.";
+        }
+      }
+      if (m->flex_bendingadr[f] >= 0) {
+        mjtSize ntri = boundedProduct(nce, mjSHELL_BEND_SIZE, INT_MAX);
+        if (ntri < 0 || ntri > INT_MAX - ncg ||
+            !validRange(m->flex_bendingadr[f], (mjtSize)ncg + ntri, m->nflexbending)) {
+          return "Invalid model: flex_bendingadr out of bounds.";
+        }
+      }
+      if (m->flex_stiffnessadr[f] >= 0) {
+        mjtSize nstiff = boundedProduct(nce, 21, INT_MAX);
+        if (nstiff < 0 || !validRange(m->flex_stiffnessadr[f], nstiff, m->nflexstiffness)) {
+          return "Invalid model: flex_stiffnessadr out of bounds.";
+        }
+      }
+    } else {
+      if (m->flex_cagevertadr[f] != -1) {
+        return "Invalid model: non-shell flex has cage topology.";
+      }
+    }
+    int ncell = m->flex_interp[f] > 0 ? (int)ncellsize :
+                (m->flex_interp[f] < 0 ? (int)(2 * ncellsize) : 0);
     for (int v=0; v < m->flex_vertnum[f]; v++) {
       int c = m->flex_vertcell[m->flex_vertadr[f] + v];
       if (m->flex_interp[f] ? (c < 0 || c >= ncell) : (c != -1)) {
@@ -3278,14 +3333,12 @@ const char* mj_validateReferences(const mjModel* m) {
     if (m->flex_interp[f] > 0) {
       nplastic = 6 * (mjtSize)ncell;
     } else if (m->flex_interp[f] < 0) {
-      // faces of the grid of cells, computed without overflow
-      mjtSize nyz = boundedProduct(cellnum[1], cellnum[2], INT_MAX);
-      mjtSize nxz = boundedProduct(cellnum[0], cellnum[2], INT_MAX);
-      mjtSize nxy = boundedProduct(cellnum[0], cellnum[1], INT_MAX);
-      if (nyz < 0 || nxz < 0 || nxy < 0) {
-        return "Invalid model: flex_cellnum out of bounds.";
+      if (m->flex_plasticmode[f] & 2) {
+        nplastic += 3 * (mjtSize)mj_flexCageElemNum(m, f);
       }
-      nplastic = 3 * 2 * (nyz + nxz + nxy);
+      if (m->flex_plasticmode[f] & 1) {
+        nplastic += mj_flexCageEdgeNum(m, f);
+      }
     } else if (dim == 1) {
       if (m->flex_plasticadr[f] >= 0 && m->flex_bendingadr[f] >= 0) {
         nplastic = mj_rodStateSize(m, f);
@@ -3298,7 +3351,8 @@ const char* mj_validateReferences(const mjModel* m) {
     }
     int mode = m->flex_plasticmode[f];
     if (mode < 0 || mode > 3 || (mode && m->flex_plasticadr[f] < 0) ||
-        ((mode & 2) && dim < 2) || ((mode & 1) && (dim != 2 || m->flex_interp[f]))) {
+        ((mode & 2) && dim < 2) ||
+        ((mode & 1) && (m->flex_interp[f] > 0 || (m->flex_interp[f] == 0 && dim != 2)))) {
       return "Invalid model: flex_plasticmode out of bounds.";
     }
     if (m->flex_plasticadr[f] != -1 &&
@@ -3504,6 +3558,9 @@ const char* mj_validateReferences(const mjModel* m) {
     case mjEQ_FLEXSTRAIN:
       if (obj1id >= m->nflex || obj1id < 0) {
         return "Invalid model: eq_obj1id out of bounds.";
+      }
+      if (m->eq_type[i] == mjEQ_FLEXSTRAIN && m->flex_interp[obj1id] < 0) {
+        return "Invalid model: mjEQ_FLEXSTRAIN is not supported on shell flexes.";
       }
 
       // -1 is the value used if second object is omitted

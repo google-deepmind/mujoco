@@ -842,8 +842,10 @@ TEST_F(SleepTest, HollowVsSolidSleep) {
       << "solid flex should be woken by gripper_hollow";
 
   // phase 5: open gripper_solid (grasp_r=0), hollow flex goes back to sleep
+  // (hollow_vs_solid.xml sets damping="0", so undamped cross-edge CR1 bending
+  // modes ring down through floor contact alone and take ~4700 steps to settle)
   d->ctrl[grasp_r] = 0;
-  for (int step = 0; step < 2000; step++) {
+  for (int step = 0; step < 6000; step++) {
     mj_step(m, d);
     if (mj_sleepState(m, d, mjOBJ_FLEX, hollow_flex) == mjS_ASLEEP) break;
   }

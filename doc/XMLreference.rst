@@ -3845,9 +3845,11 @@ saving the XML:
      parallel to the parent body's X-Y plane.
 
    **trilinear**
-     Three translational dofs at each corner of the bounding box of the flex, for a total of 24 dofs for the entire
-     flex, independent of the number of vertices. The positions of the vertices are updated using trilinear
-     interpolation over the bounding box.
+     Three translational dofs at each node of the interpolation grid (24 dofs for a ``1 1 1`` grid, independent of the
+     number of vertices). In volume mode (``elastic2d="none"``), vertex positions are updated using trilinear
+     interpolation over the bounding-box grid. In shell mode (``elastic2d`` other than ``"none"``), only the boundary
+     nodes are created and shrink-wrapped onto the mesh surface to form a coarse triangulated shell cage, and mesh
+     vertices follow the cage via linear barycentric weights.
 
    .. youtube:: qJFbx-FR7Bc
       :align: right
@@ -3869,7 +3871,8 @@ saving the XML:
      flexes, it enables curved deformation modes, while the only modes achievable for trilinear flexes are
      stretch/compression and shear. To understand the difference between the two parametrizations, see `a trilinear cube
      <https://github.com/google-deepmind/mujoco/blob/main/model/flex/trilinear.xml>`__ and `a quadratic cube
-     <https://github.com/google-deepmind/mujoco/blob/main/model/flex/quadratic.xml>`__.
+     <https://github.com/google-deepmind/mujoco/blob/main/model/flex/quadratic.xml>`__. Not supported in shell mode
+     (``elastic2d`` other than ``"none"``); use **trilinear** with a finer :at:`cellcount` instead.
 
    Note that a higher interpolation order generally requires a smaller time step for stability, although usually not as
    large as with the "full" option and a fine mesh.
@@ -3950,9 +3953,10 @@ saving the XML:
 
 :at:`cellcount`: :at-val:`int(3), "1 1 1"`
    Specifies the number of cells in each dimension for the background interpolation grid when using **trilinear** or
-   **quadratic** dofs. Compilation and simulation cost scale with ``cellcount`` and the interpolation order
-   (:ref:`dof<body-flexcomp-dof>`); compiled cell stiffness and cut-cell quadrature weights are cached across
-   recompilations.
+   **quadratic** dofs. In shell mode (``elastic2d`` other than ``"none"``), only the boundary surface nodes of the
+   grid are created and shrink-wrapped onto the mesh surface. Compilation and simulation cost scale with ``cellcount``
+   and the interpolation order (:ref:`dof<body-flexcomp-dof>`); compiled volumetric cell stiffness and cut-cell
+   quadrature weights are cached across recompilations.
 
 .. _body-flexcomp-spacing:
 
@@ -4104,8 +4108,8 @@ element is used to adjust the properties of all edges in the flex.
 :at:`equality`: :at-val:`[false, true, strain], "false"`
    The type of equality constraint applied to this edge. If :at-val:`false`, no equality constraint is applied. If
    :at-val:`true`, then edge constraints are enforced. If :at-val:`strain`, then a constraint is added to enforce that the
-   invariants of the strain tensor do not change; this is the only equality constraint type supported for trilinear and
-   quadratic :ref:`dofs<body-flexcomp-dof>` elements, see :ref:`here<equality-flexstrain>`.
+   invariants of the strain tensor do not change; this is supported only for volumetric (``elastic2d="none"``) trilinear
+   and quadratic :ref:`dofs<body-flexcomp-dof>` elements, see :ref:`here<equality-flexstrain>`.
 
 .. _flexcomp-edge-solref:
 .. _flexcomp-edge-solimp:
@@ -4848,32 +4852,32 @@ for elastic damping, except for 1D flexes with zero :ref:`damping<flex-elasticit
    is zero has no plastic state and remains purely elastic, e.g., ``yield="0.01 0"`` makes only stretching plastic. As
    for joints and tendons, setting the threshold of a plastic mode to zero at runtime in ``mjModel.flex_yield`` (which
    has two columns) corresponds to zero yield strain (full plastic flow). If the stretching (first) threshold is
-   positive, each element's (or interpolated cell's/face's) elastic stretching strain tensor is bounded by the von Mises
-   (:math:`J_2`) yield criterion (3D isochoric in 3D, plane-stress with out-of-plane thinning in tension in 2D) via
-   radial return mapping. If the bending (second) threshold is positive, which requires a non-interpolated 2D flex (a
-   compiler error otherwise), for shells with bending enabled (:ref:`elastic2d<flex-elasticity-elastic2d>` **bend** or
-   **both**), each interior hinge's outer-fiber bending strain :math:`\frac{t}{2} |\Delta\kappa_e| \le \varepsilon_y` is
-   bounded via return mapping directly in wrapped dihedral-angle space (supporting both flat and curved rest
-   configurations), where :math:`\Delta\kappa_e = \frac{\ell_{0,e}}{A_1 + A_2} \Delta\theta_e` maps the elastic dihedral
-   change across rest edge length :math:`\ell_{0,e}` and adjacent triangle areas :math:`A_1, A_2` to curvature. For
-   example, ``yield="0 0.001"`` makes a shell yield in bending while its stretching remains elastic. 1D flexes do not support
+   positive, each element's (or interpolated cell's / cage triangle's) elastic stretching strain tensor is bounded by
+   the von Mises (:math:`J_2`) yield criterion (3D isochoric in 3D, plane-stress with out-of-plane thinning in tension
+   in 2D) via radial return mapping. If the bending (second) threshold is positive, which requires a 2D flex with
+   bending enabled (:ref:`elastic2d<flex-elasticity-elastic2d>` **bend** or **both**, either ``dof="full"`` or
+   ``dof="trilinear"``; a compiler error otherwise), each interior hinge's outer-fiber bending strain
+   :math:`\frac{t}{2} |\Delta\kappa_e| \le \varepsilon_y` is bounded via return mapping directly in wrapped
+   dihedral-angle space (supporting both flat and curved rest configurations), where
+   :math:`\Delta\kappa_e = \frac{\ell_{0,e}}{A_1 + A_2} \Delta\theta_e` maps the elastic dihedral change across rest
+   edge length :math:`\ell_{0,e}` and adjacent triangle areas :math:`A_1, A_2` to curvature. For example,
+   ``yield="0 0.001"`` makes a shell yield in bending while its stretching remains elastic. 1D flexes do not support
    plasticity (both values must be zero). In ``mjData.plastic`` at ``flex_plasticadr[f]``, a non-interpolated flex
    stores its stretching plastic metric offsets first (``3 * elemnum`` entries in 2D or ``6 * elemnum`` entries in 3D
-   when stretching is plastic), followed by ``edgenum`` bending plastic entries in 2D when bending is plastic. An
-   interpolated flex with :ref:`cellcount<body-flexcomp-cellcount>` :math:`(c_x, c_y, c_z)` stores one dimensionless
-   plastic stretching strain per grid cell (``6 * cx * cy * cz`` entries in 3D) or per outer grid face in 2D shell mode
-   (``3 * 2 * (cy*cz + cx*cz + cx*cy)`` entries); the elastic strain is measured in the corotated frame of the polar
-   decomposition of the physical deformation gradient :math:`J_e = \partial x / \partial X`. Bending plasticity is not
-   supported for interpolated flexes: with :ref:`elastic2d<flex-elasticity-elastic2d>` **bend**, :at:`yield` is ignored
-   and the flex remains purely elastic. See
+   when stretching is plastic), followed by ``edgenum`` bending plastic entries in 2D when bending is plastic. A
+   volumetric interpolated flex with :ref:`cellcount<body-flexcomp-cellcount>` :math:`(c_x, c_y, c_z)` stores one
+   dimensionless plastic stretching strain per grid cell (``6 * cx * cy * cz`` entries), measured in the corotated frame
+   of the polar decomposition of the deformation gradient :math:`J_e = \partial x / \partial X`. A ``dof="trilinear"``
+   interpolated shell stores ``3 * cageelemnum`` stretching metric offsets (when stretching is plastic) followed by
+   ``cageedgenum`` bending plastic angle offsets (when bending is plastic). See
    `model/plastic/ <https://github.com/google-deepmind/mujoco/tree/main/model/plastic/>`__ for example models.
 
 .. _flex-elasticity-elastic2d:
 
 :at:`elastic2d`: :at-val:`[none, bend, stretch, both], "none"`
    Elastic contribution to passive forces of 2D flexes. "none": none, "bend": bending only, "stretch": stretching only,
-   "both": bending and stretching. Bending is not yet supported by :ref:`dof<body-flexcomp-dof>` **trilinear** and
-   **quadratic**.
+   "both": bending and stretching. Supported with :ref:`dof<body-flexcomp-dof>` **full** and **trilinear** (which
+   shrink-wraps a coarse triangulated shell cage onto the surface); not supported with **quadratic**.
 
 .. _flex-elasticity-section:
 
@@ -5430,10 +5434,11 @@ constraint type is only supported for dimension 3 flexes with trilinear or quadr
 
 The strain constraint replaces the stretch elasticity of the flex: the compiled element stiffness holds the constraint
 eigenmodes instead of the :ref:`young<flex-elasticity-young>` and :ref:`poisson<flex-elasticity-poisson>` stiffness,
-and the passive stretch force is not computed. A positive :at:`young` is therefore rejected by the compiler unless
-:ref:`elastic2d<flex-elasticity-elastic2d>` is :at-val:`bend`, in which case it only determines the bending stiffness
-of the shell. Note that deactivating the constraint at runtime leaves the flex without stretch elasticity; to simulate
-a volumetric elastic solid, remove the constraint and set :at:`young` and :at:`poisson` before compiling.
+and the passive stretch force is not computed. A positive :at:`young` is therefore rejected by the compiler, and
+:el:`flexstrain` is not supported for interpolated shell flexes (:ref:`elastic2d<flex-elasticity-elastic2d>` other than
+:at-val:`none`; use :at-val:`elastic2d="both"` instead). Note that deactivating the constraint at runtime leaves the
+flex without stretch elasticity; to simulate a volumetric elastic solid, remove the constraint and set :at:`young` and
+:at:`poisson` before compiling.
 
 .. _equality-flexstrain-name:
 .. _equality-flexstrain-class:

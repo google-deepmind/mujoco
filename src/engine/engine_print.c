@@ -1186,10 +1186,12 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
           if (m->flex_interp[j] > 0) {
             pnum = 6 * m->flex_cellnum[3*j+0] * m->flex_cellnum[3*j+1] * m->flex_cellnum[3*j+2];
           } else if (m->flex_interp[j] < 0) {
-            int cx = m->flex_cellnum[3*j+0];
-            int cy = m->flex_cellnum[3*j+1];
-            int cz = m->flex_cellnum[3*j+2];
-            pnum = 3 * 2 * (cy*cz + cx*cz + cx*cy);
+            if (m->flex_plasticmode[j] & 2) {
+              pnum += 3 * mj_flexCageElemNum(m, j);
+            }
+            if (m->flex_plasticmode[j] & 1) {
+              pnum += mj_flexCageEdgeNum(m, j);
+            }
           } else if (m->flex_dim[j] == 1) {
             pnum = mj_rodStateSize(m, j);
           } else {

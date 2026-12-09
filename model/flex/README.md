@@ -102,7 +102,7 @@ hardware-scale connector insertion, latching, and release without convex decompo
 | [`gripper.xml`](gripper.xml) | Full 3D mesh (`cap.obj`) | Edge equalities | 1047 | 2 ms | Parallel gripper with full-DOF soft fingertip pads grasping a box |
 | [`gripper_trilinear.xml`](gripper_trilinear.xml) | 3D `dof="trilinear"` (1 cell/pad) | Continuum elasticity | 33 | 2 ms | Same gripper with reduced single-cell trilinear pads (33 vs. 1047 DOFs) |
 | [`gripper_2d.xml`](gripper_2d.xml) | Direct 2D mesh, `dof="2d"` | Edge equalities | 201 | 2 ms | Planar Fin Ray skeleton fingers with tapered walls and ribs conforming around a cylinder |
-| [`hollow_vs_solid.xml`](hollow_vs_solid.xml) | 3D `dof="trilinear"` (`6 × 1 × 6` cells) | `equality="strain"` vs. `+ elastic2d="bend"` | 594 | 2 ms | Side-by-side grippers squeezing strain-constrained solid vs. shell-bending multicell blocks |
+| [`hollow_vs_solid.xml`](hollow_vs_solid.xml) | 3D `dof="trilinear"` (`6 × 1 × 6` cells) | `equality="strain"` vs. `elastic2d="both"` | 594 | 2 ms | Side-by-side grippers squeezing strain-constrained solid vs. thin-shell multicell blocks |
 | [`strain.xml`](strain.xml) | 3D `dof="trilinear"` (4 pads) | `equality="strain"` | 54 | 2 ms | Four cantilevered trilinear pads with strain equality constraints supporting a dropped box |
 
 ## Interpolated mesh flexes (Stanford bunny)
@@ -126,7 +126,7 @@ interpolation order, cell subdivision, UV texturing, and thin-shell elasticity.
 | [`bunny_with_uv.xml`](bunny_with_uv.xml) | `dof="trilinear"` (1 cell) | Continuum elasticity | 25 | 1 ms | Single-cell trilinear bunny with UV texture (`bunny_with_uv.obj` and `sponge.png`) |
 | [`bunny_multicell.xml`](bunny_multicell.xml) | `dof="trilinear"` (`3 × 3 × 3` cells) | Continuum elasticity | 178 | 2 ms | Multicell trilinear grid enabling localized indentation under the press |
 | [`bunny_quadratic.xml`](bunny_quadratic.xml) | `dof="quadratic"` (1 cell) | Continuum elasticity | 82 | 0.5 ms | Single-cell 27-node quadratic interpolation capturing smooth curvature |
-| [`bunny_shell.xml`](bunny_shell.xml) | `dof="trilinear"` (`3 × 3 × 3` cells) | `elastic2d="bend"`, `equality="strain"` | 169 | 2 ms | Thin-shell multicell bunny with strain constraints and shell bending |
+| [`bunny_shell.xml`](bunny_shell.xml) | `dof="trilinear"` (`3 × 3 × 3` cells) | `elastic2d="both"` | 169 | 2 ms | Thin-shell multicell bunny with shrink-wrapped triangle cage elasticity |
 
 ## 3D continuum blocks and spheres
 

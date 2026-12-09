@@ -1308,7 +1308,8 @@ class Model:
     nflexbending: number of bending parameters in all flexes
     nflexelemedge: number of element edge ids in all flexes
     nflexshelldata: number of shell fragment vertex ids in all flexes
-    nflexcell: number of finite cells in all interpolated flexes
+    nflexcell: number of finite cells/quads in interpolated flexes
+    nflexcagevert: number of cage-bound vertices in all shell flexes
     nJfe: number of non-zeros in sparse flexedge Jacobian
     nmesh: number of meshes
     nmeshvert: number of vertices for all meshes
@@ -1479,9 +1480,10 @@ class Model:
     flex_activelayers: active element layers                 (nflex,)
     flex_passive: passive contact mode                       (nflex,)
     flex_dim: 1: lines, 2: triangles, 3: tetrahedra          (nflex,)
-    flex_interp: interpolation order (0: vertex, 1+: nodes)  (nflex,)
+    flex_interp: interpolation (0: vertex, >0: volume, <0: shell) (nflex,)
     flex_cellnum: cell count per dimension                   (nflex, 3)
-    flex_celladr: first cell address; -1: not interpolated   (nflex,)
+    flex_celladr: first cell/quad address; -1: not interp    (nflex,)
+    flex_cagevertadr: first cage-bound vert address; -1: none (nflex,)
     flex_nodeadr: first node address                         (nflex,)
     flex_nodenum: number of nodes                            (nflex,)
     flex_vertadr: first vertex address                       (nflex,)
@@ -1502,6 +1504,9 @@ class Model:
     flex_vertbodyid: vertex body ids                         (nflexvert,)
     flex_vertcell: finite cell index for vertex; -1: none    (nflexvert,)
     flex_cellempty: is finite cell empty (pruned)            (nflexcell,)
+    flex_cagediag: shell quad diagonal split (0:0-2, 1:1-3)  (nflexcell,)
+    flex_vertnode: 4 local cage node ids per bound vertex    (nflexcagevert, 4)
+    flex_vertweight: 4 linear cage weights per bound vertex  (nflexcagevert, 4)
     flex_edge: edge vertex ids (2 per edge)                  (nflexedge, 2)
     flex_edgeflap: adjacent vertex ids (dim=2 only)          (nflexedge, 2)
     flex_elem: element vertex ids (dim+1 per elem)           (nflexelemdata,)
@@ -1864,7 +1869,6 @@ class Model:
     flex_shellflexid: maps each shell index directly to its flexid          (nflexshelldata,)
     flex_vertflexid: maps each vertex index directly to its flexid          (nflexvert,)
     flex_shelladr: maps each flex to its start shell index                  (nflex,)
-    flex_faceadr: maps each flex to its start face index                    (nflex,)
     flex_simple: whether all vertices of flex are on simple bodies          (nflex,)
     flex_stiff_possible: whether flex contributes elastic stiffness         (nflex,)
     flex_efcnum: number of edge equality rows (non-rigid edges)             (nflex,)
@@ -1879,12 +1883,19 @@ class Model:
     flexstrain_J_colind: column indices in sparse flex strain Jacobian      (nJfs,)
     neq_flexstrain: number of flex strain equality constraints
     nJfs: number of non-zeros in sparse flex strain Jacobian
-    nflexbend_interp: number of interpolated bending edges
-    flex_bend_interp_map: mapping of interpolated bending edges to flex and (nflexbend_interp, 2)
-                          local edge indices
-    nflexface: number of interpolated flex shell faces
-    flex_face_map: mapping of face index to flex and local element face indices
-    flex_face: global node indices of each face                             (nflexface, 9)
+    nflexcageelem: number of coarse cage triangles in all shell flexes
+    nflexcageedge: number of coarse cage edges in all shell flexes
+    flex_cageelemadr: first cage triangle address; -1: none                 (nflex,)
+    flex_cageelemnum: number of coarse cage triangles                       (nflex,)
+    flex_cageedgeadr: first cage edge address; -1: none                     (nflex,)
+    flex_cageedgenum: number of coarse cage edges                           (nflex,)
+    flex_cageelem: 3 local cage node ids per cage triangle                  (nflexcageelem, 3)
+    flex_cageelemedge: 3 local cage edge ids per cage triangle              (nflexcageelem, 3)
+    flex_cageedge: 2 local cage node ids per cage edge                      (nflexcageedge, 2)
+    flex_cageedgeflap: 2 flap local cage node ids per cage edge             (nflexcageedge, 2)
+    flex_cageedgelen0: rest length of each coarse cage edge                 (nflexcageedge,)
+    flex_cageelemflexid: maps each cage triangle to its flexid              (nflexcageelem,)
+    flex_cageedgeflexid: maps each cage edge to its flexid                  (nflexcageedge,)
     nflexrodhinge: number of 1D rod bending hinges (single hinges or hinge pairs)
     flex_rodhinge_map: flex id and flex_bending address of each rod hinge   (nflexrodhinge, 2)
     nflexrodedge: number of 1D DER rod chain edges across all flexes
@@ -1937,6 +1948,7 @@ class Model:
   nflexelemedge: int
   nflexshelldata: int
   nflexcell: int
+  nflexcagevert: int
   nJfe: int
   nmesh: int
   nmeshvert: int
@@ -2110,6 +2122,7 @@ class Model:
   flex_interp: array("nflex", int)
   flex_cellnum: array("nflex", wp.vec3i)
   flex_celladr: array("nflex", int)
+  flex_cagevertadr: array("nflex", int)
   flex_nodeadr: array("nflex", int)
   flex_nodenum: array("nflex", int)
   flex_vertadr: array("nflex", int)
@@ -2130,6 +2143,9 @@ class Model:
   flex_vertbodyid: array("nflexvert", int)
   flex_vertcell: array("nflexvert", int)
   flex_cellempty: array("nflexcell", bool)
+  flex_cagediag: array("nflexcell", bool)
+  flex_vertnode: array("nflexcagevert", wp.vec4i)
+  flex_vertweight: array("nflexcagevert", wp.vec4)
   flex_edge: array("nflexedge", wp.vec2i)
   flex_edgeflap: array("nflexedge", wp.vec2i)
   flex_elem: array("nflexelemdata", int)
@@ -2479,7 +2495,6 @@ class Model:
   flex_shellflexid: array("nflexshelldata", int)
   flex_vertflexid: array("nflexvert", int)
   flex_shelladr: array("nflex", int)
-  flex_faceadr: array("nflex", int)
   flex_simple: array("nflex", bool)
   flex_stiff_possible: array("nflex", bool)
   flex_efcnum: array("nflex", int)
@@ -2492,11 +2507,19 @@ class Model:
   flexstrain_J_colind: array("nJfs", int)
   neq_flexstrain: int
   nJfs: int
-  nflexbend_interp: int
-  flex_bend_interp_map: array("nflexbend_interp", wp.vec2i)
-  nflexface: int
-  flex_face_map: array("nflexface", wp.vec2i)
-  flex_face: array("nflexface", 9, int)
+  nflexcageelem: int
+  nflexcageedge: int
+  flex_cageelemadr: array("nflex", int)
+  flex_cageelemnum: array("nflex", int)
+  flex_cageedgeadr: array("nflex", int)
+  flex_cageedgenum: array("nflex", int)
+  flex_cageelem: array("nflexcageelem", wp.vec3i)
+  flex_cageelemedge: array("nflexcageelem", wp.vec3i)
+  flex_cageedge: array("nflexcageedge", wp.vec2i)
+  flex_cageedgeflap: array("nflexcageedge", wp.vec2i)
+  flex_cageedgelen0: array("nflexcageedge", float)
+  flex_cageelemflexid: array("nflexcageelem", int)
+  flex_cageedgeflexid: array("nflexcageedge", int)
   nflexrodhinge: int
   flex_rodhinge_map: array("nflexrodhinge", wp.vec2i)
   nflexrodedge: int
@@ -2795,8 +2818,6 @@ class Data:
     flex_aabb_max: dynamic flex object bounding box max         (nworld, nflex, 3)
     flexnode_xpos: cartesian flex node positions                (nworld, nflexnode, 3)
     overflow: overflow bitmask (OverflowType)                   (nworld,)
-    face_xpos: cartesian flex face positions                    (nworld, nflexface, 9, 3)
-    face_quat: cartesian flex face orientations                 (nworld, nflexface, 4)
     flex_rod_chain_ok: whether 1D rod DER chain succeeded       (nworld, nflex)
     flex_rodhinge_g: 1D rod hinge kb-space gradient             (nworld, nflexrodhinge, 3)
     flex_rodhinge_Wk: 1D rod hinge kb-space stiffness weight    (nworld, nflexrodhinge, 3, 3)
@@ -2968,8 +2989,6 @@ class Data:
   flex_aabb_max: array("nworld", "nflex", wp.vec3)
   flexnode_xpos: array("nworld", "nflexnode", wp.vec3)
   overflow: array("nworld", int)
-  face_xpos: array("nworld", "nflexface", 9, wp.vec3)
-  face_quat: array("nworld", "nflexface", wp.quat)
   flex_rod_chain_ok: array("nworld", "nflex", bool)
   flex_rodhinge_g: array("nworld", "nflexrodhinge", wp.vec3)
   flex_rodhinge_Wk: array("nworld", "nflexrodhinge", wp.mat33)

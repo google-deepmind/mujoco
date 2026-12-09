@@ -1947,16 +1947,32 @@ static void addFlexBvhGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, 
       }
     }
 
+    int shell_mode = m->flex_interp[f] < 0;
+    if (shell_mode) {
+      int ncg = mj_flexCageEdgeNum(m, f);
+      int* cedge = NULL;
+      mj_flexCageTopoStack(m, d, f, NULL, NULL, &cedge, NULL);
+      for (int e=0; e < ncg; e++) {
+        int n0 = cedge[2*e + 0], n1 = cedge[2*e + 1];
+        mjvGeom* thisgeom = acquireGeom(scn, e, mjCAT_DECOR, mjOBJ_UNKNOWN);
+        if (!thisgeom) {
+          mj_freeStack(d);
+          return;
+        }
+        mjv_connector(thisgeom, mjGEOM_LINE, 3, xpos + 3*n0, xpos + 3*n1);
+        releaseGeom(&thisgeom, scn);
+      }
+      mj_freeStack(d);
+      continue;
+    }
+
     int cx = m->flex_cellnum[3*f+0];
     int cy = m->flex_cellnum[3*f+1];
     int cz = m->flex_cellnum[3*f+2];
     int order = m->flex_interp[f];
-    order = order < 0 ? -order : order;
     int NX = cx * order + 1;
     int NY = cy * order + 1;
     int NZ = cz * order + 1;
-
-    int shell_mode = m->flex_interp[f] < 0;
 
     for (int i=0; i < NX; i++) {
       for (int j=0; j < NY; j++) {
@@ -1968,61 +1984,37 @@ static void addFlexBvhGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, 
             continue;
           }
 
-          // shell mode: skip interior nodes entirely
-          int is_boundary = (i == 0 || i == NX-1 ||
-                             j == 0 || j == NY-1 ||
-                             k == 0 || k == NZ-1);
-          if (shell_mode && !is_boundary) {
-            continue;
-          }
-
           int offset  = 3*n0;
           int offset1 = 3*((i+1)*NY*NZ + j*NZ + k);
           int offset2 = 3*(i*NY*NZ + (j+1)*NZ + k);
           int offset3 = 3*(i*NY*NZ + j*NZ + (k+1));
 
-          // edge along i: draw if neighbor is also on boundary (shell) or has joints
           if (i < NX-1 && m->body_jntnum[bodyid[(i+1)*NY*NZ + j*NZ + k]] > 0) {
-            int nb_boundary = ((i+1) == 0 || (i+1) == NX-1 ||
-                               j == 0 || j == NY-1 ||
-                               k == 0 || k == NZ-1);
-            if (!shell_mode || nb_boundary) {
-              mjvGeom* thisgeom = acquireGeom(scn, i, mjCAT_DECOR, mjOBJ_UNKNOWN);
-              if (!thisgeom) {
-                mj_freeStack(d);
-                return;
-              }
-              mjv_connector(thisgeom, mjGEOM_LINE, 3, xpos+offset, xpos+offset1);
-              releaseGeom(&thisgeom, scn);
+            mjvGeom* thisgeom = acquireGeom(scn, i, mjCAT_DECOR, mjOBJ_UNKNOWN);
+            if (!thisgeom) {
+              mj_freeStack(d);
+              return;
             }
+            mjv_connector(thisgeom, mjGEOM_LINE, 3, xpos+offset, xpos+offset1);
+            releaseGeom(&thisgeom, scn);
           }
           if (j < NY-1 && m->body_jntnum[bodyid[i*NY*NZ + (j+1)*NZ + k]] > 0) {
-            int nb_boundary = (i == 0 || i == NX-1 ||
-                               (j+1) == 0 || (j+1) == NY-1 ||
-                               k == 0 || k == NZ-1);
-            if (!shell_mode || nb_boundary) {
-              mjvGeom* thisgeom = acquireGeom(scn, i, mjCAT_DECOR, mjOBJ_UNKNOWN);
-              if (!thisgeom) {
-                mj_freeStack(d);
-                return;
-              }
-              mjv_connector(thisgeom, mjGEOM_LINE, 3, xpos+offset, xpos+offset2);
-              releaseGeom(&thisgeom, scn);
+            mjvGeom* thisgeom = acquireGeom(scn, i, mjCAT_DECOR, mjOBJ_UNKNOWN);
+            if (!thisgeom) {
+              mj_freeStack(d);
+              return;
             }
+            mjv_connector(thisgeom, mjGEOM_LINE, 3, xpos+offset, xpos+offset2);
+            releaseGeom(&thisgeom, scn);
           }
           if (k < NZ-1 && m->body_jntnum[bodyid[i*NY*NZ + j*NZ + (k+1)]] > 0) {
-            int nb_boundary = (i == 0 || i == NX-1 ||
-                               j == 0 || j == NY-1 ||
-                               (k+1) == 0 || (k+1) == NZ-1);
-            if (!shell_mode || nb_boundary) {
-              mjvGeom* thisgeom = acquireGeom(scn, i, mjCAT_DECOR, mjOBJ_UNKNOWN);
-              if (!thisgeom) {
-                mj_freeStack(d);
-                return;
-              }
-              mjv_connector(thisgeom, mjGEOM_LINE, 3, xpos+offset, xpos+offset3);
-              releaseGeom(&thisgeom, scn);
+            mjvGeom* thisgeom = acquireGeom(scn, i, mjCAT_DECOR, mjOBJ_UNKNOWN);
+            if (!thisgeom) {
+              mj_freeStack(d);
+              return;
             }
+            mjv_connector(thisgeom, mjGEOM_LINE, 3, xpos+offset, xpos+offset3);
+            releaseGeom(&thisgeom, scn);
           }
         }
       }

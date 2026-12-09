@@ -1139,6 +1139,7 @@ public unsafe struct mjModel_ {
   public UInt64 nflexelemedge;
   public UInt64 nflexshelldata;
   public UInt64 nflexcell;
+  public UInt64 nflexcagevert;
   public UInt64 nflextexcoord;
   public UInt64 nJfe;
   public UInt64 nmesh;
@@ -1387,6 +1388,7 @@ public unsafe struct mjModel_ {
   public int* flex_interp;
   public int* flex_cellnum;
   public int* flex_celladr;
+  public int* flex_cagevertadr;
   public int* flex_nodeadr;
   public int* flex_nodenum;
   public int* flex_vertadr;
@@ -1408,6 +1410,9 @@ public unsafe struct mjModel_ {
   public int* flex_vertbodyid;
   public int* flex_vertcell;
   public byte* flex_cellempty;
+  public byte* flex_cagediag;
+  public int* flex_vertnode;
+  public double* flex_vertweight;
   public int* flex_edge;
   public int* flex_edgeflap;
   public int* flex_elem;

@@ -90,9 +90,10 @@ flex features (`dof="quadratic"`, `ipc`, or flex-`SDF`).
     `dof="quadratic"` (`mechanisms/cantilever.xml`, `quadratic.xml`,
     `bunny_quadratic.xml`), `<flag ipc="enable"/>` (`bag.xml`, `bag_hoop.xml`,
     `knot.xml`, `osfp.xml`, `rj45.xml`, `usbc.xml`), flex vs. `SDF`
-    (`cloth_sdf.xml`) or `HField` geoms, `rigid="true"` flexes, interpolated
-    self-collision, `sleep` with `discrete` flexes or `<edge
-    equality="true"/>`, and flex contact sensors reading `linvel`/`angvel`.
+    (`cloth_sdf.xml`) or `HField` geoms, `rigid="true"` flexes, volumetric
+    interpolated self-collision (shell cages are supported), `sleep` with
+    `discrete` flexes or `<edge equality="true"/>`, and flex contact sensors
+    reading `linvel`/`angvel`.
 
 ## 2. Per-Scene 1000-Step Timings (`model/flex/` & `model/plastic/clay.xml`)
 

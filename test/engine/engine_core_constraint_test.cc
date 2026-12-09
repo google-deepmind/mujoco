@@ -1252,7 +1252,7 @@ TEST_F(CoreConstraintTest, StrainConstraintQuadratic) {
   }
 }
 
-TEST_F(CoreConstraintTest, ShellModeBendZeroForceAtRest) {
+TEST_F(CoreConstraintTest, ShellModeRejectsStrainEquality) {
   static constexpr char xml[] = R"(
   <mujoco>
     <option gravity="0 0 0"/>
@@ -1271,23 +1271,31 @@ TEST_F(CoreConstraintTest, ShellModeBendZeroForceAtRest) {
 
   char error[1024] = {0};
   MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m.get(), testing::NotNull()) << error;
-  MjDataPtr d = MakeData(m);
+  EXPECT_THAT(m.get(), testing::IsNull());
+  EXPECT_THAT(error, testing::HasSubstr("equality='strain' is not supported"));
 
-  mj_forward(m.get(), d.get());
+  static constexpr char xml_eq[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp type="grid" count="4 4 4" spacing=".07 .07 .07" pos="0 0 1"
+                dim="3" cellcount="1 1 1" radius=".001" mass="5"
+                name="softbody" dof="trilinear">
+        <elasticity young="1e3" poisson="0.1" elastic2d="bend" thickness="0.02"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+    <equality>
+      <flexstrain flex="softbody"/>
+    </equality>
+  </mujoco>
+  )";
 
-  // Check number of equalities
-  EXPECT_EQ(m->neq, 6);
-
-  // 6 faces * 6 modes per face = 36
-  // (5 membrane modes from pure 2D eigendecomposition + 1 explicit warp)
-  EXPECT_EQ(d->ne, 36);
-
-  // all constraint residuals should be zero at rest
-  for (int i = 0; i < d->ne; i++) {
-    EXPECT_NEAR(d->efc_pos[i], 0, 1e-10)
-        << "nonzero constraint residual at " << i;
-  }
+  error[0] = '\0';
+  MjModelPtr m_eq = LoadModelFromString(xml_eq, error, sizeof(error));
+  EXPECT_THAT(m_eq.get(), testing::IsNull());
+  EXPECT_THAT(error,
+              testing::HasSubstr("flex strain equality is not supported"));
 }
 
 // Test quadratic passive forces (no constraints) for stability
@@ -3586,21 +3594,6 @@ TEST_F(CoreConstraintTest, FlexStrainFastPathMatchesGeneral) {
           <flexcomp name="vol_rot" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
                     euler="90 30 0" dim="3" dof="trilinear" mass="1">
             <edge equality="strain" solref="0.001 1"/>
-          </flexcomp>
-        </worldbody>
-      </mujoco>
-      )",
-      // 2D trilinear shell, rotated node frames (order == 1 face tangents)
-      R"(
-      <mujoco>
-        <option jacobian="sparse"/>
-        <worldbody>
-          <flexcomp name="shell_rot" type="grid" count="2 2 2"
-                    spacing="0.1 0.1 0.1" euler="45 90 0" dim="3"
-                    dof="trilinear" mass="1">
-            <edge equality="strain" solref="0.001 1"/>
-            <elasticity young="1e3" poisson="0.25" elastic2d="bend"
-                        thickness="0.02"/>
           </flexcomp>
         </worldbody>
       </mujoco>

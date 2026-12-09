@@ -230,10 +230,7 @@ TEST_F(SetConstTest, AccessMatchesTable) {
   std::map<std::string, Access> observed;
   mjModel poison;
   std::memset(&poison, 0xff, sizeof(mjModel));
-  for (const std::string& xml : SetConstModels()) {
-    char error[1024];
-    mjModel* m = mj_loadXML(xml.c_str(), nullptr, error, sizeof(error));
-    ASSERT_THAT(m, NotNull()) << xml << ": " << error;
+  auto check_model = [&](mjModel* m, const std::string& label) {
     mjData* d = mj_makeData(m);
     for (const auto& [name, access] : SetConstAccess(m, d)) {
       for (int g = 0; g < 4; g++) {
@@ -260,18 +257,40 @@ TEST_F(SetConstTest, AccessMatchesTable) {
       mj_setConst(copy, d);
   #define X(name)                                                            \
     EXPECT_NE(std::memcmp(&copy->name, &poison.name, sizeof(copy->name)), 0) \
-        << #name << " not written in " << xml;
+        << #name << " not written in " << label;
       MJSETCONST_SCALARS
   #undef X
       mjModel after = *copy;
       MaskScalars(&before);
       MaskScalars(&after);
       EXPECT_EQ(std::memcmp(&before, &after, sizeof(mjModel)), 0)
-          << "a scalar which is not listed changed in " << xml;
+          << "a scalar which is not listed changed in " << label;
       mj_deleteModel(copy);
     }
     mj_deleteData(d);
+  };
+  for (const std::string& xml : SetConstModels()) {
+    char error[1024];
+    mjModel* m = mj_loadXML(xml.c_str(), nullptr, error, sizeof(error));
+    ASSERT_THAT(m, NotNull()) << xml << ": " << error;
+    check_model(m, xml);
     mj_deleteModel(m);
+  }
+  {
+    static constexpr char kShellXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <flexcomp name="shell" type="grid" count="2 2 2" spacing=".1 .1 .1"
+                  dim="3" radius=".01" mass="1" dof="trilinear">
+          <elasticity young="1e3" elastic2d="both" thickness=".01"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(kShellXml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    check_model(m.get(), "inline_shell");
   }
 
   for (const auto& [name, mark] : declared) {

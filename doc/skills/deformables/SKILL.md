@@ -56,8 +56,8 @@ Deflection errors below are signed relative to theory (negative = too stiff).
 | :--- | :--- | :--- | :--- | :--- |
 | Cables, wires, ropes, coils, slender beams | `1` | `full` | `4 * nvert - 1` for elastic open rods (3 slides per vertex + 1 twist hinge per edge; `4 * (nvert - 2)` with `<pin id="0 1"/>`) | Discrete elastic rod (`section="circle"` or `"box"`). Cheapest and most accurate for slender parts: within 1.5% of beam theory from 9 vertices (half-segment clamp offset, Sec. 3.1). |
 | Cloth, garments, flags, thin plates/shells | `2` | `full` | `3 * nvert` | Pair positive collision `radius` with physical `thickness` and `elastic2d="both"` (or `"stretch"`). Required for flat 2D sheets (cloth, plates). |
-| Compliant solids or lattice shells | `2` or `3` | `trilinear` | `3 * (cx+1)*(cy+1)*(cz+1)` for `cellcount="cx cy cz"` (`24` for `1 1 1`) | **Default for compact solids.** Two independent choices: `dim` picks the embedded/collision mesh (`2` surface triangles, `3` tets); `elastic2d` picks mechanics (`"none"` = 3D volume/cut-cell, `bunny_multicell.xml`; else = shell on lattice boundary faces with interior nodes auto-pinned, `bunny_shell.xml`; both at `dim=3` in `hollow_vs_solid.xml`). Under-predicts bending deflection by 50-98% at 1-8 cells; supports `yield`. |
-| 3D beams, solids, or lattice shells that bend | `2` or `3` | `quadratic` | `3 * (2*cx+1)*(2*cy+1)*(2*cz+1)` (`81` for `1 1 1`) | Same independent `dim` (`2` triangles as in `bunny_quadratic.xml`, `3` tets) and `elastic2d` (volume vs. shell) choices, without shear locking: -6% / -2% bending error at `cellcount="2 1 1"` / `"4 1 1"` (`mechanisms/cantilever.xml`); supports `yield`. |
+| Compliant solids or shell cages | `2` or `3` | `trilinear` | `3 * (cx+1)*(cy+1)*(cz+1)` volume (`24` for `1 1 1`); boundary nodes only for shell (`78` for `2 2 2`) | **Default for compact solids and shells.** Two independent choices: `dim` picks the embedded/collision mesh (`2` surface triangles, `3` tets); `elastic2d` picks mechanics (`"none"` = 3D volume/cut-cell, `bunny_multicell.xml`; else = shrink-wrapped triangle shell cage on boundary nodes only, `bunny_shell.xml`; both at `dim=3` in `hollow_vs_solid.xml`). Under-predicts volume bending deflection by 50-98% at 1-8 cells; supports `yield`. |
+| 3D beams or solids that bend | `2` or `3` | `quadratic` | `3 * (2*cx+1)*(2*cy+1)*(2*cz+1)` (`81` for `1 1 1`) | Volume-only (`elastic2d="none"`) with independent `dim` (`2` triangles as in `bunny_quadratic.xml`, `3` tets), without shear locking: -6% / -2% bending error at `cellcount="2 1 1"` / `"4 1 1"` (`mechanisms/cantilever.xml`); supports `yield`. |
 | Fine local indentation (`3`) or 2D bend plasticity (`2`) | `2` or `3` | `full` | `3 * nvert` | Highest cost in 3D and still stiff in bending (-56% / -25% bending error at 17x3x3 / 33x5x5 for 3-15x the cost of `quadratic`); use only when localized 3D dents/yield (`model/plastic/clay.xml`) or 2D bending plasticity (`paper.xml`, `foil.xml`; `dim="2"` required) need per-vertex DOFs. |
 | Planar compliant mechanisms (e.g. Fin-Ray) | `2` or `3` | `2d` | `2 * nvert` | X-Y slide DOFs in parent frame (`model/flex/gripper_2d.xml`); parent body may have joints even when unpinned. |
 | Hollow pressurized / spherical-like blobs | `2` or `3` | `radial` | `nvert - 1` (+6 parent `freejoint`) | 1 radial slide DOF per shell vertex; center vertex `0` is pinned to the parent (`type` `box`/`cylinder`/`ellipsoid`, `model/flex/softbox.xml`). Add a parent `<freejoint/>` for free motion. |
@@ -261,12 +261,13 @@ elem_attr = ' '.join(map(str, elems))  # <flexcomp dim="2" type="direct" point=.
     the in-plane shear modulus alone (`0` = isotropic
     `young / (2*(1 + poisson))`): stretching along the material axes and
     bending stay isotropic. On interpolated shells, material axes follow the
-    boundary lattice faces; on non-interpolated 2D flexes, they come from
+    coarse cage quads; on non-interpolated 2D flexes, they come from
     `texcoord` (first axis: `u` increasing at constant `v`), so they move with
     the flex. `grid`/`square`/`disc` generate it (`grid`: first axis = its
     `x`, including via `make_flex`); other types and `<flex>` must supply
-    `texcoord`. On non-interpolated 2D flexes, missing/degenerate `texcoord` or
-    stretching `yield` with `shear > 0` is a compile error.
+    `texcoord`. On non-interpolated 2D flexes, missing/degenerate `texcoord` is a
+    compile error; stretching `yield` with `shear > 0` is a compile error on
+    both.
 -   **Triangle quality:** Avoid sliver triangles from surface reconstructions:
     the condition number of a triangle's stretching metric grows as
     `1/angle^4` (and with `G_iso/G`). It exceeds what `float32` (`MJWarp`)
@@ -274,12 +275,15 @@ elem_attr = ' '.join(map(str, elems))  # <flexcomp dim="2" type="direct" point=.
     elongated ones up to `~3 deg` (`~7 deg` at `shear = 0.01 * G_iso`). The
     compiler warns about such triangles: forces on them are inaccurate in
     `float32` and rollouts diverge from CPU. Remesh, e.g. with `TriWild`.
--   **Interpolated shells (`trilinear`/`quadratic`, `dim="2"` or `"3"`):**
-    `elastic2d != "none"` selects boundary-face shell mode and auto-pins
-    interior nodes (`bunny_shell.xml`). **Standalone shells need
-    `elastic2d="both"`** (`hollow_vs_solid.xml` pairs `"bend"` with `<edge
-    equality="strain"/>`; `"bend"` alone has zero membrane stiffness). Bending
-    is **explicit** with **no bending damping** (`damping > 0` warns).
+-   **Interpolated shells (`dof="trilinear"`, `dim="2"` or `"3"`):**
+    `elastic2d != "none"` wraps the surface in a shrink-wrapped coarse closed
+    triangle shell cage (`bunny_shell.xml`, boundary nodes only, 4-node linear
+    barycentric vertex tracking; `dof="quadratic"` and `equality="strain"` are
+    volume-only — double `cellcount` with `dof="trilinear"` and use
+    `elastic2d="both"` instead). Membrane stretching uses StVK triangle
+    elasticity and bending shares the implicit area-weighted $CR_1$ engine with
+    damping and bending `yield` plasticity. **Standalone shells need
+    `elastic2d="both"`** (`"bend"` alone has zero membrane stiffness).
 
 ### 3.3 -- 3D Volumetric Solids & Elasto-Plasticity (`dim="3"`)
 
@@ -310,8 +314,8 @@ elem_attr = ' '.join(map(str, elems))  # <flexcomp dim="2" type="direct" point=.
 
 -   **Plasticity (`yield`, `.. _flex-elasticity-yield:`):** Dimensionless von
     Mises (`J2`) yield strain (`0` = elastic) in `data.plastic` (Sec. 6) on
-    `full` and `trilinear`/`quadratic` (3D cells & 2D stretch; ignored on
-    interpolated `elastic2d="bend"`, disabled by `equality="strain"`). Set
+    `full` and `trilinear`/`quadratic` (3D cells, 2D stretch & bending;
+    disabled by `equality="strain"` on 3D volumes). Set
     `flatskin="false"` for smooth shading (`box`/`cylinder`/3D `grid` set
     `"true"`, `<flex>` `"false"`).
 -   **Experimental Neo-Hookean (`flex.elastic3d`, `MjSpec`-only):** Set
@@ -514,9 +518,10 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
     scenes (`nefc`, causing `NaN`s); `nconmax >= 16384`, `njmax >= 16384`,
     `njmax_nnz >= 1048576` cleared capacity overflows on all 34
     (`--measure_alloc` / `d.overflow`).
--   **Not supported:** `ipc`, `dof="quadratic"`, `rigid` flexes, interpolated
-    self-collision, flex-`SDF`/`HField`, `sleep` with `discrete`/`<edge
-    equality="true"/>`, and contact sensor `linvel`/`angvel`.
+-   **Not supported:** `ipc`, `dof="quadratic"`, `rigid` flexes, volumetric
+    interpolated self-collision (shell cages are supported),
+    flex-`SDF`/`HField`, `sleep` with `discrete`/`<edge equality="true"/>`, and
+    contact sensor `linvel`/`angvel`.
 
 ## 8. Quick Troubleshooting Matrix
 

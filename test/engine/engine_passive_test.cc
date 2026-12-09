@@ -2573,9 +2573,10 @@ TEST_F(ElasticityTest, InterpBendingZeroForceAtRest) {
   ASSERT_THAT(m.get(), testing::NotNull()) << error;
   MjDataPtr d = MakeData(m);
 
-  // verify bending data was compiled
+  // verify bending data was compiled (3 doubles per cage edge: [k_e, theta0,
+  // theta_y])
   const mjtNum* bdata = m->flex_bending + m->flex_bendingadr[0];
-  int nedge = (int)bdata[0];
+  int nedge = mj_flexCageEdgeNum(m.get(), 0);
   EXPECT_GT(nedge, 0) << "no bending edges compiled";
 
   mj_forward(m.get(), d.get());
@@ -2586,29 +2587,30 @@ TEST_F(ElasticityTest, InterpBendingZeroForceAtRest) {
         << "nonzero spring force at DOF " << i;
   }
 
-  // verify per-edge bending data
+  // verify per-edge rest dihedral angles and per-triangle CR1 stiffness
+  // matrices
   int n_flat = 0, n_corner = 0;
   for (int e = 0; e < nedge; e++) {
-    const mjtNum* edata = bdata + 1 + e * 10;
-    mjtNum stiffness = edata[6];
-    mjtNum dn0[3] = {edata[7], edata[8], edata[9]};
-    mjtNum dn0_norm = mju_norm3(dn0);
+    mjtNum theta0 = mju_abs(bdata[e]);
 
-    // stiffness must be positive
-    EXPECT_GT(stiffness, 0) << "edge " << e << " has non-positive stiffness";
-
-    if (dn0_norm < 1e-10) {
-      // intra-surface edge: coplanar faces, zero normal jump
+    if (theta0 < 1e-10) {
+      // intra-surface edge: coplanar triangles, zero dihedral angle
       n_flat++;
     } else {
-      // corner edge: 90° between perpendicular face normals, |dn0| = sqrt(2)
+      // corner edge: 90° between perpendicular face normals
       n_corner++;
-      EXPECT_NEAR(dn0_norm, mju_sqrt(2.0), 1e-10)
-          << "corner edge " << e << " has unexpected |dn0|=" << dn0_norm;
+      EXPECT_NEAR(theta0, mjPI / 2, MjTol(1e-10, 1e-6))
+          << "corner edge " << e << " has unexpected |theta0|=" << theta0;
     }
   }
+  const mjtNum* M_base = bdata + nedge;
+  for (int t = 0; t < mj_flexCageElemNum(m.get(), 0); t++) {
+    mjtNum trace = M_base[6 * t + 0] + M_base[6 * t + 3] + M_base[6 * t + 5];
+    EXPECT_GT(trace, 0) << "triangle " << t
+                        << " has non-positive bending trace";
+  }
 
-  // for a 2x2x1 box: 12 intra-surface + 20 corner = 32 edges
+  // for a 2x2x1 box: 16 quads -> 32 triangles -> 48 edges (28 flat + 20 corner)
   EXPECT_GT(n_flat, 0) << "no intra-surface edges found";
   EXPECT_GT(n_corner, 0) << "no corner edges found";
   EXPECT_EQ(n_flat + n_corner, nedge);
@@ -2916,7 +2918,7 @@ TEST_F(ElasticityTest, InterpShellOrthotropicShear) {
     return -mju_dot(d->qfrc_spring, dq.data(), m->nv) / 2;
   };
 
-  for (const char* dof : {"trilinear", "quadratic"}) {
+  for (const char* dof : {"trilinear"}) {
     SCOPED_TRACE(dof);
     MjModelPtr iso = load_shell(dof, "");
     MjModelPtr zero = load_shell(dof, R"(shear="0")");
@@ -2932,11 +2934,13 @@ TEST_F(ElasticityTest, InterpShellOrthotropicShear) {
     }
 
     // uniaxial stretch along x: 4 side faces stretch, 2 x-faces translate;
-    // energy is invariant to shear
+    // energy is invariant to shear. StVK Green-Lagrange strain E = eps +
+    // eps^2/2 gives -f.u/2 = E_linear * (1 + eps/2) * (1 + eps).
     const mjtNum eps = 1e-4;
     const mjtNum Ax[9] = {eps, 0, 0, 0, 0, 0, 0, 0, 0};
     const mjtNum expected_uniaxial = 4 * young / (2 * (1 - poisson * poisson)) *
-                                     eps * eps * L * L * thickness;
+                                     eps * eps * L * L * thickness *
+                                     (1 + eps / 2) * (1 + eps);
     // symmetric xy shear: 2 z-faces shear (gamma_xy = 2*eps), 4 side faces
     // rotate rigidly; energy scales linearly with G = shear
     const mjtNum Axy[9] = {0, eps, 0, eps, 0, 0, 0, 0, 0};
@@ -8764,8 +8768,8 @@ TEST_F(PlasticityTest, FlexInterpStretchPlasticity) {
   MjModelPtr ms = LoadModelFromString(xml_2d_shell, error, sizeof(error));
   ASSERT_THAT(ms.get(), NotNull()) << error;
   ASSERT_EQ(ms->flex_interp[0], -1);
-  // 6 boundary faces * 3 strain components = 18
-  ASSERT_EQ(ms->nplastic, 18);
+  // 12 cage triangles * 3 stretch + 18 cage edges * 1 bend = 54
+  ASSERT_EQ(ms->nplastic, 54);
   MjDataPtr ds = MakeData(ms);
   mj_forward(ms.get(), ds.get());
   std::vector<mjtNum> rest_s(ms->flex_node0,
@@ -8792,6 +8796,58 @@ TEST_F(PlasticityTest, FlexInterpStretchPlasticity) {
   mj_step(ms.get(), ds.get());
   for (int k = 0; k < ms->nplastic; k++) {
     EXPECT_NEAR(ds->plastic[k], ps_saved[k], MjTol(1e-12, 1e-5));
+  }
+}
+
+TEST_F(PlasticityTest, FlexInterpShellBendPlasticity) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" integrator="Euler" timestep="0"/>
+    <worldbody>
+      <flexcomp name="shell" type="grid" dim="3" dof="trilinear"
+                count="3 3 3" cellcount="2 2 1" spacing="0.1 0.1 0.1" mass="1">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.02"
+                    elastic2d="bend" yield="0.02"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_EQ(m->flex_interp[0], -1);
+  EXPECT_EQ(m->flex_plasticmode[0], 1);
+  ASSERT_EQ(m->nplastic, mj_flexCageEdgeNum(m.get(), 0));
+  MjDataPtr d = MakeData(m);
+
+  // Indent the center node of the z=max face past the bending yield strain
+  int top_center = -1;
+  for (int i = 0; i < m->flex_nodenum[0]; i++) {
+    const mjtNum* p = m->flex_node0 + 3 * i;
+    if (mju_abs(p[0]) < 1e-6 && mju_abs(p[1]) < 1e-6 && p[2] > 0.05) {
+      top_center = i;
+      break;
+    }
+  }
+  ASSERT_GE(top_center, 0);
+  int dof = m->body_dofadr[m->flex_nodebodyid[top_center]];
+  d->qpos[dof + 2] = -0.05;
+  mj_forward(m.get(), d.get());
+  mjtNum f_before = mju_norm(d->qfrc_spring, m->nv);
+  EXPECT_GT(f_before, 1e-2);
+
+  mj_step(m.get(), d.get());
+  mj_forward(m.get(), d.get());
+  mjtNum f_after = mju_norm(d->qfrc_spring, m->nv);
+  EXPECT_GT(mju_norm(d->plastic, m->nplastic), 1e-2);
+  EXPECT_LT(f_after, f_before);
+
+  // Repeated step at the same pose produces no additional plastic flow
+  std::vector<mjtNum> saved(d->plastic, d->plastic + m->nplastic);
+  mj_step(m.get(), d.get());
+  for (int k = 0; k < m->nplastic; k++) {
+    EXPECT_NEAR(d->plastic[k], saved[k], MjTol(1e-12, 1e-5));
   }
 }
 

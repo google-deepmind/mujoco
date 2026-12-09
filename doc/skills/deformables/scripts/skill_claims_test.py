@@ -145,11 +145,12 @@ class SkillClaimsTest(absltest.TestCase):
         self.assertEqual(int(model.flex_dim[0]), dim)
         if expect_shell:
           self.assertLess(int(model.flex_interp[0]), 0)
-          # Center node (1, 1, 1) of a 2x2x2 shell lattice is auto-pinned.
-          center_body = int(model.flex_nodebodyid[1 * 9 + 1 * 3 + 1])
-          self.assertEqual(int(model.body_weldid[center_body]), 0)
+          # Shrink-wrapped shell cage creates boundary nodes only (26 for 2x2x2,
+          # omitting the 1 interior node of the 3x3x3 lattice).
+          self.assertEqual(int(model.flex_nodenum[0]), 26)
         else:
           self.assertGreater(int(model.flex_interp[0]), 0)
+          self.assertEqual(int(model.flex_nodenum[0]), 27)
           center_body = int(model.flex_nodebodyid[1 * 9 + 1 * 3 + 1])
           self.assertGreater(int(model.body_dofnum[center_body]), 0)
 
@@ -181,19 +182,35 @@ class SkillClaimsTest(absltest.TestCase):
     self.assertGreater(shell_load_z('both'), 0.06)
     self.assertLess(shell_load_z('bend'), 0.045)
 
-    # Flat 2D sheet has a degenerate 3D bounding box for interpolated lattices.
+    # Flat 2D sheet has a degenerate 3D bounding box for volumetric lattices.
     for dof in ('trilinear', 'quadratic'):
       flat_xml = f"""<mujoco>
         <option integrator="discrete"/>
         <worldbody>
           <flexcomp name="flat" type="grid" dim="2" dof="{dof}" count="5 5 1"
                     cellcount="2 2 1" spacing="0.05 0.05 0.05" radius="0.002">
-            <elasticity young="1e5" thickness="0.002" elastic2d="both"/>
+            <elasticity young="1e5" elastic2d="none"/>
           </flexcomp>
         </worldbody>
       </mujoco>"""
       with self.assertRaisesRegex(ValueError, 'R0 is not orthonormal'):
         mujoco.MjModel.from_xml_string(flat_xml)
+
+    # dof='quadratic' is volume-only; shell elastic2d requires dof='trilinear'.
+    quad_shell_xml = """<mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <flexcomp name="qshell" type="box" dim="3" dof="quadratic"
+                  count="4 4 4" cellcount="2 2 2" spacing="0.04 0.04 0.04"
+                  pos="0 0 0.2" radius="0.002" mass="0.2">
+          <elasticity young="1e5" thickness="0.01" elastic2d="both"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>"""
+    with self.assertRaisesRegex(
+        ValueError, "dof='quadratic' is not supported with elastic2d"
+    ):
+      mujoco.MjModel.from_xml_string(quad_shell_xml)
 
   def test_effsolve_follows_solver_and_exact_on_rods_and_2d(self):
     # 1D rod and non-interpolated 2D flex use exact sparse Cholesky (1 iter).

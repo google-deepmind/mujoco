@@ -195,6 +195,521 @@ static bool ExtractOpenRodChainElem(int                     nvert,
 }
 
 
+//------------------ shrink-wrapped coarse shell cage helpers --------------------------------------
+
+// exact closest point on triangle (a, b, c) to query point p (Ericson, RTCD 5.1.5)
+static void ClosestPointOnTriangle(
+    const double p[3], const double a[3], const double b[3], const double c[3], double out[3]) {
+  double ab[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+  double ac[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+  double ap[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
+  double d1    = mjuu_dot3(ab, ap);
+  double d2    = mjuu_dot3(ac, ap);
+  if (d1 <= 0.0 && d2 <= 0.0) {
+    mjuu_copyvec(out, a, 3);
+    return;
+  }
+
+  double bp[3] = {p[0] - b[0], p[1] - b[1], p[2] - b[2]};
+  double d3    = mjuu_dot3(ab, bp);
+  double d4    = mjuu_dot3(ac, bp);
+  if (d3 >= 0.0 && d4 <= d3) {
+    mjuu_copyvec(out, b, 3);
+    return;
+  }
+
+  double vc = d1 * d4 - d3 * d2;
+  if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+    double denom = d1 - d3;
+    double v     = denom > 0.0 ? d1 / denom : 0.0;
+    for (int k = 0; k < 3; k++) { out[k] = a[k] + v * ab[k]; }
+    return;
+  }
+
+  double cp[3] = {p[0] - c[0], p[1] - c[1], p[2] - c[2]};
+  double d5    = mjuu_dot3(ab, cp);
+  double d6    = mjuu_dot3(ac, cp);
+  if (d6 >= 0.0 && d5 <= d6) {
+    mjuu_copyvec(out, c, 3);
+    return;
+  }
+
+  double vb = d5 * d2 - d1 * d6;
+  if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+    double denom = d2 - d6;
+    double w     = denom > 0.0 ? d2 / denom : 0.0;
+    for (int k = 0; k < 3; k++) { out[k] = a[k] + w * ac[k]; }
+    return;
+  }
+
+  double va = d3 * d6 - d5 * d4;
+  if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0) {
+    double denom = (d4 - d3) + (d5 - d6);
+    double w     = denom > 0.0 ? (d4 - d3) / denom : 0.0;
+    for (int k = 0; k < 3; k++) { out[k] = b[k] + w * (c[k] - b[k]); }
+    return;
+  }
+
+  double sum = va + vb + vc;
+  if (sum <= 0.0) {
+    mjuu_copyvec(out, a, 3);
+    return;
+  }
+  double denom = 1.0 / sum;
+  double v     = vb * denom;
+  double w     = vc * denom;
+  for (int k = 0; k < 3; k++) { out[k] = a[k] + v * ab[k] + w * ac[k]; }
+}
+
+
+// lightweight median-split triangle BVH for fast closest-point queries
+struct ShellTriBVH {
+  struct Node {
+    double bmin[3];
+    double bmax[3];
+    int    left  = -1;
+    int    right = -1;
+    int    start = 0;
+    int    count = 0;
+  };
+
+  const double*     verts = nullptr;
+  const int*        tris  = nullptr;
+  std::vector<int>  order;
+  std::vector<Node> nodes;
+
+  void Build(const double* v, const int* t, int ntri, double min_area2 = 0.0) {
+    verts = v;
+    tris  = t;
+    order.clear();
+    order.reserve(ntri);
+    if (min_area2 > 0.0) {
+      double min_n2 = min_area2 * min_area2;
+      for (int i = 0; i < ntri; i++) {
+        const double* p0    = v + 3 * t[3 * i + 0];
+        const double* p1    = v + 3 * t[3 * i + 1];
+        const double* p2    = v + 3 * t[3 * i + 2];
+        double        e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+        double        e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        double        nrm[3];
+        mjuu_crossvec(nrm, e1, e2);
+        if (mjuu_dot3(nrm, nrm) > min_n2) { order.push_back(i); }
+      }
+    }
+    if (order.empty()) {
+      order.resize(ntri);
+      for (int i = 0; i < ntri; i++) { order[i] = i; }
+    }
+    nodes.clear();
+    int nkeep = static_cast<int>(order.size());
+    if (nkeep <= 0) { return; }
+    nodes.reserve(2 * nkeep);
+    BuildRec(0, nkeep);
+  }
+
+  int BuildRec(int start, int count) {
+    int id = static_cast<int>(nodes.size());
+    nodes.emplace_back();
+    Node& nd   = nodes[id];
+    nd.bmin[0] = nd.bmin[1] = nd.bmin[2] = std::numeric_limits<double>::infinity();
+    nd.bmax[0] = nd.bmax[1] = nd.bmax[2] = -std::numeric_limits<double>::infinity();
+    for (int i = start; i < start + count; i++) {
+      const int* tri = tris + 3 * order[i];
+      for (int k = 0; k < 3; k++) {
+        const double* p = verts + 3 * tri[k];
+        for (int a = 0; a < 3; a++) {
+          nd.bmin[a] = std::min(nd.bmin[a], p[a]);
+          nd.bmax[a] = std::max(nd.bmax[a], p[a]);
+        }
+      }
+    }
+    if (count <= 8) {
+      nd.start = start;
+      nd.count = count;
+      return id;
+    }
+    int    axis = 0;
+    double ext0 = nd.bmax[0] - nd.bmin[0];
+    double ext1 = nd.bmax[1] - nd.bmin[1];
+    double ext2 = nd.bmax[2] - nd.bmin[2];
+    if (ext1 > ext0 && ext1 >= ext2) {
+      axis = 1;
+    } else if (ext2 > ext0 && ext2 > ext1) {
+      axis = 2;
+    }
+    int mid = start + count / 2;
+    std::nth_element(
+        order.begin() + start,
+        order.begin() + mid,
+        order.begin() + start + count,
+        [&](int a, int b) {
+          const int* ta = tris + 3 * a;
+          const int* tb = tris + 3 * b;
+          double ca = verts[3 * ta[0] + axis] + verts[3 * ta[1] + axis] + verts[3 * ta[2] + axis];
+          double cb = verts[3 * tb[0] + axis] + verts[3 * tb[1] + axis] + verts[3 * tb[2] + axis];
+          if (ca != cb) { return ca < cb; }
+          return a < b;
+        });
+    int left        = BuildRec(start, mid - start);
+    int right       = BuildRec(mid, start + count - mid);
+    nodes[id].left  = left;
+    nodes[id].right = right;
+    return id;
+  }
+
+  static double BoxDist2(const double p[3], const double bmin[3], const double bmax[3]) {
+    double d2 = 0.0;
+    for (int a = 0; a < 3; a++) {
+      if (p[a] < bmin[a]) {
+        double d  = bmin[a] - p[a];
+        d2       += d * d;
+      } else if (p[a] > bmax[a]) {
+        double d  = p[a] - bmax[a];
+        d2       += d * d;
+      }
+    }
+    return d2;
+  }
+
+  double ClosestPoint(const double p[3], double out[3], int* out_tri = nullptr) const {
+    double best_d2  = std::numeric_limits<double>::infinity();
+    int    best_tri = 0;
+    out[0] = out[1] = out[2] = 0.0;
+    if (nodes.empty()) {
+      if (out_tri) { *out_tri = -1; }
+      return best_d2;
+    }
+    auto lex_less = [](const double a[3], const double b[3]) {
+      for (int k = 0; k < 3; k++) {
+        if (std::abs(a[k] - b[k]) > 1e-12) { return a[k] < b[k]; }
+      }
+      return false;
+    };
+    int stack[64];
+    int sp      = 0;
+    stack[sp++] = 0;
+    while (sp > 0) {
+      const Node& nd  = nodes[stack[--sp]];
+      double      eps = std::isfinite(best_d2) ? 1e-12 * best_d2 + 1e-24 : 0.0;
+      if (BoxDist2(p, nd.bmin, nd.bmax) > best_d2 + eps) { continue; }
+      if (nd.count > 0) {
+        for (int i = nd.start; i < nd.start + nd.count; i++) {
+          int        ti  = order[i];
+          const int* tri = tris + 3 * ti;
+          double     q[3];
+          ClosestPointOnTriangle(p, verts + 3 * tri[0], verts + 3 * tri[1], verts + 3 * tri[2], q);
+          double dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+          double d2 = dx * dx + dy * dy + dz * dz;
+          eps       = std::isfinite(best_d2) ? 1e-12 * best_d2 + 1e-24 : 0.0;
+          if (d2 < best_d2 - eps) {
+            best_d2  = d2;
+            best_tri = ti;
+            mjuu_copyvec(out, q, 3);
+          } else if (d2 <= best_d2 + eps) {
+            if (lex_less(q, out) || (!lex_less(out, q) && ti < best_tri)) {
+              best_tri = ti;
+              mjuu_copyvec(out, q, 3);
+            }
+            if (d2 < best_d2) { best_d2 = d2; }
+          }
+        }
+      } else {
+        double dl = BoxDist2(p, nodes[nd.left].bmin, nodes[nd.left].bmax);
+        double dr = BoxDist2(p, nodes[nd.right].bmin, nodes[nd.right].bmax);
+        if (dl < dr) {
+          if (dr <= best_d2 + eps && sp < 64) { stack[sp++] = nd.right; }
+          if (dl <= best_d2 + eps && sp < 64) { stack[sp++] = nd.left; }
+        } else {
+          if (dl <= best_d2 + eps && sp < 64) { stack[sp++] = nd.left; }
+          if (dr <= best_d2 + eps && sp < 64) { stack[sp++] = nd.right; }
+        }
+      }
+    }
+    if (out_tri) { *out_tri = best_tri; }
+    return std::sqrt(best_d2);
+  }
+};
+
+
+// number of boundary nodes on an (nx, ny, nz) box surface grid; -1 on overflow/invalid
+static int BoxSurfaceNodeCount(int nx, int ny, int nz) {
+  if (nx < 2 || ny < 2 || nz < 2) { return -1; }
+  int64_t ex = nx - 1;
+  int64_t ey = ny - 1;
+  int64_t ez = nz - 1;
+  int64_t nq = 2 * (ex * ey + ey * ez + ex * ez);
+  int64_t nn = nq + 2;
+  if (nn > INT_MAX) { return -1; }
+  return static_cast<int>(nn);
+}
+
+
+// canonical 6-face outward-oriented quads and grid-to-cage map for an (nx, ny, nz) box surface
+static void BuildBoxSurfaceQuads(int                              nx,
+                                 int                              ny,
+                                 int                              nz,
+                                 std::vector<int>&                grid_to_cage,
+                                 std::vector<std::array<int, 4>>& quads) {
+  grid_to_cage.assign(static_cast<size_t>(nx) * ny * nz, -1);
+  int nc = 0;
+  for (int gi = 0; gi < nx; gi++) {
+    for (int gj = 0; gj < ny; gj++) {
+      for (int gk = 0; gk < nz; gk++) {
+        if (gi == 0 || gi == nx - 1 || gj == 0 || gj == ny - 1 || gk == 0 || gk == nz - 1) {
+          grid_to_cage[(gi * ny + gj) * nz + gk] = nc++;
+        }
+      }
+    }
+  }
+  auto cid = [&](int i, int j, int k) { return grid_to_cage[(i * ny + j) * nz + k]; };
+  quads.clear();
+  quads.reserve(
+      static_cast<size_t>(2 * ((nx - 1) * (ny - 1) + (ny - 1) * (nz - 1) + (nx - 1) * (nz - 1))));
+  // x = 0 (-x outward) and x = nx - 1 (+x outward)
+  for (int j = 0; j < ny - 1; j++) {
+    for (int k = 0; k < nz - 1; k++) {
+      quads.push_back({cid(0, j, k), cid(0, j, k + 1), cid(0, j + 1, k + 1), cid(0, j + 1, k)});
+      quads.push_back({cid(nx - 1, j, k),
+                       cid(nx - 1, j + 1, k),
+                       cid(nx - 1, j + 1, k + 1),
+                       cid(nx - 1, j, k + 1)});
+    }
+  }
+  // y = 0 (-y outward) and y = ny - 1 (+y outward)
+  for (int i = 0; i < nx - 1; i++) {
+    for (int k = 0; k < nz - 1; k++) {
+      quads.push_back({cid(i, 0, k), cid(i + 1, 0, k), cid(i + 1, 0, k + 1), cid(i, 0, k + 1)});
+      quads.push_back({cid(i, ny - 1, k),
+                       cid(i, ny - 1, k + 1),
+                       cid(i + 1, ny - 1, k + 1),
+                       cid(i + 1, ny - 1, k)});
+    }
+  }
+  // z = 0 (-z outward) and z = nz - 1 (+z outward)
+  for (int i = 0; i < nx - 1; i++) {
+    for (int j = 0; j < ny - 1; j++) {
+      quads.push_back({cid(i, j, 0), cid(i, j + 1, 0), cid(i + 1, j + 1, 0), cid(i + 1, j, 0)});
+      quads.push_back({cid(i, j, nz - 1),
+                       cid(i + 1, j, nz - 1),
+                       cid(i + 1, j + 1, nz - 1),
+                       cid(i, j + 1, nz - 1)});
+    }
+  }
+}
+
+
+// extract boundary surface triangles from dim=2 triangles or dim=3 tetrahedra
+static void ExtractBoundaryTriangles(int                     dim,
+                                     const std::vector<int>& elem,
+                                     std::vector<int>&       tris) {
+  tris.clear();
+  if (dim == 2) {
+    tris = elem;
+    return;
+  }
+  if (dim != 3) { return; }
+  struct TriKey {
+    int  a, b, c;
+    bool operator==(const TriKey& o) const { return a == o.a && b == o.b && c == o.c; }
+  };
+  struct TriKeyHash {
+    size_t operator()(const TriKey& k) const {
+      size_t h  = static_cast<size_t>(k.a) * 73856093u;
+      h        ^= static_cast<size_t>(k.b) * 19349663u;
+      h        ^= static_cast<size_t>(k.c) * 83492791u;
+      return h;
+    }
+  };
+  static constexpr int kTetFaces[4][3] = {
+      {0, 2, 1},
+      {0, 1, 3},
+      {1, 2, 3},
+      {2, 0, 3}
+  };
+  std::unordered_map<TriKey, std::pair<int, std::array<int, 3>>, TriKeyHash> counts;
+  int ntet = static_cast<int>(elem.size()) / 4;
+  for (int t = 0; t < ntet; t++) {
+    const int* v = elem.data() + 4 * t;
+    for (int f = 0; f < 4; f++) {
+      int a = v[kTetFaces[f][0]], b = v[kTetFaces[f][1]], c = v[kTetFaces[f][2]];
+      int s[3] = {a, b, c};
+      std::sort(s, s + 3);
+      TriKey key{s[0], s[1], s[2]};
+      auto   it = counts.find(key);
+      if (it == counts.end()) {
+        counts.emplace(key, std::make_pair(1, std::array<int, 3>{a, b, c}));
+      } else {
+        it->second.first++;
+      }
+    }
+  }
+  for (const auto& kv : counts) {
+    if (kv.second.first == 1) {
+      tris.push_back(kv.second.second[0]);
+      tris.push_back(kv.second.second[1]);
+      tris.push_back(kv.second.second[2]);
+    }
+  }
+}
+
+
+// shrink-wrap box surface cage onto input mesh boundary via closest-point + tangential Laplacian
+static void ShrinkWrapCage(int                              nx,
+                           int                              ny,
+                           int                              nz,
+                           const double                     minmax[6],
+                           const std::vector<double>&       surf_verts,
+                           const std::vector<int>&          surf_tris,
+                           std::vector<double>&             cage_pos,
+                           std::vector<std::array<int, 4>>& cage_quads,
+                           std::vector<int>&                grid_to_cage) {
+  int nc = BoxSurfaceNodeCount(nx, ny, nz);
+  if (nc <= 0) {
+    cage_pos.clear();
+    cage_quads.clear();
+    grid_to_cage.clear();
+    return;
+  }
+  BuildBoxSurfaceQuads(nx, ny, nz, grid_to_cage, cage_quads);
+  cage_pos.assign(3 * nc, 0.0);
+  for (int gi = 0; gi < nx; gi++) {
+    for (int gj = 0; gj < ny; gj++) {
+      for (int gk = 0; gk < nz; gk++) {
+        int c = grid_to_cage[(gi * ny + gj) * nz + gk];
+        if (c < 0) { continue; }
+        double s            = static_cast<double>(gi) / (nx - 1);
+        double t            = static_cast<double>(gj) / (ny - 1);
+        double u            = static_cast<double>(gk) / (nz - 1);
+        cage_pos[3 * c + 0] = minmax[0] + s * (minmax[3] - minmax[0]);
+        cage_pos[3 * c + 1] = minmax[1] + t * (minmax[4] - minmax[1]);
+        cage_pos[3 * c + 2] = minmax[2] + u * (minmax[5] - minmax[2]);
+      }
+    }
+  }
+
+  int ntri = static_cast<int>(surf_tris.size()) / 3;
+  if (ntri <= 0) { return; }
+
+  double dx = minmax[3] - minmax[0], dy = minmax[4] - minmax[1], dz = minmax[5] - minmax[2];
+  double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (diag <= mjMINVAL) { return; }
+
+  ShellTriBVH bvh;
+  bvh.Build(surf_verts.data(), surf_tris.data(), ntri);
+
+  // if all box-surface nodes already lie on the input surface (e.g. box/grid), preserve exact box
+  double max_init_dist = 0.0;
+  for (int c = 0; c < nc; c++) {
+    double q[3];
+    max_init_dist = std::max(max_init_dist, bvh.ClosestPoint(cage_pos.data() + 3 * c, q));
+  }
+  if (max_init_dist <= 1e-9 * diag) { return; }
+
+  // build 1-ring adjacency from box quads
+  std::vector<std::vector<int>> nbrs(nc);
+  for (const auto& q : cage_quads) {
+    for (int k = 0; k < 4; k++) {
+      int a = q[k], b = q[(k + 1) & 3];
+      if (std::find(nbrs[a].begin(), nbrs[a].end(), b) == nbrs[a].end()) { nbrs[a].push_back(b); }
+      if (std::find(nbrs[b].begin(), nbrs[b].end(), a) == nbrs[b].end()) { nbrs[b].push_back(a); }
+    }
+  }
+
+  std::vector<double> normals(3 * nc, 0.0);
+  std::vector<double> next_pos(3 * nc, 0.0);
+  constexpr int       kNumIters = 20;
+  for (int iter = 0; iter < kNumIters; iter++) {
+    // closest-point projection onto surface
+    for (int c = 0; c < nc; c++) {
+      double q[3];
+      bvh.ClosestPoint(cage_pos.data() + 3 * c, q);
+      mjuu_copyvec(cage_pos.data() + 3 * c, q, 3);
+    }
+    if (iter >= kNumIters - 2) { continue; }
+
+    // area-weighted vertex normals from current cage quads
+    std::fill(normals.begin(), normals.end(), 0.0);
+    for (const auto& q : cage_quads) {
+      const double* p0    = cage_pos.data() + 3 * q[0];
+      const double* p1    = cage_pos.data() + 3 * q[1];
+      const double* p2    = cage_pos.data() + 3 * q[2];
+      const double* p3    = cage_pos.data() + 3 * q[3];
+      double        e1[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+      double        e2[3] = {p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]};
+      double        fn[3];
+      mjuu_crossvec(fn, e1, e2);
+      for (int k = 0; k < 4; k++) {
+        normals[3 * q[k] + 0] += fn[0];
+        normals[3 * q[k] + 1] += fn[1];
+        normals[3 * q[k] + 2] += fn[2];
+      }
+    }
+
+    // tangential Laplacian smoothing
+    for (int c = 0; c < nc; c++) {
+      double*       nrm    = normals.data() + 3 * c;
+      double        nlen   = std::sqrt(mjuu_dot3(nrm, nrm));
+      const double* pc     = cage_pos.data() + 3 * c;
+      double        avg[3] = {0.0, 0.0, 0.0};
+      for (int nb : nbrs[c]) {
+        avg[0] += cage_pos[3 * nb + 0];
+        avg[1] += cage_pos[3 * nb + 1];
+        avg[2] += cage_pos[3 * nb + 2];
+      }
+      double inv  = nbrs[c].empty() ? 0.0 : 1.0 / static_cast<double>(nbrs[c].size());
+      double d[3] = {avg[0] * inv - pc[0], avg[1] * inv - pc[1], avg[2] * inv - pc[2]};
+      if (nlen > 1e-12) {
+        double nh[3]  = {nrm[0] / nlen, nrm[1] / nlen, nrm[2] / nlen};
+        double dn     = mjuu_dot3(d, nh);
+        d[0]         -= dn * nh[0];
+        d[1]         -= dn * nh[1];
+        d[2]         -= dn * nh[2];
+      }
+      next_pos[3 * c + 0] = pc[0] + 0.25 * d[0];
+      next_pos[3 * c + 1] = pc[1] + 0.25 * d[1];
+      next_pos[3 * c + 2] = pc[2] + 0.25 * d[2];
+    }
+    cage_pos.swap(next_pos);
+  }
+
+  // separate any collapsed or nearly-collapsed cage edges created by closest-point snapping
+  double min_edge  = 1e-2 * diag / std::max({nx, ny, nz});
+  double min_edge2 = min_edge * min_edge;
+  for (int pass = 0; pass < 10; pass++) {
+    bool any_short = false;
+    std::copy(cage_pos.begin(), cage_pos.end(), next_pos.begin());
+    for (int c = 0; c < nc; c++) {
+      const double* pc         = cage_pos.data() + 3 * c;
+      bool          short_edge = false;
+      for (int nb : nbrs[c]) {
+        const double* pn = cage_pos.data() + 3 * nb;
+        double        d2 = (pn[0] - pc[0]) * (pn[0] - pc[0]) +
+                           (pn[1] - pc[1]) * (pn[1] - pc[1]) +
+                           (pn[2] - pc[2]) * (pn[2] - pc[2]);
+        if (d2 < min_edge2) {
+          short_edge = true;
+          break;
+        }
+      }
+      if (!short_edge) { continue; }
+      any_short     = true;
+      double avg[3] = {0.0, 0.0, 0.0};
+      for (int nb : nbrs[c]) {
+        avg[0] += cage_pos[3 * nb + 0];
+        avg[1] += cage_pos[3 * nb + 1];
+        avg[2] += cage_pos[3 * nb + 2];
+      }
+      double inv          = 1.0 / static_cast<double>(nbrs[c].size());
+      next_pos[3 * c + 0] = pc[0] + 0.25 * (avg[0] * inv - pc[0]);
+      next_pos[3 * c + 1] = pc[1] + 0.25 * (avg[1] * inv - pc[1]);
+      next_pos[3 * c + 2] = pc[2] + 0.25 * (avg[2] * inv - pc[2]);
+    }
+    if (!any_short) { break; }
+    cage_pos.swap(next_pos);
+  }
+}
+
+
 // make flexcomp object
 bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vfs) {
   // a mesh asset can only be used by mesh and gmsh flexcomps
@@ -216,6 +731,23 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   // check dim
   if (dflex->dim < 1 || dflex->dim > 3) {
     return comperr(error, "Invalid dim, must be between 1 and 3", error_sz);
+  }
+
+  // shell cages are piecewise-linear triangulated surfaces; disallow quadratic order and strain
+  // equalities with elastic2d
+  if (doftype == mjFCOMPDOF_QUADRATIC && dflex->elastic2d) {
+    return comperr(error,
+                   "dof='quadratic' is not supported with elastic2d; use dof='trilinear' with a "
+                   "finer cellcount",
+                   error_sz);
+  }
+  if (equality == 3 &&
+      (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) &&
+      dflex->elastic2d) {
+    return comperr(error,
+                   "equality='strain' is not supported for interpolated shells (elastic2d != "
+                   "'none'); use elastic2d='both' instead",
+                   error_sz);
   }
 
   // check counts
@@ -410,16 +942,19 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     int order = doftype == mjFCOMPDOF_TRILINEAR ? 1 : 2;
     // cellcount applies to all types (see the nodal mesh below), else single cell
     int cx = 1, cy = 1, cz = 1;
-    if (cellcount[0] >= 0) {
+    if (cellcount[0] >= 0 || cellcount[1] >= 0 || cellcount[2] >= 0) {
       cx = cellcount[0];
       cy = cellcount[1];
       cz = cellcount[2];
+    }
+    if (cx == 0 || cy == 0 || cz == 0) {
+      return comperr(error, "cellcount must be positive", error_sz);
     }
 
     // nodes are indexed with ints
     int ncell[3] = {cx, cy, cz};
     for (int k = 0; k < 3; k++) {
-      bool valid     = ncell[k] >= 0 && ncell[k] <= (INT_MAX - 1) / order;
+      bool valid     = ncell[k] > 0 && ncell[k] <= (INT_MAX - 1) / order;
       count_check[k] = valid ? ncell[k] * order + 1 : -1;
     }
     nnode = mjuu_gridSize(count_check);
@@ -586,9 +1121,12 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   *flex = def.Flex();
   flex->PointToLocal();
 
-  // a single yield strain is also the bending yield strain only of non-interpolated 2D flexes
+  // a single yield strain is also the bending yield strain of 2D shells (including interpolated
+  // shells)
   bool interp = doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC;
-  if (yield_single && (pf->dim != 2 || interp)) { pf->stressyield[1] = 0; }
+  if (yield_single && ((pf->dim != 2 && !pf->elastic2d) || (interp && !pf->elastic2d))) {
+    pf->stressyield[1] = 0;
+  }
 
   flex->model = model;
   flex->id    = id;
@@ -777,137 +1315,190 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     }
 
     // total number of nodes with shared boundaries
-    int nx    = flex->spec.cellcount[0] * flex->spec.order + 1;
-    int ny    = flex->spec.cellcount[1] * flex->spec.order + 1;
-    int nz    = flex->spec.cellcount[2] * flex->spec.order + 1;
-    int nnode = nx * ny * nz;
+    int nx = flex->spec.cellcount[0] * flex->spec.order + 1;
+    int ny = flex->spec.cellcount[1] * flex->spec.order + 1;
+    int nz = flex->spec.cellcount[2] * flex->spec.order + 1;
 
-    // mark empty cells and pin nodes exclusively in empty cells (volume mode only)
-    if (!dflex->elastic2d) { MarkEmptyCells(flex, point.data(), minmax, nx, ny, nz); }
-
-    // shell mode: pin all interior (non-boundary) nodes
     if (dflex->elastic2d) {
+      // shell mode: shrink-wrapped coarse surface cage (boundary nodes only, no interior nodes)
+      std::vector<int>                surf_tris;
+      std::vector<double>             cage_pos;
+      std::vector<std::array<int, 4>> cage_quads;
+      std::vector<int>                grid_to_cage;
+      ExtractBoundaryTriangles(pf->dim, element, surf_tris);
+      ShrinkWrapCage(nx, ny, nz, minmax, point, surf_tris, cage_pos, cage_quads, grid_to_cage);
+      int nc = BoxSurfaceNodeCount(nx, ny, nz);
+
+      // area-lumped mass weight per cage node from wrapped quads
+      std::vector<double> node_area(nc, 0.0);
+      for (const auto& q : cage_quads) {
+        const double* p0    = cage_pos.data() + 3 * q[0];
+        const double* p1    = cage_pos.data() + 3 * q[1];
+        const double* p2    = cage_pos.data() + 3 * q[2];
+        const double* p3    = cage_pos.data() + 3 * q[3];
+        double        e1[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+        double        e2[3] = {p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]};
+        double        cr[3];
+        mjuu_crossvec(cr, e1, e2);
+        double qa = 0.5 * std::sqrt(mjuu_dot3(cr, cr));
+        for (int k = 0; k < 4; k++) { node_area[q[k]] += 0.25 * qa; }
+      }
+
+      // check if any boundary node is pinned -> force centered=false
+      if (centered) {
+        for (int gi = 0; gi < nx && centered; gi++) {
+          for (int gj = 0; gj < ny && centered; gj++) {
+            for (int gk = 0; gk < nz && centered; gk++) {
+              int c = grid_to_cage[(gi * ny + gj) * nz + gk];
+              if (c >= 0 && pinned[(gi * ny + gj) * nz + gk]) { centered = false; }
+            }
+          }
+        }
+      }
+
+      std::vector<double>   node(3 * nc, 0.0);
+      std::vector<mjsBody*> node_bodies;
       for (int gi = 0; gi < nx; gi++) {
         for (int gj = 0; gj < ny; gj++) {
           for (int gk = 0; gk < nz; gk++) {
-            bool is_boundary =
-                (gi == 0 || gi == nx - 1 || gj == 0 || gj == ny - 1 || gk == 0 || gk == nz - 1);
-            if (!is_boundary) { pinned[gi * ny * nz + gj * nz + gk] = true; }
+            int gidx = (gi * ny + gj) * nz + gk;
+            int c    = grid_to_cage[gidx];
+            if (c < 0) { continue; }
+            double px = cage_pos[3 * c + 0];
+            double py = cage_pos[3 * c + 1];
+            double pz = cage_pos[3 * c + 2];
+
+            if (pinned[gidx]) {
+              node[3 * c + 0] = px;
+              node[3 * c + 1] = py;
+              node[3 * c + 2] = pz;
+              mjs_appendString(pf->nodebody, mjs_getName(body->element)->c_str());
+              continue;
+            }
+
+            mjsBody* pb = mjs_addBody(body, 0);
+            pb->pos[0]  = px;
+            pb->pos[1]  = py;
+            pb->pos[2]  = pz;
+            mjuu_zerovec(pb->ipos, 3);
+            pb->mass = node_area[c] > mjMINVAL ? node_area[c] : 1.0;
+            node_bodies.push_back(pb);
+
+            pb->inertia[0]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
+            pb->inertia[1]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
+            pb->inertia[2]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
+            pb->explicitinertial = true;
+
+            for (int d = 0; d < 3; d++) {
+              mjsJoint* jnt = mjs_addJoint(pb, 0);
+              jnt->type     = mjJNT_SLIDE;
+              mjuu_setvec(jnt->pos, 0, 0, 0);
+              mjuu_setvec(jnt->axis, 0, 0, 0);
+              jnt->axis[d] = 1;
+            }
+
+            char txt[100];
+            mju::sprintf_arr(txt, "%s_%d_%d_%d", name.c_str(), gi, gj, gk);
+            mjs_setName(pb->element, txt);
+            mjs_appendString(pf->nodebody, mjs_getName(pb->element)->c_str());
           }
         }
       }
-    }
 
-    // if MarkEmptyCells pinned any nodes, force centered=false
-    // so that pf->node (local positions) is saved to the model
-    if (centered) {
-      for (int i = 0; i < nnode; i++) {
-        if (pinned[i]) {
-          centered = false;
-          break;
+      double total_mass = 0;
+      for (mjsBody* pb : node_bodies) { total_mass += pb->mass; }
+      if (total_mass > 0) {
+        double scale = mass / total_mass;
+        for (mjsBody* pb : node_bodies) {
+          pb->mass       *= scale;
+          pb->inertia[0] *= scale;
+          pb->inertia[1] *= scale;
+          pb->inertia[2] *= scale;
         }
       }
-    }
+      if (!centered) { mjs_setDouble(pf->node, node.data(), node.size()); }
+    } else {
+      // volume mode: 3D lattice with empty-cell pruning
+      int nnode = nx * ny * nz;
+      MarkEmptyCells(flex, point.data(), minmax, nx, ny, nz);
 
-    std::vector<double> node(3 * nnode, 0);
-    int                 idx = 0;
-
-    // Simpson's rule weights for quadratic mass distribution
-    double massP2[3] = {1. / 6., 2. / 3., 1. / 6.};
-
-
-    // collect created bodies for mass normalization
-    std::vector<mjsBody*> node_bodies;
-
-    for (int gi = 0; gi < nx; gi++) {
-      for (int gj = 0; gj < ny; gj++) {
-        for (int gk = 0; gk < nz; gk++) {
-          // parametric position in [0, 1]^3
-          double s = (double)gi / (flex->spec.cellcount[0] * flex->spec.order);
-          double t = (double)gj / (flex->spec.cellcount[1] * flex->spec.order);
-          double u = (double)gk / (flex->spec.cellcount[2] * flex->spec.order);
-
-          // physical position
-          double px = minmax[0] + s * (minmax[3] - minmax[0]);
-          double py = minmax[1] + t * (minmax[4] - minmax[1]);
-          double pz = minmax[2] + u * (minmax[5] - minmax[2]);
-
-          if (pinned[idx]) {
-            node[3 * idx + 0] = px;
-            node[3 * idx + 1] = py;
-            node[3 * idx + 2] = pz;
-            mjs_appendString(pf->nodebody, mjs_getName(body->element)->c_str());
-            idx++;
-            continue;
+      if (centered) {
+        for (int i = 0; i < nnode; i++) {
+          if (pinned[i]) {
+            centered = false;
+            break;
           }
+        }
+      }
 
-          mjsBody* pb = mjs_addBody(body, 0);
-          pb->pos[0]  = px;
-          pb->pos[1]  = py;
-          pb->pos[2]  = pz;
-          mjuu_zerovec(pb->ipos, 3);
+      std::vector<double>   node(3 * nnode, 0);
+      int                   idx = 0;
+      std::vector<mjsBody*> node_bodies;
 
-          // mass distribution
-          if (!dflex->elastic2d) {
+      for (int gi = 0; gi < nx; gi++) {
+        for (int gj = 0; gj < ny; gj++) {
+          for (int gk = 0; gk < nz; gk++) {
+            double s  = (double)gi / (flex->spec.cellcount[0] * flex->spec.order);
+            double t  = (double)gj / (flex->spec.cellcount[1] * flex->spec.order);
+            double u  = (double)gk / (flex->spec.cellcount[2] * flex->spec.order);
+            double px = minmax[0] + s * (minmax[3] - minmax[0]);
+            double py = minmax[1] + t * (minmax[4] - minmax[1]);
+            double pz = minmax[2] + u * (minmax[5] - minmax[2]);
+
+            if (pinned[idx]) {
+              node[3 * idx + 0] = px;
+              node[3 * idx + 1] = py;
+              node[3 * idx + 2] = pz;
+              mjs_appendString(pf->nodebody, mjs_getName(body->element)->c_str());
+              idx++;
+              continue;
+            }
+
+            mjsBody* pb = mjs_addBody(body, 0);
+            pb->pos[0]  = px;
+            pb->pos[1]  = py;
+            pb->pos[2]  = pz;
+            mjuu_zerovec(pb->ipos, 3);
             pb->mass = flex->NodeMassWeight(gi, gj, gk);
-          } else if (doftype == mjFCOMPDOF_TRILINEAR) {
-            pb->mass = 1.0;
-          } else {
-            // local index within the cell for mass computation
-            int li = gi % flex->spec.order;
-            int lj = gj % flex->spec.order;
-            int lk = gk % flex->spec.order;
-            // boundary nodes: average mass contribution
-            int ncells_i = (gi > 0 && gi < nx - 1 && li == 0) ? 2 : 1;
-            int ncells_j = (gj > 0 && gj < ny - 1 && lj == 0) ? 2 : 1;
-            int ncells_k = (gk > 0 && gk < nz - 1 && lk == 0) ? 2 : 1;
-            // use Simpson weights
-            double wi = massP2[li == 0 ? 0 : li];
-            double wj = massP2[lj == 0 ? 0 : lj];
-            double wk = massP2[lk == 0 ? 0 : lk];
-            pb->mass  = wi * wj * wk * ncells_i * ncells_j * ncells_k;
+            node_bodies.push_back(pb);
+
+            pb->inertia[0]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
+            pb->inertia[1]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
+            pb->inertia[2]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
+            pb->explicitinertial = true;
+
+            for (int d = 0; d < 3; d++) {
+              mjsJoint* jnt = mjs_addJoint(pb, 0);
+              jnt->type     = mjJNT_SLIDE;
+              mjuu_setvec(jnt->pos, 0, 0, 0);
+              mjuu_setvec(jnt->axis, 0, 0, 0);
+              jnt->axis[d] = 1;
+            }
+
+            char txt[100];
+            mju::sprintf_arr(txt, "%s_%d_%d_%d", name.c_str(), gi, gj, gk);
+            mjs_setName(pb->element, txt);
+            mjs_appendString(pf->nodebody, mjs_getName(pb->element)->c_str());
+
+            idx++;
           }
-
-          node_bodies.push_back(pb);
-
-          pb->inertia[0]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
-          pb->inertia[1]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
-          pb->inertia[2]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
-          pb->explicitinertial = true;
-
-          for (int d = 0; d < 3; d++) {
-            mjsJoint* jnt = mjs_addJoint(pb, 0);
-            jnt->type     = mjJNT_SLIDE;
-            mjuu_setvec(jnt->pos, 0, 0, 0);
-            mjuu_setvec(jnt->axis, 0, 0, 0);
-            jnt->axis[d] = 1;
-          }
-
-          // construct node name, add to nodebody
-          char txt[100];
-          mju::sprintf_arr(txt, "%s_%d_%d_%d", name.c_str(), gi, gj, gk);
-          mjs_setName(pb->element, txt);
-          mjs_appendString(pf->nodebody, mjs_getName(pb->element)->c_str());
-
-          idx++;
         }
       }
-    }
 
-    // normalize masses so total equals prescribed mass
-    double total_mass = 0;
-    for (mjsBody* pb : node_bodies) { total_mass += pb->mass; }
-    if (total_mass > 0) {
-      double scale = mass / total_mass;
-      for (mjsBody* pb : node_bodies) {
-        pb->mass       *= scale;
-        pb->inertia[0] *= scale;
-        pb->inertia[1] *= scale;
-        pb->inertia[2] *= scale;
+      double total_mass = 0;
+      for (mjsBody* pb : node_bodies) { total_mass += pb->mass; }
+      if (total_mass > 0) {
+        double scale = mass / total_mass;
+        for (mjsBody* pb : node_bodies) {
+          pb->mass       *= scale;
+          pb->inertia[0] *= scale;
+          pb->inertia[1] *= scale;
+          pb->inertia[2] *= scale;
+        }
       }
-    }
 
-    if (!centered) { mjs_setDouble(pf->node, node.data(), node.size()); }
+      if (!centered) { mjs_setDouble(pf->node, node.data(), node.size()); }
+    }
   }
 
   if (!centered || doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) {
@@ -924,45 +1515,26 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       pe->active = true;
       mjs_setString(pe->name1, name.c_str());
     } else if (equality == 3) {
-      // create one strain constraint per finite element, storing element index
-      int  cell_cx = flex->spec.cellcount[0];
-      int  cell_cy = flex->spec.cellcount[1];
-      int  cell_cz = flex->spec.cellcount[2];
-      bool shell   = (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) &&
-                     flex->spec.elastic2d;
-
-      if (shell) {
-        // shell mode: one constraint per boundary face element
-        int nelem_fe = 2 * (cell_cy * cell_cz + cell_cx * cell_cz + cell_cx * cell_cy);
-        for (int fe = 0; fe < nelem_fe; fe++) {
-          mjsEquality* pe = mjs_addEquality(&model->spec, &def.spec);
-          mjs_setDefault(pe->element, &model->Default()->spec);
-          pe->type   = mjEQ_FLEXSTRAIN;
-          pe->active = true;
-          mjs_setString(pe->name1, name.c_str());
-          pe->data[0] = fe;
-          pe->data[1] = -1;  // sentinel: shell mode
-          pe->data[2] = -1;
-        }
-      } else {
-        // volume mode: one constraint per 3D cell
-        for (int ci = 0; ci < cell_cx; ci++) {
-          for (int cj = 0; cj < cell_cy; cj++) {
-            for (int ck = 0; ck < cell_cz; ck++) {
-              // skip empty cells
-              if (!flex->cell_empty.empty() &&
-                  flex->cell_empty[ci * cell_cy * cell_cz + cj * cell_cz + ck]) {
-                continue;
-              }
-              mjsEquality* pe = mjs_addEquality(&model->spec, &def.spec);
-              mjs_setDefault(pe->element, &model->Default()->spec);
-              pe->type   = mjEQ_FLEXSTRAIN;
-              pe->active = true;
-              mjs_setString(pe->name1, name.c_str());
-              pe->data[0] = ci;
-              pe->data[1] = cj;
-              pe->data[2] = ck;
+      // volume mode: create one strain constraint per non-empty 3D cell
+      int cell_cx = flex->spec.cellcount[0];
+      int cell_cy = flex->spec.cellcount[1];
+      int cell_cz = flex->spec.cellcount[2];
+      for (int ci = 0; ci < cell_cx; ci++) {
+        for (int cj = 0; cj < cell_cy; cj++) {
+          for (int ck = 0; ck < cell_cz; ck++) {
+            // skip empty cells
+            if (!flex->cell_empty.empty() &&
+                flex->cell_empty[ci * cell_cy * cell_cz + cj * cell_cz + ck]) {
+              continue;
             }
+            mjsEquality* pe = mjs_addEquality(&model->spec, &def.spec);
+            mjs_setDefault(pe->element, &model->Default()->spec);
+            pe->type   = mjEQ_FLEXSTRAIN;
+            pe->active = true;
+            mjs_setString(pe->name1, name.c_str());
+            pe->data[0] = ci;
+            pe->data[1] = cj;
+            pe->data[2] = ck;
           }
         }
       }
@@ -1759,6 +2331,248 @@ static void CreateFlapStencil(std::vector<StencilFlap>& flaps,
   }
 }
 
+// triangulate shrink-wrapped box-surface quads along shorter diagonals and build edge/flap topology
+static void TriangulateCage(const int                              cellnum[3],
+                            const std::vector<double>&             cage_pos,
+                            const std::vector<std::array<int, 4>>& cage_quads,
+                            std::vector<mjtByte>&                  cage_diag,
+                            std::vector<int>&                      cage_elem,
+                            std::vector<int>&                      cage_elemedge,
+                            std::vector<StencilFlap>&              flaps,
+                            std::vector<int>&                      tri_quad_id) {
+  int nq = static_cast<int>(cage_quads.size());
+  cage_diag.assign(nq, 0);
+  tri_quad_id.clear();
+  tri_quad_id.reserve(2 * nq);
+  for (int qi = 0; qi < nq; qi++) {
+    const auto&   q   = cage_quads[qi];
+    const double* p0  = cage_pos.data() + 3 * q[0];
+    const double* p1  = cage_pos.data() + 3 * q[1];
+    const double* p2  = cage_pos.data() + 3 * q[2];
+    const double* p3  = cage_pos.data() + 3 * q[3];
+    double        d02 = (p2[0] - p0[0]) * (p2[0] - p0[0]) +
+                        (p2[1] - p0[1]) * (p2[1] - p0[1]) +
+                        (p2[2] - p0[2]) * (p2[2] - p0[2]);
+    double        d13 = (p3[0] - p1[0]) * (p3[0] - p1[0]) +
+                        (p3[1] - p1[1]) * (p3[1] - p1[1]) +
+                        (p3[2] - p1[2]) * (p3[2] - p1[2]);
+    cage_diag[qi]     = (d02 <= d13 + 1e-12 * std::max(1.0, std::max(d02, d13))) ? 0 : 1;
+    tri_quad_id.push_back(qi);
+    tri_quad_id.push_back(qi);
+  }
+
+  int              ntri  = 2 * nq;
+  int              nedge = 3 * nq;
+  int              nn    = nq + 2;
+  std::vector<int> cage_edge(2 * nedge);
+  std::vector<int> cage_edgeflap(2 * nedge);
+  std::vector<int> scratch(17 * nn);
+  cage_elem.assign(3 * ntri, 0);
+  cage_elemedge.assign(3 * ntri, 0);
+  static_assert(sizeof(mjtBool) == sizeof(mjtByte));
+  mj_flexCageTopo(cellnum,
+                  reinterpret_cast<const mjtBool*>(cage_diag.data()),
+                  cage_elem.data(),
+                  cage_elemedge.data(),
+                  cage_edge.data(),
+                  cage_edgeflap.data(),
+                  scratch.data());
+
+  flaps.resize(nedge);
+  for (int e = 0; e < nedge; e++) {
+    flaps[e].vertices[0] = cage_edge[2 * e + 0];
+    flaps[e].vertices[1] = cage_edge[2 * e + 1];
+    flaps[e].vertices[2] = cage_edgeflap[2 * e + 0];
+    flaps[e].vertices[3] = cage_edgeflap[2 * e + 1];
+  }
+}
+
+
+// bind each high-res vertex linearly to 4 coarse cage nodes (closest cage triangle + best
+// non-coplanar 4th cage node) with exact rest reconstruction sum_k w_k * p_{n_k} == x_v
+static void BindVerticesToCage(const std::vector<double>& vertxpos,
+                               int                        nvert,
+                               const std::vector<double>& cage_pos,
+                               int                        nnode,
+                               const std::vector<int>&    cage_elem,
+                               std::vector<int>&          vertnode,
+                               std::vector<double>&       vertweight,
+                               std::vector<int>&          vertcell) {
+  int ntri = static_cast<int>(cage_elem.size()) / 3;
+  vertnode.assign(4 * nvert, 0);
+  vertweight.assign(4 * nvert, 0.0);
+  vertcell.assign(nvert, 0);
+  if (nvert <= 0 || ntri <= 0 || nnode <= 0) { return; }
+
+  double bmin[3] = {cage_pos[0], cage_pos[1], cage_pos[2]};
+  double bmax[3] = {cage_pos[0], cage_pos[1], cage_pos[2]};
+  for (int c = 1; c < nnode; c++) {
+    for (int a = 0; a < 3; a++) {
+      bmin[a] = std::min(bmin[a], cage_pos[3 * c + a]);
+      bmax[a] = std::max(bmax[a], cage_pos[3 * c + a]);
+    }
+  }
+  double dx = bmax[0] - bmin[0], dy = bmax[1] - bmin[1], dz = bmax[2] - bmin[2];
+  double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+  if (diag <= mjMINVAL) { diag = 1.0; }
+
+  double area2_tol = 1e-12 * diag * diag;
+  double denom_tol = area2_tol * area2_tol;
+
+  std::vector<double> tri_n(3 * ntri, 0.0);
+  std::vector<double> tri_c(3 * ntri, 0.0);
+  for (int t = 0; t < ntri; t++) {
+    const double* p0    = cage_pos.data() + 3 * cage_elem[3 * t + 0];
+    const double* p1    = cage_pos.data() + 3 * cage_elem[3 * t + 1];
+    const double* p2    = cage_pos.data() + 3 * cage_elem[3 * t + 2];
+    double        e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    double        e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    double        nrm[3];
+    mjuu_crossvec(nrm, e1, e2);
+    double nlen = std::sqrt(mjuu_dot3(nrm, nrm));
+    if (nlen > area2_tol) {
+      tri_n[3 * t + 0] = nrm[0] / nlen;
+      tri_n[3 * t + 1] = nrm[1] / nlen;
+      tri_n[3 * t + 2] = nrm[2] / nlen;
+    }
+    for (int a = 0; a < 3; a++) { tri_c[3 * t + a] = (p0[a] + p1[a] + p2[a]) / 3.0; }
+  }
+
+  ShellTriBVH bvh;
+  bvh.Build(cage_pos.data(), cage_elem.data(), ntri, area2_tol);
+
+  for (int vi = 0; vi < nvert; vi++) {
+    const double* x = vertxpos.data() + 3 * vi;
+    double        q[3];
+    int           ti = 0;
+    bvh.ClosestPoint(x, q, &ti);
+    vertcell[vi] = ti;
+
+    int           n0 = cage_elem[3 * ti + 0];
+    int           n1 = cage_elem[3 * ti + 1];
+    int           n2 = cage_elem[3 * ti + 2];
+    const double* p0 = cage_pos.data() + 3 * n0;
+    const double* p1 = cage_pos.data() + 3 * n1;
+    const double* p2 = cage_pos.data() + 3 * n2;
+    const double* nh = tri_n.data() + 3 * ti;
+    const double* tc = tri_c.data() + 3 * ti;
+
+    double ab[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+    double ac[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+    double ap[3] = {x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]};
+    double d00   = mjuu_dot3(ab, ab);
+    double d01   = mjuu_dot3(ab, ac);
+    double d11   = mjuu_dot3(ac, ac);
+    double denom = d00 * d11 - d01 * d01;
+
+    if (denom <= denom_tol) {
+      vertnode[4 * vi + 0]   = n0;
+      vertnode[4 * vi + 1]   = n0;
+      vertnode[4 * vi + 2]   = n0;
+      vertnode[4 * vi + 3]   = n0;
+      vertweight[4 * vi + 0] = 1.0;
+      continue;
+    }
+
+    double h = mjuu_dot3(ap, nh);
+    if (std::abs(h) <= 1e-12 * diag) {
+      double r_ab            = mjuu_dot3(ap, ab);
+      double r_ac            = mjuu_dot3(ap, ac);
+      double u               = (d11 * r_ab - d01 * r_ac) / denom;
+      double v               = (d00 * r_ac - d01 * r_ab) / denom;
+      vertnode[4 * vi + 0]   = n0;
+      vertnode[4 * vi + 1]   = n1;
+      vertnode[4 * vi + 2]   = n2;
+      vertnode[4 * vi + 3]   = n0;
+      vertweight[4 * vi + 0] = 1.0 - u - v;
+      vertweight[4 * vi + 1] = u;
+      vertweight[4 * vi + 2] = v;
+      vertweight[4 * vi + 3] = 0.0;
+    } else {
+      int    best_n3    = -1;
+      double best_score = std::numeric_limits<double>::infinity();
+      double best_leb   = std::numeric_limits<double>::infinity();
+      double best_w[4]  = {1.0, 0.0, 0.0, 0.0};
+      for (double thresh : {0.05 * diag, 1e-6 * diag, 1e-12 * diag}) {
+        for (int c = 0; c < nnode; c++) {
+          const double* p3    = cage_pos.data() + 3 * c;
+          double        d3[3] = {p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]};
+          double        h3    = mjuu_dot3(d3, nh);
+          if (std::abs(h3) <= thresh) { continue; }
+          double w3     = h / h3;
+          double res[3] = {ap[0] - w3 * d3[0], ap[1] - w3 * d3[1], ap[2] - w3 * d3[2]};
+          double r_ab   = mjuu_dot3(res, ab);
+          double r_ac   = mjuu_dot3(res, ac);
+          double u      = (d11 * r_ab - d01 * r_ac) / denom;
+          double v      = (d00 * r_ac - d01 * r_ab) / denom;
+          double w0     = 1.0 - u - v - w3;
+          double leb    = std::abs(w0) + std::abs(u) + std::abs(v) + std::abs(w3);
+          double dt[3]  = {p3[0] - tc[0], p3[1] - tc[1], p3[2] - tc[2]};
+          double score  = leb + 0.25 * std::sqrt(mjuu_dot3(dt, dt)) / diag;
+          if (score < best_score) {
+            best_score = score;
+            best_leb   = leb;
+            best_n3    = c;
+            best_w[0]  = w0;
+            best_w[1]  = u;
+            best_w[2]  = v;
+            best_w[3]  = w3;
+          }
+        }
+        if (best_n3 >= 0 && best_leb <= 4.0) { break; }
+      }
+
+      // cap extrapolation amplification: if no 4-node affine fit has bounded Lebesgue norm (e.g. a
+      // vertex far outside a thin 1-cell cage), fall back to convex projection onto closest point q
+      if (best_n3 < 0 || best_leb > 4.0) {
+        double aq[3] = {q[0] - p0[0], q[1] - p0[1], q[2] - p0[2]};
+        double r_ab  = mjuu_dot3(aq, ab);
+        double r_ac  = mjuu_dot3(aq, ac);
+        double u     = std::clamp((d11 * r_ab - d01 * r_ac) / denom, 0.0, 1.0);
+        double v     = std::clamp((d00 * r_ac - d01 * r_ab) / denom, 0.0, 1.0);
+        if (u + v > 1.0) {
+          double s  = 1.0 / (u + v);
+          u        *= s;
+          v        *= s;
+        }
+        vertnode[4 * vi + 0]   = n0;
+        vertnode[4 * vi + 1]   = n1;
+        vertnode[4 * vi + 2]   = n2;
+        vertnode[4 * vi + 3]   = n0;
+        vertweight[4 * vi + 0] = 1.0 - u - v;
+        vertweight[4 * vi + 1] = u;
+        vertweight[4 * vi + 2] = v;
+        vertweight[4 * vi + 3] = 0.0;
+      } else {
+        vertnode[4 * vi + 0]   = n0;
+        vertnode[4 * vi + 1]   = n1;
+        vertnode[4 * vi + 2]   = n2;
+        vertnode[4 * vi + 3]   = best_n3;
+        vertweight[4 * vi + 0] = best_w[0];
+        vertweight[4 * vi + 1] = best_w[1];
+        vertweight[4 * vi + 2] = best_w[2];
+        vertweight[4 * vi + 3] = best_w[3];
+      }
+    }
+
+    // snap roundoff-level weights to exact zero so contact stencils stay compiler-independent
+    double* w       = vertweight.data() + 4 * vi;
+    double  wsum    = 0.0;
+    bool    snapped = false;
+    for (int j = 0; j < 4; j++) {
+      if (w[j] != 0.0 && std::abs(w[j]) <= 1e-12) {
+        w[j]    = 0.0;
+        snapped = true;
+      }
+      wsum += w[j];
+    }
+    if (snapped && std::abs(wsum) > 1e-12) {
+      double inv = 1.0 / wsum;
+      for (int j = 0; j < 4; j++) { w[j] *= inv; }
+    }
+  }
+}
+
 // compute area-weighted dependent-normal Crouzeix-Raviart 2D shell bending data:
 //   bending[0 .. nedge-1]:       rest dihedral angle theta_0 per edge (0 for boundary edges)
 //   bending[nedge + 6*t + 0..5]: upper triangle [M00, M01, M02, M11, M12, M22] of the 3x3 SPD
@@ -2453,223 +3267,6 @@ void inline ComputeLinearStiffness(std::vector<double>&       K,
 }
 
 
-// compute the linear stiffness matrix for a flat 2D quad face element (membrane)
-//   K:      output stiffness matrix, size 3*npe x 3*npe, npe = (order+1)^2
-//   pos:    node positions (3*npe doubles), ordered row-major in 2D parametric domain
-//   E, nu:  Young's modulus and Poisson's ratio
-//   order:  interpolation order (1 or 2)
-//   thickness: shell thickness
-//   normal_axis: axis perpendicular to the face (0=x, 1=y, 2=z)
-//   shear:  in-plane shear modulus in the face axes (axis0, axis1); 0: isotropic
-void inline ComputeLinearStiffness2D(std::vector<double>& K,
-                                     const double*        pos,
-                                     double               E,
-                                     double               nu,
-                                     int                  order,
-                                     double               thickness,
-                                     int                  normal_axis,
-                                     double               shear = 0) {
-  int nbasis = order + 1;
-  int npe    = nbasis * nbasis;  // nodes per face element
-  int ndof   = 3 * npe;
-
-  // in-plane axes
-  int axis0 = (normal_axis + 1) % 3;  // slow-varying
-  int axis1 = (normal_axis + 2) % 3;  // fast-varying
-
-  // compute quadrature points
-  std::vector<double> points(nbasis);
-  std::vector<double> weight(nbasis);
-  quadratureGaussLegendre(points.data(), weight.data(), nbasis, 0, 1);
-
-  // compute element transformation (diagonal Jacobian on flat face)
-  double d0 = (pos + 3 * (npe - 1))[axis0] - pos[axis0];  // extent along axis0
-  double d1 = (pos + 3 * (npe - 1))[axis1] - pos[axis1];  // extent along axis1
-  if (d0 == 0 || d1 == 0) { throw mjCError(nullptr, "degenerate 2D element with zero extent"); }
-  double detJ  = d0 * d1;
-  double invJ0 = 1.0 / d0;
-  double invJ1 = 1.0 / d1;
-
-  // plane-stress Lamé parameter: lambda* = E*nu/(1 - nu^2)
-  double la = E * nu / (1.0 - nu * nu);
-  double mu = E / (2.0 * (1.0 + nu));
-
-  // basis function gradients (2-component)
-  std::vector<std::array<double, 2>> F(npe);
-
-  // loop over quadrature points (2D)
-  for (int ps = 0; ps < nbasis; ps++) {
-    for (int pt = 0; pt < nbasis; pt++) {
-      double s    = points[ps];
-      double t    = points[pt];
-      double dvol = weight[ps] * weight[pt] * detJ * thickness;
-      int    dof  = 0;
-
-      // cartesian product of 2D basis functions
-      for (int b0 = 0; b0 < nbasis; b0++) {
-        for (int b1 = 0; b1 < nbasis; b1++) {
-          F[dof][0] = dphi(s, b0, order) * phi(t, b1, order);
-          F[dof][1] = phi(s, b0, order) * dphi(t, b1, order);
-          dof++;
-        }
-      }
-
-      if (dof != npe) { throw mjCError(nullptr, "incorrect number of 2D basis functions"); }
-
-      // tensor contraction: pure membrane (in-plane strain only)
-      // only loop over in-plane displacement directions to avoid transverse
-      // shear strains (ε_{normal,α}) which are spurious for thin shells
-      int inplane[2] = {axis0, axis1};
-      for (int i = 0; i < npe; i++) {
-        for (int j = 0; j < npe; j++) {
-          Matrix du;
-          Matrix dv;
-          du.fill({0, 0, 0});
-          dv.fill({0, 0, 0});
-          for (int ki = 0; ki < 2; ki++) {
-            int k = inplane[ki];
-            for (int li = 0; li < 2; li++) {
-              int l        = inplane[li];
-              du[k][axis0] = invJ0 * F[i][0];
-              du[k][axis1] = invJ1 * F[i][1];
-              dv[l][axis0] = invJ0 * F[j][0];
-              dv[l][axis1] = invJ1 * F[j][1];
-
-              K[ndof * (3 * i + k) + 3 * j + l] -= la * trace(du) * trace(dv) * dvol;
-              K[ndof * (3 * i + k) + 3 * j + l] -= 2 * mu * trace(inner(sym(du), sym(dv))) * dvol;
-              if (shear > 0) {
-                K[ndof * (3 * i + k) + 3 * j + l] -=
-                    4 * (shear - mu) * sym(du)[axis0][axis1] * sym(dv)[axis0][axis1] * dvol;
-              }
-              mjuu_zerovec(du[k].data(), 3);
-              mjuu_zerovec(dv[l].data(), 3);
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-
-// compute the bilinear warp mode for a 2D face element
-//   warp:        output mode vector (ndof doubles), normalized to unit length
-//   pos:         node positions (3*npe doubles)
-//   npe:         nodes per element ((order+1)^2)
-//   order:       interpolation order (1 or 2)
-//   normal_axis: axis perpendicular to the face (0=x, 1=y, 2=z)
-static void ComputeWarpMode(double* warp, const double* pos, int npe, int order, int normal_axis) {
-  int ndof   = 3 * npe;
-  int nbasis = order + 1;
-
-  // zero out
-  std::fill(warp, warp + ndof, 0.0);
-
-  // evaluate warp pattern (1-2s)(1-2t) at each node
-  for (int b0 = 0; b0 < nbasis; b0++) {
-    for (int b1 = 0; b1 < nbasis; b1++) {
-      int    node = b0 * nbasis + b1;
-      double s    = static_cast<double>(b0) / (nbasis - 1);
-      double t    = static_cast<double>(b1) / (nbasis - 1);
-
-      warp[3 * node + normal_axis] = (1 - 2 * s) * (1 - 2 * t);
-    }
-  }
-
-  // orthogonalize against rigid body modes (6 modes: 3 translations + 3 rotations)
-  // this is a no-op for rectangular elements (warp is already orthogonal)
-  // but keeps the code robust for non-square elements
-  double centroid[3] = {0, 0, 0};
-  for (int n = 0; n < npe; n++) {
-    for (int k = 0; k < 3; k++) { centroid[k] += pos[3 * n + k]; }
-  }
-  for (int k = 0; k < 3; k++) { centroid[k] /= npe; }
-
-  // build and orthonormalize rigid body modes inline
-  std::vector<double> rigid(6 * ndof, 0.0);
-
-  // translations
-  for (int n = 0; n < npe; n++) {
-    rigid[0 * ndof + 3 * n + 0] = 1;
-    rigid[1 * ndof + 3 * n + 1] = 1;
-    rigid[2 * ndof + 3 * n + 2] = 1;
-  }
-
-  // rotations about centroid
-  for (int n = 0; n < npe; n++) {
-    double rx = pos[3 * n + 0] - centroid[0];
-    double ry = pos[3 * n + 1] - centroid[1];
-    double rz = pos[3 * n + 2] - centroid[2];
-
-    rigid[3 * ndof + 3 * n + 1] = -rz;
-    rigid[3 * ndof + 3 * n + 2] = ry;
-    rigid[4 * ndof + 3 * n + 0] = rz;
-    rigid[4 * ndof + 3 * n + 2] = -rx;
-    rigid[5 * ndof + 3 * n + 0] = -ry;
-    rigid[5 * ndof + 3 * n + 1] = rx;
-  }
-
-  // orthonormalize rigid modes via modified Gram-Schmidt
-  for (int i = 0; i < 6; i++) {
-    double* ri = rigid.data() + i * ndof;
-    for (int j = 0; j < i; j++) {
-      const double* rj  = rigid.data() + j * ndof;
-      double        dot = 0;
-      for (int k = 0; k < ndof; k++) dot += ri[k] * rj[k];
-      for (int k = 0; k < ndof; k++) ri[k] -= dot * rj[k];
-    }
-    double norm2 = 0;
-    for (int k = 0; k < ndof; k++) norm2 += ri[k] * ri[k];
-    if (norm2 > 1e-20) {
-      double inv_norm = 1.0 / std::sqrt(norm2);
-      for (int k = 0; k < ndof; k++) ri[k] *= inv_norm;
-    }
-  }
-
-  // project warp against rigid modes
-  for (int i = 0; i < 6; i++) {
-    const double* ri  = rigid.data() + i * ndof;
-    double        dot = 0;
-    for (int k = 0; k < ndof; k++) dot += warp[k] * ri[k];
-    for (int k = 0; k < ndof; k++) warp[k] -= dot * ri[k];
-  }
-
-  // normalize
-  double norm2 = 0;
-  for (int k = 0; k < ndof; k++) norm2 += warp[k] * warp[k];
-  if (norm2 > 1e-20) {
-    double inv_norm = 1.0 / std::sqrt(norm2);
-    for (int k = 0; k < ndof; k++) warp[k] *= inv_norm;
-  }
-}
-
-
-// compute the warp bending stiffness for a 2D face element
-// uses plate bending theory: the warp mode is a pure twist (κ_xy),
-// with bending stiffness proportional to t³ (no shear locking)
-//   pos:          node positions (3*npe doubles)
-//   npe:          nodes per element
-//   normal_axis:  axis perpendicular to the face
-//   E, nu:        Young's modulus and Poisson's ratio
-//   thickness:    shell thickness
-static double ComputeWarpStiffness(
-    const double* pos, int npe, int normal_axis, double E, double nu, double thickness) {
-  int    axis0 = (normal_axis + 1) % 3;
-  int    axis1 = (normal_axis + 2) % 3;
-  double d0    = std::abs(pos[3 * (npe - 1) + axis0] - pos[axis0]);
-  double d1    = std::abs(pos[3 * (npe - 1) + axis1] - pos[axis1]);
-
-  if (d0 < 1e-30 || d1 < 1e-30) return 0;
-
-  // plate bending rigidity: D = E*t³ / (12*(1-ν²))
-  double D = E * thickness * thickness * thickness / (12.0 * (1.0 - nu * nu));
-
-  // warp stiffness from twist curvature Rayleigh quotient:
-  //   w^T K_bend w / |w|^2 = D*(1-ν)*4 / (d0*d1)
-  return D * (1.0 - nu) * 4.0 / (d0 * d1);
-}
-
-
 // Eigendecompose cell stiffness matrix and store scaled eigenvectors.
 // K_cell is n×n stored (negative convention: K_stored = -K_physical).
 // Output layout in `out`:
@@ -2775,21 +3372,43 @@ int mjCFlex::PlasticNum() const {
   bool compiled  = !stiffness.empty() || !bending.empty();
   bool is_interp = compiled ? interpolated : !spec_nodebody_.empty();
   if (is_interp) {
-    double yld  = compiled ? stressyield[0] : spec.stressyield[0];  // no bending plasticity
+    double yld0 = compiled ? stressyield[0] : spec.stressyield[0];
+    double yld1 = compiled ? stressyield[1] : spec.stressyield[1];
     double yng  = compiled ? young : spec.young;
     int    el2d = compiled ? elastic2d : spec.elastic2d;
     double thk  = compiled ? thickness : spec.thickness;
-    if (yld <= 0 || yng <= 0 || has_strain_eq) { return 0; }
-    if (model) {
+    if (yng <= 0) { return 0; }
+    bool strain_eq = has_strain_eq;
+    if (!strain_eq && model) {
       for (auto* equality : model->Equalities()) {
-        if (equality->spec.type == mjEQ_FLEXSTRAIN && *equality->spec.name1 == name) { return 0; }
+        if (equality->spec.type == mjEQ_FLEXSTRAIN && *equality->spec.name1 == name) {
+          strain_eq = true;
+          break;
+        }
       }
     }
     int cx = spec.cellcount[0], cy = spec.cellcount[1], cz = spec.cellcount[2];
     if (cx <= 0 || cy <= 0 || cz <= 0) { return 0; }
-    if (el2d == 0) { return 6 * cx * cy * cz; }
-    if ((el2d & 2) && thk > 0) { return 3 * 2 * (cy * cz + cx * cz + cx * cy); }
-    return 0;
+    if (el2d == 0) {
+      if (yld0 <= 0 || strain_eq) { return 0; }
+      return 6 * cx * cy * cz;
+    }
+    if (thk <= 0) { return 0; }
+    if (compiled) {
+      int mode = PlasticMode();
+      int nq   = NumCells();
+      int pnum = 0;
+      if (mode & 2) { pnum += 3 * (2 * nq); }
+      if (mode & 1) { pnum += 3 * nq; }
+      return pnum;
+    }
+    int ord = spec.order > 0 ? spec.order : 1;
+    int ex = cx * ord, ey = cy * ord, ez = cz * ord;
+    int nquad = 2 * (ex * ey + ey * ez + ex * ez);
+    int pnum  = 0;
+    if ((el2d & 2) && yld0 > 0) { pnum += 3 * (2 * nquad); }
+    if ((el2d & 1) && yld1 > 0) { pnum += 3 * nquad; }
+    return pnum;
   }
   if (compiled) {
     // per-edge time-parallel (t, u) reference frames of a 1D DER open rod chain (6*nedge numbers)
@@ -2856,14 +3475,30 @@ int mjCFlex::PlasticNum() const {
   return pnum;
 }
 
-// number of stretching plastic state entries of a non-interpolated flex, compiled or not; they come
-// first, followed by the bending entries
+// number of stretching plastic state entries of a non-interpolated or shell-cage flex, compiled
+// or not; they come first, followed by the bending entries
 int mjCFlex::PlasticStretchNum() const {
   if (!stiffness.empty() || !bending.empty()) {
-    return !interpolated && (PlasticMode() & 2) ? (dim == 2 ? 3 : 6) * nelem : 0;
+    if (interpolated) { return elastic2d && (PlasticMode() & 2) ? 3 * (2 * NumCells()) : 0; }
+    return (PlasticMode() & 2) ? (dim == 2 ? 3 : 6) * nelem : 0;
+  }
+  if (!spec_nodebody_.empty()) {
+    if (!spec.elastic2d ||
+        !(spec.elastic2d & 2) ||
+        spec.young <= 0 ||
+        spec.thickness <= 0 ||
+        spec.stressyield[0] <= 0) {
+      return 0;
+    }
+    int cx = spec.cellcount[0], cy = spec.cellcount[1], cz = spec.cellcount[2];
+    if (cx <= 0 || cy <= 0 || cz <= 0) { return 0; }
+    int ord = spec.order > 0 ? spec.order : 1;
+    int ex = cx * ord, ey = cy * ord, ez = cz * ord;
+    int nquad = 2 * (ex * ey + ey * ez + ex * ez);
+    return 3 * (2 * nquad);
   }
   bool rgd = !spec_vert_.empty() && spec_vertbody_.size() == 1;
-  if (rgd || !spec_nodebody_.empty() || spec.young <= 0 || spec.stressyield[0] <= 0) { return 0; }
+  if (rgd || spec.young <= 0 || spec.stressyield[0] <= 0) { return 0; }
   bool shell = spec.dim == 2 && spec.thickness > 0 && spec.elastic2d >= 2;
   if (!shell && spec.dim != 3) { return 0; }
   return (spec.dim == 2 ? 3 : 6) * ((int)spec_elem_.size() / (spec.dim + 1));
@@ -2873,10 +3508,24 @@ int mjCFlex::PlasticStretchNum() const {
 // stretching first, if and only if its yield strain is positive
 int mjCFlex::PlasticMode() const {
   if (rigid || dim < 2) { return 0; }
-  if (interpolated) { return PlasticNum() > 0 ? 2 : 0; }
-  int mode = 0;
-  if (!stiffness.empty() && stiffness[0] != 0 && stressyield[0] > 0) { mode |= 2; }
-  if (dim == 2 && !bending.empty() && thickness > 0 && stressyield[1] > 0) { mode |= 1; }
+  if (interpolated && !elastic2d) { return PlasticNum() > 0 ? 2 : 0; }
+  int  mode        = 0;
+  bool has_stretch = false;
+  if (interpolated) {
+    int nce = 2 * NumCells();
+    for (int t = 0; t < nce && 21 * t < static_cast<int>(stiffness.size()); t++) {
+      if (stiffness[21 * t] != 0) {
+        has_stretch = true;
+        break;
+      }
+    }
+  } else if (!stiffness.empty() && stiffness[0] != 0) {
+    has_stretch = true;
+  }
+  if (has_stretch && stressyield[0] > 0) { mode |= 2; }
+  if ((dim == 2 || elastic2d) && !bending.empty() && thickness > 0 && stressyield[1] > 0) {
+    mode |= 1;
+  }
   return mode;
 }
 
@@ -3246,249 +3895,6 @@ void mjCFlex::CacheFcmGeometry(const std::string& key) {
 }
 
 
-// compute interpolated shell bending edge data
-// enumerates intra-surface and corner edges, stores per-edge metadata:
-//   [fe_A, fe_B, local_A[2], local_B[2], stiffness, dn0[3]]
-static void ComputeInterpBending(std::vector<double>&       bending,
-                                 const std::vector<double>& nodexpos_local,
-                                 int                        order,
-                                 const int                  cellcount[3],
-                                 double                     young,
-                                 double                     poisson,
-                                 double                     thickness) {
-  // bending modulus D = E * t^3 / (12 * (1 - nu^2))
-  double D_bend = young * thickness * thickness * thickness / (12.0 * (1.0 - poisson * poisson));
-
-  int cx = cellcount[0], cy = cellcount[1], cz = cellcount[2];
-  int ny_global = cy * order + 1;
-  int nz_global = cz * order + 1;
-  int npe       = (order + 1) * (order + 1);  // nodes per 2D face element
-
-  // face layout: 6 surfaces of the box
-  //   face 0: x=0, face 1: x=max, face 2: y=0, face 3: y=max,
-  //   face 4: z=0, face 5: z=max
-  int face_sizes[6]  = {cy * cz, cy * cz, cx * cz, cx * cz, cx * cy, cx * cy};
-  int face_normal[6] = {0, 0, 1, 1, 2, 2};
-  int face_count1[6] = {cz, cz, cx, cx, cy, cy};
-  int face_fixed[6]  = {0, cx * order, 0, cy * order, 0, cz * order};
-
-  // gather node positions for one face element
-  auto gather_face_nodes = [&](int face_id, int within_face, std::vector<double>& fpos) {
-    int nax = face_normal[face_id];
-    int a0  = (nax + 1) % 3;
-    int a1  = (nax + 2) % 3;
-    int c1  = face_count1[face_id];
-    int gf  = face_fixed[face_id];
-    int q0  = within_face / c1;
-    int q1  = within_face % c1;
-    fpos.resize(3 * npe);
-    int loc = 0;
-    for (int l0 = 0; l0 <= order; l0++) {
-      for (int l1 = 0; l1 <= order; l1++) {
-        int g[3];
-        g[nax]   = gf;
-        g[a0]    = q0 * order + l0;
-        g[a1]    = q1 * order + l1;
-        int gidx = g[0] * ny_global * nz_global + g[1] * nz_global + g[2];
-        mjuu_copyvec(fpos.data() + 3 * loc, &nodexpos_local[3 * gidx], 3);
-        loc++;
-      }
-    }
-  };
-
-  // compute unnormalized normal and tangents at a parametric point
-  auto compute_normal = [&](const std::vector<double>& fpos,
-                            const double               local[2],
-                            double                     normal[3],
-                            double                     t1[3],
-                            double                     t2[3]) {
-    mjuu_zerovec(t1, 3);
-    mjuu_zerovec(t2, 3);
-    int idx = 0;
-    for (int l0 = 0; l0 <= order; l0++) {
-      for (int l1 = 0; l1 <= order; l1++) {
-        double g0 = dphi(local[0], l0, order) * phi(local[1], l1, order);
-        double g1 = phi(local[0], l0, order) * dphi(local[1], l1, order);
-        for (int d = 0; d < 3; d++) {
-          t1[d] += fpos[3 * idx + d] * g0;
-          t2[d] += fpos[3 * idx + d] * g1;
-        }
-        idx++;
-      }
-    }
-    mjuu_crossvec(normal, t1, t2);
-  };
-
-  // face cumulative offsets
-  int face_cumul[6];
-  face_cumul[0] = 0;
-  for (int f = 1; f < 6; f++) { face_cumul[f] = face_cumul[f - 1] + face_sizes[f - 1]; }
-
-  int face_count0[6] = {cy, cy, cz, cz, cx, cx};
-
-  int cells[3] = {cx, cy, cz};
-
-  // find the neighbor of face element (fid, q0, q1) across the edge in
-  // direction dir (0=a0, 1=a1) at side (+1 or -1).
-  // returns (fid_B, within_B) and fills local_A, local_B with parametric
-  // midpoint coordinates on each side of the shared edge.
-  auto get_neighbor =
-      [&](int fid, int q0, int q1, int dir, int side, double local_A[2], double local_B[2])
-      -> std::pair<int, int> {
-    int nax = fid / 2, sign_f = fid % 2;
-    int a0 = (nax + 1) % 3, a1 = (nax + 2) % 3;
-    int nc1 = face_count1[fid];
-
-    // parametric coordinates on face A at the shared edge
-    local_A[0] = (dir == 0) ? (side > 0 ? 1.0 : 0.0) : 0.5;
-    local_A[1] = (dir == 1) ? (side > 0 ? 1.0 : 0.0) : 0.5;
-
-    // check if neighbor is on the same face (internal)
-    int q_nb  = (dir == 0 ? q0 : q1) + side;
-    int q_max = (dir == 0) ? face_count0[fid] : nc1;
-    if (q_nb >= 0 && q_nb < q_max) {
-      // internal neighbor
-      int q0_B   = (dir == 0) ? q_nb : q0;
-      int q1_B   = (dir == 0) ? q1 : q_nb;
-      local_B[0] = (dir == 0) ? (side > 0 ? 0.0 : 1.0) : 0.5;
-      local_B[1] = (dir == 1) ? (side > 0 ? 0.0 : 1.0) : 0.5;
-      return {fid, q0_B * nc1 + q1_B};
-    }
-
-    // boundary neighbor: cross to adjacent face on the box
-    int ax    = (dir == 0) ? a0 : a1;         // axis being crossed
-    int fid_B = 2 * ax + (side > 0 ? 1 : 0);  // neighboring face
-    int nc1_B = face_count1[fid_B];
-
-    // the running coordinate along the shared edge maps to the neighbor face:
-    //   dir=0: edge runs along a1, maps to a0_B = (ax+1)%3 = a1 → q0_B
-    //   dir=1: edge runs along a0, maps to a1_B = (ax+2)%3 = a0 → q1_B
-    // the boundary position maps to the other axis on face B (= nax of face A):
-    //   q_boundary = sign_f ? cells[nax]-1 : 0
-    int q_run      = (dir == 0) ? q1 : q0;
-    int q_boundary = sign_f ? (cells[nax] - 1) : 0;
-    int q0_B, q1_B;
-    if (dir == 0) {
-      q0_B       = q_run;
-      q1_B       = q_boundary;
-      local_B[0] = 0.5;
-      local_B[1] = sign_f ? 1.0 : 0.0;
-    } else {
-      q0_B       = q_boundary;
-      q1_B       = q_run;
-      local_B[0] = sign_f ? 1.0 : 0.0;
-      local_B[1] = 0.5;
-    }
-    return {fid_B, q0_B * nc1_B + q1_B};
-  };
-
-  struct BendEdge {
-    int    fe_A, fe_B;          // global face element indices (for runtime)
-    int    fid_A, fid_B;        // face id (0-5)
-    int    within_A, within_B;  // within-face element index
-    double local_A[2];
-    double local_B[2];
-  };
-  std::vector<BendEdge> edges;
-
-  // enumerate all edges: for each face element, check 4 neighbors
-  // (2 directions × 2 sides). Add each edge once via fe_A < fe_B.
-  for (int f = 0; f < 6; f++) {
-    int nc0 = face_count0[f];
-    int nc1 = face_count1[f];
-    for (int q0 = 0; q0 < nc0; q0++) {
-      for (int q1 = 0; q1 < nc1; q1++) {
-        int within_A = q0 * nc1 + q1;
-        int fe_A     = face_cumul[f] + within_A;
-
-        for (int dir = 0; dir < 2; dir++) {
-          for (int side = -1; side <= 1; side += 2) {
-            double lA[2], lB[2];
-            auto [fid_B, within_B] = get_neighbor(f, q0, q1, dir, side, lA, lB);
-            int fe_B               = face_cumul[fid_B] + within_B;
-            if (fe_A < fe_B) {
-              BendEdge e;
-              e.fe_A     = fe_A;
-              e.fid_A    = f;
-              e.within_A = within_A;
-              e.fe_B     = fe_B;
-              e.fid_B    = fid_B;
-              e.within_B = within_B;
-              mjuu_copyvec(e.local_A, lA, 2);
-              mjuu_copyvec(e.local_B, lB, 2);
-              edges.push_back(e);
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // compute per-edge bending data
-  const int BEND_EDGE_SIZE = 10;  // should match engine_passive.c
-  bending.resize(1 + edges.size() * BEND_EDGE_SIZE, 0);
-  bending[0] = static_cast<double>(edges.size());
-
-  for (int e = 0; e < (int)edges.size(); e++) {
-    const BendEdge&     edge = edges[e];
-    std::vector<double> fpos_A, fpos_B;
-    gather_face_nodes(edge.fid_A, edge.within_A, fpos_A);
-    gather_face_nodes(edge.fid_B, edge.within_B, fpos_B);
-
-    // compute rest normals at edge midpoint
-    double n_A[3], t1_A[3], t2_A[3];
-    double n_B[3], t1_B[3], t2_B[3];
-    compute_normal(fpos_A, edge.local_A, n_A, t1_A, t2_A);
-    compute_normal(fpos_B, edge.local_B, n_B, t1_B, t2_B);
-
-    // normalize
-    double len_A = mjuu_normvec(n_A, 3);
-    double len_B = mjuu_normvec(n_B, 3);
-    if (len_A < 1e-12 || len_B < 1e-12) continue;
-
-    // rest normal jump
-    double dn0[3] = {n_A[0] - n_B[0], n_A[1] - n_B[1], n_A[2] - n_B[2]};
-
-    // stiffness coefficient: D * l_e / h_e
-    // determine which tangent is along vs across the edge for each face:
-    //   local[k] == 0.5 means parametric direction k runs along the edge
-    double h_A, l_A, h_B, l_B;
-    if (edge.local_A[0] == 0.5) {
-      // edge runs along ξ on face A: t1 is along edge, t2 is across
-      l_A = mjuu_normvec(t1_A, 3);
-      h_A = mjuu_normvec(t2_A, 3);
-    } else {
-      // edge runs along η on face A: t2 is along edge, t1 is across
-      h_A = mjuu_normvec(t1_A, 3);
-      l_A = mjuu_normvec(t2_A, 3);
-    }
-    if (edge.local_B[0] == 0.5) {
-      l_B = mjuu_normvec(t1_B, 3);
-      h_B = mjuu_normvec(t2_B, 3);
-    } else {
-      h_B = mjuu_normvec(t1_B, 3);
-      l_B = mjuu_normvec(t2_B, 3);
-    }
-    double h_avg           = (h_A + h_B) / 2;
-    double l_avg           = (l_A + l_B) / 2;
-    double stiffness_coeff = D_bend * l_avg / mjMAX(h_avg, 1e-12);
-
-    // pack into bending array
-    double* edata = bending.data() + 1 + e * BEND_EDGE_SIZE;
-    edata[0]      = static_cast<double>(edge.fe_A);
-    edata[1]      = static_cast<double>(edge.fe_B);
-    edata[2]      = edge.local_A[0];
-    edata[3]      = edge.local_A[1];
-    edata[4]      = edge.local_B[0];
-    edata[5]      = edge.local_B[1];
-    edata[6]      = stiffness_coeff;
-    edata[7]      = dn0[0];
-    edata[8]      = dn0[1];
-    edata[9]      = dn0[2];
-  }
-}
-
-
 // compiler
 void mjCFlex::Compile(const mjVFS* vfs) {
   CopyFromSpec();
@@ -3516,7 +3922,9 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     if (poisson < 0.0 || poisson >= 0.5) {
       throw mjCError(this, "Poisson ratio must be in [0, 0.5)");
     }
-    if (dim != 2 && !interpolated) { throw mjCError(this, "2d elasticity requires 2d flex"); }
+    if (dim < 2 || (dim != 2 && !interpolated)) {
+      throw mjCError(this, "2d elasticity requires 2d flex");
+    }
   }
 
   // elastic3d checks
@@ -3537,8 +3945,8 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   if ((stressyield[0] > 0 || stressyield[1] > 0) && dim < 2 && !interpolated) {
     throw mjCError(this, "flex plasticity requires a 2d or 3d flex");
   }
-  if (stressyield[1] > 0 && (dim != 2 || interpolated)) {
-    throw mjCError(this, "bending yield requires a non-interpolated 2d flex");
+  if (stressyield[1] > 0 && ((dim != 2 && !elastic2d) || (interpolated && !elastic2d))) {
+    throw mjCError(this, "bending yield requires a 2d shell flex");
   }
 
   // set nvert, rigid, centered; check size
@@ -3573,7 +3981,9 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       bool valid    = spec.cellcount[k] > 0 && spec.cellcount[k] <= (INT_MAX - 1) / spec.order;
       node_count[k] = valid ? spec.cellcount[k] * spec.order + 1 : -1;
     }
-    int expected_nodes = mjuu_gridSize(node_count);
+    int expected_nodes = elastic2d
+                             ? BoxSurfaceNodeCount(node_count[0], node_count[1], node_count[2])
+                             : mjuu_gridSize(node_count);
     if (expected_nodes < 0) {
       throw mjCError(this,
                      "cellcount is negative or too large, the number of nodes must fit in an int");
@@ -4164,6 +4574,10 @@ void mjCFlex::Compile(const mjVFS* vfs) {
         for (int bid : f->nodebodyid) { supported_bodies.insert(bid); }
         continue;
       }
+      if (f->elastic2d) {
+        for (int bid : f->nodebodyid) { supported_bodies.insert(bid); }
+        continue;
+      }
       int cx = f->spec.cellcount[0], cy = f->spec.cellcount[1], cz = f->spec.cellcount[2];
       int nx = cx * f->spec.order + 1;
       int ny = cy * f->spec.order + 1;
@@ -4178,15 +4592,8 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       for (int gi = 0; gi < nx; gi++) {
         for (int gj = 0; gj < ny; gj++) {
           for (int gk = 0; gk < nz; gk++) {
-            int  idx       = gi * ny * nz + gj * nz + gk;
-            bool supported = f->elastic2d ? (gi == 0 ||
-                                             gi == nx - 1 ||
-                                             gj == 0 ||
-                                             gj == ny - 1 ||
-                                             gk == 0 ||
-                                             gk == nz - 1)
-                                          : !f->NodeInEmptyCells(gi, gj, gk);
-            if (supported) { supported_bodies.insert(f->nodebodyid[idx]); }
+            int idx = gi * ny * nz + gj * nz + gk;
+            if (!f->NodeInEmptyCells(gi, gj, gk)) { supported_bodies.insert(f->nodebodyid[idx]); }
           }
         }
       }
@@ -4205,7 +4612,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     };
 
     for (mjCFlex* f : model->Flexes()) {
-      if (!f->interpolated || f->rigid) { continue; }
+      if (!f->interpolated || f->rigid || f->elastic2d) { continue; }
       int cx = f->spec.cellcount[0], cy = f->spec.cellcount[1], cz = f->spec.cellcount[2];
       int nx = cx * f->spec.order + 1;
       int ny = cy * f->spec.order + 1;
@@ -4216,19 +4623,11 @@ void mjCFlex::Compile(const mjVFS* vfs) {
           for (int gk = 0; gk < nz; gk++) {
             int idx = gi * ny * nz + gj * nz + gk;
             if (!has_free_node_body(f->nodebodyid[idx])) { continue; }
-            if (f->elastic2d) {
-              throw mjCError(f,
-                             "shell flex '%s' has unpinned interior node %d "
-                             "with free DOFs",
-                             f->name.c_str(),
-                             idx);
-            } else {
-              throw mjCError(f,
-                             "volumetric flex '%s' has unpinned node %d in "
-                             "empty cell with free DOFs",
-                             f->name.c_str(),
-                             idx);
-            }
+            throw mjCError(f,
+                           "volumetric flex '%s' has unpinned node %d in "
+                           "empty cell with free DOFs",
+                           f->name.c_str(),
+                           idx);
           }
         }
       }
@@ -4263,6 +4662,16 @@ void mjCFlex::Compile(const mjVFS* vfs) {
         common_parent = parent;
         num_active++;
       }
+    } else if (elastic2d) {
+      for (int bid : nodebodyid) {
+        const mjCBody* parent = free_slider_parent(bid);
+        if (!parent || (common_parent && parent != common_parent)) {
+          all_free_sliders = false;
+          break;
+        }
+        common_parent = parent;
+        num_active++;
+      }
     } else {
       int cx = spec.cellcount[0], cy = spec.cellcount[1], cz = spec.cellcount[2];
       int nx = cx * spec.order + 1;
@@ -4271,14 +4680,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       for (int gi = 0; gi < nx && all_free_sliders; gi++) {
         for (int gj = 0; gj < ny && all_free_sliders; gj++) {
           for (int gk = 0; gk < nz && all_free_sliders; gk++) {
-            bool supported = elastic2d ? (gi == 0 ||
-                                          gi == nx - 1 ||
-                                          gj == 0 ||
-                                          gj == ny - 1 ||
-                                          gk == 0 ||
-                                          gk == nz - 1)
-                                       : !NodeInEmptyCells(gi, gj, gk);
-            if (!supported) { continue; }
+            if (NodeInEmptyCells(gi, gj, gk)) { continue; }
             int            idx    = gi * ny * nz + gj * nz + gk;
             const mjCBody* parent = free_slider_parent(nodebodyid[idx]);
             if (!parent || (common_parent && parent != common_parent)) {
@@ -4312,110 +4714,159 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     }
   }
 
-  // compute linear stiffness for interpolated elements (cached)
-  bool need_stiffness =
-      interpolated && (has_strain_eq || (young > 0 && (elastic2d == 0 || elastic2d >= 2)));
-  bool stiffness_cached = false;
-  if (need_stiffness) { stiffness_cached = LoadCachedStiffness(nodexpos_local); }
+  // clear cage arrays before compiling
+  vertnode_.clear();
+  vertweight_.clear();
+  cage_diag_.clear();
+  std::vector<int> cage_elem;
 
-  if (!stiffness_cached && need_stiffness) {
-    // use young=1 for strain constraints (eigenvectors are geometry-only)
-    double K_young   = has_strain_eq ? 1e1 : young;
-    double K_poisson = has_strain_eq ? 0.3 : poisson;
-
-    int cx = spec.cellcount[0], cy = spec.cellcount[1], cz = spec.cellcount[2];
-    int ny_global = cy * spec.order + 1;
-    int nz_global = cz * spec.order + 1;
-
-    // determine element type: 2D boundary quads (shell) or 3D cells (volume)
-    bool shell_mode = elastic2d != 0;
-    int  npe;       // nodes per element
-    int  nelem_fe;  // total finite elements
-
-    if (shell_mode) {
-      npe      = pow(spec.order + 1, 2);  // (order+1)^2 for 2D quads
-      nelem_fe = 2 * (cy * cz + cx * cz + cx * cy);
-    } else {
-      npe      = pow(spec.order + 1, 3);  // (order+1)^3 for 3D cells
-      nelem_fe = cx * cy * cz;
+  // compute elasticity for interpolated elements
+  if (interpolated && elastic2d) {
+    if (spec.order > 1) {
+      throw mjCError(this,
+                     "quadratic interpolation is not supported with elastic2d; use dof='trilinear' "
+                     "with a finer cellcount");
     }
-    int ndof_elem = 3 * npe;
+    if (has_strain_eq) {
+      throw mjCError(this,
+                     "flex strain equality is not supported for interpolated shell flex '%s'; use "
+                     "elastic2d='both' instead",
+                     name.c_str());
+    }
+    // shell mode: triangulated shrink-wrapped coarse surface cage using standard 2D triangle
+    // stretching (21/tri) and area-weighted Crouzeix-Raviart (CR1) bending on the cage nodes
+    int nx = spec.cellcount[0] * spec.order + 1;
+    int ny = spec.cellcount[1] * spec.order + 1;
+    int nz = spec.cellcount[2] * spec.order + 1;
 
-    // total stiffness = nelem_fe * ndof_elem^2 (empty cells stay zero)
-    stiffness.assign(nelem_fe * ndof_elem * ndof_elem, 0);
+    std::vector<int>                grid_to_cage;
+    std::vector<std::array<int, 4>> cage_quads;
+    std::vector<int>                cage_elemedge;
+    std::vector<StencilFlap>        cage_flaps;
+    std::vector<int>                tri_quad_id;
+    BuildBoxSurfaceQuads(nx, ny, nz, grid_to_cage, cage_quads);
+    TriangulateCage(spec.cellcount,
+                    nodexpos,
+                    cage_quads,
+                    cage_diag_,
+                    cage_elem,
+                    cage_elemedge,
+                    cage_flaps,
+                    tri_quad_id);
 
-    // face layout for shell mode:
-    //   face 0: x=0     (cy*cz quads, normal=0, in-plane=(1,2))
-    //   face 1: x=max   (cy*cz quads, normal=0, in-plane=(1,2))
-    //   face 2: y=0     (cx*cz quads, normal=1, in-plane=(0,2))
-    //   face 3: y=max   (cx*cz quads, normal=1, in-plane=(0,2))
-    //   face 4: z=0     (cx*cy quads, normal=2, in-plane=(0,1))
-    //   face 5: z=max   (cx*cy quads, normal=2, in-plane=(0,1))
-    // face_sizes = {cy*cz, cy*cz, cx*cz, cx*cz, cx*cy, cx*cy}
-    int face_sizes[6]  = {cy * cz, cy * cz, cx * cz, cx * cz, cx * cy, cx * cy};
-    int face_normal[6] = {0, 0, 1, 1, 2, 2};
-    // cell counts along each in-plane axis for each face
-    int face_count1[6] = {cz, cz, cx, cx, cy, cy};  // fast axis count
-    // fixed axis value (in grid node units, 0 or max)
-    int face_fixed[6] = {0, cx * spec.order, 0, cy * spec.order, 0, cz * spec.order};
+    int nctri = static_cast<int>(cage_elem.size()) / 3;
 
-    // compute stiffness per element
-    std::vector<double> K_full_cell;
-    bool                has_K_full_cell = false;
-    std::vector<double> out_full_cell;
-    bool                has_out_full_cell = false;
+    stiffness.clear();
+    bending.clear();
 
-    for (int fe = 0; fe < nelem_fe; fe++) {
-      // gather element node positions
-      std::vector<double> elem_pos(3 * npe);
-      int                 normal_axis = -1;
-
-      if (shell_mode) {
-        // determine which face and quad within face
-        int face_id = 0, within_face = fe;
-        int cumul = 0;
-        for (int f = 0; f < 6; f++) {
-          if (fe < cumul + face_sizes[f]) {
-            face_id     = f;
-            within_face = fe - cumul;
-            break;
-          }
-          cumul += face_sizes[f];
+    if (young > 0 && thickness > 0) {
+      if (elastic2d & 2) {
+        if (shear > 0 && stressyield[0] > 0) {
+          throw mjCError(this, "shear modulus of a 2d flex is not supported with stretching yield");
         }
-
-        normal_axis = face_normal[face_id];
-        int na0     = (normal_axis + 1) % 3;  // slow in-plane axis
-        int na1     = (normal_axis + 2) % 3;  // fast in-plane axis
-        int c1      = face_count1[face_id];   // cell count along fast axis
-        int g_fixed = face_fixed[face_id];    // grid index along normal axis
-        int q0      = within_face / c1;       // quad index along slow in-plane axis
-        int q1      = within_face % c1;       // quad index along fast in-plane axis
-
-        // gather 2D face element nodes
-        int local = 0;
-        for (int l0 = 0; l0 <= spec.order; l0++) {
-          for (int l1 = 0; l1 <= spec.order; l1++) {
-            // build global node index from 3 axis values
-            int g[3];
-            g[normal_axis] = g_fixed;
-            g[na0]         = q0 * spec.order + l0;
-            g[na1]         = q1 * spec.order + l1;
-            int global     = g[0] * ny_global * nz_global + g[1] * nz_global + g[2];
-            mjuu_copyvec(elem_pos.data() + 3 * local, nodexpos_local.data() + 3 * global, 3);
-            local++;
+        stiffness.assign(21 * nctri, 0.0);
+        for (int t = 0; t < nctri; t++) {
+          const int* v = cage_elem.data() + 3 * t;
+          if (std::abs(ComputeVolume<Stencil2D>(nodexpos.data(), v)) <= mjMINVAL) { continue; }
+          double d1[3], d2[3];
+          bool   use_shear = false;
+          if (shear > 0) {
+            const auto&   q     = cage_quads[tri_quad_id[t]];
+            const double* p0    = nodexpos.data() + 3 * q[0];
+            const double* p1    = nodexpos.data() + 3 * q[1];
+            const double* p2    = nodexpos.data() + 3 * q[2];
+            const double* p3    = nodexpos.data() + 3 * q[3];
+            double        t1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+            double        t2[3] = {p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]};
+            double        nrm[3];
+            mjuu_crossvec(nrm, t1, t2);
+            double l1 = mjuu_normvec(t1, 3);
+            double ln = mjuu_normvec(nrm, 3);
+            if (l1 > mjMINVAL && ln > mjMINVAL) {
+              mjuu_copyvec(d1, t1, 3);
+              mjuu_crossvec(d2, nrm, d1);
+              mjuu_normvec(d2, 3);
+              use_shear = true;
+            } else {
+              // fallback using triangle edges
+              double e1[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+              mjuu_crossvec(nrm, t1, e1);
+              if (l1 > mjMINVAL && mjuu_normvec(nrm, 3) > mjMINVAL) {
+                mjuu_copyvec(d1, t1, 3);
+                mjuu_crossvec(d2, nrm, d1);
+                mjuu_normvec(d2, 3);
+                use_shear = true;
+              }
+            }
+          }
+          ComputeStiffness<Stencil2D>(stiffness,
+                                      nodexpos,
+                                      v,
+                                      t,
+                                      young,
+                                      poisson,
+                                      thickness,
+                                      use_shear ? shear : 0.0,
+                                      use_shear ? d1 : nullptr,
+                                      use_shear ? d2 : nullptr);
+          for (int k = 0; k < 21; k++) {
+            if (!std::isfinite(stiffness[21 * t + k])) {
+              std::fill(stiffness.data() + 21 * t, stiffness.data() + 21 * (t + 1), 0.0);
+              break;
+            }
           }
         }
-      } else {
-        // 3D cell: convert flat index to (ci, cj, ck)
+      }
+      if (elastic2d & 1) {
+        double rigidity =
+            young * thickness * thickness * thickness / (12 * (1 - poisson * poisson));
+        ComputeShellBending(bending,
+                            nodexpos.data(),
+                            cage_elem,
+                            cage_elemedge,
+                            cage_flaps,
+                            rigidity,
+                            poisson);
+        if (stressyield[1] > 0) {
+          if (stiffness.empty()) { stiffness.assign(21 * nctri, 0.0); }
+          stiffness[6] = thickness;
+        }
+      }
+    }
+  } else {
+    // volume mode: linear stiffness for 3D cells (cached)
+    bool need_stiffness   = interpolated && (has_strain_eq || young > 0);
+    bool stiffness_cached = false;
+    if (need_stiffness) { stiffness_cached = LoadCachedStiffness(nodexpos_local); }
+
+    if (!stiffness_cached && need_stiffness) {
+      double K_young   = has_strain_eq ? 1e1 : young;
+      double K_poisson = has_strain_eq ? 0.3 : poisson;
+
+      int cx        = spec.cellcount[0];
+      int cy        = spec.cellcount[1];
+      int cz        = spec.cellcount[2];
+      int ny_global = cy * spec.order + 1;
+      int nz_global = cz * spec.order + 1;
+      int npe       = pow(spec.order + 1, 3);
+      int nelem_fe  = cx * cy * cz;
+      int ndof_elem = 3 * npe;
+
+      stiffness.assign(nelem_fe * ndof_elem * ndof_elem, 0);
+
+      std::vector<double> K_full_cell;
+      bool                has_K_full_cell = false;
+      std::vector<double> out_full_cell;
+      bool                has_out_full_cell = false;
+
+      for (int fe = 0; fe < nelem_fe; fe++) {
         int ci = fe / (cy * cz);
         int cj = (fe / cz) % cy;
         int ck = fe % cz;
-
-        // skip stiffness computation for empty cells (no mesh content)
         if (!cell_empty.empty() && cell_empty[fe]) { continue; }
 
-        // gather cell's local node positions
-        int local = 0;
+        std::vector<double> elem_pos(3 * npe);
+        int                 local = 0;
         for (int li = 0; li <= spec.order; li++) {
           for (int lj = 0; lj <= spec.order; lj++) {
             for (int lk = 0; lk <= spec.order; lk++) {
@@ -4428,24 +4879,12 @@ void mjCFlex::Compile(const mjVFS* vfs) {
             }
           }
         }
-      }
 
-      // compute per-element stiffness
-      std::vector<double>        K_elem(ndof_elem * ndof_elem, 0);
-      const std::vector<double>* alphas = nullptr;
-      if (shell_mode) {
-        ComputeLinearStiffness2D(K_elem,
-                                 elem_pos.data(),
-                                 K_young,
-                                 K_poisson,
-                                 spec.order,
-                                 thickness,
-                                 normal_axis,
-                                 has_strain_eq ? 0 : shear);
-      } else {
-        alphas = (fe < static_cast<int>(cell_alphas.size()) && !cell_alphas[fe].empty())
-                     ? &cell_alphas[fe]
-                     : nullptr;
+        std::vector<double>        K_elem(ndof_elem * ndof_elem, 0);
+        const std::vector<double>* alphas =
+            (fe < static_cast<int>(cell_alphas.size()) && !cell_alphas[fe].empty())
+                ? &cell_alphas[fe]
+                : nullptr;
         if (!alphas) {
           if (!has_K_full_cell) {
             K_full_cell.assign(ndof_elem * ndof_elem, 0);
@@ -4461,60 +4900,26 @@ void mjCFlex::Compile(const mjVFS* vfs) {
         } else {
           ComputeLinearStiffness(K_elem, elem_pos.data(), K_young, K_poisson, spec.order, alphas);
         }
-      }
-      double* out = stiffness.data() + fe * ndof_elem * ndof_elem;
 
-      if (has_strain_eq) {
-        // eigendecompose: store [neig, sqrt(λ)*v_1, sqrt(λ)*v_2, ...]
-        std::fill(out, out + ndof_elem * ndof_elem, 0.0);
-
-        if (shell_mode) {
-          // pure membrane K: eigendecompose gives 5 membrane modes (Q1),
-          // then we add 1 explicit warp mode with bending stiffness (∝ t³)
-          int neig = EigendecomposeStiffness(K_elem.data(), out, ndof_elem);
-
-          // add explicit warp mode with plate bending stiffness
-          double warp_stiffness = ComputeWarpStiffness(elem_pos.data(),
-                                                       npe,
-                                                       normal_axis,
-                                                       K_young,
-                                                       K_poisson,
-                                                       thickness);
-          if (warp_stiffness > 0) {
-            double* warp_out = out + 1 + neig * ndof_elem;
-            ComputeWarpMode(warp_out, elem_pos.data(), npe, spec.order, normal_axis);
-            // scale by sqrt(stiffness) to match eigenmode convention
-            double scale = std::sqrt(warp_stiffness);
-            for (int j = 0; j < ndof_elem; j++) { warp_out[j] *= scale; }
-            out[0] = static_cast<double>(neig + 1);
+        double* out = stiffness.data() + fe * ndof_elem * ndof_elem;
+        if (has_strain_eq) {
+          std::fill(out, out + ndof_elem * ndof_elem, 0.0);
+          if (!alphas) {
+            if (!has_out_full_cell) {
+              out_full_cell.assign(ndof_elem * ndof_elem, 0.0);
+              EigendecomposeStiffness(K_elem.data(), out_full_cell.data(), ndof_elem);
+              has_out_full_cell = true;
+            }
+            std::copy(out_full_cell.begin(), out_full_cell.end(), out);
+          } else {
+            EigendecomposeStiffness(K_elem.data(), out, ndof_elem);
           }
-        } else if (!alphas) {
-          if (!has_out_full_cell) {
-            out_full_cell.assign(ndof_elem * ndof_elem, 0.0);
-            EigendecomposeStiffness(K_elem.data(), out_full_cell.data(), ndof_elem);
-            has_out_full_cell = true;
-          }
-          std::copy(out_full_cell.begin(), out_full_cell.end(), out);
         } else {
-          EigendecomposeStiffness(K_elem.data(), out, ndof_elem);
+          std::copy(K_elem.begin(), K_elem.end(), out);
         }
-      } else {
-        // store raw K for passive forces
-        std::copy(K_elem.begin(), K_elem.end(), out);
       }
+      CacheStiffness(nodexpos_local);
     }
-    CacheStiffness(nodexpos_local);
-  }
-
-  // compute interpolated shell bending edge data (independent of stiffness cache)
-  if (interpolated && (elastic2d == 1 || elastic2d == 3) && thickness > 0 && young > 0) {
-    ComputeInterpBending(bending,
-                         nodexpos_local,
-                         spec.order,
-                         spec.cellcount,
-                         young,
-                         poisson,
-                         thickness);
   }
 
   // create bounding volume hierarchy
@@ -4524,15 +4929,13 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   vert0_.assign(3 * nvert, 0);
   vertcell_.assign(nvert, -1);
 
-  if (interpolated && nnode > 0) {
-    // for interpolated flex, compute vert0_ in the unrotated local frame
-    // to make parametric coordinates rotation-invariant
+  if (interpolated && !elastic2d && nnode > 0) {
+    // volume mode: compute vert0_ in the unrotated local frame
     std::vector<double> vertxpos_local(3 * nvert);
     for (int j = 0; j < nvert; j++) {
       mjuu_mulvecmat(vertxpos_local.data() + 3 * j, vertxpos.data() + 3 * j, R0);
     }
 
-    // compute local-frame bounding box from unrotated node positions
     double lo[3] = {1e30, 1e30, 1e30};
     double hi[3] = {-1e30, -1e30, -1e30};
     for (int i = 0; i < nnode; i++) {
@@ -4542,10 +4945,8 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       }
     }
 
-    // set size from local bounding box
     for (int k = 0; k < 3; k++) { size[k] = (hi[k] - lo[k]) / 2; }
 
-    // normalize vertex positions within local bounding box
     for (int j = 0; j < nvert; j++) {
       for (int k = 0; k < 3; k++) {
         double extent = hi[k] - lo[k];
@@ -4557,7 +4958,6 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       }
     }
 
-    // assign each vertex to its active cell: containing cell, or nearest non-empty cell if pruned
     std::unique_ptr<mjtBool[]> cellempty;
     if (!cell_empty.empty()) {
       cellempty = std::make_unique<mjtBool[]>(cell_empty.size());
@@ -4569,7 +4969,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       vertcell_[j] = mju_flexActiveCell(coord, spec.cellcount, cellempty.get());
     }
   } else {
-    // non-interpolated: use BVH bounding box (original behavior)
+    // non-interpolated or shell mode: use BVH bounding box for vert0_ and size
     const mjtNum* bvh = tree.Bvh().data();
     size[0]           = bvh[3] - radius;
     size[1]           = bvh[4] - radius;
@@ -4582,6 +4982,16 @@ void mjCFlex::Compile(const mjVFS* vfs) {
           vert0_[3 * j + k] = 0.5;
         }
       }
+    }
+    if (interpolated && elastic2d && nnode > 0) {
+      BindVerticesToCage(vertxpos,
+                         nvert,
+                         nodexpos,
+                         nnode,
+                         cage_elem,
+                         vertnode_,
+                         vertweight_,
+                         vertcell_);
     }
   }
 
@@ -4605,7 +5015,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
 std::vector<double> mjCFlex::ComputeUnrotatedNodePositions(const std::vector<double>& nodexpos,
                                                            double* R0_out) const {
   std::vector<double> nodexpos_local(3 * nnode);
-  if (interpolated && nnode > 0) {
+  if (interpolated && !elastic2d && nnode > 0) {
     int ny_global = spec.cellcount[1] * spec.order + 1;
     int nz_global = spec.cellcount[2] * spec.order + 1;
 

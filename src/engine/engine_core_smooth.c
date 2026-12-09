@@ -713,12 +713,16 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
       }
     }
 
-    // trilinear/quadratic interpolation (interior nodes of shell-mode flexes via TFI)
+    // interpolated flex (volume Lagrange or shrink-wrapped shell cage)
     else {
       int nodenum = nend - nstart;
-      int order = m->flex_interp[f] < 0 ? -m->flex_interp[f] : m->flex_interp[f];
+      int interp = m->flex_interp[f];
+      int order = interp < 0 ? -interp : interp;
       const int* cn = m->flex_cellnum + 3*f;
-      if (nodenum != (cn[0]*order + 1) * (cn[1]*order + 1) * (cn[2]*order + 1)) {
+      int ex = cn[0]*order, ey = cn[1]*order, ez = cn[2]*order;
+      int expected = interp < 0 ? 2*(ex*ey + ey*ez + ex*ez) + 2
+                                : (ex + 1)*(ey + 1)*(ez + 1);
+      if (nodenum != expected) {
         mjERROR("flex_interp_order mismatch");
       }
       mj_markStack(d);

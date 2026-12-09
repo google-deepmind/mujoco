@@ -900,64 +900,9 @@ void mj_flexNodePos(const mjModel* m, const mjData* d, int f, int n, mjtNum pos[
 
 
 //---------------------------- flex interpolation -------------------------------------------------
-// The vertices of an interpolated flex (flex_interp != 0) are a fixed linear combination of its
-// lattice nodes: the Lagrange basis of order |flex_interp| of the vertex's cell, where for shell-mode
-// flexes (flex_interp < 0) the interior lattice nodes are in turn the Coons TFI of the boundary
-// nodes. Vertex positions, gather/scatter and contact weights all evaluate this map through the
-// functions in this section (flexPointBasis and flexTFINode), so they agree exactly. The cell of a
-// point is its active cell (mju_flexActiveCell): its natural cell, or the nearest non-empty cell if
-// that cell is empty; flex_vertcell caches it for the vertices.
-
-// lattice node counts of interpolated flex f, return interpolation order
-static int flexLattice(const mjModel* m, int f, int dims[3]) {
-  int interp = m->flex_interp[f];
-  int order = interp < 0 ? -interp : interp;
-  for (int i=0; i < 3; i++) {
-    dims[i] = m->flex_cellnum[3*f+i]*order + 1;
-  }
-  return order;
-}
-
-
-// Coons transfinite interpolation (TFI) of interior lattice node (i,j,k) of an nx*ny*nz lattice from
-// the boundary nodes on the lines through it: 6 face, 12 edge and 8 corner terms
-//   idx: flat node indices (i*ny*nz + j*nz + k) of the 26 boundary nodes, w: their weights
-//   returns the number of weights (26)
-static int flexTFINode(int nx, int ny, int nz, int i, int j, int k, int idx[26], mjtNum w[26]) {
-  mjtNum s = (mjtNum)i / (nx-1);
-  mjtNum t = (mjtNum)j / (ny-1);
-  mjtNum u = (mjtNum)k / (nz-1);
-  int I[2] = {0, nx-1}, J[2] = {0, ny-1}, K[2] = {0, nz-1};
-  mjtNum ws[2] = {1-s, s}, wt[2] = {1-t, t}, wu[2] = {1-u, u};
-  int n = 0;
-
-  // face terms: +1
-  for (int a=0; a < 2; a++) {
-    idx[n] = I[a]*ny*nz + j*nz + k;  w[n++] = ws[a];
-    idx[n] = i*ny*nz + J[a]*nz + k;  w[n++] = wt[a];
-    idx[n] = i*ny*nz + j*nz + K[a];  w[n++] = wu[a];
-  }
-
-  // edge terms: -1
-  for (int a=0; a < 2; a++) {
-    for (int b=0; b < 2; b++) {
-      idx[n] = i*ny*nz + J[a]*nz + K[b];  w[n++] = -wt[a]*wu[b];
-      idx[n] = I[a]*ny*nz + j*nz + K[b];  w[n++] = -ws[a]*wu[b];
-      idx[n] = I[a]*ny*nz + J[b]*nz + k;  w[n++] = -ws[a]*wt[b];
-    }
-  }
-
-  // corner terms: +1
-  for (int a=0; a < 2; a++) {
-    for (int b=0; b < 2; b++) {
-      for (int c=0; c < 2; c++) {
-        idx[n] = I[a]*ny*nz + J[b]*nz + K[c];  w[n++] = ws[a]*wt[b]*wu[c];
-      }
-    }
-  }
-  return n;
-}
-
+// Vertex interpolation of interpolated flexes (flex_interp != 0):
+//   flex_interp > 0: Lagrange basis of order flex_interp in the vertex's active cell.
+//   flex_interp < 0: 4-node linear barycentric binding onto the shrink-wrapped coarse cage.
 
 // cold error helper so flexPointBasis inlines without allocating mjERROR's stack buffer
 static mjNOINLINE void flexOrderError(int order, int f) {
@@ -965,12 +910,11 @@ static mjNOINLINE void flexOrderError(int order, int f) {
 }
 
 
-// Lagrange basis of a point at [0,1]^3 reference coordinates coord of interpolated flex f in its
-// active cell (or precomputed cell >= 0, e.g. flex_vertcell), return number of nodes
+// Lagrange basis of a point at [0,1]^3 reference coordinates of volumetric interpolated flex f
+// in its active cell (or precomputed cell >= 0, e.g. flex_vertcell), return number of nodes
 static int flexPointBasis(const mjModel* m, int f, const mjtNum coord[3], int cell,
                           int nodeindices[27], mjtNum basis[27]) {
-  int interp = m->flex_interp[f];
-  int order = interp < 0 ? -interp : interp;
+  int order = m->flex_interp[f];
   if (order < 1 || order > 2) {
     flexOrderError(order, f);
   }
@@ -987,29 +931,11 @@ static int flexPointBasis(const mjModel* m, int f, const mjtNum coord[3], int ce
 }
 
 
-// complete a lattice node vector in place: interior nodes of shell-mode flexes follow the boundary
+// complete a lattice node vector in place (no-op: shell cages have no interior nodes)
 void mj_flexInterpNodes(const mjModel* m, int f, mjtNum* nodevec) {
-  if (m->flex_interp[f] >= 0) {
-    return;
-  }
-  int dims[3], idx[26];
-  mjtNum w[26];
-  flexLattice(m, f, dims);
-  int nx = dims[0], ny = dims[1], nz = dims[2];
-  for (int i=1; i < nx-1; i++) {
-    for (int j=1; j < ny-1; j++) {
-      for (int k=1; k < nz-1; k++) {
-        // interior nodes only depend on boundary nodes, so the update can be done in place
-        int n = flexTFINode(nx, ny, nz, i, j, k, idx, w);
-        mjtNum* res = nodevec + 3*(i*ny*nz + j*nz + k);
-        mjtNum r[3] = {0, 0, 0};
-        for (int q=0; q < n; q++) {
-          mji_addToScl3(r, nodevec + 3*idx[q], w[q]);
-        }
-        mji_copy3(res, r);
-      }
-    }
-  }
+  (void)m;
+  (void)f;
+  (void)nodevec;
 }
 
 
@@ -1234,54 +1160,68 @@ static mjALWAYS_INLINE void flexInterpVertTOrder(const mjModel* m, int f, int or
 }
 
 
-// vertex vectors of interpolated flex f from a completed lattice node vector
+// vertex vectors of interpolated flex f from its node vector
 void mj_flexInterpVert(const mjModel* m, int f, const mjtNum* nodevec, mjtNum* vertvec) {
   int interp = m->flex_interp[f];
-  int order = interp < 0 ? -interp : interp;
-  if (order == 1) {
+  if (interp < 0) {
+    int nvert = m->flex_vertnum[f];
+    int cvadr = m->flex_cagevertadr[f];
+    const int* vn = m->flex_vertnode + 4*cvadr;
+    const mjtNum* vw = m->flex_vertweight + 4*cvadr;
+    for (int v=0; v < nvert; v++) {
+      const int* ni = vn + 4*v;
+      const mjtNum* wi = vw + 4*v;
+      const mjtNum* x0 = nodevec + 3*ni[0];
+      const mjtNum* x1 = nodevec + 3*ni[1];
+      const mjtNum* x2 = nodevec + 3*ni[2];
+      const mjtNum* x3 = nodevec + 3*ni[3];
+      mjtNum w0 = wi[0], w1 = wi[1], w2 = wi[2], w3 = wi[3];
+      mjtNum* dst = vertvec + 3*v;
+      dst[0] = w0*x0[0] + w1*x1[0] + w2*x2[0] + w3*x3[0];
+      dst[1] = w0*x0[1] + w1*x1[1] + w2*x2[1] + w3*x3[1];
+      dst[2] = w0*x0[2] + w1*x1[2] + w2*x2[2] + w3*x3[2];
+    }
+    return;
+  }
+  if (interp == 1) {
     flexInterpVertOrder(m, f, 1, nodevec, vertvec);
-  } else if (order == 2) {
+  } else if (interp == 2) {
     flexInterpVertOrder(m, f, 2, nodevec, vertvec);
   } else {
-    flexOrderError(order, f);
+    flexOrderError(interp, f);
   }
 }
 
 
-// transpose of mj_flexInterpNodes followed by mj_flexInterpVert: accumulate vertex vectors onto the
-// lattice nodes, then fold interior nodes of shell-mode flexes onto the boundary
+// transpose of mj_flexInterpVert: accumulate vertex vectors onto the flex nodes
 static void flexInterpVertT(const mjModel* m, int f, const mjtNum* vertvec, mjtNum* nodevec) {
   int interp = m->flex_interp[f];
-  int order = interp < 0 ? -interp : interp;
-  if (order == 1) {
-    flexInterpVertTOrder(m, f, 1, vertvec, nodevec);
-  } else if (order == 2) {
-    flexInterpVertTOrder(m, f, 2, vertvec, nodevec);
-  } else {
-    flexOrderError(order, f);
-  }
-  if (interp >= 0) {
-    return;
-  }
-  int dims[3], idx[26];
-  mjtNum w[26];
-  flexLattice(m, f, dims);
-  int nx = dims[0], ny = dims[1], nz = dims[2];
-  for (int i=1; i < nx-1; i++) {
-    for (int j=1; j < ny-1; j++) {
-      for (int k=1; k < nz-1; k++) {
-        mjtNum* fi = nodevec + 3*(i*ny*nz + j*nz + k);
-        if (!fi[0] && !fi[1] && !fi[2]) {
-          continue;
-        }
-        mjtNum val[3] = {fi[0], fi[1], fi[2]};
-        mju_zero3(fi);
-        int n = flexTFINode(nx, ny, nz, i, j, k, idx, w);
-        for (int q=0; q < n; q++) {
-          mju_addToScl3(nodevec + 3*idx[q], val, w[q]);
+  if (interp < 0) {
+    int nvert = m->flex_vertnum[f];
+    int cvadr = m->flex_cagevertadr[f];
+    const int* vn = m->flex_vertnode + 4*cvadr;
+    const mjtNum* vw = m->flex_vertweight + 4*cvadr;
+    for (int v=0; v < nvert; v++) {
+      const mjtNum* x = vertvec + 3*v;
+      if (!x[0] && !x[1] && !x[2]) {
+        continue;
+      }
+      const int* ni = vn + 4*v;
+      const mjtNum* wi = vw + 4*v;
+      for (int k=0; k < 4; k++) {
+        if (wi[k]) {
+          mji_addToScl3(nodevec + 3*ni[k], x, wi[k]);
         }
       }
     }
+    return;
+  }
+  if (interp == 1) {
+    flexInterpVertTOrder(m, f, 1, vertvec, nodevec);
+  } else if (interp == 2) {
+    flexInterpVertTOrder(m, f, 2, vertvec, nodevec);
+  } else {
+    flexOrderError(interp, f);
   }
 }
 
@@ -1310,61 +1250,60 @@ static inline int flexAddWeightHash(int* key, mjtNum* weight, signed char slot[2
 }
 
 
-// lattice node weights of coord in active cell (or precomputed cell >= 0)
+// lattice node weights of coord in active cell (or precomputed cell >= 0) for volume mode
 static int flexInterpWeightsCell(const mjModel* m, int f, const mjtNum coord[3], int cell,
                                  int* node, mjtNum* weight) {
   int cnode[27];
   mjtNum cweight[27];
   int npc = flexPointBasis(m, f, coord, cell, cnode, cweight);
-
-  // volume mode: the cell nodes are distinct degrees of freedom
-  if (m->flex_interp[f] > 0) {
-    int nn = 0;
-    for (int j=0; j < npc; j++) {
-      if (cweight[j]) {
-        node[nn] = cnode[j];
-        weight[nn] = cweight[j];
-        nn++;
-      }
-    }
-    return nn;
-  }
-
-  // shell mode: replace interior nodes by their TFI weights on the boundary
-  int dims[3];
-  flexLattice(m, f, dims);
-  int nx = dims[0], ny = dims[1], nz = dims[2];
-  signed char slot[256];
-  memset(slot, -1, sizeof(slot));
   int nn = 0;
-  for (int q=0; q < npc; q++) {
-    if (!cweight[q]) {
-      continue;
-    }
-    int n = cnode[q];
-    int k = n % nz, j = (n / nz) % ny, i = n / (ny*nz);
-    if (i > 0 && i < nx-1 && j > 0 && j < ny-1 && k > 0 && k < nz-1) {
-      int tidx[26];
-      mjtNum tw[26];
-      int nt = flexTFINode(nx, ny, nz, i, j, k, tidx, tw);
-      for (int t=0; t < nt; t++) {
-        nn = flexAddWeightHash(node, weight, slot, nn, mjMAXFLEXINTERPW, tidx[t], cweight[q]*tw[t]);
-      }
-    } else {
-      nn = flexAddWeightHash(node, weight, slot, nn, mjMAXFLEXINTERPW, n, cweight[q]);
+  for (int j=0; j < npc; j++) {
+    if (cweight[j]) {
+      node[nn] = cnode[j];
+      weight[nn] = cweight[j];
+      nn++;
     }
   }
   return nn;
 }
 
 
-// lattice node weights of a point at [0,1]^3 reference coordinates coord of interpolated flex f in
-// its active cell, consistent with mj_flexInterpVert; node are local lattice node indices (only
-// boundary nodes for shell-mode flexes)
-//   returns the number of weights, at most mjMAXFLEXINTERPW
+// lattice node weights of a point at [0,1]^3 reference coordinates coord of volumetric flex f
 int mj_flexInterpWeights(const mjModel* m, int f, const mjtNum coord[3],
                          int* node, mjtNum* weight) {
   return flexInterpWeightsCell(m, f, coord, -1, node, weight);
+}
+
+
+// node weights of local vertex v of interpolated flex f (both volume and shell cage modes)
+int mj_flexVertWeights(const mjModel* m, int f, int v, int* node, mjtNum* weight) {
+  if (m->flex_interp[f] < 0) {
+    int cv = m->flex_cagevertadr[f] + v;
+    const int* ni = m->flex_vertnode + 4*cv;
+    const mjtNum* wi = m->flex_vertweight + 4*cv;
+    int nn = 0;
+    for (int k=0; k < 4; k++) {
+      if (!wi[k]) {
+        continue;
+      }
+      int found = 0;
+      for (int j=0; j < nn; j++) {
+        if (node[j] == ni[k]) {
+          weight[j] += wi[k];
+          found = 1;
+          break;
+        }
+      }
+      if (!found) {
+        node[nn] = ni[k];
+        weight[nn] = wi[k];
+        nn++;
+      }
+    }
+    return nn;
+  }
+  int gv = m->flex_vertadr[f] + v;
+  return flexInterpWeightsCell(m, f, m->flex_vert0 + 3*gv, m->flex_vertcell[gv], node, weight);
 }
 
 
@@ -1435,11 +1374,36 @@ int mj_contactBodyWeight(const mjModel* m, const mjData* d, const mjContact* con
     nw = mj_elemVertWeight(m, d, f, con->elem[side], v, con->pos, vid, vweight);
   }
 
-  // interpolated flex: node bodies weighted at the contact point's blended reference coordinates
+  // interpolated flex: node bodies weighted at the contact point
   if (m->flex_interp[f]) {
     if (!m->flex_nodebodyid) {
       return 0;
     }
+    int nstart = m->flex_nodeadr[f];
+    mjtNum wtmp[mjMAXFLEXINTERPW];
+    mjtNum* bw = weight ? weight : wtmp;
+    signed char slot[256];
+    memset(slot, -1, sizeof(slot));
+    int nb = 0;
+
+    if (m->flex_interp[f] < 0) {
+      // shell cage mode: blend each vertex's 4 linear cage weights by vweight
+      int vadr = m->flex_vertadr[f];
+      for (int i=0; i < nw; i++) {
+        int node[4];
+        mjtNum nweight[4];
+        int nn = mj_flexVertWeights(m, f, vid[i] - vadr, node, nweight);
+        for (int q=0; q < nn; q++) {
+          mjtNum wq = vweight[i] * nweight[q];
+          if (wq) {
+            nb = flexAddWeightHash(body, bw, slot, nb, mjMAXFLEXINTERPW,
+                                   m->flex_nodebodyid[nstart + node[q]], wq);
+          }
+        }
+      }
+      return nb;
+    }
+
     mjtNum coord[3];
     int cell = -1;
     if (nw == 1) {
@@ -1463,15 +1427,10 @@ int mj_contactBodyWeight(const mjModel* m, const mjData* d, const mjContact* con
       }
     }
     int node[mjMAXFLEXINTERPW];
-    mjtNum nweight[mjMAXFLEXINTERPW], wtmp[mjMAXFLEXINTERPW];
+    mjtNum nweight[mjMAXFLEXINTERPW];
     int nn = flexInterpWeightsCell(m, f, coord, cell, node, nweight);
 
     // map lattice nodes to their bodies, merging nodes that share a body
-    int nstart = m->flex_nodeadr[f];
-    mjtNum* bw = weight ? weight : wtmp;
-    signed char slot[256];
-    memset(slot, -1, sizeof(slot));
-    int nb = 0;
     for (int q=0; q < nn; q++) {
       if (nweight[q]) {
         nb = flexAddWeightHash(body, bw, slot, nb, mjMAXFLEXINTERPW,
@@ -1966,8 +1925,15 @@ int mj_flexBodySimple(const mjModel* m, int body) {
 
 // Check for standard fixed-frame three-DOF assembly flex and compatibility with cached factor.
 int mj_flexSimple(const mjModel* m, int f) {
-  if (m->flex_interp[f]) {
+  if (m->flex_interp[f] > 0) {
     return 0;
+  }
+  if (m->flex_interp[f] < 0) {
+    for (int n=m->flex_nodeadr[f]; n < m->flex_nodeadr[f]+m->flex_nodenum[f]; n++) {
+      int body = m->body_weldid[m->flex_nodebodyid[n]];
+      if (m->body_dofnum[body] && !mj_flexBodySimple(m, body)) return 0;
+    }
+    return 1;
   }
   for (int v=m->flex_vertadr[f]; v < m->flex_vertadr[f]+m->flex_vertnum[f]; v++) {
     int body = m->body_weldid[m->flex_vertbodyid[v]];
@@ -2077,6 +2043,35 @@ void mj_flexGather(const mjModel* m, mjData* d, int f, mjtNum* res, const mjtNum
 void mj_flexScatter(const mjModel* m, mjData* d, int f, mjtNum* res,
                     const mjtNum* vec, mjtNum scale) {
   flexMap(m, d, f, res, vec, scale, 1);
+}
+
+
+// Gather generalized vector directly in world coordinates of flex_node bodies.
+void mj_flexNodeGather(const mjModel* m, mjData* d, int f, mjtNum* res, const mjtNum* vec) {
+  int nadr = m->flex_nodeadr[f];
+  int nodenum = m->flex_nodenum[f];
+  for (int i=0; i < nodenum; i++) {
+    mjtNum point[3];
+    mj_flexNodePos(m, d, f, nadr + i, point);
+    mji_zero3(res + 3*i);
+    flexPointMap(m, d, m->flex_nodebodyid[nadr + i], point, res + 3*i, vec, 1, 0);
+  }
+}
+
+
+// Scatter world forces on flex_node bodies directly into generalized coordinates.
+void mj_flexNodeScatter(const mjModel* m, mjData* d, int f, mjtNum* res,
+                        const mjtNum* vec, mjtNum scale) {
+  int nadr = m->flex_nodeadr[f];
+  int nodenum = m->flex_nodenum[f];
+  for (int i=0; i < nodenum; i++) {
+    if (!vec[3*i+0] && !vec[3*i+1] && !vec[3*i+2]) {
+      continue;
+    }
+    mjtNum point[3];
+    mj_flexNodePos(m, d, f, nadr + i, point);
+    flexPointMap(m, d, m->flex_nodebodyid[nadr + i], point, res, vec + 3*i, scale, 1);
+  }
 }
 
 
@@ -2486,15 +2481,21 @@ int mj_flexHasStiffness(const mjModel* m, int f) {
   }
   const mjtNum* k = m->flex_stiffness + adr;
 
-  // standard flex: every element has stiffness if any does
+  // standard flex: element 0 has stiffness if any does
   int order = m->flex_interp[f];
   if (order == 0) {
     return k[0] != 0;
   }
 
-  // shell-mode interpolated flex (interp < 0): stiffness is allocated only when nonzero
+  // shrink-wrapped shell cage: any non-degenerate cage triangle counts (stride 21)
   if (order < 0) {
-    return 1;
+    int nelem = mj_flexCageElemNum(m, f);
+    for (int t=0; t < nelem; t++) {
+      if (k[21*t] != 0) {
+        return 1;
+      }
+    }
+    return 0;
   }
 
   // volume-mode interpolated flex: any 3D cell counts
@@ -2547,6 +2548,10 @@ int mj_effFlexStiffPossible(const mjModel* m, int f) {
   int badr = m->flex_bendingadr[f];
   if (badr < 0) {
     return 0;
+  }
+  if (m->flex_interp[f] < 0) {
+    return !mju_isZero(m->flex_bending + badr + mj_flexCageEdgeNum(m, f),
+                       mjSHELL_BEND_SIZE * mj_flexCageElemNum(m, f));
   }
   if (m->flex_dim[f] == 2 && !m->flex_interp[f]) {
     return !mju_isZero(m->flex_bending + badr + m->flex_edgenum[f],
@@ -2800,6 +2805,298 @@ void mj_flexHessianMul(const mjModel* m, const mjData* d, int f, mjtNum* res,
   }
   for (int e=0; e < m->flex_edgenum[f]; e++) {
     const int* v = m->flex_edge + 2*(ea+e);
+    const mjtNum* a = offdiag + 9*e;
+    const mjtNum* x = vec + 3*v[0];
+    const mjtNum* y = vec + 3*v[1];
+    for (int r=0; r < 3; r++) {
+      res[3*v[0]+r] += scale*(a[3*r]*y[0] + a[3*r+1]*y[1] + a[3*r+2]*y[2]);
+      res[3*v[1]+r] += scale*(a[r]*x[0] + a[3+r]*x[1] + a[6+r]*x[2]);
+    }
+  }
+}
+
+
+// number of coarse surface quads on a shell cage flex (flex_interp < 0)
+int mj_flexCageQuadNum(const mjModel* m, int f) {
+  if (m->flex_interp[f] >= 0) {
+    return 0;
+  }
+  int cx = m->flex_cellnum[3*f+0];
+  int cy = m->flex_cellnum[3*f+1];
+  int cz = m->flex_cellnum[3*f+2];
+  return 2 * (cx*cy + cy*cz + cx*cz);
+}
+
+
+// number of coarse triangles on a shell cage flex (2*Q)
+int mj_flexCageElemNum(const mjModel* m, int f) {
+  return 2 * mj_flexCageQuadNum(m, f);
+}
+
+
+// number of coarse edges on a shell cage flex (3*Q)
+int mj_flexCageEdgeNum(const mjModel* m, int f) {
+  return 3 * mj_flexCageQuadNum(m, f);
+}
+
+
+// canonical boundary node index on an (nx, ny, nz) box surface (matches BuildBoxSurfaceQuads)
+static int boxSurfaceNodeId(int nx, int ny, int nz, int gi, int gj, int gk) {
+  int slice0 = ny * nz;
+  if (gi == 0) {
+    return gj * nz + gk;
+  }
+  int mid_slice = 2 * (ny + nz - 2);
+  if (gi == nx - 1) {
+    return slice0 + (nx - 2) * mid_slice + gj * nz + gk;
+  }
+  int base = slice0 + (gi - 1) * mid_slice;
+  if (gj == 0) {
+    return base + gk;
+  }
+  if (gj == ny - 1) {
+    return base + nz + 2 * (ny - 2) + gk;
+  }
+  return base + nz + 2 * (gj - 1) + (gk == nz - 1 ? 1 : 0);
+}
+
+
+// add one cage triangle (v0, v1, v2) to output arrays and edge adjacency table
+static void cageEmitTri(int t, int v0, int v1, int v2,
+                        int* elem, int* elemedge, int* edge, int* edgeflap,
+                        int* adj_cnt, int* adj_to, int* adj_id, int* nedge) {
+  static const int local_edge[3][2] = {{1, 2}, {2, 0}, {0, 1}};
+  int v[3] = {v0, v1, v2};
+  if (elem) {
+    elem[3*t+0] = v0;
+    elem[3*t+1] = v1;
+    elem[3*t+2] = v2;
+  }
+  if (!elemedge && !edge && !edgeflap) {
+    return;
+  }
+  for (int e=0; e < 3; e++) {
+    int a = v[local_edge[e][0]];
+    int b = v[local_edge[e][1]];
+    int u = a < b ? a : b;
+    int w = a < b ? b : a;
+    int opp = v[e];
+    int cnt = adj_cnt[u];
+    int eid = -1;
+    for (int k=0; k < cnt; k++) {
+      if (adj_to[8*u+k] == w) {
+        eid = adj_id[8*u+k];
+        break;
+      }
+    }
+    if (eid < 0) {
+      eid = (*nedge)++;
+      adj_to[8*u+cnt] = w;
+      adj_id[8*u+cnt] = eid;
+      adj_cnt[u] = cnt + 1;
+      if (edge) {
+        edge[2*eid+0] = u;
+        edge[2*eid+1] = w;
+      }
+      if (edgeflap) {
+        edgeflap[2*eid+0] = opp;
+        edgeflap[2*eid+1] = -1;
+      }
+    } else if (edgeflap) {
+      edgeflap[2*eid+1] = opp;
+    }
+    if (elemedge) {
+      elemedge[3*t+e] = eid;
+    }
+  }
+}
+
+
+// emit 2 triangles for quad qi = (q0, q1, q2, q3) using per-quad diagonal split flag
+static void cageEmitQuad(int qi, int q0, int q1, int q2, int q3, const mjtBool* diag,
+                         int* elem, int* elemedge, int* edge, int* edgeflap,
+                         int* adj_cnt, int* adj_to, int* adj_id, int* nedge) {
+  if (!diag || !diag[qi]) {
+    cageEmitTri(2*qi+0, q0, q1, q2, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, nedge);
+    cageEmitTri(2*qi+1, q0, q2, q3, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, nedge);
+  } else {
+    cageEmitTri(2*qi+0, q0, q1, q3, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, nedge);
+    cageEmitTri(2*qi+1, q1, q2, q3, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, nedge);
+  }
+}
+
+
+// reconstruct coarse shell cage topology from cellnum (cx, cy, cz) and per-quad diagonal flags
+void mj_flexCageTopo(const int cellnum[3], const mjtBool* diag,
+                     int* elem, int* elemedge, int* edge, int* edgeflap,
+                     int* scratch) {
+  int cx = cellnum[0], cy = cellnum[1], cz = cellnum[2];
+  if (cx < 1 || cy < 1 || cz < 1) {
+    return;
+  }
+  int nx = cx + 1, ny = cy + 1, nz = cz + 1;
+  int nq = 2 * (cx*cy + cy*cz + cx*cz);
+  int nn = nq + 2;
+  int* adj_cnt = NULL;
+  int* adj_to = NULL;
+  int* adj_id = NULL;
+  if (elemedge || edge || edgeflap) {
+    adj_cnt = scratch;
+    adj_to = scratch + nn;
+    adj_id = scratch + 9*nn;
+    memset(adj_cnt, 0, nn*sizeof(int));
+  }
+  int qi = 0, nedge = 0;
+  // x = 0 (-x outward) and x = nx - 1 (+x outward)
+  for (int j=0; j < cy; j++) {
+    for (int k=0; k < cz; k++) {
+      cageEmitQuad(qi++,
+                   boxSurfaceNodeId(nx, ny, nz, 0, j, k),
+                   boxSurfaceNodeId(nx, ny, nz, 0, j, k+1),
+                   boxSurfaceNodeId(nx, ny, nz, 0, j+1, k+1),
+                   boxSurfaceNodeId(nx, ny, nz, 0, j+1, k),
+                   diag, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, &nedge);
+      cageEmitQuad(qi++,
+                   boxSurfaceNodeId(nx, ny, nz, nx-1, j, k),
+                   boxSurfaceNodeId(nx, ny, nz, nx-1, j+1, k),
+                   boxSurfaceNodeId(nx, ny, nz, nx-1, j+1, k+1),
+                   boxSurfaceNodeId(nx, ny, nz, nx-1, j, k+1),
+                   diag, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, &nedge);
+    }
+  }
+  // y = 0 (-y outward) and y = ny - 1 (+y outward)
+  for (int i=0; i < cx; i++) {
+    for (int k=0; k < cz; k++) {
+      cageEmitQuad(qi++,
+                   boxSurfaceNodeId(nx, ny, nz, i, 0, k),
+                   boxSurfaceNodeId(nx, ny, nz, i+1, 0, k),
+                   boxSurfaceNodeId(nx, ny, nz, i+1, 0, k+1),
+                   boxSurfaceNodeId(nx, ny, nz, i, 0, k+1),
+                   diag, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, &nedge);
+      cageEmitQuad(qi++,
+                   boxSurfaceNodeId(nx, ny, nz, i, ny-1, k),
+                   boxSurfaceNodeId(nx, ny, nz, i, ny-1, k+1),
+                   boxSurfaceNodeId(nx, ny, nz, i+1, ny-1, k+1),
+                   boxSurfaceNodeId(nx, ny, nz, i+1, ny-1, k),
+                   diag, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, &nedge);
+    }
+  }
+  // z = 0 (-z outward) and z = nz - 1 (+z outward)
+  for (int i=0; i < cx; i++) {
+    for (int j=0; j < cy; j++) {
+      cageEmitQuad(qi++,
+                   boxSurfaceNodeId(nx, ny, nz, i, j, 0),
+                   boxSurfaceNodeId(nx, ny, nz, i, j+1, 0),
+                   boxSurfaceNodeId(nx, ny, nz, i+1, j+1, 0),
+                   boxSurfaceNodeId(nx, ny, nz, i+1, j, 0),
+                   diag, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, &nedge);
+      cageEmitQuad(qi++,
+                   boxSurfaceNodeId(nx, ny, nz, i, j, nz-1),
+                   boxSurfaceNodeId(nx, ny, nz, i+1, j, nz-1),
+                   boxSurfaceNodeId(nx, ny, nz, i+1, j+1, nz-1),
+                   boxSurfaceNodeId(nx, ny, nz, i, j+1, nz-1),
+                   diag, elem, elemedge, edge, edgeflap, adj_cnt, adj_to, adj_id, &nedge);
+    }
+  }
+}
+
+
+// stack-allocate and reconstruct requested shell cage topology arrays for flex f on d's stack
+void mj_flexCageTopoStack(const mjModel* m, mjData* d, int f,
+                          int** elem, int** elemedge, int** edge, int** edgeflap) {
+  int nce = mj_flexCageElemNum(m, f);
+  int ncg = mj_flexCageEdgeNum(m, f);
+  int nn = m->flex_nodenum[f];
+  int* el = elem ? mjSTACKALLOC(d, 3*nce, int) : NULL;
+  int* ee = elemedge ? mjSTACKALLOC(d, 3*nce, int) : NULL;
+  int* eg = edge ? mjSTACKALLOC(d, 2*ncg, int) : NULL;
+  int* ef = edgeflap ? mjSTACKALLOC(d, 2*ncg, int) : NULL;
+  if (elem) *elem = el;
+  if (elemedge) *elemedge = ee;
+  if (edge) *edge = eg;
+  if (edgeflap) *edgeflap = ef;
+  const mjtBool* diag = m->flex_cagediag + m->flex_celladr[f];
+  if (ee || eg || ef) {
+    mj_markStack(d);
+    int* scratch = mjSTACKALLOC(d, 17*nn, int);
+    mj_flexCageTopo(m->flex_cellnum + 3*f, diag, el, ee, eg, ef, scratch);
+    mj_freeStack(d);
+  } else {
+    mj_flexCageTopo(m->flex_cellnum + 3*f, diag, el, NULL, NULL, NULL, NULL);
+  }
+}
+
+
+// compute rest edge lengths of a shell cage flex from m->flex_node0 (length: nedge)
+void mj_flexCageEdgeLen0(const mjModel* m, int f, const int* edge, int nedge, mjtNum* len0) {
+  const mjtNum* node0 = m->flex_node0 + 3*m->flex_nodeadr[f];
+  for (int e=0; e < nedge; e++) {
+    len0[e] = mju_dist3(node0 + 3*edge[2*e+0], node0 + 3*edge[2*e+1]);
+  }
+}
+
+
+// assemble the unscaled Cartesian stretch Hessian of a shrink-wrapped shell cage (flex_interp < 0);
+// d may be NULL to ignore plastic strain (e.g. rest-state evaluation)
+void mj_flexCageHessian(const mjModel* m, const mjData* d, int f, const mjtNum* xpos,
+                        const int* elem, const int* elemedge, const int* edge,
+                        const mjtNum* rest, mjtNum* diagonal, mjtNum* offdiag) {
+  int nnode = m->flex_nodenum[f];
+  int nce = mj_flexCageElemNum(m, f);
+  int ncg = mj_flexCageEdgeNum(m, f);
+
+  mju_zero(diagonal, 6*nnode);
+  mju_zero(offdiag, 9*ncg);
+
+  const mjtNum* k = m->flex_stiffness + m->flex_stiffnessadr[f];
+  const mjtNum* plastic = d && m->flex_plasticadr[f] >= 0 && (m->flex_plasticmode[f] & 2) ?
+                          d->plastic + m->flex_plasticadr[f] : NULL;
+
+  // compute current edge lengths on the fly per triangle (no mjData array needed)
+  for (int t=0; t < nce; t++) {
+    const int* vert = elem + 3*t;
+    const int* te = elemedge + 3*t;
+    const mjtNum* eplastic = plastic ? plastic + 3*t : NULL;
+    mjtNum edges[6][3], metric[36], tension[6], loc_len[3], loc_rest[3];
+    int loc_idx[3] = {0, 1, 2};
+    mj_stretchEdgeVectors(edges, xpos, vert, 2);
+    for (int e=0; e < 3; e++) {
+      loc_len[e] = mju_norm3(edges[e]);
+      loc_rest[e] = rest[te[e]];
+    }
+    mj_stretchStiffness(metric, tension, k + 21*t, loc_idx, loc_len, loc_rest, eplastic, 3);
+    stretchElemHessian(offdiag, edge, 0, te, vert, edges, metric, tension, 2);
+  }
+
+  for (int e=0; e < ncg; e++) {
+    const int* vert = edge + 2*e;
+    const mjtNum* block = offdiag + 9*e;
+    int id = 0;
+    for (int r=0; r < 3; r++) {
+      for (int c=r; c < 3; c++) {
+        diagonal[6*vert[0]+id] -= block[3*r+c];
+        diagonal[6*vert[1]+id] -= block[3*c+r];
+        id++;
+      }
+    }
+  }
+}
+
+
+// add scale * cage Hessian * vec to res (flex-local Cartesian node order)
+void mj_flexCageHessianMul(const mjModel* m, int f, const int* edge, int nedge,
+                           const mjtNum* diagonal, const mjtNum* offdiag,
+                           mjtNum* res, const mjtNum* vec, mjtNum scale) {
+  int nnode = m->flex_nodenum[f];
+  for (int v=0; v < nnode; v++) {
+    const mjtNum* a = diagonal + 6*v;
+    const mjtNum* x = vec + 3*v;
+    res[3*v]   += scale*(a[0]*x[0] + a[1]*x[1] + a[2]*x[2]);
+    res[3*v+1] += scale*(a[1]*x[0] + a[3]*x[1] + a[4]*x[2]);
+    res[3*v+2] += scale*(a[2]*x[0] + a[4]*x[1] + a[5]*x[2]);
+  }
+  for (int e=0; e < nedge; e++) {
+    const int* v = edge + 2*e;
     const mjtNum* a = offdiag + 9*e;
     const mjtNum* x = vec + 3*v[0];
     const mjtNum* y = vec + 3*v[1];

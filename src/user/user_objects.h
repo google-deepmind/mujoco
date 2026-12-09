@@ -1297,9 +1297,11 @@ class mjCFlex : public mjCFlex_, private mjsFlex {
   int                  PlasticMode() const;
   int                  PlasticStretchNum() const;
 
-  // number of finite cells of an interpolated flex, 0 otherwise
+  // number of finite cells (volume) or surface quads (shell) of an interpolated flex, 0 otherwise
   int NumCells() const {
-    return interpolated ? spec.cellcount[0] * spec.cellcount[1] * spec.cellcount[2] : 0;
+    if (!interpolated) { return 0; }
+    int cx = spec.cellcount[0], cy = spec.cellcount[1], cz = spec.cellcount[2];
+    return elastic2d ? 2 * (cx * cy + cy * cz + cx * cz) : cx * cy * cz;
   }
 
   // gauge of the lowest frame or body which contains the bodies of the vertices and nodes
@@ -1328,9 +1330,12 @@ class mjCFlex : public mjCFlex_, private mjsFlex {
   void ForgetKeyframes(const std::vector<std::string>& names, bool keep = false);
   void ResetId();
 
-  std::vector<double> vert0_;     // vertex positions in [0, 1]^d in the bounding box
-  std::vector<int>    vertcell_;  // finite cell index for vertex; -1: none
-  std::vector<double> node0_;     // node Cartesian positions
+  std::vector<double>  vert0_;       // vertex positions in [0, 1]^d in the bounding box
+  std::vector<int>     vertcell_;    // finite cell (or cage tri) index for vertex; -1: none
+  std::vector<double>  node0_;       // node Cartesian positions
+  std::vector<int>     vertnode_;    // 4 local cage node ids per vertex (shell mode)
+  std::vector<double>  vertweight_;  // 4 linear cage weights per vertex (shell mode)
+  std::vector<mjtByte> cage_diag_;   // quad diagonal split per shell quad (0: 0-2, 1: 1-3)
 
   // compute unrotated node positions for stiffness computation
   // optionally outputs the grid rotation matrix R0 (stored as rows)

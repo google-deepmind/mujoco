@@ -35,6 +35,14 @@ Upcoming Version (not yet released)
      **Migration:** Update any direct reads or writes of ``mjModel.flex_bending`` (for ``dim == 2``,
      ``flex_interp == 0``) to use ``flex_edgenum[f] + 6 * flex_elemnum[f]`` entries per flex, and interpret 2D bending
      entries in ``mjData.plastic`` as radians.
+   - ``dof="quadratic"`` and ``equality="strain"`` (:ref:`mjEQ_FLEXSTRAIN<mjtEq>`) are no longer supported with
+     :ref:`elastic2d<flex-elasticity-elastic2d>` on interpolated shell flexes, and ``mjMAXFLEXINTERPW`` was reduced
+     from 98 to 27 (interpolated shells now use shrink-wrapped closed triangle cages with 4-node linear barycentric
+     vertex tracking instead of Coons transfinite interpolation).
+
+     **Migration:** Replace ``dof="quadratic"`` with ``dof="trilinear"`` and finer
+     :ref:`cellcount<body-flexcomp-cellcount>` (for example, doubling ``cellcount`` along each axis), and replace
+     ``elastic2d="bend"`` + ``<edge equality="strain"/>`` with ``elastic2d="both"`` on interpolated shell flexes.
 
 General
 ^^^^^^^
@@ -83,11 +91,20 @@ Deformables
   ignored Poisson coupling (producing wrong-sign anticlastic curvature), carried nonzero rest forces and indefinite
   stiffness on curved meshes and sharp creases, damped rigid rotations, and clipped bending plasticity near
   :math:`\pm 1.3` rad. Existing 2D flex models will change behavior.
+- Replaced box-lattice transfinite interpolation (TFI) for interpolated shells (``dof="trilinear"`` with
+  :ref:`elastic2d<flex-elasticity-elastic2d>` other than ``none``) with a shrink-wrapped coarse triangulated shell
+  cage in both MuJoCo and MuJoCo Warp (adding ``nflexcagevert``, ``flex_cagevertadr``, ``flex_cagediag``,
+  ``flex_vertnode``, and ``flex_vertweight`` on :ref:`mjModel`). Interpolated shells now share the same membrane
+  stretching, area-weighted :math:`CR_1` bending, implicit bending derivatives, and bending :at:`yield` plasticity as
+  ``dof="full"`` shells (1.1x--1.5x faster on matching elastic and IPC shells, eliminating 10x--1000x+ curved-shell
+  compliance errors). ``dof="quadratic"`` and ``equality="strain"`` are no longer supported for interpolated shells
+  (use ``dof="trilinear"`` with a finer ``cellcount`` and ``elastic2d="stretch"`` or ``"both"`` instead). Existing
+  interpolated shell models can change behavior.
 - Added 1:1 hardware-scale IPC connector examples: ``model/flex/osfp.xml`` (OSFP-800G transceiver with spring-steel side
   latches and pull-tab cam release), ``model/flex/usbc.xml`` (USB-IF Type-C), and ``model/flex/rj45.xml`` (RJ45 Ethernet
   with cantilevered bending latch and thumb release).
-- Interpolated :ref:`flexes<deformable-flex>` (``dof="trilinear"`` and ``dof="quadratic"``, both volume and shell
-  modes, ``dim="2"`` surface meshes and ``dim="3"`` tetrahedral meshes via their boundary shell) can now use the
+- Interpolated :ref:`flexes<deformable-flex>` (``dof="trilinear"`` volume and shell modes, ``dof="quadratic"`` volume
+  mode, ``dim="2"`` surface meshes and ``dim="3"`` tetrahedral meshes via their boundary shell) can now use the
   experimental :ref:`IPC<option-flag-ipc>` contact mode (``<flag ipc="enable"/>``), enabling intersection-free contact
   and lagged Coulomb friction for deformable and almost-rigid concave geometries without convex decomposition or SDFs.
   Lattice nodes may ride static bodies or slide-only articulated chains.

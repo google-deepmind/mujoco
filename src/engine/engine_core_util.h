@@ -167,33 +167,40 @@ MJAPI void mj_flexGather(const mjModel* m, mjData* d, int f, mjtNum* res, const 
 MJAPI void mj_flexScatter(const mjModel* m, mjData* d, int f, mjtNum* res,
                           const mjtNum* vec, mjtNum scale);
 
-// gather global node positions and velocities (interior nodes of shell-mode flexes via TFI)
+// Gather/scatter world vectors directly on the flex_node bodies of an interpolated flex.
+MJAPI void mj_flexNodeGather(const mjModel* m, mjData* d, int f, mjtNum* res, const mjtNum* vec);
+MJAPI void mj_flexNodeScatter(const mjModel* m, mjData* d, int f, mjtNum* res,
+                              const mjtNum* vec, mjtNum scale);
+
+// gather global node positions and velocities
 MJAPI void mju_flexGatherState(const mjModel* m, const mjData* d, int f, mjtNum* xpos, mjtNum* vel);
 
 //---------------------------- flex interpolation -------------------------------------------------
-// Single implementation of the vertex interpolation of interpolated flexes (flex_interp != 0):
-// Lagrange basis of order |flex_interp| in the vertex's cell, with interior lattice nodes of
-// shell-mode flexes (flex_interp < 0) given by Coons TFI of the boundary nodes.
+// Vertex interpolation of interpolated flexes (flex_interp != 0):
+//   flex_interp > 0: 3D Lagrange basis of order flex_interp in the vertex's active cell.
+//   flex_interp < 0: 4-node linear barycentric binding onto a shrink-wrapped coarse triangle cage.
 
-// maximum number of lattice node weights of an interpolated point (mj_flexInterpWeights):
-// one quadratic cell (3x3x3) in shell mode touches at most 6*9 + 12*3 + 8 = 98 boundary nodes
-#define mjMAXFLEXINTERPW 98
+// maximum number of lattice node weights of an interpolated point:
+// 27 for a quadratic 3D cell (3x3x3); up to 4 per vertex (12 per triangle contact) for a shell cage
+#define mjMAXFLEXINTERPW 27
 
 // world position of (global) lattice node n of interpolated flex f
 MJAPI void mj_flexNodePos(const mjModel* m, const mjData* d, int f, int n, mjtNum pos[3]);
 
-// complete a lattice node vector (3*nodenum) in place: interior nodes of shell-mode flexes
-// (flex_interp < 0) are filled by Coons TFI from the boundary nodes (no-op for volume mode)
+// complete a lattice node vector (3*nodenum) in place (no-op; kept for API compatibility)
 MJAPI void mj_flexInterpNodes(const mjModel* m, int f, mjtNum* nodevec);
 
-// vertex vectors (3*vertnum) of interpolated flex f from a lattice node vector whose interior nodes
-// of shell-mode flexes are complete (as from mj_flexInterpNodes or mju_flexGatherState)
+// vertex vectors (3*vertnum) of interpolated flex f from its node vector
 MJAPI void mj_flexInterpVert(const mjModel* m, int f, const mjtNum* nodevec, mjtNum* vertvec);
 
-// lattice node weights of a point at [0,1]^3 reference coordinates coord of interpolated flex f in
-// its active cell (mju_flexActiveCell); return number of weights (<= mjMAXFLEXINTERPW)
+// lattice node weights of a point at [0,1]^3 reference coordinates coord of a volumetric
+// interpolated flex f in its active cell (mju_flexActiveCell); return number of weights
 MJAPI int mj_flexInterpWeights(const mjModel* m, int f, const mjtNum coord[3],
                                int* node, mjtNum* weight);
+
+// node weights of local vertex v of interpolated flex f (works for both volume and shell modes);
+// return number of weights (<= mjMAXFLEXINTERPW)
+MJAPI int mj_flexVertWeights(const mjModel* m, int f, int v, int* node, mjtNum* weight);
 
 
 // extract 6D force:torque for one contact, in contact frame
@@ -280,13 +287,45 @@ void mj_flexHessian(const mjModel* m, mjData* d, int f);
 void mj_flexHessianMul(const mjModel* m, const mjData* d, int f, mjtNum* res,
                        const mjtNum* vec, mjtNum scale);
 
+// number of coarse surface quads / triangles / edges on a shell cage flex (flex_interp < 0)
+MJAPI int mj_flexCageQuadNum(const mjModel* m, int f);
+MJAPI int mj_flexCageElemNum(const mjModel* m, int f);
+MJAPI int mj_flexCageEdgeNum(const mjModel* m, int f);
+
+// reconstruct coarse shell cage topology from cellnum (cx, cy, cz) and per-quad diagonal flags;
+// elem (3*2*Q), elemedge (3*2*Q), edge (2*3*Q), edgeflap (2*3*Q) are optional (NULL to skip);
+// scratch must hold 17*(Q+2) ints when any edge output is non-NULL (may be NULL if only elem)
+MJAPI void mj_flexCageTopo(const int cellnum[3], const mjtBool* diag,
+                           int* elem, int* elemedge, int* edge, int* edgeflap,
+                           int* scratch);
+
+// stack-allocate and reconstruct requested shell cage topology arrays for flex f on d's stack;
+// caller must hold a mj_markStack(d) frame (internal scratch is freed before returning)
+void mj_flexCageTopoStack(const mjModel* m, mjData* d, int f,
+                          int** elem, int** elemedge, int** edge, int** edgeflap);
+
+// compute rest edge lengths of a shell cage flex from m->flex_node0 (length: 3*Q)
+void mj_flexCageEdgeLen0(const mjModel* m, int f, const int* edge, int nedge, mjtNum* len0);
+
+// assemble the unscaled Cartesian stretch Hessian of a shrink-wrapped shell cage (flex_interp < 0)
+// into caller-provided diag (6*nodenum) and offdiag (9*cageedgenum) using caller-provided topology
+void mj_flexCageHessian(const mjModel* m, const mjData* d, int f, const mjtNum* xpos,
+                        const int* elem, const int* elemedge, const int* edge,
+                        const mjtNum* rest, mjtNum* diagonal, mjtNum* offdiag);
+
+// add scale * cage Hessian * vec to res; vectors use flex-local Cartesian node order
+void mj_flexCageHessianMul(const mjModel* m, int f, const int* edge, int nedge,
+                           const mjtNum* diagonal, const mjtNum* offdiag,
+                           mjtNum* res, const mjtNum* vec, mjtNum scale);
+
 //-------------------------- 2D shell bending ------------------------------------------------------
 
-// 2D non-interpolated flex_bending layout (size: edgenum + mjSHELL_BEND_SIZE * elemnum):
+// 2D shell flex_bending layout (size: edgenum + mjSHELL_BEND_SIZE * elemnum, shared by both
+// standard 2D flexes and shrink-wrapped shell cages with flex_interp < 0):
 //   [0 .. edgenum-1]:                     rest dihedral angle theta_0 per edge (0 on boundary)
 //   [edgenum + 6*t + 0..5]:               upper triangle [M00, M01, M02, M11, M12, M22] of the
 //                                         3x3 SPD area-weighted Crouzeix-Raviart bending matrix
-//                                         M_T for triangle t, indexed by flex_elemedge[3*t + 0..2]
+//                                         M_T for triangle t, indexed by elemedge[3*t + 0..2]
 #define mjSHELL_BEND_SIZE 6
 
 // wrap an angle into [-pi, pi]
@@ -338,7 +377,6 @@ static inline int mj_shellBendPatch(const int elem[3], const int eedge[3],
   }
   return np;
 }
-
 //-------------------------- 1D rod bending --------------------------------------------------------
 
 // per-record data layout in flex_bending for 1D flexes, after a leading record count; a record is a

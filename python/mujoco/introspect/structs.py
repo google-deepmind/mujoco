@@ -1106,7 +1106,12 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='nflexcell',
                  type=ValueType(name='mjtSize'),
-                 doc='number of finite cells in all interpolated flexes',
+                 doc='number of finite cells/quads in interpolated flexes',
+             ),
+             StructFieldDecl(
+                 name='nflexcagevert',
+                 type=ValueType(name='mjtSize'),
+                 doc='number of cage-bound vertices in all shell flexes',
              ),
              StructFieldDecl(
                  name='nflextexcoord',
@@ -2856,7 +2861,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='interpolation (0: vertex, 1: nodes)',
+                 doc='interpolation (0: vertex, >0: volume, <0: shell)',
                  array_extent=('nflex',),
              ),
              StructFieldDecl(
@@ -2872,7 +2877,15 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='first cell address; -1: not interpolated',
+                 doc='first cell/quad address; -1: not interp',
+                 array_extent=('nflex',),
+             ),
+             StructFieldDecl(
+                 name='flex_cagevertadr',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='first cage-bound vert address; -1: none',
                  array_extent=('nflex',),
              ),
              StructFieldDecl(
@@ -3042,6 +3055,30 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='is finite cell empty (pruned)',
                  array_extent=('nflexcell',),
+             ),
+             StructFieldDecl(
+                 name='flex_cagediag',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtBool'),
+                 ),
+                 doc='shell quad diagonal split (0:0-2, 1:1-3)',
+                 array_extent=('nflexcell',),
+             ),
+             StructFieldDecl(
+                 name='flex_vertnode',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='4 local cage node ids per bound vertex',
+                 array_extent=('nflexcagevert', 4),
+             ),
+             StructFieldDecl(
+                 name='flex_vertweight',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='4 linear cage weights per bound vertex',
+                 array_extent=('nflexcagevert', 4),
              ),
              StructFieldDecl(
                  name='flex_edge',

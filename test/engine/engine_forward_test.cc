@@ -6213,7 +6213,7 @@ TEST_F(ForwardTest, DiscreteArticulatedFlexNewtonMatchesCG) {
       // body in contact
       R"(
   <mujoco>
-    <option timestep="0.001" integrator="discrete" solver="CG" tolerance="1e-14" iterations="2000"/>
+    <option timestep="0.001" integrator="discrete" solver="CG" tolerance="1e-14" iterations="3000"/>
     <worldbody>
       <geom type="plane" size="2 2 .1"/>
       <body name="arm" pos="0 0 .13">

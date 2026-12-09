@@ -4132,6 +4132,12 @@ struct MjModel {
   void set_nflexcell(int value) {
     ptr_->nflexcell = static_cast<mjtSize>(value);
   }
+  int nflexcagevert() const {
+    return static_cast<int>(ptr_->nflexcagevert);
+  }
+  void set_nflexcagevert(int value) {
+    ptr_->nflexcagevert = static_cast<mjtSize>(value);
+  }
   int nflextexcoord() const {
     return static_cast<int>(ptr_->nflextexcoord);
   }
@@ -5074,6 +5080,9 @@ struct MjModel {
   emscripten::val flex_celladr() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_celladr));
   }
+  emscripten::val flex_cagevertadr() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_cagevertadr));
+  }
   emscripten::val flex_nodeadr() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_nodeadr));
   }
@@ -5136,6 +5145,15 @@ struct MjModel {
   }
   emscripten::val flex_cellempty() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflexcell, reinterpret_cast<uint8_t*>(ptr_->flex_cellempty)));
+  }
+  emscripten::val flex_cagediag() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexcell, reinterpret_cast<uint8_t*>(ptr_->flex_cagediag)));
+  }
+  emscripten::val flex_vertnode() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexcagevert * 4, ptr_->flex_vertnode));
+  }
+  emscripten::val flex_vertweight() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexcagevert * 4, ptr_->flex_vertweight));
   }
   emscripten::val flex_edge() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflexedge * 2, ptr_->flex_edge));

@@ -278,7 +278,8 @@ typedef struct mjModel_ {
   mjtSize nefmCvert;              // number of sparse metric factor ordering slots
   mjtSize nflexelemedge;          // number of element edge ids in all flexes
   mjtSize nflexshelldata;         // number of shell fragment vertex ids in all flexes
-  mjtSize nflexcell;              // number of finite cells in all interpolated flexes
+  mjtSize nflexcell;              // number of finite cells/quads in interpolated flexes
+  mjtSize nflexcagevert;          // number of cage-bound vertices in all shell flexes
   mjtSize nflextexcoord;          // number of vertices with texture coordinates
   mjtSize nJfe;                   // number of non-zeros in sparse flexedge Jacobian matrix
   mjtSize nmesh;                  // number of meshes
@@ -564,9 +565,10 @@ typedef struct mjModel_ {
   int*      flex_dim;             // 1: lines, 2: triangles, 3: tetrahedra    (nflex x 1)
   int*      flex_matid;           // material id for rendering                (nflexelem x 1)
   int*      flex_group;           // group for visibility                     (nflex x 1)
-  int*      flex_interp;          // interpolation (0: vertex, 1: nodes)      (nflex x 1)
+  int*      flex_interp;          // interpolation (0: vertex, >0: volume, <0: shell) (nflex x 1)
   int*      flex_cellnum;         // finite cell num per dimension            (nflex x 3)
-  int*      flex_celladr;         // first cell address; -1: not interpolated (nflex x 1)
+  int*      flex_celladr;         // first cell/quad address; -1: not interp  (nflex x 1)
+  int*      flex_cagevertadr;     // first cage-bound vert address; -1: none  (nflex x 1)
   int*      flex_nodeadr;         // first node address                       (nflex x 1)
   int*      flex_nodenum;         // number of nodes                          (nflex x 1)
   int*      flex_vertadr;         // first vertex address                     (nflex x 1)
@@ -588,6 +590,9 @@ typedef struct mjModel_ {
   int*      flex_vertbodyid;      // vertex body ids                          (nflexvert x 1)
   int*      flex_vertcell;        // finite cell index for vertex; -1: none   (nflexvert x 1)
   mjtBool*  flex_cellempty;       // is finite cell empty (pruned)            (nflexcell x 1)
+  mjtBool*  flex_cagediag;        // shell quad diagonal split (0:0-2, 1:1-3) (nflexcell x 1)
+  int*      flex_vertnode;        // 4 local cage node ids per bound vertex   (nflexcagevert x 4)
+  mjtNum*   flex_vertweight;      // 4 linear cage weights per bound vertex   (nflexcagevert x 4)
   int*      flex_edge;            // edge vertex ids (2 per edge)             (nflexedge x 2)
   int*      flex_edgeflap;        // adjacent vertex ids (dim=2 only)         (nflexedge x 2)
   int*      flex_elem;            // element vertex ids (dim+1 per elem)      (nflexelemdata x 1)

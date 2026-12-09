@@ -24,6 +24,7 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
+
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -55,6 +56,7 @@ def _collision_shim(
     flex_bvh_tree: tuple[wp.array[int], ...],
     flex_bvhadr: wp.array[int],
     flex_bvhflexid: wp.array[int],
+    flex_cagevertadr: wp.array[int],
     flex_conaffinity: wp.array[int],
     flex_condim: wp.array[int],
     flex_contype: wp.array[int],
@@ -72,6 +74,7 @@ def _collision_shim(
     flex_elemnum: wp.array[int],
     flex_friction: wp.array[wp.vec3],
     flex_gap: wp.array[float],
+    flex_interp: wp.array[int],
     flex_margin: wp.array[float],
     flex_passive: wp.array[int],
     flex_plasticadr: wp.array[int],
@@ -93,6 +96,7 @@ def _collision_shim(
     flex_vertadr: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_vertflexid: wp.array[int],
+    flex_vertnode: wp.array[wp.vec4i],
     flex_vertnum: wp.array[int],
     flg_surfacevel: bool,
     geom_aabb: wp.array3d[wp.vec3],
@@ -245,6 +249,7 @@ def _collision_shim(
   _m.flex_bvh_tree = flex_bvh_tree
   _m.flex_bvhadr = flex_bvhadr
   _m.flex_bvhflexid = flex_bvhflexid
+  _m.flex_cagevertadr = flex_cagevertadr
   _m.flex_conaffinity = flex_conaffinity
   _m.flex_condim = flex_condim
   _m.flex_contype = flex_contype
@@ -262,6 +267,7 @@ def _collision_shim(
   _m.flex_elemnum = flex_elemnum
   _m.flex_friction = flex_friction
   _m.flex_gap = flex_gap
+  _m.flex_interp = flex_interp
   _m.flex_margin = flex_margin
   _m.flex_passive = flex_passive
   _m.flex_plasticadr = flex_plasticadr
@@ -283,6 +289,7 @@ def _collision_shim(
   _m.flex_vertadr = flex_vertadr
   _m.flex_vertbodyid = flex_vertbodyid
   _m.flex_vertflexid = flex_vertflexid
+  _m.flex_vertnode = flex_vertnode
   _m.flex_vertnum = flex_vertnum
   _m.flg_surfacevel = flg_surfacevel
   _m.geom_aabb = geom_aabb
@@ -581,6 +588,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_bvh_tree,
       m._impl.flex_bvhadr,
       m._impl.flex_bvhflexid,
+      m._impl.flex_cagevertadr,
       m._impl.flex_conaffinity,
       m._impl.flex_condim,
       m._impl.flex_contype,
@@ -598,6 +606,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_elemnum,
       m._impl.flex_friction,
       m._impl.flex_gap,
+      m.flex_interp,
       m._impl.flex_margin,
       m._impl.flex_passive,
       m._impl.flex_plasticadr,
@@ -619,6 +628,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.flex_vertadr,
       m._impl.flex_vertbodyid,
       m._impl.flex_vertflexid,
+      m._impl.flex_vertnode,
       m.flex_vertnum,
       m.flg_surfacevel,
       m.geom_aabb,

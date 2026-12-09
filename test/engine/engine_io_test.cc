@@ -710,6 +710,53 @@ TEST_F(ValidateReferencesTest, Flex2DBendingValidation) {
   EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
 }
 
+TEST_F(ValidateReferencesTest, FlexShellCageValidation) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="shell" type="grid" dim="3" count="3 3 3"
+                cellcount="1 1 1" spacing="0.1 0.1 0.1" radius="0.005"
+                mass="1" dof="trilinear">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="both"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_LT(model->flex_interp[0], 0);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  // Mismatched shell flex_nodenum vs flex_cellnum is rejected.
+  int saved_nnode = model->flex_nodenum[0];
+  model->flex_nodenum[0] = saved_nnode - 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_nodenum"));
+  model->flex_nodenum[0] = saved_nnode;
+
+  int cx = model->flex_cellnum[0];
+  int cy = model->flex_cellnum[1];
+  int cz = model->flex_cellnum[2];
+  int nq = 2 * (cx * cy + cy * cz + cx * cz);
+  int nce = 2 * nq;
+  int ncg = 3 * nq;
+
+  // Truncating nflexstiffness below 21 * cageelemnum is rejected.
+  int saved_nstiff = model->nflexstiffness;
+  model->nflexstiffness = 21 * nce - 1;
+  EXPECT_THAT(mj_validateReferences(model.get()),
+              HasSubstr("flex_stiffnessadr"));
+  model->nflexstiffness = saved_nstiff;
+
+  // Truncating nflexbending below cageedgenum + 6 * cageelemnum is rejected.
+  int saved_nbend = model->nflexbending;
+  model->nflexbending = ncg + 6 * nce - 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("flex_bendingadr"));
+  model->nflexbending = saved_nbend;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
 TEST_F(ValidateReferencesTest, GeomCondim) {
   static const char xml[] = R"(
   <mujoco>
