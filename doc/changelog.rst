@@ -198,6 +198,13 @@ Bug fixes
   hit were not persisted across reloads.
 - Fixed :ref:`mj_rayMesh` missing grazing or oblique rays when ``float``-narrowed mesh vertices protrude slightly
   outside their double-precision BVH bounding boxes.
+- Fixed :ref:`geom<body-geom-adhesion>` and :ref:`pair<contact-pair-adhesion>` adhesion being applied only in part when
+  its passive pull was skipped. With both :ref:`spring<option-flag-spring>` and :ref:`damper<option-flag-damper>`
+  disabled, adhesive contacts still got the constraint bias, so they pushed instead of pulled and rested with less
+  penetration than without adhesion. In that case, and after a runtime change of ``geom_adhesion`` or ``pair_adhesion``
+  without updating ``flg_adhesion``, :ref:`mj_contactForce` and the touch and contact sensors still subtracted the
+  adhesion from the normal force. In both cases the contact's adhesion is now zero, so the model behaves exactly as
+  without adhesion.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

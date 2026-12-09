@@ -2073,6 +2073,161 @@ TEST_F(CoreConstraintTest, AdhesionPriority) {
   EXPECT_EQ(data->contact[0].adhesion, 10);
 }
 
+// with spring and damper disabled there are no passive forces and therefore no
+// adhesion: a ball resting on an adhesive floor matches the non-adhesive model
+TEST_F(CoreConstraintTest, AdhesionOffWithoutPassive) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag spring="disable" damper="disable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="2 2 .1"/>
+      <body pos="0 0 .1">
+        <freejoint/>
+        <geom type="sphere" size=".1" mass="1" adhesion="ADH"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  mjtNum qpos[2][7], normal[2];
+  for (int k = 0; k < 2; k++) {
+    std::string xml2 = xml;
+    xml2.replace(xml2.find("ADH"), 3, k ? "20" : "0");
+    MjModelPtr model = LoadModelFromString(xml2.c_str(), error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    MjDataPtr data = MakeData(model);
+    while (data->time < 1) {
+      mj_step(model.get(), data.get());
+    }
+    mj_forward(model.get(), data.get());
+    ASSERT_EQ(data->ncon, 1);
+    EXPECT_EQ(data->contact[0].adhesion, 0);
+
+    // the reported normal force is the weight
+    mjtNum f[6];
+    mj_contactForce(model.get(), data.get(), 0, f);
+    EXPECT_NEAR(f[0], 9.81, 1e-2);
+    normal[k] = f[0];
+    mju_copy(qpos[k], data->qpos, 7);
+  }
+
+  // identical to the model without adhesion
+  EXPECT_EQ(normal[0], normal[1]);
+  for (int i = 0; i < 7; i++) {
+    EXPECT_EQ(qpos[0][i], qpos[1][i]);
+  }
+}
+
+// adhesion stays on when only one of spring and damper is disabled
+TEST_F(CoreConstraintTest, AdhesionOnWithOnePassiveFlag) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="2 2 .1"/>
+      <body pos="0 0 .1">
+        <freejoint/>
+        <geom type="sphere" size=".1" mass="1" adhesion="20"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  for (int flag : {mjDSBL_SPRING, mjDSBL_DAMPER}) {
+    MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    model->opt.disableflags |= flag;
+    MjDataPtr data = MakeData(model);
+    mj_forward(model.get(), data.get());
+    ASSERT_EQ(data->ncon, 1);
+    EXPECT_EQ(data->contact[0].adhesion, 20);
+    EXPECT_THAT(data->qfrc_adhesion[2], MjNear(-20, 1e-9, 1e-4));
+  }
+}
+
+// with spring and damper disabled, a ball within the gap of an adhesive
+// ceiling is not held and falls exactly like a ball without adhesion
+TEST_F(CoreConstraintTest, AdhesionOffWithoutPassiveInGap) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag spring="disable" damper="disable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="1 1 .1" pos="0 0 1" euler="180 0 0"/>
+      <body pos="0 0 .9">
+        <freejoint/>
+        <geom type="sphere" size=".1" mass="1" adhesion="ADH" gap=".01"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  mjtNum z[2];
+  for (int k = 0; k < 2; k++) {
+    std::string xml2 = xml;
+    xml2.replace(xml2.find("ADH"), 3, k ? "20" : "0");
+    MjModelPtr model = LoadModelFromString(xml2.c_str(), error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    MjDataPtr data = MakeData(model);
+    while (data->time < 1) {
+      mj_step(model.get(), data.get());
+    }
+    z[k] = data->qpos[2];
+  }
+  EXPECT_LT(z[1], 0);
+  EXPECT_EQ(z[0], z[1]);
+}
+
+// adhesion set at runtime takes effect only once flg_adhesion is updated;
+// until then the contact has no adhesion and reports no pull
+TEST_F(CoreConstraintTest, AdhesionRuntimeChangeNeedsFlag) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="2 2 .1"/>
+      <body pos="0 0 .1">
+        <freejoint/>
+        <geom name="ball" type="sphere" size=".1" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  // set adhesion without updating flg_adhesion
+  int ball = mj_name2id(model.get(), mjOBJ_GEOM, "ball");
+  model->geom_adhesion[ball] = 20;
+  ASSERT_FALSE(model->flg_adhesion);
+  while (data->time < 1) {
+    mj_step(model.get(), data.get());
+  }
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_EQ(data->contact[0].adhesion, 0);
+  EXPECT_EQ(data->qfrc_adhesion[2], 0);
+  mjtNum f[6];
+  mj_contactForce(model.get(), data.get(), 0, f);
+  EXPECT_NEAR(f[0], 9.81, 1e-2);
+
+  // after mj_setConst: pull applied, net force is still the weight
+  mj_setConst(model.get(), data.get());
+  ASSERT_TRUE(model->flg_adhesion);
+  while (data->time < 2) {
+    mj_step(model.get(), data.get());
+  }
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_EQ(data->contact[0].adhesion, 20);
+  EXPECT_THAT(data->qfrc_adhesion[2], MjNear(-20, 1e-9, 1e-4));
+  mj_contactForce(model.get(), data.get(), 0, f);
+  EXPECT_NEAR(f[0], 9.81, 1e-2);
+}
+
 // Verify that the rotational Jacobian from mj_jacSum in the sparse path matches
 // the dense path. This is a regression test for the bug where the sparse path
 // wrote rotational rows at offset 3*NV inside a packed buffer, but the caller
