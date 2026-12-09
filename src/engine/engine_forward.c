@@ -127,6 +127,8 @@ void mj_fwdKinematics(const mjModel* m, mjData* d) {
   mj_tendon(m, d);
   if (mj_wakeTendon(m, d)) {
     mj_updateSleep(m, d);
+    // Tendons on newly awake trees were skipped by the first pass.
+    mj_tendon(m, d);
   }
 }
 
@@ -150,13 +152,20 @@ void mj_fwdPosition(const mjModel* m, mjData* d) {
   // collision, timed internally (POS_COLLISION)
   mj_collision(m, d);
 
-  if (mj_wakeCollision(m, d)) {
+  int woke_collision = mj_wakeCollision(m, d);
+  if (woke_collision) {
     mj_updateSleep(m, d);
     mj_collision(m, d);
   }
 
-  if (mj_wakeEquality(m, d)) {
+  int woke_equality = mj_wakeEquality(m, d);
+  if (woke_equality) {
     mj_updateSleep(m, d);
+  }
+
+  if (woke_collision || woke_equality) {
+    // Refresh tendon lengths and Jacobians before building constraints.
+    mj_tendon(m, d);
   }
 
   TM_RESTART;
