@@ -38,6 +38,29 @@ float PortraitFovScale(const mjvCamera* camera, float aspect_ratio) {
   return 1.0f;
 }
 
+void DragToFrustumUnits(const mjModel* m, const mjvCamera* camera, float aspect_ratio, mjtNum* dx,
+                        mjtNum* dy) {
+  // Rendered frustum height relative to the unscaled vertical span.
+  const mjtNum height = PortraitFovScale(camera, aspect_ratio);
+
+  // Rendered frustum width: explicit for calibrated fixed cameras (as in
+  // MakePickRay), and otherwise following the viewport aspect ratio.
+  mjtNum width = height * (aspect_ratio > 0.0f ? aspect_ratio : 1.0f);
+  if (m != nullptr && camera != nullptr && camera->type == mjCAMERA_FIXED &&
+      camera->fixedcamid >= 0 && camera->fixedcamid < m->ncam) {
+    float zver[2] = {0, 0}, zhor[2] = {0, 0};
+    mjv_cameraFrustum(zver, zhor, nullptr, m, camera);
+    const float zver_sum = zver[0] + zver[1];
+    const float zhor_sum = zhor[0] + zhor[1];
+    if (zhor_sum > 0.0f && zver_sum > 0.0f) {
+      width = zhor_sum / zver_sum;
+    }
+  }
+
+  *dx *= width;
+  *dy *= height;
+}
+
 mjrCamera ViewCamera(const mjModel* m, const mjData* d, const mjvCamera* camera,
                      float aspect_ratio) {
   mjrCamera gl_camera = mjv_camera2GLCamera(m, d, camera);
@@ -154,7 +177,8 @@ void InitPerturb(const mjModel* m, const mjData* d, const mjvCamera* cam, mjvPer
 
 void MovePerturb(const mjModel* m, const mjData* d, const mjvCamera* cam, mjvPerturb* pert,
                  mjtMouse action, mjtNum reldx, mjtNum reldy, float aspect_ratio) {
-  reldy *= PortraitFovScale(cam, aspect_ratio);
+  // Express both deltas in the unit of pert->scale, the vertical frustum span.
+  DragToFrustumUnits(m, cam, aspect_ratio, &reldx, &reldy);
   const mjtNum xaxis[3] = {1, 0, 0};
   const mjtNum yaxis[3] = {0, 1, 0};
   const mjtNum zaxis[3] = {0, 0, 1};
@@ -243,7 +267,9 @@ void MovePerturb(const mjModel* m, const mjData* d, const mjvCamera* cam, mjvPer
 
 void MoveCamera(const mjModel* m, const mjData* d, mjvCamera* cam, CameraMotion motion, mjtNum dx,
                 mjtNum dy, float aspect_ratio) {
-  const mjtNum pan_dy = dy * PortraitFovScale(cam, aspect_ratio);
+  mjtNum pan_dx = dx;
+  mjtNum pan_dy = dy;
+  DragToFrustumUnits(m, cam, aspect_ratio, &pan_dx, &pan_dy);
   switch (motion) {
     case CameraMotion::ZOOM:
       mjv_moveCamera(m, mjMOUSE_ZOOM, 0, dy, cam);
@@ -263,10 +289,10 @@ void MoveCamera(const mjModel* m, const mjData* d, mjvCamera* cam, CameraMotion 
       mjv_moveCamera(m, mjMOUSE_TURN_V, 0, dy, cam);
       break;
     case CameraMotion::PLANAR_MOVE_V:
-      mjv_moveCamera(m, mjMOUSE_MOVE_V, dx, pan_dy, cam);
+      mjv_moveCamera(m, mjMOUSE_MOVE_V, pan_dx, pan_dy, cam);
       break;
     case CameraMotion::PLANAR_MOVE_H:
-      mjv_moveCamera(m, mjMOUSE_MOVE_H, dx, pan_dy, cam);
+      mjv_moveCamera(m, mjMOUSE_MOVE_H, pan_dx, pan_dy, cam);
       break;
   }
 }

@@ -100,12 +100,12 @@ bool MoveCameraWithMouse(const mjModel* m, mjvCamera* cam, bool fly_camera,
     }
 
     // Right drags move relative to the horizontal and vertical planes.
-    // In portrait viewports (0 < aspect_ratio < 1), fovy is reinterpreted as
-    // fovx so the vertical world span expands by 1 / aspect_ratio while
-    // mjv_moveCamera scales both axes by the horizontal span.
+    // mjv_moveCamera expects both deltas in units of the vertical frustum span.
     if (right) {
-      const float pan_dy = dy * PortraitFovScale(cam, input.aspect_ratio);
-      mjv_moveCamera(m, input.shift ? mjMOUSE_MOVE_H : mjMOUSE_MOVE_V, dx, pan_dy, cam);
+      mjtNum pan_dx = dx;
+      mjtNum pan_dy = dy;
+      DragToFrustumUnits(m, cam, input.aspect_ratio, &pan_dx, &pan_dy);
+      mjv_moveCamera(m, input.shift ? mjMOUSE_MOVE_H : mjMOUSE_MOVE_V, pan_dx, pan_dy, cam);
       moved = true;
     }
   }
@@ -118,15 +118,17 @@ bool MoveCameraWithMouse(const mjModel* m, mjvCamera* cam, bool fly_camera,
   }
 
   // Two-finger midpoint pan moves in the vertical/horizontal plane like right
-  // drag (including portrait 1 / aspect_ratio vertical span scaling);
+  // drag (in units of the vertical frustum span);
   // two-finger pinch zooms in tumble/tracking mode and dollies forward/backward
   // in the fly camera (where touchscreens have no W/S keys); two-finger twist
   // rotates azimuth weighted by -sin(elevation) so turntable spinning matches
   // fingertip motion above/below the ground plane and fades to zero at the
   // horizon (elevation == 0).
   if ((input.pan_dx != 0 || input.pan_dy != 0) && !input.ctrl) {
-    const float pan_dy = input.pan_dy * PortraitFovScale(cam, input.aspect_ratio);
-    mjv_moveCamera(m, input.shift ? mjMOUSE_MOVE_H : mjMOUSE_MOVE_V, input.pan_dx, pan_dy, cam);
+    mjtNum pan_dx = input.pan_dx;
+    mjtNum pan_dy = input.pan_dy;
+    DragToFrustumUnits(m, cam, input.aspect_ratio, &pan_dx, &pan_dy);
+    mjv_moveCamera(m, input.shift ? mjMOUSE_MOVE_H : mjMOUSE_MOVE_V, pan_dx, pan_dy, cam);
     moved = true;
   }
   if (input.pinch_zoom != 0) {
