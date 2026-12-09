@@ -1528,6 +1528,165 @@ class TendonTest(parameterized.TestCase):
     self.assertEqual(d2.ten_wrapnum[0], 8)
     self._assert_tendon_grad(mx2, dx2, 'two-idler U-turn')
 
+  def test_tendon_spool_collinear_sidesite(self):
+    """Tests spool + idler invariance with a collinear side site."""
+
+    def _spool_idler_xml(
+        *, body_pos, axis, drum_size, orient, anc, idler_pos, idler_size, side,
+        eye, turns
+    ):
+      return f"""
+      <mujoco>
+        <worldbody>
+          <body name="shaft" pos="{body_pos}">
+            <joint axis="{axis}"/>
+            <geom name="drum" type="cylinder" size="{drum_size}" {orient}/>
+            <site name="anc" pos="{anc}"/>
+          </body>
+          <geom name="idler" type="cylinder" pos="{idler_pos}"
+                size="{idler_size}" {orient}/>
+          <site name="side" pos="{side}"/>
+          <site name="eye" pos="{eye}"/>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="anc"/>
+            <geom geom="drum" turns="{turns}"/>
+            <geom geom="idler" sidesite="side"/>
+            <site site="eye"/>
+          </spatial>
+        </tendon>
+      </mujoco>"""
+
+    planar = dict(
+        body_pos='-.25 0 .50',
+        axis='0 -1 0',
+        drum_size='.08 .02',
+        anc='0 0 .08',
+        idler_pos='.25 0 .50',
+        idler_size='.08 .02',
+        side='.42 0 .50',
+        eye='0 0 .42',
+    )
+    tilted = dict(
+        body_pos='1.5 -0.8 0.6',
+        axis='1 1 1',
+        drum_size='.10 .05',
+        orient='zaxis="1 1 1"',
+        anc='-.1 .1 0',
+        idler_pos='1.85 -1.15 0.6',
+        idler_size='.08 .05',
+        side='2.00 -1.30 0.6',
+        eye='1.58 -0.72 0.44',
+    )
+    cases = (
+        # planar collinear (side_z = .50): tie broken by winding sense o0
+        ('planar_zpos_t20', planar | dict(orient='zaxis="0 1 0"', turns=20), 6,
+         16),
+        ('planar_zneg_t20', planar | dict(orient='zaxis="0 -1 0"', turns=20), 6,
+         16),
+        ('planar_zpos_tm20', planar | dict(orient='zaxis="0 1 0"', turns=-20),
+         4, 16),
+        ('planar_zneg_tm20', planar | dict(orient='zaxis="0 -1 0"', turns=-20),
+         4, 16),
+        # planar outside tie-break tolerance opposing o0: offset wins
+        ('planar_zpos_t20_off',
+         planar | dict(orient='zaxis="0 1 0"', side='.42 0 .499', turns=20), 4,
+         16),
+        ('planar_zneg_t20_off',
+         planar | dict(orient='zaxis="0 -1 0"', side='.42 0 .499', turns=20), 4,
+         16),
+        ('planar_zpos_tm20_off',
+         planar | dict(orient='zaxis="0 1 0"', side='.42 0 .501', turns=-20), 6,
+         16),
+        ('planar_zneg_tm20_off',
+         planar | dict(orient='zaxis="0 -1 0"', side='.42 0 .501', turns=-20),
+         6, 16),
+        # helical offset along cylinder axis (y = 0.1), euler="90 0 0"
+        ('helical_eul90', dict(
+            body_pos='0 0 0',
+            axis='0 1 0',
+            drum_size='.10 .05',
+            orient='euler="90 0 0"',
+            anc='-.15 0 0',
+            idler_pos='.50 .10 0',
+            idler_size='.08 .05',
+            side='.62 .10 0',
+            eye='0 0 -.15',
+            turns=5,
+        ), 4, 12),
+        # helical pitch and tilted axis (1, 1, 1)
+        ('tilted turns=5', tilted | dict(turns=5), 4, 12),
+        ('tilted turns=-5', tilted | dict(turns=-5), 6, 12),
+    )
+    fn = jax.jit(mjx.tendon)
+    for label, cfg, exp_wn, nq in cases:
+      m = mujoco.MjModel.from_xml_string(_spool_idler_xml(**cfg))
+      d = mujoco.MjData(m)
+      mx = mjx.put_model(m)
+      for q in np.linspace(0.0, 2.0 * np.pi, nq, endpoint=False):
+        d.qpos[0] = q
+        dx = self._assert_tendon_chain(m, d, mx, fn)
+        self.assertEqual(d.ten_wrapnum[0], exp_wn, f'{label} q={q}')
+      self._assert_tendon_grad(mx, dx, label)
+
+    # payout continuity through darc = 0 (wound -> paid-out keeps idler active)
+    mp = mujoco.MjModel.from_xml_string(
+        _spool_idler_xml(**(planar | dict(orient='zaxis="0 1 0"', turns=0.25)))
+    )
+    dp = mujoco.MjData(mp)
+    mxp = mjx.put_model(mp)
+    wns = []
+    lens = []
+    for q in np.linspace(0.2, -0.6, 16):
+      dp.qpos[0] = q
+      dxp = self._assert_tendon_chain(mp, dp, mxp, fn)
+      wns.append(int(dp.ten_wrapnum[0]))
+      lens.append(float(dxp.ten_length[0]))
+    self.assertIn(6, wns)
+    self.assertIn(4, wns)
+    self.assertLess(max(np.abs(np.diff(lens))), 0.02)
+    # exact darc == 0 transition: length stays continuous across f64/f32
+    dp.qpos[0] = 0.0
+    mujoco.mj_forward(mp, dp)
+    dx0 = fn(mxp, mjx.put_data(mp, dp).replace(ten_length=jp.zeros(mp.ntendon)))
+    _assert_eq(dp.ten_length, dx0.ten_length, 'payout darc=0 length')
+    self._assert_tendon_grad(mxp, dxp, 'payout')
+
+    # axis-frame reference seam at |z_y| = 0.5 stays continuous with finite grad
+    ms = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <body name="rig">
+            <joint name="tilt" type="hinge" axis="1 0 0"/>
+            <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+            <geom name="c2" type="cylinder" pos=".5 0 0" size=".05 .04"/>
+            <site name="s0" pos="-.2 -.1 -.05"/>
+            <site name="ss1" pos="0 .15 0"/>
+            <site name="ss2" pos=".5 .12 0"/>
+            <site name="s1" pos=".7 -.1 .05"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial>
+            <site site="s0"/>
+            <geom geom="c1" sidesite="ss1"/>
+            <geom geom="c2" sidesite="ss2"/>
+            <site site="s1"/>
+          </spatial>
+        </tendon>
+      </mujoco>""")
+    ds = mujoco.MjData(ms)
+    mxs = mjx.put_model(ms)
+    ref_len = None
+    for q in (0.49, 0.5235, 0.5237, 0.56, -0.5237):
+      ds.qpos[0] = q
+      dxs = self._assert_tendon_chain(ms, ds, mxs, fn)
+      if ref_len is None:
+        ref_len = float(dxs.ten_length[0])
+      self.assertAlmostEqual(float(dxs.ten_length[0]), ref_len, places=5)
+      self._assert_tendon_grad(mxs, dxs, f'seam q={q}')
+
 
 if __name__ == '__main__':
   absltest.main()

@@ -988,6 +988,18 @@ static int isGeomWrap(int type) {
 }
 
 
+// build an SO(3) frame with z-axis equal to column 2 of xmat, independent of rotation around it
+static void axisFrame(mjtNum mat[9], const mjtNum xmat[9]) {
+  mjtNum f[9] = {xmat[2], xmat[5], xmat[8], 0, 0, 0, 0, 0, 0};
+  mju_makeFrame(f);
+  for (int r=0; r < 3; r++) {
+    mat[3*r]   = f[3+r];
+    mat[3*r+1] = f[6+r];
+    mat[3*r+2] = f[r];
+  }
+}
+
+
 // tendon i: chain of consecutive cylinders after the site at path address adr, up to the next site,
 // possibly starting with a spool anchored at that site; writes the chain's wrap points except the
 // last site at wrap address wrapcount, adds its length and moment; returns the number of wrap
@@ -1021,11 +1033,12 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
   int* wobj = mjSTACKALLOC(d, nn+2, int);
   int* iscratch = mjSTACKALLOC(d, 4*nn*nn, int);
 
-  // map to the frame of the first cylinder, or of the drum of a spool, whose xy plane contains all
-  // circles
+  // map to an axis-only frame of the first cylinder, or of the drum of a spool, whose xy plane
+  // contains all circles (independent of spin about the cylinder axis)
   int frameid = spool ? m->wrap_objid[adr+1] : geomid[0];
   const mjtNum* xpos = d->geom_xpos + 3*frameid;
-  const mjtNum* xmat = d->geom_xmat + 9*frameid;
+  mjtNum xmat[9];
+  axisFrame(xmat, d->geom_xmat + 9*frameid);
   mjtNum dif[3], p0[3], p1[3], loc[3];
   mju_sub3(dif, site0, xpos);
   mju_mulMatTVec3(p0, xmat, dif);
@@ -1052,7 +1065,7 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
   // the anchor touches the drum, to the exit point, where it leaves towards the chain or end site,
   // is positive in the direction of the winding angle; otherwise it is paid out and starts at the
   // anchor
-  int wound = 0;
+  int wound = 0, o0 = 0;
   mjtNum dentry[2] = {0}, dexit[2] = {0}, darc = 0, len0 = 0, len2 = 0;
   if (spool) {
     mjtNum r0 = m->geom_size[3*frameid];
@@ -1062,7 +1075,7 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
     if (sqlen0 >= mjMINVAL && r0 >= mjMINVAL && (n || sqlen1 >= sqrad)) {
       const mjtNum* ref = n ? center : end + 2;
       mjtNum wind = mj_spoolChainWind(m, d, adr+1, p0, ref);
-      int o0 = (wind > 0 ? 1 : -1);
+      o0 = (wind > 0 ? 1 : -1);
       mjtNum cdrum[4] = {0, 0, p1[0], p1[1]};
       mjtNum lenc = mju_wrapChainCircle(pnt, angle, active, dir, dexit, cdrum, cdrum, r0, o0, n,
                                         center, radius, side, scratch, iscratch);
@@ -1098,7 +1111,7 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
   // from the center of the drum, so that the sides of the idlers do not change at payout
   if (!wound && spool) {
     mjtNum cdrum[2] = {0, 0};
-    len2 = mju_wrapChainCircle(pnt, angle, active, dir, NULL, end, cdrum, 0, 0, n, center, radius,
+    len2 = mju_wrapChainCircle(pnt, angle, active, dir, NULL, end, cdrum, 0, o0, n, center, radius,
                                side, scratch, iscratch);
   } else if (!wound) {
     len2 = mju_wrapChain(pnt, angle, active, dir, end, n, center, radius, side,

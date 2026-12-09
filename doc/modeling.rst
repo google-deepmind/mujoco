@@ -1242,7 +1242,9 @@ The following limitations apply:
 - A side site also determines how the tendon passes the neighbors of its idler. If the projection of a side site onto
   its idler moves relative to a neighboring idler and crosses the ray from that idler's center opposite the projection
   of the idler's own side site, the tendon jumps to the other side of the neighbor, with a jump in length. In the
-  example this happens beyond 100°, and the range of the elbow, ±80°, keeps a margin from it.
+  example this happens beyond 100°, and the range of the elbow, ±80°, keeps a margin from it. A model should not start
+  at such a crossing, where the side is ambiguous; the compiler warns when a side site is within 0.001 rad of it in the
+  initial configuration.
 - Cylinders that overlap while the tendon passes them on opposite sides pinch the tendon at a single point. While
   pinched, the moment arm differs from the derivative of the length by an amount proportional to the overlap, and
   :ref:`mj_rnePostConstraint` (``cfrc_ext``, ``cfrc_int``, and force/torque sensors) omits the zero-length bridge

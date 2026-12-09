@@ -2115,6 +2115,9 @@ class mjCTendon : public mjCTendon_, private mjsTendon {
 
   // check the spool at path position i
   void CheckSpoolGeom(int i) const;
+
+  // warn if any wrapping-chain segment passes nearly collinear through a cylinder at qpos0
+  void CheckChainSideSites(int last) const;
 };
 
 

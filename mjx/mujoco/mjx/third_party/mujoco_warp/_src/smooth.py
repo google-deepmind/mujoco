@@ -5508,11 +5508,11 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     site_pnt0 = site_xpos_in[worldid, site0]
     site_pnt1 = site_xpos_in[worldid, site1]
 
-    # map to the frame of the first cylinder, or of the drum of a spool, whose xy plane contains all
-    # circles
+    # map to an axis-only frame of the first cylinder, or of the drum of a spool, whose xy plane
+    # contains all circles (independent of spin about the cylinder axis)
     geomid0 = wrap_objid[adr]
     xpos = geom_xpos_in[worldid, geomid0]
-    xmat = math.quat_to_mat(geom_xquat_in[worldid, geomid0])
+    xmat = util_misc.axis_frame(math.quat_to_mat(geom_xquat_in[worldid, geomid0])[:, 2])
     xmatT = wp.transpose(xmat)
     p0 = xmatT @ (site_pnt0 - xpos)
     p1 = xmatT @ (site_pnt1 - xpos)
@@ -5559,6 +5559,7 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     # positive in the direction of the winding angle; otherwise it is paid out and starts at the
     # anchor
     wound = bool(False)
+    o0 = int(0)
     r0 = float(0.0)
     chain_end = end
     dentry = wp.vec2(0.0)
@@ -5623,7 +5624,7 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     # planar wrap from the anchor point, unless wound on a drum; a paid out spool keeps the polyline
     # from the center of the drum, so that the sides of the idlers do not change at payout
     if not wound:
-      npath = util_misc.wrap_chain(end, n, circle, poly, 0.0, 0, pre, orient, node, tan_scratch, best, arg, path)
+      npath = util_misc.wrap_chain(end, n, circle, poly, 0.0, o0, pre, orient, node, tan_scratch, best, arg, path)
 
     # unroll the axial coordinate: linear in cumulative planar length
     slope = float(0.0)

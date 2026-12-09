@@ -900,7 +900,9 @@ def _tendon_chain(
   nchain = radius.shape[0]
   xpos = geom_xpos[0]
 
-  # map to the frame of the first cylinder, whose xy plane contains all circles
+  # map to an axis-only frame of the first cylinder, whose xy plane contains all
+  # circles (independent of spin about the cylinder axis)
+  xmat = support.axis_frame(xmat[:, 2])
   p0 = (x0 - xpos) @ xmat
   p1 = (x1 - xpos) @ xmat
   end = jp.concatenate([p0[:2], p1[:2]])
@@ -1027,7 +1029,9 @@ def _tendon_spool_chain(
   xpos = geom_xpos[0]
   r0 = radius[0]
 
-  # map to the frame of the drum, whose xy plane contains all circles
+  # map to an axis-only frame of the drum, whose xy plane contains all circles
+  # (independent of spin about the cylinder axis)
+  xmat = support.axis_frame(xmat[:, 2])
   p0 = (x0 - xpos) @ xmat
   p1 = (x1 - xpos) @ xmat
   center = ((geom_xpos[1:] - xpos) @ xmat)[:, :2]
@@ -1061,7 +1065,7 @@ def _tendon_spool_chain(
           jp.concatenate([anchor, p1[:2]]),
       ]),
       jp.stack([r0, 0.0]),
-      jp.stack([o0, 0.0]),
+      jp.stack([o0, jp.where(can_wind, o0, 0.0)]),
   )
   exit_ = start_c[0]
 

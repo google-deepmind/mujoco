@@ -15,6 +15,7 @@
 #include "engine/engine_util_misc.h"
 
 #include <ctype.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -574,6 +575,29 @@ static mjtNum sweep(const mjtNum c[2], const mjtNum a[2], const mjtNum b[2]) {
 }
 
 
+// signed angle swept by the segment a -> b around c, breaking antiparallel ties to side o0*pi
+static mjtNum sweepSpool(const mjtNum c[2], const mjtNum a[2], const mjtNum b[2], int o0) {
+  mjtNum p[2] = {a[0]-c[0], a[1]-c[1]};
+  mjtNum q[2] = {b[0]-c[0], b[1]-c[1]};
+  mjtNum cross = p[0]*q[1] - p[1]*q[0];
+  mjtNum dot = p[0]*q[0] + p[1]*q[1];
+  mjtNum ang = mju_atan2(cross, dot);
+#ifdef mjUSESINGLE
+  const mjtNum tol = 128 * FLT_EPSILON;
+#else
+  const mjtNum tol = 128 * DBL_EPSILON;
+#endif
+  if (dot < 0 && mju_abs(cross) <= tol * (-dot)) {
+    if (o0 > 0 && ang < 0) {
+      ang += 2*mjPI;
+    } else if (o0 < 0 && ang > 0) {
+      ang -= 2*mjPI;
+    }
+  }
+  return ang;
+}
+
+
 // winding angle of the polyline from element i to element j around the center of circle k
 static mjtNum chain_winding(const WrapChain* c, int k, int i, int j) {
   const mjtNum* pre = c->pre + (k-1)*(c->m+2);
@@ -921,7 +945,8 @@ static mjtNum wrapChain(mjtNum* pnt, mjtNum* angle, int* active, mjtNum* dir,
     mjtNum* pre = c.pre + k*(m+2);
     pre[0] = 0;
     for (int q=0; q < m+1; q++) {
-      pre[q+1] = pre[q] + sweep(center+2*k, c.poly+2*q, c.poly+2*q+2);
+      pre[q+1] = pre[q] + (q == 0 && o0 ? sweepSpool(center+2*k, c.poly, c.poly+2, o0)
+                                        : sweep(center+2*k, c.poly+2*q, c.poly+2*q+2));
     }
     c.orient[k] = pre[k+2] - pre[k] > 0 ? 1 : -1;
   }

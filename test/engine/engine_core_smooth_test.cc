@@ -3799,6 +3799,187 @@ TEST_F(CoreSmoothTest, SpoolIdlerEndInsideDrum) {
   }
 }
 
+// spool + idler with a collinear side site does not flip as the drum rotates
+// and agrees across z-axis sign, winding direction, helical pitch, tilted axis,
+// and payout; sweeping the chain axis past |z_y| = 0.5 stays continuous
+TEST_F(CoreSmoothTest, SpoolCollinearSidesiteInvariant) {
+  mock_warning_handler.ExpectWarnings();
+
+  auto spool_idler_xml = [](const char* body_pos, const char* axis,
+                            const char* drum_size, const char* orient,
+                            const char* anc, const char* idler_pos,
+                            const char* idler_size, const char* side,
+                            const char* eye, const char* turns) {
+    char buf[1024];
+    int n = std::snprintf(buf, sizeof(buf),
+                          "<mujoco><worldbody>"
+                          "<body name='shaft' pos='%s'>"
+                          "<joint axis='%s'/>"
+                          "<geom name='drum' type='cylinder' size='%s' %s/>"
+                          "<site name='anc' pos='%s'/></body>"
+                          "<geom name='idler' type='cylinder' pos='%s'"
+                          " size='%s' %s/>"
+                          "<site name='side' pos='%s'/>"
+                          "<site name='eye' pos='%s'/>"
+                          "</worldbody><tendon><spatial>"
+                          "<site site='anc'/>"
+                          "<geom geom='drum' turns='%s'/>"
+                          "<geom geom='idler' sidesite='side'/>"
+                          "<site site='eye'/>"
+                          "</spatial></tendon></mujoco>",
+                          body_pos, axis, drum_size, orient, anc, idler_pos,
+                          idler_size, orient, side, eye, turns);
+    EXPECT_GT(n, 0);
+    EXPECT_LT(n, static_cast<int>(sizeof(buf)));
+    return std::string(buf);
+  };
+
+  auto check_spin = [](const char* label, const std::string& xml,
+                       int expected_wn, double q_span = 2 * mjPI) {
+    char error[1024] = "";
+    MjModelPtr model = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << label << ": " << error;
+    mjModel* m = model.get();
+    MjDataPtr data = MakeData(model);
+    mjData* d = data.get();
+    int flips = 0, prev = -1;
+    for (int i = 0; i < 360; i++) {
+      d->qpos[0] = static_cast<mjtNum>(q_span * i / 360.0);
+      mj_kinematics(m, d);
+      mj_tendon(m, d);
+      int wn = d->ten_wrapnum[0];
+      if (prev >= 0 && wn != prev) flips++;
+      prev = wn;
+      EXPECT_EQ(wn, expected_wn) << label << " i=" << i;
+    }
+    EXPECT_EQ(flips, 0) << label;
+  };
+
+  auto planar_xml = [&](const char* orient, const char* side,
+                        const char* turns) {
+    return spool_idler_xml("-.25 0 .50", "0 -1 0", ".08 .02", orient, "0 0 .08",
+                           ".25 0 .50", ".08 .02", side, "0 0 .42", turns);
+  };
+  auto tilted_xml = [&](const char* turns) {
+    return spool_idler_xml("1.5 -0.8 0.6", "1 1 1", ".10 .05", "zaxis='1 1 1'",
+                           "-.1 .1 0", "1.85 -1.15 0.6", ".08 .05",
+                           "2.00 -1.30 0.6", "1.58 -0.72 0.44", turns);
+  };
+
+  // planar spool + idler, side site strictly opposite drum center on +x ray:
+  // drum exits top (z=+0.58) with turns=+20 and bottom (z=+0.42) with turns=-20
+  check_spin("planar_zpos_t20", planar_xml("zaxis='0 1 0'", ".42 0 .50", "20"),
+             6);
+  check_spin("planar_zneg_t20", planar_xml("zaxis='0 -1 0'", ".42 0 .50", "20"),
+             6);
+  check_spin("planar_zpos_tm20",
+             planar_xml("zaxis='0 1 0'", ".42 0 .50", "-20"), 4);
+  check_spin("planar_zneg_tm20",
+             planar_xml("zaxis='0 -1 0'", ".42 0 .50", "-20"), 4);
+
+  // planar outside tie-break tolerance opposing o0: geometric offset wins
+  check_spin("planar_zpos_t20_off",
+             planar_xml("zaxis='0 1 0'", ".42 0 .499", "20"), 4);
+  check_spin("planar_zneg_t20_off",
+             planar_xml("zaxis='0 -1 0'", ".42 0 .499", "20"), 4);
+  check_spin("planar_zpos_tm20_off",
+             planar_xml("zaxis='0 1 0'", ".42 0 .501", "-20"), 6);
+  check_spin("planar_zneg_tm20_off",
+             planar_xml("zaxis='0 -1 0'", ".42 0 .501", "-20"), 6);
+
+  // helical offset along cylinder axis (y = 0.1), euler="90 0 0" (exits bottom,
+  // same side as eye at z = -0.15 -> skip)
+  check_spin(
+      "helical_eul90",
+      spool_idler_xml("0 0 0", "0 1 0", ".10 .05", "euler='90 0 0'", "-.15 0 0",
+                      ".50 .10 0", ".08 .05", ".62 .10 0", "0 0 -.15", "5"),
+      4);
+
+  // tilted non-cardinal axis (1, 1, 1) with helical shift and far-from-origin:
+  // turns=+5 (o0=-1) exits on same side as eye (skip -> 4); turns=-5 wraps (6)
+  check_spin("tilted_111_t5", tilted_xml("5"), 4);
+  check_spin("tilted_111_tm5", tilted_xml("-5"), 6);
+
+  // payout continuity through darc = 0: idler stays wrapped across the
+  // wound -> paid-out transition with no jump in ten_length
+  {
+    std::string payout = planar_xml("zaxis='0 1 0'", ".42 0 .50", "0.25");
+    char error[1024] = "";
+    MjModelPtr model =
+        LoadModelFromString(payout.c_str(), error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    mjModel* m = model.get();
+    MjDataPtr data = MakeData(model);
+    mjData* d = data.get();
+    int idler_id = mj_name2id(m, mjOBJ_GEOM, "idler");
+    int drum_id = mj_name2id(m, mjOBJ_GEOM, "drum");
+    bool saw_wound = false, saw_paid_out = false;
+    mjtNum prev_len = 0;
+    const int n = 80;
+    for (int i = 0; i <= n; i++) {
+      // unwind from +0.25 turns past payout (keeping wind > 0)
+      d->qpos[0] = static_cast<mjtNum>(0.2 - 0.8 * i / n);
+      mj_kinematics(m, d);
+      mj_tendon(m, d);
+      EXPECT_EQ(WrapPoints(d, 0, idler_id), 2) << "i=" << i;
+      int ndrum = WrapPoints(d, 0, drum_id);
+      if (ndrum == 2) saw_wound = true;
+      if (ndrum == 0) saw_paid_out = true;
+      if (i > 0) {
+        EXPECT_LT(mju_abs(d->ten_length[0] - prev_len), 0.01) << "i=" << i;
+      }
+      prev_len = d->ten_length[0];
+    }
+    EXPECT_TRUE(saw_wound);
+    EXPECT_TRUE(saw_paid_out);
+  }
+
+  // axis-frame reference switches at |z_y| = 0.5; a chain tilted across that
+  // angle keeps length, moment, and wrap points continuous
+  {
+    static constexpr char kSeam[] = R"(
+    <mujoco>
+      <worldbody>
+        <body name="rig">
+          <joint name="tilt" type="hinge" axis="1 0 0"/>
+          <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+          <geom name="c2" type="cylinder" pos=".5 0 0" size=".05 .04"/>
+          <site name="s0" pos="-.2 -.1 -.05"/>
+          <site name="ss1" pos="0 .15 0"/>
+          <site name="ss2" pos=".5 .12 0"/>
+          <site name="s1" pos=".7 -.1 .05"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial>
+          <site site="s0"/>
+          <geom geom="c1" sidesite="ss1"/>
+          <geom geom="c2" sidesite="ss2"/>
+          <site site="s1"/>
+        </spatial>
+      </tendon>
+    </mujoco>)";
+    char error[1024] = "";
+    MjModelPtr model = LoadModelFromString(kSeam, error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    mjModel* m = model.get();
+    MjDataPtr data = MakeData(model);
+    mjData* d = data.get();
+    mj_kinematics(m, d);
+    mj_tendon(m, d);
+    mjtNum len0 = d->ten_length[0];
+    // rotate rigidly around x across sin(angle) = 0.5 (pi/6 = 0.5236 rad)
+    for (mjtNum ang : {mjtNum(0.49), mjtNum(0.5235), mjtNum(0.5237),
+                       mjtNum(0.56), mjtNum(-0.5237)}) {
+      d->qpos[0] = ang;
+      mj_kinematics(m, d);
+      mj_tendon(m, d);
+      EXPECT_NEAR(d->ten_length[0], len0, MjTol(1e-13, 1e-6)) << "ang=" << ang;
+      EXPECT_EQ(d->ten_wrapnum[0], 6) << "ang=" << ang;
+    }
+  }
+}
+
 // mj_rnePostConstraint advances past the actual rows instantiated by
 // mjEQ_FLEXSTRAIN so subsequent equality constraint forces remain aligned.
 TEST_F(CoreSmoothTest, RnePostConstraintFlexstrainRowAdvance) {

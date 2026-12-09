@@ -198,6 +198,9 @@ Bug fixes
   hit were not persisted across reloads.
 - Fixed :ref:`mj_rayMesh` missing grazing or oblique rays when ``float``-narrowed mesh vertices protrude slightly
   outside their double-precision BVH bounding boxes.
+- Fixed the wrap side of a spatial tendon flipping between steps when a :ref:`side site<spatial-geom-sidesite>` of a
+  :ref:`wrapping chain<CWrapChain>` or :ref:`spool<CSpool>` lies on the line through the centers of neighboring
+  cylinders. The compiler now warns about such side sites.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

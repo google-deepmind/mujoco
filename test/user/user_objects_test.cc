@@ -3963,6 +3963,216 @@ TEST_F(TendonTest, ChainRotatedAxesRoundTrip) {
   EXPECT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
 }
 
+// a wrapping chain whose side site or non-adjacent segment falls within
+// 1e-3 rad of a cylinder center emits a compile warning naming the side site
+// or offending segment; offsetting it clears the warning, and single geoms do
+// not trigger it
+TEST_F(TendonTest, ChainCollinearSideSiteWarning) {
+  auto compile_spec = [](const char* xml,
+                         const std::vector<const char*>& expected) {
+    char error[1024] = "";
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error, sizeof(error));
+    EXPECT_THAT(spec, NotNull()) << error;
+    if (!spec) return;
+    mjModel* m = mj_compile(spec, nullptr);
+    EXPECT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(mjs_numWarnings(spec), static_cast<int>(expected.size()));
+    for (int i = 0;
+         i < mjs_numWarnings(spec) && i < static_cast<int>(expected.size());
+         i++) {
+      std::string msg = mjs_getWarning(spec, i);
+      EXPECT_EQ(msg.substr(0, msg.find('\n')), expected[i]);
+    }
+    if (m) mj_deleteModel(m);
+    mj_deleteSpec(spec);
+  };
+
+  // spool + idler with side site directly opposite drum center (adjacent)
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <body name="shaft" pos="-.25 0 .5">
+        <joint type="hinge" axis="0 -1 0"/>
+        <geom name="drum" type="cylinder" size=".08 .02" zaxis="0 1 0"/>
+        <site name="anc" pos="0 0 .08"/>
+      </body>
+      <geom name="idler" type="cylinder" pos=".25 0 .5"
+            size=".08 .02" zaxis="0 1 0"/>
+      <site name="side" pos=".42 0 .5"/>
+      <site name="eye" pos="0 0 .42"/>
+    </worldbody>
+    <tendon>
+      <spatial name="belt">
+        <site site="anc"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="idler" sidesite="side"/>
+        <site site="eye"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'belt' (id = 0): wrapping chain side site 'side' of "
+                "geom 'idler' at pos 2 is nearly collinear with a chain "
+                "segment in qpos0; offset it off the line of centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // plain 2-cylinder chain with both side sites on the centerline (adjacent)
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+      <geom name="c2" type="cylinder" pos=".5 0 0" size=".05 .04"/>
+      <site name="s0" pos=".25 -.1 0"/>
+      <site name="ss1" pos="-.15 0 0"/>
+      <site name="ss2" pos=".62 0 0"/>
+      <site name="s1" pos=".25 -.1 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="plain">
+        <site site="s0"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'plain' (id = 0): wrapping chain side site 'ss1' of "
+                "geom 'c1' at pos 1 is nearly collinear with a chain segment "
+                "in qpos0; offset it off the line of centers",
+                "tendon 'plain' (id = 0): wrapping chain side site 'ss2' of "
+                "geom 'c2' at pos 2 is nearly collinear with a chain segment "
+                "in qpos0; offset it off the line of centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // non-adjacent segment q = 2 (pos 2 -> pos 3) collinear with c1 (pos 1):
+  // warning names segment endpoints instead of c1's own side site
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+      <geom name="c2" type="cylinder" pos=".5 .05 0" size=".05 .04"/>
+      <site name="s0" pos="-.3 .1 0"/>
+      <site name="ss1" pos="0 .15 0"/>
+      <site name="ss2" pos=".5 -.1 0"/>
+      <site name="s1" pos="-.4 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="nonadj">
+        <site site="s0"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'nonadj' (id = 0): wrapping chain segment between pos "
+                "2 and pos 3 is nearly collinear with the center of geom 'c1' "
+                "at pos 1 in qpos0; offset a segment endpoint off the line of "
+                "centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // offsetting segment endpoint s1 clears the non-adjacent warning
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+      <geom name="c2" type="cylinder" pos=".5 .05 0" size=".05 .04"/>
+      <site name="s0" pos="-.3 .1 0"/>
+      <site name="ss1" pos="0 .15 0"/>
+      <site name="ss2" pos=".5 -.1 0"/>
+      <site name="s1" pos="-.4 .01 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="nonadj">
+        <site site="s0"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {});
+
+  // spool + 2-idler non-adjacent segment q = 0 (pos 1 -> pos 2) collinear with
+  // idler c2 (pos 3)
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <body name="shaft">
+        <joint type="hinge" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size=".08 .04"/>
+        <site name="anc" pos="0 .08 0"/>
+      </body>
+      <geom name="c1" type="cylinder" pos=".5 .05 0" size=".05 .04"/>
+      <geom name="c2" type="cylinder" pos=".25 0 0" size=".05 .04"/>
+      <site name="ss1" pos=".5 -.1 0"/>
+      <site name="ss2" pos=".25 .15 0"/>
+      <site name="s1" pos=".25 .3 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="spool_nonadj">
+        <site site="anc"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'spool_nonadj' (id = 0): wrapping chain segment "
+                "between pos 1 and pos 2 is nearly collinear with the center "
+                "of geom 'c2' at pos 3 in qpos0; offset a segment endpoint off "
+                "the line of centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // offset > 1e-3 rad clears the warning (0.005 / 0.17 = 0.029 rad)
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <body name="shaft" pos="-.25 0 .5">
+        <joint type="hinge" axis="0 -1 0"/>
+        <geom name="drum" type="cylinder" size=".08 .02" zaxis="0 1 0"/>
+        <site name="anc" pos="0 0 .08"/>
+      </body>
+      <geom name="idler" type="cylinder" pos=".25 0 .5"
+            size=".08 .02" zaxis="0 1 0"/>
+      <site name="side" pos=".42 0 .505"/>
+      <site name="eye" pos="0 0 .42"/>
+    </worldbody>
+    <tendon>
+      <spatial name="belt">
+        <site site="anc"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="idler" sidesite="side"/>
+        <site site="eye"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {});
+
+  // single-cylinder near-2*pi wrap (1e-7 rad) must not trigger a chain warning
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c" type="cylinder" size="1 .1"/>
+      <site name="a" pos="1 -1e-7 0"/>
+      <site name="b" pos="1 1e-7 0"/>
+      <site name="side" pos="-2 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="c" sidesite="side"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {});
+}
+
 TEST_F(TendonTest, ChainBallJoint) {
   std::string xml =
       ChainXml(R"(name="hinge" axis="0 0 1")", R"(name="ball" type="ball")");

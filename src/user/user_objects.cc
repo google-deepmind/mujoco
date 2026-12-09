@@ -8063,6 +8063,101 @@ void mjCTendon::CheckSpoolGeom(int i) const {
 }
 
 
+// warn if any polyline segment of the wrapping chain ending at path position last passes
+// nearly collinear (within 1e-3 rad of antiparallel) through a cylinder center in qpos0
+void mjCTendon::CheckChainSideSites(int last) const {
+  const double kChainCollinearEps = 1e-3;
+  int          first              = last;
+  while (first > 0 && (IsGeomWrap(path[first - 1]) || path[first - 1]->Type() == mjWRAP_SPOOL)) {
+    first--;
+  }
+  bool spool  = (path[first]->Type() == mjWRAP_SPOOL);
+  int  idler0 = first + (spool ? 1 : 0);
+  int  m      = last - idler0 + 1;
+  if (m <= 0) { return; }
+
+  const mjCGeom* fg = static_cast<const mjCGeom*>(path[first]->obj);
+  double         fpos[3], fquat[4];
+  mjuu_rotVecQuat(fpos, fg->pos, fg->body->xquat0);
+  for (int k = 0; k < 3; k++) { fpos[k] += fg->body->xpos0[k]; }
+  mjuu_mulquat(fquat, fg->body->xquat0, fg->quat);
+
+  auto proj2d = [&](double out[2], const mjCBody* body, const double pos[3]) {
+    double w[3], loc[3];
+    mjuu_rotVecQuat(w, pos, body->xquat0);
+    for (int k = 0; k < 3; k++) { w[k] += body->xpos0[k]; }
+    mjuu_localpos(loc, w, fpos, fquat);
+    out[0] = loc[0];
+    out[1] = loc[1];
+  };
+
+  std::vector<double> center(2 * m, 0.0);
+  std::vector<double> poly(2 * (m + 2), 0.0);
+  if (!spool) {
+    const mjCSite* s0 = static_cast<const mjCSite*>(path[first - 1]->obj);
+    proj2d(&poly[0], s0->body, s0->pos);
+  }
+  const mjCSite* s1 = static_cast<const mjCSite*>(path[last + 1]->obj);
+  proj2d(&poly[2 * (m + 1)], s1->body, s1->pos);
+  for (int k = 0; k < m; k++) {
+    const mjCWrap* wr = path[idler0 + k];
+    const mjCGeom* g  = static_cast<const mjCGeom*>(wr->obj);
+    proj2d(&center[2 * k], g->body, g->pos);
+    const mjCSite* side = static_cast<const mjCSite*>(model->FindObject(mjOBJ_SITE, wr->sidesite));
+    double         dx = 1.0, dy = 0.0;
+    if (side) {
+      double s2[2];
+      proj2d(s2, side->body, side->pos);
+      double vx = s2[0] - center[2 * k], vy = s2[1] - center[2 * k + 1];
+      double nrm = std::sqrt(vx * vx + vy * vy);
+      if (nrm > mjMINVAL) {
+        dx = vx / nrm;
+        dy = vy / nrm;
+      }
+    }
+    poly[2 * (k + 1)]     = center[2 * k] + g->size[0] * dx;
+    poly[2 * (k + 1) + 1] = center[2 * k + 1] + g->size[0] * dy;
+  }
+
+  for (int k = 0; k < m; k++) {
+    double cx = center[2 * k], cy = center[2 * k + 1];
+    for (int q = 0; q < m + 1; q++) {
+      double px = poly[2 * q] - cx, py = poly[2 * q + 1] - cy;
+      double qx = poly[2 * (q + 1)] - cx, qy = poly[2 * (q + 1) + 1] - cy;
+      if (px * px + py * py <= mjMINVAL * mjMINVAL || qx * qx + qy * qy <= mjMINVAL * mjMINVAL) {
+        continue;
+      }
+      double dot = px * qx + py * qy, cross = px * qy - py * qx;
+      if (dot < 0 && std::atan2(std::abs(cross), -dot) < kChainCollinearEps) {
+        const mjCGeom* g = static_cast<const mjCGeom*>(path[idler0 + k]->obj);
+        std::string    detail =
+            (q == k || q == k + 1)
+                ? "wrapping chain side site '" +
+                      path[idler0 + k]->sidesite +
+                      "' of geom '" +
+                      g->name +
+                      "' at pos " +
+                      std::to_string(idler0 + k) +
+                      " is nearly collinear with a chain segment in qpos0; offset it off the line "
+                      "of centers"
+                : "wrapping chain segment between pos " +
+                      std::to_string(idler0 - 1 + q) +
+                      " and pos " +
+                      std::to_string(idler0 + q) +
+                      " is nearly collinear with the center of geom '" +
+                      g->name +
+                      "' at pos " +
+                      std::to_string(idler0 + k) +
+                      " in qpos0; offset a segment endpoint off the line of centers";
+        model->AddWarning("tendon '" + name + "' (id = " + std::to_string(id) + "): " + detail,
+                          this);
+        break;
+      }
+    }
+  }
+}
+
+
 // compiler
 void mjCTendon::Compile(void) {
   // compile all wraps in the path
@@ -8220,6 +8315,9 @@ void mjCTendon::Compile(void) {
 
           // spool: hinge, anchor and requested winding
           if (path[i]->Type() == mjWRAP_SPOOL) { CheckSpoolGeom(i); }
+
+          // end of wrapping chain: warn on nearly collinear side sites in qpos0
+          if (prevgeom && !nextgeom) { CheckChainSideSites(i); }
 
           break;
         }

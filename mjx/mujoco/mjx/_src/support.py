@@ -881,6 +881,13 @@ def wrap_spool_circle(
   return wlen, pnt
 
 
+def axis_frame(z: jax.Array) -> jax.Array:
+  """Builds an SO(3) frame whose z-axis is normalized z, spin-independent."""
+  a = math.normalize(z)
+  b, c = math.orthogonals(a)
+  return jp.stack([b, c, a], axis=1)
+
+
 def wrap_spool(
     x0: jax.Array,
     x1: jax.Array,
@@ -890,7 +897,8 @@ def wrap_spool(
     wind: jax.Array,
 ) -> Tuple[jax.Array, jax.Array, jax.Array]:
   """Wind tendon around a cylinder, starting at a point fixed to it."""
-  # map sites to wrap object's local frame
+  # map sites to an axis-only frame (independent of spin about cylinder axis)
+  xmat = axis_frame(xmat[:, 2])
   p0 = (x0 - xpos) @ xmat
   p1 = (x1 - xpos) @ xmat
 
@@ -1271,7 +1279,8 @@ def wrap_chain(
     radius: (m,) circle radii
     side: (m, 2) sidesites
     start_circle: radius r0 and orientation o0 (1: counterclockwise, -1:
-      clockwise) of a start circle with center end[:2], which the path leaves
+      clockwise) of a start circle with center end[:2]; if r0 == 0, the path
+      starts at end[:2] and nonzero o0 resolves antiparallel initial sweep ties
     poly0: (2,) start of the polyline through the sidesites, end[:2] if None
 
   Returns:
@@ -1307,6 +1316,20 @@ def wrap_chain(
 
   # prefix windings around each center (m, m + 2), local turn signs
   sweeps = _sweep(center[:, None], poly[None, :-1], poly[None, 1:])
+  if start_circle is not None:
+    o0 = start_circle[1]
+    p0, q0 = poly[0] - center, poly[1] - center
+    cr = p0[:, 0] * q0[:, 1] - p0[:, 1] * q0[:, 0]
+    dt = p0[:, 0] * q0[:, 0] + p0[:, 1] * q0[:, 1]
+    tol = 128.0 * jp.finfo(sweeps.dtype).eps
+    anti = (dt < 0.0) & (jp.abs(cr) <= tol * (-dt))
+    s0 = sweeps[:, 0]
+    shift = jp.where(
+        anti & (o0 > 0) & (s0 < 0),
+        2 * jp.pi,
+        jp.where(anti & (o0 < 0) & (s0 > 0), -2 * jp.pi, 0.0),
+    )
+    sweeps = sweeps.at[:, 0].add(jax.lax.stop_gradient(shift))
   pre = jp.concatenate([jp.zeros((m, 1)), jp.cumsum(sweeps, axis=1)], axis=1)
   k = np.arange(m)
   orient = jp.where(pre[k, k + 2] - pre[k, k] > 0, 1.0, -1.0)
@@ -1345,7 +1368,8 @@ def wrap_chain(
   # tangent pieces a -> b (n, n)
   nori_j = jp.array(nori)
   if start_circle is not None:
-    nori_j = nori_j.at[0].set(sg(start_circle[1]))
+    o0_start = jp.where(start_circle[0] > 0, start_circle[1], 0.0)
+    nori_j = nori_j.at[0].set(sg(o0_start))
   ti, tj, _ = _chain_tangent(
       cn[:, None],
       rn[:, None],
@@ -1437,7 +1461,9 @@ def wrap_chain(
   active_e = jp.concatenate([jp.ones(1, bool), active, jp.ones(1, bool)])
   ori_e = jp.concatenate([jp.zeros(1), ori, jp.zeros(1)])
   if start_circle is not None:
-    ori_e = ori_e.at[0].set(sg(start_circle[1]))
+    ori_e = ori_e.at[0].set(
+        sg(jp.where(start_circle[0] > 0, start_circle[1], 0.0))
+    )
   prv, cur = [], jp.array(0)
   for e in range(1, m + 2):
     prv.append(cur)

@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -1011,6 +1012,80 @@ TEST_F(UtilMiscTest, WrapChainCircle) {
   EXPECT_EQ(active, 1);
   EXPECT_GT(angle, 0);
   EXPECT_NEAR(len, w_ccw.length, MjTol(1e-14, 1e-6));
+}
+
+TEST_F(UtilMiscTest, WrapChainCircleCollinearTieBreak) {
+  const mjtNum eps = std::numeric_limits<mjtNum>::epsilon();
+  const mjtNum c[2] = {0.5, 0.0};
+  const mjtNum c0[2] = {0.0, 0.0};
+  const mjtNum r0 = 0.08, r = 0.08;
+  const mjtNum end[4] = {0.0, 0.0, 0.25, -0.08};
+  std::vector<mjtNum> scratch(6 * 16);
+  std::vector<int> iscratch(4 * 16);
+
+  auto call = [&](const mjtNum e[4], mjtNum rad0, int o0, mjtNum dy,
+                  int* active, mjtNum* angle, mjtNum* start_out = nullptr) {
+    mjtNum side[2] = {0.67, dy};
+    mjtNum pnt[4], dir[4];
+    return mju_wrapChainCircle(pnt, angle, active, dir, start_out, e, c0, rad0,
+                               o0, 1, c, &r, side, scratch.data(),
+                               iscratch.data());
+  };
+
+  // inside tol (128 * eps): antiparallel perturbations follow o0 for both
+  // wound (r0 > 0) and paid-out (r0 == 0) spools
+  const mjtNum small = mjtNum(0.17) * mjtNum(32) * eps;
+  for (mjtNum dy : {mjtNum(0), small, -small}) {
+    int act_pos = -1, act_neg = -1;
+    mjtNum ang_pos = 0, ang_neg = 0;
+    mjtNum s_pos[2], s_neg[2];
+    mjtNum len_pos = call(end, r0, 1, dy, &act_pos, &ang_pos, s_pos);
+    mjtNum len_neg = call(end, r0, -1, dy, &act_neg, &ang_neg, s_neg);
+    EXPECT_EQ(act_pos, 0) << "dy=" << dy;
+    EXPECT_EQ(act_neg, 1) << "dy=" << dy;
+    EXPECT_LT(ang_neg, 0) << "dy=" << dy;
+
+    // paid-out branch (r0 == 0, o0 preserved) matches side choice
+    const mjtNum e_pos[4] = {0.0, -r0, 0.25, -0.08};
+    const mjtNum e_neg[4] = {0.0, r0, 0.25, -0.08};
+    int po_pos = -1, po_neg = -1;
+    mjtNum po_ang_pos = 0, po_ang_neg = 0;
+    call(e_pos, 0, 1, dy, &po_pos, &po_ang_pos);
+    call(e_neg, 0, -1, dy, &po_neg, &po_ang_neg);
+    EXPECT_EQ(po_pos, 0) << "dy=" << dy;
+    EXPECT_EQ(po_neg, 1) << "dy=" << dy;
+    EXPECT_LT(po_ang_neg, 0) << "dy=" << dy;
+
+    // exact y-reflection (z -> -z) parity: flip eye_y, dy, and o0
+    const mjtNum end_ref[4] = {0.0, 0.0, 0.25, 0.08};
+    int r_act_neg = -1, r_act_pos = -1;
+    mjtNum r_ang_neg = 0, r_ang_pos = 0;
+    mjtNum rs_neg[2], rs_pos[2];
+    mjtNum rlen_neg =
+        call(end_ref, r0, -1, -dy, &r_act_neg, &r_ang_neg, rs_neg);
+    mjtNum rlen_pos = call(end_ref, r0, 1, -dy, &r_act_pos, &r_ang_pos, rs_pos);
+    EXPECT_EQ(r_act_neg, act_pos);
+    EXPECT_EQ(r_act_pos, act_neg);
+    EXPECT_NEAR(rlen_neg, len_pos, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(rlen_pos, len_neg, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(r_ang_pos, -ang_neg, MjTol(1e-13, 1e-5));
+    EXPECT_NEAR(rs_pos[1], -s_neg[1], MjTol(1e-13, 1e-5));
+  }
+
+  // outside tol (512 * eps): geometric offset wins over o0
+  const mjtNum big = mjtNum(0.17) * mjtNum(512) * eps;
+  int a_minus = -1, a_plus = -1;
+  mjtNum ang_m = 0, ang_p = 0;
+  call(end, r0, -1, -big, &a_minus, &ang_m);  // crosses below -> skip
+  call(end, r0, 1, big, &a_plus, &ang_p);     // crosses above -> wrap
+  EXPECT_EQ(a_minus, 0);
+  EXPECT_EQ(a_plus, 1);
+
+  // plain chain (mju_wrapChain, o0 == 0): no tie-break applied
+  ChainWrap wm = WrapChain(end, {c[0], c[1]}, {r}, {0.67, -small});
+  ChainWrap wp = WrapChain(end, {c[0], c[1]}, {r}, {0.67, small});
+  EXPECT_EQ(wm.active[0], 0);
+  EXPECT_EQ(wp.active[0], 1);
 }
 
 TEST_F(UtilMiscTest, SmoothMuscleDynamics) {
