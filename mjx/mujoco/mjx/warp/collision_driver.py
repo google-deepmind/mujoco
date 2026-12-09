@@ -14,6 +14,7 @@
 # ==============================================================================
 
 """DO NOT EDIT. This file is auto-generated."""
+
 import dataclasses
 import functools
 import jax
@@ -128,6 +129,7 @@ def _collision_shim(
     hfield_nrow: wp.array[int],
     hfield_size: wp.array[wp.vec4],
     jnt_qposadr: wp.array[int],
+    mesh_extrema: wp.array2d[int],
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
@@ -135,6 +137,8 @@ def _collision_shim(
     mesh_hullblk: wp.array[wp.vec2i],
     mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_hulledge_vert: wp.array[mjwp_types.vec12],
+    mesh_hullvert_max: int,
+    mesh_hullvert_p75: int,
     mesh_hullvertadr: wp.array[int],
     mesh_octadr: wp.array[int],
     mesh_polyadr: wp.array[int],
@@ -315,6 +319,7 @@ def _collision_shim(
   _m.hfield_nrow = hfield_nrow
   _m.hfield_size = hfield_size
   _m.jnt_qposadr = jnt_qposadr
+  _m.mesh_extrema = mesh_extrema
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
@@ -322,6 +327,8 @@ def _collision_shim(
   _m.mesh_hullblk = mesh_hullblk
   _m.mesh_hulledge_id = mesh_hulledge_id
   _m.mesh_hulledge_vert = mesh_hulledge_vert
+  _m.mesh_hullvert_max = mesh_hullvert_max
+  _m.mesh_hullvert_p75 = mesh_hullvert_p75
   _m.mesh_hullvertadr = mesh_hullvertadr
   _m.mesh_octadr = mesh_octadr
   _m.mesh_polyadr = mesh_polyadr
@@ -648,6 +655,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.hfield_nrow,
       m.hfield_size,
       m.jnt_qposadr,
+      m._impl.mesh_extrema,
       m.mesh_face,
       m.mesh_faceadr,
       m.mesh_graph,
@@ -655,6 +663,8 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.mesh_hullblk,
       m._impl.mesh_hulledge_id,
       m._impl.mesh_hulledge_vert,
+      m._impl.mesh_hullvert_max,
+      m._impl.mesh_hullvert_p75,
       m._impl.mesh_hullvertadr,
       m.mesh_octadr,
       m._impl.mesh_polyadr,

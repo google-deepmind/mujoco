@@ -22,6 +22,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.collision_core import Geom
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import contact_params
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import geom_collision_pair
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import hillclimb_hull
+from mujoco.mjx.third_party.mujoco_warp._src.collision_core import mesh_extrema_index
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import write_contact
 from mujoco.mjx.third_party.mujoco_warp._src.collision_primitive_core import box_box
 from mujoco.mjx.third_party.mujoco_warp._src.collision_primitive_core import capsule_box
@@ -138,8 +139,9 @@ def plane_convex(plane_normal: wp.vec3, plane_pos: wp.vec3, convex: Geom, margin
     numvert = convex.graph[convex.graphadr]
     vert_globalid = convex.graphadr + 2 + numvert
 
-    max_support = wp.dot(local_dir, convex.vert[convex.vertadr + convex.graph[vert_globalid + 0]])
-    imax = hillclimb_hull(convex, local_dir, 0, max_support)
+    imax = convex.extrema[convex.dataid, mesh_extrema_index(local_dir)]
+    max_support = wp.dot(local_dir, convex.vert[convex.vertadr + convex.graph[vert_globalid + imax]])
+    imax = hillclimb_hull(convex, local_dir, imax, max_support)
     vertindex = convex.graph[vert_globalid + imax]
 
   if vertindex < 0:
@@ -1291,6 +1293,7 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
     mesh_vertnum: wp.array[int],
     mesh_graphadr: wp.array[int],
     mesh_hullvertadr: wp.array[int],
+    mesh_extrema: wp.array2d[int],
     mesh_vert: wp.array[wp.vec3],
     mesh_graph: wp.array[int],
     mesh_hullblk: wp.array[wp.vec2i],
@@ -1381,6 +1384,7 @@ def _primitive_narrowphase(primitive_collisions_types, primitive_collisions_func
       mesh_vertnum,
       mesh_graphadr,
       mesh_hullvertadr,
+      mesh_extrema,
       mesh_vert,
       mesh_graph,
       mesh_hullblk,
@@ -1495,6 +1499,7 @@ def primitive_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_ta
       m.mesh_vertnum,
       m.mesh_graphadr,
       m.mesh_hullvertadr,
+      m.mesh_extrema,
       m.mesh_vert,
       m.mesh_graph,
       m.mesh_hullblk,

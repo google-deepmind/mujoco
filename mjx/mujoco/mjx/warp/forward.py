@@ -14,6 +14,7 @@
 # ==============================================================================
 
 """DO NOT EDIT. This file is auto-generated."""
+
 import dataclasses
 import functools
 import jax
@@ -22,7 +23,6 @@ from mujoco.mjx.warp import ffi
 import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
-
 
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
@@ -366,6 +366,7 @@ def _forward_shim(
     max_efc_J_rownnz: int,
     max_ten_J_rownnz: int,
     max_wrap_chain: int,
+    mesh_extrema: wp.array2d[int],
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
@@ -373,6 +374,8 @@ def _forward_shim(
     mesh_hullblk: wp.array[wp.vec2i],
     mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_hulledge_vert: wp.array[mjwp_types.vec12],
+    mesh_hullvert_max: int,
+    mesh_hullvert_p75: int,
     mesh_hullvertadr: wp.array[int],
     mesh_normal: wp.array[wp.vec3],
     mesh_normaladr: wp.array[int],
@@ -1112,6 +1115,7 @@ def _forward_shim(
   _m.max_efc_J_rownnz = max_efc_J_rownnz
   _m.max_ten_J_rownnz = max_ten_J_rownnz
   _m.max_wrap_chain = max_wrap_chain
+  _m.mesh_extrema = mesh_extrema
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
@@ -1119,6 +1123,8 @@ def _forward_shim(
   _m.mesh_hullblk = mesh_hullblk
   _m.mesh_hulledge_id = mesh_hulledge_id
   _m.mesh_hulledge_vert = mesh_hulledge_vert
+  _m.mesh_hullvert_max = mesh_hullvert_max
+  _m.mesh_hullvert_p75 = mesh_hullvert_p75
   _m.mesh_hullvertadr = mesh_hullvertadr
   _m.mesh_normal = mesh_normal
   _m.mesh_normaladr = mesh_normaladr
@@ -2712,6 +2718,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.max_efc_J_rownnz,
       m._impl.max_ten_J_rownnz,
       m._impl.max_wrap_chain,
+      m._impl.mesh_extrema,
       m.mesh_face,
       m.mesh_faceadr,
       m.mesh_graph,
@@ -2719,6 +2726,8 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.mesh_hullblk,
       m._impl.mesh_hulledge_id,
       m._impl.mesh_hulledge_vert,
+      m._impl.mesh_hullvert_max,
+      m._impl.mesh_hullvert_p75,
       m._impl.mesh_hullvertadr,
       m.mesh_normal,
       m.mesh_normaladr,
@@ -3330,7 +3339,6 @@ def forward_vmap(unused_axis_size, is_batched, m: types.Model, d: types.Data):
   return d, is_batched[1]
 
 
-
 @ffi.format_args_for_warp
 def _step_shim(
     # Model
@@ -3662,6 +3670,7 @@ def _step_shim(
     max_efc_J_rownnz: int,
     max_ten_J_rownnz: int,
     max_wrap_chain: int,
+    mesh_extrema: wp.array2d[int],
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
@@ -3669,6 +3678,8 @@ def _step_shim(
     mesh_hullblk: wp.array[wp.vec2i],
     mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_hulledge_vert: wp.array[mjwp_types.vec12],
+    mesh_hullvert_max: int,
+    mesh_hullvert_p75: int,
     mesh_hullvertadr: wp.array[int],
     mesh_normal: wp.array[wp.vec3],
     mesh_normaladr: wp.array[int],
@@ -4424,6 +4435,7 @@ def _step_shim(
   _m.max_efc_J_rownnz = max_efc_J_rownnz
   _m.max_ten_J_rownnz = max_ten_J_rownnz
   _m.max_wrap_chain = max_wrap_chain
+  _m.mesh_extrema = mesh_extrema
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
@@ -4431,6 +4443,8 @@ def _step_shim(
   _m.mesh_hullblk = mesh_hullblk
   _m.mesh_hulledge_id = mesh_hulledge_id
   _m.mesh_hulledge_vert = mesh_hulledge_vert
+  _m.mesh_hullvert_max = mesh_hullvert_max
+  _m.mesh_hullvert_p75 = mesh_hullvert_p75
   _m.mesh_hullvertadr = mesh_hullvertadr
   _m.mesh_normal = mesh_normal
   _m.mesh_normaladr = mesh_normaladr
@@ -6065,6 +6079,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.max_efc_J_rownnz,
       m._impl.max_ten_J_rownnz,
       m._impl.max_wrap_chain,
+      m._impl.mesh_extrema,
       m.mesh_face,
       m.mesh_faceadr,
       m.mesh_graph,
@@ -6072,6 +6087,8 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.mesh_hullblk,
       m._impl.mesh_hulledge_id,
       m._impl.mesh_hulledge_vert,
+      m._impl.mesh_hullvert_max,
+      m._impl.mesh_hullvert_p75,
       m._impl.mesh_hullvertadr,
       m.mesh_normal,
       m.mesh_normaladr,

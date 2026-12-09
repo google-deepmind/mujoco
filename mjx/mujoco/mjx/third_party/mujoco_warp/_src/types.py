@@ -1541,6 +1541,7 @@ class Model:
     mesh_normalnum: number of normals                        (nmesh,)
     mesh_graphadr: graph data address; -1: no graph          (nmesh,)
     mesh_hullvertadr: hull vertex address; -1: no blocks     (nmesh,)
+    mesh_extrema: extremum vertices in 3x3x3 directions      (nmesh, 27)
     mesh_vert: vertex positions for all meshes               (nmeshvert, 3)
     mesh_normal: normals for all meshes                      (nmeshnormal, 3)
     mesh_face: face indices for all meshes                   (nface, 3)
@@ -1757,6 +1758,8 @@ class Model:
     has_2d_flex: whether the model contains 2D flexes
     has_3d_flex: whether the model contains 3D flexes
     max_flex_dim: maximum flex dimension in the model
+    mesh_hullvert_p75: 75th-percentile hull vertex count across hill-climb meshes
+    mesh_hullvert_max: maximum hull vertex count across hill-climb meshes
     block_dim: block dim options
     body_tree: list of body ids by tree level
     body_subtreenum: number of bodies in subtree, including self (nbody,)
@@ -2166,6 +2169,7 @@ class Model:
   mesh_normalnum: array("nmesh", int)
   mesh_graphadr: array("nmesh", int)
   mesh_hullvertadr: array("nmesh", int)
+  mesh_extrema: array("nmesh", 27, int)
   mesh_vert: array("nmeshvert", wp.vec3)
   mesh_normal: array("nmeshnormal", wp.vec3)
   mesh_face: array("nmeshface", wp.vec3i)
@@ -2379,6 +2383,8 @@ class Model:
   has_2d_flex: bool
   has_3d_flex: bool
   max_flex_dim: int
+  mesh_hullvert_p75: int
+  mesh_hullvert_max: int
   block_dim: BlockDim
   body_tree: tuple[array("nbody", int), ...]
   body_subtreenum: array("nbody", int)

@@ -1137,6 +1137,13 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.has_2d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 2))
   m.has_3d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 3))
   m.max_flex_dim = int(np.max(mjm.flex_dim)) if mjm.nflex > 0 else 0
+  hull_verts = sorted(
+    int(mjm.mesh_graph[mjm.mesh_graphadr[i]])
+    for i in range(mjm.nmesh)
+    if mjm.mesh_graphadr[i] >= 0 and mjm.mesh_vertnum[i] >= 10
+  )
+  m.mesh_hullvert_p75 = hull_verts[(3 * len(hull_verts) - 1) // 4] if hull_verts else 0
+  m.mesh_hullvert_max = hull_verts[-1] if hull_verts else 0
   m.block_dim = types.BlockDim()
   # Derive CG solver block_dim from nv: clamp(round_up_to_32(nv), 32, 256)
   _nv_block = max(32, min(256, ((mjm.nv + 31) // 32) * 32))

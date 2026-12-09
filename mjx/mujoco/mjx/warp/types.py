@@ -13,8 +13,10 @@
 # limitations under the License.
 # ==============================================================================
 """MJX Warp types.
+
 DO NOT EDIT. This file is auto-generated.
 """
+
 import dataclasses
 import typing
 from typing import Tuple
@@ -23,6 +25,7 @@ from jax import tree_util
 from jax.interpreters import batching
 from mujoco.mjx._src import dataclasses as mjx_dataclasses
 import numpy as np
+
 if typing.TYPE_CHECKING:
   GraphMode = int
 
@@ -410,9 +413,12 @@ class ModelWarp(PyTreeNode):
   max_flex_dim: int
   max_ten_J_rownnz: int
   max_wrap_chain: int
+  mesh_extrema: np.ndarray
   mesh_hullblk: np.ndarray
   mesh_hulledge_id: np.ndarray
   mesh_hulledge_vert: np.ndarray
+  mesh_hullvert_max: int
+  mesh_hullvert_p75: int
   mesh_hullvertadr: np.ndarray
   mesh_polyadr: np.ndarray
   mesh_polymap: np.ndarray
@@ -743,6 +749,7 @@ DATA_NON_VMAP = {
     'nvmax_pad',
     'nworld',
 }
+
 
 def _to_elt(cont, _, d, axis):
   return DataWarp(**{
@@ -1375,6 +1382,7 @@ _NDIM = {
         'max_flex_dim': 0,
         'max_ten_J_rownnz': 0,
         'max_wrap_chain': 0,
+        'mesh_extrema': 2,
         'mesh_face': 2,
         'mesh_faceadr': 1,
         'mesh_graph': 1,
@@ -1382,6 +1390,8 @@ _NDIM = {
         'mesh_hullblk': 2,
         'mesh_hulledge_id': 2,
         'mesh_hulledge_vert': 2,
+        'mesh_hullvert_max': 0,
+        'mesh_hullvert_p75': 0,
         'mesh_hullvertadr': 1,
         'mesh_normal': 2,
         'mesh_normaladr': 1,
@@ -2282,6 +2292,7 @@ _BATCH_DIM = {
         'max_flex_dim': False,
         'max_ten_J_rownnz': False,
         'max_wrap_chain': False,
+        'mesh_extrema': False,
         'mesh_face': False,
         'mesh_faceadr': False,
         'mesh_graph': False,
@@ -2289,6 +2300,8 @@ _BATCH_DIM = {
         'mesh_hullblk': False,
         'mesh_hulledge_id': False,
         'mesh_hulledge_vert': False,
+        'mesh_hullvert_max': False,
+        'mesh_hullvert_p75': False,
         'mesh_hullvertadr': False,
         'mesh_normal': False,
         'mesh_normaladr': False,
