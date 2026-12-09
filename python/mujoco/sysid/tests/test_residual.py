@@ -268,3 +268,37 @@ def test_multitrajectory_optimization_recovers_mass(mass_problem, optimizer):
   np.testing.assert_allclose(optimized["mass"].value, [1.0], atol=1e-5)
   assert result.jac.shape[1] == 1
   assert np.isfinite(result.jac).all()
+
+
+@pytest.mark.parametrize("enabled", [["position"], ["x"], ["position", "x"]])
+def test_shared_measurements_do_not_create_spurious_residuals(enabled):
+  """Shared-column measured signals do not duplicate residual columns."""
+  times = np.arange(3.0)
+  data = np.array([[2.0, 3.0], [4.0, 5.0], [6.0, 7.0]])
+  measured = timeseries.TimeSeries.create(
+      times,
+      data,
+      {
+          "position": (timeseries.SignalType.MjSensor, [0, 1]),
+          "x": (timeseries.SignalType.MjSensor, [0]),
+      },
+  )
+  sensors = timeseries.TimeSeries.create(
+      times,
+      np.column_stack([data, data[:, 0]]),
+      {
+          "position": (timeseries.SignalType.MjSensor, [0, 1]),
+          "x": (timeseries.SignalType.MjSensor, [2]),
+      },
+  )
+  state = timeseries.TimeSeries(times, np.empty((3, 0)), {})
+
+  selected, predicted = residual.construct_ts_from_defaults(
+      state,
+      sensors,
+      measured,
+      [(name, timeseries.SignalType.MjSensor) for name in enabled],
+  )
+
+  np.testing.assert_array_equal(predicted.data, selected.data)
+  assert np.sum((predicted.data - selected.data) ** 2) == 0
