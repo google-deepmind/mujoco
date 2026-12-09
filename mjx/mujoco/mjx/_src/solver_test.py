@@ -186,6 +186,28 @@ class SolverTest(parameterized.TestCase):
     m.opt.cone = cone
     solver.solve(mjx.put_model(m), mjx.put_data(m, mujoco.MjData(m)))
 
+  def test_elliptic_no_contacts(self):
+    """Elliptic cone with other constraints active but no contacts."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <option cone="elliptic"/>
+        <worldbody>
+          <body>
+            <joint type="hinge" range="-1 1" frictionloss="0.1"/>
+            <geom size="0.1" contype="0" conaffinity="0"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.qpos[0] = 1.1  # past the limit, so the limit constraint is active
+    mujoco.mj_forward(m, d)
+
+    dx = jax.jit(mjx.solve)(mjx.put_model(m), mjx.put_data(m, d))
+
+    _assert_attr_eq(d, dx, 'qacc')
+    _assert_attr_eq(d, dx, 'qfrc_constraint')
+
   def test_elliptic_linesearch_cancellation(self):
     """Elliptic linesearch preserves orthogonal tangential curvature under cancellation."""
     m = mujoco.MjModel.from_xml_string("""
