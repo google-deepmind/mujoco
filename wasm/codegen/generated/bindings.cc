@@ -6055,6 +6055,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("info", &MjsMesh::info, &MjsMesh::set_info, reference())
     .property("material", &MjsMesh::material, &MjsMesh::set_material, reference())
     .property("maxhullvert", &MjsMesh::maxhullvert, &MjsMesh::set_maxhullvert)
+    .property("needhull", &MjsMesh::needhull, &MjsMesh::set_needhull)
     .property("needsdf", &MjsMesh::needsdf, &MjsMesh::set_needsdf)
     .property("octree_maxdepth", &MjsMesh::octree_maxdepth, &MjsMesh::set_octree_maxdepth)
     .property("plugin", &MjsMesh::plugin, reference())

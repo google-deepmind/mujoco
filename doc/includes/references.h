@@ -2331,6 +2331,7 @@ typedef struct mjsMesh_ {          // mesh specification
   mjtMeshInertia inertia;          // inertia type (convex, legacy, exact, shell)
   mjtBool smoothnormal;            // do not exclude large-angle faces from normals
   mjtBool needsdf;                 // compute sdf from mesh
+  mjtBool needhull;                // compute convex hull from mesh
   int maxhullvert;                 // maximum vertex count for the convex hull
   mjFloatVec* uservert;            // user vertex data
   mjFloatVec* usernormal;          // user normal data

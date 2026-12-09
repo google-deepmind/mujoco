@@ -334,6 +334,7 @@
     X   ( mjtMeshInertia,  inertia,          1 ) \
     X   ( mjtBool,         smoothnormal,     1 ) \
     X   ( mjtBool,         needsdf,          1 ) \
+    X   ( mjtBool,         needhull,         1 ) \
     X   ( int,             maxhullvert,      1 ) \
     X   ( mjFloatVec*,     uservert,         1 ) \
     X   ( mjFloatVec*,     usernormal,       1 ) \

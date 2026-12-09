@@ -494,6 +494,7 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(inertia, "inertia type (convex, legacy, exact, shell)");
       FIELD(smoothnormal, "do not exclude large-angle faces from normals");
       FIELD(needsdf, "compute sdf from mesh");
+      FIELD(needhull, "compute convex hull from mesh");
       FIELD(maxhullvert, "maximum vertex count for the convex hull");
       FIELD(material, "name of material");
       FIELD(info, "message appended to compiler errors");

@@ -303,7 +303,7 @@ void mjCMesh::NameSpace(const mjCModel* m) {
 std::string mjCMesh::AssetKey() const {
 #define X(type, name, dim) +1
 #define XVEC(type, name, dim) +1
-  static_assert((0 MJSMESH_FIELDS) == 22,
+  static_assert((0 MJSMESH_FIELDS) == 23,
                 "a field was added to mjsMesh: decide whether AssetKey reads it");
 #undef X
 #undef XVEC
@@ -318,6 +318,7 @@ std::string mjCMesh::AssetKey() const {
   mjuu_addkey(key, s.inertia);
   mjuu_addkey(key, s.smoothnormal);
   mjuu_addkey(key, s.needsdf);
+  mjuu_addkey(key, s.needhull);
   mjuu_addkey(key, s.maxhullvert);
   mjuu_addkey(key, s.octree_maxdepth);
   for (size_t size : {spec_vert_.size(),
@@ -504,7 +505,7 @@ void mjCMesh::CacheMesh(mjCCache* cache, const mjResource* resource) {
   // mesh properties
   mesh->content_type_   = content_type_;
   mesh->instancemap_    = instancemap_;
-  mesh->needhull_       = needhull_;
+  mesh->needhull_       = needhull || needhull_;
   mesh->maxhullvert_    = maxhullvert_;
   mesh->inertia         = inertia;
   mesh->smoothnormal    = smoothnormal;
@@ -590,7 +591,7 @@ void mjCMesh::CacheMesh(mjCCache* cache, const mjResource* resource) {
 std::string mjCMesh::CacheId(const mjResource* resource) const {
 #define X(type, name, dim) +1
 #define XVEC(type, name, dim) +1
-  static_assert((0 MJSMESH_FIELDS) == 22,
+  static_assert((0 MJSMESH_FIELDS) == 23,
                 "a field was added to mjsMesh: decide whether CacheId/LoadCachedMesh hashes it");
 #undef X
 #undef XVEC
@@ -634,7 +635,7 @@ std::string mjCMesh::CacheId(const mjResource* resource) const {
   for (double x : instancemap_) { add_dbl(x); }
   add_val(content_type_.size());
   if (!content_type_.empty()) { mix_pair(h1, h2, content_type_.data(), content_type_.size()); }
-  add_val(static_cast<int>(needhull_));
+  add_val(static_cast<int>(needhull || needhull_));
   add_val(maxhullvert_);
   add_val(static_cast<int>(inertia));
   add_val(static_cast<int>(smoothnormal));
@@ -1227,7 +1228,8 @@ bool mjCMesh::LoadCachedMesh(mjCCache* cache, const mjResource* resource) {
     }
 
     // check if need hull
-    if (needhull_ != mesh->needhull_ || (needhull_ && !mesh->szgraph_)) { return false; }
+    const bool need_hull = needhull || needhull_;
+    if (need_hull != mesh->needhull_ || (need_hull && !mesh->szgraph_)) { return false; }
 
     processed_    = mesh->processed_;
     vert_         = mesh->vert_;
@@ -1240,7 +1242,7 @@ bool mjCMesh::LoadCachedMesh(mjCCache* cache, const mjResource* resource) {
     tet_          = mesh->tet_;
 
     // only copy graph if needed
-    if (needhull_ || mesh->face_.empty()) {
+    if (needhull || needhull_ || mesh->face_.empty()) {
       szgraph_ = mesh->szgraph_;
       graph_   = nullptr;
       if (szgraph_) {
@@ -1605,7 +1607,7 @@ void mjCMesh::Process() {
 
   t0 = Clock::now();
   // make graph describing convex hull
-  if (needhull_ || face_.empty()) { MakeGraph(dvert.data()); }
+  if (needhull || needhull_ || face_.empty()) { MakeGraph(dvert.data()); }
 
   // no faces: copy from convex hull
   if (face_.empty()) { CopyGraph(); }

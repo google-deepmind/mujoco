@@ -70,6 +70,12 @@ Engine
   ``mesh_hullvertadr``, ``mesh_hullblk``, ``mesh_hulledge_vert``, ``mesh_hulledge_id``) for meshes with at least
   10 vertices.
 
+Compiler
+^^^^^^^^
+- Added ``needhull`` to :ref:`mjsMesh` (mirroring ``needsdf``), allowing :ref:`mjSpec` callers to request convex hull
+  compilation (``mjModel.mesh_graph``) for meshes not referenced by a collision geom at compile time without changing
+  ``inertia``.
+
 Deformables
 ^^^^^^^^^^^
 - 2D flex bending now uses an area-weighted Crouzeix-Raviart (:math:`CR_1`) discretization instead of Cubic Shells (in

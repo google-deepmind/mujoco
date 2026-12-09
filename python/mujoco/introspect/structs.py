@@ -9098,6 +9098,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='compute sdf from mesh',
              ),
              StructFieldDecl(
+                 name='needhull',
+                 type=ValueType(name='mjtBool'),
+                 doc='compute convex hull from mesh',
+             ),
+             StructFieldDecl(
                  name='maxhullvert',
                  type=ValueType(name='int'),
                  doc='maximum vertex count for the convex hull',

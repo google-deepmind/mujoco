@@ -3204,5 +3204,41 @@ TEST_F(MjCMeshTest, CacheKeyIsolationAndHitCounts) {
   mj_setCacheCapacity(cache, old_capacity);
 }
 
+TEST_F(MjCMeshTest, NeedHullBuildsGraphForUnreferencedMesh) {
+  constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube" file="%s" maxhullvert="8"/>
+    </asset>
+    <worldbody/>
+  </mujoco>
+  )";
+  const std::string xml =
+      absl::StrFormat(kXml, GetTestDataFilePath("user/testdata/cube.stl"));
+  std::array<char, 1024> error;
+  mjSpec* s_off =
+      mj_parseXMLString(xml.c_str(), nullptr, error.data(), error.size());
+  ASSERT_THAT(s_off, NotNull()) << error.data();
+  mjModel* m_off = mj_compile(s_off, nullptr);
+  ASSERT_THAT(m_off, NotNull()) << mjs_getError(s_off);
+  EXPECT_EQ(m_off->mesh_graphadr[0], -1);
+
+  mjSpec* s_on =
+      mj_parseXMLString(xml.c_str(), nullptr, error.data(), error.size());
+  ASSERT_THAT(s_on, NotNull()) << error.data();
+  mjs_asMesh(mjs_findElement(s_on, mjOBJ_MESH, "cube"))->needhull = 1;
+  mjModel* m_on = mj_compile(s_on, nullptr);
+  ASSERT_THAT(m_on, NotNull()) << mjs_getError(s_on);
+  ASSERT_GE(m_on->mesh_graphadr[0], 0);
+  EXPECT_LE(m_on->mesh_graph[m_on->mesh_graphadr[0]], 8);
+  EXPECT_EQ(AsVector(m_on->mesh_pos, 3), AsVector(m_off->mesh_pos, 3));
+  EXPECT_EQ(AsVector(m_on->mesh_quat, 4), AsVector(m_off->mesh_quat, 4));
+
+  mj_deleteModel(m_on);
+  mj_deleteModel(m_off);
+  mj_deleteSpec(s_on);
+  mj_deleteSpec(s_off);
+}
+
 }  // namespace
 }  // namespace mujoco

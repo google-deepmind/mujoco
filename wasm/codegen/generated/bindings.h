@@ -6710,6 +6710,12 @@ struct MjsMesh {
   void set_needsdf(mjtBool value) {
     ptr_->needsdf = value;
   }
+  mjtBool needhull() const {
+    return ptr_->needhull;
+  }
+  void set_needhull(mjtBool value) {
+    ptr_->needhull = value;
+  }
   int maxhullvert() const {
     return ptr_->maxhullvert;
   }
