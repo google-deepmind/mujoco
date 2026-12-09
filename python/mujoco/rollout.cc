@@ -14,12 +14,14 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <sstream>
 #include <vector>
 
+#include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
 #include "errors.h"
 #include "raw.h"
@@ -68,6 +70,38 @@ Roll out batch of trajectories from initial states, get resulting states and sen
                            chunk_size = max(1, nbatch / (nthread * 10))
 )";
 
+// whether models a and b give mjData the same layout
+bool SameDataLayout(const mjModel* a, const mjModel* b) {
+  if (a == b) return true;
+  if (a->narena != b->narena) return false;
+#define X(type, name, nr, nc) \
+  if (a->nr != b->nr) return false;
+  MJDATA_POINTERS
+#undef X
+  if (a->nplugin > 0) {
+    if (a->npluginattr != b->npluginattr || a->nsensor != b->nsensor ||
+        a->nactuator != b->nactuator) {
+      return false;
+    }
+    auto same_ints = [](const int* x, const int* y, mjtSize n) {
+      return n == 0 || std::memcmp(x, y, n * sizeof(int)) == 0;
+    };
+    if (!same_ints(a->plugin, b->plugin, a->nplugin) ||
+        !same_ints(a->plugin_stateadr, b->plugin_stateadr, a->nplugin) ||
+        !same_ints(a->plugin_statenum, b->plugin_statenum, a->nplugin) ||
+        !same_ints(a->plugin_attradr, b->plugin_attradr, a->nplugin) ||
+        (a->npluginattr > 0 &&
+         std::memcmp(a->plugin_attr, b->plugin_attr, a->npluginattr) != 0) ||
+        !same_ints(a->body_plugin, b->body_plugin, a->nbody) ||
+        !same_ints(a->geom_plugin, b->geom_plugin, a->ngeom) ||
+        !same_ints(a->actuator_plugin, b->actuator_plugin, a->nactuator) ||
+        !same_ints(a->sensor_plugin, b->sensor_plugin, a->nsensor)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // C-style rollout function, assumes all arguments are valid
 // all input fields of d are initialised, contents at call time do not matter
 // after returning, d will contain the last step of the last rollout
@@ -82,20 +116,28 @@ void _unsafe_rollout(std::vector<const mjModel*>& m, mjData* d, int start_roll,
   int nbody = m[0]->nbody, neq = m[0]->neq;
   size_t nsensordata = static_cast<size_t>(m[0]->nsensordata);
 
-  // clear user inputs if unspecified
-  if (!(control_spec & mjSTATE_CTRL)) {
-    mju_zero(d->ctrl, m[0]->nu);
+  // no control buffer: all user inputs are unspecified
+  if (!control) {
+    control_spec = 0;
   }
+
+  // clear user inputs if unspecified
   if (!(control_spec & mjSTATE_QFRC_APPLIED)) {
     mju_zero(d->qfrc_applied, nv);
   }
   if (!(control_spec & mjSTATE_XFRC_APPLIED)) {
     mju_zero(d->xfrc_applied, 6*nbody);
   }
+  if (!(control_spec & mjSTATE_USERDATA)) {
+    mju_zero(d->userdata, m[0]->nuserdata);
+  }
 
   // loop over rollouts
   for (size_t r = start_roll; r < end_roll; r++) {
     // clear user inputs if unspecified
+    if (!(control_spec & mjSTATE_CTRL)) {
+      mj_resetCtrl(m[r], d);
+    }
     if (!(control_spec & mjSTATE_MOCAP_POS)) {
       for (int i = 0; i < nbody; i++) {
         int id = m[r]->body_mocapid[i];
@@ -257,7 +299,18 @@ class Rollout {
     int nbatch = state0.shape(0);
     std::vector<const raw::MjModel*> model_ptrs(nbatch);
     for (int r = 0; r < nbatch; r++) {
-      model_ptrs[r] = m[r].cast<const MjModelWrapper*>()->get();
+      if (!py::isinstance<MjModelWrapper>(m[r])) {
+        std::ostringstream msg;
+        msg << "model[" << r << "] must be an MjModel instance";
+        throw py::type_error(msg.str());
+      }
+      model_ptrs[r] = m[r].cast<const MjModelWrapper&>().get();
+      if (r > 0 && !SameDataLayout(model_ptrs[0], model_ptrs[r])) {
+        std::ostringstream msg;
+        msg << "model[" << r
+            << "] does not have the same mjData layout as model[0]";
+        throw py::value_error(msg.str());
+      }
     }
 
     // check length d and nthread are consistent
@@ -279,7 +332,20 @@ class Rollout {
 
     std::vector<raw::MjData*> data_ptrs(py::len(d));
     for (int t = 0; t < py::len(d); t++) {
-      data_ptrs[t] = d[t].cast<MjDataWrapper*>()->get();
+      if (!py::isinstance<MjDataWrapper>(d[t])) {
+        std::ostringstream msg;
+        msg << "data[" << t << "] must be an MjData instance";
+        throw py::type_error(msg.str());
+      }
+      auto& data_wrapper = d[t].cast<MjDataWrapper&>();
+      if (!model_ptrs.empty() &&
+          !SameDataLayout(model_ptrs[0], data_wrapper.model().get())) {
+        std::ostringstream msg;
+        msg << "data[" << t
+            << "] does not have the same mjData layout as model[0]";
+        throw py::value_error(msg.str());
+      }
+      data_ptrs[t] = data_wrapper.get();
       // rollout threads across simulations; the engine's pool threads within one
       if (data_ptrs[t]->threadpool) {
         std::ostringstream msg;
@@ -298,7 +364,7 @@ class Rollout {
     }
 
     // check that some steps need to be taken, return if not
-    if (nstep < 1) {
+    if (nbatch < 1 || nstep < 1) {
       return;
     }
 
