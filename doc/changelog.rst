@@ -166,6 +166,8 @@ Models
 
 Bug fixes
 ^^^^^^^^^
+- Models that set the per-geom or per-flex :ref:`solmix<body-geom-solmix>` attribute, removed in 4.1.0, load again. The
+  attribute is accepted and ignored, and is not saved. It will be removed in a future release.
 - Fixed NaN accelerations and a spurious ill-conditioning warning under the discrete integrator with
   :ref:`tolerance<option-tolerance>` set to 0.
 - Fixed crashes in sensors: the :ref:`tactile<sensor-tactile>` sensor aborted on contact with an SDF geom without a

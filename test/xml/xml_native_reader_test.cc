@@ -46,6 +46,7 @@ using ::testing::FloatEq;
 using ::testing::HasSubstr;
 using ::testing::IsNan;
 using ::testing::IsNull;
+using ::testing::Not;
 using ::testing::NotNull;
 
 using XMLReaderTest = MujocoTest;
@@ -2891,6 +2892,34 @@ TEST_F(XMLReaderTest, FlexYieldOneOrTwoValues) {
   EXPECT_FLOAT_EQ(model->flex_yield[2 * id1 + 1], 0.02);
   EXPECT_FLOAT_EQ(model->flex_yield[2 * id2], 0.03);
   EXPECT_FLOAT_EQ(model->flex_yield[2 * id2 + 1], 0.004);
+}
+
+// ----------------------- test removed solmix attribute -----------------------
+
+TEST_F(XMLReaderTest, RemovedSolmixIgnored) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <geom solmix="0.5"/>
+    </default>
+    <worldbody>
+      <geom size=".1" solmix="0.2"/>
+      <flexcomp name="comp" type="grid" count="3 3 1" spacing=".1 .1 .1" dim="2">
+        <contact solmix="0.3"/>
+      </flexcomp>
+    </worldbody>
+    <deformable>
+      <flex name="direct" dim="2" body="world world world" vertex="0 0 0 1 0 0 0 1 0"
+            element="0 1 2">
+        <contact solmix="0.4"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_THAT(SaveAndReadXml(model.get()), Not(HasSubstr("solmix")));
 }
 
 TEST_F(XMLReaderTest, FlexYieldErrors) {
