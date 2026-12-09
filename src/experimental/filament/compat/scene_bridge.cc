@@ -136,15 +136,21 @@ void SceneBridge::Update(const mjrRect& viewport, const mjvScene* scene) {
       const int vertadr = scene->flexvertadr[geom->objid];
       const int vertnum = scene->flexvertnum[geom->objid];
       const float radius = model->flex_radius[geom->objid];
+      const int nstack = model->vis.quality.numstacks;
+      const int nslice = model->vis.quality.numslices;
+      const int nquad = model->vis.quality.numquads;
+      const bool flexskin =
+          scene->flexskinopt && !scene->flexfaceused[geom->objid];
 
-      if (geom->dataid <= 0 && scene->flexvertopt &&
+      if (radius > 0 && geom->dataid <= 0 && scene->flexvertopt &&
           !(scene->flexskinopt && scene->flexfaceused[geom->objid])) {
         // Use small spheres to represent vertices.
         const float rot[] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f};
         const float size[] = {radius, radius, radius};
         for (int v = vertadr; v < vertadr + vertnum; ++v) {
           auto vertex = CreateRenderable(ctx_, params);
-          mjrf_setRenderableGeomMesh(vertex.get(), mjGEOM_SPHERE, 3, 3, 3);
+          mjrf_setRenderableGeomMesh(vertex.get(), mjGEOM_SPHERE, nstack,
+                                     nslice, nquad);
           mjrf_setRenderableMaterial(vertex.get(), &material);
           mjrf_setRenderableSize(vertex.get(), size);
           mjrf_setRenderablePose(vertex.get(), scene->flexvert + 3 * v, rot);
@@ -153,12 +159,13 @@ void SceneBridge::Update(const mjrRect& viewport, const mjvScene* scene) {
         }
       }
 
-      if (geom->dataid <= 0 && scene->flexedgeopt &&
+      if (radius > 0 && geom->dataid <= 0 && (scene->flexedgeopt || flexskin) &&
           !(scene->flexskinopt && scene->flexfaceused[geom->objid])) {
         const int edgeadr = scene->flexedgeadr[geom->objid];
         const int edgenum = scene->flexedgenum[geom->objid];
+        const mjtGeom edge_type = flexskin ? mjGEOM_CAPSULE : mjGEOM_CYLINDER;
 
-        // Use small thin cylinders to represent the edges.
+        // Use capsules for smooth 1D flex skin, cylinders for edge debug view.
         for (int e = edgeadr; e < edgeadr + edgenum; ++e) {
           const float* v1 =
               scene->flexvert + 3 * (vertadr + scene->flexedge[2 * e]);
@@ -188,7 +195,8 @@ void SceneBridge::Update(const mjrRect& viewport, const mjvScene* scene) {
           const float size[3] = {radius, radius, len * 0.5f};
 
           auto vertex = CreateRenderable(ctx_, params);
-          mjrf_setRenderableGeomMesh(vertex.get(), mjGEOM_CYLINDER, 3, 3, 3);
+          mjrf_setRenderableGeomMesh(vertex.get(), edge_type, nstack, nslice,
+                                     nquad);
           mjrf_setRenderableMaterial(vertex.get(), &material);
           mjrf_setRenderableSize(vertex.get(), size);
           mjrf_setRenderablePose(vertex.get(), pos, rot);
