@@ -201,12 +201,14 @@ target_compile_options(
           ${MUJOCO_OUTLINE_ATOMICS_OPTION}
           ${MUJOCO_MACOS_COMPILE_OPTIONS}
           ${EXTRA_COMPILE_OPTIONS}
+          ${MUJOCO_PGO_COMPILE_OPTIONS}
           ${MUJOCO_CXX_FLAGS}
 )
 target_link_options(
   mujoco
   PRIVATE
   ${MUJOCO_MACOS_LINK_OPTIONS}
+  ${MUJOCO_PGO_LINK_OPTIONS}
   ${EXTRA_LINK_OPTIONS}
 )
 

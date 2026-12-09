@@ -148,6 +148,10 @@ target_include_directories(
 target_compile_options(qhullstatic_r PRIVATE ${AVX_COMPILE_OPTIONS})
 target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_MATH_COMPILE_OPTIONS})
 target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_PGO_COMPILE_OPTIONS})
+if(MUJOCO_PGO_LINK_OPTIONS)
+  target_link_options(qhullstatic_r INTERFACE $<BUILD_INTERFACE:${MUJOCO_PGO_LINK_OPTIONS}>)
+endif()
 target_link_options(qhullstatic_r PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
 
 set(tinyxml2_BUILD_TESTING OFF)
@@ -235,6 +239,10 @@ endif()
 target_compile_options(ccd PRIVATE ${AVX_COMPILE_OPTIONS})
 target_compile_options(ccd PRIVATE ${MUJOCO_MATH_COMPILE_OPTIONS})
 target_compile_options(ccd PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+target_compile_options(ccd PRIVATE ${MUJOCO_PGO_COMPILE_OPTIONS})
+if(MUJOCO_PGO_LINK_OPTIONS)
+  target_link_options(ccd INTERFACE $<BUILD_INTERFACE:${MUJOCO_PGO_LINK_OPTIONS}>)
+endif()
 target_link_options(ccd PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
 
 # libCCD has an unconditional `#define _CRT_SECURE_NO_WARNINGS` on Windows.
