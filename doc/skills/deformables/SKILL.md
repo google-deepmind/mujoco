@@ -58,7 +58,7 @@ Deflection errors below are signed relative to theory (negative = too stiff).
 | Cloth, garments, flags, thin plates/shells | `2` | `full` | `3 * nvert` | Pair positive collision `radius` with physical `thickness` and `elastic2d="both"` (or `"stretch"`). Required for flat 2D sheets (cloth, plates). |
 | Compliant solids or lattice shells | `2` or `3` | `trilinear` | `3 * (cx+1)*(cy+1)*(cz+1)` for `cellcount="cx cy cz"` (`24` for `1 1 1`) | **Default for compact solids.** Two independent choices: `dim` picks the embedded/collision mesh (`2` surface triangles, `3` tets); `elastic2d` picks mechanics (`"none"` = 3D volume/cut-cell, `bunny_multicell.xml`; else = shell on lattice boundary faces with interior nodes auto-pinned, `bunny_shell.xml`; both at `dim=3` in `hollow_vs_solid.xml`). Under-predicts bending deflection by 50-98% at 1-8 cells; supports `yield`. |
 | 3D beams, solids, or lattice shells that bend | `2` or `3` | `quadratic` | `3 * (2*cx+1)*(2*cy+1)*(2*cz+1)` (`81` for `1 1 1`) | Same independent `dim` (`2` triangles as in `bunny_quadratic.xml`, `3` tets) and `elastic2d` (volume vs. shell) choices, without shear locking: -6% / -2% bending error at `cellcount="2 1 1"` / `"4 1 1"` (`mechanisms/cantilever.xml`); supports `yield`. |
-| Fine local indentation (`3`) or 2D bend plasticity (`2`) | `2` or `3` | `full` | `3 * nvert` | Highest cost in 3D and still stiff in bending (-56% / -25% bending error at 17x3x3 / 33x5x5 for 3-12x the cost of `quadratic`); use only when localized 3D dents/yield (`model/plastic/clay.xml`) or 2D bending plasticity (`paper.xml`, `foil.xml`; `dim="2"` required) need per-vertex DOFs. |
+| Fine local indentation (`3`) or 2D bend plasticity (`2`) | `2` or `3` | `full` | `3 * nvert` | Highest cost in 3D and still stiff in bending (-56% / -25% bending error at 17x3x3 / 33x5x5 for 3-15x the cost of `quadratic`); use only when localized 3D dents/yield (`model/plastic/clay.xml`) or 2D bending plasticity (`paper.xml`, `foil.xml`; `dim="2"` required) need per-vertex DOFs. |
 | Planar compliant mechanisms (e.g. Fin-Ray) | `2` or `3` | `2d` | `2 * nvert` | X-Y slide DOFs in parent frame (`model/flex/gripper_2d.xml`); parent body may have joints even when unpinned. |
 | Hollow pressurized / spherical-like blobs | `2` or `3` | `radial` | `nvert - 1` (+6 parent `freejoint`) | 1 radial slide DOF per shell vertex; center vertex `0` is pinned to the parent (`type` `box`/`cylinder`/`ellipsoid`, `model/flex/softbox.xml`). Add a parent `<freejoint/>` for free motion. |
 | Exact non-convex rigid collider | `2` or `3` | `rigid="true"` | `0` extra DOFs | Pins all vertices to parent body (auto-set if all points are pinned); exact triangle/tet collisions without convex hulling or SDFs. |
@@ -99,22 +99,24 @@ solves `M_hat` directly by sparse/dense Cholesky (no iteration cap), whereas
 `mjWARN_INERTIA`, leaving `qacc_smooth` unconverged).
 
 -   **`solver="Newton"` (default -- unless factorization is prohibitive):**
-    Sparse-Cholesky factors `M_hat` (for both `qacc_smooth` and constraints;
-    `gradient ~ 1e-12`-`1e-15`). Supports all `dof` modes, articulated
-    attachments (`<pin>` on jointed bodies, `<connect>`, `<weld>`, `2d`,
-    `radial`), and `ipc` (`tolerance="1e-6"`, `iterations="150"`-`"400"` in
-    contact-rich scenes).
+    Sparse-Cholesky factors `M_hat` directly (skipping the redundant
+    unconstrained `qacc_smooth` solve on constrained steps; `gradient ~
+    1e-12`-`1e-15`). Supports all `dof` modes, articulated attachments (`<pin>`
+    on jointed bodies, `<connect>`, `<weld>`, `2d`, `radial`), and `ipc`
+    (`tolerance="1e-6"`, `iterations="150"`-`"400"` in contact-rich scenes).
 -   **`solver="CG"` (energy-accurate vs. `Newton` force-accurate):** `Newton`
     drives `gradient` (unbalanced generalized force) to `~1e-15`; `CG` stops
     once `improvement` (per-iteration drop in step-error energy) is below
     `tolerance`, so stiff-mode positions match `Newton` but
     `gradient ~ O(sqrt(tolerance))`
-    ([`benchmarks.md`](references/benchmarks.md)). Faster at high 3D fill-in
-    below `opt.iterations` (`clay`, `press`, `floppy`, `bunny_multicell`,
-    `bunny_quadratic`, `bunny_shell`, `basket`, `plate`, `sphere_full`); use
-    `Newton` if `gradient < tolerance` is needed or `CG` stalls/drifts
-    (`PGS` and dual `noslip` fail under `discrete`; `<flag primalnoslip="enable"/>`
-    + `sleep`/`island` ok sans `ipc`).
+    ([`benchmarks.md`](references/benchmarks.md)), preconditioned by 3x3 flex
+    blocks plus per-tree dense Cholesky blocks on coupled rigid trees. Faster
+    at high 3D/cloth fill-in below `opt.iterations` (`clay`, `press`, `floppy`,
+    `poncho`, `poncho_edgeequality`, `bunny_multicell`, `bunny_quadratic`,
+    `bunny_shell`, `basket`, `plate`, `sphere_full`); use `Newton` if
+    `gradient < tolerance` is needed or `CG` stalls/drifts (`PGS` and dual
+    `noslip` fail under `discrete`; `<flag primalnoslip="enable"/>` +
+    `sleep`/`island` ok sans `ipc`).
 -   **Material `<elasticity>`:** `young` in `Pa` (`1e4`-`1e5` foam, `1e6`-`2e7`
     rubber/rods); **keep 3D `poisson <= 0.45`** in `[0, 0.5)` (`0.5` locks &
     fails compile); `damping` in **seconds** (`0.002`-`0.05` s in `D = damping *
@@ -214,7 +216,7 @@ bend `D = young * thickness^3 / (12*(1 - poisson^2))`). Bending uses an
 area-weighted Crouzeix-Raviart ($CR_1$) shell model with full Poisson coupling
 and zero rest force on curved meshes, so `type="grid"` works cleanly for both
 cloth/drape and plate/shell bending without the old uniform-diagonal hinge
-anisotropy (historical pre-$CR_1$ table in
+anisotropy (-3.1% simply supported and -0.3% clamped error at 33x33 in
 [`references/benchmarks.md`](references/benchmarks.md)):
 
 ```xml
@@ -337,12 +339,6 @@ Pinned points bind to `<flexcomp>`'s **named** parent body (`flex_vertbodyid`/
     index nodes (`z` fastest, `y`, `x`); `grid`/`gridrange` use `0..p*cx` (`p` =
     1 or 2), even on `mesh`/`gmsh`. Cut-cell and shell modes **auto-pin
     empty/interior nodes** -- inspect `[b.name for b in spec.bodies]` first.
--   **Known engine bug on jointed parents
-    ([`references/benchmarks.md`](references/benchmarks.md)):**
-    `mj_flexPassiveInterp`/`mj_flexPassiveBendInterp` write `R' f` only to each
-    node's 3 slides, omitting free nodes' elastic/damping share on parent DOFs
-    (~1.2-2.9x servo load; 1D rods exact) and corrupting DOFs if a pinned node
-    sits at the jointed parent's `(0, 0, 0)`.
 
 ### Attaching Remote Vertices / Nodes (`<connect>`)
 
@@ -494,23 +490,30 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 [`mujoco-accelerated`](../accelerated/SKILL.md)):
 
 -   **Use for batched rollouts:** At `nworld=64` on H100, all 34 runnable flex
-    scenes beat 1 CPU core (`1.5x`-`86x`); at `nworld=1` it is often slower
-    (`gripper_2d.xml`: `3.0x` slower at `1`, `6.2x` faster at `64` -- use CPU
-    `mujoco.batch.Batch` / `mujoco.rollout` for small batches).
--   **Integrator & solver regimes:** **`Euler`** runs `< 3` ms/step at `1` world
-    across all 16 scenes (`13` `Newton`, plus `3` `CG` on `basket`/`plate`/
-    `sphere_full`). **`Newton` + `discrete`** beats 1 CPU core at `1` world on
-    2/13 scenes (up to `3.1x`) and 1D rods use exact sparse `effChol` (`1.2`-
-    `2.8` ms at `1`, `1.9x`-`8.0x` at `64`), while cloth/3D contact fill-in
-    holds back 3 scenes; **`CG` + `discrete`** (`bunny_multicell`,
-    `bunny_shell`, `floppy`, `press`, `clay`) beats `Newton` on H100 and reaches
-    `23.7x`-`60.7x` CPU throughput at `64` worlds when
-    `solver_niter < iterations`. Unlike CPU, other `discrete` flexes keep
-    parallel Jacobi PCG in `eff_solve` under both `Newton` and `CG`: serial
-    per-world factorizations/sweeps are much slower on GPU (`references/mjwarp.md`).
--   **Size buffers (`make_data` / `put_data`):** Defaults overflow on 20/34
+    scenes finish 1000 steps with `0` NaNs and beat 1 CPU core
+    (`1.6x`-`177.2x`); at `nworld=1` it is often slower (`gripper_2d.xml`:
+    `3.7x` slower at `1`, `10.7x` faster at `64` -- use CPU `mujoco.batch.Batch`
+    / `mujoco.rollout` for small batches).
+-   **Integrator & solver regimes:** **`Euler`** runs `< 2.4` ms/step at `1`
+    world across all 15 runnable scenes (`12` `Newton`, plus `3` `CG` on
+    `basket`/`plate`/`sphere_full`). **`Newton` + `discrete`** (`12` runnable
+    scenes, `opt.run_qacc_smooth = False` by default) runs 1D rods in `0.88`-
+    `1.62` ms at `1` world via exact sparse `effChol` (`4.5x`-`21.3x` at `64`)
+    and beats CPU at `1` world on `pinch.xml` (`1.3x`, `47.3x` at `64`), while
+    `gripper.xml` (`25.4` ms) and `drape.xml` (`43.8` ms at `1`, `17.9x` at
+    `64`) remain Cholesky-bound at `nworld=1`. **`CG` + `discrete`** (`7`
+    runnable scenes: `bunny_multicell`, `bunny_shell`, `floppy`, `poncho`,
+    `poncho_edgeequality`, `press`, `clay`) avoids dense fill-in and reaches
+    `9.0x`-`177.2x` CPU throughput at `64` worlds when `solver_niter <
+    iterations` (`poncho.xml` `7.7` ms / `55.1x`, `poncho_edgeequality.xml`
+    `3.2` ms / `73.6x` with `iterations="200"`, `clay.xml` `1.5` ms / `177.2x`).
+    Unlike CPU, other `discrete` flexes keep parallel Jacobi PCG in `eff_solve`
+    when `run_qacc_smooth` runs: serial per-world sweeps are much slower on GPU
+    (`references/mjwarp.md`).
+-   **Size buffers (`make_data` / `put_data`):** Defaults overflow on 19/34
     scenes (`nefc`, causing `NaN`s); `nconmax >= 16384`, `njmax >= 16384`,
-    `njmax_nnz >= 1048576` cleared all 34 (`--measure_alloc` / `d.overflow`).
+    `njmax_nnz >= 1048576` cleared capacity overflows on all 34
+    (`--measure_alloc` / `d.overflow`).
 -   **Not supported:** `ipc`, `dof="quadratic"`, `rigid` flexes, interpolated
     self-collision, flex-`SDF`/`HField`, `sleep` with `discrete`/`<edge
     equality="true"/>`, and contact sensor `linvel`/`angvel`.
@@ -522,7 +525,7 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 | Runtime error on `implicit`, `implicitfast`, `Euler`, or `RK4` | `<elasticity>` rejects `implicit`/`implicitfast`; `passive="true"` and `MjSpec` `flex.elastic3d = 1` reject all non-`discrete` integrators | Set `<option integrator="discrete" solver="Newton"/>`. |
 | `"PGS and noslip not yet supported"`, slow `Newton`, or unconverged `CG` | `discrete` flex rejects `PGS` and dual `noslip_iterations > 0` (without `<flag primalnoslip="enable"/>`); `Newton` factors can fill in at large `nv`, while energy-accurate `CG` stops once `improvement < tolerance` at `gradient ~ O(sqrt(tolerance))` and can hit `opt.iterations` on stiff coupled contacts | Use `Newton` when `gradient < opt.tolerance` is required or `solver_niter == opt.iterations`; use `CG` on large/high-fill-in meshes that finish below `opt.iterations`; keep `noslip_iterations="0"` or enable `<flag primalnoslip="enable"/>` with `Newton`/`CG`. |
 | `mjWARN_INERTIA` (`"Flex stiffness is too ill-conditioned..."`) | `mj_effSolve` PCG on `M_hat` hit `opt.iterations` (under `solver="CG"`, or on tight-stack/matrix-free fallback under `Newton`), leaving `qacc_smooth` under-converged | Switch to `solver="Newton"` (direct Cholesky), increase `<option iterations="300"/>` (or `"500"`), or reduce `young` / mesh or lattice resolution. |
-| Compile error on parent/ancestor joints or joint `damping` | Unpinned `full`/`trilinear`/`quadratic` flex under jointed body, or `<default><joint damping="..."/>` active on flex | Remove parent joints (or `<pin>` >= 1 node; avoid `(0, 0, 0)` on interpolated nodes while the `mj_flexPassiveInterp` bug is open), and scope joint `damping` defaults away from `<flexcomp>`. |
+| Compile error on parent/ancestor joints or joint `damping` | Unpinned `full`/`trilinear`/`quadratic` flex under jointed body, or `<default><joint damping="..."/>` active on flex | Remove parent joints (or `<pin>` >= 1 node), and scope joint `damping` defaults away from `<flexcomp>`. |
 | `"Spacing must be larger than geometry size"` or step-1 `QACC` | Procedural `spacing < 2*radius + margin` (compile error), initial overlap, or `Euler` with `<elasticity damping>` exceeding `2 / (damping * omega_max^2)` | Keep `spacing >= 5*radius`, use `integrator="discrete"` with `<elasticity damping="0.01"/>`, or set `selfcollide="none"`. |
 | `dim="2"` zero stiffness, `"positive thickness"`, `"R0 is not orthonormal"`, or `"Pin grid..."` | `elastic2d` defaults to `"none"`; `thickness` defaults to `-1`; flat `dim="2"` interpolated lattice has degenerate 3D bounding box; `<pin grid>` int count mismatch | Set `elastic2d="both"`/`"stretch"` with `thickness > 0`, use `dof="full"` on flat sheets, and pass `dim` ints per `grid` point / `2*dim` per `gridrange`. |
 | `"flex constraints and elasticity (young) cannot both be present"` | `<edge equality>` plus `young > 0` on a 2D/3D flex (only 1D rods and `elastic2d="bend"` allow both) | Drop `young` (Track B) or drop `<edge equality>` (Track A). |

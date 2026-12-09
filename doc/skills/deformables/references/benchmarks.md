@@ -1,7 +1,7 @@
 # Flex Formulation Benchmarks: Accuracy vs. Cost
 
-Measured with this skill's `scripts/benchmark_flex.py` at MuJoCo commit
-`70dede937` (`integrator="discrete"`, `timestep="0.002"`, `tolerance="1e-6"`,
+Measured with this skill's `scripts/benchmark_flex.py` at MuJoCo `4.1.1`
+(`integrator="discrete"`, `timestep="0.002"`, `tolerance="1e-6"`,
 `iterations="400"` unless noted). Timings are wall-clock ms per `mj_step` over
 the first 500 loaded steps (100 steps from a shared draped state in Sec. 12) on
 one core of a shared AMD EPYC 7B13, so compare them relative to each other.
@@ -35,11 +35,10 @@ ill-conditioned coupled constraints (Sec. 10, Sec. 11).
 
 **When to rerun:** Rerun the affected `--problems=<section>` tables with
 `scripts/benchmark_flex.py` (and update any derived guardrails in `SKILL.md`)
-whenever flex elasticity or formulations (`engine_passive.c`, `user_flexcomp.cc`
--- e.g. fixing the jointed-parent fast path in
-`mj_flexPassiveInterp`/`mj_flexPassiveBendInterp`), flex collision/contact
-(`engine_collision_*`), the `discrete` effective metric (`engine_metric.c`), or
-the `Newton`/`CG` primal solvers (`engine_solver.c`) change.
+whenever flex elasticity or formulations (`engine_passive.c`, `user_flexcomp.cc`),
+flex collision/contact (`engine_collision_*`), the `discrete` effective metric
+(`engine_metric.c`), or the `Newton`/`CG` primal solvers (`engine_solver.c`)
+change.
 
 ## 1. Cantilever Bending (Shear Locking & Rod Clamps)
 
@@ -47,48 +46,51 @@ A 0.48 x 0.04 x 0.04 m rubber beam (`young="5e6"`, `poisson="0.25"`, length /
 thickness 12) is clamped at `x = 0` with a 0.25 N tip load and gravity off.
 Reference: Euler-Bernoulli `P L^3 / (3 E I)` = 8.64 mm (shear adds < 1%).
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=cantilever`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=cantilever`
 `--timing_steps=500` (`solver="Newton"`).*
 
 | Formulation | nv | ms/step | Tip error |
 | :--- | ---: | ---: | ---: |
-| 1D rod, 9 vertices | 28 | 0.04 | -18.0% |
-| 1D rod, 17 vertices | 60 | 0.07 | -9.2% |
-| 1D rod, 9 vertices, half-segment offset | 28 | 0.04 | -0.5% |
-| 1D rod, 17 vertices, half-segment offset | 60 | 0.07 | -0.1% |
-| 1D rod, 17 vertices, full-segment offset | 60 | 0.07 | +10.2% |
-| `trilinear` 1x1x1 / 2x1x1 / 4x1x1 | 12 / 24 / 48 | 0.02-0.06 | -98% / -94% / -79% |
-| `trilinear` 8x1x1 | 96 | 0.14 | -50.0% |
-| `trilinear` 4x2x2 | 108 | 0.21 | -78.4% |
-| `quadratic` 1x1x1 | 54 | 0.11 | -24.5% |
-| `quadratic` 2x1x1 | 108 | 0.30 | -6.4% |
-| `quadratic` 4x1x1 | 216 | 0.86 | -1.8% |
-| `full` 17x3x3 | 432 | 0.90 | -55.7% |
-| `full` 33x5x5 | 2400 | 10.2 | -24.8% |
+| 1D rod, 9 vertices | 28 | 0.03 | -18.0% |
+| 1D rod, 17 vertices | 60 | 0.06 | -9.2% |
+| 1D rod, 9 vertices, half-segment offset | 28 | 0.03 | -0.5% |
+| 1D rod, 17 vertices, half-segment offset | 60 | 0.06 | -0.1% |
+| 1D rod, 17 vertices, full-segment offset | 60 | 0.06 | +10.2% |
+| `trilinear` 1x1x1 / 2x1x1 / 4x1x1 | 12 / 24 / 48 | 0.01-0.03 | -98% / -94% / -79% |
+| `trilinear` 8x1x1 | 96 | 0.06 | -50.0% |
+| `trilinear` 4x2x2 | 108 | 0.10 | -78.4% |
+| `quadratic` 1x1x1 | 54 | 0.04 | -24.5% |
+| `quadratic` 2x1x1 | 108 | 0.11 | -6.4% |
+| `quadratic` 4x1x1 | 216 | 0.24 | -1.8% |
+| `full` 17x3x3 | 432 | 0.36 | -55.7% |
+| `full` 33x5x5 | 2400 | 3.73 | -24.8% |
 
 Rod nv counts 3 slides per unpinned vertex plus one twist hinge per unclamped
 edge.
 
 -   **Rods win slender problems:** the half-segment-offset 17-vertex rod is
-    60x more accurate than `quadratic` 2x1x1 at 1/4 of the cost.
+    60x more accurate than `quadratic` 2x1x1 at 1/2 of the cost.
 -   **`trilinear` converges very slowly in bending** (-98% / -79% / -50% at
     1 / 4 / 8 cells along the span), and extra cells across the thickness
-    (4x2x2) do not help. **`full` linear tets lock too** while costing 3-12x a
-    more accurate `quadratic` beam (the 33x5x5 grid converges cleanly under SGS
-    preconditioning at `poisson = 0.25`, warning `mjWARN_INERTIA` only near
-    incompressibility in Sec. 7).
+    (4x2x2) do not help. **`full` linear tets lock too** while costing 1.5-15x a
+    more accurate `quadratic` beam (under `Newton`, direct Cholesky in
+    `mj_effSolve` solves `33x5x5` cleanly with 0 warnings even near
+    incompressibility; `CG`'s SGS PCG warns `mjWARN_INERTIA` at `poisson = 0.49`
+    in Sec. 7).
 -   **Rod clamp offset:** `<pin id="0 1"/>` clamps the rod at the middle of
     edge 0, so a rod that starts at the mount bends as if half a segment
     short. Start it half a segment behind the mount: `spacing = L / (n - 1.5)`
     with vertex 0 at `x = -spacing / 2` (for a `grid`, `pos` x =
     `(L - spacing / 2) / 2`). A full-segment offset overshoots bending by about
     `+3 spacing / (2 L)`; see Sec. 2 for rods loaded in both.
--   3D rows have no constraints (`nefc = 0`), so `Newton` and `CG` both reduce
-    to the smooth `M + h*D + h^2*K` solve at equal cost. On 1D rods (`<edge
-    equality="true"/>`), `Newton` reaches `~1e-17` force gradient (`100%` `<
-    tol`) in 0.6-0.7 iterations at the same `0.04-0.07` ms/step where
-    energy-accurate `CG` exits on `improvement < tolerance` at `1.5e-3`-`5.4e-3`
-    (`0-2%` `< tol`).
+-   3D rows have no constraints (`nefc = 0`), so both solvers reduce to the
+    smooth `M + h*D + h^2*K` solve (`mj_effSolve`), where `Newton`'s direct
+    Cholesky is 1.4-2.7x faster than `CG`'s SGS PCG (`0.11`/`0.24`/`0.36` vs.
+    `0.25`/`0.66`/`0.71` ms/step on `quadratic` 2x1x1 / 4x1x1 and `full`
+    17x3x3). On 1D rods (`<edge equality="true"/>`), `Newton` reaches `~1e-17`
+    force gradient (`100%` `< tol`) in 0.6-0.7 iterations at `0.03-0.06`
+    ms/step where energy-accurate `CG` exits on `improvement < tolerance` at
+    `1.6e-3`-`5.3e-3` (`0-2%` `< tol`).
 
 ## 2. Rod Torsion
 
@@ -96,17 +98,17 @@ A 0.6 m rod (5 mm radius, `young="4e6"`, `shear="1.5e6"`) is clamped with
 `<pin id="0 1"/>` and twisted by a 0.02 N*m motor on `<name>_twist`, gravity
 off. Reference: `T L / (G J)` = 8.15 rad.
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=torsion`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=torsion`
 `--timing_steps=500` (`solver="Newton"`).*
 
 | Formulation | nv | ms/step | Twist error |
 | :--- | ---: | ---: | ---: |
 | 9 vertices | 28 | 0.03 | -12.5% |
-| 31 vertices | 116 | 0.11 | -3.3% |
+| 31 vertices | 116 | 0.09 | -3.3% |
 | 9 vertices, half-segment offset | 28 | 0.03 | -6.7% |
 | 31 vertices, half-segment offset | 116 | 0.10 | -1.7% |
 | 9 vertices, full-segment offset | 28 | 0.03 | +0.0% |
-| 31 vertices, full-segment offset | 116 | 0.10 | -0.0% |
+| 31 vertices, full-segment offset | 116 | 0.10 | +0.0% |
 
 -   The error is half a segment at each end: the clamp acts at the middle of
     edge 0, and the end torque acts on the last edge's material frame. A
@@ -124,21 +126,21 @@ unless noted) is squeezed between the floor and a 2 kg plate on a vertical
 slide joint, with `solref="0.004 1"` on all contacts. Reference: uniaxial
 `sigma S / E` = 4.02 mm (plate load plus self-weight).
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=block`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=block`
 `--timing_steps=500` (`tolerance="1e-6"`).*
 
 | Formulation | nv | ncon | `Newton` ms/step | `Newton` grad (%<tol) | `CG` ms/step | `CG` grad (%<tol) | Error |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `trilinear` 1x1x1 | 25 | 100 | 0.60 | 5.2e-15 (100%) | 0.68 | 2.5e-04 (0%) | -0.0% |
-| `trilinear` 2x2x2 | 82 | 100 | 0.89 | 1.9e-15 (100%) | 0.88 | 7.6e-05 (0%) | +0.0% |
-| `trilinear` 3x3x3 | 193 | 100 | 1.52 | 1.9e-15 (100%) | 1.14 | 9.1e-05 (0%) | +0.1% |
-| `quadratic` 1x1x1 | 82 | 100 | 1.13 | 2.1e-15 (100%) | 1.13 | 1.2e-04 (0%) | -0.7% |
-| `quadratic` 2x2x2 | 376 | 100 | 3.82 | 2.7e-15 (100%) | 2.71 | 1.3e-04 (0%) | -2.2% |
-| `full` 6x6x6 | 649 | 114 | 4.51 | 2.0e-15 (100%) | 2.70 | 1.7e-04 (0%) | +9.4% |
-| `full` 8x8x8 | 1537 | 202 | 20.7 | 3.1e-15 (100%) | 7.70 | 1.6e-04 (0%) | +9.4% |
-| `full` 8x8x8, SNH | 1537 | 202 | 20.4 | 3.1e-15 (100%) | 8.39 | 1.6e-04 (0%) | +2.5% |
-| `full` 10x10x10 | 3001 | 314 | 71.1 | 3.4e-15 (100%) | 17.5 | 1.6e-04 (0%) | +9.1% |
-| `full` 12x12x12 | 5185 | 450 | 244 | 4.2e-15 (100%) | 34.1 | 1.6e-04 (0%) | +9.0% |
+| `trilinear` 1x1x1 | 25 | 100 | 0.44 | 5.1e-15 (100%) | 0.46 | 1.1e-04 (0%) | +0.0% |
+| `trilinear` 2x2x2 | 82 | 100 | 0.60 | 1.8e-15 (100%) | 0.61 | 1.5e-04 (0%) | +0.1% |
+| `trilinear` 3x3x3 | 193 | 100 | 0.92 | 1.7e-15 (100%) | 0.71 | 1.1e-04 (0%) | +0.2% |
+| `quadratic` 1x1x1 | 82 | 100 | 0.69 | 2.0e-15 (100%) | 0.63 | 1.0e-04 (0%) | -0.7% |
+| `quadratic` 2x2x2 | 376 | 100 | 2.51 | 2.1e-15 (100%) | 1.47 | 1.3e-04 (0%) | -2.3% |
+| `full` 6x6x6 | 649 | 114 | 2.31 | 1.7e-15 (100%) | 1.29 | 1.8e-04 (0%) | +9.2% |
+| `full` 8x8x8 | 1537 | 202 | 8.63 | 2.5e-15 (100%) | 3.46 | 1.7e-04 (0%) | +9.4% |
+| `full` 8x8x8, SNH | 1537 | 202 | 9.63 | 2.9e-15 (100%) | 4.57 | 1.7e-04 (0%) | +2.5% |
+| `full` 10x10x10 | 3001 | 314 | 25.1 | 3.1e-15 (100%) | 7.64 | 1.6e-04 (0%) | +9.1% |
+| `full` 12x12x12 | 5185 | 450 | 78.6 | 3.7e-15 (100%) | 14.5 | 1.6e-04 (0%) | +9.0% |
 
 -   **This problem tests cost and contact handling, not discretization
     accuracy:** with `poisson="0"` the compression is uniform, so a single
@@ -152,15 +154,16 @@ slide joint, with `solref="0.004 1"` on all contacts. Reference: uniaxial
     error to `+2.5%` (remaining offset is contact compliance) and
     `trilinear`/`quadratic` corotational elasticity matches within 0-2%.
 -   **Force-accurate `Newton` vs. energy-accurate `CG` above ~200 DOFs:**
-    Once the active set settles, `Newton`'s exact Hessian step drives force
-    residuals to `~2e-15` (`100%` of steps `< 1e-6`) in 1.0-1.7 iterations,
-    whereas energy-accurate `CG` exits once per-step cost `improvement <
-    tolerance` with final force gradients `7.6e-5`-`2.5e-4` (`~O(sqrt(1e-6))`,
-    matching equilibrium compression to 3 digits here while avoiding `Newton`'s
-    1.63 M-nonzero Cholesky factor on `full` 12x12x12). Use `Newton` when
-    force-level `gradient < opt.tolerance` or stiff coupled contact robustness
-    is required, and `CG` on large/high-fill-in well-conditioned meshes that
-    finish well below `opt.iterations`.
+    Once the active set settles, `Newton`'s exact Hessian step (which skips the
+    redundant unconstrained `qacc_smooth` solve on constrained steps) drives
+    force residuals to `~2e-15` (`100%` of steps `< 1e-6`) in 1.0-1.7
+    iterations, whereas energy-accurate `CG` exits once per-step cost
+    `improvement < tolerance` with final force gradients `1.0e-4`-`1.8e-4`
+    (`~O(sqrt(1e-6))`, matching equilibrium compression to 3 digits here while
+    avoiding `Newton`'s 1.63 M-nonzero Cholesky factor on `full` 12x12x12). Use
+    `Newton` when force-level `gradient < opt.tolerance` or stiff coupled
+    contact robustness is required, and `CG` on large/high-fill-in
+    well-conditioned meshes that finish well below `opt.iterations`.
 -   **Heavy bodies on light vertices:** contact stiffness scales with the
     effective mass of the touching flex vertices. With the default
     `solref="0.02 1"` the 20x heavier plate sinks straight through the
@@ -177,47 +180,40 @@ Reference center deflection: Navier `0.004062 q a^4 / D = 0.1741` mm (simply
 supported, 1 outer ring pinned) and Taylor-Govindjee `0.001265 q a^4 / D =
 0.0542` mm (clamped, 2 outer rings pinned).
 
-> **Historical note:** This 2D plate section was measured with the old Cubic
-> Shells bending model (prior to the switch to area-weighted $CR_1$ bending,
-> which eliminates the ~1.8x `type="grid"` diagonal anisotropy and restores
-> Poisson coupling). The table and bullets below will be refreshed once the
-> current flex CL series settles.
-
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=plate`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=plate`
 `--timing_steps=500` (`nefc = 0`).*
 
 | Support & formulation | nv | `Newton` ms/step | `CG` ms/step | Center error |
 | :--- | ---: | ---: | ---: | ---: |
-| Simply supported, `full` 9x9 | 147 | 0.21 | 0.21 | -42.4% |
-| Simply supported, `full` 17x17 | 675 | 1.13 | 1.14 | -43.8% |
-| Simply supported, `full` 33x33 | 2883 | 7.06 | 6.91 | -44.3% |
-| Simply supported, `full` 17x17, `elastic2d="bend"` | 675 | 0.87 | 0.22 | -43.8% |
-| Simply supported, `full` 33x33, `elastic2d="bend"` | 2883 | 5.68 | 0.93 | -44.2% |
-| Simply supported, staggered `type="direct"` 10x11 | 231 | 0.36 | 0.34 | -8.3% |
-| Simply supported, staggered `type="direct"` 19x21 | 999 | 1.81 | 1.80 | -6.3% |
-| Simply supported, staggered `type="direct"` 34x39 | 3609 | 9.37 | 9.51 | -2.6% |
-| Clamped (2 rings), `full` 9x9 / 17x17 / 33x33 | 75 / 507 / 2523 | 0.14 / 0.86 / 5.88 | 0.14 / 0.90 / 5.77 | -62.1% / -44.5% / -35.3% |
-| Clamped (2 rings, half-cell offset), `full` 9x9 / 17x17 / 33x33 | 75 / 507 / 2523 | 0.13 / 0.87 / 5.82 | 0.13 / 0.88 / 5.88 | -35.3% / -28.2% / -26.5% |
+| Simply supported, `full` 9x9 | 147 | 0.23 | 0.23 | -9.6% |
+| Simply supported, `full` 17x17 | 675 | 1.21 | 1.20 | -5.5% |
+| Simply supported, `full` 33x33 | 2883 | 7.01 | 7.60 | -3.1% |
+| Simply supported, `full` 17x17, `elastic2d="bend"` (no `<edge equality>`) | 675 | 1.47 | 1.41 | collapses |
+| Simply supported, `full` 33x33, `elastic2d="bend"` (no `<edge equality>`) | 2883 | 12.4 | 11.9 | collapses |
+| Simply supported, staggered `type="direct"` 10x11 | 231 | 0.39 | 0.40 | -6.5% |
+| Simply supported, staggered `type="direct"` 19x21 | 999 | 2.11 | 2.12 | -4.0% |
+| Simply supported, staggered `type="direct"` 34x39 | 3609 | 13.7 | 14.0 | -2.4% |
+| Clamped (2 rings), `full` 9x9 / 17x17 / 33x33 | 75 / 507 / 2523 | 0.15 / 1.01 / 8.38 | 0.15 / 1.00 / 7.54 | -45.1% / -23.7% / -12.2% |
+| Clamped (2 rings, half-cell offset), `full` 9x9 / 17x17 / 33x33 | 75 / 507 / 2523 | 0.15 / 0.99 / 8.30 | 0.15 / 1.01 / 8.37 | -6.3% / -1.2% / -0.3% |
 
--   **`type="grid"` plates are ~1.8x too stiff in 2D bending at any
-    resolution:** `type="grid"` splits every quad along the same diagonal, so
-    discrete hinge bending is anisotropic (exact for cylindrical bending along
-    a grid axis, while diagonal bending costs 3.1x and twist 4.7x the Kirchhoff
-    energy; -42% to -44% deflection error from 9x9 to 33x33). `type="grid"`
-    remains fine for cloth and drape where bending accuracy is secondary.
--   **Use a staggered near-equilateral `type="direct"` mesh when plate bending
-    accuracy matters:** shifting odd rows by half a spacing with
-    `(ny - 1) / (nx - 1) ~ 2 / sqrt(3)` restores isotropic bending and
-    converges cleanly (-8.3% at 10x11, -6.3% at 19x21, -2.6% at 34x39).
--   **Clamped-edge offset and unconstrained `elastic2d="bend"` metric path:**
+-   **`type="grid"` and staggered `type="direct"` both converge cleanly under
+    $CR_1$ bending:** area-weighted Crouzeix-Raviart ($CR_1$) 2D shell bending
+    eliminates the old uniform-diagonal hinge anisotropy and restores Poisson
+    coupling, converging to Kirchhoff on `type="grid"` (-9.6% at 9x9, -5.5% at
+    17x17, -3.1% at 33x33) as well as staggered near-equilateral `type="direct"`
+    meshes (-6.5% at 10x11, -4.0% at 19x21, -2.4% at 34x39).
+-   **Use `elastic2d="both"` for standalone plates/shells:** `elastic2d="bend"`
+    provides zero in-plane membrane resistance and collapses under load unless
+    paired with `<edge equality="true"/>` (Sec. 11).
+-   **Clamped-edge offset and unconstrained `nefc = 0` metric path:**
     pinning two boundary rings places the effective clamp midway between them,
-    shortening each edge by `h` (-62% at 9x9); extending the grid by half a
-    cell per side (`spacing = a / (n - 2)`) removes the span loss. Here `nefc =
-    0` (0 constraint iterations): on `elastic2d="bend"`-only plates, setting
-    `solver="CG"` skips explicit CSR assembly in `mj_effBuild` and reuses the
-    constant `mj_setConst` bending factor (`0.93` vs. `5.68` ms/step at 33x33);
-    on a freely hanging `discrete` sheet with `<edge equality="true"/>` (Sec.
-    11), `CG`'s `sqrt(tolerance)` residual leaves ~3e-3 m/s (`< 0.01` mm/step)
+    shortening each edge by `h` (-45.1% at 9x9, -12.2% at 33x33); extending the
+    grid by half a cell per side (`spacing = a / (n - 2)`) removes the span loss
+    (-6.3% at 9x9, -1.2% at 17x17, -0.3% at 33x33). Here `nefc = 0` (0
+    constraint iterations), so `Newton` and `CG` share the same unconstrained 2D
+    `mj_effSolve` path (`7.01` vs. `7.60` ms/step on `33x33`); on a freely
+    hanging `discrete` sheet with `<edge equality="true"/>` (Sec. 11), `CG`'s
+    `sqrt(tolerance)` residual leaves ~3e-3 m/s (`< 0.01` mm/step)
     sub-millimeter micro-jitter, whereas `Euler` edge-equality models with
     softer default `solref="0.02 1"` (`<edge damping>` on `basket`/`plate`) and
     sustained contact support (`plate.xml`, `basket.xml`, `sphere_full.xml`)
@@ -239,14 +235,14 @@ by `F = 0.2` N distributed with trapezoidal vertex weights (0.5 at corners,
 1.0 on interior boundary vertices). Reference small-strain elongation:
 `F L / (E t W) = 0.3` mm (0.1% strain).
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=membrane`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=membrane`
 `--timing_steps=500` (`solver="Newton"`, `nefc = 0`).*
 
 | Formulation | nv | ms/step | Elongation error |
 | :--- | ---: | ---: | ---: |
-| `full` 5x5 / 9x9 / 17x17 (0.1% strain) | 60 / 216 / 816 | 0.04 / 0.12 / 0.49 | -0.1% / -0.1% / -0.1% |
-| `full` 9x9, 10x load (1% strain) | 216 | 0.13 | -1.5% |
-| `full` 9x9, 100x load (10% strain) | 216 | 0.13 | -12.0% |
+| `full` 5x5 / 9x9 / 17x17 (0.1% strain) | 60 / 216 / 816 | 0.03 / 0.10 / 0.42 | -0.1% / -0.1% / -0.1% |
+| `full` 9x9, 10x load (1% strain) | 216 | 0.10 | -1.5% |
+| `full` 9x9, 100x load (10% strain) | 216 | 0.10 | -12.0% |
 
 -   **Constant-strain membrane triangles are exact in uniform tension** across
     all grid resolutions (-0.1% at 0.1% strain from 5x5 to 17x17), provided
@@ -268,28 +264,28 @@ surface at `r = 1.5 a` against the Johnson half-space profile
 `delta - u_z(1.5 a) = 0.702` mm. Interpolated runs share a 25x25x5 collision
 mesh (`2.5 mm = a / 4` on top).
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=hertz`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=hertz`
 `--timing_steps=500` (`tolerance="1e-6"`).*
 
 | Formulation | nv | ncon | DOF `h / a` | `Newton` ms/step | `Newton` grad (%<tol) | `CG` ms/step | `CG` grad (%<tol) | Dent error |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `trilinear` 4x4x2 | 151 | 4 | 1.50 | 1.08 | 5.5e-16 (100%) | 1.02 | 1.1e-02 (2%) | -29.8% |
-| `trilinear` 8x8x4 | 973 | 8 | 0.75 | 5.27 | 5.2e-16 (100%) | 3.81 | 2.9e-03 (1%) | -18.1% |
-| `trilinear` 12x12x6 | 3043 | 50 | 0.50 | 59.9 | 1.0e-15 (66%) | 14.9 | 4.7e-03 (0%) | -7.9% |
-| `quadratic` 2x2x1 | 151 | 8 | 1.50 | 1.23 | 5.8e-16 (100%) | 1.25 | 1.3e-02 (2%) | -39.2% |
-| `quadratic` 4x4x2 | 973 | 12 | 0.75 | 8.56 | 5.2e-16 (100%) | 5.28 | 2.7e-03 (1%) | -7.1% |
-| `quadratic` 6x6x3 | 3043 | 50 | 0.50 | 80.3 | 5.2e-16 (100%) | 22.3 | 1.9e-03 (0%) | -4.0% |
-| `full` 5x5x3 | 151 | 2 | 1.50 | 0.37 | 6.5e-16 (100%) | 0.33 | 4.5e-03 (0%) | -55.5% |
-| `full` 9x9x5 | 973 | 8 | 0.75 | 4.18 | 5.9e-16 (100%) | 3.04 | 3.0e-03 (0%) | -31.0% |
-| `full` 13x13x7 | 3043 | 16 | 0.50 | 32.8 | 5.6e-16 (100%) | 11.8 | 2.4e-03 (0%) | -13.3% |
+| `trilinear` 4x4x2 | 151 | 4 | 1.50 | 0.60 | 5.2e-16 (100%) | 0.57 | 3.7e-03 (0%) | -29.8% |
+| `trilinear` 8x8x4 | 973 | 8 | 0.75 | 2.42 | 5.2e-16 (100%) | 1.57 | 9.9e-04 (0%) | -18.1% |
+| `trilinear` 12x12x6 | 3043 | 50 | 0.50 | 24.2 | 1.0e-15 (66%) | 6.36 | 2.2e-03 (0%) | -7.9% |
+| `quadratic` 2x2x1 | 151 | 8 | 1.50 | 0.65 | 5.8e-16 (100%) | 0.59 | 3.7e-03 (0%) | -39.2% |
+| `quadratic` 4x4x2 | 973 | 12 | 0.75 | 4.14 | 5.3e-16 (100%) | 1.91 | 1.7e-03 (0%) | -7.1% |
+| `quadratic` 6x6x3 | 3043 | 50 | 0.50 | 35.1 | 5.1e-16 (100%) | 9.07 | 5.7e-04 (0%) | -4.0% |
+| `full` 5x5x3 | 151 | 2 | 1.50 | 0.19 | 6.4e-16 (100%) | 0.17 | 3.2e-03 (0%) | -55.5% |
+| `full` 9x9x5 | 973 | 8 | 0.75 | 1.78 | 6.0e-16 (100%) | 1.15 | 1.5e-03 (0%) | -31.0% |
+| `full` 13x13x7 | 3043 | 16 | 0.50 | 14.3 | 5.6e-16 (100%) | 3.97 | 8.9e-04 (0%) | -13.3% |
 
 -   **Resolve contact patches with DOF spacing `h <= 0.5 a` (`0.75 a` for
     `quadratic`):** at equal DOF count (`nv = 973`), `quadratic` 4x4x2 reaches
-    -7.1% error in 8.56 ms/step (`Newton`, `100%` `< tol`), whereas `trilinear`
+    -7.1% error in 4.14 ms/step (`Newton`, `100%` `< tol`), whereas `trilinear`
     8x8x4 is at -18.1% and `full` 9x9x5 is at -31.0% (and even at `nv = 3043`,
     `full` 13x13x7 is still -13.3%). `CG`'s lower `ms/step` on the fine grids
     comes from energy-accurate termination once `improvement < tolerance` (force
-    `gradient` `1.9e-3`-`1.3e-2` `~ O(sqrt(tolerance))`), whereas `Newton`'s
+    `gradient` `5.7e-4`-`3.7e-3` `~ O(sqrt(tolerance))`), whereas `Newton`'s
     exact Hessian step solves to machine-precision force balance.
 -   **Heavy indenters need both fast `solref` and near-hard `solimp`:** with
     default `solimp="0.9 0.95 0.001"`, constraint compliance adds 0.5-1.3 mm of
@@ -306,17 +302,17 @@ The Sec. 1 cantilever (`0.48 x 0.04 x 0.04` m, `young="5e6"`, 0.25 N tip load,
 Euler-Bernoulli reference 8.64 mm, which is independent of `poisson`) is swept
 across `poisson = 0.25, 0.45, 0.49`.
 
-*Measured at MuJoCo `70dede937` (`benchmark_flex.py --problems=incompressible`
+*Measured at MuJoCo `4.1.1` (`benchmark_flex.py --problems=incompressible`
 `--timing_steps=500`, `solver="Newton"`, `nefc = 0`).*
 
 | Formulation | nv | ms/step (0.25 / 0.45 / 0.49) | Tip error (`nu = 0.25`) | Tip error (`nu = 0.45`) | Tip error (`nu = 0.49`) |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `trilinear` 8x1x1 | 96 | 0.14 / 0.18 / 0.25 | -50.0% | -58.4% | -67.2% |
-| `quadratic` 2x1x1 | 108 | 0.30 / 0.38 / 0.59 | -6.4% | -24.4% | -47.6% |
-| `quadratic` 4x1x1 | 216 | 0.76 / 1.18 / 2.08 | -1.8% | -11.5% | -21.0% |
-| `full` 17x3x3 | 432 | 0.90 / 1.23 / 1.94 | -55.7% | -73.0% | -90.1% |
-| `full` 17x3x3, SNH | 432 | 1.05 / 1.39 / 2.11 | -55.7% | -73.0% | -90.1% |
-| `full` 33x5x5 | 2400 | 9.85 / 14.7 / 17.9 | -24.8% | -43.1% | -72.2% |
+| `trilinear` 8x1x1 | 96 | 0.06 / 0.06 / 0.06 | -50.0% | -58.4% | -67.2% |
+| `quadratic` 2x1x1 | 108 | 0.12 / 0.12 / 0.13 | -6.4% | -24.4% | -47.6% |
+| `quadratic` 4x1x1 | 216 | 0.27 / 0.27 / 0.28 | -1.8% | -11.5% | -21.0% |
+| `full` 17x3x3 | 432 | 0.40 / 0.39 / 0.39 | -55.7% | -73.0% | -90.1% |
+| `full` 17x3x3, SNH | 432 | 0.61 / 0.63 / 0.62 | -55.7% | -73.0% | -90.1% |
+| `full` 33x5x5 | 2400 | 5.06 / 5.38 / 3.93 | -24.8% | -43.1% | -72.2% |
 
 -   **All 3D formulations lock volumetrically toward `poisson = 0.5`:** as the
     Lame parameter `lambda = E nu / ((1 + nu)(1 - 2 nu))` diverges, even
@@ -327,13 +323,15 @@ across `poisson = 0.25, 0.45, 0.49`.
     `poisson <= 0.45` (and refine `quadratic` to 4x1x1 if `0.45` accuracy
     within ~12% is needed). Both `full` and interpolated 3D flexes reject
     `poisson >= 0.5` at compile time (`Poisson ratio must be in [0, 0.5)`).
--   **3D smooth solve is SGS-preconditioned PCG capped by `<option iterations>`:**
-    the unconstrained `M + h*D + h^2*K` solve uses symmetric Gauss-Seidel (SGS)
-    preconditioned PCG on standalone 3-DOF flex nodes (falling back to
-    block-diagonal PCG on articulated flexes). Near `poisson = 0.49`,
-    ill-conditioning causes PCG to take more iterations (raising step cost
-    1.8-2.7x) or hit the iteration cap and emit `mjWARN_INERTIA` (`full`
-    33x5x5 at `nu = 0.49`).
+-   **Direct Cholesky (`Newton`) vs. SGS PCG (`CG`) in `mj_effSolve`:** under
+    `Newton`, `mj_effSolve` solves the unconstrained `M + h*D + h^2*K` system
+    directly by sparse/dense Cholesky, so step time stays flat across `poisson`
+    with 0 warnings even at `nu = 0.49` (`0.27`-`0.28` ms/step on `quadratic`
+    4x1x1; `3.93`-`5.38` ms/step on `full` 33x5x5). Under `CG`, `mj_effSolve`
+    uses symmetric Gauss-Seidel (SGS) preconditioned PCG capped by `<option
+    iterations>`, which slows 1.4-2.9x toward `poisson = 0.49` (`0.70` ->
+    `2.07` ms/step on `quadratic` 4x1x1; `11.6` -> `16.6` ms/step and
+    `mjWARN_INERTIA` on `full` 33x5x5 at `nu = 0.49`).
 
 ## 8. Cantilever Dynamics & Implicit-Step Damping
 
@@ -344,21 +342,21 @@ s, `gravity="0 0 0"`). Reference: Euler-Bernoulli fundamental frequency
 decay rate `sigma = c omega^2 / 2`, and backward-Euler step decay
 `log(1 + h omega^2 (c + h)) / (2 h) ~ (c + h) omega^2 / 2`.
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=dynamics`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=dynamics`
 (`solver="Newton"`, 2.0 s ring-down).*
 
 | Formulation (`dt = 0.002` s, `c = 0.005` s) | nv | ms/step | Static error | `f_1` (Hz) | Freq error | Decay (1/s) | vs. `c w^2 / 2` | vs. implicit step |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1D rod, 9v, half-segment offset | 28 | 0.05 | -0.5% | 4.345 | -3.2% | 2.61 | +40.0% | +0.5% |
-| 1D rod, 17v, half-segment offset | 60 | 0.08 | -0.1% | 4.408 | -1.8% | 2.68 | +39.9% | +0.5% |
-| 1D rod, 33v, half-segment offset | 124 | 0.15 | -0.0% | 4.441 | -1.0% | 2.73 | +40.0% | +0.5% |
-| `trilinear` 8x1x1 | 96 | 0.18 | -50.0% | 6.046 | +34.7% | 5.05 | +39.9% | +0.9% |
-| `quadratic` 2x1x1 | 108 | 0.31 | -6.4% | 4.480 | -0.2% | 2.77 | +40.0% | +0.5% |
-| `quadratic` 4x1x1 | 216 | 0.82 | -1.8% | 4.426 | -1.4% | 2.71 | +40.0% | +0.5% |
-| `full` 17x3x3 | 432 | 1.13 | -55.7% | 6.082 | +35.5% | 5.28 | +44.6% | +4.4% |
+| 1D rod, 9v, half-segment offset | 28 | 0.04 | -0.5% | 4.345 | -3.2% | 2.61 | +40.0% | +0.5% |
+| 1D rod, 17v, half-segment offset | 60 | 0.07 | -0.1% | 4.408 | -1.8% | 2.68 | +39.9% | +0.5% |
+| 1D rod, 33v, half-segment offset | 124 | 0.12 | -0.0% | 4.441 | -1.0% | 2.73 | +40.0% | +0.5% |
+| `trilinear` 8x1x1 | 96 | 0.07 | -50.0% | 6.046 | +34.7% | 5.05 | +39.9% | +0.9% |
+| `quadratic` 2x1x1 | 108 | 0.12 | -6.4% | 4.480 | -0.2% | 2.77 | +40.0% | +0.5% |
+| `quadratic` 4x1x1 | 216 | 0.26 | -1.8% | 4.426 | -1.4% | 2.71 | +40.0% | +0.5% |
+| `full` 17x3x3 | 432 | 0.41 | -55.7% | 6.082 | +35.5% | 5.28 | +44.6% | +4.4% |
 
 Timestep sweep on `quadratic` 2x1x1 (same law holds on 1D rods;
-*measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=dynamics`*):
+*measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=dynamics`*):
 
 | `timestep` `h` (s) | `f_1` (Hz) | Decay, `c = 0` (1/s) | `2 * decay / w^2` (`c = 0`) | Decay, `c = 0.005` (1/s) | Error vs. `c w^2 / 2` | Error vs. implicit step |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -390,7 +388,7 @@ Largest stable `timestep` (in seconds, tested across `0.0001` to `0.016` s over
 0.5 s under the 0.25 N tip load) for the Sec. 1 cantilever across `young` in
 `{5e5, 5e6, 5e7}` Pa.
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=stability`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=stability`
 (`solver="Newton"`).*
 
 | Formulation | `discrete`, `c = 0.005` (0.5 / 5 / 50 MPa) | `Euler`, `c = 0.005` (0.5 / 5 / 50 MPa) | `Euler`, `c = 0` (0.5 / 5 / 50 MPa) |
@@ -424,42 +422,37 @@ for the rod) or `<weld solref="0.004 1"/>`; plus a `trilinear` 2x2x2 gripper
 pad (`0.04 x 0.04 x 0.02` m, `young="5e4"`, `poisson="0"`) on a slide-jointed
 finger pressed onto a table. Reference sag: `w_self + w_tip` = 20.8 mm (beam),
 37.8 mm (beam + 50 g tip), 18.9 mm (rod, using active span mass), 35.9 mm
-(rod + 50 g tip), and 0.553 mm (pad).
+(rod + 50 g tip), and 0.952 mm (pad).
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=attach`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=attach`
 `--timing_steps=500` (`tolerance="1e-6"`).*
 
 | Formulation & attachment | nv | `Newton` ms/step | `Newton` grad (%<tol) | `CG` ms/step | `CG` grad (%<tol) | Defl error | Extra metric |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| `quadratic` 2x1x1, static mount | 108 | 0.37 | - | 0.37 | - | -8.3% | -- |
-| `quadratic` 2x1x1, driven slide mount | 109 | 0.85 | - | 1.21 | - | -8.3% | Servo load error +23.1% |
-| `quadratic` 2x1x1, driven hinge mount | 109 | 0.83 | - | 1.21 | - | -8.4% | Servo load error +100.3% |
-| `quadratic` 2x1x1, 4 connects to free tip | 114 | 0.46 | 5.7e-16 (100%) | 0.60 | 9.8e-03 (0%) | -8.4% | Attach gap 0.55 mm (`CG` unsettles) |
-| `quadratic` 2x1x1, weld to free tip | 114 | 0.45 | 6.4e-16 (100%) | 0.61 | 1.0e-02 (0%) | -8.4% | Attach gap 0.21 mm, tip tilt 0 deg (`CG` unsettles) |
-| 1D rod, 17v, static mount | 60 | 0.07 | 4.9e-17 (100%) | 0.07 | 5.3e-03 (3%) | -0.4% | -- |
-| 1D rod, 17v, driven slide mount | 61 | 0.12 | 2.3e-16 (100%) | 0.28 | 5.3e-03 (0%) | -0.4% | Servo load error +0.0% |
-| 1D rod, 17v, driven hinge mount | 61 | 0.13 | 5.2e-16 (100%) | 0.30 | 6.8e-03 (0%) | -0.4% | Servo load error +0.0% |
-| 1D rod, 17v, 2 connects to free tip | 66 | 0.09 | 1.8e-16 (100%) | 0.10 | 5.8e-03 (2%) | -0.7% | Attach gap 0.16 mm |
-| 1D rod, 17v, weld to free tip | 66 | 0.09 | 1.7e-16 (100%) | 0.10 | 4.9e-03 (1%) | -0.7% | Attach gap 0.16 mm, tip tilt 0 deg |
-| `trilinear` 2x2x2 pad, slide finger | 55 | 0.20 | 1.6e-15 (100%) | 0.20 | 1.0e-03 (0%) | -1.5% | Servo load error +186.6% |
+| `quadratic` 2x1x1, static mount | 108 | 0.12 | - | 0.27 | - | -8.3% | -- |
+| `quadratic` 2x1x1, driven slide mount | 109 | 0.22 | - | 1.04 | - | -8.3% | Servo load error +0.0% |
+| `quadratic` 2x1x1, driven hinge mount | 109 | 0.21 | - | 1.03 | - | -8.4% | Servo load error +0.3% |
+| `quadratic` 2x1x1, 4 connects to free tip | 114 | 0.17 | 5.7e-16 (100%) | 0.19 | 9.9e-03 (0%) | -8.4% | Attach gap 0.55 mm (`CG` unsettles) |
+| `quadratic` 2x1x1, weld to free tip | 114 | 0.17 | 6.7e-16 (100%) | 0.18 | 9.3e-03 (0%) | -8.4% | Attach gap 0.21 mm, tip tilt 0 deg (`CG` unsettles) |
+| 1D rod, 17v, static mount | 60 | 0.06 | 5.2e-17 (100%) | 0.07 | 5.2e-03 (3%) | -0.4% | -- |
+| 1D rod, 17v, driven slide mount | 61 | 0.08 | 3.2e-16 (100%) | 0.27 | 5.3e-03 (0%) | -0.4% | Servo load error +0.0% |
+| 1D rod, 17v, driven hinge mount | 61 | 0.08 | 6.5e-16 (100%) | 0.29 | 6.6e-03 (0%) | -0.4% | Servo load error +0.0% |
+| 1D rod, 17v, 2 connects to free tip | 66 | 0.07 | 1.7e-16 (100%) | 0.09 | 4.6e-03 (8%) | -0.7% | Attach gap 0.16 mm |
+| 1D rod, 17v, weld to free tip | 66 | 0.07 | 1.7e-16 (100%) | 0.10 | 3.5e-03 (1%) | -0.7% | Attach gap 0.16 mm, tip tilt 0 deg |
+| `trilinear` 2x2x2 pad, slide finger | 55 | 0.11 | 2.8e-15 (100%) | 0.08 | 1.2e-03 (0%) | -0.9% | Servo load error +0.0% |
 
--   **`Newton` is both faster (1.3-2.3x) and far more accurate than `CG` on
-    jointed mounts and equality attachments:** force-accurate `Newton` solves
-    the coupled system to `~1e-16` (`100%` `< tol`) in 1 iteration, whereas
-    energy-accurate `CG` exits once `improvement < tolerance` at force gradient
-    `1.0e-3`-`1.0e-2` (`0-3%` `< tol`, leaving ~2e-3 m/s residual tip velocity
-    after 10 s on ill-conditioned `quadratic` `<connect>`/`<weld>` equalities).
--   **Known engine bug (interpolated flexes on jointed parents):** in
-    `mj_flexPassiveInterp` / `mj_flexPassiveBendInterp`, the direct-write fast
-    path writes `R' f` only into each free node body's own three slide DOFs,
-    which equals `J' f` only when the body has no moving ancestors. With a
-    jointed parent, (1) the free nodes' share of the elastic and damping forces
-    never reaches the parent joint DOFs, leaving a spurious net force on the
-    servo (+23.1% slide, +100.3% hinge, +186.6% finger pad; 1D rods report
-    0.0%), and (2) a pinned node at the jointed parent's `(0, 0, 0)` origin
-    writes three components starting at the parent's first DOF. Rerun
-    `--problems=attach` and remove this note once the `mj_flexPassiveInterp`
-    fix lands.
+-   **`Newton` is both faster (1.1-4.9x on mounts/attachments) and far more
+    accurate than `CG` on jointed mounts and equality attachments:**
+    force-accurate `Newton` solves the coupled system to `~1e-16` (`100%` `<
+    tol`) in 1 iteration, whereas energy-accurate `CG` exits once `improvement
+    < tolerance` at force gradient `1.2e-3`-`9.9e-3` (`0-8%` `< tol`, leaving
+    residual tip velocity on ill-conditioned `quadratic` `<connect>`/`<weld>`
+    equalities).
+-   **Exact jointed-parent force projection:** both 1D rods and interpolated
+    flexes (`mj_flexPassiveInterp` / `mj_flexPassiveBendInterp` via
+    `mj_applyFT` whenever a node has moving ancestors) transmit elastic and
+    damping forces cleanly to parent joints (`+0.0%` slide/finger servo load
+    error, `+0.3%` hinge).
 -   **`<weld>` to a flex vertex/node locks world orientation:** flex vertex and
     node bodies have only 3 translational slide joints and keep constant world
     orientation, so `<weld>` locks the attached rigid body's world orientation
@@ -476,20 +469,20 @@ top row pinned) are suspended under gravity with `<edge equality="true"
 solref="{timeconst} 1"/>`. Reference elongation of an inextensible cable/sheet:
 0%.
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=stretch`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=stretch`
 `--timing_steps=500` (`tolerance="1e-6"`).*
 
 | Formulation & `solref` `timeconst` | nv | `Newton` ms/step | `Newton` grad (%<tol) | `CG` ms/step | `CG` grad (%<tol) | Max edge strain | Mean edge strain |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1D rod, 17v, `timeconst="0.02"` | 60 | 0.07 | 8.2e-16 (100%) | 0.06 | 5.5e-04 (7%) | 9.81% | 5.34% |
-| 1D rod, 17v, `timeconst="0.01"` | 60 | 0.07 | 8.0e-16 (100%) | 0.06 | 5.2e-04 (6%) | 2.67% | 1.75% |
-| 1D rod, 17v, `timeconst="0.004"` | 60 | 0.07 | 7.8e-16 (100%) | 0.06 | 6.8e-04 (2%) | 0.81% | 0.45% |
-| 1D rod, 17v, `timeconst="0.002"` | 60 | 0.06 | 8.2e-16 (100%) | 0.06 | 8.9e-04 (2%) | 0.22% | 0.12% |
-| 1D rod, 33v, `timeconst="0.004"` | 124 | 0.14 | 1.2e-15 (100%) | 0.12 | 4.6e-04 (0%) | 2.84% | 1.63% |
-| Cloth 13x13, `timeconst="0.02"` | 468 | 1.64 | 3.1e-16 (100%) | 0.72 | 2.9e-04 (0%) | 6.31% | 1.15% |
-| Cloth 13x13, `timeconst="0.01"` | 468 | 1.59 | 3.2e-16 (100%) | 0.66 | 2.8e-04 (0%) | 1.80% | 0.41% |
-| Cloth 13x13, `timeconst="0.004"` | 468 | 1.55 | 3.3e-16 (100%) | 0.59 | 3.1e-04 (0%) | 0.50% | 0.10% |
-| Cloth 13x13, `timeconst="0.002"` | 468 | 1.28 | 3.3e-16 (100%) | 0.64 | 4.3e-04 (0%) | 0.13% | 0.02% |
+| 1D rod, 17v, `timeconst="0.02"` | 60 | 0.06 | 8.0e-16 (100%) | 0.06 | 5.6e-04 (7%) | 9.81% | 5.34% |
+| 1D rod, 17v, `timeconst="0.01"` | 60 | 0.06 | 7.9e-16 (100%) | 0.06 | 5.2e-04 (6%) | 2.67% | 1.75% |
+| 1D rod, 17v, `timeconst="0.004"` | 60 | 0.05 | 7.9e-16 (100%) | 0.05 | 6.7e-04 (2%) | 0.81% | 0.45% |
+| 1D rod, 17v, `timeconst="0.002"` | 60 | 0.05 | 8.2e-16 (100%) | 0.05 | 9.3e-04 (2%) | 0.22% | 0.12% |
+| 1D rod, 33v, `timeconst="0.004"` | 124 | 0.11 | 1.1e-15 (100%) | 0.11 | 4.7e-04 (0%) | 2.84% | 1.63% |
+| Cloth 13x13, `timeconst="0.02"` | 468 | 1.42 | 3.1e-16 (100%) | 0.65 | 2.4e-04 (0%) | 6.31% | 1.15% |
+| Cloth 13x13, `timeconst="0.01"` | 468 | 1.40 | 3.2e-16 (100%) | 0.65 | 2.5e-04 (0%) | 1.80% | 0.41% |
+| Cloth 13x13, `timeconst="0.004"` | 468 | 1.37 | 3.3e-16 (100%) | 0.65 | 3.1e-04 (0%) | 0.50% | 0.10% |
+| Cloth 13x13, `timeconst="0.002"` | 468 | 1.13 | 3.3e-16 (100%) | 0.65 | 4.1e-04 (0%) | 0.13% | 0.02% |
 
 -   **Edge-equality stretch scales as `timeconst^2` at zero extra step cost:**
     under `integrator="discrete"`, `refsafe` never clamps equality `solref`, so
@@ -505,8 +498,8 @@ solref="{timeconst} 1"/>`. Reference elongation of an inextensible cable/sheet:
 -   **Force-accurate `Newton` (`100%` `< tol`, `~3e-16`) vs. energy-accurate
     `CG` (`0%` `< tol`, `~3e-4`):** `Newton`'s exact Hessian step settles the
     hanging sheet below `1e-5` m/s in 1 iteration/step, while energy-accurate
-    `CG` exits once `improvement < tolerance` after 5.5-7.0 iterations
-    (`2.0`-`2.6x` faster here) with ~3e-3 m/s (`< 0.01` mm/step) sub-millimeter
+    `CG` exits once `improvement < tolerance` after 5.5-6.5 iterations
+    (`1.7`-`2.2x` faster here) with ~3e-3 m/s (`< 0.01` mm/step) sub-millimeter
     micro-jitter on this light (`0.1` kg), contact-free `discrete` sheet. By
     contrast, `Euler` edge-equality models with softer default
     `solref="0.02 1"` (`<edge damping>` on `basket`/`plate`) and sustained
@@ -521,28 +514,29 @@ m sphere on the floor for 0.8 s, and is then timed for 100 steps from that
 identical folded state under both solvers (plus a `trilinear` 6x6 shell on a
 41x41 vertex mesh, tilted 10 deg so its 3D bounding box is non-degenerate).
 
-*Measured at MuJoCo `70dede937` with `benchmark_flex.py --problems=collision`
+*Measured at MuJoCo `4.1.1` with `benchmark_flex.py --problems=collision`
 (100 steps from draped state, `tolerance="1e-6"`).*
 
 | Formulation | nv | Vertices | `Newton` nnz | `Newton` ms/step | `Newton` grad (%<tol) | `CG` ms/step | `CG` grad (%<tol) | Contacts (self) | Collision ms/step |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cloth 11x11 (`dof="full"`) | 363 | 121 | 23,226 | 1.57 | 1.0e-16 (100%) | 0.89 | 7.9e-05 (0%) | 82 (28) | 0.22 |
-| Cloth 21x21 (`dof="full"`) | 1323 | 441 | 129,678 | 8.80 | 7.0e-17 (89%) | 4.28 | 1.1e-04 (0%) | 266 (82) | 1.16 |
-| Cloth 41x41 (`dof="full"`) | 5043 | 1681 | 804,576 | 79.3 | 4.4e-17 (65%) | 25.0 | 1.0e-04 (0%) | 826 (122) | 4.45 |
-| Cloth 61x61 (`dof="full"`) | 11163 | 3721 | 2,381,451 | 515 | 5.3e-17 (52%) | 92.4 | 1.0e-04 (0%) | 1442 (274) | 12.2 |
-| `trilinear` shell 6x6, 41x41v | 294 | 1681 | 18,201 | 1.20 | 1.5e-16 (90%) | 1.05 | 1.1e-04 (0%) | 15 (0) | 0.20 |
+| Cloth 11x11 (`dof="full"`) | 363 | 121 | 29,313 | 1.41 | 1.0e-16 (100%) | 0.71 | 8.0e-05 (0%) | 84 (28) | 0.20 |
+| Cloth 21x21 (`dof="full"`) | 1323 | 441 | 171,441 | 9.91 | 3.6e-06 (46%) | 3.89 | 1.4e-04 (0%) | 241 (84) | 1.12 |
+| Cloth 41x41 (`dof="full"`) | 5043 | 1681 | 1,006,305 | 52.8 | 4.5e-17 (91%) | 17.9 | 9.8e-05 (0%) | 698 (96) | 3.48 |
+| Cloth 61x61 (`dof="full"`) | 11163 | 3721 | 2,991,513 | 532 | 9.2e-07 (50%) | 93.5 | 1.1e-04 (0%) | 1436 (202) | 13.9 |
+| `trilinear` shell 6x6, 41x41v | 294 | 1681 | 18,201 | 0.74 | 1.5e-16 (90%) | 0.61 | 1.1e-04 (0%) | 15 (0) | 0.17 |
 
 -   **Step time is dominated by the solver (`nv` and `nnz`), not collision
-    detection:** `mjTIMER_POS_COLLISION` accounts for only 2-14% of total step
-    time up to 61x61 (`1442` contacts, `274` self-contacts). Cutting `nv` from
+    detection:** `mjTIMER_POS_COLLISION` accounts for only 3-23% of total step
+    time up to 61x61 (`1436` contacts, `202` self-contacts). Cutting `nv` from
     5043 to 294 on the same 1681-vertex mesh (`trilinear` 6x6 shell) reduces
-    `Newton` step time by 66x, though a 6x6 control grid is too smooth to form
+    `Newton` step time by 72x, though a 6x6 control grid is too smooth to form
     self-folds.
 -   **`Newton` vs. `CG` at large `nv`:** Force-accurate `Newton` drives median
-    scaled force gradients to `~5e-17`-`1e-16`, whereas energy-accurate `CG`
+    scaled force gradients to `~5e-17`-`4e-06`, whereas energy-accurate `CG`
     exits once `improvement < tolerance` at `~1e-4` (`~O(sqrt(1e-6))`) across
     every mesh size unless dense self-contacts stall it at `opt.iterations`.
-    Prefer `Newton` on moderate self-colliding cloth (`11x11`-`21x21`, or
-    `poncho.xml` where `CG` hits `opt.iterations`), and switch to `CG` at high
-    `nv` (`41x41`+, where `Newton` factors 0.8M-2.4M nonzeros per step) when
+    Prefer `Newton` on moderate self-colliding cloth (`11x11`-`21x21`) when
+    force accuracy matters, and switch to `CG` on larger high-fill-in meshes
+    (`poncho.xml`/`poncho_edgeequality.xml` with `iterations="200"`, or
+    `41x41`+, where `Newton` factors 1.0M-3.0M nonzeros per step) when
     `solver_niter` stays below `opt.iterations` and contact fidelity suffices.
