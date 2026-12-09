@@ -960,6 +960,16 @@ class MuJoCoRolloutTest(parameterized.TestCase):
           model, data, initial_state, control, control_spec=bad_spec
       )
 
+  def test_empty_model_sequence(self):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    data = mujoco.MjData(model)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+
+    with self.assertRaisesWithLiteralMatch(
+        ValueError, 'The list of model instances is empty'
+    ):
+      rollout.rollout([], data, zeros(1, nstate))
+
   def test_stateless(self):
     model = mujoco.MjModel.from_xml_string(TEST_XML)
     nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
