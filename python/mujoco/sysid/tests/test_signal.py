@@ -458,3 +458,52 @@ def test_apply_delay_does_not_mutate_input():
   assert not np.array_equal(delayed_ts.data[:, 0], original_data[:, 0])
   np.testing.assert_array_equal(delayed_ts.data[:, 1], original_data[:, 1])
   np.testing.assert_array_equal(ts.data, original_data)
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.float64])
+@pytest.mark.parametrize(
+    "operation,value,expected",
+    [
+        (signal_modifier.apply_gain, 0.5, [0.0, 0.5, 1.0]),
+        (signal_modifier.apply_bias, 0.25, [0.25, 1.25, 2.25]),
+        (signal_modifier.apply_delay, 0.5, [0.0, 0.5, 1.5]),
+    ],
+)
+def test_signal_modifiers_preserve_fractional_values(
+    dtype, operation, value, expected
+):
+  """Signal modifiers promote integer recordings to preserve fractional values."""
+  values = np.array([[0, 10], [1, 11], [2, 12]], dtype=dtype)
+  series = timeseries.TimeSeries.from_custom_map(
+      np.arange(3, dtype=float), values, ["selected", "other"]
+  )
+  param = Parameter("value", value, 0.0, 2.0)
+
+  actual = operation(series, "selected", param)
+
+  np.testing.assert_allclose(actual.data[:, 0], expected)
+  np.testing.assert_array_equal(actual.data[:, 1], values[:, 1])
+  np.testing.assert_array_equal(series.data, values)
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.float64])
+def test_fused_gain_and_bias_match_reference(dtype):
+  """Fused gain and bias promote integer signals identically to the reference."""
+  values = np.array([[0, 10], [1, 11], [2, 12]], dtype=dtype)
+  series = timeseries.TimeSeries.from_custom_map(
+      np.arange(3, dtype=float), values, ["selected", "other"]
+  )
+  gain = Parameter("gain", 0.5, 0.0, 2.0)
+  bias = Parameter("bias", 0.25, 0.0, 2.0)
+  params = ParameterDict({"gain": gain, "bias": bias})
+  transform = SignalTransform()
+  transform.gain("selected", gain)
+  transform.bias("selected", bias)
+
+  actual = transform._apply_gains_biases(series, "measured", params)
+  expected = transform._apply_gains_biases_reference(series, "measured", params)
+
+  np.testing.assert_allclose(actual.data[:, 0], [0.25, 0.75, 1.25])
+  np.testing.assert_array_equal(actual.data, expected.data)
+  np.testing.assert_array_equal(actual.data[:, 1], values[:, 1])
+  np.testing.assert_array_equal(series.data, values)

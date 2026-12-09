@@ -392,3 +392,47 @@ def test_identification_retains_frozen_mass():
   np.testing.assert_array_equal(optimized["mass"].value, [2.0])
   assert optimized["mass"].frozen
   assert result.x.size == 1
+
+
+def test_native_calibration_with_integer_sensor_counts():
+  """Calibrating a gain against integer sensor counts recovers fractional gain."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body><joint name="slide" type="slide"/><geom size="0.1"/></body>
+    </worldbody>
+    <actuator><motor name="motor" joint="slide"/></actuator>
+    <sensor><jointactuatorfrc name="force" joint="slide"/></sensor>
+  </mujoco>
+  """)
+  model = spec.compile()
+  initial_state = sysid.create_initial_state(model, np.array([0.2]))
+  times = np.arange(4) * model.opt.timestep
+  control = np.full((len(times), 1), 2.0)
+  state, sensor = rollout.rollout(
+      model, mujoco.MjData(model), initial_state, control[:-1]
+  )
+  counts = (sensor[0] * 2).astype(np.int64)
+  sequence = sysid.ModelSequences(
+      "motor",
+      spec,
+      "measurement",
+      initial_state,
+      sysid.TimeSeries(times, control),
+      sysid.TimeSeries.from_names(state[0, :, 0], counts, model),
+  )
+  gain = sysid.Parameter("gain", 0.8, 0.25, 2.0)
+  params = sysid.ParameterDict({"gain": gain})
+  transform = sysid.SignalTransform(normalize=False)
+  transform.gain("force", gain, target="measured")
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[sequence], modify_residual=transform.apply, n_threads=1
+  )
+
+  optimized, _ = sysid.optimize(
+      params, residual_fn, optimizer="scipy", verbose=False, max_iters=20
+  )
+
+  np.testing.assert_allclose(optimized["gain"].value, [0.5], atol=1e-6)
+  np.testing.assert_array_equal(sequence.sensordata[0].data, counts)
