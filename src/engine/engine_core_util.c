@@ -2637,25 +2637,138 @@ static void snhProject(mjSnhHessian* hessian, const mjtNum k[24], mjtNum edgevec
 static void snhProjectedBlock(mjtNum block[9], const mjSnhHessian* hessian, int i, int j);
 
 
-// accumulate StVK element stretch Hessian blocks into offdiag (dim is compile-time 2 or 3)
-static mjALWAYS_INLINE void stretchElemHessian(mjtNum* restrict offdiag, const int* restrict fedge,
-                                               int ea, const int* restrict eelem_t,
-                                               const int* restrict vert, mjtNum edges[6][3],
-                                               const mjtNum metric[36], const mjtNum tension[6],
-                                               int dim) {
-  // vertex -> incident edge indices (ascending) in mj_stretchEdges[dim-2], with sign +1 when
+// accumulate off += u0*v0^T + u1*v1^T + u2*v2^T - tension*I (transposed when flip != 0)
+static mjALWAYS_INLINE void stretchEdgeBlock3(mjtNum* restrict off, int flip, mjtNum tension,
+                                              mjtNum4 u0, mjtNum4 v0, mjtNum4 u1, mjtNum4 v1,
+                                              mjtNum4 u2, mjtNum4 v2) {
+  mjtNum q0[4], q1[4], q2[4];
+  v4_store(q0, v0);
+  v4_store(q1, v1);
+  v4_store(q2, v2);
+  mjtNum4 c0 = v4_add(v4_add(v4_mul(u0, v4_splat(q0[0])), v4_mul(u1, v4_splat(q1[0]))),
+                      v4_mul(u2, v4_splat(q2[0])));
+  mjtNum4 c1 = v4_add(v4_add(v4_mul(u0, v4_splat(q0[1])), v4_mul(u1, v4_splat(q1[1]))),
+                      v4_mul(u2, v4_splat(q2[1])));
+  mjtNum4 c2 = v4_add(v4_add(v4_mul(u0, v4_splat(q0[2])), v4_mul(u1, v4_splat(q1[2]))),
+                      v4_mul(u2, v4_splat(q2[2])));
+  mjtNum col0[4], col1[4], col2[4];
+  v4_store(col0, c0);
+  v4_store(col1, c1);
+  v4_store(col2, c2);
+  mjtNum geo = -tension;
+  if (!flip) {
+    off[0] += col0[0] + geo; off[1] += col1[0];       off[2] += col2[0];
+    off[3] += col0[1];       off[4] += col1[1] + geo; off[5] += col2[1];
+    off[6] += col0[2];       off[7] += col1[2];       off[8] += col2[2] + geo;
+  } else {
+    off[0] += col0[0] + geo; off[1] += col0[1];       off[2] += col0[2];
+    off[3] += col1[0];       off[4] += col1[1] + geo; off[5] += col1[2];
+    off[6] += col2[0];       off[7] += col2[1];       off[8] += col2[2] + geo;
+  }
+}
+
+
+// accumulate 3D StVK tetrahedron stretch Hessian blocks directly from packed[0..20]:
+// H_ij = sum_{a in inc(i)} (2*s_{i,a}*e_a) * q_{j,a}^T - tension_e*I, where
+// q_{j,a} = sum_{b in inc(j)} s_{j,b}*M_{a,b}*e_b (18 outer products instead of 54,
+// no metric[36] unpack, compile-time edge incidence)
+static mjALWAYS_INLINE void stretchElemHessian3D(mjtNum* restrict offdiag,
+                                                 const int* restrict fedge, int ea,
+                                                 const int* restrict eelem_t,
+                                                 const int* restrict vert,
+                                                 mjtNum edges[6][3],
+                                                 const mjtNum* restrict p,
+                                                 const mjtNum tension[6]) {
+  mjtNum4 e0 = v4_load3(edges[0]), e1 = v4_load3(edges[1]), e2 = v4_load3(edges[2]);
+  mjtNum4 e3 = v4_load3(edges[3]), e4 = v4_load3(edges[4]), e5 = v4_load3(edges[5]);
+  mjtNum4 two = v4_splat(2), neg2 = v4_splat(-2);
+  mjtNum4 p2e0 = v4_mul(two, e0), n2e0 = v4_mul(neg2, e0);
+  mjtNum4 p2e1 = v4_mul(two, e1), n2e1 = v4_mul(neg2, e1);
+  mjtNum4 p2e2 = v4_mul(two, e2), n2e2 = v4_mul(neg2, e2);
+  mjtNum4 p2e3 = v4_mul(two, e3), n2e3 = v4_mul(neg2, e3);
+  mjtNum4 p2e4 = v4_mul(two, e4), n2e4 = v4_mul(neg2, e4);
+  mjtNum4 p2e5 = v4_mul(two, e5), n2e5 = v4_mul(neg2, e5);
+
+  // edge 0: (0, 1), i=0 {+0,-2,+4}, j=1 {-0,+1,+5}
+  mjtNum4 q1_0 = v4_add(v4_sub(v4_mul(v4_splat(p[1]), e1), v4_mul(v4_splat(p[0]), e0)),
+                        v4_mul(v4_splat(p[5]), e5));
+  mjtNum4 q1_2 = v4_add(v4_sub(v4_mul(v4_splat(p[7]), e1), v4_mul(v4_splat(p[2]), e0)),
+                        v4_mul(v4_splat(p[14]), e5));
+  mjtNum4 q1_4 = v4_add(v4_sub(v4_mul(v4_splat(p[9]), e1), v4_mul(v4_splat(p[4]), e0)),
+                        v4_mul(v4_splat(p[19]), e5));
+  int id0 = eelem_t[0];
+  stretchEdgeBlock3(offdiag + 9*id0, fedge[2*(ea+id0)] != vert[0], tension[0],
+                    p2e0, q1_0, n2e2, q1_2, p2e4, q1_4);
+
+  // edge 1: (1, 2), i=1 {-0,+1,+5}, j=2 {-1,+2,+3}
+  mjtNum4 q2_0 = v4_add(v4_sub(v4_mul(v4_splat(p[2]), e2), v4_mul(v4_splat(p[1]), e1)),
+                        v4_mul(v4_splat(p[3]), e3));
+  mjtNum4 q2_1 = v4_add(v4_sub(v4_mul(v4_splat(p[7]), e2), v4_mul(v4_splat(p[6]), e1)),
+                        v4_mul(v4_splat(p[8]), e3));
+  mjtNum4 q2_5 = v4_add(v4_sub(v4_mul(v4_splat(p[14]), e2), v4_mul(v4_splat(p[10]), e1)),
+                        v4_mul(v4_splat(p[17]), e3));
+  int id1 = eelem_t[1];
+  stretchEdgeBlock3(offdiag + 9*id1, fedge[2*(ea+id1)] != vert[1], tension[1],
+                    n2e0, q2_0, p2e1, q2_1, p2e5, q2_5);
+
+  // edge 2: (2, 0), i=2 {-1,+2,+3}, j=0 {+0,-2,+4}
+  mjtNum4 q0_1 = v4_add(v4_sub(v4_mul(v4_splat(p[1]), e0), v4_mul(v4_splat(p[7]), e2)),
+                        v4_mul(v4_splat(p[9]), e4));
+  mjtNum4 q0_2 = v4_add(v4_sub(v4_mul(v4_splat(p[2]), e0), v4_mul(v4_splat(p[11]), e2)),
+                        v4_mul(v4_splat(p[13]), e4));
+  mjtNum4 q0_3 = v4_add(v4_sub(v4_mul(v4_splat(p[3]), e0), v4_mul(v4_splat(p[12]), e2)),
+                        v4_mul(v4_splat(p[16]), e4));
+  int id2 = eelem_t[2];
+  stretchEdgeBlock3(offdiag + 9*id2, fedge[2*(ea+id2)] != vert[2], tension[2],
+                    n2e1, q0_1, p2e2, q0_2, p2e3, q0_3);
+
+  // shared vertex j=3: inc(3) = {-3,-4,-5}; r3_a = -q_{3,a} = M_{a,3}*e3 + M_{a,4}*e4 + M_{a,5}*e5
+  mjtNum4 r3_0 = v4_add(v4_add(v4_mul(v4_splat(p[3]), e3), v4_mul(v4_splat(p[4]), e4)),
+                        v4_mul(v4_splat(p[5]), e5));
+  mjtNum4 r3_1 = v4_add(v4_add(v4_mul(v4_splat(p[8]), e3), v4_mul(v4_splat(p[9]), e4)),
+                        v4_mul(v4_splat(p[10]), e5));
+  mjtNum4 r3_2 = v4_add(v4_add(v4_mul(v4_splat(p[12]), e3), v4_mul(v4_splat(p[13]), e4)),
+                        v4_mul(v4_splat(p[14]), e5));
+  mjtNum4 r3_3 = v4_add(v4_add(v4_mul(v4_splat(p[15]), e3), v4_mul(v4_splat(p[16]), e4)),
+                        v4_mul(v4_splat(p[17]), e5));
+  mjtNum4 r3_4 = v4_add(v4_add(v4_mul(v4_splat(p[16]), e3), v4_mul(v4_splat(p[18]), e4)),
+                        v4_mul(v4_splat(p[19]), e5));
+  mjtNum4 r3_5 = v4_add(v4_add(v4_mul(v4_splat(p[17]), e3), v4_mul(v4_splat(p[19]), e4)),
+                        v4_mul(v4_splat(p[20]), e5));
+
+  // edge 3: (2, 3), i=2 {-1,+2,+3}, q3 = -r3 => signs {+1,-2,-3}
+  int id3 = eelem_t[3];
+  stretchEdgeBlock3(offdiag + 9*id3, fedge[2*(ea+id3)] != vert[2], tension[3],
+                    p2e1, r3_1, n2e2, r3_2, n2e3, r3_3);
+
+  // edge 4: (0, 3), i=0 {+0,-2,+4}, q3 = -r3 => signs {-0,+2,-4}
+  int id4 = eelem_t[4];
+  stretchEdgeBlock3(offdiag + 9*id4, fedge[2*(ea+id4)] != vert[0], tension[4],
+                    n2e0, r3_0, p2e2, r3_2, n2e4, r3_4);
+
+  // edge 5: (1, 3), i=1 {-0,+1,+5}, q3 = -r3 => signs {+0,-1,-5}
+  int id5 = eelem_t[5];
+  stretchEdgeBlock3(offdiag + 9*id5, fedge[2*(ea+id5)] != vert[1], tension[5],
+                    p2e0, r3_0, n2e1, r3_1, n2e5, r3_5);
+}
+
+
+// accumulate 2D StVK element stretch Hessian blocks into offdiag
+static mjALWAYS_INLINE void stretchElemHessian2D(mjtNum* restrict offdiag,
+                                                 const int* restrict fedge, int ea,
+                                                 const int* restrict eelem_t,
+                                                 const int* restrict vert, mjtNum edges[3][3],
+                                                 const mjtNum metric[9], const mjtNum tension[3]) {
+  // vertex -> incident edge indices (ascending) in mj_stretchEdges[0], with sign +1 when
   // the vertex is edge[a][0] and -1 when edge[a][1]
   static const int inc2_e[3][2] = {{1, 2}, {0, 2}, {0, 1}};
   static const mjtNum inc2_s[3][2] = {{-1, 1}, {1, -1}, {-1, 1}};
-  static const int inc3_e[4][3] = {{0, 2, 4}, {0, 1, 5}, {1, 2, 3}, {3, 4, 5}};
-  static const mjtNum inc3_s[4][3] = {{1, -1, 1}, {-1, 1, 1}, {-1, 1, 1}, {-1, -1, -1}};
-  const int nedge = (dim == 2) ? 3 : 6;
-  const int (*edge)[2] = mj_stretchEdges[dim-2];
-  mjtNum4 e4[6];
-  for (int e=0; e < nedge; e++) {
+  const int (*edge)[2] = mj_stretchEdges[0];
+  mjtNum4 e4[3];
+  for (int e=0; e < 3; e++) {
     e4[e] = v4_load3(edges[e]);
   }
-  for (int e=0; e < nedge; e++) {
+  for (int e=0; e < 3; e++) {
     int i = edge[e][0], j = edge[e][1];
     int id = eelem_t[e];
     if (fedge[2*(ea+id)] != vert[i]) {
@@ -2663,17 +2776,17 @@ static mjALWAYS_INLINE void stretchElemHessian(mjtNum* restrict offdiag, const i
       i = j;
       j = swap;
     }
-    const int* ie = (dim == 2) ? inc2_e[i] : inc3_e[i];
-    const mjtNum* is = (dim == 2) ? inc2_s[i] : inc3_s[i];
-    const int* je = (dim == 2) ? inc2_e[j] : inc3_e[j];
-    const mjtNum* js = (dim == 2) ? inc2_s[j] : inc3_s[j];
+    const int* ie = inc2_e[i];
+    const mjtNum* is = inc2_s[i];
+    const int* je = inc2_e[j];
+    const mjtNum* js = inc2_s[j];
     mjtNum4 c0 = v4_splat(0), c1 = v4_splat(0), c2 = v4_splat(0);
-    for (int ia=0; ia < dim; ia++) {
+    for (int ia=0; ia < 2; ia++) {
       int a = ie[ia];
       mjtNum sa2 = 2 * is[ia];
       mjtNum4 ea4 = e4[a];
-      const mjtNum* ma = metric + nedge*a;
-      for (int ib=0; ib < dim; ib++) {
+      const mjtNum* ma = metric + 3*a;
+      for (int ib=0; ib < 2; ib++) {
         int b = je[ib];
         mjtNum w = (sa2 * js[ib]) * ma[b];
         mjtNum4 wea = v4_mul(v4_splat(w), ea4);
@@ -2725,22 +2838,36 @@ void mj_flexHessian(const mjModel* m, mjData* d, int f) {
                           d->plastic + m->flex_plasticadr[f] : NULL;
 
   int nelem = m->flex_elemnum[f];
+  int nedgenum = m->flex_edgenum[f];
+
+  // precompute L^2 - L0^2 once per unique edge (shared by ~5 elements in 3D tet meshes)
+  mj_markStack(d);
+  mjtNum* edge_dsq = nedgenum > 0 ? mjSTACKALLOC(d, nedgenum, mjtNum) : NULL;
+  for (int e=0; e < nedgenum; e++) {
+    edge_dsq[e] = length[e]*length[e] - rest[e]*rest[e];
+  }
+
   if (snh) {
     for (int t=0; t < nelem; t++) {
       const int* vert = elem + 4*t;
       const mjtNum* packed = k + 24*t;
       const mjtNum* eplastic = plastic ? plastic + 6*t : NULL;
+      const int* te = eelem + 6*t;
       mjtNum edges[6][3], elongation[6];
       mjSnhHessian projected;
       mj_stretchEdgeVectors(edges, xpos, vert, 3);
-      mj_stretchElongation(elongation, eelem + 6*t, length, rest, eplastic, 6);
+      if (eplastic) {
+        for (int e=0; e < 6; e++) elongation[e] = edge_dsq[te[e]] - eplastic[e];
+      } else {
+        for (int e=0; e < 6; e++) elongation[e] = edge_dsq[te[e]];
+      }
       snhProject(&projected, packed, edges, elongation, m->flex_vert0 + 3*va, vert,
                  m->flex_size + 3*f);
       // assemble one block per edge, oriented from its first endpoint to its second
       // the opposite block is its transpose by Hessian symmetry
       for (int e=0; e < 6; e++) {
         int i = edge[e][0], j = edge[e][1];
-        int id = eelem[6*t+e];
+        int id = te[e];
         const int* endpoints = m->flex_edge + 2*(ea+id);
         if (endpoints[0] != vert[i]) {
           int swap = i;
@@ -2755,22 +2882,45 @@ void mj_flexHessian(const mjModel* m, mjData* d, int f) {
   } else if (dim == 3) {
     for (int t=0; t < nelem; t++) {
       const int* vert = elem + 4*t;
+      const mjtNum* packed = k + 24*t;
       const mjtNum* eplastic = plastic ? plastic + 6*t : NULL;
-      mjtNum edges[6][3], metric[36], tension[6];
+      const int* te = eelem + 6*t;
+      mjtNum edges[6][3], elongation[6], tension[6];
       mj_stretchEdgeVectors(edges, xpos, vert, 3);
-      mj_stretchStiffness(metric, tension, k + 24*t, eelem + 6*t, length, rest, eplastic, 6);
-      stretchElemHessian(offdiag, m->flex_edge, ea, eelem + 6*t, vert, edges, metric, tension, 3);
+      if (eplastic) {
+        for (int e=0; e < 6; e++) elongation[e] = edge_dsq[te[e]] - eplastic[e];
+      } else {
+        for (int e=0; e < 6; e++) elongation[e] = edge_dsq[te[e]];
+      }
+      mj_stretchTension6(tension, packed, elongation);
+      for (int e=0; e < 6; e++) {
+        tension[e] = mju_max(tension[e], 0);
+      }
+      stretchElemHessian3D(offdiag, m->flex_edge, ea, te, vert, edges, packed, tension);
     }
   } else {
     for (int t=0; t < nelem; t++) {
       const int* vert = elem + 3*t;
+      const mjtNum* packed = k + 21*t;
       const mjtNum* eplastic = plastic ? plastic + 3*t : NULL;
-      mjtNum edges[6][3], metric[36], tension[6];
+      const int* te = eelem + 3*t;
+      mjtNum edges[6][3], elongation[3], metric[36], tension[6];
       mj_stretchEdgeVectors(edges, xpos, vert, 2);
-      mj_stretchStiffness(metric, tension, k + 21*t, eelem + 3*t, length, rest, eplastic, 3);
-      stretchElemHessian(offdiag, m->flex_edge, ea, eelem + 3*t, vert, edges, metric, tension, 2);
+      if (eplastic) {
+        for (int e=0; e < 3; e++) elongation[e] = edge_dsq[te[e]] - eplastic[e];
+      } else {
+        for (int e=0; e < 3; e++) elongation[e] = edge_dsq[te[e]];
+      }
+      mj_stretchMetric(metric, packed, 3);
+      mj_stretchTension3(tension, packed, elongation);
+      for (int e=0; e < 3; e++) {
+        tension[e] = mju_max(tension[e], 0);
+      }
+      stretchElemHessian2D(offdiag, m->flex_edge, ea, te, vert, edges, metric, tension);
     }
   }
+
+  mj_freeStack(d);
 
   // translation invariance gives H_ii = -sum_{j != i} H_ij
   // pack each symmetric diagonal block as (00, 01, 02, 11, 12, 22)
@@ -3056,16 +3206,23 @@ void mj_flexCageHessian(const mjModel* m, const mjData* d, int f, const mjtNum* 
   for (int t=0; t < nce; t++) {
     const int* vert = elem + 3*t;
     const int* te = elemedge + 3*t;
+    const mjtNum* packed = k + 21*t;
     const mjtNum* eplastic = plastic ? plastic + 3*t : NULL;
-    mjtNum edges[6][3], metric[36], tension[6], loc_len[3], loc_rest[3];
-    int loc_idx[3] = {0, 1, 2};
+    mjtNum edges[6][3], elongation[3], metric[36], tension[6];
     mj_stretchEdgeVectors(edges, xpos, vert, 2);
     for (int e=0; e < 3; e++) {
-      loc_len[e] = mju_norm3(edges[e]);
-      loc_rest[e] = rest[te[e]];
+      mjtNum l0 = rest[te[e]];
+      elongation[e] = mju_dot3(edges[e], edges[e]) - l0*l0;
+      if (eplastic) {
+        elongation[e] -= eplastic[e];
+      }
     }
-    mj_stretchStiffness(metric, tension, k + 21*t, loc_idx, loc_len, loc_rest, eplastic, 3);
-    stretchElemHessian(offdiag, edge, 0, te, vert, edges, metric, tension, 2);
+    mj_stretchMetric(metric, packed, 3);
+    mj_stretchTension3(tension, packed, elongation);
+    for (int e=0; e < 3; e++) {
+      tension[e] = mju_max(tension[e], 0);
+    }
+    stretchElemHessian2D(offdiag, edge, 0, te, vert, edges, metric, tension);
   }
 
   for (int e=0; e < ncg; e++) {

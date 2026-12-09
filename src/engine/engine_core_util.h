@@ -522,15 +522,24 @@ static inline void mj_stretchMetric(mjtNum metric[36], const mjtNum* packed, int
 }
 
 
-// gather squared-length differences in local edge order
-static inline void mj_stretchElongation(mjtNum elongation[6], const int* edge,
-                                        const mjtNum* length, const mjtNum* reference,
-                                        const mjtNum* plastic, int nedge) {
-  for (int e = 0; e < nedge; e++) {
-    int idx = edge[e];
-    elongation[e] = length[idx]*length[idx] - reference[idx]*reference[idx] -
-                    (plastic ? plastic[e] : 0);
-  }
+// multiply packed symmetric 3x3 edge metric directly without unpacking
+static inline void mj_stretchTension3(mjtNum t[3], const mjtNum* p, const mjtNum s[3]) {
+  mjtNum s0 = s[0], s1 = s[1], s2 = s[2];
+  t[0] = p[0]*s0 + p[1]*s1 + p[2]*s2;
+  t[1] = p[1]*s0 + p[3]*s1 + p[4]*s2;
+  t[2] = p[2]*s0 + p[4]*s1 + p[5]*s2;
+}
+
+
+// multiply packed symmetric 6x6 edge metric directly without unpacking
+static inline void mj_stretchTension6(mjtNum t[6], const mjtNum* p, const mjtNum s[6]) {
+  mjtNum s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3], s4 = s[4], s5 = s[5];
+  t[0] = p[0]*s0 + p[1]*s1 + p[2]*s2 + p[3]*s3 + p[4]*s4 + p[5]*s5;
+  t[1] = p[1]*s0 + p[6]*s1 + p[7]*s2 + p[8]*s3 + p[9]*s4 + p[10]*s5;
+  t[2] = p[2]*s0 + p[7]*s1 + p[11]*s2 + p[12]*s3 + p[13]*s4 + p[14]*s5;
+  t[3] = p[3]*s0 + p[8]*s1 + p[12]*s2 + p[15]*s3 + p[16]*s4 + p[17]*s5;
+  t[4] = p[4]*s0 + p[9]*s1 + p[13]*s2 + p[16]*s3 + p[18]*s4 + p[19]*s5;
+  t[5] = p[5]*s0 + p[10]*s1 + p[14]*s2 + p[17]*s3 + p[19]*s4 + p[20]*s5;
 }
 
 
@@ -570,22 +579,6 @@ static inline void mj_stretchForce(mjtNum* force, const int* vert, const mjtNum 
   }
 }
 
-
-// prepare the material and geometric coefficients shared by both solver paths
-static inline void mj_stretchStiffness(mjtNum metric[36], mjtNum tension[6], const mjtNum* packed,
-                                       const int* edge, const mjtNum* length,
-                                       const mjtNum* reference, const mjtNum* plastic, int nedge) {
-  mjtNum elongation[6];
-  mj_stretchElongation(elongation, edge, length, reference, plastic, nedge);
-  mj_stretchElasticity(metric, tension, packed, elongation, nedge);
-
-  // a compressed edge's geometric block is negative semidefinite; keep only the tensile
-  // part for the SPD solver metric, exactly as in the original StVK operator and assembler
-  // passive forces retain the full tension, and the material metric is not modified
-  for (int e = 0; e < nedge; e++) {
-    tension[e] = mju_max(tension[e], 0);
-  }
-}
 
 //-------------------------- Stable Neo-Hookean tetrahedra ---------------------
 

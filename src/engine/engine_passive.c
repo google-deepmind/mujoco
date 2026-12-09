@@ -46,6 +46,10 @@ static void mj_flexPassiveInterp(const mjModel* m, mjData* d, int f,
   if (m->flex_edgeequality[f] == 3 || !mj_flexHasStiffness(m, f)) {
     return;
   }
+  enbl_damper = enbl_damper && (m->flex_damping[f] != 0);
+  if (!enbl_spring && !enbl_damper) {
+    return;
+  }
 
   mjtNum* k = m->flex_stiffness + m->flex_stiffnessadr[f];
   int nodenum = m->flex_nodenum[f];
@@ -71,7 +75,7 @@ static void mj_flexPassiveInterp(const mjModel* m, mjData* d, int f,
   int* bodyid = m->flex_nodebodyid + m->flex_nodeadr[f];
 
   // gather global node positions and velocities (unrotated)
-  mju_flexGatherState(m, d, f, xpos_g, vel_g);
+  mju_flexGatherState(m, d, f, xpos_g, enbl_damper ? vel_g : NULL);
 
   // zero global force accumulators
   mju_zero(frc_g, 3*nodenum);
@@ -101,14 +105,20 @@ static void mj_flexPassiveInterp(const mjModel* m, mjData* d, int f,
     int ci = fe / (cy * cz);
     int cj = (fe / cz) % cy;
     int ck = fe % cz;
-    mju_flexGatherCellState(order, cy, cz, ci, cj, ck, xpos_g, vel_g,
-                            xpos0, xpos_e, vel_e, xpos0_e, gindices,
+    mju_flexGatherCellState(order, cy, cz, ci, cj, ck, xpos_g, enbl_damper ? vel_g : NULL,
+                            xpos0, xpos_e, enbl_damper ? vel_e : NULL, xpos0_e, gindices,
                             quat);
 
     // rotate to corotational frame
-    for (int n = 0; n < npe; n++) {
-      mju_rotVecQuat(xpos_e+3*n, xpos_e+3*n, quat);
-      mju_rotVecQuat(vel_e+3*n, vel_e+3*n, quat);
+    if (enbl_spring) {
+      for (int n = 0; n < npe; n++) {
+        mju_rotVecQuat(xpos_e+3*n, xpos_e+3*n, quat);
+      }
+    }
+    if (enbl_damper) {
+      for (int n = 0; n < npe; n++) {
+        mju_rotVecQuat(vel_e+3*n, vel_e+3*n, quat);
+      }
     }
 
     // compute displacement
@@ -139,14 +149,15 @@ static void mj_flexPassiveInterp(const mjModel* m, mjData* d, int f,
     // rotate back to global frame and scatter using node indices
     mju_negQuat(quat, quat);
     for (int n = 0; n < npe; n++) {
-      mjtNum qfrc[3], qdmp[3];
-      mji_rotVecQuat(qfrc, frc_e+3*n, quat);
-      mji_rotVecQuat(qdmp, dmp_e+3*n, quat);
       int gidx = gindices[n];
       if (enbl_spring) {
+        mjtNum qfrc[3];
+        mji_rotVecQuat(qfrc, frc_e+3*n, quat);
         mji_addTo3(frc_g + 3*gidx, qfrc);
       }
       if (enbl_damper) {
+        mjtNum qdmp[3];
+        mji_rotVecQuat(qdmp, dmp_e+3*n, quat);
         mji_addTo3(dmp_g + 3*gidx, qdmp);
       }
     }
@@ -568,10 +579,10 @@ static void mj_flexPassiveStretch(const mjModel* m, mjData* d, int f,
 
   int is_cage = m->flex_interp[f] < 0;
   int dim = is_cage ? 2 : m->flex_dim[f];
-  int nedge = (dim == 2) ? 3 : 6;
   int snh = !is_cage && dim == 3 && k[21] != 0;
   int vertnum = is_cage ? m->flex_nodenum[f] : m->flex_vertnum[f];
   int elemnum = is_cage ? mj_flexCageElemNum(m, f) : m->flex_elemnum[f];
+  int edgenum = is_cage ? mj_flexCageEdgeNum(m, f) : m->flex_edgenum[f];
   const mjtNum* plastic = m->flex_plasticadr[f] >= 0 && (m->flex_plasticmode[f] & 2) ?
                           d->plastic + m->flex_plasticadr[f] : NULL;
 
@@ -622,51 +633,104 @@ static void mj_flexPassiveStretch(const mjModel* m, mjData* d, int f,
   mju_zero(frc, 3*vertnum);
   mju_zero(dmp, 3*vertnum);
 
-  // compute forces element-by-element
-  for (int t = 0; t < elemnum; t++)  {
-    const int* vert = elem + (dim+1) * t;
-
-    mjtNum edgevec[6][3], metric[36], tension[6];
-    mj_stretchEdgeVectors(edgevec, xpos, vert, dim);
-
-    // shared quadratic energy in squared-edge-length differences
-    const mjtNum* packed = k + (dim == 3 ? 24 : 21)*t;
-    mjtNum elongation[6];
-    mj_stretchElongation(elongation, edgeelem + t*nedge, deformed, reference,
-                         plastic ? plastic + nedge*t : NULL, nedge);
-    mj_stretchElasticity(metric, tension, packed, elongation, nedge);
-
-    mjtNum grad[4][3], pressure = 0;
-    if (snh) {
-      mj_snhCubic(tension, elongation, packed[21]);
-      pressure = 2*packed[22]*(mj_snhVolume(grad, edgevec, packed)-1);
+  // precompute per-edge squared-length differences and damping elongations once per unique edge
+  mjtNum* edge_dsq = (enbl_spring && edgenum > 0) ? mjSTACKALLOC(d, edgenum, mjtNum) : NULL;
+  mjtNum* edge_damp = (!snh && kD && edgenum > 0) ? mjSTACKALLOC(d, edgenum, mjtNum) : NULL;
+  if (edge_dsq) {
+    for (int e = 0; e < edgenum; e++) {
+      edge_dsq[e] = deformed[e]*deformed[e] - reference[e]*reference[e];
     }
-    if (enbl_spring) {
-      mj_stretchForce(frc, vert, tension, edgevec, dim);
-      if (snh) {
-        for (int v = 0; v < 4; v++) {
-          mju_addToScl3(frc + 3*vert[v], grad[v], -pressure);
+  }
+  // damper force: generalized Rayleigh damping as described in Section 5.2 of
+  // Kharevych et al., "Geometric, Variational Integrators for Computer
+  // Animation" http://multires.caltech.edu/pubs/DiscreteLagrangian.pdf; its
+  // elongation L^2 - Lprev^2 is factored as dL*(2*L - dL), dL = L - Lprev = vel*timestep,
+  // so it has no cancellation and vanishes exactly at zero velocity
+  if (edge_damp) {
+    mjtNum dt = m->opt.timestep;
+    for (int e = 0; e < edgenum; e++) {
+      mjtNum dL = vel[e] * dt;
+      edge_damp[e] = dL*(2*deformed[e] - dL) * kD;
+    }
+  }
+
+  // compute forces element-by-element (specialized by dim for compile-time unrolling and direct
+  // packed metric multiplication without unpacking metric[36])
+  if (dim == 3 && !snh) {
+    for (int t = 0; t < elemnum; t++) {
+      const int* vert = elem + 4*t;
+      const int* te = edgeelem + 6*t;
+      const mjtNum* packed = k + 24*t;
+      mjtNum edgevec[6][3];
+      mj_stretchEdgeVectors(edgevec, xpos, vert, 3);
+
+      if (enbl_spring) {
+        mjtNum elongation[6], tension[6];
+        if (plastic) {
+          const mjtNum* ep = plastic + 6*t;
+          for (int e = 0; e < 6; e++) elongation[e] = edge_dsq[te[e]] - ep[e];
+        } else {
+          for (int e = 0; e < 6; e++) elongation[e] = edge_dsq[te[e]];
         }
+        mj_stretchTension6(tension, packed, elongation);
+        mj_stretchForce(frc, vert, tension, edgevec, 3);
+      }
+
+      if (edge_damp) {
+        mjtNum elongation[6], tension[6];
+        for (int e = 0; e < 6; e++) elongation[e] = edge_damp[te[e]];
+        mj_stretchTension6(tension, packed, elongation);
+        mj_stretchForce(dmp, vert, tension, edgevec, 3);
       }
     }
+  } else if (dim == 2) {
+    for (int t = 0; t < elemnum; t++) {
+      const int* vert = elem + 3*t;
+      const int* te = edgeelem + 3*t;
+      const mjtNum* packed = k + 21*t;
+      mjtNum edgevec[6][3];
+      mj_stretchEdgeVectors(edgevec, xpos, vert, 2);
 
-    if (snh) {
-      continue;
-    }
-
-    // damper force: generalized Rayleigh damping as described in Section 5.2 of
-    // Kharevych et al., "Geometric, Variational Integrators for Computer
-    // Animation" http://multires.caltech.edu/pubs/DiscreteLagrangian.pdf; its
-    // elongation L^2 - Lprev^2 is factored as dL*(2*L - dL), dL = L - Lprev = vel*timestep,
-    // so it has no cancellation and vanishes exactly at zero velocity
-    if (kD) {
-      for (int e = 0; e < nedge; e++) {
-        int idx = edgeelem[t * nedge + e];
-        mjtNum dL = vel[idx] * m->opt.timestep;
-        elongation[e] = dL*(2*deformed[idx] - dL) * kD;
+      if (enbl_spring) {
+        mjtNum elongation[3], tension[6];
+        if (plastic) {
+          const mjtNum* ep = plastic + 3*t;
+          for (int e = 0; e < 3; e++) elongation[e] = edge_dsq[te[e]] - ep[e];
+        } else {
+          for (int e = 0; e < 3; e++) elongation[e] = edge_dsq[te[e]];
+        }
+        mj_stretchTension3(tension, packed, elongation);
+        mj_stretchForce(frc, vert, tension, edgevec, 2);
       }
-      mj_stretchTension(tension, metric, elongation, nedge);
-      mj_stretchForce(dmp, vert, tension, edgevec, dim);
+
+      if (edge_damp) {
+        mjtNum elongation[3], tension[6];
+        for (int e = 0; e < 3; e++) elongation[e] = edge_damp[te[e]];
+        mj_stretchTension3(tension, packed, elongation);
+        mj_stretchForce(dmp, vert, tension, edgevec, 2);
+      }
+    }
+  } else if (enbl_spring) {
+    // SNH 3D spring forces (SNH damping uses cached PSD Hessian below)
+    for (int t = 0; t < elemnum; t++) {
+      const int* vert = elem + 4*t;
+      const int* te = edgeelem + 6*t;
+      const mjtNum* packed = k + 24*t;
+      mjtNum edgevec[6][3], elongation[6], tension[6], grad[4][3];
+      mj_stretchEdgeVectors(edgevec, xpos, vert, 3);
+      if (plastic) {
+        const mjtNum* ep = plastic + 6*t;
+        for (int e = 0; e < 6; e++) elongation[e] = edge_dsq[te[e]] - ep[e];
+      } else {
+        for (int e = 0; e < 6; e++) elongation[e] = edge_dsq[te[e]];
+      }
+      mj_stretchTension6(tension, packed, elongation);
+      mj_snhCubic(tension, elongation, packed[21]);
+      mjtNum pressure = 2*packed[22]*(mj_snhVolume(grad, edgevec, packed)-1);
+      mj_stretchForce(frc, vert, tension, edgevec, 3);
+      for (int v = 0; v < 4; v++) {
+        mju_addToScl3(frc + 3*vert[v], grad[v], -pressure);
+      }
     }
   }
 

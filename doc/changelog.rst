@@ -52,6 +52,8 @@ General
 
 Engine
 ^^^^^^
+- Sped up 2D and 3D ``discrete`` flex simulations by 1.11x--1.20x on CPU by streamlining metric assembly, stretch
+  force/plasticity evaluation, and stiffness-shift computation.
 - Improved ``discrete`` ``CG`` convergence on mixed flex/rigid scenes by preconditioning constrained rigid-body trees
   alongside flex DOFs, cutting iterations by 24--50% and constraint solve time by 8--29% on CPU (1.25x faster step time
   on ``model/flex/bag.xml``), and up to 32% faster step time in MuJoCo Warp (1.48x on

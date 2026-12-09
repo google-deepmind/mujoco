@@ -1857,10 +1857,12 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
         int stride = (dim == 2) ? 21 : 24;
 
         mjtNum* deformed_sq = mjSTACKALLOC(d, edgenum, mjtNum);
+        mjtNum* rest_sq = mjSTACKALLOC(d, edgenum, mjtNum);
         for (int e = 0; e < edgenum; e++) {
           mjtNum diff[3];
           mju_sub3(diff, xpos + 3 * edges[2*e + 1], xpos + 3 * edges[2*e]);
           deformed_sq[e] = mju_dot3(diff, diff);
+          rest_sq[e] = rest[e] * rest[e];
         }
 
         for (int t = 0; t < elemnum; t++) {
@@ -1868,16 +1870,45 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
           const int* te = eelem + nedge * t;
           mjtNum* splastic = plastic + nedge * t;
 
-          mjtNum g[6], s_el[6];
-          for (int e = 0; e < nedge; e++) {
-            int idx = te[e];
-            g[e] = rest[idx] * rest[idx];
-            s_el[e] = deformed_sq[idx] - g[e] - splastic[e];
-          }
+          mjtNum g[6], s_el[6], f_vec[6], h_vec[6], trPK = 0;
+          if (dim == 3) {
+            for (int e = 0; e < 6; e++) {
+              int idx = te[e];
+              g[e] = rest_sq[idx];
+              s_el[e] = deformed_sq[idx] - g[e] - splastic[e];
+            }
+            mj_stretchTension6(f_vec, packed, s_el);
+            mj_stretchTension6(h_vec, packed, g);
 
-          mjtNum metric[36], f_vec[6], h_vec[6];
-          mj_stretchElasticity(metric, f_vec, packed, s_el, nedge);
-          mj_stretchTension(h_vec, metric, g, nedge);
+            // compute tr(P * K_t) directly from packed[0..20] without unpacking metric[36]
+            trPK = g[0]*g[0]*packed[0]  + g[1]*g[1]*packed[6]  + g[2]*g[2]*packed[11] +
+                   g[3]*g[3]*packed[15] + g[4]*g[4]*packed[18] + g[5]*g[5]*packed[20];
+            mjtNum d01 = g[0]+g[1]-g[2], d02 = g[0]+g[2]-g[1], d12 = g[1]+g[2]-g[0];
+            mjtNum d04 = g[0]+g[4]-g[5], d05 = g[0]+g[5]-g[4], d45 = g[4]+g[5]-g[0];
+            mjtNum d13 = g[1]+g[3]-g[5], d15 = g[1]+g[5]-g[3], d35 = g[3]+g[5]-g[1];
+            mjtNum d23 = g[2]+g[3]-g[4], d24 = g[2]+g[4]-g[3], d34 = g[3]+g[4]-g[2];
+            mjtNum s0 = g[0]+g[3], s1 = g[1]+g[4], s2 = g[2]+g[5];
+            mjtNum d03 = s1-s2, d14 = s2-s0, d25 = s0-s1;
+            trPK += 0.5 * (d01*d01*packed[1]  + d02*d02*packed[2]  + d12*d12*packed[7]  +
+                           d04*d04*packed[4]  + d05*d05*packed[5]  + d45*d45*packed[19] +
+                           d13*d13*packed[8]  + d15*d15*packed[10] + d35*d35*packed[17] +
+                           d23*d23*packed[12] + d24*d24*packed[13] + d34*d34*packed[16] +
+                           d03*d03*packed[3]  + d14*d14*packed[9]  + d25*d25*packed[14]);
+          } else {
+            for (int e = 0; e < 3; e++) {
+              int idx = te[e];
+              g[e] = rest_sq[idx];
+              s_el[e] = deformed_sq[idx] - g[e] - splastic[e];
+            }
+            mj_stretchTension3(f_vec, packed, s_el);
+            mj_stretchTension3(h_vec, packed, g);
+
+            mjtNum d01 = g[0] + g[1] - g[2];
+            mjtNum d02 = g[0] + g[2] - g[1];
+            mjtNum d12 = g[1] + g[2] - g[0];
+            trPK = g[0]*g[0]*packed[0] + g[1]*g[1]*packed[3] + g[2]*g[2]*packed[5] +
+                   0.5 * (d01*d01*packed[1] + d02*d02*packed[2] + d12*d12*packed[4]);
+          }
 
           mjtNum g_h = mju_dot(g, h_vec, nedge);
           if (mju_abs(g_h) <= mjMINVAL) {
@@ -1889,40 +1920,6 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
           for (int e = 0; e < nedge; e++) {
             s_dev[e] = s_el[e] - alpha * g[e];
             f_dev[e] = f_vec[e] - alpha * h_vec[e];
-          }
-
-          // compute tr(P * K_t) where P_ab = (e0_a . e0_b)^2
-          mjtNum trPK = 0;
-          for (int a = 0; a < nedge; a++) {
-            trPK += g[a] * g[a] * metric[nedge * a + a];
-          }
-          if (dim == 2) {
-            mjtNum d01 = g[0] + g[1] - g[2];
-            mjtNum d02 = g[0] + g[2] - g[1];
-            mjtNum d12 = g[1] + g[2] - g[0];
-            trPK += 0.5 * (d01 * d01 * metric[3*0 + 1] +
-                           d02 * d02 * metric[3*0 + 2] +
-                           d12 * d12 * metric[3*1 + 2]);
-          } else {
-            static const int faces[4][3] = {
-              {0, 1, 2}, {0, 4, 5}, {1, 3, 5}, {2, 3, 4}
-            };
-            for (int fi = 0; fi < 4; fi++) {
-              int a = faces[fi][0], b = faces[fi][1], c = faces[fi][2];
-              mjtNum dab = g[a] + g[b] - g[c];
-              mjtNum dac = g[a] + g[c] - g[b];
-              mjtNum dbc = g[b] + g[c] - g[a];
-              trPK += 0.5 * (dab * dab * metric[6*a + b] +
-                             dac * dac * metric[6*a + c] +
-                             dbc * dbc * metric[6*b + c]);
-            }
-            mjtNum s0 = g[0] + g[3];
-            mjtNum s1 = g[1] + g[4];
-            mjtNum s2 = g[2] + g[5];
-            mjtNum d03 = s1 - s2, d14 = s2 - s0, d25 = s0 - s1;
-            trPK += 0.5 * (d03 * d03 * metric[6*0 + 3] +
-                           d14 * d14 * metric[6*1 + 4] +
-                           d25 * d25 * metric[6*2 + 5]);
           }
 
           mjtNum mu_t = (trPK - g_h / dim) / (nedge - 1);

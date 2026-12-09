@@ -3215,5 +3215,252 @@ TEST_F(MetricTest, EffPrecFoldUncoveredTreePassiveFlexContact) {
   }
 }
 
+// Verify effShiftFlexCSR matches the matrix-free flex shift across all
+// branches: uniform damping, distinct per-flex damping, shared-body damping
+// conflict, 1D rod bailout (damped and undamped curved DER), and mixed
+// assembled + matrix-free.
+TEST_F(MetricTest, EffShiftFlexCSRBranches) {
+  auto verify_shift = [](const char* xml, const char* label, bool expect_csr,
+                         bool expect_mf) {
+    char error[1024] = {0};
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m, NotNull()) << label << ": " << error;
+    MjDataPtr d = MakeData(m);
+    for (int i = 0; i < m->nv; i++) {
+      d->qvel[i] = 0.5 * (mju_Halton(i + 1, 3) - 0.5);
+    }
+    mj_step(m.get(), d.get());
+    for (int i = 0; i < m->nv; i++) {
+      d->qvel[i] = 0.5 * (mju_Halton(i + 1, 5) - 0.5);
+    }
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->efm_active, 1) << label;
+    ASSERT_GT(d->nefmK, 0) << label;
+    ASSERT_GT(d->nefmdof, 0) << label;
+
+    // Reference: force matrix-free shift path by clearing d_ref->nefmK.
+    MjDataPtr d_ref(mj_copyData(nullptr, m.get(), d.get()));
+    d_ref->nefmK = 0;
+    mj_effShift(m.get(), d_ref.get());
+
+    // Confirm efm_c is non-trivial and matches reference across all DOFs.
+    mjtNum max_ref = 0;
+    mjtNum max_unassembled_ref = 0;
+    for (int i = 0; i < m->nv; i++) {
+      mjtNum abs_ref = mju_abs(d_ref->efm_c[i]);
+      max_ref = mju_max(max_ref, abs_ref);
+      if (d->efm_K_rownnz[i] == 0) {
+        max_unassembled_ref = mju_max(max_unassembled_ref, abs_ref);
+      }
+      EXPECT_NEAR(d->efm_c[i], d_ref->efm_c[i],
+                  MjTol(1e-11, 1e-4) * mju_max(1.0, abs_ref))
+          << label << " dof " << i;
+    }
+    EXPECT_GT(max_ref, 1e-4) << label;
+    if (expect_mf) {
+      EXPECT_GT(max_unassembled_ref, 1e-4) << label;
+    }
+
+    // Probe: scale efm_K_val by 2 to verify whether effShiftFlexCSR took the
+    // CSR path or bailed out to matrix-free.
+    MjDataPtr d_probe(mj_copyData(nullptr, m.get(), d.get()));
+    mju_scl(d_probe->efm_K_val, d_probe->efm_K_val, 2.0, d_probe->nefmK);
+    mj_effShift(m.get(), d_probe.get());
+    mjtNum max_probe_diff = 0;
+    for (int i = 0; i < m->nv; i++) {
+      max_probe_diff =
+          mju_max(max_probe_diff, mju_abs(d_probe->efm_c[i] - d->efm_c[i]));
+    }
+    if (expect_csr) {
+      EXPECT_GT(max_probe_diff, 1e-4) << label << " expected CSR path";
+    } else {
+      EXPECT_EQ(max_probe_diff, 0) << label << " expected CSR bailout";
+    }
+  };
+
+  // 1. Uniform damping across two assembled flexes (2D cloth + 3D trilinear).
+  verify_shift(R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.05 0.05 1"
+                pos="0 0 0.2" radius="0.005" mass="0.2" dim="2">
+        <contact selfcollide="none"/>
+        <elasticity young="5e3" poisson="0.2" thickness="2e-3"
+                    elastic2d="both" damping="0.01"/>
+        <pin id="0"/>
+      </flexcomp>
+      <flexcomp name="b" type="grid" count="2 2 2" spacing="0.05 0.05 0.05"
+                pos="0.4 0 0.2" radius="0.005" mass="0.2" dim="3"
+                dof="trilinear" cellcount="1 1 1">
+        <contact selfcollide="none"/>
+        <elasticity young="5e3" poisson="0.2" damping="0.01"/>
+        <pin id="0"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )",
+               "uniform_damping", /*expect_csr=*/true,
+               /*expect_mf=*/false);
+
+  // 2. Distinct damping across two assembled flexes.
+  verify_shift(R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.05 0.05 1"
+                pos="0 0 0.2" radius="0.005" mass="0.2" dim="2">
+        <contact selfcollide="none"/>
+        <elasticity young="5e3" poisson="0.2" thickness="2e-3"
+                    elastic2d="both" damping="0.01"/>
+        <pin id="0"/>
+      </flexcomp>
+      <flexcomp name="b" type="grid" count="2 2 2" spacing="0.05 0.05 0.05"
+                pos="0.4 0 0.2" radius="0.005" mass="0.2" dim="3"
+                dof="trilinear" cellcount="1 1 1">
+        <contact selfcollide="none"/>
+        <elasticity young="5e3" poisson="0.2" damping="0.03"/>
+        <pin id="0"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )",
+               "distinct_damping", /*expect_csr=*/true,
+               /*expect_mf=*/false);
+
+  // 3. Shared-body damping conflict bailout: two differently-damped flexes
+  // sharing a 3-slide vertex body.
+  verify_shift(R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002"/>
+    <worldbody>
+      <body name="v0" pos="0 0 0.2">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="v1" pos="0.1 0 0.2">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="v2" pos="0 0.1 0.2">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="v3" pos="-0.1 0 0.2">
+        <joint type="slide" axis="1 0 0"/>
+        <joint type="slide" axis="0 1 0"/>
+        <joint type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f0" dim="2" body="v0 v1 v2" vertex="0 0 0  0 0 0  0 0 0"
+            element="0 1 2" radius="0.005">
+        <contact selfcollide="none"/>
+        <elasticity young="5e3" poisson="0.2" thickness="2e-3"
+                    elastic2d="stretch" damping="0.01"/>
+      </flex>
+      <flex name="f1" dim="2" body="v0 v2 v3" vertex="0 0 0  0 0 0  0 0 0"
+            element="0 1 2" radius="0.005">
+        <contact selfcollide="none"/>
+        <elasticity young="5e3" poisson="0.2" thickness="2e-3"
+                    elastic2d="stretch" damping="0.04"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )",
+               "shared_body_conflict", /*expect_csr=*/false,
+               /*expect_mf=*/false);
+
+  // 4. Damped 1D rod bailout alongside an assembled 2D cloth.
+  verify_shift(R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.05 0.05 1"
+                pos="0 0 0.2" radius="0.005" mass="0.2" dim="2">
+        <contact selfcollide="none"/>
+        <elasticity young="5e3" poisson="0.2" thickness="2e-3"
+                    elastic2d="both" damping="0.01"/>
+        <pin id="0"/>
+      </flexcomp>
+      <flexcomp name="rod" type="grid" count="5 1 1" spacing="0.05 1 1"
+                pos="0.4 0 0.2" radius="0.004" mass="0.05" dim="1">
+        <contact selfcollide="none"/>
+        <elasticity young="1e5" damping="0.01" section="circle"/>
+        <pin id="0 1"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )",
+               "damped_1d_rod", /*expect_csr=*/false,
+               /*expect_mf=*/false);
+
+  // 5. Undamped curved 1D DER rod with torsion (shear > 0) bailout alongside an
+  // assembled 2D cloth: d->efm_K includes the torsion block while the
+  // matrix-free shift drops it when scale <= 0, so effShiftFlexCSR must bail.
+  verify_shift(R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.05 0.05 1"
+                pos="0 0 0.2" radius="0.005" mass="0.2" dim="2">
+        <contact selfcollide="none"/>
+        <elasticity young="5e3" poisson="0.2" thickness="2e-3"
+                    elastic2d="both" damping="0"/>
+        <pin id="0"/>
+      </flexcomp>
+      <flexcomp name="coil" type="direct" dim="1" pos="0.4 0 0.2" radius="0.005"
+                mass="0.05"
+                point="0.05 0 0  0.035 0.035 0.01  0 0.05 0.02
+                       -0.035 0.035 0.03  -0.05 0 0.04  -0.035 -0.035 0.05"
+                element="0 1  1 2  2 3  3 4  4 5">
+        <contact selfcollide="none"/>
+        <elasticity young="1e6" shear="3e5" damping="0"/>
+        <pin id="0 1"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )",
+               "undamped_curved_1d_rod_torsion", /*expect_csr=*/false,
+               /*expect_mf=*/false);
+
+  // 6. Mixed assembled (2D cloth) + matrix-free (jointed-parent trilinear),
+  // under CG so simple CSR assembly runs alongside matrix-free fallback.
+  verify_shift(R"(
+  <mujoco>
+    <option integrator="discrete" solver="CG" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.05 0.05 1"
+                pos="0 0 0.2" radius="0.005" mass="0.2" dim="2">
+        <contact selfcollide="none"/>
+        <elasticity young="5e3" poisson="0.2" thickness="2e-3"
+                    elastic2d="both" damping="0.01"/>
+        <pin id="0"/>
+      </flexcomp>
+      <body name="arm" pos="0.4 0 0.2">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom type="box" size="0.02 0.02 0.02" mass="0.1"/>
+        <flexcomp name="pad" type="grid" count="2 2 2" spacing="0.04 0.04 0.04"
+                  pos="0.05 0 0" radius="0.004" mass="0.1" dim="3"
+                  dof="trilinear" cellcount="1 1 1">
+          <contact selfcollide="none"/>
+          <elasticity young="5e3" poisson="0.2" damping="0.02"/>
+          <pin id="0"/>
+        </flexcomp>
+      </body>
+    </worldbody>
+  </mujoco>
+  )",
+               "mixed_assembled_and_matrix_free", /*expect_csr=*/true,
+               /*expect_mf=*/true);
+}
+
 }  // namespace
 }  // namespace mujoco

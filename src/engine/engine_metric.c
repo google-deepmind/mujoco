@@ -4370,10 +4370,19 @@ size_t mj_effMulAddScratch(const mjModel* m, const mjData* d) {
         size_t b_bend = frame + b_bend_topo + mjMAX(topo_scratch, b_bend_work);
         b = mjMAX(b_stretch, b_bend);
       } else {
+        // bending and stretch: gathered vector and result, plus per-edge gdotv/tau for 2D bend
+        // or per-edge squared elongations inside mj_flexHessian for stretch
         b = frame + 2*mj_stackBytes(sizeof(mjtNum)*3*m->flex_vertnum[f], _Alignof(mjtNum));
+        size_t extra = 0;
         if (m->flex_dim[f] == 2 && m->flex_bendingadr[f] >= 0) {
-          b += 2*mj_stackBytes(sizeof(mjtNum)*m->flex_edgenum[f], _Alignof(mjtNum));
+          extra = mjMAX(extra,
+                        2*mj_stackBytes(sizeof(mjtNum)*m->flex_edgenum[f], _Alignof(mjtNum)));
         }
+        if (m->flex_dim[f] >= 2 && m->flex_stiffnessadr[f] >= 0 && m->flex_edgenum[f] > 0) {
+          extra = mjMAX(extra,
+                        frame + mj_stackBytes(sizeof(mjtNum)*m->flex_edgenum[f], _Alignof(mjtNum)));
+        }
+        b += extra;
       }
       bytes = mjMAX(bytes, b);
     }
@@ -4523,6 +4532,147 @@ static void effDiagDamp(const mjModel* m, mjData* d) {
 }
 
 
+// accumulate sc * efm_K[i..i+2, :] * vec into res[i..i+2] for a 3x3-blocked CSR row triple
+static inline void effAddRowTripleMul(mjtNum* res, int i, mjtNum sc, const int* rowadr,
+                                      const int* rownnz, const int* colind, const mjtNum* val,
+                                      const mjtNum* vec) {
+  int ra0 = rowadr[i];
+  const mjtNum* v0 = val + ra0;
+  const mjtNum* v1 = val + rowadr[i+1];
+  const mjtNum* v2 = val + rowadr[i+2];
+  const int* ci = colind + ra0;
+  int nnz = rownnz[i];
+  mjtNum r0 = 0, r1 = 0, r2 = 0;
+  for (int j = 0; j < nnz; j += 3) {
+    int c = ci[j];
+    mjtNum x0 = vec[c], x1 = vec[c+1], x2 = vec[c+2];
+    r0 += v0[j]*x0 + v0[j+1]*x1 + v0[j+2]*x2;
+    r1 += v1[j]*x0 + v1[j+1]*x1 + v1[j+2]*x2;
+    r2 += v2[j]*x0 + v2[j+1]*x1 + v2[j+2]*x2;
+  }
+  res[i]   += sc * r0;
+  res[i+1] += sc * r1;
+  res[i+2] += sc * r2;
+}
+
+
+// compute the flex stiffness shift efm_c += -h * K_flex * qvel from the already-assembled
+// simple CSR d->efm_K when every assembled flex has K_CSR = (s1 + s2*damp) * K_spring and no
+// body triple is shared by flexes with different dampings; returns 1 if applied, 0 for fallback
+static int effShiftFlexCSR(const mjModel* m, mjData* d, mjtNum h) {
+  if (!d->nefmK || !d->nefmdof || efmGeneralCSR(d) || h <= 0) {
+    return 0;
+  }
+  mjtNum s1 = h * h;
+  mjtNum s2 = mjDISABLED(mjDSBL_DAMPER) ? 0 : h;
+  int interp_asm = mjd_flexInterpAssemblable(m);
+
+  // check every flex assembled into d->efm_K: 1D rods mix distinct Wk/Wd when damped and include
+  // torsion blocks in d->efm_K that the matrix-free shift drops for negative scale, so bail out
+  // for all assembled 1D rods; also detect uniform vs per-flex damping
+  int any_asm = 0, uniform = 1;
+  mjtNum damp0 = -1;
+  for (int f = 0; f < m->nflex; f++) {
+    int is_interp = interp_asm && mjd_flexInterp_processed(m, f);
+    int is_std = m->flex_interp[f] <= 0 &&
+                 mjd_flexStiff_active(m, f, /*flg_bend=*/1, /*flg_stretch=*/1);
+    if (!is_interp && !is_std) {
+      continue;
+    }
+    if (is_std && m->flex_interp[f] == 0 && m->flex_dim[f] == 1) {
+      return 0;
+    }
+    mjtNum df = mj_effFlexDamping(m, f);
+    if (!any_asm) {
+      damp0 = df;
+      any_asm = 1;
+    } else if (df != damp0) {
+      uniform = 0;
+    }
+  }
+  if (!any_asm) {
+    return 0;
+  }
+
+  const int* dofid = d->efm_dofid;
+  const int* rowadr = d->efm_K_rowadr;
+  const int* rownnz = d->efm_K_rownnz;
+  const int* colind = d->efm_K_colind;
+  const mjtNum* val = d->efm_K_val;
+  const mjtNum* vec = d->qvel;
+  mjtNum* res = d->efm_c;
+  int nb = d->nefmdof;
+
+  if (uniform) {
+    mjtNum sc = -h / (s1 + s2 * damp0);
+    for (int k = 0; k < nb; k++) {
+      effAddRowTripleMul(res, dofid[k], sc, rowadr, rownnz, colind, val, vec);
+    }
+  } else {
+    // distinct dampings across flexes: map each dof triple to its unique flex damping; bail out
+    // if two differently-damped flexes share a body
+    mj_markStack(d);
+    mjtNum* dof_damp = mjSTACKALLOC(d, m->nv, mjtNum);
+    for (int i = 0; i < m->nv; i++) {
+      dof_damp[i] = -1;
+    }
+    int conflict = 0;
+    for (int f = 0; f < m->nflex && !conflict; f++) {
+      int is_interp = interp_asm && mjd_flexInterp_processed(m, f);
+      int is_std = m->flex_interp[f] <= 0 &&
+                   mjd_flexStiff_active(m, f, /*flg_bend=*/1, /*flg_stretch=*/1);
+      if (!is_interp && !is_std) {
+        continue;
+      }
+      mjtNum df = mj_effFlexDamping(m, f);
+      int use_nodes = is_interp || m->flex_interp[f] < 0;
+      int count = use_nodes ? m->flex_nodenum[f] : m->flex_vertnum[f];
+      const int* bid = use_nodes ? (m->flex_nodebodyid + m->flex_nodeadr[f])
+                                 : (m->flex_vertbodyid + m->flex_vertadr[f]);
+      for (int p = 0; p < count; p++) {
+        int b = bid[p];
+        if (b < 0) continue;
+        b = m->body_weldid[b];
+        if (m->body_dofnum[b] != 3) continue;
+        int da = m->body_dofadr[b];
+        if (dof_damp[da] >= 0 && dof_damp[da] != df) {
+          conflict = 1;
+          break;
+        }
+        dof_damp[da] = df;
+      }
+    }
+    if (conflict) {
+      mj_freeStack(d);
+      return 0;
+    }
+    for (int k = 0; k < nb; k++) {
+      int i = dofid[k];
+      mjtNum df = dof_damp[i];
+      if (df < 0) continue;
+      effAddRowTripleMul(res, i, -h / (s1 + s2 * df), rowadr, rownnz, colind, val, vec);
+    }
+    mj_freeStack(d);
+  }
+
+  // apply any remaining matrix-free (non-assembled) flexes individually
+  if (!effNoMatrixFree(d, m->nv)) {
+    for (int f = 0; f < m->nflex; f++) {
+      if (m->flex_rigid[f]) continue;
+      if (m->flex_interp[f] > 0) {
+        if (!interp_asm && mjd_flexInterp_processed(m, f)) {
+          mjd_flexInterp_mulRange(m, d, d->efm_c, d->qvel, h, 0, d->flexelem_krot, f, f+1);
+        }
+      } else if (!mjd_flexStiff_active(m, f, /*flg_bend=*/1, /*flg_stretch=*/1)) {
+        mjd_flexBend_mulRange(m, d, d->efm_c, d->qvel, -h, 0, f, f+1);
+        mjd_flexStretch_mulRange(m, d, d->efm_c, d->qvel, -h, 0, f, f+1);
+      }
+    }
+  }
+  return 1;
+}
+
+
 // refresh the velocity-stage values of the active metric: the smooth-force shift
 // c = -h*K*qvel and the diagonal (its damping part is velocity-dependent). No allocation
 // here, mirroring the efc value refresh pattern. Called from the velocity stage only,
@@ -4537,9 +4687,11 @@ void mj_effShift(const mjModel* m, mjData* d) {
 
   // flex stiffness shift, absent when the spring force is disabled
   if (!mjDISABLED(mjDSBL_SPRING)) {
-    mjd_flexInterp_mul(m, d, d->efm_c, d->qvel, h, 0, d->flexelem_krot);
-    mjd_flexBend_mul(m, d, d->efm_c, d->qvel, -h, 0);
-    mjd_flexStretch_mul(m, d, d->efm_c, d->qvel, -h, 0);
+    if (!effShiftFlexCSR(m, d, h)) {
+      mjd_flexInterp_mul(m, d, d->efm_c, d->qvel, h, 0, d->flexelem_krot);
+      mjd_flexBend_mul(m, d, d->efm_c, d->qvel, -h, 0);
+      mjd_flexStretch_mul(m, d, d->efm_c, d->qvel, -h, 0);
+    }
 
     // 1D DER rod torsional coupling shift: -h * 2*kt * (qvel[dof1] - qvel[dof0]); the bending
     // stiffness of the twist angles is diagonal, in efm_ck
@@ -5693,8 +5845,9 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
   }
   mjtNum h = m->opt.timestep;
 
-  // corotated element stiffness cache (used by the shift and the matrix-free fallback)
-  mju_zero(d->flexelem_krot, m->nflexstiffness);
+  // corotated element stiffness cache (used by the shift and the matrix-free fallback;
+  // mjd_flexInterp_cacheKrot returns immediately when no interpolated flex is processed and
+  // zeroes empty cells inline, avoiding a full nflexstiffness memset on non-interp models)
   mjd_flexInterp_cacheKrot(m, d, d->flexelem_krot);
 
   // smooth-force shift c = h*K*qvel (values refreshed by mj_effShift in the velocity stage)
