@@ -9527,8 +9527,8 @@ TEST_F(ForwardTest, DiscreteMetricTimers) {
 
 // Under constrained discrete Newton with warmstart enabled, mj_forward/mj_step
 // skips mj_effSolve and efc_b by default (zeroing qacc_smooth and efc_b and
-// avoiding lazy effChol fills) while matching the non-skipped trajectory, and
-// mj_fwdAcceleration computes qacc_smooth on demand.
+// deferring lazy effChol reservation/fill) while matching the non-skipped
+// trajectory, and mj_fwdAcceleration computes qacc_smooth on demand.
 TEST_F(ForwardTest, DiscreteNewtonSkipsQaccSmoothByDefault) {
   constexpr char kXml[] = R"(
   <mujoco>
@@ -9564,8 +9564,8 @@ TEST_F(ForwardTest, DiscreteNewtonSkipsQaccSmoothByDefault) {
     mj_step(model.get(), data.get());
     mj_step(model_ref.get(), data_ref.get());
     ASSERT_GT(data->nefc, 0);
-    ASSERT_GT(data->nefmL, 0);
-    EXPECT_EQ(data->efm_L[0], 2) << "effCholFill must not run at step " << step;
+    EXPECT_TRUE(data->nefmL == 0 || data->efm_L[0] < 0)
+        << "effChol must not be reserved at step " << step;
     for (int i = 0; i < model->nv; i++) {
       EXPECT_EQ(data->qacc_smooth[i], 0)
           << "qacc_smooth[" << i << "] not zeroed at step " << step;
@@ -9596,8 +9596,9 @@ TEST_F(ForwardTest, DiscreteNewtonSkipsQaccSmoothByDefault) {
   // qacc_smooth and efc_b on demand.
   mj_forward(model.get(), data.get());
   mj_forward(model_ref.get(), data_ref.get());
-  EXPECT_EQ(data->efm_L[0], 2);
+  EXPECT_TRUE(data->nefmL == 0 || data->efm_L[0] < 0);
   mj_fwdAcceleration(model.get(), data.get());
+  ASSERT_GT(data->nefmL, 0);
   EXPECT_EQ(data->efm_L[0], 1);
   EXPECT_THAT(AsVector(data->qacc_smooth, model->nv),
               Pointwise(MjNear(1e-9, 1e-3),
@@ -9614,7 +9615,7 @@ TEST_F(ForwardTest, DiscreteNewtonSkipsQaccSmoothByDefault) {
   mju_copy(data->qacc_warmstart, data->qacc, model->nv);
   mj_forward(model.get(), data.get());
   EXPECT_EQ(data->solver_niter[0], 0);
-  EXPECT_EQ(data->efm_L[0], 2);
+  EXPECT_TRUE(data->nefmL == 0 || data->efm_L[0] < 0);
 
   // Primal NoSlip also skips qacc_smooth and matches reference.
   model->opt.noslip_iterations = 3;
@@ -9625,7 +9626,7 @@ TEST_F(ForwardTest, DiscreteNewtonSkipsQaccSmoothByDefault) {
   mj_resetData(model_ref.get(), data_ref.get());
   mj_step(model.get(), data.get());
   mj_step(model_ref.get(), data_ref.get());
-  EXPECT_EQ(data->efm_L[0], 2);
+  EXPECT_TRUE(data->nefmL == 0 || data->efm_L[0] < 0);
   EXPECT_EQ(data->qacc_smooth[0], 0);
   EXPECT_THAT(
       AsVector(data->qacc, model->nv),
@@ -9684,7 +9685,7 @@ TEST_F(ForwardTest, DiscreteNewtonQaccSmoothGuardrails) {
   model_ref->opt.disableflags |= mjDSBL_ISLAND;
   mj_forward(model.get(), data.get());
   mj_forward(model_ref.get(), data_ref.get());
-  EXPECT_EQ(data->efm_L[0], 2);
+  EXPECT_TRUE(data->nefmL == 0 || data->efm_L[0] < 0);
   EXPECT_EQ(data->qacc_smooth[2], 0);
   EXPECT_THAT(
       AsVector(data->qacc, model->nv),
@@ -9776,8 +9777,8 @@ TEST_F(ForwardTest, DiscreteCGSkipsQaccSmoothByDefault) {
     mj_step(model.get(), data.get());
     mj_step(model_ref.get(), data_ref.get());
     ASSERT_GT(data->nefc, 0);
-    ASSERT_GT(data->nefmL, 0);
-    EXPECT_EQ(data->efm_L[0], 2) << "effCholFill must not run at step " << step;
+    EXPECT_TRUE(data->nefmL == 0 || data->efm_L[0] < 0)
+        << "effChol must not be reserved at step " << step;
     for (int i = 0; i < model->nv; i++) {
       EXPECT_EQ(data->qacc_smooth[i], 0)
           << "qacc_smooth[" << i << "] not zeroed at step " << step;
@@ -9801,8 +9802,9 @@ TEST_F(ForwardTest, DiscreteCGSkipsQaccSmoothByDefault) {
   mju_copy(data_ref->qvel, data->qvel, model->nv);
   mj_forward(model.get(), data.get());
   mj_forward(model_ref.get(), data_ref.get());
-  EXPECT_EQ(data->efm_L[0], 2);
+  EXPECT_TRUE(data->nefmL == 0 || data->efm_L[0] < 0);
   mj_fwdAcceleration(model.get(), data.get());
+  ASSERT_GT(data->nefmL, 0);
   EXPECT_EQ(data->efm_L[0], 1);
   EXPECT_THAT(AsVector(data->qacc_smooth, model->nv),
               Pointwise(MjNear(1e-10, 1e-4),
@@ -9821,14 +9823,15 @@ TEST_F(ForwardTest, DiscreteCGSkipsQaccSmoothByDefault) {
   mj_resetData(model_ref.get(), data_ref.get());
   mj_step(model.get(), data.get());
   mj_step(model_ref.get(), data_ref.get());
-  EXPECT_EQ(data->efm_L[0], 2);
+  EXPECT_TRUE(data->nefmL == 0 || data->efm_L[0] < 0);
   EXPECT_EQ(data->qacc_smooth[0], 0);
   EXPECT_THAT(
       AsVector(data->qacc, model->nv),
       Pointwise(MjNear(1e-6, 1e-2), AsVector(data_ref->qacc, model->nv)));
 
-  // 2D flex + unconstrained free ball: CG runs monolithically (effCholReserved)
-  // so it still skips qacc_smooth and solves the unconstrained free ball too.
+  // 2D flex + unconstrained free ball: CG runs monolithically
+  // (mj_effCGMonolithic) so it still skips qacc_smooth and solves the
+  // unconstrained free ball too.
   constexpr char kClothAndBallXml[] = R"(
   <mujoco>
     <option integrator="discrete" solver="CG" iterations="200"
@@ -9861,7 +9864,7 @@ TEST_F(ForwardTest, DiscreteCGSkipsQaccSmoothByDefault) {
   mj_forward(mixed_ref.get(), mixed_ref_data.get());
   ASSERT_GT(mixed_data->nisland, 0);
   ASSERT_LT(mixed_data->nidof, mixed->nv);
-  EXPECT_EQ(mixed_data->efm_L[0], 2);
+  EXPECT_TRUE(mixed_data->nefmL == 0 || mixed_data->efm_L[0] < 0);
   EXPECT_EQ(mixed_data->qacc_smooth[2], 0);
   EXPECT_THAT(
       AsVector(mixed_data->qacc, mixed->nv),

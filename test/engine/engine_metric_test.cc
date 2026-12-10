@@ -653,7 +653,7 @@ TEST_F(MetricTest, EffSolve3DFlexExact) {
     data->qvel[0] = 0.7;
     data->qvel[1] = -0.4;
     mj_forward(model.get(), data.get());
-    EXPECT_EQ(data->nefmL, 0);
+    EXPECT_TRUE(data->nefmL == 0 || (data->nefmL == 1 && data->efm_L[0] < 0));
     verify_exact(model.get(), data.get());
   }
 
@@ -785,7 +785,7 @@ TEST_F(MetricTest, EffSolve3DFlexExact) {
     }
     EXPECT_EQ(data->warning[mjWARN_INERTIA].number, 0);
     ASSERT_GT(data->nefmcon, 0);
-    EXPECT_EQ(data->nefmL, 0);
+    EXPECT_TRUE(data->nefmL == 0 || (data->nefmL == 1 && data->efm_L[0] < 0));
     verify_exact(model.get(), data.get());
   }
 }
@@ -814,7 +814,7 @@ TEST_F(MetricTest, EffSolve3DFlexConvergence) {
   auto data = MakeData(model);
   mj_forward(model.get(), data.get());
   ASSERT_GT(data->nefmK, 0);
-  ASSERT_EQ(data->nefmL, 0);
+  ASSERT_TRUE(data->nefmL == 0 || (data->nefmL == 1 && data->efm_L[0] < 0));
 
   int nv = model->nv;
   vector<mjtNum> b(nv), x(nv), Ax(nv);
@@ -1497,7 +1497,8 @@ TEST_F(MetricTest, EffSolveNewtonDirect) {
   ASSERT_NO_FATAL_FAILURE(check_residual(m_tet.get(), d_tet.get()));
 
   // 4. Covered 2D cloth alongside a multi-DOF stiff tendon at iterations=0:
-  // effCholCoversMetric routes to effSolveNewton without eagerly filling efm_L.
+  // effCholCoversMetric routes directly to effSolveNewton without reserving or
+  // filling efm_L.
   static constexpr char kClothTendonXml[] = R"(
   <mujoco>
     <option integrator="discrete" solver="Newton" iterations="0"
@@ -1532,8 +1533,9 @@ TEST_F(MetricTest, EffSolveNewtonDirect) {
   MjDataPtr d_ten = MakeData(m_ten);
   d_ten->qpos[m_ten->nq - 2] = 0.05;
   mj_forward(m_ten.get(), d_ten.get());
-  ASSERT_GT(d_ten->nefmL, 0);
-  EXPECT_EQ(d_ten->efm_L[0], 2);  // EFF_CHOL_PENDING: efm_L not filled
+  // effChol not reserved when effSolveNewton runs (1-word EFF_NOMF_TAG).
+  ASSERT_EQ(d_ten->nefmL, 1);
+  EXPECT_EQ(d_ten->efm_L[0], -3);
   ASSERT_GT(d_ten->nefmT, 0);
   EXPECT_EQ(d_ten->warning[mjWARN_INERTIA].number, 0);
   ASSERT_NO_FATAL_FAILURE(check_residual(m_ten.get(), d_ten.get()));
@@ -3460,6 +3462,228 @@ TEST_F(MetricTest, EffShiftFlexCSRBranches) {
   )",
                "mixed_assembled_and_matrix_free", /*expect_csr=*/true,
                /*expect_mf=*/true);
+}
+
+// Verify lazy effCholReserve lifecycle: deferred past mj_effBuild on
+// constrained steps (holding EFF_ISLAND_TAG or NULL), allocated and factored
+// on first demand with no redundant re-allocation across mj_forwardSkip, safe
+// under mj_copyData, tight arenas, and multi-threaded island dispatch.
+TEST_F(MetricTest, LazyEffCholLifecycle) {
+  static constexpr char kTwoSheetsXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" solver="Newton" timestep="0.002"
+            viscosity="0.5" tolerance="1e-10"/>
+    <worldbody>
+      <flexcomp name="c0" type="grid" count="5 5 1" spacing="0.04 0.04 0.04"
+                pos="-0.3 0 0.5" radius="0.005" dim="2" mass="0.3">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+        <elasticity young="5e3" poisson="0.2" damping="0.02" elastic2d="bend"
+                    thickness="0.005"/>
+      </flexcomp>
+      <flexcomp name="c1" type="grid" count="5 5 1" spacing="0.04 0.04 0.04"
+                pos="0.3 0 0.5" radius="0.005" dim="2" mass="0.3">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+        <elasticity young="5e3" poisson="0.2" damping="0.02" elastic2d="bend"
+                    thickness="0.005"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr m = LoadModelFromString(kTwoSheetsXml, error, sizeof(error));
+  ASSERT_THAT(m, NotNull()) << error;
+  m->opt.tolerance = MjTol(1e-10, 1e-4);
+
+  // 1. Constrained discrete Newton skips effCholReserve: efm_L holds per-island
+  // lists (EFF_ISLAND_TAG = -1) with islands enabled, and NULL when disabled.
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->nisland, 2);
+  ASSERT_GT(d->nefmL, 0);
+  EXPECT_EQ(d->efm_L[0], -1);
+  int nefmL_island = d->nefmL;
+  mjtSize parena_island = d->parena;
+
+  // mj_copyData copies the unreserved island-list state cleanly.
+  MjDataPtr d_copy(mj_copyData(nullptr, m.get(), d.get()));
+  ASSERT_EQ(d_copy->nefmL, nefmL_island);
+  EXPECT_EQ(d_copy->efm_L[0], -1);
+
+  // Demanding qacc_smooth lazily reserves and fills effChol once, preserving
+  // exact (M + S) x = b residual.
+  mj_fwdAcceleration(m.get(), d.get());
+  ASSERT_GT(d->nefmL, nefmL_island);
+  EXPECT_EQ(d->efm_L[0], 1);
+  EXPECT_EQ(d->warning[mjWARN_CNSTRFULL].number, 0);
+  EXPECT_EQ(d->warning[mjWARN_INERTIA].number, 0);
+  const mjtNum* chol_ptr = d->efm_L;
+  int chol_len = d->nefmL;
+  mjtSize parena_after_chol = d->parena;
+  EXPECT_GT(parena_after_chol, parena_island);
+
+  // Re-running from mjSTAGE_POS invalidates and re-factors effChol in place
+  // without re-reserving or growing d->parena.
+  for (int i = 0; i < m->nv; i++) {
+    d->qvel[i] = 0.2 * (mju_Halton(i + 1, 3) - 0.5);
+  }
+  mj_forwardSkip(m.get(), d.get(), mjSTAGE_POS, /*skipsensor=*/1);
+  EXPECT_EQ(d->efm_L, chol_ptr);
+  EXPECT_EQ(d->nefmL, chol_len);
+  EXPECT_EQ(d->efm_L[0], 2);  // invalidated by viscosity update, not re-filled
+  EXPECT_EQ(d->parena, parena_after_chol);
+  mj_fwdAcceleration(m.get(), d.get());
+  EXPECT_EQ(d->efm_L, chol_ptr);
+  EXPECT_EQ(d->nefmL, chol_len);
+  EXPECT_EQ(d->efm_L[0], 1);
+  EXPECT_EQ(d->parena, parena_after_chol);
+
+  // Transitioning the unreserved copy via coldstart mj_forwardSkip(mjSTAGE_VEL)
+  // triggers lazy effCholReserve and matches d->qacc_smooth.
+  m->opt.disableflags |= mjDSBL_WARMSTART;
+  for (int i = 0; i < m->nv; i++) {
+    d_copy->qvel[i] = d->qvel[i];
+  }
+  mj_forwardSkip(m.get(), d_copy.get(), mjSTAGE_POS, /*skipsensor=*/1);
+  ASSERT_EQ(d_copy->nefmL, chol_len);
+  EXPECT_EQ(d_copy->efm_L[0], 1);
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_MJTNUM_EQ(d_copy->qacc_smooth[i], d->qacc_smooth[i]);
+  }
+  m->opt.disableflags &= ~mjDSBL_WARMSTART;
+
+  // 2. Multi-threaded constrained Newton skips effCholReserve on both islands
+  // and matches single-threaded qacc identically without racing.
+  MjDataPtr d_thr = MakeData(m);
+  mju_threadpool(d_thr.get(), 2);
+  MjDataPtr d_ref = MakeData(m);
+  for (int step = 0; step < 5; step++) {
+    mj_step(m.get(), d_thr.get());
+    mj_step(m.get(), d_ref.get());
+    ASSERT_GT(d_thr->nefmL, 0);
+    EXPECT_EQ(d_thr->efm_L[0], -1);
+  }
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_MJTNUM_EQ(d_thr->qacc[i], d_ref->qacc[i]);
+  }
+
+  // 3. Monolithic (islands disabled) caches the 1-word EFF_NOMF_TAG (-3)
+  // sentinel until demanded; tight-arena exhaustion warns cleanly and flips it
+  // in place to EFF_CHOL_FAILED_NOMF (-4) so repeated mj_effPrec calls do not
+  // re-run symbolic analysis or overflow.
+  m->opt.disableflags |= mjDSBL_ISLAND;
+  MjDataPtr d_mono = MakeData(m);
+  mj_forward(m.get(), d_mono.get());
+  ASSERT_EQ(d_mono->nefmL, 1);
+  EXPECT_EQ(d_mono->efm_L[0], -3);
+
+  mjtSize full_eff_parena = d_mono->parena;
+  std::vector<mjtNum> b(m->nv, 1.0), x(m->nv, 0.0);
+  mj_effPrec(m.get(), d_mono.get(), x.data(), b.data());
+  ASSERT_GT(d_mono->nefmL, 0);
+  EXPECT_EQ(d_mono->efm_L[0], 1);
+  mjtSize chol_delta = d_mono->parena - full_eff_parena;
+  ASSERT_GT(chol_delta, 0);
+
+  MjDataPtr d_tight = MakeData(m);
+  mj_forward(m.get(), d_tight.get());
+  ASSERT_EQ(d_tight->nefmL, 1);
+  ASSERT_EQ(d_tight->efm_L[0], -3);
+  // Leave room for the backbone preconditioner, not effChol.
+  d_tight->narena = d_tight->parena + m->nv * sizeof(mjtNum) * 16 + 4096;
+  d_tight->maxuse_arena = d_tight->parena;
+  MockWarningHandler warning_handler;
+  warning_handler.ExpectWarnings("Insufficient arena memory");
+  mj_effPrec(m.get(), d_tight.get(), x.data(), b.data());
+  int warn_after_first = d_tight->warning[mjWARN_CNSTRFULL].number;
+  EXPECT_GT(warn_after_first, 0);
+  ASSERT_EQ(d_tight->nefmL, 1);
+  EXPECT_EQ(d_tight->efm_L[0], -4);
+  // Subsequent calls hit the cached sentinel without emitting new warnings.
+  mj_effPrec(m.get(), d_tight.get(), x.data(), b.data());
+  EXPECT_EQ(d_tight->warning[mjWARN_CNSTRFULL].number, warn_after_first);
+  EXPECT_LE(d_tight->maxuse_arena, d_tight->narena);
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_TRUE(std::isfinite(x[i]));
+  }
+
+  // 4. Per-island tight-arena failure keeps the EFF_ISLAND_TAG buffer valid and
+  // caches the failure bit so repeated mj_effPrec calls do not re-warn.
+  m->opt.disableflags &= ~mjDSBL_ISLAND;
+  MjDataPtr d_isl_tight = MakeData(m);
+  mj_forward(m.get(), d_isl_tight.get());
+  ASSERT_GT(d_isl_tight->nefmL, 1);
+  ASSERT_EQ(d_isl_tight->efm_L[0], -1);
+  int nefmL_saved = d_isl_tight->nefmL;
+  d_isl_tight->narena =
+      d_isl_tight->parena + m->nv * sizeof(mjtNum) * 16 + 4096;
+  d_isl_tight->maxuse_arena = d_isl_tight->parena;
+  mj_effPrec(m.get(), d_isl_tight.get(), x.data(), b.data());
+  int isl_warn = d_isl_tight->warning[mjWARN_CNSTRFULL].number;
+  EXPECT_GT(isl_warn, 0);
+  EXPECT_EQ(d_isl_tight->nefmL, nefmL_saved);
+  EXPECT_EQ(d_isl_tight->efm_L[0], -1);
+  mj_effPrec(m.get(), d_isl_tight.get(), x.data(), b.data());
+  EXPECT_EQ(d_isl_tight->warning[mjWARN_CNSTRFULL].number, isl_warn);
+  EXPECT_LE(d_isl_tight->maxuse_arena, d_isl_tight->narena);
+
+  // 5. Large uncovered rigid tree alongside a small 2D cloth (nv >> 3*nb):
+  // verify lazy effCholReserve reserves downstream stack headroom cleanly.
+  std::string big_xml = R"(
+  <mujoco>
+    <option integrator="discrete" solver="CG" timestep="0.002"/>
+    <worldbody>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.05 0.05 0.05"
+                pos="0 0 1" radius="0.005" dim="2" mass="0.2">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e3" poisson="0.2" damping="0.02" elastic2d="both"
+                    thickness="0.005"/>
+      </flexcomp>
+  )";
+  for (int k = 0; k < 40; k++) {
+    big_xml += "<body pos=\"" + std::to_string(2 + k) +
+               " 0 1\"><freejoint/><geom type=\"sphere\" size=\"0.05\" "
+               "mass=\"0.1\" contype=\"0\" conaffinity=\"0\"/></body>";
+  }
+  big_xml += "</worldbody></mujoco>";
+  MjModelPtr m_big = LoadModelFromString(big_xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(m_big, NotNull()) << error;
+  ASSERT_GT(m_big->nv, 240);
+  MjDataPtr d_big_ref = MakeData(m_big);
+  mj_forward(m_big.get(), d_big_ref.get());
+  ASSERT_GT(d_big_ref->nefmL, 1);
+  ASSERT_EQ(d_big_ref->efm_L[0], 1);
+  EXPECT_EQ(d_big_ref->warning[mjWARN_CNSTRFULL].number, 0);
+  EXPECT_EQ(d_big_ref->warning[mjWARN_INERTIA].number, 0);
+  int saved_perm0 = m_big->efmC_perm[0];
+  m_big->efmC_perm[0] = -1;
+  MjDataPtr d_big_base = MakeData(m_big);
+  mj_forward(m_big.get(), d_big_base.get());
+  m_big->efmC_perm[0] = saved_perm0;
+  size_t lo = d_big_base->maxuse_arena + 1024;
+  size_t hi = d_big_ref->maxuse_arena + 4096;
+  for (int k = 0; k <= 8; k++) {
+    m_big->narena = lo + (hi > lo ? ((hi - lo) * k) / 8 : 0);
+    MjDataPtr d_sweep = MakeData(m_big);
+    mj_forward(m_big.get(), d_sweep.get());
+    EXPECT_LE(d_sweep->maxuse_arena, d_sweep->narena);
+  }
+
+  // 6. Monolithic CG skips effIslandBuild even with islands enabled and
+  // caches EFF_NOMF_TAG (-3), lazily reserving effChol on mj_fwdAcceleration.
+  m->opt.solver = mjSOL_CG;
+  MjDataPtr d_cg = MakeData(m);
+  mj_forward(m.get(), d_cg.get());
+  ASSERT_EQ(d_cg->nisland, 2);
+  ASSERT_EQ(d_cg->nefmL, 1);
+  EXPECT_EQ(d_cg->efm_L[0], -3);
+  mj_fwdAcceleration(m.get(), d_cg.get());
+  ASSERT_GT(d_cg->nefmL, 1);
+  EXPECT_EQ(d_cg->efm_L[0], 1);
 }
 
 }  // namespace

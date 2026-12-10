@@ -143,8 +143,8 @@ MJAPI int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int nL, int isl
 MJAPI void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
                             const mjtNum* L);
 
-// a constraint solve with this solver runs monolithically: CG when the step's metric buffer holds
-// the sparse factor, which leaves no room for the per-island lists, and sleep is off
+// a constraint solve with this solver runs monolithically: CG when the step qualifies for or
+// holds the sparse flex factor, and sleep is off
 int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver);
 
 // return 1 when forward dynamics can skip qacc_smooth and efc_b under constrained discrete Newton

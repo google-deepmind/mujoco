@@ -559,6 +559,21 @@ def _get_efm_data(
         mjm_tmp.flex_rigid[f] = True
   d = mujoco.MjData(mjm_tmp)
   mujoco.mj_fwdPosition(mjm_tmp, d)
+  if (
+    not efm_general_csr
+    and mjm_tmp.nv > 0
+    and int(d.nefmdof) > 0
+    and (int(d.nefmL) <= 1 or float(d.efm_L[0]) not in (1.0, 2.0))
+  ):
+    active_stiff = [f for f in range(mjm_tmp.nflex) if not mjm_tmp.flex_rigid[f] and _eff_flex_stiff_possible(mjm_tmp, f)]
+    if active_stiff and all(
+      int(mjm_tmp.flex_dim[f]) == 1 and int(mjm_tmp.flex_interp[f]) == 0 and _flex_simple(mjm_tmp, f) for f in active_stiff
+    ):
+      mjm_tmp.opt.solver = mujoco.mjtSolver.mjSOL_CG
+      mjm_tmp.opt.iterations = max(1, int(mjm_tmp.opt.iterations))
+      mjm_tmp.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_WARMSTART) | int(mujoco.mjtDisableBit.mjDSBL_ACTUATION)
+      d.qfrc_applied[:] = 1.0
+      mujoco.mj_forwardSkip(mjm_tmp, d, mujoco.mjtStage.mjSTAGE_POS, 1)
   return d
 
 

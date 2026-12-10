@@ -336,7 +336,7 @@ static void effMulAddMatrixFree(const mjModel* m, mjData* d, mjtNum* res, const 
 
 static int effCholReserved(const mjData* d);
 static int effCholNoMF(const mjData* d);
-static int effNoMatrixFree(const mjData* d, int nv);
+static int effNoMatrixFree(const mjData* d);
 
 
 // res += B*vec, the stiffness part of the metric. The per-dof diagonal classes are applied
@@ -419,7 +419,7 @@ void mj_effMulAdd(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec, i
   // Under CG, a standard flex is assembled only when all its attachments have fixed-frame XYZ
   // mappings; under Newton, general articulated flexes are assembled into efm_K too. Dispatch
   // un-assembled flexes individually: another flex's CSR must not suppress their operators.
-  if (!gen_csr && !effNoMatrixFree(d, m->nv)) {
+  if (!gen_csr && !effNoMatrixFree(d)) {
     effMulAddMatrixFree(m, d, res, vec);
   }
 }
@@ -430,20 +430,31 @@ void mj_effMulAdd(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec, i
 // factored by a reverse-order sparse Cholesky, blocked by vertex (effCholApplies); 3D flexes and
 // fallback flex dofs use the qH diagonal preconditioner.
 // The ordering is the model's: mj_setConst orders the vertices of the model's efm_K pattern by
-// minimum degree (mj_effCholSetConst, into efmC_perm). Each step analyses the pattern it
-// assembled under that ordering (effCholReserve), on the vertex graph
-// (mju_cholFactorSymbolicBlocked), and packs the analysis into the metric's buffer efm_L, next to
-// the factor it describes:
+// minimum degree (mj_effCholSetConst, into efmC_perm). Under IPC the step's vertex graph is
+// analysed eagerly in mj_effBuild (before mj_ipc manages the arena tail); otherwise both the
+// symbolic analysis (effCholReserve) and the numeric factorization (effCholFill) run lazily on
+// first demand (effCholEnsure), packing the analysis into d->efm_L next to the factor:
 //   [status][the analysis (effPackLayout)][nL factor values]
-// so the qH diagonal remains the fallback whenever the factor is unusable. The numeric
-// factorization runs lazily (effCholEnsure).
+// so the qH diagonal remains the fallback whenever the factor is unusable.
 
+// d->efm_L[0] status/tag values (valid in both float32 and float64):
+//   1                   factored 3x3 sparse Cholesky ready (nefmL > EFF_HDR)
+//   EFF_CHOL_PENDING    symbolic factor reserved, numeric values pending (nefmL > EFF_HDR)
+//   0                   symbolic factor reserved, numeric factorization failed (nefmL > EFF_HDR)
+//   EFF_ISLAND_TAG      per-island lists (nefmL > EFF_HDR); A[2] carries MF/NOCHOL bits
+//   EFF_CHOL_FAILED     1-word sentinel: lazy effCholReserve failed, matrix-free flex may exist
+//   EFF_NOMF_TAG        1-word sentinel: effChol unreserved, no matrix-free flex active
+//   EFF_CHOL_FAILED_NOMF  1-word sentinel: lazy reserve failed, no matrix-free flex active
 #define EFF_HDR 1
 #define EFF_CHOL_PENDING 2
 #define EFF_ISLAND_TAG -1
+#define EFF_CHOL_FAILED -2
+#define EFF_NOMF_TAG -3
+#define EFF_CHOL_FAILED_NOMF -4
 #define EFF_CHOL_MAXVERT 8192
 #define EFF_CHOL_PIVOT 1e-12
 #define EFF_CHOL_MF_BIT (1 << 30)
+#define EFF_ISLAND_NOCHOL_BIT (1 << 29)
 #define EFF_TREE_BLK_MAX 36
 #define EFF_TREE_BLK_CAP 16384
 
@@ -511,7 +522,7 @@ static void effCholStep(const mjData* d, mjEffChol* c) {
 
 static int effCholReserved(const mjData* d) {
   int nb = d->nefmdof;
-  return nb && d->nefmL > 0 && d->efm_L[0] >= 0;
+  return nb && d->nefmL > EFF_HDR && d->efm_L[0] >= 0;
 }
 
 static int effCholNoMF(const mjData* d) {
@@ -542,7 +553,7 @@ static int effIslandTail(const mjModel* m, const mjData* d, int nb) {
 static void effIslandPackLayout(int* A, mjEffIsland* isl) {
   isl->nisland = A[0];
   isl->nb = A[1];
-  isl->nflex = A[2];
+  isl->nflex = A[2] & ~(EFF_CHOL_MF_BIT | EFF_ISLAND_NOCHOL_BIT);
   int* p = A + 3;
   isl->cov_adr = p;   p += isl->nisland + 1;
   isl->cov_ind = p;   p += isl->nb;
@@ -551,7 +562,7 @@ static void effIslandPackLayout(int* A, mjEffIsland* isl) {
 }
 
 static int effIslandStep(const mjData* d, mjEffIsland* isl) {
-  if (d->nefmL <= 0 || d->efm_L[0] != EFF_ISLAND_TAG) {
+  if (d->nefmL <= EFF_HDR || d->efm_L[0] != EFF_ISLAND_TAG) {
     return 0;
   }
   int* A = (int*)(d->efm_L + EFF_HDR);
@@ -562,12 +573,33 @@ static int effIslandStep(const mjData* d, mjEffIsland* isl) {
   return 1;
 }
 
-static int effNoMatrixFree(const mjData* d, int nv) {
+static int effCholFailed(const mjData* d) {
+  if (d->nefmL <= 0) {
+    return 0;
+  }
+  if (d->efm_L[0] == EFF_CHOL_FAILED || d->efm_L[0] == EFF_CHOL_FAILED_NOMF) {
+    return 1;
+  }
+  if (d->nefmL > EFF_HDR && d->efm_L[0] == EFF_ISLAND_TAG) {
+    const int* A = (const int*)(d->efm_L + EFF_HDR);
+    return (A[2] & EFF_ISLAND_NOCHOL_BIT) != 0;
+  }
+  return 0;
+}
+
+static int effNoMatrixFree(const mjData* d) {
   if (effCholNoMF(d)) {
     return 1;
   }
-  mjEffIsland isl;
-  return d->nidof == nv && effIslandStep(d, &isl) && isl.flex_adr[isl.nisland] == 0;
+  if (d->nefmL == EFF_HDR &&
+      (d->efm_L[0] == EFF_NOMF_TAG || d->efm_L[0] == EFF_CHOL_FAILED_NOMF)) {
+    return 1;
+  }
+  if (d->nefmL > EFF_HDR && d->efm_L[0] == EFF_ISLAND_TAG) {
+    const int* A = (const int*)(d->efm_L + EFF_HDR);
+    return (A[2] & EFF_CHOL_MF_BIT) == 0;
+  }
+  return 0;
 }
 
 static mjtNum* effCholStepValues(const mjData* d, const mjEffChol* c) {
@@ -1158,16 +1190,24 @@ static void effCholMinDegree(mjData* d, int nb, const int* kadr, const int* knbr
 // count or collect unordered covered-vertex block pairs coupled by passive flex contacts whose
 // participating dofs are all covered (skipping mixed covered/uncovered contacts avoids a
 // one-sided preconditioner term that squares the contact condition number)
-static int effCholContactPairs(const mjData* d, const int* blk, int nb,
+static int effCholContactPairs(const mjModel* m, const mjData* d, const int* blk, int nb,
                                int* vmark, int* vlist, int* cpair) {
-  int np = 0;
+  int np = 0, last_conid = -1;
+  int is_sparse = mj_isSparse(m);
   for (int k=0; k < nb; k++) vmark[k] = -1;
   for (int adr=0, cid=0; adr < d->nefmcon; cid++) {
     int nnz = d->efm_con_ind[adr];
+    int tag = d->efm_con_ind[adr + 1];
     mjtNum scale = d->efm_con_val[adr];
     const int* ci = d->efm_con_ind + adr + 2;
     adr += 2 + nnz;
     if (scale <= 0) {
+      continue;
+    }
+    // in sparse mode tangent friction rows (~conid) share their preceding normal row's vertex
+    // support when all participating dofs are covered; in dense mode rows are compacted
+    // individually, so inspect each tangent row directly
+    if (is_sparse && tag < 0 && last_conid >= 0 && tag == ~last_conid) {
       continue;
     }
     int mvert = 0, all_cov = 1;
@@ -1183,7 +1223,13 @@ static int effCholContactPairs(const mjData* d, const int* blk, int nb,
       }
     }
     if (!all_cov) {
+      if (tag >= 0) {
+        last_conid = -1;
+      }
       continue;
+    }
+    if (tag >= 0) {
+      last_conid = tag;
     }
     if (cpair) {
       for (int u=0; u < mvert; u++) {
@@ -1510,7 +1556,7 @@ static int effCholBegin(const mjModel* m, mjData* d, int nb, const int* dofid, c
     int *cadr = NULL, *cnbr = NULL, nc = 0;
     if (np_con > 0) {
       int* cpair = effInts(d, 2*(size_t)np_con);
-      effCholContactPairs(d, blk, nb, mark, adr, cpair);
+      effCholContactPairs(m, d, blk, nb, mark, adr, cpair);
       effPairCSR(d, nb, cpair, np_con, &cadr, &cnbr);
       nc = cadr[nb];
     }
@@ -2138,8 +2184,56 @@ static void effCholFill(const mjModel* m, mjData* d, const mjEffChol* c, mjtNum*
   mj_freeStack(d);
 }
 
+static int effCholCanReserve(const mjModel* m, const mjData* d) {
+  return d->nefmK > 0 && d->nefmdof > 0 && d->efm_dofid != NULL && m->nflexedge > 0 &&
+         !effCholReserved(d) && !effCholFailed(d) && !mjENABLED(mjENBL_IPC) &&
+         effCholApplies(m, d, d->nefmdof, d->efm_dofid);
+}
+
+static void effCholMarkFailed(mjData* d) {
+  if (d->nefmL > EFF_HDR && d->efm_L[0] == EFF_ISLAND_TAG) {
+    int* A = (int*)(d->efm_L + EFF_HDR);
+    A[2] |= EFF_ISLAND_NOCHOL_BIT;
+    return;
+  }
+  if (d->nefmL == EFF_HDR && d->efm_L[0] == EFF_NOMF_TAG) {
+    d->efm_L[0] = EFF_CHOL_FAILED_NOMF;
+    return;
+  }
+  if (d->nefmL == 0 && mj_stackBytesAvailable(d) >= effNumBytes(EFF_HDR)) {
+    mjtNum* p = (mjtNum*)mj_arenaAllocByte(d, sizeof(mjtNum)*EFF_HDR, _Alignof(mjtNum));
+    if (p) {
+      p[0] = EFF_CHOL_FAILED;
+      d->efm_L = p;
+      d->nefmL = EFF_HDR;
+    }
+  }
+}
+
+static mjtNum* effCholReserve(const mjModel* m, mjData* d, int nb, const int* dofid,
+                              size_t extra_headroom, int* ntail);
+
 static void effCholEnsure(const mjModel* m, mjData* d) {
-  if (!effCholReserved(d) || d->efm_L[0] != EFF_CHOL_PENDING) {
+  if (d->threadlock) {
+    return;
+  }
+  if (!effCholReserved(d)) {
+    if (!effCholCanReserve(m, d)) {
+      return;
+    }
+    int nb = d->nefmdof, nv = m->nv, ntail = 0;
+    size_t extra = mj_stackFrameBytes() + 4*effNumBytes((size_t)nv) +
+                   mjMAX(mj_stackFrameBytes() + 2*effNumBytes(3*(size_t)nb),
+                         mj_effMulAddScratch(m, d));
+    mjtNum* B = effCholReserve(m, d, nb, d->efm_dofid, extra, &ntail);
+    if (!B) {
+      effCholMarkFailed(d);
+      return;
+    }
+    d->efm_L = B;
+    d->nefmL = ntail;
+  }
+  if (d->efm_L[0] != EFF_CHOL_PENDING) {
     return;
   }
   d->efm_L[0] = 0;
@@ -2226,8 +2320,9 @@ static void effCholApply(mjData* d, const mjEffChol* c, mjtNum* x, const mjtNum*
 static int effMatrixFree(const mjModel* m, const mjData* d);
 
 // analyse the step's efm_K (+ passive contact) pattern and allocate d->efm_L with the analysis
-// and the factor
-static mjtNum* effCholReserve(const mjModel* m, mjData* d, int nb, const int* dofid, int* ntail) {
+// and the factor; extra_headroom bytes are kept free after reservation for downstream stack frames
+static mjtNum* effCholReserve(const mjModel* m, mjData* d, int nb, const int* dofid,
+                              size_t extra_headroom, int* ntail) {
   *ntail = 0;
   if (!effCholApplies(m, d, nb, dofid)) {
     return NULL;
@@ -2251,7 +2346,7 @@ static mjtNum* effCholReserve(const mjModel* m, mjData* d, int nb, const int* do
     mj_markStack(d);
     int* vmark = effInts(d, nb);
     int* vlist = effInts(d, nb);
-    np_con = effCholContactPairs(d, blk, nb, vmark, vlist, NULL);
+    np_con = effCholContactPairs(m, d, blk, nb, vmark, vlist, NULL);
     mj_freeStack(d);
     if (np_con > 0) {
       size_t con_sym = base_bytes + effCholAnalysisBytes(m, nb, kcap, (size_t)np_con);
@@ -2279,20 +2374,21 @@ static mjtNum* effCholReserve(const mjModel* m, mjData* d, int nb, const int* do
     return NULL;
   }
   size_t npack = effPackNums(nb, pass.nL);
-  if (avail < effCholReserveBytes(nb, nv, pass.nL, npack)) {
-    mj_freeStack(d);
-    mj_warning(d, mjWARN_CNSTRFULL, d->narena);
-    return NULL;
-  }
   int tail = EFF_HDR + (int)npack + pass.nL;
-  if (mj_stackBytesAvailable(d) < effNumBytes((size_t)tail)) {
+  size_t tail_bytes = effNumBytes((size_t)tail);
+  size_t need_res = effCholReserveBytes(nb, nv, pass.nL, npack);
+  if (extra_headroom && tail_bytes + extra_headroom > need_res) {
+    need_res = tail_bytes + extra_headroom;
+  }
+  if (avail < need_res || mj_stackBytesAvailable(d) < tail_bytes) {
     mj_freeStack(d);
     mj_warning(d, mjWARN_CNSTRFULL, d->narena);
     return NULL;
   }
-  mjtNum* B = (mjtNum*)effAlloc(d, sizeof(mjtNum)*(size_t)tail, _Alignof(mjtNum));
+  mjtNum* B = (mjtNum*)mj_arenaAllocByte(d, sizeof(mjtNum)*(size_t)tail, _Alignof(mjtNum));
   if (!B) {
     mj_freeStack(d);
+    mj_warning(d, mjWARN_CNSTRFULL, d->narena);
     return NULL;
   }
   B[0] = EFF_CHOL_PENDING;
@@ -2307,16 +2403,16 @@ static mjtNum* effCholReserve(const mjModel* m, mjData* d, int nb, const int* do
   return B;
 }
 
-static int effCholReady(const mjModel* m, mjData* d, int is_island, mjEffChol* cs) {
-  if (!effCholReserved(d)) {
-    return 0;
-  }
-  if (is_island && d->efm_L[0] == EFF_CHOL_PENDING && d->threadlock) {
-    return 0;
-  }
-  effCholEnsure(m, d);
-  if (d->efm_L[0] != 1) {
-    return 0;
+static int effCholReady(const mjModel* m, mjData* d, mjEffChol* cs) {
+  if (d->threadlock) {
+    if (!effCholReserved(d) || d->efm_L[0] != 1) {
+      return 0;
+    }
+  } else {
+    effCholEnsure(m, d);
+    if (!effCholReserved(d) || d->efm_L[0] != 1) {
+      return 0;
+    }
   }
   effCholStep(d, cs);
   if (mj_stackBytesAvailable(d) < mj_stackFrameBytes() + 2*effNumBytes(cs->n)) {
@@ -2325,9 +2421,9 @@ static int effCholReady(const mjModel* m, mjData* d, int is_island, mjEffChol* c
   return 1;
 }
 
-static int effCholSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
+static int effCholSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, int flg_chol) {
   mjEffChol cs;
-  if (!effCholReady(m, d, /*is_island=*/0, &cs)) {
+  if (!flg_chol || !effCholReady(m, d, &cs)) {
     return 0;
   }
   effCholApply(d, &cs, x, b, effCholStepValues(d, &cs));
@@ -2335,8 +2431,9 @@ static int effCholSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b)
 }
 
 
-// Record the covered vertex triples (d->efm_dofid, d->nefmdof) of the flex part of (M + K), and
-// for 1D rods and 2D flexes reserve the sparse Cholesky factor of the covered block (effCholReserve).
+// Record the covered vertex triples (d->efm_dofid, d->nefmdof) of the flex part of (M + K).
+// Under IPC, eagerly reserve the sparse Cholesky factor before mj_ipc takes ownership of the arena
+// tail; otherwise defer effCholReserve lazily until effCholEnsure is first invoked.
 static void effBlocks(const mjModel* m, mjData* d) {
   int nv = m->nv;
 
@@ -2348,7 +2445,10 @@ static void effBlocks(const mjModel* m, mjData* d) {
   int* adr = (int*) effAlloc(d, sizeof(int)*(nb > 0 ? nb : 1), _Alignof(int));
   effCoveredBlocks(m, nv, d->efm_K_rownnz, adr);
   int ntail = 0;
-  mjtNum* B = effCholReserve(m, d, nb, adr, &ntail);
+  mjtNum* B = NULL;
+  if (mjENABLED(mjENBL_IPC)) {
+    B = effCholReserve(m, d, nb, adr, /*extra_headroom=*/0, &ntail);
+  }
   d->efm_L = B;
   d->efm_dofid = adr;
   d->nefmdof = nb;
@@ -2608,9 +2708,9 @@ static void effTwistSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* 
 }
 
 
-// L: folded per-dof diagonal (mj_effPrecFold), or NULL
+// L: folded per-dof diagonal (mj_effPrecFold), or NULL; flg_chol=0 suppresses lazy effChol lookup
 static void effBlockApply(const mjModel* m, mjData* d, const mjtNum* L, mjtNum* x,
-                          const mjtNum* b) {
+                          const mjtNum* b, int flg_chol) {
   int nv = m->nv;
 
   // every dof a covered triple: folded diagonal (CG) or sparse factor (1D/2D) is the whole
@@ -2636,7 +2736,7 @@ static void effBlockApply(const mjModel* m, mjData* d, const mjtNum* L, mjtNum* 
       }
       return;
     }
-    if (effCholSolve(m, d, x, b)) {
+    if (effCholSolve(m, d, x, b, flg_chol)) {
       return;
     }
   }
@@ -2651,7 +2751,7 @@ static void effBlockApply(const mjModel* m, mjData* d, const mjtNum* L, mjtNum* 
     rhs = buf;
   }
   mjEffChol cs;
-  int use_chol = !L && effCholReady(m, d, /*is_island=*/0, &cs);
+  int use_chol = !L && flg_chol && effCholReady(m, d, &cs);
   int use_fold = (L != NULL) && (d->nefmdof > 0);
 
   // dofs no factor covers: backbone solve, using the qH backbone factor when diagonal
@@ -3723,7 +3823,7 @@ void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
   // block-apply is the exact metric solve, skip the iteration. Beyond the saved iterations,
   // the direct solve is block-decoupled across trees, which sleeping trees rely on
   if (!d->nefmT && !d->nefmA && !d->nefmcon && !mj_effFlexAny(m)) {
-    effBlockApply(m, d, NULL, x, b);
+    effBlockApply(m, d, NULL, x, b, /*flg_chol=*/0);
     return;
   }
 
@@ -3739,14 +3839,15 @@ void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
 
   // Newton: solve (M + S) directly by Cholesky unless 3x3-block effChol already covers the metric
   // (falls through to PCG only if a flex remains matrix-free or stack space is exhausted);
-  // defer effCholReady so d->efm_L is not filled when effSolveNewton will solve from scratch
+  // defer effCholReady so d->efm_L stays unreserved when effSolveNewton solves from scratch
   int chol_ready = -1;
   if (m->opt.solver == mjSOL_NEWTON && !effMatrixFree(m, d)) {
-    int chol_covers = m->opt.iterations > 0 && effCholReserved(d) && !efmGeneralCSR(d) &&
-                      effCholCoversMetric(m, d);
+    int chol_covers = m->opt.iterations > 0 &&
+                      (effCholReserved(d) || effCholCanReserve(m, d)) &&
+                      !efmGeneralCSR(d) && effCholCoversMetric(m, d);
     if (chol_covers) {
       mjEffChol cs;
-      chol_ready = effCholReady(m, d, /*is_island=*/0, &cs);
+      chol_ready = effCholReady(m, d, &cs);
       chol_covers = chol_ready;
     }
     if (!chol_covers && effSolveNewton(m, d, x, b)) {
@@ -3755,7 +3856,7 @@ void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
   }
   if (chol_ready < 0) {
     mjEffChol cs;
-    chol_ready = effCholReady(m, d, /*is_island=*/0, &cs);
+    chol_ready = effCholReady(m, d, &cs);
   }
 
   mj_markStack(d);
@@ -3780,7 +3881,7 @@ void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
     mjtNum* z = mjSTACKALLOC(d, nv, mjtNum);
     mjtNum* p = mjSTACKALLOC(d, nv, mjtNum);
     mjtNum* Ap = mjSTACKALLOC(d, nv, mjtNum);
-    effBlockApply(m, d, NULL, z, r);
+    effBlockApply(m, d, NULL, z, r, chol_ready);
     mju_copy(p, z, nv);
     mjtNum rz = mju_dot(r, z, nv);
     for (int it = 0; it < m->opt.iterations; it++) {
@@ -3794,7 +3895,7 @@ void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
       mju_addToScl(x, p, alpha, nv);
       mju_addToScl(r, Ap, -alpha, nv);
       if (mju_dot(r, r, nv) < tol) { capped = 0; break; }
-      effBlockApply(m, d, NULL, z, r);
+      effBlockApply(m, d, NULL, z, r, chol_ready);
       mjtNum rznew = mju_dot(r, z, nv);
       // residual exhausted: r'z underflowed to zero, next direction would be 0/0
       if (rznew <= 0) { capped = 0; break; }
@@ -3832,7 +3933,7 @@ void mj_effPrec(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
 
   // active metric: apply the step's metric preconditioner
   if (d->efm_active) {
-    effBlockApply(m, d, NULL, x, b);
+    effBlockApply(m, d, NULL, x, b, /*flg_chol=*/1);
     return;
   }
 
@@ -4277,18 +4378,19 @@ int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int nL, int island, i
 // mj_effPrec with the folded blocks L (mj_effPrecFold) in place of the step's factor
 void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, const mjtNum* L) {
   if (d->efm_active) {
-    effBlockApply(m, d, L, x, b);
+    effBlockApply(m, d, L, x, b, /*flg_chol=*/1);
     return;
   }
   mj_effPrec(m, d, x, b);
 }
 
 
-// the step's metric buffer holds the sparse factor, which leaves no room for the per-island lists
-// (effIslandBuild) that keep the island-local metric operators off O(nefmdof) scans: a CG solve
-// then runs monolithically, unless sleep needs the island path
+// CG runs monolithically when 1D/2D flexes qualify for (or already hold) the sparse factor and
+// sleep is off: avoids per-island gather/scatter and keeps qacc_smooth skipped when unconstrained
+// DOFs coexist with a constrained flex
 int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver) {
-  return solver == mjSOL_CG && d->efm_active && !mjENABLED(mjENBL_SLEEP) && effCholReserved(d);
+  return solver == mjSOL_CG && d->efm_active && !mjENABLED(mjENBL_SLEEP) &&
+         (effCholReserved(d) || effCholCanReserve(m, d));
 }
 
 
@@ -4399,12 +4501,16 @@ size_t mj_effMulAddScratch(const mjModel* m, const mjData* d) {
 
 
 static size_t effCholApplyScratch(const mjModel* m, const mjData* d) {
-  if (!effCholReserved(d)) {
-    return 0;
+  if (effCholReserved(d)) {
+    mjEffChol c;
+    effCholStep(d, &c);
+    return mjMAX(mj_stackFrameBytes() + 2*effNumBytes(c.n), effCholFillBytes(&c, m->nv));
   }
-  mjEffChol c;
-  effCholStep(d, &c);
-  return mjMAX(mj_stackFrameBytes() + 2*effNumBytes(c.n), effCholFillBytes(&c, m->nv));
+  if (effCholCanReserve(m, d)) {
+    size_t n = 3*(size_t)d->nefmdof;
+    return mjMAX(mj_stackFrameBytes() + 2*effNumBytes(n), effFillBytes(d->nefmdof, m->nv));
+  }
+  return 0;
 }
 
 
@@ -4656,7 +4762,7 @@ static int effShiftFlexCSR(const mjModel* m, mjData* d, mjtNum h) {
   }
 
   // apply any remaining matrix-free (non-assembled) flexes individually
-  if (!effNoMatrixFree(d, m->nv)) {
+  if (!effNoMatrixFree(d)) {
     for (int f = 0; f < m->nflex; f++) {
       if (m->flex_rigid[f]) continue;
       if (m->flex_interp[f] > 0) {
@@ -5039,10 +5145,13 @@ static void effIslandBuild(const mjModel* m, mjData* d) {
   int nisland = d->nisland;
   int nb = d->nefmdof;
   int ntail = effIslandTail(m, d, nb);
-  d->efm_L = EFMALLOC(mjtNum, ntail);
+  mjtNum* tail = (mjtNum*)mj_arenaAllocByte(d, sizeof(mjtNum)*(size_t)ntail, _Alignof(mjtNum));
+  if (!tail) {
+    return;
+  }
+  d->efm_L = tail;
   d->nefmL = ntail;
 
-  mjtNum* tail = d->efm_L;
   mju_zero(tail, ntail);
   tail[0] = EFF_ISLAND_TAG;
   int* A = (int*)(tail + EFF_HDR);
@@ -5076,31 +5185,36 @@ static void effIslandBuild(const mjModel* m, mjData* d) {
   mju_zeroInt(isl.flex_adr, nisland + 1);
   int gen_csr = efmGeneralCSR(d);
   int interp_asm = d->nefmK && (gen_csr || mjd_flexInterpAssemblable(m));
+  int any_mf = 0;
   for (int f=0; f < m->nflex; f++) {
     if (!flexMatrixFree(m, d, f, interp_asm, gen_csr)) {
       continue;
     }
+    any_mf = 1;
     int island = flexIsland(m, d, f);
     if (island >= 0 && island < nisland) {
       isl.flex_adr[island + 1]++;
     }
   }
-  for (int c=0; c < nisland; c++) {
-    isl.flex_adr[c + 1] += isl.flex_adr[c];
-  }
-  for (int f=0; f < m->nflex; f++) {
-    if (!flexMatrixFree(m, d, f, interp_asm, gen_csr)) {
-      continue;
+  if (any_mf) {
+    A[2] |= EFF_CHOL_MF_BIT;
+    for (int c=0; c < nisland; c++) {
+      isl.flex_adr[c + 1] += isl.flex_adr[c];
     }
-    int island = flexIsland(m, d, f);
-    if (island >= 0 && island < nisland) {
-      isl.flex_ind[isl.flex_adr[island]++] = f;
+    for (int f=0; f < m->nflex; f++) {
+      if (!flexMatrixFree(m, d, f, interp_asm, gen_csr)) {
+        continue;
+      }
+      int island = flexIsland(m, d, f);
+      if (island >= 0 && island < nisland) {
+        isl.flex_ind[isl.flex_adr[island]++] = f;
+      }
     }
+    for (int c=nisland; c > 0; c--) {
+      isl.flex_adr[c] = isl.flex_adr[c - 1];
+    }
+    isl.flex_adr[0] = 0;
   }
-  for (int c=nisland; c > 0; c--) {
-    isl.flex_adr[c] = isl.flex_adr[c - 1];
-  }
-  isl.flex_adr[0] = 0;
 }
 
 
@@ -5152,7 +5266,7 @@ void mj_effMulAddIsland(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* 
                         int island) {
   // single island covering all dofs with no matrix-free flexes: maps are identity
   if (d->nisland == 1 && d->nidof == m->nv &&
-      (efmGeneralCSR(d) || effNoMatrixFree(d, m->nv))) {
+      (efmGeneralCSR(d) || effNoMatrixFree(d))) {
     mj_effMulAdd(m, d, res, vec, /*flg_contact=*/1);
     return;
   }
@@ -5391,7 +5505,8 @@ void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, i
   mjEffIsland isl;
   int has_isl = effIslandStep(d, &isl);
   int has_cov = has_isl && (isl.cov_adr[island] < isl.cov_adr[island + 1]);
-  if (!has_isl && d->nefmdof && (L || effCholReserved(d))) {
+  if (!has_isl && d->nefmdof &&
+      (L || effCholReserved(d) || (!d->threadlock && effCholCanReserve(m, d)))) {
     for (int c=0, lo=0; c + 2 < nv; c++) {
       int i = idof2dof[c];
       if (d->efm_K_rownnz[i] > 0 && effFindDof(d->efm_dofid, d->nefmdof, i, &lo) >= 0) {
@@ -5401,7 +5516,10 @@ void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, i
     }
   }
   mjEffChol cs;
-  int use_chol = !L && has_cov && effCholReady(m, d, /*is_island=*/1, &cs);
+  int use_chol = !L && has_cov && effCholReady(m, d, &cs);
+  if (use_chol) {
+    has_isl = effIslandStep(d, &isl);
+  }
   int use_fold = (L != NULL) && has_cov;
   int has_twist = 0;
   if (d->efm_sdiag) {
@@ -5977,17 +6095,33 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
     mju_zeroInt(d->efm_K_rowadr, nv);
   }
 
-  // per-island flex/triple lists for mj_effMulAddIsland and mj_effPrecIsland
+  // per-island flex/triple lists for mj_effMulAddIsland and mj_effPrecIsland; skip on
+  // monolithic CG steps, which never index per-island lists
   if (d->nisland > 0 && d->nefc > 0 && m->nflex > 0 &&
-      !mjENABLED(mjENBL_IPC) && !effCholReserved(d)) {
+      !mjENABLED(mjENBL_IPC) && !effCholReserved(d) &&
+      !mj_effCGMonolithic(m, d, m->opt.solver)) {
     effIslandBuild(m, d);
+  }
+
+  // cache the no-matrix-free state via a 1-word sentinel whenever no factor or island list was
+  // allocated (e.g., islands disabled or monolithic CG), avoiding per-iteration flex scans
+  if (flg_factor && !gen_csr && d->nefmL == 0 && d->nefmK > 0 &&
+      !mjENABLED(mjENBL_IPC) && !effMatrixFree(m, d)) {
+    mjtNum* p = (mjtNum*)mj_arenaAllocByte(d, sizeof(mjtNum)*EFF_HDR, _Alignof(mjtNum));
+    if (p) {
+      p[0] = EFF_NOMF_TAG;
+      d->efm_L = p;
+      d->nefmL = EFF_HDR;
+    }
   }
 
   // aggregated lower-triangular CSR of passive flex contacts (optional; reserved after
   // effIslandBuild so it cannot starve mandatory arena allocations; values filled lazily on
   // first use; skipped under IPC or when 3x3 sparse Cholesky covers the whole step)
   if (flg_factor && d->nefmcon > 0 && !mjENABLED(mjENBL_IPC) &&
-      !(effCholReserved(d) && effCholCoversMetric(m, d) && !d->nefc && !d->nefmT && !d->nefmA)) {
+      !(!d->nefc && !d->nefmT && !d->nefmA &&
+        (effCholReserved(d) || effCholCanReserve(m, d)) &&
+        effCholCoversMetric(m, d))) {
     effConKReserve(m, d);
   }
 }

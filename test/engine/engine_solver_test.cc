@@ -1173,7 +1173,10 @@ TEST_F(SolverTest, Discrete2DFlexNewtonSparseMatchesDense) {
       mj_forward(model.get(), data_sparse.get());
 
       ASSERT_GT(data_sparse->nefc, 0);
-      EXPECT_GT(data_sparse->nefmL, 0);
+      // Constrained discrete Newton skips qacc_smooth, so effChol is not
+      // reserved eagerly (efm_L holds island lists or is empty when
+      // monolithic).
+      EXPECT_TRUE(data_sparse->nefmL == 0 || data_sparse->efm_L[0] < 0);
       EXPECT_EQ(data_sparse->warning[mjWARN_INERTIA].number, 0);
       EXPECT_EQ(data_sparse->warning[mjWARN_BADQACC].number, 0);
       EXPECT_EQ(data_sparse->warning[mjWARN_CNSTRFULL].number, 0);
