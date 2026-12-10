@@ -408,6 +408,291 @@ static void actGravcomp(const mjModel* m, mjData* d) {
 }
 
 
+// compute act_dot for stateful actuators (may slew-rate-limit entries of ctrl in place)
+static void actDynamics(const mjModel* m, mjData* d, mjtNum* ctrl, int sleep_filter) {
+  int nactuator = m->nactuator;
+  for (int i=0; i < nactuator; i++) {
+    int act_first = m->actuator_actadr[i];
+    if (act_first < 0) {
+      continue;
+    }
+
+    if (sleep_filter && mj_actuatorSleepState(m, d, i) == mjS_ASLEEP) {
+      continue;
+    }
+
+    // addresses of the actuator's input and output blocks
+    int uadr = m->actuator_ctrladr[i];
+    int oadr = m->actuator_outadr[i];
+
+    // zero act_dot for actuator plugins
+    int actnum = m->actuator_actnum[i];
+    if (actnum) {
+      mju_zero(d->act_dot + act_first, actnum);
+    }
+
+    // extract info
+    const mjtNum* dynprm = m->actuator_dynprm + i*mjNDYN;
+    mjtDyn dyntype = m->actuator_dyntype[i];
+
+    // index into the last element in act. For most actuators it's also the
+    // first element, but actuator plugins might store their own state in act
+    int act_last = act_first + actnum - 1;
+
+    // compute act_dot according to dynamics type
+    switch (dyntype) {
+    case mjDYN_INTEGRATOR: {        // simple integrator, one per control
+      int num = m->actuator_ctrlnum[i];
+      for (int j=0; j < num; j++) {
+        d->act_dot[act_last-num+1+j] = ctrl[uadr+j];
+      }
+      break;
+    }
+
+    case mjDYN_FILTER:              // linear filter: dynprm = tau
+    case mjDYN_FILTEREXACT: {
+      // rotational setpoint: filter toward the representative nearest the current act
+      mjtNum u = wrapActSetpoint(m, i, ctrl[uadr], d->act[act_last]);
+      mjtNum tau = mju_max(mjMINVAL, dynprm[0]);
+      d->act_dot[act_last] = (u - d->act[act_last]) / tau;
+      break;
+    }
+
+    case mjDYN_MUSCLE:              // muscle model: dynprm = (tau_act, tau_deact)
+      d->act_dot[act_last] = mju_muscleDynamics(ctrl[uadr], d->act[act_last], dynprm);
+      break;
+
+    case mjDYN_PID: {               // PID controller states, slot order: slew, integral
+      int adr = act_first;
+      mjtNum period = wrapPeriod(m, i);
+
+      // slew rate limiting of the position setpoint
+      mjtNum slew_s = dynprm[1];
+      if (slew_s > 0) {
+        ctrl[uadr] = slewLimit(ctrl[uadr], d->act[adr], slew_s, m->opt.timestep,
+                               period, d->act_dot + adr);
+        adr++;
+      }
+
+      // integral of the position error
+      if (m->actuator_gainprm[mjNGAIN*i] > 0) {
+        mjtNum err = ctrl[uadr] - d->actuator_length[oadr];
+
+        // rotational transmission: error on the circle
+        if (period > 0) {
+          err -= period*mju_round(err/period);
+        }
+
+        // anti-windup: stop accumulating beyond imax
+        d->act_dot[adr] = clampIntegralDot(err, d->act[adr], dynprm[0]);
+      }
+      break;
+    }
+
+    case mjDYN_DCMOTOR: {           // DC motor: up to 5 optional states
+      const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
+
+      // verify allocated state size matches parameters; SHOULD NOT OCCUR
+      if (mj_dcmotorSlots(dynprm, gainprm).num_slots != actnum) {
+        mjERROR("inconsistent state array dimension in DC motor (actuator %d)", i);
+      }
+
+      int adr = act_first;
+      mjtNum velocity = d->actuator_velocity[oadr];
+      mjtNum R = gainprm[0];   // resistance
+      mjtNum K = gainprm[1];   // motor constant
+      mjtNum ki = gainprm[5];  // integral gain
+      mjtNum te = dynprm[0];   // electrical time constant
+
+      // slot order: slew, integral, temperature, bristle, current
+
+      // controller state: slew rate limiting
+      mjtNum slew_s = dynprm[7];  // slew rate limit
+      if (slew_s > 0) {
+        ctrl[uadr] = slewLimit(ctrl[uadr], d->act[adr], slew_s, m->opt.timestep,
+                               0, d->act_dot + adr);
+        adr++;
+      }
+
+      // controller state: integral of the position error (setpoint mode only)
+      mjtNum x_I = 0;
+      if (ki > 0) {
+        x_I = d->act[adr];
+        // clamp act_dot based on integral state
+        mjtNum err = ctrl[uadr] - d->actuator_length[oadr];
+        d->act_dot[adr] = clampIntegralDot(err, x_I, dynprm[8]);
+        adr++;
+      }
+
+      // compute physical voltage to feed into current and temperature equations
+      mjtNum V = dcmotorVoltage(ctrl + uadr, m->actuator_ctrlspec[i],
+                                d->actuator_length[oadr], velocity, x_I, gainprm);
+
+      // temperature: dT/dt = (R*i^2 - T/RT) / C, where T = delta above ambient
+      mjtNum RT = dynprm[2];  // thermal resistance
+      if (RT > 0) {
+        mjtNum C = dynprm[3];       // thermal capacitance
+        mjtNum Ta = dynprm[4];      // ambient temperature
+        mjtNum alpha = gainprm[2];  // temperature coefficient
+        mjtNum T0 = gainprm[3];     // reference temperature
+        mjtNum T = d->act[adr];     // temperature rise above ambient
+        R *= 1 + alpha * (T + Ta - T0);  // reused by current state below
+
+        // get current: from act_last if stateful, from (V - K*omega)/R if stateless
+        mjtNum current = (te > 0) ? d->act[act_last] : (V - K * velocity) / R;
+        d->act_dot[adr] = (R*current*current - T / RT) / C;
+        adr++;
+      }
+
+      // LuGre bristle state: dz/dt = v - sigma0 * |v| / g(v) * z
+      mjtNum sigma0 = dynprm[5];  // bristle stiffness
+      if (sigma0 > 0) {
+        const mjtNum* biasprm = m->actuator_biasprm + mjNBIAS*i;
+        mjtNum F_C = biasprm[3];  // Coulomb friction
+        mjtNum F_S = biasprm[4];  // static friction
+        mjtNum v_S = biasprm[5];  // Stribeck velocity
+        mjtNum z = d->act[adr];   // bristle state
+        mjtNum g = mj_lugreStribeck(velocity, F_C, F_S, v_S);
+        mjtNum a = -sigma0 * mju_abs(velocity) / mju_max(mjMINVAL, g);
+        d->act_dot[adr] = a * z + velocity;
+        adr++;
+      }
+
+      // current state: di/dt = (V/R - K/R*omega - i) / te
+      if (te > 0) {
+        mjtNum dimax = dynprm[1];  // current rate limit (di/dt)_max
+        mjtNum i_dot = (V/R - K/R*velocity - d->act[act_last]) / te;
+        if (dimax > 0) {
+          i_dot = mju_clip(i_dot, -dimax, dimax);
+        }
+        d->act_dot[act_last] = i_dot;
+      }
+      break;
+    }
+
+    default:                        // user dynamics
+      if (mjcb_act_dyn) {
+        // scalar activation dynamics, get act_dot
+        if (actnum == 1) {
+          d->act_dot[act_last] = mj_callActDyn(m, d, i);
+        }
+
+        // higher-order dynamics, mjcb_act_dyn writes into act_dot directly
+        else {
+          mj_callActDyn(m, d, i);
+        }
+      }
+    }
+  }
+}
+
+
+// scale per-actuator forces so each limited tendon's total actuator force stays in range
+// mj_{mark/free}Stack in calling function
+static void clampTendonActForce(const mjModel* m, mjData* d, mjtNum* force) {
+  int nactuator = m->nactuator, ntendon = m->ntendon;
+
+  // compute total force for each tendon
+  mjtNum* tendon_total_force = mjSTACKALLOC(d, ntendon, mjtNum);
+  mju_zero(tendon_total_force, ntendon);
+  for (int i=0; i < nactuator; i++) {
+    if (m->actuator_trntype[i] == mjTRN_TENDON) {
+      int tendon_id = m->actuator_trnid[2*i];
+      if (m->tendon_actfrclimited[tendon_id]) {
+        tendon_total_force[tendon_id] += force[m->actuator_outadr[i]];
+      }
+    }
+  }
+
+  // scale tendon actuator forces if limited and outside range
+  for (int i=0; i < nactuator; i++) {
+    if (m->actuator_trntype[i] != mjTRN_TENDON) {
+      continue;
+    }
+    int tendon_id = m->actuator_trnid[2*i];
+    mjtNum tendon_force = tendon_total_force[tendon_id];
+    if (m->tendon_actfrclimited[tendon_id] && tendon_force) {
+      const mjtNum* range = m->tendon_actfrcrange + 2*tendon_id;
+      if (tendon_force < range[0]) {
+        force[m->actuator_outadr[i]] *= range[0] / tendon_force;
+      } else if (tendon_force > range[1]) {
+        force[m->actuator_outadr[i]] *= range[1] / tendon_force;
+      }
+    }
+  }
+}
+
+
+// clamp actuator_force to per-actuator force ranges (norm clamp for mjGAIN_SO3)
+static void clampActForce(const mjModel* m, mjtNum* force) {
+  int nactuator = m->nactuator;
+  for (int i=0; i < nactuator; i++) {
+    if (!m->actuator_forcelimited[i]) {
+      continue;
+    }
+    const mjtNum* range = m->actuator_forcerange + 2*i;
+    mjtNum* f = force + m->actuator_outadr[i];
+
+    // SO3: clamp the norm of the output torque, preserving its direction
+    if (m->actuator_gaintype[i] == mjGAIN_SO3) {
+      mjtNum norm = mju_norm3(f);
+      if (norm > range[1]) {
+        mju_scl3(f, f, range[1]/norm);
+      }
+    }
+
+    // otherwise: clamp each output
+    else {
+      int outnum = m->actuator_outnum[i];
+      for (int j=0; j < outnum; j++) {
+        f[j] = mju_clip(f[j], range[0], range[1]);
+      }
+    }
+  }
+}
+
+
+// add DC motor mechanical forces (cogging torque and LuGre friction, outside current limits)
+static void actForceDCMotorMech(const mjModel* m, const mjData* d, mjtNum* force,
+                                int sleep_filter) {
+  int nactuator = m->nactuator;
+  for (int i=0; i < nactuator; i++) {
+    if (m->actuator_biastype[i] != mjBIAS_DCMOTOR) {
+      continue;
+    }
+    if (sleep_filter && mj_actuatorSleepState(m, d, i) == mjS_ASLEEP) {
+      continue;
+    }
+    if (mj_actuatorDisabled(m, i) || m->actuator_plugin[i] >= 0) {
+      continue;
+    }
+
+    const mjtNum* biasprm = m->actuator_biasprm + mjNBIAS*i;
+    const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
+    int oadr = m->actuator_outadr[i];
+
+    // cogging torque
+    mjtNum A = biasprm[0];
+    if (A != 0) {
+      mjtNum Np = biasprm[1];
+      mjtNum phi = biasprm[2];
+      force[oadr] += A * mju_sin(Np*d->actuator_length[oadr] + phi);
+    }
+
+    // LuGre friction
+    mjtNum sigma0 = dynprm[5];
+    if (sigma0 > 0) {
+      mjtNum sigma1 = dynprm[6];
+      mjDCMotorSlots slots = mj_dcmotorSlots(dynprm, m->actuator_gainprm + mjNGAIN*i);
+      int adr = m->actuator_actadr[i] + slots.bristle;
+      mjtNum z = d->act[adr];
+      mjtNum z_dot = d->act_dot[adr];
+      force[oadr] -= sigma0 * z + sigma1 * z_dot;
+    }
+  }
+}
+
+
 // (qpos, qvel, ctrl, act) => (qfrc_actuator, actuator_force, act_dot)
 void mj_fwdActuation(const mjModel* m, mjData* d) {
   TM_START;
@@ -464,179 +749,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
 
   // act_dot for stateful actuators
   if (m->na) {
-    for (int i=0; i < nactuator; i++) {
-      int act_first = m->actuator_actadr[i];
-      if (act_first < 0) {
-        continue;
-      }
-
-      if (sleep_filter && mj_actuatorSleepState(m, d, i) == mjS_ASLEEP) {
-        continue;
-      }
-
-      // addresses of the actuator's input and output blocks
-      int uadr = m->actuator_ctrladr[i];
-      int oadr = m->actuator_outadr[i];
-
-      // zero act_dot for actuator plugins
-      int actnum = m->actuator_actnum[i];
-      if (actnum) {
-        mju_zero(d->act_dot + act_first, actnum);
-      }
-
-      // extract info
-      const mjtNum* dynprm = m->actuator_dynprm + i*mjNDYN;
-      mjtDyn dyntype = m->actuator_dyntype[i];
-
-      // index into the last element in act. For most actuators it's also the
-      // first element, but actuator plugins might store their own state in act
-      int act_last = act_first + actnum - 1;
-
-      // compute act_dot according to dynamics type
-      switch (dyntype) {
-      case mjDYN_INTEGRATOR: {        // simple integrator, one per control
-        int num = m->actuator_ctrlnum[i];
-        for (int j=0; j < num; j++) {
-          d->act_dot[act_last-num+1+j] = ctrl[uadr+j];
-        }
-        break;
-      }
-
-      case mjDYN_FILTER:              // linear filter: dynprm = tau
-      case mjDYN_FILTEREXACT: {
-        // rotational setpoint: filter toward the representative nearest the current act
-        mjtNum u = wrapActSetpoint(m, i, ctrl[uadr], d->act[act_last]);
-        mjtNum tau = mju_max(mjMINVAL, dynprm[0]);
-        d->act_dot[act_last] = (u - d->act[act_last]) / tau;
-        break;
-      }
-
-      case mjDYN_MUSCLE:              // muscle model: dynprm = (tau_act, tau_deact)
-        d->act_dot[act_last] = mju_muscleDynamics(ctrl[uadr], d->act[act_last], dynprm);
-        break;
-
-      case mjDYN_PID: {               // PID controller states, slot order: slew, integral
-        int adr = act_first;
-        mjtNum period = wrapPeriod(m, i);
-
-        // slew rate limiting of the position setpoint
-        mjtNum slew_s = dynprm[1];
-        if (slew_s > 0) {
-          ctrl[uadr] = slewLimit(ctrl[uadr], d->act[adr], slew_s, m->opt.timestep,
-                                 period, d->act_dot + adr);
-          adr++;
-        }
-
-        // integral of the position error
-        if (m->actuator_gainprm[mjNGAIN*i] > 0) {
-          mjtNum err = ctrl[uadr] - d->actuator_length[oadr];
-
-          // rotational transmission: error on the circle
-          if (period > 0) {
-            err -= period*mju_round(err/period);
-          }
-
-          // anti-windup: stop accumulating beyond imax
-          d->act_dot[adr] = clampIntegralDot(err, d->act[adr], dynprm[0]);
-        }
-        break;
-      }
-
-      case mjDYN_DCMOTOR: {           // DC motor: up to 5 optional states
-        const mjtNum* gainprm = m->actuator_gainprm + mjNGAIN*i;
-
-        // verify allocated state size matches parameters; SHOULD NOT OCCUR
-        if (mj_dcmotorSlots(dynprm, gainprm).num_slots != actnum) {
-          mjERROR("inconsistent state array dimension in DC motor (actuator %d)", i);
-        }
-
-        int adr = act_first;
-        mjtNum velocity = d->actuator_velocity[oadr];
-        mjtNum R = gainprm[0];   // resistance
-        mjtNum K = gainprm[1];   // motor constant
-        mjtNum ki = gainprm[5];  // integral gain
-        mjtNum te = dynprm[0];   // electrical time constant
-
-        // slot order: slew, integral, temperature, bristle, current
-
-        // controller state: slew rate limiting
-        mjtNum slew_s = dynprm[7];  // slew rate limit
-        if (slew_s > 0) {
-          ctrl[uadr] = slewLimit(ctrl[uadr], d->act[adr], slew_s, m->opt.timestep,
-                                 0, d->act_dot + adr);
-          adr++;
-        }
-
-        // controller state: integral of the position error (setpoint mode only)
-        mjtNum x_I = 0;
-        if (ki > 0) {
-          x_I = d->act[adr];
-          // clamp act_dot based on integral state
-          mjtNum err = ctrl[uadr] - d->actuator_length[oadr];
-          d->act_dot[adr] = clampIntegralDot(err, x_I, dynprm[8]);
-          adr++;
-        }
-
-        // compute physical voltage to feed into current and temperature equations
-        mjtNum V = dcmotorVoltage(ctrl + uadr, m->actuator_ctrlspec[i],
-                                  d->actuator_length[oadr], velocity, x_I, gainprm);
-
-        // temperature: dT/dt = (R*i^2 - T/RT) / C, where T = delta above ambient
-        mjtNum RT = dynprm[2];  // thermal resistance
-        if (RT > 0) {
-          mjtNum C = dynprm[3];       // thermal capacitance
-          mjtNum Ta = dynprm[4];      // ambient temperature
-          mjtNum alpha = gainprm[2];  // temperature coefficient
-          mjtNum T0 = gainprm[3];     // reference temperature
-          mjtNum T = d->act[adr];     // temperature rise above ambient
-          R *= 1 + alpha * (T + Ta - T0);  // reused by current state below
-
-          // get current: from act_last if stateful, from (V - K*omega)/R if stateless
-          mjtNum current = (te > 0) ? d->act[act_last] : (V - K * velocity) / R;
-          d->act_dot[adr] = (R*current*current - T / RT) / C;
-          adr++;
-        }
-
-        // LuGre bristle state: dz/dt = v - sigma0 * |v| / g(v) * z
-        mjtNum sigma0 = dynprm[5];  // bristle stiffness
-        if (sigma0 > 0) {
-          const mjtNum* biasprm = m->actuator_biasprm + mjNBIAS*i;
-          mjtNum F_C = biasprm[3];  // Coulomb friction
-          mjtNum F_S = biasprm[4];  // static friction
-          mjtNum v_S = biasprm[5];  // Stribeck velocity
-          mjtNum z = d->act[adr];   // bristle state
-          mjtNum g = mj_lugreStribeck(velocity, F_C, F_S, v_S);
-          mjtNum a = -sigma0 * mju_abs(velocity) / mju_max(mjMINVAL, g);
-          d->act_dot[adr] = a * z + velocity;
-          adr++;
-        }
-
-        // current state: di/dt = (V/R - K/R*omega - i) / te
-        if (te > 0) {
-          mjtNum dimax = dynprm[1];  // current rate limit (di/dt)_max
-          mjtNum i_dot = (V/R - K/R*velocity - d->act[act_last]) / te;
-          if (dimax > 0) {
-            i_dot = mju_clip(i_dot, -dimax, dimax);
-          }
-          d->act_dot[act_last] = i_dot;
-        }
-        break;
-      }
-
-      default:                        // user dynamics
-        if (mjcb_act_dyn) {
-          // scalar activation dynamics, get act_dot
-          if (actnum == 1) {
-            d->act_dot[act_last] = mj_callActDyn(m, d, i);
-          }
-
-          // higher-order dynamics, mjcb_act_dyn writes into act_dot directly
-          else {
-            mj_callActDyn(m, d, i);
-          }
-        }
-      }
-    }
+    actDynamics(m, d, ctrl, sleep_filter);
   }
 
   // get act_dot from actuator plugins
@@ -910,96 +1023,14 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
 
   // clamp tendon total actuator force
   if (tendon_frclimited) {
-    // compute total force for each tendon
-    mjtNum* tendon_total_force = mjSTACKALLOC(d, ntendon, mjtNum);
-    mju_zero(tendon_total_force, ntendon);
-    for (int i=0; i < nactuator; i++) {
-      if (m->actuator_trntype[i] == mjTRN_TENDON) {
-        int tendon_id = m->actuator_trnid[2*i];
-        if (m->tendon_actfrclimited[tendon_id]) {
-          tendon_total_force[tendon_id] += force[m->actuator_outadr[i]];
-        }
-      }
-    }
-
-    // scale tendon actuator forces if limited and outside range
-    for (int i=0; i < nactuator; i++) {
-      if (m->actuator_trntype[i] != mjTRN_TENDON) {
-        continue;
-      }
-      int tendon_id = m->actuator_trnid[2*i];
-      mjtNum tendon_force = tendon_total_force[tendon_id];
-      if (m->tendon_actfrclimited[tendon_id] && tendon_force) {
-        const mjtNum* range = m->tendon_actfrcrange + 2 * tendon_id;
-        if (tendon_force < range[0]) {
-          force[m->actuator_outadr[i]] *= range[0] / tendon_force;
-        } else if (tendon_force > range[1]) {
-          force[m->actuator_outadr[i]] *= range[1] / tendon_force;
-        }
-      }
-    }
+    clampTendonActForce(m, d, force);
   }
 
   // clamp actuator_force
-  for (int i=0; i < nactuator; i++) {
-    if (!m->actuator_forcelimited[i]) {
-      continue;
-    }
-    const mjtNum* range = m->actuator_forcerange + 2*i;
-    mjtNum* f = force + m->actuator_outadr[i];
-
-    // SO3: clamp the norm of the output torque, preserving its direction
-    if (m->actuator_gaintype[i] == mjGAIN_SO3) {
-      mjtNum norm = mju_norm3(f);
-      if (norm > range[1]) {
-        mju_scl3(f, f, range[1]/norm);
-      }
-    }
-
-    // otherwise: clamp each output
-    else {
-      int outnum = m->actuator_outnum[i];
-      for (int j=0; j < outnum; j++) {
-        f[j] = mju_clip(f[j], range[0], range[1]);
-      }
-    }
-  }
+  clampActForce(m, force);
 
   // add DC motor mechanical forces (not subject to current limits)
-  for (int i=0; i < nactuator; i++) {
-    if (m->actuator_biastype[i] != mjBIAS_DCMOTOR) {
-      continue;
-    }
-    if (sleep_filter && mj_actuatorSleepState(m, d, i) == mjS_ASLEEP) {
-      continue;
-    }
-    if (mj_actuatorDisabled(m, i) || m->actuator_plugin[i] >= 0) {
-      continue;
-    }
-
-    const mjtNum* biasprm = m->actuator_biasprm + mjNBIAS*i;
-    const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
-    int oadr = m->actuator_outadr[i];
-
-    // cogging torque
-    mjtNum A = biasprm[0];
-    if (A != 0) {
-      mjtNum Np = biasprm[1];
-      mjtNum phi = biasprm[2];
-      force[oadr] += A * mju_sin(Np*d->actuator_length[oadr] + phi);
-    }
-
-    // LuGre friction
-    mjtNum sigma0 = dynprm[5];
-    if (sigma0 > 0) {
-      mjtNum sigma1 = dynprm[6];
-      mjDCMotorSlots slots = mj_dcmotorSlots(dynprm, m->actuator_gainprm + mjNGAIN*i);
-      int adr = m->actuator_actadr[i] + slots.bristle;
-      mjtNum z = d->act[adr];
-      mjtNum z_dot = d->act_dot[adr];
-      force[oadr] -= sigma0 * z + sigma1 * z_dot;
-    }
-  }
+  actForceDCMotorMech(m, d, force, sleep_filter);
 
   // qfrc_actuator = moment' * force
   mju_mulMatTVecSparse(d->qfrc_actuator, d->actuator_moment, force, nout, nv,
