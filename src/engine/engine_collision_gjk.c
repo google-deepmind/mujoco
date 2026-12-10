@@ -142,6 +142,8 @@ static int polytope3(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
                      int allow_p2);
 static int polytope4(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2);
 
+static int walkHorizonEdges(Polytope* pt, Face* face, int start, int count, int ok_ret);
+
 // return a face of the expanded polytope that best approximates the penetration depth
 // witness points are in status->{x1, x2}
 static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2);
@@ -891,25 +893,43 @@ static inline int S1D(mjtNum lambda[2], mjtNum p_out[3], const mjtNum s1[3], con
 
 //---------------------------------------------- EPA -----------------------------------------------
 
-// replace a simplex with one of its edges
-static inline void replaceSimplex2(Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2, int v1, int v2) {
-  obj1->nsupp = 2;
-  obj2->nsupp = 2;
+// copy n vertices indexed by v from polytope pt into obj1/obj2 simplex buffers
+static inline void copySimplex(const Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2,
+                               const int* v, int n) {
+  obj1->nsupp = n;
+  obj2->nsupp = n;
+  for (int i=0; i < n; i++) {
+    copy3(obj1->suppvert + 3*i, pt->verts[v[i]].vert1);
+    copy3(obj2->suppvert + 3*i, pt->verts[v[i]].vert2);
+    obj1->suppind[i] = pt->verts[v[i]].index1;
+    obj2->suppind[i] = pt->verts[v[i]].index2;
+  }
+}
 
-  copy3(obj1->suppvert, pt->verts[v1].vert1);
-  copy3(obj2->suppvert, pt->verts[v1].vert2);
-  obj1->suppind[0] = pt->verts[v1].index1;
-  obj2->suppind[0] = pt->verts[v1].index2;
 
-  copy3(obj1->suppvert + 3, pt->verts[v2].vert1);
-  copy3(obj2->suppvert + 3, pt->verts[v2].vert2);
-  obj1->suppind[1] = pt->verts[v2].index1;
-  obj2->suppind[1] = pt->verts[v2].index2;
-
-  // reset polytope
+// reset polytope face, vertex, and map counts to zero
+static inline void resetPolytope(Polytope* pt) {
   pt->nfaces = 0;
   pt->nverts = 0;
   pt->nmap = 0;
+}
+
+
+// populate polytope candidate map with the first n faces
+static inline void initFaceMap(Polytope* pt, int n) {
+  for (int i=0; i < n; i++) {
+    pt->map[i] = pt->faces + i;
+    pt->faces[i].index = i;
+  }
+  pt->nmap = n;
+}
+
+
+// replace a simplex with one of its edges
+static inline void replaceSimplex2(Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2, int v1, int v2) {
+  int v[2] = {v1, v2};
+  copySimplex(pt, obj1, obj2, v, 2);
+  resetPolytope(pt);
 }
 
 
@@ -927,19 +947,8 @@ static inline int originOnEdge(const mjtNum v1[3], const mjtNum v2[3]) {
 static inline void replaceSimplex3(Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2,
                                    int v1, int v2, int v3) {
   int v[3] = {v1, v2, v3};
-  obj1->nsupp = 3;
-  obj2->nsupp = 3;
-  for (int i = 0; i < 3; i++) {
-    copy3(obj1->suppvert + 3*i, pt->verts[v[i]].vert1);
-    copy3(obj2->suppvert + 3*i, pt->verts[v[i]].vert2);
-    obj1->suppind[i] = pt->verts[v[i]].index1;
-    obj2->suppind[i] = pt->verts[v[i]].index2;
-  }
-
-  // reset polytope
-  pt->nfaces = 0;
-  pt->nverts = 0;
-  pt->nmap = 0;
+  copySimplex(pt, obj1, obj2, v, 3);
+  resetPolytope(pt);
 }
 
 
@@ -1180,11 +1189,7 @@ static int polytope2(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
   }
 
   // populate face map
-  for (int i = 0; i < 6; i++) {
-    pt->map[i] = pt->faces + i;
-    pt->faces[i].index = i;
-  }
-  pt->nmap = 6;
+  initFaceMap(pt, 6);
   return 0;
 }
 
@@ -1415,11 +1420,7 @@ static int polytope3(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
   }
 
   // populate face map
-  for (int i = 0; i < pt->nfaces; i++) {
-    pt->map[i] = pt->faces + i;
-    pt->faces[i].index = i;
-  }
-  pt->nmap = pt->nfaces;
+  initFaceMap(pt, pt->nfaces);
   return 0;
 }
 
@@ -1474,11 +1475,7 @@ static int polytope4(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
   }
 
   // populate face map
-  for (int i = 0; i < 4; i++) {
-    pt->map[i] = pt->faces + i;
-    pt->faces[i].index = i;
-  }
-  pt->nmap = 4;
+  initFaceMap(pt, 4);
   return 0;
 }
 
@@ -1582,34 +1579,20 @@ static int horizonRec(Polytope* pt, Face* face, int e) {
       }
     }
 
-    int verts[3] = EPA_VERT_EXPAND(face->verts);
-    deleteFace(pt, face);
-    int ret = 1;
-
     // recursively search the adjacent faces on the next two edges
-    for (int k = 1; k < 3; k++) {
-      int i = (e + k) % 3;
-      Face* adjFace = &pt->faces[face->adj[i]];
-      if (adjFace->index > -2) {
-        int adjEdge = getEdge(adjFace, verts[(i + 1) % 3]);
-        int r = horizonRec(pt, adjFace, adjEdge);
-        if (r < 0 || (!r && !addEdge(pt, face->adj[i], adjEdge))) {
-          ret = -1;
-        }
-      }
-    }
-    return ret;
+    return walkHorizonEdges(pt, face, e + 1, 2, 1);
   }
   return 0;
 }
 
 
-// create horizon given the face as starting point; return 0 on success
-static int horizon(Polytope* pt, Face* face) {
-  deleteFace(pt, face);
+// delete face and recurse over count adjacent edges starting at start; return ok_ret or -1
+static int walkHorizonEdges(Polytope* pt, Face* face, int start, int count, int ok_ret) {
   int verts[3] = EPA_VERT_EXPAND(face->verts);
-  int ret = 0;
-  for (int i = 0; i < 3; i++) {
+  deleteFace(pt, face);
+  int ret = ok_ret;
+  for (int k=0; k < count; k++) {
+    int i = (start + k) % 3;
     Face* adjFace = &pt->faces[face->adj[i]];
     if (adjFace->index > -2) {
       int adjEdge = getEdge(adjFace, verts[(i + 1) % 3]);
@@ -1620,6 +1603,12 @@ static int horizon(Polytope* pt, Face* face) {
     }
   }
   return ret;
+}
+
+
+// create horizon given the face as starting point; return 0 on success
+static int horizon(Polytope* pt, Face* face) {
+  return walkHorizonEdges(pt, face, 0, 3, 0);
 }
 
 
@@ -1737,39 +1726,19 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
       break;
     }
 
-    // attach first face
-    int hznIndex = pt->horizon.indices[0], hznEdge = pt->horizon.edges[0];
-    Face* hznFace = &pt->faces[hznIndex];
-    int hznVerts[3] = EPA_VERT_EXPAND(hznFace->verts);
-    int v1 = hznVerts[hznEdge],
-        v2 = hznVerts[(hznEdge + 1) % 3];
-    hznFace->adj[hznEdge] = nfaces;
-    mjtNum dist2 = attachFace(pt, wi, v2, v1, nfaces + nedges - 1, hznIndex, nfaces + 1);
+    // attach new faces around the horizon
+    for (int i=0; i < nedges; i++) {
+      int prev = nfaces + (i == 0 ? nedges - 1 : i - 1);
+      int cur = nfaces + i;
+      int next = nfaces + (i + 1) % nedges;
 
-    // degenerate face, stop expanding and use current face
-    if (dist2 == 0) {
-      break;
-    }
-
-    // store face in map
-    if (dist2 >= lower2 && dist2 <= upper2) {
-      int i = pt->nmap++;
-      pt->map[i] = &pt->faces[pt->nfaces - 1];
-      pt->map[i]->index = i;
-    }
-
-    // attach remaining faces
-    for (int i = 1; i < nedges; i++) {
-      int cur = nfaces + i;                  // index of attached face
-      int next = nfaces + (i + 1) % nedges;  // index of next face
-
-      hznIndex = pt->horizon.indices[i], hznEdge = pt->horizon.edges[i];
-      hznFace = &pt->faces[hznIndex];
-      int hznVerts2[3] = EPA_VERT_EXPAND(hznFace->verts);
-      v1 = hznVerts2[hznEdge];
-      v2 = hznVerts2[(hznEdge + 1) % 3];
+      int hznIndex = pt->horizon.indices[i], hznEdge = pt->horizon.edges[i];
+      Face* hznFace = &pt->faces[hznIndex];
+      int hznVerts[3] = EPA_VERT_EXPAND(hznFace->verts);
+      int v1 = hznVerts[hznEdge];
+      int v2 = hznVerts[(hznEdge + 1) % 3];
       hznFace->adj[hznEdge] = cur;
-      dist2 = attachFace(pt, wi, v2, v1, cur - 1, hznIndex, next);
+      mjtNum dist2 = attachFace(pt, wi, v2, v1, prev, hznIndex, next);
 
       // degenerate face, stop expanding and use current face
       if (dist2 == 0) {
@@ -1797,14 +1766,7 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
     status->dist[0] = epaWitness(pt, face, status->x1, status->x2);
     status->nx = 1;
     int verts[3] = EPA_VERT_EXPAND(face->verts);
-    obj1->nsupp = 3;
-    obj2->nsupp = 3;
-    for (int i = 0; i < 3; i++) {
-      copy3(obj1->suppvert + 3*i, pt->verts[verts[i]].vert1);
-      copy3(obj2->suppvert + 3*i, pt->verts[verts[i]].vert2);
-      obj1->suppind[i] = pt->verts[verts[i]].index1;
-      obj2->suppind[i] = pt->verts[verts[i]].index2;
-    }
+    copySimplex(pt, obj1, obj2, verts, 3);
   } else {
     status->nx = 0;
     status->dist[0] = 0;
@@ -2926,14 +2888,32 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
 }
 
 
+// return byte size for EPA polytope buffers; if pt and buffer are non-NULL, populate slice pointers
+static size_t epaBufferLayout(Polytope* pt, uint8_t* buffer, int iterations) {
+  int maxfaces = 6 * iterations;
+  int maxedges = 24 + (iterations > 35 ? iterations - 35 : 0);
+  size_t off_verts = 0;
+  size_t off_faces = off_verts + align8(sizeof(Vertex) * (5 + iterations));
+  size_t off_map = off_faces + align8(sizeof(Face) * maxfaces);
+  size_t off_indices = off_map + align8(sizeof(Face*) * maxfaces);
+  size_t off_edges = off_indices + align8(sizeof(int) * maxedges);
+  size_t total = off_edges + align8(sizeof(int) * maxedges);
+  if (pt && buffer) {
+    pt->maxfaces = maxfaces;
+    pt->horizon.maxedges = maxedges;
+    pt->verts = (Vertex*)(buffer + off_verts);
+    pt->faces = (Face*)(buffer + off_faces);
+    pt->map = (Face**)(buffer + off_map);
+    pt->horizon.indices = (int*)(buffer + off_indices);
+    pt->horizon.edges = (int*)(buffer + off_edges);
+  }
+  return total;
+}
+
+
 // return size in bytes of the buffer needed for mjc_ccd for a given number of iterations
 size_t mjc_ccdSize(int npolygonmax, int nmeshdegmax, int iterations) {
-  int maxedges = 24 + (iterations > 35 ? iterations - 35 : 0);
-  size_t epa_size = align8(sizeof(Vertex) * (5 + iterations))   // vertices in polytope
-                  + align8(sizeof(Face) * 6 * iterations)       // faces in polytope
-                  + align8(sizeof(Face*) * 6 * iterations)      // map in polytope
-                  + align8(sizeof(int) * maxedges)              // horizon indices
-                  + align8(sizeof(int) * maxedges);             // horizon edges
+  size_t epa_size = epaBufferLayout(NULL, NULL, iterations);
 
   // allocate room for primitive geoms (multicontact is hardwired for primitive collisions)
   npolygonmax = npolygonmax < 16 ? 16 : npolygonmax;
@@ -3060,19 +3040,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
     pt.nfaces = pt.nmap = pt.nverts = pt.horizon.nedges = 0;
 
     // allocate memory for polytope
-    int N = config->max_iterations;
-    pt.maxfaces = 6 * N;
-    pt.horizon.maxedges = 24 + (N > 35 ? N - 35 : 0);
-    uint8_t* buffer = config->buffer;
-    pt.verts = (Vertex*)buffer;
-    buffer += align8(sizeof(Vertex) * (5 + N));
-    pt.faces = (Face*)buffer;
-    buffer += align8(sizeof(Face) * (6 * N));
-    pt.map = (Face**)buffer;
-    buffer += align8(sizeof(Face*) * (6 * N));
-    pt.horizon.indices = (int*)buffer;
-    buffer += align8(sizeof(int) * pt.horizon.maxedges);
-    pt.horizon.edges = (int*)buffer;
+    epaBufferLayout(&pt, config->buffer, config->max_iterations);
 
     int ret;
     if (obj1->nsupp == 2) {
