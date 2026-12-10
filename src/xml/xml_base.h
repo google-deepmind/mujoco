@@ -35,10 +35,10 @@ class mjXBase : public mjXUtil {
   virtual ~mjXBase() = default;
 
   // parse: implemented in derived parser classes
-  virtual void Parse(tinyxml2::XMLElement* root, const mjVFS* vfs = nullptr) {};
+  virtual void Parse(tinyxml2::XMLElement* root, const mjVFS* vfs = nullptr) {}
 
   // write: implemented in derived writer class
-  virtual std::string Write(char* error, std::size_t error_sz) { return ""; };
+  virtual std::string Write(char* error, std::size_t error_sz) { return ""; }
 
   // set the model allocated externally
   virtual void SetModel(mjSpec*, const mjModel* = nullptr);

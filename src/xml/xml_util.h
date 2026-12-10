@@ -96,8 +96,6 @@ class mjXSchema {
 
   std::vector<ParsedConstraint> constraints_;  // pre-parsed presence constraints
   tinyxml2::XMLElement* CheckConstraints(tinyxml2::XMLElement* elem, std::string& error_out) const;
-
-  std::string error_;  // error from constructor
 };
 
 

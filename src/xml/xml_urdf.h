@@ -46,14 +46,16 @@ class mjXURDF : public mjXBase {
   void Parse(tinyxml2::XMLElement* root, const mjVFS* vfs = nullptr) override;  // main parser
 
  private:
-  std::string GetPrefixedName(const std::string& name);  // get prefix/name of element
+  std::string GetPrefixedName(const std::string& name) const;  // get prefix/name of element
 
-  int      FindName(std::string name, std::vector<std::string>& list);  // find name in list
-  void     AddName(std::string name, std::vector<std::string>& list);   // add name to list
-  void     AddBody(std::string name);                                   // add body to local table
-  void     AddToTree(int n);                                            // add body to mjCModel tree
-  void     Body(tinyxml2::XMLElement* body_elem);                       // parse body
-  void     Joint(tinyxml2::XMLElement* joint_elem);                     // parse joint
+  int      FindName(const std::string&              name,
+                    const std::vector<std::string>& list) const;  // find name in list
+  void     AddName(const std::string&        name,
+                   std::vector<std::string>& list);  // add name to list
+  void     AddBody(const std::string& name);         // add body to local table
+  void     AddToTree(int n);                         // add body to mjCModel tree
+  void     Body(tinyxml2::XMLElement* body_elem);    // parse body
+  void     Joint(tinyxml2::XMLElement* joint_elem);  // parse joint
   mjsGeom* Geom(tinyxml2::XMLElement* geom_elem,
                 mjsBody*              pbody,
                 bool                  collision);  // parse origin and geometry of geom

@@ -559,7 +559,7 @@ XMLElement* mjXSchema::CheckConstraints(XMLElement* elem, string& error_out) con
 
 // get error message from schema construction
 string mjXSchema::GetError() const {
-  return error_;
+  return "";
 }
 
 
@@ -1106,16 +1106,10 @@ int mjXUtil::MapValues(
   int                count = 0;
 
   while (strm >> key) {
-    if (found_keys.count(key)) {
-      throw mjXError(elem, "duplicate keyword: '%s'", key.c_str());
-      return 0;
-    }
+    if (found_keys.count(key)) { throw mjXError(elem, "duplicate keyword: '%s'", key.c_str()); }
 
     int value = FindKey(map, mapSz, key);
-    if (value == -1) {
-      throw mjXError(elem, "invalid keyword: '%s'", key.c_str());
-      return 0;
-    }
+    if (value == -1) { throw mjXError(elem, "invalid keyword: '%s'", key.c_str()); }
 
     found_keys.insert(key);
     data[count++] = value;

@@ -73,7 +73,7 @@ void mjXURDF::Clear() {
   urMimic.clear();
 }
 
-std::string mjXURDF::GetPrefixedName(const std::string& name) {
+std::string mjXURDF::GetPrefixedName(const std::string& name) const {
   if (name.empty()) { return name; }
   if (urPrefix.empty()) { return name; }
   return urPrefix + "/" + name;
@@ -215,9 +215,9 @@ void mjXURDF::Parse(XMLElement*        root,
   }
 
   // override the pose for the base link and add a free joint
+  mjsBody* world = mjs_findBody(spec, "world");
   for (int i = 0; i < (int)urName.size(); i++) {
     if (urParent[i] < 0) {
-      mjsBody* world = mjs_findBody(spec, "world");
       mjsBody* pbody = mjs_findChild(world, urName[i].c_str());
       mjuu_copyvec(pbody->pos, pos, 3);
       mjuu_copyvec(pbody->quat, quat, 4);
@@ -234,10 +234,8 @@ void mjXURDF::Parse(XMLElement*        root,
 }
 
 void mjXURDF::Parse(XMLElement* root, const mjVFS* vfs) {
-  double pos[3] = {0};
-  mjuu_setvec(pos, 0, 0, 0);
+  double pos[3]  = {0};
   double quat[4] = {1, 0, 0, 0};
-  mjuu_setvec(quat, 1, 0, 0, 0);
   Parse(root, /*prefix=*/"", pos, quat, true);
 }
 
@@ -246,7 +244,6 @@ void mjXURDF::Body(XMLElement* body_elem) {
   std::string name, text;
   XMLElement *elem, *temp, *temp1;
   mjsBody *   pbody, *world;
-  mjsGeom*    pgeom;
 
   // get body name and pointer to mjsBody
   ReadAttrTxt(body_elem, "name", name, true);
@@ -291,11 +288,28 @@ void mjXURDF::Body(XMLElement* body_elem) {
   mjuu_setvec(pbody->quat, 1, 0, 0, 0);
 
   // process all visual and geometry elements in order
-  float rgba[4] = {-1, 0, 0, 0};
+  float rgba[4]  = {-1, 0, 0, 0};
+  auto  add_geom = [&](XMLElement* geom_elem, bool collision) {
+    mjsGeom* pgeom = Geom(geom_elem, pbody, collision);
+
+    // save color (collision uses color from last visual)
+    if (rgba[0] >= 0) { std::memcpy(pgeom->rgba, rgba, 4 * sizeof(float)); }
+
+    // save name if it doesn't already exist.
+    std::string geom_name;
+    mjXUtil::ReadAttrTxt(geom_elem, "name", geom_name);
+    geom_name = GetPrefixedName(geom_name);
+    if (urGeomNames.find(geom_name) == urGeomNames.end()) {
+      mjs_setName(pgeom->element, geom_name.c_str());
+      urGeomNames.insert(geom_name);
+    } else if (!geom_name.empty()) {
+      std::cerr << "WARNING: Geom with duplicate name '" << geom_name
+                << "' encountered in URDF, creating an unnamed geom." << std::endl;
+    }
+  };
 
   elem = body_elem->FirstChildElement();
   while (elem) {
-    std::string geom_name;
     name = elem->Value();
 
     // visual element
@@ -316,42 +330,12 @@ void mjXURDF::Body(XMLElement* body_elem) {
         }
       }
       // create geom if not discarded
-      if (!spec->compiler.discardvisual) {
-        pgeom = Geom(elem, pbody, false);
-
-        // save color
-        if (rgba[0] >= 0) { std::memcpy(pgeom->rgba, rgba, 4 * sizeof(float)); }
-
-        // save name if it doesn't already exist.
-        mjXUtil::ReadAttrTxt(elem, "name", geom_name);
-        geom_name = GetPrefixedName(geom_name);
-        if (urGeomNames.find(geom_name) == urGeomNames.end()) {
-          mjs_setName(pgeom->element, geom_name.c_str());
-          urGeomNames.insert(geom_name);
-        } else if (!geom_name.empty()) {
-          std::cerr << "WARNING: Geom with duplicate name '" << geom_name
-                    << "' encountered in URDF, creating an unnamed geom." << std::endl;
-        }
-      }
+      if (!spec->compiler.discardvisual) { add_geom(elem, false); }
     }
 
     // collision element
     else if (name == "collision") {
-      pgeom = Geom(elem, pbody, true);
-
-      // use color from last visual
-      if (rgba[0] >= 0) { std::memcpy(pgeom->rgba, rgba, 4 * sizeof(float)); }
-
-      // save name if it doesn't already exist.
-      mjXUtil::ReadAttrTxt(elem, "name", geom_name);
-      geom_name = GetPrefixedName(geom_name);
-      if (urGeomNames.find(geom_name) == urGeomNames.end()) {
-        mjs_setName(pgeom->element, geom_name.c_str());
-        urGeomNames.insert(geom_name);
-      } else if (!geom_name.empty()) {
-        std::cerr << "WARNING: Geom with duplicate name '" << geom_name
-                  << "' encountered in URDF, creating an unnamed geom." << std::endl;
-      }
+      add_geom(elem, true);
     }
     // advance
     elem = elem->NextSiblingElement();
@@ -390,7 +374,6 @@ void mjXURDF::Joint(XMLElement* joint_elem) {
   elem = FindSubElem(joint_elem, "child", true);
   ReadAttrTxt(elem, "link", name, true);
   name  = GetPrefixedName(name);
-  world = mjs_findBody(spec, "world");
   pbody = mjs_findChild(world, name.c_str());
   if (!pbody) {  // SHOULD NOT OCCUR
     throw mjXError(elem, "invalid child name in URDF joint definition");
@@ -404,73 +387,50 @@ void mjXURDF::Joint(XMLElement* joint_elem) {
   }
 
   // create joint (unless fixed)
-  double mat[9], quat[4], tmpaxis[3];
+  auto add_joint = [&](const std::string& jname, mjtJoint type, const double* jaxis) {
+    mjsJoint* jnt = mjs_addJoint(pbody, 0);
+    mjs_setName(jnt->element, jname.c_str());
+    jnt->type = type;
+    if (jaxis) {
+      mjuu_setvec(jnt->pos, 0, 0, 0);
+      mjuu_copyvec(jnt->axis, jaxis, 3);
+    }
+    return jnt;
+  };
+  double mat[9], quat[4];
   switch (jointtype) {
     case 0:  // revolute
     case 1:  // continuous
-      pjoint = mjs_addJoint(pbody, 0);
-      mjs_setName(pjoint->element, jntname.c_str());
-      pjoint->type = mjJNT_HINGE;
-      mjuu_setvec(pjoint->pos, 0, 0, 0);
-      mjuu_copyvec(pjoint->axis, axis, 3);
+      pjoint = add_joint(jntname, mjJNT_HINGE, axis);
       break;
 
     case 2:  // prismatic
-      pjoint = mjs_addJoint(pbody, 0);
-      mjs_setName(pjoint->element, jntname.c_str());
-      pjoint->type = mjJNT_SLIDE;
-      mjuu_setvec(pjoint->pos, 0, 0, 0);
-      mjuu_copyvec(pjoint->axis, axis, 3);
+      pjoint = add_joint(jntname, mjJNT_SLIDE, axis);
       break;
 
     case 3:  // fixed- no joint, return
       return;
 
     case 4:  // floating
-      pjoint = mjs_addJoint(pbody, 0);
-      mjs_setName(pjoint->element, jntname.c_str());
-      pjoint->type = mjJNT_FREE;
+      pjoint = add_joint(jntname, mjJNT_FREE, nullptr);
       break;
 
-    case 5:  // planar- construct complex joint
+    case 5: {  // planar- construct complex joint
       // make frame with axis = z
       mjuu_z2quat(quat, axis);
       mjuu_quat2mat(mat, quat);
 
-      // construct slider along x
-      pjoint = mjs_addJoint(pbody, 0);
-      mjs_setName(pjoint->element, (jntname + "_TX").c_str());
-      pjoint->type = mjJNT_SLIDE;
-      tmpaxis[0]   = mat[0];
-      tmpaxis[1]   = mat[3];
-      tmpaxis[2]   = mat[6];
-      mjuu_setvec(pjoint->pos, 0, 0, 0);
-      mjuu_copyvec(pjoint->axis, tmpaxis, 3);
-
-      // construct slider along y
-      pjoint1 = mjs_addJoint(pbody, 0);
-      mjs_setName(pjoint1->element, (jntname + "_TY").c_str());
-      pjoint1->type = mjJNT_SLIDE;
-      tmpaxis[0]    = mat[1];
-      tmpaxis[1]    = mat[4];
-      tmpaxis[2]    = mat[7];
-      mjuu_setvec(pjoint1->pos, 0, 0, 0);
-      mjuu_copyvec(pjoint1->axis, tmpaxis, 3);
-
-      // construct hinge around z = locaxis
-      pjoint2 = mjs_addJoint(pbody, 0);
-      mjs_setName(pjoint2->element, (jntname + "_RZ").c_str());
-      pjoint2->type = mjJNT_HINGE;
-      mjuu_setvec(pjoint2->pos, 0, 0, 0);
-      mjuu_copyvec(pjoint2->axis, axis, 3);
+      // construct sliders along x and y, and hinge around z = locaxis
+      const double axis_x[3] = {mat[0], mat[3], mat[6]};
+      const double axis_y[3] = {mat[1], mat[4], mat[7]};
+      pjoint                 = add_joint(jntname + "_TX", mjJNT_SLIDE, axis_x);
+      pjoint1                = add_joint(jntname + "_TY", mjJNT_SLIDE, axis_y);
+      pjoint2                = add_joint(jntname + "_RZ", mjJNT_HINGE, axis);
       break;
+    }
 
     case 6:  // ball joint
-      pjoint = mjs_addJoint(pbody, 0);
-      mjs_setName(pjoint->element, jntname.c_str());
-      pjoint->type = mjJNT_BALL;
-      mjuu_setvec(pjoint->pos, 0, 0, 0);
-      mjuu_copyvec(pjoint->axis, axis, 3);
+      pjoint = add_joint(jntname, mjJNT_BALL, axis);
   }
 
   // dynamics element
@@ -502,7 +462,6 @@ void mjXURDF::Joint(XMLElement* joint_elem) {
       if (bad_range) { pjoint->limited = mjLIMITED_FALSE; }
     }
 
-    // ReadAttr(elem, "velocity", 1, &pjoint->maxvel, text); // no maxvel in MuJoCo
     double effort = 0;
     ReadAttr(elem, "effort", 1, &effort, text);
     effort = std::abs(effort);
@@ -579,9 +538,6 @@ mjsGeom* mjXURDF::Geom(XMLElement* geom_elem, mjsBody* pbody, bool collision) {
 
   // mesh
   else if ((temp = FindSubElem(elem, "mesh"))) {
-    mjsMesh* pmesh   = 0;
-    bool     newmesh = false;
-
     // set geom type and read mesh attributes
     pgeom->type = mjGEOM_MESH;
     meshfile    = ReadAttrStr(temp, "filename", true).value();
@@ -597,39 +553,27 @@ mjsGeom* mjXURDF::Geom(XMLElement* geom_elem, mjsBody* pbody, bool collision) {
     std::string meshname = mjuu_strippath(meshfile);
     meshname             = mjuu_stripext(meshname);
 
-    if (meshes.find(meshname) == meshes.end()) {
-      // does not exist: create
-      pmesh = mjs_addMesh(spec, 0);
-      meshes[meshname].push_back(pmesh);
-      newmesh = true;
-    } else {
-      int i = 0;
-
-      // find if it exists with the same scale
-      for (mjsMesh* mesh : meshes[meshname]) {
-        if (*mesh->file == meshfile &&
-            mesh->scale[0] == meshscale[0] &&
-            mesh->scale[1] == meshscale[1] &&
-            mesh->scale[2] == meshscale[2]) {
-          pmesh = mesh;
-          break;
-        }
-        i++;
+    // find if it exists with the same scale
+    auto&    group = meshes[meshname];
+    mjsMesh* pmesh = nullptr;
+    int      i     = 0;
+    for (mjsMesh* mesh : group) {
+      if (*mesh->file == meshfile &&
+          mesh->scale[0] == meshscale[0] &&
+          mesh->scale[1] == meshscale[1] &&
+          mesh->scale[2] == meshscale[2]) {
+        pmesh = mesh;
+        break;
       }
-
-      // add a new spec making an incremental new name
-      if (i == meshes[meshname].size()) {
-        pmesh = mjs_addMesh(spec, 0);
-        meshes[meshname].push_back(pmesh);
-        newmesh = true;
-      }
-
-      // if it is not the first mesh with this name, append index
-      if (i > 0) { meshname = meshname + std::to_string(i); }
+      i++;
     }
 
-    // set fields
-    if (newmesh) {
+    // does not exist: add a new spec, appending an incremental index if the name is already used
+    if (!pmesh) {
+      pmesh = mjs_addMesh(spec, 0);
+      group.push_back(pmesh);
+      if (i > 0) { meshname += std::to_string(i); }
+
       // make the name unique, an indexed name can clash with another mesh
       std::string uniquename = meshname;
       for (int k = 1; mjs_findElement(spec, mjOBJ_MESH, uniquename.c_str()); k++) {
@@ -681,7 +625,7 @@ void mjXURDF::Origin(XMLElement* origin_elem, double* pos, double* quat) {
 
 
 // find body with given name in list, return -1 if not found
-int mjXURDF::FindName(std::string name, std::vector<std::string>& list) {
+int mjXURDF::FindName(const std::string& name, const std::vector<std::string>& list) const {
   for (unsigned int i = 0; i < list.size(); i++)
     if (list[i] == name) { return i; }
 
@@ -690,7 +634,7 @@ int mjXURDF::FindName(std::string name, std::vector<std::string>& list) {
 
 
 // add name to list, error if name already exists
-void mjXURDF::AddName(std::string name, std::vector<std::string>& list) {
+void mjXURDF::AddName(const std::string& name, std::vector<std::string>& list) {
   // make sure name is unique
   if (FindName(name, list) >= 0) { throw mjXError(0, "repeated URDF name: ", name.c_str()); }
 
@@ -699,37 +643,33 @@ void mjXURDF::AddName(std::string name, std::vector<std::string>& list) {
 
 
 // add body name to list of URDF bodies, error if name already exists
-void mjXURDF::AddBody(std::string name) {
+void mjXURDF::AddBody(const std::string& name) {
   // add body name, make sure it is unique
   AddName(name, urName);
 
   // add parent and child elements
   urParent.push_back(-1);
-  std::vector<int> children;
-  children.clear();
-  urChildren.push_back(children);
+  urChildren.emplace_back();
 }
 
 
 // add body with given number to the mjCModel tree, process children
 void mjXURDF::AddToTree(int n) {
   // get pointer to parent in mjCModel tree
-  mjsBody *parent = 0, *child = 0, *world = 0;
+  mjsBody* world  = mjs_findBody(spec, "world");
+  mjsBody* parent = world;
   if (urParent[n] >= 0) {
-    world  = mjs_findBody(spec, "world");
     parent = mjs_findChild(world, urName[urParent[n]].c_str());
 
     if (!parent)
       throw mjXError(0,
                      "URDF body parent should already be in tree: %s",
                      urName[urParent[n]].c_str());  // SHOULD NOT OCCUR
-  } else {
-    parent = mjs_findBody(spec, "world");
   }
 
   // add this body
   if (urName[n] != "world") {
-    child = mjs_addBody(parent, 0);
+    mjsBody* child = mjs_addBody(parent, 0);
     mjs_setName(child->element, urName[n].c_str());
   }
 

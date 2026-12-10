@@ -113,9 +113,8 @@ void ExpandIncludeXML(mjXReader&                       reader,
   if (!elem->NoChildren()) { throw mjXError(elem, "Include element cannot have children"); }
 
   // get filename
-  auto file_attr = mjXUtil::ReadAttrStr(elem, "file", true);
-  if (!file_attr.has_value()) { throw mjXError(elem, "Include element missing file attribute"); }
-  FilePath filename = FilePath(file_attr.value());
+  auto     file_attr = mjXUtil::ReadAttrStr(elem, "file", true);
+  FilePath filename  = FilePath(file_attr.value());
 
   // block repeated include files
   if (included.find(filename.Str()) != included.end()) {
