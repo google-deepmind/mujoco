@@ -1140,7 +1140,7 @@ class Option:
       factorizations; ignored with non-DISCRETE CG, disabled warmstart, dual noslip, or zero njmax
       or iterations
     contact_sensor_maxmatch: max number of contacts considered by contact sensor matching criteria
-                             contacts matched after this value is exceded will be ignored
+                             contacts matched after this value is exceeded will be ignored
     warn_overflow: overflow warning bitmask (OverflowType)
     deterministic: determinism bitmask (DeterminismType)
   """
@@ -1433,7 +1433,7 @@ class Model:
     geom_rgba: rgba when material is omitted                 (*, ngeom, 4)
     site_type: geom type for rendering (GeomType)            (nsite,)
     site_bodyid: id of site's body                           (nsite,)
-    site_size: geom size for rendering                       (nsite, 3)
+    site_size: geom size for rendering                       (*, nsite, 3)
     site_pos: local position offset rel. to body             (*, nsite, 3)
     site_quat: local orientation offset rel. to body         (*, nsite, 4)
     cam_mode: camera tracking mode (CamLightType)            (ncam,)
@@ -1447,7 +1447,7 @@ class Model:
     cam_projection: projection type (ProjectionType)         (ncam,)
     cam_fovy: y field-of-view (ortho ? len : deg)            (*, ncam)
     cam_resolution: resolution: pixels [width, height]       (ncam, 2)
-    cam_sensorsize: sensor size: length [width, height]      (ncam, 2)
+    cam_sensorsize: sensor size: length [width, height]      (*, ncam, 2)
     cam_intrinsic: [focal length; principal point]           (*, ncam, 4)
     cam_distortion: lens distortion coefficients             (*, ncam, 8)
     light_mode: light tracking mode (CamLightType)           (nlight,)
@@ -1665,7 +1665,7 @@ class Model:
     sensor_intprm: sensor parameters                         (nsensor, mjNSENS)
     sensor_dim: number of scalar outputs                     (nsensor,)
     sensor_adr: address in sensor array                      (nsensor,)
-    sensor_cutoff: cutoff for real and positive; 0: ignore   (nsensor,)
+    sensor_cutoff: cutoff for real and positive; 0: ignore   (*, nsensor)
     sensor_history: history buffer sizes                     (*, nsensor, 2)
     sensor_historyadr: history buffer address                (*, nsensor)
     sensor_delay: delay in seconds                           (*, nsensor)
@@ -1812,7 +1812,7 @@ class Model:
     wrap_chain_adr: first geom of each chain of consecutive geoms,
                     index into wrap_geom_adr
     max_wrap_chain: maximum number of geoms in a chain
-    wrap_pulley_scale: pulley scaling                        (nwrap,)
+    wrap_pulley_adr: pulley wrap address; -1: none           (nwrap,)
     actuator_trntype_body_adr: addresses for actuators
                                with body transmission
     sensor_pos_adr: addresses for position sensors
@@ -2072,7 +2072,7 @@ class Model:
   geom_rgba: array("*", "ngeom", wp.vec4)
   site_type: array("nsite", int)
   site_bodyid: array("nsite", int)
-  site_size: array("nsite", wp.vec3)
+  site_size: array("*", "nsite", wp.vec3)
   site_pos: array("*", "nsite", wp.vec3)
   site_quat: array("*", "nsite", wp.quat)
   cam_mode: array("ncam", int)
@@ -2086,7 +2086,7 @@ class Model:
   cam_projection: array("ncam", int)
   cam_fovy: array("*", "ncam", float)
   cam_resolution: array("ncam", wp.vec2i)
-  cam_sensorsize: array("ncam", wp.vec2)
+  cam_sensorsize: array("*", "ncam", wp.vec2)
   cam_intrinsic: array("*", "ncam", wp.vec4)
   cam_distortion: array("*", "ncam", vec8)
   light_mode: array("nlight", int)
@@ -2304,7 +2304,7 @@ class Model:
   sensor_intprm: array("nsensor", 3, int)
   sensor_dim: array("nsensor", int)
   sensor_adr: array("nsensor", int)
-  sensor_cutoff: array("nsensor", float)
+  sensor_cutoff: array("*", "nsensor", float)
   sensor_history: array("*", "nsensor", wp.vec2i)
   sensor_historyadr: array("*", "nsensor", int)
   sensor_delay: array("*", "nsensor", float)
@@ -2442,7 +2442,7 @@ class Model:
   wrap_geom_lca: array("nwrap_geom", wp.vec3i)
   wrap_chain_adr: array("nwrap_chain", int)
   max_wrap_chain: int
-  wrap_pulley_scale: array("nwrap", float)
+  wrap_pulley_adr: array("nwrap", int)
   actuator_trntype_body_adr: array("nacttrnbody", int)
   sensor_pos_adr: array("nsensor_pos", int)
   sensor_limitpos_adr: array("nsensor_limitpos", int)

@@ -2453,7 +2453,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
 
       # pulley: divides the force in the next branch, skip its marker in the path
       if wtype == WrapType.PULLEY:
-        scaled_frc = frc / wrap_prm[worldid % wrap_prm.shape[0], j]
+        scaled_frc = math.safe_div(frc, wrap_prm[worldid % wrap_prm.shape[0], j])
         prevbody = -1
         p += 1
         continue
@@ -4945,10 +4945,11 @@ def _spatial_site_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     ten_J_rowadr: wp.array[int],
     ten_J_colind: wp.array[int],
     wrap_objid: wp.array[int],
+    wrap_prm: wp.array2d[float],
     tendon_site_pair_adr: wp.array[int],
     wrap_site_pair_adr: wp.array[int],
     wrap_site_pair_lca: wp.array[int],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     # Data in:
     site_xpos_in: wp.array2d[wp.vec3],
     subtree_com_in: wp.array2d[wp.vec3],
@@ -4964,7 +4965,10 @@ def _spatial_site_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     tenid = tendon_site_pair_adr[elementid]
 
     # pulley scaling
-    pulley_scale = wrap_pulley_scale[site_pair_adr]
+    pulley_scale = float(1.0)
+    padr = wrap_pulley_adr[site_pair_adr]
+    if padr >= 0:
+      pulley_scale = math.safe_div(1.0, wrap_prm[worldid % wrap_prm.shape[0], padr])
 
     id0 = wrap_objid[site_pair_adr + 0]
     id1 = wrap_objid[site_pair_adr + 1]
@@ -5054,7 +5058,7 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     tendon_geom_adr: wp.array[int],
     wrap_geom_adr: wp.array[int],
     wrap_geom_lca: wp.array[wp.vec3i],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     # Data in:
     qpos_in: wp.array2d[float],
     xaxis_in: wp.array2d[wp.vec3],
@@ -5081,9 +5085,13 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
       return
 
     tenid = tendon_geom_adr[elementid]
+    wrap_prm_id = worldid % wrap_prm.shape[0]
 
     # pulley scaling
-    pulley_scale = wrap_pulley_scale[wrap_adr]
+    pulley_scale = float(1.0)
+    padr = wrap_pulley_adr[wrap_adr]
+    if padr >= 0:
+      pulley_scale = math.safe_div(1.0, wrap_prm[wrap_prm_id, padr])
 
     # site-geom-site
     wrap_objid_site0 = wrap_objid[wrap_adr - 1]
@@ -5106,7 +5114,7 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     bodyid_site1 = site_bodyid[wrap_objid_site1]
     lca = wrap_geom_lca[elementid]
 
-    wrapprm = wrap_prm[worldid % wrap_prm.shape[0], wrap_adr]
+    wrapprm = wrap_prm[wrap_prm_id, wrap_adr]
 
     if geom_type == WrapType.SPOOL:
       # the hinge of the spool is the last joint of the cylinder's body
@@ -5327,7 +5335,7 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     wrap_geom_adr: wp.array[int],
     wrap_chain_adr: wp.array[int],
     max_wrap_chain: int,
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     # Data in:
     qpos_in: wp.array2d[float],
     xaxis_in: wp.array2d[wp.vec3],
@@ -5357,7 +5365,11 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     tenid = tendon_geom_adr[elementid]
 
     # pulley scaling
-    pulley_scale = wrap_pulley_scale[adr]
+    wrap_prm_id = worldid % wrap_prm.shape[0]
+    pulley_scale = float(1.0)
+    padr = wrap_pulley_adr[adr]
+    if padr >= 0:
+      pulley_scale = math.safe_div(1.0, wrap_prm[wrap_prm_id, padr])
 
     # spool: the drum precedes the idlers
     spool = wrap_type[adr] == WrapType.SPOOL
@@ -5402,7 +5414,7 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
       circle[k] = wp.vec3(loc[0], loc[1], radius)
 
       # sidesite projected onto the circle
-      sideid = int(wp.round(wrap_prm[worldid % wrap_prm.shape[0], adr + nspool + k]))
+      sideid = int(wp.round(wrap_prm[wrap_prm_id, adr + nspool + k]))
       side = xmatT @ (site_xpos_in[worldid, sideid] - xpos)
       dif = wp.vec2(side[0], side[1]) - center
       nrm = wp.length(dif)
@@ -5900,10 +5912,11 @@ def tendon(m: Model, d: Data):
       m.ten_J_rowadr,
       m.ten_J_colind,
       m.wrap_objid,
+      m.wrap_prm,
       m.tendon_site_pair_adr,
       m.wrap_site_pair_adr,
       m.wrap_site_pair_lca,
-      m.wrap_pulley_scale,
+      m.wrap_pulley_adr,
       d.site_xpos,
       d.subtree_com,
       d.cdof,
@@ -5936,7 +5949,7 @@ def tendon(m: Model, d: Data):
       m.tendon_geom_adr,
       m.wrap_geom_adr,
       m.wrap_geom_lca,
-      m.wrap_pulley_scale,
+      m.wrap_pulley_adr,
       d.qpos,
       d.xaxis,
       d.geom_xpos,
@@ -5979,7 +5992,7 @@ def tendon(m: Model, d: Data):
         m.wrap_geom_adr,
         m.wrap_chain_adr,
         m.max_wrap_chain,
-        m.wrap_pulley_scale,
+        m.wrap_pulley_adr,
         d.qpos,
         d.xaxis,
         d.geom_xpos,

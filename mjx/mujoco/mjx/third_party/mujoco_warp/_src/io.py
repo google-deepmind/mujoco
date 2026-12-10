@@ -1519,13 +1519,13 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     )
   m.wrap_geom_lca = np.array(wrap_geom_lca, dtype=np.int32).reshape(-1, 3)
 
-  # pulley scaling
-  m.wrap_pulley_scale = np.ones(mjm.nwrap, dtype=float)
+  # pulley wrap address
+  m.wrap_pulley_adr = np.full(mjm.nwrap, -1, dtype=int)
   pulley_adr = np.nonzero(mjm.wrap_type == mujoco.mjtWrap.mjWRAP_PULLEY)[0]
   for tadr, tnum in zip(mjm.tendon_adr, mjm.tendon_num):
     for padr in pulley_adr:
       if tadr <= padr < tadr + tnum:
-        m.wrap_pulley_scale[padr : tadr + tnum] = 1.0 / mjm.wrap_prm[padr]
+        m.wrap_pulley_adr[padr : tadr + tnum] = padr
 
   m.actuator_trntype_body_adr = np.nonzero(mjm.actuator_trntype == mujoco.mjtTrn.mjTRN_BODY)[0]
 
@@ -3212,7 +3212,7 @@ def put_data(
     mjd: The data object containing current state and output arrays (host).
     nworld: The number of worlds.
     nconmax: Number of contacts to allocate per world.  Contacts exist in large
-             heterogenous arrays: one world may have more than nconmax contacts.
+             heterogeneous arrays: one world may have more than nconmax contacts.
     nccdmax: Number of CCD contacts to allocate per world. Same semantics as nconmax.
     njmax: Number of constraints to allocate per world.  Constraint arrays are
            batched by world: no world may have more than njmax constraints.
@@ -3587,7 +3587,7 @@ def get_data_into(
     efc_idx = np.array(np.arange(nefc_raw))
     contact_efc_address_ordered = np.empty(0)
 
-  efc_idx = efc_idx[:nefc_raw]  # dont emit indices for overflow constraints
+  efc_idx = efc_idx[:nefc_raw]  # don't emit indices for overflow constraints
   nefc = len(efc_idx)
   ne = min(ne, nefc)
   nf = min(nf, nefc - ne)

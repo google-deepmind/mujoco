@@ -355,7 +355,7 @@ def _jax_shim_fn(
       if '_impl' not in arg_jax or not _ONLY_PUBLIC_OUTPUT_FIELDS.value:
         tree_replace.append(f'"{arg_jax[2:]}": out[{num_outputs - 1}]')
 
-    if arg in ('geom_dataid', 'wrap_prm'):
+    if arg == 'geom_dataid':
       jax_args.append(f'jax.numpy.expand_dims({arg_jax}, 0)')
     else:
       jax_args.append(arg_jax)

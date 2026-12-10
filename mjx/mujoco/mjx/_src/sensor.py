@@ -346,7 +346,7 @@ def sensor_pos(m: Model, d: Data) -> Data:
       intrinsic = m.cam_intrinsic[refid]
       fovy = m.cam_fovy[refid]
       res = m.cam_resolution[refid]
-      focal_flag = np.logical_and(sensorsize[:, 0] != 0, sensorsize[:, 1] != 0)
+      focal_flag = jp.logical_and(sensorsize[:, 0] != 0, sensorsize[:, 1] != 0)
 
       target_xpos = d.site_xpos[objid]
       xpos = d.cam_xpos[refid]

@@ -778,7 +778,7 @@ class Model(PyTreeNode):
   site_type: np.ndarray
   site_bodyid: np.ndarray
   site_sameframe: np.ndarray
-  site_size: np.ndarray
+  site_size: jax.Array
   site_pos: jax.Array
   site_quat: jax.Array
   cam_mode: np.ndarray
@@ -791,7 +791,7 @@ class Model(PyTreeNode):
   cam_mat0: jax.Array
   cam_fovy: jax.Array
   cam_resolution: np.ndarray
-  cam_sensorsize: np.ndarray
+  cam_sensorsize: jax.Array
   cam_intrinsic: jax.Array
   light_mode: np.ndarray
   light_type: jax.Array
@@ -894,7 +894,7 @@ class Model(PyTreeNode):
   tendon_invweight0: jax.Array
   wrap_type: np.ndarray
   wrap_objid: np.ndarray
-  wrap_prm: np.ndarray
+  wrap_prm: jax.Array
   actuator_trntype: np.ndarray
   actuator_dyntype: np.ndarray
   actuator_gaintype: np.ndarray
@@ -927,7 +927,7 @@ class Model(PyTreeNode):
   sensor_intprm: np.ndarray
   sensor_dim: np.ndarray
   sensor_adr: np.ndarray
-  sensor_cutoff: np.ndarray
+  sensor_cutoff: jax.Array
   numeric_adr: np.ndarray
   numeric_data: np.ndarray
   tuple_adr: np.ndarray

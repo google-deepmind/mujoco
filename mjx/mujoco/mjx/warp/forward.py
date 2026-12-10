@@ -135,7 +135,7 @@ def _forward_shim(
     cam_projection: wp.array[int],
     cam_quat: wp.array2d[wp.quat],
     cam_resolution: wp.array[wp.vec2i],
-    cam_sensorsize: wp.array[wp.vec2],
+    cam_sensorsize: wp.array2d[wp.vec2],
     cam_targetbodyid: wp.array[int],
     dof_armature: wp.array2d[float],
     dof_bodyid: wp.array[int],
@@ -486,7 +486,7 @@ def _forward_shim(
     sensor_contact_acc_adr: wp.array[int],
     sensor_contact_pos_adr: wp.array[int],
     sensor_contact_vel_adr: wp.array[int],
-    sensor_cutoff: wp.array[float],
+    sensor_cutoff: wp.array2d[float],
     sensor_datatype: wp.array[int],
     sensor_delay: wp.array2d[float],
     sensor_dim: wp.array[int],
@@ -518,7 +518,7 @@ def _forward_shim(
     site_bodyid: wp.array[int],
     site_pos: wp.array2d[wp.vec3],
     site_quat: wp.array2d[wp.quat],
-    site_size: wp.array[wp.vec3],
+    site_size: wp.array2d[wp.vec3],
     site_type: wp.array[int],
     taxel_sensorid: wp.array[int],
     taxel_vertadr: wp.array[int],
@@ -563,7 +563,7 @@ def _forward_shim(
     wrap_jnt_adr: wp.array[int],
     wrap_objid: wp.array[int],
     wrap_prm: wp.array2d[float],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     wrap_site_pair_adr: wp.array[int],
     wrap_site_pair_lca: wp.array[int],
     wrap_type: wp.array[int],
@@ -1351,7 +1351,7 @@ def _forward_shim(
   _m.wrap_jnt_adr = wrap_jnt_adr
   _m.wrap_objid = wrap_objid
   _m.wrap_prm = wrap_prm
-  _m.wrap_pulley_scale = wrap_pulley_scale
+  _m.wrap_pulley_adr = wrap_pulley_adr
   _m.wrap_site_pair_adr = wrap_site_pair_adr
   _m.wrap_site_pair_lca = wrap_site_pair_lca
   _m.wrap_type = wrap_type
@@ -1962,6 +1962,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'cam_pos0',
           'cam_poscom0',
           'cam_quat',
+          'cam_sensorsize',
           'cam_xmat',
           'cam_xpos',
           'cdof',
@@ -2174,6 +2175,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'qpos0',
           'qpos_spring',
           'qvel',
+          'sensor_cutoff',
           'sensor_delay',
           'sensor_history',
           'sensor_historyadr',
@@ -2181,6 +2183,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'sensordata',
           'site_pos',
           'site_quat',
+          'site_size',
           'site_xpos',
           'site_xquat',
           'solver_niter',
@@ -2213,6 +2216,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'tree_awake',
           'tree_island',
           'wrap_obj',
+          'wrap_prm',
           'wrap_xpos',
           'xanchor',
           'xaxis',
@@ -2918,8 +2922,8 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.wrap_geom_lca,
       m._impl.wrap_jnt_adr,
       m.wrap_objid,
-      jax.numpy.expand_dims(m.wrap_prm, 0),
-      m._impl.wrap_pulley_scale,
+      m.wrap_prm,
+      m._impl.wrap_pulley_adr,
       m._impl.wrap_site_pair_adr,
       m._impl.wrap_site_pair_lca,
       m.wrap_type,
@@ -3442,7 +3446,7 @@ def _step_shim(
     cam_projection: wp.array[int],
     cam_quat: wp.array2d[wp.quat],
     cam_resolution: wp.array[wp.vec2i],
-    cam_sensorsize: wp.array[wp.vec2],
+    cam_sensorsize: wp.array2d[wp.vec2],
     cam_targetbodyid: wp.array[int],
     dof_armature: wp.array2d[float],
     dof_bodyid: wp.array[int],
@@ -3804,7 +3808,7 @@ def _step_shim(
     sensor_contact_acc_adr: wp.array[int],
     sensor_contact_pos_adr: wp.array[int],
     sensor_contact_vel_adr: wp.array[int],
-    sensor_cutoff: wp.array[float],
+    sensor_cutoff: wp.array2d[float],
     sensor_datatype: wp.array[int],
     sensor_delay: wp.array2d[float],
     sensor_dim: wp.array[int],
@@ -3836,7 +3840,7 @@ def _step_shim(
     site_bodyid: wp.array[int],
     site_pos: wp.array2d[wp.vec3],
     site_quat: wp.array2d[wp.quat],
-    site_size: wp.array[wp.vec3],
+    site_size: wp.array2d[wp.vec3],
     site_type: wp.array[int],
     taxel_sensorid: wp.array[int],
     taxel_vertadr: wp.array[int],
@@ -3882,7 +3886,7 @@ def _step_shim(
     wrap_jnt_adr: wp.array[int],
     wrap_objid: wp.array[int],
     wrap_prm: wp.array2d[float],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     wrap_site_pair_adr: wp.array[int],
     wrap_site_pair_lca: wp.array[int],
     wrap_type: wp.array[int],
@@ -4689,7 +4693,7 @@ def _step_shim(
   _m.wrap_jnt_adr = wrap_jnt_adr
   _m.wrap_objid = wrap_objid
   _m.wrap_prm = wrap_prm
-  _m.wrap_pulley_scale = wrap_pulley_scale
+  _m.wrap_pulley_adr = wrap_pulley_adr
   _m.wrap_site_pair_adr = wrap_site_pair_adr
   _m.wrap_site_pair_lca = wrap_site_pair_lca
   _m.wrap_type = wrap_type
@@ -5315,6 +5319,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'cam_pos0',
           'cam_poscom0',
           'cam_quat',
+          'cam_sensorsize',
           'cam_xmat',
           'cam_xpos',
           'cdof',
@@ -5530,6 +5535,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'qpos0',
           'qpos_spring',
           'qvel',
+          'sensor_cutoff',
           'sensor_delay',
           'sensor_history',
           'sensor_historyadr',
@@ -5537,6 +5543,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'sensordata',
           'site_pos',
           'site_quat',
+          'site_size',
           'site_xpos',
           'site_xquat',
           'solver_niter',
@@ -5570,6 +5577,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'tree_awake',
           'tree_island',
           'wrap_obj',
+          'wrap_prm',
           'wrap_xpos',
           'xanchor',
           'xaxis',
@@ -6298,8 +6306,8 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.wrap_geom_lca,
       m._impl.wrap_jnt_adr,
       m.wrap_objid,
-      jax.numpy.expand_dims(m.wrap_prm, 0),
-      m._impl.wrap_pulley_scale,
+      m.wrap_prm,
+      m._impl.wrap_pulley_adr,
       m._impl.wrap_site_pair_adr,
       m._impl.wrap_site_pair_lca,
       m.wrap_type,

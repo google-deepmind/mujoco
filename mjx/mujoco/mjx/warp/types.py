@@ -554,7 +554,7 @@ class ModelWarp(PyTreeNode):
   wrap_geom_adr: np.ndarray
   wrap_geom_lca: np.ndarray
   wrap_jnt_adr: np.ndarray
-  wrap_pulley_scale: np.ndarray
+  wrap_pulley_adr: np.ndarray
   wrap_site_adr: np.ndarray
   wrap_site_pair_adr: np.ndarray
   wrap_site_pair_lca: np.ndarray
@@ -1117,7 +1117,7 @@ _NDIM = {
         'cam_projection': 1,
         'cam_quat': 3,
         'cam_resolution': 2,
-        'cam_sensorsize': 2,
+        'cam_sensorsize': 3,
         'cam_targetbodyid': 1,
         'collision_sensor_adr': 1,
         'dof_Madr': 1,
@@ -1585,7 +1585,7 @@ _NDIM = {
         'sensor_contact_acc_adr': 1,
         'sensor_contact_pos_adr': 1,
         'sensor_contact_vel_adr': 1,
-        'sensor_cutoff': 1,
+        'sensor_cutoff': 2,
         'sensor_datatype': 1,
         'sensor_delay': 2,
         'sensor_dim': 1,
@@ -1617,7 +1617,7 @@ _NDIM = {
         'site_bodyid': 1,
         'site_pos': 3,
         'site_quat': 3,
-        'site_size': 2,
+        'site_size': 3,
         'site_type': 1,
         'taxel_sensorid': 1,
         'taxel_vertadr': 1,
@@ -1664,7 +1664,7 @@ _NDIM = {
         'wrap_jnt_adr': 1,
         'wrap_objid': 1,
         'wrap_prm': 2,
-        'wrap_pulley_scale': 1,
+        'wrap_pulley_adr': 1,
         'wrap_site_adr': 1,
         'wrap_site_pair_adr': 1,
         'wrap_site_pair_lca': 1,
@@ -2037,7 +2037,7 @@ _BATCH_DIM = {
         'cam_projection': False,
         'cam_quat': True,
         'cam_resolution': False,
-        'cam_sensorsize': False,
+        'cam_sensorsize': True,
         'cam_targetbodyid': False,
         'collision_sensor_adr': False,
         'dof_Madr': False,
@@ -2505,7 +2505,7 @@ _BATCH_DIM = {
         'sensor_contact_acc_adr': False,
         'sensor_contact_pos_adr': False,
         'sensor_contact_vel_adr': False,
-        'sensor_cutoff': False,
+        'sensor_cutoff': True,
         'sensor_datatype': False,
         'sensor_delay': True,
         'sensor_dim': False,
@@ -2537,7 +2537,7 @@ _BATCH_DIM = {
         'site_bodyid': False,
         'site_pos': True,
         'site_quat': True,
-        'site_size': False,
+        'site_size': True,
         'site_type': False,
         'taxel_sensorid': False,
         'taxel_vertadr': False,
@@ -2584,7 +2584,7 @@ _BATCH_DIM = {
         'wrap_jnt_adr': False,
         'wrap_objid': False,
         'wrap_prm': True,
-        'wrap_pulley_scale': False,
+        'wrap_pulley_adr': False,
         'wrap_site_adr': False,
         'wrap_site_pair_adr': False,
         'wrap_site_pair_lca': False,

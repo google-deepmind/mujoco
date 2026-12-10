@@ -1205,12 +1205,12 @@ def tendon(m: Model, d: Data) -> Data:
       for adr, num in zip(m.tendon_adr, m.tendon_num)
   ])
 
-  divisor = np.ones(m.nwrap)
+  divisor = jp.ones(m.nwrap)
   for adr, num in zip(m.tendon_adr, m.tendon_num):
     for id_pulley in wrap_id_pulley:
       if adr <= id_pulley < adr + num:
-        divisor[id_pulley : adr + num] = np.maximum(
-            mujoco.mjMINVAL, m.wrap_prm[id_pulley]
+        divisor = divisor.at[id_pulley : adr + num].set(
+            jp.maximum(mujoco.mjMINVAL, m.wrap_prm[id_pulley])
         )
 
   # process spatial tendon sites
@@ -1306,12 +1306,11 @@ def tendon(m: Model, d: Data) -> Data:
   body_id_geom = m.geom_bodyid[wrap_objid_geom]
   body_id_site1 = m.site_bodyid[wrap_objid_site1]
 
-  # find wrap object sidesites (if any exist); a spool has none
+  # find wrap object sidesites (if any exist); spools are excluded below
   is_spool = geom_type == WrapType.SPOOL
-  side_id = np.where(is_spool, -1, np.round(m.wrap_prm[wrap_id_geom]))
-  side_id = side_id.astype(int)
+  side_id = jp.round(m.wrap_prm[wrap_id_geom]).astype(int)
   side = d.site_xpos[side_id]
-  has_sidesite = np.expand_dims(np.array(side_id >= 0), -1)
+  has_sidesite = jp.expand_dims(side_id >= 0, -1)
 
   # wrap inside
   # TODO(taylorhowell): check that is_wrap_inside is consistent with
@@ -1510,7 +1509,7 @@ def tendon(m: Model, d: Data) -> Data:
     geomid = m.wrap_objid[wrap_id]
     site0 = m.wrap_objid[start - 1]
     site1 = m.wrap_objid[start + nchain]
-    sideid = np.round(m.wrap_prm[wrap_id]).astype(int)
+    sideid = jp.round(m.wrap_prm[wrap_id]).astype(int)
     length, moment, pnt, active = jax.vmap(
         functools.partial(_tendon_chain, m, d)
     )(
@@ -1545,7 +1544,7 @@ def tendon(m: Model, d: Data) -> Data:
     geomid = m.wrap_objid[wrap_id]
     site0 = m.wrap_objid[start - 1]
     site1 = m.wrap_objid[start + nchain]
-    sideid = np.round(m.wrap_prm[wrap_id[:, 1:]]).astype(int)
+    sideid = jp.round(m.wrap_prm[wrap_id[:, 1:]]).astype(int)
 
     # predicted winding angle: the hinge of the spool is the last joint of the
     # drum's body, along or against the cylinder axis
@@ -1827,12 +1826,12 @@ def tendon_dot(m: Model, d: Data) -> jax.Array:
   # process pulleys
   (wrap_id_pulley,) = np.nonzero(m.wrap_type == WrapType.PULLEY)
 
-  divisor = np.ones(m.nwrap)
+  divisor = jp.ones(m.nwrap)
   for adr, num in zip(m.tendon_adr, m.tendon_num):
     for id_pulley in wrap_id_pulley:
       if adr <= id_pulley < adr + num:
-        divisor[id_pulley : adr + num] = np.maximum(
-            mujoco.mjMINVAL, m.wrap_prm[id_pulley]
+        divisor = divisor.at[id_pulley : adr + num].set(
+            jp.maximum(mujoco.mjMINVAL, m.wrap_prm[id_pulley])
         )
 
   # process spatial tendon sites
