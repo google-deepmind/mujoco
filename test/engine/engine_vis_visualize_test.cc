@@ -1911,5 +1911,17 @@ TEST_F(MjvSceneTest, OptionOffsetShiftsGeomsLightsFlexAndSkin) {
 
   FreeSceneObjects();
 }
+
+TEST_F(MjvSceneTest, CatenaryHorizontalSpacingIsUniform) {
+  const mjtNum x0[3] = {0, 0, 1};
+  const mjtNum x1[3] = {1, 0, 1};
+  const mjtNum grav[3] = {0, 0, -9.81};
+  constexpr int kN = 5;
+  mjtNum pts[3 * kN] = {};
+  ASSERT_EQ(mjv_catenary(x0, x1, grav, 2.0, pts, kN), kN);
+  for (int i = 0; i < kN; ++i) {
+    EXPECT_MJTNUM_EQ(pts[3 * i], static_cast<mjtNum>(i) / (kN - 1));
+  }
+}
 }  // namespace
 }  // namespace mujoco
