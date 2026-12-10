@@ -1427,7 +1427,9 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     } else {
       // volume mode: 3D lattice with empty-cell pruning
       int ngrid = nx * ny * nz;
-      MarkEmptyCells(flex, point.data(), minmax, nx, ny, nz);
+      try {
+        MarkEmptyCells(flex, point.data(), minmax, nx, ny, nz);
+      } catch (mjCError err) { return comperr(error, err.message, error_sz); }
 
       if (centered) {
         for (int i = 0; i < ngrid; i++) {
@@ -1462,15 +1464,12 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
             }
 
             double npos[3] = {px, py, pz};
-            node_bodies.push_back(AddNodeBody(body,
-                                              pf,
-                                              name,
-                                              gi,
-                                              gj,
-                                              gk,
-                                              npos,
-                                              flex->NodeMassWeight(gi, gj, gk),
-                                              inertiabox));
+            double node_mass;
+            try {
+              node_mass = flex->NodeMassWeight(gi, gj, gk);
+            } catch (mjCError err) { return comperr(error, err.message, error_sz); }
+            node_bodies.push_back(
+                AddNodeBody(body, pf, name, gi, gj, gk, npos, node_mass, inertiabox));
 
             idx++;
           }
@@ -1979,7 +1978,9 @@ void inline MetricTensor(double*      metric,
     }
   }
 
-  if (id != T::kNumEdges * (T::kNumEdges + 1) / 2) { mju_error("incorrect stiffness matrix size"); }
+  if (id != T::kNumEdges * (T::kNumEdges + 1) / 2) {
+    throw mjCError(nullptr, "incorrect stiffness matrix size");
+  }
 }
 
 // compute local basis
@@ -2233,7 +2234,8 @@ void ComputeSNH(std::vector<double>&       stiffness,
 // create map from triangles to vertices and edges and from edges to vertices
 static void CreateFlapStencil(std::vector<StencilFlap>& flaps,
                               const std::vector<int>&   simplex,
-                              const std::vector<int>&   edgeidx) {
+                              const std::vector<int>&   edgeidx,
+                              const mjCBase*            flex) {
   constexpr int kTriEdges = Stencil2D::kNumEdges;
   constexpr int kTriVerts = Stencil2D::kNumVerts;
   const auto&   tri_edge  = Stencil2D::edge;
@@ -2280,7 +2282,7 @@ static void CreateFlapStencil(std::vector<StencilFlap>& flaps,
       // double check that the edge indices are consistent
       if (!edgeidx.empty()) {
         if (elements[t].edges[e] != edgeidx[kTriEdges * t + e]) {
-          mju_error("edge indices do not match in CreateFlapStencil");
+          throw mjCError(flex, "edge indices do not match in CreateFlapStencil");
         }
       }
     }
@@ -2955,7 +2957,10 @@ void quadratureGaussLegendre(
       weights[2 * i + 1] = kW[i] * dpdx;
     }
   } else {
-    mju_error("Integration order > 3 not yet supported.");
+    throw mjCError(nullptr,
+                   "Unsupported integration order %d (expected 1, 2, 3, 4, 5, or 8).",
+                   nullptr,
+                   order);
   }
 }
 
@@ -2972,12 +2977,10 @@ double phi(const double s, const int i, const int order) {
       case 2:
         return 2 * s * s - s;
       default:
-        mjERROR("invalid index %d", i);
-        return 0;
+        throw mjCError(nullptr, "invalid index %d", nullptr, i);
     }
   } else {
-    mju_error("Order must be 1 or 2.");
-    return 0;
+    throw mjCError(nullptr, "Order must be 1 or 2.");
   }
 }
 
@@ -2994,12 +2997,10 @@ double dphi(const double s, const int i, const int order) {
       case 2:
         return 4 * s - 1;
       default:
-        mjERROR("invalid index %d, must be 0, 1, or 2", i);
-        return 0;
+        throw mjCError(nullptr, "invalid index %d, must be 0, 1, or 2", nullptr, i);
     }
   } else {
-    mju_error("Order must be 1 or 2.");
-    return 0;
+    throw mjCError(nullptr, "Order must be 1 or 2.");
   }
 }
 
@@ -4205,7 +4206,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   nedge = (int)edge.size();
 
   // create flap stencil
-  if (dim == 2) { CreateFlapStencil(flaps, elem_, edgeidx_); }
+  if (dim == 2) { CreateFlapStencil(flaps, elem_, edgeidx_, this); }
 
   // compute elasticity
   if (shear < 0) { throw mjCError(this, "shear modulus must be non-negative"); }

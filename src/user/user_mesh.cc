@@ -2051,6 +2051,17 @@ void mjCMesh::MakeGraph(const double* dvert) {
     int* edge_localid  = graph_ + 2 + 2 * numvert;
     int* face_globalid = graph_ + 2 + 3 * numvert + 3 * numface;
 
+    auto fail_qhull = [&](const char* msg) {
+      qh_freeqhull(qh, !qh_ALL);
+      qh_memfreeshort(qh, &curlong, &totlong);
+      if (graph_) {
+        mju_free(graph_);
+        graph_   = nullptr;
+        szgraph_ = 0;
+      }
+      throw mjCError(this, "%s", msg);
+    };
+
     // fill in graph data
     int i = adr = 0;
     ok          = 1;
@@ -2093,7 +2104,7 @@ void mjCMesh::MakeGraph(const double* dvert) {
         }
 
         // make sure we have triangle: SHOULD NOT OCCUR
-        if (cnt != 3) { mju_error("Qhull did not return triangle"); }
+        if (cnt != 3) { fail_qhull("Qhull did not return triangle"); }
       }
 
       // insert separator, advance to next vertex
@@ -2102,7 +2113,7 @@ void mjCMesh::MakeGraph(const double* dvert) {
     }
 
     // size check: SHOULD NOT OCCUR
-    if (adr != numvert + 3 * numface) { mju_error("Wrong size in convex hull graph"); }
+    if (adr != numvert + 3 * numface) { fail_qhull("Wrong size in convex hull graph"); }
 
     // add triangle data, reorient faces if flipped
     adr = 0;
@@ -2117,7 +2128,7 @@ void mjCMesh::MakeGraph(const double* dvert) {
       // copy triangle data
       FOREACHsetelement_(vertexT, facet->vertices, vertex1) {
         // make sure we have triangle: SHOULD NOT OCCUR
-        if (ii >= 3) { mju_error("Qhull did not return triangle"); }
+        if (ii >= 3) { fail_qhull("Qhull did not return triangle"); }
 
         face_globalid[adr + ind[ii++]] = qh_pointid(qh, vertex1->point);
       }
@@ -2150,7 +2161,12 @@ void mjCMesh::MakeGraph(const double* dvert) {
           int local_id = hullid[edge_localid[e]];
 
           // make sure we found a match: SHOULD NOT OCCUR
-          if (local_id < 0) { mju_error("Vertex id not found in convex hull"); }
+          if (local_id < 0) {
+            mju_free(graph_);
+            graph_   = nullptr;
+            szgraph_ = 0;
+            throw mjCError(this, "Vertex id not found in convex hull");
+          }
 
           edge_localid[e] = local_id;
         }
