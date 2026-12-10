@@ -32,6 +32,7 @@ const SRCS = [
   'engine/engine_util_solve.c',
   'engine/engine_util_sparse.c',
   'engine/engine_util_spatial.c',
+  'engine/engine_vis_camera.c',
   'engine/engine_vis_init.c',
   'engine/engine_vis_interact.c',
   'engine/engine_vis_visualize.c',

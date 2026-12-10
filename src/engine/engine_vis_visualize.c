@@ -35,8 +35,8 @@
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 #include "engine/engine_util_spatial.h"
+#include "engine/engine_vis_camera.h"
 #include "engine/engine_vis_init.h"
-#include "engine/engine_vis_interact.h"
 
 
 //----------------------------- utility functions and macros ---------------------------------------
@@ -515,175 +515,6 @@ static void addFrame(mjvScene* scn, int objid, const mjtNum pos[3], const mjtNum
       return;
     }
   }
-}
-
-
-//----------------------------- camera functions ---------------------------------------------------
-
-// computes the camera frustum
-static void getFrustum(float zver[2], float zhor[2], float znear,
-                       const float intrinsic[4], const float sensorsize[2]) {
-  if (zhor) {
-    zhor[0] = znear / intrinsic[0] * (sensorsize[0]/2.f - intrinsic[2]);
-    zhor[1] = znear / intrinsic[0] * (sensorsize[0]/2.f + intrinsic[2]);
-  }
-  if (zver) {
-    zver[0] = znear / intrinsic[1] * (sensorsize[1]/2.f - intrinsic[3]);
-    zver[1] = znear / intrinsic[1] * (sensorsize[1]/2.f + intrinsic[3]);
-  }
-}
-
-
-// compute camera position, forward, up, and right vectors
-void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], mjtNum right[3],
-                     const mjData* d, const mjvCamera* cam) {
-  switch (cam->type) {
-    case mjCAMERA_FREE:
-    case mjCAMERA_TRACKING: {
-      const mjtNum ca = mju_cos(cam->azimuth/180.0*mjPI);
-      const mjtNum sa = mju_sin(cam->azimuth/180.0*mjPI);
-      const mjtNum ce = mju_cos(cam->elevation/180.0*mjPI);
-      const mjtNum se = mju_sin(cam->elevation/180.0*mjPI);
-      const mjtNum fwd[3] = {ce*ca, ce*sa, se};
-      if (forward) {
-        mju_copy3(forward, fwd);
-      }
-      if (up) {
-        up[0] = -se*ca;
-        up[1] = -se*sa;
-        up[2] = ce;
-      }
-      if (right) {
-        right[0] = sa;
-        right[1] = -ca;
-        right[2] = 0;
-      }
-      if (headpos) {
-        if (cam->type == mjCAMERA_TRACKING && cam->trackbodyid >= 0) {
-          if (!d) {
-            mjERROR("data pointer is NULL");
-          }
-          mju_addScl3(headpos, d->subtree_com + 3*cam->trackbodyid, fwd, -cam->distance);
-        } else {
-          mju_addScl3(headpos, cam->lookat, fwd, -cam->distance);
-        }
-      }
-      break;
-    }
-
-    case mjCAMERA_FIXED: {
-      const int cid = cam->fixedcamid;
-      if (cid < 0) {
-        mjERROR("fixed camera id is outside valid range");
-      }
-      if (!d) {
-        mjERROR("data pointer is NULL");
-      }
-      const mjtNum* mat = d->cam_xmat + 9*cid;
-      if (forward) {
-        forward[0] = -mat[2];
-        forward[1] = -mat[5];
-        forward[2] = -mat[8];
-      }
-      if (up) {
-        up[0] = mat[1];
-        up[1] = mat[4];
-        up[2] = mat[7];
-      }
-      if (right) {
-        right[0] = mat[0];
-        right[1] = mat[3];
-        right[2] = mat[6];
-      }
-      if (headpos) {
-        mju_copy3(headpos, d->cam_xpos + 3*cid);
-      }
-      break;
-    }
-
-    default: {
-      mjERROR("unknown camera type");
-    }
-  }
-}
-
-
-// compute camera vertical, horizontal, and clip frustum planes
-void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2], const mjModel* m,
-                       const mjvCamera* cam) {
-  mjtNum fovy;
-  int orthographic = 0, cid = 0;
-  float* intrinsic = NULL;
-  float* sensorsize = NULL;
-
-  // get fovy, orthographic, intrinsic
-  switch (cam->type) {
-  case mjCAMERA_FREE:
-  case mjCAMERA_TRACKING:
-    orthographic = cam->orthographic;
-    fovy = m->vis.global.fovy;
-    break;
-
-  case mjCAMERA_FIXED:
-    // get id, check range
-    cid = cam->fixedcamid;
-    if (cid < 0 || cid >= m->ncam) {
-      mjERROR("fixed camera id is outside valid range");
-    }
-    orthographic = m->cam_projection[cid] == mjPROJ_ORTHOGRAPHIC;
-    fovy = m->cam_fovy[cid];
-
-    // if positive sensorsize, get sensorsize and intrinsic
-    if (m->cam_sensorsize[2*cid+1]) {
-      sensorsize = m->cam_sensorsize + 2*cid;
-      intrinsic = m->cam_intrinsic + 4*cid;
-    }
-    break;
-
-  default:
-    mjERROR("unknown camera type");
-  }
-
-  const float znear = m->vis.map.znear * m->stat.extent;
-
-  if (orthographic) {
-    if (zver) {
-      if (cam->type == mjCAMERA_FIXED) {
-        zver[0] = zver[1] = fovy / 2;
-      } else {
-        // match the height of the perspective view at the lookat point
-        zver[0] = zver[1] = cam->distance * mju_tan(fovy * mjPI/360.0);
-      }
-    }
-    if (zhor) zhor[0] = zhor[1] = 0.0f;
-  } else if (intrinsic) {
-    getFrustum(zver, zhor, znear, intrinsic, sensorsize);
-  } else {
-    if (zver) zver[0] = zver[1] = znear * mju_tan(fovy * mjPI/360.0);
-    if (zhor) zhor[0] = zhor[1] = 0.0f;
-  }
-
-  if (zclip) {
-    zclip[0] = znear;
-    zclip[1] = m->vis.map.zfar * m->stat.extent;
-  }
-}
-
-
-// moves the eye of an orthographic free or tracking camera behind the model, extends zfar to match
-void mjv_orthographicEye(mjtNum headpos[3], float zclip[2], const mjModel* m,
-                         const mjtNum lookat[3], const mjtNum forward[3]) {
-  // put the eye one extent behind the model's bounding sphere, wherever the lookat point is, so
-  // that zooming in does not clip the model at the near plane; the sphere comes from the model
-  // statistics, so geometry that moves far from both its center and the lookat point can still end
-  // up behind the eye
-  mjtNum offset[3];
-  mju_sub3(offset, lookat, m->stat.center);
-  mjtNum eye_distance = mju_norm3(offset) + 2*m->stat.extent;
-  mju_addScl3(headpos, lookat, forward, -eye_distance);
-
-  // keep the far side of the model in front of the far plane
-  zclip[1] = mjMAX(zclip[1], (float)(2*eye_distance));
 }
 
 
@@ -2794,7 +2625,7 @@ static void addCameraGeoms(const mjModel* m, const mjData* d, const mjvOption* v
         zhor[0] = zhor[1] = m->cam_fovy[i] * aspect / 2;
       } else if (m->cam_sensorsize[2*i] && m->cam_sensorsize[2*i+1]) {
         // intrinsic-based perspective camera
-        getFrustum(zver, zhor, znear, m->cam_intrinsic+4*i, m->cam_sensorsize+2*i);
+        mjv_getFrustum(zver, zhor, znear, m->cam_intrinsic+4*i, m->cam_sensorsize+2*i);
       } else {
         // fovy-based perspective camera
         float aspect = (float)m->cam_resolution[2*i] / m->cam_resolution[2*i+1];
@@ -3393,94 +3224,6 @@ void mjv_makeLights(const mjModel* m, const mjData* d, mjvScene* scn) {
       scn->nlight++;
     }
   }
-}
-
-
-// update camera only
-void mjv_updateCamera(const mjModel* m, const mjData* d, mjvCamera* cam, mjvScene* scn) {
-  // return if nothing to do
-  if (!m || !cam || cam->type == mjCAMERA_USER) {
-    return;
-  }
-
-  // move lookat for tracking
-  if (cam->type == mjCAMERA_TRACKING) {
-    // get id and check
-    int bid = cam->trackbodyid;
-    if (bid < 0 || bid >= m->nbody) {
-      mjERROR("track body id is outside valid range");
-    }
-
-    mju_copy3(cam->lookat, d->subtree_com + 3*bid);
-  }
-
-  // get camera frustum; for a fixed camera this validates fixedcamid
-  float zver[2], zhor[2], zclip[2] = {0, 0};
-  mjv_cameraFrustum(zver, zhor, zclip, m, cam);
-
-  // get camera frame (fixedcamid already validated by mjv_cameraFrustum above)
-  mjtNum headpos[3], forward[3], up[3], right[3];
-  mjv_cameraFrame(headpos, forward, up, right, d, cam);
-
-  // get ipd, projection, lens distortion
-  int orthographic = 0;
-  int projection = mjPROJ_PERSPECTIVE;
-  const float* distortion = NULL;
-  mjtNum ipd;
-
-  switch (cam->type) {
-  case mjCAMERA_FREE:
-  case mjCAMERA_TRACKING:
-    ipd = m->vis.global.ipd;
-    orthographic = cam->orthographic;
-    projection = orthographic ? mjPROJ_ORTHOGRAPHIC : mjPROJ_PERSPECTIVE;
-    break;
-  case mjCAMERA_FIXED: {
-    // fixedcamid range already validated by mjv_cameraFrustum
-    int cid = cam->fixedcamid;
-    ipd = m->cam_ipd[cid];
-    projection = m->cam_projection[cid];
-    orthographic = projection == mjPROJ_ORTHOGRAPHIC;
-    distortion = m->cam_distortion + mjNDISTCOEF*cid;
-    break;
-  }
-
-  default:
-    mjERROR("unknown camera type");
-  }
-
-  // move the eye of an orthographic free or tracking camera behind the model
-  if (orthographic && (cam->type == mjCAMERA_FREE || cam->type == mjCAMERA_TRACKING)) {
-    mjv_orthographicEye(headpos, zclip, m, cam->lookat, forward);
-  }
-
-  // compute GL cameras
-  for (int view=0; view < 2; view++) {
-    // set frame
-    for (int i=0; i < 3; i++) {
-      scn->camera[view].pos[i] = (float)(headpos[i] + (view ? ipd : -ipd)*right[i]/2);
-      scn->camera[view].forward[i] = (float)forward[i];
-      scn->camera[view].up[i] = (float)up[i];
-    }
-
-    // set orthographic, projection, and lens distortion
-    scn->camera[view].orthographic = orthographic;
-    scn->camera[view].projection = projection;
-    for (int i=0; i < mjNDISTCOEF; i++) {
-      scn->camera[view].distortion[i] = distortion ? distortion[i] : 0;
-    }
-
-    // set frustum planes
-    scn->camera[view].frustum_top = zver[0];
-    scn->camera[view].frustum_bottom = -zver[1];
-    scn->camera[view].frustum_center = (zhor[1] - zhor[0]) / 2;
-    scn->camera[view].frustum_width = (zhor[1] + zhor[0]) / 2;
-    scn->camera[view].frustum_near = zclip[0];
-    scn->camera[view].frustum_far = zclip[1];
-  }
-
-  // disable model transformation (do not clear float data; user may need it later)
-  scn->enabletransform = 0;
 }
 
 

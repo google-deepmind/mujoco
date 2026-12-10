@@ -106,8 +106,10 @@ cc_library(
         ":engine_util_solve",  # buildcleaner: keep
         ":engine_util_sparse",  # buildcleaner: keep
         ":engine_util_spatial",  # buildcleaner: keep
-        ":engine_vis",  # buildcleaner: keep
+        ":engine_vis_camera",  # buildcleaner: keep
         ":engine_vis_init",  # buildcleaner: keep
+        ":engine_vis_interact",  # buildcleaner: keep
+        ":engine_vis_visualize",  # buildcleaner: keep
         "//:libmujoco_hdrs",
     ],
 )
@@ -996,15 +998,72 @@ cc_library(
 )
 
 cc_library(
-    name = "engine_vis",
-    srcs = [
-        "engine_vis_interact.c",
-        "engine_vis_visualize.c",
+    name = "engine_vis_camera",
+    srcs = ["engine_vis_camera.c"],
+    hdrs = ["engine_vis_camera.h"],
+    conlyopts = _C_CONLYOPTS + ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fvisibility=hidden",
+    ] + mj_avx_copts(),
+    cxxopts = [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
     ],
-    hdrs = [
-        "engine_vis_interact.h",
-        "engine_vis_visualize.h",
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
     ],
+    deps = [
+        ":engine_util_blas",
+        ":engine_util_errmem",
+        ":engine_util_misc",
+        ":engine_util_spatial",
+        "//:libmujoco_hdrs",
+    ],
+)
+
+cc_library(
+    name = "engine_vis_interact",
+    srcs = ["engine_vis_interact.c"],
+    hdrs = ["engine_vis_interact.h"],
+    conlyopts = _C_CONLYOPTS + ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fvisibility=hidden",
+    ] + mj_avx_copts(),
+    cxxopts = [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
+    ],
+    deps = [
+        ":engine_core_smooth",
+        ":engine_core_util",
+        ":engine_memory",
+        ":engine_ray",
+        ":engine_util_blas",
+        ":engine_util_errmem",
+        ":engine_util_misc",
+        ":engine_util_spatial",
+        ":engine_vis_camera",
+        "//:libmujoco_hdrs",
+    ],
+)
+
+cc_library(
+    name = "engine_vis_visualize",
+    srcs = ["engine_vis_visualize.c"],
+    hdrs = ["engine_vis_visualize.h"],
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
@@ -1028,13 +1087,13 @@ cc_library(
         ":engine_memory",
         ":engine_name",
         ":engine_plugin",
-        ":engine_ray",
         ":engine_sleep",
         ":engine_support",
         ":engine_util_blas",
         ":engine_util_errmem",
         ":engine_util_misc",
         ":engine_util_spatial",
+        ":engine_vis_camera",
         ":engine_vis_init",
         "//:libmujoco_hdrs",
     ],
