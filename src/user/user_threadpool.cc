@@ -57,7 +57,7 @@ void ThreadPool::WorkerThread(int i) {
       cv_in_.wait(lock, [&]() { return !queue_.empty(); });
       std::function<void()> task = std::move(queue_.front());
       queue_.pop();
-      cv_in_.notify_one();
+      if (!queue_.empty()) { cv_in_.notify_one(); }
       return task;
     }();
     if (task == nullptr) {

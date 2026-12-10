@@ -6161,5 +6161,32 @@ TEST_F(UserModelTest, CopyBackMaterialPbrAndTexuniform) {
   mj_deleteModel(m);
   mj_deleteSpec(spec);
 }
+
+TEST_F(UserModelTest, PluginAttributeMismatchRejected) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.sdf.torus">
+        <instance name="torus">
+          <config key="radius1" value="0.3"/>
+          <config key="radius2" value="0.1"/>
+        </instance>
+      </plugin>
+      <plugin plugin="mujoco.sdf.gear"/>
+    </extension>
+    <asset>
+      <mesh name="m">
+        <plugin plugin="mujoco.sdf.gear" instance="torus"/>
+      </mesh>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(
+      error.data(),
+      HasSubstr("'plugin' attribute does not match that of the instance"));
+}
 }  // namespace
 }  // namespace mujoco

@@ -424,10 +424,10 @@ void VisitConflicts(mjSpec* parent, const mjSpec* child, Resolver& r) {
 }
 
 // compose subject line for conflict messages
-std::string ConflictSubject(const mjSpec* parent, const mjSpec* child) {
-  const char* mode_str = parent->compiler.conflict == mjCONFLICT_MERGE   ? "merge"
-                         : parent->compiler.conflict == mjCONFLICT_ERROR ? "error"
-                                                                         : "warning";
+std::string ConflictSubject(const mjSpec* parent, const mjSpec* child, mjtConflict mode) {
+  const char* mode_str = mode == mjCONFLICT_MERGE   ? "merge"
+                         : mode == mjCONFLICT_ERROR ? "error"
+                                                    : "warning";
   std::string pname    = *parent->modelname;
   std::string cname    = *child->modelname;
 
@@ -462,7 +462,7 @@ bool ResolveConflicts(mjSpec*       parent,
 
   if (!r.Apply()) {
     if (error_msg) {
-      *error_msg = ConflictSubject(parent, child);
+      *error_msg = ConflictSubject(parent, child, mode);
       for (const auto& e : r.errs) {
         error_msg->append("\n");
         error_msg->append(e);
@@ -472,7 +472,7 @@ bool ResolveConflicts(mjSpec*       parent,
   }
 
   if (!r.warnings.empty()) {
-    if (warning_subject) { *warning_subject = ConflictSubject(parent, child); }
+    if (warning_subject) { *warning_subject = ConflictSubject(parent, child, mode); }
     if (warning_body) {
       warning_body->clear();
       for (size_t i = 0; i < r.warnings.size(); ++i) {

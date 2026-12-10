@@ -1379,6 +1379,9 @@ void mjCModel::Clear() {
   nsensor     = 0;
   nnumeric    = 0;
   ntext       = 0;
+  ntuple      = 0;
+  nkey        = 0;
+  nplugin     = 0;
 
   // sizes set by Compile
   nq             = 0;
@@ -1434,6 +1437,9 @@ void mjCModel::Clear() {
   nM             = 0;
   nD             = 0;
   nB             = 0;
+  nC             = 0;
+  nJten          = 0;
+  ntree          = 0;
   nJmom          = 0;
   njmax          = -1;
   nconmax        = -1;
@@ -1445,6 +1451,9 @@ void mjCModel::Clear() {
   errInfo               = mjCError();
   ClearCompileWarnings();
   qpos0.clear();
+  body_pos0.clear();
+  body_quat0.clear();
+  plastic0.clear();
 }
 
 
@@ -1780,7 +1789,7 @@ mjCDef* mjCModel::AddDefault(string name, mjCDef* parent) {
   }
 
   // create new object
-  mjCDef* def = new mjCDef(parent->model);
+  mjCDef* def = new mjCDef(parent ? parent->model : this);
   defaults_.push_back(def);
   def->id = thisid;
 
@@ -8574,8 +8583,14 @@ void mjCModel::ResolvePlugin(mjCBase*           obj,
                      plugin_instance_name.c_str());
     }
 
-    // write only if changed: worker threads read plugin_slot after this call without the lock
-    if ((*plugin_instance)->plugin_slot != plugin_slot) {
+    if (!plugin_name.empty() &&
+        !(*plugin_instance)->plugin_name.empty() &&
+        plugin_name != (*plugin_instance)->plugin_name) {
+      throw mjCError(obj, "'plugin' attribute does not match that of the instance");
+    }
+
+    // write only if unset: worker threads read plugin_slot after this call without the lock
+    if ((*plugin_instance)->plugin_slot == -1 && plugin_slot != -1) {
       (*plugin_instance)->plugin_slot = plugin_slot;
     }
 

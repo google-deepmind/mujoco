@@ -1309,7 +1309,7 @@ int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, int npar
       }
       int res = static_cast<int>(params[0]);
       if (res < 3) {
-        m->SetError(mjCError(0, "Supertorus resolution must be greater than 3"));
+        m->SetError(mjCError(0, "Supertorus resolution must be greater than 2"));
         return -1;
       }
       double radius = params[1];
@@ -3009,7 +3009,7 @@ mjCache* mj_getCache() {
     // be allocated on the heap
     if constexpr (kGlobalCacheSize != 0) {
       static mjCCache* cache = new (std::nothrow) mjCCache(kGlobalCacheSize);
-      c.impl_                = cache->Capacity() > 0 ? cache : nullptr;
+      c.impl_                = (cache && cache->Capacity() > 0) ? cache : nullptr;
     }
     return c;
   }();
