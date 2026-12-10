@@ -490,11 +490,6 @@ static bool validateFloatFormat(const char* float_format) {
     }
   }
 
-  // length
-  if (float_format[cur_idx] == 'L') {
-    cur_idx++;
-  }
-
   // specifier must be a valid float format
   if (float_format[cur_idx] == '\0' ||
       strchr("fgGeE", float_format[cur_idx]) == NULL) {
@@ -514,10 +509,10 @@ static bool validateFloatFormat(const char* float_format) {
 
 
 // open output file for text printing, or stdout when filename is NULL
-static FILE* openPrintFile(const char* filename) {
+static FILE* openPrintFile(const char* filename, const char* type) {
   FILE* fp = filename ? mju_fopen(filename, "wt") : stdout;
   if (!fp) {
-    mju_warning("Could not open file '%s' for writing mjModel", filename);
+    mju_warning("Could not open file '%s' for writing %s", filename, type);
   }
   return fp;
 }
@@ -570,10 +565,10 @@ static void printIslandMap(FILE* fp, const char* name, const int* map, const int
 
 
 // print one labeled keyframe vector row
-static void printKeyArray(FILE* fp, const char* prefix, int key, const mjtNum* data, int n,
+static void printKeyArray(FILE* fp, const char* prefix, int key, const mjtNum* data, mjtSize n,
                           const char* float_format) {
   fprintf(fp, "%s%d   ", prefix, key);
-  for (int j=0; j < n; j++) {
+  for (mjtSize j=0; j < n; j++) {
     fprintf(fp, float_format, data[j]);
   }
   fprintf(fp, "\n");
@@ -593,7 +588,7 @@ static void printKeyArray(FILE* fp, const char* prefix, int key, const mjtNum* d
 // NOLINTBEGIN(readability/fn_size)
 void mj_printFormattedModel(const mjModel* m, const char* filename, const char* float_format) {
   // get file
-  FILE* fp = openPrintFile(filename);
+  FILE* fp = openPrintFile(filename, "mjModel");
   if (!fp) {
     return;
   }
@@ -1080,13 +1075,14 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
       }
       for (int j=0; j < m->nflex && !plastic_diff; j++) {
         if (m->flex_plasticadr[j] >= 0) {
-          int adr = m->flex_plasticadr[j];
-          int pnum = 0;
+          mjtSize adr = m->flex_plasticadr[j];
+          mjtSize pnum = 0;
           if (m->flex_interp[j] > 0) {
-            pnum = 6 * m->flex_cellnum[3*j+0] * m->flex_cellnum[3*j+1] * m->flex_cellnum[3*j+2];
+            pnum = 6 * (mjtSize)m->flex_cellnum[3*j+0] *
+                   m->flex_cellnum[3*j+1] * m->flex_cellnum[3*j+2];
           } else if (m->flex_interp[j] < 0) {
             if (m->flex_plasticmode[j] & 2) {
-              pnum += 3 * mj_flexCageElemNum(m, j);
+              pnum += 3 * (mjtSize)mj_flexCageElemNum(m, j);
             }
             if (m->flex_plasticmode[j] & 1) {
               pnum += mj_flexCageEdgeNum(m, j);
@@ -1095,15 +1091,18 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
             pnum = mj_rodStateSize(m, j);
           } else {
             if (m->flex_plasticmode[j] & 2) {
-              pnum += ((m->flex_dim[j] == 2) ? 3 : 6) * m->flex_elemnum[j];
+              pnum += ((m->flex_dim[j] == 2) ? 3 : 6) * (mjtSize)m->flex_elemnum[j];
             }
             if (m->flex_plasticmode[j] & 1) {
               pnum += m->flex_edgenum[j];
             }
           }
-          // guard length to avoid NULL + 0 arithmetic on empty arrays
-          if (pnum && !mju_isZero(m->key_plastic + i*m->nplastic + adr, pnum)) {
-            plastic_diff = 1;
+          // loop with mjtSize instead of mju_isZero (int length)
+          for (mjtSize d=0; d < pnum; d++) {
+            if (m->key_plastic[i*m->nplastic + adr + d] != 0) {
+              plastic_diff = 1;
+              break;
+            }
           }
         }
       }
@@ -1189,7 +1188,7 @@ void mj_printFormattedData(const mjModel* m, const mjData* d, const char* filena
   float_format = resolveFloatFormat(float_format);
 
   // get file
-  FILE* fp = openPrintFile(filename);
+  FILE* fp = openPrintFile(filename, "mjData");
   if (!fp) {
     return;
   }
@@ -1650,7 +1649,7 @@ void mj_printScene(const mjvScene* s, const char* filename) {
 // print scene to text file, specifying format
 void mj_printFormattedScene(const mjvScene* s, const char* filename, const char* float_format) {
   // get file
-  FILE* fp = openPrintFile(filename);
+  FILE* fp = openPrintFile(filename, "mjvScene");
   if (!fp) {
     return;
   }

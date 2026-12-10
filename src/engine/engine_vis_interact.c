@@ -315,7 +315,8 @@ static void convert2D(mjtNum* res, int action, mjtNum dx, mjtNum dy, const mjtNu
     break;
 
   case mjMOUSE_ZOOM:
-    break;
+    mju_zero3(res);
+    return;
 
   default:
     mjERROR("unexpected mouse action %d in convert2D", action);
@@ -440,7 +441,7 @@ void mjv_movePerturb(const mjModel* m, const mjData* d, int action, mjtNum reldx
   const mjtNum zaxis[3] = {0, 0, 1};
 
   int sel = pert->select;
-  if (sel <= 0 || sel >= m->nbody) {
+  if (sel <= 0 || sel >= m->nbody || action == mjMOUSE_ZOOM) {
     return;
   }
   const mjtNum* xmat = d->xmat+9*sel;
@@ -1016,9 +1017,8 @@ int mjv_select(const mjModel* m, const mjData* d, const mjvOption* vopt,
 
       // update if closer intersection found
       if (newdist >= 0 && (newdist < skindist || skindist < 0)) {
-        skindist = newdist;
-
         // find body with largest weight for this vertex
+        int found = 0;
         float bestweight = -1;
         for (int j=m->skin_boneadr[i];
              j < m->skin_boneadr[i]+m->skin_bonenum[i];
@@ -1032,12 +1032,16 @@ int mjv_select(const mjModel* m, const mjData* d, const mjvOption* vopt,
 
             // update if matching id and bigger weight
             if (vid == vertid && vweight > bestweight) {
+              found = 1;
               bestweight = vweight;
               skinbodyid = m->skin_bonebodyid[j];
               *skinid = i;
               mju_f2n(skinpnt, scn->skinvert + 3*(m->skin_vertadr[i] + vertid), 3);
             }
           }
+        }
+        if (found) {
+          skindist = newdist;
         }
       }
     }

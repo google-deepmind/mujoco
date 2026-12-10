@@ -544,10 +544,9 @@ void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], mjtNum 
       const mjtNum sa = mju_sin(cam->azimuth/180.0*mjPI);
       const mjtNum ce = mju_cos(cam->elevation/180.0*mjPI);
       const mjtNum se = mju_sin(cam->elevation/180.0*mjPI);
+      const mjtNum fwd[3] = {ce*ca, ce*sa, se};
       if (forward) {
-        forward[0] = ce*ca;
-        forward[1] = ce*sa;
-        forward[2] = se;
+        mju_copy3(forward, fwd);
       }
       if (up) {
         up[0] = -se*ca;
@@ -564,9 +563,9 @@ void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], mjtNum 
           if (!d) {
             mjERROR("data pointer is NULL");
           }
-          mju_addScl3(headpos, d->subtree_com + 3*cam->trackbodyid, forward, -cam->distance);
+          mju_addScl3(headpos, d->subtree_com + 3*cam->trackbodyid, fwd, -cam->distance);
         } else {
-          mju_addScl3(headpos, cam->lookat, forward, -cam->distance);
+          mju_addScl3(headpos, cam->lookat, fwd, -cam->distance);
         }
       }
       break;
@@ -4234,7 +4233,11 @@ static inline mjtNum catenaryResidual(mjtNum b, mjtNum intercept, mjtNum* grad) 
 
 
 // convergence tolerance for catenary solver
+#ifdef mjUSESINGLE
+static const mjtNum tolerance = 1e-5;
+#else
 static const mjtNum tolerance = 1e-9;
+#endif
 
 
 

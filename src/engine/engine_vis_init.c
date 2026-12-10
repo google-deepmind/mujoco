@@ -225,7 +225,7 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
         (nface && !scn->flexface)   ||
         (nface && !scn->flexnormal) ||
         (nface && !scn->flextexcoord)) {
-      mju_error("Could not allocate flex buffers");
+      mjERROR("could not allocate flex buffers");
     }
 
     // copy constant edge and vertex data

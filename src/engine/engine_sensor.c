@@ -854,8 +854,9 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
 
               int geomid;
               mjtNum normal[3];
+              mjtNum* p_normal = (dataspec & (1 << mjRAYDATA_NORMAL)) ? normal : NULL;
               mjtNum dist = mj_ray(m, d, origin, direction, NULL, 1,
-                                   bodyexclude, &geomid, normal);
+                                   bodyexclude, &geomid, p_normal);
 
               sensordata = fillRaydata(sensordata, dataspec, dist, origin, direction,
                                        normal, cam_xpos, cam_z);
@@ -1189,7 +1190,7 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
       // deduplicate colliding geoms using a stack-allocated byte mask
       char* seen_geom = mjSTACKALLOC(d, m->ngeom, char);
       memset(seen_geom, 0, m->ngeom);
-      int* contact_geom_ids = mj_stackAllocInt(d, mju_min(2 * d->ncon, m->ngeom));
+      int* contact_geom_ids = mj_stackAllocInt(d, mjMIN(2 * d->ncon, m->ngeom));
       int ncontact = 0;
       for (int k = 0; k < d->ncon; k++) {
         int g1 = d->contact[k].geom[0];
@@ -1240,7 +1241,7 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
         for (int t = 0; t < ntask; t++) {
           task_args[t] = base;
           task_args[t].start_taxel = t * batch_size;
-          task_args[t].end_taxel = mju_min((t+1) * batch_size, ncon);
+          task_args[t].end_taxel = mjMIN((t+1) * batch_size, ncon);
         }
 
         mju_dispatch(m, d, tactileTask, task_args, ntask);
