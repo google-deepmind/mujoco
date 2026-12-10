@@ -540,6 +540,8 @@ def _get_efm_data(
   mjm_tmp.opt.disableflags &= ~(
     int(mujoco.mjtDisableBit.mjDSBL_ISLAND) | int(mujoco.mjtDisableBit.mjDSBL_SPRING) | int(mujoco.mjtDisableBit.mjDSBL_DAMPER)
   )
+  # Skip collision and constraints; efm_K/efm_dofid/efm_L do not depend on them.
+  mjm_tmp.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_CONSTRAINT)
   mjm_tmp.flex_edgestiffness[:] = 0.0
   mjm_tmp.flex_edgedamping[:] = 0.0
   if not efm_general_csr:
