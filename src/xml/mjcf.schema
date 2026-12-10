@@ -694,6 +694,7 @@ element flag {
   ipc                : enum<enable> = disable
   speculative        : enum<enable> = disable
   primalnoslip       : enum<enable> = disable
+  speculative_limits : enum<enable> = disable
 }
 
 

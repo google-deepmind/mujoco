@@ -405,6 +405,62 @@ void mj_assignImp(const mjModel* m, mjtNum* target, const mjtNum* source) {
 }
 
 
+// compute effective constraint distance so that the reference acceleration arrests (1 - t) of the
+// closing distance over the step and lands at margin at t = 1.
+// Shared by speculative contacts and speculative limits.
+mjtNum mj_effectiveDistance(const mjModel* m, const mjtNum* raw_solref,
+                            const mjtNum* raw_solimp, mjtNum margin, mjtNum t,
+                            mjtNum closing_dist) {
+  mjtNum solref[mjNREF], solimp[mjNIMP];
+  mju_copy(solref, raw_solref, mjNREF);
+  mju_copy(solimp, raw_solimp, mjNIMP);
+  mj_assignRef(m, solref, solref);
+  mj_assignImp(m, solimp, solimp);
+  if ((solref[0] > 0) ^ (solref[1] > 0)) {
+    mj_defaultSolRefImp(solref, NULL);
+  }
+
+  // compute dimensionless step stiffness (k0 = k * dt^2) and damping (b0 = b * dt) from solref,
+  // either in standard (timeconst, dampratio) mode or direct (-stiffness, -damping) mode
+  mjtNum dt = m->opt.timestep;
+  mjtNum imp = mju_min(mjMAXIMP, mju_max(mjMINIMP, solimp[1]));
+  mjtNum delta = mju_max(1e-4, solimp[2]);
+  if (dt > 0) {
+    mjtNum k0 = 0, b0 = 0;
+    if (solref[0] > 0) {
+      mjtNum tau_ref = (!mjDISABLED(mjDSBL_REFSAFE) && !mj_isMetric(m))
+                       ? mju_max(2.0 * dt, solref[0])
+                       : mju_max(mjMINVAL, solref[0]);
+      mjtNum d_ratio = mju_max(mjMINVAL, solref[1]);
+      k0 = (dt * dt) / mju_max(mjMINVAL, tau_ref * tau_ref * d_ratio * d_ratio);
+      b0 = 2.0 * dt / tau_ref;
+    } else {
+      k0 = -solref[0] * dt * dt;
+      b0 = -solref[1] * dt;
+    }
+
+    // solve for virtual penetration delta so that the spring-damper response absorbs the
+    // remaining (1 - t) fraction of closing_dist after damping is accounted for
+    if (mj_isMetric(m)) {
+      if (!mjDISABLED(mjDSBL_REFSAFE) && solref[0] > 0 && k0 > imp) {
+        mjtNum excess = k0 / imp;
+        mjtNum fmax = mjMAXIMP * (1.0 - imp) / mju_max(mjMINVAL, imp * (1.0 - mjMAXIMP));
+        k0 = imp;
+        b0 = mju_min(b0 / mju_sqrt(excess), imp * mju_max(0.0, fmax - 2.0));
+      }
+      if (k0 > mjMINVAL) {
+        mjtNum rem = 1.0 - t - t * (b0 + k0);
+        delta = (rem / k0) * closing_dist;
+      }
+    } else if (k0 > mjMINVAL) {
+      mjtNum rem = 1.0 - t - b0;
+      delta = (rem / k0) * closing_dist;
+    }
+  }
+  return margin - delta;
+}
+
+
 // assign/override contact margin
 mjtNum mj_assignMargin(const mjModel* m, mjtNum source) {
   if (mjENABLED(mjENBL_OVERRIDE)) {
@@ -1399,6 +1455,10 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
   // sleep filtering
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
 
+  // speculative limits: instantiate limit rows based on the predicted joint value
+  int speculative = mjENABLED(mjENBL_SPECULATIVE_LIMITS);
+  mjtNum h = m->opt.timestep;
+
   if (!count_only) {
     mj_markStack(d);
 
@@ -1431,8 +1491,21 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
         // compute distance (negative: penetration)
         dist = side * (m->jnt_range[2*i+(side+1)/2] - value);
 
+        // speculative limits: if the joint is predicted to cross the limit this step,
+        // replace the distance with the effective distance that lands it at the limit
+        int crossing = 0;
+        if (speculative) {
+          mjtNum gap = dist;
+          mjtNum closing = side * h * d->qvel[m->jnt_dofadr[i]];
+          if (gap > 0 && closing > gap) {
+            dist = mj_effectiveDistance(m, m->jnt_solref + mjNREF*i,
+                                        m->jnt_solimp + mjNIMP*i, 0, gap / closing, closing);
+            crossing = 1;
+          }
+        }
+
         // detect joint limit
-        if (dist < margin) {
+        if (dist < margin || crossing) {
           if (count_only) {
             nl += mj_addConstraintCount(m, 1, 1);
             if (nnz) *nnz += 1;

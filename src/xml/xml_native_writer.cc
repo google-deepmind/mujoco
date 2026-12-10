@@ -2096,6 +2096,7 @@ void mjXWriter::Option(XMLElement* root) {
     WRITEENBL("ipc",            mjENBL_IPC)
     WRITEENBL("speculative",    mjENBL_SPECULATIVE)
     WRITEENBL("primalnoslip",   mjENBL_PRIMALNOSLIP)
+    WRITEENBL("speculative_limits", mjENBL_SPECULATIVE_LIMITS)
     // clang-format on
 #undef WRITEENBL
   }

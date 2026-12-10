@@ -45,6 +45,10 @@ void mj_assignRef(const mjModel* m, mjtNum* target, const mjtNum* source);
 // assign/override solver impedance parameters
 void mj_assignImp(const mjModel* m, mjtNum* target, const mjtNum* source);
 
+// compute effective constraint distance for speculative constraints
+mjtNum mj_effectiveDistance(const mjModel* m, const mjtNum* solref, const mjtNum* solimp,
+                            mjtNum margin, mjtNum t, mjtNum closing_dist);
+
 // assign/clamp contact friction parameters
 void mj_assignFriction(const mjModel* m, mjtNum* target, const mjtNum* source);
 

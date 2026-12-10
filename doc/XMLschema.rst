@@ -203,6 +203,9 @@
             .. grid-item::
                :ref:`primalnoslip<option-flag-primalnoslip>`
 
+            .. grid-item::
+               :ref:`speculative_limits<option-flag-speculative_limits>`
+
 
    .. dropdown:: :ref:`compiler<compiler>` |*|
 

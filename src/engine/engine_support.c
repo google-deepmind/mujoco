@@ -73,7 +73,8 @@ const char* mjENABLESTRING[mjNENABLE] = {
   "DiagExact",
   "IPC",
   "Speculative",
-  "PrimalNoSlip"
+  "PrimalNoSlip",
+  "SpeculativeLimits"
 };
 
 

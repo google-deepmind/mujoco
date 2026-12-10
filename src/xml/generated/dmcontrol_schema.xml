@@ -115,6 +115,7 @@
             <attribute name="ipc" type="keyword" valid_values="disable enable" default="disable"/>
             <attribute name="speculative" type="keyword" valid_values="disable enable" default="disable"/>
             <attribute name="primalnoslip" type="keyword" valid_values="disable enable" default="disable"/>
+            <attribute name="speculative_limits" type="keyword" valid_values="disable enable" default="disable"/>
           </attributes>
         </element>
       </children>

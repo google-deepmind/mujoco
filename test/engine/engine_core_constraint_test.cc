@@ -3659,5 +3659,70 @@ TEST_F(CoreConstraintTest, FlexStrainFastPathMatchesGeneral) {
   }
 }
 
+TEST_F(CoreConstraintTest, SpeculativeLimitsCrossingStep) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.001" integrator="implicitfast" gravity="0 0 0">
+      <flag speculative_limits="enable"/>
+    </option>
+    <worldbody>
+      <body>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <joint type="slide" axis="1 0 0" range="0 1"
+               solreflimit="0.002 1" solimplimit=".99 .9999 .001 .5 2"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), testing::NotNull()) << error;
+  ASSERT_NE(model->opt.enableflags & mjENBL_SPECULATIVE_LIMITS, 0);
+
+  MjDataPtr data = MakeData(model);
+  data->qpos[0] = 0.9;
+  data->qvel[0] = 200;
+  mj_step(model.get(), data.get());
+
+  // the crossing step gets a limit row and lands on the limit
+  EXPECT_EQ(data->nefc, 1);
+  EXPECT_NEAR(data->qpos[0], 1.0, 1e-3);
+
+  mjtNum peak = data->qpos[0];
+  for (int i = 0; i < 50; i++) {
+    mj_step(model.get(), data.get());
+    peak = std::max(peak, data->qpos[0]);
+  }
+  EXPECT_NEAR(peak, 1.0, 2e-3);
+}
+
+TEST_F(CoreConstraintTest, SpeculativeLimitsDisabledByDefault) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.001" integrator="implicitfast" gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <joint type="slide" axis="1 0 0" range="0 1"
+               solreflimit="0.002 1" solimplimit=".99 .9999 .001 .5 2"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), testing::NotNull()) << error;
+  ASSERT_EQ(model->opt.enableflags & mjENBL_SPECULATIVE_LIMITS, 0);
+
+  MjDataPtr data = MakeData(model);
+  data->qpos[0] = 0.9;
+  data->qvel[0] = 200;
+  mj_step(model.get(), data.get());
+
+  // without the flag the crossing step has no limit row and overshoots
+  EXPECT_EQ(data->nefc, 0);
+  EXPECT_NEAR(data->qpos[0], 1.1, 1e-9);
+}
+
 }  // namespace
 }  // namespace mujoco
