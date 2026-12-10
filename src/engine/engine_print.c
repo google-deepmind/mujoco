@@ -49,6 +49,22 @@
 
 //----------------------------------- static utility functions -------------------------------------
 
+// print count placeholder cells of width dots separated by spaces
+static void printDots(FILE* fp, int count, int width) {
+  for (int c=0; c < count; c++) {
+    for (int i=0; i < width; i++) fprintf(fp, ".");
+    fprintf(fp, " ");
+  }
+}
+
+
+// print count hyphens followed by suffix
+static void printRule(FILE* fp, int count, const char* suffix) {
+  for (int c=0; c < count; c++) fprintf(fp, "-");
+  fprintf(fp, "%s", suffix);
+}
+
+
 // print named integer field
 static void printInt(FILE* fp, const char* name, int value) {
   fprintf(fp, NAME_FORMAT, name);
@@ -223,10 +239,7 @@ static void printBlockArray(const char* str, const mjtNum* data, int nc,
     for (int r_block = 0; r_block < bnr; r_block++) {
       fprintf(fp, " ");
       // leading dots
-      for (int c = 0; c < c_start; c++) {
-        for (int i = 0; i < format_width; i++) fprintf(fp, ".");
-        fprintf(fp, " ");
-      }
+      printDots(fp, c_start, format_width);
 
       int row = map_r[r_start+r_block];
 
@@ -238,10 +251,7 @@ static void printBlockArray(const char* str, const mjtNum* data, int nc,
       }
 
       // trailing dots
-      for (int c = c_start + bnc; c < nc; c++) {
-        for (int i = 0; i < format_width; i++) fprintf(fp, ".");
-        fprintf(fp, " ");
-      }
+      printDots(fp, nc - (c_start + bnc), format_width);
       fprintf(fp, "\n");
     }
   }
@@ -259,8 +269,7 @@ void mj_printSparsity(const char* str, int nr, int nc, const int* rowadr, const 
   }
   fprintf(fp, "%s\n", str);
 
-  for (int c=0; c < nc+2; c++) fprintf(fp, "-");
-  fprintf(fp, "\n ");
+  printRule(fp, nc+2, "\n ");
 
   for (int r=0; r < nr; r++) {
     int adr = rowadr[r];
@@ -282,8 +291,7 @@ void mj_printSparsity(const char* str, int nr, int nc, const int* rowadr, const 
     fprintf(fp, "\n");
     if (r < nr-1) fprintf(fp, " ");
   }
-  for (int c=0; c < nc+2; c++) fprintf(fp, "-");
-  fprintf(fp, "\n\n");
+  printRule(fp, nc+2, "\n\n");
 }
 
 
@@ -302,8 +310,7 @@ static void mj_printBlockSparsity(const char* str, int nr, int nc, int nisland,
   }
   fprintf(fp, "%s\n", str);
 
-  for (int c = 0; c < nc + 2; c++) fprintf(fp, "-");
-  fprintf(fp, "\n");
+  printRule(fp, nc+2, "\n");
 
   for (int r = 0; r < nr; r++) {
     fprintf(fp, " ");
@@ -340,8 +347,7 @@ static void mj_printBlockSparsity(const char* str, int nr, int nc, int nisland,
     if (rowsuper && rowsuper[entity_r] > 0) fprintf(fp, " %d", rowsuper[entity_r]);
     fprintf(fp, "\n");
   }
-  for (int c = 0; c < nc + 2; c++) fprintf(fp, "-");
-  fprintf(fp, "\n\n");
+  printRule(fp, nc+2, "\n\n");
 }
 
 
@@ -460,7 +466,7 @@ static bool validateFloatFormat(const char* float_format) {
   const char* c;
   while (float_format[cur_idx] != '\0' &&
          (c = strchr(flag_characters, float_format[cur_idx])) != NULL) {
-    int flag_idx = (c - flag_characters)/sizeof(char);
+    int flag_idx = c - flag_characters;
     flag_character_counts[flag_idx]++;
     if (flag_character_counts[flag_idx] > 1) {
       mju_warning("Format string contains repeated flag.");
@@ -507,6 +513,73 @@ static bool validateFloatFormat(const char* float_format) {
 }
 
 
+// open output file for text printing, or stdout when filename is NULL
+static FILE* openPrintFile(const char* filename) {
+  FILE* fp = filename ? mju_fopen(filename, "wt") : stdout;
+  if (!fp) {
+    mju_warning("Could not open file '%s' for writing mjModel", filename);
+  }
+  return fp;
+}
+
+
+// validate float_format, falling back to FLOAT_FORMAT with a warning if invalid
+static const char* resolveFloatFormat(const char* float_format) {
+  if (!validateFloatFormat(float_format)) {
+    mju_warning("WARNING: Received invalid float_format. Using default instead.");
+    return FLOAT_FORMAT;
+  }
+  return float_format;
+}
+
+
+// print labeled row of mjtNum values followed by a blank line
+static void printNumRow(FILE* fp, const char* name, const mjtNum* data, int n,
+                        const char* float_format) {
+  fprintf(fp, NAME_FORMAT, name);
+  for (int i=0; i < n; i++) {
+    fprintf(fp, float_format, data[i]);
+    fprintf(fp, " ");
+  }
+  fprintf(fp, "\n\n");
+}
+
+
+// print labeled row of space-prefixed ints followed by a blank line
+static void printIntRow(FILE* fp, const char* name, const int* data, int n) {
+  fprintf(fp, NAME_FORMAT, name);
+  for (int i=0; i < n; i++) {
+    fprintf(fp, " %d", data[i]);
+  }
+  fprintf(fp, "\n\n");
+}
+
+
+// print labeled island permutation map with '|' separators at island boundaries
+static void printIslandMap(FILE* fp, const char* name, const int* map, const int* island, int n) {
+  fprintf(fp, NAME_FORMAT, name);
+  for (int i=0; i < n; i++) {
+    int idx = map[i];
+    if (i > 0 && island[idx] != island[map[i-1]]) {
+      fprintf(fp, " |");
+    }
+    fprintf(fp, " %d", idx);
+  }
+  fprintf(fp, "\n\n");
+}
+
+
+// print one labeled keyframe vector row
+static void printKeyArray(FILE* fp, const char* prefix, int key, const mjtNum* data, int n,
+                          const char* float_format) {
+  fprintf(fp, "%s%d   ", prefix, key);
+  for (int j=0; j < n; j++) {
+    fprintf(fp, float_format, data[j]);
+  }
+  fprintf(fp, "\n");
+}
+
+
    // Clang sometimes goes OOM when the -Wuninitialized warning is enabled for this function
  #ifdef __clang__
  #pragma clang diagnostic push
@@ -520,30 +593,16 @@ static bool validateFloatFormat(const char* float_format) {
 // NOLINTBEGIN(readability/fn_size)
 void mj_printFormattedModel(const mjModel* m, const char* filename, const char* float_format) {
   // get file
-  FILE* fp;
-  if (filename) {
-    fp = mju_fopen(filename, "wt");
-  } else {
-    fp = stdout;
-  }
-
-  // check for nullptr
+  FILE* fp = openPrintFile(filename);
   if (!fp) {
-    mju_warning("Could not open file '%s' for writing mjModel", filename);
     return;
   }
 
   // validate format string
-  if (!validateFloatFormat(float_format)) {
-    mju_warning("WARNING: Received invalid float_format. Using default instead.");
-    float_format = FLOAT_FORMAT;
-  }
+  float_format = resolveFloatFormat(float_format);
 
   // compute total body mass
-  mjtNum totalmass = 0;
-  for (int i=1; i < m->nbody; i++) {
-    totalmass += m->body_mass[i];
-  }
+  mjtNum totalmass = mj_getTotalmass(m);
 
   // software version and model name
   fprintf(fp, "MuJoCo version %s\n", mj_versionString());
@@ -718,21 +777,9 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
 #undef X
   fprintf(fp, "\n");
 
-  // qpos0
-  fprintf(fp, NAME_FORMAT, "qpos0");
-  for (int i=0; i < m->nq; i++) {
-    fprintf(fp, float_format, m->qpos0[i]);
-    fprintf(fp, " ");
-  }
-  fprintf(fp, "\n\n");
-
-  // qpos_spring
-  fprintf(fp, NAME_FORMAT, "qpos_spring");
-  for (int i=0; i < m->nq; i++) {
-    fprintf(fp, float_format, m->qpos_spring[i]);
-    fprintf(fp, " ");
-  }
-  fprintf(fp, "\n\n");
+  // qpos0 and qpos_spring
+  printNumRow(fp, "qpos0", m->qpos0, m->nq, float_format);
+  printNumRow(fp, "qpos_spring", m->qpos_spring, m->nq, float_format);
 
   // values used by MJMODEL_POINTERS macro
   MJMODEL_POINTERS_PREAMBLE(m)
@@ -769,25 +816,18 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
   }
 #define XNV X
 
-  // bodies
-  object_class = &m->nbody;
-  for (int i=0; i < m->nbody; i++) {
-    fprintf(fp, "\nBODY %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_bodyadr[i]);
-    MJMODEL_POINTERS_BODY
-  }
-  if (m->nbody) fprintf(fp, "\n");
+#define PRINT_NAMED_OBJECTS(count, header, nameadr, body)   \
+  object_class = &(count);                                  \
+  for (int i=0; i < (count); i++) {                         \
+    fprintf(fp, "\n" header " %d:\n", i);                   \
+    fprintf(fp, "  " NAME_FORMAT, "name");                  \
+    fprintf(fp, " %s\n", m->names + (nameadr)[i]);          \
+    body                                                    \
+  }                                                         \
+  if (count) fprintf(fp, "\n");
 
-  // joints
-  object_class = &m->njnt;
-  for (int i=0; i < m->njnt; i++) {
-    fprintf(fp, "\nJOINT %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_jntadr[i]);
-    MJMODEL_POINTERS_JOINT
-  }
-  if (m->njnt) fprintf(fp, "\n");
+  PRINT_NAMED_OBJECTS(m->nbody, "BODY", m->name_bodyadr, MJMODEL_POINTERS_BODY)
+  PRINT_NAMED_OBJECTS(m->njnt, "JOINT", m->name_jntadr, MJMODEL_POINTERS_JOINT)
 
   // dofs
   object_class = &m->nv;
@@ -805,55 +845,11 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
   }
   if (m->ntree) fprintf(fp, "\n");
 
-  // geoms
-  object_class = &m->ngeom;
-  for (int i=0; i < m->ngeom; i++) {
-    fprintf(fp, "\nGEOM %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_geomadr[i]);
-    MJMODEL_POINTERS_GEOM
-  }
-  if (m->ngeom) fprintf(fp, "\n");
-
-  // sites
-  object_class = &m->nsite;
-  for (int i=0; i < m->nsite; i++) {
-    fprintf(fp, "\nSITE %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_siteadr[i]);
-    MJMODEL_POINTERS_SITE
-  }
-  if (m->nsite) fprintf(fp, "\n");
-
-  // cameras
-  object_class = &m->ncam;
-  for (int i=0; i < m->ncam; i++) {
-    fprintf(fp, "\nCAMERA %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_camadr[i]);
-    MJMODEL_POINTERS_CAMERA
-  }
-  if (m->ncam) fprintf(fp, "\n");
-
-  // lights
-  object_class = &m->nlight;
-  for (int i=0; i < m->nlight; i++) {
-    fprintf(fp, "\nLIGHT %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_lightadr[i]);
-    MJMODEL_POINTERS_LIGHT
-  }
-  if (m->nlight) fprintf(fp, "\n");
-
-  // flexes
-  object_class = &m->nflex;
-  for (int i=0; i < m->nflex; i++) {
-    fprintf(fp, "\nFLEX %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_flexadr[i]);
-    MJMODEL_POINTERS_FLEX
-  }
-  if (m->nflex) fprintf(fp, "\n");
+  PRINT_NAMED_OBJECTS(m->ngeom, "GEOM", m->name_geomadr, MJMODEL_POINTERS_GEOM)
+  PRINT_NAMED_OBJECTS(m->nsite, "SITE", m->name_siteadr, MJMODEL_POINTERS_SITE)
+  PRINT_NAMED_OBJECTS(m->ncam, "CAMERA", m->name_camadr, MJMODEL_POINTERS_CAMERA)
+  PRINT_NAMED_OBJECTS(m->nlight, "LIGHT", m->name_lightadr, MJMODEL_POINTERS_LIGHT)
+  PRINT_NAMED_OBJECTS(m->nflex, "FLEX", m->name_flexadr, MJMODEL_POINTERS_FLEX)
 
   // meshes
   object_class = &m->nmesh;
@@ -871,17 +867,9 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
   }
   if (m->nmesh) fprintf(fp, "\n");
 
-  // skins
-  object_class = &m->nskin;
-  for (int i=0; i < m->nskin; i++) {
-    fprintf(fp, "\nSKIN %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_skinadr[i]);
-    MJMODEL_POINTERS_SKIN
-  }
-  if (m->nskin) fprintf(fp, "\n");
+  PRINT_NAMED_OBJECTS(m->nskin, "SKIN", m->name_skinadr, MJMODEL_POINTERS_SKIN)
 
-  // hfields
+  // hfields (keeps two-space prefix before name)
   object_class = &m->nhfield;
   for (int i=0; i < m->nhfield; i++) {
     fprintf(fp, "\nHEIGHTFIELD %d:\n", i);
@@ -891,55 +879,11 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
   }
   if (m->nhfield) fprintf(fp, "\n");
 
-  // textures
-  object_class = &m->ntex;
-  for (int i=0; i < m->ntex; i++) {
-    fprintf(fp, "\nTEXTURE %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_texadr[i]);
-    MJMODEL_POINTERS_TEXTURE
-  }
-  if (m->ntex) fprintf(fp, "\n");
-
-  // materials
-  object_class = &m->nmat;
-  for (int i=0; i < m->nmat; i++) {
-    fprintf(fp, "\nMATERIAL %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_matadr[i]);
-    MJMODEL_POINTERS_MATERIAL
-  }
-  if (m->nmat) fprintf(fp, "\n");
-
-  // pairs
-  object_class = &m->npair;
-  for (int i=0; i < m->npair; i++) {
-    fprintf(fp, "\nPAIR %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_pairadr[i]);
-    MJMODEL_POINTERS_PAIR
-  }
-  if (m->npair) fprintf(fp, "\n");
-
-  // excludes
-  object_class = &m->nexclude;
-  for (int i=0; i < m->nexclude; i++) {
-    fprintf(fp, "\nEXCLUDE %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_excludeadr[i]);
-    MJMODEL_POINTERS_EXCLUDE
-  }
-  if (m->nexclude) fprintf(fp, "\n");
-
-  // equality constraints
-  object_class = &m->neq;
-  for (int i=0; i < m->neq; i++) {
-    fprintf(fp, "\nEQUALITY %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_eqadr[i]);
-    MJMODEL_POINTERS_EQUALITY
-  }
-  if (m->neq) fprintf(fp, "\n");
+  PRINT_NAMED_OBJECTS(m->ntex, "TEXTURE", m->name_texadr, MJMODEL_POINTERS_TEXTURE)
+  PRINT_NAMED_OBJECTS(m->nmat, "MATERIAL", m->name_matadr, MJMODEL_POINTERS_MATERIAL)
+  PRINT_NAMED_OBJECTS(m->npair, "PAIR", m->name_pairadr, MJMODEL_POINTERS_PAIR)
+  PRINT_NAMED_OBJECTS(m->nexclude, "EXCLUDE", m->name_excludeadr, MJMODEL_POINTERS_EXCLUDE)
+  PRINT_NAMED_OBJECTS(m->neq, "EQUALITY", m->name_eqadr, MJMODEL_POINTERS_EQUALITY)
 
   // tendons
   object_class = &m->ntendon;
@@ -990,15 +934,7 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
   }
   if (m->nactuator) fprintf(fp, "\n");
 
-  // sensors
-  object_class = &m->nsensor;
-  for (int i=0; i < m->nsensor; i++) {
-    fprintf(fp, "\nSENSOR %d:\n", i);
-    fprintf(fp, "  " NAME_FORMAT, "name");
-    fprintf(fp, " %s\n", m->names + m->name_sensoradr[i]);
-    MJMODEL_POINTERS_SENSOR
-  }
-  if (m->nsensor) fprintf(fp, "\n");
+  PRINT_NAMED_OBJECTS(m->nsensor, "SENSOR", m->name_sensoradr, MJMODEL_POINTERS_SENSOR)
 
   // custom numeric parameters
   for (int i=0; i < m->nnumeric; i++) {
@@ -1049,119 +985,74 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
       fprintf(fp, "key_time%d    %.4f\n", i, m->key_time[i]);
     }
 
-    // check qpos for difference
-    int k = 0;
-    for (int j=0; j < m->nq; j++)
+    int any = 0;
+
+    // print qpos if different from qpos0
+    for (int j=0; j < m->nq; j++) {
       if (m->qpos0[j] != m->key_qpos[i*m->nq + j]) {
-        k = 1;
-      }
-
-    // print if different
-    if (k == 1) {
-      fprintf(fp, "key_qpos%d   ", i);
-      for (int j=0; j < m->nq; j++) {
-        fprintf(fp, float_format, m->key_qpos[i*m->nq + j]);
-      }
-      fprintf(fp, "\n");
-    }
-
-    // check qvel for nonzero
-    for (int j=0; j < m->nv; j++)
-      if (m->key_qvel[i*m->nv + j]) {
-        k = 2;
-      }
-
-    // print if nonzero
-    if (k == 2) {
-      fprintf(fp, "key_qvel%d   ", i);
-      for (int j=0; j < m->nv; j++) {
-        fprintf(fp, float_format, m->key_qvel[i*m->nv + j]);
-      }
-      fprintf(fp, "\n");
-    }
-
-    // check act for nonzero
-    for (int j=0; j < m->na; j++)
-      if (m->key_act[i*m->na + j]) {
-        k = 3;
-      }
-
-    // print if nonzero
-    if (k == 3) {
-      fprintf(fp, "key_act%d   ", i);
-      for (int j=0; j < m->na; j++) {
-        fprintf(fp, float_format, m->key_act[i*m->na + j]);
-      }
-      fprintf(fp, "\n");
-    }
-
-    // check mpos for difference
-    if (m->nmocap) {
-      for (int j=0; j < m->nbody; j++) {
-        if (m->body_mocapid[j] >= 0) {
-          int id = m->body_mocapid[j];
-          if (m->body_pos[3*j] != m->key_mpos[i*3*m->nmocap + 3*id] ||
-              m->body_pos[3*j+1] != m->key_mpos[i*3*m->nmocap + 3*id+1] ||
-              m->body_pos[3*j+2] != m->key_mpos[i*3*m->nmocap + 3*id+2]) {
-            k = 4;
-            break;
-          }
-        }
-      }
-    }
-
-    // print if nonzero
-    if (k == 4) {
-      fprintf(fp, "key_mpos%d   ", i);
-      for (int j=0; j < 3*m->nmocap; j++) {
-        fprintf(fp, float_format, m->key_mpos[i*3*m->nmocap + j]);
-      }
-      fprintf(fp, "\n");
-    }
-
-    // check mquat for difference
-    if (m->nmocap) {
-      for (int j=0; j < m->nbody; j++) {
-        if (m->body_mocapid[j] >= 0) {
-          int id = m->body_mocapid[j];
-          if (m->body_quat[4*j] != m->key_mquat[i*4*m->nmocap + 4*id] ||
-              m->body_quat[4*j+1] != m->key_mquat[i*4*m->nmocap + 4*id+1] ||
-              m->body_quat[4*j+2] != m->key_mquat[i*4*m->nmocap + 4*id+2] ||
-              m->body_quat[4*j+3] != m->key_mquat[i*4*m->nmocap + 4*id+3]) {
-            k = 5;
-            break;
-          }
-        }
-      }
-    }
-
-    // print if nonzero
-    if (k == 5) {
-      fprintf(fp, "key_mquat%d   ", i);
-      for (int j=0; j < 4*m->nmocap; j++) {
-        fprintf(fp, float_format, m->key_mquat[i*4*m->nmocap + j]);
-      }
-      fprintf(fp, "\n");
-    }
-
-    // check ctrl for nonzero
-    for (int j=0; j < m->nu; j++) {
-      if (m->key_ctrl[i*m->nu + j]) {
-        k = 6;
+        printKeyArray(fp, "key_qpos", i, m->key_qpos + i*m->nq, m->nq, float_format);
+        any = 1;
         break;
       }
     }
 
-    // print if nonzero
-    if (k == 6) {
-      fprintf(fp, "key_ctrl%d   ", i);
-      for (int j=0; j < m->nu; j++) {
-        fprintf(fp, float_format, m->key_ctrl[i*m->nu + j]);
+    // print qvel if nonzero (guard length to avoid NULL + 0 arithmetic on empty arrays)
+    if (m->nv && !mju_isZero(m->key_qvel + i*m->nv, m->nv)) {
+      printKeyArray(fp, "key_qvel", i, m->key_qvel + i*m->nv, m->nv, float_format);
+      any = 1;
+    }
+
+    // print act if nonzero (guard length to avoid NULL + 0 arithmetic on empty arrays)
+    if (m->na && !mju_isZero(m->key_act + i*m->na, m->na)) {
+      printKeyArray(fp, "key_act", i, m->key_act + i*m->na, m->na, float_format);
+      any = 1;
+    }
+
+    // print mpos if different from body_pos
+    if (m->nmocap) {
+      for (int j=0; j < m->nbody; j++) {
+        if (m->body_mocapid[j] >= 0) {
+          int id = m->body_mocapid[j];
+          const mjtNum* kmpos = m->key_mpos + i*3*m->nmocap + 3*id;
+          if (m->body_pos[3*j] != kmpos[0] ||
+              m->body_pos[3*j+1] != kmpos[1] ||
+              m->body_pos[3*j+2] != kmpos[2]) {
+            printKeyArray(fp, "key_mpos", i, m->key_mpos + i*3*m->nmocap, 3*m->nmocap,
+                          float_format);
+            any = 1;
+            break;
+          }
+        }
       }
-      fprintf(fp, "\n");
+    }
+
+    // print mquat if different from body_quat
+    if (m->nmocap) {
+      for (int j=0; j < m->nbody; j++) {
+        if (m->body_mocapid[j] >= 0) {
+          int id = m->body_mocapid[j];
+          const mjtNum* kmquat = m->key_mquat + i*4*m->nmocap + 4*id;
+          if (m->body_quat[4*j] != kmquat[0] ||
+              m->body_quat[4*j+1] != kmquat[1] ||
+              m->body_quat[4*j+2] != kmquat[2] ||
+              m->body_quat[4*j+3] != kmquat[3]) {
+            printKeyArray(fp, "key_mquat", i, m->key_mquat + i*4*m->nmocap, 4*m->nmocap,
+                          float_format);
+            any = 1;
+            break;
+          }
+        }
+      }
+    }
+
+    // print ctrl if nonzero (guard length to avoid NULL + 0 arithmetic on empty arrays)
+    if (m->nu && !mju_isZero(m->key_ctrl + i*m->nu, m->nu)) {
+      printKeyArray(fp, "key_ctrl", i, m->key_ctrl + i*m->nu, m->nu, float_format);
+      any = 1;
     }
 
     // check plastic for difference
+    int plastic_diff = 0;
     if (m->nplastic) {
       for (int j=0; j < m->njnt; j++) {
         if (m->jnt_plasticadr[j] >= 0) {
@@ -1170,24 +1061,24 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
           int jnt_nq = m->jnt_type[j] == mjJNT_FREE ? 7 : (m->jnt_type[j] == mjJNT_BALL ? 4 : 1);
           for (int d=0; d < jnt_nq; d++) {
             if (m->qpos_spring[qposadr + d] != m->key_plastic[i*m->nplastic + adr + d]) {
-              k = 7;
+              plastic_diff = 1;
               break;
             }
           }
-          if (k == 7) break;
+          if (plastic_diff) break;
         }
       }
-      for (int j=0; j < m->ntendon && k != 7; j++) {
+      for (int j=0; j < m->ntendon && !plastic_diff; j++) {
         if (m->tendon_plasticadr[j] >= 0) {
           int adr = m->tendon_plasticadr[j];
           if (m->tendon_lengthspring[2*j] != m->key_plastic[i*m->nplastic + adr] ||
               m->tendon_lengthspring[2*j+1] != m->key_plastic[i*m->nplastic + adr + 1]) {
-            k = 7;
+            plastic_diff = 1;
             break;
           }
         }
       }
-      for (int j=0; j < m->nflex && k != 7; j++) {
+      for (int j=0; j < m->nflex && !plastic_diff; j++) {
         if (m->flex_plasticadr[j] >= 0) {
           int adr = m->flex_plasticadr[j];
           int pnum = 0;
@@ -1210,32 +1101,29 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
               pnum += m->flex_edgenum[j];
             }
           }
-          for (int d=0; d < pnum; d++) {
-            if (m->key_plastic[i*m->nplastic + adr + d] != 0) {
-              k = 7;
-              break;
-            }
+          // guard length to avoid NULL + 0 arithmetic on empty arrays
+          if (pnum && !mju_isZero(m->key_plastic + i*m->nplastic + adr, pnum)) {
+            plastic_diff = 1;
           }
         }
       }
     }
 
     // print if different
-    if (k == 7) {
-      fprintf(fp, "key_plastic%d   ", i);
-      for (int j=0; j < m->nplastic; j++) {
-        fprintf(fp, float_format, m->key_plastic[i*m->nplastic + j]);
-      }
-      fprintf(fp, "\n");
+    if (plastic_diff) {
+      printKeyArray(fp, "key_plastic", i, m->key_plastic + i*m->nplastic, m->nplastic,
+                    float_format);
+      any = 1;
     }
 
-
     // new line if any data was written
-    if (k) {
+    if (any) {
       fprintf(fp, "\n");
     }
   }
 
+#undef PRINT_NAMED_OBJECTS
+#undef XNV
 #undef X
 
   // B sparse structure
@@ -1298,22 +1186,11 @@ void mj_printFormattedData(const mjModel* m, const mjData* d, const char* filena
   }
 
   // check format string
-  if (!validateFloatFormat(float_format)) {
-    mju_warning("WARNING: Received invalid float_format. Using default instead.");
-    float_format = FLOAT_FORMAT;
-  }
+  float_format = resolveFloatFormat(float_format);
 
   // get file
-  FILE* fp;
-  if (filename) {
-    fp = mju_fopen(filename, "wt");
-  } else {
-    fp = stdout;
-  }
-
-  // check for nullptr
+  FILE* fp = openPrintFile(filename);
   if (!fp) {
-    mju_warning("Could not open file '%s' for writing mjModel", filename);
     return;
   }
 
@@ -1726,79 +1603,18 @@ void mj_printFormattedData(const mjModel* m, const mjData* d, const char* filena
     printArray2dInt("ISLAND_ITREEADR", 1, d->nisland, d->island_itreeadr, fp);
     printArray2dInt("MAP_ITREE2TREE", 1, m->ntree, d->map_itree2tree, fp);
 
-    fprintf(fp, NAME_FORMAT, "DOF_ISLAND");
-    for (int i = 0; i < m->nv; i++) {
-      fprintf(fp, " %d", d->dof_island[i]);
-    }
-    fprintf(fp, "\n\n");
-
-    fprintf(fp, NAME_FORMAT, "ISLAND_NV");
-    for (int i = 0; i < d->nisland; i++) {
-      fprintf(fp, " %d", d->island_nv[i]);
-    }
-    fprintf(fp, "\n\n");
-
-    fprintf(fp, NAME_FORMAT, "ISLAND_IDOFADR");
-    for (int i = 0; i < d->nisland; i++) {
-      fprintf(fp, " %d", d->island_idofadr[i]);
-    }
-    fprintf(fp, "\n\n");
-
-    fprintf(fp, NAME_FORMAT, "MAP_IDOF2DOF");
-    for (int i = 0; i < m->nv; i++) {
-      int dof = d->map_idof2dof[i];
-      if (i > 0) {
-        int dofprev = d->map_idof2dof[i-1];
-
-        // print '|' at island boundaries
-        if (d->dof_island[dof] != d->dof_island[dofprev]) {
-          fprintf(fp, " |");
-        }
-      }
-      fprintf(fp, " %d", dof);
-    }
-    fprintf(fp, "\n\n");
-
-    fprintf(fp, NAME_FORMAT, "EFC_ISLAND");
-    for (int i = 0; i < d->nefc; i++) {
-      fprintf(fp, " %d", d->efc_island[i]);
-    }
-    fprintf(fp, "\n\n");
-
-    fprintf(fp, NAME_FORMAT, "ISLAND_NEFC");
-    for (int i = 0; i < d->nisland; i++) {
-      fprintf(fp, " %d", d->island_nefc[i]);
-    }
-    fprintf(fp, "\n\n");
-
-    fprintf(fp, NAME_FORMAT, "ISLAND_IEFCADR");
-    for (int i = 0; i < d->nisland; i++) {
-      fprintf(fp, " %d", d->island_iefcadr[i]);
-    }
-    fprintf(fp, "\n\n");
-
-    fprintf(fp, NAME_FORMAT, "MAP_IEFC2EFC");
-    for (int i = 0; i < d->nefc; i++) {
-      int efc = d->map_iefc2efc[i];
-      if (i > 0) {
-        int efcprev = d->map_iefc2efc[i-1];
-
-        // print '|' at island boundaries
-        if (d->efc_island[efc] != d->efc_island[efcprev]) {
-          fprintf(fp, " |");
-        }
-      }
-      fprintf(fp, " %d", efc);
-    }
-    fprintf(fp, "\n\n");
+    printIntRow(fp, "DOF_ISLAND", d->dof_island, m->nv);
+    printIntRow(fp, "ISLAND_NV", d->island_nv, d->nisland);
+    printIntRow(fp, "ISLAND_IDOFADR", d->island_idofadr, d->nisland);
+    printIslandMap(fp, "MAP_IDOF2DOF", d->map_idof2dof, d->dof_island, m->nv);
+    printIntRow(fp, "EFC_ISLAND", d->efc_island, d->nefc);
+    printIntRow(fp, "ISLAND_NEFC", d->island_nefc, d->nisland);
+    printIntRow(fp, "ISLAND_IEFCADR", d->island_iefcadr, d->nisland);
+    printIslandMap(fp, "MAP_IEFC2EFC", d->map_iefc2efc, d->efc_island, d->nefc);
   }
 
   if (m->ntendon && d->tendon_efcadr) {
-    fprintf(fp, NAME_FORMAT, "TENDON_EFCADR");
-    for (int i = 0; i < m->ntendon; i++) {
-      fprintf(fp, " %d", d->tendon_efcadr[i]);
-    }
-    fprintf(fp, "\n\n");
+    printIntRow(fp, "TENDON_EFCADR", d->tendon_efcadr, m->ntendon);
   }
 
 #ifdef MEMORY_SANITIZER
@@ -1833,24 +1649,13 @@ void mj_printScene(const mjvScene* s, const char* filename) {
 // print scene to text file, specifying format
 void mj_printFormattedScene(const mjvScene* s, const char* filename, const char* float_format) {
   // get file
-  FILE* fp;
-  if (filename) {
-    fp = mju_fopen(filename, "wt");
-  } else {
-    fp = stdout;
-  }
-
-  // check for nullptr
+  FILE* fp = openPrintFile(filename);
   if (!fp) {
-    mju_warning("Could not open file '%s' for writing mjModel", filename);
     return;
   }
 
   // validate format string
-  if (!validateFloatFormat(float_format)) {
-    mju_warning("WARNING: Received invalid float_format. Using default instead.");
-    float_format = FLOAT_FORMAT;
-  }
+  float_format = resolveFloatFormat(float_format);
 
   fprintf(fp, "GEOMS %d\n", s->ngeom);
   for (int i = 0; i < s->ngeom; ++i) {
