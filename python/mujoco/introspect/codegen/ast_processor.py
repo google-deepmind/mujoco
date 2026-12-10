@@ -260,7 +260,7 @@ class AstProcessor:
     if '(unnamed ' in declname:
       m = _ANONYMOUS_KEY_PATTERN.search(declname)
       if not m:
-        raise RuntimeError('cannot parse anonymous key from {m!r}')
+        raise RuntimeError(f'cannot parse anonymous key from {declname!r}')
       return _AnonymousTypePlaceholder(m.group(0))
 
     # Lookup typedef name and use it instead if one exists.
