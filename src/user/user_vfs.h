@@ -53,7 +53,7 @@ namespace mujoco::user {
 // thread-safety of the underlying mjResourceProviders.
 class VFS {
  public:
-  explicit VFS(mjVFS* vfs);
+  VFS();
   ~VFS();
 
   VFS(const VFS&)            = delete;
@@ -62,7 +62,6 @@ class VFS {
   // Status codes for VFS operations. Values are based on the mj_VFS APIs.
   enum Status {
     kSuccess         = 0,
-    kFailedToLoad    = -1,
     kFailedToRead    = -1,
     kNotFound        = -1,
     kRepeatedName    = 2,
@@ -122,6 +121,7 @@ class VFS {
  private:
   using ResourcePtr = std::unique_ptr<mjResource, void (*)(mjResource*)>;
   ResourcePtr CreateResource(std::string_view name, const mjpResourceProvider* provider);
+  mjResource* MountLocked(std::string_view key, const mjpResourceProvider* provider);
 
   // Returns a mounted mjResource* that matches the given path. If no explicitly
   // mounted mjResource* is found, returns a "default" mounting that uses the

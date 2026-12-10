@@ -241,9 +241,6 @@ class mjCModel : public mjCModel_, private mjSpec {
   // delete object from the corresponding list
   void operator-=(mjsElement* el);
 
-  // delete default and all descendants
-  void RemoveDefault(mjCDef* def);
-
   // API for access to model elements (outside tree)
   int         NumObjects(mjtObj type);         // number of objects in specified list
   mjCBase*    GetObject(mjtObj type, int id);  // pointer to specified object
@@ -467,7 +464,6 @@ class mjCModel : public mjCModel_, private mjSpec {
   int  CountTendonDofs(const mjModel* m,  // compute number of dofs for a given tendon
                        int            id);
   int  CountNJmom(const mjModel* m);  // compute number of non-zeros in actuator_moment matrix
-  int  CountNJten(const mjModel* m);  // compute number of non-zeros in ten_J matrix
 
   // return the plugin instances that elements or defaults reference by name or point to, including
   // the elements in the subtree of body, which can be outside the tree
@@ -518,11 +514,11 @@ class mjCModel : public mjCModel_, private mjSpec {
 
   // add object of any type
   template <class T>
-  T* AddObject(std::vector<T*>& list, std::string type);
+  T* AddObject(std::vector<T*>& list);
 
   // add object of any type, with defaults parameter
   template <class T>
-  T* AddObjectDefault(std::vector<T*>& list, std::string type, mjCDef* def);
+  T* AddObjectDefault(std::vector<T*>& list, mjCDef* def);
 
   // copy vector of elements of another model to this model
   template <class T>

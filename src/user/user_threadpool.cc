@@ -60,21 +60,15 @@ void ThreadPool::WorkerThread(int i) {
       if (!queue_.empty()) { cv_in_.notify_one(); }
       return task;
     }();
-    if (task == nullptr) {
-      {
-        std::unique_lock<std::mutex> lock(m_);
-        ++ctr_;
-        cv_ext_.notify_one();
-      }
-      break;
-    }
-    task();
+    const bool stop = (task == nullptr);
+    if (!stop) { task(); }
 
     {
       std::unique_lock<std::mutex> lock(m_);
       ++ctr_;
       cv_ext_.notify_one();
     }
+    if (stop) { break; }
   }
 }
 

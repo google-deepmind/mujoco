@@ -341,7 +341,7 @@ mjModel* mj_compile(mjSpec* s, const mjVFS* vfs) {
     if (!modelC->Compile(vfs, &m)) {
       if (d) { mj_deleteData(d); }
       return -1;
-    };
+    }
     if (d) {
       modelC->MakeData(m, &d);
       modelC->RestoreState(state_name, m, d, &state);

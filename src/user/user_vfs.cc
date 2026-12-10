@@ -101,7 +101,7 @@ std::string StripPathAndLower(std::string path) {
 
 namespace mujoco::user {
 
-VFS::VFS(mjVFS* vfs) {
+VFS::VFS() {
   wrapped_vfs_.impl_ = this;
   mjp_defaultProvider(&default_provider_);
   default_provider_.open = [](mjResource* res) { return OpenFile(res->name, res); };
@@ -154,18 +154,21 @@ mjResource* VFS::Open(const char* dir, const char* name, char* error, size_t ner
     ++in_flight_open_;
   }
 
-  const std::string path = FilePath(dir, name).Str();
-
-  const mjResource* mount = FindMount(path);
-  if (!mount || !mount->provider) {
-    if (error) { std::snprintf(error, nerror, "No provider found for '%s'", name); }
-
+  auto fail_open = [&]() -> mjResource* {
     {
       std::lock_guard<std::recursive_mutex> lock(mutex_);
       --in_flight_open_;
     }
     MaybeSelfDestruct();
     return nullptr;
+  };
+
+  const std::string path = FilePath(dir, name).Str();
+
+  const mjResource* mount = FindMount(path);
+  if (!mount || !mount->provider) {
+    if (error) { std::snprintf(error, nerror, "No provider found for '%s'", name); }
+    return fail_open();
   }
 
   const mjpResourceProvider* provider = mount->provider;
@@ -183,12 +186,7 @@ mjResource* VFS::Open(const char* dir, const char* name, char* error, size_t ner
 
   if (result == 0) {
     res.reset();
-    {
-      std::lock_guard<std::recursive_mutex> lock(mutex_);
-      --in_flight_open_;
-    }
-    MaybeSelfDestruct();
-    return nullptr;
+    return fail_open();
   }
 
   std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -203,10 +201,7 @@ VFS::Status VFS::Mount(const FilePath& path, const mjpResourceProvider* provider
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (mounts_.contains(path.Str())) { return kRepeatedName; }
 
-  ResourcePtr res     = CreateResource(path.c_str(), provider);
-  mjResource* res_ptr = res.get();
-  mounts_.emplace(path.Str(), std::move(res));
-  if (provider->mount) { provider->mount(res_ptr); }
+  MountLocked(path.Str(), provider);
   return kSuccess;
 }
 
@@ -318,6 +313,14 @@ VFS::ResourcePtr VFS::CreateResource(std::string_view name, const mjpResourcePro
   });
 }
 
+mjResource* VFS::MountLocked(std::string_view key, const mjpResourceProvider* provider) {
+  ResourcePtr res     = CreateResource(key, provider);
+  mjResource* res_ptr = res.get();
+  mounts_.emplace(std::string(key), std::move(res));
+  if (provider->mount) { provider->mount(res_ptr); }
+  return res_ptr;
+}
+
 mjResource* VFS::FindMount(const std::string& fullpath) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
 
@@ -355,11 +358,7 @@ mjResource* VFS::FindMount(const std::string& fullpath) {
   if (provider) {
     if (auto it = mounts_.find(provider->prefix); it != mounts_.end()) { return it->second.get(); }
 
-    ResourcePtr res     = CreateResource(provider->prefix, provider);
-    mjResource* res_ptr = res.get();
-    mounts_.emplace(provider->prefix, std::move(res));
-    if (provider->mount) { provider->mount(res_ptr); }
-    return res_ptr;
+    return MountLocked(provider->prefix, provider);
   }
 
   // Legacy use-case: match on just the case-insensitive filename.
@@ -402,7 +401,7 @@ void mj_defaultVFS(mjVFS* vfs) {
   if (vfs == nullptr) {
     mju_error("mjVFS is null.");
   } else {
-    vfs->impl_ = new mujoco::user::VFS(vfs);
+    vfs->impl_ = new mujoco::user::VFS();
   }
 }
 
@@ -413,12 +412,19 @@ void mj_deleteVFS(mjVFS* vfs) {
   }
 }
 
-int mj_mountVFS(mjVFS* vfs, const char* filepath, const mjpResourceProvider* provider) {
+namespace {
+
+mujoco::user::VFS* RequireVFS(mjVFS* vfs) {
   mujoco::user::VFS* impl = mujoco::user::VFS::Upcast(vfs);
-  if (impl == nullptr) {
-    mju_error("mjVFS is null.");
-    return mujoco::user::VFS::kInvalidVfs;
-  }
+  if (impl == nullptr) { mju_error("mjVFS is null."); }
+  return impl;
+}
+
+}  // namespace
+
+int mj_mountVFS(mjVFS* vfs, const char* filepath, const mjpResourceProvider* provider) {
+  mujoco::user::VFS* impl = RequireVFS(vfs);
+  if (impl == nullptr) { return mujoco::user::VFS::kInvalidVfs; }
 
   if (filepath == nullptr) { return mujoco::user::VFS::kNotFound; }
   const mujoco::user::FilePath    path(filepath);
@@ -427,11 +433,8 @@ int mj_mountVFS(mjVFS* vfs, const char* filepath, const mjpResourceProvider* pro
 }
 
 int mj_unmountVFS(mjVFS* vfs, const char* filename) {
-  mujoco::user::VFS* impl = mujoco::user::VFS::Upcast(vfs);
-  if (impl == nullptr) {
-    mju_error("mjVFS is null.");
-    return mujoco::user::VFS::kInvalidVfs;
-  }
+  mujoco::user::VFS* impl = RequireVFS(vfs);
+  if (impl == nullptr) { return mujoco::user::VFS::kInvalidVfs; }
 
   if (filename == nullptr) { return mujoco::user::VFS::kNotFound; }
   const mujoco::user::FilePath    path(filename);
@@ -446,11 +449,8 @@ class BufferProvider : public mjpResourceProvider {
  public:
   template <typename... Args>
   static int Mount(mjVFS* vfs, Args&&... args) {
-    mujoco::user::VFS* impl = mujoco::user::VFS::Upcast(vfs);
-    if (impl == nullptr) {
-      mju_error("mjVFS is null.");
-      return -1;
-    }
+    mujoco::user::VFS* impl = RequireVFS(vfs);
+    if (impl == nullptr) { return -1; }
 
     BufferProvider* provider = new BufferProvider(std::forward<Args>(args)...);
     provider->mount = [](mjResource* res) { return static_cast<int>(mujoco::user::VFS::kSuccess); };
@@ -487,37 +487,35 @@ class BufferProvider : public mjpResourceProvider {
   }
 
  private:
+  static std::uint64_t ComputeFnv1a64(const std::vector<std::uint8_t>& bytes) {
+    static constexpr std::uint64_t kFnvOffsetBasis = 0xcbf29ce484222325;
+    static constexpr std::uint64_t kFnvPrime       = 0x100000001b3;
+    if (bytes.empty()) { return 0; }
+    std::uint64_t hash = kFnvOffsetBasis;
+    for (std::uint8_t byte : bytes) {
+      hash ^= byte;
+      hash *= kFnvPrime;
+    }
+    return hash;
+  }
+
   BufferProvider(const char* dir, const char* filename) {
     mjp_defaultProvider(this);
 
     mujoco::user::FilePath file_path(dir ? dir : "", filename);
     path_     = file_path.StripPath().Lower();
     contents_ = mujoco::user::FileToMemory(file_path.c_str());
-
-    static constexpr std::uint64_t prime = 0x100000001b3;
-
-    hash_ = contents_.empty() ? 0 : 0xcbf29ce484222325;
-    for (const std::uint8_t& byte : contents_) {
-      hash_ ^= byte;
-      hash_ *= prime;
-    }
+    hash_     = ComputeFnv1a64(contents_);
   }
 
   BufferProvider(const char* name, const void* src, size_t n) {
     mjp_defaultProvider(this);
     path_ = mujoco::user::FilePath(name);
-
-    static constexpr std::uint64_t prime = 0x100000001b3;
-
-    hash_ = n ? 0xcbf29ce484222325 : 0;
-
-    const std::uint8_t* src_bytes = static_cast<const std::uint8_t*>(src);
-    contents_.reserve(n);
-    for (size_t i = 0; i < n; i++) {
-      contents_.push_back(src_bytes[i]);
-      hash_ ^= src_bytes[i];
-      hash_ *= prime;
+    if (n > 0) {
+      const std::uint8_t* src_bytes = static_cast<const std::uint8_t*>(src);
+      contents_.assign(src_bytes, src_bytes + n);
     }
+    hash_ = ComputeFnv1a64(contents_);
   }
 
   mujoco::user::FilePath    path_;
@@ -549,19 +547,13 @@ int mj_deleteFileVFS(mjVFS* vfs, const char* filename) {
 }
 
 int mj_containsBufferVFS(mjVFS* vfs, const char* name) {
-  mujoco::user::VFS* impl = mujoco::user::VFS::Upcast(vfs);
-  if (impl == nullptr) {
-    mju_error("mjVFS is null.");
-    return -1;
-  }
+  mujoco::user::VFS* impl = RequireVFS(vfs);
+  if (impl == nullptr) { return -1; }
   return impl->ContainsBuffer(name);
 }
 
 int mj_containsFileVFS(mjVFS* vfs, const char* directory, const char* filename) {
-  mujoco::user::VFS* impl = mujoco::user::VFS::Upcast(vfs);
-  if (impl == nullptr) {
-    mju_error("mjVFS is null.");
-    return -1;
-  }
+  mujoco::user::VFS* impl = RequireVFS(vfs);
+  if (impl == nullptr) { return -1; }
   return impl->ContainsFile(directory, filename);
 }

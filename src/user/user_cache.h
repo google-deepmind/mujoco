@@ -28,7 +28,6 @@
 #include <mujoco/mjplugin.h>
 
 typedef std::function<bool(const void*)> mjCDataFunc;
-typedef void (*mjCDeallocFunc)(const void*);
 
 // An entry stored in mjCCache.
 //
@@ -157,8 +156,7 @@ class mjCCache {
   std::size_t Size() const;
 
  private:
-  void Delete(mjCAsset* asset);
-  void Delete(mjCAsset* asset, const std::string& skip);
+  void Delete(mjCAsset* asset, const std::string* skip = nullptr);
   void Trim();
 
   // TODO(kylebayes): We should consider a shared mutex like in

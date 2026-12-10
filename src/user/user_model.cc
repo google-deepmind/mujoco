@@ -131,11 +131,7 @@ int GetBodyIdFromWrap(const mjCWrap* wrap) {
 // constructor
 mjCModel::mjCModel() {
   mjs_defaultSpec(&spec);
-  elemtype = mjOBJ_MODEL;
-  spec_comment_.clear();
-  spec_modelfiledir_.clear();
-  meshdir_.clear();
-  texturedir_.clear();
+  elemtype        = mjOBJ_MODEL;
   spec_modelname_ = "MuJoCo Model";
 
   //------------------------ auto-computed statistics
@@ -976,7 +972,6 @@ void mjCModel::operator-=(mjsElement* el) {
     case mjOBJ_DEFAULT:
       MakeTreeLists();  // rebuild lists that were reset at the beginning of the function
       throw mjCError(nullptr, "defaults cannot be deleted, use detach instead");
-      break;
 
     case mjOBJ_GEOM:
       deletefromlist(&(static_cast<mjCGeom*>(el)->body->geoms), el);
@@ -1461,7 +1456,7 @@ void mjCModel::Clear() {
 
 // add object of any type
 template <class T>
-T* mjCModel::AddObject(vector<T*>& list, string type) {
+T* mjCModel::AddObject(vector<T*>& list) {
   T* obj  = new T(this);
   obj->id = (int)list.size();
   list.push_back(obj);
@@ -1472,7 +1467,7 @@ T* mjCModel::AddObject(vector<T*>& list, string type) {
 
 // add object of any type, with default parameter
 template <class T>
-T* mjCModel::AddObjectDefault(vector<T*>& list, string type, mjCDef* def) {
+T* mjCModel::AddObjectDefault(vector<T*>& list, mjCDef* def) {
   T* obj         = new T(this, def ? def : defaults_[0]);
   obj->id        = (int)list.size();
   obj->classname = def ? def->name : "main";
@@ -1484,97 +1479,97 @@ T* mjCModel::AddObjectDefault(vector<T*>& list, string type, mjCDef* def) {
 
 // add flex
 mjCFlex* mjCModel::AddFlex() {
-  return AddObject(flexes_, "flex");
+  return AddObject(flexes_);
 }
 
 
 // add mesh
 mjCMesh* mjCModel::AddMesh(mjCDef* def) {
-  return AddObjectDefault(meshes_, "mesh", def);
+  return AddObjectDefault(meshes_, def);
 }
 
 
 // add skin
 mjCSkin* mjCModel::AddSkin() {
-  return AddObject(skins_, "skin");
+  return AddObject(skins_);
 }
 
 
 // add hfield
 mjCHField* mjCModel::AddHField() {
-  return AddObject(hfields_, "hfield");
+  return AddObject(hfields_);
 }
 
 
 // add texture
 mjCTexture* mjCModel::AddTexture(mjCDef* def) {
-  return AddObjectDefault(textures_, "texture", def);
+  return AddObjectDefault(textures_, def);
 }
 
 
 // add material
 mjCMaterial* mjCModel::AddMaterial(mjCDef* def) {
-  return AddObjectDefault(materials_, "material", def);
+  return AddObjectDefault(materials_, def);
 }
 
 
 // add geom pair to include in collisions
 mjCPair* mjCModel::AddPair(mjCDef* def) {
-  return AddObjectDefault(pairs_, "pair", def);
+  return AddObjectDefault(pairs_, def);
 }
 
 
 // add body pair to exclude from collisions
 mjCBodyPair* mjCModel::AddExclude() {
-  return AddObject(excludes_, "exclude");
+  return AddObject(excludes_);
 }
 
 
 // add constraint
 mjCEquality* mjCModel::AddEquality(mjCDef* def) {
-  return AddObjectDefault(equalities_, "equality", def);
+  return AddObjectDefault(equalities_, def);
 }
 
 
 // add tendon
 mjCTendon* mjCModel::AddTendon(mjCDef* def) {
-  return AddObjectDefault(tendons_, "tendon", def);
+  return AddObjectDefault(tendons_, def);
 }
 
 
 // add actuator
 mjCActuator* mjCModel::AddActuator(mjCDef* def) {
-  return AddObjectDefault(actuators_, "actuator", def);
+  return AddObjectDefault(actuators_, def);
 }
 
 
 // add sensor
 mjCSensor* mjCModel::AddSensor() {
-  return AddObject(sensors_, "sensor");
+  return AddObject(sensors_);
 }
 
 
 // add custom
 mjCNumeric* mjCModel::AddNumeric() {
-  return AddObject(numerics_, "numeric");
+  return AddObject(numerics_);
 }
 
 
 // add text
 mjCText* mjCModel::AddText() {
-  return AddObject(texts_, "text");
+  return AddObject(texts_);
 }
 
 
 // add tuple
 mjCTuple* mjCModel::AddTuple() {
-  return AddObject(tuples_, "tuple");
+  return AddObject(tuples_);
 }
 
 
 // add keyframe
 mjCKey* mjCModel::AddKey() {
-  mjCKey* key = AddObject(keys_, "key");
+  mjCKey* key = AddObject(keys_);
 
   // pending keyframes which do not stay in place are kept last, which is where the compilation
   // that resolved them used to create them: place the new keyframe before them
@@ -1595,7 +1590,7 @@ mjCKey* mjCModel::AddKey() {
 
 // add keyframe which is pending, after all others
 mjCKey* mjCModel::AddPendingKey(const std::string& name, const mjKeyInfo& info) {
-  mjCKey* key     = AddObject(keys_, "key");
+  mjCKey* key     = AddObject(keys_);
   key->name       = name;
   key->spec.time  = info.time;
   key->ispending_ = true;
@@ -1606,7 +1601,7 @@ mjCKey* mjCModel::AddPendingKey(const std::string& name, const mjKeyInfo& info) 
 
 // add plugin instance
 mjCPlugin* mjCModel::AddPlugin() {
-  return AddObject(plugins_, "plugin");
+  return AddObject(plugins_);
 }
 
 
@@ -3250,12 +3245,9 @@ void mjCModel::CopyPlugins(mjModel* m) {
   // query and set plugin-related information
   {
     // set actuator_plugin to the plugin instance ID
-    std::vector<std::vector<int>> plugin_to_actuators(nplugin);
     for (int i = 0; i < nactuator; ++i) {
       if (actuators_[i]->plugin.active) {
-        int actuator_plugin   = static_cast<mjCPlugin*>(actuators_[i]->plugin.element)->id;
-        m->actuator_plugin[i] = actuator_plugin;
-        plugin_to_actuators[actuator_plugin].push_back(i);
+        m->actuator_plugin[i] = static_cast<mjCPlugin*>(actuators_[i]->plugin.element)->id;
       } else {
         m->actuator_plugin[i] = -1;
       }
@@ -3336,7 +3328,6 @@ int mjCModel::CountTendonDofs(const mjModel* m, int id) {
   }
   if (lca < 0) { lca = 0; }
 
-  std::fill(dof_used.begin(), dof_used.end(), false);
   for (int j = 0; j < num; j++) {
     int bodyid = mj_wrapBodyId(m, adr + j);
     if (bodyid > lca) {
@@ -3410,19 +3401,8 @@ int mjCModel::CountNJmom(const mjModel* m) {
       default:
         // SHOULD NOT OCCUR
         throw mjCError(0, "unknown transmission type");
-        break;
     }
   }
-  return count;
-}
-
-// compute non-zeros in ten_J matrix
-int mjCModel::CountNJten(const mjModel* m) {
-  int ntendon = m->ntendon;
-
-  int count = 0;
-  for (int i = 0; i < ntendon; i++) { count += CountTendonDofs(m, i); }
-
   return count;
 }
 

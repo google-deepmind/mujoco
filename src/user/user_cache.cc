@@ -119,7 +119,7 @@ void mjCCache::RemoveModel(const std::string& filename) {
   std::lock_guard<std::mutex> lock(mutex_);
   for (mjCAsset* asset : models_[filename]) {
     asset->RemoveReference(filename);
-    if (!asset->HasReferences()) { Delete(asset, filename); }
+    if (!asset->HasReferences()) { Delete(asset, &filename); }
   }
   models_.erase(filename);
 }
@@ -128,7 +128,7 @@ void mjCCache::RemoveModel(const std::string& filename) {
 // Wipes out all internal data for the given model
 void mjCCache::Reset(const std::string& filename) {
   std::lock_guard<std::mutex> lock(mutex_);
-  for (auto asset : models_[filename]) { Delete(asset, filename); }
+  for (auto asset : models_[filename]) { Delete(asset, &filename); }
   models_.erase(filename);
 }
 
@@ -165,22 +165,11 @@ void mjCCache::DeleteAsset(const std::string& id) {
 
 
 // Deletes a single asset (internal)
-void mjCCache::Delete(mjCAsset* asset) {
+void mjCCache::Delete(mjCAsset* asset, const std::string* skip) {
   size_ -= asset->BytesCount();
   entries_.erase(asset);
-  for (auto& reference : asset->References()) { models_[reference].erase(asset); }
-  std::string id = asset->Id();
-  lookup_.erase(id);
-}
-
-
-// Deletes a single asset (internal)
-void mjCCache::Delete(mjCAsset* asset, const std::string& skip) {
-  size_ -= asset->BytesCount();
-  entries_.erase(asset);
-
   for (auto& reference : asset->References()) {
-    if (reference != skip) { models_[reference].erase(asset); }
+    if (!skip || reference != *skip) { models_[reference].erase(asset); }
   }
   std::string id = asset->Id();
   lookup_.erase(id);
