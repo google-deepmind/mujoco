@@ -57,6 +57,90 @@ class ImplotTest(absltest.TestCase):
       finally:
         implot.EndPlot()
 
+  def test_setup_axis_ticks_validation(self):
+    with self._plot_frame('TicksPlot'):
+      implot.SetupAxisTicks(implot.Axis.X1, [0.0, 1.0, 2.0], ['a', 'b', 'c'])
+      implot.SetupAxisTicks(implot.Axis.Y1, [0.0, 1.0], [])
+      implot.SetupAxisTicks(implot.Axis.Y1, [])
+      with self.assertRaisesRegex(ValueError, 'got 1'):
+        implot.SetupAxisTicks(implot.Axis.X1, [0.0, 1.0, 2.0], ['only_one'])
+
+  def test_plot_functions_accept_valid_and_empty_arrays(self):
+    xs = [0.0, 1.0, 2.0]
+    ys = [1.0, 2.0, 3.0]
+    with self._plot_frame('ValidPlot'):
+      # Includes empty arrays, cyclic offsets, and auto (-1) / zero stride.
+      implot.PlotLine('line', xs, ys)
+      implot.PlotLine('line_empty', [], [])
+      implot.PlotLine('line_offset', xs, ys, 0, -1, -1)
+      implot.PlotLine('line_zero_stride', xs, ys, 0, 0, 0)
+      implot.PlotScatter('scatter', xs, ys)
+      implot.PlotScatter('scatter_empty', [], [])
+      implot.PlotStairs('stairs', xs, ys)
+      implot.PlotStairs('stairs_empty', [], [])
+      implot.PlotShaded('shaded1', xs, ys, 0.0)
+      implot.PlotShaded('shaded1_empty', [], [], 0.0)
+      implot.PlotShaded('shaded2', xs, ys, [2.0, 3.0, 4.0])
+      implot.PlotShaded('shaded2_empty', [], [], [])
+      implot.PlotBars('bars', xs, ys, 0.5)
+      implot.PlotBars('bars_empty', [], [], 0.5)
+      implot.PlotErrorBars('err1', xs, ys, [0.1, 0.2, 0.3])
+      implot.PlotErrorBars('err1_empty', [], [], [])
+      implot.PlotErrorBars('err2', xs, ys, [0.1, 0.1, 0.1], [0.2, 0.2, 0.2])
+      implot.PlotErrorBars('err2_empty', [], [], [], [])
+      implot.PlotStems('stems', xs, ys)
+      implot.PlotStems('stems_empty', [], [])
+      implot.PlotDigital('digital', xs, ys)
+      implot.PlotDigital('digital_empty', [], [])
+
+  def test_plot_functions_reject_short_arrays_and_bad_strides(self):
+    xs = [0.0, 1.0, 2.0]
+    ys = [1.0, 2.0, 3.0]
+    short = [1.0, 2.0]
+    with self._plot_frame('BadPlot'):
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotLine, 'l', xs, short
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotScatter, 'sc', xs, short
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotStairs, 'st', xs, short
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotShaded, 'sh1', xs, short, 0.0
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotShaded, 'sh2', xs, ys, short
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotBars, 'b', xs, short, 0.5
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotErrorBars, 'e1', xs, ys, short
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotErrorBars, 'e2n', xs, ys, short, ys
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotErrorBars, 'e2p', xs, ys, ys, short
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotStems, 'stm', xs, short
+      )
+      self.assertRaisesRegex(
+          ValueError, 'has 2', implot.PlotDigital, 'd', xs, short
+      )
+      self.assertRaisesRegex(
+          ValueError, 'got -8', implot.PlotLine, 'sn', xs, ys, 0, 0, -8
+      )
+      self.assertRaisesRegex(
+          ValueError, 'got 4', implot.PlotLine, 'su', xs, ys, 0, 0, 4
+      )
+      self.assertRaisesRegex(
+          ValueError, 'need at least 5', implot.PlotLine, 'so', xs, ys, 0, 0, 16
+      )
+
   def test_required_strings_reject_none_and_nullable_strings_allow_none(self):
     with self._window_frame('StringTestWindow'):
       with self.assertRaises(TypeError):

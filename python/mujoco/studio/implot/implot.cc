@@ -15,10 +15,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 #define NAMESPACE ImPlot
 #include "dear_imgui_macros.h"
 #include <implot.h>
@@ -112,8 +115,48 @@ void ValidateAxisFormatSpec(const char* fmt) {
   }
 }
 
-}  // namespace
+ImPlotSpec MakePlotSpec(
+    int flags, int offset, int stride, size_t count,
+    std::initializer_list<std::pair<const char*, size_t>> arrays) {
+  const int eff_stride =
+      (stride == IMPLOT_AUTO) ? static_cast<int>(sizeof(double)) : stride;
+  if (eff_stride < 0 ||
+      eff_stride % static_cast<int>(sizeof(double)) != 0) {
+    throw py::value_error(
+        "stride must be IMPLOT_AUTO (-1) or a non-negative multiple of " +
+        std::to_string(sizeof(double)) + ", got " + std::to_string(stride));
+  }
+  if (count > static_cast<size_t>(std::numeric_limits<int>::max() / 2)) {
+    throw py::value_error("array length " + std::to_string(count) +
+                          " exceeds supported maximum");
+  }
+  const uint64_t stride_elems =
+      static_cast<uint64_t>(eff_stride) / sizeof(double);
+  const uint64_t required_elems =
+      count == 0 ? 0 : static_cast<uint64_t>(count - 1) * stride_elems + 1;
+  for (const auto& [name, size] : arrays) {
+    if (size < count) {
+      throw py::value_error(std::string(name) + " has " + std::to_string(size) +
+                            " elements, need at least " +
+                            std::to_string(count) + " to match xs");
+    }
+    if (required_elems > size) {
+      throw py::value_error(
+          std::string(name) + " has " + std::to_string(size) +
+          " elements, need at least " + std::to_string(required_elems) +
+          " for count=" + std::to_string(count) +
+          " with stride=" + std::to_string(eff_stride));
+    }
+  }
+  // ImPlot wraps spec.Offset modulo count via ImPosMod, so any int is safe.
+  ImPlotSpec spec;
+  spec.Flags = flags;
+  spec.Offset = offset;
+  spec.Stride = stride;
+  return spec;
+}
 
+}  // namespace
 PYBIND11_MODULE(implot, m) {
   // Import dear_imgui to make types like ImVec2 available.
   py::module_::import("mujoco.studio.dear_imgui.dear_imgui");
@@ -420,13 +463,22 @@ PYBIND11_MODULE(implot, m) {
   DEF0(EndSubplots);
   DEF3(SetupAxis, (ImAxis, axis, ), (ImNullableString, label, = nullptr), (ImPlotAxisFlags, flags, = 0));
   DEF4(SetupAxisLimits, (ImAxis, axis, ), (double, v_min, ), (double, v_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
-  DEF4_F(SetupAxisTicks, (ImAxis, axis, ), (std::vector<double>, values, ), (std::vector<std::string>, labels, ), (bool, keep_default, = false), {
+  DEF4_F(SetupAxisTicks, (ImAxis, axis, ), (const std::vector<double>&, values, ), (const std::vector<std::string>&, labels, = std::vector<std::string>()), (bool, keep_default, = false), {
+    if (!labels.empty() && labels.size() < values.size()) {
+      throw py::value_error("labels must be empty or have at least " +
+                            std::to_string(values.size()) + " elements, got " +
+                            std::to_string(labels.size()));
+    }
+    if (values.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+      throw py::value_error("values length " + std::to_string(values.size()) +
+                            " exceeds max int");
+    }
     std::vector<const char*> c_labels;
     c_labels.reserve(labels.size());
     for (const auto& l : labels) {
       c_labels.push_back(l.c_str());
     }
-    ImPlot::SetupAxisTicks(axis, values.data(), values.size(), c_labels.empty() ? nullptr : c_labels.data(), keep_default);
+    ImPlot::SetupAxisTicks(axis, values.data(), static_cast<int>(values.size()), c_labels.empty() ? nullptr : c_labels.data(), keep_default);
   });
   DEF3(SetupAxisLinks, (ImAxis, axis, ), (double*, link_min, ), (double*, link_max, ));
   DEF2_F(SetupAxisFormat, (ImAxis, axis, ), (ImNullableString, fmt, ), {
@@ -448,75 +500,45 @@ PYBIND11_MODULE(implot, m) {
   DEF0_F(SetNextAxesToFit, {
     return ImPlot::SetNextAxesToFit();
   });
-  DEF6_F(PlotLine, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (ImPlotLineFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotLine(label_id, xs.data(), ys.data(), xs.size(), spec);
+  DEF6_F(PlotLine, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (ImPlotLineFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotLine(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF6_F(PlotScatter, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (ImPlotScatterFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotScatter(label_id, xs.data(), ys.data(), xs.size(), spec);
+  DEF6_F(PlotScatter, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (ImPlotScatterFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotScatter(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF6_F(PlotStairs, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (ImPlotStairsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotStairs(label_id, xs.data(), ys.data(), xs.size(), spec);
+  DEF6_F(PlotStairs, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (ImPlotStairsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotStairs(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF7_F(PlotShaded, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (double, yref, = 0), (ImPlotShadedFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotShaded(label_id, xs.data(), ys.data(), xs.size(), yref, spec);
+  DEF7_F(PlotShaded, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (double, yref, = 0), (ImPlotShadedFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotShaded(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), yref, spec);
   });
-  DEF7_F(PlotShaded, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys1, ), (std::vector<double>, ys2, ), (ImPlotShadedFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotShaded(label_id, xs.data(), ys1.data(), ys2.data(), xs.size(), spec);
+  DEF7_F(PlotShaded, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys1, ), (const std::vector<double>&, ys2, ), (ImPlotShadedFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys1", ys1.size()}, {"ys2", ys2.size()}});
+    return ImPlot::PlotShaded(label_id, xs.data(), ys1.data(), ys2.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF7_F(PlotBars, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (double, bar_size, ), (ImPlotBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotBars(label_id, xs.data(), ys.data(), xs.size(), bar_size, spec);
+  DEF7_F(PlotBars, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (double, bar_size, ), (ImPlotBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotBars(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), bar_size, spec);
   });
-  DEF7_F(PlotErrorBars, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (std::vector<double>, err, ), (ImPlotErrorBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotErrorBars(label_id, xs.data(), ys.data(), err.data(), xs.size(), spec);
+  DEF7_F(PlotErrorBars, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (const std::vector<double>&, err, ), (ImPlotErrorBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}, {"err", err.size()}});
+    return ImPlot::PlotErrorBars(label_id, xs.data(), ys.data(), err.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF8_F(PlotErrorBars, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (std::vector<double>, neg, ), (std::vector<double>, pos, ), (ImPlotErrorBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotErrorBars(label_id, xs.data(), ys.data(), neg.data(), pos.data(), xs.size(), spec);
+  DEF8_F(PlotErrorBars, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (const std::vector<double>&, neg, ), (const std::vector<double>&, pos, ), (ImPlotErrorBarsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}, {"neg", neg.size()}, {"pos", pos.size()}});
+    return ImPlot::PlotErrorBars(label_id, xs.data(), ys.data(), neg.data(), pos.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF7_F(PlotStems, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (double, ref, = 0), (ImPlotStemsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotStems(label_id, xs.data(), ys.data(), xs.size(), ref, spec);
+  DEF7_F(PlotStems, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (double, ref, = 0), (ImPlotStemsFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotStems(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), ref, spec);
   });
-  DEF6_F(PlotDigital, (ImString, label_id, ), (std::vector<double>, xs, ), (std::vector<double>, ys, ), (ImPlotDigitalFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
-    ImPlotSpec spec;
-    spec.Flags = flags;
-    spec.Offset = offset;
-    spec.Stride = stride;
-    return ImPlot::PlotDigital(label_id, xs.data(), ys.data(), xs.size(), spec);
+  DEF6_F(PlotDigital, (ImString, label_id, ), (const std::vector<double>&, xs, ), (const std::vector<double>&, ys, ), (ImPlotDigitalFlags, flags, = 0), (int, offset, = 0), (int, stride, = sizeof(double)), {
+    const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
+    return ImPlot::PlotDigital(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), spec);
   });
   DEF8_F(PlotImage, (ImString, label_id, ), (ImTextureRef, tex_ref, ), (const ImPlotPoint&, bounds_min, ), (const ImPlotPoint&, bounds_max, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, tint_col, = ImVec4_One), (ImPlotImageFlags, flags, = 0), {
     ImPlotSpec spec;
