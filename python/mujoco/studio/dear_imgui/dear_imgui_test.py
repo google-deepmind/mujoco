@@ -96,6 +96,73 @@ class DearImguiTest(absltest.TestCase):
       self.assertFalse(opened_false)
       self.assertFalse(open_false)
 
+  def test_color_picker4_default_and_ref_col(self):
+    with self._frame():
+      changed, col = imgui.ColorPicker4('PickerDefault', [0.2, 0.4, 0.6, 0.8])
+      self.assertFalse(changed)
+      self.assertLen(col, 4)
+      self.assertAlmostEqual(col[0], 0.2, places=5)
+      self.assertAlmostEqual(col[3], 0.8, places=5)
+
+      changed_none, col_none = imgui.ColorPicker4(
+          'PickerNone', [0.1, 0.2, 0.3, 1.0], 0, None
+      )
+      self.assertFalse(changed_none)
+      self.assertLen(col_none, 4)
+
+      changed_ref, col_ref = imgui.ColorPicker4(
+          'PickerRef', [0.1, 0.2, 0.3, 1.0], 0, [0.9, 0.8, 0.7, 0.5]
+      )
+      self.assertFalse(changed_ref)
+      self.assertLen(col_ref, 4)
+
+      changed_no_alpha, col_no_alpha = imgui.ColorPicker4(
+          'PickerNoAlpha',
+          [0.1, 0.2, 0.3],
+          int(imgui.ColorEditFlags.NoAlpha),
+          [0.4, 0.5, 0.6],
+      )
+      self.assertFalse(changed_no_alpha)
+      self.assertLen(col_no_alpha, 3)
+
+  def test_color_widgets_validate_buffer_lengths(self):
+    no_alpha = int(imgui.ColorEditFlags.NoAlpha)
+    with self._frame():
+      self.assertLen(imgui.ColorEdit3('Edit3', [0.1, 0.2, 0.3])[1], 3)
+      self.assertLen(imgui.ColorEdit4('Edit4', [0.1, 0.2, 0.3, 0.4])[1], 4)
+      self.assertLen(
+          imgui.ColorEdit4('Edit4NoAlpha', [0.1, 0.2, 0.3], no_alpha)[1], 3
+      )
+      self.assertLen(imgui.ColorPicker3('Picker3', [0.1, 0.2, 0.3])[1], 3)
+
+      bad_cases = [
+          ('ColorEdit3', lambda: imgui.ColorEdit3('E3', [0.1, 0.2])),
+          ('ColorEdit4', lambda: imgui.ColorEdit4('E4', [0.1, 0.2, 0.3])),
+          (
+              'ColorEdit4 NoAlpha',
+              lambda: imgui.ColorEdit4('E4N', [0.1, 0.2], no_alpha),
+          ),
+          ('ColorPicker3', lambda: imgui.ColorPicker3('P3', [0.1, 0.2])),
+          ('ColorPicker4', lambda: imgui.ColorPicker4('P4', [0.1, 0.2, 0.3])),
+          (
+              'ColorPicker4 ref_col',
+              lambda: imgui.ColorPicker4(
+                  'PR', [0.1, 0.2, 0.3, 1.0], 0, [0.5, 0.6, 0.7]
+              ),
+          ),
+          (
+              'ColorPicker4 NoAlpha ref_col',
+              lambda: imgui.ColorPicker4(
+                  'PRN', [0.1, 0.2, 0.3], no_alpha, [0.5, 0.6]
+              ),
+          ),
+      ]
+      for name, call in bad_cases:
+        with self.subTest(name), self.assertRaisesRegex(ValueError, 'got '):
+          call()
+      with self.assertRaises(TypeError):
+        imgui.ColorPicker4('FloatRefCol', [0.1, 0.2, 0.3, 1.0], 0, 1.0)
+
   def test_begin_tab_item_overloads(self):
     no_tooltip = imgui.TabItemFlags.NoTooltip
     non_closable_cases = [
@@ -207,6 +274,34 @@ class DearImguiTest(absltest.TestCase):
           ('DragInt', lambda: imgui.DragInt('DINone', None)),
       ]:
         with self.subTest(name), self.assertRaises(TypeError):
+          call()
+
+  def test_vector_scalar_widgets_validate_non_empty(self):
+    with self._frame():
+      self.assertEqual(imgui.DragIntN('DIN', [1, 2]), (False, [1, 2]))
+      self.assertEqual(imgui.SliderIntN('SIN', [1, 2], 0, 10), (False, [1, 2]))
+      self.assertEqual(imgui.InputIntN('IIN', [1, 2]), (False, [1, 2]))
+      for name, (changed, vals) in [
+          ('DragFloatN', imgui.DragFloatN('DFN', [1.0, 2.0])),
+          ('SliderFloatN', imgui.SliderFloatN('SFN', [0.25, 0.75], 0.0, 1.0)),
+          ('InputFloatN', imgui.InputFloatN('IFN', [1.5, 2.5])),
+      ]:
+        with self.subTest(name):
+          self.assertFalse(changed)
+          self.assertLen(vals, 2)
+
+      for name, call in [
+          ('DragFloatN', lambda: imgui.DragFloatN('EmptyDFN', [])),
+          ('DragIntN', lambda: imgui.DragIntN('EmptyDIN', [])),
+          (
+              'SliderFloatN',
+              lambda: imgui.SliderFloatN('EmptySFN', [], 0.0, 1.0),
+          ),
+          ('SliderIntN', lambda: imgui.SliderIntN('EmptySIN', [], 0, 10)),
+          ('InputFloatN', lambda: imgui.InputFloatN('EmptyIFN', [])),
+          ('InputIntN', lambda: imgui.InputIntN('EmptyIIN', [])),
+      ]:
+        with self.subTest(name), self.assertRaisesRegex(ValueError, 'got 0'):
           call()
 
   def test_color_convert_rgb_hsv_roundtrip(self):

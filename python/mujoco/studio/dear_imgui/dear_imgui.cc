@@ -13,11 +13,14 @@
 // limitations under the License.
 
 #include <cfloat>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 #define NAMESPACE ImGui
 #include "dear_imgui_macros.h"
 #include <imgui.h>
@@ -71,6 +74,24 @@ static constexpr const ImVec2 ImVec2_One = ImVec2(1.0f, 1.0f);
 static constexpr const ImVec2 ImVec2_Min_Zero = ImVec2(-FLT_MIN, 0.0f);
 static constexpr const ImVec4 ImVec4_Zero = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
 static constexpr const ImVec4 ImVec4_One = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+
+namespace {
+
+int CheckVectorSize(const char* name, size_t size, size_t min_size) {
+  if (size < min_size) {
+    throw py::value_error(
+        std::string(name) + " must have at least " + std::to_string(min_size) +
+        (min_size == 1 ? " element, got " : " elements, got ") +
+        std::to_string(size));
+  }
+  if (size > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    throw py::value_error(std::string(name) + " length " +
+                          std::to_string(size) + " exceeds max int");
+  }
+  return static_cast<int>(size);
+}
+
+}  // namespace
 
 
 PYBIND11_MODULE(dear_imgui, m) {
@@ -1133,15 +1154,16 @@ PYBIND11_MODULE(dear_imgui, m) {
   m.def(
       "Combo",
       [](const std::string& label, int current_item,
-         std::vector<std::string> items, int popup_max_height_in_items) {
+         const std::vector<std::string>& items, int popup_max_height_in_items) {
+        const int count = CheckVectorSize("items", items.size(), 0);
         std::vector<const char*> items_ptr;
         items_ptr.reserve(items.size());
         for (const auto& item : items) {
           items_ptr.push_back(item.c_str());
         }
         const auto result =
-            ImGui::Combo(label.c_str(), &current_item, items_ptr.data(),
-                         items_ptr.size(), popup_max_height_in_items);
+            ImGui::Combo(label.c_str(), &current_item, items_ptr.data(), count,
+                         popup_max_height_in_items);
         return std::make_tuple(result, current_item);
       },
       py::arg("label"), py::arg("current_item"), py::arg("items"),
@@ -1167,7 +1189,7 @@ PYBIND11_MODULE(dear_imgui, m) {
     return std::make_tuple(result, v);
   });
   DEF7_F(DragFloatN, (ImString, label, ), (std::vector<float>, v, ), (float, v_speed, = 1.0f), (float, v_min, = 0.0f), (float, v_max, = 0.0f), (ImString, format, = "%.3f"), (ImGuiSliderFlags, flags, = 0), {
-    const auto result = ImGui::DragScalarN(label, ImGuiDataType_Float, v.data(), v.size(), v_speed, &v_min, &v_max, format, flags);
+    const auto result = ImGui::DragScalarN(label, ImGuiDataType_Float, v.data(), CheckVectorSize("v", v.size(), 1), v_speed, &v_min, &v_max, format, flags);
     return std::make_tuple(result, v);
   });
   DEF7_F(DragInt, (ImString, label, ), (int, v, ), (float, v_speed, = 1.0f), (int, v_min, = 0), (int, v_max, = 0), (ImString, format, = "%d"), (ImGuiSliderFlags, flags, = 0), {
@@ -1175,7 +1197,7 @@ PYBIND11_MODULE(dear_imgui, m) {
     return std::make_tuple(result, v);
   });
   DEF7_F(DragIntN, (ImString, label, ), (std::vector<int>, v, ), (float, v_speed, = 1.0f), (int, v_min, = 0), (int, v_max, = 0), (ImString, format, = "%d"), (ImGuiSliderFlags, flags, = 0), {
-    const auto result = ImGui::DragScalarN(label, ImGuiDataType_S32, v.data(), v.size(), v_speed, &v_min, &v_max, format, flags);
+    const auto result = ImGui::DragScalarN(label, ImGuiDataType_S32, v.data(), CheckVectorSize("v", v.size(), 1), v_speed, &v_min, &v_max, format, flags);
     return std::make_tuple(result, v);
   });
   DEF6_F(SliderFloat, (ImString, label, ), (float, v, ), (float, v_min, ), (float, v_max, ), (ImString, format, = "%.3f"), (ImGuiSliderFlags, flags, = 0), {
@@ -1183,7 +1205,7 @@ PYBIND11_MODULE(dear_imgui, m) {
     return std::make_tuple(result, v);
   });
   DEF6_F(SliderFloatN, (ImString, label, ), (std::vector<float>, v, ), (float, v_min, ), (float, v_max, ), (ImString, format, = "%.3f"), (ImGuiSliderFlags, flags, = 0), {
-    const auto result = ImGui::SliderScalarN(label, ImGuiDataType_Float, v.data(), v.size(), &v_min, &v_max, format, flags);
+    const auto result = ImGui::SliderScalarN(label, ImGuiDataType_Float, v.data(), CheckVectorSize("v", v.size(), 1), &v_min, &v_max, format, flags);
     return std::make_tuple(result, v);
   });
   DEF6_F(SliderAngle, (ImString, label, ), (float, v_rad, ), (float, v_degrees_min, = -360.0f), (float, v_degrees_max, = +360.0f), (ImString, format, = "%.0f deg"), (ImGuiSliderFlags, flags, = 0), {
@@ -1195,7 +1217,7 @@ PYBIND11_MODULE(dear_imgui, m) {
     return std::make_tuple(result, v);
   });
   DEF6_F(SliderIntN, (ImString, label, ), (std::vector<int>, v, ), (int, v_min, ), (int, v_max, ), (ImString, format, = "%d"), (ImGuiSliderFlags, flags, = 0), {
-    const auto result = ImGui::SliderScalarN(label, ImGuiDataType_S32, v.data(), v.size(), &v_min, &v_max, format, flags);
+    const auto result = ImGui::SliderScalarN(label, ImGuiDataType_S32, v.data(), CheckVectorSize("v", v.size(), 1), &v_min, &v_max, format, flags);
     return std::make_tuple(result, v);
   });
   DEF6_F(InputFloat, (ImString, label, ), (float, v, ), (float, step, = 0.0f), (float, step_fast, = 0.0f), (ImString, format, = "%.3f"), (ImGuiInputTextFlags, flags, = 0), {
@@ -1203,7 +1225,7 @@ PYBIND11_MODULE(dear_imgui, m) {
     return std::make_tuple(result, v);
   });
   DEF4_F(InputFloatN, (ImString, label, ), (std::vector<float>, v, ), (ImString, format, = "%.3f"), (ImGuiInputTextFlags, flags, = 0), {
-    const auto result = ImGui::InputScalarN(label, ImGuiDataType_Float, v.data(), v.size(), NULL, NULL, format, flags);
+    const auto result = ImGui::InputScalarN(label, ImGuiDataType_Float, v.data(), CheckVectorSize("v", v.size(), 1), NULL, NULL, format, flags);
     return std::make_tuple(result, v);
   });
   DEF5_F(InputInt, (ImString, label, ), (int, v, ), (int, step, = 1), (int, step_fast, = 100), (ImGuiInputTextFlags, flags, = 0), {
@@ -1211,7 +1233,7 @@ PYBIND11_MODULE(dear_imgui, m) {
     return std::make_tuple(result, v);
   });
   DEF3_F(InputIntN, (ImString, label, ), (std::vector<int>, v, ), (ImGuiInputTextFlags, flags, = 0), {
-    const auto result = ImGui::InputScalarN(label, ImGuiDataType_S32, v.data(), v.size(), NULL, NULL, "%d", flags);
+    const auto result = ImGui::InputScalarN(label, ImGuiDataType_S32, v.data(), CheckVectorSize("v", v.size(), 1), NULL, NULL, "%d", flags);
     return std::make_tuple(result, v);
   });
   DEF6_F(InputDouble, (ImString, label, ), (double, v, ), (double, step, = 0.0), (double, step_fast, = 0.0), (ImString, format, = "%.6f"), (ImGuiInputTextFlags, flags, = 0), {
@@ -1231,19 +1253,25 @@ PYBIND11_MODULE(dear_imgui, m) {
     return std::make_tuple(result, text);
   });
   DEF3_F(ColorEdit3, (ImString, label, ), (std::vector<float>, col, ), (ImGuiColorEditFlags, flags, = 0), {
+    CheckVectorSize("col", col.size(), 3);
     const auto result = ImGui::ColorEdit3(label, col.data(), flags);
     return std::make_tuple(result, col);
   });
   DEF3_F(ColorEdit4, (ImString, label, ), (std::vector<float>, col, ), (ImGuiColorEditFlags, flags, = 0), {
+    CheckVectorSize("col", col.size(), (flags & ImGuiColorEditFlags_NoAlpha) ? 3 : 4);
     const auto result = ImGui::ColorEdit4(label, col.data(), flags);
     return std::make_tuple(result, col);
   });
   DEF3_F(ColorPicker3, (ImString, label, ), (std::vector<float>, col, ), (ImGuiColorEditFlags, flags, = 0), {
+    CheckVectorSize("col", col.size(), 3);
     const auto result = ImGui::ColorPicker3(label, col.data(), flags);
     return std::make_tuple(result, col);
   });
-  DEF4_F(ColorPicker4, (ImString, label, ), (std::vector<float>, col, ), (ImGuiColorEditFlags, flags, = 0), (const float*, ref_col, = nullptr), {
-    const auto result = ImGui::ColorPicker4(label, col.data(), flags, ref_col);
+  DEF4_F(ColorPicker4, (ImString, label, ), (std::vector<float>, col, ), (ImGuiColorEditFlags, flags, = 0), (std::optional<std::vector<float>>, ref_col, = std::nullopt), {
+    const size_t min_size = (flags & ImGuiColorEditFlags_NoAlpha) ? 3 : 4;
+    CheckVectorSize("col", col.size(), min_size);
+    if (ref_col.has_value()) CheckVectorSize("ref_col", ref_col->size(), min_size);
+    const auto result = ImGui::ColorPicker4(label, col.data(), flags, ref_col.has_value() ? ref_col->data() : nullptr);
     return std::make_tuple(result, col);
   });
   DEF4(ColorButton, (ImString, desc_id, ), (const ImVec4&, col, ), (ImGuiColorEditFlags, flags, = 0), (const ImVec2&, size, = ImVec2_Zero));
