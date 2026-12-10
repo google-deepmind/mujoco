@@ -278,7 +278,7 @@
 //-------------------------------- mjsFlex ---------------------------------------------------------
 
 #define MJSFLEX_FIELDS                           \
-    X   ( mjsElement*,   element,       1      ) \
+    X   ( mjsElement*,    element,       1      ) \
     X   ( int,            contype,       1      ) \
     X   ( int,            conaffinity,   1      ) \
     X   ( int,            condim,        1      ) \

@@ -62,7 +62,7 @@ class StructsTest(absltest.TestCase):
           if inner_field.name == 'ipd':
             self.assertEqual(inner_field.type, type_parsing.parse_type('float'))
             self.assertEqual(
-                inner_field.doc, 'inter-pupilary distance for free camera'
+                inner_field.doc, 'inter-pupillary distance for free camera'
             )
           elif inner_field.name == 'offwidth':
             self.assertEqual(inner_field.type, type_parsing.parse_type('int'))

@@ -153,16 +153,19 @@ typedef enum mjtOrientation {      // type of orientation specifier
   mjORIENTATION_EULER,             // Euler angles
 } mjtOrientation;
 
+
 typedef enum mjtConflict {         // conflict resolution for attach
   mjCONFLICT_WARNING = 0,          // keep parent, warn on conflict
   mjCONFLICT_MERGE,                // merge: min/max/error per field
   mjCONFLICT_ERROR,                // error on any conflict
 } mjtConflict;
 
+
 typedef enum mjtScaling {          // physical policy of a frame's scale
   mjSCALING_SIMILAR = 0,           // change of length and mass units: same motion in scaled gravity
   mjSCALING_GEOMETRY,              // shape and inertia only: forces and gains unchanged
 } mjtScaling;
+
 
 typedef enum mjtActuator {         // actuator element, which owns its shortcut parameters
   mjACTUATOR_GENERAL = 0,          // general
@@ -178,6 +181,7 @@ typedef enum mjtActuator {         // actuator element, which owns its shortcut 
   mjACTUATOR_ORIENTATION,          // orientation servo
   mjACTUATOR_DCMOTOR               // dc motor
 } mjtActuator;
+
 
 typedef enum mjtCTimer {           // compiler timing categories
   // top-level timers (wall-clock)
@@ -217,7 +221,7 @@ typedef struct mjsCompiler_ {      // compiler options
   mjtBool discardvisual;           // discard visual geoms in parser
   mjtBool usethread;               // use multiple threads to speed up compiler
   mjtBool fusestatic;              // fuse static bodies with parent
-  mjtInertiaFromGeom inertiafromgeom; // use geom inertias
+  mjtInertiaFromGeom inertiafromgeom;  // use geom inertias
   int inertiagrouprange[2];        // range of geom groups used to compute inertia
   mjtBool saveinertial;            // save explicit inertial clause for all bodies to XML
   mjtBool savecompiled;            // save values as compiled, not as written in the spec
@@ -405,7 +409,7 @@ typedef struct mjsGeom_ {          // geom specification
   int conaffinity;                 // contact affinity
   int condim;                      // contact dimensionality
   int priority;                    // contact priority
-  double friction[3];              // one-sided friction coefficients: slide, roll, spin
+  double friction[3];              // one-sided friction coefficients: slide, spin, roll
   mjtNum solref[mjNREF];           // solver reference
   mjtNum solimp[mjNIMP];           // solver impedance
   double margin;                   // margin for contact detection
@@ -508,7 +512,7 @@ typedef struct mjsLight_ {         // light specification
   mjString* texture;               // texture name for image lights
   mjtBool castshadow;              // does light cast shadows
   float bulbradius;                // bulb radius, for soft shadows
-  float intensity;                 // intensity, in candelas
+  float intensity;                 // intensity, in candela
   float range;                     // range of effectiveness
   float attenuation[3];            // OpenGL attenuation (quadratic model)
   float cutoff;                    // OpenGL cutoff
@@ -531,7 +535,7 @@ typedef struct mjsFlex_ {          // flex specification
   int conaffinity;                 // contact affinity
   int condim;                      // contact dimensionality
   int priority;                    // contact priority
-  double friction[3];              // one-sided friction coefficients: slide, roll, spin
+  double friction[3];              // one-sided friction coefficients: slide, spin, roll
   mjtNum solref[mjNREF];           // solver reference
   mjtNum solimp[mjNIMP];           // solver impedance
   double margin;                   // margin for contact detection
@@ -557,8 +561,8 @@ typedef struct mjsFlex_ {          // flex specification
   double thickness;                // thickness (2D only)
   double stressyield[2];           // yield strain thresholds (stretch, bend); 0: elastic
   int elastic2d;                   // 2D passive forces; 0: none, 1: bending, 2: stretching, 3: both
-  int elastic3d;  // experimental 3D material (mjSpec only); 0: Saint
-                  // Venant-Kirchhoff, 1: Stable Neo-Hookean
+  int elastic3d;                   // 3D material (experimental, mjSpec only);
+                                   // 0: Saint Venant-Kirchhoff, 1: Stable Neo-Hookean
   mjtFlexSection section;          // 1D cross-section (mjtFlexSection)
   double sectionsize[2];           // 1D box cross-section half-sizes
   int cellcount[3];                // grid cell count for finite cell method
@@ -615,7 +619,6 @@ typedef struct mjsHField_ {        // height field specification
   mjFloatVec* userdata;            // user-provided elevation data
   mjString* info;                  // message appended to compiler errors
 } mjsHField;
-
 
 
 typedef struct mjsSkin_ {          // skin specification
@@ -719,8 +722,8 @@ typedef struct mjsPair_ {          // pair specification
 
 typedef struct mjsExclude_ {       // exclude specification
   mjsElement* element;             // element type
-  mjString* bodyname1;             // name of geom 1
-  mjString* bodyname2;             // name of geom 2
+  mjString* bodyname1;             // name of body 1
+  mjString* bodyname2;             // name of body 2
   mjString* info;                  // message appended to errors
 } mjsExclude;
 
@@ -855,7 +858,7 @@ typedef struct mjsSensor_ {        // sensor specification
   int nsample;                     // number of samples in history buffer
   int interp;                      // interpolation order (0=ZOH, 1=linear, 2=cubic)
   double delay;                    // delay time in seconds
-  double interval[2];              // [period, time_prev] in seconds
+  double interval[2];              // [period, phase] in seconds
 
   // other
   mjDoubleVec* userdata;           // user data

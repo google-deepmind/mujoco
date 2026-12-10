@@ -110,7 +110,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='topics',
                  type=ValueType(name='int'),
-                 doc='enabled info topic bitmask (default: 0)',
+                 doc='enabled info/debug topic bitmask, 1<<(topic-1) (default: 0)',  # pylint: disable=line-too-long
              ),
          ),
      )),
@@ -406,7 +406,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                          StructFieldDecl(
                              name='ipd',
                              type=ValueType(name='float'),
-                             doc='inter-pupilary distance for free camera',
+                             doc='inter-pupillary distance for free camera',
                          ),
                          StructFieldDecl(
                              name='azimuth',
@@ -1226,7 +1226,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='ntexdata',
                  type=ValueType(name='mjtSize'),
-                 doc='number of bytes in texture rgb data',
+                 doc='number of bytes in texture pixel data',
              ),
              StructFieldDecl(
                  name='nmat',
@@ -1241,7 +1241,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='nexclude',
                  type=ValueType(name='mjtSize'),
-                 doc='number of excluded geom pairs',
+                 doc='number of excluded body pairs',
              ),
              StructFieldDecl(
                  name='neq',
@@ -1597,7 +1597,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtByte'),
                  ),
-                 doc='same frame as inertia (mjtSameframe)',
+                 doc='same frame as inertia (mjtSameFrame)',
                  array_extent=('nbody',),
              ),
              StructFieldDecl(
@@ -2205,7 +2205,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtByte'),
                  ),
-                 doc='same frame as body (mjtSameframe)',
+                 doc='same frame as body (mjtSameFrame)',
                  array_extent=('ngeom',),
              ),
              StructFieldDecl(
@@ -2381,7 +2381,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtByte'),
                  ),
-                 doc='same frame as body (mjtSameframe)',
+                 doc='same frame as body (mjtSameFrame)',
                  array_extent=('nsite',),
              ),
              StructFieldDecl(
@@ -2509,7 +2509,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
                  ),
-                 doc='inter-pupilary distance',
+                 doc='inter-pupillary distance',
                  array_extent=('ncam',),
              ),
              StructFieldDecl(
@@ -2525,7 +2525,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='output types (mjtCamOut bit flags)',
+                 doc='output types (mjtCamOutBit)',
                  array_extent=('ncam',),
              ),
              StructFieldDecl(
@@ -2861,7 +2861,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='interpolation (0: vertex, >0: volume, <0: shell)',
+                 doc='interp (0: vertex, >0: vol, <0: shell)',
                  array_extent=('nflex',),
              ),
              StructFieldDecl(
@@ -4677,7 +4677,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
                  ),
-                 doc='delay time; 0: no delay',
+                 doc='delay time in seconds; 0: no delay',
                  array_extent=('nactuator',),
              ),
              StructFieldDecl(
@@ -5029,7 +5029,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='address of text in text_data',
+                 doc='address of tuple in tuple_obj*',
                  array_extent=('ntuple',),
              ),
              StructFieldDecl(
@@ -6838,7 +6838,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
                  ),
-                 doc='constraint position (equality, contact)',
+                 doc='constraint position (equality, limit, contact)',
                  array_extent=('nefc',),
              ),
              StructFieldDecl(
@@ -6846,7 +6846,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
                  ),
-                 doc='inclusion margin (contact)',
+                 doc='inclusion margin (limit, contact)',
                  array_extent=('nefc',),
              ),
              StructFieldDecl(
@@ -8299,7 +8299,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                      inner_type=ValueType(name='double'),
                      extents=(3,),
                  ),
-                 doc='one-sided friction coefficients: slide, roll, spin',
+                 doc='one-sided friction coefficients: slide, spin, roll',
              ),
              StructFieldDecl(
                  name='solref',
@@ -8745,7 +8745,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='intensity',
                  type=ValueType(name='float'),
-                 doc='intensity, in candelas',
+                 doc='intensity, in candela',
              ),
              StructFieldDecl(
                  name='range',
@@ -8846,7 +8846,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                      inner_type=ValueType(name='double'),
                      extents=(3,),
                  ),
-                 doc='one-sided friction coefficients: slide, roll, spin',
+                 doc='one-sided friction coefficients: slide, spin, roll',
              ),
              StructFieldDecl(
                  name='solref',
@@ -8983,7 +8983,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='elastic3d',
                  type=ValueType(name='int'),
-                 doc='experimental 3D material (mjSpec only); 0: Saint Venant-Kirchhoff, 1: Stable Neo-Hookean',  # pylint: disable=line-too-long
+                 doc='3D material (experimental, mjSpec only); 0: Saint Venant-Kirchhoff, 1: Stable Neo-Hookean',  # pylint: disable=line-too-long
              ),
              StructFieldDecl(
                  name='section',
@@ -9722,14 +9722,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='mjString'),
                  ),
-                 doc='name of geom 1',
+                 doc='name of body 1',
              ),
              StructFieldDecl(
                  name='bodyname2',
                  type=PointerType(
                      inner_type=ValueType(name='mjString'),
                  ),
-                 doc='name of geom 2',
+                 doc='name of body 2',
              ),
              StructFieldDecl(
                  name='info',
@@ -10327,7 +10327,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                      inner_type=ValueType(name='double'),
                      extents=(2,),
                  ),
-                 doc='[period, time_prev] in seconds',
+                 doc='[period, phase] in seconds',
              ),
              StructFieldDecl(
                  name='userdata',
@@ -10854,12 +10854,12 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='objtype',
                  type=ValueType(name='int'),
-                 doc='mujoco object type; mjOBJ_UNKNOWN for decor',
+                 doc='MuJoCo object type; mjOBJ_UNKNOWN for decor',
              ),
              StructFieldDecl(
                  name='objid',
                  type=ValueType(name='int'),
-                 doc='mujoco object id; -1 for decor',
+                 doc='MuJoCo object id; -1 for decor',
              ),
              StructFieldDecl(
                  name='category',
@@ -10997,7 +10997,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                      inner_type=ValueType(name='float'),
                      extents=(3,),
                  ),
-                 doc='position rel. to body frame',
+                 doc='position in world frame',
              ),
              StructFieldDecl(
                  name='dir',
@@ -11005,7 +11005,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                      inner_type=ValueType(name='float'),
                      extents=(3,),
                  ),
-                 doc='direction rel. to body frame',
+                 doc='direction in world frame',
              ),
              StructFieldDecl(
                  name='type',
@@ -11077,7 +11077,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='intensity',
                  type=ValueType(name='float'),
-                 doc='intensity, in candelas',
+                 doc='intensity, in candela',
              ),
              StructFieldDecl(
                  name='range',
@@ -12716,7 +12716,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='modifier',
                  type=ValueType(name='int'),
-                 doc='0: none, 1: control, 2: shift; 4: alt',
+                 doc='0: none, 1: control, 2: shift, 4: alt',
              ),
              StructFieldDecl(
                  name='shortcut',

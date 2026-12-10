@@ -24,7 +24,7 @@ typedef struct mjBatchConfig_ {  // parameters of mjb_makeBatch
 typedef struct mjBatchRecord_ {  // mjData field or state recorded by mjb_rollout
   const char* field;             // mjData field (as for mjb_output), NULL: record a state
   int spec;                      // mjtState bits of the recorded state
-  void* buf;                     // output (n x nstep x size), of the field's type
+  void* buf;                     // output (n x nstep x size), of the field's type; n: nid or nsim
 } mjBatchRecord;
 typedef struct mjPreContact_ {     // contact parameters set by narrowphase collision functions
   mjtNum dist;
@@ -343,8 +343,8 @@ typedef struct mjData_ {
   int*    efc_J_rowsuper;    // number of subsequent rows in supernode           (nefc x 1)
   int*    efc_J_colind;      // column indices in constraint Jacobian            (nJ x 1)
   mjtNum* efc_J;             // constraint Jacobian                              (nJ x 1)
-  mjtNum* efc_pos;           // constraint position (equality, contact)          (nefc x 1)
-  mjtNum* efc_margin;        // inclusion margin (contact)                       (nefc x 1)
+  mjtNum* efc_pos;           // constraint position (equality, limit, contact)   (nefc x 1)
+  mjtNum* efc_margin;        // inclusion margin (limit, contact)                (nefc x 1)
   mjtNum* efc_frictionloss;  // frictionloss (friction)                          (nefc x 1)
   mjtNum* efc_diagA;         // diagonal of A matrix, approximate or exact       (nefc x 1)
   mjtNum* efc_KBIP;          // stiffness, damping, impedance, imp'              (nefc x 4)
@@ -387,7 +387,7 @@ typedef struct mjData_ {
   mjtNum* iefc_D;            // constraint mass                                  (nefc x 1)
   mjtNum* iefc_R;            // inverse constraint mass                          (nefc x 1)
 
-  // computed by mj_projectConstraint (PGS solver)
+  // computed by mj_projectConstraint (dual solver; efc_Y also for diagexact)
   int*    efc_Y_rownnz;      // number of non-zeros in Y row                     (nefc x 1)
   int*    efc_Y_rowadr;      // row start address in Y colind array              (nefc x 1)
   int*    efc_Y_colind;      // column indices in sparse Y                       (nY x 1)
@@ -514,7 +514,7 @@ typedef struct mjVisual_ {        // visualization options
     int   cameraid;               // initial camera id (-1: free)
     int   orthographic;           // is the free camera orthographic (0: no, 1: yes)
     float fovy;                   // y field-of-view of free camera (orthographic ? length : degree)
-    float ipd;                    // inter-pupilary distance for free camera
+    float ipd;                    // inter-pupillary distance for free camera
     float azimuth;                // initial azimuth of free camera (degrees)
     float elevation;              // initial elevation of free camera (degrees)
     float linewidth;              // line width for wireframe and ray rendering
@@ -672,10 +672,10 @@ typedef struct mjModel_ {
   mjtSize nhfield;                // number of heightfields
   mjtSize nhfielddata;            // number of data points in all heightfields
   mjtSize ntex;                   // number of textures
-  mjtSize ntexdata;               // number of bytes in texture rgb data
+  mjtSize ntexdata;               // number of bytes in texture pixel data
   mjtSize nmat;                   // number of materials
   mjtSize npair;                  // number of predefined geom pairs
-  mjtSize nexclude;               // number of excluded geom pairs
+  mjtSize nexclude;               // number of excluded body pairs
   mjtSize neq;                    // number of equality constraints
   mjtSize ntendon;                // number of tendons
   mjtSize nJten;                  // number of non-zeros in sparse ten_J matrix
@@ -755,7 +755,7 @@ typedef struct mjModel_ {
   int*      body_geomnum;         // number of geoms                          (nbody x 1)
   int*      body_geomadr;         // start addr of geoms; -1: no geoms        (nbody x 1)
   mjtByte*  body_simple;          // 1: diag M; 2: diag M, sliders only       (nbody x 1)
-  mjtByte*  body_sameframe;       // same frame as inertia (mjtSameframe)     (nbody x 1)
+  mjtByte*  body_sameframe;       // same frame as inertia (mjtSameFrame)     (nbody x 1)
   mjtNum*   body_pos;             // position offset rel. to parent body      (nbody x 3)
   mjtNum*   body_quat;            // orientation offset rel. to parent body   (nbody x 4)
   mjtNum*   body_ipos;            // local position of center of mass         (nbody x 3)
@@ -843,7 +843,7 @@ typedef struct mjModel_ {
   int*      geom_group;           // group for visibility                     (ngeom x 1)
   int*      geom_priority;        // geom contact priority                    (ngeom x 1)
   int*      geom_plugin;          // plugin instance id; -1: not in use       (ngeom x 1)
-  mjtByte*  geom_sameframe;       // same frame as body (mjtSameframe)        (ngeom x 1)
+  mjtByte*  geom_sameframe;       // same frame as body (mjtSameFrame)        (ngeom x 1)
   mjtBool*  geom_castshadow;      // does geom cast shadows                   (ngeom x 1)
   mjtNum*   geom_solref;          // constraint solver reference: contact     (ngeom x mjNREF)
   mjtNum*   geom_solimp;          // constraint solver impedance: contact     (ngeom x mjNIMP)
@@ -867,7 +867,7 @@ typedef struct mjModel_ {
   int*      site_dataid;          // id of site's mesh; -1: none              (nsite x 1)
   int*      site_matid;           // material id for rendering; -1: none      (nsite x 1)
   int*      site_group;           // group for visibility                     (nsite x 1)
-  mjtByte*  site_sameframe;       // same frame as body (mjtSameframe)        (nsite x 1)
+  mjtByte*  site_sameframe;       // same frame as body (mjtSameFrame)        (nsite x 1)
   mjtNum*   site_size;            // geom size for rendering                  (nsite x 3)
   mjtNum*   site_pos;             // local position offset rel. to body       (nsite x 3)
   mjtNum*   site_quat;            // local orientation offset rel. to body    (nsite x 4)
@@ -885,9 +885,9 @@ typedef struct mjModel_ {
   mjtNum*   cam_mat0;             // global orientation in qpos0              (ncam x 9)
   int*      cam_projection;       // projection type (mjtProjection)          (ncam x 1)
   mjtNum*   cam_fovy;             // y field-of-view (ortho ? len : deg)      (ncam x 1)
-  mjtNum*   cam_ipd;              // inter-pupilary distance                  (ncam x 1)
+  mjtNum*   cam_ipd;              // inter-pupillary distance                 (ncam x 1)
   int*      cam_resolution;       // resolution: pixels [width, height]       (ncam x 2)
-  int*      cam_output;           // output types (mjtCamOut bit flags)       (ncam x 1)
+  int*      cam_output;           // output types (mjtCamOutBit)              (ncam x 1)
   float*    cam_sensorsize;       // sensor size: length [width, height]      (ncam x 2)
   float*    cam_intrinsic;        // [focal length; principal point]          (ncam x 4)
   float*    cam_distortion;       // lens distortion coefficients             (ncam x mjNDISTCOEF)
@@ -935,7 +935,7 @@ typedef struct mjModel_ {
   int*      flex_dim;             // 1: lines, 2: triangles, 3: tetrahedra    (nflex x 1)
   int*      flex_matid;           // material id for rendering                (nflexelem x 1)
   int*      flex_group;           // group for visibility                     (nflex x 1)
-  int*      flex_interp;          // interpolation (0: vertex, >0: volume, <0: shell) (nflex x 1)
+  int*      flex_interp;          // interp (0: vertex, >0: vol, <0: shell)   (nflex x 1)
   int*      flex_cellnum;         // finite cell num per dimension            (nflex x 3)
   int*      flex_celladr;         // first cell/quad address; -1: not interp  (nflex x 1)
   int*      flex_cagevertadr;     // first cage-bound vert address; -1: none  (nflex x 1)
@@ -1184,14 +1184,14 @@ typedef struct mjModel_ {
   mjtBool*  actuator_actearly;    // step activation before force             (nactuator x 1)
   int*      actuator_history;     // history buffer: [nsample, interp]        (nactuator x 2)
   int*      actuator_historyadr;  // address in history buffer; -1: none      (nactuator x 1)
-  mjtNum*   actuator_delay;       // delay time; 0: no delay                  (nactuator x 1)
+  mjtNum*   actuator_delay;       // delay time in seconds; 0: no delay       (nactuator x 1)
   mjtNum*   actuator_damping;     // linear damping coefficient               (nactuator x 1)
   mjtNum*   actuator_dampingpoly; // high-order damping coefficients          (nactuator x mjNPOLY)
   mjtNum*   actuator_armature;    // armature added to target (joint, tendon) (nactuator x 1)
   int*      actuator_group;       // group for visibility                     (nactuator x 1)
   mjtNum*   actuator_user;        // user data                                (nactuator x nuser_actuator)
   int*      actuator_plugin;      // plugin instance id; -1: not a plugin     (nactuator x 1)
-  mjtBool*  actuator_forcelimited;// is force limited                         (nactuator x 1)
+  mjtBool*  actuator_forcelimited; // is force limited                        (nactuator x 1)
   mjtNum*   actuator_forcerange;  // range of forces                          (nactuator x 2)
   mjtBool*  actuator_ctrllimited; // is control limited                       (nu x 1)
   mjtNum*   actuator_ctrlrange;   // range of controls                        (nu x 2)
@@ -1238,7 +1238,7 @@ typedef struct mjModel_ {
   char*     text_data;            // array of all text fields (0-terminated)  (ntextdata x 1)
 
   // custom tuple fields
-  int*      tuple_adr;            // address of text in text_data             (ntuple x 1)
+  int*      tuple_adr;            // address of tuple in tuple_obj*           (ntuple x 1)
   int*      tuple_size;           // number of objects in tuple               (ntuple x 1)
   int*      tuple_objtype;        // array of object types in all tuples      (ntupledata x 1)
   int*      tuple_objid;          // array of object ids in all tuples        (ntupledata x 1)
@@ -1308,8 +1308,8 @@ typedef struct mjResource_ {
   mjVFS* vfs;                                   // pointer to the VFS
   char timestamp[512];                          // timestamp of the resource
   const struct mjpResourceProvider* provider;   // pointer to the provider
-  const char* args;  // resource arguments/hints, URI query format key=val&...
-                     // (optional)
+  const char* args;                             // resource arguments/hints, URI query format
+                                                // key=val&... (optional)
 } mjResource;
 typedef struct mjpResourceProvider {
   const char* prefix;               // prefix for match against a resource name
@@ -1334,8 +1334,8 @@ typedef struct mjpDecoder {
 typedef struct mjpEncoder {
   const char* content_type;
   const char* extension;
-  mjfEncode encode;  //  Function to encode an mjSpec and mjModel to a mjResource.
-  mjfCloseResource close_resource;  // Function to close/free the resource.
+  mjfEncode encode;                 // encode an mjSpec and mjModel to an mjResource
+  mjfCloseResource close_resource;  // close/free the resource
 } mjpEncoder;
 typedef enum mjtPluginCapabilityBit_ {
   mjPLUGIN_ACTUATOR = 1<<0,       // actuator forces
@@ -1377,7 +1377,7 @@ typedef struct mjpPlugin_ {
   void (*advance)(const mjModel* m, mjData* d, int instance);
 
   // called by mjv_updateScene (optional)
-  void (*visualize)(const mjModel*m, mjData* d, const mjvOption* opt, mjvScene* scn, int instance);
+  void (*visualize)(const mjModel* m, mjData* d, const mjvOption* opt, mjvScene* scn, int instance);
 
   // methods specific to actuators (optional)
 
@@ -1592,7 +1592,7 @@ typedef enum mjrGraphicsApi_ {
 typedef struct mjrfContextConfig_ {
   int graphics_api;               // rendering graphics API [mjrGraphicsApi]
   mjtBool software_rendering;     // force backend to use software rendering
-  void* native_window;            // platform-dependent window handle (or nullptr for windowless)
+  void* native_window;            // platform-dependent window handle (or NULL for windowless)
 } mjrfContextConfig;
 typedef enum mjrDrawMode_ {
   mjDRAW_MODE_DEFAULT,                // default colors and lighting
@@ -1623,7 +1623,7 @@ typedef enum mjrShadowType_ {
 } mjrShadowType;
 typedef enum mjrAmbientOcclusionType_ {
   mjAMBIENT_OCCLUSION_TYPE_NONE = 0,
-  mjAMBIENT_OCCLUSION_TYPE_SCALABLE,      // scalable ambient occlusion (appoximate)
+  mjAMBIENT_OCCLUSION_TYPE_SCALABLE,      // scalable ambient occlusion (approximate)
   mjAMBIENT_OCCLUSION_TYPE_GROUND_TRUTH,  // ground truth based ambient occlusion (accurate)
 } mjrAmbientOcclusionType;
 typedef enum mjrDitheringType_ {
@@ -1769,7 +1769,7 @@ typedef struct mjrfReadPixelsRequest_ {
   void* output;                   // buffer into which the pixels will be stored
   mjtSize num_bytes;              // size of output buffer
   mjrfCallback read_completed;    // callback when read is complete; can use to free output
-  void* user_data;                // user data for read_completed_callback
+  void* user_data;                // user data for read_completed callback
 } mjrfReadRequest;
 typedef struct mjrfFrameStats_ {
   double frame_rate;              // frame rate, in frames per second
@@ -1782,7 +1782,7 @@ typedef struct mjrfTextureConfig_ {
   int sampler_type;               // texture sampler (e.g. 2D, cube, etc.) [mjrSamplerType]
 } mjrfTextureConfig;
 typedef struct mjrfTextureData_ {
-  const void* bytes;              // pointer to image data, or nullptr for empty texture
+  const void* bytes;              // pointer to image data, or NULL for empty texture
   mjtSize num_bytes;              // number of bytes in the image data
   mjrfCallback release;           // callback when data has finished uploading
   void* user_data;                // user data for release callback
@@ -1821,17 +1821,17 @@ typedef struct mjrfLightParams_ {
   float softness;                 // spot light edge softness, fraction of cone angle in [0, 1]
   int shadow_map_size;            // size of shadow map texture, 0 to use default size
   float bulb_radius;              // bulb radius, used for soft shadows
-  float image_diffuse_scale;      // image light diffuse factor, default to 1.0
+  float image_diffuse_scale;      // image light diffuse factor, defaults to 1.0
 } mjrfLightParams;
 typedef struct mjrfMaterial_ {
   float color[4];                 // object color; defaults to white
   int32_t segmentation_id;        // ID for segmentation rendering; maps to RGB8 (lower 24 bits)
-  int32_t island_id;              // ID to which the renderable belongs
+  int32_t island_id;              // island ID to which the renderable belongs
   int sleep_state;                // sleep state of the renderable [mjtSleepState]
   float uv_scale[3];              // scale applied to UV coordinates; defaults to (1,1,1)
   float uv_offset[3];             // offset applied to UV coordinates; defaults to (0,0,0)
   float scissor[4];               // if non-zero, applies scissor testing when rendering
-  float metallic;                 // metallic factory [0, 1]; disabled if < 0
+  float metallic;                 // metallic factor [0, 1]; disabled if < 0
   float roughness;                // roughness factor [0, 1]; disabled if < 0
   float specular;                 // specular factor [0, 1]; disabled if < 0
   float glossiness;               // glossiness factor [0, 1]; disabled if < 0
@@ -1991,7 +1991,7 @@ typedef struct mjsCompiler_ {      // compiler options
   mjtBool discardvisual;           // discard visual geoms in parser
   mjtBool usethread;               // use multiple threads to speed up compiler
   mjtBool fusestatic;              // fuse static bodies with parent
-  mjtInertiaFromGeom inertiafromgeom; // use geom inertias
+  mjtInertiaFromGeom inertiafromgeom;  // use geom inertias
   int inertiagrouprange[2];        // range of geom groups used to compute inertia
   mjtBool saveinertial;            // save explicit inertial clause for all bodies to XML
   mjtBool savecompiled;            // save values as compiled, not as written in the spec
@@ -2163,7 +2163,7 @@ typedef struct mjsGeom_ {          // geom specification
   int conaffinity;                 // contact affinity
   int condim;                      // contact dimensionality
   int priority;                    // contact priority
-  double friction[3];              // one-sided friction coefficients: slide, roll, spin
+  double friction[3];              // one-sided friction coefficients: slide, spin, roll
   mjtNum solref[mjNREF];           // solver reference
   mjtNum solimp[mjNIMP];           // solver impedance
   double margin;                   // margin for contact detection
@@ -2260,7 +2260,7 @@ typedef struct mjsLight_ {         // light specification
   mjString* texture;               // texture name for image lights
   mjtBool castshadow;              // does light cast shadows
   float bulbradius;                // bulb radius, for soft shadows
-  float intensity;                 // intensity, in candelas
+  float intensity;                 // intensity, in candela
   float range;                     // range of effectiveness
   float attenuation[3];            // OpenGL attenuation (quadratic model)
   float cutoff;                    // OpenGL cutoff
@@ -2281,7 +2281,7 @@ typedef struct mjsFlex_ {          // flex specification
   int conaffinity;                 // contact affinity
   int condim;                      // contact dimensionality
   int priority;                    // contact priority
-  double friction[3];              // one-sided friction coefficients: slide, roll, spin
+  double friction[3];              // one-sided friction coefficients: slide, spin, roll
   mjtNum solref[mjNREF];           // solver reference
   mjtNum solimp[mjNIMP];           // solver impedance
   double margin;                   // margin for contact detection
@@ -2307,8 +2307,8 @@ typedef struct mjsFlex_ {          // flex specification
   double thickness;                // thickness (2D only)
   double stressyield[2];           // yield strain thresholds (stretch, bend); 0: elastic
   int elastic2d;                   // 2D passive forces; 0: none, 1: bending, 2: stretching, 3: both
-  int elastic3d;  // experimental 3D material (mjSpec only); 0: Saint
-                  // Venant-Kirchhoff, 1: Stable Neo-Hookean
+  int elastic3d;                   // 3D material (experimental, mjSpec only);
+                                   // 0: Saint Venant-Kirchhoff, 1: Stable Neo-Hookean
   mjtFlexSection section;          // 1D cross-section (mjtFlexSection)
   double sectionsize[2];           // 1D box cross-section half-sizes
   int cellcount[3];                // grid cell count for finite cell method
@@ -2454,8 +2454,8 @@ typedef struct mjsPair_ {          // pair specification
 } mjsPair;
 typedef struct mjsExclude_ {       // exclude specification
   mjsElement* element;             // element type
-  mjString* bodyname1;             // name of geom 1
-  mjString* bodyname2;             // name of geom 2
+  mjString* bodyname1;             // name of body 1
+  mjString* bodyname2;             // name of body 2
   mjString* info;                  // message appended to errors
 } mjsExclude;
 typedef struct mjsEquality_ {      // equality specification
@@ -2580,7 +2580,7 @@ typedef struct mjsSensor_ {        // sensor specification
   int nsample;                     // number of samples in history buffer
   int interp;                      // interpolation order (0=ZOH, 1=linear, 2=cubic)
   double delay;                    // delay time in seconds
-  double interval[2];              // [period, time_prev] in seconds
+  double interval[2];              // [period, phase] in seconds
 
   // other
   mjDoubleVec* userdata;           // user data
@@ -2660,7 +2660,7 @@ typedef enum mjtDisableBit {      // disable default feature bitflags
 typedef enum mjtEnableBit {       // enable optional feature bitflags
   mjENBL_OVERRIDE     = 1<<0,     // override contact parameters
   mjENBL_ENERGY       = 1<<1,     // energy computation
-  mjENBL_FWDINV       = 1<<2,     // record solver statistics
+  mjENBL_FWDINV       = 1<<2,     // compare forward and inverse dynamics
   mjENBL_INVDISCRETE  = 1<<3,     // discrete-time inverse dynamics
   mjENBL_SLEEP        = 1<<4,     // sleeping
   mjENBL_DIAGEXACT    = 1<<5,     // exact diagonal of constraint inertia
@@ -2712,7 +2712,7 @@ typedef enum mjtProjection {      // type of camera projection
 typedef enum mjtCamLight {        // tracking mode for camera and light
   mjCAMLIGHT_FIXED    = 0,        // pos and rot fixed in body
   mjCAMLIGHT_TRACK,               // pos tracks body, rot fixed in global
-  mjCAMLIGHT_TRACKCOM,            // pos tracks subtree com, rot fixed in body
+  mjCAMLIGHT_TRACKCOM,            // pos tracks subtree com, rot fixed in global
   mjCAMLIGHT_TARGETBODY,          // pos fixed in body, rot tracks target body
   mjCAMLIGHT_TARGETBODYCOM        // pos fixed in body, rot tracks target subtree com
 } mjtCamLight;
@@ -2839,7 +2839,7 @@ typedef enum mjtCtrlInput {       // input signature (actuator_ctrlspec): presen
   mjINPUT_NONE        = 16,       // explicitly no inputs: purely passive (dcmotor)
   mjINPUT_PRESSURE    = 32        // pressure input (cylinder)
 } mjtCtrlInput;
-typedef enum mjtObj {             // type of MujoCo object
+typedef enum mjtObj {             // type of MuJoCo object
   mjOBJ_UNKNOWN       = 0,        // unknown object type
   mjOBJ_BODY,                     // body
   mjOBJ_XBODY,                    // body, used to access regular frame instead of i-frame
@@ -2891,9 +2891,9 @@ typedef enum mjtSensor {         // type of sensor
   mjSENS_JOINTVEL,                // scalar joint velocity (hinge and slide only)
   mjSENS_TENDONPOS,               // scalar tendon position
   mjSENS_TENDONVEL,               // scalar tendon velocity
-  mjSENS_ACTUATORPOS,             // scalar actuator position
-  mjSENS_ACTUATORVEL,             // scalar actuator velocity
-  mjSENS_ACTUATORFRC,             // scalar actuator force
+  mjSENS_ACTUATORPOS,             // actuator position (one per output)
+  mjSENS_ACTUATORVEL,             // actuator velocity (one per output)
+  mjSENS_ACTUATORFRC,             // actuator force (one per output)
   mjSENS_JOINTACTFRC,             // scalar actuator force, measured at the joint
   mjSENS_TENDONACTFRC,            // scalar actuator force, measured at the tendon
 
@@ -3102,7 +3102,7 @@ typedef enum mjtTimer {             // internal timers
   mjTIMER_VELOCITY,                 // fwdVelocity
   mjTIMER_ACTUATION,                // fwdActuation
   mjTIMER_CONSTRAINT,               // fwdConstraint
-  mjTIMER_ADVANCE,                  // mj_Euler, mj_implicit
+  mjTIMER_ADVANCE,                  // mj_Euler, mj_implicit, mj_discrete
 
   // breakdown of fwdPosition
   mjTIMER_POS_KINEMATICS,           // kinematics, com, tendon, transmission
@@ -3152,7 +3152,7 @@ typedef struct mjLogConfig_ {     // log handler default configuration
   mjtBool logto_console;          // print to console (default: true)
   mjtBool logto_file;             // print to log file (default: true)
   char logfile[1024];             // log file path (default: "MUJOCO_LOG.TXT")
-  int topics;                     // enabled info topic bitmask (default: 0)
+  int topics;                     // enabled info/debug topic bitmask, 1<<(topic-1) (default: 0)
 } mjLogConfig;
 typedef enum mjtButton {          // mouse button
   mjBUTTON_NONE = 0,              // no button
@@ -3285,7 +3285,7 @@ typedef struct mjuiThemeColor_ {  // UI visualization theme color
   float cursor[3];                // edit cursor
 } mjuiThemeColor;
 struct mjuiItemSingle_ {          // check and button-related
-  int modifier;                   // 0: none, 1: control, 2: shift; 4: alt
+  int modifier;                   // 0: none, 1: control, 2: shift, 4: alt
   int shortcut;                   // shortcut key; 0: undefined
 };
 
@@ -3313,7 +3313,7 @@ typedef struct mjuiItem_ {        // UI item
   int type;                       // type (mjtItem)
   char name[mjMAXUINAME];         // name
   int state;                      // 0: disable, 1: enable, 2+: use predicate
-  void *pdata;                    // data pointer (type-specific)
+  void* pdata;                    // data pointer (type-specific)
   int sectionid;                  // id of section containing item
   int itemid;                     // id of item within section
   int userid;                     // user-supplied id (for event handling)
@@ -3334,7 +3334,7 @@ typedef struct mjuiSection_ {     // UI section
   // properties
   char name[mjMAXUINAME];         // name
   int state;                      // section state (mjtSection)
-  int modifier;                   // 0: none, 1: control, 2: shift; 4: alt
+  int modifier;                   // 0: none, 1: control, 2: shift, 4: alt
   int shortcut;                   // shortcut key; 0: undefined
   int checkbox;                   // 0: none, 1: unchecked, 2: checked
   int nitem;                      // number of items in use
@@ -3557,8 +3557,8 @@ typedef struct mjvGeom_ {         // abstract geom
   int      type;                  // geom type (mjtGeom)
   int      dataid;                // mesh, hfield or plane id; -1: none; mesh: 2*id or 2*id+1 (hull);
                                   // multi-material flex: material slice index
-  int      objtype;               // mujoco object type; mjOBJ_UNKNOWN for decor
-  int      objid;                 // mujoco object id; -1 for decor
+  int      objtype;               // MuJoCo object type; mjOBJ_UNKNOWN for decor
+  int      objid;                 // MuJoCo object id; -1 for decor
   int      category;              // visual category
   int      matid;                 // material id; -1: no textured material
   int      texid;                 // texture id; -1: none
@@ -3567,7 +3567,8 @@ typedef struct mjvGeom_ {         // abstract geom
   int      segid;                 // segmentation id; -1: not shown
 
   // spatial transform
-  float    size[3];               // size parameters; multi-material flex: (radius, face offset, face count)
+  float    size[3];               // size parameters; multi-material flex:
+                                  // (radius, face offset, face count)
   float    pos[3];                // Cartesian position
   float    mat[9];                // Cartesian orientation
 
@@ -3589,8 +3590,8 @@ typedef struct mjvGeom_ {         // abstract geom
 } mjvGeom;
 typedef struct mjvLight_ {        // OpenGL light
   int      id;                    // light id, -1 for headlight
-  float    pos[3];                // position rel. to body frame
-  float    dir[3];                // direction rel. to body frame
+  float    pos[3];                // position in world frame
+  float    dir[3];                // direction in world frame
   int      type;                  // type (mjtLightType)
   int      texid;                 // texture id for image lights
   float    attenuation[3];        // OpenGL attenuation (quadratic model)
@@ -3602,7 +3603,7 @@ typedef struct mjvLight_ {        // OpenGL light
   mjtByte  headlight;             // headlight
   mjtByte  castshadow;            // does light cast shadows
   float    bulbradius;            // bulb radius for soft shadows
-  float    intensity;             // intensity, in candelas
+  float    intensity;             // intensity, in candela
   float    range;                 // range of effectiveness
   float    softness;              // spotlight edge softness
 } mjvLight;
@@ -4233,7 +4234,7 @@ void mjv_updateCamera(const mjModel* m, const mjData* d, mjvCamera* cam, mjvScen
 void mjv_updateSkin(const mjModel* m, const mjData* d, mjvScene* scn);
 void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], mjtNum right[3],
                      const mjData* d, const mjvCamera* cam);
-void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2],  const mjModel* m,
+void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2], const mjModel* m,
                        const mjvCamera* cam);
 void mjr_defaultContext(mjrContext* con);
 void mjr_defaultRendererInfo(mjrRendererInfo* info);
@@ -4423,7 +4424,7 @@ void mju_n2d(double* res, const mjtNum* vec, int n);
 void mju_insertionSort(mjtNum* list, int n);
 void mju_insertionSortInt(int* list, int n);
 mjtNum mju_Halton(int index, int base);
-char* mju_strncpy(char *dst, const char *src, int n);
+char* mju_strncpy(char* dst, const char* src, int n);
 mjtNum mju_sigmoid(mjtNum x);
 const mjpPlugin* mjc_getSDF(const mjModel* m, int id);
 mjtNum mjc_distance(const mjModel* m, const mjData* d, const mjSDF* s, const mjtNum x[3]);
@@ -4432,9 +4433,9 @@ void mjc_gradient(const mjModel* m, const mjData* d, const mjSDF* s, mjtNum grad
 void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_centered,
                       mjtNum* A, mjtNum* B, mjtNum* C, mjtNum* D);
 void mjd_inverseFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_actuation,
-                   mjtNum *DfDq, mjtNum *DfDv, mjtNum *DfDa,
-                   mjtNum *DsDq, mjtNum *DsDv, mjtNum *DsDa,
-                   mjtNum *DmDq);
+                   mjtNum* DfDq, mjtNum* DfDv, mjtNum* DfDa,
+                   mjtNum* DsDq, mjtNum* DsDv, mjtNum* DsDa,
+                   mjtNum* DmDq);
 void mjd_subQuat(const mjtNum qa[4], const mjtNum qb[4], mjtNum Da[9], mjtNum Db[9]);
 void mjd_quatIntegrate(const mjtNum vel[3], mjtNum scale,
                        mjtNum Dquat[9], mjtNum Dvel[9], mjtNum Dscale[3]);
@@ -4506,7 +4507,8 @@ const char* mjs_setToMotor(mjsActuator* actuator);
 const char* mjs_setToPosition(mjsActuator* actuator, double kp, double kv[1],
                               double dampratio[1], double timeconst[1], double inheritrange);
 const char* mjs_setToIntVelocity(mjsActuator* actuator, double kp, double kv[1],
-                                 double dampratio[1], double timeconst[1], double inheritrange);
+                                 double dampratio[1], double timeconst[1],
+                                 double inheritrange);
 const char* mjs_setToVelocity(mjsActuator* actuator, double kv);
 const char* mjs_setToOrientation(mjsActuator* actuator, double kp, double kv[1],
                                  double dampratio[1], int ctrlspec);

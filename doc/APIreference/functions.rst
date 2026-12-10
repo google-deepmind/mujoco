@@ -1045,7 +1045,7 @@ Apply the analytical formula for inverse constraint dynamics.
 
 .. mujoco-include:: mj_compareFwdInv
 
-Compare forward and inverse dynamics, save results in fwdinv.
+Compare forward and inverse dynamics, save results in solver_fwdinv.
 
 .. _Subcomponents:
 
@@ -1169,7 +1169,7 @@ Compute flex-related quantities.
 
 .. mujoco-include:: mj_tendon
 
-Compute tendon lengths, velocities and moment arms.
+Compute tendon lengths and moment arms.
 
 .. _mj_transmission:
 
@@ -1341,7 +1341,8 @@ Find constraint islands.
 
 .. mujoco-include:: mj_projectConstraint
 
-Compute inverse constraint inertia efc_AR.
+Compute efc_Y (dual or diagexact), efc_diagA (diagexact),
+and inverse constraint inertia efc_AR (dual).
 
 .. _mj_referenceConstraint:
 
@@ -1660,7 +1661,7 @@ Check if file exists in VFS; return 1: exists, 0: not found.
 
 .. mujoco-include:: mj_deleteVFS
 
-Delete all files from VFS and deallocates VFS internal memory.
+Delete all files from VFS and deallocate VFS internal memory.
 
 .. _Assetcache:
 
@@ -1995,7 +1996,7 @@ Mark a new frame on the mjData stack.
 
 .. mujoco-include:: mj_freeStack
 
-Free the current mjData stack frame. All pointers returned by mj_stackAlloc since the last call
+Free the current mjData stack frame. All pointers returned by mj_stackAlloc* since the last call
 to mj_markStack must no longer be used afterwards.
 
 .. _mj_stackAllocByte:
@@ -2108,7 +2109,7 @@ Activate plugin; return 0 on success.
 
 .. mujoco-include:: mjs_setDeepCopy
 
-Turn deep copy on or off attach; return 0 on success.
+Turn deep copy on or off during attach; return 0 on success.
 
 .. _Errorandmemory:
 
@@ -2330,7 +2331,7 @@ Get number of warnings accumulated in the spec.
 
 .. mujoco-include:: mjs_getWarning
 
-Get the i-th warning message (returns nullptr if index out of bounds).
+Get the index-th warning message (return NULL if index is out of bounds).
 
 .. _Miscellaneous:
 
@@ -2720,7 +2721,7 @@ Copy perturb pos,quat from selected body; set scale for perturbation.
 
 .. mujoco-include:: mjv_applyPerturbPose
 
-Set perturb pos,quat in d->mocap when selected body is mocap, and in d->qpos otherwise.
+Set perturb pos,quat in d->mocap_pos, d->mocap_quat for mocap bodies, and in d->qpos otherwise.
 
 Write d->qpos only if flg_paused and subtree root for selected body has free joint.
 
@@ -2749,7 +2750,7 @@ Return the average of two OpenGL cameras.
 
 .. mujoco-include:: mjv_camera2GLCamera
 
-Converts a mjvCamera to a mjvGLCamera.
+Convert an mjvCamera to an mjvGLCamera.
 
 .. _mjv_select:
 
@@ -3077,7 +3078,7 @@ Viewport is in OpenGL framebuffer; client buffer starts at (0,0).
 
 .. mujoco-include:: mjr_blitBuffer
 
-Blit from src viewpoint in current framebuffer to dst viewport in other framebuffer.
+Blit from src viewport in current framebuffer to dst viewport in other framebuffer.
 
 If src, dst have different size and flg_depth==0, color is interpolated with GL_LINEAR.
 
@@ -3446,7 +3447,7 @@ Sets the clear color for the renderer.
 
 .. mujoco-include:: mjrf_defaultFrameStats
 
-Initializes the mjrFrameStats to default values.
+Initializes the mjrfFrameStats to default values.
 
 .. _mjrf_getFrameStats:
 
@@ -3455,7 +3456,7 @@ Initializes the mjrFrameStats to default values.
 
 .. mujoco-include:: mjrf_getFrameStats
 
-Returns the stats for the given frame but updating the given `stats_out`.
+Returns the stats for the given frame by updating the given `stats_out`.
 
 .. _mjrf_defaultTextureConfig:
 
@@ -4185,7 +4186,7 @@ Signed Distance Functions
 
 .. mujoco-include:: mjc_getSDF
 
-get sdf from geom id
+Get SDF plugin from geom id.
 
 .. _mjc_distance:
 
@@ -4194,7 +4195,7 @@ get sdf from geom id
 
 .. mujoco-include:: mjc_distance
 
-signed distance function
+Signed distance function.
 
 .. _mjc_gradient:
 
@@ -4203,7 +4204,7 @@ signed distance function
 
 .. mujoco-include:: mjc_gradient
 
-gradient of sdf
+Gradient of signed distance function.
 
 .. _Plugins-api:
 
@@ -4325,7 +4326,8 @@ Globally register a decoder. This function is thread-safe.
 
 If an identical mjpDecoder is already registered, this function does nothing.
 
-If a non-identical mjpDecoder with the same name is already registered, an mju_error is raised.
+If a non-identical mjpDecoder with the same content_type or extension is already registered,
+an mju_error is raised.
 
 .. _mjp_defaultDecoder:
 
@@ -4358,7 +4360,8 @@ Globally register an encoder. This function is thread-safe.
 
 If an identical mjpEncoder is already registered, this function does nothing.
 
-If a non-identical mjpEncoder with the same name is already registered, an mju_error is raised.
+If a non-identical mjpEncoder with the same content_type or extension is already registered,
+an mju_error is raised.
 
 .. _mjp_defaultEncoder:
 
@@ -4990,7 +4993,7 @@ Set res = 0.
 
 .. mujoco-include:: mju_copy3
 
-Set res = vec.
+Set res = data.
 
 .. _mju_scl3:
 
@@ -5143,7 +5146,7 @@ Set res = (1,0,0,0).
 
 .. mujoco-include:: mju_copy4
 
-Set res = vec.
+Set res = data.
 
 .. _mju_normalize4:
 
@@ -6275,7 +6278,7 @@ Set actuator to velocity servo; return error if any.
 
 .. mujoco-include:: mjs_setToOrientation
 
-Set actuator to orientation servo.
+Set actuator to orientation servo; return error if any.
 
 .. _mjs_setToPID:
 
@@ -6284,7 +6287,7 @@ Set actuator to orientation servo.
 
 .. mujoco-include:: mjs_setToPID
 
-Set actuator to PID controller.
+Set actuator to PID controller; return error if any.
 
 .. _mjs_setToDamper:
 
@@ -6293,7 +6296,7 @@ Set actuator to PID controller.
 
 .. mujoco-include:: mjs_setToDamper
 
-Set actuator to activate damper; return error if any.
+Set actuator to active damper; return error if any.
 
 .. _mjs_setToCylinder:
 
@@ -6311,7 +6314,7 @@ Set actuator to hydraulic or pneumatic cylinder; return error if any.
 
 .. mujoco-include:: mjs_setToMuscle
 
-Set actuator to muscle; return error if any.a
+Set actuator to muscle; return error if any.
 
 .. _mjs_setToAdhesion:
 
@@ -6425,7 +6428,7 @@ Find and get utilities
 
 .. mujoco-include:: mjs_getSpec
 
-Get spec from body.
+Get spec from element.
 
 .. _mjs_getOriginSpec:
 
@@ -6434,8 +6437,9 @@ Get spec from body.
 
 .. mujoco-include:: mjs_getOriginSpec
 
-get spec that originally defined an element
-contrary to mjs_getSpec, this does not change after attachment
+Get spec that originally defined an element.
+
+Contrary to mjs_getSpec, this does not change after attachment.
 
 .. _mjs_getCompiler:
 
@@ -6599,7 +6603,7 @@ Get wrapped element in tendon path.
 
 .. mujoco-include:: mjs_getWrapSideSite
 
-Get wrapped element side site in tendon path if it has one, nullptr otherwise.
+Get wrapped element side site in tendon path if it has one, NULL otherwise.
 
 .. _mjs_getWrapDivisor:
 
@@ -6608,7 +6612,7 @@ Get wrapped element side site in tendon path if it has one, nullptr otherwise.
 
 .. mujoco-include:: mjs_getWrapDivisor
 
-Get divisor of mjsWrap wrapping a puller.
+Get divisor of mjsWrap wrapping a pulley.
 
 .. _mjs_getWrapCoef:
 
