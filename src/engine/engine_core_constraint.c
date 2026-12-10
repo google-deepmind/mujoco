@@ -14,7 +14,6 @@
 
 #include "engine/engine_core_constraint.h"
 
-#include <stdio.h>
 #include <stddef.h>
 
 #include <mujoco/mjdata.h>
@@ -22,11 +21,11 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
 #include <mujoco/mjxmacro.h>
+#include "engine/engine_core_smooth.h"
+#include "engine/engine_core_util.h"
+#include "engine/engine_crossplatform.h"
 #include "engine/engine_init.h"
 #include "engine/engine_inline.h"
-#include "engine/engine_core_util.h"
-#include "engine/engine_core_smooth.h"
-#include "engine/engine_crossplatform.h"
 #include "engine/engine_memory.h"
 #include "engine/engine_simd.h"
 #include "engine/engine_sleep.h"
@@ -36,23 +35,19 @@
 #include "engine/engine_util_sparse.h"
 #include "engine/engine_util_spatial.h"
 
-#ifdef MEMORY_SANITIZER
-  #include <sanitizer/msan_interface.h>
-#endif
-
 
 //-------------------------- utility functions -----------------------------------------------------
 
 
 // compute cell node Jacobians and combined chain for flex strain constraints
 // npc: number of nodes per cell
-// gindices: global indices of cell nodes in flex
+// gindices: flex-local indices of cell nodes in flex
 // cell_node_jac: output array of size 3*npc*cell_nnz (allocated on stack)
 // mj_{mark/free}Stack in calling function
-static mjtNum* cell_pos_and_jac(const mjModel* m, mjData* d, int flex_id, int npc, const int* gindices,
-                                int nv, const mjtNum* xpos_c, int* cell_chain, int* cell_nnz) {
-  int* nstart = m->flex_nodeadr + flex_id;
-  int* bodyid = m->flex_nodebodyid + *nstart;
+static mjtNum* cellNodeJac(const mjModel* m, mjData* d, int flex_id, int npc, const int* gindices,
+                           int nv, const mjtNum* xpos_c, int* cell_chain, int* cell_nnz) {
+  const int* nstart = m->flex_nodeadr + flex_id;
+  const int* bodyid = m->flex_nodebodyid + *nstart;
 
   // build per-cell sparse chain: union of bodyChain for npc nodes
   *cell_nnz = 0;
@@ -100,23 +95,22 @@ static mjtNum* cell_pos_and_jac(const mjModel* m, mjData* d, int flex_id, int np
 }
 
 
-
 // compute strain Jacobian from strain derivative w.r.t. cell-local node positions
-// dSdx_local: input array of size 3*npc (dStrain/dNodePosition for cell nodes)
+// dSdx: world-frame input array of size 3*npc (dStrain/dNodePosition for cell nodes)
 // cell_node_jac: input array of size 3*npc*cell_nnz (sparse Jacobians)
 // strain_jac: output array of size cell_nnz (dStrain/dq)
-static void cell_strain_jacobian(int npc, int cell_nnz,
-                                 const mjtNum* dSdx_local,
-                                 const mjtNum* cell_node_jac,
-                                 mjtNum* strain_jac) {
+static void cellStrainJac(int npc, int cell_nnz,
+                          const mjtNum* dSdx,
+                          const mjtNum* cell_node_jac,
+                          mjtNum* strain_jac) {
   mju_zero(strain_jac, cell_nnz);
   for (int n = 0; n < npc; n++) {
     for (int c = 0; c < 3; c++) {
-      mjtNum w = dSdx_local[3*n + c];
+      mjtNum w = dSdx[3*n + c];
       if (w == 0) continue;
       int row = 3*n + c;
       for (int k = 0; k < cell_nnz; k++) {
-        strain_jac[k] += w * cell_node_jac[row*cell_nnz + k];
+        strain_jac[k] += w * cell_node_jac[row*cell_nnz+k];
       }
     }
   }
@@ -384,7 +378,6 @@ void mj_assignFriction(const mjModel* m, mjtNum* target, const mjtNum* source) {
 }
 
 
-
 // assign/override contact reference parameters
 void mj_assignRef(const mjModel* m, mjtNum* target, const mjtNum* source) {
   if (mjENABLED(mjENBL_OVERRIDE)) {
@@ -537,10 +530,11 @@ void mj_mulJacVec(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum* 
   }
 
   // sparse Jacobian
-  if (mj_isSparse(m))
+  if (mj_isSparse(m)) {
     mju_mulMatVecSparse(res, d->efc_J, vec, d->nefc,
                         d->efc_J_rownnz, d->efc_J_rowadr,
                         d->efc_J_colind, d->efc_J_rowsuper);
+  }
 
   // dense Jacobian
   else {
@@ -570,9 +564,9 @@ void mj_mulJacTVec(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum*
 
 
 // compute global anchor points for connect/weld equality constraints
-static void mj_equalityAnchors(const mjModel* m, const mjData* d, int eq_id,
-                               mjtNum pos1[3], mjtNum pos2[3],
-                               int* body1, int* body2) {
+static void equalityAnchors(const mjModel* m, const mjData* d, int eq_id,
+                            mjtNum pos1[3], mjtNum pos2[3],
+                            int* body1, int* body2) {
   mjtEq type = (mjtEq) m->eq_type[eq_id];
   int obj1 = m->eq_obj1id[eq_id];
   int obj2 = m->eq_obj2id[eq_id];
@@ -605,7 +599,7 @@ static void mj_equalityAnchors(const mjModel* m, const mjData* d, int eq_id,
 //--------------------- instantiate constraints by type --------------------------------------------
 
 // equality constraints
-void mj_instantiateEquality(const mjModel* m, mjData* d) {
+static void mj_instantiateEquality(const mjModel* m, mjData* d) {
   int issparse = mj_isSparse(m), nv = m->nv;
   int id[2], size, NV, NV2, *chain = NULL, *chain2 = NULL;
   int flex_edgeadr, flex_edgenum;
@@ -656,8 +650,8 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
     // process according to type
     switch ((mjtEq) m->eq_type[i]) {
     case mjEQ_CONNECT:              // connect bodies with ball joint
-      // find global points, body semantic
-      mj_equalityAnchors(m, d, i, pos[0], pos[1], body_id, body_id + 1);
+      // find global anchor points (body or site semantics)
+      equalityAnchors(m, d, i, pos[0], pos[1], body_id, body_id + 1);
 
       // compute position error
       mju_sub3(cpos, pos[0], pos[1]);
@@ -674,8 +668,8 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
       break;
 
     case mjEQ_WELD:                 // fix relative position and orientation
-      // find global points, body semantic
-      mj_equalityAnchors(m, d, i, pos[0], pos[1], body_id, body_id + 1);
+      // find global anchor points (body or site semantics)
+      equalityAnchors(m, d, i, pos[0], pos[1], body_id, body_id + 1);
 
       // compute position error
       mju_sub3(cpos, pos[0], pos[1]);
@@ -733,8 +727,8 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
       size = 6;
       break;
 
-    case mjEQ_JOINT:                // couple joint values with cubic
-    case mjEQ_TENDON:               // couple tendon lengths with cubic
+    case mjEQ_JOINT:                // couple joint values with quartic polynomial
+    case mjEQ_TENDON:               // couple tendon lengths with quartic polynomial
       // get scalar positions and their Jacobians
       for (int j=0; j < 1+(id[1] >= 0); j++) {
         if (m->eq_type[i] == mjEQ_JOINT) {    // joint object
@@ -824,7 +818,7 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
       int cy = m->flex_cellnum[3*f+1];
       int cz = m->flex_cellnum[3*f+2];
       int nstart = m->flex_nodeadr[f];
-      int* bodyid = m->flex_nodebodyid + nstart;
+      const int* bodyid = m->flex_nodebodyid + nstart;
 
       int npe = (order+1) * (order+1) * (order+1);
       int ci = (int)data[0];
@@ -835,7 +829,7 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
       mj_markStack(d);
 
       // get element node indices
-      int gindices[125];  // max npc = 125 for quadratic
+      int gindices[125];  // oversized scratch; max npe is 27 for order <= 2
       mju_flexGatherCellState(order, cy, cz, ci, cj, ck,
                               NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
 
@@ -865,9 +859,9 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
         mjtNum dc = refpos_e[3*(npe - 1) + col] - refpos_e[col];
         if (dc > mjMINVAL) {
           mjtNum inv = 1 / dc;
-          mat[0*3 + col] *= inv;
-          mat[1*3 + col] *= inv;
-          mat[2*3 + col] *= inv;
+          mat[0*3+col] *= inv;
+          mat[1*3+col] *= inv;
+          mat[2*3+col] *= inv;
         }
       }
       mju_unit4(elem_quat);
@@ -908,7 +902,7 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
       int elem_nnz = 0;
       int* elem_chain = NULL;
       mjtNum* elem_node_jac = NULL;
-      mjtNum* dSdx_local = NULL;
+      mjtNum* dSdx = NULL;
       if (all_simple) {
         elem_nnz = 3 * npe;
         elem_chain = mjSTACKALLOC(d, elem_nnz, int);
@@ -925,9 +919,8 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
         }
       } else {
         elem_chain = mjSTACKALLOC(d, nv, int);
-        elem_node_jac = cell_pos_and_jac(m, d, f, npe, gindices, nv, xpos_e, elem_chain,
-                                         &elem_nnz);
-        dSdx_local = mjSTACKALLOC(d, 3*npe, mjtNum);
+        elem_node_jac = cellNodeJac(m, d, f, npe, gindices, nv, xpos_e, elem_chain, &elem_nnz);
+        dSdx = mjSTACKALLOC(d, 3*npe, mjtNum);
       }
 
       mjtNum* strain_jac = mjSTACKALLOC(d, elem_nnz, mjtNum);
@@ -956,9 +949,9 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
         // rotate xpos_e to corotational frame
         mjtNum xrot[3];
         mju_rotVecQuat(xrot, xpos_e + 3*n, elem_quat);
-        displ_e[3*n + 0] = xrot[0] - refpos_e[3*n + 0];
-        displ_e[3*n + 1] = xrot[1] - refpos_e[3*n + 1];
-        displ_e[3*n + 2] = xrot[2] - refpos_e[3*n + 2];
+        displ_e[3*n+0] = xrot[0] - refpos_e[3*n+0];
+        displ_e[3*n+1] = xrot[1] - refpos_e[3*n+1];
+        displ_e[3*n+2] = xrot[2] - refpos_e[3*n+2];
       }
 
       // compute inverse quaternion for rotating eigenvectors to world frame
@@ -994,9 +987,9 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
           }
         } else {
           for (int n=0; n < npe; n++) {
-            mju_rotVecQuat(dSdx_local + 3*n, eigvec + 3*n, elem_quat_inv);
+            mju_rotVecQuat(dSdx + 3*n, eigvec + 3*n, elem_quat_inv);
           }
-          cell_strain_jacobian(npe, elem_nnz, dSdx_local, elem_node_jac, strain_jac);
+          cellStrainJac(npe, elem_nnz, dSdx, elem_node_jac, strain_jac);
         }
 
         if (issparse) {
@@ -1075,6 +1068,7 @@ void mj_instantiateEquality(const mjModel* m, mjData* d) {
   mj_freeStack(d);
 }
 
+
 // subtract Jdot*v correction from result vector for equality constraints
 void mj_Jdotv(const mjModel* m, mjData* d, mjtNum* result) {
   int nv = m->nv, ne = d->ne;
@@ -1103,7 +1097,7 @@ void mj_Jdotv(const mjModel* m, mjData* d, mjtNum* result) {
 
     // connect or weld: compute Jdot*v for translational part
     if (type == mjEQ_CONNECT || type == mjEQ_WELD) {
-      mjtNum* data = m->eq_data + mjNEQDATA*eq_id;
+      const mjtNum* data = m->eq_data + mjNEQDATA*eq_id;
 
       // allocate translational scratch on first connect or weld
       if (!jacdot1) {
@@ -1122,7 +1116,7 @@ void mj_Jdotv(const mjModel* m, mjData* d, mjtNum* result) {
       int obj2 = m->eq_obj2id[eq_id];
       mjtNum pos1[3], pos2[3];
       int body1, body2;
-      mj_equalityAnchors(m, d, eq_id, pos1, pos2, &body1, &body2);
+      equalityAnchors(m, d, eq_id, pos1, pos2, &body1, &body2);
 
       // compute jacDot*v for each body point
       mjtNum jdv1[3], jdv2[3];
@@ -1188,7 +1182,7 @@ void mj_Jdotv(const mjModel* m, mjData* d, mjtNum* result) {
         // get body quaternions and relpose, following mj_instantiateEquality
         mjtNum q0r[4], negq1[4];   // q0r = q0*relpose, negq1 = neg(q1)
         if (m->eq_objtype[eq_id] == mjOBJ_BODY) {
-          mjtNum* relpose = data+6;
+          const mjtNum* relpose = data+6;
           mju_mulQuat(q0r, d->xquat+4*body1, relpose);
           mju_negQuat(negq1, d->xquat+4*body2);
         } else {
@@ -1278,8 +1272,8 @@ void mj_Jdotv(const mjModel* m, mjData* d, mjtNum* result) {
 }
 
 
-// return number of constraint non-zeros, handle dense and dof-less cases
-static inline int mj_addConstraintCount(const mjModel* m, int size, int NV) {
+// return constraint row count (size or 0), handling dense and dof-less cases
+static inline int addConstraintCount(const mjModel* m, int size, int NV) {
   // over count for dense allocation
   if (!mj_isSparse(m)) {
     return m->nv ? size : 0;
@@ -1323,7 +1317,7 @@ static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, i
     }
 
     if (count_only) {
-      nf += mj_addConstraintCount(m, 1, 1);
+      nf += addConstraintCount(m, 1, 1);
       if (nnz) *nnz += 1;
     } else {
       // prepare Jacobian: sparse or dense
@@ -1351,7 +1345,7 @@ static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, i
       }
 
       if (count_only) {
-        nf += mj_addConstraintCount(m, 1, m->ten_J_rownnz[i]);
+        nf += addConstraintCount(m, 1, m->ten_J_rownnz[i]);
         if (nnz) *nnz += m->ten_J_rownnz[i];
       } else {
         int efcadr = d->nefc;
@@ -1363,7 +1357,8 @@ static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, i
                            m->ten_J_rownnz[i],
                            m->ten_J_colind+m->ten_J_rowadr[i]);
         } else {
-          mju_sparse2dense(jac, d->ten_J, 1, nv, m->ten_J_rownnz+i, m->ten_J_rowadr+i, m->ten_J_colind);
+          mju_sparse2dense(jac, d->ten_J, 1, nv, m->ten_J_rownnz+i,
+                           m->ten_J_rowadr+i, m->ten_J_colind);
           mj_addConstraint(m, d, jac, 0, 0, m->tendon_frictionloss[i],
                            1, mjCNSTR_FRICTION_TENDON, i, 0, NULL);
         }
@@ -1389,7 +1384,7 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
   int nv = m->nv, issparse = mj_isSparse(m);
   int nl = 0;
   mjtNum margin, value, dist, angleAxis[3];
-  mjtNum *jac = NULL;
+  mjtNum* jac = NULL;
 
   // disabled: return
   if (mjDISABLED(mjDSBL_LIMIT)) {
@@ -1434,7 +1429,7 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
         // detect joint limit
         if (dist < margin) {
           if (count_only) {
-            nl += mj_addConstraintCount(m, 1, 1);
+            nl += addConstraintCount(m, 1, 1);
             if (nnz) *nnz += 1;
           } else {
             // prepare Jacobian: sparse or dense
@@ -1472,7 +1467,7 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
       // detect joint limit
       if (dist < margin) {
         if (count_only) {
-          nl += mj_addConstraintCount(m, 1, 3);
+          nl += addConstraintCount(m, 1, 3);
           if (nnz) *nnz += 3;
         }
 
@@ -1530,7 +1525,7 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
       // detect tendon limit
       if (dist < margin) {
         if (count_only) {
-          nl += mj_addConstraintCount(m, 1, m->ten_J_rownnz[i]);
+          nl += addConstraintCount(m, 1, m->ten_J_rownnz[i]);
           if (nnz) *nnz += m->ten_J_rownnz[i];
         } else {
           // prepare Jacobian
@@ -1542,7 +1537,8 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
                              m->ten_J_rownnz[i],
                              m->ten_J_colind+m->ten_J_rowadr[i]);
           } else {
-            mju_sparse2dense(jac, d->ten_J, 1, nv, m->ten_J_rownnz+i, m->ten_J_rowadr+i, m->ten_J_colind);
+            mju_sparse2dense(jac, d->ten_J, 1, nv, m->ten_J_rownnz+i,
+                             m->ten_J_rowadr+i, m->ten_J_colind);
             mju_scl(jac, jac, -side, nv);
             mj_addConstraint(m, d, jac, &dist, &margin, 0,
                              1, mjCNSTR_LIMIT_TENDON, i, 0, NULL);
@@ -1594,7 +1590,7 @@ static inline int contactSingleBody(const mjModel* m, const mjContact* con, int 
 
 
 static inline int contactPairNnz(const mjModel* m, int b1, int b2);
-static int mj_jacSumCount(const mjModel* m, mjData* d, int* chain, int n, const int* body);
+static int jacSumCount(const mjModel* m, mjData* d, int* chain, int n, const int* body);
 
 
 // compute contact Jacobian (or count NV only when jacdifp == NULL) from precomputed bodies/weights
@@ -1607,7 +1603,7 @@ int mj_contactJacobianBodies(const mjModel* m, mjData* d, const mjContact* con, 
     return 0;
   }
   if (!jacdifp) {
-    return mj_isSparse(m) ? mj_jacSumCount(m, d, chain, nb, bid) : m->nv;
+    return mj_isSparse(m) ? jacSumCount(m, d, chain, nb, bid) : m->nv;
   }
 
   // combine weighted Jacobians
@@ -2478,7 +2474,7 @@ static void instantiateContact(const mjModel* m, mjData* d, mjtNum* con_diag) {
     mjContact* con = d->contact + i;
     con->efc_address = d->nefc;
 
-    // dense single-body-per-side fast path: bypass scratch buffers and mju_mulMatMat
+    // dense single-body-per-side fast path: bypass scratch buffers and rotateJac3
     int bid[2];
     if (contactSingleBody(m, con, bid)) {
       if (noDofs(m, bid, 2)) {
@@ -2500,12 +2496,6 @@ static void instantiateContact(const mjModel* m, mjData* d, mjtNum* con_diag) {
   if (scratch.jac) {
     mj_freeStack(d);
   }
-}
-
-
-// frictionless and frictional contacts
-void mj_instantiateContact(const mjModel* m, mjData* d) {
-  instantiateContact(m, d, NULL);
 }
 
 
@@ -2566,10 +2556,11 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
                  m->tendon_invweight0[m->eq_obj1id[id]]);
 
         // add object 2 contribution if present
-        if (m->eq_obj2id[id] >= 0)
+        if (m->eq_obj2id[id] >= 0) {
           dA[i] += (m->eq_type[id] == mjEQ_JOINT ?
                     m->dof_invweight0[m->jnt_dofadr[m->eq_obj2id[id]]] :
                     m->tendon_invweight0[m->eq_obj2id[id]]);
+        }
         break;
 
       case mjEQ_FLEX:
@@ -2709,7 +2700,7 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
 
 
 // compute diagApprox
-void mj_diagApprox(const mjModel* m, mjData* d) {
+static void mj_diagApprox(const mjModel* m, mjData* d) {
   diagApprox(m, d, NULL);
 }
 
@@ -2865,7 +2856,7 @@ static inline mjtNum implicitFactor(const mjtNum* kbip, mjtNum h) {
 
 
 // compute efc_R, efc_D, efc_KBIP, adjust efc_diagA
-void mj_makeImpedance(const mjModel* m, mjData* d) {
+static void mj_makeImpedance(const mjModel* m, mjData* d) {
   int nefc = d->nefc;
   if (!nefc) {
     return;
@@ -3219,10 +3210,10 @@ void mj_makeImpedance(const mjModel* m, mjData* d) {
 
 
 // forward declarations (defined in the projection section below)
-static void mj_makeYSymbolic(const mjModel* m, mjData* d);
-static void mj_makeYNumeric(const mjModel* m, mjData* d, int flg_diagexact);
-static void mj_makeARSymbolic(const mjModel* m, mjData* d);
-static void mj_makeARNumeric(const mjModel* m, mjData* d);
+static void makeYSymbolic(const mjModel* m, mjData* d);
+static void makeYNumeric(const mjModel* m, mjData* d, int flg_diagexact);
+static void makeARSymbolic(const mjModel* m, mjData* d);
+static void makeARNumeric(const mjModel* m, mjData* d);
 
 
 // accumulate scalar J^2/dms and J^2/dm
@@ -3347,7 +3338,7 @@ void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR, int flg_di
   // laid down by mj_projectConstraint; re-running this stage allocates nothing
   int isDual = mj_isDual(m);
   if (mjENABLED(mjENBL_DIAGEXACT) || (isDual && flg_AR)) {
-    mj_makeYNumeric(m, d, mjENABLED(mjENBL_DIAGEXACT));
+    makeYNumeric(m, d, mjENABLED(mjENBL_DIAGEXACT));
   }
 
   // approximate diagonal, corrected per row by the diagonal-class metric ratio
@@ -3365,7 +3356,7 @@ void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR, int flg_di
 
   // assemble AR = Y*Y' + diag(R) for the dual solvers
   if (isDual && flg_AR) {
-    mj_makeARNumeric(m, d);
+    makeARNumeric(m, d);
   }
 
   // refresh island copies of R and D
@@ -3379,8 +3370,8 @@ void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR, int flg_di
 //------------------------------------- constraint counting ----------------------------------------
 
 // count the non-zero columns of the Jacobian returned by mj_jacSum
-static int mj_jacSumCount(const mjModel* m, mjData* d, int* chain,
-                          int n, const int* body) {
+static int jacSumCount(const mjModel* m, mjData* d, int* chain,
+                       int n, const int* body) {
   if (n <= 0) {
     return 0;
   }
@@ -3424,8 +3415,10 @@ static int mj_jacSumCount(const mjModel* m, mjData* d, int* chain,
   return NV;
 }
 
+
 // count equality constraints, count Jacobian nonzeros if nnz is not NULL
-static int mj_ne(const mjModel* m, mjData* d, int* nnz) {
+//   nnz == NULL uses dense row-counting semantics (issparse = 0)
+static int countEquality(const mjModel* m, mjData* d, int* nnz) {
   int ne = 0, nnze = 0;
   int nv = m->nv, neq = m->neq;
   int id[2], size, NV, NV2, *chain = NULL, *chain2 = NULL;
@@ -3447,7 +3440,7 @@ static int mj_ne(const mjModel* m, mjData* d, int* nnz) {
     chain2 = mjSTACKALLOC(d, nv, int);
   }
 
-  // pre-allocate buffer for cell body IDs (max npc = 125 for order=2)
+  // pre-allocate buffer for cell body IDs (oversized; max npe is 27 for order <= 2)
   int* cell_bodies = nnz ? mjSTACKALLOC(d, 125, int) : NULL;
 
   // find active equality constraints
@@ -3596,7 +3589,7 @@ static int mj_ne(const mjModel* m, mjData* d, int* nnz) {
         for (int n = 0; n < npe; n++) {
           cell_bodies[n] = m->flex_nodebodyid[nstart + gindices[n]];
         }
-        NV = mj_jacSumCount(m, d, chain, npe, cell_bodies);
+        NV = jacSumCount(m, d, chain, npe, cell_bodies);
         NV = size * NV;
       }
       break;
@@ -3608,7 +3601,7 @@ static int mj_ne(const mjModel* m, mjData* d, int* nnz) {
     }
 
     // accumulate counts; flex NV already accumulated
-    ne += mj_addConstraintCount(m, size, NV);
+    ne += addConstraintCount(m, size, NV);
     if (m->eq_type[i] == mjEQ_FLEX || m->eq_type[i] == mjEQ_FLEXSTRAIN) {
       nnze += NV;
     } else {
@@ -3626,7 +3619,7 @@ static int mj_ne(const mjModel* m, mjData* d, int* nnz) {
 
 
 // count contact constraints, count Jacobian nonzeros if nnz is not NULL
-static int mj_nc(const mjModel* m, mjData* d, int* nnz) {
+static int countContact(const mjModel* m, mjData* d, int* nnz) {
   int nnzc = 0, nc = 0;
   int ispyramid = mj_isPyramidal(m), ncon = d->ncon;
 
@@ -3648,8 +3641,8 @@ static int mj_nc(const mjModel* m, mjData* d, int* nnz) {
       continue;
     }
 
-    // Passive path: any contact involving a flex with passive contact enabled (flex-flex,
-    // self-collision, or flex-vs-geom, static or moving). Passive if either flex asks for it.
+    // passive path: any contact involving a flex with passive contact enabled (flex-flex,
+    // self-collision, or flex-vs-geom, static or moving); passive if either flex asks for it
     if (has_flex) {
       int f0 = con->flex[0], f1 = con->flex[1];
       if ((f0 > -1 && mj_effFlexContactPossible(m, f0)) ||
@@ -3709,7 +3702,7 @@ static int mj_nc(const mjModel* m, mjData* d, int* nnz) {
             mj_markStack(d);
             chain = mjSTACKALLOC(d, m->nv, int);
           }
-          NV = mj_jacSumCount(m, d, chain, nb, bid);
+          NV = jacSumCount(m, d, chain, nb, bid);
         }
       }
       if (!NV) {
@@ -3744,10 +3737,10 @@ static int mj_nc(const mjModel* m, mjData* d, int* nnz) {
 
 // pre-count Y_rownnz, Y_rowadr, return total nonzeros nY
 //   Y has the sparsity of J * inv(L'), where L is the Cholesky factor of M
-static int computeY_precount(int* Y_rownnz, int* Y_rowadr, int nefc, int nv,
-                             const int* J_rownnz, const int* J_rowadr, const int* J_colind,
-                             const int* M_rownnz, const int* M_rowadr, const int* M_colind,
-                             int* marker) {
+static int countY(int* Y_rownnz, int* Y_rowadr, int nefc, int nv,
+                  const int* J_rownnz, const int* J_rowadr, const int* J_colind,
+                  const int* M_rownnz, const int* M_rowadr, const int* M_colind,
+                  int* marker) {
   mju_fillInt(marker, -1, nv);
 
   Y_rowadr[0] = 0;
@@ -3769,7 +3762,7 @@ static int computeY_precount(int* Y_rownnz, int* Y_rowadr, int nefc, int nv,
       int nnzM = M_rownnz[j];
       int adrM = M_rowadr[j];
       for (int k=0; k < nnzM; k++) {
-        int c = M_colind[adrM + k];
+        int c = M_colind[adrM+k];
         if (marker[c] != r) {
           marker[c] = r;
           nnz++;
@@ -3790,12 +3783,12 @@ static int computeY_precount(int* Y_rownnz, int* Y_rowadr, int nefc, int nv,
 
 
 // fill Y column indices and values from J, chaining up the pattern of M counted by
-// computeY_precount; with Y == NULL, fill only the column indices (pattern-only)
-static void computeY_fill(mjtNum* Y, int* Y_colind,
-                          const int* Y_rownnz, const int* Y_rowadr, int nefc,
-                          const mjtNum* J, const int* J_rownnz, const int* J_rowadr,
-                          const int* J_colind,
-                          const int* M_rownnz, const int* M_rowadr, const int* M_colind) {
+// countY; with Y == NULL, fill only the column indices (pattern-only)
+static void fillY(mjtNum* Y, int* Y_colind,
+                  const int* Y_rownnz, const int* Y_rowadr, int nefc,
+                  const mjtNum* J, const int* J_rownnz, const int* J_rowadr,
+                  const int* J_colind,
+                  const int* M_rownnz, const int* M_rowadr, const int* M_colind) {
   for (int r=0; r < nefc; r++) {
     // init row
     int end = Y_rowadr[r] + Y_rownnz[r];
@@ -3810,7 +3803,7 @@ static void computeY_fill(mjtNum* Y, int* Y_colind,
       int prev_src = (remainJ > 0 ? J_colind[adrJ + remainJ - 1] : -1);
       int prev_dst = -1;
       if (nnzY > 0) {
-        int j = Y_colind[end - nnzY];
+        int j = Y_colind[end-nnzY];
         if (M_rownnz[j] > 1) {
           prev_dst = M_colind[M_rowadr[j] + M_rownnz[j] - 2];
         }
@@ -3825,18 +3818,18 @@ static void computeY_fill(mjtNum* Y, int* Y_colind,
       else if (prev_src >= prev_dst) {
         nnzY++;
         remainJ--;
-        Y_colind[end - nnzY] = prev_src;
+        Y_colind[end-nnzY] = prev_src;
         if (Y) {
-          Y[end - nnzY] = J[adrJ + remainJ];
+          Y[end-nnzY] = J[adrJ+remainJ];
         }
       }
 
       // add dst
       else {
         nnzY++;
-        Y_colind[end - nnzY] = prev_dst;
+        Y_colind[end-nnzY] = prev_dst;
         if (Y) {
-          Y[end - nnzY] = 0;
+          Y[end-nnzY] = 0;
         }
       }
     }
@@ -3850,11 +3843,11 @@ static void computeY_fill(mjtNum* Y, int* Y_colind,
 
 
 // in-place sparse back-substitution:  Y <- Y * M^{-1/2}
-static void computeY_backsub(mjtNum* restrict Y, const int* restrict Y_rownnz,
-                             const int* restrict Y_rowadr, const int* restrict Y_colind,
-                             int nefc, const mjtNum* restrict qLD,
-                             const int* restrict M_rownnz, const int* restrict M_rowadr,
-                             const int* restrict M_colind, const mjtNum* restrict sqrtInvD) {
+static void backsubY(mjtNum* restrict Y, const int* restrict Y_rownnz,
+                     const int* restrict Y_rowadr, const int* restrict Y_colind,
+                     int nefc, const mjtNum* restrict qLD,
+                     const int* restrict M_rownnz, const int* restrict M_rowadr,
+                     const int* restrict M_colind, const mjtNum* restrict sqrtInvD) {
   for (int r=0; r < nefc; r++) {
     int nnzY = Y_rownnz[r];
     int adrY = Y_rowadr[r];
@@ -3883,22 +3876,23 @@ static void computeY_backsub(mjtNum* restrict Y, const int* restrict Y_rownnz,
 
 //---------------------------- top-level API for constraint construction ---------------------------
 
-// driver: call all functions above
+// main driver: precount, allocate, instantiate constraints, compute diagApprox and,
+// if non-metric, impedance
 void mj_makeConstraint(const mjModel* m, mjData* d) {
   // clear sizes
   d->ne = d->nf = d->nl = d->nefc = d->nJ = d->nA = d->nY = 0;
 
-  // disabled or Jacobian not allocated: return
+  // disabled: return
   if (mjDISABLED(mjDSBL_CONSTRAINT)) {
     return;
   }
 
   // precount sizes for constraint Jacobian matrices
-  int *nnz = mj_isSparse(m) ? &(d->nJ) : NULL;
-  int ne_allocated = mj_ne(m, d, nnz);
+  int* nnz = mj_isSparse(m) ? &(d->nJ) : NULL;
+  int ne_allocated = countEquality(m, d, nnz);
   int nf_allocated = mj_instantiateFriction(m, d, 1, nnz);
   int nl_allocated = mj_instantiateLimit(m, d, 1, nnz);
-  int nc_allocated = mj_nc(m, d, nnz);
+  int nc_allocated = countContact(m, d, nnz);
   int nefc_allocated = ne_allocated + nf_allocated + nl_allocated + nc_allocated;
   if (!mj_isSparse(m)) {
     d->nJ = nefc_allocated * m->nv;
@@ -3989,7 +3983,7 @@ void mj_makeConstraint(const mjModel* m, mjData* d) {
 // symbolic phase of Y = J*M^{-1/2}: the sparsity pattern and its arena allocation.
 // The pattern depends only on efc_J and the tree factor's pattern (M's), both fixed at
 // the position stage, so this runs once per step in mj_projectConstraint
-static void mj_makeYSymbolic(const mjModel* m, mjData* d) {
+static void makeYSymbolic(const mjModel* m, mjData* d) {
   int nefc = d->nefc, nv = m->nv;
 
   // sparse: pre-counted pattern
@@ -4006,9 +4000,9 @@ static void mj_makeYSymbolic(const mjModel* m, mjData* d) {
     // pre-count Y_rownnz, Y_rowadr, nY (total nonzeros)
     mj_markStack(d);
     int* marker = mjSTACKALLOC(d, nv, int);
-    d->nY = computeY_precount(d->efc_Y_rownnz, d->efc_Y_rowadr, nefc, nv,
-                              d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind,
-                              m->M_rownnz, m->M_rowadr, m->M_colind, marker);
+    d->nY = countY(d->efc_Y_rownnz, d->efc_Y_rowadr, nefc, nv,
+                   d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind,
+                   m->M_rownnz, m->M_rowadr, m->M_colind, marker);
     mj_freeStack(d);
 
     // arena-allocate values and column indices
@@ -4021,12 +4015,12 @@ static void mj_makeYSymbolic(const mjModel* m, mjData* d) {
     }
 
     // under discrete the numeric phase is deferred to the actuation stage, but
-    // mj_makeARSymbolic consumes the column indices now: fill the pattern here.
+    // makeARSymbolic consumes the column indices now: fill the pattern here.
     // Classic integrators fill it in the numeric phase which follows immediately
     if (mj_isMetric(m)) {
-      computeY_fill(NULL, d->efc_Y_colind, d->efc_Y_rownnz, d->efc_Y_rowadr, nefc,
-                    NULL, d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind,
-                    m->M_rownnz, m->M_rowadr, m->M_colind);
+      fillY(NULL, d->efc_Y_colind, d->efc_Y_rownnz, d->efc_Y_rowadr, nefc,
+            NULL, d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind,
+            m->M_rownnz, m->M_rowadr, m->M_colind);
     }
   }
 
@@ -4046,7 +4040,7 @@ static void mj_makeYSymbolic(const mjModel* m, mjData* d) {
 // numeric phase of Y = J*M^{-1/2}: refill values from J and backsubstitute against the
 // current solve metric's factor; if flg_diagexact, overwrite efc_diagA with ||Y_i||^2.
 // No allocation: safe to re-run at the actuation stage (mj_regularizeConstraint)
-static void mj_makeYNumeric(const mjModel* m, mjData* d, int flg_diagexact) {
+static void makeYNumeric(const mjModel* m, mjData* d, int flg_diagexact) {
   int nefc = d->nefc, nv = m->nv;
 
   // symbolic phase did not run (option flags changed mid-step): nothing to fill
@@ -4076,14 +4070,14 @@ static void mj_makeYNumeric(const mjModel* m, mjData* d, int flg_diagexact) {
   // sparse Y = backsubM2(J')'
   if (mj_isSparse(m)) {
     // fill in Y column indices, copy values from J (reconstructs every slot: re-entrant)
-    computeY_fill(d->efc_Y, d->efc_Y_colind, d->efc_Y_rownnz, d->efc_Y_rowadr, nefc,
-                  d->efc_J, d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind,
-                  m->M_rownnz, m->M_rowadr, m->M_colind);
+    fillY(d->efc_Y, d->efc_Y_colind, d->efc_Y_rownnz, d->efc_Y_rowadr, nefc,
+          d->efc_J, d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind,
+          m->M_rownnz, m->M_rowadr, m->M_colind);
 
     // in-place sparse back-substitution:  Y <- Y * M^-1/2
-    computeY_backsub(d->efc_Y, d->efc_Y_rownnz, d->efc_Y_rowadr,
-                     d->efc_Y_colind, nefc,
-                     factor, m->M_rownnz, m->M_rowadr, m->M_colind, sqrtInvD);
+    backsubY(d->efc_Y, d->efc_Y_rownnz, d->efc_Y_rowadr,
+             d->efc_Y_colind, nefc,
+             factor, m->M_rownnz, m->M_rowadr, m->M_colind, sqrtInvD);
 
     // overwrite diagA with exact diagonal: diagA[i] = ||Y_i||^2
     if (flg_diagexact) {
@@ -4114,8 +4108,8 @@ static void mj_makeYNumeric(const mjModel* m, mjData* d, int flg_diagexact) {
 
 // symbolic phase of AR = Y*Y' + diag(R): the sparsity pattern and its arena allocation.
 // The pattern depends only on Y's pattern, so this runs once per step in
-// mj_projectConstraint, after mj_makeYSymbolic
-static void mj_makeARSymbolic(const mjModel* m, mjData* d) {
+// mj_projectConstraint, after makeYSymbolic
+static void makeARSymbolic(const mjModel* m, mjData* d) {
   int nefc = d->nefc, nv = m->nv;
 
   // sparse: symbolic square from Y's pattern
@@ -4184,7 +4178,7 @@ static void mj_makeARSymbolic(const mjModel* m, mjData* d) {
 
 // numeric phase of AR = Y*Y' + diag(R), into the pattern laid down by the symbolic
 // phase. No allocation: safe to re-run at the actuation stage (mj_regularizeConstraint)
-static void mj_makeARNumeric(const mjModel* m, mjData* d) {
+static void makeARNumeric(const mjModel* m, mjData* d) {
   int nefc = d->nefc, nv = m->nv;
 
   // symbolic phase did not run (option flags changed mid-step): nothing to fill
@@ -4271,9 +4265,9 @@ void mj_projectConstraint(const mjModel* m, mjData* d) {
   // allocation-free
   if (mj_isMetric(m)) {
     if (isDual || diagexact) {
-      mj_makeYSymbolic(m, d);
+      makeYSymbolic(m, d);
       if (isDual && d->nefc) {
-        mj_makeARSymbolic(m, d);
+        makeARSymbolic(m, d);
       }
     }
     return;
@@ -4281,9 +4275,9 @@ void mj_projectConstraint(const mjModel* m, mjData* d) {
 
   // compute Y = J*M^{-1/2}; overwrite diagApprox if diagexact
   if (isDual || diagexact) {
-    mj_makeYSymbolic(m, d);
+    makeYSymbolic(m, d);
     if (d->nefc) {
-      mj_makeYNumeric(m, d, diagexact);
+      makeYNumeric(m, d, diagexact);
     }
   }
 
@@ -4300,16 +4294,16 @@ void mj_projectConstraint(const mjModel* m, mjData* d) {
 
   // assemble AR for dual solver
   if (isDual && d->nefc) {
-    mj_makeARSymbolic(m, d);
+    makeARSymbolic(m, d);
     if (d->nefc) {
-      mj_makeARNumeric(m, d);
+      makeARNumeric(m, d);
     }
   }
 }
 
 
 // add relative surface velocity of contacts to contact rows of efc_vel
-static void mj_addSurfaceVel(const mjModel* m, mjData* d) {
+static void addSurfaceVel(const mjModel* m, mjData* d) {
   // no surface velocity: quick return
   if (!m->flg_surfacevel) {
     return;
@@ -4336,7 +4330,7 @@ static void mj_addSurfaceVel(const mjModel* m, mjData* d) {
     int adr = con->efc_address, n = mjMIN(con->dim, 4);
     if (!ispyramid) {
       for (int k=1; k < n; k++) {
-        d->efc_vel[adr + k] += sv[k-1];
+        d->efc_vel[adr+k] += sv[k-1];
       }
     } else {
       for (int k=1; k < n; k++) {
@@ -4380,11 +4374,10 @@ static void mj_adhesionRef(const mjModel* m, mjData* d) {
 }
 
 
-
 // compute efc_vel
 void mj_velocityConstraint(const mjModel* m, mjData* d) {
   mj_mulJacVec(m, d, d->efc_vel, d->qvel);
-  mj_addSurfaceVel(m, d);
+  addSurfaceVel(m, d);
 }
 
 
