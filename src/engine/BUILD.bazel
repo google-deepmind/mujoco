@@ -357,13 +357,14 @@ cc_library(
     deps = [
         ":engine_callback",
         ":engine_collision_convex",
-        ":engine_collision_raysdf",
+        ":engine_collision_sdf",
         ":engine_core",
         ":engine_core_util",
         ":engine_crossplatform",
         ":engine_inline",
         ":engine_memory",
         ":engine_plugin",
+        ":engine_ray",
         ":engine_sleep",
         ":engine_sort",
         ":engine_support",
@@ -426,15 +427,9 @@ cc_library(
 )
 
 cc_library(
-    name = "engine_collision_raysdf",
-    srcs = [
-        "engine_collision_sdf.c",
-        "engine_ray.c",
-    ],
-    hdrs = [
-        "engine_collision_sdf.h",
-        "engine_ray.h",
-    ],
+    name = "engine_collision_sdf",
+    srcs = ["engine_collision_sdf.c"],
+    hdrs = ["engine_collision_sdf.h"],
     conlyopts = _C_CONLYOPTS + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
@@ -453,8 +448,39 @@ cc_library(
     ],
     deps = [
         ":engine_inline",
-        ":engine_memory",
         ":engine_plugin",
+        ":engine_util_blas",
+        ":engine_util_errmem",
+        ":engine_util_misc",
+        ":engine_util_spatial",
+        "//:libmujoco_hdrs",
+    ],
+)
+
+cc_library(
+    name = "engine_ray",
+    srcs = ["engine_ray.c"],
+    hdrs = ["engine_ray.h"],
+    conlyopts = _C_CONLYOPTS + ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fvisibility=hidden",
+    ] + mj_avx_copts(),
+    cxxopts = [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
+    ],
+    deps = [
+        ":engine_collision_sdf",
+        ":engine_inline",
+        ":engine_memory",
         ":engine_simd",
         ":engine_sort",
         ":engine_util_blas",
@@ -496,7 +522,7 @@ cc_library(
         ":engine_collision_convex",
         ":engine_collision_flex",
         ":engine_collision_primitive",
-        ":engine_collision_raysdf",
+        ":engine_collision_sdf",
         ":engine_core",
         ":engine_core_util",
         ":engine_crossplatform",
@@ -677,13 +703,13 @@ cc_library(
         ":engine_collision_convex",
         ":engine_collision_flex",
         ":engine_collision_primitive",
-        ":engine_collision_raysdf",
         ":engine_core",
         ":engine_core_util",
         ":engine_crossplatform",
         ":engine_init",
         ":engine_inline",
         ":engine_memory",
+        ":engine_ray",
         ":engine_thread",
         ":engine_util_blas",
         ":engine_util_errmem",
@@ -890,12 +916,12 @@ cc_library(
     ],
     deps = [
         ":engine_array_safety",
-        ":engine_collision_raysdf",
         ":engine_core",
         ":engine_core_util",
         ":engine_memory",
         ":engine_name",
         ":engine_plugin",
+        ":engine_ray",
         ":engine_sleep",
         ":engine_support",
         ":engine_util_blas",

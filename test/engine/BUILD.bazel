@@ -211,7 +211,7 @@ cc_test(
     deps = [
         "//:mujoco",
         "//plugin/sdf:register",
-        "//src/engine:engine_collision_raysdf",
+        "//src/engine:engine_collision_sdf",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
@@ -542,7 +542,7 @@ cc_test(
     deps = [
         "//:mujoco",
         "//plugin/sdf:register",
-        "//src/engine:engine_collision_raysdf",
+        "//src/engine:engine_ray",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
