@@ -2924,6 +2924,13 @@ TEST_F(MjCMeshTest, MakeBuiltinInvalidParams) {
     EXPECT_THAT(mjs_getError(spec), HasSubstr(c.error));
     mj_deleteSpec(spec);
   }
+
+  mjSpec* spec = mj_makeSpec();
+  EXPECT_EQ(
+      mjs_makeMesh(mjs_addMesh(spec, nullptr), mjMESH_BUILTIN_NONE, nullptr, 0),
+      -1);
+  EXPECT_THAT(mjs_getError(spec), HasSubstr("Unsupported mesh type"));
+  mj_deleteSpec(spec);
 }
 
 TEST_F(MjCMeshTest, MakeBuiltinShellInertia) {

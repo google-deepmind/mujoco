@@ -1519,7 +1519,7 @@ int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, int npar
 
     default:
       m->SetError(mjCError(0, "Unsupported mesh type"));
-      return 1;
+      return -1;
   }
 }
 

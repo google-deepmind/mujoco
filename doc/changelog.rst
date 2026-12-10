@@ -241,6 +241,7 @@ Bug fixes
   with the deepest vertex of the polygon outline, treating the merged face as flat. The collision shape can therefore
   be slightly smaller than the convex hull used for rendering and inertia (by up to about 0.5% of the face width). Also
   in MuJoCo Warp.
+- ``mjs_makeMesh`` now returns -1 instead of 1 for an unsupported builtin mesh type, matching its other error returns.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

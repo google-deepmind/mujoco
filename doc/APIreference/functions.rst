@@ -6399,7 +6399,7 @@ Add material.
 .. mujoco-include:: mjs_makeMesh
 
 Generate a built-in procedural mesh of type :ref:`mjtMeshBuiltin` with the given parameters. Returns 0 on success; on
-failure, returns a nonzero value and sets the error of the spec. The parameters of the sphere, hemisphere, cone,
+failure, returns -1 and sets the error of the spec. The parameters of the sphere, hemisphere, cone,
 supersphere, supertorus, wedge and plate types are those of the corresponding :ref:`mesh/builtin<asset-mesh-builtin>`
 attribute. The procedural types below generate the same shapes as the corresponding :ref:`flexcomp<body-flexcomp>`
 types; their nodes are stored in double precision in ``usernode``.
