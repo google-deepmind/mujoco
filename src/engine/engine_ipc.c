@@ -1729,6 +1729,9 @@ static int ipc_friction(const mjModel* m, mjData* d, const ipcCon* aset, int nas
   d->efm_con_ind = ind;
   d->efm_con_val = val;
   d->nefmcon = adr;
+  if (nrow) {
+    mj_effConKReserveStack(m, d);
+  }
   return nrow;
 }
 

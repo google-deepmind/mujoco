@@ -4367,7 +4367,7 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
       mj_stackBytes(nP_num * sizeof(mjtNum), _Alignof(mjtNum));
   size_t S_scratch = ctx->nS ?
       (mj_stackFrameBytes() +
-       mj_stackBytes((2*(size_t)nv + (size_t)ctx->nS) * sizeof(int), _Alignof(int)) +
+       mj_stackBytes((3*(size_t)nv + 1 + (size_t)ctx->nS) * sizeof(int), _Alignof(int)) +
        mj_stackBytes((size_t)ctx->nS * sizeof(mjtNum), _Alignof(mjtNum))) : 0;
   size_t J_scratch = nefc ?
       (mj_stackFrameBytes() +
@@ -4466,19 +4466,71 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
   mju_permuteLowerCSR(nv, perm, ctx->HM_rownnz, ctx->HM_rowadr, ctx->HM_colind, ctx->HM,
                       ctx->M_rownnz, ctx->M_rowadr, ctx->M_colind, ctx->M);
   if (ctx->nS) {
+    // O(nv + nS) zero-sort in-place permutation: bucket (w, val) by u = min(pr, pc) into
+    // tmp, then traverse u ascending so each row w receives strictly sorted column indices
     mj_markStack(d);
-    size_t nSp_int = 2*(size_t)nv + (size_t)ctx->nS;
+    size_t nSp_int = 3*(size_t)nv + 1 + (size_t)ctx->nS;
     int* Sp_int = mjSTACKALLOC(d, nSp_int, int);
-    mjtNum* Sp_val = mjSTACKALLOC(d, ctx->nS, mjtNum);
-    int* Sp_rownnz = Sp_int;
-    int* Sp_rowadr = Sp_int + nv;
-    int* Sp_colind = Sp_int + 2*nv;
-    mju_permuteLowerCSR(nv, perm, Sp_rownnz, Sp_rowadr, Sp_colind, Sp_val,
-                        ctx->S_rownnz, ctx->S_rowadr, ctx->S_colind, ctx->S_val);
-    mju_copyInt(ctx->S_rownnz, Sp_rownnz, nv);
-    mju_copyInt(ctx->S_rowadr, Sp_rowadr, nv);
-    mju_copyInt(ctx->S_colind, Sp_colind, ctx->nS);
-    mju_copy(ctx->S_val, Sp_val, ctx->nS);
+    mjtNum* restrict tmp_val = mjSTACKALLOC(d, ctx->nS, mjtNum);
+    int* restrict col_adr = Sp_int;
+    int* restrict col_pos = col_adr + nv + 1;
+    int* restrict row_cnt = col_pos + nv;
+    int* restrict tmp_row = row_cnt + nv;
+    int* restrict S_rownnz = ctx->S_rownnz;
+    int* restrict S_rowadr = ctx->S_rowadr;
+    int* restrict S_colind = ctx->S_colind;
+    mjtNum* restrict S_val = ctx->S_val;
+    mju_zeroInt(col_pos, nv);
+    mju_zeroInt(row_cnt, nv);
+    for (int r=0; r < nv; r++) {
+      int pr = perm[r];
+      int start = S_rowadr[r], end = start + S_rownnz[r];
+      for (int j=start; j < end; j++) {
+        int pc = perm[S_colind[j]];
+        int u = pr < pc ? pr : pc;
+        int w = pr < pc ? pc : pr;
+        col_pos[u]++;
+        row_cnt[w]++;
+      }
+    }
+    int cadr = 0;
+    for (int u=0; u < nv; u++) {
+      col_adr[u] = cadr;
+      int cn = col_pos[u];
+      col_pos[u] = cadr;
+      cadr += cn;
+    }
+    col_adr[nv] = cadr;
+    for (int r=0; r < nv; r++) {
+      int pr = perm[r];
+      int start = S_rowadr[r], end = start + S_rownnz[r];
+      for (int j=start; j < end; j++) {
+        int pc = perm[S_colind[j]];
+        int u = pr < pc ? pr : pc;
+        int w = pr < pc ? pc : pr;
+        int slot = col_pos[u]++;
+        tmp_row[slot] = w;
+        tmp_val[slot] = S_val[j];
+      }
+    }
+    int* row_pos = col_pos;
+    int radr = 0;
+    for (int w=0; w < nv; w++) {
+      int rn = row_cnt[w];
+      S_rownnz[w] = rn;
+      S_rowadr[w] = radr;
+      row_pos[w] = radr;
+      radr += rn;
+    }
+    for (int u=0; u < nv; u++) {
+      int start = col_adr[u], end = col_adr[u+1];
+      for (int j=start; j < end; j++) {
+        int w = tmp_row[j];
+        int slot = row_pos[w]++;
+        S_colind[slot] = u;
+        S_val[slot] = tmp_val[j];
+      }
+    }
     mj_freeStack(d);
   }
 }

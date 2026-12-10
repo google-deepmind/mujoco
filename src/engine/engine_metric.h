@@ -90,12 +90,13 @@ MJAPI void mj_effMulAdd(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* 
 // returned under-converged.
 MJAPI void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b);
 
-// stack bytes mj_effLower takes on an island of size nv with nr1 rank-1 rows and nR nonzeros
+// stack bytes mj_effLower takes on an island of size nv with (nr1, nR) from mj_effLowerCap:
+// nr1 counts multi-dof (nnz >= 2) rank-1 rows; when nr1 == 0, nR counts single-dof diagonal rows
 size_t mj_effLowerScratch(int nv, int nr1, int nR);
 
-// upper bound on nonzeros in lower-triangular CSR of S (or M + S if flg_addM); writes rank-1
-// row count, nonzero count, and whether aggregated contact CSR is used into *nr1_out, *nR_out,
-// and *flg_conK_out
+// upper bound on nonzeros in lower-triangular CSR of S (or M + S if flg_addM); writes multi-dof
+// rank-1 row count, nonzero count (or single-dof count when nr1 == 0), and whether aggregated
+// contact CSR is used into *nr1_out, *nR_out, and *flg_conK_out
 MJAPI int mj_effLowerCap(const mjModel* m, mjData* d, int island, int flg_addM,
                          int* nr1_out, int* nR_out, int* flg_conK_out);
 
@@ -154,6 +155,10 @@ int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d);
 
 // pre-fill aggregated contact CSR single-threaded before parallel island solves read it
 void mj_effEnsureConK(mjData* d);
+
+// build aggregated contact CSR (d->efm_conK) for the current packed d->efm_con_ind/val rows,
+// storing the buffer on the caller's stack frame (no retained arena growth)
+MJAPI void mj_effConKReserveStack(const mjModel* m, mjData* d);
 
 
 #ifdef __cplusplus
