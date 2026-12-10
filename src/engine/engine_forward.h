@@ -23,6 +23,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
 // check positions, velocities, accelerations; reset if bad
 MJAPI void mj_checkPos(const mjModel* m, mjData* d);
 MJAPI void mj_checkVel(const mjModel* m, mjData* d);
@@ -68,20 +69,21 @@ MJAPI void mj_RungeKutta(const mjModel* m, mjData* d, int N);
 // Euler integrator, semi-implicit in velocity
 MJAPI void mj_Euler(const mjModel* m, mjData* d);
 
-// Euler integrator, semi-implicit in velocity, possibly skipping factorisation
-MJAPI void mj_EulerSkip(const mjModel* m, mjData* d, int skipfactor);
+// Euler integrator, semi-implicit in velocity, possibly skipping factorization
+void mj_EulerSkip(const mjModel* m, mjData* d, int skipfactor);
 
 // fully implicit in velocity
-MJAPI void mj_implicit(const mjModel *m, mjData *d);
+MJAPI void mj_implicit(const mjModel* m, mjData* d);
 
 // fully implicit in velocity, possibly skipping factorization
-MJAPI void mj_implicitSkip(const mjModel *m, mjData *d, int skipfactor);
+void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor);
 
 // discrete integrator: the solver's qacc is the step map, advance directly
 void mj_discrete(const mjModel* m, mjData* d);
 
 // runtime option validation for the discrete integrator: mjERROR on unsupported combinations
 void mj_checkDiscrete(const mjModel* m);
+
 
 //-------------------------------- solver components -----------------------------------------------
 

@@ -52,7 +52,7 @@ static inline int isZero3(const mjtNum v[3]) {
 
 
 // forward kinematics part 1: bodies
-void mj_kinematics1(const mjModel* m, mjData* d) {
+static void mj_kinematics1(const mjModel* m, mjData* d) {
   int nbody = m->nbody;
 
   // set world position and orientation
@@ -249,7 +249,7 @@ static mjALWAYS_INLINE void local2GlobalQuat(const mjData* d, mjtNum* restrict x
 
 
 // forward kinematics part 2: body inertias, geoms and sites
-void mj_kinematics2(const mjModel* m, mjData* d) {
+static void mj_kinematics2(const mjModel* m, mjData* d) {
   int sleep_enabled = mjENABLED(mjENBL_SLEEP);
   int sleep_filter = sleep_enabled && d->nbody_awake < m->nbody;
   int nbody = sleep_filter ? d->nbody_awake : m->nbody;
@@ -681,7 +681,7 @@ static void updateDynamicBVH(const mjModel* m, mjData* d, int bvhadr, int bvhnum
 // compute flex-related quantities, optionally skipping rigid flexes
 void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
   int nv = m->nv;
-  int* rowadr = m->flexedge_J_rowadr;
+  const int* rowadr = m->flexedge_J_rowadr;
 
   // skip if no flexes
   if (!m->nflex) {
@@ -840,7 +840,7 @@ void mj_flex(const mjModel* m, mjData* d) {
 // predicted winding angle of the spool wrap at address adr in the wrap arrays: the winding angle
 // from its anchor to the next site around the cylinder axis, up to the motion of the next site;
 // wrap_prm holds it in qpos0 in the sense of the hinge, positive if positive rotation winds on
-mjtNum mj_spoolWind(const mjModel* m, const mjData* d, int adr) {
+static mjtNum mj_spoolWind(const mjModel* m, const mjData* d, int adr) {
   // the hinge of the spool is the last joint of the cylinder's body
   int geomid = m->wrap_objid[adr];
   int bodyid = m->geom_bodyid[geomid];
@@ -1414,7 +1414,7 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
 
     // pulley
     if (type0 == mjWRAP_PULLEY || type1 == mjWRAP_PULLEY) {
-      // get divisor, insert obj=-2
+      // get divisor
       if (type0 == mjWRAP_PULLEY) {
         divisor = m->wrap_prm[adr+j];
       }
@@ -1556,11 +1556,11 @@ void mj_transmission(const mjModel* m, mjData* d) {
   // outputs
   mjtNum* length = d->actuator_length;
   mjtNum* moment = d->actuator_moment;
-  int *rownnz = d->moment_rownnz;
-  int *rowadr = d->moment_rowadr;
-  int *colind = d->moment_colind;
+  int* rownnz = d->moment_rownnz;
+  int* rowadr = d->moment_rowadr;
+  int* colind = d->moment_colind;
 
-  // allocate Jacbians
+  // allocate Jacobians
   mj_markStack(d);
   mjtNum* jac  = mjSTACKALLOC(d, 3*nv, mjtNum);
   mjtNum* jacA = mjSTACKALLOC(d, 3*nv, mjtNum);
@@ -1570,7 +1570,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
   int issparse = mj_isSparse(m);
   mjtNum* efc_force = NULL;  // used as marker for allocation requirement
   mjtNum *moment_exclude, *jacdifp, *jac1p, *jac2p;
-  int *chain;
+  int* chain;
 
   // define stack variables required for site transmission, don't allocate
   mjtNum *jacref = NULL, *moment_row = NULL;
@@ -1579,7 +1579,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
 
   // compute lengths and moments
   for (int i=0; i < nactuator; i++) {
-    // address of the actuator's output block (single row for all current types)
+    // address of the actuator's output block (1 row except mjTRN_SO3, which has 3)
     int out = m->actuator_outadr[i];
     rowadr[out] = out == 0 ? 0 : rowadr[out-1] + rownnz[out-1];
     int nnz, adr = rowadr[out];
@@ -1682,14 +1682,14 @@ void mj_transmission(const mjModel* m, mjData* d) {
         // get data
         int idslider = m->actuator_trnid[2*i+1];
         mjtNum rod = m->actuator_cranklength[i];
-        mjtNum axis[3] = {d->site_xmat[9 * idslider + 2],
-                          d->site_xmat[9 * idslider + 5],
-                          d->site_xmat[9 * idslider + 8]};
+        mjtNum axis[3] = {d->site_xmat[9*idslider+2],
+                          d->site_xmat[9*idslider+5],
+                          d->site_xmat[9*idslider+8]};
         mjtNum vec[3];
         mju_sub3(vec, d->site_xpos+3*id, d->site_xpos+3*idslider);
 
         // compute length and determinant
-        //  length = a'*v - sqrt(det);  det = (a'*v)^2 + r^2 - v'*v)
+        //  length = a'*v - sqrt(det);  det = (a'*v)^2 + r^2 - v'*v
         mjtNum av = mju_dot3(vec, axis);
         mjtNum sdet, det = av*av + rod*rod - mju_dot3(vec, vec);
         int ok = 1;
@@ -1820,9 +1820,9 @@ void mj_transmission(const mjModel* m, mjData* d) {
           }
           int da = dofadr_common;
           while (da >= 0) {
-            jacS[nv*0 + da] = 0;
-            jacS[nv*1 + da] = 0;
-            jacS[nv*2 + da] = 0;
+            jacS[nv*0+da] = 0;
+            jacS[nv*1+da] = 0;
+            jacS[nv*2+da] = 0;
             da = m->dof_parentid[da];
           }
         }
@@ -1930,9 +1930,9 @@ void mj_transmission(const mjModel* m, mjData* d) {
           // if common ancestral dof was found, clear the columns of its parental chain
           int da = dofadr_common;
           while (da >= 0) {
-            jac[nv*0 + da] = 0;
-            jac[nv*1 + da] = 0;
-            jac[nv*2 + da] = 0;
+            jac[nv*0+da] = 0;
+            jac[nv*1+da] = 0;
+            jac[nv*2+da] = 0;
             da = m->dof_parentid[da];
           }
 
@@ -1962,9 +1962,9 @@ void mj_transmission(const mjModel* m, mjData* d) {
           // if common ancestral dof was found, clear the columns of its parental chain
           int da = dofadr_common;
           while (da >= 0) {
-            jacS[nv*0 + da] = 0;
-            jacS[nv*1 + da] = 0;
-            jacS[nv*2 + da] = 0;
+            jacS[nv*0+da] = 0;
+            jacS[nv*1+da] = 0;
+            jacS[nv*2+da] = 0;
             da = m->dof_parentid[da];
           }
 
@@ -2121,7 +2121,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
 //-------------------------- inertia ---------------------------------------------------------------
 
 // add tendon armature to M
-void mj_tendonArmature(const mjModel* m, mjData* d) {
+static void mj_tendonArmature(const mjModel* m, mjData* d) {
   int nv = m->nv, ntendon = m->ntendon;
   const int* M_rownnz = m->M_rownnz;
   const int* M_rowadr = m->M_rowadr;
@@ -2145,7 +2145,7 @@ void mj_tendonArmature(const mjModel* m, mjData* d) {
     int J_rowadr = m->ten_J_rowadr[k];
     int J_rownnz = m->ten_J_rownnz[k];
     const int* J_colind = m->ten_J_colind + J_rowadr;
-    mjtNum* ten_J = d->ten_J + J_rowadr;
+    const mjtNum* ten_J = d->ten_J + J_rowadr;
 
     // M += armature * ten_J' * ten_J
     for (int j=0; j < J_rownnz; j++) {
@@ -2246,6 +2246,7 @@ void mj_crb(const mjModel* m, mjData* d) {
 }
 
 
+// make inertia matrix
 void mj_makeM(const mjModel* m, mjData* d) {
   TM_START;
   mj_crb(m, d);
@@ -2254,7 +2255,7 @@ void mj_makeM(const mjModel* m, mjData* d) {
 }
 
 
-// sparse L'*D*L factorizaton of the inertia matrix M, assumed spd
+// sparse L'*D*L factorization of the inertia matrix M, assumed spd
 void mj_factorM(const mjModel* m, mjData* d) {
   TM_START;
 
@@ -2539,7 +2540,7 @@ static mjNOINLINE int factorIUpdateChain2(mjtNum* mat, mjtNum* diaginv,
 }
 
 
-// sparse L'*D*L factorizaton of inertia-like matrix M, assumed spd (with dof skipping);
+// sparse L'*D*L factorization of inertia-like matrix M, assumed spd (with dof skipping);
 // clamp non-positive pivots up to mjMINVAL, return first clamped dof index or -1 if none
 int mj_factorI(mjtNum* mat, mjtNum* diaginv, int nv,
                const int* rownnz, const int* rowadr, const int* colind,
@@ -2624,7 +2625,7 @@ int mj_factorI(mjtNum* mat, mjtNum* diaginv, int nv,
       continue;
     }
 
-    // update triangle above row k:  L(i, 0..i) -= L(i, 0..i) * L(k, i) / L(k, k)
+    // update triangle above row k:  L(i, 0..i) -= L(k, 0..i) * L(k, i) / L(k, k)
     // and update row k:  L(k, :) /= L(k, k)
     factorIUpdateRow(mat, rowadr, colind, start, diag, invD);
     j--;
@@ -2799,8 +2800,6 @@ void mj_solveM2(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* y,
 void mj_solveM2_impl(mjtNum* x, const mjtNum* y, const mjtNum* sqrtInvD, const mjtNum* factor,
                      int nv, int n, const int* rownnz, const int* rowadr, const int* colind,
                      const int* diagnum) {
-  const mjtNum* qLD = factor;
-
   // x = y
   mju_copy(x, y, n * nv);
 
@@ -2820,7 +2819,7 @@ void mj_solveM2_impl(mjtNum* x, const mjtNum* y, const mjtNum* sqrtInvD, const m
       mjtNum x_i;
       if ((x_i = x[i+offset])) {
         for (int adr=start; adr < end; adr++) {
-          x[offset + colind[adr]] -= qLD[adr] * x_i;
+          x[offset + colind[adr]] -= factor[adr] * x_i;
         }
       }
     }
@@ -3133,7 +3132,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
   int nbody = m->nbody, ntendon = m->ntendon, nactuator = m->nactuator;
   mjtNum cfrc[6], lfrc[6], *ten_frc = NULL;
   int* ten_nlimit = NULL;
-  mjContact* con;
+  const mjContact* con;
 
   // clear cacc, set world acceleration to -gravity
   mju_zero(d->cacc, 6);
@@ -3177,7 +3176,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
       continue;
     }
 
-    // tmp = contact-local force:torque vector
+    // lfrc = contact-local force:torque vector
     mj_contactForce(m, d, i, lfrc);
 
     // cfrc = world-oriented torque:force vector (swap in the process)
@@ -3229,7 +3228,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
         mju_scl3(cfrc, quat+1, 0.5*eq_data[10]);
       }
 
-      // body 1
+      // body 1 (connect anchor is eq_data[0..2]; weld anchor is eq_data[3..5], see setKinematics0)
       k = body_semantic ? obj1 : m->site_bodyid[obj1];
       if (k) {
         offset = body_semantic ? eq_data + 3 * (m->eq_type[id] == mjEQ_WELD) :

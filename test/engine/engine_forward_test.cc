@@ -8345,7 +8345,7 @@ TEST_F(ForwardTest, DiscretePGSInverseConsistency) {
 }
 
 // standalone free bodies receive the local gyroscopic treatment under discrete
-// (mj_discreteGyro): a tumbling body must match implicitfast, which reinstates
+// (discreteGyro): a tumbling body must match implicitfast, which reinstates
 // the same derivative -- the two integrators coincide on this model by design
 TEST_F(ForwardTest, DiscreteGyroMatchesImplicitfast) {
   static const char* const kXml = R"(

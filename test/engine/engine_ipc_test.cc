@@ -4567,7 +4567,7 @@ TEST_F(IpcTest, InterpWeldedChildNodeFollowsSlideBody) {
 
 // A pinned flex on a sliding tree (npa > 0) in active contact with friction
 // alongside an unconstrained spinning free rigid body must restore d->xpos /
-// d->xmat to q_n before mj_fwdConstraint so mj_discreteGyro matches a
+// d->xmat to q_n before mj_fwdConstraint so discreteGyro matches a
 // standalone discrete rollout of the free rigid body.
 TEST_F(IpcTest, PinnedFlexWithFreeBodyMatchesDiscreteGyro) {
   constexpr char kWithFlex[] = R"(

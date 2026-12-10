@@ -167,7 +167,7 @@ TEST_F(InverseTest, DiscreteInverseMatch) {
 }
 
 // discrete-time inverse dynamics for a spinning free body under implicitfast:
-// exercises the local unsymmetric block (bias derivative) in mj_discreteAcc
+// exercises the local unsymmetric block (bias derivative) in discreteAcc
 TEST_F(InverseTest, DiscreteInverseFreeBody) {
   // spinning box resting on a plane: standalone free body with active contacts
   static constexpr char xml[] = R"(
@@ -230,7 +230,7 @@ TEST_F(InverseTest, DiscreteInverseFreeBody) {
 
 // forward/inverse consistency for a free joint with stiffness and damping in
 // the metric: covers the diagonal classes on free-joint dofs and the local
-// gyroscopic treatment (mj_discreteGyro) together with its inverse mirror
+// gyroscopic treatment (discreteGyro) together with its inverse mirror
 TEST_F(InverseTest, DiscreteFreeJointInverseConsistency) {
   static constexpr char xml[] = R"(
   <mujoco>
@@ -254,7 +254,7 @@ TEST_F(InverseTest, DiscreteFreeJointInverseConsistency) {
   int nv = m->nv;
 
   // phase 1, in flight: tumbling spin, no constraints. The local gyroscopic
-  // treatment is active (mj_discreteGyro) and mj_inverse mirrors it: the
+  // treatment is active (discreteGyro) and mj_inverse mirrors it: the
   // trajectory is passive, so the recovered applied force must vanish
   mj_resetData(m, d);
   d->qvel[0] = 0.3;
@@ -460,7 +460,7 @@ TEST_F(InverseTest, DiscreteInverseCrossBranchTendonAndActuator) {
     EXPECT_LT(d->solver_fwdinv[1], tol);
 
     // fwdinv passes regardless of whether cross-branch terms are in qDeriv;
-    // verify mj_discreteAcc used only joint damping [-1, -2]
+    // verify discreteAcc used only joint damping [-1, -2]
     EXPECT_NEAR(d->qDeriv[m->D_rowadr[0] + m->D_diag[0]], -1, tol);
     EXPECT_NEAR(d->qDeriv[m->D_rowadr[1] + m->D_diag[1]], -2, tol);
   }

@@ -15,13 +15,12 @@
 #include "engine/engine_forward.h"
 
 #include <stddef.h>
-#include <stdio.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
-#include <mujoco/mjsan.h>  // IWYU pragma: keep
 #include <mujoco/mjplugin.h>
+#include <mujoco/mjsan.h>  // IWYU pragma: keep
 #include "engine/engine_callback.h"
 #include "engine/engine_collision_continuous.h"
 #include "engine/engine_collision_driver.h"
@@ -29,6 +28,7 @@
 #include "engine/engine_core_smooth.h"
 #include "engine/engine_core_util.h"
 #include "engine/engine_derivative.h"
+#include "engine/engine_inline.h"
 #include "engine/engine_inverse.h"
 #include "engine/engine_io.h"
 #include "engine/engine_ipc.h"
@@ -42,15 +42,13 @@
 #include "engine/engine_sleep.h"
 #include "engine/engine_solver.h"
 #include "engine/engine_support.h"
-#include "engine/engine_inline.h"
+#include "engine/engine_thread.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 #include "engine/engine_util_solve.h"
 #include "engine/engine_util_sparse.h"
 #include "engine/engine_util_spatial.h"
-#include "engine/engine_thread.h"
-
 
 
 //--------------------------- check values ---------------------------------------------------------
@@ -129,6 +127,7 @@ void mj_fwdKinematics(const mjModel* m, mjData* d) {
     mj_updateSleep(m, d);
   }
 }
+
 
 // position-dependent computations
 void mj_fwdPosition(const mjModel* m, mjData* d) {
@@ -236,12 +235,11 @@ void mj_fwdVelocity(const mjModel* m, mjData* d) {
   // refresh the metric's velocity-stage values
   mj_effShift(m, d);
 
-
   TM_END(mjTIMER_VELOCITY);
 }
 
 
-// unpack servo-family inputs from control block in canonical order [pos, vel, ff]
+// unpack servo-family inputs from control block in canonical order [pos, vel, ff, voltage]
 // absent input: setpoint 0
 static void unpackServoInputs(const mjtNum* u, int spec, mjtNum out[4]) {
   int adr = 0;
@@ -290,7 +288,7 @@ static void clampVec(mjtNum* vec, const mjtNum* range, const mjtBool* limited, i
   for (int i=0; i < n; i++) {
     int j = index ? index[i] : i;
     if (limited[i]) {
-      vec[j] = mju_clip(vec[j], range[2*i], range[2*i + 1]);
+      vec[j] = mju_clip(vec[j], range[2*i], range[2*i+1]);
     }
   }
 }
@@ -396,7 +394,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
   TM_START;
   int nv = m->nv, nu = m->nu, nactuator = m->nactuator, nout = m->nout, ntendon = m->ntendon;
   mjtNum gain, bias, tau;
-  mjtNum *force = d->actuator_force;
+  mjtNum* force = d->actuator_force;
 
   // clear actuator_force
   mju_zero(force, nout);
@@ -420,7 +418,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
 
   // local copy of ctrl
   mj_markStack(d);
-  mjtNum *ctrl = mjSTACKALLOC(d, nu, mjtNum);
+  mjtNum* ctrl = mjSTACKALLOC(d, nu, mjtNum);
 
   // copy controls, overwrite delayed actuators from history buffer
   mju_copy(ctrl, d->ctrl, nu);
@@ -592,7 +590,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
           mjtNum alpha = gainprm[2];  // temperature coefficient
           mjtNum T0 = gainprm[3];     // reference temperature
           mjtNum T = d->act[adr];     // temperature rise above ambient
-          R *= 1 + alpha * (T + Ta - T0);
+          R *= 1 + alpha * (T + Ta - T0);  // reused by current state below
 
           // get current: from act_last if stateful, from (V - K*omega)/R if stateless
           mjtNum current = (te > 0) ? d->act[act_last] : (V - K * velocity) / R;
@@ -628,11 +626,13 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
 
       default:                        // user dynamics
         if (mjcb_act_dyn) {
+          // scalar activation dynamics, get act_dot
           if (actnum == 1) {
-            // scalar activation dynamics, get act_dot
             d->act_dot[act_last] = mj_callActDyn(m, d, i);
-          } else {
-            // higher-order dynamics, mjcb_act_dyn writes into act_dot directly
+          }
+
+          // higher-order dynamics, mjcb_act_dyn writes into act_dot directly
+          else {
             mj_callActDyn(m, d, i);
           }
         }
@@ -827,6 +827,8 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
         force[oadr] += gainprm[0]*z;
       }
     }
+
+    // direct control input (stateless actuator, or DC motor without current state)
     else if (actnum == 0 || dcmotor_no_current) {
       // empty input block (passive dcmotor): input is 0
       mjtNum input = m->actuator_ctrlnum[i] ? ctrl[uadr] : 0;
@@ -837,8 +839,10 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
         input = wrapSetpoint(input, d->actuator_length[oadr], period);
       }
       force[oadr] = gain * input;
-    } else {
-      // use last activation variable associated with actuator i
+    }
+
+    // use last activation variable associated with actuator i
+    else {
       int act_adr = m->actuator_actadr[i] + actnum - 1;
 
       mjtNum act;
@@ -872,10 +876,10 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
       break;
 
     case mjBIAS_MUSCLE:             // muscle passive force
-      bias =  mju_muscleBias(d->actuator_length[oadr],
-                             m->actuator_lengthrange+2*oadr,
-                             m->actuator_acc0[oadr],
-                             biasprm);
+      bias = mju_muscleBias(d->actuator_length[oadr],
+                            m->actuator_lengthrange+2*oadr,
+                            m->actuator_acc0[oadr],
+                            biasprm);
       break;
 
     case mjBIAS_DCMOTOR: {          // DC motor: back-EMF only (current-limited)
@@ -1213,7 +1217,7 @@ static void solveIslandTask(const mjModel* m, mjData* d, void* arg, int thread_i
 // bodies, re-solving their rows of qacc against the local unsymmetric metric. Guarded by
 // mjd_freeGyroJoints: no constraint Jacobian support and no off-diagonal metric coupling
 // on the 6 dofs, so the overwrite leaves all other rows and the constraint solution intact
-static void mj_discreteGyro(const mjModel* m, mjData* d) {
+static void discreteGyro(const mjModel* m, mjData* d) {
   if (m->opt.integrator != mjINT_DISCRETE || !d->efm_active || !m->ntree) {
     return;
   }
@@ -1262,7 +1266,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
   if (!nefc) {
     mju_copy(d->qacc, d->qacc_smooth, nv);
     mju_zeroInt(d->solver_niter, mjNISLAND);
-    mj_discreteGyro(m, d);
+    discreteGyro(m, d);
     TM_END(mjTIMER_CONSTRAINT);
     return;
   }
@@ -1384,9 +1388,10 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     mj_dualFinish(m, d);
   }
 
-  mj_discreteGyro(m, d);
+  discreteGyro(m, d);
   TM_END(mjTIMER_CONSTRAINT);
 }
+
 
 // forward constraint solve, using the model's own solver and island policy
 static void fwdConstraintChecked(const mjModel* m, mjData* d, int skip_smooth) {
@@ -1398,12 +1403,14 @@ static void fwdConstraintChecked(const mjModel* m, mjData* d, int skip_smooth) {
   fwdConstraint(m, d, (mjtSolver)m->opt.solver, !mjDISABLED(mjDSBL_ISLAND), skip_smooth);
 }
 
+
+// forward constraint
 void mj_fwdConstraint(const mjModel* m, mjData* d) {
   fwdConstraintChecked(m, d, /*skip_smooth=*/0);
 }
 
 
-//-------------------------- state advancement and integration  ------------------------------------
+//-------------------------- state advancement and integration -------------------------------------
 
 // return 1 if sensor i is due for delayed history insertion at d->time
 static int isDelayedSensorDue(const mjModel* m, const mjData* d, int i) {
@@ -1449,27 +1456,32 @@ static void advanceStart(const mjModel* m, mjData* d, const mjtNum* act_dot,
       mjtNum delay = m->sensor_delay[i];
       mjtNum interval = m->sensor_interval[2*i];
 
+      // interval mode: insert when the next scheduled tick is due
       if (interval > 0) {
-        // interval mode: if condition is satisfied, compute; otherwise copy
         mjtNum time_prev = buf[0];  // first slot stores previous sensor tick
         if (time_prev + interval <= d->time) {
           buf[0] += interval;  // advance by exact interval (continuous time)
           mjtNum* slot = mju_historyInsert(buf, nsample, dim, d->time);
+
+          // have delay, copy pre-evaluated sensor or compute
           if (delay > 0) {
-            // have delay, copy pre-evaluated sensor or compute
             if (delay_ptr) {
               mju_copy(slot, delay_ptr, dim);
               delay_ptr += dim;
             } else {
               mj_computeSensor(m, d, i, slot);
             }
-          } else {
-            // no delay, copy from sensordata (already computed)
+          }
+
+          // no delay, copy from sensordata (already computed)
+          else {
             mju_copy(slot, d->sensordata + m->sensor_adr[i], dim);
           }
         }
-      } else if (delay > 0) {
-        // delay-only mode: always compute and insert
+      }
+
+      // delay-only mode: always compute and insert
+      else if (delay > 0) {
         mjtNum* slot = mju_historyInsert(buf, nsample, dim, d->time);
         if (delay_ptr) {
           mju_copy(slot, delay_ptr, dim);
@@ -1477,8 +1489,10 @@ static void advanceStart(const mjModel* m, mjData* d, const mjtNum* act_dot,
         } else {
           mj_computeSensor(m, d, i, slot);
         }
-      } else {
-        // history-only mode: copy from sensordata (already computed)
+      }
+
+      // history-only mode: copy from sensordata (already computed)
+      else {
         mjtNum* slot = mju_historyInsert(buf, nsample, dim, d->time);
         mju_copy(slot, d->sensordata + m->sensor_adr[i], dim);
       }
@@ -1497,7 +1511,7 @@ static void advanceStart(const mjModel* m, mjData* d, const mjtNum* act_dot,
     }
 
     // rotational setpoints stored in act: replace with an equivalent bounded representative,
-    // like the actrange clamp above, this is a projection applied at integration time
+    // like the actrange clamp in mj_nextActivation above, a projection applied at integration time
     for (int i=0; i < nactuator; i++) {
       mjtDyn dyntype = m->actuator_dyntype[i];
       if (dyntype != mjDYN_INTEGRATOR && dyntype != mjDYN_FILTER &&
@@ -1644,8 +1658,8 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
       if (m->wrap_type[adr] == mjWRAP_JOINT) {
         int num = m->tendon_num[i];
         for (int j = 0; j < num; j++) {
-          int jntid = m->wrap_objid[adr + j];
-          L_next += m->wrap_prm[adr + j] * d->qpos[m->jnt_qposadr[jntid]];
+          int jntid = m->wrap_objid[adr+j];
+          L_next += m->wrap_prm[adr+j] * d->qpos[m->jnt_qposadr[jntid]];
         }
       } else {
         int rownnz = m->ten_J_rownnz[i];
@@ -2107,7 +2121,8 @@ void mj_commit(const mjModel* m, mjData* d, const mjtNum* act_dot,
   advanceFinish(m, d, d->qvel);
 }
 
-// Euler integrator, semi-implicit in velocity, possibly skipping factorisation
+
+// Euler integrator, semi-implicit in velocity, possibly skipping factorization
 void mj_EulerSkip(const mjModel* m, mjData* d, int skipfactor) {
   TM_START;
   mj_markStack(d);
@@ -2208,13 +2223,13 @@ void mj_discrete(const mjModel* m, mjData* d) {
 
 
 // RK4 tableau
-const mjtNum RK4_A[9] = {
+static const mjtNum RK4_A[9] = {
   0.5,    0,      0,
   0,      0.5,    0,
   0,      0,      1
 };
 
-const mjtNum RK4_B[4] = {
+static const mjtNum RK4_B[4] = {
   1.0/6.0, 1.0/3.0, 1.0/3.0, 1.0/6.0
 };
 
@@ -2241,7 +2256,7 @@ static void rkCorrectVel(const mjModel* m, mjtNum* vel, const mjtNum* dqvel, mjt
 
 
 // Runge Kutta explicit order-N integrator
-//  (A,B) is the tableau, C is set to row_sum(A)
+//  (A,B) is the tableau, C is set to row_sum(A); only N=4 is supported
 void mj_RungeKutta(const mjModel* m, mjData* d, int N) {
   int nv = m->nv, nq = m->nq, na = m->na;
   mjtNum h = m->opt.timestep, time = d->time;
@@ -2282,6 +2297,8 @@ void mj_RungeKutta(const mjModel* m, mjData* d, int N) {
     mju_copy(X[0]+nq+nv, d->act, na);
     mju_copy(F[0]+nv, d->act_dot, na);
   }
+
+  // save stage-0 derived fields read by advanceStart/advanceFinish before stages overwrite d
   mjtNum *actuator_length0 = NULL, *actuator_velocity0 = NULL;
   if (na && m->nout && !mjDISABLED(mjDSBL_ACTUATION)) {
     int save_len = 0, save_vel = 0;
@@ -2451,7 +2468,7 @@ void mj_checkDiscrete(const mjModel* m) {
     mjERROR("flag ipc requires solver='Newton' or 'CG'");
   }
 
-  // inverse dynamics is not supported under the flag (mj_discreteAcc), and this option runs it
+  // inverse dynamics is not supported under the flag (discreteAcc), and this option runs it
   // on every step
   if (mjENABLED(mjENBL_IPC) && mjENABLED(mjENBL_FWDINV)) {
     mjERROR("flag ipc does not support flag fwdinv: inverse dynamics is not available");
@@ -2543,7 +2560,7 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
     // implicit
     if (m->opt.integrator == mjINT_IMPLICIT) {
       // compute analytical derivative qDeriv
-      mjd_smooth_vel(m, d, /* flg_bias = */ 1);
+      mjd_smooth_vel(m, d, /*flg_bias=*/1);
 
       // gather qLU <- M (lower to full)
       mju_gatherMasked(d->qLU, d->M, m->mapM2D, nD);
@@ -2555,7 +2572,7 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
     // implicitfast
     else if (m->opt.integrator == mjINT_IMPLICITFAST) {
       // compute analytical derivative qDeriv; skip rne derivative
-      mjd_smooth_vel(m, d, /* flg_bias = */ 0);
+      mjd_smooth_vel(m, d, /*flg_bias=*/0);
 
       // modified mass matrix: gather qH <- qDeriv (full to lower)
       mju_gather(d->qH, d->qDeriv, m->mapD2M, nC);
@@ -2574,7 +2591,10 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
           mju_copy(d->qH + m->M_rowadr[adr+r], d->M + m->M_rowadr[adr+r], m->M_rownnz[adr+r]);
         }
       }
-    } else {
+    }
+
+    // unsupported integrator
+    else {
       mjERROR("integrator must be implicit or implicitfast");
     }
 
@@ -2599,14 +2619,17 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
   if (m->opt.integrator == mjINT_IMPLICIT) {
     mju_solveLUSparse(qacc, d->qLU, qfrc, nv, m->D_rownnz, m->D_rowadr, m->D_diag, m->D_colind,
                       dof_awake_ind);
-  } else {
-    // implicitfast
+  }
+
+  // implicitfast
+  else {
     if (sleep_filter) {
       mju_copyInd(qacc, qfrc, dof_awake_ind, nv);
     } else {
       mju_copy(qacc, qfrc, nv);
     }
-    mj_solveLD(qacc, d->qH, d->qHDiagInv, nv, 1, m->M_rownnz, m->M_rowadr, m->M_colind, dof_awake_ind);
+    mj_solveLD(qacc, d->qH, d->qHDiagInv, nv, 1,
+               m->M_rownnz, m->M_rowadr, m->M_colind, dof_awake_ind);
   }
 
   // implicitfast: local unsymmetric solve for standalone free bodies
@@ -2651,9 +2674,13 @@ void mj_implicit(const mjModel* m, mjData* d) {
 // under the ipc flag a model with an IPC-owned flex takes its constraint solves inside mj_ipc, so
 // the forward pipeline skips its own (mj_ipc would discard it); a rigid-only model keeps it
 static int ipcSkipConstraint(const mjModel* m) {
-  if (!mjENABLED(mjENBL_IPC)) return 0;
+  if (!mjENABLED(mjENBL_IPC)) {
+    return 0;
+  }
   for (int i = 0; i < m->nflex; i++) {
-    if (mjc_ipcOwnsFlexFlex(m, i, i)) return 1;
+    if (mjc_ipcOwnsFlexFlex(m, i, i)) {
+      return 1;
+    }
   }
   return 0;
 }
@@ -2863,6 +2890,6 @@ void mj_step2(const mjModel* m, mjData* d) {
     mj_Euler(m, d);
   }
 
-  d->timer[mjTIMER_STEP].number--;
+  d->timer[mjTIMER_STEP].number--;  // step was already counted in mj_step1
   TM_END(mjTIMER_STEP);
 }

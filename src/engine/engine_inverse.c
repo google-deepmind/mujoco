@@ -25,9 +25,9 @@
 #include "engine/engine_core_smooth.h"
 #include "engine/engine_core_util.h"
 #include "engine/engine_derivative.h"
-#include "engine/engine_memory.h"
-#include "engine/engine_macro.h"
 #include "engine/engine_forward.h"
+#include "engine/engine_macro.h"
+#include "engine/engine_memory.h"
 #include "engine/engine_metric.h"
 #include "engine/engine_sensor.h"
 #include "engine/engine_support.h"
@@ -88,9 +88,9 @@ void mj_invVelocity(const mjModel* m, mjData* d) {
 
 
 // convert discrete-time qacc to continuous-time qacc
-static void mj_discreteAcc(const mjModel* m, mjData* d) {
+static void discreteAcc(const mjModel* m, mjData* d) {
   int nv = m->nv, nC = m->nC, nD = m->nD, dof_damping;
-  mjtNum *qacc = d->qacc;
+  mjtNum* qacc = d->qacc;
 
   mj_markStack(d);
   mjtNum* qfrc = mjSTACKALLOC(d, nv, mjtNum);
@@ -146,7 +146,7 @@ static void mj_discreteAcc(const mjModel* m, mjData* d) {
 
   case mjINT_IMPLICIT:
     // compute qDeriv
-    mjd_smooth_vel(m, d, /* flg_bias = */ 1);
+    mjd_smooth_vel(m, d, /*flg_bias=*/1);
 
     // gather qLU <- M (lower to full), in scratch: d->qLU holds the forward factorization
     mjtNum* qLU = mjSTACKALLOC(d, nD, mjtNum);
@@ -162,7 +162,7 @@ static void mj_discreteAcc(const mjModel* m, mjData* d) {
 
   case mjINT_IMPLICITFAST:
     // compute analytical derivative qDeriv; skip rne derivative
-    mjd_smooth_vel(m, d, /* flg_bias = */ 0);
+    mjd_smooth_vel(m, d, /*flg_bias=*/0);
 
     // modified mass matrix: gather qH <- qDeriv (full to lower), in scratch: d->qH holds the
     // forward factorization
@@ -274,7 +274,7 @@ void mj_inverseSkip(const mjModel* m, mjData* d,
     mju_copy(qacc, d->qacc, nv);
 
     // modify qacc in-place
-    mj_discreteAcc(m, d);
+    discreteAcc(m, d);
   }
 
   // acceleration-dependent
@@ -299,7 +299,7 @@ void mj_inverseSkip(const mjModel* m, mjData* d,
     mj_effMulAdd(m, d, Ma, d->qacc, /*flg_contact=*/1);
 
     // decoupled standalone free bodies took the local gyroscopic solve in the forward
-    // pass (mj_discreteGyro): mirror it, overwriting their rows with the local product
+    // pass (discreteGyro): mirror it, overwriting their rows with the local product
     if (m->ntree) {
       int* jnts = mjSTACKALLOC(d, m->ntree, int);
       int njnt = mjd_freeGyroJoints(m, d, jnts);
@@ -343,7 +343,7 @@ void mj_inverse(const mjModel* m, mjData* d) {
 
 // compare forward and inverse dynamics, without changing results of forward
 //    fwdinv[0] = norm(qfrc_constraint(forward) - qfrc_constraint(inverse))
-//    fwdinv[1] = norm(qfrc_applied(forward) - qfrc_inverse)
+//    fwdinv[1] = norm(qfrc_applied + J'*xfrc_applied + qfrc_actuator - qfrc_inverse)
 void mj_compareFwdInv(const mjModel* m, mjData* d) {
   int nv = m->nv, nefc = d->nefc;
   mjtNum *qforce, *dif, *save_qfrc_constraint, *save_efc_force;
@@ -370,7 +370,7 @@ void mj_compareFwdInv(const mjModel* m, mjData* d) {
   mju_copy(save_qfrc_constraint, d->qfrc_constraint, nv);
   mju_copy(save_efc_force, d->efc_force, nefc);
 
-  // run inverse dynamics, do not update position and velocity,
+  // run inverse dynamics, do not update position and velocity
   mj_inverseSkip(m, d, mjSTAGE_VEL, 1);  // 1: do not recompute sensors and energy
 
   // compute statistics
