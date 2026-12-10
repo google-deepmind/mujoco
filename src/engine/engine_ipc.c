@@ -587,6 +587,22 @@ static void ipc_tangentQacc(const mjModel* m, const mjData* d, const mjtNum* w, 
 }
 
 
+// insertion-sort parallel (idx, val) arrays ascending by idx
+static void ipc_sortColVal(int* idx, mjtNum* val, int n) {
+  for (int i=1; i < n; i++) {
+    int ci = idx[i], j = i - 1;
+    mjtNum vi = val[i];
+    while (j >= 0 && idx[j] > ci) {
+      idx[j+1] = idx[j];
+      val[j+1] = val[j];
+      j--;
+    }
+    idx[j+1] = ci;
+    val[j+1] = vi;
+  }
+}
+
+
 // Suppress exact coincident-support same-type duplicates after ipc_gapLoop (e.g., two
 // mjcFLEX_VERT_TRI, two mjcFLEX_EDGE_EDGE, or two mjcGEOM_CORNER_TRI pairs sharing a seam edge or
 // vertex). All pairs remain in aset for CCD; suppressed duplicates transfer their multiplier lam
@@ -631,17 +647,7 @@ static void ipc_seamDedup(mjData* d, ipcCon* aset, int naset, const mjtNum* mass
     }
     if (!kn) continue;
     // sort active vertices ascending together with their weights
-    for (int i=1; i < kn; i++) {
-      int v = kv[i], j = i - 1;
-      mjtNum w = kw[i];
-      while (j >= 0 && kv[j] > v) {
-        kv[j + 1] = kv[j];
-        kw[j + 1] = kw[j];
-        j--;
-      }
-      kv[j + 1] = v;
-      kw[j + 1] = w;
-    }
+    ipc_sortColVal(kv, kw, kn);
     // normalize sign by the smallest active vertex so swapped edge-edge / vert-tri sides match
     mjtNum sgn = kw[0] >= 0 ? 1.0 : -1.0;
     if (sgn < 0) {
@@ -910,6 +916,14 @@ static void ipc_flexVertArea(const mjModel* m, int fk, mjtNum* varea) {
 }
 
 
+// effective interpolated vertex mass capped relative to max incident node mass
+static mjtNum ipc_capInterpMass(mjtNum numer, mjtNum denom, mjtNum m_dyn_max) {
+  mjtNum mv = numer / denom;
+  mjtNum mcap = 1e4 * m_dyn_max;
+  return mv < mcap ? mv : mcap;
+}
+
+
 // lazily compute effective mass (1 / sum_j w_j^2 / m_j), rest dual areas (once per flex), and
 // dynamic-dof count vxdof[v] for any interpolated-flex vertex touched by the active set aset
 static void ipc_ensureInterpVerts(const mjModel* m, const ipcInterp* inp, const ipcCon* aset,
@@ -953,9 +967,7 @@ static void ipc_ensureInterpVerts(const mjModel* m, const ipcInterp* inp, const 
       }
       inp->vxdof[v] = nd;
       if (inv_m > 0) {
-        mjtNum mv = 1.0 / inv_m;
-        mjtNum mcap = 1e4 * m_dyn_max;
-        mass[v] = mv < mcap ? mv : mcap;
+        mass[v] = ipc_capInterpMass(1.0, inv_m, m_dyn_max);
       } else {
         mass[v] = 0;
       }
@@ -1056,13 +1068,9 @@ static void ipc_updateActiveAreaMass(const mjModel* m, mjData* d, const ipcInter
       }
     }
     if (vact[v] && inv_m_act > 0 && inp->varea[v] > 0) {
-      mjtNum mv = inp->varea[v] / inv_m_act;
-      mjtNum mcap = 1e4 * m_dyn_max;
-      mass[v] = mv < mcap ? mv : mcap;
+      mass[v] = ipc_capInterpMass(inp->varea[v], inv_m_act, m_dyn_max);
     } else if (inv_m > 0) {
-      mjtNum mv = 1.0 / inv_m;
-      mjtNum mcap = 1e4 * m_dyn_max;
-      mass[v] = mv < mcap ? mv : mcap;
+      mass[v] = ipc_capInterpMass(1.0, inv_m, m_dyn_max);
     } else {
       mass[v] = 0;
     }
@@ -1234,17 +1242,8 @@ static void ipc_efcPublish(const mjModel* m, mjData* d, ipcEfcRows* saved, int n
         colind[adr + 3*esnpt[c] + i] = esxdof[esxadr[c] + i];
         J[adr + 3*esnpt[c] + i] = esxval[esxadr[c] + i];
       }
-      for (int i=1; i < n; i++) {  // insertion sort of (colind, J); n is a few dozen at most
-        int ci = colind[adr + i], j = i - 1;
-        mjtNum vi = J[adr + i];
-        while (j >= 0 && colind[adr + j] > ci) {
-          colind[adr + j + 1] = colind[adr + j];
-          J[adr + j + 1] = J[adr + j];
-          j--;
-        }
-        colind[adr + j + 1] = ci;
-        J[adr + j + 1] = vi;
-      }
+      // insertion sort of (colind, J); n is a few dozen at most
+      ipc_sortColVal(colind + adr, J + adr, n);
       // merge repeated columns: the chains of two pinned corners on one body overlap
       int w = 0;
       for (int i=0; i < n; i++) {
@@ -1453,19 +1452,7 @@ static int ipc_addInterpRow(const mjModel* m, const mjData* d, const ipcCon* con
       if (w == 0) continue;
       int ni = n0 + cnode[q];
       if (inp->ndofadr[ni] < 0 && inp->npjnv[ni] <= 0) continue;  // static node
-      int i = 0;
-      while (i < npn && pnode[i] < ni) i++;
-      if (i < npn && pnode[i] == ni) {
-        pnw[i] += w;
-      } else {
-        for (int j=npn; j > i; j--) {
-          pnode[j] = pnode[j - 1];
-          pnw[j] = pnw[j - 1];
-        }
-        pnode[i] = ni;
-        pnw[i] = w;
-        npn++;
-      }
+      npn = ipc_rowAdd(pnode, pnw, npn, ni, w);
     }
   }
   for (int i=0; i < npn; i++) {

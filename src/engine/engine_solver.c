@@ -61,7 +61,7 @@ static inline mjtNum dot2(const mjtNum vec1[2], const mjtNum vec2[2]) {
 
 
 // save solver statistics
-static void saveStats(const mjModel* m, mjData* d, int island, int iter,
+static void saveStats(mjData* d, int island, int iter,
                       mjtNum improvement, mjtNum gradient, mjtNum lineslope,
                       int nactive, int nchange, int neval, int nupdate) {
   // if island out of range, return
@@ -91,8 +91,8 @@ static void saveStats(const mjModel* m, mjData* d, int island, int iter,
 }
 
 
-// finalize dual solver: map to joint space
-static void dualFinish(const mjModel* m, mjData* d) {
+// finalize dual solver: map efc_force to joint space
+void mj_dualFinish(const mjModel* m, mjData* d) {
   // map constraint force to joint space
   mj_mulJacTVec(m, d, d->qfrc_constraint, d->efc_force);
 
@@ -104,9 +104,17 @@ static void dualFinish(const mjModel* m, mjData* d) {
 }
 
 
-// map efc_force to joint space after dual solve
-void mj_dualFinish(const mjModel* m, mjData* d) {
-  dualFinish(m, d);
+// write 1/diag (or interleaved 1/diag, 1/(1/diag) for bit-exact costChange parity) at slot c
+static inline void storeARdiag(mjtNum* restrict res, int c, int interleaved,
+                               mjtNum diag_raw, mjtNum R_i, int flg_subR) {
+  mjtNum diag = flg_subR ? mju_max(mjMINVAL, diag_raw - R_i) : diag_raw;
+  mjtNum inv = 1 / diag;
+  if (interleaved) {
+    res[2*c+0] = inv;
+    res[2*c+1] = 1 / inv;  // 1/inv matches 1/ARinv[c] in costChange for bit-exactness
+  } else {
+    res[c] = inv;
+  }
 }
 
 
@@ -133,14 +141,7 @@ static void ARdiaginv(const mjModel* m, const mjData* d,
       for (int j=0; j < nnz; j++) {
         int adr = adr0 + j;
         if (i == colind[adr]) {
-          mjtNum diag = flg_subR ? mju_max(mjMINVAL, AR[adr] - R[i]) : AR[adr];
-          mjtNum inv = 1 / diag;
-          if (interleaved) {
-            res[2*c+0] = inv;
-            res[2*c+1] = 1 / inv;  // 1/inv matches 1/ARinv[c] in costChange for bit-exactness
-          } else {
-            res[c] = inv;
-          }
+          storeARdiag(res, c, interleaved, AR[adr], R[i], flg_subR);
 
           // record diagonal column offset for O(1) elliptic block extraction
           if (diagoff) {
@@ -158,14 +159,7 @@ static void ARdiaginv(const mjModel* m, const mjData* d,
     for (int c=0; c < nefc; c++) {
       int i = efclist ? efclist[c] : c;
       int adr = i * (d_nefc + 1);
-      mjtNum diag = flg_subR ? mju_max(mjMINVAL, AR[adr] - R[i]) : AR[adr];
-      mjtNum inv = 1 / diag;
-      if (interleaved) {
-        res[2*c+0] = inv;
-        res[2*c+1] = 1 / inv;  // 1/inv matches 1/ARinv[c] in costChange for bit-exactness
-      } else {
-        res[c] = inv;
-      }
+      storeARdiag(res, c, interleaved, AR[adr], R[i], flg_subR);
     }
   }
 }
@@ -1348,7 +1342,7 @@ static void solPGS(const mjModel* m, mjData* d, int island,
       int nchange = 0;
       int nactive = dualStateUpdate(d, force, d->efc_state, ne, nf, nefc,
                                     efclist, has_elliptic, &nchange);
-      saveStats(m, d, island_stat, iter, improvement, 0, 0, nactive, nchange, 0, 0);
+      saveStats(d, island_stat, iter, improvement, 0, 0, nactive, nchange, 0, 0);
     }
 
     // Nesterov gradient restart (O'Donoghue-Candès): reset when correction opposes extrapolation
@@ -1613,7 +1607,7 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
     // save noslip stats after all the entries from regular solver
     if (island_stat < mjNISLAND) {
       int stats_iter = iter + d->solver_niter[island_stat];
-      saveStats(m, d, island_stat, stats_iter, improvement, 0, 0, nactive, nchange, 0, 0);
+      saveStats(d, island_stat, stats_iter, improvement, 0, 0, nactive, nchange, 0, 0);
     }
 
     // increment iteration count
@@ -2904,34 +2898,29 @@ static mjtNum frictionCostDif(mjtNum start, mjtNum x, mjtNum f, mjtNum Rf, mjtNu
 }
 
 
+// classify elliptic cone ray coordinates (N, T) into top (1), bottom (2), or middle (3) zone
+static inline int ellipticZone(mjtNum N, mjtNum T, mjtNum mu) {
+  if (T <= 0) {
+    return (N < 0) ? 2 : 1;
+  }
+  if (N >= mu*T) {
+    return 1;  // top zone
+  }
+  if (mu*N + T <= 0) {
+    return 2;  // bottom zone
+  }
+  return 3;  // middle zone
+}
+
+
 // compute cost difference of an elliptic cone at a given alpha: cost(alpha) - cost(0)
 static mjtNum ellipticCostDif(const mjtNum* quad, mjtNum alpha, mjtNum mu,
                               mjtNum N, mjtNum T, mjtNum Tsqr_delta) {
   mjtNum U0 = quad[3], V0 = quad[4], T0 = quad[5], Dm = quad[6];
 
-  // determine zone at alpha=0
-  int zone0 = 0;
-  if (T0 <= 0) {
-    zone0 = (U0 < 0) ? 2 : 1;
-  } else if (U0 >= mu*T0) {
-    zone0 = 1;  // top zone
-  } else if (mu*U0 + T0 <= 0) {
-    zone0 = 2;  // bottom zone
-  } else {
-    zone0 = 3;  // middle zone
-  }
-
-  // determine zone at alpha
-  int zone_alpha = 0;
-  if (T <= 0) {
-    zone_alpha = (N < 0) ? 2 : 1;  // bottom or top zone
-  } else if (N >= mu*T) {
-    zone_alpha = 1;  // top zone
-  } else if (mu*N + T <= 0) {
-    zone_alpha = 2;  // bottom zone
-  } else {
-    zone_alpha = 3;  // middle zone
-  }
+  // determine zones at alpha=0 and alpha
+  int zone0 = ellipticZone(U0, T0, mu);
+  int zone_alpha = ellipticZone(N, T, mu);
 
   // both top zone
   if (zone0 == 1 && zone_alpha == 1) {
@@ -3889,10 +3878,34 @@ static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrima
 }
 
 
+// compute res = Mtilde * vec (M plus active effective metric terms)
+static void primalMulMtilde(const mjPrimalContext* ctx, mjtNum* res, const mjtNum* vec) {
+  mju_mulSymVecSparse(res, ctx->M, vec, ctx->nv, ctx->M_rownnz, ctx->M_rowadr, ctx->M_colind);
+  if (ctx->flg_metric) {
+    if (ctx->island < 0) {
+      mj_effMulAdd(ctx->fm, ctx->fd, res, vec, /*flg_contact=*/1);
+    } else {
+      mj_effMulAddIsland(ctx->fm, ctx->fd, res, vec, ctx->island);
+    }
+  }
+}
+
+
+// compute res = J * vec (dense or sparse)
+static void primalMulJ(const mjPrimalContext* ctx, mjtNum* res, const mjtNum* vec) {
+  if (!ctx->is_sparse) {
+    mju_mulMatVec(res, ctx->J, vec, ctx->nefc, ctx->nv);
+  } else {
+    mju_mulMatVecSparse(res, ctx->J, vec, ctx->nefc,
+                        ctx->J_rownnz, ctx->J_rowadr, ctx->J_colind, ctx->J_rowsuper);
+  }
+}
+
+
 // line search
 static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_iterations,
                            mjtNum* improvement) {
-  int nv = ctx->nv, nefc = ctx->nefc;
+  int nv = ctx->nv;
   mjPrimalPnt p0, p1, p2;
 
   // clear results
@@ -3913,24 +3926,9 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
   mjtNum gtol = tolerance * snorm / ctx->scale;
   mjtNum slopescl = ctx->scale / snorm;
 
-  // compute Mv = Mtilde * v
-  mju_mulSymVecSparse(ctx->Mv, ctx->M, ctx->search, nv,
-                      ctx->M_rownnz, ctx->M_rowadr, ctx->M_colind);
-  if (ctx->flg_metric) {
-    if (ctx->island < 0) {
-      mj_effMulAdd(ctx->fm, ctx->fd, ctx->Mv, ctx->search, /*flg_contact=*/1);
-    } else {
-      mj_effMulAddIsland(ctx->fm, ctx->fd, ctx->Mv, ctx->search, ctx->island);
-    }
-  }
-
-  // compute Jv = J * search  (dense or sparse)
-  if (!ctx->is_sparse) {
-    mju_mulMatVec(ctx->Jv, ctx->J, ctx->search, nefc, nv);
-  } else {
-    mju_mulMatVecSparse(ctx->Jv, ctx->J, ctx->search, nefc,
-                        ctx->J_rownnz, ctx->J_rowadr, ctx->J_colind, ctx->J_rowsuper);
-  }
+  // compute Mv = Mtilde * v and Jv = J * search
+  primalMulMtilde(ctx, ctx->Mv, ctx->search);
+  primalMulJ(ctx, ctx->Jv, ctx->search);
 
   // prepare quadratics and cones
   PrimalPrepare(ctx);
@@ -4190,6 +4188,28 @@ static int primalSeedModelPerm(const mjModel* m, const mjData* d, const mjPrimal
 }
 
 
+// set symmetric block adjacency bits for strict lower-triangle entries of a CSR matrix
+static void addLowerBlockEdges(uint64_t* restrict adj, int words, int nv,
+                               const int* restrict dof2blk, const int* restrict rowadr,
+                               const int* restrict rownnz, const int* restrict colind) {
+  for (int r=0; r < nv; r++) {
+    int br = dof2blk[r];
+    int end = rowadr[r] + rownnz[r];
+    for (int j=rowadr[r]; j < end; j++) {
+      int c = colind[j];
+      if (c >= r) {
+        break;
+      }
+      int bc = dof2blk[c];
+      if (bc != br) {
+        adj[(size_t)br*words+(bc>>6)] |= 1ULL << (bc & 63);
+        adj[(size_t)bc*words+(br>>6)] |= 1ULL << (br & 63);
+      }
+    }
+  }
+}
+
+
 // compute minimum-degree DOF ordering on supernode blocks and adopt it if Cholesky flops drop
 static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
                              size_t cg_bytes, size_t loop_bytes) {
@@ -4240,37 +4260,9 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
     memset(adj, 0, md_bit_cnt * sizeof(uint64_t));
 
     // add undirected block edges from M, discrete metric S, and unique supernode rows of J
-    for (int r=0; r < nv; r++) {
-      int br = dof2blk[r];
-      int end = ctx->M_rowadr[r] + ctx->M_rownnz[r];
-      for (int j=ctx->M_rowadr[r]; j < end; j++) {
-        int c = ctx->M_colind[j];
-        if (c >= r) {
-          break;
-        }
-        int bc = dof2blk[c];
-        if (bc != br) {
-          adj[(size_t)br*words+(bc>>6)] |= 1ULL << (bc & 63);
-          adj[(size_t)bc*words+(br>>6)] |= 1ULL << (br & 63);
-        }
-      }
-    }
+    addLowerBlockEdges(adj, words, nv, dof2blk, ctx->M_rowadr, ctx->M_rownnz, ctx->M_colind);
     if (ctx->nS) {
-      for (int r=0; r < nv; r++) {
-        int br = dof2blk[r];
-        int end = ctx->S_rowadr[r] + ctx->S_rownnz[r];
-        for (int j=ctx->S_rowadr[r]; j < end; j++) {
-          int c = ctx->S_colind[j];
-          if (c >= r) {
-            break;
-          }
-          int bc = dof2blk[c];
-          if (bc != br) {
-            adj[(size_t)br*words+(bc>>6)] |= 1ULL << (bc & 63);
-            adj[(size_t)bc*words+(br>>6)] |= 1ULL << (br & 63);
-          }
-        }
-      }
+      addLowerBlockEdges(adj, words, nv, dof2blk, ctx->S_rowadr, ctx->S_rownnz, ctx->S_colind);
     }
     int has_dyn_edges = 0;
     for (int i=0; i < nefc; i++) {
@@ -4459,13 +4451,7 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
         int nnz = ctx->HJT_rownnz[r];
         const int* c0 = ctx->HJT_colind + ctx->HJT_rowadr[r];
         const int* c1 = ctx->HJT_colind + ctx->HJT_rowadr[r+1];
-        match = 1;
-        for (int k=0; k < nnz; k++) {
-          if (c0[k] != c1[k]) {
-            match = 0;
-            break;
-          }
-        }
+        match = (nnz == 0 || mju_compare(c0, c1, nnz));
       }
       ctx->HJT_rowsuper[r] = match ? ctx->HJT_rowsuper[r+1] + 1 : 0;
     }
@@ -5779,7 +5765,7 @@ static int primalSolvePass(const mjModel* m, mjData* d, mjPrimalContext* ctx,
     mjtNum improvement = scale * ls_improvement;
     mjtNum grad_norm = mju_norm(ctx->grad, nv);
     mjtNum gradient = scale * grad_norm;
-    saveStats(m, d, island, *total_iter, improvement, gradient, ctx->LSslope,
+    saveStats(d, island, *total_iter, improvement, gradient, ctx->LSslope,
               ctx->nactive, nchange, ctx->LSiter, ctx->nupdate);
 
     // Newton decrement: 0.5*grad'*H^-1*grad, the model's predicted improvement of the
@@ -5883,25 +5869,9 @@ static void mj_solPrimal(const mjModel* m, mjData* d, int island, int maxiter, i
   int nefc = ctx.nefc;
   int* oldstate = ctx.oldstate;
 
-  // compute Ma = Mtilde * qacc
-  mju_mulSymVecSparse(ctx.Ma, ctx.M, ctx.qacc, nv,
-                      ctx.M_rownnz, ctx.M_rowadr, ctx.M_colind);
-  if (ctx.flg_metric) {
-    if (ctx.island < 0) {
-      mj_effMulAdd(m, d, ctx.Ma, ctx.qacc, /*flg_contact=*/1);
-    } else {
-      mj_effMulAddIsland(m, d, ctx.Ma, ctx.qacc, ctx.island);
-    }
-  }
-
-
-  // compute Jaref = J * qacc - aref  (dense or sparse)
-  if (!ctx.is_sparse) {
-    mju_mulMatVec(ctx.Jaref, ctx.J, ctx.qacc, nefc, nv);
-  } else {
-    mju_mulMatVecSparse(ctx.Jaref, ctx.J, ctx.qacc, nefc,
-                        ctx.J_rownnz, ctx.J_rowadr, ctx.J_colind, ctx.J_rowsuper);
-  }
+  // compute Ma = Mtilde * qacc and Jaref = J * qacc - aref
+  primalMulMtilde(&ctx, ctx.Ma, ctx.qacc);
+  primalMulJ(&ctx, ctx.Jaref, ctx.qacc);
   mju_subFrom(ctx.Jaref, ctx.efc_aref, nefc);
 
   // first update
