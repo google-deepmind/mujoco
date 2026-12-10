@@ -2318,202 +2318,60 @@ int mju_round(mjtNum x) {
 }
 
 
+// mapping between object type ids and names
+static const struct {
+  mjtObj type;
+  const char* name;
+} kObjTypes[] = {
+  {mjOBJ_BODY,     "body"},
+  {mjOBJ_XBODY,    "xbody"},
+  {mjOBJ_JOINT,    "joint"},
+  {mjOBJ_DOF,      "dof"},
+  {mjOBJ_GEOM,     "geom"},
+  {mjOBJ_SITE,     "site"},
+  {mjOBJ_CAMERA,   "camera"},
+  {mjOBJ_LIGHT,    "light"},
+  {mjOBJ_FLEX,     "flex"},
+  {mjOBJ_MESH,     "mesh"},
+  {mjOBJ_SKIN,     "skin"},
+  {mjOBJ_HFIELD,   "hfield"},
+  {mjOBJ_TEXTURE,  "texture"},
+  {mjOBJ_MATERIAL, "material"},
+  {mjOBJ_PAIR,     "pair"},
+  {mjOBJ_EXCLUDE,  "exclude"},
+  {mjOBJ_EQUALITY, "equality"},
+  {mjOBJ_TENDON,   "tendon"},
+  {mjOBJ_ACTUATOR, "actuator"},
+  {mjOBJ_SENSOR,   "sensor"},
+  {mjOBJ_NUMERIC,  "numeric"},
+  {mjOBJ_TEXT,     "text"},
+  {mjOBJ_TUPLE,    "tuple"},
+  {mjOBJ_KEY,      "key"},
+  {mjOBJ_PLUGIN,   "plugin"},
+  {mjOBJ_FRAME,    "frame"},
+};
+static const int kNumObjTypes = (int) (sizeof(kObjTypes) / sizeof(kObjTypes[0]));
+
+
 // convert type id to type name
 const char* mju_type2Str(int type) {
-  switch ((mjtObj) type) {
-  case mjOBJ_BODY:
-    return "body";
-
-  case mjOBJ_XBODY:
-    return "xbody";
-
-  case mjOBJ_JOINT:
-    return "joint";
-
-  case mjOBJ_DOF:
-    return "dof";
-
-  case mjOBJ_GEOM:
-    return "geom";
-
-  case mjOBJ_SITE:
-    return "site";
-
-  case mjOBJ_CAMERA:
-    return "camera";
-
-  case mjOBJ_LIGHT:
-    return "light";
-
-  case mjOBJ_FLEX:
-    return "flex";
-
-  case mjOBJ_MESH:
-    return "mesh";
-
-  case mjOBJ_SKIN:
-    return "skin";
-
-  case mjOBJ_HFIELD:
-    return "hfield";
-
-  case mjOBJ_TEXTURE:
-    return "texture";
-
-  case mjOBJ_MATERIAL:
-    return "material";
-
-  case mjOBJ_PAIR:
-    return "pair";
-
-  case mjOBJ_EXCLUDE:
-    return "exclude";
-
-  case mjOBJ_EQUALITY:
-    return "equality";
-
-  case mjOBJ_TENDON:
-    return "tendon";
-
-  case mjOBJ_ACTUATOR:
-    return "actuator";
-
-  case mjOBJ_SENSOR:
-    return "sensor";
-
-  case mjOBJ_NUMERIC:
-    return "numeric";
-
-  case mjOBJ_TEXT:
-    return "text";
-
-  case mjOBJ_TUPLE:
-    return "tuple";
-
-  case mjOBJ_KEY:
-    return "key";
-
-  case mjOBJ_PLUGIN:
-    return "plugin";
-
-  case mjOBJ_FRAME:
-    return "frame";
-
-  default:
-    return 0;
+  for (int i=0; i < kNumObjTypes; i++) {
+    if ((int) kObjTypes[i].type == type) {
+      return kObjTypes[i].name;
+    }
   }
+  return 0;
 }
 
 
 // convert type name to type id
 int mju_str2Type(const char* str) {
-  if (!strcmp(str, "body")) {
-    return mjOBJ_BODY;
+  for (int i=0; i < kNumObjTypes; i++) {
+    if (!strcmp(str, kObjTypes[i].name)) {
+      return kObjTypes[i].type;
+    }
   }
-
-  else if (!strcmp(str, "xbody")) {
-    return mjOBJ_XBODY;
-  }
-
-  else if (!strcmp(str, "joint")) {
-    return mjOBJ_JOINT;
-  }
-
-  else if (!strcmp(str, "dof")) {
-    return mjOBJ_DOF;
-  }
-
-  else if (!strcmp(str, "geom")) {
-    return mjOBJ_GEOM;
-  }
-
-  else if (!strcmp(str, "site")) {
-    return mjOBJ_SITE;
-  }
-
-  else if (!strcmp(str, "camera")) {
-    return mjOBJ_CAMERA;
-  }
-
-  else if (!strcmp(str, "light")) {
-    return mjOBJ_LIGHT;
-  }
-
-  else if (!strcmp(str, "flex")) {
-    return mjOBJ_FLEX;
-  }
-
-  else if (!strcmp(str, "mesh")) {
-    return mjOBJ_MESH;
-  }
-
-  else if (!strcmp(str, "skin")) {
-    return mjOBJ_SKIN;
-  }
-
-  else if (!strcmp(str, "hfield")) {
-    return mjOBJ_HFIELD;
-  }
-
-  else if (!strcmp(str, "texture")) {
-    return mjOBJ_TEXTURE;
-  }
-
-  else if (!strcmp(str, "material")) {
-    return mjOBJ_MATERIAL;
-  }
-
-  else if (!strcmp(str, "pair")) {
-    return mjOBJ_PAIR;
-  }
-
-  else if (!strcmp(str, "exclude")) {
-    return mjOBJ_EXCLUDE;
-  }
-
-  else if (!strcmp(str, "equality")) {
-    return mjOBJ_EQUALITY;
-  }
-
-  else if (!strcmp(str, "tendon")) {
-    return mjOBJ_TENDON;
-  }
-
-  else if (!strcmp(str, "actuator")) {
-    return mjOBJ_ACTUATOR;
-  }
-
-  else if (!strcmp(str, "sensor")) {
-    return mjOBJ_SENSOR;
-  }
-
-  else if (!strcmp(str, "numeric")) {
-    return mjOBJ_NUMERIC;
-  }
-
-  else if (!strcmp(str, "text")) {
-    return mjOBJ_TEXT;
-  }
-
-  else if (!strcmp(str, "tuple")) {
-    return mjOBJ_TUPLE;
-  }
-
-  else if (!strcmp(str, "key")) {
-    return mjOBJ_KEY;
-  }
-
-  else if (!strcmp(str, "plugin")) {
-    return mjOBJ_PLUGIN;
-  }
-
-  else if (!strcmp(str, "frame")) {
-    return mjOBJ_FRAME;
-  }
-
-  else {
-    return mjOBJ_UNKNOWN;
-  }
+  return mjOBJ_UNKNOWN;
 }
 
 

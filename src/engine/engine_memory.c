@@ -135,6 +135,25 @@ void* mj_arenaAllocByte(mjData* d, size_t bytes, size_t alignment) {
 }
 
 
+// report stack overflow with optional caller location and message suffix
+static mjNOINLINE void stackOverflowError(const mjData* d, const char* caller, int line,
+                                          const char* suffix, uintptr_t max_bytes,
+                                          uintptr_t available, uintptr_t requested) {
+  char info[1024];
+  if (caller) {
+    snprintf(info, sizeof(info), " at %s, line %d", caller, line);
+  } else {
+    info[0] = '\0';
+  }
+  mju_error(
+      "mj_stackAlloc: out of memory, stack overflow%s%s\n"
+      "  max = %" PRIuPTR ", available = %" PRIuPTR ", requested = %" PRIuPTR
+      ", narena = %" PRIuPTR " (increase <size memory=\"...\"/>)\n"
+      "  nefc = %d, ncon = %d",
+      info, suffix, max_bytes, available, requested, (uintptr_t)d->narena, d->nefc, d->ncon);
+}
+
+
 // internal: allocate size bytes on the provided stack shard
 // declared inline so that modular arithmetic with specific alignments can be optimized out
 static inline void* stackallocinternal(mjData* d, mjStackInfo* stack_info, size_t size,
@@ -161,19 +180,8 @@ static inline void* stackallocinternal(mjData* d, mjStackInfo* stack_info, size_
   size_t stack_available_bytes = stack_info->top - stack_info->limit;
   size_t stack_required_bytes = stack_info->top - new_top_ptr;
   if (mjUNLIKELY(stack_required_bytes > stack_available_bytes)) {
-    char info[1024];
-    if (caller) {
-      snprintf(info, sizeof(info), " at %s, line %d", caller, line);
-    } else {
-      info[0] = '\0';
-    }
-    mju_error(
-        "mj_stackAlloc: out of memory, stack overflow%s\n"
-        "  max = %" PRIuPTR ", available = %" PRIuPTR ", requested = %" PRIuPTR
-        ", narena = %" PRIuPTR " (increase <size memory=\"...\"/>)\n"
-        "  nefc = %d, ncon = %d",
-        info, stack_info->bottom - stack_info->limit, stack_available_bytes,
-        stack_required_bytes, (uintptr_t)d->narena, d->nefc, d->ncon);
+    stackOverflowError(d, caller, line, "", stack_info->bottom - stack_info->limit,
+                       stack_available_bytes, stack_required_bytes);
   }
 
 #ifdef mjUSEASAN
@@ -217,20 +225,8 @@ static inline void* stackalloc(mjData* d, size_t size, size_t alignment,
     // check for stack overflow
     size_t stack_available_bytes = (size_t)d->narena - d->parena;
     if (mjUNLIKELY(old_pstack + alloc_size > stack_available_bytes)) {
-      char info[1024];
-      if (caller) {
-        snprintf(info, sizeof(info), " at %s, line %d", caller, line);
-      } else {
-        info[0] = '\0';
-      }
-      mju_error(
-          "mj_stackAlloc: out of memory, stack overflow%s (threadlock)\n"
-          "  max = %" PRIuPTR ", available = %" PRIuPTR ", requested = %" PRIuPTR
-          ", narena = %" PRIuPTR " (increase <size memory=\"...\"/>)\n"
-          "  nefc = %d, ncon = %d",
-          info, (uintptr_t)stack_available_bytes,
-          (uintptr_t)(stack_available_bytes - old_pstack),
-          (uintptr_t)alloc_size, (uintptr_t)d->narena, d->nefc, d->ncon);
+      stackOverflowError(d, caller, line, " (threadlock)", (uintptr_t)stack_available_bytes,
+                         (uintptr_t)(stack_available_bytes - old_pstack), (uintptr_t)alloc_size);
     }
 
     uintptr_t bottom = (uintptr_t)d->arena + (uintptr_t)d->narena;
@@ -249,9 +245,11 @@ static inline void* stackalloc(mjData* d, size_t size, size_t alignment,
 
 // mjStackInfo mark stack frame, inline so ASAN errors point to correct code unit
 #ifdef mjUSEASAN
-__attribute__((always_inline))
+static mjALWAYS_INLINE
+#else
+static inline
 #endif
-static inline void markstackinternal(mjData* d, mjStackInfo* stack_info) {
+void markstackinternal(mjData* d, mjStackInfo* stack_info) {
   size_t top_old = stack_info->top;
   mjStackFrame* s = (mjStackFrame*) stackallocinternal(
     d, stack_info, sizeof(mjStackFrame), _Alignof(mjStackFrame), NULL, 0);
@@ -286,9 +284,11 @@ void mj__markStack(mjData* d)
 
 // pop the top stack frame from stack_info (poisoning freed bytes under ASan)
 #ifdef mjUSEASAN
-__attribute__((always_inline))
+static mjALWAYS_INLINE
+#else
+static inline
 #endif
-static inline void freestackinternal(mjStackInfo* stack_info) {
+void freestackinternal(mjStackInfo* stack_info) {
   if (mjUNLIKELY(!stack_info->stack_base)) {
     return;
   }
