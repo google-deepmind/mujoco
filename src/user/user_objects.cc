@@ -299,6 +299,121 @@ void RotateInertia(double res[6], const double inert[6], const double quat[4]) {
   res[5] = rotated[5];
 }
 
+// resolve an element's plugin instance and check that it advertises capability
+const mjpPlugin* ResolveElementPlugin(mjCBase*           elem,
+                                      mjsPlugin&         plugin,
+                                      const std::string& plugin_name,
+                                      const std::string& plugin_instance_name,
+                                      int                capability,
+                                      const char*        missing_msg,
+                                      const char*        unsupported_msg,
+                                      bool               include_name_id = false) {
+  if (plugin_name.empty() && plugin_instance_name.empty()) {
+    if (include_name_id) { throw mjCError(elem, missing_msg, elem->name.c_str(), elem->id); }
+    throw mjCError(elem, missing_msg);
+  }
+
+  // resolve plugin instance, or create one if using the "plugin" attribute shortcut
+  mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
+  elem->model->ResolvePlugin(elem, plugin_name, plugin_instance_name, &plugin_instance);
+  plugin.element           = plugin_instance;
+  const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
+  if (!(pplugin->capabilityflags & capability)) {
+    throw mjCError(elem, unsupported_msg, pplugin->name);
+  }
+  return pplugin;
+}
+
+// resolve a namespaced object pair, order by body id, and return the packed body signature
+template <typename T, typename BodyIdFn>
+unsigned int ResolvePairReferences(mjCBase*        owner,
+                                   const mjCModel* m,
+                                   mjtObj          objtype,
+                                   const char*     not_found_msg,
+                                   std::string&    name1,
+                                   std::string&    name2,
+                                   std::string&    spec_name1,
+                                   std::string&    spec_name2,
+                                   T*&             obj1,
+                                   T*&             obj2,
+                                   BodyIdFn        body_id) {
+  name1 = owner->prefix + name1 + owner->suffix;
+  name2 = owner->prefix + name2 + owner->suffix;
+  obj1  = static_cast<T*>(m->FindObject(objtype, name1));
+  obj2  = static_cast<T*>(m->FindObject(objtype, name2));
+
+  if (!obj1 && obj2) {
+    name1 = spec_name1;
+    obj1  = static_cast<T*>(m->FindObject(objtype, name1));
+  }
+  if (obj1 && !obj2) {
+    name2 = spec_name2;
+    obj2  = static_cast<T*>(m->FindObject(objtype, name2));
+  }
+
+  if (!obj1) { throw mjCError(owner, not_found_msg, name1.c_str(), owner->id); }
+  if (!obj2) { throw mjCError(owner, not_found_msg, name2.c_str(), owner->id); }
+
+  // the names which a namespace gives are those of the spec from now on; without one they are
+  // left as written: those of a compiled pair/exclude are in the order of the bodies
+  if (!owner->prefix.empty() || !owner->suffix.empty()) {
+    spec_name1 = name1;
+    spec_name2 = name2;
+  }
+  owner->prefix.clear();
+  owner->suffix.clear();
+
+  // swap if body1 > body2
+  if (body_id(obj1) > body_id(obj2)) {
+    std::swap(name1, name2);
+    std::swap(obj1, obj2);
+  }
+
+  return (static_cast<unsigned int>(body_id(obj1)) << 16) + body_id(obj2);
+}
+
+// true if objtype has a spatial frame
+bool IsSpatialFrameObj(mjtObj objtype) {
+  return objtype == mjOBJ_BODY ||
+         objtype == mjOBJ_XBODY ||
+         objtype == mjOBJ_GEOM ||
+         objtype == mjOBJ_SITE ||
+         objtype == mjOBJ_CAMERA;
+}
+
+// validate a sensor dataspec bitmask in intprm[0]
+void CheckSensorDataspec(const mjCBase* sensor,
+                         int            dataspec,
+                         int            nbits,
+                         const char*    empty_msg,
+                         const char*    overflow_msg) {
+  if (dataspec <= 0) {
+    throw mjCError(sensor, "data spec (intprm[0]) must be positive, got %d", nullptr, dataspec);
+  }
+  int mask = (1 << nbits) - 1;
+  if (!(dataspec & mask)) { throw mjCError(sensor, empty_msg, nullptr, dataspec); }
+  if (dataspec & ~mask) { throw mjCError(sensor, overflow_msg, nullptr, dataspec); }
+}
+
+// scale polynomial springs, dampers, armature, frictionloss, and actuator force range by gauge
+void ScaleDofForces(const mjCGauge& g,
+                    int             q,
+                    double          stiffness[mjNPOLY + 1],
+                    double          damping[mjNPOLY + 1],
+                    double&         armature,
+                    double&         frictionloss,
+                    double          actfrcrange[2]) {
+  const int a = 2 - q;
+  for (int n = 0; n <= mjNPOLY; n++) {
+    stiffness[n] *= g.Force(a - (n + 1) * q, 1);
+    damping[n]   *= g.Force(a - (n + 1) * q, 1);
+  }
+  armature       *= g.Force(a - q, 1);
+  frictionloss   *= g.Force(a, 1);
+  actfrcrange[0] *= g.Force(a, 1);
+  actfrcrange[1] *= g.Force(a, 1);
+}
+
 }  // namespace
 
 
@@ -1797,18 +1912,6 @@ void mjCBase::SetFrame(mjCFrame* _frame) {
 static constexpr double kAlignTol = 0.0349;
 
 
-// product of 3x3 matrices
-static void MulMat3(double res[9], const double a[9], const double b[9]) {
-  double tmp[9];
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 3; j++) {
-      tmp[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
-    }
-  }
-  mjuu_copyvec(res, tmp, 9);
-}
-
-
 // rotation matrix of a quaternion, which need not be normalized
 static void QuatMat(double mat[9], const double quat[4]) {
   double q[4] = {quat[0], quat[1], quat[2], quat[3]};
@@ -1819,9 +1922,9 @@ static void QuatMat(double mat[9], const double quat[4]) {
 
 // R^T M R
 static void Conjugate(double res[9], const double M[9], const double R[9]) {
-  double RT[9] = {R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]}, tmp[9];
-  MulMat3(tmp, RT, M);
-  MulMat3(res, tmp, R);
+  double RT[9];
+  mjuu_transposemat(RT, R);
+  mjuu_mulRMRT(res, RT, M);
 }
 
 
@@ -1983,16 +2086,12 @@ void mjCGauge::Inertia(double&      mass_,
   if (!full && !inertia_[0] && !inertia_[1] && !inertia_[2]) { return; }
 
   // the second moments of the mass, Sigma = tr(I)/2 - I, are mapped as A Sigma A^T
-  double R[9], A[9], AT[9], sigma[9], tmp[9];
+  double R[9], A[9], sigma[9];
   QuatMat(R, iquat);
   Conjugate(A, map, R);
   double half = (I[0] + I[4] + I[8]) / 2;
   for (int i = 0; i < 9; i++) { sigma[i] = (i % 4 ? 0 : half) - I[i]; }
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 3; j++) { AT[3 * i + j] = A[3 * j + i]; }
-  }
-  MulMat3(tmp, A, sigma);
-  MulMat3(sigma, tmp, AT);
+  mjuu_mulRMRT(sigma, A, sigma);
   double trace = (sigma[0] + sigma[4] + sigma[8]) * Shape(0, 1);
   for (int i = 0; i < 9; i++) { I[i] = (i % 4 ? 0 : trace) - sigma[i] * Shape(0, 1); }
   fullinertia[0] = I[0];
@@ -2057,7 +2156,7 @@ mjCGauge mjCGauge::operator*(const mjCGauge& other) const {
   if (res.uniform) {
     for (int i = 0; i < 3; i++) { res.map[4 * i] = res.shape; }
   } else {
-    MulMat3(res.map, map, other.map);
+    mjuu_mulmat(res.map, map, other.map);
   }
   return res;
 }
@@ -2257,12 +2356,11 @@ mjCBody& mjCBody::operator+=(const mjCFrame& other) {
   }
 
   // copy input frame
-  mjSpec*   origin = model->FindSpec(other.compiler);
   mjCFrame* newframe(model->deepcopy_ ? new mjCFrame(other) : (mjCFrame*)&other);
   frames.push_back(newframe);
   frames.back()->body     = this;
   frames.back()->model    = model;
-  frames.back()->compiler = origin ? &origin->compiler : &model->spec.compiler;
+  frames.back()->compiler = FindCompiler(other.compiler);
   frames.back()->frame    = nullptr;  // posed in this body, enclosing frames stay behind
   frames.back()->NameSpace(other_model);
   if (!model->deepcopy_) { frames.back()->AddRef(); }
@@ -2336,7 +2434,6 @@ void mjCBody::CopyList(std::vector<T*>&          dst,
     if (pframe && !pframe->IsAncestor(src[i]->frame)) {
       continue;  // skip if the element is not inside pframe
     }
-    mjSpec*   origin       = model->FindSpec(src[i]->compiler);
     mjCModel* source_model = src[i]->model;
     T*        new_obj      = model->deepcopy_ ? new T(*src[i]) : src[i];
 
@@ -2345,7 +2442,7 @@ void mjCBody::CopyList(std::vector<T*>&          dst,
     dst.push_back(new_obj);
     dst.back()->body     = this;
     dst.back()->model    = model;
-    dst.back()->compiler = origin ? &origin->compiler : &model->spec.compiler;
+    dst.back()->compiler = FindCompiler(src[i]->compiler);
     dst.back()->id       = -1;
     dst.back()->CopyPlugin();
     dst.back()->classname = src[i]->classname;
@@ -2391,41 +2488,19 @@ mjCBody& mjCBody::operator-=(const mjCBody& subtree) {
 
 // set model of this body and its subtree
 void mjCBody::SetModel(mjCModel* _model) {
-  model          = _model;
-  mjSpec* origin = _model->FindSpec(compiler);
-  compiler       = origin ? &origin->compiler : &model->spec.compiler;
+  auto set_model = [_model](auto* elem) {
+    elem->model    = _model;
+    elem->compiler = elem->FindCompiler(elem->compiler);
+  };
+  set_model(this);
 
   for (auto& body : bodies) { body->SetModel(_model); }
-  for (auto& frame : frames) {
-    origin          = _model->FindSpec(frame->compiler);
-    frame->model    = _model;
-    frame->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& geom : geoms) {
-    origin         = _model->FindSpec(geom->compiler);
-    geom->model    = _model;
-    geom->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& joint : joints) {
-    origin          = _model->FindSpec(joint->compiler);
-    joint->model    = _model;
-    joint->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& site : sites) {
-    origin         = _model->FindSpec(site->compiler);
-    site->model    = _model;
-    site->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& camera : cameras) {
-    origin           = _model->FindSpec(camera->compiler);
-    camera->model    = _model;
-    camera->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& light : lights) {
-    origin          = _model->FindSpec(light->compiler);
-    light->model    = _model;
-    light->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
+  for (auto& frame : frames) { set_model(frame); }
+  for (auto& geom : geoms) { set_model(geom); }
+  for (auto& joint : joints) { set_model(joint); }
+  for (auto& site : sites) { set_model(site); }
+  for (auto& camera : cameras) { set_model(camera); }
+  for (auto& light : lights) { set_model(light); }
 }
 
 
@@ -2458,11 +2533,7 @@ void mjCBody::PointToLocal() {
 void mjCBody::CopyFromSpec() {
   *static_cast<mjsBody*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_ = spec_userdata_;
 }
 
 
@@ -3425,21 +3496,8 @@ void mjCBody::Compile(void) {
   // process orientation alternatives for inertia
   if (mjuu_defined(fullinertia[0])) {
     // rotate tensor from inertial frame to body frame
-    double mat[9], full[9], full_body[9], fullinertia_body[6];
-    mjuu_quat2mat(mat, iquat);
-    full[0] = this->fullinertia[0];
-    full[4] = this->fullinertia[1];
-    full[8] = this->fullinertia[2];
-    full[1] = full[3] = this->fullinertia[3];
-    full[2] = full[6] = this->fullinertia[4];
-    full[5] = full[7] = this->fullinertia[5];
-    mjuu_mulRMRT(full_body, mat, full);
-    fullinertia_body[0] = full_body[0];
-    fullinertia_body[1] = full_body[4];
-    fullinertia_body[2] = full_body[8];
-    fullinertia_body[3] = full_body[1];
-    fullinertia_body[4] = full_body[2];
-    fullinertia_body[5] = full_body[5];
+    double fullinertia_body[6];
+    RotateInertia(fullinertia_body, this->fullinertia, iquat);
 
     // decompose rotated tensor into principal axes
     const char* err = mjuu_fullInertia(iquat, inertia, fullinertia_body);
@@ -3597,20 +3655,14 @@ void mjCBody::Compile(void) {
 
   // plugin
   if (plugin.active) {
-    if (plugin_name.empty() && plugin_instance_name.empty()) {
-      throw mjCError(this,
-                     "neither 'plugin' nor 'instance' is specified for body '%s', (id = %d)",
-                     name.c_str(),
-                     id);
-    }
-
-    mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-    model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-    plugin.element           = plugin_instance;
-    const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-    if (!(pplugin->capabilityflags & mjPLUGIN_PASSIVE)) {
-      throw mjCError(this, "plugin '%s' does not support passive forces", pplugin->name);
-    }
+    ResolveElementPlugin(this,
+                         plugin,
+                         plugin_name,
+                         plugin_instance_name,
+                         mjPLUGIN_PASSIVE,
+                         "neither 'plugin' nor 'instance' is specified for body '%s', (id = %d)",
+                         "plugin '%s' does not support passive forces",
+                         /*include_name_id=*/true);
   }
 
   // free joint alignment, phase 2 (transform sites, cameras and lights)
@@ -4002,15 +4054,7 @@ void mjCJoint::ApplyGauge(bool inverse) {
   solimp_friction[2] *= fq;
 
   // springs, dampers, armature and forces: force class
-  const int a = 2 - q;
-  for (int n = 0; n <= mjNPOLY; n++) {
-    stiffness[n] *= g.Force(a - (n + 1) * q, 1);
-    damping[n]   *= g.Force(a - (n + 1) * q, 1);
-  }
-  armature       *= g.Force(a - q, 1);
-  frictionloss   *= g.Force(a, 1);
-  actfrcrange[0] *= g.Force(a, 1);
-  actfrcrange[1] *= g.Force(a, 1);
+  ScaleDofForces(g, q, stiffness, damping, armature, frictionloss, actfrcrange);
 }
 
 
@@ -4123,13 +4167,7 @@ int mjCJoint::Compile(void) {
   }
 
   // return dofnum
-  if (type == mjJNT_FREE) {
-    return 6;
-  } else if (type == mjJNT_BALL) {
-    return 3;
-  } else {
-    return 1;
-  }
+  return nv(type);
 }
 
 
@@ -4213,14 +4251,10 @@ void mjCGeom::PointToLocal(void) {
 void mjCGeom::CopyFromSpec() {
   *static_cast<mjsGeom*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  hfieldname_        = spec_hfieldname_;
-  meshname_          = spec_meshname_;
-  material_          = spec_material_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_   = spec_userdata_;
+  hfieldname_ = spec_hfieldname_;
+  meshname_   = spec_meshname_;
+  material_   = spec_material_;
 }
 
 
@@ -4818,17 +4852,13 @@ void mjCGeom::Compile(void) {
 
   // plugin
   if (plugin.active) {
-    if (plugin_name.empty() && plugin_instance_name.empty()) {
-      throw mjCError(this, "neither 'plugin' nor 'instance' is specified for geom");
-    }
-
-    mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-    model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-    plugin.element           = plugin_instance;
-    const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-    if (!(pplugin->capabilityflags & mjPLUGIN_SDF)) {
-      throw mjCError(this, "plugin '%s' does not support sign distance fields", pplugin->name);
-    }
+    ResolveElementPlugin(this,
+                         plugin,
+                         plugin_name,
+                         plugin_instance_name,
+                         mjPLUGIN_SDF,
+                         "neither 'plugin' nor 'instance' is specified for geom",
+                         "plugin '%s' does not support sign distance fields");
   }
 
   // frame
@@ -6790,51 +6820,17 @@ void mjCPair::CopyFromSpec() {
 
 
 void mjCPair::ResolveReferences(const mjCModel* m) {
-  geomname1_ = prefix + geomname1_ + suffix;
-  geomname2_ = prefix + geomname2_ + suffix;
-  geom1      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname1_);
-  geom2      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname2_);
-
-  if (!geom1 && geom2) {
-    geomname1_ = spec_geomname1_;
-    geom1      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname1_);
-  }
-  if (geom1 && !geom2) {
-    geomname2_ = spec_geomname2_;
-    geom2      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname2_);
-  }
-
-  if (!geom1) {
-    throw mjCError(this, "geom '%s' not found in collision %d", geomname1_.c_str(), id);
-  }
-  if (!geom2) {
-    throw mjCError(this, "geom '%s' not found in collision %d", geomname2_.c_str(), id);
-  }
-
-  // the names which a namespace gives are those of the spec from now on; without one they are
-  // left as written: those of a compiled pair are in the order of the bodies
-  if (!prefix.empty() || !suffix.empty()) {
-    spec_geomname1_ = geomname1_;
-    spec_geomname2_ = geomname2_;
-  }
-  prefix.clear();
-  suffix.clear();
-
-  // swap if body1 > body2
-  if (geom1->body->id > geom2->body->id) {
-    std::string nametmp = geomname1_;
-
-    geomname1_ = geomname2_;
-    geomname2_ = nametmp;
-
-    mjCGeom* geomtmp = geom1;
-
-    geom1 = geom2;
-    geom2 = geomtmp;
-  }
-
-  // get geom ids and body signature
-  signature = ((unsigned int)(geom1->body->id) << 16) + geom2->body->id;
+  signature = ResolvePairReferences(this,
+                                    m,
+                                    mjOBJ_GEOM,
+                                    "geom '%s' not found in collision %d",
+                                    geomname1_,
+                                    geomname2_,
+                                    spec_geomname1_,
+                                    spec_geomname2_,
+                                    geom1,
+                                    geom2,
+                                    [](const mjCGeom* g) { return g->body->id; });
 }
 
 
@@ -7007,49 +7003,21 @@ void mjCBodyPair::CopyFromSpec() {
 
 
 void mjCBodyPair::ResolveReferences(const mjCModel* m) {
-  bodyname1_   = prefix + bodyname1_ + suffix;
-  bodyname2_   = prefix + bodyname2_ + suffix;
-  mjCBody* pb1 = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname1_);
-  mjCBody* pb2 = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname2_);
-
-  if (!pb1 && pb2) {
-    bodyname1_ = spec_bodyname1_;
-    pb1        = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname1_);
-  }
-  if (pb1 && !pb2) {
-    bodyname2_ = spec_bodyname2_;
-    pb2        = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname2_);
-  }
-
-  if (!pb1) { throw mjCError(this, "body '%s' not found in bodypair %d", bodyname1_.c_str(), id); }
-  if (!pb2) { throw mjCError(this, "body '%s' not found in bodypair %d", bodyname2_.c_str(), id); }
-
-  // the names which a namespace gives are those of the spec from now on; without one they are
-  // left as written: those of a compiled exclude are in the order of the bodies
-  if (!prefix.empty() || !suffix.empty()) {
-    spec_bodyname1_ = bodyname1_;
-    spec_bodyname2_ = bodyname2_;
-  }
-  prefix.clear();
-  suffix.clear();
-
-  // swap if body1 > body2
-  if (pb1->id > pb2->id) {
-    std::string nametmp = bodyname1_;
-
-    bodyname1_ = bodyname2_;
-    bodyname2_ = nametmp;
-
-    mjCBody* bodytmp = pb1;
-
-    pb1 = pb2;
-    pb2 = bodytmp;
-  }
-
-  // get body ids and body signature
-  body1     = pb1->id;
-  body2     = pb2->id;
-  signature = ((unsigned int)body1 << 16) + body2;
+  mjCBody* pb1 = nullptr;
+  mjCBody* pb2 = nullptr;
+  signature    = ResolvePairReferences(this,
+                                       m,
+                                       mjOBJ_BODY,
+                                       "body '%s' not found in bodypair %d",
+                                       bodyname1_,
+                                       bodyname2_,
+                                       spec_bodyname1_,
+                                       spec_bodyname2_,
+                                       pb1,
+                                       pb2,
+                                       [](const mjCBody* b) { return b->id; });
+  body1        = pb1->id;
+  body2        = pb2->id;
 }
 
 
@@ -7627,15 +7595,7 @@ void mjCTendon::ApplyGauge(bool inverse) {
   width              *= g.Shape(1);
 
   // springs, dampers, armature and forces: force class
-  const int a = 2 - q;
-  for (int n = 0; n <= mjNPOLY; n++) {
-    stiffness[n] *= g.Force(a - (n + 1) * q, 1);
-    damping[n]   *= g.Force(a - (n + 1) * q, 1);
-  }
-  armature       *= g.Force(a - q, 1);
-  frictionloss   *= g.Force(a, 1);
-  actfrcrange[0] *= g.Force(a, 1);
-  actfrcrange[1] *= g.Force(a, 1);
+  ScaleDofForces(g, q, stiffness, damping, armature, frictionloss, actfrcrange);
 }
 
 
@@ -7648,6 +7608,46 @@ static constexpr double kWrapAxisEps = 1e-4;
 // true if the wrap object is a geom
 static bool IsGeomWrap(const mjCWrap* wrap) {
   return wrap->Type() == mjWRAP_SPHERE || wrap->Type() == mjWRAP_CYLINDER;
+}
+
+
+// true if the wrap object is a geom or spool
+static bool IsGeomOrSpoolWrap(const mjCWrap* wrap) {
+  return IsGeomWrap(wrap) || wrap->Type() == mjWRAP_SPOOL;
+}
+
+
+// index of the first geom or spool in the wrapping chain containing path[i]
+static int FindChainStart(const std::vector<mjCWrap*>& path, int i) {
+  int first = i;
+  while (first > 0 && IsGeomOrSpoolWrap(path[first - 1])) { first--; }
+  return first;
+}
+
+
+// global pose in qpos0 of a frame given in a body frame (bpos, bquat), and optionally its z-axis
+static void FrameGlobalPose(double       xpos[3],
+                            double       xquat[4],
+                            double       xaxis[3],
+                            const double bpos[3],
+                            const double bquat[4],
+                            const double pos[3],
+                            const double quat[4]) {
+  mjuu_rotVecQuat(xpos, pos, bquat);
+  for (int k = 0; k < 3; k++) { xpos[k] += bpos[k]; }
+  mjuu_mulquat(xquat, bquat, quat);
+  if (xaxis) {
+    double z[3] = {0, 0, 1};
+    mjuu_rotVecQuat(xaxis, z, xquat);
+  }
+}
+
+
+// norm of the cross product between two unit axes (sine of angle between them)
+static double AxisCrossNorm(const double a[3], const double b[3]) {
+  double c[3];
+  mjuu_crossvec(c, a, b);
+  return std::sqrt(mjuu_dot3(c, c));
 }
 
 
@@ -7682,35 +7682,20 @@ void mjCTendon::CheckChainGeom(int i) const {
         i);
   }
 
-  // global pose in qpos0 of a frame given in the frame of a body, and its z-axis
-  auto global = [](double         xpos[3],
-                   double         xquat[4],
-                   double         xaxis[3],
-                   const mjCBody* body,
-                   const double   pos[3],
-                   const double   quat[4]) {
-    double z[3] = {0, 0, 1};
-    mjuu_rotVecQuat(xpos, pos, body->xquat0);
-    for (int k = 0; k < 3; k++) { xpos[k] += body->xpos0[k]; }
-    mjuu_mulquat(xquat, body->xquat0, quat);
-    mjuu_rotVecQuat(xaxis, z, xquat);
-  };
-
-  // 1 if unit vectors are parallel or antiparallel
-  auto parallel = [](const double a[3], const double b[3]) {
-    double c[3];
-    mjuu_crossvec(c, a, b);
-    return std::sqrt(mjuu_dot3(c, c)) <= kWrapAxisEps;
-  };
-
   // sidesite cannot be inside the cylinder: no inside wrapping in chains; a sidesite on the surface
   // up to a relative tolerance is allowed, so that rounded positions survive a save and reload
   double gpos[3], gquat[4], gaxis[3];
-  global(gpos, gquat, gaxis, geom->body, geom->pos, geom->quat);
+  FrameGlobalPose(gpos, gquat, gaxis, geom->body->xpos0, geom->body->xquat0, geom->pos, geom->quat);
   const mjCSite* side = static_cast<const mjCSite*>(model->FindObject(mjOBJ_SITE, wrap->sidesite));
   if (side) {
     double spos[3], squat[4], saxis[3], slocal[3];
-    global(spos, squat, saxis, side->body, side->pos, side->quat);
+    FrameGlobalPose(spos,
+                    squat,
+                    saxis,
+                    side->body->xpos0,
+                    side->body->xquat0,
+                    side->pos,
+                    side->quat);
     mjuu_localpos(slocal, spos, gpos, gquat);
     double rmin = (1 - kChainSideEps) * geom->size[0];
     if (slocal[0] * slocal[0] + slocal[1] * slocal[1] < rmin * rmin) {
@@ -7741,22 +7726,25 @@ void mjCTendon::CheckChainGeom(int i) const {
 
   // parallel axes in qpos0: compare against the first cylinder in the chain, whose frame the
   // engine projects into, so tilt cannot accumulate across links
-  int first = i;
-  while (first > 0 && (IsGeomWrap(path[first - 1]) || path[first - 1]->Type() == mjWRAP_SPOOL)) {
-    first--;
-  }
+  int    first = FindChainStart(path, i);
   double faxis[3];
   if (first == i) {
     mjuu_copyvec(faxis, gaxis, 3);
   } else {
     const mjCGeom* first_geom = static_cast<const mjCGeom*>(path[first]->obj);
     double         fpos[3], fquat[4];
-    global(fpos, fquat, faxis, first_geom->body, first_geom->pos, first_geom->quat);
+    FrameGlobalPose(fpos,
+                    fquat,
+                    faxis,
+                    first_geom->body->xpos0,
+                    first_geom->body->xquat0,
+                    first_geom->pos,
+                    first_geom->quat);
   }
 
   double npos[3], nquat[4], naxis[3];
-  global(npos, nquat, naxis, next->body, next->pos, next->quat);
-  if (!parallel(faxis, naxis)) {
+  FrameGlobalPose(npos, nquat, naxis, next->body->xpos0, next->body->xquat0, next->pos, next->quat);
+  if (!(AxisCrossNorm(faxis, naxis) <= kWrapAxisEps)) {
     throw mjCError(this,
                    "tendon '%s': geoms at pos %d and %d in a wrapping chain have non-parallel axes",
                    name.c_str(),
@@ -7783,7 +7771,8 @@ void mjCTendon::CheckChainGeom(int i) const {
       for (const mjCJoint* joint : b->joints) {
         double jaxis[3];
         mjuu_rotVecQuat(jaxis, joint->axis, b->xquat0);
-        if (joint->type == mjJNT_SLIDE || (joint->type == mjJNT_HINGE && parallel(faxis, jaxis))) {
+        if (joint->type == mjJNT_SLIDE ||
+            (joint->type == mjJNT_HINGE && AxisCrossNorm(faxis, jaxis) <= kWrapAxisEps)) {
           continue;
         }
         throw mjCError(this,
@@ -7833,53 +7822,52 @@ void mjCTendon::CheckSpoolGeom(int i) const {
   }
 
   // the fairlead, idlers, and end site after the geom move relative to the body of the geom
+  auto is_in_subtree = [body](const mjCBody* b) {
+    for (; b; b = b->parent) {
+      if (b == body) { return true; }
+    }
+    return false;
+  };
   if (path[i + 1]->Type() == mjWRAP_SITE) {
     const mjCBody* next = static_cast<const mjCSite*>(path[i + 1]->obj)->Body();
-    for (const mjCBody* b = next; b; b = b->parent) {
-      if (b == body) {
-        throw fail("the site or geom after it cannot be in the body of the geom or in its subtree");
-      }
+    if (is_in_subtree(next)) {
+      throw fail("the site or geom after it cannot be in the body of the geom or in its subtree");
     }
   } else {
     int sz = (int)path.size();
     int j  = i + 1;
     for (; j < sz && IsGeomWrap(path[j]); j++) {
       const mjCGeom* idler = static_cast<const mjCGeom*>(path[j]->obj);
-      for (const mjCBody* b = idler->body; b; b = b->parent) {
-        if (b == body) {
-          char reason[200];
-          snprintf(reason,
-                   sizeof(reason),
-                   "idler geom '%s' at pos %d cannot be in the body of the geom or in its subtree",
-                   idler->name.c_str(),
-                   j);
-          throw fail(reason);
-        }
+      if (is_in_subtree(idler->body)) {
+        char reason[200];
+        snprintf(reason,
+                 sizeof(reason),
+                 "idler geom '%s' at pos %d cannot be in the body of the geom or in its subtree",
+                 idler->name.c_str(),
+                 j);
+        throw fail(reason);
       }
     }
     if (j < sz && path[j]->Type() == mjWRAP_SITE) {
       const mjCSite* end = static_cast<const mjCSite*>(path[j]->obj);
-      for (const mjCBody* b = end->Body(); b; b = b->parent) {
-        if (b == body) {
-          char reason[200];
-          snprintf(reason,
-                   sizeof(reason),
-                   "end site '%s' at pos %d cannot be in the body of the geom or in its subtree",
-                   end->name.c_str(),
-                   j);
-          throw fail(reason);
-        }
+      if (is_in_subtree(end->Body())) {
+        char reason[200];
+        snprintf(reason,
+                 sizeof(reason),
+                 "end site '%s' at pos %d cannot be in the body of the geom or in its subtree",
+                 end->name.c_str(),
+                 j);
+        throw fail(reason);
       }
     }
   }
 
   // the hinge is along the axis of the cylinder, in either direction, in the frame of the body
-  double z[3] = {0, 0, 1}, gz[3], h[3], cross[3];
+  double z[3] = {0, 0, 1}, gz[3], h[3];
   mjuu_rotVecQuat(gz, z, geom->quat);
   mjuu_copyvec(h, hinge->axis, 3);
   mjuu_normvec(h, 3);
-  mjuu_crossvec(cross, h, gz);
-  if (std::sqrt(mjuu_dot3(cross, cross)) > kWrapAxisEps) {
+  if (AxisCrossNorm(h, gz) > kWrapAxisEps) {
     throw fail("the hinge of its body must be parallel to the axis of the cylinder");
   }
 
@@ -7898,20 +7886,15 @@ void mjCTendon::CheckSpoolGeom(int i) const {
 // nearly collinear (within 1e-3 rad of antiparallel) through a cylinder center in qpos0
 void mjCTendon::CheckChainSideSites(int last) const {
   const double kChainCollinearEps = 1e-3;
-  int          first              = last;
-  while (first > 0 && (IsGeomWrap(path[first - 1]) || path[first - 1]->Type() == mjWRAP_SPOOL)) {
-    first--;
-  }
-  bool spool  = (path[first]->Type() == mjWRAP_SPOOL);
-  int  idler0 = first + (spool ? 1 : 0);
-  int  m      = last - idler0 + 1;
+  int          first              = FindChainStart(path, last);
+  bool         spool              = (path[first]->Type() == mjWRAP_SPOOL);
+  int          idler0             = first + (spool ? 1 : 0);
+  int          m                  = last - idler0 + 1;
   if (m <= 0) { return; }
 
   const mjCGeom* fg = static_cast<const mjCGeom*>(path[first]->obj);
   double         fpos[3], fquat[4];
-  mjuu_rotVecQuat(fpos, fg->pos, fg->body->xquat0);
-  for (int k = 0; k < 3; k++) { fpos[k] += fg->body->xpos0[k]; }
-  mjuu_mulquat(fquat, fg->body->xquat0, fg->quat);
+  FrameGlobalPose(fpos, fquat, nullptr, fg->body->xpos0, fg->body->xquat0, fg->pos, fg->quat);
 
   auto proj2d = [&](double out[2], const mjCBody* body, const double pos[3]) {
     double w[3], loc[3];
@@ -8109,7 +8092,7 @@ void mjCTendon::Compile(void) {
         case mjWRAP_CYLINDER:
         case mjWRAP_SPOOL: {
           // geom must be bracketed by sites, or by other geoms in a chain
-          bool prevgeom = i > 0 && (IsGeomWrap(path[i - 1]) || path[i - 1]->Type() == mjWRAP_SPOOL);
+          bool prevgeom = i > 0 && IsGeomOrSpoolWrap(path[i - 1]);
           bool nextgeom = i < sz - 1 && IsGeomWrap(path[i + 1]);
           if (i == 0 ||
               i == sz - 1 ||
@@ -8267,10 +8250,7 @@ void mjCWrap::Compile(void) {
 void mjCWrap::ResolveReferences(const mjCModel* m) {
   mjCBase* pside;
 
-  if (mjuu_defined(spec.turns) &&
-      spec.type != mjWRAP_SPHERE &&
-      spec.type != mjWRAP_CYLINDER &&
-      spec.type != mjWRAP_SPOOL) {
+  if (mjuu_defined(spec.turns) && !IsGeomOrSpoolWrap(this)) {
     throw mjCError(this,
                    "turns can only be set on a geom wrap in tendon %d, wrap %d",
                    0,
@@ -8354,9 +8334,7 @@ void mjCWrap::ResolveReferences(const mjCModel* m) {
         auto self = std::find(tendon->path.begin(), tendon->path.end(), this);
         if (self != tendon->path.end() &&
             self > tendon->path.begin() &&
-            ((*(self - 1))->spec.type == mjWRAP_SPHERE ||
-             (*(self - 1))->spec.type == mjWRAP_CYLINDER ||
-             (*(self - 1))->spec.type == mjWRAP_SPOOL)) {
+            IsGeomOrSpoolWrap(*(self - 1))) {
           throw mjCError(this,
                          "geom '%s' in tendon %d, wrap %d has turns, it cannot follow another geom",
                          name.c_str(),
@@ -8532,14 +8510,10 @@ void mjCActuator::NameSpace(const mjCModel* m) {
 void mjCActuator::CopyFromSpec() {
   *static_cast<mjsActuator*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  target_            = spec_target_;
-  refsite_           = spec_refsite_;
-  slidersite_        = spec_slidersite_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_   = spec_userdata_;
+  target_     = spec_target_;
+  refsite_    = spec_refsite_;
+  slidersite_ = spec_slidersite_;
 }
 
 
@@ -9104,9 +9078,7 @@ void mjCActuator::Compile(void) {
   if (armature != 0 && trntype == mjTRN_TENDON) {
     const mjCTendon* pten = static_cast<const mjCTendon*>(ptarget);
     for (const mjCWrap* wrap : pten->path) {
-      if (wrap->Type() == mjWRAP_SPHERE ||
-          wrap->Type() == mjWRAP_CYLINDER ||
-          wrap->Type() == mjWRAP_SPOOL) {
+      if (IsGeomOrSpoolWrap(wrap)) {
         char msg[400];
         mju::sprintf_arr(msg,
                          "geom wrapping on tendon '%s' (id = %d) is not supported by armature "
@@ -9290,20 +9262,15 @@ void mjCActuator::Compile(void) {
 
   // plugin
   if (plugin.active) {
-    if (plugin_name.empty() && plugin_instance_name.empty()) {
-      throw mjCError(this,
-                     "neither 'plugin' nor 'instance' is specified for actuator '%s', (id = %d)",
-                     name.c_str(),
-                     id);
-    }
-
-    mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-    model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-    plugin.element           = plugin_instance;
-    const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-    if (!(pplugin->capabilityflags & mjPLUGIN_ACTUATOR)) {
-      throw mjCError(this, "plugin '%s' does not support actuators", pplugin->name);
-    }
+    ResolveElementPlugin(
+        this,
+        plugin,
+        plugin_name,
+        plugin_instance_name,
+        mjPLUGIN_ACTUATOR,
+        "neither 'plugin' nor 'instance' is specified for actuator '%s', (id = %d)",
+        "plugin '%s' does not support actuators",
+        /*include_name_id=*/true);
   }
 
   // validate delay
@@ -9429,13 +9396,9 @@ void mjCSensor::NameSpace(const mjCModel* m) {
 void mjCSensor::CopyFromSpec() {
   *static_cast<mjsSensor*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  objname_           = spec_objname_;
-  refname_           = spec_refname_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_ = spec_userdata_;
+  objname_  = spec_objname_;
+  refname_  = spec_refname_;
 }
 
 
@@ -9494,11 +9457,7 @@ void mjCSensor::ResolveReferences(const mjCModel* m) {
     if (!ref) { throw mjCError(this, "unrecognized name '%s' of object", refname_.c_str()); }
 
     // must be attached to object with spatial frame
-    if (reftype != mjOBJ_BODY &&
-        reftype != mjOBJ_XBODY &&
-        reftype != mjOBJ_GEOM &&
-        reftype != mjOBJ_SITE &&
-        reftype != mjOBJ_CAMERA) {
+    if (!IsSpatialFrameObj(reftype)) {
       throw mjCError(this,
                      "reference frame object must be (x)body, geom, site or camera in sensor");
     }
@@ -9834,25 +9793,12 @@ void mjCSensor::Compile(void) {
       }
 
       // check for dataspec correctness
-      int dataspec = intprm[0];
-      if (dataspec <= 0) {
-        throw mjCError(this, "data spec (intprm[0]) must be positive, got %d", nullptr, dataspec);
-      }
-      int mask = (1 << mjNRAYDATA) - 1;
-      if (!(dataspec & mask)) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d must have at least one bit set of the first "
-                       "mjNRAYDATA bits",
-                       nullptr,
-                       dataspec);
-      }
-      if (dataspec & ~mask) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d has bits set beyond the first "
-                       "mjNRAYDATA bits",
-                       nullptr,
-                       dataspec);
-      }
+      CheckSensorDataspec(
+          this,
+          intprm[0],
+          mjNRAYDATA,
+          "data spec intprm[0]=%d must have at least one bit set of the first mjNRAYDATA bits",
+          "data spec intprm[0]=%d has bits set beyond the first mjNRAYDATA bits");
     } break;
 
     case mjSENS_JOINTPOS:
@@ -9868,10 +9814,6 @@ void mjCSensor::Compile(void) {
       break;
 
     case mjSENS_TENDONACTFRC:
-      // must be attached to tendon
-      if (objtype != mjOBJ_TENDON) { throw mjCError(this, "sensor must be attached to tendon"); }
-      break;
-
     case mjSENS_TENDONPOS:
     case mjSENS_TENDONVEL:
       // must be attached to tendon
@@ -9932,11 +9874,7 @@ void mjCSensor::Compile(void) {
     case mjSENS_FRAMELINACC:
     case mjSENS_FRAMEANGACC:
       // must be attached to object with spatial frame
-      if (objtype != mjOBJ_BODY &&
-          objtype != mjOBJ_XBODY &&
-          objtype != mjOBJ_GEOM &&
-          objtype != mjOBJ_SITE &&
-          objtype != mjOBJ_CAMERA) {
+      if (!IsSpatialFrameObj(objtype)) {
         throw mjCError(this, "sensor must be attached to (x)body, geom, site or camera");
       }
       break;
@@ -9949,11 +9887,7 @@ void mjCSensor::Compile(void) {
       break;
 
     case mjSENS_INSIDESITE:
-      if (objtype != mjOBJ_BODY &&
-          objtype != mjOBJ_XBODY &&
-          objtype != mjOBJ_GEOM &&
-          objtype != mjOBJ_SITE &&
-          objtype != mjOBJ_CAMERA) {
+      if (!IsSpatialFrameObj(objtype)) {
         throw mjCError(this, "sensor must be attached to (x)body, geom, site or camera");
       }
       if (reftype != mjOBJ_SITE) { throw mjCError(this, "sensor must be associated with a site"); }
@@ -10070,24 +10004,12 @@ void mjCSensor::Compile(void) {
 
       // check for dataspec correctness
       int dataspec = intprm[0];
-      if (dataspec <= 0) {
-        throw mjCError(this, "data spec (intprm[0]) must be positive, got %d", nullptr, dataspec);
-      }
-      int mask = (1 << mjNCONDATA) - 1;
-      if (!(dataspec & mask)) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d must have at least one bit set of the first "
-                       "mjNCONDATA bits",
-                       nullptr,
-                       dataspec);
-      }
-      if (dataspec & ~mask) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d has bits set beyond the first "
-                       "mjNCONDATA bits",
-                       nullptr,
-                       dataspec);
-      }
+      CheckSensorDataspec(
+          this,
+          dataspec,
+          mjNCONDATA,
+          "data spec intprm[0]=%d must have at least one bit set of the first mjNCONDATA bits",
+          "data spec intprm[0]=%d has bits set beyond the first mjNCONDATA bits");
 
       // check for reduce correctness
       int reduce = intprm[1];
@@ -10143,22 +10065,15 @@ void mjCSensor::Compile(void) {
       break;
 
     case mjSENS_PLUGIN:
-      if (plugin_name.empty() && plugin_instance_name.empty()) {
-        throw mjCError(this, "neither 'plugin' nor 'instance' is specified for sensor");
-      }
-
-      // resolve plugin instance, or create one if using the "plugin" attribute shortcut
-      {
-        mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-        model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-        plugin.element           = plugin_instance;
-        const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-        if (!(pplugin->capabilityflags & mjPLUGIN_SENSOR)) {
-          throw mjCError(this, "plugin '%s' does not support sensors", pplugin->name);
-        }
-        needstage = static_cast<mjtStage>(pplugin->needstage);
-      }
-
+      needstage = static_cast<mjtStage>(
+          ResolveElementPlugin(this,
+                               plugin,
+                               plugin_name,
+                               plugin_instance_name,
+                               mjPLUGIN_SENSOR,
+                               "neither 'plugin' nor 'instance' is specified for sensor",
+                               "plugin '%s' does not support sensors")
+              ->needstage);
       break;
 
     default:
