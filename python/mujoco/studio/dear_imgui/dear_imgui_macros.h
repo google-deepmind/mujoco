@@ -96,12 +96,12 @@
 //
 //   3. Type conversions (e.g., Image, ImageButton)
 //
-//      Some C++ types don't have Python equivalents. For example, ImTextureID
-//      is a void* (opaque pointer), which pybind11 can't automatically convert.
-//      Accept a Python-friendly type (like long) and cast it:
+//      Some C++ types don't have Python equivalents. For example, ImTextureRef
+//      wraps a 64-bit ImTextureID, which pybind11 can't automatically convert.
+//      Accept an ImTextureID and construct an ImTextureRef:
 //
-//        DEF2_F(Image, (long, tex_id, ), (const ImVec2&, size, ), {
-//          return NAMESPACE::Image(reinterpret_cast<void*>(tex_id), size);
+//        DEF2_F(Image, (ImTextureID, tex_id, ), (const ImVec2&, size, ), {
+//          return NAMESPACE::Image(ImTextureRef(tex_id), size);
 //        });
 
 // ============================================================================

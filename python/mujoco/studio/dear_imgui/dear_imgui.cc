@@ -1223,12 +1223,12 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF0(Bullet);
   DEF1(TextLink, (ImString, label, ));
   DEF2(TextLinkOpenURL, (ImString, label, ), (ImNullableString, url, = nullptr));
-  DEF6_F(Image, (long, user_texture_id, ), (const ImVec2&, image_size, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, tint_col, = ImVec4_One), (const ImVec4&, border_col, = ImVec4_Zero), {
-    return ImGui::Image(reinterpret_cast<void*>(user_texture_id), image_size, uv0, uv1, tint_col, border_col);
+  DEF6_F(Image, (ImTextureID, user_texture_id, ), (const ImVec2&, image_size, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, tint_col, = ImVec4_One), (const ImVec4&, border_col, = ImVec4_Zero), {
+    return ImGui::Image(ImTextureRef(user_texture_id), image_size, uv0, uv1, tint_col, border_col);
   });
 
-  DEF7_F(ImageButton, (ImString, str_id, ), (long, user_texture_id, ), (const ImVec2&, image_size, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, bg_col, = ImVec4_Zero), (const ImVec4&, tint_col, = ImVec4_One), {
-    return ImGui::ImageButton(str_id, reinterpret_cast<void*>(user_texture_id), image_size, uv0, uv1, bg_col, tint_col);
+  DEF7_F(ImageButton, (ImString, str_id, ), (ImTextureID, user_texture_id, ), (const ImVec2&, image_size, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, bg_col, = ImVec4_Zero), (const ImVec4&, tint_col, = ImVec4_One), {
+    return ImGui::ImageButton(str_id, ImTextureRef(user_texture_id), image_size, uv0, uv1, bg_col, tint_col);
   });
   DEF3(BeginCombo, (ImString, label, ), (ImString, preview_value, ), (ImGuiComboFlags, flags, = 0));
   DEF0(EndCombo);
