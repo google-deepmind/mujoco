@@ -169,6 +169,11 @@ class mjXWriter : public mjXBase {
                      const std::vector<double>& user,
                      const std::vector<double>& defuser);
 
+  // write element userdata according to authored_ and writingdefaults mode
+  void WriteUser(tinyxml2::XMLElement*      elem,
+                 const std::vector<double>& user,
+                 const std::vector<double>& defuser);
+
   // write the inertial which the spec gives a body, or the one calculated for it
   void WriteSpecInertial(tinyxml2::XMLElement* elem, const mjCBody* body);
 

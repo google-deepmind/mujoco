@@ -32,7 +32,9 @@ void mjCopyError(char* dst, const char* src, int maxlen);
 
 using tinyxml2::XMLElement;
 
-static constexpr int kDefaultUnauthoredValue = -12345;
+inline constexpr int         kDefaultUnauthoredValue = -12345;
+inline constexpr const char* kCubeFileAttrs[6]       = {
+    "fileright", "fileleft", "fileup", "filedown", "filefront", "fileback"};
 
 XMLElement* FirstChildElement(XMLElement* e, const char* name = nullptr);
 XMLElement* NextSiblingElement(XMLElement* e, const char* name = nullptr);

@@ -48,7 +48,6 @@ namespace {
 using mujoco::user::FilePath;
 using tinyxml2::XMLDocument;
 using tinyxml2::XMLElement;
-using tinyxml2::XMLNode;
 
 namespace mju = ::mujoco::util;
 
@@ -194,26 +193,14 @@ void ExpandIncludeXML(mjXReader&                       reader,
   XMLElement* eleminc = docroot->FirstChildElement();
   if (!eleminc) { throw mjXError(elem, "Empty include file '%s'", filename.c_str()); }
 
-  // get <include> element
-  XMLElement*  include     = elem->ToElement();
-  XMLDocument* include_doc = include->GetDocument();
-
-  // clone first child of included document
-  XMLNode* first = include->InsertFirstChild(eleminc->DeepClone(include_doc));
-
-  // point to first
-  XMLElement* child = first->ToElement();
-
-  // insert remaining elements from included document as siblings
-  eleminc = eleminc->NextSiblingElement();
-  while (eleminc) {
-    child   = include->InsertAfterChild(child, eleminc->DeepClone(include_doc))->ToElement();
-    eleminc = eleminc->NextSiblingElement();
+  // clone elements from included document under <include> (verified empty above)
+  XMLDocument* include_doc = elem->GetDocument();
+  for (; eleminc; eleminc = eleminc->NextSiblingElement()) {
+    elem->InsertEndChild(eleminc->DeepClone(include_doc));
   }
 
   // recursively run include
-  child = include->FirstChildElement();
-  for (; child; child = child->NextSiblingElement()) {
+  for (XMLElement* child = elem->FirstChildElement(); child; child = child->NextSiblingElement()) {
     IncludeXML(reader, child, next_dir, vfs, included);
   }
 }
@@ -318,7 +305,7 @@ mjSpec* SpecFromXML(std::string_view xml,
   }
 
   // catch known errors
-  catch (mjXError err) {
+  catch (const mjXError& err) {
     mjCopyError(error, err.message, nerror);
     mj_deleteSpec(spec);
     return nullptr;
@@ -389,7 +376,7 @@ std::string WriteXML(const mjModel* m, mjSpec* spec, char* error, int nerror) {
   try {
     writer.SetModel(spec, m);
     return writer.Write(error, nerror);
-  } catch (mjXError err) {
+  } catch (const mjXError& err) {
     mjCopyError(error, err.message, nerror);
     return "";
   } catch (const std::bad_alloc&) {

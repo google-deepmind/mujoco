@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -84,29 +85,29 @@ static string WriteDoc(XMLDocument& doc, char* error, size_t error_sz) {
   string str = string(stream.CStr());
 
   // top level sections
-  std::array<string, 17> sections = {"<actuator",
-                                     "<asset",
-                                     "<compiler",
-                                     "<contact>",
-                                     "<custom",
-                                     "<default>",
-                                     "<deformable",
-                                     "<equality",
-                                     "<extension",
-                                     "<keyframe",
-                                     "<option",
-                                     "<sensor",
-                                     "<size",
-                                     "<statistic",
-                                     "<tendon",
-                                     "<visual",
-                                     "<worldbody"};
+  static constexpr std::array<string_view, 17> kSections = {"<actuator",
+                                                            "<asset",
+                                                            "<compiler",
+                                                            "<contact>",
+                                                            "<custom",
+                                                            "<default>",
+                                                            "<deformable",
+                                                            "<equality",
+                                                            "<extension",
+                                                            "<keyframe",
+                                                            "<option",
+                                                            "<sensor",
+                                                            "<size",
+                                                            "<statistic",
+                                                            "<tendon",
+                                                            "<visual",
+                                                            "<worldbody"};
 
   // position of newline before first section
   size_t first_pos = string::npos;
 
   // insert newlines before section headers
-  for (const string& section : sections) {
+  for (string_view section : kSections) {
     std::size_t pos = 0;
     while ((pos = str.find(section, pos)) != string::npos) {
       // find newline before this section
@@ -403,6 +404,22 @@ void mjXWriter::WriteSpecUser(XMLElement*                elem,
                               const std::vector<double>& user,
                               const std::vector<double>& defuser) {
   if (!user.empty() && user != defuser) { WriteAttr(elem, "user", user.size(), user.data()); }
+}
+
+
+// write element userdata according to authored_ and writingdefaults mode; callers passing compiled
+// getters (OneJoint, OneGeom, OneSite) handle authored_ via an early return above their call site
+void mjXWriter::WriteUser(XMLElement*                elem,
+                          const std::vector<double>& user,
+                          const std::vector<double>& defuser) {
+  if (authored_) {
+    // expects spec.userdata; omits empty or default-matching entries (unlike WriteVector)
+    WriteSpecUser(elem, user, defuser);
+  } else if (writingdefaults) {
+    WriteVector(elem, "user", user);
+  } else {
+    WriteVector(elem, "user", user, defuser);
+  }
 }
 
 
@@ -882,12 +899,9 @@ void mjXWriter::OneTexture(XMLElement* elem, const mjCTexture* texture, mjCDef* 
     WriteAttrTxt(elem, "file", file);
 
     // write separate files
-    WriteAttrTxt(elem, "fileright", cubefiles[0]);
-    WriteAttrTxt(elem, "fileleft", cubefiles[1]);
-    WriteAttrTxt(elem, "fileup", cubefiles[2]);
-    WriteAttrTxt(elem, "filedown", cubefiles[3]);
-    WriteAttrTxt(elem, "filefront", cubefiles[4]);
-    WriteAttrTxt(elem, "fileback", cubefiles[5]);
+    for (int i = 0; i < static_cast<int>(std::size(kCubeFileAttrs)); i++) {
+      WriteAttrTxt(elem, kCubeFileAttrs[i], cubefiles[i]);
+    }
     WriteAttrKey(elem, "hflip", bool_map, 2, values->hflip, deftex->hflip);
     WriteAttrKey(elem, "vflip", bool_map, 2, values->vflip, deftex->vflip);
     WriteAttrInt(elem, "nchannel", values->nchannel, deftex->nchannel);
@@ -930,7 +944,7 @@ void mjXWriter::OneMaterial(XMLElement* elem, const mjCMaterial* material, mjCDe
       if (!textures[i].empty() && textures[i] != deftextures[i]) {
         XMLElement* child_elem = InsertEnd(elem, "layer");
         WriteAttrTxt(child_elem, "texture", textures[i]);
-        WriteAttrTxt(child_elem, "role", FindValue(texrole_map, 9, i));
+        WriteAttrTxt(child_elem, "role", FindValue(texrole_map, texrole_sz, i));
       }
     }
   } else {
@@ -1026,11 +1040,7 @@ void mjXWriter::OneJoint(XMLElement*     elem,
   }
 
   // userdata
-  if (writingdefaults) {
-    WriteVector(elem, "user", joint->get_userdata());
-  } else {
-    WriteVector(elem, "user", joint->get_userdata(), def->Joint().get_userdata());
-  }
+  WriteUser(elem, joint->get_userdata(), def->Joint().get_userdata());
 }
 
 // write geom
@@ -1159,11 +1169,7 @@ void mjXWriter::OneGeom(XMLElement* elem, const mjCGeom* geom, mjCDef* def, stri
   }
 
   // userdata
-  if (writingdefaults) {
-    WriteVector(elem, "user", geom->get_userdata());
-  } else {
-    WriteVector(elem, "user", geom->get_userdata(), def->Geom().get_userdata());
-  }
+  WriteUser(elem, geom->get_userdata(), def->Geom().get_userdata());
 
   // write plugin
   if (geom->plugin.active) { OnePlugin(InsertEnd(elem, "plugin"), &geom->plugin); }
@@ -1227,11 +1233,7 @@ void mjXWriter::OneSite(XMLElement* elem, const mjCSite* site, mjCDef* def, stri
   WriteAttr(elem, "rgba", 4, site->rgba, def->Site().rgba);
 
   // userdata
-  if (writingdefaults) {
-    WriteVector(elem, "user", site->get_userdata());
-  } else {
-    WriteVector(elem, "user", site->get_userdata(), def->Site().get_userdata());
-  }
+  WriteUser(elem, site->get_userdata(), def->Site().get_userdata());
 }
 
 // write camera
@@ -1283,13 +1285,7 @@ void mjXWriter::OneCamera(XMLElement*      elem,
   // userdata
   const auto& user    = Pick(authored_, camera->spec.userdata, camera->get_userdata());
   const auto& defuser = Pick(authored_, def->Camera().spec.userdata, def->Camera().get_userdata());
-  if (authored_) {
-    WriteSpecUser(elem, user, defuser);
-  } else if (writingdefaults) {
-    WriteVector(elem, "user", user);
-  } else {
-    WriteVector(elem, "user", user, defuser);
-  }
+  WriteUser(elem, user, defuser);
 }
 
 // write light
@@ -1340,7 +1336,6 @@ void mjXWriter::WriteAttrTable(XMLElement*    elem,
     // which the spec says was written, whatever its default
     bool        written = given && mjs_isAuthored(&model->spec, spec + row.offset);
     const char* dbase   = dflt && !written ? dflt + row.offset : nullptr;
-    const int   dkey    = dflt && !written ? 0 : -12345;  // WriteAttrKey's write-always default
     switch (row.kind) {
       case mjXAttr::kInt:
         WriteAttr(elem,
@@ -1380,7 +1375,7 @@ void mjXWriter::WriteAttrTable(XMLElement*    elem,
                      row.map,
                      row.mapsz,
                      *(const int*)base,
-                     dbase ? *(const int*)dbase : dkey);
+                     dbase ? *(const int*)dbase : kDefaultUnauthoredValue);
         break;
       case mjXAttr::kEnumByte:
         WriteAttrKey(elem,
@@ -1388,7 +1383,7 @@ void mjXWriter::WriteAttrTable(XMLElement*    elem,
                      row.map,
                      row.mapsz,
                      *(const mjtByte*)base,
-                     dbase ? *(const mjtByte*)dbase : dkey);
+                     dbase ? *(const mjtByte*)dbase : kDefaultUnauthoredValue);
         break;
       case mjXAttr::kBool:
         WriteAttrKey(elem,
@@ -1396,7 +1391,7 @@ void mjXWriter::WriteAttrTable(XMLElement*    elem,
                      bool_map,
                      2,
                      *(const mjtByte*)base,
-                     dbase ? *(const mjtByte*)dbase : dkey);
+                     dbase ? *(const mjtByte*)dbase : kDefaultUnauthoredValue);
         break;
       case mjXAttr::kFlags:
         if (!dbase || *(const int*)base != *(const int*)dbase) {
@@ -1547,13 +1542,7 @@ void mjXWriter::OneTendon(XMLElement* elem, const mjCTendon* ptendon, mjCDef* de
   // userdata
   const auto& user    = Pick(authored_, base->spec.userdata, base->get_userdata());
   const auto& defuser = Pick(authored_, deftendon.userdata, def->Tendon().get_userdata());
-  if (authored_) {
-    WriteSpecUser(elem, user, defuser);
-  } else if (writingdefaults) {
-    WriteVector(elem, "user", user);
-  } else {
-    WriteVector(elem, "user", user, defuser);
-  }
+  WriteUser(elem, user, defuser);
 }
 
 
@@ -1781,13 +1770,7 @@ XMLElement* mjXWriter::OneActuator(XMLElement* section, const mjCActuator* pactu
   // userdata
   const auto& user    = Pick(authored_, base->spec.userdata, base->get_userdata());
   const auto& defuser = Pick(authored_, defact.userdata, def->Actuator().get_userdata());
-  if (authored_) {
-    WriteSpecUser(elem, user, defuser);
-  } else if (writingdefaults) {
-    WriteVector(elem, "user", user);
-  } else {
-    WriteVector(elem, "user", user, defuser);
-  }
+  WriteUser(elem, user, defuser);
   return elem;
 }
 
@@ -2038,9 +2021,9 @@ void mjXWriter::Option(XMLElement* root) {
   WriteAttrTable(section, &option, &opt, kOptionAttrs, kOptionAttrsN, authored_);
 
   // actuator group disable
-  int disabled_groups[31];
+  int disabled_groups[kNumActuatorGroups];
   int ndisabled = 0;
-  for (int i = 0; i < 31; ++i) {
+  for (int i = 0; i < kNumActuatorGroups; ++i) {
     if (option.disableactuator & (1 << i)) { disabled_groups[ndisabled++] = i; }
   }
   WriteAttr(section, "actuatorgroupdisable", ndisabled, disabled_groups);
@@ -2051,53 +2034,20 @@ void mjXWriter::Option(XMLElement* root) {
   const int givenenable  = authored_ ? model->spec.authored.enableflags : 0;
   if (option.disableflags || option.enableflags || givendisable || givenenable) {
     XMLElement* sub = InsertEnd(section, "flag");
-
-#define WRITEDSBL(NAME, MASK)                  \
-  if (option.disableflags & MASK)              \
-    WriteAttrKey(sub, NAME, enable_map, 2, 0); \
-  else if (givendisable & MASK)                \
-    WriteAttrKey(sub, NAME, enable_map, 2, 1, -1);
-    // clang-format off
-    WRITEDSBL("constraint",     mjDSBL_CONSTRAINT)
-    WRITEDSBL("equality",       mjDSBL_EQUALITY)
-    WRITEDSBL("frictionloss",   mjDSBL_FRICTIONLOSS)
-    WRITEDSBL("limit",          mjDSBL_LIMIT)
-    WRITEDSBL("contact",        mjDSBL_CONTACT)
-    WRITEDSBL("spring",         mjDSBL_SPRING)
-    WRITEDSBL("damper",         mjDSBL_DAMPER)
-    WRITEDSBL("gravity",        mjDSBL_GRAVITY)
-    WRITEDSBL("clampctrl",      mjDSBL_CLAMPCTRL)
-    WRITEDSBL("warmstart",      mjDSBL_WARMSTART)
-    WRITEDSBL("filterparent",   mjDSBL_FILTERPARENT)
-    WRITEDSBL("actuation",      mjDSBL_ACTUATION)
-    WRITEDSBL("refsafe",        mjDSBL_REFSAFE)
-    WRITEDSBL("sensor",         mjDSBL_SENSOR)
-    WRITEDSBL("midphase",       mjDSBL_MIDPHASE)
-    WRITEDSBL("eulerdamp",      mjDSBL_EULERDAMP)
-    WRITEDSBL("autoreset",      mjDSBL_AUTORESET)
-    WRITEDSBL("nativeccd",      mjDSBL_NATIVECCD)
-    WRITEDSBL("island",         mjDSBL_ISLAND)
-    WRITEDSBL("multiccd",       mjDSBL_MULTICCD)
-    // clang-format on
-#undef WRITEDSBL
-
-#define WRITEENBL(NAME, MASK)                  \
-  if (option.enableflags & MASK)               \
-    WriteAttrKey(sub, NAME, enable_map, 2, 1); \
-  else if (givenenable & MASK)                 \
-    WriteAttrKey(sub, NAME, enable_map, 2, 0, -1);
-    // clang-format off
-    WRITEENBL("override",       mjENBL_OVERRIDE)
-    WRITEENBL("energy",         mjENBL_ENERGY)
-    WRITEENBL("fwdinv",         mjENBL_FWDINV)
-    WRITEENBL("invdiscrete",    mjENBL_INVDISCRETE)
-    WRITEENBL("sleep",          mjENBL_SLEEP)
-    WRITEENBL("diagexact",      mjENBL_DIAGEXACT)
-    WRITEENBL("ipc",            mjENBL_IPC)
-    WRITEENBL("speculative",    mjENBL_SPECULATIVE)
-    WRITEENBL("primalnoslip",   mjENBL_PRIMALNOSLIP)
-    // clang-format on
-#undef WRITEENBL
+    for (const mjMap& flag : kDisableFlags) {
+      if (option.disableflags & flag.value) {
+        WriteAttrKey(sub, flag.key, enable_map, 2, 0);
+      } else if (givendisable & flag.value) {
+        WriteAttrKey(sub, flag.key, enable_map, 2, 1);
+      }
+    }
+    for (const mjMap& flag : kEnableFlags) {
+      if (option.enableflags & flag.value) {
+        WriteAttrKey(sub, flag.key, enable_map, 2, 1);
+      } else if (givenenable & flag.value) {
+        WriteAttrKey(sub, flag.key, enable_map, 2, 0);
+      }
+    }
   }
 
   // remove entire section if no attributes or elements
@@ -2187,79 +2137,43 @@ void mjXWriter::Visual(XMLElement* root) {
 
 // default section
 void mjXWriter::Default(XMLElement* root, mjCDef* def) {
-  XMLElement* elem;
-  XMLElement* section;
-
   // pointer to parent defaults
-  mjCDef* parent;
-  if (def->parent) {
-    parent = def->parent;
-  } else {
-    parent = new mjCDef;
+  std::unique_ptr<mjCDef> owned_parent;
+  mjCDef*                 parent = def->parent;
+  if (!parent) {
+    owned_parent = std::make_unique<mjCDef>();
+    parent       = owned_parent.get();
   }
 
   // create section, write class name
-  section = InsertEnd(root, "default");
+  XMLElement* section = InsertEnd(root, "default");
   if (def->name != "main") { WriteAttrTxt(section, "class", def->name); }
 
-  // mesh
-  elem = InsertEnd(section, "mesh");
-  OneMesh(elem, &def->Mesh(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
-
-  // texture
-  elem = InsertEnd(section, "texture");
-  OneTexture(elem, &def->Texture(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
-
-  // material
-  elem = InsertEnd(section, "material");
-  OneMaterial(elem, &def->Material(), parent);
-  if (!elem->FirstAttribute() && elem->NoChildren()) section->DeleteChild(elem);
-
-  // joint
-  elem = InsertEnd(section, "joint");
-  OneJoint(elem, &def->Joint(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
-
-  // geom
-  elem = InsertEnd(section, "geom");
-  OneGeom(elem, &def->Geom(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
-
-  // site
-  elem = InsertEnd(section, "site");
-  OneSite(elem, &def->Site(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
-
-  // camera
-  elem = InsertEnd(section, "camera");
-  OneCamera(elem, &def->Camera(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
-
-  // light
-  elem = InsertEnd(section, "light");
-  OneLight(elem, &def->Light(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
-
-  // pair
-  elem = InsertEnd(section, "pair");
-  OnePair(elem, &def->Pair(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
-
-  // equality
-  elem = InsertEnd(section, "equality");
-  OneEquality(elem, &def->Equality(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
-
-  // tendon
-  elem = InsertEnd(section, "tendon");
-  OneTendon(elem, &def->Tendon(), parent);
-  if (!elem->FirstAttribute()) section->DeleteChild(elem);
+  auto write_member = [&](const char* tag, auto&& fn, bool keep_if_children = false) {
+    XMLElement* child = InsertEnd(section, tag);
+    fn(child);
+    if (!child->FirstAttribute() && (!keep_if_children || child->NoChildren())) {
+      section->DeleteChild(child);
+    }
+  };
+  write_member("mesh", [&](XMLElement* e) { OneMesh(e, &def->Mesh(), parent); });
+  write_member("texture", [&](XMLElement* e) { OneTexture(e, &def->Texture(), parent); });
+  write_member(
+      "material",
+      [&](XMLElement* e) { OneMaterial(e, &def->Material(), parent); },
+      /*keep_if_children=*/true);
+  write_member("joint", [&](XMLElement* e) { OneJoint(e, &def->Joint(), parent); });
+  write_member("geom", [&](XMLElement* e) { OneGeom(e, &def->Geom(), parent); });
+  write_member("site", [&](XMLElement* e) { OneSite(e, &def->Site(), parent); });
+  write_member("camera", [&](XMLElement* e) { OneCamera(e, &def->Camera(), parent); });
+  write_member("light", [&](XMLElement* e) { OneLight(e, &def->Light(), parent); });
+  write_member("pair", [&](XMLElement* e) { OnePair(e, &def->Pair(), parent); });
+  write_member("equality", [&](XMLElement* e) { OneEquality(e, &def->Equality(), parent); });
+  write_member("tendon", [&](XMLElement* e) { OneTendon(e, &def->Tendon(), parent); });
 
   // actuator: an empty element whose tag is the parent's type is a no-op
-  elem      = OneActuator(section, &def->Actuator(), parent);
-  int ptype = canonical_ ? mjACTUATOR_GENERAL : parent->Actuator().spec.type;
+  XMLElement* elem  = OneActuator(section, &def->Actuator(), parent);
+  int         ptype = canonical_ ? mjACTUATOR_GENERAL : parent->Actuator().spec.type;
   if (!elem->FirstAttribute() &&
       FindKey(actuatortype_map, actuatortype_sz, elem->Value()) == ptype) {
     section->DeleteChild(elem);
@@ -2268,15 +2182,11 @@ void mjXWriter::Default(XMLElement* root, mjCDef* def) {
   // if top-level class has no members or children, delete it and return
   if (!def->parent && section->NoChildren() && def->child.empty()) {
     root->DeleteChild(section);
-    delete parent;
     return;
   }
 
   // add children recursively
   for (int i = 0; i < (int)def->child.size(); i++) { Default(section, def->child[i]); }
-
-  // delete parent defaults if allocated here
-  if (!def->parent) { delete parent; }
 }
 
 
@@ -3373,85 +3283,39 @@ void mjXWriter::Keyframe(XMLElement* root) {
       change = true;
     }
 
-    // check qpos and write
-    for (int j = 0; j < model->nq; j++) {
-      if (key->qpos_[j] != model->qpos0[j]) {
-        WriteAttr(elem, "qpos", model->nq, key->qpos_.data());
-        change = true;
-        break;
-      }
-    }
-
-    // check qvel and write
-    for (int j = 0; j < model->nv; j++) {
-      if (key->qvel_[j] != 0) {
-        WriteAttr(elem, "qvel", model->nv, key->qvel_.data());
-        change = true;
-        break;
-      }
-    }
-
-    // check act and write
-    for (int j = 0; j < model->na; j++) {
-      if (key->act_[j] != 0) {
-        WriteAttr(elem, "act", model->na, key->act_.data());
-        change = true;
-        break;
-      }
-    }
-
-    // check mpos and write
-    if (model->nmocap) {
-      for (int j = 0; j < model->nbody; j++) {
-        if (model->Bodies()[j]->mocap) {
-          mjCBody* body = model->Bodies()[j];
-          int      id   = body->mocapid;
-          if (body->pos[0] != key->mpos_[3 * id] ||
-              body->pos[1] != key->mpos_[3 * id + 1] ||
-              body->pos[2] != key->mpos_[3 * id + 2]) {
-            WriteAttr(elem, "mpos", 3 * model->nmocap, key->mpos_.data());
-            change = true;
-            break;
-          }
+    auto write_if_diff = [&](const char* attr, int n, const double* vals, auto ref_at) {
+      for (int j = 0; j < n; j++) {
+        if (vals[j] != ref_at(j)) {
+          WriteAttr(elem, attr, n, vals);
+          change = true;
+          return;
         }
       }
-    }
-
-    // check mquat and write
-    if (model->nmocap) {
-      for (int j = 0; j < model->nbody; j++) {
-        if (model->Bodies()[j]->mocap) {
-          mjCBody* body = model->Bodies()[j];
-          int      id   = body->mocapid;
-          if (body->quat[0] != key->mquat_[4 * id] ||
-              body->quat[1] != key->mquat_[4 * id + 1] ||
-              body->quat[2] != key->mquat_[4 * id + 2] ||
-              body->quat[3] != key->mquat_[4 * id + 3]) {
-            WriteAttr(elem, "mquat", 4 * model->nmocap, key->mquat_.data());
-            change = true;
-            break;
+    };
+    auto write_mocap_if_diff =
+        [&](const char* attr, int stride, const double* vals, auto field_of) {
+          if (!model->nmocap) { return; }
+          for (int j = 0; j < model->nbody; j++) {
+            const mjCBody* body = model->Bodies()[j];
+            if (!body->mocap) { continue; }
+            const double* cur = vals + stride * body->mocapid;
+            if (!std::equal(cur, cur + stride, field_of(body))) {
+              WriteAttr(elem, attr, stride * model->nmocap, vals);
+              change = true;
+              return;
+            }
           }
-        }
-      }
-    }
-
-    // check ctrl and write
-    for (int j = 0; j < model->nu; j++) {
-      if (key->ctrl_[j] != 0) {
-        WriteAttr(elem, "ctrl", model->nu, key->ctrl_.data());
-        change = true;
-        break;
-      }
-    }
-
-    // check plastic and write
-    for (int j = 0; j < model->nplastic; j++) {
-      if (key->plastic_[j] != model->plastic0[j]) {
-        WriteAttr(elem, "plastic", model->nplastic, key->plastic_.data());
-        change = true;
-        break;
-      }
-    }
+        };
+    auto zero_at = [](int) { return 0.0; };
+    write_if_diff("qpos", model->nq, key->qpos_.data(), [&](int j) { return model->qpos0[j]; });
+    write_if_diff("qvel", model->nv, key->qvel_.data(), zero_at);
+    write_if_diff("act", model->na, key->act_.data(), zero_at);
+    write_mocap_if_diff("mpos", 3, key->mpos_.data(), [](const mjCBody* b) { return b->pos; });
+    write_mocap_if_diff("mquat", 4, key->mquat_.data(), [](const mjCBody* b) { return b->quat; });
+    write_if_diff("ctrl", model->nu, key->ctrl_.data(), zero_at);
+    write_if_diff("plastic", model->nplastic, key->plastic_.data(), [&](int j) {
+      return model->plastic0[j];
+    });
 
     // remove elem if empty
     if (!change) { section->DeleteChild(elem); }

@@ -111,4 +111,43 @@ void mjXShortcutFromActuator(mjXShortcut* s, const mjsActuator* actuator, mjtAct
 // set an actuator's control model from a shortcut; empty string on success
 const char* mjXSetToShortcut(mjsActuator* actuator, mjtActuator type, const mjXShortcut& s);
 
+// number of actuator groups addressable by mjOption::disableactuator
+inline constexpr int kNumActuatorGroups = 31;
+
+// <option><flag> attribute names mapped to mjDSBL_* and mjENBL_* bit masks
+inline constexpr mjMap kDisableFlags[] = {
+    {"constraint",   mjDSBL_CONSTRAINT  },
+    {"equality",     mjDSBL_EQUALITY    },
+    {"frictionloss", mjDSBL_FRICTIONLOSS},
+    {"limit",        mjDSBL_LIMIT       },
+    {"contact",      mjDSBL_CONTACT     },
+    {"spring",       mjDSBL_SPRING      },
+    {"damper",       mjDSBL_DAMPER      },
+    {"gravity",      mjDSBL_GRAVITY     },
+    {"clampctrl",    mjDSBL_CLAMPCTRL   },
+    {"warmstart",    mjDSBL_WARMSTART   },
+    {"filterparent", mjDSBL_FILTERPARENT},
+    {"actuation",    mjDSBL_ACTUATION   },
+    {"refsafe",      mjDSBL_REFSAFE     },
+    {"sensor",       mjDSBL_SENSOR      },
+    {"midphase",     mjDSBL_MIDPHASE    },
+    {"eulerdamp",    mjDSBL_EULERDAMP   },
+    {"autoreset",    mjDSBL_AUTORESET   },
+    {"nativeccd",    mjDSBL_NATIVECCD   },
+    {"island",       mjDSBL_ISLAND      },
+    {"multiccd",     mjDSBL_MULTICCD    },
+};
+
+inline constexpr mjMap kEnableFlags[] = {
+    {"override",     mjENBL_OVERRIDE    },
+    {"energy",       mjENBL_ENERGY      },
+    {"fwdinv",       mjENBL_FWDINV      },
+    {"invdiscrete",  mjENBL_INVDISCRETE },
+    {"sleep",        mjENBL_SLEEP       },
+    {"diagexact",    mjENBL_DIAGEXACT   },
+    {"ipc",          mjENBL_IPC         },
+    {"speculative",  mjENBL_SPECULATIVE },
+    {"primalnoslip", mjENBL_PRIMALNOSLIP},
+};
+
 #endif  // MUJOCO_SRC_XML_XML_BASE_H_

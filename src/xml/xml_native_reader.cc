@@ -378,15 +378,15 @@ void mjXReader::Option(XMLElement* section, mjSpec* s, mjOption* opt) {
                     /*authored=*/s);
 
   // actuatorgroupdisable
-  constexpr int num_bitflags = 31;
-  int           disabled_act_groups[num_bitflags];
-  int num_found = read("actuatorgroupdisable", num_bitflags, disabled_act_groups, false, false);
+  int disabled_act_groups[kNumActuatorGroups];
+  int num_found =
+      read("actuatorgroupdisable", kNumActuatorGroups, disabled_act_groups, false, false);
   for (int i = 0; i < num_found; i++) {
     int group = disabled_act_groups[i];
     if (group < 0) {
       throw mjXError(section, "disabled actuator group value must be non-negative");
     }
-    if (group > num_bitflags - 1) {
+    if (group > kNumActuatorGroups - 1) {
       throw mjXError(section, "disabled actuator group value cannot exceed 30");
     }
     opt->disableactuator        |= (1 << group);
@@ -397,54 +397,20 @@ void mjXReader::Option(XMLElement* section, mjSpec* s, mjOption* opt) {
   XMLElement* elem = FindSubElem(section, "flag");
   if (elem) {
     int n = 0;
-#define READDSBL(NAME, MASK)                                \
-  if (MapValue(elem, NAME, &n, enable_map, 2)) {            \
-    opt->disableflags        ^= (opt->disableflags & MASK); \
-    opt->disableflags        |= (n ? 0 : MASK);             \
-    s->authored.disableflags |= MASK;                       \
-  }
-    // clang-format off
-    READDSBL("constraint",   mjDSBL_CONSTRAINT)
-    READDSBL("equality",     mjDSBL_EQUALITY)
-    READDSBL("frictionloss", mjDSBL_FRICTIONLOSS)
-    READDSBL("limit",        mjDSBL_LIMIT)
-    READDSBL("contact",      mjDSBL_CONTACT)
-    READDSBL("spring",       mjDSBL_SPRING)
-    READDSBL("damper",       mjDSBL_DAMPER)
-    READDSBL("gravity",      mjDSBL_GRAVITY)
-    READDSBL("clampctrl",    mjDSBL_CLAMPCTRL)
-    READDSBL("warmstart",    mjDSBL_WARMSTART)
-    READDSBL("filterparent", mjDSBL_FILTERPARENT)
-    READDSBL("actuation",    mjDSBL_ACTUATION)
-    READDSBL("refsafe",      mjDSBL_REFSAFE)
-    READDSBL("sensor",       mjDSBL_SENSOR)
-    READDSBL("midphase",     mjDSBL_MIDPHASE)
-    READDSBL("eulerdamp",    mjDSBL_EULERDAMP)
-    READDSBL("autoreset",    mjDSBL_AUTORESET)
-    READDSBL("nativeccd",    mjDSBL_NATIVECCD)
-    READDSBL("island",       mjDSBL_ISLAND)
-    READDSBL("multiccd",     mjDSBL_MULTICCD)
-    // clang-format on
-#undef READDSBL
-
-#define READENBL(NAME, MASK)                              \
-  if (MapValue(elem, NAME, &n, enable_map, 2)) {          \
-    opt->enableflags        ^= (opt->enableflags & MASK); \
-    opt->enableflags        |= (n ? MASK : 0);            \
-    s->authored.enableflags |= MASK;                      \
-  }
-    // clang-format off
-    READENBL("override",    mjENBL_OVERRIDE)
-    READENBL("energy",      mjENBL_ENERGY)
-    READENBL("fwdinv",      mjENBL_FWDINV)
-    READENBL("invdiscrete", mjENBL_INVDISCRETE)
-    READENBL("sleep",       mjENBL_SLEEP)
-    READENBL("diagexact",   mjENBL_DIAGEXACT)
-    READENBL("ipc",         mjENBL_IPC)
-    READENBL("speculative",  mjENBL_SPECULATIVE)
-    READENBL("primalnoslip", mjENBL_PRIMALNOSLIP)
-    // clang-format on
-#undef READENBL
+    for (const mjMap& flag : kDisableFlags) {
+      if (MapValue(elem, flag.key, &n, enable_map, 2)) {
+        opt->disableflags        &= ~flag.value;
+        opt->disableflags        |= (n ? 0 : flag.value);
+        s->authored.disableflags |= flag.value;
+      }
+    }
+    for (const mjMap& flag : kEnableFlags) {
+      if (MapValue(elem, flag.key, &n, enable_map, 2)) {
+        opt->enableflags        &= ~flag.value;
+        opt->enableflags        |= (n ? flag.value : 0);
+        s->authored.enableflags |= flag.value;
+      }
+    }
   }
 }
 
@@ -766,17 +732,9 @@ void mjXReader::OneTexture(XMLElement* elem, mjsTexture* texture, const mjVFS* v
   }
 
   // separate files
-  std::vector<string> cubefiles(6);
-  std::vector<string> cubefile_names =
-      {"fileright", "fileleft", "fileup", "filedown", "filefront", "fileback"};
-  for (int i = 0; i < cubefiles.size(); i++) {
-    auto maybe_file = ReadAttrFile(elem, cubefile_names[i].c_str(), vfs, TextureDir());
-    if (maybe_file.has_value()) {
-      cubefiles[i] = maybe_file.value().Str();
-    } else {
-      cubefiles[i] = "";
-    }
-    mjs_setInStringVec(texture->cubefiles, i, cubefiles[i].c_str());
+  for (int i = 0; i < static_cast<int>(std::size(kCubeFileAttrs)); i++) {
+    auto maybe_file = ReadAttrFile(elem, kCubeFileAttrs[i], vfs, TextureDir());
+    mjs_setInStringVec(texture->cubefiles, i, maybe_file ? maybe_file->c_str() : "");
   }
 
   // write error info
