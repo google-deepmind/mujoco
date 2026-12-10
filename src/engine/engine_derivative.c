@@ -795,7 +795,7 @@ void mjd_freeBias_vel(const mjModel* m, const mjData* d, int jnt, mjtNum B[36]) 
                   crb[3], crb[1], crb[5],
                   crb[4], crb[5], crb[2]};
   mjtNum s[3], lin[9], rot[9];
-  mji_sub3(s, d->subtree_com + 3*body, d->xpos + 3*body);
+  mju_sub3(s, d->subtree_com + 3*body, d->xpos + 3*body);
   freeBias_vel_blocks(mass, d->xmat + 9*body, Iw, s, d->qvel + adr + 3, lin, rot);
 
   mju_zero(B, 36);
@@ -1661,7 +1661,7 @@ static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
           if (!m->body_dofnum[b]) {
             mju_zero3(fast_tmp + 3*n);
           } else if (all_eye) {
-            mji_copy3(fast_tmp + 3*n, vec + m->body_dofadr[b]);
+            mju_copy3(fast_tmp + 3*n, vec + m->body_dofadr[b]);
           } else {
             int da = m->body_dofadr[b];
             const mjtNum* c0 = d->cdof + 6*(da+0) + 3;
@@ -1688,7 +1688,7 @@ static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
             row[2] += (scale*r2[k]) * vk;
           }
           if (all_eye) {
-            mji_addTo3(res + da, row);
+            mju_addTo3(res + da, row);
           } else {
             res[da+0] += mju_dot3(d->cdof + 6*(da+0) + 3, row);
             res[da+1] += mju_dot3(d->cdof + 6*(da+1) + 3, row);
@@ -1929,7 +1929,7 @@ static int shellBendTriPatch(const int elem[3], const int eedge[3],
     for (int a = 0; a < 4; a++) {
       for (int p = 0; p < np; p++) {
         if (patch[p] == ev[a]) {
-          mji_addTo3(G[k][p], g + 3*a);
+          mju_addTo3(G[k][p], g + 3*a);
           break;
         }
       }
@@ -2612,9 +2612,10 @@ static mjALWAYS_INLINE void flexAddRotBlock3x3(mjtNum* restrict r0, mjtNum* rest
   mji_mulMatMat3(tmp, src, R_j);
   mji_mulMatTMat3(blkd, R_i, tmp);
   if (scale == 1) {
-    mji_addTo3(r0, blkd);
-    mji_addTo3(r1, blkd + 3);
-    mji_addTo3(r2, blkd + 6);
+    // row-major updates stay visible pre-LTO for SLP vectorization
+    r0[0] += blkd[0]; r0[1] += blkd[1]; r0[2] += blkd[2];
+    r1[0] += blkd[3]; r1[1] += blkd[4]; r1[2] += blkd[5];
+    r2[0] += blkd[6]; r2[1] += blkd[7]; r2[2] += blkd[8];
   } else {
     mji_addToScl3(r0, blkd, scale);
     mji_addToScl3(r1, blkd + 3, scale);
@@ -3231,7 +3232,7 @@ static int flexStiffAssembleSimple(const mjModel* m, mjData* d, int* rownnz, int
             if (sj < 0) continue;
             mjtNum block[9];
             for (int r=0; r < 3; r++) {
-              mji_copy3(block + 3*r, K + ndof*(3*i+r) + 3*j);
+              mju_copy3(block + 3*r, K + ndof*(3*i+r) + 3*j);
             }
             int eye = eye_i && slot_eye[sj];
             const mjtNum* Ri = d->xmat + 9*bi;
@@ -3722,7 +3723,7 @@ static void flexStiff_valuesGeneral(const mjModel* m, mjData* d, const int* rown
             const mjtNum* Jj = vjac + 3*vjadr[gvj];
             mjtNum block[9];
             for (int r = 0; r < 3; r++) {
-              mji_copy3(block + 3*r, K + ndof*(3*i + r) + 3*j);
+              mju_copy3(block + 3*r, K + ndof*(3*i + r) + 3*j);
             }
             flexScatterBlockGen(rownnz, rowadr, colind, val, dof_bodyid, Ci, Li, Ji, Cj, Lj, Jj,
                                 block, tmp_bj, cpos);

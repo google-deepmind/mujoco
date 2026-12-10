@@ -126,6 +126,33 @@ TEST_F(RotVecQuatTest, TestEquivalence) {
   }
 }
 
+TEST_F(RotVecQuatTest, ZeroVectorAndInPlace) {
+  const mjtNum s = 1 / mju_sqrt(2);
+  const mjtNum q[4] = {s, 0, 0, s};
+
+  // zero vector gives zero result under finite quaternion
+  mjtNum res[3];
+  const mjtNum z[3] = {0, 0, 0};
+  mju_rotVecQuat(res, z, q);
+  EXPECT_THAT(AsVector(res, 3), ElementsAre(0, 0, 0));
+
+  // branchless IEEE-754 propagation: 0 * NaN -> NaN
+  const mjtNum qnan[4] = {NAN, 0, 0, 0};
+  mju_rotVecQuat(res, z, qnan);
+  EXPECT_TRUE(std::isnan(res[0]));
+  EXPECT_TRUE(std::isnan(res[1]));
+  EXPECT_TRUE(std::isnan(res[2]));
+
+  // in-place aliasing: res == vec and res == quat
+  const mjtNum v[3] = {1, 2, 3};
+  mjtNum ref[3], ip_vec[3] = {1, 2, 3}, ip_quat[4] = {q[0], q[1], q[2], q[3]};
+  mju_rotVecQuat(ref, v, q);
+  mju_rotVecQuat(ip_vec, ip_vec, q);
+  mju_rotVecQuat(ip_quat, v, ip_quat);
+  EXPECT_EQ(std::memcmp(ip_vec, ref, sizeof(ref)), 0);
+  EXPECT_EQ(std::memcmp(ip_quat, ref, sizeof(ref)), 0);
+}
+
 using Euler2QuatTest = MujocoTest;
 
 TEST_F(Euler2QuatTest, BadSeq) {
@@ -275,7 +302,7 @@ TEST_F(Mat2RotTest, StretchedHalfTurn) {
   mju_normalize4(qrot);
   mju_quat2Mat(rot, qrot);
   mji_mulMatMat3(tmp, rot, mat);
-  mji_transpose3(rot_T, rot);
+  mju_transpose(rot_T, rot, 3, 3);
   mji_mulMatMat3(rot_mat, tmp, rot_T);
 
   mjtNum exp_rot_mat[9];
@@ -338,7 +365,7 @@ TEST_F(Mat2RotTest, FastQuadraticConvergenceAnisotropicStretch) {
       }
     }
     mjtNum QT[9];
-    mji_transpose3(QT, Q);
+    mju_transpose(QT, Q, 3, 3);
     mji_mulMatMat3(S, QS, QT);
     mji_mulMatMat3(mat, rot, S);
 
@@ -550,32 +577,24 @@ TEST_F(QuatSimdParityTest, BitExactWithScalarAndInPlace) {
 
   for (const auto& qa : kQuats) {
     // copy4 & normalize4
-    mjtNum ref_n[4], mju_n[4], mji_n[4], cpy_u[4], cpy_i[4];
+    mjtNum ref_n[4], mju_n[4], cpy_u[4];
     std::memcpy(ref_n, qa, sizeof(ref_n));
     std::memcpy(mju_n, qa, sizeof(mju_n));
-    std::memcpy(mji_n, qa, sizeof(mji_n));
     mju_copy4(cpy_u, qa);
-    mji_copy4(cpy_i, qa);
     EXPECT_EQ(std::memcmp(cpy_u, qa, sizeof(cpy_u)), 0);
-    EXPECT_EQ(std::memcmp(cpy_i, qa, sizeof(cpy_i)), 0);
 
     mjtNum nr = ScalarNormalize4(ref_n);
     mjtNum nu = mju_normalize4(mju_n);
-    mjtNum ni = mji__normalize4(mji_n);
     EXPECT_EQ(std::memcmp(&nu, &nr, sizeof(mjtNum)), 0);
-    EXPECT_EQ(std::memcmp(&ni, &nr, sizeof(mjtNum)), 0);
     EXPECT_EQ(std::memcmp(mju_n, ref_n, sizeof(ref_n)), 0);
-    EXPECT_EQ(std::memcmp(mji_n, ref_n, sizeof(ref_n)), 0);
 
     // negQuat (out-of-place and in-place)
-    mjtNum neg_r[4], neg_u[4], neg_i[4], neg_ip[4];
+    mjtNum neg_r[4], neg_u[4], neg_ip[4];
     ScalarNegQuat(neg_r, qa);
     mju_negQuat(neg_u, qa);
-    mji_negQuat(neg_i, qa);
     std::memcpy(neg_ip, qa, sizeof(neg_ip));
     mju_negQuat(neg_ip, neg_ip);
     EXPECT_EQ(std::memcmp(neg_u, neg_r, sizeof(neg_r)), 0);
-    EXPECT_EQ(std::memcmp(neg_i, neg_r, sizeof(neg_r)), 0);
     EXPECT_EQ(std::memcmp(neg_ip, neg_r, sizeof(neg_r)), 0);
 
     // quat2Mat (out-of-place and in-place)
@@ -606,14 +625,12 @@ TEST_F(QuatSimdParityTest, BitExactWithScalarAndInPlace) {
 
       // mulQuatAxis (out-of-place and in-place)
       const mjtNum axis[3] = {qb[1], qb[2], qb[3]};
-      mjtNum ma_r[4], ma_u[4], ma_i[4], ma_ip[4];
+      mjtNum ma_r[4], ma_u[4], ma_ip[4];
       ScalarMulQuatAxis(ma_r, qa, axis);
       mju_mulQuatAxis(ma_u, qa, axis);
-      mji_mulQuatAxis(ma_i, qa, axis);
       std::memcpy(ma_ip, qa, sizeof(ma_ip));
       mju_mulQuatAxis(ma_ip, ma_ip, axis);
       EXPECT_EQ(std::memcmp(ma_u, ma_r, sizeof(ma_r)), 0);
-      EXPECT_EQ(std::memcmp(ma_i, ma_r, sizeof(ma_r)), 0);
       EXPECT_EQ(std::memcmp(ma_ip, ma_r, sizeof(ma_r)), 0);
     }
   }
@@ -984,6 +1001,93 @@ TEST_F(TransformSpatialTest, PowerInvariance) {
     EXPECT_NEAR(mju_dot(force_new, motion_new, 6), mju_dot(force, motion, 6),
                 MjTol(1e-12, 1e-4));
   }
+}
+
+using AxisAngle2QuatTest = MujocoTest;
+
+TEST_F(AxisAngle2QuatTest, OverlapAndInPlace) {
+  auto eq = [](const mjtNum* a, const mjtNum* b, int n) {
+    return std::memcmp(a, b, n * sizeof(mjtNum)) == 0;
+  };
+
+  // mju_axisAngle2Quat with res overlapping axis (including res == axis)
+  const mjtNum axis[3] = {0.2672612419124244, -0.5345224838248488,
+                          0.8017837257372732};
+  for (mjtNum angle : {mjtNum(0.0), mjtNum(1.1)}) {
+    mjtNum qref[4];
+    mju_axisAngle2Quat(qref, axis, angle);
+    for (int off : {-3, -2, -1, 0, 1, 2}) {
+      mjtNum buf[10] = {0};
+      mju_copy3(buf + 3, axis);
+      mju_axisAngle2Quat(buf + 3 + off, buf + 3, angle);
+      EXPECT_TRUE(eq(buf + 3 + off, qref, 4))
+          << "axisAngle2Quat angle=" << angle << " off=" << off;
+    }
+  }
+}
+
+using CrossMotionForceTest = MujocoTest;
+
+TEST_F(CrossMotionForceTest, DisjointInPlaceAndOverlap) {
+  auto eq = [](const mjtNum* a, const mjtNum* b, int n) {
+    return std::memcmp(a, b, n * sizeof(mjtNum)) == 0;
+  };
+
+  const mjtNum vel[6] = {1.5, -2.25, 3.75, -4.5, 5.125, -6.5};
+  const mjtNum v[6] = {-0.75, 2.5, -1.25, 3.5, -2.0, 4.25};
+  const mjtNum f[6] = {2.25, -3.5, 1.75, -5.0, 0.625, 3.125};
+
+  // disjoint reference against 3D cross products
+  mjtNum ref_m[6], ref_f[6];
+  mju_crossMotion(ref_m, vel, v);
+  mju_crossForce(ref_f, vel, f);
+
+  mjtNum exp_m[6], exp_f[6], tmp[3];
+  mju_cross(exp_m, vel, v);
+  mju_cross(exp_m + 3, vel, v + 3);
+  mju_cross(tmp, vel + 3, v);
+  mju_addTo3(exp_m + 3, tmp);
+  EXPECT_THAT(ref_m, Pointwise(MjNear(1e-12, 1e-5), exp_m));
+
+  mju_cross(exp_f, vel, f);
+  mju_cross(tmp, vel + 3, f + 3);
+  mju_addTo3(exp_f, tmp);
+  mju_cross(exp_f + 3, vel, f + 3);
+  EXPECT_THAT(ref_f, Pointwise(MjNear(1e-12, 1e-5), exp_f));
+
+  // duality: <vel x* f, v> == -<f, vel x v>
+  EXPECT_NEAR(mju_dot(ref_f, v, 6), -mju_dot(f, ref_m, 6), MjTol(1e-12, 1e-4));
+
+  // in-place and shifted overlap with either input matches disjoint bit-for-bit
+  for (int off : {-5, -3, -1, 0, 1, 3, 5}) {
+    mjtNum buf[18] = {0};
+    mju_copy(buf + 6, vel, 6);
+    mju_crossMotion(buf + 6 + off, buf + 6, v);
+    EXPECT_TRUE(eq(buf + 6 + off, ref_m, 6)) << "crossMotion vel off=" << off;
+
+    mju_copy(buf + 6, v, 6);
+    mju_crossMotion(buf + 6 + off, vel, buf + 6);
+    EXPECT_TRUE(eq(buf + 6 + off, ref_m, 6)) << "crossMotion v off=" << off;
+
+    mju_copy(buf + 6, vel, 6);
+    mju_crossForce(buf + 6 + off, buf + 6, f);
+    EXPECT_TRUE(eq(buf + 6 + off, ref_f, 6)) << "crossForce vel off=" << off;
+
+    mju_copy(buf + 6, f, 6);
+    mju_crossForce(buf + 6 + off, vel, buf + 6);
+    EXPECT_TRUE(eq(buf + 6 + off, ref_f, 6)) << "crossForce f off=" << off;
+  }
+
+  // self-overlap (vel == v / f, res == vel)
+  mjtNum self_m_ref[6], self_f_ref[6], self_m[6], self_f[6];
+  mju_crossMotion(self_m_ref, vel, vel);
+  mju_crossForce(self_f_ref, vel, vel);
+  mju_copy(self_m, vel, 6);
+  mju_copy(self_f, vel, 6);
+  mju_crossMotion(self_m, self_m, self_m);
+  mju_crossForce(self_f, self_f, self_f);
+  EXPECT_TRUE(eq(self_m, self_m_ref, 6));
+  EXPECT_TRUE(eq(self_f, self_f_ref, 6));
 }
 
 }  // namespace

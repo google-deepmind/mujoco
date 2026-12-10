@@ -301,7 +301,7 @@ static void expmap2Quat(mjtNum quat[4], const mjtNum v[3]) {
     quat[1] = quat[2] = quat[3] = 0;
   } else {
     mjtNum axis[3] = {v[0]/angle, v[1]/angle, v[2]/angle};
-    mji_axisAngle2Quat(quat, axis, angle);
+    mju_axisAngle2Quat(quat, axis, angle);
   }
 }
 
@@ -824,7 +824,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
       // so no wrapping is required; act is re-anchored at integration time in mj_advance
       mjtNum q_cur[4], e[3];
       expmap2Quat(q_cur, d->actuator_length + oadr);
-      mji_subQuat(e, q_tgt, q_cur);
+      mju_subQuat(e, q_tgt, q_cur);
 
       // output force: kp * error + constant - kv * velocity
       mjtNum kp = m->actuator_gainprm[mjNGAIN*i];
@@ -1265,7 +1265,7 @@ static void discreteGyro(const mjModel* m, mjData* d) {
     int pivot[6];
     if (mju_factorLU6(A, pivot)) {
       mju_solveLU6(x, A, rhs, pivot);
-      mji_copy6(d->qacc + adr, x);
+      mju_copy(d->qacc + adr, x, 6);
     }
   }
   mj_freeStack(d);
@@ -1738,17 +1738,17 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
         for (int i = 0; i < nodenum; i++) {
           int bid = bodyid[i];
           if (bid < 0) {
-            mji_zero3(xpos_g + 3*i);
+            mju_zero3(xpos_g + 3*i);
             continue;
           }
           if (m->flex_centered[f] ||
               (m->flex_node[3*(i + nstart) + 0] == 0 &&
                m->flex_node[3*(i + nstart) + 1] == 0 &&
                m->flex_node[3*(i + nstart) + 2] == 0)) {
-            mji_copy3(xpos_g + 3*i, d->xpos + 3*bid);
+            mju_copy3(xpos_g + 3*i, d->xpos + 3*bid);
           } else {
             mju_mulMatVec3(xpos_g + 3*i, d->xmat + 9*bid, m->flex_node + 3*(i + nstart));
-            mji_addTo3(xpos_g + 3*i, d->xpos + 3*bid);
+            mju_addTo3(xpos_g + 3*i, d->xpos + 3*bid);
           }
           int body = m->body_weldid[bid];
           if (!m->body_dofnum[body]) {
@@ -1758,19 +1758,19 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
           mjtNum vnode[3] = {0, 0, 0};
           if (m->body_simple[body] == 2) {
             for (int j = 0; j < m->body_dofnum[body]; j++) {
-              mji_addToScl3(vnode, d->cdof + 6*(da + j) + 3, qvel[da + j]);
+              mju_addToScl3(vnode, d->cdof + 6*(da + j) + 3, qvel[da + j]);
             }
           } else {
             mjtNum offset[3];
-            mji_sub3(offset, xpos_g + 3*i, d->subtree_com + 3*m->body_rootid[body]);
+            mju_sub3(offset, xpos_g + 3*i, d->subtree_com + 3*m->body_rootid[body]);
             for (int j = da + m->body_dofnum[body] - 1; j >= 0; j = m->dof_parentid[j]) {
               mjtNum column[3];
               mji_cross(column, d->cdof + 6*j, offset);
-              mji_addTo3(column, d->cdof + 6*j + 3);
-              mji_addToScl3(vnode, column, qvel[j]);
+              mju_addTo3(column, d->cdof + 6*j + 3);
+              mju_addToScl3(vnode, column, qvel[j]);
             }
           }
-          mji_addToScl3(xpos_g + 3*i, vnode, m->opt.timestep);
+          mju_addToScl3(xpos_g + 3*i, vnode, m->opt.timestep);
         }
 
         for (int fe = 0; fe < nelem_fe; fe++) {
@@ -1788,7 +1788,7 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
 
           for (int n = 0; n < npe; n++) {
             mju_rotVecQuat(xpos_e + 3*n, xpos_e + 3*n, quat);
-            mji_sub3(displ_e + 3*n, xpos_e + 3*n, xpos0_e + 3*n);
+            mju_sub3(displ_e + 3*n, xpos_e + 3*n, xpos0_e + 3*n);
           }
 
           mjtNum dx = xpos0_e[3*(npe - 1) + 0] - xpos0_e[0];
@@ -2053,9 +2053,9 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
             }
 
             mjtNum ed[3][3], n1[3], n2[3];
-            mji_sub3(ed[0], xpos + 3*v[1], xpos + 3*v[0]);
-            mji_sub3(ed[1], xpos + 3*v[2], xpos + 3*v[0]);
-            mji_sub3(ed[2], xpos + 3*v[3], xpos + 3*v[0]);
+            mju_sub3(ed[0], xpos + 3*v[1], xpos + 3*v[0]);
+            mju_sub3(ed[1], xpos + 3*v[2], xpos + 3*v[0]);
+            mju_sub3(ed[2], xpos + 3*v[3], xpos + 3*v[0]);
             mji_cross(n1, ed[0], ed[1]);
             mji_cross(n2, ed[2], ed[0]);
             mjtNum l0 = rest[e];
@@ -2679,7 +2679,7 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
       if (mju_factorLU6(A, pivot)) {
         mjtNum x[6];  // local vector for guaranteed memory alignment
         mju_solveLU6(x, A, qfrc+adr, pivot);
-        mji_copy6(qacc+adr, x);
+        mju_copy(qacc+adr, x, 6);
       }
     }
   }

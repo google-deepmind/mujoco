@@ -108,7 +108,7 @@ mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* 
     if (L < 1e-12) {
       return -size[0];
     }
-    mji_scl3(n, dx, 1.0 / L);
+    mju_scl3(n, dx, 1.0 / L);
     return L - size[0];
   }
   mjtNum p[3];
@@ -121,7 +121,7 @@ mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* 
     if (L < 1e-12) {
       nl[0] = 1;
     } else {
-      mji_scl3(nl, q, 1.0 / L);
+      mju_scl3(nl, q, 1.0 / L);
     }
     dist = L - size[0];
   } else if (type == mjGEOM_BOX) {
@@ -135,7 +135,7 @@ mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* 
     if (outside) {
       mjtNum L = sqrt(mju_dot3(q, q));
       dist = L;
-      mji_scl3(nl, q, 1.0 / L);
+      mju_scl3(nl, q, 1.0 / L);
     } else {  // inside: least-penetration face
       int ax = 0;
       mjtNum best = mjCONT_INF;
@@ -2264,9 +2264,9 @@ mjtNum mjc_geomStepMotion(const mjModel* m, const mjData* d, int g, mjtNum t,
                        d->subtree_com + 3 * m->body_rootid[bodyid], NULL);
 
   if (m->geom_type[g] != mjGEOM_SPHERE) {
-    mji_scl3(dw, gvel, t);
+    mju_scl3(dw, gvel, t);
   }
-  mji_scl3(dx, gvel + 3, t);
+  mju_scl3(dx, gvel + 3, t);
 
   // for any point q on the geom surface, its velocity is v + w x (q - xpos)
   // where v is the linear velocity and w is the angular velocity
@@ -2279,7 +2279,7 @@ mjtNum mjc_geomStepMotion(const mjModel* m, const mjData* d, int g, mjtNum t,
 // advance rigid geom pose (obj->pos, obj->mat) by step * (dx, dw)
 static inline void advanceGeomPose(mjCCDObj* obj, const mjtNum dx[3], const mjtNum dw[3],
                                    mjtNum step) {
-  mji_addToScl3(obj->pos, dx, step);
+  mju_addToScl3(obj->pos, dx, step);
 
   // guard against near-zero rotation angles
   mjtNum wnorm = mju_norm3(dw);
@@ -2288,9 +2288,9 @@ static inline void advanceGeomPose(mjCCDObj* obj, const mjtNum dx[3], const mjtN
   }
 
   mjtNum axis[3], dq[4], dmat[9], mat[9];
-  mji_copy9(mat, obj->mat);
-  mji_scl3(axis, dw, 1.0 / wnorm);
-  mji_axisAngle2Quat(dq, axis, wnorm * step);
+  mju_copy9(mat, obj->mat);
+  mju_scl3(axis, dw, 1.0 / wnorm);
+  mju_axisAngle2Quat(dq, axis, wnorm * step);
   mji_quat2Mat(dmat, dq);
   mji_mulMatMat3(obj->mat, dmat, mat);
 }
@@ -2321,15 +2321,15 @@ static inline mjtNum evalGeomPairDist(const mjModel* m, mjCCDObj* obj1, mjCCDObj
     other->support(s, other, dir);
     other->nsupp = 1;
     other->suppind[0] = other->vertindex;
-    mji_copy3(other->suppvert, s);
+    mju_copy3(other->suppvert, s);
 
     // account for sphere or capsule radius
     mjtNum r = has_plane > 0 ? r2 : r1;
-    mji_addScl3(x, s, n, -r);
+    mju_addScl3(x, s, n, -r);
 
     dist = mju_dot3(n, x) - mju_dot3(n, plane->pos);
-    mji_addScl3(has_plane > 0 ? x1 : x2, x, n, -dist);
-    mji_scl3(normal, n, has_plane);
+    mju_addScl3(has_plane > 0 ? x1 : x2, x, n, -dist);
+    mju_scl3(normal, n, has_plane);
     return dist;
   }
 
@@ -2341,8 +2341,8 @@ static inline mjtNum evalGeomPairDist(const mjModel* m, mjCCDObj* obj1, mjCCDObj
     if (mju_normalize3(diff) > 0) {
       mju_copy3(normal, diff);
     }
-    mji_addToScl3(x1, normal, r1);
-    mji_addToScl3(x2, normal, -r2);
+    mju_addToScl3(x1, normal, r1);
+    mju_addToScl3(x2, normal, -r2);
   }
   return dist - (r1 + r2);
 }
@@ -2421,7 +2421,7 @@ static inline void pullbackGeomPoint(mjtNum x_0[3], const mjtNum x_t[3],
                                      const mjCCDObj* obj, const mjData* d) {
   int g = obj->geom;
   mjtNum diff[3], local[3];
-  mji_sub3(diff, x_t, obj->pos);
+  mju_sub3(diff, x_t, obj->pos);
   mju_mulMatTVec3(local, obj->mat, diff);
   mji_mulMatVec3(x_0, d->geom_xmat + 9 * g, local);
   mju_addTo3(x_0, d->geom_xpos + 3 * g);
@@ -2471,8 +2471,8 @@ static inline int isGeomPairWithinMargin(const mjModel* m, const mjData* d,
 
   mjtNum tol = margin + m->opt.ccd_tolerance;
   mjtNum x1[3], x2[3], normal[3];
-  mji_copy3(x1, obj1.pos);
-  mji_copy3(x2, obj2.pos);
+  mju_copy3(x1, obj1.pos);
+  mju_copy3(x2, obj2.pos);
   return evalGeomPairDist(m, &obj1, &obj2, tol, x1, x2, normal) <= tol;
 }
 
@@ -2481,7 +2481,7 @@ static inline int isGeomPairWithinMargin(const mjModel* m, const mjData* d,
 static inline int isRayOccluded(const mjModel* m, const mjData* d, int g1, int g2,
                                 const mjtNum a[3], const mjtNum b[3]) {
   mjtNum ab[3];
-  mji_sub3(ab, b, a);
+  mju_sub3(ab, b, a);
   mjtNum len2 = mju_dot3(ab, ab);
   if (len2 < mjMINVAL * mjMINVAL) {
     return 0;
@@ -2490,8 +2490,8 @@ static inline int isRayOccluded(const mjModel* m, const mjData* d, int g1, int g
   // shrink segment slightly to avoid self-hits on geoms touching a or b from outside
   const mjtNum eps = 1e-5;
   mjtNum pnt[3], vec[3];
-  mji_addScl3(pnt, a, ab, eps);
-  mji_scl3(vec, ab, 1.0 - 2.0 * eps);
+  mju_addScl3(pnt, a, ab, eps);
+  mju_scl3(vec, ab, 1.0 - 2.0 * eps);
 
   mjtNum mid[3];
   mju_addScl3(mid, a, ab, 0.5);
@@ -2516,7 +2516,7 @@ static inline int isRayOccluded(const mjModel* m, const mjData* d, int g1, int g
     // skip g3 if its bounding sphere cannot overlap the segment's sphere
     if (m->geom_rbound[g3] > 0) {
       mjtNum diff[3];
-      mji_sub3(diff, d->geom_xpos + 3 * g3, mid);
+      mju_sub3(diff, d->geom_xpos + 3 * g3, mid);
       mjtNum max_r = m->geom_rbound[g3] + half_len;
       if (mju_dot3(diff, diff) > max_r * max_r) {
         continue;
@@ -2545,7 +2545,7 @@ static inline int isRayOccluded(const mjModel* m, const mjData* d, int g1, int g
       const mjtNum* gmat = d->geom_xmat + 9 * g3;
       mjtNum n[3] = {gmat[2], gmat[5], gmat[8]};
       mjtNum diff[3];
-      mji_sub3(diff, a, gpos);
+      mju_sub3(diff, a, gpos);
       mjtNum da = mju_dot3(diff, n);
       mjtNum db = da + mju_dot3(ab, n);
       hit = (da * db <= 0 && (mju_abs(da) > eps || mju_abs(db) > eps));
@@ -2602,7 +2602,7 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
   }
 
   mjtNum dx[3];
-  mji_sub3(dx, dx1, dx2);
+  mju_sub3(dx, dx1, dx2);
   mjtNum rot_sweep = (s1 - mju_norm3(dx1)) + (s2 - mju_norm3(dx2));
 
   mjCCDObj obj1, obj2;
@@ -2618,8 +2618,8 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
   mjtNum distmax = sweep + margin;
 
   mjtNum x1[3], x2[3], normal[3];
-  mji_copy3(x1, obj1.pos);
-  mji_copy3(x2, obj2.pos);
+  mju_copy3(x1, obj1.pos);
+  mju_copy3(x2, obj2.pos);
   mjtNum dist0 = evalGeomPairDist(m, &obj1, &obj2, distmax, x1, x2, normal);
 
   // already in contact or too far apart (no extra collision needed)
@@ -2655,10 +2655,10 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
 
     // transport un-inflated core witness points into advanced geom frames
     mjtNum core1[3], core2[3], diff1[3], diff2[3], local1[3], local2[3];
-    mji_addScl3(core1, x1, normal, -r1);
-    mji_addScl3(core2, x2, normal, r2);
-    mji_sub3(diff1, core1, obj1.pos);
-    mji_sub3(diff2, core2, obj2.pos);
+    mju_addScl3(core1, x1, normal, -r1);
+    mju_addScl3(core2, x2, normal, r2);
+    mju_sub3(diff1, core1, obj1.pos);
+    mju_sub3(diff2, core2, obj2.pos);
     mju_mulMatTVec3(local1, obj1.mat, diff1);
     mju_mulMatTVec3(local2, obj2.mat, diff2);
 
@@ -2681,15 +2681,15 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
 
   // full-step displacements of witness points x1, x2: dp = dx + dw x (x - pos)
   mjtNum rel1[3], rel2[3], rot1[3], rot2[3], dp1[3], dp2[3], drel[3];
-  mji_sub3(rel1, x1, obj1.pos);
-  mji_sub3(rel2, x2, obj2.pos);
+  mju_sub3(rel1, x1, obj1.pos);
+  mju_sub3(rel2, x2, obj2.pos);
   mji_cross(rot1, dw1, rel1);
   mji_cross(rot2, dw2, rel2);
   mju_add3(dp1, dx1, rot1);
   mju_add3(dp2, dx2, rot2);
 
   // normal closing distance over the step (max of instantaneous and average closing rates)
-  mji_sub3(drel, dp1, dp2);
+  mju_sub3(drel, dp1, dp2);
   mjtNum vn = mju_dot3(normal, drel);
   mjtNum closing_dist = mju_max(vn, (dist0 - dist) / mju_max(t, mjMINVAL));
 
@@ -2708,8 +2708,8 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
   if (con) {
     int nx = 1;
     mjtNum x1_all[12], x2_all[12], dist_all[4];
-    mji_copy3(x1_all, x1);
-    mji_copy3(x2_all, x2);
+    mju_copy3(x1_all, x1);
+    mju_copy3(x2_all, x2);
     dist_all[0] = dist;
 
     // plane geoms always use multicontact
@@ -2719,13 +2719,13 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
                    m->opt.ccd_tolerance;
       obj1.margin = pad;
       obj2.margin = pad;
-      mji_addToScl3(x1_all, normal, 0.5 * pad);
-      mji_addToScl3(x2_all, normal, -0.5 * pad);
+      mju_addToScl3(x1_all, normal, 0.5 * pad);
+      mju_addToScl3(x2_all, normal, -0.5 * pad);
       nx = mjc_multicontact(&obj1, &obj2, x1_all, x2_all, dist_all, 4,
                             m->nmeshdegmax, m->npolygonmax, buffer);
       for (int i = 0; i < nx; i++) {
-        mji_addToScl3(x1_all + 3*i, normal, -0.5 * pad);
-        mji_addToScl3(x2_all + 3*i, normal, 0.5 * pad);
+        mju_addToScl3(x1_all + 3*i, normal, -0.5 * pad);
+        mju_addToScl3(x2_all + 3*i, normal, 0.5 * pad);
       }
     }
 

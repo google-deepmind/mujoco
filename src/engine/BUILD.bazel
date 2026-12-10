@@ -1424,7 +1424,6 @@ cc_library(
     ],
     deps = [
         ":engine_simd",
-        ":engine_util_blas",
         "//:mjtype_hdrs",
     ],
 )

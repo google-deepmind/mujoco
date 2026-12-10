@@ -75,7 +75,7 @@ MJAPI int mju_equal3(const mjtNum vec1[3], const mjtNum vec2[3]);
 MJAPI void mju_copy3(mjtNum res[3], const mjtNum vec[3]);
 
 // res = mat
-void mju_copy9(mjtNum res[9], const mjtNum mat[9]);
+MJAPI void mju_copy9(mjtNum res[9], const mjtNum mat[9]);
 
 // res = vec*scl
 MJAPI void mju_scl3(mjtNum res[3], const mjtNum vec[3], mjtNum scl);
@@ -189,30 +189,6 @@ MJAPI void mju_subFrom(mjtNum* res, const mjtNum* vec, int n);
 
 // res += vec*scl
 MJAPI void mju_addToScl(mjtNum* res, const mjtNum* vec, mjtNum scl, int n);
-
-// res += vec*scl (inline helper for internal callers in non-LTO builds)
-static inline
-void mji_addToScl(mjtNum* res, const mjtNum* vec, mjtNum scl, int n) {
-  int i = 0;
-  if (n >= 4) {
-    mjtNum4 s = v4_splat(scl);
-    for (; i <= n - 4; i += 4) {
-      v4_store(res + i, v4_add(v4_load(res + i), v4_mul(v4_load(vec + i), s)));
-    }
-  }
-
-  int n_i = n - i;
-  if (n_i == 3) {
-    res[i+0] += vec[i+0]*scl;
-    res[i+1] += vec[i+1]*scl;
-    res[i+2] += vec[i+2]*scl;
-  } else if (n_i == 2) {
-    res[i+0] += vec[i+0]*scl;
-    res[i+1] += vec[i+1]*scl;
-  } else if (n_i == 1) {
-    res[i] += vec[i]*scl;
-  }
-}
 
 // res += vec*scl, at given indices
 void mju_addToSclInd(mjtNum* res, const mjtNum* vec, const int* ind, mjtNum scl, int n);

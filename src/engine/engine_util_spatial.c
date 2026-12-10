@@ -29,28 +29,20 @@
 
 // rotate vector by quaternion
 void mju_rotVecQuat(mjtNum res[3], const mjtNum vec[3], const mjtNum quat[4]) {
-  // zero vec: zero res
-  if (vec[0] == 0 && vec[1] == 0 && vec[2] == 0) {
-    mju_zero3(res);
-  }
+  mjtNum v0 = vec[0], v1 = vec[1], v2 = vec[2];
+  mjtNum q0 = quat[0], q1 = quat[1], q2 = quat[2], q3 = quat[3];
 
-  // regular processing
-  else {
-    mjtNum v0 = vec[0], v1 = vec[1], v2 = vec[2];
-    mjtNum q0 = quat[0], q1 = quat[1], q2 = quat[2], q3 = quat[3];
+  // tmp = q_w * v + cross(q_xyz, v)
+  mjtNum tmp[3] = {
+    q0*v0 + q2*v2 - q3*v1,
+    q0*v1 + q3*v0 - q1*v2,
+    q0*v2 + q1*v1 - q2*v0
+  };
 
-    // tmp = q_w * v + cross(q_xyz, v)
-    mjtNum tmp[3] = {
-      q0*v0 + q2*v2 - q3*v1,
-      q0*v1 + q3*v0 - q1*v2,
-      q0*v2 + q1*v1 - q2*v0
-    };
-
-    // res = v + 2 * cross(q_xyz, t)
-    res[0] = v0 + 2 * (q2*tmp[2] - q3*tmp[1]);
-    res[1] = v1 + 2 * (q3*tmp[0] - q1*tmp[2]);
-    res[2] = v2 + 2 * (q1*tmp[1] - q2*tmp[0]);
-  }
+  // res = v + 2 * cross(q_xyz, t)
+  res[0] = v0 + 2 * (q2*tmp[2] - q3*tmp[1]);
+  res[1] = v1 + 2 * (q3*tmp[0] - q1*tmp[2]);
+  res[2] = v2 + 2 * (q1*tmp[1] - q2*tmp[0]);
 }
 
 
@@ -110,10 +102,12 @@ void mju_axisAngle2Quat(mjtNum res[4], const mjtNum axis[3], mjtNum angle) {
   // regular processing
   else {
     mjtNum s = mju_sin(angle*0.5);
-    res[0] = mju_cos(angle*0.5);
-    res[1] = axis[0]*s;
-    res[2] = axis[1]*s;
-    res[3] = axis[2]*s;
+    mjtNum c = mju_cos(angle*0.5);
+    mjtNum a0 = axis[0], a1 = axis[1], a2 = axis[2];
+    res[0] = c;
+    res[1] = a0*s;
+    res[2] = a1*s;
+    res[3] = a2*s;
   }
 }
 
@@ -130,7 +124,7 @@ void mju_quat2Vel(mjtNum res[3], const mjtNum quat[4], mjtNum dt) {
   }
   speed /= dt;
 
-  mji_scl3(res, axis, speed);
+  mju_scl3(res, axis, speed);
 }
 
 
@@ -138,11 +132,11 @@ void mju_quat2Vel(mjtNum res[3], const mjtNum quat[4], mjtNum dt) {
 void mju_subQuat(mjtNum res[3], const mjtNum qa[4], const mjtNum qb[4]) {
   // qdif = neg(qb)*qa
   mjtNum qneg[4], qdif[4];
-  mji_negQuat(qneg, qb);
+  mju_negQuat(qneg, qb);
   mji_mulQuat(qdif, qneg, qa);
 
   // convert to 3D velocity
-  mji_quat2Vel(res, qdif, 1);
+  mju_quat2Vel(res, qdif, 1);
 }
 
 
@@ -150,7 +144,8 @@ void mju_subQuat(mjtNum res[3], const mjtNum qa[4], const mjtNum qb[4]) {
 void mju_quat2Mat(mjtNum res[9], const mjtNum quat[4]) {
   if (res == quat) {
     mjtNum tmp[4];
-    mji_copy4(tmp, quat);
+    // copy inline (avoid cross-TU mju_copy4 so ThinLTO keeps mju_quat2Mat inlined)
+    v4_store(tmp, v4_load(quat));
     mji_quat2Mat(res, tmp);
   } else {
     mji_quat2Mat(res, quat);
@@ -274,9 +269,9 @@ void mju_quatIntegrate(mjtNum quat[4], const mjtNum vel[3], mjtNum scale) {
   mjtNum angle, tmp[4], qrot[4];
 
   // form local rotation quaternion, apply
-  mji_copy3(tmp, vel);
+  mju_copy3(tmp, vel);
   angle = scale * mju_normalize3(tmp);
-  mji_axisAngle2Quat(qrot, tmp, angle);
+  mju_axisAngle2Quat(qrot, tmp, angle);
   mju_normalize4(quat);
   mju_mulQuat(quat, quat, qrot);
 }
@@ -312,7 +307,7 @@ void mju_quatZ2Vec(mjtNum quat[4], const mjtNum vec[3]) {
 
   // make quaternion from angle and axis
   a = mju_atan2(a, mju_dot3(vn, z));
-  mji_axisAngle2Quat(quat, axis, a);
+  mju_axisAngle2Quat(quat, axis, a);
 }
 
 
@@ -622,15 +617,15 @@ void mju_mulPose(mjtNum posres[3], mjtNum quatres[4],
   mjtNum ptmp[3], qtmp[4];
 
   // ptmp = quat1*pos2 + pos1
-  mji_rotVecQuat(ptmp, pos2, quat1);
-  mji_addTo3(ptmp, pos1);
+  mju_rotVecQuat(ptmp, pos2, quat1);
+  mju_addTo3(ptmp, pos1);
 
   // qtmp = quat1*quat2
   mji_mulQuat(qtmp, quat1, quat2);
   mju_normalize4(qtmp);
 
-  mji_copy3(posres, ptmp);
-  mji_copy4(quatres, qtmp);
+  mju_copy3(posres, ptmp);
+  mju_copy4(quatres, qtmp);
 }
 
 
@@ -639,13 +634,13 @@ void mju_negPose(mjtNum posres[3], mjtNum quatres[4], const mjtNum pos[3], const
   mjtNum ptmp[3], qtmp[4];
 
   // qtmp = neg(quat)
-  mji_negQuat(qtmp, quat);
+  mju_negQuat(qtmp, quat);
 
   // posres = -neg(quat)*pos
-  mji_rotVecQuat(ptmp, pos, qtmp);
-  mji_scl3(posres, ptmp, -1);
+  mju_rotVecQuat(ptmp, pos, qtmp);
+  mju_scl3(posres, ptmp, -1);
 
-  mji_copy4(quatres, qtmp);
+  mju_copy4(quatres, qtmp);
 }
 
 
@@ -654,9 +649,9 @@ void mju_trnVecPose(mjtNum res[3], const mjtNum pos[3], const mjtNum quat[4], co
   mjtNum tmp[3];
 
   // res = quat*vec + pos
-  mji_rotVecQuat(tmp, vec, quat);
-  mji_addTo3(tmp, pos);
-  mji_copy3(res, tmp);
+  mju_rotVecQuat(tmp, vec, quat);
+  mju_addTo3(tmp, pos);
+  mju_copy3(res, tmp);
 }
 
 
@@ -677,31 +672,45 @@ void mju_cross(mjtNum res[3], const mjtNum a[3], const mjtNum b[3]) {
 
 // cross-product for motion vector
 void mju_crossMotion(mjtNum res[6], const mjtNum vel[6], const mjtNum v[6]) {
-  res[0] = -vel[2]*v[1] + vel[1]*v[2];
-  res[1] =  vel[2]*v[0] - vel[0]*v[2];
-  res[2] = -vel[1]*v[0] + vel[0]*v[1];
-  res[3] = -vel[2]*v[4] + vel[1]*v[5];
-  res[4] =  vel[2]*v[3] - vel[0]*v[5];
-  res[5] = -vel[1]*v[3] + vel[0]*v[4];
+  mjtNum r0 = -vel[2]*v[1] + vel[1]*v[2];
+  mjtNum r1 =  vel[2]*v[0] - vel[0]*v[2];
+  mjtNum r2 = -vel[1]*v[0] + vel[0]*v[1];
+  mjtNum r3 = -vel[2]*v[4] + vel[1]*v[5];
+  mjtNum r4 =  vel[2]*v[3] - vel[0]*v[5];
+  mjtNum r5 = -vel[1]*v[3] + vel[0]*v[4];
 
-  res[3] += -vel[5]*v[1] + vel[4]*v[2];
-  res[4] +=  vel[5]*v[0] - vel[3]*v[2];
-  res[5] += -vel[4]*v[0] + vel[3]*v[1];
+  r3 += -vel[5]*v[1] + vel[4]*v[2];
+  r4 +=  vel[5]*v[0] - vel[3]*v[2];
+  r5 += -vel[4]*v[0] + vel[3]*v[1];
+
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
+  res[3] = r3;
+  res[4] = r4;
+  res[5] = r5;
 }
 
 
 // cross-product for force vectors
 void mju_crossForce(mjtNum res[6], const mjtNum vel[6], const mjtNum f[6]) {
-  res[0] = -vel[2]*f[1] + vel[1]*f[2];
-  res[1] =  vel[2]*f[0] - vel[0]*f[2];
-  res[2] = -vel[1]*f[0] + vel[0]*f[1];
-  res[3] = -vel[2]*f[4] + vel[1]*f[5];
-  res[4] =  vel[2]*f[3] - vel[0]*f[5];
-  res[5] = -vel[1]*f[3] + vel[0]*f[4];
+  mjtNum r0 = -vel[2]*f[1] + vel[1]*f[2];
+  mjtNum r1 =  vel[2]*f[0] - vel[0]*f[2];
+  mjtNum r2 = -vel[1]*f[0] + vel[0]*f[1];
+  mjtNum r3 = -vel[2]*f[4] + vel[1]*f[5];
+  mjtNum r4 =  vel[2]*f[3] - vel[0]*f[5];
+  mjtNum r5 = -vel[1]*f[3] + vel[0]*f[4];
 
-  res[0] += -vel[5]*f[4] + vel[4]*f[5];
-  res[1] +=  vel[5]*f[3] - vel[3]*f[5];
-  res[2] += -vel[4]*f[3] + vel[3]*f[4];
+  r0 += -vel[5]*f[4] + vel[4]*f[5];
+  r1 +=  vel[5]*f[3] - vel[3]*f[5];
+  r2 += -vel[4]*f[3] + vel[3]*f[4];
+
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
+  res[3] = r3;
+  res[4] = r4;
+  res[5] = r5;
 }
 
 
@@ -754,14 +763,14 @@ void mju_mulInertVec(mjtNum* restrict res, const mjtNum i[10], const mjtNum v[6]
 void mju_dofCom(mjtNum* restrict res, const mjtNum axis[3], const mjtNum offset[3]) {
   // hinge
   if (offset) {
-    mji_copy3(res, axis);
+    mju_copy3(res, axis);
     mji_cross(res+3, axis, offset);
   }
 
   // slide
   else {
     mju_zero3(res);
-    mji_copy3(res+3, axis);
+    mju_copy3(res+3, axis);
   }
 }
 
@@ -790,13 +799,13 @@ void mju_transformSpatial(mjtNum res[6], const mjtNum vec[6], int flg_force,
 
   // apply translation
   mju_copy(tran, vec, 6);
-  mji_sub3(dif, newpos, oldpos);
+  mju_sub3(dif, newpos, oldpos);
   if (flg_force) {
     mji_cross(cros, dif, vec+3);
-    mji_sub3(tran, vec, cros);
+    mju_sub3(tran, vec, cros);
   } else {
     mji_cross(cros, dif, vec);
-    mji_sub3(tran+3, vec+3, cros);
+    mju_sub3(tran+3, vec+3, cros);
   }
 
   // if provided, apply old -> new rotation
@@ -807,7 +816,7 @@ void mju_transformSpatial(mjtNum res[6], const mjtNum vec[6], int flg_force,
 
   // otherwise copy
   else {
-    mji_copy6(res, tran);
+    mju_copy(res, tran, 6);
   }
 }
 
@@ -829,7 +838,7 @@ void mju_makeFrame(mjtNum frame[9]) {
 
   // if yaxis undefined, set yaxis to (0,1,0) if possible, otherwise (0,0,1)
   if (mju_dot3(frame+3, frame+3) < 0.25) {
-    mji_zero3(frame+3);
+    mju_zero3(frame+3);
 
     if (frame[1] < 0.5 && frame[1] > -0.5) {
       frame[4] = 1;
@@ -908,5 +917,5 @@ void mju_euler2Quat(mjtNum quat[4], const mjtNum euler[3], const char* seq) {
     }
   }
 
-  mji_copy4(quat, tmp);
+  mju_copy4(quat, tmp);
 }

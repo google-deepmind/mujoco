@@ -291,7 +291,7 @@ static inline mjtNum costChange3(const mjtNum A[9], mjtNum* force,
 
   // positive change: restore force
   if (change > 1e-10) {
-    mji_copy3(force, oldforce);
+    mju_copy3(force, oldforce);
     change = 0;
   }
 
@@ -673,7 +673,7 @@ static void projectCone(mjtNum* force, const mjtNum* mu, int dim, int type) {
     // clamp normal force
     if (force[0] < 0) {
       if (dim == 3) {
-        mji_zero3(force);
+        mju_zero3(force);
       } else {
         mju_zero(force, dim);
       }
@@ -1056,9 +1056,9 @@ static mjtNum pgsSweepEllipticDense(const mjModel* m, const mjData* d, mjtNum* r
       res[2] = b[i+2] + d2;
 
       // Athis = AR(this,this)
-      mji_copy3(Athis+0, row0+i);
-      mji_copy3(Athis+3, row1+i);
-      mji_copy3(Athis+6, row2+i);
+      mju_copy3(Athis+0, row0+i);
+      mju_copy3(Athis+3, row1+i);
+      mju_copy3(Athis+6, row2+i);
 
       // update block and accumulate improvement
       improvement += pgsUpdateElliptic3(force+i, res, Athis, ARdiag[2*c], mu);
@@ -1128,9 +1128,9 @@ static mjtNum pgsSweepEllipticSparse(const mjModel* m, const mjData* d, mjtNum* 
       }
 
       // Athis = AR(this,this)
-      mji_copy3(Athis+0, AR+a0+diagoff);
-      mji_copy3(Athis+3, AR+a1+diagoff);
-      mji_copy3(Athis+6, AR+a2+diagoff);
+      mju_copy3(Athis+0, AR+a0+diagoff);
+      mju_copy3(Athis+3, AR+a1+diagoff);
+      mju_copy3(Athis+6, AR+a2+diagoff);
 
       // update block and accumulate improvement
       improvement += pgsUpdateElliptic3(force+i, res, Athis, ARdiag[2*c], mu);

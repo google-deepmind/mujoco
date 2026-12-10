@@ -42,9 +42,9 @@ static int mjraw_PlaneSphere(mjPreContact* con, mjtNum margin,
 
   // depth and position
   con[0].dist = cdist - size2[0];
-  mji_scl3(tmp, con[0].normal, -con[0].dist / 2 - size2[0]);
-  mji_add3(con[0].pos, pos2, tmp);
-  mji_zero3(con[0].tangent);
+  mju_scl3(tmp, con[0].normal, -con[0].dist / 2 - size2[0]);
+  mju_add3(con[0].pos, pos2, tmp);
+  mju_zero3(con[0].tangent);
   return 1;
 }
 
@@ -87,10 +87,10 @@ int mjc_PlaneCapsule(const mjModel* m, mjData* d, mjPreContact* con, int g1, int
 
   // align contact frames with capsule axis
   if (n1) {
-    mji_copy3(con[0].tangent, axis);
+    mju_copy3(con[0].tangent, axis);
   }
   if (n2) {
-    mji_copy3(con[n1].tangent, axis);
+    mju_copy3(con[n1].tangent, axis);
   }
 
   return n1 + n2;
@@ -157,11 +157,11 @@ int mjc_PlaneCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
   int cnt = 0;
   if (dist0 + prjaxis + prjvec <= margin) {
     con[cnt].dist = dist0 + prjaxis + prjvec;
-    mji_add3(con[cnt].pos, pos2, vec);
-    mji_addTo3(con[cnt].pos, axis);
-    mji_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
-    mji_copy3(con[cnt].normal, normal);
-    mji_zero3(con[cnt].tangent);
+    mju_add3(con[cnt].pos, pos2, vec);
+    mju_addTo3(con[cnt].pos, axis);
+    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
+    mju_copy3(con[cnt].normal, normal);
+    mju_zero3(con[cnt].tangent);
     cnt++;
   } else {
     return 0;  // nearest point is above margin: no contacts
@@ -170,11 +170,11 @@ int mjc_PlaneCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
   // check second point, construct contact
   if (dist0 - prjaxis + prjvec <= margin) {
     con[cnt].dist = dist0 - prjaxis + prjvec;
-    mji_add3(con[cnt].pos, pos2, vec);
-    mji_subFrom3(con[cnt].pos, axis);
-    mji_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
-    mji_copy3(con[cnt].normal, normal);
-    mji_zero3(con[cnt].tangent);
+    mju_add3(con[cnt].pos, pos2, vec);
+    mju_subFrom3(con[cnt].pos, axis);
+    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
+    mju_copy3(con[cnt].normal, normal);
+    mju_zero3(con[cnt].tangent);
     cnt++;
   }
 
@@ -189,22 +189,22 @@ int mjc_PlaneCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
 
     // add point A
     con[cnt].dist = dist0 + prjaxis + prjvec1;
-    mji_add3(con[cnt].pos, pos2, vec1);
-    mji_addTo3(con[cnt].pos, axis);
-    mji_addToScl3(con[cnt].pos, vec, -0.5);
-    mji_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
-    mji_copy3(con[cnt].normal, normal);
-    mji_zero3(con[cnt].tangent);
+    mju_add3(con[cnt].pos, pos2, vec1);
+    mju_addTo3(con[cnt].pos, axis);
+    mju_addToScl3(con[cnt].pos, vec, -0.5);
+    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
+    mju_copy3(con[cnt].normal, normal);
+    mju_zero3(con[cnt].tangent);
     cnt++;
 
     // add point B
     con[cnt].dist = dist0 + prjaxis + prjvec1;
-    mji_sub3(con[cnt].pos, pos2, vec1);
-    mji_addTo3(con[cnt].pos, axis);
-    mji_addToScl3(con[cnt].pos, vec, -0.5);
-    mji_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
-    mji_copy3(con[cnt].normal, normal);
-    mji_zero3(con[cnt].tangent);
+    mju_sub3(con[cnt].pos, pos2, vec1);
+    mju_addTo3(con[cnt].pos, axis);
+    mju_addToScl3(con[cnt].pos, vec, -0.5);
+    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
+    mju_copy3(con[cnt].normal, normal);
+    mju_zero3(con[cnt].tangent);
     cnt++;
   }
 
@@ -246,11 +246,11 @@ int mjc_PlaneBox(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2,
 
     // construct contact
     con[cnt].dist = dist + ldist;
-    mji_copy3(con[cnt].normal, norm);
-    mji_addTo3(corner, pos2);
-    mji_scl3(vec, norm, -con[cnt].dist / 2);
-    mji_add3(con[cnt].pos, corner, vec);
-    mji_zero3(con[cnt].tangent);
+    mju_copy3(con[cnt].normal, norm);
+    mju_addTo3(corner, pos2);
+    mju_scl3(vec, norm, -con[cnt].dist / 2);
+    mju_add3(con[cnt].pos, corner, vec);
+    mju_zero3(con[cnt].tangent);
 
     // count; max is 4
     if (++cnt >= 4) {
@@ -278,7 +278,7 @@ static int mjraw_SphereSphere(mjPreContact* con, mjtNum margin,
 
   // depth and normal
   con[0].dist = mju_sqrt(cdist_sqr) - size1[0] - size2[0];
-  mji_sub3(con[0].normal, pos2, pos1);
+  mju_sub3(con[0].normal, pos2, pos1);
   mjtNum len = mju_normalize3(con[0].normal);
 
   // if centers are the same, norm = cross-product of z axes
@@ -291,11 +291,11 @@ static int mjraw_SphereSphere(mjPreContact* con, mjtNum margin,
   }
 
   // position
-  mji_scl3(con[0].pos, con[0].normal, size1[0] + con[0].dist / 2);
-  mji_addTo3(con[0].pos, pos1);
+  mju_scl3(con[0].pos, con[0].normal, size1[0] + con[0].dist / 2);
+  mju_addTo3(con[0].pos, pos1);
 
   // axis
-  mji_zero3(con[0].tangent);
+  mju_zero3(con[0].tangent);
 
   return 1;
 }
@@ -327,8 +327,8 @@ int mjraw_SphereCapsule(mjPreContact* con, mjtNum margin,
   mjtNum x = mju_clip(mju_dot3(axis, vec), -len, len);
 
   // find nearest point on segment, do sphere-sphere test
-  mji_scl3(vec, axis, x);
-  mji_addTo3(vec, pos2);
+  mju_scl3(vec, axis, x);
+  mju_addTo3(vec, pos2);
   return mjraw_SphereSphere(con, margin, pos1, mat1, size1, vec, mat2, size2);
 }
 
@@ -365,8 +365,8 @@ int mjc_SphereCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, i
   mjtNum vec[3] = {pos1[0] - pos2[0], pos1[1] - pos2[1], pos1[2] - pos2[2]};
   mjtNum x = mju_dot3(axis, vec);
   mjtNum a_proj[3], p_proj[3];
-  mji_scl3(a_proj, axis, x);
-  mji_sub3(p_proj, vec, a_proj);
+  mju_scl3(a_proj, axis, x);
+  mju_sub3(p_proj, vec, a_proj);
   mjtNum p_proj_sqr = mju_dot3(p_proj, p_proj);
 
   // get collision type
@@ -384,7 +384,7 @@ int mjc_SphereCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, i
 
   // side collision: use sphere-sphere
   if (collide_side) {
-    mji_addTo3(a_proj, pos2);
+    mju_addTo3(a_proj, pos2);
     return mjraw_SphereSphere(con, margin, pos1, mat1, size1, a_proj, mat2, size2);
   }
 
@@ -416,9 +416,9 @@ int mjc_SphereCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, i
   // otherwise corner collision: use sphere-sphere
   mju_scl3(p_proj, p_proj,
            size2[0] / mju_sqrt(p_proj_sqr));  // denominator cannot be 0
-  mji_scl3(vec, axis, x > 0 ? height : -height);
-  mji_addTo3(vec, p_proj);
-  mji_addTo3(vec, pos2);
+  mju_scl3(vec, axis, x > 0 ? height : -height);
+  mju_addTo3(vec, p_proj);
+  mju_addTo3(vec, pos2);
 
   // sphere-sphere with point sphere at the corner
   mjtNum size_zero[1] = {0};

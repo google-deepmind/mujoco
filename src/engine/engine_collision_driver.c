@@ -360,8 +360,8 @@ static inline mjtNum pairMinSize(const mjModel* m, int g1, int g2) {
 // return step sweep distance if geom g moves faster than min_size
 static mjtNum geomStepSweep(const mjModel* m, const mjData* d, int g, mjtNum min_size,
                             mjtNum dx[3], mjtNum dw[3]) {
-  if (dx) mji_zero3(dx);
-  if (dw) mji_zero3(dw);
+  if (dx) mju_zero3(dx);
+  if (dw) mju_zero3(dw);
   if (g < 0 || m->geom_type[g] == mjGEOM_PLANE || !mjc_GeomSupported(m->geom_type[g])) {
     return 0;
   }
@@ -374,8 +374,8 @@ static mjtNum geomStepSweep(const mjModel* m, const mjData* d, int g, mjtNum min
     return 0;
   }
 
-  if (dx) mji_copy3(dx, dx_copy);
-  if (dw) mji_copy3(dw, dw_copy);
+  if (dx) mju_copy3(dx, dx_copy);
+  if (dw) mju_copy3(dw, dw_copy);
   return s;
 }
 
@@ -446,7 +446,7 @@ static inline int filterSphereStatic(const mjModel* m, const mjData* d,
   if (r1 > 0 && r2 > 0) {
     mjtNum bound = r1 + r2 + margin;
     mjtNum dif[3];
-    mji_sub3(dif, d->geom_xpos + 3*g2, d->geom_xpos + 3*g1);
+    mju_sub3(dif, d->geom_xpos + 3*g2, d->geom_xpos + 3*g1);
     return mju_dot3(dif, dif) > bound*bound;
   }
 
@@ -494,7 +494,7 @@ static int mj_filterSphere(const mjModel* m, const mjData* d, int g1, int g2, mj
 
     // tau is the minimum of |diff + t*v|^2 on the line segment [0, 1]
     mjtNum tau = (vv > mjMINVAL) ? mju_clip(-mju_dot3(diff, v) / vv, 0.0, 1.0) : 0.0;
-    mji_addScl3(closest, diff, v, tau);
+    mju_addScl3(closest, diff, v, tau);
     return mju_dot3(closest, closest) > bound * bound;
   }
 
@@ -1379,12 +1379,12 @@ static inline void initOBBFrame(mjOBBFrame* f,
   if (xmat1) {
     mulMatTVec3(f->t1, xmat1, dp);
   } else {
-    mji_copy3(f->t1, dp);
+    mju_copy3(f->t1, dp);
   }
   if (xmat2) {
     mulMatTVec3(f->t2, xmat2, dp);
   } else {
-    mji_copy3(f->t2, dp);
+    mju_copy3(f->t2, dp);
   }
 }
 
@@ -1660,19 +1660,19 @@ int mj_collideOBB(const mjtNum aabb1[6], const mjtNum aabb2[6],
   if (*initialize) {
     initOBBFrame(&f, xpos1, xmat1, xpos2, xmat2);
     for (int i=0; i < 3; i++) {
-      mji_copy3(product + 0 + 3*i, f.r[i]);
-      mji_copy3(product + 9 + 3*i, f.ar[i]);
+      mju_copy3(product + 0 + 3*i, f.r[i]);
+      mju_copy3(product + 9 + 3*i, f.ar[i]);
     }
-    mji_copy3(offset + 0, f.t1);
-    mji_copy3(offset + 3, f.t2);
+    mju_copy3(offset + 0, f.t1);
+    mju_copy3(offset + 3, f.t2);
     *initialize = 0;
   } else {
     for (int i=0; i < 3; i++) {
-      mji_copy3(f.r[i],  product + 0 + 3*i);
-      mji_copy3(f.ar[i], product + 9 + 3*i);
+      mju_copy3(f.r[i],  product + 0 + 3*i);
+      mju_copy3(f.ar[i], product + 9 + 3*i);
     }
-    mji_copy3(f.t1, offset + 0);
-    mji_copy3(f.t2, offset + 3);
+    mju_copy3(f.t1, offset + 0);
+    mju_copy3(f.t2, offset + 3);
   }
 
   return collideOBBFrame(aabb1, aabb2, margin, &f);
@@ -2722,7 +2722,7 @@ typedef struct {
 static inline void addShiftedCov(mjCovAccum* acc, const mjtNum p[3]) {
   // first point sets shift origin
   if (!acc->cnt) {
-    mji_copy3(acc->p0, p);
+    mju_copy3(acc->p0, p);
   }
 
   // accumulate shifted point
@@ -2866,20 +2866,20 @@ static int makeSAPFrame(const mjModel* m, const mjData* d, mjSAPFrame* sap_frame
   mjtNum ax = mju_abs(e0[0]), ay = mju_abs(e0[1]), az = mju_abs(e0[2]);
   int min_axis = (ax <= ay && ax <= az) ? 0 : (ay <= az ? 1 : 2);
   u[min_axis] = 1;
-  mji_addToScl3(u, e0, -e0[min_axis]);
+  mju_addToScl3(u, e0, -e0[min_axis]);
   mju_normalize3(u);
 
   // power iteration on D for secondary axis e1
   mjtNum e1[3];
-  mji_copy3(e1, u);
+  mju_copy3(e1, u);
   for (int iter=0; iter < 2; iter++) {
     mulSym3Vec(e1, D, e1);
   }
 
   // re-orthogonalize e1 against e0
-  mji_addToScl3(e1, e0, -mju_dot3(e1, e0));
+  mju_addToScl3(e1, e0, -mju_dot3(e1, e0));
   if (!(mju_normalize3(e1) >= 1e-6)) {
-    mji_copy3(e1, u);
+    mju_copy3(e1, u);
   }
 
   // complete right-handed orthonormal frame: e2 = e0 x e1
@@ -2887,9 +2887,9 @@ static int makeSAPFrame(const mjModel* m, const mjData* d, mjSAPFrame* sap_frame
   mji_cross(e2, e0, e1);
 
   // store frame rows and preloaded columns
-  mji_copy3(sap_frame->frame + 0, e0);
-  mji_copy3(sap_frame->frame + 3, e1);
-  mji_copy3(sap_frame->frame + 6, e2);
+  mju_copy3(sap_frame->frame + 0, e0);
+  mju_copy3(sap_frame->frame + 3, e1);
+  mju_copy3(sap_frame->frame + 6, e2);
   sap_frame->c0 = v4_set(e0[0], e1[0], e2[0], 0);
   sap_frame->c1 = v4_set(e0[1], e1[1], e2[1], 0);
   sap_frame->c2 = v4_set(e0[2], e1[2], e2[2], 0);
@@ -3198,7 +3198,7 @@ static void mj_setContact(const mjModel* m, const mjData* d, mjContact* con,
   mju_makeFrame(con->frame);
 
   // compute relative surface velocity in contact frame: (tangent1, tangent2, spin)
-  mji_zero3(con->surfacevel);
+  mju_zero3(con->surfacevel);
   if (m->flg_surfacevel) {
     mjtNum svel[3] = {0, 0, 0}, sang[3] = {0, 0, 0};
     int active = 0;
@@ -3220,8 +3220,8 @@ static void mj_setContact(const mjModel* m, const mjData* d, mjContact* con,
       mjtNum sgn = side ? 1 : -1;
       mjtNum vw[3], ww[3];
       mj_geomSurfaceVelocity(m, d, g, con->pos, vw, ww);
-      mji_addToScl3(svel, vw, sgn);
-      mji_addToScl3(sang, ww, sgn);
+      mju_addToScl3(svel, vw, sgn);
+      mju_addToScl3(sang, ww, sgn);
     }
     if (active) {
       con->surfacevel[0] = mju_dot3(con->frame + 3, svel);
@@ -3585,9 +3585,9 @@ static int addPairContacts(const mjModel* m, mjData* d, const mjPreContact* prec
 
   for (int i = 0; i < ncon; i++) {
     con[i].dist = precon[i].dist;
-    mji_copy3(con[i].pos, precon[i].pos);
-    mji_copy3(con[i].frame + 0, precon[i].normal);
-    mji_copy3(con[i].frame + 3, precon[i].tangent);
+    mju_copy3(con[i].pos, precon[i].pos);
+    mju_copy3(con[i].frame + 0, precon[i].normal);
+    mju_copy3(con[i].frame + 3, precon[i].tangent);
 
     con[i].geom[0] = g1;
     con[i].geom[1] = g2;

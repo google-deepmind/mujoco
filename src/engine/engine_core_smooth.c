@@ -82,13 +82,13 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
       int qadr = m->jnt_qposadr[jntadr];
 
       // copy pos and quat from qpos
-      mji_copy3(xpos, d->qpos+qadr);
-      mji_copy4(xquat, d->qpos+qadr+3);
+      mju_copy3(xpos, d->qpos+qadr);
+      mju_copy4(xquat, d->qpos+qadr+3);
       mju_normalize4(xquat);
 
       // assign xanchor and xaxis
-      mji_copy3(d->xanchor+3*jntadr, xpos);
-      mji_copy3(d->xaxis+3*jntadr, m->jnt_axis+3*jntadr);
+      mju_copy3(d->xanchor+3*jntadr, xpos);
+      mju_copy3(d->xaxis+3*jntadr, m->jnt_axis+3*jntadr);
     }
 
     // regular or no joint
@@ -99,7 +99,7 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
       mjtNum *bodypos, *bodyquat, quat[4];
       if (m->body_mocapid[i] >= 0) {
         bodypos = d->mocap_pos + 3*m->body_mocapid[i];
-        mji_copy4(quat, d->mocap_quat + 4*m->body_mocapid[i]);
+        mju_copy4(quat, d->mocap_quat + 4*m->body_mocapid[i]);
         mju_normalize4(quat);
         bodyquat = quat;
       } else {
@@ -110,12 +110,12 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
       // apply fixed translation and rotation relative to parent
       if (pid) {
         mji_mulMatVec3(xpos, d->xmat+9*pid, bodypos);
-        mji_addTo3(xpos, d->xpos+3*pid);
+        mju_addTo3(xpos, d->xpos+3*pid);
         mji_mulQuat(xquat, d->xquat+4*pid, bodyquat);
       } else {
         // parent is the world
-        mji_copy3(xpos, bodypos);
-        mji_copy4(xquat, bodyquat);
+        mju_copy3(xpos, bodypos);
+        mju_copy4(xquat, bodyquat);
       }
 
       // accumulate joints, compute xpos and xquat for this body
@@ -129,23 +129,23 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
         int zero_jpos = isZero3(jpos);
 
         // compute axis in global frame; ball jnt_axis is (0,0,1), set by compiler
-        mji_rotVecQuat(xaxis, m->jnt_axis+3*jid, xquat);
+        mju_rotVecQuat(xaxis, m->jnt_axis+3*jid, xquat);
 
         // compute anchor in global frame (for +0.0 jnt_pos, rotVecQuat is +0.0; "+ 0"
-        // canonicalizes -0.0 to +0.0 to match mji_addTo3(xanchor, xpos))
+        // canonicalizes -0.0 to +0.0 to match mju_addTo3(xanchor, xpos))
         if (zero_jpos) {
           xanchor[0] = xpos[0] + 0;
           xanchor[1] = xpos[1] + 0;
           xanchor[2] = xpos[2] + 0;
         } else {
-          mji_rotVecQuat(xanchor, jpos, xquat);
-          mji_addTo3(xanchor, xpos);
+          mju_rotVecQuat(xanchor, jpos, xquat);
+          mju_addTo3(xanchor, xpos);
         }
 
         // apply joint transformation
         switch (jtype) {
         case mjJNT_SLIDE:
-          mji_addToScl3(xpos, xaxis, d->qpos[qadr] - m->qpos0[qadr]);
+          mju_addToScl3(xpos, xaxis, d->qpos[qadr] - m->qpos0[qadr]);
           break;
 
         case mjJNT_BALL:
@@ -154,10 +154,10 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
             // compute local quaternion rotation
             mjtNum qloc[4];
             if (jtype == mjJNT_BALL) {
-              mji_copy4(qloc, d->qpos+qadr);
+              mju_copy4(qloc, d->qpos+qadr);
               mju_normalize4(qloc);
             } else {
-              mji_axisAngle2Quat(qloc, m->jnt_axis+3*jid, d->qpos[qadr] - m->qpos0[qadr]);
+              mju_axisAngle2Quat(qloc, m->jnt_axis+3*jid, d->qpos[qadr] - m->qpos0[qadr]);
             }
 
             // apply rotation
@@ -165,11 +165,11 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
 
             // correct for off-center rotation (for +0.0 jnt_pos, xanchor already normalized -0.0)
             if (zero_jpos) {
-              mji_copy3(xpos, xanchor);
+              mju_copy3(xpos, xanchor);
             } else {
               mjtNum vec[3];
-              mji_rotVecQuat(vec, jpos, xquat);
-              mji_sub3(xpos, xanchor, vec);
+              mju_rotVecQuat(vec, jpos, xquat);
+              mju_sub3(xpos, xanchor, vec);
             }
           }
           break;
@@ -179,8 +179,8 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
         }
 
         // assign xanchor and xaxis
-        mji_copy3(d->xanchor+3*jid, xanchor);
-        mji_copy3(d->xaxis+3*jid, xaxis);
+        mju_copy3(d->xanchor+3*jid, xanchor);
+        mju_copy3(d->xaxis+3*jid, xaxis);
       }
     }
 
@@ -207,8 +207,8 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
     }
 
     // assign xquat and xpos, construct xmat
-    mji_copy4(d->xquat+4*i, xquat);
-    mji_copy3(d->xpos+3*i, xpos);
+    mju_copy4(d->xquat+4*i, xquat);
+    mju_copy3(d->xpos+3*i, xpos);
     mji_quat2Mat(d->xmat+9*i, xquat);
   }
 }
@@ -223,25 +223,25 @@ static mjALWAYS_INLINE void local2GlobalQuat(const mjData* d, mjtNum* restrict x
 
   // position
   if (sf == mjSAMEFRAME_BODY) {
-    mji_copy3(xpos, d->xpos+3*body);
+    mju_copy3(xpos, d->xpos+3*body);
   } else if (sf == mjSAMEFRAME_INERTIA) {
-    mji_copy3(xpos, d->xipos+3*body);
+    mju_copy3(xpos, d->xipos+3*body);
   } else if (sf == mjSAMEFRAME_NONE || sf == mjSAMEFRAME_BODYROT ||
              sf == mjSAMEFRAME_INERTIAROT) {
     mji_mulMatVec3(xpos, d->xmat+9*body, pos);
-    mji_addTo3(xpos, d->xpos+3*body);
+    mju_addTo3(xpos, d->xpos+3*body);
   }
 
   // orientation
   if (sf == mjSAMEFRAME_BODYROT || sf == mjSAMEFRAME_BODY) {
-    mji_copy4(xquat, d->xquat+4*body);
-    mji_copy9(xmat, d->xmat+9*body);
+    mju_copy4(xquat, d->xquat+4*body);
+    mju_copy9(xmat, d->xmat+9*body);
   } else if (sf == mjSAMEFRAME_NONE) {
     mji_mulQuat(xquat, d->xquat+4*body, quat);
     mji_quat2Mat(xmat, xquat);
   } else if (sf == mjSAMEFRAME_INERTIAROT || sf == mjSAMEFRAME_INERTIA) {
-    mji_copy4(xquat, d->xiquat+4*body);
-    mji_copy9(xmat, d->ximat+9*body);
+    mju_copy4(xquat, d->xiquat+4*body);
+    mju_copy9(xmat, d->ximat+9*body);
   }
 }
 
@@ -315,7 +315,7 @@ void mj_comPos(const mjModel* m, mjData* d) {
   for (int b=0; b < nbody; b++) {
     int i = sleep_filter ? d->body_awake_ind[b] : b;
 
-    mji_scl3(d->subtree_com+3*i, d->xipos+3*i, m->body_mass[i]);
+    mju_scl3(d->subtree_com+3*i, d->xipos+3*i, m->body_mass[i]);
   }
 
   // subtree_com: accumulate to parent in backward pass
@@ -327,10 +327,10 @@ void mj_comPos(const mjModel* m, mjData* d) {
     int parent = m->body_parentid[i];
     if (sleep_filter && d->body_awake[i] == mjS_ASLEEP) {
       mjtNum child_moment[3];
-      mji_scl3(child_moment, d->subtree_com+3*i, m->body_subtreemass[i]);
-      mji_addTo3(d->subtree_com+3*parent, child_moment);
+      mju_scl3(child_moment, d->subtree_com+3*i, m->body_subtreemass[i]);
+      mju_addTo3(d->subtree_com+3*parent, child_moment);
     } else {
-      mji_addTo3(d->subtree_com+3*parent, d->subtree_com+3*i);
+      mju_addTo3(d->subtree_com+3*parent, d->subtree_com+3*i);
     }
   }
 
@@ -339,7 +339,7 @@ void mj_comPos(const mjModel* m, mjData* d) {
     int i = sleep_filter ? d->body_awake_ind[b] : b;
 
     if (m->body_subtreemass[i] < mjMINVAL) {
-      mji_copy3(d->subtree_com+3*i, d->xipos+3*i);
+      mju_copy3(d->subtree_com+3*i, d->xipos+3*i);
     } else {
       mju_scl3(d->subtree_com + 3 * i, d->subtree_com + 3 * i,
                1.0 / m->body_subtreemass[i]);
@@ -354,7 +354,7 @@ void mj_comPos(const mjModel* m, mjData* d) {
     int i = sleep_filter ? d->body_awake_ind[b] : b;
 
     mjtNum offset[3];
-    mji_sub3(offset, d->xipos+3*i, d->subtree_com+3*m->body_rootid[i]);
+    mju_sub3(offset, d->xipos+3*i, d->subtree_com+3*m->body_rootid[i]);
     mju_inertCom(d->cinert+10*i, m->body_inertia+3*i, d->ximat+9*i, offset, m->body_mass[i]);
   }
 
@@ -373,7 +373,7 @@ void mj_comPos(const mjModel* m, mjData* d) {
 
       // compute com-anchor vector
       mjtNum offset[3], axis[3];
-      mji_sub3(offset, d->subtree_com+3*m->body_rootid[i], d->xanchor+3*j);
+      mju_sub3(offset, d->subtree_com+3*m->body_rootid[i], d->xanchor+3*j);
 
       // create motion dof
       int skip = 0;
@@ -442,16 +442,16 @@ void mj_camlight(const mjModel* m, mjData* d) {
     case mjCAMLIGHT_TRACK:
     case mjCAMLIGHT_TRACKCOM:
       // fixed global orientation
-      mji_copy9(d->cam_xmat+9*i, m->cam_mat0+9*i);
+      mju_copy9(d->cam_xmat+9*i, m->cam_mat0+9*i);
 
       // position: track camera body
       if (m->cam_mode[i] == mjCAMLIGHT_TRACK) {
-        mji_add3(d->cam_xpos+3*i, d->xpos+3*id, m->cam_pos0+3*i);
+        mju_add3(d->cam_xpos+3*i, d->xpos+3*id, m->cam_pos0+3*i);
       }
 
       // position: track subtree com
       else {
-        mji_add3(d->cam_xpos+3*i, d->subtree_com+3*id, m->cam_poscom0+3*i);
+        mju_add3(d->cam_xpos+3*i, d->subtree_com+3*id, m->cam_poscom0+3*i);
       }
       break;
 
@@ -462,14 +462,14 @@ void mj_camlight(const mjModel* m, mjData* d) {
         mjtNum pos[3];
         // get position to look at
         if (m->cam_mode[i] == mjCAMLIGHT_TARGETBODY) {
-          mji_copy3(pos, d->xpos+3*id1);
+          mju_copy3(pos, d->xpos+3*id1);
         } else {
-          mji_copy3(pos, d->subtree_com+3*id1);
+          mju_copy3(pos, d->subtree_com+3*id1);
         }
 
         // zaxis = -desired camera direction, in global frame
         mjtNum matT[9];
-        mji_sub3(matT+6, d->cam_xpos+3*i, pos);
+        mju_sub3(matT+6, d->cam_xpos+3*i, pos);
         mju_normalize3(matT+6);
 
         // xaxis: orthogonal to zaxis and to (0,0,1)
@@ -504,7 +504,7 @@ void mj_camlight(const mjModel* m, mjData* d) {
 
     // default processing for fixed mode
     mj_local2Global(d, d->light_xpos+3*i, 0, m->light_pos+3*i, 0, id, 0);
-    mji_rotVecQuat(d->light_xdir+3*i, m->light_dir+3*i, d->xquat+4*id);
+    mju_rotVecQuat(d->light_xdir+3*i, m->light_dir+3*i, d->xquat+4*id);
 
     // adjust for mode
     switch ((mjtCamLight) m->light_mode[i]) {
@@ -513,16 +513,16 @@ void mj_camlight(const mjModel* m, mjData* d) {
     case mjCAMLIGHT_TRACK:
     case mjCAMLIGHT_TRACKCOM:
       // fixed global orientation
-      mji_copy3(d->light_xdir+3*i, m->light_dir0+3*i);
+      mju_copy3(d->light_xdir+3*i, m->light_dir0+3*i);
 
       // position: track light body
       if (m->light_mode[i] == mjCAMLIGHT_TRACK) {
-        mji_add3(d->light_xpos+3*i, d->xpos+3*id, m->light_pos0+3*i);
+        mju_add3(d->light_xpos+3*i, d->xpos+3*id, m->light_pos0+3*i);
       }
 
       // position: track subtree com
       else {
-        mji_add3(d->light_xpos+3*i, d->subtree_com+3*id, m->light_poscom0+3*i);
+        mju_add3(d->light_xpos+3*i, d->subtree_com+3*id, m->light_poscom0+3*i);
       }
       break;
 
@@ -533,13 +533,13 @@ void mj_camlight(const mjModel* m, mjData* d) {
         // get position to look at
         mjtNum lookat[3];
         if (m->light_mode[i] == mjCAMLIGHT_TARGETBODY) {
-          mji_copy3(lookat, d->xpos+3*id1);
+          mju_copy3(lookat, d->xpos+3*id1);
         } else {
-          mji_copy3(lookat, d->subtree_com+3*id1);
+          mju_copy3(lookat, d->subtree_com+3*id1);
         }
 
         // set dir
-        mji_sub3(d->light_xdir+3*i, lookat, d->light_xpos+3*i);
+        mju_sub3(d->light_xdir+3*i, lookat, d->light_xpos+3*i);
       }
     }
 
@@ -611,7 +611,7 @@ static void updateDynamicBVH(const mjModel* m, mjData* d, int bvhadr, int bvhnum
 
   if (bvhnum == 1) {
     if (nodeid[0] >= 0) {
-      mji_copy6(bvh, leaf_aabb+6*nodeid[0]);
+      mju_copy(bvh, leaf_aabb+6*nodeid[0], 6);
     }
     return;
   }
@@ -703,10 +703,10 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
             (m->flex_vert[3*i+0] == 0 &&
              m->flex_vert[3*i+1] == 0 &&
              m->flex_vert[3*i+2] == 0)) {
-          mji_copy3(d->flexvert_xpos+3*i, d->xpos+3*m->flex_vertbodyid[i]);
+          mju_copy3(d->flexvert_xpos+3*i, d->xpos+3*m->flex_vertbodyid[i]);
         } else {
           mji_mulMatVec3(d->flexvert_xpos+3*i, d->xmat+9*m->flex_vertbodyid[i], m->flex_vert+3*i);
-          mji_addTo3(d->flexvert_xpos+3*i, d->xpos+3*m->flex_vertbodyid[i]);
+          mju_addTo3(d->flexvert_xpos+3*i, d->xpos+3*m->flex_vertbodyid[i]);
         }
       }
     }
@@ -799,7 +799,7 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
 
       // vec = unit vector from v1 to v2, compute edge length
       mjtNum vec[3];
-      mji_sub3(vec, pos2, pos1);
+      mju_sub3(vec, pos2, pos1);
       d->flexedge_length[ebase+e] = mju_normalize3(vec);
 
       // skip Jacobian if not needed
@@ -944,10 +944,10 @@ static void tendonSegment(const mjModel* m, mjData* d, int i, int b0, int b1,
   // point-to-subtree-CoM offsets and negated direction for body b0
   mjtNum off0[3] = {0, 0, 0}, off1[3] = {0, 0, 0};
   if (da0 >= 0) {
-    mji_sub3(off0, p0, d->subtree_com + 3*m->body_rootid[b0]);
+    mju_sub3(off0, p0, d->subtree_com + 3*m->body_rootid[b0]);
   }
   if (da1 >= 0) {
-    mji_sub3(off1, p1, d->subtree_com + 3*m->body_rootid[b1]);
+    mju_sub3(off1, p1, d->subtree_com + 3*m->body_rootid[b1]);
   }
   mjtNum dpos[3] = {dir[0], dir[1], dir[2]};
   mjtNum dneg[3] = {-dir[0], -dir[1], -dir[2]};
@@ -977,7 +977,7 @@ static inline mjtNum tendonSegmentAdd(const mjModel* m, mjData* d, int i, int b0
     return mju_dist3(p0, p1);
   }
   mjtNum dif[3];
-  mji_sub3(dif, p1, p0);
+  mju_sub3(dif, p1, p0);
   mjtNum len = mju_normalize3(dif);
   tendonSegment(m, d, i, b0, b1, p0, p1, dif, inv_div);
   return len;
@@ -1125,7 +1125,7 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
   int npnt = 0;
   mjtNum len = 0, cum = 0;
   const mjtNum* prev = end;
-  mji_copy3(wpnt, site0);
+  mju_copy3(wpnt, site0);
   wobj[npnt] = -1;
   wbody[npnt++] = m->site_bodyid[m->wrap_objid[adr]];
 
@@ -1172,14 +1172,14 @@ static int tendonChain(const mjModel* m, mjData* d, int i, int adr, int wrapcoun
     // helical arc length
     len += arc*mju_sqrt(1 + slope*slope);
   }
-  mji_copy3(wpnt+3*npnt, site1);
+  mju_copy3(wpnt+3*npnt, site1);
   wobj[npnt] = -1;
   wbody[npnt++] = m->site_bodyid[m->wrap_objid[adr+spool+n+1]];
 
   // straight segments: length, moments if consecutive points are in different bodies
   for (int k=0; k < npnt-1; k += 2) {
     mjtNum seg[3];
-    mji_sub3(seg, wpnt+3*k+3, wpnt+3*k);
+    mju_sub3(seg, wpnt+3*k+3, wpnt+3*k);
     mjtNum seglen = mju_normalize3(seg);
     len += seglen;
     if (wbody[k] != wbody[k+1]) {
@@ -1300,7 +1300,7 @@ void mj_tendon(const mjModel* m, mjData* d) {
 
         // assign last site before pulley or tendon end
         if (j == tendon_num-1 || m->wrap_type[adr+j+1] == mjWRAP_PULLEY) {
-          mji_copy3(d->wrap_xpos+wrapcount*3, d->site_xpos+3*id1);
+          mju_copy3(d->wrap_xpos+wrapcount*3, d->site_xpos+3*id1);
           d->wrap_obj[wrapcount] = -1;
           d->ten_wrapnum[i]++;
           wrapcount++;
@@ -1339,7 +1339,7 @@ void mj_tendon(const mjModel* m, mjData* d) {
       // complete sequence, accumulate lengths and moments (reuse norm from mju_normalize3)
       const mjtNum* site1 = d->site_xpos + 3*id1;
       int body1 = m->site_bodyid[id1];
-      mji_copy3(d->wrap_xpos+wrapcount*3, site0);
+      mju_copy3(d->wrap_xpos+wrapcount*3, site0);
       d->wrap_obj[wrapcount] = -1;
       if (wlen < 0) {
         mjtNum len = tendonSegmentAdd(m, d, i, body0, body1, site0, site1, inv_div);
@@ -1352,8 +1352,8 @@ void mj_tendon(const mjModel* m, mjData* d) {
         mjtNum len1 = tendonSegmentAdd(m, d, i, bg, body1, wpnt+3, site1, inv_div);
         mjtNum sum = len0 + wlen + len1;
         L[i] += divisor == 1 ? sum : sum / divisor;  // skip divsd on no-pulley tendons
-        mji_copy3(d->wrap_xpos+wrapcount*3+3, wpnt);
-        mji_copy3(d->wrap_xpos+wrapcount*3+6, wpnt+3);
+        mju_copy3(d->wrap_xpos+wrapcount*3+3, wpnt);
+        mju_copy3(d->wrap_xpos+wrapcount*3+6, wpnt+3);
         d->wrap_obj[wrapcount+1] = d->wrap_obj[wrapcount+2] = wrapid;
         d->ten_wrapnum[i] += 3;
         wrapcount += 3;
@@ -1364,7 +1364,7 @@ void mj_tendon(const mjModel* m, mjData* d) {
 
       // assign last site before pulley or tendon end
       if (j == tendon_num-1 || m->wrap_type[adr+j+1] == mjWRAP_PULLEY) {
-        mji_copy3(d->wrap_xpos+wrapcount*3, site1);
+        mju_copy3(d->wrap_xpos+wrapcount*3, site1);
         d->wrap_obj[wrapcount] = -1;
         d->ten_wrapnum[i]++;
         wrapcount++;
@@ -1441,7 +1441,7 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
 
     // init sequence; assume it starts with site
     mjtNum wpnt[6];
-    mji_copy3(wpnt, d->site_xpos+3*id0);
+    mju_copy3(wpnt, d->site_xpos+3*id0);
     mjtNum vel[6];
     mj_objectVelocity(m, d, mjOBJ_SITE, id0, vel, /*flg_local=*/0);
     mjtNum wvel[6] = {vel[3], vel[4], vel[5], 0, 0, 0};
@@ -1458,9 +1458,9 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
 
     // complete sequence
     wbody[1] = m->site_bodyid[id1];
-    mji_copy3(wpnt+3, d->site_xpos+3*id1);
+    mju_copy3(wpnt+3, d->site_xpos+3*id1);
     mj_objectVelocity(m, d, mjOBJ_SITE, id1, vel, /*flg_local=*/0);
-    mji_copy3(wvel+3, vel+3);
+    mju_copy3(wvel+3, vel+3);
 
     // accumulate moments if consecutive points are in different bodies
     if (wbody[0] != wbody[1]) {
@@ -1648,17 +1648,17 @@ void mj_transmission(const mjModel* m, mjData* d) {
       else if (m->jnt_type[id] == mjJNT_BALL) {
         // axis: expmap representation of quaternion
         mjtNum axis[3], quat[4];
-        mji_copy4(quat, d->qpos+m->jnt_qposadr[id]);
+        mju_copy4(quat, d->qpos+m->jnt_qposadr[id]);
         mju_normalize4(quat);
-        mji_quat2Vel(axis, quat, 1);
+        mju_quat2Vel(axis, quat, 1);
 
         // gearAxis: rotate to parent frame if necessary
         mjtNum gearAxis[3];
         if (m->actuator_trntype[i] == mjTRN_JOINT) {
-          mji_copy3(gearAxis, gear);
+          mju_copy3(gearAxis, gear);
         } else {
           mju_negQuat(quat, quat);
-          mji_rotVecQuat(gearAxis, gear, quat);
+          mju_rotVecQuat(gearAxis, gear, quat);
         }
 
         // length: axis*gearAxis
@@ -1674,7 +1674,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
         rownnz[out] = 3;
 
         // moment: gearAxis
-        mji_copy3(moment+adr, gearAxis);
+        mju_copy3(moment+adr, gearAxis);
       }
 
       // free joint: 6D wrench gear
@@ -1685,13 +1685,13 @@ void mj_transmission(const mjModel* m, mjData* d) {
         // gearAxis: rotate to world frame if necessary
         mjtNum gearAxis[3];
         if (m->actuator_trntype[i] == mjTRN_JOINT) {
-          mji_copy3(gearAxis, gear+3);
+          mju_copy3(gearAxis, gear+3);
         } else {
           mjtNum quat[4];
-          mji_copy4(quat, d->qpos+m->jnt_qposadr[id]+3);
+          mju_copy4(quat, d->qpos+m->jnt_qposadr[id]+3);
           mju_normalize4(quat);
           mju_negQuat(quat, quat);
-          mji_rotVecQuat(gearAxis, gear+3, quat);
+          mju_rotVecQuat(gearAxis, gear+3, quat);
         }
 
         // dof start address
@@ -1704,8 +1704,8 @@ void mj_transmission(const mjModel* m, mjData* d) {
         rownnz[out] = 6;
 
         // moment: gear(tran), gearAxis
-        mji_copy3(moment+adr, gear);
-        mji_copy3(moment+adr+3, gearAxis);
+        mju_copy3(moment+adr, gear);
+        mju_copy3(moment+adr+3, gearAxis);
       }
       break;
 
@@ -1739,12 +1739,12 @@ void mj_transmission(const mjModel* m, mjData* d) {
         if (ok) {
           mju_scl3(dldv, axis, 1-av/sdet);
           mju_scl3(dlda, vec, 1/sdet);        // use dlda as temp
-          mji_addTo3(dldv, dlda);
+          mju_addTo3(dldv, dlda);
 
           mju_scl3(dlda, vec, 1-av/sdet);
         } else {
-          mji_copy3(dlda, vec);
-          mji_copy3(dldv, axis);
+          mju_copy3(dlda, vec);
+          mju_copy3(dldv, axis);
         }
 
         // get Jacobians of axis(jacA) and vec(jac)
@@ -1794,9 +1794,9 @@ void mj_transmission(const mjModel* m, mjData* d) {
       // ball joint: lengths = expmap of the joint quaternion, rows = identity at the joint dofs
       if (m->actuator_trnid[2*i+1] == -1) {
         mjtNum axis[3], quat[4];
-        mji_copy4(quat, d->qpos+m->jnt_qposadr[id]);
+        mju_copy4(quat, d->qpos+m->jnt_qposadr[id]);
         mju_normalize4(quat);
-        mji_quat2Vel(axis, quat, 1);
+        mju_quat2Vel(axis, quat, 1);
         for (int k=0; k < 3; k++) {
           int outk = out + k;
           rowadr[outk] = k == 0 ? adr : rowadr[outk-1] + rownnz[outk-1];
@@ -1815,7 +1815,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
 
         // relative rotation as expmap in the refsite frame
         mjtNum vec[3];
-        mji_subQuat(vec, d->site_xquat+4*id, d->site_xquat+4*refid);
+        mju_subQuat(vec, d->site_xquat+4*id, d->site_xquat+4*refid);
 
         // relative rotational Jacobian in global frame
         mj_jacSite(m, d, NULL, jacS, id);
@@ -1909,7 +1909,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
         if (!mju_isZero(gear+3, 3)) {
           // convert difference to expmap (axis-angle)
           mjtNum vec[3];
-          mji_subQuat(vec, d->site_xquat+4*id, d->site_xquat+4*refid);
+          mju_subQuat(vec, d->site_xquat+4*id, d->site_xquat+4*refid);
 
           // add length: dot product with gear
           length[out] += mju_dot3(vec, gear+3);
@@ -2182,7 +2182,7 @@ void mj_crb(const mjModel* m, mjData* d) {
     // sparse backward pass over ancestors
     for (int j=i; j >= 0; j = dof_parentid[j]) {
       // M(i,j) += cdof_j * (crb_body_i * cdof_i)
-      M[Madr_ij--] += mji_dot6(cdof+6*j, buf);
+      M[Madr_ij--] += mju_dot(cdof+6*j, buf, 6);
     }
   }
 }
@@ -2349,7 +2349,7 @@ static mjNOINLINE void factorIUpdateRow(mjtNum* mat, const int* rowadr, const in
   for (int p=diag-1; p >= b; p--) {
     mjtNum* rp = mat + rowadr[col[p]];
     mjtNum tp = s[p] * invD;
-    mji_addToScl(rp, s, -tp, p + 1);
+    mju_addToScl(rp, s, -tp, p + 1);
     s[p] = tp;
   }
 
@@ -2407,7 +2407,7 @@ static mjNOINLINE int factorIUpdateChain2(mjtNum* mat, mjtNum* diaginv,
 
   // eliminate row k into row k-1 first so k-1's pivot is ready
   mjtNum t_top = s0[diag1] * invD0;
-  mji_addToScl(s1, s0, -t_top, diag);
+  mju_addToScl(s1, s0, -t_top, diag);
   s0[diag1] = t_top;
 
   // clamp small or non-positive pivot of row k-1 from below
@@ -2793,7 +2793,7 @@ void mj_comVel(const mjModel* m, mjData* d) {
 
     // cvel = cvel_parent
     mjtNum cvel[6];
-    mji_copy6(cvel, d->cvel+6*m->body_parentid[i]);
+    mju_copy(cvel, d->cvel+6*m->body_parentid[i], 6);
 
     // cvel = cvel_parent + cdof * qvel,  cdofdot = cvel x cdof
     int dofnum = m->body_dofnum[i];
@@ -2818,9 +2818,9 @@ void mj_comVel(const mjModel* m, mjData* d) {
 
       case mjJNT_BALL:
         // compute all 3 cdofdots using parent velocity
-        mji_crossMotion(cdofdot+6*(j+0), cvel, d->cdof+6*(bda+j+0));
-        mji_crossMotion(cdofdot+6*(j+1), cvel, d->cdof+6*(bda+j+1));
-        mji_crossMotion(cdofdot+6*(j+2), cvel, d->cdof+6*(bda+j+2));
+        mju_crossMotion(cdofdot+6*(j+0), cvel, d->cdof+6*(bda+j+0));
+        mju_crossMotion(cdofdot+6*(j+1), cvel, d->cdof+6*(bda+j+1));
+        mju_crossMotion(cdofdot+6*(j+2), cvel, d->cdof+6*(bda+j+2));
 
         // update velocity
         mju_mulDofVec(tmp, d->cdof+6*(bda+j), d->qvel+bda+j, 3);
@@ -2834,7 +2834,7 @@ void mj_comVel(const mjModel* m, mjData* d) {
         // in principle we should use the new velocity to compute cdofdot,
         // but it makes no difference because crossMotion(cdof, cdof) = 0,
         // and using the old velocity may be more accurate numerically
-        mji_crossMotion(cdofdot+6*j, cvel, d->cdof+6*(bda+j));
+        mju_crossMotion(cdofdot+6*j, cvel, d->cdof+6*(bda+j));
 
         // update velocity
         mju_mulDofVec(tmp, d->cdof+6*(bda+j), d->qvel+bda+j, 1);
@@ -2843,7 +2843,7 @@ void mj_comVel(const mjModel* m, mjData* d) {
     }
 
     // assign cvel, cdofdot
-    mji_copy6(d->cvel+6*i, cvel);
+    mju_copy(d->cvel+6*i, cvel, 6);
     mju_copy(d->cdof_dot+6*bda, cdofdot, 6*dofnum);
   }
 }
@@ -2883,7 +2883,7 @@ void mj_subtreeVel(const mjModel* m, mjData* d) {
 
     // non-world: add linear momentum to parent
     if (i) {
-      mji_addTo3(d->subtree_linvel+3*m->body_parentid[i], d->subtree_linvel+3*i);
+      mju_addTo3(d->subtree_linvel+3*m->body_parentid[i], d->subtree_linvel+3*i);
     }
 
     // convert linear momentum to linear velocity
@@ -2910,10 +2910,10 @@ void mj_subtreeVel(const mjModel* m, mjData* d) {
       mji_cross(dL, dx, dp);
 
       // add to subtree i
-      mji_addTo3(d->subtree_angmom+3*i, dL);
+      mju_addTo3(d->subtree_angmom+3*i, dL);
 
       // add to parent
-      mji_addTo3(d->subtree_angmom+3*parent, d->subtree_angmom+3*i);
+      mju_addTo3(d->subtree_angmom+3*parent, d->subtree_angmom+3*i);
     }
 
     // momentum wrt parent
@@ -2923,7 +2923,7 @@ void mj_subtreeVel(const mjModel* m, mjData* d) {
     mji_cross(dL, dx, dv);
 
     // add to parent
-    mji_addTo3(d->subtree_angmom+3*parent, dL);
+    mju_addTo3(d->subtree_angmom+3*parent, dL);
   }
 
   mj_freeStack(d);
@@ -2975,7 +2975,7 @@ void mj_rne(const mjModel* m, mjData* d, int flg_acc, mjtNum* result) {
     mju_mulInertVec(loc_cfrc_body+6*i, d->cinert+10*i, loc_cacc+6*i);
     mju_mulInertVec(tmp, d->cinert+10*i, d->cvel+6*i);
     mjtNum tmp1[6];
-    mji_crossForce(tmp1, d->cvel+6*i, tmp);
+    mju_crossForce(tmp1, d->cvel+6*i, tmp);
     mju_addTo(loc_cfrc_body+6*i, tmp1, 6);
   }
 
@@ -2995,7 +2995,7 @@ void mj_rne(const mjModel* m, mjData* d, int flg_acc, mjtNum* result) {
   // result = cdof * cfrc_body
   for (int v=0; v < nv; v++) {
     int i = sleep_filter ? d->dof_awake_ind[v] : v;
-    result[i] = mji_dot6(d->cdof+6*i, loc_cfrc_body+6*m->dof_bodyid[i]);
+    result[i] = mju_dot(d->cdof+6*i, loc_cfrc_body+6*m->dof_bodyid[i], 6);
   }
 
   mj_freeStack(d);
@@ -3054,7 +3054,7 @@ static void addTendon(const mjModel* m, mjData* d, int t, mjtNum frc) {
       const mjtNum* pnt = d->wrap_xpos + 3*p;
       if (prevbody >= 0 && body != prevbody) {
         mjtNum cfrc[6] = {0, 0, 0, 0, 0, 0};
-        mji_sub3(cfrc+3, pnt, prevpnt);
+        mju_sub3(cfrc+3, pnt, prevpnt);
         if (mju_normalize3(cfrc+3) >= mjMINVAL) {
           mju_scl3(cfrc+3, cfrc+3, frc/divisor);
           addExternal(m, d, body, pnt, cfrc, 1);
@@ -3095,8 +3095,8 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
   for (int i=1; i < nbody; i++) {
     if (!mju_isZero(d->xfrc_applied+6*i, 6)) {
       // rearrange as torque:force, apply at body com
-      mji_copy3(cfrc, d->xfrc_applied+6*i+3);
-      mji_copy3(cfrc+3, d->xfrc_applied+6*i);
+      mju_copy3(cfrc, d->xfrc_applied+6*i+3);
+      mju_copy3(cfrc+3, d->xfrc_applied+6*i);
       addExternal(m, d, i, d->xipos+3*i, cfrc, 1);
     }
   }
@@ -3149,7 +3149,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
       obj2 = m->eq_obj2id[id];
 
       // cfrc = world-oriented torque:force vector
-      mji_copy3(cfrc + 3, d->efc_force + i);
+      mju_copy3(cfrc + 3, d->efc_force + i);
       if (m->eq_type[id] == mjEQ_CONNECT) {
         mju_zero3(cfrc);  // no torque from connect
       } else {
@@ -3159,7 +3159,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
         mjtNum q0[4], q1[4], quat[4];
         if (body_semantic) {
           mju_mulQuat(q0, d->xquat+4*obj1, eq_data+6);
-          mji_copy4(q1, d->xquat+4*obj2);
+          mju_copy4(q1, d->xquat+4*obj2);
         } else {
           mju_mulQuat(q0, d->xquat+4*m->site_bodyid[obj1], m->site_quat+4*obj1);
           mju_mulQuat(q1, d->xquat+4*m->site_bodyid[obj2], m->site_quat+4*obj2);
@@ -3324,7 +3324,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
     // cfrc_body = cinert * cacc + cvel x (cinert * cvel)
     mju_mulInertVec(cfrc_body, d->cinert+10*j, d->cacc+6*j);
     mju_mulInertVec(cfrc_corr, d->cinert+10*j, d->cvel+6*j);
-    mji_crossForce(cfrc, d->cvel+6*j, cfrc_corr);
+    mju_crossForce(cfrc, d->cvel+6*j, cfrc_corr);
     mju_addTo(cfrc_body, cfrc, 6);
 
     // set cfrc_int = cfrc_body - cfrc_ext

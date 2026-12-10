@@ -43,72 +43,98 @@ int mju_equal3(const mjtNum vec1[3], const mjtNum vec2[3]) {
 
 // res = vec
 void mju_copy3(mjtNum res[3], const mjtNum vec[3]) {
-  res[0] = vec[0];
-  res[1] = vec[1];
-  res[2] = vec[2];
+  mjtNum v0 = vec[0], v1 = vec[1], v2 = vec[2];
+  res[0] = v0;
+  res[1] = v1;
+  res[2] = v2;
 }
+
 
 // res = mat
 void mju_copy9(mjtNum res[9], const mjtNum mat[9]) {
-  res[0] = mat[0];  res[1] = mat[1];  res[2] = mat[2];
-  res[3] = mat[3];  res[4] = mat[4];  res[5] = mat[5];
-  res[6] = mat[6];  res[7] = mat[7];  res[8] = mat[8];
+  mjtNum m0 = mat[0], m1 = mat[1], m2 = mat[2];
+  mjtNum m3 = mat[3], m4 = mat[4], m5 = mat[5];
+  mjtNum m6 = mat[6], m7 = mat[7], m8 = mat[8];
+  res[0] = m0;  res[1] = m1;  res[2] = m2;
+  res[3] = m3;  res[4] = m4;  res[5] = m5;
+  res[6] = m6;  res[7] = m7;  res[8] = m8;
 }
 
 
 // res = vec*scl
 void mju_scl3(mjtNum res[3], const mjtNum vec[3], mjtNum scl) {
-  res[0] = vec[0] * scl;
-  res[1] = vec[1] * scl;
-  res[2] = vec[2] * scl;
+  mjtNum r0 = vec[0] * scl;
+  mjtNum r1 = vec[1] * scl;
+  mjtNum r2 = vec[2] * scl;
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
 }
 
 
 // res = vec1 + vec2
 void mju_add3(mjtNum res[3], const mjtNum vec1[3], const mjtNum vec2[3]) {
-  res[0] = vec1[0] + vec2[0];
-  res[1] = vec1[1] + vec2[1];
-  res[2] = vec1[2] + vec2[2];
+  mjtNum r0 = vec1[0] + vec2[0];
+  mjtNum r1 = vec1[1] + vec2[1];
+  mjtNum r2 = vec1[2] + vec2[2];
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
 }
 
 
 // res = vec1 - vec2
 void mju_sub3(mjtNum res[3], const mjtNum vec1[3], const mjtNum vec2[3]) {
-  res[0] = vec1[0] - vec2[0];
-  res[1] = vec1[1] - vec2[1];
-  res[2] = vec1[2] - vec2[2];
+  mjtNum r0 = vec1[0] - vec2[0];
+  mjtNum r1 = vec1[1] - vec2[1];
+  mjtNum r2 = vec1[2] - vec2[2];
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
 }
 
 
 // res += vec
 void mju_addTo3(mjtNum res[3], const mjtNum vec[3]) {
-  res[0] += vec[0];
-  res[1] += vec[1];
-  res[2] += vec[2];
+  mjtNum r0 = res[0] + vec[0];
+  mjtNum r1 = res[1] + vec[1];
+  mjtNum r2 = res[2] + vec[2];
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
 }
 
 
 // res -= vec
 void mju_subFrom3(mjtNum res[3], const mjtNum vec[3]) {
-  res[0] -= vec[0];
-  res[1] -= vec[1];
-  res[2] -= vec[2];
+  mjtNum r0 = res[0] - vec[0];
+  mjtNum r1 = res[1] - vec[1];
+  mjtNum r2 = res[2] - vec[2];
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
 }
 
 
 // res += vec*scl
 void mju_addToScl3(mjtNum res[3], const mjtNum vec[3], mjtNum scl) {
-  res[0] += vec[0] * scl;
-  res[1] += vec[1] * scl;
-  res[2] += vec[2] * scl;
+  mjtNum r0 = res[0] + vec[0] * scl;
+  mjtNum r1 = res[1] + vec[1] * scl;
+  mjtNum r2 = res[2] + vec[2] * scl;
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
 }
 
 
 // res = vec1 + vec2*scl
 void mju_addScl3(mjtNum res[3], const mjtNum vec1[3], const mjtNum vec2[3], mjtNum scl) {
-  res[0] = vec1[0] + scl*vec2[0];
-  res[1] = vec1[1] + scl*vec2[1];
-  res[2] = vec1[2] + scl*vec2[2];
+  mjtNum r0 = vec1[0] + scl*vec2[0];
+  mjtNum r1 = vec1[1] + scl*vec2[1];
+  mjtNum r2 = vec1[2] + scl*vec2[2];
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
 }
 
 
@@ -495,7 +521,25 @@ void mju_subFrom(mjtNum* res, const mjtNum* vec, int n) {
 
 // res += vec*scl
 void mju_addToScl(mjtNum* res, const mjtNum* vec, mjtNum scl, int n) {
-  mji_addToScl(res, vec, scl, n);
+  int i = 0;
+  if (n >= 4) {
+    mjtNum4 s = v4_splat(scl);
+    for (; i <= n - 4; i += 4) {
+      v4_store(res + i, v4_add(v4_load(res + i), v4_mul(v4_load(vec + i), s)));
+    }
+  }
+
+  int n_i = n - i;
+  if (n_i == 3) {
+    res[i+0] += vec[i+0]*scl;
+    res[i+1] += vec[i+1]*scl;
+    res[i+2] += vec[i+2]*scl;
+  } else if (n_i == 2) {
+    res[i+0] += vec[i+0]*scl;
+    res[i+1] += vec[i+1]*scl;
+  } else if (n_i == 1) {
+    res[i] += vec[i]*scl;
+  }
 }
 
 

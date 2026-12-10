@@ -938,14 +938,14 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
 
     // reference frame unspecified: copy object quaternion
     if (refid == -1) {
-      mji_copy4(sensordata, objquat);
+      mju_copy4(sensordata, objquat);
     } else {
       // reference frame specified, get global reference quaternion
       mjtNum cam_ref[4], negref[4];
       const mjtNum* refquat = getXquat(m, d, reftype, refid, i, cam_ref);
 
       // relative quaternion
-      mji_negQuat(negref, refquat);
+      mju_negQuat(negref, refquat);
       mji_mulQuat(sensordata, negref, objquat);
     }
   }

@@ -19,7 +19,6 @@
 
 #include <mujoco/mjtype.h>
 #include "engine/engine_simd.h"
-#include "engine/engine_util_blas.h"
 
 #ifdef __cplusplus
   #if defined(_MSC_VER)
@@ -35,7 +34,8 @@
 Private, high efficiency inlined functions for internal engine use.
 Inlining on its own does nothing due to LTO, so criteria for mji_ functions are:
 - More efficient assembly output due to `restrict` (e.g., mji_mulMatMat3 vectorizing with
-  4-wide AVX instead of scalar reloads on aliasing-guarded mju_mulMatMat3).
+  4-wide AVX instead of scalar reloads on aliasing-guarded mju_mulMatMat3) or pre-LTO
+  scalarization/vectorization in tight accumulation loops (e.g., mji_addToScl3 in flex/rod loops).
 - Skipped copies or alias-check branches due to non-alias guarantee (e.g., compare mju_cross
   and mji_cross, or mju_quat2Mat and mji_quat2Mat), including callers where the larger mju_
   wrapper fails to inline even under ThinLTO.
@@ -51,105 +51,12 @@ mji_ functions:
 
 //------------------------------ 3D vector and matrix-vector operations ----------------------------
 
-// res = 0
-static inline
-void mji_zero3(mjtNum* restrict res) {
-  res[0] = 0;
-  res[1] = 0;
-  res[2] = 0;
-}
-
-
-// res = vec
-static inline
-void mji_copy3(mjtNum* restrict res, const mjtNum *vec) {
-  res[0] = vec[0];
-  res[1] = vec[1];
-  res[2] = vec[2];
-}
-
-
-// res = vec*scl
-static inline
-void mji_scl3(mjtNum* restrict res, const mjtNum vec[3], mjtNum scl) {
-  res[0] = vec[0] * scl;
-  res[1] = vec[1] * scl;
-  res[2] = vec[2] * scl;
-}
-
-
-// res = vec1 + vec2
-static inline
-void mji_add3(mjtNum* restrict res, const mjtNum vec1[3], const mjtNum vec2[3]) {
-  res[0] = vec1[0] + vec2[0];
-  res[1] = vec1[1] + vec2[1];
-  res[2] = vec1[2] + vec2[2];
-}
-
-
-// res = vec1 - vec2
-static inline
-void mji_sub3(mjtNum* restrict res, const mjtNum vec1[3], const mjtNum vec2[3]) {
-  res[0] = vec1[0] - vec2[0];
-  res[1] = vec1[1] - vec2[1];
-  res[2] = vec1[2] - vec2[2];
-}
-
-
-// res += vec
-static inline
-void mji_addTo3(mjtNum* restrict res, const mjtNum vec[3]) {
-  res[0] += vec[0];
-  res[1] += vec[1];
-  res[2] += vec[2];
-}
-
-
-// res -= vec
-static inline
-void mji_subFrom3(mjtNum* restrict res, const mjtNum vec[3]) {
-  res[0] -= vec[0];
-  res[1] -= vec[1];
-  res[2] -= vec[2];
-}
-
-
 // res += vec*scl
 static inline
 void mji_addToScl3(mjtNum* restrict res, const mjtNum vec[3], mjtNum scl) {
   res[0] += vec[0] * scl;
   res[1] += vec[1] * scl;
   res[2] += vec[2] * scl;
-}
-
-
-// res = vec1 + vec2*scl
-static inline
-void mji_addScl3(mjtNum* restrict res, const mjtNum* vec1, const mjtNum* vec2, mjtNum scl) {
-  res[0] = vec1[0] + scl*vec2[0];
-  res[1] = vec1[1] + scl*vec2[1];
-  res[2] = vec1[2] + scl*vec2[2];
-}
-
-
-// normalize vector, return length before normalization
-// (for use in this file only)
-static inline
-mjtNum mji__normalize3(mjtNum vec[3]) {
-  mjtNum norm = mju_sqrt(vec[0]*vec[0] + vec[1]*vec[1] + vec[2]*vec[2]);
-
-  if (norm < mjMINVAL) {
-    vec[0] = 1;
-    vec[1] = 0;
-    vec[2] = 0;
-  } else {
-    mjtNum normInv = 1/norm;
-    vec[0] *= normInv;
-    vec[1] *= normInv;
-    vec[2] *= normInv;
-  }
-
-  return norm;
 }
 
 
@@ -221,81 +128,7 @@ void mji_mulMatMatT3(mjtNum* restrict res, const mjtNum mat1[9], const mjtNum ma
 }
 
 
-// transpose 3x3 matrix
-static inline
-void mji_transpose3(mjtNum* restrict res, const mjtNum mat[9]) {
-  assert(res != mat);
-  res[0] = mat[0];
-  res[1] = mat[3];
-  res[2] = mat[6];
-  res[3] = mat[1];
-  res[4] = mat[4];
-  res[5] = mat[7];
-  res[6] = mat[2];
-  res[7] = mat[5];
-  res[8] = mat[8];
-}
-
-
-//------------------------------ 4D vector and matrix-vector operations ----------------------------
-
-// res = vec
-static inline
-void mji_copy4(mjtNum* restrict res, const mjtNum data[4]) {
-  v4_store(res, v4_load(data));
-}
-
-
-// normalize vector, return length before normalization
-// (for use in this file only)
-static inline
-mjtNum mji__normalize4(mjtNum vec[4]) {
-  mjtNum v0 = vec[0];
-  mjtNum v1 = vec[1];
-  mjtNum v2 = vec[2];
-  mjtNum v3 = vec[3];
-  mjtNum norm2 = (v0*v0 + v1*v1) + (v2*v2 + v3*v3);
-
-  // fast path: already within mjMINVAL of unit norm (sqrt is DCE'd when return value unused)
-  if (mju_abs(norm2 - 1) <= (mjtNum)1.5 * mjMINVAL) {
-    return mju_sqrt(norm2);
-  }
-  mjtNum norm = mju_sqrt(norm2);
-
-  if (norm < mjMINVAL) {
-    v4_store(vec, v4_set(1, 0, 0, 0));
-  } else if (mju_abs(norm - 1) > mjMINVAL) {
-    v4_store(vec, v4_mul(v4_set(v0, v1, v2, v3), v4_splat(1 / norm)));
-  }
-
-  return norm;
-}
-
-
 //------------------------------ quaternion operations ---------------------------------------------
-
-// rotate vector by quaternion
-static inline
-void mji_rotVecQuat(mjtNum* restrict res, const mjtNum vec[3], const mjtNum quat[4]) {
-  assert(res != quat);
-  mjtNum tmp[3];
-  // tmp = q_w * v + cross(q_xyz, v)
-  tmp[0] = quat[0]*vec[0] + quat[2]*vec[2] - quat[3]*vec[1];
-  tmp[1] = quat[0]*vec[1] + quat[3]*vec[0] - quat[1]*vec[2];
-  tmp[2] = quat[0]*vec[2] + quat[1]*vec[1] - quat[2]*vec[0];
-  // res = v + 2 * cross(q_xyz, t)
-  res[0] = vec[0] + 2 * (quat[2]*tmp[2] - quat[3]*tmp[1]);
-  res[1] = vec[1] + 2 * (quat[3]*tmp[0] - quat[1]*tmp[2]);
-  res[2] = vec[2] + 2 * (quat[1]*tmp[1] - quat[2]*tmp[0]);
-}
-
-
-// negate quaternion
-static inline
-void mji_negQuat(mjtNum* restrict res, const mjtNum quat[4]) {
-  v4_store(res, v4_xorsign(v4_load(quat), 0, 1, 1, 1));
-}
-
 
 // multiply quaternions
 static inline
@@ -317,76 +150,6 @@ void mji_mulQuat(mjtNum* restrict res, const mjtNum qa[4], const mjtNum qb[4]) {
   mjtNum4 t3 = v4_mul(v4_xorsign(va3, 1, 1, 0, 0), vb3);
 
   v4_store(res, v4_add(v4_add(t0, t1), v4_add(t2, t3)));
-}
-
-
-// multiply quaternion and axis
-static inline
-void mji_mulQuatAxis(mjtNum* restrict res, const mjtNum quat[4], const mjtNum axis[3]) {
-  assert(res != quat && res != axis);
-  mjtNum4 vq = v4_load(quat);
-  mjtNum4 vx0 = v4_splat(axis[0]);
-  mjtNum4 vx1 = v4_splat(axis[1]);
-  mjtNum4 vx2 = v4_splat(axis[2]);
-
-  mjtNum4 c0 = v4_xorsign(v4_shuffle(vq, 1, 0, 3, 2), 1, 0, 0, 1);
-  mjtNum4 c1 = v4_xorsign(v4_shuffle(vq, 2, 3, 0, 1), 1, 1, 0, 0);
-  mjtNum4 c2 = v4_xorsign(v4_shuffle(vq, 3, 2, 1, 0), 1, 0, 1, 0);
-
-  mjtNum4 s01 = v4_add(v4_mul(c0, vx0), v4_mul(c1, vx1));
-  v4_store(res, v4_add(s01, v4_mul(c2, vx2)));
-}
-
-
-// convert axisAngle to quaternion
-static inline
-void mji_axisAngle2Quat(mjtNum* restrict res, const mjtNum axis[3], mjtNum angle) {
-  // zero angle: null quat
-  if (angle == 0) {
-    res[0] = 1;
-    res[1] = 0;
-    res[2] = 0;
-    res[3] = 0;
-  }
-
-  // regular processing
-  else {
-    mjtNum s = mju_sin(angle*0.5);
-    res[0] = mju_cos(angle*0.5);
-    res[1] = axis[0]*s;
-    res[2] = axis[1]*s;
-    res[3] = axis[2]*s;
-  }
-}
-
-
-// convert quaternion (corresponding to orientation difference) to 3D velocity
-static inline
-void mji_quat2Vel(mjtNum* restrict res, const mjtNum quat[4], mjtNum dt) {
-  mjtNum axis[3] = {quat[1], quat[2], quat[3]};
-  mjtNum sin_a_2 = mji__normalize3(axis);
-  mjtNum speed = 2 * mju_atan2(sin_a_2, quat[0]);
-
-  // when axis-angle is larger than pi, rotation is in the opposite direction
-  if (speed > mjPI) {
-    speed -= 2*mjPI;
-  }
-  speed /= dt;
-
-  mji_scl3(res, axis, speed);
-}
-
-
-// Subtract quaternions, express as 3D velocity: qb*quat(res) = qa.
-static inline
-void mji_subQuat(mjtNum* restrict res, const mjtNum qa[4], const mjtNum qb[4]) {
-  // qdif = neg(qb)*qa
-  mjtNum qneg[4], qdif[4];
-  mji_negQuat(qneg, qb);
-  mji_mulQuat(qdif, qneg, qa);
-
-  // convert to 3D velocity
-  mji_quat2Vel(res, qdif, 1);
 }
 
 
@@ -427,62 +190,6 @@ void mji_quat2Mat(mjtNum* restrict res, const mjtNum quat[4]) {
 }
 
 
-// convert 3D rotation matrix to quaternion
-static inline
-void mji_mat2Quat(mjtNum* restrict quat, const mjtNum mat[9]) {
-  assert(quat != mat);
-  // q0 largest
-  if (mat[0]+mat[4]+mat[8]>0) {
-    quat[0] = 0.5 * mju_sqrt(1 + mat[0] + mat[4] + mat[8]);
-    quat[1] = 0.25 * (mat[7] - mat[5]) / quat[0];
-    quat[2] = 0.25 * (mat[2] - mat[6]) / quat[0];
-    quat[3] = 0.25 * (mat[3] - mat[1]) / quat[0];
-  }
-
-  // q1 largest
-  else if (mat[0]>mat[4] && mat[0]>mat[8]) {
-    quat[1] = 0.5 * mju_sqrt(1 + mat[0] - mat[4] - mat[8]);
-    quat[0] = 0.25 * (mat[7] - mat[5]) / quat[1];
-    quat[2] = 0.25 * (mat[1] + mat[3]) / quat[1];
-    quat[3] = 0.25 * (mat[2] + mat[6]) / quat[1];
-  }
-
-  // q2 largest
-  else if (mat[4]>mat[8]) {
-    quat[2] = 0.5 * mju_sqrt(1 - mat[0] + mat[4] - mat[8]);
-    quat[0] = 0.25 * (mat[2] - mat[6]) / quat[2];
-    quat[1] = 0.25 * (mat[1] + mat[3]) / quat[2];
-    quat[3] = 0.25 * (mat[5] + mat[7]) / quat[2];
-  }
-
-  // q3 largest
-  else {
-    quat[3] = 0.5 * mju_sqrt(1 - mat[0] - mat[4] + mat[8]);
-    quat[0] = 0.25 * (mat[3] - mat[1]) / quat[3];
-    quat[1] = 0.25 * (mat[2] + mat[6]) / quat[3];
-    quat[2] = 0.25 * (mat[5] + mat[7]) / quat[3];
-  }
-
-  mji__normalize4(quat);
-}
-
-
-// integrate quaternion given 3D angular velocity
-static inline
-void mji_quatIntegrate(mjtNum* restrict quat, const mjtNum vel[3], mjtNum scale) {
-  assert(quat != vel);
-  mjtNum angle, tmp[4], qrot[4];
-
-  // form local rotation quaternion, apply
-  mji_copy3(tmp, vel);
-  angle = scale * mji__normalize3(tmp);
-  mji_axisAngle2Quat(qrot, tmp, angle);
-  mji__normalize4(quat);
-  mji_copy4(tmp, quat);
-  mji_mulQuat(quat, tmp, qrot);
-}
-
-
 //------------------------------ spatial algebra ---------------------------------------------------
 
 // vector cross-product, 3D
@@ -492,77 +199,6 @@ void mji_cross(mjtNum* restrict res, const mjtNum a[3], const mjtNum b[3]) {
   res[0] = a[1]*b[2] - a[2]*b[1];
   res[1] = a[2]*b[0] - a[0]*b[2];
   res[2] = a[0]*b[1] - a[1]*b[0];
-}
-
-
-// cross-product for motion vector
-static inline
-void mji_crossMotion(mjtNum* restrict res, const mjtNum vel[6], const mjtNum v[6]) {
-  assert(res != vel && res != v);
-  res[0] = -vel[2]*v[1] + vel[1]*v[2];
-  res[1] =  vel[2]*v[0] - vel[0]*v[2];
-  res[2] = -vel[1]*v[0] + vel[0]*v[1];
-  res[3] = -vel[2]*v[4] + vel[1]*v[5];
-  res[4] =  vel[2]*v[3] - vel[0]*v[5];
-  res[5] = -vel[1]*v[3] + vel[0]*v[4];
-
-  res[3] += -vel[5]*v[1] + vel[4]*v[2];
-  res[4] +=  vel[5]*v[0] - vel[3]*v[2];
-  res[5] += -vel[4]*v[0] + vel[3]*v[1];
-}
-
-
-// cross-product for force vectors
-static inline
-void mji_crossForce(mjtNum* restrict res, const mjtNum vel[6], const mjtNum f[6]) {
-  assert(res != vel && res != f);
-  res[0] = -vel[2]*f[1] + vel[1]*f[2];
-  res[1] =  vel[2]*f[0] - vel[0]*f[2];
-  res[2] = -vel[1]*f[0] + vel[0]*f[1];
-  res[3] = -vel[2]*f[4] + vel[1]*f[5];
-  res[4] =  vel[2]*f[3] - vel[0]*f[5];
-  res[5] = -vel[1]*f[3] + vel[0]*f[4];
-
-  res[0] += -vel[5]*f[4] + vel[4]*f[5];
-  res[1] +=  vel[5]*f[3] - vel[3]*f[5];
-  res[2] += -vel[4]*f[3] + vel[3]*f[4];
-}
-
-
-// 6D vector dot-product
-static inline
-mjtNum mji_dot6(const mjtNum vec1[6], const mjtNum vec2[6]) {
-  // match order of operations to mju_dot
-  return ((vec1[0] * vec2[0] + vec1[2] * vec2[2]) +
-          (vec1[1] * vec2[1] + vec1[3] * vec2[3])) +
-          (vec1[4] * vec2[4] + vec1[5] * vec2[5]);
-}
-
-
-// res = vec
-static inline
-void mji_copy6(mjtNum* restrict res, const mjtNum *vec) {
-  res[0] = vec[0];
-  res[1] = vec[1];
-  res[2] = vec[2];
-  res[3] = vec[3];
-  res[4] = vec[4];
-  res[5] = vec[5];
-}
-
-
-// res = vec
-static inline
-void mji_copy9(mjtNum* restrict res, const mjtNum data[9]) {
-  res[0] = data[0];
-  res[1] = data[1];
-  res[2] = data[2];
-  res[3] = data[3];
-  res[4] = data[4];
-  res[5] = data[5];
-  res[6] = data[6];
-  res[7] = data[7];
-  res[8] = data[8];
 }
 
 

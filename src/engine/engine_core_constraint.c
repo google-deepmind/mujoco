@@ -735,17 +735,17 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
         // compute orientation error: neg(q1) * q0 * relpose (axis components only)
         mjtNum* relpose = data+6;
         mji_mulQuat(quat, d->xquat+4*id[0], relpose);   // quat = q0*relpose
-        mji_negQuat(quat1, d->xquat+4*id[1]);           // quat1 = neg(q1)
+        mju_negQuat(quat1, d->xquat+4*id[1]);           // quat1 = neg(q1)
       }
 
       // orientation, site semantic
       else {
-        mji_copy4(quat, d->site_xquat+4*id[0]);
-        mji_negQuat(quat1, d->site_xquat+4*id[1]);
+        mju_copy4(quat, d->site_xquat+4*id[0]);
+        mju_negQuat(quat1, d->site_xquat+4*id[1]);
       }
 
       mji_mulQuat(quat2, quat1, quat);
-      mji_scl3(cpos+3, quat2+1, torquescale);         // scale axis components by torquescale
+      mju_scl3(cpos+3, quat2+1, torquescale);         // scale axis components by torquescale
 
       // correct rotation Jacobian: 0.5 * neg(q1) * (jac0-jac1) * q0 * relpose
       for (int j=0; j < NV; j++) {
@@ -755,7 +755,7 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
         axis[2] = jac[0][5*NV+j];
 
         // apply formula
-        mji_mulQuatAxis(quat2, quat1, axis);    // quat2 = neg(q1)*(jac0-jac1)
+        mju_mulQuatAxis(quat2, quat1, axis);    // quat2 = neg(q1)*(jac0-jac1)
         mji_mulQuat(quat3, quat2, quat);        // quat3 = neg(q1)*(jac0-jac1)*q0*relpose
 
         // correct Jacobian
@@ -1775,7 +1775,7 @@ static inline void negFrame(mjtNum Fneg[9], const mjtNum F[9]) {
 static inline void computeContactDof(mjtNum jp[3], const mjtNum* cdof, const mjtNum offset[3]) {
   mjtNum tmp[3];
   mji_cross(tmp, cdof, offset);
-  mji_add3(jp, cdof+3, tmp);
+  mju_add3(jp, cdof+3, tmp);
 }
 
 
@@ -2010,10 +2010,10 @@ static void instantiateContactDense(const mjModel* m, mjData* d, const mjContact
 
   mjtNum offset1[3], offset2[3];
   if (da1 >= 0) {
-    mji_sub3(offset1, con->pos, d->subtree_com + 3*m->body_rootid[bid[0]]);
+    mju_sub3(offset1, con->pos, d->subtree_com + 3*m->body_rootid[bid[0]]);
   }
   if (da2 >= 0) {
-    mji_sub3(offset2, con->pos, d->subtree_com + 3*m->body_rootid[bid[1]]);
+    mju_sub3(offset2, con->pos, d->subtree_com + 3*m->body_rootid[bid[1]]);
   }
 
   int type, nrows = contactRowInfo(&type, dim, ispyramid);
@@ -2039,9 +2039,9 @@ static void instantiateContactDense(const mjModel* m, mjData* d, const mjContact
       const mjtNum* cdof = cdof_all + 6*dof;
       mjtNum tmp[3];
       mji_cross(tmp, cdof, offset2);
-      mji_add3(jp, cdof + 3, tmp);
+      mju_add3(jp, cdof + 3, tmp);
       if (dim > 3) {
-        mji_copy3(jr, cdof);
+        mju_copy3(jr, cdof);
       }
     } else {
       dof = da1;
@@ -2049,10 +2049,10 @@ static void instantiateContactDense(const mjModel* m, mjData* d, const mjContact
       const mjtNum* cdof = cdof_all + 6*dof;
       mjtNum tmp[3];
       mji_cross(jp, cdof, offset1);
-      mji_add3(tmp, cdof + 3, jp);
-      mji_scl3(jp, tmp, -1);
+      mju_add3(tmp, cdof + 3, jp);
+      mju_scl3(jp, tmp, -1);
       if (dim > 3) {
-        mji_scl3(jr, cdof, -1);
+        mju_scl3(jr, cdof, -1);
       }
     }
 
@@ -2123,7 +2123,7 @@ static mjNOINLINE void writeContactSimpleSide(mjtNum* restrict J, int* restrict 
 
   // compute point-to-com offset
   mjtNum offset[3];
-  mji_sub3(offset, con->pos, d->subtree_com + 3*m->body_rootid[body]);
+  mju_sub3(offset, con->pos, d->subtree_com + 3*m->body_rootid[body]);
 
   // freejoint body: first 3 DOFs have jp = I_3 and jr = 0, so F * jp = F
   int k0 = 0;
@@ -2132,7 +2132,7 @@ static mjNOINLINE void writeContactSimpleSide(mjtNum* restrict J, int* restrict 
 
     // frictionless contact
     if (dim == 1) {
-      mji_copy3(J, F);
+      mju_copy3(J, F);
     }
 
     // pyramidal friction cone
@@ -2153,11 +2153,11 @@ static mjNOINLINE void writeContactSimpleSide(mjtNum* restrict J, int* restrict 
 
     // elliptic friction cone
     else {
-      mji_copy3(J, F);
-      mji_copy3(J + NV, F + 3);
-      mji_copy3(J + 2*NV, F + 6);
+      mju_copy3(J, F);
+      mju_copy3(J + NV, F + 3);
+      mju_copy3(J + 2*NV, F + 6);
       for (int r=3; r < dim; r++) {
-        mji_zero3(J + r*NV);
+        mju_zero3(J + r*NV);
       }
     }
   }
@@ -2195,7 +2195,7 @@ static mjNOINLINE void writeContactChainSparse(mjtNum* restrict J, int* restrict
   int da = bodyLastDof(m, body);
 
   mjtNum offset[3];
-  mji_sub3(offset, con->pos, d->subtree_com + 3*m->body_rootid[body]);
+  mju_sub3(offset, con->pos, d->subtree_com + 3*m->body_rootid[body]);
 
   // walk ancestor DOFs backwards into [0, n)
   for (int ci=n-1; ci >= 0; ci--) {
@@ -2257,8 +2257,8 @@ static mjNOINLINE int writeContactSameTreeSparse(mjtNum* restrict J, int* restri
   }
 
   mjtNum offset1[3], offset2[3], Fneg[9];
-  mji_sub3(offset1, con->pos, d->subtree_com + 3*m->body_rootid[bid[0]]);
-  mji_sub3(offset2, con->pos, d->subtree_com + 3*m->body_rootid[bid[1]]);
+  mju_sub3(offset1, con->pos, d->subtree_com + 3*m->body_rootid[bid[0]]);
+  mju_sub3(offset2, con->pos, d->subtree_com + 3*m->body_rootid[bid[1]]);
   negFrame(Fneg, con->frame);
 
   // merge descending chains backwards into [0, NV)

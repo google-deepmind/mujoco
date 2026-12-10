@@ -445,7 +445,7 @@ void mj_applyFT(const mjModel* m, mjData* d,
 
   mjtNum offset[3];
   if (force) {
-    mji_sub3(offset, point, d->subtree_com + 3*m->body_rootid[body]);
+    mju_sub3(offset, point, d->subtree_com + 3*m->body_rootid[body]);
   }
 
   // backward pass over ancestor DOFs (matches mj_jac + mju_mulMatTVec)
@@ -454,7 +454,7 @@ void mj_applyFT(const mjModel* m, mjData* d,
     if (force) {
       mjtNum jacp[3];
       mji_cross(jacp, cdof, offset);
-      mji_addTo3(jacp, cdof+3);
+      mju_addTo3(jacp, cdof+3);
       qfrc_target[da] += mju_dot3(jacp, force);
     }
     if (torque) {
