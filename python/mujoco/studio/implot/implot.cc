@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -156,7 +158,32 @@ ImPlotSpec MakePlotSpec(
   return spec;
 }
 
+void ValidateSubplotRatios(const char* name, const std::vector<float>& ratios,
+                           int count) {
+  if (ratios.size() != static_cast<size_t>(count)) {
+    throw py::value_error(std::string(name) + " must have exactly " +
+                          std::to_string(count) + " elements, got " +
+                          std::to_string(ratios.size()));
+  }
+  float sum = 0.0f;
+  for (int i = 0; i < count; ++i) {
+    const float v = ratios[i];
+    if (!std::isfinite(v) || v < 0.0f) {
+      throw py::value_error(std::string(name) + "[" + std::to_string(i) +
+                            "] must be finite and non-negative, got " +
+                            std::to_string(v));
+    }
+    sum += v;
+  }
+  if (!std::isfinite(sum) || sum <= 0.0f) {
+    throw py::value_error(std::string(name) +
+                          " must have a finite positive sum, got " +
+                          std::to_string(sum));
+  }
+}
+
 }  // namespace
+
 PYBIND11_MODULE(implot, m) {
   // Import dear_imgui to make types like ImVec2 available.
   py::module_::import("mujoco.studio.dear_imgui.dear_imgui");
@@ -459,7 +486,42 @@ PYBIND11_MODULE(implot, m) {
 
   DEF3(BeginPlot, (ImString, title_id, ), (const ImVec2&, size, = ImVec2_NegOne_Zero), (ImPlotFlags, flags, = 0));
   DEF0(EndPlot);
-  DEF7(BeginSubplots, (ImString, title_id, ), (int, rows, ), (int, cols, ), (const ImVec2&, size, ), (ImPlotSubplotFlags, flags, = 0), (float*, row_ratios, = nullptr), (float*, col_ratios, = nullptr));
+  // Returns bool for ergonomics in conditionals; ImPlot's write-back of dragged
+  // ratios into the by-value buffers is discarded (see docstring).
+  m.def(
+      "BeginSubplots",
+      [](ImString title_id, int rows, int cols, const ImVec2& size,
+         ImPlotSubplotFlags flags,
+         std::optional<std::vector<float>> row_ratios,
+         std::optional<std::vector<float>> col_ratios) {
+        if (rows <= 0 || cols <= 0) {
+          throw py::value_error("rows and cols must be positive, got rows=" +
+                                std::to_string(rows) + ", cols=" +
+                                std::to_string(cols));
+        }
+        if (rows > std::numeric_limits<int>::max() / cols) {
+          throw py::value_error("rows * cols overflows int, got rows=" +
+                                std::to_string(rows) + ", cols=" +
+                                std::to_string(cols));
+        }
+        if (row_ratios.has_value()) {
+          ValidateSubplotRatios("row_ratios", *row_ratios, rows);
+        }
+        if (col_ratios.has_value()) {
+          ValidateSubplotRatios("col_ratios", *col_ratios, cols);
+        }
+        return ImPlot::BeginSubplots(
+            title_id, rows, cols, size, flags,
+            row_ratios.has_value() ? row_ratios->data() : nullptr,
+            col_ratios.has_value() ? col_ratios->data() : nullptr);
+      },
+      py::arg("title_id"), py::arg("rows"), py::arg("cols"), py::arg("size"),
+      py::arg("flags") = 0, py::arg("row_ratios") = std::nullopt,
+      py::arg("col_ratios") = std::nullopt,
+      "Begin a grid of subplots. When provided, row_ratios and col_ratios "
+      "are applied as read-only per-frame overrides (splitter drags are not "
+      "written back); pass them only on the initial frame for interactive "
+      "resizing, or combine with SubplotFlags.NoResize.");
   DEF0(EndSubplots);
   DEF3(SetupAxis, (ImAxis, axis, ), (ImNullableString, label, = nullptr), (ImPlotAxisFlags, flags, = 0));
   DEF4(SetupAxisLimits, (ImAxis, axis, ), (double, v_min, ), (double, v_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
@@ -480,7 +542,10 @@ PYBIND11_MODULE(implot, m) {
     }
     ImPlot::SetupAxisTicks(axis, values.data(), static_cast<int>(values.size()), c_labels.empty() ? nullptr : c_labels.data(), keep_default);
   });
-  DEF3(SetupAxisLinks, (ImAxis, axis, ), (double*, link_min, ), (double*, link_max, ));
+  // SetupAxisLinks and SetNextAxisLinks are intentionally omitted: ImPlot
+  // retains the raw double* pointers until EndPlot(), which cannot be safely
+  // backed by immutable Python floats. Use BeginSubplots() with
+  // SubplotFlags.LinkRows/LinkCols/LinkAllX/LinkAllY instead.
   DEF2_F(SetupAxisFormat, (ImAxis, axis, ), (ImNullableString, fmt, ), {
     ValidateAxisFormatSpec(fmt);
     ImPlot::SetupAxisFormat(axis, fmt);
@@ -494,7 +559,6 @@ PYBIND11_MODULE(implot, m) {
   DEF2(SetupMouseText, (ImPlotLocation, location, ), (ImPlotMouseTextFlags, flags, = 0));
   DEF0(SetupFinish);
   DEF4(SetNextAxisLimits, (ImAxis, axis, ), (double, v_min, ), (double, v_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
-  DEF3(SetNextAxisLinks, (ImAxis, axis, ), (double*, link_min, ), (double*, link_max, ));
   DEF1(SetNextAxisToFit, (ImAxis, axis, ));
   DEF5(SetNextAxesLimits, (double, x_min, ), (double, x_max, ), (double, y_min, ), (double, y_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
   DEF0_F(SetNextAxesToFit, {

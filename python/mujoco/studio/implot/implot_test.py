@@ -57,6 +57,127 @@ class ImplotTest(absltest.TestCase):
       finally:
         implot.EndPlot()
 
+  def test_begin_subplots_defaults_ratios_and_validation(self):
+    def _draw_2x2(prefix: str) -> None:
+      for i in range(4):
+        if implot.BeginPlot(f'{prefix}{i}'):
+          implot.PlotLine('s', [0.0, 1.0], [0.0, float(i)])
+          implot.EndPlot()
+
+    with self._window_frame('SubplotsWindow'):
+      self.assertTrue(
+          implot.BeginSubplots('DefaultSubplots', 2, 2, imgui.Vec2(400, 200))
+      )
+      _draw_2x2('P')
+      implot.EndSubplots()
+
+      self.assertTrue(
+          implot.BeginSubplots(
+              'RatioSubplots',
+              2,
+              2,
+              imgui.Vec2(400, 200),
+              int(implot.SubplotFlags.LinkAllX),
+              [1.0, 2.0],
+              [1.0, 3.0],
+          )
+      )
+      _draw_2x2('R')
+      implot.EndSubplots()
+
+      size = imgui.Vec2(200, 200)
+      self.assertRaisesRegex(
+          ValueError, 'rows=0', implot.BeginSubplots, 'Z', 0, 2, size
+      )
+      self.assertRaisesRegex(
+          ValueError, 'cols=-1', implot.BeginSubplots, 'N', 2, -1, size
+      )
+      self.assertRaisesRegex(
+          ValueError,
+          'overflows int',
+          implot.BeginSubplots,
+          'OV',
+          50000,
+          50000,
+          size,
+      )
+      self.assertRaisesRegex(
+          ValueError,
+          'got 1',
+          implot.BeginSubplots,
+          'SR',
+          2,
+          2,
+          size,
+          0,
+          [1.0],
+          None,
+      )
+      self.assertRaisesRegex(
+          ValueError,
+          'got 1',
+          implot.BeginSubplots,
+          'SC',
+          2,
+          2,
+          size,
+          0,
+          None,
+          [1.0],
+      )
+      # Longer lists are rejected too, so stale ratios are caught when the
+      # row or column count changes.
+      self.assertRaisesRegex(
+          ValueError,
+          'exactly 2 elements, got 3',
+          implot.BeginSubplots,
+          'LR',
+          2,
+          2,
+          size,
+          0,
+          [1.0, 2.0, 3.0],
+          None,
+      )
+      self.assertRaisesRegex(
+          ValueError,
+          'exactly 2 elements, got 3',
+          implot.BeginSubplots,
+          'LC',
+          2,
+          2,
+          size,
+          0,
+          None,
+          [1.0, 2.0, 3.0],
+      )
+
+      # Zero entry is allowed when the sum is positive.
+      self.assertTrue(
+          implot.BeginSubplots(
+              'ZeroAllowed', 2, 2, size, 0, [0.0, 1.0], [1.0, 0.0]
+          )
+      )
+      _draw_2x2('ZA')
+      implot.EndSubplots()
+
+      bad_ratios = (
+          ('zero_sum', [0.0, 0.0]),
+          ('negative', [-1.0, 2.0]),
+          ('nan', [float('nan'), 1.0]),
+          ('inf', [float('inf'), 1.0]),
+          ('overflow_sum', [3e38, 3e38]),
+      )
+      for label, bad in bad_ratios:
+        with self.subTest(row=label), self.assertRaises(ValueError):
+          implot.BeginSubplots(f'BR_{label}', 2, 2, size, 0, bad, None)
+        with self.subTest(col=label), self.assertRaises(ValueError):
+          implot.BeginSubplots(f'BC_{label}', 2, 2, size, 0, None, bad)
+
+  def test_unsafe_axis_links_are_not_exposed(self):
+    self.assertFalse(hasattr(implot, 'SetupAxisLinks'))
+    self.assertFalse(hasattr(implot, 'SetNextAxisLinks'))
+
   def test_setup_axis_ticks_validation(self):
     with self._plot_frame('TicksPlot'):
       implot.SetupAxisTicks(implot.Axis.X1, [0.0, 1.0, 2.0], ['a', 'b', 'c'])
