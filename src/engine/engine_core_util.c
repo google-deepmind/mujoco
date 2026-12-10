@@ -69,6 +69,16 @@ int mj_isDual(const mjModel* m) {
 
 //-------------------------- sparse chains ---------------------------------------------------------
 
+// reverse an integer array in place
+static void reverseInt(int* arr, int n) {
+  for (int i=0; i < n/2; i++) {
+    int tmp = arr[i];
+    arr[i] = arr[n-i-1];
+    arr[n-i-1] = tmp;
+  }
+}
+
+
 // merge dof chains for two bodies
 int mj_mergeChain(const mjModel* m, int* chain, int b1, int b2, int flg_skipcommon) {
   int da1, da2, NV = 0;
@@ -106,11 +116,7 @@ int mj_mergeChain(const mjModel* m, int* chain, int b1, int b2, int flg_skipcomm
 
   // reverse order of chain: make it increasing
   if (chain) {
-    for (int i=0; i < NV/2; i++) {
-      int tmp = chain[i];
-      chain[i] = chain[NV-i-1];
-      chain[NV-i-1] = tmp;
-    }
+    reverseInt(chain, NV);
   }
 
   return NV;
@@ -181,11 +187,7 @@ int mj_bodyChain(const mjModel* m, int body, int* chain) {
     }
 
     // reverse order of chain: make it increasing
-    for (int i=0; i < NV/2; i++) {
-      int tmp = chain[i];
-      chain[i] = chain[NV-i-1];
-      chain[NV-i-1] = tmp;
-    }
+    reverseInt(chain, NV);
 
     return NV;
   }
@@ -227,6 +229,24 @@ int mj_wrapBodyId(const mjModel* m, int wrap_index) {
 
 //-------------------------- Jacobians -------------------------------------------------------------
 
+// write one column of point Jacobian into row-major jacp and jacr
+static inline void writeJacCol(mjtNum* jacp, mjtNum* jacr, const mjtNum* cdof,
+                               const mjtNum offset[3], int col, int stride) {
+  if (jacr) {
+    jacr[col+0*stride] = cdof[0];
+    jacr[col+1*stride] = cdof[1];
+    jacr[col+2*stride] = cdof[2];
+  }
+  if (jacp) {
+    mjtNum tmp[3];
+    mji_cross(tmp, cdof, offset);
+    jacp[col+0*stride] = cdof[3] + tmp[0];
+    jacp[col+1*stride] = cdof[4] + tmp[1];
+    jacp[col+2*stride] = cdof[5] + tmp[2];
+  }
+}
+
+
 // compute 3/6-by-nv Jacobian of global point attached to given body
 void mj_jac(const mjModel* m, const mjData* d,
             mjtNum* jacp, mjtNum* jacr, const mjtNum point[3], int body) {
@@ -257,21 +277,8 @@ void mj_jac(const mjModel* m, const mjData* d,
   while (i >= 0) {
     const mjtNum* cdof = d->cdof+6*i;
 
-    // construct rotation jacobian
-    if (jacr) {
-      jacr[i+0*nv] = cdof[0];
-      jacr[i+1*nv] = cdof[1];
-      jacr[i+2*nv] = cdof[2];
-    }
-
-    // construct translation jacobian (correct for rotation)
-    if (jacp) {
-      mjtNum tmp[3];
-      mji_cross(tmp, cdof, offset);
-      jacp[i+0*nv] = cdof[3] + tmp[0];
-      jacp[i+1*nv] = cdof[4] + tmp[1];
-      jacp[i+2*nv] = cdof[5] + tmp[2];
-    }
+    // construct rotation and translation jacobian column
+    writeJacCol(jacp, jacr, cdof, offset, i, nv);
 
     // advance to parent dof
     i = m->dof_parentid[i];
@@ -403,22 +410,8 @@ void mj_jacSparse(const mjModel* m, const mjData* d,
 
     const mjtNum* cdof = d->cdof + 6*da;
 
-    // construct rotation jacobian
-    if (jacr) {
-      jacr[ci+0*NV] = cdof[0];
-      jacr[ci+1*NV] = cdof[1];
-      jacr[ci+2*NV] = cdof[2];
-    }
-
-    // construct translation jacobian (correct for rotation)
-    if (jacp) {
-      mjtNum tmp[3];
-      mji_cross(tmp, cdof, offset);
-
-      jacp[ci+0*NV] = cdof[3] + tmp[0];
-      jacp[ci+1*NV] = cdof[4] + tmp[1];
-      jacp[ci+2*NV] = cdof[5] + tmp[2];
-    }
+    // construct rotation and translation jacobian column
+    writeJacCol(jacp, jacr, cdof, offset, ci, NV);
 
     // advance to parent dof
     da = m->dof_parentid[da];
@@ -627,6 +620,18 @@ int mj_jacDisjointBodies(const mjModel* m, int n, const int* body, const mjtNum*
 }
 
 
+// compute packed sparse Jacobian (translational, optionally followed by rotational) for one body
+static void jacBodySparse(const mjModel* m, const mjData* d, mjtNum* jac, int flg_rot,
+                          const mjtNum point[3], int body, int NV, const int* chain) {
+  mjtNum* jr = flg_rot ? jac + 3*NV : NULL;
+  if (m->body_simple[body]) {
+    mj_jacSparseSimple(m, d, jac, jr, point, body, 1, NV, 0);
+  } else {
+    mj_jacSparse(m, d, jac, jr, point, body, NV, chain, /*flg_skipcommon=*/0);
+  }
+}
+
+
 // dense or sparse weighted sum of multiple body Jacobians at same point
 int mj_jacSum(const mjModel* m, mjData* d, int* chain,
               int n, const int* body, const mjtNum* weight,
@@ -770,12 +775,7 @@ int mj_jacSum(const mjModel* m, mjData* d, int* chain,
   NV = mj_bodyChain(m, body[0], chain);
   if (NV) {
     // get Jacobian
-    mjtNum* jr = flg_rot ? jac + 3*NV : NULL;
-    if (m->body_simple[body[0]]) {
-      mj_jacSparseSimple(m, d, jac, jr, point, body[0], 1, NV, 0);
-    } else {
-      mj_jacSparse(m, d, jac, jr, point, body[0], NV, chain, /*flg_skipcommon=*/0);
-    }
+    jacBodySparse(m, d, jac, flg_rot, point, body[0], NV, chain);
 
     // apply weight
     mju_scl(jac, jac, weight[0], flg_rot ? 6*NV : 3*NV);
@@ -788,12 +788,7 @@ int mj_jacSum(const mjModel* m, mjData* d, int* chain,
     if (!bodyNV) {
       continue;
     }
-    mjtNum* jr = flg_rot ? jtmp + 3*bodyNV : NULL;
-    if (m->body_simple[body[i]]) {
-      mj_jacSparseSimple(m, d, jtmp, jr, point, body[i], 1, bodyNV, 0);
-    } else {
-      mj_jacSparse(m, d, jtmp, jr, point, body[i], bodyNV, bodychain, /*flg_skipcommon=*/0);
-    }
+    jacBodySparse(m, d, jtmp, flg_rot, point, body[i], bodyNV, bodychain);
 
     // combine sparse matrices
     NV = mju_addToSparseMat(jac, jtmp, nv, flg_rot ? 6 : 3, weight[i],
@@ -1488,6 +1483,31 @@ int mj_contactBodyWeight(const mjModel* m, const mjData* d, const mjContact* con
 }
 
 
+// accumulate one column of point Jacobian time derivative into row-major jacp and jacr
+static inline void addJacDotCol(mjtNum* jacp, mjtNum* jacr, const mjtNum* cdof,
+                                const mjtNum cdof_dot[6], const mjtNum offset[3],
+                                const mjtNum pvel[6], int col, int stride) {
+  if (jacr) {
+    jacr[col+0*stride] += cdof_dot[0];
+    jacr[col+1*stride] += cdof_dot[1];
+    jacr[col+2*stride] += cdof_dot[2];
+  }
+  if (jacp) {
+    // first correction term, account for varying cdof
+    mjtNum tmp1[3];
+    mji_cross(tmp1, cdof_dot, offset);
+
+    // second correction term, account for point translational velocity
+    mjtNum tmp2[3];
+    mji_cross(tmp2, cdof, pvel + 3);
+
+    jacp[col+0*stride] += cdof_dot[3] + tmp1[0] + tmp2[0];
+    jacp[col+1*stride] += cdof_dot[4] + tmp1[1] + tmp2[1];
+    jacp[col+2*stride] += cdof_dot[5] + tmp1[2] + tmp2[2];
+  }
+}
+
+
 // compute 3/6-by-nv Jacobian time derivative of global point attached to given body
 void mj_jacDot(const mjModel* m, const mjData* d,
                mjtNum* jacp, mjtNum* jacr, const mjtNum point[3], int body) {
@@ -1533,27 +1553,8 @@ void mj_jacDot(const mjModel* m, const mjData* d,
       mji_crossMotion(cdof_dot, d->cvel+6*m->dof_bodyid[i], cdof);
     }
 
-    // construct rotation jacobian
-    if (jacr) {
-      jacr[i+0*nv] += cdof_dot[0];
-      jacr[i+1*nv] += cdof_dot[1];
-      jacr[i+2*nv] += cdof_dot[2];
-    }
-
-    // construct translation jacobian (correct for rotation)
-    if (jacp) {
-      // first correction term, account for varying cdof
-      mjtNum tmp1[3];
-      mji_cross(tmp1, cdof_dot, offset);
-
-      // second correction term, account for point translational velocity
-      mjtNum tmp2[3];
-      mji_cross(tmp2, cdof, pvel + 3);
-
-      jacp[i+0*nv] += cdof_dot[3] + tmp1[0] + tmp2[0];
-      jacp[i+1*nv] += cdof_dot[4] + tmp1[1] + tmp2[1];
-      jacp[i+2*nv] += cdof_dot[5] + tmp1[2] + tmp2[2];
-    }
+    // accumulate rotation and translation jacobian column
+    addJacDotCol(jacp, jacr, cdof, cdof_dot, offset, pvel, i, nv);
 
     // advance to parent dof
     i = m->dof_parentid[i];
@@ -1623,27 +1624,8 @@ void mj_jacDotSparse(const mjModel* m, const mjData* d,
       mji_crossMotion(cdof_dot, d->cvel+6*m->dof_bodyid[da], cdof);
     }
 
-    // construct rotation jacobian
-    if (jacr) {
-      jacr[ci+0*NV] += cdof_dot[0];
-      jacr[ci+1*NV] += cdof_dot[1];
-      jacr[ci+2*NV] += cdof_dot[2];
-    }
-
-    // construct translation jacobian (correct for rotation)
-    if (jacp) {
-      // first correction term, account for varying cdof
-      mjtNum tmp1[3];
-      mji_cross(tmp1, cdof_dot, offset);
-
-      // second correction term, account for point translational velocity
-      mjtNum tmp2[3];
-      mji_cross(tmp2, cdof, pvel + 3);
-
-      jacp[ci+0*NV] += cdof_dot[3] + tmp1[0] + tmp2[0];
-      jacp[ci+1*NV] += cdof_dot[4] + tmp1[1] + tmp2[1];
-      jacp[ci+2*NV] += cdof_dot[5] + tmp1[2] + tmp2[2];
-    }
+    // accumulate rotation and translation jacobian column
+    addJacDotCol(jacp, jacr, cdof, cdof_dot, offset, pvel, ci, NV);
 
     // advance to parent dof
     da = m->dof_parentid[da];
@@ -1722,49 +1704,47 @@ void mj_angmomMat(const mjModel* m, mjData* d, mjtNum* mat, int body) {
 
 //-------------------------- spatial frame utilities -----------------------------------------------
 
+// resolve body id (or -1 if invalid), global position, and optional rotation matrix
+static int objectFrame(const mjModel* m, const mjData* d, int objtype, int objid, int flg_local,
+                       const mjtNum** pos, const mjtNum** rot) {
+  switch ((mjtObj) objtype) {
+  case mjOBJ_BODY:
+    *pos = d->xipos+3*objid;
+    *rot = flg_local ? d->ximat+9*objid : NULL;
+    return objid;
+
+  case mjOBJ_XBODY:
+    *pos = d->xpos+3*objid;
+    *rot = flg_local ? d->xmat+9*objid : NULL;
+    return objid;
+
+  case mjOBJ_GEOM:
+    *pos = d->geom_xpos+3*objid;
+    *rot = flg_local ? d->geom_xmat+9*objid : NULL;
+    return m->geom_bodyid[objid];
+
+  case mjOBJ_SITE:
+    *pos = d->site_xpos+3*objid;
+    *rot = flg_local ? d->site_xmat+9*objid : NULL;
+    return m->site_bodyid[objid];
+
+  case mjOBJ_CAMERA:
+    *pos = d->cam_xpos+3*objid;
+    *rot = flg_local ? d->cam_xmat+9*objid : NULL;
+    return m->cam_bodyid[objid];
+
+  default:
+    return -1;
+  }
+}
+
+
 // compute object 6D velocity in object-centered frame, world/local orientation
 void mj_objectVelocity(const mjModel* m, const mjData* d,
                        int objtype, int objid, mjtNum res[6], int flg_local) {
-  int bodyid = 0;
-  const mjtNum *pos = 0, *rot = 0;
-
-  // body-inertial
-  if (objtype == mjOBJ_BODY) {
-    bodyid = objid;
-    pos = d->xipos+3*objid;
-    rot = (flg_local ? d->ximat+9*objid : 0);
-  }
-
-  // body-regular
-  else if (objtype == mjOBJ_XBODY) {
-    bodyid = objid;
-    pos = d->xpos+3*objid;
-    rot = (flg_local ? d->xmat+9*objid : 0);
-  }
-
-  // geom
-  else if (objtype == mjOBJ_GEOM) {
-    bodyid = m->geom_bodyid[objid];
-    pos = d->geom_xpos+3*objid;
-    rot = (flg_local ? d->geom_xmat+9*objid : 0);
-  }
-
-  // site
-  else if (objtype == mjOBJ_SITE) {
-    bodyid = m->site_bodyid[objid];
-    pos = d->site_xpos+3*objid;
-    rot = (flg_local ? d->site_xmat+9*objid : 0);
-  }
-
-  // camera
-  else if (objtype == mjOBJ_CAMERA) {
-    bodyid = m->cam_bodyid[objid];
-    pos = d->cam_xpos+3*objid;
-    rot = (flg_local ? d->cam_xmat+9*objid : 0);
-  }
-
-  // object without spatial frame
-  else {
+  const mjtNum *pos = NULL, *rot = NULL;
+  int bodyid = objectFrame(m, d, objtype, objid, flg_local, &pos, &rot);
+  if (bodyid < 0) {
     mjERROR("invalid object type %d", objtype);
   }
 
@@ -1799,46 +1779,9 @@ void mj_geomSurfaceVelocity(const mjModel* m, const mjData* d, int geomid,
 // compute object 6D acceleration in object-centered frame, world/local orientation
 void mj_objectAcceleration(const mjModel* m, const mjData* d,
                            int objtype, int objid, mjtNum res[6], int flg_local) {
-  int bodyid = 0;
-  const mjtNum *pos = 0, *rot = 0;
-
-  // body-inertial
-  if (objtype == mjOBJ_BODY) {
-    bodyid = objid;
-    pos = d->xipos+3*objid;
-    rot = (flg_local ? d->ximat+9*objid : 0);
-  }
-
-  // body-regular
-  else if (objtype == mjOBJ_XBODY) {
-    bodyid = objid;
-    pos = d->xpos+3*objid;
-    rot = (flg_local ? d->xmat+9*objid : 0);
-  }
-
-  // geom
-  else if (objtype == mjOBJ_GEOM) {
-    bodyid = m->geom_bodyid[objid];
-    pos = d->geom_xpos+3*objid;
-    rot = (flg_local ? d->geom_xmat+9*objid : 0);
-  }
-
-  // site
-  else if (objtype == mjOBJ_SITE) {
-    bodyid = m->site_bodyid[objid];
-    pos = d->site_xpos+3*objid;
-    rot = (flg_local ? d->site_xmat+9*objid : 0);
-  }
-
-  // camera
-  else if (objtype == mjOBJ_CAMERA) {
-    bodyid = m->cam_bodyid[objid];
-    pos = d->cam_xpos+3*objid;
-    rot = (flg_local ? d->cam_xmat+9*objid : 0);
-  }
-
-  // object without spatial frame
-  else {
+  const mjtNum *pos = NULL, *rot = NULL;
+  int bodyid = objectFrame(m, d, objtype, objid, flg_local, &pos, &rot);
+  if (bodyid < 0) {
     mjERROR("invalid object type %d", objtype);
   }
 
@@ -2002,19 +1945,13 @@ static void flexMap(const mjModel* m, mjData* d, int f, mjtNum* res,
     return;
   }
 
-  int nadr = m->flex_nodeadr[f];
   int nodenum = m->flex_nodenum[f];
   mj_markStack(d);
   mjtNum* node_vec = mjSTACKALLOC(d, 3*nodenum, mjtNum);
 
   // gather: DOFs -> lattice nodes -> vertices
   if (!transpose) {
-    mju_zero(node_vec, 3*nodenum);
-    for (int i=0; i < nodenum; i++) {
-      mjtNum point[3];
-      mj_flexNodePos(m, d, f, nadr + i, point);
-      flexPointMap(m, d, m->flex_nodebodyid[nadr+i], point, node_vec + 3*i, vec, 1, 0);
-    }
+    mj_flexNodeGather(m, d, f, node_vec, vec);
     mj_flexInterpNodes(m, f, node_vec);
     mj_flexInterpVert(m, f, node_vec, res);
   }
@@ -2023,14 +1960,7 @@ static void flexMap(const mjModel* m, mjData* d, int f, mjtNum* res,
   else {
     mju_zero(node_vec, 3*nodenum);
     flexInterpVertT(m, f, vec, node_vec);
-    for (int i=0; i < nodenum; i++) {
-      if (!node_vec[3*i+0] && !node_vec[3*i+1] && !node_vec[3*i+2]) {
-        continue;
-      }
-      mjtNum point[3];
-      mj_flexNodePos(m, d, f, nadr + i, point);
-      flexPointMap(m, d, m->flex_nodebodyid[nadr+i], point, res, node_vec + 3*i, scale, 1);
-    }
+    mj_flexNodeScatter(m, d, f, res, node_vec, scale);
   }
 
   mj_freeStack(d);
@@ -2157,6 +2087,34 @@ int tendonLimit(const mjModel* m, const mjtNum* ten_length, int i) {
 }
 
 
+// return active spring resting-length pair [lower, upper] for tendon i (plastic state if present)
+static const mjtNum* tendonLengthSpring(const mjModel* m, const mjData* d, int i) {
+  return m->tendon_plasticadr[i] >= 0 ?
+         d->plastic + m->tendon_plasticadr[i] :
+         m->tendon_lengthspring + 2*i;
+}
+
+
+// evaluate tendon i damper magnitude D = v*poly(v) and optional derivative dD; return 1 if nonzero
+static int tendonDamperForce(const mjModel* m, const mjData* d, int i, mjtNum* D, mjtNum* dD) {
+  if (mjDISABLED(mjDSBL_DAMPER)) {
+    return 0;
+  }
+  mjtNum dpoly[mjNPOLY];
+  mju_copy(dpoly, m->tendon_dampingpoly + mjNPOLY*i, mjNPOLY);
+  mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, dpoly);
+  if (!damping && mju_isZero(dpoly, mjNPOLY)) {
+    return 0;
+  }
+  mjtNum v = d->ten_velocity[i];
+  *D = v * mju_polyForce(damping, dpoly, v, mjNPOLY, 1);
+  if (dD) {
+    *dD = mjd_xPolyForce(damping, dpoly, v, mjNPOLY, 1);
+  }
+  return 1;
+}
+
+
 // pull-only spring-damper of a cable: spatial tendon i with spring range [0, L], L > 0
 //   spring S = x*poly(x) at stretch x > 0, damper D = v*poly(v), tension T >= 0:
 //   T = S*(1 + g*phi(D/(g*S))), phi(z) = z/sqrt(1+z^2), g = 1 if D <= 0, g = 2 if D > 0
@@ -2167,9 +2125,7 @@ int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
   if (m->tendon_type[i] != mjTENDON_SPATIAL) {
     return 0;
   }
-  const mjtNum* lengthspring = m->tendon_plasticadr[i] >= 0 ?
-                               d->plastic + m->tendon_plasticadr[i] :
-                               m->tendon_lengthspring + 2*i;
+  const mjtNum* lengthspring = tendonLengthSpring(m, d, i);
   if (lengthspring[0] != 0 || !(lengthspring[1] > 0)) {
     return 0;
   }
@@ -2196,18 +2152,7 @@ int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
 
   // damper force, damping includes the contribution of actuators
   mjtNum D = 0, dD = 0;
-  if (!mjDISABLED(mjDSBL_DAMPER)) {
-    mjtNum dpoly[mjNPOLY];
-    mju_copy(dpoly, m->tendon_dampingpoly + mjNPOLY*i, mjNPOLY);
-    mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, dpoly);
-    if (damping || !mju_isZero(dpoly, mjNPOLY)) {
-      mjtNum v = d->ten_velocity[i];
-      D = v * mju_polyForce(damping, dpoly, v, mjNPOLY, 1);
-      if (dTdv) {
-        dD = mjd_xPolyForce(damping, dpoly, v, mjNPOLY, 1);
-      }
-    }
-  }
+  tendonDamperForce(m, d, i, &D, dTdv ? &dD : NULL);
 
   // tension T and its partials T_S, T_D, saturated outside the band |z| < zmax
 #ifdef mjUSESINGLE
@@ -2268,9 +2213,7 @@ void mj_tendonSpringDamper(const mjModel* m, const mjData* d, int i,
     const mjtNum* spoly = m->tendon_stiffnesspoly + mjNPOLY*i;
     if (stiffness || !mju_isZero(spoly, mjNPOLY)) {
       mjtNum length = d->ten_length[i];
-      const mjtNum* lengthspring = m->tendon_plasticadr[i] >= 0 ?
-                                   d->plastic + m->tendon_plasticadr[i] :
-                                   m->tendon_lengthspring + 2*i;
+      const mjtNum* lengthspring = tendonLengthSpring(m, d, i);
       mjtNum lower = lengthspring[0];
       mjtNum upper = lengthspring[1];
       mjtNum x = (length > upper) ? length - upper : (length < lower) ? length - lower : 0;
@@ -2279,15 +2222,57 @@ void mj_tendonSpringDamper(const mjModel* m, const mjData* d, int i,
   }
 
   // damper force: velocity, damping includes the contribution of actuators
-  if (!mjDISABLED(mjDSBL_DAMPER)) {
-    mjtNum dpoly[mjNPOLY];
-    mju_copy(dpoly, m->tendon_dampingpoly + mjNPOLY*i, mjNPOLY);
-    mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, dpoly);
-    if (damping || !mju_isZero(dpoly, mjNPOLY)) {
-      mjtNum v = d->ten_velocity[i];
-      *frc_damper = -v * mju_polyForce(damping, dpoly, v, mjNPOLY, 1);
+  mjtNum D;
+  if (tendonDamperForce(m, d, i, &D, NULL)) {
+    *frc_damper = -D;
+  }
+}
+
+
+// sum gear^2-scaled actuator scalar (and optional polynomial) contributions onto a joint or tendon
+static mjtNum actuatorGearSum(const mjModel* m, mjtObj type, int id, const mjtNum* val,
+                              const mjtNum* valpoly, mjtNum poly[mjNPOLY]) {
+  int actuatorid = type == mjOBJ_JOINT ? m->jnt_actuatorid[id] : m->tendon_actuatorid[id];
+  if (actuatorid == -1) {
+    return 0;
+  }
+
+  // single actuator contributes
+  if (actuatorid >= 0) {
+    mjtNum gear = m->actuator_gear[6*m->actuator_outadr[actuatorid]];
+    mjtNum gear2 = gear * gear;
+    if (valpoly) {
+      for (int j=0; j < mjNPOLY; j++) {
+        poly[j] += valpoly[mjNPOLY*actuatorid+j] * gear2;
+      }
+    }
+    return val[actuatorid] * gear2;
+  }
+
+  // actuatorid < -1: scan all actuators for contributions
+  mjtNum total = 0;
+  for (int k=0; k < m->nactuator; k++) {
+    if (m->actuator_trnid[2*k] != id) {
+      continue;
+    }
+    if (type == mjOBJ_JOINT &&
+        m->actuator_trntype[k] != mjTRN_JOINT &&
+        m->actuator_trntype[k] != mjTRN_JOINTINPARENT) {
+      continue;
+    }
+    if (type == mjOBJ_TENDON && m->actuator_trntype[k] != mjTRN_TENDON) {
+      continue;
+    }
+    mjtNum gear = m->actuator_gear[6*m->actuator_outadr[k]];
+    mjtNum gear2 = gear * gear;
+    total += val[k] * gear2;
+    if (valpoly) {
+      for (int j=0; j < mjNPOLY; j++) {
+        poly[j] += valpoly[mjNPOLY*k+j] * gear2;
+      }
     }
   }
+  return total;
 }
 
 
@@ -2297,51 +2282,7 @@ mjtNum mj_actuatorDamping(const mjModel* m, mjtObj type, int id, mjtNum poly[mjN
     mjERROR("only joint and tendon objects can inherit damping from actuators");
     return 0;
   }
-
-  // get actuator id
-  int actuatorid = type == mjOBJ_JOINT ? m->jnt_actuatorid[id] : m->tendon_actuatorid[id];
-
-  if (actuatorid == -1) {
-    return 0;
-  }
-
-  mjtNum damping = 0;
-
-  // single actuator contributes damping
-  if (actuatorid >= 0) {
-    mjtNum gear2 = m->actuator_gear[6*m->actuator_outadr[actuatorid]] * m->actuator_gear[6*m->actuator_outadr[actuatorid]];
-    damping = m->actuator_damping[actuatorid] * gear2;
-    for (int k = 0; k < mjNPOLY; k++) {
-      poly[k] += m->actuator_dampingpoly[mjNPOLY*actuatorid+k] * gear2;
-    }
-  }
-
-  // actuatorid < -1: scan all actuators for contributions
-  else {
-    for (int k = 0; k < m->nactuator; k++) {
-      // skip actuators that don't actuate the given joint/tendon
-      if (m->actuator_trnid[2*k] != id) {
-        continue;
-      }
-      if (type == mjOBJ_JOINT &&
-          m->actuator_trntype[k] != mjTRN_JOINT &&
-          m->actuator_trntype[k] != mjTRN_JOINTINPARENT) {
-        continue;
-      }
-      if (type == mjOBJ_TENDON && m->actuator_trntype[k] != mjTRN_TENDON) {
-        continue;
-      }
-
-      // accumulate damping contribution
-      mjtNum gear2 = m->actuator_gear[6*m->actuator_outadr[k]] * m->actuator_gear[6*m->actuator_outadr[k]];
-      damping += m->actuator_damping[k] * gear2;
-      for (int j = 0; j < mjNPOLY; j++) {
-        poly[j] += m->actuator_dampingpoly[mjNPOLY*k+j] * gear2;
-      }
-    }
-  }
-
-  return damping;
+  return actuatorGearSum(m, type, id, m->actuator_damping, m->actuator_dampingpoly, poly);
 }
 
 
@@ -2351,46 +2292,7 @@ mjtNum mj_actuatorArmature(const mjModel* m, mjtObj type, int id) {
     mjERROR("only joint and tendon objects can inherit armature from actuators");
     return 0;
   }
-
-  // get actuator id
-  int actuatorid = type == mjOBJ_JOINT ? m->jnt_actuatorid[id] : m->tendon_actuatorid[id];
-
-  // no actuator contribution
-  if (actuatorid == -1) {
-    return 0;
-  }
-
-  mjtNum armature = 0;
-
-  // single actuator contributes armature
-  if (actuatorid >= 0) {
-    mjtNum gear2 = m->actuator_gear[6*m->actuator_outadr[actuatorid]] * m->actuator_gear[6*m->actuator_outadr[actuatorid]];
-    armature = m->actuator_armature[actuatorid] * gear2;
-  }
-
-  // actuatorid < -1: scan all actuators for contributions
-  else {
-    for (int k = 0; k < m->nactuator; k++) {
-      // skip actuators that don't actuate the given joint/tendon
-      if (m->actuator_trnid[2*k] != id) {
-        continue;
-      }
-      if (type == mjOBJ_JOINT &&
-          m->actuator_trntype[k] != mjTRN_JOINT &&
-          m->actuator_trntype[k] != mjTRN_JOINTINPARENT) {
-        continue;
-      }
-      if (type == mjOBJ_TENDON && m->actuator_trntype[k] != mjTRN_TENDON) {
-        continue;
-      }
-
-      // accumulate armature contribution
-      mjtNum gear2 = m->actuator_gear[6*m->actuator_outadr[k]] * m->actuator_gear[6*m->actuator_outadr[k]];
-      armature += m->actuator_armature[k] * gear2;
-    }
-  }
-
-  return armature;
+  return actuatorGearSum(m, type, id, m->actuator_armature, NULL, NULL);
 }
 
 
@@ -3020,7 +2922,7 @@ static int boxSurfaceNodeId(int nx, int ny, int nz, int gi, int gj, int gk) {
 static void cageEmitTri(int t, int v0, int v1, int v2,
                         int* elem, int* elemedge, int* edge, int* edgeflap,
                         int* adj_cnt, int* adj_to, int* adj_id, int* nedge) {
-  static const int local_edge[3][2] = {{1, 2}, {2, 0}, {0, 1}};
+  const int (*local_edge)[2] = mj_stretchEdges[0];
   int v[3] = {v0, v1, v2};
   if (elem) {
     elem[3*t+0] = v0;
