@@ -15,9 +15,10 @@
 #include "engine/engine_util_spatial.h"
 
 #include <math.h>
+#include <string.h>
 
-#include "engine/engine_crossplatform.h"
 #include <mujoco/mjtype.h>
+#include "engine/engine_crossplatform.h"
 #include "engine/engine_inline.h"
 #include "engine/engine_simd.h"
 #include "engine/engine_util_blas.h"

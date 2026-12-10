@@ -49,7 +49,7 @@ MJAPI int mju_stat(const char* filename, struct stat* file_stat);
 
 //------------------------------ malloc and free ---------------------------------------------------
 
-// allocate memory; byte-align on 8; pad size to multiple of 8
+// allocate memory; byte-align on 64; pad size to multiple of 64
 MJAPI void* mju_malloc(size_t size);
 
 // free memory with free() by default
@@ -80,9 +80,8 @@ MJAPI extern void (*mju_user_warning)(const char*);
 
 //------------------------------ public message logging --------------------------------------------
 
-// log a fatal error message, write to logfile and console, pause and exit
+// log a fatal error message, write to logfile and console, and exit
 MJAPI void mju_error(const char* msg, ...) mjPRINTFLIKE(1, 2);
-MJAPI void mju_error_v(const char* msg, va_list args);
 
 // log a warning message, write to logfile and console
 MJAPI void mju_warning(const char* msg, ...) mjPRINTFLIKE(1, 2);
@@ -117,6 +116,7 @@ static inline const char* BaseName(const char* path) {
   if (bslash) return bslash + 1;
   return path;
 }
+
 
 // internal macro to emit a structured error with source location
 #define mjERROR(...)                                           \

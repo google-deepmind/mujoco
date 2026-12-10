@@ -52,7 +52,7 @@
   #endif
 #endif
 
-// FMA is disabled by default until P4; auto-enabled on hardware FMA when mjENABLEFMA is set
+// FMA is disabled by default; auto-enabled on hardware FMA when mjENABLEFMA is set
 #if defined(mjENABLEFMA) && !defined(mjNOFMA) && !defined(mjUSEFMA)
   #if defined(__aarch64__) || defined(__FMA__) || \
       (defined(_MSC_VER) && (defined(_M_ARM64) || defined(__AVX2__)))

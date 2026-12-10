@@ -15,6 +15,9 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_UTIL_MISC_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_UTIL_MISC_H_
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjtype.h>
@@ -23,9 +26,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#include <stddef.h>
-#include <stdint.h>
 
 //------------------------------ tendons and actuators ---------------------------------------------
 
@@ -37,7 +37,8 @@ MJAPI mjtNum mju_wrap(mjtNum wpnt[6], const mjtNum x0[3], const mjtNum x1[3], co
 // the plane minus the circles, to the polyline through the sidesites projected onto their circles;
 // circles are visited in order, and lifted off when the path does not touch them; returns length
 //  input:  end[4]: endpoints, center[2*m], radius[m]: circles, side[2*m]: sidesites
-//  output: pnt[4*m]: entry and exit points on each circle, angle[m]: signed arc angle on each circle
+//  output: pnt[4*m]: entry and exit points on each circle,
+//          angle[m]: signed arc angle on each circle
 //          (counterclockwise is positive), active[m]: 1 if the path touches the circle,
 //          dir[2*(m+1)]: unit directions of the straight segments of the path, in order
 //  scratch: 6*(2*m+2)^2 mjtNums, iscratch: 4*(2*m+2)^2 ints
@@ -92,12 +93,13 @@ typedef struct {
 mjDCMotorSlots mj_dcmotorSlots(const mjtNum* dynprm, const mjtNum* gainprm);
 
 // all 3 semi-axes of a geom
-MJAPI void mju_geomSemiAxes(mjtNum semiaxes[3], const mjtNum size[3], mjtGeom type);
+void mju_geomSemiAxes(mjtNum semiaxes[3], const mjtNum size[3], mjtGeom type);
 
 // return 1 if geom type is a compact convex shape (sphere through mesh), 0 otherwise
 static inline int mju_isCompactConvexGeom(int type) {
   return type >= mjGEOM_SPHERE && type <= mjGEOM_MESH;
 }
+
 
 // return 1 if point is inside a primitive geom, 0 otherwise
 int mju_insidePrimitive(const mjtNum pos[3], const mjtNum mat[9], const mjtNum size[3],
@@ -110,13 +112,10 @@ void mju_camPixelRay(mjtNum origin[3], mjtNum direction[3],
                      int col, int row, mjtNum fx, mjtNum fy, mjtNum cx, mjtNum cy,
                      int projection, mjtNum ortho_extent);
 
-// ----------------------------- Flex interpolation ------------------------------------------------
+//------------------------------ Flex interpolation ------------------------------------------------
 
 // evaluate the deformation gradient at p using the nodal dof values
 MJAPI void mju_defGradient(mjtNum res[9], const mjtNum p[3], const mjtNum* dof, int order);
-
-// evaluate the basis function at x for the i-th node
-MJAPI mjtNum mju_evalBasis(const mjtNum x[3], int i, int order);
 
 // evaluate the basis functions at x for all nodes in the cell
 MJAPI void mju_evalBasisArray(mjtNum* basis, const mjtNum x[3], int order);
@@ -166,6 +165,7 @@ static inline mjtNum mju_flexPhi(mjtNum s, int i, int order) {
   }
 }
 
+
 // 1D shape function gradient
 static inline mjtNum mju_flexDphi(mjtNum s, int i, int order) {
   if (order == 1) return i == 0 ? -1 : 1;
@@ -177,10 +177,12 @@ static inline mjtNum mju_flexDphi(mjtNum s, int i, int order) {
   }
 }
 
+
 // clip x to [min, max], preserving x if NaN
 static inline mjtNum mju_flexClip(mjtNum x, mjtNum min, mjtNum max) {
   return x < min ? min : (x > max ? max : x);
 }
+
 
 // cell indices ijk and cell-local coordinates of parametric point coord in a flex lattice:
 //   the natural (clamped) cell of coord, or cell if cell >= 0 and differs from it, in which case
@@ -216,6 +218,7 @@ static inline void mju_flexCellLocal(int ijk[3], mjtNum local[3], const mjtNum c
   ijk[2] = ck;
 }
 
+
 // evaluate 2D face tangent vectors (t1, t2) at face center (0.5, 0.5)
 static inline void mju_flexFaceCenterTangents(mjtNum t1[3], mjtNum t2[3],
                                               const mjtNum* xpos_f, int order) {
@@ -244,6 +247,7 @@ static inline void mju_flexFaceCenterTangents(mjtNum t1[3], mjtNum t2[3],
   }
 }
 
+
 // return 1 if the 3 translational cdof axes starting at dof da form the 3x3 identity matrix
 static inline int mju_cdofSlideIsEye(const mjtNum* cdof, int da) {
   const mjtNum* c0 = cdof + 6*(da+0) + 3;
@@ -253,7 +257,7 @@ static inline int mju_cdofSlideIsEye(const mjtNum* cdof, int da) {
          c1[0] == 0 && c1[1] == 1 && c1[2] == 0 &&
          c2[0] == 0 && c2[1] == 0 && c2[2] == 1;
 }
-// ----------------------------- Base64 ------------------------------------------------------------
+//------------------------------ Base64 ------------------------------------------------------------
 
 // encode data as Base64 into buf (including padding and null char)
 // returns number of chars written in buf: 4 * [(ndata + 2) / 3] + 1
@@ -286,8 +290,8 @@ MJAPI void mju_historyInit(mjtNum* buf, int n, int dim, const mjtNum* times,
 MJAPI mjtNum* mju_historyInsert(mjtNum* buf, int n, int dim, mjtNum t);
 
 // read vector value at time t; interp: 0=zero-order-hold, 1=linear, 2=cubic spline
-// returns pointer to sample in buffer on exact match (res untouched)
-// returns NULL and writes interpolated result to res otherwise
+// returns pointer to sample on exact match, before oldest, after newest, or ZOH (res untouched)
+// returns NULL and writes interpolated result to res on interpolation
 MJAPI const mjtNum* mju_historyRead(const mjtNum* buf, int n, int dim,
                                     mjtNum* res, mjtNum t, int interp);
 
@@ -358,7 +362,7 @@ MJAPI int mju_isZeroByte(const unsigned char* vec, int n);
 MJAPI void mju_zeroInt(int* res, int n);
 
 // copy int vector vec into res
-MJAPI void mju_copyInt(int* res, const int* vec, int n);
+void mju_copyInt(int* res, const int* vec, int n);
 
 // fill int vector with val
 void mju_fillInt(int* res, int val, int n);
@@ -385,13 +389,13 @@ MJAPI void mju_gather(mjtNum* res, const mjtNum* vec, const int* ind, int n);
 MJAPI void mju_gatherMasked(mjtNum* res, const mjtNum* vec, const int* ind, int n);
 
 // scatter mjtNums: res[ind[i]] = vec[i], or copy if ind is NULL
-MJAPI void mju_scatter(mjtNum* res, const mjtNum* vec, const int* ind, int n);
+void mju_scatter(mjtNum* res, const mjtNum* vec, const int* ind, int n);
 
 // gather integers
-MJAPI void mju_gatherInt(int* res, const int* vec, const int* ind, int n);
+void mju_gatherInt(int* res, const int* vec, const int* ind, int n);
 
 // scatter integers
-MJAPI void mju_scatterInt(int* res, const int* vec, const int* ind, int n);
+void mju_scatterInt(int* res, const int* vec, const int* ind, int n);
 
 // build gather indices mapping src to res, assumes pattern(res) \subseteq pattern(src)
 MJAPI void mju_sparseMap(int* map, int nr,
@@ -426,7 +430,7 @@ MJAPI mjtNum mju_polyForce(mjtNum linear, const mjtNum* poly, mjtNum x, int n, i
 MJAPI mjtNum mjd_xPolyForce(mjtNum linear, const mjtNum* poly, mjtNum x, int n, int flg_odd);
 
 // potential energy: integral from 0 to x of mju_polyForce * t dt
-MJAPI mjtNum mju_polyPotential(mjtNum linear, const mjtNum* poly, mjtNum x, int n, int flg_odd);
+mjtNum mju_polyPotential(mjtNum linear, const mjtNum* poly, mjtNum x, int n, int flg_odd);
 
 // sigmoid function over 0<=x<=1 using quintic polynomial
 MJAPI mjtNum mju_sigmoid(mjtNum x);

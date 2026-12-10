@@ -42,6 +42,7 @@ static inline bool CaseInsensitiveEqual(std::string_view s1, std::string_view s2
   return true;
 }
 
+
 // A table intended for use as global storage for extension objects such as plugins, implemented as
 // a linked list of array "blocks". This is a compromise that maintains a good degree of memory
 // locality while not invalidating existing pointers when growing the table. It is expected that for

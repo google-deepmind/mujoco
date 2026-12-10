@@ -42,11 +42,6 @@ extern "C" {
 #include "engine/engine_global_table.h"
 #include "engine/engine_util_errmem.h"
 
-// set default plugin definition
-void mjp_defaultPlugin(mjpPlugin* plugin) {
-  std::memset(plugin, 0, sizeof(*plugin));
-}
-
 namespace {
 using mujoco::GlobalTable;
 
@@ -349,7 +344,7 @@ std::string_view GlobalTable<mjpDecoder>::ObjectKey(const mjpDecoder& decoder) {
   return std::string_view(decoder.extension, strklen(decoder.extension));
 }
 
-// return true if two resource providers are identical
+// return true if two decoders are identical
 template <>
 bool GlobalTable<mjpDecoder>::ObjectEqual(const mjpDecoder& d1, const mjpDecoder& d2) {
   // check content_type
@@ -492,6 +487,12 @@ bool GlobalTable<mjpEncoder>::CopyObject(mjpEncoder& dst, const mjpEncoder& src,
   return true;
 }
 
+
+
+// set default plugin definition
+void mjp_defaultPlugin(mjpPlugin* plugin) {
+  std::memset(plugin, 0, sizeof(*plugin));
+}
 
 
 // globally register a plugin (thread-safe), return new slot id

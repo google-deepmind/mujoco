@@ -504,7 +504,7 @@ static const char* setRuntimeSizes(mjModel* m, const mjModel* sizes) {
 // load binary MJB model
 mjModel* mj_loadModelBuffer(const void* buffer, mjtSize buffer_sz) {
   mjtSize ptrbuf = 0;
-  mjModel *m = 0;
+  mjModel* m = 0;
 
   if (buffer_sz < NHEADER*sizeof(int)) {
     mju_warning("Model file has an incomplete header");
@@ -690,7 +690,7 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
   // accumulate rowadr
   rowadr[0] = 0;
   for (int i = 1; i < nv; i++) {
-    rowadr[i] = rowadr[i - 1] + rownnz[i - 1];
+    rowadr[i] = rowadr[i-1] + rownnz[i-1];
   }
 
   // populate colind
@@ -725,7 +725,7 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
 
   // check total nnz; SHOULD NOT OCCUR
   int expected_nnz = upper ? nD : (reduced ? nC : nM);
-  if (rowadr[nv - 1] + rownnz[nv - 1] != expected_nnz) {
+  if (rowadr[nv-1] + rownnz[nv-1] != expected_nnz) {
     mjERROR("sum of rownnz different from expected");
   }
 
@@ -734,16 +734,17 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
     for (int i = 0; i < nv; i++) {
       int adr = rowadr[i];
       int j = 0;
-      while (colind[adr + j] < i && j < rownnz[i]) {
+      while (colind[adr+j] < i && j < rownnz[i]) {
         j++;
       }
-      if (colind[adr + j] != i) {
+      if (colind[adr+j] != i) {
         mjERROR("diagonal index not found");
       }
       diag[i] = j;
     }
   }
 }
+
 
 // construct sparse representation of body-dof matrix
 void mj_makeBSparse(int nv, int nbody, int nB,
@@ -774,11 +775,11 @@ void mj_makeBSparse(int nv, int nbody, int nB,
   // compute rowadr
   B_rowadr[0] = 0;
   for (int i = 1; i < nbody; i++) {
-    B_rowadr[i] = B_rowadr[i - 1] + B_rownnz[i - 1];
+    B_rowadr[i] = B_rowadr[i-1] + B_rownnz[i-1];
   }
 
   // check if total nnz != nB; SHOULD NOT OCCUR
-  if (nB != B_rowadr[nbody - 1] + B_rownnz[nbody - 1]) {
+  if (nB != B_rowadr[nbody-1] + B_rownnz[nbody-1]) {
     mjERROR("sum of rownnz different from nB");
   }
 
@@ -1034,7 +1035,7 @@ void mj_makeRawData(mjData** dest, const mjModel* m) {
     mjERROR("could not allocate mjData");
   }
 
-  // prevent spurious timing print from mj_resetData before _resetData zeroes the struct
+  // prevent spurious timing print from mj_resetData before resetData zeroes the struct
   d->timer[mjTIMER_STEP].number = 0;
 
   // compute buffer size, including padding to align the first array at any buffer address
@@ -1075,7 +1076,7 @@ void mj_makeRawData(mjData** dest, const mjModel* m) {
   d->threadpool = save_threadpool;
   d->threadlock = 0;
 
-  // clear nplugin (overwritten by _initPlugin)
+  // clear nplugin (overwritten by mj_initPlugin)
   d->nplugin = 0;
 
   // set all trees awake, treat static bodies as awake: plugin init can call mj_kinematics
@@ -1103,7 +1104,7 @@ mjData* mj_makeData(const mjModel* m) {
 
 // copy mjData, if dest==NULL create new data;
 // flg_all  1: copy all fields,  0: skip fields not required for visualization
-mjData* mj_copyDataVisual(mjData* dest, const mjModel* m, const mjData* src, int flg_all) {
+static mjData* mj_copyDataVisual(mjData* dest, const mjModel* m, const mjData* src, int flg_all) {
   void* save_buffer;
   void* save_arena;
 
@@ -1238,19 +1239,21 @@ mjData* mj_copyDataVisual(mjData* dest, const mjModel* m, const mjData* src, int
 }
 
 
+// copy mjData; m is only required to contain the size fields from MJMODEL_INTS
 mjData* mj_copyData(mjData* dest, const mjModel* m, const mjData* src) {
   return mj_copyDataVisual(dest, m, src, /*flg_all=*/1);
 }
 
 
+// copy mjData fields needed for visualization
 mjData* mjv_copyData(mjData* dest, const mjModel* m, const mjData* src) {
   return mj_copyDataVisual(dest, m, src, /*flg_all=*/0);
 }
 
 
 // number of position and velocity coordinates for each joint type
-const int nPOS[4] = {7, 4, 1, 1};
-const int nVEL[4] = {6, 3, 1, 1};
+static const int nPOS[4] = {7, 4, 1, 1};
+static const int nVEL[4] = {6, 3, 1, 1};
 
 
 // initialize plastic state from model spring references
@@ -1311,7 +1314,7 @@ void mj_resetPlastic(const mjModel* m, mjData* d) {
 
 // clear data, set defaults; must not call mju_error (warn instead), as callers rely on
 // mj_resetData as an infallible recovery path to restore a valid mjData after a trapped error
-static void _resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
+static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   // warn if history buffers cannot be initialized
   mjtNum dt = m->opt.timestep;
   if (m->nhistory && dt <= 0) {
@@ -1730,23 +1733,22 @@ void mj_resetData(const mjModel* m, mjData* d) {
   // emit step timing diagnostics before timers are cleared
   mj_logTimingDiagnostics(d);
 
-  _resetData(m, d, 0);
+  resetData(m, d, 0);
 }
-
 
 
 // clear data, set data->qpos = model->qpos0, fill with debug_value
 void mj_resetDataDebug(const mjModel* m, mjData* d, unsigned char debug_value) {
-  _resetData(m, d, debug_value);
+  resetData(m, d, debug_value);
 }
 
 
-// Reset data. If 0 <= key < nkey, set fields from specified keyframe.
+// reset data; if 0 <= key < nkey, set fields from specified keyframe
 void mj_resetDataKeyframe(const mjModel* m, mjData* d, int key) {
   // emit step timing diagnostics before timers are cleared
   mj_logTimingDiagnostics(d);
 
-  _resetData(m, d, 0);
+  resetData(m, d, 0);
 
   // copy keyframe data if key is valid
   if (key >= 0 && key < m->nkey) {
@@ -2081,7 +2083,8 @@ static const char* validateTreeLayout(const mjModel* m) {
     if (dofnum > 6) {
       return "Invalid model: body has more than 6 dofs.";
     }
-    if ((dofnum > 0 && m->body_dofadr[i] != dofadr) || (jntnum > 0 && m->body_jntadr[i] != jntadr)) {
+    if ((dofnum > 0 && m->body_dofadr[i] != dofadr) ||
+        (jntnum > 0 && m->body_jntadr[i] != jntadr)) {
       return "Invalid model: body_jntadr or body_dofadr is not in body order.";
     }
 
@@ -2634,13 +2637,15 @@ static const char* validateBvh(const mjModel* m) {
   // static trees come first, bvh_aabb has no room for the others
   for (int i=0; i < m->nbody; i++) {
     if (!validBvh(m, m->body_bvhadr[i], m->body_bvhnum[i], m->ngeom) ||
-        (m->body_bvhnum[i] > 0 && !validRange(m->body_bvhadr[i], m->body_bvhnum[i], m->nbvhstatic))) {
+        (m->body_bvhnum[i] > 0 &&
+         !validRange(m->body_bvhadr[i], m->body_bvhnum[i], m->nbvhstatic))) {
       return "Invalid model: bounding volume hierarchy of a body out of bounds.";
     }
   }
   for (int i=0; i < m->nmesh; i++) {
     if (!validBvh(m, m->mesh_bvhadr[i], m->mesh_bvhnum[i], m->mesh_facenum[i]) ||
-        (m->mesh_bvhnum[i] > 0 && !validRange(m->mesh_bvhadr[i], m->mesh_bvhnum[i], m->nbvhstatic))) {
+        (m->mesh_bvhnum[i] > 0 &&
+         !validRange(m->mesh_bvhadr[i], m->mesh_bvhnum[i], m->nbvhstatic))) {
       return "Invalid model: bounding volume hierarchy of a mesh out of bounds.";
     }
   }
@@ -2995,7 +3000,7 @@ const char* mj_validateReferences(const mjModel* m) {
   X(name_pluginadr,     nplugin,        nnames        , 0                      )
 
   #define X(adrarray, nadrs, ntarget, numarray) {             \
-    int *nums = (numarray);                                   \
+    int* nums = (numarray);                                   \
     for (mjtSize i=0; i<m->nadrs; i++) {                      \
       int adr = m->adrarray[i];                               \
       int num = (nums ? nums[i] : 1);                         \
@@ -3344,7 +3349,9 @@ const char* mj_validateReferences(const mjModel* m) {
         nplastic = mj_rodStateSize(m, f);
       }
     } else {
-      nplastic = (m->flex_plasticmode[f] & 2) ? (dim == 2 ? 3 : 6) * (mjtSize)m->flex_elemnum[f] : 0;
+      nplastic = (m->flex_plasticmode[f] & 2)
+                     ? (dim == 2 ? 3 : 6) * (mjtSize)m->flex_elemnum[f]
+                     : 0;
       if (m->flex_plasticmode[f] & 1) {
         nplastic += m->flex_edgenum[f];
       }

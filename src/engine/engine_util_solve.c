@@ -1120,12 +1120,12 @@ int mju_cholFactorSymbolicBlocked(int* restrict L_colind, int* restrict L_rownnz
     int* col0 = L_colind + L_rowadr[bs*p];
     col0[off] = bs*p;
     for (int c = 1; c < bs; c++) {
-      int* colc = L_colind + L_rowadr[bs*p + c];
+      int* colc = L_colind + L_rowadr[bs*p+c];
       if (off > 0) {
         mju_copyInt(colc, col0, off);
       }
       for (int b = 0; b <= c; b++) {
-        colc[off + b] = bs*p + b;
+        colc[off+b] = bs*p + b;
       }
     }
   }
@@ -2075,6 +2075,8 @@ int mju_cholUpdateSparse(mjtNum* restrict mat, const mjtNum* restrict x, int n, 
 static inline int minInt(int a, int b) {
   return a < b ? a : b;
 }
+
+
 static inline int maxInt(int a, int b) {
   return a > b ? a : b;
 }
@@ -2222,7 +2224,7 @@ void mju_cholSolveBand(mjtNum* res, const mjtNum* restrict mat, const mjtNum* ve
     if (width > 1) {
       res[i] -= mju_dot(mat + adr_ii - width, res + i - width, width);
     } else if (width == 1) {
-      res[i] -= mat[adr_ii - 1] * res[i - 1];
+      res[i] -= mat[adr_ii-1] * res[i-1];
     }
 
     // diagonal
@@ -2237,7 +2239,7 @@ void mju_cholSolveBand(mjtNum* res, const mjtNum* restrict mat, const mjtNum* ve
     }
 
     // diagonal
-    res[i] /= mat[row_i + i];
+    res[i] /= mat[row_i+i];
   }
 
   //------- backward substitution: solve L'*res = res
@@ -2245,7 +2247,7 @@ void mju_cholSolveBand(mjtNum* res, const mjtNum* restrict mat, const mjtNum* ve
   // dense part
   for (int i=ntotal-1, row_i=nsparse*nband+(ndense-1)*ntotal; i >= nsparse; i--, row_i -= ntotal) {
     // diagonal
-    res[i] /= mat[row_i + i];
+    res[i] /= mat[row_i+i];
 
     // update res[0..i-1] with row i of L
     if (i && res[i]) {
@@ -2265,7 +2267,7 @@ void mju_cholSolveBand(mjtNum* res, const mjtNum* restrict mat, const mjtNum* ve
     if (width > 1 && res[i]) {
       mju_addToScl(res + i - width, mat + adr_ii - width, -res[i], width);
     } else if (width == 1) {
-      res[i - 1] -= mat[adr_ii - 1] * res[i];
+      res[i-1] -= mat[adr_ii-1] * res[i];
     }
   }
 }
@@ -2297,7 +2299,7 @@ void mju_band2Dense(mjtNum* restrict res, const mjtNum* restrict mat,
   if (flg_sym) {
     for (int i=0; i < ntotal; i++) {
       for (int j=i+1; j < ntotal; j++) {
-        res[i*ntotal + j] = res[j*ntotal + i];
+        res[i*ntotal+j] = res[j*ntotal+i];
       }
     }
   }
@@ -2677,7 +2679,7 @@ void mju_solveLUSparse(mjtNum* res, const mjtNum* LU, const mjtNum* vec, int n,
     }
 
     // divide by diagonal element of L
-    res[i] /= LU[adr + d];
+    res[i] /= LU[adr+d];
   }
 }
 

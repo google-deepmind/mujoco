@@ -28,9 +28,6 @@ extern "C" {
 #include <stddef.h>
 #endif
 
-// internal hash map size factor (2 corresponds to a load factor of 0.5)
-#define mjLOAD_MULTIPLE 2
-
 // mjData arena allocate
 MJAPI void* mj_arenaAllocByte(mjData* d, size_t bytes, size_t alignment);
 
@@ -47,7 +44,7 @@ MJAPI void mj_freeStack(mjData* d);
 MJAPI void mj__markStack(mjData* d) __attribute__((noinline));
 MJAPI void mj__freeStack(mjData* d) __attribute__((noinline));
 
-#endif  // ADDRESS_SANITIZER
+#endif  // mjUSEASAN
 
 // allocate bytes on the stack
 MJAPI void* mj_stackAllocByte(mjData* d, size_t bytes, size_t alignment);

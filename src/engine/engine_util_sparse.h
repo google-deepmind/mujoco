@@ -197,7 +197,7 @@ MJAPI int mju_minDegree(int* bperm, uint64_t* adj, int nb, const int* bsz,
                         size_t* nL_out, mjtSize* flops_out, mjtSize max_flops,
                         int* deg_scratch, uint64_t* nz_bits);
 
-// ------------------------------ inlined functions ------------------------------------------------
+//------------------------------- inlined functions ------------------------------------------------
 
 // count set bits in 64-bit integer
 static inline
@@ -211,6 +211,7 @@ int mju_popcount64(uint64_t x) {
   return (int)((x * 0x0101010101010101ULL) >> 56);
 #endif
 }
+
 
 // dot-product, first vector is sparse
 static inline
@@ -246,7 +247,6 @@ mjtNum mju_dotSparse(const mjtNum* vec1, const mjtNum* vec2, int nnz1, const int
 }
 
 
-
 // return 1 if vec1==vec2, 0 otherwise
 static inline
 int mju_compare(const int* vec1, const int* vec2, int n) {
@@ -255,7 +255,6 @@ int mju_compare(const int* vec1, const int* vec2, int n) {
   }
   return !memcmp(vec1, vec2, (size_t)n*sizeof(int));
 }
-
 
 
 // merge unique sorted integers, merge array must be large enough (not checked for)
@@ -311,7 +310,6 @@ int mj_mergeSorted(int* merge, const int* chain1, int n1, const int* chain2, int
 }
 
 
-
 // res = res*scl1 + vec*scl2
 static inline
 void mju_addToSclScl(mjtNum* res, const mjtNum* vec, mjtNum scl1, mjtNum scl2, int n) {
@@ -344,7 +342,6 @@ void mju_addToSclScl(mjtNum* res, const mjtNum* vec, mjtNum scl1, mjtNum scl2, i
     res[i] = res[i]*scl1 + vec[i]*scl2;
   }
 }
-
 
 
 // combine two sparse vectors: dst = a*dst + b*src, return nnz of result

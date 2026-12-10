@@ -1051,8 +1051,8 @@ void mju_geomSemiAxes(mjtNum semiaxes[3], const mjtNum size[3], mjtGeom type) {
 
 
 // return 1 if point is inside a primitive geom, 0 otherwise
-int mju_insidePrimitive(const mjtNum pos[3], const mjtNum mat[9], const mjtNum size[3], mjtGeom type,
-                        const mjtNum point[3]) {
+int mju_insidePrimitive(const mjtNum pos[3], const mjtNum mat[9], const mjtNum size[3],
+                        mjtGeom type, const mjtNum point[3]) {
   // vector from geom to point
   mjtNum vec[3];
   mju_sub3(vec, point, pos);
@@ -1098,6 +1098,51 @@ int mju_insidePrimitive(const mjtNum pos[3], const mjtNum mat[9], const mjtNum s
 }
 
 
+// return 1 if point is outside box given by pos, mat, size * inflate
+// return -1 if point is inside box given by pos, mat, size / inflate
+// return 0 if point is between the inflated and deflated boxes
+int mju_outsideBox(const mjtNum point[3], const mjtNum pos[3], const mjtNum mat[9],
+                   const mjtNum size[3], mjtNum inflate) {
+  // check inflation coefficient
+  if (inflate < 1) {
+    mjERROR("inflation coefficient must be >= 1");
+  }
+
+  // vector from pos to point, projected to box frame
+  mjtNum vec[3] = {point[0]-pos[0], point[1]-pos[1], point[2]-pos[2]};
+  mju_mulMatTVec3(vec, mat, vec);
+
+  // big: inflated box
+  mjtNum big[3] = {size[0], size[1], size[2]};
+  if (inflate > 1) {
+    mju_scl3(big, big, inflate);
+  }
+
+  // check if outside big box
+  if (vec[0] > big[0] || vec[0] < -big[0] ||
+      vec[1] > big[1] || vec[1] < -big[1] ||
+      vec[2] > big[2] || vec[2] < -big[2]) {
+    return 1;
+  }
+
+  // quick return if no inflation
+  if (inflate == 1) {
+    return -1;
+  }
+
+  // check if inside small (deflated) box
+  mjtNum small[3] = {size[0]/inflate, size[1]/inflate, size[2]/inflate};
+  if (vec[0] < small[0] && vec[0] > -small[0] &&
+      vec[1] < small[1] && vec[1] > -small[1] &&
+      vec[2] < small[2] && vec[2] > -small[2]) {
+    return -1;
+  }
+
+  // within margin between small and big box
+  return 0;
+}
+
+
 // compute ray origin and direction for pixel (col, row) in camera image
 // for perspective: origin is unchanged, direction is computed
 // for orthographic: direction is -Z in camera frame, origin is offset from camera center
@@ -1133,7 +1178,7 @@ void mju_camPixelRay(mjtNum origin[3], mjtNum direction[3],
 }
 
 
-// ----------------------------- flex interpolation ------------------------------------------------
+//------------------------------ flex interpolation ------------------------------------------------
 
 // use shared shape functions from engine_util_misc.h
 #define phi mju_flexPhi
@@ -1187,8 +1232,9 @@ void mju_defGradient(mjtNum res[9], const mjtNum p[3], const mjtNum* dof, int or
   }
 }
 
+
 // evaluate the basis function at x for the i-th node
-mjtNum mju_evalBasis(const mjtNum x[3], int i, int order) {
+static mjtNum mju_evalBasis(const mjtNum x[3], int i, int order) {
   if (order == 1) {
     return phi(x[2], i&1, order) * phi(x[1], i&2, order) * phi(x[0], i&4, order);
   } else if (order == 2) {
@@ -1197,6 +1243,7 @@ mjtNum mju_evalBasis(const mjtNum x[3], int i, int order) {
     return -1;
   }
 }
+
 
 // evaluate the basis functions at x for all nodes in the cell
 void mju_evalBasisArray(mjtNum* basis, const mjtNum x[3], int order) {
@@ -1240,6 +1287,7 @@ void mju_evalBasisArray(mjtNum* basis, const mjtNum x[3], int order) {
     }
   }
 }
+
 
 // map global parametric coord to cell-local coord and build node indices
 //   coord: [0,1]^3 parametric coordinates
@@ -1327,6 +1375,7 @@ int mju_flexActiveCell(const mjtNum coord[3], const int cellnum[3], const mjtBoo
 }
 
 
+// extract interpolated 3D corotational frame quaternion from flex cell nodes
 static void flexInterpRotation(int order, const mjtNum* xpos_c,
                                const mjtNum dref[3], const mjtNum local[3],
                                mjtNum* quat) {
@@ -1337,9 +1386,9 @@ static void flexInterpRotation(int order, const mjtNum* xpos_c,
     for (int col = 0; col < 3; col++) {
       if (dref[col] > mjMINVAL) {
         mjtNum inv = 1 / dref[col];
-        mat[0*3 + col] *= inv;
-        mat[1*3 + col] *= inv;
-        mat[2*3 + col] *= inv;
+        mat[0*3+col] *= inv;
+        mat[1*3+col] *= inv;
+        mat[2*3+col] *= inv;
       }
     }
   } else {
@@ -1409,8 +1458,8 @@ void mju_flexInterpRotation2D(int order, const mjtNum* xpos_f, int npe,
       mjtNum grad0 = dphi(local[0], l0, order) * phi(local[1], l1, order);
       mjtNum grad1 = phi(local[0], l0, order) * dphi(local[1], l1, order);
       for (int d = 0; d < 3; d++) {
-        t1[d] += xpos_f[3*idx + d] * grad0;
-        t2[d] += xpos_f[3*idx + d] * grad1;
+        t1[d] += xpos_f[3*idx+d] * grad0;
+        t2[d] += xpos_f[3*idx+d] * grad1;
       }
       idx++;
     }
@@ -1430,9 +1479,9 @@ void mju_flexInterpRotation2D(int order, const mjtNum* xpos_f, int npe,
   vecs[normal_axis] = normal;
 
   for (int col = 0; col < 3; col++) {
-    mat[0*3 + col] = vecs[col][0];
-    mat[1*3 + col] = vecs[col][1];
-    mat[2*3 + col] = vecs[col][2];
+    mat[0*3+col] = vecs[col][0];
+    mat[1*3+col] = vecs[col][1];
+    mat[2*3+col] = vecs[col][2];
   }
 
   // extract rotation via polar decomposition
@@ -1518,8 +1567,8 @@ void mju_flexGatherFaceState(int order, int cx, int cy, int cz,
 
   if (quat && xpos_f) {
     if (xpos0_g && order > 0) {
-      mjtNum d0 = xpos0_g[3*gidx1 + na0] - xpos0_g[3*gidx0 + na0];
-      mjtNum d1 = xpos0_g[3*gidx1 + na1] - xpos0_g[3*gidx0 + na1];
+      mjtNum d0 = xpos0_g[3*gidx1+na0] - xpos0_g[3*gidx0+na0];
+      mjtNum d1 = xpos0_g[3*gidx1+na1] - xpos0_g[3*gidx0+na1];
       mjtNum t1[3], t2[3];
       mju_flexFaceCenterTangents(t1, t2, xpos_f, order);
       if (d0 > mjMINVAL) mju_scl3(t1, t1, 1 / d0);
@@ -1532,9 +1581,9 @@ void mju_flexGatherFaceState(int order, int cx, int cy, int cz,
       vecs[na1] = t2;
       vecs[normal_axis] = normal;
       for (int col = 0; col < 3; col++) {
-        mat[0*3 + col] = vecs[col][0];
-        mat[1*3 + col] = vecs[col][1];
-        mat[2*3 + col] = vecs[col][2];
+        mat[0*3+col] = vecs[col][0];
+        mat[1*3+col] = vecs[col][1];
+        mat[2*3+col] = vecs[col][2];
       }
       mju_unit4(quat);
       mju_mat2Rot(quat, mat);
@@ -1741,7 +1790,7 @@ mjDCMotorSlots mj_dcmotorSlots(const mjtNum* dynprm, const mjtNum* gainprm) {
 //---------------------------------------- Base64 --------------------------------------------------
 
 // decoding function for Base64
-static uint32_t _decode(char ch) {
+static uint32_t decodeBase64Char(char ch) {
   if (ch >= 'A' && ch <= 'Z') {
     return ch - 'A';
   }
@@ -1784,7 +1833,7 @@ size_t mju_encodeBase64(char* buf, const uint8_t* data, size_t ndata) {
     // merge bytes into one 32 bit int
     uint32_t k = (byte_1 << 16) | (byte_2 << 8) | byte_3;
 
-    // encode 6 bit chucks into four chars
+    // encode 6 bit chunks into four chars
     buf[j++] = table[(k >> 18) & 63];
     buf[j++] = table[(k >> 12) & 63];
     buf[j++] = table[(k >>  6) & 63];
@@ -1834,9 +1883,9 @@ size_t mju_isValidBase64(const char* s) {
 
   // padding at end
   if (s[i] == '=') {
-    if (!s[i + 1]) {
+    if (!s[i+1]) {
       pad = 1;  // one '=' padding at end
-    } else if (s[i + 1] == '=' && !s[i + 2]) {
+    } else if (s[i+1] == '=' && !s[i+2]) {
       pad = 2;  // two '=' padding at end
     } else {
       return 0;
@@ -1856,11 +1905,11 @@ size_t mju_decodeBase64(uint8_t* buf, const char* s) {
 
   // loop over 24 bit chunks
   while (s[i] != '\0') {
-    // take next 24 bit chuck (4 chars; 6 bits each)
-    uint32_t char_1 = _decode(s[i++]);
-    uint32_t char_2 = _decode(s[i++]);
-    uint32_t char_3 = _decode(s[i++]);
-    uint32_t char_4 = _decode(s[i++]);
+    // take next 24 bit chunk (4 chars; 6 bits each)
+    uint32_t char_1 = decodeBase64Char(s[i++]);
+    uint32_t char_2 = decodeBase64Char(s[i++]);
+    uint32_t char_3 = decodeBase64Char(s[i++]);
+    uint32_t char_4 = decodeBase64Char(s[i++]);
 
     // merge into 32 bit int
     uint32_t k = (char_1 << 18) | (char_2 << 12) | (char_3 << 6) | char_4;
@@ -1868,10 +1917,10 @@ size_t mju_decodeBase64(uint8_t* buf, const char* s) {
 
     // write up to three bytes (exclude padding at end)
     buf[j++] = (k >> 16) & 0xFF;
-    if (s[i - 2] != '=') {
+    if (s[i-2] != '=') {
       buf[j++] = (k >> 8) & 0xFF;
     }
-    if (s[i - 1] != '=') {
+    if (s[i-1] != '=') {
       buf[j++] =  k & 0xFF;
     }
   }
@@ -2015,9 +2064,10 @@ mjtNum* mju_historyInsert(mjtNum* buf, int n, int dim, mjtNum t) {
 
 
 // read vector value at time t; interp: 0=zero-order-hold, 1=linear, 2=cubic spline
-// returns pointer to sample in buffer on exact match or ZOH (res untouched)
+// returns pointer to sample on exact match, before oldest, after newest, or ZOH (res untouched)
 // returns NULL and writes interpolated result to res on interpolation
-const mjtNum* mju_historyRead(const mjtNum* buf, int n, int dim, mjtNum* res, mjtNum t, int interp) {
+const mjtNum* mju_historyRead(const mjtNum* buf, int n, int dim, mjtNum* res,
+                              mjtNum t, int interp) {
   int cursor = (int)buf[1];
   const mjtNum* times = buf + 2;
   const mjtNum* values = buf + 2 + n;
@@ -2209,51 +2259,6 @@ mjtNum mju_springDamper(mjtNum pos0, mjtNum vel0, mjtNum k, mjtNum b, mjtNum t) 
 }
 
 
-// return 1 if point is outside box given by pos, mat, size * inflate
-// return -1 if point is inside box given by pos, mat, size / inflate
-// return 0 if point is between the inflated and deflated boxes
-int mju_outsideBox(const mjtNum point[3], const mjtNum pos[3], const mjtNum mat[9],
-                   const mjtNum size[3], mjtNum inflate) {
-  // check inflation coefficient
-  if (inflate < 1) {
-    mjERROR("inflation coefficient must be >= 1")
-  }
-
-  // vector from pos to point, projected to box frame
-  mjtNum vec[3] = {point[0]-pos[0], point[1]-pos[1], point[2]-pos[2]};
-  mju_mulMatTVec3(vec, mat, vec);
-
-  // big: inflated box
-  mjtNum big[3] = {size[0], size[1], size[2]};
-  if (inflate > 1) {
-    mju_scl3(big, big, inflate);
-  }
-
-  // check if outside big box
-  if (vec[0] > big[0] || vec[0] < -big[0] ||
-      vec[1] > big[1] || vec[1] < -big[1] ||
-      vec[2] > big[2] || vec[2] < -big[2]) {
-    return 1;
-  }
-
-  // quick return if no inflation
-  if (inflate == 1) {
-    return -1;
-  }
-
-  // check if inside small (deflated) box
-  mjtNum small[3] = {size[0]/inflate, size[1]/inflate, size[2]/inflate};
-  if (vec[0] < small[0] && vec[0] > -small[0] &&
-      vec[1] < small[1] && vec[1] > -small[1] &&
-      vec[2] < small[2] && vec[2] > -small[2]) {
-    return -1;
-  }
-
-  // within margin between small and big box
-  return 0;
-}
-
-
 // print matrix to screen
 void mju_printMat(const mjtNum* mat, int nr, int nc) {
   for (int r=0; r < nr; r++) {
@@ -2400,7 +2405,7 @@ const char* mju_type2Str(int type) {
 }
 
 
-// convert type id to type name
+// convert type name to type id
 int mju_str2Type(const char* str) {
   if (!strcmp(str, "body")) {
     return mjOBJ_BODY;
@@ -2599,7 +2604,7 @@ int mju_isZero(const mjtNum* vec, int n) {
 }
 
 
-// return 1 if all elements are 0
+// return 1 if all bytes are 0x00 (note: -0.0 has non-zero sign byte)
 int mju_isZeroByte(const unsigned char* vec, int n) {
   if (!n || *vec) return !n;
   return memcmp(vec, vec + 1, n - 1) == 0;
@@ -2617,12 +2622,14 @@ void mju_copyInt(int* res, const int* vec, int n) {
   memcpy(res, vec, n*sizeof(int));
 }
 
+
 // fill int vector with val
 void mju_fillInt(int* res, int val, int n) {
   for (int i = 0; i < n; i++) {
     res[i] = val;
   }
 }
+
 
 // standard normal random number generator (optional second number)
 mjtNum mju_standardNormal(mjtNum* num2) {
@@ -2860,7 +2867,7 @@ mjtNum mju_Halton(int index, int base) {
 }
 
 
-// Call strncpy, then set dst[n-1] = 0.
+// call strncpy, then set dst[n-1] = 0
 char* mju_strncpy(char *dst, const char *src, int n) {
   if (dst && src && n > 0) {
     strncpy(dst, src, n);

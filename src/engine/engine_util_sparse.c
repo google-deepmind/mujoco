@@ -377,11 +377,11 @@ void mju_addToSymSparse(mjtNum* res, const mjtNum* mat, int n,
       int j = colind[adr];
 
       // lower + diagonal
-      res[i*n + j] += val;
+      res[i*n+j] += val;
 
       // strict upper
       if (flg_upper && j < i) {
-        res[j*n + i] += val;
+        res[j*n+i] += val;
       }
     }
   }
@@ -532,7 +532,7 @@ int mju_addToSparseMat(mjtNum* dst, const mjtNum* src, int n, int nrow, mjtNum s
     }
   }
 
-  // prepare to merge scr and dst into buf^T
+  // prepare to merge src and dst into buf^T
   int si = 0, di = 0, nnz = 0;
   int sadr = src_nnz ? src_ind[0] : n+1;
   int dadr = dst_nnz ? dst_ind[0] : n+1;
@@ -542,7 +542,7 @@ int mju_addToSparseMat(mjtNum* dst, const mjtNum* src, int n, int nrow, mjtNum s
     // both
     if (sadr == dadr) {
       for (int k=0; k < nrow; k++) {
-        buf[nrow*nnz + k] = dst[di + k*dst_nnz] + scl*src[si + k*src_nnz];
+        buf[nrow*nnz+k] = dst[di+k*dst_nnz] + scl*src[si+k*src_nnz];
       }
 
       buf_ind[nnz++] = sadr;
@@ -555,7 +555,7 @@ int mju_addToSparseMat(mjtNum* dst, const mjtNum* src, int n, int nrow, mjtNum s
     // dst only
     else if (dadr < sadr) {
       for (int k=0; k < nrow; k++) {
-        buf[nrow*nnz + k] = dst[di + k*dst_nnz];
+        buf[nrow*nnz+k] = dst[di+k*dst_nnz];
       }
 
       buf_ind[nnz++] = dadr;
@@ -566,7 +566,7 @@ int mju_addToSparseMat(mjtNum* dst, const mjtNum* src, int n, int nrow, mjtNum s
     // src only
     else {
       for (int k=0; k < nrow; k++) {
-        buf[nrow*nnz + k] = scl*src[si + k*src_nnz];
+        buf[nrow*nnz+k] = scl*src[si+k*src_nnz];
       }
 
       buf_ind[nnz++] = sadr;
@@ -958,7 +958,7 @@ int mju_sqrMatTDSparseCount(int* res_rownnz, int* res_rowadr, int nr,
   for (int r=0; r < nr; r++) {
     // supernode; copy everything to next row
     if (rowsuperT && r > 0 && rowsuperT[r-1] > 0) {
-      res_rownnz[r] = res_rownnz[r - 1];
+      res_rownnz[r] = res_rownnz[r-1];
 
       // fill in upper triangle
       if (flg_upper) {
@@ -988,8 +988,8 @@ int mju_sqrMatTDSparseCount(int* res_rownnz, int* res_rowadr, int nr,
         int end = rowadr[c] + rownnz[c];
         for (int adr1=rowadr[c]; adr1 < end; adr1++) {
           int col_mat = colind[adr1];
-          while (adr < nchain && chain[iold + adr] < col_mat && chain[iold + adr] <= r) {
-            chain[inew + nnewchain++] = chain[iold + adr++];
+          while (adr < nchain && chain[iold+adr] < col_mat && chain[iold+adr] <= r) {
+            chain[inew+nnewchain++] = chain[iold+adr++];
           }
 
           // skip upper triangle
@@ -997,14 +997,14 @@ int mju_sqrMatTDSparseCount(int* res_rownnz, int* res_rowadr, int nr,
             break;
           }
 
-          if (adr < nchain && chain[iold + adr] == col_mat) {
+          if (adr < nchain && chain[iold+adr] == col_mat) {
             adr++;
           }
-          chain[inew + nnewchain++] = col_mat;
+          chain[inew+nnewchain++] = col_mat;
         }
 
-        while (adr < nchain && chain[iold + adr] <= r) {
-          chain[inew + nnewchain++] = chain[iold + adr++];
+        while (adr < nchain && chain[iold+adr] <= r) {
+          chain[inew+nnewchain++] = chain[iold+adr++];
         }
         nchain = nnewchain;
       }
@@ -1309,7 +1309,7 @@ int mju_sqrMatTDSparseSymbolic(
 
   mj_freeStack(d);
 
-  return res_rowadr[nc - 1] + res_rownnz[nc - 1];
+  return res_rowadr[nc-1] + res_rownnz[nc-1];
 }
 
 
@@ -1710,8 +1710,8 @@ void mju_sqrMatTDSparseNumeric(
 
       // accumulate: res[r, :] = sum over k in M'[r, :] of diag[k] * M'[r, k] * M[k, :]
       for (int i = 0; i < nnzT_r; i++) {
-        int k = colindT[adr_r + i];
-        mjtNum valT = matT[adr_r + i];
+        int k = colindT[adr_r+i];
+        mjtNum valT = matT[adr_r+i];
         mjtNum scale = diag ? diag[k] * valT : valT;
         if (scale == 0) continue;
         diag_r += scale * valT;
@@ -1784,13 +1784,13 @@ void mju_sqrMatTDSparseNumeric(
         // copy off-diagonal entries from buffer to result
         for (int j = 0; j < off_s; j++) {
           int c = res_ind[j];
-          res_val[j] = buffer[c * mjMAXSUPER + s];
-          buffer[c * mjMAXSUPER + s] = 0;
+          res_val[j] = buffer[c*mjMAXSUPER+s];
+          buffer[c*mjMAXSUPER+s] = 0;
         }
 
         // copy supernode lower triangle entries from block to result
         for (int t = 0; t <= s; t++) {
-          res_val[off_s + t] = block[t][s];
+          res_val[off_s+t] = block[t][s];
         }
       }
     }
@@ -1809,9 +1809,9 @@ void mju_sqrMatTDSparseNumeric(
       int adr = res_rowadr[r];
       int lower_nnz = res_diagind[r] - adr + 1;
       for (int j = 0; j < lower_nnz; j++) {
-        int c = res_colind[adr + j];
+        int c = res_colind[adr+j];
         if (c < r) {
-          res[upper_pos[c]++] = res[adr + j];
+          res[upper_pos[c]++] = res[adr+j];
         }
       }
     }
@@ -1882,7 +1882,7 @@ void mju_sqrMatTDSparse(mjtNum* res, const mjtNum* mat, const mjtNum* matT,
     if (colsuper && (cs = colsuper[c])) {
       ns += mjMIN(cs, mjMAXSUPER - 1);
       for (int s=1; s < ns; s++) {
-        val[s] = mat_csc + coladr[c + s];
+        val[s] = mat_csc + coladr[c+s];
       }
     }
 
@@ -1944,7 +1944,7 @@ void mju_sqrMatTDSparse(mjtNum* res, const mjtNum* mat, const mjtNum* matT,
           // set value
           mjtNum vk = valT[k];
           for (int s=0; s < ns; s++) {
-            buffer[s*nc + j] = vk * v[s];
+            buffer[s*nc+j] = vk * v[s];
           }
         }
 
@@ -1952,7 +1952,7 @@ void mju_sqrMatTDSparse(mjtNum* res, const mjtNum* mat, const mjtNum* matT,
         else {
           mjtNum vk = valT[k];
           for (int s=0; s < ns; s++) {
-            buffer[s*nc + j] += vk * v[s];
+            buffer[s*nc+j] += vk * v[s];
           }
         }
       }
@@ -1975,18 +1975,18 @@ void mju_sqrMatTDSparse(mjtNum* res, const mjtNum* mat, const mjtNum* matT,
 
       // write value
       for (int s=0; s < nm; s++) {
-        res[adr_j + s] = buffer[s*nc + j];
+        res[adr_j+s] = buffer[s*nc+j];
       }
 
       // write index
       for (int s=0; s < nm; s++) {
-        res_colind[adr_j + s] = c + s;
+        res_colind[adr_j+s] = c + s;
       }
     }
 
     // write diagonal value
     for (int s=0; s < ns; s++) {
-      int adr_s = res_rowadr[c + s] + res_rownnz[c + s]++;
+      int adr_s = res_rowadr[c+s] + res_rownnz[c+s]++;
       res_colind[adr_s] = c + s;
       res[adr_s] = diag_c[s];
     }
@@ -2124,7 +2124,7 @@ void mju_sqrMatTDSparse_row(mjtNum* res, const mjtNum* mat, const mjtNum* matT,
     if (rowsuperT && rowsuperT[i]) {
       for (int r=0; r < end_r; r++) {
         int c = cols[r];
-        res[rowadr_i + r] = buffer[c];
+        res[rowadr_i+r] = buffer[c];
         buffer[c] = 0;
       }
     }
@@ -2183,6 +2183,7 @@ void mju_block(mjtNum* restrict res, const mjtNum* restrict mat,
     mju_gather(res_r, mat_r, perm_c, nc_res);
   }
 }
+
 
 // block-diagonalize a dense matrix
 //   res         target matrix
@@ -2288,7 +2289,8 @@ int mju_minDegree(int* restrict bperm, uint64_t* restrict adj, int nb,
     head[d] = -1;
   }
 
-  // initialize degrees and insert into degree buckets in descending k so bucket heads start ascending
+  // initialize degrees and insert into degree buckets in descending k
+  // so bucket heads start ascending
   int mindeg = nb;
   for (int k=nb-1; k >= 0; k--) {
     uint64_t* ak = adj + (size_t)k*words;

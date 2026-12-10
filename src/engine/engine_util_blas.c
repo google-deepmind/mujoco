@@ -176,7 +176,7 @@ void mju_mulMatTVec3(mjtNum res[3], const mjtNum mat[9], const mjtNum vec[3]) {
 }
 
 
-// multiply 3x3 matrices,
+// multiply 3x3 matrices
 void mju_mulMatMat3(mjtNum res[9], const mjtNum mat1[9], const mjtNum mat2[9]) {
   res[0] = mat1[0]*mat2[0] + mat1[1]*mat2[3] + mat1[2]*mat2[6];
   res[1] = mat1[0]*mat2[1] + mat1[1]*mat2[4] + mat1[2]*mat2[7];
@@ -509,7 +509,6 @@ void mju_addToSclInd(mjtNum* res, const mjtNum* vec, const int* ind, mjtNum scl,
 }
 
 
-
 // res = vec1 + vec2*scl
 void mju_addScl(mjtNum* res, const mjtNum* vec1, const mjtNum* vec2, mjtNum scl, int n) {
   int i = 0;
@@ -753,7 +752,7 @@ static inline void mulMatTVecStrip(mjtNum* rc, const mjtNum* const* rows, const 
     for (int j=0; j < nv4 - 1; j++) {
       a[j] = v4_load(rc + 4*j);
     }
-    a[nv4 - 1] = v4_load(rc + off);
+    a[nv4-1] = v4_load(rc + off);
   }
   for (unsigned k=0; k < nact; k++) {
     const mjtNum* row = rows[k] + c;
@@ -761,12 +760,12 @@ static inline void mulMatTVecStrip(mjtNum* rc, const mjtNum* const* rows, const 
     for (int j=0; j < nv4 - 1; j++) {
       a[j] = v4_add(a[j], v4_mul(v4_load(row + 4*j), s));
     }
-    a[nv4 - 1] = v4_add(a[nv4 - 1], v4_mul(v4_load(row + off), s));
+    a[nv4-1] = v4_add(a[nv4-1], v4_mul(v4_load(row + off), s));
   }
   for (int j=0; j < nv4 - 1; j++) {
     v4_store(rc + 4*j, a[j]);
   }
-  v4_store(rc + off, a[nv4 - 1]);
+  v4_store(rc + off, a[nv4-1]);
 }
 
 
@@ -901,7 +900,7 @@ void mju_symmetrize(mjtNum* res, const mjtNum* mat, int n) {
 void mju_eye(mjtNum* mat, int n) {
   mju_zero(mat, n*n);
   for (int i=0; i < n; i++) {
-    mat[i*(n + 1)] = 1;
+    mat[i*(n+1)] = 1;
   }
 }
 
@@ -939,6 +938,23 @@ void mju_mulMatMatT(mjtNum* res, const mjtNum* mat1, const mjtNum* mat2,
   for (int i=0; i < r1; i++) {
     for (int j=0; j < r2; j++) {
       res[i*r2+j] = mju_dot(mat1+i*c1, mat2+j*c1, c1);
+    }
+  }
+}
+
+
+// multiply matrices, first argument transposed
+void mju_mulMatTMat(mjtNum* res, const mjtNum* mat1, const mjtNum* mat2,
+                    int r1, int c1, int c2) {
+  mjtNum tmp;
+
+  mju_zero(res, c1*c2);
+
+  for (int i=0; i < r1; i++) {
+    for (int j=0; j < c1; j++) {
+      if ((tmp = mat1[i*c1+j])) {
+        mju_addToScl(res+j*c2, mat2+i*c2, tmp, c2);
+      }
     }
   }
 }
@@ -1206,21 +1222,4 @@ void mju_sqrMatTD_impl(mjtNum* restrict res, const mjtNum* restrict mat,
 // compute M'*diag*M (diag=NULL: compute M'*M)
 void mju_sqrMatTD(mjtNum* res, const mjtNum* mat, const mjtNum* diag, int nr, int nc) {
   mju_sqrMatTD_impl(res, mat, diag, nr, nc, /*flg_upper=*/ 1);
-}
-
-
-// multiply matrices, first argument transposed
-void mju_mulMatTMat(mjtNum* res, const mjtNum* mat1, const mjtNum* mat2,
-                    int r1, int c1, int c2) {
-  mjtNum tmp;
-
-  mju_zero(res, c1*c2);
-
-  for (int i=0; i < r1; i++) {
-    for (int j=0; j < c1; j++) {
-      if ((tmp = mat1[i*c1+j])) {
-        mju_addToScl(res+j*c2, mat2+i*c2, tmp, c2);
-      }
-    }
-  }
 }

@@ -225,6 +225,7 @@ static int _getnumadr(const mjModel* m, mjtObj type, int** padr, int* mapadr) {
   return num;
 }
 
+
 // get string hash, see http://www.cse.yorku.ca/~oz/hash.html
 uint64_t mj_hashString(const char* s, uint64_t n) {
   uint64_t h = 5381;
@@ -234,6 +235,7 @@ uint64_t mj_hashString(const char* s, uint64_t n) {
   }
   return h % n;
 }
+
 
 // get id of object with the specified mjtObj type and name,
 // returns -1 if id not found
@@ -250,7 +252,7 @@ int mj_name2id(const mjModel* m, int type, const char* name) {
     uint64_t i = hash;
 
     do {
-      int j = m->names_map[mapadr + i];
+      int j = m->names_map[mapadr+i];
       if (j < 0) {
         return -1;
       }
@@ -258,7 +260,7 @@ int mj_name2id(const mjModel* m, int type, const char* name) {
       if (!strncmp(name, m->names+adr[j], m->nnames-adr[j])) {
         return j;
       }
-      if ((++i) == num)i = 0;
+      if ((++i) == num) i = 0;
     } while (i != hash);
   }
   return -1;

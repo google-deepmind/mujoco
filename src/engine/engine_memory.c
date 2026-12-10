@@ -15,12 +15,9 @@
 #include "engine/engine_memory.h"
 
 #include <inttypes.h>  // IWYU pragma: keep
-#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
@@ -35,10 +32,6 @@
 
 #ifdef MEMORY_SANITIZER
   #include <sanitizer/msan_interface.h>
-#endif
-
-#ifdef _MSC_VER
-  #pragma warning (disable: 4305)  // disable MSVC warning: truncation from 'double' to 'float'
 #endif
 
 // add red zone padding when built with asan, to detect out-of-bound accesses
@@ -57,6 +50,7 @@ static inline size_t fastmod(size_t a, size_t b) {
   return a % b;
 }
 
+
 typedef struct {
   uintptr_t bottom;      // first memory address available to the stack
   uintptr_t top;         // current memory address used by the stack
@@ -71,7 +65,8 @@ typedef struct {
   void* pc;       // program counter of the call site of mj_markStack (only set when under asan)
 } mjStackFrame;
 
-static inline mjStackInfo get_stack_info_from_data(const mjData* d) {
+// snapshot mjData arena and stack bounds into mjStackInfo
+static inline mjStackInfo getStackInfo(const mjData* d) {
   mjStackInfo stack_info;
   stack_info.bottom = (uintptr_t)d->arena + (uintptr_t)d->narena;
   stack_info.top = stack_info.bottom - d->pstack;
@@ -84,7 +79,7 @@ static inline mjStackInfo get_stack_info_from_data(const mjData* d) {
 
 #ifdef mjUSEASAN
 // get stack usage from red-zone (under ASAN)
-static size_t stack_usage_redzone(const mjStackInfo* stack_info) {
+static size_t stackUsageRedzone(const mjStackInfo* stack_info) {
   size_t usage = 0;
 
   // actual stack usage (without red zone bytes) is stored in the red zone
@@ -119,8 +114,8 @@ void* mj_arenaAllocByte(mjData* d, size_t bytes, size_t alignment) {
 
   // under ASAN, get stack usage from red zone
 #ifdef mjUSEASAN
-  mjStackInfo stack_info = get_stack_info_from_data(d);
-  stack_usage = stack_usage_redzone(&stack_info);
+  mjStackInfo stack_info = getStackInfo(d);
+  stack_usage = stackUsageRedzone(&stack_info);
 #endif
 
   // allocate, update max, return pointer to buffer
@@ -182,7 +177,7 @@ static inline void* stackallocinternal(mjData* d, mjStackInfo* stack_info, size_
   }
 
 #ifdef mjUSEASAN
-  usage = current_alloc_usage + stack_usage_redzone(stack_info);
+  usage = current_alloc_usage + stackUsageRedzone(stack_info);
 
   // store new stack usage in the red zone
   size_t misalign = new_top_ptr % _Alignof(size_t);
@@ -245,7 +240,7 @@ static inline void* stackalloc(mjData* d, size_t size, size_t alignment,
     return (void*)start_ptr;
   }
 
-  mjStackInfo stack_info = get_stack_info_from_data(d);
+  mjStackInfo stack_info = getStackInfo(d);
   void* result = stackallocinternal(d, &stack_info, size, alignment, caller, line);
   d->pstack = stack_info.bottom - stack_info.top;
   return result;
@@ -258,8 +253,8 @@ __attribute__((always_inline))
 #endif
 static inline void markstackinternal(mjData* d, mjStackInfo* stack_info) {
   size_t top_old = stack_info->top;
-  mjStackFrame* s =
-    (mjStackFrame*) stackallocinternal(d, stack_info, sizeof(mjStackFrame), _Alignof(mjStackFrame), NULL, 0);
+  mjStackFrame* s = (mjStackFrame*) stackallocinternal(
+    d, stack_info, sizeof(mjStackFrame), _Alignof(mjStackFrame), NULL, 0);
   s->pbase = stack_info->stack_base;
   s->pstack = top_old;
 #ifdef mjUSEASAN
@@ -282,13 +277,14 @@ void mj__markStack(mjData* d)
     return;
   }
 
-  mjStackInfo stack_info = get_stack_info_from_data(d);
+  mjStackInfo stack_info = getStackInfo(d);
   markstackinternal(d, &stack_info);
   d->pstack = stack_info.bottom - stack_info.top;
   d->pbase = stack_info.stack_base;
 }
 
 
+// pop the top stack frame from stack_info (poisoning freed bytes under ASan)
 #ifdef mjUSEASAN
 __attribute__((always_inline))
 #endif
@@ -330,7 +326,7 @@ void mj__freeStack(mjData* d)
     return;
   }
 
-  mjStackInfo stack_info = get_stack_info_from_data(d);
+  mjStackInfo stack_info = getStackInfo(d);
   freestackinternal(&stack_info);
   d->pstack = stack_info.bottom - stack_info.top;
   d->pbase = stack_info.stack_base;
