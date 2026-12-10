@@ -200,7 +200,7 @@ MJAPI int mj_flexVertWeights(const mjModel* m, int f, int v, int* node, mjtNum* 
 MJAPI void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum result[6]);
 
 // count the number of length limit violations for tendon i (0, 1 or 2)
-int tendonLimit(const mjModel* m, const mjtNum* ten_length, int i);
+int mj_tendonLimit(const mjModel* m, const mjtNum* ten_length, int i);
 
 // cable (spatial tendon i with spring range [0, L], L > 0): pull-only spring-damper forces and
 // tension derivatives w.r.t. length and velocity (all outputs optional); return 0 if not a cable
@@ -219,6 +219,17 @@ MJAPI mjtNum mj_actuatorArmature(const mjModel* m, mjtObj type, int id);
 
 // return DC motor winding resistance at the current temperature
 mjtNum mj_dcmotorResistance(const mjModel* m, const mjData* d, int id);
+
+// unpack geom_fluid_coefs into interaction flag, drag, lift, virtual mass, and virtual inertia
+void mj_readFluidGeomInteraction(const mjtNum* geom_fluid_coefs,
+                                 mjtNum* geom_fluid_coef,
+                                 mjtNum* blunt_drag_coef,
+                                 mjtNum* slender_drag_coef,
+                                 mjtNum* ang_drag_coef,
+                                 mjtNum* kutta_lift_coef,
+                                 mjtNum* magnus_lift_coef,
+                                 mjtNum virtual_mass[3],
+                                 mjtNum virtual_inertia[3]);
 
 // high-level warning function: count warnings in mjData, print only the first time
 MJAPI void mj_warning(mjData* d, int warning, int info);

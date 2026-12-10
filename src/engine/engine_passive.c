@@ -1285,7 +1285,7 @@ static void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid) {
 
     mju_geomSemiAxes(semiaxes, m->geom_size + 3*geomid, m->geom_type[geomid]);
 
-    readFluidGeomInteraction(
+    mj_readFluidGeomInteraction(
       m->geom_fluid + mjNFLUID*geomid, &geom_interaction_coef,
       &blunt_drag_coef, &slender_drag_coef, &ang_drag_coef,
       &kutta_lift_coef, &magnus_lift_coef,
@@ -1479,33 +1479,4 @@ static void mj_viscousForces(
   local_force[3] += magnus_force[0] + kutta_force[0] - drag_lin_coef*lin_vel[0];
   local_force[4] += magnus_force[1] + kutta_force[1] - drag_lin_coef*lin_vel[1];
   local_force[5] += magnus_force[2] + kutta_force[2] - drag_lin_coef*lin_vel[2];
-}
-
-
-// read the geom_fluid_coefs array into its constituent parts
-void readFluidGeomInteraction(const mjtNum* geom_fluid_coefs,
-                              mjtNum* geom_fluid_coef,
-                              mjtNum* blunt_drag_coef,
-                              mjtNum* slender_drag_coef,
-                              mjtNum* ang_drag_coef,
-                              mjtNum* kutta_lift_coef,
-                              mjtNum* magnus_lift_coef,
-                              mjtNum virtual_mass[3],
-                              mjtNum virtual_inertia[3]) {
-  int i = 0;
-  geom_fluid_coef[0]   = geom_fluid_coefs[i++];
-  blunt_drag_coef[0]   = geom_fluid_coefs[i++];
-  slender_drag_coef[0] = geom_fluid_coefs[i++];
-  ang_drag_coef[0]     = geom_fluid_coefs[i++];
-  kutta_lift_coef[0]   = geom_fluid_coefs[i++];
-  magnus_lift_coef[0]  = geom_fluid_coefs[i++];
-  virtual_mass[0]      = geom_fluid_coefs[i++];
-  virtual_mass[1]      = geom_fluid_coefs[i++];
-  virtual_mass[2]      = geom_fluid_coefs[i++];
-  virtual_inertia[0]   = geom_fluid_coefs[i++];
-  virtual_inertia[1]   = geom_fluid_coefs[i++];
-  virtual_inertia[2]   = geom_fluid_coefs[i++];
-  if (i != mjNFLUID) {
-    mjERROR("wrong number of entries.");
-  }
 }

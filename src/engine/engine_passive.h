@@ -29,20 +29,6 @@ extern "C" {
 MJAPI void mj_passive(const mjModel* m, mjData* d);
 
 
-//------------------------- fluid models -----------------------------------------------------------
-
-// unpack geom_fluid_coefs into interaction flag, drag, lift, virtual mass, and virtual inertia
-void readFluidGeomInteraction(const mjtNum* geom_fluid_coefs,
-                              mjtNum* geom_fluid_coef,
-                              mjtNum* blunt_drag_coef,
-                              mjtNum* slender_drag_coef,
-                              mjtNum* ang_drag_coef,
-                              mjtNum* kutta_lift_coef,
-                              mjtNum* magnus_lift_coef,
-                              mjtNum virtual_mass[3],
-                              mjtNum virtual_inertia[3]);
-
-
 #ifdef __cplusplus
 }
 #endif

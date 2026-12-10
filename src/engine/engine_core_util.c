@@ -2068,7 +2068,7 @@ void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum result[6]
 
 
 // count the number of length limit violations for tendon i (0, 1 or 2)
-int tendonLimit(const mjModel* m, const mjtNum* ten_length, int i) {
+int mj_tendonLimit(const mjModel* m, const mjtNum* ten_length, int i) {
   if (!m->tendon_limited[i]) {
     return 0;
   }
@@ -2313,6 +2313,35 @@ mjtNum mj_dcmotorResistance(const mjModel* m, const mjData* d, int id) {
   }
 
   return mju_max(mjMINVAL, R);
+}
+
+
+// read the geom_fluid_coefs array into its constituent parts
+void mj_readFluidGeomInteraction(const mjtNum* geom_fluid_coefs,
+                                 mjtNum* geom_fluid_coef,
+                                 mjtNum* blunt_drag_coef,
+                                 mjtNum* slender_drag_coef,
+                                 mjtNum* ang_drag_coef,
+                                 mjtNum* kutta_lift_coef,
+                                 mjtNum* magnus_lift_coef,
+                                 mjtNum virtual_mass[3],
+                                 mjtNum virtual_inertia[3]) {
+  int i = 0;
+  geom_fluid_coef[0]   = geom_fluid_coefs[i++];
+  blunt_drag_coef[0]   = geom_fluid_coefs[i++];
+  slender_drag_coef[0] = geom_fluid_coefs[i++];
+  ang_drag_coef[0]     = geom_fluid_coefs[i++];
+  kutta_lift_coef[0]   = geom_fluid_coefs[i++];
+  magnus_lift_coef[0]  = geom_fluid_coefs[i++];
+  virtual_mass[0]      = geom_fluid_coefs[i++];
+  virtual_mass[1]      = geom_fluid_coefs[i++];
+  virtual_mass[2]      = geom_fluid_coefs[i++];
+  virtual_inertia[0]   = geom_fluid_coefs[i++];
+  virtual_inertia[1]   = geom_fluid_coefs[i++];
+  virtual_inertia[2]   = geom_fluid_coefs[i++];
+  if (i != mjNFLUID) {
+    mjERROR("wrong number of entries.");
+  }
 }
 
 

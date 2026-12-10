@@ -495,7 +495,7 @@ int mj_wakeTendon(const mjModel* m, mjData* d) {
 
     // skip tendons that are not constrained or do not affect the discrete metric
     int has_limit = !mjDISABLED(mjDSBL_CONSTRAINT) && !mjDISABLED(mjDSBL_LIMIT) &&
-                    (treenum == 2) && tendonLimit(m, d->ten_length, i);
+                    (treenum == 2) && mj_tendonLimit(m, d->ten_length, i);
     int has_friction = !mjDISABLED(mjDSBL_CONSTRAINT) && !mjDISABLED(mjDSBL_FRICTIONLOSS) &&
                        (treenum == 2) && (m->tendon_frictionloss[i] > 0);
     int is_constraint = has_limit || has_friction;

@@ -27,7 +27,6 @@
 #include "engine/engine_crossplatform.h"
 #include "engine/engine_inline.h"
 #include "engine/engine_memory.h"
-#include "engine/engine_passive.h"
 #include "engine/engine_simd.h"
 #include "engine/engine_sleep.h"
 #include "engine/engine_support.h"
@@ -5500,7 +5499,7 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
 
     mju_geomSemiAxes(semiaxes, m->geom_size + 3*geomid, m->geom_type[geomid]);
 
-    readFluidGeomInteraction(
+    mj_readFluidGeomInteraction(
       m->geom_fluid + mjNFLUID*geomid, &geom_interaction_coef,
       &blunt_drag_coef, &slender_drag_coef, &ang_drag_coef,
       &kutta_lift_coef, &magnus_lift_coef,
