@@ -236,7 +236,7 @@ cc_test(
     ],
     deps = [
         "//:mujoco",
-        "//src/engine:engine_core",
+        "//src/engine:engine_core_constraint",
         "//src/engine:engine_core_util",
         "//src/engine:engine_support",
         "//src/engine:engine_util_misc",
@@ -270,7 +270,7 @@ cc_test(
     ],
     deps = [
         "//:mujoco",
-        "//src/engine:engine_core",
+        "//src/engine:engine_core_smooth",
         "//src/engine:engine_util_misc",
         "//src/engine:engine_util_sparse",
         "//test:fixture",
@@ -298,7 +298,7 @@ cc_test(
     deps = [
         ":flex_test_fixture",
         "//:mujoco",
-        "//src/engine:engine_core",
+        "//src/engine:engine_core_smooth",
         "//src/engine:engine_core_util",
         "//src/engine:engine_derivative",
         "//src/engine:engine_derivative_fd",

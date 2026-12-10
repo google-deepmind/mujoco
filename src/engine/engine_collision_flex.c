@@ -24,6 +24,7 @@
 #include "engine/engine_core_util.h"
 #include "engine/engine_inline.h"
 #include "engine/engine_util_blas.h"
+#include "engine/engine_util_misc.h"
 #include "engine/engine_util_spatial.h"
 
 // sphere : triangle with radius

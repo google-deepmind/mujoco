@@ -20,7 +20,6 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
-#include "engine/engine_collision_primitive.h"
 #include "engine/engine_crossplatform.h"
 #include "engine/engine_inline.h"
 #include "engine/engine_memory.h"
@@ -42,6 +41,47 @@ int mj_isSparse(const mjModel* m) {
     return 1;
   } else {
     return 0;
+  }
+}
+
+
+// multiply Jacobian by vector
+void mj_mulJacVec(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum* vec) {
+  // exit if no constraints
+  if (!d->nefc) {
+    return;
+  }
+
+  // sparse Jacobian
+  if (mj_isSparse(m)) {
+    mju_mulMatVecSparse(res, d->efc_J, vec, d->nefc,
+                        d->efc_J_rownnz, d->efc_J_rowadr,
+                        d->efc_J_colind, d->efc_J_rowsuper);
+  }
+
+  // dense Jacobian
+  else {
+    mju_mulMatVec(res, d->efc_J, vec, d->nefc, m->nv);
+  }
+}
+
+
+// multiply JacobianT by vector
+void mj_mulJacTVec(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum* vec) {
+  // exit if no constraints
+  if (!d->nefc) {
+    return;
+  }
+
+  // sparse Jacobian
+  if (mj_isSparse(m)) {
+    mju_mulMatTVecSparse(res, d->efc_J, vec, d->nefc, m->nv,
+                        d->efc_J_rownnz, d->efc_J_rowadr, d->efc_J_colind);
+  }
+
+  // dense Jacobian
+  else {
+    mju_mulMatTVec(res, d->efc_J, vec, d->nefc, m->nv);
   }
 }
 

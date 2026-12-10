@@ -27,6 +27,7 @@
 #include <mujoco/mjtype.h>
 #include "engine/engine_array_safety.h"
 #include "engine/engine_crossplatform.h"
+#include "engine/engine_inline.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_spatial.h"
@@ -2796,4 +2797,151 @@ mjtNum mju_sigmoid(mjtNum x) {
   // sigmoid: f(x) = 6*x^5 - 15*x^4 + 10*x^3
   // solution of f(0) = f'(0) = f''(0) = 0, f(1) = 1, f'(1) = f''(1) = 0
   return x*x*x * (3*x * (2*x - 5) + 10);
+}
+
+
+// compute the barycentric weights w of the closest point on triangle ABC to p
+void mjc_triWeights(mjtNum w[3], const mjtNum p[3], const mjtNum a[3], const mjtNum b[3],
+                    const mjtNum c[3]) {
+  // compute barycentric coordinates via Voronoi regions (See Ericson 5.1.5)
+  mjtNum ab[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+  mjtNum ac[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+  mjtNum ap[3] = {p[0] - a[0], p[1] - a[1], p[2] - a[2]};
+  mjtNum bp[3] = {p[0] - b[0], p[1] - b[1], p[2] - b[2]};
+  mjtNum cp[3] = {p[0] - c[0], p[1] - c[1], p[2] - c[2]};
+
+  mjtNum dot1 = mju_dot3(ab, ap);
+  mjtNum dot2 = mju_dot3(ac, ap);
+  mjtNum dot3 = mju_dot3(ab, bp);
+  mjtNum dot4 = mju_dot3(ac, bp);
+  mjtNum dot5 = mju_dot3(ab, cp);
+  mjtNum dot6 = mju_dot3(ac, cp);
+
+  // vertex region outside A
+  if (dot1 <= 0 && dot2 <= 0) {
+    w[0] = 1, w[1] = 0, w[2] = 0;
+    return;
+  }
+
+  // vertex region outside B
+  if (dot3 >= 0 && dot4 <= dot3) {
+    w[0] = 0, w[1] = 1, w[2] = 0;
+    return;
+  }
+
+  // vertex region outside C
+  if (dot6 >= 0 && dot5 <= dot6) {
+    w[0] = 0, w[1] = 0, w[2] = 1;
+    return;
+  }
+
+  // signed areas of PBC, PCA, PAB scaled by 4*area(ABC)
+  mjtNum va = dot3 * dot6 - dot5 * dot4;
+  mjtNum vb = dot5 * dot2 - dot1 * dot6;
+  mjtNum vc = dot1 * dot4 - dot3 * dot2;
+
+  // edge region AB
+  if (vc <= 0 && dot1 >= 0 && dot3 <= 0 && dot1 > dot3) {
+    mjtNum t = dot1 / (dot1 - dot3);
+    w[0] = 1 - t,  w[1] = t, w[2] = 0;
+    return;
+  }
+
+  // edge region AC
+  if (vb <= 0 && dot2 >= 0 && dot6 <= 0 && dot2 > dot6) {
+    mjtNum t = dot2 / (dot2 - dot6);
+    w[0] = 1 - t, w[1] = 0, w[2] = t;
+    return;
+  }
+
+  // edge region BC
+  mjtNum d43 = dot4 - dot3, d56 = dot5 - dot6;
+  if (va <= 0 && d43 >= 0 && d56 >= 0 && d43 + d56 > 0) {
+    mjtNum t = d43 / (d43 + d56);
+    w[0] = 0, w[1] = 1 - t, w[2] = t;
+    return;
+  }
+
+  // face region ABC
+  mjtNum denom = va + vb + vc;
+  if (denom <= 0) {
+    w[0] = 1, w[1] = 0, w[2] = 0;
+    return;
+  }
+  mjtNum d = 1 / denom, t = vb * d, u = vc * d;
+  w[0] = 1 - t - u, w[1] = t, w[2] = u;
+}
+
+
+// clamp t to [0, 1] and recompute s on segment AB (s0 at t=0, s1 at t=1)
+static inline void clampSeg(mjtNum w[2], mjtNum s, mjtNum t, mjtNum s0, mjtNum s1) {
+  if (t < 0) {
+    w[0] = mju_clip(s0, 0, 1), w[1] = 0;
+  } else if (t > 1) {
+    w[0] = mju_clip(s1, 0, 1), w[1] = 1;
+  } else {
+    w[0] = s, w[1] = t;
+  }
+}
+
+
+// compute the barycentric weights w = {s1, t1, s2, t2} in [0, 1] of the closest points
+// A + s*(B - A) on segment AB and C + t*(D - C) on segment CD;
+// return the number of closest point pairs (1, or 2 if parallel)
+int mjc_segWeights(mjtNum w[4], const mjtNum a[3], const mjtNum b[3], const mjtNum c[3],
+                   const mjtNum d[3]) {
+  const mjtNum sin2 = 1e-8;  // sin^2(0.006 deg) cutoff for parallel segments
+
+  // compute barycentric coordinates via Voronoi regions (See Ericson 5.1.9)
+  mjtNum ab[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+  mjtNum cd[3] = {d[0] - c[0], d[1] - c[1], d[2] - c[2]};
+  mjtNum ca[3] = {a[0] - c[0], a[1] - c[1], a[2] - c[2]};
+
+  mjtNum dot1 = mju_dot3(ab, ab);
+  mjtNum dot2 = mju_dot3(cd, cd);
+  mjtNum dot3 = mju_dot3(cd, ca);
+  mjtNum dot4 = mju_dot3(ab, ca);
+  mjtNum dot5 = mju_dot3(ab, cd);
+
+  // both segments degenerate into points
+  if (dot1 <= mjMINVAL && dot2 <= mjMINVAL) {
+    w[0] = 0, w[1] = 0;
+    return 1;
+  }
+
+  // first segment degenerates into a point
+  if (dot1 <= mjMINVAL) {
+    w[0] = 0, w[1] = mju_clip(dot3 / dot2, 0, 1);
+    return 1;
+  }
+
+  // second segment degenerates into a point
+  if (dot2 <= mjMINVAL) {
+    w[0] = mju_clip(-dot4 / dot1, 0, 1), w[1] = 0;
+    return 1;
+  }
+
+  // projections of C (t=0) and D (t=1) onto AB
+  mjtNum s0 = -dot4 / dot1;
+  mjtNum s1 = (dot5 - dot4) / dot1;
+
+  // compute determinant via Lagrange's identity to avoid cancellation for parallel segments
+  mjtNum cross[3];
+  mji_cross(cross, ab, cd);
+  mjtNum det = mju_dot3(cross, cross);
+
+  // segments are considered non-parallel
+  if (det > sin2 * dot1 * dot2) {
+    // compute s via Binet-Cauchy identity to avoid cancellation for near-parallel segments
+    mjtNum cross_ca[3];
+    mji_cross(cross_ca, cd, ca);
+    mjtNum s = mju_clip(mju_dot3(cross, cross_ca) / det, 0, 1);
+    clampSeg(w, s, (dot5 * s + dot3) / dot2, s0, s1);
+    return 1;
+  }
+
+  // segments are close to parallel (compute closest points on both segments)
+  clampSeg(w, 0, dot3 / dot2, s0, s1);
+  clampSeg(w + 2, 1, (dot5 + dot3) / dot2, s0, s1);
+  return 2;
 }
