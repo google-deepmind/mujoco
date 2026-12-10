@@ -683,9 +683,9 @@ static inline void mj_sleepTrees(const mjModel* m, mjData* d, const int* tree, i
 
     // SHOULD NOT OCCUR
     else if (d->tree_asleep[current] >= 0) {
-      mjERROR("trying to sleep tree %d which is already asleep", i);
+      mjERROR("trying to sleep tree %d which is already asleep", current);
     } else {
-      mjERROR("trying to sleep tree %d which is not ready to sleep", i);
+      mjERROR("trying to sleep tree %d which is not ready to sleep", current);
     }
 
     // set tree velocity and acceleration to zero

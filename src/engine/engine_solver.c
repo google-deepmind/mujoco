@@ -4376,7 +4376,7 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
   size_t H_cap_bytes =
       mj_stackBytes(nH_cap * sizeof(mjtNum), _Alignof(mjtNum)) +
       mj_stackBytes(2 * nH_cap * sizeof(int), _Alignof(int));
-  size_t nLp_int = 3*nL_perm + (size_t)nv;
+  size_t nLp_int = 3*nL_perm + 2*(size_t)nv;
   size_t nLp_num = ctx->is_elliptic ? 2*nL_perm : nL_perm;
   size_t Lp_bytes =
       mj_stackBytes(nLp_int * sizeof(int), _Alignof(int)) +
