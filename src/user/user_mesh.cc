@@ -534,7 +534,7 @@ void mjCMesh::LoadSDF() {
 
 
 void mjCMesh::CacheMesh(mjCCache* cache, const mjResource* resource) {
-  if (cache == nullptr || cache->Capacity() == 0) return;
+  if (cache == nullptr || cache->Capacity() == 0 || !mjCCache::HasTimestamp(resource)) return;
 
   // cache mesh data into new mesh object
   mjCMesh* mesh = new mjCMesh();
@@ -1171,6 +1171,7 @@ void mjCMesh::FitGeom(mjCGeom* geom, double center[3]) {
 
 // load mesh from cached asset, return true on success
 bool mjCMesh::LoadCachedMesh(mjCCache* cache, const mjResource* resource) {
+  if (!mjCCache::HasTimestamp(resource)) { return false; }
   auto process_mesh = [&](const void* data) {
     const mjCMesh* mesh = static_cast<const mjCMesh*>(data);
     // check content type and instance map

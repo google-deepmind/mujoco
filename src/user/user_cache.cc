@@ -55,6 +55,15 @@ const std::string* mjCCache::HasAsset(const std::string& id) {
 }
 
 
+// returns true if resource carries a modification callback and non-empty timestamp
+bool mjCCache::HasTimestamp(const mjResource* resource) {
+  return resource != nullptr &&
+         resource->provider != nullptr &&
+         resource->provider->modified != nullptr &&
+         resource->timestamp[0] != '\0';
+}
+
+
 // inserts an asset into the cache; if an asset with the same id is already
 // present, its data and timestamp are replaced
 bool mjCCache::Insert(const std::string&          modelname,
@@ -62,6 +71,11 @@ bool mjCCache::Insert(const std::string&          modelname,
                       const mjResource*           resource,
                       std::shared_ptr<const void> data,
                       std::size_t                 size) {
+  // skip un-checkable resources so dead entries cannot pollute the cache
+  if (resource == nullptr || mju_isModifiedResource(resource, resource->timestamp) != 0) {
+    return false;
+  }
+
   std::lock_guard<std::mutex> lock(mutex_);
 
   auto it = lookup_.find(id);
@@ -96,6 +110,12 @@ bool mjCCache::Insert(const std::string&          modelname,
 // populate data from the cache into the given function, return true if data was
 // copied
 bool mjCCache::PopulateData(const std::string& id, const mjResource* resource, mjCDataFunc fn) {
+  if (resource == nullptr ||
+      resource->provider == nullptr ||
+      resource->provider->modified == nullptr) {
+    return false;
+  }
+
   std::lock_guard<std::mutex> lock(mutex_);
   auto                        it = lookup_.find(id);
   if (it == lookup_.end()) { return false; }

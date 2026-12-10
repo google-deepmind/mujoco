@@ -315,8 +315,9 @@ TEST_F(UserVfsTest, Timestamps) {
   // same timestamps
   EXPECT_EQ(mju_isModifiedResource(resource, resource->timestamp), 0);
 
-  // different timestamps
+  // different or null timestamps
   EXPECT_EQ(mju_isModifiedResource(resource, "QQ=="), 1);
+  EXPECT_EQ(mju_isModifiedResource(resource, nullptr), 1);
 
   mju_closeResource(resource);
   mj_deleteVFS(&vfs);

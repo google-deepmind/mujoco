@@ -18,16 +18,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -40,11 +41,69 @@
 
 namespace {
 
+// opaque file timestamp combining modification time (sub-second when available) and size
+struct FileTimestamp {
+  std::int64_t sec  = 0;
+  std::int64_t nsec = 0;
+  std::int64_t size = 0;
+};
+
+template <typename StatT>
+FileTimestamp ExtractFileTimestamp(const StatT& file_stat) {
+  FileTimestamp ts;
+  ts.size = static_cast<std::int64_t>(file_stat.st_size);
+  if constexpr (requires {
+                  file_stat.st_mtim.tv_sec;
+                  file_stat.st_mtim.tv_nsec;
+                }) {
+    ts.sec  = static_cast<std::int64_t>(file_stat.st_mtim.tv_sec);
+    ts.nsec = static_cast<std::int64_t>(file_stat.st_mtim.tv_nsec);
+  } else if constexpr (requires {
+                         file_stat.st_mtimespec.tv_sec;
+                         file_stat.st_mtimespec.tv_nsec;
+                       }) {
+    ts.sec  = static_cast<std::int64_t>(file_stat.st_mtimespec.tv_sec);
+    ts.nsec = static_cast<std::int64_t>(file_stat.st_mtimespec.tv_nsec);
+  } else {
+    ts.sec  = static_cast<std::int64_t>(file_stat.st_mtime);
+    ts.nsec = 0;
+  }
+  return ts;
+}
+
+void FormatFileTimestamp(char* dst, std::size_t dst_size, const FileTimestamp& ts) {
+  std::snprintf(dst,
+                dst_size,
+                "%lld.%09lld:%lld",
+                static_cast<long long>(ts.sec),
+                static_cast<long long>(ts.nsec),
+                static_cast<long long>(ts.size));
+}
+
+bool ParseFileTimestamp(const char* timestamp, FileTimestamp* out) {
+  if (!timestamp) { return false; }
+  const char* end = timestamp + std::strlen(timestamp);
+  auto        r1  = std::from_chars(timestamp, end, out->sec);
+  if (r1.ec != std::errc{} || r1.ptr == end || *r1.ptr != '.') { return false; }
+  const char* nsec_begin = r1.ptr + 1;
+  auto        r2         = std::from_chars(nsec_begin, end, out->nsec);
+  if (r2.ec != std::errc{} ||
+      r2.ptr - nsec_begin != 9 ||
+      *nsec_begin == '-' ||
+      r2.ptr == end ||
+      *r2.ptr != ':') {
+    return false;
+  }
+  const char* size_begin = r2.ptr + 1;
+  auto        r3         = std::from_chars(size_begin, end, out->size);
+  return r3.ec == std::errc{} && r3.ptr == end && *size_begin != '-';
+}
+
 // struct for holding the contents of a file
 struct ResourceFileData {
   std::vector<uint8_t> contents;
-  time_t               modified_time = 0;
-  bool                 is_read       = false;
+  FileTimestamp        timestamp;
+  bool                 is_read = false;
 };
 
 int OpenFile(const char* filename, mjResource* resource) {
@@ -53,8 +112,9 @@ int OpenFile(const char* filename, mjResource* resource) {
     ResourceFileData* data = new ResourceFileData();
     resource->data         = data;
 
-    data->modified_time = file_stat.st_mtime;
-    mju_encodeBase64(resource->timestamp, (uint8_t*)&file_stat.st_mtime, sizeof(time_t));
+    data->timestamp = ExtractFileTimestamp(file_stat);
+    static_assert(sizeof(resource->timestamp) >= 64);
+    FormatFileTimestamp(resource->timestamp, sizeof(resource->timestamp), data->timestamp);
     return 1;
   }
   return 0;
@@ -76,15 +136,13 @@ void CloseFile(mjResource* resource) {
 }
 
 int FileModified(const mjResource* resource, const char* timestamp) {
-  if (mju_isValidBase64(timestamp) != sizeof(time_t)) { return 1; }
-  time_t time;
-  mju_decodeBase64((uint8_t*)&time, timestamp);
-
-  ResourceFileData* data = (ResourceFileData*)resource->data;
-  const double      diff = difftime(data->modified_time, time);
-
-  if (diff < 0) return -1;
-  if (diff > 0) return 1;
+  FileTimestamp prev;
+  if (!resource || !resource->data || !ParseFileTimestamp(timestamp, &prev)) { return 1; }
+  const ResourceFileData* data = static_cast<const ResourceFileData*>(resource->data);
+  const FileTimestamp&    cur  = data->timestamp;
+  if (cur.sec != prev.sec) { return cur.sec > prev.sec ? 1 : -1; }
+  if (cur.nsec != prev.nsec) { return cur.nsec > prev.nsec ? 1 : -1; }
+  if (cur.size != prev.size) { return 1; }
   return 0;
 }
 
@@ -473,6 +531,7 @@ class BufferProvider : public mjpResourceProvider {
       // no-op
     };
     provider->modified = [](const mjResource* res, const char* timestamp) {
+      if (!timestamp) { return 1; }
       const BufferProvider* self = (const BufferProvider*)res->provider;
       if (mju_isValidBase64(timestamp) != sizeof(std::uint64_t)) { return 1; }
       std::uint64_t test = 0;

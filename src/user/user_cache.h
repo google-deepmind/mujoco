@@ -151,6 +151,10 @@ class mjCCache {
   // Wipes out all internal data
   void Reset();
 
+  // returns true if resource carries a modification callback and non-empty
+  // timestamp (cheap check, does not invoke provider->modified)
+  static bool HasTimestamp(const mjResource* resource);
+
   // accessors
   std::size_t Capacity() const;
   std::size_t Size() const;

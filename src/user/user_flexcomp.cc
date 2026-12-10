@@ -3746,6 +3746,21 @@ std::string mjCFlex::ComputeStiffnessCacheKey(const std::vector<double>& nodexpo
 }
 
 
+// synthetic resource for content-addressed flex cache entries (never stale)
+static mjResource MakeFlexCacheResource(const std::string& key) {
+  static constexpr mjpResourceProvider kProvider = []() {
+    mjpResourceProvider provider{};
+    provider.modified = [](const mjResource*, const char*) { return 0; };
+    return provider;
+  }();
+  mjResource resource{};
+  resource.name         = const_cast<char*>(key.c_str());
+  resource.timestamp[0] = '\0';
+  resource.provider     = &kProvider;
+  return resource;
+}
+
+
 bool mjCFlex::LoadCachedStiffness(const std::vector<double>& nodexpos_local) {
   mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
   if (!cache) return false;
@@ -3758,20 +3773,14 @@ bool mjCFlex::LoadCachedStiffness(const std::vector<double>& nodexpos_local) {
     return true;
   };
 
-  mjpResourceProvider dummy_provider{};
-  dummy_provider.modified = [](const mjResource*, const char*) { return 0; };
-  mjResource dummy_resource{};
-  dummy_resource.name         = const_cast<char*>(key.c_str());
-  dummy_resource.timestamp[0] = '\0';
-  dummy_resource.provider     = &dummy_provider;
-
+  mjResource dummy_resource = MakeFlexCacheResource(key);
   return cache->PopulateData(key, &dummy_resource, load_fn);
 }
 
 
 void mjCFlex::CacheStiffness(const std::vector<double>& nodexpos_local) {
   mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
-  if (!cache || stiffness.empty()) return;
+  if (!cache || cache->Capacity() == 0 || stiffness.empty()) return;
 
   std::string key = ComputeStiffnessCacheKey(nodexpos_local);
 
@@ -3783,10 +3792,7 @@ void mjCFlex::CacheStiffness(const std::vector<double>& nodexpos_local) {
     delete static_cast<const std::vector<double>*>(data);
   });
 
-  mjResource dummy_resource{};
-  dummy_resource.name         = const_cast<char*>(key.c_str());
-  dummy_resource.timestamp[0] = '\0';
-
+  mjResource dummy_resource = MakeFlexCacheResource(key);
   cache->Insert("", key, &dummy_resource, cached_data, size);
 }
 
@@ -3850,20 +3856,14 @@ bool mjCFlex::LoadCachedFcmGeometry(const std::string& key) {
     return true;
   };
 
-  mjpResourceProvider dummy_provider{};
-  dummy_provider.modified = [](const mjResource*, const char*) { return 0; };
-  mjResource dummy_resource{};
-  dummy_resource.name         = const_cast<char*>(key.c_str());
-  dummy_resource.timestamp[0] = '\0';
-  dummy_resource.provider     = &dummy_provider;
-
+  mjResource dummy_resource = MakeFlexCacheResource(key);
   return cache->PopulateData(key, &dummy_resource, load_fn);
 }
 
 
 void mjCFlex::CacheFcmGeometry(const std::string& key) {
   mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
-  if (!cache || cell_empty.empty()) return;
+  if (!cache || cache->Capacity() == 0 || cell_empty.empty()) return;
 
   auto* cached        = new CachedFcmGeometry();
   cached->cell_empty  = cell_empty;
@@ -3882,10 +3882,7 @@ void mjCFlex::CacheFcmGeometry(const std::string& key) {
     delete static_cast<const CachedFcmGeometry*>(data);
   });
 
-  mjResource dummy_resource{};
-  dummy_resource.name         = const_cast<char*>(key.c_str());
-  dummy_resource.timestamp[0] = '\0';
-
+  mjResource dummy_resource = MakeFlexCacheResource(key);
   cache->Insert("", key, &dummy_resource, cached_data, size);
 }
 

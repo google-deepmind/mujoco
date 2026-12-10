@@ -21,6 +21,7 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <mujoco/mjplugin.h>
 #include <mujoco/mujoco.h>
 #include "test/fixture.h"
 #include "src/user/user_cache.h"
@@ -318,6 +319,95 @@ TEST(CacheTest, DeleteAssetFailure) {
   cache.DeleteAsset("bar");
 
   EXPECT_THAT(cache.HasAsset("foo"), NotNull());
+}
+
+TEST(CacheTest, RejectUncheckableResources) {
+  mjCCache cache(kMaxSize);
+  auto payload = std::make_shared<std::string>(kText);
+  auto noop = [](const void*) { return true; };
+
+  // null resource
+  EXPECT_FALSE(mjCCache::HasTimestamp(nullptr));
+  EXPECT_FALSE(cache.Insert(kModel, "null", nullptr, payload, kText.size()));
+  EXPECT_FALSE(cache.PopulateData("null", nullptr, noop));
+  EXPECT_EQ(cache.Size(), 0);
+
+  // null provider
+  mjResource no_provider{};
+  std::strcpy(no_provider.timestamp, "v1");
+  EXPECT_FALSE(mjCCache::HasTimestamp(&no_provider));
+  EXPECT_FALSE(
+      cache.Insert(kModel, "noprov", &no_provider, payload, kText.size()));
+  EXPECT_EQ(cache.Size(), 0);
+
+  // provider with modified == nullptr (empty and non-empty timestamp)
+  mjpResourceProvider prov_nomod{};
+  mjResource no_mod{};
+  no_mod.provider = &prov_nomod;
+  EXPECT_FALSE(mjCCache::HasTimestamp(&no_mod));
+  EXPECT_FALSE(cache.Insert(kModel, "nomod", &no_mod, payload, kText.size()));
+  std::strcpy(no_mod.timestamp, "v1");
+  EXPECT_FALSE(mjCCache::HasTimestamp(&no_mod));
+  EXPECT_FALSE(cache.Insert(kModel, "nomod", &no_mod, payload, kText.size()));
+  EXPECT_EQ(cache.Size(), 0);
+
+  // provider with modified callback that rejects empty timestamps
+  mjpResourceProvider prov_match{};
+  prov_match.modified = [](const mjResource* res, const char* ts) {
+    if (res->timestamp[0] == '\0' || ts[0] == '\0') {
+      return 1;
+    }
+    return std::strcmp(res->timestamp, ts) == 0 ? 0 : 1;
+  };
+  mjResource empty_ts{};
+  empty_ts.provider = &prov_match;
+  EXPECT_FALSE(mjCCache::HasTimestamp(&empty_ts));
+  EXPECT_FALSE(cache.Insert(kModel, "empty", &empty_ts, payload, kText.size()));
+  EXPECT_EQ(cache.Size(), 0);
+
+  // provider with non-empty timestamp whose modified rejects its own timestamp
+  mjpResourceProvider prov_always_mod{};
+  prov_always_mod.modified = [](const mjResource*, const char*) { return 1; };
+  mjResource dynamic_res{};
+  dynamic_res.provider = &prov_always_mod;
+  std::strcpy(dynamic_res.timestamp, "v1");
+  EXPECT_TRUE(mjCCache::HasTimestamp(&dynamic_res));
+  EXPECT_FALSE(
+      cache.Insert(kModel, "dyn", &dynamic_res, payload, kText.size()));
+  EXPECT_EQ(cache.Size(), 0);
+
+  // synthetic content-addressed resource (empty timestamp, modified returns 0,
+  // e.g. mjCFlex stiffness/FCM caches) must still cache and hit directly
+  mjpResourceProvider prov_immutable{};
+  prov_immutable.modified = [](const mjResource*, const char*) { return 0; };
+  mjResource synthetic_res{};
+  synthetic_res.provider = &prov_immutable;
+  EXPECT_FALSE(mjCCache::HasTimestamp(&synthetic_res));
+  EXPECT_TRUE(
+      cache.Insert(kModel, "synth", &synthetic_res, payload, kText.size()));
+  EXPECT_EQ(cache.Size(), kText.size());
+  EXPECT_TRUE(cache.PopulateData("synth", &synthetic_res, noop));
+  cache.DeleteAsset("synth");
+  EXPECT_EQ(cache.Size(), 0);
+
+  // valid provider with matching non-empty timestamp is cached and retrievable
+  mjResource valid_res{};
+  valid_res.provider = &prov_match;
+  std::strcpy(valid_res.timestamp, "v1");
+  EXPECT_TRUE(mjCCache::HasTimestamp(&valid_res));
+  EXPECT_TRUE(cache.Insert(kModel, "ok", &valid_res, payload, kText.size()));
+  EXPECT_EQ(cache.Size(), kText.size());
+  EXPECT_THAT(cache.HasAsset("ok"), NotNull());
+
+  // querying with an empty timestamp must miss rather than returning stale data
+  EXPECT_FALSE(cache.PopulateData("ok", &empty_ts, noop));
+
+  std::string out;
+  EXPECT_TRUE(cache.PopulateData("ok", &valid_res, [&out](const void* data) {
+    out = *static_cast<const std::string*>(data);
+    return true;
+  }));
+  EXPECT_THAT(out, StrEq(kText));
 }
 
 }  // namespace

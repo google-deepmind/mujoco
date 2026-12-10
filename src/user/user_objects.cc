@@ -5742,7 +5742,9 @@ void mjCHField::Compile(const mjVFS* vfs) {
     };
 
     // try loading from cache
-    if (cache && cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
+    if (cache &&
+        mjCCache::HasTimestamp(resource) &&
+        cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
       mju_closeResource(resource);
     } else {
       try {
@@ -5756,7 +5758,7 @@ void mjCHField::Compile(const mjVFS* vfs) {
         throw err;
       }
 
-      if (cache) {
+      if (cache && cache->Capacity() > 0 && mjCCache::HasTimestamp(resource)) {
         CachedHField* cached_hfield = new CachedHField;
 
         cached_hfield->nrow = nrow;
@@ -6299,7 +6301,9 @@ void mjCTexture::LoadFlip(std::string             filename,
   // try loading from cache
   mjSpec*     owning_spec = model->FindSpec(compiler);
   mjResource* resource    = LoadResource(owning_spec->modelfiledir->c_str(), filename, vfs);
-  if (cache && cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
+  if (cache &&
+      mjCCache::HasTimestamp(resource) &&
+      cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
     mju_closeResource(resource);
     return;
   }
@@ -6315,7 +6319,7 @@ void mjCTexture::LoadFlip(std::string             filename,
   }
 
   FlipIfNeeded(image, w, h);
-  if (cache) {
+  if (cache && cache->Capacity() > 0 && mjCCache::HasTimestamp(resource)) {
     CachedImage* cached_texture = new CachedImage;
 
     cached_texture->w                 = w;
