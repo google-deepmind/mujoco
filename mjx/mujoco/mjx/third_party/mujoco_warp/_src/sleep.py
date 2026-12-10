@@ -318,7 +318,7 @@ def _tree_can_sleep(
   # Model:
   nbody: int,
   body_treeid: wp.array[int],
-  dof_length: wp.array[float],
+  dof_length: wp.array2d[float],
   tree_dofadr: wp.array[int],
   tree_dofnum: wp.array[int],
   tree_sleep_policy: wp.array[int],
@@ -351,10 +351,11 @@ def _tree_can_sleep(
       return False
 
   # check qvel
+  dof_length_id = worldid % dof_length.shape[0]
   for d in range(dofnum):
     dof_idx = dofadr + d
     v = qvel_in[worldid, dof_idx]
-    weight = dof_length[dof_idx]
+    weight = dof_length[dof_length_id, dof_idx]
     if sleep_tolerance > 0.0:
       if wp.abs(weight * v) >= sleep_tolerance:
         return False
@@ -371,7 +372,7 @@ def _wake_kernel(
   nbody: int,
   ntree: int,
   body_treeid: wp.array[int],
-  dof_length: wp.array[float],
+  dof_length: wp.array2d[float],
   tree_dofadr: wp.array[int],
   tree_dofnum: wp.array[int],
   tree_sleep_policy: wp.array[int],
@@ -1231,7 +1232,7 @@ def _sweep_awake_trees(  # kernel_analyzer: ignore
   # Model:
   nbody: int,
   body_treeid: wp.array[int],
-  dof_length: wp.array[float],
+  dof_length: wp.array2d[float],
   tree_dofadr: wp.array[int],
   tree_dofnum: wp.array[int],
   tree_sleep_policy: wp.array[int],

@@ -773,7 +773,7 @@ class Model(PyTreeNode):
   geom_friction: jax.Array
   geom_margin: jax.Array
   geom_gap: jax.Array
-  geom_fluid: np.ndarray
+  geom_fluid: jax.Array
   geom_rgba: jax.Array
   site_type: np.ndarray
   site_bodyid: np.ndarray

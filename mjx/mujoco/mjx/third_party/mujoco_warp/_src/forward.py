@@ -3083,7 +3083,7 @@ def _implicit_free_body(
   dof_dampingpoly: wp.array2d[wp.vec2],
   geom_type: wp.array[int],
   geom_size: wp.array2d[wp.vec3],
-  geom_fluid: wp.array2d[float],
+  geom_fluid: wp.array3d[float],
   actuator_trntype: wp.array[int],
   actuator_trnid: wp.array[wp.vec2i],
   actuator_damping: wp.array2d[float],
@@ -3208,10 +3208,11 @@ def _implicit_free_body(
 
         geomadr = body_geomadr[b]
         geomnum = body_geomnum[b]
+        geom_fluid_id = worldid % geom_fluid.shape[0]
 
         for g in range(geomnum):
           geomid = geomadr + g
-          coef = geom_fluid[geomid, 0]
+          coef = geom_fluid[geom_fluid_id, geomid, 0]
           if coef <= 0.0:
             continue
 
@@ -3232,13 +3233,21 @@ def _implicit_free_body(
           ang_vel = l_ang
           lin_vel = l_lin
 
-          blunt_drag_coef = geom_fluid[geomid, 1]
-          slender_drag_coef = geom_fluid[geomid, 2]
-          ang_drag_coef = geom_fluid[geomid, 3]
-          kutta_lift_coef = geom_fluid[geomid, 4]
-          magnus_lift_coef = geom_fluid[geomid, 5]
-          virtual_mass = wp.vec3(geom_fluid[geomid, 6], geom_fluid[geomid, 7], geom_fluid[geomid, 8])
-          virtual_inertia = wp.vec3(geom_fluid[geomid, 9], geom_fluid[geomid, 10], geom_fluid[geomid, 11])
+          blunt_drag_coef = geom_fluid[geom_fluid_id, geomid, 1]
+          slender_drag_coef = geom_fluid[geom_fluid_id, geomid, 2]
+          ang_drag_coef = geom_fluid[geom_fluid_id, geomid, 3]
+          kutta_lift_coef = geom_fluid[geom_fluid_id, geomid, 4]
+          magnus_lift_coef = geom_fluid[geom_fluid_id, geomid, 5]
+          virtual_mass = wp.vec3(
+            geom_fluid[geom_fluid_id, geomid, 6],
+            geom_fluid[geom_fluid_id, geomid, 7],
+            geom_fluid[geom_fluid_id, geomid, 8],
+          )
+          virtual_inertia = wp.vec3(
+            geom_fluid[geom_fluid_id, geomid, 9],
+            geom_fluid[geom_fluid_id, geomid, 10],
+            geom_fluid[geom_fluid_id, geomid, 11],
+          )
 
           # Compute 6x6 spatial B matrix once per geom (unsymmetrized for free body)
           B00, B01, B10, B11 = derivative._geom_ellipsoid_fluid_B(

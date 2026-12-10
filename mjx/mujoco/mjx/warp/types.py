@@ -243,7 +243,7 @@ class ModelWarp(PyTreeNode):
   cam_distortion: jax.Array
   cam_projection: np.ndarray
   collision_sensor_adr: np.ndarray
-  dof_length: np.ndarray
+  dof_length: jax.Array
   dof_subtreenum: np.ndarray
   efm_BT_adr: np.ndarray
   efm_BT_off: np.ndarray
@@ -1128,7 +1128,7 @@ _NDIM = {
         'dof_frictionloss': 2,
         'dof_invweight0': 2,
         'dof_jntid': 1,
-        'dof_length': 1,
+        'dof_length': 2,
         'dof_parentid': 1,
         'dof_solimp': 3,
         'dof_solref': 3,
@@ -1297,7 +1297,7 @@ _NDIM = {
         'geom_condim': 1,
         'geom_contype': 1,
         'geom_dataid': 2,
-        'geom_fluid': 2,
+        'geom_fluid': 3,
         'geom_friction': 3,
         'geom_gap': 2,
         'geom_group': 1,
@@ -2048,7 +2048,7 @@ _BATCH_DIM = {
         'dof_frictionloss': True,
         'dof_invweight0': True,
         'dof_jntid': False,
-        'dof_length': False,
+        'dof_length': True,
         'dof_parentid': False,
         'dof_solimp': True,
         'dof_solref': True,
@@ -2217,7 +2217,7 @@ _BATCH_DIM = {
         'geom_condim': False,
         'geom_contype': False,
         'geom_dataid': True,
-        'geom_fluid': False,
+        'geom_fluid': True,
         'geom_friction': True,
         'geom_gap': True,
         'geom_group': False,
