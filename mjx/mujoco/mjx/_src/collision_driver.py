@@ -55,16 +55,22 @@ from mujoco.mjx._src.collision_convex import plane_convex
 from mujoco.mjx._src.collision_convex import sphere_convex
 from mujoco.mjx._src.collision_primitive import capsule_capsule
 from mujoco.mjx._src.collision_primitive import plane_capsule
+from mujoco.mjx._src.collision_primitive import plane_cone
 from mujoco.mjx._src.collision_primitive import plane_cylinder
 from mujoco.mjx._src.collision_primitive import plane_ellipsoid
 from mujoco.mjx._src.collision_primitive import plane_sphere
 from mujoco.mjx._src.collision_primitive import sphere_capsule
 from mujoco.mjx._src.collision_primitive import sphere_sphere
+from mujoco.mjx._src.collision_sdf import capsule_cone
 from mujoco.mjx._src.collision_sdf import capsule_cylinder
+from mujoco.mjx._src.collision_sdf import cone_cone
+from mujoco.mjx._src.collision_sdf import cylinder_cone
 from mujoco.mjx._src.collision_sdf import capsule_ellipsoid
 from mujoco.mjx._src.collision_sdf import cylinder_cylinder
+from mujoco.mjx._src.collision_sdf import ellipsoid_cone
 from mujoco.mjx._src.collision_sdf import ellipsoid_cylinder
 from mujoco.mjx._src.collision_sdf import ellipsoid_ellipsoid
+from mujoco.mjx._src.collision_sdf import sphere_cone
 from mujoco.mjx._src.collision_sdf import sphere_cylinder
 from mujoco.mjx._src.collision_sdf import sphere_ellipsoid
 from mujoco.mjx._src.collision_types import FunctionKey
@@ -112,6 +118,12 @@ _COLLISION_FUNC = {
     (GeomType.BOX, GeomType.BOX): box_box,
     (GeomType.BOX, GeomType.MESH): convex_convex,
     (GeomType.MESH, GeomType.MESH): convex_convex,
+    (GeomType.PLANE, GeomType.CONE): plane_cone,
+    (GeomType.SPHERE, GeomType.CONE): sphere_cone,
+    (GeomType.CAPSULE, GeomType.CONE): capsule_cone,
+    (GeomType.ELLIPSOID, GeomType.CONE): ellipsoid_cone,
+    (GeomType.CYLINDER, GeomType.CONE): cylinder_cone,
+    (GeomType.CONE, GeomType.CONE): cone_cone,
 }
 
 # Maximum constraint dimension for collision functions.

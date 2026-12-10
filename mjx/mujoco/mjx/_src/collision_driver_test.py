@@ -605,6 +605,96 @@ class CylinderTest(absltest.TestCase):
       )
 
 
+class ConeTest(parameterized.TestCase):
+  """Tests the cone contact functions."""
+
+  _CONE_PLANE = """
+    <mujoco>
+      <worldbody>
+        <geom size="40 40 40" type="plane"/>
+        <body pos="0 0 {z}" euler="{euler}">
+          <joint type="free"/>
+          <geom size="{size}" type="cone"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  """
+
+  @parameterized.parameters(
+      # frustum standing on its larger base
+      ('.1 .1 .05', '0 0 0', 0.099),
+      # frustum standing on its smaller base
+      ('.05 .1 .1', '0 0 0', 0.099),
+      # cone standing on its base
+      ('.1 .1', '0 0 0', 0.099),
+      # cone standing on its apex
+      ('.1 .1', '180 0 0', 0.099),
+      # tilted frustum touching with a rim point
+      ('.1 .1 .05', '30 0 0', 0.13),
+      # cone lying on its side
+      ('.1 .2', '90 0 0', 0.044),
+  )
+  def test_cone_plane(self, size, euler, z):
+    """Tests cone plane contacts match MuJoCo."""
+    xml = self._CONE_PLANE.format(size=size, euler=euler, z=z)
+    d, dx = _collide(xml)
+    c = dx._impl.contact
+    active = np.array(c.dist) < 0
+    self.assertEqual(active.sum(), d.ncon)
+    self.assertGreater(d.ncon, 0)
+    mjx_pos = np.array(c.pos)[active]
+    mjx_dist = np.array(c.dist)[active]
+    # match contacts by position
+    for i in range(d.ncon):
+      j = np.argmin(np.linalg.norm(mjx_pos - d.contact.pos[i], axis=1))
+      np.testing.assert_allclose(mjx_pos[j], d.contact.pos[i], atol=1e-6)
+      np.testing.assert_allclose(mjx_dist[j], d.contact.dist[i], atol=1e-6)
+      np.testing.assert_allclose(
+          np.array(c.frame)[active][j][0], d.contact.frame[i][:3], atol=1e-6
+      )
+
+  _CONE_PAIR = """
+    <mujoco>
+      <worldbody>
+        <body>
+          <geom size=".15 .1 .05" type="cone"/>
+        </body>
+        <body pos="{pos}" euler="{euler}">
+          <freejoint/>
+          <geom size="{size}" type="{type}"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  """
+
+  @parameterized.parameters(
+      # resting on the top face
+      ('sphere', '.05', '0 0 .145', '0 0 0'),
+      ('capsule', '.05 .05', '0 0 .145', '0 90 0'),
+      ('ellipsoid', '.08 .06 .05', '0 0 .145', '0 0 0'),
+      ('cylinder', '.04 .05', '0 0 .145', '0 0 0'),
+      ('cone', '.04 .05 .02', '0 0 .145', '0 0 0'),
+      # touching the slanted side
+      ('sphere', '.05', '.155 0 0', '0 0 0'),
+      ('capsule', '.03 .05', '.135 0 0', '0 0 0'),
+  )
+  def test_cone_sdf(self, type_, size, pos, euler):
+    """Tests SDF contacts with a cone match MuJoCo."""
+    xml = self._CONE_PAIR.format(type=type_, size=size, pos=pos, euler=euler)
+    d, dx = _collide(xml)
+    self.assertGreater(d.ncon, 0)
+    c = dx._impl.contact
+    dist = np.array(c.dist)
+    i = np.argmin(dist)
+    # MJX finds the deepest penetration and its normal, compare against the
+    # deepest MuJoCo contact
+    j = np.argmin(d.contact.dist)
+    np.testing.assert_allclose(dist[i], d.contact.dist[j], atol=2e-3)
+    np.testing.assert_allclose(
+        np.array(c.frame)[i][0], d.contact.frame[j][:3], atol=2e-2
+    )
+
+
 class ConvexTest(absltest.TestCase):
   """Tests the convex contact functions."""
 
