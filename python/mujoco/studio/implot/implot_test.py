@@ -14,6 +14,7 @@
 
 from collections.abc import Iterator
 import contextlib
+import re
 
 from absl.testing import absltest
 
@@ -209,6 +210,53 @@ class ImplotTest(absltest.TestCase):
       self.assertAlmostEqual(y2, 6.0)
       self.assertEqual((clicked, hovered, held), (False, False, False))
 
+  def test_plot_image_accepts_texture_id(self):
+    # High-bit unsigned 64-bit ID exercises full uintptr_t / ImTextureID range.
+    tex_id = (1 << 63) + 7
+    with self._plot_frame('ImagePlot'):
+      implot.PlotImage(
+          'img',
+          tex_id,
+          implot.Point(0.0, 0.0),
+          implot.Point(1.0, 1.0),
+      )
+
+  def test_rect_and_plot_limits_and_selection(self):
+    rect = implot.Rect(1.0, 5.0, -2.0, 6.0)
+    self.assertAlmostEqual(rect.x.min, 1.0)
+    self.assertAlmostEqual(rect.x.max, 5.0)
+    self.assertAlmostEqual(rect.y.min, -2.0)
+    self.assertAlmostEqual(rect.y.max, 6.0)
+    self.assertTrue(rect.Contains(3.0, 0.0))
+    self.assertTrue(rect.Contains(implot.Point(1.0, 6.0)))
+    self.assertFalse(rect.Contains(6.0, 0.0))
+    size = rect.Size()
+    self.assertAlmostEqual(size.x, 4.0)
+    self.assertAlmostEqual(size.y, 8.0)
+    clamped = rect.Clamp(10.0, -10.0)
+    self.assertAlmostEqual(clamped.x, 5.0)
+    self.assertAlmostEqual(clamped.y, -2.0)
+    self.assertAlmostEqual(rect.Min().x, 1.0)
+    self.assertAlmostEqual(rect.Max().y, 6.0)
+
+    rect_from_ranges = implot.Rect(
+        implot.Range(0.0, 2.0), implot.Range(3.0, 4.0)
+    )
+    self.assertAlmostEqual(rect_from_ranges.x.max, 2.0)
+    self.assertAlmostEqual(rect_from_ranges.y.min, 3.0)
+
+    with self._plot_frame('LimitsPlot'):
+      implot.SetupAxesLimits(-10.0, 20.0, -5.0, 15.0, implot.Cond.Always)
+      limits = implot.GetPlotLimits()
+      self.assertIsInstance(limits, implot.Rect)
+      self.assertAlmostEqual(limits.x.min, -10.0)
+      self.assertAlmostEqual(limits.x.max, 20.0)
+      self.assertAlmostEqual(limits.y.min, -5.0)
+      self.assertAlmostEqual(limits.y.max, 15.0)
+
+      selection = implot.GetPlotSelection()
+      self.assertIsInstance(selection, implot.Rect)
+
   def test_setup_axis_ticks_validation(self):
     with self._plot_frame('TicksPlot'):
       implot.SetupAxisTicks(implot.Axis.X1, [0.0, 1.0, 2.0], ['a', 'b', 'c'])
@@ -349,6 +397,21 @@ class ImplotTest(absltest.TestCase):
       for fmt in invalid_specs:
         with self.subTest(invalid=fmt), self.assertRaises(ValueError):
           implot.SetupAxisFormat(implot.Axis.X1, fmt)
+
+  def test_push_style_var_accepts_int_and_float(self):
+    doc = implot.PushStyleVar.__doc__ or ''
+    int_match = re.search(r'val:\s*(?:typing\.)?(?:SupportsInt|int)\b', doc)
+    float_match = re.search(
+        r'val:\s*(?:typing\.)?(?:SupportsFloat|float)\b', doc
+    )
+    self.assertIsNotNone(int_match)
+    self.assertIsNotNone(float_match)
+    self.assertLess(int_match.start(), float_match.start())
+    with self._plot_frame('StyleVarPlot'):
+      implot.PushStyleVar(int(implot.StyleVar.PlotBorderSize), 2)
+      implot.PopStyleVar()
+      implot.PushStyleVar(int(implot.StyleVar.MinorAlpha), 0.5)
+      implot.PopStyleVar()
 
 
 if __name__ == '__main__':

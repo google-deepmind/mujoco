@@ -235,11 +235,22 @@ PYBIND11_MODULE(implot, m) {
   py::implicitly_convertible<py::tuple, ImPlotRange>();
   py::implicitly_convertible<py::list, ImPlotRange>();
 
-//   py::class_<ImPlotRect>(m, "Rect")
-//       .def(py::init<>())
-//       .def(py::init<ImPlotRange, ImPlotRange>(), py::arg("_x"), py::arg("_y"))
-//       .def_readwrite("x", &ImPlotRect::X)
-//       .def_readwrite("y", &ImPlotRect::Y);
+  py::class_<ImPlotRect>(m, "Rect")
+      .def(py::init<>())
+      .def(py::init<double, double, double, double>(),
+           py::arg("x_min"), py::arg("x_max"), py::arg("y_min"), py::arg("y_max"))
+      .def(py::init([](const ImPlotRange& x, const ImPlotRange& y) {
+        return ImPlotRect(x.Min, x.Max, y.Min, y.Max);
+      }), py::arg("x"), py::arg("y"))
+      .def_readwrite("x", &ImPlotRect::X)
+      .def_readwrite("y", &ImPlotRect::Y)
+      .def("Contains", static_cast<bool (ImPlotRect::*)(const ImPlotPoint&) const>(&ImPlotRect::Contains), py::arg("p"))
+      .def("Contains", static_cast<bool (ImPlotRect::*)(double, double) const>(&ImPlotRect::Contains), py::arg("x"), py::arg("y"))
+      .def("Size", &ImPlotRect::Size)
+      .def("Clamp", static_cast<ImPlotPoint (ImPlotRect::*)(const ImPlotPoint&) const>(&ImPlotRect::Clamp), py::arg("p"))
+      .def("Clamp", static_cast<ImPlotPoint (ImPlotRect::*)(double, double) const>(&ImPlotRect::Clamp), py::arg("x"), py::arg("y"))
+      .def("Min", &ImPlotRect::Min)
+      .def("Max", &ImPlotRect::Max);
 
   // Enumerations.
 
@@ -604,10 +615,10 @@ PYBIND11_MODULE(implot, m) {
     const ImPlotSpec spec = MakePlotSpec(flags, offset, stride, xs.size(), {{"xs", xs.size()}, {"ys", ys.size()}});
     return ImPlot::PlotDigital(label_id, xs.data(), ys.data(), static_cast<int>(xs.size()), spec);
   });
-  DEF8_F(PlotImage, (ImString, label_id, ), (ImTextureRef, tex_ref, ), (const ImPlotPoint&, bounds_min, ), (const ImPlotPoint&, bounds_max, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, tint_col, = ImVec4_One), (ImPlotImageFlags, flags, = 0), {
+  DEF8_F(PlotImage, (ImString, label_id, ), (ImTextureID, tex_ref, ), (const ImPlotPoint&, bounds_min, ), (const ImPlotPoint&, bounds_max, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, tint_col, = ImVec4_One), (ImPlotImageFlags, flags, = 0), {
     ImPlotSpec spec;
     spec.Flags = flags;
-    return ImPlot::PlotImage(label_id, tex_ref, bounds_min, bounds_max, uv0, uv1, tint_col, spec);
+    return ImPlot::PlotImage(label_id, ImTextureRef(tex_ref), bounds_min, bounds_max, uv0, uv1, tint_col, spec);
   });
   DEF5_F(PlotText, (ImString, text, ), (double, x, ), (double, y, ), (const ImVec2&, pix_offset, = ImVec2_Zero), (ImPlotTextFlags, flags, = 0), {
     ImPlotSpec spec;
@@ -692,8 +703,11 @@ PYBIND11_MODULE(implot, m) {
   DEF2(PushStyleColor, (ImPlotCol, idx, ), (ImU32, col, ));
   DEF2(PushStyleColor, (ImPlotCol, idx, ), (const ImVec4&, col, ));
   DEF1(PopStyleColor, (int, count, = 1));
-  DEF2(PushStyleVar, (ImPlotStyleVar, idx, ), (float, val, ));
+  // Register int before float so Python int values reach the int overload
+  // (which accepts both S32 and float style vars in ImPlot) instead of being
+  // converted to float and triggering an assertion on integer style vars.
   DEF2(PushStyleVar, (ImPlotStyleVar, idx, ), (int, val, ));
+  DEF2(PushStyleVar, (ImPlotStyleVar, idx, ), (float, val, ));
   DEF2(PushStyleVar, (ImPlotStyleVar, idx, ), (const ImVec2&, val, ));
   DEF1(PopStyleVar, (int, count, = 1));
   // four functions obsoleted in v1.0 of ImPlot:
