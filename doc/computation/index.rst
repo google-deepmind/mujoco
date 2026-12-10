@@ -1628,16 +1628,20 @@ representations of the constraint Jacobian and related matrices.
    constraints that have disappeared.
 
    Under the :ref:`discrete<geIntegration>` integrator with the ``Newton`` or ``CG`` solver, :ref:`mj_forward` and
-   :ref:`mj_step` skip computing ``qacc_smooth`` and ``efc_b`` (setting both to zero) and start the solver directly
-   from ``qacc_warmstart`` when all of the following hold:
+   :ref:`mj_step` skip computing ``qacc_smooth`` and ``efc_b`` (zeroing constrained DOFs of ``qacc_smooth`` and
+   ``efc_b``) and start the solver directly from ``qacc_warmstart`` when all of the following hold:
 
-   - The effective metric is active, :ref:`warmstart<option-flag-warmstart>` is enabled, and
-     :ref:`IPC<option-flag-ipc>` is off.
+   - The effective metric is active on a model that may add terms beyond inertia, joint spring/damper, and fluid drag
+     (flex elasticity/passive contact, tendon spring/damper, or actuator gain/bias, including 1-DOF entries folded
+     into ``qH``), :ref:`warmstart<option-flag-warmstart>` is enabled, and :ref:`IPC<option-flag-ipc>` is off.
    - :ref:`NoSlip<soNoSlip>` is off or in primal mode (:ref:`primalnoslip<option-flag-primalnoslip>`).
    - :ref:`iterations<option-iterations>` is positive and ``nefc > 0``.
    - For ``CG``, the model has no 1D bending rods (``CG`` with 1D bending rods keeps computing ``qacc_smooth``).
-   - Either :ref:`islands<option-flag-island>` are discovered with every awake DOF in a constrained island, or the
-     solver runs monolithically with all DOFs awake (including when :ref:`sleep<option-flag-sleep>` is off).
+   - Either :ref:`islands<option-flag-island>` are active with every awake unconstrained DOF governed solely by
+     the factored ``qH``/``qLD`` backbone (no flex stiffness, passive contact, or multi-DOF rank-1 coupling on
+     unconstrained DOFs, in which case unconstrained DOFs are solved directly while constrained islands skip
+     ``qacc_smooth``), or the solver runs monolithically with all DOFs awake (including when
+     :ref:`sleep<option-flag-sleep>` is off).
 
    To obtain ``qacc_smooth`` on such steps, call :ref:`mj_fwdAcceleration` after :ref:`mj_forward`; ``efc_b`` can
    then be computed as :math:`J \cdot \mathtt{qacc\_smooth} - \mathtt{efc\_aref}` (e.g., via :ref:`mj_mulJacVec`).

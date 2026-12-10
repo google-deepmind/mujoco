@@ -149,9 +149,16 @@ MJAPI void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum
 // holds the sparse flex factor, and sleep is off
 int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver);
 
-// return 1 when forward dynamics can skip qacc_smooth and efc_b under constrained discrete Newton
-// (warmstart enabled, no IPC, no dual NoSlip, every awake DOF in a constrained island)
+// return smooth-solve skip mode for constrained discrete primal solvers (Newton and CG):
+//   0: compute full qacc_smooth and efc_b (normal warmstart)
+//   1: skip all awake DOFs (every awake DOF in a constrained island, or monolithic solve)
+//   2: skip constrained islands (island_nefc > 0) and solve remaining awake unconstrained
+//      backbone-only DOFs via the already-factored qH/qLD backbone
 int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d);
+
+// zero x on constrained islands (island_nefc > 0) and solve awake unconstrained DOFs via the
+// pre-factored qH/qLD backbone (leaving sleeping DOFs untouched); requires mode 2 above
+void mj_effSolveUnconstrained(const mjModel* m, mjData* d, mjtNum* x);
 
 // pre-fill aggregated contact CSR single-threaded before parallel island solves read it
 void mj_effEnsureConK(mjData* d);

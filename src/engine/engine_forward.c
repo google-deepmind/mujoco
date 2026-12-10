@@ -1044,7 +1044,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
 }
 
 
-// add up all non-constraint forces, compute qacc_smooth (unless skip_smooth is set)
+// add up all non-constraint forces, compute qacc_smooth (0: all, 1: skip, 2: unconstrained)
 static void fwdAcceleration(const mjModel* m, mjData* d, int skip_smooth) {
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
   int nv;
@@ -1072,7 +1072,7 @@ static void fwdAcceleration(const mjModel* m, mjData* d, int skip_smooth) {
   // the linearly-implicit dynamics, (M + K)*qacc_smooth = qfrc_smooth + c, so the constraint
   // solver, the no-constraint shortcut and the warmstart all see one consistent metric.
   if (d->efm_active) {
-    if (skip_smooth) {
+    if (skip_smooth == 1) {
       if (!sleep_filter) {
         mju_zero(d->qacc_smooth, nv);
       } else {
@@ -1083,6 +1083,10 @@ static void fwdAcceleration(const mjModel* m, mjData* d, int skip_smooth) {
       if (d->threadpool) {
         mj_effEnsureConK(d);
       }
+      return;
+    }
+    if (skip_smooth == 2) {
+      mj_effSolveUnconstrained(m, d, d->qacc_smooth);
       return;
     }
     mj_markStack(d);
@@ -1218,10 +1222,11 @@ static void warmstart(const mjModel* m, mjData* d) {
 // mju_dispatch callback: solve one island
 static void solveIslandTask(const mjModel* m, mjData* d, void* arg, int thread_id, int island) {
   int skip_smooth = arg ? *(const int*)arg : 0;
+  int flg_skip = skip_smooth && d->island_nefc[island] > 0;
   if (m->opt.solver == mjSOL_NEWTON) {
-    mj_solNewton_island(m, d, island, m->opt.iterations, skip_smooth);
+    mj_solNewton_island(m, d, island, m->opt.iterations, flg_skip);
   } else if (m->opt.solver == mjSOL_CG) {
-    mj_solCG_island(m, d, island, m->opt.iterations, skip_smooth);
+    mj_solCG_island(m, d, island, m->opt.iterations, flg_skip);
   } else {
     mj_solPGS_island(m, d, island, m->opt.iterations);
   }
@@ -1286,14 +1291,24 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
     return;
   }
 
-  // when qacc_smooth was skipped (constrained discrete Newton/CG), zero efc_b and start directly
-  // from qacc_warmstart (sleeping DOFs stay at zero)
+  // when qacc_smooth was skipped (constrained discrete Newton/CG), zero efc_b and start
+  // constrained DOFs from qacc_warmstart; under mode 2, copy solved qacc_smooth onto awake
+  // unconstrained tail DOFs (sleeping DOFs stay at zero)
   if (skip_smooth) {
     mju_zero(d->efc_b, nefc);
     mju_copy(d->qacc, d->qacc_warmstart, nv);
-    if (mjENABLED(mjENBL_SLEEP) && d->nisland > 0 && d->nidof < nv) {
-      for (int i=d->nidof; i < nv; i++) {
-        d->qacc[d->map_idof2dof[i]] = 0;
+    if (d->nisland > 0 && d->nidof < nv) {
+      if (skip_smooth == 2) {
+        int sleep_on = mjENABLED(mjENBL_SLEEP);
+        for (int i=d->nidof; i < nv; i++) {
+          int dof = d->map_idof2dof[i];
+          d->qacc[dof] = (sleep_on && !d->tree_awake[m->dof_treeid[dof]])
+                         ? 0 : d->qacc_smooth[dof];
+        }
+      } else if (mjENABLED(mjENBL_SLEEP)) {
+        for (int i=d->nidof; i < nv; i++) {
+          d->qacc[d->map_idof2dof[i]] = 0;
+        }
       }
     }
   } else {
@@ -1324,7 +1339,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       nidof = d->nidof;
       if (nisland == 1 && nidof == nv) {
         mju_copy(d->ifrc_smooth,     d->qfrc_smooth,     nv);
-        if (skip_smooth) {
+        if (skip_smooth == 1) {
           mju_zero(d->iacc_smooth,   nv);
         } else {
           mju_copy(d->iacc_smooth,   d->qacc_smooth,     nv);
@@ -1332,7 +1347,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
         mju_copy(d->iacc,            d->qacc,            nv);
       } else {
         mju_gather(d->ifrc_smooth,     d->qfrc_smooth,     d->map_idof2dof, nidof);
-        if (skip_smooth) {
+        if (skip_smooth == 1) {
           mju_zero(d->iacc_smooth,   nidof);
         } else {
           mju_gather(d->iacc_smooth,   d->qacc_smooth,     d->map_idof2dof, nidof);
@@ -2716,7 +2731,7 @@ static void fwdConstraintStage(const mjModel* m, mjData* d, int skip_smooth) {
 
 
 // effective actuation, deferred discrete constraint prep, and smooth acceleration;
-// returns 1 when qacc_smooth was skipped (threaded into fwdConstraintStage)
+// returns skip mode (0/1/2, see mj_effSkipQaccSmooth; threaded into fwdConstraintStage)
 static int fwdMetricAcc(const mjModel* m, mjData* d, int flg_diag) {
   TM_START;
   mj_effActuation(m, d, /*flg_factor=*/1);

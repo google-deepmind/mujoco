@@ -4594,15 +4594,97 @@ int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver) {
 }
 
 
-// return 1 when forward dynamics can skip qacc_smooth and efc_b under constrained discrete primal
-// solvers (Newton and CG): requires active effective metric, Newton or CG solver, warmstart
-// enabled, no IPC, no dual NoSlip, positive iteration budget, nefc > 0, and every awake DOF
-// belonging to a constrained island (or monolithic solve with all DOFs awake)
+// return 1 if the model may add metric terms beyond M/joint diag/fluid (flex elasticity/passive
+// contact, tendon spring/damper, or actuator gain/bias, including 1-DOF entries folded into qH);
+// model-level so sleep-invariant
+static int effHasCoupling(const mjModel* m) {
+  if (mj_effFlexAny(m)) {
+    return 1;
+  }
+  if (mj_effCouplings(m)) {
+    for (int i=0; i < m->ntendon; i++) {
+      if (mj_effTendonPossible(m, i)) {
+        return 1;
+      }
+    }
+    for (int i=0; i < m->nactuator; i++) {
+      if (mj_effActuatorPossible(m, i)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+
+// return 1 if every awake unconstrained DOF (tree_island < 0 or island_nefc == 0) is strictly
+// governed by the factored qH/qLD backbone (no flex stiffness CSR, no matrix-free flex, no
+// passive contact, and no multi-DOF rank-1 tendon/actuator/twist coupling touching it)
+static int effSkipUnconstrainedOK(const mjModel* m, const mjData* d) {
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
+  if (d->nefmK) {
+    for (int i=0; i < d->nisland; i++) {
+      if (d->island_nefc[i] > 0) {
+        continue;
+      }
+      int inv = d->island_nv[i];
+      const int* idof2dof = d->map_idof2dof + d->island_idofadr[i];
+      for (int k=0; k < inv; k++) {
+        if (d->efm_K_rownnz[idof2dof[k]] > 0) {
+          return 0;
+        }
+      }
+    }
+    for (int i=d->nidof; i < m->nv; i++) {
+      int dof = d->map_idof2dof[i];
+      if (d->efm_K_rownnz[dof] > 0 && (!sleep_filter || d->tree_awake[m->dof_treeid[dof]])) {
+        return 0;
+      }
+    }
+  }
+  if (!efmGeneralCSR(d) && m->nflex && !effNoMatrixFree(d)) {
+    int interp_asm = d->nefmK && mjd_flexInterpAssemblable(m);
+    for (int f=0; f < m->nflex; f++) {
+      if (!flexMatrixFree(m, d, f, interp_asm, /*gen_csr=*/0)) {
+        continue;
+      }
+      int fi = flexIsland(m, d, f);
+      if (fi < 0 ? (!sleep_filter || mj_sleepState(m, d, mjOBJ_FLEX, f) == mjS_AWAKE)
+                 : d->island_nefc[fi] == 0) {
+        return 0;
+      }
+    }
+  }
+  mjEffRank1Iter it = {0};
+  mjEffRank1 e;
+  while (mj_effRank1Next(m, d, &it, &e, /*flg_contact=*/1)) {
+    if (it.cls != 2 && e.nnz <= 1) {
+      continue;
+    }
+    for (int a=0; a < e.nnz; a++) {
+      int dof = e.colind[a];
+      int isl = d->dof_island[dof];
+      if (isl >= 0 ? d->island_nefc[isl] == 0
+                   : (!sleep_filter || d->tree_awake[m->dof_treeid[dof]])) {
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+
+// return smooth-solve skip mode for constrained discrete primal solvers (Newton and CG):
+//   0: compute full qacc_smooth and efc_b (normal warmstart)
+//   1: skip all awake DOFs (every awake DOF in a constrained island, or monolithic solve)
+//   2: skip constrained islands (island_nefc > 0) and solve remaining awake unconstrained
+//      backbone-only DOFs via the already-factored qH/qLD backbone
 int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d) {
   if (!d->efm_active || (m->opt.solver != mjSOL_NEWTON && m->opt.solver != mjSOL_CG) ||
       mjDISABLED(mjDSBL_WARMSTART) || mjENABLED(mjENBL_IPC) ||
       m->opt.iterations <= 0 || d->nefc == 0 ||
-      (m->opt.noslip_iterations > 0 && !mjENABLED(mjENBL_PRIMALNOSLIP))) {
+      (m->opt.noslip_iterations > 0 && !mjENABLED(mjENBL_PRIMALNOSLIP)) ||
+      !effHasCoupling(m)) {
     return 0;
   }
   // 1D bending rods have O(N^4) conditioning under CG's diagonal preconditioner, whereas their
@@ -4614,20 +4696,65 @@ int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d) {
       }
     }
   }
-  if (d->nisland > 0 && !mj_effCGMonolithic(m, d, m->opt.solver)) {
+  if (!mjDISABLED(mjDSBL_ISLAND) && d->nisland > 0 && !mj_effCGMonolithic(m, d, m->opt.solver)) {
     int nv_expected = mjENABLED(mjENBL_SLEEP) ? d->nv_awake : m->nv;
-    if (d->nidof != nv_expected) {
-      return 0;
-    }
-    for (int i=0; i < d->nisland; i++) {
+    int all_constrained = (d->nidof == nv_expected);
+    for (int i=0; all_constrained && i < d->nisland; i++) {
       if (d->island_nefc[i] == 0) {
-        return 0;
+        all_constrained = 0;
       }
     }
+    return all_constrained ? 1 : (effSkipUnconstrainedOK(m, d) ? 2 : 0);
   } else if (mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv) {
     return 0;
   }
   return 1;
+}
+
+
+// zero x on constrained islands (island_nefc > 0) and solve awake unconstrained DOFs via the
+// pre-factored qH/qLD backbone (leaving sleeping DOFs untouched)
+void mj_effSolveUnconstrained(const mjModel* m, mjData* d, mjtNum* x) {
+  if (d->threadpool) {
+    mj_effEnsureConK(d);
+  }
+  int use_qH = mj_effUseQH(d);
+  const mjtNum* qLD = use_qH ? d->qH : d->qLD;
+  const mjtNum* qLDiagInv = use_qH ? d->qHDiagInv : d->qLDiagInv;
+  int nisland = d->nisland;
+  for (int i=0; i < nisland; i++) {
+    int inv = d->island_nv[i];
+    const int* idof2dof = d->map_idof2dof + d->island_idofadr[i];
+    if (d->island_nefc[i] > 0) {
+      for (int k=0; k < inv; k++) {
+        x[idof2dof[k]] = 0;
+      }
+    } else if (inv > 0) {
+      for (int k=0; k < inv; k++) {
+        int g = idof2dof[k];
+        mjtNum v = d->qfrc_smooth[g] + d->efm_c[g];
+        x[g] = d->efm_ca ? (v + d->efm_ca[g]) : v;
+      }
+      mj_solveLD(x, qLD, qLDiagInv, inv, 1, m->M_rownnz, m->M_rowadr, m->M_colind, idof2dof);
+    }
+  }
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
+  int last_tree = d->island_itreeadr[nisland - 1] + d->island_ntree[nisland - 1];
+  for (int ti=last_tree; ti < m->ntree; ti++) {
+    int t = d->map_itree2tree[ti];
+    int tnv = m->tree_dofnum[t];
+    if (tnv <= 0 || (sleep_filter && !d->tree_awake[t])) {
+      continue;
+    }
+    int g0 = m->tree_dofadr[t];
+    for (int r=0; r < tnv; r++) {
+      int g = g0 + r;
+      mjtNum v = d->qfrc_smooth[g] + d->efm_c[g];
+      x[g] = d->efm_ca ? (v + d->efm_ca[g]) : v;
+    }
+    mj_solveLD(x, qLD, qLDiagInv, tnv, 1, m->M_rownnz, m->M_rowadr, m->M_colind,
+               d->map_idof2dof + d->map_dof2idof[g0]);
+  }
 }
 
 

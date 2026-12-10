@@ -1943,7 +1943,7 @@ static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* c
     int idofadr           = d->island_idofadr[island];
     ctx->qfrc_smooth      = d->ifrc_smooth       + idofadr;
     ctx->qfrc_constraint  = d->ifrc_constraint   + idofadr;
-    ctx->qacc_smooth      = flg_skip_smooth ? NULL : d->iacc_smooth + idofadr;
+    ctx->qacc_smooth      = (flg_skip_smooth && ctx->nefc > 0) ? NULL : d->iacc_smooth + idofadr;
     ctx->qacc             = d->iacc              + idofadr;
 
     // efc arrays

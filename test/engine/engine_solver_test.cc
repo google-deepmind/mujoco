@@ -1375,12 +1375,14 @@ TEST_F(SolverTest, Discrete2DFlexNewtonThreadPool) {
   MjDataPtr data_threaded = MakeData(model);
   mju_threadpool(data_threaded.get(), 4);
 
-  // Zero-RHS step (bn == 0 <= mjMINVAL): mj_effSolve still pre-factors efm_L
-  // when d->threadpool is bound, before the 2 islands dispatch in parallel.
+  // Zero-RHS step (bn == 0 <= mjMINVAL): the rigid-tail per-island skip leaves
+  // effChol unreserved during mj_forward because the only unconstrained body
+  // is a free rigid sphere. Explicit mj_fwdAcceleration still reserves and
+  // pre-factors efm_L when d->threadpool is bound.
   mj_forward(model.get(), data_single.get());
   mj_forward(model.get(), data_threaded.get());
   ASSERT_EQ(data_threaded->nisland, 2);
-  EXPECT_EQ(data_threaded->efm_L[0], 1);
+  EXPECT_TRUE(data_threaded->nefmL == 0 || data_threaded->efm_L[0] < 0);
   // Both 8x8 islands (nv = 192 each, offset after 6 freejoint DOFs) adopt
   // nontrivial perm and have solver_nnz well below natural-order fill (~17.5k)
   for (int isl = 0; isl < 2; isl++) {
@@ -1390,6 +1392,9 @@ TEST_F(SolverTest, Discrete2DFlexNewtonThreadPool) {
   for (int i = 0; i < model->nv; i++) {
     EXPECT_MJTNUM_EQ(data_threaded->qacc[i], data_single->qacc[i]);
   }
+  mj_fwdAcceleration(model.get(), data_threaded.get());
+  ASSERT_GT(data_threaded->nefmL, 0);
+  EXPECT_EQ(data_threaded->efm_L[0], 1);
 
   // Nonzero gravity step: single-threaded, multi-threaded, no-island, and dense
   // Newton all match.
