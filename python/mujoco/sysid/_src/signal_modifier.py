@@ -318,10 +318,17 @@ def normalize_residual(
     residual: np.ndarray,
     measured_data: np.ndarray,
 ) -> np.ndarray:
-  """Normalize the residual by the standard deviation of the measured data.
+  """Normalize each residual channel by ``||measured_data||_2 / sqrt(2)``.
+
+  Channels with no measured signal have no scale to normalize by, so their
+  residuals are left unscaled.
 
   Args:
     residual: Residual array, shape ``(n_timesteps, n_sensors)``.
     measured_data: Measured data array, same shape as *residual*.
+
+  Returns:
+    Normalized residual array with the same shape as *residual*.
   """
-  return residual / (np.linalg.norm(measured_data, axis=0) / np.sqrt(2))
+  scale = np.linalg.norm(measured_data, axis=0) / np.sqrt(2)
+  return residual / np.where(scale == 0, 1.0, scale)
