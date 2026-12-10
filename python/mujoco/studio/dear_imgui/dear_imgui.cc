@@ -15,7 +15,9 @@
 #include <cfloat>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <tuple>
+#include <utility>
 #define NAMESPACE ImGui
 #include "dear_imgui_macros.h"
 #include <imgui.h>
@@ -29,7 +31,41 @@
 // NOLINTBEGIN(whitespace/line_length)
 
 namespace py = pybind11;
-using ImString = const char*;
+
+// Non-null C-string wrapper: rejects Python None with TypeError (unlike raw
+// `const char*`, which pybind11 converts from None to nullptr) while forwarding
+// implicitly to `const char*` in C++ calls.
+struct DearImGuiString {
+  std::string value;
+  const char* c_str() const { return value.c_str(); }
+  operator const char*() const { return value.c_str(); }  // NOLINT(runtime/explicit)
+};
+
+PYBIND11_NAMESPACE_BEGIN(PYBIND11_NAMESPACE)
+namespace detail {
+template <>
+struct type_caster<DearImGuiString> {
+  PYBIND11_TYPE_CASTER(DearImGuiString, const_name("str"));
+
+  bool load(handle src, bool convert) {
+    string_caster<std::string> caster;
+    if (!caster.load(src, convert)) {
+      return false;
+    }
+    value.value = std::move(static_cast<std::string&>(caster));
+    return true;
+  }
+
+  static handle cast(const DearImGuiString& src, return_value_policy policy,
+                     handle parent) {
+    return string_caster<std::string>::cast(src.value, policy, parent);
+  }
+};
+}  // namespace detail
+PYBIND11_NAMESPACE_END(PYBIND11_NAMESPACE)
+
+using ImString = DearImGuiString;
+using ImNullableString = const char*;
 static constexpr const ImVec2 ImVec2_Zero = ImVec2(0.0f, 0.0f);
 static constexpr const ImVec2 ImVec2_One = ImVec2(1.0f, 1.0f);
 static constexpr const ImVec2 ImVec2_Min_Zero = ImVec2(-FLT_MIN, 0.0f);
@@ -163,8 +199,8 @@ PYBIND11_MODULE(dear_imgui, m) {
       .def("AddTriangleFilled", &ImDrawList::AddTriangleFilled, py::arg("p1"), py::arg("p2"), py::arg("p3"), py::arg("col"))
       .def("AddCircle", &ImDrawList::AddCircle, py::arg("center"), py::arg("radius"), py::arg("col"), py::arg("num_segments") = 0, py::arg("thickness") = 1.0f)
       .def("AddCircleFilled", &ImDrawList::AddCircleFilled, py::arg("center"), py::arg("radius"), py::arg("col"), py::arg("num_segments") = 0)
-      .def("AddText", [](ImDrawList& self, const ImVec2& pos, ImU32 col, const char* text) {
-        self.AddText(pos, col, text);
+      .def("AddText", [](ImDrawList& self, const ImVec2& pos, ImU32 col, const std::string& text) {
+        self.AddText(pos, col, text.c_str());
       }, py::arg("pos"), py::arg("col"), py::arg("text"))
       .def("AddPolyline", [](ImDrawList& self, const std::vector<ImVec2>& points, ImU32 col, float thickness, ImDrawFlags flags) {
         self.AddPolyline(points.data(), static_cast<int>(points.size()), col, thickness, flags);
@@ -954,7 +990,7 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF3(SetWindowPos, (ImString, name, ), (const ImVec2&, pos, ), (ImGuiCond, cond, = 0));
   DEF3(SetWindowSize, (ImString, name, ), (const ImVec2&, size, ), (ImGuiCond, cond, = 0));
   DEF3(SetWindowCollapsed, (ImString, name, ), (bool, collapsed, ), (ImGuiCond, cond, = 0));
-  DEF1(SetWindowFocus, (ImString, name, ));
+  DEF1(SetWindowFocus, (ImNullableString, name, ));
   DEF0(GetContentRegionAvail);
   DEF0(GetContentRegionMax);
   DEF0(GetWindowContentRegionMin);
@@ -1017,11 +1053,9 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF0(GetFrameHeight);
   DEF0(GetFrameHeightWithSpacing);
   DEF1(PushID, (ImString, str_id, ));
-  DEF2(PushID, (ImString, str_id_begin, ), (ImString, str_id_end, ));
   DEF1(PushID, (int, int_id, ));
   DEF0(PopID);
   DEF1(GetID, (ImString, str_id, ));
-  DEF2(GetID, (ImString, str_id_begin, ), (ImString, str_id_end, ));
   DEF2_F(DockSpaceOverMainViewport, (ImGuiID, id, = 0), (ImGuiDockNodeFlags, flags, = 0), {
     return ImGui::DockSpaceOverViewport(id, nullptr, flags);
   });
@@ -1056,22 +1090,22 @@ PYBIND11_MODULE(dear_imgui, m) {
     ImGui::TextUnformatted(txt);
   });
   DEF1_F(Text, (ImString, txt, ), {
-    return ImGui::Text("%s", txt);
+    return ImGui::Text("%s", txt.c_str());
   });
   DEF2_F(TextColored, (const ImVec4&, col, ), (ImString, txt, ), {
-    return ImGui::TextColored(col, "%s", txt);
+    return ImGui::TextColored(col, "%s", txt.c_str());
   });
   DEF1_F(TextDisabled, (ImString, txt, ), {
-    return ImGui::TextDisabled("%s", txt);
+    return ImGui::TextDisabled("%s", txt.c_str());
   });
   DEF1_F(TextWrapped, (ImString, txt, ), {
-    return ImGui::TextWrapped("%s", txt);
+    return ImGui::TextWrapped("%s", txt.c_str());
   });
   DEF2_F(LabelText, (ImString, label, ), (ImString, txt, ), {
-    return ImGui::LabelText(label, "%s", txt);
+    return ImGui::LabelText(label, "%s", txt.c_str());
   });
   DEF1_F(BulletText, (ImString, txt, ), {
-    return ImGui::BulletText("%s", txt);
+    return ImGui::BulletText("%s", txt.c_str());
   });
   DEF1(SeparatorText, (ImString, label, ));
   DEF2(Button, (ImString, label, ), (const ImVec2&, size, = ImVec2_Zero));
@@ -1083,10 +1117,10 @@ PYBIND11_MODULE(dear_imgui, m) {
     return std::make_tuple(result, *v);
   });
   DEF2(RadioButton, (ImString, label, ), (bool, active, ));
-  DEF3(ProgressBar, (float, fraction, ), (const ImVec2&, size_arg, = ImVec2_Min_Zero), (ImString, overlay, = nullptr));
+  DEF3(ProgressBar, (float, fraction, ), (const ImVec2&, size_arg, = ImVec2_Min_Zero), (ImNullableString, overlay, = nullptr));
   DEF0(Bullet);
   DEF1(TextLink, (ImString, label, ));
-  DEF2(TextLinkOpenURL, (ImString, label, ), (ImString, url, = nullptr));
+  DEF2(TextLinkOpenURL, (ImString, label, ), (ImNullableString, url, = nullptr));
   DEF6_F(Image, (long, user_texture_id, ), (const ImVec2&, image_size, ), (const ImVec2&, uv0, = ImVec2_Zero), (const ImVec2&, uv1, = ImVec2_One), (const ImVec4&, tint_col, = ImVec4_One), (const ImVec4&, border_col, = ImVec4_Zero), {
     return ImGui::Image(reinterpret_cast<void*>(user_texture_id), image_size, uv0, uv1, tint_col, border_col);
   });
@@ -1098,15 +1132,15 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF0(EndCombo);
   m.def(
       "Combo",
-      [](const char* label, int current_item, std::vector<std::string> items,
-         int popup_max_height_in_items) {
+      [](const std::string& label, int current_item,
+         std::vector<std::string> items, int popup_max_height_in_items) {
         std::vector<const char*> items_ptr;
         items_ptr.reserve(items.size());
         for (const auto& item : items) {
           items_ptr.push_back(item.c_str());
         }
         const auto result =
-            ImGui::Combo(label, &current_item, items_ptr.data(),
+            ImGui::Combo(label.c_str(), &current_item, items_ptr.data(),
                          items_ptr.size(), popup_max_height_in_items);
         return std::make_tuple(result, current_item);
       },
@@ -1114,10 +1148,14 @@ PYBIND11_MODULE(dear_imgui, m) {
       py::arg("popup_max_height_in_items") = -1);
   m.def(
       "ComboStr",
-      [](const char* label, int current_item,
-         const char* items_separated_by_zeros, int popup_max_height_in_items) {
+      [](const std::string& label, int current_item,
+         std::string items_separated_by_zeros, int popup_max_height_in_items) {
+        // ImGui::Combo scans until a double NUL terminator; append one so
+        // ordinary Python strings without trailing NULs cannot over-read.
+        items_separated_by_zeros.push_back('\0');
         const auto result =
-            ImGui::Combo(label, &current_item, items_separated_by_zeros,
+            ImGui::Combo(label.c_str(), &current_item,
+                         items_separated_by_zeros.c_str(),
                          popup_max_height_in_items);
         return std::make_tuple(result, current_item);
       },
@@ -1212,11 +1250,11 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF1(SetColorEditOptions, (ImGuiColorEditFlags, flags, ));
   DEF1(TreeNode, (ImString, label, ));
   DEF2_F(TreeNode, (ImString, str_id, ), (ImString, txt, ), {
-    return ImGui::TreeNode(str_id, "%s", txt);
+    return ImGui::TreeNode(str_id, "%s", txt.c_str());
   });
   DEF2(TreeNodeEx, (ImString, label, ), (ImGuiTreeNodeFlags, flags, = 0));
   DEF3_F(TreeNodeEx, (ImString, str_id, ), (ImGuiTreeNodeFlags, flags, ), (ImString, txt, ), {
-    return ImGui::TreeNodeEx(str_id, flags, "%s", txt);
+    return ImGui::TreeNodeEx(str_id, flags, "%s", txt.c_str());
   });
   DEF1(TreePush, (ImString, str_id, ));
   DEF0(TreePop);
@@ -1237,26 +1275,26 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF2(Value, (ImString, prefix, ), (bool, b, ));
   DEF2(Value, (ImString, prefix, ), (int, v, ));
   DEF2(Value, (ImString, prefix, ), (unsigned int, v, ));
-  DEF3(Value, (ImString, prefix, ), (float, v, ), (ImString, float_format, = nullptr));
+  DEF3(Value, (ImString, prefix, ), (float, v, ), (ImNullableString, float_format, = nullptr));
   DEF0(BeginMenuBar);
   DEF0(EndMenuBar);
   DEF0(BeginMainMenuBar);
   DEF0(EndMainMenuBar);
   DEF2(BeginMenu, (ImString, label, ), (bool, enabled, = true));
   DEF0(EndMenu);
-  DEF4(MenuItem, (ImString, label, ), (ImString, shortcut, = nullptr), (bool, selected, = false), (bool, enabled, = true));
-  DEF4_F(MenuItem, (ImString, label, ), (ImString, shortcut, ), (bool*, p_selected, ), (bool, enabled, = true), {
+  DEF4(MenuItem, (ImString, label, ), (ImNullableString, shortcut, = nullptr), (bool, selected, = false), (bool, enabled, = true));
+  DEF4_F(MenuItem, (ImString, label, ), (ImNullableString, shortcut, ), (bool*, p_selected, ), (bool, enabled, = true), {
     const auto result = ImGui::MenuItem(label, shortcut, p_selected, enabled);
     return std::make_tuple(result, *p_selected);
   });
   DEF0(BeginTooltip);
   DEF0(EndTooltip);
   DEF1_F(SetTooltip, (ImString, txt, ), {
-    return ImGui::SetTooltip("%s", txt);
+    return ImGui::SetTooltip("%s", txt.c_str());
   });
   DEF0(BeginItemTooltip);
   DEF1_F(SetItemTooltip, (ImString, txt, ), {
-    return ImGui::SetItemTooltip("%s", txt);
+    return ImGui::SetItemTooltip("%s", txt.c_str());
   });
   DEF2(BeginPopup, (ImString, str_id, ), (ImGuiWindowFlags, flags, = 0));
   DEF3_F(BeginPopupModal, (ImString, name, ), (std::optional<bool>, p_open, = std::nullopt), (ImGuiWindowFlags, flags, = 0), {
@@ -1267,11 +1305,11 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF0(EndPopup);
   DEF2(OpenPopup, (ImString, str_id, ), (ImGuiPopupFlags, popup_flags, = 0));
   DEF2(OpenPopup, (ImGuiID, id, ), (ImGuiPopupFlags, popup_flags, = 0));
-  DEF2(OpenPopupOnItemClick, (ImString, str_id, = nullptr), (ImGuiPopupFlags, popup_flags, = 0));
+  DEF2(OpenPopupOnItemClick, (ImNullableString, str_id, = nullptr), (ImGuiPopupFlags, popup_flags, = 0));
   DEF0(CloseCurrentPopup);
-  DEF2(BeginPopupContextItem, (ImString, str_id, = nullptr), (ImGuiPopupFlags, popup_flags, = 0));
-  DEF2(BeginPopupContextWindow, (ImString, str_id, = nullptr), (ImGuiPopupFlags, popup_flags, = 0));
-  DEF2(BeginPopupContextVoid, (ImString, str_id, = nullptr), (ImGuiPopupFlags, popup_flags, = 0));
+  DEF2(BeginPopupContextItem, (ImNullableString, str_id, = nullptr), (ImGuiPopupFlags, popup_flags, = 0));
+  DEF2(BeginPopupContextWindow, (ImNullableString, str_id, = nullptr), (ImGuiPopupFlags, popup_flags, = 0));
+  DEF2(BeginPopupContextVoid, (ImNullableString, str_id, = nullptr), (ImGuiPopupFlags, popup_flags, = 0));
   DEF2(IsPopupOpen, (ImString, str_id, ), (ImGuiPopupFlags, flags, = 0));
   DEF5(BeginTable, (ImString, str_id, ), (int, columns, ), (ImGuiTableFlags, flags, = 0), (const ImVec2&, outer_size, = ImVec2_Zero), (float, inner_width, = 0.0f));
   DEF0(EndTable);
@@ -1291,7 +1329,7 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF2(TableSetColumnEnabled, (int, column_n, ), (bool, v, ));
   DEF0(TableGetHoveredColumn);
   DEF3(TableSetBgColor, (ImGuiTableBgTarget, target, ), (ImU32, color, ), (int, column_n, = -1));
-  DEF3(Columns, (int, count, = 1), (ImString, id, = nullptr), (bool, border, = true));
+  DEF3(Columns, (int, count, = 1), (ImNullableString, id, = nullptr), (bool, border, = true));
   DEF0(NextColumn);
   DEF0(GetColumnIndex);
   DEF1(GetColumnWidth, (int, column_index, = -1));
@@ -1344,7 +1382,12 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF2(IsRectVisible, (const ImVec2&, rect_min, ), (const ImVec2&, rect_max, ));
   DEF0(GetTime);
   DEF0(GetFrameCount);
-  DEF4(CalcTextSize, (ImString, text, ), (ImString, text_end, = nullptr), (bool, hide_text_after_double_hash, = false), (float, wrap_width, = -1.0f));
+  // text_end is restricted to None because Python strings do not share a
+  // buffer; slice text in Python instead.
+  DEF4_F(CalcTextSize, (ImString, text, ), (py::none, text_end, = py::none()), (bool, hide_text_after_double_hash, = false), (float, wrap_width, = -1.0f), {
+    (void)text_end;
+    return ImGui::CalcTextSize(text, nullptr, hide_text_after_double_hash, wrap_width);
+  });
   DEF1(ColorConvertU32ToFloat4, (ImU32, in, ));
   DEF1(ColorConvertFloat4ToU32, (const ImVec4&, in, ));
   DEF6(ColorConvertRGBtoHSV, (float, r, ), (float, g, ), (float, b, ), (float&, out_h, ), (float&, out_s, ), (float&, out_v, ));

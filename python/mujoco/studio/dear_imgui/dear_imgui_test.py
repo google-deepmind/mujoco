@@ -1,0 +1,143 @@
+# Copyright 2026 DeepMind Technologies Limited
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from collections.abc import Iterator
+import contextlib
+
+from absl.testing import absltest
+
+from mujoco.studio.dear_imgui import dear_imgui as imgui
+
+
+class DearImguiTest(absltest.TestCase):
+
+  def setUp(self):
+    super().setUp()
+    self._ctx = imgui.CreateContext()
+    self.addCleanup(imgui.DestroyContext, self._ctx)
+    io = imgui.GetIO()
+    io.DisplaySize = imgui.Vec2(800, 600)
+    io.BackendFlags |= int(imgui.BackendFlags.RendererHasTextures)
+    io.WantSaveIniSettings = False
+
+  @contextlib.contextmanager
+  def _frame(self, window_name: str = 'TestWindow') -> Iterator[None]:
+    imgui.NewFrame()
+    opened, _ = imgui.Begin(window_name)
+    try:
+      self.assertTrue(opened)
+      yield
+    finally:
+      imgui.End()
+      imgui.Render()
+
+  def test_begin_p_open_none_and_bool(self):
+    imgui.NewFrame()
+    opened_default, open_default = imgui.Begin('DefaultWindow')
+    imgui.End()
+    opened_none, open_none = imgui.Begin('NoneWindow', None)
+    imgui.End()
+    opened_true, open_true = imgui.Begin('OpenWindow', True)
+    imgui.End()
+    opened_false, open_false = imgui.Begin('ClosedWindow', False)
+    imgui.End()
+    imgui.Render()
+
+    self.assertTrue(opened_default)
+    self.assertTrue(open_default)
+    self.assertTrue(opened_none)
+    self.assertTrue(open_none)
+    self.assertTrue(opened_true)
+    self.assertTrue(open_true)
+    self.assertTrue(opened_false)
+    self.assertFalse(open_false)
+
+  def test_begin_popup_modal_p_open_none_and_bool(self):
+    with self._frame():
+      imgui.OpenPopup('ModalDefault')
+      opened_default, open_default = imgui.BeginPopupModal('ModalDefault')
+      self.assertTrue(opened_default)
+      self.assertTrue(open_default)
+      imgui.EndPopup()
+
+      imgui.OpenPopup('ModalNone')
+      opened_none, open_none = imgui.BeginPopupModal('ModalNone', None)
+      self.assertTrue(opened_none)
+      self.assertTrue(open_none)
+      imgui.EndPopup()
+
+      imgui.OpenPopup('ModalOpen')
+      opened_true, open_true = imgui.BeginPopupModal('ModalOpen', True)
+      self.assertTrue(opened_true)
+      self.assertTrue(open_true)
+      imgui.EndPopup()
+
+      imgui.OpenPopup('ModalClosed')
+      opened_false, open_false = imgui.BeginPopupModal('ModalClosed', False)
+      self.assertFalse(opened_false)
+      self.assertFalse(open_false)
+
+  def test_push_id_get_id_and_calc_text_size_safety(self):
+    with self._frame():
+      imgui.PushID('scope')
+      imgui.PushID(123)
+      id_val = imgui.GetID('widget')
+      self.assertIsInstance(id_val, int)
+      imgui.PopID()
+      imgui.PopID()
+
+      with self.assertRaises(TypeError):
+        imgui.PushID('begin', 'end')
+      with self.assertRaises(TypeError):
+        imgui.GetID('begin', 'end')
+
+      size_1 = imgui.CalcTextSize('Hello##hidden')
+      size_none = imgui.CalcTextSize('Hello##hidden', None, True, 200.0)
+      self.assertGreater(size_1.x, 0.0)
+      self.assertGreater(size_none.x, 0.0)
+      self.assertLess(size_none.x, size_1.x)
+
+      with self.assertRaises(TypeError):
+        imgui.CalcTextSize('Hello', 'lo')
+
+  def test_required_strings_reject_none_while_nullable_strings_allow_none(self):
+    with self._frame():
+      with self.assertRaises(TypeError):
+        imgui.Button(None)
+      with self.assertRaises(TypeError):
+        imgui.OpenPopup(None)
+      with self.assertRaises(TypeError):
+        imgui.Text(None)
+      with self.assertRaises(TypeError):
+        imgui.Combo(None, 0, ['A', 'B'])
+      with self.assertRaises(TypeError):
+        imgui.ComboStr('c', 0, None)
+      with self.assertRaises(TypeError):
+        imgui.GetWindowDrawList().AddText(imgui.Vec2(0, 0), 0xFFFFFFFF, None)
+
+      # Nullable C-string parameters still accept None.
+      imgui.ProgressBar(0.5, imgui.Vec2(0, 0), None)
+      imgui.MenuItem('M', None)
+      imgui.SetWindowFocus(None)
+
+  def test_combo_str_handles_single_and_nul_separated_strings(self):
+    with self._frame():
+      self.assertEqual(imgui.ComboStr('Single', 0, 'Alpha'), (False, 0))
+      self.assertEqual(
+          imgui.ComboStr('Multi', 1, 'Alpha\x00Beta\x00'), (False, 1)
+      )
+
+
+if __name__ == '__main__':
+  absltest.main()

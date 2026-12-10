@@ -78,7 +78,7 @@
 //      attacks). Always use "%s":
 //
 //        DEF1_F(Text, (ImString, txt, ), {
-//          return NAMESPACE::Text("%s", txt);
+//          return NAMESPACE::Text("%s", txt.c_str());
 //        });
 //
 //   2. Output pointer parameters (e.g., Checkbox, SliderFloat)
