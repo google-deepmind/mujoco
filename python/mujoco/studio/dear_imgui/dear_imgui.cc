@@ -91,6 +91,16 @@ int CheckVectorSize(const char* name, size_t size, size_t min_size) {
   return static_cast<int>(size);
 }
 
+struct StyleColorsView {
+  ImVec4* colors;
+};
+
+int CheckColorIndex(int i) {
+  if (i < 0) i += ImGuiCol_COUNT;
+  if (i < 0 || i >= ImGuiCol_COUNT) throw py::index_error();
+  return i;
+}
+
 }  // namespace
 
 
@@ -121,11 +131,49 @@ PYBIND11_MODULE(dear_imgui, m) {
   py::implicitly_convertible<py::tuple, ImVec4>();
   py::implicitly_convertible<py::list, ImVec4>();
 
-  py::class_<ImGuiStyle>(m, "Style")
+  py::class_<ImGuiStyle> py_style(m, "Style");
+  py_style
+      .def_readwrite("FontSizeBase", &ImGuiStyle::FontSizeBase)
       .def_readwrite("FontScaleMain", &ImGuiStyle::FontScaleMain)
+      .def_readwrite("FontScaleDpi", &ImGuiStyle::FontScaleDpi)
+      .def_readwrite("Alpha", &ImGuiStyle::Alpha)
+      .def_readwrite("DisabledAlpha", &ImGuiStyle::DisabledAlpha)
+      .def_readwrite("WindowPadding", &ImGuiStyle::WindowPadding)
+      .def_readwrite("WindowRounding", &ImGuiStyle::WindowRounding)
+      .def_readwrite("WindowBorderSize", &ImGuiStyle::WindowBorderSize)
+      .def_readwrite("WindowMinSize", &ImGuiStyle::WindowMinSize)
+      .def_readwrite("WindowTitleAlign", &ImGuiStyle::WindowTitleAlign)
+      .def_readwrite("ChildRounding", &ImGuiStyle::ChildRounding)
+      .def_readwrite("ChildBorderSize", &ImGuiStyle::ChildBorderSize)
+      .def_readwrite("PopupRounding", &ImGuiStyle::PopupRounding)
+      .def_readwrite("PopupBorderSize", &ImGuiStyle::PopupBorderSize)
       .def_readwrite("FramePadding", &ImGuiStyle::FramePadding)
+      .def_readwrite("FrameRounding", &ImGuiStyle::FrameRounding)
+      .def_readwrite("FrameBorderSize", &ImGuiStyle::FrameBorderSize)
       .def_readwrite("ItemSpacing", &ImGuiStyle::ItemSpacing)
-      .def_readwrite("WindowPadding", &ImGuiStyle::WindowPadding);
+      .def_readwrite("ItemInnerSpacing", &ImGuiStyle::ItemInnerSpacing)
+      .def_readwrite("CellPadding", &ImGuiStyle::CellPadding)
+      .def_readwrite("IndentSpacing", &ImGuiStyle::IndentSpacing)
+      .def_readwrite("ColumnsMinSpacing", &ImGuiStyle::ColumnsMinSpacing)
+      .def_readwrite("ScrollbarSize", &ImGuiStyle::ScrollbarSize)
+      .def_readwrite("ScrollbarRounding", &ImGuiStyle::ScrollbarRounding)
+      .def_readwrite("ScrollbarPadding", &ImGuiStyle::ScrollbarPadding)
+      .def_readwrite("GrabMinSize", &ImGuiStyle::GrabMinSize)
+      .def_readwrite("GrabRounding", &ImGuiStyle::GrabRounding)
+      .def_readwrite("ImageRounding", &ImGuiStyle::ImageRounding)
+      .def_readwrite("ImageBorderSize", &ImGuiStyle::ImageBorderSize)
+      .def_readwrite("TabRounding", &ImGuiStyle::TabRounding)
+      .def_readwrite("TabBorderSize", &ImGuiStyle::TabBorderSize)
+      .def_readwrite("TabBarBorderSize", &ImGuiStyle::TabBarBorderSize)
+      .def_readwrite("TabBarOverlineSize", &ImGuiStyle::TabBarOverlineSize)
+      .def_readwrite("ButtonTextAlign", &ImGuiStyle::ButtonTextAlign)
+      .def_readwrite("SelectableTextAlign", &ImGuiStyle::SelectableTextAlign)
+      .def_readwrite("SeparatorSize", &ImGuiStyle::SeparatorSize)
+      .def_readwrite("SeparatorTextBorderSize",
+                     &ImGuiStyle::SeparatorTextBorderSize)
+      .def_readwrite("SeparatorTextAlign", &ImGuiStyle::SeparatorTextAlign)
+      .def_readwrite("SeparatorTextPadding", &ImGuiStyle::SeparatorTextPadding)
+      .def_readwrite("DockingSeparatorSize", &ImGuiStyle::DockingSeparatorSize);
 
   m.def("GetStyle", &ImGui::GetStyle, py::return_value_policy::reference);
 
@@ -245,9 +293,11 @@ PYBIND11_MODULE(dear_imgui, m) {
   m.def("GetForegroundDrawList", []() { return ImGui::GetForegroundDrawList(); }, py::return_value_policy::reference);
 
   // Enumerations.
+  // Each enum that defines a C++ *_None value binds "None_" instead of the
+  // reserved Python keyword "None".
 
   py::enum_<ImGuiWindowFlags_>(m, "WindowFlags")
-      .value("None", ImGuiWindowFlags_None)
+      .value("None_", ImGuiWindowFlags_None)
       .value("NoTitleBar", ImGuiWindowFlags_NoTitleBar)
       .value("NoResize", ImGuiWindowFlags_NoResize)
       .value("NoMove", ImGuiWindowFlags_NoMove)
@@ -279,7 +329,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("DockNodeHost", ImGuiWindowFlags_DockNodeHost);
 
   py::enum_<ImGuiChildFlags_>(m, "ChildFlags")
-      .value("None", ImGuiChildFlags_None)
+      .value("None_", ImGuiChildFlags_None)
       .value("Borders", ImGuiChildFlags_Borders)
       .value("AlwaysUseWindowPadding", ImGuiChildFlags_AlwaysUseWindowPadding)
       .value("ResizeX", ImGuiChildFlags_ResizeX)
@@ -291,7 +341,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("NavFlattened", ImGuiChildFlags_NavFlattened);
 
   py::enum_<ImGuiInputTextFlags_>(m, "InputTextFlags")
-      .value("None", ImGuiInputTextFlags_None)
+      .value("None_", ImGuiInputTextFlags_None)
       .value("CharsDecimal", ImGuiInputTextFlags_CharsDecimal)
       .value("CharsHexadecimal", ImGuiInputTextFlags_CharsHexadecimal)
       .value("CharsScientific", ImGuiInputTextFlags_CharsScientific)
@@ -318,7 +368,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("WordWrap", ImGuiInputTextFlags_WordWrap);
 
   py::enum_<ImGuiTreeNodeFlags_>(m, "TreeNodeFlags")
-      .value("None", ImGuiTreeNodeFlags_None)
+      .value("None_", ImGuiTreeNodeFlags_None)
       .value("Selected", ImGuiTreeNodeFlags_Selected)
       .value("Framed", ImGuiTreeNodeFlags_Framed)
       .value("AllowOverlap", ImGuiTreeNodeFlags_AllowOverlap)
@@ -338,7 +388,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("CollapsingHeader", ImGuiTreeNodeFlags_CollapsingHeader);
 
   py::enum_<ImGuiPopupFlags_>(m, "PopupFlags")
-      .value("None", ImGuiPopupFlags_None)
+      .value("None_", ImGuiPopupFlags_None)
       .value("MouseButtonLeft", ImGuiPopupFlags_MouseButtonLeft)
       .value("MouseButtonRight", ImGuiPopupFlags_MouseButtonRight)
       .value("MouseButtonMiddle", ImGuiPopupFlags_MouseButtonMiddle)
@@ -351,7 +401,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("AnyPopup", ImGuiPopupFlags_AnyPopup);
 
   py::enum_<ImGuiSelectableFlags_>(m, "SelectableFlags")
-      .value("None", ImGuiSelectableFlags_None)
+      .value("None_", ImGuiSelectableFlags_None)
       .value("DontClosePopups", ImGuiSelectableFlags_DontClosePopups)
       .value("SpanAllColumns", ImGuiSelectableFlags_SpanAllColumns)
       .value("AllowDoubleClick", ImGuiSelectableFlags_AllowDoubleClick)
@@ -359,7 +409,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("AllowOverlap", ImGuiSelectableFlags_AllowOverlap);
 
   py::enum_<ImGuiComboFlags_>(m, "ComboFlags")
-      .value("None", ImGuiComboFlags_None)
+      .value("None_", ImGuiComboFlags_None)
       .value("PopupAlignLeft", ImGuiComboFlags_PopupAlignLeft)
       .value("HeightSmall", ImGuiComboFlags_HeightSmall)
       .value("HeightRegular", ImGuiComboFlags_HeightRegular)
@@ -371,7 +421,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("HeightMask", ImGuiComboFlags_HeightMask_);
 
   py::enum_<ImGuiTabBarFlags_>(m, "TabBarFlags")
-      .value("None", ImGuiTabBarFlags_None)
+      .value("None_", ImGuiTabBarFlags_None)
       .value("Reorderable", ImGuiTabBarFlags_Reorderable)
       .value("AutoSelectNewTabs", ImGuiTabBarFlags_AutoSelectNewTabs)
       .value("TabListPopupButton", ImGuiTabBarFlags_TabListPopupButton)
@@ -385,7 +435,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("FittingPolicyDefault", ImGuiTabBarFlags_FittingPolicyDefault_);
 
   py::enum_<ImGuiTabItemFlags_>(m, "TabItemFlags")
-      .value("None", ImGuiTabItemFlags_None)
+      .value("None_", ImGuiTabItemFlags_None)
       .value("UnsavedDocument", ImGuiTabItemFlags_UnsavedDocument)
       .value("SetSelected", ImGuiTabItemFlags_SetSelected)
       .value("NoCloseWithMiddleMouseButton", ImGuiTabItemFlags_NoCloseWithMiddleMouseButton)
@@ -397,7 +447,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("NoAssumedClosure", ImGuiTabItemFlags_NoAssumedClosure);
 
   py::enum_<ImGuiFocusedFlags_>(m, "FocusedFlags")
-      .value("None", ImGuiFocusedFlags_None)
+      .value("None_", ImGuiFocusedFlags_None)
       .value("ChildWindows", ImGuiFocusedFlags_ChildWindows)
       .value("RootWindow", ImGuiFocusedFlags_RootWindow)
       .value("AnyWindow", ImGuiFocusedFlags_AnyWindow)
@@ -406,7 +456,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("RootAndChildWindows", ImGuiFocusedFlags_RootAndChildWindows);
 
   py::enum_<ImGuiHoveredFlags_>(m, "HoveredFlags")
-      .value("None", ImGuiHoveredFlags_None)
+      .value("None_", ImGuiHoveredFlags_None)
       .value("ChildWindows", ImGuiHoveredFlags_ChildWindows)
       .value("RootWindow", ImGuiHoveredFlags_RootWindow)
       .value("AnyWindow", ImGuiHoveredFlags_AnyWindow)
@@ -429,7 +479,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("NoSharedDelay", ImGuiHoveredFlags_NoSharedDelay);
 
   py::enum_<ImGuiDockNodeFlags_>(m, "DockNodeFlags")
-      .value("None", ImGuiDockNodeFlags_None)
+      .value("None_", ImGuiDockNodeFlags_None)
       .value("KeepAliveOnly", ImGuiDockNodeFlags_KeepAliveOnly)
       .value("NoDockingOverCentralNode", ImGuiDockNodeFlags_NoDockingOverCentralNode)
       .value("PassthruCentralNode", ImGuiDockNodeFlags_PassthruCentralNode)
@@ -439,7 +489,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("NoUndocking", ImGuiDockNodeFlags_NoUndocking);
 
   py::enum_<ImGuiDragDropFlags_>(m, "DragDropFlags")
-      .value("None", ImGuiDragDropFlags_None)
+      .value("None_", ImGuiDragDropFlags_None)
       .value("SourceNoPreviewTooltip", ImGuiDragDropFlags_SourceNoPreviewTooltip)
       .value("SourceNoDisableHover", ImGuiDragDropFlags_SourceNoDisableHover)
       .value("SourceNoHoldToOpenOthers", ImGuiDragDropFlags_SourceNoHoldToOpenOthers)
@@ -466,19 +516,19 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("Double", ImGuiDataType_Double);
 
   py::enum_<ImGuiDir>(m, "Dir")
-      .value("None", ImGuiDir_None)
+      .value("None_", ImGuiDir_None)
       .value("Left", ImGuiDir_Left)
       .value("Right", ImGuiDir_Right)
       .value("Up", ImGuiDir_Up)
       .value("Down", ImGuiDir_Down);
 
   py::enum_<ImGuiSortDirection>(m, "SortDirection")
-      .value("None", ImGuiSortDirection_None)
+      .value("None_", ImGuiSortDirection_None)
       .value("Ascending", ImGuiSortDirection_Ascending)
       .value("Descending", ImGuiSortDirection_Descending);
 
   py::enum_<ImGuiInputFlags_>(m, "InputFlags")
-      .value("None", ImGuiInputFlags_None)
+      .value("None_", ImGuiInputFlags_None)
       .value("Repeat", ImGuiInputFlags_Repeat)
       .value("RouteActive", ImGuiInputFlags_RouteActive)
       .value("RouteFocused", ImGuiInputFlags_RouteFocused)
@@ -491,7 +541,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("Tooltip", ImGuiInputFlags_Tooltip);
 
   py::enum_<ImGuiConfigFlags_>(m, "ConfigFlags")
-      .value("None", ImGuiConfigFlags_None)
+      .value("None_", ImGuiConfigFlags_None)
       .value("NavEnableKeyboard", ImGuiConfigFlags_NavEnableKeyboard)
       .value("NavEnableGamepad", ImGuiConfigFlags_NavEnableGamepad)
       .value("NavEnableSetMousePos", ImGuiConfigFlags_NavEnableSetMousePos)
@@ -507,7 +557,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("IsTouchScreen", ImGuiConfigFlags_IsTouchScreen);
 
   py::enum_<ImGuiBackendFlags_>(m, "BackendFlags")
-      .value("None", ImGuiBackendFlags_None)
+      .value("None_", ImGuiBackendFlags_None)
       .value("HasGamepad", ImGuiBackendFlags_HasGamepad)
       .value("HasMouseCursors", ImGuiBackendFlags_HasMouseCursors)
       .value("HasSetMousePos", ImGuiBackendFlags_HasSetMousePos)
@@ -578,6 +628,30 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("NavWindowingDimBg", ImGuiCol_NavWindowingDimBg)
       .value("ModalWindowDimBg", ImGuiCol_ModalWindowDimBg);
 
+  // Register after Col so StyleColors.__getitem__/__setitem__ docstrings
+  // reference dear_imgui.Col rather than raw ImGuiCol_.
+  py::class_<StyleColorsView>(m, "StyleColors")
+      .def("__len__", [](const StyleColorsView&) { return ImGuiCol_COUNT; })
+      .def("__getitem__",
+           [](const StyleColorsView& view, ImGuiCol_ idx) {
+             return view.colors[CheckColorIndex(static_cast<int>(idx))];
+           })
+      .def("__getitem__",
+           [](const StyleColorsView& view, int idx) {
+             return view.colors[CheckColorIndex(idx)];
+           })
+      .def("__setitem__",
+           [](StyleColorsView& view, ImGuiCol_ idx, const ImVec4& col) {
+             view.colors[CheckColorIndex(static_cast<int>(idx))] = col;
+           })
+      .def("__setitem__",
+           [](StyleColorsView& view, int idx, const ImVec4& col) {
+             view.colors[CheckColorIndex(idx)] = col;
+           });
+  py_style.def_property_readonly(
+      "Colors",
+      [](ImGuiStyle& style) { return StyleColorsView{style.Colors}; });
+
   py::enum_<ImGuiStyleVar_>(m, "StyleVar")
       .value("Alpha", ImGuiStyleVar_Alpha)
       .value("DisabledAlpha", ImGuiStyleVar_DisabledAlpha)
@@ -614,14 +688,14 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("DockingSeparatorSize", ImGuiStyleVar_DockingSeparatorSize);
 
   py::enum_<ImGuiButtonFlags_>(m, "ButtonFlags")
-      .value("None", ImGuiButtonFlags_None)
+      .value("None_", ImGuiButtonFlags_None)
       .value("MouseButtonLeft", ImGuiButtonFlags_MouseButtonLeft)
       .value("MouseButtonRight", ImGuiButtonFlags_MouseButtonRight)
       .value("MouseButtonMiddle", ImGuiButtonFlags_MouseButtonMiddle)
       .value("MouseButtonMask", ImGuiButtonFlags_MouseButtonMask_);
 
   py::enum_<ImDrawFlags_>(m, "DrawFlags")
-      .value("None", ImDrawFlags_None)
+      .value("None_", ImDrawFlags_None)
       .value("Closed", ImDrawFlags_Closed)
       .value("RoundCornersTopLeft", ImDrawFlags_RoundCornersTopLeft)
       .value("RoundCornersTopRight", ImDrawFlags_RoundCornersTopRight)
@@ -635,7 +709,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("RoundCornersAll", ImDrawFlags_RoundCornersAll);
 
   py::enum_<ImGuiColorEditFlags_>(m, "ColorEditFlags")
-      .value("None", ImGuiColorEditFlags_None)
+      .value("None_", ImGuiColorEditFlags_None)
       .value("NoAlpha", ImGuiColorEditFlags_NoAlpha)
       .value("NoPicker", ImGuiColorEditFlags_NoPicker)
       .value("NoOptions", ImGuiColorEditFlags_NoOptions)
@@ -666,7 +740,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("InputMask", ImGuiColorEditFlags_InputMask_);
 
   py::enum_<ImGuiSliderFlags_>(m, "SliderFlags")
-      .value("None", ImGuiSliderFlags_None)
+      .value("None_", ImGuiSliderFlags_None)
       .value("AlwaysClamp", ImGuiSliderFlags_AlwaysClamp)
       .value("Logarithmic", ImGuiSliderFlags_Logarithmic)
       .value("NoRoundToFormat", ImGuiSliderFlags_NoRoundToFormat)
@@ -680,7 +754,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("Middle", ImGuiMouseButton_Middle);
 
   py::enum_<ImGuiMouseCursor_>(m, "MouseCursor")
-      .value("None", ImGuiMouseCursor_None)
+      .value("None_", ImGuiMouseCursor_None)
       .value("Arrow", ImGuiMouseCursor_Arrow)
       .value("TextInput", ImGuiMouseCursor_TextInput)
       .value("ResizeAll", ImGuiMouseCursor_ResizeAll)
@@ -689,6 +763,8 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("ResizeNESW", ImGuiMouseCursor_ResizeNESW)
       .value("ResizeNWSE", ImGuiMouseCursor_ResizeNWSE)
       .value("Hand", ImGuiMouseCursor_Hand)
+      .value("Wait", ImGuiMouseCursor_Wait)
+      .value("Progress", ImGuiMouseCursor_Progress)
       .value("NotAllowed", ImGuiMouseCursor_NotAllowed);
 
   py::enum_<ImGuiMouseSource>(m, "MouseSource")
@@ -697,14 +773,14 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("Pen", ImGuiMouseSource_Pen);
 
   py::enum_<ImGuiCond_>(m, "Cond")
-      .value("None", ImGuiCond_None)
+      .value("None_", ImGuiCond_None)
       .value("Always", ImGuiCond_Always)
       .value("Once", ImGuiCond_Once)
       .value("FirstUseEver", ImGuiCond_FirstUseEver)
       .value("Appearing", ImGuiCond_Appearing);
 
   py::enum_<ImGuiTableFlags_>(m, "TableFlags")
-      .value("None", ImGuiTableFlags_None)
+      .value("None_", ImGuiTableFlags_None)
       .value("Resizable", ImGuiTableFlags_Resizable)
       .value("Reorderable", ImGuiTableFlags_Reorderable)
       .value("Hideable", ImGuiTableFlags_Hideable)
@@ -743,7 +819,7 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("SizingMask", ImGuiTableFlags_SizingMask_);
 
   py::enum_<ImGuiTableColumnFlags_>(m, "TableColumnFlags")
-      .value("None", ImGuiTableColumnFlags_None)
+      .value("None_", ImGuiTableColumnFlags_None)
       .value("Disabled", ImGuiTableColumnFlags_Disabled)
       .value("DefaultHide", ImGuiTableColumnFlags_DefaultHide)
       .value("DefaultSort", ImGuiTableColumnFlags_DefaultSort)
@@ -773,17 +849,17 @@ PYBIND11_MODULE(dear_imgui, m) {
       .value("NoDirectResize", ImGuiTableColumnFlags_NoDirectResize_);
 
   py::enum_<ImGuiTableRowFlags_>(m, "TableRowFlags")
-      .value("None", ImGuiTableRowFlags_None)
+      .value("None_", ImGuiTableRowFlags_None)
       .value("Headers", ImGuiTableRowFlags_Headers);
 
   py::enum_<ImGuiTableBgTarget_>(m, "TableBgTarget")
-      .value("None", ImGuiTableBgTarget_None)
+      .value("None_", ImGuiTableBgTarget_None)
       .value("RowBg0", ImGuiTableBgTarget_RowBg0)
       .value("RowBg1", ImGuiTableBgTarget_RowBg1)
       .value("CellBg", ImGuiTableBgTarget_CellBg);
 
   py::enum_<ImGuiKey>(m, "Key")
-      .value("None", ImGuiKey_None)
+      .value("None_", ImGuiKey_None)
       .value("Tab", ImGuiKey_Tab)
       .value("LeftArrow", ImGuiKey_LeftArrow)
       .value("RightArrow", ImGuiKey_RightArrow)
