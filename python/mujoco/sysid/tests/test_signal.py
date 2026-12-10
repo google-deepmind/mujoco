@@ -89,7 +89,7 @@ def _make_transform_sensor_ts(n_steps=50, n_sensors=15, seed=0):
 
 def _run_both(ts, times, default_delay, sensor_delays, predicted_data):
   """Run grouped and column-wise implementations, return both."""
-  delays = signal_modifier._build_per_column_delays(
+  delays = signal_modifier.build_per_column_delays(
       ts, default_delay, sensor_delays, predicted_data
   )
   reference = signal_modifier._apply_resample_and_delay_columnwise(
@@ -410,7 +410,7 @@ class TestDelayBounds:
     delay_param = Parameter("delay", [0.01], [-0.02], [0.05])
     transform.delay("*_pos", delay_param)
 
-    min_d, max_d = transform._compute_delay_bounds()
+    min_d, max_d = transform._compute_delay_bounds(_make_transform_sensor_ts())
     assert min_d == pytest.approx(-0.02)
     assert max_d == pytest.approx(0.05)
 
@@ -421,7 +421,7 @@ class TestDelayBounds:
     transform.delay("*_pos", delay_param)
     transform.delay("*_vel", delay_param)
 
-    min_d, max_d = transform._compute_delay_bounds()
+    min_d, max_d = transform._compute_delay_bounds(_make_transform_sensor_ts())
     assert min_d == pytest.approx(-0.01)
     assert max_d == pytest.approx(0.05)
 
@@ -569,3 +569,109 @@ def test_fused_gain_and_bias_match_reference(dtype):
   np.testing.assert_array_equal(actual.data, expected.data)
   np.testing.assert_array_equal(actual.data[:, 1], values[:, 1])
   np.testing.assert_array_equal(series.data, values)
+
+
+@pytest.mark.parametrize("delay", [1.0, -1.0])
+@pytest.mark.parametrize("map_second_column", [True, False])
+def test_undelayed_columns_bound_the_common_window(delay, map_second_column):
+  """A delayed channel must not permit extrapolation of another channel."""
+  times = np.arange(5, dtype=float)
+  measured_times = np.arange(-1, 6, dtype=float)
+  mapping = {"a": (timeseries.SignalType.CustomObs, np.array([0]))}
+  if map_second_column:
+    mapping["b"] = (timeseries.SignalType.CustomObs, np.array([1]))
+  predicted = timeseries.TimeSeries(
+      times, np.column_stack([times, 2 * times]), mapping
+  )
+  measured = timeseries.TimeSeries(
+      measured_times,
+      np.column_stack([measured_times - delay, 2 * measured_times]),
+      mapping,
+  )
+  param = Parameter("delay", delay, delay, delay)
+  transform = SignalTransform(normalize=False)
+  transform.delay("a", param)
+  residual, pred, observed = transform.apply(
+      ParameterDict({"delay": param}),
+      predicted,
+      measured,
+      mujoco.MjModel.from_xml_string("<mujoco/>"),
+      return_pred_all=True,
+  )
+  expected_times = np.arange(1, 5) if delay > 0 else np.arange(4)
+  np.testing.assert_array_equal(observed.times, expected_times)
+  np.testing.assert_array_equal(pred.times, expected_times)
+  np.testing.assert_allclose(residual, 0, atol=1e-14)
+
+
+@pytest.mark.parametrize("overridden", [False, True])
+def test_inactive_delay_bounds_do_not_discard_observations(overridden):
+  """Unmatched and fully overridden delays do not constrain interpolation."""
+  times = np.arange(5, dtype=float)
+  ts = timeseries.TimeSeries.from_custom_map(times, times[:, None], ["a"])
+  unused = Parameter("unused", 10.0, 9.0, 11.0)
+  zero = Parameter("zero", 0.0, 0.0, 0.0)
+  transform = SignalTransform(normalize=False)
+  transform.delay("*" if overridden else "missing", unused)
+  if overridden:
+    transform.delay("a", zero)
+  residual, pred, observed = transform.apply(
+      ParameterDict({"unused": unused, "zero": zero}),
+      ts,
+      ts,
+      mujoco.MjModel.from_xml_string("<mujoco/>"),
+      return_pred_all=True,
+  )
+  np.testing.assert_array_equal(observed.times, times)
+  np.testing.assert_array_equal(pred.data, ts.data)
+  np.testing.assert_array_equal(residual, np.zeros((5, 1)))
+
+
+def test_fully_delayed_series_keeps_its_shifted_endpoint():
+  """Zero is not included when every column has the same positive delay."""
+  times = np.arange(5, dtype=float)
+  predicted = timeseries.TimeSeries.from_custom_map(
+      times, times[:, None], ["a"]
+  )
+  measured = timeseries.TimeSeries.from_custom_map(
+      times + 1, times[:, None], ["a"]
+  )
+  delay = Parameter("delay", 1.0, 1.0, 1.0)
+  transform = SignalTransform(normalize=False)
+  transform.delay("*", delay)
+  residual, _, observed = transform.apply(
+      ParameterDict({"delay": delay}),
+      predicted,
+      measured,
+      mujoco.MjModel.from_xml_string("<mujoco/>"),
+      return_pred_all=True,
+  )
+  np.testing.assert_array_equal(observed.times, times + 1)
+  np.testing.assert_array_equal(residual, np.zeros((5, 1)))
+
+
+def test_shared_column_bounds_follow_the_applied_alias():
+  """An alias overwritten at column expansion cannot narrow the window."""
+  times = np.arange(5, dtype=float)
+  ts = timeseries.TimeSeries(
+      times,
+      times[:, None],
+      {
+          "first": (timeseries.SignalType.CustomObs, np.array([0])),
+          "last": (timeseries.SignalType.CustomObs, np.array([0])),
+      },
+  )
+  unused = Parameter("unused", 10.0, 10.0, 10.0)
+  zero = Parameter("zero", 0.0, 0.0, 0.0)
+  transform = SignalTransform(normalize=False)
+  transform.delay("first", unused)
+  transform.delay("last", zero)
+  residual, _, observed = transform.apply(
+      ParameterDict({"unused": unused, "zero": zero}),
+      ts,
+      ts,
+      mujoco.MjModel.from_xml_string("<mujoco/>"),
+      return_pred_all=True,
+  )
+  np.testing.assert_array_equal(observed.times, times)
+  np.testing.assert_array_equal(residual, np.zeros((5, 1)))

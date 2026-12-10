@@ -180,13 +180,13 @@ def apply_delayed_ts_window(
   )
 
 
-def _build_per_column_delays(
+def build_per_column_delays(
     ts: timeseries.TimeSeries,
     default_delay: float,
-    sensor_delays: dict[str, float] | None,
+    sensor_delays: Mapping[str, float] | None,
     predicted_data: bool,
 ) -> list[float]:
-  """Build a per-column delay list, shared by both implementations."""
+  """Build a per-column delay list from default and per-sensor delays."""
   delays = [default_delay] * ts.data.shape[1]
   if sensor_delays is None:
     sensor_delays = {}
@@ -234,7 +234,7 @@ def apply_resample_and_delay(
     sensor_delays: Optional per-sensor delay overrides.
     predicted_data: If True, negate delays (shift predicted to match measured).
   """
-  delays = _build_per_column_delays(
+  delays = build_per_column_delays(
       ts, default_delay, sensor_delays, predicted_data
   )
 
