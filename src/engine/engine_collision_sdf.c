@@ -916,8 +916,7 @@ typedef struct {
 } MeshSDFContext;
 
 // process a single mesh face inline during BVH traversal
-static void processOneFace(int faceid, mjtBool* bvh_active, int node,
-                           MeshSDFContext* ctx) {
+static void processOneFace(int faceid, MeshSDFContext* ctx) {
   mjtNum corners[9];
   const mjModel* m = ctx->m;
   int face = ctx->faceadr + faceid;
@@ -936,8 +935,6 @@ static void processOneFace(int faceid, mjtBool* bvh_active, int node,
   // use shared helper for Halton sampling + Frank-Wolfe
   processSdfCorners(corners, m, ctx->d, ctx->sdf, ctx->nstartpts,
                     ctx->candidate, ctx->dist, ctx->ncandidate);
-
-  if (bvh_active && *(ctx->ncandidate) > 0) bvh_active[node] = true;
 }
 
 
@@ -998,7 +995,7 @@ static void traverseBVH(const mjtNum* bvh, const int* nodeid, const int* child,
 static int meshFaceCallback(int face_id, int node, void* ctx) {
   MeshSDFContext* mctx = (MeshSDFContext*)ctx;
   int ncandidate_before = *(mctx->ncandidate);
-  processOneFace(face_id, NULL, node, mctx);
+  processOneFace(face_id, mctx);
   return *(mctx->ncandidate) > ncandidate_before;  // mark active if candidates added
 }
 
@@ -1183,21 +1180,16 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
   // minimize sdf intersection
   mjtNum contacts[3*mjMAXCONPAIR];
 
-  int i = 0, j = 0;
-  while (i < m->opt.sdf_initpoints) {
-    x[0] = aabb[0] + (aabb[3]-aabb[0]) * mju_Halton(j, 2);
-    x[1] = aabb[1] + (aabb[4]-aabb[1]) * mju_Halton(j, 3);
-    x[2] = aabb[2] + (aabb[5]-aabb[2]) * mju_Halton(j, 5);
+  for (int i=0; i < m->opt.sdf_initpoints; i++) {
+    x[0] = aabb[0] + (aabb[3]-aabb[0]) * mju_Halton(i, 2);
+    x[1] = aabb[1] + (aabb[4]-aabb[1]) * mju_Halton(i, 3);
+    x[2] = aabb[2] + (aabb[5]-aabb[2]) * mju_Halton(i, 5);
 
     mju_mulMatVec3(y, rotation2, x);
     mju_addTo3(y, offset2);
 
     mju_mulMatVec3(x, rotation12, y);
     mju_addTo3(x, offset12);
-
-    j++;
-
-    i++;
 
     // start counters
     if (sdf_ptr[0]) {

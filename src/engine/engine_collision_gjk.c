@@ -23,7 +23,6 @@
 #include "engine/engine_util_errmem.h"
 
 #define mjMINVAL2 (mjMINVAL * mjMINVAL)
-#define mjMAXVAL2 (mjMAXVAL * mjMAXVAL)
 
 // cap EPA iterations to stay within the 10-bit vertex index packing (0x3FF) of EPA_VERT_EXPAND
 #define mjEPA_MAXITER 1000
@@ -1788,7 +1787,7 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
     pt->horizon.nedges = 0;  // clear horizon
 
     // no face candidates left
-    if (!pt->nmap || !face) {
+    if (!pt->nmap) {
       break;
     }
   }
@@ -2198,7 +2197,7 @@ static int meshEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const mjCCDOb
 
 // try recovering the cylinder normal from vertex index
 static int cylinderNormals(mjtNum res[9], int resind[3], int dim, const mjCCDObj* obj,
-                           const int vi[3], const mjtNum dir[3]) {
+                           const int vi[3]) {
   if (dim == 1) {
     globalcoord(res, obj->mat, NULL, 0, 0, vi[0] ? -1.0 : 1.0);
     resind[0] = vi[0];
@@ -2785,7 +2784,7 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
   } else if (obj1->geom_type == mjGEOM_HFIELD) {
     nnorms1 = hfieldNormals(n1, idx1, nface1, obj1, triface1i);
   } else if (obj1->geom_type == mjGEOM_CYLINDER) {
-    nnorms1 = cylinderNormals(n1, idx1, nface1, obj1, triface1i, dir_neg);
+    nnorms1 = cylinderNormals(n1, idx1, nface1, obj1, triface1i);
   } else if (obj1->geom_type == mjGEOM_PLANE) {
     nnorms1 = planeNormals(n1, idx1, obj1);
   }
@@ -2796,7 +2795,7 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
   } else if (obj2->geom_type == mjGEOM_HFIELD) {
     nnorms2 = hfieldNormals(n2, idx2, nface2, obj2, triface2i);
   } else if (obj2->geom_type == mjGEOM_CYLINDER) {
-    nnorms2 = cylinderNormals(n2, idx2, nface2, obj2, triface2i, dir);
+    nnorms2 = cylinderNormals(n2, idx2, nface2, obj2, triface2i);
   } else if (obj2->geom_type == mjGEOM_PLANE) {
     nnorms2 = planeNormals(n2, idx2, obj2);
   }

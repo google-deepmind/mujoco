@@ -1534,7 +1534,7 @@ int mjc_SubGeomElem(const mjModel* m, mjData* d, mjPreContact* con, int g, int s
 
     // make capsule from vertices
     mjtNum pos[3], mat[9], size[2];
-    makeCapsule(m, d, f, m->flex_elem + m->flex_elemdataadr[f] + e*2, pos, mat, size);
+    makeCapsule(m, d, f, edata, pos, mat, size);
 
     // call raw primitive for corresponding geom type
     switch (type) {
@@ -1752,7 +1752,7 @@ int mjc_ElemElem(const mjModel* m, mjData* d, mjPreContact* con, int f1, int e1,
     mjtNum pos1[3], mat1[9], size1[2];
     mjtNum pos2[3], mat2[9], size2[2];
     if (box1) {
-      makeCapsule(m, d, f2, m->flex_elem + m->flex_elemdataadr[f2] + e2*2, pos2, mat2, size2);
+      makeCapsule(m, d, f2, edata2, pos2, mat2, size2);
       ncon = mjraw_CapsuleBox(con, margin, pos2, mat2, size2, bpos1, bmat1, bsize1);
       for (int i = 0; i < ncon; i++) {
         mju_scl3(con[i].normal, con[i].normal, -1);
@@ -1760,15 +1760,13 @@ int mjc_ElemElem(const mjModel* m, mjData* d, mjPreContact* con, int f1, int e1,
       return ncon;
     }
     if (box2) {
-      makeCapsule(m, d, f1, m->flex_elem + m->flex_elemdataadr[f1] + e1*2, pos1, mat1, size1);
+      makeCapsule(m, d, f1, edata1, pos1, mat1, size1);
       return mjraw_CapsuleBox(con, margin, pos1, mat1, size1, bpos2, bmat2, bsize2);
     }
 
     // make capsules from vertices
-    makeCapsule(m, d, f1, m->flex_elem + m->flex_elemdataadr[f1] + e1*2,
-                pos1, mat1, size1);
-    makeCapsule(m, d, f2, m->flex_elem + m->flex_elemdataadr[f2] + e2*2,
-                pos2, mat2, size2);
+    makeCapsule(m, d, f1, edata1, pos1, mat1, size1);
+    makeCapsule(m, d, f2, edata2, pos2, mat2, size2);
 
     // raw primitive
     ncon = mjraw_CapsuleCapsule(con, margin, pos1, mat1, size1, pos2, mat2, size2);

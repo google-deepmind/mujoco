@@ -804,11 +804,11 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
   // bounded by the same five percent. Substituting after the search, rather than
   // filtering during it, prevents a worse non-aliasing edge from stealing the contact
   // that the substitution meant to give to the face.
+  mjtNum axis[3];
   if (code >= 6) {
     int i = (code - 6) / 3;
     int j = (code - 6) % 3;
     int i1 = (i + 1) % 3, i2 = (i + 2) % 3;
-    mjtNum axis[3];
     axis[i] = 0;
     axis[i1] = -rot[3*i2+j];
     axis[i2] = rot[3*i1+j];
@@ -834,12 +834,7 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
     int i1 = (i + 1) % 3, i2 = (i + 2) % 3;
     int j1 = (j + 1) % 3, j2 = (j + 2) % 3;
 
-    // unit separating axis in box1 frame, oriented from box1 toward box2
-    mjtNum axis[3];
-    axis[i] = 0;
-    axis[i1] = -rot[3*i2+j];
-    axis[i2] = rot[3*i1+j];
-    mju_normalize3(axis);
+    // orient precomputed unit separating axis in box1 frame from box1 toward box2
     if (mju_dot3(axis, pos21) < 0) {
       axis[0] = -axis[0];
       axis[1] = -axis[1];

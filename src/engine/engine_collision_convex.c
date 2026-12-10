@@ -686,9 +686,7 @@ void mjccd_support(const void* _obj, const ccd_vec3_t* _dir, ccd_vec3_t* vec) {
       // search all vertices, find best
       for (int i=0; i < obj->data.mesh.nvert; i++) {
         // vdot = dot(vertex, dir)
-        vdot = local_dir[0] * (mjtNum)vertdata[3*i] +
-               local_dir[1] * (mjtNum)vertdata[3*i+1] +
-               local_dir[2] * (mjtNum)vertdata[3*i+2];
+        vdot = dot3f(local_dir, vertdata + 3*i);
 
         // update best
         if (vdot > tmp) {
@@ -711,9 +709,7 @@ void mjccd_support(const void* _obj, const ccd_vec3_t* _dir, ccd_vec3_t* vec) {
 
       // init with first vertex in convex hull or warmstart
       ibest = obj->meshindex < 0 ? 0 : obj->meshindex;
-      tmp = local_dir[0] * (mjtNum)vertdata[3*vert_globalid[ibest]+0] +
-            local_dir[1] * (mjtNum)vertdata[3*vert_globalid[ibest]+1] +
-            local_dir[2] * (mjtNum)vertdata[3*vert_globalid[ibest]+2];
+      tmp = dot3f(local_dir, vertdata + 3*vert_globalid[ibest]);
 
       // hill-climb until no change
       change = 1;
@@ -723,9 +719,7 @@ void mjccd_support(const void* _obj, const ccd_vec3_t* _dir, ccd_vec3_t* vec) {
         int i = vert_edgeadr[ibest];
         while ((locid=edge_localid[i]) >= 0) {
           // vdot = dot(vertex, local_dir)
-          vdot = local_dir[0] * (mjtNum)vertdata[3*vert_globalid[locid]] +
-                 local_dir[1] * (mjtNum)vertdata[3*vert_globalid[locid]+1] +
-                 local_dir[2] * (mjtNum)vertdata[3*vert_globalid[locid]+2];
+          vdot = dot3f(local_dir, vertdata + 3*vert_globalid[locid]);
 
           // update best
           if (vdot > tmp) {
@@ -838,7 +832,6 @@ static void mjc_initCCDObjSupport(mjCCDObj* obj, const mjModel* m, int dataid) {
     obj->support = mjc_boxSupport;
     break;
   case mjGEOM_HFIELD:
-    obj->center = mjc_center;
     obj->support = mjc_prismSupport;
     obj->data.hfield.prism_id = -1;
     if (dataid >= 0) {
@@ -855,10 +848,10 @@ static void mjc_initCCDObjSupport(mjCCDObj* obj, const mjModel* m, int dataid) {
 }
 
 
-// initialize a CCD object
-void mjc_initCCDObj(mjCCDObj* obj, const mjModel* m, const mjData* d, int g, mjtNum margin) {
-  obj->geom = g;
-  obj->site = -1;
+// initialize common default fields on a CCD object
+static inline void initCCDObjBase(mjCCDObj* obj, int geom, int site, mjtNum margin) {
+  obj->geom = geom;
+  obj->site = site;
   obj->margin = margin;
   obj->center = mjc_center;
   obj->vertindex = -1;
@@ -869,6 +862,12 @@ void mjc_initCCDObj(mjCCDObj* obj, const mjModel* m, const mjData* d, int g, mjt
   obj->vert = -1;
   mju_zero4(obj->rotate);
   obj->rotate[0] = 1;
+}
+
+
+// initialize a CCD object
+void mjc_initCCDObj(mjCCDObj* obj, const mjModel* m, const mjData* d, int g, mjtNum margin) {
+  initCCDObjBase(obj, g, -1, margin);
   if (g >= 0) {
     mju_copy(obj->size, m->geom_size+3*g, 3);
     if (d) {
@@ -894,18 +893,7 @@ void mjc_initCCDObj(mjCCDObj* obj, const mjModel* m, const mjData* d, int g, mjt
 
 // initialize a CCD object from a site
 void mjc_initCCDObjSite(mjCCDObj* obj, const mjModel* m, const mjData* d, int s, mjtNum margin) {
-  obj->geom = -1;
-  obj->site = s;
-  obj->margin = margin;
-  obj->center = mjc_center;
-  obj->vertindex = -1;
-  obj->meshindex = -1;
-  obj->nsupp = 0;
-  obj->flex = -1;
-  obj->elem = -1;
-  obj->vert = -1;
-  mju_zero4(obj->rotate);
-  obj->rotate[0] = 1;
+  initCCDObjBase(obj, -1, s, margin);
   if (s >= 0 && s < m->nsite) {
     int dataid = m->site_dataid[s];
     mji_copy3(obj->size, m->site_size+3*s);
@@ -1050,7 +1038,7 @@ int mjc_SubConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int su
   }
 
   // look for additional contacts
-  if (ncon == 1 && !mjDISABLED(mjDSBL_MULTICCD) && !isellipsoid1 && !isellipsoid2) {
+  if (ncon == 1 && !mjDISABLED(mjDSBL_MULTICCD)) {
     // multiCCD parameters
     const mjtNum relative_tolerance = 1e-3;
     const mjtNum perturbation_angle = 1e-3;

@@ -429,30 +429,20 @@ mjtNum mjc_pairGap(const mjcFlexPair* pair, const mjModel* m, const mjData* d, c
       // own radius is, for a sphere center or capsule endpoint standing in for a corner
       return dd - featRadius(m, pair->g);
     }
-    case mjcGEOM_EDGE_EDGE: {  // static geom edge ge[idx0] vs flex edge a,b
-      const mjtNum* eg = &ge[6 * pair->idx[0]];
+    case mjcGEOM_EDGE_EDGE:
+    case mjcGEOM_CORNER_EDGE: {  // static geom edge or corner/sphere center vs flex edge a,b
+      const mjtNum* p1 = (pair->type == mjcGEOM_EDGE_EDGE) ? &ge[6*pair->idx[0]]
+                                                           : &gv[3*pair->idx[0]];
+      const mjtNum* p2 = (pair->type == mjcGEOM_EDGE_EDGE) ? p1 + 3 : p1;
       int a = pair->idx[1], b = pair->idx[2];
-      mjtNum cp1[3], cp2[3], st[2], dd = mjc_SegSeg(eg, eg + 3, &x[3*a], &x[3*b], cp1, cp2, st);
+      mjtNum cp1[3], cp2[3], st[2], dd = mjc_SegSeg(p1, p2, &x[3*a], &x[3*b], cp1, cp2, st);
       gapNormal(n, cp1, cp2, dd);
       idv[0] = a;
       idv[1] = b;
       cw[0] = -(1 - st[1]);
       cw[1] = -st[1];
       *nidx = 2;
-      return dd - featRadius(m, pair->g);  // as above, a capsule axis standing in for an edge
-    }
-    case mjcGEOM_CORNER_EDGE: {  // static geom corner/sphere center gv[idx0] vs 1D flex edge a,b
-      const mjtNum* corner = &gv[3 * pair->idx[0]];
-      int a = pair->idx[1], b = pair->idx[2];
-      mjtNum cp1[3], cp2[3], st[2],
-          dd = mjc_SegSeg(corner, corner, &x[3*a], &x[3*b], cp1, cp2, st);
-      gapNormal(n, cp1, cp2, dd);
-      idv[0] = a;
-      idv[1] = b;
-      cw[0] = -(1 - st[1]);
-      cw[1] = -st[1];
-      *nidx = 2;
-      return dd - featRadius(m, pair->g);
+      return dd - featRadius(m, pair->g);  // as above, a sphere center or capsule axis feature
     }
     default:
       mju_error("mjc_pairGap: unknown pair type %d", pair->type);
@@ -752,6 +742,12 @@ static void sinkPush(candSink* s, const mjcFlexPair* con) {
 }
 
 
+// inflate a broad-phase distance bound by a small relative and absolute rounding margin
+static inline mjtNum padEps(mjtNum v) {
+  return v + (1e-9 * mju_abs(v) + 1e-12);
+}
+
+
 // inline pair detection band for a 4-vertex flex-flex pair (matches mjc_pairBand exactly)
 static inline mjtNum pairBand4(const int idx[4], const mjtNum* radii, mjtNum band) {
   mjtNum r0 = radii[idx[0]], r1 = radii[idx[1]], r2 = radii[idx[2]], r3 = radii[idx[3]];
@@ -1016,6 +1012,13 @@ static inline uint64_t packFaceKey(int a, int b, int c) {
 }
 
 
+// hash key for three sorted triangle vertex indices (exact when packed, polynomial otherwise)
+static inline uint64_t faceHashKey(int a, int b, int c, int packed) {
+  return packed ? packFaceKey(a, b, c)
+                : (((uint64_t)a * 1000003ull + (uint64_t)b) * 1000003ull + (uint64_t)c);
+}
+
+
 // build dim-3 boundary surface tables on the caller's mjData stack frame: maps each boundary
 // tetrahedron (elemlayer == 0) to its 0..4 shell triangles in m->flex_shell and deduplicates the
 // boundary edges of those shell triangles. Temporary hash tables live in an inner stack frame.
@@ -1048,8 +1051,7 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, const char* is_su
   for (int s=0; s < ns; s++) {
     int a = shell[3*s], b = shell[3*s+1], c = shell[3*s+2];
     sort3i(&a, &b, &c);
-    uint64_t key = packed ? packFaceKey(a, b, c)
-                          : (((uint64_t)a * 1000003ull + (uint64_t)b) * 1000003ull + (uint64_t)c);
+    uint64_t key = faceHashKey(a, b, c, packed);
     uint64_t h = (key * mjCONT_FIBHASH64) >> fshift;
     while (ftab[h] != 0) h = (h + 1) & fmask;
     ftab[h] = s + 1;
@@ -1077,8 +1079,7 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, const char* is_su
     for (int f=f_lo; f < f_hi; f++) {
       int a = tev[kTetFace[f][0]], b = tev[kTetFace[f][1]], c = tev[kTetFace[f][2]];
       sort3i(&a, &b, &c);
-      uint64_t key = packed ? packFaceKey(a, b, c)
-                            : (((uint64_t)a * 1000003ull + (uint64_t)b) * 1000003ull + (uint64_t)c);
+      uint64_t key = faceHashKey(a, b, c, packed);
       uint64_t h = (key * mjCONT_FIBHASH64) >> fshift;
       while (ftab[h] != 0) {
         if (fkey[h] == key) {
@@ -1408,7 +1409,7 @@ static inline void candVertTri(const candCtx* cx, int kt, int kv, int v, int A, 
   if (dl[B] > dlt) dlt = dl[B];
   if (dl[C] > dlt) dlt = dl[C];
   mjtNum thv = pb_v + dl[v] + dlt;
-  thv += 1e-9 * mju_abs(thv) + 1e-12;
+  thv = padEps(thv);
   const mjtNum* x = cx->x;
   const mjtNum* radii = cx->radii;
   mjtNum bo = radii[v] + radii[A];
@@ -1453,7 +1454,7 @@ static inline void candEdgePair(const candCtx* cx, int self, int e1, int a1, int
   const mjtNum* radii = cx->radii;
   mjtNum d2 = cx->dl[a2] > cx->dl[b2] ? cx->dl[a2] : cx->dl[b2];
   mjtNum the = pb_e1 + d1 + d2;
-  the += 1e-9 * mju_abs(the) + 1e-12;
+  the = padEps(the);
   mjtNum bo = radii[a1] + radii[a2];
   const mjtNum* xa = x + 3 * a2;
   const mjtNum* xb = x + 3 * b2;
@@ -1555,9 +1556,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
           if (cx->is_surf && !cx->is_surf[v]) continue;
           mjtNum reach = cx->thresh + dl[v];
           mjtNum marg = reach + radii[v];
-          if (mju_abs(x[3*v] - wc[0]) > wh[0] + marg ||
-              mju_abs(x[3*v+1] - wc[1]) > wh[1] + marg ||
-              mju_abs(x[3*v+2] - wc[2]) > wh[2] + marg) {
+          if (!aabbHit(gbox, x[3*v], x[3*v+1], x[3*v+2], marg, marg, marg)) {
             continue;
           }
           mjcFlexPair con = {mjcFLEX_VERT_GEOM, {v, 0, 0, 0}, gi};
@@ -1678,7 +1677,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   mjtNum rmax_j = cx->rmax[u->kj];
   mjtNum root_pad = pairBandUpper(rmax_j > rmax_k ? rmax_j : rmax_k, 0, ghat) +
                     cx->fsweep[u->kj] + fsweep_k + rmax_j + fstale_k + dr_k;
-  root_pad += 1e-9 * mju_abs(root_pad) + 1e-12;
+  root_pad = padEps(root_pad);
   if (u->kind == candVERT) {
     if (dim_k < 2) return;
     int kv = u->kj;
@@ -1693,7 +1692,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
       mjtNum rv = radii[v];
       mjtNum pb = pairBandUpper(rv, rmax_k, ghat);
       mjtNum bv = pb + dl[v] + fsweep_k + rv + fstale_k + dr_k;
-      bv += 1e-9 * mju_abs(bv) + 1e-12;
+      bv = padEps(bv);
       mjtNum qh[3] = {bv, bv, bv};
       int n = bvhBox(m, d, fk, xv, qh, stk, outel, ne_k);
       for (int i=0; i < n; i++) {
@@ -1743,7 +1742,7 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     mjtNum pb = pairBandUpper(r1, rmax_k, ghat);
     mjtNum d1 = dl[a1] > dl[b1] ? dl[a1] : dl[b1];
     mjtNum pad = pb + d1 + fsweep_k + r1 + fstale_k + dr_k;
-    pad += 1e-9 * mju_abs(pad) + 1e-12;
+    pad = padEps(pad);
     mjtNum qh[3] = {qh0[0] + pad, qh0[1] + pad, qh0[2] + pad};
     int n = bvhBox(m, d, fk, qc, qh, stk, outel, ne_k);
     if (!n) continue;
@@ -1903,9 +1902,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         if (dim_k == 1 && m->geom_type[gi] != mjGEOM_SPHERE) continue;
         if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
         mjtNum bx = boxG + featRadius(m, gi);
-        if (mju_abs(ra[0] - gv[3*c+0]) <= ra[3] + bx &&
-            mju_abs(ra[1] - gv[3*c+1]) <= ra[4] + bx &&
-            mju_abs(ra[2] - gv[3*c+2]) <= ra[5] + bx) {
+        if (aabbHit(ra, gv[3*c+0], gv[3*c+1], gv[3*c+2], bx, bx, bx)) {
           gl = 1;
         }
       }
@@ -1942,7 +1939,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
           mjtNum drj = rj > m->flex_radius[fj] ? rj - m->flex_radius[fj] : 0;
           mjtNum pad = pairBandUpper(rk > rj ? rk : rj, 0, ghat) + fsweep[k] + fsweep[kj] +
                        fstale[k] + fstale[kj] + drk + drj;
-          pad += 1e-9 * mju_abs(pad) + 1e-12;
+          pad = padEps(pad);
           if (!aabbOverlap(ra, rb, pad)) ok = 0;
         }
       }
@@ -2470,6 +2467,19 @@ static inline int isRayOccluded(const mjModel* m, const mjData* d, int g1, int g
 }
 
 
+// return 1 if either swept witness ray or the connecting segment at impact is occluded
+static int isWitnessOccluded(const mjModel* m, const mjData* d, int g1, int g2,
+                             int g_fast, int g_slow, const mjCCDObj* obj1, const mjCCDObj* obj2,
+                             const mjtNum x1_t[3], const mjtNum x2_t[3],
+                             mjtNum x1_0[3], mjtNum x2_0[3]) {
+  pullbackGeomPoint(x1_0, x1_t, obj1, d);
+  pullbackGeomPoint(x2_0, x2_t, obj2, d);
+  return isRayOccluded(m, d, g1, g2, x1_0, x1_t) ||
+         isRayOccluded(m, d, g2, g1, x2_0, x2_t) ||
+         isRayOccluded(m, d, g_fast, g_slow, x1_t, x2_t);
+}
+
+
 // conservative advancement between two geoms g1 and g2 over the timestep;
 // write up to 4 contacts into con and return number of contacts
 int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
@@ -2625,11 +2635,8 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
       const mjtNum* x1_t = x1_all + 3*i;
       const mjtNum* x2_t = x2_all + 3*i;
       mjtNum x1_0[3], x2_0[3];
-      pullbackGeomPoint(x1_0, x1_t, &obj1, d);
-      pullbackGeomPoint(x2_0, x2_t, &obj2, d);
-      if (isRayOccluded(m, d, g1, g2, x1_0, x1_t) ||
-          isRayOccluded(m, d, g2, g1, x2_0, x2_t) ||
-          isRayOccluded(m, d, g_fast, g_slow, x1_t, x2_t)) {
+      if (isWitnessOccluded(m, d, g1, g2, g_fast, g_slow, &obj1, &obj2,
+                            x1_t, x2_t, x1_0, x2_0)) {
         continue;
       }
       con[ncon].pos[0] = w1 * x1_0[0] + w2 * x2_0[0];
@@ -2643,11 +2650,8 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
   } else {
     int g_fast = s1 >= s2 ? g1 : g2, g_slow = s1 >= s2 ? g2 : g1;
     mjtNum x1_0[3], x2_0[3];
-    pullbackGeomPoint(x1_0, x1, &obj1, d);
-    pullbackGeomPoint(x2_0, x2, &obj2, d);
-    if (!isRayOccluded(m, d, g1, g2, x1_0, x1) &&
-        !isRayOccluded(m, d, g2, g1, x2_0, x2) &&
-        !isRayOccluded(m, d, g_fast, g_slow, x1, x2)) {
+    if (!isWitnessOccluded(m, d, g1, g2, g_fast, g_slow, &obj1, &obj2,
+                           x1, x2, x1_0, x2_0)) {
       ncon = 1;
     }
   }

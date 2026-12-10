@@ -57,7 +57,7 @@ static void ray_map(const mjtNum pos[3], const mjtNum mat[9],
 
 
 // eliminate geom
-static int ray_eliminate(const mjModel* m, const mjData* d, int geomid,
+static int ray_eliminate(const mjModel* m, int geomid,
                          const mjtByte* geomgroup, mjtBool flg_static, int bodyexclude) {
   // body exclusion
   if (m->geom_bodyid[geomid] == bodyexclude) {
@@ -279,7 +279,7 @@ static mjtNum ray_plane(const mjtNum pos[3], const mjtNum mat[9], const mjtNum s
 
 
 // sphere
-static mjtNum ray_sphere(const mjtNum pos[3], const mjtNum mat[9], mjtNum dist_sqr,
+static mjtNum ray_sphere(const mjtNum pos[3], mjtNum dist_sqr,
                          const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]) {
   // (x*vec+pnt-pos)'*(x*vec+pnt-pos) = dist_sqr
   mjtNum dif[3] = {pnt[0]-pos[0], pnt[1]-pos[1], pnt[2]-pos[2]};
@@ -313,7 +313,7 @@ static mjtNum ray_capsule(const mjtNum pos[3], const mjtNum mat[9], const mjtNum
                           const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]) {
   // bounding sphere test
   mjtNum ssz = size[0] + size[1];
-  if (ray_sphere(pos, NULL, ssz * ssz, pnt, vec, NULL) < 0) {
+  if (ray_sphere(pos, ssz * ssz, pnt, vec, NULL) < 0) {
     if (normal) mju_zero3(normal);
     return -1;
   }
@@ -336,10 +336,8 @@ static mjtNum ray_capsule(const mjtNum pos[3], const mjtNum mat[9], const mjtNum
 
   // make sure round solution is between flat sides
   if (sol >= 0 && mju_abs(lpnt[2]+sol*lvec[2]) <= size[1]) {
-    if (x < 0 || sol < x) {
-      x = sol;
-      type = 0;
-    }
+    x = sol;
+    type = 0;
   }
 
   // top cap
@@ -442,7 +440,7 @@ static mjtNum ray_cylinder(const mjtNum pos[3], const mjtNum mat[9], const mjtNu
                            const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]) {
   // bounding sphere test
   mjtNum ssz = size[0]*size[0] + size[1]*size[1];
-  if (ray_sphere(pos, NULL, ssz, pnt, vec, NULL) < 0) {
+  if (ray_sphere(pos, ssz, pnt, vec, NULL) < 0) {
     if (normal) mju_zero3(normal);
     return -1;
   }
@@ -535,7 +533,7 @@ static mjtNum ray_box(const mjtNum pos[3], const mjtNum mat[9], const mjtNum siz
 
   // bounding sphere test
   mjtNum ssz = size[0]*size[0] + size[1]*size[1] + size[2]*size[2];
-  if (ray_sphere(pos, NULL, ssz, pnt, vec, NULL) < 0) {
+  if (ray_sphere(pos, ssz, pnt, vec, NULL) < 0) {
     return -1;
   }
 
@@ -1019,22 +1017,6 @@ static inline int raySlabDist(const mjtNum aabb[6], const mjtNum src_near[3],
 }
 
 
-// ray vs axis-aligned bounding box using slab method
-// see Ericson, Real-time Collision Detection section 5.3.3.
-int mju_raySlab(const mjtNum aabb[6], const mjtNum xpos[3],
-                const mjtNum xmat[9], const mjtNum pnt[3], const mjtNum vec[3]) {
-  // compute ray in local coordinates
-  mjtNum src[3], dir[3];
-  ray_map(xpos, xmat, pnt, vec, src, dir);
-
-  // check intersections
-  mjtNum invdir[3] = {1 / dir[0], 1 / dir[1], 1 / dir[2]};
-  int neg[3] = {invdir[0] < 0, invdir[1] < 0, invdir[2] < 0};
-  mjtNum tmin;
-  return raySlabDist(aabb, src, src, invdir, neg, INFINITY, &tmin);
-}
-
-
 // ray vs tree intersection, mesh meshid posed at (pos, mat)
 static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const mjtNum pos[3],
                            const mjtNum mat[9], const mjtNum pnt[3], const mjtNum vec[3],
@@ -1290,7 +1272,7 @@ static mjtNum ray_sdf(const mjModel* m, const mjData* d, int g,
     mju_addScl3(p, lpnt, lvec, distance_total);
     mjtNum distance = mju_abs(mjc_distance(m, d, &sdf, p));
     distance_total += distance;
-    if (mju_abs(distance) < kMinDist) {
+    if (distance < kMinDist) {
       if (normal) {
         mju_addScl3(p, lpnt, lvec, distance_total);
         mjc_gradient(m, d, &sdf, normal, p);
@@ -1335,7 +1317,7 @@ mjtNum mju_rayGeom(const mjtNum pos[3], const mjtNum mat[9], const mjtNum size[3
     return ray_plane(pos, mat, size, pnt, vec, normal);
 
   case mjGEOM_SPHERE:
-    return ray_sphere(pos, mat, size[0] * size[0], pnt, vec, normal);
+    return ray_sphere(pos, size[0] * size[0], pnt, vec, normal);
 
   case mjGEOM_CAPSULE:
     return ray_capsule(pos, mat, size, pnt, vec, normal);
@@ -1672,7 +1654,7 @@ mjtNum mj_ray(const mjModel* m, const mjData* d, const mjtNum pnt[3], const mjtN
 
   // loop over geoms not eliminated by mask and bodyexclude
   for (int i=0; i < ngeom; i++) {
-    if (!ray_eliminate(m, d, i, geomgroup, flg_static, bodyexclude)) {
+    if (!ray_eliminate(m, i, geomgroup, flg_static, bodyexclude)) {
       // cull by bounding sphere
       if (ray_cull(m, d, i, pnt, dir, vec_len, dist)) {
         continue;
@@ -1787,7 +1769,7 @@ void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum*
   int nbnd = 0;
 
   for (int g=0; g < ngeom; g++) {
-    if (ray_eliminate(m, d, g, geomgroup, flg_static, bodyexclude)) {
+    if (ray_eliminate(m, g, geomgroup, flg_static, bodyexclude)) {
       continue;
     }
     mjtNum rbound = m->geom_rbound[g];
