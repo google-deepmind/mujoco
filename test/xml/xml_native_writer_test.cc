@@ -1805,6 +1805,12 @@ TEST_F(XMLWriterTest, WritesFlexYield) {
       <flexcomp name="box" type="grid" count="2 2 2" spacing=".1 .1 .1" dim="3">
         <elasticity young="1000" yield="0.05"/>
       </flexcomp>
+      <flexcomp name="rod1" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0.01"/>
+      </flexcomp>
+      <flexcomp name="rod2" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0 0.006"/>
+      </flexcomp>
     </worldbody>
   </mujoco>
   )";
@@ -1813,11 +1819,13 @@ TEST_F(XMLWriterTest, WritesFlexYield) {
   ASSERT_THAT(model.get(), NotNull());
 
   // yield strains are saved as one value if it gives the bending yield strain
-  // (equal in 2D, zero in 3D), else as two, and zeros not at all
+  // (equal in 1D and 2D, zero in 3D), else as two, and zeros not at all
   std::string saved_xml = SaveAndReadXml(model.get());
   EXPECT_THAT(saved_xml, HasSubstr("yield=\"0.02\""));
   EXPECT_THAT(saved_xml, HasSubstr("yield=\"0 0.004\""));
   EXPECT_THAT(saved_xml, HasSubstr("yield=\"0.05\""));
+  EXPECT_THAT(saved_xml, HasSubstr("yield=\"0.01\""));
+  EXPECT_THAT(saved_xml, HasSubstr("yield=\"0 0.006\""));
   EXPECT_THAT(saved_xml, Not(HasSubstr("yield=\"0\"")));
 
   char error[1024];

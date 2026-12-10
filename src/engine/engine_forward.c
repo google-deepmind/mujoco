@@ -1581,7 +1581,7 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
   if (m->nplastic) {
     int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
     for (int f = 0; f < m->nflex; f++) {
-      if (m->flex_dim[f] != 1 || m->flex_plasticadr[f] < 0) {
+      if (m->flex_dim[f] != 1 || m->flex_plasticadr[f] < 0 || !mj_rodHasTwist(m, f)) {
         continue;
       }
       if (sleep_filter && mj_sleepState(m, d, mjOBJ_FLEX, f) != mjS_AWAKE) {
@@ -1813,6 +1813,13 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
       }
 
       int is_cage = m->flex_interp[f] < 0;
+      if (!is_cage && m->flex_dim[f] == 1) {
+        if (mode & 1) {
+          mj_rodPlasticReturn(m, d, f, qvel);
+        }
+        continue;
+      }
+
       if (!is_cage && m->flex_dim[f] < 2) {
         continue;
       }

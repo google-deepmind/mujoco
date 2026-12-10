@@ -2967,7 +2967,7 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   model = LoadModelFromString(xml_3d, error.data(), error.size());
   EXPECT_THAT(model.get(), IsNull());
   EXPECT_THAT(error.data(),
-              HasSubstr("bending yield requires a 2d shell flex"));
+              HasSubstr("bending yield requires a 1d rod or 2d shell flex"));
   static constexpr char xml_interp[] = R"(
   <mujoco>
     <worldbody>
@@ -2981,7 +2981,7 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   model = LoadModelFromString(xml_interp, error.data(), error.size());
   EXPECT_THAT(model.get(), IsNull());
   EXPECT_THAT(error.data(),
-              HasSubstr("bending yield requires a 2d shell flex"));
+              HasSubstr("bending yield requires a 1d rod or 2d shell flex"));
 
   // interpolated shell flexes (elastic2d != none) support bending yield
   static constexpr char xml_interp_shell[] = R"(
@@ -3017,20 +3017,33 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   EXPECT_EQ(model->flex_yield[1], 0);
   EXPECT_EQ(model->flex_plasticmode[0], 2);
 
-  // 1D flexes have no plasticity: a positive bending yield strain is an error
+  // 1D flexes support bending plasticity via a single yield or second column
   static constexpr char xml_1d[] = R"(
   <mujoco>
     <worldbody>
-      <flexcomp name="f" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
-        <elasticity yield="0 0.2"/>
+      <flexcomp name="one" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0.02"/>
+      </flexcomp>
+      <flexcomp name="two" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0 0.03"/>
+      </flexcomp>
+      <flexcomp name="stretch_only" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0.04 0"/>
       </flexcomp>
     </worldbody>
   </mujoco>
   )";
   model = LoadModelFromString(xml_1d, error.data(), error.size());
-  EXPECT_THAT(model.get(), IsNull());
-  EXPECT_THAT(error.data(),
-              HasSubstr("flex plasticity requires a 2d or 3d flex"));
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(model->flex_yield[0], 0.02);
+  EXPECT_FLOAT_EQ(model->flex_yield[1], 0.02);
+  EXPECT_EQ(model->flex_plasticmode[0], 1);
+  EXPECT_EQ(model->flex_yield[2], 0);
+  EXPECT_FLOAT_EQ(model->flex_yield[3], 0.03);
+  EXPECT_EQ(model->flex_plasticmode[1], 1);
+  EXPECT_FLOAT_EQ(model->flex_yield[4], 0.04);
+  EXPECT_EQ(model->flex_yield[5], 0);
+  EXPECT_EQ(model->flex_plasticmode[2], 0);
 }
 
 // ----------------------- test skin parsing --------------------------------

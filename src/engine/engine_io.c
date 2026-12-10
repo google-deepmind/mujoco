@@ -3352,7 +3352,8 @@ const char* mj_validateReferences(const mjModel* m) {
     int mode = m->flex_plasticmode[f];
     if (mode < 0 || mode > 3 || (mode && m->flex_plasticadr[f] < 0) ||
         ((mode & 2) && dim < 2) ||
-        ((mode & 1) && (m->flex_interp[f] > 0 || (m->flex_interp[f] == 0 && dim != 2)))) {
+        ((mode & 1) &&
+         (m->flex_interp[f] > 0 || (m->flex_interp[f] == 0 && dim != 1 && dim != 2)))) {
       return "Invalid model: flex_plasticmode out of bounds.";
     }
     if (m->flex_plasticadr[f] != -1 &&

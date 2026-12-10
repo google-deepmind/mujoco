@@ -435,18 +435,32 @@ void mj_rodPairWeights(mjtNum g[4], mjtNum Wk[16], mjtNum Wd[16],
 // twist hinge DOFs; returns 1 if handled
 //   each edge carries its tangent (3) and reference director (3) across steps by minimal-rotation
 //   parallel transport in d->plastic + flex_plasticadr[f] (6*nedge numbers), followed by the
-//   unwrapped reference twist of each hinge (nhinge numbers); ktheta_out (optional, nedge numbers)
-//   receives the bending stiffness d2E/dtheta_e^2 of each twist angle, clamped at 0 per hinge side;
-//   state_out (optional) receives the updated state for the current configuration
+//   unwrapped reference twist of each hinge (nhinge numbers), and when flex_plasticmode[f] & 1,
+//   the plastic material curvature and twist offsets (w1_p, w2_p, dtheta_p) per hinge (3*nhinge
+//   numbers); ktheta_out (optional, nedge numbers) receives the bending stiffness d2E/dtheta_e^2
+//   of each twist angle, clamped at 0 per hinge side; state_out (optional) receives the updated
+//   time-parallel frame and reference twist state (6*nedge + nhinge numbers)
 MJAPI int mj_rodChain(const mjModel* m, mjData* d, int f, mjtNum* energy_out,
                       mjtNum* frc, mjtNum* qfrc_out,
                       mjtNum* Wk_out, mjtNum* Wd_out, mjtNum* ktheta_out,
                       mjtNum* state_out);
 
+// effective rest curvature kb0 of a non-DER single rod hinge (including plastic offset if active)
+mjtNum mj_rodSingleKb0(const mjModel* m, const mjData* d, int f, const mjtNum* hinge,
+                       int has_twist);
+
+// effective rest parameters prm[4] of a non-DER rod hinge pair (including plastic offsets)
+void mj_rodPairPrm(const mjModel* m, const mjData* d, int f, int h, const mjtNum* hinge,
+                   int has_twist, mjtNum prm[4]);
+
+// advance plastic bending and twist state of a 1D flex rod via return mapping
+void mj_rodPlasticReturn(const mjModel* m, mjData* d, int f, const mjtNum* qvel);
+
 // potential energy (bending and twist) of a 1D flex rod
 mjtNum mj_rodEnergy(const mjModel* m, mjData* d, int f);
 
-// size of the time-parallel state of a 1D DER rod in d->plastic (6*nedge + nhinge, or 0 if none)
+// size of the state of a 1D rod in d->plastic (DER: 6*nedge + nhinge [+ 3*nhinge if plastic];
+// non-DER: vertnum + edgenum if plastic; or 0 if none)
 int mj_rodStateSize(const mjModel* m, int f);
 
 // return 1 if 1D flex f is an open DER rod chain with per-edge twist DOFs or box section, 0 else

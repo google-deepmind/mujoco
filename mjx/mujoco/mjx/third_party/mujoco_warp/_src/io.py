@@ -2063,9 +2063,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       flex_elem_rodedge[elem_start + e, 0] = edge_idx
       flex_elem_rodedge[elem_start + e, 1] = edge_sign
 
-    any_aniso = bool((records[:, 5] != 0).any() or (records[:, 9] != 0).any())
-    any_twist_jnt = bool((records[:, 7] >= 0).any())
-    flex_rod_is_chain[fi] = bool(not mjm.flex_rigid[fi] and (any_aniso or any_twist_jnt))
+    flex_rod_is_chain[fi] = bool(not mjm.flex_rigid[fi] and has_twist)
     nflexrodedge += nedge
 
   m.nflexrodedge = nflexrodedge

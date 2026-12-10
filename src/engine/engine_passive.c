@@ -507,6 +507,7 @@ static void mj_flexPassiveBend1D(const mjModel* m, mjData* d, int f,
     return;
   }
 
+  int has_twist = mj_rodHasTwist(m, f);
   for (int h = 0; h < nhinge; h++) {
     const mjtNum* hinge = b + 1 + mjROD_HINGE_SIZE*h;
     int nvrt = mj_rodHingeVert(hinge);
@@ -520,14 +521,15 @@ static void mj_flexPassiveBend1D(const mjModel* m, mjData* d, int f,
         continue;
       }
       mj_rodHingeWeights(enbl_spring ? w : NULL, NULL, enbl_damper ? Wd : NULL,
-                         kb, hinge[4], hinge[6]);
+                         kb, hinge[4], mj_rodSingleKb0(m, d, f, hinge, has_twist));
     } else {
-      mjtNum om[4];
+      mjtNum om[4], prm[4];
       if (!mj_rodPair(xpos + 3*v[0], xpos + 3*v[1], xpos + 3*v[2], xpos + 3*v[3], om, J)) {
         continue;
       }
+      mj_rodPairPrm(m, d, f, h, hinge, has_twist, prm);
       mj_rodPairWeights(enbl_spring ? w : NULL, NULL, enbl_damper ? Wd : NULL,
-                        om, hinge[4], hinge[5], hinge + 6);
+                        om, hinge[4], hinge[5], prm);
     }
 
     // damper weight: Wd J vel

@@ -1981,7 +1981,7 @@ static mjtNum* rodChainWeights(const mjModel* m, mjData* d, int f, mjtNum s1, mj
 
 // chain: weights of the chain of flex f from rodChainWeights, or NULL
 static int rodHingeWeight(const mjModel* m, const mjData* d, int f, int h, mjtNum s1, mjtNum s2,
-                          const mjtNum* chain, int v[4], int* nvrt, mjtNum J[48],
+                          const mjtNum* chain, int has_twist, int v[4], int* nvrt, mjtNum J[48],
                           mjtNum W[16]) {
   const mjtNum* hinge = m->flex_bending + m->flex_bendingadr[f] + 1 + mjROD_HINGE_SIZE*h;
   const mjtNum* xpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
@@ -2004,13 +2004,14 @@ static int rodHingeWeight(const mjModel* m, const mjData* d, int f, int h, mjtNu
       *nvrt = n;
       return 1;
     }
-    mj_rodHingeWeights(NULL, Wk, Wd, kb, hinge[4], hinge[6]);
+    mj_rodHingeWeights(NULL, Wk, Wd, kb, hinge[4], mj_rodSingleKb0(m, d, f, hinge, has_twist));
   } else {
-    mjtNum om[4];
+    mjtNum om[4], prm[4];
     if (!mj_rodPair(xpos + 3*v[0], xpos + 3*v[1], xpos + 3*v[2], xpos + 3*v[3], om, J)) {
       return 0;
     }
-    mj_rodPairWeights(NULL, Wk, Wd, om, hinge[4], hinge[5], hinge + 6);
+    mj_rodPairPrm(m, d, f, h, hinge, has_twist, prm);
+    mj_rodPairWeights(NULL, Wk, Wd, om, hinge[4], hinge[5], prm);
   }
   for (int i = 0; i < n*n; i++) {
     W[i] = s1*Wk[i] + sd*Wd[i];
@@ -2059,10 +2060,10 @@ static mjtNum rodHingeTorsionRow(const mjModel* m, const mjData* d, int f, int h
 // world-space stiffness (3*nvrt x 3*nvrt) of 1D rod hinge h of flex f: J'(s1*Wk + s2*damping*Wd)J,
 // with block (i, j) at rows 3i..3i+2 and columns 3j..3j+2; returns 0 if the hinge is degenerate
 static int rodHingeStiffness(const mjModel* m, const mjData* d, int f, int h,
-                             mjtNum s1, mjtNum s2, const mjtNum* chain, int v[4], int* nvrt,
-                             mjtNum K[144]) {
+                             mjtNum s1, mjtNum s2, const mjtNum* chain, int has_twist, int v[4],
+                             int* nvrt, mjtNum K[144]) {
   mjtNum J[48], W[16];
-  if (!rodHingeWeight(m, d, f, h, s1, s2, chain, v, nvrt, J, W)) {
+  if (!rodHingeWeight(m, d, f, h, s1, s2, chain, has_twist, v, nvrt, J, W)) {
     return 0;
   }
 
@@ -2097,11 +2098,12 @@ static void flexRod_mul(const mjModel* m, mjData* d, int f, mjtNum* res, const m
   mj_flexGather(m, d, f, wvec, vec);
   mju_zero(wres, 3*nvert);
   const mjtNum* chain = rodChainWeights(m, d, f, s1, s2);
+  int has_twist = chain ? 1 : mj_rodHasTwist(m, f);
 
   for (int h = 0; h < nhinge; h++) {
     int v[4], n;
     mjtNum J[48], W[16];
-    if (!rodHingeWeight(m, d, f, h, s1, s2, chain, v, &n, J, W)) {
+    if (!rodHingeWeight(m, d, f, h, s1, s2, chain, has_twist, v, &n, J, W)) {
       continue;
     }
 
@@ -3198,10 +3200,11 @@ static int flexStiff_assembleSimple(const mjModel* m, mjData* d, int* rownnz, in
       int va = m->flex_vertadr[f];
       mj_markStack((mjData*)d);
       const mjtNum* chain = rodChainWeights(m, (mjData*)d, f, s1, s2);
+      int has_twist = chain ? 1 : mj_rodHasTwist(m, f);
       for (int h=0; h < (int)m->flex_bending[m->flex_bendingadr[f]]; h++) {
         int v[4], nr;
         mjtNum K[144];
-        if (!rodHingeStiffness(m, d, f, h, s1, s2, chain, v, &nr, K)) {
+        if (!rodHingeStiffness(m, d, f, h, s1, s2, chain, has_twist, v, &nr, K)) {
           continue;
         }
         int ndof = 3*nr;
@@ -3686,10 +3689,11 @@ static void flexStiff_valuesGeneral(const mjModel* m, mjData* d, const int* rown
     if (flexRod_active(m, f)) {
       mj_markStack(d);
       const mjtNum* chain = rodChainWeights(m, d, f, s1, s2);
+      int has_twist = chain ? 1 : mj_rodHasTwist(m, f);
       for (int h = 0; h < (int)m->flex_bending[m->flex_bendingadr[f]]; h++) {
         int v[4], nr;
         mjtNum K[144];
-        if (!rodHingeStiffness(m, d, f, h, s1, s2, chain, v, &nr, K)) {
+        if (!rodHingeStiffness(m, d, f, h, s1, s2, chain, has_twist, v, &nr, K)) {
           continue;
         }
         int ndof = 3*nr;

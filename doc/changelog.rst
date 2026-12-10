@@ -88,6 +88,11 @@ Compiler
 
 Deformables
 ^^^^^^^^^^^
+- Added elasto-plastic bending and torsion for 1D :ref:`flexes<deformable-flex>` via
+  :ref:`yield<flex-elasticity-yield>` (in both MuJoCo and MuJoCo Warp). Open DER chains apply
+  frame-indifferent von Mises radial return mapping across principal curvatures and Saint-Venant torsion for both
+  circular and ``section="box"`` cross-sections, while non-DER 1D rods (closed loops, twistless or branched rods)
+  support curvature and dihedral torsion plasticity; all plastic state lives in ``mjData.plastic``.
 - 2D flex bending now uses an area-weighted Crouzeix-Raviart (:math:`CR_1`) discretization instead of Cubic Shells (in
   both MuJoCo and MuJoCo Warp). Previously, bending on structured grids was up to 2.8x stiffer along one diagonal,
   ignored Poisson coupling (producing wrong-sign anticlastic curvature), carried nonzero rest forces and indefinite

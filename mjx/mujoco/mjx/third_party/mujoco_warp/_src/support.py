@@ -361,6 +361,82 @@ def rod_edge_state(
 
 
 @wp.func
+def rod_hinge_kb(xa: wp.vec3, xv: wp.vec3, xb: wp.vec3) -> Tuple[bool, wp.vec3]:
+  """Curvature binormal kb = 2 (e0 x e1) / (|e0||e1| + e0.e1) of a 1D rod hinge."""
+  e0 = xv - xa
+  e1 = xb - xv
+  l0 = wp.length(e0)
+  l1 = wp.length(e1)
+  denom = l0 * l1 + wp.dot(e0, e1)
+  if l0 < MJ_MINVAL or l1 < MJ_MINVAL or denom < MJ_MINVAL:
+    return False, wp.vec3(0.0)
+  return True, (2.0 / denom) * wp.cross(e0, e1)
+
+
+@wp.func
+def rod_single_kb0(
+  # Model:
+  flex_plasticadr: wp.array[int],
+  flex_plasticmode: wp.array[int],
+  flex_bending: wp.array[float],
+  flex_rod_has_twist: wp.array[bool],
+  # Data in:
+  plastic_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  f: int,
+  adr: int,
+) -> float:
+  """Effective rest curvature kb0 of a non-DER single rod hinge (mj_rodSingleKb0)."""
+  kb0 = flex_bending[adr + 6]
+  padr = flex_plasticadr[f]
+  if padr >= 0 and (flex_plasticmode[f] & 1) != 0 and not flex_rod_has_twist[f]:
+    v1 = int(flex_bending[adr + 1])
+    kb0 = wp.max(0.0, kb0 + plastic_in[worldid, padr + v1])
+  return kb0
+
+
+@wp.func
+def rod_pair_prm(
+  # Model:
+  flex_vertnum: wp.array[int],
+  flex_edgenum: wp.array[int],
+  flex_plasticadr: wp.array[int],
+  flex_plasticmode: wp.array[int],
+  flex_bending: wp.array[float],
+  flex_rod_has_twist: wp.array[bool],
+  # Data in:
+  plastic_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  f: int,
+  h: int,
+  adr: int,
+) -> wp.vec4:
+  """Effective rest parameters (r0a, r0b, tc, ts) of a non-DER rod hinge pair (mj_rodPairPrm)."""
+  r0a = flex_bending[adr + 6]
+  r0b = flex_bending[adr + 7]
+  tc = flex_bending[adr + 8]
+  ts = flex_bending[adr + 9]
+  padr = flex_plasticadr[f]
+  if padr >= 0 and (flex_plasticmode[f] & 1) != 0 and not flex_rod_has_twist[f]:
+    v1 = int(flex_bending[adr + 1])
+    v2 = int(flex_bending[adr + 2])
+    r0a = wp.max(0.0, r0a + plastic_in[worldid, padr + v1])
+    r0b = wp.max(0.0, r0b + plastic_in[worldid, padr + v2])
+    if h < flex_edgenum[f]:
+      dphi_p = plastic_in[worldid, padr + flex_vertnum[f] + h]
+      if dphi_p != 0.0:
+        cp = wp.cos(dphi_p)
+        sp = wp.sin(dphi_p)
+        tc_new = tc * cp - ts * sp
+        ts_new = ts * cp + tc * sp
+        tc = tc_new
+        ts = ts_new
+  return wp.vec4(r0a, r0b, tc, ts)
+
+
+@wp.func
 def rod_edge_director(
   # Model:
   flex_vertadr: wp.array[int],

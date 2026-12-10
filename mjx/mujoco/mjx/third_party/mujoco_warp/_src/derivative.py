@@ -3964,7 +3964,11 @@ def _eff_flex_rod_stiff(general_csr: bool, max_records: int, deterministic: bool
     body_dofadr: wp.array[int],
     dof_parentid: wp.array[int],
     flex_vertadr: wp.array[int],
+    flex_vertnum: wp.array[int],
+    flex_edgenum: wp.array[int],
     flex_bendingadr: wp.array[int],
+    flex_plasticadr: wp.array[int],
+    flex_plasticmode: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_bending: wp.array[float],
     flex_damping: wp.array[float],
@@ -3974,8 +3978,10 @@ def _eff_flex_rod_stiff(general_csr: bool, max_records: int, deterministic: bool
     flex_simple: wp.array[bool],
     flex_rodhinge_map: wp.array[wp.vec2i],
     flex_rod_is_chain: wp.array[bool],
+    flex_rod_has_twist: wp.array[bool],
     flex_rod_hingeadr: wp.array[int],
     # Data in:
+    plastic_in: wp.array2d[float],
     xquat_in: wp.array2d[wp.quat],
     subtree_com_in: wp.array2d[wp.vec3],
     cdof_in: wp.array2d[wp.spatial_vector],
@@ -4001,7 +4007,22 @@ def _eff_flex_rod_stiff(general_csr: bool, max_records: int, deterministic: bool
     if s1 == 0.0 and sd == 0.0:
       return
 
-    ok, verts, J0, J1, J2, J3, _, Wk, Wd = rod_stencil(flex_bending, flexvert_xpos_in, worldid, flex_vertadr[f], adr)
+    h_idx = hingeid - flex_rod_hingeadr[f]
+    ok, verts, J0, J1, J2, J3, _, Wk, Wd = rod_stencil(
+      flex_vertnum,
+      flex_edgenum,
+      flex_plasticadr,
+      flex_plasticmode,
+      flex_bending,
+      flex_rod_has_twist,
+      plastic_in,
+      flexvert_xpos_in,
+      worldid,
+      f,
+      h_idx,
+      flex_vertadr[f],
+      adr,
+    )
     if not ok:
       return
     ok_chain = bool(False)
@@ -5298,7 +5319,11 @@ def eff_build(m: Model, d: Data):
         m.body_dofadr,
         m.dof_parentid,
         m.flex_vertadr,
+        m.flex_vertnum,
+        m.flex_edgenum,
         m.flex_bendingadr,
+        m.flex_plasticadr,
+        m.flex_plasticmode,
         m.flex_vertbodyid,
         m.flex_bending,
         m.flex_damping,
@@ -5308,7 +5333,9 @@ def eff_build(m: Model, d: Data):
         m.flex_simple,
         m.flex_rodhinge_map,
         m.flex_rod_is_chain,
+        m.flex_rod_has_twist,
         m.flex_rod_hingeadr,
+        d.plastic,
         d.xquat,
         d.subtree_com,
         d.cdof,

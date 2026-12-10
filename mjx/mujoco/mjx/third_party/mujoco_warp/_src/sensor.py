@@ -198,19 +198,6 @@ _ROD_SMOOTH = 1.0e-4
 
 
 @wp.func
-def _rod_hinge_kb(xa: wp.vec3, xv: wp.vec3, xb: wp.vec3) -> Tuple[bool, wp.vec3]:
-  """Curvature binormal kb = 2 e0 x e1 / (|e0||e1| + e0.e1) of a 1D rod hinge."""
-  e0 = xv - xa
-  e1 = xb - xv
-  l0 = wp.length(e0)
-  l1 = wp.length(e1)
-  denom = l0 * l1 + wp.dot(e0, e1)
-  if l0 < MJ_MINVAL or l1 < MJ_MINVAL or denom < MJ_MINVAL:
-    return False, wp.vec3(0.0)
-  return True, (2.0 / denom) * wp.cross(e0, e1)
-
-
-@wp.func
 def _rod_hinge_energy(kb: wp.vec3, k: float, kb0: float) -> float:
   """Bending energy of a single rod hinge: k |kb|^2 (straight) or smoothed k (|kb| - kb0)^2."""
   if kb0 == 0.0:
@@ -243,8 +230,8 @@ def _rod_pair_energy(
   if w0 <= 0.0 and w1 <= 0.0 and kt <= 0.0:
     return 0.0
 
-  oka, kba = _rod_hinge_kb(x0, x1, x2)
-  okb, kbb = _rod_hinge_kb(x1, x2, x3)
+  oka, kba = support.rod_hinge_kb(x0, x1, x2)
+  okb, kbb = support.rod_hinge_kb(x1, x2, x3)
   edge = x2 - x1
   ledge = wp.length(edge)
   if not oka or not okb or ledge < MJ_MINVAL:
@@ -3501,12 +3488,16 @@ def _energy_pos_passive_flex_rod(deterministic: bool = False):
     flex_dim: wp.array[int],
     flex_interp: wp.array[int],
     flex_vertadr: wp.array[int],
+    flex_vertnum: wp.array[int],
+    flex_edgenum: wp.array[int],
     flex_bendingadr: wp.array[int],
     flex_plasticadr: wp.array[int],
+    flex_plasticmode: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_bending: wp.array[float],
     flex_rigid: wp.array[bool],
     flex_rod_is_chain: wp.array[bool],
+    flex_rod_has_twist: wp.array[bool],
     flex_rod_root_clamped: wp.array[bool],
     flex_rod_tail_clamped: wp.array[bool],
     flex_rod_hingeadr: wp.array[int],
@@ -3572,6 +3563,8 @@ def _energy_pos_passive_flex_rod(deterministic: bool = False):
       if ok0:
         chain_ok = bool(True)
         padr = flex_plasticadr[f]
+        has_bend_plastic = padr >= 0 and (flex_plasticmode[f] & 1) != 0
+        bp_base = padr + 6 * nedge + nhinge
         q0_id = worldid % qpos0.shape[0]
         jnt0 = flex_rodedge_jnt[eadr]
         theta0 = float(0.0)
@@ -3615,7 +3608,7 @@ def _energy_pos_passive_flex_rod(deterministic: bool = False):
           v0_h = va + int(flex_bending[b_h + 0])
           v1_h = va + int(flex_bending[b_h + 1])
           v2_h = va + int(flex_bending[b_h + 2])
-          ok_kb, kb_h = _rod_hinge_kb(
+          ok_kb, kb_h = support.rod_hinge_kb(
             flexvert_xpos_in[worldid, v0_h],
             flexvert_xpos_in[worldid, v1_h],
             flexvert_xpos_in[worldid, v2_h],
@@ -3641,8 +3634,8 @@ def _energy_pos_passive_flex_rod(deterministic: bool = False):
           k2 = k1 + flex_bending[b_h + 5]
           kt = flex_bending[b_h + 8]
           om0_h = flex_rodhinge_om0_in[worldid, hadr + h]
-          w1_0 = om0_h[0]
-          w2_0 = om0_h[1]
+          w1_0 = om0_h[0] + (plastic_in[worldid, bp_base + 3 * h + 0] if has_bend_plastic else 0.0)
+          w2_0 = om0_h[1] + (plastic_in[worldid, bp_base + 3 * h + 1] if has_bend_plastic else 0.0)
 
           om0_0 = wp.dot(kb_h, u0)
           om0_1 = wp.dot(kb_h, v0)
@@ -3654,7 +3647,8 @@ def _energy_pos_passive_flex_rod(deterministic: bool = False):
           dw1_1 = (c1 * om1_0 + s1 * om1_1) - w1_0
           dw2_1 = (-s1 * om1_0 + c1 * om1_1) - w2_0
 
-          dtheta = theta1 - theta0 + dpsi_h
+          dtheta_p = plastic_in[worldid, bp_base + 3 * h + 2] if has_bend_plastic else 0.0
+          dtheta = theta1 - theta0 + dpsi_h - dtheta_p
           energy += (
             0.5 * (k1 * (dw1_0 * dw1_0 + dw1_1 * dw1_1) + k2 * (dw2_0 * dw2_0 + dw2_1 * dw2_1))
             + kt * dtheta * dtheta
@@ -3677,19 +3671,36 @@ def _energy_pos_passive_flex_rod(deterministic: bool = False):
         gv2 = va + int(flex_bending[adr + 2])
         v3_loc = int(flex_bending[adr + 3])
         if v3_loc < 0:
-          ok_fkb, kb = _rod_hinge_kb(
+          ok_fkb, kb = support.rod_hinge_kb(
             flexvert_xpos_in[worldid, gv0],
             flexvert_xpos_in[worldid, gv1],
             flexvert_xpos_in[worldid, gv2],
           )
           if ok_fkb:
-            energy += _rod_hinge_energy(kb, flex_bending[adr + 4], flex_bending[adr + 6])
+            kb0 = support.rod_single_kb0(
+              flex_plasticadr,
+              flex_plasticmode,
+              flex_bending,
+              flex_rod_has_twist,
+              plastic_in,
+              worldid,
+              f,
+              adr,
+            )
+            energy += _rod_hinge_energy(kb, flex_bending[adr + 4], kb0)
         else:
-          prm = wp.vec4(
-            flex_bending[adr + 6],
-            flex_bending[adr + 7],
-            flex_bending[adr + 8],
-            flex_bending[adr + 9],
+          prm = support.rod_pair_prm(
+            flex_vertnum,
+            flex_edgenum,
+            flex_plasticadr,
+            flex_plasticmode,
+            flex_bending,
+            flex_rod_has_twist,
+            plastic_in,
+            worldid,
+            f,
+            h,
+            adr,
           )
           energy += _rod_pair_energy(
             flexvert_xpos_in[worldid, gv0],
@@ -3780,12 +3791,16 @@ def energy_pos(m: Model, d: Data):
           m.flex_dim,
           m.flex_interp,
           m.flex_vertadr,
+          m.flex_vertnum,
+          m.flex_edgenum,
           m.flex_bendingadr,
           m.flex_plasticadr,
+          m.flex_plasticmode,
           m.flex_vertbodyid,
           m.flex_bending,
           m.flex_rigid,
           m.flex_rod_is_chain,
+          m.flex_rod_has_twist,
           m.flex_rod_root_clamped,
           m.flex_rod_tail_clamped,
           m.flex_rod_hingeadr,

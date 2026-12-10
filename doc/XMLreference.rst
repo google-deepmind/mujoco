@@ -4759,10 +4759,13 @@ and cross-section given by :ref:`section<flex-elasticity-section>` (see :ref:`Ro
 - **State:** In ``mjData.plastic`` at ``flex_plasticadr[f]``, an open rod with per-edge twist joints (every box-section
   rod has them) stores ``6 n + (n - 1)`` numbers: the time-parallel reference frames ``(t_old, u_old)`` of its
   :math:`n` edges, followed by the reference twist of each interior vertex, unwrapped across steps so that the twist
-  energy stays continuous when the rod writhes or tumbles. This is not plasticity, but state snapshots must include
-  ``mjSTATE_PLASTIC`` to save and restore it. Without it (after :ref:`mj_resetData` or a keyframe without plastic
-  state), the reference frames restart from the reference frame of the first edge (following its body when clamped, or
-  transported from ``qpos0`` to the current tangent when free), propagated twist-free along the rod.
+  energy stays continuous when the rod writhes or tumbles. When :ref:`yield<flex-elasticity-yield>` is positive,
+  ``3 (n - 1)`` additional entries follow for the per-hinge plastic material curvatures and twist ``(w1_p, w2_p,
+  dtheta_p)`` (and non-DER 1D rods store ``nvert + nedge`` entries for per-vertex plastic curvature magnitude offsets
+  and per-hinge-pair plastic dihedral twist offsets). State snapshots must include ``mjSTATE_PLASTIC`` to save and
+  restore this state. Without it (after :ref:`mj_resetData` or a keyframe without plastic state), the reference frames
+  restart from the reference frame of the first edge (following its body when clamped, or transported from ``qpos0`` to
+  the current tangent when free), propagated twist-free along the rod, and plastic deformation resets to zero.
 - **Limitations:** Stretching is not included; use :ref:`edge<flex-edge>` equality constraints (or edge stiffness under
   integrators other than ``discrete``) instead. Rod elasticity is integrated implicitly by
   :ref:`discrete<option-integrator>` (using a positive semi-definite Hessian approximation) and explicitly by ``Euler``
@@ -4844,27 +4847,42 @@ for elastic damping, except for 1D flexes with zero :ref:`damping<flex-elasticit
 .. _flex-elasticity-yield:
 
 :at:`yield`: :at-val:`real(1 or 2), "0"`
-   Dimensionless plastic yield strain thresholds :math:`\varepsilon_y` for stretching and bending of 2D and 3D flexes.
-   For non-interpolated 2D flexes, a single value applies to both, e.g., ``yield="0.01"`` is equivalent to
-   ``yield="0.01 0.01"``; for other flexes, a single value is the stretching threshold. A mode (stretching or bending)
-   is plastic if its threshold is positive at compile time; its plastic state is then allocated in ``mjData.plastic``
-   and the bit of the mode is set in ``mjModel.flex_plasticmode[f]`` (1: bending, 2: stretching). A mode whose threshold
-   is zero has no plastic state and remains purely elastic, e.g., ``yield="0.01 0"`` makes only stretching plastic. As
-   for joints and tendons, setting the threshold of a plastic mode to zero at runtime in ``mjModel.flex_yield`` (which
-   has two columns) corresponds to zero yield strain (full plastic flow). If the stretching (first) threshold is
-   positive, each element's (or interpolated cell's / cage triangle's) elastic stretching strain tensor is bounded by
-   the von Mises (:math:`J_2`) yield criterion (3D isochoric in 3D, plane-stress with out-of-plane thinning in tension
-   in 2D) via radial return mapping. If the bending (second) threshold is positive, which requires a 2D flex with
-   bending enabled (:ref:`elastic2d<flex-elasticity-elastic2d>` **bend** or **both**, either ``dof="full"`` or
-   ``dof="trilinear"``; a compiler error otherwise), each interior hinge's outer-fiber bending strain
-   :math:`\frac{t}{2} |\Delta\kappa_e| \le \varepsilon_y` is bounded via return mapping directly in wrapped
-   dihedral-angle space (supporting both flat and curved rest configurations), where
-   :math:`\Delta\kappa_e = \frac{\ell_{0,e}}{A_1 + A_2} \Delta\theta_e` maps the elastic dihedral change across rest
-   edge length :math:`\ell_{0,e}` and adjacent triangle areas :math:`A_1, A_2` to curvature. For example,
-   ``yield="0 0.001"`` makes a shell yield in bending while its stretching remains elastic. 1D flexes do not support
-   plasticity (both values must be zero). In ``mjData.plastic`` at ``flex_plasticadr[f]``, a non-interpolated flex
-   stores its stretching plastic metric offsets first (``3 * elemnum`` entries in 2D or ``6 * elemnum`` entries in 3D
-   when stretching is plastic), followed by ``edgenum`` bending plastic entries in 2D when bending is plastic. A
+   Dimensionless plastic yield strain thresholds :math:`\varepsilon_y` for stretching and bending of flexes.
+   For non-interpolated 1D rods and 2D shells (including ``dof="trilinear"`` interpolated shells), a single value sets
+   both entries, e.g., ``yield="0.01"`` is equivalent to ``yield="0.01 0.01"``; for 3D volumetric flexes, a single value
+   is the stretching threshold. A mode (stretching or bending) is plastic if its threshold is positive at compile time and
+   the flex has that elastic mode; its plastic state is then allocated in ``mjData.plastic`` and the bit of the mode is
+   set in ``mjModel.flex_plasticmode[f]`` (1: bending, 2: stretching). A mode whose threshold is zero has no plastic
+   state and remains purely elastic, e.g., ``yield="0.01 0"`` makes only stretching plastic. As for joints and tendons,
+   setting the threshold of a plastic mode to zero at runtime in ``mjModel.flex_yield`` (which has two columns)
+   corresponds to zero yield strain (full plastic flow). If the stretching (first) threshold is positive, each 2D/3D
+   element's (or interpolated cell's / cage triangle's) elastic stretching strain tensor is bounded by the von Mises
+   (:math:`J_2`) yield criterion (3D isochoric in 3D, plane-stress with out-of-plane thinning in tension in 2D) via
+   radial return mapping. If the bending (second) threshold is positive, which requires a 1D rod or a 2D shell flex (a
+   compiler error otherwise):
+
+   - For 2D shells with bending enabled (:ref:`elastic2d<flex-elasticity-elastic2d>` **bend** or **both**, either
+     ``dof="full"`` or ``dof="trilinear"``), each interior hinge's outer-fiber bending strain
+     :math:`\frac{t}{2} |\Delta\kappa_e| \le \varepsilon_y` is bounded via return mapping directly in wrapped
+     dihedral-angle space (supporting both flat and curved rest configurations), where
+     :math:`\Delta\kappa_e = \frac{\ell_{0,e}}{A_1 + A_2} \Delta\theta_e` maps the elastic dihedral change across rest
+     edge length :math:`\ell_{0,e}` and adjacent triangle areas :math:`A_1, A_2` to curvature. For example,
+     ``yield="0 0.001"`` makes a shell yield in bending while its stretching remains elastic.
+   - For 1D discrete elastic rods, each interior hinge's outer-fiber bending and torsional shear strains are bounded via
+     von Mises radial return mapping: for open DER chains, :math:`\sqrt{(c_1 \Delta\omega_1 / \bar{\ell})^2 +
+     (c_2 \Delta\omega_2 / \bar{\ell})^2 + (c_t \Delta\theta / (\sqrt{3}\bar{\ell}))^2} \le \varepsilon_y` updates the
+     per-hinge plastic material curvature and unwrapped twist offsets :math:`(\omega_{1,p}, \omega_{2,p}, \theta_p)`,
+     where :math:`c_1 = c_2 = c_t = r` for circular sections and :math:`c_1 = b, c_2 = a` with Saint-Venant torsional
+     coefficient :math:`c_t` for rectangular box sections of half-sizes :math:`a \ge b`; for non-DER 1D rods (closed
+     loops, branched or twistless raw flexes), single hinges yield isotropically in scalar curvature magnitude
+     :math:`|\kappa_b|` per vertex, and hinge pairs yield scalar curvature magnitude per vertex and dihedral torsion per
+     pair independently (without combined von Mises coupling).
+
+   In ``mjData.plastic`` at ``flex_plasticadr[f]``, a non-interpolated 2D/3D flex stores its stretching plastic metric
+   offsets first (``3 * elemnum`` entries in 2D or ``6 * elemnum`` entries in 3D when stretching is plastic), followed
+   by ``edgenum`` bending plastic entries in 2D when bending is plastic. A 1D open DER chain stores ``6 * nedge +
+   nhinge`` reference-frame and unwrapped reference-twist entries, followed by ``3 * nhinge`` plastic entries
+   ``(w1_p, w2_p, dtheta_p)`` when bending is plastic; a non-DER plastic 1D rod stores ``vertnum + edgenum`` entries. A
    volumetric interpolated flex with :ref:`cellcount<body-flexcomp-cellcount>` :math:`(c_x, c_y, c_z)` stores one
    dimensionless plastic stretching strain per grid cell (``6 * cx * cy * cz`` entries), measured in the corotated frame
    of the polar decomposition of the deformation gradient :math:`J_e = \partial x / \partial X`. A ``dof="trilinear"``

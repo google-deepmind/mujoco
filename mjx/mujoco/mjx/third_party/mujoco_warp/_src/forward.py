@@ -36,6 +36,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.support import next_act
 from mujoco.mjx.third_party.mujoco_warp._src.support import xfrc_accumulate
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
+from mujoco.mjx.third_party.mujoco_warp._src.types import ROD_HINGE_SIZE
 from mujoco.mjx.third_party.mujoco_warp._src.types import BiasType
 from mujoco.mjx.third_party.mujoco_warp._src.types import BroadphaseType
 from mujoco.mjx.third_party.mujoco_warp._src.types import CtrlInput
@@ -1082,6 +1083,587 @@ def _next_plastic_flex_bend(
     plastic_out[worldid, padr] = passive.wrap_angle(b_p + theta_el + theta_yield)
 
 
+@wp.func
+def _rod_vert_pos_next(
+  # Model:
+  body_rootid: wp.array[int],
+  body_weldid: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  body_simple: wp.array[int],
+  dof_parentid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  # Data in:
+  qvel_in: wp.array2d[float],
+  subtree_com_in: wp.array2d[wp.vec3],
+  cdof_in: wp.array2d[wp.spatial_vector],
+  flexvert_xpos_in: wp.array2d[wp.vec3],
+  # In:
+  worldid: int,
+  gvert: int,
+  timestep: float,
+) -> wp.vec3:
+  vel = passive.flex_gather_vert(
+    body_rootid,
+    body_weldid,
+    body_dofnum,
+    body_dofadr,
+    body_simple,
+    dof_parentid,
+    flex_vertbodyid,
+    subtree_com_in,
+    cdof_in,
+    flexvert_xpos_in,
+    qvel_in,
+    worldid,
+    gvert,
+  )
+  return flexvert_xpos_in[worldid, gvert] + timestep * vel
+
+
+@wp.func
+def _rod_edge_next(
+  # Model:
+  qpos0: wp.array2d[float],
+  body_weldid: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  jnt_qposadr: wp.array[int],
+  dof_parentid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  flex_rodedge_vert: wp.array[wp.vec2i],
+  flex_rodedge_jnt: wp.array[int],
+  # Data in:
+  qpos_in: wp.array2d[float],
+  qvel_in: wp.array2d[float],
+  plastic_in: wp.array2d[float],
+  cdof_in: wp.array2d[wp.spatial_vector],
+  # In:
+  worldid: int,
+  va: int,
+  padr: int,
+  eadr: int,
+  nhinge: int,
+  root_clamped: bool,
+  tail_clamped: bool,
+  e: int,
+  x0: wp.vec3,
+  x1: wp.vec3,
+  timestep: float,
+) -> Tuple[bool, wp.vec3, wp.vec3, wp.vec3, float, float]:
+  """Predicted edge tangent, transported Bishop director, length, and twist angle at t_{n+1}."""
+  z3 = wp.vec3(0.0)
+  de = x1 - x0
+  le = wp.length(de)
+  if le < MJ_MINVAL:
+    return False, z3, z3, z3, 0.0, 0.0
+  te = de / le
+  has_st, t_s, u_s = support.rod_edge_state(plastic_in, worldid, padr, e)
+  if not has_st:
+    return False, z3, z3, z3, 0.0, 0.0
+  ok_pt, ue, ve = support.rod_parallel_transport(t_s, te, u_s)
+  if not ok_pt:
+    return False, z3, z3, z3, 0.0, 0.0
+
+  jnt = flex_rodedge_jnt[eadr + e]
+  theta_e = float(0.0)
+  if jnt >= 0:
+    qadr = jnt_qposadr[jnt]
+    theta_e = qpos_in[worldid, qadr] - qpos0[worldid % qpos0.shape[0], qadr]
+  elif (e == 0 and root_clamped) or (e == nhinge and tail_clamped):
+    verts_e = flex_rodedge_vert[eadr + e]
+    end_v = verts_e[1] if e == nhinge else verts_e[0]
+    bw = body_weldid[flex_vertbodyid[va + end_v]]
+    if body_dofnum[bw] > 0:
+      omega = wp.vec3(0.0)
+      dof_i = body_dofadr[bw] + body_dofnum[bw] - 1
+      while dof_i >= 0:
+        omega += wp.spatial_top(cdof_in[worldid, dof_i]) * qvel_in[worldid, dof_i]
+        dof_i = dof_parentid[dof_i]
+      theta_e = timestep * wp.dot(omega, t_s)
+  return True, te, ue, ve, le, theta_e
+
+
+@wp.func
+def _rod_edge_valid_next(
+  # Data in:
+  plastic_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  padr: int,
+  e: int,
+  x0: wp.vec3,
+  x1: wp.vec3,
+) -> bool:
+  """Returns whether edge e has non-degenerate length and valid parallel transport at t_{n+1}."""
+  de = x1 - x0
+  le = wp.length(de)
+  if le < MJ_MINVAL:
+    return False
+  te = de / le
+  has_st, t_s, u_s = support.rod_edge_state(plastic_in, worldid, padr, e)
+  if not has_st:
+    return False
+  ok_pt, _ue, _ve = support.rod_parallel_transport(t_s, te, u_s)
+  return ok_pt
+
+
+@wp.kernel
+def _next_plastic_flex_rod(
+  # Model:
+  opt_timestep: wp.array[float],
+  opt_enableflags: int,
+  qpos0: wp.array2d[float],
+  body_rootid: wp.array[int],
+  body_weldid: wp.array[int],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  body_simple: wp.array[int],
+  jnt_qposadr: wp.array[int],
+  jnt_bodyid: wp.array[int],
+  dof_parentid: wp.array[int],
+  flex_dim: wp.array[int],
+  flex_interp: wp.array[int],
+  flex_vertadr: wp.array[int],
+  flex_vertnum: wp.array[int],
+  flex_edgenum: wp.array[int],
+  flex_bendingadr: wp.array[int],
+  flex_plasticadr: wp.array[int],
+  flex_plasticmode: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  flex_radius: wp.array[float],
+  flex_bending: wp.array[float],
+  flex_yield: wp.array[wp.vec2],
+  flex_rigid: wp.array[bool],
+  flex_rod_has_twist: wp.array[bool],
+  flex_rod_is_box: wp.array[bool],
+  flex_rod_root_clamped: wp.array[bool],
+  flex_rod_tail_clamped: wp.array[bool],
+  flex_rod_box_size: wp.array[wp.vec2],
+  flex_rod_hingeadr: wp.array[int],
+  flex_rod_edgeadr: wp.array[int],
+  flex_rod_edgenum: wp.array[int],
+  flex_rodedge_vert: wp.array[wp.vec2i],
+  flex_rodedge_jnt: wp.array[int],
+  # Data in:
+  qpos_in: wp.array2d[float],
+  qvel_in: wp.array2d[float],
+  plastic_in: wp.array2d[float],
+  subtree_com_in: wp.array2d[wp.vec3],
+  cdof_in: wp.array2d[wp.spatial_vector],
+  flexvert_xpos_in: wp.array2d[wp.vec3],
+  body_awake_in: wp.array2d[int],
+  flex_rod_ref_ok_in: wp.array2d[bool],
+  flex_rodhinge_om0_in: wp.array2d[wp.vec2],
+  # Data out:
+  plastic_out: wp.array2d[float],
+):
+  """Advances plastic bending and twist state of 1D flex rods via return mapping (mj_rodPlasticReturn)."""
+  worldid, f = wp.tid()
+  if flex_dim[f] != 1 or flex_interp[f] != 0 or flex_rigid[f]:
+    return
+  padr = flex_plasticadr[f]
+  bendingadr = flex_bendingadr[f]
+  if padr < 0 or (flex_plasticmode[f] & 1) == 0 or bendingadr < 0:
+    return
+  nhinge = int(flex_bending[bendingadr])
+  if nhinge <= 0:
+    return
+
+  va = flex_vertadr[f]
+  vertnum = flex_vertnum[f]
+  eadr = flex_rod_edgeadr[f]
+  nedge = flex_rod_edgenum[f]
+
+  if opt_enableflags & EnableBit.SLEEP:
+    any_awake = bool(False)
+    for v in range(vertnum):
+      bid = flex_vertbodyid[va + v]
+      if bid >= 0 and body_awake_in[worldid, bid] == SleepState.AWAKE:
+        any_awake = bool(True)
+    if flex_rod_has_twist[f] and eadr >= 0:
+      for e in range(nedge):
+        jnt = flex_rodedge_jnt[eadr + e]
+        if jnt >= 0 and body_awake_in[worldid, jnt_bodyid[jnt]] == SleepState.AWAKE:
+          any_awake = bool(True)
+    if not any_awake:
+      return
+
+  yield_bend = wp.max(0.0, flex_yield[f][1])
+  timestep = opt_timestep[worldid % opt_timestep.shape[0]]
+
+  # open DER rod chain: combined bending + torsion von Mises radial return mapping
+  if flex_rod_has_twist[f]:
+    hadr = flex_rod_hingeadr[f]
+    if not flex_rod_ref_ok_in[worldid, f] or hadr < 0 or eadr < 0 or nedge != nhinge + 1:
+      return
+
+    is_box, box_2d = support.rod_box_size(flex_rod_is_box, flex_rod_box_size, f)
+    if is_box:
+      a_box = box_2d[0]
+      b_box = box_2d[1]
+      if b_box <= MJ_MINVAL:
+        return
+      c1_sec = b_box
+      c2_sec = a_box
+      arg = 0.5 * wp.pi * a_box / b_box
+      ex = wp.exp(-arg)
+      sech = 2.0 * ex / (1.0 + ex * ex)
+      ct_sec = 2.0 * b_box * (1.0 - (8.0 / (wp.pi * wp.pi)) * sech)
+    else:
+      r_sec = flex_radius[f]
+      if r_sec <= MJ_MINVAL:
+        return
+      c1_sec = r_sec
+      c2_sec = r_sec
+      ct_sec = r_sec
+
+    # Pass 1: validate edge lengths and parallel transport before mutating plastic_out.
+    x_prev = _rod_vert_pos_next(
+      body_rootid,
+      body_weldid,
+      body_dofnum,
+      body_dofadr,
+      body_simple,
+      dof_parentid,
+      flex_vertbodyid,
+      qvel_in,
+      subtree_com_in,
+      cdof_in,
+      flexvert_xpos_in,
+      worldid,
+      va + flex_rodedge_vert[eadr + 0][0],
+      timestep,
+    )
+    for e in range(nedge):
+      x_cur = _rod_vert_pos_next(
+        body_rootid,
+        body_weldid,
+        body_dofnum,
+        body_dofadr,
+        body_simple,
+        dof_parentid,
+        flex_vertbodyid,
+        qvel_in,
+        subtree_com_in,
+        cdof_in,
+        flexvert_xpos_in,
+        worldid,
+        va + flex_rodedge_vert[eadr + e][1],
+        timestep,
+      )
+      if not _rod_edge_valid_next(plastic_in, worldid, padr, e, x_prev, x_cur):
+        return
+      x_prev = x_cur
+
+    # Pass 2: stream hinges and apply radial return mapping.
+    root_clamped = flex_rod_root_clamped[f]
+    tail_clamped = flex_rod_tail_clamped[f]
+    x_h0 = _rod_vert_pos_next(
+      body_rootid,
+      body_weldid,
+      body_dofnum,
+      body_dofadr,
+      body_simple,
+      dof_parentid,
+      flex_vertbodyid,
+      qvel_in,
+      subtree_com_in,
+      cdof_in,
+      flexvert_xpos_in,
+      worldid,
+      va + flex_rodedge_vert[eadr + 0][0],
+      timestep,
+    )
+    x_h1 = _rod_vert_pos_next(
+      body_rootid,
+      body_weldid,
+      body_dofnum,
+      body_dofadr,
+      body_simple,
+      dof_parentid,
+      flex_vertbodyid,
+      qvel_in,
+      subtree_com_in,
+      cdof_in,
+      flexvert_xpos_in,
+      worldid,
+      va + flex_rodedge_vert[eadr + 0][1],
+      timestep,
+    )
+    _ok0, t0, u0, v0, l0, theta0 = _rod_edge_next(
+      qpos0,
+      body_weldid,
+      body_dofnum,
+      body_dofadr,
+      jnt_qposadr,
+      dof_parentid,
+      flex_vertbodyid,
+      flex_rodedge_vert,
+      flex_rodedge_jnt,
+      qpos_in,
+      qvel_in,
+      plastic_in,
+      cdof_in,
+      worldid,
+      va,
+      padr,
+      eadr,
+      nhinge,
+      root_clamped,
+      tail_clamped,
+      0,
+      x_h0,
+      x_h1,
+      timestep,
+    )
+
+    bp_base = padr + 6 * nedge + nhinge
+    inv_sqrt3 = wp.static(1.0 / (3.0 ** 0.5))
+
+    for h in range(nhinge):
+      x_h2 = _rod_vert_pos_next(
+        body_rootid,
+        body_weldid,
+        body_dofnum,
+        body_dofadr,
+        body_simple,
+        dof_parentid,
+        flex_vertbodyid,
+        qvel_in,
+        subtree_com_in,
+        cdof_in,
+        flexvert_xpos_in,
+        worldid,
+        va + flex_rodedge_vert[eadr + h + 1][1],
+        timestep,
+      )
+      _ok1, t1, u1, v1, l1, theta1 = _rod_edge_next(
+        qpos0,
+        body_weldid,
+        body_dofnum,
+        body_dofadr,
+        jnt_qposadr,
+        dof_parentid,
+        flex_vertbodyid,
+        flex_rodedge_vert,
+        flex_rodedge_jnt,
+        qpos_in,
+        qvel_in,
+        plastic_in,
+        cdof_in,
+        worldid,
+        va,
+        padr,
+        eadr,
+        nhinge,
+        root_clamped,
+        tail_clamped,
+        h + 1,
+        x_h1,
+        x_h2,
+        timestep,
+      )
+      ok_kb, kb_h = support.rod_hinge_kb(x_h0, x_h1, x_h2)
+      if ok_kb:
+        ok_pth, u_trans, v_trans = support.rod_parallel_transport(t0, t1, u0)
+        if ok_pth:
+          dpsi_h = wp.atan2(wp.dot(u1, v_trans), wp.dot(u1, u_trans))
+          psi_prev = plastic_in[worldid, padr + 6 * nedge + h]
+          dpsi_h -= 2.0 * wp.pi * wp.round((dpsi_h - psi_prev) / (2.0 * wp.pi))
+
+          c0 = wp.cos(theta0)
+          s0 = wp.sin(theta0)
+          c1 = wp.cos(theta1)
+          s1 = wp.sin(theta1)
+          om0_0 = wp.dot(kb_h, u0)
+          om0_1 = wp.dot(kb_h, v0)
+          om1_0 = wp.dot(kb_h, u1)
+          om1_1 = wp.dot(kb_h, v1)
+          w1_avg = 0.5 * ((c0 * om0_0 + s0 * om0_1) + (c1 * om1_0 + s1 * om1_1))
+          w2_avg = 0.5 * ((-s0 * om0_0 + c0 * om0_1) + (-s1 * om1_0 + c1 * om1_1))
+
+          om0_h = flex_rodhinge_om0_in[worldid, hadr + h]
+          bp_idx = bp_base + 3 * h
+          bp0 = plastic_in[worldid, bp_idx + 0]
+          bp1 = plastic_in[worldid, bp_idx + 1]
+          bp2 = plastic_in[worldid, bp_idx + 2]
+          dw1 = w1_avg - (om0_h[0] + bp0)
+          dw2 = w2_avg - (om0_h[1] + bp1)
+          kt = flex_bending[bendingadr + 1 + ROD_HINGE_SIZE * h + 8]
+          dtheta = ((theta1 - theta0 + dpsi_h) - bp2) if kt > 0.0 else 0.0
+
+          inv_lbar = 2.0 / (l0 + l1)
+          e1 = c1_sec * dw1 * inv_lbar
+          e2 = c2_sec * dw2 * inv_lbar
+          et = (ct_sec * dtheta * inv_lbar) * inv_sqrt3 if kt > 0.0 else 0.0
+          eps_eq = wp.sqrt(e1 * e1 + e2 * e2 + et * et)
+          if eps_eq > yield_bend:
+            scale = 1.0 - yield_bend / eps_eq
+            plastic_out[worldid, bp_idx + 0] = bp0 + scale * dw1
+            plastic_out[worldid, bp_idx + 1] = bp1 + scale * dw2
+            if kt > 0.0:
+              plastic_out[worldid, bp_idx + 2] = bp2 + scale * dtheta
+
+      x_h0 = x_h1
+      x_h1 = x_h2
+      t0 = t1
+      u0 = u1
+      v0 = v1
+      l0 = l1
+      theta0 = theta1
+    return
+
+  # non-DER 1D rod: single-hinge curvature magnitude and hinge-pair curvature/dihedral torsion
+  r = flex_radius[f]
+  if r <= MJ_MINVAL:
+    return
+  edgenum = flex_edgenum[f]
+  sqrt3 = wp.static(3.0 ** 0.5)
+
+  for h in range(nhinge):
+    adr = bendingadr + 1 + ROD_HINGE_SIZE * h
+    iv0 = int(flex_bending[adr + 0])
+    iv1 = int(flex_bending[adr + 1])
+    iv2 = int(flex_bending[adr + 2])
+    iv3 = int(flex_bending[adr + 3])
+    x0 = _rod_vert_pos_next(
+      body_rootid,
+      body_weldid,
+      body_dofnum,
+      body_dofadr,
+      body_simple,
+      dof_parentid,
+      flex_vertbodyid,
+      qvel_in,
+      subtree_com_in,
+      cdof_in,
+      flexvert_xpos_in,
+      worldid,
+      va + iv0,
+      timestep,
+    )
+    x1 = _rod_vert_pos_next(
+      body_rootid,
+      body_weldid,
+      body_dofnum,
+      body_dofadr,
+      body_simple,
+      dof_parentid,
+      flex_vertbodyid,
+      qvel_in,
+      subtree_com_in,
+      cdof_in,
+      flexvert_xpos_in,
+      worldid,
+      va + iv1,
+      timestep,
+    )
+    x2 = _rod_vert_pos_next(
+      body_rootid,
+      body_weldid,
+      body_dofnum,
+      body_dofadr,
+      body_simple,
+      dof_parentid,
+      flex_vertbodyid,
+      qvel_in,
+      subtree_com_in,
+      cdof_in,
+      flexvert_xpos_in,
+      worldid,
+      va + iv2,
+      timestep,
+    )
+    if iv3 < 0:
+      ok_kb, kb = support.rod_hinge_kb(x0, x1, x2)
+      if not ok_kb:
+        continue
+      lbar = 0.5 * (wp.length(x1 - x0) + wp.length(x2 - x1))
+      if lbar <= MJ_MINVAL:
+        continue
+      kb_mag = wp.length(kb)
+      kb0_rest = flex_bending[adr + 6]
+      bp_v1 = plastic_in[worldid, padr + iv1]
+      kb0_eff = wp.max(0.0, kb0_rest + bp_v1)
+      dkb = kb_mag - kb0_eff
+      dkb_y = yield_bend * lbar / r
+      if dkb > dkb_y:
+        plastic_out[worldid, padr + iv1] = (kb_mag - dkb_y) - kb0_rest
+      elif dkb < -dkb_y:
+        plastic_out[worldid, padr + iv1] = wp.max(0.0, kb_mag + dkb_y) - kb0_rest
+    else:
+      x3 = _rod_vert_pos_next(
+        body_rootid,
+        body_weldid,
+        body_dofnum,
+        body_dofadr,
+        body_simple,
+        dof_parentid,
+        flex_vertbodyid,
+        qvel_in,
+        subtree_com_in,
+        cdof_in,
+        flexvert_xpos_in,
+        worldid,
+        va + iv3,
+        timestep,
+      )
+      oka, kba = support.rod_hinge_kb(x0, x1, x2)
+      okb, kbb = support.rod_hinge_kb(x1, x2, x3)
+      edge = x2 - x1
+      l1 = wp.length(edge)
+      if not oka or not okb or l1 < MJ_MINVAL:
+        continue
+      u_pair, v_pair = math.orthogonals(edge / l1)
+      om_0 = wp.dot(kba, u_pair)
+      om_1 = wp.dot(kba, v_pair)
+      om_2 = wp.dot(kbb, u_pair)
+      om_3 = wp.dot(kbb, v_pair)
+      l0 = wp.length(x1 - x0)
+      l2 = wp.length(x3 - x2)
+      ra = wp.sqrt(om_0 * om_0 + om_1 * om_1)
+      rb = wp.sqrt(om_2 * om_2 + om_3 * om_3)
+
+      lbar_a = 0.5 * (l0 + l1)
+      if lbar_a > MJ_MINVAL:
+        r0a_rest = flex_bending[adr + 6]
+        bp_v1 = plastic_in[worldid, padr + iv1]
+        r0a_eff = wp.max(0.0, r0a_rest + bp_v1)
+        dkb_a = ra - r0a_eff
+        dkb_ya = yield_bend * lbar_a / r
+        if dkb_a > dkb_ya:
+          plastic_out[worldid, padr + iv1] = (ra - dkb_ya) - r0a_rest
+        elif dkb_a < -dkb_ya:
+          plastic_out[worldid, padr + iv1] = wp.max(0.0, ra + dkb_ya) - r0a_rest
+
+      lbar_b = 0.5 * (l1 + l2)
+      if lbar_b > MJ_MINVAL:
+        r0b_rest = flex_bending[adr + 7]
+        bp_v2 = plastic_in[worldid, padr + iv2]
+        r0b_eff = wp.max(0.0, r0b_rest + bp_v2)
+        dkb_b = rb - r0b_eff
+        dkb_yb = yield_bend * lbar_b / r
+        if dkb_b > dkb_yb:
+          plastic_out[worldid, padr + iv2] = (rb - dkb_yb) - r0b_rest
+        elif dkb_b < -dkb_yb:
+          plastic_out[worldid, padr + iv2] = wp.max(0.0, rb + dkb_yb) - r0b_rest
+
+      tc = flex_bending[adr + 8]
+      ts = flex_bending[adr + 9]
+      kt = wp.sqrt(tc * tc + ts * ts)
+      if kt > MJ_MINVAL and l1 > MJ_MINVAL and ra > MJ_MINVAL and rb > MJ_MINVAL and h < edgenum:
+        dphi = wp.atan2(om_0 * om_3 - om_1 * om_2, om_0 * om_2 + om_1 * om_3)
+        bp_h = plastic_in[worldid, padr + vertnum + h]
+        dphi0_eff = wp.atan2(ts, tc) + bp_h
+        ddphi = passive.wrap_angle(dphi - dphi0_eff)
+        ddphi_y = yield_bend * l1 * sqrt3 / r
+        if ddphi > ddphi_y:
+          plastic_out[worldid, padr + vertnum + h] = passive.wrap_angle(bp_h + ddphi - ddphi_y)
+        elif ddphi < -ddphi_y:
+          plastic_out[worldid, padr + vertnum + h] = passive.wrap_angle(bp_h + ddphi + ddphi_y)
+
+
 @wp.kernel
 def _next_plastic_flex_cage_stretch(
   # Model:
@@ -1726,6 +2308,57 @@ def _advance(m: Model, d: Data, qacc: wp.array, qvel: Optional[wp.array] = None,
       ],
       outputs=[d.plastic],
     )
+    if m.nflexrodhinge > 0:
+      wp.launch(
+        _next_plastic_flex_rod,
+        dim=(d.nworld, m.nflex),
+        inputs=[
+          m.opt.timestep,
+          m.opt.enableflags,
+          m.qpos0,
+          m.body_rootid,
+          m.body_weldid,
+          m.body_dofnum,
+          m.body_dofadr,
+          m.body_simple,
+          m.jnt_qposadr,
+          m.jnt_bodyid,
+          m.dof_parentid,
+          m.flex_dim,
+          m.flex_interp,
+          m.flex_vertadr,
+          m.flex_vertnum,
+          m.flex_edgenum,
+          m.flex_bendingadr,
+          m.flex_plasticadr,
+          m.flex_plasticmode,
+          m.flex_vertbodyid,
+          m.flex_radius,
+          m.flex_bending,
+          m.flex_yield,
+          m.flex_rigid,
+          m.flex_rod_has_twist,
+          m.flex_rod_is_box,
+          m.flex_rod_root_clamped,
+          m.flex_rod_tail_clamped,
+          m.flex_rod_box_size,
+          m.flex_rod_hingeadr,
+          m.flex_rod_edgeadr,
+          m.flex_rod_edgenum,
+          m.flex_rodedge_vert,
+          m.flex_rodedge_jnt,
+          d.qpos,
+          qvel_in,
+          d.plastic,
+          d.subtree_com,
+          d.cdof,
+          d.flexvert_xpos,
+          d.body_awake,
+          d.flex_rod_ref_ok,
+          d.flex_rodhinge_om0,
+        ],
+        outputs=[d.plastic],
+      )
     wp.launch(
       _next_plastic_flex_cage_stretch,
       dim=(d.nworld, m.nflexcageelem),

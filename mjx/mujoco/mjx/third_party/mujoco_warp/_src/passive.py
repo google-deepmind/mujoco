@@ -2168,6 +2168,7 @@ def _eval_rod_chains(
   flex_vertadr: wp.array[int],
   flex_bendingadr: wp.array[int],
   flex_plasticadr: wp.array[int],
+  flex_plasticmode: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_bending: wp.array[float],
   flex_rod_is_chain: wp.array[bool],
@@ -2225,6 +2226,8 @@ def _eval_rod_chains(
 
   va = flex_vertadr[f]
   padr = flex_plasticadr[f]
+  has_bend_plastic = padr >= 0 and (flex_plasticmode[f] & 1) != 0
+  bp_base = padr + 6 * nedge + nhinge
   root_clamped = flex_rod_root_clamped[f]
   tail_clamped = flex_rod_tail_clamped[f]
 
@@ -2253,7 +2256,7 @@ def _eval_rod_chains(
   if not ok0:
     return
 
-  has_ktheta = bool(False)
+  has_ktheta = has_bend_plastic
   for h in range(nhinge):
     ok1, _anc_c, _tp_c, t_cur, u_cur, _vp_c, _l_c = support.rod_chain_edge_director(
       flex_vertadr,
@@ -2379,8 +2382,8 @@ def _eval_rod_chains(
     kt = flex_bending[b_h + 8]
     kd1 = wp.sqrt(k1 * k2)
     om0_h = flex_rodhinge_om0_in[worldid, hadr + h]
-    w1_0 = om0_h[0]
-    w2_0 = om0_h[1]
+    w1_0 = om0_h[0] + (plastic_in[worldid, bp_base + 3 * h + 0] if has_bend_plastic else 0.0)
+    w2_0 = om0_h[1] + (plastic_in[worldid, bp_base + 3 * h + 1] if has_bend_plastic else 0.0)
 
     c0 = wp.cos(theta0)
     s0 = wp.sin(theta0)
@@ -2410,7 +2413,8 @@ def _eval_rod_chains(
     if has_ktheta:
       ktheta1 += wp.max(0.0, k1 * (w2_s1 * w2_s1 - dw1_1 * w1_s1) + k2 * (w1_s1 * w1_s1 - dw2_1 * w2_s1))
 
-    dtheta = theta1 - theta0 + dpsi_h
+    dtheta_p = plastic_in[worldid, bp_base + 3 * h + 2] if has_bend_plastic else 0.0
+    dtheta = theta1 - theta0 + dpsi_h - dtheta_p
     tau_h = 2.0 * kt * dtheta
     grad0 -= tau_h
     grad1 += tau_h
@@ -2490,6 +2494,7 @@ def eval_rod_chains(m: Model, d: Data):
       m.flex_vertadr,
       m.flex_bendingadr,
       m.flex_plasticadr,
+      m.flex_plasticmode,
       m.flex_vertbodyid,
       m.flex_bending,
       m.flex_rod_is_chain,
@@ -2528,11 +2533,19 @@ def eval_rod_chains(m: Model, d: Data):
 @wp.func
 def rod_stencil(
   # Model:
+  flex_vertnum: wp.array[int],
+  flex_edgenum: wp.array[int],
+  flex_plasticadr: wp.array[int],
+  flex_plasticmode: wp.array[int],
   flex_bending: wp.array[float],
+  flex_rod_has_twist: wp.array[bool],
   # Data in:
+  plastic_in: wp.array2d[float],
   flexvert_xpos_in: wp.array2d[wp.vec3],
   # In:
   worldid: int,
+  f: int,
+  h: int,
   vbase: int,
   adr: int,
 ) -> tuple[bool, wp.vec4i, mat43, mat43, mat43, mat43, wp.vec4, wp.mat44, wp.mat44]:
@@ -2553,7 +2566,6 @@ def rod_stencil(
 
   v3 = int(flex_bending[adr + 3])
   k = flex_bending[adr + 4]
-  kb0 = flex_bending[adr + 6]
 
   if v3 < 0:
     ok, kb, A0, A1 = _rod_hinge(x0, x1, x2)
@@ -2569,6 +2581,16 @@ def rod_stencil(
         wp.mat44(0.0),
         wp.mat44(0.0),
       )
+    kb0 = support.rod_single_kb0(
+      flex_plasticadr,
+      flex_plasticmode,
+      flex_bending,
+      flex_rod_has_twist,
+      plastic_in,
+      worldid,
+      f,
+      adr,
+    )
     gh, Wkh, Wdh = _rod_hinge_weights(kb, k, kb0)
     return (
       True,
@@ -2596,11 +2618,18 @@ def rod_stencil(
       wp.mat44(0.0),
       wp.mat44(0.0),
     )
-  om0 = wp.vec4(
-    flex_bending[adr + 6],
-    flex_bending[adr + 7],
-    flex_bending[adr + 8],
-    flex_bending[adr + 9],
+  om0 = support.rod_pair_prm(
+    flex_vertnum,
+    flex_edgenum,
+    flex_plasticadr,
+    flex_plasticmode,
+    flex_bending,
+    flex_rod_has_twist,
+    plastic_in,
+    worldid,
+    f,
+    h,
+    adr,
   )
   g, Wk, Wd = _rod_pair_weights(om, flex_bending[adr + 4], flex_bending[adr + 5], om0)
   return True, wp.vec4i(v0, v1, v2, v3), J0, J1, J2, J3, g, Wk, Wd
@@ -4056,12 +4085,19 @@ def _flex_rod_mul(check_skip: bool, nv: int, deterministic: bool = False):
     body_simple: wp.array[int],
     dof_parentid: wp.array[int],
     flex_vertadr: wp.array[int],
+    flex_vertnum: wp.array[int],
+    flex_edgenum: wp.array[int],
+    flex_plasticadr: wp.array[int],
+    flex_plasticmode: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_bending: wp.array[float],
     flex_damping: wp.array[float],
     flex_simple: wp.array[bool],
     flex_rodhinge_map: wp.array[wp.vec2i],
+    flex_rod_has_twist: wp.array[bool],
+    flex_rod_hingeadr: wp.array[int],
     # Data in:
+    plastic_in: wp.array2d[float],
     subtree_com_in: wp.array2d[wp.vec3],
     cdof_in: wp.array2d[wp.spatial_vector],
     flexvert_xpos_in: wp.array2d[wp.vec3],
@@ -4104,7 +4140,22 @@ def _flex_rod_mul(check_skip: bool, nv: int, deterministic: bool = False):
     if s1 == 0.0 and sd == 0.0:
       return
 
-    ok, verts, J0, J1, J2, J3, _, Wk, Wd = rod_stencil(flex_bending, flexvert_xpos_in, worldid, flex_vertadr[f], adr)
+    h_idx = hingeid - flex_rod_hingeadr[f]
+    ok, verts, J0, J1, J2, J3, _, Wk, Wd = rod_stencil(
+      flex_vertnum,
+      flex_edgenum,
+      flex_plasticadr,
+      flex_plasticmode,
+      flex_bending,
+      flex_rod_has_twist,
+      plastic_in,
+      flexvert_xpos_in,
+      worldid,
+      f,
+      h_idx,
+      flex_vertadr[f],
+      adr,
+    )
     if not ok:
       return
     ok_chain = verts[3] < 0 and flex_rod_chain_ok_in[worldid, f]
@@ -4209,11 +4260,18 @@ def flex_rod_mul(
       m.body_simple,
       m.dof_parentid,
       m.flex_vertadr,
+      m.flex_vertnum,
+      m.flex_edgenum,
+      m.flex_plasticadr,
+      m.flex_plasticmode,
       m.flex_vertbodyid,
       m.flex_bending,
       m.flex_damping,
       m.flex_simple,
       m.flex_rodhinge_map,
+      m.flex_rod_has_twist,
+      m.flex_rod_hingeadr,
+      d.plastic,
       d.subtree_com,
       d.cdof,
       d.flexvert_xpos,
@@ -4419,10 +4477,15 @@ def _flex_rod_bending(nv: int, deterministic: bool = False):
     jnt_dofadr: wp.array[int],
     dof_parentid: wp.array[int],
     flex_vertadr: wp.array[int],
+    flex_vertnum: wp.array[int],
+    flex_edgenum: wp.array[int],
+    flex_plasticadr: wp.array[int],
+    flex_plasticmode: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_bending: wp.array[float],
     flex_damping: wp.array[float],
     flex_rodhinge_map: wp.array[wp.vec2i],
+    flex_rod_has_twist: wp.array[bool],
     flex_rod_root_clamped: wp.array[bool],
     flex_rod_tail_clamped: wp.array[bool],
     flex_rod_hingeadr: wp.array[int],
@@ -4432,6 +4495,7 @@ def _flex_rod_bending(nv: int, deterministic: bool = False):
     flex_rodedge_jnt: wp.array[int],
     # Data in:
     qvel_in: wp.array2d[float],
+    plastic_in: wp.array2d[float],
     subtree_com_in: wp.array2d[wp.vec3],
     cdof_in: wp.array2d[wp.spatial_vector],
     flexvert_xpos_in: wp.array2d[wp.vec3],
@@ -4462,7 +4526,22 @@ def _flex_rod_bending(nv: int, deterministic: bool = False):
       return
 
     va = flex_vertadr[f]
-    ok, verts, J0, J1, J2, J3, g, _, Wd = rod_stencil(flex_bending, flexvert_xpos_in, worldid, va, adr)
+    h_idx = hingeid - flex_rod_hingeadr[f]
+    ok, verts, J0, J1, J2, J3, g, _, Wd = rod_stencil(
+      flex_vertnum,
+      flex_edgenum,
+      flex_plasticadr,
+      flex_plasticmode,
+      flex_bending,
+      flex_rod_has_twist,
+      plastic_in,
+      flexvert_xpos_in,
+      worldid,
+      f,
+      h_idx,
+      va,
+      adr,
+    )
     if not ok:
       return
     ok_chain = verts[3] < 0 and flex_rod_chain_ok_in[worldid, f]
@@ -4475,7 +4554,6 @@ def _flex_rod_bending(nv: int, deterministic: bool = False):
     twist_frc0 = float(0.0)
     twist_dof1 = int(-1)
     twist_frc1 = float(0.0)
-    h_idx = hingeid - flex_rod_hingeadr[f]
     eadr = flex_rod_edgeadr[f]
     nhinge = flex_rod_edgenum[f] - 1
     if ok_chain:
@@ -7650,10 +7728,15 @@ def passive(m: Model, d: Data, efm_con: Optional[tuple] = None):
           m.jnt_dofadr,
           m.dof_parentid,
           m.flex_vertadr,
+          m.flex_vertnum,
+          m.flex_edgenum,
+          m.flex_plasticadr,
+          m.flex_plasticmode,
           m.flex_vertbodyid,
           m.flex_bending,
           m.flex_damping,
           m.flex_rodhinge_map,
+          m.flex_rod_has_twist,
           m.flex_rod_root_clamped,
           m.flex_rod_tail_clamped,
           m.flex_rod_hingeadr,
@@ -7662,6 +7745,7 @@ def passive(m: Model, d: Data, efm_con: Optional[tuple] = None):
           m.flex_rodedge_vert,
           m.flex_rodedge_jnt,
           d.qvel,
+          d.plastic,
           d.subtree_com,
           d.cdof,
           d.flexvert_xpos,

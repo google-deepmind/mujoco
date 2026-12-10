@@ -1121,10 +1121,10 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   *flex = def.Flex();
   flex->PointToLocal();
 
-  // a single yield strain is also the bending yield strain of 2D shells (including interpolated
-  // shells)
+  // a single yield strain is also the bending yield strain of non-interpolated 1D rods and 2D
+  // shells (including interpolated shells)
   bool interp = doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC;
-  if (yield_single && ((pf->dim != 2 && !pf->elastic2d) || (interp && !pf->elastic2d))) {
+  if (yield_single && !pf->elastic2d && (interp || (pf->dim != 1 && pf->dim != 2))) {
     pf->stressyield[1] = 0;
   }
 
@@ -3411,49 +3411,82 @@ int mjCFlex::PlasticNum() const {
     return pnum;
   }
   if (compiled) {
-    // per-edge time-parallel (t, u) reference frames of a 1D DER open rod chain (6*nedge numbers)
-    // followed by the unwrapped reference twist of each hinge (nhinge numbers)
-    if (dim == 1 &&
-        bending.size() >= 1 + mjROD_HINGE_SIZE &&
-        bending[0] > 0 &&
-        bending[1 + 3] < 0 &&
-        (bending[1 + 9] != 0 ||
-         bending[1 + 7] >= 0 ||
-         bending[1 + mjROD_HINGE_SIZE * ((int)bending[0] - 1) + 7] >= 0)) {
-      return 6 * ((int)bending[0] + 1) + (int)bending[0];
+    // 1D flexes: open DER rod chains store 6*nedge (t, u) reference frames followed by nhinge
+    // unwrapped reference twists, plus 3*nhinge (w1_p, w2_p, dtheta_p) when plastic; non-DER 1D
+    // rods store nvert curvature offsets followed by nedge dihedral torsion offsets when plastic
+    if (dim == 1) {
+      if (bending.empty()) { return 0; }
+      bool is_der = bending.size() >= 1 + mjROD_HINGE_SIZE &&
+                    bending[0] > 0 &&
+                    bending[1 + 3] < 0 &&
+                    (bending[1 + 9] != 0 ||
+                     bending[1 + 7] >= 0 ||
+                     bending[1 + mjROD_HINGE_SIZE * ((int)bending[0] - 1) + 7] >= 0);
+      if (is_der) {
+        int nhinge = (int)bending[0];
+        return 6 * (nhinge + 1) + nhinge + ((PlasticMode() & 1) ? 3 * nhinge : 0);
+      }
+      return (PlasticMode() & 1) ? (nvert + nedge) : 0;
     }
     return PlasticStretchNum() + (PlasticMode() & 1 ? nedge : 0);
   }
   bool rgd = !spec_vert_.empty() && spec_vertbody_.size() == 1;
-  if (!rgd && spec.dim == 1 && spec.young > 0 && spec_nodebody_.empty() && model) {
-    // flexcomp names the per-edge twist hinges <name>_twist_0, ..., <name>_twist, omitting the
-    // first for a clamped root and the last for a clamped tail
-    auto is_twist_body = [&](const mjCBase* obj) {
-      if (!obj) { return false; }
-      const mjCBody* body = static_cast<const mjCJoint*>(obj)->body;
-      return body &&
-             body->parent == model->Bodies()[0] &&
-             body->joints.size() == 1 &&
-             body->geoms.empty() &&
-             body->bodies.empty();
-    };
+  if (!rgd && spec.dim == 1 && spec.young > 0 && spec_nodebody_.empty()) {
     bool has_twist = false;
-    for (const char* suffix : {"_twist", "_twist_0", "_twist_1"}) {
-      const mjCBase* twist =
-          !name.empty() ? model->FindObject(mjOBJ_JOINT, name + suffix) : nullptr;
-      if (is_twist_body(twist) && static_cast<const mjCJoint*>(twist)->spec.type == mjJNT_HINGE) {
-        has_twist = true;
+    if (model) {
+      // flexcomp names the per-edge twist hinges <name>_twist_0, ..., <name>_twist, omitting the
+      // first for a clamped root and the last for a clamped tail
+      auto is_twist_body = [&](const mjCBase* obj) {
+        if (!obj) { return false; }
+        const mjCBody* body = static_cast<const mjCJoint*>(obj)->body;
+        return body &&
+               body->parent == model->Bodies()[0] &&
+               body->joints.size() == 1 &&
+               body->geoms.empty() &&
+               body->bodies.empty();
+      };
+      for (const char* suffix : {"_twist", "_twist_0", "_twist_1"}) {
+        const mjCBase* twist =
+            !name.empty() ? model->FindObject(mjOBJ_JOINT, name + suffix) : nullptr;
+        if (is_twist_body(twist) && static_cast<const mjCJoint*>(twist)->spec.type == mjJNT_HINGE) {
+          has_twist = true;
+        }
       }
+    }
+    int nvert_u = spec_vert_.empty() ? (int)spec_vertbody_.size() : (int)spec_vert_.size() / 3;
+    if (nvert_u <= 0 || spec_elem_.size() < 4 || spec_elem_.size() % 2 != 0) { return 0; }
+    for (int v : spec_elem_) {
+      if (v < 0 || v >= nvert_u) { return 0; }
     }
     if (spec.section == mjFLEXSECTION_BOX || has_twist) {
-      int max_v = -1;
-      for (int v : spec_elem_) { max_v = std::max(max_v, v); }
       std::vector<int> chain_verts;
-      if (ExtractOpenRodChainElem(max_v + 1, spec_elem_, chain_verts)) {
-        int nedge = static_cast<int>(chain_verts.size()) - 1;
-        return 6 * nedge + (nedge - 1);
+      if (ExtractOpenRodChainElem(nvert_u, spec_elem_, chain_verts)) {
+        int nedge_u = static_cast<int>(chain_verts.size()) - 1;
+        int nhinge  = nedge_u - 1;
+        return 6 * nedge_u + nhinge + (spec.stressyield[1] > 0 ? 3 * nhinge : 0);
       }
     }
+    if (spec.stressyield[1] > 0) {
+      std::unordered_set<std::pair<int, int>, PairHash> unique_edges;
+      std::vector<int>                                  deg(nvert_u, 0);
+      for (size_t i = 0; i < spec_elem_.size(); i += 2) {
+        int u = spec_elem_[i], v = spec_elem_[i + 1];
+        if (u == v) { continue; }
+        if (unique_edges.insert({std::min(u, v), std::max(u, v)}).second) {
+          deg[u]++;
+          deg[v]++;
+        }
+      }
+      bool has_hinge = false;
+      for (int d : deg) {
+        if (d == 2) {
+          has_hinge = true;
+          break;
+        }
+      }
+      if (has_hinge) { return nvert_u + (int)unique_edges.size(); }
+    }
+    return 0;
   }
   if (rgd || !spec_nodebody_.empty() || spec.dim < 2 || spec.young <= 0) { return 0; }
   int  pnum = PlasticStretchNum();
@@ -3507,7 +3540,7 @@ int mjCFlex::PlasticStretchNum() const {
 // plastic modes of a compiled flex (1: bending, 2: stretching): a mode has plastic state,
 // stretching first, if and only if its yield strain is positive
 int mjCFlex::PlasticMode() const {
-  if (rigid || dim < 2) { return 0; }
+  if (rigid) { return 0; }
   if (interpolated && !elastic2d) { return PlasticNum() > 0 ? 2 : 0; }
   int  mode        = 0;
   bool has_stretch = false;
@@ -3519,13 +3552,14 @@ int mjCFlex::PlasticMode() const {
         break;
       }
     }
-  } else if (!stiffness.empty() && stiffness[0] != 0) {
+  } else if (dim >= 2 && !stiffness.empty() && stiffness[0] != 0) {
     has_stretch = true;
   }
   if (has_stretch && stressyield[0] > 0) { mode |= 2; }
   if ((dim == 2 || elastic2d) && !bending.empty() && thickness > 0 && stressyield[1] > 0) {
     mode |= 1;
   }
+  if (dim == 1 && !interpolated && !bending.empty() && stressyield[1] > 0) { mode |= 1; }
   return mode;
 }
 
@@ -3942,11 +3976,8 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   if (stressyield[0] < 0 || stressyield[1] < 0) {
     throw mjCError(this, "yield cannot be negative");
   }
-  if ((stressyield[0] > 0 || stressyield[1] > 0) && dim < 2 && !interpolated) {
-    throw mjCError(this, "flex plasticity requires a 2d or 3d flex");
-  }
-  if (stressyield[1] > 0 && ((dim != 2 && !elastic2d) || (interpolated && !elastic2d))) {
-    throw mjCError(this, "bending yield requires a 2d shell flex");
+  if (stressyield[1] > 0 && !elastic2d && (interpolated || (dim != 1 && dim != 2))) {
+    throw mjCError(this, "bending yield requires a 1d rod or 2d shell flex");
   }
 
   // set nvert, rigid, centered; check size
