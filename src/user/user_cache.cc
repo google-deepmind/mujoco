@@ -14,8 +14,6 @@
 
 #include "user/user_cache.h"
 
-#include <cstdlib>
-#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>

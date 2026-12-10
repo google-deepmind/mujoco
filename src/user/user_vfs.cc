@@ -528,7 +528,7 @@ class BufferProvider : public mjpResourceProvider {
 }  // namespace
 
 int mj_addFileVFS(mjVFS* vfs, const char* directory, const char* filename) {
-  // Opens the files and copies its contents into the BufferProvider, then
+  // Opens the file and copies its contents into the BufferProvider, then
   // mounts the provider at the given path.
   return BufferProvider::Mount(vfs, directory, filename);
 }

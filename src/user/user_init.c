@@ -138,7 +138,7 @@ void mjs_defaultGeom(mjsGeom* geom) {
 
   // inertia-related
   geom->mass        = mjNAN;
-  geom->density     = 1000;  // water density (1000 Kg / m^3)
+  geom->density     = 1000;  // water density (1000 kg / m^3)
   geom->typeinertia = mjINERTIA_VOLUME;
 
   // color
@@ -377,25 +377,25 @@ void mjs_defaultSensor(mjsSensor* sensor) {
 }
 
 
-// Default numeric attributes.
+// default numeric attributes
 void mjs_defaultNumeric(mjsNumeric* numeric) {
   memset(numeric, 0, sizeof(mjsNumeric));
 }
 
 
-// Default text attributes.
+// default text attributes
 void mjs_defaultText(mjsText* text) {
   memset(text, 0, sizeof(mjsText));
 }
 
 
-// Default tuple attributes.
+// default tuple attributes
 void mjs_defaultTuple(mjsTuple* tuple) {
   memset(tuple, 0, sizeof(mjsTuple));
 }
 
 
-// Default keyframe attributes.
+// default keyframe attributes
 void mjs_defaultKey(mjsKey* key) {
   memset(key, 0, sizeof(mjsKey));
 }

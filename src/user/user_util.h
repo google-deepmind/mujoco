@@ -224,7 +224,7 @@ class FilePath {
   // e.g. "c:\", "http://", etc
   std::string AbsPrefix() const { return AbsPrefix(path_); }
 
-  // return copy of the internal path string
+  // return reference to the internal path string
   const std::string& Str() const { return path_; }
 
   // return copy of the internal path string in lower case

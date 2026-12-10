@@ -764,6 +764,35 @@ int mjuu_eig3(
 }
 
 
+// compute frame quat and diagonal inertia from full inertia matrix, return error if any
+const char* mjuu_fullInertia(double quat[4], double inertia[3], const double fullinertia[6]) {
+  if (!mjuu_defined(fullinertia[0])) { return nullptr; }
+
+  double eigval[3], eigvec[9], quattmp[4];
+  double full[9] = {fullinertia[0],
+                    fullinertia[3],
+                    fullinertia[4],
+                    fullinertia[3],
+                    fullinertia[1],
+                    fullinertia[5],
+                    fullinertia[4],
+                    fullinertia[5],
+                    fullinertia[2]};
+
+  mjuu_eig3(eigval, eigvec, quattmp, full);
+
+  // copy, also on error so that callers can bound the inertia
+  if (quat) { mjuu_copyvec(quat, quattmp, 4); }
+
+  if (inertia) { mjuu_copyvec(inertia, eigval, 3); }
+
+  // check minimal eigenvalue
+  if (eigval[2] < mjEPS) { return "inertia must have positive eigenvalues"; }
+
+  return nullptr;
+}
+
+
 // Jacobi eigenvalue decomposition of symmetric n×n matrix.
 // On output, eigenvalues are in eigval and eigenvectors are columns of eigvec.
 // Both arrays must be pre-allocated: eigval[n], eigvec[n*n].
@@ -869,41 +898,12 @@ std::string mjuu_stripLocalPath(std::string filename) {
 }
 
 
-// compute frame quat and diagonal inertia from full inertia matrix, return error if any
-const char* mjuu_fullInertia(double quat[4], double inertia[3], const double fullinertia[6]) {
-  if (!mjuu_defined(fullinertia[0])) { return nullptr; }
-
-  double eigval[3], eigvec[9], quattmp[4];
-  double full[9] = {fullinertia[0],
-                    fullinertia[3],
-                    fullinertia[4],
-                    fullinertia[3],
-                    fullinertia[1],
-                    fullinertia[5],
-                    fullinertia[4],
-                    fullinertia[5],
-                    fullinertia[2]};
-
-  mjuu_eig3(eigval, eigvec, quattmp, full);
-
-  // copy, also on error so that callers can bound the inertia
-  if (quat) { mjuu_copyvec(quat, quattmp, 4); }
-
-  if (inertia) { mjuu_copyvec(inertia, eigval, 3); }
-
-  // check minimal eigenvalue
-  if (eigval[2] < mjEPS) { return "inertia must have positive eigenvalues"; }
-
-  return nullptr;
-}
-
-
 // strip extension
 std::string mjuu_stripext(std::string filename) {
   // find last dot
   size_t end = filename.find_last_of('.');
 
-  // no path found: return original
+  // no extension found: return original
   if (end == std::string::npos) { return filename; }
 
   // return name without extension
@@ -982,7 +982,7 @@ static bool mjuu_isValidContentType(std::string_view text) {
 
 
 // return type from content_type format {type}/{subtype}[;{parameter}={value}]
-// return empty string on invalid format
+// return std::nullopt on invalid format
 std::optional<std::string_view> mjuu_parseContentTypeAttrType(std::string_view text) {
   if (!mjuu_isValidContentType(text)) { return std::nullopt; }
 
@@ -991,7 +991,7 @@ std::optional<std::string_view> mjuu_parseContentTypeAttrType(std::string_view t
 
 
 // return subtype from content_type format {type}/{subtype}[;{parameter}={value}]
-// return empty string on invalid format
+// return std::nullopt on invalid format
 std::optional<std::string_view> mjuu_parseContentTypeAttrSubtype(std::string_view text) {
   if (!mjuu_isValidContentType(text)) { return std::nullopt; }
 
@@ -1182,7 +1182,7 @@ std::vector<uint8_t> FileToMemory(const char* filename) {
     return {};
   }
 
-  // allocate and read
+  // read file contents
   std::size_t bytes_read = fread(buffer.data(), 1, buffer.size(), fp);
 
   // check that read data matches file size
@@ -1286,11 +1286,11 @@ std::vector<T> StringToVector(const char* cs, int* err) {
     ch        = end;
     if (!IsNullOrSpace(ch)) errno = EINVAL;  // invalid separator
     if (cs == ch) errno = EINVAL;            // failed to parse number
-    if (errno == EDOM) {
+    if (errno == EDOM) {                     // NaNs defer EDOM until after the loop
       has_nan = true;
       errno   = 0;
     }
-    if (errno) {  // NaNs are quietly ignored
+    if (errno) {
       status = errno;
       break;
     }

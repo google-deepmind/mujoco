@@ -17,6 +17,7 @@
 #ifndef MUJOCO_SRC_USER_USER_VFS_H_
 #define MUJOCO_SRC_USER_USER_VFS_H_
 
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -25,7 +26,8 @@
 #include <unordered_map>
 
 #include <mujoco/mjmodel.h>
-#include <mujoco/mujoco.h>
+#include <mujoco/mjplugin.h>
+#include <mujoco/mjtype.h>
 #include "user/user_util.h"
 
 namespace mujoco::user {

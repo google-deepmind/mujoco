@@ -161,7 +161,7 @@ class mjCModel_ : public mjsElement {
 
 // mjCModel contains everything needed to generate the low-level model.
 // It can be constructed manually by calling 'Add' functions and setting
-// the public fields of the various objects.  Alternatively it can constructed
+// the public fields of the various objects.  Alternatively it can be constructed
 // by loading an XML file via mjCXML.  Once an mjCModel object is
 // constructed, 'Compile' can be called to generate the corresponding mjModel object
 // (which is the low-level model).  The mjCModel object can then be deleted.
@@ -291,7 +291,7 @@ class mjCModel : public mjCModel_, private mjSpec {
 
   const std::vector<std::pair<const mjpPlugin*, int>>& ActivePlugins() const {
     return active_plugins_;
-  };
+  }
 
   const std::vector<mjCFlex*>&   Flexes() const { return flexes_; }
   const std::vector<mjCMesh*>&   Meshes() const { return meshes_; }
@@ -326,7 +326,7 @@ class mjCModel : public mjCModel_, private mjSpec {
                      const std::string& plugin_instance_name,
                      mjCPlugin**        plugin_instance);
 
-  // clear objects allocated by Compile
+  // reset compiled sizes and state
   void Clear();
 
   // temporary state saved across mj_recompile

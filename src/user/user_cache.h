@@ -12,16 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef MUJOCO_SRC_USER_CACHE_H_
-#define MUJOCO_SRC_USER_CACHE_H_
+#ifndef MUJOCO_SRC_USER_USER_CACHE_H_
+#define MUJOCO_SRC_USER_USER_CACHE_H_
 
 #include <cstddef>
-#include <cstdlib>
 #include <functional>
-#include <set>
-#include <string>
 #include <memory>
 #include <mutex>
+#include <set>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -31,7 +30,7 @@
 typedef std::function<bool(const void*)> mjCDataFunc;
 typedef void (*mjCDeallocFunc)(const void*);
 
-// A class container for a thread-safe asset cache
+// An entry stored in mjCCache.
 //
 // Each mjCAsset is used to store raw and/or processed data loaded from a
 // resource and is defined by a unique ID (usually the full filename of the
@@ -114,7 +113,7 @@ class mjCCache {
  public:
   explicit mjCCache(std::size_t size) : capacity_(size) {}
 
-  // move only
+  // non-copyable, non-movable
   mjCCache(mjCCache&& other)                 = delete;
   mjCCache& operator=(mjCCache&& other)      = delete;
   mjCCache(const mjCCache& other)            = delete;
@@ -180,4 +179,4 @@ class mjCCache {
   std::unordered_map<std::string, std::unordered_set<mjCAsset*>> models_;
 };
 
-#endif  // MUJOCO_SRC_USER_CACHE_H_
+#endif  // MUJOCO_SRC_USER_USER_CACHE_H_

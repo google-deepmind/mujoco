@@ -14,18 +14,13 @@
 
 #include "user/user_resource.h"
 
-#include <sys/types.h>
-#include <sys/stat.h>
-
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <string>
-#include <string_view>
-#include <mujoco/mujoco.h>
 
 #include <mujoco/mjplugin.h>
+#include <mujoco/mujoco.h>
 #include "engine/engine_plugin.h"
 #include "user/user_util.h"
 #include "user/user_vfs.h"

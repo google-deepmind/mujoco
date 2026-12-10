@@ -1353,7 +1353,7 @@ mjCModel::~mjCModel() {
 }
 
 
-// clear objects allocated by Compile
+// reset compiled sizes and state
 void mjCModel::Clear() {
   // sizes set from list lengths
   nbody       = 0;
@@ -1835,7 +1835,7 @@ mjCBase* mjCModel::FindObject(mjtObj type, string name) const {
 }
 
 
-// find body by name
+// find tree object of given type by name
 mjCBase* mjCModel::FindTree(mjCBody* body, mjtObj type, std::string name) {
   switch (type) {
     case mjOBJ_BODY:
@@ -1909,14 +1909,14 @@ mjSpec* mjCModel::FindSpec(const mjsCompiler* compiler_) const {
 
 //------------------------------- COMPILER PHASES --------------------------------------------------
 
-// make lists of objects in tree: bodies, geoms, joints, sites, cameras, lights
+// make lists of objects in tree: bodies, geoms, joints, sites, cameras, lights, frames
 void mjCModel::MakeTreeLists(mjCBody* body) {
   if (body == nullptr) { body = bodies_[0]; }
 
   // add this body if not world
   if (body != bodies_[0]) { bodies_.push_back(body); }
 
-  // add body's geoms, joints, sites, cameras, lights
+  // add body's geoms, joints, sites, cameras, lights, frames
   for (mjCGeom* geom : body->geoms) geoms_.push_back(geom);
   for (mjCJoint* joint : body->joints) joints_.push_back(joint);
   for (mjCSite* site : body->sites) sites_.push_back(site);
@@ -2330,7 +2330,7 @@ void mjCModel::SetSizes() {
     }
   }
 
-  // nu, nactuator, nout, na; all actuator types are currently 1x1
+  // nu, nactuator, nout, na
   for (int i = 0; i < actuators_.size(); i++) {
     nactuator++;
     nu   += actuators_[i]->ctrlnum_;
@@ -6081,7 +6081,7 @@ void mjCModel::CheckRepeat(mjtObj type) {
     list = (std::vector<mjCBase*>*)&frames_;
   }
 
-  // created vectors with all names
+  // collect all non-empty names
   vector<string> allnames;
   for (size_t i = 0; i < list->size(); i++) {
     if (!(*list)[i]->name.empty()) { allnames.push_back((*list)[i]->name); }
@@ -6228,7 +6228,7 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m, bool treeonly, bool te
     if (setjmp(error_jmp_buf) != 0) {
       // TryCompile resulted in an mju_error which was converted to a longjmp.
       std::string error_msg = errortext;
-      // also include the last warning that was issued. this is useful for
+      // also include buffered warnings issued so far. this is useful for
       // warnings that came out of plugin implementations.
       if (warningtext[0]) {
         error_msg += '\n';
@@ -7137,7 +7137,7 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
                   /*inverse=*/false);
   }
 
-  // copy objects outsite kinematic tree (including keyframes)
+  // copy objects outside kinematic tree (including keyframes)
   CopyObjects(m);
 
   // finalize simple bodies/dofs including tendon information

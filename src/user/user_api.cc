@@ -874,7 +874,7 @@ const char* mjs_getError(mjSpec* s) {
 }
 
 
-// get compiler timers from model
+// get compiler timers from spec
 const double* mjs_getTimer(mjSpec* s) {
   if (!s) { return nullptr; }
   mjCModel* modelC = static_cast<mjCModel*>(s->element);
@@ -1932,6 +1932,7 @@ const char* mjs_setToAdhesion(mjsActuator* actuator, double gain) {
 }
 
 
+// set to DC motor actuator
 const char* mjs_setToDCMotor(mjsActuator* actuator,
                              double       motorconst[2],
                              double       resistance,
@@ -2105,7 +2106,7 @@ const char* mjs_setToDCMotor(mjsActuator* actuator,
 }
 
 
-// get spec from body
+// get spec from element
 mjSpec* mjs_getSpec(const mjsElement* element) {
   return &(static_cast<const mjCBase*>(element)->model->spec);
 }
@@ -2120,6 +2121,7 @@ mjSpec* mjs_getOriginSpec(const mjsElement* element) {
 }
 
 
+// get compiler options that apply to an element
 mjsCompiler* mjs_getCompiler(const mjsElement* element) {
   return static_cast<const mjCBase*>(element)->compiler;
 }
@@ -2270,7 +2272,6 @@ const char* mjs_resolveOrientation(double                quat[4],
 }
 
 
-// Transform body into a frame.
 // fuse the static bodies of the spec with their parents
 int mjs_fuseStatic(mjSpec* s, const mjVFS* vfs) {
   mjCModel* model = static_cast<mjCModel*>(s->element);
@@ -2345,6 +2346,7 @@ int mjs_adoptInertial(mjsBody* bodyspec, const mjVFS* vfs) {
 }
 
 
+// transform body into a frame
 mjsFrame* mjs_bodyToFrame(mjsBody** body) {
   mjCBody* bodyC = static_cast<mjCBody*>((*body)->element);
   try {
@@ -2358,6 +2360,7 @@ mjsFrame* mjs_bodyToFrame(mjsBody** body) {
   }
 }
 
+// set user payload
 void mjs_setUserValue(mjsElement* element, const char* key, const void* data) {
   mjs_setUserValueWithCleanup(element, key, data, nullptr);
 }
@@ -2522,6 +2525,7 @@ mjsElement* mjs_nextElement(const mjSpec* s, const mjsElement* element) {
 }
 
 
+// get wrapped element in tendon path
 mjsElement* mjs_getWrapTarget(const mjsWrap* wrap) {
   const mjCWrap* cwrap = static_cast<const mjCWrap*>(wrap->element);
   mjtObj         type  = mjOBJ_UNKNOWN;
@@ -2548,6 +2552,7 @@ mjsElement* mjs_getWrapTarget(const mjsWrap* wrap) {
 }
 
 
+// get side site of mjsWrap wrapping a geom
 mjsSite* mjs_getWrapSideSite(const mjsWrap* wrap) {
   const mjCWrap* cwrap = static_cast<const mjCWrap*>(wrap->element);
   // only sphere and cylinder (geoms) have side sites
@@ -2568,6 +2573,7 @@ mjsSite* mjs_getWrapSideSite(const mjsWrap* wrap) {
 }
 
 
+// get divisor of mjsWrap wrapping a pulley
 double mjs_getWrapDivisor(const mjsWrap* wrap) {
   const mjCWrap* cwrap = static_cast<const mjCWrap*>(wrap->element);
   if (cwrap->Type() != mjWRAP_PULLEY) {
@@ -2578,6 +2584,7 @@ double mjs_getWrapDivisor(const mjsWrap* wrap) {
 }
 
 
+// get coefficient of mjsWrap wrapping a joint
 double mjs_getWrapCoef(const mjsWrap* wrap) {
   const mjCWrap* cwrap = static_cast<const mjCWrap*>(wrap->element);
   if (cwrap->Type() != mjWRAP_JOINT) {
@@ -2920,11 +2927,13 @@ const double* mjs_getDouble(const mjDoubleVec* source, int* size) {
   return source->data();
 }
 
+// get number of elements a tendon wraps
 int mjs_getWrapNum(const mjsTendon* tendonspec) {
   mjCTendon* tendon = static_cast<mjCTendon*>(tendonspec->element);
   return tendon->NumWraps();
 }
 
+// get i-th wrap element in tendon path
 mjsWrap* mjs_getWrap(const mjsTendon* tendonspec, int i) {
   mjCTendon* tendon = static_cast<mjCTendon*>(tendonspec->element);
   if (i < 0 || i >= tendon->NumWraps()) {
@@ -2936,8 +2945,8 @@ mjsWrap* mjs_getWrap(const mjsTendon* tendonspec, int i) {
 // set plugin attributes
 void mjs_setPluginAttributes(mjsPlugin* plugin, void* attributes) {
   mjCPlugin* pluginC = static_cast<mjCPlugin*>(plugin->element);
-  std::map<std::string, std::string, std::less<> >* config_attribs =
-      reinterpret_cast<std::map<std::string, std::string, std::less<> >*>(attributes);
+  std::map<std::string, std::string, std::less<>>* config_attribs =
+      reinterpret_cast<std::map<std::string, std::string, std::less<>>*>(attributes);
   pluginC->config_attribs = std::move(*config_attribs);
 }
 
@@ -2997,7 +3006,7 @@ mjCache* mj_getCache() {
   static mjCache cache_cwrapper = []() {
     mjCache c = {0};
     // mjCCache is not trivially destructible and so the global cache needs to
-    // allocated on the heap
+    // be allocated on the heap
     if constexpr (kGlobalCacheSize != 0) {
       static mjCCache* cache = new (std::nothrow) mjCCache(kGlobalCacheSize);
       c.impl_                = cache->Capacity() > 0 ? cache : nullptr;
