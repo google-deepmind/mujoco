@@ -186,17 +186,34 @@ static inline const mjtNum* mj_stateElemConstPtr(const mjModel* m, const mjData*
 }
 
 
-// get size of state signature
-int mj_stateSize(const mjModel* m, int sig) {
-  if (sig < 0) {
-    mjERROR("invalid state signature %d < 0", sig);
-    return 0;
+// mark cached flex Hessians invalid for flexes carrying plastic state
+static void invalidatePlasticHessian(const mjModel* m, mjData* d) {
+  if (!d->flex_hessian_valid) {
+    return;
+  }
+  for (int f=0; f < m->nflex; f++) {
+    if (m->flex_plasticadr[f] >= 0) {
+      d->flex_hessian_valid[f] = 0;
+    }
+  }
+}
+
+
+// validate state signature as a macro to preserve __func__ in mjERROR
+#define CHECK_STATE_SIG(sig, label, ret)                   \
+  if ((sig) < 0) {                                         \
+    mjERROR("invalid " label " %d < 0", (sig));            \
+    ret;                                                   \
+  }                                                        \
+  if ((sig) >= (1<<mjNSTATE)) {                            \
+    mjERROR("invalid " label " %d >= 2^mjNSTATE", (sig));  \
+    ret;                                                   \
   }
 
-  if (sig >= (1<<mjNSTATE)) {
-    mjERROR("invalid state signature %d >= 2^mjNSTATE", sig);
-    return 0;
-  }
+
+// get size of state signature
+int mj_stateSize(const mjModel* m, int sig) {
+  CHECK_STATE_SIG(sig, "state signature", return 0);
 
   int size = 0;
   for (int i=0; i < mjNSTATE; i++) {
@@ -212,15 +229,7 @@ int mj_stateSize(const mjModel* m, int sig) {
 
 // get state
 void mj_getState(const mjModel* m, const mjData* d, mjtNum* state, int sig) {
-  if (sig < 0) {
-    mjERROR("invalid state signature %d < 0", sig);
-    return;
-  }
-
-  if (sig >= (1<<mjNSTATE)) {
-    mjERROR("invalid state signature %d >= 2^mjNSTATE", sig);
-    return;
-  }
+  CHECK_STATE_SIG(sig, "state signature", return);
 
   int adr = 0;
   for (int i=0; i < mjNSTATE; i++) {
@@ -249,15 +258,7 @@ void mj_getState(const mjModel* m, const mjData* d, mjtNum* state, int sig) {
 
 // extract a sub-state from a state
 void mj_extractState(const mjModel* m, const mjtNum* src, int srcsig, mjtNum* dst, int dstsig) {
-  if (srcsig < 0) {
-    mjERROR("invalid srcsig %d < 0", srcsig);
-    return;
-  }
-
-  if (srcsig >= (1<<mjNSTATE)) {
-    mjERROR("invalid srcsig %d >= 2^mjNSTATE", srcsig);
-    return;
-  }
+  CHECK_STATE_SIG(srcsig, "srcsig", return);
 
   if ((srcsig & dstsig) != dstsig) {
     mjERROR("dstsig is not a subset of srcsig");
@@ -280,15 +281,7 @@ void mj_extractState(const mjModel* m, const mjtNum* src, int srcsig, mjtNum* ds
 
 // set state
 void mj_setState(const mjModel* m, mjData* d, const mjtNum* state, int sig) {
-  if (sig < 0) {
-    mjERROR("invalid state signature %d < 0", sig);
-    return;
-  }
-
-  if (sig >= (1<<mjNSTATE)) {
-    mjERROR("invalid state signature %d >= 2^mjNSTATE", sig);
-    return;
-  }
+  CHECK_STATE_SIG(sig, "state signature", return);
 
   int adr = 0;
   for (int i=0; i < mjNSTATE; i++) {
@@ -309,12 +302,8 @@ void mj_setState(const mjModel* m, mjData* d, const mjtNum* state, int sig) {
         mjtNum* ptr = mj_stateElemPtr(m, d, element);
         mju_copy(ptr, state + adr, size);
         adr += size;
-        if (element == mjSTATE_PLASTIC && d->flex_hessian_valid) {
-          for (int f=0; f < m->nflex; f++) {
-            if (m->flex_plasticadr[f] >= 0) {
-              d->flex_hessian_valid[f] = 0;
-            }
-          }
+        if (element == mjSTATE_PLASTIC) {
+          invalidatePlasticHessian(m, d);
         }
       }
     }
@@ -324,15 +313,7 @@ void mj_setState(const mjModel* m, mjData* d, const mjtNum* state, int sig) {
 
 // copy state from src to dst
 void mj_copyState(const mjModel* m, const mjData* src, mjData* dst, int sig) {
-  if (sig < 0) {
-    mjERROR("invalid state signature %d < 0", sig);
-    return;
-  }
-
-  if (sig >= (1<<mjNSTATE)) {
-    mjERROR("invalid state signature %d >= 2^mjNSTATE", sig);
-    return;
-  }
+  CHECK_STATE_SIG(sig, "state signature", return);
 
   for (int i=0; i < mjNSTATE; i++) {
     mjtState element = 1<<i;
@@ -352,17 +333,15 @@ void mj_copyState(const mjModel* m, const mjData* src, mjData* dst, int sig) {
         mjtNum* dst_ptr = mj_stateElemPtr(m, dst, element);
         const mjtNum* src_ptr = mj_stateElemConstPtr(m, src, element);
         mju_copy(dst_ptr, src_ptr, size);
-        if (element == mjSTATE_PLASTIC && dst->flex_hessian_valid) {
-          for (int f=0; f < m->nflex; f++) {
-            if (m->flex_plasticadr[f] >= 0) {
-              dst->flex_hessian_valid[f] = 0;
-            }
-          }
+        if (element == mjSTATE_PLASTIC) {
+          invalidatePlasticHessian(m, dst);
         }
       }
     }
   }
 }
+
+#undef CHECK_STATE_SIG
 
 
 // copy current state to the k-th model keyframe
@@ -405,8 +384,6 @@ void mj_mulM(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum* vec) 
 void mj_mulM2(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum* vec) {
   int  nv = m->nv;
   const mjtNum* qLD = d->qLD;
-
-  mju_zero(res, nv);
 
   // res = L * vec
   for (int i=0; i < nv; i++) {
@@ -631,6 +608,16 @@ static mjtNum planeSiteDistance(const mjModel* m, mjData* d, int plane_id,
 }
 
 
+// initialize a CCD object descriptor for a geom or site
+static void initCCDObj(mjCCDObj* obj, const mjModel* m, mjData* d, mjtObj type, int id) {
+  if (type == mjOBJ_SITE) {
+    mjc_initCCDObjSite(obj, m, d, id, 0);
+  } else {
+    mjc_initCCDObj(obj, m, d, id, 0);
+  }
+}
+
+
 // returns the smallest distance between two objects (geom or site)
 mjtNum mj_objectDistance(const mjModel* m, mjData* d, mjtObj type1, int id1,
                          mjtObj type2, int id2, mjtNum distmax,
@@ -650,16 +637,8 @@ mjtNum mj_objectDistance(const mjModel* m, mjData* d, mjtObj type1, int id1,
   }
 
   mjCCDObj obj1, obj2;
-  if (type1 == mjOBJ_SITE) {
-    mjc_initCCDObjSite(&obj1, m, d, id1, 0);
-  } else {
-    mjc_initCCDObj(&obj1, m, d, id1, 0);
-  }
-  if (type2 == mjOBJ_SITE) {
-    mjc_initCCDObjSite(&obj2, m, d, id2, 0);
-  } else {
-    mjc_initCCDObj(&obj2, m, d, id2, 0);
-  }
+  initCCDObj(&obj1, m, d, type1, id1);
+  initCCDObj(&obj2, m, d, type2, id2);
 
   return ccdDistance(m, d, &obj1, &obj2, distmax, fromto);
 }
@@ -819,6 +798,13 @@ int mj_actuatorDisabled(const mjModel* m, int i) {
 }
 
 
+// integrate a first-order filter exactly over step h
+static mjtNum stepExactFilter(mjtNum act, mjtNum act_dot, mjtNum tau, mjtNum h) {
+  tau = mju_max(mjMINVAL, tau);
+  return act + act_dot * tau * (1 - mju_exp(-h / tau));
+}
+
+
 // returns the next activation given current act_dot, after clamping
 mjtNum mj_nextActivation(const mjModel* m, const mjData* d,
                          int actuator_id, int act_adr, mjtNum act_dot) {
@@ -830,8 +816,7 @@ mjtNum mj_nextActivation(const mjModel* m, const mjData* d,
     // act_dot(0) = (ctrl-act(0)) / tau
     // act(h) = act(0) + (ctrl-act(0)) (1 - exp(-h / tau))
     //        = act(0) + act_dot(0) * tau * (1 - exp(-h / tau))
-    mjtNum tau = mju_max(mjMINVAL, m->actuator_dynprm[actuator_id*mjNDYN]);
-    act = act + act_dot * tau * (1 - mju_exp(-m->opt.timestep / tau));
+    act = stepExactFilter(act, act_dot, m->actuator_dynprm[actuator_id*mjNDYN], m->opt.timestep);
   } else if (dyntype == mjDYN_DCMOTOR) {
     const mjtNum* dynprm = m->actuator_dynprm + actuator_id * mjNDYN;
     const mjtNum* gainprm = m->actuator_gainprm + actuator_id * mjNGAIN;
@@ -841,8 +826,7 @@ mjtNum mj_nextActivation(const mjModel* m, const mjData* d,
 
     // current filter: exact integration
     if (offset == slots.current) {
-      mjtNum te = mju_max(mjMINVAL, dynprm[0]);
-      act = act + act_dot * te * (1 - mju_exp(-m->opt.timestep / te));
+      act = stepExactFilter(act, act_dot, dynprm[0], m->opt.timestep);
     }
 
     // LuGre bristle:  dz/dt = a*z + v  where a = -sigma0*|v|/g(v)
@@ -935,27 +919,27 @@ const char* mj_versionString(void) {
 }
 
 
-// return total size of data in a contact sensor bitfield specification
-int mju_condataSize(int dataspec) {
+// return sum of sizes[i] for each set bit i in dataspec
+static int bitfieldDataSize(int dataspec, const int* sizes, int n) {
   int size = 0;
-  for (int i=0; i < mjNCONDATA; i++) {
+  for (int i=0; i < n; i++) {
     if (dataspec & (1 << i)) {
-      size += mjCONDATA_SIZE[i];
+      size += sizes[i];
     }
   }
   return size;
 }
 
 
+// return total size of data in a contact sensor bitfield specification
+int mju_condataSize(int dataspec) {
+  return bitfieldDataSize(dataspec, mjCONDATA_SIZE, mjNCONDATA);
+}
+
+
 // return total size of data in a rangefinder sensor bitfield specification
 int mju_raydataSize(int dataspec) {
-  int size = 0;
-  for (int i=0; i < mjNRAYDATA; i++) {
-    if (dataspec & (1 << i)) {
-      size += mjRAYDATA_SIZE[i];
-    }
-  }
-  return size;
+  return bitfieldDataSize(dataspec, mjRAYDATA_SIZE, mjNRAYDATA);
 }
 
 

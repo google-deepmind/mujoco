@@ -68,12 +68,10 @@ mjPARTIAL_SORT(ContactSelect, ContactInfo, contactInfoCompare);
 
 // arguments for parallel tactile sensor computation
 typedef struct mjTactileTaskArgs_ {
-  int sensor_id;
   int mesh_id;
   int geom_id;
   int parent_weld;
   int ncontact;
-  int nchannel;
   int* contact_geom_ids;
   int start_taxel;
   int end_taxel;
@@ -82,7 +80,7 @@ typedef struct mjTactileTaskArgs_ {
 
 
 // worker function for parallel tactile computation over taxel batches
-static void* tactileTaxelBatch(const mjModel* m, mjData* d, void* args) {
+static void tactileTaxelBatch(const mjModel* m, mjData* d, void* args) {
   mjTactileTaskArgs* t = (mjTactileTaskArgs*)args;
   int mesh_id = t->mesh_id;
   int geom_id = t->geom_id;
@@ -191,7 +189,6 @@ static void* tactileTaxelBatch(const mjModel* m, mjData* d, void* args) {
       }
     }
   }
-  return NULL;
 }
 
 
@@ -199,6 +196,46 @@ static void* tactileTaxelBatch(const mjModel* m, mjData* d, void* args) {
 static void tactileTask(const mjModel* m, mjData* d, void* arg, int thread_id, int task_id) {
   mjTactileTaskArgs* args_array = (mjTactileTaskArgs*)arg;
   tactileTaxelBatch(m, d, &args_array[task_id]);
+}
+
+
+// return body id for contact side (0 or 1), resolving flex contacts
+static int contactBodyId(const mjModel* m, const mjContact* con, int side) {
+  return con->geom[side] >= 0 ? m->geom_bodyid[con->geom[side]] : mj_flexBody(m, con, side);
+}
+
+
+// return 1 if body lies in the subtree rooted at root, 0 otherwise
+static int isBodyInSubtree(const mjModel* m, int body, int root) {
+  while (body > root) {
+    body = m->body_parentid[body];
+  }
+  return body == root;
+}
+
+
+// return index of first limit constraint matching type and objid, or -1 if absent
+static int findLimitConstraint(const mjData* d, mjtConstraint type, int objid) {
+  for (int j=d->ne+d->nf; j < d->nefc; j++) {
+    if (d->efc_type[j] == type && d->efc_id[j] == objid) {
+      return j;
+    }
+  }
+  return -1;
+}
+
+
+// resolve geom, site, or body reference to a contiguous object range for distance queries
+static void resolveDistTarget(const mjModel* m, int type, int id,
+                              mjtObj* out_type, int* start, int* count) {
+  *out_type = (type == mjOBJ_SITE) ? mjOBJ_SITE : mjOBJ_GEOM;
+  if (type == mjOBJ_BODY) {
+    *start = m->body_geomadr[id];
+    *count = m->body_geomnum[id];
+  } else {
+    *start = id;
+    *count = 1;
+  }
 }
 
 
@@ -329,11 +366,7 @@ static int checkMatch(const mjModel* m, int body, int geom, mjtObj type, int id)
   if (type == mjOBJ_GEOM)    return id == geom;
   if (type == mjOBJ_BODY)    return id == body;
   if (type == mjOBJ_XBODY) {
-    // traverse up the tree from body, return true if we land on id
-    while (body > id) {
-      body = m->body_parentid[body];
-    }
-    return body == id;
+    return isBodyInSubtree(m, body, id);
   }
 
   return 0;
@@ -361,12 +394,8 @@ static int matchContact(const mjModel* m, const mjData* d, int conid,
   // get geom, body ids
   int geom1 = d->contact[conid].geom[0];
   int geom2 = d->contact[conid].geom[1];
-  int body1 = geom1 >= 0
-      ? m->geom_bodyid[geom1]
-      : mj_flexBody(m, &d->contact[conid], 0);
-  int body2 = geom2 >= 0
-      ? m->geom_bodyid[geom2]
-      : mj_flexBody(m, &d->contact[conid], 1);
+  int body1 = contactBodyId(m, &d->contact[conid], 0);
+  int body2 = contactBodyId(m, &d->contact[conid], 1);
 
   // check match of sensor objects with contact objects
   int match11 = checkMatch(m, body1, geom1, type1, id1);
@@ -721,7 +750,6 @@ static mjtNum* fillRaydata(mjtNum* ptr, int dataspec, mjtNum dist,
 
 // compute position-stage sensor value, write to data buffer
 static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sensordata) {
-  int ne = d->ne, nf = d->nf, nefc = d->nefc;
   mjtSensor type = (mjtSensor)m->sensor_type[i];
   int objtype = m->sensor_objtype[i];
   int objid = m->sensor_objid[i];
@@ -857,22 +885,12 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
     break;
 
   case mjSENS_JOINTLIMITPOS:                          // joint limit distance-margin
-    sensordata[0] = 0;
-    for (int j=ne+nf; j < nefc; j++) {
-      if (d->efc_type[j] == mjCNSTR_LIMIT_JOINT && d->efc_id[j] == objid) {
-        sensordata[0] = d->efc_pos[j] - d->efc_margin[j];
-        break;
-      }
-    }
-    break;
-
   case mjSENS_TENDONLIMITPOS:                         // tendon limit distance-margin
-    sensordata[0] = 0;
-    for (int j=ne+nf; j < nefc; j++) {
-      if (d->efc_type[j] == mjCNSTR_LIMIT_TENDON && d->efc_id[j] == objid) {
-        sensordata[0] = d->efc_pos[j] - d->efc_margin[j];
-        break;
-      }
+    {
+      mjtConstraint ctype = (type == mjSENS_JOINTLIMITPOS)
+                            ? mjCNSTR_LIMIT_JOINT : mjCNSTR_LIMIT_TENDON;
+      int j = findLimitConstraint(d, ctype, objid);
+      sensordata[0] = (j >= 0) ? d->efc_pos[j] - d->efc_margin[j] : 0;
     }
     break;
 
@@ -962,11 +980,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
       } else if (objtype == mjOBJ_XBODY) {
         mjtNum max_dist = -mjMAXVAL;
         for (int g = 0; g < m->ngeom; g++) {
-          int b = m->geom_bodyid[g];
-          while (b > objid) {
-            b = m->body_parentid[b];
-          }
-          if (b == objid) {
+          if (isBodyInSubtree(m, m->geom_bodyid[g], objid)) {
             mjc_initCCDObj(&obj1, m, d, g, 0);
             max_dist = mju_max(max_dist, mjc_hausdorff(&obj1, &obj2, niter, 0.5, tol));
           }
@@ -1000,24 +1014,10 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
       mjtNum fromto[6] = {0};  // segment between objects
 
       // get lists of objects to collide
-      int n1, id1;
-      mjtObj t1 = (objtype == mjOBJ_SITE) ? mjOBJ_SITE : mjOBJ_GEOM;
-      if (objtype == mjOBJ_BODY) {
-        n1 = m->body_geomnum[objid];
-        id1 = m->body_geomadr[objid];
-      } else {
-        n1 = 1;
-        id1 = objid;
-      }
-      int n2, id2;
-      mjtObj t2 = (reftype == mjOBJ_SITE) ? mjOBJ_SITE : mjOBJ_GEOM;
-      if (reftype == mjOBJ_BODY) {
-        n2 = m->body_geomnum[refid];
-        id2 = m->body_geomadr[refid];
-      } else {
-        n2 = 1;
-        id2 = refid;
-      }
+      int n1, id1, n2, id2;
+      mjtObj t1, t2;
+      resolveDistTarget(m, objtype, objid, &t1, &id1, &n1);
+      resolveDistTarget(m, reftype, refid, &t2, &id2, &n2);
 
       // collide all pairs
       for (int idx1=id1; idx1 < id1+n1; idx1++) {
@@ -1076,7 +1076,6 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
 
 // compute velocity-stage sensor value, write to data buffer
 static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sensordata) {
-  int ne = d->ne, nf = d->nf, nefc = d->nefc;
   mjtSensor type = (mjtSensor)m->sensor_type[i];
   int objtype = m->sensor_objtype[i];
   int objid = m->sensor_objid[i];
@@ -1094,19 +1093,12 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
   // process according to type
   switch (type) {
   case mjSENS_VELOCIMETER:                            // velocimeter
-    // xvel = site velocity, in site frame
-    mj_objectVelocity(m, d, mjOBJ_SITE, objid, xvel, 1);
-
-    // assign linear velocity
-    mju_copy3(sensordata, xvel+3);
-    break;
-
   case mjSENS_GYRO:                                   // gyro
     // xvel = site velocity, in site frame
     mj_objectVelocity(m, d, mjOBJ_SITE, objid, xvel, 1);
 
-    // assign angular velocity
-    mju_copy3(sensordata, xvel);
+    // assign linear or angular velocity
+    mju_copy3(sensordata, type == mjSENS_VELOCIMETER ? xvel+3 : xvel);
     break;
 
   case mjSENS_JOINTVEL:                               // joint velocity
@@ -1126,22 +1118,12 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
     break;
 
   case mjSENS_JOINTLIMITVEL:                          // joint limit velocity
-    sensordata[0] = 0;
-    for (int j=ne+nf; j < nefc; j++) {
-      if (d->efc_type[j] == mjCNSTR_LIMIT_JOINT && d->efc_id[j] == objid) {
-        sensordata[0] = d->efc_vel[j];
-        break;
-      }
-    }
-    break;
-
   case mjSENS_TENDONLIMITVEL:                         // tendon limit velocity
-    sensordata[0] = 0;
-    for (int j=ne+nf; j < nefc; j++) {
-      if (d->efc_type[j] == mjCNSTR_LIMIT_TENDON && d->efc_id[j] == objid) {
-        sensordata[0] = d->efc_vel[j];
-        break;
-      }
+    {
+      mjtConstraint ctype = (type == mjSENS_JOINTLIMITVEL)
+                            ? mjCNSTR_LIMIT_JOINT : mjCNSTR_LIMIT_TENDON;
+      int j = findLimitConstraint(d, ctype, objid);
+      sensordata[0] = (j >= 0) ? d->efc_vel[j] : 0;
     }
     break;
 
@@ -1196,11 +1178,10 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
       mj_markStack(d);
 
       // get parent weld id
-      int mesh_id = m->sensor_objid[i];
-      int geom_id = m->sensor_refid[i];
+      int mesh_id = objid;
+      int geom_id = refid;
       int parent_body = m->geom_bodyid[geom_id];
       int parent_weld = m->body_weldid[parent_body];
-      int nchannel = m->sensor_dim[i] / m->mesh_vertnum[mesh_id];
 
       // clear sensordata and distance matrix
       mju_zero(sensordata, m->sensor_dim[i]);
@@ -1211,14 +1192,10 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
       int* contact_geom_ids = mj_stackAllocInt(d, mju_min(2 * d->ncon, m->ngeom));
       int ncontact = 0;
       for (int k = 0; k < d->ncon; k++) {
-        int g1 = d->contact[k].geom1;
-        int g2 = d->contact[k].geom2;
-        int body1 = (g1 >= 0)
-            ? m->body_weldid[m->geom_bodyid[g1]]
-            : m->body_weldid[mj_flexBody(m, &d->contact[k], 0)];
-        int body2 = (g2 >= 0)
-            ? m->body_weldid[m->geom_bodyid[g2]]
-            : m->body_weldid[mj_flexBody(m, &d->contact[k], 1)];
+        int g1 = d->contact[k].geom[0];
+        int g2 = d->contact[k].geom[1];
+        int body1 = m->body_weldid[contactBodyId(m, &d->contact[k], 0)];
+        int body2 = m->body_weldid[contactBodyId(m, &d->contact[k], 1)];
         if (body1 == parent_weld && g2 >= 0 && g2 < m->ngeom && g2 != geom_id && !seen_geom[g2]) {
           seen_geom[g2] = 1;
           contact_geom_ids[ncontact++] = g2;
@@ -1241,6 +1218,17 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
       // threshold for parallelization (taxel count below which sequential is faster)
       const int kTactileParallelThreshold = 1000;
 
+      mjTactileTaskArgs base = {
+        .mesh_id = mesh_id,
+        .geom_id = geom_id,
+        .parent_weld = parent_weld,
+        .ncontact = ncontact,
+        .contact_geom_ids = contact_geom_ids,
+        .start_taxel = 0,
+        .end_taxel = ncon,
+        .sensordata = sensordata,
+      };
+
       // parallel path: dispatch taxel batches across worker threads
       int nthread = mju_numThread(d);
       if (nthread > 0 && ncon >= kTactileParallelThreshold) {
@@ -1250,34 +1238,17 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
         mjTactileTaskArgs* task_args = mjSTACKALLOC(d, ntask, mjTactileTaskArgs);
 
         for (int t = 0; t < ntask; t++) {
-          task_args[t].sensor_id = i;
-          task_args[t].mesh_id = mesh_id;
-          task_args[t].geom_id = geom_id;
-          task_args[t].parent_weld = parent_weld;
-          task_args[t].ncontact = ncontact;
-          task_args[t].nchannel = nchannel;
-          task_args[t].contact_geom_ids = contact_geom_ids;
+          task_args[t] = base;
           task_args[t].start_taxel = t * batch_size;
           task_args[t].end_taxel = mju_min((t+1) * batch_size, ncon);
-          task_args[t].sensordata = sensordata;
         }
 
         mju_dispatch(m, d, tactileTask, task_args, ntask);
       }
+
       // sequential path: call tactileTaxelBatch with full range
       else {
-        mjTactileTaskArgs args;
-        args.sensor_id = i;
-        args.mesh_id = mesh_id;
-        args.geom_id = geom_id;
-        args.parent_weld = parent_weld;
-        args.ncontact = ncontact;
-        args.nchannel = nchannel;
-        args.contact_geom_ids = contact_geom_ids;
-        args.start_taxel = 0;
-        args.end_taxel = ncon;
-        args.sensordata = sensordata;
-        tactileTaxelBatch(m, d, &args);
+        tactileTaxelBatch(m, d, &base);
       }
 
       mj_freeStack(d);
@@ -1292,7 +1263,7 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
 
 // compute acceleration-stage sensor value, write to data buffer
 static void mj_computeSensorAcc(const mjModel* m, mjData* d, int i, mjtNum* sensordata) {
-  int ne = d->ne, nf = d->nf, nefc = d->nefc, nactuator = m->nactuator;
+  int nactuator = m->nactuator;
   mjtSensor type = (mjtSensor)m->sensor_type[i];
   int objtype = m->sensor_objtype[i];
   int objid = m->sensor_objid[i];
@@ -1326,9 +1297,7 @@ static void mj_computeSensorAcc(const mjModel* m, mjData* d, int i, mjtNum* sens
       con = d->contact + j;
       int conbody[2];
       for (int k=0; k < 2; k++) {
-        conbody[k] = (con->geom[k] >= 0)
-            ? m->geom_bodyid[con->geom[k]]
-            : mj_flexBody(m, con, k);
+        conbody[k] = contactBodyId(m, con, k);
       }
 
       // select contacts involving sensorized body
@@ -1379,18 +1348,6 @@ static void mj_computeSensorAcc(const mjModel* m, mjData* d, int i, mjtNum* sens
     break;
 
   case mjSENS_FORCE:                                  // force
-    // extract body data
-    bodyid = m->site_bodyid[objid];
-    rootid = m->body_rootid[bodyid];
-
-    // tmp = interaction force between body and parent, in site frame
-    mju_transformSpatial(tmp, d->cfrc_int+6*bodyid, 1,
-                         d->site_xpos+3*objid, d->subtree_com+3*rootid, d->site_xmat+9*objid);
-
-    // assign force
-    mju_copy3(sensordata, tmp+3);
-    break;
-
   case mjSENS_TORQUE:                                 // torque
     // extract body data
     bodyid = m->site_bodyid[objid];
@@ -1400,8 +1357,8 @@ static void mj_computeSensorAcc(const mjModel* m, mjData* d, int i, mjtNum* sens
     mju_transformSpatial(tmp, d->cfrc_int+6*bodyid, 1,
                          d->site_xpos+3*objid, d->subtree_com+3*rootid, d->site_xmat+9*objid);
 
-    // assign torque
-    mju_copy3(sensordata, tmp);
+    // assign force or torque
+    mju_copy3(sensordata, type == mjSENS_FORCE ? tmp+3 : tmp);
     break;
 
   case mjSENS_ACTUATORFRC:                            // actuator force, one per output
@@ -1423,22 +1380,12 @@ static void mj_computeSensorAcc(const mjModel* m, mjData* d, int i, mjtNum* sens
     break;
 
   case mjSENS_JOINTLIMITFRC:                          // joint limit force
-    sensordata[0] = 0;
-    for (int j=ne+nf; j < nefc; j++) {
-      if (d->efc_type[j] == mjCNSTR_LIMIT_JOINT && d->efc_id[j] == objid) {
-        sensordata[0] = d->efc_force[j];
-        break;
-      }
-    }
-    break;
-
   case mjSENS_TENDONLIMITFRC:                         // tendon limit force
-    sensordata[0] = 0;
-    for (int j=ne+nf; j < nefc; j++) {
-      if (d->efc_type[j] == mjCNSTR_LIMIT_TENDON && d->efc_id[j] == objid) {
-        sensordata[0] = d->efc_force[j];
-        break;
-      }
+    {
+      mjtConstraint ctype = (type == mjSENS_JOINTLIMITFRC)
+                            ? mjCNSTR_LIMIT_JOINT : mjCNSTR_LIMIT_TENDON;
+      int j = findLimitConstraint(d, ctype, objid);
+      sensordata[0] = (j >= 0) ? d->efc_force[j] : 0;
     }
     break;
 
@@ -1495,38 +1442,28 @@ static void computeOrReadSensor(const mjModel* m, mjData* d, int i, mjtNum* sens
     return;
   }
 
-  mjtNum delay = m->sensor_delay[i];
-  int dim = m->sensor_dim[i];
-
-  // delay > 0: read delayed value from buffer
-  if (delay > 0) {
+  // delay > 0, or interval > 0 before next sample (first history slot stores time_prev): read
+  mjtNum interval = m->sensor_interval[2*i];
+  if (m->sensor_delay[i] > 0 ||
+      (interval > 0 && !(d->history[m->sensor_historyadr[i]] + interval <= d->time))) {
     int interp = m->sensor_history[2*i+1];
     const mjtNum* ptr = mj_readSensor(m, d, i, d->time, sensordata, interp);
-    if (ptr) mju_copy(sensordata, ptr, dim);
+    if (ptr) mju_copy(sensordata, ptr, m->sensor_dim[i]);
     return;
   }
 
-  // interval > 0: compute if interval condition satisfied, else read from buffer
-  mjtNum interval = m->sensor_interval[2*i];
-  if (interval > 0) {
-    int historyadr = m->sensor_historyadr[i];
-    mjtNum* buf = d->history + historyadr;
-    mjtNum time_prev = buf[0];  // first slot stores time_prev
-
-    if (time_prev + interval <= d->time) {
-      // interval condition satisfied: compute new sensor value
-      mj_computeSensor(m, d, i, sensordata);
-    } else {
-      // interval condition not satisfied: read from buffer
-      int interp = m->sensor_history[2*i+1];
-      const mjtNum* ptr = mj_readSensor(m, d, i, d->time, sensordata, interp);
-      if (ptr) mju_copy(sensordata, ptr, dim);
-    }
-    return;
-  }
-
-  // history only, no delay or interval: compute directly
+  // compute directly
   mj_computeSensor(m, d, i, sensordata);
+}
+
+
+// ensure stage-dependent derived quantities are computed
+static void prepareSensorStage(const mjModel* m, mjData* d, mjtStage stage) {
+  if (stage == mjSTAGE_VEL && !d->flg_subtreevel) {
+    mj_subtreeVel(m, d);
+  } else if (stage == mjSTAGE_ACC && !d->flg_rnepost) {
+    mj_rnePostConstraint(m, d);
+  }
 }
 
 
@@ -1576,11 +1513,7 @@ static void computePluginSensors(const mjModel* m, mjData* d, mjtStage stage) {
 
     // call stage-specific preparation if needed
     // TODO(b/247107630): add a flag to allow plugin to specify whether it actually needs this
-    if (stage == mjSTAGE_VEL && !d->flg_subtreevel) {
-      mj_subtreeVel(m, d);
-    } else if (stage == mjSTAGE_ACC && !d->flg_rnepost) {
-      mj_rnePostConstraint(m, d);
-    }
+    prepareSensorStage(m, d, stage);
 
     plugin->compute(m, d, i, mjPLUGIN_SENSOR);
 
@@ -1596,9 +1529,8 @@ static void computePluginSensors(const mjModel* m, mjData* d, mjtStage stage) {
 }
 
 
-// position-dependent sensors
-void mj_sensorPos(const mjModel* m, mjData* d) {
-  int nsensor = m->nsensor;
+// compute builtin, user, and plugin sensors for the given stage
+static void computeSensorStage(const mjModel* m, mjData* d, mjtStage stage) {
   int nusersensor = 0;
 
   // disabled sensors: return
@@ -1610,25 +1542,26 @@ void mj_sensorPos(const mjModel* m, mjData* d) {
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < m->nbody;
 
   // process sensors matching stage
-  for (int i=0; i < nsensor; i++) {
+  for (int i=0; i < m->nsensor; i++) {
     mjtSensor type = (mjtSensor) m->sensor_type[i];
-
-    // skip sleeping sensor without history
-    if (sleep_filter && m->sensor_history[2*i] == 0 &&
-        mj_sleepState(m, d, mjOBJ_SENSOR, i) == mjS_ASLEEP) {
-      continue;
-    }
 
     // skip sensor plugins -- these are handled after builtin sensor types
     if (type == mjSENS_PLUGIN) {
       continue;
     }
 
-    if (m->sensor_needstage[i] == mjSTAGE_POS) {
-      int adr = m->sensor_adr[i];
-      mjtNum* sensordata = d->sensordata + adr;
+    // skip sleeping sensor without history
+    if (sleep_filter && m->sensor_history[2*i] == 0 &&
+        mj_sleepState(m, d, mjOBJ_SENSOR, i) == mjS_ASLEEP) {
+      continue;
+    }
+
+    if (m->sensor_needstage[i] == stage) {
+      mjtNum* sensordata = d->sensordata + m->sensor_adr[i];
 
       if (type == mjSENS_USER) {
+        prepareSensorStage(m, d, stage);
+
         // clear result, compute later
         mju_zero(sensordata, m->sensor_dim[i]);
         nusersensor++;
@@ -1640,121 +1573,29 @@ void mj_sensorPos(const mjModel* m, mjData* d) {
 
   // fill in user sensors if detected
   if (nusersensor) {
-    computeUserSensors(m, d, mjSTAGE_POS);
+    computeUserSensors(m, d, stage);
   }
 
   // compute plugin sensor values
-  computePluginSensors(m, d, mjSTAGE_POS);
+  computePluginSensors(m, d, stage);
+}
+
+
+// position-dependent sensors
+void mj_sensorPos(const mjModel* m, mjData* d) {
+  computeSensorStage(m, d, mjSTAGE_POS);
 }
 
 
 // velocity-dependent sensors
 void mj_sensorVel(const mjModel* m, mjData* d) {
-  int nusersensor = 0;
-
-  // disabled sensors: return
-  if (mjDISABLED(mjDSBL_SENSOR)) {
-    return;
-  }
-
-  // sleep filtering
-  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < m->nbody;
-
-  // process sensors matching stage
-  for (int i=0; i < m->nsensor; i++) {
-    // skip sensor plugins -- these are handled after builtin sensor types
-    if (m->sensor_type[i] == mjSENS_PLUGIN) {
-      continue;
-    }
-
-    // skip sleeping sensor without history
-    if (sleep_filter && m->sensor_history[2*i] == 0 &&
-        mj_sleepState(m, d, mjOBJ_SENSOR, i) == mjS_ASLEEP) {
-      continue;
-    }
-
-    if (m->sensor_needstage[i] == mjSTAGE_VEL) {
-      mjtSensor type = m->sensor_type[i];
-      int adr = m->sensor_adr[i];
-      mjtNum* sensordata = d->sensordata + adr;
-
-      if (type == mjSENS_USER) {
-        // call mj_subtreeVel for user sensors
-        if (!d->flg_subtreevel) {
-          mj_subtreeVel(m, d);
-        }
-
-        // clear result, compute later
-        mju_zero(sensordata, m->sensor_dim[i]);
-        nusersensor++;
-      } else {
-        computeOrReadSensor(m, d, i, sensordata);
-      }
-    }
-  }
-
-  // fill in user sensors if detected
-  if (nusersensor) {
-    computeUserSensors(m, d, mjSTAGE_VEL);
-  }
-
-  // trigger computation of plugins
-  computePluginSensors(m, d, mjSTAGE_VEL);
+  computeSensorStage(m, d, mjSTAGE_VEL);
 }
 
 
 // acceleration/force-dependent sensors
 void mj_sensorAcc(const mjModel* m, mjData* d) {
-  int nusersensor = 0;
-
-  // disabled sensors: return
-  if (mjDISABLED(mjDSBL_SENSOR)) {
-    return;
-  }
-
-  // sleep filtering
-  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < m->nbody;
-
-  // process sensors matching stage
-  for (int i=0; i < m->nsensor; i++) {
-    // skip sleeping sensor without history
-    if (sleep_filter && m->sensor_history[2*i] == 0 &&
-        mj_sleepState(m, d, mjOBJ_SENSOR, i) == mjS_ASLEEP) {
-      continue;
-    }
-
-    // skip sensor plugins -- these are handled after builtin sensor types
-    if (m->sensor_type[i] == mjSENS_PLUGIN) {
-      continue;
-    }
-
-    if (m->sensor_needstage[i] == mjSTAGE_ACC) {
-      mjtSensor type = m->sensor_type[i];
-      int adr = m->sensor_adr[i];
-      mjtNum* sensordata = d->sensordata + adr;
-
-      if (type == mjSENS_USER) {
-        // call mj_rnePostConstraint for user sensors
-        if (!d->flg_rnepost) {
-          mj_rnePostConstraint(m, d);
-        }
-
-        // clear result, compute later
-        mju_zero(sensordata, m->sensor_dim[i]);
-        nusersensor++;
-      } else {
-        computeOrReadSensor(m, d, i, sensordata);
-      }
-    }
-  }
-
-  // fill in user sensors if detected
-  if (nusersensor) {
-    computeUserSensors(m, d, mjSTAGE_ACC);
-  }
-
-  // trigger computation of plugins
-  computePluginSensors(m, d, mjSTAGE_ACC);
+  computeSensorStage(m, d, mjSTAGE_ACC);
 }
 
 
@@ -1818,10 +1659,8 @@ void mj_energyPos(const mjModel* m, mjData* d) {
         }
       }
     }
-  }
 
-  // add tendon-level springs
-  if (!mjDISABLED(mjDSBL_SPRING)) {
+    // add tendon-level springs
     for (int i=0; i < m->ntendon; i++) {
       stiffness = m->tendon_stiffness[i];
       const mjtNum* poly = m->tendon_stiffnesspoly + mjNPOLY*i;
@@ -1838,10 +1677,8 @@ void mj_energyPos(const mjModel* m, mjData* d) {
       // add potential energy
       d->energy[0] += mju_polyPotential(stiffness, poly, x, mjNPOLY, 0);
     }
-  }
 
-  // add flex-level edge springs and 1D rod bending energy
-  if (!mjDISABLED(mjDSBL_SPRING)) {
+    // add flex-level edge springs and 1D rod bending energy
     for (int i=0; i < m->nflex; i++) {
       if (m->flex_rigid[i] || m->flex_interp[i]) {
         continue;

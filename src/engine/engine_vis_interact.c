@@ -422,12 +422,7 @@ void mjv_moveCamera(const mjModel* m, int action, mjtNum reldx, mjtNum reldy, mj
   if (cam->azimuth < -180) {
     cam->azimuth += 360;
   }
-  if (cam->elevation > 89) {
-    cam->elevation = 89;
-  }
-  if (cam->elevation < -89) {
-    cam->elevation = -89;
-  }
+  cam->elevation = mju_clip(cam->elevation, -89, 89);
   if (cam->distance < 0.01*m->stat.extent) {
     cam->distance = 0.01*m->stat.extent;
   }
@@ -466,20 +461,17 @@ void mjv_movePerturb(const mjModel* m, const mjData* d, int action, mjtNum reldx
 
   case mjMOUSE_MOVE_V_REL:
   case mjMOUSE_MOVE_H_REL:
-    // move along object's local coordinate frame
-    if (action == mjMOUSE_MOVE_H_REL) {
-      mju_mulMatVec3(vec, xmat, xaxis);
+    {
+      // move along object's local coordinate frame
+      const mjtNum* axis = (action == mjMOUSE_MOVE_H_REL) ? xaxis : zaxis;
+      mju_mulMatVec3(vec, xmat, axis);
       mju_addToScl3(pert->refpos, vec, pert->scale * reldy);
       mju_addToScl3(pert->refselpos, vec, pert->scale * reldy);
-    } else {
-      mju_mulMatVec3(vec, xmat, zaxis);
-      mju_addToScl3(pert->refpos, vec, pert->scale * reldy);
-      mju_addToScl3(pert->refselpos, vec, pert->scale * reldy);
-    }
 
-    mju_mulMatVec3(vec, xmat, yaxis);
-    mju_addToScl3(pert->refpos, vec, pert->scale * reldx);
-    mju_addToScl3(pert->refselpos, vec, pert->scale * reldx);
+      mju_mulMatVec3(vec, xmat, yaxis);
+      mju_addToScl3(pert->refpos, vec, pert->scale * reldx);
+      mju_addToScl3(pert->refselpos, vec, pert->scale * reldx);
+    }
     break;
 
   case mjMOUSE_ROTATE_V:
@@ -495,29 +487,21 @@ void mjv_movePerturb(const mjModel* m, const mjData* d, int action, mjtNum reldx
     // compute xiquat
     mju_mulQuat(xiquat, d->xquat+4*sel, m->body_iquat+4*sel);
 
-    // limit rotation relative to selected body
-    if (sel > 0 && sel < m->nbody) {
-      // q2 = neg(selbody) * refquat
-      mjtNum q2[4];
-      mju_negQuat(q1, xiquat);
-      mju_mulQuat(q2, q1, pert->refquat);
+    // limit rotation relative to selected body: q2 = neg(selbody) * refquat
+    mjtNum q2[4];
+    mju_negQuat(q1, xiquat);
+    mju_mulQuat(q2, q1, pert->refquat);
 
-      // convert q2 to axis-angle
-      mjtNum dif[3];
-      mju_quat2Vel(dif, q2, 1);
-      scl = mju_normalize3(dif);
+    // convert q2 to axis-angle
+    mjtNum dif[3];
+    mju_quat2Vel(dif, q2, 1);
+    scl = mju_normalize3(dif);
 
-      // check limit: +/- 90 deg allowed
-      if (scl < -mjPI*0.5 || scl > mjPI*0.5) {
-        // clamp angle
-        scl = mju_max(-mjPI*0.5, mju_min(mjPI*0.5, scl));
-
-        // reconstruct q2
-        mju_axisAngle2Quat(q2, dif, scl);
-
-        // set refquat = selbody * q2_new
-        mju_mulQuat(pert->refquat, xiquat, q2);
-      }
+    // check limit: 90 deg allowed (scl >= 0 from mju_normalize3)
+    if (scl > mjPI*0.5) {
+      // reconstruct q2 clamped to 90 deg and set refquat = selbody * q2
+      mju_axisAngle2Quat(q2, dif, mjPI*0.5);
+      mju_mulQuat(pert->refquat, xiquat, q2);
     }
     break;
 
@@ -580,15 +564,14 @@ void mjv_moveModel(const mjModel* m, int action, mjtNum reldx, mjtNum reldy,
 
   case mjMOUSE_MOVE_V:
   case mjMOUSE_MOVE_V_REL:
-    for (int i=0; i < 3; i++) {
-      scn->translate[i] += (float)(roomright[i]*reldx - roomup[i]*reldy) * m->stat.extent;
-    }
-    break;
-
   case mjMOUSE_MOVE_H:
   case mjMOUSE_MOVE_H_REL:
-    for (int i=0; i < 3; i++) {
-      scn->translate[i] += (float)(roomright[i]*reldx - roomforward[i]*reldy) * m->stat.extent;
+    {
+      const mjtNum* vaxis = (action == mjMOUSE_MOVE_V || action == mjMOUSE_MOVE_V_REL)
+                            ? roomup : roomforward;
+      for (int i=0; i < 3; i++) {
+        scn->translate[i] += (float)(roomright[i]*reldx - vaxis[i]*reldy) * m->stat.extent;
+      }
     }
     break;
 
@@ -607,28 +590,35 @@ void mjv_moveModel(const mjModel* m, int action, mjtNum reldx, mjtNum reldy,
 }
 
 
+// compute selection point in world coordinates
+static void selectionWorldPos(mjtNum selpos[3], const mjData* d, const mjvPerturb* pert) {
+  int sel = pert->select;
+  mju_mulMatVec3(selpos, d->xmat+9*sel, pert->localpos);
+  mju_addTo3(selpos, d->xpos+3*sel);
+}
+
+
 // copy perturb pos,quat from selected body; set scale for perturbation
 void mjv_initPerturb(const mjModel* m, mjData* d, const mjvScene* scn, mjvPerturb* pert) {
+  int sel = pert->select;
+
+  // invalid selected body: return
+  if (sel <= 0 || sel >= m->nbody) {
+    return;
+  }
+
   mj_markStack(d);
 
-  int nv  = m->nv;
-  int sel = pert->select;
+  int nv = m->nv;
   mjtNum headpos[3], forward[3], dif[3];
 
   mjtNum* jac = mjSTACKALLOC(d, 3*nv, mjtNum);
   mjtNum* jacM2 = mjSTACKALLOC(d, 3*nv, mjtNum);
   mjtNum* sqrtInvD = mjSTACKALLOC(d, nv, mjtNum);
 
-  // invalid selected body: return
-  if (sel <= 0 || sel >= m->nbody) {
-    mj_freeStack(d);
-    return;
-  }
-
   // compute selection point in world coordinates
   mjtNum selpos[3];
-  mju_mulMatVec3(selpos, d->xmat+9*sel, pert->localpos);
-  mju_addTo3(selpos, d->xpos+3*sel);
+  selectionWorldPos(selpos, d, pert);
 
   // compute average spatial inertia at selection point
   for (int i=0; i < nv; i++) {
@@ -746,8 +736,7 @@ void mjv_applyPerturbForce(const mjModel* m, mjData* d, const mjvPerturb* pert) 
   if (((pert->active | pert->active2) & mjPERT_TRANSLATE)) {
     // compute selection point in world coordinates
     mjtNum selpos[3];
-    mju_mulMatVec3(selpos, d->xmat+9*sel, pert->localpos);
-    mju_addTo3(selpos, d->xpos+3*sel);
+    selectionWorldPos(selpos, d, pert);
 
     // displacement of selection point from reference point
     mjtNum diff[3];
@@ -890,11 +879,9 @@ mjvGLCamera mjv_camera2GLCamera(const mjModel* model, const mjData* data,
     mjv_orthographicEye(headpos, zclip, model, lookat, forward);
   }
 
-  for (int i = 0; i < 3; i++) {
-    gl_camera.pos[i] = (float)(headpos[i]);
-    gl_camera.forward[i] = (float)forward[i];
-    gl_camera.up[i] = (float)up[i];
-  }
+  mju_n2f(gl_camera.pos, headpos, 3);
+  mju_n2f(gl_camera.forward, forward, 3);
+  mju_n2f(gl_camera.up, up, 3);
   gl_camera.frustum_top = zver[0];
   gl_camera.frustum_bottom = -zver[1];
   gl_camera.frustum_center = (zhor[1] - zhor[0]) / 2;

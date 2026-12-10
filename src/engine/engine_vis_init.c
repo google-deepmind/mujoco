@@ -242,11 +242,7 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
   }
 
   // set number of skins
-  if (m) {
-    scn->nskin = m->nskin;
-  } else {
-    scn->nskin = 0;
-  }
+  scn->nskin = m ? m->nskin : 0;
 
   // allocate skin data
   if (scn->nskin) {
@@ -473,7 +469,6 @@ float mjv_rbound(const mjvGeom* geom) {
 
   case mjGEOM_BOX:
     return sqrtf(s[0]*s[0] + s[1]*s[1] + s[2]*s[2]);
-    break;
 
   default:  // not accurate for arrows, but they are not transparent
     return mjMAX(s[0], mjMAX(s[1], s[2]));
