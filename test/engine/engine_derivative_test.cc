@@ -1045,6 +1045,45 @@ TEST_F(DerivativeTest, LinearSystem) {
   mj_deleteModel(model);
 }
 
+// Transition matrices for independent bodies need not fit twice in the arena.
+TEST_F(DerivativeTest, TransitionFDWithSmallArena) {
+  std::string xml = R"(
+    <mujoco>
+      <size memory="512K"/>
+      <option jacobian="sparse" solver="CG"/>
+      <worldbody>)";
+  for (int i = 0; i < 32; i++) {
+    xml += R"(
+      <body>
+        <freejoint/>
+        <geom type="sphere" size=".05" density="1000" contype="0" conaffinity="0"/>
+      </body>)";
+  }
+  xml += "</worldbody></mujoco>";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  const int nv = model->nv;
+  const int ndx = 2 * nv;
+  vector<mjtNum> A(ndx * ndx);
+
+  for (int centered : {0, 1}) {
+    mjd_transitionFD(model.get(), data.get(), MjEps(1e-6, 1e-3), centered,
+                     A.data(), nullptr, nullptr, nullptr);
+    for (int i = 0; i < 32; i++) {
+      int x = 6 * i;
+      int other = 6 * ((i + 1) % 32);
+      EXPECT_MJTNUM_EQ(A[x * ndx + x], 1);
+      EXPECT_MJTNUM_EQ(A[x * ndx + nv + x], model->opt.timestep);
+      EXPECT_MJTNUM_EQ(A[(nv + x) * ndx + nv + x], 1);
+      EXPECT_MJTNUM_EQ(A[(nv + x) * ndx + x], 0);
+      EXPECT_MJTNUM_EQ(A[x * ndx + other], 0);
+    }
+  }
+}
+
 // check ctrl derivatives at the range limit
 TEST_F(DerivativeTest, ClampedCtrlDerivatives) {
   const std::string xml_path = GetTestDataFilePath(kLinearPath);

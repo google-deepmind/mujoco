@@ -648,8 +648,9 @@ void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cente
 
   mj_markStack(d);
 
-  // allocate transposed matrices
-  mjtNum *AT = A ? mjSTACKALLOC(d, ndx*ndx, mjtNum) : NULL;  // state-transition     (transposed)
+  // Write the transposed square state matrix into its output, then transpose it in place.
+  mjtNum *AT = A;
+  // The other transposed matrices are not square, so keep their stack buffers.
   mjtNum *BT = B ? mjSTACKALLOC(d, nu*ndx, mjtNum) : NULL;   // control-transition   (transposed)
   mjtNum *CT = C ? mjSTACKALLOC(d, ndx*ns, mjtNum) : NULL;   // state-observation    (transposed)
   mjtNum *DT = D ? mjSTACKALLOC(d, nu*ns, mjtNum) : NULL;    // control-observation  (transposed)
@@ -671,8 +672,19 @@ void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cente
   mjd_stepFD(m, d, eps, flg_centered, DyDq, DyDv, DyDa, BT, DsDq, DsDv, DsDa, DT);
 
 
-  // transpose
-  if (A) mju_transpose(A, AT, ndx, ndx);
+  // transpose the square state matrix in place
+  if (A) {
+    for (int i=0; i < ndx; i++) {
+      for (int j=0; j < i; j++) {
+        size_t ij = (size_t)i*ndx + j;
+        size_t ji = (size_t)j*ndx + i;
+        mjtNum tmp = A[ij];
+        A[ij] = A[ji];
+        A[ji] = tmp;
+      }
+    }
+  }
+  // transpose the remaining matrices into their outputs
   if (B) mju_transpose(B, BT, nu, ndx);
   if (C) mju_transpose(C, CT, ndx, ns);
   if (D) mju_transpose(D, DT, nu, ns);
