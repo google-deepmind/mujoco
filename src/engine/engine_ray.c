@@ -25,6 +25,7 @@
 #include <mujoco/mjtype.h>
 #include <mujoco/mjvisualize.h>
 #include "engine/engine_collision_sdf.h"
+#include "engine/engine_inline.h"
 #include "engine/engine_memory.h"
 #include "engine/engine_simd.h"
 #include "engine/engine_sort.h"
@@ -1231,7 +1232,7 @@ mjtNum mj_raySiteMesh(const mjModel* m, const mjData* d, int siteid, const mjtNu
   // compose site frame with canonical mesh frame
   mjtNum pos[3], mat[9], meshmat[9];
   mju_quat2Mat(meshmat, m->mesh_quat+4*meshid);
-  mju_mulMatMat3(mat, d->site_xmat+9*siteid, meshmat);
+  mji_mulMatMat3(mat, d->site_xmat+9*siteid, meshmat);
   mju_mulMatVec3(pos, d->site_xmat+9*siteid, m->mesh_pos+3*meshid);
   mju_addTo3(pos, d->site_xpos+3*siteid);
 

@@ -1673,7 +1673,7 @@ void mj_angmomMat(const mjModel* m, mjData* d, mjtNum* mat, int body) {
     // term1 = body angular momentum about self COM in world frame
     mjtNum tmp1[9], tmp2[9];
     mji_mulMatMat3(tmp1, ximat, inertia);          // tmp1  = ximat * inertia
-    mju_mulMatMatT3(tmp2, tmp1, ximat);            // tmp2  = ximat * inertia * ximat^T
+    mji_mulMatMatT3(tmp2, tmp1, ximat);            // tmp2  = ximat * inertia * ximat^T
     mju_mulMatMat(term1, tmp2, jacr, 3, 3, nv);    // term1 = ximat * inertia * ximat^T * jacr
 
     // location of body COM w.r.t subtree COM
@@ -3837,7 +3837,7 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
     mjtNum pT[3], qT[4], R0_T[9], loc[3], R_rel[9];
     rodBodyPose0(m, bT, pT, qT);
     mji_quat2Mat(R0_T, qT);
-    mju_mulMatMatT3(R_rel, d->xmat + 9*bT, R0_T);
+    mji_mulMatMatT3(R_rel, d->xmat + 9*bT, R0_T);
     mji_mulMatVec3(loc, R_rel, t_ref + 3*nhinge);
     mji_copy3(tT_ref, loc);
     mji_mulMatVec3(loc, R_rel, u_ref + 3*nhinge);
@@ -4704,7 +4704,7 @@ static int rodTailDirector(const mjModel* m, const mjData* d, int f,
   mjtNum pT[3], qT[4], R0_T[9], R_rel[9];
   rodBodyPose0(m, bT, pT, qT);
   mju_quat2Mat(R0_T, qT);
-  mju_mulMatMatT3(R_rel, d->xmat + 9*bT, R0_T);
+  mji_mulMatMatT3(R_rel, d->xmat + 9*bT, R0_T);
   mju_mulMatVec3(t_out, R_rel, t_cur);
   mju_mulMatVec3(u_out, R_rel, u_cur);
   return 1;
@@ -5583,7 +5583,7 @@ static void snhProjectedBlock(mjtNum block[9], const mjSnhHessian* hessian, int 
     }
   }
   mji_mulMatMat3(tmp, hessian->rotation, local);
-  mju_mulMatMatT3(block, tmp, hessian->rotation);
+  mji_mulMatMatT3(block, tmp, hessian->rotation);
 }
 
 
