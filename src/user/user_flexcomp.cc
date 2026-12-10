@@ -1897,11 +1897,6 @@ struct Stencil2D {
   static constexpr int kNumEdges          = 3;
   static constexpr int kNumVerts          = 3;
   static constexpr int kNumFaces          = 2;
-  static constexpr int edge[kNumEdges][2] = {
-      {1, 2},
-      {2, 0},
-      {0, 1}
-  };
   static constexpr int face[kNumVerts][2] = {
       {1, 2},
       {2, 0},
@@ -1920,14 +1915,6 @@ struct Stencil3D {
   static constexpr int kNumEdges          = 6;
   static constexpr int kNumVerts          = 4;
   static constexpr int kNumFaces          = 3;
-  static constexpr int edge[kNumEdges][2] = {
-      {0, 1},
-      {1, 2},
-      {2, 0},
-      {2, 3},
-      {0, 3},
-      {1, 3}
-  };
   static constexpr int face[kNumVerts][3] = {
       {2, 1, 0},
       {0, 1, 3},
