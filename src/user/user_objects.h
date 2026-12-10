@@ -15,11 +15,11 @@
 #ifndef MUJOCO_SRC_USER_USER_OBJECTS_H_
 #define MUJOCO_SRC_USER_USER_OBJECTS_H_
 
-#include <stdbool.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
-#include <array>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <map>
@@ -33,7 +33,6 @@
 #include <mujoco/mjplugin.h>
 #include <mujoco/mjspec.h>
 #include <mujoco/mjtype.h>
-#include "user/user_cache.h"
 #include "user/user_util.h"
 
 // forward declarations of all mjC/X classes
@@ -63,6 +62,7 @@ class mjCNumeric;
 class mjCText;
 class mjCTuple;
 class mjCDef;
+class mjCCache;   // defined in user_cache.h
 class mjCModel;   // defined in user_model.h
 class mjXWriter;  // defined in xml_native.h
 class mjXURDF;    // defined in xml_urdf.h
@@ -146,7 +146,7 @@ class mjCBoundingVolume {
   std::array<double, 6> aabb_;         // axis-aligned bounding box (center, size)
   std::array<double, 3> pos_;          // position (set by user or Compiler)
   std::array<double, 4> quat_;         // orientation (set by user or Compiler)
-  bool                  quat_set_;     // boolean flag is quat_ has been set
+  bool                  quat_set_;     // true if quat_ has been set
   int                   idval_;  // local id copy for nodes not storing their id's (e.g. faces)
 
   // pointer to object id
@@ -157,12 +157,12 @@ class mjCBoundingVolume {
 // bounding volume hierarchy
 struct mjCBoundingVolumeHierarchy_ {
  protected:
-  int                 nbvh_ = 0;
-  std::vector<mjtNum> bvh_;        // bounding boxes                          (nbvh x 6)
-  std::vector<int>    child_;      // children of each node                   (nbvh x 2)
-  std::vector<int>    nodeid_;     // id of elem contained by the node        (nbvh x 1)
-  std::vector<int*>   nodeidptr_;  // ptr to id of elem contained by the node (nbvh x 1)
-  std::vector<int>    level_;      // levels of each node                     (nbvh x 1)
+  int                     nbvh_ = 0;
+  std::vector<mjtNum>     bvh_;        // bounding boxes                          (nbvh x 6)
+  std::vector<int>        child_;      // children of each node                   (nbvh x 2)
+  std::vector<int>        nodeid_;     // id of elem contained by the node        (nbvh x 1)
+  std::vector<const int*> nodeidptr_;  // ptr to id of elem contained by the node (nbvh x 1)
+  std::vector<int>        level_;      // levels of each node                     (nbvh x 1)
 
   std::vector<mjCBoundingVolume> bvleaf_;
   std::string                    name_;
@@ -184,7 +184,7 @@ class mjCBoundingVolumeHierarchy : public mjCBoundingVolumeHierarchy_ {
  public:
   // make bounding volume hierarchy
   void                     CreateBVH(mjCModel* model, const mjCBase* owner);
-  void                     Set(double ipos_element[3], double iquat_element[4]);
+  void                     Set(const double ipos_element[3], const double iquat_element[4]);
   void                     AllocateBoundingVolumes(int nleaf);
   void                     RemoveInactiveVolumes(int nmax);
   const mjCBoundingVolume* AddBoundingVolume(int          id,
@@ -241,13 +241,13 @@ class mjCBoundingVolumeHierarchy : public mjCBoundingVolumeHierarchy_ {
 //------------------------- class mjCOctree --------------------------------------------------------
 
 struct Point {
-  std::array<double, 3> p;
+  static constexpr double kEpsilon = 1e-9;
+  std::array<double, 3>   p;
 
   double&       operator[](size_t i) { return p[i]; }
   const double& operator[](size_t i) const { return p[i]; }
 
   bool operator==(const Point& other) const {
-    constexpr double kEpsilon = 1e-9;
     return std::abs(this->p[0] - other.p[0]) < kEpsilon &&
            std::abs(this->p[1] - other.p[1]) < kEpsilon &&
            std::abs(this->p[2] - other.p[2]) < kEpsilon;
@@ -361,8 +361,8 @@ class mjCOctree : public mjCOctree_ {
                  std::unordered_map<Point, int>& vert_map,
                  std::deque<OctreeTask>*         queue     = nullptr,
                  const std::vector<Triangle*>&   colliding = {});
-  int  FindNeighbor(int node_idx, int dir);
-  int  FindCoarseNeighbor(int node_idx, int dir);
+  int  FindNeighbor(int node_idx, int dir) const;
+  int  FindCoarseNeighbor(int node_idx, int dir) const;
   void BalanceOctree(std::unordered_map<Point, int>& vert_map);
   void MarkHangingNodes();
 };
@@ -452,7 +452,7 @@ class mjCBase : public mjCBase_ {
   std::string ResolvePath(const std::string& dir, const std::string& file) const;
 
   // Get and sanitize content type from raw_text if not empty, otherwise parse
-  // content type from resource_name; throw on failure
+  // content type from resource_name; return empty string on failure
   static std::string GetAssetContentType(std::string_view resource_name, std::string_view raw_text);
 
   // the file of an asset of the spec as compilation resolves it; empty if there is no file
@@ -482,7 +482,7 @@ class mjCBase : public mjCBase_ {
   // gauge of what this element contains, in its own coordinates
   virtual mjCGauge ContentGauge() const { return Gauge(); }
 
-  // Returns the model of this object
+  // return compiler options of the spec owning compiler, or model->spec.compiler if not found
   mjsCompiler* FindCompiler(const mjsCompiler* compiler) const;
 
   // Copy assignment
@@ -501,18 +501,16 @@ class mjCBase : public mjCBase_ {
   // forget the id of this element and the addresses of its state in the compiled model
   virtual void ResetId() { id = -1; }
 
-  // increment and decrement reference count
-  // release uses the argument to delete the plugin
-  // which may be still owned by the source spec during shallow attach
+  // increment, read, and decrement reference count; deletes this when count reaches zero
   virtual void AddRef() { ++refcount; }
-  virtual int  GetRef() { return refcount; }
+  virtual int  GetRef() const { return refcount; }
   virtual void Release() {
     if (--refcount == 0) { delete this; }
   }
 
   // Set and get user payload
   void        SetUserValue(std::string_view key, const void* data, void (*cleanup)(const void*));
-  const void* GetUserValue(std::string_view key);
+  const void* GetUserValue(std::string_view key) const;
   void        DeleteUserValue(std::string_view key);
 
  protected:
@@ -558,7 +556,7 @@ class mjCBase : public mjCBase_ {
 };
 
 
-//------------------------- class mjCBody -----------------------------------------------
+//------------------------- class mjCBody ----------------------------------------------------------
 // Describes a rigid body
 
 class mjCBody_ : public mjCBase {
@@ -648,7 +646,7 @@ class mjCBody : public mjCBody_, private mjsBody {
   mjCBody& operator-=(const mjCBody& subtree);
 
   // API for accessing objects
-  int      NumObjects(mjtObj type);
+  int      NumObjects(mjtObj type) const;
   mjCBase* GetObject(mjtObj type, int id);
   mjCBase* FindObject(mjtObj type, const std::string& name, bool recursive = true) const;
 
@@ -672,12 +670,10 @@ class mjCBody : public mjCBody_, private mjsBody {
   using mjCBase::info;
 
   // used by mjXWriter and mjCModel
-  const std::vector<double>& get_userdata() { return userdata_; }
+  const std::vector<double>& get_userdata() const { return userdata_; }
 
-  // get next child of given type recursively; if `child` is found while traversing the tree,
-  // then `found` is set to true and the next element encountered is returned;
-  // returns nullptr if the next child is not found or if `child` is the last element, returns
-  // the next child after the input `child` otherwise
+  // get next child of given type after `child` (or the first if `child` is nullptr), traversing
+  // recursively when requested; returns nullptr if `child` is not found or is the last element
   mjsElement* NextChild(const mjsElement* child,
                         mjtObj            type      = mjOBJ_UNKNOWN,
                         bool              recursive = false) const;
@@ -1528,10 +1524,10 @@ class mjCMesh : public mjCMesh_, private mjsMesh {
   int nhullblk() const;
 
   // bounding volume hierarchy tree
-  const mjCBoundingVolumeHierarchy& tree() { return tree_; }
+  const mjCBoundingVolumeHierarchy& tree() const { return tree_; }
 
   // octree
-  const mjCOctree& octree() { return octree_; }
+  const mjCOctree& octree() const { return octree_; }
   mjCOctree&       mutable_octree() { return octree_; }
 
   void    Compile(const mjVFS* vfs);                 // compiler
@@ -1636,7 +1632,7 @@ class mjCMesh : public mjCMesh_, private mjsMesh {
 };
 
 
-//------------------------- class mjCSkin ---------------------------------------------------------
+//------------------------- class mjCSkin ----------------------------------------------------------
 // Describes a skin
 
 class mjCSkin_ : public mjCBase {
@@ -1766,7 +1762,7 @@ class mjCHField : public mjCHField_, private mjsHField {
  private:
   void Compile(const mjVFS* vfs);  // compiler
 
-  std::string GetCacheId(const mjResource* resource, const std::string& asset_type);
+  std::string GetCacheId(const mjResource* resource, const std::string& asset_type) const;
   void        LoadCustom(mjResource* resource);  // load from custom format
   void        LoadPNG(mjResource* resource);     // load from PNG format
 };
@@ -1831,7 +1827,7 @@ class mjCTexture : public mjCTexture_, private mjsTexture {
 
  private:
   // store texture into asset cache
-  std::string GetCacheId(const mjResource* resource, const std::string& asset_type);
+  std::string GetCacheId(const mjResource* resource, const std::string& asset_type) const;
   const char* Ineligible(const mjVFS* vfs) const;              // why not by reference, or nullptr
   void        Builtin2D(void);                                 // make builtin 2D
   void        BuiltinCube(void);                               // make builtin cube
@@ -1960,8 +1956,8 @@ class mjCBodyPair_ : public mjCBase {
   int body2;      // id of body2
   int signature;  // body1<<16 + body2
 
-  std::string bodyname1_;  // name of geom 1
-  std::string bodyname2_;  // name of geom 2
+  std::string bodyname1_;  // name of body 1
+  std::string bodyname2_;  // name of body 2
   std::string spec_bodyname1_;
   std::string spec_bodyname2_;
 };
@@ -2087,7 +2083,7 @@ class mjCTendon : public mjCTendon_, private mjsTendon {
 
   // used by mjXWriter and mjCModel
   const std::vector<double>& get_userdata() const { return userdata_; }
-  const double*              get_range() { return range; }
+  const double*              get_range() const { return range; }
 
   void CopyFromSpec();
   void PointToLocal();
@@ -2324,12 +2320,12 @@ class mjCSensor : public mjCSensor_, private mjsSensor {
   using mjCBase::info;
 
   // used by mjXWriter and mjCModel
-  const std::vector<double>& get_userdata() { return userdata_; }
-  const std::string&         get_objname() { return spec_objname_; }
-  const std::string&         get_refname() { return spec_refname_; }
+  const std::vector<double>& get_userdata() const { return userdata_; }
+  const std::string&         get_objname() const { return spec_objname_; }
+  const std::string&         get_refname() const { return spec_refname_; }
 
-  const mjCBase* get_obj() { return obj; }
-  const mjCBase* get_ref() { return ref; }
+  const mjCBase* get_obj() const { return obj; }
+  const mjCBase* get_ref() const { return ref; }
 
  private:
   void Compile(void);  // compiler
@@ -2549,14 +2545,14 @@ class mjCDef : public mjsElement {
   // identifiers
   std::string          name;    // class name
   int                  id;      // id of this default
-  mjCDef*              parent;  // id of parent class
+  mjCDef*              parent;  // pointer to parent class
   std::vector<mjCDef*> child;   // child classes
 
   mjsDefault spec;
   mjCModel*  model;  // pointer to model that owns object
 
   void AddRef() { ++refcount; }
-  int  GetRef() { return refcount; }
+  int  GetRef() const { return refcount; }
   void Release() {
     if (--refcount == 0) { delete this; }
   }

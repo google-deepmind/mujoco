@@ -164,10 +164,10 @@ void FrameToBody(const mjCFrame* frame, double pos[3], double quat[4]) {
 }
 
 // orientation which a spec gives, its alternative resolved; errors are reported by compilation
-static void SpecQuat(double                res[4],
-                     const double          quat[4],
-                     const mjsOrientation& alt,
-                     const mjsCompiler*    compiler) {
+void SpecQuat(double                res[4],
+              const double          quat[4],
+              const mjsOrientation& alt,
+              const mjsCompiler*    compiler) {
   mjuu_copyvec(res, quat, 4);
   if (alt.type != mjORIENTATION_QUAT) {
     ResolveOrientation(res, compiler->degree, compiler->eulerseq, alt);
@@ -177,12 +177,12 @@ static void SpecQuat(double                res[4],
 
 // orientation of a geom or site which its spec gives, and the type whose size rules apply: fromto
 // gives the axis, and a box or ellipsoid given by fromto is round across it
-static int SpecShape(double                quat[4],
-                     int                   type,
-                     const double          fromto[6],
-                     const double          specquat[4],
-                     const mjsOrientation& alt,
-                     const mjsCompiler*    compiler) {
+int SpecShape(double                quat[4],
+              int                   type,
+              const double          fromto[6],
+              const double          specquat[4],
+              const mjsOrientation& alt,
+              const mjsCompiler*    compiler) {
   if (!mjuu_defined(fromto[0])) {
     SpecQuat(quat, specquat, alt, compiler);
     return type;
@@ -218,7 +218,7 @@ void RotateInertia(double res[6], const double inert[6], const double quat[4]) {
 }  // namespace
 
 
-// utiility function for checking size parameters
+// utility function for checking size parameters
 static void checksize(double* size, mjtGeom type, mjCBase* object, const char* name, int id) {
   // plane: handle infinite
   if (type == mjGEOM_PLANE) {
@@ -240,7 +240,7 @@ static void checklimited(const mjCBase* obj,
                          const char*    attr,
                          int            limited,
                          bool           hasrange) {
-  if (!autolimits && limited == 2 && hasrange) {
+  if (!autolimits && limited == mjLIMITED_AUTO && hasrange) {
     std::stringstream ss;
     ss << entity << " has `" << attr << "range` but not `" << attr << "limited`. "
        << "set the autolimits=\"true\" compiler option, specify `" << attr << "limited` "
@@ -269,6 +269,9 @@ static void forgetvalues(std::map<std::string, T>&       values,
   }
   if (keep) { values = std::move(named); }
 }
+
+// history cursor is stored in mjtNum, so cap length at the largest exact float32 integer
+static constexpr int kMaxHistorySamples = 1 << 24;
 
 //------------------------- class mjCError implementation ------------------------------------------
 
@@ -422,7 +425,7 @@ const char* ResolveOrientation(double*               quat,
 
 
 // assign position and orientation
-void mjCBoundingVolumeHierarchy::Set(double ipos_element[3], double iquat_element[4]) {
+void mjCBoundingVolumeHierarchy::Set(const double ipos_element[3], const double iquat_element[4]) {
   mjuu_copyvec(ipos_, ipos_element, 3);
   mjuu_copyvec(iquat_, iquat_element, 4);
 }
@@ -572,7 +575,7 @@ int mjCBoundingVolumeHierarchy::MakeBVH(std::vector<BVElement>::iterator element
     child_[2 * index + 0] = -1;
     child_[2 * index + 1] = -1;
     nodeid_[index]        = *elements_begin->e->Id();
-    nodeidptr_[index]     = (int*)elements_begin->e->Id();
+    nodeidptr_[index]     = elements_begin->e->Id();
     return index;
   }
 
@@ -1221,7 +1224,7 @@ void mjCOctree::Subdivide(const OctreeTask&               task,
 
 
 // recursively finds the adjacent ancestor neighbor region
-int mjCOctree::FindCoarseNeighbor(int node_idx, int dir) {
+int mjCOctree::FindCoarseNeighbor(int node_idx, int dir) const {
   if (node_idx == -1) { return -1; }
 
   int parent_idx = node_[node_idx].parent_index;
@@ -1246,7 +1249,7 @@ int mjCOctree::FindCoarseNeighbor(int node_idx, int dir) {
 }
 
 
-int mjCOctree::FindNeighbor(int node_idx, int dir) {
+int mjCOctree::FindNeighbor(int node_idx, int dir) const {
   if (node_idx == -1) { return -1; }
 
   // call the helper to find the adjacent to the coarse neighbor.
@@ -1373,8 +1376,8 @@ void mjCOctree::MarkHangingNodes() {
         bool is_min[3], is_max[3];
         int  on_boundary_planes = 0;
         for (int d = 0; d < 3; ++d) {
-          is_min[d] = std::abs(hv_pos[d] - neighbor_aamm[d]) < 1e-9;
-          is_max[d] = std::abs(hv_pos[d] - neighbor_aamm[d + 3]) < 1e-9;
+          is_min[d] = std::abs(hv_pos[d] - neighbor_aamm[d]) < Point::kEpsilon;
+          is_max[d] = std::abs(hv_pos[d] - neighbor_aamm[d + 3]) < Point::kEpsilon;
           if (is_min[d] || is_max[d]) { on_boundary_planes++; }
         }
 
@@ -1460,7 +1463,7 @@ void mjCOctree::MakeOctree(const std::vector<Triangle*>&   elements,
     Subdivide(task, vert_map, &queue, colliding);
   }
 
-  // store the neighbors of each node
+  // refine nodes so adjacent leaves differ by at most one level
   BalanceOctree(vert_map);
 }
 
@@ -1678,7 +1681,7 @@ std::string mjCBase::ResolvePath(const std::string& dir, const std::string& file
 
 
 // Get and sanitize content type from raw_text if not empty, otherwise parse
-// content type from resource_name; throw error on failure
+// content type from resource_name; return empty string on failure
 std::string mjCBase::GetAssetContentType(std::string_view resource_name,
                                          std::string_view raw_text) {
   if (!raw_text.empty()) {
@@ -2029,7 +2032,7 @@ void mjCBase::SetUserValue(std::string_view key, const void* data, void (*cleanu
   user_payload_[std::string(key)] = UserValue(data, cleanup);
 }
 
-const void* mjCBase::GetUserValue(std::string_view key) {
+const void* mjCBase::GetUserValue(std::string_view key) const {
   auto found = user_payload_.find(std::string(key));
   return found != user_payload_.end() ? found->second.value : nullptr;
 }
@@ -2712,7 +2715,7 @@ mjCFrame* mjCBody::ToFrame(bool mergeinertial) {
 
 
 // get number of objects of specified type
-int mjCBody::NumObjects(mjtObj type) {
+int mjCBody::NumObjects(mjtObj type) const {
   switch (type) {
     case mjOBJ_BODY:
     case mjOBJ_XBODY:
@@ -2733,7 +2736,7 @@ int mjCBody::NumObjects(mjtObj type) {
 }
 
 
-// get poiner to specified object
+// get pointer to specified object
 mjCBase* mjCBody::GetObject(mjtObj type, int i) {
   if (i >= 0 && i < NumObjects(type)) {
     switch (type) {
@@ -3512,12 +3515,12 @@ void mjCBody::Compile(void) {
   if (frame) { mjuu_frameaccumChild(frame->pos, frame->quat, pos, quat); }
 
   // check conditions for free-joint alignment
-  bool align_free = (joints.size() == 1 &&                  // only one joint AND
-                     joints[0]->spec.type == mjJNT_FREE &&  // it is a free joint AND
-                     bodies.empty() &&                      // no child bodies AND
-                     (joints[0]->spec.align == 1 ||         // either joint.align="true"
-                      (joints[0]->spec.align == 2 &&        // or (joint.align="auto"
-                       compiler->alignfree)));              //     and compiler->align="true")
+  bool align_free = (joints.size() == 1 &&                           // only one joint AND
+                     joints[0]->spec.type == mjJNT_FREE &&           // it is a free joint AND
+                     bodies.empty() &&                               // no child bodies AND
+                     (joints[0]->spec.align == mjALIGNFREE_TRUE ||   // either joint.align="true"
+                      (joints[0]->spec.align == mjALIGNFREE_AUTO &&  // or (joint.align="auto"
+                       compiler->alignfree)));  //     and compiler->align="true")
   aligned_        = align_free;
 
   // free-joint alignment, phase 1 (this body + child geoms)
@@ -3721,7 +3724,7 @@ mjCFrame& mjCFrame::operator+=(const mjCBody& other) {
 }
 
 
-// return true if child is descendent of this frame
+// return true if child is a descendant of this frame
 bool mjCFrame::IsAncestor(const mjCFrame* child) const {
   if (!child) { return false; }
 
@@ -3760,7 +3763,7 @@ void mjCFrame::Compile() {
   const char* err = ResolveOrientation(quat, compiler->degree, compiler->eulerseq, alt);
   if (err) { throw mjCError(this, "orientation specification error '%s' in site %d", err, id); }
 
-  // scale must be finite and positive, and uniform
+  // scale must be finite and positive, and uniform unless scaling is geometry
   for (int i = 0; i < 3; i++) {
     if (!std::isfinite(scale[i]) || scale[i] <= 0) {
       throw mjCError(this, "frame scale must be finite and positive");
@@ -4518,7 +4521,7 @@ void mjCGeom::SetInertia(void) {
           double Iy1   = mass1 * lz * lz / 12;
           double Iz1   = mass1 * ly * ly / 12;
 
-          // side 3
+          // side 2
           double mass2 = mass_ * A2 / Atotal;
           double Ix2   = mass2 * lz * lz / 12;
           double Iy2   = mass2 * (lx * lx + lz * lz) / 12;
@@ -5044,7 +5047,6 @@ const std::string& mjCSite::get_material() const {
 }
 
 
-// scale the compiled copy by the gauge, or back
 // map of the gauge in the frame of this site, which its mesh instance takes
 std::array<double, 9> mjCSite::ShapeMap() const {
   mjCGauge g = Gauge();
@@ -5059,6 +5061,7 @@ std::array<double, 9> mjCSite::ShapeMap() const {
 }
 
 
+// scale the compiled copy by the gauge, or back
 void mjCSite::ApplyGauge(bool inverse) {
   const mjCGauge g = inverse ? Gauge().Inverse() : Gauge();
   if (g.IsIdentity()) { return; }
@@ -5650,7 +5653,7 @@ void mjCHField::CopyFromSpec() {
   content_type_ = spec_content_type_;
   userdata_     = spec_userdata_;
 
-  // clear precompiled asset. TODO: use asset cache
+  // clear precompiled asset (file-backed hfields are cached in Compile)
   data.clear();
   if (!file_.empty()) {
     nrow = 0;
@@ -5673,7 +5676,7 @@ std::string mjCHField::ResolvedFilePath() const {
 }
 
 
-std::string mjCHField::GetCacheId(const mjResource* resource, const std::string& asset_type) {
+std::string mjCHField::GetCacheId(const mjResource* resource, const std::string& asset_type) const {
   std::stringstream ss;
   ss << "mjCHField:" << resource->name << ";ARGS:content_type=" << asset_type;
   return ss.str();
@@ -5976,7 +5979,7 @@ void mjCTexture::CopyFromSpec() {
 }
 
 
-// free data storage allocated by lodepng
+// destructor
 mjCTexture::~mjCTexture() {
   data_.clear();
 }
@@ -6309,8 +6312,6 @@ void mjCTexture::Decode(const mjCBase*          obj,
   }
 }
 
-// load custom file
-
 void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, unsigned int h) {
   // horizontal flip
   if (hflip) {
@@ -6345,14 +6346,15 @@ void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, uns
   }
 }
 
-std::string mjCTexture::GetCacheId(const mjResource* resource, const std::string& asset_type) {
+std::string mjCTexture::GetCacheId(const mjResource*  resource,
+                                   const std::string& asset_type) const {
   std::stringstream ss;
   ss << "mjCTexture:" << resource->name << ";ARGS:content_type=" << asset_type
      << ",nchannel=" << nchannel << ",hflip=" << hflip << ",vflip=" << vflip << ";";
   return ss.str();
 }
 
-// load from PNG or custom file, flip if specified
+// load from PNG or KTX file, flip if specified
 void mjCTexture::LoadFlip(std::string             filename,
                           const mjVFS*            vfs,
                           std::vector<std::byte>& image,
@@ -6422,7 +6424,7 @@ void mjCTexture::LoadFlip(std::string             filename,
 
 // load 2D
 void mjCTexture::Load2D(std::string filename, const mjVFS* vfs) {
-  // load PNG or custom
+  // load PNG or KTX
   unsigned int w, h;
   bool         is_srgb;
 
@@ -6443,7 +6445,7 @@ void mjCTexture::LoadCubeSingle(std::string filename, const mjVFS* vfs) {
     throw mjCError(this, "gridsize must be non-zero and no more than 12 squares in texture");
   }
 
-  // load PNG or custom
+  // load PNG or KTX
   unsigned int           w, h;
   bool                   is_srgb;
   std::vector<std::byte> image;
@@ -6570,7 +6572,7 @@ void mjCTexture::LoadCubeSeparate(const mjVFS* vfs) {
       texturedir_       = FilePath(mjs_getString(compiler->texturedir));
       FilePath filename = texturedir_ + FilePath(cubefiles_[i]);
 
-      // load PNG or custom
+      // load PNG or KTX
       unsigned int w, h;
       bool         is_srgb;
 
@@ -6889,7 +6891,7 @@ mjCPair::mjCPair(mjCModel* _model, mjCDef* _def) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this pair is not compiled
   CopyFromSpec();
 }
 
@@ -7240,7 +7242,7 @@ mjCEquality::mjCEquality(mjCModel* _model, mjCDef* _def) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this equality is not compiled
   CopyFromSpec();
 }
 
@@ -7522,7 +7524,7 @@ mjCTendon::mjCTendon(mjCModel* _model, mjCDef* _def) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this tendon is not compiled
   CopyFromSpec();
 }
 
@@ -7609,7 +7611,7 @@ void mjCTendon::CopyFromSpec() {
 }
 
 
-// desctructor
+// destructor
 mjCTendon::~mjCTendon() {
   // delete objects allocated here
   for (unsigned int i = 0; i < path.size(); i++) { path[i]->Release(); }
@@ -8593,7 +8595,7 @@ mjCActuator::mjCActuator(mjCModel* _model, mjCDef* _def) {
   historyadr_ = -1;
   historynum_ = 0;
 
-  // input and output blocks, set by mjCModel; all actuator types are currently 1x1
+  // default 1x1 input and output blocks; Compile updates these for multi-input/output actuators
   ctrladr_  = -1;
   ctrlnum_  = 1;
   ctrlspec_ = 0;
@@ -9483,7 +9485,7 @@ void mjCActuator::Compile(void) {
 
   // nsample is limited to 2^24 because the cursor is stored as an mjtNum, which may be a float
   // single-precision floats can represent all integers up to 2^24 exactly
-  if (nsample > 16777216) {
+  if (nsample > kMaxHistorySamples) {
     throw mjCError(this, "at most 2^24 samples in history buffer, got %d", nullptr, nsample);
   }
 
@@ -9678,7 +9680,7 @@ void mjCSensor::ResolveReferences(const mjCModel* m) {
 }
 
 // return sensor datatype
-mjtDataType sensorDatatype(mjtSensor type) {
+static mjtDataType sensorDatatype(mjtSensor type) {
   switch (type) {
     case mjSENS_TOUCH:
     case mjSENS_INSIDESITE:
@@ -9742,7 +9744,7 @@ mjtDataType sensorDatatype(mjtSensor type) {
 }
 
 // return sensor needstage
-mjtStage sensorNeedstage(mjtSensor type) {
+static mjtStage sensorNeedstage(mjtSensor type) {
   switch (type) {
     case mjSENS_TOUCH:
     case mjSENS_ACCELEROMETER:
@@ -9943,7 +9945,7 @@ void mjCSensor::Compile(void) {
   }
 
   // validate nsample size (max 2^24)
-  if (nsample > 16777216) {
+  if (nsample > kMaxHistorySamples) {
     throw mjCError(this, "at most 2^24 samples in sensor history buffer, got %d", nullptr, nsample);
   }
 
@@ -10908,7 +10910,8 @@ void mjCPlugin::Compile(void) {
 
   // concatenate all of the plugin's attribute values (as null-terminated strings) into
   // flattened_attributes, in the order declared in the mjpPlugin
-  // each valid attribute found is appended to flattened_attributes and removed from xml_attributes
+  // each valid attribute found is appended to flattened_attributes and removed from
+  // config_attribs_copy
   for (int i = 0; i < plugin->nattribute; ++i) {
     std::string_view attr(plugin->attributes[i]);
     auto             it = config_attribs_copy.find(attr);
@@ -10925,7 +10928,7 @@ void mjCPlugin::Compile(void) {
   // if there are no attributes, add a null terminator
   if (plugin->nattribute == 0) { flattened_attributes.push_back('\0'); }
 
-  // anything left in xml_attributes at this stage is not a valid attribute
+  // anything left in config_attribs_copy at this stage is not a valid attribute
   if (!config_attribs_copy.empty()) {
     std::string error = "unrecognized attribute 'plugin:" +
                         config_attribs_copy.begin()->first +
