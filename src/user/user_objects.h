@@ -241,9 +241,7 @@ struct Point {
   const double& operator[](size_t i) const { return p[i]; }
 
   bool operator==(const Point& other) const {
-    return std::abs(this->p[0] - other.p[0]) < kEpsilon &&
-           std::abs(this->p[1] - other.p[1]) < kEpsilon &&
-           std::abs(this->p[2] - other.p[2]) < kEpsilon;
+    return p[0] == other.p[0] && p[1] == other.p[1] && p[2] == other.p[2];
   }
 };
 
