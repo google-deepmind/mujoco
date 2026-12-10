@@ -187,6 +187,10 @@ OpenUSD
   and lens distortion coefficients.
 - The USD decoder now imports ``UsdGeomCamera`` prims as cameras, including their aperture offsets and ``MjcCameraAPI``
   attributes.
+- ``LayerSink`` now preserves authored body scales via a uniform ``xformOp:scale:mujoco`` and handles non-uniformly
+  scaled or sheared ancestors by prepending a uniform ``xformOp:transform:mujocoParentInv`` (preserving outer reference
+  transforms, simulated parent links, and shear-free subframe interpolation). Previously, ``LayerSink`` dropped body
+  scales and rotating bodies sheared under non-uniformly scaled ancestors.
 
 Models
 ^^^^^^
