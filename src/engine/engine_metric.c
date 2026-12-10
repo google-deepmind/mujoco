@@ -1298,12 +1298,24 @@ static int effAllowed(const int* amark, int ne, int k, int q) {
 
 #define EFF_BEND_FLAP_RATIO 0.05
 
+// stack bytes needed by effCholBendFlaps for shrink-wrapped shell cage flex f
+static size_t effCholCageFlapBytes(const mjModel* m, int f) {
+  size_t nce = mj_flexCageElemNum(m, f);
+  size_t ncg = mj_flexCageEdgeNum(m, f);
+  size_t nn = m->flex_nodenum[f];
+  size_t frame = mj_stackFrameBytes();
+  size_t topo = frame + effIntBytes(3*nce) + 2*effIntBytes(2*ncg);
+  size_t tail = mjMAX(frame + effIntBytes(17*nn), effNumBytes(ncg));
+  return topo + tail;
+}
+
+
 // return 1 if 2D flex f needs its 2-hop bending flap pairs in the sparse factor: true when
 // the flap term is non-negligible relative to vertex mass.
 // Dropping a flap block q and lumping |q| onto both diagonals shifts P^-1 A eigenvalues by at most
 // 2*deg*q/mmin, so 0.05*mmin keeps cond(P^-1 A) <= ~1.6 on a 6-neighbor mesh without adding 2-hop
 // fill-in to thin stretch+bend cloth.
-static int effCholBendFlaps(const mjModel* m, int f) {
+static int effCholBendFlaps(const mjModel* m, mjData* d, int f) {
   int is_cage = m->flex_interp[f] < 0;
   if ((!is_cage && m->flex_dim[f] != 2) || m->flex_rigid[f] || m->flex_interp[f] > 0 ||
       m->flex_bendingadr[f] < 0) {
@@ -1319,20 +1331,19 @@ static int effCholBendFlaps(const mjModel* m, int f) {
   int ne = is_cage ? mj_flexCageEdgeNum(m, f) : m->flex_edgenum[f];
   int nt = is_cage ? mj_flexCageElemNum(m, f) : m->flex_elemnum[f];
   const mjtNum* M_base = m->flex_bending + m->flex_bendingadr[f] + ne;
-  int *cage_ee = NULL, *cage_edge = NULL, *cage_flap = NULL, *cage_scratch = NULL;
+  int *cage_ee = NULL, *cage_edge = NULL, *cage_flap = NULL;
   mjtNum* cage_rest = NULL;
   const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
   const int* fflap = m->flex_edgeflap + 2*m->flex_edgeadr[f];
   const mjtNum* rest = m->flexedge_length0 + m->flex_edgeadr[f];
   if (is_cage) {
-    int nn = m->flex_nodenum[f];
-    cage_ee = (int*) mju_malloc(sizeof(int) * 3 * nt);
-    cage_edge = (int*) mju_malloc(sizeof(int) * 2 * ne);
-    cage_flap = (int*) mju_malloc(sizeof(int) * 2 * ne);
-    cage_scratch = (int*) mju_malloc(sizeof(int) * 17 * nn);
-    cage_rest = (mjtNum*) mju_malloc(sizeof(mjtNum) * ne);
-    mj_flexCageTopo(m->flex_cellnum + 3*f, m->flex_cagediag + m->flex_celladr[f],
-                    NULL, cage_ee, cage_edge, cage_flap, cage_scratch);
+    // conservatively assume flaps are needed so effCholAnalysisBytes exceeds avail
+    if (mj_stackBytesAvailable(d) < effCholCageFlapBytes(m, f)) {
+      return 1;
+    }
+    mj_markStack(d);
+    mj_flexCageTopoStack(m, d, f, NULL, &cage_ee, &cage_edge, &cage_flap);
+    cage_rest = mjSTACKALLOC(d, ne, mjtNum);
     mj_flexCageEdgeLen0(m, f, cage_edge, ne, cage_rest);
     eedges = cage_ee;
     fflap = cage_flap;
@@ -1372,21 +1383,20 @@ static int effCholBendFlaps(const mjModel* m, int f) {
     }
   }
   if (is_cage) {
-    mju_free(cage_ee);
-    mju_free(cage_edge);
-    mju_free(cage_flap);
-    mju_free(cage_scratch);
-    mju_free(cage_rest);
+    mj_freeStack(d);
   }
   return found;
 }
 
 
 // upper bound on the number of allowed flex vertex pairs (flex edges, 1D rod hinge spans, and
-// 2D bending flap pairs where significant)
-static size_t effCholFlexPairs(const mjModel* m) {
+// 2D bending flap pairs where significant); if non-NULL, need_flaps[f] records per-flex flap flags
+static size_t effCholFlexPairs(const mjModel* m, mjData* d, int* need_flaps) {
   size_t np = (size_t)m->nflexedge;
   for (int f=0; f < m->nflex; f++) {
+    if (need_flaps) {
+      need_flaps[f] = 0;
+    }
     if (m->flex_interp[f] < 0) {
       np += (size_t)mj_flexCageEdgeNum(m, f);
     }
@@ -1396,7 +1406,10 @@ static size_t effCholFlexPairs(const mjModel* m) {
       for (int h=0; h < (int)bend[0]; h++) {
         np += mj_rodHingeVert(bend + 1 + mjROD_HINGE_SIZE*h) == 3 ? 1 : 3;
       }
-    } else if (effCholBendFlaps(m, f)) {
+    } else if (effCholBendFlaps(m, d, f)) {
+      if (need_flaps) {
+        need_flaps[f] = 1;
+      }
       // up to 15 vertex pairs per 6-vertex triangle bending patch
       np += 15 * (size_t)(m->flex_interp[f] < 0 ? mj_flexCageElemNum(m, f) : m->flex_elemnum[f]);
     }
@@ -1460,14 +1473,15 @@ static int effCholGraph(mjData* d, const mjModel* m, int nb, const int* dofid, c
     }
   }
   int np = 0;
-  int* apair = effInts(d, 2*effCholFlexPairs(m));
+  int* flex_flaps = effInts(d, m->nflex);
+  int* apair = effInts(d, 2*effCholFlexPairs(m, d, flex_flaps));
   for (int f=0; f < m->nflex; f++) {
     int is_cage = m->flex_interp[f] < 0;
     int ne = is_cage ? mj_flexCageEdgeNum(m, f) : m->flex_edgenum[f];
     int f_eadr = is_cage ? 0 : m->flex_edgeadr[f];
     int vadr = is_cage ? m->flex_nodeadr[f] : m->flex_vertadr[f];
     const int* bodyid = is_cage ? m->flex_nodebodyid : m->flex_vertbodyid;
-    int need_flaps = effCholBendFlaps(m, f);
+    int need_flaps = flex_flaps[f];
     const int* edgebase = m->flex_edge;
     const int* flapbase = m->flex_edgeflap;
     const int* cage_elems = NULL;
@@ -1747,8 +1761,9 @@ static size_t effCholKcap(const mjData* d, int nb, const int* dofid) {
 
 
 // upper bound on stack bytes required by effCholBegin
-static size_t effCholAnalysisBytes(const mjModel* m, size_t nb, size_t kcap, size_t np_con) {
-  size_t ne = effCholFlexPairs(m);
+static size_t effCholAnalysisBytes(const mjModel* m, mjData* d, size_t nb, size_t kcap,
+                                   size_t np_con) {
+  size_t ne = effCholFlexPairs(m, d, NULL);
   size_t nnbr = kcap + 2*ne + 2*np_con;
   size_t words = (nb + 63) / 64;
   size_t con_bytes = np_con ? (effIntBytes(nb + 1) + 2*effIntBytes(2*np_con) + effIntBytes(nb)) : 0;
@@ -1760,10 +1775,13 @@ static size_t effCholAnalysisBytes(const mjModel* m, size_t nb, size_t kcap, siz
       size_t nn = m->flex_nodenum[f];
       size_t cb = 2*mj_stackFrameBytes() + 2*effIntBytes(3*nce) + 2*effIntBytes(2*ncg) +
                   effIntBytes(17*nn);
-      cage_bytes = mjMAX(cage_bytes, cb);
+      // effCholBendFlaps uses a disjoint stack frame before effCholGraph's mj_flexCageTopoStack,
+      // so taking the max ensures its availability guard has room whenever analysis passes
+      cage_bytes = mjMAX(cage_bytes, mjMAX(cb, effCholCageFlapBytes(m, f)));
     }
   }
-  return mj_stackFrameBytes() + 2*effIntBytes(nb + 1) + effIntBytes(kcap) + 2*effIntBytes(2*ne) +
+  return mj_stackFrameBytes() + 2*effIntBytes(nb + 1) + effIntBytes(kcap) + effIntBytes(m->nflex) +
+         2*effIntBytes(2*ne) +
          effIntBytes(nb) + 4*effIntBytes(nb) + con_bytes + effIntBytes(nnbr) +
          effBitBytes(nb*words) + effBitBytes(words) + effIntBytes(5*nb + words) +
          2*effIntBytes(nb) + effIntBytes(nnbr) + effIntBytes(3*nb) + 2*effIntBytes(3*nb) +
@@ -1856,7 +1874,7 @@ void mj_effCholSetConst(mjModel* m, mjData* d) {
       return;
     }
     for (int k=0; k < nb; k++) kcap += K_rownnz[dofid[k]];
-    need += effIntBytes(nK) + effIntBytes(nb) + effCholAnalysisBytes(m, nb, kcap, /*np_con=*/0);
+    need += effIntBytes(nK) + effIntBytes(nb) + effCholAnalysisBytes(m, d, nb, kcap, /*np_con=*/0);
   }
   if (avail < need) {
     mj_freeStack(d);
@@ -2400,7 +2418,7 @@ static mjtNum* effCholReserve(const mjModel* m, mjData* d, int nb, const int* do
   size_t avail = mj_stackBytesAvailable(d);
   size_t base_bytes = mj_stackFrameBytes() + effIntBytes(nv) + effIntBytes(nb);
   size_t count_bytes = d->nefmcon ? (mj_stackFrameBytes() + 2*effIntBytes(nb)) : 0;
-  size_t sym_bytes = base_bytes + effCholAnalysisBytes(m, nb, kcap, /*np_con=*/0);
+  size_t sym_bytes = base_bytes + effCholAnalysisBytes(m, d, nb, kcap, /*np_con=*/0);
   if (avail < mjMAX(sym_bytes, base_bytes + count_bytes)) {
     mj_warning(d, mjWARN_CNSTRFULL, d->narena);
     return NULL;
@@ -2417,7 +2435,7 @@ static mjtNum* effCholReserve(const mjModel* m, mjData* d, int nb, const int* do
     np_con = effCholContactPairs(m, d, blk, nb, vmark, vlist, NULL);
     mj_freeStack(d);
     if (np_con > 0) {
-      size_t con_sym = base_bytes + effCholAnalysisBytes(m, nb, kcap, (size_t)np_con);
+      size_t con_sym = base_bytes + effCholAnalysisBytes(m, d, nb, kcap, (size_t)np_con);
       if (avail < con_sym) {
         mj_freeStack(d);
         mj_warning(d, mjWARN_CNSTRFULL, d->narena);

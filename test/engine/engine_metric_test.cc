@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -3684,6 +3685,60 @@ TEST_F(MetricTest, LazyEffCholLifecycle) {
   mj_fwdAcceleration(m.get(), d_cg.get());
   ASSERT_GT(d_cg->nefmL, 1);
   EXPECT_EQ(d_cg->efm_L[0], 1);
+}
+
+template <typename T>
+class ScopedSet {
+ public:
+  ScopedSet(T& global, T value) : global_(global), saved_(global) {
+    global_ = value;
+  }
+  ~ScopedSet() { global_ = saved_; }
+
+ private:
+  T& global_;
+  T saved_;
+};
+template <typename T>
+ScopedSet(T&, T) -> ScopedSet<T>;
+
+// Stepping a shrink-wrapped shell cage flex with bending stiffness must not
+// perform heap allocations inside effCholBendFlaps.
+TEST_F(MetricTest, EffCholBendFlapsCageNoHeapAlloc) {
+  static const char* const kCageXml = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="Newton"/>
+    <worldbody>
+      <flexcomp name="box" type="grid" count="3 3 3" cellcount="1 1 1"
+                spacing="0.1 0.1 0.1" radius="0.01" dim="3" mass="1.0"
+                pos="0 0 0.2" dof="trilinear">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="1e5" poisson="0.3" damping="1e-4" thickness="0.01"
+                    elastic2d="bend"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr model = LoadModelFromString(kCageXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  ASSERT_LT(model->flex_interp[0], 0);
+  MjDataPtr data = MakeData(model);
+
+  static int alloc_count = 0;
+  alloc_count = 0;
+  {
+    ScopedSet malloc_hook(
+        mju_user_malloc, +[](size_t size) -> void* {
+          alloc_count++;
+          return std::malloc(size);
+        });
+    mj_step(model.get(), data.get());
+  }
+
+  EXPECT_GT(data->nefmL, 1);
+  EXPECT_EQ(data->efm_L[0], 1);
+  EXPECT_EQ(alloc_count, 0);
 }
 
 }  // namespace
