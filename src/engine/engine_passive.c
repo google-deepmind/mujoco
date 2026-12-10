@@ -132,9 +132,9 @@ static void mj_flexPassiveInterp(const mjModel* m, mjData* d, int f,
       for (int n = 0; n < npe; n++) {
         mjtNum dx0[3];
         mju_sub3(dx0, xpos0_e + 3*n, xpos0_e);
-        displ_e[3*n + 0] -= sp[0]*dx0[0] + 0.5*sp[3]*dx0[1] + 0.5*sp[4]*dx0[2];
-        displ_e[3*n + 1] -= 0.5*sp[3]*dx0[0] + sp[1]*dx0[1] + 0.5*sp[5]*dx0[2];
-        displ_e[3*n + 2] -= 0.5*sp[4]*dx0[0] + 0.5*sp[5]*dx0[1] + sp[2]*dx0[2];
+        displ_e[3*n + 0] -= sp[0]*dx0[0] + sp[3]*dx0[1]/2 + sp[4]*dx0[2]/2;
+        displ_e[3*n + 1] -= sp[3]*dx0[0]/2 + sp[1]*dx0[1] + sp[5]*dx0[2]/2;
+        displ_e[3*n + 2] -= sp[4]*dx0[0]/2 + sp[5]*dx0[1]/2 + sp[2]*dx0[2];
       }
     }
 
@@ -1218,11 +1218,11 @@ static void mj_inertiaBoxFluidModel(const mjModel* m, mjData* d, int i) {
   mjtNum lvel[6], wind[6], lwind[6], lfrc[6], bfrc[6], box[3], diam, *inertia;
   inertia = m->body_inertia + 3*i;
   box[0] = mju_sqrt(mju_max(mjMINVAL,
-                            (inertia[1] + inertia[2] - inertia[0])) / m->body_mass[i] * 6.0);
+                            (inertia[1] + inertia[2] - inertia[0])) / m->body_mass[i] * 6);
   box[1] = mju_sqrt(mju_max(mjMINVAL,
-                            (inertia[0] + inertia[2] - inertia[1])) / m->body_mass[i] * 6.0);
+                            (inertia[0] + inertia[2] - inertia[1])) / m->body_mass[i] * 6);
   box[2] = mju_sqrt(mju_max(mjMINVAL,
-                            (inertia[0] + inertia[1] - inertia[2])) / m->body_mass[i] * 6.0);
+                            (inertia[0] + inertia[1] - inertia[2])) / m->body_mass[i] * 6);
 
   // map from CoM-centered to local body-centered 6D velocity
   mj_objectVelocity(m, d, mjOBJ_BODY, i, lvel, 1);
@@ -1240,29 +1240,29 @@ static void mj_inertiaBoxFluidModel(const mjModel* m, mjData* d, int i) {
   // set viscous force and torque
   if (m->opt.viscosity > 0) {
     // diameter of sphere approximation
-    diam = (box[0] + box[1] + box[2])/3.0;
+    diam = (box[0] + box[1] + box[2])/3;
 
     // angular viscosity
-    mju_scl3(lfrc, lvel, -mjPI*diam*diam*diam*m->opt.viscosity);
+    mju_scl3(lfrc, lvel, -(mjtNum)mjPI*diam*diam*diam*m->opt.viscosity);
 
     // linear viscosity
-    mju_scl3(lfrc+3, lvel+3, -3.0*mjPI*diam*m->opt.viscosity);
+    mju_scl3(lfrc+3, lvel+3, -3*(mjtNum)mjPI*diam*m->opt.viscosity);
   }
 
   // add lift and drag force and torque
   if (m->opt.density > 0) {
     // force
-    lfrc[3] -= 0.5*m->opt.density*box[1]*box[2]*mju_abs(lvel[3])*lvel[3];
-    lfrc[4] -= 0.5*m->opt.density*box[0]*box[2]*mju_abs(lvel[4])*lvel[4];
-    lfrc[5] -= 0.5*m->opt.density*box[0]*box[1]*mju_abs(lvel[5])*lvel[5];
+    lfrc[3] -= m->opt.density*box[1]*box[2]*mju_abs(lvel[3])*lvel[3]/2;
+    lfrc[4] -= m->opt.density*box[0]*box[2]*mju_abs(lvel[4])*lvel[4]/2;
+    lfrc[5] -= m->opt.density*box[0]*box[1]*mju_abs(lvel[5])*lvel[5]/2;
 
     // torque
     lfrc[0] -= m->opt.density*box[0]*(box[1]*box[1]*box[1]*box[1]+box[2]*box[2]*box[2]*box[2])*
-               mju_abs(lvel[0])*lvel[0]/64.0;
+               mju_abs(lvel[0])*lvel[0]/64;
     lfrc[1] -= m->opt.density*box[1]*(box[0]*box[0]*box[0]*box[0]+box[2]*box[2]*box[2]*box[2])*
-               mju_abs(lvel[1])*lvel[1]/64.0;
+               mju_abs(lvel[1])*lvel[1]/64;
     lfrc[2] -= m->opt.density*box[2]*(box[0]*box[0]*box[0]*box[0]+box[1]*box[1]*box[1]*box[1])*
-               mju_abs(lvel[2])*lvel[2]/64.0;
+               mju_abs(lvel[2])*lvel[2]/64;
   }
   // rotate to global orientation: lfrc -> bfrc
   mji_mulMatVec3(bfrc, d->ximat+9*i, lfrc);
@@ -1292,7 +1292,7 @@ static void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid) {
       virtual_mass, virtual_inertia);
 
     // scales all forces, read from MJCF as boolean (0.0 or 1.0)
-    if (geom_interaction_coef == 0.0) {
+    if (geom_interaction_coef == 0) {
       continue;
     }
 
@@ -1386,7 +1386,7 @@ static inline mjtNum mji_pow2(const mjtNum val) {
 
 static inline mjtNum mji_ellipsoid_max_moment(const mjtNum size[3], const int dir) {
   const mjtNum d0 = size[dir], d1 = size[(dir+1) % 3], d2 = size[(dir+2) % 3];
-  return 8.0/15.0 * mjPI * d0 * mji_pow4(mju_max(d1, d2));
+  return ((mjtNum)8/15) * (mjtNum)mjPI * d0 * mji_pow4(mju_max(d1, d2));
 }
 
 
@@ -1399,11 +1399,12 @@ static void mj_viscousForces(
   const mjtNum ang_drag_coef, mjtNum local_force[6]) {
   const mjtNum lin_vel[3] = {local_vels[3], local_vels[4], local_vels[5]};
   const mjtNum ang_vel[3] = {local_vels[0], local_vels[1], local_vels[2]};
-  const mjtNum volume = 4.0/3.0 * mjPI * size[0] * size[1] * size[2];
+  const mjtNum pi = mjPI;
+  const mjtNum volume = ((mjtNum)4/3) * pi * size[0] * size[1] * size[2];
   const mjtNum d_max = mju_max(mju_max(size[0], size[1]), size[2]);
   const mjtNum d_min = mju_min(mju_min(size[0], size[1]), size[2]);
   const mjtNum d_mid = size[0] + size[1] + size[2] - d_max - d_min;
-  const mjtNum A_max = mjPI * d_max * d_mid;
+  const mjtNum A_max = pi * d_max * d_mid;
 
   mjtNum magnus_force[3];
   mji_cross(magnus_force, ang_vel, lin_vel);
@@ -1413,9 +1414,9 @@ static void mj_viscousForces(
 
   // unit velocity and normalized semi-axes
   const mjtNum speed = mju_norm3(lin_vel);
-  const mjtNum inv_speed = speed > mjMINVAL ? 1.0 / speed : 0.0;
+  const mjtNum inv_speed = speed > mjMINVAL ? 1 / speed : 0;
   const mjtNum v[3] = {lin_vel[0]*inv_speed, lin_vel[1]*inv_speed, lin_vel[2]*inv_speed};
-  const mjtNum inv_dmax = d_max > mjMINVAL ? 1.0 / d_max : 0.0;
+  const mjtNum inv_dmax = d_max > mjMINVAL ? 1 / d_max : 0;
   const mjtNum s[3] = {size[0]*inv_dmax, size[1]*inv_dmax, size[2]*inv_dmax};
 
   // the dot product between velocity and the normal to the cross-section that
@@ -1424,21 +1425,21 @@ static void mj_viscousForces(
   const mjtNum b_raw = mji_pow2(s[2] * s[0]);
   const mjtNum c_raw = mji_pow2(s[0] * s[1]);
   const mjtNum proj_num = a_raw * v[0]*v[0] + b_raw * v[1]*v[1] + c_raw * v[2]*v[2];
-  const mjtNum inv_proj_num = proj_num > mjMINVAL ? 1.0 / proj_num : 0.0;
+  const mjtNum inv_proj_num = proj_num > mjMINVAL ? 1 / proj_num : 0;
   const mjtNum a = a_raw * inv_proj_num;
   const mjtNum b = b_raw * inv_proj_num;
   const mjtNum c = c_raw * inv_proj_num;
   const mjtNum proj_denom = a*a * v[0]*v[0] + b*b * v[1]*v[1] + c*c * v[2]*v[2];
 
   // projected surface in the direction of the velocity
-  const mjtNum A_proj = mjPI * d_max * d_max * mju_sqrt(proj_num * proj_denom);
+  const mjtNum A_proj = pi * d_max * d_max * mju_sqrt(proj_num * proj_denom);
 
   // not-unit normal to ellipsoid's projected area in the direction of velocity
   const mjtNum norm[3] = {a * v[0], b * v[1], c * v[2]};
 
   // cosine between velocity and normal to the surface
   // divided by proj_denom instead of sqrt(proj_denom) to account for skipped normalization in norm
-  const mjtNum cos_alpha = proj_denom > mjMINVAL ? 1.0 / proj_denom : 0.0;
+  const mjtNum cos_alpha = proj_denom > mjMINVAL ? 1 / proj_denom : 0;
   mjtNum kutta_circ[3];
   mji_cross(kutta_circ, norm, lin_vel);
   kutta_circ[0] *= kutta_lift_coef * fluid_density * cos_alpha * A_proj;
@@ -1448,12 +1449,12 @@ static void mj_viscousForces(
   mji_cross(kutta_force, kutta_circ, lin_vel);
 
   // viscous force and torque in Stokes flow, analytical for spherical bodies
-  const mjtNum eq_sphere_D = 2.0/3.0 * (size[0] + size[1] + size[2]);
-  const mjtNum lin_visc_force_coef = 3.0 * mjPI * eq_sphere_D;
-  const mjtNum lin_visc_torq_coef = mjPI * eq_sphere_D*eq_sphere_D*eq_sphere_D;
+  const mjtNum eq_sphere_D = ((mjtNum)2/3) * (size[0] + size[1] + size[2]);
+  const mjtNum lin_visc_force_coef = 3 * pi * eq_sphere_D;
+  const mjtNum lin_visc_torq_coef = pi * eq_sphere_D*eq_sphere_D*eq_sphere_D;
 
   // moments of inertia used to compute angular quadratic drag
-  const mjtNum I_max = 8.0/15.0 * mjPI * d_mid * mji_pow4(d_max);
+  const mjtNum I_max = ((mjtNum)8/15) * pi * d_mid * mji_pow4(d_max);
   const mjtNum II[3] = {
     mji_ellipsoid_max_moment(size, 0),
     mji_ellipsoid_max_moment(size, 1),

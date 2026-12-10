@@ -324,8 +324,9 @@ void mj_flexCageHessianMul(const mjModel* m, int f, const int* edge, int nedge,
 
 // wrap an angle into [-pi, pi]
 static inline mjtNum mj_wrapAngle(mjtNum a) {
-  if (a > mjPI || a < -mjPI) {
-    a -= 2 * mjPI * mju_floor((a + mjPI) / (2 * mjPI));
+  const mjtNum pi = mjPI;
+  if (a > pi || a < -pi) {
+    a -= 2*pi * mju_floor((a + pi) / (2*pi));
   }
   return a;
 }

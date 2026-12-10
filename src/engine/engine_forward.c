@@ -329,13 +329,13 @@ static mjtNum wrapPeriod(const mjModel* m, int i) {
   // site transmission with refsite and purely rotational gear
   if (trntype == mjTRN_SITE && m->actuator_trnid[2*i+1] >= 0 &&
       !gear[0] && !gear[1] && !gear[2]) {
-    return 2*mjPI * mju_norm3(gear+3);
+    return 2*(mjtNum)mjPI * mju_norm3(gear+3);
   }
 
   // joint transmission on a ball joint
   if ((trntype == mjTRN_JOINT || trntype == mjTRN_JOINTINPARENT) &&
       m->jnt_type[m->actuator_trnid[2*i]] == mjJNT_BALL) {
-    return 2*mjPI * mju_norm3(gear);
+    return 2*(mjtNum)mjPI * mju_norm3(gear);
   }
 
   return 0;
@@ -1167,7 +1167,7 @@ static void warmstart(const mjModel* m, mjData* d) {
       else {
         mju_mulMatVec(ARf, d->efc_AR, d->efc_force, nefc, nefc);
       }
-      PGS_warmstart += 0.5*mju_dot(d->efc_force, ARf, nefc);
+      PGS_warmstart += mju_dot(d->efc_force, ARf, nefc)/2;
 
       // use zero if better
       if (PGS_warmstart > 0) {
@@ -1185,7 +1185,7 @@ static void warmstart(const mjModel* m, mjData* d) {
       if (d->efm_active) {
         mj_effMulAdd(m, d, Mda, da, /*flg_contact=*/1);
       }
-      cost_warmstart += 0.5 * mju_dot(da, Mda, nv);
+      cost_warmstart += mju_dot(da, Mda, nv)/2;
 
       // cost(qacc_smooth)
       mjtNum cost_smooth;
@@ -1543,9 +1543,10 @@ static void advanceStart(const mjModel* m, mjData* d, const mjtNum* act_dot,
       // SO3 servo: re-anchor the act setpoint to the canonical representative
       else if (m->actuator_gaintype[i] == mjGAIN_SO3) {
         int adr = m->actuator_actadr[i];
+        const mjtNum pi = mjPI;
         mjtNum angle = mju_norm3(d->act + adr);
-        if (angle > mjPI) {
-          mjtNum scale = (angle - 2*mjPI*mju_round(angle/(2*mjPI))) / angle;
+        if (angle > pi) {
+          mjtNum scale = (angle - 2*pi*mju_round(angle/(2*pi))) / angle;
           for (int k=0; k < 3; k++) {
             d->act[adr+k] *= scale;
           }
@@ -1568,9 +1569,9 @@ static void advanceStart(const mjModel* m, mjData* d, const mjtNum* act_dot,
 // Gram determinant and optional gradient for 6 squared edge lengths in mj_stretchEdges[1] order
 static mjtNum gramDet3D(mjtNum grad[6], const mjtNum q[6]) {
   mjtNum a = q[0], b = q[2], c = q[4];
-  mjtNum d = 0.5 * (q[0] + q[2] - q[1]);
-  mjtNum e = 0.5 * (q[0] + q[4] - q[5]);
-  mjtNum f = 0.5 * (q[2] + q[4] - q[3]);
+  mjtNum d = (q[0] + q[2] - q[1])/2;
+  mjtNum e = (q[0] + q[4] - q[5])/2;
+  mjtNum f = (q[2] + q[4] - q[3])/2;
   mjtNum c0 = b*c - f*f, c1 = a*c - e*e, c2 = a*b - d*d;
   mjtNum c3 = e*f - c*d, c4 = d*f - b*e, c5 = d*e - a*f;
   if (grad) {
@@ -1819,7 +1820,7 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
             e_el[5]
           };
           mjtNum dev_norm_sq = dev[0]*dev[0] + dev[1]*dev[1] + dev[2]*dev[2] +
-                               0.5 * (dev[3]*dev[3] + dev[4]*dev[4] + dev[5]*dev[5]);
+                               (dev[3]*dev[3] + dev[4]*dev[4] + dev[5]*dev[5])/2;
           mjtNum eps_eq = mju_sqrt((2 * dev_norm_sq) / 3);
           if (eps_eq > yield) {
             mjtNum scale = 1 - yield / eps_eq;
@@ -1827,9 +1828,9 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
               sp[c] += scale * dev[c];
             }
             mjtNum fnorm_sq = sp[0]*sp[0] + sp[1]*sp[1] + sp[2]*sp[2] +
-                              0.5 * (sp[3]*sp[3] + sp[4]*sp[4] + sp[5]*sp[5]);
-            if (fnorm_sq > 0.1225) {
-              mjtNum clamp_scale = 0.35 / mju_sqrt(fnorm_sq);
+                              (sp[3]*sp[3] + sp[4]*sp[4] + sp[5]*sp[5])/2;
+            if (fnorm_sq > (mjtNum)0.1225) {
+              mjtNum clamp_scale = (mjtNum)0.35 / mju_sqrt(fnorm_sq);
               for (int c = 0; c < 6; c++) {
                 sp[c] *= clamp_scale;
               }
@@ -1970,7 +1971,7 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
             if (dim == 2) {
               for (int e = 0; e < 3; e++) {
                 splastic[e] += scale * (s_dev[e] + alpha_pos * g[e]);
-                splastic[e] = mju_max(splastic[e], -0.99 * g[e]);
+                splastic[e] = mju_max(splastic[e], -(mjtNum)0.99 * g[e]);
               }
             } else {
               mjtNum sp_dev[6], grad[6];
@@ -2016,7 +2017,7 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
                 }
               }
               for (int e = 0; e < 6; e++) {
-                splastic[e] = mju_max(sp_dev[e] + (u - 1) * g[e], -0.99 * g[e]);
+                splastic[e] = mju_max(sp_dev[e] + (u - 1) * g[e], -(mjtNum)0.99 * g[e]);
               }
             }
             d->flex_hessian_valid[f] = 0;
@@ -2063,7 +2064,7 @@ static void advanceFinish(const mjModel* m, mjData* d, const mjtNum* qvel) {
               continue;
             }
 
-            mjtNum theta_yield = 0.5 * (mju_norm3(n1) + mju_norm3(n2)) / l0 * kappa_yield;
+            mjtNum theta_yield = (mju_norm3(n1) + mju_norm3(n2)) / (2*l0) * kappa_yield;
             mjtNum theta_el = mj_wrapAngle(theta - (b[e] + bend_plastic[e]));
             if (theta_el > theta_yield) {
               bend_plastic[e] = mj_wrapAngle(bend_plastic[e] + theta_el - theta_yield);

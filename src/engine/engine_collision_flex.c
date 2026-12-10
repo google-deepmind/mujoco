@@ -286,8 +286,8 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
   // substitute the best face axis when a winning edge axis is nearly parallel to it
   // (within ~8 degrees) unless the edge is better by 5% of face depth, matching mjraw_BoxBox;
   // the axes are signed exit directions: a face axis pointing the opposite way is no substitute
-  if (best_kind == 2 && mju_dot3(best_axis, best_face_axis) > 0.99 &&
-      best_gap < best_face_gap + 0.05*mju_abs(best_face_gap) + mjMINVAL) {
+  if (best_kind == 2 && mju_dot3(best_axis, best_face_axis) > (mjtNum)0.99 &&
+      best_gap < best_face_gap + (mjtNum)0.05*mju_abs(best_face_gap) + mjMINVAL) {
     best_kind = best_face_kind;
     best_gap = best_face_gap;
     mju_copy3(best_axis, best_face_axis);
@@ -313,7 +313,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
       }
       con[cnt].dist = dst - rt;
       mji_mulMatVec3(con[cnt].normal, mat, vec);
-      mju_addScl3(con[cnt].pos, tri[i], con[cnt].normal, -(rt + 0.5*con[cnt].dist));
+      mju_addScl3(con[cnt].pos, tri[i], con[cnt].normal, -(rt + con[cnt].dist/2));
       mju_zero3(con[cnt].tangent);
       cnt++;
     }
@@ -341,7 +341,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
       con[cnt].dist = dst - rt;
       mji_mulMatVec3(con[cnt].normal, mat, dif);
       mjtNum cloc[3];
-      mju_addScl3(cloc, corner, dif, 0.5*con[cnt].dist);
+      mju_addScl3(cloc, corner, dif, con[cnt].dist/2);
       mji_mulMatVec3(con[cnt].pos, mat, cloc);
       mju_addTo3(con[cnt].pos, pos);
       mju_zero3(con[cnt].tangent);
@@ -430,7 +430,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
             con[cnt].dist = dst - rt;
             mji_mulMatVec3(con[cnt].normal, mat, vec);
             mjtNum cloc[3];
-            mju_addScl3(cloc, q, vec, -(rt + 0.5*con[cnt].dist));
+            mju_addScl3(cloc, q, vec, -(rt + con[cnt].dist/2));
             mji_mulMatVec3(con[cnt].pos, mat, cloc);
             mju_addTo3(con[cnt].pos, pos);
             mju_zero3(con[cnt].tangent);
@@ -491,8 +491,8 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
 
       // the shallowest refined face wins if it is shallower than the exit of the SAT; if none
       // is, a refined face is preferred over a nearly parallel winning edge axis, as above
-      int prefer = (sat_kind == 2 && s*sat_axis[j] > 0.99 &&
-                    sat_gap < gap + 0.05*mju_abs(gap) + mjMINVAL);
+      int prefer = (sat_kind == 2 && s*sat_axis[j] > (mjtNum)0.99 &&
+                    sat_gap < gap + (mjtNum)0.05*mju_abs(gap) + mjMINVAL);
       if (gap > mjMAX(best_gap, sat_gap) || (prefer && best_gap <= sat_gap)) {
         best_gap = gap;
         best_axis[0] = best_axis[1] = best_axis[2] = 0;
@@ -545,7 +545,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
       con[idx].dist = dist;
       mji_mulMatVec3(con[idx].pos, mat, cur[m]);
       mju_addTo3(con[idx].pos, pos);
-      mju_addToScl3(con[idx].pos, nrm, -(rt + 0.5*dist));
+      mju_addToScl3(con[idx].pos, nrm, -(rt + dist/2));
       mju_copy3(con[idx].normal, nrm);
       mju_zero3(con[idx].tangent);
     }
@@ -554,7 +554,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
     if (cnt == 0 && best_gap - rt <= margin) {
       mjtNum dist = best_gap - rt;
       con[cnt].dist = dist;
-      mju_addScl3(con[cnt].pos, tri[best_imin], nrm, -(rt + 0.5*dist));
+      mju_addScl3(con[cnt].pos, tri[best_imin], nrm, -(rt + dist/2));
       mju_copy3(con[cnt].normal, nrm);
       mju_zero3(con[cnt].tangent);
       cnt++;
@@ -586,7 +586,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
         hmin = mjMIN(hmin, h);
         con[cnt].dist = dist;
         mjtNum cloc[3];
-        mju_addScl3(cloc, corner, best_axis, 0.5*dist);
+        mju_addScl3(cloc, corner, best_axis, dist/2);
         mji_mulMatVec3(con[cnt].pos, mat, cloc);
         mju_addTo3(con[cnt].pos, pos);
         mju_copy3(con[cnt].normal, nrm);
@@ -663,7 +663,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
         mjtNum dist = hdeep - rt;
         mjtNum cloc[3];
         mju_scl3(cloc, xdeep, scl);
-        mju_addToScl3(cloc, best_axis, 0.5*dist);
+        mju_addToScl3(cloc, best_axis, dist/2);
         con[cnt].dist = dist;
         mji_mulMatVec3(con[cnt].pos, mat, cloc);
         mju_addTo3(con[cnt].pos, pos);
@@ -687,7 +687,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
         con[cnt].dist = dist;
         mji_mulMatVec3(con[cnt].pos, mat, q_loc);
         mju_addTo3(con[cnt].pos, pos);
-        mju_addToScl3(con[cnt].pos, nrm, -(rt + 0.5*dist));
+        mju_addToScl3(con[cnt].pos, nrm, -(rt + dist/2));
         mju_copy3(con[cnt].normal, nrm);
         mju_zero3(con[cnt].tangent);
         cnt++;
@@ -710,7 +710,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
       const mjtNum* te1 = v[(best_k + 2) % 3];
       mjtNum w[4];
       int nseg = mjc_segWeights(w, be0, be1, te0, te1);
-      mjtNum ts = (nseg == 2) ? 0.5*(w[1] + w[3]) : w[1];
+      mjtNum ts = (nseg == 2) ? (w[1] + w[3])/2 : w[1];
       mjtNum q_loc[3];
       for (int j=0; j < 3; j++) {
         q_loc[j] = te0[j] + ts*(te1[j] - te0[j]);
@@ -718,7 +718,7 @@ static int boxTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
       con[cnt].dist = dist;
       mji_mulMatVec3(con[cnt].pos, mat, q_loc);
       mju_addTo3(con[cnt].pos, pos);
-      mju_addToScl3(con[cnt].pos, nrm, -(rt + 0.5*dist));
+      mju_addToScl3(con[cnt].pos, nrm, -(rt + dist/2));
       mju_copy3(con[cnt].normal, nrm);
       mju_zero3(con[cnt].tangent);
       cnt++;
@@ -745,7 +745,7 @@ static inline void triClosest(mjtNum q[3], const mjtNum p[3], const mjtNum u1[3]
 static inline void capsuleContact(mjPreContact* con, mjtNum dist, const mjtNum p[3],
                                   const mjtNum nrm[3], mjtNum radius, const mjtNum t1[3]) {
   con->dist = dist;
-  mju_addScl3(con->pos, p, nrm, radius + 0.5*dist);
+  mju_addScl3(con->pos, p, nrm, radius + dist/2);
   mju_addTo3(con->pos, t1);
   mju_copy3(con->normal, nrm);
   mju_zero3(con->tangent);
@@ -987,7 +987,7 @@ static int capsuleTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
       mjtNum s_max = mjMAX(mju_dot3(ax, a), mju_dot3(ax, b));
       mjtNum t_min = mjMIN(mju_dot3(ax, u0), mjMIN(mju_dot3(ax, u1), mju_dot3(ax, u2)));
       mjtNum dk = s_max - t_min;
-      mjtNum bias = (mju_abs(mju_dot3(ax, nh)) > 0.99) ? 0.05 : edgebias;
+      mjtNum bias = (mju_abs(mju_dot3(ax, nh)) > (mjtNum)0.99) ? (mjtNum)0.05 : edgebias;
       if (dk < face_depth - mjMAX(bias*mju_abs(face_depth), touch) && dk < best_depth) {
         best_depth = dk;
         mju_copy3(nrm, ax);
@@ -1027,7 +1027,7 @@ static int capsuleTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
     const mjtNum* e = vert[(win_edge+2) % 3];
     mjtNum w[4];
     int n = mjc_segWeights(w, a, b, c, e);
-    mjtNum s = (n == 2) ? 0.5*(w[0] + w[2]) : w[0];
+    mjtNum s = (n == 2) ? (w[0] + w[2])/2 : w[0];
     mju_addScl3(p, a, ab, s);
   } else {
     mju_copy3(p, near_end == 0 ? a : b);
@@ -1296,7 +1296,7 @@ static int capsuleTetrahedron(mjPreContact* con, mjtNum margin, const mjtNum pa[
       mji_cross(nrm, ab, ce);
       mju_normalize3(nrm);
       for (int k=0; k < 3; k++) {
-        cen[k] = 0.25*(v[0][k] + v[1][k] + v[2][k] + v[3][k]) - q[k];
+        cen[k] = (v[0][k] + v[1][k] + v[2][k] + v[3][k])/4 - q[k];
       }
       if (mju_dot3(nrm, cen) < 0) {
         mju_scl3(nrm, nrm, -1);
@@ -1327,7 +1327,7 @@ static int capsuleTetrahedron(mjPreContact* con, mjtNum margin, const mjtNum pa[
     if (edge >= 0) {
       mjtNum w[4];
       int n = mjc_segWeights(w, a, b, v[tetEdge[edge][0]], v[tetEdge[edge][1]]);
-      mju_addScl3(p, a, ab, n == 2 ? 0.5*(w[0] + w[2]) : w[0]);
+      mju_addScl3(p, a, ab, n == 2 ? (w[0] + w[2])/2 : w[0]);
     }
 
     // face axis: deepest endpoint, or the middle of the clipped segment if parallel
@@ -1338,7 +1338,7 @@ static int capsuleTetrahedron(mjPreContact* con, mjtNum margin, const mjtNum pa[
       } else if (db > da) {
         mju_copy3(p, b);
       } else {
-        mju_addScl3(p, a, ab, 0.5*(t0 + t1));
+        mju_addScl3(p, a, ab, (t0 + t1)/2);
       }
     }
   }
@@ -1348,7 +1348,7 @@ static int capsuleTetrahedron(mjPreContact* con, mjtNum margin, const mjtNum pa[
   if (con[0].dist >= margin) {
     return 0;
   }
-  mju_addScl3(con[0].pos, p, nrm, r + 0.5*con[0].dist);
+  mju_addScl3(con[0].pos, p, nrm, r + con[0].dist/2);
   mju_addTo3(con[0].pos, vert[0]);
   mju_copy3(con[0].normal, nrm);
   mju_zero3(con[0].tangent);
@@ -1413,7 +1413,7 @@ int mjc_PlaneFlex(const mjModel* m, mjData* d, mjPreContact* con, int* vert, int
           }
           con[ncon].dist = dist + ldist;
           mju_add3(con[ncon].pos, v, corner);
-          mju_addToScl3(con[ncon].pos, normal, -0.5 * con[ncon].dist);
+          mju_addToScl3(con[ncon].pos, normal, -con[ncon].dist/2);
           mju_copy3(con[ncon].normal, normal);
           mju_zero3(con[ncon].tangent);
           vert[ncon] = i;
@@ -1430,7 +1430,7 @@ int mjc_PlaneFlex(const mjModel* m, mjData* d, mjPreContact* con, int* vert, int
 
     // create contact
     con[ncon].dist = dist - radius;
-    mju_addScl3(con[ncon].pos, v, normal, -con[ncon].dist * 0.5 - radius);
+    mju_addScl3(con[ncon].pos, v, normal, -con[ncon].dist/2 - radius);
     mju_copy3(con[ncon].normal, normal);
     mju_zero3(con[ncon].tangent);
     vert[ncon] = i;
@@ -1474,7 +1474,7 @@ static void makeCapsule(const mjModel* m, const mjData* d, int f, const int vid[
   // construct capsule from vertices
   mjtNum dif[3] = {v1[0]-v2[0], v1[1]-v2[1], v1[2]-v2[2]};
   size[0] = m->flex_radius[f];
-  size[1] = 0.5*mju_normalize3(dif);
+  size[1] = mju_normalize3(dif)/2;
 
   mju_add3(pos, v1, v2);
   mju_scl3(pos, pos, 0.5);

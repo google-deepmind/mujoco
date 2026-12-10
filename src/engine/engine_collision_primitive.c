@@ -159,7 +159,7 @@ int mjc_PlaneCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
     con[cnt].dist = dist0 + prjaxis + prjvec;
     mju_add3(con[cnt].pos, pos2, vec);
     mju_addTo3(con[cnt].pos, axis);
-    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
+    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist/2);
     mju_copy3(con[cnt].normal, normal);
     mju_zero3(con[cnt].tangent);
     cnt++;
@@ -172,14 +172,14 @@ int mjc_PlaneCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
     con[cnt].dist = dist0 - prjaxis + prjvec;
     mju_add3(con[cnt].pos, pos2, vec);
     mju_subFrom3(con[cnt].pos, axis);
-    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
+    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist/2);
     mju_copy3(con[cnt].normal, normal);
     mju_zero3(con[cnt].tangent);
     cnt++;
   }
 
   // try to add triangle points on side closer to plane
-  mjtNum prjvec1 = -prjvec*0.5;
+  mjtNum prjvec1 = -prjvec/2;
   if (dist0 + prjaxis + prjvec1 <= margin) {
     // compute sideways vector: vec1
     mjtNum vec1[3];
@@ -191,8 +191,8 @@ int mjc_PlaneCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
     con[cnt].dist = dist0 + prjaxis + prjvec1;
     mju_add3(con[cnt].pos, pos2, vec1);
     mju_addTo3(con[cnt].pos, axis);
-    mju_addToScl3(con[cnt].pos, vec, -0.5);
-    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
+    mju_addToScl3(con[cnt].pos, vec, -0.5f);
+    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist/2);
     mju_copy3(con[cnt].normal, normal);
     mju_zero3(con[cnt].tangent);
     cnt++;
@@ -201,8 +201,8 @@ int mjc_PlaneCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
     con[cnt].dist = dist0 + prjaxis + prjvec1;
     mju_sub3(con[cnt].pos, pos2, vec1);
     mju_addTo3(con[cnt].pos, axis);
-    mju_addToScl3(con[cnt].pos, vec, -0.5);
-    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist * 0.5);
+    mju_addToScl3(con[cnt].pos, vec, -0.5f);
+    mju_addToScl3(con[cnt].pos, normal, -con[cnt].dist/2);
     mju_copy3(con[cnt].normal, normal);
     mju_zero3(con[cnt].tangent);
     cnt++;
@@ -536,7 +536,7 @@ void mjc_triWeights(mjtNum w[3], const mjtNum p[3], const mjtNum a[3], const mjt
     w[0] = 1, w[1] = 0, w[2] = 0;
     return;
   }
-  mjtNum d = 1.0 / denom, t = vb * d, u = vc * d;
+  mjtNum d = 1 / denom, t = vb * d, u = vc * d;
   w[0] = 1 - t - u, w[1] = t, w[2] = u;
 }
 

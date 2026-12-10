@@ -104,11 +104,11 @@ mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* 
     return mju_dot3(n, dx);
   }
   if (type == mjGEOM_SPHERE) {
-    mjtNum L = sqrt(mju_dot3(dx, dx));
-    if (L < 1e-12) {
+    mjtNum L = mju_sqrt(mju_dot3(dx, dx));
+    if (L < (mjtNum)1e-12) {
       return -size[0];
     }
-    mju_scl3(n, dx, 1.0 / L);
+    mju_scl3(n, dx, 1 / L);
     return L - size[0];
   }
   mjtNum p[3];
@@ -117,11 +117,11 @@ mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* 
   if (type == mjGEOM_CAPSULE) {
     mjtNum hz = size[1], zc = p[2] > hz ? hz : (p[2] < -hz ? -hz : p[2]);
     mjtNum q[3] = {p[0], p[1], p[2] - zc};  // vector from nearest axis point
-    mjtNum L = sqrt(mju_dot3(q, q));
-    if (L < 1e-12) {
+    mjtNum L = mju_sqrt(mju_dot3(q, q));
+    if (L < (mjtNum)1e-12) {
       nl[0] = 1;
     } else {
-      mju_scl3(nl, q, 1.0 / L);
+      mju_scl3(nl, q, 1 / L);
     }
     dist = L - size[0];
   } else if (type == mjGEOM_BOX) {
@@ -133,9 +133,9 @@ mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* 
       if (q[k] != 0) outside = 1;
     }
     if (outside) {
-      mjtNum L = sqrt(mju_dot3(q, q));
+      mjtNum L = mju_sqrt(mju_dot3(q, q));
       dist = L;
-      mju_scl3(nl, q, 1.0 / L);
+      mju_scl3(nl, q, 1 / L);
     } else {  // inside: least-penetration face
       int ax = 0;
       mjtNum best = mjCONT_INF;
@@ -213,7 +213,7 @@ mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* 
       mjtNum q[3] = {p[0] / size[0], p[1] / size[1], p[2] / size[2]};
       mjtNum qnorm = mju_norm3(q);
       mjtNum smin = mju_min(size[0], mju_min(size[1], size[2]));
-      dist = (qnorm - 1.0) * smin;
+      dist = (qnorm - 1) * smin;
       nl[0] = p[0] / (size[0] * size[0]);
       nl[1] = p[1] / (size[1] * size[1]);
       nl[2] = p[2] / (size[2] * size[2]);
@@ -530,7 +530,7 @@ static mjtNum conGapAdv(const mjcFlexPair* con, const mjModel* m, const mjData* 
   for (int q=0; q < nv; q++)
     for (int k=0; k < 3; k++) {
       mjtNum dk = dxw[3 * v[q] + k];
-      P[q][k] = x[3 * v[q] + k] + (dk != 0 ? t * dk : 0.0);
+      P[q][k] = x[3 * v[q] + k] + (dk != 0 ? t * dk : 0);
     }
   mjtNum cp[3], w[3], c1[3], c2[3], st[2];
   switch (con->type) {
@@ -647,8 +647,8 @@ mjtNum mjc_advance(const mjModel* m, const mjData* d, const mjtNum* x, const mjt
       }
       l = l2 > 0 ? mju_sqrt(l2) : 0;
     }
-    if (l < 1e-12) continue;
-    if (l <= 0.8 * g0)
+    if (l < (mjtNum)1e-12) continue;
+    if (l <= (mjtNum)0.8 * g0)
       continue;  // full alpha=1 step shrinks gap by <= l, stays above the 20% floor
     if (approut)
       approut[c] =
@@ -657,13 +657,13 @@ mjtNum mjc_advance(const mjModel* m, const mjData* d, const mjtNum* x, const mjt
     // this pair's own collision time, found on its own and capped at the full step: the earliest
     // filter compares these across pairs, so none may be cut short at the running minimum of
     // the others, which would tie every later pair with the earliest one
-    mjtNum gtarget = 0.2 * g0, t = 0;
+    mjtNum gtarget = (mjtNum)0.2 * g0, t = 0;
     for (int it=0; it < 32; it++) {
       mjtNum g = (it == 0) ? g0 : conGapAdv(con, m, d, x, dxw, t, gv, ge, radii);
       mjtNum room = g - gtarget;
-      if (room <= 1e-9 * g0) break;
+      if (room <= (mjtNum)1e-9 * g0) break;
       t += room / l;
-      if (t >= 1.0) {
+      if (t >= 1) {
         t = 1.0;
         break;
       }
@@ -769,7 +769,7 @@ static void sinkPush(candSink* s, const mjcFlexPair* con) {
 
 // inflate a broad-phase distance bound by a small relative and absolute rounding margin
 static inline mjtNum padEps(mjtNum v) {
-  return v + (1e-9 * mju_abs(v) + 1e-12);
+  return v + ((mjtNum)1e-9 * mju_abs(v) + (mjtNum)1e-12);
 }
 
 
@@ -849,9 +849,9 @@ static void addCandFF(mjcFlexPairType type, int i0, int i1, int i2, int i3, mjtN
   mjtNum pb = pb_hint >= 0 ? pb_hint : pairBand4(idx, radii, ghat);
   mjtNum m0 = bo + pb;
 #ifdef mjUSESINGLE
-  mjtNum m0e = m0 * (1 + 1e-4) + 1e-5;
+  mjtNum m0e = m0 * (1 + (mjtNum)1e-4) + (mjtNum)1e-5;
 #else
-  mjtNum m0e = m0 * (1 + 1e-5) + 1e-12;
+  mjtNum m0e = m0 * (1 + (mjtNum)1e-5) + (mjtNum)1e-12;
 #endif
 
   // early closing-bound prune on AABB distance dist2 (<= dd2) before mjc_triWeights/mjc_segWeights
@@ -861,7 +861,7 @@ static void addCandFF(mjcFlexPairType type, int i0, int i1, int i2, int i3, mjtN
     // when pb == pb_upper and one side is static, lim already equals m0 + known_bound;
     // only non-uniform radii (pb_hint < 0) can tighten the AABB bound further
     if (pb_hint < 0 && dist2 > m0e * m0e) {
-      mjtNum mbe = m0e + known_bound * (1 + 1e-5);
+      mjtNum mbe = m0e + known_bound * (1 + (mjtNum)1e-5);
       if (dist2 > mbe * mbe) return;
     }
   } else if (dist2 > m0e * m0e) {
@@ -891,12 +891,12 @@ static void addCandFF(mjcFlexPairType type, int i0, int i1, int i2, int i3, mjtN
     dd2 = d0 * d0 + d1 * d1 + d2 * d2;
   }
   if (dd2 <= 0) return;  // coincident features: unsigned gap has no defined normal
-  mjtNum lim_sq = lim * (1 + 1e-5) + 1e-12;
+  mjtNum lim_sq = lim * (1 + (mjtNum)1e-5) + (mjtNum)1e-12;
   if (dd2 > lim_sq * lim_sq) return;  // far reject before sqrt (1e-5 margin safe in single prec)
 
   // closing-bound prune before sqrt; pairs with g < m0 always pass since bound >= 0
   if (known_bound >= 0) {
-    mjtNum mbe = m0e + known_bound * (1 + 1e-5);
+    mjtNum mbe = m0e + known_bound * (1 + (mjtNum)1e-5);
     if (dd2 > mbe * mbe) return;
     mjtNum g = mju_sqrt(dd2);
     if (g >= lim || g >= m0 + known_bound) return;
@@ -1727,8 +1727,8 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
       const mjtNum* p1 = &ge[6*c+3];
       mjtNum qc[3], qh[3], bx = boxG + featRadius(m, gi);
       for (int kk=0; kk < 3; kk++) {
-        qc[kk] = 0.5 * (p0[kk] + p1[kk]);
-        qh[kk] = 0.5 * mju_abs(p1[kk] - p0[kk]) + bx;
+        qc[kk] = (p0[kk] + p1[kk]) / 2;
+        qh[kk] = mju_abs(p1[kk] - p0[kk]) / 2 + bx;
       }
       int n = bvhBox(m, d, fk, qc, qh, stk, outel, ne_k);
       int qid = ++w->qid;
@@ -1828,8 +1828,8 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
       mjtNum va = xa1[kk], vb = xb1[kk];
       lo1[kk] = va < vb ? va : vb;
       hi1[kk] = va > vb ? va : vb;
-      qc[kk] = 0.5 * (va + vb);
-      qh0[kk] = 0.5 * (hi1[kk] - lo1[kk]);
+      qc[kk] = (va + vb) / 2;
+      qh0[kk] = (hi1[kk] - lo1[kk]) / 2;
     }
     if (!aabbHit(root_k, qc[0], qc[1], qc[2],
                  qh0[0] + root_pad, qh0[1] + root_pad, qh0[2] + root_pad)) {
@@ -2016,9 +2016,9 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         const mjtNum* p1 = &ge[6*c+3];
         mjtNum bx = boxG + featRadius(m, gi);
         mjtNum qbox[6] = {
-            0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2]),
-            0.5 * mju_abs(p1[0] - p0[0]) + bx, 0.5 * mju_abs(p1[1] - p0[1]) + bx,
-            0.5 * mju_abs(p1[2] - p0[2]) + bx};
+            (p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2,
+            mju_abs(p1[0] - p0[0]) / 2 + bx, mju_abs(p1[1] - p0[1]) / 2 + bx,
+            mju_abs(p1[2] - p0[2]) / 2 + bx};
         if (aabbOverlap(ra, qbox, 0)) gl = 1;
       }
     }
@@ -2096,18 +2096,18 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
     }
     if (fnpg > 0) {
       for (int c=0; c < 3; c++) {
-        fb[c] = 0.5 * (flo[c] + fhi[c]);
-        fb[3+c] = 0.5 * (fhi[c] - flo[c]);
+        fb[c] = (flo[c] + fhi[c]) / 2;
+        fb[3+c] = (fhi[c] - flo[c]) / 2;
         if (!cx.npg || flo[c] < cx.pglo[c]) cx.pglo[c] = flo[c];
         if (!cx.npg || fhi[c] > cx.pghi[c]) cx.pghi[c] = fhi[c];
       }
       if (!cx.npg || fmarg > cx.pgmarg) cx.pgmarg = fmarg;
-      fb[6] = fmarg + 1e-9 * mju_abs(fmarg) + 1e-9;
+      fb[6] = fmarg + (mjtNum)1e-9 * mju_abs(fmarg) + (mjtNum)1e-9;
       cx.npg += fnpg;
     }
   }
   // pad clear of the per-point test's round-off
-  cx.pgmarg += 1e-9 * mju_abs(cx.pgmarg) + 1e-9;
+  cx.pgmarg += (mjtNum)1e-9 * mju_abs(cx.pgmarg) + (mjtNum)1e-9;
   candSink arena = {d, cand, &nc, 0, NULL, -1, -1};
   int nthread = mju_numThread(d);
 
@@ -2289,7 +2289,7 @@ static inline void advanceGeomPose(mjCCDObj* obj, const mjtNum dx[3], const mjtN
 
   mjtNum axis[3], dq[4], dmat[9], mat[9];
   mju_copy9(mat, obj->mat);
-  mju_scl3(axis, dw, 1.0 / wnorm);
+  mju_scl3(axis, dw, 1 / wnorm);
   mju_axisAngle2Quat(dq, axis, wnorm * step);
   mji_quat2Mat(dmat, dq);
   mji_mulMatMat3(obj->mat, dmat, mat);
@@ -2384,11 +2384,11 @@ static inline mjtNum contactDist(const mjModel* m, int g1, int g2, mjtNum margin
     mjtNum k0 = 0, b0 = 0;
     if (solref[0] > 0) {
       mjtNum tau_ref = (!mjDISABLED(mjDSBL_REFSAFE) && !mj_isMetric(m))
-                       ? mju_max(2.0 * dt, solref[0])
+                       ? mju_max(2 * dt, solref[0])
                        : mju_max(mjMINVAL, solref[0]);
       mjtNum d_ratio = mju_max(mjMINVAL, solref[1]);
       k0 = (dt * dt) / mju_max(mjMINVAL, tau_ref * tau_ref * d_ratio * d_ratio);
-      b0 = 2.0 * dt / tau_ref;
+      b0 = 2 * dt / tau_ref;
     } else {
       k0 = -solref[0] * dt * dt;
       b0 = -solref[1] * dt;
@@ -2399,16 +2399,17 @@ static inline mjtNum contactDist(const mjModel* m, int g1, int g2, mjtNum margin
     if (mj_isMetric(m)) {
       if (!mjDISABLED(mjDSBL_REFSAFE) && solref[0] > 0 && k0 > imp) {
         mjtNum excess = k0 / imp;
-        mjtNum fmax = mjMAXIMP * (1.0 - imp) / mju_max(mjMINVAL, imp * (1.0 - mjMAXIMP));
+        mjtNum fmax = (mjtNum)mjMAXIMP * (1 - imp) /
+                      mju_max(mjMINVAL, imp * (1 - (mjtNum)mjMAXIMP));
         k0 = imp;
-        b0 = mju_min(b0 / mju_sqrt(excess), imp * mju_max(0.0, fmax - 2.0));
+        b0 = mju_min(b0 / mju_sqrt(excess), imp * mju_max(0, fmax - 2));
       }
       if (k0 > mjMINVAL) {
-        mjtNum rem = 1.0 - t - t * (b0 + k0);
+        mjtNum rem = 1 - t - t * (b0 + k0);
         delta = (rem / k0) * closing_dist;
       }
     } else if (k0 > mjMINVAL) {
-      mjtNum rem = 1.0 - t - b0;
+      mjtNum rem = 1 - t - b0;
       delta = (rem / k0) * closing_dist;
     }
   }
@@ -2491,11 +2492,11 @@ static inline int isRayOccluded(const mjModel* m, const mjData* d, int g1, int g
   const mjtNum eps = 1e-5;
   mjtNum pnt[3], vec[3];
   mju_addScl3(pnt, a, ab, eps);
-  mju_scl3(vec, ab, 1.0 - 2.0 * eps);
+  mju_scl3(vec, ab, 1 - 2 * eps);
 
   mjtNum mid[3];
   mju_addScl3(mid, a, ab, 0.5);
-  mjtNum half_len = 0.5 * mju_sqrt(len2);
+  mjtNum half_len = mju_sqrt(len2) / 2;
 
   int b1 = m->geom_bodyid[g1], b2 = m->geom_bodyid[g2];
   int weld1 = m->body_weldid[b1];
@@ -2629,10 +2630,10 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
 
   // target distance to shrink to (2% of initial distance to always get witness
   // points from GJK)
-  mjtNum target = 0.02 * (dist0 - margin) + margin;
+  mjtNum target = (mjtNum)0.02 * (dist0 - margin) + margin;
 
   // relative tolerance for early exit
-  mjtNum rel_tol = mju_max(m->opt.ccd_tolerance, 0.5 * (target - margin));
+  mjtNum rel_tol = mju_max(m->opt.ccd_tolerance, (target - margin) / 2);
   mjtNum t = 0, dist = dist0;
 
   // directed conservative advancement (capped at 16 steps)
@@ -2649,7 +2650,7 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
 
     mjtNum step = clearance / dir_sweep;
     t += step;
-    if (t >= 1.0) {
+    if (t >= 1) {
       return 0;
     }
 
@@ -2674,7 +2675,7 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
     dist = evalGeomPairDist(m, &obj1, &obj2, distmax, x1, x2, normal);
 
     // remaining motion cannot reach margin (also guarantees dist <= distmax, valid normal)
-    if (dist - margin > (1.0 - t) * sweep) {
+    if (dist - margin > (1 - t) * sweep) {
       return 0;
     }
   }
@@ -2695,7 +2696,7 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
 
   // linear extrapolation fallback if 16-step cap was reached (non-conservative under rotation)
   if (dist - target > rel_tol) {
-    if (vn <= mjMINVAL || dist - margin > (1.0 - t) * vn) {
+    if (vn <= mjMINVAL || dist - margin > (1 - t) * vn) {
       return 0;
     }
     t += (dist - target) / vn;
@@ -2715,17 +2716,17 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
     // plane geoms always use multicontact
     int has_plane = (type1 == mjGEOM_PLANE || type2 == mjGEOM_PLANE);
     if (buffer && (has_plane || !mjDISABLED(mjDSBL_MULTICCD))) {
-      mjtNum pad = 2.0 * mju_max(0.0, dist) + (1.0 - t) * closing_dist +
+      mjtNum pad = 2 * mju_max(0, dist) + (1 - t) * closing_dist +
                    m->opt.ccd_tolerance;
       obj1.margin = pad;
       obj2.margin = pad;
-      mju_addToScl3(x1_all, normal, 0.5 * pad);
-      mju_addToScl3(x2_all, normal, -0.5 * pad);
+      mju_addToScl3(x1_all, normal, pad / 2);
+      mju_addToScl3(x2_all, normal, -pad / 2);
       nx = mjc_multicontact(&obj1, &obj2, x1_all, x2_all, dist_all, 4,
                             m->nmeshdegmax, m->npolygonmax, buffer);
       for (int i = 0; i < nx; i++) {
-        mju_addToScl3(x1_all + 3*i, normal, -0.5 * pad);
-        mju_addToScl3(x2_all + 3*i, normal, 0.5 * pad);
+        mju_addToScl3(x1_all + 3*i, normal, -pad / 2);
+        mju_addToScl3(x2_all + 3*i, normal, pad / 2);
       }
     }
 

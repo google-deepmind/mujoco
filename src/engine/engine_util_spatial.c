@@ -101,8 +101,8 @@ void mju_axisAngle2Quat(mjtNum res[4], const mjtNum axis[3], mjtNum angle) {
 
   // regular processing
   else {
-    mjtNum s = mju_sin(angle*0.5);
-    mjtNum c = mju_cos(angle*0.5);
+    mjtNum s = mju_sin(angle/2);
+    mjtNum c = mju_cos(angle/2);
     mjtNum a0 = axis[0], a1 = axis[1], a2 = axis[2];
     res[0] = c;
     res[1] = a0*s;
@@ -119,8 +119,8 @@ void mju_quat2Vel(mjtNum res[3], const mjtNum quat[4], mjtNum dt) {
   mjtNum speed = 2 * mju_atan2(sin_a_2, quat[0]);
 
   // when axis-angle is larger than pi, rotation is in the opposite direction
-  if (speed > mjPI) {
-    speed -= 2*mjPI;
+  if (speed > (mjtNum)mjPI) {
+    speed -= 2*(mjtNum)mjPI;
   }
   speed /= dt;
 
@@ -157,34 +157,34 @@ void mju_quat2Mat(mjtNum res[9], const mjtNum quat[4]) {
 void mju_mat2Quat(mjtNum quat[4], const mjtNum mat[9]) {
   // q0 largest
   if (mat[0]+mat[4]+mat[8] > 0) {
-    quat[0] = 0.5 * mju_sqrt(1 + mat[0] + mat[4] + mat[8]);
-    quat[1] = 0.25 * (mat[7] - mat[5]) / quat[0];
-    quat[2] = 0.25 * (mat[2] - mat[6]) / quat[0];
-    quat[3] = 0.25 * (mat[3] - mat[1]) / quat[0];
+    quat[0] = mju_sqrt(1 + mat[0] + mat[4] + mat[8])/2;
+    quat[1] = (mat[7] - mat[5]) / (4*quat[0]);
+    quat[2] = (mat[2] - mat[6]) / (4*quat[0]);
+    quat[3] = (mat[3] - mat[1]) / (4*quat[0]);
   }
 
   // q1 largest
   else if (mat[0] > mat[4] && mat[0] > mat[8]) {
-    quat[1] = 0.5 * mju_sqrt(1 + mat[0] - mat[4] - mat[8]);
-    quat[0] = 0.25 * (mat[7] - mat[5]) / quat[1];
-    quat[2] = 0.25 * (mat[1] + mat[3]) / quat[1];
-    quat[3] = 0.25 * (mat[2] + mat[6]) / quat[1];
+    quat[1] = mju_sqrt(1 + mat[0] - mat[4] - mat[8])/2;
+    quat[0] = (mat[7] - mat[5]) / (4*quat[1]);
+    quat[2] = (mat[1] + mat[3]) / (4*quat[1]);
+    quat[3] = (mat[2] + mat[6]) / (4*quat[1]);
   }
 
   // q2 largest
   else if (mat[4] > mat[8]) {
-    quat[2] = 0.5 * mju_sqrt(1 - mat[0] + mat[4] - mat[8]);
-    quat[0] = 0.25 * (mat[2] - mat[6]) / quat[2];
-    quat[1] = 0.25 * (mat[1] + mat[3]) / quat[2];
-    quat[3] = 0.25 * (mat[5] + mat[7]) / quat[2];
+    quat[2] = mju_sqrt(1 - mat[0] + mat[4] - mat[8])/2;
+    quat[0] = (mat[2] - mat[6]) / (4*quat[2]);
+    quat[1] = (mat[1] + mat[3]) / (4*quat[2]);
+    quat[3] = (mat[5] + mat[7]) / (4*quat[2]);
   }
 
   // q3 largest
   else {
-    quat[3] = 0.5 * mju_sqrt(1 - mat[0] - mat[4] + mat[8]);
-    quat[0] = 0.25 * (mat[3] - mat[1]) / quat[3];
-    quat[1] = 0.25 * (mat[2] + mat[6]) / quat[3];
-    quat[2] = 0.25 * (mat[5] + mat[7]) / quat[3];
+    quat[3] = mju_sqrt(1 - mat[0] - mat[4] + mat[8])/2;
+    quat[0] = (mat[3] - mat[1]) / (4*quat[3]);
+    quat[1] = (mat[2] + mat[6]) / (4*quat[3]);
+    quat[2] = (mat[5] + mat[7]) / (4*quat[3]);
   }
 
   mju_normalize4(quat);
@@ -193,10 +193,10 @@ void mju_mat2Quat(mjtNum quat[4], const mjtNum mat[9]) {
 
 // time-derivative of quaternion, given 3D rotational velocity
 void mju_derivQuat(mjtNum res[4], const mjtNum quat[4], const mjtNum vel[3]) {
-  res[0] = 0.5*(-vel[0]*quat[1] - vel[1]*quat[2] - vel[2]*quat[3]);
-  res[1] = 0.5*( vel[0]*quat[0] + vel[1]*quat[3] - vel[2]*quat[2]);
-  res[2] = 0.5*(-vel[0]*quat[3] + vel[1]*quat[0] + vel[2]*quat[1]);
-  res[3] = 0.5*( vel[0]*quat[2] - vel[1]*quat[1] + vel[2]*quat[0]);
+  res[0] = (-vel[0]*quat[1] - vel[1]*quat[2] - vel[2]*quat[3])/2;
+  res[1] = ( vel[0]*quat[0] + vel[1]*quat[3] - vel[2]*quat[2])/2;
+  res[2] = (-vel[0]*quat[3] + vel[1]*quat[0] + vel[2]*quat[1])/2;
+  res[3] = ( vel[0]*quat[2] - vel[1]*quat[1] + vel[2]*quat[0])/2;
 }
 
 
@@ -220,7 +220,7 @@ static mjtNum bortzCoef(mjtNum xx) {
 #endif
 
   // minimax polynomial (Horner form)
-  if (xx < 1.75*1.75) {
+  if (xx < 1.75f*1.75f) {
     mjtNum res = k[8];
     for (int i=7; i >= 0; i--) {
       res = k[i] + xx*res;
@@ -230,7 +230,7 @@ static mjtNum bortzCoef(mjtNum xx) {
 
   // closed form
   mjtNum x = mju_sqrt(xx);
-  return (1 - 0.5*x / mju_tan(0.5*x)) / xx;
+  return (1 - x / (2*mju_tan(x/2))) / xx;
 }
 
 
@@ -244,9 +244,10 @@ void mju_derivExpmap(mjtNum res[3], const mjtNum expmap[3], const mjtNum vel[3])
   mjtNum xx = mju_dot3(r, r);
 
   // reduce the angle to (-pi, pi], like the SO3 setpoint re-anchoring in mj_advance
-  if (xx > mjPI*mjPI) {
+  const mjtNum pi = mjPI;
+  if (xx > pi*pi) {
     mjtNum x = mju_sqrt(xx);
-    mjtNum scale = (x - 2*mjPI*mju_floor(x/(2*mjPI) + 0.5)) / x;
+    mjtNum scale = (x - 2*pi*mju_floor(x/(2*pi) + 0.5f)) / x;
     for (int k=0; k < 3; k++) {
       r[k] *= scale;
     }
@@ -259,7 +260,7 @@ void mju_derivExpmap(mjtNum res[3], const mjtNum expmap[3], const mjtNum vel[3])
   mji_cross(rxv, r, vel);
   mji_cross(rxrxv, r, rxv);
   for (int k=0; k < 3; k++) {
-    res[k] = vel[k] + 0.5*rxv[k] + c*rxrxv[k];
+    res[k] = vel[k] + rxv[k]/2 + c*rxrxv[k];
   }
 }
 
@@ -384,9 +385,9 @@ int mju_eig3Tol(mjtNum eigval[3], mjtNum eigvec[9], mjtNum quat[4], const mjtNum
     // 2x2 symmetric Schur decomposition: t = tan(angle)
     tau = (D[4*ck]-D[4*rk])/(2*D[3*rk+ck]);
     if (tau >= 0) {
-      t = 1.0/(tau + mju_sqrt(1 + tau*tau));
+      t = 1/(tau + mju_sqrt(1 + tau*tau));
     } else {
-      t = -1.0/(-tau + mju_sqrt(1 + tau*tau));
+      t = -1/(-tau + mju_sqrt(1 + tau*tau));
     }
 
     // express rotation as quaternion, using h = tan(angle/2): accurate for small angles
@@ -832,15 +833,15 @@ void mju_makeFrame(mjtNum frame[9]) {
   mjtNum tmp[3];
 
   // normalize xaxis
-  if (mju_normalize3(frame) < 0.5) {
+  if (mju_normalize3(frame) < 0.5f) {
     makeFrameError();
   }
 
   // if yaxis undefined, set yaxis to (0,1,0) if possible, otherwise (0,0,1)
-  if (mju_dot3(frame+3, frame+3) < 0.25) {
+  if (mju_dot3(frame+3, frame+3) < 0.25f) {
     mju_zero3(frame+3);
 
-    if (frame[1] < 0.5 && frame[1] > -0.5) {
+    if (frame[1] < 0.5f && frame[1] > -0.5f) {
       frame[4] = 1;
     } else {
       frame[5] = 1;
@@ -897,8 +898,8 @@ void mju_euler2Quat(mjtNum quat[4], const mjtNum euler[3], const char* seq) {
   // loop over euler angles, accumulate rotations
   for (int i=0; i<3; i++) {
     // construct quaternion rotation
-    mjtNum rot[4] = {cos(euler[i]/2), 0, 0, 0};
-    mjtNum sa = sin(euler[i]/2);
+    mjtNum rot[4] = {mju_cos(euler[i]/2), 0, 0, 0};
+    mjtNum sa = mju_sin(euler[i]/2);
     if (seq[i]=='x' || seq[i]=='X') {
       rot[1] = sa;
     } else if (seq[i]=='y' || seq[i]=='Y') {

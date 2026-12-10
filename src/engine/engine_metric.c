@@ -449,7 +449,7 @@ void mj_effMulAdd(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec, i
 #define EFF_NOMF_TAG -3
 #define EFF_CHOL_FAILED_NOMF -4
 #define EFF_CHOL_MAXVERT 8192
-#define EFF_CHOL_PIVOT 1e-12
+#define EFF_CHOL_PIVOT ((mjtNum)1e-12)
 #define EFF_CHOL_MF_BIT (1 << 30)
 #define EFF_ISLAND_NOCHOL_BIT (1 << 29)
 #define EFF_TREE_BLK_MAX 36
@@ -1339,7 +1339,7 @@ static int effAllowed(const int* amark, int ne, int k, int q) {
 }
 
 
-#define EFF_BEND_FLAP_RATIO 0.05
+#define EFF_BEND_FLAP_RATIO ((mjtNum)0.05)
 
 // stack bytes needed by effCholBendFlaps for shrink-wrapped shell cage flex f
 static size_t effCholCageFlapBytes(const mjModel* m, int f) {
@@ -1401,7 +1401,7 @@ static int effCholBendFlaps(const mjModel* m, mjData* d, int f) {
     mjtNum L0 = rest[eedges[3*t + 0]];
     mjtNum L1 = rest[eedges[3*t + 1]];
     mjtNum L2 = rest[eedges[3*t + 2]];
-    mjtNum two_A_sq = 0.25 * (L0 + L1 + L2) * (-L0 + L1 + L2) *
+    mjtNum two_A_sq = ((L0 + L1 + L2)/4) * (-L0 + L1 + L2) *
                       (L0 - L1 + L2) * (L0 + L1 - L2);
     if (two_A_sq <= mjMINVAL*mjMINVAL) {
       continue;
@@ -2049,7 +2049,7 @@ static int effCholNumericBlocked(const mjEffChol* c, mjtNum* restrict L, mjtNum 
         diag = mindiag;
         rank--;
       }
-      mjtNum Lrr = mju_sqrt(diag), inv = 1.0 / Lrr;
+      mjtNum Lrr = mju_sqrt(diag), inv = 1 / Lrr;
       int len = nob + a;
       if (deficient) {
         mju_zero(Ra, len);
@@ -3260,7 +3260,7 @@ static int effSolveSGS(const mjModel* m, mjData* d, mjtNum* x, mjtNum* r_io, mjt
     }
 
     // adaptive true-residual check: r = E*rt when rho_new nears tol or drops 100x in norm
-    if (ratio * rho_new < 4 * tol || rho_new < 1e-4 * rho_check ||
+    if (ratio * rho_new < 4 * tol || rho_new < (mjtNum)1e-4 * rho_check ||
         it + 1 == m->opt.iterations) {
       effBlk3Ert(d, nb, dofid, kdiag, D, r_io, rt);
       for (int idx=0; idx < nU; idx++) {

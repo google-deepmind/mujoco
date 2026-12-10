@@ -224,10 +224,10 @@ static inline void mju_flexFaceCenterTangents(mjtNum t1[3], mjtNum t2[3],
                                               const mjtNum* xpos_f, int order) {
   if (order == 1) {
     for (int c=0; c < 3; c++) {
-      t1[c] = ((-0.5*xpos_f[0+c] - 0.5*xpos_f[3+c]) +
-               0.5*xpos_f[6+c]) + 0.5*xpos_f[9+c];
-      t2[c] = ((-0.5*xpos_f[0+c] + 0.5*xpos_f[3+c]) -
-               0.5*xpos_f[6+c]) + 0.5*xpos_f[9+c];
+      t1[c] = ((-xpos_f[0+c]/2 - xpos_f[3+c]/2) +
+               xpos_f[6+c]/2) + xpos_f[9+c]/2;
+      t2[c] = ((-xpos_f[0+c]/2 + xpos_f[3+c]/2) -
+               xpos_f[6+c]/2) + xpos_f[9+c]/2;
     }
     return;
   }

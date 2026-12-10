@@ -134,7 +134,7 @@ static void islandColor(float rgba[4], int h, int awake) {
     hue = mju_Halton(h + 1, 7);
 
     // saturation in [0.5, 1.0]
-    saturation = .5 + .5*mju_Halton(h + 1, 3);
+    saturation = 0.5 + 0.5*mju_Halton(h + 1, 3);
 
     // value in [0.6, 1.0]
     value = .6 + .4*mju_Halton(h + 1, 5);
@@ -339,10 +339,10 @@ void mjv_connector(mjvGeom* geom, int type, mjtNum width,
 
   // cylinder and capsule are centered, and size[0] is "radius"
   if (type == mjGEOM_CAPSULE || type == mjGEOM_CYLINDER) {
-    geom->pos[0] = 0.5*(from[0] + to[0]);
-    geom->pos[1] = 0.5*(from[1] + to[1]);
-    geom->pos[2] = 0.5*(from[2] + to[2]);
-    geom->size[2] *= 0.5;
+    geom->pos[0] = (from[0] + to[0])/2;
+    geom->pos[1] = (from[1] + to[1])/2;
+    geom->pos[2] = (from[2] + to[2])/2;
+    geom->size[2] /= 2;
   }
 
   // arrow is not centered
@@ -679,11 +679,11 @@ void mjv_orthographicEye(mjtNum headpos[3], float zclip[2], const mjModel* m,
   // up behind the eye
   mjtNum offset[3];
   mju_sub3(offset, lookat, m->stat.center);
-  mjtNum eye_distance = mju_norm3(offset) + 2.0*m->stat.extent;
+  mjtNum eye_distance = mju_norm3(offset) + 2*m->stat.extent;
   mju_addScl3(headpos, lookat, forward, -eye_distance);
 
   // keep the far side of the model in front of the far plane
-  zclip[1] = mjMAX(zclip[1], (float)(2.0*eye_distance));
+  zclip[1] = mjMAX(zclip[1], (float)(2*eye_distance));
 }
 
 
@@ -1243,7 +1243,7 @@ static void addGeomGeoms(const mjModel* m, const mjData* d, const mjvOption* vop
         // vec = headpos - geompos
         mjtNum vec[3];
         for (int j=0; j < 3; j++) {
-          vec[j] = 0.5*(scn->camera[0].pos[j] + scn->camera[1].pos[j]) - d->geom_xpos[3*i+j];
+          vec[j] = (scn->camera[0].pos[j] + scn->camera[1].pos[j])/2 - d->geom_xpos[3*i+j];
         }
 
         // construct axes
@@ -1267,7 +1267,7 @@ static void addGeomGeoms(const mjModel* m, const mjData* d, const mjvOption* vop
 
             // project on frame, round to integer increment of size
             mjtNum dX = mju_dot3(vec, ax+3*k);
-            dX = 2*sX*mju_round(0.5*dX/sX);
+            dX = 2*sX*mju_round(dX / (2*sX));
 
             // translate
             mju_addToScl3(tmp, ax+3*k, dX);
@@ -1677,7 +1677,8 @@ static void addSpatialTendonGeoms(const mjModel* m, mjData* d, const mjvOption* 
             f2f(rgba, m->tendon_rgba+4*i, 4);
 
             // if tendon has no material and the color is the default gray, re-color it using limit impedance
-            if (tendon_matid == -1 && rgba[0] == 0.5 && rgba[1] == 0.5 && rgba[2] == 0.5 && rgba[3] == 1) {
+            if (tendon_matid == -1 && rgba[0] == 0.5f && rgba[1] == 0.5f &&
+                rgba[2] == 0.5f && rgba[3] == 1) {
               // get impedance if this tendon is limited
               mjtNum imp = limitImpedance(d, mjCNSTR_LIMIT_TENDON, i);
 
@@ -1808,7 +1809,7 @@ static void addSliderCrankGeoms(const mjModel* m, const mjData* d, const mjvOpti
         return;
       }
 
-      mjv_connector(thisgeom, mjGEOM_CAPSULE, scl * m->vis.scale.slidercrank/2.0,
+      mjv_connector(thisgeom, mjGEOM_CAPSULE, scl * m->vis.scale.slidercrank/2,
                     end, d->site_xpos+3*j);
       if (broken) {
         f2f(thisgeom->rgba, m->vis.rgba.crankbroken, 4);
@@ -2312,7 +2313,7 @@ static void addPerturbGeoms(const mjModel* m, const mjData* d, const mjvOption* 
     }
 
     // box edges as thin capsules (line primitives are too thin in some renderers)
-    mjtNum width = 0.5 * scl * m->vis.scale.constraint;
+    mjtNum width = scl * m->vis.scale.constraint/2;
     for (int i=0; i < 8; i++) {
       for (int bit=1; bit < 8; bit <<= 1) {
         if (!(i & bit)) {
@@ -2877,7 +2878,7 @@ static void addCameraGeoms(const mjModel* m, const mjData* d, const mjvOption* v
     mju_n2f(thisgeom->mat, d->cam_xmat+9*i, 9);
     f2f(thisgeom->rgba, cam_rgba, 4);
     for (int k=0; k < 3; k++) {
-      thisgeom->rgba[k] *= 0.5;  // make lens body darker
+      thisgeom->rgba[k] /= 2;  // make lens body darker
     }
 
     releaseGeom(&thisgeom, scn);
@@ -3063,7 +3064,7 @@ static void addRangefinderGeoms(const mjModel* m, const mjData* d, const mjvOpti
             mjvGeom* thisgeom = acquireGeom(scn, i, mjCAT_DECOR, mjOBJ_SENSOR);
             if (thisgeom) {
               thisgeom->type = mjGEOM_SPHERE;
-              thisgeom->size[0] = thisgeom->size[1] = thisgeom->size[2] = 1.5 * framewidth;
+              thisgeom->size[0] = thisgeom->size[1] = thisgeom->size[2] = 1.5f * framewidth;
               mju_n2f(thisgeom->pos, point, 3);
               mju_n2f(thisgeom->mat, IDENTITY, 9);
               f2f(thisgeom->rgba, m->vis.rgba.rangefinder, 4);
@@ -3457,7 +3458,7 @@ void mjv_updateCamera(const mjModel* m, const mjData* d, mjvCamera* cam, mjvScen
   for (int view=0; view < 2; view++) {
     // set frame
     for (int i=0; i < 3; i++) {
-      scn->camera[view].pos[i] = (float)(headpos[i] + (view ? ipd : -ipd)*0.5*right[i]);
+      scn->camera[view].pos[i] = (float)(headpos[i] + (view ? ipd : -ipd)*right[i]/2);
       scn->camera[view].forward[i] = (float)forward[i];
       scn->camera[view].up[i] = (float)up[i];
     }
@@ -4199,9 +4200,9 @@ void mjv_updateScene(const mjModel* m, mjData* d, const mjvOption* opt,
 static inline mjtNum coshSinh(mjtNum x, mjtNum* sinh) {
   mjtNum expx = mju_exp(x);
   if (sinh) {
-    *sinh = 0.5 * (expx - 1/expx);
+    *sinh = (expx - 1/expx)/2;
   }
-  return 0.5 * (expx + 1/expx);
+  return (expx + 1/expx)/2;
 }
 
 
@@ -4223,7 +4224,7 @@ static inline mjtNum catenaryIntercept(mjtNum v, mjtNum h, mjtNum length) {
 
 // returns residual of catenary equation and optionally computes its gradient w.r.t b
 static inline mjtNum catenaryResidual(mjtNum b, mjtNum intercept, mjtNum* grad) {
-  mjtNum a = 0.5 / b;
+  mjtNum a = 0.5f / b;
   mjtNum sinh, cosh = coshSinh(a, &sinh);
   if (grad) {
     *grad = (a*cosh - sinh) * mju_pow(2*b*sinh - 1, -1.5);
@@ -4271,7 +4272,7 @@ static inline mjtNum solveCatenary(mjtNum v, mjtNum h, mjtNum length) {
       if (mju_abs(new_res) < mju_abs(res)) {
         break;
       } else {
-        step *= 0.5;
+        step /= 2;
       }
     }
 
@@ -4336,8 +4337,8 @@ int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3]
       }
 
       // solve for location of bead hanging on tendon
-      mjtNum d_up = -0.5*(mju_sqrt(length*length - h*h) - v);  // down from x0
-      mjtNum d_across = h*d_up / (2*d_up - v);                 // across from x0
+      mjtNum d_up = -(mju_sqrt(length*length - h*h) - v)/2;  // down from x0
+      mjtNum d_across = h*d_up / (2*d_up - v);               // across from x0
 
       // start point
       mju_copy3(catenary+0, x0);
@@ -4366,7 +4367,7 @@ int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3]
       }
 
       // horizontal and vertical offsets
-      mjtNum h_offset = -0.5 * (mju_log((length+v) / (length-v)) * bh - h);
+      mjtNum h_offset = -(mju_log((length+v) / (length-v)) * bh - h)/2;
       mjtNum v_offset = -coshSinh(h_offset / bh, NULL) * bh;
 
       // start point

@@ -100,7 +100,7 @@ mjtNum mjd_flexContactSlack(mjtNum k, mjtNum gap, mjtNum lam);
 mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam);
 
 // natural frequency of the law: pair stiffness = mjFLEXCONTACT_OMEGA2 * min nonzero vertex mass
-#define mjFLEXCONTACT_OMEGA2 5e7
+#define mjFLEXCONTACT_OMEGA2 ((mjtNum)5e7)
 
 // Lagged Coulomb friction of the flex-contact law, shared by the passive penalty and the IPC
 // contact mode. A pair with friction coefficient `mu` that carries the normal force `fn` and

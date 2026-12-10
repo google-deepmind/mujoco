@@ -77,8 +77,8 @@ static mjtNum length_circle(const mjtNum* p0, const mjtNum* p1, int ind, mjtNum 
   mjtNum angle = mju_atan2(mju_abs(cross), dot2(p0, p1));
 
   // flip if necessary
-  if (angle > 1e-6 && ((cross > 0 && ind) || (cross < 0 && !ind))) {
-    angle = 2*mjPI - angle;
+  if (angle > (mjtNum)1e-6 && ((cross > 0 && ind) || (cross < 0 && !ind))) {
+    angle = 2*(mjtNum)mjPI - angle;
   }
 
   return radius*angle;
@@ -143,7 +143,7 @@ static inline int wrap_side_winding(mjtNum* wside, const mjtNum end[4],
     }
     *wside = mju_atan2(y1, x1) + mju_atan2(y2, x2);
     if ((!ok || (diff < 6 && diff > -7)) &&
-        mju_abs(*wside - mju_atan2(y3, x3)) < mjPI) {
+        mju_abs(*wside - mju_atan2(y3, x3)) < (mjtNum)mjPI) {
       return 0;
     }
     return 1;
@@ -296,8 +296,8 @@ static mjtNum wrap_inside(mjtNum pnt[4], const mjtNum end[4], mjtNum radius) {
   }
 
   // prepare default in case of numerical failure: average
-  pnt[0] = 0.5*(end[0] + end[2]);
-  pnt[1] = 0.5*(end[1] + end[3]);
+  pnt[0] = (end[0] + end[2])/2;
+  pnt[1] = (end[1] + end[3])/2;
   mju_normalize(pnt, 2);
   mju_scl(pnt, pnt, radius, 2);
   pnt[2] = pnt[0];
@@ -666,7 +666,7 @@ static int chain_check(const WrapChain* c, int k, int i, const mjtNum ti[2],
     return 0;
   }
   mjtNum w = sweep(ck, c->poly+2*i, ti) + sweep(ck, ti, tj) + sweep(ck, tj, c->poly+2*j);
-  return mju_abs(w - chain_winding(c, k, i, j)) < mjPI;
+  return mju_abs(w - chain_winding(c, k, i, j)) < (mjtNum)mjPI;
 }
 
 
@@ -1151,8 +1151,8 @@ void mju_camPixelRay(mjtNum origin[3], mjtNum direction[3],
                      int col, int row, mjtNum fx, mjtNum fy, mjtNum cx, mjtNum cy,
                      int projection, mjtNum ortho_extent) {
   // pixel center (row 0 = top of image)
-  mjtNum px = col + 0.5 - cx;
-  mjtNum py = row + 0.5 - cy;
+  mjtNum px = (mjtNum)col + 0.5f - cx;
+  mjtNum py = (mjtNum)row + 0.5f - cy;
 
   if (projection == mjPROJ_PERSPECTIVE) {
     // origin is camera position
@@ -1625,21 +1625,21 @@ void mju_flexFaceNormal2D(mjtNum normal[3], mjtNum t1[3], mjtNum t2[3],
 mjtNum mju_muscleGainLength(mjtNum length, mjtNum lmin, mjtNum lmax) {
   if (lmin <= length && length <= lmax) {
     // mid-ranges (maximum is at 1.0)
-    mjtNum a = 0.5*(lmin+1);
-    mjtNum b = 0.5*(1+lmax);
+    mjtNum a = (lmin+1)/2;
+    mjtNum b = (1+lmax)/2;
 
     if (length <= a) {
       mjtNum x = (length-lmin) / mjMAX(mjMINVAL, a-lmin);
-      return 0.5*x*x;
+      return x*x/2;
     } else if (length <= 1) {
       mjtNum x = (1-length) / mjMAX(mjMINVAL, 1-a);
-      return 1 - 0.5*x*x;
+      return 1 - x*x/2;
     } else if (length <= b) {
       mjtNum x = (length-1) / mjMAX(mjMINVAL, b-1);
-      return 1 - 0.5*x*x;
+      return 1 - x*x/2;
     } else {
       mjtNum x = (lmax-length) / mjMAX(mjMINVAL, lmax-b);
-      return 0.5*x*x;
+      return x*x/2;
     }
   }
 
@@ -1714,15 +1714,15 @@ mjtNum mju_muscleBias(mjtNum len, const mjtNum lengthrange[2],
   mjtNum L = range[0] + (len-lengthrange[0]) / mjMAX(mjMINVAL, L0);
 
   // half-quadratic to (L0+lmax)/2, linear beyond
-  mjtNum b = 0.5*(1+lmax);
+  mjtNum b = (1+lmax)/2;
   if (L <= 1) {
     return 0;
   } else if (L <= b) {
     mjtNum x = (L-1) / mjMAX(mjMINVAL, b-1);
-    return -force*fpmax*0.5*x*x;
+    return -force*fpmax*x*x/2;
   } else {
     mjtNum x = (L-b) / mjMAX(mjMINVAL, b-1);
-    return -force*fpmax*(0.5 + x);
+    return -force*fpmax*(0.5f + x);
   }
 }
 
@@ -1740,7 +1740,7 @@ mjtNum mju_muscleDynamicsTimescale(mjtNum dctrl, mjtNum tau_act, mjtNum tau_deac
   // smooth switching
   else {
     // scale by width, center around 0.5 midpoint, rescale to bounds
-    tau = tau_deact + (tau_act-tau_deact)*mju_sigmoid(dctrl/smoothing_width + 0.5);
+    tau = tau_deact + (tau_act-tau_deact)*mju_sigmoid(dctrl/smoothing_width + 0.5f);
   }
   return tau;
 }
@@ -1755,10 +1755,10 @@ mjtNum mju_muscleDynamics(mjtNum ctrl, mjtNum act, const mjtNum prm[3]) {
   mjtNum actclamp = mju_clip(act, 0, 1);
 
   // compute timescales as in Millard et al. (2013) https://doi.org/10.1115/1.4023390
-  mjtNum tau_act = prm[0] * (0.5 + 1.5*actclamp);    // activation timescale
-  mjtNum tau_deact = prm[1] / (0.5 + 1.5*actclamp);  // deactivation timescale
-  mjtNum smoothing_width = prm[2];                   // width of smoothing sigmoid
-  mjtNum dctrl = ctrlclamp - act;                    // excess excitation
+  mjtNum tau_act = prm[0] * (0.5f + 1.5f*actclamp);    // activation timescale
+  mjtNum tau_deact = prm[1] / (0.5f + 1.5f*actclamp);  // deactivation timescale
+  mjtNum smoothing_width = prm[2];                     // width of smoothing sigmoid
+  mjtNum dctrl = ctrlclamp - act;                      // excess excitation
 
   mjtNum tau = mju_muscleDynamicsTimescale(dctrl, tau_act, tau_deact, smoothing_width);
 
@@ -2172,8 +2172,8 @@ void mju_encodePyramid(mjtNum* pyramid, const mjtNum* force, const mjtNum* mu, i
   //  pyramid0_i - pyramid1_i = force_tangent_i/mu_i = b
   for (int i=0; i < dim-1; i++) {
     b = mju_min(a, force[i+1]/mu[i]);
-    pyramid[2*i] = 0.5*(a+b);
-    pyramid[2*i+1] = 0.5*(a-b);
+    pyramid[2*i] = (a+b)/2;
+    pyramid[2*i+1] = (a-b)/2;
   }
 }
 
@@ -2305,7 +2305,7 @@ mjtNum mju_clip(mjtNum x, mjtNum min, mjtNum max) {
 
 // sign function
 mjtNum mju_sign(mjtNum x) {
-  return (x > 0.0) - (x < 0.0);
+  return (x > 0) - (x < 0);
 }
 
 
@@ -2491,16 +2491,16 @@ void mju_fillInt(int* res, int val, int n) {
 
 // standard normal random number generator (optional second number)
 mjtNum mju_standardNormal(mjtNum* num2) {
-  const mjtNum scale = 2.0/((mjtNum)RAND_MAX);
+  const mjtNum scale = 2/((mjtNum)RAND_MAX);
   mjtNum x1, x2, w;
 
   do {
-    x1 = scale * (mjtNum)rand() - 1.0;
-    x2 = scale * (mjtNum)rand() - 1.0;
+    x1 = scale * (mjtNum)rand() - 1;
+    x2 = scale * (mjtNum)rand() - 1;
     w = x1 * x1 + x2 * x2;
-  } while (w >= 1.0 || w == 0);
+  } while (w >= 1 || w == 0);
 
-  w = mju_sqrt((-2.0 * mju_log(w)) / w);
+  w = mju_sqrt((-2 * mju_log(w)) / w);
   if (num2) {
     *num2 = x2 * w;
   }
@@ -2771,7 +2771,7 @@ mjtNum mjd_xPolyForce(mjtNum linear, const mjtNum* poly, mjtNum x, int n, int fl
 // potential energy: integral from 0 to x of mju_polyForce(t) * t dt
 mjtNum mju_polyPotential(mjtNum linear, const mjtNum* poly, mjtNum x, int n, int flg_odd) {
   x = flg_odd ? mju_abs(x) : x;
-  mjtNum res = 0.5 * linear * (x * x);
+  mjtNum res = linear * (x * x)/2;
 
   mjtNum xpow = x;
   for (int i=0; i < n; i++) {

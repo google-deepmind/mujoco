@@ -1578,7 +1578,7 @@ int cholFactorSupernodeGeneral(int ns, int L_nnz, mjtNum mindiag,
       mju_zero(row_s, nnz_s-1);
     } else {
       // scale intra-supernode off-diagonal entries
-      mjtNum L_rr_inv = 1.0 / L_rr;
+      mjtNum L_rr_inv = 1 / L_rr;
       mjtNum s_st[3] = {0, 0, 0};
       for (int t=s+1; t < ns; t++) {
         s_st[t] = (row_s[L_nnz-1-t] *= L_rr_inv);
@@ -1614,7 +1614,7 @@ int cholFactorDiag3(mjtNum* restrict Lptr0, mjtNum* restrict Lptr1, mjtNum* rest
     return cholFactorSupernodeGeneral(3, L_nnz, mindiag, Lptr0, Lptr1, Lptr2);
   }
   mjtNum L00 = mju_sqrt(d00);
-  mjtNum inv0 = 1.0 / L00;
+  mjtNum inv0 = 1 / L00;
   mjtNum s01 = Lptr0[n_off+1] * inv0;
   mjtNum s02 = Lptr0[n_off+0] * inv0;
   mjtNum d11 = Lptr1[n_off+1] - s01*s01;
@@ -1622,14 +1622,14 @@ int cholFactorDiag3(mjtNum* restrict Lptr0, mjtNum* restrict Lptr1, mjtNum* rest
     return cholFactorSupernodeGeneral(3, L_nnz, mindiag, Lptr0, Lptr1, Lptr2);
   }
   mjtNum L11 = mju_sqrt(d11);
-  mjtNum inv1 = 1.0 / L11;
+  mjtNum inv1 = 1 / L11;
   mjtNum s12 = (Lptr1[n_off+0] - s01*s02) * inv1;
   mjtNum d22 = (Lptr2[n_off+0] - s02*s02) - s12*s12;
   if (!(d22 >= mindiag)) {
     return cholFactorSupernodeGeneral(3, L_nnz, mindiag, Lptr0, Lptr1, Lptr2);
   }
   mjtNum L22 = mju_sqrt(d22);
-  mjtNum inv2 = 1.0 / L22;
+  mjtNum inv2 = 1 / L22;
 
   // write factored 3x3 diagonal block
   Lptr0[n_off+2] = L00;  Lptr0[n_off+1] = s01;  Lptr0[n_off+0] = s02;
@@ -1777,7 +1777,7 @@ int cholFactorSupernode(
       return cholFactorSupernodeGeneral(1, L_nnz, mindiag, Lptr0, NULL, NULL);
     }
     mjtNum L00 = mju_sqrt(d00);
-    mju_scl(Lptr0, Lptr0, 1.0 / L00, L_nnz-1);
+    mju_scl(Lptr0, Lptr0, 1 / L00, L_nnz-1);
     Lptr0[L_nnz-1] = L00;
     return 0;
   }
@@ -1828,7 +1828,7 @@ int mju_cholFactorNumeric(mjtNum* restrict L, int n, mjtNum mindiag,
         if (deficient) {
           mju_zero(Lptr, L_nnz-1);
         } else {
-          mju_scl(Lptr, Hptr, 1.0 / L_rr, L_nnz-1);
+          mju_scl(Lptr, Hptr, 1 / L_rr, L_nnz-1);
         }
         Lptr[L_nnz-1] = L_rr;
         continue;
@@ -2401,7 +2401,7 @@ int mju_factorLU(mjtNum* restrict A, int n, int* pivot) {
     }
 
     // compute multipliers and update trailing submatrix
-    mjtNum diaginv = 1.0 / A[k*n+k];
+    mjtNum diaginv = 1 / A[k*n+k];
     for (int i=k+1; i < n; i++) {
       A[i*n+k] *= diaginv;
       mjtNum Aik = A[i*n+k];
@@ -2478,7 +2478,7 @@ int factorLU6_step(mjtNum* restrict A, int* restrict pivot, int k) {
   }
 
   // compute multipliers and update trailing submatrix
-  mjtNum diaginv = 1.0 / A[k*6+k];
+  mjtNum diaginv = 1 / A[k*6+k];
   for (int i=k+1; i < 6; i++) {
     A[i*6+k] *= diaginv;
     mjtNum Aik = A[i*6+k];
@@ -2721,7 +2721,7 @@ int mju_QCQP2(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
     det = (A11+la)*(A22+la) - A12*A12;
 
     // check SPD, with 1e-10 threshold
-    if (det < 1e-10) {
+    if (det < (mjtNum)1e-10) {
       res[0] = 0;
       res[1] = 0;
       return 0;
@@ -2753,7 +2753,7 @@ int mju_QCQP2(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
     }
 
     // vPv = v' * P * v
-    vPv = P11*v1sq + 2.0*P12*v1*v2 + P22*v2sq;
+    vPv = P11*v1sq + 2*P12*v1*v2 + P22*v2sq;
 
     // Newton step on 1/r - 1/||v||, exit if denominator underflows or no progress
     if (!(vPv > 0)) {
@@ -2819,7 +2819,7 @@ int mju_QCQP3(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
     det = (A11+la)*P11 + A12*P12 + A13*P13;
 
     // check SPD, with 1e-10 threshold
-    if (det < 1e-10) {
+    if (det < (mjtNum)1e-10) {
       res[0] = 0;
       res[1] = 0;
       res[2] = 0;
@@ -2858,7 +2858,7 @@ int mju_QCQP3(mjtNum* res, const mjtNum* Ain, const mjtNum* bin,
     }
 
     // vPv = v' * P * v
-    vPv = P11*v1sq + P22*v2sq + P33*v3sq + 2.0*(P12*v1*v2 + P13*v1*v3 + P23*v2*v3);
+    vPv = P11*v1sq + P22*v2sq + P33*v3sq + 2*(P12*v1*v2 + P13*v1*v3 + P23*v2*v3);
 
     // Newton step on 1/r - 1/||v||, exit if denominator underflows or no progress
     if (!(vPv > 0)) {
@@ -3211,7 +3211,7 @@ int mju_boxQPoption(mjtNum* res, mjtNum* R, int* index,               // outputs
     if (rank == n) {
       mju_cholSolve(res, R, g, n);
       mju_scl(res, res, -1, n);
-      value = 0.5 * mju_dot(res, g, n);
+      value = mju_dot(res, g, n)/2;
       nfactor = 1;
       status = mjBOXQP_UNBOUNDED;
     } else {
@@ -3247,7 +3247,7 @@ int mju_boxQPoption(mjtNum* res, mjtNum* R, int* index,               // outputs
     // compute gradient and objective: value = 0.5*res'*H*res + res'*g
     mulSymVec(grad, H, res, n);
     if (iter == 0) {
-      value = 0.5 * mju_dot(res, grad, n) + mju_dot(res, g, n);
+      value = mju_dot(res, grad, n)/2 + mju_dot(res, g, n);
     }
     mju_addTo(grad, g, n);
 
@@ -3418,7 +3418,7 @@ int mju_boxQPoption(mjtNum* res, mjtNum* R, int* index,               // outputs
 
       // objective reduction: -grad_free'*delta - 0.5*||R'*delta||^2
       if (!clipped) {
-        reduction = -step*(1 - 0.5*step)*sdotg;
+        reduction = -step*(1 - step/2)*sdotg;
       } else {
         mju_zero(temp, nfree);
         mjtNum ddotg = 0;
@@ -3430,7 +3430,7 @@ int mju_boxQPoption(mjtNum* res, mjtNum* R, int* index,               // outputs
             mju_addToScl(temp, R+i*nfree, di, i+1);
           }
         }
-        reduction = -ddotg - 0.5*mju_dot(temp, temp, nfree);
+        reduction = -ddotg - mju_dot(temp, temp, nfree)/2;
       }
       value = oldvalue - reduction;
 
@@ -3575,7 +3575,7 @@ enum mjtStateQP {
   #define mjQP_XSCALE    1.2e-3f
   #define mjQP_ROUND     1e-6f
 #endif
-#define mjQP_REFINE     0.01             // relative squared pivot below which it is recomputed
+#define mjQP_REFINE     ((mjtNum)0.01)   // relative squared pivot below which it is recomputed
 #define mjQP_ITERBASE   100              // iteration limit is ITERBASE + ITERSCALE*(n+m)
 #define mjQP_ITERSCALE  20
 #define mjQP_PROXITER   50               // maximum number of proximal iterations

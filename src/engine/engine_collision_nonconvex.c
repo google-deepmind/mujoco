@@ -42,10 +42,10 @@ static int hfieldBoundsToSubgrid(const mjModel* m, int hid, const mjtNum aamm[6]
   }
 
   // compute sub-grid cell bounds [rmin, rmax) x [cmin, cmax)
-  *cmin = (int) mju_max(0, mju_floor((aamm[0] + size[0]) / (2.0 * size[0]) * nc));
-  *cmax = (int) mju_min(nc, mju_ceil((aamm[3] + size[0]) / (2.0 * size[0]) * nc));
-  *rmin = (int) mju_max(0, mju_floor((aamm[1] + size[1]) / (2.0 * size[1]) * nr));
-  *rmax = (int) mju_min(nr, mju_ceil((aamm[4] + size[1]) / (2.0 * size[1]) * nr));
+  *cmin = (int) mju_max(0, mju_floor((aamm[0] + size[0]) / (2 * size[0]) * nc));
+  *cmax = (int) mju_min(nc, mju_ceil((aamm[3] + size[0]) / (2 * size[0]) * nc));
+  *rmin = (int) mju_max(0, mju_floor((aamm[1] + size[1]) / (2 * size[1]) * nr));
+  *rmax = (int) mju_min(nr, mju_ceil((aamm[4] + size[1]) / (2 * size[1]) * nr));
 
   // ensure non-empty range when AAMM lies exactly on a grid line (symmetric on interior lines)
   if (*cmin == *cmax) {

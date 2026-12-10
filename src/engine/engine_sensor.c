@@ -332,7 +332,7 @@ static void camProject(mjtNum sensordata[2], const mjtNum target_xpos[3],
     fx = cam_intrinsic[0] / cam_sensorsize[0] * cam_res[0];
     fy = cam_intrinsic[1] / cam_sensorsize[1] * cam_res[1];
   } else {
-    fx = fy = .5 / mju_tan(cam_fovy * mjPI / 360.) * cam_res[1];
+    fx = fy = 0.5f / mju_tan(cam_fovy * (mjtNum)mjPI / 360) * cam_res[1];
   }
 
   // relative position in world frame
@@ -354,8 +354,8 @@ static void camProject(mjtNum sensordata[2], const mjtNum target_xpos[3],
   }
 
   // compute projection
-  sensordata[0] = -fx * (cam_pos[0] / denom) + 0.5 * (mjtNum)cam_res[0];
-  sensordata[1] =  fy * (cam_pos[1] / denom) + 0.5 * (mjtNum)cam_res[1];
+  sensordata[0] = -fx * (cam_pos[0] / denom) + (mjtNum)cam_res[0]/2;
+  sensordata[1] =  fy * (cam_pos[1] / denom) + (mjtNum)cam_res[1]/2;
 }
 
 
@@ -659,7 +659,7 @@ static void computeContactSensor(const mjModel* m, mjData* d, int i, mjtNum* sen
       mju_addToScl3(point, pos + 3*j, weight);
       total_force += weight;
     }
-    mju_scl3(point, point, 1.0 / mjMAX(total_force, mjMINVAL));
+    mju_scl3(point, point, 1 / mjMAX(total_force, mjMINVAL));
 
     // compute total wrench about point, in the global frame
     mjtNum force[3], torque[3];
@@ -1693,7 +1693,7 @@ void mj_energyPos(const mjModel* m, mjData* d) {
         for (int e=flex_edgeadr; e < flex_edgeadr+flex_edgenum; e++) {
           if (!m->flexedge_rigid[e]) {
             mjtNum displacement = m->flexedge_length0[e] - d->flexedge_length[e];
-            d->energy[0] += 0.5*stiffness*displacement*displacement;
+            d->energy[0] += stiffness*displacement*displacement/2;
           }
         }
       }
@@ -1717,7 +1717,7 @@ void mj_energyVel(const mjModel* m, mjData* d) {
 
   // kinetic energy:  0.5 * qvel' * M * qvel
   mj_mulM(m, d, vec, d->qvel);
-  d->energy[1] = 0.5*mju_dot(vec, d->qvel, m->nv);
+  d->energy[1] = mju_dot(vec, d->qvel, m->nv)/2;
 
   mj_freeStack(d);
 

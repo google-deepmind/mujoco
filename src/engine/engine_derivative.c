@@ -230,7 +230,7 @@ void mjd_subQuat(const mjtNum qa[4], const mjtNum qb[4], mjtNum Da[9], mjtNum Db
   mju_subQuat(axis, qa, qb);
 
   // normalize axis, get half-angle
-  mjtNum half_angle = 0.5 * mju_normalize3(axis);
+  mjtNum half_angle = mju_normalize3(axis)/2;
 
   // identity
   mjtNum Da_tmp[9] = {
@@ -250,7 +250,7 @@ void mjd_subQuat(const mjtNum qa[4], const mjtNum qb[4], mjtNum Da[9], mjtNum Db
   // add term linear in K * K
   mjtNum KK[9];
   mji_mulMatMat3(KK, K, K);
-  mjtNum coef = 1.0 - (half_angle < 6e-8 ? 1.0 : half_angle / mju_tan(half_angle));
+  mjtNum coef = 1 - (half_angle < (mjtNum)6e-8 ? 1 : half_angle / mju_tan(half_angle));
   mju_addToScl(Da_tmp, KK, coef, 9);
 
   if (Da) {
@@ -297,10 +297,10 @@ void mjd_quatIntegrate(const mjtNum vel[3], mjtNum scale,
   mjtNum b, c, d;
 
   // x is not small: use full expressions
-  if (mju_abs(x) > 1.0/32) {
+  if (mju_abs(x) > 1.0f/32) {
     b = mju_sin(x) / x;
-    c = (1.0 - a) / xx;
-    d = (1.0 - b) / xx;
+    c = (1 - a) / xx;
+    d = (1 - b) / xx;
   }
 
   // |x| <= 1/32: use 6th order Taylor expansion (Horner form)
@@ -1178,8 +1178,8 @@ static void addJTBJSparse(
 static mjtNum mjd_muscleGainLength(mjtNum length, mjtNum lmin, mjtNum lmax) {
   if (lmin <= length && length <= lmax) {
     // mid-ranges (maximum is at 1.0)
-    mjtNum a = 0.5*(lmin+1);
-    mjtNum b = 0.5*(1+lmax);
+    mjtNum a = (lmin+1)/2;
+    mjtNum b = (1+lmax)/2;
 
     if (length <= a) {
       // FL = 0.5*x*x
@@ -1271,7 +1271,7 @@ static mjtNum mjd_muscleBias_len(mjtNum len, const mjtNum lengthrange[2], mjtNum
   mjtNum L = range[0] + (len-lengthrange[0]) / mju_max(mjMINVAL, L0);
 
   // derivative of the passive curve: half-quadratic to (L0+lmax)/2, linear beyond
-  mjtNum b = 0.5*(1+lmax);
+  mjtNum b = (1+lmax)/2;
   mjtNum dFP;
   if (L <= 1) {
     dFP = 0;
@@ -2048,7 +2048,7 @@ static mjtNum rodHingeTorsionRow(const mjModel* m, const mjData* d, int f, int h
   if (l0 < mjMINVAL || l1 < mjMINVAL) {
     return 0;
   }
-  mjtNum inv0 = 0.5 / l0, inv1 = 0.5 / l1;
+  mjtNum inv0 = 0.5f / l0, inv1 = 0.5f / l1;
   for (int c = 0; c < 3; c++) {
     j_psi[0+c] = -kb[c] * inv0;
     j_psi[3+c] =  kb[c] * (inv0 - inv1);
@@ -5109,7 +5109,7 @@ static inline mjtNum ellipsoid_max_moment(const mjtNum size[3], const int dir) {
   const mjtNum d0 = size[dir];
   const mjtNum d1 = size[(dir+1) % 3];
   const mjtNum d2 = size[(dir+2) % 3];
-  return 8.0/15.0 * mjPI * d0 * pow2(pow2(mju_max(d1, d2)));
+  return ((mjtNum)8/15) * (mjtNum)mjPI * d0 * pow2(pow2(mju_max(d1, d2)));
 }
 
 
@@ -5185,11 +5185,12 @@ static inline void mjd_viscous_torque(
   const mjtNum d_min = mju_min(mju_min(size[0], size[1]), size[2]);
   const mjtNum d_mid = size[0] + size[1] + size[2] - d_max - d_min;
   // viscous force and torque in Stokes flow, analytical for spherical bodies
-  const mjtNum eq_sphere_D = 2.0/3.0 * (size[0] + size[1] + size[2]);
-  const mjtNum lin_visc_torq_coef = mjPI * eq_sphere_D*eq_sphere_D*eq_sphere_D;
+  const mjtNum pi = mjPI;
+  const mjtNum eq_sphere_D = ((mjtNum)2/3) * (size[0] + size[1] + size[2]);
+  const mjtNum lin_visc_torq_coef = pi * eq_sphere_D*eq_sphere_D*eq_sphere_D;
 
   // moments of inertia used to compute angular quadratic drag
-  const mjtNum I_max = 8.0/15.0 * mjPI * d_mid * (d_max*d_max)*(d_max*d_max);
+  const mjtNum I_max = ((mjtNum)8/15) * pi * d_mid * (d_max*d_max)*(d_max*d_max);
   const mjtNum II[3] = {
     ellipsoid_max_moment(size, 0),
     ellipsoid_max_moment(size, 1),
@@ -5238,16 +5239,17 @@ static inline void mjd_viscous_drag(
   const mjtNum d_min = mju_min(mju_min(size[0], size[1]), size[2]);
   const mjtNum d_mid = size[0] + size[1] + size[2] - d_max - d_min;
   // viscous force and torque in Stokes flow, analytical for spherical bodies
-  const mjtNum eq_sphere_D = 2.0/3.0 * (size[0] + size[1] + size[2]);
-  const mjtNum A_max = mjPI * d_max * d_mid;
+  const mjtNum pi = mjPI;
+  const mjtNum eq_sphere_D = ((mjtNum)2/3) * (size[0] + size[1] + size[2]);
+  const mjtNum A_max = pi * d_max * d_mid;
 
-  const mjtNum inv_dmax = d_max > mjMINVAL ? 1.0 / d_max : 0.0;
+  const mjtNum inv_dmax = d_max > mjMINVAL ? 1 / d_max : 0;
   const mjtNum s0 = size[0] * inv_dmax;
   const mjtNum s1 = size[1] * inv_dmax;
   const mjtNum s2 = size[2] * inv_dmax;
 
   const mjtNum norm = mju_norm3(lvel+3);
-  const mjtNum inv_norm = norm > mjMINVAL ? 1.0 / norm : 0.0;
+  const mjtNum inv_norm = norm > mjMINVAL ? 1 / norm : 0;
   const mjtNum x = lvel[3] * inv_norm;
   const mjtNum y = lvel[4] * inv_norm;
   const mjtNum z = lvel[5] * inv_norm;
@@ -5257,7 +5259,7 @@ static inline void mjd_viscous_drag(
   const mjtNum b_raw = pow2(s2 * s0);
   const mjtNum c_raw = pow2(s0 * s1);
   const mjtNum proj_num = a_raw * xx + b_raw * yy + c_raw * zz;
-  const mjtNum inv_proj_num = proj_num > mjMINVAL ? 1.0 / proj_num : 0.0;
+  const mjtNum inv_proj_num = proj_num > mjMINVAL ? 1 / proj_num : 0;
   const mjtNum a = a_raw * inv_proj_num;
   const mjtNum b = b_raw * inv_proj_num;
   const mjtNum c = c_raw * inv_proj_num;
@@ -5266,11 +5268,11 @@ static inline void mjd_viscous_drag(
   const mjtNum proj_denom = aa*xx + bb*yy + cc*zz;
   const mjtNum area_scale = d_max * d_max * mju_sqrt(proj_num);
   const mjtNum dA_coef = proj_denom > mjMINVAL ?
-                         mjPI * area_scale / mju_sqrt(proj_denom) : 0.0;
+                         pi * area_scale / mju_sqrt(proj_denom) : 0;
 
-  const mjtNum A_proj = mjPI * area_scale * mju_sqrt(proj_denom);
+  const mjtNum A_proj = pi * area_scale * mju_sqrt(proj_denom);
 
-  const mjtNum lin_coef = fluid_viscosity * 3.0 * mjPI * eq_sphere_D;
+  const mjtNum lin_coef = fluid_viscosity * 3 * pi * eq_sphere_D;
   const mjtNum quad_coef = fluid_density * (
     A_proj*blunt_drag_coef + slender_drag_coef*(A_max - A_proj));
   const mjtNum Aproj_coef = fluid_density * norm * (blunt_drag_coef - slender_drag_coef);
@@ -5312,13 +5314,13 @@ static inline void mjd_kutta_lift(
   mjtNum* restrict D, const mjtNum lvel[6], const mjtNum fluid_density,
   const mjtNum size[3], const mjtNum kutta_lift_coef) {
   const mjtNum d_max = mju_max(mju_max(size[0], size[1]), size[2]);
-  const mjtNum inv_dmax = d_max > mjMINVAL ? 1.0 / d_max : 0.0;
+  const mjtNum inv_dmax = d_max > mjMINVAL ? 1 / d_max : 0;
   const mjtNum s0 = size[0] * inv_dmax;
   const mjtNum s1 = size[1] * inv_dmax;
   const mjtNum s2 = size[2] * inv_dmax;
 
   const mjtNum norm = mju_norm3(lvel+3);
-  const mjtNum inv_norm = norm > mjMINVAL ? 1.0 / norm : 0.0;
+  const mjtNum inv_norm = norm > mjMINVAL ? 1 / norm : 0;
   const mjtNum x = lvel[3] * inv_norm;
   const mjtNum y = lvel[4] * inv_norm;
   const mjtNum z = lvel[5] * inv_norm;
@@ -5328,7 +5330,7 @@ static inline void mjd_kutta_lift(
   const mjtNum b_raw = pow2(s2 * s0);
   const mjtNum c_raw = pow2(s0 * s1);
   const mjtNum proj_num = a_raw * xx + b_raw * yy + c_raw * zz;
-  const mjtNum inv_proj_num = proj_num > mjMINVAL ? 1.0 / proj_num : 0.0;
+  const mjtNum inv_proj_num = proj_num > mjMINVAL ? 1 / proj_num : 0;
   const mjtNum a = a_raw * inv_proj_num;
   const mjtNum b = b_raw * inv_proj_num;
   const mjtNum c = c_raw * inv_proj_num;
@@ -5337,12 +5339,13 @@ static inline void mjd_kutta_lift(
   const mjtNum proj_denom = aa * xx + bb * yy + cc * zz;
   const mjtNum area_scale = d_max * d_max * mju_sqrt(proj_num);
   const mjtNum df_denom = proj_denom > mjMINVAL ?
-    mjPI * kutta_lift_coef * fluid_density * area_scale * norm / mju_sqrt(proj_denom) : 0.0;
+    (mjtNum)mjPI * kutta_lift_coef * fluid_density * area_scale * norm /
+        mju_sqrt(proj_denom) : 0;
 
   const mjtNum dfx_coef = yy * (a - b) + zz * (a - c);
   const mjtNum dfy_coef = xx * (b - a) + zz * (b - c);
   const mjtNum dfz_coef = xx * (c - a) + yy * (c - b);
-  const mjtNum proj_term = proj_denom > mjMINVAL ? 1.0 / proj_denom : 0.0;
+  const mjtNum proj_term = proj_denom > mjMINVAL ? 1 / proj_denom : 0;
   const mjtNum cos_term = 1.0;
 
   // cosA = proj_num/(norm*proj_denom), A_proj = pi*sqrt(proj_denom/proj_num)
@@ -5379,7 +5382,7 @@ static inline void mjd_kutta_lift(
 static inline void mjd_magnus_force(
   mjtNum* restrict B, const mjtNum lvel[6], const mjtNum fluid_density,
   const mjtNum size[3], const mjtNum magnus_lift_coef) {
-  const mjtNum volume = 4.0/3.0 * mjPI * size[0] * size[1] * size[2];
+  const mjtNum volume = ((mjtNum)4/3) * (mjtNum)mjPI * size[0] * size[1] * size[2];
 
   // magnus_coef = magnus_lift_coef * fluid_density * volume
   const mjtNum magnus_coef = magnus_lift_coef * fluid_density * volume;
@@ -5504,7 +5507,7 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
       virtual_mass, virtual_inertia);
 
     // scales all forces, read from MJCF as boolean (0.0 or 1.0)
-    if (geom_interaction_coef == 0.0) {
+    if (geom_interaction_coef == 0) {
       continue;
     }
 
@@ -5598,11 +5601,11 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
 
   // equivalent inertia box
   box[0] = mju_sqrt(mju_max(mjMINVAL,
-                            (inertia[1] + inertia[2] - inertia[0])) / m->body_mass[i] * 6.0);
+                            (inertia[1] + inertia[2] - inertia[0])) / m->body_mass[i] * 6);
   box[1] = mju_sqrt(mju_max(mjMINVAL,
-                            (inertia[0] + inertia[2] - inertia[1])) / m->body_mass[i] * 6.0);
+                            (inertia[0] + inertia[2] - inertia[1])) / m->body_mass[i] * 6);
   box[2] = mju_sqrt(mju_max(mjMINVAL,
-                            (inertia[0] + inertia[1] - inertia[2])) / m->body_mass[i] * 6.0);
+                            (inertia[0] + inertia[1] - inertia[2])) / m->body_mass[i] * 6);
 
   // map from CoM-centered to local body-centered 6D velocity
   mj_objectVelocity(m, d, mjOBJ_BODY, i, lvel, 1);
@@ -5653,10 +5656,10 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
   // add viscous force and torque
   if (m->opt.viscosity > 0) {
     // diameter of sphere approximation
-    mjtNum diam = (box[0] + box[1] + box[2])/3.0;
+    mjtNum diam = (box[0] + box[1] + box[2])/3;
 
     // mju_scl3(lfrc, lvel, -mjPI*diam*diam*diam*m->opt.viscosity)
-    B = -mjPI*diam*diam*diam*m->opt.viscosity;
+    B = -(mjtNum)mjPI*diam*diam*diam*m->opt.viscosity;
     for (int j=0; j < 3; j++) {
       if (mj_isSparse(m)) {
         addJTBJSparse(m, res, J, &B, 1, j, rownnz, rowadr, colind);
@@ -5666,7 +5669,7 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
     }
 
     // mju_scl3(lfrc+3, lvel+3, -3.0*mjPI*diam*m->opt.viscosity);
-    B = -3.0*mjPI*diam*m->opt.viscosity;
+    B = -3*(mjtNum)mjPI*diam*m->opt.viscosity;
     for (int j=0; j < 3; j++) {
       if (mj_isSparse(m)) {
         addJTBJSparse(m, res, J, &B, 1, 3+j, rownnz, rowadr, colind);
@@ -5681,7 +5684,7 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
     // lfrc[0] -= m->opt.density*box[0]*(box[1]*box[1]*box[1]*box[1]+box[2]*box[2]*box[2]*box[2])*
     //            mju_abs(lvel[0])*lvel[0]/64.0;
     B = -m->opt.density*box[0]*(box[1]*box[1]*box[1]*box[1]+box[2]*box[2]*box[2]*box[2])*
-        2*mju_abs(lvel[0])/64.0;
+        2*mju_abs(lvel[0])/64;
     if (mj_isSparse(m)) {
       addJTBJSparse(m, res, J, &B, 1, 0, rownnz, rowadr, colind);
     } else {
@@ -5691,7 +5694,7 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
     // lfrc[1] -= m->opt.density*box[1]*(box[0]*box[0]*box[0]*box[0]+box[2]*box[2]*box[2]*box[2])*
     //            mju_abs(lvel[1])*lvel[1]/64.0;
     B = -m->opt.density*box[1]*(box[0]*box[0]*box[0]*box[0]+box[2]*box[2]*box[2]*box[2])*
-        2*mju_abs(lvel[1])/64.0;
+        2*mju_abs(lvel[1])/64;
     if (mj_isSparse(m)) {
       addJTBJSparse(m, res, J, &B, 1, 1, rownnz, rowadr, colind);
     } else {
@@ -5701,7 +5704,7 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
     // lfrc[2] -= m->opt.density*box[2]*(box[0]*box[0]*box[0]*box[0]+box[1]*box[1]*box[1]*box[1])*
     //            mju_abs(lvel[2])*lvel[2]/64.0;
     B = -m->opt.density*box[2]*(box[0]*box[0]*box[0]*box[0]+box[1]*box[1]*box[1]*box[1])*
-        2*mju_abs(lvel[2])/64.0;
+        2*mju_abs(lvel[2])/64;
     if (mj_isSparse(m)) {
       addJTBJSparse(m, res, J, &B, 1, 2, rownnz, rowadr, colind);
     } else {
@@ -5709,7 +5712,7 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
     }
 
     // lfrc[3] -= 0.5*m->opt.density*box[1]*box[2]*mju_abs(lvel[3])*lvel[3];
-    B = -0.5*m->opt.density*box[1]*box[2]*2*mju_abs(lvel[3]);
+    B = -m->opt.density*box[1]*box[2]*mju_abs(lvel[3]);
     if (mj_isSparse(m)) {
       addJTBJSparse(m, res, J, &B, 1, 3, rownnz, rowadr, colind);
     } else {
@@ -5717,7 +5720,7 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
     }
 
     // lfrc[4] -= 0.5*m->opt.density*box[0]*box[2]*mju_abs(lvel[4])*lvel[4];
-    B = -0.5*m->opt.density*box[0]*box[2]*2*mju_abs(lvel[4]);
+    B = -m->opt.density*box[0]*box[2]*mju_abs(lvel[4]);
     if (mj_isSparse(m)) {
       addJTBJSparse(m, res, J, &B, 1, 4, rownnz, rowadr, colind);
     } else {
@@ -5725,7 +5728,7 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
     }
 
     // lfrc[5] -= 0.5*m->opt.density*box[0]*box[1]*mju_abs(lvel[5])*lvel[5];
-    B = -0.5*m->opt.density*box[0]*box[1]*2*mju_abs(lvel[5]);
+    B = -m->opt.density*box[0]*box[1]*mju_abs(lvel[5]);
     if (mj_isSparse(m)) {
       addJTBJSparse(m, res, J, &B, 1, 5, rownnz, rowadr, colind);
     } else {

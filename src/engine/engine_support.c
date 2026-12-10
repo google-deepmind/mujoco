@@ -563,8 +563,8 @@ mjtNum mj_geomDistance(const mjModel* m, mjData* d, int geom1, int geom2, mjtNum
   // write fromto if given and a collision has been found
   if (fromto && smallest >= 0) {
     mjtNum sign = flip ? -1 : 1;
-    mju_addScl3(fromto+0, con[smallest].pos, con[smallest].normal, -0.5*sign*dist);
-    mju_addScl3(fromto+3, con[smallest].pos, con[smallest].normal, 0.5*sign*dist);
+    mju_addScl3(fromto+0, con[smallest].pos, con[smallest].normal, -sign*dist/2);
+    mju_addScl3(fromto+3, con[smallest].pos, con[smallest].normal, sign*dist/2);
   }
 
   return dist;
@@ -965,15 +965,15 @@ void mju_camIntrinsics(const mjModel* m, int camid,
       *cy = intrinsic[3] / sensorsize[1] * height;
     } else {
       // fovy-based perspective camera
-      *fx = *fy = 0.5 / mju_tan(m->cam_fovy[camid] * mjPI / 360.0) * height;
-      *cx = (mjtNum)width / 2.0;
-      *cy = (mjtNum)height / 2.0;
+      *fx = *fy = 0.5f / mju_tan(m->cam_fovy[camid] * (mjtNum)mjPI / 360) * height;
+      *cx = (mjtNum)width/2;
+      *cy = (mjtNum)height/2;
     }
     break;
   case mjPROJ_ORTHOGRAPHIC:
     // orthographic: normalize pixel offset to [-1, 1]
-    *fx = (mjtNum)width / 2.0;
-    *fy = (mjtNum)height / 2.0;
+    *fx = (mjtNum)width/2;
+    *fy = (mjtNum)height/2;
     *cx = *fx;
     *cy = *fy;
     break;

@@ -147,14 +147,14 @@ void mjv_cameraInModel(mjtNum* headpos, mjtNum* forward, mjtNum* up, const mjvSc
       mju_addToScl3(headpos, modelpos, 0.5);
     }
     if (forward) {
-      forward[0] += 0.5*modelmat[2];
-      forward[1] += 0.5*modelmat[5];
-      forward[2] += 0.5*modelmat[8];
+      forward[0] += modelmat[2]/2;
+      forward[1] += modelmat[5]/2;
+      forward[2] += modelmat[8]/2;
     }
     if (up) {
-      up[0] += 0.5*modelmat[1];
-      up[1] += 0.5*modelmat[4];
-      up[2] += 0.5*modelmat[7];
+      up[0] += modelmat[1]/2;
+      up[1] += modelmat[4]/2;
+      up[2] += modelmat[7]/2;
     }
   }
 
@@ -244,7 +244,7 @@ mjtNum mjv_frustumHeight(const mjvScene* scn) {
   }
 
   // average
-  return 0.5*height;
+  return height/2;
 }
 
 
@@ -343,8 +343,8 @@ void mjv_moveCamera(const mjModel* m, int action, mjtNum reldx, mjtNum reldy, mj
   switch ((mjtMouse) action) {
   case mjMOUSE_ROTATE_V:
   case mjMOUSE_ROTATE_H:
-    cam->azimuth -= reldx * 180.0;
-    cam->elevation -= reldy * 180.0;
+    cam->azimuth -= reldx * 180;
+    cam->elevation -= reldy * 180;
     break;
 
   case mjMOUSE_MOVE_V:
@@ -378,10 +378,10 @@ void mjv_moveCamera(const mjModel* m, int action, mjtNum reldx, mjtNum reldy, mj
 
     mjv_cameraFrame(headpos, forward, NULL, NULL, NULL, cam);
     if (action == mjMOUSE_TURN_H) {
-      cam->azimuth -= reldx * 180.0;
+      cam->azimuth -= reldx * 180;
     }
     if (action == mjMOUSE_TURN_V) {
-      cam->elevation = mju_clip(cam->elevation - reldy * 180.0, -89, 89);
+      cam->elevation = mju_clip(cam->elevation - reldy * 180, -89, 89);
     }
     mjv_cameraFrame(NULL, forward, NULL, NULL, NULL, cam);
 
@@ -732,7 +732,7 @@ void mjv_applyPerturbForce(const mjModel* m, mjData* d, const mjvPerturb* pert) 
 
   // body rotational inertia
   mjtNum invweight = m->body_invweight0[2*sel+1];
-  mjtNum inertia = invweight ? 1.0/mju_max(mjMINVAL, invweight) : 1;
+  mjtNum inertia = invweight ? 1/mju_max(mjMINVAL, invweight) : 1;
 
   if (((pert->active | pert->active2) & mjPERT_TRANSLATE)) {
     // compute selection point in world coordinates
@@ -776,7 +776,7 @@ void mjv_applyPerturbForce(const mjModel* m, mjData* d, const mjvPerturb* pert) 
     mju_mulQuat(xiquat, d->xquat+4*sel, m->body_iquat+4*sel);
     mju_negQuat(xiquat, xiquat);
     mju_mulQuat(difquat, pert->refquat, xiquat);
-    mju_quat2Vel(rottorque, difquat, 1.0/(stiffness*inertia));
+    mju_quat2Vel(rottorque, difquat, 1/(stiffness*inertia));
     mju_addToScl3(rottorque, body_rotvel, -mju_sqrt(stiffness)*inertia);
     if ((pert->active | pert->active2) & mjPERT_TRANSLATE) {
       mju_addTo3(torque, rottorque);
@@ -940,7 +940,7 @@ int mjv_select(const mjModel* m, const mjData* d, const mjvOption* vopt,
 
   // compute frustum halfwidth so as to match viewport aspect ratio
   mjtNum halfwidth = cam.frustum_width ? cam.frustum_width
-                     : 0.5*aspectratio*(cam.frustum_top - cam.frustum_bottom);
+                     : aspectratio*(cam.frustum_top - cam.frustum_bottom)/2;
 
   // compute up and left offsets from normalized cursor
   mjtNum d_up = cam.frustum_bottom + rely*(cam.frustum_top-cam.frustum_bottom);

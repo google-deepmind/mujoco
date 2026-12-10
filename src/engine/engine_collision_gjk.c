@@ -247,7 +247,7 @@ static void gjk(mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
 
   // if both geoms are discrete, finite convergence is guaranteed; set tolerance to 0
   int discrete = discreteGeom(obj1) && discreteGeom(obj2);
-  mjtNum epsilon = discrete ? 0 : 0.5 * tol2;
+  mjtNum epsilon = discrete ? 0 : tol2/2;
 
   // minimum norm of x_k; resolve distances below tolerance for discrete shapes or distance queries
   mjtNum min_norm = (discrete || get_dist) ? mjMINVAL : status->tolerance;
@@ -412,7 +412,7 @@ static inline void support(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
   // obj1
   obj1->support(vert1, obj1, dir);
   if (obj1->margin > 0 && hasShapeMargin(obj1)) {
-    mjtNum margin = 0.5 * obj1->margin;
+    mjtNum margin = obj1->margin/2;
     vert1[0] += dir[0] * margin;
     vert1[1] += dir[1] * margin;
     vert1[2] += dir[2] * margin;
@@ -421,7 +421,7 @@ static inline void support(mjtNum vert[3], mjtNum vert1[3], mjtNum vert2[3],
   // obj2
   obj2->support(vert2, obj2, dir_neg);
   if (obj2->margin > 0 && hasShapeMargin(obj2)) {
-    mjtNum margin = 0.5 * obj2->margin;
+    mjtNum margin = obj2->margin/2;
     vert2[0] += dir_neg[0] * margin;
     vert2[1] += dir_neg[1] * margin;
     vert2[2] += dir_neg[2] * margin;
@@ -1126,7 +1126,7 @@ static int polytope2(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
     sub3(edge, vb, va);
     sub3(d1c, vc, v1);
     cross3(d4, edge, diff);
-    mjtNum sign = dot3(d1c, diff) >= 0.5 * diff2 ? 1e-3 : -1e-3;
+    mjtNum sign = dot3(d1c, diff) >= diff2/2 ? (mjtNum)1e-3 : -(mjtNum)1e-3;
     addScl3(d4, d4, diff, sign * norm3(edge));
 
     // query new support vertex v6 and pop it so it can overwrite a vertex in-place
@@ -1146,7 +1146,7 @@ static int polytope2(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
 
   // set the polytope center
   for (int i = 0; i < 3; i++) {
-    pt->center[i] = 0.2 * (v1[i] + v2[i] + v3[i] + v4[i] + v5[i]);
+    pt->center[i] = (mjtNum)0.2 * (v1[i] + v2[i] + v3[i] + v4[i] + v5[i]);
   }
 
   // build hexahedron
@@ -1356,7 +1356,7 @@ static int polytope3(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
   if (is_hexa) {
     // set the polytope center
     for (int i = 0; i < 3; i++) {
-      pt->center[i] = 0.2 * (v1[i] + v2[i] + v3[i] + v4[i] + v5[i]);
+      pt->center[i] = (mjtNum)0.2 * (v1[i] + v2[i] + v3[i] + v4[i] + v5[i]);
     }
 
     // create hexahedron for EPA
@@ -1783,7 +1783,7 @@ static inline mjtNum area4(const mjtNum* hull, int a, int b, int c, int d) {
   sub3(ca, hull + 3*a, hull + 3*c);
   sub3(db, hull + 3*b, hull + 3*d);
   cross3(cross, ca, db);
-  return 0.5 * norm3(cross);
+  return norm3(cross)/2;
 }
 
 
@@ -1927,9 +1927,9 @@ static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
       mjtNum distP = dot3(dP, pn + e);
       mjtNum distQ = dot3(dQ, pn + e);
       mjtNum denom = distP - distQ;
-      if (denom != 0.0) {
+      if (denom != 0) {
         mjtNum t = distP / denom;
-        if (t >= 0.0 && t <= 1.0) {
+        if (t >= 0 && t <= 1) {
           addScl3(clipped + 3*nclipped++, P, PQ, t);
         }
       }
@@ -2854,8 +2854,8 @@ int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjt
   mjtNum wit_dir[3], normal[3];
 
   // remaining uninflated margins (capsule edges are already inflated via x1/x2)
-  mjtNum margin1 = (hasShapeMargin(obj1) && obj1->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj1->margin : 0;
-  mjtNum margin2 = (hasShapeMargin(obj2) && obj2->geom_type != mjGEOM_CAPSULE) ? 0.5 * obj2->margin : 0;
+  mjtNum margin1 = (hasShapeMargin(obj1) && obj1->geom_type != mjGEOM_CAPSULE) ? obj1->margin/2 : 0;
+  mjtNum margin2 = (hasShapeMargin(obj2) && obj2->geom_type != mjGEOM_CAPSULE) ? obj2->margin/2 : 0;
   mjtNum margin = margin1 + margin2;
 
   int nx;
@@ -2959,7 +2959,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
     mjtNum margin1 = obj1->margin, margin2 = obj2->margin;
 
     if (hasShapeMargin(obj1)) {
-      full_margin1 = 0.5 * margin1;
+      full_margin1 = margin1/2;
       obj1->margin = 0;
     }
     if (obj1->geom_type == mjGEOM_SPHERE) {
@@ -2971,7 +2971,7 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
     }
 
     if (hasShapeMargin(obj2)) {
-      full_margin2 = 0.5 * margin2;
+      full_margin2 = margin2/2;
       obj2->margin = 0;
     }
     if (obj2->geom_type == mjGEOM_SPHERE) {

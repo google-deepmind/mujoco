@@ -1502,7 +1502,7 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
 #endif
           for (int j = n - 1; j >= 0; j--) {
             mjtNum r = (t0 - (n-1-j)*period) / dt;
-            mjtNum r_round = mju_floor(r + 0.5);
+            mjtNum r_round = mju_floor(r + 0.5f);
             if (mju_abs(r - r_round) <= reltol * mju_max(1, mju_abs(r))) {
               r = r_round;
             }

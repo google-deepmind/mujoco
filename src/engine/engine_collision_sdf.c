@@ -103,9 +103,9 @@ static int findOct(mjtNum w[8], mjtNum dw[8][3], const mjtNum* oct_aabb,
         oct_child[8*node+2] == -1 && oct_child[8*node+3] == -1 &&
         oct_child[8*node+4] == -1 && oct_child[8*node+5] == -1 &&
         oct_child[8*node+6] == -1 && oct_child[8*node+7] == -1) {
-      mjtNum inv_cell[3] = {1.0 / (vmax[0] - vmin[0]),
-                            1.0 / (vmax[1] - vmin[1]),
-                            1.0 / (vmax[2] - vmin[2])};
+      mjtNum inv_cell[3] = {1 / (vmax[0] - vmin[0]),
+                            1 / (vmax[1] - vmin[1]),
+                            1 / (vmax[2] - vmin[2])};
       for (int j = 0; j < 8; j++) {
         if (w) {
           w[j] = (j & 1 ? coord[0] : 1 - coord[0]) *
@@ -128,9 +128,9 @@ static int findOct(mjtNum w[8], mjtNum dw[8][3], const mjtNum* oct_aabb,
     }
 
     // compute which of 8 children to visit next
-    int x = coord[0] < .5 ? 0 : 1;
-    int y = coord[1] < .5 ? 0 : 1;
-    int z = coord[2] < .5 ? 0 : 1;
+    int x = coord[0] < 0.5f ? 0 : 1;
+    int y = coord[1] < 0.5f ? 0 : 1;
+    int z = coord[2] < 0.5f ? 0 : 1;
     stack = oct_child[8 * node + 4*z + 2*y + x];
   }
 
@@ -279,7 +279,7 @@ static mjtNum geomDistance(const mjModel* m, const mjData* d, const mjpPlugin* p
     if (k1 < mjMINVAL) {
       return -mju_min(size[0], mju_min(size[1], size[2]));
     }
-    return k0 * (k0 - 1.0) / k1;
+    return k0 * (k0 - 1) / k1;
 
   case mjGEOM_CYLINDER:
     a[0] = mju_sqrt(x[0]*x[0]+x[1]*x[1]) - size[0];
@@ -325,10 +325,10 @@ static void geomGradient(mjtNum gradient[3], const mjModel* m, const mjData* d,
 
   case mjGEOM_SPHERE:
     mju_copy3(gradient, x);
-    c = mju_max(mju_norm3(x), 1. / mjMAXVAL);
-    gradient[0] *= 1. / c;
-    gradient[1] *= 1. / c;
-    gradient[2] *= 1. / c;
+    c = mju_max(mju_norm3(x), 1 / mjMAXVAL);
+    gradient[0] *= 1 / c;
+    gradient[1] *= 1 / c;
+    gradient[2] *= 1 / c;
     break;
 
   case mjGEOM_BOX:
@@ -364,7 +364,7 @@ static void geomGradient(mjtNum gradient[3], const mjModel* m, const mjData* d,
     a[0] = x[0];
     a[1] = x[1];
     a[2] = x[2] - mju_clip(x[2], -size[1], size[1]);
-    c = mju_max(mju_norm3(a), 1. / mjMAXVAL);
+    c = mju_max(mju_norm3(a), 1 / mjMAXVAL);
     gradient[0] = a[0] / c;
     gradient[1] = a[1] / c;
     gradient[2] = a[2] / c;
@@ -383,14 +383,14 @@ static void geomGradient(mjtNum gradient[3], const mjModel* m, const mjData* d,
       mju_zero3(gradient);
       break;
     }
-    mjtNum invK0 = 1. / k0;
-    mjtNum invK1 = 1. / k1;
+    mjtNum invK0 = 1 / k0;
+    mjtNum invK1 = 1 / k1;
     mjtNum gk0[3] = {b[0]*invK0, b[1]*invK0, b[2]*invK0};
     mjtNum gk1[3] = {b[0]*invK1/(size[0]*size[0]),
                      b[1]*invK1/(size[1]*size[1]),
                      b[2]*invK1/(size[2]*size[2])};
-    mjtNum df_dk0 = (2.*k0 - 1.) * invK1;
-    mjtNum df_dk1 = k0*(k0 - 1.) * invK1 * invK1;
+    mjtNum df_dk0 = (2*k0 - 1) * invK1;
+    mjtNum df_dk1 = k0*(k0 - 1) * invK1 * invK1;
     gradient[0] = gk0[0]*df_dk0 - gk1[0]*df_dk1;
     gradient[1] = gk0[1]*df_dk0 - gk1[1]*df_dk1;
     gradient[2] = gk0[2]*df_dk0 - gk1[2]*df_dk1;
@@ -406,9 +406,9 @@ static void geomGradient(mjtNum gradient[3], const mjModel* m, const mjData* d,
     e = mju_abs(x[2]);
     a[0] = c - size[0];
     a[1] = e - size[1];
-    mjtNum grada[3] = {x[0] / mju_max(c, 1. / mjMAXVAL),
-                       x[1] / mju_max(c, 1. / mjMAXVAL),
-                       x[2] / mju_max(e, 1. / mjMAXVAL)};
+    mjtNum grada[3] = {x[0] / mju_max(c, 1 / mjMAXVAL),
+                       x[1] / mju_max(c, 1 / mjMAXVAL),
+                       x[2] / mju_max(e, 1 / mjMAXVAL)};
     int j = a[0] > a[1] ? 0 : 1;
     if (a[j] < 0) {
       gradient[0] = j == 0 ? grada[0] : 0;
@@ -417,7 +417,7 @@ static void geomGradient(mjtNum gradient[3], const mjModel* m, const mjData* d,
     } else {
       b[0] = mju_max(a[0], 0);
       b[1] = mju_max(a[1], 0);
-      mjtNum bnorm = mju_max(mju_norm(b, 2), 1./mjMAXVAL);
+      mjtNum bnorm = mju_max(mju_norm(b, 2), 1/mjMAXVAL);
       gradient[0] = grada[0] * b[0] / bnorm;
       gradient[1] = grada[1] * b[0] / bnorm;
       gradient[2] = grada[2] * b[1] / bnorm;
@@ -606,7 +606,7 @@ static int addPreContact(mjtNum* points, mjPreContact* con, const mjtNum x[3],
   // construct contact
   con->dist = dist;
   mju_rotVecQuat(con->normal, norm, quat2);
-  mjtNum scl = flipNormal ? -0.5 * dist : 0.5 * dist;
+  mjtNum scl = flipNormal ? -dist/2 : dist/2;
   mju_scl3(vec, con->normal, scl);
   mju_rotVecQuat(con->pos, x, quat2);
   mju_zero3(con->tangent);
@@ -758,12 +758,12 @@ static int triangleIntersect(const mjtNum triangle[9], const mjModel* m,
   mju_addToScl3(center, cross+3, mju_dot3(v+3, v+3));
   mju_addToScl3(center, cross+6, mju_dot3(v+6, v+6));
 
-  mjtNum denom = 2.*mju_dot3(v, cross);
+  mjtNum denom = 2*mju_dot3(v, cross);
   if (mju_abs(denom) < mjMINVAL) {
     // degenerate: fall back to simple distance check
     return dist_at_centroid < maxVertDist(triangle, centroid);
   }
-  mju_scl3(center, center, 1./denom);
+  mju_scl3(center, center, 1/denom);
 
   // circumsphere radius
   mjtNum r = mju_sqrt(mju_dot3(center, center));

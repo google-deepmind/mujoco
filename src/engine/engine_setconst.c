@@ -261,7 +261,7 @@ static void setBound(mjModel* m, mjData* d) {
       mjtNum* size = m->geom_size + 3*i;
       size[0] = hsize[0];
       size[1] = hsize[1];
-      size[2] = 0.25*hsize[2] + 0.5*hsize[3];
+      size[2] = hsize[2]/4 + hsize[3]/2;
     }
 
     mjtNum aamm[6], rbound;
@@ -1014,7 +1014,7 @@ static mjtNum triArea(const mjtNum p0[3], const mjtNum p1[3], const mjtNum p2[3]
   mju_sub3(e1, p1, p0);
   mju_sub3(e2, p2, p0);
   mju_cross(cr, e1, e2);
-  return 0.5 * mju_norm3(cr);
+  return mju_norm3(cr)/2;
 }
 
 
@@ -1079,8 +1079,8 @@ static void setFlexContactWeights(mjModel* m, mjData* d) {
         const int* el = m->flex_elem + edataadr + 2*e;
         mjtNum len = mju_dist3(vx + 3*el[0], vx + 3*el[1]);
         ew[e] = len;
-        vw[el[0]] += 0.5 * len;
-        vw[el[1]] += 0.5 * len;
+        vw[el[0]] += len/2;
+        vw[el[1]] += len/2;
         total += len;
       }
       if (total > mjMINVAL) {
@@ -1191,7 +1191,7 @@ static void setFlexContactWeights(mjModel* m, mjData* d) {
         for (int e=0; e < nelem; e++) {
           const int* el = m->flex_elem + edataadr + 4*e;
           mjtNum vol = tetVolume(vx + 3*el[0], vx + 3*el[1], vx + 3*el[2], vx + 3*el[3]);
-          mjtNum quarter = 0.25 * vol;
+          mjtNum quarter = vol/4;
           vvol[el[0]] += quarter;
           vvol[el[1]] += quarter;
           vvol[el[2]] += quarter;

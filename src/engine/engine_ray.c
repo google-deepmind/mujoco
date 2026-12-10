@@ -808,7 +808,7 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
   const mjtNum* xpos = d->geom_xpos + 3*geomid;
 
   // compute size and pos of base box
-  mjtNum base_size[3] = {size[0], size[1], size[3]*(mjtNum)0.5};
+  mjtNum base_size[3] = {size[0], size[1], size[3]/2};
   mjtNum base_pos[3] = {
     xpos[0] - xmat[2]*base_size[2],
     xpos[1] - xmat[5]*base_size[2],
@@ -816,7 +816,7 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
   };
 
   // compute size and pos of top box
-  mjtNum top_size[3] = {size[0], size[1], size[2]*(mjtNum)0.5};
+  mjtNum top_size[3] = {size[0], size[1], size[2]/2};
   mjtNum top_pos[3] = {
     xpos[0] + xmat[2]*top_size[2],
     xpos[1] + xmat[5]*top_size[2],
@@ -1272,7 +1272,7 @@ static mjtNum ray_sdf(const mjModel* m, const mjData* d, int g,
       }
       return distance_total / norm;
     }
-    if (distance > 1e6) {
+    if (distance > 1000000) {
       // no intersection
       break;
     }
@@ -1367,8 +1367,8 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
   // construct box geom
   mjtNum pos[3], size[3], mat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   for (int j=0; j < 3; j++) {
-    pos[j] = 0.5*(box[j][0]+box[j][1]);
-    size[j] = 0.5*(box[j][1]-box[j][0]);
+    pos[j] = (box[j][0]+box[j][1])/2;
+    size[j] = (box[j][1]-box[j][0])/2;
   }
 
   // apply bounding-box filter
@@ -1397,7 +1397,7 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
       mju_scl3(pos, pos, 0.5);
       mjtNum dif[3] = {v2[0]-v1[0], v2[1]-v1[1], v2[2]-v1[2]};
       size[0] = radius;
-      size[1] = 0.5*mju_normalize3(dif);
+      size[1] = mju_normalize3(dif)/2;
       mjtNum quat[4];
       mju_quatZ2Vec(quat, dif);
       mju_quat2Mat(mat, quat);
@@ -1535,8 +1535,8 @@ mjtNum mju_raySkin(int nface, int nvert, const int* face, const float* vert,
   // construct box geom
   mjtNum pos[3], size[3], mat[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
   for (int j=0; j < 3; j++) {
-    pos[j] = 0.5*(box[j][0]+box[j][1]);
-    size[j] = 0.5*(box[j][1]-box[j][0]);
+    pos[j] = (box[j][0]+box[j][1])/2;
+    size[j] = (box[j][1]-box[j][0])/2;
   }
 
   // apply bounding-box filter

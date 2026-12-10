@@ -50,14 +50,14 @@
 #define IPC_NPT 8                    // max vertices in one pair: point-triangle 1+3, edge-edge 2+2
 #define IPC_ASET_AGE 25              // drop a never-engaged pair after this many quiet updates
 #define IPC_EVICT 44                 // drop an engaged pair after this many quiet updates
-#define IPC_DECAY 0.9                // stiffness decay per quiet update: scale = IPC_DECAY^age * mu
-#define IPC_ALPHA_LB 1e-6            // advance xfree only when the CCD fraction exceeds this
+#define IPC_DECAY ((mjtNum)0.9)      // stiffness decay per quiet update: scale = IPC_DECAY^age * mu
+#define IPC_ALPHA_LB ((mjtNum)1e-6)  // advance xfree only when the CCD fraction exceeds this
 #define IPC_STALL_MAX 64             // outer iterations without a feasible advance: the step froze
 #define IPC_HOLD_MAX 16              // max consecutive 1D admission holds before advancing anyway
-#define IPC_WS_TOL 1e-8              // round-off guard on the working set's residual test (m)
-#define IPC_FRIC_REST 0.1            // friction: a pair rests while its gap exceeds its standoff
+#define IPC_WS_TOL ((mjtNum)1e-8)    // round-off guard on the working set's residual test (m)
+#define IPC_FRIC_REST ((mjtNum)0.1)  // friction: a pair rests while its gap exceeds its standoff
                                      // by no more than this fraction of the standoff
-#define IPC_ELASTIC_MU_SCALE 20.0    // elastic stiffness floor for interpolated IPC nodes:
+#define IPC_ELASTIC_MU_SCALE 20      // elastic stiffness floor for interpolated IPC nodes:
                                      // mu_eff >= IPC_ELASTIC_MU_SCALE * K_diag (timestep-invariant)
 
 // The three constants below are absolute lengths and speeds, tuned on metre-scale models with
@@ -65,10 +65,10 @@
 // TODO(quaglino): compute the standoff per flex pair from the radii, as the engine's flex contact
 // does with their sum, instead of a hard-coded cap, with a floor for a zero radius; the band then
 // follows from it.
-#define IPC_DELTACAP 0.001           // rest gap between midsurfaces (m): for dim-2 flexes, the
+#define IPC_DELTACAP ((mjtNum)1e-3)  // rest gap between midsurfaces (m): for dim-2 flexes, the
                                      // standoff is the thinner radius of the pair, capped at this
 #define IPC_GHAT (3 * IPC_DELTACAP)  // detection band (m), narrowed per pair to the thinner radius
-#define IPC_VEL_TOL 0.05             // step convergence (m/s): |dx|_inf <= IPC_VEL_TOL*h; a safety
+#define IPC_VEL_TOL ((mjtNum)0.05)   // step convergence (m/s): |dx|_inf <= IPC_VEL_TOL*h; a safety
                                      // criterion, the loop normally ends on a full line-search step
 
 // whether vertex v belongs to a dim-1 flex
@@ -152,7 +152,7 @@ static mjtNum ipc_muPair(const ipcCon* con, const mjtNum* mass) {
     mjtNum mv = mass[vv[q]];
     if (mv > 0 && mv < mmin) mmin = mv;
   }
-  if (mmin >= 1e29) mmin = 1e-9;
+  if (mmin >= (mjtNum)1e29) mmin = (mjtNum)1e-9;
   return mjFLEXCONTACT_OMEGA2 * mmin;
 }
 
@@ -535,7 +535,7 @@ static mjtNum ipc_gaussCost(const mjModel* m, mjData* d, const mjtNum* qacc, mjt
   mju_sub(da, qacc, d->qacc_smooth, nv);
   mj_mulM(m, d, Mda, da);  // M at q_n, as the solve's
   mj_effMulAdd(m, d, Mda, da, /*flg_contact=*/1);
-  mjtNum E = 0.5 * h * h * mju_dot(da, Mda, nv);
+  mjtNum E = h * h * mju_dot(da, Mda, nv)/2;
   mj_freeStack(d);
   return E;
 }
@@ -564,7 +564,7 @@ static mjtNum ipc_contactCost(const mjtNum* x, const mjtNum* xfree, const ipcCon
       mjtNum scale = mu;
       for (int e=0; e < cexp; e++)
         scale *= IPC_DECAY;
-      E += 0.5 * scale * dd * dd;
+      E += scale * dd * dd/2;
     }
   }
   return E;
@@ -657,7 +657,7 @@ static void ipc_seamDedup(mjData* d, ipcCon* aset, int naset) {
     mjtNum* kw = key_w + 4 * c;
     int kn = 0;
     for (int p=0; p < con->lniv; p++) {
-      if (mju_abs(con->lcw[p]) > 1e-6) {
+      if (mju_abs(con->lcw[p]) > (mjtNum)1e-6) {
         kv[kn] = ipc_conVerts(con)[p];
         kw[kn] = con->lcw[p];
         kn++;
@@ -691,16 +691,16 @@ static void ipc_seamDedup(mjData* d, ipcCon* aset, int naset) {
       if (key_n[cur] != kn || key_g[cur] != key_g[c] || key_f[cur] != key_f[c]) continue;
       int eq = 1;
       for (int i=0; i < kn; i++) {
-        if (key_v[4 * cur + i] != kv[i] || mju_abs(key_w[4 * cur + i] - kw[i]) > 1e-5) {
+        if (key_v[4 * cur + i] != kv[i] || mju_abs(key_w[4 * cur + i] - kw[i]) > (mjtNum)1e-5) {
           eq = 0;
           break;
         }
       }
       if (!eq) continue;
-      mjtNum gtol = 1e-6 * mju_max(1.0, mju_abs(aset[cur].ld0));
+      mjtNum gtol = (mjtNum)1e-6 * mju_max(1, mju_abs(aset[cur].ld0));
       if (mju_abs(aset[cur].ld0 - con->ld0) > gtol) continue;
       mjtNum dot = mju_dot3(aset[cur].ln, con->ln) * (key_sgn[cur] * sgn);
-      if (dot < 0.999) continue;
+      if (dot < (mjtNum)0.999) continue;
       found = cur;
       break;
     }
@@ -710,8 +710,8 @@ static void ipc_seamDedup(mjData* d, ipcCon* aset, int naset) {
     } else {
       int ec = ipc_cntExp(con->cnt), ef = ipc_cntExp(aset[found].cnt);
       mjtNum muc = con->mu, muf = aset[found].mu;
-      if (ec < ef || (ec == ef && (muc > muf * (1.0 + 1e-6) ||
-                                   (mju_abs(muc - muf) <= 1e-6 * muf &&
+      if (ec < ef || (ec == ef && (muc > muf * (1 + (mjtNum)1e-6) ||
+                                   (mju_abs(muc - muf) <= (mjtNum)1e-6 * muf &&
                                     con->lam > aset[found].lam)))) {
         con->lam += aset[found].lam;
         aset[found].lam = 0;
@@ -926,7 +926,7 @@ static void ipc_flexVertArea(const mjModel* m, int fk, mjtNum* varea) {
     mju_sub3(ab, xb, xa);
     mju_sub3(ac, xc, xa);
     mju_cross(cr, ab, ac);
-    mjtNum a3 = (1.0 / 6.0) * mju_norm3(cr);  // triangle area / 3
+    mjtNum a3 = ((mjtNum)1/6) * mju_norm3(cr);  // triangle area / 3
     varea[a] += a3;
     varea[b] += a3;
     varea[c] += a3;
@@ -937,7 +937,7 @@ static void ipc_flexVertArea(const mjModel* m, int fk, mjtNum* varea) {
 // effective interpolated vertex mass capped relative to max incident node mass
 static mjtNum ipc_capInterpMass(mjtNum numer, mjtNum denom, mjtNum m_dyn_max) {
   mjtNum mv = numer / denom;
-  mjtNum mcap = 1e4 * m_dyn_max;
+  mjtNum mcap = 10000 * m_dyn_max;
   return mv < mcap ? mv : mcap;
 }
 
@@ -985,7 +985,7 @@ static void ipc_ensureInterpVerts(const mjModel* m, const ipcInterp* inp, const 
       }
       inp->vxdof[v] = nd;
       if (inv_m > 0) {
-        mass[v] = ipc_capInterpMass(1.0, inv_m, m_dyn_max);
+        mass[v] = ipc_capInterpMass(1, inv_m, m_dyn_max);
       } else {
         mass[v] = 0;
       }
@@ -1032,7 +1032,7 @@ static void ipc_updateActiveAreaMass(const mjModel* m, mjData* d, const ipcInter
       // inflate S_j^act with uninvolved triangle vertices
       const int* liv = ipc_conVerts(con);
       for (int p=0; p < con->lniv; p++) {
-        if (mju_abs(con->lcw[p]) <= 1e-6) continue;
+        if (mju_abs(con->lcw[p]) <= (mjtNum)1e-6) continue;
         int v = liv[p];
         if (inp->fnadr[pt2flex[v]] < 0) continue;
         vact[v] = 1;
@@ -1088,7 +1088,7 @@ static void ipc_updateActiveAreaMass(const mjModel* m, mjData* d, const ipcInter
     if (vact[v] && inv_m_act > 0 && inp->varea[v] > 0) {
       mass[v] = ipc_capInterpMass(inp->varea[v], inv_m_act, m_dyn_max);
     } else if (inv_m > 0) {
-      mass[v] = ipc_capInterpMass(1.0, inv_m, m_dyn_max);
+      mass[v] = ipc_capInterpMass(1, inv_m, m_dyn_max);
     } else {
       mass[v] = 0;
     }
@@ -1588,7 +1588,7 @@ static void ipc_seedLambda(mjData* d, ipcCon* aset, int naset, const mjtNum* pal
     con->lam = 0;
     eng[c] = 0;
     if (con->dup_rep >= 0) continue;
-    if (mju_dot3(con->ln, con->ln) < 0.25) continue;
+    if (mju_dot3(con->ln, con->ln) < 0.25f) continue;
     mjtNum smax = 0;
     const int* liv = ipc_conVerts(con);
     for (int p=0; p < con->lniv; p++) {
@@ -1597,7 +1597,7 @@ static void ipc_seedLambda(mjData* d, ipcCon* aset, int naset, const mjtNum* pal
     }
     if (smax <= 0) continue;
     mjtNum delta = con->delta;
-    if (con->ld0 - delta > mju_max(1e-3 * delta, smax / con->mu)) continue;
+    if (con->ld0 - delta > mju_max((mjtNum)1e-3 * delta, smax / con->mu)) continue;
     eng[c] = 1;
     if (con->type == mjcFLEX_VERT_TRI || con->type == mjcFLEX_EDGE_EDGE) {
       for (int p=0; p < con->lniv; p++)
@@ -1616,10 +1616,10 @@ static void ipc_seedLambda(mjData* d, ipcCon* aset, int naset, const mjtNum* pal
     for (int p=0; p < con->lniv; p++) {
       int v = liv[p];
       mjtNum w = con->lcw[p];
-      if (w > 1e-6) {
+      if (w > (mjtNum)1e-6) {
         if (rem[v] <= 0) all_pos = 0;
         if (wsum[v] > 0) fpos += rem[v] * (w / wsum[v]);
-      } else if (w < -1e-6) {
+      } else if (w < -(mjtNum)1e-6) {
         if (rem[v] <= 0) all_neg = 0;
         if (wsum[v] > 0) fneg += rem[v] * (-w / wsum[v]);
       }
@@ -1696,7 +1696,7 @@ static int ipc_friction(const mjModel* m, mjData* d, const ipcCon* aset, int nas
     const ipcCon* con = &aset[c];
     rest[c] = 0;
     if (con->dup_rep >= 0) continue;
-    if (con->lam <= 0 || mju_dot3(con->ln, con->ln) < 0.25) continue;
+    if (con->lam <= 0 || mju_dot3(con->ln, con->ln) < 0.25f) continue;
     mjtNum delta = con->delta;
     if (con->ld0 - delta > IPC_FRIC_REST * delta) continue;
     mu[c] = ipc_pairFriction(m, con, pt2flex, flist);
@@ -2379,7 +2379,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
                wtmp, inp, x);
   }
 
-  mjtNum ih2 = 1.0 / (h * h);
+  mjtNum ih2 = 1 / (h * h);
   char* ageload = mjSTACKALLOC(d, (npt > 0 ? npt : 1), char);  // ipc_ageStep temp
   // candidates over the predictor's sweep xold -> xtil: the base reach is the detection band, and
   // mjc_candidates extends every query by the travel of the points involved, so every pair that
@@ -2546,7 +2546,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
         int* esxnum = mjSTACKALLOC(d, cap, int);
         int* esxdof = mjSTACKALLOC(d, xcap, int);
         mjtNum* esxval = mjSTACKALLOC(d, xcap, mjtNum);
-        mjtNum h2 = 1.0 / ih2;
+        mjtNum h2 = 1 / ih2;
         // The working set: only the pairs that can push are published. A pair starts in it when
         // its row is violated at the predictor or at the iterate, on the residual of
         // ipc_pairResidual: the linearized gap inside the wall (a pair that carried load sits
@@ -2750,8 +2750,8 @@ void mj_ipc(const mjModel* m, mjData* d) {
                        isflexdof, wtmp, inp, xn);
           }
           mjtNum Etr = ipc_merit(m, d, xn, wn, own, xfree, h, nefc_qp, wcon, wncon);
-          if (Etr <= E0 + 1e-12) break;
-          alpha *= 0.5;
+          if (Etr <= E0 + (mjtNum)1e-12) break;
+          alpha /= 2;
         }
         mju_copy(w, wn, m->nv);  // always accept the final trial
         for (int i=0; i < 3 * nstate; i++)
@@ -2833,7 +2833,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
       if (cgap[c] <= act_lim) continue;  // distance-active pairs stay admitted
       int vv[4], npv = mjc_pairVerts(vv, IPC_PAIR(&cand[c])), keep = 0;
       for (int q=0; q < npv; q++)
-        if (toi[c] <= vmin[vv[q]] + 1e-12) keep = 1;
+        if (toi[c] <= vmin[vv[q]] + (mjtNum)1e-12) keep = 1;
       actc[c] = keep;
     }
     ipc_mergeActiveSet(d, &aset, &naset, cand, ncand, actc, d->flexvert_lambda,
@@ -2887,7 +2887,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
         if (!isflexdof[i] && !apinned[m->dof_treeid[i]]) {
           wfree[i] = w[i];
         } else if (ac > IPC_ALPHA_LB) {
-          if (ac >= 1.0) {
+          if (ac >= 1) {
             wfree[i] = w[i];
           } else {
             wfree[i] += ac * (w[i] - wfree[i]);
@@ -2897,8 +2897,9 @@ void mj_ipc(const mjModel* m, mjData* d) {
           full_advance = 0;
         }
       }
-      beta = beta + (1.0 - beta) * ac;
-      if (beta >= 1.0 - 1e-6 && (last_ls_alpha >= 1.0 - 1e-9 || newton_converged_out)) {
+      beta = beta + (1 - beta) * ac;
+      if (beta >= 1 - (mjtNum)1e-6 &&
+          (last_ls_alpha >= 1 - (mjtNum)1e-9 || newton_converged_out)) {
         break;  // step complete: xfree is not read again
       }
       if (full_advance) {
@@ -3000,7 +3001,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
   // an incomplete advance commits only part of the motion while time advances by h, which reads
   // as slow motion rather than as a failure: say so on either exit, the symptom is otherwise
   // silent
-  if (beta < 1.0 - 1e-6) {
+  if (beta < 1 - (mjtNum)1e-6) {
     if (stalled) {
       mju_warning("IPC: CCD stalled after %d iterations without a feasible advance; the step is "
                   "incomplete (advanced %.3f of the motion). Time = %.4f",

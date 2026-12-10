@@ -2160,7 +2160,7 @@ static void makeAAMM(const mjModel* m, const mjData* d,
                      mjtNum* x_max, mjtNum* y_max, mjtNum* z_max,
                      int bf, const mjSAPFrame* sap_frame) {
   mjtNum aamm[6] = {0};
-  mjtNum override_margin = mjENABLED(mjENBL_OVERRIDE) ? 0.5 * m->opt.o_margin : 0;
+  mjtNum override_margin = mjENABLED(mjENBL_OVERRIDE) ? m->opt.o_margin/2 : 0;
 
   // body
   if (bf < m->nbody) {
@@ -2814,7 +2814,7 @@ static int makeSAPFrame(const mjModel* m, const mjData* d, mjSAPFrame* sap_frame
   mjtNum dmax = mju_max(C[0], mju_max(C[3], C[5]));
   mjtNum off = mju_max(mju_abs(C[1]), mju_max(mju_abs(C[2]), mju_abs(C[4])));
   int best_axis = (C[0] >= C[3] && C[0] >= C[5]) ? 0 : (C[3] >= C[5] ? 1 : 2);
-  if (dmax <= mjMINVAL || off <= 0.1*dmax) {
+  if (dmax <= mjMINVAL || off <= (mjtNum)0.1*dmax) {
     initIdentitySAPFrame(sap_frame);
     return best_axis;
   }
@@ -2878,7 +2878,7 @@ static int makeSAPFrame(const mjModel* m, const mjData* d, mjSAPFrame* sap_frame
 
   // re-orthogonalize e1 against e0
   mju_addToScl3(e1, e0, -mju_dot3(e1, e0));
-  if (!(mju_normalize3(e1) >= 1e-6)) {
+  if (!(mju_normalize3(e1) >= (mjtNum)1e-6)) {
     mju_copy3(e1, u);
   }
 
@@ -3999,8 +3999,8 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
 
   for (int s = 0; s < nnonempty; s++) {
     for (int k = 0; k < 3; k++) {
-      cell_aabb[6*s + k] = 0.5 * (cell_max[3*s + k] + cell_min[3*s + k]);
-      cell_aabb[6*s + 3 + k] = 0.5 * (cell_max[3*s + k] - cell_min[3*s + k]);
+      cell_aabb[6*s + k] = (cell_max[3*s + k] + cell_min[3*s + k])/2;
+      cell_aabb[6*s + 3 + k] = (cell_max[3*s + k] - cell_min[3*s + k])/2;
     }
   }
 

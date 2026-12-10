@@ -342,7 +342,7 @@ void mj_comPos(const mjModel* m, mjData* d) {
       mju_copy3(d->subtree_com+3*i, d->xipos+3*i);
     } else {
       mju_scl3(d->subtree_com + 3 * i, d->subtree_com + 3 * i,
-               1.0 / m->body_subtreemass[i]);
+               1 / m->body_subtreemass[i]);
     }
   }
 
@@ -867,8 +867,9 @@ static mjtNum planarAngle(const mjtNum p[2], const mjtNum q[2]) {
 // angle; 2D points in the frame of the cylinder
 mjtNum mj_spoolChainWind(const mjModel* m, const mjData* d, int adr, const mjtNum anchor[2],
                          const mjtNum ref[2]) {
+  const mjtNum pi = mjPI;
   mjtNum angle = planarAngle(anchor, ref);
-  return angle + 2*mjPI*mju_round((mj_spoolWind(m, d, adr) - angle) / (2*mjPI));
+  return angle + 2*pi*mju_round((mj_spoolWind(m, d, adr) - angle) / (2*pi));
 }
 
 
@@ -3167,7 +3168,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
         mju_negQuat(q0, q0);
         mju_mulQuatAxis(quat, q1, d->efc_force+i+3);
         mju_mulQuat(quat, quat, q0);
-        mju_scl3(cfrc, quat+1, 0.5*eq_data[10]);
+        mju_scl3(cfrc, quat+1, eq_data[10]/2);
       }
 
       // body 1 (connect anchor is eq_data[0..2]; weld anchor is eq_data[3..5], see setKinematics0)

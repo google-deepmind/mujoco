@@ -445,7 +445,7 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
 
 
 
-    if (axis[ax]*axis[ax] > 0.5) {  // second point along the edge of the box
+    if (2*axis[ax]*axis[ax] > 1) {  // second point along the edge of the box
       secondpos = de;  // initial position from the
       e1 = 2 * size2[ax] / mju_abs(halfaxis[ax]);
 
@@ -640,7 +640,7 @@ int mjc_CapsuleBox(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g
 #endif
 
 // relative penalty applied to edge-axis separation on near-ties with the best face axis
-#define mjBOXBOX_EDGEBIAS 1e-6
+#define mjBOXBOX_EDGEBIAS ((mjtNum)1e-6)
 
 // clip polygon *cur (nin vertices) against the half-plane sign*v[coord] <= limit; when
 // every vertex is already inside, *cur is left untouched (no copies, the common resting
@@ -820,7 +820,8 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
       int f = code_face - 3;
       face_dot = mju_abs(axis[0]*rot[0+f] + axis[1]*rot[3+f] + axis[2]*rot[6+f]);
     }
-    if (face_dot > 0.99 && sep_best < sep_face + 0.05*mju_abs(sep_face) + mjMINVAL) {
+    if (face_dot > (mjtNum)0.99 &&
+        sep_best < sep_face + (mjtNum)0.05*mju_abs(sep_face) + mjMINVAL) {
       code = code_face;
       sep_best = sep_face;
     }
@@ -921,7 +922,7 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
 
     // contact at the midpoint of the witness pair: for penetrating edges this is inside both
     // boxes; in the margin band it is midway between the two surfaces
-    mjtNum mid[3] = {0.5*(w1[0] + w2[0]), 0.5*(w1[1] + w2[1]), 0.5*(w1[2] + w2[2])};
+    mjtNum mid[3] = {(w1[0] + w2[0])/2, (w1[1] + w2[1])/2, (w1[2] + w2[2])/2};
 
     con[0].dist = dist;
     mji_mulMatVec3(tmp, mat1, mid);
@@ -1041,7 +1042,7 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
     mjtNum posc[3];
     posc[ax] = v[0];
     posc[ay] = v[1];
-    posc[a] = sgn*(sizeref[a] + 0.5*v[2]);
+    posc[a] = sgn*(sizeref[a] + v[2]/2);
 
     con[k].dist = v[2];
     mji_mulMatVec3(tmp, matref, posc);

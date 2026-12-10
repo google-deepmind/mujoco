@@ -336,7 +336,7 @@ void mjd_smooth_velFD(const mjModel* m, mjData* d, mjtNum eps) {
 
     // finite difference result in fd
     mju_sub(fd, plus, minus, nv);
-    mju_scl(fd, fd, 0.5/eps, nv);
+    mju_scl(fd, fd, 0.5f/eps, nv);
 
     // copy to sparse qDeriv
     scatterDerivCol(m, d, fd, cnt, i);

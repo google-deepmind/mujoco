@@ -451,9 +451,9 @@ static void mjc_hillclimbSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[
   mulMatTVec3(local_dir, mat, dir);
 
   // map continuous direction to discrete 3x3x3 grid (-1, 0, 1) indices
-  int cx = (local_dir[0] > 0.4) - (local_dir[0] < -0.4) + 1;
-  int cy = (local_dir[1] > 0.4) - (local_dir[1] < -0.4) + 1;
-  int cz = (local_dir[2] > 0.4) - (local_dir[2] < -0.4) + 1;
+  int cx = (local_dir[0] > (mjtNum)0.4) - (local_dir[0] < -(mjtNum)0.4) + 1;
+  int cy = (local_dir[1] > (mjtNum)0.4) - (local_dir[1] < -(mjtNum)0.4) + 1;
+  int cz = (local_dir[2] > (mjtNum)0.4) - (local_dir[2] < -(mjtNum)0.4) + 1;
   int grid_idx = obj->data.mesh.extrema[cx*9 + cy*3 + cz];
 
   // warm start: pick the better of cached vertex vs grid seed; cold start: grid seed
@@ -546,8 +546,8 @@ static void mjc_initHFieldPrism(mjCCDObj* obj, int prism_id) {
   int nc = obj->data.hfield.hfield_ncol - 1;
   int r, c, tri;
   mjc_hfieldPrismCoords(prism_id, nc, &r, &c, &tri);
-  mjtNum dx = (2.0 * obj->size[0]) / nc;
-  mjtNum dy = (2.0 * obj->size[1]) / nr;
+  mjtNum dx = (2 * obj->size[0]) / nc;
+  mjtNum dy = (2 * obj->size[1]) / nr;
   const float* hdata = obj->data.hfield.hfield_data;
 
   // Counter-clockwise top triangle vertices in grid (col, row) coordinates
@@ -592,14 +592,14 @@ static void mjc_flexSupport(mjtNum* restrict res, mjCCDObj* obj, const mjtNum* r
     }
 
     // add radius and margin/2
-    mji_addToScl3(res, dir, obj->data.flex.xradius[f] + 0.5*obj->margin);
+    mji_addToScl3(res, dir, obj->data.flex.xradius[f] + obj->margin/2);
     return;
   }
 
   // flex vertex
   else {
     const mjtNum* vert = obj->data.flex.vert_xpos + 3*obj->vert;
-    mju_addScl3(res, vert, dir, obj->data.flex.xradius[f] + 0.5*obj->margin);
+    mju_addScl3(res, vert, dir, obj->data.flex.xradius[f] + obj->margin/2);
     return;
   }
 }
@@ -634,14 +634,14 @@ void mjccd_support(const void* _obj, const ccd_vec3_t* _dir, ccd_vec3_t* vec) {
       }
 
       // add radius and margin/2
-      mju_addToScl3(res, dir, obj->data.flex.xradius[f] + 0.5*obj->margin);
+      mju_addToScl3(res, dir, obj->data.flex.xradius[f] + obj->margin/2);
       return;
     }
 
     // flex vertex
     else {
       const mjtNum* vert = obj->data.flex.vert_xpos + 3*obj->vert;
-      mju_addScl3(res, vert, dir, obj->data.flex.xradius[f] + 0.5*obj->margin);
+      mju_addScl3(res, vert, dir, obj->data.flex.xradius[f] + obj->margin/2);
       return;
     }
   }
@@ -786,7 +786,7 @@ void mjccd_support(const void* _obj, const ccd_vec3_t* _dir, ccd_vec3_t* vec) {
 
   case mjGEOM_HFIELD:
     mjc_prismSupport(res, obj, dir);
-    mju_addToScl3(res, dir, 0.5*obj->margin);
+    mju_addToScl3(res, dir, obj->margin/2);
     return;
 
   default:
@@ -1150,7 +1150,7 @@ static inline mjtNum area4f(const float* hull, const int* idx, int a, int b, int
   sub3f(ca, hull + 3*idx[a], hull + 3*idx[c]);
   sub3f(db, hull + 3*idx[b], hull + 3*idx[d]);
   mji_cross(cross, ca, db);
-  return 0.5 * mju_norm3(cross);
+  return mju_norm3(cross)/2;
 }
 
 
@@ -1218,7 +1218,7 @@ int mjc_PlaneConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int 
   // always include the support point (deepest contact) as the first contact
   con[0].dist = dist;
   mju_copy3(con[0].pos, v);
-  mju_addToScl3(con[0].pos, normal, -0.5*dist);
+  mju_addToScl3(con[0].pos, normal, -dist/2);
   mju_copy3(con[0].normal, normal);
   mju_zero3(con[0].tangent);
 
@@ -1293,7 +1293,7 @@ int mjc_PlaneConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int 
     }
     con[ncon].dist = vdist;
     mju_copy3(con[ncon].pos, pnt);
-    mju_addToScl3(con[ncon].pos, normal, -0.5*vdist);
+    mju_addToScl3(con[ncon].pos, normal, -vdist/2);
     mju_copy3(con[ncon].normal, normal);
     mju_zero3(con[ncon].tangent);
     ncon++;
@@ -1543,7 +1543,7 @@ void mjc_fixNormal(const mjModel* m, const mjData* d, mjPreContact* con, int g1,
 
       case mjGEOM_CYLINDER:
         // skip if within 5% length of flat wall
-        if (mju_abs(pos1[2]) > 0.95*size[1]) {
+        if (mju_abs(pos1[2]) > (mjtNum)0.95*size[1]) {
           break;
         }
 
@@ -1552,7 +1552,7 @@ void mjc_fixNormal(const mjModel* m, const mjData* d, mjPreContact* con, int g1,
         dst2 = mju_abs(size[0]-mju_norm(pos1, 2));
 
         // require 4x closer to round than flat wall
-        if (dst1 < 0.25*dst2) {
+        if (dst1 < dst2/4) {
           break;
         }
 
@@ -1721,16 +1721,16 @@ mjtNum mjc_hausdorff(mjCCDObj* obj1, mjCCDObj* obj2, int nitermax,
           active[s] = 0;
           continue;
         }
-        mju_scl3(best_grad[s], grad, 1.0 / grad_norm);
+        mju_scl3(best_grad[s], grad, 1 / grad_norm);
       } else {
         // overshot a normal-cone ridge/peak: halve step and average subgradients
-        step[s] *= 0.5;
+        step[s] /= 2;
         if (step[s] < tolerance) {
           active[s] = 0;
           continue;
         }
         if (grad_norm > mjMINVAL) {
-          mju_addToScl3(best_grad[s], grad, 1.0 / grad_norm);
+          mju_addToScl3(best_grad[s], grad, 1 / grad_norm);
         }
         mjtNum proj = mju_dot3(best_grad[s], best_x[s]);
         mju_addToScl3(best_grad[s], best_x[s], -proj);
@@ -1739,7 +1739,7 @@ mjtNum mjc_hausdorff(mjCCDObj* obj1, mjCCDObj* obj2, int nitermax,
           active[s] = 0;
           continue;
         }
-        mju_scl3(best_grad[s], best_grad[s], 1.0 / avg_norm);
+        mju_scl3(best_grad[s], best_grad[s], 1 / avg_norm);
       }
 
       // step from best_x[s] in the unit tangent direction and normalize

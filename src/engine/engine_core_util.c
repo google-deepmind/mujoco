@@ -3644,7 +3644,7 @@ static const mjtNum* rodEdgeState(const mjModel* m, const mjData* d, int f, int 
     return NULL;
   }
   const mjtNum* s = d->plastic + m->flex_plasticadr[f] + 6*e;
-  return (mju_dot3(s, s) > 0.25 && mju_dot3(s + 3, s + 3) > 0.25) ? s : NULL;
+  return (mju_dot3(s, s) > 0.25f && mju_dot3(s + 3, s + 3) > 0.25f) ? s : NULL;
 }
 
 
@@ -3913,8 +3913,9 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
     }
     dpsi[h] = mju_atan2(mju_dot3(u_edge + 3*(h+1), v_trans), mju_dot3(u_edge + 3*(h+1), u_trans));
     if (psi_state && anchored[h] && anchored[h+1]) {
+      const mjtNum pi = mjPI;
       mjtNum jump = dpsi[h] - psi_state[h];
-      dpsi[h] -= 2*mjPI * mju_round(jump / (2*mjPI));
+      dpsi[h] -= 2*pi * mju_round(jump / (2*pi));
     }
   }
   if (state_out) {
@@ -3989,7 +3990,7 @@ static int rodChain(const mjModel* m, const mjData* d, mjData* d_stack, int f, m
         mjtNum w2 = -se*om_e0 + ce*om_e1;
         mjtNum dw1 = w1 - w1_0, dw2 = w2 - w2_0;
 
-        energy += 0.5 * (k1*dw1*dw1 + k2*dw2*dw2);
+        energy += (k1*dw1*dw1 + k2*dw2*dw2)/2;
         if (frc) {
           for (int c = 0; c < 3; c++) {
             g_kb[c] += k1*dw1*m1[c] + k2*dw2*m2[c];
@@ -4787,7 +4788,7 @@ int mj_rodBoxElem(const mjModel* m, const mjData* d, int f, int e,
   int v0 = edata[0], v1 = edata[1];
   mju_add3(pos, xpos + 3*v0, xpos + 3*v1);
   mju_scl3(pos, pos, 0.5);
-  size[2] = 0.5 * mju_dist3(xpos + 3*v0, xpos + 3*v1);
+  size[2] = mju_dist3(xpos + 3*v0, xpos + 3*v1)/2;
 
   int c_target = -1;
   mjtNum sgn = 1;
@@ -4963,7 +4964,7 @@ void mj_rodContactJac(const mjModel* m, const mjData* d, const mjContact* con, i
     mju_sub3(dvec, con->pos, x_vert);
     if (con->geom[1-side] >= 0 && m->geom_type[con->geom[1-side]] == mjGEOM_PLANE) {
       mjtNum nsign = side ? 1 : -1;
-      mju_addToScl3(dvec, con->frame, 0.5 * nsign * con->dist);
+      mju_addToScl3(dvec, con->frame, nsign * con->dist/2);
     }
   } else {
     mjtNum ap[3], p_axis[3];
@@ -5192,7 +5193,7 @@ static void snhEigen3(mjtNum value[3], mjtNum Q[9], const mjtNum A[9]) {
   mjtNum determinant = B[0]*(B[4]*B[8]-B[5]*B[5])
                        - B[1]*(B[1]*B[8]-B[2]*B[5])
                        + B[2]*(B[1]*B[5]-B[2]*B[4]);
-  mjtNum r = .5*determinant;
+  mjtNum r = determinant/2;
 
   // solve depressed cubic via trigonometric formula; choose isolated root (extreme eigenvalue)
   mjtNum root = 2*mju_cos(mju_acos(mju_min(1, mju_abs(r)))/3);
@@ -5241,7 +5242,7 @@ static void snhEigen3(mjtNum value[3], mjtNum Q[9], const mjtNum A[9]) {
   mjtNum a = mju_dot3(u, Du), b = mju_dot3(u, Dv), c = mju_dot3(v, Dv);
   mjtNum cosine = 1, sine = 0, t = 0;
   if (b) {
-    mjtNum delta = .5*(c-a);
+    mjtNum delta = (c-a)/2;
     mjtNum wscale = mju_max(mju_abs(delta), mju_abs(b));
     mjtNum x = delta/wscale, y = b/wscale;
     t = (x >= 0 ? y : -y)/(mju_abs(x)+mju_sqrt(x*x+y*y));
@@ -5292,7 +5293,7 @@ static void snhSVD(mjtNum U[9], mjtNum sigma[3], mjtNum V[9], const mjtNum F[9])
           continue;
         }
         converged = 0;
-        mjtNum delta = .5*(qq-pp);
+        mjtNum delta = (qq-pp)/2;
         mjtNum t = (delta >= 0 ? pq : -pq)/(mju_abs(delta)+mju_sqrt(delta*delta+pq*pq));
         mjtNum c = 1/mju_sqrt(1+t*t), s = t*c;
         for (int r=0; r < 3; r++) {
@@ -5420,9 +5421,9 @@ static int snhPositive3(const mjtNum A[9]) {
 // by mj_snhCubic, shared with the force calculation
 static void snhCubicMetric(mjtNum metric[36], const mjtNum s[6], mjtNum gamma) {
   mjtNum a = s[0], b = s[2], c = s[4];
-  mjtNum d = .5*(s[0]+s[2]-s[1]);
-  mjtNum e = .5*(s[0]+s[4]-s[5]);
-  mjtNum f = .5*(s[2]+s[4]-s[3]);
+  mjtNum d = (s[0]+s[2]-s[1])/2;
+  mjtNum e = (s[0]+s[4]-s[5])/2;
+  mjtNum f = (s[2]+s[4]-s[3])/2;
 
   // columns of the constant map s -> (a,b,c,d,e,f)
   static const mjtNum basis[6][6] = {
@@ -5549,7 +5550,7 @@ static void snhProject(mjSnhHessian* hessian, const mjtNum k[24], mjtNum edgevec
       }
       mj_stretchTension(response, metric, direction, 6);
       mjtNum material = mju_dot(direction, response, 6);
-      mjtNum geometric = .5*(geo[i]+geo[j]);
+      mjtNum geometric = (geo[i]+geo[j])/2;
       mjtNum sum = sigma[i]+sigma[j], diff = sigma[i]-sigma[j];
       mjtNum cross = pressure*sigma[3-i-j];
       hessian->symmetric[mode] = mju_max(0, sum*sum*material+geometric-cross);
@@ -5573,8 +5574,8 @@ static void snhProjectedBlock(mjtNum block[9], const mjSnhHessian* hessian, int 
   int mode = 0;
   for (int r=0; r < 3; r++) {
     for (int c=r+1; c < 3; c++) {
-      mjtNum sum = .5*(hessian->symmetric[mode]+hessian->skew[mode]);
-      mjtNum diff = .5*(hessian->symmetric[mode]-hessian->skew[mode]);
+      mjtNum sum = (hessian->symmetric[mode]+hessian->skew[mode])/2;
+      mjtNum diff = (hessian->symmetric[mode]-hessian->skew[mode])/2;
       mode++;
       local[4*r] += sum*a[c]*b[c];
       local[4*c] += sum*a[r]*b[r];
@@ -5592,9 +5593,9 @@ static void snhProjectedBlock(mjtNum block[9], const mjSnhHessian* hessian, int 
 // add its gradient to the same edge tension used for the quadratic energy
 void mj_snhCubic(mjtNum tension[6], const mjtNum s[6], mjtNum gamma) {
   mjtNum a = s[0], b = s[2], c = s[4];
-  mjtNum d = 0.5 * (s[0] + s[2] - s[1]);
-  mjtNum e = 0.5 * (s[0] + s[4] - s[5]);
-  mjtNum f = 0.5 * (s[2] + s[4] - s[3]);
+  mjtNum d = (s[0] + s[2] - s[1])/2;
+  mjtNum e = (s[0] + s[4] - s[5])/2;
+  mjtNum f = (s[2] + s[4] - s[3])/2;
   mjtNum cof[6] = {b*c-f*f, a*c-e*e, a*b-d*d, e*f-c*d, d*f-b*e, d*e-a*f};
   mjtNum g[6] = {cof[0]+cof[3]+cof[4], -cof[3], cof[1]+cof[3]+cof[5],
                  -cof[5], cof[2]+cof[4]+cof[5], -cof[4]};
