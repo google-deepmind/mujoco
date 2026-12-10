@@ -1112,9 +1112,9 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF1(SmallButton, (ImString, label, ));
   DEF3(InvisibleButton, (ImString, str_id, ), (const ImVec2&, size, ), (ImGuiButtonFlags, flags, = 0));
   DEF2(ArrowButton, (ImString, str_id, ), (ImGuiDir, dir, ));
-  DEF2_F(Checkbox, (ImString, label, ), (bool*, v, ), {
-    auto result = ImGui::Checkbox(label, v);
-    return std::make_tuple(result, *v);
+  DEF2_F(Checkbox, (ImString, label, ), (bool, v, .none(false)), {
+    auto result = ImGui::Checkbox(label, &v);
+    return std::make_tuple(result, v);
   });
   DEF2(RadioButton, (ImString, label, ), (bool, active, ));
   DEF3(ProgressBar, (float, fraction, ), (const ImVec2&, size_arg, = ImVec2_Min_Zero), (ImNullableString, overlay, = nullptr));
@@ -1162,61 +1162,61 @@ PYBIND11_MODULE(dear_imgui, m) {
       py::arg("label"), py::arg("current_item"),
       py::arg("items_separated_by_zeros"),
       py::arg("popup_max_height_in_items") = -1);
-  DEF7_F(DragFloat, (ImString, label, ), (float*, v,   ), (float, v_speed, = 1.0f), (float, v_min, = 0.0f), (float, v_max, = 0.0f), (ImString, format, = "%.3f"), (ImGuiSliderFlags, flags, = 0), {
-    const auto result = ImGui::DragFloat(label, v, v_speed, v_min, v_max, format, flags);
-    return std::make_tuple(result, *v);
+  DEF7_F(DragFloat, (ImString, label, ), (float, v, ), (float, v_speed, = 1.0f), (float, v_min, = 0.0f), (float, v_max, = 0.0f), (ImString, format, = "%.3f"), (ImGuiSliderFlags, flags, = 0), {
+    const auto result = ImGui::DragFloat(label, &v, v_speed, v_min, v_max, format, flags);
+    return std::make_tuple(result, v);
   });
   DEF7_F(DragFloatN, (ImString, label, ), (std::vector<float>, v, ), (float, v_speed, = 1.0f), (float, v_min, = 0.0f), (float, v_max, = 0.0f), (ImString, format, = "%.3f"), (ImGuiSliderFlags, flags, = 0), {
     const auto result = ImGui::DragScalarN(label, ImGuiDataType_Float, v.data(), v.size(), v_speed, &v_min, &v_max, format, flags);
     return std::make_tuple(result, v);
   });
-  DEF7_F(DragInt, (ImString, label, ), (int*, v, ), (float, v_speed, = 1.0f), (int, v_min, = 0), (int, v_max, = 0), (ImString, format, = "%d"), (ImGuiSliderFlags, flags, = 0), {
-    const auto result = ImGui::DragInt(label, v, v_speed, v_min, v_max, format, flags);
-    return std::make_tuple(result, *v);
+  DEF7_F(DragInt, (ImString, label, ), (int, v, ), (float, v_speed, = 1.0f), (int, v_min, = 0), (int, v_max, = 0), (ImString, format, = "%d"), (ImGuiSliderFlags, flags, = 0), {
+    const auto result = ImGui::DragInt(label, &v, v_speed, v_min, v_max, format, flags);
+    return std::make_tuple(result, v);
   });
   DEF7_F(DragIntN, (ImString, label, ), (std::vector<int>, v, ), (float, v_speed, = 1.0f), (int, v_min, = 0), (int, v_max, = 0), (ImString, format, = "%d"), (ImGuiSliderFlags, flags, = 0), {
     const auto result = ImGui::DragScalarN(label, ImGuiDataType_S32, v.data(), v.size(), v_speed, &v_min, &v_max, format, flags);
     return std::make_tuple(result, v);
   });
-  DEF6_F(SliderFloat, (ImString, label, ), (float*, v, ), (float, v_min, ), (float, v_max, ), (ImString, format, = "%.3f"), (ImGuiSliderFlags, flags, = 0), {
-    const auto result = ImGui::SliderFloat(label, v, v_min, v_max, format, flags);
-    return std::make_tuple(result, *v);
+  DEF6_F(SliderFloat, (ImString, label, ), (float, v, ), (float, v_min, ), (float, v_max, ), (ImString, format, = "%.3f"), (ImGuiSliderFlags, flags, = 0), {
+    const auto result = ImGui::SliderFloat(label, &v, v_min, v_max, format, flags);
+    return std::make_tuple(result, v);
   });
   DEF6_F(SliderFloatN, (ImString, label, ), (std::vector<float>, v, ), (float, v_min, ), (float, v_max, ), (ImString, format, = "%.3f"), (ImGuiSliderFlags, flags, = 0), {
     const auto result = ImGui::SliderScalarN(label, ImGuiDataType_Float, v.data(), v.size(), &v_min, &v_max, format, flags);
     return std::make_tuple(result, v);
   });
-  DEF6_F(SliderAngle, (ImString, label, ), (float*, v_rad, ), (float, v_degrees_min, = -360.0f), (float, v_degrees_max, = +360.0f), (ImString, format, = "%.0f deg"), (ImGuiSliderFlags, flags, = 0), {
-    const auto result = ImGui::SliderAngle(label, v_rad, v_degrees_min, v_degrees_max, format, flags);
-    return std::make_tuple(result, *v_rad);
+  DEF6_F(SliderAngle, (ImString, label, ), (float, v_rad, ), (float, v_degrees_min, = -360.0f), (float, v_degrees_max, = +360.0f), (ImString, format, = "%.0f deg"), (ImGuiSliderFlags, flags, = 0), {
+    const auto result = ImGui::SliderAngle(label, &v_rad, v_degrees_min, v_degrees_max, format, flags);
+    return std::make_tuple(result, v_rad);
   });
-  DEF6_F(SliderInt, (ImString, label, ), (int*, v, ), (int, v_min, ), (int, v_max, ), (ImString, format, = "%d"), (ImGuiSliderFlags, flags, = 0), {
-    const auto result = ImGui::SliderInt(label, v, v_min, v_max, format, flags);
-    return std::make_tuple(result, *v);
+  DEF6_F(SliderInt, (ImString, label, ), (int, v, ), (int, v_min, ), (int, v_max, ), (ImString, format, = "%d"), (ImGuiSliderFlags, flags, = 0), {
+    const auto result = ImGui::SliderInt(label, &v, v_min, v_max, format, flags);
+    return std::make_tuple(result, v);
   });
   DEF6_F(SliderIntN, (ImString, label, ), (std::vector<int>, v, ), (int, v_min, ), (int, v_max, ), (ImString, format, = "%d"), (ImGuiSliderFlags, flags, = 0), {
     const auto result = ImGui::SliderScalarN(label, ImGuiDataType_S32, v.data(), v.size(), &v_min, &v_max, format, flags);
     return std::make_tuple(result, v);
   });
-  DEF6_F(InputFloat, (ImString, label, ), (float*, v, ), (float, step, = 0.0f), (float, step_fast, = 0.0f), (ImString, format, = "%.3f"), (ImGuiInputTextFlags, flags, = 0), {
-    const auto result = ImGui::InputFloat(label, v, step, step_fast, format, flags);
-    return std::make_tuple(result, *v);
+  DEF6_F(InputFloat, (ImString, label, ), (float, v, ), (float, step, = 0.0f), (float, step_fast, = 0.0f), (ImString, format, = "%.3f"), (ImGuiInputTextFlags, flags, = 0), {
+    const auto result = ImGui::InputFloat(label, &v, step, step_fast, format, flags);
+    return std::make_tuple(result, v);
   });
   DEF4_F(InputFloatN, (ImString, label, ), (std::vector<float>, v, ), (ImString, format, = "%.3f"), (ImGuiInputTextFlags, flags, = 0), {
     const auto result = ImGui::InputScalarN(label, ImGuiDataType_Float, v.data(), v.size(), NULL, NULL, format, flags);
     return std::make_tuple(result, v);
   });
-  DEF5_F(InputInt, (ImString, label, ), (int*, v, ), (int, step, = 1), (int, step_fast, = 100), (ImGuiInputTextFlags, flags, = 0), {
-    const auto result = ImGui::InputInt(label, v, step, step_fast, flags);
-    return std::make_tuple(result, *v);
+  DEF5_F(InputInt, (ImString, label, ), (int, v, ), (int, step, = 1), (int, step_fast, = 100), (ImGuiInputTextFlags, flags, = 0), {
+    const auto result = ImGui::InputInt(label, &v, step, step_fast, flags);
+    return std::make_tuple(result, v);
   });
   DEF3_F(InputIntN, (ImString, label, ), (std::vector<int>, v, ), (ImGuiInputTextFlags, flags, = 0), {
     const auto result = ImGui::InputScalarN(label, ImGuiDataType_S32, v.data(), v.size(), NULL, NULL, "%d", flags);
     return std::make_tuple(result, v);
   });
-  DEF6_F(InputDouble, (ImString, label, ), (double*, v, ), (double, step, = 0.0), (double, step_fast, = 0.0), (ImString, format, = "%.6f"), (ImGuiInputTextFlags, flags, = 0), {
-    const auto result = ImGui::InputDouble(label, v, step, step_fast, format, flags);
-    return std::make_tuple(result, *v);
+  DEF6_F(InputDouble, (ImString, label, ), (double, v, ), (double, step, = 0.0), (double, step_fast, = 0.0), (ImString, format, = "%.6f"), (ImGuiInputTextFlags, flags, = 0), {
+    const auto result = ImGui::InputDouble(label, &v, step, step_fast, format, flags);
+    return std::make_tuple(result, v);
   });
   DEF3_F(InputText, (ImString, label, ), (std::string, text, ), (ImGuiInputTextFlags, flags, = 0), {
     const auto result = ImGui::InputText(label, &text, flags);
@@ -1260,15 +1260,16 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF0(TreePop);
   DEF0(GetTreeNodeToLabelSpacing);
   DEF2(CollapsingHeader, (ImString, label, ), (ImGuiTreeNodeFlags, flags, = 0));
-  DEF3_F(CollapsingHeader2, (ImString, label, ), (bool*, p_visible, ), (ImGuiTreeNodeFlags, flags, = 0), {
-    const auto result = ImGui::CollapsingHeader(label, p_visible, flags);
-    return std::make_tuple(result, *p_visible);
+  DEF3_F(CollapsingHeader2, (ImString, label, ), (std::optional<bool>, p_visible, ), (ImGuiTreeNodeFlags, flags, = 0), {
+    bool visible = p_visible.value_or(true);
+    const auto result = ImGui::CollapsingHeader(label, p_visible.has_value() ? &visible : nullptr, flags);
+    return std::make_tuple(result, visible);
   });
   DEF2(SetNextItemOpen, (bool, is_open, ), (ImGuiCond, cond, = 0));
   DEF4(Selectable, (ImString, label, ), (bool, selected, = false), (ImGuiSelectableFlags, flags, = 0), (const ImVec2&, size, = ImVec2_Zero));
-  DEF4_F(Selectable2, (ImString, label, ), (bool*, p_selected, ), (ImGuiSelectableFlags, flags, = 0), (const ImVec2&, size, = ImVec2_Zero), {
-    const auto result = ImGui::Selectable(label, p_selected, flags, size);
-    return std::make_tuple(result, *p_selected);
+  DEF4_F(Selectable2, (ImString, label, ), (bool, p_selected, .none(false)), (ImGuiSelectableFlags, flags, = 0), (const ImVec2&, size, = ImVec2_Zero), {
+    const auto result = ImGui::Selectable(label, &p_selected, flags, size);
+    return std::make_tuple(result, p_selected);
   });
   DEF2(BeginListBox, (ImString, label, ), (const ImVec2&, size, = ImVec2_Zero));
   DEF0(EndListBox);
@@ -1339,9 +1340,10 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF0(GetColumnsCount);
   DEF2(BeginTabBar, (ImString, str_id, ), (ImGuiTabBarFlags, flags, = 0));
   DEF0(EndTabBar);
-  DEF3_F(BeginTabItem, (ImString, label, ), (bool*, p_open, ), (ImGuiTabItemFlags, flags, = 0), {
-    const auto result = ImGui::BeginTabItem(label, p_open, flags);
-    return std::make_tuple(result, p_open ? *p_open : true);
+  DEF3_F(BeginTabItem, (ImString, label, ), (std::optional<bool>, p_open, ), (ImGuiTabItemFlags, flags, = 0), {
+    bool open = p_open.value_or(true);
+    const auto result = ImGui::BeginTabItem(label, p_open.has_value() ? &open : nullptr, flags);
+    return std::make_tuple(result, open);
   });
   // Convenience overload for non-closable tab items.
   // This function returns a boolean so you can call it directly in an if condition.
@@ -1390,8 +1392,20 @@ PYBIND11_MODULE(dear_imgui, m) {
   });
   DEF1(ColorConvertU32ToFloat4, (ImU32, in, ));
   DEF1(ColorConvertFloat4ToU32, (const ImVec4&, in, ));
-  DEF6(ColorConvertRGBtoHSV, (float, r, ), (float, g, ), (float, b, ), (float&, out_h, ), (float&, out_s, ), (float&, out_v, ));
-  DEF6(ColorConvertHSVtoRGB, (float, h, ), (float, s, ), (float, v, ), (float&, out_r, ), (float&, out_g, ), (float&, out_b, ));
+  DEF3_F(ColorConvertRGBtoHSV, (float, r, ), (float, g, ), (float, b, ), {
+    float h = 0.0f;
+    float s = 0.0f;
+    float v = 0.0f;
+    ImGui::ColorConvertRGBtoHSV(r, g, b, h, s, v);
+    return std::make_tuple(h, s, v);
+  });
+  DEF3_F(ColorConvertHSVtoRGB, (float, h, ), (float, s, ), (float, v, ), {
+    float r = 0.0f;
+    float g = 0.0f;
+    float b = 0.0f;
+    ImGui::ColorConvertHSVtoRGB(h, s, v, r, g, b);
+    return std::make_tuple(r, g, b);
+  });
   DEF1(IsKeyDown, (ImGuiKey, key, ));
   DEF2(IsKeyPressed, (ImGuiKey, key, ), (bool, repeat, = true));
   DEF1(IsKeyReleased, (ImGuiKey, key, ));

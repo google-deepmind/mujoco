@@ -42,6 +42,14 @@ class DearImguiTest(absltest.TestCase):
       imgui.End()
       imgui.Render()
 
+  @contextlib.contextmanager
+  def _tab_bar(self, name: str) -> Iterator[None]:
+    self.assertTrue(imgui.BeginTabBar(name))
+    try:
+      yield
+    finally:
+      imgui.EndTabBar()
+
   def test_begin_p_open_none_and_bool(self):
     imgui.NewFrame()
     opened_default, open_default = imgui.Begin('DefaultWindow')
@@ -87,6 +95,131 @@ class DearImguiTest(absltest.TestCase):
       opened_false, open_false = imgui.BeginPopupModal('ModalClosed', False)
       self.assertFalse(opened_false)
       self.assertFalse(open_false)
+
+  def test_begin_tab_item_overloads(self):
+    no_tooltip = imgui.TabItemFlags.NoTooltip
+    non_closable_cases = [
+        ('Tab1', lambda: imgui.BeginTabItem('Tab1')),
+        (
+            'TabFlagsInt',
+            lambda: imgui.BeginTabItem('TabFlagsInt', int(no_tooltip)),
+        ),
+        (
+            'TabFlagsEnum',
+            lambda: imgui.BeginTabItem('TabFlagsEnum', no_tooltip),
+        ),
+        (
+            'TabFlagsKw',
+            lambda: imgui.BeginTabItem('TabFlagsKw', flags=no_tooltip),
+        ),
+    ]
+    closable_cases = [
+        ('TabTrue', lambda: imgui.BeginTabItem('TabTrue', True)),
+        (
+            'TabTrueFlags',
+            lambda: imgui.BeginTabItem('TabTrueFlags', True, int(no_tooltip)),
+        ),
+    ]
+    with self._frame(), self._tab_bar('TabBar'):
+      for name, call in non_closable_cases:
+        with self.subTest(name):
+          res = call()
+          try:
+            self.assertIsInstance(res, bool)
+          finally:
+            if res:
+              imgui.EndTabItem()
+
+      for name, call in closable_cases:
+        with self.subTest(name):
+          res = call()
+          try:
+            self.assertIsInstance(res, tuple)
+            self.assertTrue(res[1])
+          finally:
+            if isinstance(res, tuple) and res[0]:
+              imgui.EndTabItem()
+
+      self.assertEqual(imgui.BeginTabItem('TabFalse', False), (False, False))
+
+  def test_begin_tab_item_p_open_none(self):
+    no_tooltip = int(imgui.TabItemFlags.NoTooltip)
+    # Dedicated tab bars verify that p_open=None passes nullptr (visible and
+    # selected as the sole tab) rather than converting None to False.
+    cases = [
+        ('NoneTabBar', lambda: imgui.BeginTabItem('TabNone', None)),
+        (
+            'NoneFlagsTabBar',
+            lambda: imgui.BeginTabItem('TabNoneFlags', None, no_tooltip),
+        ),
+        (
+            'KwNoneTabBar',
+            lambda: imgui.BeginTabItem(
+                'TabKwNone', p_open=None, flags=no_tooltip
+            ),
+        ),
+    ]
+    with self._frame():
+      for bar_name, call in cases:
+        with self.subTest(bar_name), self._tab_bar(bar_name):
+          self.assertEqual(call(), (True, True))
+          imgui.EndTabItem()
+
+  def test_scalar_output_widgets_and_none_rejection(self):
+    with self._frame():
+      self.assertEqual(imgui.Checkbox('ChkT', True), (False, True))
+      self.assertEqual(imgui.Checkbox('ChkF', False), (False, False))
+
+      default_open = int(imgui.TreeNodeFlags.DefaultOpen)
+      self.assertEqual(
+          imgui.CollapsingHeader2('HdrTrue', True, default_open), (True, True)
+      )
+      self.assertEqual(
+          imgui.CollapsingHeader2('HdrFalse', False, default_open),
+          (False, False),
+      )
+      self.assertEqual(
+          imgui.CollapsingHeader2('HdrNone', None, default_open), (True, True)
+      )
+
+      self.assertEqual(imgui.Selectable2('SelT', True), (False, True))
+      self.assertEqual(imgui.Selectable2('SelF', False), (False, False))
+      self.assertEqual(imgui.DragInt('DI', 7), (False, 7))
+      self.assertEqual(imgui.SliderInt('SI', 3, 0, 10), (False, 3))
+      self.assertEqual(imgui.InputInt('II', 42), (False, 42))
+
+      float_widgets = [
+          ('DragFloat', imgui.DragFloat('DF', 1.5), 1.5, 5),
+          ('SliderFloat', imgui.SliderFloat('SF', 0.25, 0.0, 1.0), 0.25, 5),
+          ('SliderAngle', imgui.SliderAngle('SA', 0.5), 0.5, 5),
+          ('InputFloat', imgui.InputFloat('IF', 2.5), 2.5, 5),
+          ('InputDouble', imgui.InputDouble('ID', 3.14159265), 3.14159265, 7),
+      ]
+      for name, (changed, val), expected, places in float_widgets:
+        with self.subTest(name):
+          self.assertFalse(changed)
+          self.assertAlmostEqual(val, expected, places=places)
+
+      for name, call in [
+          ('Checkbox', lambda: imgui.Checkbox('ChkNone', None)),
+          ('Selectable2', lambda: imgui.Selectable2('SelNone', None)),
+          ('DragFloat', lambda: imgui.DragFloat('DFNone', None)),
+          ('DragInt', lambda: imgui.DragInt('DINone', None)),
+      ]:
+        with self.subTest(name), self.assertRaises(TypeError):
+          call()
+
+  def test_color_convert_rgb_hsv_roundtrip(self):
+    h, s, v = imgui.ColorConvertRGBtoHSV(1.0, 0.0, 0.0)
+    self.assertAlmostEqual(h, 0.0, places=5)
+    self.assertAlmostEqual(s, 1.0, places=5)
+    self.assertAlmostEqual(v, 1.0, places=5)
+
+    h, s, v = imgui.ColorConvertRGBtoHSV(0.2, 0.6, 0.8)
+    r, g, b = imgui.ColorConvertHSVtoRGB(h, s, v)
+    self.assertAlmostEqual(r, 0.2, places=5)
+    self.assertAlmostEqual(g, 0.6, places=5)
+    self.assertAlmostEqual(b, 0.8, places=5)
 
   def test_push_id_get_id_and_calc_text_size_safety(self):
     with self._frame():

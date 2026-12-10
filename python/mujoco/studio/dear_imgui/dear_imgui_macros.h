@@ -83,12 +83,15 @@
 //
 //   2. Output pointer parameters (e.g., Checkbox, SliderFloat)
 //
-//      Python doesn't have output pointers, so return modified values as a
-//      tuple:
+//      Python doesn't have output pointers. Accept the scalar by value, pass
+//      its address to C++, and return modified values as a tuple. For required
+//      bool parameters, add .none(false) so Python None raises TypeError
+//      instead of silently converting to false; for nullable bool* parameters
+//      (e.g., p_open), use std::optional<bool> and pass nullptr when unset:
 //
-//        DEF2_F(Checkbox, (ImString, label, ), (bool*, v, ), {
-//          auto result = NAMESPACE::Checkbox(label, v);
-//          return std::make_tuple(result, *v);
+//        DEF2_F(Checkbox, (ImString, label, ), (bool, v, .none(false)), {
+//          auto result = NAMESPACE::Checkbox(label, &v);
+//          return std::make_tuple(result, v);
 //        });
 //
 //   3. Type conversions (e.g., Image, ImageButton)
