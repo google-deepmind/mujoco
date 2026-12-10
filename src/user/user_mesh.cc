@@ -266,6 +266,14 @@ mjCMesh::mjCMesh(const mjCMesh& other) {
 
 mjCMesh& mjCMesh::operator=(const mjCMesh& other) {
   if (this != &other) {
+    if (this->center_) {
+      mju_free(this->center_);
+      this->center_ = nullptr;
+    }
+    if (this->graph_) {
+      mju_free(this->graph_);
+      this->graph_ = nullptr;
+    }
     this->spec                    = other.spec;
     *static_cast<mjCMesh_*>(this) = static_cast<const mjCMesh_&>(other);
     *static_cast<mjsMesh*>(this)  = static_cast<const mjsMesh&>(other);
@@ -273,15 +281,11 @@ mjCMesh& mjCMesh::operator=(const mjCMesh& other) {
       size_t ncenter = 3 * other.nface() * sizeof(double);
       this->center_  = (double*)mju_malloc(ncenter);
       memcpy(this->center_, other.center_, ncenter);
-    } else {
-      this->center_ = nullptr;
     }
     if (other.graph_) {
-      size_t szgraph = szgraph_ * sizeof(int);
+      size_t szgraph = other.szgraph_ * sizeof(int);
       this->graph_   = (int*)mju_malloc(szgraph);
       memcpy(this->graph_, other.graph_, szgraph);
-    } else {
-      this->graph_ = nullptr;
     }
   }
   PointToLocal();
@@ -605,7 +609,6 @@ void mjCMesh::CacheMesh(mjCCache* cache, const mjResource* resource) {
                      (sizeof(int) * npolygonvert()) +
                      (sizeof(double) * polygon_normals_.size()) +
                      (sizeof(int) * (szgraph_ ? npolygonmap() : 0)) +
-                     (sizeof(double) * 18) +
                      tree_.Size() +
                      octree_.Size();
 
@@ -735,7 +738,7 @@ void mjCMesh::ProcessVertices(const std::vector<float>& vert, bool remove_repeat
     for (int i = 0; i < nvert / 3; ++i) {
       const float* v = &vert[3 * i];
       if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) {
-        throw mjCError(this, "vertex coordinate %d is not finite", nullptr, i);
+        throw mjCError(this, "vertex %d has non-finite coordinates", nullptr, i);
       }
       vert_.push_back(v[0]);
       vert_.push_back(v[1]);
@@ -753,7 +756,7 @@ void mjCMesh::ProcessVertices(const std::vector<float>& vert, bool remove_repeat
     const float* v = &vert[i];
 
     if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) {
-      throw mjCError(this, "vertex coordinate %d is not finite", nullptr, i);
+      throw mjCError(this, "vertex %d has non-finite coordinates", nullptr, i / 3);
     }
 
     VertexKey key = {v[0], v[1], v[2]};
@@ -2181,6 +2184,7 @@ void mjCMesh::MakeGraph(const double* dvert) {
     qh_memfreeshort(qh, &curlong, &totlong);
     if (graph_) {
       mju_free(graph_);
+      graph_   = nullptr;
       szgraph_ = 0;
     }
 

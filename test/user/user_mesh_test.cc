@@ -2022,7 +2022,32 @@ TEST_F(MjCMeshTest, NaNConvexHullDisallowed) {
   std::array<char, 1024> error;
   MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
   EXPECT_THAT(model.get(), testing::IsNull());
-  EXPECT_THAT(error.data(), HasSubstr("vertex coordinate 0 is not finite"));
+  EXPECT_THAT(error.data(), HasSubstr("vertex 0 has non-finite coordinates"));
+}
+
+TEST_F(MjCMeshTest, NaNVertexIndexReported) {
+  // flexcomp file loading calls ProcessVertices with remove_repeated = true
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="flex" type="mesh" file="bad.stl"/>
+    </worldbody>
+  </mujoco>
+  )";
+  const std::uint32_t ntri = 1;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float tri[12] = {0, 0, 1, 0, 0, 0, 0, nan, 0, 0, 1, 0};
+  std::array<char, 80 + sizeof(ntri) + sizeof(tri) + 2> buf = {};
+  std::memcpy(buf.data() + 80, &ntri, sizeof(ntri));
+  std::memcpy(buf.data() + 80 + sizeof(ntri), tri, sizeof(tri));
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  mj_addBufferVFS(&vfs, "bad.stl", buf.data(), buf.size());
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size(), &vfs);
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("vertex 1 has non-finite coordinates"));
+  mj_deleteVFS(&vfs);
 }
 
 TEST_F(MjCMeshTest, InvalidIndexInFace) {

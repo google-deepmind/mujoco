@@ -1608,8 +1608,8 @@ class mjCMesh : public mjCMesh_, private mjsMesh {
   int* GraphFaces() const { return graph_ + 2 + 3 * (graph_[0] + graph_[1]); }
 
   // mesh data to be copied into mjModel
-  double* center_;  // face circumcenter data (3*nface)
-  int*    graph_;   // convex graph data
+  double* center_ = nullptr;  // face circumcenter data (3*nface)
+  int*    graph_  = nullptr;  // convex graph data
 
   // mesh data for collision detection
   std::vector<std::vector<int>> polygons_;         // polygons of the mesh
