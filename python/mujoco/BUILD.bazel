@@ -4,7 +4,7 @@
 load("@bazel_skylib//lib:selects.bzl", "selects")
 load("@pybind11_bazel//:build_defs.bzl", "pybind_library")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_library.bzl", "py_library", "py_stub_library")
 load("@rules_python//python:py_test.bzl", "py_test")
 load("//plugin:mujoco_plugin.bzl", "mujoco_plugin")
 load("//python/mujoco:build_defs.bzl", "mujoco_pybind_extension")
@@ -83,6 +83,20 @@ py_library(
         "//python/mujoco/pypi:numpy",  # buildcleaner: keep
         "//python/mujoco/pypi:pyopengl",
         "//python/mujoco/rendering",
+    ],
+)
+
+py_stub_library(
+    name = "typestubs",
+    srcs = [
+        "_batch.pyi",
+        "_callbacks.pyi",
+        "_constants.pyi",
+        "_enums.pyi",
+        "_errors.pyi",
+        "_functions.pyi",
+        "_render.pyi",
+        "_structs.pyi",
     ],
 )
 
