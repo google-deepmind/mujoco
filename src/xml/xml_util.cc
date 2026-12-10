@@ -202,7 +202,8 @@ void AccumulateFiles(std::unordered_set<string>& files,
   std::stack<std::pair<XMLElement*, FilePath>>   elements;
   elements.push({root, model_dir});
   while (!elements.empty()) {
-    auto [elem, dir] = elements.top();
+    XMLElement* elem = elements.top().first;
+    FilePath    dir  = std::move(elements.top().second);
     elements.pop();
 
     if (!std::strcmp(elem->Value(), "include")) {
