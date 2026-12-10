@@ -1662,21 +1662,6 @@ bool mjCFlexcomp::MakeBox(char* error, int error_sz, int dim, bool open) {
 }
 
 
-// copied from user_mesh.cc
-template <typename T>
-static T* VecToArray(std::vector<T>& vector, bool clear = true) {
-  if (vector.empty())
-    return nullptr;
-  else {
-    int n    = (int)vector.size();
-    T*  cvec = (T*)mju_malloc(n * sizeof(T));
-    memcpy(cvec, vector.data(), n * sizeof(T));
-    if (clear) { vector.clear(); }
-    return cvec;
-  }
-}
-
-
 // map points of a compiled mesh from its inertial frame back to the asset frame, i.e. undo the
 // translation to the center of mass and the rotation to the principal axes; the user
 // transformations (scale, refpos, refquat) remain applied, as for geoms
@@ -4548,16 +4533,6 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     }
   }
 
-  // placeholder for setting plugins parameters, currently not used
-  for (const auto& vbodyid : vertbodyid) {
-    if (vbodyid < 0) { continue; }
-    if (model->Bodies()[vbodyid]->plugin.element) {
-      mjCPlugin* plugin_instance =
-          static_cast<mjCPlugin*>(model->Bodies()[vbodyid]->plugin.element);
-      if (!plugin_instance) { throw mjCError(this, "plugin instance not found"); }
-    }
-  }
-
   // create shell fragments
   CreateShell();
 
@@ -5084,12 +5059,9 @@ std::vector<double> mjCFlex::ComputeUnrotatedNodePositions(const std::vector<dou
     }
 
     // normalize to get rotation matrix columns (valid for regular grids)
-    double li = mjuu_normvec(R0 + 0, 3);
-    double lj = mjuu_normvec(R0 + 3, 3);
-    double lk = mjuu_normvec(R0 + 6, 3);
-    (void)li;
-    (void)lj;
-    (void)lk;
+    mjuu_normvec(R0 + 0, 3);
+    mjuu_normvec(R0 + 3, 3);
+    mjuu_normvec(R0 + 6, 3);
 
     // assert R0 is orthonormal (rows are the normalized edge vectors)
     for (int a = 0; a < 3; a++) {

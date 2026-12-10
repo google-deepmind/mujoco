@@ -35,10 +35,6 @@
 #include <mujoco/mjspecmacro.h>
 #include "user/user_api.h"
 
-#ifdef MUJOCO_TINYOBJLOADER_IMPL
-  #define TINYOBJLOADER_IMPLEMENTATION
-#endif
-
 #if defined(__clang__)
   #pragma clang diagnostic push
   #pragma clang diagnostic ignored "-Wgnu-anonymous-struct"
@@ -185,6 +181,43 @@ static double triangle(
 template <typename T>
 static void ReadFromBuffer(T* dst, const char* src) {
   std::memcpy(dst, src, sizeof(T));
+}
+
+
+// resolve meshdir + file relative to the compiler's owning spec and open it
+static mjResource* OpenAssetResource(const mjCModel*    model,
+                                     const mjsCompiler* compiler,
+                                     const std::string& file,
+                                     const mjVFS*       vfs) {
+  FilePath filename    = FilePath(mjs_getString(compiler->meshdir)) + FilePath(file);
+  mjSpec*  owning_spec = model->FindSpec(compiler);
+  return mjCBase::LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
+}
+
+
+// flatten ragged index lists into contiguous buffer with offset and count arrays
+static void CopyPackedVectors(
+    const std::vector<std::vector<int>>& groups, int* flat, int* adr, int* num, int base_adr) {
+  int n = groups.size(), count = 0;
+  for (int i = 0; i < n; ++i) {
+    const auto& group = groups[i];
+    int         m = num[i] = group.size();
+    adr[i]                 = base_adr + count;
+    if (m) { std::memcpy(flat + count, group.data(), m * sizeof(int)); }
+    count += m;
+  }
+}
+
+
+// compute unit triangle normal and edge-cross magnitude (twice the area)
+static double FaceNormalAndArea(double nrm[3], const double* dvert, const int vertid[3]) {
+  double vec01[3], vec02[3];
+  for (int j = 0; j < 3; j++) {
+    vec01[j] = dvert[3 * vertid[1] + j] - dvert[3 * vertid[0] + j];
+    vec02[j] = dvert[3 * vertid[2] + j] - dvert[3 * vertid[0] + j];
+  }
+  mjuu_crossvec(nrm, vec01, vec02);
+  return mjuu_normvec(nrm, 3);
 }
 
 
@@ -861,16 +894,9 @@ void mjCMesh::TryCompile(const mjVFS* vfs) {
       resource_ = nullptr;
     }
 
-    // copy paths from model if not already defined
-    FilePath meshdir;
-    meshdir = FilePath(mjs_getString(compiler->meshdir));
-
     // remove path from file if necessary
     if (model->spec.strippath) { file_ = mjuu_stripLocalPath(file_); }
-
-    mjSpec*  owning_spec = model->FindSpec(compiler);
-    FilePath filename    = meshdir + FilePath(file_);
-    resource_            = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
+    resource_ = OpenAssetResource(model, compiler, file_, vfs);
 
     // set content type before the cache lookup, so it does not depend on a cache hit
     content_type_ = GetAssetContentType(resource_->name, content_type_);
@@ -882,46 +908,25 @@ void mjCMesh::TryCompile(const mjVFS* vfs) {
       LoadFromResource(resource_);
 
       // check repeated mesh data
-      if (!normal_.empty() && !spec_normal_.empty()) {
-        throw mjCError(this, "repeated normal specification");
-      } else if (normal_.empty()) {
-        normal_ = spec_normal_;
-      }
-      if (!texcoord_.empty() && !spec_texcoord_.empty()) {
-        throw mjCError(this, "repeated texcoord specification");
-      } else if (texcoord_.empty()) {
-        texcoord_ = spec_texcoord_;
-      }
-      if (!face_.empty() && !spec_face_.empty()) {
-        throw mjCError(this, "repeated face specification");
-      } else if (face_.empty()) {
-        face_ = spec_face_;
-      }
+      auto merge_spec = [this](auto& dst, const auto& src, const char* label) {
+        if (!dst.empty() && !src.empty()) {
+          throw mjCError(this, "repeated %s specification", label);
+        } else if (dst.empty()) {
+          dst = src;
+        }
+      };
+      merge_spec(normal_, spec_normal_, "normal");
+      merge_spec(texcoord_, spec_texcoord_, "texcoord");
+      merge_spec(face_, spec_face_, "face");
       if (!vert_.empty() && !spec_vert_.empty()) {
         throw mjCError(this, "repeated vertex specification");
       } else if (vert_.empty()) {
         ProcessVertices(spec_vert_);
       }
-      if (!facenormal_.empty() && !spec_facenormal_.empty()) {
-        throw mjCError(this, "repeated facenormal specification");
-      } else if (facenormal_.empty()) {
-        facenormal_ = spec_facenormal_;
-      }
-      if (!facetexcoord_.empty() && !spec_facetexcoord_.empty()) {
-        throw mjCError(this, "repeated facetexcoord specification");
-      } else if (facetexcoord_.empty()) {
-        facetexcoord_ = spec_facetexcoord_;
-      }
-      if (!node_.empty() && !spec_node_.empty()) {
-        throw mjCError(this, "repeated node specification");
-      } else if (node_.empty()) {
-        node_ = spec_node_;
-      }
-      if (!tet_.empty() && !spec_tet_.empty()) {
-        throw mjCError(this, "repeated tet specification");
-      } else if (tet_.empty()) {
-        tet_ = spec_tet_;
-      }
+      merge_spec(facenormal_, spec_facenormal_, "facenormal");
+      merge_spec(facetexcoord_, spec_facetexcoord_, "facetexcoord");
+      merge_spec(node_, spec_node_, "node");
+      merge_spec(tet_, spec_tet_, "tet");
     }
   } else if (plugin.active) {
     LoadSDF();  // create using marching cubes
@@ -1060,14 +1065,7 @@ int mjCMesh::nhullblk() const {
 
 
 void mjCMesh::CopyPolygons(int* verts, int* adr, int* num, int poly_adr) const {
-  int n = polygons_.size(), count = 0;
-  for (int i = 0; i < n; ++i) {
-    const auto& poly = polygons_[i];
-    int         m = num[i] = poly.size();
-    adr[i]                 = poly_adr + count;
-    if (m) { std::memcpy(verts + count, poly.data(), m * sizeof(int)); }
-    count += m;
-  }
+  CopyPackedVectors(polygons_, verts, adr, num, poly_adr);
 }
 
 
@@ -1078,14 +1076,7 @@ void mjCMesh::CopyPolygonMap(int* faces, int* adr, int* num, int poly_adr) const
     std::fill_n(adr, nv, poly_adr);
     return;
   }
-  int n = polygon_map_.size(), count = 0;
-  for (int i = 0; i < n; ++i) {
-    const auto& pmap = polygon_map_[i];
-    int         m = num[i] = pmap.size();
-    adr[i]                 = poly_adr + count;
-    if (m) { std::memcpy(faces + count, pmap.data(), m * sizeof(int)); }
-    count += m;
-  }
+  CopyPackedVectors(polygon_map_, faces, adr, num, poly_adr);
 }
 
 
@@ -1328,14 +1319,10 @@ void mjCMesh::LoadMSH(mjResource* resource, bool remove_repeated) {
   // allocate and copy
   using UnalignedFloat     = char[sizeof(float)];
   auto               fdata = reinterpret_cast<UnalignedFloat*>(buffer + 4 * sizeof(int));
-  std::vector<float> vert;
-  int                nvert = 0;
-  if (nvbuf) {
-    vert.assign(3 * nvbuf, 0);
-    nvert = 3 * nvbuf;
-    memcpy(vert.data(), fdata, nvert * sizeof(float));
-    fdata += nvert;
-  }
+  int                nvert = 3 * nvbuf;
+  std::vector<float> vert(nvert, 0);
+  memcpy(vert.data(), fdata, nvert * sizeof(float));
+  fdata += nvert;
   if (nnbuf) {
     normal_.assign(nvert, 0);
     memcpy(normal_.data(), fdata, nvert * sizeof(float));
@@ -1917,9 +1904,6 @@ void mjCMesh::CheckInitialMesh() const {
         "texcoord must be 2*nv if face texcoord indices are not provided in an OBJ file");
   }
 
-  // require vertices
-  if (vert_.empty()) { throw mjCError(this, "no vertices"); }
-
   // check vertices exist
   int nv = nvert(), nf = face_.size();
   for (int i = 0; i < nf; i++) {
@@ -2195,20 +2179,9 @@ void mjCMesh::CopyGraph() {
   // only if face data is missing
   if (!face_.empty()) { return; }
 
-  // get info from graph, allocate
-  int numvert = graph_[0];
-  face_.assign(3 * graph_[1], 0);
-
-  // copy faces
-  for (int i = 0; i < nface(); i++) {
-    // address in graph
-    int j = 2 + 3 * numvert + 3 * nface() + 3 * i;
-
-    // copy
-    face_[3 * i + 0] = graph_[j + 0];
-    face_[3 * i + 1] = graph_[j + 1];
-    face_[3 * i + 2] = graph_[j + 2];
-  }
+  // copy faces from convex hull graph
+  const int* faces = GraphFaces();
+  face_.assign(faces, faces + 3 * graph_[1]);
 }
 
 
@@ -2485,58 +2458,6 @@ void mjCMesh::MakeSupersphere(int res, double e, double n) {
 }
 
 
-// make a mesh of a torus (subsumed by supertorus, kept for reference only)
-void mjCMesh::MakeTorus(int res, double radius) {
-  // allocate vertices and faces
-  int                nvert = res * res;
-  int                nface = res * res * 2;
-  std::vector<float> vert(3 * nvert);
-  std::vector<int>   face(3 * nface);
-
-  // generate vertices
-  for (int i = 0; i < res; ++i) {
-    for (int j = 0; j < res; ++j) {
-      double u           = 2 * mjPI * i / res;
-      double v           = 2 * mjPI * j / res;
-      int    vidx        = i * res + j;
-      vert[3 * vidx + 0] = (1 + radius * cos(v)) * cos(u);
-      vert[3 * vidx + 1] = (1 + radius * cos(v)) * sin(u);
-      vert[3 * vidx + 2] = radius * sin(v);
-    }
-  }
-
-  // generate faces
-  int fidx = 0;
-  for (int i = 0; i < res; ++i) {
-    for (int j = 0; j < res; ++j) {
-      int i_next = (i + 1) % res;
-      int j_next = (j + 1) % res;
-
-      int v1 = i * res + j;
-      int v2 = i_next * res + j;
-      int v3 = i_next * res + j_next;
-      int v4 = i * res + j_next;
-
-      // first triangle
-      face[3 * fidx + 0] = v1;
-      face[3 * fidx + 1] = v2;
-      face[3 * fidx + 2] = v4;
-      fidx++;
-
-      // second triangle
-      face[3 * fidx + 0] = v2;
-      face[3 * fidx + 1] = v3;
-      face[3 * fidx + 2] = v4;
-      fidx++;
-    }
-  }
-
-  // save vertices and faces
-  mjs_setFloat(spec.uservert, vert.data(), vert.size());
-  mjs_setInt(spec.userface, face.data(), face.size());
-}
-
-
 // make a mesh of a supertoroid, see https://en.wikipedia.org/wiki/Supertoroid
 void mjCMesh::MakeSupertorus(int res, double radius, double s, double t) {
   // allocate vertices and faces
@@ -2615,10 +2536,6 @@ void mjCMesh::MakeWedge(int resolution[2], double fov[2], double gamma) {
 
 // make a mesh of a rectangle
 void mjCMesh::MakeRect(int resolution[2]) {
-  std::vector<double> x_edges(resolution[0] + 1, 0);
-  std::vector<double> y_edges(resolution[1] + 1, 0);
-  LinSpace(-1, 1, resolution[0] + 1, x_edges.data());
-  LinSpace(-1, 1, resolution[1] + 1, y_edges.data());
   std::vector<float> uservert(3 * resolution[0] * resolution[1], 0);
   std::vector<float> usernormal(9 * resolution[0] * resolution[1], 0);
   std::vector<int>   userface(6 * (resolution[0] - 1) * (resolution[1] - 1), 0);
@@ -2682,6 +2599,10 @@ void mjCMesh::MakeCone(int nedge, double radius) {
 
 // get point id from box coordinates and side (+1 reserves index 0 for the center vertex)
 static int BoxID(int ix, int iy, int iz, const int count[3]) {
+  int nxy = count[0] * count[1];
+  int nxz = count[0] * (count[2] - 2);
+  int nyz = (count[1] - 2) * (count[2] - 2);
+
   // side iz=0
   if (iz == 0) {
     return ix * count[1] + iy + 1;
@@ -2689,38 +2610,27 @@ static int BoxID(int ix, int iy, int iz, const int count[3]) {
 
   // side iz=max
   else if (iz == count[2] - 1) {
-    return count[0] * count[1] + ix * count[1] + iy + 1;
+    return nxy + ix * count[1] + iy + 1;
   }
 
   // side iy=0
   else if (iy == 0) {
-    return 2 * count[0] * count[1] + ix * (count[2] - 2) + iz - 1 + 1;
+    return 2 * nxy + ix * (count[2] - 2) + iz;
   }
 
   // side iy=max
   else if (iy == count[1] - 1) {
-    return 2 * count[0] * count[1] + count[0] * (count[2] - 2) + ix * (count[2] - 2) + iz - 1 + 1;
+    return 2 * nxy + nxz + ix * (count[2] - 2) + iz;
   }
 
   // side ix=0
   else if (ix == 0) {
-    return 2 * count[0] * count[1] +
-           2 * count[0] * (count[2] - 2) +
-           (iy - 1) * (count[2] - 2) +
-           iz -
-           1 +
-           1;
+    return 2 * nxy + 2 * nxz + (iy - 1) * (count[2] - 2) + iz;
   }
 
   // side ix=max
   else {
-    return 2 * count[0] * count[1] +
-           2 * count[0] * (count[2] - 2) +
-           (count[1] - 2) * (count[2] - 2) +
-           (iy - 1) * (count[2] - 2) +
-           iz -
-           1 +
-           1;
+    return 2 * nxy + 2 * nxz + nyz + (iy - 1) * (count[2] - 2) + iz;
   }
 }
 
@@ -2996,25 +2906,23 @@ static void BoxData(std::vector<double>& points,
   // add points
   int              n = 0;
   std::vector<int> idx(count[0] * count[1] * count[2]);
+  auto             add_point = [&](int ix, int iy, int iz, int u, int v) {
+    int ijk[3] = {ix, iy, iz};
+    BoxProject(pos, ix, iy, iz, count, spacing, shape);
+    points.insert(points.end(), {pos[0], pos[1], pos[2]});
+    idx[mat2lin(ix, iy, iz, count)] = n++;
+    if (needtex) {
+      texcoords.push_back(ijk[u] / (float)std::max(count[u] - 1, 1));
+      texcoords.push_back(ijk[v] / (float)std::max(count[v] - 1, 1));
+    }
+  };
 
   // iz=0/max
   for (int iz = 0; iz < count[2]; iz += count[2] - 1) {
     for (int ix = 0; ix < count[0]; ix++) {
       for (int iy = 0; iy < count[1]; iy++) {
         if (open && dim == 2 && iz != 0) { continue; }
-
-        // add point
-        BoxProject(pos, ix, iy, iz, count, spacing, shape);
-        points.push_back(pos[0]);
-        points.push_back(pos[1]);
-        points.push_back(pos[2]);
-        idx[mat2lin(ix, iy, iz, count)] = n++;
-
-        // add texture coordinates, if not specified explicitly
-        if (needtex) {
-          texcoords.push_back(ix / (float)std::max(count[0] - 1, 1));
-          texcoords.push_back(iy / (float)std::max(count[1] - 1, 1));
-        }
+        add_point(ix, iy, iz, 0, 1);
       }
     }
   }
@@ -3023,20 +2931,7 @@ static void BoxData(std::vector<double>& points,
   for (int iy = 0; iy < count[1]; iy += count[1] - 1) {
     for (int ix = 0; ix < count[0]; ix++) {
       for (int iz = 0; iz < count[2]; iz++) {
-        // add point
-        if (iz > 0 && ((open && dim == 2) || (iz < count[2] - 1))) {
-          BoxProject(pos, ix, iy, iz, count, spacing, shape);
-          points.push_back(pos[0]);
-          points.push_back(pos[1]);
-          points.push_back(pos[2]);
-          idx[mat2lin(ix, iy, iz, count)] = n++;
-
-          // add texture coordinates
-          if (needtex) {
-            texcoords.push_back(ix / (float)std::max(count[0] - 1, 1));
-            texcoords.push_back(iz / (float)std::max(count[2] - 1, 1));
-          }
-        }
+        if (iz > 0 && ((open && dim == 2) || (iz < count[2] - 1))) { add_point(ix, iy, iz, 0, 2); }
       }
     }
   }
@@ -3045,25 +2940,17 @@ static void BoxData(std::vector<double>& points,
   for (int ix = 0; ix < count[0]; ix += count[0] - 1) {
     for (int iy = 0; iy < count[1]; iy++) {
       for (int iz = 0; iz < count[2]; iz++) {
-        // add point
         if (iz > 0 && ((open && dim == 2) || (iz < count[2] - 1)) && iy > 0 && iy < count[1] - 1) {
-          BoxProject(pos, ix, iy, iz, count, spacing, shape);
-          points.push_back(pos[0]);
-          points.push_back(pos[1]);
-          points.push_back(pos[2]);
-          idx[mat2lin(ix, iy, iz, count)] = n++;
-
-          // add texture coordinates
-          if (needtex) {
-            texcoords.push_back(iy / (float)std::max(count[1] - 1, 1));
-            texcoords.push_back(iz / (float)std::max(count[2] - 1, 1));
-          }
+          add_point(ix, iy, iz, 1, 2);
         }
       }
     }
   }
 
   // add elements
+  auto add_quad_tets = [&](int b0, int b1, int b2, int b3) {
+    elements.insert(elements.end(), {0, b0, b1, b2, 0, b0, b3, b2});
+  };
 
   // iz=0/max
   for (int iz = 0; iz < count[2]; iz += count[2] - 1) {
@@ -3073,15 +2960,10 @@ static void BoxData(std::vector<double>& points,
 
         if (ix < count[0] - 1 && iy < count[1] - 1) {
           if (dim == 3) {
-            elements.push_back(0);
-            elements.push_back(BoxID(ix, iy, iz, count));
-            elements.push_back(BoxID(ix + 1, iy, iz, count));
-            elements.push_back(BoxID(ix + 1, iy + 1, iz, count));
-
-            elements.push_back(0);
-            elements.push_back(BoxID(ix, iy, iz, count));
-            elements.push_back(BoxID(ix, iy + 1, iz, count));
-            elements.push_back(BoxID(ix + 1, iy + 1, iz, count));
+            add_quad_tets(BoxID(ix, iy, iz, count),
+                          BoxID(ix + 1, iy, iz, count),
+                          BoxID(ix + 1, iy + 1, iz, count),
+                          BoxID(ix, iy + 1, iz, count));
           } else {
             int step1 = iz == 0 ? 1 : 0;
             int step2 = iz == 0 ? 0 : 1;
@@ -3104,15 +2986,10 @@ static void BoxData(std::vector<double>& points,
       for (int iz = 0; iz < count[2]; iz++) {
         if (ix < count[0] - 1 && iz < count[2] - 1) {
           if (dim == 3) {
-            elements.push_back(0);
-            elements.push_back(BoxID(ix, iy, iz, count));
-            elements.push_back(BoxID(ix + 1, iy, iz, count));
-            elements.push_back(BoxID(ix + 1, iy, iz + 1, count));
-
-            elements.push_back(0);
-            elements.push_back(BoxID(ix, iy, iz, count));
-            elements.push_back(BoxID(ix, iy, iz + 1, count));
-            elements.push_back(BoxID(ix + 1, iy, iz + 1, count));
+            add_quad_tets(BoxID(ix, iy, iz, count),
+                          BoxID(ix + 1, iy, iz, count),
+                          BoxID(ix + 1, iy, iz + 1, count),
+                          BoxID(ix, iy, iz + 1, count));
           } else {
             int ix0 = iy == 0 ? ix : ix + 1;
             int dx  = iy == 0 ? 1 : -1;
@@ -3135,15 +3012,10 @@ static void BoxData(std::vector<double>& points,
       for (int iz = 0; iz < count[2]; iz++) {
         if (iy < count[1] - 1 && iz < count[2] - 1) {
           if (dim == 3) {
-            elements.push_back(0);
-            elements.push_back(BoxID(ix, iy, iz, count));
-            elements.push_back(BoxID(ix, iy + 1, iz, count));
-            elements.push_back(BoxID(ix, iy + 1, iz + 1, count));
-
-            elements.push_back(0);
-            elements.push_back(BoxID(ix, iy, iz, count));
-            elements.push_back(BoxID(ix, iy, iz + 1, count));
-            elements.push_back(BoxID(ix, iy + 1, iz + 1, count));
+            add_quad_tets(BoxID(ix, iy, iz, count),
+                          BoxID(ix, iy + 1, iz, count),
+                          BoxID(ix, iy + 1, iz + 1, count),
+                          BoxID(ix, iy, iz + 1, count));
           } else {
             int iy0 = ix != 0 ? iy : iy + 1;
             int dy  = ix != 0 ? 1 : -1;
@@ -3211,21 +3083,9 @@ void mjCMesh::MakeNormal(const double* dvert) {
 
   // loop over faces, accumulate vertex normals
   for (int i = 0; i < nface(); i++) {
-    // get vertex ids
-    int vertid[3];
-    for (int j = 0; j < 3; j++) { vertid[j] = face_[3 * i + j]; }
-
-    // get triangle edges
-    double vec01[3], vec02[3];
-    for (int j = 0; j < 3; j++) {
-      vec01[j] = dvert[3 * vertid[1] + j] - dvert[3 * vertid[0] + j];
-      vec02[j] = dvert[3 * vertid[2] + j] - dvert[3 * vertid[0] + j];
-    }
-
-    // compute face normal
-    double nrm[3];
-    mjuu_crossvec(nrm, vec01, vec02);
-    double area = mjuu_normvec(nrm, 3);
+    const int* vertid = face_.data() + 3 * i;
+    double     nrm[3];
+    double     area = FaceNormalAndArea(nrm, dvert, vertid);
 
     // add normal to each vertex with weight = area
     for (int j = 0; j < 3; j++) {
@@ -3242,21 +3102,9 @@ void mjCMesh::MakeNormal(const double* dvert) {
 
     // remove contributions from faces at large angles with vertex normal
     for (int i = 0; i < nface(); i++) {
-      // get vertex ids
-      int vertid[3];
-      for (int j = 0; j < 3; j++) { vertid[j] = face_[3 * i + j]; }
-
-      // get triangle edges
-      double vec01[3], vec02[3];
-      for (int j = 0; j < 3; j++) {
-        vec01[j] = dvert[3 * vertid[1] + j] - dvert[3 * vertid[0] + j];
-        vec02[j] = dvert[3 * vertid[2] + j] - dvert[3 * vertid[0] + j];
-      }
-
-      // compute face normal
-      double nrm[3];
-      mjuu_crossvec(nrm, vec01, vec02);
-      double area = mjuu_normvec(nrm, 3);
+      const int* vertid = face_.data() + 3 * i;
+      double     nrm[3];
+      double     area = FaceNormalAndArea(nrm, dvert, vertid);
 
       // compare to vertex normal, subtract contribution if dot product too small
       for (int j = 0; j < 3; j++) {
@@ -3652,19 +3500,6 @@ mjCSkin::mjCSkin(mjCModel* _model) {
   model = _model;
   if (model) compiler = &model->spec.compiler;
 
-  // clear data
-  spec_file_.clear();
-  spec_material_.clear();
-  spec_vert_.clear();
-  spec_texcoord_.clear();
-  spec_face_.clear();
-  spec_bodyname_.clear();
-  spec_bindpos_.clear();
-  spec_bindquat_.clear();
-  spec_vertid_.clear();
-  spec_vertweight_.clear();
-
-  bodyid.clear();
   matid = -1;
 
   // point to local
@@ -3744,19 +3579,7 @@ void mjCSkin::CopyFromSpec() {
 
 
 // destructor
-mjCSkin::~mjCSkin() {
-  spec_file_.clear();
-  spec_material_.clear();
-  spec_vert_.clear();
-  spec_texcoord_.clear();
-  spec_face_.clear();
-  spec_bodyname_.clear();
-  spec_bindpos_.clear();
-  spec_bindquat_.clear();
-  spec_vertid_.clear();
-  spec_vertweight_.clear();
-  bodyid.clear();
-}
+mjCSkin::~mjCSkin() = default;
 
 
 // file as opened by Compile, which has already applied strippath to file_
@@ -3838,12 +3661,7 @@ void mjCSkin::Compile(const mjVFS* vfs) {
       throw mjCError(this, "Unknown skin file type: %s", file_.c_str());
     }
 
-    FilePath meshdir;
-    meshdir = FilePath(mjs_getString(compiler->meshdir));
-
-    FilePath    filename    = meshdir + FilePath(file_);
-    mjSpec*     owning_spec = model->FindSpec(compiler);
-    mjResource* resource    = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
+    mjResource* resource = OpenAssetResource(model, compiler, file_, vfs);
 
     try {
       LoadSKN(resource);
