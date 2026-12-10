@@ -203,7 +203,7 @@ class GlobalTable {
     T* obj = &(block->objects[local_idx]);
 
     // check if obj has been initialized
-    if (obj && ObjectKey(*obj).empty()) {
+    if (ObjectKey(*obj).empty()) {
       return nullptr;
     }
 

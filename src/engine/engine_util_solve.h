@@ -142,9 +142,6 @@ void mju_solveLUSparse(mjtNum* res, const mjtNum* LU, const mjtNum* vec, int n,
                        const int* rownnz, const int* rowadr, const int* diag, const int* colind,
                        const int* index);
 
-// solve 3x3 linear system A*x = b using Gaussian elimination
-void mju_solve3(mjtNum x[3], const mjtNum A[9], const mjtNum b[3]);
-
 // solve QCQP in 2 dimensions:
 //  min  0.5*x'*A*x + x'*b  s.t.  sum (xi/di)^2 <= r^2
 // return 0 if unconstrained, 1 if constrained

@@ -455,38 +455,15 @@ void mju_combineSparseInc(mjtNum* dst, const mjtNum* src, int n, mjtNum a, mjtNu
     }
   }
 
+  (void) n;
+
   // scale dst by a
   if (a != 1) {
     mju_scl(dst, dst, a, dst_nnz);
   }
 
-  // prepare to merge
-  int di = 0, si = 0;
-  int dadr = di < dst_nnz ? dst_ind[di] : n+1;
-  int sadr = si < src_nnz ? src_ind[si] : n+1;
-
   // add src*b at common indices
-  while (di < dst_nnz) {
-    // both
-    if (dadr == sadr) {
-      dst[di++] += b*src[si++];
-
-      dadr = di < dst_nnz ? dst_ind[di] : n+1;
-      sadr = si < src_nnz ? src_ind[si] : n+1;
-    }
-
-    // dst only
-    else if (dadr < sadr) {
-      di++;
-      dadr = di < dst_nnz ? dst_ind[di] : n+1;
-    }
-
-    // src only
-    else {
-      si++;
-      sadr = si < src_nnz ? src_ind[si] : n+1;
-    }
-  }
+  mju_addToSclSparseInc(dst, src, dst_nnz, dst_ind, src_nnz, src_ind, b);
 }
 
 
@@ -586,49 +563,8 @@ int mju_addToSparseMat(mjtNum* dst, const mjtNum* src, int n, int nrow, mjtNum s
 // add(merge) two chains
 int mju_addChains(int* res, int n, int NV1, int NV2,
                   const int* chain1, const int* chain2) {
-  // check for identical pattern
-  if (NV1 == NV2) {
-    if (NV1 == 0) {
-      return 0;
-    }
-    if (mju_compare(chain1, chain2, NV1)) {
-      mju_copyInt(res, chain1, NV1);
-      return NV1;
-    }
-  }
-
-  // prepare to merge
-  int i1 = 0, i2 = 0, NV = 0;
-  int adr1 = NV1 ? chain1[0] : n+1;
-  int adr2 = NV2 ? chain2[0] : n+1;
-
-  // merge chains
-  while (i1 < NV1 || i2 < NV2) {
-    // both
-    if (adr1 == adr2) {
-      res[NV++] = adr1;
-      i1++;
-      i2++;
-      adr1 = i1 < NV1 ? chain1[i1] : n+1;
-      adr2 = i2 < NV2 ? chain2[i2] : n+1;
-    }
-
-    // chain1 only
-    else if (adr1 < adr2) {
-      res[NV++] = adr1;
-      i1++;
-      adr1 = i1 < NV1 ? chain1[i1] : n+1;
-    }
-
-    // chain2 only
-    else {
-      res[NV++] = adr2;
-      i2++;
-      adr2 = i2 < NV2 ? chain2[i2] : n+1;
-    }
-  }
-
-  return NV;
+  (void) n;
+  return mj_mergeSorted(res, chain1, NV1, chain2, NV2);
 }
 
 
@@ -1821,6 +1757,27 @@ void mju_sqrMatTDSparseNumeric(
 }
 
 
+// save diagonal indices of lower-triangular CSR matrix res and mirror entries into upper triangle
+static void mirrorLowerToUpperSparse(mjtNum* res, int nc, int* res_rownnz,
+                                     const int* res_rowadr, int* res_colind, int* diagind) {
+  // save diagonal indices
+  for (int i=0; i < nc; i++) {
+    diagind[i] = res_rowadr[i] + res_rownnz[i] - 1;
+  }
+
+  // fill upper triangle
+  for (int i=0; i < nc; i++) {
+    int start = res_rowadr[i];
+    int end = start + res_rownnz[i] - 1;
+    for (int j=start; j < end; j++) {
+      int adr = res_rowadr[res_colind[j]] + res_rownnz[res_colind[j]]++;
+      res[adr] = res[j];
+      res_colind[adr] = i;
+    }
+  }
+}
+
+
 // compute sparse M'*diag*M (diag=NULL: compute M'*M), res_rowadr must be precomputed
 void mju_sqrMatTDSparse(mjtNum* res, const mjtNum* mat, const mjtNum* matT,
                         const mjtNum* diag, int nr, int nc,
@@ -1997,21 +1954,7 @@ void mju_sqrMatTDSparse(mjtNum* res, const mjtNum* mat, const mjtNum* matT,
 
   // upper triangle requested: save diagonal indices and fill
   if (diagind) {
-    // save diagonal indices
-    for (int i=0; i < nc; i++) {
-      diagind[i] = res_rowadr[i] + res_rownnz[i] - 1;
-    }
-
-    // fill upper triangle
-    for (int i=0; i < nc; i++) {
-      int start = res_rowadr[i];
-      int end = start + res_rownnz[i] - 1;
-      for (int j=start; j < end; j++) {
-        int adr = res_rowadr[res_colind[j]] + res_rownnz[res_colind[j]]++;
-        res[adr] = res[j];
-        res_colind[adr] = i;
-      }
-    }
+    mirrorLowerToUpperSparse(res, nc, res_rownnz, res_rowadr, res_colind, diagind);
   }
 
   mj_freeStack(d);
@@ -2145,21 +2088,7 @@ void mju_sqrMatTDSparse_row(mjtNum* res, const mjtNum* mat, const mjtNum* matT,
 
   // diagonal indices requested: fill upper triangle
   if (diagind) {
-    // save diagonal indices
-    for (int i=0; i < nc; i++) {
-      diagind[i] = res_rowadr[i] + res_rownnz[i] - 1;
-    }
-
-    // fill upper triangle
-    for (int i=0; i < nc; i++) {
-      int start = res_rowadr[i];
-      int end = start + res_rownnz[i] - 1;
-      for (int j=start; j < end; j++) {
-        int adr = res_rowadr[res_colind[j]] + res_rownnz[res_colind[j]]++;
-        res[adr] = res[j];
-        res_colind[adr] = i;
-      }
-    }
+    mirrorLowerToUpperSparse(res, nc, res_rownnz, res_rowadr, res_colind, diagind);
   }
 
   mj_freeStack(d);
@@ -2269,6 +2198,23 @@ void mju_permuteLowerCSR(int nv, const int* restrict perm,
 }
 
 
+// insert vertex v with degree dg at the head of its degree bucket and update mindeg
+static inline void bucketInsert(int v, int dg, int* deg, int* head, int* prev, int* next,
+                                int* mindeg) {
+  deg[v] = dg;
+  int h = head[dg];
+  prev[v] = -1;
+  next[v] = h;
+  if (h >= 0) {
+    prev[h] = v;
+  }
+  head[dg] = v;
+  if (dg < *mindeg) {
+    *mindeg = dg;
+  }
+}
+
+
 // degree-bucketed greedy minimum-degree ordering on undirected bitset graph adj (nb x words,
 // modified in-place); writes reverse-Cholesky block permutation bperm[v] in [0, nb).
 // If bsz is non-NULL, accumulates block-supernode Cholesky nL and flops, and aborts early
@@ -2285,9 +2231,7 @@ int mju_minDegree(int* restrict bperm, uint64_t* restrict adj, int nb,
   int* nbr  = prev + nb;
   int* nz_w = nbr + nb;
 
-  for (int d=0; d < nb; d++) {
-    head[d] = -1;
-  }
+  mju_fillInt(head, -1, nb);
 
   // initialize degrees and insert into degree buckets in descending k
   // so bucket heads start ascending
@@ -2299,17 +2243,7 @@ int mju_minDegree(int* restrict bperm, uint64_t* restrict adj, int nb,
     for (int w=0; w < words; w++) {
       dg += mju_popcount64(ak[w]);
     }
-    deg[k] = dg;
-    int h = head[dg];
-    prev[k] = -1;
-    next[k] = h;
-    if (h >= 0) {
-      prev[h] = k;
-    }
-    head[dg] = k;
-    if (dg < mindeg) {
-      mindeg = dg;
-    }
+    bucketInsert(k, dg, deg, head, prev, next, &mindeg);
   }
 
   size_t nL = 0;
@@ -2393,17 +2327,7 @@ int mju_minDegree(int* restrict bperm, uint64_t* restrict adj, int nb,
         }
       }
 
-      deg[u] = dg;
-      int h = head[dg];
-      prev[u] = -1;
-      next[u] = h;
-      if (h >= 0) {
-        prev[h] = u;
-      }
-      head[dg] = u;
-      if (dg < mindeg) {
-        mindeg = dg;
-      }
+      bucketInsert(u, dg, deg, head, prev, next, &mindeg);
     }
   }
 

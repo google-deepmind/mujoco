@@ -751,6 +751,35 @@ static inline int cholUpperMerge(const int* restrict colind, int u_prev, int len
 }
 
 
+// extend chain backward while row r_start-1 has upper pattern {r_start} U upper(r_start);
+// return r_start and write row r_end's upper span [u_out, end_out)
+static int extendUpperChain(const int* restrict rownnz, const int* restrict rowadr,
+                            const int* restrict colind, int r_end, int* u_out, int* end_out) {
+  int end_r = rowadr[r_end] + rownnz[r_end];
+  int u_end = upperStart(colind, rowadr[r_end], end_r, r_end);
+  int u_cur = u_end;
+  int len_cur = end_r - u_end;
+
+  int r_start = r_end;
+  while (r_start > 0) {
+    int r_prev = r_start - 1;
+    int end_p = rowadr[r_prev] + rownnz[r_prev];
+    int u_p = upperStart(colind, rowadr[r_prev], end_p, r_prev);
+    int len_p = end_p - u_p;
+    if (!cholUpperMerge(colind, u_p, len_p, u_cur, len_cur, r_start)) {
+      break;
+    }
+    r_start = r_prev;
+    u_cur = u_p;
+    len_cur = len_p;
+  }
+
+  *u_out = u_end;
+  *end_out = end_r;
+  return r_start;
+}
+
+
 // symbolic reverse-Cholesky: compute both L (CSR) and LT (CSC) structures
 //   if L_colind is NULL, perform counting logic (fill rownnz/rowadr arrays and return total nnz)
 //   if L_colind is not NULL, assume rownnz/rowadr are precomputed and fill colind/map arrays
@@ -782,25 +811,8 @@ int mju_cholFactorSymbolic(int* restrict L_colind, int* restrict L_rownnz, int* 
 
     // loop over supernode chains [r_start .. r_end] in reverse order
     for (int r_end=n-1; r_end >= 0; ) {
-      int end_r = rowadr[r_end] + rownnz[r_end];
-      int u_end = upperStart(colind, rowadr[r_end], end_r, r_end);
-      int u_cur = u_end;
-      int len_cur = end_r - u_end;
-
-      // extend chain backward while row r_start-1 has upper pattern {r_start} U upper(r_start)
-      int r_start = r_end;
-      while (r_start > 0) {
-        int r_prev = r_start - 1;
-        int end_p = rowadr[r_prev] + rownnz[r_prev];
-        int u_p = upperStart(colind, rowadr[r_prev], end_p, r_prev);
-        int len_p = end_p - u_p;
-        if (!cholUpperMerge(colind, u_p, len_p, u_cur, len_cur, r_start)) {
-          break;
-        }
-        r_start = r_prev;
-        u_cur = u_p;
-        len_cur = len_p;
-      }
+      int u_end, end_r;
+      int r_start = extendUpperChain(rownnz, rowadr, colind, r_end, &u_end, &end_r);
 
       int s = r_end - r_start + 1;
       for (int a=0; a < s; a++) {
@@ -876,25 +888,8 @@ int mju_cholFactorSymbolic(int* restrict L_colind, int* restrict L_rownnz, int* 
 
   // loop over supernode chains [r_start .. r_end] in reverse order
   for (int r_end=n-1; r_end >= 0; ) {
-    int end_r = rowadr[r_end] + rownnz[r_end];
-    int u_end = upperStart(colind, rowadr[r_end], end_r, r_end);
-    int u_cur = u_end;
-    int len_cur = end_r - u_end;
-
-    // extend chain backward while row r_start-1 has upper pattern {r_start} U upper(r_start)
-    int r_start = r_end;
-    while (r_start > 0) {
-      int r_prev = r_start - 1;
-      int end_p = rowadr[r_prev] + rownnz[r_prev];
-      int u_p = upperStart(colind, rowadr[r_prev], end_p, r_prev);
-      int len_p = end_p - u_p;
-      if (!cholUpperMerge(colind, u_p, len_p, u_cur, len_cur, r_start)) {
-        break;
-      }
-      r_start = r_prev;
-      u_cur = u_p;
-      len_cur = len_p;
-    }
+    int u_end, end_r;
+    int r_start = extendUpperChain(rownnz, rowadr, colind, r_end, &u_end, &end_r);
 
     int s = r_end - r_start + 1;
 
@@ -1352,6 +1347,18 @@ void cholMappedUpdate(int ns, int batch, int nlead, int L_nnz,
 }
 
 
+// lazily populate column-to-position map pos_map from L_colptr[0..L_nnz-1]
+static inline void ensurePosMap(const int* restrict L_colptr, int L_nnz,
+                                int* restrict mapped, int* restrict pos_map) {
+  if (!*mapped) {
+    for (int i=0; i < L_nnz; i++) {
+      pos_map[L_colptr[i]] = i;
+    }
+    *mapped = 1;
+  }
+}
+
+
 // initialize supernode L rows from H when fill-in is present (outlined from hot no-fill path)
 static mjNOINLINE
 void cholInitMappedH(int ns, int r, int s_start, int L_nnz, const int* restrict L_colptr,
@@ -1424,12 +1431,7 @@ void cholInitMappedH(int ns, int r, int s_start, int L_nnz, const int* restrict 
 
   // general fallback: map each row individually via pos_map
   mjtNum* restrict Lptr_s[3] = {Lptr0, Lptr1, Lptr2};
-  if (!*mapped) {
-    for (int i=0; i < L_nnz; i++) {
-      pos_map[L_colptr[i]] = i;
-    }
-    *mapped = 1;
-  }
+  ensurePosMap(L_colptr, L_nnz, mapped, pos_map);
   for (int s=s_start; s < ns; s++) {
     int row = r - s;
     int nnz_s = L_nnz - s;
@@ -1459,12 +1461,7 @@ int cholMappedRunImpl(int ns, int k, int LT_nnz, int LT_adr, int L_nnz,
                       const int* restrict LT_colind, const int* restrict LT_map,
                       mjtNum* restrict Lptr0, mjtNum* restrict Lptr1, mjtNum* restrict Lptr2,
                       int* restrict mapped, int* restrict pos_map) {
-  if (!*mapped) {
-    for (int i=0; i < L_nnz; i++) {
-      pos_map[L_colptr[i]] = i;
-    }
-    *mapped = 1;
-  }
+  ensurePosMap(L_colptr, L_nnz, mapped, pos_map);
 
   do {
     int c0 = LT_colind[LT_adr+k];
@@ -2684,37 +2681,6 @@ void mju_solveLUSparse(mjtNum* res, const mjtNum* LU, const mjtNum* vec, int n,
 }
 
 
-//--------------------------- 3x3 linear solve -----------------------------------------------------
-
-// solve 3x3 linear system A*x = b using Gaussian elimination
-void mju_solve3(mjtNum x[3], const mjtNum A[9], const mjtNum b[3]) {
-  mjtNum M[3][4] = {
-    {A[0], A[1], A[2], b[0]},
-    {A[3], A[4], A[5], b[1]},
-    {A[6], A[7], A[8], b[2]}
-  };
-
-  for (int i=0; i<3; i++) {
-    mjtNum pivot = M[i][i];
-    for (int j=i; j<4; j++) {
-      M[i][j] /= pivot;
-    }
-
-    for (int k=0; k<3; k++) {
-      if (k != i) {
-        mjtNum factor = M[k][i];
-        for (int j=i; j<4; j++) {
-          M[k][j] -= factor * M[i][j];
-        }
-      }
-    }
-  }
-  x[0] = M[0][3];
-  x[1] = M[1][3];
-  x[2] = M[2][3];
-}
-
-
 //---------------------------------- QCQP ----------------------------------------------------------
 
 // relative convergence tolerance on ||v||^2 for mju_QCQP*
@@ -3392,9 +3358,7 @@ int mju_boxQPoption(mjtNum* res, mjtNum* R, int* index,               // outputs
     }
 
     // save last clamped
-    for (int i=0; i < n; i++) {
-      oldclamped[i] = clamped[i];
-    }
+    mju_copyInt(oldclamped, clamped, n);
 
     // abort if factorization failed
     if (rank != nfree) {
@@ -3502,9 +3466,7 @@ int mju_boxQPoption(mjtNum* res, mjtNum* R, int* index,               // outputs
     }
 
     // accept candidate
-    for (int i=0; i < nfree; i++) {
-      res[index[i]] = candidate[i];
-    }
+    mju_scatter(res, candidate, index, nfree);
 
     // stop if unclipped step produced no floating-point decrease in objective
     if (!clipped && value >= oldvalue) {

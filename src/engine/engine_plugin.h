@@ -115,9 +115,6 @@ MJAPI void mj_loadAllPluginLibraries(const char* directory, mjfPluginLibraryLoad
 // up to `count` have been completely written into the global table.
 // =================================================================================================
 
-// internal version of mjp_registerProvider without prechecks on reserved prefixes
-MJAPI int mjp_registerProviderInternal(const mjpResourceProvider* provider);
-
 // look up a plugin by name, assuming that mjp_pluginCount has already been called
 const mjpPlugin* mjp_getPluginUnsafe(const char* name, int* slot, int nslot);
 
