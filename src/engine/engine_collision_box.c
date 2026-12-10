@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <mujoco/mjtype.h>
 #include "engine/engine_collision_primitive.h"
+
+#include <mujoco/mjtype.h>
 #include "engine/engine_inline.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_misc.h"
@@ -165,7 +166,6 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
   mjtNum dist;
   mjtNum bestboxpos = 0;  // closest contact point, position on the box's edge
   mjtNum mul, e1, e2, dp, de;
-  // mjtNum penetration;
 
   int i, j, c1, c2;  // temporary variables
   int cltype = -4;   // closest type
@@ -471,15 +471,12 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
   } else if (cltype >= 0 && cltype / 3 == 1) {  // we are on box's edge
     // hacks to find the relative orientation of capsule and edge
     // there are 2 cases:
-    //    c1= 2^n: edge and capsule are oriented in a T configuration (no more contacts
+    //    c1= 2^n: edge and capsule are oriented in a T configuration (no more contacts)
     //    c1!=2^n: oriented in a cross X configuration
 
     c1 = axisdir ^ clcorner;  // same trick
 
     c1 &= 7 - (1 << cledge);  // even more hacks
-
-    // printf("%d %d %d %d    %lf %lf %lf\n",
-    //        axisdir,clcorner,c1,cledge,halfaxis[0],halfaxis[1],halfaxis[2]);
 
     if (c1 != 1 && c1 != 2 && c1 != 4)
       goto skip;
@@ -520,7 +517,8 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
     if (e1 < secondpos)
       secondpos = e1;
 
-    if (((axisdir & (1 << ax)) != 0) == ((c1 & (1 << ax2)) != 0))  // that is insane
+    // choose distance to the +1 or -1 end of edge ax from axis and corner bit parity
+    if (((axisdir & (1 << ax)) != 0) == ((c1 & (1 << ax2)) != 0))
       e2 = 1 - bestboxpos;
     else
       e2 = 1 + bestboxpos;
@@ -573,7 +571,7 @@ skip:
   mju_mulMatVec3(tmp2, mat2, tmp1);
   mju_addTo3(tmp2, pos2);
 
-  // collide with
+  // collide first sphere along capsule axis with box
   n = mjraw_SphereBox(con, margin, tmp2, mat1, size1, pos2, mat2, size2);
 
 

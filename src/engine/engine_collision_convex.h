@@ -23,8 +23,8 @@
 
 #include <ccd/vec3.h>
 
-#include <mujoco/mjexport.h>
 #include <mujoco/mjdata.h>
+#include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 
@@ -107,13 +107,13 @@ MJAPI void mjc_initCCDObjSite(mjCCDObj* obj, const mjModel* m, const mjData* d, 
                               mjtNum margin);
 
 // center function for convex collision algorithms
-MJAPI void mjc_center(mjtNum res[3], const mjCCDObj *obj);
+MJAPI void mjc_center(mjtNum res[3], const mjCCDObj* obj);
 
 // libccd center function
-MJAPI void mjccd_center(const void *obj, ccd_vec3_t *center);
+MJAPI void mjccd_center(const void* obj, ccd_vec3_t* center);
 
 // libccd support function
-MJAPI void mjccd_support(const void *obj, const ccd_vec3_t *dir, ccd_vec3_t *vec);
+MJAPI void mjccd_support(const void* obj, const ccd_vec3_t* dir, ccd_vec3_t* vec);
 
 // support function for point
 void mjc_pointSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]);

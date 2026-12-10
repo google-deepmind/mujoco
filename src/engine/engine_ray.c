@@ -11,7 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//---------------------------------//
 
 #include "engine/engine_ray.h"
 
@@ -23,6 +22,7 @@
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
+#include <mujoco/mjtype.h>
 #include <mujoco/mjvisualize.h>
 #include "engine/engine_collision_sdf.h"
 #include "engine/engine_memory.h"
@@ -127,7 +127,8 @@ static int ray_cull(const mjModel* m, const mjData* d, int geomid, const mjtNum 
 }
 
 
-// compute both real solutions of a*x^2 + 2*b*x + c = 0, return smallest non-negative solution if any
+// compute both real solutions of a*x^2 + 2*b*x + c = 0,
+// return smallest non-negative solution if any
 static mjtNum ray_quad(mjtNum a, mjtNum b, mjtNum c, mjtNum x[2]) {
   // compute determinant
   mjtNum det = b*b - a*c;
@@ -279,7 +280,7 @@ static mjtNum ray_plane(const mjtNum pos[3], const mjtNum mat[9], const mjtNum s
 // sphere
 static mjtNum ray_sphere(const mjtNum pos[3], const mjtNum mat[9], mjtNum dist_sqr,
                          const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]) {
-  // (x*vec+pnt-pos)'*(x*vec+pnt-pos) = size[0]*size[0]
+  // (x*vec+pnt-pos)'*(x*vec+pnt-pos) = dist_sqr
   mjtNum dif[3] = {pnt[0]-pos[0], pnt[1]-pos[1], pnt[2]-pos[2]};
   mjtNum a = vec[0]*vec[0] + vec[1]*vec[1] + vec[2]*vec[2];
   mjtNum b = vec[0]*dif[0] + vec[1]*dif[1] + vec[2]*dif[2];
@@ -1146,12 +1147,12 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
           x = sol;
           max_t = x*slab_pad + mjMINVAL;
           if (normal) mju_copy3(normal, normal_local);
-          if (mark_active) d->bvh_active[node + bvhadr] = true;
+          if (mark_active) d->bvh_active[node+bvhadr] = true;
         }
       } else {
         // used for rendering
         if (mark_active) {
-          d->bvh_active[node + bvhadr] = true;
+          d->bvh_active[node+bvhadr] = true;
         }
 
         // test both children, push far child and descend into near child first
@@ -1209,8 +1210,8 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
 
 
 // ray vs tree intersection
-mjtNum mju_rayTree(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3],
-                   const mjtNum vec[3], mjtNum normal[3]) {
+static mjtNum mju_rayTree(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3],
+                          const mjtNum vec[3], mjtNum normal[3]) {
   const int meshid = m->geom_dataid[id];
   if (meshid == -1) {
     mjERROR("mesh id of geom %d is -1", id);  // SHOULD NOT OCCUR
@@ -1239,8 +1240,8 @@ mjtNum mj_raySiteMesh(const mjModel* m, const mjData* d, int siteid, const mjtNu
 
 
 // intersect ray with signed distance field, compute normal if given
-static mjtNum mj_raySdf(const mjModel* m, const mjData* d, int g,
-                        const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]) {
+static mjtNum ray_sdf(const mjModel* m, const mjData* d, int g,
+                      const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]) {
   if (normal) mju_zero3(normal);
 
   mjtNum distance_total = 0;
@@ -1310,6 +1311,7 @@ static mjtNum mj_raySdf(const mjModel* m, const mjData* d, int g,
 
   return -1;
 }
+
 
 // intersect ray with mesh, compute normal if given
 mjtNum mj_rayMesh(const mjModel* m, const mjData* d, int id, const mjtNum pnt[3],
@@ -1543,6 +1545,7 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
   return x;
 }
 
+
 // intersect ray with skin, return nearest vertex id
 mjtNum mju_raySkin(int nface, int nvert, const int* face, const float* vert,
                    const mjtNum pnt[3], const mjtNum vec[3], int vertid[1]) {
@@ -1680,7 +1683,7 @@ mjtNum mj_ray(const mjModel* m, const mjData* d, const mjtNum pnt[3], const mjtN
       } else if (type == mjGEOM_HFIELD) {
         newdist = mj_rayHfield(m, d, i, pnt, vec, p_normal);
       } else if (type == mjGEOM_SDF) {
-        newdist = mj_raySdf(m, d, i, pnt, vec, p_normal);
+        newdist = ray_sdf(m, d, i, pnt, vec, p_normal);
       } else {
         newdist = mju_rayGeom(d->geom_xpos+3*i, d->geom_xmat+9*i,
                                     m->geom_size+3*i, pnt, vec, type, p_normal);
@@ -1735,7 +1738,7 @@ static inline void ray_updateGeom(const mjModel* m, const mjData* d, int g,
   } else if (type == mjGEOM_HFIELD) {
     newdist = mj_rayHfield(m, d, g, pnt, rvec, p_normal);
   } else if (type == mjGEOM_SDF) {
-    newdist = mj_raySdf(m, d, g, pnt, rvec, p_normal);
+    newdist = ray_sdf(m, d, g, pnt, rvec, p_normal);
   } else {
     newdist = mju_rayGeom(d->geom_xpos+3*g, d->geom_xmat+9*g,
                           m->geom_size+3*g, pnt, rvec, type, p_normal);

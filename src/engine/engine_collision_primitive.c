@@ -314,7 +314,6 @@ int mjc_SphereSphere(const mjModel* m, mjData* d, mjPreContact* con, int g1, int
 }
 
 
-
 // raw sphere : capsule
 int mjraw_SphereCapsule(mjPreContact* con, mjtNum margin,
                         const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
@@ -448,7 +447,7 @@ int mjraw_CapsuleCapsule(mjPreContact* con, mjtNum margin,
     mjtNum vec1[3], vec2[3];
     for (int k = 0; k < 3; k++) {
       vec1[k] = p1[k] + w[2*i] * (p2[k] - p1[k]);
-      vec2[k] = q1[k] + w[2*i + 1] * (q2[k] - q1[k]);
+      vec2[k] = q1[k] + w[2*i+1] * (q2[k] - q1[k]);
     }
     ncon += mjraw_SphereSphere(con + ncon, margin, vec1, mat1, size1, vec2, mat2, size2);
   }

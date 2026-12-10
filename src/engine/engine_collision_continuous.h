@@ -37,13 +37,13 @@ extern "C" {
 // ALL pair types measure their gap at the flex MIDSURFACE: mjc_pairGap does not subtract the flex
 // radii, because where the geometry is tighter than the radii (a string threaded through a hem, a
 // liner resting on its bin) a skin-to-skin gap is permanently negative and the pair would be
-// discarded as invalid -- no CCD coverage, so the region could tunnel. For types 2/3/4 the gap is
+// discarded as invalid -- no CCD coverage, so the region could tunnel. For types 2-5 the gap is
 // flex-midsurface to geom SURFACE (a geom's surface is its geometry; it has no radius to fold).
 // The broad phase adds the flex radii back into its reach so detection range is unchanged (see
 // addCand).
 
 // Pair types for continuous collision. A geom's features are its box corners and edges, its mesh
-// vertices and hull edges, a sphere's centre and a capsule's axis endpoints and axis; the last
+// vertices and hull edges, a sphere's center and a capsule's axis endpoints and axis; the last
 // three stand the geom's radius inside its surface, which the gap subtracts.
 typedef enum {
   mjcFLEX_VERT_TRI     = 0,  // flex vertex vs flex triangle
@@ -56,13 +56,13 @@ typedef enum {
 
 // One candidate contact pair: the geometric identity only.
 // idx holds free-point indices (types 0/1: all four; type 2: idx[0];
-// types 3/4: the feature index in idx[0], then the flex-side points), g the geom for types 2-4.
+// types 3-5: the feature index in idx[0], then the flex-side points), g the geom for types 2-5.
 // Solver state (multipliers, ages) and any cached linearization of the gap belong to the
 // consumer, not to this struct.
 typedef struct {
   mjcFlexPairType type;  // pair type
   int idx[4];  // participant free-point indices, meaning per type (see mjc_pairGap)
-  int g;       // geom id, types 2-4 only
+  int g;       // geom id, types 2-5 only
 } mjcFlexPair;
 
 // the standoff of a pair whose detection band is `band`: min(band, cap)
@@ -188,7 +188,7 @@ MJAPI mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mj
                           const mjtNum* x, mjtNum* n, mjtNum distmax);
 
 // world-space corner features of geom gi at pose gpos/gmat (out sized by the caller): box corners,
-// mesh vertices, a sphere's centre, a capsule's axis endpoints; return count
+// mesh vertices, a sphere's center, a capsule's axis endpoints; return count
 MJAPI int mjc_GeomVerts(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gmat,
                         mjtNum* out);
 
@@ -199,8 +199,8 @@ MJAPI int mjc_GeomEdges(const mjModel* m, int gi, const mjtNum* gpos, const mjtN
 
 // compute the step displacement (dx, dw) over the time interval [0, t] and return the
 // upper bound on the distance traveled by any point on the geom's surface
-MJAPI mjtNum mjc_geomStepMotion(const mjModel* m, const mjData* d, int g, mjtNum t,
-                                mjtNum dx[3], mjtNum dw[3]);
+mjtNum mjc_geomStepMotion(const mjModel* m, const mjData* d, int g, mjtNum t,
+                          mjtNum dx[3], mjtNum dw[3]);
 
 // conservative advancement between two geoms g1 and g2 over the timestep;
 // write up to 4 contacts into con and return number of contacts

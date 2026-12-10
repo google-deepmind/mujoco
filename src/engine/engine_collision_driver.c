@@ -22,6 +22,7 @@
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
+#include <mujoco/mjtype.h>
 #include "engine/engine_callback.h"
 #include "engine/engine_collision_continuous.h"
 #include "engine/engine_collision_convex.h"
@@ -30,7 +31,6 @@
 #include "engine/engine_collision_nonconvex.h"
 #include "engine/engine_collision_primitive.h"
 #include "engine/engine_collision_sdf.h"
-#include "engine/engine_thread.h"
 #include "engine/engine_core_constraint.h"
 #include "engine/engine_core_util.h"
 #include "engine/engine_crossplatform.h"
@@ -40,10 +40,10 @@
 #include "engine/engine_simd.h"
 #include "engine/engine_sleep.h"
 #include "engine/engine_sort.h"
+#include "engine/engine_thread.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
-#include "engine/engine_util_sparse.h"
 #include "engine/engine_util_spatial.h"
 
 
@@ -208,7 +208,7 @@ static inline size_t alignArena(mjData* d, size_t alignment) {
 }
 
 
-// plane to geom_center squared distance, g1 is a plane
+// plane to geom_center signed distance, g1 is a plane
 static inline mjtNum planeGeomDist(const mjModel* m, const mjData* d, int g1, int g2) {
   const mjtNum* mat1 = d->geom_xmat + 9*g1;
   mjtNum norm[3] = {mat1[2], mat1[5], mat1[8]};
@@ -448,7 +448,7 @@ static inline int filterSphereStatic(const mjModel* m, const mjData* d,
 
 
 // filter contact based on bounding sphere test (swept over step for fast geoms)
-static int mj_filterSphere(const mjModel* m, mjData* d, int g1, int g2, mjtNum margin) {
+static int mj_filterSphere(const mjModel* m, const mjData* d, int g1, int g2, mjtNum margin) {
   // static bounding sphere test when speculative collisions are disabled
   if (!speculativeEnabled(m)) {
     return filterSphereStatic(m, d, g1, g2, margin);
@@ -571,7 +571,7 @@ static int hasAwakeDofs(const mjModel* m, const mjData* d, int bf, int sleep_fil
 
 
 // return 1 if element is active, 0 otherwise
-int mj_isElemActive(const mjModel* m, int f, int e) {
+static int mj_isElemActive(const mjModel* m, int f, int e) {
   if (m->flex_dim[f] < 3) {
     return 1;
   } else {
@@ -626,7 +626,7 @@ typedef struct {
   int node2;
 } mjCollisionTree;
 
-// binary search between two bodyflex trees
+// dual-tree BVH traversal between two bodyflex trees
 static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int bf1, int bf2,
                            int merged, int startadr, int pairadr, int group,
                            mjCollisionTree* stack, int max_stack);
@@ -718,6 +718,7 @@ static inline int pairCompare(const mjcPair* p1, const mjcPair* p2, void* contex
   return 0;
 }
 
+
 // define pairSort function for sorting collision pairs
 mjSORT(pairSort, mjcPair, pairCompare);
 
@@ -807,7 +808,7 @@ static void pushGeomGeom(const mjModel* m, mjData* d, mjcPairArena* arena,
     int start = (int)((d->parena - arena->parena) / sizeof(mjcPair));
     int hid = m->geom_dataid[g1];
     int ncol = m->hfield_ncol[hid];
-    mjtNum size2 = m->hfield_size[4*hid + 2];
+    mjtNum size2 = m->hfield_size[4*hid+2];
     const float* hdata = m->hfield_data + m->hfield_adr[hid];
 
     for (int r = rmin; r < rmax; r++) {
@@ -896,7 +897,7 @@ static void pushGeomElem(const mjModel* m, mjData* d, mjcPairArena* arena,
     int start = (int)((d->parena - arena->parena) / sizeof(mjcPair));
     int hid = m->geom_dataid[g];
     int ncol = m->hfield_ncol[hid];
-    mjtNum size2 = m->hfield_size[4*hid + 2];
+    mjtNum size2 = m->hfield_size[4*hid+2];
     const float* hdata = m->hfield_data + m->hfield_adr[hid];
 
     for (int r = rmin; r < rmax; r++) {
@@ -923,7 +924,8 @@ static void pushGeomElem(const mjModel* m, mjData* d, mjcPairArena* arena,
 
 
 // push an elem-elem collision pair onto the arena
-static void pushElemElem(mjData* d, mjcPairArena* arena, int f1, int e1, int f2, int e2, int group) {
+static void pushElemElem(mjData* d, mjcPairArena* arena, int f1, int e1,
+                         int f2, int e2, int group) {
   mjcPair pair;
   defaultPair(&pair, mjCPAIR_ELEM_ELEM);
   pair.group = group;
@@ -939,7 +941,7 @@ static void pushElemElem(mjData* d, mjcPairArena* arena, int f1, int e1, int f2,
 static void pushSelfElemElem(const mjModel* m, mjData* d, mjcPairArena* arena,
                              int f, int e1, int e2, int group) {
   // interpolated flex: skip elements driven by a common grid node
-  if (mjc_ElemSharedNode(m, f, e1, e2)) {
+  if (mjc_elemSharedNode(m, f, e1, e2)) {
     return;
   }
   pushElemElem(d, arena, f, e1, f, e2, group);
@@ -1086,7 +1088,7 @@ void mj_collision(const mjModel* m, mjData* d) {
       }
     }
 
-    // under the ipc flag the IPC step resolves two dim-2 flexes itself
+    // under the ipc flag the IPC step resolves IPC-owned flex pairs itself
     if (bf1 >= nbody && bf2 >= nbody && mjc_ipcOwnsFlexFlex(m, bf1 - nbody, bf2 - nbody)) {
       continue;
     }
@@ -1259,7 +1261,7 @@ void mj_collision(const mjModel* m, mjData* d) {
       if (mjc_ipcOwnsFlexFlex(m, f, f)) continue;
 
       // active element collisions; for a volumetric interpolated flex with at most 2 cells along
-      // every axis, all cells are neighbors, so every pair is excluded by mjc_ElemSharedNode
+      // every axis, all cells are neighbors, so every pair is excluded by mjc_elemSharedNode
       const int* cellnum = m->flex_cellnum + 3*f;
       int all_excluded = m->flex_interp[f] > 0 && cellnum[0] <= 2 && cellnum[1] <= 2 &&
                          cellnum[2] <= 2;
@@ -1742,7 +1744,7 @@ static mjNOINLINE void sortTreePairs(const mjModel* m, mjData* d, mjcPairArena* 
 }
 
 
-// binary search between two bodyflex trees
+// dual-tree BVH traversal between two bodyflex trees
 //  body:flex pairs of geom g are in filter group: group + g - body_geomadr[bf1]
 static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int bf1, int bf2,
                            int merged, int startadr, int pairadr, int group,
@@ -1897,8 +1899,8 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
               pushGeomGeom(m, d, arena, nodeid1, nodeid2, -1);
             }
             if (mark_active) {
-              d->bvh_active[node1 + bvhadr1] = true;
-              d->bvh_active[node2 + bvhadr2] = true;
+              d->bvh_active[node1+bvhadr1] = true;
+              d->bvh_active[node2+bvhadr2] = true;
             }
           }
         }
@@ -1937,12 +1939,13 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
             if (m->geom_type[nodeid1] != mjGEOM_PLANE &&
                 m->geom_type[nodeid1] != mjGEOM_SDF) {
               if (!mjc_ipcOwnsFlexGeom(m, f2, nodeid1)) {
-                pushGeomElem(m, d, arena, nodeid1, f2, nodeid2, geomGroup(group, nodeid1, geomadr1));
+                pushGeomElem(m, d, arena, nodeid1, f2, nodeid2,
+                             geomGroup(group, nodeid1, geomadr1));
               }
             }
             if (mark_active) {
-              d->bvh_active[node1 + bvhadr1] = true;
-              d->bvh_active[node2 + bvhadr2] = true;
+              d->bvh_active[node1+bvhadr1] = true;
+              d->bvh_active[node2+bvhadr2] = true;
             }
           }
         }
@@ -1974,8 +1977,8 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
             pushSelfElemElem(m, d, arena, f1, nodeid1, nodeid2, group);
           }
           if (mark_active && d->parena > parena_old) {
-            d->bvh_active[node1 + bvhadr1] = true;
-            d->bvh_active[node2 + bvhadr2] = true;
+            d->bvh_active[node1+bvhadr1] = true;
+            d->bvh_active[node2+bvhadr2] = true;
           }
         }
         continue;
@@ -2002,8 +2005,8 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
     }
 
     if (mark_active) {
-      d->bvh_active[node1 + bvhadr1] = true;
-      d->bvh_active[node2 + bvhadr2] = true;
+      d->bvh_active[node1+bvhadr1] = true;
+      d->bvh_active[node2+bvhadr2] = true;
     }
 
     // keep traversing the tree: expand node1 or node2
@@ -2171,7 +2174,7 @@ static void flexAAMM(mjtNum aamm[6], const mjtNum* vbase, int flex_vertnum,
 
 
 // make AAMM (xmin[3], xmax[3]) for one bodyflex, in the frame whose axes are the rows of sap_frame
-static void makeAAMM(const mjModel* m, mjData* d,
+static void makeAAMM(const mjModel* m, const mjData* d,
                      mjtNum* x_min, mjtNum* y_min, mjtNum* z_min,
                      mjtNum* x_max, mjtNum* y_max, mjtNum* z_max,
                      int bf, const mjSAPFrame* sap_frame) {
@@ -2375,7 +2378,8 @@ static inline int SAPcmp(const mjtSAP* obj1, const mjtSAP* obj2, void* context) 
   }
 }
 
-// define SAPsort function for sorting SAP sorting
+
+// define SAPsort function for sorting SAP endpoints
 mjSORT(SAPsort, mjtSAP, SAPcmp);
 
 
@@ -2906,6 +2910,7 @@ static inline int mjPacked32cmp(const mjPacked32* i, const mjPacked32* j, void* 
   return 0;
 }
 
+
 // define bfsort function for sorting bodyflex pairs
 mjSORT(bfsort, mjPacked32, mjPacked32cmp);
 
@@ -3372,6 +3377,7 @@ static inline int pairNeedsCCD(const mjModel* m, const mjcPair* pair, int user_c
 }
 
 
+// worker task computing narrowphase contacts for one chunk of pairs
 static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id, int idx) {
   mjContactArg* conargs = (mjContactArg*)arg;
   mjPreContact* conbuffer = conargs->conbuffer;
@@ -3427,7 +3433,7 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
           // CCD finds a surface hit)
           int active = 0;
           for (int k = 0; k < ncon[i]; k++) {
-            if (conbuffer[conpos + k].dist < margin) {
+            if (conbuffer[conpos+k].dist < margin) {
               active = 1;
               break;
             }
@@ -3556,7 +3562,7 @@ static int addPairContacts(const mjModel* m, mjData* d, const mjPreContact* prec
         mju_copy(solimp, m->pair_solimp + mjNIMP * ipair, mjNIMP);
         mju_copy(friction, m->pair_friction + 5 * ipair, 5);
         adhesion = m->pair_adhesion[ipair];
-        if (m->pair_solreffriction[mjNREF * ipair] || m->pair_solreffriction[mjNREF * ipair + 1]) {
+        if (m->pair_solreffriction[mjNREF*ipair] || m->pair_solreffriction[mjNREF*ipair+1]) {
           mju_copy(solreffriction, m->pair_solreffriction + mjNREF * ipair, mjNREF);
         }
       } else {
@@ -3645,7 +3651,7 @@ static inline void filterPreContacts(mjData* d, mjContactArg* arg, int start, in
   for (int k = start; k < end; k++) {
     int conpos = arg->pairbuffer[k].conpos;
     for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
-      mjtNum dist = -arg->conbuffer[conpos + c].dist;
+      mjtNum dist = -arg->conbuffer[conpos+c].dist;
       if (dist > bestdist) {
         bestdist = dist;
         best = idx;
@@ -3702,9 +3708,9 @@ static inline void filterPreContacts(mjData* d, mjContactArg* arg, int start, in
     for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
       if (selected[idx]) {
         if (new_ncon != c) {
-          arg->conbuffer[conpos + new_ncon] = arg->conbuffer[conpos + c];
+          arg->conbuffer[conpos+new_ncon] = arg->conbuffer[conpos+c];
           if (arg->flexbuffer) {
-            arg->flexbuffer[conpos + new_ncon] = arg->flexbuffer[conpos + c];
+            arg->flexbuffer[conpos+new_ncon] = arg->flexbuffer[conpos+c];
           }
         }
         new_ncon++;
@@ -3842,12 +3848,12 @@ static void mj_collideFlexSAPPairs(const mjModel* m, mjData* d, mjcPairArena* ar
   for (int i=0; i < nactive; i++) {
     const mjtNum* center = elemaabb+6*elid[i];
     const mjtNum* radius = elemaabb+6*elid[i]+3;
-    aamm[nactive*0 + i] = center[0] - radius[0];
-    aamm[nactive*1 + i] = center[1] - radius[1];
-    aamm[nactive*2 + i] = center[2] - radius[2];
-    aamm[nactive*3 + i] = center[0] + radius[0];
-    aamm[nactive*4 + i] = center[1] + radius[1];
-    aamm[nactive*5 + i] = center[2] + radius[2];
+    aamm[nactive*0+i] = center[0] - radius[0];
+    aamm[nactive*1+i] = center[1] - radius[1];
+    aamm[nactive*2+i] = center[2] - radius[2];
+    aamm[nactive*3+i] = center[0] + radius[0];
+    aamm[nactive*4+i] = center[1] + radius[1];
+    aamm[nactive*5+i] = center[2] + radius[2];
   }
 
   // select largest axis from flex bvh
@@ -3918,21 +3924,21 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
     int v0 = edata[0];
     int elo[3], ehi[3];
     for (int k = 0; k < 3; k++) {
-      elo[k] = vert_lo[3*v0 + k];
-      ehi[k] = vert_hi[3*v0 + k];
+      elo[k] = vert_lo[3*v0+k];
+      ehi[k] = vert_hi[3*v0+k];
     }
     int c = (elo[0]*ny + elo[1])*nz + elo[2];
     for (int i = 1; i <= dim; i++) {
       int v = edata[i];
       for (int k = 0; k < 3; k++) {
-        elo[k] = mjMIN(elo[k], vert_lo[3*v + k]);
-        ehi[k] = mjMAX(ehi[k], vert_hi[3*v + k]);
+        elo[k] = mjMIN(elo[k], vert_lo[3*v+k]);
+        ehi[k] = mjMAX(ehi[k], vert_hi[3*v+k]);
       }
     }
     elem_cell[e] = c;
     for (int k = 0; k < 3; k++) {
-      elem_lo[3*e + k] = elo[k];
-      elem_hi[3*e + k] = ehi[k];
+      elem_lo[3*e+k] = elo[k];
+      elem_hi[3*e+k] = ehi[k];
     }
     cell_count[c]++;
     nactive++;
@@ -3971,18 +3977,18 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
       int cx = c / (ny * nz);
       int cy = (c / nz) % ny;
       int cz = c % nz;
-      cell_coord[3*slot + 0] = cx;
-      cell_coord[3*slot + 1] = cy;
-      cell_coord[3*slot + 2] = cz;
-      cell_lo[3*slot + 0] = cx;
-      cell_lo[3*slot + 1] = cy;
-      cell_lo[3*slot + 2] = cz;
-      cell_hi[3*slot + 0] = cx;
-      cell_hi[3*slot + 1] = cy;
-      cell_hi[3*slot + 2] = cz;
+      cell_coord[3*slot+0] = cx;
+      cell_coord[3*slot+1] = cy;
+      cell_coord[3*slot+2] = cz;
+      cell_lo[3*slot+0] = cx;
+      cell_lo[3*slot+1] = cy;
+      cell_lo[3*slot+2] = cz;
+      cell_hi[3*slot+0] = cx;
+      cell_hi[3*slot+1] = cy;
+      cell_hi[3*slot+2] = cz;
       for (int k = 0; k < 3; k++) {
-        cell_min[3*slot + k] = mjMAXVAL;
-        cell_max[3*slot + k] = -mjMAXVAL;
+        cell_min[3*slot+k] = mjMAXVAL;
+        cell_max[3*slot+k] = -mjMAXVAL;
       }
       slot++;
     } else {
@@ -4002,12 +4008,12 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
     int s = cell_slot[c];
     cell_elems[cell_cursor[s]++] = e;
     for (int k = 0; k < 3; k++) {
-      cell_lo[3*s + k] = mjMIN(cell_lo[3*s + k], elem_lo[3*e + k]);
-      cell_hi[3*s + k] = mjMAX(cell_hi[3*s + k], elem_hi[3*e + k]);
+      cell_lo[3*s+k] = mjMIN(cell_lo[3*s+k], elem_lo[3*e+k]);
+      cell_hi[3*s+k] = mjMAX(cell_hi[3*s+k], elem_hi[3*e+k]);
       mjtNum center = elemaabb[6*e + k];
       mjtNum radius = elemaabb[6*e + 3 + k];
-      cell_min[3*s + k] = mju_min(cell_min[3*s + k], center - radius);
-      cell_max[3*s + k] = mju_max(cell_max[3*s + k], center + radius);
+      cell_min[3*s+k] = mju_min(cell_min[3*s+k], center - radius);
+      cell_max[3*s+k] = mju_max(cell_max[3*s+k], center + radius);
     }
   }
 
@@ -4024,9 +4030,10 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
     const int* lo1 = cell_lo + 3*s1;
     const int* hi1 = cell_hi + 3*s1;
     const mjtNum* aabb1 = cell_aabb + 6*s1;
-    int start1 = cell_offset[s1], end1 = cell_offset[s1 + 1];
+    int start1 = cell_offset[s1], end1 = cell_offset[s1+1];
 
-    // elements in the same cell s1 share a node via their first vertex (both have vert_lo == coord1)
+    // elements in the same cell s1 share a node via their first vertex
+    // (both have vert_lo == coord1)
     for (int s2 = s1 + 1; s2 < nnonempty; s2++) {
       const int* coord2 = cell_coord + 3*s2;
 
@@ -4045,7 +4052,7 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
       const int* hi2 = cell_hi + 3*s2;
       int disjoint = !mjc_cellRangeShared(lo1, hi1, lo2, hi2);
 
-      int start2 = cell_offset[s2], end2 = cell_offset[s2 + 1];
+      int start2 = cell_offset[s2], end2 = cell_offset[s2+1];
       for (int i1 = start1; i1 < end1; i1++) {
         int e1 = cell_elems[i1];
         const mjtNum* eaabb1 = elemaabb + 6*e1;

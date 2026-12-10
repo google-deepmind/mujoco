@@ -15,7 +15,6 @@
 #include "engine/engine_collision_sdf.h"
 
 #include <math.h>
-#include <stdio.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
@@ -31,9 +30,10 @@
 
 
 
-//---------------------------- interpolated sdf -------------------------------------------
+//---------------------------------------- interpolated sdf ----------------------------------------
 
-mjtNum boxProjection(mjtNum point[3], const mjtNum box[6]) {
+// project outside point onto box in-place and return signed distance
+static mjtNum boxProjection(mjtNum point[3], const mjtNum box[6]) {
   mjtNum r[3] = {point[0] - box[0], point[1] - box[1], point[2] - box[2]};
   mjtNum q[3] = {mju_abs(r[0]) - box[3], mju_abs(r[1]) - box[4],
                  mju_abs(r[2]) - box[5]};
@@ -146,12 +146,13 @@ static int findOct(mjtNum w[8], mjtNum dw[8][3], const mjtNum* oct_aabb,
   return -1;
 }
 
+
 // sdf
-mjtNum oct_distance(const mjModel* m, const mjtNum p[3], int meshid) {
+static mjtNum oct_distance(const mjModel* m, const mjtNum p[3], int meshid) {
   int octadr = m->mesh_octadr[meshid];
-  int* oct_child = m->oct_child + 8*octadr;
-  mjtNum* oct_aabb = m->oct_aabb + 6*octadr;
-  mjtNum* oct_coeff = m->oct_coeff + 8*octadr;
+  const int* oct_child = m->oct_child + 8*octadr;
+  const mjtNum* oct_aabb = m->oct_aabb + 6*octadr;
+  const mjtNum* oct_coeff = m->oct_coeff + 8*octadr;
 
   if (octadr == -1) {
     mjERROR("Octree not found in mesh %d", meshid);
@@ -164,21 +165,21 @@ mjtNum oct_distance(const mjModel* m, const mjtNum p[3], int meshid) {
   mjtNum boxDist = boxProjection(point, oct_aabb);
   int node = findOct(w, NULL, oct_aabb, oct_child, point);
   for (int i = 0; i < 8; ++i) {
-    sdf += w[i] * oct_coeff[8*node + i];
+    sdf += w[i] * oct_coeff[8*node+i];
   }
   return boxDist > 0 ? sdf + boxDist : sdf;
 }
 
 
 // gradient of sdf
-void oct_gradient(const mjModel* m, mjtNum grad[3], const mjtNum point[3], int meshid) {
+static void oct_gradient(const mjModel* m, mjtNum grad[3], const mjtNum point[3], int meshid) {
   mju_zero3(grad);
   mjtNum p[3] = {point[0], point[1], point[2]};
 
   int octadr = m->mesh_octadr[meshid];
-  int* oct_child = m->oct_child + 8*octadr;
-  mjtNum* oct_aabb = m->oct_aabb + 6*octadr;
-  mjtNum* oct_coeff = m->oct_coeff + 8*octadr;
+  const int* oct_child = m->oct_child + 8*octadr;
+  const mjtNum* oct_aabb = m->oct_aabb + 6*octadr;
+  const mjtNum* oct_coeff = m->oct_coeff + 8*octadr;
 
   if (octadr == -1) {
     mjERROR("Octree not found in mesh %d", meshid);
@@ -189,9 +190,9 @@ void oct_gradient(const mjModel* m, mjtNum grad[3], const mjtNum point[3], int m
     mjtNum dw[8][3];
     int node = findOct(NULL, dw, oct_aabb, oct_child, p);
     for (int i = 0; i < 8; ++i) {
-      grad[0] += dw[i][0] * oct_coeff[8*node + i];
-      grad[1] += dw[i][1] * oct_coeff[8*node + i];
-      grad[2] += dw[i][2] * oct_coeff[8*node + i];
+      grad[0] += dw[i][0] * oct_coeff[8*node+i];
+      grad[1] += dw[i][1] * oct_coeff[8*node+i];
+      grad[2] += dw[i][2] * oct_coeff[8*node+i];
     }
     return;
   }
@@ -212,7 +213,7 @@ void oct_gradient(const mjModel* m, mjtNum grad[3], const mjtNum point[3], int m
 }
 
 
-//---------------------------- primitives sdf ---------------------------------------------
+//----------------------------------------- primitives sdf -----------------------------------------
 
 static void radialField3d(mjtNum field[3], const mjtNum a[3], const mjtNum x[3],
                           const mjtNum size[3]) {
@@ -227,6 +228,8 @@ static void radialField3d(mjtNum field[3], const mjtNum a[3], const mjtNum x[3],
   if (x[2] < 0) field[2] = -field[2];
 }
 
+
+// signed distance to geom i of the given type at local point x
 static mjtNum geomDistance(const mjModel* m, const mjData* d, const mjpPlugin* p,
                            int i, const mjtNum x[3], mjtGeom type) {
   mjtNum a[3], b[3];
@@ -307,6 +310,7 @@ static mjtNum geomDistance(const mjModel* m, const mjData* d, const mjpPlugin* p
 }
 
 
+// gradient of signed distance to geom i of the given type at local point x
 static void geomGradient(mjtNum gradient[3], const mjModel* m, const mjData* d,
                          const mjpPlugin* p, int i, const mjtNum x[3],
                          mjtGeom type) {
@@ -443,7 +447,7 @@ static void geomGradient(mjtNum gradient[3], const mjModel* m, const mjData* d,
 }
 
 
-//---------------------------- helper functions -------------------------------------------
+//---------------------------------------- helper functions ----------------------------------------
 
 // signed distance function
 mjtNum mjc_distance(const mjModel* m, const mjData* d, const mjSDF* s, const mjtNum x[3]) {
@@ -558,7 +562,7 @@ static void mapPose(const mjtNum xpos1[3], const mjtNum xquat1[4],
 }
 
 
-//---------------------------- narrow phase -----------------------------------------------
+//------------------------------------------ narrow phase ------------------------------------------
 
 // check if the collision point already exists
 static int isknown(const mjtNum* points, const mjtNum x[3], int cnt) {
@@ -643,6 +647,7 @@ static mjtNum stepFrankWolfe(mjtNum x[3], const mjtNum* corners, int ncorners,
   // compute distance
   return mjc_distance(m, d, sdf, x);
 }
+
 
 // finds minimum using gradient descent
 static mjtNum stepGradient(mjtNum x[3], const mjModel* m, const mjSDF* s,
@@ -770,6 +775,7 @@ static int triangleIntersect(const mjtNum triangle[9], const mjModel* m,
   return mjc_distance(m, d, sdf, center) < r;
 }
 
+
 // intersect with circumsphere of bounding box
 static int boxIntersect(const mjtNum bvh[6], const mjtNum offset[3],
                         const mjtNum rotation[9], const mjModel* m,
@@ -783,6 +789,7 @@ static int boxIntersect(const mjtNum bvh[6], const mjtNum offset[3],
   // check if inside the bounding box
   return mjc_distance(m, d, s, candidate) < r;
 }
+
 
 // Farthest point sampling (FPS) to select spatially diverse contacts
 // Returns indices of selected candidates in nselected, fills selected_indices array
@@ -839,6 +846,7 @@ static int selectFPS(const mjtNum* candidate, const mjtNum* dist, int ncandidate
   return nselected;
 }
 
+
 // Process triangle corners against SDF using Halton sampling + Frank-Wolfe.
 // Corners are assumed to already be in SDF local coordinates.
 // Adds penetrating candidates to candidate/dist arrays.
@@ -884,6 +892,7 @@ static void processSdfCorners(const mjtNum corners[9], const mjModel* m, const m
   }
 }
 
+
 // Context for inline face processing during BVH traversal
 typedef struct {
   const mjModel* m;
@@ -923,6 +932,7 @@ static void processOneFace(int faceid, mjtBool* bvh_active, int node,
 
   if (bvh_active && *(ctx->ncandidate) > 0) bvh_active[node] = true;
 }
+
 
 // Callback type for leaf node processing during BVH traversal
 // Returns 1 if node should be marked active (for visualization), 0 otherwise
@@ -976,6 +986,7 @@ static void traverseBVH(const mjtNum* bvh, const int* nodeid, const int* child,
   }
 }
 
+
 // mesh face callback for traverseBVH
 static int meshFaceCallback(int face_id, int node, void* ctx) {
   MeshSDFContext* mctx = (MeshSDFContext*)ctx;
@@ -1002,7 +1013,7 @@ int mjc_MeshSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, 
   const mjtNum* sdf_quat = d->geom_xquat + 4*g2;
 
   mjtNum offset[3], rotation[9];
-  mjtNum points[3*mjMAXCONPAIR], dist2[mjMAXCONPAIR], candidate[3*mjMAXCONPAIR];
+  mjtNum points[3*mjMAXCONPAIR], dist[mjMAXCONPAIR], candidate[3*mjMAXCONPAIR];
   int cnt = 0, ncandidate = 0;
 
   // get sdf plugin
@@ -1032,7 +1043,7 @@ int mjc_MeshSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, 
   ctx.faceadr = m->mesh_faceadr[m->geom_dataid[g1]];
   ctx.nstartpts = mju_max(1, m->opt.sdf_initpoints);
   ctx.candidate = candidate;
-  ctx.dist = dist2;
+  ctx.dist = dist;
   ctx.ncandidate = &ncandidate;
 
   // BVH traversal for mesh faces
@@ -1051,24 +1062,25 @@ int mjc_MeshSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, 
   if (ncandidate <= mjMAXCONPAIR) {
     for (int i = 0; i < ncandidate; i++) {
       cnt = addPreContact(points, con + cnt, candidate + 3*i, pos2, sdf_quat,
-                          dist2[i], cnt, m, &sdf, d, 0);
+                          dist[i], cnt, m, &sdf, d, 0);
     }
     return cnt;
   }
 
   // farthest point sampling (FPS) for spatial coverage
   int selected_indices[mjMAXCONPAIR];
-  int nselected = selectFPS(candidate, dist2, ncandidate, selected_indices, mjMAXCONPAIR);
+  int nselected = selectFPS(candidate, dist, ncandidate, selected_indices, mjMAXCONPAIR);
 
   // add selected contacts
   for (int i = 0; i < nselected; i++) {
     int idx = selected_indices[i];
     cnt = addPreContact(points, con + cnt, candidate + 3*idx, pos2, sdf_quat,
-                        dist2[idx], cnt, m, &sdf, d, 0);
+                        dist[idx], cnt, m, &sdf, d, 0);
   }
 
   return cnt;
 }
+
 
 // collision between two SDFs
 int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtNum margin) {
@@ -1080,7 +1092,7 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
   const mjtNum* size2 = m->geom_aabb + 6*g2;
 
   int cnt = 0;
-  mjtNum x[3], y[3], dist2, vec1[3], vec2[3];
+  mjtNum x[3], y[3], dist, vec1[3], vec2[3];
   mjtNum aabb1[6] = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
   mjtNum aabb2[6] = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
   mjtNum aabb[6]  = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
@@ -1178,8 +1190,6 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 
     j++;
 
-    // here a criterion for rejecting points could be inserted
-
     i++;
 
     // start counters
@@ -1189,15 +1199,15 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 
     // gradient descent - we use a special function of the two SDF as objective
     sdf.type = mjSDFTYPE_COLLISION;
-    dist2 = stepGradient(x, m, &sdf, d, m->opt.sdf_iterations);
+    dist = stepGradient(x, m, &sdf, d, m->opt.sdf_iterations);
 
     // inexact SDFs can yield spurious collisions, filter them by projecting on the midsurface
     sdf.type = mjSDFTYPE_INTERSECTION;
-    dist2 = stepGradient(x, m, &sdf, d, 1);
+    dist = stepGradient(x, m, &sdf, d, 1);
 
     // contact point and normal - we use the midsurface where SDF1=SDF2 as zero level set
     sdf.type = mjSDFTYPE_MIDSURFACE;
-    cnt = addPreContact(contacts, con + cnt, x, pos2, quat2, dist2, cnt, m, &sdf, d, 0);
+    cnt = addPreContact(contacts, con + cnt, x, pos2, quat2, dist, cnt, m, &sdf, d, 0);
 
     if (cnt >= mjMAXCONPAIR) {
       break;
@@ -1206,6 +1216,7 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 
   return cnt;
 }
+
 
 // Context for flex element processing during BVH traversal
 typedef struct {
@@ -1275,6 +1286,7 @@ static int flexElemCallback(int elem_idx, int node, void* ctx) {
 }
 
 
+// collision between an SDF geom and a dim-2 triangular flex
 int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
                 int g, int f, mjtNum margin) {
   // g = SDF geom, f = flex
@@ -1338,7 +1350,8 @@ int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
 
       // process triangle using shared helper (per-element candidates)
       int elem_ncandidate = 0;
-      processSdfCorners(corners, m, d, &sdf, nstartpts, elem_candidate, elem_dist, &elem_ncandidate);
+      processSdfCorners(corners, m, d, &sdf, nstartpts,
+                        elem_candidate, elem_dist, &elem_ncandidate);
 
       // add contacts for this element immediately (per-element points tracking)
       mjtNum elem_points[3*mjMAXCONPAIR];

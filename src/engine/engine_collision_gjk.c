@@ -16,8 +16,6 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
 
 #include <mujoco/mjtype.h>
 #include "engine/engine_collision_convex.h"
@@ -27,11 +25,14 @@
 #define mjMINVAL2 (mjMINVAL * mjMINVAL)
 #define mjMAXVAL2 (mjMAXVAL * mjMAXVAL)
 
+// cap EPA iterations to stay within the 10-bit vertex index packing (0x3FF) of EPA_VERT_EXPAND
+#define mjEPA_MAXITER 1000
+
 // numerical limits for single and double precision
 #ifdef mjUSESINGLE
-  // minimal distance squared for origin inside tetrahedron in polytope2
+  // minimal distance squared for origin inside hexahedron in polytope2
   #define mjMINDIST2 1e-17f
-  // minimal distance squared for origin inside tetrahedron in polytope3
+  // minimal distance squared for origin inside hexahedron in polytope3
   #define mjMINDIST3 1e-17f
   // minimal distance squared for origin inside tetrahedron in polytope4
   #define mjMINDIST4 1e-17f
@@ -51,9 +52,10 @@ static inline size_t align8(size_t size) {
   return ((size + 7) / 8) * 8;
 }
 
+
 // vertex in a polytope
 typedef struct {
-  mjtNum vert[3];   // v1 - v2; vertex in Minkowski sum making up polytope
+  mjtNum vert[3];   // v1 - v2; vertex in Minkowski difference making up polytope
   mjtNum vert1[3];  // vertex of polytope in obj1
   mjtNum vert2[3];  // vertex of polytope in obj2
   int index1;       // vertex index in mesh 1
@@ -95,7 +97,7 @@ typedef struct {
   int verts;         // indices of the three vertices of the face in the polytope
   int adj[3];        // adjacent faces, one for each edge: [v1,v2], [v2,v3], [v3,v1]
   mjtNum v[3];       // projection of the origin on face, can be used as face normal
-  mjtNum dist2;      // squared norm of v; negative if deleted
+  mjtNum dist2;      // squared norm of v
   int index;         // index in map; -1: not in map, -2: deleted from polytope
 } Face;
 
@@ -141,46 +143,53 @@ static int polytope3(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
                      int allow_p2);
 static int polytope4(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2);
 
-// return a face of the expanded polytope that best approximates the pentration depth
+// return a face of the expanded polytope that best approximates the penetration depth
 // witness points are in status->{x1, x2}
 static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2);
 
-// -------------------------------- inlined  3D vector utils --------------------------------------
+//------------------------------------ inlined 3D vector utils -------------------------------------
 
 // res = v1 + v2
 static inline void add3(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3]) {
   res[0] = v1[0] + v2[0], res[1] = v1[1] + v2[1], res[2] = v1[2] + v2[2];
 }
 
+
 // res = v1 - v2
 static inline void sub3(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3]) {
   res[0] = v1[0] - v2[0], res[1] = v1[1] - v2[1], res[2] = v1[2] - v2[2];
 }
+
 
 // dot product
 static inline mjtNum dot3(const mjtNum v1[3], const mjtNum v2[3]) {
   return v1[0]*v2[0] + v1[1]*v2[1] + v1[2]*v2[2];
 }
 
+
 // norm of v
 static inline mjtNum norm3(const mjtNum v[3]) {
   return mju_sqrt(dot3(v, v));
 }
+
 
 // res = v
 static inline void copy3(mjtNum res[3], const mjtNum v[3]) {
   res[0] = v[0], res[1] = v[1], res[2] = v[2];
 }
 
+
 // scalar product: res = s*v
 static inline void scl3(mjtNum res[3], const mjtNum v[3], mjtNum s) {
   res[0] = s*v[0], res[1] = s*v[1], res[2] = s*v[2];
 }
 
+
 // res = v1 + s*v2
 static inline void addScl3(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3], mjtNum s) {
   res[0] = v1[0] + s*v2[0], res[1] = v1[1] + s*v2[1], res[2] = v1[2] + s*v2[2];
 }
+
 
 // cross product: res = v1 x v2
 static inline void cross3(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3]) {
@@ -188,6 +197,7 @@ static inline void cross3(mjtNum res[3], const mjtNum v1[3], const mjtNum v2[3])
   res[1] = v1[2]*v2[0] - v1[0]*v2[2];
   res[2] = v1[0]*v2[1] - v1[1]*v2[0];
 }
+
 
 // return determinant of the 3x3 matrix with columns v1, v2, v3
 static inline mjtNum det3(const mjtNum v1[3], const mjtNum v2[3], const mjtNum v3[3]) {
@@ -197,7 +207,7 @@ static inline mjtNum det3(const mjtNum v1[3], const mjtNum v2[3], const mjtNum v
        + v1[2]*(v2[0]*v3[1] - v2[1]*v3[0]);
 }
 
-// ---------------------------------------- GJK ---------------------------------------------------
+//---------------------------------------------- GJK -----------------------------------------------
 
 
 // return true if object is a discrete shape or shrunk to a point/line with no margin
@@ -880,7 +890,7 @@ static inline int S1D(mjtNum lambda[2], mjtNum p_out[3], const mjtNum s1[3], con
 }
 
 
-// ---------------------------------------- EPA ---------------------------------------------------
+//---------------------------------------------- EPA -----------------------------------------------
 
 // replace a simplex with one of its edges
 static inline void replaceSimplex2(Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2, int v1, int v2) {
@@ -1283,7 +1293,7 @@ static int polytope3(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
   int v1i = insertVertex(pt, obj1, obj2, 0);
   int v2i = insertVertex(pt, obj1, obj2, 1);
   int v3i = insertVertex(pt, obj1, obj2, 2);
-  const mjtNum *v1 = pt->verts[v1i].vert,
+  const mjtNum* v1 = pt->verts[v1i].vert,
                *v2 = pt->verts[v2i].vert,
                *v3 = pt->verts[v3i].vert;
 
@@ -1487,7 +1497,7 @@ static inline int insertVertex(Polytope* pt, const mjCCDObj* obj1, const mjCCDOb
 }
 
 
-// delete face from map (return non-zero on error)
+// delete face from map and mark it deleted from polytope
 static void deleteFace(Polytope* pt, Face* face) {
   if (face->index >= 0) {
     pt->map[face->index] = pt->map[--pt->nmap];
@@ -1498,7 +1508,7 @@ static void deleteFace(Polytope* pt, Face* face) {
 
 
 // return max number of faces that can be stored in polytope
-static inline int maxFaces(Polytope* pt) {
+static inline int maxFaces(const Polytope* pt) {
   return pt->maxfaces - pt->nfaces;
 }
 
@@ -1548,7 +1558,7 @@ static inline int addEdge(Polytope* pt, int index, int edge) {
 
 
 // get edge index where vertex lies
-static inline int getEdge(Face* face, int vertex) {
+static inline int getEdge(const Face* face, int vertex) {
   int verts[3] = EPA_VERT_EXPAND(face->verts);
   if (verts[0] == vertex) return 0;
   if (verts[1] == vertex) return 1;
@@ -1634,7 +1644,7 @@ static mjtNum epaWitness(const Polytope* pt, const Face* face, mjtNum x1[3], mjt
 }
 
 
-// return a face of the expanded polytope that best approximates the pentration depth
+// return a face of the expanded polytope that best approximates the penetration depth
 // witness points are in status->{x1, x2}
 static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* obj2) {
   mjtNum upper = mjMAX_LIMIT, upper2 = mjMAX_LIMIT, lower2;
@@ -1645,7 +1655,7 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
   // absurdly small lower and upper bounds
   mjtNum tolerance = discrete ? mjMINEPATOL : status->tolerance;
 
-  int k, kmax = status->max_iterations < 1000 ? status->max_iterations : 1000;
+  int k, kmax = status->max_iterations < mjEPA_MAXITER ? status->max_iterations : mjEPA_MAXITER;
   for (k = 0; k < kmax; k++) {
     pface = face;
 
@@ -1804,7 +1814,7 @@ static Face* epa(mjCCDStatus* status, Polytope* pt, mjCCDObj* obj1, mjCCDObj* ob
 }
 
 
-// ------------------------------------- MultiCCD -------------------------------------------------
+//-------------------------------------------- MultiCCD --------------------------------------------
 
 // compute area of a quadrilateral (helper for hull4)
 static inline mjtNum area4(const mjtNum* hull, int a, int b, int c, int d) {
@@ -1931,8 +1941,8 @@ static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
   for (int e = 0; e < (3 * nface1); e += 3) {
     for (int i = 0; i < npolygon; i++) {
       // get edge PQ of the polygon
-      mjtNum *P = polygon + 3*i;
-      mjtNum *Q = (i < npolygon - 1) ? polygon + 3*(i+1) : polygon;
+      const mjtNum* P = polygon + 3*i;
+      const mjtNum* Q = (i < npolygon - 1) ? polygon + 3*(i+1) : polygon;
       mjtNum PQ[3] = {Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]};
 
       // determine if P and Q are in the halfspace of the clipping edge
@@ -1951,8 +1961,8 @@ static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
       }
 
       // add new vertex to clipped polygon where PQ intersects the clipping edge
-      mjtNum dP[3] = {P[0] - face1[e], P[1] - face1[e + 1], P[2] - face1[e + 2]};
-      mjtNum dQ[3] = {Q[0] - face1[e], Q[1] - face1[e + 1], Q[2] - face1[e + 2]};
+      mjtNum dP[3] = {P[0] - face1[e], P[1] - face1[e+1], P[2] - face1[e+2]};
+      mjtNum dQ[3] = {Q[0] - face1[e], Q[1] - face1[e+1], Q[2] - face1[e+2]};
       mjtNum distP = dot3(dP, pn + e);
       mjtNum distQ = dot3(dQ, pn + e);
       mjtNum denom = distP - distQ;
@@ -2073,7 +2083,7 @@ static int intersect(int res[2], const int* arr1, const int* arr2, int n, int m)
 
 
 // compute possible polygon normals of a mesh given up to 3 vertices
-static int meshNormals(mjtNum* res, int resind[3], int dim, mjCCDObj* obj, const int vi[3]) {
+static int meshNormals(mjtNum* res, int resind[3], int dim, const mjCCDObj* obj, const int vi[3]) {
   int v1 = vi[0], v2 = vi[1], v3 = vi[2];
   const int* polymap = obj->data.mesh.polymap;
   const mjtNum* polynormal = obj->data.mesh.polynormal;
@@ -2126,7 +2136,7 @@ static int meshNormals(mjtNum* res, int resind[3], int dim, mjCCDObj* obj, const
 
     // cap number of possible faces intersecting at a vertex
     for (int i = 0; i < v1_num; i++) {
-      int index = polymap[v1_adr + i];
+      int index = polymap[v1_adr+i];
       const mjtNum* normal = polynormal + 3*index;
       globalcoord(res + 3*i, obj->mat, NULL, normal[0], normal[1], normal[2]);
       resind[i] = index;
@@ -2138,7 +2148,7 @@ static int meshNormals(mjtNum* res, int resind[3], int dim, mjCCDObj* obj, const
 
 
 // compute normal directional vectors along possible edges given by up to two vertices
-static int meshEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, mjCCDObj* obj,
+static int meshEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const mjCCDObj* obj,
                            mjtNum v[9], const int vi[3]) {
   mjtNum* v1 = v;
   mjtNum* v2 = v + 3;
@@ -2148,11 +2158,11 @@ static int meshEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, mjCCDObj* obj
   const mjtNum* pos = obj->pos;
   const float* vert = obj->data.mesh.vert;
   const int* polyvert = obj->data.mesh.polyvert;
-  globalcoord(v1, mat, pos, vert[3*v1i + 0], vert[3*v1i + 1], vert[3*v1i + 2]);
+  globalcoord(v1, mat, pos, vert[3*v1i+0], vert[3*v1i+1], vert[3*v1i+2]);
 
   // only one edge
   if (dim == 2) {
-    globalcoord(v2, mat, pos, vert[3*v2i + 0], vert[3*v2i + 1], vert[3*v2i + 2]);
+    globalcoord(v2, mat, pos, vert[3*v2i+0], vert[3*v2i+1], vert[3*v2i+2]);
     copy3(endverts, v2);
     sub3(res, v2, v1);
     mju_normalize3(res);
@@ -2187,7 +2197,7 @@ static int meshEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, mjCCDObj* obj
 
 
 // try recovering the cylinder normal from vertex index
-static int cylinderNormals(mjtNum res[9], int resind[3], int dim, mjCCDObj* obj,
+static int cylinderNormals(mjtNum res[9], int resind[3], int dim, const mjCCDObj* obj,
                            const int vi[3], const mjtNum dir[3]) {
   if (dim == 1) {
     globalcoord(res, obj->mat, NULL, 0, 0, vi[0] ? -1.0 : 1.0);
@@ -2201,9 +2211,9 @@ static int cylinderNormals(mjtNum res[9], int resind[3], int dim, mjCCDObj* obj,
 // try recovering box normal from collision normal
 static int boxNormals2(mjtNum res[9], int resind[3], const mjtNum mat[9], const mjtNum n[3]) {
   // list of box face normals
-  mjtNum normals[18] = {1, 0, 0,    -1,  0,  0,
-                        0, 1, 0,     0, -1,  0,
-                        0, 0, 1,     0,  0, -1};
+  static const mjtNum normals[18] = {1, 0, 0,    -1,  0,  0,
+                                     0, 1, 0,     0, -1,  0,
+                                     0, 0, 1,     0,  0, -1};
 
   // get local coordinates of the normal
   mjtNum local_n[3];
@@ -2215,7 +2225,7 @@ static int boxNormals2(mjtNum res[9], int resind[3], const mjtNum mat[9], const 
   // determine if there is a side close to the normal
   for (int i = 0; i < 6; i++) {
     if (dot3(local_n, normals + 3*i) > mjFACE_TOL) {
-      globalcoord(res, mat, NULL, normals[3*i], normals[3*i + 1], normals[3*i + 2]);
+      globalcoord(res, mat, NULL, normals[3*i], normals[3*i+1], normals[3*i+2]);
       resind[0] = i;
       return 1;
     }
@@ -2225,7 +2235,7 @@ static int boxNormals2(mjtNum res[9], int resind[3], const mjtNum mat[9], const 
 
 
 // compute possible face normals of a box given up to 3 vertices
-static int boxNormals(mjtNum res[9], int resind[3], int dim, mjCCDObj* obj,
+static int boxNormals(mjtNum res[9], int resind[3], int dim, const mjCCDObj* obj,
                       const int vi[3], const mjtNum dir[3]) {
   int v1 = vi[0], v2 = vi[1], v3 = vi[2];
   const mjtNum* mat = obj->mat;
@@ -2281,7 +2291,7 @@ static int boxNormals(mjtNum res[9], int resind[3], int dim, mjCCDObj* obj,
 
 
 // compute possible edge normals for box for edge collisions
-static int boxEdgeNormals(mjtNum res[9], mjtNum endverts[9], int dim, mjCCDObj* obj,
+static int boxEdgeNormals(mjtNum res[9], mjtNum endverts[9], int dim, const mjCCDObj* obj,
                           mjtNum v[9], const int vi[3]) {
   mjtNum* v1 = v;
   mjtNum* v2 = v + 3;
@@ -2326,7 +2336,7 @@ static int boxEdgeNormals(mjtNum res[9], mjtNum endverts[9], int dim, mjCCDObj* 
 
 
 // recover edge normal of a cylinder
-static inline int cylinderEdgeNormals(mjtNum res[3], int dim, mjCCDObj* obj) {
+static inline int cylinderEdgeNormals(mjtNum res[3], int dim, const mjCCDObj* obj) {
   if (dim == 1 || dim == 2) {
     res[0] = obj->mat[2];
     res[1] = obj->mat[5];
@@ -2338,7 +2348,7 @@ static inline int cylinderEdgeNormals(mjtNum res[3], int dim, mjCCDObj* obj) {
 
 
 // recover contact edge of a cylinder from a colliding geom face normal
-static inline int cylinderEdge(mjtNum res[6], mjCCDObj* obj, const mjtNum normal[3]) {
+static inline int cylinderEdge(mjtNum res[6], const mjCCDObj* obj, const mjtNum normal[3]) {
   // cylinder size data
   mjtNum radius = obj->size[0];
   mjtNum halflen = obj->size[1];
@@ -2363,7 +2373,7 @@ static inline int cylinderEdge(mjtNum res[6], mjCCDObj* obj, const mjtNum normal
 
 
 // recover edge of a capsule from witness point
-static int capsuleEdgeNormals(mjtNum res[3], mjtNum endverts[3], mjCCDObj* obj,
+static int capsuleEdgeNormals(mjtNum res[3], mjtNum endverts[3], const mjCCDObj* obj,
                               mjtNum v[3], const mjtNum w[3]) {
   res[0] = obj->mat[2];
   res[1] = obj->mat[5];
@@ -2378,8 +2388,9 @@ static int capsuleEdgeNormals(mjtNum res[3], mjtNum endverts[3], mjCCDObj* obj,
   return 1;
 }
 
+
 // recover face of a cylinder (approximated as a 16-gon) from its index
-static int cylinderFace(mjtNum res[48], mjCCDObj* obj, int idx) {
+static int cylinderFace(mjtNum res[48], const mjCCDObj* obj, int idx) {
   static const mjtNum cos_16[16] = {
     1.000000000000000,  0.923879532511287,  0.707106781186548,  0.382683432365090,
     0.000000000000000, -0.382683432365090, -0.707106781186547, -0.923879532511287,
@@ -2405,7 +2416,7 @@ static int cylinderFace(mjtNum res[48], mjCCDObj* obj, int idx) {
 
 
 // recover face of a box from its index
-static int boxFace(mjtNum res[12], mjCCDObj* obj, int idx) {
+static int boxFace(mjtNum res[12], const mjCCDObj* obj, int idx) {
   // box data
   const mjtNum* mat = obj->mat;
   const mjtNum* pos = obj->pos;
@@ -2455,7 +2466,7 @@ static int boxFace(mjtNum res[12], mjCCDObj* obj, int idx) {
 
 
 // recover mesh polygon from its index, return number of edges
-static int meshFace(mjtNum* res, mjCCDObj* obj, int idx) {
+static int meshFace(mjtNum* res, const mjCCDObj* obj, int idx) {
   const mjtNum* mat = obj->mat;
   const mjtNum* pos = obj->pos;
 
@@ -2472,7 +2483,7 @@ static int meshFace(mjtNum* res, mjCCDObj* obj, int idx) {
 
 
 // recover plane normal
-static int planeNormals(mjtNum res[3], int resind[1], mjCCDObj* obj) {
+static int planeNormals(mjtNum res[3], int resind[1], const mjCCDObj* obj) {
   res[0] = obj->mat[2];
   res[1] = obj->mat[5];
   res[2] = obj->mat[8];
@@ -2482,7 +2493,7 @@ static int planeNormals(mjtNum res[3], int resind[1], mjCCDObj* obj) {
 
 
 // recover plane point (0 edges as infinite plane needs no edge clipping)
-static int planeFace(mjtNum res[3], mjCCDObj* obj) {
+static int planeFace(mjtNum res[3], const mjCCDObj* obj) {
   copy3(res, obj->pos);
   return 0;
 }
@@ -2613,13 +2624,13 @@ static int hfieldEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const mjCCD
   }
 
   int base = (v1i >= 3) ? 3 : 0;
-  globalcoord(v, obj->mat, obj->pos, prism[3*v1i + 0], prism[3*v1i + 1], prism[3*v1i + 2]);
+  globalcoord(v, obj->mat, obj->pos, prism[3*v1i+0], prism[3*v1i+1], prism[3*v1i+2]);
   if (dim == 2) {
     int v2i = vi[1];
     if (v2i < base || v2i > base + 2 || v2i == v1i) {
       return 0;
     }
-    globalcoord(v + 3, obj->mat, obj->pos, prism[3*v2i + 0], prism[3*v2i + 1], prism[3*v2i + 2]);
+    globalcoord(v + 3, obj->mat, obj->pos, prism[3*v2i+0], prism[3*v2i+1], prism[3*v2i+2]);
     copy3(endverts, v + 3);
     sub3(res, v + 3, v);
     mju_normalize3(res);
@@ -2630,7 +2641,7 @@ static int hfieldEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const mjCCD
     for (int k = base; k < base + 3; k++) {
       if (k == v1i) continue;
       globalcoord(endverts + 3*cnt, obj->mat, obj->pos,
-                  prism[3*k + 0], prism[3*k + 1], prism[3*k + 2]);
+                  prism[3*k+0], prism[3*k+1], prism[3*k+2]);
       sub3(res + 3*cnt, endverts + 3*cnt, v);
       mju_normalize3(res + 3*cnt);
       cnt++;
@@ -2661,7 +2672,7 @@ static int hfieldFace(mjtNum* res, const mjCCDObj* obj, int ind) {
 
 
 // compute possible edge normals of a geom
-static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, mjCCDObj* obj,
+static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const mjCCDObj* obj,
                                   mjtNum* triface, const int* trifacei, const mjtNum* x) {
   if (obj->geom_type == mjGEOM_BOX) {
     return boxEdgeNormals(res, endverts, dim, obj, triface, trifacei);

@@ -95,7 +95,7 @@ int mjc_hfieldSubgridGeom(const mjModel* m, const mjData* d, int g1, int g2, mjt
   for (int i = 0; i < 3; i++) {
     dir[i] = 1;
     obj2.support(res, &obj2, dir);
-    aamm[i + 3] = res[i] + margin;
+    aamm[i+3] = res[i] + margin;
 
     dir[i] = -1;
     obj2.support(res, &obj2, dir);
