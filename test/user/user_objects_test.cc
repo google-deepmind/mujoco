@@ -5716,5 +5716,60 @@ TEST_F(MujocoTest, OptionSolMix) {
             nullptr);
 }
 
+TEST_F(MujocoTest, FreeJointLimitedWarnsUnlessInherited) {
+  std::array<char, 1024> error;
+  auto compile = [&](const char* xml, int expected_warnings) {
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << error.data();
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(m->jnt_limited[0], 0);
+    ASSERT_EQ(mjs_numWarnings(spec), expected_warnings);
+    if (expected_warnings > 0) {
+      EXPECT_THAT(mjs_getWarning(spec, 0),
+                  HasSubstr("free joint cannot be limited"));
+    }
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+  };
+
+  compile(R"(
+    <mujoco>
+      <default><joint limited="true"/></default>
+      <worldbody>
+        <body>
+          <joint name="root" type="free"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+          0);
+  compile(R"(
+    <mujoco>
+      <default><default class="c"><joint limited="true"/></default></default>
+      <worldbody>
+        <body childclass="c">
+          <joint name="root" type="free"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+          0);
+  mock_warning_handler.ExpectWarnings("free joint cannot be limited");
+  compile(R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint name="root" type="free" limited="true"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+          1);
+}
+
 }  // namespace
 }  // namespace mujoco

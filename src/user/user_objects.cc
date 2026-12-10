@@ -4079,6 +4079,12 @@ int mjCJoint::Compile(void) {
 
   // free joints cannot be limited
   if (type == mjJNT_FREE) {
+    if (limited == mjLIMITED_TRUE) {
+      mjCDef* def = FindClassDef(model, classname);
+      if (!def || def->Joint().spec.limited != mjLIMITED_TRUE) {
+        model->AddWarning("free joint cannot be limited, ignoring limited=\"true\"", this);
+      }
+    }
     limited = mjLIMITED_FALSE;
   }
 
@@ -4139,9 +4145,6 @@ int mjCJoint::Compile(void) {
   if (mjuu_normvec(axis, 3) < mjEPS) { throw mjCError(this, "axis too small in joint"); }
 
   // check data
-  if (type == mjJNT_FREE && limited == mjLIMITED_TRUE) {
-    throw mjCError(this, "limits should not be defined in free joint");
-  }
   if (type == mjJNT_FREE && springyield > 0) {
     throw mjCError(this, "springyield should not be defined in free joint");
   }
