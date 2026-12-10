@@ -119,26 +119,28 @@ static inline const char* BaseName(const char* path) {
 
 
 // internal macro to emit a structured error with source location
-#define mjERROR(...)                                           \
-  {                                                            \
-    mjLogMessage _msg = {.level = mjLOG_ERROR,                 \
-                         .func = __func__,                     \
-                         .file = __FILE__,                     \
-                         .line = __LINE__};                    \
-    snprintf(_msg.subject, sizeof(_msg.subject), __VA_ARGS__); \
-    mju_message(&_msg);                                        \
-  }
+#define mjERROR(...)                                             \
+  do {                                                           \
+    mjLogMessage _msg = {.level = mjLOG_ERROR,                   \
+                         .func = __func__,                       \
+                         .file = __FILE__,                       \
+                         .line = __LINE__};                      \
+    snprintf(_msg.subject, sizeof(_msg.subject), __VA_ARGS__);   \
+    mju_message(&_msg);                                          \
+  } while (0)
 
 // internal macro to emit a structured debug trace with fast producer-side topic filtering
 #ifndef MJ_DISABLE_DEBUG_TRACING
-#define mjDEBUG(_topic, ...)                                   \
-  if (mju_isTopicEnabled(_topic)) {                            \
-    mjLogMessage _msg = {.level = mjLOG_DEBUG,                 \
-                         .topic = _topic,                      \
-                         .func = __func__};                    \
-    snprintf(_msg.subject, sizeof(_msg.subject), __VA_ARGS__); \
-    mju_message(&_msg);                                        \
-  }
+#define mjDEBUG(_topic, ...)                                       \
+  do {                                                             \
+    if (mju_isTopicEnabled(_topic)) {                              \
+      mjLogMessage _msg = {.level = mjLOG_DEBUG,                   \
+                           .topic = _topic,                        \
+                           .func = __func__};                      \
+      snprintf(_msg.subject, sizeof(_msg.subject), __VA_ARGS__);   \
+      mju_message(&_msg);                                          \
+    }                                                              \
+  } while (0)
 #else
 #define mjDEBUG(_topic, ...) ((void)0)
 #endif

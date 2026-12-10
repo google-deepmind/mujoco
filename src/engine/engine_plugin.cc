@@ -93,13 +93,13 @@ bool IsValidURISchemeFormat(const char* prefix) {
   }
 
   // first character must be a letter
-  if (!std::isalpha(prefix[0])) {
+  if (!std::isalpha(static_cast<unsigned char>(prefix[0]))) {
     return false;
   }
 
   for (int i = 1; i < len; i++) {
     // each following character must be a letter, digit, '+', '.', or '-'
-    if (!std::isalnum(prefix[i]) &&
+    if (!std::isalnum(static_cast<unsigned char>(prefix[i])) &&
         (prefix[i] != '+') &&
         (prefix[i] != '.') &&
         (prefix[i] != '-')) {
@@ -123,11 +123,16 @@ const char* PluginAttrSeek(const mjModel* m, int plugin_id, int attrib_id) {
 
 template <typename Fn>
 void ForEachPipeSeparated(std::string_view str, Fn&& fn) {
+  // use a stack buffer so no non-trivial destructor is live if fn triggers mju_error (longjmp)
+  char buf[kMaxNameLength + 2];
   while (!str.empty()) {
     std::size_t pos = str.find('|');
     std::string_view item = (pos == std::string_view::npos) ? str : str.substr(0, pos);
     if (!item.empty()) {
-      fn(std::string(item).c_str());
+      std::size_t len = item.size() < sizeof(buf) - 1 ? item.size() : sizeof(buf) - 1;
+      std::memcpy(buf, item.data(), len);
+      buf[len] = '\0';
+      fn(buf);
     }
     if (pos == std::string_view::npos) {
       break;
@@ -295,7 +300,7 @@ bool GlobalTable<mjpPlugin>::CopyObject(mjpPlugin& dst, const mjpPlugin& src, Er
         if (strklen(src.attributes[i]) == -1) {
           std::snprintf(
               err, sizeof(err),
-              "length of plugin attribute %d exceeds the maximum limit of %d", i, kMaxAttributes);
+              "length of plugin attribute %d exceeds the maximum limit of %d", i, kMaxNameLength);
         } else {
           std::snprintf(err, sizeof(err), "failed to allocate memory for plugin attribute %d", i);
         }

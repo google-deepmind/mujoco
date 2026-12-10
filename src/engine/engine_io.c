@@ -550,7 +550,10 @@ mjModel* mj_loadModelBuffer(const void* buffer, mjtSize buffer_sz) {
   }
 
   // read mjModel construction fields
-  mjtSize raw_sizes[256];
+#define X(name) + 1
+  enum { kNumModelSizes = 0 MJMODEL_SIZES };
+#undef X
+  mjtSize raw_sizes[kNumModelSizes];
   bufread(raw_sizes, sizeof(mjtSize)*nsize, buffer_sz, buffer, &ptrbuf);
 
   // copy the sizes to an mjModel struct, only its sizes are used
@@ -734,10 +737,10 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
     for (int i = 0; i < nv; i++) {
       int adr = rowadr[i];
       int j = 0;
-      while (colind[adr+j] < i && j < rownnz[i]) {
+      while (j < rownnz[i] && colind[adr+j] < i) {
         j++;
       }
-      if (colind[adr+j] != i) {
+      if (j >= rownnz[i] || colind[adr+j] != i) {
         mjERROR("diagonal index not found");
       }
       diag[i] = j;

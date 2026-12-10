@@ -571,6 +571,9 @@ int mju_addChains(int* res, int n, int NV1, int NV2,
 // compress sparse matrix, remove elements with abs(value) <= minval, return total non-zeros
 int mju_compressSparse(mjtNum* mat, int nr, int nc, int* rownnz, int* rowadr, int* colind,
                        mjtNum minval) {
+  if (nr <= 0) {
+    return 0;
+  }
   int remove_small = minval >= 0;
   int adr = 0;
   for (int r=0; r < nr; r++) {
@@ -886,6 +889,9 @@ int mju_sqrMatTDSparseCount(int* res_rownnz, int* res_rowadr, int nr,
                             const int* rownnz, const int* rowadr, const int* colind,
                             const int* rownnzT, const int* rowadrT, const int* colindT,
                             const int* rowsuperT, mjData* d, int flg_upper) {
+  if (nr <= 0) {
+    return 0;
+  }
   mj_markStack(d);
   int* chain = mjSTACKALLOC(d, 2*nr, int);
   int nchain = 0;

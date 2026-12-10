@@ -1821,10 +1821,10 @@ size_t mju_encodeBase64(char* buf, const uint8_t* data, size_t ndata) {
   static const char *table =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-  int i = 0, j = 0;
+  size_t i = 0, j = 0;
 
   // loop over 24 bit chunks
-  while (i + 3 <= ndata) {
+  while (ndata - i >= 3) {
     // take next 24 bit chunk (3 bytes)
     uint32_t byte_1 = data[i++];
     uint32_t byte_2 = data[i++];
@@ -1841,7 +1841,7 @@ size_t mju_encodeBase64(char* buf, const uint8_t* data, size_t ndata) {
   }
 
   // one byte left
-  if (i + 1 == ndata) {
+  if (ndata - i == 1) {
     uint32_t byte_1 = data[i];
     uint32_t k = byte_1 << 16;
     buf[j++] = table[(k >> 18) & 63];
@@ -1851,7 +1851,7 @@ size_t mju_encodeBase64(char* buf, const uint8_t* data, size_t ndata) {
   }
 
   // two bytes left
-  if (i + 2 == ndata) {
+  if (ndata - i == 2) {
     uint32_t byte_1 = data[i++];
     uint32_t byte_2 = data[i];
 
@@ -1876,7 +1876,7 @@ size_t mju_isValidBase64(const char* s) {
 
   // validate chars
   for (; s[i] && s[i] != '='; i++) {
-    if (!isalnum(s[i]) && s[i] != '/' && s[i] != '+') {
+    if (!isalnum((unsigned char) s[i]) && s[i] != '/' && s[i] != '+') {
       return 0;
     }
   }
@@ -1893,7 +1893,7 @@ size_t mju_isValidBase64(const char* s) {
   }
 
   // strlen(s) must be a multiple of 4
-  int len = i + pad;
+  size_t len = i + pad;
   return len % 4 ? 0 : 3 * (len / 4) - pad;
 }
 
@@ -2551,7 +2551,7 @@ const char* mju_warningText(int warning, size_t info) {
 
   case mjWARN_CONTACTFULL:
     mjSNPRINTF(str,
-               "Too many contacts. The arena memory is full, increase arena memory allocation."
+               "Too many contacts. The arena memory is full, increase arena memory allocation. "
                "(ncon = %zu)", info);
     break;
 

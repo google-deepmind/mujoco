@@ -240,6 +240,7 @@ void mj_defaultVisual(mjVisual* vis) {
 
 // set default options for length range computation
 void mj_defaultLROpt(mjLROpt* opt) {
+  memset(opt, 0, sizeof(mjLROpt));
   opt->mode           = mjLRMODE_MUSCLE;
   opt->useexisting    = 1;
   opt->uselimit       = 0;
