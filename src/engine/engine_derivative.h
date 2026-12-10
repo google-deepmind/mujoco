@@ -85,11 +85,6 @@ MJAPI void mjd_flexBend_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtN
 MJAPI void mjd_flexStretch_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                                mjtNum s1, mjtNum s2);
 
-// assemble the standard-flex implicit stiffness (s1 + s2*damping)*(K_bend + K_stretch) into
-// dof-level CSR; phase 1 (colind==NULL) fills rownnz/rowadr and returns total nnz, phase 2
-// fills colind and, unless val is NULL (structure only), val. Interp flexes are assembled iff
-// Krot (mjd_flexInterp_cacheKrot cache) is non-NULL and the centered fast path applies (check
-// mjd_flexInterpAssemblable first).
 // The flex-contact law, shared by the passive penalty and the IPC contact mode. A pair with
 // normal row `row` and stiffness `scale` costs
 //
@@ -101,8 +96,8 @@ MJAPI void mjd_flexStretch_mul(const mjModel* m, mjData* d, mjtNum* res, const m
 // `k` the stiffness it is defined against. The passive penalty is the case lam = 0, scale = k.
 // The slack is frozen across an inner solve: computed once per outer iteration, passed back in.
 // Convention: scale*row'row must equal h^2 * k * J'J, however the producer splits the factors.
-MJAPI mjtNum mjd_flexContactSlack(mjtNum k, mjtNum gap, mjtNum lam);
-MJAPI mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam);
+mjtNum mjd_flexContactSlack(mjtNum k, mjtNum gap, mjtNum lam);
+mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam);
 
 // natural frequency of the law: pair stiffness = mjFLEXCONTACT_OMEGA2 * min nonzero vertex mass
 #define mjFLEXCONTACT_OMEGA2 5e7
@@ -124,13 +119,13 @@ MJAPI mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam)
 // tangent row is then never stiffer in the metric than the pair's normal row (h*c <= h^2*k), so
 // friction cannot worsen the metric's conditioning beyond what the normal law already costs. The
 // cap binds where the lagged normal force is far above the load, as the penalty's is on impact.
-MJAPI mjtNum mjd_flexContactFriction(mjtNum mu, mjtNum fn, mjtNum vt, mjtNum cmax);
+mjtNum mjd_flexContactFriction(mjtNum mu, mjtNum fn, mjtNum vt, mjtNum cmax);
 
 // slip speed below which the friction law is viscous (m/s)
 #define mjFLEXCONTACT_VSLIP 1e-3
 
 // point mass of global flex vertex gv, 0 when it has no 3-dof body of its own (pinned)
-MJAPI mjtNum mjd_flexVertMass(const mjModel* m, const mjData* d, int gv);
+mjtNum mjd_flexVertMass(const mjModel* m, const mjData* d, int gv);
 
 // per-flex contact stiffness scale:
 //   interpolated flex: count of dynamic (3-dof) nodes
@@ -145,6 +140,11 @@ MJAPI mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const m
                                       const int* const side_bid[2],
                                       const mjtNum* const side_bw[2]);
 
+// assemble the standard-flex implicit stiffness (s1 + s2*damping)*(K_bend + K_stretch) into
+// dof-level CSR; phase 1 (colind==NULL) fills rownnz/rowadr and returns total nnz, phase 2
+// fills colind and, unless val is NULL (structure only), val. Interp flexes are assembled iff
+// Krot (mjd_flexInterp_cacheKrot cache) is non-NULL and every node sits on a fixed or simple
+// 3-dof slider body (check mjd_flexInterpAssemblable first).
 MJAPI int mjd_flexStiff_assemble(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                  int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
                                  int flg_bend, int flg_stretch, const mjtNum* Krot);
@@ -160,11 +160,11 @@ MJAPI int mjd_flexStiff_assembleGen(const mjModel* m, mjData* d, int* rownnz, in
                                     int flg_bend, int flg_stretch, const mjtNum* Krot,
                                     int flg_general);
 
-// can all interp flexes be assembled to dof-level CSR? (centered fast path everywhere)
+// can all interp flexes be assembled to dof-level CSR? (simple slider everywhere)
 MJAPI mjtBool mjd_flexInterpAssemblable(const mjModel* m);
 
 // does any flex contribute assemblable implicit stiffness? (existence check)
-MJAPI mjtBool mjd_flexStiff_any(const mjModel* m, int flg_interp);
+mjtBool mjd_flexStiff_any(const mjModel* m, int flg_interp);
 
 //------------------------- helpers shared with engine_metric.c ------------------------------------
 

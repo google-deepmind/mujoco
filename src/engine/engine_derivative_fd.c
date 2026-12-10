@@ -24,8 +24,8 @@
 #include "engine/engine_forward.h"
 #include "engine/engine_inverse.h"
 #include "engine/engine_ipc.h"
-#include "engine/engine_memory.h"
 #include "engine/engine_macro.h"
+#include "engine/engine_memory.h"
 #include "engine/engine_sensor.h"
 #include "engine/engine_support.h"
 #include "engine/engine_util_blas.h"
@@ -55,6 +55,7 @@ static void restoreState(const mjModel* m, mjData* d, const mjtNum* fullstate,
     mju_copyInt(d->flexvert_conage, ipc_conage, nflexvert);
   }
 }
+
 
 // dx = (x2 - x1) / h
 static void diff(mjtNum* restrict dx, const mjtNum* x1, const mjtNum* x2, mjtNum h, int n) {
@@ -241,7 +242,7 @@ static void inverseSkip(const mjModel* m, mjData* d, mjtStage stage, int skipsen
 
 //------------------------- derivatives of passive forces ------------------------------------------
 
-// add forward fin-diff approximation of (d qfrc_passive / d qvel) to qDeriv
+// write forward fin-diff approximation of (d qfrc_passive / d qvel) into qDeriv
 void mjd_passive_velFD(const mjModel* m, mjData* d, mjtNum eps) {
   int nv = m->nv;
 
@@ -371,9 +372,9 @@ void mjd_smooth_velFD(const mjModel* m, mjData* d, mjtNum eps) {
 //   single-letter shortcuts:
 //     inputs: q=qpos, v=qvel, a=act, u=ctrl
 //     outputs: y=next_state (concatenated next qpos, qvel, act), s=sensordata
-void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_centered,
-                mjtNum* DyDq, mjtNum* DyDv, mjtNum* DyDa, mjtNum* DyDu,
-                mjtNum* DsDq, mjtNum* DsDv, mjtNum* DsDa, mjtNum* DsDu) {
+static void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_centered,
+                       mjtNum* DyDq, mjtNum* DyDv, mjtNum* DyDa, mjtNum* DyDu,
+                       mjtNum* DsDq, mjtNum* DsDv, mjtNum* DsDa, mjtNum* DsDu) {
   if (m->nhistory) {
     mjERROR("delays are not supported");
   }
@@ -386,25 +387,25 @@ void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_centered,
   unsigned int restore_spec = mjSTATE_FULLPHYSICS | mjSTATE_CTRL;
   restore_spec |= mjDISABLED(mjDSBL_WARMSTART) ? 0 : mjSTATE_WARMSTART;
 
-  mjtNum *fullstate  = mjSTACKALLOC(d, mj_stateSize(m, restore_spec), mjtNum);
-  mjtNum *state      = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // current state
-  mjtNum *next       = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // next state
-  mjtNum *next_plus  = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // forward-nudged next state
-  mjtNum *next_minus = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // backward-nudged next state
+  mjtNum* fullstate  = mjSTACKALLOC(d, mj_stateSize(m, restore_spec), mjtNum);
+  mjtNum* state      = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // current state
+  mjtNum* next       = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // next state
+  mjtNum* next_plus  = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // forward-nudged next state
+  mjtNum* next_minus = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // backward-nudged next state
 
   // sensors
   int skipsensor = !DsDq && !DsDv && !DsDa && !DsDu;
-  mjtNum *sensor       = skipsensor ? NULL : mjSTACKALLOC(d, ns, mjtNum);  // sensor values
-  mjtNum *sensor_plus  = skipsensor ? NULL : mjSTACKALLOC(d, ns, mjtNum);  // forward-nudged
-  mjtNum *sensor_minus = skipsensor ? NULL : mjSTACKALLOC(d, ns, mjtNum);  // backward-nudged
+  mjtNum* sensor       = skipsensor ? NULL : mjSTACKALLOC(d, ns, mjtNum);  // sensor values
+  mjtNum* sensor_plus  = skipsensor ? NULL : mjSTACKALLOC(d, ns, mjtNum);  // forward-nudged
+  mjtNum* sensor_minus = skipsensor ? NULL : mjSTACKALLOC(d, ns, mjtNum);  // backward-nudged
 
   // controls
-  mjtNum *ctrl = mjSTACKALLOC(d, nu, mjtNum);
+  mjtNum* ctrl = mjSTACKALLOC(d, nu, mjtNum);
 
   // IPC continuation state
   int nflexvert = mjENABLED(mjENBL_IPC) ? m->nflexvert : 0;
-  mjtNum *ipc_lambda = mjSTACKALLOC(d, nflexvert, mjtNum);
-  int *ipc_conage    = mjSTACKALLOC(d, nflexvert, int);
+  mjtNum* ipc_lambda = mjSTACKALLOC(d, nflexvert, mjtNum);
+  int* ipc_conage    = mjSTACKALLOC(d, nflexvert, int);
 
   // save current inputs
   mj_getState(m, d, fullstate, restore_spec);
@@ -566,7 +567,7 @@ void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_centered,
 
   // finite-difference positions: skip=mjSTAGE_NONE
   if (DyDq || DsDq) {
-    mjtNum *dpos  = mjSTACKALLOC(d, nv, mjtNum);  // allocate position perturbation
+    mjtNum* dpos  = mjSTACKALLOC(d, nv, mjtNum);  // allocate position perturbation
     for (int i=0; i < nv; i++) {
       // nudge forward
       mju_zero(dpos, nv);
@@ -642,17 +643,17 @@ void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cente
   int nv = m->nv, na = m->na, nu = m->nu, ns = m->nsensordata;
   int ndx = 2*nv+na;  // row length of state Jacobians
 
-  // stepFD() offset pointers, initialised to NULL
+  // stepFD() offset pointers, initialized to NULL
   mjtNum *DyDq, *DyDv, *DyDa, *DsDq, *DsDv, *DsDa;
   DyDq = DyDv = DyDa = DsDq = DsDv = DsDa = NULL;
 
   mj_markStack(d);
 
   // allocate transposed matrices
-  mjtNum *AT = A ? mjSTACKALLOC(d, ndx*ndx, mjtNum) : NULL;  // state-transition     (transposed)
-  mjtNum *BT = B ? mjSTACKALLOC(d, nu*ndx, mjtNum) : NULL;   // control-transition   (transposed)
-  mjtNum *CT = C ? mjSTACKALLOC(d, ndx*ns, mjtNum) : NULL;   // state-observation    (transposed)
-  mjtNum *DT = D ? mjSTACKALLOC(d, nu*ns, mjtNum) : NULL;    // control-observation  (transposed)
+  mjtNum* AT = A ? mjSTACKALLOC(d, ndx*ndx, mjtNum) : NULL;  // state-transition     (transposed)
+  mjtNum* BT = B ? mjSTACKALLOC(d, nu*ndx, mjtNum) : NULL;   // control-transition   (transposed)
+  mjtNum* CT = C ? mjSTACKALLOC(d, ndx*ns, mjtNum) : NULL;   // state-observation    (transposed)
+  mjtNum* DT = D ? mjSTACKALLOC(d, nu*ns, mjtNum) : NULL;    // control-observation  (transposed)
 
   // set offset pointers
   if (A) {
@@ -680,6 +681,7 @@ void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cente
   mj_freeStack(d);
 }
 
+
 // finite differenced Jacobians of (force, sensors) = mj_inverse(state, acceleration)
 //   all outputs are optional
 //   output dimensions (transposed w.r.t Control Theory convention):
@@ -697,9 +699,9 @@ void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cente
 //     optionally compute mass matrix Jacobian DmDq
 //     flg_actuation specifies whether to subtract qfrc_actuator from qfrc_inverse
 void mjd_inverseFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_actuation,
-                   mjtNum *DfDq, mjtNum *DfDv, mjtNum *DfDa,
-                   mjtNum *DsDq, mjtNum *DsDv, mjtNum *DsDa,
-                   mjtNum *DmDq) {
+                   mjtNum* DfDq, mjtNum* DfDv, mjtNum* DfDa,
+                   mjtNum* DsDq, mjtNum* DsDv, mjtNum* DsDa,
+                   mjtNum* DmDq) {
   int nq = m->nq, nv = m->nv, nC = m->nC, ns = m->nsensordata;
 
   if (m->opt.integrator == mjINT_RK4) {
@@ -719,11 +721,11 @@ void mjd_inverseFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_actuatio
 
   // local vectors
   mj_markStack(d);
-  mjtNum *pos        = mjSTACKALLOC(d, nq, mjtNum);                      // position
-  mjtNum *force      = mjSTACKALLOC(d, nv, mjtNum);                      // force
-  mjtNum *force_plus = mjSTACKALLOC(d, nv, mjtNum);                      // nudged force
-  mjtNum *sensor     = skipsensor ? NULL : mjSTACKALLOC(d, ns, mjtNum);  // sensor values
-  mjtNum *mass       = DmDq ? mjSTACKALLOC(d, nC, mjtNum) : NULL;        // mass matrix
+  mjtNum* pos        = mjSTACKALLOC(d, nq, mjtNum);                      // position
+  mjtNum* force      = mjSTACKALLOC(d, nv, mjtNum);                      // force
+  mjtNum* force_plus = mjSTACKALLOC(d, nv, mjtNum);                      // nudged force
+  mjtNum* sensor     = skipsensor ? NULL : mjSTACKALLOC(d, ns, mjtNum);  // sensor values
+  mjtNum* mass       = DmDq ? mjSTACKALLOC(d, nC, mjtNum) : NULL;        // mass matrix
 
   // save current positions
   mju_copy(pos, d->qpos, nq);
@@ -777,7 +779,7 @@ void mjd_inverseFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_actuatio
 
   // position: skip = mjSTAGE_NONE
   if (DfDq || DsDq || DmDq) {
-    mjtNum *dpos  = mjSTACKALLOC(d, nv, mjtNum);  // allocate position perturbation
+    mjtNum* dpos  = mjSTACKALLOC(d, nv, mjtNum);  // allocate position perturbation
     for (int i=0; i < nv; i++) {
       // nudge
       mju_zero(dpos, nv);

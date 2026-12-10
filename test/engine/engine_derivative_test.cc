@@ -5495,8 +5495,8 @@ TEST_F(DerivativeTest, FlexStiffAssembleSimpleRotatedAndSinglePass) {
 }
 
 // Verify mjd_flexInterp_cacheKrot, mjd_flexInterp_mul (fast path with rotated
-// node frames and fixed/pinned nodes), and flexStiff_assembleSimple /
-// flexStiff_assembleGeneral (articulated trilinear flex) agree closely.
+// node frames and fixed/pinned nodes), and flexStiffAssembleSimple /
+// flexStiffAssembleGeneral (articulated trilinear flex) agree closely.
 TEST_F(DerivativeTest, FlexInterpKrotAndGeneralAssembleParity) {
   // Part 1: rotated trilinear grid with pinned nodes (dofnum == 0, !all_eye).
   static constexpr char kSimpleXml[] = R"(

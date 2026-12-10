@@ -35,7 +35,7 @@ extern "C" {
 // two tangent rows with conid = ~i (< 0), whose velocity-dependent damping scale h*c and force
 // -c*(row.qvel) are refreshed at the velocity stage by mj_effContactPassive (and skipped by the
 // positional shift in mj_effShift).
-MJAPI void mj_effContactPassive(const mjModel* m, mjData* d);
+void mj_effContactPassive(const mjModel* m, mjData* d);
 
 // actuation-stage refresh of the metric: actuator gains, their shift, the backbone (factored
 // if flg_factor)
@@ -59,7 +59,8 @@ typedef struct {
 } mjEffRank1Iter;
 
 // yield the next live rank-1 term of the metric; init the cursor to {0}, returns 0 when
-// exhausted. Producers: tendons, then actuator output rows; zero entries are skipped.
+// exhausted. Producers: tendons, actuator output rows, passive flex contacts, and 1D rod twist
+// hinges; zero entries are skipped.
 // A new metric class becomes a new case here, invisible to every consumer.
 // flg_contact selects the passive-contact class, for callers that account for contact separately
 int mj_effRank1Next(const mjModel* m, const mjData* d, mjEffRank1Iter* it,
@@ -71,7 +72,7 @@ MJAPI void mj_effMulAddIsland(const mjModel* m, mjData* d, mjtNum* res,
 
 // implicit effective metric Mtilde = M + (h^2+h*d)*K: per-step arena object (see mjdata.h efm_*)
 // build (or deactivate, active==0); the gate decision belongs to the caller
-MJAPI void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor);
+void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor);
 
 // refresh the metric's smooth-force shift c = h*K*qvel (values only, velocity stage)
 MJAPI void mj_effShift(const mjModel* m, mjData* d);
@@ -124,7 +125,7 @@ MJAPI void mj_effCholSetConst(mjModel* m, mjData* d);
 MJAPI size_t mj_effMulAddScratch(const mjModel* m, const mjData* d);
 
 // stack bytes mj_effPrec and mj_effPrecIsland take, at most
-MJAPI size_t mj_effPrecScratch(const mjModel* m, const mjData* d);
+size_t mj_effPrecScratch(const mjModel* m, const mjData* d);
 
 // length of the folded CG preconditioner buffer (per-dof diagonal for covered flex triples and
 // 1D DER rod twist chains, plus packed Cholesky blocks for uncovered awake trees), 0 if none
