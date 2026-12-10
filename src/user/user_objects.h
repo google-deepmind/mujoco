@@ -268,10 +268,10 @@ struct OctNode {
   int parent_index = -1;  // index of the parent node
   int child_slot   = -1;  // slot of the child node in the parent node
 
-  std::array<int, 8>    child  = {-1};  // children nodes
-  std::array<int, 8>    vertid = {-1};  // vertex id's
-  std::array<double, 6> aamm   = {0};   // bounding box
-  std::array<double, 8> coeff  = {0};   // interpolation coefficients
+  std::array<int, 8>    child  = {-1, -1, -1, -1, -1, -1, -1, -1};  // children nodes
+  std::array<int, 8>    vertid = {-1, -1, -1, -1, -1, -1, -1, -1};  // vertex id's
+  std::array<double, 6> aamm   = {0};                               // bounding box
+  std::array<double, 8> coeff  = {0};                               // interpolation coefficients
 };
 
 struct OctreeTask {

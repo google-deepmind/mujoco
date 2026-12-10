@@ -110,6 +110,15 @@ PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorTy
     throw mjCError(obj, "%s", ss.str().c_str());
   }
 
+  if (w == 0 ||
+      h == 0 ||
+      w > static_cast<unsigned int>(std::numeric_limits<int>::max()) ||
+      h > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
+    std::stringstream ss;
+    ss << "error decoding PNG file '" << resource->name << "': " << "dimensions are invalid";
+    throw mjCError(obj, "%s", ss.str().c_str());
+  }
+
   if (data) {
     size_t buffersize = lodepng_get_raw_size(w, h, &state.info_raw);
     image.data_.insert(image.data_.end(),
@@ -117,15 +126,9 @@ PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorTy
                        reinterpret_cast<std::byte*>(&data.get()[buffersize]));
   }
 
-  image.width_   = w;
-  image.height_  = h;
+  image.width_   = static_cast<int>(w);
+  image.height_  = static_cast<int>(h);
   image.is_srgb_ = (state.info_png.srgb_defined == 1);
-
-  if (image.width_ <= 0 || image.height_ < 0) {
-    std::stringstream ss;
-    ss << "error decoding PNG file '" << resource->name << "': " << "dimensions are invalid";
-    throw mjCError(obj, "%s", ss.str().c_str());
-  }
 
   return image;
 }
@@ -3826,7 +3829,7 @@ void mjCFrame::Compile() {
 
   CopyFromSpec();
   const char* err = ResolveOrientation(quat, compiler->degree, compiler->eulerseq, alt);
-  if (err) { throw mjCError(this, "orientation specification error '%s' in site %d", err, id); }
+  if (err) { throw mjCError(this, "orientation specification error '%s' in frame %d", err, id); }
 
   // scale must be finite and positive, and uniform unless scaling is geometry
   for (int i = 0; i < 3; i++) {
@@ -4287,7 +4290,7 @@ void mjCGeom::NameSpace(const mjCModel* m) {
 double mjCGeom::GetVolume() const {
   // get from mesh
   if (type == mjGEOM_MESH || type == mjGEOM_SDF) {
-    if (mesh->id < 0 || mesh->id > model->NumCompiledMeshes()) {
+    if (mesh->id < 0 || mesh->id >= model->NumCompiledMeshes()) {
       throw mjCError(this, "invalid mesh id in mesh geom");
     }
 
@@ -4365,7 +4368,7 @@ double mjCGeom::GetVolume() const {
 void mjCGeom::SetInertia(void) {
   // get from mesh
   if (type == mjGEOM_MESH || type == mjGEOM_SDF) {
-    if (mesh->id < 0 || mesh->id > model->NumCompiledMeshes()) {
+    if (mesh->id < 0 || mesh->id >= model->NumCompiledMeshes()) {
       throw mjCError(this, "invalid mesh id in mesh geom");
     }
 
@@ -5274,11 +5277,9 @@ void mjCCamera::Compile(void) {
 
   // make sure the image size is finite
   if (fovy >= 180) {
-    throw mjCError(this,
-                   "fovy too large in camera '%s' (id = %d, value = %d)",
-                   name.c_str(),
-                   id,
-                   fovy);
+    std::stringstream ss;
+    ss << "fovy too large in camera '" << name << "' (id = " << id << ", value = " << fovy << ")";
+    throw mjCError(this, "%s", ss.str().c_str());
   }
 
   // check projection and lens distortion
@@ -5431,6 +5432,7 @@ void mjCLight::PointToLocal() {
   spec.texture    = &spec_texture_;
   spec.info       = &info;
   targetbody      = nullptr;
+  texture         = nullptr;
 }
 
 
@@ -5614,7 +5616,7 @@ void mjCHField::LoadCustom(mjResource* resource) {
   const void* buffer    = 0;
   int         buffer_sz = mju_readResource(resource, &buffer);
 
-  if (buffer_sz < 1) {
+  if (buffer_sz < 0) {
     throw mjCError(this, "could not read hfield file '%s'", resource->name);
   } else if (!buffer_sz) {
     throw mjCError(this, "empty hfield file '%s'", resource->name);
@@ -5646,7 +5648,6 @@ void mjCHField::LoadCustom(mjResource* resource) {
 
   // allocate
   data.assign(npix, 0);
-  if (data.empty()) { throw mjCError(this, "could not allocate buffers in hfield"); }
 
   // copy data
   memcpy(data.data(), (void*)(pint + 2), npix * sizeof(float));
@@ -5689,7 +5690,6 @@ void mjCHField::Compile(const mjVFS* vfs) {
       throw mjCError(this, "elevation data length must match nrow*ncol");
     }
     data.assign(npix, 0);
-    if (data.empty()) { throw mjCError(this, "could not allocate buffers in hfield"); }
     memcpy(data.data(), userdata_.data(), npix * sizeof(float));
   }
 
@@ -5721,9 +5721,10 @@ void mjCHField::Compile(const mjVFS* vfs) {
     mujoco::user::FilePath meshdir_;
     meshdir_ = FilePath(mjs_getString(compiler->meshdir));
 
-    FilePath    filename    = meshdir_ + FilePath(file_);
-    mjSpec*     owning_spec = model->FindSpec(compiler);
-    mjResource* resource    = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
+    FilePath filename    = meshdir_ + FilePath(file_);
+    mjSpec*  owning_spec = model->FindSpec(compiler);
+    if (!owning_spec) { owning_spec = &model->spec; }
+    mjResource* resource = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
 
     struct CachedHField {
       int                nrow, ncol;
@@ -5842,6 +5843,7 @@ void mjCTexture::PointToLocal() {
   file              = nullptr;
   content_type      = nullptr;
   cubefiles         = nullptr;
+  data              = nullptr;
 }
 
 
@@ -5964,13 +5966,13 @@ static void checker(
 // draw edge or cross mark on one RGB texture face
 static void DrawFaceMarks(std::byte* rgb, const std::byte* RGBm, int mark, int width, int height) {
   if (mark == mjMARK_EDGE) {
-    for (int r = 0; r < height; r++) {
+    for (mjtSize r = 0; r < height; r++) {
       memcpy(rgb + 3 * (r * width + 0), RGBm, 3);
       memcpy(rgb + 3 * (r * width + width - 1), RGBm, 3);
     }
-    for (int c = 0; c < width; c++) {
+    for (mjtSize c = 0; c < width; c++) {
       memcpy(rgb + 3 * (0 * width + c), RGBm, 3);
-      memcpy(rgb + 3 * ((height - 1) * width + c), RGBm, 3);
+      memcpy(rgb + 3 * (static_cast<mjtSize>(height - 1) * width + c), RGBm, 3);
     }
   } else if (mark == mjMARK_CROSS) {
     // for even dimensions, mark both center pixels so the cross is centered
@@ -5995,11 +5997,11 @@ static void FillUndefinedCubeFaces(std::vector<std::byte>& data,
                                    const int               loaded[6],
                                    int                     width,
                                    const double            rgb1[3]) {
-  for (int i = 0; i < 6; i++) {
+  for (mjtSize i = 0; i < 6; i++) {
     if (!loaded[i]) {
-      for (int k = 0; k < width; k++) {
-        for (int s = 0; s < width; s++) {
-          for (int j = 0; j < 3; j++) {
+      for (mjtSize k = 0; k < width; k++) {
+        for (mjtSize s = 0; s < width; s++) {
+          for (mjtSize j = 0; j < 3; j++) {
             data[i * 3 * width * width + 3 * (k * width + s) + j] = (std::byte)(255 * rgb1[j]);
           }
         }
@@ -6496,7 +6498,7 @@ void mjCTexture::LoadCubeSeparate(const mjVFS* vfs) {
       if (data_.empty()) {
         width = w;
         if (width >= std::numeric_limits<int>::max() / 6) {
-          throw mjCError(this, "Invalid width of builtin texture");
+          throw mjCError(this, "Invalid width of cube texture");
         }
         height            = 6 * width;
         std::int64_t size = static_cast<std::int64_t>(width) * height;
@@ -6543,7 +6545,7 @@ const char* mjCTexture::Ineligible(const mjVFS* vfs) const {
   if (vfs) {
     mjSpec* owning_spec = model->FindSpec(compiler);
     if (!owning_spec) { owning_spec = &model->spec; }
-    std::string        file     = model->strippath ? mjuu_strippath(file_) : file_;
+    std::string        file     = model->strippath ? mjuu_stripLocalPath(file_) : file_;
     FilePath           filename = FilePath(mjs_getString(compiler->texturedir)) + FilePath(file);
     mujoco::user::VFS* impl     = mujoco::user::VFS::Upcast(const_cast<mjVFS*>(vfs));
     if (impl->InMemory(owning_spec->modelfiledir->c_str(), filename.c_str())) {
@@ -6571,7 +6573,7 @@ void mjCTexture::Compile(const mjVFS* vfs) {
       }
     } else {
       // nothing is read: the model gets the resolved path and no payload
-      if (model->strippath) { file_ = mjuu_strippath(file_); }
+      if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
       if (GetAssetContentType(file_, content_type_) == "image/ktx") { nchannel = 1; }
       width = height = 0;
       byref_         = true;
@@ -6873,12 +6875,9 @@ void mjCPair::Compile(void) {
   // set undefined gap: max
   if (!mjuu_defined(gap)) { gap = std::max(geom1->gap, geom2->gap); }
 
-  // set undefined condim, friction, solref, solimp: different priority
+  // set undefined friction, solref, solimp: different priority
   if (geom1->priority != geom2->priority) {
     mjCGeom* pgh = (geom1->priority > geom2->priority ? geom1 : geom2);
-
-    // condim
-    if (condim < 0) { condim = pgh->condim; }
 
     // friction
     if (!mjuu_defined(friction[0])) {
@@ -6898,11 +6897,8 @@ void mjCPair::Compile(void) {
     }
   }
 
-  // set undefined condim, friction, solref, solimp: same priority
+  // set undefined friction, solref, solimp: same priority
   else {
-    // condim: max
-    if (condim < 0) { condim = std::max(geom1->condim, geom2->condim); }
-
     // friction: mix according to fricmix
     if (!mjuu_defined(friction[0])) {
       const mjtNum f1[3] = {
@@ -7351,6 +7347,8 @@ mjCTendon& mjCTendon::operator=(const mjCTendon& other) {
     *static_cast<mjCTendon_*>(this) = static_cast<const mjCTendon_&>(other);
     *static_cast<mjsTendon*>(this)  = static_cast<const mjsTendon&>(other);
     plasticadr_                     = -1;
+    for (unsigned int i = 0; i < path.size(); i++) { path[i]->Release(); }
+    path.clear();
     for (int i = 0; i < other.path.size(); i++) {
       path.push_back(new mjCWrap(*other.path[i]));
       path.back()->tendon = this;
@@ -10628,7 +10626,7 @@ void mjCPlugin::Compile(void) {
   if (!config_attribs_copy.empty()) {
     std::string error = "unrecognized attribute 'plugin:" +
                         config_attribs_copy.begin()->first +
-                        "' for plugin " +
+                        "' for plugin '" +
                         std::string(plugin->name) +
                         "'";
     throw mjCError(parent, "%s", error.c_str());

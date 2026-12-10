@@ -1871,6 +1871,25 @@ TEST_F(CameraSpecTest, FovyLimits) {
   EXPECT_THAT(error.data(), HasSubstr("line 6"));
 }
 
+TEST_F(CameraSpecTest, FovyErrorFormatsDouble) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom size="1"/>
+        <camera name="wide" fovy="180.5"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(
+      error.data(),
+      HasSubstr("fovy too large in camera 'wide' (id = 0, value = 180.5)"));
+}
+
 TEST_F(CameraSpecTest, DuplicatedFocalIgnorePixel) {
   static constexpr char xml[] = R"(
   <mujoco>
