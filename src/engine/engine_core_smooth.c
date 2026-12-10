@@ -1599,9 +1599,10 @@ void mj_transmission(const mjModel* m, mjData* d) {
 
   // define stack variables required for body transmission, don't allocate
   int issparse = mj_isSparse(m);
-  mjtNum* efc_force = NULL;  // used as marker for allocation requirement
-  mjtNum *moment_exclude, *jacdifp, *jac1p, *jac2p;
-  int* chain;
+  int body_alloc = 0;
+  mjtNum *efc_force = NULL, *moment_exclude = NULL;
+  mjtNum *jacdifp = NULL, *jac1p = NULL, *jac2p = NULL;
+  int* chain = NULL;
 
   // define stack variables required for site transmission, don't allocate
   mjtNum *jacref = NULL, *moment_row = NULL;
@@ -1752,7 +1753,9 @@ void mj_transmission(const mjModel* m, mjData* d) {
         mj_jacSite(m, d, jac, 0, id);
         mju_subFrom(jac, jacS, 3*nv);
 
-        moment_row = mjSTACKALLOC(d, nv, mjtNum);
+        if (!moment_row) {
+          moment_row = mjSTACKALLOC(d, nv, mjtNum);
+        }
 
         // clear moment
         mju_zero(moment_row, nv);
@@ -1947,7 +1950,8 @@ void mj_transmission(const mjModel* m, mjData* d) {
       // moment is average of all contact normal Jacobians
       {
         // allocate stack variables for the first mjTRN_BODY
-        if (!efc_force) {
+        if (!body_alloc) {
+          body_alloc = 1;
           efc_force = mjSTACKALLOC(d, d->nefc, mjtNum);
           moment_exclude = mjSTACKALLOC(d, nv, mjtNum);
           jacdifp = mjSTACKALLOC(d, 3*nv, mjtNum);
@@ -1957,7 +1961,9 @@ void mj_transmission(const mjModel* m, mjData* d) {
         }
 
         // clear efc_force and moment_exclude
-        mju_zero(efc_force, d->nefc);
+        if (d->nefc) {
+          mju_zero(efc_force, d->nefc);
+        }
         mju_zero(moment_exclude, nv);
 
         // count all relevant contacts, accumulate Jacobians
