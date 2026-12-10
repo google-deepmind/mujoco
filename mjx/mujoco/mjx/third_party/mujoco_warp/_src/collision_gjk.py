@@ -21,6 +21,7 @@ import warp as wp
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import Geom
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import hillclimb_hull
 from mujoco.mjx.third_party.mujoco_warp._src.collision_core import mesh_extrema_index
+from mujoco.mjx.third_party.mujoco_warp._src.collision_core import mesh_outline_support
 from mujoco.mjx.third_party.mujoco_warp._src.math import safe_div
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
@@ -176,6 +177,9 @@ def _support(geom: Geom, geomtype: int, dir: wp.vec3, use_extrema: bool) -> Supp
           sp.point = vert
           sp.cached_index = geom.vertadr + i
       sp.vertex_index = sp.cached_index - geom.vertadr
+      if sp.cached_index >= 0:
+        sp.vertex_index = mesh_outline_support(geom, local_dir, sp.vertex_index)
+        sp.point = geom.vert[geom.vertadr + sp.vertex_index]
     else:
       numvert = geom.graph[geom.graphadr]
       vert_globalid = geom.graphadr + 2 + numvert
@@ -197,7 +201,7 @@ def _support(geom: Geom, geomtype: int, dir: wp.vec3, use_extrema: bool) -> Supp
       imax = hillclimb_hull(geom, local_dir, imax, max_dist)
 
       sp.cached_index = imax
-      sp.vertex_index = geom.graph[vert_globalid + imax]
+      sp.vertex_index = mesh_outline_support(geom, local_dir, geom.graph[vert_globalid + imax])
       sp.point = geom.vert[geom.vertadr + sp.vertex_index]
 
     sp.point = geom.rot @ sp.point + geom.pos

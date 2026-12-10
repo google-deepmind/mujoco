@@ -231,6 +231,12 @@ Bug fixes
   spurious inertia and could destabilize the simulation; they are now integrated explicitly, as documented. A model that
   runs such a force close to its explicit stability limit may need more armature, a smaller timestep or the ``discrete``
   integrator. MJX, which treats these forces implicitly, is unchanged.
+- Fixed mesh collisions collapsing to a single contact when a mesh rests on a convex hull vertex interior to a face
+  merged from nearly coplanar triangles (e.g. a slightly domed scanned mesh), which let flat objects rock and drift.
+  Such vertices are now mapped to their merged polygon (``mesh_polymap``), and the mesh support functions replace them
+  with the deepest vertex of the polygon outline, treating the merged face as flat. The collision shape can therefore
+  be slightly smaller than the convex hull used for rendering and inertia (by up to about 0.5% of the face width). Also
+  in MuJoCo Warp.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

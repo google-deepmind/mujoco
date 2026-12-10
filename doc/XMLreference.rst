@@ -1418,9 +1418,11 @@ the :ref:`geom <body-geom>` element below.
 MuJoCo works with triangulated meshes. They can be loaded from binary STL files, OBJ files or MSH files with custom
 format described below, or vertex and face data specified directly in the XML. Software such as MeshLab can be used to
 convert from other mesh formats to STL or OBJ. While any collection of triangles can be loaded as a mesh and rendered,
-collision detection works with the convex hull of the mesh as explained in :ref:`Collision`. The mesh appearance
-(including texture mapping) is controlled by the :at:`material` and :at:`rgba` attributes of the referencing geom,
-similarly to height fields.
+collision detection works with the convex hull of the mesh as explained in :ref:`Collision`. For collisions, nearly
+coplanar hull faces (whose normals are within 0.01 rad) are merged into flat polygons, and hull vertices slightly
+protruding from such a polygon are ignored, so the collision shape can be slightly smaller than the convex hull. The
+mesh appearance (including texture mapping) is controlled by the :at:`material` and :at:`rgba` attributes of the
+referencing geom, similarly to height fields.
 
 Meshes can have explicit texture coordinates instead of relying on the automated texture
 mapping mechanism. When provided, these explicit coordinates have priority. Note that texture coordinates can be

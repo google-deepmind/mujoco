@@ -3568,4 +3568,79 @@ TEST_F(MjGjkTest, SiteCcdDistanceAndMargin) {
   }
 }
 
+TEST_F(MjGjkTest, DomedMeshBoxMultiCCD) {
+  // slab whose top and bottom center vertices are offset by 1e-5, so they are
+  // interior to the merged top and bottom polygons and ignored by the support
+  // function: the bottom corners penetrate the box by 1e-4
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="domed"
+            vertex="-0.1 -0.1 0     0.1 -0.1 0     0.1 0.1 0     -0.1 0.1 0
+                    -0.1 -0.1 0.04  0.1 -0.1 0.04  0.1 0.1 0.04  -0.1 0.1 0.04
+                     0 0 -0.00001   0 0 0.04001"/>
+    </asset>
+    <worldbody>
+      <geom name="geom1" type="box" size="1 1 0.1" pos="0 0 -0.1"/>
+      <geom name="geom2" type="mesh" mesh="domed" pos="0 0 -0.0001"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "geom1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "geom2");
+
+  mjCCDStatus status;
+  std::vector<mjtNum> dir, pos;
+  mjtNum dist;
+  int ncons = Penetration(status, dist, dir, pos, model, data, g1, g2, 0, 4);
+
+  ASSERT_EQ(ncons, 4);
+  EXPECT_NEAR(dist, -0.0001, MjTol(kTolerance, 1e-5));
+  for (int i = 0; i < 4; i++) {
+    EXPECT_NEAR(mju_abs(pos[3 * i + 0]), 0.1, MjTol(kTolerance, 1e-5));
+    EXPECT_NEAR(mju_abs(pos[3 * i + 1]), 0.1, MjTol(kTolerance, 1e-5));
+  }
+}
+
+TEST_F(MjGjkTest, DomedMeshBoxDomeTallerThanPenetration) {
+  // same slab, with the bottom center vertex 5e-6 below the box surface and the
+  // bottom corners 5e-6 above it: the merged polygon is flat, so no contact
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="domed"
+            vertex="-0.1 -0.1 0     0.1 -0.1 0     0.1 0.1 0     -0.1 0.1 0
+                    -0.1 -0.1 0.04  0.1 -0.1 0.04  0.1 0.1 0.04  -0.1 0.1 0.04
+                     0 0 -0.00001   0 0 0.04001"/>
+    </asset>
+    <worldbody>
+      <geom name="geom1" type="box" size="1 1 0.1" pos="0 0 -0.1"/>
+      <geom name="geom2" type="mesh" mesh="domed" pos="0 0 0.000005"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "geom1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "geom2");
+
+  mjCCDStatus status;
+  std::vector<mjtNum> dir, pos;
+  mjtNum dist;
+  int ncons = Penetration(status, dist, dir, pos, model, data, g1, g2, 0, 4);
+
+  EXPECT_EQ(ncons, 0);
+
+  // the distance is to the corners, not the interior vertex (-5e-6)
+  dist = GeomDist(model, data, g1, g2, nullptr, nullptr);
+  EXPECT_GT(dist, 0);
+  EXPECT_NEAR(dist, 0.000005, MjTol(kTolerance, 1e-6));
+}
+
 }  // namespace mujoco

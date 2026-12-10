@@ -364,6 +364,35 @@ static inline mjtNum dot3f(const mjtNum a[3], const float b[3]) {
 }
 
 
+// a mesh support vertex interior to a polygon merged from nearly coplanar faces (mapped to a single
+// polygon but not on its outline) is not part of the polygonal geometry: replace it with the polygon
+// outline vertex furthest along local_dir, which is the exact support with the polygon flat
+static int meshOutlineSupport(const mjCCDObj* obj, const mjtNum local_dir[3], int vertid) {
+  if (!obj->data.mesh.mesh_polynum || obj->data.mesh.mpolymapnum[vertid] != 1) {
+    return vertid;
+  }
+  int poly = obj->data.mesh.polymap[obj->data.mesh.mpolymapadr[vertid]];
+  const int* outline = obj->data.mesh.polyvert + obj->data.mesh.polyvertadr[poly];
+  int noutline = obj->data.mesh.polyvertnum[poly];
+  const float* verts = obj->data.mesh.vert;
+
+  int best = vertid;
+  mjtNum max = -FLT_MAX;
+  for (int i=0; i < noutline; i++) {
+    // vertex on the outline: not interior
+    if (outline[i] == vertid) {
+      return vertid;
+    }
+    mjtNum vdot = dot3f(local_dir, verts + 3*outline[i]);
+    if (vdot > max) {
+      max = vdot;
+      best = outline[i];
+    }
+  }
+  return best;
+}
+
+
 // mesh support function via exhaustive search
 static void mjc_meshSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
   const mjtNum* mat = obj->mat;
@@ -395,7 +424,7 @@ static void mjc_meshSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
   }
 
   // record vertex index of maximum
-  obj->vertindex = imax;
+  obj->vertindex = imax = meshOutlineSupport(obj, local_dir, imax);
 
   local_dir[0] = (mjtNum)verts[3*imax + 0];
   local_dir[1] = (mjtNum)verts[3*imax + 1];
@@ -476,7 +505,7 @@ static void mjc_hillclimbSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[
   obj->meshindex = imax;
 
   // get resulting support vertex
-  obj->vertindex = imax = vert_globalid[imax];
+  obj->vertindex = imax = meshOutlineSupport(obj, local_dir, vert_globalid[imax]);
   local_dir[0] = (mjtNum)verts[3*imax + 0];
   local_dir[1] = (mjtNum)verts[3*imax + 1];
   local_dir[2] = (mjtNum)verts[3*imax + 2];
@@ -746,8 +775,9 @@ void mjccd_support(const void* _obj, const ccd_vec3_t* _dir, ccd_vec3_t* vec) {
       mju_zero3(res);
     }
 
-    // copy best vertex
+    // copy best vertex (on a polygon outline)
     else {
+      ibest = meshOutlineSupport(obj, local_dir, ibest);
       for (int i=0; i < 3; i++) {
         res[i] = (mjtNum)vertdata[3*ibest + i];
       }

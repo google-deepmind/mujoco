@@ -21,6 +21,7 @@ from typing import Any, Tuple
 import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src.math import quat_to_mat
+from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINMU
 from mujoco.mjx.third_party.mujoco_warp._src.types import ContactType
 from mujoco.mjx.third_party.mujoco_warp._src.types import FricMix
@@ -77,6 +78,36 @@ def mesh_extrema_index(local_dir: wp.vec3) -> int:
   cy = wp.where(local_dir[1] > 0.4, 2, wp.where(local_dir[1] < -0.4, 0, 1))
   cz = wp.where(local_dir[2] > 0.4, 2, wp.where(local_dir[2] < -0.4, 0, 1))
   return cx * 9 + cy * 3 + cz
+
+
+@wp.func
+def mesh_outline_support(geom: Geom, local_dir: wp.vec3, vertid: int) -> int:
+  """Returns the mesh support vertex, moved off the interior of a merged polygon.
+
+  A support vertex interior to a polygon merged from nearly coplanar faces (mapped to a single
+  polygon but not on its outline) is not part of the polygonal geometry: it is replaced with the
+  polygon outline vertex furthest along local_dir, which is the exact support with the polygon flat.
+  """
+  if geom.mesh_polynum <= 0:
+    return vertid
+  if geom.mesh_polymapnum[geom.vertadr + vertid] != 1:
+    return vertid
+  poly = geom.mesh_polymap[geom.mesh_polymapadr[geom.vertadr + vertid]]
+  adr = geom.mesh_polyvertadr[geom.mesh_polyadr + poly]
+  noutline = geom.mesh_polyvertnum[geom.mesh_polyadr + poly]
+
+  best = vertid
+  max_dist = float(-MJ_MAXVAL)
+  for i in range(noutline):
+    v = geom.mesh_polyvert[adr + i]
+    # vertex on the outline: not interior
+    if v == vertid:
+      return vertid
+    dist = wp.dot(local_dir, geom.vert[geom.vertadr + v])
+    if dist > max_dist:
+      max_dist = dist
+      best = v
+  return best
 
 
 @wp.func

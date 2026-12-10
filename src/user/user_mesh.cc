@@ -3230,8 +3230,9 @@ class MeshPolygon {
   MeshPolygon(MeshPolygon&&)                 = default;
   MeshPolygon& operator=(MeshPolygon&&)      = default;
 
-  void InsertFace(int v1, int v2, int v3);           // insert a face into the polygon
-  std::vector<std::vector<int>> Paths() const;       // return trace of the polygons
+  void InsertFace(int v1, int v2, int v3);  // insert a face into the polygon
+  // return trace of the polygons, and all vertices (including interior) of each traced polygon
+  std::vector<std::vector<int>> Paths(std::vector<std::vector<int>>& verts) const;
   const double* Normal() const { return normal_; }   // return the normal of the polygon
   double Normal(int i) const { return normal_[i]; }  // return the i-th component of the normal
 
@@ -3240,10 +3241,11 @@ class MeshPolygon {
 
   // inserted faces do not necessarily share edges with the current polygon, so they're grouped as
   // islands until they can be combined with later face insertions
-  std::vector<int> islands_;
-  int              nisland_   = 0;
-  double           normal_[3] = {0.0, 0.0, 0.0};
-  void             CombineIslands(int& island1, int& island2);
+  std::vector<int>              islands_;
+  std::vector<std::vector<int>> island_verts_;  // all vertices of the faces in each island
+  int                           nisland_   = 0;
+  double                        normal_[3] = {0.0, 0.0, 0.0};
+  void                          CombineIslands(int& island1, int& island2);
 };
 
 bool MeshPolygonKey(std::pair<double, double>& angles,
@@ -3295,8 +3297,11 @@ MeshPolygon::MeshPolygon(const double v1[3],
       {v2i, v3i},
       {v3i, v1i}
   };
-  nisland_ = 1;
-  islands_ = {0, 0, 0};
+  nisland_      = 1;
+  islands_      = {0, 0, 0};
+  island_verts_ = {
+      {v1i, v2i, v3i}
+  };
 }
 
 
@@ -3317,6 +3322,12 @@ void MeshPolygon::CombineIslands(int& island1, int& island2) {
       islands_[k]--;
     }
   }
+
+  // merge the vertices of island2 into island1
+  island_verts_[island1].insert(island_verts_[island1].end(),
+                                island_verts_[island2].begin(),
+                                island_verts_[island2].end());
+  island_verts_.erase(island_verts_.begin() + island2);
 }
 
 
@@ -3370,7 +3381,11 @@ void MeshPolygon::InsertFace(int v1, int v2, int v3) {
     }
   }
 
-  if (island == -1) { island = nisland_++; }
+  if (island == -1) {
+    island = nisland_++;
+    island_verts_.emplace_back();
+  }
+  island_verts_[island].insert(island_verts_[island].end(), {v1, v2, v3});
 
   // add only new edges to the polygon
 
@@ -3390,8 +3405,9 @@ void MeshPolygon::InsertFace(int v1, int v2, int v3) {
 
 
 // return the transverse vertices of the polygon, multiple paths possible if not connected
-std::vector<std::vector<int>> MeshPolygon::Paths() const {
+std::vector<std::vector<int>> MeshPolygon::Paths(std::vector<std::vector<int>>& verts) const {
   std::vector<std::vector<int>> paths;
+  verts.clear();
 
   // go through each connected component of the polygon
   for (int i = 0; i < nisland_; ++i) {
@@ -3418,6 +3434,7 @@ std::vector<std::vector<int>> MeshPolygon::Paths() const {
           next = edges_[k].second;
           if (next == path[0]) {
             paths.push_back(path);
+            verts.push_back(island_verts_[i]);
             finished = 1;
             break;
           }
@@ -3470,21 +3487,24 @@ void mjCMesh::MakePolygons(const double* dvert) {
 
   for (const auto& pair : mesh_polygons) {
     const MeshPolygon&            polygon = pair.second;
-    std::vector<std::vector<int>> paths   = polygon.Paths();
+    std::vector<std::vector<int>> verts;
+    std::vector<std::vector<int>> paths = polygon.Paths(verts);
 
     // separate the polygons if they were grouped together
-    for (const auto& path : paths) {
-      if (path.size() < 3) continue;
-      polygons_.push_back(path);
+    for (int i = 0; i < paths.size(); i++) {
+      if (paths[i].size() < 3) continue;
+
+      // map all vertices of the polygon, including interior vertices not on the path
+      std::sort(verts[i].begin(), verts[i].end());
+      verts[i].erase(std::unique(verts[i].begin(), verts[i].end()), verts[i].end());
+      int poly_id = polygons_.size();
+      for (int v : verts[i]) { polygon_map_[v].push_back(poly_id); }
+
+      polygons_.push_back(paths[i]);
       polygon_normals_.push_back(polygon.Normal(0));
       polygon_normals_.push_back(polygon.Normal(1));
       polygon_normals_.push_back(polygon.Normal(2));
     }
-  }
-
-  // populate the polygon map
-  for (int i = 0; i < polygons_.size(); i++) {
-    for (int j = 0; j < polygons_[i].size(); ++j) { polygon_map_[polygons_[i][j]].push_back(i); }
   }
 }
 

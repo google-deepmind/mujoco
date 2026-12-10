@@ -917,6 +917,7 @@ def _collide_mesh_convex(
   mesh_hullblk: wp.array[wp.vec2i],
   mesh_hulledge_vert: wp.array[vec12],
   mesh_hulledge_id: wp.array[wp.vec4i],
+  mesh_polynum: wp.array[int],
   mesh_polyadr: wp.array[int],
   mesh_polynormal: wp.array[wp.vec3],
   mesh_polyvertadr: wp.array[int],
@@ -981,6 +982,14 @@ def _collide_mesh_convex(
   geom1.hullblk = mesh_hullblk
   geom1.hulledge_vert = mesh_hulledge_vert
   geom1.hulledge_id = mesh_hulledge_id
+  geom1.mesh_polynum = wp.where(did >= 0, mesh_polynum[did], -1)
+  geom1.mesh_polyadr = wp.where(did >= 0, mesh_polyadr[did], -1)
+  geom1.mesh_polyvertadr = mesh_polyvertadr
+  geom1.mesh_polyvertnum = mesh_polyvertnum
+  geom1.mesh_polyvert = mesh_polyvert
+  geom1.mesh_polymapadr = mesh_polymapadr
+  geom1.mesh_polymapnum = mesh_polymapnum
+  geom1.mesh_polymap = mesh_polymap
 
   dist, ncontact, w1, w2, _ = ccd(
     tolerance,
@@ -2343,6 +2352,7 @@ def _flex_narrowphase_elem_detect(warn_overflow: int, has_cylinder_geom: bool, h
     mesh_hullblk: wp.array[wp.vec2i],
     mesh_hulledge_vert: wp.array[vec12],
     mesh_hulledge_id: wp.array[wp.vec4i],
+    mesh_polynum: wp.array[int],
     mesh_polyadr: wp.array[int],
     mesh_polynormal: wp.array[wp.vec3],
     mesh_polyvertadr: wp.array[int],
@@ -2663,6 +2673,7 @@ def _flex_narrowphase_elem_detect(warn_overflow: int, has_cylinder_geom: bool, h
           mesh_hullblk,
           mesh_hulledge_vert,
           mesh_hulledge_id,
+          mesh_polynum,
           mesh_polyadr,
           mesh_polynormal,
           mesh_polyvertadr,
@@ -4250,6 +4261,7 @@ def _detect_elem_geom_candidates(
       m.mesh_hullblk,
       m.mesh_hulledge_vert,
       m.mesh_hulledge_id,
+      m.mesh_polynum,
       m.mesh_polyadr,
       m.mesh_polynormal,
       m.mesh_polyvertadr,

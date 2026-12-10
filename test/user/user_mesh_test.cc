@@ -1605,6 +1605,138 @@ TEST_F(MjCMeshTest, PolygonNormalTriangularOutlineOfSeveralFaces) {
   EXPECT_NEAR(min_z, -1.0, MjTol(1e-4, 1e-4));
 }
 
+// slab whose bottom (and optionally top) center vertex is offset by 1e-5, so it
+// is interior to the merged bottom (top) polygon, resting on a plane at the
+// given height of its bottom corners
+std::string DomedSlabXml(bool top_center, double height) {
+  return absl::StrFormat(R"(
+  <mujoco>
+    <asset>
+      <mesh name="domed"
+            vertex="-0.1 -0.1 0     0.1 -0.1 0     0.1 0.1 0     -0.1 0.1 0
+                    -0.1 -0.1 0.04  0.1 -0.1 0.04  0.1 0.1 0.04  -0.1 0.1 0.04
+                     0 0 -0.00001 %s"/>
+    </asset>
+    <worldbody>
+      <geom type="plane" size="5 5 1"/>
+      <body pos="0 0 %.9f">
+        <freejoint/>
+        <geom type="mesh" mesh="domed"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )",
+                         top_center ? "0 0 0.04001" : "", height);
+}
+
+TEST_F(MjCMeshTest, InteriorVerticesHillClimbing) {
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(DomedSlabXml(true, -0.00005).c_str(),
+                                         error.data(), error.size());
+  ASSERT_THAT(model, NotNull()) << error.data();
+  ASSERT_EQ(model->nmeshvert, 10);
+  ASSERT_EQ(model->nmeshpoly, 6);
+  ASSERT_GE(model->mesh_hullvertadr[0], 0);
+
+  // each center vertex maps to exactly one polygon, which does not list it on
+  // its outline
+  for (int v : {8, 9}) {
+    ASSERT_EQ(model->mesh_polymapnum[v], 1) << v;
+    int poly = model->mesh_polymap[model->mesh_polymapadr[v]];
+    int adr = model->mesh_polyvertadr[poly];
+    EXPECT_EQ(model->mesh_polyvertnum[poly], 4) << v;
+    for (int i = 0; i < model->mesh_polyvertnum[poly]; i++) {
+      EXPECT_NE(model->mesh_polyvert[adr + i], v);
+    }
+  }
+
+  // hill-climbing reaches the center vertex, which is replaced by the polygon
+  // outline: plane-mesh collision returns the 4 bottom corners
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 4);
+  for (int i = 0; i < data->ncon; i++) {
+    EXPECT_NEAR(mju_abs(data->contact[i].pos[0]), 0.1, MjTol(1e-6, 1e-5));
+    EXPECT_NEAR(mju_abs(data->contact[i].pos[1]), 0.1, MjTol(1e-6, 1e-5));
+    EXPECT_NEAR(data->contact[i].dist, -0.00005, MjTol(1e-6, 1e-5));
+  }
+}
+
+TEST_F(MjCMeshTest, InteriorVerticesExhaustiveSearch) {
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(DomedSlabXml(false, -0.00005).c_str(),
+                                         error.data(), error.size());
+  ASSERT_THAT(model, NotNull()) << error.data();
+  ASSERT_EQ(model->nmeshvert, 9);
+  ASSERT_EQ(model->mesh_polymapnum[8], 1);
+
+  // plane-mesh collision returns the 4 bottom corners
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 4);
+  for (int i = 0; i < data->ncon; i++) {
+    EXPECT_NEAR(mju_abs(data->contact[i].pos[0]), 0.1, MjTol(1e-6, 1e-5));
+    EXPECT_NEAR(mju_abs(data->contact[i].pos[1]), 0.1, MjTol(1e-6, 1e-5));
+    EXPECT_NEAR(data->contact[i].dist, -0.00005, MjTol(1e-6, 1e-5));
+  }
+}
+
+TEST_F(MjCMeshTest, InteriorVerticesDomeTallerThanPenetration) {
+  // the center vertex penetrates the plane by 5e-6 while the corners are 5e-6
+  // above it: the merged polygon is flat, so there is no contact
+  for (bool top_center : {false, true}) {
+    std::array<char, 1024> error;
+    MjModelPtr model = LoadModelFromString(
+        DomedSlabXml(top_center, 0.000005).c_str(), error.data(), error.size());
+    ASSERT_THAT(model, NotNull()) << error.data();
+    MjDataPtr data = MakeData(model);
+    ASSERT_THAT(data, NotNull());
+    mj_forward(model.get(), data.get());
+    EXPECT_EQ(data->ncon, 0) << "top_center: " << top_center;
+  }
+}
+
+TEST_F(MjCMeshTest, InteriorVertexNonPlanarOutline) {
+  // the front polygon has a non-planar outline (x = 0.001, -0.002, 0, -0.002)
+  // around the interior vertex (0.003, 0, 0) that penetrates the wall by 3 mm;
+  // the deepest outline vertex (0, 0, 1) penetrates by 2 mm. The back vertex
+  // (-0.8, 0, 0) switches from exhaustive search to hill-climbing.
+  for (bool back : {false, true}) {
+    std::string xml = absl::StrFormat(R"(
+    <mujoco>
+      <asset>
+        <mesh name="diamond" vertex="
+          0.001 0 -1   -0.002 1 0   0 0 1   -0.002 -1 0
+         -0.5   0 -1   -0.5   1 0  -0.5 0 1  -0.5   -1 0
+          0.003 0  0   %s"/>
+      </asset>
+      <worldbody>
+        <geom type="plane" zaxis="-1 0 -0.002" size="5 5 1"/>
+        <body>
+          <freejoint/>
+          <geom type="mesh" mesh="diamond"/>
+        </body>
+      </worldbody>
+    </mujoco>
+    )",
+                                      back ? "-0.8 0 0" : "");
+    std::array<char, 1024> error;
+    MjModelPtr model =
+        LoadModelFromString(xml.c_str(), error.data(), error.size());
+    ASSERT_THAT(model, NotNull()) << error.data();
+    ASSERT_EQ(model->nmeshvert, back ? 10 : 9);
+    ASSERT_EQ(model->mesh_polymapnum[8], 1);
+
+    MjDataPtr data = MakeData(model);
+    ASSERT_THAT(data, NotNull());
+    mj_forward(model.get(), data.get());
+    ASSERT_EQ(data->ncon, 1) << "back: " << back;
+    EXPECT_NEAR(data->contact[0].dist, -0.002, MjTol(1e-5, 1e-5));
+  }
+}
+
 TEST_F(MjCMeshTest, NegativeScaleUserMeshCompiles) {
   static constexpr char xml[] = R"(
   <mujoco>
