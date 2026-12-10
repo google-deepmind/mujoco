@@ -253,6 +253,8 @@ PYBIND11_MODULE(implot, m) {
       .def("Max", &ImPlotRect::Max);
 
   // Enumerations.
+  // Each enum that defines a C++ *_None value binds "None_" instead of the
+  // reserved Python keyword "None".
 
   py::enum_<ImAxis_>(m, "Axis")
       .value("X1", ImAxis_X1)
@@ -263,7 +265,7 @@ PYBIND11_MODULE(implot, m) {
       .value("Y3", ImAxis_Y3);
 
   py::enum_<ImPlotFlags_>(m, "Flags")
-      .value("None", ImPlotFlags_None)
+      .value("None_", ImPlotFlags_None)
       .value("NoTitle", ImPlotFlags_NoTitle)
       .value("NoLegend", ImPlotFlags_NoLegend)
       .value("NoMouseText", ImPlotFlags_NoMouseText)
@@ -276,7 +278,7 @@ PYBIND11_MODULE(implot, m) {
       .value("CanvasOnly", ImPlotFlags_CanvasOnly);
 
   py::enum_<ImPlotAxisFlags_>(m, "AxisFlags")
-      .value("None", ImPlotAxisFlags_None)
+      .value("None_", ImPlotAxisFlags_None)
       .value("NoLabel", ImPlotAxisFlags_NoLabel)
       .value("NoGridLines", ImPlotAxisFlags_NoGridLines)
       .value("NoTickMarks", ImPlotAxisFlags_NoTickMarks)
@@ -298,7 +300,7 @@ PYBIND11_MODULE(implot, m) {
       .value("AuxDefault", ImPlotAxisFlags_AuxDefault);
 
   py::enum_<ImPlotSubplotFlags_>(m, "SubplotFlags")
-      .value("None", ImPlotSubplotFlags_None)
+      .value("None_", ImPlotSubplotFlags_None)
       .value("NoTitle", ImPlotSubplotFlags_NoTitle)
       .value("NoLegend", ImPlotSubplotFlags_NoLegend)
       .value("NoMenus", ImPlotSubplotFlags_NoMenus)
@@ -312,7 +314,7 @@ PYBIND11_MODULE(implot, m) {
       .value("ColMajor", ImPlotSubplotFlags_ColMajor);
 
   py::enum_<ImPlotLegendFlags_>(m, "LegendFlags")
-      .value("None", ImPlotLegendFlags_None)
+      .value("None_", ImPlotLegendFlags_None)
       .value("NoButtons", ImPlotLegendFlags_NoButtons)
       .value("NoHighlightItem", ImPlotLegendFlags_NoHighlightItem)
       .value("NoHighlightAxis", ImPlotLegendFlags_NoHighlightAxis)
@@ -323,31 +325,31 @@ PYBIND11_MODULE(implot, m) {
       .value("Reverse", ImPlotLegendFlags_Reverse);
 
   py::enum_<ImPlotMouseTextFlags_>(m, "MouseTextFlags")
-      .value("None", ImPlotMouseTextFlags_None)
+      .value("None_", ImPlotMouseTextFlags_None)
       .value("NoAuxAxes", ImPlotMouseTextFlags_NoAuxAxes)
       .value("NoFormat", ImPlotMouseTextFlags_NoFormat)
       .value("ShowAlways", ImPlotMouseTextFlags_ShowAlways);
 
   py::enum_<ImPlotDragToolFlags_>(m, "DragToolFlags")
-      .value("None", ImPlotDragToolFlags_None)
+      .value("None_", ImPlotDragToolFlags_None)
       .value("NoCursors", ImPlotDragToolFlags_NoCursors)
       .value("NoFit", ImPlotDragToolFlags_NoFit)
       .value("NoInputs", ImPlotDragToolFlags_NoInputs)
       .value("Delayed", ImPlotDragToolFlags_Delayed);
 
   py::enum_<ImPlotColormapScaleFlags_>(m, "ColormapScaleFlags")
-      .value("None", ImPlotColormapScaleFlags_None)
+      .value("None_", ImPlotColormapScaleFlags_None)
       .value("NoLabel", ImPlotColormapScaleFlags_NoLabel)
       .value("Opposite", ImPlotColormapScaleFlags_Opposite)
       .value("Invert", ImPlotColormapScaleFlags_Invert);
 
   py::enum_<ImPlotItemFlags_>(m, "ItemFlags")
-      .value("None", ImPlotItemFlags_None)
+      .value("None_", ImPlotItemFlags_None)
       .value("NoLegend", ImPlotItemFlags_NoLegend)
       .value("NoFit", ImPlotItemFlags_NoFit);
 
   py::enum_<ImPlotLineFlags_>(m, "LineFlags")
-      .value("None", ImPlotLineFlags_None)
+      .value("None_", ImPlotLineFlags_None)
       .value("Segments", ImPlotLineFlags_Segments)
       .value("Loop", ImPlotLineFlags_Loop)
       .value("SkipNaN", ImPlotLineFlags_SkipNaN)
@@ -355,50 +357,50 @@ PYBIND11_MODULE(implot, m) {
       .value("Shaded", ImPlotLineFlags_Shaded);
 
   py::enum_<ImPlotScatterFlags_>(m, "ScatterFlags")
-      .value("None", ImPlotScatterFlags_None)
+      .value("None_", ImPlotScatterFlags_None)
       .value("NoClip", ImPlotScatterFlags_NoClip);
 
   py::enum_<ImPlotStairsFlags_>(m, "StairsFlags")
-      .value("None", ImPlotStairsFlags_None)
+      .value("None_", ImPlotStairsFlags_None)
       .value("PreStep", ImPlotStairsFlags_PreStep)
       .value("Shaded", ImPlotStairsFlags_Shaded);
 
   py::enum_<ImPlotShadedFlags_>(m, "ShadedFlags")
-      .value("None", ImPlotShadedFlags_None);
+      .value("None_", ImPlotShadedFlags_None);
 
   py::enum_<ImPlotBarsFlags_>(m, "BarsFlags")
-      .value("None", ImPlotBarsFlags_None)
+      .value("None_", ImPlotBarsFlags_None)
       .value("Horizontal", ImPlotBarsFlags_Horizontal);
 
   py::enum_<ImPlotBarGroupsFlags_>(m, "BarGroupsFlags")
-      .value("None", ImPlotBarGroupsFlags_None)
+      .value("None_", ImPlotBarGroupsFlags_None)
       .value("Horizontal", ImPlotBarGroupsFlags_Horizontal)
       .value("Stacked", ImPlotBarGroupsFlags_Stacked);
 
   py::enum_<ImPlotErrorBarsFlags_>(m, "ErrorBarsFlags")
-      .value("None", ImPlotErrorBarsFlags_None)
+      .value("None_", ImPlotErrorBarsFlags_None)
       .value("Horizontal", ImPlotErrorBarsFlags_Horizontal);
 
   py::enum_<ImPlotStemsFlags_>(m, "StemsFlags")
-      .value("None", ImPlotStemsFlags_None)
+      .value("None_", ImPlotStemsFlags_None)
       .value("Horizontal", ImPlotStemsFlags_Horizontal);
 
   py::enum_<ImPlotInfLinesFlags_>(m, "InfLinesFlags")
-      .value("None", ImPlotInfLinesFlags_None)
+      .value("None_", ImPlotInfLinesFlags_None)
       .value("Horizontal", ImPlotInfLinesFlags_Horizontal);
 
   py::enum_<ImPlotPieChartFlags_>(m, "PieChartFlags")
-      .value("None", ImPlotPieChartFlags_None)
+      .value("None_", ImPlotPieChartFlags_None)
       .value("Normalize", ImPlotPieChartFlags_Normalize)
       .value("IgnoreHidden", ImPlotPieChartFlags_IgnoreHidden)
       .value("Exploding", ImPlotPieChartFlags_Exploding);
 
   py::enum_<ImPlotHeatmapFlags_>(m, "HeatmapFlags")
-      .value("None", ImPlotHeatmapFlags_None)
+      .value("None_", ImPlotHeatmapFlags_None)
       .value("ColMajor", ImPlotHeatmapFlags_ColMajor);
 
   py::enum_<ImPlotHistogramFlags_>(m, "HistogramFlags")
-      .value("None", ImPlotHistogramFlags_None)
+      .value("None_", ImPlotHistogramFlags_None)
       .value("Horizontal", ImPlotHistogramFlags_Horizontal)
       .value("Cumulative", ImPlotHistogramFlags_Cumulative)
       .value("Density", ImPlotHistogramFlags_Density)
@@ -406,20 +408,20 @@ PYBIND11_MODULE(implot, m) {
       .value("ColMajor", ImPlotHistogramFlags_ColMajor);
 
   py::enum_<ImPlotDigitalFlags_>(m, "DigitalFlags")
-      .value("ImPlotNone", ImPlotDigitalFlags_None);
+      .value("None_", ImPlotDigitalFlags_None);
 
   py::enum_<ImPlotImageFlags_>(m, "ImageFlags")
-      .value("None", ImPlotImageFlags_None);
+      .value("None_", ImPlotImageFlags_None);
 
   py::enum_<ImPlotTextFlags_>(m, "TextFlags")
-      .value("None", ImPlotTextFlags_None)
+      .value("None_", ImPlotTextFlags_None)
       .value("Vertical", ImPlotTextFlags_Vertical);
 
   py::enum_<ImPlotDummyFlags_>(m, "DummyFlags")
-      .value("None", ImPlotDummyFlags_None);
+      .value("None_", ImPlotDummyFlags_None);
 
   py::enum_<ImPlotCond_>(m, "Cond")
-      .value("None", ImPlotCond_None)
+      .value("None_", ImPlotCond_None)
       .value("Always", ImPlotCond_Always)
       .value("Once", ImPlotCond_Once);
 
@@ -470,7 +472,7 @@ PYBIND11_MODULE(implot, m) {
       .value("ImPlotScale_SymLog", ImPlotScale_SymLog);
 
   py::enum_<ImPlotMarker_>(m, "Marker")
-      .value("None", ImPlotMarker_None)
+      .value("None_", ImPlotMarker_None)
       .value("Circle", ImPlotMarker_Circle)
       .value("Square", ImPlotMarker_Square)
       .value("Diamond", ImPlotMarker_Diamond)
