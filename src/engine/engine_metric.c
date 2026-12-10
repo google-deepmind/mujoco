@@ -204,12 +204,10 @@ int mj_effRank1Next(const mjModel* m, const mjData* d, mjEffRank1Iter* it,
         it->colind[0] = dof1;
         it->val[0] = 1;
         e->nnz = 1;
-      } else if (dof0 >= 0) {
+      } else {
         it->colind[0] = dof0;
         it->val[0] = -1;
         e->nnz = 1;
-      } else {
-        continue;
       }
       e->colind = it->colind;
       e->val = it->val;

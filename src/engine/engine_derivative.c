@@ -1554,9 +1554,6 @@ static void mjd_flexInterp_kernel(const mjModel* m, mjData* d,
     }
 
     int order = m->flex_interp[f];
-    if (order <= 0) {
-      continue;
-    }
 
     int cx = m->flex_cellnum[3*f+0];
     int cy = m->flex_cellnum[3*f+1];
@@ -3270,7 +3267,7 @@ static int flexStiffAssembleSimple(const mjModel* m, mjData* d, int* rownnz, int
       int elemnum = is_cage ? mj_flexCageElemNum(m, f) : m->flex_elemnum[f];
       const mjtNum* M_base = m->flex_bending + m->flex_bendingadr[f] + ne;
 
-      mj_markStack((mjData*)d);
+      mj_markStack(d);
       const int* fedge = m->flex_edge + 2*m->flex_edgeadr[f];
       const int* fflap = m->flex_edgeflap + 2*m->flex_edgeadr[f];
       const int* elems = m->flex_elem + m->flex_elemdataadr[f];
@@ -3278,17 +3275,17 @@ static int flexStiffAssembleSimple(const mjModel* m, mjData* d, int* rownnz, int
       const mjtNum* xpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
       if (is_cage) {
         int *cel = NULL, *cee = NULL, *ceg = NULL, *cef = NULL;
-        mj_flexCageTopoStack(m, (mjData*)d, f, &cel, &cee, &ceg, &cef);
+        mj_flexCageTopoStack(m, d, f, &cel, &cee, &ceg, &cef);
         elems = cel;
         eedges = cee;
         fedge = ceg;
         fflap = cef;
-        mjtNum* xc = mjSTACKALLOC((mjData*)d, 3*m->flex_nodenum[f], mjtNum);
-        mju_flexGatherState(m, (mjData*)d, f, xc, NULL);
+        mjtNum* xc = mjSTACKALLOC(d, 3*m->flex_nodenum[f], mjtNum);
+        mju_flexGatherState(m, d, f, xc, NULL);
         xpos = xc;
       }
-      mjtNum* grads = mjSTACKALLOC((mjData*)d, 12*ne, mjtNum);
-      mjtByte* valid = mjSTACKALLOC((mjData*)d, ne, mjtByte);
+      mjtNum* grads = mjSTACKALLOC(d, 12*ne, mjtNum);
+      mjtByte* valid = mjSTACKALLOC(d, ne, mjtByte);
       shellBendEdgeGrads(xpos, ne, fedge, fflap, grads, valid);
 
       for (int t = 0; t < elemnum; t++) {
@@ -3364,7 +3361,7 @@ static int flexStiffAssembleSimple(const mjModel* m, mjData* d, int* rownnz, int
           }
         }
       }
-      mj_freeStack((mjData*)d);
+      mj_freeStack(d);
     }
 
     if (flg_stretch && mj_flexHasStiffness(m, f)) {
@@ -3690,7 +3687,8 @@ static void flexStiff_valuesGeneral(const mjModel* m, mjData* d, const int* rown
     if (!active[f]) {
       continue;
     }
-    if (!(s1 + s2*mj_effFlexDamping(m, f))) {
+    mjtNum scale = s1 + s2*mj_effFlexDamping(m, f);
+    if (!scale) {
       continue;
     }
     int is_cage = m->flex_interp[f] < 0;
@@ -3732,11 +3730,6 @@ static void flexStiff_valuesGeneral(const mjModel* m, mjData* d, const int* rown
         }
       }
       mj_freeStack(d);
-      continue;
-    }
-
-    mjtNum scale = s1 + s2*mj_effFlexDamping(m, f);
-    if (!scale) {
       continue;
     }
 
@@ -5476,7 +5469,6 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
   mjtNum* J = mjSTACKALLOC(d, 6*nv, mjtNum);
   mjtNum* tmp = mjSTACKALLOC(d, 3*nv, mjtNum);
   int* colind = mjSTACKALLOC(d, 6*nv, int);
-  int* colind_compressed = mjSTACKALLOC(d, 6*nv, int);
 
   mjtNum lvel[6], wind[6], lwind[6];
   mjtNum geom_interaction_coef, magnus_lift_coef, kutta_lift_coef;
@@ -5488,11 +5480,13 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
     nnz = mj_bodyChain(m, bodyid, colind);
 
     // prepare rownnz, rowadr, colind for all 6 rows
-    for (int i=0; i < 6; i++) {
+    rownnz[0] = nnz;
+    rowadr[0] = 0;
+    for (int i=1; i < 6; i++) {
       rownnz[i] = nnz;
-      rowadr[i] = i == 0 ? 0 : rowadr[i-1] + nnz;
+      rowadr[i] = rowadr[i-1] + nnz;
       for (int k=0; k < nnz; k++) {
-        colind_compressed[i*nnz+k] = colind[k];
+        colind[i*nnz+k] = colind[k];
       }
     }
   }
@@ -5578,7 +5572,7 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
     }
 
     if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, B, 6, 0, rownnz, rowadr, colind_compressed);
+      addJTBJSparse(m, res, J, B, 6, 0, rownnz, rowadr, colind);
     } else {
       addJTBJ(m, d, res, J, B, 6);
     }

@@ -240,6 +240,19 @@ static void inverseSkip(const mjModel* m, mjData* d, mjtStage stage, int skipsen
 }
 
 
+// scatter finite-differenced column into sparse qDeriv using per-row cursors
+static void scatterDerivCol(const mjModel* m, mjData* d, const mjtNum* fd, int* cnt, int col) {
+  int nv = m->nv;
+  for (int j=0; j < nv; j++) {
+    int adr = m->D_rowadr[j] + cnt[j];
+    if (cnt[j] < m->D_rownnz[j] && m->D_colind[adr] == col) {
+      d->qDeriv[adr] = fd[j];
+      cnt[j]++;
+    }
+  }
+}
+
+
 //------------------------- derivatives of passive forces ------------------------------------------
 
 // write forward fin-diff approximation of (d qfrc_passive / d qvel) into qDeriv
@@ -274,13 +287,7 @@ void mjd_passive_velFD(const mjModel* m, mjData* d, mjtNum eps) {
     mju_scl(fd, fd, 1/eps, nv);
 
     // copy to i-th column of qDeriv
-    for (int j=0; j < nv; j++) {
-      int adr = m->D_rowadr[j] + cnt[j];
-      if (cnt[j] < m->D_rownnz[j] && m->D_colind[adr] == i) {
-        d->qDeriv[adr] = fd[j];
-        cnt[j]++;
-      }
-    }
+    scatterDerivCol(m, d, fd, cnt, i);
   }
 
   // restore
@@ -332,12 +339,7 @@ void mjd_smooth_velFD(const mjModel* m, mjData* d, mjtNum eps) {
     mju_scl(fd, fd, 0.5/eps, nv);
 
     // copy to sparse qDeriv
-    for (int j=0; j < nv; j++) {
-      if (cnt[j] < m->D_rownnz[j] && m->D_colind[m->D_rowadr[j]+cnt[j]] == i) {
-        d->qDeriv[m->D_rowadr[j]+cnt[j]] = fd[j];
-        cnt[j]++;
-      }
-    }
+    scatterDerivCol(m, d, fd, cnt, i);
   }
 
   // make sure final row counters equal rownnz
@@ -356,6 +358,66 @@ void mjd_smooth_velFD(const mjModel* m, mjData* d, mjtNum eps) {
 
 
 //------------------------- main entry points ------------------------------------------------------
+
+
+// saved baseline state and scratch buffers shared across mjd_stepFD loops
+typedef struct {
+  unsigned int restore_spec;
+  int skipsensor;
+  int nflexvert;
+  mjtNum eps;
+  mjtBool flg_centered;
+  const mjtNum* fullstate;
+  const mjtNum* ipc_lambda;
+  const int* ipc_conage;
+  const mjtNum* next;
+  const mjtNum* sensor;
+  mjtNum* next_plus;
+  mjtNum* next_minus;
+  mjtNum* sensor_plus;
+  mjtNum* sensor_minus;
+} mjStepFDCtx;
+
+
+// step, capture next state and optional sensors, and restore baseline state
+static void stepAndCapture(const mjModel* m, mjData* d, const mjStepFDCtx* ctx,
+                           int skipstage, mjtNum* out_state, mjtNum* out_sensor) {
+  mj_stepSkip(m, d, skipstage, ctx->skipsensor);
+  getState(m, d, out_state, out_sensor);
+  restoreState(m, d, ctx->fullstate, ctx->restore_spec,
+               ctx->ipc_lambda, ctx->ipc_conage, ctx->nflexvert);
+}
+
+
+// write row i of state and sensor finite-difference Jacobians
+static void diffStepRow(const mjModel* m, const mjStepFDCtx* ctx, mjtNum* Dy, mjtNum* Ds,
+                        int i, int has_plus, int has_minus) {
+  if (Dy) {
+    int ndx = 2*m->nv + m->na;
+    clampedStateDiff(m, Dy + i*ndx, ctx->next, has_plus ? ctx->next_plus : NULL,
+                     has_minus ? ctx->next_minus : NULL, ctx->eps);
+  }
+  if (Ds) {
+    int ns = m->nsensordata;
+    clampedDiff(Ds + i*ns, ctx->sensor, has_plus ? ctx->sensor_plus : NULL,
+                has_minus ? ctx->sensor_minus : NULL, ctx->eps, ns);
+  }
+}
+
+
+// finite-difference mjd_stepFD with respect to an unconstrained vector input (act or qvel)
+static void stepFDVector(const mjModel* m, mjData* d, const mjStepFDCtx* ctx,
+                         mjtNum* var, int n, int skipstage, mjtNum* Dy, mjtNum* Ds) {
+  for (int i=0; i < n; i++) {
+    var[i] += ctx->eps;
+    stepAndCapture(m, d, ctx, skipstage, ctx->next_plus, ctx->sensor_plus);
+    if (ctx->flg_centered) {
+      var[i] -= ctx->eps;
+      stepAndCapture(m, d, ctx, skipstage, ctx->next_minus, ctx->sensor_minus);
+    }
+    diffStepRow(m, ctx, Dy, Ds, i, 1, ctx->flg_centered);
+  }
+}
 
 
 // finite differenced Jacobian of  (next_state, sensors) = mj_step(state, control)
@@ -380,7 +442,6 @@ static void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cent
   }
 
   int nq = m->nq, nv = m->nv, na = m->na, nu = m->nu, ns = m->nsensordata;
-  int ndx = 2*nv+na;  // row length of Dy Jacobians
   mj_markStack(d);
 
   // state to restore after finite differencing
@@ -388,7 +449,6 @@ static void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cent
   restore_spec |= mjDISABLED(mjDSBL_WARMSTART) ? 0 : mjSTATE_WARMSTART;
 
   mjtNum* fullstate  = mjSTACKALLOC(d, mj_stateSize(m, restore_spec), mjtNum);
-  mjtNum* state      = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // current state
   mjtNum* next       = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // next state
   mjtNum* next_plus  = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // forward-nudged next state
   mjtNum* next_minus = mjSTACKALLOC(d, nq+nv+na, mjtNum);  // backward-nudged next state
@@ -414,16 +474,26 @@ static void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cent
     mju_copyInt(ipc_conage, d->flexvert_conage, nflexvert);
   }
   mju_copy(ctrl, d->ctrl, nu);
-  getState(m, d, state, NULL);
 
-  // step input
-  mj_stepSkip(m, d, mjSTAGE_NONE, skipsensor);
+  mjStepFDCtx ctx = {
+    .restore_spec = restore_spec,
+    .skipsensor = skipsensor,
+    .nflexvert = nflexvert,
+    .eps = eps,
+    .flg_centered = flg_centered,
+    .fullstate = fullstate,
+    .ipc_lambda = ipc_lambda,
+    .ipc_conage = ipc_conage,
+    .next = next,
+    .sensor = sensor,
+    .next_plus = next_plus,
+    .next_minus = next_minus,
+    .sensor_plus = sensor_plus,
+    .sensor_minus = sensor_minus,
+  };
 
-  // save output
-  getState(m, d, next, sensor);
-
-  // restore input
-  restoreState(m, d, fullstate, restore_spec, ipc_lambda, ipc_conage, nflexvert);
+  // step input, save output, and restore baseline
+  stepAndCapture(m, d, &ctx, mjSTAGE_NONE, next, sensor);
 
   // finite-difference controls: skip=mjSTAGE_VEL, handle ctrl at range limits
   if (DyDu || DsDu) {
@@ -432,137 +502,30 @@ static void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cent
       // nudge forward, if possible given ctrlrange
       int nudge_fwd = !limited || inRange(ctrl[i], ctrl[i]+eps, m->actuator_ctrlrange+2*i);
       if (nudge_fwd) {
-        // nudge forward
         d->ctrl[i] += eps;
-
-        // step, get nudged output
-        mj_stepSkip(m, d, mjSTAGE_VEL, skipsensor);
-        getState(m, d, next_plus, sensor_plus);
-
-        // reset
-        restoreState(m, d, fullstate, restore_spec, ipc_lambda, ipc_conage, nflexvert);
+        stepAndCapture(m, d, &ctx, mjSTAGE_VEL, next_plus, sensor_plus);
       }
 
       // nudge backward, if possible given ctrlrange
       int nudge_back = (flg_centered || !nudge_fwd) &&
                        (!limited || inRange(ctrl[i]-eps, ctrl[i], m->actuator_ctrlrange+2*i));
       if (nudge_back) {
-        // nudge backward
         d->ctrl[i] -= eps;
-
-        // step, get nudged output
-        mj_stepSkip(m, d, mjSTAGE_VEL, skipsensor);
-        getState(m, d, next_minus, sensor_minus);
-
-        // reset
-        restoreState(m, d, fullstate, restore_spec, ipc_lambda, ipc_conage, nflexvert);
+        stepAndCapture(m, d, &ctx, mjSTAGE_VEL, next_minus, sensor_minus);
       }
 
-      // difference states
-      if (DyDu) {
-        clampedStateDiff(m, DyDu+i*ndx, next, nudge_fwd ? next_plus : NULL,
-                         nudge_back ? next_minus : NULL, eps);
-      }
-
-      // difference sensors
-      if (DsDu) {
-        clampedDiff(DsDu+i*ns, sensor, nudge_fwd ? sensor_plus : NULL,
-                    nudge_back ? sensor_minus : NULL, eps, ns);
-      }
+      diffStepRow(m, &ctx, DyDu, DsDu, i, nudge_fwd, nudge_back);
     }
   }
 
   // finite-difference activations: skip=mjSTAGE_VEL
   if (DyDa || DsDa) {
-    for (int i=0; i < na; i++) {
-      // nudge forward
-      d->act[i] += eps;
-
-      // step, get nudged output
-      mj_stepSkip(m, d, mjSTAGE_VEL, skipsensor);
-      getState(m, d, next_plus, sensor_plus);
-
-      // reset
-      restoreState(m, d, fullstate, restore_spec, ipc_lambda, ipc_conage, nflexvert);
-
-      // nudge backward
-      if (flg_centered) {
-        // nudge backward
-        d->act[i] -= eps;
-
-        // step, get nudged output
-        mj_stepSkip(m, d, mjSTAGE_VEL, skipsensor);
-        getState(m, d, next_minus, sensor_minus);
-
-        // reset
-        restoreState(m, d, fullstate, restore_spec, ipc_lambda, ipc_conage, nflexvert);
-      }
-
-      // difference states
-      if (DyDa) {
-        if (!flg_centered) {
-          stateDiff(m, DyDa+i*ndx, next, next_plus, eps);
-        } else {
-          stateDiff(m, DyDa+i*ndx, next_minus, next_plus, 2*eps);
-        }
-      }
-
-      // difference sensors
-      if (DsDa) {
-        if (!flg_centered) {
-          diff(DsDa+i*ns, sensor, sensor_plus, eps, ns);
-        } else {
-          diff(DsDa+i*ns, sensor_minus, sensor_plus, 2*eps, ns);
-        }
-      }
-    }
+    stepFDVector(m, d, &ctx, d->act, na, mjSTAGE_VEL, DyDa, DsDa);
   }
-
 
   // finite-difference velocities: skip=mjSTAGE_POS
   if (DyDv || DsDv) {
-    for (int i=0; i < nv; i++) {
-      // nudge forward
-      d->qvel[i] += eps;
-
-      // step, get nudged output
-      mj_stepSkip(m, d, mjSTAGE_POS, skipsensor);
-      getState(m, d, next_plus, sensor_plus);
-
-      // reset
-      restoreState(m, d, fullstate, restore_spec, ipc_lambda, ipc_conage, nflexvert);
-
-      // nudge backward
-      if (flg_centered) {
-        // nudge
-        d->qvel[i] -= eps;
-
-        // step, get nudged output
-        mj_stepSkip(m, d, mjSTAGE_POS, skipsensor);
-        getState(m, d, next_minus, sensor_minus);
-
-        // reset
-        restoreState(m, d, fullstate, restore_spec, ipc_lambda, ipc_conage, nflexvert);
-      }
-
-      // difference states
-      if (DyDv) {
-        if (!flg_centered) {
-          stateDiff(m, DyDv+i*ndx, next, next_plus, eps);
-        } else {
-          stateDiff(m, DyDv+i*ndx, next_minus, next_plus, 2*eps);
-        }
-      }
-
-      // difference sensors
-      if (DsDv) {
-        if (!flg_centered) {
-          diff(DsDv+i*ns, sensor, sensor_plus, eps, ns);
-        } else {
-          diff(DsDv+i*ns, sensor_minus, sensor_plus, 2*eps, ns);
-        }
-      }
-    }
+    stepFDVector(m, d, &ctx, d->qvel, nv, mjSTAGE_POS, DyDv, DsDv);
   }
 
   // finite-difference positions: skip=mjSTAGE_NONE
@@ -573,46 +536,16 @@ static void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cent
       mju_zero(dpos, nv);
       dpos[i] = 1;
       mj_integratePos(m, d->qpos, dpos, eps);
-
-      // step, get nudged output
-      mj_stepSkip(m, d, mjSTAGE_NONE, skipsensor);
-      getState(m, d, next_plus, sensor_plus);
-
-      // reset
-      restoreState(m, d, fullstate, restore_spec, ipc_lambda, ipc_conage, nflexvert);
+      stepAndCapture(m, d, &ctx, mjSTAGE_NONE, next_plus, sensor_plus);
 
       // nudge backward
       if (flg_centered) {
-        // nudge backward
-        mju_zero(dpos, nv);
-        dpos[i] = 1;
+        // dpos still holds the unit vector for dof i
         mj_integratePos(m, d->qpos, dpos, -eps);
-
-        // step, get nudged output
-        mj_stepSkip(m, d, mjSTAGE_NONE, skipsensor);
-        getState(m, d, next_minus, sensor_minus);
-
-        // reset
-        restoreState(m, d, fullstate, restore_spec, ipc_lambda, ipc_conage, nflexvert);
+        stepAndCapture(m, d, &ctx, mjSTAGE_NONE, next_minus, sensor_minus);
       }
 
-      // difference states
-      if (DyDq) {
-        if (!flg_centered) {
-          stateDiff(m, DyDq+i*ndx, next, next_plus, eps);
-        } else {
-          stateDiff(m, DyDq+i*ndx, next_minus, next_plus, 2*eps);
-        }
-      }
-
-      // difference sensors
-      if (DsDq) {
-        if (!flg_centered) {
-          diff(DsDq+i*ns, sensor, sensor_plus, eps, ns);
-        } else {
-          diff(DsDq+i*ns, sensor_minus, sensor_plus, 2*eps, ns);
-        }
-      }
+      diffStepRow(m, &ctx, DyDq, DsDq, i, 1, flg_centered);
     }
   }
 
@@ -682,6 +615,24 @@ void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cente
 }
 
 
+// finite-difference mjd_inverseFD with respect to a vector input (qacc or qvel)
+static void inverseFDVector(const mjModel* m, mjData* d, mjtNum* var, mjtStage skipstage,
+                            int skipsensor, int flg_actuation, mjtNum eps,
+                            const mjtNum* force, const mjtNum* sensor, mjtNum* force_plus,
+                            mjtNum* Df, mjtNum* Ds) {
+  int nv = m->nv, ns = m->nsensordata;
+  for (int i=0; i < nv; i++) {
+    mjtNum tmp = var[i];
+    var[i] += eps;
+    inverseSkip(m, d, skipstage, skipsensor, flg_actuation, force_plus);
+    var[i] = tmp;
+
+    if (Df) diff(Df + i*nv, force, force_plus, eps, nv);
+    if (Ds) diff(Ds + i*ns, sensor, d->sensordata, eps, ns);
+  }
+}
+
+
 // finite differenced Jacobians of (force, sensors) = mj_inverse(state, acceleration)
 //   all outputs are optional
 //   output dimensions (transposed w.r.t Control Theory convention):
@@ -737,44 +688,14 @@ void mjd_inverseFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_actuatio
 
   // acceleration: skip = mjSTAGE_VEL
   if (DfDa || DsDa) {
-    for (int i=0; i < nv; i++) {
-      // nudge acceleration
-      mjtNum tmp = d->qacc[i];
-      d->qacc[i] += eps;
-
-      // inverse dynamics, get force output
-      inverseSkip(m, d, mjSTAGE_VEL, skipsensor, flg_actuation, force_plus);
-
-      // restore
-      d->qacc[i] = tmp;
-
-      // row of force Jacobian
-      if (DfDa) diff(DfDa + i*nv, force, force_plus, eps, nv);
-
-      // row of sensor Jacobian
-      if (DsDa) diff(DsDa + i*ns, sensor, d->sensordata, eps, ns);
-    }
+    inverseFDVector(m, d, d->qacc, mjSTAGE_VEL, skipsensor, flg_actuation, eps,
+                    force, sensor, force_plus, DfDa, DsDa);
   }
 
   // velocity: skip = mjSTAGE_POS
   if (DfDv || DsDv) {
-    for (int i=0; i < nv; i++) {
-      // nudge velocity
-      mjtNum tmp = d->qvel[i];
-      d->qvel[i] += eps;
-
-      // inverse dynamics, get force output
-      inverseSkip(m, d, mjSTAGE_POS, skipsensor, flg_actuation, force_plus);
-
-      // restore
-      d->qvel[i] = tmp;
-
-      // row of force Jacobian
-      if (DfDv) diff(DfDv + i*nv, force, force_plus, eps, nv);
-
-      // row of sensor Jacobian
-      if (DsDv) diff(DsDv + i*ns, sensor, d->sensordata, eps, ns);
-    }
+    inverseFDVector(m, d, d->qvel, mjSTAGE_POS, skipsensor, flg_actuation, eps,
+                    force, sensor, force_plus, DfDv, DsDv);
   }
 
   // position: skip = mjSTAGE_NONE
