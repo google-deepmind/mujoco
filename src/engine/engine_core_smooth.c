@@ -3232,7 +3232,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
       break;
 
     default:
-      mjERROR("unknown constraint type type %d", m->eq_type[id]);    // SHOULD NOT OCCUR
+      mjERROR("unknown constraint type %d", m->eq_type[id]);    // SHOULD NOT OCCUR
     }
   }
 

@@ -469,16 +469,16 @@ static void setFluid(mjModel* m) {
     double zx = dz*dz - dx*dx;
     double xy = dx*dx - dy*dy;
     double Ixfac = yz*yz * fabs(kz - ky) /
-                   mju_max(kBoundEps, fabs(2*yz + (dy*dy + dz*dz)*(ky - kz)));
+                   fmax(kBoundEps, fabs(2*yz + (dy*dy + dz*dz)*(ky - kz)));
     double Iyfac = zx*zx * fabs(kx - kz) /
-                   mju_max(kBoundEps, fabs(2*zx + (dz*dz + dx*dx)*(kz - kx)));
+                   fmax(kBoundEps, fabs(2*zx + (dz*dz + dx*dx)*(kz - kx)));
     double Izfac = xy*xy * fabs(ky - kx) /
-                   mju_max(kBoundEps, fabs(2*xy + (dx*dx + dy*dy)*(kx - ky)));
+                   fmax(kBoundEps, fabs(2*xy + (dx*dx + dy*dy)*(kx - ky)));
 
     // virtual mass and inertia, entries 6-11 of the fluid coefficients
-    fluid[6] = volume * kx / mju_max(kBoundEps, 2 - kx);
-    fluid[7] = volume * ky / mju_max(kBoundEps, 2 - ky);
-    fluid[8] = volume * kz / mju_max(kBoundEps, 2 - kz);
+    fluid[6] = volume * kx / fmax(kBoundEps, 2 - kx);
+    fluid[7] = volume * ky / fmax(kBoundEps, 2 - ky);
+    fluid[8] = volume * kz / fmax(kBoundEps, 2 - kz);
     fluid[9] = volume * Ixfac / 5;
     fluid[10] = volume * Iyfac / 5;
     fluid[11] = volume * Izfac / 5;
@@ -900,7 +900,7 @@ static void makeFlexSparse(mjModel* m, mjData* d) {
     }
 
     // skip Jacobian if no built-in passive force is needed
-    int skipjacobian = !m->flex_edgeequality[f] && !m->flex_edgedamping[f] &&
+    int skipjacobian = m->flex_edgeequality[f] != 1 && !m->flex_edgedamping[f] &&
                        !m->flex_edgestiffness[f] && !m->flex_damping[f];
 
     // process edges of this flex
@@ -1630,9 +1630,10 @@ static void setStat(mjModel* m, mjData* d) {
   mju_scl3(m->stat.center, m->stat.center, 0.5);
 
   // compute bounding box size
-  if (xmax[0] > xmin[0])
+  if (xmax[0] > xmin[0] || xmax[1] > xmin[1] || xmax[2] > xmin[2]) {
     m->stat.extent = mju_max(1E-5,
                              mju_max(xmax[0]-xmin[0], mju_max(xmax[1]-xmin[1], xmax[2]-xmin[2])));
+  }
 
   // compute meansize
   if (m->nbody > 1) {
@@ -2037,7 +2038,7 @@ int mj_setLengthRange(mjModel* m, mjData* d, int index,
   if (lmax[1]-lmin[1] > opt->tolrange*dif) {
     snprintf(error, error_sz,
              "Lengthrange computation did not converge in actuator %d:\n"
-             "  eval (%g, %g)\n range (%g, %g)",
+             "  eval (%g, %g)\n  range (%g, %g)",
              index, lmin[1], lmax[1],
              m->actuator_lengthrange[2*out],
              m->actuator_lengthrange[2*out+1]);
