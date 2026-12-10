@@ -31,7 +31,7 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjplugin.h>
 #include <mujoco/mjspec.h>
-#include <mujoco/mujoco.h>
+#include <mujoco/mjtype.h>
 #include "engine/engine_io.h"
 #include "engine/engine_plugin.h"
 #include "engine/engine_support.h"
@@ -66,7 +66,7 @@ class mj_XMLPrinter : public tinyxml2::XMLPrinter {
   using tinyxml2::XMLPrinter::XMLPrinter;
 
  public:
-  void PrintSpace(int depth) {
+  void PrintSpace(int depth) override {
     for (int i = 0; i < depth; ++i) { Write("  "); }
   }
 };
@@ -632,7 +632,7 @@ void mjXWriter::OneFlex(XMLElement* elem, const mjCFlex* flex) {
                  kFlexcomp_contactAttrs,
                  kFlexcomp_contactAttrsN);
 
-  // remove contact is no attributes
+  // remove contact if no attributes
   if (!cont->FirstAttribute()) { elem->DeleteChild(cont); }
 
   // elasticity subelement
@@ -1318,7 +1318,6 @@ void mjXWriter::OneLight(XMLElement*     elem,
   WriteAttrKey(elem, "type", lighttype_map, lighttype_sz, local.type, def->Light().spec.type);
 }
 
-// write pair
 // write the mechanical attributes of an element, driven by the same
 // generated rows the reader uses; see the declaration for the contract
 template <typename T>
@@ -1419,6 +1418,7 @@ void mjXWriter::WriteAttrTable(XMLElement*    elem,
 }
 
 
+// write pair
 void mjXWriter::OnePair(XMLElement* elem, const mjCPair* pair, mjCDef* def) {
   // regular
   if (!writingdefaults) {
@@ -1849,15 +1849,15 @@ void mjXWriter::PluginConfig(XMLElement* elem, const mjCPlugin* instance, const 
 //---------------------------------- class mjXWriter: top-level API --------------------------------
 
 // constructor
-mjXWriter::mjXWriter(void) {
+mjXWriter::mjXWriter() {
   writingdefaults = false;
 }
 
 
 // cast model; copy back what was changed in the model, which fails if the model was not compiled
 // from the spec or if the spec cannot express a change
-void mjXWriter::SetModel(mjSpec* _spec, const mjModel* m) {
-  if (_spec) { model = static_cast<mjCModel*>(_spec->element); }
+void mjXWriter::SetModel(mjSpec* s, const mjModel* m) {
+  if (s) { model = static_cast<mjCModel*>(s->element); }
   if (m && !mj_copyBack(&model->spec, m)) { throw mjXError(0, "%s", mjs_getError(&model->spec)); }
 }
 
@@ -2490,9 +2490,9 @@ void mjXWriter::Asset(XMLElement* root) {
         }
         // copy in reverse row order, so XML string is top-to-bottom
         std::vector<float> flipped(npix);
-        for (int i = 0; i < nrow; i++) {
-          int flip = nrow - 1 - i;
-          for (int j = 0; j < ncol; j++) { flipped[i * ncol + j] = userdata[flip * ncol + j]; }
+        for (int r = 0; r < nrow; r++) {
+          int flip = nrow - 1 - r;
+          for (int j = 0; j < ncol; j++) { flipped[r * ncol + j] = userdata[flip * ncol + j]; }
         }
 
         string text;

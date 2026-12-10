@@ -52,4 +52,4 @@ std::string ShortestNumber(float value);
 
 }  // namespace mujoco
 
-#endif  // MUJOCO_SRC_XML_NUMERIC_FORMAT_H_
+#endif  // MUJOCO_SRC_XML_XML_NUMERIC_FORMAT_H_

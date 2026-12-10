@@ -49,6 +49,7 @@ cc_library(
         "//:libmujoco_hdrs",
         "//src/cc:array_safety",
         "//src/engine:engine_crossplatform",
+        "//src/user:user_model",
         "//src/user:user_resource",
         "//src/user:user_util",
         "//src/user:user_vfs",
@@ -87,6 +88,7 @@ cc_library(
         "//:libmujoco_hdrs",
         "//src/engine:engine_io",
         "//src/engine:engine_util_errmem",
+        "//src/user:user_model",
         "//src/user:user_resource",
     ],
 )
@@ -149,6 +151,7 @@ cc_library(
         ":xml",
         ":xml_util",
         "//:libmujoco_hdrs",
+        "//src/user:user_model",
     ],
 )
 
@@ -255,6 +258,7 @@ cc_library(
         ":xml_native_reader",
         ":xml_util",
         "//:libmujoco_hdrs",
+        "//src/engine:engine_util_errmem",
         "//src/user:user_model",
         "//src/user:user_util",
         "@tinyxml2",

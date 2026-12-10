@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "xml/xml_urdf.h"
+
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -22,11 +24,10 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjspec.h>
 #include <mujoco/mjtype.h>
-#include <mujoco/mujoco.h>
+#include "engine/engine_util_errmem.h"
 #include "user/user_api.h"
 #include "user/user_util.h"
 #include "xml/xml_native_reader.h"
-#include "xml/xml_urdf.h"
 #include "xml/xml_util.h"
 #include "tinyxml2.h"
 
@@ -60,7 +61,7 @@ mjXURDF::~mjXURDF() {
 
 
 // clear internal variables
-void mjXURDF::Clear(void) {
+void mjXURDF::Clear() {
   spec = 0;
 
   urName.clear();
@@ -181,7 +182,7 @@ void mjXURDF::Parse(XMLElement*        root,
   // parse joints
   elem = root->FirstChildElement();
   while (elem) {
-    // identify body/link elements
+    // identify joint elements
     name = elem->Value();
     if (name == "joint") { Joint(elem); }
 
@@ -230,6 +231,14 @@ void mjXURDF::Parse(XMLElement*        root,
       }
     }
   }
+}
+
+void mjXURDF::Parse(XMLElement* root, const mjVFS* vfs) {
+  double pos[3] = {0};
+  mjuu_setvec(pos, 0, 0, 0);
+  double quat[4] = {1, 0, 0, 0};
+  mjuu_setvec(quat, 1, 0, 0, 0);
+  Parse(root, /*prefix=*/"", pos, quat, true);
 }
 
 // parse body/link
@@ -347,14 +356,6 @@ void mjXURDF::Body(XMLElement* body_elem) {
     // advance
     elem = elem->NextSiblingElement();
   }
-}
-
-void mjXURDF::Parse(XMLElement* root, const mjVFS* vfs) {
-  double pos[3] = {0};
-  mjuu_setvec(pos, 0, 0, 0);
-  double quat[4] = {1, 0, 0, 0};
-  mjuu_setvec(quat, 1, 0, 0, 0);
-  Parse(root, /*prefix=*/"", pos, quat, true);
 }
 
 // parse joint

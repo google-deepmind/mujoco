@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "xml/xml_util.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <climits>
@@ -21,7 +23,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
-#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -35,12 +36,14 @@
 #include <utility>
 #include <vector>
 
-#include <mujoco/mujoco.h>
+#include <mujoco/mjmodel.h>
+#include <mujoco/mjplugin.h>
+#include <mujoco/mjspec.h>
+#include <mujoco/mujoco.h>  // for mju_getXMLDependencies (keep on export)
 #include "cc/array_safety.h"
 #include "engine/engine_util_errmem.h"
 #include "user/user_resource.h"
 #include "user/user_util.h"
-#include "xml/xml_util.h"
 #include "xml/xml_numeric_format.h"
 #include "tinyxml2.h"
 
@@ -58,7 +61,7 @@ using tinyxml2::XMLElement;
 namespace mju = ::mujoco::util;
 
 template <typename T>
-static optional<T> ParseInfOrNan(const string& s) {
+optional<T> ParseInfOrNan(const string& s) {
   const char* str = s.c_str();
   if constexpr (std::is_floating_point_v<T>) {
     T sign = 1;
@@ -370,8 +373,6 @@ mjXError::mjXError(const XMLElement* elem, const char* msg, const char* str, int
 }
 
 
-//---------------------------------- class mjXSchema implementation --------------------------------
-
 XMLElement* FirstChildElement(XMLElement* e, const char* name) {
   XMLElement* child = e->FirstChildElement();
   for (; child; child = child->NextSiblingElement()) {
@@ -405,6 +406,9 @@ XMLElement* NextSiblingElement(XMLElement* e, const char* name) {
 
   return nullptr;
 }
+
+
+//---------------------------------- class mjXSchema implementation --------------------------------
 
 // quoted list of constraint bundles: 'a' or ('a', 'b'), comma-joined
 static string BundleList(const vector<vector<string>>& bundles) {
@@ -949,7 +953,7 @@ template optional<unsigned char> mjXUtil::ReadAttrNum(XMLElement* elem,
 
 // read attribute "attr" of element "elem"
 //  "len" is the number of floats or doubles to be read
-//  the content is returned in "text", the numeric data in "data"
+//  the numeric data is returned in "data" ("text" is unused)
 //  return number of elements found
 template <typename T>
 int mjXUtil::ReadAttr(XMLElement* elem,
@@ -1299,7 +1303,7 @@ void mjXUtil::WriteVector(XMLElement*           elem,
                           string                name,
                           const vector<double>& vec,
                           const vector<double>& def) {
-  // proceed only if non-zero found
+  // proceed only if different from default
   bool ok = false;
   for (size_t i = 0; i < vec.size(); i++) {
     if (vec[i] != def[i]) {
@@ -1344,8 +1348,13 @@ void mjXUtil::WriteAttrKey(
 
 
 // write attribute- space-separated keywords
-void mjXUtil::WriteAttrKeys(
-    XMLElement* elem, string name, const mjMap* map, int mapsz, int* data, int ndata, int def) {
+void mjXUtil::WriteAttrKeys(XMLElement*  elem,
+                            string       name,
+                            const mjMap* map,
+                            int          mapsz,
+                            const int*   data,
+                            int          ndata,
+                            int          def) {
   if (ndata <= 0) { return; }
 
   // skip default

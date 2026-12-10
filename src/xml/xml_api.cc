@@ -26,6 +26,7 @@
 #include <mujoco/mjspec.h>
 #include "engine/engine_io.h"
 #include "engine/engine_util_errmem.h"
+#include "user/user_api.h"
 #include "user/user_resource.h"
 #include "xml/xml.h"
 #include "xml/xml_global.h"

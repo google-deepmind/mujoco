@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-#include <mujoco/mujoco.h>
+#include <mujoco/mjmodel.h>
 #include "user/user_util.h"
 #include "tinyxml2.h"
 
@@ -295,7 +295,7 @@ class mjXUtil {
                             std::string  name,
                             const mjMap* map,
                             int          mapsz,
-                            int*         data,
+                            const int*   data,
                             int          ndata,
                             int          def = kDefaultUnauthoredValue);
 

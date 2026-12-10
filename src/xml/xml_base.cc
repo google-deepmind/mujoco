@@ -15,16 +15,11 @@
 #include "xml/xml_base.h"
 
 #include <algorithm>
-#include <cfloat>
-#include <cstddef>
-#include <iostream>
-#include <sstream>
 #include <string>
-#include <vector>
 
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjspec.h>
-#include <mujoco/mujoco.h>
+#include "user/user_api.h"
 #include "user/user_objects.h"
 #include "xml/xml_util.h"
 #include "tinyxml2.h"
@@ -46,8 +41,8 @@ mjXBase::mjXBase() {
 
 
 // set model field
-void mjXBase::SetModel(mjSpec* _model, const mjModel* m) {
-  spec = _model;
+void mjXBase::SetModel(mjSpec* s, const mjModel* m) {
+  spec = s;
 }
 
 

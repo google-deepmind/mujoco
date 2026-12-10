@@ -47,7 +47,7 @@ class mjXBase : public mjXUtil {
   static int ReadAlternative(tinyxml2::XMLElement* elem, mjsOrientation& alt);
 
  protected:
-  mjSpec* spec;  // internally-allocated model
+  mjSpec* spec;  // model spec provided via SetModel
 };
 
 // typed attribute row for table-driven reading/writing; per-element row arrays are
@@ -79,8 +79,8 @@ struct mjXAttr {
   bool         nodefault;  // not read in default classes
   bool         handwrite;  // custom save policy (writing=custom): OneX() remnant
   int          offset;     // byte offset of the bound field; -1 for kName
-  const mjMap* map;        // keyword map; kEnum only
-  int          mapsz;      // keyword map size; kEnum only
+  const mjMap* map;        // keyword map; kEnum, kFlags, and kEnumByte only
+  int          mapsz;      // keyword map size; kEnum, kFlags, and kEnumByte only
   int          value;      // constant the field takes; kConst only
 };
 

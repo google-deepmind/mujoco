@@ -37,7 +37,6 @@
 #include <mujoco/mjspec.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mjvisualize.h>
-#include <mujoco/mujoco.h>
 #include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_flexcomp.h"
@@ -158,7 +157,7 @@ void ReadPluginConfigs(tinyxml2::XMLElement* elem, mjsPlugin* p) {
   }
 }
 
-static void UpdateString(string& psuffix, int count, int i) {
+void UpdateString(string& psuffix, int count, int i) {
   int    ndigits  = std::to_string(count).length();
   string i_string = std::to_string(i);
   string prefix   = "";
@@ -201,7 +200,7 @@ void mjXReader::PrintSchema(std::stringstream& str, bool html, bool pad) {
 
 
 // main entry point for XML parser
-//  mjCModel is allocated here; caller is responsible for deallocation
+//  populates the spec supplied via SetModel
 void mjXReader::Parse(XMLElement* root, const mjVFS* vfs) {
   // check schema
   const mjXSchema& schema = Schema();
@@ -394,7 +393,7 @@ void mjXReader::Option(XMLElement* section, mjSpec* s, mjOption* opt) {
     s->authored.disableactuator |= (1 << group);
   }
 
-  // read disable sub-element
+  // read flag sub-element (disable and enable flags)
   XMLElement* elem = FindSubElem(section, "flag");
   if (elem) {
     int n = 0;
@@ -902,7 +901,6 @@ void mjXReader::OneLight(XMLElement* elem, mjsLight* light) {
 }
 
 
-// pair element parser
 // read the mechanical attributes of an element, driven by its generated rows
 void mjXReader::ReadAttrTable(
     XMLElement* elem, void* obj, mjsElement* el, const mjXAttr* rows, int nrow) {
@@ -1050,6 +1048,7 @@ void mjXReader::ReadAttrTableCore(XMLElement*    elem,
 }
 
 
+// pair element parser
 void mjXReader::OnePair(XMLElement* elem, mjsPair* pair) {
   ReadAttrTable(elem, pair, pair->element, kPairAttrs, kPairAttrsN);
 
@@ -2170,9 +2169,9 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
       mjs_setDefault(joint->element, def);
 
       // read attributes
-      string name;
-      if (ReadAttrTxt(elem, "name", name)) {
-        if (mjs_setName(joint->element, name.c_str())) {
+      string joint_name;
+      if (ReadAttrTxt(elem, "name", joint_name)) {
+        if (mjs_setName(joint->element, joint_name.c_str())) {
           throw mjXError(elem, "%s", mjs_getError(spec));
         }
       }
@@ -2237,9 +2236,9 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
       mjs_setDefault(pframe->element, childdef ? childdef : def);
 
       // read attributes
-      string name, childclass;
-      if (ReadAttrTxt(elem, "name", name)) {
-        if (mjs_setName(pframe->element, name.c_str())) {
+      string frame_name, childclass;
+      if (ReadAttrTxt(elem, "name", frame_name)) {
+        if (mjs_setName(pframe->element, frame_name.c_str())) {
           throw mjXError(elem, "%s", mjs_getError(spec));
         }
       }
@@ -2653,7 +2652,6 @@ void mjXReader::Sensor(XMLElement* section) {
     // mechanical attributes shared by all sensor types
     ReadAttrTable(elem, sensor, sensor->element, kSensorBaseAttrs, kSensorBaseAttrsN);
 
-    // common robotic sensors, attached to a site
     // sensors fully described by the schema: constants and references
     bool dispatched = false;
     for (int i = 0; i < kSensorDispatchN; i++) {

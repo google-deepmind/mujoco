@@ -30,17 +30,17 @@ class mjXWriter : public mjXBase {
  public:
   mjXWriter();                     // constructor
   virtual ~mjXWriter() = default;  // destructor
-  void SetModel(mjSpec* _spec, const mjModel* m = nullptr);
+  void SetModel(mjSpec* s, const mjModel* m = nullptr) override;
 
   // write XML document to string
-  std::string Write(char* error, std::size_t error_sz);
+  std::string Write(char* error, std::size_t error_sz) override;
 
  private:
   // insert end child with given name, return child
   tinyxml2::XMLElement* InsertEnd(tinyxml2::XMLElement* parent, const char* name);
 
   // compiled model
-  mjCModel* model = 0;
+  mjCModel* model = nullptr;
 
   // XML section writers
   void Compiler(tinyxml2::XMLElement* root);              // compiler section

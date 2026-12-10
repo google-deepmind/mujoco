@@ -28,12 +28,12 @@
 #include <string_view>
 #include <unordered_set>
 
-#include <mujoco/mujoco.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjplugin.h>
+#include <mujoco/mjspec.h>
 #include "cc/array_safety.h"
 #include "engine/engine_crossplatform.h"
-#include <mujoco/mjspec.h>
+#include "user/user_api.h"
 #include "user/user_resource.h"
 #include "user/user_util.h"
 #include "user/user_vfs.h"
@@ -56,9 +56,9 @@ namespace mju = ::mujoco::util;
 // We are using "locale-sensitive" sprintf to read and write XML.
 // When MuJoCo is being used as a plug-in for an application that respects the system locale
 // (e.g. Unity), the user's locale setting can affect the formatting of numbers into strings.
-// Specifically, a number of European locales (e.g. de_DE) uses commas to as decimal separators.
-// In order to ensure that XMLs are locale-inpendent, we temporarily switch to the "C" locale
-// when handling. Since the standard C `setlocale` is not thread-safe, we instead use
+// Specifically, a number of European locales (e.g. de_DE) use commas as decimal separators.
+// In order to ensure that XMLs are locale-independent, we temporarily switch to the "C" locale
+// when reading or writing XML. Since the standard C `setlocale` is not thread-safe, we instead use
 // platform-specific extensions to override the locale only in the calling thread.
 // See also https://github.com/google-deepmind/mujoco/issues/131.
 #ifdef _WIN32
@@ -374,7 +374,7 @@ mjSpec* ParseSpecFromString(std::string_view xml, const mjVFS* vfs, char* error,
   return SpecFromXML(xml, "", "", vfs, error, nerror);
 }
 
-// Main writer function - calls mjXWrite
+// Main writer function - calls mjXWriter
 std::string WriteXML(const mjModel* m, mjSpec* spec, char* error, int nerror) {
   LocaleOverride locale_override;
 

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef THIRD_PARTY_MUJOCO_SRC_XML_XML_URDF_
-#define THIRD_PARTY_MUJOCO_SRC_XML_XML_URDF_
+#ifndef MUJOCO_SRC_XML_XML_URDF_H_
+#define MUJOCO_SRC_XML_XML_URDF_H_
 
 #include <map>
 #include <string>
@@ -43,7 +43,7 @@ class mjXURDF : public mjXBase {
              double*               pos,
              double*               quat,
              bool                  static_body);
-  void Parse(tinyxml2::XMLElement* root, const mjVFS* vfs = nullptr);  // main parser
+  void Parse(tinyxml2::XMLElement* root, const mjVFS* vfs = nullptr) override;  // main parser
 
  private:
   std::string GetPrefixedName(const std::string& name);  // get prefix/name of element
@@ -62,14 +62,14 @@ class mjXURDF : public mjXBase {
                   double*               quat);  // parse origin element
 
   void MakeMaterials(tinyxml2::XMLElement* elem);  // find all materials recursively
-  void Clear(void);                                // clear local objects
+  void Clear();                                    // clear local objects
 
   // URDF parser variables
   std::vector<std::string>                     urName;       // body name
   std::vector<int>                             urParent;     // body parent (index in name vector)
   std::vector<std::vector<int>>                urChildren;   // body children (index in name vector)
   std::vector<std::string>                     urMat;        // material name
-  std::vector<mjRGBA>                          urRGBA;       // material RBG value
+  std::vector<mjRGBA>                          urRGBA;       // material RGB value
   std::unordered_set<std::string>              urGeomNames;  // geom name
   std::map<std::string, std::vector<mjsMesh*>> meshes;       // map from name to mjsMesh
 
@@ -80,4 +80,4 @@ class mjXURDF : public mjXBase {
 };
 
 
-#endif  // THIRD_PARTY_MUJOCO_SRC_XML_XML_URDF_
+#endif  // MUJOCO_SRC_XML_XML_URDF_H_
