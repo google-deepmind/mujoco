@@ -108,8 +108,9 @@ MJAPI int mjc_ipcOwnsFlexGeom(const mjModel* m, int f, int g);
 
 // Per-flex surface topology for mjc_candidates (dim-1/2 alias mjModel; dim-3 is built lazily).
 typedef struct {
-  int is_dim3;                    // 1 if dim-3 shell tables below are populated
-  int built;                      // 1 if surface tables are populated (dim-3 is built lazily)
+  char is_dim3;                   // 1 if dim-3 shell tables below are populated
+  char built;                     // 1 if surface tables are populated (dim-3 is built lazily)
+  char rad_unif;                  // 1 if all vertices of this flex share radius rmax
   int ned;                        // edges per surface element (3 for dim >= 2, 1 for dim 1)
   int edgenum;                    // number of surface edges
   const int* tri;                 // surface triangles (3 ints each; flex_elem or flex_shell)

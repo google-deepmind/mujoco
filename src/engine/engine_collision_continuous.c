@@ -573,6 +573,9 @@ mjtNum mjc_advance(const mjModel* m, const mjData* d, const mjtNum* x, const mjt
     for (int c=0; c < ncand; c++)
       toiout[c] = 1.0;  // Alg.3: per-pair collision time, 1 == does not collide this step
   for (int c=0; c < ncand; c++) {
+    mjtNum g0 =
+        cgap[c];  // true gap at x (>= standoff delta at rest, so the CCD always has room: no lock)
+    if (g0 <= 0) continue;  // already at/under the surface: the contact solver owns it
     const mjcFlexPair* con = &cand[c];
     // mean-removal (don't throttle COHERENT motion) is valid ONLY for a true SAME-FLEX
     // self-contact. For INTER-flex (e.g. drawstring vs bag) the two sides move independently, so
@@ -583,46 +586,68 @@ mjtNum mjc_advance(const mjModel* m, const mjData* d, const mjtNum* x, const mjt
         self = (con->type <= mjcFLEX_EDGE_EDGE) && (con->idx[0] < nfv) && (other < nfv) &&
                (pt2flex[con->idx[0]] == pt2flex[other]);
     int nv = mjc_pairVerts(v, con);
-    mjtNum dp[4][3], mean[3] = {0, 0, 0};
-    for (int q=0; q < nv; q++)
-      for (int k=0; k < 3; k++) dp[q][k] = dxw[3 * v[q] + k];
+    mjtNum l;  // bound on the gap-shrink rate per unit alpha
     if (self) {
+      mjtNum dp[4][3], mean[3] = {0, 0, 0};
       for (int q=0; q < nv; q++)
-        for (int k=0; k < 3; k++) mean[k] += dp[q][k];
+        for (int k=0; k < 3; k++) {
+          dp[q][k] = dxw[3 * v[q] + k];
+          mean[k] += dp[q][k];
+        }
       for (int k=0; k < 3; k++) mean[k] /= nv;
       for (int q=0; q < nv; q++)
         for (int k=0; k < 3; k++) dp[q][k] -= mean[k];
-    }
-    mjtNum l;  // bound on the gap-shrink rate per unit alpha
-    if (con->type == mjcFLEX_VERT_TRI) {
-      mjtNum a0 = sqrt(mju_dot3(dp[0], dp[0])), b0 = 0;
-      for (int q=1; q < 4; q++) {
-        mjtNum s = sqrt(mju_dot3(dp[q], dp[q]));
-        if (s > b0) b0 = s;
+      if (con->type == mjcFLEX_VERT_TRI) {
+        mjtNum a2 = mju_dot3(dp[0], dp[0]), b2 = 0;
+        for (int q=1; q < 4; q++) {
+          mjtNum s2 = mju_dot3(dp[q], dp[q]);
+          if (s2 > b2) b2 = s2;
+        }
+        l = (a2 > 0 ? mju_sqrt(a2) : 0) + (b2 > 0 ? mju_sqrt(b2) : 0);
+      } else {
+        mjtNum a2 = 0, b2 = 0;
+        for (int q=0; q < 2; q++) {
+          mjtNum s2 = mju_dot3(dp[q], dp[q]);
+          if (s2 > a2) a2 = s2;
+        }
+        for (int q=2; q < 4; q++) {
+          mjtNum s2 = mju_dot3(dp[q], dp[q]);
+          if (s2 > b2) b2 = s2;
+        }
+        l = (a2 > 0 ? mju_sqrt(a2) : 0) + (b2 > 0 ? mju_sqrt(b2) : 0);
       }
-      l = a0 + b0;
+    } else if (con->type == mjcFLEX_VERT_TRI) {
+      const mjtNum* p0 = dxw + 3 * v[0];
+      mjtNum a2 = mju_dot3(p0, p0), b2 = 0;
+      for (int q=1; q < 4; q++) {
+        const mjtNum* pq = dxw + 3 * v[q];
+        mjtNum s2 = mju_dot3(pq, pq);
+        if (s2 > b2) b2 = s2;
+      }
+      l = (a2 > 0 ? mju_sqrt(a2) : 0) + (b2 > 0 ? mju_sqrt(b2) : 0);
     } else if (con->type == mjcFLEX_EDGE_EDGE) {
-      mjtNum a0 = 0, b0 = 0;
+      mjtNum a2 = 0, b2 = 0;
       for (int q=0; q < 2; q++) {
-        mjtNum s = sqrt(mju_dot3(dp[q], dp[q]));
-        if (s > a0) a0 = s;
+        const mjtNum* pq = dxw + 3 * v[q];
+        mjtNum s2 = mju_dot3(pq, pq);
+        if (s2 > a2) a2 = s2;
       }
       for (int q=2; q < 4; q++) {
-        mjtNum s = sqrt(mju_dot3(dp[q], dp[q]));
-        if (s > b0) b0 = s;
+        const mjtNum* pq = dxw + 3 * v[q];
+        mjtNum s2 = mju_dot3(pq, pq);
+        if (s2 > b2) b2 = s2;
       }
-      l = a0 + b0;
+      l = (a2 > 0 ? mju_sqrt(a2) : 0) + (b2 > 0 ? mju_sqrt(b2) : 0);
     } else {
-      l = 0;
+      mjtNum l2 = 0;
       for (int q=0; q < nv; q++) {
-        mjtNum s = sqrt(mju_dot3(dp[q], dp[q]));
-        if (s > l) l = s;
+        const mjtNum* pq = dxw + 3 * v[q];
+        mjtNum s2 = mju_dot3(pq, pq);
+        if (s2 > l2) l2 = s2;
       }
+      l = l2 > 0 ? mju_sqrt(l2) : 0;
     }
     if (l < 1e-12) continue;
-    mjtNum g0 =
-        cgap[c];  // true gap at x (>= standoff delta at rest, so the CCD always has room: no lock)
-    if (g0 <= 0) continue;  // already at/under the surface: the contact solver owns it
     if (l <= 0.8 * g0)
       continue;  // full alpha=1 step shrinks gap by <= l, stays above the 20% floor
     if (approut)
@@ -634,7 +659,7 @@ mjtNum mjc_advance(const mjModel* m, const mjData* d, const mjtNum* x, const mjt
     // the others, which would tie every later pair with the earliest one
     mjtNum gtarget = 0.2 * g0, t = 0;
     for (int it=0; it < 32; it++) {
-      mjtNum g = conGapAdv(con, m, d, x, dxw, t, gv, ge, radii);
+      mjtNum g = (it == 0) ? g0 : conGapAdv(con, m, d, x, dxw, t, gv, ge, radii);
       mjtNum room = g - gtarget;
       if (room <= 1e-9 * g0) break;
       t += room / l;
@@ -764,19 +789,86 @@ static inline mjtNum pairBand4(const int idx[4], const mjtNum* radii, mjtNum ban
 }
 
 
+// inline pair detection band for two uniform flex radii (matches pairBand4 exactly)
+static inline mjtNum pairBand2(mjtNum r0, mjtNum r1, mjtNum band) {
+  if (r0 == r1) return r0 < band ? r0 : band;
+  int has_pos = (r0 > 0) | (r1 > 0);
+  mjtNum g = band;
+  if ((!has_pos || r0 > 0) && r0 < g) g = r0;
+  if ((!has_pos || r1 > 0) && r1 < g) g = r1;
+  return g;
+}
+
+
+// squared relative vertex-displacement bound across the two sides of a 4-vertex flex-flex pair
+static inline mjtNum closingBound2(const int idx[4], int n1, const mjtNum* dfrom,
+                                   const mjtNum* dto) {
+  mjtNum dv[4][3];
+  for (int q=0; q < 4; q++) {
+    int vi = idx[q];
+    dv[q][0] = dto[3 * vi + 0] - dfrom[3 * vi + 0];
+    dv[q][1] = dto[3 * vi + 1] - dfrom[3 * vi + 1];
+    dv[q][2] = dto[3 * vi + 2] - dfrom[3 * vi + 2];
+  }
+  mjtNum bound2 = 0;
+  for (int i=0; i < n1; i++) {
+    for (int j=n1; j < 4; j++) {
+      mjtNum d0 = dv[i][0] - dv[j][0];
+      mjtNum d1 = dv[i][1] - dv[j][1];
+      mjtNum d2 = dv[i][2] - dv[j][2];
+      mjtNum l2 = d0 * d0 + d1 * d1 + d2 * d2;
+      if (l2 > bound2) bound2 = l2;
+    }
+  }
+  return bound2;
+}
+
+
+// conservative sqrt-free test for sqrt(d2) > m0e + sqrt(bound2)
+static inline int exceedsSumSq(mjtNum d2, mjtNum m0e, mjtNum bound2) {
+  mjtNum m0e2 = m0e * m0e;
+  if (bound2 == 0) return d2 > m0e2;
+  mjtNum b2e = bound2 * (1 + 2e-5) + 1e-24;
+  mjtNum rem = d2 - m0e2 - b2e;
+  return rem > 0 && rem * rem > 4.0 * m0e2 * b2e * (1.0 + 1e-5);
+}
+
+
 // fast flex-flex candidate test (VT or EE) taking the caller's precomputed feature AABB
-// squared distance dist2, avoiding duplicate AABB setup, gapNormal divisions, and sqrt on
-// rejected pairs while matching the exact midsurface detection & closing-bound acceptance set
+// squared distance dist2, reach limit lim (already AABB-filtered by caller), and optional
+// known_bound (>= 0 when one side is static so bound == d1 + d2 exactly), avoiding duplicate AABB
+// setup, gapNormal divisions, and mjc_segWeights/mjc_triWeights/closingBound2/sqrt on rejected
+// pairs while matching the exact midsurface detection & closing-bound acceptance set
 static void addCandFF(mjcFlexPairType type, int i0, int i1, int i2, int i3, mjtNum bo,
-                      mjtNum dist2, mjtNum thresh, const mjtNum* x, const mjtNum* radii,
-                      const mjtNum* dfrom, const mjtNum* dto, mjtNum ghat, candSink* sink) {
+                      mjtNum pb_hint, mjtNum dist2, mjtNum lim, mjtNum known_bound,
+                      const mjtNum* x, const mjtNum* radii, const mjtNum* dfrom,
+                      const mjtNum* dto, mjtNum ghat, candSink* sink) {
   if (sink->full) return;
   int n1 = (type == mjcFLEX_EDGE_EDGE) ? 2 : 1;
   int idx[4] = {i0, i1, i2, i3};
-  mjtNum lim = bo + thresh;
-  if (lim <= 0) return;
-  mjtNum lim_e = lim + 1e-9 * mju_abs(lim) + 1e-12;
-  if (dist2 > lim_e * lim_e) return;
+  mjtNum pb = pb_hint >= 0 ? pb_hint : pairBand4(idx, radii, ghat);
+  mjtNum m0 = bo + pb;
+#ifdef mjUSESINGLE
+  mjtNum m0e = m0 * (1 + 1e-4) + 1e-5;
+#else
+  mjtNum m0e = m0 * (1 + 1e-5) + 1e-12;
+#endif
+
+  // early closing-bound prune on AABB distance dist2 (<= dd2) before mjc_triWeights/mjc_segWeights
+  int have_bound = 0;
+  mjtNum bound2 = 0;
+  if (known_bound >= 0) {
+    // when pb == pb_upper and one side is static, lim already equals m0 + known_bound;
+    // only non-uniform radii (pb_hint < 0) can tighten the AABB bound further
+    if (pb_hint < 0 && dist2 > m0e * m0e) {
+      mjtNum mbe = m0e + known_bound * (1 + 1e-5);
+      if (dist2 > mbe * mbe) return;
+    }
+  } else if (dist2 > m0e * m0e) {
+    bound2 = closingBound2(idx, n1, dfrom, dto);
+    have_bound = 1;
+    if (exceedsSumSq(dist2, m0e, bound2)) return;
+  }
 
   // exact squared midsurface distance without computing gapNormal or barycentric output arrays
   mjtNum dd2;
@@ -801,39 +893,28 @@ static void addCandFF(mjcFlexPairType type, int i0, int i1, int i2, int i3, mjtN
   if (dd2 <= 0) return;  // coincident features: unsigned gap has no defined normal
   mjtNum lim_sq = lim * (1 + 1e-5) + 1e-12;
   if (dd2 > lim_sq * lim_sq) return;  // far reject before sqrt (1e-5 margin safe in single prec)
-  mjtNum g = mju_sqrt(dd2);
-  if (g >= lim) return;
 
-  // closing-bound prune (see addCand): relative vertex travel bounds gap shrinkage over the step
-  mjtNum dv[4][3];
-  for (int q=0; q < 4; q++) {
-    int vi = idx[q];
-    dv[q][0] = dto[3*vi+0] - dfrom[3*vi+0];
-    dv[q][1] = dto[3*vi+1] - dfrom[3*vi+1];
-    dv[q][2] = dto[3*vi+2] - dfrom[3*vi+2];
-  }
-  mjtNum bound2 = 0;
-  for (int i=0; i < n1; i++) {
-    for (int j=n1; j < 4; j++) {
-      mjtNum d0 = dv[i][0] - dv[j][0];
-      mjtNum d1 = dv[i][1] - dv[j][1];
-      mjtNum d2 = dv[i][2] - dv[j][2];
-      mjtNum l2 = d0 * d0 + d1 * d1 + d2 * d2;
-      if (l2 > bound2) bound2 = l2;
+  // closing-bound prune before sqrt; pairs with g < m0 always pass since bound >= 0
+  if (known_bound >= 0) {
+    mjtNum mbe = m0e + known_bound * (1 + 1e-5);
+    if (dd2 > mbe * mbe) return;
+    mjtNum g = mju_sqrt(dd2);
+    if (g >= lim || g >= m0 + known_bound) return;
+  } else {
+    if (!have_bound && dd2 > m0e * m0e) {
+      bound2 = closingBound2(idx, n1, dfrom, dto);
+      have_bound = 1;
+    }
+    if (have_bound && exceedsSumSq(dd2, m0e, bound2)) return;
+    mjtNum g = mju_sqrt(dd2);
+    if (g >= lim) return;
+    if (g >= m0) {
+      if (!have_bound) bound2 = closingBound2(idx, n1, dfrom, dto);
+      if (bound2 == 0 || g >= m0 + mju_sqrt(bound2)) return;
     }
   }
-  mjtNum pb = pairBand4(idx, radii, ghat);
-  mjtNum m0 = bo + pb;
-  mjtNum bound = 0;
-  if (bound2 > 0) {
-    mjtNum m0e = m0 * (1 + 1e-5) + 1e-12;
-    if (dd2 > 2.0 * (m0e * m0e + bound2) * (1.0 + 1e-5) + 1e-24) return;
-    bound = mju_sqrt(bound2);
-  }
-  if (g < m0 + bound) {
-    mjcFlexPair con = {type, {i0, i1, i2, i3}, -1};
-    sinkPush(sink, &con);
-  }
+  mjcFlexPair con = {type, {i0, i1, i2, i3}, -1};
+  sinkPush(sink, &con);
 }
 
 
@@ -1190,6 +1271,7 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
     if (m->flex_elemnum[fk] > topo->maxel) topo->maxel = m->flex_elemnum[fk];
 
     mjcCandSurf* sk = &topo->surf[k];
+    sk->rad_unif = 0;
     if (m->flex_dim[fk] == 3) {
       sk->is_dim3 = 1;
       sk->built = 0;
@@ -1394,7 +1476,8 @@ static inline int vertInterpShared(const int* vcell_lo, const int* vcell_hi, int
 // test one vertex-vs-triangle candidate (dim-2 element or dim-3 shell triangle) using local
 // triangle travel (max dl of A,B,C) for tight addCand culling
 static inline void candVertTri(const candCtx* cx, int kt, int kv, int v, int A, int B, int C,
-                               mjtNum pb_v, int check_cell, candSink* sink) {
+                               mjtNum pb_v, mjtNum bo_hint, mjtNum pb_hint, int check_cell,
+                               candSink* sink) {
   if (kv == kt && (v == A || v == B || v == C)) return;  // the self-adjacent triangle
   if (check_cell && (vertInterpShared(cx->vcell_lo, cx->vcell_hi, check_cell, v, A) ||
                      vertInterpShared(cx->vcell_lo, cx->vcell_hi, check_cell, v, B) ||
@@ -1410,9 +1493,12 @@ static inline void candVertTri(const candCtx* cx, int kt, int kv, int v, int A, 
   if (dl[C] > dlt) dlt = dl[C];
   mjtNum thv = pb_v + dl[v] + dlt;
   thv = padEps(thv);
-  const mjtNum* x = cx->x;
   const mjtNum* radii = cx->radii;
-  mjtNum bo = radii[v] + radii[A];
+  mjtNum bo = bo_hint >= 0 ? bo_hint : radii[v] + radii[A];
+  mjtNum lim = bo + thv;
+  if (lim <= 0) return;
+  mjtNum lim_e = padEps(lim);
+  const mjtNum* x = cx->x;
   mjtNum dist2 = 0;
   const mjtNum *xv = x + 3 * v, *xA = x + 3 * A, *xB = x + 3 * B, *xC = x + 3 * C;
   for (int c=0; c < 3; c++) {
@@ -1424,8 +1510,10 @@ static inline void candVertTri(const candCtx* cx, int kt, int kv, int v, int A, 
     mjtNum gap = lo - xv[c] > xv[c] - hi ? lo - xv[c] : xv[c] - hi;
     if (gap > 0) dist2 += gap * gap;
   }
-  addCandFF(mjcFLEX_VERT_TRI, v, A, B, C, bo, dist2, thv, x, radii, cx->dfrom, cx->dto, cx->ghat,
-            sink);
+  if (dist2 > lim_e * lim_e) return;
+  mjtNum kb = (dl[v] == 0 || dlt == 0) ? dl[v] + dlt : -1;
+  addCandFF(mjcFLEX_VERT_TRI, v, A, B, C, bo, pb_hint, dist2, lim, kb, x, radii, cx->dfrom,
+            cx->dto, cx->ghat, sink);
 }
 
 
@@ -1433,8 +1521,9 @@ static inline void candVertTri(const candCtx* cx, int kt, int kv, int v, int A, 
 // and precomputed query edge AABB [lo1, hi1]
 static inline void candEdgePair(const candCtx* cx, int self, int e1, int a1, int b1,
                                 const mjtNum lo1[3], const mjtNum hi1[3], int off_k,
-                                const int* edge_k, int e2, mjtNum pb_e1, mjtNum d1, int check_cell,
-                                int qid, int* stampG, candSink* sink) {
+                                const int* edge_k, int e2, mjtNum pb_e1, mjtNum bo_hint,
+                                mjtNum pb_hint, mjtNum d1, int check_cell, int qid, int* stampG,
+                                candSink* sink) {
   if (self && e2 <= e1) return;  // canonical within a flex
   if (stampG[e2] == qid) return;
   stampG[e2] = qid;
@@ -1450,12 +1539,15 @@ static inline void candEdgePair(const candCtx* cx, int self, int e1, int a1, int
       sameBody(cx->ptbody, b1, a2) || sameBody(cx->ptbody, b1, b2)) {
     return;  // endpoints ride on one body
   }
-  const mjtNum* x = cx->x;
   const mjtNum* radii = cx->radii;
   mjtNum d2 = cx->dl[a2] > cx->dl[b2] ? cx->dl[a2] : cx->dl[b2];
   mjtNum the = pb_e1 + d1 + d2;
   the = padEps(the);
-  mjtNum bo = radii[a1] + radii[a2];
+  mjtNum bo = bo_hint >= 0 ? bo_hint : radii[a1] + radii[a2];
+  mjtNum lim = bo + the;
+  if (lim <= 0) return;
+  mjtNum lim_e = padEps(lim);
+  const mjtNum* x = cx->x;
   const mjtNum* xa = x + 3 * a2;
   const mjtNum* xb = x + 3 * b2;
   mjtNum d2box = 0;
@@ -1465,8 +1557,10 @@ static inline void candEdgePair(const candCtx* cx, int self, int e1, int a1, int
     mjtNum gap = lo2 - hi1[c] > lo1[c] - hi2 ? lo2 - hi1[c] : lo1[c] - hi2;
     if (gap > 0) d2box += gap * gap;
   }
-  addCandFF(mjcFLEX_EDGE_EDGE, a1, b1, a2, b2, bo, d2box, the, x, radii, cx->dfrom, cx->dto,
-            cx->ghat, sink);
+  if (d2box > lim_e * lim_e) return;
+  mjtNum kb = (d1 == 0 || d2 == 0) ? d1 + d2 : -1;
+  addCandFF(mjcFLEX_EDGE_EDGE, a1, b1, a2, b2, bo, pb_hint, d2box, lim, kb, x, radii, cx->dfrom,
+            cx->dto, cx->ghat, sink);
 }
 
 
@@ -1675,6 +1769,9 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
   // the target flex's root AABB before per-vertex/per-edge band/query setup.
   const mjtNum* root_k = d->bvh_aabb_dyn + 6 * (m->flex_bvhadr[fk] - m->nbvhstatic);
   mjtNum rmax_j = cx->rmax[u->kj];
+  int rad_unif = sk->rad_unif && cx->surf[u->kj].rad_unif;
+  mjtNum bo_hint = rad_unif ? rmax_j + rmax_k : -1;
+  mjtNum pb_hint = rad_unif ? pairBand2(rmax_j, rmax_k, ghat) : -1;
   mjtNum root_pad = pairBandUpper(rmax_j > rmax_k ? rmax_j : rmax_k, 0, ghat) +
                     cx->fsweep[u->kj] + fsweep_k + rmax_j + fstale_k + dr_k;
   root_pad = padEps(root_pad);
@@ -1702,11 +1799,11 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
           for (int t=0; t < tc; t++) {
             int s = sk->tet_tri[4 * e + t];
             candVertTri(cx, k, kv, v, off_k + tri_k[3 * s], off_k + tri_k[3 * s + 1],
-                        off_k + tri_k[3 * s + 2], pb, check_cell, sink);
+                        off_k + tri_k[3 * s + 2], pb, bo_hint, pb_hint, check_cell, sink);
           }
         } else {
           candVertTri(cx, k, kv, v, off_k + tri_k[3*e], off_k + tri_k[3*e+1],
-                      off_k + tri_k[3 * e + 2], pb, check_cell, sink);
+                      off_k + tri_k[3*e+2], pb, bo_hint, pb_hint, check_cell, sink);
         }
       }
     }
@@ -1755,13 +1852,13 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
           int s = sk->tet_tri[4*e+t];
           for (int j=0; j < 3; j++) {
             candEdgePair(cx, self, e1, a1, b1, lo1, hi1, off_k, edge_k, triedge_k[3*s+j],
-                         pb, d1, check_cell, qid, stampG, sink);
+                         pb, bo_hint, pb_hint, d1, check_cell, qid, stampG, sink);
           }
         }
       } else {
         for (int j=0; j < ned_k; j++) {
           candEdgePair(cx, self, e1, a1, b1, lo1, hi1, off_k, edge_k, triedge_k[ned_k*e+j],
-                       pb, d1, check_cell, qid, stampG, sink);
+                       pb, bo_hint, pb_hint, d1, check_cell, qid, stampG, sink);
         }
       }
     }
@@ -1847,7 +1944,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
   *cand = NULL;
   if (mjDISABLED(mjDSBL_CONSTRAINT) || mjDISABLED(mjDSBL_CONTACT)) return 0;  // as mj_collision
 
-  // 1) per-point sweep travel (dl), per-flex max travel (fsweep), BVH staleness (fstale) and rmax
+  // 1) per-point sweep travel (dl), per-flex max travel (fsweep), BVH staleness (fstale), rmax
   mjtNum* dl = topo->dl;
   mjtNum* fsweep = topo->fsweep;
   mjtNum* fstale = topo->fstale;
@@ -1858,14 +1955,17 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
       for (int lv=0; lv < nv_k; lv++) dl[off_k+lv] = 0;
       fsweep[k] = 0;
       fstale[k] = 0;
-      mjtNum rm = 0;
+      mjtNum rlo = nv_k > 0 ? radii[off_k] : 0, rm = rlo;
       for (int lv=0; lv < nv_k; lv++) {
-        if (radii[off_k+lv] > rm) rm = radii[off_k+lv];
+        mjtNum rv = radii[off_k+lv];
+        if (rv < rlo) rlo = rv;
+        if (rv > rm) rm = rv;
       }
+      topo->surf[k].rad_unif = (rlo == rm);
       rmax[k] = rm;
       continue;
     }
-    mjtNum sw2 = 0, st2 = 0, rm = 0;
+    mjtNum sw2 = 0, st2 = 0, rlo = nv_k > 0 ? radii[off_k] : 0, rm = rlo;
     for (int lv=0; lv < nv_k; lv++) {
       int v = off_k + lv, vg = va_k + lv;
       mjtNum d0 = dto[3*v+0] - dfrom[3*v+0];
@@ -1879,10 +1979,13 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
       dl[v] = dd2 > 0 ? mju_sqrt(dd2) : 0;
       if (dd2 > sw2) sw2 = dd2;
       if (ss2 > st2) st2 = ss2;
-      if (radii[v] > rm) rm = radii[v];
+      mjtNum rv = radii[v];
+      if (rv < rlo) rlo = rv;
+      if (rv > rm) rm = rv;
     }
     fsweep[k] = sw2 > 0 ? mju_sqrt(sw2) : 0;
     fstale[k] = st2 > 0 ? mju_sqrt(st2) : 0;
+    topo->surf[k].rad_unif = (rlo == rm);
     rmax[k] = rm;
   }
 
