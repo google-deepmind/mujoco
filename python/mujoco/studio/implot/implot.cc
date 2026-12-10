@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <string>
+#include <string_view>
 #include <tuple>
+#include <utility>
 #define NAMESPACE ImPlot
 #include "dear_imgui_macros.h"
 #include <implot.h>
@@ -25,11 +30,89 @@
 // NOLINTBEGIN(whitespace/line_length)
 
 namespace py = pybind11;
-using ImString = const char*;
+
+// Non-null C-string wrapper: rejects Python None with TypeError (unlike raw
+// `const char*`, which pybind11 converts from None to nullptr) while forwarding
+// implicitly to `const char*` in C++ calls. Mirrors DearImGuiString in
+// dear_imgui.cc; kept distinct to avoid cross-extension type_caster clashes.
+struct ImPlotString {
+  std::string value;
+  const char* c_str() const { return value.c_str(); }
+  operator const char*() const { return value.c_str(); }  // NOLINT(runtime/explicit)
+};
+
+PYBIND11_NAMESPACE_BEGIN(PYBIND11_NAMESPACE)
+namespace detail {
+template <>
+struct type_caster<ImPlotString> {
+  PYBIND11_TYPE_CASTER(ImPlotString, const_name("str"));
+
+  bool load(handle src, bool convert) {
+    string_caster<std::string> caster;
+    if (!caster.load(src, convert)) {
+      return false;
+    }
+    value.value = std::move(static_cast<std::string&>(caster));
+    return true;
+  }
+
+  static handle cast(const ImPlotString& src, return_value_policy policy,
+                     handle parent) {
+    return string_caster<std::string>::cast(src.value, policy, parent);
+  }
+};
+}  // namespace detail
+PYBIND11_NAMESPACE_END(PYBIND11_NAMESPACE)
+
+using ImString = ImPlotString;
+using ImNullableString = const char*;
 static constexpr const ImVec2 ImVec2_Zero = ImVec2(0.0f, 0.0f);
 static constexpr const ImVec2 ImVec2_One = ImVec2(1.0f, 1.0f);
 static constexpr const ImVec2 ImVec2_NegOne_Zero = ImVec2(-1.0f, 0.0f);
 static constexpr const ImVec4 ImVec4_One = ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+
+namespace {
+
+// ImPlot::SetupAxisFormat copies fmt into a 16-byte buffer (15 bytes + NUL) and
+// passes it to vsnprintf with a single double argument.
+void ValidateAxisFormatSpec(const char* fmt) {
+  if (fmt == nullptr) {
+    return;
+  }
+  constexpr size_t kMaxLen = 15;
+  const size_t len = std::strlen(fmt);
+  if (len > kMaxLen) {
+    throw py::value_error("SetupAxisFormat fmt is " + std::to_string(len) +
+                          " bytes; ImPlot allows at most " +
+                          std::to_string(kMaxLen));
+  }
+  bool saw_spec = false;
+  for (const char* p = fmt; (p = std::strchr(p, '%')) != nullptr; ++p) {
+    ++p;
+    if (*p == '%') {
+      continue;
+    }
+    if (saw_spec) {
+      throw py::value_error("SetupAxisFormat fmt '" + std::string(fmt) +
+                            "' allows at most one conversion specifier");
+    }
+    saw_spec = true;
+    p += std::strspn(p, "-+ #0");  // flags
+    p += std::strspn(p, "0123456789");  // width
+    if (*p == '.') {
+      ++p;
+      p += std::strspn(p, "0123456789");  // precision
+    }
+    if (std::string_view("fFeEgGaA").find(*p) == std::string_view::npos) {
+      throw py::value_error(
+          "SetupAxisFormat fmt '" + std::string(fmt) +
+          "' must use only literals, '%%', and at most one floating-point "
+          "specifier (%[flags][width][.precision][fFeEgGaA])");
+    }
+  }
+}
+
+}  // namespace
 
 PYBIND11_MODULE(implot, m) {
   // Import dear_imgui to make types like ImVec2 available.
@@ -335,7 +418,7 @@ PYBIND11_MODULE(implot, m) {
   DEF0(EndPlot);
   DEF7(BeginSubplots, (ImString, title_id, ), (int, rows, ), (int, cols, ), (const ImVec2&, size, ), (ImPlotSubplotFlags, flags, = 0), (float*, row_ratios, = nullptr), (float*, col_ratios, = nullptr));
   DEF0(EndSubplots);
-  DEF3(SetupAxis, (ImAxis, axis, ), (ImString, label, = nullptr), (ImPlotAxisFlags, flags, = 0));
+  DEF3(SetupAxis, (ImAxis, axis, ), (ImNullableString, label, = nullptr), (ImPlotAxisFlags, flags, = 0));
   DEF4(SetupAxisLimits, (ImAxis, axis, ), (double, v_min, ), (double, v_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
   DEF4_F(SetupAxisTicks, (ImAxis, axis, ), (std::vector<double>, values, ), (std::vector<std::string>, labels, ), (bool, keep_default, = false), {
     std::vector<const char*> c_labels;
@@ -346,11 +429,14 @@ PYBIND11_MODULE(implot, m) {
     ImPlot::SetupAxisTicks(axis, values.data(), values.size(), c_labels.empty() ? nullptr : c_labels.data(), keep_default);
   });
   DEF3(SetupAxisLinks, (ImAxis, axis, ), (double*, link_min, ), (double*, link_max, ));
-  DEF2(SetupAxisFormat, (ImAxis, axis, ), (ImString, fmt, ));
+  DEF2_F(SetupAxisFormat, (ImAxis, axis, ), (ImNullableString, fmt, ), {
+    ValidateAxisFormatSpec(fmt);
+    ImPlot::SetupAxisFormat(axis, fmt);
+  });
   DEF2(SetupAxisScale, (ImAxis, axis, ), (ImPlotScale, scale, ));
   DEF3(SetupAxisLimitsConstraints, (ImAxis, axis, ), (double, v_min, ), (double, v_max, ));
   DEF3(SetupAxisZoomConstraints, (ImAxis, axis, ), (double, z_min, ), (double, z_max, ));
-  DEF4(SetupAxes, (ImString, x_label, ), (ImString, y_label, ), (ImPlotAxisFlags, x_flags, = 0), (ImPlotAxisFlags, y_flags, = 0));
+  DEF4(SetupAxes, (ImNullableString, x_label, ), (ImNullableString, y_label, ), (ImPlotAxisFlags, x_flags, = 0), (ImPlotAxisFlags, y_flags, = 0));
   DEF5(SetupAxesLimits, (double, x_min, ), (double, x_max, ), (double, y_min, ), (double, y_max, ), (ImPlotCond, cond, = ImPlotCond_Once));
   DEF2(SetupLegend, (ImPlotLocation, location, ), (ImPlotLegendFlags, flags, = 0));
   DEF2(SetupMouseText, (ImPlotLocation, location, ), (ImPlotMouseTextFlags, flags, = 0));
@@ -453,15 +539,15 @@ PYBIND11_MODULE(implot, m) {
   DEF10(DragRect, (int, id, ), (double*, x1, ), (double*, y1, ), (double*, x2, ), (double*, y2, ), (const ImVec4&, col, ), (ImPlotDragToolFlags, flags, = 0), (bool*, out_clicked, = nullptr), (bool*, out_hovered, = nullptr), (bool*, out_held, = nullptr));
   DEF6(Annotation, (double, x, ), (double, y, ), (const ImVec4&, col, ), (const ImVec2&, pix_offset, ), (bool, clamp, ), (bool, round, = false));
   DEF6_F(Annotation, (double, x, ), (double, y, ), (const ImVec4&, col, ), (const ImVec2&, pix_offset, ), (bool, clamp, ), (ImString, txt, ), {
-    return ImPlot::Annotation(x, y, col, pix_offset, clamp, "%s", txt);
+    return ImPlot::Annotation(x, y, col, pix_offset, clamp, "%s", txt.c_str());
   });
   DEF3(TagX, (double, x, ), (const ImVec4&, col, ), (bool, round, = false));
   DEF3_F(TagX, (double, x, ), (const ImVec4&, col, ), (ImString, txt, ), {
-    return ImPlot::TagX(x, col, "%s", txt);
+    return ImPlot::TagX(x, col, "%s", txt.c_str());
   });
   DEF3(TagY, (double, y, ), (const ImVec4&, col, ), (bool, round, = false));
   DEF3_F(TagY, (double, y, ), (const ImVec4&, col, ), (ImString, txt, ), {
-    return ImPlot::TagY(y, col, "%s", txt);
+    return ImPlot::TagY(y, col, "%s", txt.c_str());
   });
   DEF1(SetAxis, (ImAxis, axis, ));
   DEF2(SetAxes, (ImAxis, x_axis, ), (ImAxis, y_axis, ));
