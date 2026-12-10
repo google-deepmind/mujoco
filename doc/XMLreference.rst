@@ -813,7 +813,10 @@ from its default.
    isotropic lagged Coulomb sliding friction using the pair's first ``friction`` coefficient (regularized below
    ``1e-3`` m/s and evaluated from the normal load and slip velocity at the start of the step); on circular 1D DER
    rods this sliding friction also couples into the rod's explicit axial twist DOFs. ``condim="1"`` keeps a pair
-   frictionless, and torsional and rolling contact friction (``condim="4"`` / ``"6"``) are not modelled. The usual
+   frictionless, and torsional and rolling contact friction (``condim="4"`` / ``"6"``) are not modelled. Supported
+   ``dim >= 2`` flexes can also enable cohesive :ref:`adhesion<flex-contact-adhesion>` (with optional one-sided
+   :ref:`adhesionside<flex-contact-adhesionside>` on 2D shells) against static geoms and other flexes; static geoms
+   with :ref:`geom/adhesion<body-geom-adhesion>` participate in flex--geom adhesion as well. The usual
    collision filtering applies to the pairs the mode resolves: none with the ``contact`` flag disabled, the
    contype/conaffinity rule of contact :ref:`selection<coSelection>` between a flex and a geom or between two flexes,
    and each flex's ``selfcollide`` for its self-contact (for interpolated flexes, vertices in the same or neighboring
@@ -3159,7 +3162,10 @@ helps clarify the role of bodies and geoms in MuJoCo.
    the desired interaction range. This can be used to model magnets. Resting penetration is unaffected by adhesion (the
    compression behavior of the contact is unchanged; only a tensile branch is added), and :ref:`mj_contactForce` reports
    the net interface force, whose normal component can be negative under tension. The underlying model is described in
-   the :ref:`Computation chapter<soAdhesion>`. For adhesion as a *controlled* force — switched on and off like a vacuum
+   the :ref:`Computation chapter<soAdhesion>`. Under :ref:`IPC<option-flag-ipc>`, static geoms
+   (``body_weldid == 0``) with nonzero ``adhesion`` also participate in flex--geom
+   :ref:`flex adhesion<flex-contact-adhesion>` (as a per-vertex force in N using :ref:`gap<body-geom-gap>` as the
+   detachment range). For adhesion as a *controlled* force — switched on and off like a vacuum
    gripper, dividing a total force between a body's contacts and pressing the bodies together — see the :ref:`adhesion
    actuator<actuator-adhesion>`.
 
@@ -4088,10 +4094,12 @@ saving the XML:
 .. _flexcomp-contact-margin:
 .. _flexcomp-contact-gap:
 .. _flexcomp-contact-passive:
+.. _flexcomp-contact-adhesion:
+.. _flexcomp-contact-adhesionside:
 
 .. |body/flexcomp/contact attrib list| replace::
    :at:`internal`, :at:`selfcollide`, :at:`activelayers`, :at:`contype`, :at:`conaffinity`, :at:`condim`,
-   :at:`priority`, :at:`friction`, :at:`solmix`, :at:`solimp`, :at:`margin`, :at:`gap`
+   :at:`priority`, :at:`friction`, :at:`solmix`, :at:`solimp`, :at:`margin`, :at:`gap`, :at:`adhesion`, :at:`adhesionside`
 
 |body/flexcomp/contact attrib list|
    Same as in :ref:`flex/contact<flex-contact>`. All attributes are passed through to the automatically-generated flex.
@@ -4997,6 +5005,31 @@ extensions specific to flexes.
 
    Being a penalty force, it does not guarantee non-penetration: a thin flex moving fast enough to cross another
    within one step will pass through it. This is an experimental feature.
+
+.. _flex-contact-adhesion:
+
+:at:`adhesion`: :at-val:`real, "0"`
+   Peak adhesive stress (in :math:`\text{N/m}^2`) for IPC flex adhesion. Requires ``<flag ipc="enable"/>``
+   (:ref:`option/flag/ipc<option-flag-ipc>`) and is ignored otherwise; applies only to IPC-supported ``dim >= 2``
+   flexes (2D shells and interpolated 3D flexes, not 1D rods or non-interpolated 3D flexes). When positive, activates
+   a piecewise-quadratic cohesive potential across a detachment zone of width :ref:`gap<flex-contact-gap>` beyond the
+   contact standoff (defaulting to twice the IPC detection band when :at:`gap` is ``0``), and couples tangential shear
+   adhesion into lagged Coulomb friction when ``condim >= 3``. Adhesion applies against static geoms
+   (``body_weldid == 0``) and other flexes (not moving rigid bodies), latches upon physical contact, and exerts zero
+   attractive force on approach before contact is established. Contact :ref:`priority<flex-contact-priority>` is
+   respected as in standard contact parameter mixing: a higher-priority geom or flex overrides the lower-priority
+   surface (so a non-stick release liner with higher ``priority`` and ``adhesion="0"`` disables adhesion), while equal
+   priorities sum flex and geom forces on flex--geom pairs (``flex_adhesion * area + geom_adhesion``, where
+   :ref:`geom/adhesion<body-geom-adhesion>` is a mesh-dependent per-vertex force in N using
+   :ref:`geom/gap<body-geom-gap>` as its detachment range, while ``flex_adhesion`` is stress in :math:`\text{N/m}^2`
+   multiplied by dual vertex area) and take the stronger surface on flex--flex pairs. Note that setting :at:`gap` also
+   expands non-IPC contact detection buffers for the flex.
+
+.. _flex-contact-adhesionside:
+
+:at:`adhesionside`: :at-val:`[both, pos, neg], "both"`
+   Sticky face selector for 2D IPC flex adhesion: ``both`` makes both faces sticky, ``pos`` makes the ``+n`` winding
+   face sticky, and ``neg`` makes the ``-n`` face sticky.
 
 
 .. _deformable-skin:

@@ -1545,6 +1545,8 @@
                     <attribute name="selfcollide" type="keyword" valid_values="none narrow bvh sap auto" default="auto"/>
                     <attribute name="activelayers" type="int" default="1"/>
                     <attribute name="passive" type="keyword" valid_values="false true"/>
+                    <attribute name="adhesion" type="float"/>
+                    <attribute name="adhesionside" type="keyword" valid_values="both pos neg"/>
                   </attributes>
                 </element>
                 <element name="pin" repeated="true">
@@ -1769,6 +1771,8 @@
                 <attribute name="selfcollide" type="keyword" valid_values="none narrow bvh sap auto" default="auto"/>
                 <attribute name="activelayers" type="int" default="1"/>
                 <attribute name="passive" type="keyword" valid_values="false true"/>
+                <attribute name="adhesion" type="float"/>
+                <attribute name="adhesionside" type="keyword" valid_values="both pos neg"/>
               </attributes>
             </element>
             <element name="pin" repeated="true">
@@ -1834,6 +1838,8 @@
                 <attribute name="selfcollide" type="keyword" valid_values="none narrow bvh sap auto" default="auto"/>
                 <attribute name="activelayers" type="int" default="1"/>
                 <attribute name="passive" type="keyword" valid_values="false true"/>
+                <attribute name="adhesion" type="float"/>
+                <attribute name="adhesionside" type="keyword" valid_values="both pos neg"/>
               </attributes>
             </element>
             <element name="edge">

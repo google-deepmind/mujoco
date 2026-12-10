@@ -2602,6 +2602,18 @@ struct MjsFlex {
   void set_gap(double value) {
     ptr_->gap = value;
   }
+  double adhesion() const {
+    return ptr_->adhesion;
+  }
+  void set_adhesion(double value) {
+    ptr_->adhesion = value;
+  }
+  int adhesionside() const {
+    return ptr_->adhesionside;
+  }
+  void set_adhesionside(int value) {
+    ptr_->adhesionside = value;
+  }
   int dim() const {
     return ptr_->dim;
   }
@@ -5061,6 +5073,12 @@ struct MjModel {
   }
   emscripten::val flex_passive() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_passive));
+  }
+  emscripten::val flex_adhesion() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_adhesion));
+  }
+  emscripten::val flex_adhesionside() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_adhesionside));
   }
   emscripten::val flex_dim() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_dim));

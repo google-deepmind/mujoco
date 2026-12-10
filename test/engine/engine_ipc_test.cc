@@ -29,6 +29,7 @@
 #include <sstream>
 #include <string>
 #include <thread>  // NOLINT(build/c++11)
+#include <utility>
 #include <vector>
 
 #include <mujoco/mujoco.h>
@@ -5022,6 +5023,1200 @@ TEST_F(IpcTest, InterpolatedRefinementBoundedCG) {
   run_res(12, &z_fine, &it_fine);
   EXPECT_NEAR(z_coarse, z_fine, MjTol(1e-4, 5e-4));
   EXPECT_LE(it_fine, 25);
+}
+
+//---------------------------------- IPC Flex Adhesion
+//---------------------------------------------
+
+TEST_F(IpcTest, AdhesionSchemaAndDefaults) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <flexcomp name="plain" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        pos="0 0 0.05" mass="0.01" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="sticky" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        pos="0 0.2 0.05" mass="0.01" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="2500" gap="0.004"
+          adhesionside="neg"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  EXPECT_MJTNUM_EQ(m->flex_adhesion[0], 0.0);
+  EXPECT_MJTNUM_EQ(m->flex_gap[0], 0.0);
+  EXPECT_EQ(m->flex_adhesionside[0], 0);
+  EXPECT_MJTNUM_EQ(m->flex_adhesion[1], 2500.0);
+  EXPECT_MJTNUM_EQ(m->flex_gap[1], 0.004);
+  EXPECT_EQ(m->flex_adhesionside[1], 2);
+  mj_deleteModel(m);
+
+  // invalid parameters are rejected
+  char err[1024];
+  EXPECT_EQ(LoadModelFromString(R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="bad" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        mass="0.01">
+        <contact adhesion="-10"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)",
+                                err, sizeof(err)),
+            nullptr);
+  EXPECT_EQ(LoadModelFromString(R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="bad" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        mass="0.01">
+        <contact adhesion="inf"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)",
+                                err, sizeof(err)),
+            nullptr);
+  EXPECT_EQ(LoadModelFromString(R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="bad" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        mass="0.01">
+        <contact gap="-0.001"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)",
+                                err, sizeof(err)),
+            nullptr);
+  EXPECT_EQ(LoadModelFromString(R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="bad" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        mass="0.01">
+        <contact gap="inf"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)",
+                                err, sizeof(err)),
+            nullptr);
+  EXPECT_EQ(LoadModelFromString(R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="bad" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        mass="0.01">
+        <contact adhesion="100" adhesionside="invalid"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)",
+                                err, sizeof(err)),
+            nullptr);
+
+  // NaN / out-of-range enum via mjSpec is rejected by mjCFlex::Compile
+  mjSpec* spec = mj_parseXMLString(kXml, nullptr, err, sizeof(err));
+  ASSERT_THAT(spec, NotNull());
+  mjsFlex* sticky = mjs_asFlex(mjs_findElement(spec, mjOBJ_FLEX, "sticky"));
+  ASSERT_THAT(sticky, NotNull());
+  sticky->adhesion = NAN;
+  EXPECT_EQ(mj_compile(spec, nullptr), nullptr);
+  sticky->adhesion = 2500.0;
+  sticky->gap = NAN;
+  EXPECT_EQ(mj_compile(spec, nullptr), nullptr);
+  sticky->gap = 0.004;
+  sticky->adhesionside = 3;
+  EXPECT_EQ(mj_compile(spec, nullptr), nullptr);
+  mj_deleteSpec(spec);
+}
+
+// One-sidedness: a 2D tape placed just below a ceiling plane (normal -Z) sticks
+// under gravity when its +n face (facing +Z toward the ceiling) is sticky
+// (adhesionside="pos"), and falls freely when only its -n face is sticky
+// (adhesionside="neg").
+TEST_F(IpcTest, AdhesionOneSidedGate) {
+  auto run_ceiling = [&](const char* side) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" gravity="0 0 -9.81">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="ceil" type="plane" pos="0 0 0" zaxis="0 0 -1"
+          size="1 1 0.1"/>
+        <flexcomp name="tape" type="grid" count="7 3 1"
+          spacing="0.01 0.01 0.01" pos="0 0 -0.001" mass="0.005"
+          radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0.005"/>
+          <contact selfcollide="none" adhesion="2000" gap="0.004"
+            adhesionside=")"
+       << side << R"("/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    mjModel* m = Load(ss.str().c_str());
+    EXPECT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    for (int s = 0; s < 100; s++) {
+      mj_step(m, d);
+    }
+    double zmean = 0;
+    for (int v = 0; v < m->flex_vertnum[0]; v++) {
+      zmean += d->flexvert_xpos[3 * v + 2];
+    }
+    zmean /= m->flex_vertnum[0];
+    mj_deleteData(d);
+    mj_deleteModel(m);
+    return zmean;
+  };
+
+  double z_sticky = run_ceiling("pos");   // sticky +Z face meets ceiling
+  double z_backing = run_ceiling("neg");  // non-sticky +Z face meets ceiling
+  double z_both = run_ceiling("both");    // double-sided tape sticks too
+
+  EXPECT_GT(
+      z_sticky,
+      -0.003);  // stays stuck to ceiling (within standoff + small elastic sag)
+  EXPECT_GT(z_both, -0.003);  // double-sided also stays stuck
+  EXPECT_LT(z_backing,
+            -0.15);  // falls freely (~ -0.5 * 9.81 * 0.2^2 = -0.196 m)
+}
+
+// Shear holding at zero normal load: a tape stuck to a vertical wall holds its
+// own weight against gravity pulling tangentially down the wall, whereas a
+// non-adhesive tape falls freely.
+TEST_F(IpcTest, AdhesionShearHoldZeroNormalLoad) {
+  auto run_wall = [&](double adhesion) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" gravity="0 0 -9.81">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="wall" type="plane" pos="0 0 0" zaxis="1 0 0"
+          size="1 1 0.1"/>
+        <flexcomp name="tape" type="grid" count="7 3 1"
+          spacing="0.01 0.01 0.01" pos="0.001 0 0.2" euler="0 90 0"
+          mass="0.005" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0.005"/>
+          <contact condim="3" friction="1 0.005 0.0001" selfcollide="none"
+            adhesion=")"
+       << adhesion << R"(" gap="0.004" adhesionside="neg"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    mjModel* m = Load(ss.str().c_str());
+    EXPECT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    for (int s = 0; s < 100; s++) {
+      mj_step(m, d);
+    }
+    double zmean = 0, xmean = 0;
+    for (int v = 0; v < m->flex_vertnum[0]; v++) {
+      xmean += d->flexvert_xpos[3 * v + 0];
+      zmean += d->flexvert_xpos[3 * v + 2];
+    }
+    xmean /= m->flex_vertnum[0];
+    zmean /= m->flex_vertnum[0];
+    mj_deleteData(d);
+    mj_deleteModel(m);
+    return std::pair<double, double>{xmean, zmean};
+  };
+
+  auto [x_adh, z_adh] = run_wall(2000.0);
+  auto [x_none, z_none] = run_wall(0.0);
+
+  // Sticky tape holds on the wall (initial z = 0.2, tiny viscous creep < 1 mm)
+  EXPECT_NEAR(x_adh, 0.001, MjTol(1e-11, 1e-8));
+  EXPECT_GT(z_adh, 0.195);
+  // Non-sticky tape drops under gravity (~0.2 - 0.196 = 0.004)
+  EXPECT_LT(z_none, 0.05);
+}
+
+// Helper for 90-degree peel test at configurable mesh resolution (nx x ny).
+static void RunPeelTest(int nx, int ny, double sigma, double da, int condim,
+                        double damping, double* mean_peel_force_out,
+                        double* final_zmin_out, double* detached_force_out,
+                        int* warn_out) {
+  const double L = 0.16;
+  const double W = 0.04;
+  const double dx = L / (nx - 1);
+  const double dy = W / (ny - 1);
+  const double mass = 0.004;
+
+  // Build explicit 2D flex so left column (ix == 0) is pinned to a sliding pull
+  // handle.
+  std::ostringstream verts, elems, bodies;
+  for (int ix = 0; ix < nx; ix++) {
+    for (int iy = 0; iy < ny; iy++) {
+      double px = ix * dx;
+      double py = (iy - 0.5 * (ny - 1)) * dy;
+      if (ix == 0) {
+        bodies << " handle";
+        verts << " " << px << " " << py << " 0";
+      } else {
+        std::string bname =
+            "v_" + std::to_string(ix) + "_" + std::to_string(iy);
+        bodies << " " << bname;
+        verts << " 0 0 0";
+      }
+    }
+  }
+  for (int ix = 0; ix < nx - 1; ix++) {
+    for (int iy = 0; iy < ny - 1; iy++) {
+      int v0 = ix * ny + iy;
+      int v1 = (ix + 1) * ny + iy;
+      int v2 = (ix + 1) * ny + (iy + 1);
+      int v3 = ix * ny + (iy + 1);
+      elems << " " << v0 << " " << v1 << " " << v2 << " " << v0 << " " << v2
+            << " " << v3;
+    }
+  }
+  double vmass = mass / (nx * ny);
+  std::ostringstream body_xml;
+  body_xml << "<body name=\"handle\" pos=\"0 0 0.001\">"
+           << "<joint name=\"slide_x\" type=\"slide\" axis=\"1 0 0\"/>"
+           << "<joint name=\"lift_z\" type=\"slide\" axis=\"0 0 1\"/>"
+           << "<inertial pos=\"0 0 0\" mass=\"" << (ny * vmass)
+           << "\" diaginertia=\"1e-6 1e-6 1e-6\"/>"
+           << "</body>\n";
+  for (int ix = 1; ix < nx; ix++) {
+    for (int iy = 0; iy < ny; iy++) {
+      double px = ix * dx;
+      double py = (iy - 0.5 * (ny - 1)) * dy;
+      std::string bname = "v_" + std::to_string(ix) + "_" + std::to_string(iy);
+      body_xml << "<body name=\"" << bname << "\" pos=\"" << px << " " << py
+               << " 0.001\">"
+               << "<joint type=\"slide\" axis=\"1 0 0\"/>"
+               << "<joint type=\"slide\" axis=\"0 1 0\"/>"
+               << "<joint type=\"slide\" axis=\"0 0 1\"/>"
+               << "<inertial pos=\"0 0 0\" mass=\"" << vmass
+               << "\" diaginertia=\"1e-8 1e-8 1e-8\"/>"
+               << "</body>\n";
+    }
+  }
+
+  std::ostringstream ss;
+  ss << R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="Newton"
+      iterations="100" tolerance="1e-8" gravity="0 0 -9.81">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom name="table" type="plane" size="1 1 0.1" condim=")"
+     << condim << R"("/>
+      )"
+     << body_xml.str() << R"(
+    </worldbody>
+    <deformable>
+      <flex name="tape" dim="2" radius="0.001"
+        body=")"
+     << bodies.str() << R"("
+        vertex=")"
+     << verts.str() << R"("
+        element=")"
+     << elems.str() << R"(">
+        <elasticity young="5e6" poisson="0.2" thickness="1e-3" elastic2d="both"
+          damping=")"
+     << damping << R"("/>
+        <contact condim=")"
+     << condim << R"(" friction="1 0.005 0.0001" selfcollide="none"
+          adhesion=")"
+     << sigma << R"(" gap=")" << da << R"(" adhesionside="neg"/>
+      </flex>
+    </deformable>
+    <actuator>
+      <position name="pull_x" joint="slide_x" kp="200" kv="0.2"/>
+      <position name="pull_z" joint="lift_z" kp="200" kv="0.2"/>
+    </actuator>
+  </mujoco>)";
+
+  mjModel* m = Load(ss.str().c_str());
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+
+  // True 90-degree peel trajectory: handle moves along (x, z) = (s, s) at 0.20
+  // m/s so the peeled leg hangs vertically without stretching the stuck tape.
+  const double v_lift = 0.20;
+  const int nsteps = 560;  // reaches s = 0.224 m > L = 0.16 m
+  double force_sum = 0;
+  int force_cnt = 0;
+  double detached_sum = 0;
+  int detached_cnt = 0;
+  int warnings = 0;
+
+  for (int s = 0; s < nsteps; s++) {
+    double t = s * m->opt.timestep;
+    double target = v_lift * t;
+    d->ctrl[0] = target;  // slide_x
+    d->ctrl[1] = target;  // lift_z
+    mj_step(m, d);
+    for (int w = 0; w < mjNWARNING; w++) {
+      warnings += d->warning[w].number;
+    }
+    // End-of-step implicit actuator force: kp*(ctrl - q_{n+1}) - kv*v_{n+1}
+    double fz_end = 200.0 * (target - d->qpos[1]) - 0.2 * d->qvel[1];
+    // Steady-state peeling window: handle height between 0.04 m and 0.12 m
+    double zh = d->qpos[1];
+    if (zh >= 0.04 && zh <= 0.12) {
+      double f_net = fz_end - (zh / L) * mass * 9.81;
+      force_sum += f_net;
+      force_cnt++;
+    }
+    // Fully detached window: last 40 steps
+    if (s >= nsteps - 40) {
+      detached_sum += fz_end;
+      detached_cnt++;
+    }
+  }
+
+  double zmin = 1e9;
+  for (int v = 0; v < m->flex_vertnum[0]; v++) {
+    double zv = d->flexvert_xpos[3 * v + 2];
+    EXPECT_TRUE(std::isfinite(zv));
+    if (zv < zmin) zmin = zv;
+  }
+
+  *mean_peel_force_out = force_cnt > 0 ? force_sum / force_cnt : 0;
+  *final_zmin_out = zmin;
+  *detached_force_out = detached_cnt > 0 ? detached_sum / detached_cnt : 0;
+  *warn_out = warnings;
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// Tape strip sticks to a static table, peels progressively at 90 degrees
+// matching Rivlin's theoretical peel force F = W * G_c = W * 0.5 * sigma * d_a,
+// detaches cleanly with zero warnings, and is mesh-resolution invariant.
+TEST_F(IpcTest, AdhesionTapePeelAndMeshInvariance) {
+  const double sigma = 1000.0;  // N/m^2
+  const double da = 0.010;  // m -> G_c = 5.0 J/m^2, W*G_c = 0.04 * 5.0 = 0.20 N
+  const double f_rivlin = 0.04 * 0.5 * sigma * da;
+
+  // Mode-I (condim=1, low damping): matches classical Rivlin F = W * G_c
+  // closely
+  double f_coarse = 0, zmin_coarse = 0, f_det_coarse = 0;
+  int warn_coarse = 0;
+  RunPeelTest(17, 5, sigma, da, /*condim=*/1, /*damping=*/2e-4, &f_coarse,
+              &zmin_coarse, &f_det_coarse, &warn_coarse);
+
+  double f_fine = 0, zmin_fine = 0, f_det_fine = 0;
+  int warn_fine = 0;
+  RunPeelTest(33, 9, sigma, da, /*condim=*/1, /*damping=*/2e-4, &f_fine,
+              &zmin_fine, &f_det_fine, &warn_fine);
+
+  // Mixed-mode (condim=3, with shear adhesion): higher effective peel force,
+  // still mesh-invariant
+  double f_fric_c = 0, zmin_fc = 0, f_det_fc = 0;
+  int warn_fc = 0;
+  RunPeelTest(17, 5, sigma, da, /*condim=*/3, /*damping=*/2e-3, &f_fric_c,
+              &zmin_fc, &f_det_fc, &warn_fc);
+
+  EXPECT_EQ(warn_coarse, 0);
+  EXPECT_EQ(warn_fine, 0);
+  EXPECT_EQ(warn_fc, 0);
+  // Entire tape detached well above table (z > 0.04 m)
+  EXPECT_GT(zmin_coarse, 0.04);
+  EXPECT_GT(zmin_fine, 0.04);
+  EXPECT_GT(zmin_fc, 0.04);
+  // Once detached, actuator force returns to tape weight (~0.004 * 9.81 =
+  // 0.0392 N)
+  EXPECT_NEAR(f_det_coarse, 0.004 * 9.81, MjTol(1e-3, 1e-3));
+  EXPECT_NEAR(f_det_fine, 0.004 * 9.81, MjTol(1e-3, 1e-3));
+  // Steady-state Mode-I peel force matches Rivlin W*G_c and is mesh-resolution
+  // invariant
+  EXPECT_NEAR(f_coarse, f_rivlin, MjTol(0.15, 0.15) * f_rivlin);
+  EXPECT_NEAR(f_fine, f_rivlin, MjTol(0.10, 0.10) * f_rivlin);
+  EXPECT_NEAR(f_coarse, f_fine, MjTol(0.10, 0.10) * f_rivlin);
+  // Shear adhesion increases effective mixed-mode peel resistance
+  EXPECT_GT(f_fric_c, f_coarse);
+}
+
+// Flex-to-flex adhesion: a sticky tape strip sticks to a second flex strip
+// underneath it against upside-down gravity, and a flat self-colliding sticky
+// strip does not shrink in-plane.
+TEST_F(IpcTest, AdhesionFlexToFlexAndSelfFlatStability) {
+  // 1) Flex-to-flex: bottom strip pinned to ceiling, top (lower) sticky strip
+  // hangs
+  //    from it under gravity when sticky face faces up (+1), and falls when
+  //    adhesion=0.
+  auto run_ff = [&](double sigma) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" gravity="0 0 -9.81">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <flexcomp name="base" type="grid" count="7 3 1"
+          spacing="0.01 0.01 0.01" pos="0 0 0" mass="0.005" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0.005"/>
+          <contact selfcollide="none"/>
+          <pin range="0 20"/>
+        </flexcomp>
+        <flexcomp name="tape" type="grid" count="7 3 1"
+          spacing="0.01 0.01 0.01" pos="0 0 -0.001" mass="0.005"
+          radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0.005"/>
+          <contact selfcollide="none" adhesion=")"
+       << sigma << R"(" gap="0.004" adhesionside="pos"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    mjModel* m = Load(ss.str().c_str());
+    EXPECT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    for (int s = 0; s < 100; s++) {
+      mj_step(m, d);
+    }
+    double zmean = 0;
+    int v0 = m->flex_vertadr[1], nv = m->flex_vertnum[1];
+    for (int v = 0; v < nv; v++) {
+      zmean += d->flexvert_xpos[3 * (v0 + v) + 2];
+    }
+    zmean /= nv;
+    mj_deleteData(d);
+    mj_deleteModel(m);
+    return zmean;
+  };
+
+  double z_ff_sticky = run_ff(2500.0);
+  double z_ff_plain = run_ff(0.0);
+  EXPECT_GT(z_ff_sticky, -0.004);
+  EXPECT_LT(z_ff_plain, -0.15);
+
+  // 2) Self-colliding flat sticky strip with gap > mesh spacing does not
+  //    shrink in-plane (self-adhesion face-alignment filter rejects in-plane
+  //    pairs).
+  static constexpr char kSelfFlatXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" gravity="0 0 0">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <flexcomp name="flat" type="grid" count="9 3 1"
+        spacing="0.005 0.005 0.005" pos="0 0 0.05" mass="0.005" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3" elastic2d="both"
+          damping="0.005"/>
+        <contact selfcollide="auto" adhesion="5000" gap="0.012"
+          adhesionside="both"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  mjModel* m = Load(kSelfFlatXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  mj_forward(m, d);
+  auto xspan = [&]() {
+    double lo = 1e9, hi = -1e9;
+    for (int v = 0; v < m->flex_vertnum[0]; v++) {
+      double xv = d->flexvert_xpos[3 * v];
+      lo = std::min(lo, xv);
+      hi = std::max(hi, xv);
+    }
+    return hi - lo;
+  };
+  double span0 = xspan();
+  for (int s = 0; s < 50; s++) mj_step(m, d);
+  double span1 = xspan();
+  EXPECT_NEAR(span1, span0, MjTol(1e-10, 1e-6));
+  mj_deleteData(d);
+  mj_deleteModel(m);
+
+  // 3) Self-adhesion fold: a single U-folded tape strip with its upper leg
+  // pinned
+  //    at z=0 and lower leg folded directly underneath at z=-0.001 sticks to
+  //    itself against gravity when adhesion > 0, and unfolds/drops when
+  //    adhesion=0.
+  auto run_self_fold = [&](double sigma) {
+    // 10 stations along the U-fold: 0..4 pinned on top leg (x = 0.04..0, z =
+    // 0), 5..9 free on bottom leg (x = 0..0.04, z = -0.001), width ny=3 along
+    // y.
+    const int nlen = 10, ny = 3;
+    const double dy = 0.01;
+    const double xs[10] = {0.04, 0.03, 0.02, 0.01, 0.0,
+                           0.0,  0.01, 0.02, 0.03, 0.04};
+    const double zs[10] = {0.0,    0.0,    0.0,    0.0,    0.0,
+                           -0.001, -0.001, -0.001, -0.001, -0.001};
+    std::ostringstream bodies, verts, elems, body_xml;
+    const double vmass = 0.004 / (nlen * ny);
+    for (int i = 0; i < nlen; i++) {
+      for (int iy = 0; iy < ny; iy++) {
+        double py = (iy - 1) * dy;
+        if (i < 5) {
+          bodies << " world";
+          verts << " " << xs[i] << " " << py << " " << zs[i];
+        } else {
+          std::string bn = "f_" + std::to_string(i) + "_" + std::to_string(iy);
+          bodies << " " << bn;
+          verts << " 0 0 0";
+          body_xml << "<body name=\"" << bn << "\" pos=\"" << xs[i] << " " << py
+                   << " " << zs[i] << "\">"
+                   << "<joint type=\"slide\" axis=\"1 0 0\"/>"
+                   << "<joint type=\"slide\" axis=\"0 1 0\"/>"
+                   << "<joint type=\"slide\" axis=\"0 0 1\"/>"
+                   << "<inertial pos=\"0 0 0\" mass=\"" << vmass
+                   << "\" diaginertia=\"1e-8 1e-8 1e-8\"/></body>\n";
+        }
+      }
+    }
+    for (int i = 0; i < nlen - 1; i++) {
+      for (int iy = 0; iy < ny - 1; iy++) {
+        int v0 = i * ny + iy;
+        int v1 = (i + 1) * ny + iy;
+        int v2 = (i + 1) * ny + (iy + 1);
+        int v3 = i * ny + (iy + 1);
+        elems << " " << v0 << " " << v1 << " " << v2 << " " << v0 << " " << v2
+              << " " << v3;
+      }
+    }
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton"
+        gravity="0 0 -9.81">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        )"
+       << body_xml.str() << R"(
+      </worldbody>
+      <deformable>
+        <flex name="fold" dim="2" radius="0.001"
+          body=")"
+       << bodies.str() << R"("
+          vertex=")"
+       << verts.str() << R"("
+          element=")"
+       << elems.str() << R"(">
+          <elasticity young="5e5" poisson="0.2" thickness="5e-4"
+            elastic2d="both" damping="0.005"/>
+          <contact selfcollide="auto" adhesion=")"
+       << sigma << R"(" gap="0.004" adhesionside="both"/>
+        </flex>
+      </deformable>
+    </mujoco>)";
+    mjModel* mf = Load(ss.str().c_str());
+    EXPECT_THAT(mf, NotNull());
+    mjData* df = mj_makeData(mf);
+    for (int s = 0; s < 80; s++) mj_step(mf, df);
+    // Measure z of the free tip (i == 9)
+    double ztip = 0;
+    for (int iy = 0; iy < ny; iy++) {
+      ztip += df->flexvert_xpos[3 * (9 * ny + iy) + 2];
+    }
+    ztip /= ny;
+    mj_deleteData(df);
+    mj_deleteModel(mf);
+    return ztip;
+  };
+
+  double z_fold_sticky = run_self_fold(2500.0);
+  double z_fold_plain = run_self_fold(0.0);
+  EXPECT_GT(z_fold_sticky, -0.004);  // stays stuck to upper half of itself
+  EXPECT_LT(z_fold_plain, -0.025);   // unfolds downward under gravity
+}
+
+// A thin flexible 2D adhesive tape strip (tight gap=1.5 mm, single pull tab on
+// one end, free draping tail on the other) lies across a 3D trilinear flex cube
+// resting on a table. Pulling only the left end upward bends the tape, wraps
+// its free tail over the far edge, tilts the cube, and hoists the dangling 3D
+// cube cleanly off the table. Non-sticky (adhesion=0) and wrong-side
+// (adhesionside="pos") strips slide right off and leave the cube on the table.
+TEST_F(IpcTest, AdhesionTapeLifts3DFlexCube) {
+  auto run_lift = [&](double sigma, const char* side, double* z_cube_min_out,
+                      double* z_cube_mean_out, double* z_tape_mean_out,
+                      int* warn_out) {
+    const int nx = 19, ny = 5;
+    const double L = 0.11, W = 0.036;
+    const double dx = L / (nx - 1), dy = W / (ny - 1);
+    const double z0 = 0.0525;  // sits right on top of the 0.051 m cube
+    const double vmass = 0.0015 / (nx * ny);
+
+    std::ostringstream bodies, verts, elems, body_xml;
+    body_xml << "<body name=\"tab\" pos=\"0 0 " << z0 << "\">"
+             << "<joint name=\"tab_z\" type=\"slide\" axis=\"0 0 1\"/>"
+             << "<inertial pos=\"0 0 0\" mass=\"0.005\" "
+                "diaginertia=\"1e-6 1e-6 1e-6\"/></body>\n";
+    for (int ix = 0; ix < nx; ix++) {
+      for (int iy = 0; iy < ny; iy++) {
+        double px = ix * dx;
+        double py = (iy - 0.5 * (ny - 1)) * dy;
+        if (ix == 0) {
+          bodies << " tab";
+          verts << " " << px << " " << py << " 0";
+        } else {
+          std::string bn = "t_" + std::to_string(ix) + "_" + std::to_string(iy);
+          bodies << " " << bn;
+          verts << " 0 0 0";
+          body_xml << "<body name=\"" << bn << "\" pos=\"" << px << " " << py
+                   << " " << z0 << "\">"
+                   << "<joint type=\"slide\" axis=\"1 0 0\"/>"
+                   << "<joint type=\"slide\" axis=\"0 1 0\"/>"
+                   << "<joint type=\"slide\" axis=\"0 0 1\"/>"
+                   << "<inertial pos=\"0 0 0\" mass=\"" << vmass
+                   << "\" diaginertia=\"1e-9 1e-9 1e-9\"/></body>\n";
+        }
+      }
+    }
+    for (int ix = 0; ix < nx - 1; ix++) {
+      for (int iy = 0; iy < ny - 1; iy++) {
+        int v0 = ix * ny + iy;
+        int v1 = (ix + 1) * ny + iy;
+        int v2 = (ix + 1) * ny + (iy + 1);
+        int v3 = ix * ny + (iy + 1);
+        elems << " " << v0 << " " << v1 << " " << v2 << " " << v0 << " " << v2
+              << " " << v3;
+      }
+    }
+
+    std::ostringstream ss;
+    ss << R"(<mujoco>
+      <option timestep="0.002" integrator="discrete" solver="Newton"
+              iterations="100" tolerance="1e-8" gravity="0 0 -9.81">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="table" type="plane" size="1 1 0.1" condim="3"
+              friction="0.8 0.005 0.0001"/>
+        <flexcomp name="cube" type="grid" dim="3" dof="trilinear"
+                  count="3 3 3" cellcount="2 2 2"
+                  spacing="0.025 0.025 0.025" pos="0.050 0 0.026"
+                  mass="0.012" radius="0.001">
+          <elasticity young="1.0e4" poisson="0.3" damping="0.012"/>
+          <contact condim="3" friction="0.8 0.005 0.0001" selfcollide="none"/>
+        </flexcomp>
+        )"
+       << body_xml.str() << R"(
+      </worldbody>
+      <deformable>
+        <flex name="tape" dim="2" radius="0.0008"
+              body=")"
+       << bodies.str() << R"("
+              vertex=")"
+       << verts.str() << R"("
+              element=")"
+       << elems.str() << R"(">
+          <elasticity young="3e6" poisson="0.25" thickness="2.5e-4"
+                      elastic2d="both" damping="0.002"/>
+          <contact condim="3" friction="1.0 0.005 0.0001" selfcollide="none"
+                   adhesion=")"
+       << sigma << R"(" gap="0.0015" adhesionside=")" << side << R"("/>
+        </flex>
+      </deformable>
+      <actuator>
+        <velocity name="lift" joint="tab_z" kv="30"/>
+      </actuator>
+    </mujoco>)";
+
+    mjModel* m = Load(ss.str().c_str());
+    ASSERT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+
+    int warnings = 0;
+    const int nsteps = 500;  // 1.0 s at 0.12 m/s -> 12 cm single-end lift
+    d->ctrl[0] = 0.12;
+    for (int s = 0; s < nsteps; s++) {
+      mj_step(m, d);
+      for (int w = 0; w < mjNWARNING; w++) warnings += d->warning[w].number;
+    }
+
+    int fcube = mj_name2id(m, mjOBJ_FLEX, "cube");
+    int ftape = mj_name2id(m, mjOBJ_FLEX, "tape");
+    ASSERT_GE(fcube, 0);
+    ASSERT_GE(ftape, 0);
+    int cv0 = m->flex_vertadr[fcube], cnv = m->flex_vertnum[fcube];
+    int tv0 = m->flex_vertadr[ftape], tnv = m->flex_vertnum[ftape];
+    double czmin = 1e9, czmean = 0, tzmean = 0;
+    for (int v = 0; v < cnv; v++) {
+      double zv = d->flexvert_xpos[3 * (cv0 + v) + 2];
+      EXPECT_TRUE(std::isfinite(zv));
+      if (zv < czmin) czmin = zv;
+      czmean += zv;
+    }
+    czmean /= cnv;
+    for (int v = 0; v < tnv; v++) {
+      tzmean += d->flexvert_xpos[3 * (tv0 + v) + 2];
+    }
+    tzmean /= tnv;
+
+    *z_cube_min_out = czmin;
+    *z_cube_mean_out = czmean;
+    *z_tape_mean_out = tzmean;
+    *warn_out = warnings;
+
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  };
+
+  double czmin_s = 0, czmean_s = 0, tzmean_s = 0;
+  int warn_s = 0;
+  run_lift(5000.0, "neg", &czmin_s, &czmean_s, &tzmean_s, &warn_s);
+
+  double czmin_0 = 0, czmean_0 = 0, tzmean_0 = 0;
+  int warn_0 = 0;
+  run_lift(0.0, "neg", &czmin_0, &czmean_0, &tzmean_0, &warn_0);
+
+  double czmin_b = 0, czmean_b = 0, tzmean_b = 0;
+  int warn_b = 0;
+  run_lift(5000.0, "pos", &czmin_b, &czmean_b, &tzmean_b, &warn_b);
+
+  EXPECT_EQ(warn_s, 0);
+  EXPECT_EQ(warn_0, 0);
+  EXPECT_EQ(warn_b, 0);
+  // Sticky underside wraps/adheres and lifts the dangling 3D cube off the table
+  EXPECT_GT(czmin_s, 0.035);
+  EXPECT_GT(czmean_s, 0.070);
+  // Non-sticky control and wrong-side backing slide off and leave the cube
+  EXPECT_LT(czmin_0, 0.005);
+  EXPECT_LT(czmean_0, 0.030);
+  EXPECT_LT(czmin_b, 0.005);
+  EXPECT_GT(tzmean_0, 0.10);
+}
+
+// Multiplier-gated adhesion exerts zero force at a distance before physical
+// contact even inside a generous gap (5 mm), then latches once pressed into
+// contact and lifts a 3D trilinear flex cube off the table.
+TEST_F(IpcTest, AdhesionNoAttractionBeforeTouch) {
+  const int nx = 9, ny = 5;
+  const double L = 0.08, W = 0.036;
+  const double dx = L / (nx - 1), dy = W / (ny - 1);
+  // Start 4.0 mm above the 0.052 m contact standoff (even after ~1.5 mm
+  // gravity sag, the tape belly hovers ~2.5 mm above the cube — strictly
+  // inside gap = 5 mm without touching).
+  const double z0 = 0.056;
+  const double vmass = 0.0015 / (nx * ny);
+
+  std::ostringstream bodies, verts, elems, body_xml;
+  body_xml << "<body name=\"bar\" pos=\"0 0 " << z0 << "\">"
+           << "<joint name=\"bar_z\" type=\"slide\" axis=\"0 0 1\"/>"
+           << "<inertial pos=\"0 0 0\" mass=\"0.01\" "
+              "diaginertia=\"1e-5 1e-5 1e-5\"/></body>\n";
+  for (int ix = 0; ix < nx; ix++) {
+    for (int iy = 0; iy < ny; iy++) {
+      double px = -0.5 * L + ix * dx;
+      double py = (iy - 0.5 * (ny - 1)) * dy;
+      if (ix == 0 || ix == nx - 1) {
+        bodies << " bar";
+        verts << " " << px << " " << py << " 0";
+      } else {
+        std::string bn = "h_" + std::to_string(ix) + "_" + std::to_string(iy);
+        bodies << " " << bn;
+        verts << " 0 0 0";
+        body_xml << "<body name=\"" << bn << "\" pos=\"" << px << " " << py
+                 << " " << z0 << "\">"
+                 << "<joint type=\"slide\" axis=\"1 0 0\"/>"
+                 << "<joint type=\"slide\" axis=\"0 1 0\"/>"
+                 << "<joint type=\"slide\" axis=\"0 0 1\"/>"
+                 << "<inertial pos=\"0 0 0\" mass=\"" << vmass
+                 << "\" diaginertia=\"1e-9 1e-9 1e-9\"/></body>\n";
+      }
+    }
+  }
+  for (int ix = 0; ix < nx - 1; ix++) {
+    for (int iy = 0; iy < ny - 1; iy++) {
+      int v0 = ix * ny + iy;
+      int v1 = (ix + 1) * ny + iy;
+      int v2 = (ix + 1) * ny + (iy + 1);
+      int v3 = ix * ny + (iy + 1);
+      elems << " " << v0 << " " << v1 << " " << v2 << " " << v0 << " " << v2
+            << " " << v3;
+    }
+  }
+
+  std::ostringstream ss;
+  ss << R"(<mujoco>
+    <option timestep="0.002" integrator="discrete" solver="Newton"
+            iterations="100" tolerance="1e-8" gravity="0 0 -9.81">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom name="table" type="plane" size="1 1 0.1" condim="3"
+            friction="0.8 0.005 0.0001"/>
+      <flexcomp name="cube" type="grid" dim="3" dof="trilinear"
+                count="3 3 3" cellcount="2 2 2"
+                spacing="0.025 0.025 0.025" pos="0 0 0.026"
+                mass="0.012" radius="0.001">
+        <elasticity young="1.0e4" poisson="0.3" damping="0.015"/>
+        <contact condim="3" friction="0.8 0.005 0.0001" selfcollide="none"/>
+      </flexcomp>
+      )"
+     << body_xml.str() << R"(
+    </worldbody>
+    <deformable>
+      <flex name="tape" dim="2" radius="0.0008"
+            body=")"
+     << bodies.str() << R"("
+            vertex=")"
+     << verts.str() << R"("
+            element=")"
+     << elems.str() << R"(">
+        <elasticity young="3e6" poisson="0.25" thickness="3e-4"
+                    elastic2d="both" damping="0.004"/>
+        <contact condim="3" friction="0.8 0.005 0.0001" selfcollide="none"
+                 adhesion="5000" gap="0.005" adhesionside="neg"/>
+      </flex>
+    </deformable>
+    <actuator>
+      <position name="move_z" joint="bar_z" kp="250" kv="2.5"/>
+    </actuator>
+  </mujoco>)";
+
+  mjModel* m = Load(ss.str().c_str());
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+
+  int fcube = mj_name2id(m, mjOBJ_FLEX, "cube");
+  int ftape = mj_name2id(m, mjOBJ_FLEX, "tape");
+  ASSERT_GE(fcube, 0);
+  ASSERT_GE(ftape, 0);
+  int cv0 = m->flex_vertadr[fcube], cnv = m->flex_vertnum[fcube];
+  int tv0 = m->flex_vertadr[ftape], tnv = m->flex_vertnum[ftape];
+
+  int warnings = 0;
+  // Phase 1: hover strictly inside gap=5 mm for 50 steps -> must exert zero
+  // attractive pull (cube stays flat on table, tape hovers with lambda==0)
+  d->ctrl[0] = 0.0;
+  for (int s = 0; s < 50; s++) {
+    mj_step(m, d);
+    for (int w = 0; w < mjNWARNING; w++) warnings += d->warning[w].number;
+  }
+  double czmin_hover = 1e9, czmax_hover = -1e9, tzmin_hover = 1e9;
+  for (int v = 0; v < cnv; v++) {
+    double zv = d->flexvert_xpos[3 * (cv0 + v) + 2];
+    if (zv < czmin_hover) czmin_hover = zv;
+    if (zv > czmax_hover) czmax_hover = zv;
+  }
+  mjtNum max_tape_lam = 0;
+  for (int v = 0; v < tnv; v++) {
+    double zv = d->flexvert_xpos[3 * (tv0 + v) + 2];
+    if (zv < tzmin_hover) tzmin_hover = zv;
+    max_tape_lam =
+        std::max(max_tape_lam, std::abs(d->flexvert_lambda[tv0 + v]));
+  }
+  EXPECT_LT(czmin_hover, 0.002);
+  EXPECT_LT(czmax_hover, 0.052);
+  EXPECT_GT(tzmin_hover, 0.053);   // did not snap down onto cube
+  EXPECT_LT(tzmin_hover, 0.0565);  // strictly inside gap = 5 mm
+  EXPECT_EQ(max_tape_lam, 0.0);
+
+  // Phase 2: press down onto cube top (z: 0.056 -> 0.049) and dwell
+  for (int s = 0; s < 80; s++) {
+    d->ctrl[0] = s < 60 ? -0.0070 * (s + 1) / 60.0 : -0.0070;
+    mj_step(m, d);
+    for (int w = 0; w < mjNWARNING; w++) warnings += d->warning[w].number;
+  }
+
+  // Phase 3: lift up +0.075 m -> bonded tape now lifts the cube off the table
+  for (int s = 0; s < 140; s++) {
+    d->ctrl[0] = -0.0070 + 0.075 * (s + 1) / 140.0;
+    mj_step(m, d);
+    for (int w = 0; w < mjNWARNING; w++) warnings += d->warning[w].number;
+  }
+  double czmin_lift = 1e9;
+  for (int v = 0; v < cnv; v++) {
+    double zv = d->flexvert_xpos[3 * (cv0 + v) + 2];
+    EXPECT_TRUE(std::isfinite(zv));
+    if (zv < czmin_lift) czmin_lift = zv;
+  }
+  EXPECT_EQ(warnings, 0);
+  EXPECT_GT(czmin_lift, 0.035);
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// Contact priority and force-space adhesion mixing on VERT_GEOM and VERT_TRI:
+//  1. Higher-priority non-stick static geom (Teflon liner) disables adhesion.
+//  2. Higher-priority flex overrides static geom_adhesion.
+//  3. Equal-priority flex-geom sums flex_adhesion * area + geom_adhesion.
+//  4. Higher-priority non-stick flex liner disables VERT_TRI adhesion.
+TEST_F(IpcTest, AdhesionPriorityAndGeomMixing) {
+  auto run_geom = [&](double f_adh, int f_prio, double g_adh, int g_prio,
+                      double mass) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" gravity="0 0 -9.81">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="ceil" type="plane" pos="0 0 0" zaxis="0 0 -1"
+          size="1 1 0.1" priority=")"
+       << g_prio << R"(" adhesion=")" << g_adh << R"(" gap="0.004"/>
+        <flexcomp name="tape" type="grid" count="7 3 1"
+          spacing="0.01 0.01 0.01" pos="0 0 -0.001" mass=")"
+       << mass << R"(" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0.005"/>
+          <contact selfcollide="none" priority=")"
+       << f_prio << R"(" adhesion=")" << f_adh
+       << R"(" gap="0.004" adhesionside="pos"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    mjModel* m = Load(ss.str().c_str());
+    EXPECT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    for (int s = 0; s < 100; s++) {
+      mj_step(m, d);
+    }
+    double zmean = 0;
+    for (int v = 0; v < m->flex_vertnum[0]; v++) {
+      zmean += d->flexvert_xpos[3 * v + 2];
+    }
+    zmean /= m->flex_vertnum[0];
+    mj_deleteData(d);
+    mj_deleteModel(m);
+    return zmean;
+  };
+
+  // 1) Teflon static geom (priority 1, adhesion 0) overrides sticky tape
+  EXPECT_GT(run_geom(2000.0, 0, 0.0, 0, 0.005), -0.003);
+  EXPECT_LT(run_geom(2000.0, 0, 0.0, 1, 0.005), -0.15);
+
+  // 2) Higher flex_priority (1, adhesion 0) overrides sticky static geom
+  EXPECT_GT(run_geom(0.0, 0, 0.05, 0, 0.005), -0.003);
+  EXPECT_LT(run_geom(0.0, 1, 0.05, 0, 0.005), -0.15);
+
+  // 3) Equal-priority force-space sum: dynamic drop from s=0 requires
+  //    F_max > 2*m*g = 0.392 N; neither flex alone (~0.24 N) nor geom alone
+  //    (21 * 0.012 = 0.252 N) holds, while their force-space sum (~0.492 N)
+  //    holds cleanly.
+  EXPECT_LT(run_geom(200.0, 0, 0.0, 0, 0.020), -0.05);
+  EXPECT_LT(run_geom(0.0, 0, 0.012, 0, 0.020), -0.05);
+  EXPECT_GT(run_geom(200.0, 0, 0.012, 0, 0.020), -0.004);
+
+  // 4) Non-stick flex liner (priority 1, adhesion 0) overrides sticky tape
+  auto run_ff = [&](int base_prio) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.002" integrator="discrete" gravity="0 0 -9.81">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <flexcomp name="base" type="grid" count="7 3 1"
+          spacing="0.01 0.01 0.01" pos="0 0 0" mass="0.005" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0.005"/>
+          <contact selfcollide="none" priority=")"
+       << base_prio << R"("/>
+          <pin range="0 20"/>
+        </flexcomp>
+        <flexcomp name="tape" type="grid" count="7 3 1"
+          spacing="0.01 0.01 0.01" pos="0 0 -0.001" mass="0.005"
+          radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0.005"/>
+          <contact selfcollide="none" priority="0" adhesion="2500" gap="0.004"
+            adhesionside="pos"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    mjModel* m = Load(ss.str().c_str());
+    EXPECT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+    for (int s = 0; s < 100; s++) {
+      mj_step(m, d);
+    }
+    double zmean = 0;
+    int v0 = m->flex_vertadr[1], nv = m->flex_vertnum[1];
+    for (int v = 0; v < nv; v++) {
+      zmean += d->flexvert_xpos[3 * (v0 + v) + 2];
+    }
+    zmean /= nv;
+    mj_deleteData(d);
+    mj_deleteModel(m);
+    return zmean;
+  };
+  EXPECT_GT(run_ff(0), -0.004);
+  EXPECT_LT(run_ff(1), -0.15);
+}
+
+// Equal-priority flex-geom adhesion with unequal detachment ranges (da_f !=
+// da_g) must remain C1-continuous across s0 = min(da_f, da_g) and stay active
+// up to da = max(da_f, da_g).
+TEST_F(IpcTest, AdhesionEqualPriorityUnequalRangeC1) {
+  auto check_case = [&](double da_f, double da_g) {
+    const double f_adh = 250.0;  // 250 * 0.04 * 0.04 = 0.40 N total
+    const double g_adh = 0.04;   // 9 * 0.04 = 0.36 N total -> Fmax = 0.76 N
+    const double fmax_expected = f_adh * 0.04 * 0.04 + 9.0 * g_adh;
+    const double da = std::max(da_f, da_g);
+    const double dp = 0.25 * da;
+    const double da_min = std::min(da_f, da_g);
+
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.0001" integrator="discrete" gravity="0 0 0">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <geom name="floor" type="plane" pos="0 0 0" size="1 1 0.1"
+          priority="0" adhesion=")"
+       << g_adh << R"(" gap=")" << da_g << R"("/>
+        <flexcomp name="patch" type="grid" count="3 3 1"
+          spacing="0.02 0.02 0.02" pos="0 0 0.001" mass="0.09" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0"/>
+          <contact selfcollide="none" priority="0" adhesion=")"
+       << f_adh << R"(" gap=")" << da_f << R"(" adhesionside="neg"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    mjModel* m = Load(ss.str().c_str());
+    ASSERT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+
+    // Establish bonding and find exact rest standoff z_eq.
+    for (int i = 0; i < m->nv; i += 3) d->qfrc_applied[i + 2] = -0.01;
+    for (int s = 0; s < 5; s++) mj_step(m, d);
+    double z_eq = d->flexvert_xpos[2];
+    double qpos_z_eq = d->qpos[2];
+    EXPECT_NEAR(z_eq, 0.001, MjTol(1e-7, 1e-7));
+
+    // Measure total downward adhesive force F(s0) at separation s0 above z_eq.
+    std::vector<mjtNum> qfrc(m->nv);
+    auto measure_force = [&](double s0) {
+      mju_zero(d->qpos, m->nq);
+      mju_zero(d->qvel, m->nv);
+      mju_zero(d->qfrc_applied, m->nv);
+      for (int i = 0; i < m->nq; i += 3) d->qpos[i + 2] = qpos_z_eq + s0;
+      for (int v = 0; v < m->flex_vertnum[0]; v++) d->flexvert_lambda[v] = 1.0;
+      mj_step(m, d);
+      mj_mulM(m, d, qfrc.data(), d->qacc);
+      double f_pull = 0;
+      for (int i = 0; i < m->nv; i += 3) f_pull -= qfrc[i + 2];
+      return f_pull;
+    };
+
+    auto expected_force = [&](double s0) {
+      if (s0 <= 0 || s0 >= da) return 0.0;
+      if (s0 <= dp) return fmax_expected * (s0 / dp);
+      return fmax_expected * (da - s0) / (da - dp);
+    };
+
+    // Sweep tightly across s0 = da_min (must have no step discontinuity) and
+    // up past da = max(da_f, da_g).
+    const double eps = 1e-4;
+    double f_below = measure_force(da_min - eps);
+    double f_at = measure_force(da_min);
+    double f_above = measure_force(da_min + eps);
+    EXPECT_NEAR(f_below, expected_force(da_min - eps),
+                MjTol(1e-3, 1e-3) * fmax_expected);
+    EXPECT_NEAR(f_at, expected_force(da_min),
+                MjTol(1e-4, 1e-4) * fmax_expected);
+    EXPECT_NEAR(f_above, expected_force(da_min + eps),
+                MjTol(1e-4, 1e-4) * fmax_expected);
+    // No cliff drop across min(da_f, da_g)
+    EXPECT_LT(std::abs(f_above - f_below), 0.08 * fmax_expected);
+
+    // Still active at midpoint between da_min and da, combining both terms
+    double s_mid = 0.5 * (da_min + da);
+    EXPECT_NEAR(measure_force(s_mid), expected_force(s_mid),
+                MjTol(1e-4, 1e-4) * fmax_expected);
+
+    // Zero force beyond da = max(da_f, da_g)
+    EXPECT_NEAR(measure_force(da + 5e-4), 0.0, MjTol(1e-9, 1e-6));
+
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  };
+
+  check_case(/*da_f=*/0.002, /*da_g=*/0.008);
+  check_case(/*da_f=*/0.008, /*da_g=*/0.002);
+}
+
+// Equal-priority flex-flex adhesion with unequal peak stress and detachment
+// range must commit to the stronger surface (sigma, da) before testing
+// s0 >= da, so force stays zero beyond the stronger surface's detachment range
+// instead of jumping back up to the weaker surface's curve.
+TEST_F(IpcTest, AdhesionFlexFlexEqualPriorityUnequalRangeC1) {
+  auto check_case = [&](double adh_top, double da_top, double adh_bot,
+                        double da_bot) {
+    const double da_strong = (adh_top > adh_bot) ? da_top : da_bot;
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.0001" integrator="discrete" gravity="0 0 0">
+        <flag ipc="enable"/>
+      </option>
+      <worldbody>
+        <flexcomp name="bottom" type="grid" count="3 3 1"
+          spacing="0.03 0.03 0.03" pos="0 0 0" mass="0.09" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0"/>
+          <contact selfcollide="none" priority="0" adhesion=")"
+       << adh_bot << R"(" gap=")" << da_bot << R"("/>
+          <pin id="0 1 2 3 4 5 6 7 8"/>
+        </flexcomp>
+        <flexcomp name="top" type="grid" count="3 3 1"
+          spacing="0.02 0.02 0.02" pos="0 0 0.002" mass="0.09" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both" damping="0"/>
+          <contact selfcollide="none" priority="0" adhesion=")"
+       << adh_top << R"(" gap=")" << da_top << R"("/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    mjModel* m = Load(ss.str().c_str());
+    ASSERT_THAT(m, NotNull());
+    mjData* d = mj_makeData(m);
+
+    // Establish bonding and find rest standoff z_eq of the top patch.
+    for (int i = 0; i < m->nv; i += 3) d->qfrc_applied[i + 2] = -0.02;
+    for (int s = 0; s < 5; s++) mj_step(m, d);
+    double qpos_z_eq = d->qpos[2];
+
+    std::vector<mjtNum> qfrc(m->nv);
+    auto measure_force = [&](double s0) {
+      mju_zero(d->qpos, m->nq);
+      mju_zero(d->qvel, m->nv);
+      mju_zero(d->qfrc_applied, m->nv);
+      for (int i = 0; i < m->nq; i += 3) d->qpos[i + 2] = qpos_z_eq + s0;
+      for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = 1.0;
+      mj_step(m, d);
+      mj_mulM(m, d, qfrc.data(), d->qacc);
+      double f_pull = 0;
+      for (int i = 0; i < m->nv; i += 3) f_pull -= qfrc[i + 2];
+      return f_pull;
+    };
+
+    // Peak pull at 0.25 * da_strong must be strongly positive.
+    double f_peak = measure_force(0.25 * da_strong);
+    EXPECT_GT(f_peak, 0.2);
+
+    // Near detachment (0.95 * da_strong) force decays smoothly toward zero, and
+    // just past da_strong (still well inside the weaker surface's 8 mm range)
+    // force must stay zero with no discontinuous jump back up.
+    double f_near = measure_force(0.95 * da_strong);
+    double f_just_past = measure_force(da_strong + 2e-4);
+    double f_mid_weak = measure_force(0.004);
+    EXPECT_LT(f_near, 0.2 * f_peak);
+    EXPECT_NEAR(f_just_past, 0.0, MjTol(1e-9, 1e-6));
+    EXPECT_NEAR(f_mid_weak, 0.0, MjTol(1e-9, 1e-6));
+
+    mj_deleteData(d);
+    mj_deleteModel(m);
+  };
+
+  check_case(/*adh_top=*/1000.0, /*da_top=*/0.002,
+             /*adh_bot=*/500.0, /*da_bot=*/0.008);
+  check_case(/*adh_top=*/500.0, /*da_top=*/0.008,
+             /*adh_bot=*/1000.0, /*da_bot=*/0.002);
 }
 
 }  // namespace

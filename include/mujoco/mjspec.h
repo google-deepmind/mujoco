@@ -540,6 +540,8 @@ typedef struct mjsFlex_ {          // flex specification
   mjtNum solimp[mjNIMP];           // solver impedance
   double margin;                   // margin for contact detection
   double gap;                      // additional contact detection buffer
+  double adhesion;                 // peak adhesive stress (N/m^2)
+  int adhesionside;                // adhesive side: 0:both, 1:+n, 2:-n
 
   // other properties
   int dim;                         // element dimensionality

@@ -1790,6 +1790,11 @@ Adhesion
   :math:`\delta` is added. Adhesive contacts remain active when separated within the :ref:`gap<body-geom-gap>` band and
   the biased reference acceleration continues to pull the geoms together across this distance.
 
+  In contrast to this cone-translation model for rigid contacts (which attracts across :at:`gap` even before contact),
+  :ref:`IPC flex adhesion<flex-contact-adhesion>` (under ``<flag ipc="enable"/>``) adds a :math:`C^1` piecewise-quadratic
+  cohesive potential on the detachment zone beyond the rest standoff, gated by contact latching so approaching surfaces
+  exert no force at a distance until physical contact occurs.
+
 To summarize, the constraint behavior is determined by three per-constraint quantities: impedance :math:`0<d<1`, damping
 :math:`b > 0`, and stiffness :math:`k \geq 0`. These are computed from the :at:`solimp` and :at:`solref` attributes as
 described in the :ref:`solver parameters <soRefScaling>` section of the Modeling chapter, which also offers additional

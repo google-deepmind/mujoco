@@ -89,6 +89,17 @@ Compiler
 
 Deformables
 ^^^^^^^^^^^
+- Added experimental adhesive contact support for :ref:`flexes<deformable-flex>` under
+  :ref:`IPC<option-flag-ipc>` (``<flag ipc="enable"/>``) via the new :ref:`adhesion<flex-contact-adhesion>` (peak
+  adhesive stress in :math:`\text{N/m}^2`, ``mjModel.flex_adhesion``) and
+  :ref:`adhesionside<flex-contact-adhesionside>` (``both``, ``pos`` for ``+n``, ``neg`` for ``-n``,
+  ``mjModel.flex_adhesionside``) contact attributes, reusing :ref:`gap<flex-contact-gap>` as the detachment range
+  (defaulting to twice the IPC detection band). Supports flex-to-static-geom and flex-to-flex (including self and
+  interpolated 3D flex) adhesion with area-weighted fracture energy, coupled tangential shear cohesion at zero normal
+  load, and multiplier-gated contact latching (stored as negative tensile multipliers in ``mjData.flexvert_lambda``)
+  so approaching surfaces exert zero force at a distance until physical contact. Respects contact
+  :ref:`priority<flex-contact-priority>` and mixes with static :ref:`geom/adhesion<body-geom-adhesion>` in force space
+  on equal-priority flex--geom pairs. Added ``model/flex/tape_peel.xml`` and ``model/flex/tape_lift.xml`` examples.
 - Added elasto-plastic bending and torsion for 1D :ref:`flexes<deformable-flex>` via
   :ref:`yield<flex-elasticity-yield>` (in both MuJoCo and MuJoCo Warp). Open DER chains apply
   frame-indifferent von Mises radial return mapping across principal curvatures and Saint-Venant torsion for both

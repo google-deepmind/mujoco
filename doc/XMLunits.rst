@@ -530,6 +530,8 @@
      - :math:`L`
    * - :ref:`flexcomp/contact/gap<flexcomp-contact-gap>`
      - :math:`L`
+   * - :ref:`flexcomp/contact/adhesion<flexcomp-contact-adhesion>`
+     - :math:`M\,L^{-1}\,T^{-2}`
    * - :ref:`flexcomp/pin/id<flexcomp-pin-id>`
      - :math:`1`
    * - :ref:`flexcomp/pin/range<flexcomp-pin-range>`

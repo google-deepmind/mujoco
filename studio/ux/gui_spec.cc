@@ -534,6 +534,8 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(solimp, "solver impedance");
       FIELD(margin, "margin for contact detection");
       FIELD(gap, "additional contact detection buffer");
+      FIELD(adhesion, "peak adhesive stress (N/m^2)");
+      FIELD(adhesionside, "adhesive side; 0: both, 1: pos (+n), 2: neg (-n)");
       FIELD(dim, "element dimensionality");
       FIELD(radius, "radius around primitive element");
       FIELD(size, "vertex bounding box half sizes in qpos0");

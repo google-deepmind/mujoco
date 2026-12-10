@@ -16,6 +16,7 @@
 
 #include <inttypes.h>  // IWYU pragma: keep
 #include <limits.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -3233,6 +3234,12 @@ const char* mj_validateReferences(const mjModel* m) {
     int condim = m->flex_condim[f];
     if (condim != 1 && condim != 3 && condim != 4 && condim != 6) {
       return "Invalid model: flex_condim out of bounds.";
+    }
+    if (!isfinite(m->flex_adhesion[f]) || m->flex_adhesion[f] < 0) {
+      return "Invalid model: flex_adhesion must be finite and non-negative.";
+    }
+    if (m->flex_adhesionside[f] < 0 || m->flex_adhesionside[f] > 2) {
+      return "Invalid model: flex_adhesionside out of bounds.";
     }
     // number of cells (volume) or surface quads (shell), computed without overflow
     const int* cellnum = m->flex_cellnum + 3*f;

@@ -5054,6 +5054,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("eq_type", &MjModel::eq_type)
     .property("exclude_signature", &MjModel::exclude_signature)
     .property("flex_activelayers", &MjModel::flex_activelayers)
+    .property("flex_adhesion", &MjModel::flex_adhesion)
+    .property("flex_adhesionside", &MjModel::flex_adhesionside)
     .property("flex_bending", &MjModel::flex_bending)
     .property("flex_bendingadr", &MjModel::flex_bendingadr)
     .property("flex_bvhadr", &MjModel::flex_bvhadr)
@@ -5886,6 +5888,8 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("info", &MjsExclude::info, &MjsExclude::set_info, reference());
   emscripten::class_<MjsFlex>("MjsFlex")
     .property("activelayers", &MjsFlex::activelayers, &MjsFlex::set_activelayers)
+    .property("adhesion", &MjsFlex::adhesion, &MjsFlex::set_adhesion)
+    .property("adhesionside", &MjsFlex::adhesionside, &MjsFlex::set_adhesionside)
     .property("cellcount", &MjsFlex::cellcount)
     .property("conaffinity", &MjsFlex::conaffinity, &MjsFlex::set_conaffinity)
     .property("condim", &MjsFlex::condim, &MjsFlex::set_condim)

@@ -51,6 +51,10 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/pancake.xml" title="Open pancake.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/pancake.png" width="32%"></a>
   <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/cloth_sdf.xml" title="Open cloth_sdf.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/cloth_sdf.png" width="32%"></a>
 </p>
+<p float="left">
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/tape_peel.xml" title="Open tape_peel.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/tape_peel.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/tape_lift.xml" title="Open tape_lift.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/tape_lift.webp" width="32%"></a>
+</p>
 
 | Model | Elasticity / contact | DOFs | Timestep | Description |
 | --- | --- | --- | --- | --- |
@@ -66,6 +70,8 @@ Click any image to open the model in the browser viewer at [live.mujoco.org](htt
 | [`plate.xml`](plate.xml) | `type="grid"`, `elastic2d="bend"`, edge equalities | 768 | 2 ms | Stiff `16 × 16` bending plate dropping onto an angled mocap capsule |
 | [`pancake.xml`](pancake.xml) | `type="disc"`, `elastic2d="bend"`, edge equalities | 243 | 1 ms | Circular `9 × 9` disc shell settling onto the floor |
 | [`cloth_sdf.xml`](cloth_sdf.xml) | `type="grid"`, edge equalities, SDF plugin | 198 | 2 ms | `8 × 8` cloth draping over a `mujoco.sdf.torus` signed-distance-field geom while cradling a sphere |
+| [`tape_peel.xml`](tape_peel.xml) | `elastic2d="both"` + 3D `dof="trilinear"`, IPC adhesion | 332 | 2 ms | One-sided 2D adhesive tape peeling progressively at 90° off a firm anchored elastomer pad, pulling a localized elastic ridge |
+| [`tape_lift.xml`](tape_lift.xml) | `elastic2d="both"` + 3D `dof="trilinear"`, IPC adhesion | 367 | 2 ms | Flex-to-flex adhesive pickup of a deformable rubber cube by a thin 2D tape strip with partial peel and draping tail |
 
 ## Concave assemblies and IPC
 
@@ -180,6 +186,7 @@ descriptions and material parameters.
 
 ## Changelog
 
+* 10-12-2026: Added `tape_peel.xml` and `tape_lift.xml`.
 * 04-12-2026: Added `osfp.xml`, `usbc.xml`, and `rj45.xml`.
 * 03-12-2026: Added `knot.xml`.
 * 02-12-2026: Initial README with preview images and live viewer links.

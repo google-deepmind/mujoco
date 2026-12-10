@@ -2833,6 +2833,22 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('nflex',),
              ),
              StructFieldDecl(
+                 name='flex_adhesion',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='peak adhesive stress (N/m^2)',
+                 array_extent=('nflex',),
+             ),
+             StructFieldDecl(
+                 name='flex_adhesionside',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='adhesive side: 0:both, 1:+n, 2:-n',
+                 array_extent=('nflex',),
+             ),
+             StructFieldDecl(
                  name='flex_dim',
                  type=PointerType(
                      inner_type=ValueType(name='int'),
@@ -8873,6 +8889,16 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='gap',
                  type=ValueType(name='double'),
                  doc='additional contact detection buffer',
+             ),
+             StructFieldDecl(
+                 name='adhesion',
+                 type=ValueType(name='double'),
+                 doc='peak adhesive stress (N/m^2)',
+             ),
+             StructFieldDecl(
+                 name='adhesionside',
+                 type=ValueType(name='int'),
+                 doc='adhesive side: 0:both, 1:+n, 2:-n',
              ),
              StructFieldDecl(
                  name='dim',

@@ -1330,6 +1330,8 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
     MapValue(cont, "selfcollide", &dflex.selfcollide, flexself_map, 5);
     if (MapValue(cont, "passive", &n, bool_map, 2)) { dflex.passive = (n == 1); }
     ReadAttrInt(cont, "activelayers", &dflex.activelayers);
+    ReadAttr(cont, "adhesion", 1, &dflex.adhesion, text);
+    MapValue(cont, "adhesionside", &dflex.adhesionside, adhesionside_map, adhesionside_sz);
   }
 
   // pin

@@ -1448,6 +1448,12 @@
                .. grid-item::
                   :ref:`passive<flexcomp-contact-passive>`
 
+               .. grid-item::
+                  :ref:`adhesion<flexcomp-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flexcomp-contact-adhesionside>`
+
 
          .. dropdown:: :ref:`pin<flexcomp-pin>` |*|
 
@@ -1591,6 +1597,12 @@
 
                .. grid-item::
                   :ref:`passive<flex-contact-passive>`
+
+               .. grid-item::
+                  :ref:`adhesion<flex-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flex-contact-adhesionside>`
 
 
          .. dropdown:: :ref:`edge<flex-edge>` :octicon:`dot`

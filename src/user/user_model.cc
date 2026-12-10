@@ -3716,6 +3716,8 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->flex_selfcollide[i]   = pfl->selfcollide;
     m->flex_activelayers[i]  = pfl->activelayers;
     m->flex_passive[i]       = pfl->passive;
+    m->flex_adhesion[i]      = (mjtNum)pfl->adhesion;
+    m->flex_adhesionside[i]  = pfl->adhesionside;
     m->flex_bvhnum[i]        = pfl->tree.Nbvh();
     m->flex_bvhadr[i]        = pfl->tree.Nbvh() ? bvh_adr : -1;
 

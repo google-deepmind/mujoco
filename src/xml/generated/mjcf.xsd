@@ -534,6 +534,14 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="kw_adhesionside">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="both"/>
+      <xs:enumeration value="pos"/>
+      <xs:enumeration value="neg"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="double1to10">
     <xs:restriction>
       <xs:simpleType>
@@ -4108,6 +4116,8 @@
     <xs:attribute name="selfcollide" type="kw_flexself" default="auto"/>
     <xs:attribute name="activelayers" type="xs:int" default="1"/>
     <xs:attribute name="passive" type="kw_bool"/>
+    <xs:attribute name="adhesion" type="xs:double"/>
+    <xs:attribute name="adhesionside" type="kw_adhesionside"/>
   </xs:complexType>
 
   <xs:complexType name="pin">

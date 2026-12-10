@@ -2448,7 +2448,9 @@ Deformables
    flex-geom contact rows with an implicit penalty force, cheaper and more stable in piled cloth; for ``condim >= 3``
    it models lagged Coulomb sliding friction (regularized below ``1e-3`` m/s, so sustained tangential load creeps
    slowly). The experimental :ref:`ipc <option-flag-ipc>` flag gives intersection-free contact with the same lagged
-   Coulomb friction for thin 2D flexes, using ``Newton`` or ``CG``.
+   Coulomb friction for supported flexes, using ``Newton`` or ``CG``, and supports cohesive
+   :ref:`adhesion <flex-contact-adhesion>` (with optional one-sided :ref:`adhesionside <flex-contact-adhesionside>` on
+   2D shells) against static geoms and other flexes.
 
 .. _CTuningSysid:
 

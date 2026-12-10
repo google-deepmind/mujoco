@@ -3657,6 +3657,7 @@ void mjCFlex::ApplyGauge() {
   sectionsize[1]  *= fl;
   margin          *= fl;
   gap             *= fl;
+  adhesion        *= g.Force(-1, 1);
   solimp[2]       *= fl;
   friction[1]     *= fl;
   friction[2]     *= fl;
@@ -3896,6 +3897,15 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   if (dim < 1 || dim > 3) { throw mjCError(this, "dim must be 1, 2 or 3"); }
   if (condim != 1 && condim != 3 && condim != 4 && condim != 6) {
     throw mjCError(this, "invalid condim in flex");
+  }
+  if (!std::isfinite(adhesion) || adhesion < 0 || !std::isfinite(static_cast<mjtNum>(adhesion))) {
+    throw mjCError(this, "flex adhesion must be finite and non-negative");
+  }
+  if (!std::isfinite(gap) || gap < 0 || !std::isfinite(static_cast<mjtNum>(gap))) {
+    throw mjCError(this, "flex gap must be finite and non-negative");
+  }
+  if (adhesionside < 0 || adhesionside > 2) {
+    throw mjCError(this, "flex adhesionside must be 0 (both), 1 (pos), or 2 (neg)");
   }
   if (elem_.empty()) { throw mjCError(this, "elem is empty"); }
   if (elem_.size() % (dim + 1)) { throw mjCError(this, "elem size must be multiple of (dim+1)"); }

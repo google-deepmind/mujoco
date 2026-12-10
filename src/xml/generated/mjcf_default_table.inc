@@ -315,6 +315,8 @@ static const mjXDefaultEntry kDefaults_mjsFlex[] = {
   {"selfcollide", (int)offsetof(mjsFlex, selfcollide), 2, 1, 1, 0, {(double)mjFLEXSELF_AUTO}},
   {"activelayers", (int)offsetof(mjsFlex, activelayers), 2, 1, 1, 0, {1.0}},
   {"passive", (int)offsetof(mjsFlex, passive), 2, 1, 0, 0, {0}},
+  {"adhesion", (int)offsetof(mjsFlex, adhesion), 0, 1, 0, 0, {0}},
+  {"adhesionside", (int)offsetof(mjsFlex, adhesionside), 2, 1, 0, 0, {0}},
   {"group", (int)offsetof(mjsFlex, group), 2, 1, 0, 0, {0}},
   {"dim", (int)offsetof(mjsFlex, dim), 2, 1, 1, 0, {2.0}},
   {"radius", (int)offsetof(mjsFlex, radius), 0, 1, 1, 0, {0.005}},

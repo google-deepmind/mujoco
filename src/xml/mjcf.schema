@@ -488,6 +488,12 @@ enum flexeq {
   strain   = 3
 }
 
+enum adhesionside {
+  both     = 0
+  pos      = 1
+  neg      = 2
+}
+
 
 #---------------------- groups ---------------------------------------------------------------------
 
@@ -1273,6 +1279,8 @@ element flexcomp_contact : mjsFlex (xml=contact) {
   selfcollide        : enum<flexself> = auto
   activelayers       : int = 1
   passive            : bool
+  adhesion           : double (dim="M L^-1 T^-2")
+  adhesionside       : enum<adhesionside>
 }
 
 element pin {
