@@ -47,20 +47,12 @@ static mjtNum boxProjection(mjtNum point[3], const mjtNum box[6]) {
 
   // in-place projection inside the box if outside
   // clamp: far from the box the subtraction cancels, error ~ulp(|r|) can exceed eps in float
-  if ( q[0] >= 0 ) {
-    dist_sqr += q[0] * q[0];
-    point[0] -= r[0] > 0 ? (q[0]+eps) : -(q[0]+eps);
-    point[0] = mju_clip(point[0], box[0] - box[3], box[0] + box[3]);
-  }
-  if ( q[1] >= 0 ) {
-    dist_sqr += q[1] * q[1];
-    point[1] -= r[1] > 0 ? (q[1]+eps) : -(q[1]+eps);
-    point[1] = mju_clip(point[1], box[1] - box[4], box[1] + box[4]);
-  }
-  if ( q[2] >= 0 ) {
-    dist_sqr += q[2] * q[2];
-    point[2] -= r[2] > 0 ? (q[2]+eps) : -(q[2]+eps);
-    point[2] = mju_clip(point[2], box[2] - box[5], box[2] + box[5]);
+  for (int i=0; i < 3; i++) {
+    if (q[i] >= 0) {
+      dist_sqr += q[i] * q[i];
+      point[i] -= r[i] > 0 ? (q[i]+eps) : -(q[i]+eps);
+      point[i] = mju_clip(point[i], box[i] - box[i+3], box[i] + box[i+3]);
+    }
   }
 
   return mju_sqrt(dist_sqr);
@@ -962,17 +954,14 @@ static void traverseBVH(const mjtNum* bvh, const int* nodeid, const int* child,
   while (nstack) {
     int node = stack[--nstack];
 
-    // leaf node: call callback
-    if (nodeid[node] != -1) {
-      if (boxIntersect(bvh + 6*node, offset, rotation, m, sdf, d)) {
-        int active = callback(nodeid[node], node, ctx);
-        if (bvh_active && active) bvh_active[node] = true;
-      }
+    if (!boxIntersect(bvh + 6*node, offset, rotation, m, sdf, d)) {
       continue;
     }
 
-    // intermediate node: check bounding box
-    if (!boxIntersect(bvh + 6*node, offset, rotation, m, sdf, d)) {
+    // leaf node: call callback
+    if (nodeid[node] != -1) {
+      int active = callback(nodeid[node], node, ctx);
+      if (bvh_active && active) bvh_active[node] = true;
       continue;
     }
 
@@ -1002,6 +991,20 @@ static int meshFaceCallback(int face_id, int node, void* ctx) {
 
 //------------------------------ collision functions -----------------------------------------------
 
+// initialize an mjSDF descriptor for a single SDF geom (output storage must outlive sdf)
+void mjc_initSingleSDF(mjSDF* sdf, int* instance, const mjpPlugin** plugin, mjtGeom* geomtype,
+                       const mjModel* m, int g) {
+  int inst = m->geom_plugin[g];
+  *plugin = inst == -1 ? NULL : mjc_getSDF(m, g);
+  *instance = inst == -1 ? m->geom_dataid[g] : inst;
+  *geomtype = mjGEOM_SDF;
+  sdf->id = instance;
+  sdf->type = mjSDFTYPE_SINGLE;
+  sdf->plugin = plugin;
+  sdf->geomtype = geomtype;
+}
+
+
 // collision between a height field and a signed distance field
 int mjc_HFieldSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtNum margin) {
   mju_warning("HField vs SDF collision not yet supported!");
@@ -1021,17 +1024,11 @@ int mjc_MeshSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, 
   int cnt = 0, ncandidate = 0;
 
   // get sdf plugin
-  int instance = m->geom_plugin[g2];
-  const mjpPlugin* sdf_ptr = instance == -1 ? NULL : mjc_getSDF(m, g2);
-  instance = instance == -1 ? m->geom_dataid[g2] : instance;
-  mjtGeom geomtype = mjGEOM_SDF;
-
-  // copy into data
+  int instance;
+  const mjpPlugin* sdf_ptr;
+  mjtGeom geomtype;
   mjSDF sdf;
-  sdf.id = &instance;
-  sdf.type = mjSDFTYPE_SINGLE;
-  sdf.plugin = &sdf_ptr;
-  sdf.geomtype = &geomtype;
+  mjc_initSingleSDF(&sdf, &instance, &sdf_ptr, &geomtype, m, g2);
 
   // compute transformation from g1 to g2
   mapPose(pos1, quat1, pos2, sdf_quat, offset, rotation);
@@ -1217,6 +1214,18 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 }
 
 
+// transform flex element triangle corners from world frame to SDF local frame
+static void transformFlexTri(mjtNum corners[9], const mjModel* m, const mjtNum* vertxpos,
+                             int f, int dim, int elem_idx,
+                             const mjtNum rotation[9], const mjtNum offset[3]) {
+  const int* edata = m->flex_elem + m->flex_elemdataadr[f] + elem_idx*(dim+1);
+  for (int v=0; v < 3; v++) {
+    mju_mulMatVec3(corners + 3*v, rotation, vertxpos + 3*edata[v]);
+    mju_addTo3(corners + 3*v, offset);
+  }
+}
+
+
 // Context for flex element processing during BVH traversal
 typedef struct {
   const mjModel* m;
@@ -1240,21 +1249,10 @@ static int flexElemCallback(int elem_idx, int node, void* ctx) {
   const mjModel* m = fctx->m;
   int dim = fctx->dim;
 
-  // get element vertex indices
-  const int* edata = m->flex_elem + m->flex_elemdataadr[fctx->f] + elem_idx*(dim+1);
-
-  // get triangle corners in world coordinates
-  mjtNum world_corners[9];
-  for (int v = 0; v < 3; v++) {
-    mju_copy3(world_corners + 3*v, fctx->vertxpos + 3*edata[v]);
-  }
-
-  // transform corners to SDF local coordinates
+  // transform triangle corners to SDF local coordinates
   mjtNum corners[9];
-  for (int v = 0; v < 3; v++) {
-    mju_mulMatVec3(corners + 3*v, fctx->rotation, world_corners + 3*v);
-    mju_addTo3(corners + 3*v, fctx->offset);
-  }
+  transformFlexTri(corners, m, fctx->vertxpos, fctx->f, dim, elem_idx,
+                   fctx->rotation, fctx->offset);
 
   // process triangle (per-element candidates)
   mjtNum elem_candidate[3*mjMAXCONPAIR];
@@ -1301,16 +1299,11 @@ int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
   int cnt = 0, ncandidate = 0;
 
   // get SDF info (once for entire flex)
-  int instance = m->geom_plugin[g];
-  const mjpPlugin* sdf_ptr = instance == -1 ? NULL : mjc_getSDF(m, g);
-  instance = instance == -1 ? m->geom_dataid[g] : instance;
-  mjtGeom geomtype = mjGEOM_SDF;
-
+  int instance;
+  const mjpPlugin* sdf_ptr;
+  mjtGeom geomtype;
   mjSDF sdf;
-  sdf.id = &instance;
-  sdf.type = mjSDFTYPE_SINGLE;
-  sdf.plugin = &sdf_ptr;
-  sdf.geomtype = &geomtype;
+  mjc_initSingleSDF(&sdf, &instance, &sdf_ptr, &geomtype, m, g);
 
   // get SDF pose (once for entire flex)
   const mjtNum* sdf_pos = d->geom_xpos + 3*g;
@@ -1332,20 +1325,9 @@ int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
     mjtNum elem_candidate[3*mjMAXCONPAIR];
     mjtNum elem_dist[mjMAXCONPAIR];
     for (int e = 0; e < elemnum; e++) {
-      const int* edata = m->flex_elem + m->flex_elemdataadr[f] + e*(dim+1);
-
-      // get triangle corners in world coordinates
-      mjtNum world_corners[9];
-      for (int v = 0; v < 3; v++) {
-        mju_copy3(world_corners + 3*v, vertxpos + 3*edata[v]);
-      }
-
-      // transform corners to SDF local coordinates
+      // transform triangle corners to SDF local coordinates
       mjtNum corners[9];
-      for (int v = 0; v < 3; v++) {
-        mju_mulMatVec3(corners + 3*v, rotation, world_corners + 3*v);
-        mju_addTo3(corners + 3*v, offset);
-      }
+      transformFlexTri(corners, m, vertxpos, f, dim, e, rotation, offset);
 
       // process triangle using shared helper (per-element candidates)
       int elem_ncandidate = 0;

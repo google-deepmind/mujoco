@@ -28,6 +28,10 @@ extern "C" {
 // get sdf from geom id
 MJAPI const mjpPlugin* mjc_getSDF(const mjModel* m, int id);
 
+// initialize an mjSDF descriptor for a single SDF geom (output storage must outlive sdf)
+void mjc_initSingleSDF(mjSDF* sdf, int* instance, const mjpPlugin** plugin, mjtGeom* geomtype,
+                       const mjModel* m, int g);
+
 // signed distance function
 MJAPI mjtNum mjc_distance(const mjModel* m, const mjData* d, const mjSDF* s, const mjtNum x[3]);
 

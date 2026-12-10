@@ -34,6 +34,13 @@
 #include "engine/engine_util_misc.h"
 #include "engine/engine_util_spatial.h"
 
+// tolerance (~1e3 * machine epsilon) for rounding in projection, cone threshold, and distance
+#ifdef mjUSESINGLE
+  #define mjRAY_BOUNDEPS 1e-4f
+#else
+  #define mjRAY_BOUNDEPS 1e-12
+#endif
+
 
 
 //---------------------------- utility functions ---------------------------------------------------
@@ -53,6 +60,23 @@ static void ray_map(const mjtNum pos[3], const mjtNum mat[9],
   lvec[0] = mat[0]*vec[0] + mat[3]*vec[1] + mat[6]*vec[2];
   lvec[1] = mat[1]*vec[0] + mat[4]*vec[1] + mat[7]*vec[2];
   lvec[2] = mat[2]*vec[0] + mat[5]*vec[1] + mat[8]*vec[2];
+}
+
+
+// construct orthonormal basis vectors of plane perpendicular to vec (vec2 = dot(vec, vec))
+static void ray_basis(mjtNum b0[3], mjtNum b1[3], const mjtNum vec[3], mjtNum vec2) {
+  b0[0] = b0[1] = b0[2] = 1;
+  if (mju_abs(vec[0]) >= mju_abs(vec[1]) && mju_abs(vec[0]) >= mju_abs(vec[2])) {
+    b0[0] = 0;
+  } else if (mju_abs(vec[1]) >= mju_abs(vec[2])) {
+    b0[1] = 0;
+  } else {
+    b0[2] = 0;
+  }
+  mju_addScl3(b1, b0, vec, -mju_dot3(vec, b0)/vec2);
+  mju_normalize3(b1);
+  mju_cross(b0, b1, vec);
+  mju_normalize3(b0);
 }
 
 
@@ -100,16 +124,10 @@ static int ray_cull(const mjModel* m, const mjData* d, int geomid, const mjtNum 
     return 0;
   }
 
-  // tolerance (~1e3 * machine epsilon) for rounding in projection and distance
-#ifdef mjUSESINGLE
-  const mjtNum bound_eps = 1e-4f;
-#else
-  const mjtNum bound_eps = 1e-12;
-#endif
   mjtNum dif[3];
   mju_sub3(dif, d->geom_xpos+3*geomid, pnt);
   mjtNum proj = mju_dot3(dif, dir);
-  mjtNum rpad = rbound + bound_eps*(mju_abs(proj) + rbound);
+  mjtNum rpad = rbound + mjRAY_BOUNDEPS*(mju_abs(proj) + rbound);
 
   // behind origin
   if (proj + rpad < 0) {
@@ -913,19 +931,8 @@ mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
   // walk heightfield cells intersected by [t_start, t_bound]
   if (t_start <= t_bound) {
     // construct basis vectors of normal plane
-    mjtNum b0[3] = {1, 1, 1}, b1[3];
-    if (mju_abs(lvec[0]) >= mju_abs(lvec[1]) &&
-        mju_abs(lvec[0]) >= mju_abs(lvec[2])) {
-      b0[0] = 0;
-    } else if (mju_abs(lvec[1]) >= mju_abs(lvec[2])) {
-      b0[1] = 0;
-    } else {
-      b0[2] = 0;
-    }
-    mju_addScl3(b1, b0, lvec, -mju_dot3(lvec, b0)/mju_dot3(lvec, lvec));
-    mju_normalize3(b1);
-    mju_cross(b0, b1, lvec);
-    mju_normalize3(b0);
+    mjtNum b0[3], b1[3];
+    ray_basis(b0, b1, lvec, mju_dot3(lvec, lvec));
 
     mjtNum px0 = lpnt[0] + t_start*lvec[0];
     mjtNum px1 = lpnt[0] + t_bound*lvec[0];
@@ -1077,18 +1084,8 @@ static mjtNum ray_meshTree(const mjModel* m, const mjData* d, int meshid, const 
   }
 
   // construct basis vectors of normal plane
-  mjtNum b0[3] = {1, 1, 1}, b1[3];
-  if (mju_abs(lvec[0]) >= mju_abs(lvec[1]) && mju_abs(lvec[0]) >= mju_abs(lvec[2])) {
-    b0[0] = 0;
-  } else if (mju_abs(lvec[1]) >= mju_abs(lvec[2])) {
-    b0[1] = 0;
-  } else {
-    b0[2] = 0;
-  }
-  mju_addScl3(b1, b0, lvec, -mju_dot3(lvec, b0)/lvec2);
-  mju_normalize3(b1);
-  mju_cross(b0, b1, lvec);
-  mju_normalize3(b0);
+  mjtNum b0[3], b1[3];
+  ray_basis(b0, b1, lvec, lvec2);
 
   // init traversal stack (deferred nodes paired with entry distance for lazy pruning)
   int stack_node[mjMAXTREEDEPTH];
@@ -1237,17 +1234,11 @@ static mjtNum ray_sdf(const mjModel* m, const mjData* d, int g,
   }
 
   // get sdf plugin
-  int instance = m->geom_plugin[g];
-  const mjpPlugin* sdf_ptr = instance == -1 ? NULL : mjc_getSDF(m, g);
-  instance = instance == -1 ? m->geom_dataid[g] : instance;
-  mjtGeom geomtype = mjGEOM_SDF;
-
-  // construct sdf struct
+  int instance;
+  const mjpPlugin* sdf_ptr;
+  mjtGeom geomtype;
   mjSDF sdf;
-  sdf.id = &instance;
-  sdf.type = mjSDFTYPE_SINGLE;
-  sdf.plugin = &sdf_ptr;
-  sdf.geomtype = &geomtype;
+  mjc_initSingleSDF(&sdf, &instance, &sdf_ptr, &geomtype, m, g);
 
   // reset counter
   if (sdf_ptr) {
@@ -1386,18 +1377,8 @@ mjtNum mj_rayFlex(const mjModel* m, const mjData* d, int flex_layer,
   }
 
   // construct basis vectors of normal plane
-  mjtNum b0[3] = {1, 1, 1}, b1[3];
-  if (mju_abs(vec[0]) >= mju_abs(vec[1]) && mju_abs(vec[0]) >= mju_abs(vec[2])) {
-    b0[0] = 0;
-  } else if (mju_abs(vec[1]) >= mju_abs(vec[2])) {
-    b0[1] = 0;
-  } else {
-    b0[2] = 0;
-  }
-  mju_addScl3(b1, b0, vec, -mju_dot3(vec, b0)/mju_dot3(vec, vec));
-  mju_normalize3(b1);
-  mju_cross(b0, b1, vec);
-  mju_normalize3(b0);
+  mjtNum b0[3], b1[3];
+  ray_basis(b0, b1, vec, mju_dot3(vec, vec));
 
   // init solution
   mjtNum x = -1;
@@ -1564,18 +1545,8 @@ mjtNum mju_raySkin(int nface, int nvert, const int* face, const float* vert,
   }
 
   // construct basis vectors of normal plane
-  mjtNum b0[3] = {1, 1, 1}, b1[3];
-  if (mju_abs(vec[0]) >= mju_abs(vec[1]) && mju_abs(vec[0]) >= mju_abs(vec[2])) {
-    b0[0] = 0;
-  } else if (mju_abs(vec[1]) >= mju_abs(vec[2])) {
-    b0[1] = 0;
-  } else {
-    b0[2] = 0;
-  }
-  mju_addScl3(b1, b0, vec, -mju_dot3(vec, b0)/mju_dot3(vec, vec));
-  mju_normalize3(b1);
-  mju_cross(b0, b1, vec);
-  mju_normalize3(b0);
+  mjtNum b0[3], b1[3];
+  ray_basis(b0, b1, vec, mju_dot3(vec, vec));
 
   // init solution
   mjtNum x = -1;
@@ -1624,6 +1595,23 @@ mjtNum mju_raySkin(int nface, int nvert, const int* face, const float* vert,
 }
 
 
+// intersect ray (pnt, vec) with a single geom g
+static inline mjtNum ray_geom(const mjModel* m, const mjData* d, int g,
+                              const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]) {
+  int type = m->geom_type[g];
+  if (type == mjGEOM_MESH) {
+    return mj_rayMesh(m, d, g, pnt, vec, normal);
+  } else if (type == mjGEOM_HFIELD) {
+    return mj_rayHfield(m, d, g, pnt, vec, normal);
+  } else if (type == mjGEOM_SDF) {
+    return ray_sdf(m, d, g, pnt, vec, normal);
+  } else {
+    return mju_rayGeom(d->geom_xpos+3*g, d->geom_xmat+9*g,
+                       m->geom_size+3*g, pnt, vec, type, normal);
+  }
+}
+
+
 //---------------------------- main entry point ----------------------------------------------------
 
 // intersect ray (pnt+x*vec, x>=0) with visible geoms, except geoms on bodyexclude
@@ -1660,17 +1648,7 @@ mjtNum mj_ray(const mjModel* m, const mjData* d, const mjtNum pnt[3], const mjtN
         continue;
       }
 
-      int type = m->geom_type[i];
-      if (type == mjGEOM_MESH) {
-        newdist = mj_rayMesh(m, d, i, pnt, vec, p_normal);
-      } else if (type == mjGEOM_HFIELD) {
-        newdist = mj_rayHfield(m, d, i, pnt, vec, p_normal);
-      } else if (type == mjGEOM_SDF) {
-        newdist = ray_sdf(m, d, i, pnt, vec, p_normal);
-      } else {
-        newdist = mju_rayGeom(d->geom_xpos+3*i, d->geom_xmat+9*i,
-                                    m->geom_size+3*i, pnt, vec, type, p_normal);
-      }
+      newdist = ray_geom(m, d, i, pnt, vec, p_normal);
 
       // update if closer intersection found
       if (newdist >= 0 && (newdist < dist || dist < 0)) {
@@ -1714,18 +1692,7 @@ static inline void ray_updateGeom(const mjModel* m, const mjData* d, int g,
                                   mjtNum* rd, mjtNum* best_w, int* best_gid, mjtNum* n_out) {
   mjtNum normal_local[3];
   mjtNum* p_normal = n_out ? normal_local : NULL;
-  int type = m->geom_type[g];
-  mjtNum newdist;
-  if (type == mjGEOM_MESH) {
-    newdist = mj_rayMesh(m, d, g, pnt, rvec, p_normal);
-  } else if (type == mjGEOM_HFIELD) {
-    newdist = mj_rayHfield(m, d, g, pnt, rvec, p_normal);
-  } else if (type == mjGEOM_SDF) {
-    newdist = ray_sdf(m, d, g, pnt, rvec, p_normal);
-  } else {
-    newdist = mju_rayGeom(d->geom_xpos+3*g, d->geom_xmat+9*g,
-                          m->geom_size+3*g, pnt, rvec, type, p_normal);
-  }
+  mjtNum newdist = ray_geom(m, d, g, pnt, rvec, p_normal);
   if (newdist >= 0 && (*rd < 0 || newdist < *rd || (newdist == *rd && g < *best_gid))) {
     *rd = newdist;
     *best_gid = g;
@@ -1752,13 +1719,6 @@ void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum*
     }
     return;
   }
-
-  // tolerance (~1e3 * machine epsilon) for rounding in projection, cone threshold, and distance
-#ifdef mjUSESINGLE
-  const mjtNum bound_eps = 1e-4f;
-#else
-  const mjtNum bound_eps = 1e-12;
-#endif
 
   mj_markStack(d);
 
@@ -1788,7 +1748,7 @@ void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum*
       continue;
     }
 
-    mjtNum rpad = rbound + bound_eps*(clen + rbound);
+    mjtNum rpad = rbound + mjRAY_BOUNDEPS*(clen + rbound);
     order[nbnd].dmin = clen > rpad ? clen - rpad : 0;
     order[nbnd].clen = clen;
     order[nbnd].rpad = rpad;
@@ -1838,7 +1798,7 @@ void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum*
       // unit ray hits sphere (c, rpad) iff dot(dir, c) >= sqrt(clen^2 - rpad^2)
       if (clen > rpad) {
         mjtNum ratio = rpad / clen;
-        thresh[k] = clen*mju_sqrt((1 - ratio)*(1 + ratio)) - bound_eps*clen;
+        thresh[k] = clen*mju_sqrt((1 - ratio)*(1 + ratio)) - mjRAY_BOUNDEPS*clen;
       } else {
         thresh[k] = -INFINITY;
       }
@@ -1875,7 +1835,7 @@ void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum*
 
     mjtNum rd = -1;
     mjtNum best_w = INFINITY;
-    mjtNum len_pad = vec_len*(1 + bound_eps);
+    mjtNum len_pad = vec_len*(1 + mjRAY_BOUNDEPS);
     int best_gid = -1;
     mjtNum* n_out = normal ? normal + 3*i : NULL;
     if (n_out) mju_zero3(n_out);
