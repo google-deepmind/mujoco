@@ -129,6 +129,22 @@ PYBIND11_MODULE(dear_imgui, m) {
 
   m.def("GetStyle", &ImGui::GetStyle, py::return_value_policy::reference);
 
+  // Register ImFont before ImFontAtlas, and both before ImGuiIO, so the
+  // docstrings of FontAtlas.__getitem__ and IO.Fonts reference the bound
+  // Font and FontAtlas types rather than the raw C++ names.
+  py::class_<ImFont>(m, "Font");
+
+  py::class_<ImFontAtlas>(m, "FontAtlas")
+      .def("__len__", [](const ImFontAtlas& atlas) { return atlas.Fonts.Size; })
+      .def(
+          "__getitem__",
+          [](const ImFontAtlas& atlas, int i) -> ImFont* {
+            if (i < 0) i += atlas.Fonts.Size;
+            if (i < 0 || i >= atlas.Fonts.Size) throw py::index_error();
+            return atlas.Fonts[i];
+          },
+          py::return_value_policy::reference);
+
   py::class_<ImGuiIO>(m, "IO")
       .def_readwrite("ConfigFlags", &ImGuiIO::ConfigFlags)
       .def_readwrite("BackendFlags", &ImGuiIO::BackendFlags)
@@ -192,19 +208,6 @@ PYBIND11_MODULE(dear_imgui, m) {
       .def("SeekCursorForItem", &ImGuiListClipper::SeekCursorForItem, py::arg("item_index"))
       .def_readonly("DisplayStart", &ImGuiListClipper::DisplayStart)
       .def_readonly("DisplayEnd", &ImGuiListClipper::DisplayEnd);
-
-  py::class_<ImFontAtlas>(m, "FontAtlas")
-      .def("__len__", [](const ImFontAtlas& atlas) { return atlas.Fonts.Size; })
-      .def(
-          "__getitem__",
-          [](const ImFontAtlas& atlas, int i) -> ImFont* {
-            if (i < 0) i += atlas.Fonts.Size;
-            if (i < 0 || i >= atlas.Fonts.Size) throw py::index_error();
-            return atlas.Fonts[i];
-          },
-          py::return_value_policy::reference);
-
-  py::class_<ImFont>(m, "Font");
 
   // Low-level drawing for custom widgets, e.g.
   //   dl = GetWindowDrawList(); dl.AddCircleFilled(center, 8.0, GetColorU32(col))
@@ -1046,7 +1049,9 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF0(PopTextWrapPos);
   DEF0(GetFontSize);
   DEF0(GetFontTexUvWhitePixel);
-  DEF2(GetColorU32, (ImGuiCol, idx, ), (float, alpha_mul, = 1.0f));
+  // Use ImGuiCol_ (not int ImGuiCol) so packed ImU32 colors < 0x80000000
+  // dispatch to the ImU32 overload instead of indexing style.Colors.
+  DEF2(GetColorU32, (ImGuiCol_, idx, ), (float, alpha_mul, = 1.0f));
   DEF1(GetColorU32, (const ImVec4&, col, ));
   DEF2(GetColorU32, (ImU32, col, ), (float, alpha_mul, = 1.0f));
   DEF1(GetStyleColorVec4, (ImGuiCol, idx, ));
@@ -1312,9 +1317,9 @@ PYBIND11_MODULE(dear_imgui, m) {
   DEF2(BeginMenu, (ImString, label, ), (bool, enabled, = true));
   DEF0(EndMenu);
   DEF4(MenuItem, (ImString, label, ), (ImNullableString, shortcut, = nullptr), (bool, selected, = false), (bool, enabled, = true));
-  DEF4_F(MenuItem, (ImString, label, ), (ImNullableString, shortcut, ), (bool*, p_selected, ), (bool, enabled, = true), {
-    const auto result = ImGui::MenuItem(label, shortcut, p_selected, enabled);
-    return std::make_tuple(result, *p_selected);
+  DEF4_F(MenuItem2, (ImString, label, ), (ImNullableString, shortcut, ), (bool, p_selected, .none(false)), (bool, enabled, = true), {
+    const auto result = ImGui::MenuItem(label, shortcut, &p_selected, enabled);
+    return std::make_tuple(result, p_selected);
   });
   DEF0(BeginTooltip);
   DEF0(EndTooltip);

@@ -232,6 +232,21 @@ class DearImguiTest(absltest.TestCase):
           self.assertEqual(call(), (True, True))
           imgui.EndTabItem()
 
+  def test_menu_item_and_menu_item2(self):
+    with self._frame():
+      activated = imgui.MenuItem('SimpleItem', 'Ctrl+S', True, True)
+      self.assertIsInstance(activated, bool)
+      self.assertFalse(activated)
+
+      res_true = imgui.MenuItem2('ToggleTrue', 'Ctrl+T', True, True)
+      self.assertEqual(res_true, (False, True))
+
+      res_false = imgui.MenuItem2('ToggleFalse', None, False)
+      self.assertEqual(res_false, (False, False))
+
+      with self.assertRaises(TypeError):
+        imgui.MenuItem2('ToggleNone', None, None)
+
   def test_scalar_output_widgets_and_none_rejection(self):
     with self._frame():
       self.assertEqual(imgui.Checkbox('ChkT', True), (False, True))
@@ -358,6 +373,27 @@ class DearImguiTest(absltest.TestCase):
       imgui.ProgressBar(0.5, imgui.Vec2(0, 0), None)
       imgui.MenuItem('M', None)
       imgui.SetWindowFocus(None)
+
+  def test_get_color_u32_overloads_do_not_shadow_packed_colors(self):
+    with self._frame():
+      col_enum = imgui.GetColorU32(imgui.Col.Text)
+      self.assertGreater(col_enum, 0)
+      col_vec4 = imgui.GetColorU32(imgui.Vec4(1.0, 0.0, 0.0, 1.0))
+      self.assertEqual(col_vec4, 0xFF0000FF)
+      # Packed color with alpha < 128 (< 0x80000000) must dispatch to the
+      # ImU32 overload rather than indexing style.Colors[idx].
+      packed_low_alpha = 0x40112233
+      self.assertEqual(imgui.GetColorU32(packed_low_alpha), packed_low_alpha)
+
+  def test_font_atlas_doc_uses_bound_font_type(self):
+    doc = imgui.FontAtlas.__getitem__.__doc__ or ''
+    self.assertIn('Font', doc)
+    self.assertNotIn('ImFont', doc)
+
+  def test_io_fonts_doc_uses_bound_font_atlas_type(self):
+    doc = imgui.IO.Fonts.fget.__doc__ or ''
+    self.assertIn('FontAtlas', doc)
+    self.assertNotIn('ImFontAtlas', doc)
 
   def test_combo_str_handles_single_and_nul_separated_strings(self):
     with self._frame():
