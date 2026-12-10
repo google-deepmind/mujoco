@@ -53,18 +53,26 @@
 
 //--------------------------- check values ---------------------------------------------------------
 
+// emit warning for a bad state value and auto-reset mjData unless disabled; return 1 if reset
+static int warnAndReset(const mjModel* m, mjData* d, int warn, int idx) {
+  mj_warning(d, warn, idx);
+  if (!mjDISABLED(mjDSBL_AUTORESET)) {
+    mj_resetData(m, d);
+    d->warning[warn].number++;
+    d->warning[warn].lastinfo = idx;
+    return 1;
+  }
+  return 0;
+}
+
+
 // check positions, reset if bad
 void mj_checkPos(const mjModel* m, mjData* d) {
   int nq = m->nq;
   const mjtNum* qpos = d->qpos;
   for (int i=0; i < nq; i++) {
     if (mju_isBad(qpos[i])) {
-      mj_warning(d, mjWARN_BADQPOS, i);
-      if (!mjDISABLED(mjDSBL_AUTORESET)) {
-        mj_resetData(m, d);
-        d->warning[mjWARN_BADQPOS].number++;
-        d->warning[mjWARN_BADQPOS].lastinfo = i;
-      }
+      warnAndReset(m, d, mjWARN_BADQPOS, i);
       return;
     }
   }
@@ -80,12 +88,7 @@ void mj_checkVel(const mjModel* m, mjData* d) {
     int i = sleep_filter ? d->dof_awake_ind[j] : j;
 
     if (mju_isBad(d->qvel[i])) {
-      mj_warning(d, mjWARN_BADQVEL, i);
-      if (!mjDISABLED(mjDSBL_AUTORESET)) {
-        mj_resetData(m, d);
-        d->warning[mjWARN_BADQVEL].number++;
-        d->warning[mjWARN_BADQVEL].lastinfo = i;
-      }
+      warnAndReset(m, d, mjWARN_BADQVEL, i);
       return;
     }
   }
@@ -101,11 +104,7 @@ void mj_checkAcc(const mjModel* m, mjData* d) {
     int i = sleep_filter ? d->dof_awake_ind[j] : j;
 
     if (mju_isBad(d->qacc[i])) {
-      mj_warning(d, mjWARN_BADQACC, i);
-      if (!mjDISABLED(mjDSBL_AUTORESET)) {
-        mj_resetData(m, d);
-        d->warning[mjWARN_BADQACC].number++;
-        d->warning[mjWARN_BADQACC].lastinfo = i;
+      if (warnAndReset(m, d, mjWARN_BADQACC, i)) {
         mj_forward(m, d);
       }
       return;
@@ -350,6 +349,26 @@ static mjtNum wrapSetpoint(mjtNum u, mjtNum length, mjtNum period) {
 }
 
 
+// wrap rotational servo setpoint val nearest to length, leaving other actuators unchanged
+static mjtNum wrapActSetpoint(const mjModel* m, int i, mjtNum val, mjtNum length) {
+  mjtNum period = wrapPeriod(m, i);
+  return period > 0 ? wrapSetpoint(val, length, period) : val;
+}
+
+
+// anti-windup clamp on integral-state derivative when |z| reaches imax
+static mjtNum clampIntegralDot(mjtNum err, mjtNum z, mjtNum imax) {
+  if (imax > 0) {
+    if (z >= imax) {
+      return mju_min(err, 0);
+    } else if (z <= -imax) {
+      return mju_max(err, 0);
+    }
+  }
+  return err;
+}
+
+
 // slew-rate-limit setpoint u given previous effective setpoint u_prev, write act_dot
 // period > 0: wrap u to the representative nearest u_prev before limiting
 static mjtNum slewLimit(mjtNum u, mjtNum u_prev, mjtNum slew_s, mjtNum dt,
@@ -393,7 +412,6 @@ static void actGravcomp(const mjModel* m, mjData* d) {
 void mj_fwdActuation(const mjModel* m, mjData* d) {
   TM_START;
   int nv = m->nv, nu = m->nu, nactuator = m->nactuator, nout = m->nout, ntendon = m->ntendon;
-  mjtNum gain, bias, tau;
   mjtNum* force = d->actuator_force;
 
   // clear actuator_force
@@ -487,9 +505,8 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
       case mjDYN_FILTER:              // linear filter: dynprm = tau
       case mjDYN_FILTEREXACT: {
         // rotational setpoint: filter toward the representative nearest the current act
-        mjtNum period = wrapPeriod(m, i);
-        mjtNum u = period > 0 ? wrapSetpoint(ctrl[uadr], d->act[act_last], period) : ctrl[uadr];
-        tau = mju_max(mjMINVAL, dynprm[0]);
+        mjtNum u = wrapActSetpoint(m, i, ctrl[uadr], d->act[act_last]);
+        mjtNum tau = mju_max(mjMINVAL, dynprm[0]);
         d->act_dot[act_last] = (u - d->act[act_last]) / tau;
         break;
       }
@@ -520,16 +537,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
           }
 
           // anti-windup: stop accumulating beyond imax
-          mjtNum imax = dynprm[0];
-          if (imax > 0) {
-            mjtNum z = d->act[adr];
-            if (z >= imax) {
-              err = mju_min(err, 0);
-            } else if (z <= -imax) {
-              err = mju_max(err, 0);
-            }
-          }
-          d->act_dot[adr] = err;
+          d->act_dot[adr] = clampIntegralDot(err, d->act[adr], dynprm[0]);
         }
         break;
       }
@@ -563,18 +571,9 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
         mjtNum x_I = 0;
         if (ki > 0) {
           x_I = d->act[adr];
-          mjtNum Imax = dynprm[8];   // integral clamp
-          mjtNum act_dot = ctrl[uadr] - d->actuator_length[oadr];
-
           // clamp act_dot based on integral state
-          if (Imax > 0) {
-            if (x_I >= Imax) {
-              act_dot = mju_min(act_dot, 0);
-            } else if (x_I <= -Imax) {
-              act_dot = mju_max(act_dot, 0);
-            }
-          }
-          d->act_dot[adr] = act_dot;
+          mjtNum err = ctrl[uadr] - d->actuator_length[oadr];
+          d->act_dot[adr] = clampIntegralDot(err, x_I, dynprm[8]);
           adr++;
         }
 
@@ -735,6 +734,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
     int actnum = m->actuator_actnum[i];
 
     // handle SISO actuators according to gain type
+    mjtNum gain;
     switch (gaintype) {
     case mjGAIN_FIXED:              // fixed gain: prm = gain
       gain = gainprm[0];
@@ -810,10 +810,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
       mjtNum qref = u4[0], vref = u4[1], ff = u4[2];
 
       // position setpoint: representative nearest the length on rotational transmissions
-      mjtNum period = wrapPeriod(m, i);
-      if (period > 0) {
-        qref = wrapSetpoint(qref, d->actuator_length[oadr], period);
-      }
+      qref = wrapActSetpoint(m, i, qref, d->actuator_length[oadr]);
 
       // kp and kv are single-sourced in the affine bias parameters
       force[oadr] = -prm[1]*qref - prm[2]*vref + ff;
@@ -828,36 +825,22 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
       }
     }
 
-    // direct control input (stateless actuator, or DC motor without current state)
-    else if (actnum == 0 || dcmotor_no_current) {
-      // empty input block (passive dcmotor): input is 0
-      mjtNum input = m->actuator_ctrlnum[i] ? ctrl[uadr] : 0;
-
-      // rotational setpoint: use representative nearest the length (local, no state change)
-      mjtNum period = wrapPeriod(m, i);
-      if (period > 0) {
-        input = wrapSetpoint(input, d->actuator_length[oadr], period);
-      }
-      force[oadr] = gain * input;
-    }
-
-    // use last activation variable associated with actuator i
+    // direct control input (stateless or DC motor without current state) or last activation
     else {
-      int act_adr = m->actuator_actadr[i] + actnum - 1;
-
-      mjtNum act;
-      if (m->actuator_actearly[i]) {
-        act = mj_nextActivation(m, d, i, act_adr, d->act_dot[act_adr]);
+      mjtNum input;
+      if (actnum == 0 || dcmotor_no_current) {
+        // empty input block (passive dcmotor): input is 0
+        input = m->actuator_ctrlnum[i] ? ctrl[uadr] : 0;
       } else {
-        act = d->act[act_adr];
+        int act_adr = m->actuator_actadr[i] + actnum - 1;
+        input = m->actuator_actearly[i]
+                ? mj_nextActivation(m, d, i, act_adr, d->act_dot[act_adr])
+                : d->act[act_adr];
       }
 
       // rotational setpoint: use representative nearest the length (local, no state change)
-      mjtNum period = wrapPeriod(m, i);
-      if (period > 0) {
-        act = wrapSetpoint(act, d->actuator_length[oadr], period);
-      }
-      force[oadr] = gain * act;
+      input = wrapActSetpoint(m, i, input, d->actuator_length[oadr]);
+      force[oadr] = gain * input;
     }
 
     // extract bias info
@@ -865,6 +848,7 @@ void mj_fwdActuation(const mjModel* m, mjData* d) {
     mjtBias biastype = m->actuator_biastype[i];
 
     // handle according to bias type
+    mjtNum bias;
     switch (biastype) {
     case mjBIAS_NONE:               // none
       bias = 0.0;
@@ -1456,33 +1440,18 @@ static void advanceStart(const mjModel* m, mjData* d, const mjtNum* act_dot,
       mjtNum delay = m->sensor_delay[i];
       mjtNum interval = m->sensor_interval[2*i];
 
-      // interval mode: insert when the next scheduled tick is due
+      // interval mode: skip until the next scheduled tick (negated <= preserves NaN skip)
       if (interval > 0) {
-        mjtNum time_prev = buf[0];  // first slot stores previous sensor tick
-        if (time_prev + interval <= d->time) {
-          buf[0] += interval;  // advance by exact interval (continuous time)
-          mjtNum* slot = mju_historyInsert(buf, nsample, dim, d->time);
-
-          // have delay, copy pre-evaluated sensor or compute
-          if (delay > 0) {
-            if (delay_ptr) {
-              mju_copy(slot, delay_ptr, dim);
-              delay_ptr += dim;
-            } else {
-              mj_computeSensor(m, d, i, slot);
-            }
-          }
-
-          // no delay, copy from sensordata (already computed)
-          else {
-            mju_copy(slot, d->sensordata + m->sensor_adr[i], dim);
-          }
+        if (!(buf[0] + interval <= d->time)) {
+          continue;
         }
+        buf[0] += interval;  // advance by exact interval (continuous time)
       }
 
-      // delay-only mode: always compute and insert
-      else if (delay > 0) {
-        mjtNum* slot = mju_historyInsert(buf, nsample, dim, d->time);
+      mjtNum* slot = mju_historyInsert(buf, nsample, dim, d->time);
+
+      // delayed sensor: copy pre-evaluated value (matches isDelayedSensorDue) or compute now
+      if (delay > 0) {
         if (delay_ptr) {
           mju_copy(slot, delay_ptr, dim);
           delay_ptr += dim;
@@ -1491,9 +1460,8 @@ static void advanceStart(const mjModel* m, mjData* d, const mjtNum* act_dot,
         }
       }
 
-      // history-only mode: copy from sensordata (already computed)
+      // undelayed sensor: copy from sensordata (already computed)
       else {
-        mjtNum* slot = mju_historyInsert(buf, nsample, dim, d->time);
         mju_copy(slot, d->sensordata + m->sensor_adr[i], dim);
       }
     }
@@ -2122,6 +2090,33 @@ void mj_commit(const mjModel* m, mjData* d, const mjtNum* act_dot,
 }
 
 
+// return 1 if Euler implicit damping is enabled and applies to any indexed (or all) dofs
+int mj_hasEulerDamping(const mjModel* m, const int* index, int nv) {
+  if (mjDISABLED(mjDSBL_EULERDAMP) || mjDISABLED(mjDSBL_DAMPER)) {
+    return 0;
+  }
+  for (int v=0; v < nv; v++) {
+    int i = index ? index[v] : v;
+    if (m->dof_damping[i] > 0 ||
+        !mju_isZero(m->dof_dampingpoly + mjNPOLY*i, mjNPOLY) ||
+        m->jnt_actuatorid[m->dof_jntid[i]] != -1) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// velocity derivative of joint and actuator damping force for one dof
+mjtNum mj_dofDampingDeriv(const mjModel* m, const mjData* d, int dof) {
+  mjtNum poly[mjNPOLY];
+  mju_copy(poly, m->dof_dampingpoly + mjNPOLY*dof, mjNPOLY);
+  mjtNum damping = m->dof_damping[dof] +
+                   mj_actuatorDamping(m, mjOBJ_JOINT, m->dof_jntid[dof], poly);
+  return mjd_xPolyForce(damping, poly, d->qvel[dof], mjNPOLY, 1);
+}
+
+
 // Euler integrator, semi-implicit in velocity, possibly skipping factorization
 void mj_EulerSkip(const mjModel* m, mjData* d, int skipfactor) {
   TM_START;
@@ -2135,18 +2130,7 @@ void mj_EulerSkip(const mjModel* m, mjData* d, int skipfactor) {
   const int* dof_awake_ind = sleep_filter ? d->dof_awake_ind : NULL;
 
   // check for dof damping if disable flag is not set
-  int dof_damping = 0;
-  if (!mjDISABLED(mjDSBL_EULERDAMP) && !mjDISABLED(mjDSBL_DAMPER)) {
-    for (int v=0; v < nv; v++) {
-      int i = sleep_filter ? dof_awake_ind[v] : v;
-      if (m->dof_damping[i] > 0 ||
-          !mju_isZero(m->dof_dampingpoly + mjNPOLY*i, mjNPOLY) ||
-          m->jnt_actuatorid[m->dof_jntid[i]] != -1) {
-        dof_damping = 1;
-        break;
-      }
-    }
-  }
+  int dof_damping = mj_hasEulerDamping(m, dof_awake_ind, nv);
 
   // no damping or disabled: explicit velocity integration
   if (!dof_damping) {
@@ -2170,13 +2154,7 @@ void mj_EulerSkip(const mjModel* m, mjData* d, int skipfactor) {
       // qH += h*diag(B)
       for (int v=0; v < nv; v++) {
         int i = sleep_filter ? dof_awake_ind[v] : v;
-        mjtNum qv = d->qvel[i];
-        mjtNum poly[mjNPOLY];
-        mju_copy(poly, m->dof_dampingpoly + mjNPOLY*i, mjNPOLY);
-        mjtNum damping = m->dof_damping[i]
-                         + mj_actuatorDamping(m, mjOBJ_JOINT, m->dof_jntid[i], poly);
-        mjtNum damp_deriv = mjd_xPolyForce(damping, poly, qv, mjNPOLY, 1);
-        d->qH[m->M_rowadr[i] + m->M_rownnz[i] - 1] += m->opt.timestep * damp_deriv;
+        d->qH[m->M_rowadr[i]+m->M_rownnz[i]-1] += m->opt.timestep * mj_dofDampingDeriv(m, d, i);
       }
 
       // factorize in-place; warn if a near-singular pivot was clamped
@@ -2260,7 +2238,6 @@ static void rkCorrectVel(const mjModel* m, mjtNum* vel, const mjtNum* dqvel, mjt
 void mj_RungeKutta(const mjModel* m, mjData* d, int N) {
   int nv = m->nv, nq = m->nq, na = m->na;
   mjtNum h = m->opt.timestep, time = d->time;
-  mjtNum C[9], T[9], *X[10], *F[10], *dX;
   const mjtNum* A = (N == 4 ? RK4_A : 0);
   const mjtNum* B = (N == 4 ? RK4_B : 0);
 
@@ -2271,13 +2248,15 @@ void mj_RungeKutta(const mjModel* m, mjData* d, int N) {
 
   // allocate space for intermediate solutions
   mj_markStack(d);
-  dX = mjSTACKALLOC(d, 2*nv+na, mjtNum);
+  mjtNum* dX = mjSTACKALLOC(d, 2*nv+na, mjtNum);
+  mjtNum *X[10], *F[10];
   for (int i=0; i < N; i++) {
     X[i] = mjSTACKALLOC(d, nq+nv+na, mjtNum);
     F[i] = mjSTACKALLOC(d, nv+na, mjtNum);
   }
 
   // precompute C and T;  C,T,A have size (N-1)
+  mjtNum C[9], T[9];
   for (int i=1; i < N; i++) {
     // C(i) = sum_j A(i,j)
     C[i-1] = 0;
@@ -2416,7 +2395,9 @@ void mj_RungeKutta(const mjModel* m, mjData* d, int N) {
   d->time = time;
   mju_copy(d->qpos, X[0], nq);
   mju_copy(d->qvel, X[0]+nq, nv);
-  mju_copy(d->act, X[0]+nq+nv, na);
+  if (na) {
+    mju_copy(d->act, X[0]+nq+nv, na);
+  }
   if (actuator_length0) {
     mju_copy(d->actuator_length, actuator_length0, m->nout);
   }
@@ -2526,10 +2507,27 @@ void mj_checkDiscrete(const mjModel* m) {
       mjERROR("discrete integrator: PGS and noslip not yet supported with flex");
     }
   }
-  if (mjENABLED(mjENBL_SLEEP)) {
-    if (mjDISABLED(mjDSBL_ISLAND)) {
-      mjERROR("discrete integrator: sleep without islands not yet supported");
-    }
+  if (mjENABLED(mjENBL_SLEEP) && mjDISABLED(mjDSBL_ISLAND)) {
+    mjERROR("discrete integrator: sleep without islands not yet supported");
+  }
+}
+
+
+// assemble M - dt*qDeriv into mat (flg_full=1: full D with rne deriv, 0: lower M without)
+void mj_implicitMatrix(const mjModel* m, mjData* d, mjtNum* mat, int flg_full) {
+  // compute analytical derivative qDeriv (skip rne derivative when symmetric)
+  mjd_smooth_vel(m, d, flg_full);
+
+  // full sparsity: gather M (lower to full) and subtract dt*qDeriv
+  if (flg_full) {
+    mju_gatherMasked(mat, d->M, m->mapM2D, m->nD);
+    mju_addToScl(mat, d->qDeriv, -m->opt.timestep, m->nD);
+  }
+
+  // symmetric lower sparsity: gather qDeriv (full to lower) and compute M - dt*qDeriv
+  else {
+    mju_gather(mat, d->qDeriv, m->mapD2M, m->nC);
+    mju_addScl(mat, d->M, mat, -m->opt.timestep, m->nC);
   }
 }
 
@@ -2537,7 +2535,7 @@ void mj_checkDiscrete(const mjModel* m) {
 // fully implicit in velocity, possibly skipping factorization
 void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
   TM_START;
-  int nD = m->nD, nC = m->nC, njnt = m->njnt;
+  int njnt = m->njnt;
 
   mj_markStack(d);
   mjtNum* qfrc = mjSTACKALLOC(d, m->nv, mjtNum);
@@ -2559,26 +2557,12 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
   if (!skipfactor) {
     // implicit
     if (m->opt.integrator == mjINT_IMPLICIT) {
-      // compute analytical derivative qDeriv
-      mjd_smooth_vel(m, d, /*flg_bias=*/1);
-
-      // gather qLU <- M (lower to full)
-      mju_gatherMasked(d->qLU, d->M, m->mapM2D, nD);
-
-      // set qLU = M - dt*qDeriv
-      mju_addToScl(d->qLU, d->qDeriv, -m->opt.timestep, nD);
+      mj_implicitMatrix(m, d, d->qLU, /*flg_full=*/1);
     }
 
     // implicitfast
     else if (m->opt.integrator == mjINT_IMPLICITFAST) {
-      // compute analytical derivative qDeriv; skip rne derivative
-      mjd_smooth_vel(m, d, /*flg_bias=*/0);
-
-      // modified mass matrix: gather qH <- qDeriv (full to lower)
-      mju_gather(d->qH, d->qDeriv, m->mapD2M, nC);
-
-      // set qH = M - dt*qDeriv
-      mju_addScl(d->qH, d->M, d->qH, -m->opt.timestep, nC);
+      mj_implicitMatrix(m, d, d->qH, /*flg_full=*/0);
 
       // standalone free bodies: reset qH block rows to M; their qDeriv rows may be asymmetric and
       // are handled by the local LU solve; we reset to keep LTL well-defined
@@ -2637,7 +2621,7 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
   // 6x6 block of M - h*D is decoupled from the rest of the system (D sparsity is tree-local),
   // so overwriting these rows of qacc leaves all other DOFs unaffected
   if (m->opt.integrator == mjINT_IMPLICITFAST) {
-    for (int j=0; j < m->njnt; j++) {
+    for (int j=0; j < njnt; j++) {
       mjtNum A[36];
       if (!mjd_freeMhat(m, d, j, m->opt.timestep, A, /*flg_discrete=*/0)) {
         continue;

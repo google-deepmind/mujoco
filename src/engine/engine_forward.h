@@ -84,6 +84,15 @@ void mj_discrete(const mjModel* m, mjData* d);
 // runtime option validation for the discrete integrator: mjERROR on unsupported combinations
 void mj_checkDiscrete(const mjModel* m);
 
+// return 1 if Euler implicit damping is enabled and applies to any indexed (or all) dofs
+int mj_hasEulerDamping(const mjModel* m, const int* index, int nv);
+
+// velocity derivative of joint and actuator damping force for one dof
+mjtNum mj_dofDampingDeriv(const mjModel* m, const mjData* d, int dof);
+
+// assemble M - dt*qDeriv into mat (flg_full=1: full D with rne deriv, 0: lower M without)
+void mj_implicitMatrix(const mjModel* m, mjData* d, mjtNum* mat, int flg_full);
+
 
 //-------------------------------- solver components -----------------------------------------------
 

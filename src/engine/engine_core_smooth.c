@@ -70,9 +70,7 @@ static void mj_kinematics1(const mjModel* m, mjData* d) {
   // compute global cartesian positions and orientations of all bodies
   for (int i=1; i < nbody; i++) {
     // skip static bodies
-    if (sleep_filter) {
-      if (d->body_awake[i] == mjS_STATIC) continue;
-    }
+    if (sleep_filter && d->body_awake[i] == mjS_STATIC) continue;
 
     mjtNum xpos[3], xquat[4];
     int jntadr = m->body_jntadr[i];
@@ -1376,6 +1374,23 @@ void mj_tendon(const mjModel* m, mjData* d) {
 }
 
 
+// lowest common ancestral dof of two bodies, or -1 if none
+static int commonDofAncestor(const mjModel* m, int body0, int body1) {
+  int b0 = m->body_weldid[body0];
+  int b1 = m->body_weldid[body1];
+  int da0 = m->body_dofnum[b0] ? m->body_dofadr[b0] + m->body_dofnum[b0] - 1 : -1;
+  int da1 = m->body_dofnum[b1] ? m->body_dofadr[b1] + m->body_dofnum[b1] - 1 : -1;
+  while (da0 != da1) {
+    if (da0 > da1) {
+      da0 = m->dof_parentid[da0];
+    } else {
+      da1 = m->dof_parentid[da1];
+    }
+  }
+  return da0;
+}
+
+
 // return dot product of tendon Jacobian time derivative with vector
 mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
   int nv = m->nv;
@@ -1434,7 +1449,7 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
     wbody[0] = m->site_bodyid[id0];
 
     // second object is geom: process site-geom-site
-    if (type1 == mjWRAP_SPHERE || type1 == mjWRAP_CYLINDER || type1 == mjWRAP_SPOOL) {
+    if (isGeomWrap(type1) || type1 == mjWRAP_SPOOL) {
       // TODO(tassa) support geom wrapping (requires derivatives of mju_wrap)
       mjERROR("geom wrapping not supported");
     } else {
@@ -1505,19 +1520,10 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
 
         // zero shared ancestor dofs when dvel is zeroed (no second-term cancellation)
         if (norm <= mjMINVAL) {
-          int b0 = m->body_weldid[wbody[0]];
-          int b1 = m->body_weldid[wbody[1]];
-          int da0 = m->body_dofnum[b0] ? m->body_dofadr[b0] + m->body_dofnum[b0] - 1 : -1;
-          int da1 = m->body_dofnum[b1] ? m->body_dofadr[b1] + m->body_dofnum[b1] - 1 : -1;
-          while (da0 != da1) {
-            if (da0 > da1) {
-              da0 = m->dof_parentid[da0];
-            } else {
-              da1 = m->dof_parentid[da1];
-            }
-          }
-          for (int da=da0; da >= 0; da = m->dof_parentid[da]) {
+          int da = commonDofAncestor(m, wbody[0], wbody[1]);
+          while (da >= 0) {
             tmp[da] = 0;
+            da = m->dof_parentid[da];
           }
         }
 
@@ -1541,6 +1547,31 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
 
   mj_freeStack(d);
   return res;
+}
+
+
+// clear columns along the ancestral dof chain starting at da in a 3 x nv Jacobian
+static void clearDofAncestorCols(const mjModel* m, mjtNum* jac, int nv, int da) {
+  while (da >= 0) {
+    jac[nv*0+da] = 0;
+    jac[nv*1+da] = 0;
+    jac[nv*2+da] = 0;
+    da = m->dof_parentid[da];
+  }
+}
+
+
+// compress nonzero entries of a dense actuator moment row into sparse arrays, scaling by scale
+static int compressMomentRow(mjtNum* moment, int* colind, const mjtNum* row, int nv, mjtNum scale) {
+  int nnz = 0;
+  for (int j=0; j < nv; j++) {
+    if (row[j]) {
+      moment[nnz] = row[j] * scale;
+      colind[nnz] = j;
+      nnz++;
+    }
+  }
+  return nnz;
 }
 
 
@@ -1582,7 +1613,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
     // address of the actuator's output block (1 row except mjTRN_SO3, which has 3)
     int out = m->actuator_outadr[i];
     rowadr[out] = out == 0 ? 0 : rowadr[out-1] + rownnz[out-1];
-    int nnz, adr = rowadr[out];
+    int adr = rowadr[out];
 
     // skip sleeping actuator: zero all rows of its output block
     if (sleep_filter && mj_actuatorSleepState(m, d, i) == mjS_ASLEEP) {
@@ -1737,15 +1768,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
         length[out] *= gear[0];
 
         // sparsity (compress)
-        nnz = 0;
-        for (int j = 0; j < nv; j++) {
-          if (moment_row[j]) {
-            moment[adr+nnz] = moment_row[j] * gear[0];
-            colind[adr+nnz] = j;
-            nnz++;
-          }
-        }
-        rownnz[out] = nnz;
+        rownnz[out] = compressMomentRow(moment+adr, colind+adr, moment_row, nv, gear[0]);
       }
       break;
 
@@ -1797,35 +1820,8 @@ void mj_transmission(const mjModel* m, mjData* d) {
         mju_subFrom(jacS, jacref, 3*nv);
 
         // if common ancestral dof exists, clear the columns of its parental chain
-        {
-          int b0 = m->body_weldid[m->site_bodyid[id]];
-          int b1 = m->body_weldid[m->site_bodyid[refid]];
-          int dofadr0 = m->body_dofadr[b0] + m->body_dofnum[b0] - 1;
-          int dofadr1 = m->body_dofadr[b1] + m->body_dofnum[b1] - 1;
-          int dofadr_common = -1;
-          if (dofadr0 >= 0 && dofadr1 >= 0) {
-            while (dofadr0 != dofadr1) {
-              if (dofadr0 < dofadr1) {
-                dofadr1 = m->dof_parentid[dofadr1];
-              } else {
-                dofadr0 = m->dof_parentid[dofadr0];
-              }
-              if (dofadr0 == -1 || dofadr1 == -1) {
-                break;
-              }
-            }
-            if (dofadr0 == dofadr1) {
-              dofadr_common = dofadr0;
-            }
-          }
-          int da = dofadr_common;
-          while (da >= 0) {
-            jacS[nv*0+da] = 0;
-            jacS[nv*1+da] = 0;
-            jacS[nv*2+da] = 0;
-            da = m->dof_parentid[da];
-          }
-        }
+        int dofadr_common = commonDofAncestor(m, m->site_bodyid[id], m->site_bodyid[refid]);
+        clearDofAncestorCols(m, jacS, nv, dofadr_common);
 
         // row k: site axis k in global frame, projected on the relative Jacobian; torque and
         // velocity components are in the site frame, matching the ball branch's child frame
@@ -1840,15 +1836,8 @@ void mj_transmission(const mjModel* m, mjData* d) {
           mju_mulMatTVec(moment_row, jacS, wrench, 3, nv);
 
           // sparsity (compress)
-          nnz = 0;
-          for (int j=0; j < nv; j++) {
-            if (moment_row[j]) {
-              moment[rowadr[outk]+nnz] = moment_row[j];
-              colind[rowadr[outk]+nnz] = j;
-              nnz++;
-            }
-          }
-          rownnz[outk] = nnz;
+          rownnz[outk] = compressMomentRow(moment+rowadr[outk], colind+rowadr[outk],
+                                           moment_row, nv, 1);
         }
       }
       break;
@@ -1880,33 +1869,8 @@ void mj_transmission(const mjModel* m, mjData* d) {
         int refid = m->actuator_trnid[2*i+1];
         if (!jacref) jacref = mjSTACKALLOC(d, 3*nv, mjtNum);
 
-        // initialize last dof address for each body
-        int b0 = m->body_weldid[m->site_bodyid[id]];
-        int b1 = m->body_weldid[m->site_bodyid[refid]];
-        int dofadr0 = m->body_dofadr[b0] + m->body_dofnum[b0] - 1;
-        int dofadr1 = m->body_dofadr[b1] + m->body_dofnum[b1] - 1;
-
         // find common ancestral dof, if any
-        int dofadr_common = -1;
-        if (dofadr0 >= 0 && dofadr1 >= 0) {
-          // traverse up the tree until common ancestral dof is found
-          while (dofadr0 != dofadr1) {
-            if (dofadr0 < dofadr1) {
-              dofadr1 = m->dof_parentid[dofadr1];
-            } else {
-              dofadr0 = m->dof_parentid[dofadr0];
-            }
-            if (dofadr0 == -1 || dofadr1 == -1) {
-              // reached tree root, no common ancestral dof
-              break;
-            }
-          }
-
-          // found common ancestral dof
-          if (dofadr0 == dofadr1) {
-            dofadr_common = dofadr0;
-          }
-        }
+        int dofadr_common = commonDofAncestor(m, m->site_bodyid[id], m->site_bodyid[refid]);
 
         // clear moment
         mju_zero(moment_row, nv);
@@ -1928,16 +1892,10 @@ void mj_transmission(const mjModel* m, mjData* d) {
           mju_subFrom(jac, jacref, 3*nv);
 
           // if common ancestral dof was found, clear the columns of its parental chain
-          int da = dofadr_common;
-          while (da >= 0) {
-            jac[nv*0+da] = 0;
-            jac[nv*1+da] = 0;
-            jac[nv*2+da] = 0;
-            da = m->dof_parentid[da];
-          }
+          clearDofAncestorCols(m, jac, nv, dofadr_common);
 
           // wrench: translational gear expressed in global frame
-          mjtNum wrench[6];
+          mjtNum wrench[3];
           mji_mulMatVec3(wrench, d->site_xmat+9*refid, gear);
 
           // moment: global Jacobian projected on wrench
@@ -1960,16 +1918,10 @@ void mj_transmission(const mjModel* m, mjData* d) {
           mju_subFrom(jacS, jacref, 3*nv);
 
           // if common ancestral dof was found, clear the columns of its parental chain
-          int da = dofadr_common;
-          while (da >= 0) {
-            jacS[nv*0+da] = 0;
-            jacS[nv*1+da] = 0;
-            jacS[nv*2+da] = 0;
-            da = m->dof_parentid[da];
-          }
+          clearDofAncestorCols(m, jacS, nv, dofadr_common);
 
           // wrench: rotational gear expressed in global frame
-          mjtNum wrench[6];
+          mjtNum wrench[3];
           mji_mulMatVec3(wrench, d->site_xmat+9*refid, gear+3);
 
           // global Jacobian projected on wrench, add to moment
@@ -1980,15 +1932,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
       }
 
       // sparsity (compress)
-      nnz = 0;
-      for (int j = 0; j < nv; j++) {
-        if (moment_row[j]) {
-          moment[adr+nnz] = moment_row[j];
-          colind[adr+nnz] = j;
-          nnz++;
-        }
-      }
-      rownnz[out] = nnz;
+      rownnz[out] = compressMomentRow(moment+adr, colind+adr, moment_row, nv, 1);
 
       break;
 
@@ -2097,15 +2041,7 @@ void mj_transmission(const mjModel* m, mjData* d) {
       }
 
       // sparsity (compress)
-      nnz = 0;
-      for (int j = 0; j < nv; j++) {
-        if (moment_row[j]) {
-          moment[adr+nnz] = moment_row[j];
-          colind[adr+nnz] = j;
-          nnz++;
-        }
-      }
-      rownnz[out] = nnz;
+      rownnz[out] = compressMomentRow(moment+adr, colind+adr, moment_row, nv, 1);
 
       break;
 
@@ -3130,9 +3066,8 @@ static void addTendon(const mjModel* m, mjData* d, int t, mjtNum frc) {
 // RNE with complete data: compute cacc, cfrc_ext, cfrc_int
 void mj_rnePostConstraint(const mjModel* m, mjData* d) {
   int nbody = m->nbody, ntendon = m->ntendon, nactuator = m->nactuator;
-  mjtNum cfrc[6], lfrc[6], *ten_frc = NULL;
+  mjtNum cfrc[6], *ten_frc = NULL;
   int* ten_nlimit = NULL;
-  const mjContact* con;
 
   // clear cacc, set world acceleration to -gravity
   mju_zero(d->cacc, 6);
@@ -3164,7 +3099,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
   int ncon = d->ncon;
   for (int i=0; i < ncon; i++) {
     // get contact pointer
-    con = d->contact+i;
+    const mjContact* con = d->contact+i;
 
     // skip excluded contacts
     if (con->efc_address < 0) {
@@ -3177,6 +3112,7 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
     }
 
     // lfrc = contact-local force:torque vector
+    mjtNum lfrc[6];
     mj_contactForce(m, d, i, lfrc);
 
     // cfrc = world-oriented torque:force vector (swap in the process)

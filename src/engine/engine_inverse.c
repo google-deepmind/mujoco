@@ -89,7 +89,7 @@ void mj_invVelocity(const mjModel* m, mjData* d) {
 
 // convert discrete-time qacc to continuous-time qacc
 static void discreteAcc(const mjModel* m, mjData* d) {
-  int nv = m->nv, nC = m->nC, nD = m->nD, dof_damping;
+  int nv = m->nv;
   mjtNum* qacc = d->qacc;
 
   mj_markStack(d);
@@ -111,19 +111,9 @@ static void discreteAcc(const mjModel* m, mjData* d) {
     mjERROR("discrete inverse dynamics is not supported by RK4 integrator");
     return;
 
-  case mjINT_EULER:
+  case mjINT_EULER: {
     // check for dof damping if disable flag is not set
-    dof_damping = 0;
-    if (!mjDISABLED(mjDSBL_EULERDAMP) && !mjDISABLED(mjDSBL_DAMPER)) {
-      for (int i=0; i < nv; i++) {
-        if (m->dof_damping[i] > 0 ||
-            !mju_isZero(m->dof_dampingpoly + mjNPOLY*i, mjNPOLY) ||
-            m->jnt_actuatorid[m->dof_jntid[i]] != -1) {
-          dof_damping = 1;
-          break;
-        }
-      }
-    }
+    int dof_damping = mj_hasEulerDamping(m, NULL, nv);
 
     // if disabled or no dof damping, nothing to do
     if (!dof_damping) {
@@ -134,46 +124,31 @@ static void discreteAcc(const mjModel* m, mjData* d) {
     // set qfrc = (M + h*diag(B)) * qacc
     mj_mulM(m, d, qfrc, qacc);
     for (int i=0; i < nv; i++) {
-      mjtNum v = d->qvel[i];
-      mjtNum poly[mjNPOLY];
-      mju_copy(poly, m->dof_dampingpoly + mjNPOLY*i, mjNPOLY);
-      mjtNum damping = m->dof_damping[i]
-                       + mj_actuatorDamping(m, mjOBJ_JOINT, m->dof_jntid[i], poly);
-      mjtNum damp_deriv = mjd_xPolyForce(damping, poly, v, mjNPOLY, 1);
-      qfrc[i] += m->opt.timestep * damp_deriv * d->qacc[i];
+      qfrc[i] += m->opt.timestep * mj_dofDampingDeriv(m, d, i) * d->qacc[i];
     }
     break;
+  }
 
-  case mjINT_IMPLICIT:
-    // compute qDeriv
-    mjd_smooth_vel(m, d, /*flg_bias=*/1);
-
-    // gather qLU <- M (lower to full), in scratch: d->qLU holds the forward factorization
+  case mjINT_IMPLICIT: {
+    // assemble qLU = M - dt*qDeriv in scratch: d->qLU holds the forward factorization
+    int nD = m->nD;
     mjtNum* qLU = mjSTACKALLOC(d, nD, mjtNum);
-    mju_gatherMasked(qLU, d->M, m->mapM2D, nD);
-
-    // set qLU = M - dt*qDeriv
-    mju_addToScl(qLU, d->qDeriv, -m->opt.timestep, m->nD);
+    mj_implicitMatrix(m, d, qLU, /*flg_full=*/1);
 
     // set qfrc = qLU * qacc
     mju_mulMatVecSparse(qfrc, qLU, qacc, nv,
                         m->D_rownnz, m->D_rowadr, m->D_colind, /*rowsuper=*/NULL);
     break;
+  }
 
-  case mjINT_IMPLICITFAST:
-    // compute analytical derivative qDeriv; skip rne derivative
-    mjd_smooth_vel(m, d, /*flg_bias=*/0);
-
-    // modified mass matrix: gather qH <- qDeriv (full to lower), in scratch: d->qH holds the
-    // forward factorization
+  case mjINT_IMPLICITFAST: {
+    // assemble qH = M - dt*qDeriv in scratch: d->qH holds the forward factorization
+    int nC = m->nC;
     mjtNum* qH = mjSTACKALLOC(d, nC, mjtNum);
-    mju_gather(qH, d->qDeriv, m->mapD2M, nC);
-
-    // set qH = M - dt*qDeriv
-    mju_addScl(qH, d->M, qH, -m->opt.timestep, nC);
+    mj_implicitMatrix(m, d, qH, /*flg_full=*/0);
 
     // set qfrc = (M - dt*qDeriv) * qacc
-    mju_mulSymVecSparse(qfrc, qH, qacc, m->nv, m->M_rownnz, m->M_rowadr, m->M_colind);
+    mju_mulSymVecSparse(qfrc, qH, qacc, nv, m->M_rownnz, m->M_rowadr, m->M_colind);
 
     // standalone free bodies: overwrite block rows with the unsymmetric local product,
     // including the bias (gyroscopic) derivative, mirroring mj_implicitSkip
@@ -186,6 +161,7 @@ static void discreteAcc(const mjModel* m, mjData* d) {
       mju_mulMatVec(qfrc+adr, A, qacc+adr, 6, 6);
     }
     break;
+  }
 
   }
 
@@ -346,7 +322,6 @@ void mj_inverse(const mjModel* m, mjData* d) {
 //    fwdinv[1] = norm(qfrc_applied + J'*xfrc_applied + qfrc_actuator - qfrc_inverse)
 void mj_compareFwdInv(const mjModel* m, mjData* d) {
   int nv = m->nv, nefc = d->nefc;
-  mjtNum *qforce, *dif, *save_qfrc_constraint, *save_efc_force;
 
   // clear result, return if no constraints
   d->solver_fwdinv[0] = d->solver_fwdinv[1] = 0;
@@ -356,10 +331,10 @@ void mj_compareFwdInv(const mjModel* m, mjData* d) {
 
   // allocate
   mj_markStack(d);
-  qforce = mjSTACKALLOC(d, nv, mjtNum);
-  dif = mjSTACKALLOC(d, nv, mjtNum);
-  save_qfrc_constraint = mjSTACKALLOC(d, nv, mjtNum);
-  save_efc_force = mjSTACKALLOC(d, nefc, mjtNum);
+  mjtNum* qforce = mjSTACKALLOC(d, nv, mjtNum);
+  mjtNum* dif = mjSTACKALLOC(d, nv, mjtNum);
+  mjtNum* save_qfrc_constraint = mjSTACKALLOC(d, nv, mjtNum);
+  mjtNum* save_efc_force = mjSTACKALLOC(d, nefc, mjtNum);
 
   // qforce = qfrc_applied + J'*xfrc_applied + qfrc_actuator
   //  should equal result of inverse dynamics
