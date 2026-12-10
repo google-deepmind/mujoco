@@ -21,8 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <string>
@@ -57,6 +57,78 @@ using std::pow;
 static bool comperr(char* error, const char* msg, int error_sz) {
   mju_strncpy(error, msg, error_sz);
   return false;
+}
+
+
+// return true if doftype uses interpolated lattice or cage nodes
+static bool IsInterpolated(mjtDof doftype) {
+  return doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC;
+}
+
+
+// attach ndof orthogonal slide joints (along x, y, z) to body
+static void AddSlideJoints(mjsBody* body, int ndof) {
+  for (int j = 0; j < ndof; j++) {
+    mjsJoint* jnt = mjs_addJoint(body, nullptr);
+    jnt->type     = mjJNT_SLIDE;
+    mjuu_setvec(jnt->pos, 0, 0, 0);
+    mjuu_setvec(jnt->axis, 0, 0, 0);
+    jnt->axis[j] = 1;
+  }
+}
+
+
+// copy active flexcomp plugin binding onto body
+static void AttachPlugin(mjsBody* body, const mjsPlugin& plugin, const std::string& instance_name) {
+  mjsPlugin* pplugin = &body->plugin;
+  pplugin->active    = true;
+  pplugin->element   = static_cast<mjsElement*>(plugin.element);
+  mjs_setString(pplugin->plugin_name, mjs_getString(plugin.plugin_name));
+  mjs_setString(pplugin->name, instance_name.c_str());
+}
+
+
+// create a free 3-slider body for an unpinned interpolated flex node and append its name
+static mjsBody* AddNodeBody(mjsBody*           parent,
+                            mjsFlex*           pf,
+                            const std::string& flex_name,
+                            int                gi,
+                            int                gj,
+                            int                gk,
+                            const double       pos[3],
+                            double             node_mass,
+                            double             inertiabox) {
+  mjsBody* pb = mjs_addBody(parent, nullptr);
+  mjuu_copyvec(pb->pos, pos, 3);
+  mjuu_zerovec(pb->ipos, 3);
+  pb->mass             = node_mass;
+  pb->inertia[0]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
+  pb->inertia[1]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
+  pb->inertia[2]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
+  pb->explicitinertial = true;
+  AddSlideJoints(pb, 3);
+
+  char txt[100];
+  mju::sprintf_arr(txt, "%s_%d_%d_%d", flex_name.c_str(), gi, gj, gk);
+  mjs_setName(pb->element, txt);
+  mjs_appendString(pf->nodebody, mjs_getName(pb->element)->c_str());
+  return pb;
+}
+
+
+// rescale node body masses and inertias so total mass matches target_mass
+static void NormalizeBodyMasses(const std::vector<mjsBody*>& bodies, double target_mass) {
+  double total_mass = 0;
+  for (mjsBody* pb : bodies) { total_mass += pb->mass; }
+  if (total_mass > 0) {
+    double scale = target_mass / total_mass;
+    for (mjsBody* pb : bodies) {
+      pb->mass       *= scale;
+      pb->inertia[0] *= scale;
+      pb->inertia[1] *= scale;
+      pb->inertia[2] *= scale;
+    }
+  }
 }
 
 
@@ -737,9 +809,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
                    "finer cellcount",
                    error_sz);
   }
-  if (equality == 3 &&
-      (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) &&
-      dflex->elastic2d) {
+  if (equality == 3 && IsInterpolated(doftype) && dflex->elastic2d) {
     return comperr(error,
                    "equality='strain' is not supported for interpolated shells (elastic2d != "
                    "'none'); use elastic2d='both' instead",
@@ -861,8 +931,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   }
   if (type != mjFCOMPTYPE_GRID &&
       !(pingrid.empty() && pingridrange.empty()) &&
-      doftype != mjFCOMPDOF_TRILINEAR &&
-      doftype != mjFCOMPDOF_QUADRATIC) {
+      !IsInterpolated(doftype)) {
     return comperr(error, "Pin grid(range) can only be used with grid or interpolated", error_sz);
   }
   if (dflex->dim == 1 && !(pingrid.empty() && pingridrange.empty())) {
@@ -934,7 +1003,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   // construct pinned array
   int nnode          = 0;
   int count_check[3] = {count[0], count[1], count[2]};
-  if (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) {
+  if (IsInterpolated(doftype)) {
     int order = doftype == mjFCOMPDOF_TRILINEAR ? 1 : 2;
     // cellcount applies to all types (see the nodal mesh below), else single cell
     int cx = 1, cy = 1, cz = 1;
@@ -1119,7 +1188,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
 
   // a single yield strain is also the bending yield strain of non-interpolated 1D rods and 2D
   // shells (including interpolated shells)
-  bool interp = doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC;
+  bool interp = IsInterpolated(doftype);
   if (yield_single && !pf->elastic2d && (interp || (pf->dim != 1 && pf->dim != 2))) {
     pf->stressyield[1] = 0;
   }
@@ -1154,17 +1223,11 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     if (!used[i]) { continue; }
 
     // pinned or trilinear or quadratic: parent body
-    if (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC || pinned[i]) {
+    if (IsInterpolated(doftype) || pinned[i]) {
       mjs_appendString(pf->vertbody, mjs_getName(body->element)->c_str());
 
       // add plugin
-      if (plugin.active) {
-        mjsPlugin* pplugin = &body->plugin;
-        pplugin->active    = true;
-        pplugin->element   = static_cast<mjsElement*>(plugin.element);
-        mjs_setString(pplugin->plugin_name, mjs_getString(plugin.plugin_name));
-        mjs_setString(pplugin->name, plugin_instance_name.c_str());
-      }
+      if (plugin.active) { AttachPlugin(body, plugin, plugin_instance_name); }
     }
 
     // not pinned and not interpolated: new body
@@ -1196,27 +1259,12 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
 
       // add three orthogonal sliders
       else if (doftype == mjFCOMPDOF_FULL) {
-        for (int j = 0; j < 3; j++) {
-          // add joint to body
-          mjsJoint* jnt = mjs_addJoint(pb, nullptr);
-
-          // set properties
-          jnt->type = mjJNT_SLIDE;
-          mjuu_setvec(jnt->pos, 0, 0, 0);
-          mjuu_setvec(jnt->axis, 0, 0, 0);
-          jnt->axis[j] = 1;
-        }
+        AddSlideJoints(pb, 3);
       }
 
       // add two orthogonal sliders (x and y only)
       else if (doftype == mjFCOMPDOF_2D) {
-        for (int j = 0; j < 2; j++) {
-          mjsJoint* jnt = mjs_addJoint(pb, nullptr);
-          jnt->type     = mjJNT_SLIDE;
-          mjuu_setvec(jnt->pos, 0, 0, 0);
-          mjuu_setvec(jnt->axis, 0, 0, 0);
-          jnt->axis[j] = 1;
-        }
+        AddSlideJoints(pb, 2);
       }
 
       // construct body name, add to vertbody
@@ -1233,13 +1281,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       }
 
       // add plugin
-      if (plugin.active) {
-        mjsPlugin* pplugin = &pb->plugin;
-        pplugin->active    = true;
-        pplugin->element   = static_cast<mjsElement*>(plugin.element);
-        mjs_setString(pplugin->plugin_name, mjs_getString(plugin.plugin_name));
-        mjs_setString(pplugin->name, plugin_instance_name.c_str());
-      }
+      if (plugin.active) { AttachPlugin(pb, plugin, plugin_instance_name); }
     }
   }
 
@@ -1301,7 +1343,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
   }
 
   // create nodal mesh for trilinear/quadratic interpolation
-  if (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) {
+  if (IsInterpolated(doftype)) {
     flex->spec.order = doftype == mjFCOMPDOF_TRILINEAR ? 1 : 2;
 
     if (cellcount[0] >= 0) {
@@ -1372,46 +1414,15 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
               continue;
             }
 
-            mjsBody* pb = mjs_addBody(body, nullptr);
-            pb->pos[0]  = px;
-            pb->pos[1]  = py;
-            pb->pos[2]  = pz;
-            mjuu_zerovec(pb->ipos, 3);
-            pb->mass = node_area[c] > mjMINVAL ? node_area[c] : 1.0;
-            node_bodies.push_back(pb);
-
-            pb->inertia[0]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
-            pb->inertia[1]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
-            pb->inertia[2]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
-            pb->explicitinertial = true;
-
-            for (int d = 0; d < 3; d++) {
-              mjsJoint* jnt = mjs_addJoint(pb, nullptr);
-              jnt->type     = mjJNT_SLIDE;
-              mjuu_setvec(jnt->pos, 0, 0, 0);
-              mjuu_setvec(jnt->axis, 0, 0, 0);
-              jnt->axis[d] = 1;
-            }
-
-            char txt[100];
-            mju::sprintf_arr(txt, "%s_%d_%d_%d", name.c_str(), gi, gj, gk);
-            mjs_setName(pb->element, txt);
-            mjs_appendString(pf->nodebody, mjs_getName(pb->element)->c_str());
+            double npos[3]   = {px, py, pz};
+            double node_mass = node_area[c] > mjMINVAL ? node_area[c] : 1.0;
+            node_bodies.push_back(
+                AddNodeBody(body, pf, name, gi, gj, gk, npos, node_mass, inertiabox));
           }
         }
       }
 
-      double total_mass = 0;
-      for (mjsBody* pb : node_bodies) { total_mass += pb->mass; }
-      if (total_mass > 0) {
-        double mass_scale = mass / total_mass;
-        for (mjsBody* pb : node_bodies) {
-          pb->mass       *= mass_scale;
-          pb->inertia[0] *= mass_scale;
-          pb->inertia[1] *= mass_scale;
-          pb->inertia[2] *= mass_scale;
-        }
-      }
+      NormalizeBodyMasses(node_bodies, mass);
       if (!centered) { mjs_setDouble(pf->node, node.data(), node.size()); }
     } else {
       // volume mode: 3D lattice with empty-cell pruning
@@ -1450,56 +1461,29 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
               continue;
             }
 
-            mjsBody* pb = mjs_addBody(body, nullptr);
-            pb->pos[0]  = px;
-            pb->pos[1]  = py;
-            pb->pos[2]  = pz;
-            mjuu_zerovec(pb->ipos, 3);
-            pb->mass = flex->NodeMassWeight(gi, gj, gk);
-            node_bodies.push_back(pb);
-
-            pb->inertia[0]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
-            pb->inertia[1]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
-            pb->inertia[2]       = pb->mass * (2.0 * inertiabox * inertiabox) / 3.0;
-            pb->explicitinertial = true;
-
-            for (int d = 0; d < 3; d++) {
-              mjsJoint* jnt = mjs_addJoint(pb, nullptr);
-              jnt->type     = mjJNT_SLIDE;
-              mjuu_setvec(jnt->pos, 0, 0, 0);
-              mjuu_setvec(jnt->axis, 0, 0, 0);
-              jnt->axis[d] = 1;
-            }
-
-            char txt[100];
-            mju::sprintf_arr(txt, "%s_%d_%d_%d", name.c_str(), gi, gj, gk);
-            mjs_setName(pb->element, txt);
-            mjs_appendString(pf->nodebody, mjs_getName(pb->element)->c_str());
+            double npos[3] = {px, py, pz};
+            node_bodies.push_back(AddNodeBody(body,
+                                              pf,
+                                              name,
+                                              gi,
+                                              gj,
+                                              gk,
+                                              npos,
+                                              flex->NodeMassWeight(gi, gj, gk),
+                                              inertiabox));
 
             idx++;
           }
         }
       }
 
-      double total_mass = 0;
-      for (mjsBody* pb : node_bodies) { total_mass += pb->mass; }
-      if (total_mass > 0) {
-        double mass_scale = mass / total_mass;
-        for (mjsBody* pb : node_bodies) {
-          pb->mass       *= mass_scale;
-          pb->inertia[0] *= mass_scale;
-          pb->inertia[1] *= mass_scale;
-          pb->inertia[2] *= mass_scale;
-        }
-      }
+      NormalizeBodyMasses(node_bodies, mass);
 
       if (!centered) { mjs_setDouble(pf->node, node.data(), node.size()); }
     }
   }
 
-  if (!centered || doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) {
-    mjs_setDouble(pf->vert, point.data(), point.size());
-  }
+  if (!centered || IsInterpolated(doftype)) { mjs_setDouble(pf->vert, point.data(), point.size()); }
 
   // create equality constraints
   if (equality) {
@@ -1543,7 +1527,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
 
 // get point id from grid coordinates
 int mjCFlexcomp::GridID(int ix, int iy) {
-  if (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) {
+  if (IsInterpolated(doftype)) {
     int order = doftype == mjFCOMPDOF_TRILINEAR ? 1 : 2;
     int cy    = cellcount[0] >= 0 ? cellcount[1] : 1;
     return ix * (cy * order + 1) + iy;
@@ -1551,7 +1535,7 @@ int mjCFlexcomp::GridID(int ix, int iy) {
   return ix * count[1] + iy;
 }
 int mjCFlexcomp::GridID(int ix, int iy, int iz) {
-  if (doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC) {
+  if (IsInterpolated(doftype)) {
     int order = doftype == mjFCOMPDOF_TRILINEAR ? 1 : 2;
     int cy    = cellcount[0] >= 0 ? cellcount[1] : 1;
     int cz    = cellcount[0] >= 0 ? cellcount[2] : 1;
@@ -1590,7 +1574,7 @@ static void AppendMeshSpec(const mjsMesh&       mesh,
 // whether a grid or disc needs texture coordinates: to render a material, or as the material
 // axes of a 2D membrane whose shear modulus is given (gen_texcoord: it may be given later)
 static bool NeedTexcoord(const mjsFlex* flex, int dim, mjtDof doftype, bool gen_texcoord) {
-  bool interp = doftype == mjFCOMPDOF_TRILINEAR || doftype == mjFCOMPDOF_QUADRATIC;
+  bool interp = IsInterpolated(doftype);
   bool axes   = dim == 2 && !interp && (gen_texcoord || (flex->shear > 0 && flex->elastic2d >= 2));
   return !flex->material->empty() || axes;
 }
@@ -1882,6 +1866,11 @@ struct Stencil2D {
   static constexpr int kNumEdges          = 3;
   static constexpr int kNumVerts          = 3;
   static constexpr int kNumFaces          = 2;
+  static constexpr int edge[kNumEdges][2] = {
+      {1, 2},
+      {2, 0},
+      {0, 1}
+  };
   static constexpr int face[kNumVerts][2] = {
       {1, 2},
       {2, 0},
@@ -2241,25 +2230,20 @@ void ComputeSNH(std::vector<double>&       stiffness,
 
 }  // namespace
 
-// local triangle numbering
-constexpr int kNumEdges          = Stencil2D::kNumEdges;
-constexpr int kNumVerts          = Stencil2D::kNumVerts;
-constexpr int edge[kNumEdges][2] = {
-    {1, 2},
-    {2, 0},
-    {0, 1}
-};
-
 // create map from triangles to vertices and edges and from edges to vertices
 static void CreateFlapStencil(std::vector<StencilFlap>& flaps,
                               const std::vector<int>&   simplex,
                               const std::vector<int>&   edgeidx) {
+  constexpr int kTriEdges = Stencil2D::kNumEdges;
+  constexpr int kTriVerts = Stencil2D::kNumVerts;
+  const auto&   tri_edge  = Stencil2D::edge;
+
   // populate stencil
   int                    ne = 0;
-  int                    nt = simplex.size() / kNumVerts;
+  int                    nt = simplex.size() / kTriVerts;
   std::vector<Stencil2D> elements(nt);
   for (int t = 0; t < nt; t++) {
-    for (int v = 0; v < kNumVerts; v++) { elements[t].vertices[v] = simplex[kNumVerts * t + v]; }
+    for (int v = 0; v < kTriVerts; v++) { elements[t].vertices[v] = simplex[kTriVerts * t + v]; }
   }
 
   // map from edge vertices to their index in `edges` vector
@@ -2270,9 +2254,9 @@ static void CreateFlapStencil(std::vector<StencilFlap>& flaps,
     int* v = elements[t].vertices;
 
     // compute edges to vertices map for fast computations
-    for (int e = 0; e < kNumEdges; e++) {
-      auto pair =
-          std::pair(std::min(v[edge[e][0]], v[edge[e][1]]), std::max(v[edge[e][0]], v[edge[e][1]]));
+    for (int e = 0; e < kTriEdges; e++) {
+      auto pair = std::pair(std::min(v[tri_edge[e][0]], v[tri_edge[e][1]]),
+                            std::max(v[tri_edge[e][0]], v[tri_edge[e][1]]));
 
       // if edge is already present in the vector only store its index
       auto [it, inserted] = edge_indices.insert({pair, ne});
@@ -2284,18 +2268,18 @@ static void CreateFlapStencil(std::vector<StencilFlap>& flaps,
         // this order, to the vertices listed in flex_edge
         flap.vertices[0] = pair.first;
         flap.vertices[1] = pair.second;
-        flap.vertices[2] = v[(edge[e][1] + 1) % 3];
+        flap.vertices[2] = v[(tri_edge[e][1] + 1) % 3];
         flap.vertices[3] = -1;
         flaps.push_back(flap);
         elements[t].edges[e] = ne++;
       } else {
         elements[t].edges[e]          = it->second;
-        flaps[it->second].vertices[3] = v[(edge[e][1] + 1) % 3];
+        flaps[it->second].vertices[3] = v[(tri_edge[e][1] + 1) % 3];
       }
 
       // double check that the edge indices are consistent
       if (!edgeidx.empty()) {
-        if (elements[t].edges[e] != edgeidx[kNumEdges * t + e]) {
+        if (elements[t].edges[e] != edgeidx[kTriEdges * t + e]) {
           mju_error("edge indices do not match in CreateFlapStencil");
         }
       }
@@ -4027,10 +4011,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   }
 
   // no elemtexcoord: copy from elements
-  if (elemtexcoord_.empty() && !texcoord_.empty()) {
-    elemtexcoord_.assign((dim + 1) * nelem, 0);
-    memcpy(elemtexcoord_.data(), elem_.data(), (dim + 1) * nelem * sizeof(int));
-  }
+  if (elemtexcoord_.empty() && !texcoord_.empty()) { elemtexcoord_ = elem_; }
 
   // resolve material name(s)
   if (!material_.empty() && material_.size() != 1 && (int)material_.size() != nelem) {
@@ -4089,25 +4070,27 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   }
 
   // determine centered if not already set
-  if (!centered && !interpolated) {
-    centered = true;
-    for (const auto& vert : vert_) {
-      if (vert != 0) {
+  if (!centered) {
+    const std::vector<double>& coords = interpolated ? node_ : vert_;
+    centered                          = true;
+    for (double coord : coords) {
+      if (coord != 0) {
         centered = false;
         break;
       }
     }
   }
 
-  if (!centered && interpolated) {
-    centered = true;
-    for (const auto& node : node_) {
-      if (node != 0) {
-        centered = false;
-        break;
-      }
+  // true if body has no geoms or child bodies and only slide joints (exact count if > 0)
+  auto is_free_slide_only = [](const mjCBody* body, int required_joints = 0) {
+    bool count_ok = required_joints > 0 ? static_cast<int>(body->joints.size()) == required_joints
+                                        : !body->joints.empty();
+    if (!count_ok || !body->geoms.empty() || !body->bodies.empty()) { return false; }
+    for (const mjCJoint* jnt : body->joints) {
+      if (jnt->spec.type != mjJNT_SLIDE) { return false; }
     }
-  }
+    return true;
+  };
 
   // disallow joint damping on free flex vertex/node bodies
   if (!rigid) {
@@ -4117,15 +4100,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     for (int bid : bodyids) {
       if (body_count[bid] != 1) continue;
       mjCBody* pbody = model->Bodies()[bid];
-      if (pbody->joints.empty() || !pbody->geoms.empty() || !pbody->bodies.empty()) { continue; }
-      bool all_slide = true;
-      for (const mjCJoint* jnt : pbody->joints) {
-        if (jnt->spec.type != mjJNT_SLIDE) {
-          all_slide = false;
-          break;
-        }
-      }
-      if (!all_slide) continue;
+      if (!is_free_slide_only(pbody)) { continue; }
       for (const mjCJoint* jnt : pbody->joints) {
         bool has_damping = (jnt->spec.springdamper[0] > 0 && jnt->spec.springdamper[1] > 0);
         for (int p = 0; p <= mjNPOLY; p++) {
@@ -4144,20 +4119,24 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     }
   }
 
-  // compute global vertex positions
-  vertxpos = std::vector<double>(3 * nvert);
-  for (int i = 0; i < nvert; i++) {
-    // get body id, set vertxpos = body.xpos0
-    int b = vertbodyid.size() == 1 ? vertbodyid[0] : vertbodyid[i];
-    mjuu_copyvec(vertxpos.data() + 3 * i, model->Bodies()[b]->xpos0, 3);
-
-    // add vertex offset within body if not centered
-    if (!centered || interpolated) {
-      double offset[3];
-      mjuu_rotVecQuat(offset, vert_.data() + 3 * i, model->Bodies()[b]->xquat0);
-      mjuu_addtovec(vertxpos.data() + 3 * i, offset, 3);
+  // compute global vertex and node positions
+  auto global_positions = [this](int                        count,
+                                 const std::vector<int>&    bodyid,
+                                 const std::vector<double>& local_pos,
+                                 bool                       add_offset) {
+    std::vector<double> xpos(3 * count);
+    for (int i = 0; i < count; i++) {
+      int b = bodyid.size() == 1 ? bodyid[0] : bodyid[i];
+      mjuu_copyvec(xpos.data() + 3 * i, model->Bodies()[b]->xpos0, 3);
+      if (add_offset) {
+        double offset[3];
+        mjuu_rotVecQuat(offset, local_pos.data() + 3 * i, model->Bodies()[b]->xquat0);
+        mjuu_addtovec(xpos.data() + 3 * i, offset, 3);
+      }
     }
-  }
+    return xpos;
+  };
+  vertxpos = global_positions(nvert, vertbodyid, vert_, !centered || interpolated);
 
   if (interpolated) {
     // this should happen in ResolveReferences but we need a body id in this loop to compute
@@ -4165,20 +4144,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     vertbodyid.assign(nvert, -1);
   }
 
-  // compute global node positions
-  std::vector<double> nodexpos = std::vector<double>(3 * nnode);
-  for (int i = 0; i < nnode; i++) {
-    // get body id, set nodexpos = body.xpos0
-    int b = nodebodyid[i];
-    mjuu_copyvec(nodexpos.data() + 3 * i, model->Bodies()[b]->xpos0, 3);
-
-    // add node offset within body if not centered
-    if (!centered) {
-      double offset[3];
-      mjuu_rotVecQuat(offset, node_.data() + 3 * i, model->Bodies()[b]->xquat0);
-      mjuu_addtovec(nodexpos.data() + 3 * i, offset, 3);
-    }
-  }
+  std::vector<double> nodexpos = global_positions(nnode, nodebodyid, node_, !centered);
 
   // compute unrotated node positions for stiffness computation
   double              R0[9]          = {1, 0, 0, 0, 1, 0, 0, 0, 1};  // identity by default
@@ -4202,13 +4168,9 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       mjuu_crossvec(nrm, v01, v02);
       if (mjuu_dot3(nrm, v03) > 0) {
         // flip orientation
-        int tmp                  = elem_[e * (dim + 1) + 1];
-        elem_[e * (dim + 1) + 1] = elem_[e * (dim + 1) + 2];
-        elem_[e * (dim + 1) + 2] = tmp;
+        std::swap(elem_[e * (dim + 1) + 1], elem_[e * (dim + 1) + 2]);
         if (!elemtexcoord_.empty()) {
-          int ttmp                         = elemtexcoord_[e * (dim + 1) + 1];
-          elemtexcoord_[e * (dim + 1) + 1] = elemtexcoord_[e * (dim + 1) + 2];
-          elemtexcoord_[e * (dim + 1) + 2] = ttmp;
+          std::swap(elemtexcoord_[e * (dim + 1) + 1], elemtexcoord_[e * (dim + 1) + 2]);
         }
       }
     }
@@ -4598,14 +4560,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
 
     auto has_free_node_body = [&](int bid) {
       if (bid <= 0 || supported_bodies.count(bid)) { return false; }
-      const mjCBody* pbody = model->Bodies()[bid];
-      if (pbody->joints.empty() || !pbody->geoms.empty() || !pbody->bodies.empty()) {
-        return false;
-      }
-      for (const mjCJoint* jnt : pbody->joints) {
-        if (jnt->spec.type != mjJNT_SLIDE) { return false; }
-      }
-      return true;
+      return is_free_slide_only(model->Bodies()[bid]);
     };
 
     for (mjCFlex* f : model->Flexes()) {
@@ -4633,41 +4588,25 @@ void mjCFlex::Compile(const mjVFS* vfs) {
 
   // disallow joints on the parent/ancestor body of an unpinned 3-slider flex
   if (!rigid) {
-    auto free_slider_parent = [&](int bid) -> const mjCBody* {
-      if (bid <= 0) { return nullptr; }
-      const mjCBody* pbody = model->Bodies()[bid];
-      if (pbody->joints.size() != 3 || !pbody->geoms.empty() || !pbody->bodies.empty()) {
-        return nullptr;
-      }
-      for (const mjCJoint* jnt : pbody->joints) {
-        if (jnt->spec.type != mjJNT_SLIDE) { return nullptr; }
-      }
-      return pbody->parent;
-    };
-
     const mjCBody* common_parent    = nullptr;
     bool           all_free_sliders = true;
     int            num_active       = 0;
-
-    if (!interpolated) {
-      for (int bid : vertbodyid) {
-        const mjCBody* parent = free_slider_parent(bid);
-        if (!parent || (common_parent && parent != common_parent)) {
-          all_free_sliders = false;
-          break;
-        }
-        common_parent = parent;
-        num_active++;
+    auto           check_body       = [&](int bid) {
+      const mjCBody* pbody  = bid > 0 ? model->Bodies()[bid] : nullptr;
+      const mjCBody* parent = (pbody && is_free_slide_only(pbody, 3)) ? pbody->parent : nullptr;
+      if (!parent || (common_parent && parent != common_parent)) {
+        all_free_sliders = false;
+        return false;
       }
-    } else if (elastic2d) {
-      for (int bid : nodebodyid) {
-        const mjCBody* parent = free_slider_parent(bid);
-        if (!parent || (common_parent && parent != common_parent)) {
-          all_free_sliders = false;
-          break;
-        }
-        common_parent = parent;
-        num_active++;
+      common_parent = parent;
+      num_active++;
+      return true;
+    };
+
+    if (!interpolated || elastic2d) {
+      const std::vector<int>& bodyids = interpolated ? nodebodyid : vertbodyid;
+      for (int bid : bodyids) {
+        if (!check_body(bid)) { break; }
       }
     } else {
       int cx = spec.cellcount[0], cy = spec.cellcount[1], cz = spec.cellcount[2];
@@ -4678,14 +4617,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
         for (int gj = 0; gj < ny && all_free_sliders; gj++) {
           for (int gk = 0; gk < nz && all_free_sliders; gk++) {
             if (NodeInEmptyCells(gi, gj, gk)) { continue; }
-            int            idx    = gi * ny * nz + gj * nz + gk;
-            const mjCBody* parent = free_slider_parent(nodebodyid[idx]);
-            if (!parent || (common_parent && parent != common_parent)) {
-              all_free_sliders = false;
-              break;
-            }
-            common_parent = parent;
-            num_active++;
+            check_body(nodebodyid[gi * ny * nz + gj * nz + gk]);
           }
         }
       }
@@ -4994,10 +4926,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
 
   // store node positions in unrotated (body-local) frame
   // this ensures the runtime displacement refpos - R^{-1}*x is zero at rest
-  node0_.assign(3 * nnode, 0);
-  for (int i = 0; i < nnode; i++) {
-    mjuu_copyvec(node0_.data() + 3 * i, nodexpos_local.data() + 3 * i, 3);
-  }
+  node0_ = std::move(nodexpos_local);
 }
 
 
@@ -6614,71 +6543,32 @@ void mjCFlex::CreateShell() {
     std::vector<int> el;
     el.assign(elem_.begin() + n, elem_.begin() + n + dim + 1);
 
+    auto add_frag = [&](int slot, std::initializer_list<int> verts) {
+      auto& dst = fragspec[n + slot];
+      dst.insert(dst.end(), verts);
+      dst.push_back(e);
+      dst.insert(dst.end(), verts);
+    };
+
     // line: 2 vertex fragments
     if (dim == 1) {
-      fragspec[n].push_back(el[0]);
-      fragspec[n].push_back(e);
-      fragspec[n].push_back(el[0]);
-
-      fragspec[n + 1].push_back(el[1]);
-      fragspec[n + 1].push_back(e);
-      fragspec[n + 1].push_back(el[1]);
+      add_frag(0, {el[0]});
+      add_frag(1, {el[1]});
     }
 
     // triangle: 3 edge fragments
     else if (dim == 2) {
-      fragspec[n].push_back(el[0]);
-      fragspec[n].push_back(el[1]);
-      fragspec[n].push_back(e);
-      fragspec[n].push_back(el[0]);
-      fragspec[n].push_back(el[1]);
-
-      fragspec[n + 2].push_back(el[1]);
-      fragspec[n + 2].push_back(el[2]);
-      fragspec[n + 2].push_back(e);
-      fragspec[n + 2].push_back(el[1]);
-      fragspec[n + 2].push_back(el[2]);
-
-      fragspec[n + 1].push_back(el[2]);
-      fragspec[n + 1].push_back(el[0]);
-      fragspec[n + 1].push_back(e);
-      fragspec[n + 1].push_back(el[2]);
-      fragspec[n + 1].push_back(el[0]);
+      add_frag(0, {el[0], el[1]});
+      add_frag(2, {el[1], el[2]});
+      add_frag(1, {el[2], el[0]});
     }
 
-    // tetrahedron: 4 face fragments
+    // tetrahedron: 4 face fragments (outward for negatively-oriented tets; slot order 0, 2, 1, 3)
     else {
-      fragspec[n].push_back(el[0]);
-      fragspec[n].push_back(el[1]);
-      fragspec[n].push_back(el[2]);
-      fragspec[n].push_back(e);
-      fragspec[n].push_back(el[0]);
-      fragspec[n].push_back(el[1]);
-      fragspec[n].push_back(el[2]);
-
-      fragspec[n + 2].push_back(el[0]);
-      fragspec[n + 2].push_back(el[2]);
-      fragspec[n + 2].push_back(el[3]);
-      fragspec[n + 2].push_back(e);
-      fragspec[n + 2].push_back(el[0]);
-      fragspec[n + 2].push_back(el[2]);
-      fragspec[n + 2].push_back(el[3]);
-
-      fragspec[n + 1].push_back(el[0]);
-      fragspec[n + 1].push_back(el[3]);
-      fragspec[n + 1].push_back(el[1]);
-      fragspec[n + 1].push_back(e);
-      fragspec[n + 1].push_back(el[0]);
-      fragspec[n + 1].push_back(el[3]);
-      fragspec[n + 1].push_back(el[1]);
-
-      fragspec[n + 3].push_back(el[1]);
-      fragspec[n + 3].push_back(el[3]);
-      fragspec[n + 3].push_back(el[2]);
-      fragspec[n + 3].push_back(e);
-      fragspec[n + 3].push_back(el[1]);
-      fragspec[n + 3].push_back(el[3]);
-      fragspec[n + 3].push_back(el[2]);
+      add_frag(0, {el[0], el[1], el[2]});
+      add_frag(2, {el[0], el[2], el[3]});
+      add_frag(1, {el[0], el[3], el[1]});
+      add_frag(3, {el[1], el[3], el[2]});
     }
   }
 
