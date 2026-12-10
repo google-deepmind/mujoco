@@ -2592,6 +2592,83 @@ int mj_effActuatorPossible(const mjModel* m, int i) {
 }
 
 
+// runtime option validation for the discrete integrator
+void mj_checkDiscrete(const mjModel* m) {
+  // the IPC contact mode is a mode of the discrete integrator: its inner solves are the
+  // discrete solve, so no other integrator can host it
+  if (mjENABLED(mjENBL_IPC) && m->opt.integrator != mjINT_DISCRETE) {
+    mjERROR("flag ipc requires integrator='discrete'");
+  }
+
+  // the inner solves use a primal solver (Newton or CG) over the monolithic problem
+  if (mjENABLED(mjENBL_IPC) && m->opt.solver != mjSOL_NEWTON && m->opt.solver != mjSOL_CG) {
+    mjERROR("flag ipc requires solver='Newton' or 'CG'");
+  }
+
+  // inverse dynamics is not supported under the flag (discreteAcc), and this option runs it
+  // on every step
+  if (mjENABLED(mjENBL_IPC) && mjENABLED(mjENBL_FWDINV)) {
+    mjERROR("flag ipc does not support flag fwdinv: inverse dynamics is not available");
+  }
+
+  // the IPC step appends every articulated tree to its solve and writes the result back, with no
+  // notion of a sleeping tree; sleeping bodies are also invisible to its flex broad phase
+  if (mjENABLED(mjENBL_IPC) && mjENABLED(mjENBL_SLEEP)) {
+    mjERROR("flag ipc does not support flag sleep");
+  }
+
+  // SNH and passive flex contact require the discrete integrator's effective metric
+  if (!mj_isMetric(m)) {
+    for (int f=0; f < m->nflex; f++) {
+      int stiffnessadr = m->flex_stiffnessadr[f];
+      if (!m->flex_interp[f] && m->flex_dim[f] == 3 && stiffnessadr >= 0 &&
+          m->flex_stiffness[stiffnessadr+21] != 0) {
+        mjERROR("stable Neo-Hookean elasticity requires integrator='discrete'");
+      }
+      if (mj_effFlexContactPossible(m, f)) {
+        mjERROR("passive flex contact requires an integrator with the effective metric: "
+                "set integrator='discrete'");
+      }
+    }
+
+    // until the discrete integrator, flex elasticity was integrated implicitly under
+    // implicit and implicitfast; those models need the metric. Euler and RK4 always
+    // integrated it explicitly and still do
+    if (m->opt.integrator == mjINT_IMPLICIT || m->opt.integrator == mjINT_IMPLICITFAST) {
+      for (int f=0; f < m->nflex; f++) {
+        if (mj_effFlexStiffPossible(m, f)) {
+          mjERROR("flex elasticity is no longer integrated implicitly under "
+                  "integrator='implicit' and 'implicitfast': set "
+                  "integrator='discrete', or 'Euler' with a small timestep");
+        }
+      }
+    }
+    return;
+  }
+  for (int f=0; f < m->nflex; f++) {
+    if (!m->flex_rigid[f] && (m->flex_edgestiffness[f] != 0 || m->flex_edgedamping[f] != 0)) {
+      mjERROR("discrete integrator: flex edge stiffness and damping are not supported; "
+              "use <elasticity> or <edge equality> instead");
+    }
+  }
+  if (mj_isDual(m)) {
+    // the dual solvers assemble the constraint-space AR from an explicit factorization of
+    // the metric, and the only factor is the qH backbone. Under PGS the tendon and
+    // actuator classes are therefore excluded from the metric and integrate explicitly
+    // (mj_effCouplings), and the backbone IS the metric; under a primal solver without
+    // mjENBL_PRIMALNOSLIP, the noslip post-pass consumes the backbone AR as an approximation.
+    // Flex cannot be excluded: explicit flex elasticity is the divergence the metric exists
+    // to prevent
+    if (mj_effFlexAny(m)) {
+      mjERROR("discrete integrator: PGS and noslip not yet supported with flex");
+    }
+  }
+  if (mjENABLED(mjENBL_SLEEP) && mjDISABLED(mjDSBL_ISLAND)) {
+    mjERROR("discrete integrator: sleep without islands not yet supported");
+  }
+}
+
+
 //-------------------------- flex elasticity -------------------------------------------------------
 
 // temporary spectral representation of one projected material Hessian in the

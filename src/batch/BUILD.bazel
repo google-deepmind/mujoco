@@ -32,9 +32,11 @@ cc_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//:libmujoco_hdrs",
+        "//src/engine:engine_core_util",
         "//src/engine:engine_forward",
         "//src/engine:engine_io",
         "//src/engine:engine_setconst",
+        "//src/engine:engine_step",
         "//src/engine:engine_util_errmem",
     ],
     alwayslink = True,

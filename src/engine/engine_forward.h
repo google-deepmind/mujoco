@@ -24,22 +24,7 @@
 extern "C" {
 #endif
 
-// check positions, velocities, accelerations; reset if bad
-MJAPI void mj_checkPos(const mjModel* m, mjData* d);
-MJAPI void mj_checkVel(const mjModel* m, mjData* d);
-MJAPI void mj_checkAcc(const mjModel* m, mjData* d);
-
-
 //-------------------------------- top-level API ---------------------------------------------------
-
-// advance simulation: use control callback, no external force, RK4 available
-MJAPI void mj_step(const mjModel* m, mjData* d);
-
-// advance simulation in two steps: before external force/control is set by user
-MJAPI void mj_step1(const mjModel* m, mjData* d);
-
-// advance simulation in two steps: after external force/control is set by user
-MJAPI void mj_step2(const mjModel* m, mjData* d);
 
 // forward dynamics
 MJAPI void mj_forward(const mjModel* m, mjData* d);
@@ -81,9 +66,6 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor);
 // discrete integrator: the solver's qacc is the step map, advance directly
 void mj_discrete(const mjModel* m, mjData* d);
 
-// runtime option validation for the discrete integrator: mjERROR on unsupported combinations
-void mj_checkDiscrete(const mjModel* m);
-
 // return 1 if Euler implicit damping is enabled and applies to any indexed (or all) dofs
 int mj_hasEulerDamping(const mjModel* m, const int* index, int nv);
 
@@ -113,6 +95,15 @@ MJAPI void mj_fwdAcceleration(const mjModel* m, mjData* d);
 
 // forward constraint
 MJAPI void mj_fwdConstraint(const mjModel* m, mjData* d);
+
+// effective actuation, deferred discrete constraint prep, and smooth acceleration;
+// returns skip mode (0/1/2, see mj_effSkipQaccSmooth; threaded into mj_fwdConstraintStage)
+int mj_fwdMetricAcc(const mjModel* m, mjData* d, int flg_diag);
+
+// the constraint stage, unless the IPC mode owns it (ipcSkipConstraint): then qacc stays at the
+// free-flight acceleration, the integrator computes the step and recomputes the acceleration-stage
+// sensors from it (mj_ipc)
+void mj_fwdConstraintStage(const mjModel* m, mjData* d, int skip_smooth);
 
 #ifdef __cplusplus
 }

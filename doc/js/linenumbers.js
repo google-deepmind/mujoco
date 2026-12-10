@@ -24,6 +24,7 @@ const SRCS = [
   'engine/engine_sensor.c',
   'engine/engine_setconst.c',
   'engine/engine_sleep.c',
+  'engine/engine_step.c',
   'engine/engine_support.c',
   'engine/engine_thread.cc',
   'engine/engine_util_blas.c',

@@ -23,12 +23,12 @@
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
 #include "engine/engine_core_smooth.h"
 #include "engine/engine_core_util.h"
-#include "engine/engine_forward.h"
 #include "engine/engine_io.h"
 #include "engine/engine_memory.h"
 #include "engine/engine_metric.h"
 #include "engine/engine_sleep.h"
 #include "engine/engine_sort.h"
+#include "engine/engine_step.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"

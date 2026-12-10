@@ -29,9 +29,6 @@
 #include "engine/engine_core_util.h"
 #include "engine/engine_derivative.h"
 #include "engine/engine_inline.h"
-#include "engine/engine_inverse.h"
-#include "engine/engine_io.h"
-#include "engine/engine_ipc.h"
 #include "engine/engine_island.h"
 #include "engine/engine_macro.h"
 #include "engine/engine_memory.h"
@@ -49,68 +46,6 @@
 #include "engine/engine_util_solve.h"
 #include "engine/engine_util_sparse.h"
 #include "engine/engine_util_spatial.h"
-
-
-//--------------------------- check values ---------------------------------------------------------
-
-// emit warning for a bad state value and auto-reset mjData unless disabled; return 1 if reset
-static int warnAndReset(const mjModel* m, mjData* d, int warn, int idx) {
-  mj_warning(d, warn, idx);
-  if (!mjDISABLED(mjDSBL_AUTORESET)) {
-    mj_resetData(m, d);
-    d->warning[warn].number++;
-    d->warning[warn].lastinfo = idx;
-    return 1;
-  }
-  return 0;
-}
-
-
-// check positions, reset if bad
-void mj_checkPos(const mjModel* m, mjData* d) {
-  int nq = m->nq;
-  const mjtNum* qpos = d->qpos;
-  for (int i=0; i < nq; i++) {
-    if (mju_isBad(qpos[i])) {
-      warnAndReset(m, d, mjWARN_BADQPOS, i);
-      return;
-    }
-  }
-}
-
-
-// check velocities, reset if bad
-void mj_checkVel(const mjModel* m, mjData* d) {
-  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
-  int nv = sleep_filter ? d->nv_awake : m->nv;
-
-  for (int j=0; j < nv; j++) {
-    int i = sleep_filter ? d->dof_awake_ind[j] : j;
-
-    if (mju_isBad(d->qvel[i])) {
-      warnAndReset(m, d, mjWARN_BADQVEL, i);
-      return;
-    }
-  }
-}
-
-
-// check accelerations, reset if bad
-void mj_checkAcc(const mjModel* m, mjData* d) {
-  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
-  int nv = sleep_filter ? d->nv_awake : m->nv;
-
-  for (int j=0; j < nv; j++) {
-    int i = sleep_filter ? d->dof_awake_ind[j] : j;
-
-    if (mju_isBad(d->qacc[i])) {
-      if (warnAndReset(m, d, mjWARN_BADQACC, i)) {
-        mj_forward(m, d);
-      }
-      return;
-    }
-  }
-}
 
 
 //-------------------------- solver components -----------------------------------------------------
@@ -2483,83 +2418,6 @@ void mj_RungeKutta(const mjModel* m, mjData* d, int N) {
 }
 
 
-// runtime option validation for the discrete integrator
-void mj_checkDiscrete(const mjModel* m) {
-  // the IPC contact mode is a mode of the discrete integrator: its inner solves are the
-  // discrete solve, so no other integrator can host it
-  if (mjENABLED(mjENBL_IPC) && m->opt.integrator != mjINT_DISCRETE) {
-    mjERROR("flag ipc requires integrator='discrete'");
-  }
-
-  // the inner solves use a primal solver (Newton or CG) over the monolithic problem
-  if (mjENABLED(mjENBL_IPC) && m->opt.solver != mjSOL_NEWTON && m->opt.solver != mjSOL_CG) {
-    mjERROR("flag ipc requires solver='Newton' or 'CG'");
-  }
-
-  // inverse dynamics is not supported under the flag (discreteAcc), and this option runs it
-  // on every step
-  if (mjENABLED(mjENBL_IPC) && mjENABLED(mjENBL_FWDINV)) {
-    mjERROR("flag ipc does not support flag fwdinv: inverse dynamics is not available");
-  }
-
-  // the IPC step appends every articulated tree to its solve and writes the result back, with no
-  // notion of a sleeping tree; sleeping bodies are also invisible to its flex broad phase
-  if (mjENABLED(mjENBL_IPC) && mjENABLED(mjENBL_SLEEP)) {
-    mjERROR("flag ipc does not support flag sleep");
-  }
-
-  // SNH and passive flex contact require the discrete integrator's effective metric
-  if (!mj_isMetric(m)) {
-    for (int f=0; f < m->nflex; f++) {
-      int stiffnessadr = m->flex_stiffnessadr[f];
-      if (!m->flex_interp[f] && m->flex_dim[f] == 3 && stiffnessadr >= 0 &&
-          m->flex_stiffness[stiffnessadr+21] != 0) {
-        mjERROR("stable Neo-Hookean elasticity requires integrator='discrete'");
-      }
-      if (mj_effFlexContactPossible(m, f)) {
-        mjERROR("passive flex contact requires an integrator with the effective metric: "
-                "set integrator='discrete'");
-      }
-    }
-
-    // until the discrete integrator, flex elasticity was integrated implicitly under
-    // implicit and implicitfast; those models need the metric. Euler and RK4 always
-    // integrated it explicitly and still do
-    if (m->opt.integrator == mjINT_IMPLICIT || m->opt.integrator == mjINT_IMPLICITFAST) {
-      for (int f=0; f < m->nflex; f++) {
-        if (mj_effFlexStiffPossible(m, f)) {
-          mjERROR("flex elasticity is no longer integrated implicitly under "
-                  "integrator='implicit' and 'implicitfast': set "
-                  "integrator='discrete', or 'Euler' with a small timestep");
-        }
-      }
-    }
-    return;
-  }
-  for (int f=0; f < m->nflex; f++) {
-    if (!m->flex_rigid[f] && (m->flex_edgestiffness[f] != 0 || m->flex_edgedamping[f] != 0)) {
-      mjERROR("discrete integrator: flex edge stiffness and damping are not supported; "
-              "use <elasticity> or <edge equality> instead");
-    }
-  }
-  if (mj_isDual(m)) {
-    // the dual solvers assemble the constraint-space AR from an explicit factorization of
-    // the metric, and the only factor is the qH backbone. Under PGS the tendon and
-    // actuator classes are therefore excluded from the metric and integrate explicitly
-    // (mj_effCouplings), and the backbone IS the metric; under a primal solver without
-    // mjENBL_PRIMALNOSLIP, the noslip post-pass consumes the backbone AR as an approximation.
-    // Flex cannot be excluded: explicit flex elasticity is the divergence the metric exists
-    // to prevent
-    if (mj_effFlexAny(m)) {
-      mjERROR("discrete integrator: PGS and noslip not yet supported with flex");
-    }
-  }
-  if (mjENABLED(mjENBL_SLEEP) && mjDISABLED(mjDSBL_ISLAND)) {
-    mjERROR("discrete integrator: sleep without islands not yet supported");
-  }
-}
-
-
 // assemble M - dt*qDeriv into mat (flg_full=1: full D with rne deriv, 0: lower M without)
 void mj_implicitMatrix(const mjModel* m, mjData* d, mjtNum* mat, int flg_full) {
   // compute analytical derivative qDeriv (skip rne derivative when symmetric)
@@ -2720,7 +2578,7 @@ static int ipcSkipConstraint(const mjModel* m) {
 // the constraint stage, unless the IPC mode owns it (ipcSkipConstraint): then qacc stays at the
 // free-flight acceleration, the integrator computes the step and recomputes the acceleration-stage
 // sensors from it (mj_ipc)
-static void fwdConstraintStage(const mjModel* m, mjData* d, int skip_smooth) {
+void mj_fwdConstraintStage(const mjModel* m, mjData* d, int skip_smooth) {
   if (ipcSkipConstraint(m)) {
     mju_copy(d->qacc, d->qacc_smooth, m->nv);
     mju_zeroInt(d->solver_niter, mjNISLAND);
@@ -2732,8 +2590,8 @@ static void fwdConstraintStage(const mjModel* m, mjData* d, int skip_smooth) {
 
 
 // effective actuation, deferred discrete constraint prep, and smooth acceleration;
-// returns skip mode (0/1/2, see mj_effSkipQaccSmooth; threaded into fwdConstraintStage)
-static int fwdMetricAcc(const mjModel* m, mjData* d, int flg_diag) {
+// returns skip mode (0/1/2, see mj_effSkipQaccSmooth; threaded into mj_fwdConstraintStage)
+int mj_fwdMetricAcc(const mjModel* m, mjData* d, int flg_diag) {
   TM_START;
   mj_effActuation(m, d, /*flg_factor=*/1);
   TM_ADD(mjTIMER_ACTUATION);
@@ -2794,8 +2652,8 @@ void mj_forwardSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) 
   }
 
   mj_fwdActuation(m, d);
-  int skip_smooth = fwdMetricAcc(m, d, /*flg_diag=*/skipstage >= mjSTAGE_POS);
-  fwdConstraintStage(m, d, skip_smooth);
+  int skip_smooth = mj_fwdMetricAcc(m, d, /*flg_diag=*/skipstage >= mjSTAGE_POS);
+  mj_fwdConstraintStage(m, d, skip_smooth);
   if (!skipsensor) {
     d->flg_rnepost = 0;  // clear flag for lazy evaluation
     mj_sensorAcc(m, d);
@@ -2808,119 +2666,4 @@ void mj_forwardSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) 
 // forward dynamics
 void mj_forward(const mjModel* m, mjData* d) {
   mj_forwardSkip(m, d, mjSTAGE_NONE, 0);
-}
-
-
-// advance simulation using control callback
-void mj_step(const mjModel* m, mjData* d) {
-  TM_START;
-
-  // common to all integrators
-  mj_checkPos(m, d);
-  mj_checkVel(m, d);
-  // under the ipc flag with a flex the constraint stage is skipped (ipcSkipConstraint): qacc_smooth
-  // is the free-flight acceleration mj_ipc linearizes about, and mj_ipc runs the solves itself and
-  // recomputes the acceleration-stage sensors from its result
-  mj_forward(m, d);
-  mj_checkAcc(m, d);
-
-  // compare forward and inverse solutions if enabled
-  if (mjENABLED(mjENBL_FWDINV)) {
-    mj_compareFwdInv(m, d);
-  }
-
-  // use selected integrator
-  switch ((mjtIntegrator) m->opt.integrator) {
-  case mjINT_EULER:
-    mj_Euler(m, d);
-    break;
-
-  case mjINT_RK4:
-    mj_RungeKutta(m, d, 4);
-    break;
-
-  case mjINT_IMPLICIT:
-  case mjINT_IMPLICITFAST:
-    mj_implicit(m, d);
-    break;
-
-  case mjINT_DISCRETE:
-    if (mjENABLED(mjENBL_IPC)) {
-      mj_ipc(m, d);
-    } else {
-      mj_discrete(m, d);
-    }
-    break;
-
-  default:
-    mjERROR("invalid integrator");
-  }
-
-  TM_END(mjTIMER_STEP);
-}
-
-
-// advance simulation in two phases: before input is set by user
-void mj_step1(const mjModel* m, mjData* d) {
-  TM_START;
-  mj_checkDiscrete(m);
-  mj_checkPos(m, d);
-  mj_checkVel(m, d);
-  mj_fwdPosition(m, d);
-  mj_sensorPos(m, d);
-
-  if (!d->flg_energypos) {
-    if (mjENABLED(mjENBL_ENERGY)) {
-      mj_energyPos(m, d);
-    } else {
-      d->energy[0] = d->energy[1] = 0;
-    }
-  }
-
-  mj_fwdVelocity(m, d);
-  mj_sensorVel(m, d);
-  if (mjENABLED(mjENBL_ENERGY) && !d->flg_energyvel) {
-    mj_energyVel(m, d);
-  }
-
-  if (mjcb_control && !mjDISABLED(mjDSBL_ACTUATION)) {
-    mj_callControl(m, d);
-  }
-  TM_END(mjTIMER_STEP);
-}
-
-
-//   >>>>   user can modify ctrl and q/xfrc_applied between step1 and step2   <<<<
-
-
-// advance simulation in two phases: after input is set by user
-void mj_step2(const mjModel* m, mjData* d) {
-  TM_START;
-  mj_fwdActuation(m, d);
-  int skip_smooth = fwdMetricAcc(m, d, /*flg_diag=*/1);
-  fwdConstraintStage(m, d, skip_smooth);
-  d->flg_rnepost = 0;  // clear flag for lazy evaluation
-  mj_sensorAcc(m, d);
-  mj_checkAcc(m, d);
-
-  // compare forward and inverse solutions if enabled
-  if (mjENABLED(mjENBL_FWDINV)) {
-    mj_compareFwdInv(m, d);
-  }
-
-  // integrate with Euler, implicit or discrete; RK4 defaults to Euler
-  if (m->opt.integrator == mjINT_DISCRETE) {
-    if (mjENABLED(mjENBL_IPC)) {
-      mj_ipc(m, d);
-    } else {
-      mj_discrete(m, d);
-    }
-  } else if (m->opt.integrator == mjINT_IMPLICIT || m->opt.integrator == mjINT_IMPLICITFAST) {
-    mj_implicit(m, d);
-  } else {
-    mj_Euler(m, d);
-  }
-
-  d->timer[mjTIMER_STEP].number--;  // step was already counted in mj_step1
-  TM_END(mjTIMER_STEP);
 }

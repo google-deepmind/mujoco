@@ -42,9 +42,11 @@
 #include <mujoco/mjtype.h>
 #include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
+#include "engine/engine_core_util.h"
 #include "engine/engine_forward.h"
 #include "engine/engine_io.h"
 #include "engine/engine_setconst.h"
+#include "engine/engine_step.h"
 #include "engine/engine_util_errmem.h"
 
 // setjmp on macOS saves the signal mask with a system call; _setjmp does not

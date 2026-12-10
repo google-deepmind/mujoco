@@ -84,6 +84,8 @@ set(MUJOCO_ENGINE_SRCS
     engine_solver.c
     engine_solver.h
     engine_sort.h
+    engine_step.c
+    engine_step.h
     engine_support.c
     engine_support.h
     engine_thread.cc

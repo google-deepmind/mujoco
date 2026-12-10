@@ -288,6 +288,9 @@ MJAPI int mj_effTendonPossible(const mjModel* m, int i);
 // can this actuator contribute to the metric (model-level type check)
 int mj_effActuatorPossible(const mjModel* m, int i);
 
+// runtime option validation for the discrete integrator: mjERROR on unsupported combinations
+void mj_checkDiscrete(const mjModel* m);
+
 
 //-------------------------- flex elasticity -------------------------------------------------------
 

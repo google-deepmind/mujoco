@@ -362,7 +362,7 @@ cc_test(
     ],
     deps = [
         "//:mujoco",
-        "//src/engine:engine_forward",
+        "//src/engine:engine_inverse",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
@@ -431,7 +431,7 @@ cc_test(
         "//:mujoco",
         "//src/engine:engine_collision_continuous",
         "//src/engine:engine_derivative",
-        "//src/engine:engine_forward",
+        "//src/engine:engine_ipc",
         "//src/engine:engine_memory",
         "//src/engine:engine_metric",
         "//test:fixture",
