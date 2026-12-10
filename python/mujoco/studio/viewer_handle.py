@@ -64,7 +64,7 @@ class _BatchStream:
   """
 
   # Global indices of the simulations streamed in `BatchStates`; None until the
-  # first sync, which picks the first `DEFAULT_NSIM`.
+  # first sync, which picks the first `batch.default_shown_nsim`.
   ids: np.ndarray | None = None
 
   # The `BatchSelectSnapshot.seq` last applied, echoed in `BatchStates.seq`.
@@ -74,13 +74,17 @@ class _BatchStream:
   last_fields: messages.BatchModelFieldsSnapshot | None = None
 
 
-def _clamp_shown_ids(ids: np.ndarray | None, nsim: int) -> np.ndarray:
-  """Filters `ids` to `0 .. nsim - 1`, or the first `DEFAULT_NSIM`."""
+def _clamp_shown_ids(
+    ids: np.ndarray | None,
+    nsim: int,
+    default_nsim: int = batch_source.DEFAULT_NSIM,
+) -> np.ndarray:
+  """Filters `ids` to `0 .. nsim - 1`, or the first `default_nsim`."""
   if ids is not None:
     valid = ids[(ids >= 0) & (ids < nsim)]
     if len(valid) > 0:
       return valid
-  return np.arange(min(batch_source.DEFAULT_NSIM, nsim), dtype=np.int64)
+  return np.arange(min(max(int(default_nsim), 1), nsim), dtype=np.int64)
 
 
 class ViewerHandle:
@@ -459,24 +463,28 @@ class ViewerHandle:
   def _shown_ids(self) -> np.ndarray | None:
     """Returns the ids of the simulations to stream for `self.batch`, or None.
 
-    The viewer's selection, filtered to the batch, or the first `DEFAULT_NSIM`
-    before it selects; the active simulation is always among them.
+    The viewer's selection, filtered to the batch, or the first
+    `batch.default_shown_nsim` before it selects; the active simulation is
+    always among them.
     """
     stream = self._batch_stream
-    # Bail out if no matching non-empty batch is attached; clear cached fields
-    # because the viewer resets its batch state on a `batch=None` snapshot.
+    # Bail out if no matching non-empty batch is attached; clear the streamed
+    # ids and cached fields because the viewer resets its batch state on a
+    # `batch=None` snapshot.
     matched = self._matching_batch()
     if matched is None:
+      stream.ids = None
       stream.last_fields = None
       return None
     batch, _, _ = matched
     nsim = batch.nsim
     if nsim <= 0:
+      stream.ids = None
       stream.last_fields = None
       return None
 
     # Clamp the viewer's selection and slide the window to include active_sim.
-    ids = _clamp_shown_ids(stream.ids, nsim)
+    ids = _clamp_shown_ids(stream.ids, nsim, batch.default_shown_nsim)
     active = batch.active_sim
     if active is not None and active >= 0:
       active = min(max(int(active), 0), nsim - 1)
@@ -627,7 +635,11 @@ class ViewerHandle:
     # Clamp the requested IDs to the batch.
     nsim = batch.nsim
     self._batch_stream.ids = (
-        _clamp_shown_ids(np.asarray(event.ids, dtype=np.int64), nsim)
+        _clamp_shown_ids(
+            np.asarray(event.ids, dtype=np.int64),
+            nsim,
+            batch.default_shown_nsim,
+        )
         if nsim > 0
         else np.empty(0, dtype=np.int64)
     )

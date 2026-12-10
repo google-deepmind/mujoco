@@ -431,8 +431,8 @@ self.handle.batch = batch_source.MjBatchSource(batch, active_sim=0)
     `body_mass` and `body_inertia`, call `batch.set_const()`.
 -   **Custom or GPU backends (`BatchSource`)**: Implement
     `batch_source.BatchSource` (`nsim`, `active_sim`, and `states`, plus
-    optional `model_fields`, `status`, `set_active_sim`, `apply_state`,
-    `reset`, `apply_opt`, and `set_keyframe` hooks). See
+    optional `default_shown_nsim`, `model_fields`, `status`, `set_active_sim`,
+    `apply_state`, `reset`, `apply_opt`, and `set_keyframe` hooks). See
     `python/mujoco/sample/studio/batch_sims.py` for a runnable hot-reloadable
     example.
 
