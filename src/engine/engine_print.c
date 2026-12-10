@@ -1572,6 +1572,7 @@ void mj_printFormattedData(const mjModel* m, const mjData* d, const char* filena
   printArray2d("QFRC_DAMPER",   m->nv, 1, d->qfrc_damper,   fp, float_format);
   printArray2d("QFRC_GRAVCOMP", m->nv, 1, d->qfrc_gravcomp, fp, float_format);
   printArray2d("QFRC_FLUID",    m->nv, 1, d->qfrc_fluid,    fp, float_format);
+  printArray2d("QFRC_ADHESION", m->nv, 1, d->qfrc_adhesion, fp, float_format);
   printArray2d("QFRC_PASSIVE",  m->nv, 1, d->qfrc_passive,  fp, float_format);
 
   printArray2d("EFC_VEL", d->nefc, 1, d->efc_vel, fp, float_format);
