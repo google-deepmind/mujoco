@@ -2582,7 +2582,7 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
       }
 
       default:
-        mjERROR("unknown constraint type %d", d->efc_type[i]);    // SHOULD NOT OCCUR
+        mjERROR("unknown constraint type %d", m->eq_type[id]);    // SHOULD NOT OCCUR
       }
       break;
 

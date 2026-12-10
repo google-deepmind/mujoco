@@ -38,6 +38,7 @@
 namespace mujoco {
 namespace {
 
+using ::testing::HasSubstr;
 using ::testing::NotNull;
 using ::testing::Pointwise;
 
@@ -3657,6 +3658,40 @@ TEST_F(CoreConstraintTest, FlexStrainFastPathMatchesGeneral) {
       }
     }
   }
+}
+
+// Verify diagApprox logs eq_type (not efc_type) for an unknown equality type.
+TEST_F(CoreConstraintTest, DiagApproxUnknownEqualityTypeLogsEqType) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <body name="b">
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <equality>
+      <connect body1="b" anchor="0 0 0"/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->nefc, 0);
+  ASSERT_EQ(d->efc_type[0], mjCNSTR_EQUALITY);
+
+  m->eq_type[0] = 99;
+  std::string message = MjuErrorMessageFrom(mj_inverseSkip)(
+      m.get(), d.get(), mjSTAGE_POS, /*skipsensor=*/1);
+
+  // Clear the markStack frame skipped by longjmp before MjDataPtr destruction.
+  mj_resetData(m.get(), d.get());
+
+  EXPECT_THAT(message, HasSubstr("unknown constraint type 99"));
 }
 
 }  // namespace
