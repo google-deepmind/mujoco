@@ -11,16 +11,15 @@ Upcoming Version (not yet released)
    - Removed the compile-time constant bending factor fields from ``mjModel`` (``nefm0dof``, ``nefm0L``,
      ``efm0_dofid``, ``efm0_L_rownnz``, ``efm0_L_rowadr``, ``efm0_L_colind``, ``efm0_L``) and the corresponding
      MuJoCo Warp fields. Bending-only 2D flexes under the ``discrete`` integrator now assemble into the standard
-     per-step ``efm_K`` CSR matrix under both ``Newton`` and ``CG``, speeding up discrete ``CG`` on bending-only
-     2D cloth by ~1.8x--2.1x.
+     per-step ``efm_K`` CSR matrix under both ``Newton`` and ``CG``.
 
      **Migration:** Remove any direct reads of ``mjModel.efm0_*`` or ``nefm0*``; use the standard ``mjData.efm_K_*``
      effective-metric fields instead.
 
    - Under the :ref:`discrete<geIntegration>` integrator with the ``Newton`` or ``CG`` solver, :ref:`mj_forward` and
      :ref:`mj_step` no longer compute ``mjData.qacc_smooth`` or ``mjData.efc_b`` (setting both to zero) on constrained
-     steps when the conditions in :ref:`Warmstart<soWarmstart>` hold, speeding up constrained discrete flex scenes by
-     5%--24%. Previously, ``qacc_smooth`` and ``efc_b`` were always computed.
+     steps when the conditions in :ref:`Warmstart<soWarmstart>` hold. Previously, ``qacc_smooth`` and ``efc_b`` were
+     always computed.
 
      **Migration:** Call :ref:`mj_fwdAcceleration` after :ref:`mj_forward` if ``qacc_smooth`` is needed; ``efc_b`` can
      then be computed as ``J * qacc_smooth - efc_aref`` (e.g., via :ref:`mj_mulJacVec`).
@@ -52,12 +51,14 @@ General
 
 Engine
 ^^^^^^
-- Sped up 2D and 3D ``discrete`` flex simulations by 1.11x--1.20x on CPU by streamlining metric assembly, stretch
-  force/plasticity evaluation, and stiffness-shift computation.
-- Improved ``discrete`` ``CG`` convergence on mixed flex/rigid scenes by preconditioning constrained rigid-body trees
-  alongside flex DOFs, cutting iterations by 24--50% and constraint solve time by 8--29% on CPU (1.25x faster step time
-  on ``model/flex/bag.xml``), and up to 32% faster step time in MuJoCo Warp (1.48x on
-  ``model/flex/poncho_edgeequality.xml``).
+- Sped up ``discrete`` flex simulations by unifying per-step metric assembly (removing ``efm0_*``), streamlining
+  stretch force/plasticity evaluation and stiffness-shift computation, deferring 1D/2D ``effChol`` reservation lazily,
+  skipping redundant ``qacc_smooth`` solves on constrained steps, and preconditioning constrained rigid-body trees
+  alongside flex DOFs in ``CG``: 1.3x--2.1x faster across 3D ``discrete`` ``CG`` flex and plasticity models (``clay``
+  2.1x, ``roller`` 2.0x, ``floppy`` 1.7x, ``press``/``torsion``/``bunny_multicell``/``bunny_quadratic`` 1.3x--1.5x),
+  1.5x--2.3x faster on 2D ``discrete`` ``CG`` cloth (``poncho`` 2.1x, ``poncho_edgeequality`` 2.3x, ``bag`` 1.5x,
+  with 48--57% fewer iterations on ``poncho`` and ``bag``; ``poncho*.xml`` also switched to ``CG``), and 1.04x--1.3x
+  faster on ``discrete`` ``Newton`` 1D rods and 2D cloth.
 - Added the :ref:`primalnoslip<option-flag-primalnoslip>` enable flag (:ref:`mjENBL_PRIMALNOSLIP<mjtEnableBit>`), which
   runs :ref:`NoSlip<soNoSlip>` inside the Newton and CG solvers instead of as a dual PGS post-processing pass. This is
   faster, by 1.2x to 2.1x on the `house of cards <https://github.com/google-deepmind/mujoco/tree/main/model/cards/>`__

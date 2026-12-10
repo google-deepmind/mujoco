@@ -495,26 +495,26 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 [`mujoco-accelerated`](../accelerated/SKILL.md)):
 
 -   **Use for batched rollouts:** At `nworld=64` on H100, all 34 runnable flex
-    scenes finish 1000 steps with `0` NaNs and beat 1 CPU core
-    (`1.6x`-`177.2x`); at `nworld=1` it is often slower (`gripper_2d.xml`:
-    `3.7x` slower at `1`, `10.7x` faster at `64` -- use CPU `mujoco.batch.Batch`
+    scenes finish 1000 steps with `0` NaNs and beat 1 CPU core (`1.1x`-`59.2x`
+    vs. AMD EPYC 7B13); at `nworld=1` it is usually slower (`gripper_2d.xml`:
+    `6.6x` slower at `1`, `6.0x` faster at `64` -- use CPU `mujoco.batch.Batch`
     / `mujoco.rollout` for small batches).
 -   **Integrator & solver regimes:** **`Euler`** runs `< 2.4` ms/step at `1`
     world across all 15 runnable scenes (`12` `Newton`, plus `3` `CG` on
-    `basket`/`plate`/`sphere_full`). **`Newton` + `discrete`** (`12` runnable
-    scenes, `opt.run_qacc_smooth = False` by default) runs 1D rods in `0.88`-
-    `1.62` ms at `1` world via exact sparse `effChol` (`4.5x`-`21.3x` at `64`)
-    and beats CPU at `1` world on `pinch.xml` (`1.3x`, `47.3x` at `64`), while
-    `gripper.xml` (`25.4` ms) and `drape.xml` (`43.8` ms at `1`, `17.9x` at
-    `64`) remain Cholesky-bound at `nworld=1`. **`CG` + `discrete`** (`7`
-    runnable scenes: `bunny_multicell`, `bunny_shell`, `floppy`, `poncho`,
-    `poncho_edgeequality`, `press`, `clay`) avoids dense fill-in and reaches
-    `9.0x`-`177.2x` CPU throughput at `64` worlds when `solver_niter <
-    iterations` (`poncho.xml` `7.7` ms / `55.1x`, `poncho_edgeequality.xml`
-    `3.2` ms / `73.6x` with `iterations="200"`, `clay.xml` `1.5` ms / `177.2x`).
-    Unlike CPU, other `discrete` flexes keep parallel Jacobi PCG in `eff_solve`
-    when `run_qacc_smooth` runs: serial per-world sweeps are much slower on GPU
-    (`references/mjwarp.md`).
+    `basket`/`plate`/`sphere_full`, `18.5x`-`19.0x` at `64`). **`Newton` +
+    `discrete`** (`12` runnable scenes, `opt.run_qacc_smooth = False` by
+    default) runs 1D rods in `0.89`-`1.63` ms at `1` world via exact sparse
+    `effChol` (`1.8x`-`9.8x` at `64`) and reaches `18.4x` at `64` on `pinch.xml`
+    (`2.71` ms at `1`), while `gripper.xml` (`25.5` ms) and `drape.xml` (`45.4`
+    ms at `1`, `11.3x` at `64`) remain Cholesky-bound at `nworld=1`. **`CG` +
+    `discrete`** (`7` runnable scenes: `bunny_multicell`, `bunny_shell`,
+    `floppy`, `poncho`, `poncho_edgeequality`, `press`, `clay`) avoids dense
+    fill-in and reaches `7.2x`-`59.2x` CPU throughput at `64` worlds when
+    `solver_niter < iterations` (`poncho.xml` `5.7` ms / `37.8x`,
+    `poncho_edgeequality.xml` `2.2` ms / `38.5x` with `iterations="200"`,
+    `clay.xml` `1.5` ms / `59.2x`). Unlike CPU, other `discrete` flexes keep
+    parallel Jacobi PCG in `eff_solve` when `run_qacc_smooth` runs: serial
+    per-world sweeps are much slower on GPU (`references/mjwarp.md`).
 -   **Size buffers (`make_data` / `put_data`):** Defaults overflow on 19/34
     scenes (`nefc`, causing `NaN`s); `nconmax >= 16384`, `njmax >= 16384`,
     `njmax_nnz >= 1048576` cleared capacity overflows on all 34
