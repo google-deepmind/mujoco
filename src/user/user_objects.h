@@ -100,12 +100,7 @@ class mjCBoundingVolume {
                     const double pos[3],
                     const double quat[4],
                     const double aabb[6])
-      : contype_(contype), conaffinity_(conaffinity), idval_(id) {
-    std::copy(pos, pos + 3, pos_.begin());
-    std::copy(aabb, aabb + 6, aabb_.begin());
-    quat_set_ = quat != nullptr;
-    if (quat_set_) { std::copy(quat, quat + 4, quat_.begin()); }
-  }
+      : mjCBoundingVolume(contype, conaffinity, pos, quat, aabb, id, nullptr) {}
 
   mjCBoundingVolume(const int*   id,
                     int          contype,
@@ -113,12 +108,7 @@ class mjCBoundingVolume {
                     const double pos[3],
                     const double quat[4],
                     const double aabb[6])
-      : contype_(contype), conaffinity_(conaffinity), id_(id) {
-    std::copy(pos, pos + 3, pos_.begin());
-    std::copy(aabb, aabb + 6, aabb_.begin());
-    quat_set_ = quat != nullptr;
-    if (quat_set_) { std::copy(quat, quat + 4, quat_.begin()); }
-  }
+      : mjCBoundingVolume(contype, conaffinity, pos, quat, aabb, 0, id) {}
 
   int           Contype() const { return contype_; }
   int           Conaffinity() const { return conaffinity_; }
@@ -129,18 +119,21 @@ class mjCBoundingVolume {
   const double* Quat() const { return quat_set_ ? quat_.data() : nullptr; }
   const int*    Id() const { return id_ ? id_ : &idval_; }
 
-  void SetContype(int val) { contype_ = val; }
-  void SetConaffinity(int val) { conaffinity_ = val; }
-  void SetAABB(const double* aabb) { std::copy(aabb, aabb + 6, aabb_.begin()); }
-  void SetPos(const double* pos) { std::copy(pos, pos + 3, pos_.begin()); }
-  void SetQuat(const double* quat) {
-    quat_set_ = true;
-    std::copy(quat, quat + 4, quat_.begin());
-  }
-  void SetId(const int* id) { id_ = id; }
-  void SetId(int val) { idval_ = val; }
-
  private:
+  mjCBoundingVolume(int          contype,
+                    int          conaffinity,
+                    const double pos[3],
+                    const double quat[4],
+                    const double aabb[6],
+                    int          idval,
+                    const int*   id)
+      : contype_(contype), conaffinity_(conaffinity), idval_(idval), id_(id) {
+    std::copy(pos, pos + 3, pos_.begin());
+    std::copy(aabb, aabb + 6, aabb_.begin());
+    quat_set_ = quat != nullptr;
+    if (quat_set_) { std::copy(quat, quat + 4, quat_.begin()); }
+  }
+
   int                   contype_;      // contact type
   int                   conaffinity_;  // contact affinity
   std::array<double, 6> aabb_;         // axis-aligned bounding box (center, size)
@@ -333,8 +326,7 @@ class mjCOctree : public mjCOctree_ {
     vert_.clear();
     hang_.clear();
   }
-  void   AddCoeff(int n, int v, double coeff) { node_[n].coeff[v] = coeff; }
-  double Coeff(int n, int v) const { return node_[n].coeff[v]; }
+  void AddCoeff(int n, int v, double coeff) { node_[n].coeff[v] = coeff; }
 
   // Set max octree depth (default 6)
   void SetMaxDepth(int depth) { max_depth_ = depth; }
@@ -772,6 +764,8 @@ class mjCBody : public mjCBody_, private mjsBody {
   bool TreeListsUnindexed() const;
   template <typename T>
   void AppendTreeObject(std::vector<T*>& ml, const std::vector<T*>& bl, T* obj);
+  template <typename T>
+  T* AddTreeObject(std::vector<T*>& body_list, std::vector<T*>& model_list, mjCDef* def);
 
   // copy src list of elements into dst; set body, model and frame
   template <typename T>
@@ -1058,7 +1052,6 @@ class mjCSite : public mjCSite_, private mjsSite {
     material_.clear();
   }
   const std::string& get_meshname() const { return spec_meshname_; }
-  void               del_meshname() { spec_meshname_.clear(); }
 
  private:
   void Compile(void);   // compiler
@@ -2063,7 +2056,6 @@ class mjCTendon : public mjCTendon_, private mjsTendon {
   mjsTendon spec;
   using mjCBase::info;
 
-  void               set_material(std::string _material) { material_ = _material; }
   const std::string& get_material() const { return material_; }
   void               del_material() {
     spec_material_.clear();
