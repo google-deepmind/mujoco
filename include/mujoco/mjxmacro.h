@@ -1300,15 +1300,15 @@
 
 // scalar fields of mjData (threadlock is intentionally omitted)
 #define MJDATA_SCALAR                  \
-    X( size_t,    narena             ) \
-    X( size_t,    nbuffer            ) \
+    X( mjtSize,   narena             ) \
+    X( mjtSize,   nbuffer            ) \
     X( int,       nplugin            ) \
     X( size_t,    pstack             ) \
     X( size_t,    pbase              ) \
     X( size_t,    parena             ) \
     X( uintptr_t, threadpool         ) \
-    X( size_t,    maxuse_stack       ) \
-    X( size_t,    maxuse_arena       ) \
+    X( mjtSize,   maxuse_stack       ) \
+    X( mjtSize,   maxuse_arena       ) \
     X( int,       maxuse_con         ) \
     X( int,       maxuse_efc         ) \
     X( int,       ncon               ) \
