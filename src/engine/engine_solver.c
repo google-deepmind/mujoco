@@ -104,7 +104,7 @@ static void dualFinish(const mjModel* m, mjData* d) {
 }
 
 
-// PGS: map efc_force to joint space
+// map efc_force to joint space after dual solve
 void mj_dualFinish(const mjModel* m, mjData* d) {
   dualFinish(m, d);
 }
@@ -175,24 +175,14 @@ static void ARdiaginv(const mjModel* m, const mjData* d,
 static void extractBlock(const mjModel* m, const mjData* d, mjtNum* Ac,
                          int start, int n, int flg_subR) {
   int nefc = d->nefc;
-  const mjtNum *AR = d->efc_AR;
+  const mjtNum* AR = d->efc_AR;
 
   // sparse
   if (mj_isSparse(m)) {
     const int* rownnz = d->efc_AR_rownnz;
     const int* rowadr = d->efc_AR_rowadr;
     const int* colind = d->efc_AR_colind;
-    /*
-            // GENERAL CASE
-            mju_zero(Ac, n*n);
-            for( j=0; j<n; j++ )
-                for( k=0; k<rownnz[start+j]; k++ )
-                {
-                    int col = colind[rowadr[start+j]+k];
-                    if( col>=start && col<start+n )
-                        Ac[j*n+col-start] = AR[rowadr[start+j]+k];
-                }
-     */
+
     // assume full sub-matrix, find starting k: same for all rows
     int k;
     for (k=0; k < rownnz[start]; k++) {
@@ -221,7 +211,7 @@ static void extractBlock(const mjModel* m, const mjData* d, mjtNum* Ac,
 
   // subtract R from diagonal, clamp to 1e-10 from below
   if (flg_subR) {
-    const mjtNum *R = d->efc_R;
+    const mjtNum* R = d->efc_R;
     for (int j=0; j < n; j++) {
       Ac[j*(n+1)] -= R[start+j];
       Ac[j*(n+1)] = mju_max(1e-10, Ac[j*(n+1)]);
@@ -358,11 +348,11 @@ static mjtNum costChange(const mjtNum* A, mjtNum* force, const mjtNum* oldforce,
 typedef struct {
   uint64_t state;
   uint64_t inc;
-} pcg32_state;
+} pcg32State;
 
 
 // generate next 32-bit pseudorandom integer
-static uint32_t pcg32_next(pcg32_state* rng) {
+static uint32_t pcg32Next(pcg32State* rng) {
   uint64_t oldstate = rng->state;
   rng->state = oldstate * 6364136223846793005ULL + (rng->inc | 1);
   uint32_t xorshifted = ((oldstate >> 18u) ^ oldstate) >> 27u;
@@ -372,9 +362,9 @@ static uint32_t pcg32_next(pcg32_state* rng) {
 
 
 // Fisher-Yates shuffle of integer array
-static void shuffle_int(int* array, int n, pcg32_state* rng) {
+static void shuffleInt(int* array, int n, pcg32State* rng) {
   for (int i = n - 1; i > 0; i--) {
-    uint32_t j = pcg32_next(rng) % (i + 1);
+    uint32_t j = pcg32Next(rng) % (i + 1);
     int temp = array[i];
     array[i] = array[j];
     array[j] = temp;
@@ -616,7 +606,6 @@ static int dualStateChange(const mjData* d, int* state,
 }
 
 
-// project onto friction ellipsoid, write to force[i+1..i+dim-1]
 // project tangential force onto friction ellipsoid: sum(f_t[j]^2/mu[j]^2) <= f_n^2
 // if feasible is true, only scale down if outside the ellipsoid
 // if feasible is false, always scale to the boundary
@@ -656,7 +645,7 @@ static void projectEllipsoid(mjtNum* friction, mjtNum normal, const mjtNum* mu,
 
 // solve QCQP and project onto friction ellipsoid, write to force[i+1..i+dim-1]
 static void solveQCQP(mjtNum* force, int i, int dim,
-                      mjtNum* Ac, mjtNum* bc, const mjtNum* mu) {
+                      const mjtNum* Ac, const mjtNum* bc, const mjtNum* mu) {
   int flg_active;
   mjtNum v[6];
 
@@ -665,7 +654,7 @@ static void solveQCQP(mjtNum* force, int i, int dim,
     flg_active = mju_QCQP2(v, Ac, bc, mu, force[i]);
   } else if (dim == 4) {
     flg_active = mju_QCQP3(v, Ac, bc, mu, force[i]);
-  } else {  // dim == 5
+  } else {  // dim == 6
     flg_active = mju_QCQP(v, Ac, bc, mu, force[i], dim-1);
   }
 
@@ -1231,10 +1220,10 @@ static void solPGS(const mjModel* m, mjData* d, int island,
   }
 
   // seed PCG32 RNG with a fixed seed
-  pcg32_state rng;
+  pcg32State rng;
   rng.state = 0;
   rng.inc = 1;
-  pcg32_next(&rng);
+  pcg32Next(&rng);
 
   // main iteration
   int iter = 0;
@@ -1332,7 +1321,7 @@ static void solPGS(const mjModel* m, mjData* d, int island,
     }
 
     // shuffle constraint visitation order
-    shuffle_int(blockstart, nblocks, &rng);
+    shuffleInt(blockstart, nblocks, &rng);
 
     // perform one sweep over constraint blocks
     mjtNum improvement = 0;
@@ -1445,9 +1434,10 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
                       int ne, int nf, int nefc,
                       const int* efclist, int maxiter) {
   int dim, iter = 0;
-  const mjtNum *floss = d->efc_frictionloss;
-  mjtNum *force = d->efc_force;
-  mjtNum *mu, improvement;
+  const mjtNum* floss = d->efc_frictionloss;
+  mjtNum* force = d->efc_force;
+  mjtNum* mu;
+  mjtNum improvement;
   mjtNum Ac[25], bc[5], res[5], oldforce[5], delta[5], mid, y, K0, K1;
   mjContact* con;
   mj_markStack(d);
@@ -1515,7 +1505,7 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
           residual(m, d, force, res, j, 2, 1);
           copy2(oldforce, force+j);
 
-          // Ac = AR-submatirx
+          // Ac = AR-submatrix
           extractBlock(m, d, Ac, j, 2, 1);
 
           // bc = b-subvector + Ac,rest * f_rest
@@ -2223,7 +2213,7 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
     int island = ctx->island;
     int idofadr = d->island_idofadr[island];
     for (int i = 0; i < nv; i++) {
-      int dof = d->map_idof2dof[idofadr + i];
+      int dof = d->map_idof2dof[idofadr+i];
       nC += m->M_rownnz[dof];
     }
 
@@ -2232,7 +2222,7 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
       nJ = 0;
       int iefcadr = d->island_iefcadr[island];
       for (int i = 0; i < nefc; i++) {
-        int efc = d->map_iefc2efc[iefcadr + i];
+        int efc = d->map_iefc2efc[iefcadr+i];
         nJ += d->efc_J_rownnz[efc];
       }
     } else {
@@ -3157,7 +3147,7 @@ static void PrimalEvalUnilateral(const mjPrimalContext* ctx, mjtNum alpha,
       acc_d0 = v4_add(acc_d0, v4_select(m_x, v4_mul(vx, vdjv), vzero));
       acc_d1 = v4_add(acc_d1, v4_select(m_x, v4_mul(vjv, vdjv), vzero));
 
-      // cost delta = 0.5*d*va*vb: step*(start+x) if both active, x^2 if entering, -start^2 if leaving
+      // cost delta = 0.5*d*va*vb: step*(start+x) if both active, x^2 entering, -start^2 leaving
       mjtNum4 va = v4_select(m_x, v4_select(m_s, vstep, vx), v4_sub(vzero, vstart));
       mjtNum4 vb = v4_select(m_x, v4_select(m_s, v4_add(vstart, vx), vx), vstart);
       mjtMask4 m_any = v4_or(m_s, m_x);
@@ -3967,40 +3957,6 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
 
   // save direction
   int dir = (p1.deriv[0] < 0 ? +1 : -1);
-
-  // SANITY CHECKS
-  /*
-     // descent direction
-     if( mju_dot(ctx->grad, ctx->search, m->nv)>=0 )
-      printf("NOT A DESCENT:  grad %g   search %g   dot %g\n",
-          mju_norm(ctx->grad, m->nv),
-          mju_norm(ctx->search, m->nv),
-          mju_dot(ctx->grad, ctx->search, m->nv));
-
-     // 2nd derivative for Newton cone
-     if( ctx->flg_Newton && ctx->ncone )
-     {
-      mjtNum dd = -p0.deriv[0]/p0.deriv[1];
-
-      if( mju_abs(dd-1)>1e-6 )
-          printf("2nd DERIVATIVE FAIL: d0  %g   d1  %g   alpha %g\n",
-              p0.deriv[0], p0.deriv[1], dd);
-     }
-
-     // cost and gradient at 0: full-space vs. linesearch
-     mjtNum grd = mju_dot(ctx->grad, ctx->search, m->nv);
-     if( mju_abs(p0.cost-ctx->cost)/mjMAX(mjMINVAL,mju_abs(p0.cost+ctx->cost)) > 1e-6 ||
-      mju_abs(p0.deriv[0]-grd)/mjMAX(mjMINVAL,mju_abs(p0.deriv[0]+grd)) > 1e-6 )
-     {
-      printf("LSiter = %d:\n", ctx->LSiter);
-      printf("COST:  %g  %g  %g\n",
-          p0.cost, ctx->cost,
-          mju_abs(p0.cost-ctx->cost)/mjMAX(mjMINVAL,mju_abs(p0.cost+ctx->cost)));
-      printf("GRAD:  %g  %g  %g\n",
-          p0.deriv[0], grd,
-          mju_abs(p0.deriv[0]-grd)/mjMAX(mjMINVAL,mju_abs(p0.deriv[0]+grd)));
-     }
-   */
 
   // check if [p0, p1] already brackets the minimizer (initial Newton step overshot)
   int bracketed = (p0.deriv[0] < 0 && p1.deriv[0] > 0) ||
@@ -5113,11 +5069,12 @@ static void primalAddConeOuterDense(mjtNum* restrict H, const mjtNum* restrict J
 // factorize Hessian H into L (dense allows H == L for in-place); return rank
 static int primalFactorH(const mjPrimalContext* ctx, mjtNum* L, const mjtNum* H) {
   if (ctx->is_sparse) {
+    int* scratch = (int*)ctx->cholscratch;
     return mju_cholFactorNumeric(
         L, ctx->nv, mjMINVAL,
         ctx->L_rownnz, ctx->L_rowadr, ctx->L_colind,
         ctx->LT_rownnz, ctx->LT_rowadr, ctx->LT_colind, ctx->LT_map, ctx->L_super,
-        H, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, (int*)ctx->cholscratch);
+        H, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, scratch);
   } else {
     if (H != L) {
       mju_copy(L, H, ctx->nH);
@@ -5166,7 +5123,7 @@ static void FactorizeHessian(mjData* d, mjPrimalContext* ctx, int flg_recompute)
           ctx->HJT, ctx->HJT_rownnz, ctx->HJT_rowadr, ctx->HJT_colind,
           ctx->HJT_rowsuper, ctx->D, d);
 
-      // add mass matrix: H = J'*D*J + C
+      // add mass matrix: H = J'*D*J + M
       mju_addToMatSparse(ctx->H, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, nv,
                          ctx->HM, ctx->HM_rownnz, ctx->HM_rowadr, ctx->HM_colind);
 
@@ -5262,7 +5219,7 @@ static void HessianConeUpdate(mjData* d, mjPrimalContext* ctx) {
   int nv = ctx->nv, nefc = ctx->nefc;
   mjtNum* LTJ = ctx->LTJ;
 
-  // start with Hcone = H
+  // start with Lcone = L
   mju_copy(ctx->Lcone, ctx->L, ctx->nL);
 
   // add contributions
@@ -5359,7 +5316,7 @@ static int HessianConeFold(mjData* d, mjPrimalContext* ctx, mjtSize cost_L) {
 }
 
 
-// elliptic case: Hcone = H + cone_contributions
+// elliptic case: compute factor Lcone with cone contributions
 static void HessianCone(mjData* d, mjPrimalContext* ctx) {
   // many sliding contacts: one refactorization can beat sum(dim-1) rank-1
   // updates per cone contact. The decision depends only on sparsity patterns

@@ -14,8 +14,8 @@
 
 #include "engine/engine_island.h"
 
-#include <stdio.h>
 #include <stddef.h>
+#include <stdio.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
@@ -25,10 +25,6 @@
 #include "engine/engine_memory.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
-
-#ifdef MEMORY_SANITIZER
-  #include <sanitizer/msan_interface.h>
-#endif
 
 
 //-------------------------- local utilities -------------------------------------------------------
@@ -96,7 +92,7 @@ static int arenaAllocIsland(const mjModel* m, mjData* d) {
 }
 
 
-//-------------------------- union-find and flood-fill  --------------------------------------------
+//-------------------------- union-find and flood-fill ---------------------------------------------
 
 // inline path-compressing root lookup
 static inline int dsuRoot(int* parent, int tree) {
@@ -675,7 +671,7 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
       }
       int tree1 = -1, tree2 = -1;
       int tid = m->actuator_trnid[2*i];
-      int tid2 = m->actuator_trnid[2*i + 1];
+      int tid2 = m->actuator_trnid[2*i+1];
       switch ((mjtTrn) m->actuator_trntype[i]) {
       case mjTRN_TENDON:
         unionTendonTrees(m, d, parent, tid);
@@ -707,10 +703,9 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
 }
 
 
-//-------------------------- main entry-point  -----------------------------------------------------
+//-------------------------- main entry-point ------------------------------------------------------
 
-// discover islands:
-//   nisland, island_idofadr, dof_island, dof_islandnext, island_efcadr, efc_island, efc_islandnext
+// discover islands and populate tree/dof/efc island counts, offsets, maps, and gathered iefc_*
 void mj_island(const mjModel* m, mjData* d) {
   int nv = m->nv, nefc = d->nefc, ntree = m->ntree;
 
@@ -763,7 +758,7 @@ void mj_island(const mjModel* m, mjData* d) {
   int nisland = d->nisland;
 
 
-  // ------------------------------------- trees & degrees of freedom ------------------------------
+  //-------------------- trees & degrees of freedom
 
   // single island containing all dofs: all maps are identity
   if (nisland == 1 && nidof == nv) {
@@ -863,7 +858,7 @@ void mj_island(const mjModel* m, mjData* d) {
   }
 
 
-  // ------------------------------------- constraints ---------------------------------------------
+  //-------------------- constraints
 
   // single island: all constraints are in island 0, maps are identity, iefc_* aliased to efc_*
   if (nisland == 1) {

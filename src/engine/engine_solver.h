@@ -18,6 +18,10 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 //------------------------------ monolithic solvers ------------------------------------------------
 
 // PGS solver
@@ -49,5 +53,9 @@ void mj_solNewton_island(const mjModel* m, mjData* d, int island, int maxiter, i
 
 // map efc_force to joint space (used after dual island dispatch)
 void mj_dualFinish(const mjModel* m, mjData* d);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif  // MUJOCO_SRC_ENGINE_ENGINE_SOLVER_H_

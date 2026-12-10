@@ -571,11 +571,11 @@ static mjtNum ipc_pairResidual(const mjModel* m, const ipcCon* con, const mjtNum
 // The step's state is one generalized tangent over the model's dofs, carried as the velocity it
 // ends the step with, w = v_n + h*a, so that the displacement over the step is h*w: nonzero on
 // the dofs the step owns (the slide dofs of the free flex vertices and the dofs of the appended
-// articulated trees), v_n elsewhere. Every other representation derives from it: the QP variable
+// articulated trees), 0 elsewhere. Every other representation derives from it: the QP variable
 // (ipc_tangentQacc) and the world points the contact geometry and the CCD work on (ipc_points);
 // the accepted tangent is what the step commits, through the integrator's own two operations,
-// qvel = w and qpos = q_n (+) h*w, so a step without contact reproduces the discrete integrator
-// to the bit.
+// qvel = w and qpos = q_n (+) h*w on the owned dofs (the rest keep v_n and are not displaced), so
+// a step without contact reproduces the discrete integrator to the bit.
 
 // the QP variable of a tangent: qacc = (w - v_n)/h on the owned dofs, qacc_smooth on the rest.
 // Shared so every merit term prices one point.
@@ -1014,7 +1014,7 @@ static void ipc_updateActiveAreaMass(const mjModel* m, mjData* d, const ipcInter
     return;
   }
 
-  // cache mj_flexInterpWeights once per seen vertex across the area-accumulation and mass passes
+  // cache mj_flexVertWeights once per seen vertex across the area-accumulation and mass passes
   int maxw = inp->maxw;
   int* wnn = mjSTACKALLOC(d, nseen, int);
   int* wnode = mjSTACKALLOC(d, nseen * maxw, int);
@@ -1155,6 +1155,8 @@ typedef struct {
   mjtNum *J, *D, *R, *floss, *aref, *force, *b;
 } ipcEfcRows;
 
+// append active pairs as frictionless efc rows on the caller's stack frame
+//  mj_{mark/free}Stack in calling function
 static void ipc_efcPublish(const mjModel* m, mjData* d, ipcEfcRows* saved, int npair,
                            const int* esnpt, const int* esbase, const mjtNum* esw,
                            const mjtNum* esD, const mjtNum* esref, const int* esxadr,
@@ -1299,6 +1301,7 @@ static void ipc_efcRowForce(const mjModel* m, const mjData* d, int nefc0, mjtNum
 }
 
 
+// restore native mjData efc pointers saved by ipc_efcPublish
 static void ipc_efcRestore(mjData* d, const ipcEfcRows* saved) {
   d->efc_type = saved->type;         d->efc_id = saved->id;
   d->efc_J_rownnz = saved->rownnz;   d->efc_J_rowadr = saved->rowadr;
@@ -1313,7 +1316,8 @@ static void ipc_efcRestore(mjData* d, const ipcEfcRows* saved) {
 
 
 // merit cost of the efc rows: exactly what the QP minimizes over them, evaluated at the trial
-// acceleration by mj_constraintUpdate and put in position units like every other merit term
+// acceleration by mj_constraintUpdate and put in position units like every other merit term;
+// mutates d->efc_state, d->efc_force, and d->qfrc_constraint as a side effect
 static mjtNum ipc_efcCost(const mjModel* m, mjData* d, const mjtNum* qacc, mjtNum h,
                           int nefc_qp) {
   int nefc = nefc_qp;  // the rows the QP minimized
@@ -1744,8 +1748,8 @@ static int ipc_friction(const mjModel* m, mjData* d, const ipcCon* aset, int nas
 
 // The step: minimize the incremental potential over the flex vertices and the appended
 // articulated trees with penetration-free contact. Each outer iteration linearizes the active
-// pairs at the committed position xfree, runs one discrete solve with the pairs published as the
-// metric's contact class, line-searches the result on the merit, updates the multipliers, and
+// pairs at the committed position xfree, runs one discrete solve with the pairs published as
+// frictionless efc rows, line-searches the result on the merit, updates the multipliers, and
 // advances xfree along the iterate as far as conservative CCD allows. Covers flex self-contact
 // (vertex-triangle and edge-edge) and flex-vs-static-geom; rigid contact stays on the native
 // constraint rows.
@@ -1777,6 +1781,7 @@ typedef struct {
   const mjtNum* rad;
 } ipcGapArg;
 
+// thread-pool worker evaluating gaps for one slice of active or candidate pairs
 static void ipc_gapTask(const mjModel* m, mjData* d, void* arg, int thread_id, int task_id) {
   (void)thread_id;
   const ipcGapArg* a = (const ipcGapArg*)arg;
@@ -1831,6 +1836,7 @@ static mjtNum ipc_tickCol(mjData* d, mjtNum t0, int sub) {
 }
 
 
+// step forward with barrier-free augmented-Lagrangian IPC contact
 void mj_ipc(const mjModel* m, mjData* d) {
   mjtNum ipc_tm = mjcb_time ? mj_callTime() : 0;
   int con_num = d->timer[mjTIMER_CONSTRAINT].number;
@@ -2282,7 +2288,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
     if (m->body_weldid[m->geom_bodyid[gi]] != 0) continue;  // static geoms only
     int type = m->geom_type[gi];
     if (type == mjGEOM_SPHERE) {
-      gvcap += 1;  // the centre
+      gvcap += 1;  // the center
     } else if (type == mjGEOM_CAPSULE) {
       gvcap += 2;  // the axis endpoints
       gecap += 1;  // the axis
@@ -2959,8 +2965,8 @@ void mj_ipc(const mjModel* m, mjData* d) {
   d->efm_con_val = NULL;
   d->nefmconK = 0;
   d->efm_conK = NULL;
-  // the acceleration-stage sensors: with a dim-2 flex in the model the forward pass skipped the
-  // constraint stage (engine_forward.c) and computed them at the free-flight acceleration.
+  // the acceleration-stage sensors: with an IPC-owned flex in the model, the forward pass skipped
+  // the constraint stage (engine_forward.c) and computed them at the free-flight acceleration.
   // Recompute them at the pre-step state from the step's acceleration and constraint force, so a
   // step leaves them as the discrete integrator's forward pass would; a user or plugin sensor at
   // this stage is evaluated twice per step
