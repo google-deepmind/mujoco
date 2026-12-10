@@ -242,6 +242,9 @@ Bug fixes
   be slightly smaller than the convex hull used for rendering and inertia (by up to about 0.5% of the face width). Also
   in MuJoCo Warp.
 - ``mjs_makeMesh`` now returns -1 instead of 1 for an unsupported builtin mesh type, matching its other error returns.
+- Fixed contact :ref:`override<option-flag-override>` dropping per-geom and per-flex :at:`gap` in SAP broadphase and
+  multi-geom body BVH midphase. Setting :ref:`o_margin<option-o_margin>` to 0 under override also no longer falls back
+  to per-geom margins, and flex self-collision now zeroes its midphase margin and narrowphase gap.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

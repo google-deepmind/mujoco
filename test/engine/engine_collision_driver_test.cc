@@ -5043,5 +5043,279 @@ TEST_F(MjCollisionTest, FlexPlaneAndSiblingBvActiveParity) {
   EXPECT_TRUE(d1->bvh_active[plane_bvh]);
 }
 
+TEST_F(MjCollisionTest, OverrideBroadphaseGap) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" o_margin="0.01"/>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom size="0.1" margin="0.005" gap="0.02"/>
+      </body>
+      <body pos="0.2 0 0">
+        <freejoint/>
+        <geom size="0.1" margin="0.005" gap="0.02"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const mjtNum tol = MjTol(1e-12, 1e-5);
+
+  // Override with o_margin equal to the pair margin matches override off.
+  const double seps[] = {0.004, 0.009, 0.011, 0.02, 0.03,
+                         0.04,  0.049, 0.051, 0.06};
+  for (double s : seps) {
+    d->qpos[7] = static_cast<mjtNum>(0.2 + s);
+    m->opt.enableflags &= ~mjENBL_OVERRIDE;
+    mj_forward(m.get(), d.get());
+    const int ncon_off = d->ncon;
+    const int excl_off = ncon_off ? d->contact[0].exclude : -1;
+    const mjtNum dist_off = ncon_off ? d->contact[0].dist : 0;
+
+    m->opt.enableflags |= mjENBL_OVERRIDE;
+    mj_forward(m.get(), d.get());
+    EXPECT_EQ(d->ncon, ncon_off) << "sep=" << s;
+    if (ncon_off) {
+      EXPECT_EQ(d->contact[0].exclude, excl_off) << "sep=" << s;
+      EXPECT_NEAR(d->contact[0].dist, dist_off, tol) << "sep=" << s;
+      EXPECT_NEAR(d->contact[0].dist, static_cast<mjtNum>(s), tol);
+      EXPECT_EQ(d->contact[0].exclude, s < 0.01 ? 0 : 1) << "sep=" << s;
+      EXPECT_MJTNUM_EQ(d->contact[0].includemargin, static_cast<mjtNum>(0.01));
+    }
+  }
+
+  // Asymmetric gap (all on geom 1) with override enabled.
+  m->opt.enableflags |= mjENBL_OVERRIDE;
+  m->opt.o_margin = static_cast<mjtNum>(0.01);
+  m->geom_gap[0] = 0;
+  m->geom_gap[1] = static_cast<mjtNum>(0.04);
+  d->qpos[7] = static_cast<mjtNum>(0.2 + 0.045);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 1);
+  EXPECT_EQ(d->contact[0].exclude, 1);
+  EXPECT_NEAR(d->contact[0].dist, static_cast<mjtNum>(0.045), tol);
+
+  // o_margin == 0 must not fall back to geom_margin when override is enabled.
+  m->opt.o_margin = 0;
+  m->geom_gap[0] = static_cast<mjtNum>(0.02);
+  m->geom_gap[1] = static_cast<mjtNum>(0.02);
+  for (double gm : {-0.05, 0.05}) {
+    m->geom_margin[0] = static_cast<mjtNum>(gm);
+    m->geom_margin[1] = static_cast<mjtNum>(gm);
+
+    d->qpos[7] = static_cast<mjtNum>(0.2 - 0.005);
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 1) << "gm=" << gm;
+    EXPECT_EQ(d->contact[0].exclude, 0) << "gm=" << gm;
+
+    d->qpos[7] = static_cast<mjtNum>(0.2 + 0.03);
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 1) << "gm=" << gm;
+    EXPECT_EQ(d->contact[0].exclude, 1) << "gm=" << gm;
+    EXPECT_MJTNUM_EQ(d->contact[0].includemargin, 0);
+
+    d->qpos[7] = static_cast<mjtNum>(0.2 + 0.045);
+    mj_forward(m.get(), d.get());
+    EXPECT_EQ(d->ncon, 0) << "gm=" << gm;
+  }
+
+  // Negative o_margin on a small geom must not invert its SAP interval.
+  static constexpr char kSmallXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" o_margin="-0.02">
+      <flag override="enable"/>
+    </option>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom size="0.005" gap="0"/>
+      </body>
+      <body pos="0.115 0 0">
+        <freejoint/>
+        <geom size="0.1" gap="0.04"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr ms = LoadModelFromString(kSmallXml, error, sizeof(error));
+  ASSERT_THAT(ms.get(), NotNull()) << error;
+  MjDataPtr ds = MakeData(ms);
+  mj_forward(ms.get(), ds.get());
+  ASSERT_EQ(ds->ncon, 1);
+  EXPECT_EQ(ds->contact[0].exclude, 1);
+  EXPECT_NEAR(ds->contact[0].dist, static_cast<mjtNum>(0.01), tol);
+
+  // Explicit <contact><pair> preserves pair_gap under override.
+  static constexpr char kPairXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" o_margin="0.01">
+      <flag override="enable"/>
+    </option>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom name="g1" size="0.1" contype="0" conaffinity="0"/>
+      </body>
+      <body pos="0.2 0 0">
+        <freejoint/>
+        <geom name="g2" size="0.1" contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+    <contact>
+      <pair geom1="g1" geom2="g2" margin="0.002" gap="0.04"/>
+    </contact>
+  </mujoco>
+  )";
+  MjModelPtr mp = LoadModelFromString(kPairXml, error, sizeof(error));
+  ASSERT_THAT(mp.get(), NotNull()) << error;
+  MjDataPtr dp = MakeData(mp);
+
+  dp->qpos[7] = static_cast<mjtNum>(0.2 + 0.045);
+  mj_forward(mp.get(), dp.get());
+  ASSERT_EQ(dp->ncon, 1);
+  EXPECT_EQ(dp->contact[0].exclude, 1);
+
+  mp->opt.o_margin = 0;
+  dp->qpos[7] = static_cast<mjtNum>(0.2 + 0.035);
+  mj_forward(mp.get(), dp.get());
+  ASSERT_EQ(dp->ncon, 1);
+  EXPECT_EQ(dp->contact[0].exclude, 1);
+
+  dp->qpos[7] = static_cast<mjtNum>(0.2 + 0.045);
+  mj_forward(mp.get(), dp.get());
+  EXPECT_EQ(dp->ncon, 0);
+}
+
+TEST_F(MjCollisionTest, OverrideMidphaseMultiGeomGap) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag override="enable"/>
+    </option>
+    <worldbody>
+      <body pos="0 0 1">
+        <freejoint/>
+        <geom type="box" size=".005 .01 .3" pos="-.015 0 0" gap=".004"/>
+        <geom type="box" size=".005 .01 .3" pos="-.2 0 0"/>
+      </body>
+      <body pos="0 0 1">
+        <freejoint/>
+        <geom type="box" size=".005 .01 .3" pos="-.0022 0 0" gap=".004"/>
+        <geom type="box" size=".005 .01 .3" pos=".1 0 0"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Separation is 0.0028 with combined gap 0.008.
+  for (double om : {0.0, 0.001, 0.004}) {
+    m->opt.o_margin = static_cast<mjtNum>(om);
+    mj_forward(m.get(), d.get());
+    ASSERT_GT(d->ncon, 0) << "o_margin=" << om;
+    const int expect_exclude = om <= 0.0028 ? 1 : 0;
+    for (int i = 0; i < d->ncon; i++) {
+      EXPECT_EQ(d->contact[i].exclude, expect_exclude) << "o_margin=" << om;
+    }
+  }
+}
+
+TEST_F(MjCollisionTest, OverrideFlexGap) {
+  // Multi-geom body (with far geom so BVH midphase runs) vs dim-2 flex.
+  static constexpr char kBodyFlexXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" o_margin="0.01">
+      <flag override="enable"/>
+    </option>
+    <worldbody>
+      <body pos="0 0 0.12">
+        <freejoint/>
+        <geom size="0.1"/>
+        <geom size="0.05" pos="0 0 0.5"/>
+      </body>
+      <flexcomp name="tri" type="direct" dim="2" radius="0"
+                point="-0.2 -0.2 0  0.2 -0.2 0  0 0.2 0" element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kBodyFlexXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Surface separation is 0.02; geom gap 0.03 only.
+  m->geom_gap[0] = static_cast<mjtNum>(0.03);
+  m->flex_gap[0] = 0;
+  for (double om : {0.01, 0.0}) {
+    m->opt.o_margin = static_cast<mjtNum>(om);
+    mj_forward(m.get(), d.get());
+    ASSERT_GT(d->ncon, 0) << "geom_gap om=" << om;
+    EXPECT_EQ(d->contact[0].exclude, 1);
+  }
+
+  // Zero-radius flat flex with negative o_margin: z interval must not invert.
+  m->opt.o_margin = static_cast<mjtNum>(-0.02);
+  m->geom_gap[0] = static_cast<mjtNum>(0.05);
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->ncon, 0);
+  EXPECT_EQ(d->contact[0].exclude, 1);
+
+  // Flex gap 0.03 only, including negative flex_margin at o_margin == 0.
+  m->geom_gap[0] = 0;
+  m->flex_gap[0] = static_cast<mjtNum>(0.03);
+  m->flex_margin[0] = static_cast<mjtNum>(-0.05);
+  for (double om : {0.01, 0.0}) {
+    m->opt.o_margin = static_cast<mjtNum>(om);
+    mj_forward(m.get(), d.get());
+    ASSERT_GT(d->ncon, 0) << "flex_gap om=" << om;
+    EXPECT_EQ(d->contact[0].exclude, 1);
+  }
+
+  // Flex vs flex broadphase and BVH midphase with override enabled.
+  static constexpr char kFlexFlexXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" o_margin="0.01">
+      <flag override="enable"/>
+    </option>
+    <worldbody>
+      <flexcomp name="f1" type="direct" dim="2" radius="0.01"
+                point="-0.2 -0.2 0  0.2 -0.2 0  0 0.2 0" element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none" margin="0.005" gap="0.02"/>
+      </flexcomp>
+      <flexcomp name="f2" type="direct" dim="2" radius="0.01"
+                point="-0.2 -0.2 0.045  0.2 -0.2 0.045  0 0.2 0.045"
+                element="0 1 2">
+        <edge equality="true"/>
+        <contact selfcollide="none" margin="0.005" gap="0.02"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr mf = LoadModelFromString(kFlexFlexXml, error, sizeof(error));
+  ASSERT_THAT(mf.get(), NotNull()) << error;
+  MjDataPtr df = MakeData(mf);
+
+  // Surface separation is 0.045 - 2*0.01 = 0.025 (inside combined gap 0.04).
+  for (double om : {0.01, 0.0}) {
+    mf->opt.o_margin = static_cast<mjtNum>(om);
+    mf->flex_margin[0] = static_cast<mjtNum>(om == 0.0 ? -0.05 : 0.005);
+    mf->flex_margin[1] = mf->flex_margin[0];
+    mj_forward(mf.get(), df.get());
+    ASSERT_GT(df->ncon, 0) << "flex:flex om=" << om;
+    EXPECT_EQ(df->contact[0].exclude, 1);
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

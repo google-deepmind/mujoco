@@ -1725,6 +1725,16 @@ static mjNOINLINE void sortTreePairs(mjData* d, mjcPairArena* arena, int start_p
 }
 
 
+// return maximum geom gap over body b (clamped below at 0)
+static inline mjtNum bodyMaxGap(const mjModel* m, int b) {
+  mjtNum gap = 0;
+  for (int g=m->body_geomadr[b]; g < m->body_geomadr[b]+m->body_geomnum[b]; g++) {
+    gap = mju_max(gap, m->geom_gap[g]);
+  }
+  return gap;
+}
+
+
 // dual-tree BVH traversal between two bodyflex trees
 //  body:flex pairs of geom g are in filter group: group + g - body_geomadr[bf1]
 static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int bf1, int bf2,
@@ -1760,12 +1770,18 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
   // intermediate-level margin (hoisted out of traversal loop)
   mjtNum mid_margin;
   if (isbody1 && isbody2) {
-    mid_margin = mj_assignMargin(m, m->body_margin[bf1] + m->body_margin[bf2]);
+    mid_margin = mjENABLED(mjENBL_OVERRIDE)
+                 ? m->opt.o_margin + bodyMaxGap(m, bf1) + bodyMaxGap(m, bf2)
+                 : m->body_margin[bf1] + m->body_margin[bf2];
   } else if (isbody1) {
-    mid_margin = mj_assignMargin(m, m->body_margin[bf1] + m->flex_margin[f2]) + m->flex_gap[f2];
+    mid_margin = mjENABLED(mjENBL_OVERRIDE)
+                 ? m->opt.o_margin + bodyMaxGap(m, bf1) + m->flex_gap[f2]
+                 : m->body_margin[bf1] + m->flex_margin[f2] + m->flex_gap[f2];
   } else {
-    mid_margin = mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
-                 (bf1 != bf2 ? m->flex_gap[f1] + m->flex_gap[f2] : 0);
+    mid_margin = bf1 != bf2
+                 ? mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
+                   m->flex_gap[f1] + m->flex_gap[f2]
+                 : 0;
   }
 
   // used with rotated bounding boxes (when bodies are involved)
@@ -2160,7 +2176,8 @@ static void makeAAMM(const mjModel* m, const mjData* d,
                      mjtNum* x_max, mjtNum* y_max, mjtNum* z_max,
                      int bf, const mjSAPFrame* sap_frame) {
   mjtNum aamm[6] = {0};
-  mjtNum override_margin = mjENABLED(mjENBL_OVERRIDE) ? m->opt.o_margin/2 : 0;
+  int is_override = mjENABLED(mjENBL_OVERRIDE);
+  mjtNum override_margin = is_override ? m->opt.o_margin/2 : 0;
 
   // body
   if (bf < m->nbody) {
@@ -2179,8 +2196,8 @@ static void makeAAMM(const mjModel* m, const mjData* d,
       if (!has_filter && !geomCollidable(m, geom)) {
         continue;
       }
-      mjtNum margin = override_margin ? override_margin
-                                      : m->geom_margin[geom] + m->geom_gap[geom];
+      mjtNum margin = is_override ? override_margin : m->geom_margin[geom];
+      margin = mju_max(0, margin + m->geom_gap[geom]);
 
       const mjtNum* aabb = m->geom_aabb + 6*geom;
       const mjtNum* size = m->geom_aabb + 6*geom + 3;
@@ -2282,8 +2299,8 @@ static void makeAAMM(const mjModel* m, const mjData* d,
     }
 
     // correct for flex radius and margin
-    mjtNum margin = override_margin ? override_margin
-                                    : m->flex_margin[f] + m->flex_gap[f];
+    mjtNum margin = is_override ? override_margin : m->flex_margin[f];
+    margin = mju_max(0, margin + m->flex_gap[f]);
     mjtNum box[2];
     mjtNum pad = mj_rodBoxSize(m, f, box) ? mju_max(m->flex_radius[f], mju_norm(box, 2))
                                           : m->flex_radius[f];
@@ -3472,12 +3489,12 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
         int e1 = pair[i].elem_elem.e1;
         int f2 = pair[i].elem_elem.f2;
         int e2 = pair[i].elem_elem.e2;
-        mjtNum margin = mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]);
-        mjtNum gap = m->flex_gap[f1] + m->flex_gap[f2];
-        if (f1 == f2) {
-          margin = 0;
+        mjtNum margin = 0;
+        if (f1 != f2) {
+          margin = mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
+                   m->flex_gap[f1] + m->flex_gap[f2];
         }
-        ncon[i] = mjc_ElemElem(m, d, conbuffer + conpos, f1, e1, f2, e2, margin + gap);
+        ncon[i] = mjc_ElemElem(m, d, conbuffer + conpos, f1, e1, f2, e2, margin);
         break;
       }
 
