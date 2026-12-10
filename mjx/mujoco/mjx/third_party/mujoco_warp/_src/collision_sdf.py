@@ -106,25 +106,16 @@ def get_sdf_params(
     attributes = plugin_attr[plugin_id]
     plugin_index = plugin[plugin_id]
 
-  elif g_type == GeomType.SDF and mesh_id != -1:
+  elif (g_type == GeomType.SDF or g_type == GeomType.MESH) and mesh_id != -1:
     octadr = mesh_octadr[mesh_id]
-    volume_data.center = oct_aabb[octadr, 0]
-    volume_data.half_size = oct_aabb[octadr, 1]
-    volume_data.root = octadr
-    volume_data.oct_aabb = oct_aabb
-    volume_data.oct_child = oct_child
-    volume_data.oct_coeff = oct_coeff
-    volume_data.valid = True
-
-  elif g_type == GeomType.MESH and mesh_id != -1 and mesh_octadr[mesh_id] != -1:
-    octadr = mesh_octadr[mesh_id]
-    volume_data.center = oct_aabb[octadr, 0]
-    volume_data.half_size = oct_aabb[octadr, 1]
-    volume_data.root = octadr
-    volume_data.oct_aabb = oct_aabb
-    volume_data.oct_child = oct_child
-    volume_data.oct_coeff = oct_coeff
-    volume_data.valid = True
+    if octadr != -1:
+      volume_data.center = oct_aabb[octadr, 0]
+      volume_data.half_size = oct_aabb[octadr, 1]
+      volume_data.root = octadr
+      volume_data.oct_aabb = oct_aabb
+      volume_data.oct_child = oct_child
+      volume_data.oct_coeff = oct_coeff
+      volume_data.valid = True
 
   return attributes, plugin_index, volume_data, MeshData()
 
@@ -350,7 +341,7 @@ def find_oct(
       or p[2] + eps < vmin[2]
       or p[2] - eps > vmax[2]
     ):
-      continue
+      break
 
     coord = wp.cw_div(p - vmin, vmax - vmin)
 
@@ -437,6 +428,8 @@ def box_project(center: wp.vec3, half_size: wp.vec3, xyz: wp.vec3) -> Tuple[floa
 def sample_volume_sdf(xyz: wp.vec3, volume_data: VolumeData) -> float:
   dist0, point = box_project(volume_data.center, volume_data.half_size, xyz)
   node, weights = find_oct(volume_data.oct_child, volume_data.oct_aabb, point, grad=False, root=volume_data.root)
+  if node < 0:
+    return 0.0
   return dist0 + wp.dot(weights[0], volume_data.oct_coeff[node])
 
 
@@ -454,6 +447,8 @@ def sample_volume_grad(xyz: wp.vec3, volume_data: VolumeData) -> wp.vec3:
     grad_z = (sample_volume_sdf(xyz + dz, volume_data) - f) / h
     return wp.vec3(grad_x, grad_y, grad_z)
   node, weights = find_oct(volume_data.oct_child, volume_data.oct_aabb, point, grad=True, root=volume_data.root)
+  if node < 0:
+    return wp.vec3(0.0)
   grad_x = wp.dot(weights[0], volume_data.oct_coeff[node])
   grad_y = wp.dot(weights[1], volume_data.oct_coeff[node])
   grad_z = wp.dot(weights[2], volume_data.oct_coeff[node])
@@ -510,6 +505,9 @@ def sdf(type: int, p: wp.vec3, attr: vec_pluginattr, sdf_type: int, volume_data:
     return dist
   elif type == GeomType.SDF:
     if sdf_type == -1:
+      if not volume_data.valid:
+        wp.printf("ERROR: Octree not found in mesh\n")
+        return 0.0
       return sample_volume_sdf(p, volume_data)
     else:
       return user_sdf(p, attr, sdf_type)
@@ -561,6 +559,9 @@ def sdf_grad(
 
   elif type == GeomType.SDF:
     if sdf_type == -1:
+      if not volume_data.valid:
+        wp.printf("ERROR: Octree not found in mesh\n")
+        return wp.vec3(0.0)
       return sample_volume_grad(p, volume_data)
     else:
       return user_sdf_grad(p, attr, sdf_type)

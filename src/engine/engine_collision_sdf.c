@@ -99,7 +99,7 @@ static int findOct(mjtNum w[8], mjtNum dw[8][3], const mjtNum* oct_aabb,
     if (p[0] + eps < vmin[0] || p[0] - eps > vmax[0] ||
         p[1] + eps < vmin[1] || p[1] - eps > vmax[1] ||
         p[2] + eps < vmin[2] || p[2] - eps > vmax[2]) {
-      continue;
+      break;
     }
 
     mjtNum coord[3] = {(p[0] - vmin[0]) / (vmax[0] - vmin[0]),
@@ -150,20 +150,23 @@ static int findOct(mjtNum w[8], mjtNum dw[8][3], const mjtNum* oct_aabb,
 // sdf
 static mjtNum oct_distance(const mjModel* m, const mjtNum p[3], int meshid) {
   int octadr = m->mesh_octadr[meshid];
-  const int* oct_child = m->oct_child + 8*octadr;
-  const mjtNum* oct_aabb = m->oct_aabb + 6*octadr;
-  const mjtNum* oct_coeff = m->oct_coeff + 8*octadr;
-
-  if (octadr == -1) {
+  if (octadr < 0) {
     mjERROR("Octree not found in mesh %d", meshid);
     return 0;
   }
+
+  const int* oct_child = m->oct_child + 8*octadr;
+  const mjtNum* oct_aabb = m->oct_aabb + 6*octadr;
+  const mjtNum* oct_coeff = m->oct_coeff + 8*octadr;
 
   mjtNum w[8];
   mjtNum sdf = 0;
   mjtNum point[3] = {p[0], p[1], p[2]};
   mjtNum boxDist = boxProjection(point, oct_aabb);
   int node = findOct(w, NULL, oct_aabb, oct_child, point);
+  if (node < 0) {
+    return 0;
+  }
   for (int i = 0; i < 8; ++i) {
     sdf += w[i] * oct_coeff[8*node+i];
   }
@@ -177,18 +180,22 @@ static void oct_gradient(const mjModel* m, mjtNum grad[3], const mjtNum point[3]
   mjtNum p[3] = {point[0], point[1], point[2]};
 
   int octadr = m->mesh_octadr[meshid];
+  if (octadr < 0) {
+    mjERROR("Octree not found in mesh %d", meshid);
+    return;
+  }
+
   const int* oct_child = m->oct_child + 8*octadr;
   const mjtNum* oct_aabb = m->oct_aabb + 6*octadr;
   const mjtNum* oct_coeff = m->oct_coeff + 8*octadr;
-
-  if (octadr == -1) {
-    mjERROR("Octree not found in mesh %d", meshid);
-  }
 
   // analytic in the interior
   if (boxProjection(p, oct_aabb) <= 0) {
     mjtNum dw[8][3];
     int node = findOct(NULL, dw, oct_aabb, oct_child, p);
+    if (node < 0) {
+      return;
+    }
     for (int i = 0; i < 8; ++i) {
       grad[0] += dw[i][0] * oct_coeff[8*node+i];
       grad[1] += dw[i][1] * oct_coeff[8*node+i];

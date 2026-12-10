@@ -16,9 +16,8 @@
 
 #include "src/engine/engine_collision_sdf.h"
 
-#include <cstdio>
-
 #include <gmock/gmock.h>
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
@@ -460,6 +459,59 @@ TEST_F(SdfTest, ObtuseMeshTriangleNotPrunedByCircumradius) {
     min_dist = mju_min(min_dist, data->contact[i].dist);
   }
   EXPECT_NEAR(min_dist, -0.01, MjTol(2e-3, 2e-3));
+}
+
+TEST_F(SdfTest, MissingOctreeReportsErrorWithoutDereference) {
+  // mesh compiled without needsdf="true" leaves mesh_octadr[0] == -1
+  static constexpr char kMeshXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="tet" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
+    </asset>
+    <worldbody>
+      <geom name="tet" type="mesh" mesh="tet"/>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kMeshXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  ASSERT_EQ(model->mesh_octadr[0], -1);
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+
+  const mjpPlugin* null_plugin = nullptr;
+  int mesh_id = 0;
+  mjtGeom sdf_type = mjGEOM_SDF;
+  mjSDF sdf{};
+  sdf.plugin = &null_plugin;
+  sdf.id = &mesh_id;
+  sdf.geomtype = &sdf_type;
+  sdf.type = mjSDFTYPE_SINGLE;
+  const mjtNum origin[3] = {0, 0, 0};
+
+  struct CallState {
+    const mjModel* m;
+    mjData* d;
+    const mjSDF* sdf;
+    const mjtNum* origin;
+    mjtNum dist;
+    mjtNum grad[3];
+  };
+  static CallState state;
+  state = {model.get(), data.get(), &sdf, origin, -1, {1, 2, 3}};
+
+  EXPECT_FATAL_FAILURE(
+      state.dist = mjc_distance(state.m, state.d, state.sdf, state.origin),
+      "Octree not found in mesh 0");
+  EXPECT_MJTNUM_EQ(state.dist, 0.0);
+
+  EXPECT_FATAL_FAILURE(
+      mjc_gradient(state.m, state.d, state.sdf, state.grad, state.origin),
+      "Octree not found in mesh 0");
+  EXPECT_MJTNUM_EQ(state.grad[0], 0.0);
+  EXPECT_MJTNUM_EQ(state.grad[1], 0.0);
+  EXPECT_MJTNUM_EQ(state.grad[2], 0.0);
 }
 
 }  // namespace
