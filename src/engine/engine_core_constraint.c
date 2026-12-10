@@ -46,8 +46,8 @@
 // mj_{mark/free}Stack in calling function
 static mjtNum* cellNodeJac(const mjModel* m, mjData* d, int flex_id, int npc, const int* gindices,
                            int nv, const mjtNum* xpos_c, int* cell_chain, int* cell_nnz) {
-  const int* nstart = m->flex_nodeadr + flex_id;
-  const int* bodyid = m->flex_nodebodyid + *nstart;
+  int nstart = m->flex_nodeadr[flex_id];
+  const int* bodyid = m->flex_nodebodyid + nstart;
 
   // build per-cell sparse chain: union of bodyChain for npc nodes
   *cell_nnz = 0;
@@ -117,6 +117,13 @@ static void cellStrainJac(int npc, int cell_nnz,
 }
 
 
+// warn on constraint arena exhaustion and clear efc pointers
+static void cnstrFull(mjData* d) {
+  mj_warning(d, mjWARN_CNSTRFULL, d->narena);
+  mj_clearEfc(d);
+}
+
+
 // allocate efc arrays on arena, return 1 on success, 0 on failure
 static int arenaAllocEfc(const mjModel* m, mjData* d) {
 #undef MJ_M
@@ -136,8 +143,7 @@ static int arenaAllocEfc(const mjModel* m, mjData* d) {
 #define X(type, name, nr, nc)                                                 \
   d->name = mj_arenaAllocByte(d, sizeof(type) * (nr) * (nc), _Alignof(type)); \
   if (!d->name) {                                                             \
-    mj_warning(d, mjWARN_CNSTRFULL, d->narena);                               \
-    mj_clearEfc(d);                                                           \
+    cnstrFull(d);                                                             \
     return 0;                                                                 \
   }
 
@@ -316,9 +322,6 @@ void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* soli
   const mjtNum* friction2 = (f2 < 0) ? m->geom_friction+g2*3    : m->flex_friction+f2*3;
   mjtNum adhesion2 =        (f2 < 0) ? m->geom_adhesion[g2]     : 0;
 
-  // adhesion: each surface contributes its own attraction
-  *adhesion = adhesion1 + adhesion2;
-
   // different priority: copy from item with higher priority
   if (priority1 > priority2) {
     *condim = condim1;
@@ -337,6 +340,8 @@ void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref, mjtNum* soli
 
   // same priority
   else {
+    // adhesion: each surface contributes its own attraction
+    *adhesion = adhesion1 + adhesion2;
     // condim: max
     *condim = mjMAX(condim1, condim2);
 
@@ -596,6 +601,44 @@ static void equalityAnchors(const mjModel* m, const mjData* d, int eq_id,
 }
 
 
+// resolve 3D cell layout, optional local node indices, and stiffness block for mjEQ_FLEXSTRAIN
+static const mjtNum* flexStrainCell(const mjModel* m, int eq_id, int* npe_out, int* neig_out,
+                                    int* gindices) {
+  int f = m->eq_obj1id[eq_id];
+  int order = m->flex_interp[f];
+  int cy = m->flex_cellnum[3*f+1];
+  int cz = m->flex_cellnum[3*f+2];
+  int npe = (order+1)*(order+1)*(order+1);
+  const mjtNum* data = m->eq_data + mjNEQDATA*eq_id;
+  int ci = (int)data[0];
+  int cj = (int)data[1];
+  int ck = (int)data[2];
+  int elem_idx = ci*cy*cz + cj*cz + ck;
+  int ndof_elem = 3*npe;
+
+  *npe_out = npe;
+  *neig_out = 0;
+  const mjtNum* k_elem = NULL;
+  if (m->flex_stiffnessadr[f] >= 0) {
+    k_elem = m->flex_stiffness + m->flex_stiffnessadr[f] + elem_idx*ndof_elem*ndof_elem;
+    *neig_out = (int)k_elem[0];
+  }
+  if (gindices) {
+    mju_flexGatherCellState(order, cy, cz, ci, cj, ck,
+                            NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
+  }
+  return k_elem;
+}
+
+
+// record the first constraint row address for tendon id
+static inline void recordTendonEfcAdr(mjData* d, int id, int efcadr) {
+  if (d->tendon_efcadr[id] == -1) {
+    d->tendon_efcadr[id] = efcadr;
+  }
+}
+
+
 //--------------------- instantiate constraints by type --------------------------------------------
 
 // equality constraints
@@ -731,22 +774,17 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
     case mjEQ_TENDON:               // couple tendon lengths with quartic polynomial
       // get scalar positions and their Jacobians
       for (int j=0; j < 1+(id[1] >= 0); j++) {
+        int* nv_j = j ? &NV2 : &NV;
+        int* ch_j = j ? chain2 : chain;
         if (m->eq_type[i] == mjEQ_JOINT) {    // joint object
           pos[j][0] = d->qpos[m->jnt_qposadr[id[j]]];
           ref[j] = m->qpos0[m->jnt_qposadr[id[j]]];
 
           // make Jacobian: sparse or dense
           if (issparse) {
-            // add first or second joint
-            if (j == 0) {
-              NV = 1;
-              chain[0] = m->jnt_dofadr[id[j]];
-              jac[j][0] = 1;
-            } else {
-              NV2 = 1;
-              chain2[0] = m->jnt_dofadr[id[j]];
-              jac[j][0] = 1;
-            }
+            *nv_j = 1;
+            ch_j[0] = m->jnt_dofadr[id[j]];
+            jac[j][0] = 1;
           } else {
             mju_zero(jac[j], nv);
             jac[j][m->jnt_dofadr[id[j]]] = 1;
@@ -757,17 +795,12 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
 
           // copy Jacobian: sparse or dense
           if (issparse) {
-            if (j == 0) {
-              NV = m->ten_J_rownnz[id[j]];
-              mju_copyInt(chain, m->ten_J_colind+m->ten_J_rowadr[id[j]], NV);
-              mju_copy(jac[j], d->ten_J+m->ten_J_rowadr[id[j]], NV);
-            } else {
-              NV2 = m->ten_J_rownnz[id[j]];
-              mju_copyInt(chain2, m->ten_J_colind+m->ten_J_rowadr[id[j]], NV2);
-              mju_copy(jac[j], d->ten_J+m->ten_J_rowadr[id[j]], NV2);
-            }
+            *nv_j = m->ten_J_rownnz[id[j]];
+            mju_copyInt(ch_j, m->ten_J_colind+m->ten_J_rowadr[id[j]], *nv_j);
+            mju_copy(jac[j], d->ten_J+m->ten_J_rowadr[id[j]], *nv_j);
           } else {
-            mju_sparse2dense(jac[j], d->ten_J, 1, nv, m->ten_J_rownnz+id[j], m->ten_J_rowadr+id[j], m->ten_J_colind);
+            mju_sparse2dense(jac[j], d->ten_J, 1, nv, m->ten_J_rownnz+id[j],
+                             m->ten_J_rowadr+id[j], m->ten_J_colind);
           }
         }
       }
@@ -815,38 +848,21 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
         mjERROR("flex strain constraints only support order 1 and 2, got %d", order);
       }
 
-      int cy = m->flex_cellnum[3*f+1];
-      int cz = m->flex_cellnum[3*f+2];
       int nstart = m->flex_nodeadr[f];
       const int* bodyid = m->flex_nodebodyid + nstart;
-
-      int npe = (order+1) * (order+1) * (order+1);
-      int ci = (int)data[0];
-      int cj = (int)data[1];
-      int ck = (int)data[2];
-      int elem_idx = ci * cy * cz + cj * cz + ck;
-
       mj_markStack(d);
 
-      // get element node indices
+      // get element node indices and eigenmode block
+      int npe, neig;
       int gindices[125];  // oversized scratch; max npe is 27 for order <= 2
-      mju_flexGatherCellState(order, cy, cz, ci, cj, ck,
-                              NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
+      const mjtNum* k_elem = flexStrainCell(m, i, &npe, &neig, gindices);
 
       // compute positions only for element nodes (npe << nodenum)
       mjtNum* xpos_e = mjSTACKALLOC(d, 3*npe, mjtNum);
       mjtNum* refpos_e = mjSTACKALLOC(d, 3*npe, mjtNum);
       for (int n = 0; n < npe; n++) {
         int gn = gindices[n];
-        if (m->flex_centered[f] ||
-            (m->flex_node[3*(gn + nstart)+0] == 0 &&
-             m->flex_node[3*(gn + nstart)+1] == 0 &&
-             m->flex_node[3*(gn + nstart)+2] == 0)) {
-          mju_copy3(xpos_e + 3*n, d->xpos + 3*bodyid[gn]);
-        } else {
-          mju_mulMatVec3(xpos_e + 3*n, d->xmat + 9*bodyid[gn], m->flex_node + 3*(gn + nstart));
-          mju_addTo3(xpos_e + 3*n, d->xpos + 3*bodyid[gn]);
-        }
+        mj_flexNodePos(m, d, f, gn + nstart, xpos_e + 3*n);
         mju_copy3(refpos_e + 3*n, m->flex_node0 + 3*(gn + nstart));
       }
 
@@ -864,7 +880,6 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
           mat[2*3+col] *= inv;
         }
       }
-      mju_unit4(elem_quat);
       mju_mat2Rot(elem_quat, mat);
       mju_negQuat(elem_quat, elem_quat);
 
@@ -932,16 +947,7 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
         mju_zero(dense_jac, nv);
       }
 
-      // read eigenmode data from flex_stiffness
-      int ndof_elem = 3 * npe;
-      int stiffnessadr = m->flex_stiffnessadr[f];
-      int neig = 0;
-      const mjtNum* k_elem = NULL;
-      if (stiffnessadr >= 0) {
-        k_elem = m->flex_stiffness + stiffnessadr
-               + elem_idx * ndof_elem * ndof_elem;
-        neig = (int)k_elem[0];
-      }
+      int ndof_elem = 3*npe;
 
       // compute displacement in corotational frame
       mjtNum* displ_e = mjSTACKALLOC(d, ndof_elem, mjtNum);
@@ -1030,12 +1036,8 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
                           m->flexedge_J_rownnz[e],
                           m->flexedge_J_colind+m->flexedge_J_rowadr[e]);
       } else {
-        mju_zero(jac[0], nv);  // reuse first row of jac[0]
-        int rowadr = m->flexedge_J_rowadr[e];
-        int rownnz = m->flexedge_J_rownnz[e];
-        for (int k=0; k<rownnz; k++) {
-          jac[0][m->flexedge_J_colind[rowadr+k]] = d->flexedge_J[rowadr+k];
-        }
+        mju_sparse2dense(jac[0], d->flexedge_J, 1, nv, m->flexedge_J_rownnz+e,
+                         m->flexedge_J_rowadr+e, m->flexedge_J_colind);
         mj_addConstraint(m, d, jac[0], cpos, 0, 0, 1, mjCNSTR_EQUALITY, i, 0, NULL);
       }
     }
@@ -1055,11 +1057,9 @@ static void mj_instantiateEquality(const mjModel* m, mjData* d) {
 
       // set tendon_efcadr
       if (m->eq_type[i] == mjEQ_TENDON && d->nefc > efcadr) {
-        if (d->tendon_efcadr[id[0]] == -1) {
-          d->tendon_efcadr[id[0]] = efcadr;
-        }
-        if (id[1] >= 0 && d->tendon_efcadr[id[1]] == -1) {
-          d->tendon_efcadr[id[1]] = efcadr;
+        recordTendonEfcAdr(d, id[0], efcadr);
+        if (id[1] >= 0) {
+          recordTendonEfcAdr(d, id[1], efcadr);
         }
       }
     }
@@ -1180,17 +1180,19 @@ void mj_Jdotv(const mjModel* m, mjData* d, mjtNum* result) {
         mjtNum torquescale = data[10];
 
         // get body quaternions and relpose, following mj_instantiateEquality
-        mjtNum q0r[4], negq1[4];   // q0r = q0*relpose, negq1 = neg(q1)
-        if (m->eq_objtype[eq_id] == mjOBJ_BODY) {
-          const mjtNum* relpose = data+6;
-          mju_mulQuat(q0r, d->xquat+4*body1, relpose);
-          mju_negQuat(negq1, d->xquat+4*body2);
+        int is_body = (m->eq_objtype[eq_id] == mjOBJ_BODY);
+        mjtNum q0r[4], qsite1[4], negq1[4];  // q0*relpose for bodies, site0 quat for sites
+        const mjtNum* q0 = d->xquat + 4*body1;
+        const mjtNum* q1 = d->xquat + 4*body2;
+        if (is_body) {
+          mju_mulQuat(q0r, q0, data+6);
         } else {
-          mju_mulQuat(q0r, d->xquat+4*body1, m->site_quat+4*obj1);
-          mjtNum qsite1[4];
-          mju_mulQuat(qsite1, d->xquat+4*body2, m->site_quat+4*obj2);
-          mju_negQuat(negq1, qsite1);
+          mju_mulQuat(q0r, q0, m->site_quat+4*obj1);
+          mju_mulQuat(qsite1, q1, m->site_quat+4*obj2);
+          q0 = q0r;
+          q1 = qsite1;
         }
+        mju_negQuat(negq1, q1);
 
         // angular velocities from cvel (first 3 components are angular)
         const mjtNum* omega1 = d->cvel+6*body1;
@@ -1201,33 +1203,18 @@ void mj_Jdotv(const mjModel* m, mjData* d, mjtNum* result) {
         mju_sub3(domega, omega1, omega2);
 
         // quaternion derivatives: qdot = 0.5 * q * (0, omega)
-        mjtNum qdot0[4];
-        if (m->eq_objtype[eq_id] == mjOBJ_BODY) {
-          mju_derivQuat(qdot0, d->xquat+4*body1, omega1);
-        } else {
-          mjtNum qfull0[4];
-          mju_mulQuat(qfull0, d->xquat+4*body1, m->site_quat+4*obj1);
-          mju_derivQuat(qdot0, qfull0, omega1);
-        }
-        mjtNum qdot0r[4];  // d/dt(q0 * relpose) = qdot0 * relpose
-        if (m->eq_objtype[eq_id] == mjOBJ_BODY) {
+        mjtNum qdot0[4], qdot0r[4];  // d/dt(q0 * relpose) = qdot0 * relpose
+        mju_derivQuat(qdot0, q0, omega1);
+        if (is_body) {
           mju_mulQuat(qdot0r, qdot0, data+6);
         } else {
           mju_copy4(qdot0r, qdot0);
         }
 
         // neg(qdot1): d/dt(neg(q1)) = neg(qdot1)
-        mjtNum negqdot1[4];
-        if (m->eq_objtype[eq_id] == mjOBJ_BODY) {
-          mjtNum qdot1[4];
-          mju_derivQuat(qdot1, d->xquat+4*body2, omega2);
-          mju_negQuat(negqdot1, qdot1);
-        } else {
-          mjtNum qfull1[4], qdot1[4];
-          mju_mulQuat(qfull1, d->xquat+4*body2, m->site_quat+4*obj2);
-          mju_derivQuat(qdot1, qfull1, omega2);
-          mju_negQuat(negqdot1, qdot1);
-        }
+        mjtNum qdot1[4], negqdot1[4];
+        mju_derivQuat(qdot1, q1, omega2);
+        mju_negQuat(negqdot1, qdot1);
 
         // Jdot_rot * v differentiates: 0.5 * neg(q1) * (J0-J1)*v * q0*relpose
         // three terms from product rule:
@@ -1363,8 +1350,8 @@ static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, i
                            1, mjCNSTR_FRICTION_TENDON, i, 0, NULL);
         }
         // set tendon_efcadr
-        if (d->nefc > efcadr && d->tendon_efcadr[i] == -1) {
-          d->tendon_efcadr[i] = efcadr;
+        if (d->nefc > efcadr) {
+          recordTendonEfcAdr(d, i, efcadr);
         }
       }
     }
@@ -1544,8 +1531,8 @@ static int mj_instantiateLimit(const mjModel* m, mjData* d, int count_only, int*
                              1, mjCNSTR_LIMIT_TENDON, i, 0, NULL);
           }
           // set tendon_efcadr
-          if (d->nefc > efcadr && d->tendon_efcadr[i] == -1) {
-            d->tendon_efcadr[i] = efcadr;
+          if (d->nefc > efcadr) {
+            recordTendonEfcAdr(d, i, efcadr);
           }
         }
       }
@@ -2519,6 +2506,7 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
       // process according to equality-constraint type
       switch (m->eq_type[id]) {
       case mjEQ_CONNECT:
+      case mjEQ_WELD:
         b1 = m->eq_obj1id[id];
         b2 = m->eq_obj2id[id];
 
@@ -2528,24 +2516,12 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
           b2 = m->site_bodyid[b2];
         }
 
-        // body translation
-        dA[i] = m->body_invweight0[2*b1] + m->body_invweight0[2*b2];
-        break;
-
-      case mjEQ_WELD:  // distinguish translation and rotation inertia
-        b1 = m->eq_obj1id[id];
-        b2 = m->eq_obj2id[id];
-
-        // get body ids if using site semantics
-        if (m->eq_objtype[id] == mjOBJ_SITE) {
-          b1 = m->site_bodyid[b1];
-          b2 = m->site_bodyid[b2];
+        // body translation, or rotation for the last 3 weld rows
+        int is_rot = (m->eq_type[id] == mjEQ_WELD && weldcnt > 2);
+        dA[i] = m->body_invweight0[2*b1+is_rot] + m->body_invweight0[2*b2+is_rot];
+        if (m->eq_type[id] == mjEQ_WELD) {
+          weldcnt = (weldcnt + 1) % 6;
         }
-
-        // body translation or rotation depending on weldcnt
-        dA[i] = m->body_invweight0[2*b1 + (weldcnt > 2)] +
-                m->body_invweight0[2*b2 + (weldcnt > 2)];
-        weldcnt = (weldcnt + 1) % 6;
         break;
 
       case mjEQ_JOINT:
@@ -2580,30 +2556,15 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
 
       case mjEQ_FLEXSTRAIN: {
         int flex_id = m->eq_obj1id[id];
-        int nstart = m->flex_nodeadr[flex_id];
-        int interp = m->flex_interp[flex_id];
-        if (interp <= 0) {
+        if (m->flex_interp[flex_id] <= 0) {
           break;
         }
 
         // volume mode: avg inv weight of 3D cell's nodes
-        int order = interp;
-        int cy = m->flex_cellnum[3*flex_id+1];
-        int cz = m->flex_cellnum[3*flex_id+2];
-        int npe = (order+1) * (order+1) * (order+1);
-        int ci_cell = (int)m->eq_data[mjNEQDATA*id + 0];
-        int cj_cell = (int)m->eq_data[mjNEQDATA*id + 1];
-        int ck_cell = (int)m->eq_data[mjNEQDATA*id + 2];
-        int elem_idx = ci_cell * cy * cz + cj_cell * cz + ck_cell;
-
-        int ndof_elem = 3 * npe;
-        const mjtNum* k_elem = m->flex_stiffness + m->flex_stiffnessadr[flex_id]
-                             + elem_idx * ndof_elem * ndof_elem;
-        int nconstraint = (int)k_elem[0];
-
+        int nstart = m->flex_nodeadr[flex_id];
+        int npe, nconstraint;
         int gindices[125];
-        mju_flexGatherCellState(order, cy, cz, ci_cell, cj_cell, ck_cell,
-                                NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
+        flexStrainCell(m, id, &npe, &nconstraint, gindices);
 
         mjtNum avg_invweight = 0;
         for (int n = 0; n < npe; n++) {
@@ -2855,6 +2816,21 @@ static inline mjtNum implicitFactor(const mjtNum* kbip, mjtNum h) {
 }
 
 
+// compute constraint row impedance R, applying the discrete implicit floor when metric is set
+static inline mjtNum computeRowR(mjtNum dA, mjtNum om_imp, mjtNum imp,
+                                 int metric, mjtNum rmin_ratio, mjtNum f0) {
+  mjtNum R = mju_max(mjMINVAL, om_imp*dA/imp);
+
+  // discrete: implicit row factor R <- R/f (matching reference in mj_referenceConstraint).
+  // Floor at mjMAXIMP ceiling to keep weights well-conditioned as timeconst -> 0
+  if (metric) {
+    mjtNum Rmin = mju_max(mjMINVAL, rmin_ratio*dA);
+    R = mju_max(R/f0, Rmin);
+  }
+  return R;
+}
+
+
 // compute efc_R, efc_D, efc_KBIP, adjust efc_diagA
 static void mj_makeImpedance(const mjModel* m, mjData* d) {
   int nefc = d->nefc;
@@ -3061,15 +3037,8 @@ static void mj_makeImpedance(const mjModel* m, mjData* d) {
 
     // pyramidal: common R matching friction impedance of elliptic model
     if (tp == mjCNSTR_CONTACT_PYRAMIDAL) {
-      // R = (1-imp)/imp * diagApprox for row 0
-      mjtNum R0 = mju_max(mjMINVAL, om_imp*diagA[i]/imp);
-
-      // discrete: implicit row factor R <- R/f (matching reference in mj_referenceConstraint).
-      // Floor at mjMAXIMP ceiling to keep weights well-conditioned as timeconst -> 0
-      if (metric) {
-        mjtNum Rmin = mju_max(mjMINVAL, rmin_ratio*diagA[i]);
-        R0 = mju_max(R0/f0, Rmin);
-      }
+      // R = (1-imp)/imp * diagApprox for row 0, scaled by 1/f0 under discrete metric
+      mjtNum R0 = computeRowR(diagA[i], om_imp, imp, metric, rmin_ratio, f0);
 
       // set R[1] = R[0]/impratio and mu of regularized cone = mu[1]*sqrt(R[1]/R[0])
       const mjtNum* friction = con->friction;
@@ -3101,19 +3070,11 @@ static void mj_makeImpedance(const mjModel* m, mjData* d) {
 
     // elliptic: normal row uses (K0, B0), friction rows use (0, Bf) and scaled R
     else if (tp == mjCNSTR_CONTACT_ELLIPTIC) {
-      // R = (1-imp)/imp * diagApprox for normal row
-      mjtNum R_base = mju_max(mjMINVAL, om_imp*diagA[i]/imp);
-      mjtNum R0, R0_unclamped;
-
-      // discrete: implicit row factor R <- R/f (matching reference in mj_referenceConstraint).
-      // Floor at mjMAXIMP ceiling to keep weights well-conditioned as timeconst -> 0
-      if (metric) {
-        mjtNum Rmin = mju_max(mjMINVAL, rmin_ratio*diagA[i]);
-        R0_unclamped = mju_max(R_base/f_unclamped, Rmin);
-        R0 = (f0 == f_unclamped) ? R0_unclamped : mju_max(R_base/f0, Rmin);
-      } else {
-        R0_unclamped = R0 = R_base;
-      }
+      // R = (1-imp)/imp * diagApprox for normal row, scaled by 1/f under discrete metric
+      mjtNum R0_unclamped = computeRowR(diagA[i], om_imp, imp, metric, rmin_ratio, f_unclamped);
+      mjtNum R0 = (f0 == f_unclamped)
+                  ? R0_unclamped
+                  : computeRowR(diagA[i], om_imp, imp, metric, rmin_ratio, f0);
 
       // normal row: set KBIP, R, D = 1 / R, and adjust diagA so that R = (1-imp)/imp * diagA
       setKBIP(KBIP + 4*i, K0, B0, imp, impP);
@@ -3183,15 +3144,8 @@ static void mj_makeImpedance(const mjModel* m, mjData* d) {
         if (j == 0 || dAj != prev_dA) {
           prev_dA = dAj;
 
-          // R = (1-imp)/imp * diagApprox
-          r = mju_max(mjMINVAL, om_imp*dAj/imp);
-
-          // discrete: implicit row factor R <- R/f (matching reference in mj_referenceConstraint).
-          // Floor at mjMAXIMP ceiling to keep weights well-conditioned as timeconst -> 0
-          if (metric) {
-            mjtNum Rmin = mju_max(mjMINVAL, rmin_ratio*dAj);
-            r = mju_max(r/f0, Rmin);
-          }
+          // R = (1-imp)/imp * diagApprox, scaled by 1/f0 under discrete metric
+          r = computeRowR(dAj, om_imp, imp, metric, rmin_ratio, f0);
 
           // set D = 1 / R and adjust diagA so that R = (1-imp)/imp * diagA
           dval = 1 / r;
@@ -3321,6 +3275,15 @@ static mjNOINLINE void scaleDiagApproxMetric(const mjModel* m, mjData* d) {
 }
 
 
+// refresh island copies of efc_D and efc_R when islands hold separate buffers
+static inline void refreshIslandDR(mjData* d, int nefc) {
+  if (d->nisland && d->iefc_D != d->efc_D) {
+    mju_gather(d->iefc_D, d->efc_D, d->map_iefc2efc, nefc);
+    mju_gather(d->iefc_R, d->efc_R, d->map_iefc2efc, nefc);
+  }
+}
+
+
 // compute constraint regularization in the current solve metric: efc_diagA (approximate,
 // or exact under diagexact), then R, D, KBIP. Under the discrete integrator this runs at
 // the actuation stage, where the effective metric is final; islands are discovered at the
@@ -3360,10 +3323,7 @@ void mj_regularizeConstraint(const mjModel* m, mjData* d, int flg_AR, int flg_di
   }
 
   // refresh island copies of R and D
-  if (d->nisland && d->iefc_D != d->efc_D) {
-    mju_gather(d->iefc_D, d->efc_D, d->map_iefc2efc, nefc);
-    mju_gather(d->iefc_R, d->efc_R, d->map_iefc2efc, nefc);
-  }
+  refreshIslandDR(d, nefc);
 }
 
 
@@ -3464,24 +3424,8 @@ static int countEquality(const mjModel* m, mjData* d, int* nnz) {
     // process according to type
     switch ((mjtEq) m->eq_type[i]) {
     case mjEQ_CONNECT:
-      size = 3;
-      if (!nnz) {
-        break;
-      }
-
-      // get body ids if using site semantics
-      if (m->eq_objtype[i] == mjOBJ_SITE) {
-        id[0] = m->site_bodyid[id[0]];
-        id[1] = m->site_bodyid[id[1]];
-      }
-
-      NV = mj_jacDifPair(m, NULL, chain, id[1], id[0], NULL, NULL,
-                         NULL, NULL, NULL, NULL, NULL, NULL, issparse,
-                         /*flg_skipcommon=*/0);
-      break;
-
     case mjEQ_WELD:
-      size = 6;
+      size = (m->eq_type[i] == mjEQ_CONNECT) ? 3 : 6;
       if (!nnz) {
         break;
       }
@@ -3505,22 +3449,14 @@ static int countEquality(const mjModel* m, mjData* d, int* nnz) {
       }
 
       for (int j=0; j < 1+(id[1] >= 0); j++) {
+        int* nv_j = j ? &NV2 : &NV;
+        int* ch_j = j ? chain2 : chain;
         if (m->eq_type[i] == mjEQ_JOINT) {
-          if (!j) {
-            NV = 1;
-            chain[0] = m->jnt_dofadr[id[j]];
-          } else {
-            NV2 = 1;
-            chain2[0] = m->jnt_dofadr[id[j]];
-          }
+          *nv_j = 1;
+          ch_j[0] = m->jnt_dofadr[id[j]];
         } else {
-          if (!j) {
-            NV = m->ten_J_rownnz[id[j]];
-            mju_copyInt(chain, m->ten_J_colind+m->ten_J_rowadr[id[j]], NV);
-          } else {
-            NV2 = m->ten_J_rownnz[id[j]];
-            mju_copyInt(chain2, m->ten_J_colind+m->ten_J_rowadr[id[j]], NV2);
-          }
+          *nv_j = m->ten_J_rownnz[id[j]];
+          mju_copyInt(ch_j, m->ten_J_colind+m->ten_J_rowadr[id[j]], *nv_j);
         }
       }
 
@@ -3557,34 +3493,16 @@ static int countEquality(const mjModel* m, mjData* d, int* nnz) {
 
     case mjEQ_FLEXSTRAIN: {
       int f = id[0];
-      int interp = m->flex_interp[f];
-      if (interp <= 0 || !m->flex_nodenum[f]) {
+      if (m->flex_interp[f] <= 0 || !m->flex_nodenum[f]) {
         break;
       }
 
       // volume mode: per-cell strain constraints
-      int order = interp;
-      int cy = m->flex_cellnum[3*f+1];
-      int cz = m->flex_cellnum[3*f+2];
-      int npe = (order+1) * (order+1) * (order+1);
-      int ci_cell = (int)m->eq_data[mjNEQDATA*i + 0];
-      int cj_cell = (int)m->eq_data[mjNEQDATA*i + 1];
-      int ck_cell = (int)m->eq_data[mjNEQDATA*i + 2];
-      int elem_idx = ci_cell * cy * cz + cj_cell * cz + ck_cell;
-
-      // read eigenmode count from flex_stiffness
-      int ndof_elem = 3 * npe;
-      size = 0;
-      if (m->flex_stiffnessadr[f] >= 0) {
-        const mjtNum* k_elem = m->flex_stiffness + m->flex_stiffnessadr[f]
-                             + elem_idx * ndof_elem * ndof_elem;
-        size = (int)k_elem[0];  // neig stored as first element
-      }
+      int npe;
+      int gindices[125];
+      flexStrainCell(m, i, &npe, &size, nnz ? gindices : NULL);
 
       if (nnz) {
-        int gindices[125];
-        mju_flexGatherCellState(order, cy, cz, ci_cell, cj_cell, ck_cell,
-                                NULL, NULL, NULL, NULL, NULL, NULL, gindices, NULL);
         int nstart = m->flex_nodeadr[f];
         for (int n = 0; n < npe; n++) {
           cell_bodies[n] = m->flex_nodebodyid[nstart + gindices[n]];
@@ -3992,8 +3910,7 @@ static void makeYSymbolic(const mjModel* m, mjData* d) {
     d->efc_Y_rownnz = mj_arenaAllocByte(d, sizeof(int) * nefc, _Alignof(int));
     d->efc_Y_rowadr = mj_arenaAllocByte(d, sizeof(int) * nefc, _Alignof(int));
     if (!d->efc_Y_rownnz || !d->efc_Y_rowadr) {
-      mj_warning(d, mjWARN_CNSTRFULL, d->narena);
-      mj_clearEfc(d);
+      cnstrFull(d);
       return;
     }
 
@@ -4009,8 +3926,7 @@ static void makeYSymbolic(const mjModel* m, mjData* d) {
     d->efc_Y = mj_arenaAllocByte(d, sizeof(mjtNum) * d->nY, _Alignof(mjtNum));
     d->efc_Y_colind = mj_arenaAllocByte(d, sizeof(int) * d->nY, _Alignof(int));
     if (!d->efc_Y || !d->efc_Y_colind) {
-      mj_warning(d, mjWARN_CNSTRFULL, d->narena);
-      mj_clearEfc(d);
+      cnstrFull(d);
       return;
     }
 
@@ -4029,8 +3945,7 @@ static void makeYSymbolic(const mjModel* m, mjData* d) {
     d->nY = nefc * nv;
     d->efc_Y = mj_arenaAllocByte(d, sizeof(mjtNum) * d->nY, _Alignof(mjtNum));
     if (!d->efc_Y) {
-      mj_warning(d, mjWARN_CNSTRFULL, d->narena);
-      mj_clearEfc(d);
+      cnstrFull(d);
       return;
     }
   }
@@ -4132,8 +4047,7 @@ static void makeARSymbolic(const mjModel* m, mjData* d) {
     d->efc_AR_rownnz = mj_arenaAllocByte(d, sizeof(int) * nefc, _Alignof(int));
     d->efc_AR_rowadr = mj_arenaAllocByte(d, sizeof(int) * nefc, _Alignof(int));
     if (!d->efc_AR_rownnz || !d->efc_AR_rowadr) {
-      mj_warning(d, mjWARN_CNSTRFULL, d->narena);
-      mj_clearEfc(d);
+      cnstrFull(d);
       mj_freeStack(d);
       return;
     }
@@ -4148,8 +4062,7 @@ static void makeARSymbolic(const mjModel* m, mjData* d) {
     d->efc_AR = mj_arenaAllocByte(d, sizeof(mjtNum) * d->nA, _Alignof(mjtNum));
     d->efc_AR_colind = mj_arenaAllocByte(d, sizeof(int) * d->nA, _Alignof(int));
     if (!d->efc_AR || !d->efc_AR_colind) {
-      mj_warning(d, mjWARN_CNSTRFULL, d->narena);
-      mj_clearEfc(d);
+      cnstrFull(d);
       mj_freeStack(d);
       return;
     }
@@ -4168,8 +4081,7 @@ static void makeARSymbolic(const mjModel* m, mjData* d) {
     d->nA = nefc * nefc;
     d->efc_AR = mj_arenaAllocByte(d, sizeof(mjtNum) * d->nA, _Alignof(mjtNum));
     if (!d->efc_AR) {
-      mj_warning(d, mjWARN_CNSTRFULL, d->narena);
-      mj_clearEfc(d);
+      cnstrFull(d);
       return;
     }
   }
@@ -4286,10 +4198,7 @@ void mj_projectConstraint(const mjModel* m, mjData* d) {
     mj_makeImpedance(m, d);
 
     // re-gather island D/R
-    if (d->nisland && d->iefc_D != d->efc_D) {
-      mju_gather(d->iefc_D, d->efc_D, d->map_iefc2efc, d->nefc);
-      mju_gather(d->iefc_R, d->efc_R, d->map_iefc2efc, d->nefc);
-    }
+    refreshIslandDR(d, d->nefc);
   }
 
   // assemble AR for dual solver
@@ -4465,9 +4374,7 @@ static inline void updateEllipticAllBottom(int i, int n, const mjtNum* D,
       v4_store(force+i+k, v4_mul(v4_xorsign(vd, 1, 1, 1, 1), vj));
 
       // compute 4 cost terms in SIMD, accumulate sequentially to match scalar FP order
-      mjtNum c[4];
-      v4_store(c, v4_mul(v4_mul(v4_mul(vhalf, vd), vj), vj));
-      acc = (((acc + c[0]) + c[1]) + c[2]) + c[3];
+      acc = v4_addseq(acc, v4_mul(v4_mul(v4_mul(vhalf, vd), vj), vj));
     }
     *s = acc;
   } else {
@@ -4493,9 +4400,7 @@ static inline void ellipticConeNormal4(mjtNum4 vD0, mjtNum4 vmu, mjtNum4 vN, mjt
   mjtNum4 vDm = v4_div(vD0, v4_mul(vmu2, v4_add(v4_splat(1), vmu2)));
   mjtNum4 vNmT = v4_sub(vN, v4_mul(vmu, vT));
   if (flg_cost) {
-    mjtNum c[4];
-    v4_store(c, v4_mul(v4_mul(v4_mul(v4_splat(0.5), vDm), vNmT), vNmT));
-    *s = (((*s + c[0]) + c[1]) + c[2]) + c[3];
+    *s = v4_addseq(*s, v4_mul(v4_mul(v4_mul(v4_splat(0.5), vDm), vNmT), vNmT));
   }
 
   // force: - ds/djar = dU/djar * ds/dU  (dU/djar = diag(mu, friction))
