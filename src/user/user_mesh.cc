@@ -218,7 +218,7 @@ mjCMesh::mjCMesh(mjCModel* _model, mjCDef* _def) {
   if (_model) compiler = &_model->spec.compiler;
   classname = (_def ? _def->name : (_model ? "main" : ""));
 
-  // in case this body is not compiled
+  // in case this mesh is not compiled
   CopyFromSpec();
 
   // point to local
@@ -421,8 +421,8 @@ void mjCMesh::LoadSDF() {
   }
 
   std::vector<mjtNum>      attributes(pplugin->nattribute, 0);
-  std::vector<const char*> names(pplugin->nattribute, 0);
-  std::vector<const char*> values(pplugin->nattribute, 0);
+  std::vector<const char*> names(pplugin->nattribute, nullptr);
+  std::vector<const char*> values(pplugin->nattribute, nullptr);
   for (int i = 0; i < pplugin->nattribute; i++) {
     // an attribute which is not configured is empty, and is not added to the configuration
     names[i]  = pplugin->attributes[i];
@@ -746,13 +746,13 @@ void mjCMesh::ProcessVertices(const std::vector<float>& vert, bool remove_repeat
   // repopulate vertex data
   vert_.resize(3 * index);
   for (const auto& pair : vertex_map) {
-    const VertexKey& key   = pair.first;
-    int              index = pair.second;
+    const VertexKey& key  = pair.first;
+    int              vidx = pair.second;
 
     // double precision
-    vert_[3 * index + 0] = key.v[0];
-    vert_[3 * index + 1] = key.v[1];
-    vert_[3 * index + 2] = key.v[2];
+    vert_[3 * vidx + 0] = key.v[0];
+    vert_[3 * vidx + 1] = key.v[1];
+    vert_[3 * vidx + 2] = key.v[2];
   }
 }
 
@@ -862,14 +862,14 @@ void mjCMesh::TryCompile(const mjVFS* vfs) {
     }
 
     // copy paths from model if not already defined
-    mujoco::user::FilePath meshdir_;
-    meshdir_ = FilePath(mjs_getString(compiler->meshdir));
+    FilePath meshdir;
+    meshdir = FilePath(mjs_getString(compiler->meshdir));
 
     // remove path from file if necessary
     if (model->spec.strippath) { file_ = mjuu_stripLocalPath(file_); }
 
     mjSpec*  owning_spec = model->FindSpec(compiler);
-    FilePath filename    = meshdir_ + FilePath(file_);
+    FilePath filename    = meshdir + FilePath(file_);
     resource_            = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
 
     // set content type before the cache lookup, so it does not depend on a cache hit
@@ -1278,7 +1278,7 @@ bool mjCMesh::LoadCachedMesh(mjCCache* cache, const mjResource* resource) {
 // load MSH binary mesh
 void mjCMesh::LoadMSH(mjResource* resource, bool remove_repeated) {
   // get file data in buffer
-  char* buffer    = 0;
+  char* buffer    = nullptr;
   int   buffer_sz = mju_readResource(resource, (const void**)&buffer);
 
   // still not found
@@ -1686,7 +1686,7 @@ void mjCMesh::Process() {
   }
 
   // compute inertia and transform mesh. The mesh is transformed such that it is
-  // centered at the CoM and the axes are the principle axes of inertia
+  // centered at the CoM and the axes are the principal axes of inertia
   double CoM[3]   = {0, 0, 0};
   double inert[6] = {0, 0, 0, 0, 0, 0};
 
@@ -1765,7 +1765,7 @@ void mjCMesh::Process() {
 
   processed_ = true;
 
-  // no radii: make
+  // no face circumcenters: make
   if (!center_) { MakeCenter(dvert.data()); }
 
   // recompute polygon normals
@@ -2150,7 +2150,7 @@ void mjCMesh::MakeGraph(const double* dvert) {
     if (!ok) {
       szgraph_ = 0;
       mju_free(graph_);
-      graph_ = 0;
+      graph_ = nullptr;
       mju_warning("Could not construct convex hull graph");
     }
 
@@ -2159,16 +2159,16 @@ void mjCMesh::MakeGraph(const double* dvert) {
       // invert vert_globalid: point id -> hull vertex index, -1 if not on hull.
       // every vert_globalid entry was range-checked above, so the index is safe.
       std::vector<int> hullid(nvert(), -1);
-      for (int adr = 0; adr < numvert; adr++) { hullid[vert_globalid[adr]] = adr; }
+      for (int hv = 0; hv < numvert; hv++) { hullid[vert_globalid[hv]] = hv; }
 
-      for (int i = 0; i < numvert + 3 * numface; i++) {
-        if (edge_localid[i] >= 0) {
-          int adr = hullid[edge_localid[i]];
+      for (int e = 0; e < numvert + 3 * numface; e++) {
+        if (edge_localid[e] >= 0) {
+          int local_id = hullid[edge_localid[e]];
 
           // make sure we found a match: SHOULD NOT OCCUR
-          if (adr < 0) { mju_error("Vertex id not found in convex hull"); }
+          if (local_id < 0) { mju_error("Vertex id not found in convex hull"); }
 
-          edge_localid[i] = adr;
+          edge_localid[e] = local_id;
         }
       }
     }
@@ -2337,7 +2337,7 @@ void mjCMesh::MakeHemisphere(int res, bool make_faces, bool make_cap) {
 }
 
 
-// make a mesh of a sphere using icosaheral subdivision
+// make a mesh of a sphere using icosahedral subdivision
 void mjCMesh::MakeSphere(int subdiv, bool make_faces) {
   // make icosahedron
   const float        phi  = (1.0 + std::sqrt(5.0)) / 2.0;
@@ -2680,7 +2680,7 @@ void mjCMesh::MakeCone(int nedge, double radius) {
 }
 
 
-// get point id from box coordinates and side
+// get point id from box coordinates and side (+1 reserves index 0 for the center vertex)
 static int BoxID(int ix, int iy, int iz, const int count[3]) {
   // side iz=0
   if (iz == 0) {
@@ -3296,7 +3296,7 @@ void mjCMesh::MakeNormal(const double* dvert) {
 }
 
 
-// compute face circumradii
+// compute face circumcenters
 void mjCMesh::MakeCenter(const double* dvert) {
   if (center_) { return; }
 
@@ -3670,7 +3670,7 @@ mjCSkin::mjCSkin(mjCModel* _model) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this skin is not compiled
   CopyFromSpec();
 }
 
@@ -3719,7 +3719,7 @@ void mjCSkin::PointToLocal() {
 
 void mjCSkin::NameSpace(const mjCModel* m) {
   mjCBase::NameSpace(m);
-  for (auto& name : spec_bodyname_) { name = m->prefix + name + m->suffix; }
+  for (auto& bname : spec_bodyname_) { bname = m->prefix + bname + m->suffix; }
   bone_prefix_ = m->prefix + bone_prefix_;
   bone_suffix_ = bone_suffix_ + m->suffix;
   if (!spec_material_.empty() && model != m) {
@@ -3838,10 +3838,10 @@ void mjCSkin::Compile(const mjVFS* vfs) {
       throw mjCError(this, "Unknown skin file type: %s", file_.c_str());
     }
 
-    mujoco::user::FilePath meshdir_;
-    meshdir_ = FilePath(mjs_getString(compiler->meshdir));
+    FilePath meshdir;
+    meshdir = FilePath(mjs_getString(compiler->meshdir));
 
-    FilePath    filename    = meshdir_ + FilePath(file_);
+    FilePath    filename    = meshdir + FilePath(file_);
     mjSpec*     owning_spec = model->FindSpec(compiler);
     mjResource* resource    = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
 
@@ -3854,7 +3854,7 @@ void mjCSkin::Compile(const mjVFS* vfs) {
     }
 
     // the bones loaded from file take the namespace of the attachments
-    for (auto& name : bodyname_) { name = bone_prefix_ + name + bone_suffix_; }
+    for (auto& bname : bodyname_) { bname = bone_prefix_ + bname + bone_suffix_; }
   }
 
   // make sure all data is present
@@ -3955,7 +3955,7 @@ void mjCSkin::Compile(const mjVFS* vfs) {
 
 // load skin in SKN BIN format
 void mjCSkin::LoadSKN(mjResource* resource) {
-  char* buffer    = 0;
+  char* buffer    = nullptr;
   int   buffer_sz = mju_readResource(resource, (const void**)&buffer);
 
   if (buffer_sz < 0) {

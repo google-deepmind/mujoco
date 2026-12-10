@@ -21,10 +21,12 @@
 #include <string>
 #include <vector>
 
-#include <mujoco/mujoco.h>
+#include <mujoco/mjmodel.h>
 #include <mujoco/mjspec.h>
-#include "user/user_model.h"
+#include <mujoco/mjtype.h>
 #include "user/user_objects.h"
+
+class mjCModel;
 
 
 typedef enum _mjtFcompType {
@@ -56,26 +58,8 @@ typedef enum _mjtDof {
 
 class mjCFlexcomp {
  public:
-  mjCFlexcomp(void);
+  mjCFlexcomp();
   bool Make(mjsBody* body, char* error, int error_sz, const mjVFS* vfs = nullptr);
-
-  bool MakeGrid(char* error, int error_sz);
-  bool MakeBox(char* error, int error_sz, int dim, bool open = true);
-  bool MakeSquare(char* error, int error_sz);
-  bool MakeMesh(mjCModel*    model,
-                mjsCompiler* compiler,
-                char*        error,
-                int          error_sz,
-                const mjVFS* vfs = nullptr);
-  bool MakeGMSH(mjCModel*    model,
-                mjsCompiler* compiler,
-                char*        error,
-                int          error_sz,
-                const mjVFS* vfs = nullptr);
-
-
-  int GridID(int ix, int iy);
-  int GridID(int ix, int iy, int iz);
 
   // common properties set by user
   std::string  name;          // flex name
@@ -87,10 +71,10 @@ class mjCFlexcomp {
   double       origin[3];     // origin for generating a 3D mesh from a convex 2D mesh
   double       mass;          // total mass of auto-generated bodies
   double       inertiabox;    // size of inertia box for each body
-  int          equality;      // create equality constraint, 0:none, 1:edge, 2:vert, 3:strain
+  int          equality;      // create equality constraint, 0:none, 1:edge, 3:strain
   std::string  file;          // mesh/gmsh file name
   std::string  mesh;          // referenced mesh asset name
-  mjtDof       doftype;       // dof type, all vertices or trilinear interpolation
+  mjtDof       doftype;       // dof type (full, radial, trilinear, quadratic, or 2d)
   bool         has_dim;       // whether dim was explicitly specified
   bool         has_origin;    // whether origin was explicitly specified
   bool         has_flatskin;  // whether flatskin was explicitly specified
@@ -129,6 +113,22 @@ class mjCFlexcomp {
   mjsPlugin   plugin;
 
  private:
+  bool MakeGrid(char* error, int error_sz);
+  bool MakeBox(char* error, int error_sz, int dim, bool open = true);
+  bool MakeSquare(char* error, int error_sz);
+  bool MakeMesh(mjCModel*    model,
+                mjsCompiler* compiler,
+                char*        error,
+                int          error_sz,
+                const mjVFS* vfs = nullptr);
+  bool MakeGMSH(mjCModel*    model,
+                mjsCompiler* compiler,
+                char*        error,
+                int          error_sz,
+                const mjVFS* vfs = nullptr);
+  int  GridID(int ix, int iy);
+  int  GridID(int ix, int iy, int iz);
+
   // identify empty cells and pin nodes exclusively in empty cells
   void MarkEmptyCells(
       mjCFlex* flex, const double* points, const double minmax[6], int nx, int ny, int nz);

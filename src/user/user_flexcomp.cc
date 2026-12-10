@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "user/user_flexcomp.h"
+
 #include <algorithm>
 #include <array>
 #include <climits>
@@ -23,7 +25,6 @@
 #include <functional>
 #include <limits>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -41,7 +42,6 @@
 #include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_cache.h"
-#include "user/user_flexcomp.h"
 #include "user/user_model.h"
 #include "user/user_objects.h"
 #include "user/user_resource.h"
@@ -50,11 +50,7 @@
 namespace {
 namespace mju = ::mujoco::util;
 using mujoco::user::PairHash;
-using std::max;
-using std::min;
 using std::pow;
-using std::stringstream;
-using std::vector;
 }  // namespace
 
 // strncpy with 0, return false
@@ -65,7 +61,7 @@ static bool comperr(char* error, const char* msg, int error_sz) {
 
 
 // constructor: set defaults outside mjCDef
-mjCFlexcomp::mjCFlexcomp(void) {
+mjCFlexcomp::mjCFlexcomp() {
   type     = mjFCOMPTYPE_GRID;
   count[0] = count[1] = count[2] = 10;
   cellcount[0] = cellcount[1] = cellcount[2] = -1;
@@ -965,7 +961,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     }
   }
   int npin = nnode ? nnode : npnt;
-  pinned   = vector<bool>(std::max(npnt, nnode), rigid);
+  pinned   = std::vector<bool>(std::max(npnt, nnode), rigid);
 
   // handle pins if user did not specify rigid
   if (!rigid) {
@@ -1171,10 +1167,10 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       }
     }
 
-    // not pinned and not trilinear: new body
+    // not pinned and not interpolated: new body
     else {
       // add new body at vertex coordinates
-      mjsBody* pb = mjs_addBody(body, 0);
+      mjsBody* pb = mjs_addBody(body, nullptr);
 
       // set frame and inertial
       pb->pos[0] = point[3 * i];
@@ -1189,7 +1185,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
 
       // add radial slider
       if (doftype == mjFCOMPDOF_RADIAL) {
-        mjsJoint* jnt = mjs_addJoint(pb, 0);
+        mjsJoint* jnt = mjs_addJoint(pb, nullptr);
 
         // set properties
         jnt->type = mjJNT_SLIDE;
@@ -1202,7 +1198,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       else if (doftype == mjFCOMPDOF_FULL) {
         for (int j = 0; j < 3; j++) {
           // add joint to body
-          mjsJoint* jnt = mjs_addJoint(pb, 0);
+          mjsJoint* jnt = mjs_addJoint(pb, nullptr);
 
           // set properties
           jnt->type = mjJNT_SLIDE;
@@ -1215,7 +1211,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       // add two orthogonal sliders (x and y only)
       else if (doftype == mjFCOMPDOF_2D) {
         for (int j = 0; j < 2; j++) {
-          mjsJoint* jnt = mjs_addJoint(pb, 0);
+          mjsJoint* jnt = mjs_addJoint(pb, nullptr);
           jnt->type     = mjJNT_SLIDE;
           mjuu_setvec(jnt->pos, 0, 0, 0);
           mjuu_setvec(jnt->axis, 0, 0, 0);
@@ -1376,7 +1372,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
               continue;
             }
 
-            mjsBody* pb = mjs_addBody(body, 0);
+            mjsBody* pb = mjs_addBody(body, nullptr);
             pb->pos[0]  = px;
             pb->pos[1]  = py;
             pb->pos[2]  = pz;
@@ -1390,7 +1386,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
             pb->explicitinertial = true;
 
             for (int d = 0; d < 3; d++) {
-              mjsJoint* jnt = mjs_addJoint(pb, 0);
+              mjsJoint* jnt = mjs_addJoint(pb, nullptr);
               jnt->type     = mjJNT_SLIDE;
               mjuu_setvec(jnt->pos, 0, 0, 0);
               mjuu_setvec(jnt->axis, 0, 0, 0);
@@ -1408,22 +1404,22 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       double total_mass = 0;
       for (mjsBody* pb : node_bodies) { total_mass += pb->mass; }
       if (total_mass > 0) {
-        double scale = mass / total_mass;
+        double mass_scale = mass / total_mass;
         for (mjsBody* pb : node_bodies) {
-          pb->mass       *= scale;
-          pb->inertia[0] *= scale;
-          pb->inertia[1] *= scale;
-          pb->inertia[2] *= scale;
+          pb->mass       *= mass_scale;
+          pb->inertia[0] *= mass_scale;
+          pb->inertia[1] *= mass_scale;
+          pb->inertia[2] *= mass_scale;
         }
       }
       if (!centered) { mjs_setDouble(pf->node, node.data(), node.size()); }
     } else {
       // volume mode: 3D lattice with empty-cell pruning
-      int nnode = nx * ny * nz;
+      int ngrid = nx * ny * nz;
       MarkEmptyCells(flex, point.data(), minmax, nx, ny, nz);
 
       if (centered) {
-        for (int i = 0; i < nnode; i++) {
+        for (int i = 0; i < ngrid; i++) {
           if (pinned[i]) {
             centered = false;
             break;
@@ -1431,7 +1427,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
         }
       }
 
-      std::vector<double>   node(3 * nnode, 0);
+      std::vector<double>   node(3 * ngrid, 0);
       int                   idx = 0;
       std::vector<mjsBody*> node_bodies;
 
@@ -1454,7 +1450,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
               continue;
             }
 
-            mjsBody* pb = mjs_addBody(body, 0);
+            mjsBody* pb = mjs_addBody(body, nullptr);
             pb->pos[0]  = px;
             pb->pos[1]  = py;
             pb->pos[2]  = pz;
@@ -1468,7 +1464,7 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
             pb->explicitinertial = true;
 
             for (int d = 0; d < 3; d++) {
-              mjsJoint* jnt = mjs_addJoint(pb, 0);
+              mjsJoint* jnt = mjs_addJoint(pb, nullptr);
               jnt->type     = mjJNT_SLIDE;
               mjuu_setvec(jnt->pos, 0, 0, 0);
               mjuu_setvec(jnt->axis, 0, 0, 0);
@@ -1488,12 +1484,12 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
       double total_mass = 0;
       for (mjsBody* pb : node_bodies) { total_mass += pb->mass; }
       if (total_mass > 0) {
-        double scale = mass / total_mass;
+        double mass_scale = mass / total_mass;
         for (mjsBody* pb : node_bodies) {
-          pb->mass       *= scale;
-          pb->inertia[0] *= scale;
-          pb->inertia[1] *= scale;
-          pb->inertia[2] *= scale;
+          pb->mass       *= mass_scale;
+          pb->inertia[0] *= mass_scale;
+          pb->inertia[1] *= mass_scale;
+          pb->inertia[2] *= mass_scale;
         }
       }
 
@@ -1642,7 +1638,7 @@ bool mjCFlexcomp::MakeSquare(char* error, int error_sz) {
 }
 
 
-// make 3d box, ellipsoid or cylinder
+// make 2d or 3d box, ellipsoid or cylinder
 bool mjCFlexcomp::MakeBox(char* error, int error_sz, int dim, bool open) {
   bool needtex = texcoord.empty() && !def.spec.flex->material->empty();
 
@@ -1853,10 +1849,10 @@ bool mjCFlexcomp::MakeMesh(
       // only add tetrahedra with positive volume
       int    tet[3] = {face[i + 0] + 1, face[i + 1] + 1, face[i + 2] + 1};
       double edge1[3], edge2[3], edge3[3];
-      for (int i = 0; i < 3; i++) {
-        edge1[i] = point[3 * tet[0] + i] - origin[i];
-        edge2[i] = point[3 * tet[1] + i] - origin[i];
-        edge3[i] = point[3 * tet[2] + i] - origin[i];
+      for (int j = 0; j < 3; j++) {
+        edge1[j] = point[3 * tet[0] + j] - origin[j];
+        edge2[j] = point[3 * tet[1] + j] - origin[j];
+        edge3[j] = point[3 * tet[2] + j] - origin[j];
       }
       double normal[3];
       mjuu_crossvec(normal, edge1, edge2);
@@ -1878,7 +1874,7 @@ bool mjCFlexcomp::MakeMesh(
 }
 
 
-// load points and elements from GMSH file
+// load points and elements from GMSH file or mesh asset
 bool mjCFlexcomp::MakeGMSH(
     mjCModel* model, mjsCompiler* compiler, char* error, int error_sz, const mjVFS* vfs) {
   type = mjFCOMPTYPE_GMSH;
@@ -1894,6 +1890,8 @@ constexpr int eledge[3][6][2] = {
     {{1, 2}, {2, 0},   {0, 1},   {-1, -1}, {-1, -1}, {-1, -1}},
     {{0, 1}, {1, 2},   {2, 0},   {2, 3},   {0, 3},   {1, 3}  }
 };
+
+namespace {
 
 struct Stencil2D {
   static constexpr int kNumEdges          = 3;
@@ -2114,12 +2112,12 @@ void inline ComputeBasis<Stencil3D>(double        basis[9],
 // in-plane material frame (d1, d2) of a triangle, from its texture coordinates: d1 is the unit
 // tangent along which u increases at constant v, and d2 completes the right-handed frame with the
 // normal; returns false if the triangle or its texture coordinates are degenerate
-static bool MaterialFrame2D(double        d1[3],
-                            double        d2[3],
-                            const double* x,
-                            const int     v[3],
-                            const float*  texcoord,
-                            const int     elemtexcoord[3]) {
+bool MaterialFrame2D(double        d1[3],
+                     double        d2[3],
+                     const double* x,
+                     const int     v[3],
+                     const float*  texcoord,
+                     const int     elemtexcoord[3]) {
   // texture coordinates are floats: edges which are parallel within their precision are degenerate
   static constexpr double kMinSin = 1e-6;
 
@@ -2226,7 +2224,7 @@ void inline ComputeStiffness(std::vector<double>&       stiffness,
 // leading 3x3 block of its stiffness, in squared edge lengths), which decreases as angle^4 for a
 // sliver; returns 1 if the metric is not finite, which is the case for a degenerate triangle;
 // the metric is positive definite: a smallest eigenvalue below roundoff is clamped to 0
-static double MetricEigenvalueRatio(const double* k) {
+double MetricEigenvalueRatio(const double* k) {
   double mat[9] = {k[0], k[1], k[2], k[1], k[3], k[4], k[2], k[4], k[5]};
   for (double value : mat) {
     if (!std::isfinite(value)) { return 1; }
@@ -2238,12 +2236,12 @@ static double MetricEigenvalueRatio(const double* k) {
 }
 
 // stable Neo-Hookean quadratic metric and three signed-volume/cubic coefficients
-static void ComputeSNH(std::vector<double>&       stiffness,
-                       const std::vector<double>& body_pos,
-                       const int*                 v,
-                       int                        t,
-                       double                     young,
-                       double                     poisson) {
+void ComputeSNH(std::vector<double>&       stiffness,
+                const std::vector<double>& body_pos,
+                const int*                 v,
+                int                        t,
+                double                     young,
+                double                     poisson) {
   double  volume  = ComputeVolume<Stencil3D>(body_pos.data(), v);
   double  mu      = young / (2 * (1 + poisson));
   double  lambda  = young * poisson / ((1 + poisson) * (1 - 2 * poisson));
@@ -2269,7 +2267,9 @@ static void ComputeSNH(std::vector<double>&       stiffness,
   k[23] = 1 / (6 * volume);
 }
 
-// local tetrahedron numbering
+}  // namespace
+
+// local triangle numbering
 constexpr int kNumEdges          = Stencil2D::kNumEdges;
 constexpr int kNumVerts          = Stencil2D::kNumVerts;
 constexpr int edge[kNumEdges][2] = {
@@ -2924,6 +2924,8 @@ static int ComputeRodBending(std::vector<double>&                    bending,
 
 //----------------------------- linear elasticity --------------------------------------------------
 
+namespace {
+
 // Gauss Legendre quadrature points in 1 dimension on the interval [a, b]
 void quadratureGaussLegendre(
     double* points, double* weights, const int order, const double a, const double b) {
@@ -3266,6 +3268,8 @@ void inline ComputeLinearStiffness(std::vector<double>&       K,
   }
 }
 
+}  // namespace
+
 
 // Eigendecompose cell stiffness matrix and store scaled eigenvectors.
 // K_cell is n×n stored (negative convention: K_stored = -K_physical).
@@ -3587,11 +3591,11 @@ void mjCFlex::PointToLocal() {
 
 void mjCFlex::NameSpace(const mjCModel* m) {
   mjCBase::NameSpace(m);
-  for (auto& name : spec_vertbody_) {
-    if (!name.empty() && name != "world") { name = m->prefix + name + m->suffix; }
+  for (auto& bodyname : spec_vertbody_) {
+    if (!bodyname.empty() && bodyname != "world") { bodyname = m->prefix + bodyname + m->suffix; }
   }
-  for (auto& name : spec_nodebody_) {
-    if (!name.empty() && name != "world") { name = m->prefix + name + m->suffix; }
+  for (auto& bodyname : spec_nodebody_) {
+    if (!bodyname.empty() && bodyname != "world") { bodyname = m->prefix + bodyname + m->suffix; }
   }
   if (model != m) {
     for (auto& mat : spec_material_) {
@@ -3666,8 +3670,8 @@ void mjCFlex::ResolveReferences(const mjCModel* m) {
 mjCGauge mjCFlex::BodyGauge() const {
   std::vector<const mjCBase*> bodies;
   for (const std::vector<std::string>* names : {&spec_vertbody_, &spec_nodebody_}) {
-    for (const std::string& name : *names) {
-      if (const mjCBase* body = model->FindObject(mjOBJ_BODY, name)) { bodies.push_back(body); }
+    for (const std::string& bodyname : *names) {
+      if (const mjCBase* body = model->FindObject(mjOBJ_BODY, bodyname)) { bodies.push_back(body); }
     }
   }
   return LowestContainerGauge(bodies);
@@ -4050,7 +4054,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
     }
   }
 
-  // no elemtexcoord: copy from faces
+  // no elemtexcoord: copy from elements
   if (elemtexcoord_.empty() && !texcoord_.empty()) {
     elemtexcoord_.assign((dim + 1) * nelem, 0);
     memcpy(elemtexcoord_.data(), elem_.data(), (dim + 1) * nelem * sizeof(int));
@@ -4248,8 +4252,8 @@ void mjCFlex::Compile(const mjVFS* vfs) {
   for (unsigned f = 0; f < elem_.size() / (dim + 1); f++) {
     int* v = elem_.data() + f * (dim + 1);
     for (int e = 0; e < kNumEdges[dim - 1]; e++) {
-      auto pair = std::pair(min(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]),
-                            max(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]));
+      auto pair = std::pair(std::min(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]),
+                            std::max(v[eledge[dim - 1][e][0]], v[eledge[dim - 1][e][1]]));
 
       // if edge is already present in the vector only store its index
       auto [it, inserted] = edge_indices.insert({pair, nedge});
@@ -4306,7 +4310,7 @@ void mjCFlex::Compile(const mjVFS* vfs) {
       }
     }
 
-    // linear elasticity
+    // allocate per-element stretching stiffness
     if (!interpolated && dim > 1) { stiffness.assign((dim == 3 ? 24 : 21) * nelem, 0); }
 
     // geometrically nonlinear elasticity
@@ -5203,6 +5207,8 @@ static bool SegmentIntersectsBox(const double v0[3],
   return TriangleIntersectsBox(v0, v1, v1, bmin, bmax);
 }
 
+namespace {
+
 struct TetCellData {
   double v[4][3];
   double v0[3];
@@ -5211,6 +5217,8 @@ struct TetCellData {
   double hi[3];
   int    boundary_mask = 0xF;
 };
+
+}  // namespace
 
 static bool PointInTet(const double x[3], const TetCellData& tet) {
   for (int d = 0; d < 3; d++) {
@@ -6631,7 +6639,7 @@ void mjCFlex::CreateBVH() {
 
 
 // create shells
-void mjCFlex::CreateShell(void) {
+void mjCFlex::CreateShell() {
   std::vector<std::vector<int>> fragspec(
       nelem * (dim + 1));  // [sorted frag vertices, elem, original frag vertices]
   std::vector<std::vector<int>> connectspec;  // [elem1, elem2, common sorted frag vertices]
