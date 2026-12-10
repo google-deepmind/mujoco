@@ -452,8 +452,8 @@ typedef struct mjrfMeshData_ {
   mjtSize num_indices;            // number of indices
   const void* indices;            // indices data array
   mjtBool compute_bounds;         // if true, compute bounds from vertex positions
-  float bounds_min[3];            // min/max bounds; assume unset if bounds_min == bounds_max
-  float bounds_max[3];
+  float bounds_min[3];            // min bounds; assume unset if bounds_min == bounds_max
+  float bounds_max[3];            // max bounds; assume unset if bounds_min == bounds_max
   mjrfCallback release;           // callback when data has finished uploading
   void* user_data;                // user data for release callback
 } mjrfMeshData;

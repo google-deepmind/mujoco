@@ -88,8 +88,8 @@ typedef int (*mjfCanDecode)(const mjResource* resource);
 
 // the struct defining the decoder plugin's interface
 typedef struct mjpDecoder {
-  const char* content_type;
-  const char* extension;
+  const char* content_type;  // MIME content type (optional if extension is set)
+  const char* extension;     // pipe-separated extensions (optional if content_type is set)
   // user-facing functions
   mjfCanDecode can_decode;  // quickly check if this decoder can handle the resource
   mjfDecode decode;         // main decoding function
@@ -99,12 +99,13 @@ typedef struct mjpDecoder {
 
 //---------------------------------- Encoder -------------------------------------------------------
 
+// encode an mjSpec (and optional mjModel) into resource->data; return byte count, or <0 on error
 typedef mjtSize (*mjfEncode)(const mjSpec* s, const mjModel* m, const mjVFS* vfs,
                             mjResource* resource);
 
 typedef struct mjpEncoder {
-  const char* content_type;
-  const char* extension;
+  const char* content_type;         // MIME content type (optional if extension is set)
+  const char* extension;            // pipe-separated extensions (optional if content_type is set)
   mjfEncode encode;                 // encode an mjSpec and mjModel to an mjResource
   mjfCloseResource close_resource;  // close/free the resource
 } mjpEncoder;
@@ -179,12 +180,12 @@ typedef struct mjpPlugin_ {
 } mjpPlugin;
 
 typedef struct mjSDF_ {
-  const mjpPlugin** plugin;
-  int* id;
-  mjtSDFType type;
-  mjtNum* relpos;
-  mjtNum* relmat;
-  mjtGeom* geomtype;
+  const mjpPlugin** plugin;       // SDF plugin pointers (1 or 2; NULL entry for built-in/octree)
+  int* id;                        // plugin instance, mesh, or geom ids (1 or 2)
+  mjtSDFType type;                // SDF composition type
+  mjtNum* relpos;                 // translation for y = relmat*x + relpos, sdf[0] -> sdf[1] (3)
+  mjtNum* relmat;                 // rotation matrix for y = relmat*x + relpos (9)
+  mjtGeom* geomtype;              // geom types (1 or 2)
 } mjSDF;
 
 //------------------------------------ Initialization ----------------------------------------------

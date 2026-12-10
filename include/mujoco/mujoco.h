@@ -18,15 +18,15 @@
 // header version; should match the library version as returned by mj_version()
 #define mjVERSION_HEADER 4001001
 
-// needed to define size_t, fabs and log10
+// needed to define size_t and standard math functions
 #include <stdlib.h>
 #include <math.h>
 
 // type definitions
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
-#include <mujoco/mjmodel.h>
 #include <mujoco/mjmacro.h>
+#include <mujoco/mjmodel.h>
 #include <mujoco/mjplugin.h>
 #include <mujoco/mjrender.h>
 #include <mujoco/mjsan.h>
@@ -34,7 +34,7 @@
 #include <mujoco/mjtype.h>
 #include <mujoco/mjui.h>
 #include <mujoco/mjvisualize.h>
-#include <mujoco/mjassert.h>
+#include <mujoco/mjassert.h>  // ABI size checks
 
 // this is a C-API
 #ifdef __cplusplus

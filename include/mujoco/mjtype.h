@@ -175,7 +175,7 @@ typedef enum mjtTextureRole {     // role of texture map in rendering
   mjTEXROLE_EMISSIVE,             // light emission
   mjTEXROLE_RGBA,                 // base color, opacity
   mjTEXROLE_ORM,                  // occlusion, roughness, metallic
-  mjNTEXROLE
+  mjNTEXROLE                      // number of texture roles
 } mjtTextureRole;
 
 

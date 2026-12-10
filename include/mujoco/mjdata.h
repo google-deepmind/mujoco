@@ -25,8 +25,8 @@
 //------------------------------------- Contact ----------------------------------------------------
 
 typedef struct mjPreContact_ {     // contact parameters set by narrowphase collision functions
-  mjtNum dist;
-  mjtNum pos[3];
+  mjtNum dist;                     // distance between nearest points; neg: penetration
+  mjtNum pos[3];                   // position of contact point: midpoint between geoms
   mjtNum normal[3];                // contact normal of the collision
   mjtNum tangent[3];               // first tangent direction
 } mjPreContact;

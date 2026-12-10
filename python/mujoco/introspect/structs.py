@@ -5455,7 +5455,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='dist',
                  type=ValueType(name='mjtNum'),
-                 doc='',
+                 doc='distance between nearest points; neg: penetration',
              ),
              StructFieldDecl(
                  name='pos',
@@ -5463,7 +5463,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                      inner_type=ValueType(name='mjtNum'),
                      extents=(3,),
                  ),
-                 doc='',
+                 doc='position of contact point: midpoint between geoms',
              ),
              StructFieldDecl(
                  name='normal',
@@ -11698,40 +11698,40 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                          inner_type=ValueType(name='mjpPlugin', is_const=True),
                      ),
                  ),
-                 doc='',
+                 doc='SDF plugin pointers (1 or 2; NULL entry for built-in/octree)',  # pylint: disable=line-too-long
              ),
              StructFieldDecl(
                  name='id',
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='',
+                 doc='plugin instance, mesh, or geom ids (1 or 2)',
              ),
              StructFieldDecl(
                  name='type',
                  type=ValueType(name='mjtSDFType'),
-                 doc='',
+                 doc='SDF composition type',
              ),
              StructFieldDecl(
                  name='relpos',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
                  ),
-                 doc='',
+                 doc='translation for y = relmat*x + relpos, sdf[0] -> sdf[1] (3)',  # pylint: disable=line-too-long
              ),
              StructFieldDecl(
                  name='relmat',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
                  ),
-                 doc='',
+                 doc='rotation matrix for y = relmat*x + relpos (9)',
              ),
              StructFieldDecl(
                  name='geomtype',
                  type=PointerType(
                      inner_type=ValueType(name='mjtGeom'),
                  ),
-                 doc='',
+                 doc='geom types (1 or 2)',
              ),
          ),
      )),

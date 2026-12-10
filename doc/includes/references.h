@@ -27,8 +27,8 @@ typedef struct mjBatchRecord_ {  // mjData field or state recorded by mjb_rollou
   void* buf;                     // output (n x nstep x size), of the field's type; n: nid or nsim
 } mjBatchRecord;
 typedef struct mjPreContact_ {     // contact parameters set by narrowphase collision functions
-  mjtNum dist;
-  mjtNum pos[3];
+  mjtNum dist;                     // distance between nearest points; neg: penetration
+  mjtNum pos[3];                   // position of contact point: midpoint between geoms
   mjtNum normal[3];                // contact normal of the collision
   mjtNum tangent[3];               // first tangent direction
 } mjPreContact;
@@ -1323,8 +1323,8 @@ typedef struct mjpResourceProvider {
   void* data;                       // opaque data pointer (resource invariant)
 } mjpResourceProvider;
 typedef struct mjpDecoder {
-  const char* content_type;
-  const char* extension;
+  const char* content_type;  // MIME content type (optional if extension is set)
+  const char* extension;     // pipe-separated extensions (optional if content_type is set)
   // user-facing functions
   mjfCanDecode can_decode;  // quickly check if this decoder can handle the resource
   mjfDecode decode;         // main decoding function
@@ -1332,8 +1332,8 @@ typedef struct mjpDecoder {
   // for cleaning it up
 } mjpDecoder;
 typedef struct mjpEncoder {
-  const char* content_type;
-  const char* extension;
+  const char* content_type;         // MIME content type (optional if extension is set)
+  const char* extension;            // pipe-separated extensions (optional if content_type is set)
   mjfEncode encode;                 // encode an mjSpec and mjModel to an mjResource
   mjfCloseResource close_resource;  // close/free the resource
 } mjpEncoder;
@@ -1403,12 +1403,12 @@ typedef struct mjpPlugin_ {
   void (*sdf_aabb)(mjtNum aabb[6], const mjtNum* attributes);
 } mjpPlugin;
 typedef struct mjSDF_ {
-  const mjpPlugin** plugin;
-  int* id;
-  mjtSDFType type;
-  mjtNum* relpos;
-  mjtNum* relmat;
-  mjtGeom* geomtype;
+  const mjpPlugin** plugin;       // SDF plugin pointers (1 or 2; NULL entry for built-in/octree)
+  int* id;                        // plugin instance, mesh, or geom ids (1 or 2)
+  mjtSDFType type;                // SDF composition type
+  mjtNum* relpos;                 // translation for y = relmat*x + relpos, sdf[0] -> sdf[1] (3)
+  mjtNum* relmat;                 // rotation matrix for y = relmat*x + relpos (9)
+  mjtGeom* geomtype;              // geom types (1 or 2)
 } mjSDF;
 typedef enum mjtGridPos_ {        // grid position for overlay
   mjGRID_TOPLEFT      = 0,        // top left
@@ -1802,8 +1802,8 @@ typedef struct mjrfMeshData_ {
   mjtSize num_indices;            // number of indices
   const void* indices;            // indices data array
   mjtBool compute_bounds;         // if true, compute bounds from vertex positions
-  float bounds_min[3];            // min/max bounds; assume unset if bounds_min == bounds_max
-  float bounds_max[3];
+  float bounds_min[3];            // min bounds; assume unset if bounds_min == bounds_max
+  float bounds_max[3];            // max bounds; assume unset if bounds_min == bounds_max
   mjrfCallback release;           // callback when data has finished uploading
   void* user_data;                // user data for release callback
 } mjrfMeshData;
@@ -2738,7 +2738,7 @@ typedef enum mjtTextureRole {     // role of texture map in rendering
   mjTEXROLE_EMISSIVE,             // light emission
   mjTEXROLE_RGBA,                 // base color, opacity
   mjTEXROLE_ORM,                  // occlusion, roughness, metallic
-  mjNTEXROLE
+  mjNTEXROLE                      // number of texture roles
 } mjtTextureRole;
 typedef enum mjtColorSpace {      // type of color space encoding
   mjCOLORSPACE_AUTO   = 0,        // attempts to autodetect color space, defaults to linear
