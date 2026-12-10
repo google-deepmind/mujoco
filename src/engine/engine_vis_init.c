@@ -383,7 +383,7 @@ void mjv_defaultPerturb(mjvPerturb* pert) {
 
 
 // predefined line colors
-static const float _linergb[8][3] = {
+static const float linergb[8][3] = {
   {1.0, 0.3, 0.3},
   {0.1, 1.0, 0.1},
   {0.3, 0.3, 1.0},
@@ -436,9 +436,9 @@ void mjv_defaultFigure(mjvFigure* fig) {
   for (int n=0; n < mjMAXLINE; n++) {
     // predefined colors
     if (n < 8) {
-      fig->linergb[n][0] = _linergb[n][0];
-      fig->linergb[n][1] = _linergb[n][1];
-      fig->linergb[n][2] = _linergb[n][2];
+      fig->linergb[n][0] = linergb[n][0];
+      fig->linergb[n][1] = linergb[n][1];
+      fig->linergb[n][2] = linergb[n][2];
     }
 
     // automatically generated colors: Halton sequence

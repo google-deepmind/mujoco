@@ -90,7 +90,7 @@ static void mj_flexPassiveInterp(const mjModel* m, mjData* d, int f,
   mjtNum* dmp_e = mjSTACKALLOC(d, 3*npe, mjtNum);
   int* gindices = mjSTACKALLOC(d, npe, int);
 
-  // -------------------- stretch forces --------------------
+  // stretch forces
   for (int fe = 0; fe < nelem_fe; fe++) {
     // get element stiffness matrix
     mjtNum* k_elem = k + fe * 3*npe * 3*npe;
@@ -303,9 +303,9 @@ static void mj_flexPassiveBend(const mjModel* m, mjData* d, int f,
   // pass 2: accumulate edge torques tau_e += (M_T * q_T)_k per triangle
   for (int t = 0; t < elemnum; t++) {
     const mjtNum* Mt = M_base + mjSHELL_BEND_SIZE*t;
-    int e0 = eedges[3*t + 0];
-    int e1 = eedges[3*t + 1];
-    int e2 = eedges[3*t + 2];
+    int e0 = eedges[3*t+0];
+    int e1 = eedges[3*t+1];
+    int e2 = eedges[3*t+2];
     if (enbl_spring) {
       mjtNum q0 = dtheta[e0], q1 = dtheta[e1], q2 = dtheta[e2];
       tau_spring[e0] += Mt[0]*q0 + Mt[1]*q1 + Mt[2]*q2;
@@ -613,7 +613,7 @@ static void mj_flexPassiveStretch(const mjModel* m, mjData* d, int f,
     mj_flexCageEdgeLen0(m, f, cedge, ncg, ref_buf);
     reference = ref_buf;
     for (int e = 0; e < ncg; e++) {
-      int n0 = cedge[2*e + 0], n1 = cedge[2*e + 1];
+      int n0 = cedge[2*e+0], n1 = cedge[2*e+1];
       mjtNum dif[3];
       mji_sub3(dif, xpos + 3*n1, xpos + 3*n0);
       mjtNum len = mju_norm3(dif);
@@ -965,6 +965,19 @@ static int mj_gravcomp(const mjModel* m, mjData* d) {
 }
 
 
+// forward declarations for local fluid model helpers
+static void mj_inertiaBoxFluidModel(const mjModel* m, mjData* d, int i);
+static void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid);
+static void mj_addedMassForces(const mjtNum local_vels[6], const mjtNum local_accels[6],
+                               const mjtNum fluid_density, const mjtNum virtual_mass[3],
+                               const mjtNum virtual_inertia[3], mjtNum local_force[6]);
+static void mj_viscousForces(const mjtNum local_vels[6], const mjtNum fluid_density,
+                             const mjtNum fluid_viscosity, const mjtNum size[3],
+                             const mjtNum magnus_lift_coef, const mjtNum kutta_lift_coef,
+                             const mjtNum blunt_drag_coef, const mjtNum slender_drag_coef,
+                             const mjtNum ang_drag_coef, mjtNum local_force[6]);
+
+
 // fluid forces
 static int mj_fluid(const mjModel* m, mjData* d) {
   // no fluid forces: early return
@@ -1002,7 +1015,7 @@ static int mj_fluid(const mjModel* m, mjData* d) {
 
 
 // passive contact forces
-int mj_contactPassive(const mjModel* m, mjData* d) {
+static int mj_contactPassive(const mjModel* m, mjData* d) {
   if (mjDISABLED(mjDSBL_CONTACT) || d->ncon == 0 || m->nv == 0) {
     return 0;
   }
@@ -1029,7 +1042,7 @@ int mj_contactPassive(const mjModel* m, mjData* d) {
 
 
 // adhesion forces: constant attraction along the normals of adhesive contacts
-int mj_adhesion(const mjModel* m, mjData* d) {
+static int mj_adhesion(const mjModel* m, mjData* d) {
   int ncon = d->ncon, issparse = mj_isSparse(m);
   int NV, nv = m->nv, *chain = NULL;
   mjtNum *jac, *jacdif, *jac1p, *jac2p, *qfrc;
@@ -1201,7 +1214,7 @@ void mj_passive(const mjModel* m, mjData* d) {
 //---------------------------------- fluid models --------------------------------------------------
 
 // fluid forces based on inertia-box approximation
-void mj_inertiaBoxFluidModel(const mjModel* m, mjData* d, int i) {
+static void mj_inertiaBoxFluidModel(const mjModel* m, mjData* d, int i) {
   mjtNum lvel[6], wind[6], lwind[6], lfrc[6], bfrc[6], box[3], diam, *inertia;
   inertia = m->body_inertia + 3*i;
   box[0] = mju_sqrt(mju_max(mjMINVAL,
@@ -1261,7 +1274,7 @@ void mj_inertiaBoxFluidModel(const mjModel* m, mjData* d, int i) {
 
 
 // fluid forces based on ellipsoid approximation
-void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid) {
+static void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid) {
   mjtNum lvel[6], wind[6], lwind[6], lfrc[6], bfrc[6];
   mjtNum geom_interaction_coef, magnus_lift_coef, kutta_lift_coef;
   mjtNum semiaxes[3], virtual_mass[3], virtual_inertia[3];
@@ -1283,7 +1296,7 @@ void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid) {
       continue;
     }
 
-    // map from CoM-centered to local body-centered 6D velocity
+    // map from CoM-centered to local geom-centered 6D velocity
     mj_objectVelocity(m, d, mjOBJ_GEOM, geomid, lvel, 1);
 
     // compute wind in local coordinates
@@ -1294,7 +1307,7 @@ void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid) {
                          d->subtree_com + 3*m->body_rootid[bodyid],
                          d->geom_xmat + 9*geomid);  // Frame of ref's orientation.
 
-    // subtract translational component from grom velocity
+    // subtract translational component from geom velocity
     mji_subFrom3(lvel+3, lwind+3);
 
     // initialize viscous force and torque
@@ -1303,7 +1316,7 @@ void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid) {
     // added-mass forces and torques
     mj_addedMassForces(lvel, NULL, m->opt.density, virtual_mass, virtual_inertia, lfrc);
 
-    // lift force orthogonal to lvel from Kutta-Joukowski theorem
+    // Magnus/Kutta-Joukowski lift and viscous/quadratic drag forces and torques
     mj_viscousForces(lvel, m->opt.density, m->opt.viscosity, semiaxes, magnus_lift_coef,
                      kutta_lift_coef, blunt_drag_coef, slender_drag_coef, ang_drag_coef, lfrc);
 
@@ -1314,7 +1327,7 @@ void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid) {
     mji_mulMatVec3(bfrc, d->geom_xmat + 9*geomid, lfrc);
     mji_mulMatVec3(bfrc+3, d->geom_xmat + 9*geomid, lfrc+3);
 
-    // apply force and torque to body com
+    // apply force and torque at geom center
     mj_applyFT(m, d, bfrc+3, bfrc,
                d->geom_xpos + 3*geomid,  // point where FT is generated
                bodyid, d->qfrc_fluid);
@@ -1323,10 +1336,9 @@ void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid) {
 
 
 // compute forces due to fluid mass moving with the body
-void mj_addedMassForces(const mjtNum local_vels[6], const mjtNum local_accels[6],
-                        const mjtNum fluid_density, const mjtNum virtual_mass[3],
-                        const mjtNum virtual_inertia[3], mjtNum local_force[6])
-{
+static void mj_addedMassForces(const mjtNum local_vels[6], const mjtNum local_accels[6],
+                               const mjtNum fluid_density, const mjtNum virtual_mass[3],
+                               const mjtNum virtual_inertia[3], mjtNum local_force[6]) {
   const mjtNum lin_vel[3] = {local_vels[3], local_vels[4], local_vels[5]};
   const mjtNum ang_vel[3] = {local_vels[0], local_vels[1], local_vels[2]};
   const mjtNum virtual_lin_mom[3] = {
@@ -1366,9 +1378,11 @@ static inline mjtNum mji_pow4(const mjtNum val) {
   return (val*val)*(val*val);
 }
 
+
 static inline mjtNum mji_pow2(const mjtNum val) {
   return val*val;
 }
+
 
 static inline mjtNum mji_ellipsoid_max_moment(const mjtNum size[3], const int dir) {
   const mjtNum d0 = size[dir], d1 = size[(dir+1) % 3], d2 = size[(dir+2) % 3];
@@ -1377,13 +1391,12 @@ static inline mjtNum mji_ellipsoid_max_moment(const mjtNum size[3], const int di
 
 
 // lift and drag forces due to motion in the fluid
-void mj_viscousForces(
+static void mj_viscousForces(
   const mjtNum local_vels[6], const mjtNum fluid_density,
   const mjtNum fluid_viscosity, const mjtNum size[3],
   const mjtNum magnus_lift_coef, const mjtNum kutta_lift_coef,
   const mjtNum blunt_drag_coef, const mjtNum slender_drag_coef,
-  const mjtNum ang_drag_coef, mjtNum local_force[6])
-{
+  const mjtNum ang_drag_coef, mjtNum local_force[6]) {
   const mjtNum lin_vel[3] = {local_vels[3], local_vels[4], local_vels[5]};
   const mjtNum ang_vel[3] = {local_vels[0], local_vels[1], local_vels[2]};
   const mjtNum volume = 4.0/3.0 * mjPI * size[0] * size[1] * size[2];

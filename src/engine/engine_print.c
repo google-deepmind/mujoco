@@ -28,8 +28,8 @@
 #include <mujoco/mjxmacro.h>
 #include "engine/engine_core_util.h"
 #include "engine/engine_io.h"
-#include "engine/engine_name.h"
 #include "engine/engine_macro.h"
+#include "engine/engine_name.h"
 #include "engine/engine_support.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
@@ -49,25 +49,33 @@
 
 //----------------------------------- static utility functions -------------------------------------
 
+// print named integer field
 static void printInt(FILE* fp, const char* name, int value) {
   fprintf(fp, NAME_FORMAT, name);
   fprintf(fp, INT_FORMAT, value);
   fprintf(fp, "\n");
 }
 
+
+// print named string field
 static void printStr(FILE* fp, const char* name, const char* value) {
   fprintf(fp, NAME_FORMAT, name);
   fprintf(fp, "%s", value ? value : "");
   fprintf(fp, "\n");
 }
 
+
+// print named float field
 static void printNum(FILE* fp, const char* name, float value, const char* float_format) {
   fprintf(fp, NAME_FORMAT, name);
   fprintf(fp, float_format, value);
   fprintf(fp, "\n");
 }
 
-static void printArr(FILE* fp, const char* name, const float* data, int n, const char* float_format) {
+
+// print named float array field
+static void printArr(FILE* fp, const char* name, const float* data, int n,
+                     const char* float_format) {
   if (!data) {
     return;
   }
@@ -78,6 +86,7 @@ static void printArr(FILE* fp, const char* name, const float* data, int n, const
   }
   fprintf(fp, "\n");
 }
+
 
 // print 2D array of mjtNum into file
 static void printArray2d(const char* str, int nr, int nc, const mjtNum* data, FILE* fp,
@@ -91,7 +100,7 @@ static void printArray2d(const char* str, int nr, int nc, const mjtNum* data, FI
       fprintf(fp, " ");
       for (int c=0; c < nc; c++) {
         fprintf(fp, " ");
-        fprintf(fp, float_format, data[c + r*nc]);
+        fprintf(fp, float_format, data[c+r*nc]);
       }
       fprintf(fp, "\n");
     }
@@ -111,7 +120,7 @@ static void printArray2dInt(const char* str, int nr, int nc, const int* data, FI
       fprintf(fp, " ");
       for (int c=0; c < nc; c++) {
         fprintf(fp, " ");
-        fprintf(fp, "%d", data[c + r*nc]);
+        fprintf(fp, "%d", data[c+r*nc]);
       }
       fprintf(fp, "\n");
     }
@@ -157,7 +166,7 @@ static void printDelayBuffer(const char* name, const mjtNum* buf, int nhistory, 
     for (int i = 0; i < nhistory; i++) {
       fprintf(fp, "      [%d] =", i);
       for (int j = 0; j < dim; j++) {
-        fprintf(fp, float_format, values[i*dim + j]);
+        fprintf(fp, float_format, values[i*dim+j]);
       }
       fprintf(fp, "\n");
     }
@@ -219,13 +228,13 @@ static void printBlockArray(const char* str, const mjtNum* data, int nc,
         fprintf(fp, " ");
       }
 
-      int row = map_r[r_start + r_block];
+      int row = map_r[r_start+r_block];
 
       // block data
       for (int c = 0; c < bnc; c++) {
-        int col = map_c[c_start + c];
+        int col = map_c[c_start+c];
         fprintf(fp, " ");
-        fprintf(fp, float_format, data[row * nc + col]);
+        fprintf(fp, float_format, data[row*nc+col]);
       }
 
       // trailing dots
@@ -239,7 +248,6 @@ static void printBlockArray(const char* str, const mjtNum* data, int nc,
 
   fprintf(fp, "\n");
 }
-
 
 
 // print sparse matrix structure
@@ -258,7 +266,7 @@ void mj_printSparsity(const char* str, int nr, int nc, const int* rowadr, const 
     int adr = rowadr[r];
     int nnz = 0;
     for (int c=0; c < nc; c++) {
-      if (nnz < rownnz[r] && colind[adr + nnz] == c) {
+      if (nnz < rownnz[r] && colind[adr+nnz] == c) {
         if (diag && diag[r] == nnz) {
           fprintf(fp, "D");
         } else {
@@ -280,14 +288,14 @@ void mj_printSparsity(const char* str, int nr, int nc, const int* rowadr, const 
 
 
 // print block-diagonal sparse matrix structure
-void mj_printBlockSparsity(const char* str, int nr, int nc, int nisland,
-                           const int* island_block_ncols,
-                           const int* island_col_offset,
-                           const int* entity_island,
-                           const int* map_row_to_entity,
-                           const int* map_col_to_entity,
-                           const int* rownnz, const int* rowadr, const int* colind,
-                           const int* rowsuper, FILE* fp) {
+static void mj_printBlockSparsity(const char* str, int nr, int nc, int nisland,
+                                  const int* island_block_ncols,
+                                  const int* island_col_offset,
+                                  const int* entity_island,
+                                  const int* map_row_to_entity,
+                                  const int* map_col_to_entity,
+                                  const int* rownnz, const int* rowadr, const int* colind,
+                                  const int* rowsuper, FILE* fp) {
   // if no rows / columns, or too many columns to be visually useful, return
   if (!nr || !nc || nc > 300) {
     return;
@@ -320,7 +328,7 @@ void mj_printBlockSparsity(const char* str, int nr, int nc, int nisland,
       if (c >= c_start && c < c_start + bnc) {
         int target_col = map_col_to_entity[c];
         for (int i = 0; i < nnz; i++) {
-          if (colind[adr + i] == target_col) {
+          if (colind[adr+i] == target_col) {
             nonzero = true;
             break;
           }
@@ -753,7 +761,7 @@ void mj_printFormattedModel(const mjModel* m, const char* filename, const char* 
       fprintf(fp, "  ");                                                    \
       fprintf(fp, NAME_FORMAT, #name);                                      \
       for (int j = 0; j < sz; j++) {                                        \
-          fprintf(fp, format, m->name[sz * i + j]);                         \
+          fprintf(fp, format, m->name[sz*i+j]);                             \
           fprintf(fp, " ");                                                 \
       }                                                                     \
       fprintf(fp, "\n");                                                    \
@@ -1280,7 +1288,7 @@ void mj_printModel(const mjModel* m, const char* filename) {
 }
 
 
-// print mjModel to text file, specifying format. float_format must be a
+// print mjData to text file, specifying format; float_format must be a
 // valid printf-style format string for a single float value
 void mj_printFormattedData(const mjModel* m, const mjData* d, const char* filename,
                            const char* float_format) {
@@ -1815,10 +1823,14 @@ void mj_printData(const mjModel* m, const mjData* d, const char* filename) {
   mj_printFormattedData(m, d, filename, FLOAT_FORMAT);
 }
 
+
+// print scene to text file
 void mj_printScene(const mjvScene* s, const char* filename) {
   mj_printFormattedScene(s, filename, FLOAT_FORMAT);
 }
 
+
+// print scene to text file, specifying format
 void mj_printFormattedScene(const mjvScene* s, const char* filename, const char* float_format) {
   // get file
   FILE* fp;

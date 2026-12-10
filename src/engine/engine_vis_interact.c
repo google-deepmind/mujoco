@@ -248,6 +248,7 @@ mjtNum mjv_frustumHeight(const mjvScene* scn) {
 }
 
 
+// get frustum height at unit distance (or orthographic height) for mjvCamera
 static mjtNum cameraFrustumHeight(const mjModel* m, const mjvCamera* cam) {
   float zclip[2] = {0, 0}, zver[2] = {0, 0};
   mjv_cameraFrustum(zver, NULL, zclip, m, cam);
@@ -331,7 +332,8 @@ void mjv_moveCamera(const mjModel* m, int action, mjtNum reldx, mjtNum reldy, mj
   mjtNum vec[3], dif[3], scl;
 
   // fixed camera: nothing to do
-  // note: mjv_cameraFrame, which we use below, requires mjData for non-fixed camera
+  // note: mjv_cameraFrame requires mjData for fixed cameras, and for tracking cameras
+  // when headpos is requested and trackbodyid >= 0
   if (cam->type == mjCAMERA_FIXED) {
     return;
   }
@@ -542,7 +544,7 @@ void mjv_moveModel(const mjModel* m, int action, mjtNum reldx, mjtNum reldy,
   // get camera forward in room space
   mjv_cameraInRoom(NULL, camforward, NULL, scn);
 
-  // make orthogonal to roomright
+  // make orthogonal to roomup
   mju_addScl3(roomforward, camforward, roomup, -mju_dot3(camforward, roomup));
   mju_normalize3(roomforward);
 
@@ -728,14 +730,14 @@ void mjv_applyPerturbForce(const mjModel* m, mjData* d, const mjvPerturb* pert) 
   }
 
   // pointers to body xfrc_applied, force and torque
-  mjtNum *force = d->xfrc_applied + 6*sel;
-  mjtNum *torque = d->xfrc_applied + 6*sel + 3;
+  mjtNum* force = d->xfrc_applied + 6*sel;
+  mjtNum* torque = d->xfrc_applied + 6*sel + 3;
 
   // pointers to global selbody velocity, linear and rotational
   mjtNum bvel[6];
   mj_objectVelocity(m, d, mjOBJ_BODY, sel, bvel, 0);
-  mjtNum *body_linvel = bvel + 3;
-  mjtNum *body_rotvel = bvel;
+  mjtNum* body_linvel = bvel + 3;
+  mjtNum* body_rotvel = bvel;
 
   // body rotational inertia
   mjtNum invweight = m->body_invweight0[2*sel+1];
@@ -864,7 +866,7 @@ mjvGLCamera mjv_camera2GLCamera(const mjModel* model, const mjData* data,
     gl_camera.projection = model->cam_projection[cid];
     gl_camera.orthographic = model->cam_projection[cid] == mjPROJ_ORTHOGRAPHIC;
     for (int i=0; i < mjNDISTCOEF; i++) {
-      gl_camera.distortion[i] = model->cam_distortion[mjNDISTCOEF*cid + i];
+      gl_camera.distortion[i] = model->cam_distortion[mjNDISTCOEF*cid+i];
     }
   } else if (mjv_camera->type == mjCAMERA_TRACKING) {
     const int bid = mjv_camera->trackbodyid;
@@ -924,7 +926,7 @@ int mjv_flexBodyId(const mjModel* m, const mjData* d, int flexid, int vertid, mj
     if (nodeid < 0) {
       return -1;
     }
-    flexbodyid = m->flex_nodebodyid[nstart + nodeid];
+    flexbodyid = m->flex_nodebodyid[nstart+nodeid];
     mj_flexNodePos(m, d, flexid, nstart + nodeid, flexpnt);
   } else {
     flexbodyid = m->flex_vertbodyid[m->flex_vertadr[flexid] + vertid];
@@ -933,7 +935,8 @@ int mjv_flexBodyId(const mjModel* m, const mjData* d, int flexid, int vertid, mj
   return flexbodyid;
 }
 
-// Select geom, flex or skin with mouse, return bodyid; -1: none selected.
+
+// select geom, flex or skin with mouse, return bodyid; -1: none selected
 int mjv_select(const mjModel* m, const mjData* d, const mjvOption* vopt,
                mjtNum aspectratio, mjtNum relx, mjtNum rely,
                const mjvScene* scn, mjtNum selpnt[3],

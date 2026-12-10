@@ -73,12 +73,12 @@ mjNO_SANITIZE_CFI mjtNum mj_callActDyn(const mjModel* m, const mjData* d, int id
 
 // reset callbacks to defaults
 void mj_resetCallbacks(void) {
-  mjcb_passive  = 0;
-  mjcb_control  = 0;
+  mjcb_passive       = 0;
+  mjcb_control       = 0;
   mjcb_contactfilter = 0;
-  mjcb_sensor   = 0;
-  mjcb_time     = 0;
-  mjcb_act_bias = 0;
-  mjcb_act_gain = 0;
-  mjcb_act_dyn  = 0;
+  mjcb_sensor        = 0;
+  mjcb_time          = 0;
+  mjcb_act_bias      = 0;
+  mjcb_act_gain      = 0;
+  mjcb_act_dyn       = 0;
 }

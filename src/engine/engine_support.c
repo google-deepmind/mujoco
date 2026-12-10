@@ -143,7 +143,7 @@ static inline int mj_stateElemSize(const mjModel* m, mjtState sig) {
   case mjSTATE_CTRL:          return m->nu;
   case mjSTATE_QFRC_APPLIED:  return m->nv;
   case mjSTATE_XFRC_APPLIED:  return 6*m->nbody;
-  case mjSTATE_EQ_ACTIVE:     return m->neq;    // mjtByte, stored as mjtNum in state vector
+  case mjSTATE_EQ_ACTIVE:     return m->neq;    // mjtBool, stored as mjtNum in state vector
   case mjSTATE_MOCAP_POS:     return 3*m->nmocap;
   case mjSTATE_MOCAP_QUAT:    return 4*m->nmocap;
   case mjSTATE_USERDATA:      return m->nuserdata;
@@ -180,6 +180,7 @@ static inline mjtNum* mj_stateElemPtr(const mjModel* m, mjData* d, mjtState sig)
 }
 
 
+// return const pointer to a single state element
 static inline const mjtNum* mj_stateElemConstPtr(const mjModel* m, const mjData* d, mjtState sig) {
   return mj_stateElemPtr(m, (mjData*) d, sig);  // discard const qualifier from d
 }
@@ -489,7 +490,7 @@ void mj_applyFT(const mjModel* m, mjData* d,
 // accumulate xfrc_applied in qfrc
 void mj_xfrcAccumulate(const mjModel* m, mjData* d, mjtNum* qfrc) {
   int nbody = m->nbody;
-  const mjtNum *xfrc = d->xfrc_applied;
+  const mjtNum* xfrc = d->xfrc_applied;
 
   // quick return if identically zero (efficient memcmp implementation)
   if (mju_isZeroByte((const unsigned char*)(xfrc+6), 6*(nbody-1)*sizeof(mjtNum))) {
@@ -703,7 +704,7 @@ int mj_insideSite(const mjModel* m, const mjData* d, int siteid, const mjtNum po
     int polyadr = m->mesh_polyadr[meshid];
     for (int p=0; p < pn; p++) {
       const mjtNum* pnl = m->mesh_polynormal + 3*(polyadr + p);
-      const float* v0 = vbase + 3*m->mesh_polyvert[m->mesh_polyvertadr[polyadr + p]];
+      const float* v0 = vbase + 3*m->mesh_polyvert[m->mesh_polyvertadr[polyadr+p]];
       mjtNum c = pnl[0]*v0[0] + pnl[1]*v0[1] + pnl[2]*v0[2];
       mjtNum dd = pnl[0]*plocal[0] + pnl[1]*plocal[1] + pnl[2]*plocal[2] - c;
       if (dd > 0) {
@@ -854,7 +855,7 @@ mjtNum mj_nextActivation(const mjModel* m, const mjData* d,
       mjtNum velocity = d->actuator_velocity[m->actuator_outadr[actuator_id]];
       mjtNum g = mj_lugreStribeck(velocity, F_C, F_S, v_S);
 
-      // ZOH exact ZOH integration: z(h) = exp(ah)*z(0) + ((exp(ah)-1)/a)*v
+      // exact ZOH integration: z(h) = exp(ah)*z(0) + ((exp(ah)-1)/a)*v
       mjtNum a = -sigma0 * mju_abs(velocity) / mju_max(mjMINVAL, g);  // decay rate
       mjtNum h = m->opt.timestep;
       mjtNum exp_ah = mju_exp(a * h);                                 // state transition
@@ -917,7 +918,7 @@ void mj_setTotalmass(mjModel* m, mjtNum newmass) {
     m->body_inertia[3*i+2] *= scale;
   }
 
-  // don't forget to call mj_set0 after changing masses
+  // don't forget to call mj_setConst after changing masses
 }
 
 

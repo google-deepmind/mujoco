@@ -181,7 +181,7 @@ static int bodycategory(const mjModel* m, int bodyid) {
 //----------------------------- geom functions -----------------------------------------------------
 
 // acquires and initializes the next available geom in the scene
-mjvGeom* acquireGeom(mjvScene* scn, int objid, int category, int objtype) {
+static mjvGeom* acquireGeom(mjvScene* scn, int objid, int category, int objtype) {
   // check for overflow, SHOULD NOT OCCUR
   if (scn->ngeom >= scn->maxgeom) {
     if (!scn->status) {
@@ -204,7 +204,7 @@ mjvGeom* acquireGeom(mjvScene* scn, int objid, int category, int objtype) {
 
 
 // mark geom as used, set its pointer to NULL, increment scn->ngeom
-void releaseGeom(mjvGeom** geom, mjvScene* scn) {
+static void releaseGeom(mjvGeom** geom, mjvScene* scn) {
   // check geom being released was most recently acquired, SHOULD NOT OCCUR
   if (*geom != scn->geoms + scn->ngeom) {
     mju_error("Unexpected geom pointer; did you call acquireGeom?");
@@ -256,7 +256,7 @@ static void setMaterial(const mjModel* m, mjvGeom* geom, int matid, const float*
   // set texture
   if (flags[mjVIS_TEXTURE] && matid >= 0) {
     geom->matid = matid;
-    geom->texid = m->mat_texid[matid*mjNTEXROLE + mjTEXROLE_RGB];
+    geom->texid = m->mat_texid[matid*mjNTEXROLE+mjTEXROLE_RGB];
     geom->texuniform = m->mat_texuniform[matid];
     geom->texrepeat[0] = m->mat_texrepeat[2*matid];
     geom->texrepeat[1] = m->mat_texrepeat[2*matid+1];
@@ -427,8 +427,8 @@ static void markselected(const mjVisual* vis, mjvGeom* geom) {
 
 
 // draw 3 cylinders representing a "frame" decor element
-void addFrame(mjvScene* scn, int objid, const mjtNum pos[3], const mjtNum rot[9], float length,
-              float width) {
+static void addFrame(mjvScene* scn, int objid, const mjtNum pos[3], const mjtNum rot[9],
+                     float length, float width) {
   // draw separate geoms for each axis
   for (int j=0; j < 3; j++) {
     mjtNum axis[3];
@@ -458,7 +458,7 @@ void addFrame(mjvScene* scn, int objid, const mjtNum pos[3], const mjtNum rot[9]
 }
 
 
-//----------------------------- camera functions --------------------------------------------------
+//----------------------------- camera functions ---------------------------------------------------
 
 // computes the camera frustum
 static void getFrustum(float zver[2], float zhor[2], float znear,
@@ -474,6 +474,7 @@ static void getFrustum(float zver[2], float zhor[2], float znear,
 }
 
 
+// compute camera position, forward, up, and right vectors
 void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], mjtNum right[3],
                      const mjData* d, const mjvCamera* cam) {
   switch (cam->type) {
@@ -548,6 +549,7 @@ void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], mjtNum 
 }
 
 
+// compute camera vertical, horizontal, and clip frustum planes
 void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2], const mjModel* m,
                        const mjvCamera* cam) {
   mjtNum fovy;
@@ -555,7 +557,7 @@ void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2], const mjMod
   float* intrinsic = NULL;
   float* sensorsize = NULL;
 
-  // get ipd, fovy, orthographic, intrinsic
+  // get fovy, orthographic, intrinsic
   switch (cam->type) {
   case mjCAMERA_FREE:
   case mjCAMERA_TRACKING:
@@ -628,7 +630,7 @@ void mjv_orthographicEye(mjtNum headpos[3], float zclip[2], const mjModel* m,
 
 //----------------------------- main API functions -------------------------------------------------
 
-// add contact-related geoms in mjvObject
+// add contact point, frame, and force decor to scene
 static void addContactGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn,
                            int catmask) {
   if (!vopt->flags[mjVIS_CONTACTPOINT] && !vopt->flags[mjVIS_CONTACTFORCE] &&
@@ -920,7 +922,8 @@ static void flexShellMatid(const mjModel* m, mjData* d, int f, int* shell_matid)
 
 
 // collect unique material ids used by flex f in order of first appearance
-static int flexUniqueMatids(const mjModel* m, int f, const mjvOption* opt, int* matids, int maxmat) {
+static int flexUniqueMatids(const mjModel* m, int f, const mjvOption* opt,
+                            int* matids, int maxmat) {
   int elemadr = m->flex_elemadr[f];
   int elemnum = m->flex_elemnum[f];
   if (elemnum <= 0 || opt->flags[mjVIS_ISLAND]) {
@@ -946,6 +949,7 @@ static int flexUniqueMatids(const mjModel* m, int f, const mjvOption* opt, int* 
 }
 
 
+// add flex geoms to scene
 static void addFlexGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
                          const mjvPerturb* pert, int catmask, mjvScene* scn) {
   const int category = mjCAT_DYNAMIC;
@@ -1055,7 +1059,8 @@ static void addFlexGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
 }
 
 
-static void addSkinGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add skin geoms to scene
+static void addSkinGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                          const mjvPerturb* pert, int catmask, mjvScene* scn) {
   const int category = mjCAT_DYNAMIC;
   if (!(category & catmask)) {
@@ -1106,7 +1111,8 @@ static void addSkinGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
 }
 
 
-static void addGeomGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add model geoms to scene
+static void addGeomGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                          const mjvPerturb* pert, int catmask, mjvScene* scn) {
   const int objtype = mjOBJ_GEOM;
   int planeid = -1;
@@ -1256,6 +1262,7 @@ static void addGeomGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
 }
 
 
+// add site geoms to scene
 static void addSiteGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
                          const mjvPerturb* pert, int catmask, mjvScene* scn) {
   for (int i=0; i < m->nsite; i++) {
@@ -1330,6 +1337,7 @@ static void addSiteGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
 }
 
 
+// return 1 if tendon should be rendered as a catenary and write its length
 int mjv_isCatenary(const mjModel* m, const mjData* d, int i, mjtNum* length) {
   int has_stiffness = m->tendon_stiffness[i] ||
                       !mju_isZero(m->tendon_stiffnesspoly+mjNPOLY*i, mjNPOLY);
@@ -1349,7 +1357,7 @@ int mjv_isCatenary(const mjModel* m, const mjData* d, int i, mjtNum* length) {
   // tendon has a simple length constraint, but is currently not limited
   mjtNum ten_length = d->ten_length[i];
   mjtNum lower = m->tendon_range[2*i];
-  mjtNum upper = m->tendon_range[2*i + 1];
+  mjtNum upper = m->tendon_range[2*i+1];
   int limitedconstraint =
     !has_stiffness                        &&    // zero stiffness
     m->tendon_limited[i] == 1             &&    // limited length range
@@ -1573,7 +1581,7 @@ int mjv_spool(const mjModel* m, const mjData* d, int i, int adr, mjtNum* pts, in
 }
 
 
-
+// add spatial tendon geoms to scene
 static void addSpatialTendonGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, int catmask,
                                   mjvScene* scn) {
   const int category = mjCAT_DYNAMIC;
@@ -1637,7 +1645,7 @@ static void addSpatialTendonGeoms(const mjModel* m, mjData* d, const mjvOption* 
               int efc_end = efc_start + d->nl;
               for (int k=efc_start; k < efc_end; k++) {
                 if (d->efc_type[k] == mjCNSTR_LIMIT_TENDON && d->efc_id[k] == i) {
-                  imp = d->efc_KBIP[4*k + 2];
+                  imp = d->efc_KBIP[4*k+2];
                 }
               }
 
@@ -1712,8 +1720,9 @@ static void addSpatialTendonGeoms(const mjModel* m, mjData* d, const mjvOption* 
 }
 
 
-static void addSliderCrankGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, int catmask,
-                                mjvScene* scn) {
+// add slider-crank actuator geoms to scene
+static void addSliderCrankGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                                int catmask, mjvScene* scn) {
   const int category = mjCAT_DYNAMIC;
   if (!(category & catmask)) {
     return;
@@ -1780,8 +1789,9 @@ static void addSliderCrankGeoms(const mjModel* m, mjData* d, const mjvOption* vo
 }
 
 
-static void addGeomFrameGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, int catmask,
-                              mjvScene* scn) {
+// add coordinate frame decor for visible model geoms
+static void addGeomFrameGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                              int catmask, mjvScene* scn) {
   if (vopt->frame != mjFRAME_GEOM) {
     return;
   }
@@ -1810,8 +1820,9 @@ static void addGeomFrameGeoms(const mjModel* m, mjData* d, const mjvOption* vopt
 }
 
 
-static void addSiteFrameGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, int catmask,
-                              mjvScene* scn) {
+// add coordinate frame decor for visible sites
+static void addSiteFrameGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                              int catmask, mjvScene* scn) {
   if (vopt->frame != mjFRAME_SITE) {
     return;
   }
@@ -1840,7 +1851,9 @@ static void addSiteFrameGeoms(const mjModel* m, mjData* d, const mjvOption* vopt
 }
 
 
-static void addBodyBvhGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn) {
+// add static body BVH bounding boxes to scene
+static void addBodyBvhGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                            mjvScene* scn) {
   if (!vopt->flags[mjVIS_BODYBVH]) {
     return;
   }
@@ -1895,6 +1908,7 @@ static void addBodyBvhGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, 
 }
 
 
+// add dynamic flex BVH bounding boxes and interpolation cages to scene
 static void addFlexBvhGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn) {
   if (!vopt->flags[mjVIS_MESHBVH]) {
     return;
@@ -1953,7 +1967,7 @@ static void addFlexBvhGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, 
       int* cedge = NULL;
       mj_flexCageTopoStack(m, d, f, NULL, NULL, &cedge, NULL);
       for (int e=0; e < ncg; e++) {
-        int n0 = cedge[2*e + 0], n1 = cedge[2*e + 1];
+        int n0 = cedge[2*e+0], n1 = cedge[2*e+1];
         mjvGeom* thisgeom = acquireGeom(scn, e, mjCAT_DECOR, mjOBJ_UNKNOWN);
         if (!thisgeom) {
           mj_freeStack(d);
@@ -2024,7 +2038,9 @@ static void addFlexBvhGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, 
 }
 
 
-static void addMeshBvhGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn) {
+// add static mesh BVH bounding boxes to scene
+static void addMeshBvhGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                            mjvScene* scn) {
   if (!vopt->flags[mjVIS_MESHBVH]) {
     return;
   }
@@ -2078,7 +2094,9 @@ static void addMeshBvhGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, 
 }
 
 
-static void addMeshOctreeGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn) {
+// add mesh octree bounding boxes to scene
+static void addMeshOctreeGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                               mjvScene* scn) {
   if (!vopt->flags[mjVIS_MESHBVH]) {
     return;
   }
@@ -2117,7 +2135,8 @@ static void addMeshOctreeGeoms(const mjModel* m, mjData* d, const mjvOption* vop
 }
 
 
-static void addTactileSensorGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add tactile sensor mesh overlay triangles to scene
+static void addTactileSensorGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                                   mjvScene* scn) {
   if (!vopt->flags[mjVIS_CONTACTPOINT]) {
     return;
@@ -2153,8 +2172,8 @@ static void addTactileSensorGeoms(const mjModel* m, mjData* d, const mjvOption* 
         mjtNum pos[3][3];
         for (int j = 0; j < 3; j++) {
           mjtNum v[3] = {mesh_vert[3 * face[3 * i + j] + 0],
-                          mesh_vert[3 * face[3 * i + j] + 1],
-                          mesh_vert[3 * face[3 * i + j] + 2]};
+                         mesh_vert[3 * face[3 * i + j] + 1],
+                         mesh_vert[3 * face[3 * i + j] + 2]};
           mju_mulMatVec3(pos[j], geom_mat, v);
           mju_addTo3(pos[j], geom_pos);
         }
@@ -2187,7 +2206,8 @@ static void addTactileSensorGeoms(const mjModel* m, mjData* d, const mjvOption* 
 }
 
 
-static void addInertiaGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add equivalent inertia box or ellipsoid decor for bodies
+static void addInertiaGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                             const mjvPerturb* pert, int catmask, mjvScene* scn) {
   if (!vopt->flags[mjVIS_INERTIA]) {
     return;
@@ -2253,7 +2273,8 @@ static void addInertiaGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
 }
 
 
-static void addPerturbGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add interactive perturbation spring and box decor for selected body
+static void addPerturbGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                             const mjvPerturb* pert, mjvScene* scn) {
   if (!vopt->flags[mjVIS_PERTOBJ]) {
     return;
@@ -2355,8 +2376,9 @@ static void addPerturbGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
 }
 
 
-static void addWorldBodyFrameGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, int catmask,
-                                   mjvScene* scn) {
+// add coordinate frame decor for world or bodies
+static void addWorldBodyFrameGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                                   int catmask, mjvScene* scn) {
   const float scl = m->stat.meansize;
   for (int i = (vopt->frame == mjFRAME_WORLD ? 0 : 1);
         i < (vopt->frame == mjFRAME_BODY ? m->nbody : 1);
@@ -2383,7 +2405,8 @@ static void addWorldBodyFrameGeoms(const mjModel* m, mjData* d, const mjvOption*
 }
 
 
-static void addSelectionPointGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add marker sphere at mouse selection point
+static void addSelectionPointGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                                    const mjvPerturb* pert, mjvScene* scn) {
   if (pert->select <= 0) {
     return;
@@ -2419,7 +2442,8 @@ static void addSelectionPointGeoms(const mjModel* m, mjData* d, const mjvOption*
 }
 
 
-static void addBodyLabelGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add floating text labels for bodies when inertia boxes are hidden
+static void addBodyLabelGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                               const mjvPerturb* pert, int catmask, mjvScene* scn) {
   if (vopt->flags[mjVIS_INERTIA]) {
     return;
@@ -2449,6 +2473,7 @@ static void addBodyLabelGeoms(const mjModel* m, mjData* d, const mjvOption* vopt
 }
 
 
+// add joint visualization geoms colored by limit impedance
 static void addJointGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn) {
   if (!vopt->flags[mjVIS_JOINT]) {
     return;
@@ -2506,7 +2531,7 @@ static void addJointGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mj
     int efc_end = efc_start + d->nl;
     for (int k=efc_start; k < efc_end; k++) {
       if (d->efc_type[k] == mjCNSTR_LIMIT_JOINT && d->efc_id[k] == i) {
-        imp = d->efc_KBIP[4*k + 2];
+        imp = d->efc_KBIP[4*k+2];
       }
     }
 
@@ -2529,6 +2554,7 @@ static void addJointGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mj
 }
 
 
+// add actuator visualization geoms colored by control or activation
 static void addActuatorGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn) {
   if (!vopt->flags[mjVIS_ACTUATOR]) {
     return;
@@ -2765,7 +2791,8 @@ static void addActuatorGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
 }
 
 
-static void addIslandLabelGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add floating constraint-island index labels for moving bodies
+static void addIslandLabelGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                                 mjvScene* scn) {
   if (vopt->label != mjLABEL_ISLAND || !d->nisland) {
     return;
@@ -2795,7 +2822,9 @@ static void addIslandLabelGeoms(const mjModel* m, mjData* d, const mjvOption* vo
 }
 
 
-static void addCameraGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn) {
+// add camera icon, lens, and frustum decor to scene
+static void addCameraGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                           mjvScene* scn) {
   if (!vopt->flags[mjVIS_CAMERA]) {
     return;
   }
@@ -2942,7 +2971,9 @@ static void addCameraGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, m
 }
 
 
-static void addLightGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn) {
+// add light icon and optional frame decor to scene
+static void addLightGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                          mjvScene* scn) {
   if (!vopt->flags[mjVIS_LIGHT]) {
     return;
   }
@@ -2991,7 +3022,8 @@ static void addLightGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mj
 }
 
 
-static void addCenterOfMassGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add subtree center-of-mass spheres for root bodies
+static void addCenterOfMassGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                                  mjvScene* scn) {
   // center of mass for root bodies
   if (!vopt->flags[mjVIS_COM]) {
@@ -3017,7 +3049,8 @@ static void addCenterOfMassGeoms(const mjModel* m, mjData* d, const mjvOption* v
 }
 
 
-static void addAutoConnectGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add capsules connecting each body CoM through its joints to parent CoM
+static void addAutoConnectGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                                 mjvScene* scn) {
   if (!vopt->flags[mjVIS_AUTOCONNECT]) {
     return;
@@ -3052,7 +3085,8 @@ static void addAutoConnectGeoms(const mjModel* m, mjData* d, const mjvOption* vo
 }
 
 
-static void addRangefinderGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add rangefinder ray/point/normal decor and geomfromto segments
+static void addRangefinderGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                                 mjvScene* scn) {
   if (!vopt->flags[mjVIS_RANGEFINDER]) {
     return;
@@ -3211,7 +3245,8 @@ static void addRangefinderGeoms(const mjModel* m, mjData* d, const mjvOption* vo
 }
 
 
-static void addExternalPerturbGeoms(const mjModel* m, mjData* d, const mjvOption* vopt,
+// add arrows for external body forces in xfrc_applied
+static void addExternalPerturbGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
                                     mjvScene* scn) {
   if (!vopt->flags[mjVIS_PERTFORCE]) {
     return;
@@ -3242,7 +3277,9 @@ static void addExternalPerturbGeoms(const mjModel* m, mjData* d, const mjvOption
 }
 
 
-static void addConstraintGeoms(const mjModel* m, mjData* d, const mjvOption* vopt, mjvScene* scn) {
+// add anchor spheres for active connect and weld equality constraints
+static void addConstraintGeoms(const mjModel* m, const mjData* d, const mjvOption* vopt,
+                               mjvScene* scn) {
   if (!vopt->flags[mjVIS_CONSTRAINT]) {
     return;
   }
@@ -3511,7 +3548,7 @@ void mjv_updateCamera(const mjModel* m, const mjData* d, mjvCamera* cam, mjvScen
       scn->camera[view].distortion[i] = distortion ? distortion[i] : 0;
     }
 
-    // set symmetric frustum using intrinsic camera matrix
+    // set frustum planes
     scn->camera[view].frustum_top = zver[0];
     scn->camera[view].frustum_bottom = -zver[1];
     scn->camera[view].frustum_center = (zhor[1] - zhor[0]) / 2;
@@ -3560,7 +3597,7 @@ static void makeFace(float* _face, float* _normal,  mjtNum radius, const mjtNum*
 // add face normal to vertices
 static void addNormal(mjtNum* vertnorm, const mjtNum* vertxpos,
                       int i0, int i1, int i2) {
-  // compute normal*area
+  // compute unit face normal
   const mjtNum* v0 = vertxpos + 3*i0;
   const mjtNum* v1 = vertxpos + 3*i1;
   const mjtNum* v2 = vertxpos + 3*i2;
@@ -4255,7 +4292,7 @@ void mjv_updateScene(const mjModel* m, mjData* d, const mjvOption* opt,
 //----------------------------------- catenary functions -------------------------------------------
 
 // returns hyperbolic cosine and optionally computes hyperbolic sine
-static inline mjtNum cosh_sinh(mjtNum x, mjtNum* sinh) {
+static inline mjtNum coshSinh(mjtNum x, mjtNum* sinh) {
   mjtNum expx = mju_exp(x);
   if (sinh) {
     *sinh = 0.5 * (expx - 1/expx);
@@ -4265,7 +4302,7 @@ static inline mjtNum cosh_sinh(mjtNum x, mjtNum* sinh) {
 
 
 // returns intercept of the catenary equation, or 0 if degenerate (nearly straight)
-static inline mjtNum catenary_intercept(mjtNum v, mjtNum h, mjtNum length) {
+static inline mjtNum catenaryIntercept(mjtNum v, mjtNum h, mjtNum length) {
   mjtNum disc = length*length - v*v;
   if (!(disc > 0)) {
     return 0;
@@ -4281,9 +4318,9 @@ static inline mjtNum catenary_intercept(mjtNum v, mjtNum h, mjtNum length) {
 
 
 // returns residual of catenary equation and optionally computes its gradient w.r.t b
-static inline mjtNum catenary_residual(mjtNum b, mjtNum intercept, mjtNum* grad) {
+static inline mjtNum catenaryResidual(mjtNum b, mjtNum intercept, mjtNum* grad) {
   mjtNum a = 0.5 / b;
-  mjtNum sinh, cosh = cosh_sinh(a, &sinh);
+  mjtNum sinh, cosh = coshSinh(a, &sinh);
   if (grad) {
     *grad = (a*cosh - sinh) * mju_pow(2*b*sinh - 1, -1.5);
   }
@@ -4298,20 +4335,20 @@ static const mjtNum tolerance = 1e-9;
 
 // solve transcendental catenary equation using change of variables proposed in
 //   https://math.stackexchange.com/a/1002996
-static inline mjtNum solve_catenary(mjtNum v, mjtNum h, mjtNum length) {
-  mjtNum intercept = catenary_intercept(v, h, length);
+static inline mjtNum solveCatenary(mjtNum v, mjtNum h, mjtNum length) {
+  mjtNum intercept = catenaryIntercept(v, h, length);
   if (!(intercept > 0)) {
     return 0;
   }
 
-  // initial guess using linear approximation to catenary_residual
+  // initial guess using linear approximation to catenaryResidual
   mjtNum b = intercept / mju_sqrt(24);
 
   // Newton steps to convergence (usually ~ 5 steps)
   for (int i=0; i < 50; i++) {
     // get value and gradient
     mjtNum grad;
-    mjtNum res = catenary_residual(b, intercept, &grad);
+    mjtNum res = catenaryResidual(b, intercept, &grad);
 
     if (mju_abs(res) < tolerance) {
       break;
@@ -4322,7 +4359,7 @@ static inline mjtNum solve_catenary(mjtNum v, mjtNum h, mjtNum length) {
 
     // backtracking line-search is not essential but can reduce number of iterations
     for (int j=0; j < 10; j++) {
-      mjtNum new_res = catenary_residual(b + step, intercept, NULL);
+      mjtNum new_res = catenaryResidual(b + step, intercept, NULL);
       if (mju_abs(new_res) < mju_abs(res)) {
         break;
       } else {
@@ -4411,7 +4448,7 @@ int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3]
     // compute full catenary: ncatenary points
     else {
       // b*h: scaled catenary flatness
-      mjtNum bh = solve_catenary(v, h, length) * h;
+      mjtNum bh = solveCatenary(v, h, length) * h;
 
       // degenerate (nearly straight): draw straight line
       if (!(bh > 0)) {
@@ -4422,7 +4459,7 @@ int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3]
 
       // horizontal and vertical offsets
       mjtNum h_offset = -0.5 * (mju_log((length+v) / (length-v)) * bh - h);
-      mjtNum v_offset = -cosh_sinh(h_offset / bh, NULL) * bh;
+      mjtNum v_offset = -coshSinh(h_offset / bh, NULL) * bh;
 
       // start point
       mju_copy3(catenary+0, x0);
@@ -4434,7 +4471,7 @@ int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3]
         mju_addScl3(catenary+3*i, x0, across, horizontal);
 
         // vertical offset, evaluate catenary values
-        mjtNum vertical = bh * cosh_sinh((horizontal - h_offset) / bh, NULL) + v_offset;
+        mjtNum vertical = bh * coshSinh((horizontal - h_offset) / bh, NULL) + v_offset;
         mju_addToScl3(catenary+3*i, up, vertical);
       }
 

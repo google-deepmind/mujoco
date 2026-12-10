@@ -36,11 +36,11 @@
 #include "engine/engine_sleep.h"
 #include "engine/engine_sort.h"
 #include "engine/engine_support.h"
+#include "engine/engine_thread.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
 #include "engine/engine_util_spatial.h"
-#include "engine/engine_thread.h"
 
 
 
@@ -54,7 +54,7 @@ typedef struct {
 } ContactInfo;
 
 // define ContactSelect: find the k smallest elements of a ContactInfo array
-static int ContactInfoCompare(const ContactInfo* a, const ContactInfo* b, void* context) {
+static int contactInfoCompare(const ContactInfo* a, const ContactInfo* b, void* context) {
   if (a->criterion < b->criterion) return -1;
   if (a->criterion > b->criterion) return 1;
 
@@ -63,7 +63,7 @@ static int ContactInfoCompare(const ContactInfo* a, const ContactInfo* b, void* 
 
   return 0;
 }
-mjPARTIAL_SORT(ContactSelect, ContactInfo, ContactInfoCompare);
+mjPARTIAL_SORT(ContactSelect, ContactInfo, contactInfoCompare);
 
 
 // arguments for parallel tactile sensor computation
@@ -82,7 +82,7 @@ typedef struct mjTactileTaskArgs_ {
 
 
 // worker function for parallel tactile computation over taxel batches
-static void* tactile_taxel_batch(const mjModel* m, mjData* d, void* args) {
+static void* tactileTaxelBatch(const mjModel* m, mjData* d, void* args) {
   mjTactileTaskArgs* t = (mjTactileTaskArgs*)args;
   int mesh_id = t->mesh_id;
   int geom_id = t->geom_id;
@@ -99,7 +99,7 @@ static void* tactile_taxel_batch(const mjModel* m, mjData* d, void* args) {
 
   // process taxels in [start_taxel, end_taxel)
   for (int j = t->start_taxel; j < t->end_taxel; j++) {
-    mjtNum pos[3] = {mesh_vert[3*j + 0], mesh_vert[3*j + 1], mesh_vert[3*j + 2]};
+    mjtNum pos[3] = {mesh_vert[3*j+0], mesh_vert[3*j+1], mesh_vert[3*j+2]};
 
     mjtNum xpos[3];
     mju_mulMatVec3(xpos, geom_mat, pos);
@@ -175,19 +175,19 @@ static void* tactile_taxel_batch(const mjModel* m, mjData* d, void* args) {
       mju_sub3(vel_rel, vel_sensor+3, vel_other+3);
 
       // take max penetration depth (SDF distance is negative; negate for positive output)
-      t->sensordata[0*ncon + j] = mju_max(t->sensordata[0*ncon + j], -depth);
+      t->sensordata[0*ncon+j] = mju_max(t->sensordata[0*ncon+j], -depth);
 
       if (has_frame) {
         mjtNum vel_rel_geom[3];
         mju_mulMatTVec3(vel_rel_geom, geom_mat, vel_rel);
-        mjtNum tang1[3] = {mesh_normal[normal_stride*j + 3],
-                           mesh_normal[normal_stride*j + 4],
-                           mesh_normal[normal_stride*j + 5]};
-        mjtNum tang2[3] = {mesh_normal[normal_stride*j + 6],
-                           mesh_normal[normal_stride*j + 7],
-                           mesh_normal[normal_stride*j + 8]};
-        t->sensordata[1*ncon + j] += mju_abs(mju_dot3(vel_rel_geom, tang1));
-        t->sensordata[2*ncon + j] += mju_abs(mju_dot3(vel_rel_geom, tang2));
+        mjtNum tang1[3] = {mesh_normal[normal_stride*j+3],
+                           mesh_normal[normal_stride*j+4],
+                           mesh_normal[normal_stride*j+5]};
+        mjtNum tang2[3] = {mesh_normal[normal_stride*j+6],
+                           mesh_normal[normal_stride*j+7],
+                           mesh_normal[normal_stride*j+8]};
+        t->sensordata[1*ncon+j] += mju_abs(mju_dot3(vel_rel_geom, tang1));
+        t->sensordata[2*ncon+j] += mju_abs(mju_dot3(vel_rel_geom, tang2));
       }
     }
   }
@@ -195,14 +195,15 @@ static void* tactile_taxel_batch(const mjModel* m, mjData* d, void* args) {
 }
 
 
+// thread-pool entry point for parallel tactile taxel batch
 static void tactileTask(const mjModel* m, mjData* d, void* arg, int thread_id, int task_id) {
   mjTactileTaskArgs* args_array = (mjTactileTaskArgs*)arg;
-  tactile_taxel_batch(m, d, &args_array[task_id]);
+  tactileTaxelBatch(m, d, &args_array[task_id]);
 }
 
 
 // apply cutoff to sensor i, clamping values in data buffer
-static void apply_cutoff(const mjModel* m, int i, mjtNum* data) {
+static void applyCutoff(const mjModel* m, int i, mjtNum* data) {
   mjtNum cutoff = m->sensor_cutoff[i];
   if (cutoff <= 0) {
     return;
@@ -231,8 +232,8 @@ static void apply_cutoff(const mjModel* m, int i, mjtNum* data) {
 
 
 // get xpos and xmat pointers to an object in mjData
-static void get_xpos_xmat(const mjData* d, mjtObj type, int id, int sensor_id,
-                          mjtNum **xpos, mjtNum **xmat) {
+static void getXposXmat(const mjData* d, mjtObj type, int id, int sensor_id,
+                        mjtNum **xpos, mjtNum **xmat) {
   switch (type) {
   case mjOBJ_XBODY:
     *xpos = d->xpos + 3*id;
@@ -261,8 +262,8 @@ static void get_xpos_xmat(const mjData* d, mjtObj type, int id, int sensor_id,
 
 
 // get global quaternion of an object in mjData (computes into cam_quat for cameras)
-static const mjtNum* get_xquat(const mjModel* m, const mjData* d, mjtObj type, int id,
-                               int sensor_id, mjtNum cam_quat[4]) {
+static const mjtNum* getXquat(const mjModel* m, const mjData* d, mjtObj type, int id,
+                              int sensor_id, mjtNum cam_quat[4]) {
   switch (type) {
   case mjOBJ_XBODY:
     return d->xquat + 4*id;
@@ -282,10 +283,11 @@ static const mjtNum* get_xquat(const mjModel* m, const mjData* d, mjtObj type, i
 }
 
 
-static void cam_project(mjtNum sensordata[2], const mjtNum target_xpos[3],
-                        const mjtNum cam_xpos[3], const mjtNum cam_xmat[9],
-                        const int cam_res[2], mjtNum cam_fovy,
-                        const float cam_intrinsic[4], const float cam_sensorsize[2]) {
+// project 3D world position onto camera image plane in pixels
+static void camProject(mjtNum sensordata[2], const mjtNum target_xpos[3],
+                       const mjtNum cam_xpos[3], const mjtNum cam_xmat[9],
+                       const int cam_res[2], mjtNum cam_fovy,
+                       const float cam_intrinsic[4], const float cam_sensorsize[2]) {
   mjtNum fx, fy;
 
   // focal transformation
@@ -337,6 +339,8 @@ static int checkMatch(const mjModel* m, int body, int geom, mjtObj type, int id)
   return 0;
 }
 
+
+// match contact against sensor object pair, return direction sign:
 //   0: no match
 //   1: match, use contact normal
 //  -1: match, flip contact normal
@@ -390,7 +394,7 @@ static int matchContact(const mjModel* m, const mjData* d, int conid,
     return match22 ? 1 : -1;
   }
 
-  // should not occur, all conditions are covered above
+  // both sensor objects matched the same contact side
   return 0;
 }
 
@@ -501,8 +505,8 @@ static void copySensorData(const mjModel* m, mjData* d,
 
 
 // compute total wrench about one point, in the global frame
-static void total_wrench(mjtNum force[3], mjtNum torque[3], const mjtNum point[3], int n,
-                        const mjtNum *wrench, const mjtNum *pos, const mjtNum *frame) {
+static void totalWrench(mjtNum force[3], mjtNum torque[3], const mjtNum point[3], int n,
+                        const mjtNum* wrench, const mjtNum* pos, const mjtNum* frame) {
   mju_zero3(force);
   mju_zero3(torque);
 
@@ -527,7 +531,7 @@ static void total_wrench(mjtNum force[3], mjtNum torque[3], const mjtNum point[3
 
 
 // compute contact sensor value, write to data buffer
-static void compute_contact_sensor(const mjModel* m, mjData* d, int i, mjtNum* sensordata) {
+static void computeContactSensor(const mjModel* m, mjData* d, int i, mjtNum* sensordata) {
   // local reduce enum for readability
   enum {
     REDUCE_NONE     = 0,
@@ -603,9 +607,9 @@ static void compute_contact_sensor(const mjModel* m, mjData* d, int i, mjtNum* s
       return;
     }
 
-    mjtNum *wrench = mjSTACKALLOC(d, nmatch * 6, mjtNum);
-    mjtNum *pos = mjSTACKALLOC(d, nmatch * 3, mjtNum);
-    mjtNum *frame = mjSTACKALLOC(d, nmatch * 9, mjtNum);
+    mjtNum* wrench = mjSTACKALLOC(d, nmatch * 6, mjtNum);
+    mjtNum* pos = mjSTACKALLOC(d, nmatch * 3, mjtNum);
+    mjtNum* frame = mjSTACKALLOC(d, nmatch * 9, mjtNum);
 
     // precompute wrenches, positions, and frames, maybe flip wrench
     for (int j=0; j < nmatch; j++) {
@@ -630,7 +634,7 @@ static void compute_contact_sensor(const mjModel* m, mjData* d, int i, mjtNum* s
 
     // compute total wrench about point, in the global frame
     mjtNum force[3], torque[3];
-    total_wrench(force, torque, point, nmatch, wrench, pos, frame);
+    totalWrench(force, torque, point, nmatch, wrench, pos, frame);
 
     // write data to slot 0
     if (data[mjCONDATA_FOUND])   *data[mjCONDATA_FOUND] = nmatch;
@@ -661,10 +665,10 @@ static void compute_contact_sensor(const mjModel* m, mjData* d, int i, mjtNum* s
 //-------------------------------- sensor ----------------------------------------------------------
 
 // fill one pixel's worth of rangefinder data, advance ptr
-static mjtNum* fill_raydata(mjtNum* ptr, int dataspec, mjtNum dist,
-                            const mjtNum origin[3], const mjtNum direction[3],
-                            const mjtNum normal[3], const mjtNum cam_xpos[3],
-                            const mjtNum cam_z[3]) {
+static mjtNum* fillRaydata(mjtNum* ptr, int dataspec, mjtNum dist,
+                           const mjtNum origin[3], const mjtNum direction[3],
+                           const mjtNum normal[3], const mjtNum cam_xpos[3],
+                           const mjtNum cam_z[3]) {
   int hit = (dist >= 0);
 
   if (dataspec & (1 << mjRAYDATA_DIST)) {
@@ -733,9 +737,9 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
     break;
 
   case mjSENS_CAMPROJECTION:                          // camera projection
-    cam_project(sensordata, d->site_xpos+3*objid, d->cam_xpos+3*refid,
-                d->cam_xmat+9*refid, m->cam_resolution+2*refid, m->cam_fovy[refid],
-                m->cam_intrinsic+4*refid, m->cam_sensorsize+2*refid);
+    camProject(sensordata, d->site_xpos+3*objid, d->cam_xpos+3*refid,
+               d->cam_xmat+9*refid, m->cam_resolution+2*refid, m->cam_fovy[refid],
+               m->cam_intrinsic+4*refid, m->cam_sensorsize+2*refid);
     break;
 
   case mjSENS_RANGEFINDER:                            // rangefinder
@@ -757,7 +761,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
                              m->site_bodyid[objid], &geomid, p_normal);
 
         // for site sensor: pass NULL for cam_z so depth = dist
-        fill_raydata(sensordata, dataspec, dist, origin, rvec, normal, NULL, NULL);
+        fillRaydata(sensordata, dataspec, dist, origin, rvec, normal, NULL, NULL);
 
       } else {
         // camera-attached rangefinder: depth image
@@ -768,7 +772,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
         const mjtNum* cam_xmat = d->cam_xmat + 9*objid;
         const int projection = m->cam_projection[objid];
 
-        // camera z-axis (pointing into scene, negative of optical axis)
+        // camera z-axis (pointing out of scene, opposite optical axis)
         mjtNum cam_z[3] = {cam_xmat[2], cam_xmat[5], cam_xmat[8]};
 
         // compute focal length in pixels using helper
@@ -806,8 +810,8 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
             for (int col = 0; col < width; col++) {
               int idx = row*width + col;
               mjtNum* normal_ptr = normals ? normals + 3*idx : NULL;
-              sensordata = fill_raydata(sensordata, dataspec, dist[idx], cam_xpos,
-                                        vec + 3*idx, normal_ptr, cam_xpos, cam_z);
+              sensordata = fillRaydata(sensordata, dataspec, dist[idx], cam_xpos,
+                                       vec + 3*idx, normal_ptr, cam_xpos, cam_z);
             }
           }
 
@@ -825,8 +829,8 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
               mjtNum dist = mj_ray(m, d, origin, direction, NULL, 1,
                                    bodyexclude, &geomid, normal);
 
-              sensordata = fill_raydata(sensordata, dataspec, dist, origin, direction,
-                                 normal, cam_xpos, cam_z);
+              sensordata = fillRaydata(sensordata, dataspec, dist, origin, direction,
+                                       normal, cam_xpos, cam_z);
             }
           }
         }
@@ -877,7 +881,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
   case mjSENS_FRAMEYAXIS:                             // y-axis of object's frame
   case mjSENS_FRAMEZAXIS:                             // z-axis of object's frame
     // get xpos and xmat pointers for object frame
-    get_xpos_xmat(d, objtype, objid, i, &xpos, &xmat);
+    getXposXmat(d, objtype, objid, i, &xpos, &xmat);
 
     // reference frame unspecified: global frame
     if (refid == -1) {
@@ -894,7 +898,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
 
     // reference frame specified
     else {
-      get_xpos_xmat(d, reftype, refid, i, &xpos_ref, &xmat_ref);
+      getXposXmat(d, reftype, refid, i, &xpos_ref, &xmat_ref);
       if (type == mjSENS_FRAMEPOS) {
         mju_sub3(rvec, xpos, xpos_ref);
         mju_mulMatTVec3(sensordata, xmat_ref, rvec);
@@ -911,7 +915,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
   {
     // get global object quaternion
     mjtNum cam_obj[4];
-    const mjtNum* objquat = get_xquat(m, d, objtype, objid, i, cam_obj);
+    const mjtNum* objquat = getXquat(m, d, objtype, objid, i, cam_obj);
 
     // reference frame unspecified: copy object quaternion
     if (refid == -1) {
@@ -919,7 +923,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
     } else {
       // reference frame specified, get global reference quaternion
       mjtNum cam_ref[4], negref[4];
-      const mjtNum* refquat = get_xquat(m, d, reftype, refid, i, cam_ref);
+      const mjtNum* refquat = getXquat(m, d, reftype, refid, i, cam_ref);
 
       // relative quaternion
       mji_negQuat(negref, refquat);
@@ -932,7 +936,8 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
     mju_copy3(sensordata, d->subtree_com+3*objid);
     break;
 
-  case mjSENS_INSIDESITE:                             // 1 if object is inside site (or Hausdorff dist if enclosed)
+  // 1 if object is inside site (or Hausdorff dist if enclosed)
+  case mjSENS_INSIDESITE:
     if (m->sensor_intprm[i*mjNSENS]) {
       mjCCDObj obj1, obj2;
       mjc_initCCDObjSite(&obj2, m, d, refid, 0);
@@ -971,7 +976,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
       break;
     }
 
-    get_xpos_xmat(d, objtype, objid, i, &xpos, &xmat);
+    getXposXmat(d, objtype, objid, i, &xpos, &xmat);
 
     // for massless bodies with positive subtree mass (e.g., flex parents),
     // xipos is the static body frame origin; use subtree_com instead
@@ -1060,7 +1065,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
     break;
 
   case mjSENS_CONTACT:                                // contact
-    compute_contact_sensor(m, d, i, sensordata);
+    computeContactSensor(m, d, i, sensordata);
     break;
 
   default:
@@ -1149,8 +1154,8 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
       mjtNum *xpos, *xmat, *xpos_ref, *xmat_ref, xvel_ref[6], rel_vel[6], cross[3], rvec[3];
 
       // in global frame: object and reference position, reference orientation and velocity
-      get_xpos_xmat(d, objtype, objid, i, &xpos, &xmat);
-      get_xpos_xmat(d, reftype, refid, i, &xpos_ref, &xmat_ref);
+      getXposXmat(d, objtype, objid, i, &xpos, &xmat);
+      getXposXmat(d, reftype, refid, i, &xpos_ref, &xmat_ref);
       mj_objectVelocity(m, d, reftype, refid, xvel_ref, 0);
 
       // subtract velocities
@@ -1183,7 +1188,7 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
     break;
 
   case mjSENS_CONTACT:                                // contact
-    compute_contact_sensor(m, d, i, sensordata);
+    computeContactSensor(m, d, i, sensordata);
     break;
 
   case mjSENS_TACTILE:                                // tactile
@@ -1236,7 +1241,7 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
       // threshold for parallelization (taxel count below which sequential is faster)
       const int kTactileParallelThreshold = 1000;
 
-      // parallel path: use mj_batch to process taxel batches
+      // parallel path: dispatch taxel batches across worker threads
       int nthread = mju_numThread(d);
       if (nthread > 0 && ncon >= kTactileParallelThreshold) {
         int batch_size = (ncon + nthread - 1) / nthread;
@@ -1259,7 +1264,7 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
 
         mju_dispatch(m, d, tactileTask, task_args, ntask);
       }
-      // sequential path: call tactile_taxel_batch with full range
+      // sequential path: call tactileTaxelBatch with full range
       else {
         mjTactileTaskArgs args;
         args.sensor_id = i;
@@ -1272,7 +1277,7 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
         args.start_taxel = 0;
         args.end_taxel = ncon;
         args.sensordata = sensordata;
-        tactile_taxel_batch(m, d, &args);
+        tactileTaxelBatch(m, d, &args);
       }
 
       mj_freeStack(d);
@@ -1362,7 +1367,7 @@ static void mj_computeSensorAcc(const mjModel* m, mjData* d, int i, mjtNum* sens
     break;
 
   case mjSENS_CONTACT:                                // contact
-    compute_contact_sensor(m, d, i, sensordata);
+    computeContactSensor(m, d, i, sensordata);
     break;
 
   case mjSENS_ACCELEROMETER:                          // accelerometer
@@ -1476,12 +1481,12 @@ void mj_computeSensor(const mjModel* m, mjData* d, int i, mjtNum* sensordata) {
   }
 
   // apply cutoff
-  apply_cutoff(m, i, sensordata);
+  applyCutoff(m, i, sensordata);
 }
 
 
 // compute sensor or read from history buffer (handles delay and interval logic)
-static void compute_or_read_sensor(const mjModel* m, mjData* d, int i, mjtNum* sensordata) {
+static void computeOrReadSensor(const mjModel* m, mjData* d, int i, mjtNum* sensordata) {
   int nsample = m->sensor_history[2*i];
 
   // no history: compute directly
@@ -1526,7 +1531,7 @@ static void compute_or_read_sensor(const mjModel* m, mjData* d, int i, mjtNum* s
 
 
 // compute user sensors: call user callback and apply cutoff
-static void compute_user_sensors(const mjModel* m, mjData* d, mjtStage stage) {
+static void computeUserSensors(const mjModel* m, mjData* d, mjtStage stage) {
   if (mjcb_sensor) {
     mj_callSensor(m, d, stage);
   }
@@ -1534,14 +1539,14 @@ static void compute_user_sensors(const mjModel* m, mjData* d, mjtStage stage) {
   // apply cutoff to user sensors
   for (int i=0; i < m->nsensor; i++) {
     if (m->sensor_type[i] == mjSENS_USER && m->sensor_needstage[i] == stage) {
-      apply_cutoff(m, i, d->sensordata + m->sensor_adr[i]);
+      applyCutoff(m, i, d->sensordata + m->sensor_adr[i]);
     }
   }
 }
 
 
 // compute plugin sensors: call plugin compute and apply cutoff
-static void compute_plugin_sensors(const mjModel* m, mjData* d, mjtStage stage) {
+static void computePluginSensors(const mjModel* m, mjData* d, mjtStage stage) {
   if (!m->nplugin) {
     return;
   }
@@ -1584,7 +1589,7 @@ static void compute_plugin_sensors(const mjModel* m, mjData* d, mjtStage stage) 
       if (m->sensor_type[j] == mjSENS_PLUGIN &&
           m->sensor_plugin[j] == i &&
           m->sensor_needstage[j] == stage) {
-        apply_cutoff(m, j, d->sensordata + m->sensor_adr[j]);
+        applyCutoff(m, j, d->sensordata + m->sensor_adr[j]);
       }
     }
   }
@@ -1628,18 +1633,18 @@ void mj_sensorPos(const mjModel* m, mjData* d) {
         mju_zero(sensordata, m->sensor_dim[i]);
         nusersensor++;
       } else {
-        compute_or_read_sensor(m, d, i, sensordata);
+        computeOrReadSensor(m, d, i, sensordata);
       }
     }
   }
 
   // fill in user sensors if detected
   if (nusersensor) {
-    compute_user_sensors(m, d, mjSTAGE_POS);
+    computeUserSensors(m, d, mjSTAGE_POS);
   }
 
   // compute plugin sensor values
-  compute_plugin_sensors(m, d, mjSTAGE_POS);
+  computePluginSensors(m, d, mjSTAGE_POS);
 }
 
 
@@ -1683,18 +1688,18 @@ void mj_sensorVel(const mjModel* m, mjData* d) {
         mju_zero(sensordata, m->sensor_dim[i]);
         nusersensor++;
       } else {
-        compute_or_read_sensor(m, d, i, sensordata);
+        computeOrReadSensor(m, d, i, sensordata);
       }
     }
   }
 
   // fill in user sensors if detected
   if (nusersensor) {
-    compute_user_sensors(m, d, mjSTAGE_VEL);
+    computeUserSensors(m, d, mjSTAGE_VEL);
   }
 
   // trigger computation of plugins
-  compute_plugin_sensors(m, d, mjSTAGE_VEL);
+  computePluginSensors(m, d, mjSTAGE_VEL);
 }
 
 
@@ -1738,18 +1743,18 @@ void mj_sensorAcc(const mjModel* m, mjData* d) {
         mju_zero(sensordata, m->sensor_dim[i]);
         nusersensor++;
       } else {
-        compute_or_read_sensor(m, d, i, sensordata);
+        computeOrReadSensor(m, d, i, sensordata);
       }
     }
   }
 
   // fill in user sensors if detected
   if (nusersensor) {
-    compute_user_sensors(m, d, mjSTAGE_ACC);
+    computeUserSensors(m, d, mjSTAGE_ACC);
   }
 
   // trigger computation of plugins
-  compute_plugin_sensors(m, d, mjSTAGE_ACC);
+  computePluginSensors(m, d, mjSTAGE_ACC);
 }
 
 
@@ -1870,7 +1875,7 @@ void mj_energyPos(const mjModel* m, mjData* d) {
 // velocity-dependent energy (kinetic)
 void mj_energyVel(const mjModel* m, mjData* d) {
   mj_markStack(d);
-  mjtNum *vec = mjSTACKALLOC(d, m->nv, mjtNum);
+  mjtNum* vec = mjSTACKALLOC(d, m->nv, mjtNum);
 
   // kinetic energy:  0.5 * qvel' * M * qvel
   mj_mulM(m, d, vec, d->qvel);
