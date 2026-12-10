@@ -619,10 +619,34 @@ PYBIND11_MODULE(implot, m) {
     spec.Flags = flags;
     return ImPlot::PlotDummy(label_id, spec);
   });
-  DEF9(DragPoint, (int, id, ), (double*, x, ), (double*, y, ), (const ImVec4&, col, ), (float, size, = 4), (ImPlotDragToolFlags, flags, = 0), (bool*, out_clicked, = nullptr), (bool*, out_hovered, = nullptr), (bool*, out_held, = nullptr));
-  DEF8(DragLineX, (int, id, ), (double*, x, ), (const ImVec4&, col, ), (float, thickness, = 1), (ImPlotDragToolFlags, flags, = 0), (bool*, out_clicked, = nullptr), (bool*, out_hovered, = nullptr), (bool*, out_held, = nullptr));
-  DEF8(DragLineY, (int, id, ), (double*, y, ), (const ImVec4&, col, ), (float, thickness, = 1), (ImPlotDragToolFlags, flags, = 0), (bool*, out_clicked, = nullptr), (bool*, out_hovered, = nullptr), (bool*, out_held, = nullptr));
-  DEF10(DragRect, (int, id, ), (double*, x1, ), (double*, y1, ), (double*, x2, ), (double*, y2, ), (const ImVec4&, col, ), (ImPlotDragToolFlags, flags, = 0), (bool*, out_clicked, = nullptr), (bool*, out_hovered, = nullptr), (bool*, out_held, = nullptr));
+  DEF6_F(DragPoint, (int, id, ), (double, x, ), (double, y, ), (const ImVec4&, col, ), (float, size, = 4), (ImPlotDragToolFlags, flags, = 0), {
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool modified = ImPlot::DragPoint(id, &x, &y, col, size, flags, &clicked, &hovered, &held);
+    return std::make_tuple(modified, x, y, clicked, hovered, held);
+  });
+  DEF5_F(DragLineX, (int, id, ), (double, x, ), (const ImVec4&, col, ), (float, thickness, = 1), (ImPlotDragToolFlags, flags, = 0), {
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool modified = ImPlot::DragLineX(id, &x, col, thickness, flags, &clicked, &hovered, &held);
+    return std::make_tuple(modified, x, clicked, hovered, held);
+  });
+  DEF5_F(DragLineY, (int, id, ), (double, y, ), (const ImVec4&, col, ), (float, thickness, = 1), (ImPlotDragToolFlags, flags, = 0), {
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool modified = ImPlot::DragLineY(id, &y, col, thickness, flags, &clicked, &hovered, &held);
+    return std::make_tuple(modified, y, clicked, hovered, held);
+  });
+  DEF7_F(DragRect, (int, id, ), (double, x1, ), (double, y1, ), (double, x2, ), (double, y2, ), (const ImVec4&, col, ), (ImPlotDragToolFlags, flags, = 0), {
+    bool clicked = false;
+    bool hovered = false;
+    bool held = false;
+    const bool modified = ImPlot::DragRect(id, &x1, &y1, &x2, &y2, col, flags, &clicked, &hovered, &held);
+    return std::make_tuple(modified, x1, y1, x2, y2, clicked, hovered, held);
+  });
   DEF6(Annotation, (double, x, ), (double, y, ), (const ImVec4&, col, ), (const ImVec2&, pix_offset, ), (bool, clamp, ), (bool, round, = false));
   DEF6_F(Annotation, (double, x, ), (double, y, ), (const ImVec4&, col, ), (const ImVec2&, pix_offset, ), (bool, clamp, ), (ImString, txt, ), {
     return ImPlot::Annotation(x, y, col, pix_offset, clamp, "%s", txt.c_str());

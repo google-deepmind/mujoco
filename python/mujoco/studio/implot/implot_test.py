@@ -178,6 +178,37 @@ class ImplotTest(absltest.TestCase):
     self.assertFalse(hasattr(implot, 'SetupAxisLinks'))
     self.assertFalse(hasattr(implot, 'SetNextAxisLinks'))
 
+  def test_drag_tools_return_updated_coords_and_interaction_flags(self):
+    col = imgui.Vec4(1.0, 0.0, 0.0, 1.0)
+    with self._plot_frame('DragPlot'):
+      implot.SetupAxesLimits(0.0, 10.0, 0.0, 10.0, implot.Cond.Always)
+
+      mod, x, y, clicked, hovered, held = implot.DragPoint(1, 2.5, 3.5, col)
+      self.assertFalse(mod)
+      self.assertAlmostEqual(x, 2.5)
+      self.assertAlmostEqual(y, 3.5)
+      self.assertEqual((clicked, hovered, held), (False, False, False))
+
+      mod, lx, clicked, hovered, held = implot.DragLineX(2, 4.0, col)
+      self.assertFalse(mod)
+      self.assertAlmostEqual(lx, 4.0)
+      self.assertEqual((clicked, hovered, held), (False, False, False))
+
+      mod, ly, clicked, hovered, held = implot.DragLineY(3, 6.0, col)
+      self.assertFalse(mod)
+      self.assertAlmostEqual(ly, 6.0)
+      self.assertEqual((clicked, hovered, held), (False, False, False))
+
+      mod, x1, y1, x2, y2, clicked, hovered, held = implot.DragRect(
+          4, 1.0, 2.0, 5.0, 6.0, col
+      )
+      self.assertFalse(mod)
+      self.assertAlmostEqual(x1, 1.0)
+      self.assertAlmostEqual(y1, 2.0)
+      self.assertAlmostEqual(x2, 5.0)
+      self.assertAlmostEqual(y2, 6.0)
+      self.assertEqual((clicked, hovered, held), (False, False, False))
+
   def test_setup_axis_ticks_validation(self):
     with self._plot_frame('TicksPlot'):
       implot.SetupAxisTicks(implot.Axis.X1, [0.0, 1.0, 2.0], ['a', 'b', 'c'])
