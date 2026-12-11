@@ -107,6 +107,7 @@ cc_library(
         "@lodepng",
         "@marchingcubecpp",
         "//src/engine:engine_collision_convex",
+        "//src/engine:engine_lengthrange",
         "//:libmujoco_hdrs",
         "//src/cc:array_safety",
         "//src/engine:engine_core_constraint",

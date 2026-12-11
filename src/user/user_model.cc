@@ -53,6 +53,7 @@
 #include "cc/array_safety.h"
 #include "engine/engine_core_util.h"
 #include "engine/engine_io.h"
+#include "engine/engine_lengthrange.h"
 #include "engine/engine_name.h"
 #include "engine/engine_plugin.h"
 #include "engine/engine_setconst.h"

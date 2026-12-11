@@ -441,6 +441,25 @@ cc_test(
 )
 
 cc_test(
+    name = "engine_lengthrange_test",
+    srcs = ["engine_lengthrange_test.cc"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT,
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+    ] + mj_avx_copts(),
+    cxxopts = ["-std=c++20"],
+    deps = [
+        "//:mujoco",
+        "//src/engine:engine_lengthrange",
+        "//test:fixture",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "engine_metric_test",
     srcs = ["engine_metric_test.cc"],
     conlyopts = ["-std=c11"],
