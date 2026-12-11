@@ -1171,6 +1171,8 @@ cc_library(
         ":engine_vis_camera",
         "//:libmujoco_hdrs",
     ],
+    # nothing else in libmujoco calls into engine_vis_interact
+    alwayslink = 1,
 )
 
 cc_library(
@@ -1210,6 +1212,8 @@ cc_library(
         ":engine_vis_init",
         "//:libmujoco_hdrs",
     ],
+    # nothing else in libmujoco calls into engine_vis_visualize
+    alwayslink = 1,
 )
 
 cc_library(
