@@ -17,6 +17,7 @@
 import copy
 import ctypes
 import gc
+import warnings
 
 from absl.testing import absltest
 from absl.testing import parameterized
@@ -232,6 +233,46 @@ class BatchTest(parameterized.TestCase):
     with self.assertRaises(ValueError):
       b.body('pole').xpos = 0
     b.qpos[0, 0] = 1  # inputs stay writable
+
+  def test_post_constraint_fields_warn_without_a_sensor(self):
+    no_sensor = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <worldbody>
+          <geom type="plane" size="5 5 .1"/>
+          <body pos="0 0 .2">
+            <freejoint/>
+            <geom type="sphere" size=".1" mass="1"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    """)
+    b = batch.Batch(no_sensor, NSIM)
+    for name in ('cfrc_ext', 'cacc', 'cfrc_int'):
+      with self.assertWarnsRegex(UserWarning, 'mj_rnePostConstraint'):
+        b.bind(name)
+    b.step(nstep=200)
+    np.testing.assert_array_equal(b.cfrc_ext, 0)  # what the warning is about
+
+    # once per field, since the bound array is cached; other fields never warn
+    with warnings.catch_warnings():
+      warnings.simplefilter('error')
+      b.bind('cfrc_ext')
+      b.bind('qpos')
+      b.bind('xpos')
+
+    # the accelerometer in self.model makes mj_step compute them
+    b = batch.Batch(self.model, NSIM)
+    with warnings.catch_warnings():
+      warnings.simplefilter('error')
+      cacc = b.bind('cacc')
+    b.step(nstep=10)
+    self.assertTrue(np.any(cacc))
+
+    # unless sensors are disabled
+    disabled = copy.copy(self.model)
+    disabled.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_SENSOR)
+    with self.assertWarnsRegex(UserWarning, 'cacc'):
+      batch.Batch(disabled, NSIM).bind('cacc')
 
   @parameterized.parameters(False, True)
   def test_get_model_and_data(self, persistent):
