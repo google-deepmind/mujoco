@@ -48,6 +48,9 @@ General
 - Removed Intel (``x86_64``) and ``universal2`` support from pre-built macOS releases and nightly Python dev wheels.
   Pre-built macOS binaries now target Apple Silicon (``arm64``) only, and the release disk image is renamed from
   ``mujoco-<version>-macos-universal2.dmg`` to ``mujoco-<version>-macos-arm64.dmg``.
+- Removed ``mujoco::libmujoco_simulate`` from the installed ``mujoco`` CMake package export so
+  ``find_package(mujoco)`` no longer requires ``libsimulate`` and ``include/simulate/`` to be present in the install
+  prefix, and fixed ``mujocoConfig.cmake`` to guard on ``mujoco::mujoco`` instead of ``mujoco``.
 
 Engine
 ^^^^^^
