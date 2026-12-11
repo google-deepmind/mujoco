@@ -370,6 +370,68 @@ public class MjcfImporterTests {
     Assert.That(sensor.transform.parent.gameObject.name, Is.EqualTo("sensors"));
   }
 
+  [TestCase("tendonpos", MjTendonScalarSensor.AvailableSensors.TendonPos)]
+  [TestCase("tendonvel", MjTendonScalarSensor.AvailableSensors.TendonVel)]
+  [TestCase("tendonlimitpos", MjTendonScalarSensor.AvailableSensors.TendonLimitPos)]
+  [TestCase("tendonlimitvel", MjTendonScalarSensor.AvailableSensors.TendonLimitVel)]
+  [TestCase("tendonlimitfrc", MjTendonScalarSensor.AvailableSensors.TendonLimitFrc)]
+  public void ParsingTendonSensors(
+      string tag, MjTendonScalarSensor.AvailableSensors expectedType) {
+    var mjcfString = $@"<mujoco>
+      <worldbody>
+        <body>
+          <geom size='1'/>
+          <joint name='j0'/>
+        </body>
+      </worldbody>
+      <tendon>
+        <fixed name='t0' limited='true' range='-1 1'>
+          <joint joint='j0' coef='1'/>
+        </fixed>
+      </tendon>
+      <sensor>
+        <{tag} name='s0' tendon='t0'/>
+      </sensor>
+    </mujoco>";
+    _sceneRoot = _importer.ImportString(name: string.Empty, mjcfString: mjcfString);
+    var sensor = _sceneRoot.GetComponentInChildren<MjTendonScalarSensor>();
+    var tendon = _sceneRoot.GetComponentInChildren<MjFixedTendon>();
+    Assert.That(sensor, Is.Not.Null);
+    Assert.That(tendon, Is.Not.Null);
+    Assert.That(sensor.SensorType, Is.EqualTo(expectedType));
+    Assert.That(sensor.Tendon, Is.SameAs(tendon));
+  }
+
+  [Test]
+  public void ParsingBallJointAndUserSensors() {
+    var mjcfString = @"<mujoco>
+      <worldbody>
+        <body>
+          <geom size='1'/>
+          <joint name='ball0' type='ball'/>
+        </body>
+      </worldbody>
+      <sensor>
+        <ballquat name='bq' joint='ball0'/>
+        <ballangvel name='bw' joint='ball0'/>
+        <user name='u0' dim='2' user='4 5'/>
+      </sensor>
+    </mujoco>";
+    _sceneRoot = _importer.ImportString(name: string.Empty, mjcfString: mjcfString);
+    var ballJoint = _sceneRoot.GetComponentInChildren<MjBallJoint>();
+    var quatSensor = _sceneRoot.GetComponentInChildren<MjBallQuaternionSensor>();
+    var angVelSensor = _sceneRoot.GetComponentInChildren<MjBallAngularVelocitySensor>();
+    var userSensor = _sceneRoot.GetComponentInChildren<MjUserSensor>();
+    Assert.That(ballJoint, Is.Not.Null);
+    Assert.That(quatSensor, Is.Not.Null);
+    Assert.That(angVelSensor, Is.Not.Null);
+    Assert.That(userSensor, Is.Not.Null);
+    Assert.That(quatSensor.Joint, Is.SameAs(ballJoint));
+    Assert.That(angVelSensor.Joint, Is.SameAs(ballJoint));
+    Assert.That(userSensor.Dimension, Is.EqualTo(2));
+    Assert.That(userSensor.UserData, Is.EqualTo("4 5"));
+  }
+
   [Test]
   public void NodeHandlerCalledForMatchingelements() {
     var mjcfString = @"<mujoco>
