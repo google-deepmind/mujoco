@@ -2088,6 +2088,114 @@ TEST_F(SolverTest, PGSWarmstartDisabled) {
   }
 }
 
+// With constraint islands enabled, efc_state must hold the state of the
+// solution the solver returns: equal to iefc_state mapped back to efc order,
+// and equal to the states mj_constraintUpdate computes at the returned qacc.
+// Regression test for https://github.com/google-deepmind/mujoco/issues/4071
+TEST_F(SolverTest, IslandEfcStateCopiedBack) {
+  // two non-touching capsules resting on a box, pushed sideways so their
+  // contacts transition from stick to slide: two constraint islands,
+  // elliptic cone, Newton solver
+  const std::string xml = R"(
+  <mujoco>
+    <option timestep="0.0002" cone="elliptic" solver="Newton" iterations="100" tolerance="1e-8"/>
+    <worldbody>
+      <geom name="floor" type="box" size="1 1 0.05" pos="0 0 -0.05" friction="1.0 0.005 0.0001"/>
+      <body name="stick1" pos="0 0 0.02">
+        <freejoint/>
+        <geom name="cap1" type="capsule" size="0.02 0.2" euler="0 90 0" mass="0.2" friction="1.0 0.005 0.0001"/>
+      </body>
+      <body name="stick2" pos="0.5 0 0.02">
+        <freejoint/>
+        <geom name="cap2" type="capsule" size="0.02 0.2" euler="0 90 0" mass="0.2" friction="1.0 0.005 0.0001"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+
+  constexpr int kSteps = 452;
+
+  // simulate kSteps with a sideways sinusoidal push on both capsules, then
+  // call mj_forward with the same push and return the resulting mjData
+  auto pushed_states = [&](int disableflags) {
+    mjModel* m = model.get();
+    m->opt.disableflags = disableflags;
+    MjDataPtr data = MakeData(model);
+    for (int n = 0; n < kSteps; ++n) {
+      mjtNum f = 2.4 * mju_sin(2 * mjPI * 1.5 * n * m->opt.timestep);
+      data->xfrc_applied[6 * 1 + 0] = f;
+      data->xfrc_applied[6 * 2 + 0] = f;
+      mj_step(m, data.get());
+    }
+    mjtNum f = 2.4 * mju_sin(2 * mjPI * 1.5 * kSteps * m->opt.timestep);
+    data->xfrc_applied[6 * 1 + 0] = f;
+    data->xfrc_applied[6 * 2 + 0] = f;
+    mj_forward(m, data.get());
+    return data;
+  };
+
+  // recompute the constraint states at the returned qacc, in place
+  auto recompute_states = [&](MjDataPtr& data) {
+    int nefc = data->nefc;
+    std::vector<mjtNum> jar(nefc, 0);
+    mj_mulJacVec(model.get(), data.get(), jar.data(), data->qacc);
+    for (int i = 0; i < nefc; ++i) jar[i] -= data->efc_aref[i];
+    mj_constraintUpdate(model.get(), data.get(), jar.data(), nullptr);
+  };
+
+  // islands enabled (default): two capsules make two constraint islands
+  MjDataPtr data_island = pushed_states(0);
+  ASSERT_EQ(data_island->nisland, 2);
+  int nefc = data_island->nefc;
+  ASSERT_GT(nefc, 0);
+  std::vector<int> states_island(data_island->efc_state,
+                                 data_island->efc_state + nefc);
+
+  // the push made contacts slide: at least one row is in state CONE
+  int n_cone = 0;
+  for (int i = 0; i < nefc; ++i) {
+    n_cone += (states_island[i] == mjCNSTRSTATE_CONE);
+  }
+  EXPECT_GT(n_cone, 0);
+
+  // efc_state equals iefc_state mapped back to efc order
+  for (int i = 0; i < nefc; ++i) {
+    EXPECT_EQ(states_island[i],
+              data_island->iefc_state[data_island->map_efc2iefc[i]])
+        << "i=" << i;
+  }
+
+  // efc_state equals the states mj_constraintUpdate computes at qacc
+  recompute_states(data_island);
+  for (int i = 0; i < nefc; ++i) {
+    EXPECT_EQ(states_island[i], data_island->efc_state[i]) << "i=" << i;
+  }
+
+  // islands disabled: identical states
+  MjDataPtr data_noisland = pushed_states(mjDSBL_ISLAND);
+  for (int i = 0; i < nefc; ++i) {
+    EXPECT_EQ(states_island[i], data_noisland->efc_state[i]) << "i=" << i;
+  }
+
+  // islands enabled, warmstart disabled: states are valid (not uninitialized
+  // memory) and equal to the recomputed states
+  MjDataPtr data_nowarm = pushed_states(mjDSBL_WARMSTART);
+  std::vector<int> states_nowarm(data_nowarm->efc_state,
+                                 data_nowarm->efc_state + nefc);
+  for (int i = 0; i < nefc; ++i) {
+    EXPECT_GE(states_nowarm[i], mjCNSTRSTATE_SATISFIED) << "i=" << i;
+    EXPECT_LE(states_nowarm[i], mjCNSTRSTATE_CONE) << "i=" << i;
+  }
+  recompute_states(data_nowarm);
+  for (int i = 0; i < nefc; ++i) {
+    EXPECT_EQ(states_nowarm[i], data_nowarm->efc_state[i]) << "i=" << i;
+  }
+}
+
 // Verify 4-wide batched PrimalEvalFriction across all 3 Huber zones, zone
 // crossings, and scalar remainder (nf = 11) under Newton and CG.
 TEST_F(SolverTest, PrimalFrictionLossBatchAndZones) {

@@ -1310,7 +1310,8 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
       if (d->efc_force != d->iefc_force) {
         mju_gather(d->efc_force, d->iefc_force, d->map_efc2iefc, nefc);
       }
-      if (skip_smooth && d->efc_state != d->iefc_state) {
+      // gather efc_state unless single-island aliasing shares the buffer
+      if (d->efc_state != d->iefc_state) {
         mju_gatherInt(d->efc_state, d->iefc_state, d->map_efc2iefc, nefc);
       }
       break;
