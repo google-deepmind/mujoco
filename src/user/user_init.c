@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "user/user_init.h"
+
 #include <string.h>
+
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mjspec.h>
 #include "engine/engine_init.h"
 #include "engine/engine_io.h"
-#include "user/user_api.h"
 
 
 // default model attributes

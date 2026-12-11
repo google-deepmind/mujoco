@@ -6,11 +6,52 @@ licenses(["notice"])
 exports_files([".clang-format"])
 
 cc_library(
+    name = "user_init",
+    srcs = ["user_init.c"],
+    hdrs = ["user_init.h"],
+    conlyopts = [
+        "-std=c11",
+        "-Werror",
+        "-Wall",
+        "-Wpedantic",
+        "-Wstrict-prototypes",
+        "-Wshadow",
+        "-Wunused",
+        "-Wvla",
+        "-Wimplicit-fallthrough",
+    ],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fvisibility=hidden",
+    ] + mj_avx_copts(),
+    cxxopts = [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
+    ],
+    visibility = [
+        "//plugin:__subpackages__",
+        "//src:__subpackages__",
+        "//test:__subpackages__",
+    ],
+    deps = [
+        "//:libmujoco_hdrs",
+        "//src/engine:engine_init",
+        "//src/engine:engine_io",
+    ],
+)
+
+cc_library(
     name = "user_model",
     srcs = [
         "user_api.cc",
         "user_flexcomp.cc",
-        "user_init.c",
         "user_mesh.cc",
         "user_model.cc",
         "user_objects.cc",
@@ -57,6 +98,7 @@ cc_library(
         "//test:__subpackages__",
     ],
     deps = [
+        ":user_init",
         ":user_cache",
         ":user_resource",
         ":user_threadpool",
@@ -71,7 +113,6 @@ cc_library(
         "//src/engine:engine_core_util",
         "//src/engine:engine_crossplatform",
         "//src/engine:engine_step",
-        "//src/engine:engine_init",
         "//src/engine:engine_io",
         "//src/engine:engine_name",
         "//src/engine:engine_plugin",
