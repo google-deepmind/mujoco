@@ -1092,8 +1092,6 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
   const mjtNum* size1 = m->geom_aabb + 6*g1;
   const mjtNum* size2 = m->geom_aabb + 6*g2;
 
-  int cnt = 0;
-  mjtNum x[3], y[3], dist, vec1[3], vec2[3];
   mjtNum aabb1[6] = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
   mjtNum aabb2[6] = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
   mjtNum aabb[6]  = {mjMAXVAL, mjMAXVAL, mjMAXVAL, -mjMAXVAL, -mjMAXVAL, -mjMAXVAL};
@@ -1112,6 +1110,7 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 
   // axis-aligned bounding boxes in g1 frame
   for (int i=0; i < 8; i++) {
+    mjtNum vec1[3], vec2[3];
     vec1[0] = (i&1 ? size1[0]+size1[3] : size1[0]-size1[3]);
     vec1[1] = (i&2 ? size1[1]+size1[4] : size1[1]-size1[4]);
     vec1[2] = (i&4 ? size1[2]+size1[5] : size1[2]-size1[5]);
@@ -1139,7 +1138,7 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 
   // no intersection if max < min
   if (aabb[3] < aabb[0] || aabb[4] < aabb[1] || aabb[5] < aabb[2]) {
-    return cnt;
+    return 0;
   }
 
   // create sdf pointers
@@ -1176,8 +1175,9 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 
   // minimize sdf intersection
   mjtNum contacts[3*mjMAXCONPAIR];
-
-  for (int i=0; i < m->opt.sdf_initpoints; i++) {
+  int cnt = 0;
+  for (int i=0; i < m->opt.sdf_initpoints && cnt < mjMAXCONPAIR; i++) {
+    mjtNum x[3], y[3];
     x[0] = aabb[0] + (aabb[3]-aabb[0]) * mju_Halton(i, 2);
     x[1] = aabb[1] + (aabb[4]-aabb[1]) * mju_Halton(i, 3);
     x[2] = aabb[2] + (aabb[5]-aabb[2]) * mju_Halton(i, 5);
@@ -1195,19 +1195,58 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 
     // gradient descent - we use a special function of the two SDF as objective
     sdf.type = mjSDFTYPE_COLLISION;
-    dist = stepGradient(x, m, &sdf, d, m->opt.sdf_iterations);
+    stepGradient(x, m, &sdf, d, m->opt.sdf_iterations);
 
-    // inexact SDFs can yield spurious collisions, filter them by projecting on the midsurface
+    // refine the candidate and reject non-overlap or an invalid gradient
     sdf.type = mjSDFTYPE_INTERSECTION;
-    dist = stepGradient(x, m, &sdf, d, 1);
-
-    // contact point and normal - we use the midsurface where SDF1=SDF2 as zero level set
-    sdf.type = mjSDFTYPE_MIDSURFACE;
-    cnt = addPreContact(contacts, con + cnt, x, pos2, quat2, dist, cnt, m, &sdf, d, 0);
-
-    if (cnt >= mjMAXCONPAIR) {
-      break;
+    mjtNum intersection_dist = stepGradient(x, m, &sdf, d, 1);
+    if (!(intersection_dist <= 0)) {
+      continue;
     }
+
+    // evaluate the candidate in each geom's local frame (x for g2, y for g1)
+    mju_mulMatVec3(y, sdf.relmat, x);
+    mju_addTo3(y, sdf.relpos);
+    mjtNum A = geomDistance(m, d, sdf.plugin[0], sdf.id[0], x, sdf.geomtype[0]);
+    mjtNum B = geomDistance(m, d, sdf.plugin[1], sdf.id[1], y, sdf.geomtype[1]);
+
+    mjtNum gradA[3], gradB[3], normal[3];
+    geomGradient(gradA, m, d, sdf.plugin[0], sdf.id[0], x, sdf.geomtype[0]);
+    geomGradient(gradB, m, d, sdf.plugin[1], sdf.id[1], y, sdf.geomtype[1]);
+    mju_mulMatTVec3(gradB, sdf.relmat, gradB);
+    mjtNum gradA_len = mju_normalize3(gradA);
+    mjtNum gradB_len = mju_normalize3(gradB);
+
+    // gradB points out of g1 (B) and -gradA points into g2 (A), so their sum
+    // gives the contact normal from g1 to g2
+    mju_sub3(normal, gradB, gradA);
+    mjtNum grad_diff_len = mju_normalize3(normal);
+    mjtNum projected_dist = 0.5 * (A+B) * grad_diff_len;
+
+    // nested surfaces can have identical gradients: keep the intersection contact
+    int valid_normal = gradA_len >= mjMINVAL && gradB_len >= mjMINVAL && grad_diff_len >= mjMINVAL;
+    if (!valid_normal || !isfinite(projected_dist) || projected_dist >= intersection_dist) {
+      sdf.type = mjSDFTYPE_MIDSURFACE;
+      cnt = addPreContact(contacts, con + cnt, x, pos2, quat2, intersection_dist, cnt,
+                          m, &sdf, d, 0);
+      continue;
+    }
+
+    // take the midpoint of the estimated surface points, each given by x - dist*grad in g2
+    for (int k=0; k < 3; k++) {
+      x[k] -= 0.5 * (A*gradA[k] + B*gradB[k]);
+    }
+    if (isknown(contacts, x, cnt)) {
+      continue;
+    }
+    mju_copy3(contacts + 3*cnt, x);
+
+    con[cnt].dist = projected_dist;
+    mju_rotVecQuat(con[cnt].normal, normal, quat2);
+    mju_rotVecQuat(con[cnt].pos, x, quat2);
+    mju_addTo3(con[cnt].pos, pos2);
+    mju_zero3(con[cnt].tangent);
+    cnt++;
   }
 
   return cnt;

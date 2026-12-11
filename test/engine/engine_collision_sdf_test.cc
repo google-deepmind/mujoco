@@ -16,11 +16,14 @@
 
 #include "src/engine/engine_collision_sdf.h"
 
+#include <cmath>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
+#include <mujoco/mjplugin.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mujoco.h>
 #include "test/fixture.h"
@@ -238,6 +241,119 @@ TEST_F(SdfTest, PenetrationContactPositionIsMidpoint) {
     EXPECT_NEAR(con[i].dist, -0.05, MjTol(2e-3, 5e-3));
     EXPECT_NEAR(con[i].pos[2], 0.475, MjTol(2e-3, 5e-3));
     EXPECT_NEAR(con[i].normal[2], -1.0, MjTol(1e-3, 5e-3));
+  }
+}
+
+TEST_F(SdfTest, ParallelSlabsRecoverDepthMidpointAndNormal) {
+  // Exact slabs isolate reconstruction from octree interpolation and edges.
+  mjpPlugin plugin;
+  mjp_defaultPlugin(&plugin);
+  plugin.name = "mujoco.test.sdf_slab";
+  plugin.capabilityflags = mjPLUGIN_SDF;
+  plugin.nstate = +[](const mjModel*, int) { return 0; };
+  plugin.init = +[](const mjModel*, mjData*, int) { return 0; };
+  plugin.reset = +[](const mjModel*, mjtNum*, void*, int) {};
+  plugin.compute = +[](const mjModel*, mjData*, int, int) {};
+  plugin.sdf_distance = +[](const mjtNum p[3], const mjData*, int) -> mjtNum {
+    return mju_abs(p[2]) - .5;
+  };
+  plugin.sdf_gradient = +[](mjtNum g[3], const mjtNum p[3], const mjData*, int) {
+    g[0] = g[1] = 0;
+    g[2] = p[2] > 0 ? 1 : -1;
+  };
+  ASSERT_GE(mjp_registerPlugin(&plugin), 0);
+
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <extension><plugin plugin="mujoco.test.sdf_slab"/></extension>
+    <asset>
+      <mesh name="cube" vertex="-.5 -.5 -.5  .5 -.5 -.5  -.5 .5 -.5  .5 .5 -.5
+                               -.5 -.5  .5  .5 -.5  .5  -.5 .5  .5  .5 .5  .5"/>
+    </asset>
+    <worldbody>
+      <body pos="0 0 .8">
+        <geom type="sdf" mesh="cube"><plugin plugin="mujoco.test.sdf_slab"/></geom>
+      </body>
+      <body>
+        <geom type="sdf" mesh="cube"><plugin plugin="mujoco.test.sdf_slab"/></geom>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+
+  // The optimizer can favor either surface: max(A, B) underestimates the
+  // overlap, and x is not a surface point from which to offset a midpoint.
+  // All candidates must recover the full depth and the facing-plane midpoint.
+  for (mjtNum depth : {-.02, .02, .2, .4}) {
+    SCOPED_TRACE(depth);
+    model->body_pos[5] = 1 - depth;
+    mj_forward(model.get(), data.get());
+    for (int swap : {0, 1}) {
+      SCOPED_TRACE(swap);
+      mjPreContact con[mjMAXCONPAIR];
+      int ncon = mjCOLLISIONFUNC[mjGEOM_SDF][mjGEOM_SDF](
+          model.get(), data.get(), con, swap, 1-swap, 0);
+      if (depth < 0) {
+        EXPECT_EQ(ncon, 0);
+        continue;
+      }
+      ASSERT_GT(ncon, 0);
+      for (int i = 0; i < ncon; ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_NEAR(con[i].dist, -depth, MjTol(1e-9, 2e-6));
+        EXPECT_NEAR(con[i].pos[2], (1-depth)/2, MjTol(1e-9, 2e-6));
+        EXPECT_NEAR(con[i].normal[0], 0, MjTol(1e-9, 2e-6));
+        EXPECT_NEAR(con[i].normal[1], 0, MjTol(1e-9, 2e-6));
+        EXPECT_NEAR(con[i].normal[2], swap ? 1 : -1, MjTol(1e-9, 2e-6));
+      }
+    }
+  }
+}
+
+TEST_F(SdfTest, NestedToriKeepPenetratingContact) {
+  // Tori with the same centerline have identical gradients even when one
+  // tube lies entirely inside the other.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.sdf.torus">
+        <instance name="outer"><config key="radius2" value=".020"/></instance>
+        <instance name="inner"><config key="radius2" value=".009"/></instance>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="outer"><plugin instance="outer"/></mesh>
+      <mesh name="inner"><plugin instance="inner"/></mesh>
+    </asset>
+    <worldbody>
+      <geom name="outer" type="sdf" mesh="outer"><plugin instance="outer"/></geom>
+      <body>
+        <freejoint/>
+        <geom name="inner" type="sdf" mesh="inner"><plugin instance="inner"/></geom>
+      </body>
+    </worldbody>
+    <sensor><distance geom1="outer" geom2="inner" cutoff=".1"/></sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+  // A 1 micron offset makes the gradients differ slightly. Both poses should
+  // retain at least 8 mm of the 9 mm depth available in the inner tube.
+  for (mjtNum offset : {0.0, 1e-6}) {
+    SCOPED_TRACE(offset);
+    data->qpos[0] = offset;
+    mj_forward(model.get(), data.get());
+    EXPECT_GT(data->ncon, 0);
+    EXPECT_LE(data->sensordata[0], -.008);
+    EXPECT_TRUE(std::isfinite(data->sensordata[0]));
   }
 }
 
