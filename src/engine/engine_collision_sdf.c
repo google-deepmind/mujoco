@@ -197,7 +197,11 @@ static void oct_gradient(const mjModel* m, mjtNum grad[3], const mjtNum point[3]
   }
 
   // finite difference in the exterior
+#ifdef mjUSESINGLE
+  mjtNum eps = 1e-4f;
+#else
   mjtNum eps = 1e-8;
+#endif
   mjtNum dist0 = oct_distance(m, point, meshid);
   mjtNum pointX[3] = {point[0]+eps, point[1], point[2]};
   mjtNum distX = oct_distance(m, pointX, meshid);
@@ -563,10 +567,17 @@ static void mapPose(const mjtNum xpos1[3], const mjtNum xquat1[4],
 
 //------------------------------------------ narrow phase ------------------------------------------
 
+// relative contact deduplication tolerance matching convex collision filtering
+static mjtNum contactTol(mjtNum r1, mjtNum r2) {
+  mjtNum r = (r1 > 0 && r2 > 0) ? mju_min(r1, r2) : mju_max(r1, r2);
+  return mju_max(mjMINVAL, (mjtNum)1e-3 * r);
+}
+
+
 // check if the collision point already exists
-static int isknown(const mjtNum* points, const mjtNum x[3], int cnt) {
+static int isknown(const mjtNum* points, const mjtNum x[3], int cnt, mjtNum tol) {
   for (int i = 0; i < cnt; i++) {
-    if (mju_dist3(x, points + 3*i) < mjMINVAL) {
+    if (mju_dist3(x, points + 3*i) < tol) {
       return 1;
     }
   }
@@ -580,9 +591,9 @@ static int isknown(const mjtNum* points, const mjtNum x[3], int cnt) {
 static int addPreContact(mjtNum* points, mjPreContact* con, const mjtNum x[3],
                          const mjtNum pos2[3], const mjtNum quat2[4], mjtNum dist,
                          int cnt, const mjModel* m, const mjSDF* s, const mjData* d,
-                         int flipNormal) {
+                         int flipNormal, mjtNum margin, mjtNum tol) {
   // check if there is a collision
-  if (dist > 0 || isknown(points, x, cnt)) {
+  if (dist > margin || isknown(points, x, cnt, tol)) {
     return cnt;
   } else {
     mju_copy3(points+3*cnt, x);
@@ -606,7 +617,9 @@ static int addPreContact(mjtNum* points, mjPreContact* con, const mjtNum x[3],
   // construct contact
   con->dist = dist;
   mju_rotVecQuat(con->normal, norm, quat2);
-  mjtNum scl = flipNormal ? -dist/2 : dist/2;
+  mjtNum scl = (s->type == mjSDFTYPE_MIDSURFACE && dist > 0)
+                   ? 0
+                   : (flipNormal ? -dist/2 : dist/2);
   mju_scl3(vec, con->normal, scl);
   mju_rotVecQuat(con->pos, x, quat2);
   mju_zero3(con->tangent);
@@ -712,7 +725,7 @@ static mjtNum maxVertDist(const mjtNum triangle[9], const mjtNum p[3]) {
 
 // stricter triangle collision
 static int triangleIntersect(const mjtNum triangle[9], const mjModel* m,
-                             const mjSDF* sdf, const mjData* d) {
+                             const mjSDF* sdf, const mjData* d, mjtNum margin) {
   mjtNum edges[6];
   mjtNum normal[3], center[3];
   mjtNum v[9], cross[9], centroid[3], p[3];
@@ -734,7 +747,7 @@ static int triangleIntersect(const mjtNum triangle[9], const mjModel* m,
   // whose circumsphere would be gigantic; fall back to simpler triangle check
   if (mju_abs(h) < kMinHeight) {
     // check if centroid is within max vertex distance of the SDF
-    return dist_at_centroid < maxVertDist(triangle, centroid);
+    return dist_at_centroid < maxVertDist(triangle, centroid) + margin;
   }
 
   // triangle normal
@@ -761,7 +774,7 @@ static int triangleIntersect(const mjtNum triangle[9], const mjModel* m,
   mjtNum denom = 2*mju_dot3(v, cross);
   if (mju_abs(denom) < mjMINVAL) {
     // degenerate: fall back to simple distance check
-    return dist_at_centroid < maxVertDist(triangle, centroid);
+    return dist_at_centroid < maxVertDist(triangle, centroid) + margin;
   }
   mju_scl3(center, center, 1/denom);
 
@@ -771,14 +784,14 @@ static int triangleIntersect(const mjtNum triangle[9], const mjModel* m,
   // coordinate change
   mju_addTo3(center, p);
 
-  return mjc_distance(m, d, sdf, center) < r;
+  return mjc_distance(m, d, sdf, center) < r + margin;
 }
 
 
 // intersect with circumsphere of bounding box
 static int boxIntersect(const mjtNum bvh[6], const mjtNum offset[3],
                         const mjtNum rotation[9], const mjModel* m,
-                        const mjSDF* s, const mjData* d) {
+                        const mjSDF* s, const mjData* d, mjtNum margin) {
   mjtNum candidate[3];
   mjtNum r = mju_norm3(bvh+3);
 
@@ -786,8 +799,12 @@ static int boxIntersect(const mjtNum bvh[6], const mjtNum offset[3],
   mju_addTo3(candidate, offset);
 
   // check if inside the bounding box
-  return mjc_distance(m, d, s, candidate) < r;
+  return mjc_distance(m, d, s, candidate) < r + margin;
 }
+
+
+// max raw candidates collected before farthest point sampling
+enum { mjMAXSDFCAND = 1024 };
 
 
 // Farthest point sampling (FPS) to select spatially diverse contacts
@@ -795,9 +812,10 @@ static int boxIntersect(const mjtNum bvh[6], const mjtNum offset[3],
 static int selectFPS(const mjtNum* candidate, const mjtNum* dist, int ncandidate,
                      int* selected_indices, int max_select) {
   if (ncandidate <= 0) return 0;
+  if (ncandidate > mjMAXSDFCAND) ncandidate = mjMAXSDFCAND;
 
-  mjtBool selected[mjMAXCONPAIR] = {false};
-  mjtNum min_dist2[mjMAXCONPAIR];
+  mjtBool selected[mjMAXSDFCAND] = {false};
+  mjtNum min_dist2[mjMAXSDFCAND];
   for (int i = 0; i < ncandidate; i++) {
     min_dist2[i] = mjMAXVAL;
   }
@@ -850,19 +868,24 @@ static int selectFPS(const mjtNum* candidate, const mjtNum* dist, int ncandidate
 // Corners are assumed to already be in SDF local coordinates.
 // Adds penetrating candidates to candidate/dist arrays.
 static void processSdfCorners(const mjtNum corners[9], const mjModel* m, const mjData* d,
-                              const mjSDF* sdf, int nstartpts,
-                              mjtNum* candidate, mjtNum* dist, int* ncandidate) {
-  mjtNum x[3], depth;
-
-  // stricter culling using triangle circumsphere
-  if (!triangleIntersect(corners, m, sdf, d)) {
+                              const mjSDF* sdf, mjtNum margin, mjtNum tol, int nstartpts,
+                              mjtNum* candidate, mjtNum* dist, int* ncandidate,
+                              int maxcandidate) {
+  if (*ncandidate >= maxcandidate) {
     return;
   }
 
+  mjtNum x[3], depth;
+
+  // stricter culling using triangle circumsphere
+  if (!triangleIntersect(corners, m, sdf, d, margin)) {
+    return;
+  }
+
+  int face_start = *ncandidate;
+
   // sample multiple starting points using Halton sequence
   for (int sp = 0; sp < nstartpts; sp++) {
-    if (*ncandidate >= mjMAXCONPAIR) break;
-
     // barycentric coordinates from Halton sequence
     mjtNum u = mju_Halton(sp + 1, 2);
     mjtNum v = mju_Halton(sp + 1, 3);
@@ -881,12 +904,25 @@ static void processSdfCorners(const mjtNum corners[9], const mjModel* m, const m
 
     depth = stepFrankWolfe(x, corners, 3, m, sdf, d);
 
-    // store candidate if penetration
-    if (depth < 0) {
-      int nc = *ncandidate;
-      mju_copy3(candidate + 3*nc, x);
-      dist[nc] = depth;
-      (*ncandidate)++;
+    // store candidate if within margin, deduplicating within this face
+    if (depth < margin) {
+      int dup = -1;
+      for (int k = face_start; k < *ncandidate; k++) {
+        if (mju_dist3(x, candidate + 3*k) < tol) {
+          dup = k;
+          break;
+        }
+      }
+      if (dup >= 0) {
+        if (depth < dist[dup]) {
+          mju_copy3(candidate + 3*dup, x);
+          dist[dup] = depth;
+        }
+      } else if (*ncandidate < maxcandidate) {
+        int nc = (*ncandidate)++;
+        mju_copy3(candidate + 3*nc, x);
+        dist[nc] = depth;
+      }
     }
   }
 }
@@ -899,12 +935,15 @@ typedef struct {
   const mjSDF* sdf;
   const mjtNum* offset;
   const mjtNum* rotation;
+  mjtNum margin;
+  mjtNum tol;
   int vertadr;
   int faceadr;
   int nstartpts;
   mjtNum* candidate;
   mjtNum* dist;
   int* ncandidate;
+  int maxcandidate;
 } MeshSDFContext;
 
 // process a single mesh face inline during BVH traversal
@@ -925,8 +964,8 @@ static void processOneFace(int faceid, MeshSDFContext* ctx) {
   }
 
   // use shared helper for Halton sampling + Frank-Wolfe
-  processSdfCorners(corners, m, ctx->d, ctx->sdf, ctx->nstartpts,
-                    ctx->candidate, ctx->dist, ctx->ncandidate);
+  processSdfCorners(corners, m, ctx->d, ctx->sdf, ctx->margin, ctx->tol, ctx->nstartpts,
+                    ctx->candidate, ctx->dist, ctx->ncandidate, ctx->maxcandidate);
 }
 
 
@@ -945,7 +984,7 @@ typedef int (*BVHLeafCallback)(int leaf_id, int node, void* ctx);
 // ctx: user context passed to callback
 static void traverseBVH(const mjtNum* bvh, const int* nodeid, const int* child,
                         mjtBool* bvh_active, const mjtNum* offset, const mjtNum* rotation,
-                        const mjModel* m, const mjData* d, const mjSDF* sdf,
+                        const mjModel* m, const mjData* d, const mjSDF* sdf, mjtNum margin,
                         BVHLeafCallback callback, void* ctx) {
   int stack[64];
   int nstack = 0;
@@ -954,7 +993,7 @@ static void traverseBVH(const mjtNum* bvh, const int* nodeid, const int* child,
   while (nstack) {
     int node = stack[--nstack];
 
-    if (!boxIntersect(bvh + 6*node, offset, rotation, m, sdf, d)) {
+    if (!boxIntersect(bvh + 6*node, offset, rotation, m, sdf, d, margin)) {
       continue;
     }
 
@@ -1020,7 +1059,8 @@ int mjc_MeshSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, 
   const mjtNum* sdf_quat = d->geom_xquat + 4*g2;
 
   mjtNum offset[3], rotation[9];
-  mjtNum points[3*mjMAXCONPAIR], dist[mjMAXCONPAIR], candidate[3*mjMAXCONPAIR];
+  mjtNum points[3*mjMAXCONPAIR], dist[mjMAXSDFCAND], candidate[3*mjMAXSDFCAND];
+  mjtNum tol = contactTol(m->geom_rbound[g1], m->geom_rbound[g2]);
   int cnt = 0, ncandidate = 0;
 
   // get sdf plugin
@@ -1040,12 +1080,15 @@ int mjc_MeshSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, 
   ctx.sdf = &sdf;
   ctx.offset = offset;
   ctx.rotation = rotation;
+  ctx.margin = margin;
+  ctx.tol = tol;
   ctx.vertadr = m->mesh_vertadr[m->geom_dataid[g1]];
   ctx.faceadr = m->mesh_faceadr[m->geom_dataid[g1]];
   ctx.nstartpts = mju_max(1, m->opt.sdf_initpoints);
   ctx.candidate = candidate;
   ctx.dist = dist;
   ctx.ncandidate = &ncandidate;
+  ctx.maxcandidate = mjMAXSDFCAND;
 
   // BVH traversal for mesh faces
   const int bvhadr = m->mesh_bvhadr[m->geom_dataid[g1]];
@@ -1056,14 +1099,14 @@ int mjc_MeshSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, 
     mjtBool* bvh_active = m->vis.global.bvactive ? d->bvh_active + bvhadr : NULL;
 
     traverseBVH(bvh, nodeid, child, bvh_active, ctx.offset, ctx.rotation,
-                m, d, ctx.sdf, meshFaceCallback, &ctx);
+                m, d, ctx.sdf, margin, meshFaceCallback, &ctx);
   }
 
   // if few candidates, add them all directly
   if (ncandidate <= mjMAXCONPAIR) {
     for (int i = 0; i < ncandidate; i++) {
       cnt = addPreContact(points, con + cnt, candidate + 3*i, pos2, sdf_quat,
-                          dist[i], cnt, m, &sdf, d, 0);
+                          dist[i], cnt, m, &sdf, d, 0, margin, tol);
     }
     return cnt;
   }
@@ -1076,7 +1119,7 @@ int mjc_MeshSDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, 
   for (int i = 0; i < nselected; i++) {
     int idx = selected_indices[i];
     cnt = addPreContact(points, con + cnt, candidate + 3*idx, pos2, sdf_quat,
-                        dist[idx], cnt, m, &sdf, d, 0);
+                        dist[idx], cnt, m, &sdf, d, 0, margin, tol);
   }
 
   return cnt;
@@ -1131,10 +1174,11 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
     }
   }
 
-  // intersection of aabbs
+  // intersection of aabbs (pad only aabb1 so positive margin is not doubled)
+  mjtNum pad = mju_max(0, margin);
   for (int k=0; k < 3; k++) {
-    aabb[0+k] = mju_max(aabb1[0+k], aabb2[0+k]);
-    aabb[3+k] = mju_min(aabb1[3+k], aabb2[3+k]);
+    aabb[0+k] = mju_max(aabb1[0+k] - pad, aabb2[0+k]);
+    aabb[3+k] = mju_min(aabb1[3+k] + pad, aabb2[3+k]);
   }
 
   // no intersection if max < min
@@ -1176,6 +1220,7 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 
   // minimize sdf intersection
   mjtNum contacts[3*mjMAXCONPAIR];
+  mjtNum tol = contactTol(m->geom_rbound[g1], m->geom_rbound[g2]);
 
   for (int i=0; i < m->opt.sdf_initpoints; i++) {
     x[0] = aabb[0] + (aabb[3]-aabb[0]) * mju_Halton(i, 2);
@@ -1201,9 +1246,14 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
     sdf.type = mjSDFTYPE_INTERSECTION;
     dist = stepGradient(x, m, &sdf, d, 1);
 
+    // on the midsurface (sdf1 == sdf2), positive intersection distance is half the separation
+    if (dist > 0 && dist < mjMAXVAL) {
+      dist *= 2;
+    }
+
     // contact point and normal - we use the midsurface where SDF1=SDF2 as zero level set
     sdf.type = mjSDFTYPE_MIDSURFACE;
-    cnt = addPreContact(contacts, con + cnt, x, pos2, quat2, dist, cnt, m, &sdf, d, 0);
+    cnt = addPreContact(contacts, con + cnt, x, pos2, quat2, dist, cnt, m, &sdf, d, 0, margin, tol);
 
     if (cnt >= mjMAXCONPAIR) {
       break;
@@ -1214,13 +1264,17 @@ int mjc_SDF(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtN
 }
 
 
-// transform flex element triangle corners from world frame to SDF local frame
+// canonical local vertex indices for triangular faces of a flex element
+static const int kTetFaces[4][3] = {{0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}};
+
+
+// transform flex element face corners from world frame to SDF local frame
 static void transformFlexTri(mjtNum corners[9], const mjModel* m, const mjtNum* vertxpos,
-                             int f, int dim, int elem_idx,
+                             int f, int dim, int elem_idx, const int face[3],
                              const mjtNum rotation[9], const mjtNum offset[3]) {
   const int* edata = m->flex_elem + m->flex_elemdataadr[f] + elem_idx*(dim+1);
   for (int v=0; v < 3; v++) {
-    mju_mulMatVec3(corners + 3*v, rotation, vertxpos + 3*edata[v]);
+    mju_mulMatVec3(corners + 3*v, rotation, vertxpos + 3*edata[face[v]]);
     mju_addTo3(corners + 3*v, offset);
   }
 }
@@ -1234,6 +1288,8 @@ typedef struct {
   const mjtNum* offset;
   const mjtNum* rotation;
   const mjtNum* vertxpos;
+  mjtNum margin;
+  mjtNum tol;
   int f;
   int dim;
   int nstartpts;
@@ -1241,6 +1297,7 @@ typedef struct {
   mjtNum* dist;
   int* elem_id;
   int* ncandidate;
+  int maxcandidate;
 } FlexSDFContext;
 
 // flex element callback for traverseBVH
@@ -1248,32 +1305,42 @@ static int flexElemCallback(int elem_idx, int node, void* ctx) {
   FlexSDFContext* fctx = (FlexSDFContext*)ctx;
   const mjModel* m = fctx->m;
   int dim = fctx->dim;
+  if (dim == 3 && m->flex_elemlayer[m->flex_elemadr[fctx->f] + elem_idx] >=
+                  m->flex_activelayers[fctx->f]) {
+    return 0;
+  }
 
-  // transform triangle corners to SDF local coordinates
-  mjtNum corners[9];
-  transformFlexTri(corners, m, fctx->vertxpos, fctx->f, dim, elem_idx,
-                   fctx->rotation, fctx->offset);
-
-  // process triangle (per-element candidates)
+  int nfaces = (dim == 3) ? 4 : 1;
+  int has_best = 0;
+  mjtNum best_candidate[3] = {0, 0, 0};
+  mjtNum best_dist = mjMAXVAL;
   mjtNum elem_candidate[3*mjMAXCONPAIR];
   mjtNum elem_dist[mjMAXCONPAIR];
-  int elem_ncandidate = 0;
-  processSdfCorners(corners, m, fctx->d, fctx->sdf, fctx->nstartpts,
-                    elem_candidate, elem_dist, &elem_ncandidate);
 
-  // keep only deepest penetrating candidate from this element
-  if (elem_ncandidate > 0) {
-    int best_i = 0;
-    for (int i = 1; i < elem_ncandidate; i++) {
-      if (elem_dist[i] < elem_dist[best_i]) {
-        best_i = i;
+  for (int fi = 0; fi < nfaces; fi++) {
+    mjtNum corners[9];
+    transformFlexTri(corners, m, fctx->vertxpos, fctx->f, dim, elem_idx, kTetFaces[fi],
+                     fctx->rotation, fctx->offset);
+
+    int elem_ncandidate = 0;
+    processSdfCorners(corners, m, fctx->d, fctx->sdf, fctx->margin, fctx->tol, fctx->nstartpts,
+                      elem_candidate, elem_dist, &elem_ncandidate, mjMAXCONPAIR);
+
+    for (int i = 0; i < elem_ncandidate; i++) {
+      if (!has_best || elem_dist[i] < best_dist) {
+        has_best = 1;
+        best_dist = elem_dist[i];
+        mju_copy3(best_candidate, elem_candidate + 3*i);
       }
     }
-    // add to global candidate list
+  }
+
+  // keep only deepest candidate from this element
+  if (has_best) {
     int nc = *(fctx->ncandidate);
-    if (nc < mjMAXCONPAIR) {
-      mju_copy3(fctx->candidate + 3*nc, elem_candidate + 3*best_i);
-      fctx->dist[nc] = elem_dist[best_i];
+    if (nc < fctx->maxcandidate) {
+      mju_copy3(fctx->candidate + 3*nc, best_candidate);
+      fctx->dist[nc] = best_dist;
       fctx->elem_id[nc] = elem_idx;
       (*(fctx->ncandidate))++;
       return 1;  // mark active
@@ -1283,19 +1350,20 @@ static int flexElemCallback(int elem_idx, int node, void* ctx) {
 }
 
 
-// collision between an SDF geom and a dim-2 triangular flex
+// collision between an SDF geom and a dim-2 or dim-3 flex
 int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
                 int g, int f, mjtNum margin) {
   // g = SDF geom, f = flex
   int dim = m->flex_dim[f];
 
-  // only support dim==2 (triangular elements)
-  if (dim != 2) {
+  // only support dim==2 (triangular) and dim==3 (tetrahedral) elements
+  if (dim != 2 && dim != 3) {
     return 0;
   }
 
-  mjtNum points[3*mjMAXCONPAIR], dist[mjMAXCONPAIR], candidate[3*mjMAXCONPAIR];
-  int elem_id[mjMAXCONPAIR];  // track which element generated each candidate
+  mjtNum points[3*mjMAXCONPAIR], dist[mjMAXSDFCAND], candidate[3*mjMAXSDFCAND];
+  mjtNum tol = contactTol(m->geom_rbound[g], 0);
+  int elem_id[mjMAXSDFCAND];  // track which element generated each candidate
   int cnt = 0, ncandidate = 0;
 
   // get SDF info (once for entire flex)
@@ -1322,29 +1390,34 @@ int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
   // flex has no BVH tree: iterate all elements directly
   const int bvhadr = m->flex_bvhadr[f];
   if (bvhadr < 0) {
+    int nfaces = (dim == 3) ? 4 : 1;
     mjtNum elem_candidate[3*mjMAXCONPAIR];
     mjtNum elem_dist[mjMAXCONPAIR];
-    for (int e = 0; e < elemnum; e++) {
-      // transform triangle corners to SDF local coordinates
-      mjtNum corners[9];
-      transformFlexTri(corners, m, vertxpos, f, dim, e, rotation, offset);
-
-      // process triangle using shared helper (per-element candidates)
-      int elem_ncandidate = 0;
-      processSdfCorners(corners, m, d, &sdf, nstartpts,
-                        elem_candidate, elem_dist, &elem_ncandidate);
+    for (int e = 0; e < elemnum && cnt < mjMAXCONPAIR; e++) {
+      if (dim == 3 && m->flex_elemlayer[m->flex_elemadr[f] + e] >= m->flex_activelayers[f]) {
+        continue;
+      }
 
       // add contacts for this element immediately (per-element points tracking)
       mjtNum elem_points[3*mjMAXCONPAIR];
       int elem_cnt = 0;
-      for (int i = 0; i < elem_ncandidate && cnt < mjMAXCONPAIR; i++) {
-        int old_elem_cnt = elem_cnt;
-        elem_cnt = addPreContact(elem_points, con + cnt, elem_candidate + 3*i, sdf_pos, sdf_quat,
-                              elem_dist[i], elem_cnt, m, &sdf, d, 1);
-        // set element ID for successfully added contact
-        if (elem_cnt > old_elem_cnt) {
-          elem[cnt] = e;
-          cnt++;
+      for (int fi = 0; fi < nfaces && cnt < mjMAXCONPAIR; fi++) {
+        mjtNum corners[9];
+        transformFlexTri(corners, m, vertxpos, f, dim, e, kTetFaces[fi], rotation, offset);
+
+        int elem_ncandidate = 0;
+        processSdfCorners(corners, m, d, &sdf, margin, tol, nstartpts,
+                          elem_candidate, elem_dist, &elem_ncandidate, mjMAXCONPAIR);
+
+        for (int i = 0; i < elem_ncandidate && cnt < mjMAXCONPAIR; i++) {
+          int old_elem_cnt = elem_cnt;
+          elem_cnt = addPreContact(elem_points, con + cnt, elem_candidate + 3*i, sdf_pos, sdf_quat,
+                                   elem_dist[i], elem_cnt, m, &sdf, d, 1, margin, tol);
+          // set element ID for successfully added contact
+          if (elem_cnt > old_elem_cnt) {
+            elem[cnt] = e;
+            cnt++;
+          }
         }
       }
     }
@@ -1367,6 +1440,8 @@ int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
   fctx.offset = offset;
   fctx.rotation = rotation;
   fctx.vertxpos = vertxpos;
+  fctx.margin = margin;
+  fctx.tol = tol;
   fctx.f = f;
   fctx.dim = dim;
   fctx.nstartpts = nstartpts;
@@ -1374,9 +1449,10 @@ int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
   fctx.dist = dist;
   fctx.elem_id = elem_id;
   fctx.ncandidate = &ncandidate;
+  fctx.maxcandidate = mjMAXSDFCAND;
 
   traverseBVH(bvh, elemid, child, bvh_active, offset, rotation,
-              m, d, &sdf, flexElemCallback, &fctx);
+              m, d, &sdf, margin, flexElemCallback, &fctx);
 
 
   // if few candidates, add them all directly
@@ -1384,7 +1460,7 @@ int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
     for (int i = 0; i < ncandidate; i++) {
       int old_cnt = cnt;
       cnt = addPreContact(points, con + cnt, candidate + 3*i, sdf_pos, sdf_quat, dist[i], cnt, m,
-                          &sdf, d, 1);
+                          &sdf, d, 1, margin, tol);
       // set element ID for successfully added contact
       if (cnt > old_cnt) {
         elem[old_cnt] = elem_id[i];
@@ -1402,7 +1478,7 @@ int mjc_FlexSDF(const mjModel* m, const mjData* d, mjPreContact* con, int* elem,
     int idx = selected_indices[i];
     int old_cnt = cnt;
     cnt = addPreContact(points, con + cnt, candidate + 3*idx, sdf_pos, sdf_quat, dist[idx], cnt, m,
-                        &sdf, d, 1);
+                        &sdf, d, 1, margin, tol);
     // set element ID for successfully added contact
     if (cnt > old_cnt) {
       elem[old_cnt] = elem_id[idx];

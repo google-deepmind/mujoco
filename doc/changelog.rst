@@ -80,6 +80,11 @@ Engine
 - Added 4-wide SoA convex hull edge block fields to :ref:`mjModel` (``nmeshhullvert``, ``nmeshhullblk``,
   ``mesh_hullvertadr``, ``mesh_hullblk``, ``mesh_hulledge_vert``, ``mesh_hulledge_id``) for meshes with at least
   10 vertices.
+- Fixed SDF collision narrowphase issues: raised the pre-FPS candidate buffer above ``mjMAXCONPAIR`` with
+  scale-relative contact deduplication matching convex collisions, honored ``margin`` across SDF narrowphase paths,
+  and enabled 3D tetrahedral flexes against SDF geoms. In MuJoCo Warp, fixed mesh octree SDF shadowing, world-frame
+  ray mapping and hit normals in the non-octree ``ray_mesh`` fallback, contact midpoint shift sign, ``margin + gap``
+  AABB padding, and narrowphase launch-grid sizing.
 
 Compiler
 ^^^^^^^^

@@ -16,6 +16,8 @@
 
 #include "src/engine/engine_collision_sdf.h"
 
+#include <string>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
@@ -512,6 +514,234 @@ TEST_F(SdfTest, MissingOctreeReportsErrorWithoutDereference) {
   EXPECT_MJTNUM_EQ(state.grad[0], 0.0);
   EXPECT_MJTNUM_EQ(state.grad[1], 0.0);
   EXPECT_MJTNUM_EQ(state.grad[2], 0.0);
+}
+
+TEST_F(SdfTest, MeshSdfUsesFarthestPointSamplingBeyondMaxConPair) {
+  // Build an 8x8 planar grid (128 triangles) overlapping a wider SDF cube so
+  // far more than mjMAXCONPAIR raw candidates are generated across [-1, 1]^2.
+  constexpr int kGrid = 8;
+  std::string verts;
+  std::string faces;
+  for (int iy = 0; iy <= kGrid; ++iy) {
+    for (int ix = 0; ix <= kGrid; ++ix) {
+      double x = -1.0 + 2.0 * ix / kGrid;
+      double y = -1.0 + 2.0 * iy / kGrid;
+      double z = (ix == 0 && iy == 0) ? -0.01 : 0.0;
+      verts += std::to_string(x) + " " + std::to_string(y) + " " +
+               std::to_string(z) + "  ";
+    }
+  }
+  for (int iy = 0; iy < kGrid; ++iy) {
+    for (int ix = 0; ix < kGrid; ++ix) {
+      int v0 = iy * (kGrid + 1) + ix;
+      int v1 = v0 + 1;
+      int v2 = v0 + (kGrid + 1);
+      int v3 = v2 + 1;
+      faces += std::to_string(v0) + " " + std::to_string(v1) + " " +
+               std::to_string(v3) + "  ";
+      faces += std::to_string(v0) + " " + std::to_string(v3) + " " +
+               std::to_string(v2) + "  ";
+    }
+  }
+  std::string xml =
+      R"(<mujoco>
+  <asset>
+    <mesh name="grid" vertex=")" +
+      verts + R"(" face=")" + faces + R"("/>
+    <mesh name="cube"
+          vertex="-1.5 -1.5 -0.5  1.5 -1.5 -0.5
+                  -1.5  1.5 -0.5  1.5  1.5 -0.5
+                  -1.5 -1.5  0.5  1.5 -1.5  0.5
+                  -1.5  1.5  0.5  1.5  1.5  0.5"/>
+  </asset>
+  <worldbody>
+    <body pos="0 0 0">
+      <freejoint/>
+      <geom type="mesh" mesh="grid"/>
+    </body>
+    <geom type="sdf" mesh="cube" pos="0 0 0.45"/>
+  </worldbody>
+</mujoco>)";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+  mj_forward(model.get(), data.get());
+
+  ASSERT_GT(data->ncon, 10);
+  mjtNum min_x = mjMAXVAL, max_x = -mjMAXVAL;
+  mjtNum min_y = mjMAXVAL, max_y = -mjMAXVAL;
+  for (int i = 0; i < data->ncon; ++i) {
+    min_x = mju_min(min_x, data->contact[i].pos[0]);
+    max_x = mju_max(max_x, data->contact[i].pos[0]);
+    min_y = mju_min(min_y, data->contact[i].pos[1]);
+    max_y = mju_max(max_y, data->contact[i].pos[1]);
+  }
+  EXPECT_LT(min_x, -0.5);
+  EXPECT_GT(max_x, 0.5);
+  EXPECT_LT(min_y, -0.5);
+  EXPECT_GT(max_y, 0.5);
+}
+
+TEST_F(SdfTest, SdfDeduplicatesNearCoincidentContacts) {
+  // Overlapping sphere and SDF cube share a single deepest contact on the flat
+  // cube face; multiple Halton starts should collapse within 1e-3 * rbound
+  // instead of duplicating down to mjMINVAL (1e-15).
+  static constexpr char kSphereCubeXml[] = R"(
+  <mujoco>
+    <option sdf_initpoints="20" sdf_iterations="40"/>
+    <asset>
+      <mesh name="cube"
+            vertex="-0.5 -0.5 -0.5  0.5 -0.5 -0.5
+                    -0.5  0.5 -0.5  0.5  0.5 -0.5
+                    -0.5 -0.5  0.5  0.5 -0.5  0.5
+                    -0.5  0.5  0.5  0.5  0.5  0.5"/>
+    </asset>
+    <worldbody>
+      <geom type="sphere" size="0.5"/>
+      <body pos="0 0 0.98">
+        <freejoint/>
+        <geom type="sdf" mesh="cube"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kSphereCubeXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+  mj_forward(model.get(), data.get());
+
+  ASSERT_GE(data->ncon, 1);
+  EXPECT_LT(data->ncon, 20);
+  const mjtNum tol = (mjtNum)1e-3 * model->geom_rbound[0];
+  for (int i = 0; i < data->ncon; ++i) {
+    for (int j = i + 1; j < data->ncon; ++j) {
+      mjtNum xi[3], xj[3];
+      mju_addScl3(xi, data->contact[i].pos, data->contact[i].frame,
+                  -data->contact[i].dist / 2);
+      mju_addScl3(xj, data->contact[j].pos, data->contact[j].frame,
+                  -data->contact[j].dist / 2);
+      EXPECT_GE(mju_dist3(xi, xj), tol * (mjtNum)0.99);
+    }
+  }
+}
+
+TEST_F(SdfTest, SdfMarginGeneratesSeparatedContacts) {
+  auto count_contacts = [&](const std::string& xml, mjtNum* min_dist) {
+    char error[1024];
+    MjModelPtr model = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(model.get(), NotNull()) << error;
+    if (!model) return -1;
+    MjDataPtr data = MakeData(model);
+    mj_forward(model.get(), data.get());
+    *min_dist = mjMAXVAL;
+    for (int i = 0; i < data->ncon; ++i) {
+      *min_dist = mju_min(*min_dist, data->contact[i].dist);
+    }
+    return data->ncon;
+  };
+  auto check_margin = [&](const auto& build_xml) {
+    mjtNum min_dist = 0;
+    EXPECT_EQ(count_contacts(build_xml("0"), &min_dist), 0);
+    EXPECT_EQ(count_contacts(build_xml("0.02"), &min_dist), 0);
+    EXPECT_GE(count_contacts(build_xml("0.06"), &min_dist), 1);
+    EXPECT_NEAR(min_dist, 0.03, MjTol(1e-3, 1e-3));
+  };
+  static constexpr char kCubeAsset[] = R"(
+    <mesh name="cube"
+          vertex="-0.5 -0.5 -0.5  0.5 -0.5 -0.5
+                  -0.5  0.5 -0.5  0.5  0.5 -0.5
+                  -0.5 -0.5  0.5  0.5 -0.5  0.5
+                  -0.5  0.5  0.5  0.5  0.5  0.5"/>
+  )";
+
+  // 1. mjc_SDF (sphere vs SDF cube, surface gap = 0.03)
+  check_margin([&](const char* margin) {
+    return std::string(R"(<mujoco>
+  <asset>)") +
+           kCubeAsset + R"(</asset>
+  <worldbody>
+    <geom type="sdf" mesh="cube" margin=")" +
+           margin + R"("/>
+    <body pos="0 0 1.03">
+      <freejoint/>
+      <geom type="sphere" size="0.5"/>
+    </body>
+  </worldbody>
+</mujoco>)";
+  });
+  // 2. mjc_MeshSDF (mesh cube vs SDF cube, surface gap = 0.03)
+  check_margin([&](const char* margin) {
+    return std::string(R"(<mujoco>
+  <asset>)") +
+           kCubeAsset + R"(</asset>
+  <worldbody>
+    <geom type="sdf" mesh="cube" margin=")" +
+           margin + R"("/>
+    <body pos="0 0 1.03">
+      <freejoint/>
+      <geom type="mesh" mesh="cube"/>
+    </body>
+  </worldbody>
+</mujoco>)";
+  });
+  // 3. mjc_FlexSDF (dim-2 grid flex vs SDF cube, surface gap = 0.03)
+  check_margin([&](const char* margin) {
+    return std::string(R"(<mujoco>
+  <asset>)") +
+           kCubeAsset + R"(</asset>
+  <worldbody>
+    <geom type="sdf" mesh="cube" margin=")" +
+           margin + R"("/>
+    <flexcomp name="tri" type="grid" count="2 2 1"
+              spacing="0.4 0.4 0.4" pos="0 0 0.53" dim="2">
+      <contact selfcollide="none" margin="0"/>
+      <elasticity young="1e4" poisson="0.3"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>)";
+  });
+}
+
+TEST_F(SdfTest, TetrahedralFlexCollidesWithSdf) {
+  static constexpr char kTetFlexSdfXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube"
+            vertex="-0.5 -0.5 -0.5  0.5 -0.5 -0.5
+                    -0.5  0.5 -0.5  0.5  0.5 -0.5
+                    -0.5 -0.5  0.5  0.5 -0.5  0.5
+                    -0.5  0.5  0.5  0.5  0.5  0.5"/>
+    </asset>
+    <worldbody>
+      <geom name="sdf" type="sdf" mesh="cube"/>
+      <flexcomp name="box" type="grid" count="2 2 2" spacing="0.3 0.3 0.3"
+                pos="0 0 0.6" dim="3">
+        <contact selfcollide="none"/>
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kTetFlexSdfXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  ASSERT_EQ(model->flex_dim[0], 3);
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+  mj_forward(model.get(), data.get());
+
+  ASSERT_GE(data->ncon, 1);
+  for (int i = 0; i < data->ncon; ++i) {
+    EXPECT_EQ(data->contact[i].geom[0], 0);
+    EXPECT_EQ(data->contact[i].flex[1], 0);
+    EXPECT_GE(data->contact[i].elem[1], 0);
+    EXPECT_LT(data->contact[i].elem[1], model->flex_elemnum[0]);
+    EXPECT_LT(data->contact[i].dist, 0);
+  }
 }
 
 }  // namespace
