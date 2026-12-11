@@ -78,6 +78,7 @@ typedef struct {
   mjtNum dist[mjMAXCONPAIR];    // distance between witness points
   mjtNum x1[3*mjMAXCONPAIR];    // witness points for geom 1
   mjtNum x2[3*mjMAXCONPAIR];    // witness points for geom 2
+  mjtNum normal[3];             // contact normal from geom 1 to geom 2
   int nx;                       // number of witness points
 
   // configurations used

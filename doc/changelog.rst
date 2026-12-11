@@ -212,6 +212,10 @@ Models
 
 Bug fixes
 ^^^^^^^^^
+- Fixed numerical inaccuracies and reversed EPA normals in :ref:`nativeccd<option-flag-nativeccd>` convex collision
+  detection (:issue:`3914`). Previously, cancellation in origin-to-plane/line projections and witness recovery and
+  unsigned EPA face distances/bounds could produce tilted, reversed, or dropped contacts, especially in single precision
+  (``mjUSESINGLE``).
 - Models that set the per-geom or per-flex :ref:`solmix<body-geom-solmix>` attribute, removed in 4.1.0, load again. The
   attribute is accepted and ignored, and is not saved. It will be removed in a future release.
 - Fixed NaN accelerations and a spurious ill-conditioning warning under the discrete integrator with

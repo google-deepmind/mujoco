@@ -127,8 +127,7 @@ static int mjc_penetration(const mjModel* m, mjData* d, mjCCDObj* obj1, mjCCDObj
       con[i].dist = margin + status.dist[i];
       mju_add3(con[i].pos, status.x1 + 3*i, status.x2 + 3*i);
       mju_scl3(con[i].pos, con[i].pos, 0.5);
-      mju_sub3(con[i].normal, status.x1 + 3*i, status.x2 + 3*i);
-      mju_normalize3(con[i].normal);
+      mju_copy3(con[i].normal, status.normal);
       mju_zero3(con[i].tangent);
     }
     ncon = nwitness;
