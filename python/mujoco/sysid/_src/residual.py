@@ -351,14 +351,15 @@ def model_residual(
     pred_sensordatas.append(pred_sensordata)
     measured_sensordatas.append(measured_sensordata)
 
-  res_array = np.stack(all_residuals, axis=0)
+  # A candidate can contain chunks with different observation counts.
+  res_array = np.column_stack([
+      np.concatenate([r.ravel() for r in all_residuals[i : i + n_chunks]])
+      for i in range(0, len(all_residuals), n_chunks)
+  ])
   if initial_ndim == 1:
-    res_array = res_array.ravel()
-  else:
-    # Each candidate contains the residuals from all of its trajectory chunks.
-    res_array = res_array.reshape(n_fd, -1)
+    res_array = res_array[:, 0]
 
-  return res_array.T, pred_sensordatas, measured_sensordatas
+  return res_array, pred_sensordatas, measured_sensordatas
 
 
 def build_residual_fn(**captured_kwargs):
