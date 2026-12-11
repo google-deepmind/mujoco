@@ -189,9 +189,16 @@ _setup_ext_deps_args() {
             if [[ -n "${target_deps_dir}" ]]; then
                 local staged_dir="${target_deps_dir}/${dep_name}-src"
                 if [[ ! -d "${staged_dir}" ]]; then
-                    cp -al "${dep_path}" "${staged_dir}" 2>/dev/null || \
-                        cp -RLp "${dep_path}" "${staged_dir}" || \
-                        cp -rp "${dep_path}" "${staged_dir}"
+                    # A failed copy (e.g. hardlinks across drives) leaves a
+                    # partial tree behind; remove it so that the next attempt
+                    # does not nest the dependency inside it.
+                    cp -al "${dep_path}" "${staged_dir}" 2>/dev/null || {
+                        rm -rf "${staged_dir}" &&
+                            cp -RLp "${dep_path}" "${staged_dir}"
+                    } || {
+                        rm -rf "${staged_dir}" &&
+                            cp -rp "${dep_path}" "${staged_dir}"
+                    }
                 fi
                 use_path="${staged_dir}"
             fi
@@ -233,7 +240,9 @@ _populate_ext_deps_cache() {
             echo "Populating external dependencies cache for ${dst_name}..."
             mkdir -p "${ext_deps_dir}"
             rm -rf "${src}/.git"
-            cp -RLp "${src}" "${dst}" || cp -rp "${src}" "${dst}"
+            cp -RLp "${src}" "${dst}" || {
+                rm -rf "${dst}" && cp -rp "${src}" "${dst}"
+            }
         fi
     done
 }
