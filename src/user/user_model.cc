@@ -1841,39 +1841,33 @@ mjCBase* mjCModel::FindObject(mjtObj type, string name) const {
 
 // find tree object of given type by name
 mjCBase* mjCModel::FindTree(mjCBody* body, mjtObj type, std::string name) {
+  auto find_in = [&name](const auto& list) -> mjCBase* {
+    for (auto* item : list) {
+      if (item->name == name) { return item; }
+    }
+    return nullptr;
+  };
   switch (type) {
     case mjOBJ_BODY:
       if (body->name == name) { return body; }
       break;
     case mjOBJ_SITE:
-      for (auto site : body->sites) {
-        if (site->name == name) { return site; }
-      }
+      if (mjCBase* found = find_in(body->sites)) { return found; }
       break;
     case mjOBJ_GEOM:
-      for (auto geom : body->geoms) {
-        if (geom->name == name) { return geom; }
-      }
+      if (mjCBase* found = find_in(body->geoms)) { return found; }
       break;
     case mjOBJ_JOINT:
-      for (auto joint : body->joints) {
-        if (joint->name == name) { return joint; }
-      }
+      if (mjCBase* found = find_in(body->joints)) { return found; }
       break;
     case mjOBJ_CAMERA:
-      for (auto camera : body->cameras) {
-        if (camera->name == name) { return camera; }
-      }
+      if (mjCBase* found = find_in(body->cameras)) { return found; }
       break;
     case mjOBJ_LIGHT:
-      for (auto light : body->lights) {
-        if (light->name == name) { return light; }
-      }
+      if (mjCBase* found = find_in(body->lights)) { return found; }
       break;
     case mjOBJ_FRAME:
-      for (auto frame : body->frames) {
-        if (frame->name == name) { return frame; }
-      }
+      if (mjCBase* found = find_in(body->frames)) { return found; }
       break;
     default:
       return nullptr;
@@ -1935,58 +1929,34 @@ void mjCModel::MakeTreeLists(mjCBody* body) {
 
 // set nuser fields
 void mjCModel::SetNuser() {
-  if (nuser_body == -1) {
-    nuser_body = 0;
-    for (int i = 0; i < bodies_.size(); i++) {
-      nuser_body = mjMAX(nuser_body, bodies_[i]->spec_userdata_.size());
+  auto set_max = [](auto& nuser, const auto& list) {
+    if (nuser == -1) {
+      nuser = 0;
+      for (const auto* item : list) { nuser = mjMAX(nuser, item->spec_userdata_.size()); }
     }
-  }
-  if (nuser_jnt == -1) {
-    nuser_jnt = 0;
-    for (int i = 0; i < joints_.size(); i++) {
-      nuser_jnt = mjMAX(nuser_jnt, joints_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_geom == -1) {
-    nuser_geom = 0;
-    for (int i = 0; i < geoms_.size(); i++) {
-      nuser_geom = mjMAX(nuser_geom, geoms_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_site == -1) {
-    nuser_site = 0;
-    for (int i = 0; i < sites_.size(); i++) {
-      nuser_site = mjMAX(nuser_site, sites_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_cam == -1) {
-    nuser_cam = 0;
-    for (int i = 0; i < cameras_.size(); i++) {
-      nuser_cam = mjMAX(nuser_cam, cameras_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_tendon == -1) {
-    nuser_tendon = 0;
-    for (int i = 0; i < tendons_.size(); i++) {
-      nuser_tendon = mjMAX(nuser_tendon, tendons_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_actuator == -1) {
-    nuser_actuator = 0;
-    for (int i = 0; i < actuators_.size(); i++) {
-      nuser_actuator = mjMAX(nuser_actuator, actuators_[i]->spec_userdata_.size());
-    }
-  }
-  if (nuser_sensor == -1) {
-    nuser_sensor = 0;
-    for (int i = 0; i < sensors_.size(); i++) {
-      nuser_sensor = mjMAX(nuser_sensor, sensors_[i]->spec_userdata_.size());
-    }
-  }
+  };
+  set_max(nuser_body, bodies_);
+  set_max(nuser_jnt, joints_);
+  set_max(nuser_geom, geoms_);
+  set_max(nuser_site, sites_);
+  set_max(nuser_cam, cameras_);
+  set_max(nuser_tendon, tendons_);
+  set_max(nuser_actuator, actuators_);
+  set_max(nuser_sensor, sensors_);
 }
 
 // index assets
 void mjCModel::IndexAssets() {
+  auto require = [this](mjCBase*           owner,
+                        int                idx,
+                        mjtObj             type,
+                        const std::string& name,
+                        const char*        msg) -> mjCBase* {
+    mjCBase* obj = FindObject(type, name);
+    if (!obj) { throw mjCError(owner, msg, name.c_str(), idx); }
+    return obj;
+  };
+
   // assets referenced in geoms
   for (int i = 0; i < geoms_.size(); i++) {
     mjCGeom* geom = geoms_[i];
@@ -1998,34 +1968,30 @@ void mjCModel::IndexAssets() {
 
     // find mesh by name
     if (!geom->get_meshname().empty()) {
-      mjCMesh* mesh = static_cast<mjCMesh*>(FindObject(mjOBJ_MESH, geom->get_meshname()));
-      if (mesh) {
-        geom->mesh = mesh;
-        if (geom->spec.type == mjGEOM_SDF) { mesh->SetNeedSDF(true); }
-      } else {
-        throw mjCError(geom, "mesh '%s' not found in geom %d", geom->get_meshname().c_str(), i);
-      }
+      mjCMesh* mesh = static_cast<mjCMesh*>(
+          require(geom, i, mjOBJ_MESH, geom->get_meshname(), "mesh '%s' not found in geom %d"));
+      geom->mesh = mesh;
+      if (geom->spec.type == mjGEOM_SDF) { mesh->SetNeedSDF(true); }
     }
 
     // find material by name, this has to happen after mesh assignment so that if
     // the geom does not specify a material but the mesh does it can fall back.
     if (!geom->get_material().empty()) {
-      mjCBase* material = FindObject(mjOBJ_MATERIAL, geom->get_material());
-      if (material) {
-        geom->matid = material->id;
-      } else {
-        throw mjCError(geom, "material '%s' not found in geom %d", geom->get_material().c_str(), i);
-      }
+      geom->matid = require(geom,
+                            i,
+                            mjOBJ_MATERIAL,
+                            geom->get_material(),
+                            "material '%s' not found in geom %d")
+                        ->id;
     }
 
     // find hfield by name
     if (!geom->get_hfieldname().empty()) {
-      mjCBase* hfield = FindObject(mjOBJ_HFIELD, geom->get_hfieldname());
-      if (hfield) {
-        geom->hfield = (mjCHField*)hfield;
-      } else {
-        throw mjCError(geom, "hfield '%s' not found in geom %d", geom->get_hfieldname().c_str(), i);
-      }
+      geom->hfield = static_cast<mjCHField*>(require(geom,
+                                                     i,
+                                                     mjOBJ_HFIELD,
+                                                     geom->get_hfieldname(),
+                                                     "hfield '%s' not found in geom %d"));
     }
   }
 
@@ -2036,12 +2002,9 @@ void mjCModel::IndexAssets() {
 
     // find material by name
     if (!skin->material_.empty()) {
-      mjCBase* material = FindObject(mjOBJ_MATERIAL, skin->material_);
-      if (material) {
-        skin->matid = material->id;
-      } else {
-        throw mjCError(skin, "material '%s' not found in skin %d", skin->material_.c_str(), i);
-      }
+      skin->matid =
+          require(skin, i, mjOBJ_MATERIAL, skin->material_, "material '%s' not found in skin %d")
+              ->id;
     }
   }
 
@@ -2053,22 +2016,18 @@ void mjCModel::IndexAssets() {
 
     // find mesh by name
     if (!site->get_meshname().empty()) {
-      mjCMesh* mesh = static_cast<mjCMesh*>(FindObject(mjOBJ_MESH, site->get_meshname()));
-      if (mesh) {
-        site->mesh = mesh;
-      } else {
-        throw mjCError(site, "mesh '%s' not found in site %d", site->get_meshname().c_str(), i);
-      }
+      site->mesh = static_cast<mjCMesh*>(
+          require(site, i, mjOBJ_MESH, site->get_meshname(), "mesh '%s' not found in site %d"));
     }
 
     // find material by name
     if (!site->get_material().empty()) {
-      mjCBase* material = FindObject(mjOBJ_MATERIAL, site->get_material());
-      if (material) {
-        site->matid = material->id;
-      } else {
-        throw mjCError(site, "material '%s' not found in site %d", site->get_material().c_str(), i);
-      }
+      site->matid = require(site,
+                            i,
+                            mjOBJ_MATERIAL,
+                            site->get_material(),
+                            "material '%s' not found in site %d")
+                        ->id;
     }
   }
 
@@ -2079,15 +2038,12 @@ void mjCModel::IndexAssets() {
 
     // find material by name
     if (!tendon->material_.empty()) {
-      mjCBase* material = FindObject(mjOBJ_MATERIAL, tendon->material_);
-      if (material) {
-        tendon->matid = material->id;
-      } else {
-        throw mjCError(tendon,
-                       "material '%s' not found in tendon %d",
-                       tendon->material_.c_str(),
-                       i);
-      }
+      tendon->matid = require(tendon,
+                              i,
+                              mjOBJ_MATERIAL,
+                              tendon->material_,
+                              "material '%s' not found in tendon %d")
+                          ->id;
     }
   }
 
@@ -2100,15 +2056,12 @@ void mjCModel::IndexAssets() {
     for (int j = 0; j < mjNTEXROLE; j++) {
       material->texid[j] = -1;
       if (!material->textures_[j].empty()) {
-        mjCBase* texture = FindObject(mjOBJ_TEXTURE, material->textures_[j]);
-        if (texture) {
-          material->texid[j] = texture->id;
-        } else {
-          throw mjCError(material,
-                         "texture '%s' not found in material %d",
-                         material->textures_[j].c_str(),
-                         i);
-        }
+        material->texid[j] = require(material,
+                                     i,
+                                     mjOBJ_TEXTURE,
+                                     material->textures_[j],
+                                     "texture '%s' not found in material %d")
+                                 ->id;
       }
     }
   }
@@ -2266,6 +2219,12 @@ void mjCModel::CheckEmptyNames(void) {
   for (int i = 0; i < materials_.size(); i++) {
     if (materials_[i]->name.empty()) { throw mjCError(materials_[i], "empty name in material"); }
   }
+}
+
+
+// history buffer layout is [user, cursor, times(n), values(n*dim)]
+static constexpr int HistorySize(int nsample, int dim) {
+  return 2 + nsample + nsample * dim;
 }
 
 
@@ -2453,13 +2412,13 @@ void mjCModel::SetSizes() {
   nhistory = 0;
   for (int i = 0; i < actuators_.size(); i++) {
     if (actuators_[i]->nsample > 0) {
-      nhistory += 2 + actuators_[i]->nsample + actuators_[i]->nsample * actuators_[i]->ctrlnum_;
+      nhistory += HistorySize(actuators_[i]->nsample, actuators_[i]->ctrlnum_);
     }
   }
   // sensor delay: layout is [user, cursor, times(n), values(n*dim)] = 2 + n + n*dim
   for (int i = 0; i < sensors_.size(); i++) {
     if (sensors_[i]->nsample > 0) {
-      nhistory += 2 + sensors_[i]->nsample + sensors_[i]->nsample * sensors_[i]->dim;
+      nhistory += HistorySize(sensors_[i]->nsample, sensors_[i]->dim);
     }
   }
 
@@ -2751,76 +2710,38 @@ void mjCModel::CopyNames(mjModel* m) {
   memset(m->names_map, -1, sizeof(int) * m->nnames_map);
 
   // process all lists
-  adr      = namelist(bodies_, adr, m->name_bodyadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * bodies_.size();
-
-  adr      = namelist(joints_, adr, m->name_jntadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * joints_.size();
-
-  adr      = namelist(geoms_, adr, m->name_geomadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * geoms_.size();
-
-  adr      = namelist(sites_, adr, m->name_siteadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * sites_.size();
-
-  adr      = namelist(cameras_, adr, m->name_camadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * cameras_.size();
-
-  adr      = namelist(lights_, adr, m->name_lightadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * lights_.size();
-
-  adr      = namelist(flexes_, adr, m->name_flexadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * flexes_.size();
-
-  adr      = namelist(meshes, adr, m->name_meshadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * meshes.size();
-
-  adr      = namelist(skins_, adr, m->name_skinadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * skins_.size();
-
-  adr      = namelist(hfields, adr, m->name_hfieldadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * hfields.size();
-
-  adr      = namelist(textures_, adr, m->name_texadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * textures_.size();
-
-  adr      = namelist(materials_, adr, m->name_matadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * materials_.size();
+  auto copy = [&](auto& list, int* name_adr) {
+    adr      = namelist(list, adr, name_adr, m->names, map_adr);
+    map_adr += mjLOAD_MULTIPLE * list.size();
+  };
+  copy(bodies_, m->name_bodyadr);
+  copy(joints_, m->name_jntadr);
+  copy(geoms_, m->name_geomadr);
+  copy(sites_, m->name_siteadr);
+  copy(cameras_, m->name_camadr);
+  copy(lights_, m->name_lightadr);
+  copy(flexes_, m->name_flexadr);
+  copy(meshes, m->name_meshadr);
+  copy(skins_, m->name_skinadr);
+  copy(hfields, m->name_hfieldadr);
+  copy(textures_, m->name_texadr);
+  copy(materials_, m->name_matadr);
 
   // the model holds pairs and excludes in the order of their ids, not of the lists
-  std::vector<mjCPair*> pairs  = orderbyid(pairs_);
-  adr                          = namelist(pairs, adr, m->name_pairadr, m->names, map_adr);
-  map_adr                     += mjLOAD_MULTIPLE * pairs_.size();
-
+  std::vector<mjCPair*> pairs = orderbyid(pairs_);
+  copy(pairs, m->name_pairadr);
   std::vector<mjCBodyPair*> excludes = orderbyid(excludes_);
-  adr      = namelist(excludes, adr, m->name_excludeadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * excludes_.size();
+  copy(excludes, m->name_excludeadr);
 
-  adr      = namelist(equalities_, adr, m->name_eqadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * equalities_.size();
-
-  adr      = namelist(tendons_, adr, m->name_tendonadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * tendons_.size();
-
-  adr      = namelist(actuators_, adr, m->name_actuatoradr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * actuators_.size();
-
-  adr      = namelist(sensors_, adr, m->name_sensoradr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * sensors_.size();
-
-  adr      = namelist(numerics_, adr, m->name_numericadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * numerics_.size();
-
-  adr      = namelist(texts_, adr, m->name_textadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * texts_.size();
-
-  adr      = namelist(tuples_, adr, m->name_tupleadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * tuples_.size();
-
-  adr      = namelist(keys_, adr, m->name_keyadr, m->names, map_adr);
-  map_adr += mjLOAD_MULTIPLE * keys_.size();
-
-  adr = namelist(plugins_, adr, m->name_pluginadr, m->names, map_adr);
+  copy(equalities_, m->name_eqadr);
+  copy(tendons_, m->name_tendonadr);
+  copy(actuators_, m->name_actuatoradr);
+  copy(sensors_, m->name_sensoradr);
+  copy(numerics_, m->name_numericadr);
+  copy(texts_, m->name_textadr);
+  copy(tuples_, m->name_tupleadr);
+  copy(keys_, m->name_keyadr);
+  copy(plugins_, m->name_pluginadr);
 
   // check size, SHOULD NOT OCCUR
   if (adr != nnames) {
@@ -4167,11 +4088,10 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->actuator_history[2 * i]     = pac->nsample;
     m->actuator_history[2 * i + 1] = pac->interp;
     if (pac->nsample > 0) {
-      m->actuator_historyadr[i] = delay_adr;
-      pac->historyadr_          = delay_adr;
-      pac->historynum_          = 2 + pac->nsample + pac->nsample * pac->ctrlnum_;
-      delay_adr +=
-          2 + pac->nsample + pac->nsample * pac->ctrlnum_;  // [user, cursor, times, values]
+      m->actuator_historyadr[i]  = delay_adr;
+      pac->historyadr_           = delay_adr;
+      pac->historynum_           = HistorySize(pac->nsample, pac->ctrlnum_);
+      delay_adr                 += pac->historynum_;  // [user, cursor, times, values]
     } else {
       m->actuator_historyadr[i] = -1;
       pac->historyadr_          = -1;
@@ -4232,12 +4152,10 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->sensor_interval[2 * i]     = (mjtNum)psen->interval[0];
     m->sensor_interval[2 * i + 1] = (mjtNum)psen->interval[1];
     if (psen->nsample > 0) {
-      m->sensor_historyadr[i] = delay_adr;
-      int dim                 = psen->dim;
-      psen->historyadr_       = delay_adr;
-      psen->historynum_       = 2 + psen->nsample + psen->nsample * dim;
-      delay_adr +=
-          2 + psen->nsample + psen->nsample * dim;  // [user, cursor, times(n), values(n*dim)]
+      m->sensor_historyadr[i]  = delay_adr;
+      psen->historyadr_        = delay_adr;
+      psen->historynum_        = HistorySize(psen->nsample, psen->dim);
+      delay_adr               += psen->historynum_;  // [user, cursor, times(n), values(n*dim)]
     } else {
       m->sensor_historyadr[i] = -1;
       psen->historyadr_       = -1;
@@ -4397,14 +4315,8 @@ void mjCModel::FinalizeSimple(mjModel* m) {
     int adr = m->tendon_adr[i];
     int num = m->tendon_num[i];
     for (int j = adr; j < adr + num; j++) {
-      int objid = m->wrap_objid[j];
-      if (m->wrap_type[j] == mjWRAP_JOINT) { m->body_simple[m->jnt_bodyid[objid]] = 0; }
-      if (m->wrap_type[j] == mjWRAP_SITE) { m->body_simple[m->site_bodyid[objid]] = 0; }
-      if (m->wrap_type[j] == mjWRAP_CYLINDER ||
-          m->wrap_type[j] == mjWRAP_SPHERE ||
-          m->wrap_type[j] == mjWRAP_SPOOL) {
-        m->body_simple[m->geom_bodyid[objid]] = 0;
-      }
+      int bodyid = mj_wrapBodyId(m, j);
+      if (bodyid >= 0) { m->body_simple[bodyid] = 0; }
     }
   }
 
@@ -4551,25 +4463,18 @@ void mjCModel::SaveState(const std::string& state_name,
     state->userdata.assign(d->userdata, d->userdata + nuserdata);
   }
 
+  auto save_slice = [](auto& map, auto* key, const auto* src, int adr, int count) {
+    if (adr != -1 && count > 0 && src) { map[key].assign(src + adr, src + adr + count); }
+  };
+
   // save qfrc_applied, qacc_warmstart, and jnt_plastic
   state->qfrc_applied.clear();
   state->qacc_warmstart.clear();
   state->jnt_plastic.clear();
   for (auto joint : joints_) {
-    if (joint->dofadr_ != -1 && joint->nv() > 0) {
-      if (d->qfrc_applied) {
-        state->qfrc_applied[joint].assign(d->qfrc_applied + joint->dofadr_,
-                                          d->qfrc_applied + joint->dofadr_ + joint->nv());
-      }
-      if (d->qacc_warmstart) {
-        state->qacc_warmstart[joint].assign(d->qacc_warmstart + joint->dofadr_,
-                                            d->qacc_warmstart + joint->dofadr_ + joint->nv());
-      }
-    }
-    if (joint->plasticadr_ != -1 && joint->nq() > 0 && d->plastic) {
-      state->jnt_plastic[joint].assign(d->plastic + joint->plasticadr_,
-                                       d->plastic + joint->plasticadr_ + joint->nq());
-    }
+    save_slice(state->qfrc_applied, joint, d->qfrc_applied, joint->dofadr_, joint->nv());
+    save_slice(state->qacc_warmstart, joint, d->qacc_warmstart, joint->dofadr_, joint->nv());
+    save_slice(state->jnt_plastic, joint, d->plastic, joint->plasticadr_, joint->nq());
   }
 
   // save tendon_plastic
@@ -4583,10 +4488,7 @@ void mjCModel::SaveState(const std::string& state_name,
   // save flex_plastic
   state->flex_plastic.clear();
   for (auto flex : flexes_) {
-    if (flex->plasticadr_ != -1 && flex->plasticnum_ > 0 && d->plastic) {
-      state->flex_plastic[flex].assign(d->plastic + flex->plasticadr_,
-                                       d->plastic + flex->plasticadr_ + flex->plasticnum_);
-    }
+    save_slice(state->flex_plastic, flex, d->plastic, flex->plasticadr_, flex->plasticnum_);
   }
 
   // save xfrc_applied
@@ -4608,29 +4510,23 @@ void mjCModel::SaveState(const std::string& state_name,
   // save actuator history
   state->actuator_history.clear();
   for (auto actuator : actuators_) {
-    if (actuator->historyadr_ != -1 && actuator->historynum_ > 0 && d->history) {
-      state->actuator_history[actuator].assign(
-          d->history + actuator->historyadr_,
-          d->history + actuator->historyadr_ + actuator->historynum_);
-    }
+    save_slice(state->actuator_history,
+               actuator,
+               d->history,
+               actuator->historyadr_,
+               actuator->historynum_);
   }
 
   // save sensor history
   state->sensor_history.clear();
   for (auto sensor : sensors_) {
-    if (sensor->historyadr_ != -1 && sensor->historynum_ > 0 && d->history) {
-      state->sensor_history[sensor].assign(d->history + sensor->historyadr_,
-                                           d->history + sensor->historyadr_ + sensor->historynum_);
-    }
+    save_slice(state->sensor_history, sensor, d->history, sensor->historyadr_, sensor->historynum_);
   }
 
   // save plugin state
   state->plugin_state.clear();
   for (auto plugin : plugins_) {
-    if (plugin->stateadr_ != -1 && plugin->statenum_ > 0 && d->plugin_state) {
-      state->plugin_state[plugin].assign(d->plugin_state + plugin->stateadr_,
-                                         d->plugin_state + plugin->stateadr_ + plugin->statenum_);
-    }
+    save_slice(state->plugin_state, plugin, d->plugin_state, plugin->stateadr_, plugin->statenum_);
   }
 }
 
@@ -4780,28 +4676,20 @@ void mjCModel::RestoreState(const std::string&      state_name,
     mjuu_copyvec(d->userdata, state->userdata.data(), n);
   }
 
+  auto restore_slice = [](const auto& map, auto* key, auto* dst, int adr, int count) {
+    if (adr != -1 && count > 0 && dst) {
+      auto it = map.find(key);
+      if (it != map.end() && (int)it->second.size() == count) {
+        mjuu_copyvec(dst + adr, it->second.data(), count);
+      }
+    }
+  };
+
   // restore qfrc_applied, qacc_warmstart, and jnt_plastic
   for (auto joint : joints_) {
-    if (joint->dofadr_ != -1 && joint->nv() > 0) {
-      auto it_qfrc = state->qfrc_applied.find(joint);
-      if (it_qfrc != state->qfrc_applied.end() &&
-          (int)it_qfrc->second.size() == joint->nv() &&
-          d->qfrc_applied) {
-        mjuu_copyvec(d->qfrc_applied + joint->dofadr_, it_qfrc->second.data(), joint->nv());
-      }
-      auto it_warm = state->qacc_warmstart.find(joint);
-      if (it_warm != state->qacc_warmstart.end() &&
-          (int)it_warm->second.size() == joint->nv() &&
-          d->qacc_warmstart) {
-        mjuu_copyvec(d->qacc_warmstart + joint->dofadr_, it_warm->second.data(), joint->nv());
-      }
-    }
-    if (joint->plasticadr_ != -1 && joint->nq() > 0 && d->plastic) {
-      auto it_plastic = state->jnt_plastic.find(joint);
-      if (it_plastic != state->jnt_plastic.end() && (int)it_plastic->second.size() == joint->nq()) {
-        mjuu_copyvec(d->plastic + joint->plasticadr_, it_plastic->second.data(), joint->nq());
-      }
-    }
+    restore_slice(state->qfrc_applied, joint, d->qfrc_applied, joint->dofadr_, joint->nv());
+    restore_slice(state->qacc_warmstart, joint, d->qacc_warmstart, joint->dofadr_, joint->nv());
+    restore_slice(state->jnt_plastic, joint, d->plastic, joint->plasticadr_, joint->nq());
   }
 
   // restore tendon_plastic
@@ -4816,12 +4704,7 @@ void mjCModel::RestoreState(const std::string&      state_name,
 
   // restore flex_plastic
   for (auto flex : flexes_) {
-    if (flex->plasticadr_ != -1 && flex->plasticnum_ > 0 && d->plastic) {
-      auto it = state->flex_plastic.find(flex);
-      if (it != state->flex_plastic.end() && (int)it->second.size() == flex->plasticnum_) {
-        mjuu_copyvec(d->plastic + flex->plasticadr_, it->second.data(), flex->plasticnum_);
-      }
-    }
+    restore_slice(state->flex_plastic, flex, d->plastic, flex->plasticadr_, flex->plasticnum_);
   }
 
   // restore xfrc_applied
@@ -4844,32 +4727,29 @@ void mjCModel::RestoreState(const std::string&      state_name,
 
   // restore actuator history
   for (auto actuator : actuators_) {
-    if (actuator->historyadr_ != -1 && actuator->historynum_ > 0 && d->history) {
-      auto it = state->actuator_history.find(actuator);
-      if (it != state->actuator_history.end() && (int)it->second.size() == actuator->historynum_) {
-        mjuu_copyvec(d->history + actuator->historyadr_, it->second.data(), actuator->historynum_);
-      }
-    }
+    restore_slice(state->actuator_history,
+                  actuator,
+                  d->history,
+                  actuator->historyadr_,
+                  actuator->historynum_);
   }
 
   // restore sensor history
   for (auto sensor : sensors_) {
-    if (sensor->historyadr_ != -1 && sensor->historynum_ > 0 && d->history) {
-      auto it = state->sensor_history.find(sensor);
-      if (it != state->sensor_history.end() && (int)it->second.size() == sensor->historynum_) {
-        mjuu_copyvec(d->history + sensor->historyadr_, it->second.data(), sensor->historynum_);
-      }
-    }
+    restore_slice(state->sensor_history,
+                  sensor,
+                  d->history,
+                  sensor->historyadr_,
+                  sensor->historynum_);
   }
 
   // restore plugin state
   for (auto plugin : plugins_) {
-    if (plugin->stateadr_ != -1 && plugin->statenum_ > 0 && d->plugin_state) {
-      auto it = state->plugin_state.find(plugin);
-      if (it != state->plugin_state.end() && (int)it->second.size() == plugin->statenum_) {
-        mjuu_copyvec(d->plugin_state + plugin->stateadr_, it->second.data(), plugin->statenum_);
-      }
-    }
+    restore_slice(state->plugin_state,
+                  plugin,
+                  d->plugin_state,
+                  plugin->stateadr_,
+                  plugin->statenum_);
   }
 }
 
@@ -4969,6 +4849,41 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
   // recompiling carries the state of the model over through them, so they are put back when they
   // are computed here
   struct CompiledLayout {
+    static void ForEachOffset(mjCModel* m, bool moved_only, const std::function<void(int&)>& fn) {
+      for (mjCJoint* joint : m->joints_) {
+        if (!moved_only || joint->model != m) {
+          fn(joint->qposadr_);
+          fn(joint->dofadr_);
+          fn(joint->plasticadr_);
+        }
+      }
+      for (mjCTendon* tendon : m->tendons_) {
+        if (!moved_only || tendon->model != m) { fn(tendon->plasticadr_); }
+      }
+      for (mjCFlex* flex : m->flexes_) {
+        if (!moved_only || flex->model != m) {
+          fn(flex->plasticadr_);
+          fn(flex->plasticnum_);
+        }
+      }
+      for (mjCActuator* actuator : m->actuators_) {
+        if (!moved_only || actuator->model != m) {
+          fn(actuator->actdim_);
+          fn(actuator->actadr_);
+          fn(actuator->ctrladr_);
+          fn(actuator->outadr_);
+        }
+      }
+      for (mjCBody* body : m->bodies_) {
+        if (!moved_only || body->model != m) {
+          fn(body->bodyadr_);
+          fn(body->mocapid);
+        }
+      }
+      for (mjCEquality* equality : m->equalities_) {
+        if (!moved_only || equality->model != m) { fn(equality->eqadr_); }
+      }
+    }
     mjCModel*              model;
     std::vector<int>       adr;
     std::array<mjtSize, 8> size;
@@ -4979,43 +4894,11 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
           qpos0(m->qpos0),
           body_pos0(m->body_pos0),
           body_quat0(m->body_quat0) {
-      for (mjCJoint* joint : m->joints_) {
-        adr.insert(adr.end(), {joint->qposadr_, joint->dofadr_, joint->plasticadr_});
-      }
-      for (mjCTendon* tendon : m->tendons_) { adr.push_back(tendon->plasticadr_); }
-      for (mjCFlex* flex : m->flexes_) {
-        adr.insert(adr.end(), {flex->plasticadr_, flex->plasticnum_});
-      }
-      for (mjCActuator* actuator : m->actuators_) {
-        adr.insert(adr.end(),
-                   {actuator->actdim_, actuator->actadr_, actuator->ctrladr_, actuator->outadr_});
-      }
-      for (mjCBody* body : m->bodies_) { adr.insert(adr.end(), {body->bodyadr_, body->mocapid}); }
-      for (mjCEquality* equality : m->equalities_) { adr.push_back(equality->eqadr_); }
+      ForEachOffset(m, /*moved_only=*/false, [this](int& slot) { adr.push_back(slot); });
     }
     ~CompiledLayout() {
       const int* p = adr.data();
-      for (mjCJoint* joint : model->joints_) {
-        joint->qposadr_    = *p++;
-        joint->dofadr_     = *p++;
-        joint->plasticadr_ = *p++;
-      }
-      for (mjCTendon* tendon : model->tendons_) { tendon->plasticadr_ = *p++; }
-      for (mjCFlex* flex : model->flexes_) {
-        flex->plasticadr_ = *p++;
-        flex->plasticnum_ = *p++;
-      }
-      for (mjCActuator* actuator : model->actuators_) {
-        actuator->actdim_  = *p++;
-        actuator->actadr_  = *p++;
-        actuator->ctrladr_ = *p++;
-        actuator->outadr_  = *p++;
-      }
-      for (mjCBody* body : model->bodies_) {
-        body->bodyadr_ = *p++;
-        body->mocapid  = *p++;
-      }
-      for (mjCEquality* equality : model->equalities_) { equality->eqadr_ = *p++; }
+      ForEachOffset(model, /*moved_only=*/false, [&p](int& slot) { slot = *p++; });
       model->nq         = size[0];
       model->nv         = size[1];
       model->na         = size[2];
@@ -5055,39 +4938,7 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
     moved.saved.emplace_back(&adr, adr);
     if (laidout) { adr = -1; }
   };
-  for (mjCJoint* joint : joints_) {
-    if (joint->model != this) {
-      keep(joint->qposadr_);
-      keep(joint->dofadr_);
-      keep(joint->plasticadr_);
-    }
-  }
-  for (mjCTendon* tendon : tendons_) {
-    if (tendon->model != this) { keep(tendon->plasticadr_); }
-  }
-  for (mjCFlex* flex : flexes_) {
-    if (flex->model != this) {
-      keep(flex->plasticadr_);
-      keep(flex->plasticnum_);
-    }
-  }
-  for (mjCActuator* actuator : actuators_) {
-    if (actuator->model != this) {
-      keep(actuator->actadr_);
-      keep(actuator->actdim_);
-      keep(actuator->ctrladr_);
-      keep(actuator->outadr_);
-    }
-  }
-  for (mjCBody* body : bodies_) {
-    if (body->model != this) {
-      keep(body->bodyadr_);
-      keep(body->mocapid);
-    }
-  }
-  for (mjCEquality* equality : equalities_) {
-    if (equality->model != this) { keep(equality->eqadr_); }
-  }
+  CompiledLayout::ForEachOffset(this, /*moved_only=*/true, keep);
 
   // the addresses which are computed for the lists serve this function only, in a compiled model
   std::optional<CompiledLayout> compiledlayout;
@@ -5143,26 +4994,15 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
       // a plastic joint or tendon which is given in part takes its default plastic configuration
       int nplas = (int)vplastic.size();
       completevec(vplastic, nplastic, mjNAN);
+      auto clear_partial_plastic = [&](int adr, int count) {
+        if (adr >= 0 && adr < nplas && nplas < adr + count) { vplastic[adr] = mjNAN; }
+      };
       for (const mjCJoint* joint : joints_) {
-        if (joint->plasticadr_ >= 0 &&
-            joint->plasticadr_ < nplas &&
-            nplas < joint->plasticadr_ + joint->nq()) {
-          vplastic[joint->plasticadr_] = mjNAN;
-        }
+        clear_partial_plastic(joint->plasticadr_, joint->nq());
       }
-      for (const mjCTendon* tendon : tendons_) {
-        if (tendon->plasticadr_ >= 0 &&
-            tendon->plasticadr_ < nplas &&
-            nplas < tendon->plasticadr_ + 2) {
-          vplastic[tendon->plasticadr_] = mjNAN;
-        }
-      }
+      for (const mjCTendon* tendon : tendons_) { clear_partial_plastic(tendon->plasticadr_, 2); }
       for (const mjCFlex* flex : flexes_) {
-        if (flex->plasticadr_ >= 0 &&
-            flex->plasticadr_ < nplas &&
-            nplas < flex->plasticadr_ + flex->plasticnum_) {
-          vplastic[flex->plasticadr_] = mjNAN;
-        }
+        clear_partial_plastic(flex->plasticadr_, flex->plasticnum_);
       }
     }
 
@@ -5180,55 +5020,39 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
                fits(vplastic, nplastic);
     if (!dest && !fit) { continue; }
 
-    if (!vqpos.empty() && vqpos.size() != nq) {
-      throw mjCError(nullptr,
-                     "Keyframe '%s' has invalid qpos size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_qpos_.size(),
-                     nq);
-    }
-    if (!vqvel.empty() && vqvel.size() != nv) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid qvel size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_qvel_.size(),
-                     nv);
-    }
-    if (!vact.empty() && vact.size() != na) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid act size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_act_.size(),
-                     na);
-    }
-    if (!vctrl.empty() && vctrl.size() != nu) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid ctrl size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_ctrl_.size(),
-                     nu);
-    }
-    if (!vmpos.empty() && vmpos.size() != 3 * nmocap) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid mpos size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_mpos_.size(),
-                     3 * nmocap);
-    }
-    if (!vmquat.empty() && vmquat.size() != 4 * nmocap) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid mquat size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_mquat_.size(),
-                     4 * nmocap);
-    }
-    if (!vplastic.empty() && vplastic.size() != nplastic) {
-      throw mjCError(nullptr,
-                     "Keyframe %s has invalid plastic size, got %d, should be %d",
-                     key->name.c_str(),
-                     key->spec_plastic_.size(),
-                     nplastic);
-    }
+    auto check_size = [&](const std::vector<double>& vec,
+                          const std::vector<double>& raw,
+                          int                        expected,
+                          const char*                msg) {
+      if (!vec.empty() && vec.size() != expected) {
+        throw mjCError(nullptr, msg, key->name.c_str(), raw.size(), expected);
+      }
+    };
+    check_size(vqpos,
+               key->spec_qpos_,
+               nq,
+               "Keyframe '%s' has invalid qpos size, got %d, should be %d");
+    check_size(vqvel,
+               key->spec_qvel_,
+               nv,
+               "Keyframe %s has invalid qvel size, got %d, should be %d");
+    check_size(vact, key->spec_act_, na, "Keyframe %s has invalid act size, got %d, should be %d");
+    check_size(vctrl,
+               key->spec_ctrl_,
+               nu,
+               "Keyframe %s has invalid ctrl size, got %d, should be %d");
+    check_size(vmpos,
+               key->spec_mpos_,
+               3 * nmocap,
+               "Keyframe %s has invalid mpos size, got %d, should be %d");
+    check_size(vmquat,
+               key->spec_mquat_,
+               4 * nmocap,
+               "Keyframe %s has invalid mquat size, got %d, should be %d");
+    check_size(vplastic,
+               key->spec_plastic_,
+               nplastic,
+               "Keyframe %s has invalid plastic size, got %d, should be %d");
 
     // the vectors which the keyframe has
     const double* qpos    = vqpos.empty() ? nullptr : vqpos.data();
@@ -5334,19 +5158,6 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
 
 
 //------------------------------- FUSE STATIC ------------------------------------------------------
-
-// change frame to parent body
-static void changeframe(double       childpos[3],
-                        double       childquat[4],
-                        const double bodypos[3],
-                        const double bodyquat[4]) {
-  double pos[3], quat[4];
-  mjuu_copyvec(pos, bodypos, 3);
-  mjuu_copyvec(quat, bodyquat, 4);
-  mjuu_frameaccum(pos, quat, childpos, childquat);
-  mjuu_copyvec(childpos, pos, 3);
-  mjuu_copyvec(childquat, quat, 4);
-}
 
 
 template <class T>
@@ -5497,7 +5308,7 @@ int mjCModel::FuseStatic(const mjVFS* vfs) {
 
     // the children of the body become children of its parent: update their compiled frames
     for (mjCBody* child : body->bodies) {
-      changeframe(child->pos, child->quat, body->pos, body->quat);
+      mjuu_frameaccumChild(body->pos, body->quat, child->pos, child->quat);
     }
 
     // replace the body with a frame; its child bodies take its place among those of the parent
@@ -5867,11 +5678,9 @@ int mjCModel::DedupAssets() {
 
 //------------------------------- COMPILER ---------------------------------------------------------
 
-// signature comparisons
-static int comparePair(mjCPair* el1, mjCPair* el2) {
-  return el1->GetSignature() < el2->GetSignature();
-}
-static int compareBodyPair(mjCBodyPair* el1, mjCBodyPair* el2) {
+// signature comparison
+template <class T>
+static int CompareSignature(T* el1, T* el2) {
   return el1->GetSignature() < el2->GetSignature();
 }
 
@@ -5959,8 +5768,8 @@ void mjCModel::CopyCompiled(const mjCModel& other) {
     modelname    = spec.modelname;
     comment      = spec.comment;
     modelfiledir = spec.modelfiledir;
-    sortid(pairs_, comparePair);
-    sortid(excludes_, compareBodyPair);
+    sortid(pairs_, CompareSignature<mjCPair>);
+    sortid(excludes_, CompareSignature<mjCBodyPair>);
   }
 }
 
@@ -7064,8 +6873,8 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
 
   // the model holds pairs and excludes in increasing signature order: number them in that order,
   // while the lists keep the order in which they were authored
-  sortid(pairs_, comparePair);
-  sortid(excludes_, compareBodyPair);
+  sortid(pairs_, CompareSignature<mjCPair>);
+  sortid(excludes_, CompareSignature<mjCBodyPair>);
 
   // resolve asset references, compute sizes
   IndexAssets();
@@ -8504,14 +8313,9 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
 
 
 void mjCModel::ActivatePlugin(const mjpPlugin* plugin, int slot) {
-  bool already_declared = false;
-  for (const auto& [existing_plugin, existing_slot] : active_plugins_) {
-    if (plugin == existing_plugin) {
-      already_declared = true;
-      break;
-    }
+  if (!IsPluginActive(plugin, active_plugins_)) {
+    active_plugins_.emplace_back(std::make_pair(plugin, slot));
   }
-  if (!already_declared) { active_plugins_.emplace_back(std::make_pair(plugin, slot)); }
 }
 
 
