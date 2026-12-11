@@ -325,6 +325,23 @@ if(MUJOCO_PYTHON_BUILD_STUDIO AND NOT TARGET mujoco::platform)
   endif()
 endif()
 
+# ==================== DEPENDENCY VERSIONS =====================================
+set(MUJOCO_DEP_VERSION_abseil
+    2065f4ded0558c6f89fee67c8e5228feb4eb960e # LTS 20260817.0
+    CACHE STRING "Version of `abseil` to be fetched."
+)
+set(MUJOCO_DEP_VERSION_Eigen3
+    48f0b66cb2c41a392f88be7485205f71b97b1a16
+    CACHE STRING "Version of `Eigen3` to be fetched."
+)
+set(MUJOCO_DEP_VERSION_pybind11
+    97bf890db679505a14dfe547a5e77bb2bd05dc90 # v3.1.0
+    CACHE STRING "Version of `pybind11` to be fetched."
+)
+mark_as_advanced(MUJOCO_DEP_VERSION_abseil)
+mark_as_advanced(MUJOCO_DEP_VERSION_Eigen3)
+mark_as_advanced(MUJOCO_DEP_VERSION_pybind11)
+
 # ==================== ABSEIL ==================================================
 set(MUJOCO_PYTHON_ABSL_TARGETS absl::core_headers absl::flat_hash_map absl::span)
 findorfetch(
@@ -337,7 +354,7 @@ findorfetch(
   GIT_REPO
   https://github.com/abseil/abseil-cpp
   GIT_TAG
-  2065f4ded0558c6f89fee67c8e5228feb4eb960e # LTS 20260817.0
+  ${MUJOCO_DEP_VERSION_abseil}
   TARGETS
   ${MUJOCO_PYTHON_ABSL_TARGETS}
   EXCLUDE_FROM_ALL
@@ -370,7 +387,7 @@ findorfetch(
   GIT_REPO
   https://gitlab.com/libeigen/eigen
   GIT_TAG
-  48f0b66cb2c41a392f88be7485205f71b97b1a16
+  ${MUJOCO_DEP_VERSION_Eigen3}
   TARGETS
   Eigen3::Eigen
   EXCLUDE_FROM_ALL
@@ -388,7 +405,7 @@ findorfetch(
   GIT_REPO
   https://github.com/pybind/pybind11
   GIT_TAG
-  97bf890db679505a14dfe547a5e77bb2bd05dc90 # v3.1.0
+  ${MUJOCO_DEP_VERSION_pybind11}
   TARGETS
   pybind11::pybind11_headers
   EXCLUDE_FROM_ALL
