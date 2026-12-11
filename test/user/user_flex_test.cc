@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <iomanip>
 #include <memory>
@@ -4435,6 +4436,260 @@ TEST_F(UserFlexTest, FcmGeometryAndStiffnessCacheHit) {
 
   mj_deleteSpec(spec1);
   mj_deleteSpec(spec2);
+}
+
+// Restores the process-global asset cache capacity and clears test entries on
+// scope exit, even when an ASSERT_* returns early.
+struct ScopedCacheRestore {
+  mjCache* cache;
+  std::size_t orig_capacity;
+  explicit ScopedCacheRestore(mjCache* c)
+      : cache(c), orig_capacity(mj_getCacheCapacity(c)) {}
+  ScopedCacheRestore(const ScopedCacheRestore&) = delete;
+  ScopedCacheRestore& operator=(const ScopedCacheRestore&) = delete;
+  ~ScopedCacheRestore() {
+    mj_clearCache(cache);
+    mj_setCacheCapacity(cache, orig_capacity);
+  }
+};
+
+TEST_F(UserFlexTest, FcmCachePreservesAspectRatioAndHitsUniformScale) {
+  // Open 4-wall square tube: flat (z in [0, 0.1]) has center winding ~0.09
+  // (< 0.5 -> empty center cell), while tall (z in [0, 1.0]) has center winding
+  // ~0.67 (>= 0.5 -> occupied center cell). Per-axis normalization previously
+  // aliased flat and tall to the same FCM cache key, corrupting tall's masses.
+  static constexpr char kFlatXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="flat" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 0.1  1 0 0.1  1 1 0.1  0 1 0.1"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  static constexpr char kTallXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="tall" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 1  1 0 1  1 1 1  0 1 1"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  static constexpr char kTallScaledXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="tall_x2" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" pos="5 -3 2" mass="1.0"
+                point="0 0 0  2 0 0  2 2 0  0 2 0
+                       0 0 2  2 0 2  2 2 2  0 2 2"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  static constexpr char kBothXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="flat" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 0.1  1 0 0.1  1 1 0.1  0 1 0.1"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+      <flexcomp name="tall" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" pos="5 0 0" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 1  1 0 1  1 1 1  0 1 1"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+
+  mjCache* cache = mj_getCache();
+  const ScopedCacheRestore restore_cache(cache);
+  const std::size_t orig_capacity = restore_cache.orig_capacity;
+
+  // Standalone uncached references for flat and tall.
+  mj_clearCache(cache);
+  mj_setCacheCapacity(cache, 0);
+  std::array<char, 1024> error{};
+  MjModelPtr flat_ref =
+      LoadModelFromString(kFlatXml, error.data(), error.size());
+  ASSERT_THAT(flat_ref, NotNull()) << error.data();
+  MjModelPtr tall_ref =
+      LoadModelFromString(kTallXml, error.data(), error.size());
+  ASSERT_THAT(tall_ref, NotNull()) << error.data();
+  EXPECT_EQ(mj_getCacheSize(cache), 0);
+
+  // Confirm the flat and tall open tubes produce distinct body mass patterns.
+  ASSERT_EQ(flat_ref->nbody, tall_ref->nbody);
+  bool mass_differs = false;
+  for (int i = 1; i < flat_ref->nbody; ++i) {
+    if (flat_ref->body_mass[i] != tall_ref->body_mass[i]) {
+      mass_differs = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(mass_differs);
+
+  // With cache enabled, flat followed by tall in one model must not alias.
+  mj_setCacheCapacity(cache, std::max<std::size_t>(orig_capacity, 1u << 26));
+  mj_clearCache(cache);
+  MjModelPtr both = LoadModelFromString(kBothXml, error.data(), error.size());
+  ASSERT_THAT(both, NotNull()) << error.data();
+  const int n_per_tube = flat_ref->nbody - 1;
+  ASSERT_EQ(both->nbody, 1 + 2 * n_per_tube);
+  for (int i = 0; i < n_per_tube; ++i) {
+    EXPECT_MJTNUM_EQ(both->body_mass[1 + i], flat_ref->body_mass[1 + i])
+        << "flat node " << i;
+    EXPECT_MJTNUM_EQ(both->body_mass[1 + n_per_tube + i],
+                     tall_ref->body_mass[1 + i])
+        << "tall node " << i;
+  }
+  ASSERT_EQ(both->nflexstiffness,
+            flat_ref->nflexstiffness + tall_ref->nflexstiffness);
+  for (int i = 0; i < flat_ref->nflexstiffness; ++i) {
+    EXPECT_MJTNUM_EQ(both->flex_stiffness[i], flat_ref->flex_stiffness[i]);
+  }
+  for (int i = 0; i < tall_ref->nflexstiffness; ++i) {
+    // Translated tall tube (pos="5 0 0") incurs ~1e-12 rounding drift in double
+    // (or ~1e-3 in float) relative to origin-centered tall_ref.
+    EXPECT_NEAR(both->flex_stiffness[flat_ref->nflexstiffness + i],
+                tall_ref->flex_stiffness[i], MjTol(1e-10, 1e-2));
+  }
+
+  // Uniformly scaled + translated tall tube (2x on all axes) reuses tall's FCM
+  // cache entry at parse time, while computing its own scaled stiffness entry.
+  const std::size_t size_before_scaled = mj_getCacheSize(cache);
+  mjSpec* scaled_spec =
+      mj_parseXMLString(kTallScaledXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(scaled_spec, NotNull()) << error.data();
+  EXPECT_EQ(mj_getCacheSize(cache), size_before_scaled);
+  MjModelPtr tall_scaled(mj_compile(scaled_spec, nullptr));
+  ASSERT_THAT(tall_scaled, NotNull()) << mjs_getError(scaled_spec);
+  mj_deleteSpec(scaled_spec);
+  // Stiffness depends on physical scale so it must insert a new cache entry.
+  EXPECT_GT(mj_getCacheSize(cache), size_before_scaled);
+  for (int i = 1; i < tall_ref->nbody; ++i) {
+    EXPECT_MJTNUM_EQ(tall_scaled->body_mass[i], tall_ref->body_mass[i])
+        << "scaled tall node " << i;
+  }
+
+  // Reverse order: tall before flat also matches standalone references.
+  mj_clearCache(cache);
+  MjModelPtr tall_first =
+      LoadModelFromString(kTallXml, error.data(), error.size());
+  ASSERT_THAT(tall_first, NotNull()) << error.data();
+  const std::size_t after_tall_size = mj_getCacheSize(cache);
+  MjModelPtr flat_second =
+      LoadModelFromString(kFlatXml, error.data(), error.size());
+  ASSERT_THAT(flat_second, NotNull()) << error.data();
+  EXPECT_GT(mj_getCacheSize(cache), after_tall_size);
+  for (int i = 1; i < flat_ref->nbody; ++i) {
+    EXPECT_MJTNUM_EQ(flat_second->body_mass[i], flat_ref->body_mass[i]);
+  }
+
+  // Flipping triangle winding of one face in an open 2D flex must not alias.
+  static constexpr char kTallFlippedXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="tall_flip" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 1  1 0 1  1 1 1  0 1 1"
+                element="0 5 1  0 4 5  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  const std::size_t before_flip_parse = mj_getCacheSize(cache);
+  mjSpec* flip_spec =
+      mj_parseXMLString(kTallFlippedXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(flip_spec, NotNull()) << error.data();
+  EXPECT_GT(mj_getCacheSize(cache), before_flip_parse);
+  mj_deleteSpec(flip_spec);
+}
+
+TEST_F(UserFlexTest, StiffnessCacheDistinguishesMaterialAndMode) {
+  auto make_box_xml = [](const char* dof, const char* cellcount,
+                         const char* elasticity_xml, const char* eq_xml) {
+    return std::string(R"(
+<mujoco>
+  <worldbody>
+    <flexcomp name="box" type="grid" count="2 2 2" spacing="0.5 0.5 0.5"
+              dim="3" dof=")") +
+           dof + R"(" cellcount=")" + cellcount + R"(" mass="1.0">
+)" + elasticity_xml +
+           R"(
+    </flexcomp>
+  </worldbody>
+)" + eq_xml +
+           R"(
+</mujoco>
+)";
+  };
+
+  mjCache* cache = mj_getCache();
+  const ScopedCacheRestore restore_cache(cache);
+  mj_setCacheCapacity(
+      cache, std::max<std::size_t>(restore_cache.orig_capacity, 1u << 26));
+  mj_clearCache(cache);
+
+  std::array<char, 1024> error{};
+  const std::vector<std::string> models = {
+      make_box_xml("trilinear", "1 1 1",
+                   R"(      <elasticity young="1e1" poisson="0.3"/>)", ""),
+      make_box_xml("trilinear", "1 1 1", "",
+                   R"(  <equality>
+    <flexstrain flex="box" cell="0 0 0"/>
+  </equality>)"),
+      make_box_xml("trilinear", "1 1 1",
+                   R"(      <elasticity young="1e4" poisson="0.3"/>)", ""),
+      make_box_xml("trilinear", "1 1 1",
+                   R"(      <elasticity young="1e4" poisson="0.2"/>)", ""),
+      make_box_xml("quadratic", "1 1 1",
+                   R"(      <elasticity young="1e4" poisson="0.3"/>)", ""),
+      make_box_xml("trilinear", "2 1 1",
+                   R"(      <elasticity young="1e4" poisson="0.3"/>)", ""),
+  };
+
+  std::size_t prev_size = 0;
+  for (const std::string& xml : models) {
+    MjModelPtr cold = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(cold, NotNull()) << error.data();
+    const std::size_t after_cold = mj_getCacheSize(cache);
+    EXPECT_GT(after_cold, prev_size);
+    prev_size = after_cold;
+
+    // Second load hits cached stiffness without growing the cache.
+    MjModelPtr warm = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(warm, NotNull()) << error.data();
+    EXPECT_EQ(mj_getCacheSize(cache), after_cold);
+    ASSERT_EQ(warm->nflexstiffness, cold->nflexstiffness);
+    for (int i = 0; i < cold->nflexstiffness; ++i) {
+      EXPECT_MJTNUM_EQ(warm->flex_stiffness[i], cold->flex_stiffness[i]);
+    }
+  }
 }
 
 // FastWindingBVH::Evaluate matches brute-force TriangleWinding sums at

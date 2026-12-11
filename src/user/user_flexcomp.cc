@@ -3691,64 +3691,84 @@ bool mjCFlex::IsSimple() const {
 }
 
 
-std::string mjCFlex::ComputeStiffnessCacheKey(const std::vector<double>& nodexpos_local) const {
-  std::size_t hash = 0;
-  auto combine     = [&hash](std::size_t v) { hash ^= v + 0x9e3779b9 + (hash << 6) + (hash >> 2); };
+namespace {
 
-  combine(std::hash<double>{}(young));
-  combine(std::hash<double>{}(poisson));
-  combine(std::hash<double>{}((elastic2d >= 2 && !has_strain_eq) ? shear : 0.0));
-  combine(std::hash<int>{}(dim));
-  combine(std::hash<int>{}(spec.order));
-  combine(std::hash<int>{}(spec.cellcount[0]));
-  combine(std::hash<int>{}(spec.cellcount[1]));
-  combine(std::hash<int>{}(spec.cellcount[2]));
+struct CacheDigest128 {
+  std::uint64_t h1 = 14695981039346656037ULL;
+  std::uint64_t h2 = 0x517cc1b727220a95ULL;
 
-  // element type and stored representation (raw stiffness or strain eigenmodes)
-  combine(std::hash<int>{}(elastic2d != 0));
-  combine(std::hash<double>{}(thickness));
-  combine(std::hash<bool>{}(has_strain_eq));
-
-  // compute bounding box from vertex positions
-  if (!vert_.empty()) {
-    double minx = vert_[0], maxx = vert_[0];
-    double miny = vert_[1], maxy = vert_[1];
-    double minz = vert_[2], maxz = vert_[2];
-    for (std::size_t i = 3; i < vert_.size(); i += 3) {
-      minx = std::min(minx, vert_[i]);
-      maxx = std::max(maxx, vert_[i]);
-      miny = std::min(miny, vert_[i + 1]);
-      maxy = std::max(maxy, vert_[i + 1]);
-      minz = std::min(minz, vert_[i + 2]);
-      maxz = std::max(maxz, vert_[i + 2]);
+  void MixBytes(const void* data, std::size_t n) {
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    for (std::size_t i = 0; i < n; ++i) {
+      h1 = (h1 ^ p[i]) * 1099511628211ULL;
+      h2 = (h2 ^ static_cast<std::uint64_t>(p[i] + 0x9eU)) * 0xd6e8feb86659fd93ULL;
     }
-    combine(std::hash<double>{}(maxx - minx));
-    combine(std::hash<double>{}(maxy - miny));
-    combine(std::hash<double>{}(maxz - minz));
+    h1 ^= h1 >> 31;
+    h2 ^= h2 >> 29;
   }
 
-  for (double x : nodexpos_local) { combine(std::hash<double>{}(x)); }
-
-  for (double v : vert_) { combine(std::hash<double>{}(v)); }
-
-  for (int e : elem_) { combine(std::hash<int>{}(e)); }
-
-  for (bool empty : cell_empty) { combine(std::hash<bool>{}(empty)); }
-
-  for (double vol : cell_vol) { combine(std::hash<double>{}(vol)); }
-
-  for (const auto& alphas : cell_alphas) {
-    for (double a : alphas) { combine(std::hash<double>{}(a)); }
+  template <typename T>
+  void AddVal(const T& v) {
+    MixBytes(&v, sizeof(v));
   }
 
-  for (int s : shell) { combine(std::hash<int>{}(s)); }
+  void AddDouble(double x) {
+    double c = (x == 0.0) ? 0.0 : x;
+    MixBytes(&c, sizeof(c));
+  }
 
-  return "flex_stiffness:" + std::to_string(hash);
+  void AddDoubleVec(const std::vector<double>& v) {
+    AddVal(v.size());
+    for (double x : v) { AddDouble(x); }
+  }
+
+  void AddBoolVec(const std::vector<bool>& v) {
+    AddVal(v.size());
+    for (bool b : v) {
+      std::uint8_t c = b ? 1 : 0;
+      AddVal(c);
+    }
+  }
+
+  template <typename T>
+  void AddPodVec(const std::vector<T>& v) {
+    AddVal(v.size());
+    if (!v.empty()) { MixBytes(v.data(), v.size() * sizeof(T)); }
+  }
+
+  std::string Format(const char* prefix) const {
+    char suffix[40];
+    std::snprintf(suffix,
+                  sizeof(suffix),
+                  "#%016llx%016llx",
+                  static_cast<unsigned long long>(h1),
+                  static_cast<unsigned long long>(h2));
+    return std::string(prefix) + suffix;
+  }
+};
+
+struct QuantizedPositive {
+  int          exp = 0;
+  std::int64_t sig = 0;
+
+  bool operator==(const QuantizedPositive& o) const { return exp == o.exp && sig == o.sig; }
+};
+
+// quantize a positive double to ~1e-9 relative precision, folding power-of-2
+// boundaries so 1.0 - 1e-15 and 1.0 map to the same representation
+QuantizedPositive QuantizePositive(double x) {
+  int          exp = 0;
+  double       m   = std::frexp(x, &exp);  // m in [0.5, 1.0)
+  std::int64_t sig = static_cast<std::int64_t>(std::llround(m * 1e9));
+  if (sig >= 1000000000LL) {
+    sig  = 500000000LL;
+    exp += 1;
+  }
+  return {exp, sig};
 }
 
-
 // synthetic resource for content-addressed flex cache entries (never stale)
-static mjResource MakeFlexCacheResource(const std::string& key) {
+mjResource MakeFlexCacheResource(const std::string& key) {
   static constexpr mjpResourceProvider kProvider = []() {
     mjpResourceProvider provider{};
     provider.modified = [](const mjResource*, const char*) { return 0; };
@@ -3761,118 +3781,250 @@ static mjResource MakeFlexCacheResource(const std::string& key) {
   return resource;
 }
 
+struct StiffnessCacheSig {
+  double                           young         = 0.0;
+  double                           poisson       = 0.0;
+  int                              order         = 0;
+  std::array<int, 3>               cellcount     = {0, 0, 0};
+  bool                             has_strain_eq = false;
+  std::vector<double>              nodexpos_local;
+  std::vector<bool>                cell_empty;
+  std::vector<std::vector<double>> cell_alphas;
 
-bool mjCFlex::LoadCachedStiffness(const std::vector<double>& nodexpos_local) {
-  mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
-  if (!cache) return false;
+  std::size_t ExtraBytes() const {
+    std::size_t bytes = sizeof(double) * nodexpos_local.size() +
+                        cell_empty.size() / 8 +
+                        sizeof(std::vector<double>) * cell_alphas.size();
+    for (const auto& alphas : cell_alphas) { bytes += sizeof(double) * alphas.size(); }
+    return bytes;
+  }
+};
 
-  std::string key = ComputeStiffnessCacheKey(nodexpos_local);
+struct StiffnessCacheView {
+  double                                  young;
+  double                                  poisson;
+  int                                     order;
+  std::array<int, 3>                      cellcount;
+  bool                                    has_strain_eq;
+  const std::vector<double>&              nodexpos_local;
+  const std::vector<bool>&                cell_empty;
+  const std::vector<std::vector<double>>& cell_alphas;
 
-  auto load_fn = [this](const void* data) {
-    const auto* cached = static_cast<const std::vector<double>*>(data);
-    stiffness          = *cached;
-    return true;
-  };
+  bool Matches(const StiffnessCacheSig& o) const {
+    return young == o.young &&
+           poisson == o.poisson &&
+           order == o.order &&
+           cellcount == o.cellcount &&
+           has_strain_eq == o.has_strain_eq &&
+           nodexpos_local == o.nodexpos_local &&
+           cell_empty == o.cell_empty &&
+           cell_alphas == o.cell_alphas;
+  }
 
-  mjResource dummy_resource = MakeFlexCacheResource(key);
-  return cache->PopulateData(key, &dummy_resource, load_fn);
-}
+  std::string DigestKey() const {
+    CacheDigest128 d;
+    d.AddDouble(young);
+    d.AddDouble(poisson);
+    d.AddVal(order);
+    d.AddVal(cellcount[0]);
+    d.AddVal(cellcount[1]);
+    d.AddVal(cellcount[2]);
+    d.AddVal(static_cast<std::uint8_t>(has_strain_eq));
+    d.AddDoubleVec(nodexpos_local);
+    d.AddBoolVec(cell_empty);
+    d.AddVal(cell_alphas.size());
+    for (const auto& alphas : cell_alphas) { d.AddDoubleVec(alphas); }
+    return d.Format("mjCFlex:stiffness:");
+  }
 
+  StiffnessCacheSig ToOwned() const {
+    return {
+        young,
+        poisson,
+        order,
+        cellcount,
+        has_strain_eq,
+        nodexpos_local,
+        cell_empty,
+        cell_alphas,
+    };
+  }
+};
 
-void mjCFlex::CacheStiffness(const std::vector<double>& nodexpos_local) {
-  mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
-  if (!cache || cache->Capacity() == 0 || stiffness.empty()) return;
+struct CachedStiffness {
+  StiffnessCacheSig   sig;
+  std::vector<double> stiffness;
+};
 
-  std::string key = ComputeStiffnessCacheKey(nodexpos_local);
+struct FcmCacheSig {
+  int                              fdim            = 0;
+  int                              order           = 0;
+  std::array<int, 3>               cellcount       = {0, 0, 0};
+  int                              ne              = 0;
+  std::array<QuantizedPositive, 3> aspect          = {};
+  QuantizedPositive                submicron_scale = {};
+  std::vector<int>                 elems;
+  std::vector<std::int64_t>        coords;
 
-  auto* cached = new std::vector<double>(stiffness);
+  bool operator==(const FcmCacheSig& o) const {
+    return fdim == o.fdim &&
+           order == o.order &&
+           cellcount == o.cellcount &&
+           ne == o.ne &&
+           aspect == o.aspect &&
+           submicron_scale == o.submicron_scale &&
+           elems == o.elems &&
+           coords == o.coords;
+  }
 
-  std::size_t size = sizeof(*cached) + sizeof(double) * stiffness.size();
+  std::string DigestKey() const {
+    CacheDigest128 d;
+    d.AddVal(fdim);
+    d.AddVal(order);
+    d.AddVal(cellcount[0]);
+    d.AddVal(cellcount[1]);
+    d.AddVal(cellcount[2]);
+    d.AddVal(ne);
+    for (const auto& q : aspect) {
+      d.AddVal(q.exp);
+      d.AddVal(q.sig);
+    }
+    d.AddVal(submicron_scale.exp);
+    d.AddVal(submicron_scale.sig);
+    d.AddPodVec(elems);
+    d.AddPodVec(coords);
+    return d.Format("mjCFlex:fcm:");
+  }
 
-  std::shared_ptr<const void> cached_data(cached, [](const void* data) {
-    delete static_cast<const std::vector<double>*>(data);
-  });
-
-  mjResource dummy_resource = MakeFlexCacheResource(key);
-  cache->Insert("", key, &dummy_resource, cached_data, size);
-}
-
+  std::size_t ExtraBytes() const {
+    return sizeof(int) * elems.size() + sizeof(std::int64_t) * coords.size();
+  }
+};
 
 struct CachedFcmGeometry {
+  FcmCacheSig                      sig;
   std::vector<bool>                cell_empty;
   std::vector<bool>                cell_full;
   std::vector<double>              cell_vol;
   std::vector<std::vector<double>> cell_alphas;
 };
 
-
-std::string mjCFlex::ComputeFcmCacheKey(
-    const double* vpos, const int* elems, int ne, int fdim, const double minmax[6]) const {
-  std::size_t hash = 0;
-  auto combine     = [&hash](std::size_t v) { hash ^= v + 0x9e3779b9 + (hash << 6) + (hash >> 2); };
-
-  combine(std::hash<int>{}(fdim));
-  combine(std::hash<int>{}(spec.order));
-  combine(std::hash<int>{}(spec.cellcount[0]));
-  combine(std::hash<int>{}(spec.cellcount[1]));
-  combine(std::hash<int>{}(spec.cellcount[2]));
-  combine(std::hash<int>{}(ne));
-
-  double inv_d[3] = {
-      (minmax[3] - minmax[0] > mjMINVAL) ? 1.0 / (minmax[3] - minmax[0]) : 0.0,
-      (minmax[4] - minmax[1] > mjMINVAL) ? 1.0 / (minmax[4] - minmax[1]) : 0.0,
-      (minmax[5] - minmax[2] > mjMINVAL) ? 1.0 / (minmax[5] - minmax[2]) : 0.0,
-  };
-  auto qcoord = [](double u) { return static_cast<std::int64_t>(std::llround(u * 1e9)); };
-
-  int nvpe = fdim + 1;
-  for (int e = 0; e < ne; e++) {
-    int vids[4];
-    for (int v = 0; v < nvpe; v++) { vids[v] = elems[e * nvpe + v]; }
-    if (fdim == 3) { std::sort(vids, vids + 4); }
-    for (int v = 0; v < nvpe; v++) {
-      int vid = vids[v];
-      combine(std::hash<int>{}(vid));
-      for (int d = 0; d < 3; d++) {
-        double u = (vpos[3 * vid + d] - minmax[d]) * inv_d[d];
-        combine(std::hash<std::int64_t>{}(qcoord(u)));
-      }
-    }
+// build canonical FCM signature preserving aspect ratio and triangle winding;
+// returns false if inputs are out of quantizable range so caching is skipped
+bool BuildFcmCacheSig(const double* vpos,
+                      const int*    elems,
+                      int           ne,
+                      int           fdim,
+                      int           order,
+                      const int     cellcount[3],
+                      const double  minmax[6],
+                      FcmCacheSig*  out) {
+  if (fdim < 1 || fdim > 3) { return false; }
+  double dx = minmax[3] - minmax[0];
+  double dy = minmax[4] - minmax[1];
+  double dz = minmax[5] - minmax[2];
+  if (!std::isfinite(dx) ||
+      !std::isfinite(dy) ||
+      !std::isfinite(dz) ||
+      dx <= mjMINVAL ||
+      dy <= mjMINVAL ||
+      dz <= mjMINVAL) {
+    return false;
+  }
+  double max_ext = std::max({dx, dy, dz});
+  int    nvpe    = fdim + 1;
+  int    max_vid = -1;
+  for (int i = 0; i < ne * nvpe; ++i) {
+    if (elems[i] < 0) { return false; }
+    if (elems[i] > max_vid) { max_vid = elems[i]; }
   }
 
-  return "flex_fcm:" + std::to_string(hash);
+  out->fdim      = fdim;
+  out->order     = std::max(1, order);
+  out->cellcount = {cellcount[0], cellcount[1], cellcount[2]};
+  out->ne        = ne;
+  out->aspect    = {
+      QuantizePositive(dx / max_ext),
+      QuantizePositive(dy / max_ext),
+      QuantizePositive(dz / max_ext),
+  };
+  // IsClosedSurfaceMesh (fdim == 2) and integrate_tet_collection (fdim >= 2)
+  // clamp their weld scale floor to 1e-6; distinguish tiny sub-micron meshes
+  // from uniformly scaled >= 1e-6 copies
+  out->submicron_scale =
+      (fdim >= 2 && max_ext < 1e-6) ? QuantizePositive(max_ext) : QuantizedPositive{};
+
+  double inv_d[3] = {1.0 / dx, 1.0 / dy, 1.0 / dz};
+  out->elems.clear();
+  out->elems.reserve(static_cast<std::size_t>(ne) * nvpe);
+  out->coords.clear();
+  std::vector<int> remap(static_cast<std::size_t>(max_vid) + 1, -1);
+  int              next_id = 0;
+
+  for (int e = 0; e < ne; ++e) {
+    int vids[4];
+    for (int v = 0; v < nvpe; ++v) { vids[v] = elems[e * nvpe + v]; }
+    if (fdim == 3) { std::sort(vids, vids + 4); }
+    for (int v = 0; v < nvpe; ++v) {
+      int vid = vids[v];
+      int rid = remap[vid];
+      if (rid < 0) {
+        std::int64_t qc[3];
+        for (int d = 0; d < 3; ++d) {
+          double u = (vpos[3 * vid + d] - minmax[d]) * inv_d[d];
+          if (!std::isfinite(u) || std::abs(u) > 1e8) { return false; }
+          qc[d] = static_cast<std::int64_t>(std::llround(u * 1e9));
+        }
+        rid        = next_id++;
+        remap[vid] = rid;
+        out->coords.push_back(qc[0]);
+        out->coords.push_back(qc[1]);
+        out->coords.push_back(qc[2]);
+      }
+      out->elems.push_back(rid);
+    }
+  }
+  return true;
 }
 
-
-bool mjCFlex::LoadCachedFcmGeometry(const std::string& key) {
-  mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
-  if (!cache) return false;
-
-  auto load_fn = [this](const void* data) {
+bool LoadFcmFromCache(mjCCache*                         cache,
+                      const std::string&                key,
+                      const FcmCacheSig&                sig,
+                      std::vector<bool>&                cell_empty,
+                      std::vector<bool>&                cell_full,
+                      std::vector<double>&              cell_vol,
+                      std::vector<std::vector<double>>& cell_alphas) {
+  auto load_fn = [&](const void* data) {
     const auto* cached = static_cast<const CachedFcmGeometry*>(data);
-    cell_empty         = cached->cell_empty;
-    cell_full          = cached->cell_full;
-    cell_vol           = cached->cell_vol;
-    cell_alphas        = cached->cell_alphas;
+    if (!(cached->sig == sig)) { return false; }
+    cell_empty  = cached->cell_empty;
+    cell_full   = cached->cell_full;
+    cell_vol    = cached->cell_vol;
+    cell_alphas = cached->cell_alphas;
     return true;
   };
-
   mjResource dummy_resource = MakeFlexCacheResource(key);
-  return cache->PopulateData(key, &dummy_resource, load_fn);
+  return cache->PopulateData(key, &dummy_resource, load_fn, &mjCCacheTag::kFlexFcm);
 }
 
-
-void mjCFlex::CacheFcmGeometry(const std::string& key) {
-  mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
+void StoreFcmInCache(mjCCache*                               cache,
+                     const std::string&                      key,
+                     FcmCacheSig&&                           sig,
+                     const std::vector<bool>&                cell_empty,
+                     const std::vector<bool>&                cell_full,
+                     const std::vector<double>&              cell_vol,
+                     const std::vector<std::vector<double>>& cell_alphas) {
   if (!cache || cache->Capacity() == 0 || cell_empty.empty()) return;
 
   auto* cached        = new CachedFcmGeometry();
+  cached->sig         = std::move(sig);
   cached->cell_empty  = cell_empty;
   cached->cell_full   = cell_full;
   cached->cell_vol    = cell_vol;
   cached->cell_alphas = cell_alphas;
 
   std::size_t size = sizeof(*cached) +
+                     cached->sig.ExtraBytes() +
                      cell_empty.size() / 8 +
                      cell_full.size() / 8 +
                      sizeof(double) * cell_vol.size() +
@@ -3884,7 +4036,81 @@ void mjCFlex::CacheFcmGeometry(const std::string& key) {
   });
 
   mjResource dummy_resource = MakeFlexCacheResource(key);
-  cache->Insert("", key, &dummy_resource, cached_data, size);
+  cache->Insert("", key, &dummy_resource, cached_data, size, &mjCCacheTag::kFlexFcm);
+}
+
+StiffnessCacheView MakeStiffnessView(double                                  young,
+                                     double                                  poisson,
+                                     int                                     order,
+                                     const int                               cellcount[3],
+                                     bool                                    has_strain_eq,
+                                     const std::vector<double>&              nodexpos_local,
+                                     const std::vector<bool>&                cell_empty,
+                                     const std::vector<std::vector<double>>& cell_alphas) {
+  return {
+      has_strain_eq ? 1e1 : young,
+      has_strain_eq ? 0.3 : poisson,
+      order,
+      {cellcount[0], cellcount[1], cellcount[2]},
+      has_strain_eq,
+      nodexpos_local,
+      cell_empty,
+      cell_alphas,
+  };
+}
+
+}  // namespace
+
+
+bool mjCFlex::LoadCachedStiffness(const std::vector<double>& nodexpos_local) {
+  mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
+  if (!cache || cache->Capacity() == 0) return false;
+
+  StiffnessCacheView view = MakeStiffnessView(young,
+                                              poisson,
+                                              spec.order,
+                                              spec.cellcount,
+                                              has_strain_eq,
+                                              nodexpos_local,
+                                              cell_empty,
+                                              cell_alphas);
+
+  std::string key     = view.DigestKey();
+  auto        load_fn = [this, &view](const void* data) {
+    const auto* cached = static_cast<const CachedStiffness*>(data);
+    if (!view.Matches(cached->sig)) { return false; }
+    stiffness = cached->stiffness;
+    return true;
+  };
+
+  mjResource dummy_resource = MakeFlexCacheResource(key);
+  return cache->PopulateData(key, &dummy_resource, load_fn, &mjCCacheTag::kFlexStiffness);
+}
+
+
+void mjCFlex::CacheStiffness(const std::vector<double>& nodexpos_local) {
+  mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
+  if (!cache || cache->Capacity() == 0 || stiffness.empty()) return;
+
+  StiffnessCacheView view = MakeStiffnessView(young,
+                                              poisson,
+                                              spec.order,
+                                              spec.cellcount,
+                                              has_strain_eq,
+                                              nodexpos_local,
+                                              cell_empty,
+                                              cell_alphas);
+
+  auto*       cached = new CachedStiffness{view.ToOwned(), stiffness};
+  std::string key    = view.DigestKey();
+  std::size_t size = sizeof(*cached) + cached->sig.ExtraBytes() + sizeof(double) * stiffness.size();
+
+  std::shared_ptr<const void> cached_data(cached, [](const void* data) {
+    delete static_cast<const CachedStiffness*>(data);
+  });
+
+  mjResource dummy_resource = MakeFlexCacheResource(key);
+  cache->Insert("", key, &dummy_resource, cached_data, size, &mjCCacheTag::kFlexStiffness);
 }
 
 
@@ -5553,9 +5779,6 @@ void mjCFlex::ComputeCellEmpty(
   int nvpe = fdim + 1;
   if (nvpe <= 0 || ne <= 0) { return; }
 
-  std::string fcm_cache_key = ComputeFcmCacheKey(vpos, elems, ne, fdim, minmax);
-  if (LoadCachedFcmGeometry(fcm_cache_key)) { return; }
-
   auto cellIdxLo = [](double coord, double lo, double d, int nc) {
     if (d <= 0) return 0;
     double eps = 1e-9 * d;
@@ -5602,6 +5825,26 @@ void mjCFlex::ComputeCellEmpty(
       }
     }
     return;
+  }
+
+  mjCCache*   cache     = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
+  bool        use_cache = false;
+  FcmCacheSig fcm_sig;
+  std::string fcm_cache_key;
+  if (cache != nullptr &&
+      cache->Capacity() > 0 &&
+      BuildFcmCacheSig(vpos, elems, ne, fdim, spec.order, spec.cellcount, minmax, &fcm_sig)) {
+    fcm_cache_key = fcm_sig.DigestKey();
+    if (LoadFcmFromCache(cache,
+                         fcm_cache_key,
+                         fcm_sig,
+                         cell_empty,
+                         cell_full,
+                         cell_vol,
+                         cell_alphas)) {
+      return;
+    }
+    use_cache = true;
   }
 
   double hx = dx / cx;
@@ -6026,7 +6269,15 @@ void mjCFlex::ComputeCellEmpty(
             v2 = vpos + 3 * elems[3 * e + 1];
             v3 = vpos + 3 * elems[3 * e + 2];
           });
-      CacheFcmGeometry(fcm_cache_key);
+      if (use_cache) {
+        StoreFcmInCache(cache,
+                        fcm_cache_key,
+                        std::move(fcm_sig),
+                        cell_empty,
+                        cell_full,
+                        cell_vol,
+                        cell_alphas);
+      }
       return;
     }
 
@@ -6379,7 +6630,15 @@ void mjCFlex::ComputeCellEmpty(
       cell_vol[c]   = empty ? 0.0 : 1.0;
     }
   }
-  CacheFcmGeometry(fcm_cache_key);
+  if (use_cache) {
+    StoreFcmInCache(cache,
+                    fcm_cache_key,
+                    std::move(fcm_sig),
+                    cell_empty,
+                    cell_full,
+                    cell_vol,
+                    cell_alphas);
+  }
 }
 
 

@@ -29,6 +29,15 @@
 
 typedef std::function<bool(const void*)> mjCDataFunc;
 
+// distinct RTTI-free caller type tags for built-in mjCCache asset types
+namespace mjCCacheTag {
+inline constexpr char kMesh          = 'm';
+inline constexpr char kHField        = 'h';
+inline constexpr char kTexture       = 't';
+inline constexpr char kFlexFcm       = 'f';
+inline constexpr char kFlexStiffness = 's';
+}  // namespace mjCCacheTag
+
 // An entry stored in mjCCache.
 //
 // Each mjCAsset is used to store raw and/or processed data loaded from a
@@ -42,8 +51,13 @@ class mjCAsset {
            std::string                 id,
            const mjResource*           resource,
            std::shared_ptr<const void> data,
-           std::size_t                 size)
-      : id_(id), timestamp_(resource->timestamp), size_(size), data_(std::move(data)) {
+           std::size_t                 size,
+           const void*                 type_tag)
+      : id_(id),
+        timestamp_(resource->timestamp),
+        size_(size),
+        data_(std::move(data)),
+        type_tag_(type_tag) {
     AddReference(modelname);
   }
 
@@ -55,6 +69,7 @@ class mjCAsset {
 
   const std::string& Timestamp() const { return timestamp_; }
   const std::string& Id() const { return id_; }
+  const void*        TypeTag() const { return type_tag_; }
   std::size_t        InsertNum() const { return insert_num_; }
   std::size_t        AccessCount() const { return access_count_; }
 
@@ -69,8 +84,9 @@ class mjCAsset {
   void RemoveReference(const std::string& xml_file) { references_.erase(xml_file); }
 
   void ReplaceData(const mjCAsset& other) {
-    data_ = other.data_;
-    size_ = other.size_;
+    data_     = other.data_;
+    size_     = other.size_;
+    type_tag_ = other.type_tag_;
   }
 
   bool HasReferences() const { return !references_.empty(); }
@@ -89,12 +105,13 @@ class mjCAsset {
   const void*                  Data() const { return data_.get(); }
   const std::set<std::string>& References() const { return references_; }
 
-  std::string                 id_;                // unique id associated with asset
-  std::string                 timestamp_;         // opaque timestamp of asset
-  std::size_t                 insert_num_;        // number when asset was inserted
-  std::size_t                 access_count_ = 0;  // incremented when getting 0th block
-  std::size_t                 size_         = 0;  // how many bytes taken up by the asset
-  std::shared_ptr<const void> data_;              // actual data of the asset
+  std::string                 id_;                  // unique id associated with asset
+  std::string                 timestamp_;           // opaque timestamp of asset
+  std::size_t                 insert_num_;          // number when asset was inserted
+  std::size_t                 access_count_ = 0;    // incremented when getting 0th block
+  std::size_t                 size_         = 0;    // how many bytes taken up by the asset
+  std::shared_ptr<const void> data_;                // actual data of the asset
+  const void*                 type_tag_ = nullptr;  // required RTTI-free caller type tag
 
   // list of models referencing this asset
   std::set<std::string> references_;
@@ -128,15 +145,21 @@ class mjCCache {
   const std::string* HasAsset(const std::string& id);
 
   // inserts an asset into the cache; if an asset with the same id is already
-  // present, its data and timestamp are replaced
+  // present, its data and timestamp are replaced; requires a non-null type_tag
+  // and refuses to alias or overwrite an entry with a different type_tag
   bool Insert(const std::string&          modelname,
               const std::string&          id,
               const mjResource*           resource,
               std::shared_ptr<const void> data,
-              std::size_t                 size);
+              std::size_t                 size,
+              const void*                 type_tag);
 
-  // populate data from the cache into the given function
-  bool PopulateData(const std::string& id, const mjResource* resource, mjCDataFunc fn);
+  // populate data from the cache into the given function; returns false if
+  // type_tag is null or the entry is missing, modified, or tagged differently
+  bool PopulateData(const std::string& id,
+                    const mjResource*  resource,
+                    mjCDataFunc        fn,
+                    const void*        type_tag);
 
   // deletes the asset from the cache with the given id
   void DeleteAsset(const std::string& id);

@@ -1329,14 +1329,9 @@ class mjCFlex : public mjCFlex_, private mjsFlex {
   std::vector<double> ComputeUnrotatedNodePositions(const std::vector<double>& nodexpos,
                                                     double* R0_out = nullptr) const;
 
-  // stiffness and FCM geometry caching
-  std::string ComputeStiffnessCacheKey(const std::vector<double>& nodexpos_local) const;
-  bool        LoadCachedStiffness(const std::vector<double>& nodexpos_local);
-  void        CacheStiffness(const std::vector<double>& nodexpos_local);
-  std::string ComputeFcmCacheKey(
-      const double* vpos, const int* elems, int ne, int fdim, const double minmax[6]) const;
-  bool LoadCachedFcmGeometry(const std::string& key);
-  void CacheFcmGeometry(const std::string& key);
+  // stiffness caching
+  bool LoadCachedStiffness(const std::vector<double>& nodexpos_local);
+  void CacheStiffness(const std::vector<double>& nodexpos_local);
 };
 
 

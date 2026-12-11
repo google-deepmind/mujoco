@@ -618,7 +618,7 @@ void mjCMesh::CacheMesh(mjCCache* cache, const mjResource* resource) {
         const mjCMesh* mesh = static_cast<const mjCMesh*>(data);
         delete mesh;
       });
-  cache->Insert("", CacheId(resource), resource, cached_data, size);
+  cache->Insert("", CacheId(resource), resource, cached_data, size, &mjCCacheTag::kMesh);
 }
 
 
@@ -1266,7 +1266,7 @@ bool mjCMesh::LoadCachedMesh(mjCCache* cache, const mjResource* resource) {
   };
 
   // check that cached asset has all data
-  return cache->PopulateData(CacheId(resource), resource, process_mesh);
+  return cache->PopulateData(CacheId(resource), resource, process_mesh, &mjCCacheTag::kMesh);
 }
 
 

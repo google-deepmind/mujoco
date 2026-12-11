@@ -31,6 +31,7 @@ mjCAsset mjCAsset::Copy(const mjCAsset& other) {
   asset.timestamp_ = other.Timestamp();
   asset.data_      = other.data_;
   asset.size_      = other.size_;
+  asset.type_tag_  = other.type_tag_;
   return asset;
 }
 
@@ -70,7 +71,9 @@ bool mjCCache::Insert(const std::string&          modelname,
                       const std::string&          id,
                       const mjResource*           resource,
                       std::shared_ptr<const void> data,
-                      std::size_t                 size) {
+                      std::size_t                 size,
+                      const void*                 type_tag) {
+  if (!type_tag) { return false; }
   // skip un-checkable resources so dead entries cannot pollute the cache
   if (resource == nullptr || mju_isModifiedResource(resource, resource->timestamp) != 0) {
     return false;
@@ -80,10 +83,11 @@ bool mjCCache::Insert(const std::string&          modelname,
 
   auto it = lookup_.find(id);
   if (it != lookup_.end()) {
-    mjCAsset*   asset_ptr = &(it->second);
+    mjCAsset* asset_ptr = &(it->second);
+    if (asset_ptr->TypeTag() != type_tag) { return false; }
     std::size_t base_size = size_ - asset_ptr->BytesCount();
     if (size > capacity_ || base_size > capacity_ - size) { return false; }
-    mjCAsset asset(modelname, id, resource, std::move(data), size);
+    mjCAsset asset(modelname, id, resource, std::move(data), size, type_tag);
     models_[modelname].insert(asset_ptr);  // add it for the model
     asset_ptr->AddReference(modelname);
     asset_ptr->SetTimestamp(asset.Timestamp());
@@ -95,7 +99,7 @@ bool mjCCache::Insert(const std::string&          modelname,
   // check if asset is too large to fit in the cache
   if (size > capacity_ || size_ > capacity_ - size) { return false; }
 
-  mjCAsset  asset(modelname, id, resource, std::move(data), size);
+  mjCAsset  asset(modelname, id, resource, std::move(data), size, type_tag);
   mjCAsset* asset_ptr = &(lookup_.emplace(id, std::move(asset)).first->second);
 
   // new asset
@@ -109,7 +113,11 @@ bool mjCCache::Insert(const std::string&          modelname,
 
 // populate data from the cache into the given function, return true if data was
 // copied
-bool mjCCache::PopulateData(const std::string& id, const mjResource* resource, mjCDataFunc fn) {
+bool mjCCache::PopulateData(const std::string& id,
+                            const mjResource*  resource,
+                            mjCDataFunc        fn,
+                            const void*        type_tag) {
+  if (!type_tag) { return false; }
   if (resource == nullptr ||
       resource->provider == nullptr ||
       resource->provider->modified == nullptr) {
@@ -119,6 +127,7 @@ bool mjCCache::PopulateData(const std::string& id, const mjResource* resource, m
   std::lock_guard<std::mutex> lock(mutex_);
   auto                        it = lookup_.find(id);
   if (it == lookup_.end()) { return false; }
+  if (it->second.TypeTag() != type_tag) { return false; }
 
   if (mju_isModifiedResource(resource, it->second.Timestamp().c_str())) { return false; }
 

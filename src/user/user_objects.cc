@@ -5744,7 +5744,10 @@ void mjCHField::Compile(const mjVFS* vfs) {
     // try loading from cache
     if (cache &&
         mjCCache::HasTimestamp(resource) &&
-        cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
+        cache->PopulateData(GetCacheId(resource, asset_type),
+                            resource,
+                            callback,
+                            &mjCCacheTag::kHField)) {
       mju_closeResource(resource);
     } else {
       try {
@@ -5766,7 +5769,12 @@ void mjCHField::Compile(const mjVFS* vfs) {
         cached_hfield->data = this->data;
         std::size_t size    = sizeof(CachedHField) + this->data.size() * sizeof(float);
         std::shared_ptr<CachedHField> cached_data{cached_hfield};
-        cache->Insert("", GetCacheId(resource, asset_type), resource, cached_data, size);
+        cache->Insert("",
+                      GetCacheId(resource, asset_type),
+                      resource,
+                      cached_data,
+                      size,
+                      &mjCCacheTag::kHField);
       }
       mju_closeResource(resource);
     }
@@ -6303,7 +6311,10 @@ void mjCTexture::LoadFlip(std::string             filename,
   mjResource* resource    = LoadResource(owning_spec->modelfiledir->c_str(), filename, vfs);
   if (cache &&
       mjCCache::HasTimestamp(resource) &&
-      cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
+      cache->PopulateData(GetCacheId(resource, asset_type),
+                          resource,
+                          callback,
+                          &mjCCacheTag::kTexture)) {
     mju_closeResource(resource);
     return;
   }
@@ -6328,7 +6339,12 @@ void mjCTexture::LoadFlip(std::string             filename,
     cached_texture->image             = image;
     std::size_t                  size = sizeof(CachedImage) + image.size();
     std::shared_ptr<CachedImage> cached_data{cached_texture};
-    cache->Insert("", GetCacheId(resource, asset_type), resource, cached_data, size);
+    cache->Insert("",
+                  GetCacheId(resource, asset_type),
+                  resource,
+                  cached_data,
+                  size,
+                  &mjCCacheTag::kTexture);
   }
   mju_closeResource(resource);
 }
