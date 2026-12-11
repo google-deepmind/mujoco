@@ -202,6 +202,40 @@ void mji_cross(mjtNum* restrict res, const mjtNum a[3], const mjtNum b[3]) {
 }
 
 
+// res = res*scl1 + vec*scl2
+static inline
+void mju_addToSclScl(mjtNum* res, const mjtNum* vec, mjtNum scl1, mjtNum scl2, int n) {
+  int i = 0;
+  int n_4 = n - 4;
+
+  // vector part
+  if (n_4 >= 0) {
+    mjtNum4 sclpar1 = v4_splat(scl1);
+    mjtNum4 sclpar2 = v4_splat(scl2);
+
+    while (i <= n_4) {
+      mjtNum4 val1 = v4_mul(v4_load(res + i), sclpar1);
+      mjtNum4 val2 = v4_mul(v4_load(vec + i), sclpar2);
+      v4_store(res + i, v4_add(val1, val2));
+      i += 4;
+    }
+  }
+
+  // process remaining
+  int n_i = n - i;
+  if (n_i == 3) {
+    res[i] = res[i]*scl1 + vec[i]*scl2;
+    res[i+1] = res[i+1]*scl1 + vec[i+1]*scl2;
+    res[i+2] = res[i+2]*scl1 + vec[i+2]*scl2;
+  } else if (n_i == 2) {
+    res[i] = res[i]*scl1 + vec[i]*scl2;
+    res[i+1] = res[i+1]*scl1 + vec[i+1]*scl2;
+  } else if (n_i == 1) {
+    res[i] = res[i]*scl1 + vec[i]*scl2;
+  }
+}
+
+
 #ifdef __cplusplus
   }  // extern "C"
   #undef restrict

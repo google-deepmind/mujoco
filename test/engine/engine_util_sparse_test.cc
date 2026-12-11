@@ -15,6 +15,8 @@
 // Tests for engine/engine_util_sparse.c
 
 #include "src/engine/engine_util_sparse.h"
+#include "src/engine/engine_inline.h"
+#include "src/engine/engine_util_misc.h"
 
 #include <array>
 #include <cstddef>

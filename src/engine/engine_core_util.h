@@ -42,6 +42,16 @@ MJAPI int mj_isDual(const mjModel* m);
 // return 1 if body is the root of a free rigid subtree: a free joint with fixed descendants
 mjtBool mj_isFreeBody(const mjModel* m, int body);
 
+// return 1 if the 3 translational cdof axes starting at dof da form the 3x3 identity matrix
+static inline int mju_cdofSlideIsEye(const mjtNum* cdof, int da) {
+  const mjtNum* c0 = cdof + 6*(da+0) + 3;
+  const mjtNum* c1 = cdof + 6*(da+1) + 3;
+  const mjtNum* c2 = cdof + 6*(da+2) + 3;
+  return c0[0] == 1 && c0[1] == 0 && c0[2] == 0 &&
+         c1[0] == 0 && c1[1] == 1 && c1[2] == 0 &&
+         c2[0] == 0 && c2[1] == 0 && c2[2] == 1;
+}
+
 
 //-------------------------- Jacobian-related ------------------------------------------------------
 

@@ -815,6 +815,8 @@ cc_test(
     cxxopts = ["-std=c++20"],
     deps = [
         "//:libmujoco_hdrs",
+        "//src/engine:engine_inline",
+        "//src/engine:engine_util_misc",
         "//src/engine:engine_util_sparse",
         "//test:fixture",
         "@googletest//:gtest_main",
@@ -879,6 +881,7 @@ cc_test(
     deps = [
         "//:libmujoco_hdrs",
         "//src/engine:engine_util_misc",
+        "//src/engine:engine_util_sparse",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
