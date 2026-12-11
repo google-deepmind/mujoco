@@ -1516,6 +1516,35 @@ Euler integrator, semi-implicit in velocity.
         ['c', 'd'],
     )
 
+  def test_enum_eq_numpy_int(self):
+    # Regression test for pybind/pybind11#6192: enums with an unsigned
+    # underlying type compared unequal to numpy integers on the right.
+    for enum_value in (
+        mujoco.mjtJoint.mjJNT_HINGE,
+        mujoco.mjtGeom.mjGEOM_NONE,
+        mujoco.mjtSleepState.mjS_STATIC,  # Signed underlying type (-1).
+    ):
+      for dtype in (np.int32, np.int64, np.uint8, np.uint32):
+        if int(enum_value) < 0 and np.issubdtype(dtype, np.unsignedinteger):
+          continue
+        if int(enum_value) > np.iinfo(dtype).max:
+          continue
+        x = dtype(int(enum_value))
+        with self.subTest(enum=repr(enum_value), dtype=dtype.__name__):
+          self.assertTrue(enum_value == x)
+          self.assertTrue(x == enum_value)
+          self.assertFalse(enum_value != x)
+          self.assertIn(x, (enum_value,))
+          self.assertFalse(enum_value == dtype(int(enum_value) + 1))
+    model = mujoco.MjModel.from_xml_string(
+        '<mujoco><worldbody><body><joint type="hinge"/><geom size="1"/>'
+        '</body></worldbody></mujoco>'
+    )
+    self.assertIn(
+        model.jnt_type[0],
+        (mujoco.mjtJoint.mjJNT_HINGE, mujoco.mjtJoint.mjJNT_SLIDE),
+    )
+
   def test_enum_ops(self):
     # Note: when modifying this test, make sure the enum value is an odd number
     #       so that the division tests are correctly exercised.
