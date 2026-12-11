@@ -304,6 +304,7 @@ cc_test(
         "//src/engine:engine_derivative_fd",
         "//src/engine:engine_forward",
         "//src/engine:engine_io",
+        "//src/engine:engine_step",
         "//src/engine:engine_util_blas",
         "//src/engine:engine_util_sparse",
         "//test:fixture",

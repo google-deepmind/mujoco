@@ -34,6 +34,7 @@
 #include "src/engine/engine_derivative_fd.h"
 #include "src/engine/engine_forward.h"
 #include "src/engine/engine_io.h"
+#include "src/engine/engine_step.h"
 #include "src/engine/engine_util_blas.h"
 #include "src/engine/engine_util_sparse.h"
 #include "test/engine/flex_test_fixture.h"
