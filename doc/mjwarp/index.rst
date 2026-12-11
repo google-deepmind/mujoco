@@ -63,9 +63,10 @@ Complex scenes
 --------------
 
 MJWarp scales better than MJX for scenes with many geoms or degrees of freedom, but not as well as MuJoCo for single
-large kinematic trees. MJWarp can scale to scenes with hundreds of degrees of freedom as long as
-:ref:`sleeping <Sleeping>` is enabled and the scene can be partitioned into independent islands with dormant bodies.
-Improving performance for single connected mechanisms beyond ~60 DoFs remains an active priority.
+large kinematic trees. For scenes composed of multiple independent bodies or robots, the :ref:`island solver
+<mjwIsland>` solves each constraint island separately (even when all bodies are awake), and enabling
+:ref:`sleeping <Sleeping>` skips dormant trees entirely. Improving performance for single connected mechanisms beyond
+~60 DoFs remains an active priority.
 
 .. TODO(robotic-simulation): add graph for ngeom and nv scaling
 
@@ -297,8 +298,9 @@ simulation.
   :class: note
 
   In :ref:`MJX<mjx>` these solver parameters are key for controlling simulation performance. With MJWarp, in contrast,
-  once all worlds have converged the solver can early exit and avoid unnecessary computation. As a result, the values
-  of these settings have comparatively less impact on performance.
+  each island group exits independently once it converges under the :ref:`island solver <mjwIsland>` (and each world
+  early-exits on the world solver), avoiding unnecessary computation. As a result, the values of these settings have
+  comparatively less impact on performance.
 
 Contact sensor matching
 -----------------------
@@ -367,100 +369,76 @@ total contacts with per-collider contacts: mesh-mesh: 30 (CCD), ellipsoid-ellips
 Large scenes
 ------------
 
-Simulating scenes with many DoFs (i.e., `nv`) can be computationally
-expensive. However, in many scenarios, a significant portion of the scene may
-be stationary. MJWarp can put stationary objects to *sleep* (see
-:ref:`Sleeping`), excluding them from the working set of many of its
-calculations. Furthermore, MJWarp groups bodies into independent
-:ref:`islands <soIsland>`; if all bodies in an island are stationary, the
-entire island is put to sleep. Currently, both the collision pipeline and the
-constraint solver benefit from sleeping, and more sleeping-aware components
-may be added in the future.
+Simulating scenes with many DoFs (``nv``) as a single coupled problem is expensive when bodies or robots interact only
+locally or remain stationary. MJWarp partitions constraints into independent :ref:`islands <soIsland>` and also supports
+:ref:`sleeping <Sleeping>` to exclude dormant trees from collision detection and constraint solving.
 
-Compact solver
-~~~~~~~~~~~~~~
+.. _mjwIsland:
 
-To optimize performance in scenes with many total DoFs but a relatively
-small number of active DoFs (typically fewer than 64, such as two robot
-arms with grippers (16 DoFs) and 8 active objects (48 DoFs)), MJWarp
-provides a **compact solver** that leverages this sleeping mechanism:
+Island solver
+~~~~~~~~~~~~~
 
-1. Identifies the set of active DOFs for each world, determined from the active islands.
-2. **Compacts** these active DOFs into a single, contiguous dense workspace of a known maximum size (``nvmax``).
-3. Executes the constraint solver (Newton) using GPU-optimized tile operations (such as blocked Cholesky
-   factorization) of fixed size on this compacted space.
-4. Scatters the results back to the global state, freezing the inactive DOFs.
+As in MuJoCo, MJWarp enables the island solver by default. For each world, active constraint islands are discovered from
+constraints, merged with neighboring small islands into compact groups, and solved as separate Newton problems (for both
+pyramidal and elliptic cones) in a per-group megakernel. Each group factors a Hessian sized to its own DoFs and stops
+iterating as soon as it converges.
 
-By using a fixed-size compacted workspace, the solver avoids GPU thread divergence and leverages
-high-performance tensor/matrix operations optimized for fixed tile sizes.
+The island solver also handles sleeping models directly, replacing the removed compact solver (``nvmax`` is accepted
+with a ``DeprecationWarning`` and ignored; ``dense_compact`` and the compacted ``c*`` ``Data`` fields are removed). With
+sleeping enabled, sleeping trees are excluded from all islands so only awake islands are solved—no ``nvmax`` sizing is
+required.
 
-.. rubric:: Enabling the compact solver
+.. code-block:: xml
 
-1. Enable the Newton solver:
+   <mujoco>
+     <option>
+       <!-- enable sleeping (requires the default Newton solver) -->
+       <flag sleep="enable"/>
+     </option>
+   </mujoco>
 
-   - Via XML:
+.. code-block:: python
 
-     .. code-block:: xml
-
-        <option solver="Newton"/>
-
-   - Via Python ``MjSpec``:
-
-     .. code-block:: python
-
-        spec = mujoco.MjSpec()
-        spec.option.solver = mujoco.mjtSolver.mjSOL_NEWTON
-
-2. Enable sleep:
-
-   - Via XML:
-
-     .. code-block:: xml
-
-        <option>
-          <flag sleep="enable"/>
-        </option>
-
-   - Via Python ``MjSpec``:
-
-     .. code-block:: python
-
-        spec = mujoco.MjSpec()
-        spec.option.enableflags |= mujoco.mjtEnableBit.mjENBL_SLEEP
-
-3. Specify the maximum expected active DOFs for any world (``nvmax``) when allocating data. This sizes the
-   compacted workspace.
-
-   - In Python:
-
-     .. code-block:: python
-
-        # Allocate data with a maximum of 64 active DOFs per world
-        d = mjw.make_data(mjm, nworld=2048, nvmax=64)
-
-   - Via the command line:
-
-     .. code-block:: shell
-
-        mjwarp-testspeed scene.xml --nvmax=64
-
-   If ``nvmax`` is not specified, it defaults to the full number of DOFs (``nv``). Sizing ``nvmax``
-   to a tight upper bound of the expected active DOFs significantly reduces GPU memory usage and improves
-   throughput.
-
-.. TODO(taylorhowell): update example with correct island cycles initialization
-
-4. When setting ``nvmax < nv`` it is recommended to initialize all trees to asleep in order to avoid initial dof
-   overflow.
-
-   .. code-block:: python
-
-      d.tree_asleep.assign(np.array(np.arange(mjm.ntree, dtype=np.int32)), dtype=np.int32)
+   spec = mujoco.MjSpec()
+   spec.option.enableflags |= mujoco.mjtEnableBit.mjENBL_SLEEP
 
 .. note::
-   Consider increasing the sleep tolerance setting (e.g., ``sleep_tolerance="0.01"`` in XML options or
-   ``spec.option.sleep_tolerance = 0.01`` in Python) from its default value (0.001) to more quickly
-   sleep objects.
+   Consider increasing ``sleep_tolerance`` (for example, ``sleep_tolerance="0.01"`` instead of the default ``0.001``) to
+   put stationary objects to sleep sooner.
+
+For tightly coupled scenes up to 48 DoFs (the single-tile Hessian limit; non-sleeping models with ``nv <= 32`` already
+fall back automatically) or unconstrained batches, disabling the island solver via :ref:`mjDSBL_ISLAND <mjtDisablebit>`
+can be faster:
+
+.. code-block:: xml
+
+   <mujoco>
+     <option>
+       <flag island="disable"/>
+     </option>
+   </mujoco>
+
+.. code-block:: python
+
+   spec = mujoco.MjSpec()
+   spec.option.disableflags |= mujoco.mjtDisableBit.mjDSBL_ISLAND
+
+.. rubric:: Fallback to the world solver
+
+MJWarp falls back to solving each world as a single Newton or CG problem when any of the following hold. Sleeping still
+requires Newton (:func:`mjw.put_model <mujoco_warp.put_model>` raises ``ValueError`` otherwise); when a sleeping Newton
+model takes the fallback path, sleeping DoFs are held at rest:
+
+- :ref:`mjDSBL_ISLAND <mjtDisablebit>` is set, ``njmax == 0``, or ``ntree == 0``.
+- Sleeping is disabled and either ``nv <= 32`` (matching the 32-DoF small-island grouping cap) or ``ntree <= 1``.
+- The model uses a non-Newton solver, a dense constraint Jacobian (``jacobian="auto"`` selects sparse for ``nv > 32``),
+  flexes (``nflex > 0``), ``integrator="discrete"``, actuators with body transmission, ``noslip_iterations > 0`` (dual
+  or primal), or any non-``NONE`` :attr:`Option.deterministic <mujoco_warp.Option.deterministic>` flag.
+- :func:`mjw.solve <mujoco_warp.solve>` is called directly on constraint rows not built in island order (for example,
+  immediately after :func:`mjw.put_data <mujoco_warp.put_data>`).
+
+Explicit ``jacobian="dense"`` with ``nv > 60`` is an error rather than a fallback
+(:func:`mjw.put_model <mujoco_warp.put_model>` raises ``ValueError``, including with sleeping enabled).
 
 .. _mjwOverflow:
 
@@ -468,8 +446,10 @@ Overflow detection
 ------------------
 
 MJWarp relies on fixed-size buffer allocations (`nconmax`_ / `naconmax`_, `njmax`_, ``nccdmax`` / ``naccdmax``,
-``nvmax``, :attr:`Option.contact_sensor_maxmatch <mujoco_warp.Option.contact_sensor_maxmatch>`) for high-throughput GPU
+:attr:`Option.contact_sensor_maxmatch <mujoco_warp.Option.contact_sensor_maxmatch>`) for high-throughput GPU
 execution. When simulation demands exceed these pre-allocated limits, an overflow occurs, leading to undefined behavior.
+(The ``nvmax`` argument and :attr:`OverflowType.NVMAX <mujoco_warp.OverflowType.NVMAX>` flag are deprecated and unused;
+sleeping models use the :ref:`island solver <mjwIsland>` directly.)
 MJWarp also detects numerical acceleration instability (:attr:`OverflowType.BADQACC <mujoco_warp.OverflowType.BADQACC>`,
 when ``qacc`` is ``NaN``, ``Inf``, or exceeds ``mjMAXVAL``).
 
@@ -1107,6 +1087,8 @@ uses ``m.opt.deterministic``).
   with the same ``nworld`` (including :ref:`CUDA graph capture <mjwGC>` and replay), provided contact and constraint
   buffers do not :ref:`overflow <mjwOverflow>`. Changing ``nworld`` or the GPU architecture can change thread scheduling
   and reduction grouping. CPU execution (``wp.set_device("cpu")``) is deterministic by default.
+- **Island solver**: Enabling any non-``NONE`` :class:`mjw.DeterminismType <mujoco_warp.DeterminismType>` flag falls
+  back from the :ref:`island solver <mjwIsland>` to the world solver.
 
 .. admonition:: Warmstart state
   :class: note
@@ -1341,6 +1323,23 @@ and the 3x3-block sparse factor does not cover the metric, MuJoCo solves it dire
 parallel Jacobi-preconditioned CG in ``eff_solve`` for non-covered 3D and articulated flexes, since serial per-world
 factorizations or sweeps over large ``nv`` underperform parallel GPU matvecs; both converge to the same
 ``qacc_smooth`` within ``opt.tolerance``.
+
+Constraint islands
+------------------
+
+When the :ref:`island solver <mjwIsland>` is active, behavior differs from MuJoCo in three device-side details:
+
+- **Small-island grouping**: Consecutive small islands are merged into solver groups (up to 32 DoFs, or the model's
+  dense row width when using dense row storage) rather than always solved one island per problem.
+- **Constraint buffer layout**: When ``Data.island_order`` is ``True``, rows in ``Data.efc`` are grouped by island (with
+  contacts last inside each island) rather than ordered globally by constraint type, and small groups store their
+  Jacobian rows densely inside ``Data.efc.J`` with ``efc.J_rownnz == 0``.
+  :func:`mjw.get_data_into <mujoco_warp.get_data_into>` restores MuJoCo's global type ordering and reconstructs
+  ``efc_J`` from both sparse and dense blocks. For awake-vs-sleeping constraints in dense groups, sleeping-tree columns
+  remain zeroed in the reconstructed ``efc_J`` (solving is unaffected because sleeping DoFs are held at rest).
+- **Standalone graph capture**: ``Data.island_order`` is a host flag, so capturing :func:`mjw.solve <mujoco_warp.solve>`
+  separately from :func:`mjw.make_constraint <mujoco_warp.make_constraint>` (or :func:`mjw.step <mujoco_warp.step>`)
+  fixes whichever solver matches ``Data.island_order`` at capture time.
 
 Options
 -------
