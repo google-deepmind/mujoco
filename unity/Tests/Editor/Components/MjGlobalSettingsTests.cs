@@ -103,6 +103,50 @@ public class MjGlobalSettingsGenerationTests {
     Assert.That(_doc.OuterXml, Does.Contain(@"energy="));
     Assert.That(_doc.OuterXml, Does.Contain(@"fwdinv="));
     Assert.That(_doc.OuterXml, Does.Contain(@"multiccd="));
+    Assert.That(_doc.OuterXml, Does.Not.Contain(@"passive="));
+  }
+
+  [Test]
+  public unsafe void ImportedOptionAndFlagCompileInNativeRuntime() {
+    const string xml = @"
+      <mujoco model='ant_minimal'>
+        <option integrator='RK4' timestep='0.01'>
+          <flag passive='disable'/>
+        </option>
+        <custom>
+          <!-- comment inside custom section -->
+          <numeric name='init_qpos' data='0.0 0.0 0.55'/>
+        </custom>
+        <worldbody>
+          <body name='torso' pos='0 0 0.75'>
+            <freejoint name='root'/>
+            <geom name='torso_geom' type='sphere' size='0.25'/>
+          </body>
+        </worldbody>
+      </mujoco>";
+    UnityEngine.Object.DestroyImmediate(_settings.gameObject);
+    var importer = new MjcfImporter();
+    var importedRoot = importer.ImportString(xml, "AntMinimal");
+    try {
+      var importedSettings = importedRoot.GetComponentInChildren<MjGlobalSettings>();
+      Assert.That(importedSettings, Is.Not.Null);
+      Assert.That(
+          importedSettings.GlobalOptions.Flag.Spring, Is.EqualTo(EnableDisableFlag.disable));
+      Assert.That(
+          importedSettings.GlobalOptions.Flag.Damper, Is.EqualTo(EnableDisableFlag.disable));
+
+      MjScene.Instance.CreateScene();
+      Assert.That(MjScene.Instance.Model != null, Is.True);
+      var disableFlags = MjScene.Instance.Model->opt.disableflags;
+      Assert.That(disableFlags & (int)MujocoLib.mjtDisableBit.mjDSBL_SPRING, Is.Not.EqualTo(0));
+      Assert.That(disableFlags & (int)MujocoLib.mjtDisableBit.mjDSBL_DAMPER, Is.Not.EqualTo(0));
+    } finally {
+      UnityEngine.Object.DestroyImmediate(importedRoot);
+      if (MjScene.InstanceExists) {
+        UnityEngine.Object.DestroyImmediate(MjScene.Instance.gameObject);
+      }
+      _settings = new GameObject("settings").AddComponent<MjGlobalSettings>();
+    }
   }
 }
 
@@ -184,6 +228,26 @@ public class MjGlobalSettingsParsingTests {
     Assert.That(_settings.CustomNumeric.Count, Is.EqualTo(1));
     Assert.That(_settings.CustomNumeric[0].Name, Is.EqualTo("numeric_name"));
     Assert.That(_settings.CustomNumeric[0].Data, Is.EqualTo("1 2 3"));
+  }
+
+  [Test]
+  public void ParseLegacyPassiveFlagWithExplicitOverrideAndDiscreteIntegrator() {
+    _option.SetAttribute("integrator", "discrete");
+    _flag.SetAttribute("passive", "disable");
+    _flag.SetAttribute("spring", "enable");
+
+    _settings.ParseGlobalMjcfSections(_root);
+    Assert.That(_settings.GlobalOptions.Integrator, Is.EqualTo(IntegratorType.discrete));
+    Assert.That(_settings.GlobalOptions.Flag.Spring, Is.EqualTo(EnableDisableFlag.enable));
+    Assert.That(_settings.GlobalOptions.Flag.Damper, Is.EqualTo(EnableDisableFlag.disable));
+
+    var outDoc = new XmlDocument();
+    var outRoot = (XmlElement)outDoc.AppendChild(outDoc.CreateElement("mujoco"));
+    _settings.GlobalsToMjcf(outRoot);
+    Assert.That(outDoc.OuterXml, Does.Contain(@"integrator=""discrete"""));
+    Assert.That(outDoc.OuterXml, Does.Contain(@"spring=""enable"""));
+    Assert.That(outDoc.OuterXml, Does.Contain(@"damper=""disable"""));
+    Assert.That(outDoc.OuterXml, Does.Not.Contain(@"passive="));
   }
 }
 }
