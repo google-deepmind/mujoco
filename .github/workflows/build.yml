@@ -551,12 +551,23 @@ jobs:
     # Manage the Bazel repository cache explicitly instead of via setup-bazel,
     # whose post step uploads the cache even when a build fails mid-fetch and
     # would poison an immutable cache key on transient HTTP 504s.
+    #
+    # The cache also holds the MODULE.bazel.lock files that Bazel generates.
+    # Without them, Bazel has no hashes for the registry files (each module's
+    # MODULE.bazel and source.json), so it can't take them from the repository
+    # cache and fetches them from the Bazel Central Registry on every run. The
+    # lockfiles aren't checked in, so a stale one restored from an older entry
+    # is just updated. The key hashes only MODULE.bazel, not the lockfiles, so
+    # that it's the same when the cache is saved.
     - name: Restore Bazel repository cache
       id: bazel-repo-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
-        path: ~/.cache/bazel-repo
-        key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/MODULE.bazel*', '.bazelversion', '.github/workflows/python-version', 'python/build_requirements.txt') }}
+        path: |
+          ~/.cache/bazel-repo
+          MODULE.bazel.lock
+          sample/MODULE.bazel.lock
+        key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/MODULE.bazel', '.bazelversion', '.github/workflows/python-version', 'python/build_requirements.txt') }}
         restore-keys: |
           bazel-repo-${{ runner.os }}-${{ runner.arch }}-
 
@@ -597,8 +608,11 @@ jobs:
       if: ${{ github.event_name == 'push' && github.ref_name == 'main' && matrix.bazel_version == '' && steps.bazel-repo-cache.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
-        path: ~/.cache/bazel-repo
-        key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/MODULE.bazel*', '.bazelversion', '.github/workflows/python-version', 'python/build_requirements.txt') }}
+        path: |
+          ~/.cache/bazel-repo
+          MODULE.bazel.lock
+          sample/MODULE.bazel.lock
+        key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/MODULE.bazel', '.bazelversion', '.github/workflows/python-version', 'python/build_requirements.txt') }}
 
     # Drop the entries this build didn't use before saving, so the cache only
     # holds the current build's outputs instead of growing (and growing more
