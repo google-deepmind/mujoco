@@ -1139,6 +1139,47 @@ test_bazel() {
 }
 
 
+# Loads and analyzes every Bazel target, including the sample module, without
+# building or testing anything. This is a fast check for broken BUILD files
+# (bad loads, unknown attributes, missing labels).
+analyze_bazel() {
+    echo "Analyzing MuJoCo Bazel targets..."
+    bazel build --nobuild //...
+
+    echo "Analyzing standalone sample Bzlmod module..."
+    pushd sample > /dev/null
+    bazel build --nobuild //...
+    popd > /dev/null
+}
+
+
+# Sets the step output cmake=false if a pull request only changes Bazel files,
+# which the CMake build doesn't use, and cmake=true otherwise. Expects the pull
+# request's merge commit to be checked out with fetch-depth: 2, so that HEAD^1
+# is the base branch.
+check_cmake_changes() {
+    local cmake=true
+    if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+        local changed
+        changed="$(git diff --name-only HEAD^1 HEAD)"
+        if [[ -n "${changed}" ]]; then
+            cmake=false
+            local path
+            while IFS= read -r path; do
+                case "$(basename "${path}")" in
+                    BUILD.bazel|MODULE.bazel|REPO.bazel|.bazelrc|.bazelversion|*.bzl) ;;
+                    *) cmake=true; break ;;
+                esac
+            done <<< "${changed}"
+        fi
+        echo "Files changed by the pull request:"
+        echo "${changed}"
+    fi
+    echo "cmake=${cmake}"
+    echo "cmake=${cmake}" >> "${GITHUB_OUTPUT}"
+}
+
+
 # Discover functions defined in this script by finding identifiers followed by
 # "()" and capturing the identifier as a valid function name.
 VALID_FUNCTIONS=()
