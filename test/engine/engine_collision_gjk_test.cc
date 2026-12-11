@@ -3482,4 +3482,458 @@ TEST_F(MjGjkTest, CylinderOnBoxAtRest) {
   EXPECT_NEAR(data->qacc[0], 0.0, MjTol(1e-12, 1e-5));
 }
 
+TEST_F(MjGjkTest, SiteCcdDistanceAndMargin) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="g_sphere" type="sphere" pos="0 0 0" size="0.2"/>
+      <site name="s_sep" type="sphere" pos="1 0 0" size="0.3"/>
+      <site name="s_overlap" type="box" pos="0.05 0 0" size="0.1 0.1 0.1"/>
+      <site name="s_deep" type="box" pos="0.18 0 0" size="0.1 0.1 0.1"/>
+      <site name="s_box2" type="box" pos="0.37 0 0" size="0.1 0.1 0.1"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, testing::NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int g_sphere = mj_name2id(model.get(), mjOBJ_GEOM, "g_sphere");
+  int s_sep = mj_name2id(model.get(), mjOBJ_SITE, "s_sep");
+  int s_overlap = mj_name2id(model.get(), mjOBJ_SITE, "s_overlap");
+  int s_deep = mj_name2id(model.get(), mjOBJ_SITE, "s_deep");
+  int s_box2 = mj_name2id(model.get(), mjOBJ_SITE, "s_box2");
+
+  mjCCDConfig config;
+  config.max_iterations = model->opt.ccd_iterations;
+  config.tolerance = model->opt.ccd_tolerance;
+  config.max_contacts = 1;
+  config.dist_cutoff = 2.0;
+  config.npolygonmax = model->npolygonmax;
+  config.nmeshdegmax = model->nmeshdegmax;
+  std::vector<uint8_t> buffer(mjc_ccdSize(
+      config.npolygonmax, config.nmeshdegmax, config.max_iterations));
+  config.buffer = buffer.data();
+
+  mjtNum tol = MjTol(1e-14, 1e-6);
+
+  // separated geom vs site (dist = 1.0 - 0.2 - 0.3 = 0.5)
+  mjCCDObj obj1, obj2;
+  mjc_initCCDObj(&obj1, model.get(), data.get(), g_sphere, 0);
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_sep, 0);
+  mjCCDStatus status;
+  mjtNum dist = mjc_ccd(&config, &status, &obj1, &obj2);
+  EXPECT_NEAR(dist, 0.5, tol);
+  EXPECT_NEAR(status.x1[0], 0.2, tol);
+  EXPECT_NEAR(status.x2[0], 0.7, tol);
+
+  // deeply overlapping geom vs site: sphere center (0,0,0) is inside box
+  // [-0.05, 0.15], so shrunk cores overlap and EPA must run (dist = -0.25)
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_overlap, 0);
+  mjCCDStatus overlap_status;
+  dist = mjc_ccd(&config, &overlap_status, &obj1, &obj2);
+  EXPECT_GT(overlap_status.epa_iterations, 0);
+  EXPECT_NEAR(dist, -0.25, MjTol(1e-7, 1e-5));
+
+  // box site vs box site with non-zero margin: core separation is 0.12,
+  // combined margin is 0.20 -> shallow margin-inflated penetration (-0.08)
+  // via the shrink-margin path without invoking EPA
+  mjc_initCCDObjSite(&obj1, model.get(), data.get(), s_overlap, 0.2);
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_box2, 0.2);
+  mjCCDStatus margin_overlap_status;
+  dist = mjc_ccd(&config, &margin_overlap_status, &obj1, &obj2);
+  EXPECT_EQ(margin_overlap_status.epa_iterations, 0);
+  EXPECT_NEAR(dist, -0.08, tol);
+
+  // separated site vs site with non-zero margin (0.55 - 0.1 = 0.45)
+  mjc_initCCDObjSite(&obj1, model.get(), data.get(), s_overlap, 0.1);
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_sep, 0.1);
+  mjCCDStatus margin_sep_status;
+  dist = mjc_ccd(&config, &margin_sep_status, &obj1, &obj2);
+  EXPECT_NEAR(dist, 0.45, tol);
+
+  // deeply overlapping box sites with non-zero margin and max_contacts = 4:
+  // core overlap is 0.07 + combined margin 0.05 = 0.12 -> exercises EPA
+  // support() with site margin > 0 and multicontact() margin inflation
+  config.max_contacts = 4;
+  mjc_initCCDObjSite(&obj1, model.get(), data.get(), s_overlap, 0.05);
+  mjc_initCCDObjSite(&obj2, model.get(), data.get(), s_deep, 0.05);
+  mjCCDStatus deep_margin_status;
+  dist = mjc_ccd(&config, &deep_margin_status, &obj1, &obj2);
+  EXPECT_GT(deep_margin_status.epa_iterations, 0);
+  ASSERT_EQ(deep_margin_status.nx, 4);
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_NEAR(deep_margin_status.dist[i], -0.12, MjTol(1e-7, 1e-5));
+  }
+}
+
+TEST_F(MjGjkTest, DomedMeshBoxMultiCCD) {
+  // slab whose top and bottom center vertices are offset by 1e-5, so they are
+  // interior to the merged top and bottom polygons and ignored by the support
+  // function: the bottom corners penetrate the box by 1e-4
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="domed"
+            vertex="-0.1 -0.1 0     0.1 -0.1 0     0.1 0.1 0     -0.1 0.1 0
+                    -0.1 -0.1 0.04  0.1 -0.1 0.04  0.1 0.1 0.04  -0.1 0.1 0.04
+                     0 0 -0.00001   0 0 0.04001"/>
+    </asset>
+    <worldbody>
+      <geom name="geom1" type="box" size="1 1 0.1" pos="0 0 -0.1"/>
+      <geom name="geom2" type="mesh" mesh="domed" pos="0 0 -0.0001"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "geom1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "geom2");
+
+  mjCCDStatus status;
+  std::vector<mjtNum> dir, pos;
+  mjtNum dist;
+  int ncons = Penetration(status, dist, dir, pos, model, data, g1, g2, 0, 4);
+
+  ASSERT_EQ(ncons, 4);
+  EXPECT_NEAR(dist, -0.0001, MjTol(kTolerance, 1e-5));
+  for (int i = 0; i < 4; i++) {
+    EXPECT_NEAR(mju_abs(pos[3 * i + 0]), 0.1, MjTol(kTolerance, 1e-5));
+    EXPECT_NEAR(mju_abs(pos[3 * i + 1]), 0.1, MjTol(kTolerance, 1e-5));
+  }
+}
+
+TEST_F(MjGjkTest, DomedMeshBoxDomeTallerThanPenetration) {
+  // same slab, with the bottom center vertex 5e-6 below the box surface and the
+  // bottom corners 5e-6 above it: the merged polygon is flat, so no contact
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="domed"
+            vertex="-0.1 -0.1 0     0.1 -0.1 0     0.1 0.1 0     -0.1 0.1 0
+                    -0.1 -0.1 0.04  0.1 -0.1 0.04  0.1 0.1 0.04  -0.1 0.1 0.04
+                     0 0 -0.00001   0 0 0.04001"/>
+    </asset>
+    <worldbody>
+      <geom name="geom1" type="box" size="1 1 0.1" pos="0 0 -0.1"/>
+      <geom name="geom2" type="mesh" mesh="domed" pos="0 0 0.000005"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "geom1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "geom2");
+
+  mjCCDStatus status;
+  std::vector<mjtNum> dir, pos;
+  mjtNum dist;
+  int ncons = Penetration(status, dist, dir, pos, model, data, g1, g2, 0, 4);
+
+  EXPECT_EQ(ncons, 0);
+
+  // the distance is to the corners, not the interior vertex (-5e-6)
+  dist = GeomDist(model, data, g1, g2, nullptr, nullptr);
+  EXPECT_GT(dist, 0);
+  EXPECT_NEAR(dist, 0.000005, MjTol(kTolerance, 1e-6));
+}
+
+// Aligned stack of thin mesh plates settles without rocking in single precision
+// (GitHub issue #3914).
+TEST_F(MjGjkTest, AlignedMeshPlateStackSettles) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" solver="CG" cone="elliptic" impratio="10"
+            integrator="implicitfast" iterations="100" ls_iterations="15"
+            tolerance="1e-6"/>
+    <asset>
+      <mesh name="plate"
+            vertex="-0.105 -0.148 -0.004  -0.105 -0.148 0.004
+                    -0.105  0.148 -0.004  -0.105  0.148 0.004
+                     0.105 -0.148 -0.004   0.105 -0.148 0.004
+                     0.105  0.148 -0.004   0.105  0.148 0.004"/>
+      <mesh name="slab"
+            vertex="-0.3 -0.3 -0.02  -0.3 -0.3 0.02
+                    -0.3  0.3 -0.02  -0.3  0.3 0.02
+                     0.3 -0.3 -0.02   0.3 -0.3 0.02
+                     0.3  0.3 -0.02   0.3  0.3 0.02"/>
+    </asset>
+    <worldbody>
+      <body pos="0 0 0.02">
+        <geom type="mesh" mesh="slab"/>
+      </body>
+      <body pos="0 0 0.044">
+        <freejoint/>
+        <geom type="mesh" mesh="plate" mass="0.05"/>
+      </body>
+      <body pos="0 0 0.052">
+        <freejoint/>
+        <geom type="mesh" mesh="plate" mass="0.05"/>
+      </body>
+      <body pos="0 0 0.060">
+        <freejoint/>
+        <geom type="mesh" mesh="plate" mass="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+
+  mjtNum iters = 0, drift = 0, z0[3];
+  for (int step = 0; step < 2000; ++step) {
+    mj_step(model.get(), data.get());
+    if (step == 999) {
+      ASSERT_EQ(data->ncon, 12);
+      for (int c = 0; c < data->ncon; ++c) {
+        EXPECT_NEAR(data->contact[c].frame[0], 0.0, MjTol(1e-12, 1e-6));
+        EXPECT_NEAR(data->contact[c].frame[1], 0.0, MjTol(1e-12, 1e-6));
+        EXPECT_NEAR(data->contact[c].frame[2], 1.0, MjTol(1e-12, 1e-6));
+      }
+    }
+    if (step >= 1000) {
+      iters += data->solver_niter[0];
+      for (int p = 0; p < 3; ++p) {
+        mjtNum z = data->qpos[7 * p + 2];
+        if (step == 1000) z0[p] = z;
+        drift = mju_max(drift, mju_abs(z - z0[p]));
+      }
+    }
+  }
+  EXPECT_LT(iters / 1000, 2.0);
+  EXPECT_LT(drift, 1e-6);
+}
+
+// Nearly aligned boxes separated by ~8.9e-8 m with ~1.6e-5 rad tilt; previously
+// entered EPA and produced a phantom deep contact in float32 due to
+// cancellation in projectOriginLine and unsigned face->dist2.
+TEST_F(MjGjkTest, BoxBoxMultiCCD19) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="geom1" type="box" size="0.025 0.025 0.025"/>
+      <geom name="geom2" type="box" size="0.025 0.025 0.025"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  mjtNum* xpos = data->geom_xpos;
+  mjtNum* xmat = data->geom_xmat;
+
+  xpos[0] = -0.475000113;
+  xpos[1] = 0.475000203;
+  xpos[2] = 0.274984151;
+
+  xmat[0] = 1.0;
+  xmat[1] = 1.34616869e-06;
+  xmat[2] = 1.63440527e-05;
+  xmat[3] = -1.3461007e-06;
+  xmat[4] = 1.0;
+  xmat[5] = -4.16329294e-06;
+  xmat[6] = -1.634406e-05;
+  xmat[7] = 4.16327111e-06;
+  xmat[8] = 1.0;
+
+  xpos = data->geom_xpos + 3;
+  xmat = data->geom_xmat + 9;
+
+  xpos[0] = -0.424999535;
+  xpos[1] = 0.475000352;
+  xpos[2] = 0.274984062;
+
+  xmat[0] = 1.0;
+  xmat[1] = -7.4947452e-06;
+  xmat[2] = 6.67457925e-06;
+  xmat[3] = 7.49472611e-06;
+  xmat[4] = 1.0;
+  xmat[5] = 2.81497978e-06;
+  xmat[6] = -6.67460017e-06;
+  xmat[7] = -2.81492976e-06;
+  xmat[8] = 1.0;
+
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "geom1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "geom2");
+
+  mjCCDStatus status;
+  std::vector<mjtNum> dir, pos;
+  mjtNum dist;
+  int ncons = Penetration(status, dist, dir, pos, model, data, g1, g2, 0, 4);
+  EXPECT_EQ(ncons, 0);
+
+  // shift geom1 by +2e-7 m in +x into ~1.1e-7 m shallow penetration
+  data->geom_xpos[0] += 2e-7;
+  ncons = Penetration(status, dist, dir, pos, model, data, g1, g2, 0, 4);
+  ASSERT_GT(ncons, 0);
+  for (int i = 0; i < ncons; ++i) {
+    EXPECT_GT(status.dist[i], -1e-6);
+    EXPECT_NEAR(dir[3 * i + 0], 1.0, 1e-4);
+  }
+}
+
+// Shallow ~2.4e-7 m +y penetration with ~1.3e-4 rad x-tilt; previously dropped
+// a live boundary face from the EPA candidate map due to rounding below lower2.
+TEST_F(MjGjkTest, BoxBoxMultiCCD20) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="geom1" type="box" size="0.025 0.025 0.025"/>
+      <geom name="geom2" type="box" size="0.025 0.025 0.025"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  mjtNum* xpos = data->geom_xpos;
+  mjtNum* xmat = data->geom_xmat;
+
+  xpos[0] = -0.375000745;
+  xpos[1] = 0.27500388;
+  xpos[2] = 0.274978846;
+
+  xmat[0] = 1.0;
+  xmat[1] = -7.06834544e-06;
+  xmat[2] = 1.24416565e-05;
+  xmat[3] = 7.06992796e-06;
+  xmat[4] = 1.0;
+  xmat[5] = -0.000127196385;
+  xmat[6] = -1.24407579e-05;
+  xmat[7] = 0.000127196472;
+  xmat[8] = 1.0;
+
+  xpos = data->geom_xpos + 3;
+  xmat = data->geom_xmat + 9;
+
+  xpos[0] = -0.375001371;
+  xpos[1] = 0.325004131;
+  xpos[2] = 0.274978846;
+
+  xmat[0] = 1.0;
+  xmat[1] = -1.7754186e-05;
+  xmat[2] = -1.08712595e-06;
+  xmat[3] = 1.77540369e-05;
+  xmat[4] = 1.0;
+  xmat[5] = -0.000135487775;
+  xmat[6] = 1.08953134e-06;
+  xmat[7] = 0.000135487746;
+  xmat[8] = 1.0;
+
+  int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "geom1");
+  int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "geom2");
+
+  mjCCDStatus status;
+  std::vector<mjtNum> dir, pos;
+  mjtNum dist;
+  int ncons = Penetration(status, dist, dir, pos, model, data, g1, g2, 0, 4);
+
+  ASSERT_GT(ncons, 0);
+  for (int i = 0; i < ncons; ++i) {
+    EXPECT_GT(status.dist[i], -1e-5);
+    EXPECT_NEAR(dir[3 * i + 1], 1.0, 1e-3);
+  }
+}
+
+// Shallow mesh-mesh face contact where a clipped corner has ~0 depth;
+// previously witnessOnFace truncated dist to 0 and mjc_penetration fell back
+// to (1, 0, 0) instead of preserving the (0, 0, 1) face normal.
+TEST_F(MjGjkTest, MeshMeshShallowMultiContactNormal) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag multiccd="enable"/>
+    </option>
+    <asset>
+      <mesh name="box" scale=".025 .025 .025"
+        vertex="-1 -1 -1 1 -1 -1 1 1 -1 1 1 1 1 -1 1 -1 1 -1 -1 1 1 -1 -1 1"/>
+    </asset>
+    <worldbody>
+      <body pos="-0.425372034 0.307637691 0.224998772"
+            quat="1 1.339267e-07 3.243765e-05 5.213449e-09">
+        <freejoint/>
+        <geom name="geom1" type="mesh" mesh="box"/>
+      </body>
+      <body pos="-0.425403476 0.307637691 0.274999231"
+            quat="1 -4.523832e-08 1.193282e-05 -5.712807e-09">
+        <freejoint/>
+        <geom name="geom2" type="mesh" mesh="box"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  ASSERT_GT(data->ncon, 0);
+  for (int i = 0; i < data->ncon; ++i) {
+    EXPECT_NEAR(data->contact[i].frame[0], 0.0, 1e-3);
+    EXPECT_NEAR(data->contact[i].frame[1], 0.0, 1e-3);
+    EXPECT_NEAR(data->contact[i].frame[2], 1.0, 1e-3);
+    EXPECT_LE(data->contact[i].dist, 0.0);
+    EXPECT_GT(data->contact[i].dist, -1e-5);
+  }
+}
+
+TEST_F(MjGjkTest, EpaOriginBeyondFace) {
+  // Two triangles of radius 0.004 overlapping by ~4e-8 (< ccd_tolerance).
+  // polytope3 accepts a hexahedron whose closest face has the origin beyond it;
+  // EPA must expand to enclose the origin and recover the true contact normal.
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body name="a0" pos="-0.14916805806389047 -0.23902722824570563 0.42446546505341254">
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <joint type="slide"/>
+      </body>
+      <body name="a1" pos="-0.10347131763662858 -0.245492436180382 0.4542394980978245">
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <joint type="slide"/>
+      </body>
+      <body name="a2" pos="-0.1108917810535622 -0.2074025524945926 0.496978648864297">
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <joint type="slide"/>
+      </body>
+      <body name="b0" pos="-0.17419103632170052 -0.2548738920146041 0.3569445236290038">
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <joint type="slide"/>
+      </body>
+      <body name="b1" pos="-0.14873257047770863 -0.2450936105244933 0.43619502917123354">
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <joint type="slide"/>
+      </body>
+      <body name="b2" pos="-0.19676357087513874 -0.2438866321400808 0.41016928984701123">
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <joint type="slide"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f0" dim="2" radius="0.004" body="a0 a1 a2" element="0 1 2"/>
+      <flex name="f1" dim="2" radius="0.004" body="b0 b1 b2" element="0 1 2"/>
+    </deformable>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, testing::NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Exact contact normal from f0 to f1.
+  const mjtNum exact_normal[3] = {
+      static_cast<mjtNum>(-0.344847),
+      static_cast<mjtNum>(-0.911713),
+      static_cast<mjtNum>(0.223293),
+  };
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_GT(mju_dot3(data->contact[0].frame, exact_normal), 0.99);
+}
 }  // namespace mujoco

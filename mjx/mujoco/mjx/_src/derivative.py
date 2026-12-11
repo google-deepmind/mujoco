@@ -18,6 +18,7 @@ from typing import Optional
 
 import jax
 from jax import numpy as jp
+from mujoco.mjx._src import passive
 # pylint: disable=g-importing-member
 from mujoco.mjx._src.types import BiasType
 from mujoco.mjx._src.types import Data
@@ -61,7 +62,12 @@ def deriv_smooth_vel(m: Model, d: Data) -> Optional[jax.Array]:
     else:
       qderiv -= jp.diag(m.dof_damping)
     if m.ntendon:
-      qderiv -= d._impl.ten_J.T @ jp.diag(m.tendon_damping) @ d._impl.ten_J
+      tendon_damping = m.tendon_damping
+      # cables: derivative of the pull-only tension
+      if m._impl.tendon_iscable.any():
+        _, dtdv, iscable = passive.cable(m, d)
+        tendon_damping = jp.where(iscable, dtdv, tendon_damping)
+      qderiv -= d._impl.ten_J.T @ jp.diag(tendon_damping) @ d._impl.ten_J
 
   if not m.opt.disableflags & (DisableBit.DAMPER | DisableBit.SPRING):
     # TODO(robotics-simulation): fluid drag model

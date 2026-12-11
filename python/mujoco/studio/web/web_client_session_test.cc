@@ -23,6 +23,7 @@
 
 #include <gtest/gtest.h>
 #include <mujoco/mujoco.h>
+#include "role_transitions.h"
 #include "state_payload.h"
 #include "web_client_websocket.h"
 
@@ -58,8 +59,6 @@ class FakeStateWebSocket : public WebSocket {
     return true;
   }
 
-  std::vector<Bytes> TakeMessages() override { return {}; }
-
   std::vector<Frame> TakeFrames() override {
     std::vector<Frame> out;
     out.swap(frames);
@@ -92,6 +91,7 @@ class FakeStateWebSocket : public WebSocket {
 
 class FakeSessionCallbacks : public Session::Callbacks {
  public:
+  void OnSessionAccepted() override { ++session_accepted_calls; }
   bool ReadyForPayload() override { return ready_for_payload; }
 
   void OnPayload(const StatePayloadView& view) override {
@@ -105,14 +105,19 @@ class FakeSessionCallbacks : public Session::Callbacks {
   }
   void ConnectRemoteUi() override { ++connect_ui_calls; }
   void ShutdownRemoteUi() override { ++shutdown_ui_calls; }
+  void OnRoleChanged(SessionRole role) override {
+    role_changes.push_back(role);
+  }
   void SetCameraMode(int mode) override { last_camera_mode = mode; }
 
+  int session_accepted_calls = 0;
   int payload_count = 0;
   uint32_t last_payload_crc = 0;
   int model_changed_count = 0;
   uint32_t last_model_changed_crc = 0;
   int connect_ui_calls = 0;
   int shutdown_ui_calls = 0;
+  std::vector<SessionRole> role_changes;
   int last_camera_mode = -1;
   bool ready_for_payload = true;
 };
@@ -313,6 +318,123 @@ TEST_F(WebClientSessionTest,
   session_.Update();
   EXPECT_EQ(session_.ServerCloseCode(), 0);
   EXPECT_TRUE(session_.ServerCloseReason().empty());
+}
+
+TEST_F(WebClientSessionTest,
+       SessionAcceptedFiresOncePerConnectionAndGatesInitialUiClaim) {
+  // A connection closed as full before delivering any message neither accepts
+  // the session nor attempts to claim /ui.
+  FakeStateWebSocket* rejected = ConnectSocket();
+  rejected->state = ReadyState::kClosed;
+  rejected->close_code = kWsCloseSessionFull;
+  rejected->close_reason = "session full";
+  session_.Update();
+  EXPECT_EQ(callbacks_.session_accepted_calls, 0);
+  EXPECT_EQ(callbacks_.connect_ui_calls, 0);
+  EXPECT_FALSE(session_.SessionAccepted());
+  EXPECT_EQ(session_.ServerCloseCode(), kWsCloseSessionFull);
+
+  // Once a later connection is accepted with no controller (role=none),
+  // OnSessionAccepted fires once and the session claims /ui.
+  FakeStateWebSocket* accepted = ConnectSocket();
+  EXPECT_FALSE(session_.SessionAccepted());
+  accepted->PushText(
+      "viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=0");
+  accepted->PushText(
+      "viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=0");
+  session_.Update();
+  EXPECT_EQ(callbacks_.session_accepted_calls, 1);
+  EXPECT_EQ(callbacks_.connect_ui_calls, 1);
+  EXPECT_TRUE(session_.SessionAccepted());
+  EXPECT_EQ(session_.Role(), SessionRole::kClaiming);
+
+  // Closing the accepted socket clears SessionAccepted() until a new socket is
+  // accepted.
+  accepted->state = ReadyState::kClosed;
+  session_.Update();
+  EXPECT_FALSE(session_.SessionAccepted());
+
+  // A brand-new session that is accepted directly as a spectator settles
+  // without ever attempting to open /ui.
+  FakeSessionCallbacks spec_callbacks;
+  Session spec_session(spec_callbacks, &FakeClock);
+  auto spec_ws_owner = std::make_unique<FakeStateWebSocket>();
+  FakeStateWebSocket* spec_ws = spec_ws_owner.get();
+  spec_session.Connect(std::move(spec_ws_owner));
+  spec_ws->PushText(
+      "viewers=2;role=spectator;queue_pos=0;queue_len=0;max_spectators=8");
+  spec_session.Update();
+  EXPECT_EQ(spec_callbacks.session_accepted_calls, 1);
+  EXPECT_EQ(spec_callbacks.connect_ui_calls, 0);
+  EXPECT_EQ(spec_session.Role(), SessionRole::kSpectating);
+}
+
+TEST_F(WebClientSessionTest, ParsesMaxSpectatorsAndClampsNegativeValues) {
+  FakeStateWebSocket* ws = ConnectSocket();
+
+  // Host disabled spectators (max_spectators=0).
+  ws->PushText(
+      "viewers=1;role=controller;queue_pos=0;queue_len=0;max_spectators=0");
+  session_.Update();
+  SessionView view;
+  session_.FillView(&view);
+  EXPECT_EQ(view.max_spectators, 0);
+
+  // Explicit positive limit.
+  ws->PushText(
+      "viewers=1;role=controller;queue_pos=0;queue_len=0;max_spectators=4");
+  session_.Update();
+  session_.FillView(&view);
+  EXPECT_EQ(view.max_spectators, 4);
+
+  // Negative limits clamp to 0.
+  ws->PushText(
+      "viewers=1;role=controller;queue_pos=0;queue_len=0;max_spectators=-3");
+  session_.Update();
+  session_.FillView(&view);
+  EXPECT_EQ(view.max_spectators, 0);
+}
+
+TEST(SpectatorCameraResolveTest, ResolvesBuiltInAndExactModelNames) {
+  const std::vector<std::string> cams = {"overhead", "wrist_left", "Camera 2"};
+  EXPECT_EQ(ResolveSpectatorCameraMode("tumble", cams), kSpecCamTumble);
+  EXPECT_EQ(ResolveSpectatorCameraMode("wasd", cams), kSpecCamWasd);
+  EXPECT_EQ(ResolveSpectatorCameraMode("free", cams), kSpecCamWasd);
+  EXPECT_EQ(ResolveSpectatorCameraMode("follow", cams), kSpecCamFollow);
+  EXPECT_EQ(ResolveSpectatorCameraMode("controller", cams), kSpecCamFollow);
+
+  EXPECT_EQ(ResolveSpectatorCameraMode("overhead", cams), kSpecCamModelBase);
+  EXPECT_EQ(ResolveSpectatorCameraMode("wrist_left", cams),
+            kSpecCamModelBase + 1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("Camera 2", cams),
+            kSpecCamModelBase + 2);
+
+  // Numeric strings only match if a camera is literally named that string.
+  EXPECT_EQ(ResolveSpectatorCameraMode("0", cams), -1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("2", cams), -1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("missing", cams), -1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("", cams), -1);
+
+  const std::vector<std::string> numeric_named_cams = {"overhead", "0"};
+  EXPECT_EQ(ResolveSpectatorCameraMode("0", numeric_named_cams),
+            kSpecCamModelBase + 1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("1", numeric_named_cams), -1);
+}
+
+TEST_F(WebClientSessionTest, NotifiesOnRoleTransitionsToSpectating) {
+  session_.HandleRemoteUiState(RemoteUiState::kOpen, 0);
+  EXPECT_EQ(callbacks_.role_changes,
+            (std::vector<SessionRole>{SessionRole::kControlling}));
+
+  // Repeated open frames do not re-fire OnRoleChanged.
+  session_.HandleRemoteUiState(RemoteUiState::kOpen, 0);
+  EXPECT_EQ(callbacks_.role_changes.size(), 1u);
+
+  // Releasing control notifies kSpectating immediately.
+  session_.ReleaseControl();
+  EXPECT_EQ(callbacks_.role_changes,
+            (std::vector<SessionRole>{SessionRole::kControlling,
+                                      SessionRole::kSpectating}));
 }
 
 }  // namespace

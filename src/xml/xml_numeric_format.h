@@ -29,8 +29,13 @@ MJAPI void _mjPRIVATE__set_xml_precision(const int precision);
 // Full precision printing of floating point numbers in saved XMLs, useful for testing
 class FullFloatPrecision {
  public:
-  FullFloatPrecision() { _mjPRIVATE__set_xml_precision(17); }
-  ~FullFloatPrecision() { _mjPRIVATE__set_xml_precision(6); }
+  FullFloatPrecision() : previous_(_mjPRIVATE__get_xml_precision()) {
+    _mjPRIVATE__set_xml_precision(17);
+  }
+  ~FullFloatPrecision() { _mjPRIVATE__set_xml_precision(previous_); }
+
+ private:
+  int previous_;
 };
 
 // Exact printing of floating point numbers in saved XMLs, within the scope of this object: each
@@ -52,4 +57,4 @@ std::string ShortestNumber(float value);
 
 }  // namespace mujoco
 
-#endif  // MUJOCO_SRC_XML_NUMERIC_FORMAT_H_
+#endif  // MUJOCO_SRC_XML_XML_NUMERIC_FORMAT_H_

@@ -12,54 +12,60 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <math.h>
-
 #include "engine/engine_collision_primitive.h"
+
+#include <mujoco/mjtype.h>
 #include "engine/engine_inline.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_misc.h"
 
 
-// hard-clamp vector to range [-limit(i), +limit(i)]
-static void mju_clampVec(mjtNum* vec, const mjtNum* limit, int n) {
-  for (int i = 0; i < n; i++) {
-    // loop over active limits
-    if (limit[i] > 0) {
-      vec[i] = mju_clip(vec[i], -limit[i], limit[i]);
-    }
-  }
-}
+// conservative rounding slack for unnormalized fast-reject tests (preserves bit-exact output)
+#ifdef mjUSESINGLE
+  #define mjBOX_FASTEPS 1e-4f
+#else
+  #define mjBOX_FASTEPS 1e-10
+#endif
 
 
 // raw sphere : box
 int mjraw_SphereBox(mjPreContact* con, mjtNum margin,
                     const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
                     const mjtNum* pos2, const mjtNum* mat2, const mjtNum* size2) {
-  int i, k;
-  mjtNum tmp[3], center[3], clamped[3], deepest[3];
-  mjtNum pos[3];
-  mjtNum dist, closest;
+  mjtNum tmp[3], center[3], clamped[3], pos[3];
 
-  mji_sub3(tmp, pos1, pos2);
+  mju_sub3(tmp, pos1, pos2);
   mji_mulMatTVec3(center, mat2, tmp);
 
-  mji_copy3(clamped, center);
-  mju_clampVec(clamped, size2, 3);
+  // clamp sphere center to box extents
+  clamped[0] = size2[0] > 0 ? mju_clip(center[0], -size2[0], size2[0]) : center[0];
+  clamped[1] = size2[1] > 0 ? mju_clip(center[1], -size2[1], size2[1]) : center[1];
+  clamped[2] = size2[2] > 0 ? mju_clip(center[2], -size2[2], size2[2]) : center[2];
 
-  mji_copy3(deepest, center);
-  mji_sub3(tmp, clamped, center);
-  dist = mju_normalize3(tmp);
-
-  if (dist - size1[0] > margin)
+  // reject before sqrt and division when clearly outside margin
+  mju_sub3(tmp, clamped, center);
+  mjtNum dist2 = mju_dot3(tmp, tmp);
+  mjtNum bound = margin + size1[0];
+  if (bound >= 0) {
+    mjtNum bound_hi = bound + mjBOX_FASTEPS*(size1[0] + mju_abs(margin));
+    if (dist2 > bound_hi*bound_hi) {
+      return 0;
+    }
+  }
+  mjtNum dist = mju_sqrt(dist2);
+  if (dist - size1[0] > margin) {
     return 0;
+  }
 
   // sphere center inside box
   if (dist <= mjMINVAL) {
-    closest = (size2[0] + size2[1] + size2[2]) * 2;
+    mjtNum closest = (size2[0] + size2[1] + size2[2]) * 2;
+    int k = 0;
 
-    for (i = 0; i < 6; i++) {
-      if (closest > mju_abs((i % 2 ? 1 : -1)*size2[i / 2] - center[i / 2])) {
-        closest = mju_abs((i % 2 ? 1 : -1) * size2[i / 2] - center[i / 2]);
+    for (int i=0; i < 6; i++) {
+      mjtNum face_dist = mju_abs((i % 2 ? 1 : -1) * size2[i / 2] - center[i / 2]);
+      if (closest > face_dist) {
+        closest = face_dist;
         k = i;
       }
     }
@@ -67,22 +73,30 @@ int mjraw_SphereBox(mjPreContact* con, mjtNum margin,
     mjtNum nearest[3] = {0};
     nearest[k / 2] = (k % 2 ? -1 : 1);
 
-    mji_copy3(pos, center);
-    mji_addToScl3(pos, nearest, (size1[0] - closest) / 2);
+    mju_copy3(pos, center);
+    mju_addToScl3(pos, nearest, (size1[0] - closest) / 2);
     mji_mulMatVec3(con[0].normal, mat2, nearest);
     dist = -closest;
   } else {
-    mji_addToScl3(deepest, tmp, size1[0]);
+    // sphere center outside box: normalize direction and place contact midway
+    mjtNum normInv = 1 / dist;
+    tmp[0] *= normInv;
+    tmp[1] *= normInv;
+    tmp[2] *= normInv;
+
+    mjtNum deepest[3];
+    mju_copy3(deepest, center);
+    mju_addToScl3(deepest, tmp, size1[0]);
     mju_zero3(pos);
-    mji_addToScl3(pos, clamped, 0.5);
-    mji_addToScl3(pos, deepest, 0.5);
+    mju_addToScl3(pos, clamped, 0.5);
+    mju_addToScl3(pos, deepest, 0.5);
     mji_mulMatVec3(con[0].normal, mat2, tmp);
   }
 
   mji_mulMatVec3(tmp, mat2, pos);
-  mji_add3(con[0].pos, tmp, pos2);
+  mju_add3(con[0].pos, tmp, pos2);
   con[0].dist = dist - size1[0];
-  mji_zero3(con[0].tangent);
+  mju_zero3(con[0].tangent);
   return 1;
 }
 
@@ -96,6 +110,30 @@ int mjc_SphereBox(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2
   const mjtNum* mat2  = d->geom_xmat + 9*g2;
   const mjtNum* size2 = m->geom_size + 3*g2;
   return mjraw_SphereBox(con, margin, pos1, mat1, size1, pos2, mat2, size2);
+}
+
+
+// return depth of segment p + t*u, |t| <= L, inside box [-h, h] (not positive if they do not
+//  intersect), set n to the exit direction: normal of the nearest face of zonotope box - segment
+static mjtNum segmentBoxDepth(mjtNum n[3], const mjtNum p[3], const mjtNum u[3], mjtNum L,
+                              const mjtNum h[3]) {
+  mjtNum depth = mjMAXVAL;
+  for (int k = 0; k < 6; k++) {
+    mjtNum e[3] = {0, 0, 0}, c[3] = {0, 0, 0};
+    e[k % 3] = c[k % 3] = 1;
+    if (k >= 3) {
+      mji_cross(c, e, u);
+      if (mju_normalize3(c) < mjMINVAL) continue;
+    }
+    mjtNum cp = mju_dot3(c, p);
+    mjtNum d = mju_abs(h[0]*c[0]) + mju_abs(h[1]*c[1]) + mju_abs(h[2]*c[2]) +
+               L*mju_abs(mju_dot3(c, u)) - mju_abs(cp);
+    if (d < depth) {
+      depth = d;
+      mju_scl3(n, c, cp < 0 ? -1 : 1);
+    }
+  }
+  return depth;
 }
 
 
@@ -117,7 +155,7 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
                      const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
                      const mjtNum* pos2, const mjtNum* mat2,
                      const mjtNum* size2) {
-  mjtNum tmp1[3], tmp2[3], tmp3[3], halfaxis[3], axis[3], dif[3];
+  mjtNum tmp1[3], tmp2[3], halfaxis[3], axis[3], dif[3];
   mjtNum pos[3];          // position of capsule in box-local frame
 
   mjtNum halflength;      // half of capsule's length
@@ -126,27 +164,23 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
   mjtNum bestsegmentpos;  // between -1 and 1 :  which point on the segment is closest to the box
   mjtNum secondpos;       // distance of 2nd contact position on capsule segment from the first
   mjtNum dist;
-  mjtNum bestboxpos;      // closest contact point, position on the box's edge
+  mjtNum bestboxpos = 0;  // closest contact point, position on the box's edge
   mjtNum mul, e1, e2, dp, de;
-  // mjtNum penetration;
 
-  mjtNum ma, mb, mc, u, v, det, x1, x2, idet;  // linelinedist temps
-
-  int s1, s2;        // hold linelinedist info
   int i, j, c1, c2;  // temporary variables
   int cltype = -4;   // closest type
-  int clface;        // closest face
+  int clface = -1;   // closest face
   int clcorner = 0;  // closest corner (0..7 in binary)
-  int cledge;        // closest edge axis
+  int cledge = 0;    // closest edge axis
   int axisdir;       // direction of capsule axis in relation to the box
   int n;             // number of contacts
-  int ax1, ax2, ax;  // axis temporaries
+  int ax1 = 0, ax2 = 0, ax = 0;  // axis temporaries
 
 
   halflength = size1[1];
   secondpos = -4;  // initialize to no 2nd contact (valid values are between -1 and 1)
 
-  mji_sub3(tmp1, pos1, pos2);       // bring capsule to box-local frame (center's box is at (0,0,0))
+  mju_sub3(tmp1, pos1, pos2);       // bring capsule to box-local frame (center's box is at (0,0,0))
   mji_mulMatTVec3(pos, mat2, tmp1);  // and axis parallel to world
 
   tmp1[0] = mat1[2];  // capsule's axis
@@ -154,7 +188,64 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
   tmp1[2] = mat1[8];
 
   mji_mulMatTVec3(axis, mat2, tmp1);      // do the same for the capsule axis
-  mji_scl3(halfaxis, axis, halflength);  // scale to get actual capsule half-axis
+  mju_scl3(halfaxis, axis, halflength);  // scale to get actual capsule half-axis
+
+  // fast SAT separation check and interior test along the 6 zonotope face normals
+  mjtNum scale = 1 + mju_abs(pos1[0]) + mju_abs(pos1[1]) + mju_abs(pos1[2]) +
+                     mju_abs(pos2[0]) + mju_abs(pos2[1]) + mju_abs(pos2[2]) +
+                     size1[0] + halflength + size2[0] + size2[1] + size2[2] + mju_abs(margin);
+  mjtNum thresh = margin + size1[0] + mjBOX_FASTEPS*scale;
+  mjtNum thresh2 = thresh > 0 ? thresh*thresh : 0;
+
+  // test the 3 box face normals (e_0, e_1, e_2)
+  mjtNum d0 = mju_abs(size2[0]) + halflength*mju_abs(axis[0]) - mju_abs(pos[0]);
+  mjtNum d1 = mju_abs(size2[1]) + halflength*mju_abs(axis[1]) - mju_abs(pos[1]);
+  mjtNum d2 = mju_abs(size2[2]) + halflength*mju_abs(axis[2]) - mju_abs(pos[2]);
+  if (d0 < -thresh || d1 < -thresh || d2 < -thresh) {
+    return 0;
+  }
+
+  // test the 3 edge-cross normals (e_m x axis) for SAT separation and centerline-box overlap;
+  // unnormalized checks avoid sqrt, and slack keeps inside=1 on near-ties for segmentBoxDepth
+  int inside = (d0 > 0 && d1 > 0 && d2 > 0);
+  for (int m=0; m < 3; m++) {
+    int m1 = (m + 1) % 3, m2 = (m + 2) % 3;
+    mjtNum cr1 = -axis[m2];
+    mjtNum cr2 = axis[m1];
+    mjtNum norm2 = cr1*cr1 + cr2*cr2;
+    if (norm2 < mjMINVAL*mjMINVAL) {  // capsule parallel to box axis m
+      continue;
+    }
+
+    // unnormalized signed overlap along c = e_m x axis (c[m] == 0, c . axis == 0)
+    mjtNum cp = cr1*pos[m1] + cr2*pos[m2];
+    mjtNum h_sum = mju_abs(size2[m1]*cr1) + mju_abs(size2[m2]*cr2);
+    mjtNum du = h_sum - mju_abs(cp);
+    if (du < 0 && (thresh <= 0 || du*du > thresh2*norm2)) {
+      return 0;
+    }
+    if (du < -mjBOX_FASTEPS*(h_sum + mju_abs(cp))) {
+      inside = 0;
+    }
+  }
+
+  // centerline inside the box: shift out until touching, collide, shift contacts back
+  if (inside) {
+    mjtNum out[3], shift = segmentBoxDepth(out, pos, axis, halflength, size2);
+    if (shift > 0) {
+      shift += size1[0];
+      mji_mulMatVec3(dif, mat2, out);
+      mju_addScl3(tmp1, pos1, dif, shift);
+      // recurses at most once: the shifted centerline is radius outside the box
+      n = mjraw_CapsuleBox(con, margin + shift, tmp1, mat1, size1,
+                           pos2, mat2, size2);
+      for (i = 0; i < n; i++) {
+        con[i].dist -= shift;
+        mju_addToScl3(con[i].pos, dif, -shift/2);
+      }
+      return n;
+    }
+  }
 
   axisdir = 0;
   if (halfaxis[0] > 0)
@@ -177,9 +268,9 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
 
   // test to see if maybe the a face of the box is closest to the capsule
   for (i = -1; i <= 1; i += 2) {
-    mji_copy3(tmp1, pos);
-    mji_addToScl3(tmp1, halfaxis, i);
-    mji_copy3(tmp2, tmp1);
+    mju_copy3(tmp1, pos);
+    mju_addToScl3(tmp1, halfaxis, i);
+    mju_copy3(tmp2, tmp1);
 
     for (c1 = 0, j = 0, c2 = -1; j < 3; j++) {
       if (tmp1[j] < -size2[j]) {
@@ -196,7 +287,7 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
     if (c1 > 1)
       continue;
 
-    mji_subFrom3(tmp1, tmp2);
+    mju_subFrom3(tmp1, tmp2);
     dist = mju_dot3(tmp1, tmp1);
 
     if (dist < bestdist) {
@@ -207,207 +298,115 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
     }
   }
 
-  mju_zero3(tmp2);
+  // test all 12 box edges: minimize |p_edge(x1) - p_cap(x2)|^2 for x1, x2 in [-1, 1]
+  // hoist terms that depend only on edge axis j outside the 4 parallel edges
+  mjtNum mc = halflength * halflength;
+  for (j=0; j < 3; j++) {
+    // 2x2 normal-equation coefficients for box edge (size2[j]*e_j) vs capsule halfaxis
+    mjtNum ma = size2[j] * size2[j];
+    mjtNum mb = -size2[j] * halfaxis[j];
+    mjtNum det = ma * mc - mb * mb;
+    if (mju_abs(det) < mjMINVAL) {  // capsule parallel to edge axis j
+      continue;
+    }
 
-  for (j = 0; j < 3; j++) {
-    for (i = 0; i < 8; i++) {
-      if ((i & (1 << j)) == 0) {
-        // trick to get a corner
-        tmp3[0] = ((i & 1) ? 1 : -1) * size2[0];
-        tmp3[1] = ((i & 2) ? 1 : -1) * size2[1];
-        tmp3[2] = ((i & 4) ? 1 : -1) * size2[2];
-        tmp3[j] = 0;
+    // precompute axis-constant reciprocals and x1 re-projections at capsule endpoints x2 = +-1
+    mjtNum idet = 1 / det;
+    mjtNum ima = 1 / ma;
+    mjtNum imc = 1 / mc;
+    mjtNum dif_j = (mjtNum)0 - pos[j];  // 0 - pos[j] preserves +0.0 sign
+    mjtNum u = -size2[j] * dif_j;
+    mjtNum mcu = mc * u;
+    mjtNum mbu = mb * u;
+    mjtNum x1_p = (u - mb) * ima;
+    mjtNum x1_m = (u + mb) * ima;
 
-        // tmp3 is the starting point on the box
-        // tmp2 is the direction along the "j"-th axis
-        // pos is the capsule's center
-        // halfaxis is the capsule direction
+    // 4 parallel edges along axis j: corner bitmasks and offsets along perpendicular axes (a, b)
+    int a = (j == 0) ? 1 : 0;
+    int b = (j == 2) ? 1 : 2;
+    mjtNum sa = size2[a], sb = size2[b];
+    int i_vals[4] = {0, 1 << a, 1 << b, (1 << a) | (1 << b)};
+    mjtNum da_vals[4] = {-sa - pos[a], sa - pos[a], -sa - pos[a], sa - pos[a]};
+    mjtNum db_vals[4] = {-sb - pos[b], -sb - pos[b], sb - pos[b], sb - pos[b]};
 
-        // find closest point between capsule and the edge
+    for (int k=0; k < 4; k++) {
+      // edge midpoint minus capsule center
+      dif[a] = da_vals[k];
+      dif[b] = db_vals[k];
+      dif[j] = dif_j;
 
-        mji_sub3(dif, tmp3, pos);
+      // unconstrained closest-point parameters on box edge (x1) and capsule segment (x2)
+      mjtNum v = mju_dot3(halfaxis, dif);
+      mjtNum x1 = (mcu - mb * v) * idet;
+      mjtNum x2 = (ma * v - mbu) * idet;
 
-        ma = size2[j] * size2[j];
-        mb = -size2[j] * halfaxis[j];
-        mc = size1[1] * size1[1];
-
-        u = -size2[j] * dif[j];
-        v = mju_dot3(halfaxis, dif);
-
-        det = ma * mc - mb * mb;
-        if (mju_abs(det) < mjMINVAL)
-          continue;
-        idet = 1 / det;
-
-
-        // sX : X=1 means middle of segment. X=0 or 2 one or the other end
-
-        x1 = (mc * u - mb * v) * idet;
-        x2 = (ma * v - mb * u) * idet;
-
-        s1 = s2 = 1;
-
+      // clamp (x1, x2) to [-1, 1]^2; s1, s2 record clamp state (0: -1, 1: interior, 2: +1)
+      int s1 = 1, s2 = 1;
+      if (x1 > 1) {
+        x1 = 1;
+        s1 = 2;
+        x2 = (v - mb) * imc;
+      } else if (x1 < -1) {
+        x1 = -1;
+        s1 = 0;
+        x2 = (v + mb) * imc;
+      }
+      if (x2 > 1) {
+        x2 = 1;
+        s2 = 2;
+        x1 = x1_p;
         if (x1 > 1) {
           x1 = 1;
           s1 = 2;
-          x2 = (v - mb) * (1 / mc);
         } else if (x1 < -1) {
           x1 = -1;
           s1 = 0;
-          x2 = (v + mb) * (1 / mc);
         }
-
-        if (x2 > 1) {
-          x2 = 1;
-          s2 = 2;
-          x1 = (u - mb) * (1 / ma);
-          if (x1 > 1)
-            x1 = 1, s1 = 2;
-          else if (x1 < -1)
-            x1 = -1, s1 = 0;
-        } else if (x2 < -1) {
-          x2 = -1;
-          s2 = 0;
-          x1 = (u + mb) * (1 / ma);
-          if (x1 > 1)
-            x1 = 1, s1 = 2;
-          else if (x1 < -1)
-            x1 = -1, s1 = 0;
+      } else if (x2 < -1) {
+        x2 = -1;
+        s2 = 0;
+        x1 = x1_m;
+        if (x1 > 1) {
+          x1 = 1;
+          s1 = 2;
+        } else if (x1 < -1) {
+          x1 = -1;
+          s1 = 0;
         }
+      }
 
-        mji_sub3(dif, tmp3, pos);
+      // squared distance between clamped points on box edge and capsule segment
+      mju_addToScl3(dif, halfaxis, -x2);
+      dif[j] += size2[j] * x1;
+      dist = mju_dot3(dif, dif);
 
-        mji_addToScl3(dif, halfaxis, -x2);
-        dif[j] += size2[j] * x1;
-
-        tmp1[2] = mju_dot3(dif, dif);
-
+      // the -MINVAL might not be necessary. Fixes numerical problem when axis is numerically
+      // parallel to the box
+      if (dist < bestdist - mjMINVAL) {
+        bestdist = dist;
+        bestsegmentpos = x2;
+        bestboxpos = x1;
         c1 = s1 * 3 + s2;
 
-
-        // the -MINVAL might not be necessary. Fixes numerical problem when axis is numerically
-        // parallel to the box
-        if (tmp1[2] < bestdist - mjMINVAL) {
-          bestdist = tmp1[2];
-          bestsegmentpos = x2;
-          bestboxpos = x1;
-
-          // c1<6 means that closest point on the box is at the lower end
-          // or in the middle of the edge
-          c2 = c1 / 6;
-
-          clcorner = i + (1 << j) * c2;  // which corner is the closest
-          cledge = j;   // which axis
-          cltype = c1;  // save clamped info
-        }
+        // c1 < 6 means closest point on the box is at the lower end or middle of the edge
+        clcorner = i_vals[k] + (1 << j) * (c1 / 6);  // which corner is the closest
+        cledge = j;                                  // which axis
+        cltype = c1;                                 // save clamped info
       }
     }
   }
 
-
-  // penetration = -bestdist;
-
-
-  for (j = 0; j < 3; j++) {
-    if (j == 2) {
-      typedef union {
-        struct {
-          mjtNum x, y;
-        };
-        mjtNum c[2];
-      } d2;
-      d2 p, s, dd /*, c, tmp1*/;
-      mjtNum uu, vv, w, ee1, best /* ,e2 */, l /* , e3, e4 */;
-
-      bestdist = bestdistmax;
-
-      p.x = pos[0];
-      p.y = pos[1];
-      dd.x = halfaxis[0];
-      dd.y = halfaxis[1];
-      s.x = size2[0];
-      s.y = size2[1];
-
-      l = sqrt(dd.x * dd.x + dd.y * dd.y);
-
-      uu = dd.x * s.y;
-      vv = dd.y * s.x;
-      w = dd.x * p.y - dd.y * p.x;
-
-
-      best = -1;
-
-      ee1 = +uu - vv;
-      if ((ee1 < 0) == (w < 0)) {
-        if (best < mju_abs(ee1)) {
-          best = mju_abs(ee1);
-          c1 = 0;
-        }
-      }
-      ee1 = -uu - vv;
-      if ((ee1 < 0) == (w < 0)) {
-        if (best < mju_abs(ee1)) {
-          best = mju_abs(ee1);
-          c1 = 1;
-        }
-      }
-      ee1 = +uu + vv;
-      if ((ee1 < 0) == (w < 0)) {
-        if (best < mju_abs(ee1)) {
-          best = mju_abs(ee1);
-          c1 = 2;
-        }
-      }
-      ee1 = -uu + vv;
-      if ((ee1 < 0) == (w < 0)) {
-        if (best < mju_abs(ee1)) {
-          best = mju_abs(ee1);
-          c1 = 3;
-        }
-      }
-
-      // c.x = s.x * ((c1 / 2) ? -1 : 1);
-      // c.y = s.y * ((c1 % 2) ? -1 : 1);
-
-      ee1 = mju_abs(w) / l;
-      // e2 = best / l;
-
-      // printf("%g %g      %g %g     %g %g\n",c.x,c.y,d.x,d.y,e1,e2);
-
-      // tmp1.x = c.x - p.x;
-      // tmp1.y = c.y - p.y;
-      ee1 = dd.x * dd.x + dd.y * dd.y;
-      // e2 = tmp1.x * d.x + tmp1.y * d.y;
-      // e3 = e2 / e1;
-
-
-      // printf("%g %g      %g %g     %g %g %g \n",c.x,c.y,d.x,d.y,e1,e2,e3);
-
-      ee1 = p.x + (+s.y - p.y) / dd.y * dd.x;
-      // e2 = p.x + (-s.y - p.y) / d.y * d.x;
-      // e3 = p.y + (+s.x - p.x) / d.x * d.y;
-      // e4 = p.y + (-s.x - p.x) / d.x * d.y;
-
-
-      // printf("%g %g     %g %g\n",e1,e2,e3,e4);
-    }
-  }
-
-  // goto skip;   // allow only the closest contact
-
-  // cltype: -3 -1 : face is closest to the capsule
-  // cltype: 0..8 : edge is closest to the capsule
-  // cltype/3==0 means the lower corner is closest to the capsule (note that edges include corners)
-  // cltype/3==2 means the upper corner is closest to the capsule (note that edges include corners)
-  // cltype/3==1 means the middle of the edge is closest to the capsule
-  // cltype%3==0 means the lower corner is closest to the box (note that edges include corners)
-  // cltype%3==2 means the upper corner is closest to the box (note that edges include corners)
-  // cltype%3==1 means the middle of the capsule is closest to the box
-
+  // cltype encodes which feature pair is closest:
+  //   -4     : none found
+  //   -3, -1 : box face closest to lower (-3) or upper (-1) capsule endpoint
+  //   0..8   : box edge vs capsule segment, encoded as s1*3 + s2 where
+  //            s1 = cltype/3 (box edge) and s2 = cltype%3 (capsule segment)
+  //            are 0 (lower end), 1 (interior), or 2 (upper end)
 
   // invalid type
-  if (cltype == -4)
+  if (cltype == -4) {
     return 0;
+  }
 
   if (cltype >= 0 && cltype / 3 != 1) {  // closest to a corner of the box
     c1 = axisdir ^ clcorner;
@@ -446,7 +445,7 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
 
 
 
-    if (axis[ax]*axis[ax] > 0.5) {  // second point along the edge of the box
+    if (2*axis[ax]*axis[ax] > 1) {  // second point along the edge of the box
       secondpos = de;  // initial position from the
       e1 = 2 * size2[ax] / mju_abs(halfaxis[ax]);
 
@@ -472,15 +471,12 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
   } else if (cltype >= 0 && cltype / 3 == 1) {  // we are on box's edge
     // hacks to find the relative orientation of capsule and edge
     // there are 2 cases:
-    //    c1= 2^n: edge and capsule are oriented in a T configuration (no more contacts
+    //    c1= 2^n: edge and capsule are oriented in a T configuration (no more contacts)
     //    c1!=2^n: oriented in a cross X configuration
 
     c1 = axisdir ^ clcorner;  // same trick
 
     c1 &= 7 - (1 << cledge);  // even more hacks
-
-    // printf("%d %d %d %d    %lf %lf %lf\n",
-    //        axisdir,clcorner,c1,cledge,halfaxis[0],halfaxis[1],halfaxis[2]);
 
     if (c1 != 1 && c1 != 2 && c1 != 4)
       goto skip;
@@ -521,7 +517,8 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
     if (e1 < secondpos)
       secondpos = e1;
 
-    if (((axisdir & (1 << ax)) != 0) == ((c1 & (1 << ax2)) != 0))  // that is insane
+    // choose distance to the +1 or -1 end of edge ax from axis and corner bit parity
+    if (((axisdir & (1 << ax)) != 0) == ((c1 & (1 << ax2)) != 0))
       e2 = 1 - bestboxpos;
     else
       e2 = 1 + bestboxpos;
@@ -546,8 +543,8 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
 
     secondpos = 2;
 
-    mji_copy3(tmp1, pos);
-    mji_addToScl3(tmp1, halfaxis, -mul);
+    mju_copy3(tmp1, pos);
+    mju_addToScl3(tmp1, halfaxis, -mul);
 
     for (i = 0; i < 3; i++) {
       if (i != clface) {
@@ -570,17 +567,17 @@ skip:
 
   // create sphere in original orientation at first contact point
   mju_copy3(tmp1, pos);
-  mji_addToScl3(tmp1, halfaxis, bestsegmentpos);
+  mju_addToScl3(tmp1, halfaxis, bestsegmentpos);
   mju_mulMatVec3(tmp2, mat2, tmp1);
   mju_addTo3(tmp2, pos2);
 
-  // collide with
+  // collide first sphere along capsule axis with box
   n = mjraw_SphereBox(con, margin, tmp2, mat1, size1, pos2, mat2, size2);
 
 
   if (secondpos > -3) {  // secondpos was modified
     mju_copy3(tmp1, pos);
-    mji_addToScl3(tmp1, halfaxis, secondpos + bestsegmentpos);  // note the summation
+    mju_addToScl3(tmp1, halfaxis, secondpos + bestsegmentpos);  // note the summation
     mju_mulMatVec3(tmp2, mat2, tmp1);
     mju_addTo3(tmp2, pos2);
     n += mjraw_SphereBox(con + n, margin, tmp2, mat1, size1, pos2, mat2, size2);
@@ -643,18 +640,14 @@ int mjc_CapsuleBox(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g
 #endif
 
 // relative penalty applied to edge-axis separation on near-ties with the best face axis
-#define mjBOXBOX_EDGEBIAS 1e-6
-
-// vertex capacity for face clipping: a 4-gon clipped by 4 half-planes has at most 8
-// vertices, each of which may become a contact (mjMAXCONPAIR is far above that)
-#define mjBOXBOX_MAXVERT 12
+#define mjBOXBOX_EDGEBIAS ((mjtNum)1e-6)
 
 // clip polygon *cur (nin vertices) against the half-plane sign*v[coord] <= limit; when
 // every vertex is already inside, *cur is left untouched (no copies, the common resting
-// case); otherwise the result is written to spare and the buffers are swapped; vertices
-// are (x, y, z) with z interpolated as an attribute; returns the vertex count
-static int clipHalfPlane(int nin, mjtNum (**cur)[3], mjtNum (**spare)[3],
-                         int coord, mjtNum sign, mjtNum limit) {
+// case); otherwise the result is written to spare and the buffers are swapped; all three
+// coordinates are interpolated; returns the vertex count (at most mjBOXBOX_MAXVERT)
+int mjc_clipHalfPlane(int nin, mjtNum (**cur)[3], mjtNum (**spare)[3],
+                      int coord, mjtNum sign, mjtNum limit) {
   mjtNum (*in)[3] = *cur;
   mjtNum d[mjBOXBOX_MAXVERT];
   int all_inside = 1;
@@ -675,7 +668,7 @@ static int clipHalfPlane(int nin, mjtNum (**cur)[3], mjtNum (**spare)[3],
 
     // emit p if inside
     if (dp <= 0 && nout < mjBOXBOX_MAXVERT) {
-      mji_copy3(out[nout++], p);
+      mju_copy3(out[nout++], p);
     }
 
     // emit intersection if the edge strictly crosses the plane
@@ -702,11 +695,11 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
   // rot: box2 axes in box1 frame (columns); pos21: box2 center in box1 frame;
   // pos12: box1 center in box2 frame
   mjtNum rot[9], rotabs[9], pos21[3], pos12[3], tmp[3];
-  mji_sub3(tmp, pos2, pos1);
+  mju_sub3(tmp, pos2, pos1);
   mji_mulMatTVec3(pos21, mat1, tmp);
-  mji_sub3(tmp, pos1, pos2);
+  mju_sub3(tmp, pos1, pos2);
   mji_mulMatTVec3(pos12, mat2, tmp);
-  mju_mulMatTMat3(rot, mat1, mat2);
+  mji_mulMatTMat3(rot, mat1, mat2);
   for (int i = 0; i < 9; i++) {
     rotabs[i] = mju_abs(rot[i]);
   }
@@ -811,11 +804,11 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
   // bounded by the same five percent. Substituting after the search, rather than
   // filtering during it, prevents a worse non-aliasing edge from stealing the contact
   // that the substitution meant to give to the face.
+  mjtNum axis[3];
   if (code >= 6) {
     int i = (code - 6) / 3;
     int j = (code - 6) % 3;
     int i1 = (i + 1) % 3, i2 = (i + 2) % 3;
-    mjtNum axis[3];
     axis[i] = 0;
     axis[i1] = -rot[3*i2+j];
     axis[i2] = rot[3*i1+j];
@@ -827,7 +820,8 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
       int f = code_face - 3;
       face_dot = mju_abs(axis[0]*rot[0+f] + axis[1]*rot[3+f] + axis[2]*rot[6+f]);
     }
-    if (face_dot > 0.99 && sep_best < sep_face + 0.05*mju_abs(sep_face) + mjMINVAL) {
+    if (face_dot > (mjtNum)0.99 &&
+        sep_best < sep_face + (mjtNum)0.05*mju_abs(sep_face) + mjMINVAL) {
       code = code_face;
       sep_best = sep_face;
     }
@@ -841,12 +835,7 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
     int i1 = (i + 1) % 3, i2 = (i + 2) % 3;
     int j1 = (j + 1) % 3, j2 = (j + 2) % 3;
 
-    // unit separating axis in box1 frame, oriented from box1 toward box2
-    mjtNum axis[3];
-    axis[i] = 0;
-    axis[i1] = -rot[3*i2+j];
-    axis[i2] = rot[3*i1+j];
-    mju_normalize3(axis);
+    // orient precomputed unit separating axis in box1 frame from box1 toward box2
     if (mju_dot3(axis, pos21) < 0) {
       axis[0] = -axis[0];
       axis[1] = -axis[1];
@@ -894,11 +883,11 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
         if (amb2 >= 0 && v2) cc[amb2] = -cc[amb2];
         mjtNum c2[3];
         mji_mulMatVec3(c2, rot, cc);
-        mji_addTo3(c2, pos21);
+        mju_addTo3(c2, pos21);
 
         // closest points between the two edge segments (directions are unit vectors)
         mjtNum e[3];
-        mji_sub3(e, c2, c1);
+        mju_sub3(e, c2, c1);
         mjtNum d1e = e[i];  // d1 . e
         mjtNum d2e = mju_dot3(d2, e);
         mjtNum s = denom < mjMINVAL ? 0 : (d1e - b*d2e) / denom;
@@ -909,23 +898,23 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
         s = mju_clip(d1e + b*t, -size1[i], size1[i]);
 
         mjtNum p1[3], p2[3], gap[3];
-        mji_copy3(p1, c1);
+        mju_copy3(p1, c1);
         p1[i] += s;
-        mji_copy3(p2, c2);
-        mji_addToScl3(p2, d2, t);
-        mji_sub3(gap, p2, p1);
+        mju_copy3(p2, c2);
+        mju_addToScl3(p2, d2, t);
+        mju_sub3(gap, p2, p1);
         mjtNum gap2 = mju_dot3(gap, gap);
         if (gap2 < best_d2) {
           best_d2 = gap2;
-          mji_copy3(w1, p1);
-          mji_copy3(w2, p2);
+          mju_copy3(w1, p1);
+          mju_copy3(w2, p2);
         }
       }
     }
 
     // signed distance along the axis
     mjtNum gap[3];
-    mji_sub3(gap, w2, w1);
+    mju_sub3(gap, w2, w1);
     mjtNum dist = mju_dot3(gap, axis);
     if (dist > septol) {
       return 0;
@@ -933,13 +922,13 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
 
     // contact at the midpoint of the witness pair: for penetrating edges this is inside both
     // boxes; in the margin band it is midway between the two surfaces
-    mjtNum mid[3] = {0.5*(w1[0] + w2[0]), 0.5*(w1[1] + w2[1]), 0.5*(w1[2] + w2[2])};
+    mjtNum mid[3] = {(w1[0] + w2[0])/2, (w1[1] + w2[1])/2, (w1[2] + w2[2])/2};
 
     con[0].dist = dist;
     mji_mulMatVec3(tmp, mat1, mid);
-    mji_add3(con[0].pos, tmp, pos1);
+    mju_add3(con[0].pos, tmp, pos1);
     mji_mulMatVec3(con[0].normal, mat1, axis);
-    mji_zero3(con[0].tangent);
+    mju_zero3(con[0].tangent);
     return 1;
   }
 
@@ -1006,10 +995,10 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
   int nvert = 4;
   mjtNum (*cur)[3] = poly[0];
   mjtNum (*spare)[3] = poly[1];
-  nvert = clipHalfPlane(nvert, &cur, &spare, 0, 1, sizeref[ax]);
-  nvert = clipHalfPlane(nvert, &cur, &spare, 0, -1, sizeref[ax]);
-  nvert = clipHalfPlane(nvert, &cur, &spare, 1, 1, sizeref[ay]);
-  nvert = clipHalfPlane(nvert, &cur, &spare, 1, -1, sizeref[ay]);
+  nvert = mjc_clipHalfPlane(nvert, &cur, &spare, 0, 1, sizeref[ax]);
+  nvert = mjc_clipHalfPlane(nvert, &cur, &spare, 0, -1, sizeref[ax]);
+  nvert = mjc_clipHalfPlane(nvert, &cur, &spare, 1, 1, sizeref[ay]);
+  nvert = mjc_clipHalfPlane(nvert, &cur, &spare, 1, -1, sizeref[ay]);
 
   // accept vertices within the margin band, dropping near-duplicates produced by clipping
   // at polygon corners; duplicate radius is relative to the reference face scale
@@ -1030,7 +1019,7 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
       }
     }
     if (!dupe) {
-      mji_copy3(accepted[naccept++], cur[k]);
+      mju_copy3(accepted[naccept++], cur[k]);
     }
   }
   if (naccept == 0) {
@@ -1053,13 +1042,13 @@ int mjraw_BoxBox(mjPreContact* con, mjtNum margin,
     mjtNum posc[3];
     posc[ax] = v[0];
     posc[ay] = v[1];
-    posc[a] = sgn*(sizeref[a] + 0.5*v[2]);
+    posc[a] = sgn*(sizeref[a] + v[2]/2);
 
     con[k].dist = v[2];
     mji_mulMatVec3(tmp, matref, posc);
-    mji_add3(con[k].pos, tmp, posref);
-    mji_copy3(con[k].normal, normal);
-    mji_zero3(con[k].tangent);
+    mju_add3(con[k].pos, tmp, posref);
+    mju_copy3(con[k].normal, normal);
+    mju_zero3(con[k].tangent);
   }
   return naccept;
 }

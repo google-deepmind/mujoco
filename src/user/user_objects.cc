@@ -43,6 +43,8 @@
 #include <mujoco/mjspecmacro.h>
 #include <mujoco/mujoco.h>
 #include "cc/array_safety.h"
+#include "engine/engine_core_constraint.h"
+#include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_cache.h"
 #include "user/user_model.h"
@@ -67,8 +69,6 @@ class PNGImage {
   mjByteVec&& MoveData() && { return std::move(data_); }
 
  private:
-  std::size_t Size() const { return data_.size() + (3 * sizeof(int)); }
-
   LodePNGColorType color_type_;
 
   int       width_;
@@ -110,6 +110,15 @@ PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorTy
     throw mjCError(obj, "%s", ss.str().c_str());
   }
 
+  if (w == 0 ||
+      h == 0 ||
+      w > static_cast<unsigned int>(std::numeric_limits<int>::max()) ||
+      h > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
+    std::stringstream ss;
+    ss << "error decoding PNG file '" << resource->name << "': " << "dimensions are invalid";
+    throw mjCError(obj, "%s", ss.str().c_str());
+  }
+
   if (data) {
     size_t buffersize = lodepng_get_raw_size(w, h, &state.info_raw);
     image.data_.insert(image.data_.end(),
@@ -117,15 +126,9 @@ PNGImage PNGImage::Load(const mjCBase* obj, mjResource* resource, LodePNGColorTy
                        reinterpret_cast<std::byte*>(&data.get()[buffersize]));
   }
 
-  image.width_   = w;
-  image.height_  = h;
+  image.width_   = static_cast<int>(w);
+  image.height_  = static_cast<int>(h);
   image.is_srgb_ = (state.info_png.srgb_defined == 1);
-
-  if (image.width_ <= 0 || image.height_ < 0) {
-    std::stringstream ss;
-    ss << "error decoding PNG file '" << resource->name << "': " << "dimensions are invalid";
-    throw mjCError(obj, "%s", ss.str().c_str());
-  }
 
   return image;
 }
@@ -162,10 +165,10 @@ void FrameToBody(const mjCFrame* frame, double pos[3], double quat[4]) {
 }
 
 // orientation which a spec gives, its alternative resolved; errors are reported by compilation
-static void SpecQuat(double                res[4],
-                     const double          quat[4],
-                     const mjsOrientation& alt,
-                     const mjsCompiler*    compiler) {
+void SpecQuat(double                res[4],
+              const double          quat[4],
+              const mjsOrientation& alt,
+              const mjsCompiler*    compiler) {
   mjuu_copyvec(res, quat, 4);
   if (alt.type != mjORIENTATION_QUAT) {
     ResolveOrientation(res, compiler->degree, compiler->eulerseq, alt);
@@ -175,12 +178,12 @@ static void SpecQuat(double                res[4],
 
 // orientation of a geom or site which its spec gives, and the type whose size rules apply: fromto
 // gives the axis, and a box or ellipsoid given by fromto is round across it
-static int SpecShape(double                quat[4],
-                     int                   type,
-                     const double          fromto[6],
-                     const double          specquat[4],
-                     const mjsOrientation& alt,
-                     const mjsCompiler*    compiler) {
+int SpecShape(double                quat[4],
+              int                   type,
+              const double          fromto[6],
+              const double          specquat[4],
+              const mjsOrientation& alt,
+              const mjsCompiler*    compiler) {
   if (!mjuu_defined(fromto[0])) {
     SpecQuat(quat, specquat, alt, compiler);
     return type;
@@ -192,6 +195,92 @@ static int SpecShape(double                quat[4],
     mjuu_z2quat(quat, vec);
   }
   return type == mjGEOM_BOX || type == mjGEOM_ELLIPSOID ? mjGEOM_CYLINDER : type;
+}
+
+// map of the gauge in the frame of a geom or site, which its mesh or hfield instance takes
+std::array<double, 9> ComputeShapeMap(mjCGauge              g,
+                                      int                   type,
+                                      const double          fromto[6],
+                                      const double          specquat[4],
+                                      const mjsOrientation& alt,
+                                      const mjsCompiler*    compiler) {
+  if (!g.uniform) {
+    double quat[4];
+    SpecShape(quat, type, fromto, specquat, alt, compiler);
+    g = g.Rotated(quat);
+  }
+  std::array<double, 9> map;
+  std::copy(g.map, g.map + 9, map.begin());
+  return map;
+}
+
+// max absolute half-extents of a mesh bounding box around the mesh origin
+void MeshHalfExtents(double out[3], const mjCMesh* mesh) {
+  const double* aamm = mesh->aamm();
+  out[0]             = std::max(std::abs(aamm[0]), std::abs(aamm[3]));
+  out[1]             = std::max(std::abs(aamm[1]), std::abs(aamm[4]));
+  out[2]             = std::max(std::abs(aamm[2]), std::abs(aamm[5]));
+}
+
+// compute pos, quat, and size from a fromto specification for a geom or site
+void ResolveFromTo(const mjCBase* obj,
+                   const char*    entity,
+                   mjtGeom        type,
+                   const double   fromto[6],
+                   double         pos[3],
+                   double         quat[4],
+                   double         size[3]) {
+  // check type
+  if (type != mjGEOM_CAPSULE &&
+      type != mjGEOM_CYLINDER &&
+      type != mjGEOM_ELLIPSOID &&
+      type != mjGEOM_BOX) {
+    throw mjCError(obj, "fromto requires capsule, cylinder, box or ellipsoid in %s", entity);
+  }
+
+  // make sure pos is not defined; cannot use mjuu_defined because default is (0,0,0)
+  if (pos[0] || pos[1] || pos[2]) {
+    throw mjCError(obj, "both pos and fromto defined in %s", entity);
+  }
+
+  // size[1] = length (for capsule and cylinder)
+  double vec[3] = {fromto[0] - fromto[3], fromto[1] - fromto[4], fromto[2] - fromto[5]};
+  size[1]       = mjuu_normvec(vec, 3) / 2;
+  if (size[1] < mjEPS) { throw mjCError(obj, "fromto points too close in %s", entity); }
+
+  // adjust size for ellipsoid and box
+  if (type == mjGEOM_ELLIPSOID || type == mjGEOM_BOX) {
+    size[2] = size[1];
+    size[1] = size[0];
+  }
+
+  // compute position
+  pos[0] = (fromto[0] + fromto[3]) / 2;
+  pos[1] = (fromto[1] + fromto[4]) / 2;
+  pos[2] = (fromto[2] + fromto[5]) / 2;
+
+  // compute orientation
+  mjuu_z2quat(quat, vec);
+}
+
+// keep fromto unchanged when only the radius of a capsule or cylinder changed
+bool PreserveFromToRadius(const mjCGauge& g,
+                          mjtGeom         type,
+                          const double    fromto[6],
+                          double          compiled_half_length,
+                          double          spec_radius,
+                          double          spec_size[3]) {
+  if (type != mjGEOM_CAPSULE && type != mjGEOM_CYLINDER) { return false; }
+  double ends[6];
+  mjuu_copyvec(ends, fromto, 6);
+  g.Point(ends);
+  g.Point(ends + 3);
+  double vec[3] = {ends[0] - ends[3], ends[1] - ends[4], ends[2] - ends[5]};
+  if (compiled_half_length == mjuu_normvec(vec, 3) / 2) {
+    spec_size[0] = spec_radius;
+    return true;
+  }
+  return false;
 }
 
 // rotate an inertia matrix, given as (xx, yy, zz, xy, xz, yz)
@@ -213,11 +302,126 @@ void RotateInertia(double res[6], const double inert[6], const double quat[4]) {
   res[5] = rotated[5];
 }
 
+// resolve an element's plugin instance and check that it advertises capability
+const mjpPlugin* ResolveElementPlugin(mjCBase*           elem,
+                                      mjsPlugin&         plugin,
+                                      const std::string& plugin_name,
+                                      const std::string& plugin_instance_name,
+                                      int                capability,
+                                      const char*        missing_msg,
+                                      const char*        unsupported_msg,
+                                      bool               include_name_id = false) {
+  if (plugin_name.empty() && plugin_instance_name.empty()) {
+    if (include_name_id) { throw mjCError(elem, missing_msg, elem->name.c_str(), elem->id); }
+    throw mjCError(elem, missing_msg);
+  }
+
+  // resolve plugin instance, or create one if using the "plugin" attribute shortcut
+  mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
+  elem->model->ResolvePlugin(elem, plugin_name, plugin_instance_name, &plugin_instance);
+  plugin.element           = plugin_instance;
+  const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
+  if (!(pplugin->capabilityflags & capability)) {
+    throw mjCError(elem, unsupported_msg, pplugin->name);
+  }
+  return pplugin;
+}
+
+// resolve a namespaced object pair, order by body id, and return the packed body signature
+template <typename T, typename BodyIdFn>
+unsigned int ResolvePairReferences(mjCBase*        owner,
+                                   const mjCModel* m,
+                                   mjtObj          objtype,
+                                   const char*     not_found_msg,
+                                   std::string&    name1,
+                                   std::string&    name2,
+                                   std::string&    spec_name1,
+                                   std::string&    spec_name2,
+                                   T*&             obj1,
+                                   T*&             obj2,
+                                   BodyIdFn        body_id) {
+  name1 = owner->prefix + name1 + owner->suffix;
+  name2 = owner->prefix + name2 + owner->suffix;
+  obj1  = static_cast<T*>(m->FindObject(objtype, name1));
+  obj2  = static_cast<T*>(m->FindObject(objtype, name2));
+
+  if (!obj1 && obj2) {
+    name1 = spec_name1;
+    obj1  = static_cast<T*>(m->FindObject(objtype, name1));
+  }
+  if (obj1 && !obj2) {
+    name2 = spec_name2;
+    obj2  = static_cast<T*>(m->FindObject(objtype, name2));
+  }
+
+  if (!obj1) { throw mjCError(owner, not_found_msg, name1.c_str(), owner->id); }
+  if (!obj2) { throw mjCError(owner, not_found_msg, name2.c_str(), owner->id); }
+
+  // the names which a namespace gives are those of the spec from now on; without one they are
+  // left as written: those of a compiled pair/exclude are in the order of the bodies
+  if (!owner->prefix.empty() || !owner->suffix.empty()) {
+    spec_name1 = name1;
+    spec_name2 = name2;
+  }
+  owner->prefix.clear();
+  owner->suffix.clear();
+
+  // swap if body1 > body2
+  if (body_id(obj1) > body_id(obj2)) {
+    std::swap(name1, name2);
+    std::swap(obj1, obj2);
+  }
+
+  return (static_cast<unsigned int>(body_id(obj1)) << 16) + body_id(obj2);
+}
+
+// true if objtype has a spatial frame
+bool IsSpatialFrameObj(mjtObj objtype) {
+  return objtype == mjOBJ_BODY ||
+         objtype == mjOBJ_XBODY ||
+         objtype == mjOBJ_GEOM ||
+         objtype == mjOBJ_SITE ||
+         objtype == mjOBJ_CAMERA;
+}
+
+// validate a sensor dataspec bitmask in intprm[0]
+void CheckSensorDataspec(const mjCBase* sensor,
+                         int            dataspec,
+                         int            nbits,
+                         const char*    empty_msg,
+                         const char*    overflow_msg) {
+  if (dataspec <= 0) {
+    throw mjCError(sensor, "data spec (intprm[0]) must be positive, got %d", nullptr, dataspec);
+  }
+  int mask = (1 << nbits) - 1;
+  if (!(dataspec & mask)) { throw mjCError(sensor, empty_msg, nullptr, dataspec); }
+  if (dataspec & ~mask) { throw mjCError(sensor, overflow_msg, nullptr, dataspec); }
+}
+
+// scale polynomial springs, dampers, armature, frictionloss, and actuator force range by gauge
+void ScaleDofForces(const mjCGauge& g,
+                    int             q,
+                    double          stiffness[mjNPOLY + 1],
+                    double          damping[mjNPOLY + 1],
+                    double&         armature,
+                    double&         frictionloss,
+                    double          actfrcrange[2]) {
+  const int a = 2 - q;
+  for (int n = 0; n <= mjNPOLY; n++) {
+    stiffness[n] *= g.Force(a - (n + 1) * q, 1);
+    damping[n]   *= g.Force(a - (n + 1) * q, 1);
+  }
+  armature       *= g.Force(a - q, 1);
+  frictionloss   *= g.Force(a, 1);
+  actfrcrange[0] *= g.Force(a, 1);
+  actfrcrange[1] *= g.Force(a, 1);
+}
+
 }  // namespace
 
 
-// utiility function for checking size parameters
-static void checksize(double* size, mjtGeom type, mjCBase* object, const char* name, int id) {
+// utility function for checking size parameters
+static void checksize(double* size, mjtGeom type, mjCBase* object) {
   // plane: handle infinite
   if (type == mjGEOM_PLANE) {
     if (size[2] <= 0) { throw mjCError(object, "plane size(3) must be positive"); }
@@ -238,7 +442,7 @@ static void checklimited(const mjCBase* obj,
                          const char*    attr,
                          int            limited,
                          bool           hasrange) {
-  if (!autolimits && limited == 2 && hasrange) {
+  if (!autolimits && limited == mjLIMITED_AUTO && hasrange) {
     std::stringstream ss;
     ss << entity << " has `" << attr << "range` but not `" << attr << "limited`. "
        << "set the autolimits=\"true\" compiler option, specify `" << attr << "limited` "
@@ -266,6 +470,18 @@ static void forgetvalues(std::map<std::string, T>&       values,
     if (value != values.end()) { named.insert(values.extract(value)); }
   }
   if (keep) { values = std::move(named); }
+}
+
+// history cursor is stored in mjtNum, so cap length at the largest exact float32 integer
+static constexpr int kMaxHistorySamples = 1 << 24;
+
+// return saved state array for state_name, inserting a mjNAN-prefixed entry if absent
+template <std::size_t N>
+static mjtNum* GetOrInitState(std::map<std::string, std::array<mjtNum, N>>& states,
+                              const std::string&                            state_name) {
+  std::array<mjtNum, N> init{};
+  init[0] = mjNAN;
+  return states.try_emplace(state_name, init).first->second.data();
 }
 
 //------------------------- class mjCError implementation ------------------------------------------
@@ -420,7 +636,7 @@ const char* ResolveOrientation(double*               quat,
 
 
 // assign position and orientation
-void mjCBoundingVolumeHierarchy::Set(double ipos_element[3], double iquat_element[4]) {
+void mjCBoundingVolumeHierarchy::Set(const double ipos_element[3], const double iquat_element[4]) {
   mjuu_copyvec(ipos_, ipos_element, 3);
   mjuu_copyvec(iquat_, iquat_element, 4);
 }
@@ -570,7 +786,7 @@ int mjCBoundingVolumeHierarchy::MakeBVH(std::vector<BVElement>::iterator element
     child_[2 * index + 0] = -1;
     child_[2 * index + 1] = -1;
     nodeid_[index]        = *elements_begin->e->Id();
-    nodeidptr_[index]     = (int*)elements_begin->e->Id();
+    nodeidptr_[index]     = elements_begin->e->Id();
     return index;
   }
 
@@ -591,19 +807,9 @@ int mjCBoundingVolumeHierarchy::MakeBVH(std::vector<BVElement>::iterator element
   int m = nelements / 2;
   std::nth_element(elements_begin, elements_begin + m, elements_end, compare);
 
-  // recursive calls
-  if (m > 0) {
-    child_[2 * index + 0] = MakeBVH(elements_begin, elements_begin + m, lev + 1, model, owner);
-  }
-
-  if (m != nelements) {
-    child_[2 * index + 1] = MakeBVH(elements_begin + m, elements_end, lev + 1, model, owner);
-  }
-
-  // SHOULD NOT OCCUR
-  if (child_[2 * index + 0] == -1 && child_[2 * index + 1] == -1) {
-    mju_error("this should have been a leaf, body=%s nelements=%d", name_.c_str(), nelements);
-  }
+  // recursive calls (nelements >= 2, so both halves are non-empty)
+  child_[2 * index + 0] = MakeBVH(elements_begin, elements_begin + m, lev + 1, model, owner);
+  child_[2 * index + 1] = MakeBVH(elements_begin + m, elements_end, lev + 1, model, owner);
 
   if (lev > mjMAXTREEDEPTH) { model->AddWarning("max tree depth exceeded", owner); }
 
@@ -981,7 +1187,7 @@ MeshPseudonormals::MeshPseudonormals(const double* vert, int nvert, const int* f
       // every side has an edge, but a degenerate face does not contribute normals
       auto [lo, hi]       = std::minmax(v[k], v[(k + 1) % 3]);
       std::uint64_t key   = (static_cast<std::uint64_t>(lo) << 32) | static_cast<std::uint32_t>(hi);
-      auto [it, inserted] = edge_index.emplace(key, edge_index.size());
+      auto [it, inserted] = edge_index.emplace(key, static_cast<int>(edge_index.size()));
       if (inserted) { edge.resize(edge.size() + 3, 0); }
       side[3 * f + k] = it->second;
       if (length == 0) { continue; }
@@ -1219,7 +1425,7 @@ void mjCOctree::Subdivide(const OctreeTask&               task,
 
 
 // recursively finds the adjacent ancestor neighbor region
-int mjCOctree::FindCoarseNeighbor(int node_idx, int dir) {
+int mjCOctree::FindCoarseNeighbor(int node_idx, int dir) const {
   if (node_idx == -1) { return -1; }
 
   int parent_idx = node_[node_idx].parent_index;
@@ -1244,7 +1450,7 @@ int mjCOctree::FindCoarseNeighbor(int node_idx, int dir) {
 }
 
 
-int mjCOctree::FindNeighbor(int node_idx, int dir) {
+int mjCOctree::FindNeighbor(int node_idx, int dir) const {
   if (node_idx == -1) { return -1; }
 
   // call the helper to find the adjacent to the coarse neighbor.
@@ -1371,8 +1577,8 @@ void mjCOctree::MarkHangingNodes() {
         bool is_min[3], is_max[3];
         int  on_boundary_planes = 0;
         for (int d = 0; d < 3; ++d) {
-          is_min[d] = std::abs(hv_pos[d] - neighbor_aamm[d]) < 1e-9;
-          is_max[d] = std::abs(hv_pos[d] - neighbor_aamm[d + 3]) < 1e-9;
+          is_min[d] = std::abs(hv_pos[d] - neighbor_aamm[d]) < Point::kEpsilon;
+          is_max[d] = std::abs(hv_pos[d] - neighbor_aamm[d + 3]) < Point::kEpsilon;
           if (is_min[d] || is_max[d]) { on_boundary_planes++; }
         }
 
@@ -1458,7 +1664,7 @@ void mjCOctree::MakeOctree(const std::vector<Triangle*>&   elements,
     Subdivide(task, vert_map, &queue, colliding);
   }
 
-  // store the neighbors of each node
+  // refine nodes so adjacent leaves differ by at most one level
   BalanceOctree(vert_map);
 }
 
@@ -1466,11 +1672,9 @@ void mjCOctree::MakeOctree(const std::vector<Triangle*>&   elements,
 
 // constructor
 mjCDef::mjCDef() {
-  name.clear();
-  id     = 0;
-  parent = nullptr;
-  model  = 0;
-  child.clear();
+  id       = 0;
+  parent   = nullptr;
+  model    = 0;
   elemtype = mjOBJ_DEFAULT;
   mjs_defaultJoint(&joint_.spec);
   mjs_defaultGeom(&geom_.spec);
@@ -1618,8 +1822,6 @@ void mjCDef::CopyFromSpec() {
 
 // constructor
 mjCBase::mjCBase() {
-  name.clear();
-  classname.clear();
   id       = -1;
   info     = "";
   model    = 0;
@@ -1676,7 +1878,7 @@ std::string mjCBase::ResolvePath(const std::string& dir, const std::string& file
 
 
 // Get and sanitize content type from raw_text if not empty, otherwise parse
-// content type from resource_name; throw error on failure
+// content type from resource_name; return empty string on failure
 std::string mjCBase::GetAssetContentType(std::string_view resource_name,
                                          std::string_view raw_text) {
   if (!raw_text.empty()) {
@@ -1695,7 +1897,7 @@ std::string mjCBase::GetAssetContentType(std::string_view resource_name,
 // if the compiler settings ask for it; empty if there is no file
 std::string mjCBase::ResolvedSpecFile(const std::string& dir, std::string file) const {
   if (file.empty()) { return ""; }
-  if (model->spec.strippath) { file = mjuu_strippath(file); }
+  if (model->spec.strippath) { file = mjuu_stripLocalPath(file); }
   return ResolvePath(dir, file);
 }
 
@@ -1713,18 +1915,6 @@ void mjCBase::SetFrame(mjCFrame* _frame) {
 static constexpr double kAlignTol = 0.0349;
 
 
-// product of 3x3 matrices
-static void MulMat3(double res[9], const double a[9], const double b[9]) {
-  double tmp[9];
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 3; j++) {
-      tmp[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
-    }
-  }
-  mjuu_copyvec(res, tmp, 9);
-}
-
-
 // rotation matrix of a quaternion, which need not be normalized
 static void QuatMat(double mat[9], const double quat[4]) {
   double q[4] = {quat[0], quat[1], quat[2], quat[3]};
@@ -1735,9 +1925,9 @@ static void QuatMat(double mat[9], const double quat[4]) {
 
 // R^T M R
 static void Conjugate(double res[9], const double M[9], const double R[9]) {
-  double RT[9] = {R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]}, tmp[9];
-  MulMat3(tmp, RT, M);
-  MulMat3(res, tmp, R);
+  double RT[9];
+  mjuu_transposemat(RT, R);
+  mjuu_mulRMRT(res, RT, M);
 }
 
 
@@ -1899,16 +2089,12 @@ void mjCGauge::Inertia(double&      mass_,
   if (!full && !inertia_[0] && !inertia_[1] && !inertia_[2]) { return; }
 
   // the second moments of the mass, Sigma = tr(I)/2 - I, are mapped as A Sigma A^T
-  double R[9], A[9], AT[9], sigma[9], tmp[9];
+  double R[9], A[9], sigma[9];
   QuatMat(R, iquat);
   Conjugate(A, map, R);
   double half = (I[0] + I[4] + I[8]) / 2;
   for (int i = 0; i < 9; i++) { sigma[i] = (i % 4 ? 0 : half) - I[i]; }
-  for (int i = 0; i < 3; i++) {
-    for (int j = 0; j < 3; j++) { AT[3 * i + j] = A[3 * j + i]; }
-  }
-  MulMat3(tmp, A, sigma);
-  MulMat3(sigma, tmp, AT);
+  mjuu_mulRMRT(sigma, A, sigma);
   double trace = (sigma[0] + sigma[4] + sigma[8]) * Shape(0, 1);
   for (int i = 0; i < 9; i++) { I[i] = (i % 4 ? 0 : trace) - sigma[i] * Shape(0, 1); }
   fullinertia[0] = I[0];
@@ -1973,7 +2159,7 @@ mjCGauge mjCGauge::operator*(const mjCGauge& other) const {
   if (res.uniform) {
     for (int i = 0; i < 3; i++) { res.map[4 * i] = res.shape; }
   } else {
-    MulMat3(res.map, map, other.map);
+    mjuu_mulmat(res.map, map, other.map);
   }
   return res;
 }
@@ -2027,7 +2213,7 @@ void mjCBase::SetUserValue(std::string_view key, const void* data, void (*cleanu
   user_payload_[std::string(key)] = UserValue(data, cleanup);
 }
 
-const void* mjCBase::GetUserValue(std::string_view key) {
+const void* mjCBase::GetUserValue(std::string_view key) const {
   auto found = user_payload_.find(std::string(key));
   return found != user_payload_.end() ? found->second.value : nullptr;
 }
@@ -2060,16 +2246,6 @@ mjCBody::mjCBody(mjCModel* _model) {
   last_attached = nullptr;
   mocapid       = -1;
   bodyadr_      = -1;
-
-  // clear object lists
-  bodies.clear();
-  geoms.clear();
-  frames.clear();
-  joints.clear();
-  sites.clear();
-  cameras.clear();
-  lights.clear();
-  spec_userdata_.clear();
 
   // in case this body is not compiled
   CopyFromSpec();
@@ -2183,12 +2359,11 @@ mjCBody& mjCBody::operator+=(const mjCFrame& other) {
   }
 
   // copy input frame
-  mjSpec*   origin = model->FindSpec(other.compiler);
   mjCFrame* newframe(model->deepcopy_ ? new mjCFrame(other) : (mjCFrame*)&other);
   frames.push_back(newframe);
   frames.back()->body     = this;
   frames.back()->model    = model;
-  frames.back()->compiler = origin ? &origin->compiler : &model->spec.compiler;
+  frames.back()->compiler = FindCompiler(other.compiler);
   frames.back()->frame    = nullptr;  // posed in this body, enclosing frames stay behind
   frames.back()->NameSpace(other_model);
   if (!model->deepcopy_) { frames.back()->AddRef(); }
@@ -2262,7 +2437,6 @@ void mjCBody::CopyList(std::vector<T*>&          dst,
     if (pframe && !pframe->IsAncestor(src[i]->frame)) {
       continue;  // skip if the element is not inside pframe
     }
-    mjSpec*   origin       = model->FindSpec(src[i]->compiler);
     mjCModel* source_model = src[i]->model;
     T*        new_obj      = model->deepcopy_ ? new T(*src[i]) : src[i];
 
@@ -2271,7 +2445,7 @@ void mjCBody::CopyList(std::vector<T*>&          dst,
     dst.push_back(new_obj);
     dst.back()->body     = this;
     dst.back()->model    = model;
-    dst.back()->compiler = origin ? &origin->compiler : &model->spec.compiler;
+    dst.back()->compiler = FindCompiler(src[i]->compiler);
     dst.back()->id       = -1;
     dst.back()->CopyPlugin();
     dst.back()->classname = src[i]->classname;
@@ -2317,41 +2491,19 @@ mjCBody& mjCBody::operator-=(const mjCBody& subtree) {
 
 // set model of this body and its subtree
 void mjCBody::SetModel(mjCModel* _model) {
-  model          = _model;
-  mjSpec* origin = _model->FindSpec(compiler);
-  compiler       = origin ? &origin->compiler : &model->spec.compiler;
+  auto set_model = [_model](auto* elem) {
+    elem->model    = _model;
+    elem->compiler = elem->FindCompiler(elem->compiler);
+  };
+  set_model(this);
 
   for (auto& body : bodies) { body->SetModel(_model); }
-  for (auto& frame : frames) {
-    origin          = _model->FindSpec(frame->compiler);
-    frame->model    = _model;
-    frame->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& geom : geoms) {
-    origin         = _model->FindSpec(geom->compiler);
-    geom->model    = _model;
-    geom->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& joint : joints) {
-    origin          = _model->FindSpec(joint->compiler);
-    joint->model    = _model;
-    joint->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& site : sites) {
-    origin         = _model->FindSpec(site->compiler);
-    site->model    = _model;
-    site->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& camera : cameras) {
-    origin           = _model->FindSpec(camera->compiler);
-    camera->model    = _model;
-    camera->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
-  for (auto& light : lights) {
-    origin          = _model->FindSpec(light->compiler);
-    light->model    = _model;
-    light->compiler = origin ? &origin->compiler : &model->spec.compiler;
-  }
+  for (auto& frame : frames) { set_model(frame); }
+  for (auto& geom : geoms) { set_model(geom); }
+  for (auto& joint : joints) { set_model(joint); }
+  for (auto& site : sites) { set_model(site); }
+  for (auto& camera : cameras) { set_model(camera); }
+  for (auto& light : lights) { set_model(light); }
 }
 
 
@@ -2384,11 +2536,7 @@ void mjCBody::PointToLocal() {
 void mjCBody::CopyFromSpec() {
   *static_cast<mjsBody*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_ = spec_userdata_;
 }
 
 
@@ -2451,6 +2599,33 @@ void mjCBody::NameSpace_(const mjCModel* m, bool propagate) {
 }
 
 
+// true if all tree lists in model are in the unindexed state produced by ResetTreeLists
+bool mjCBody::TreeListsUnindexed() const {
+  if (model->IsAttached() || !model->specs_.empty()) { return false; }
+  return (model->bodies_.size() <= 1 || model->bodies_[1]->id == -1) &&
+         (model->joints_.empty() || model->joints_[0]->id == -1) &&
+         (model->geoms_.empty() || model->geoms_[0]->id == -1) &&
+         (model->sites_.empty() || model->sites_[0]->id == -1) &&
+         (model->cameras_.empty() || model->cameras_[0]->id == -1) &&
+         (model->lights_.empty() || model->lights_[0]->id == -1) &&
+         (model->frames_.empty() || model->frames_[0]->id == -1);
+}
+
+
+// update model tree list in O(1) when appended element is at DFS tail
+template <typename T>
+void mjCBody::AppendTreeObject(std::vector<T*>& ml, const std::vector<T*>& bl, T* obj) {
+  if (TreeListsUnindexed() && (ml.empty() ||
+                               this == model->bodies_.back() ||
+                               (bl.size() > 1 && ml.back() == bl[bl.size() - 2]))) {
+    ml.push_back(obj);
+  } else {
+    model->ResetTreeLists();
+    model->MakeTreeLists();
+  }
+}
+
+
 // create child body and add it to body
 mjCBody* mjCBody::AddBody(mjCDef* _def) {
   // create body
@@ -2458,14 +2633,24 @@ mjCBody* mjCBody::AddBody(mjCDef* _def) {
 
   // handle def recursion (i.e. childclass)
   obj->classname = _def ? _def->name : classname;
+  obj->parent    = this;
+
+  bool at_tail = (this == model->bodies_.back());
+  if (!at_tail) {
+    const mjCBody* p = this;
+    while (p->parent && p == p->parent->bodies.back()) { p = p->parent; }
+    at_tail = (p == model->bodies_[0]);
+  }
 
   bodies.push_back(obj);
 
   // recompute lists
-  model->ResetTreeLists();
-  model->MakeTreeLists();
-
-  obj->parent = this;
+  if (at_tail && TreeListsUnindexed()) {
+    model->bodies_.push_back(obj);
+  } else {
+    model->ResetTreeLists();
+    model->MakeTreeLists();
+  }
 
   // invalidate signature
   model->InvalidateSignature();
@@ -2481,8 +2666,7 @@ mjCFrame* mjCBody::AddFrame(mjCFrame* _frame) {
   obj->body = this;
 
   frames.push_back(obj);
-  model->ResetTreeLists();
-  model->MakeTreeLists();
+  AppendTreeObject(model->frames_, frames, obj);
 
   // invalidate signature
   model->InvalidateSignature();
@@ -2502,8 +2686,7 @@ mjCJoint* mjCBody::AddFreeJoint() {
   joints.push_back(obj);
 
   // recompute lists
-  model->ResetTreeLists();
-  model->MakeTreeLists();
+  AppendTreeObject(model->joints_, joints, obj);
 
   // invalidate signature
   model->InvalidateSignature();
@@ -2518,103 +2701,45 @@ static mjCDef* FindClassDef(const mjCModel* model, const std::string& classname)
 }
 
 
-// create new joint and add it to body
-mjCJoint* mjCBody::AddJoint(mjCDef* _def) {
-  // create joint
-  mjCJoint* obj = new mjCJoint(model, _def ? _def : FindClassDef(model, classname));
-
-  // set body pointer, add
+// create child element, append to body and model tree lists, and invalidate signature
+template <typename T>
+T* mjCBody::AddTreeObject(std::vector<T*>& body_list, std::vector<T*>& model_list, mjCDef* def) {
+  T* obj    = new T(model, def ? def : FindClassDef(model, classname));
   obj->body = this;
-
-  joints.push_back(obj);
-
-  // recompute lists
-  model->ResetTreeLists();
-  model->MakeTreeLists();
-
-  // invalidate signature
+  body_list.push_back(obj);
+  AppendTreeObject(model_list, body_list, obj);
   model->InvalidateSignature();
   return obj;
+}
+
+
+// create new joint and add it to body
+mjCJoint* mjCBody::AddJoint(mjCDef* _def) {
+  return AddTreeObject(joints, model->joints_, _def);
 }
 
 
 // create new geom and add it to body
 mjCGeom* mjCBody::AddGeom(mjCDef* _def) {
-  // create geom
-  mjCGeom* obj = new mjCGeom(model, _def ? _def : FindClassDef(model, classname));
-
-  //  set body pointer, add
-  obj->body = this;
-
-  geoms.push_back(obj);
-
-  // recompute lists
-  model->ResetTreeLists();
-  model->MakeTreeLists();
-
-  // invalidate signature
-  model->InvalidateSignature();
-  return obj;
+  return AddTreeObject(geoms, model->geoms_, _def);
 }
 
 
 // create new site and add it to body
 mjCSite* mjCBody::AddSite(mjCDef* _def) {
-  // create site
-  mjCSite* obj = new mjCSite(model, _def ? _def : FindClassDef(model, classname));
-
-  // set body pointer, add
-  obj->body = this;
-
-  sites.push_back(obj);
-
-  // recompute lists
-  model->ResetTreeLists();
-  model->MakeTreeLists();
-
-  // invalidate signature
-  model->InvalidateSignature();
-  return obj;
+  return AddTreeObject(sites, model->sites_, _def);
 }
 
 
 // create new camera and add it to body
 mjCCamera* mjCBody::AddCamera(mjCDef* _def) {
-  // create camera
-  mjCCamera* obj = new mjCCamera(model, _def ? _def : FindClassDef(model, classname));
-
-  // set body pointer, add
-  obj->body = this;
-
-  cameras.push_back(obj);
-
-  // recompute lists
-  model->ResetTreeLists();
-  model->MakeTreeLists();
-
-  // invalidate signature
-  model->InvalidateSignature();
-  return obj;
+  return AddTreeObject(cameras, model->cameras_, _def);
 }
 
 
 // create new light and add it to body
 mjCLight* mjCBody::AddLight(mjCDef* _def) {
-  // create light
-  mjCLight* obj = new mjCLight(model, _def ? _def : FindClassDef(model, classname));
-
-  // set body pointer, add
-  obj->body = this;
-
-  lights.push_back(obj);
-
-  // recompute lists
-  model->ResetTreeLists();
-  model->MakeTreeLists();
-
-  // invalidate signature
-  model->InvalidateSignature();
-  return obj;
+  return AddTreeObject(lights, model->lights_, _def);
 }
 
 
@@ -2680,7 +2805,7 @@ mjCFrame* mjCBody::ToFrame(bool mergeinertial) {
 
 
 // get number of objects of specified type
-int mjCBody::NumObjects(mjtObj type) {
+int mjCBody::NumObjects(mjtObj type) const {
   switch (type) {
     case mjOBJ_BODY:
     case mjOBJ_XBODY:
@@ -2701,7 +2826,7 @@ int mjCBody::NumObjects(mjtObj type) {
 }
 
 
-// get poiner to specified object
+// get pointer to specified object
 mjCBase* mjCBody::GetObject(mjtObj type, int i) {
   if (i >= 0 && i < NumObjects(type)) {
     switch (type) {
@@ -2820,7 +2945,7 @@ static mjsElement* GetNext(const mjCBody*    body,
                            const mjsElement* child,
                            bool*             found,
                            bool              recursive) {
-  std::vector<T*> list = body->GetList<T>();
+  const std::vector<T*>& list = body->GetList<T>();
 
   for (unsigned int i = 0; i < list.size(); i++) {
     if (*found) { return list[i]->spec.element; }
@@ -2900,7 +3025,6 @@ mjsElement* mjCBody::NextChild(const mjsElement* child, mjtObj type, bool recurs
       throw mjCError(this,
                      "Body.NextChild supports the types: body, frame, geom, "
                      "site, light, camera");
-      break;
   }
 
   return candidate;
@@ -3297,14 +3421,12 @@ void mjCBody::ForgetKeyframes(const std::vector<std::string>& names, bool keep) 
 
 
 mjtNum* mjCBody::mpos(const std::string& state_name) {
-  if (mpos_.find(state_name) == mpos_.end()) { mpos_[state_name] = {mjNAN, 0, 0}; }
-  return mpos_.at(state_name).data();
+  return GetOrInitState(mpos_, state_name);
 }
 
 
 mjtNum* mjCBody::mquat(const std::string& state_name) {
-  if (mquat_.find(state_name) == mquat_.end()) { mquat_[state_name] = {mjNAN, 0, 0, 0}; }
-  return mquat_.at(state_name).data();
+  return GetOrInitState(mquat_, state_name);
 }
 
 
@@ -3377,21 +3499,8 @@ void mjCBody::Compile(void) {
   // process orientation alternatives for inertia
   if (mjuu_defined(fullinertia[0])) {
     // rotate tensor from inertial frame to body frame
-    double mat[9], full[9], full_body[9], fullinertia_body[6];
-    mjuu_quat2mat(mat, iquat);
-    full[0] = this->fullinertia[0];
-    full[4] = this->fullinertia[1];
-    full[8] = this->fullinertia[2];
-    full[1] = full[3] = this->fullinertia[3];
-    full[2] = full[6] = this->fullinertia[4];
-    full[5] = full[7] = this->fullinertia[5];
-    mjuu_mulRMRT(full_body, mat, full);
-    fullinertia_body[0] = full_body[0];
-    fullinertia_body[1] = full_body[4];
-    fullinertia_body[2] = full_body[8];
-    fullinertia_body[3] = full_body[1];
-    fullinertia_body[4] = full_body[2];
-    fullinertia_body[5] = full_body[5];
+    double fullinertia_body[6];
+    RotateInertia(fullinertia_body, this->fullinertia, iquat);
 
     // decompose rotated tensor into principal axes
     const char* err = mjuu_fullInertia(iquat, inertia, fullinertia_body);
@@ -3480,12 +3589,12 @@ void mjCBody::Compile(void) {
   if (frame) { mjuu_frameaccumChild(frame->pos, frame->quat, pos, quat); }
 
   // check conditions for free-joint alignment
-  bool align_free = (joints.size() == 1 &&                  // only one joint AND
-                     joints[0]->spec.type == mjJNT_FREE &&  // it is a free joint AND
-                     bodies.empty() &&                      // no child bodies AND
-                     (joints[0]->spec.align == 1 ||         // either joint.align="true"
-                      (joints[0]->spec.align == 2 &&        // or (joint.align="auto"
-                       compiler->alignfree)));              //     and compiler->align="true")
+  bool align_free = (joints.size() == 1 &&                           // only one joint AND
+                     joints[0]->spec.type == mjJNT_FREE &&           // it is a free joint AND
+                     bodies.empty() &&                               // no child bodies AND
+                     (joints[0]->spec.align == mjALIGNFREE_TRUE ||   // either joint.align="true"
+                      (joints[0]->spec.align == mjALIGNFREE_AUTO &&  // or (joint.align="auto"
+                       compiler->alignfree)));  //     and compiler->align="true")
   aligned_        = align_free;
 
   // free-joint alignment, phase 1 (this body + child geoms)
@@ -3549,20 +3658,14 @@ void mjCBody::Compile(void) {
 
   // plugin
   if (plugin.active) {
-    if (plugin_name.empty() && plugin_instance_name.empty()) {
-      throw mjCError(this,
-                     "neither 'plugin' nor 'instance' is specified for body '%s', (id = %d)",
-                     name.c_str(),
-                     id);
-    }
-
-    mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-    model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-    plugin.element           = plugin_instance;
-    const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-    if (!(pplugin->capabilityflags & mjPLUGIN_PASSIVE)) {
-      throw mjCError(this, "plugin '%s' does not support passive forces", pplugin->name);
-    }
+    ResolveElementPlugin(this,
+                         plugin,
+                         plugin_name,
+                         plugin_instance_name,
+                         mjPLUGIN_PASSIVE,
+                         "neither 'plugin' nor 'instance' is specified for body '%s', (id = %d)",
+                         "plugin '%s' does not support passive forces",
+                         /*include_name_id=*/true);
   }
 
   // free joint alignment, phase 2 (transform sites, cameras and lights)
@@ -3689,7 +3792,7 @@ mjCFrame& mjCFrame::operator+=(const mjCBody& other) {
 }
 
 
-// return true if child is descendent of this frame
+// return true if child is a descendant of this frame
 bool mjCFrame::IsAncestor(const mjCFrame* child) const {
   if (!child) { return false; }
 
@@ -3726,9 +3829,9 @@ void mjCFrame::Compile() {
 
   CopyFromSpec();
   const char* err = ResolveOrientation(quat, compiler->degree, compiler->eulerseq, alt);
-  if (err) { throw mjCError(this, "orientation specification error '%s' in site %d", err, id); }
+  if (err) { throw mjCError(this, "orientation specification error '%s' in frame %d", err, id); }
 
-  // scale must be finite and positive, and uniform
+  // scale must be finite and positive, and uniform unless scaling is geometry
   for (int i = 0; i < 3; i++) {
     if (!std::isfinite(scale[i]) || scale[i] <= 0) {
       throw mjCError(this, "frame scale must be finite and positive");
@@ -3805,7 +3908,6 @@ mjCJoint::mjCJoint(mjCModel* _model, mjCDef* _def) {
   elemtype = mjOBJ_JOINT;
 
   // clear internal variables
-  spec_userdata_.clear();
   body = 0;
 
   // reset to default if given
@@ -3895,22 +3997,17 @@ int mjCJoint::nv(mjtJoint joint_type) {
 
 
 mjtNum* mjCJoint::qpos(const std::string& state_name) {
-  if (qpos_.find(state_name) == qpos_.end()) { qpos_[state_name] = {mjNAN, 0, 0, 0, 0, 0, 0}; }
-  return qpos_.at(state_name).data();
+  return GetOrInitState(qpos_, state_name);
 }
 
 
 mjtNum* mjCJoint::qvel(const std::string& state_name) {
-  if (qvel_.find(state_name) == qvel_.end()) { qvel_[state_name] = {mjNAN, 0, 0, 0, 0, 0}; }
-  return qvel_.at(state_name).data();
+  return GetOrInitState(qvel_, state_name);
 }
 
 
 mjtNum* mjCJoint::plastic(const std::string& state_name) {
-  if (plastic_.find(state_name) == plastic_.end()) {
-    plastic_[state_name] = {mjNAN, 0, 0, 0, 0, 0, 0};
-  }
-  return plastic_.at(state_name).data();
+  return GetOrInitState(plastic_, state_name);
 }
 
 
@@ -3960,15 +4057,7 @@ void mjCJoint::ApplyGauge(bool inverse) {
   solimp_friction[2] *= fq;
 
   // springs, dampers, armature and forces: force class
-  const int a = 2 - q;
-  for (int n = 0; n <= mjNPOLY; n++) {
-    stiffness[n] *= g.Force(a - (n + 1) * q, 1);
-    damping[n]   *= g.Force(a - (n + 1) * q, 1);
-  }
-  armature       *= g.Force(a - q, 1);
-  frictionloss   *= g.Force(a, 1);
-  actfrcrange[0] *= g.Force(a, 1);
-  actfrcrange[1] *= g.Force(a, 1);
+  ScaleDofForces(g, q, stiffness, damping, armature, frictionloss, actfrcrange);
 }
 
 
@@ -3993,6 +4082,12 @@ int mjCJoint::Compile(void) {
 
   // free joints cannot be limited
   if (type == mjJNT_FREE) {
+    if (limited == mjLIMITED_TRUE) {
+      mjCDef* def = FindClassDef(model, classname);
+      if (!def || def->Joint().spec.limited != mjLIMITED_TRUE) {
+        model->AddWarning("free joint cannot be limited, ignoring limited=\"true\"", this);
+      }
+    }
     limited = mjLIMITED_FALSE;
   }
 
@@ -4053,9 +4148,6 @@ int mjCJoint::Compile(void) {
   if (mjuu_normvec(axis, 3) < mjEPS) { throw mjCError(this, "axis too small in joint"); }
 
   // check data
-  if (type == mjJNT_FREE && limited == mjLIMITED_TRUE) {
-    throw mjCError(this, "limits should not be defined in free joint");
-  }
   if (type == mjJNT_FREE && springyield > 0) {
     throw mjCError(this, "springyield should not be defined in free joint");
   }
@@ -4081,13 +4173,7 @@ int mjCJoint::Compile(void) {
   }
 
   // return dofnum
-  if (type == mjJNT_FREE) {
-    return 6;
-  } else if (type == mjJNT_BALL) {
-    return 3;
-  } else {
-    return 1;
-  }
+  return nv(type);
 }
 
 
@@ -4116,11 +4202,6 @@ mjCGeom::mjCGeom(mjCModel* _model, mjCDef* _def) {
   hfield = nullptr;
   mjuu_setvec(inertia, 0, 0, 0);
   inferinertia = true;
-  spec_material_.clear();
-  spec_userdata_.clear();
-  spec_meshname_.clear();
-  spec_hfieldname_.clear();
-  spec_userdata_.clear();
 
   for (int i = 0; i < mjNFLUID; i++) { fluid[i] = 0; }
 
@@ -4176,14 +4257,10 @@ void mjCGeom::PointToLocal(void) {
 void mjCGeom::CopyFromSpec() {
   *static_cast<mjsGeom*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  hfieldname_        = spec_hfieldname_;
-  meshname_          = spec_meshname_;
-  material_          = spec_material_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_   = spec_userdata_;
+  hfieldname_ = spec_hfieldname_;
+  meshname_   = spec_meshname_;
+  material_   = spec_material_;
 }
 
 
@@ -4213,7 +4290,7 @@ void mjCGeom::NameSpace(const mjCModel* m) {
 double mjCGeom::GetVolume() const {
   // get from mesh
   if (type == mjGEOM_MESH || type == mjGEOM_SDF) {
-    if (mesh->id < 0 || mesh->id > model->NumCompiledMeshes()) {
+    if (mesh->id < 0 || mesh->id >= model->NumCompiledMeshes()) {
       throw mjCError(this, "invalid mesh id in mesh geom");
     }
 
@@ -4291,7 +4368,7 @@ double mjCGeom::GetVolume() const {
 void mjCGeom::SetInertia(void) {
   // get from mesh
   if (type == mjGEOM_MESH || type == mjGEOM_SDF) {
-    if (mesh->id < 0 || mesh->id > model->NumCompiledMeshes()) {
+    if (mesh->id < 0 || mesh->id >= model->NumCompiledMeshes()) {
       throw mjCError(this, "invalid mesh id in mesh geom");
     }
 
@@ -4359,7 +4436,7 @@ void mjCGeom::SetInertia(void) {
           inertia[1] += sphere_inertia + sphere_mass * (hs_pos * hs_pos - hs_com * hs_com);
           inertia[2] += sphere_inertia;
           return;
-        } break;
+        }
       }
       break;
     }
@@ -4486,7 +4563,7 @@ void mjCGeom::SetInertia(void) {
           double Iy1   = mass1 * lz * lz / 12;
           double Iz1   = mass1 * ly * ly / 12;
 
-          // side 3
+          // side 2
           double mass2 = mass_ * A2 / Atotal;
           double Ix2   = mass2 * lz * lz / 12;
           double Iy2   = mass2 * (lx * lx + lz * lz) / 12;
@@ -4497,7 +4574,7 @@ void mjCGeom::SetInertia(void) {
           inertia[1] = 2 * (mass0 * s22 + mass1 * s00 + Iy0 + Iy1 + Iy2);
           inertia[2] = 2 * (mass1 * s00 + mass2 * s11 + Iz0 + Iz1 + Iz2);
           return;
-        } break;
+        }
       }
       break;
     }
@@ -4512,10 +4589,8 @@ void mjCGeom::SetInertia(void) {
 // mj_setConst computes from their size
 double mjCGeom::GetRBound(void) {
   if (type != mjGEOM_MESH && type != mjGEOM_SDF) { return 0; }
-  const double* aamm     = mesh->aamm();
-  double        haabb[3] = {std::max(std::abs(aamm[0]), std::abs(aamm[3])),
-                            std::max(std::abs(aamm[1]), std::abs(aamm[4])),
-                            std::max(std::abs(aamm[2]), std::abs(aamm[5]))};
+  double haabb[3];
+  MeshHalfExtents(haabb, mesh);
   return sqrt(haabb[0] * haabb[0] + haabb[1] * haabb[1] + haabb[2] * haabb[2]);
 }
 
@@ -4582,15 +4657,7 @@ const std::string& mjCGeom::get_material() const {
 
 // map of the gauge in the frame of this geom, which its mesh or height field instance takes
 std::array<double, 9> mjCGeom::ShapeMap() const {
-  mjCGauge g = Gauge();
-  if (!g.uniform) {
-    double quat_[4];
-    SpecShape(quat_, spec.type, spec.fromto, spec.quat, spec.alt, compiler);
-    g = g.Rotated(quat_);
-  }
-  std::array<double, 9> map;
-  std::copy(g.map, g.map + 9, map.begin());
-  return map;
+  return ComputeShapeMap(Gauge(), spec.type, spec.fromto, spec.quat, spec.alt, compiler);
 }
 
 
@@ -4674,35 +4741,7 @@ void mjCGeom::Compile(void) {
 
   // 'fromto': compute pos, quat, size
   if (mjuu_defined(fromto[0])) {
-    // check type
-    if (type != mjGEOM_CAPSULE &&
-        type != mjGEOM_CYLINDER &&
-        type != mjGEOM_ELLIPSOID &&
-        type != mjGEOM_BOX) {
-      throw mjCError(this, "fromto requires capsule, cylinder, box or ellipsoid in geom");
-    }
-
-    // make sure pos is not defined; cannot use mjuu_defined because default is (0,0,0)
-    if (pos[0] || pos[1] || pos[2]) { throw mjCError(this, "both pos and fromto defined in geom"); }
-
-    // size[1] = length (for capsule and cylinder)
-    double vec[3] = {fromto[0] - fromto[3], fromto[1] - fromto[4], fromto[2] - fromto[5]};
-    size[1]       = mjuu_normvec(vec, 3) / 2;
-    if (size[1] < mjEPS) { throw mjCError(this, "fromto points too close in geom"); }
-
-    // adjust size for ellipsoid and box
-    if (type == mjGEOM_ELLIPSOID || type == mjGEOM_BOX) {
-      size[2] = size[1];
-      size[1] = size[0];
-    }
-
-    // compute position
-    pos[0] = (fromto[0] + fromto[3]) / 2;
-    pos[1] = (fromto[1] + fromto[4]) / 2;
-    pos[2] = (fromto[2] + fromto[5]) / 2;
-
-    // compute orientation
-    mjuu_z2quat(quat, vec);
+    ResolveFromTo(this, "geom", type, fromto, pos, quat, size);
   }
 
   // not 'fromto': try alternative
@@ -4763,7 +4802,7 @@ void mjCGeom::Compile(void) {
   }
 
   // check size parameters
-  checksize(size, type, this, name.c_str(), id);
+  checksize(size, type, this);
 
   // set hfield sizes in geom.size
   if (type == mjGEOM_HFIELD) {
@@ -4771,11 +4810,7 @@ void mjCGeom::Compile(void) {
     size[1] = hfield->size[1];
     size[2] = 0.25 * hfield->size[2] + 0.5 * hfield->size[3];
   } else if (type == mjGEOM_MESH || type == mjGEOM_SDF) {
-    const double* aamm = mesh->aamm();
-
-    size[0] = std::max(std::abs(aamm[0]), std::abs(aamm[3]));
-    size[1] = std::max(std::abs(aamm[1]), std::abs(aamm[4]));
-    size[2] = std::max(std::abs(aamm[2]), std::abs(aamm[5]));
+    MeshHalfExtents(size, mesh);
   }
 
   for (double s : size) {
@@ -4823,17 +4858,13 @@ void mjCGeom::Compile(void) {
 
   // plugin
   if (plugin.active) {
-    if (plugin_name.empty() && plugin_instance_name.empty()) {
-      throw mjCError(this, "neither 'plugin' nor 'instance' is specified for geom");
-    }
-
-    mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-    model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-    plugin.element           = plugin_instance;
-    const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-    if (!(pplugin->capabilityflags & mjPLUGIN_SDF)) {
-      throw mjCError(this, "plugin '%s' does not support sign distance fields", pplugin->name);
-    }
+    ResolveElementPlugin(this,
+                         plugin,
+                         plugin_name,
+                         plugin_instance_name,
+                         mjPLUGIN_SDF,
+                         "neither 'plugin' nor 'instance' is specified for geom",
+                         "plugin '%s' does not support sign distance fields");
   }
 
   // frame
@@ -4879,16 +4910,10 @@ void mjCGeom::ShapeToSpec(bool newsize, bool position, bool orientation, bool ne
   g.Inverse().Size(specsize, type, specquat);
 
   // fromto does not give the radius of a capsule or cylinder: a new one leaves fromto as it is
-  if (span && !newpose && (type == mjGEOM_CAPSULE || type == mjGEOM_CYLINDER)) {
-    double ends[6];
-    mjuu_copyvec(ends, spec.fromto, 6);
-    g.Point(ends);
-    g.Point(ends + 3);
-    double vec[3] = {ends[0] - ends[3], ends[1] - ends[4], ends[2] - ends[5]};
-    if (size[1] == mjuu_normvec(vec, 3) / 2) {
-      spec.size[0] = specsize[0];
-      newsize      = false;
-    }
+  if (span &&
+      !newpose &&
+      PreserveFromToRadius(g, type, spec.fromto, size[1], specsize[0], spec.size)) {
+    newsize = false;
   }
 
   // a size and pose which are given by fromto, or by fitting the geom to a mesh, are written in
@@ -4938,9 +4963,6 @@ mjCSite::mjCSite(mjCModel* _model, mjCDef* _def) {
   body  = 0;
   matid = -1;
   mesh  = 0;
-  spec_material_.clear();
-  spec_meshname_.clear();
-  spec_userdata_.clear();
 
   // reset to default if given
   if (_def) { *this = _def->Site(); }
@@ -5012,21 +5034,13 @@ const std::string& mjCSite::get_material() const {
 }
 
 
-// scale the compiled copy by the gauge, or back
 // map of the gauge in the frame of this site, which its mesh instance takes
 std::array<double, 9> mjCSite::ShapeMap() const {
-  mjCGauge g = Gauge();
-  if (!g.uniform) {
-    double quat_[4];
-    SpecShape(quat_, spec.type, spec.fromto, spec.quat, spec.alt, compiler);
-    g = g.Rotated(quat_);
-  }
-  std::array<double, 9> map;
-  std::copy(g.map, g.map + 9, map.begin());
-  return map;
+  return ComputeShapeMap(Gauge(), spec.type, spec.fromto, spec.quat, spec.alt, compiler);
 }
 
 
+// scale the compiled copy by the gauge, or back
 void mjCSite::ApplyGauge(bool inverse) {
   const mjCGauge g = inverse ? Gauge().Inverse() : Gauge();
   if (g.IsIdentity()) { return; }
@@ -5056,9 +5070,9 @@ void mjCSite::Compile(void) {
   // check type
   if (type < 0 || type >= mjNGEOMTYPES) { throw mjCError(this, "invalid type in site"); }
 
-  // do not allow hfields and planes
-  if (type == mjGEOM_HFIELD || type == mjGEOM_PLANE) {
-    throw mjCError(this, "hfields and planes not allowed in site");
+  // do not allow hfields, planes, and SDFs
+  if (!mju_isCompactConvexGeom(type)) {
+    throw mjCError(this, "hfields, planes, and SDFs not allowed in site");
   }
 
   // check mesh
@@ -5071,35 +5085,7 @@ void mjCSite::Compile(void) {
 
   // 'fromto': compute pos, quat, size
   if (mjuu_defined(fromto[0])) {
-    // check type
-    if (type != mjGEOM_CAPSULE &&
-        type != mjGEOM_CYLINDER &&
-        type != mjGEOM_ELLIPSOID &&
-        type != mjGEOM_BOX) {
-      throw mjCError(this, "fromto requires capsule, cylinder, box or ellipsoid in site");
-    }
-
-    // make sure pos is not defined; cannot use mjuu_defined because default is (0,0,0)
-    if (pos[0] || pos[1] || pos[2]) { throw mjCError(this, "both pos and fromto defined in site"); }
-
-    // size[1] = length (for capsule and cylinder)
-    double vec[3] = {fromto[0] - fromto[3], fromto[1] - fromto[4], fromto[2] - fromto[5]};
-    size[1]       = mjuu_normvec(vec, 3) / 2;
-    if (size[1] < mjEPS) { throw mjCError(this, "fromto points too close in site"); }
-
-    // adjust size for ellipsoid and box
-    if (type == mjGEOM_ELLIPSOID || type == mjGEOM_BOX) {
-      size[2] = size[1];
-      size[1] = size[0];
-    }
-
-    // compute position
-    pos[0] = (fromto[0] + fromto[3]) / 2;
-    pos[1] = (fromto[1] + fromto[4]) / 2;
-    pos[2] = (fromto[2] + fromto[5]) / 2;
-
-    // compute orientation
-    mjuu_z2quat(quat, vec);
+    ResolveFromTo(this, "site", type, fromto, pos, quat, size);
   }
 
   // alternative orientation
@@ -5111,12 +5097,7 @@ void mjCSite::Compile(void) {
   // mesh: set size
   if (mesh) {
     if (mjuu_defined(fromto[0])) { throw mjCError(this, "fromto cannot be used with mesh site"); }
-
-    const double* aamm = mesh->aamm();
-
-    size[0] = std::max(std::abs(aamm[0]), std::abs(aamm[3]));
-    size[1] = std::max(std::abs(aamm[1]), std::abs(aamm[4]));
-    size[2] = std::max(std::abs(aamm[2]), std::abs(aamm[5]));
+    MeshHalfExtents(size, mesh);
   }
 
   // frame
@@ -5126,7 +5107,7 @@ void mjCSite::Compile(void) {
   mjuu_normvec(quat, 4);
 
   // check size parameters
-  checksize(size, type, this, name.c_str(), id);
+  checksize(size, type, this);
 }
 
 
@@ -5158,16 +5139,10 @@ void mjCSite::ShapeToSpec(bool newsize, bool position, bool orientation) {
   for (int i = 0; i < 3; i++) { specsize[i] = size[i] / f[i]; }
 
   // fromto does not give the radius of a capsule or cylinder: a new one leaves fromto as it is
-  if (span && !newpose && (type == mjGEOM_CAPSULE || type == mjGEOM_CYLINDER)) {
-    double ends[6];
-    mjuu_copyvec(ends, spec.fromto, 6);
-    g.Point(ends);
-    g.Point(ends + 3);
-    double vec[3] = {ends[0] - ends[3], ends[1] - ends[4], ends[2] - ends[5]};
-    if (size[1] == mjuu_normvec(vec, 3) / 2) {
-      spec.size[0] = specsize[0];
-      newsize      = false;
-    }
+  if (span &&
+      !newpose &&
+      PreserveFromToRadius(g, type, spec.fromto, size[1], specsize[0], spec.size)) {
+    newsize = false;
   }
 
   // a size and pose which are given by fromto are written in its place
@@ -5191,7 +5166,6 @@ mjCCamera::mjCCamera(mjCModel* _model, mjCDef* _def) {
   // clear private variables
   body         = 0;
   targetbodyid = -1;
-  spec_targetbody_.clear();
 
   // reset to default if given
   if (_def) { *this = _def->Camera(); }
@@ -5303,11 +5277,31 @@ void mjCCamera::Compile(void) {
 
   // make sure the image size is finite
   if (fovy >= 180) {
-    throw mjCError(this,
-                   "fovy too large in camera '%s' (id = %d, value = %d)",
-                   name.c_str(),
-                   id,
-                   fovy);
+    std::stringstream ss;
+    ss << "fovy too large in camera '" << name << "' (id = " << id << ", value = " << fovy << ")";
+    throw mjCError(this, "%s", ss.str().c_str());
+  }
+
+  // check projection and lens distortion
+  if (proj < mjPROJ_PERSPECTIVE || proj > mjPROJ_FISHEYE) {
+    throw mjCError(this, "invalid projection in camera '%s' (id = %d)", name.c_str(), id);
+  }
+  bool has_distortion = false;
+  for (int i = 0; i < mjNDISTCOEF; i++) {
+    if (!std::isfinite(distortion[i])) {
+      throw mjCError(this,
+                     "distortion coefficients must be finite in camera '%s' (id = %d)",
+                     name.c_str(),
+                     id);
+    }
+    if (distortion[i] != 0) { has_distortion = true; }
+  }
+  if (has_distortion && proj == mjPROJ_ORTHOGRAPHIC) {
+    throw mjCError(
+        this,
+        "lens distortion is not supported for orthographic projection in camera '%s' (id = %d)",
+        name.c_str(),
+        id);
   }
 
   // check for advanced camera intrinsic parameters
@@ -5400,8 +5394,6 @@ mjCLight::mjCLight(mjCModel* _model, mjCDef* _def) {
   body         = 0;
   targetbodyid = -1;
   texid        = -1;
-  spec_targetbody_.clear();
-  spec_texture_.clear();
 
 
   // reset to default if given
@@ -5440,6 +5432,7 @@ void mjCLight::PointToLocal() {
   spec.texture    = &spec_texture_;
   spec.info       = &info;
   targetbody      = nullptr;
+  texture         = nullptr;
 }
 
 
@@ -5540,11 +5533,6 @@ mjCHField::mjCHField(mjCModel* _model) {
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
 
-  // clear variables
-  data.clear();
-  spec_file_.clear();
-  spec_userdata_.clear();
-
   // point to local
   PointToLocal();
 
@@ -5596,7 +5584,7 @@ void mjCHField::CopyFromSpec() {
   content_type_ = spec_content_type_;
   userdata_     = spec_userdata_;
 
-  // clear precompiled asset. TODO: use asset cache
+  // clear precompiled asset (file-backed hfields are cached in Compile)
   data.clear();
   if (!file_.empty()) {
     nrow = 0;
@@ -5606,11 +5594,7 @@ void mjCHField::CopyFromSpec() {
 
 
 // destructor
-mjCHField::~mjCHField() {
-  data.clear();
-  userdata_.clear();
-  spec_userdata_.clear();
-}
+mjCHField::~mjCHField() = default;
 
 
 // file as opened by Compile, which has already applied strippath to file_
@@ -5619,7 +5603,7 @@ std::string mjCHField::ResolvedFilePath() const {
 }
 
 
-std::string mjCHField::GetCacheId(const mjResource* resource, const std::string& asset_type) {
+std::string mjCHField::GetCacheId(const mjResource* resource, const std::string& asset_type) const {
   std::stringstream ss;
   ss << "mjCHField:" << resource->name << ";ARGS:content_type=" << asset_type;
   return ss.str();
@@ -5632,7 +5616,7 @@ void mjCHField::LoadCustom(mjResource* resource) {
   const void* buffer    = 0;
   int         buffer_sz = mju_readResource(resource, &buffer);
 
-  if (buffer_sz < 1) {
+  if (buffer_sz < 0) {
     throw mjCError(this, "could not read hfield file '%s'", resource->name);
   } else if (!buffer_sz) {
     throw mjCError(this, "empty hfield file '%s'", resource->name);
@@ -5652,18 +5636,21 @@ void mjCHField::LoadCustom(mjResource* resource) {
   if (nrow < 2 || ncol < 2) {
     throw mjCError(this, "hfield dimensions must be at least 2 in file '%s'", resource->name);
   }
+  if ((int64_t)nrow * (int64_t)ncol > std::numeric_limits<int>::max()) {
+    throw mjCError(this, "hfield nrow*ncol overflows int in file '%s'", resource->name);
+  }
+  size_t npix = (size_t)nrow * (size_t)ncol;
 
   // check buffer size
-  if (buffer_sz != nrow * ncol * sizeof(float) + 8) {
+  if ((mjtSize)buffer_sz != (mjtSize)npix * (mjtSize)sizeof(float) + 8) {
     throw mjCError(this, "unexpected file size in file '%s'", resource->name);
   }
 
   // allocate
-  data.assign(nrow * ncol, 0);
-  if (data.empty()) { throw mjCError(this, "could not allocate buffers in hfield"); }
+  data.assign(npix, 0);
 
   // copy data
-  memcpy(data.data(), (void*)(pint + 2), nrow * ncol * sizeof(float));
+  memcpy(data.data(), (void*)(pint + 2), npix * sizeof(float));
 }
 
 
@@ -5676,9 +5663,12 @@ void mjCHField::LoadPNG(mjResource* resource) {
   if (nrow < 2 || ncol < 2) {
     throw mjCError(this, "hfield dimensions must be at least 2 in file '%s'", resource->name);
   }
+  if ((int64_t)nrow * (int64_t)ncol > std::numeric_limits<int>::max()) {
+    throw mjCError(this, "hfield nrow*ncol overflows int in file '%s'", resource->name);
+  }
 
   // copy image data over with rows reversed
-  data.reserve(nrow * ncol);
+  data.reserve((size_t)nrow * (size_t)ncol);
   for (int r = 0; r < nrow; r++) {
     for (int c = 0; c < ncol; c++) { data.push_back((float)image[c + (nrow - 1 - r) * ncol]); }
   }
@@ -5692,12 +5682,15 @@ void mjCHField::Compile(const mjVFS* vfs) {
   // copy userdata into data
   if (!userdata_.empty()) {
     if (nrow < 2 || ncol < 2) { throw mjCError(this, "hfield dimensions must be at least 2"); }
-    if (nrow * ncol != userdata_.size()) {
+    if ((int64_t)nrow * (int64_t)ncol > std::numeric_limits<int>::max()) {
+      throw mjCError(this, "hfield nrow*ncol overflows int");
+    }
+    size_t npix = (size_t)nrow * (size_t)ncol;
+    if (npix != userdata_.size()) {
       throw mjCError(this, "elevation data length must match nrow*ncol");
     }
-    data.assign(nrow * ncol, 0);
-    if (data.empty()) { throw mjCError(this, "could not allocate buffers in hfield"); }
-    memcpy(data.data(), userdata_.data(), nrow * ncol * sizeof(float));
+    data.assign(npix, 0);
+    memcpy(data.data(), userdata_.data(), npix * sizeof(float));
   }
 
   // check size parameters
@@ -5705,7 +5698,7 @@ void mjCHField::Compile(const mjVFS* vfs) {
     if (size[i] <= 0) throw mjCError(this, "size parameter is not positive in hfield");
 
   // remove path from file if necessary
-  if (model->strippath) { file_ = mjuu_strippath(file_); }
+  if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
 
   // load from file if specified
   if (!file_.empty()) {
@@ -5728,9 +5721,10 @@ void mjCHField::Compile(const mjVFS* vfs) {
     mujoco::user::FilePath meshdir_;
     meshdir_ = FilePath(mjs_getString(compiler->meshdir));
 
-    FilePath    filename    = meshdir_ + FilePath(file_);
-    mjSpec*     owning_spec = model->FindSpec(compiler);
-    mjResource* resource    = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
+    FilePath filename    = meshdir_ + FilePath(file_);
+    mjSpec*  owning_spec = model->FindSpec(compiler);
+    if (!owning_spec) { owning_spec = &model->spec; }
+    mjResource* resource = LoadResource(owning_spec->modelfiledir->c_str(), filename.Str(), vfs);
 
     struct CachedHField {
       int                nrow, ncol;
@@ -5748,7 +5742,12 @@ void mjCHField::Compile(const mjVFS* vfs) {
     };
 
     // try loading from cache
-    if (cache && cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
+    if (cache &&
+        mjCCache::HasTimestamp(resource) &&
+        cache->PopulateData(GetCacheId(resource, asset_type),
+                            resource,
+                            callback,
+                            &mjCCacheTag::kHField)) {
       mju_closeResource(resource);
     } else {
       try {
@@ -5762,7 +5761,7 @@ void mjCHField::Compile(const mjVFS* vfs) {
         throw err;
       }
 
-      if (cache) {
+      if (cache && cache->Capacity() > 0 && mjCCache::HasTimestamp(resource)) {
         CachedHField* cached_hfield = new CachedHField;
 
         cached_hfield->nrow = nrow;
@@ -5770,7 +5769,12 @@ void mjCHField::Compile(const mjVFS* vfs) {
         cached_hfield->data = this->data;
         std::size_t size    = sizeof(CachedHField) + this->data.size() * sizeof(float);
         std::shared_ptr<CachedHField> cached_data{cached_hfield};
-        cache->Insert("", GetCacheId(resource, asset_type), resource, cached_data, size);
+        cache->Insert("",
+                      GetCacheId(resource, asset_type),
+                      resource,
+                      cached_data,
+                      size,
+                      &mjCCacheTag::kHField);
       }
       mju_closeResource(resource);
     }
@@ -5779,6 +5783,9 @@ void mjCHField::Compile(const mjVFS* vfs) {
   // make sure hfield was specified (from file or manually)
   if (nrow < 1 || ncol < 1 || data.empty()) { throw mjCError(this, "hfield not specified"); }
   if (nrow < 2 || ncol < 2) { throw mjCError(this, "hfield dimensions must be at least 2"); }
+  if ((int64_t)nrow * (int64_t)ncol > std::numeric_limits<int>::max()) {
+    throw mjCError(this, "hfield nrow*ncol overflows int");
+  }
 
   // set elevation data to [0-1] range
   float emin = 1E+10, emax = -1E+10;
@@ -5801,16 +5808,8 @@ mjCTexture::mjCTexture(mjCModel* _model, mjCDef* _def) {
   mjs_defaultTexture(&spec);
   elemtype = mjOBJ_TEXTURE;
 
-  // clear user settings: single file
-  spec_file_.clear();
-  spec_content_type_.clear();
-
   // clear user settings: separate file
   spec_cubefiles_.assign(6, "");
-
-  // clear internal variables
-  data_.clear();
-  spec_data_.clear();
 
   // reset to default if given
   if (_def) { *this = _def->Texture(); }
@@ -5854,6 +5853,7 @@ void mjCTexture::PointToLocal() {
   file              = nullptr;
   content_type      = nullptr;
   cubefiles         = nullptr;
+  data              = nullptr;
 }
 
 
@@ -5908,10 +5908,8 @@ void mjCTexture::CopyFromSpec() {
 }
 
 
-// free data storage allocated by lodepng
-mjCTexture::~mjCTexture() {
-  data_.clear();
-}
+// destructor
+mjCTexture::~mjCTexture() = default;
 
 
 // file as opened by Compile, which has already applied strippath to file_
@@ -5975,6 +5973,54 @@ static void checker(
 }
 
 
+// draw edge or cross mark on one RGB texture face
+static void DrawFaceMarks(std::byte* rgb, const std::byte* RGBm, int mark, int width, int height) {
+  if (mark == mjMARK_EDGE) {
+    for (mjtSize r = 0; r < height; r++) {
+      memcpy(rgb + 3 * (r * width + 0), RGBm, 3);
+      memcpy(rgb + 3 * (r * width + width - 1), RGBm, 3);
+    }
+    for (mjtSize c = 0; c < width; c++) {
+      memcpy(rgb + 3 * (0 * width + c), RGBm, 3);
+      memcpy(rgb + 3 * (static_cast<mjtSize>(height - 1) * width + c), RGBm, 3);
+    }
+  } else if (mark == mjMARK_CROSS) {
+    // for even dimensions, mark both center pixels so the cross is centered
+    mjtSize col0 = (width - 1) / 2;
+    mjtSize col1 = width / 2;
+    mjtSize row0 = (height - 1) / 2;
+    mjtSize row1 = height / 2;
+    for (mjtSize r = 0; r < height; r++) {
+      memcpy(rgb + 3 * (r * width + col0), RGBm, 3);
+      memcpy(rgb + 3 * (r * width + col1), RGBm, 3);
+    }
+    for (mjtSize c = 0; c < width; c++) {
+      memcpy(rgb + 3 * (row0 * width + c), RGBm, 3);
+      memcpy(rgb + 3 * (row1 * width + c), RGBm, 3);
+    }
+  }
+}
+
+
+// set undefined cube faces to rgb1
+static void FillUndefinedCubeFaces(std::vector<std::byte>& data,
+                                   const int               loaded[6],
+                                   int                     width,
+                                   const double            rgb1[3]) {
+  for (mjtSize i = 0; i < 6; i++) {
+    if (!loaded[i]) {
+      for (mjtSize k = 0; k < width; k++) {
+        for (mjtSize s = 0; s < width; s++) {
+          for (mjtSize j = 0; j < 3; j++) {
+            data[i * 3 * width * width + 3 * (k * width + s) + j] = (std::byte)(255 * rgb1[j]);
+          }
+        }
+      }
+    }
+  }
+}
+
+
 // make builtin: 2D
 void mjCTexture::Builtin2D(void) {
   std::byte RGB1[3], RGB2[3], RGBm[3];
@@ -6016,26 +6062,9 @@ void mjCTexture::Builtin2D(void) {
 
   //------------------ marks
 
-  // edge
-  if (mark == mjMARK_EDGE) {
-    for (int r = 0; r < height; r++) {
-      memcpy(data_.data() + 3 * (r * width + 0), RGBm, 3);
-      memcpy(data_.data() + 3 * (r * width + width - 1), RGBm, 3);
-    }
-    for (int c = 0; c < width; c++) {
-      memcpy(data_.data() + 3 * (0 * width + c), RGBm, 3);
-      memcpy(data_.data() + 3 * ((height - 1) * width + c), RGBm, 3);
-    }
-  }
-
-  // cross
-  else if (mark == mjMARK_CROSS) {
-    for (int r = 0; r < height; r++) {
-      memcpy(data_.data() + 3 * (r * width + width / 2), RGBm, 3);
-    }
-    for (int c = 0; c < width; c++) {
-      memcpy(data_.data() + 3 * (height / 2 * width + c), RGBm, 3);
-    }
+  // edge or cross
+  if (mark == mjMARK_EDGE || mark == mjMARK_CROSS) {
+    DrawFaceMarks(data_.data(), RGBm, mark, width, height);
   }
 
   // random dots
@@ -6121,30 +6150,9 @@ void mjCTexture::BuiltinCube(void) {
 
   //------------------ marks
 
-  // edge
-  if (mark == mjMARK_EDGE) {
-    for (int j = 0; j < 6; j++) {
-      for (int r = 0; r < w; r++) {
-        memcpy(data_.data() + j * 3 * ww + 3 * (r * w + 0), RGBm, 3);
-        memcpy(data_.data() + j * 3 * ww + 3 * (r * w + w - 1), RGBm, 3);
-      }
-      for (int c = 0; c < w; c++) {
-        memcpy(data_.data() + j * 3 * ww + 3 * (0 * w + c), RGBm, 3);
-        memcpy(data_.data() + j * 3 * ww + 3 * ((w - 1) * w + c), RGBm, 3);
-      }
-    }
-  }
-
-  // cross
-  else if (mark == mjMARK_CROSS) {
-    for (int j = 0; j < 6; j++) {
-      for (int r = 0; r < w; r++) {
-        memcpy(data_.data() + j * 3 * ww + 3 * (r * w + w / 2), RGBm, 3);
-      }
-      for (int c = 0; c < w; c++) {
-        memcpy(data_.data() + j * 3 * ww + 3 * (w / 2 * w + c), RGBm, 3);
-      }
-    }
+  // edge or cross
+  if (mark == mjMARK_EDGE || mark == mjMARK_CROSS) {
+    for (mjtSize j = 0; j < 6; j++) { DrawFaceMarks(data_.data() + j * 3 * ww, RGBm, mark, w, w); }
   }
 
   // random dots
@@ -6229,8 +6237,6 @@ void mjCTexture::Decode(const mjCBase*          obj,
   }
 }
 
-// load custom file
-
 void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, unsigned int h) {
   // horizontal flip
   if (hflip) {
@@ -6239,11 +6245,7 @@ void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, uns
         int  c1   = w - 1 - c;
         auto val1 = nchannel * (r * w + c);
         auto val2 = nchannel * (r * w + c1);
-        for (int ch = 0; ch < nchannel; ch++) {
-          auto tmp         = image[val1 + ch];
-          image[val1 + ch] = image[val2 + ch];
-          image[val2 + ch] = tmp;
-        }
+        for (int ch = 0; ch < nchannel; ch++) { std::swap(image[val1 + ch], image[val2 + ch]); }
       }
     }
   }
@@ -6255,24 +6257,21 @@ void mjCTexture::FlipIfNeeded(std::vector<std::byte>& image, unsigned int w, uns
         int  r1   = h - 1 - r;
         auto val1 = nchannel * (r * w + c);
         auto val2 = nchannel * (r1 * w + c);
-        for (int ch = 0; ch < nchannel; ch++) {
-          auto tmp         = image[val1 + ch];
-          image[val1 + ch] = image[val2 + ch];
-          image[val2 + ch] = tmp;
-        }
+        for (int ch = 0; ch < nchannel; ch++) { std::swap(image[val1 + ch], image[val2 + ch]); }
       }
     }
   }
 }
 
-std::string mjCTexture::GetCacheId(const mjResource* resource, const std::string& asset_type) {
+std::string mjCTexture::GetCacheId(const mjResource*  resource,
+                                   const std::string& asset_type) const {
   std::stringstream ss;
-  ss << resource->name << ";ARGS:content_type=" << asset_type << ",nchannel=" << nchannel
-     << ",hflip=" << hflip << ",vflip=" << vflip << ";";
+  ss << "mjCTexture:" << resource->name << ";ARGS:content_type=" << asset_type
+     << ",nchannel=" << nchannel << ",hflip=" << hflip << ",vflip=" << vflip << ";";
   return ss.str();
 }
 
-// load from PNG or custom file, flip if specified
+// load from PNG or KTX file, flip if specified
 void mjCTexture::LoadFlip(std::string             filename,
                           const mjVFS*            vfs,
                           std::vector<std::byte>& image,
@@ -6282,7 +6281,7 @@ void mjCTexture::LoadFlip(std::string             filename,
   mjCCache* cache = reinterpret_cast<mjCCache*>(mj_getCache()->impl_);
 
   struct CachedImage {
-    unsigned int           w, h, n_ch;
+    unsigned int           w, h;
     bool                   is_srgb;
     std::vector<std::byte> image;
   };
@@ -6310,7 +6309,12 @@ void mjCTexture::LoadFlip(std::string             filename,
   // try loading from cache
   mjSpec*     owning_spec = model->FindSpec(compiler);
   mjResource* resource    = LoadResource(owning_spec->modelfiledir->c_str(), filename, vfs);
-  if (cache && cache->PopulateData(GetCacheId(resource, asset_type), resource, callback)) {
+  if (cache &&
+      mjCCache::HasTimestamp(resource) &&
+      cache->PopulateData(GetCacheId(resource, asset_type),
+                          resource,
+                          callback,
+                          &mjCCacheTag::kTexture)) {
     mju_closeResource(resource);
     return;
   }
@@ -6326,7 +6330,7 @@ void mjCTexture::LoadFlip(std::string             filename,
   }
 
   FlipIfNeeded(image, w, h);
-  if (cache) {
+  if (cache && cache->Capacity() > 0 && mjCCache::HasTimestamp(resource)) {
     CachedImage* cached_texture = new CachedImage;
 
     cached_texture->w                 = w;
@@ -6335,14 +6339,19 @@ void mjCTexture::LoadFlip(std::string             filename,
     cached_texture->image             = image;
     std::size_t                  size = sizeof(CachedImage) + image.size();
     std::shared_ptr<CachedImage> cached_data{cached_texture};
-    cache->Insert("", GetCacheId(resource, asset_type), resource, cached_data, size);
+    cache->Insert("",
+                  GetCacheId(resource, asset_type),
+                  resource,
+                  cached_data,
+                  size,
+                  &mjCCacheTag::kTexture);
   }
   mju_closeResource(resource);
 }
 
 // load 2D
 void mjCTexture::Load2D(std::string filename, const mjVFS* vfs) {
-  // load PNG or custom
+  // load PNG or KTX
   unsigned int w, h;
   bool         is_srgb;
 
@@ -6363,7 +6372,7 @@ void mjCTexture::LoadCubeSingle(std::string filename, const mjVFS* vfs) {
     throw mjCError(this, "gridsize must be non-zero and no more than 12 squares in texture");
   }
 
-  // load PNG or custom
+  // load PNG or KTX
   unsigned int           w, h;
   bool                   is_srgb;
   std::vector<std::byte> image;
@@ -6457,17 +6466,7 @@ void mjCTexture::LoadCubeSingle(std::string filename, const mjVFS* vfs) {
     }
 
     // set undefined faces to rgb1
-    for (int i = 0; i < 6; i++) {
-      if (!loaded[i]) {
-        for (int k = 0; k < width; k++) {
-          for (int s = 0; s < width; s++) {
-            for (int j = 0; j < 3; j++) {
-              data_[i * 3 * width * width + 3 * (k * width + s) + j] = (std::byte)(255 * rgb1[j]);
-            }
-          }
-        }
-      }
-    }
+    FillUndefinedCubeFaces(data_, loaded, width, rgb1);
   }
 
   image.clear();
@@ -6483,14 +6482,14 @@ void mjCTexture::LoadCubeSeparate(const mjVFS* vfs) {
   for (int i = 0; i < 6; i++) {
     if (!cubefiles_[i].empty()) {
       // remove path from file if necessary
-      if (model->strippath) { cubefiles_[i] = mjuu_strippath(cubefiles_[i]); }
+      if (model->strippath) { cubefiles_[i] = mjuu_stripLocalPath(cubefiles_[i]); }
 
       // make filename
       mujoco::user::FilePath texturedir_;
       texturedir_       = FilePath(mjs_getString(compiler->texturedir));
       FilePath filename = texturedir_ + FilePath(cubefiles_[i]);
 
-      // load PNG or custom
+      // load PNG or KTX
       unsigned int w, h;
       bool         is_srgb;
 
@@ -6519,7 +6518,7 @@ void mjCTexture::LoadCubeSeparate(const mjVFS* vfs) {
       if (data_.empty()) {
         width = w;
         if (width >= std::numeric_limits<int>::max() / 6) {
-          throw mjCError(this, "Invalid width of builtin texture");
+          throw mjCError(this, "Invalid width of cube texture");
         }
         height            = 6 * width;
         std::int64_t size = static_cast<std::int64_t>(width) * height;
@@ -6551,17 +6550,7 @@ void mjCTexture::LoadCubeSeparate(const mjVFS* vfs) {
   }
 
   // set undefined faces to rgb1
-  for (int i = 0; i < 6; i++) {
-    if (!loaded[i]) {
-      for (int k = 0; k < width; k++) {
-        for (int s = 0; s < width; s++) {
-          for (int j = 0; j < 3; j++) {
-            data_[i * 3 * width * width + 3 * (k * width + s) + j] = (std::byte)(255 * rgb1[j]);
-          }
-        }
-      }
-    }
-  }
+  FillUndefinedCubeFaces(data_, loaded, width, rgb1);
 }
 
 
@@ -6576,7 +6565,7 @@ const char* mjCTexture::Ineligible(const mjVFS* vfs) const {
   if (vfs) {
     mjSpec* owning_spec = model->FindSpec(compiler);
     if (!owning_spec) { owning_spec = &model->spec; }
-    std::string        file     = model->strippath ? mjuu_strippath(file_) : file_;
+    std::string        file     = model->strippath ? mjuu_stripLocalPath(file_) : file_;
     FilePath           filename = FilePath(mjs_getString(compiler->texturedir)) + FilePath(file);
     mujoco::user::VFS* impl     = mujoco::user::VFS::Upcast(const_cast<mjVFS*>(vfs));
     if (impl->InMemory(owning_spec->modelfiledir->c_str(), filename.c_str())) {
@@ -6604,7 +6593,7 @@ void mjCTexture::Compile(const mjVFS* vfs) {
       }
     } else {
       // nothing is read: the model gets the resolved path and no payload
-      if (model->strippath) { file_ = mjuu_strippath(file_); }
+      if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
       if (GetAssetContentType(file_, content_type_) == "image/ktx") { nchannel = 1; }
       width = height = 0;
       byref_         = true;
@@ -6667,7 +6656,7 @@ void mjCTexture::Compile(const mjVFS* vfs) {
   // single file
   else if (!file_.empty()) {
     // remove path from file if necessary
-    if (model->strippath) { file_ = mjuu_strippath(file_); }
+    if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
 
     // make filename
     FilePath filename = texturedir_ + FilePath(file_);
@@ -6789,10 +6778,6 @@ mjCPair::mjCPair(mjCModel* _model, mjCDef* _def) {
   mjs_defaultPair(&spec);
   elemtype = mjOBJ_PAIR;
 
-  // set defaults
-  spec_geomname1_.clear();
-  spec_geomname2_.clear();
-
   // clear internal variables
   geom1     = nullptr;
   geom2     = nullptr;
@@ -6809,7 +6794,7 @@ mjCPair::mjCPair(mjCModel* _model, mjCDef* _def) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this pair is not compiled
   CopyFromSpec();
 }
 
@@ -6860,51 +6845,17 @@ void mjCPair::CopyFromSpec() {
 
 
 void mjCPair::ResolveReferences(const mjCModel* m) {
-  geomname1_ = prefix + geomname1_ + suffix;
-  geomname2_ = prefix + geomname2_ + suffix;
-  geom1      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname1_);
-  geom2      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname2_);
-
-  if (!geom1 && geom2) {
-    geomname1_ = spec_geomname1_;
-    geom1      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname1_);
-  }
-  if (geom1 && !geom2) {
-    geomname2_ = spec_geomname2_;
-    geom2      = (mjCGeom*)m->FindObject(mjOBJ_GEOM, geomname2_);
-  }
-
-  if (!geom1) {
-    throw mjCError(this, "geom '%s' not found in collision %d", geomname1_.c_str(), id);
-  }
-  if (!geom2) {
-    throw mjCError(this, "geom '%s' not found in collision %d", geomname2_.c_str(), id);
-  }
-
-  // the names which a namespace gives are those of the spec from now on; without one they are
-  // left as written: those of a compiled pair are in the order of the bodies
-  if (!prefix.empty() || !suffix.empty()) {
-    spec_geomname1_ = geomname1_;
-    spec_geomname2_ = geomname2_;
-  }
-  prefix.clear();
-  suffix.clear();
-
-  // swap if body1 > body2
-  if (geom1->body->id > geom2->body->id) {
-    std::string nametmp = geomname1_;
-
-    geomname1_ = geomname2_;
-    geomname2_ = nametmp;
-
-    mjCGeom* geomtmp = geom1;
-
-    geom1 = geom2;
-    geom2 = geomtmp;
-  }
-
-  // get geom ids and body signature
-  signature = ((unsigned int)(geom1->body->id) << 16) + geom2->body->id;
+  signature = ResolvePairReferences(this,
+                                    m,
+                                    mjOBJ_GEOM,
+                                    "geom '%s' not found in collision %d",
+                                    geomname1_,
+                                    geomname2_,
+                                    spec_geomname1_,
+                                    spec_geomname2_,
+                                    geom1,
+                                    geom2,
+                                    [](const mjCGeom* g) { return g->body->id; });
 }
 
 
@@ -6944,12 +6895,9 @@ void mjCPair::Compile(void) {
   // set undefined gap: max
   if (!mjuu_defined(gap)) { gap = std::max(geom1->gap, geom2->gap); }
 
-  // set undefined condim, friction, solref, solimp: different priority
+  // set undefined friction, solref, solimp: different priority
   if (geom1->priority != geom2->priority) {
     mjCGeom* pgh = (geom1->priority > geom2->priority ? geom1 : geom2);
-
-    // condim
-    if (condim < 0) { condim = pgh->condim; }
 
     // friction
     if (!mjuu_defined(friction[0])) {
@@ -6969,52 +6917,47 @@ void mjCPair::Compile(void) {
     }
   }
 
-  // set undefined condim, friction, solref, solimp: same priority
+  // set undefined friction, solref, solimp: same priority
   else {
-    // condim: max
-    if (condim < 0) { condim = std::max(geom1->condim, geom2->condim); }
-
-    // friction: max
+    // friction: mix according to fricmix
     if (!mjuu_defined(friction[0])) {
-      friction[0] = friction[1] = std::max(geom1->friction[0], geom2->friction[0]);
-      friction[2]               = std::max(geom1->friction[1], geom2->friction[1]);
-      friction[3] = friction[4] = std::max(geom1->friction[2], geom2->friction[2]);
+      const mjtNum f1[3] = {
+          static_cast<mjtNum>(geom1->friction[0]),
+          static_cast<mjtNum>(geom1->friction[1]),
+          static_cast<mjtNum>(geom1->friction[2]),
+      };
+      const mjtNum f2[3] = {
+          static_cast<mjtNum>(geom2->friction[0]),
+          static_cast<mjtNum>(geom2->friction[1]),
+          static_cast<mjtNum>(geom2->friction[2]),
+      };
+      mjtNum fri[3];
+      mj_mixFriction(fri, f1, f2, model->option.fricmix);
+      friction[0] = friction[1] = fri[0];
+      friction[2]               = fri[1];
+      friction[3] = friction[4] = fri[2];
     }
 
-    // solver mix factor
-    double mix;
-    if (geom1->solmix >= mjEPS && geom2->solmix >= mjEPS) {
-      mix = geom1->solmix / (geom1->solmix + geom2->solmix);
-    } else if (geom1->solmix < mjEPS && geom2->solmix < mjEPS) {
-      mix = 0.5;
-    } else if (geom1->solmix < mjEPS) {
-      mix = 0.0;
-    } else {
-      mix = 1.0;
-    }
-
-    // reference
+    // reference: mix according to solmix
     if (!mjuu_defined(solref[0])) {
-      // standard: mix
-      if (geom1->solref[0] > 0 && geom2->solref[0] > 0) {
-        for (int i = 0; i < mjNREF; i++) {
-          solref[i] = mix * geom1->solref[i] + (1 - mix) * geom2->solref[i];
-        }
+      mjtNum sr1[mjNREF], sr2[mjNREF], sr[mjNREF];
+      for (int i = 0; i < mjNREF; i++) {
+        sr1[i] = static_cast<mjtNum>(geom1->solref[i]);
+        sr2[i] = static_cast<mjtNum>(geom2->solref[i]);
       }
-
-      // direct: min
-      else {
-        for (int i = 0; i < mjNREF; i++) {
-          solref[i] = std::min(geom1->solref[i], geom2->solref[i]);
-        }
-      }
+      mj_mixSolRef(sr, sr1, sr2, model->option.solmix);
+      for (int i = 0; i < mjNREF; i++) { solref[i] = sr[i]; }
     }
 
-    // impedance
+    // impedance: mix according to solmix
     if (!mjuu_defined(solimp[0])) {
+      mjtNum si1[mjNIMP], si2[mjNIMP], si[mjNIMP];
       for (int i = 0; i < mjNIMP; i++) {
-        solimp[i] = mix * geom1->solimp[i] + (1 - mix) * geom2->solimp[i];
+        si1[i] = static_cast<mjtNum>(geom1->solimp[i]);
+        si2[i] = static_cast<mjtNum>(geom2->solimp[i]);
       }
+      mj_mixSolImp(si, si1, si2, model->option.solmix);
+      for (int i = 0; i < mjNIMP; i++) { solimp[i] = si[i]; }
     }
   }
 }
@@ -7028,10 +6971,6 @@ mjCBodyPair::mjCBodyPair(mjCModel* _model) {
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
   elemtype = mjOBJ_EXCLUDE;
-
-  // set defaults
-  spec_bodyname1_.clear();
-  spec_bodyname2_.clear();
 
   // clear internal variables
   body1 = body2 = signature = -1;
@@ -7083,49 +7022,21 @@ void mjCBodyPair::CopyFromSpec() {
 
 
 void mjCBodyPair::ResolveReferences(const mjCModel* m) {
-  bodyname1_   = prefix + bodyname1_ + suffix;
-  bodyname2_   = prefix + bodyname2_ + suffix;
-  mjCBody* pb1 = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname1_);
-  mjCBody* pb2 = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname2_);
-
-  if (!pb1 && pb2) {
-    bodyname1_ = spec_bodyname1_;
-    pb1        = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname1_);
-  }
-  if (pb1 && !pb2) {
-    bodyname2_ = spec_bodyname2_;
-    pb2        = (mjCBody*)m->FindObject(mjOBJ_BODY, bodyname2_);
-  }
-
-  if (!pb1) { throw mjCError(this, "body '%s' not found in bodypair %d", bodyname1_.c_str(), id); }
-  if (!pb2) { throw mjCError(this, "body '%s' not found in bodypair %d", bodyname2_.c_str(), id); }
-
-  // the names which a namespace gives are those of the spec from now on; without one they are
-  // left as written: those of a compiled exclude are in the order of the bodies
-  if (!prefix.empty() || !suffix.empty()) {
-    spec_bodyname1_ = bodyname1_;
-    spec_bodyname2_ = bodyname2_;
-  }
-  prefix.clear();
-  suffix.clear();
-
-  // swap if body1 > body2
-  if (pb1->id > pb2->id) {
-    std::string nametmp = bodyname1_;
-
-    bodyname1_ = bodyname2_;
-    bodyname2_ = nametmp;
-
-    mjCBody* bodytmp = pb1;
-
-    pb1 = pb2;
-    pb2 = bodytmp;
-  }
-
-  // get body ids and body signature
-  body1     = pb1->id;
-  body2     = pb2->id;
-  signature = ((unsigned int)body1 << 16) + body2;
+  mjCBody* pb1 = nullptr;
+  mjCBody* pb2 = nullptr;
+  signature    = ResolvePairReferences(this,
+                                       m,
+                                       mjOBJ_BODY,
+                                       "body '%s' not found in bodypair %d",
+                                       bodyname1_,
+                                       bodyname2_,
+                                       spec_bodyname1_,
+                                       spec_bodyname2_,
+                                       pb1,
+                                       pb2,
+                                       [](const mjCBody* b) { return b->id; });
+  body1        = pb1->id;
+  body2        = pb2->id;
 }
 
 
@@ -7146,8 +7057,6 @@ mjCEquality::mjCEquality(mjCModel* _model, mjCDef* _def) {
   elemtype = mjOBJ_EQUALITY;
 
   // clear internal variables
-  spec_name1_.clear();
-  spec_name2_.clear();
   eqadr_ = -1;
   obj1id = obj2id = -1;
 
@@ -7162,7 +7071,7 @@ mjCEquality::mjCEquality(mjCModel* _model, mjCDef* _def) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this equality is not compiled
   CopyFromSpec();
 }
 
@@ -7380,7 +7289,7 @@ void mjCEquality::Compile(void) {
     if (flex->dim > 1 && flex->elastic2d != 1 && flex->young > 0) {
       throw mjCError(this, "flex constraints and elasticity (young) cannot both be present");
     }
-    if (flex->edgestiffness > 0) {
+    if (flex->edgestiffness != 0) {
       throw mjCError(this, "flex constraints and edge stiffness cannot both be present");
     }
     if (type == mjEQ_FLEXSTRAIN) {
@@ -7396,19 +7305,10 @@ void mjCEquality::Compile(void) {
       int d1 = static_cast<int>(data[1]);
       int d2 = static_cast<int>(data[2]);
       if (flex->elastic2d) {
-        if (d1 != -1 || d2 != -1) {
-          throw mjCError(this,
-                         "volumetric flex strain equality on shell flex '%s' "
-                         "(elastic2d != 0)",
-                         name1_.c_str());
-        }
-        int nfaces = 2 * (cy * cz + cx * cz + cx * cy);
-        if (d0 < 0 || d0 >= nfaces) {
-          throw mjCError(this,
-                         "flex strain face index out of range in equality constraint %d",
-                         nullptr,
-                         id);
-        }
+        throw mjCError(this,
+                       "flex strain equality is not supported for interpolated shell flex '%s'; "
+                       "use elastic2d='both' instead",
+                       name1_.c_str());
       } else {
         if (d1 == -1 || d2 == -1) {
           throw mjCError(this,
@@ -7436,9 +7336,6 @@ mjCTendon::mjCTendon(mjCModel* _model, mjCDef* _def) {
   elemtype = mjOBJ_TENDON;
 
   // clear internal variables
-  spec_material_.clear();
-  spec_userdata_.clear();
-  path.clear();
   matid       = -1;
   plasticadr_ = -1;
 
@@ -7453,7 +7350,7 @@ mjCTendon::mjCTendon(mjCModel* _model, mjCDef* _def) {
   // point to local
   PointToLocal();
 
-  // in case this camera is not compiled
+  // in case this tendon is not compiled
   CopyFromSpec();
 }
 
@@ -7470,6 +7367,8 @@ mjCTendon& mjCTendon::operator=(const mjCTendon& other) {
     *static_cast<mjCTendon_*>(this) = static_cast<const mjCTendon_&>(other);
     *static_cast<mjsTendon*>(this)  = static_cast<const mjsTendon&>(other);
     plasticadr_                     = -1;
+    for (unsigned int i = 0; i < path.size(); i++) { path[i]->Release(); }
+    path.clear();
     for (int i = 0; i < other.path.size(); i++) {
       path.push_back(new mjCWrap(*other.path[i]));
       path.back()->tendon = this;
@@ -7487,8 +7386,7 @@ void mjCTendon::ResetId() {
 
 
 mjtNum* mjCTendon::plastic(const std::string& state_name) {
-  if (plastic_.find(state_name) == plastic_.end()) { plastic_[state_name] = {mjNAN, 0}; }
-  return plastic_.at(state_name).data();
+  return GetOrInitState(plastic_, state_name);
 }
 
 
@@ -7533,12 +7431,14 @@ void mjCTendon::CopyFromSpec() {
   // propagate model pointer to wraps and clear precompiled
   for (int i = 0; i < path.size(); i++) {
     path[i]->model = model;
-    if (path[i]->Type() == mjWRAP_CYLINDER) { path[i]->spec.type = mjWRAP_SPHERE; }
+    if (path[i]->Type() == mjWRAP_CYLINDER || path[i]->Type() == mjWRAP_SPOOL) {
+      path[i]->spec.type = mjWRAP_SPHERE;
+    }
   }
 }
 
 
-// desctructor
+// destructor
 mjCTendon::~mjCTendon() {
   // delete objects allocated here
   for (unsigned int i = 0; i < path.size(); i++) { path[i]->Release(); }
@@ -7637,7 +7537,7 @@ void mjCTendon::ResolveReferences(const mjCModel* m) {
       path[i]->name = prefix + pname + suffix;
       if (!psidesite.empty()) { path[i]->sidesite = prefix + psidesite + suffix; }
       path[i]->ResolveReferences(m);
-    } catch (mjCError) {
+    } catch (const mjCError&) {
       // remove namespace from wrap names
       path[i]->name = pname;
       if (!psidesite.empty()) { path[i]->sidesite = psidesite; }
@@ -7716,15 +7616,380 @@ void mjCTendon::ApplyGauge(bool inverse) {
   width              *= g.Shape(1);
 
   // springs, dampers, armature and forces: force class
-  const int a = 2 - q;
-  for (int n = 0; n <= mjNPOLY; n++) {
-    stiffness[n] *= g.Force(a - (n + 1) * q, 1);
-    damping[n]   *= g.Force(a - (n + 1) * q, 1);
+  ScaleDofForces(g, q, stiffness, damping, armature, frictionloss, actfrcrange);
+}
+
+
+// tolerance on the sine of the angle between parallel tendon-wrapping axes: above what a 6-digit
+// XML round trip or single precision introduces, small enough that the planar solver's Jacobian
+// error stays ~1e-5
+static constexpr double kWrapAxisEps = 1e-4;
+
+
+// true if the wrap object is a geom
+static bool IsGeomWrap(const mjCWrap* wrap) {
+  return wrap->Type() == mjWRAP_SPHERE || wrap->Type() == mjWRAP_CYLINDER;
+}
+
+
+// true if the wrap object is a geom or spool
+static bool IsGeomOrSpoolWrap(const mjCWrap* wrap) {
+  return IsGeomWrap(wrap) || wrap->Type() == mjWRAP_SPOOL;
+}
+
+
+// index of the first geom or spool in the wrapping chain containing path[i]
+static int FindChainStart(const std::vector<mjCWrap*>& path, int i) {
+  int first = i;
+  while (first > 0 && IsGeomOrSpoolWrap(path[first - 1])) { first--; }
+  return first;
+}
+
+
+// global pose in qpos0 of a frame given in a body frame (bpos, bquat), and optionally its z-axis
+static void FrameGlobalPose(double       xpos[3],
+                            double       xquat[4],
+                            double       xaxis[3],
+                            const double bpos[3],
+                            const double bquat[4],
+                            const double pos[3],
+                            const double quat[4]) {
+  mjuu_rotVecQuat(xpos, pos, bquat);
+  for (int k = 0; k < 3; k++) { xpos[k] += bpos[k]; }
+  mjuu_mulquat(xquat, bquat, quat);
+  if (xaxis) {
+    double z[3] = {0, 0, 1};
+    mjuu_rotVecQuat(xaxis, z, xquat);
   }
-  armature       *= g.Force(a - q, 1);
-  frictionloss   *= g.Force(a, 1);
-  actfrcrange[0] *= g.Force(a, 1);
-  actfrcrange[1] *= g.Force(a, 1);
+}
+
+
+// norm of the cross product between two unit axes (sine of angle between them)
+static double AxisCrossNorm(const double a[3], const double b[3]) {
+  double c[3];
+  mjuu_crossvec(c, a, b);
+  return std::sqrt(mjuu_dot3(c, c));
+}
+
+
+// check the geom at path position i, which is in a chain of consecutive geoms: planar wrapping
+// requires cylinders with sidesites outside of them, whose axes stay parallel for all qpos
+void mjCTendon::CheckChainGeom(int i) const {
+  // tolerance on the depth of the side site below the surface of the cylinder, relative to its
+  // radius
+  const double   kChainSideEps = 1e-3;
+  const mjCWrap* wrap          = path[i];
+  const mjCGeom* geom          = static_cast<const mjCGeom*>(wrap->obj);
+
+  // only cylinders, the first may be a spool
+  bool spool = wrap->Type() == mjWRAP_SPOOL;
+  if (wrap->Type() != mjWRAP_CYLINDER && !spool) {
+    throw mjCError(
+        this,
+        "tendon '%s' (id = %d): geom at pos %d is in a wrapping chain, which only supports "
+        "cylinders",
+        name.c_str(),
+        id,
+        i);
+  }
+
+  // sidesite required, except on a spool
+  if (wrap->sideid < 0 && !spool) {
+    throw mjCError(
+        this,
+        "tendon '%s' (id = %d): geom at pos %d is in a wrapping chain and needs a sidesite",
+        name.c_str(),
+        id,
+        i);
+  }
+
+  // sidesite cannot be inside the cylinder: no inside wrapping in chains; a sidesite on the surface
+  // up to a relative tolerance is allowed, so that rounded positions survive a save and reload
+  double gpos[3], gquat[4], gaxis[3];
+  FrameGlobalPose(gpos, gquat, gaxis, geom->body->xpos0, geom->body->xquat0, geom->pos, geom->quat);
+  const mjCSite* side = static_cast<const mjCSite*>(model->FindObject(mjOBJ_SITE, wrap->sidesite));
+  if (side) {
+    double spos[3], squat[4], saxis[3], slocal[3];
+    FrameGlobalPose(spos,
+                    squat,
+                    saxis,
+                    side->body->xpos0,
+                    side->body->xquat0,
+                    side->pos,
+                    side->quat);
+    mjuu_localpos(slocal, spos, gpos, gquat);
+    double rmin = (1 - kChainSideEps) * geom->size[0];
+    if (slocal[0] * slocal[0] + slocal[1] * slocal[1] < rmin * rmin) {
+      throw mjCError(this,
+                     "tendon '%s' (id = %d): sidesite of geom at pos %d is inside the cylinder, "
+                     "which is not supported in a wrapping chain",
+                     name.c_str(),
+                     id,
+                     i);
+    }
+  }
+
+  // a geom appears only once in a chain
+  for (int j = i + 1; j < (int)path.size() && IsGeomWrap(path[j]); j++) {
+    if (path[j]->obj == geom) {
+      throw mjCError(this,
+                     "tendon '%s': geom at pos %d is repeated in a wrapping chain at pos %d",
+                     name.c_str(),
+                     i,
+                     j);
+    }
+  }
+
+  // check the next geom in the chain
+  if (i == (int)path.size() - 1 || !IsGeomWrap(path[i + 1])) { return; }
+  const mjCGeom* next = static_cast<const mjCGeom*>(path[i + 1]->obj);
+  if (path[i + 1]->Type() != mjWRAP_CYLINDER) { return; }
+
+  // parallel axes in qpos0: compare against the first cylinder in the chain, whose frame the
+  // engine projects into, so tilt cannot accumulate across links
+  int    first = FindChainStart(path, i);
+  double faxis[3];
+  if (first == i) {
+    mjuu_copyvec(faxis, gaxis, 3);
+  } else {
+    const mjCGeom* first_geom = static_cast<const mjCGeom*>(path[first]->obj);
+    double         fpos[3], fquat[4];
+    FrameGlobalPose(fpos,
+                    fquat,
+                    faxis,
+                    first_geom->body->xpos0,
+                    first_geom->body->xquat0,
+                    first_geom->pos,
+                    first_geom->quat);
+  }
+
+  double npos[3], nquat[4], naxis[3];
+  FrameGlobalPose(npos, nquat, naxis, next->body->xpos0, next->body->xquat0, next->pos, next->quat);
+  if (!(AxisCrossNorm(faxis, naxis) <= kWrapAxisEps)) {
+    throw mjCError(this,
+                   "tendon '%s': geoms at pos %d and %d in a wrapping chain have non-parallel axes",
+                   name.c_str(),
+                   first,
+                   i + 1);
+  }
+
+  // bodies between the geoms: lowest common ancestor
+  std::set<const mjCBody*> ancestors;
+  for (const mjCBody* b = geom->body; b; b = b->parent) { ancestors.insert(b); }
+  const mjCBody* common = next->body;
+  while (common && !ancestors.count(common)) { common = common->parent; }
+
+  // joints between the geoms: hinges parallel to the axes or slides, no mocap bodies
+  for (const mjCBody* start : {geom->body, next->body}) {
+    for (const mjCBody* b = start; b && b != common; b = b->parent) {
+      if (b->mocap) {
+        throw mjCError(this,
+                       "mocap body '%s' connects geoms at pos %d and %d in a wrapping chain",
+                       b->name.c_str(),
+                       i,
+                       i + 1);
+      }
+      for (const mjCJoint* joint : b->joints) {
+        double jaxis[3];
+        mjuu_rotVecQuat(jaxis, joint->axis, b->xquat0);
+        if (joint->type == mjJNT_SLIDE ||
+            (joint->type == mjJNT_HINGE && AxisCrossNorm(faxis, jaxis) <= kWrapAxisEps)) {
+          continue;
+        }
+        throw mjCError(this,
+                       "joint '%s' between geoms at pos %d and %d in a wrapping chain must be a "
+                       "slide or a hinge parallel to the cylinder axes",
+                       joint->name.c_str(),
+                       i,
+                       i + 1);
+      }
+    }
+  }
+}
+
+
+// check the spool at path position i, which follows its anchor site; the checks use the frame of
+// the body of the geom, no kinematics
+void mjCTendon::CheckSpoolGeom(int i) const {
+  // tolerance on the distance of the anchor site from the axis of the cylinder, relative to its
+  // radius
+  const double kSpoolAnchorEps = 1e-3;
+
+  const mjCGeom* geom   = static_cast<const mjCGeom*>(path[i]->obj);
+  const mjCSite* anchor = static_cast<const mjCSite*>(path[i - 1]->obj);
+  const mjCBody* body   = geom->body;
+  auto           fail   = [&](const char* reason) {
+    char msg[300];
+    snprintf(msg,
+             sizeof(msg),
+             "tendon '%s' (id = %d): geom '%s' at pos %d has turns, %s",
+             name.c_str(),
+             id,
+             geom->name.c_str(),
+             i,
+             reason);
+    return mjCError(this, "%s", msg);
+  };
+
+  // the last joint of the body of the geom is the hinge of the spool
+  if (body->joints.empty() || body->joints.back()->type != mjJNT_HINGE) {
+    throw fail("the last joint of its body must be a hinge");
+  }
+  const mjCJoint* hinge = body->joints.back();
+
+  // the geom after it is an idler: a cylinder in a chain
+  if (path[i + 1]->Type() != mjWRAP_SITE && path[i + 1]->Type() != mjWRAP_CYLINDER) {
+    throw fail("the geom after it must be a cylinder (an idler)");
+  }
+
+  // the fairlead, idlers, and end site after the geom move relative to the body of the geom
+  auto is_in_subtree = [body](const mjCBody* b) {
+    for (; b; b = b->parent) {
+      if (b == body) { return true; }
+    }
+    return false;
+  };
+  if (path[i + 1]->Type() == mjWRAP_SITE) {
+    const mjCBody* next = static_cast<const mjCSite*>(path[i + 1]->obj)->Body();
+    if (is_in_subtree(next)) {
+      throw fail("the site or geom after it cannot be in the body of the geom or in its subtree");
+    }
+  } else {
+    int sz = (int)path.size();
+    int j  = i + 1;
+    for (; j < sz && IsGeomWrap(path[j]); j++) {
+      const mjCGeom* idler = static_cast<const mjCGeom*>(path[j]->obj);
+      if (is_in_subtree(idler->body)) {
+        char reason[200];
+        snprintf(reason,
+                 sizeof(reason),
+                 "idler geom '%s' at pos %d cannot be in the body of the geom or in its subtree",
+                 idler->name.c_str(),
+                 j);
+        throw fail(reason);
+      }
+    }
+    if (j < sz && path[j]->Type() == mjWRAP_SITE) {
+      const mjCSite* end = static_cast<const mjCSite*>(path[j]->obj);
+      if (is_in_subtree(end->Body())) {
+        char reason[200];
+        snprintf(reason,
+                 sizeof(reason),
+                 "end site '%s' at pos %d cannot be in the body of the geom or in its subtree",
+                 end->name.c_str(),
+                 j);
+        throw fail(reason);
+      }
+    }
+  }
+
+  // the hinge is along the axis of the cylinder, in either direction, in the frame of the body
+  double z[3] = {0, 0, 1}, gz[3], h[3];
+  mjuu_rotVecQuat(gz, z, geom->quat);
+  mjuu_copyvec(h, hinge->axis, 3);
+  mjuu_normvec(h, 3);
+  if (AxisCrossNorm(h, gz) > kWrapAxisEps) {
+    throw fail("the hinge of its body must be parallel to the axis of the cylinder");
+  }
+
+  // the anchor cannot be on the axis of the cylinder; an anchor inside is treated as on it
+  double local[3];
+  mjuu_localpos(local, anchor->pos, geom->pos, geom->quat);
+  double radius = geom->size[0];
+  double dist   = std::sqrt(local[0] * local[0] + local[1] * local[1]);
+  if (dist < kSpoolAnchorEps * radius) {
+    throw fail("the site before it cannot be on the axis of the cylinder");
+  }
+}
+
+
+// warn if any polyline segment of the wrapping chain ending at path position last passes
+// nearly collinear (within 1e-3 rad of antiparallel) through a cylinder center in qpos0
+void mjCTendon::CheckChainSideSites(int last) const {
+  const double kChainCollinearEps = 1e-3;
+  int          first              = FindChainStart(path, last);
+  bool         spool              = (path[first]->Type() == mjWRAP_SPOOL);
+  int          idler0             = first + (spool ? 1 : 0);
+  int          m                  = last - idler0 + 1;
+  if (m <= 0) { return; }
+
+  const mjCGeom* fg = static_cast<const mjCGeom*>(path[first]->obj);
+  double         fpos[3], fquat[4];
+  FrameGlobalPose(fpos, fquat, nullptr, fg->body->xpos0, fg->body->xquat0, fg->pos, fg->quat);
+
+  auto proj2d = [&](double out[2], const mjCBody* body, const double pos[3]) {
+    double w[3], loc[3];
+    mjuu_rotVecQuat(w, pos, body->xquat0);
+    for (int k = 0; k < 3; k++) { w[k] += body->xpos0[k]; }
+    mjuu_localpos(loc, w, fpos, fquat);
+    out[0] = loc[0];
+    out[1] = loc[1];
+  };
+
+  std::vector<double> center(2 * m, 0.0);
+  std::vector<double> poly(2 * (m + 2), 0.0);
+  if (!spool) {
+    const mjCSite* s0 = static_cast<const mjCSite*>(path[first - 1]->obj);
+    proj2d(&poly[0], s0->body, s0->pos);
+  }
+  const mjCSite* s1 = static_cast<const mjCSite*>(path[last + 1]->obj);
+  proj2d(&poly[2 * (m + 1)], s1->body, s1->pos);
+  for (int k = 0; k < m; k++) {
+    const mjCWrap* wr = path[idler0 + k];
+    const mjCGeom* g  = static_cast<const mjCGeom*>(wr->obj);
+    proj2d(&center[2 * k], g->body, g->pos);
+    const mjCSite* side = static_cast<const mjCSite*>(model->FindObject(mjOBJ_SITE, wr->sidesite));
+    double         dx = 1.0, dy = 0.0;
+    if (side) {
+      double s2[2];
+      proj2d(s2, side->body, side->pos);
+      double vx = s2[0] - center[2 * k], vy = s2[1] - center[2 * k + 1];
+      double nrm = std::sqrt(vx * vx + vy * vy);
+      if (nrm > mjMINVAL) {
+        dx = vx / nrm;
+        dy = vy / nrm;
+      }
+    }
+    poly[2 * (k + 1)]     = center[2 * k] + g->size[0] * dx;
+    poly[2 * (k + 1) + 1] = center[2 * k + 1] + g->size[0] * dy;
+  }
+
+  for (int k = 0; k < m; k++) {
+    double cx = center[2 * k], cy = center[2 * k + 1];
+    for (int q = 0; q < m + 1; q++) {
+      double px = poly[2 * q] - cx, py = poly[2 * q + 1] - cy;
+      double qx = poly[2 * (q + 1)] - cx, qy = poly[2 * (q + 1) + 1] - cy;
+      if (px * px + py * py <= mjMINVAL * mjMINVAL || qx * qx + qy * qy <= mjMINVAL * mjMINVAL) {
+        continue;
+      }
+      double dot = px * qx + py * qy, cross = px * qy - py * qx;
+      if (dot < 0 && std::atan2(std::abs(cross), -dot) < kChainCollinearEps) {
+        const mjCGeom* g = static_cast<const mjCGeom*>(path[idler0 + k]->obj);
+        std::string    detail =
+            (q == k || q == k + 1)
+                ? "wrapping chain side site '" +
+                      path[idler0 + k]->sidesite +
+                      "' of geom '" +
+                      g->name +
+                      "' at pos " +
+                      std::to_string(idler0 + k) +
+                      " is nearly collinear with a chain segment in qpos0; offset it off the line "
+                      "of centers"
+                : "wrapping chain segment between pos " +
+                      std::to_string(idler0 - 1 + q) +
+                      " and pos " +
+                      std::to_string(idler0 + q) +
+                      " is nearly collinear with the center of geom '" +
+                      g->name +
+                      "' at pos " +
+                      std::to_string(idler0 + k) +
+                      " in qpos0; offset a segment endpoint off the line of centers";
+        model->AddWarning("tendon '" + name + "' (id = " + std::to_string(id) + "): " + detail,
+                          this);
+        break;
+      }
+    }
+  }
 }
 
 
@@ -7846,17 +8111,23 @@ void mjCTendon::Compile(void) {
 
         case mjWRAP_SPHERE:
         case mjWRAP_CYLINDER:
-          // geom must be bracketed by sites
+        case mjWRAP_SPOOL: {
+          // geom must be bracketed by sites, or by other geoms in a chain
+          bool prevgeom = i > 0 && IsGeomOrSpoolWrap(path[i - 1]);
+          bool nextgeom = i < sz - 1 && IsGeomWrap(path[i + 1]);
           if (i == 0 ||
               i == sz - 1 ||
-              path[i - 1]->Type() != mjWRAP_SITE ||
-              path[i + 1]->Type() != mjWRAP_SITE) {
+              (!prevgeom && path[i - 1]->Type() != mjWRAP_SITE) ||
+              (!nextgeom && path[i + 1]->Type() != mjWRAP_SITE)) {
             throw mjCError(this,
                            "tendon '%s' (id = %d): geom at pos %d not bracketed by sites",
                            name.c_str(),
                            id,
                            i);
           }
+
+          // geom in a chain
+          if (prevgeom || nextgeom) { CheckChainGeom(i); }
 
           if (armature > 0) {
             throw mjCError(this,
@@ -7865,7 +8136,26 @@ void mjCTendon::Compile(void) {
                            id);
           }
 
+          // spool: the tendon is anchored to the body of the geom at the previous site
+          if (path[i]->Type() == mjWRAP_SPOOL &&
+              static_cast<mjCSite*>(path[i - 1]->obj)->Body() !=
+                  static_cast<mjCGeom*>(path[i]->obj)->GetParent()) {
+            throw mjCError(this,
+                           "tendon '%s' (id = %d): geom at pos %d has turns, "
+                           "the site before it must be in the body of the geom",
+                           name.c_str(),
+                           id,
+                           i);
+          }
+
+          // spool: hinge, anchor and requested winding
+          if (path[i]->Type() == mjWRAP_SPOOL) { CheckSpoolGeom(i); }
+
+          // end of wrapping chain: warn on nearly collinear side sites in qpos0
+          if (prevgeom && !nextgeom) { CheckChainSideSites(i); }
+
           break;
+        }
 
         case mjWRAP_JOINT:
           throw mjCError(this,
@@ -7930,10 +8220,11 @@ mjCWrap::mjCWrap(mjCModel* _model, mjCTendon* _tendon) {
   tendon = _tendon;
 
   // clear variables
-  spec.type = mjWRAP_NONE;
-  obj       = nullptr;
-  sideid    = -1;
-  prm       = 0;
+  spec.type  = mjWRAP_NONE;
+  spec.turns = mjNAN;
+  obj        = nullptr;
+  sideid     = -1;
+  prm        = 0;
   sidesite.clear();
 
   // point to local
@@ -7980,6 +8271,14 @@ void mjCWrap::Compile(void) {
 void mjCWrap::ResolveReferences(const mjCModel* m) {
   mjCBase* pside;
 
+  if (mjuu_defined(spec.turns) && !IsGeomOrSpoolWrap(this)) {
+    throw mjCError(this,
+                   "turns can only be set on a geom wrap in tendon %d, wrap %d",
+                   0,
+                   tendon->id,
+                   id);
+  }
+
   // handle wrap object types
   switch (spec.type) {
     case mjWRAP_JOINT:  // joint
@@ -7997,6 +8296,7 @@ void mjCWrap::ResolveReferences(const mjCModel* m) {
 
     case mjWRAP_SPHERE:    // geom (cylinder type set here)
     case mjWRAP_CYLINDER:  // a geom whose type was set here before
+    case mjWRAP_SPOOL:     // a cylinder with turns, type set here before
       // find geom by name
       obj = m->FindObject(mjOBJ_GEOM, name);
       if (!obj) {
@@ -8035,6 +8335,42 @@ void mjCWrap::ResolveReferences(const mjCModel* m) {
         // save side site id
         sideid = pside->id;
       }
+
+      // turns: the tendon winds around a cylinder
+      if (mjuu_defined(spec.turns)) {
+        if (!std::isfinite(spec.turns) || std::abs(spec.turns) > 1e6) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d: turns must be finite and at most 1e6",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        if (spec.type != mjWRAP_CYLINDER) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d has turns but is not a cylinder",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        auto self = std::find(tendon->path.begin(), tendon->path.end(), this);
+        if (self != tendon->path.end() &&
+            self > tendon->path.begin() &&
+            IsGeomOrSpoolWrap(*(self - 1))) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d has turns, it cannot follow another geom",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        if (!sidesite.empty()) {
+          throw mjCError(this,
+                         "geom '%s' in tendon %d, wrap %d has turns, it cannot have a side site",
+                         name.c_str(),
+                         tendon->id,
+                         id);
+        }
+        spec.type = mjWRAP_SPOOL;
+      }
       break;
 
     case mjWRAP_PULLEY:  // pulley
@@ -8069,11 +8405,7 @@ mjCActuator::mjCActuator(mjCModel* _model, mjCDef* _def) {
   elemtype = mjOBJ_ACTUATOR;
 
   // clear private variables
-  ptarget = nullptr;
-  spec_target_.clear();
-  spec_slidersite_.clear();
-  spec_refsite_.clear();
-  spec_userdata_.clear();
+  ptarget  = nullptr;
   trnid[0] = trnid[1] = -1;
 
   // reset to default if given
@@ -8096,7 +8428,7 @@ mjCActuator::mjCActuator(mjCModel* _model, mjCDef* _def) {
   historyadr_ = -1;
   historynum_ = 0;
 
-  // input and output blocks, set by mjCModel; all actuator types are currently 1x1
+  // default 1x1 input and output blocks; Compile updates these for multi-input/output actuators
   ctrladr_  = -1;
   ctrlnum_  = 1;
   ctrlspec_ = 0;
@@ -8199,14 +8531,10 @@ void mjCActuator::NameSpace(const mjCModel* m) {
 void mjCActuator::CopyFromSpec() {
   *static_cast<mjsActuator*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  target_            = spec_target_;
-  refsite_           = spec_refsite_;
-  slidersite_        = spec_slidersite_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_   = spec_userdata_;
+  target_     = spec_target_;
+  refsite_    = spec_refsite_;
+  slidersite_ = spec_slidersite_;
 }
 
 
@@ -8768,6 +9096,22 @@ void mjCActuator::Compile(void) {
                    name.c_str(),
                    id);
   }
+  if (armature != 0 && trntype == mjTRN_TENDON) {
+    const mjCTendon* pten = static_cast<const mjCTendon*>(ptarget);
+    for (const mjCWrap* wrap : pten->path) {
+      if (IsGeomOrSpoolWrap(wrap)) {
+        char msg[400];
+        mju::sprintf_arr(msg,
+                         "geom wrapping on tendon '%s' (id = %d) is not supported by armature "
+                         "in actuator '%s' (id = %d)",
+                         pten->name.c_str(),
+                         pten->id,
+                         name.c_str(),
+                         id);
+        throw mjCError(this, "%s", msg);
+      }
+    }
+  }
 
   // handle inheritrange
   if (((gaintype == mjGAIN_FIXED && gainprm[0] == -biasprm[1]) || gaintype == mjGAIN_PID) &&
@@ -8865,25 +9209,41 @@ void mjCActuator::Compile(void) {
   }
 
   // DC motor: one activation per enabled state, as in mj_dcmotorSlots
-  if (dyntype == mjDYN_DCMOTOR && !plugin.active) {
-    int nslot =
-        (dynprm[7] > 0) + (gainprm[5] > 0) + (dynprm[2] > 0) + (dynprm[5] > 0) + (dynprm[0] > 0);
-    if (actdim < 0) {
-      actdim = nslot;
-    } else if (actdim != nslot) {
-      char msg[200];
-      mju::sprintf_arr(msg,
-                       "DC motor parameters in actuator '%s' (id = %d) require actdim %d, got %d",
-                       name.c_str(),
-                       id,
-                       nslot,
-                       actdim);
-      throw mjCError(this, "%s", msg);
-    }
-  }
+  int dcmotor_nslot =
+      (dynprm[7] > 0) + (gainprm[5] > 0) + (dynprm[2] > 0) + (dynprm[5] > 0) + (dynprm[0] > 0);
+  if (dyntype == mjDYN_DCMOTOR && !plugin.active && actdim < 0) { actdim = dcmotor_nslot; }
 
   // set actdim to 1 if it is unset and type is standard one-activation dyntype
   if (actdim < 0) { actdim = (dyntype != mjDYN_NONE); }
+
+  // the dynamics read their inputs without checks: an integrator has one activation per input,
+  // filter and muscle dynamics read the first input
+  if (dyntype == mjDYN_INTEGRATOR && actdim < ctrlnum_) {
+    throw mjCError(this,
+                   "integrator dynamics require one activation per input in actuator '%s' "
+                   "(id = %d)",
+                   name.c_str(),
+                   id);
+  }
+  if ((dyntype == mjDYN_FILTER || dyntype == mjDYN_FILTEREXACT || dyntype == mjDYN_MUSCLE) &&
+      ctrlnum_ < 1) {
+    throw mjCError(this,
+                   "filter and muscle dynamics require an input in actuator '%s' (id = %d)",
+                   name.c_str(),
+                   id);
+  }
+  if ((dyntype == mjDYN_DCMOTOR || gaintype == mjGAIN_DCMOTOR || biastype == mjBIAS_DCMOTOR) &&
+      !plugin.active &&
+      actdim != dcmotor_nslot) {
+    char msg[200];
+    mju::sprintf_arr(msg,
+                     "DC motor parameters in actuator '%s' (id = %d) require actdim %d, got %d",
+                     name.c_str(),
+                     id,
+                     dcmotor_nslot,
+                     actdim);
+    throw mjCError(this, "%s", msg);
+  }
 
   // DC motor always uses actearly
   if (dyntype == mjDYN_DCMOTOR && !actearly) {
@@ -8923,20 +9283,15 @@ void mjCActuator::Compile(void) {
 
   // plugin
   if (plugin.active) {
-    if (plugin_name.empty() && plugin_instance_name.empty()) {
-      throw mjCError(this,
-                     "neither 'plugin' nor 'instance' is specified for actuator '%s', (id = %d)",
-                     name.c_str(),
-                     id);
-    }
-
-    mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-    model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-    plugin.element           = plugin_instance;
-    const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-    if (!(pplugin->capabilityflags & mjPLUGIN_ACTUATOR)) {
-      throw mjCError(this, "plugin '%s' does not support actuators", pplugin->name);
-    }
+    ResolveElementPlugin(
+        this,
+        plugin,
+        plugin_name,
+        plugin_instance_name,
+        mjPLUGIN_ACTUATOR,
+        "neither 'plugin' nor 'instance' is specified for actuator '%s', (id = %d)",
+        "plugin '%s' does not support actuators",
+        /*include_name_id=*/true);
   }
 
   // validate delay
@@ -8952,7 +9307,7 @@ void mjCActuator::Compile(void) {
 
   // nsample is limited to 2^24 because the cursor is stored as an mjtNum, which may be a float
   // single-precision floats can represent all integers up to 2^24 exactly
-  if (nsample > 16777216) {
+  if (nsample > kMaxHistorySamples) {
     throw mjCError(this, "at most 2^24 samples in history buffer, got %d", nullptr, nsample);
   }
 
@@ -8992,9 +9347,6 @@ mjCSensor::mjCSensor(mjCModel* _model) {
   if (_model) compiler = &_model->spec.compiler;
 
   // clear private variables
-  spec_objname_.clear();
-  spec_refname_.clear();
-  spec_userdata_.clear();
   historyadr_ = -1;
   historynum_ = 0;
   obj         = nullptr;
@@ -9065,13 +9417,9 @@ void mjCSensor::NameSpace(const mjCModel* m) {
 void mjCSensor::CopyFromSpec() {
   *static_cast<mjsSensor*>(this) = spec;
 
-  userdata_          = spec_userdata_;
-  objname_           = spec_objname_;
-  refname_           = spec_refname_;
-  plugin.active      = spec.plugin.active;
-  plugin.element     = spec.plugin.element;
-  plugin.plugin_name = spec.plugin.plugin_name;
-  plugin.name        = spec.plugin.name;
+  userdata_ = spec_userdata_;
+  objname_  = spec_objname_;
+  refname_  = spec_refname_;
 }
 
 
@@ -9130,11 +9478,7 @@ void mjCSensor::ResolveReferences(const mjCModel* m) {
     if (!ref) { throw mjCError(this, "unrecognized name '%s' of object", refname_.c_str()); }
 
     // must be attached to object with spatial frame
-    if (reftype != mjOBJ_BODY &&
-        reftype != mjOBJ_XBODY &&
-        reftype != mjOBJ_GEOM &&
-        reftype != mjOBJ_SITE &&
-        reftype != mjOBJ_CAMERA) {
+    if (!IsSpatialFrameObj(reftype)) {
       throw mjCError(this,
                      "reference frame object must be (x)body, geom, site or camera in sensor");
     }
@@ -9147,7 +9491,7 @@ void mjCSensor::ResolveReferences(const mjCModel* m) {
 }
 
 // return sensor datatype
-mjtDataType sensorDatatype(mjtSensor type) {
+static mjtDataType sensorDatatype(mjtSensor type) {
   switch (type) {
     case mjSENS_TOUCH:
     case mjSENS_INSIDESITE:
@@ -9211,7 +9555,7 @@ mjtDataType sensorDatatype(mjtSensor type) {
 }
 
 // return sensor needstage
-mjtStage sensorNeedstage(mjtSensor type) {
+static mjtStage sensorNeedstage(mjtSensor type) {
   switch (type) {
     case mjSENS_TOUCH:
     case mjSENS_ACCELEROMETER:
@@ -9412,7 +9756,7 @@ void mjCSensor::Compile(void) {
   }
 
   // validate nsample size (max 2^24)
-  if (nsample > 16777216) {
+  if (nsample > kMaxHistorySamples) {
     throw mjCError(this, "at most 2^24 samples in sensor history buffer, got %d", nullptr, nsample);
   }
 
@@ -9448,6 +9792,9 @@ void mjCSensor::Compile(void) {
         if (camref->resolution[0] <= 0 || camref->resolution[1] <= 0) {
           throw mjCError(this, "camera projection sensor requires camera resolution");
         }
+        if (camref->proj == mjPROJ_FISHEYE) {
+          throw mjCError(this, "camera projection sensor is not supported for fisheye cameras");
+        }
       }
       break;
 
@@ -9461,28 +9808,18 @@ void mjCSensor::Compile(void) {
         if (cam->resolution[0] <= 0 || cam->resolution[1] <= 0) {
           throw mjCError(this, "rangefinder camera sensor requires positive camera resolution");
         }
+        if (cam->proj == mjPROJ_FISHEYE) {
+          throw mjCError(this, "rangefinder camera sensor is not supported for fisheye cameras");
+        }
       }
 
       // check for dataspec correctness
-      int dataspec = intprm[0];
-      if (dataspec <= 0) {
-        throw mjCError(this, "data spec (intprm[0]) must be positive, got %d", nullptr, dataspec);
-      }
-      int mask = (1 << mjNRAYDATA) - 1;
-      if (!(dataspec & mask)) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d must have at least one bit set of the first "
-                       "mjNRAYDATA bits",
-                       nullptr,
-                       dataspec);
-      }
-      if (dataspec & ~mask) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d has bits set beyond the first "
-                       "mjNRAYDATA bits",
-                       nullptr,
-                       dataspec);
-      }
+      CheckSensorDataspec(
+          this,
+          intprm[0],
+          mjNRAYDATA,
+          "data spec intprm[0]=%d must have at least one bit set of the first mjNRAYDATA bits",
+          "data spec intprm[0]=%d has bits set beyond the first mjNRAYDATA bits");
     } break;
 
     case mjSENS_JOINTPOS:
@@ -9498,10 +9835,6 @@ void mjCSensor::Compile(void) {
       break;
 
     case mjSENS_TENDONACTFRC:
-      // must be attached to tendon
-      if (objtype != mjOBJ_TENDON) { throw mjCError(this, "sensor must be attached to tendon"); }
-      break;
-
     case mjSENS_TENDONPOS:
     case mjSENS_TENDONVEL:
       // must be attached to tendon
@@ -9562,11 +9895,7 @@ void mjCSensor::Compile(void) {
     case mjSENS_FRAMELINACC:
     case mjSENS_FRAMEANGACC:
       // must be attached to object with spatial frame
-      if (objtype != mjOBJ_BODY &&
-          objtype != mjOBJ_XBODY &&
-          objtype != mjOBJ_GEOM &&
-          objtype != mjOBJ_SITE &&
-          objtype != mjOBJ_CAMERA) {
+      if (!IsSpatialFrameObj(objtype)) {
         throw mjCError(this, "sensor must be attached to (x)body, geom, site or camera");
       }
       break;
@@ -9579,11 +9908,7 @@ void mjCSensor::Compile(void) {
       break;
 
     case mjSENS_INSIDESITE:
-      if (objtype != mjOBJ_BODY &&
-          objtype != mjOBJ_XBODY &&
-          objtype != mjOBJ_GEOM &&
-          objtype != mjOBJ_SITE &&
-          objtype != mjOBJ_CAMERA) {
+      if (!IsSpatialFrameObj(objtype)) {
         throw mjCError(this, "sensor must be attached to (x)body, geom, site or camera");
       }
       if (reftype != mjOBJ_SITE) { throw mjCError(this, "sensor must be associated with a site"); }
@@ -9593,21 +9918,21 @@ void mjCSensor::Compile(void) {
         }
         datatype  = mjDATATYPE_REAL;
         int stype = static_cast<mjCSite*>(ref)->spec.type;
-        if (stype < mjGEOM_SPHERE || stype > mjGEOM_MESH) {
+        if (!mju_isCompactConvexGeom(stype)) {
           throw mjCError(this,
                          "site '%s' in enclosed insidesite sensor must be a compact convex shape",
                          ref->name.c_str());
         }
         if (objtype == mjOBJ_GEOM) {
           int gtype = static_cast<mjCGeom*>(obj)->Type();
-          if (gtype < mjGEOM_SPHERE || gtype > mjGEOM_MESH) {
+          if (!mju_isCompactConvexGeom(gtype)) {
             throw mjCError(this,
                            "geom '%s' in enclosed insidesite sensor must be a compact convex shape",
                            obj->name.c_str());
           }
         } else if (objtype == mjOBJ_SITE) {
           int o_stype = static_cast<mjCSite*>(obj)->spec.type;
-          if (o_stype < mjGEOM_SPHERE || o_stype > mjGEOM_MESH) {
+          if (!mju_isCompactConvexGeom(o_stype)) {
             throw mjCError(this,
                            "site '%s' in enclosed insidesite sensor must be a compact convex shape",
                            obj->name.c_str());
@@ -9618,7 +9943,7 @@ void mjCSensor::Compile(void) {
           for (size_t i = 0; i < bodies.size(); ++i) {
             for (const mjCGeom* geom : bodies[i]->GetList<mjCGeom>()) {
               ngeom++;
-              if (geom->Type() < mjGEOM_SPHERE || geom->Type() > mjGEOM_MESH) {
+              if (!mju_isCompactConvexGeom(geom->Type())) {
                 throw mjCError(
                     this,
                     "geom '%s' in enclosed insidesite sensor must be a compact convex shape",
@@ -9641,21 +9966,42 @@ void mjCSensor::Compile(void) {
     case mjSENS_GEOMDIST:
     case mjSENS_GEOMNORMAL:
     case mjSENS_GEOMFROMTO:
-      // must be attached to body or geom
-      if ((objtype != mjOBJ_BODY && objtype != mjOBJ_GEOM) ||
-          (reftype != mjOBJ_BODY && reftype != mjOBJ_GEOM)) {
-        throw mjCError(this, "sensor must be attached to body or geom");
+      // must be attached to body, geom, or site
+      if ((objtype != mjOBJ_BODY && objtype != mjOBJ_GEOM && objtype != mjOBJ_SITE) ||
+          (reftype != mjOBJ_BODY && reftype != mjOBJ_GEOM && reftype != mjOBJ_SITE)) {
+        throw mjCError(this, "sensor must be attached to body, geom, or site");
       }
 
       // objects must be different
       if (objtype == reftype && obj == ref) {
-        throw mjCError(this, "1st body/geom must be different from 2nd body/geom");
+        throw mjCError(this, "1st body/geom/site must be different from 2nd body/geom/site");
       }
 
       // height fields are not necessarily convex and are not yet supported
       if ((objtype == mjOBJ_GEOM && static_cast<mjCGeom*>(obj)->Type() == mjGEOM_HFIELD) ||
           (reftype == mjOBJ_GEOM && static_cast<mjCGeom*>(ref)->Type() == mjGEOM_HFIELD)) {
         throw mjCError(this, "height fields are not supported in geom distance sensors");
+      }
+
+      if (objtype == mjOBJ_SITE || reftype == mjOBJ_SITE) {
+        // site distance queries use CCD/plane support and do not go through the
+        // geom-only hfield/SDF collision routines
+        auto has_geom_type = [](mjtObj t, mjCBase* o, mjtGeom geom_type) {
+          if (t == mjOBJ_GEOM) { return static_cast<mjCGeom*>(o)->Type() == geom_type; }
+          if (t == mjOBJ_BODY) {
+            for (const mjCGeom* geom : static_cast<const mjCBody*>(o)->GetList<mjCGeom>()) {
+              if (geom->Type() == geom_type) { return true; }
+            }
+          }
+          return false;
+        };
+        if (has_geom_type(objtype, obj, mjGEOM_HFIELD) ||
+            has_geom_type(reftype, ref, mjGEOM_HFIELD)) {
+          throw mjCError(this, "height fields are not supported in geom distance sensors");
+        }
+        if (has_geom_type(objtype, obj, mjGEOM_SDF) || has_geom_type(reftype, ref, mjGEOM_SDF)) {
+          throw mjCError(this, "SDF geoms are not supported with sites in geom distance sensors");
+        }
       }
       break;
 
@@ -9679,24 +10025,12 @@ void mjCSensor::Compile(void) {
 
       // check for dataspec correctness
       int dataspec = intprm[0];
-      if (dataspec <= 0) {
-        throw mjCError(this, "data spec (intprm[0]) must be positive, got %d", nullptr, dataspec);
-      }
-      int mask = (1 << mjNCONDATA) - 1;
-      if (!(dataspec & mask)) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d must have at least one bit set of the first "
-                       "mjNCONDATA bits",
-                       nullptr,
-                       dataspec);
-      }
-      if (dataspec & ~mask) {
-        throw mjCError(this,
-                       "data spec intprm[0]=%d has bits set beyond the first "
-                       "mjNCONDATA bits",
-                       nullptr,
-                       dataspec);
-      }
+      CheckSensorDataspec(
+          this,
+          dataspec,
+          mjNCONDATA,
+          "data spec intprm[0]=%d must have at least one bit set of the first mjNCONDATA bits",
+          "data spec intprm[0]=%d has bits set beyond the first mjNCONDATA bits");
 
       // check for reduce correctness
       int reduce = intprm[1];
@@ -9752,22 +10086,15 @@ void mjCSensor::Compile(void) {
       break;
 
     case mjSENS_PLUGIN:
-      if (plugin_name.empty() && plugin_instance_name.empty()) {
-        throw mjCError(this, "neither 'plugin' nor 'instance' is specified for sensor");
-      }
-
-      // resolve plugin instance, or create one if using the "plugin" attribute shortcut
-      {
-        mjCPlugin* plugin_instance = static_cast<mjCPlugin*>(plugin.element);
-        model->ResolvePlugin(this, plugin_name, plugin_instance_name, &plugin_instance);
-        plugin.element           = plugin_instance;
-        const mjpPlugin* pplugin = mjp_getPluginAtSlot(plugin_instance->plugin_slot);
-        if (!(pplugin->capabilityflags & mjPLUGIN_SENSOR)) {
-          throw mjCError(this, "plugin '%s' does not support sensors", pplugin->name);
-        }
-        needstage = static_cast<mjtStage>(pplugin->needstage);
-      }
-
+      needstage = static_cast<mjtStage>(
+          ResolveElementPlugin(this,
+                               plugin,
+                               plugin_name,
+                               plugin_instance_name,
+                               mjPLUGIN_SENSOR,
+                               "neither 'plugin' nor 'instance' is specified for sensor",
+                               "plugin '%s' does not support sensors")
+              ->needstage);
       break;
 
     default:
@@ -9799,9 +10126,6 @@ mjCNumeric::mjCNumeric(mjCModel* _model) {
   // set model pointer
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
-
-  // clear variables
-  spec_data_.clear();
 
   // point to local
   PointToLocal();
@@ -9842,10 +10166,7 @@ void mjCNumeric::CopyFromSpec() {
 
 
 // destructor
-mjCNumeric::~mjCNumeric() {
-  spec_data_.clear();
-  data_.clear();
-}
+mjCNumeric::~mjCNumeric() = default;
 
 
 // compiler
@@ -9883,9 +10204,6 @@ mjCText::mjCText(mjCModel* _model) {
   // set model pointer
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
-
-  // clear variables
-  spec_data_.clear();
 
   // point to local
   PointToLocal();
@@ -9926,10 +10244,7 @@ void mjCText::CopyFromSpec() {
 
 
 // destructor
-mjCText::~mjCText() {
-  data_.clear();
-  spec_data_.clear();
-}
+mjCText::~mjCText() = default;
 
 
 // compiler
@@ -9953,12 +10268,6 @@ mjCTuple::mjCTuple(mjCModel* _model) {
   // set model pointer
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
-
-  // clear variables
-  spec_objtype_.clear();
-  spec_objname_.clear();
-  spec_objprm_.clear();
-  obj.clear();
 
   // point to local
   PointToLocal();
@@ -10024,15 +10333,7 @@ void mjCTuple::CopyFromSpec() {
 
 
 // destructor
-mjCTuple::~mjCTuple() {
-  objtype_.clear();
-  objname_.clear();
-  objprm_.clear();
-  spec_objtype_.clear();
-  spec_objname_.clear();
-  spec_objprm_.clear();
-  obj.clear();
-}
+mjCTuple::~mjCTuple() = default;
 
 
 void mjCTuple::ResolveReferences(const mjCModel* m) {
@@ -10085,15 +10386,6 @@ mjCKey::mjCKey(mjCModel* _model) {
   // set model pointer
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
-
-  // clear variables
-  spec_qpos_.clear();
-  spec_qvel_.clear();
-  spec_act_.clear();
-  spec_mpos_.clear();
-  spec_mquat_.clear();
-  spec_ctrl_.clear();
-  spec_plastic_.clear();
 
   // point to local
   PointToLocal();
@@ -10154,22 +10446,7 @@ void mjCKey::CopyFromSpec() {
 
 
 // destructor
-mjCKey::~mjCKey() {
-  qpos_.clear();
-  qvel_.clear();
-  act_.clear();
-  mpos_.clear();
-  mquat_.clear();
-  ctrl_.clear();
-  plastic_.clear();
-  spec_qpos_.clear();
-  spec_qvel_.clear();
-  spec_act_.clear();
-  spec_mpos_.clear();
-  spec_mquat_.clear();
-  spec_ctrl_.clear();
-  spec_plastic_.clear();
-}
+mjCKey::~mjCKey() = default;
 
 
 // compiler
@@ -10289,14 +10566,11 @@ mjCPlugin::mjCPlugin(mjCModel* _model) {
   parent      = this;
   model       = _model;
   if (_model) compiler = &_model->spec.compiler;
-  name.clear();
-  plugin_name.clear();
 
   // public interface
   mjs_defaultPlugin(&spec);
   elemtype         = mjOBJ_PLUGIN;
   spec.plugin_name = &plugin_name;
-  spec.info        = &info;
 
   PointToLocal();
 }
@@ -10350,7 +10624,8 @@ void mjCPlugin::Compile(void) {
 
   // concatenate all of the plugin's attribute values (as null-terminated strings) into
   // flattened_attributes, in the order declared in the mjpPlugin
-  // each valid attribute found is appended to flattened_attributes and removed from xml_attributes
+  // each valid attribute found is appended to flattened_attributes and removed from
+  // config_attribs_copy
   for (int i = 0; i < plugin->nattribute; ++i) {
     std::string_view attr(plugin->attributes[i]);
     auto             it = config_attribs_copy.find(attr);
@@ -10367,11 +10642,11 @@ void mjCPlugin::Compile(void) {
   // if there are no attributes, add a null terminator
   if (plugin->nattribute == 0) { flattened_attributes.push_back('\0'); }
 
-  // anything left in xml_attributes at this stage is not a valid attribute
+  // anything left in config_attribs_copy at this stage is not a valid attribute
   if (!config_attribs_copy.empty()) {
     std::string error = "unrecognized attribute 'plugin:" +
                         config_attribs_copy.begin()->first +
-                        "' for plugin " +
+                        "' for plugin '" +
                         std::string(plugin->name) +
                         "'";
     throw mjCError(parent, "%s", error.c_str());

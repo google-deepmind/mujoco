@@ -25,19 +25,23 @@ include(third_party_deps/sdl2)
 set(MUJOCO_STUDIO_PLATFORM_TARGET_NAME mujoco_studio_platform)
 
 add_library(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME} STATIC)
+target_compile_options(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME} PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
 
 target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
     PRIVATE
-        hal/filament_renderer.cc
-        hal/filament_renderer.h
         hal/graphics_mode.cc
         hal/graphics_mode.h
         hal/window.cc
         hal/window.h
         io/resources.cc
         io/resources.h
+        render/batched_model_scene.cc
+        render/batched_model_scene.h
         render/model_scene.cc
         render/model_scene.h
+        sim/batch_view.h
+        sim/batched_model.cc
+        sim/batched_model.h
         sim/model_holder.cc
         sim/model_holder.h
         sim/sim_history.cc
@@ -48,6 +52,8 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         sim/step_control.h
         ux/camera_control.cc
         ux/camera_control.h
+        ux/clipboard.cc
+        ux/clipboard.h
         ux/console.cc
         ux/console.h
         ux/enum_utils.h
@@ -70,8 +76,12 @@ target_sources(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
         ux/plugin.h
         ux/spec_editor.cc
         ux/spec_editor.h
+        ux/status_bar.cc
+        ux/status_bar.h
         ux/theme.cc
         ux/theme.h
+        ux/touch_gesture.cc
+        ux/touch_gesture.h
         ux/well_tempered.h
 )
 
@@ -119,6 +129,7 @@ target_link_libraries(${MUJOCO_STUDIO_PLATFORM_TARGET_NAME}
     dear_imgui_stdlib
     implot
     mujoco::filament
+    mujoco::filament_imgui_bridge
     SDL2::SDL2-static
 )
 
@@ -134,12 +145,11 @@ if(NOT TARGET mujoco_studio_assets)
                 "${CMAKE_BINARY_DIR}/_deps/atkinson_hyperlegible_mono-src/fonts/ttf/AtkinsonHyperlegibleMono-Regular.ttf"
                 "${STUDIO_ASSETS_STAGE_DIR}"
         COMMENT "Staging Studio fonts into ${STUDIO_ASSETS_STAGE_DIR}")
-    if(MUJOCO_USE_FILAMENT)
-        add_custom_command(TARGET mujoco_studio_assets POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
-                    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/../src/render/filament/assets
-                    "${STUDIO_ASSETS_STAGE_DIR}")
-        add_dependencies(mujoco_studio_assets mujoco_filament_assets)
+    # On macOS framework builds, Filament shaders and IBL already live inside
+    # mujoco.framework/Versions/A/Resources/assets, so only Studio fonts need to
+    # be copied into MuJoCoStudio.app/Contents/Resources/assets.
+    if(MUJOCO_USE_FILAMENT AND NOT (APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS))
+        add_dependencies(mujoco_studio_assets mujoco_filament_runtime_assets)
     endif()
 endif()
 
@@ -157,6 +167,12 @@ function(configure_studio_target TARGET_NAME)
             ${PROJECT_SOURCE_DIR}/include
             ${PROJECT_SOURCE_DIR}/src
     )
+    target_compile_options(${TARGET_NAME} PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+    if(APPLE AND DEFINED MUJOCO_MACOSX_VERSION_MIN)
+        # Omit -Wl,-no_weak_imports: Filament and SDL2 use guarded @available(...)
+        # checks that emit weak references (__availability_version_check, _dispatch_once_f).
+        target_link_options(${TARGET_NAME} PRIVATE -mmacosx-version-min=${MUJOCO_MACOSX_VERSION_MIN})
+    endif()
 
     if (WIN32)
         target_compile_definitions(${TARGET_NAME}
@@ -239,6 +255,9 @@ if(NOT EMSCRIPTEN)
             PRE_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco_studio.ico
                     ${CMAKE_CURRENT_SOURCE_DIR}
+        )
+        add_custom_command(
+            TARGET mujoco_studio
             POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E rm ${CMAKE_CURRENT_SOURCE_DIR}/mujoco_studio.ico
         )

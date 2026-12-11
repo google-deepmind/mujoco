@@ -73,6 +73,21 @@ MjcMaterialAPI
 This API class provides attributes for physical materials and is an extension of `UsdPhysicsMaterialAPI
 <https://openusd.org/dev/api/class_usd_physics_material_a_p_i.html>`__
 
+MjcCameraAPI
+^^^^^^^^^^^^
+
+This API class is applied to `UsdGeomCamera <https://openusd.org/dev/api/class_usd_geom_camera.html>`__ prims and holds
+the attributes of a MuJoCo :ref:`camera<body-camera>` that ``UsdGeomCamera`` does not express. The camera prim's
+``projection``, ``focalLength``, apertures, and aperture offsets provide the pinhole parameters.
+
+-   **mjc:resolution**: Image resolution in pixels, see :ref:`resolution<body-camera-resolution>`.
+-   **mjc:output**: Types of images produced by the camera, see :ref:`output<body-camera-output>`.
+-   **mjc:mode** and **mjc:target**: Camera tracking mode and target body, see :ref:`mode<body-camera-mode>`.
+-   **mjc:ipd**: Inter-pupillary distance for stereoscopic rendering, see :ref:`ipd<body-camera-ipd>`.
+-   **mjc:projection** and **mjc:distortion**: MuJoCo camera projection override and lens distortion coefficients, see
+    :ref:`projection<body-camera-projection>` and :ref:`distortion<body-camera-distortion>`. The pinhole parameters of
+    the camera prim map distorted normalized image coordinates to the image, as in OpenCV.
+
 Type Schemas
 ------------
 

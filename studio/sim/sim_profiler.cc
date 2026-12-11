@@ -176,18 +176,27 @@ void SimProfiler::CpuTimeGraph(ImVec2 plot_size) {
     ImPlot::SetupAxisLimits(ImAxis_Y1, 0.0, rounded_max, ImPlotCond_Always);
     ImPlot::SetupLegend(ImPlotLocation_NorthEast);
     ImPlot::SetupFinish();
-    ImPlotSpec spec(ImPlotProp_LineWeight, 2.0f);
 
-    ImPlot::PlotLine(GetLegendLabel("total", cpu_total_).c_str(), cpu_total_.data(),
-                     cpu_total_.size(), 1, -(int)cpu_total_.size(), spec);
-    ImPlot::PlotLine(GetLegendLabel("prepare", cpu_prepare_).c_str(), cpu_prepare_.data(),
-                     cpu_prepare_.size(), 1, -(int)cpu_prepare_.size(), spec);
-    ImPlot::PlotLine(GetLegendLabel("solve", cpu_solve_).c_str(), cpu_solve_.data(),
-                     cpu_solve_.size(), 1, -(int)cpu_solve_.size(), spec);
-    ImPlot::PlotLine(GetLegendLabel("collision", cpu_collision_).c_str(), cpu_collision_.data(),
-                     cpu_collision_.size(), 1, -(int)cpu_collision_.size(), spec);
-    ImPlot::PlotLine(GetLegendLabel("other", cpu_other_).c_str(), cpu_other_.data(),
-                     cpu_other_.size(), 1, -(int)cpu_other_.size(), spec);
+    // Timer line colors: total, collision, prepare, solve, other
+    // (keep in sync with simulate/simulate.cc).
+    static constexpr ImVec4 kTimerColors[5] = {
+        {0.54f, 0.56f, 0.60f, 1.0f},  // total
+        {0.88f, 0.25f, 0.25f, 1.0f},  // collision
+        {0.16f, 0.66f, 0.22f, 1.0f},  // prepare
+        {0.10f, 0.50f, 0.84f, 1.0f},  // solve
+        {0.82f, 0.56f, 0.06f, 1.0f},  // other
+    };
+    auto plot_timer = [&](const char* name, const std::vector<float>& values, int idx) {
+      ImPlotSpec spec(ImPlotProp_LineColor, kTimerColors[idx], ImPlotProp_LineWeight, 2.0f);
+      const int count = static_cast<int>(values.size());
+      ImPlot::PlotLine(GetLegendLabel(name, values).c_str(), values.data(), count, 1, -count, spec);
+    };
+
+    plot_timer("total", cpu_total_, 0);
+    plot_timer("collision", cpu_collision_, 1);
+    plot_timer("prepare", cpu_prepare_, 2);
+    plot_timer("solve", cpu_solve_, 3);
+    plot_timer("other", cpu_other_, 4);
     ImPlot::EndPlot();
   }
 }

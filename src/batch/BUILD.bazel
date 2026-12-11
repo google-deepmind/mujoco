@@ -2,7 +2,7 @@
 #   Batched simulation runtime (mjbatch.h).
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts", "mujoco_cxx_warning_opts")
 
 licenses(["notice"])
 
@@ -16,9 +16,11 @@ cc_library(
         "-I" + MJ_ROOT + "/src",
         "-Wshadow",
         "-fexceptions",
+        "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
-    cxxopts = [
+    ] + mj_avx_copts(),
+    cxxopts = mujoco_cxx_warning_opts + [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
     ],
@@ -30,9 +32,11 @@ cc_library(
     visibility = ["//:__subpackages__"],
     deps = [
         "//:libmujoco_hdrs",
+        "//src/engine:engine_core_util",
         "//src/engine:engine_forward",
         "//src/engine:engine_io",
         "//src/engine:engine_setconst",
+        "//src/engine:engine_step",
         "//src/engine:engine_util_errmem",
     ],
     alwayslink = True,

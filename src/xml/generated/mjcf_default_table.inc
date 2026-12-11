@@ -83,6 +83,8 @@ static const mjXDefaultEntry kDefaults_mjOption[] = {
   {"ccd_iterations", (int)offsetof(mjOption, ccd_iterations), 2, 1, 1, 0, {35.0}},
   {"sdf_iterations", (int)offsetof(mjOption, sdf_iterations), 2, 1, 1, 0, {10.0}},
   {"sdf_initpoints", (int)offsetof(mjOption, sdf_initpoints), 2, 1, 1, 0, {40.0}},
+  {"fricmix", (int)offsetof(mjOption, fricmix), 2, 1, 1, 0, {(double)mjFRICMIX_MAX}},
+  {"solmix", (int)offsetof(mjOption, solmix), 2, 1, 1, 0, {(double)mjSOLMIX_AVERAGE}},
 };
 
 static const mjXDefaultEntry kDefaults_mjSpec[] = {
@@ -261,6 +263,7 @@ static const mjXDefaultEntry kDefaults_mjsCamera[] = {
   {"principal", (int)offsetof(mjsCamera, principal_length), 1, 2, 0, 0, {0}},
   {"principalpixel", (int)offsetof(mjsCamera, principal_pixel), 1, 2, 0, 0, {0}},
   {"sensorsize", (int)offsetof(mjsCamera, sensor_size), 1, 2, 0, 0, {0}},
+  {"distortion", (int)offsetof(mjsCamera, distortion), 1, mjNDISTCOEF, 0, 0, {0}},
 };
 
 static const mjXDefaultEntry kDefaults_mjsCompiler[] = {
@@ -305,7 +308,6 @@ static const mjXDefaultEntry kDefaults_mjsFlex[] = {
   {"condim", (int)offsetof(mjsFlex, condim), 2, 1, 1, 0, {3.0}},
   {"priority", (int)offsetof(mjsFlex, priority), 2, 1, 0, 0, {0}},
   {"friction", (int)offsetof(mjsFlex, friction), 0, 3, 3, 0, {1.0, 0.005, 0.0001}},
-  {"solmix", (int)offsetof(mjsFlex, solmix), 0, 1, 1, 0, {1.0}},
   {"solref", (int)offsetof(mjsFlex, solref), 4, mjNREF, 2, 0, {0.02, 1.0}},
   {"solimp", (int)offsetof(mjsFlex, solimp), 4, mjNIMP, 5, 0, {0.9, 0.95, 0.001, 0.5, 2.0}},
   {"margin", (int)offsetof(mjsFlex, margin), 0, 1, 0, 0, {0}},
@@ -313,6 +315,8 @@ static const mjXDefaultEntry kDefaults_mjsFlex[] = {
   {"selfcollide", (int)offsetof(mjsFlex, selfcollide), 2, 1, 1, 0, {(double)mjFLEXSELF_AUTO}},
   {"activelayers", (int)offsetof(mjsFlex, activelayers), 2, 1, 1, 0, {1.0}},
   {"passive", (int)offsetof(mjsFlex, passive), 2, 1, 0, 0, {0}},
+  {"adhesion", (int)offsetof(mjsFlex, adhesion), 0, 1, 0, 0, {0}},
+  {"adhesionside", (int)offsetof(mjsFlex, adhesionside), 2, 1, 0, 0, {0}},
   {"group", (int)offsetof(mjsFlex, group), 2, 1, 0, 0, {0}},
   {"dim", (int)offsetof(mjsFlex, dim), 2, 1, 1, 0, {2.0}},
   {"radius", (int)offsetof(mjsFlex, radius), 0, 1, 1, 0, {0.005}},
@@ -343,7 +347,6 @@ static const mjXDefaultEntry kDefaults_mjsGeom[] = {
   {"mass", (int)offsetof(mjsGeom, mass), 0, 1, 0, 1, {0}},
   {"density", (int)offsetof(mjsGeom, density), 0, 1, 1, 0, {1000.0}},
   {"shellinertia", (int)offsetof(mjsGeom, typeinertia), 2, 1, 0, 0, {0}},
-  {"solmix", (int)offsetof(mjsGeom, solmix), 0, 1, 1, 0, {1.0}},
   {"solref", (int)offsetof(mjsGeom, solref), 4, mjNREF, 2, 0, {0.02, 1.0}},
   {"solimp", (int)offsetof(mjsGeom, solimp), 4, mjNIMP, 5, 0, {0.9, 0.95, 0.001, 0.5, 2.0}},
   {"margin", (int)offsetof(mjsGeom, margin), 0, 1, 0, 0, {0}},

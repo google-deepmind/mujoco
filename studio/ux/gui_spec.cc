@@ -420,7 +420,6 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(condim, "contact dimensionality");
       FIELD(priority, "contact priority");
       FIELD(friction, "one-sided friction coefficients: slide, roll, spin");
-      FIELD(solmix, "solver mixing for contact pairs");
       FIELD(solref, "solver reference");
       FIELD(solimp, "solver impedance");
       FIELD(margin, "margin for contact detection");
@@ -495,6 +494,7 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(inertia, "inertia type (convex, legacy, exact, shell)");
       FIELD(smoothnormal, "do not exclude large-angle faces from normals");
       FIELD(needsdf, "compute sdf from mesh");
+      FIELD(needhull, "compute convex hull from mesh");
       FIELD(maxhullvert, "maximum vertex count for the convex hull");
       FIELD(material, "name of material");
       FIELD(info, "message appended to compiler errors");
@@ -530,11 +530,12 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(condim, "contact dimensionality");
       FIELD(priority, "contact priority");
       FIELD(friction, "one-sided friction coefficients: slide, roll, spin");
-      FIELD(solmix, "solver mixing for contact pairs");
       FIELD(solref, "solver reference");
       FIELD(solimp, "solver impedance");
       FIELD(margin, "margin for contact detection");
       FIELD(gap, "additional contact detection buffer");
+      FIELD(adhesion, "peak adhesive stress (N/m^2)");
+      FIELD(adhesionside, "adhesive side; 0: both, 1: pos (+n), 2: neg (-n)");
       FIELD(dim, "element dimensionality");
       FIELD(radius, "radius around primitive element");
       FIELD(size, "vertex bounding box half sizes in qpos0");
@@ -549,7 +550,7 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(material, "name of material used for rendering");
       FIELD(young, "Young's modulus");
       FIELD(poisson, "Poisson's ratio");
-      FIELD(shear, "1D torsion shear modulus; 0: young / (2 (1 + poisson))");
+      FIELD(shear, "shear modulus (1D torsion, 2D in-plane); 0: isotropic");
       FIELD(damping, "Rayleigh's damping");
       FIELD(thickness, "thickness (2D only)");
       FIELD(stressyield, "yield strain thresholds (stretch, bend); 0: elastic");

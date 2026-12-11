@@ -93,16 +93,6 @@ class BrowserWebSocket final : public WebSocket {
     return frames;
   }
 
-  std::vector<Bytes> TakeMessages() override {
-    std::vector<Bytes> messages;
-    for (Frame& frame : TakeFrames()) {
-      if (!frame.is_text) {
-        messages.push_back(std::move(frame.binary));
-      }
-    }
-    return messages;
-  }
-
  private:
   static EM_BOOL OnOpen(int event_type,
                         const EmscriptenWebSocketOpenEvent* event,

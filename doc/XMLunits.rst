@@ -436,6 +436,8 @@
      - :math:`1`
    * - :ref:`body/camera/sensorsize<body-camera-sensorsize>`
      - :math:`L`
+   * - :ref:`body/camera/distortion<body-camera-distortion>`
+     - :math:`1`
    * - :ref:`body/camera/user<body-camera-user>`
      - *other*
    * - :ref:`body/light/pos<body-light-pos>`
@@ -528,6 +530,8 @@
      - :math:`L`
    * - :ref:`flexcomp/contact/gap<flexcomp-contact-gap>`
      - :math:`L`
+   * - :ref:`flexcomp/contact/adhesion<flexcomp-contact-adhesion>`
+     - :math:`M\,L^{-1}\,T^{-2}`
    * - :ref:`flexcomp/pin/id<flexcomp-pin-id>`
      - :math:`1`
    * - :ref:`flexcomp/pin/range<flexcomp-pin-range>`
@@ -596,6 +600,8 @@
      - :math:`1`
    * - :ref:`tendon/spatial/user<tendon-spatial-user>`
      - *other*
+   * - :ref:`spatial/geom/turns<spatial-geom-turns>`
+     - :math:`1`
    * - :ref:`spatial/pulley/divisor<spatial-pulley-divisor>`
      - :math:`1`
    * - :ref:`tendon/fixed/range<tendon-fixed-range>`

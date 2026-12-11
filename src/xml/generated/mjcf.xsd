@@ -95,6 +95,7 @@
     <xs:restriction base="xs:string">
       <xs:enumeration value="perspective"/>
       <xs:enumeration value="orthographic"/>
+      <xs:enumeration value="fisheye"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -161,6 +162,13 @@
       <xs:enumeration value="PGS"/>
       <xs:enumeration value="CG"/>
       <xs:enumeration value="Newton"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="kw_solmix">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="average"/>
+      <xs:enumeration value="series"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -494,6 +502,14 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="kw_fricmix">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="max"/>
+      <xs:enumeration value="geometric"/>
+      <xs:enumeration value="min"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="kw_elastic2d">
     <xs:restriction base="xs:string">
       <xs:enumeration value="none"/>
@@ -515,6 +531,14 @@
       <xs:enumeration value="false"/>
       <xs:enumeration value="true"/>
       <xs:enumeration value="strain"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="kw_adhesionside">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="both"/>
+      <xs:enumeration value="pos"/>
+      <xs:enumeration value="neg"/>
     </xs:restriction>
   </xs:simpleType>
 
@@ -615,6 +639,16 @@
 
   <xs:simpleType name="doublelist">
     <xs:list itemType="xs:double"/>
+  </xs:simpleType>
+
+  <xs:simpleType name="float1to8">
+    <xs:restriction>
+      <xs:simpleType>
+        <xs:list itemType="xs:float"/>
+      </xs:simpleType>
+      <xs:minLength value="1"/>
+      <xs:maxLength value="8"/>
+    </xs:restriction>
   </xs:simpleType>
 
   <xs:simpleType name="float2">
@@ -788,6 +822,8 @@
         <xs:documentation>bits of disableactuator</xs:documentation>
       </xs:annotation>
     </xs:attribute>
+    <xs:attribute name="fricmix" type="kw_fricmix" default="max"/>
+    <xs:attribute name="solmix" type="kw_solmix" default="average"/>
   </xs:complexType>
 
   <xs:complexType name="size">
@@ -1189,6 +1225,7 @@
     <xs:attribute name="diagexact" type="kw_enable" default="disable"/>
     <xs:attribute name="ipc" type="kw_enable" default="disable"/>
     <xs:attribute name="speculative" type="kw_enable" default="disable"/>
+    <xs:attribute name="primalnoslip" type="kw_enable" default="disable"/>
   </xs:complexType>
 
   <xs:complexType name="global">
@@ -1440,7 +1477,11 @@
         <xs:documentation>saved unless mesh</xs:documentation>
       </xs:annotation>
     </xs:attribute>
-    <xs:attribute name="solmix" type="xs:double" default="1"/>
+    <xs:attribute name="solmix" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>removed in 4.1.0; accepted and ignored</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
     <xs:attribute name="solimp" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
     <xs:attribute name="margin" type="xs:double"/>
@@ -1530,6 +1571,11 @@
     <xs:attribute name="principal" type="float2"/>
     <xs:attribute name="principalpixel" type="float2"/>
     <xs:attribute name="sensorsize" type="float2"/>
+    <xs:attribute name="distortion" type="float1to8">
+      <xs:annotation>
+        <xs:documentation>lens distortion coefficients</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="user" type="doublelist"/>
   </xs:complexType>
 
@@ -1978,6 +2024,7 @@
     <xs:attribute name="normal" type="floatlist"/>
     <xs:attribute name="texcoord" type="floatlist"/>
     <xs:attribute name="face" type="intlist"/>
+    <xs:attribute name="facetexcoord" type="intlist"/>
     <xs:attribute name="refpos" type="double3"/>
     <xs:attribute name="refquat" type="double4" default="1 0 0 0"/>
     <xs:attribute name="scale" type="double3" default="1 1 1"/>
@@ -2224,7 +2271,11 @@
         <xs:documentation>saved unless mesh</xs:documentation>
       </xs:annotation>
     </xs:attribute>
-    <xs:attribute name="solmix" type="xs:double" default="1"/>
+    <xs:attribute name="solmix" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>removed in 4.1.0; accepted and ignored</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
     <xs:attribute name="solimp" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
     <xs:attribute name="margin" type="xs:double"/>
@@ -2329,6 +2380,11 @@
     <xs:attribute name="principal" type="float2"/>
     <xs:attribute name="principalpixel" type="float2"/>
     <xs:attribute name="sensorsize" type="float2"/>
+    <xs:attribute name="distortion" type="float1to8">
+      <xs:annotation>
+        <xs:documentation>lens distortion coefficients</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="user" type="doublelist"/>
   </xs:complexType>
 
@@ -3689,10 +3745,10 @@
 
   <xs:complexType name="distance">
     <xs:annotation>
-      <xs:documentation>constraint: at most one of: geom1, body1</xs:documentation>
-      <xs:documentation>constraint: at least one of: geom1, body1</xs:documentation>
-      <xs:documentation>constraint: at most one of: geom2, body2</xs:documentation>
-      <xs:documentation>constraint: at least one of: geom2, body2</xs:documentation>
+      <xs:documentation>constraint: at most one of: geom1, body1, site1</xs:documentation>
+      <xs:documentation>constraint: at least one of: geom1, body1, site1</xs:documentation>
+      <xs:documentation>constraint: at most one of: geom2, body2, site2</xs:documentation>
+      <xs:documentation>constraint: at least one of: geom2, body2, site2</xs:documentation>
     </xs:annotation>
     <xs:attribute name="name" type="xs:string"/>
     <xs:attribute name="nsample" type="xs:int"/>
@@ -3706,14 +3762,16 @@
     <xs:attribute name="geom2" type="xs:string"/>
     <xs:attribute name="body1" type="xs:string"/>
     <xs:attribute name="body2" type="xs:string"/>
+    <xs:attribute name="site1" type="xs:string"/>
+    <xs:attribute name="site2" type="xs:string"/>
   </xs:complexType>
 
   <xs:complexType name="normal">
     <xs:annotation>
-      <xs:documentation>constraint: at most one of: geom1, body1</xs:documentation>
-      <xs:documentation>constraint: at least one of: geom1, body1</xs:documentation>
-      <xs:documentation>constraint: at most one of: geom2, body2</xs:documentation>
-      <xs:documentation>constraint: at least one of: geom2, body2</xs:documentation>
+      <xs:documentation>constraint: at most one of: geom1, body1, site1</xs:documentation>
+      <xs:documentation>constraint: at least one of: geom1, body1, site1</xs:documentation>
+      <xs:documentation>constraint: at most one of: geom2, body2, site2</xs:documentation>
+      <xs:documentation>constraint: at least one of: geom2, body2, site2</xs:documentation>
     </xs:annotation>
     <xs:attribute name="name" type="xs:string"/>
     <xs:attribute name="nsample" type="xs:int"/>
@@ -3727,14 +3785,16 @@
     <xs:attribute name="geom2" type="xs:string"/>
     <xs:attribute name="body1" type="xs:string"/>
     <xs:attribute name="body2" type="xs:string"/>
+    <xs:attribute name="site1" type="xs:string"/>
+    <xs:attribute name="site2" type="xs:string"/>
   </xs:complexType>
 
   <xs:complexType name="fromto">
     <xs:annotation>
-      <xs:documentation>constraint: at most one of: geom1, body1</xs:documentation>
-      <xs:documentation>constraint: at least one of: geom1, body1</xs:documentation>
-      <xs:documentation>constraint: at most one of: geom2, body2</xs:documentation>
-      <xs:documentation>constraint: at least one of: geom2, body2</xs:documentation>
+      <xs:documentation>constraint: at most one of: geom1, body1, site1</xs:documentation>
+      <xs:documentation>constraint: at least one of: geom1, body1, site1</xs:documentation>
+      <xs:documentation>constraint: at most one of: geom2, body2, site2</xs:documentation>
+      <xs:documentation>constraint: at least one of: geom2, body2, site2</xs:documentation>
     </xs:annotation>
     <xs:attribute name="name" type="xs:string"/>
     <xs:attribute name="nsample" type="xs:int"/>
@@ -3748,6 +3808,8 @@
     <xs:attribute name="geom2" type="xs:string"/>
     <xs:attribute name="body1" type="xs:string"/>
     <xs:attribute name="body2" type="xs:string"/>
+    <xs:attribute name="site1" type="xs:string"/>
+    <xs:attribute name="site2" type="xs:string"/>
   </xs:complexType>
 
   <xs:complexType name="sensor_contact">
@@ -4042,7 +4104,11 @@
     <xs:attribute name="condim" type="xs:int" default="3"/>
     <xs:attribute name="priority" type="xs:int"/>
     <xs:attribute name="friction" type="double1to3" default="1 0.005 0.0001"/>
-    <xs:attribute name="solmix" type="xs:double" default="1"/>
+    <xs:attribute name="solmix" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>removed in 4.1.0; accepted and ignored</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
     <xs:attribute name="solimp" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
     <xs:attribute name="margin" type="xs:double"/>
@@ -4050,6 +4116,8 @@
     <xs:attribute name="selfcollide" type="kw_flexself" default="auto"/>
     <xs:attribute name="activelayers" type="xs:int" default="1"/>
     <xs:attribute name="passive" type="kw_bool"/>
+    <xs:attribute name="adhesion" type="xs:double"/>
+    <xs:attribute name="adhesionside" type="kw_adhesionside"/>
   </xs:complexType>
 
   <xs:complexType name="pin">
@@ -4071,6 +4139,11 @@
   <xs:complexType name="spatial_geom">
     <xs:attribute name="geom" type="xs:string" use="required"/>
     <xs:attribute name="sidesite" type="xs:string"/>
+    <xs:attribute name="turns" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>turns around a spool in qpos0, makes the geom a spool</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
   </xs:complexType>
 
   <xs:complexType name="pulley">

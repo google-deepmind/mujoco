@@ -189,9 +189,16 @@ _setup_ext_deps_args() {
             if [[ -n "${target_deps_dir}" ]]; then
                 local staged_dir="${target_deps_dir}/${dep_name}-src"
                 if [[ ! -d "${staged_dir}" ]]; then
-                    cp -al "${dep_path}" "${staged_dir}" 2>/dev/null || \
-                        cp -RLp "${dep_path}" "${staged_dir}" || \
-                        cp -rp "${dep_path}" "${staged_dir}"
+                    # A failed copy (e.g. hardlinks across drives) leaves a
+                    # partial tree behind; remove it so that the next attempt
+                    # does not nest the dependency inside it.
+                    cp -al "${dep_path}" "${staged_dir}" 2>/dev/null || {
+                        rm -rf "${staged_dir}" &&
+                            cp -RLp "${dep_path}" "${staged_dir}"
+                    } || {
+                        rm -rf "${staged_dir}" &&
+                            cp -rp "${dep_path}" "${staged_dir}"
+                    }
                 fi
                 use_path="${staged_dir}"
             fi
@@ -233,7 +240,9 @@ _populate_ext_deps_cache() {
             echo "Populating external dependencies cache for ${dst_name}..."
             mkdir -p "${ext_deps_dir}"
             rm -rf "${src}/.git"
-            cp -RLp "${src}" "${dst}" || cp -rp "${src}" "${dst}"
+            cp -RLp "${src}" "${dst}" || {
+                rm -rf "${dst}" && cp -rp "${src}" "${dst}"
+            }
         fi
     done
 }
@@ -255,6 +264,7 @@ configure_mujoco() {
 
     cd build &&
     cmake .. \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         ${ipo_off} \
         -DCMAKE_INSTALL_PREFIX:STRING=${TMPDIR}/mujoco_install \
@@ -322,57 +332,70 @@ copy_plugins_window() {
 
 configure_samples() {
     echo "Configuring samples..."
-    # Samples are tiny, so they keep the default IPO/LTO: disabling it saves no
-    # meaningful build time and would expose the same gcc -Werror false positives
-    # that -O3-without-LTO triggers (see configure_mujoco).
-    local ext_deps_args=()
-    mkdir -p build
-    _setup_ext_deps_args build
+    # Copy sample/ outside the repo so standalone builds cannot accidentally
+    # depend on ../cmake or other sibling directories.
+    local tmpdir="${TMPDIR:-/tmp}"
+    local sample_dir="${tmpdir}/standalone_sample"
+    rm -rf "${sample_dir}"
+    cp -r sample "${sample_dir}"
 
-    cd build &&
-    cmake .. \
+    local ext_deps_args=()
+    mkdir -p "${sample_dir}/build"
+    _setup_ext_deps_args "${sample_dir}/build"
+
+    cmake -S "${sample_dir}" -B "${sample_dir}/build" \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
-        -Dmujoco_ROOT:STRING=${TMPDIR}/mujoco_install \
+        -Dmujoco_ROOT:STRING="${tmpdir}/mujoco_install" \
         ${CCACHE_ARGS} \
         ${CMAKE_ARGS} \
         "${ext_deps_args[@]}" &&
-    _populate_ext_deps_cache .
+    _populate_ext_deps_cache "${sample_dir}/build"
 }
 
 
 build_samples() {
     echo "Building samples..."
-    cmake --build . --config=Release ${CMAKE_BUILD_ARGS}
+    local tmpdir="${TMPDIR:-/tmp}"
+    cmake --build "${tmpdir}/standalone_sample/build" --config=Release ${CMAKE_BUILD_ARGS}
 }
 
 
 configure_simulate() {
     echo "Configuring simulate..."
-    # See configure_samples: keep the default IPO/LTO for this small build.
-    local ext_deps_args=()
-    mkdir -p build
-    _setup_ext_deps_args build
+    # Copy simulate/ outside the repo so standalone builds cannot accidentally
+    # depend on ../cmake or ../dist.
+    local tmpdir="${TMPDIR:-/tmp}"
+    local simulate_dir="${tmpdir}/standalone_simulate"
+    rm -rf "${simulate_dir}"
+    cp -r simulate "${simulate_dir}"
 
-    cd build &&
-    cmake .. \
+    local ext_deps_args=()
+    mkdir -p "${simulate_dir}/build"
+    _setup_ext_deps_args "${simulate_dir}/build"
+
+    cmake -S "${simulate_dir}" -B "${simulate_dir}/build" \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
-        -Dmujoco_ROOT:STRING=${TMPDIR}/mujoco_install \
+        -Dmujoco_ROOT:STRING="${tmpdir}/mujoco_install" \
         ${CCACHE_ARGS} \
         ${CMAKE_ARGS} \
         "${ext_deps_args[@]}" &&
-    _populate_ext_deps_cache .
+    _populate_ext_deps_cache "${simulate_dir}/build"
 }
 
 
 build_simulate() {
     echo "Building simulate..."
-    cmake --build . --config=Release ${CMAKE_BUILD_ARGS}
+    local tmpdir="${TMPDIR:-/tmp}"
+    cmake --build "${tmpdir}/standalone_simulate/build" --config=Release ${CMAKE_BUILD_ARGS}
 }
 
 
 configure_studio() {
     echo "Configuring Studio..."
     cmake -B build \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF \
         -DUSE_STATIC_LIBCXX=OFF \
@@ -465,7 +488,7 @@ build_python_bindings() {
     fi
     MUJOCO_PATH="${TMPDIR}/mujoco_install" \
     MUJOCO_PLUGIN_PATH="${TMPDIR}/mujoco_install/mujoco_plugin" \
-    MUJOCO_CMAKE_ARGS="-DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
+    MUJOCO_CMAKE_ARGS="--no-warn-unused-cli -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
     pip wheel -v --no-deps --no-build-isolation "${sdists[@]}"
     _populate_ext_deps_cache "${py_deps_dir}"
     rm -rf "${py_deps_dir}"
@@ -519,8 +542,12 @@ smoke_test_python_bindings() {
     [[ -f "${doc_dir}/skills/python/SKILL.md" ]]
     python -c "import mujoco; m = mujoco.MjModel.from_xml_string('<mujoco/>'); mujoco.mj_step(m, mujoco.MjData(m))"
     if _has_studio_platform build; then
-        echo "Smoke testing Studio Python modules..."
-        python -c "import mujoco._render_filament, mujoco.studio.window, mujoco.studio.ux, mujoco.studio.sim, mujoco.studio.native_viewer, mujoco.studio.web.headless_ui, mujoco.studio.web.state_payload"
+        echo "Smoke testing Studio and Filament Python modules..."
+        # Test Studio and Filament in separate processes so each verifies its
+        # own shared-library lookup (e.g. mujoco_filament.dll from studio/) and
+        # pybind11 type registration without relying on prior imports.
+        python -c "import mujoco.studio.window, mujoco.studio.ux, mujoco.studio.sim, mujoco.studio.native_viewer, mujoco.studio.web.headless_ui, mujoco.studio.web.state_payload"
+        python -c "import mujoco._render_filament, mujoco.mjrf, mujoco.rendering.filament"
     fi
 }
 
@@ -541,6 +568,7 @@ _build_wasm_threads() {  # $1 = ON | OFF
     _setup_ext_deps_args "${dir}"
     echo "Build MuJoCo with Emscripten (MUJOCO_WASM_THREADS=${mode})..."
     emcmake cmake -B "${dir}" \
+        --no-warn-unused-cli \
         -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF \
         -DMUJOCO_WASM_THREADS=${mode} \
         ${CCACHE_ARGS} \
@@ -637,6 +665,7 @@ build_mujoco_live() {
     local ext_deps_args=()
     _setup_ext_deps_args build_host
     cmake -S . -B build_host -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE=Release \
         -DUSE_STATIC_LIBCXX=OFF \
         -DMUJOCO_BUILD_STUDIO=ON \
@@ -652,6 +681,7 @@ build_mujoco_live() {
     echo "Building desktop WASM app..."
     _setup_ext_deps_args build_wasm
     emcmake cmake -S . -B build_wasm -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE=Release \
         -DMUJOCO_BUILD_STUDIO=ON \
         -DMUJOCO_USE_FILAMENT=ON \
@@ -665,6 +695,7 @@ build_mujoco_live() {
     echo "Building iOS WASM app..."
     _setup_ext_deps_args build_wasm_ios
     emcmake cmake -S . -B build_wasm_ios -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE=Release \
         -DMUJOCO_BUILD_STUDIO=ON \
         -DMUJOCO_USE_FILAMENT=ON \
@@ -743,7 +774,7 @@ _build_python_wheel() {
     _setup_ext_deps_args
     MUJOCO_PATH="${prefix}" \
     MUJOCO_PLUGIN_PATH="${prefix}/mujoco_plugin" \
-    MUJOCO_CMAKE_ARGS="-DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
+    MUJOCO_CMAKE_ARGS="--no-warn-unused-cli -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF -DFETCHCONTENT_BASE_DIR=${py_deps_dir}/_deps ${CCACHE_ARGS} ${CMAKE_ARGS} ${ext_deps_args[*]}" \
     pip wheel -v --no-deps -w python/dist "${sdists[@]}"
     _populate_ext_deps_cache "${py_deps_dir}"
     rm -rf "${py_deps_dir}"
@@ -810,6 +841,7 @@ _configure_studio_host() {
     local ext_deps_args=()
     _setup_ext_deps_args build_host
     cmake -S . -B build_host -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF \
         -DUSE_STATIC_LIBCXX=OFF \
@@ -842,7 +874,7 @@ build_studio_platform_libs() {
     _configure_studio_host
     echo "Building the Studio platform libraries, assets and engine plugins..."
     cmake --build build_host -j"${NJOBS}" \
-        --target mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator sensor sdf_plugin
+        --target mujoco_filament mujoco_studio_platform mujoco_studio_assets matc resgen cmgen actuator sensor sdf_plugin
 }
 
 
@@ -903,7 +935,7 @@ install_studio_platform() {
     #    the app, which the Python builds do not need and may not have built.
     local component
     for component in runtime dev Unspecified; do
-        cmake --install "${build_dir}" --prefix "${prefix}" --component "${component}"
+        cmake --install "${build_dir}" --config Release --prefix "${prefix}" --component "${component}"
     done
 
     # 2. Engine plugins (setup.py packages them from MUJOCO_PLUGIN_PATH).
@@ -917,7 +949,7 @@ install_studio_platform() {
     #    build looks each one up by name with find_library().
     mkdir -p "${prefix}/lib"
     find "${build_dir}" -path "${prefix}" -prune -o \
-        \( -name "*.a" -o -name "*.lib" \) ! -name "mujoco.lib" \
+        \( -name "*.a" -o -name "*.lib" \) ! -name "mujoco.lib" ! -name "mujoco_filament.lib" \
         -exec cp -p {} "${prefix}/lib/" \;
 
     # 4. Source-tree headers for studio / platform / filament-compat / render.
@@ -991,10 +1023,12 @@ build_studio_wasm() {
         local ext_deps_args=()
         _setup_ext_deps_args build_wasm "${host_dir}/_deps"
         emcmake cmake -S . -B build_wasm -G Ninja \
+            --no-warn-unused-cli \
             -DCMAKE_BUILD_TYPE:STRING=Release \
             -DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF \
             -DMUJOCO_BUILD_STUDIO=ON \
             -DMUJOCO_USE_FILAMENT=ON \
+            -DMUJOCO_WASM_THREADS=OFF \
             -DMUJOCO_BUILD_TESTS_WASM=OFF \
             -DMUJOCO_NATIVE_BUILD_DIR:PATH="${host_dir}" \
             ${CCACHE_ARGS} \
@@ -1019,6 +1053,7 @@ build_engine() {
     local ext_deps_args=()
     _setup_ext_deps_args build
     cmake -S . -B build -G Ninja \
+        --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
         ${ipo_off} \
         -DCMAKE_INSTALL_PREFIX:PATH="${prefix}" \
@@ -1052,6 +1087,7 @@ build_simulate_app() {
         echo "Configuring the engine + simulate build..."
         local ipo_off="-DCMAKE_INTERPROCEDURAL_OPTIMIZATION:BOOL=OFF"
         cmake -S . -B build_simulate -G Ninja \
+            --no-warn-unused-cli \
             -DCMAKE_BUILD_TYPE:STRING=Release \
             ${ipo_off} \
             -DMUJOCO_BUILD_SIMULATE=ON \
@@ -1068,10 +1104,10 @@ build_simulate_app() {
 }
 
 
-# The Python Studio viewer: platform libraries, SDK, then the Studio Python
-# modules (ux, sim, window, dear_imgui, implot, headless_ui, state_payload,
-# _render_filament) built into a wheel and installed. The browser client and
-# the C++ app are not built.
+# The Python Studio viewer: platform libraries, SDK, then the Filament and
+# Studio Python modules (_render_filament, _studio bundling ux/sim/window/
+# native_viewer_cc/headless_ui/state_payload, plus dear_imgui and implot) built
+# into a wheel and installed. The browser client and the C++ app are not built.
 build_studio_python() {
     echo "Building the Studio platform for Python..."
     build_studio_platform_libs
@@ -1119,6 +1155,47 @@ test_bazel() {
     pushd sample > /dev/null
     bazel build //...
     popd > /dev/null
+}
+
+
+# Loads and analyzes every Bazel target, including the sample module, without
+# building or testing anything. This is a fast check for broken BUILD files
+# (bad loads, unknown attributes, missing labels).
+analyze_bazel() {
+    echo "Analyzing MuJoCo Bazel targets..."
+    bazel build --nobuild //...
+
+    echo "Analyzing standalone sample Bzlmod module..."
+    pushd sample > /dev/null
+    bazel build --nobuild //...
+    popd > /dev/null
+}
+
+
+# Sets the step output cmake=false if a pull request only changes Bazel files,
+# which the CMake build doesn't use, and cmake=true otherwise. Expects the pull
+# request's merge commit to be checked out with fetch-depth: 2, so that HEAD^1
+# is the base branch.
+check_cmake_changes() {
+    local cmake=true
+    if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+        local changed
+        changed="$(git diff --name-only HEAD^1 HEAD)"
+        if [[ -n "${changed}" ]]; then
+            cmake=false
+            local path
+            while IFS= read -r path; do
+                case "$(basename "${path}")" in
+                    BUILD.bazel|MODULE.bazel|REPO.bazel|.bazelrc|.bazelversion|*.bzl) ;;
+                    *) cmake=true; break ;;
+                esac
+            done <<< "${changed}"
+        fi
+        echo "Files changed by the pull request:"
+        echo "${changed}"
+    fi
+    echo "cmake=${cmake}"
+    echo "cmake=${cmake}" >> "${GITHUB_OUTPUT}"
 }
 
 

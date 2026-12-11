@@ -46,6 +46,7 @@ using ::testing::FloatEq;
 using ::testing::HasSubstr;
 using ::testing::IsNan;
 using ::testing::IsNull;
+using ::testing::Not;
 using ::testing::NotNull;
 
 using XMLReaderTest = MujocoTest;
@@ -1217,6 +1218,48 @@ TEST_F(XMLReaderTest, IncludeAbsoluteMeshDirTest) {
   mjModel* model =
       mj_loadXML(modelpath.c_str(), nullptr, error.data(), error.size());
   ASSERT_THAT(model, NotNull()) << error.data();
+
+  mj_deleteModel(model);
+}
+
+TEST_F(XMLReaderTest, IncludeAbsoluteFlexcompMeshDirTest) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <include file="model.xml"/>
+  </mujoco>
+  )";
+  static constexpr char model_xml[] = R"(
+  <mujoco>
+    <compiler meshdir="meshes/"/>
+    <worldbody>
+      <flexcomp name="flex" type="mesh" file="cube.obj" dim="2"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  static constexpr char cube[] = R"(
+  v -0.500000 -0.500000  0.500000
+  v  0.500000 -0.500000  0.500000
+  v -0.500000  0.500000  0.500000
+  v  0.500000  0.500000  0.500000
+  v -0.500000  0.500000 -0.500000
+  v  0.500000  0.500000 -0.500000
+  v -0.500000 -0.500000 -0.500000
+  v  0.500000 -0.500000 -0.500000
+  f 1 2 3
+  f 3 2 4)";
+
+  MockFilesystem fs("IncludeAbsoluteFlexcompMeshDirTest");
+  fs.AddFile("meshes/cube.obj", (const unsigned char*)cube, sizeof(cube));
+  fs.AddFile("model.xml", (const unsigned char*)model_xml, sizeof(model_xml));
+  fs.AddFile("scene.xml", (const unsigned char*)xml, sizeof(xml));
+  std::string scenepath = fs.FullPath("scene.xml");
+
+  std::array<char, 1024> error;
+  mjModel* model =
+      mj_loadXML(scenepath.c_str(), nullptr, error.data(), error.size());
+  ASSERT_THAT(model, NotNull()) << error.data();
+  EXPECT_EQ(model->nflex, 1);
 
   mj_deleteModel(model);
 }
@@ -2851,6 +2894,34 @@ TEST_F(XMLReaderTest, FlexYieldOneOrTwoValues) {
   EXPECT_FLOAT_EQ(model->flex_yield[2 * id2 + 1], 0.004);
 }
 
+// ----------------------- test removed solmix attribute -----------------------
+
+TEST_F(XMLReaderTest, RemovedSolmixIgnored) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <geom solmix="0.5"/>
+    </default>
+    <worldbody>
+      <geom size=".1" solmix="0.2"/>
+      <flexcomp name="comp" type="grid" count="3 3 1" spacing=".1 .1 .1" dim="2">
+        <contact solmix="0.3"/>
+      </flexcomp>
+    </worldbody>
+    <deformable>
+      <flex name="direct" dim="2" body="world world world" vertex="0 0 0 1 0 0 0 1 0"
+            element="0 1 2">
+        <contact solmix="0.4"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_THAT(SaveAndReadXml(model.get()), Not(HasSubstr("solmix")));
+}
+
 TEST_F(XMLReaderTest, FlexYieldErrors) {
   std::array<char, 1024> error;
 
@@ -2882,8 +2953,8 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   EXPECT_THAT(model.get(), IsNull());
   EXPECT_THAT(error.data(), HasSubstr("yield cannot be negative"));
 
-  // 3D and interpolated flexes have no bending plasticity: a positive bending
-  // yield strain is an error
+  // 3D and volumetric interpolated flexes have no bending plasticity: a
+  // positive bending yield strain is an error
   static constexpr char xml_3d[] = R"(
   <mujoco>
     <worldbody>
@@ -2896,7 +2967,7 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   model = LoadModelFromString(xml_3d, error.data(), error.size());
   EXPECT_THAT(model.get(), IsNull());
   EXPECT_THAT(error.data(),
-              HasSubstr("bending yield requires a non-interpolated 2d flex"));
+              HasSubstr("bending yield requires a 1d rod or 2d shell flex"));
   static constexpr char xml_interp[] = R"(
   <mujoco>
     <worldbody>
@@ -2910,7 +2981,24 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   model = LoadModelFromString(xml_interp, error.data(), error.size());
   EXPECT_THAT(model.get(), IsNull());
   EXPECT_THAT(error.data(),
-              HasSubstr("bending yield requires a non-interpolated 2d flex"));
+              HasSubstr("bending yield requires a 1d rod or 2d shell flex"));
+
+  // interpolated shell flexes (elastic2d != none) support bending yield
+  static constexpr char xml_interp_shell[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="f" type="grid" count="2 2 2" spacing=".1 .1 .1" dim="3"
+                dof="trilinear">
+        <elasticity young="1000" thickness="0.01" elastic2d="both" yield="0.05 0.01"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  model = LoadModelFromString(xml_interp_shell, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(model->flex_yield[0], 0.05);
+  EXPECT_FLOAT_EQ(model->flex_yield[1], 0.01);
+  EXPECT_EQ(model->flex_plasticmode[0], 3);
 
   // a single value on an interpolated flex is only the stretching yield strain
   static constexpr char xml_interp_single[] = R"(
@@ -2929,20 +3017,33 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   EXPECT_EQ(model->flex_yield[1], 0);
   EXPECT_EQ(model->flex_plasticmode[0], 2);
 
-  // 1D flexes have no plasticity: a positive bending yield strain is an error
+  // 1D flexes support bending plasticity via a single yield or second column
   static constexpr char xml_1d[] = R"(
   <mujoco>
     <worldbody>
-      <flexcomp name="f" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
-        <elasticity yield="0 0.2"/>
+      <flexcomp name="one" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0.02"/>
+      </flexcomp>
+      <flexcomp name="two" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0 0.03"/>
+      </flexcomp>
+      <flexcomp name="stretch_only" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0.04 0"/>
       </flexcomp>
     </worldbody>
   </mujoco>
   )";
   model = LoadModelFromString(xml_1d, error.data(), error.size());
-  EXPECT_THAT(model.get(), IsNull());
-  EXPECT_THAT(error.data(),
-              HasSubstr("flex plasticity requires a 2d or 3d flex"));
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(model->flex_yield[0], 0.02);
+  EXPECT_FLOAT_EQ(model->flex_yield[1], 0.02);
+  EXPECT_EQ(model->flex_plasticmode[0], 1);
+  EXPECT_EQ(model->flex_yield[2], 0);
+  EXPECT_FLOAT_EQ(model->flex_yield[3], 0.03);
+  EXPECT_EQ(model->flex_plasticmode[1], 1);
+  EXPECT_FLOAT_EQ(model->flex_yield[4], 0.04);
+  EXPECT_EQ(model->flex_yield[5], 0);
+  EXPECT_EQ(model->flex_plasticmode[2], 0);
 }
 
 // ----------------------- test skin parsing --------------------------------
@@ -3151,6 +3252,37 @@ TEST_F(HfieldParsingTest, HasData) {
   EXPECT_THAT(model->hfield_data[3], FloatEq((4 - offset) / scale));
   EXPECT_THAT(model->hfield_data[4], FloatEq((1 - offset) / scale));
   EXPECT_THAT(model->hfield_data[5], FloatEq((2 - offset) / scale));
+}
+
+TEST_F(HfieldParsingTest, DimensionProductOverflowWithData) {
+  // 1073741825 * 4 = 2^32 + 4, which wraps to 4 in 32-bit signed int.
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="1073741825" ncol="4" size="0.5 0.5 1 0.1"
+              elevation="1 2 3 4"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("hfield nrow*ncol overflows int"));
+}
+
+TEST_F(HfieldParsingTest, DimensionProductOverflowNoData) {
+  // 46341 * 46341 = 2147488281 > INT_MAX.
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="46341" ncol="46341" size="0.5 0.5 1 0.1"/>
+    </asset>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("hfield nrow*ncol overflows int"));
 }
 
 // ------------- test relative frame sensor parsing ----------------------------
@@ -4842,6 +4974,34 @@ TEST_F(SensorParseTest, UserNeedstageAcc) {
   EXPECT_EQ(model->sensor_needstage[2], mjSTAGE_POS);
 }
 
+TEST_F(SensorParseTest, DataKeywordErrorsNameKeyword) {
+  static constexpr char prefix[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="g" size="1"/>
+      <site name="s"/>
+    </worldbody>
+    <sensor>)";
+  struct Case {
+    const char* sensor;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {R"(<contact geom1="g" data="found frce"/>)", "invalid keyword: 'frce'"},
+      {R"(<contact geom1="g" data="found found"/>)",
+       "duplicate keyword: 'found'"},
+      {R"(<rangefinder site="s" data="dist dst"/>)", "invalid keyword: 'dst'"},
+  };
+  std::array<char, 1024> error;
+  for (const Case& c : cases) {
+    std::string xml = std::string(prefix) + c.sensor + "</sensor></mujoco>";
+    MjModelPtr model =
+        LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(model.get(), IsNull()) << c.sensor;
+    EXPECT_THAT(error.data(), HasSubstr(c.expected)) << c.sensor;
+  }
+}
+
 // ------------- test general parsing ------------------------------------------
 
 TEST_F(XMLReaderTest, ZnearZeroNotAllowed) {
@@ -4965,6 +5125,170 @@ TEST_F(XMLReaderTest, CameraOutputDefault) {
   EXPECT_EQ(model->cam_output[0], mjCAMOUT_RGB);  // main default
   EXPECT_EQ(model->cam_output[1], mjCAMOUT_DEPTH | mjCAMOUT_DIST);
   EXPECT_EQ(model->cam_output[2], mjCAMOUT_NORMAL);
+}
+
+TEST_F(XMLReaderTest, CameraDistortion) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="fisheye">
+        <camera projection="fisheye"
+                distortion="0.1 -0.02 0.003 -0.0004"/>
+      </default>
+    </default>
+    <worldbody>
+      <camera name="pinhole"/>
+      <camera name="fisheye" class="fisheye"/>
+      <camera name="override" class="fisheye" distortion="0.5"/>
+      <camera name="explicit" projection="perspective"
+              distortion="1 2 3 4 5 6 7 8"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->ncam, 4);
+
+  // perspective with no distortion by default
+  EXPECT_EQ(model->cam_projection[0], mjPROJ_PERSPECTIVE);
+  for (int i = 0; i < mjNDISTCOEF; i++) {
+    EXPECT_EQ(model->cam_distortion[i], 0);
+  }
+
+  // from default class
+  const float* coef = model->cam_distortion + mjNDISTCOEF;
+  EXPECT_EQ(model->cam_projection[1], mjPROJ_FISHEYE);
+  EXPECT_FLOAT_EQ(coef[0], 0.1);
+  EXPECT_FLOAT_EQ(coef[1], -0.02);
+  EXPECT_FLOAT_EQ(coef[2], 0.003);
+  EXPECT_FLOAT_EQ(coef[3], -0.0004);
+  for (int i = 4; i < mjNDISTCOEF; i++) {
+    EXPECT_EQ(coef[i], 0);
+  }
+
+  // a partial override replaces the leading coefficients only
+  coef = model->cam_distortion + 2 * mjNDISTCOEF;
+  EXPECT_EQ(model->cam_projection[2], mjPROJ_FISHEYE);
+  EXPECT_FLOAT_EQ(coef[0], 0.5);
+  EXPECT_FLOAT_EQ(coef[1], -0.02);
+
+  // all coefficients on perspective
+  coef = model->cam_distortion + 3 * mjNDISTCOEF;
+  EXPECT_EQ(model->cam_projection[3], mjPROJ_PERSPECTIVE);
+  for (int i = 0; i < mjNDISTCOEF; i++) {
+    EXPECT_FLOAT_EQ(coef[i], i + 1);
+  }
+}
+
+TEST_F(XMLReaderTest, CameraDistortionTooManyCoefficients) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <camera projection="fisheye" distortion="1 2 3 4 5 6 7 8 9"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("distortion"));
+}
+
+TEST_F(XMLReaderTest, CameraDistortionDisallowedForOrthographic) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <camera projection="orthographic" distortion="0.1"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(),
+              HasSubstr("lens distortion is not supported for orthographic"));
+}
+
+TEST_F(XMLReaderTest, CameraSensorDisallowedForFisheye) {
+  std::array<char, 1024> error;
+  static constexpr char rangefinder_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <camera name="fisheye" projection="fisheye" resolution="4 4"/>
+    </worldbody>
+    <sensor>
+      <rangefinder camera="fisheye"/>
+    </sensor>
+  </mujoco>
+  )";
+  MjModelPtr rf_model =
+      LoadModelFromString(rangefinder_xml, error.data(), error.size());
+  EXPECT_THAT(rf_model.get(), IsNull());
+  EXPECT_THAT(
+      error.data(),
+      HasSubstr("rangefinder camera sensor is not supported for fisheye"));
+
+  static constexpr char camproj_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <camera name="fisheye" projection="fisheye" resolution="4 4"/>
+      <site name="s"/>
+    </worldbody>
+    <sensor>
+      <camprojection site="s" camera="fisheye"/>
+    </sensor>
+  </mujoco>
+  )";
+  MjModelPtr cp_model =
+      LoadModelFromString(camproj_xml, error.data(), error.size());
+  EXPECT_THAT(cp_model.get(), IsNull());
+  EXPECT_THAT(
+      error.data(),
+      HasSubstr("camera projection sensor is not supported for fisheye"));
+}
+
+TEST_F(XMLReaderTest, CameraDistortionCopyBack) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <camera name="fisheye" projection="fisheye" distortion="0.1"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+
+  // values edited in the model are copied back to the spec
+  model->cam_distortion[0] = 0.25;
+  model->cam_distortion[mjNDISTCOEF - 1] = -0.5;
+  ASSERT_EQ(mj_copyBack(spec, model), 1) << mjs_getError(spec);
+  mjsCamera* camera =
+      mjs_asCamera(mjs_findElement(spec, mjOBJ_CAMERA, "fisheye"));
+  ASSERT_THAT(camera, NotNull());
+  EXPECT_EQ(camera->proj, mjPROJ_FISHEYE);
+  EXPECT_FLOAT_EQ(camera->distortion[0], 0.25);
+  EXPECT_FLOAT_EQ(camera->distortion[mjNDISTCOEF - 1], -0.5);
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(XMLReaderTest, CameraProjectionInvalidKeyword) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <camera projection="kannalabrandt"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("invalid keyword: 'kannalabrandt'"));
 }
 
 // ------------- test delay attribute parsing ----------------------------------
@@ -6076,6 +6400,64 @@ TEST_F(XMLReaderTest, HeadlightActive) {
         LoadModelFromString(xml.c_str(), error.data(), error.size());
     EXPECT_THAT(bad.get(), IsNull()) << out_of_range;
     EXPECT_THAT(error.data(), HasSubstr("invalid keyword")) << out_of_range;
+  }
+}
+
+TEST_F(XMLReaderTest, MemorySizeOverflowSignedMjtSize) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <size memory="8E"/>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  EXPECT_THAT(spec, IsNull()) << "parsed memory=" << spec->memory;
+  if (spec) {
+    mj_deleteSpec(spec);
+  }
+}
+
+TEST_F(XMLReaderTest, InvalidDefaultClassNameFormatSpecifier) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom class="bad%s"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), IsNull()) << error.data();
+  EXPECT_THAT(error.data(), HasSubstr("unknown default class name 'bad%s'"));
+}
+
+TEST_F(XMLReaderTest, EmptyPluginInstanceName) {
+  mjpPlugin plugin;
+  mjp_defaultPlugin(&plugin);
+  plugin.name = "mujoco.test.empty_instance_name";
+  plugin.capabilityflags |= mjPLUGIN_PASSIVE;
+  plugin.nstate = +[](const mjModel* m, int instance) { return 0; };
+  plugin.compute =
+      +[](const mjModel* m, mjData* d, int instance, int capability_bit) {};
+  mjp_registerPlugin(&plugin);
+
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.test.empty_instance_name">
+        <instance name=""/>
+      </plugin>
+    </extension>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  EXPECT_THAT(spec, IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("plugin instance must have a name"));
+  if (spec) {
+    mj_deleteSpec(spec);
   }
 }
 

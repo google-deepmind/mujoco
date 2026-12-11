@@ -28,9 +28,6 @@ extern "C" {
 #include <stddef.h>
 #endif
 
-// internal hash map size factor (2 corresponds to a load factor of 0.5)
-#define mjLOAD_MULTIPLE 2
-
 // mjData arena allocate
 MJAPI void* mj_arenaAllocByte(mjData* d, size_t bytes, size_t alignment);
 
@@ -47,7 +44,7 @@ MJAPI void mj_freeStack(mjData* d);
 MJAPI void mj__markStack(mjData* d) __attribute__((noinline));
 MJAPI void mj__freeStack(mjData* d) __attribute__((noinline));
 
-#endif  // ADDRESS_SANITIZER
+#endif  // mjUSEASAN
 
 // allocate bytes on the stack
 MJAPI void* mj_stackAllocByte(mjData* d, size_t bytes, size_t alignment);
@@ -89,7 +86,7 @@ static inline void mj_clearEfc(mjData* d) {
   // deactivate the effective metric: its arena pointers were cleared above, so the
   // activity flag and counts consumers gate on must clear with them
   d->efm_active = 0;
-  d->nefmT = d->nefmA = d->nefmK = d->nefmL = d->nefmdof = d->nefmcon = 0;
+  d->nefmT = d->nefmA = d->nefmK = d->nefmL = d->nefmdof = d->nefmcon = d->nefmconK = 0;
   d->contact = (mjContact*) d->arena;
 
   // if any contacts are allocated, clear their efc_address

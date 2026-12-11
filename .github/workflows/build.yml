@@ -1,7 +1,7 @@
 # This configuration is used to build and test on GitHub Actions only.
 # It is not the same configuration that is used by Google DeepMind to create release binaries.
-# The "official" binaries are built with Clang 13 on all platforms, and are linked against libc++
-# on Linux.
+# The "official" release binaries are built with Clang (Clang 20 on Linux, Clang 19 on Windows,
+# Apple Clang 17 on macOS), and are statically linked against libc++ on Linux.
 #
 # We set CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF here to reduce build time.
 # It is highly recommended that this is set to ON for production builds.
@@ -78,6 +78,8 @@ jobs:
     - name: Prepare Windows (setup MSVC)
       if: ${{ runner.os == 'Windows' }}
       shell: pwsh
+      env:
+        USE_CLANG: ${{ contains(matrix.label, 'clang') }}
       run: |
         $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
         $vsPath = & $vswhere -products * -latest -prerelease -property installationPath
@@ -86,15 +88,30 @@ jobs:
         Get-ChildItem Env: | ForEach-Object { $before[$_.Name] = $_.Value }
         $lines = cmd.exe /c "`"$vcvars`" x64 >nul && set"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        # vcvarsall.bat appends VS's bundled LLVM behind standalone C:\Program Files\LLVM,
+        # which can lag behind the MSVC STL and fail STL1000 compiler version checks.
+        $llvmBin = Join-Path $vsPath "VC\Tools\Llvm\x64\bin"
         foreach ($line in $lines) {
           $idx = $line.IndexOf("=")
           if ($idx -gt 0) {
             $name = $line.Substring(0, $idx)
             $val = $line.Substring($idx + 1)
             if ($before[$name] -ne $val) {
+              if ($env:USE_CLANG -eq "true" -and $name -ieq "Path") {
+                if (Test-Path $llvmBin) {
+                  $entries = $val -split ";" | Where-Object { $_.TrimEnd("\") -ine $llvmBin }
+                  $val = (@($llvmBin) + $entries) -join ";"
+                }
+                $env:Path = $val
+              }
               "$name=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
             }
           }
+        }
+        if ($env:USE_CLANG -eq "true") {
+          Write-Host "Using clang-cl: $((Get-Command clang-cl).Source)"
+          & clang-cl --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
 
     - name: Prepare Linux
@@ -222,32 +239,30 @@ jobs:
       run: bash ./.github/workflows/build_steps.sh install_studio_platform
 
     - name: Configure samples
-      working-directory: sample
       env:
         TMPDIR: ${{ matrix.tmpdir }}
         EXTERNAL_DEPS_DIR: ${{ runner.temp }}/external_deps
         CMAKE_ARGS: ${{ matrix.cmake_args }}
-      run: bash ../.github/workflows/build_steps.sh configure_samples
+      run: bash ./.github/workflows/build_steps.sh configure_samples
 
     - name: Build samples
-      working-directory: sample/build
       env:
+        TMPDIR: ${{ matrix.tmpdir }}
         CMAKE_BUILD_ARGS: ${{ matrix.cmake_build_args }}
-      run: bash ../../.github/workflows/build_steps.sh build_samples
+      run: bash ./.github/workflows/build_steps.sh build_samples
 
     - name: Configure simulate
-      working-directory: simulate
       env:
         TMPDIR: ${{ matrix.tmpdir }}
         EXTERNAL_DEPS_DIR: ${{ runner.temp }}/external_deps
         CMAKE_ARGS: ${{ matrix.cmake_args }}
-      run: bash ../.github/workflows/build_steps.sh configure_simulate
+      run: bash ./.github/workflows/build_steps.sh configure_simulate
 
     - name: Build simulate
-      working-directory: simulate/build
       env:
+        TMPDIR: ${{ matrix.tmpdir }}
         CMAKE_BUILD_ARGS: ${{ matrix.cmake_build_args }}
-      run: bash ../../.github/workflows/build_steps.sh build_simulate
+      run: bash ./.github/workflows/build_steps.sh build_simulate
 
     - name: Make Python sdist
       shell: bash
@@ -534,12 +549,23 @@ jobs:
     # Manage the Bazel repository cache explicitly instead of via setup-bazel,
     # whose post step uploads the cache even when a build fails mid-fetch and
     # would poison an immutable cache key on transient HTTP 504s.
+    #
+    # The cache also holds the MODULE.bazel.lock files that Bazel generates.
+    # Without them, Bazel has no hashes for the registry files (each module's
+    # MODULE.bazel and source.json), so it can't take them from the repository
+    # cache and fetches them from the Bazel Central Registry on every run. The
+    # lockfiles aren't checked in, so a stale one restored from an older entry
+    # is just updated. The key hashes only MODULE.bazel, not the lockfiles, so
+    # that it's the same when the cache is saved.
     - name: Restore Bazel repository cache
       id: bazel-repo-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
-        path: ~/.cache/bazel-repo
-        key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/MODULE.bazel*', '.bazelversion', '.github/workflows/python-version', 'python/build_requirements.txt') }}
+        path: |
+          ~/.cache/bazel-repo
+          MODULE.bazel.lock
+          sample/MODULE.bazel.lock
+        key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/MODULE.bazel', '.bazelversion', '.github/workflows/python-version', 'python/build_requirements.txt') }}
         restore-keys: |
           bazel-repo-${{ runner.os }}-${{ runner.arch }}-
 
@@ -580,8 +606,11 @@ jobs:
       if: ${{ github.event_name == 'push' && github.ref_name == 'main' && matrix.bazel_version == '' && steps.bazel-repo-cache.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
-        path: ~/.cache/bazel-repo
-        key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/MODULE.bazel*', '.bazelversion', '.github/workflows/python-version', 'python/build_requirements.txt') }}
+        path: |
+          ~/.cache/bazel-repo
+          MODULE.bazel.lock
+          sample/MODULE.bazel.lock
+        key: bazel-repo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/MODULE.bazel', '.bazelversion', '.github/workflows/python-version', 'python/build_requirements.txt') }}
 
     # Drop the entries this build didn't use before saving, so the cache only
     # holds the current build's outputs instead of growing (and growing more

@@ -14,18 +14,103 @@
 # ==============================================================================
 
 
+import dataclasses
 import warnings
 
-import mujoco
 import numpy as np
 import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src import math as mjmath
+from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import types
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
+from mujoco.mjx.third_party.mujoco_warp._src.types import WrapType
 
 wp.set_module_options({"default_grid_stride": False})
+
+
+# 15-point Gauss-Kronrod quadrature constants for added-mass elliptic integrals (addedMassKappa).
+_vec15 = wp.types.vector(length=15, dtype=float)
+
+# Gauss-Kronrod K15 quadrature weights mapped to the unit interval [0, 1].
+_KRONROD_W = _vec15(
+  0.01146766,
+  0.03154605,
+  0.05239501,
+  0.07032663,
+  0.08450236,
+  0.09517529,
+  0.10221647,
+  0.10474107,
+  0.10221647,
+  0.09517529,
+  0.08450236,
+  0.07032663,
+  0.05239501,
+  0.03154605,
+  0.01146766,
+)
+
+# Transformed integration nodes lambda(x) = scale * x^3 / (1 - x)^2 without scale.
+_KRONROD_L = _vec15(
+  7.865151709349917e-08,
+  1.7347976913907274e-05,
+  0.0003548008144506193,
+  0.002846636252924549,
+  0.014094260903596077,
+  0.053063261727396636,
+  0.17041978741317773,
+  0.5,
+  1.4036301548686991,
+  3.9353484827022642,
+  11.644841677041734,
+  39.53187807410903,
+  177.5711362220801,
+  1429.4772912937397,
+  54087.416549217705,
+)
+
+# Differential Jacobian weights dl/dx = x^2 * (3 - x) / (1 - x)^3 at K15 nodes.
+_KRONROD_D = _vec15(
+  5.538677720489877e-05,
+  0.002080868285293228,
+  0.016514126520723166,
+  0.07261900344370877,
+  0.23985243401862602,
+  0.6868318249020725,
+  1.8551129519182894,
+  5.0,
+  14.060031152313941,
+  43.28941239611009,
+  156.58546376397112,
+  747.9826085305024,
+  5827.4042950027115,
+  116754.0197944512,
+  25482945.327264845,
+)
+
+
+@wp.func
+def _added_mass_kappa(dx: float, dy: float, dz: float) -> float:
+  # Normalize by max semiaxis (scale-invariant) to avoid float32 overflow/underflow in dx^3*dy*dz.
+  s = wp.max(dx, wp.max(dy, dz))
+  if s <= 0.0:
+    return 0.0
+  inv_s = 1.0 / s
+  dx *= inv_s
+  dy *= inv_s
+  dz *= inv_s
+  invdx2 = mjmath.safe_div(1.0, dx * dx)
+  invdy2 = mjmath.safe_div(1.0, dy * dy)
+  invdz2 = mjmath.safe_div(1.0, dz * dz)
+  scale = wp.pow(dx * dx * dx * dy * dz, 0.4)
+  kappa = float(0.0)
+  for i in range(15):
+    lam = scale * _KRONROD_L[i]
+    denom = (1.0 + lam * invdx2) * wp.sqrt((1.0 + lam * invdx2) * (1.0 + lam * invdy2) * (1.0 + lam * invdz2))
+    kappa += scale * _KRONROD_D[i] / denom * _KRONROD_W[i]
+  return kappa * invdx2
 
 
 # TODO: Update kernel_analyzer to support Model fields as outputs so it can be enabled here.
@@ -71,6 +156,52 @@ def _copy_body_to_mocap(
 
 
 @wp.kernel
+def _set_spool0(
+  body_jntnum: wp.array[int],
+  body_jntadr: wp.array[int],
+  geom_bodyid: wp.array[int],
+  wrap_type: wp.array[int],
+  wrap_objid: wp.array[int],
+  xaxis_in: wp.array2d[wp.vec3],
+  geom_xpos_in: wp.array2d[wp.vec3],
+  geom_xquat_in: wp.array2d[wp.quat],
+  site_xpos_in: wp.array2d[wp.vec3],
+  wrap_prm_out: wp.array2d[float],
+):
+  """Sets the winding constant of each spool wrap to its winding angle in qpos0.
+
+  The angle is in the sense of the hinge: positive if a positive rotation of the hinge winds on, and
+  it is measured to the next site, or to the center of the first idler.
+  """
+  worldid, wrapid = wp.tid()
+  if wrap_type[wrapid] != WrapType.SPOOL:
+    return
+
+  # sites in the plane of the frame of the cylinder
+  geomid = wrap_objid[wrapid]
+  xpos = geom_xpos_in[worldid, geomid]
+  xmat = mjmath.quat_to_mat(geom_xquat_in[worldid, geomid])
+  xmatT = wp.transpose(xmat)
+  p0 = xmatT @ (site_xpos_in[worldid, wrap_objid[wrapid - 1]] - xpos)
+  nextid = wrap_objid[wrapid + 1]
+  xnext = wp.vec3(0.0)
+  if wrap_type[wrapid + 1] == WrapType.SITE:
+    xnext = site_xpos_in[worldid, nextid]
+  else:
+    xnext = geom_xpos_in[worldid, nextid]
+  p1 = xmatT @ (xnext - xpos)
+
+  # hinge axis along or against the cylinder axis
+  bodyid = geom_bodyid[geomid]
+  jntid = body_jntadr[bodyid] + body_jntnum[bodyid] - 1
+  sgn = wp.where(wp.dot(xaxis_in[worldid, jntid], xmat[:, 2]) < 0.0, -1.0, 1.0)
+
+  # angle from the next site to the anchor around the hinge axis, branch nearest to the constant
+  angle = -sgn * wp.atan2(p0[0] * p1[1] - p0[1] * p1[0], p0[0] * p1[0] + p0[1] * p1[1])
+  wrap_prm_out[worldid, wrapid] = angle + 2.0 * wp.pi * wp.round((wrap_prm_out[worldid, wrapid] - angle) / (2.0 * wp.pi))
+
+
+@wp.kernel
 def _copy_tendon_length0(
   ten_length_in: wp.array2d[float],
   tendon_length0_out: wp.array2d[float],
@@ -78,6 +209,89 @@ def _copy_tendon_length0(
   worldid, tenid = wp.tid()
   tendon_length0_id = worldid % tendon_length0_out.shape[0]
   tendon_length0_out[tendon_length0_id, tenid] = ten_length_in[worldid, tenid]
+
+
+@wp.kernel
+def _compute_dof_length(
+  # Model:
+  nflex: int,
+  body_parentid: wp.array[int],
+  body_geomnum: wp.array[int],
+  body_geomadr: wp.array[int],
+  jnt_type: wp.array[int],
+  jnt_dofadr: wp.array[int],
+  jnt_bodyid: wp.array[int],
+  dof_bodyid: wp.array[int],
+  dof_jntid: wp.array[int],
+  geom_rbound: wp.array2d[float],
+  flex_interp: wp.array[int],
+  flex_nodeadr: wp.array[int],
+  flex_nodenum: wp.array[int],
+  flex_vertadr: wp.array[int],
+  flex_edgeadr: wp.array[int],
+  flex_edgenum: wp.array[int],
+  flex_nodebodyid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  flex_edge: wp.array[wp.vec2i],
+  flexedge_length0: wp.array[float],
+  # Data in:
+  xpos_in: wp.array2d[wp.vec3],
+  xipos_in: wp.array2d[wp.vec3],
+  xanchor_in: wp.array2d[wp.vec3],
+  geom_xpos_in: wp.array2d[wp.vec3],
+  # Out:
+  dof_length_out: wp.array2d[float],
+):
+  worldid, dofid = wp.tid()
+  jntid = dof_jntid[dofid]
+  jtype = jnt_type[jntid]
+  offset = dofid - jnt_dofadr[jntid]
+
+  if jtype == int(types.JointType.SLIDE.value) or (jtype == int(types.JointType.FREE.value) and offset < 3):
+    dof_length_out[worldid, dofid] = 1.0
+    return
+
+  bodyid = dof_bodyid[dofid]
+  if bodyid == 0:
+    dof_length_out[worldid, dofid] = 0.0
+    return
+
+  rmax = float(0.0)
+  xipos = xipos_in[worldid, bodyid]
+  for j in range(jnt_type.shape[0]):
+    jbody = jnt_bodyid[j]
+    if jbody == bodyid or body_parentid[jbody] == bodyid:
+      rmax = wp.max(rmax, wp.length(xipos - xanchor_in[worldid, j]))
+
+  geom_rbound_id = worldid % geom_rbound.shape[0]
+  geomadr = body_geomadr[bodyid]
+  for g in range(geomadr, geomadr + body_geomnum[bodyid]):
+    rbound = geom_rbound[geom_rbound_id, g]
+    if rbound > 0.0:
+      rmax = wp.max(rmax, rbound + wp.length(xipos - geom_xpos_in[worldid, g]))
+
+  # adjust body size for flex edges involving body
+  for f in range(nflex):
+    if flex_interp[f] != 0:
+      nodeadr = flex_nodeadr[f]
+      nodeend = nodeadr + flex_nodenum[f]
+      for v1 in range(nodeadr, nodeend):
+        if flex_nodebodyid[v1] == bodyid:
+          xpos1 = xpos_in[worldid, bodyid]
+          for v2 in range(nodeadr, nodeend):
+            rmax = wp.max(rmax, wp.length(xpos1 - xpos_in[worldid, flex_nodebodyid[v2]]))
+          break
+    else:
+      vertadr = flex_vertadr[f]
+      edgeadr = flex_edgeadr[f]
+      for e in range(edgeadr, edgeadr + flex_edgenum[f]):
+        edge = flex_edge[e]
+        b1 = flex_vertbodyid[vertadr + edge[0]]
+        b2 = flex_vertbodyid[vertadr + edge[1]]
+        if b1 == bodyid or b2 == bodyid:
+          rmax = wp.max(rmax, flexedge_length0[e])
+
+  dof_length_out[worldid, dofid] = wp.max(rmax, 1.0e-5)
 
 
 @wp.kernel
@@ -90,7 +304,6 @@ def _compute_eq_data0(
   # Data in:
   xpos_in: wp.array2d[wp.vec3],
   xquat_in: wp.array2d[wp.quat],
-  xmat_in: wp.array2d[wp.mat33],
   # Out:
   eq_data_out: wp.array2d[types.vec12],
 ):
@@ -113,10 +326,10 @@ def _compute_eq_data0(
   if eqtype == int(types.EqType.CONNECT.value):
     # data[0:3] = anchor in body1 local frame; map to global frame
     anchor1 = wp.vec3(data[0], data[1], data[2])
-    pos = xpos_in[worldid, obj1id] + xmat_in[worldid, obj1id] @ anchor1
+    pos = xpos_in[worldid, obj1id] + mjmath.quat_to_mat(xquat_in[worldid, obj1id]) @ anchor1
 
     # data[3:6] = anchor position in body2 local frame
-    anchor2 = wp.transpose(xmat_in[worldid, obj2id]) @ (pos - xpos_in[worldid, obj2id])
+    anchor2 = wp.transpose(mjmath.quat_to_mat(xquat_in[worldid, obj2id])) @ (pos - xpos_in[worldid, obj2id])
     data[3] = anchor2[0]
     data[4] = anchor2[1]
     data[5] = anchor2[2]
@@ -124,10 +337,10 @@ def _compute_eq_data0(
   elif eqtype == int(types.EqType.WELD.value) and data[11] != 0.0:
     # data[0:3] = anchor in body2 local frame; map to global frame
     anchor2 = wp.vec3(data[0], data[1], data[2])
-    pos = xpos_in[worldid, obj2id] + xmat_in[worldid, obj2id] @ anchor2
+    pos = xpos_in[worldid, obj2id] + mjmath.quat_to_mat(xquat_in[worldid, obj2id]) @ anchor2
 
     # data[3:6] = anchor position in body1 local frame
-    anchor1 = wp.transpose(xmat_in[worldid, obj1id]) @ (pos - xpos_in[worldid, obj1id])
+    anchor1 = wp.transpose(mjmath.quat_to_mat(xquat_in[worldid, obj1id])) @ (pos - xpos_in[worldid, obj1id])
     data[3] = anchor1[0]
     data[4] = anchor1[1]
     data[5] = anchor1[2]
@@ -203,29 +416,62 @@ def _compute_geom_bound(
   geom_rbound_out[worldid % geom_rbound_out.shape[0], geomid] = rbound
 
 
-@wp.kernel
-def _set_unit_vector(
-  dofid_target: int,
-  unit_vec_out: wp.array2d[float],
-):
-  worldid = wp.tid()
-  nv = unit_vec_out.shape[1]
-  for i in range(nv):
-    if i == dofid_target:
-      unit_vec_out[worldid, i] = 1.0
-    else:
-      unit_vec_out[worldid, i] = 0.0
+@wp.func
+def _minv_entry(
+  dof_treeid: wp.array[int],
+  tree_dofadr: wp.array[int],
+  tree_dofnum: wp.array[int],
+  Minv_block_adr: wp.array[int],
+  Minv_in: wp.array2d[float],
+  worldid: int,
+  i: int,
+  j: int,
+) -> float:
+  """Returns entry (i, j) of inv(M) from the blocks computed by smooth.inv_m."""
+  treeid = dof_treeid[i]
+  if dof_treeid[j] != treeid:
+    return 0.0
+  start = tree_dofadr[treeid]
+  return Minv_in[worldid, Minv_block_adr[i] + (i - start) * tree_dofnum[treeid] + (j - start)]
 
 
 @wp.kernel
-def _extract_dof_A_diag(
-  dofid: int,
-  result_vec_in: wp.array2d[float],
-  dof_A_diag_out: wp.array2d[float],
+def _compute_fluid(
+  # Model:
+  geom_type: wp.array[int],
+  geom_size: wp.array2d[wp.vec3],
+  # Out:
+  geom_fluid_out: wp.array3d[float],
 ):
-  worldid = wp.tid()
-  dof_A_diag_id = worldid % dof_A_diag_out.shape[0]
-  dof_A_diag_out[dof_A_diag_id, dofid] = result_vec_in[worldid, dofid]
+  worldid, geomid = wp.tid()
+  if geom_fluid_out[worldid, geomid, 0] <= 0.0:
+    return
+
+  size = geom_size[worldid % geom_size.shape[0], geomid]
+  semiaxes = passive.geom_semiaxes(size, geom_type[geomid])
+  dx = semiaxes[0]
+  dy = semiaxes[1]
+  dz = semiaxes[2]
+
+  volume = wp.static(4.0 / 3.0 * wp.pi) * dx * dy * dz
+  kx = _added_mass_kappa(dx, dy, dz)
+  ky = _added_mass_kappa(dy, dz, dx)
+  kz = _added_mass_kappa(dz, dx, dy)
+
+  yz = dy * dy - dz * dz
+  zx = dz * dz - dx * dx
+  xy = dx * dx - dy * dy
+  bound_eps = 1.0e-14
+  Ixfac = yz * yz * wp.abs(kz - ky) / wp.max(bound_eps, wp.abs(2.0 * yz + (dy * dy + dz * dz) * (ky - kz)))
+  Iyfac = zx * zx * wp.abs(kx - kz) / wp.max(bound_eps, wp.abs(2.0 * zx + (dz * dz + dx * dx) * (kz - kx)))
+  Izfac = xy * xy * wp.abs(ky - kx) / wp.max(bound_eps, wp.abs(2.0 * xy + (dx * dx + dy * dy) * (kx - ky)))
+
+  geom_fluid_out[worldid, geomid, 6] = volume * kx / wp.max(bound_eps, 2.0 - kx)
+  geom_fluid_out[worldid, geomid, 7] = volume * ky / wp.max(bound_eps, 2.0 - ky)
+  geom_fluid_out[worldid, geomid, 8] = volume * kz / wp.max(bound_eps, 2.0 - kz)
+  geom_fluid_out[worldid, geomid, 9] = volume * Ixfac * 0.2
+  geom_fluid_out[worldid, geomid, 10] = volume * Iyfac * 0.2
+  geom_fluid_out[worldid, geomid, 11] = volume * Izfac * 0.2
 
 
 @wp.kernel
@@ -233,200 +479,131 @@ def _finalize_dof_invweight0(
   dof_jntid: wp.array[int],
   jnt_type: wp.array[int],
   jnt_dofadr: wp.array[int],
-  dof_A_diag_in: wp.array2d[float],
+  dof_treeid: wp.array[int],
+  tree_dofadr: wp.array[int],
+  tree_dofnum: wp.array[int],
+  Minv_block_adr: wp.array[int],
+  Minv_in: wp.array2d[float],
   dof_invweight0_out: wp.array2d[float],
 ):
   worldid, dofid = wp.tid()
-  dof_invweight0_id = worldid % dof_invweight0_out.shape[0]
-  dof_A_diag_id = worldid % dof_A_diag_in.shape[0]
-
   jntid = dof_jntid[dofid]
   jtype = jnt_type[jntid]
   dofadr = jnt_dofadr[jntid]
 
+  # average the diagonal of inv(M) over the translational or rotational dofs of FREE and BALL joints
+  first = dofid
+  num = int(1)
   if jtype == int(types.JointType.FREE.value):
-    # FREE joint: 6 DOFs, average first 3 (trans) and last 3 (rot) separately
-    if dofid < dofadr + 3:
-      avg = wp.static(1.0 / 3.0) * (
-        dof_A_diag_in[dof_A_diag_id, dofadr + 0]
-        + dof_A_diag_in[dof_A_diag_id, dofadr + 1]
-        + dof_A_diag_in[dof_A_diag_id, dofadr + 2]
-      )
-    else:
-      avg = wp.static(1.0 / 3.0) * (
-        dof_A_diag_in[dof_A_diag_id, dofadr + 3]
-        + dof_A_diag_in[dof_A_diag_id, dofadr + 4]
-        + dof_A_diag_in[dof_A_diag_id, dofadr + 5]
-      )
-    dof_invweight0_out[dof_invweight0_id, dofid] = avg
+    first = wp.where(dofid < dofadr + 3, dofadr, dofadr + 3)
+    num = 3
   elif jtype == int(types.JointType.BALL.value):
-    # BALL joint: 3 DOFs, average all
-    avg = wp.static(1.0 / 3.0) * (
-      dof_A_diag_in[dof_A_diag_id, dofadr + 0]
-      + dof_A_diag_in[dof_A_diag_id, dofadr + 1]
-      + dof_A_diag_in[dof_A_diag_id, dofadr + 2]
-    )
-    dof_invweight0_out[dof_invweight0_id, dofid] = avg
-  else:
-    # HINGE/SLIDE: 1 DOF, no averaging
-    dof_invweight0_out[dof_invweight0_id, dofid] = dof_A_diag_in[dof_A_diag_id, dofid]
+    first = dofadr
+    num = 3
+
+  avg = float(0.0)
+  for i in range(first, first + num):
+    avg += _minv_entry(dof_treeid, tree_dofadr, tree_dofnum, Minv_block_adr, Minv_in, worldid, i, i)
+  dof_invweight0_out[worldid % dof_invweight0_out.shape[0], dofid] = avg / float(num)
 
 
 @wp.kernel
-def _compute_body_jac_row(
-  nv: int,
-  bodyid_target: int,
-  row_idx: int,
-  body_parentid: wp.array[int],
+def _compute_body_invweight0(
   body_rootid: wp.array[int],
-  body_dofadr: wp.array[int],
-  body_dofnum: wp.array[int],
-  dof_parentid: wp.array[int],
-  subtree_com_in: wp.array2d[wp.vec3],
-  xipos_in: wp.array2d[wp.vec3],
-  cdof_in: wp.array2d[wp.spatial_vector],
-  body_jac_row_out: wp.array2d[float],
-):
-  worldid = wp.tid()
-
-  for i in range(nv):
-    body_jac_row_out[worldid, i] = 0.0
-
-  bodyid = bodyid_target
-  while bodyid > 0 and body_dofnum[bodyid] == 0:
-    bodyid = body_parentid[bodyid]
-
-  if bodyid == 0:
-    return
-
-  # Compute offset from point (xipos) to subtree_com of root body
-  point = xipos_in[worldid, bodyid_target]
-  offset = point - subtree_com_in[worldid, body_rootid[bodyid_target]]
-
-  # Get last dof that affects this body
-  dofid = body_dofadr[bodyid] + body_dofnum[bodyid] - 1
-
-  # Backward pass over dof ancestor chain
-  while dofid >= 0:
-    cdof = cdof_in[worldid, dofid]
-    cdof_ang = wp.spatial_top(cdof)
-    cdof_lin = wp.spatial_bottom(cdof)
-
-    if row_idx < 3:
-      tmp = wp.cross(cdof_ang, offset)
-      if row_idx == 0:
-        body_jac_row_out[worldid, dofid] = cdof_lin[0] + tmp[0]
-      elif row_idx == 1:
-        body_jac_row_out[worldid, dofid] = cdof_lin[1] + tmp[1]
-      else:
-        body_jac_row_out[worldid, dofid] = cdof_lin[2] + tmp[2]
-    else:
-      if row_idx == 3:
-        body_jac_row_out[worldid, dofid] = cdof_ang[0]
-      elif row_idx == 4:
-        body_jac_row_out[worldid, dofid] = cdof_ang[1]
-      else:
-        body_jac_row_out[worldid, dofid] = cdof_ang[2]
-
-    dofid = dof_parentid[dofid]
-
-
-@wp.kernel
-def _compute_body_A_diag_entry(
-  nv: int,
-  bodyid_target: int,
-  row_idx: int,
-  body_jac_row_in: wp.array2d[float],
-  result_vec_in: wp.array2d[float],
-  body_A_diag_out: wp.array3d[float],
-):
-  worldid = wp.tid()
-  body_A_diag_id = worldid % body_A_diag_out.shape[0]
-  # A[row,row] = J[row] · inv(M) · J[row]' = J[row] · result_vec
-  dot_prod = float(0.0)
-  for i in range(nv):
-    dot_prod += body_jac_row_in[worldid, i] * result_vec_in[worldid, i]
-  body_A_diag_out[body_A_diag_id, bodyid_target, row_idx] = dot_prod
-
-
-@wp.kernel
-def _finalize_body_invweight0(
   body_weldid: wp.array[int],
-  body_A_diag_in: wp.array3d[float],
+  body_dofnum: wp.array[int],
+  body_dofadr: wp.array[int],
+  dof_parentid: wp.array[int],
+  dof_treeid: wp.array[int],
+  tree_dofadr: wp.array[int],
+  tree_dofnum: wp.array[int],
+  Minv_block_adr: wp.array[int],
+  xipos_in: wp.array2d[wp.vec3],
+  subtree_com_in: wp.array2d[wp.vec3],
+  cdof_in: wp.array2d[wp.spatial_vector],
+  Minv_in: wp.array2d[float],
   body_invweight0_out: wp.array2d[wp.vec2],
 ):
   worldid, bodyid = wp.tid()
   body_invweight0_id = worldid % body_invweight0_out.shape[0]
-  body_A_diag_id = worldid % body_A_diag_in.shape[0]
 
   # World body and static bodies have zero invweight
-  if bodyid == 0 or body_weldid[bodyid] == 0:
+  weldid = body_weldid[bodyid]
+  dofnum = body_dofnum[weldid]
+  if dofnum == 0:
     body_invweight0_out[body_invweight0_id, bodyid] = wp.vec2(0.0, 0.0)
     return
 
-  # Average diagonal: trans = (A[0,0]+A[1,1]+A[2,2])/3, rot = (A[3,3]+A[4,4]+A[5,5])/3
-  inv_trans = wp.static(1.0 / 3.0) * (
-    body_A_diag_in[body_A_diag_id, bodyid, 0]
-    + body_A_diag_in[body_A_diag_id, bodyid, 1]
-    + body_A_diag_in[body_A_diag_id, bodyid, 2]
-  )
-  inv_rot = wp.static(1.0 / 3.0) * (
-    body_A_diag_in[body_A_diag_id, bodyid, 3]
-    + body_A_diag_in[body_A_diag_id, bodyid, 4]
-    + body_A_diag_in[body_A_diag_id, bodyid, 5]
-  )
+  # Compute offset from point (xipos) to subtree_com of root body
+  offset = xipos_in[worldid, bodyid] - subtree_com_in[worldid, body_rootid[bodyid]]
 
-  # Prevent degenerate constraints: if one component is near zero, use the other as fallback
-  if inv_trans < mujoco.mjMINVAL and inv_rot > mujoco.mjMINVAL:
-    inv_trans = inv_rot  # use rotation as fallback for translation
-  elif inv_rot < mujoco.mjMINVAL and inv_trans > mujoco.mjMINVAL:
-    inv_rot = inv_trans  # use translation as fallback for rotation
+  # Get last dof that affects this body. The chain lies in one tree, so its inv(M) is one block.
+  last_dofid = body_dofadr[weldid] + dofnum - 1
+  treeid = dof_treeid[last_dofid]
+  start = tree_dofadr[treeid]
+  size = tree_dofnum[treeid]
+  block_adr = Minv_block_adr[last_dofid]
+
+  # diagonal of A = J * inv(M) * J', where J is the body Jacobian on the dof ancestor chain;
+  # inv(M) is symmetric, so each off-diagonal pair is visited once and counted twice
+  A_trans = wp.vec3(0.0)
+  A_rot = wp.vec3(0.0)
+  dofid_a = last_dofid
+  while dofid_a >= 0:
+    cdof_a = cdof_in[worldid, dofid_a]
+    jac_rot_a = wp.spatial_top(cdof_a)
+    jac_trans_a = wp.spatial_bottom(cdof_a) + wp.cross(jac_rot_a, offset)
+    row_adr = block_adr + (dofid_a - start) * size
+    sub_trans = wp.vec3(0.0)
+    sub_rot = wp.vec3(0.0)
+    dofid_b = dof_parentid[dofid_a]
+    while dofid_b >= 0:
+      minv = Minv_in[worldid, row_adr + (dofid_b - start)]
+      cdof_b = cdof_in[worldid, dofid_b]
+      jac_rot_b = wp.spatial_top(cdof_b)
+      jac_trans_b = wp.spatial_bottom(cdof_b) + wp.cross(jac_rot_b, offset)
+      sub_trans += minv * jac_trans_b
+      sub_rot += minv * jac_rot_b
+      dofid_b = dof_parentid[dofid_b]
+    minv_aa = Minv_in[worldid, row_adr + (dofid_a - start)]
+    A_trans += wp.cw_mul(jac_trans_a, minv_aa * jac_trans_a + 2.0 * sub_trans)
+    A_rot += wp.cw_mul(jac_rot_a, minv_aa * jac_rot_a + 2.0 * sub_rot)
+    dofid_a = dof_parentid[dofid_a]
+
+  # Average diagonal: trans = (A[0,0]+A[1,1]+A[2,2])/3, rot = (A[3,3]+A[4,4]+A[5,5])/3
+  inv_trans = wp.static(1.0 / 3.0) * (A_trans[0] + A_trans[1] + A_trans[2])
+  inv_rot = wp.static(1.0 / 3.0) * (A_rot[0] + A_rot[1] + A_rot[2])
 
   body_invweight0_out[body_invweight0_id, bodyid] = wp.vec2(inv_trans, inv_rot)
 
 
 @wp.kernel
-def _copy_tendon_jacobian(
-  tenid_target: int,
+def _compute_tendon_invweight0(
   ten_J_rownnz: wp.array[int],
   ten_J_rowadr: wp.array[int],
   ten_J_colind: wp.array[int],
+  dof_treeid: wp.array[int],
+  tree_dofadr: wp.array[int],
+  tree_dofnum: wp.array[int],
+  Minv_block_adr: wp.array[int],
   ten_J_in: wp.array2d[float],
-  ten_J_vec_out: wp.array2d[float],
-):
-  worldid = wp.tid()
-  rownnz = ten_J_rownnz[tenid_target]
-  rowadr = ten_J_rowadr[tenid_target]
-  for i in range(rownnz):
-    colind = ten_J_colind[rowadr + i]
-    ten_J_vec_out[worldid, colind] = ten_J_in[worldid, rowadr + i]
-
-
-@wp.kernel
-def _compute_tendon_dot_product(
-  # Model:
-  ten_J_rownnz: wp.array[int],
-  ten_J_rowadr: wp.array[int],
-  ten_J_colind: wp.array[int],
-  # In:
-  tenid_target: int,
-  ten_J_in: wp.array2d[float],
-  result_vec_in: wp.array2d[float],
-  # Out:
+  Minv_in: wp.array2d[float],
   tendon_invweight0_out: wp.array2d[float],
 ):
-  worldid = wp.tid()
-  tendon_invweight0_id = worldid % tendon_invweight0_out.shape[0]
-  dot_prod = float(0.0)
+  worldid, tenid = wp.tid()
+  rownnz = ten_J_rownnz[tenid]
+  rowadr = ten_J_rowadr[tenid]
 
-  rownnz = ten_J_rownnz[tenid_target]
-  rowadr = ten_J_rowadr[tenid_target]
-  for i in range(rownnz):
-    sparseid = rowadr + i
-    colind = ten_J_colind[sparseid]
-    dot_prod += ten_J_in[worldid, sparseid] * result_vec_in[worldid, colind]
-
-  tendon_invweight0_out[tendon_invweight0_id, tenid_target] = dot_prod
+  # J_t * inv(M) * J_t'
+  value = float(0.0)
+  for p in range(rownnz):
+    dofid_p = ten_J_colind[rowadr + p]
+    jac_p = ten_J_in[worldid, rowadr + p]
+    for q in range(rownnz):
+      dofid_q = ten_J_colind[rowadr + q]
+      minv = _minv_entry(dof_treeid, tree_dofadr, tree_dofnum, Minv_block_adr, Minv_in, worldid, dofid_p, dofid_q)
+      value += jac_p * minv * ten_J_in[worldid, rowadr + q]
+  tendon_invweight0_out[worldid % tendon_invweight0_out.shape[0], tenid] = value
 
 
 @wp.kernel
@@ -490,38 +667,43 @@ def _compute_light_pos0(
 
 
 @wp.kernel
-def _copy_actuator_moment(
-  actid_target: int,
+def _compute_actuator_acc0(
+  nv: int,
+  dof_treeid: wp.array[int],
+  tree_dofadr: wp.array[int],
+  tree_dofnum: wp.array[int],
+  Minv_block_adr: wp.array[int],
   moment_rownnz_in: wp.array2d[int],
   moment_rowadr_in: wp.array2d[int],
   moment_colind_in: wp.array2d[int],
   actuator_moment_in: wp.array2d[float],
-  act_moment_vec_out: wp.array2d[float],
-):
-  worldid = wp.tid()
-  nv = act_moment_vec_out.shape[1]
-  for i in range(nv):
-    act_moment_vec_out[worldid, i] = 0.0
-  rownnz = moment_rownnz_in[worldid, actid_target]
-  rowadr = moment_rowadr_in[worldid, actid_target]
-  for i in range(rownnz):
-    sparseid = rowadr + i
-    col = moment_colind_in[worldid, sparseid]
-    act_moment_vec_out[worldid, col] = actuator_moment_in[worldid, sparseid]
-
-
-@wp.kernel
-def _compute_actuator_acc0(
-  actid_target: int,
-  nv: int,
-  result_vec_in: wp.array2d[float],
+  Minv_in: wp.array2d[float],
   actuator_acc0_out: wp.array2d[float],
 ):
-  worldid = wp.tid()
+  worldid, actid = wp.tid()
+  rownnz = moment_rownnz_in[worldid, actid]
+  rowadr = moment_rowadr_in[worldid, actid]
+
+  # inv(M) * moment is nonzero only on the trees of the moment's dofs
+  dofid_lo = nv
+  dofid_hi = int(0)
+  for q in range(rownnz):
+    treeid = dof_treeid[moment_colind_in[worldid, rowadr + q]]
+    dofadr = tree_dofadr[treeid]
+    dofid_lo = wp.min(dofid_lo, dofadr)
+    dofid_hi = wp.max(dofid_hi, dofadr + tree_dofnum[treeid])
+
+  # ||inv(M) * moment||, accumulating each entry of inv(M) * moment in turn
   norm_sq = float(0.0)
-  for i in range(nv):
-    norm_sq += result_vec_in[worldid, i] * result_vec_in[worldid, i]
-  actuator_acc0_out[worldid, actid_target] = wp.sqrt(norm_sq)
+  for i in range(dofid_lo, dofid_hi):
+    value = float(0.0)
+    for q in range(rownnz):
+      sparseid = rowadr + q
+      dofid = moment_colind_in[worldid, sparseid]
+      minv = _minv_entry(dof_treeid, tree_dofadr, tree_dofnum, Minv_block_adr, Minv_in, worldid, i, dofid)
+      value += minv * actuator_moment_in[worldid, sparseid]
+    norm_sq += value * value
+  actuator_acc0_out[worldid, actid] = wp.sqrt(norm_sq)
 
 
 @wp.kernel
@@ -585,9 +767,16 @@ def _set_fixed(m: types.Model):
     outputs=[m.body_subtreemass],
   )
 
+  wp.launch(
+    _compute_fluid,
+    dim=(m.geom_fluid.shape[0], m.ngeom),
+    inputs=[m.geom_type, m.geom_size],
+    outputs=[m.geom_fluid],
+  )
 
-def _kinematics0(m: types.Model, d: types.Data):
-  """Run kinematics and tendon lengths in qpos0."""
+
+def _kinematics0(m: types.Model, d: types.Data, spool: bool = False):
+  """Run kinematics and tendon lengths in qpos0; with spool, set the spool winding constants."""
   wp.launch(_copy_qpos0_to_qpos, dim=(d.nworld, m.nq), inputs=[m.qpos0], outputs=[d.qpos])
   if m.nmocap:
     wp.launch(
@@ -598,6 +787,23 @@ def _kinematics0(m: types.Model, d: types.Data):
     )
   smooth.kinematics(m, d)
   smooth.com_pos(m, d)
+  if spool:
+    wp.launch(
+      _set_spool0,
+      dim=(m.wrap_prm.shape[0], m.nwrap),
+      inputs=[
+        m.body_jntnum,
+        m.body_jntadr,
+        m.geom_bodyid,
+        m.wrap_type,
+        m.wrap_objid,
+        d.xaxis,
+        d.geom_xpos,
+        d.geom_xquat,
+        d.site_xpos,
+      ],
+      outputs=[m.wrap_prm],
+    )
   smooth.tendon(m, d)
 
 
@@ -606,9 +812,41 @@ def _set_kinematics0(m: types.Model, d: types.Data):
   wp.launch(_copy_tendon_length0, dim=(m.tendon_length0.shape[0], m.ntendon), inputs=[d.ten_length], outputs=[m.tendon_length0])
 
   wp.launch(
+    _compute_dof_length,
+    dim=(m.dof_length.shape[0], m.nv),
+    inputs=[
+      m.nflex,
+      m.body_parentid,
+      m.body_geomnum,
+      m.body_geomadr,
+      m.jnt_type,
+      m.jnt_dofadr,
+      m.jnt_bodyid,
+      m.dof_bodyid,
+      m.dof_jntid,
+      m.geom_rbound,
+      m.flex_interp,
+      m.flex_nodeadr,
+      m.flex_nodenum,
+      m.flex_vertadr,
+      m.flex_edgeadr,
+      m.flex_edgenum,
+      m.flex_nodebodyid,
+      m.flex_vertbodyid,
+      m.flex_edge,
+      m.flexedge_length0,
+      d.xpos,
+      d.xipos,
+      d.xanchor,
+      d.geom_xpos,
+    ],
+    outputs=[m.dof_length],
+  )
+
+  wp.launch(
     _compute_eq_data0,
     dim=(m.eq_data.shape[0], m.neq),
-    inputs=[m.eq_type, m.eq_obj1id, m.eq_obj2id, m.eq_objtype, d.xpos, d.xquat, d.xmat],
+    inputs=[m.eq_type, m.eq_obj1id, m.eq_obj2id, m.eq_objtype, d.xpos, d.xquat],
     outputs=[m.eq_data],
   )
 
@@ -636,114 +874,79 @@ def _set_inertia0(m: types.Model, d: types.Data):
   smooth.factor_m(m, d)
   smooth.transmission(m, d)
 
+  Minv = wp.empty((d.nworld, m.Minv_block_total), dtype=float)
+  smooth.inv_m(m, d, Minv)
+
   # dof_invweight0: computed per joint with averaging for multi-DOF joints
   # FREE: 6 DOFs, trans gets mean(A[0:3]), rot gets mean(A[3:6])
   # BALL: 3 DOFs, all get mean(A[0:3])
   # HINGE/SLIDE: 1 DOF, gets A[0,0]
-  if m.nv > 0:
-    unit_vec = wp.zeros((d.nworld, m.nv), dtype=float)
-    result_vec = wp.zeros((d.nworld, m.nv), dtype=float)
-    dof_A_diag = wp.zeros((d.nworld, m.nv), dtype=float)
-
-    # TODO(team): more efficient approach instead of looping over nv?
-    for dofid in range(m.nv):
-      wp.launch(_set_unit_vector, dim=d.nworld, inputs=[dofid], outputs=[unit_vec])
-      smooth.solve_m(m, d, result_vec, unit_vec)
-      wp.launch(_extract_dof_A_diag, dim=d.nworld, inputs=[dofid, result_vec], outputs=[dof_A_diag])
-
-    wp.launch(
-      _finalize_dof_invweight0,
-      dim=(m.dof_invweight0.shape[0], m.nv),
-      inputs=[m.dof_jntid, m.jnt_type, m.jnt_dofadr, dof_A_diag],
-      outputs=[m.dof_invweight0],
-    )
+  wp.launch(
+    _finalize_dof_invweight0,
+    dim=(m.dof_invweight0.shape[0], m.nv),
+    inputs=[m.dof_jntid, m.jnt_type, m.jnt_dofadr, m.dof_treeid, m.tree_dofadr, m.tree_dofnum, m.Minv_block_adr, Minv],
+    outputs=[m.dof_invweight0],
+  )
 
   # body_invweight0: computed as mean diagonal of J * inv(M) * J'
   # where J is the 6xnv body Jacobian (3 rows translation, 3 rows rotation)
-  if m.nv > 0:
-    body_jac_row = wp.zeros((d.nworld, m.nv), dtype=float)
-    body_result_vec = wp.zeros((d.nworld, m.nv), dtype=float)
-    body_A_diag = wp.zeros((d.nworld, m.nbody, 6), dtype=float)
-
-    # TODO(team): more efficient approach instead of nested iterations?
-    for bodyid in range(1, m.nbody):
-      for row_idx in range(6):
-        wp.launch(
-          _compute_body_jac_row,
-          dim=d.nworld,
-          inputs=[
-            m.nv,
-            bodyid,
-            row_idx,
-            m.body_parentid,
-            m.body_rootid,
-            m.body_dofadr,
-            m.body_dofnum,
-            m.dof_parentid,
-            d.subtree_com,
-            d.xipos,
-            d.cdof,
-          ],
-          outputs=[body_jac_row],
-        )
-        smooth.solve_m(m, d, body_result_vec, body_jac_row)
-        wp.launch(
-          _compute_body_A_diag_entry,
-          dim=d.nworld,
-          inputs=[m.nv, bodyid, row_idx, body_jac_row, body_result_vec],
-          outputs=[body_A_diag],
-        )
-
-    wp.launch(
-      _finalize_body_invweight0,
-      dim=(m.body_invweight0.shape[0], m.nbody),
-      inputs=[m.body_weldid, body_A_diag],
-      outputs=[m.body_invweight0],
-    )
-  else:
-    m.body_invweight0.zero_()
+  wp.launch(
+    _compute_body_invweight0,
+    dim=(m.body_invweight0.shape[0], m.nbody),
+    inputs=[
+      m.body_rootid,
+      m.body_weldid,
+      m.body_dofnum,
+      m.body_dofadr,
+      m.dof_parentid,
+      m.dof_treeid,
+      m.tree_dofadr,
+      m.tree_dofnum,
+      m.Minv_block_adr,
+      d.xipos,
+      d.subtree_com,
+      d.cdof,
+      Minv,
+    ],
+    outputs=[m.body_invweight0],
+  )
 
   # tendon_invweight0[t] = J_t * inv(M) * J_t'
-  if m.ntendon > 0 and m.nv > 0:
-    ten_J_vec = wp.empty((d.nworld, m.nv), dtype=float)
-    ten_result_vec = wp.empty((d.nworld, m.nv), dtype=float)
-
-    for tenid in range(m.ntendon):
-      ten_J_vec.zero_()
-      wp.launch(
-        _copy_tendon_jacobian,
-        dim=d.nworld,
-        inputs=[tenid, m.ten_J_rownnz, m.ten_J_rowadr, m.ten_J_colind, d.ten_J],
-        outputs=[ten_J_vec],
-      )
-      smooth.solve_m(m, d, ten_result_vec, ten_J_vec)
-      wp.launch(
-        _compute_tendon_dot_product,
-        dim=m.tendon_invweight0.shape[0],
-        inputs=[m.ten_J_rownnz, m.ten_J_rowadr, m.ten_J_colind, tenid, d.ten_J, ten_result_vec],
-        outputs=[m.tendon_invweight0],
-      )
-  else:
-    m.tendon_invweight0.zero_()
+  wp.launch(
+    _compute_tendon_invweight0,
+    dim=(m.tendon_invweight0.shape[0], m.ntendon),
+    inputs=[
+      m.ten_J_rownnz,
+      m.ten_J_rowadr,
+      m.ten_J_colind,
+      m.dof_treeid,
+      m.tree_dofadr,
+      m.tree_dofnum,
+      m.Minv_block_adr,
+      d.ten_J,
+      Minv,
+    ],
+    outputs=[m.tendon_invweight0],
+  )
 
   # actuator_acc0[i] = ||inv(M) * actuator_moment[i]|| - acceleration from unit actuator force
-  if m.nactuator > 0 and m.nv > 0:
-    act_moment_vec = wp.zeros((d.nworld, m.nv), dtype=float)
-    act_result_vec = wp.zeros((d.nworld, m.nv), dtype=float)
-
-    for actid in range(m.nactuator):
-      wp.launch(
-        _copy_actuator_moment,
-        dim=d.nworld,
-        inputs=[actid, d.moment_rownnz, d.moment_rowadr, d.moment_colind, d.actuator_moment],
-        outputs=[act_moment_vec],
-      )
-      smooth.solve_m(m, d, act_result_vec, act_moment_vec)
-      wp.launch(
-        _compute_actuator_acc0, dim=m.actuator_acc0.shape[0], inputs=[actid, m.nv, act_result_vec], outputs=[m.actuator_acc0]
-      )
-  else:
-    m.actuator_acc0.zero_()
+  wp.launch(
+    _compute_actuator_acc0,
+    dim=(m.actuator_acc0.shape[0], m.nactuator),
+    inputs=[
+      m.nv,
+      m.dof_treeid,
+      m.tree_dofadr,
+      m.tree_dofnum,
+      m.Minv_block_adr,
+      d.moment_rownnz,
+      d.moment_rowadr,
+      d.moment_colind,
+      d.actuator_moment,
+      Minv,
+    ],
+    outputs=[m.actuator_acc0],
+  )
 
 
 def _restore(m: types.Model, d: types.Data, groups: int):
@@ -789,6 +992,7 @@ def set_const(
   cam_pos, cam_quat                   Camera pose in body frame.
   light_pos, light_dir                Light position and direction in body frame.
   tendon_stiffness, tendon_damping    Only if changing from/to zero.
+  wrap_prm                            Pulley divisor and tendon wrap parameters.
   ==================================  ==============================================
 
   For selective updates, pass SetConstGroup flags to groups:
@@ -797,10 +1001,11 @@ def set_const(
   Modified Field        Groups
   ====================  =================================================
   body_mass             SetConstGroup.ALL
-  geom_size             SetConstGroup.FIXED (or ALL if tendon wraps geom)
+  geom_size             SetConstGroup.FIXED | SetConstGroup.KIN0 (or ALL if tendon wraps geom)
   cam_pos, cam_quat     SetConstGroup.KIN0
   light_pos, light_dir  SetConstGroup.KIN0
   eq_data               SetConstGroup.KIN0
+  wrap_prm              SetConstGroup.KIN0 | SetConstGroup.INERT0
   body_inertia          SetConstGroup.INERT0
   dof_armature          SetConstGroup.INERT0
   qpos0                 SetConstGroup.KIN0 | SetConstGroup.INERT0
@@ -810,7 +1015,10 @@ def set_const(
     - Fixed quantities (SetConstGroup.FIXED):
       - body_subtreemass: mass of body and all descendants
       - geom_aabb, geom_rbound, geom_size (hfield): geom bounds
+      - geom_fluid: ellipsoid fluid added mass and inertia
     - Kinematic qpos0 quantities (SetConstGroup.KIN0):
+      - wrap_prm of spool wraps: winding angle in qpos0
+      - dof_length: characteristic length associated with each DOF
       - tendon_length0: tendon resting lengths
       - eq_data: connect anchors and marked weld poses (eq_data[11])
       - cam_pos0, cam_poscom0, cam_mat0: camera references
@@ -823,8 +1031,9 @@ def set_const(
 
   Skips:
     - actuator_length0: not in mjwarp
-    - dof_length, flexedge_length0, flexedge_invweight0: unbatched in mjwarp
+    - flexedge_length0, flexedge_invweight0, flexvert_weight0, flexelem_weight0: unbatched in mjwarp
     - tendon_lengthspring (from qpos_spring): SPRING group unsupported in mjwarp
+    - geom_fluid activation flags (has_fluid, body_fluid_*): precomputed at put_model time
 
   Args:
     m: The model containing kinematic and dynamic information (device).
@@ -837,6 +1046,8 @@ def set_const(
     _set_fixed(m)
 
   if groups & (types.SetConstGroup.KIN0 | types.SetConstGroup.INERT0):
+    opt = dataclasses.replace(m.opt, enableflags=m.opt.enableflags & ~types.EnableBit.SLEEP)
+    m = dataclasses.replace(m, opt=opt)
     qpos_saved = wp.clone(d.qpos)
     mocap_pos_saved = wp.clone(d.mocap_pos) if m.nmocap else None
     mocap_quat_saved = wp.clone(d.mocap_quat) if m.nmocap else None
@@ -847,7 +1058,7 @@ def set_const(
     if m.nacttrnbody:
       d.nacon.zero_()
 
-    _kinematics0(m, d)
+    _kinematics0(m, d, bool(groups & types.SetConstGroup.KIN0))
     if groups & types.SetConstGroup.KIN0:
       _set_kinematics0(m, d)
     if groups & types.SetConstGroup.INERT0:
@@ -904,12 +1115,9 @@ def set_length_range(m: types.Model, d: types.Data, index: int = -1):
     d: The data object (unused, kept for API compatibility with MuJoCo C).
     index: Actuator index to compute for, or -1 for all actuators.
   """
-  if m.nu == 0:
-    return
-
   wp.launch(
     _set_length_range,
-    dim=(d.nworld, m.nu),
+    dim=(d.nworld, m.nactuator),
     inputs=[
       m.actuator_trntype,
       m.actuator_trnid,
