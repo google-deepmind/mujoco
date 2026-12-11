@@ -108,7 +108,7 @@ MJAPI mjfLogHandler _mjPRIVATE_getGlobalLogHandler(void);
 MJAPI mjtBool mju_isTopicEnabled(int topic);
 
 // strip directory from __FILE__ (cross-platform)
-static inline const char* BaseName(const char* path) {
+static inline const char* mju_baseName(const char* path) {
   const char* slash = strrchr(path, '/');
   const char* bslash = strrchr(path, '\\');
   if (slash && bslash) return (slash > bslash ? slash : bslash) + 1;

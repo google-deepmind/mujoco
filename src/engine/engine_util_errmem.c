@@ -331,7 +331,7 @@ static void fprintMessage(FILE* stream, const char* timestr,
                      msg->level == mjLOG_INFO    ? "INFO" : "DEBUG";
   fprintf(stream, "%s", type);
   if (msg->func) fprintf(stream, " %s", msg->func);
-  if (msg->file && msg->line) fprintf(stream, " (%s:%d)", BaseName(msg->file), msg->line);
+  if (msg->file && msg->line) fprintf(stream, " (%s:%d)", mju_baseName(msg->file), msg->line);
   if (timestr[0]) fprintf(stream, " %s", timestr);
   fprintf(stream, ": %s\n", msg->subject);
   if (msg->body) fprintf(stream, "%s\n", msg->body);
