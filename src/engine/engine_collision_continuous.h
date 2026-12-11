@@ -59,7 +59,7 @@ typedef enum {
 // types 3-5: the feature index in idx[0], then the flex-side points), g the geom for types 2-5.
 // Solver state (multipliers, ages) and any cached linearization of the gap belong to the
 // consumer, not to this struct.
-typedef struct {
+typedef struct mjcFlexPair_ {
   mjcFlexPairType type;  // pair type
   int idx[4];  // participant free-point indices, meaning per type (see mjc_pairGap)
   int g;       // geom id, types 2-5 only
