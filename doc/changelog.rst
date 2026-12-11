@@ -51,6 +51,9 @@ General
 - Removed ``mujoco::libmujoco_simulate`` from the installed ``mujoco`` CMake package export so
   ``find_package(mujoco)`` no longer requires ``libsimulate`` and ``include/simulate/`` to be present in the install
   prefix, and fixed ``mujocoConfig.cmake`` to guard on ``mujoco::mujoco`` instead of ``mujoco``.
+- Decoupled standalone ``sample/`` and ``simulate/`` CMake builds from internal ``cmake/`` helpers and sibling
+  repository paths so they build out-of-tree using standard ``find_package`` and ``FetchContent``, and removed the
+  duplicated ``sample/cmake`` and ``simulate/cmake`` directories.
 
 Engine
 ^^^^^^

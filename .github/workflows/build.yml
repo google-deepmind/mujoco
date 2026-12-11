@@ -239,32 +239,30 @@ jobs:
       run: bash ./.github/workflows/build_steps.sh install_studio_platform
 
     - name: Configure samples
-      working-directory: sample
       env:
         TMPDIR: ${{ matrix.tmpdir }}
         EXTERNAL_DEPS_DIR: ${{ runner.temp }}/external_deps
         CMAKE_ARGS: ${{ matrix.cmake_args }}
-      run: bash ../.github/workflows/build_steps.sh configure_samples
+      run: bash ./.github/workflows/build_steps.sh configure_samples
 
     - name: Build samples
-      working-directory: sample/build
       env:
+        TMPDIR: ${{ matrix.tmpdir }}
         CMAKE_BUILD_ARGS: ${{ matrix.cmake_build_args }}
-      run: bash ../../.github/workflows/build_steps.sh build_samples
+      run: bash ./.github/workflows/build_steps.sh build_samples
 
     - name: Configure simulate
-      working-directory: simulate
       env:
         TMPDIR: ${{ matrix.tmpdir }}
         EXTERNAL_DEPS_DIR: ${{ runner.temp }}/external_deps
         CMAKE_ARGS: ${{ matrix.cmake_args }}
-      run: bash ../.github/workflows/build_steps.sh configure_simulate
+      run: bash ./.github/workflows/build_steps.sh configure_simulate
 
     - name: Build simulate
-      working-directory: simulate/build
       env:
+        TMPDIR: ${{ matrix.tmpdir }}
         CMAKE_BUILD_ARGS: ${{ matrix.cmake_build_args }}
-      run: bash ../../.github/workflows/build_steps.sh build_simulate
+      run: bash ./.github/workflows/build_steps.sh build_simulate
 
     - name: Make Python sdist
       shell: bash

@@ -323,53 +323,63 @@ copy_plugins_window() {
 
 configure_samples() {
     echo "Configuring samples..."
-    # Samples are tiny, so they keep the default IPO/LTO: disabling it saves no
-    # meaningful build time and would expose the same gcc -Werror false positives
-    # that -O3-without-LTO triggers (see configure_mujoco).
-    local ext_deps_args=()
-    mkdir -p build
-    _setup_ext_deps_args build
+    # Copy sample/ outside the repo so standalone builds cannot accidentally
+    # depend on ../cmake or other sibling directories.
+    local tmpdir="${TMPDIR:-/tmp}"
+    local sample_dir="${tmpdir}/standalone_sample"
+    rm -rf "${sample_dir}"
+    cp -r sample "${sample_dir}"
 
-    cd build &&
-    cmake .. \
+    local ext_deps_args=()
+    mkdir -p "${sample_dir}/build"
+    _setup_ext_deps_args "${sample_dir}/build"
+
+    cmake -S "${sample_dir}" -B "${sample_dir}/build" \
         --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
-        -Dmujoco_ROOT:STRING=${TMPDIR}/mujoco_install \
+        -Dmujoco_ROOT:STRING="${tmpdir}/mujoco_install" \
         ${CCACHE_ARGS} \
         ${CMAKE_ARGS} \
         "${ext_deps_args[@]}" &&
-    _populate_ext_deps_cache .
+    _populate_ext_deps_cache "${sample_dir}/build"
 }
 
 
 build_samples() {
     echo "Building samples..."
-    cmake --build . --config=Release ${CMAKE_BUILD_ARGS}
+    local tmpdir="${TMPDIR:-/tmp}"
+    cmake --build "${tmpdir}/standalone_sample/build" --config=Release ${CMAKE_BUILD_ARGS}
 }
 
 
 configure_simulate() {
     echo "Configuring simulate..."
-    # See configure_samples: keep the default IPO/LTO for this small build.
-    local ext_deps_args=()
-    mkdir -p build
-    _setup_ext_deps_args build
+    # Copy simulate/ outside the repo so standalone builds cannot accidentally
+    # depend on ../cmake or ../dist.
+    local tmpdir="${TMPDIR:-/tmp}"
+    local simulate_dir="${tmpdir}/standalone_simulate"
+    rm -rf "${simulate_dir}"
+    cp -r simulate "${simulate_dir}"
 
-    cd build &&
-    cmake .. \
+    local ext_deps_args=()
+    mkdir -p "${simulate_dir}/build"
+    _setup_ext_deps_args "${simulate_dir}/build"
+
+    cmake -S "${simulate_dir}" -B "${simulate_dir}/build" \
         --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
-        -Dmujoco_ROOT:STRING=${TMPDIR}/mujoco_install \
+        -Dmujoco_ROOT:STRING="${tmpdir}/mujoco_install" \
         ${CCACHE_ARGS} \
         ${CMAKE_ARGS} \
         "${ext_deps_args[@]}" &&
-    _populate_ext_deps_cache .
+    _populate_ext_deps_cache "${simulate_dir}/build"
 }
 
 
 build_simulate() {
     echo "Building simulate..."
-    cmake --build . --config=Release ${CMAKE_BUILD_ARGS}
+    local tmpdir="${TMPDIR:-/tmp}"
+    cmake --build "${tmpdir}/standalone_simulate/build" --config=Release ${CMAKE_BUILD_ARGS}
 }
 
 
