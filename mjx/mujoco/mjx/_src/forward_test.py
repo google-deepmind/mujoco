@@ -576,6 +576,42 @@ class ActuatorTest(parameterized.TestCase):
     dx = jax.jit(mjx.euler)(mx, dx)
     _assert_attr_eq(d, dx, 'act')
 
+  def test_actearly(self):
+    """actearly actuators use the next activation, as in MuJoCo."""
+    m = mujoco.MjModel.from_xml_string("""
+      <mujoco>
+        <default>
+          <geom size="0.1"/>
+          <joint type="hinge"/>
+        </default>
+        <worldbody>
+          <body><joint name="j0"/><geom/></body>
+          <body pos="1 0 0"><joint name="j1"/><geom/></body>
+          <body pos="2 0 0"><joint name="j2"/><geom/></body>
+          <body pos="3 0 0"><joint name="j3"/><geom/></body>
+        </worldbody>
+        <actuator>
+          <general joint="j0" dyntype="integrator" actearly="true"/>
+          <general joint="j1" dyntype="filterexact" dynprm="0.01"
+              actearly="true"/>
+          <general joint="j2" dyntype="integrator" actrange="-0.1 0.1"
+              actearly="true"/>
+          <general joint="j3" dyntype="integrator"/>
+        </actuator>
+      </mujoco>
+    """)
+    d = mujoco.MjData(m)
+    d.ctrl = np.array([1.0, 1.0, 1.0, 1.0])
+    d.act = np.array([0.2, 0.2, 0.099, 0.2])
+    mx = mjx.put_model(m)
+    dx = mjx.put_data(m, d)
+
+    mujoco.mj_forward(m, d)
+    dx = jax.jit(mjx.forward)(mx, dx)
+
+    _assert_attr_eq(d, dx, 'actuator_force')
+    _assert_attr_eq(d, dx, 'qfrc_actuator')
+
   def test_tendon_force_clamp(self):
     m = test_util.load_test_file('actuator/tendon_force_clamp.xml')
     d = mujoco.MjData(m)
