@@ -156,7 +156,7 @@ mjSpec* mj_parse(
 
 
 // get encoded file size without throwing filesystem errors across the C API
-static mjtSize encoded_file_size(const char* filename, char* error, int error_sz) {
+static mjtSize EncodedFileSize(const char* filename, char* error, int error_sz) {
   std::error_code ec;
   auto            size = std::filesystem::file_size(filename, ec);
   if (ec) {
@@ -182,7 +182,7 @@ static mjtSize encoded_file_size(const char* filename, char* error, int error_sz
 // reflects the actual compiled model.
 //
 // Returns file size in bytes on success, -1 on failure.
-static mjtSize encode_xml(
+static mjtSize EncodeXml(
     const mjSpec* s, const mjModel* m, const char* filename, char* error, int error_sz) {
   if (s) {
     // Save directly from the spec
@@ -200,31 +200,31 @@ static mjtSize encode_xml(
     // MJB, this will return fail and we return -1.
     if (!mj_saveLastXML(filename, m, error, error_sz)) { return -1; }
   }
-  return encoded_file_size(filename, error, error_sz);
+  return EncodedFileSize(filename, error, error_sz);
 }
 
 // Encode model as MJB (MuJoCo binary format).
 // Requires a compiled model; spec-only encoding is not supported.
 // Returns file size in bytes on success, -1 on failure.
-static mjtSize encode_mjb(const mjModel* m, const char* filename, char* error, int error_sz) {
+static mjtSize EncodeMjb(const mjModel* m, const char* filename, char* error, int error_sz) {
   if (!m) {
     if (error) { mju_strncpy(error, "model is required for MJB encoding", error_sz); }
     return -1;
   }
   mj_saveModel(m, filename, nullptr, 0);
-  return encoded_file_size(filename, error, error_sz);
+  return EncodedFileSize(filename, error, error_sz);
 }
 
 // Encode model as human-readable TXT (via mj_printModel).
 // Requires a compiled model; spec-only encoding is not supported.
 // Returns file size in bytes on success, -1 on failure.
-static mjtSize encode_txt(const mjModel* m, const char* filename, char* error, int error_sz) {
+static mjtSize EncodeTxt(const mjModel* m, const char* filename, char* error, int error_sz) {
   if (!m) {
     if (error) { mju_strncpy(error, "model is required for TXT encoding", error_sz); }
     return -1;
   }
   mj_printModel(m, filename);
-  return encoded_file_size(filename, error, error_sz);
+  return EncodedFileSize(filename, error, error_sz);
 }
 
 // encode spec/model to file
@@ -244,15 +244,15 @@ mjtSize mj_encode(const mjSpec*  s,
   });
 
   if (ext == ".xml" || (content_type && std::strcmp(content_type, "text/xml") == 0)) {
-    return encode_xml(s, m, filename, error, error_sz);
+    return EncodeXml(s, m, filename, error, error_sz);
   }
 
   if (ext == ".mjb" || (content_type && std::strcmp(content_type, "model/vnd.mujoco.mjb") == 0)) {
-    return encode_mjb(m, filename, error, error_sz);
+    return EncodeMjb(m, filename, error, error_sz);
   }
 
   if (ext == ".txt" || (content_type && std::strcmp(content_type, "text/plain") == 0)) {
-    return encode_txt(m, filename, error, error_sz);
+    return EncodeTxt(m, filename, error, error_sz);
   }
 
   const mjpEncoder* encoder = mjp_findEncoder(filename, content_type);
@@ -620,7 +620,7 @@ static mjCFrame* CreateSiteFrame(mjCSite* parent) {
 
 
 // attach child body to a parent site
-static mjsElement* attachToSite(mjCSite*       parent,
+static mjsElement* AttachToSite(mjCSite*       parent,
                                 const mjCBody* child,
                                 const char*    prefix,
                                 const char*    suffix) {
@@ -639,7 +639,7 @@ static mjsElement* attachToSite(mjCSite*       parent,
 
 
 // attach child frame to a parent site
-static mjsElement* attachFrameToSite(mjCSite*        parent,
+static mjsElement* AttachFrameToSite(mjCSite*        parent,
                                      const mjCFrame* child,
                                      const char*     prefix,
                                      const char*     suffix) {
@@ -792,12 +792,12 @@ mjsElement* mjs_attach(mjsElement*       parent,
       break;
     case mjOBJ_SITE:
       if (child->elemtype == mjOBJ_BODY) {
-        result = attachToSite(static_cast<mjCSite*>(parent),
+        result = AttachToSite(static_cast<mjCSite*>(parent),
                               static_cast<const mjCBody*>(child),
                               prefix,
                               suffix);
       } else {
-        result = attachFrameToSite(static_cast<mjCSite*>(parent),
+        result = AttachFrameToSite(static_cast<mjCSite*>(parent),
                                    static_cast<const mjCFrame*>(child),
                                    prefix,
                                    suffix);
@@ -2078,9 +2078,9 @@ mjSpec* mjs_findSpec(const mjSpec* s, const char* name) {
 
 // get default
 mjsDefault* mjs_getDefault(const mjsElement* element) {
-  const mjCModel* model     = static_cast<const mjCBase*>(element)->model;
-  std::string     classname = static_cast<const mjCBase*>(element)->classname;
-  auto            it        = model->def_map.find(classname);
+  const mjCModel*    model     = static_cast<const mjCBase*>(element)->model;
+  const std::string& classname = static_cast<const mjCBase*>(element)->classname;
+  auto               it        = model->def_map.find(classname);
   return (it != model->def_map.end()) ? &it->second->spec : nullptr;
 }
 
@@ -2141,7 +2141,7 @@ mjsElement* mjs_findElement(const mjSpec* s, mjtObj type, const char* name) {
   }
 
   if (IsTreeObject(type)) {
-    return model->FindTree(model->GetWorld(), type, std::string(name));  // recursive search
+    return model->FindTree(model->GetWorld(), type, name);  // recursive search
   }
   return model->SearchObject(type, name);
 }

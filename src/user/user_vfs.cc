@@ -304,13 +304,13 @@ VFS::Status VFS::Unmount(const FilePath& path) {
   return kInvalidProvider;
 }
 
-bool VFS::ContainsBuffer(const char* name) {
+bool VFS::ContainsBuffer(const char* name) const {
   if (name == nullptr) { return false; }
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   return mounts_.contains(name);
 }
 
-bool VFS::ContainsFile(const char* directory, const char* filename) {
+bool VFS::ContainsFile(const char* directory, const char* filename) const {
   if (filename == nullptr) { return false; }
   mujoco::user::FilePath                path(directory ? directory : "", filename);
   std::string                           key = path.StripPath().Lower().Str();

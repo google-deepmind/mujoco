@@ -97,10 +97,10 @@ class VFS {
   Status Unmount(const FilePath& path);
 
   // Returns true if the VFS contains a buffer with the given name.
-  bool ContainsBuffer(const char* name);
+  bool ContainsBuffer(const char* name) const;
 
   // Returns true if the VFS contains a file with the given name.
-  bool ContainsFile(const char* directory, const char* filename);
+  bool ContainsFile(const char* directory, const char* filename) const;
 
   // Returns true if Open(dir, name) would be served from memory: by a mount of
   // this VFS rather than by the file system or a registered resource provider.
@@ -134,7 +134,7 @@ class VFS {
   void MaybeSelfDestruct();
 
   mjVFS wrapped_vfs_;
-  std::recursive_mutex
+  mutable std::recursive_mutex
       mutex_;  // Protects open_resources_, mounts_, archive_mounts_, and in_flight_open_.
   std::unordered_map<mjResource*, ResourcePtr> open_resources_;
   std::unordered_map<std::string, ResourcePtr> mounts_;

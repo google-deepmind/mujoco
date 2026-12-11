@@ -898,7 +898,7 @@ mjCModel& mjCModel::operator-=(const mjCDef& subtree) {
 
 
 template <class T>
-void deletefromlist(std::vector<T*>* list, mjsElement* element) {
+static void deletefromlist(std::vector<T*>* list, mjsElement* element) {
   if (!list) { return; }
   for (int j = 0; j < list->size(); ++j) {
     list->at(j)->id = -1;
@@ -907,6 +907,36 @@ void deletefromlist(std::vector<T*>* list, mjsElement* element) {
       j--;
     }
   }
+}
+
+
+// count lower-triangle mass matrix nonzeros, optionally recording per-dof row offsets
+static int CountMassNonzeros(const int* dof_parentid, int nv, int* dof_Madr = nullptr) {
+  int count = 0;
+  for (int i = 0; i < nv; ++i) {
+    if (dof_Madr) { dof_Madr[i] = count; }
+    int j = i;
+    while (j >= 0) {
+      count++;
+      j = dof_parentid[j];
+    }
+  }
+  return count;
+}
+
+
+// count sparse body-Jacobian nonzeros given populated subtreedofs
+int mjCModel::CountBodyJacobianNonzeros() const {
+  int count = 0;
+  for (const mjCBody* body : bodies_) {
+    count                 += body->subtreedofs;
+    const mjCBody* parent  = body->parent;
+    while (parent && parent->id > 0) {
+      count  += parent->dofnum;
+      parent  = parent->parent;
+    }
+  }
+  return count;
 }
 
 
@@ -1125,14 +1155,7 @@ void mjCModel::ComputeSparseSizes() {
   }
 
   // 2. compute nM
-  nM = 0;
-  for (int i = 0; i < nv; ++i) {
-    int j = i;
-    while (j != -1) {
-      nM++;
-      j = dof_parentid_pre[j];
-    }
-  }
+  nM = CountMassNonzeros(dof_parentid_pre.data(), nv);
 
   // 3. compute nD
   nD = 2 * nM - nv;
@@ -1145,15 +1168,7 @@ void mjCModel::ComputeSparseSizes() {
     }
   }
 
-  nB = 0;
-  for (int i = 0; i < nbody; ++i) {
-    nB              += bodies_[i]->subtreedofs;
-    mjCBody* parent  = bodies_[i]->parent;
-    while (parent && parent->id > 0) {
-      nB     += parent->dofnum;
-      parent  = parent->parent;
-    }
-  }
+  nB = CountBodyJacobianNonzeros();
 
   // make sure all dofs are in world "subtree", SHOULD NOT OCCUR
   if (bodies_[0]->subtreedofs != nv) { throw mjCError(0, "all DOFs should be in world subtree"); }
@@ -1840,7 +1855,7 @@ mjCBase* mjCModel::FindObject(mjtObj type, string name) const {
 
 
 // find tree object of given type by name
-mjCBase* mjCModel::FindTree(mjCBody* body, mjtObj type, std::string name) {
+mjCBase* mjCModel::FindTree(mjCBody* body, mjtObj type, std::string_view name) {
   auto find_in = [&name](const auto& list) -> mjCBase* {
     for (auto* item : list) {
       if (item->name == name) { return item; }
@@ -1923,7 +1938,7 @@ void mjCModel::MakeTreeLists(mjCBody* body) {
   for (mjCFrame* frame : body->frames) frames_.push_back(frame);
 
   // recursive call to all child bodies
-  for (mjCBody* body : body->bodies) MakeTreeLists(body);
+  for (mjCBody* child : body->bodies) MakeTreeLists(child);
 }
 
 
@@ -2230,7 +2245,7 @@ static constexpr int HistorySize(int nsample, int dim) {
 
 // total length of the resolved paths of the assets in a list which have a file
 template <typename T>
-static size_t getpathslength(std::vector<T> list) {
+static size_t getpathslength(const std::vector<T>& list) {
   size_t result = 0;
   for (const auto& element : list) {
     if (!element->File().empty()) { result += element->ResolvedFilePath().length() + 1; }
@@ -2534,8 +2549,10 @@ void mjCModel::AutoSpringDamper(mjModel* m) {
 }
 
 
+namespace {
+
 // arguments for lengthrange thread function
-struct _LRThreadArg {
+struct LRThreadArg {
   mjModel*       m;
   mjData*        data;
   int            start;
@@ -2544,7 +2561,6 @@ struct _LRThreadArg {
   char*          error;
   int            error_sz;
 };
-typedef struct _LRThreadArg LRThreadArg;
 
 
 // thread function for lengthrange computation
@@ -2561,6 +2577,8 @@ void* LRfunc(void* arg) {
 
   return nullptr;
 }
+
+}  // namespace
 
 
 // compute actuator lengthrange
@@ -2677,7 +2695,7 @@ static int addtolist(const std::string& input,
 
 // process names from one list: concatenate, compute addresses
 template <class T>
-static int namelist(vector<T*>& list, int adr, int* name_adr, char* names, int* map) {
+static int namelist(const vector<T*>& list, int adr, int* name_adr, char* names, int* map) {
   // compute hash map addresses
   int map_size = mjLOAD_MULTIPLE * list.size();
   for (unsigned int i = 0; i < list.size(); i++) {
@@ -2751,7 +2769,7 @@ void mjCModel::CopyNames(mjModel* m) {
 
 // process paths from one list: concatenate resolved paths, compute addresses
 template <class T>
-static int pathlist(vector<T*>& list, int adr, int* path_adr, char* paths) {
+static int pathlist(const vector<T*>& list, int adr, int* path_adr, char* paths) {
   for (unsigned int i = 0; i < list.size(); ++i) {
     path_adr[i] = -1;
     if (!list[i] || list[i]->File().empty()) { continue; }
@@ -2780,6 +2798,26 @@ void mjCModel::CopyPaths(mjModel* m) {
     m->tex_contenttypeadr[i] = -1;
     std::string type         = textures_[i]->get_content_type();
     if (!type.empty()) { adr = addtolist(type, adr, &m->tex_contenttypeadr[i], m->paths); }
+  }
+}
+
+
+// copy compiled BVH arrays into mjModel; meshes copy static AABBs and value node ids
+template <typename Tree>
+static void CopyBVH(mjModel* m, Tree&& tree, int bvh_adr, bool copy_aabb, bool use_nodeid_ptr) {
+  int nbvh = tree.Nbvh();
+  if (!nbvh) { return; }
+  if (copy_aabb) {
+    memcpy(m->bvh_aabb + 6 * bvh_adr, tree.Bvh().data(), 6 * nbvh * sizeof(mjtNum));
+  }
+  memcpy(m->bvh_child + 2 * bvh_adr, tree.Child().data(), 2 * nbvh * sizeof(int));
+  memcpy(m->bvh_depth + bvh_adr, tree.Level().data(), nbvh * sizeof(int));
+  for (int j = 0; j < nbvh; j++) {
+    if (use_nodeid_ptr) {
+      m->bvh_nodeid[j + bvh_adr] = tree.Nodeidptr(j) ? *(tree.Nodeidptr(j)) : -1;
+    } else {
+      m->bvh_nodeid[j + bvh_adr] = tree.Nodeid(j) > -1 ? tree.Nodeid(j) : -1;
+    }
   }
 }
 
@@ -2822,15 +2860,7 @@ void mjCModel::CopyTree(mjModel* m) {
     // bounding volume hierarchy
     m->body_bvhadr[i] = pb->tree.Nbvh() ? bvh_adr : -1;
     m->body_bvhnum[i] = pb->tree.Nbvh();
-    if (pb->tree.Nbvh()) {
-      memcpy(m->bvh_child + 2 * bvh_adr,
-             pb->tree.Child().data(),
-             2 * pb->tree.Nbvh() * sizeof(int));
-      memcpy(m->bvh_depth + bvh_adr, pb->tree.Level().data(), pb->tree.Nbvh() * sizeof(int));
-      for (int i = 0; i < pb->tree.Nbvh(); i++) {
-        m->bvh_nodeid[i + bvh_adr] = pb->tree.Nodeidptr(i) ? *(pb->tree.Nodeidptr(i)) : -1;
-      }
-    }
+    CopyBVH(m, pb->tree, bvh_adr, /*copy_aabb=*/false, /*use_nodeid_ptr=*/true);
     bvh_adr += pb->tree.Nbvh();
 
     // count free joints
@@ -3070,18 +3100,18 @@ void mjCModel::CopyTree(mjModel* m) {
   if (nv != dofadr) { throw mjCError(0, "unexpected number of DOFs"); }
 
   // count kinematic trees under world body, compute dof_treeid
-  int ntree = 0;
+  int tree_count = 0;
   for (int i = 0; i < nv; i++) {
-    if (m->dof_parentid[i] == -1) { ntree++; }
-    m->dof_treeid[i] = ntree - 1;
+    if (m->dof_parentid[i] == -1) { tree_count++; }
+    m->dof_treeid[i] = tree_count - 1;
   }
 
   // check number of trees constructed, SHOULD NOT OCCUR
-  if (ntree != m->ntree) {
+  if (tree_count != m->ntree) {
     throw mjCError(0,
                    "unexpected number of TREEs. Counted %d, expected %d",
                    nullptr,
-                   ntree,
+                   tree_count,
                    m->ntree);
   }
 
@@ -3114,18 +3144,7 @@ void mjCModel::CopyTree(mjModel* m) {
   }
 
   // recompute nM and dof_Madr given m.dof_parentid, validate
-  int nM_post = 0;
-  for (int i = 0; i < nv; i++) {
-    // set address of this dof
-    m->dof_Madr[i] = nM_post;
-
-    // count ancestor dofs including self
-    int j = i;
-    while (j >= 0) {
-      nM_post++;
-      j = m->dof_parentid[j];
-    }
-  }
+  int nM_post = CountMassNonzeros(m->dof_parentid, nv, m->dof_Madr);
   if (nM_post != nM) throw mjCError(0, "nM mismatch: pre %d, post %d", nullptr, nM, nM_post);
 
   // recompute nD, validate
@@ -3135,17 +3154,7 @@ void mjCModel::CopyTree(mjModel* m) {
   // bodies_[]->subtreedofs already computed in ComputeSparseSizes
 
   // recompute nB given {body->subtreedofs, body->dofnum, body->parent}, validate
-  int nB_post = 0;
-  for (int i = 0; i < nbody; i++) {
-    // add subtree dofs (including self)
-    nB_post += bodies_[i]->subtreedofs;
-    // add dofs in ancestor bodies
-    int j = bodies_[i]->parent ? bodies_[i]->parent->id : 0;
-    while (j > 0) {
-      nB_post += bodies_[j]->dofnum;
-      j        = bodies_[j]->parent ? bodies_[j]->parent->id : 0;
-    }
-  }
+  int nB_post = CountBodyJacobianNonzeros();
   if (nB_post != nB) throw mjCError(0, "nB mismatch: pre %d, post %d", nullptr, nB, nB_post);
 }
 
@@ -3218,11 +3227,11 @@ void mjCModel::CopyPlugins(mjModel* m) {
           if (!plugin->nsensordata) {
             mju_error("`nsensordata` is null for plugin at slot %d", m->plugin[i]);
           }
-          int nsensordata = plugin->nsensordata(m, i, sensor_id);
+          int sensor_dim = plugin->nsensordata(m, i, sensor_id);
 
-          sensors_[sensor_id]->dim        = nsensordata;
+          sensors_[sensor_id]->dim        = sensor_dim;
           sensors_[sensor_id]->needstage  = static_cast<mjtStage>(plugin->needstage);
-          this->nsensordata              += nsensordata;
+          this->nsensordata              += sensor_dim;
         }
       }
     }
@@ -3492,18 +3501,7 @@ void mjCModel::CopyObjects(mjModel* m) {
                         polymap_adr);
 
     // copy bvh data
-    if (pme->tree().Nbvh()) {
-      memcpy(m->bvh_aabb + 6 * bvh_adr,
-             pme->tree().Bvh().data(),
-             6 * pme->tree().Nbvh() * sizeof(mjtNum));
-      memcpy(m->bvh_child + 2 * bvh_adr,
-             pme->tree().Child().data(),
-             2 * pme->tree().Nbvh() * sizeof(int));
-      memcpy(m->bvh_depth + bvh_adr, pme->tree().Level().data(), pme->tree().Nbvh() * sizeof(int));
-      for (int j = 0; j < pme->tree().Nbvh(); j++) {
-        m->bvh_nodeid[j + bvh_adr] = pme->tree().Nodeid(j) > -1 ? pme->tree().Nodeid(j) : -1;
-      }
-    }
+    CopyBVH(m, pme->tree(), bvh_adr, /*copy_aabb=*/true, /*use_nodeid_ptr=*/false);
 
     // copy octree data
     if (pme->octree().NumNodes()) {
@@ -3671,15 +3669,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     }
 
     // copy bvh data (flex aabb computed dynamically in mjData)
-    if (pfl->tree.Nbvh()) {
-      memcpy(m->bvh_child + 2 * bvh_adr,
-             pfl->tree.Child().data(),
-             2 * pfl->tree.Nbvh() * sizeof(int));
-      memcpy(m->bvh_depth + bvh_adr, pfl->tree.Level().data(), pfl->tree.Nbvh() * sizeof(int));
-      for (int i = 0; i < pfl->tree.Nbvh(); i++) {
-        m->bvh_nodeid[i + bvh_adr] = pfl->tree.Nodeidptr(i) ? *(pfl->tree.Nodeidptr(i)) : -1;
-      }
-    }
+    CopyBVH(m, pfl->tree, bvh_adr, /*copy_aabb=*/false, /*use_nodeid_ptr=*/true);
 
     // copy or set vert
     if (pfl->centered && !pfl->interpolated) {
@@ -5951,6 +5941,8 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m) {
   // the options which restructure the model are operations on the spec, applied before it is
   // compiled; if one fails, compilation fails. The assets are compiled once: by the first
   // operation which compiles the kinematic tree, or else by the compilation
+  static constexpr char kVisualDiscardedNotice[] =
+      "\nThe visual elements of the spec were discarded before this error, and remain so.";
   int ndiscarded = 0, nfused = 0;
   reuse_assets_    = true;
   assets_compiled_ = false;
@@ -5962,22 +5954,14 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m) {
     Clear();
     errInfo       = err;
     reuse_assets_ = false;
-    if (ndiscarded) {
-      mju::strcat_arr(errInfo.message,
-                      "\nThe visual elements of the spec were discarded before this error, and "
-                      "remain so.");
-    }
+    if (ndiscarded) { mju::strcat_arr(errInfo.message, kVisualDiscardedNotice); }
     return nullptr;
   }
   mjModel* model = Compile(vfs, m, /*treeonly=*/false, /*textures=*/true);
   reuse_assets_  = false;
 
   // an operation which was applied stays applied if compilation then fails
-  if (!model && ndiscarded) {
-    mju::strcat_arr(errInfo.message,
-                    "\nThe visual elements of the spec were discarded before this error, and "
-                    "remain so.");
-  }
+  if (!model && ndiscarded) { mju::strcat_arr(errInfo.message, kVisualDiscardedNotice); }
   if (!model && nfused) {
     mju::strcat_arr(errInfo.message,
                     "\nThe static bodies of the spec were fused before this error, and remain so.");
@@ -6021,6 +6005,27 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m, bool treeonly, bool te
   ClearCompileWarnings();
   warningtext[0] = 0;
 
+  auto fail_compile = [&](const mjCError& err, bool append_warning) -> mjModel* {
+    // deallocate everything allocated in Compile
+    mj_deleteModel(model);
+    model = nullptr;
+    mj_deleteData(data);
+    data = nullptr;
+    Clear();
+
+    // save error info
+    errInfo = err;
+    if (append_warning && warningtext[0]) {
+      mju::strcat_arr(errInfo.message, "\n");
+      mju::strcat_arr(errInfo.message, warningtext);
+    }
+
+    // restore handler, return 0
+    _mjPRIVATE_setTlsLogHandler(prev_tls);
+    compiling_ = false;
+    return nullptr;
+  };
+
   try {
     if (attached_) {
       throw mjCError(0, "cannot compile child spec if attached by reference to a parent spec");
@@ -6044,34 +6049,9 @@ mjModel* mjCModel::Compile(const mjVFS* vfs, mjModel** m, bool treeonly, bool te
       TryCompile(*const_cast<mjModel**>(&model), *const_cast<mjData**>(&data), vfs);
     }
   } catch (mjCError err) {
-    // deallocate everything allocated in Compile
-    mj_deleteModel(model);
-    model = nullptr;
-    mj_deleteData(data);
-    data = nullptr;
-    Clear();
-
-    // save error info
-    errInfo = err;
-    if (warningtext[0]) {
-      mju::strcat_arr(errInfo.message, "\n");
-      mju::strcat_arr(errInfo.message, warningtext);
-    }
-
-    // restore handler, return 0
-    _mjPRIVATE_setTlsLogHandler(prev_tls);
-    compiling_ = false;
-    return nullptr;
+    return fail_compile(err, /*append_warning=*/true);
   } catch (const std::bad_alloc&) {
-    mj_deleteModel(model);
-    model = nullptr;
-    mj_deleteData(data);
-    data = nullptr;
-    Clear();
-    errInfo = mjCError(0, "could not allocate memory");
-    _mjPRIVATE_setTlsLogHandler(prev_tls);
-    compiling_ = false;
-    return nullptr;
+    return fail_compile(mjCError(0, "could not allocate memory"), /*append_warning=*/false);
   }
 
   // restore log handler
@@ -6206,26 +6186,19 @@ void mjCModel::CompileMeshesAndTextures(const mjVFS* vfs, bool textures) {
     pool.WaitCount(total_tasks);
   }
 
-  // concatenate all mesh warnings, copy into warningtext
+  // concatenate all mesh and texture warnings, copy into warningtext
   std::string concatenated_warnings;
-  bool        has_warning = false;
-  for (int i = 0; i < nmesh; i++) {
-    if (!mesh_warningtext[i].empty()) {
-      if (has_warning) { concatenated_warnings += '\n'; }
-      concatenated_warnings += mesh_warningtext[i];
-      has_warning            = true;
+  auto        append_warnings = [&](const std::vector<std::string>& warnings) {
+    for (const std::string& w : warnings) {
+      if (!w.empty()) {
+        if (!concatenated_warnings.empty()) { concatenated_warnings += '\n'; }
+        concatenated_warnings += w;
+      }
     }
-  }
+  };
+  append_warnings(mesh_warningtext);
+  append_warnings(texture_warningtext);
   mju::strcpy_arr(warningtext, concatenated_warnings.c_str());
-
-  // aggregate texture warnings
-  for (int i = 0; i < ntexture; ++i) {
-    if (!texture_warningtext[i].empty()) {
-      if (has_warning) mju::strcat_arr(warningtext, "\n");
-      mju::strcat_arr(warningtext, texture_warningtext[i].c_str());
-      has_warning = true;
-    }
-  }
 
   // if exceptions were caught, rethrow the first one
   if (mesh_exception) { std::rethrow_exception(mesh_exception); }
@@ -6572,6 +6545,44 @@ static void EstimateFlexArena(const mjModel* m,
       continue;
     }
 
+    auto add_mesh_stencils = [&](const int* bodyids,
+                                 int        nvert,
+                                 const int* elems,
+                                 int        nelem,
+                                 int        dim,
+                                 const int* edges,
+                                 int        nedge,
+                                 bool       has_bend2d,
+                                 const int* elemedges,
+                                 const int* edgeflaps) {
+      std::vector<int> slot(nvert, -1);
+      for (int v = 0; v < nvert; v++) { slot[v] = body_slot[m->body_weldid[bodyids[v]]]; }
+
+      // elements (triangles, tetrahedra, capsules)
+      for (int e = 0; e < nelem; e++) {
+        const int* elem = elems + e * (dim + 1);
+        int        slots[4];
+        for (int k = 0; k <= dim; k++) { slots[k] = slot[elem[k]]; }
+        add_clique(slots, dim + 1);
+      }
+
+      // edges and 2D bending triangle patches (up to 6 vertices per triangle)
+      for (int e = 0; e < nedge; e++) {
+        int slots[2] = {slot[edges[2 * e + 0]], slot[edges[2 * e + 1]]};
+        add_clique(slots, 2);
+      }
+      if (has_bend2d) {
+        for (int t = 0; t < nelem; t++) {
+          int patch[6];
+          int np = mj_shellBendPatch(elems + 3 * t, elemedges + 3 * t, edgeflaps, patch);
+          int slots[6];
+          for (int k = 0; k < np; k++) { slots[k] = slot[patch[k]]; }
+          add_clique(slots, np);
+        }
+      }
+      return slot;
+    };
+
     if (m->flex_interp[f] < 0) {
       int              nadr = m->flex_nodeadr[f];
       int              nnum = m->flex_nodenum[f];
@@ -6589,75 +6600,34 @@ static void EstimateFlexArena(const mjModel* m,
                       cage_edge.data(),
                       cage_edgeflap.data(),
                       scratch.data());
-      std::vector<int> nslot(nnum, -1);
-      for (int n = 0; n < nnum; n++) {
-        nslot[n] = body_slot[m->body_weldid[m->flex_nodebodyid[nadr + n]]];
-      }
-      for (int e = 0; e < nce; e++) {
-        const int* tri      = cage_elem.data() + 3 * e;
-        int        slots[3] = {nslot[tri[0]], nslot[tri[1]], nslot[tri[2]]};
-        add_clique(slots, 3);
-      }
-      bool has_bend = m->flex_bendingadr[f] >= 0;
-      for (int e = 0; e < ncg; e++) {
-        int n0       = cage_edge[2 * e + 0];
-        int n1       = cage_edge[2 * e + 1];
-        int slots[2] = {nslot[n0], nslot[n1]};
-        add_clique(slots, 2);
-      }
-      if (has_bend) {
-        for (int t = 0; t < nce; t++) {
-          int patch[6];
-          int np = mj_shellBendPatch(cage_elem.data() + 3 * t,
-                                     cage_elemedge.data() + 3 * t,
-                                     cage_edgeflap.data(),
-                                     patch);
-          int slots[6];
-          for (int k = 0; k < np; k++) { slots[k] = nslot[patch[k]]; }
-          add_clique(slots, np);
-        }
-      }
+      add_mesh_stencils(m->flex_nodebodyid + nadr,
+                        nnum,
+                        cage_elem.data(),
+                        nce,
+                        /*dim=*/2,
+                        cage_edge.data(),
+                        ncg,
+                        m->flex_bendingadr[f] >= 0,
+                        cage_elemedge.data(),
+                        cage_edgeflap.data());
       continue;
     }
 
-    int              vadr = m->flex_vertadr[f];
-    int              vnum = m->flex_vertnum[f];
-    std::vector<int> vslot(vnum, -1);
-    for (int v = 0; v < vnum; v++) {
-      vslot[v] = body_slot[m->body_weldid[m->flex_vertbodyid[vadr + v]]];
-    }
-
-    // elements (triangles, tetrahedra, capsules)
-    int dim  = m->flex_dim[f];
-    int eadr = m->flex_elemdataadr[f];
-    for (int e = 0; e < m->flex_elemnum[f]; e++) {
-      const int* elem = m->flex_elem + eadr + e * (dim + 1);
-      int        slots[4];
-      for (int k = 0; k <= dim; k++) { slots[k] = vslot[elem[k]]; }
-      add_clique(slots, dim + 1);
-    }
-
-    // edges and 2D bending triangle patches (up to 6 vertices per triangle)
-    int  edgeadr    = m->flex_edgeadr[f];
-    int  edgenum    = m->flex_edgenum[f];
-    bool has_bend2d = (dim == 2 && m->flex_bendingadr[f] >= 0);
-    for (int e = 0; e < edgenum; e++) {
-      int v0       = m->flex_edge[2 * (edgeadr + e) + 0];
-      int v1       = m->flex_edge[2 * (edgeadr + e) + 1];
-      int slots[2] = {vslot[v0], vslot[v1]};
-      add_clique(slots, 2);
-    }
-    if (has_bend2d) {
-      const int* fflap  = m->flex_edgeflap + 2 * edgeadr;
-      const int* eedges = m->flex_elemedge + m->flex_elemedgeadr[f];
-      for (int t = 0; t < m->flex_elemnum[f]; t++) {
-        int patch[6];
-        int np = mj_shellBendPatch(m->flex_elem + eadr + 3 * t, eedges + 3 * t, fflap, patch);
-        int slots[6];
-        for (int k = 0; k < np; k++) { slots[k] = vslot[patch[k]]; }
-        add_clique(slots, np);
-      }
-    }
+    int              dim        = m->flex_dim[f];
+    int              eadr       = m->flex_elemdataadr[f];
+    int              edgeadr    = m->flex_edgeadr[f];
+    bool             has_bend2d = (dim == 2 && m->flex_bendingadr[f] >= 0);
+    std::vector<int> vslot =
+        add_mesh_stencils(m->flex_vertbodyid + m->flex_vertadr[f],
+                          m->flex_vertnum[f],
+                          m->flex_elem + eadr,
+                          m->flex_elemnum[f],
+                          dim,
+                          m->flex_edge + 2 * edgeadr,
+                          m->flex_edgenum[f],
+                          has_bend2d,
+                          has_bend2d ? m->flex_elemedge + m->flex_elemedgeadr[f] : nullptr,
+                          has_bend2d ? m->flex_edgeflap + 2 * edgeadr : nullptr);
 
     // 1D rod bending (3-vertex single hinges and 4-vertex hinge pairs)
     if (dim == 1 && m->flex_bendingadr[f] >= 0) {
