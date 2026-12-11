@@ -545,6 +545,8 @@ class ModelWarp(PyTreeNode):
   tendon_plasticadr: np.ndarray
   tendon_site_pair_adr: np.ndarray
   tendon_springyield: jax.Array
+  tendon_treeid: np.ndarray
+  tendon_treenum: np.ndarray
   tree_bodynum: np.ndarray
   tree_dofadr: np.ndarray
   tree_dofnum: np.ndarray
@@ -1652,6 +1654,8 @@ _NDIM = {
         'tendon_springyield': 2,
         'tendon_stiffness': 2,
         'tendon_stiffnesspoly': 3,
+        'tendon_treeid': 2,
+        'tendon_treenum': 1,
         'tendon_type': 1,
         'tree_bodynum': 1,
         'tree_dofadr': 1,
@@ -2572,6 +2576,8 @@ _BATCH_DIM = {
         'tendon_springyield': True,
         'tendon_stiffness': True,
         'tendon_stiffnesspoly': True,
+        'tendon_treeid': False,
+        'tendon_treenum': False,
         'tendon_type': False,
         'tree_bodynum': False,
         'tree_dofadr': False,

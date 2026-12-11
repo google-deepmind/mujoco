@@ -2280,7 +2280,7 @@ def _cfrc_ext_tendon_actuator(deterministic: bool = False):
 
 
 @cache_kernel
-def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
+def _cfrc_ext_spatial_tendon(nwrap: int, enable_sleep: bool = False, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
@@ -2289,6 +2289,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
     # Model:
+    ntree: int,
     body_parentid: wp.array[int],
     body_rootid: wp.array[int],
     body_dofnum: wp.array[int],
@@ -2303,6 +2304,8 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
     tendon_num: wp.array[int],
     tendon_actuatorid: wp.array[int],
     tendon_plasticadr: wp.array[int],
+    tendon_treenum: wp.array[int],
+    tendon_treeid: wp.array[wp.vec2i],
     ten_J_rownnz: wp.array[int],
     ten_J_rowadr: wp.array[int],
     ten_J_colind: wp.array[int],
@@ -2322,6 +2325,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
     actuator_armature: wp.array2d[float],
     actuator_gear: wp.array2d[wp.spatial_vector],
     # Data in:
+    ntree_awake_in: wp.array[int],
     qvel_in: wp.array2d[float],
     plastic_in: wp.array2d[float],
     qacc_in: wp.array2d[float],
@@ -2334,6 +2338,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
     ten_length_in: wp.array2d[float],
     wrap_obj_in: wp.array2d[wp.vec2i],
     wrap_xpos_in: wp.array2d[wp.spatial_vector],
+    tree_awake_in: wp.array2d[int],
     ten_velocity_in: wp.array2d[float],
     cvel_in: wp.array2d[wp.spatial_vector],
     cdof_dot_in: wp.array2d[wp.spatial_vector],
@@ -2349,6 +2354,18 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
     # fixed tendon: acts through the joints
     if tendon_type[tenid] == TendonType.FIXED:
       return
+
+    # Match MuJoCo C mj_rnePostConstraint: skip sleeping spatial tendons (no active path).
+    if wp.static(enable_sleep):
+      if ntree_awake_in[worldid] < ntree:
+        treenum = tendon_treenum[tenid]
+        if treenum == 1:
+          if _tree_asleep(tree_awake_in, worldid, tendon_treeid[tenid][0]):
+            return
+        elif treenum == 2:
+          tid = tendon_treeid[tenid]
+          if _tree_asleep(tree_awake_in, worldid, tid[0]) and _tree_asleep(tree_awake_in, worldid, tid[1]):
+            return
 
     frc = ten_frc_in[worldid, tenid]
 
@@ -2615,9 +2632,10 @@ def rne_postconstraint(m: Model, d: Data):
 
     det_atomics = bool(m.opt.deterministic & DeterminismType.ATOMICS)
     wp.launch(
-      _cfrc_ext_spatial_tendon(m.nwrap if det_atomics else 0, det_atomics),
+      _cfrc_ext_spatial_tendon(m.nwrap if det_atomics else 0, bool(m.opt.enableflags & EnableBit.SLEEP), det_atomics),
       dim=(d.nworld, m.ntendon),
       inputs=[
+        m.ntree,
         m.body_parentid,
         m.body_rootid,
         m.body_dofnum,
@@ -2632,6 +2650,8 @@ def rne_postconstraint(m: Model, d: Data):
         m.tendon_num,
         m.tendon_actuatorid,
         m.tendon_plasticadr,
+        m.tendon_treenum,
+        m.tendon_treeid,
         m.ten_J_rownnz,
         m.ten_J_rowadr,
         m.ten_J_colind,
@@ -2650,6 +2670,7 @@ def rne_postconstraint(m: Model, d: Data):
         m.actuator_dampingpoly,
         m.actuator_armature,
         m.actuator_gear,
+        d.ntree_awake,
         d.qvel,
         d.plastic,
         d.qacc,
@@ -2662,6 +2683,7 @@ def rne_postconstraint(m: Model, d: Data):
         d.ten_length,
         d.wrap_obj,
         d.wrap_xpos,
+        d.tree_awake,
         d.ten_velocity,
         d.cvel,
         d.cdof_dot,

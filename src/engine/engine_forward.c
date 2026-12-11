@@ -1495,6 +1495,17 @@ static void advanceStart(const mjModel* m, mjData* d, const mjtNum* act_dot,
     // if any trees put to sleep (qvel set to 0), recompute all velocity-dependent quantities
     mj_forwardSkip(m, d, mjSTAGE_POS, 0);
 
+    // clear accelerations after mj_forwardSkip (keep sensors at the no-sleep mj_forward reading)
+    for (int i=0; i < m->ntree; i++) {
+      if (d->tree_asleep[i] >= 0 && d->tree_awake[i]) {
+        int adr = m->tree_dofadr[i];
+        int num = m->tree_dofnum[i];
+        mju_zero(d->qacc+adr, num);
+        mju_zero(d->qacc_smooth+adr, num);
+      }
+    }
+    d->flg_rnepost = 0;
+
     // update sleep indices
     mj_updateSleep(m, d);
   }

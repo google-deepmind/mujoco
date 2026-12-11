@@ -1785,5 +1785,54 @@ TEST_F(SleepTest, InlineHelpersMatchSleepState) {
   EXPECT_EQ(mj_tendonSleepState(m.get(), d.get(), 5), mjS_AWAKE);
 }
 
+TEST_F(SleepTest, SleepingDofQaccZeroWithNoConstraints) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.0078125" sleep_tolerance="0.05">
+      <flag sleep="enable" island="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="5 5 0.01"/>
+      <body name="box" pos="0 0 0.1">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1" mass="1"/>
+        <site name="imu"/>
+      </body>
+      <body name="awake_box" pos="2 0 5">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <accelerometer site="imu"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  for (int i = 0; i < 40 && d->tree_awake[0] != 0; i++) {
+    mj_step(m.get(), d.get());
+  }
+  ASSERT_EQ(d->tree_awake[0], 0);
+  ASSERT_EQ(d->tree_awake[1], 1);
+  // post-sleep acceleration zeroing invalidates cached rnePostConstraint output
+  EXPECT_EQ(d->flg_rnepost, 0);
+
+  // step once more with no active constraints (0 < nv_awake < nv)
+  mj_step(m.get(), d.get());
+  ASSERT_EQ(d->nefc, 0);
+  ASSERT_EQ(d->nv_awake, 6);
+  for (int i = 0; i < 6; i++) {
+    EXPECT_EQ(d->qacc_smooth[i], 0);
+    EXPECT_EQ(d->qacc[i], 0);
+  }
+  EXPECT_MJTNUM_EQ(d->qacc[8], m->opt.gravity[2]);
+  mj_rnePostConstraint(m.get(), d.get());
+  EXPECT_THAT(AsVector(d->cacc + 6, 6),
+              ElementsAre(0, 0, 0, 0, 0, -m->opt.gravity[2]));
+}
+
 }  // namespace
 }  // namespace mujoco
