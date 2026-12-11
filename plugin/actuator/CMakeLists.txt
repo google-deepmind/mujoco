@@ -32,6 +32,8 @@ target_link_libraries(actuator PRIVATE mujoco)
 target_compile_options(
   actuator
   PRIVATE ${AVX_COMPILE_OPTIONS}
+          ${MUJOCO_MATH_COMPILE_OPTIONS}
+          ${MUJOCO_OUTLINE_ATOMICS_OPTION}
           ${MUJOCO_MACOS_COMPILE_OPTIONS}
           ${EXTRA_COMPILE_OPTIONS}
           ${MUJOCO_CXX_FLAGS}

@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-#include <mujoco/mujoco.h>
+#include <mujoco/mjmodel.h>
 #include <mujoco/mjspec.h>
 #include "user/user_util.h"
 #include "xml/xml_base.h"
@@ -31,8 +31,9 @@ class mjXReader : public mjXBase {
   mjXReader();                     // constructor
   virtual ~mjXReader() = default;  // destructor
 
-  void Parse(tinyxml2::XMLElement* root, const mjVFS* vfs = nullptr);  // parse XML document
-  void PrintSchema(std::stringstream& str, bool html, bool pad);       // print text or HTML schema
+  void Parse(tinyxml2::XMLElement* root,
+             const mjVFS*          vfs = nullptr) override;       // parse XML document
+  void PrintSchema(std::stringstream& str, bool html, bool pad);  // print text or HTML schema
 
   void                          SetModelFileDir(const std::string& modelfiledir);
   const mujoco::user::FilePath& ModelFileDir() const { return modelfiledir_; }
@@ -100,8 +101,8 @@ class mjXReader : public mjXBase {
   void OneFlexcomp(tinyxml2::XMLElement* elem, mjsBody* pbody, mjsFrame* pframe, const mjVFS* vfs);
   void OnePlugin(tinyxml2::XMLElement* elem, mjsPlugin* plugin);
 
-  mjXSchema         schema;                                   // schema used for validation
-  const mjsDefault* GetClass(tinyxml2::XMLElement* section);  // get default class name
+  static const mjXSchema& Schema();  // shared schema used for validation
+  const mjsDefault*       GetClass(tinyxml2::XMLElement* section);  // get default class name
 
   bool readingdefaults;  // true while reading defaults
 

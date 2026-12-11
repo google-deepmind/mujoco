@@ -1,0 +1,195 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="Paperclip unwrapping">
+  <compiler autolimits="true"/>
+  <option timestep="0.0005" integrator="discrete" solver="Newton" tolerance="1e-7" gravity="0 0 -9.81">
+    <flag ipc="enable"/>
+  </option>
+
+  <visual>
+    <global elevation="-52" azimuth="90"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <quality shadowsize="4096"/>
+    <map stiffness="700" fogstart="1" fogend="15" zfar="40" haze="0.5"/>
+    <headlight ambient="0.14 0.14 0.14" diffuse="0.30 0.30 0.30" specular="0.12 0.12 0.12"/>
+  </visual>
+
+  <statistic meansize="0.003" center="0.010 -0.016 0.022" extent="0.145"/>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.35 0.48 0.65" rgb2="0.06 0.08 0.12" width="512" height="512"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1=".18 .22 .28" rgb2=".23 .28 .35" width="100" height="100"/>
+    <material name="grid" texture="grid" texrepeat="24 24" texuniform="true" reflectance="0.05"/>
+    <material name="vise_mat" rgba="0.22 0.25 0.30 1" specular="0.35" shininess="0.35" metallic="0.50" roughness="0.45"/>
+    <material name="jaw_mat" rgba="0.36 0.40 0.46 1" specular="0.45" shininess="0.45" metallic="0.60" roughness="0.38"/>
+    <material name="pin_mat" rgba="0.90 0.66 0.22 1" specular="0.92" shininess="0.85" metallic="0.85" roughness="0.18"/>
+    <material name="spring_steel" rgba="0.24 0.64 1.00 1" specular="0.95" shininess="0.90" metallic="0.80" roughness="0.15"/>
+    <material name="mild_steel" rgba="0.92 0.94 0.97 1" specular="0.96" shininess="0.94" metallic="0.92" roughness="0.12"/>
+  </asset>
+
+  <default>
+    <default class="vise">
+      <geom material="vise_mat" contype="0" conaffinity="0"/>
+    </default>
+    <default class="vise_jaw">
+      <geom material="jaw_mat" contype="0" conaffinity="0"/>
+    </default>
+    <default class="arm">
+      <geom material="vise_mat" contype="0" conaffinity="0"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="key" pos="0.25 -0.45 0.90" dir="-0.22 0.42 -0.88" cutoff="35" softness="1"
+           diffuse=".85 .82 .78" ambient=".16 .16 .16" specular=".30 .28 .26"/>
+    <light name="rim" type="directional" pos="-0.4 0.7 0.7" dir="0.35 -0.70 -0.60" castshadow="false"
+           diffuse=".26 .30 .38" specular=".18 .20 .26"/>
+    <geom name="table" type="plane" size="0 0 1" material="grid"/>
+
+    <!-- elastic_clip sleek vise block gripping ONLY outer back leg (x = 15..28.5 mm, y = +6.3 mm, z = 28 mm) -->
+    <geom class="vise" type="box" pos="-0.054200 0.0122 0.0135" size="0.0070 0.0056 0.0135"/>
+    <geom class="vise_jaw" type="box" pos="-0.054200 0.0094 0.0294" size="0.0070 0.0034 0.0018"/>
+    <geom class="vise_jaw" type="box" pos="-0.054200 0.0094 0.0266" size="0.0070 0.0034 0.0014"/>
+
+    <!-- elastic_clip visible machined linear guide rail & stanchions bolted to tabletop cleanly below clip (z=10 mm) -->
+    <geom class="arm" type="cylinder" fromto="-0.069953 0.008222 0.010 0.000953 -0.055822 0.010" size="0.0016"/>
+    <geom class="vise" type="cylinder" pos="-0.069953 0.008222 0.005" size="0.0026 0.005"/>
+    <geom class="vise" type="cylinder" pos="0.000953 -0.055822 0.005" size="0.0026 0.005"/>
+
+    <!-- elastic_clip paperclip (real steel wire, full IPC self-collision & pin contact) -->
+    <flexcomp name="elastic_clip" type="direct" dim="1" radius="0.00048" mass="0.000700"
+              material="spring_steel" point="
+              -0.069500 0.006300 0.028000 -0.067821 0.006300 0.028000 -0.066143 0.006300
+              0.028000 -0.064464 0.006300 0.028000 -0.062786 0.006300 0.028000 -0.061107
+              0.006300 0.028000 -0.059429 0.006300 0.028000 -0.057750 0.006300 0.028000
+              -0.056071 0.006300 0.028000 -0.054393 0.006300 0.028000 -0.052714 0.006300
+              0.028000 -0.051036 0.006300 0.028000 -0.049357 0.006300 0.028000 -0.047679
+              0.006300 0.028000 -0.046000 0.006300 0.028000 -0.044053 0.005992 0.028000
+              -0.042297 0.005097 0.028000 -0.040903 0.003703 0.028000 -0.040008 0.001947
+              0.028000 -0.039700 0.000000 0.028000 -0.040008 -0.001947 0.028000 -0.040903
+              -0.003703 0.028000 -0.042297 -0.005097 0.028000 -0.044053 -0.005992 0.028000
+              -0.046000 -0.006300 0.028000 -0.047929 -0.006300 0.028000 -0.049857 -0.006300
+              0.028000 -0.051786 -0.006300 0.028000 -0.053714 -0.006300 0.028000 -0.055643
+              -0.006300 0.028000 -0.057571 -0.006300 0.028000 -0.059500 -0.006300 0.028000
+              -0.061429 -0.006300 0.028000 -0.063357 -0.006300 0.028000 -0.065286 -0.006300
+              0.028000 -0.067214 -0.006300 0.028000 -0.069143 -0.006300 0.028000 -0.071071
+              -0.006300 0.028000 -0.073000 -0.006300 0.028000 -0.074607 -0.005980 0.028000
+              -0.075970 -0.005070 0.028000 -0.076880 -0.003707 0.028000 -0.077200 -0.002100
+              0.028000 -0.076880 -0.000493 0.028000 -0.075970 0.000870 0.028000 -0.074607
+              0.001780 0.028000 -0.073000 0.002100 0.028000 -0.070960 0.002100 0.028000
+              -0.068920 0.002100 0.028000 -0.066880 0.002100 0.028000 -0.064840 0.002100
+              0.028000 -0.062800 0.002100 0.028000 -0.060760 0.002100 0.028000 -0.058720
+              0.002100 0.028000 -0.056680 0.002100 0.028000 -0.054640 0.002100 0.028000
+              -0.052600 0.002100 0.028000 -0.051366 0.001699 0.028000 -0.050603 0.000649
+              0.028000 -0.050603 -0.000649 0.028000 -0.051366 -0.001699 0.028000 -0.052600
+              -0.002100 0.028000 -0.054750 -0.002100 0.028000 -0.056900 -0.002100 0.028000
+              -0.059050 -0.002100 0.028000 -0.061200 -0.002100 0.028000 -0.063350 -0.002100
+              0.028000 -0.065500 -0.002100 0.028000" element="
+              0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15 16 16 17
+              17 18 18 19 19 20 20 21 21 22 22 23 23 24 24 25 25 26 26 27 27 28 28 29 29 30 30
+              31 31 32 32 33 33 34 34 35 35 36 36 37 37 38 38 39 39 40 40 41 41 42 42 43 43 44
+              44 45 45 46 46 47 47 48 48 49 49 50 50 51 51 52 52 53 53 54 54 55 55 56 56 57 57
+              58 58 59 59 60 60 61 61 62 62 63 63 64 64 65 65 66 66 67">
+      <pin id="5 6 7 8 9 10 11 12 13"/>
+      <contact condim="1" selfcollide="auto" friction="0.05"/>
+      <edge equality="true" solref="0.001 1" solimp="0.999 0.9999 0.00002"/>
+      <elasticity young="2e11" poisson="0.3" damping="0.008" />
+    </flexcomp>
+
+    <!-- elastic_clip 1-DOF linear slider carriage carrying the vertical brass IPC flex pin -->
+    <body name="elastic_clip_pusher" pos="-0.065500 0.004200 0.010">
+      <joint name="elastic_clip_slide" type="slide" axis="0.742103 -0.670286 0" range="-0.002 0.083546"
+             stiffness="2800" springref="0.103546" damping="1000"/>
+      <geom class="vise_jaw" type="cylinder" pos="0 0 0" size="0.0030 0.0022" mass="0.025"/>
+    </body>
+
+
+    <!-- plastic_clip sleek vise block gripping ONLY outer back leg (x = 15..28.5 mm, y = +6.3 mm, z = 28 mm) -->
+    <geom class="vise" type="box" pos="0.045800 0.0122 0.0135" size="0.0070 0.0056 0.0135"/>
+    <geom class="vise_jaw" type="box" pos="0.045800 0.0094 0.0294" size="0.0070 0.0034 0.0018"/>
+    <geom class="vise_jaw" type="box" pos="0.045800 0.0094 0.0266" size="0.0070 0.0034 0.0014"/>
+
+    <!-- plastic_clip visible machined linear guide rail & stanchions bolted to tabletop cleanly below clip (z=10 mm) -->
+    <geom class="arm" type="cylinder" fromto="0.030047 0.008222 0.010 0.100953 -0.055822 0.010" size="0.0016"/>
+    <geom class="vise" type="cylinder" pos="0.030047 0.008222 0.005" size="0.0026 0.005"/>
+    <geom class="vise" type="cylinder" pos="0.100953 -0.055822 0.005" size="0.0026 0.005"/>
+
+    <!-- plastic_clip paperclip (real steel wire, full IPC self-collision & pin contact) -->
+    <flexcomp name="plastic_clip" type="direct" dim="1" radius="0.00048" mass="0.000700"
+              material="mild_steel" point="
+              0.030500 0.006300 0.028000 0.032179 0.006300 0.028000 0.033857 0.006300 0.028000
+              0.035536 0.006300 0.028000 0.037214 0.006300 0.028000 0.038893 0.006300 0.028000
+              0.040571 0.006300 0.028000 0.042250 0.006300 0.028000 0.043929 0.006300 0.028000
+              0.045607 0.006300 0.028000 0.047286 0.006300 0.028000 0.048964 0.006300 0.028000
+              0.050643 0.006300 0.028000 0.052321 0.006300 0.028000 0.054000 0.006300 0.028000
+              0.055947 0.005992 0.028000 0.057703 0.005097 0.028000 0.059097 0.003703 0.028000
+              0.059992 0.001947 0.028000 0.060300 0.000000 0.028000 0.059992 -0.001947 0.028000
+              0.059097 -0.003703 0.028000 0.057703 -0.005097 0.028000 0.055947 -0.005992
+              0.028000 0.054000 -0.006300 0.028000 0.052071 -0.006300 0.028000 0.050143
+              -0.006300 0.028000 0.048214 -0.006300 0.028000 0.046286 -0.006300 0.028000
+              0.044357 -0.006300 0.028000 0.042429 -0.006300 0.028000 0.040500 -0.006300
+              0.028000 0.038571 -0.006300 0.028000 0.036643 -0.006300 0.028000 0.034714
+              -0.006300 0.028000 0.032786 -0.006300 0.028000 0.030857 -0.006300 0.028000
+              0.028929 -0.006300 0.028000 0.027000 -0.006300 0.028000 0.025393 -0.005980
+              0.028000 0.024030 -0.005070 0.028000 0.023120 -0.003707 0.028000 0.022800
+              -0.002100 0.028000 0.023120 -0.000493 0.028000 0.024030 0.000870 0.028000 0.025393
+              0.001780 0.028000 0.027000 0.002100 0.028000 0.029040 0.002100 0.028000 0.031080
+              0.002100 0.028000 0.033120 0.002100 0.028000 0.035160 0.002100 0.028000 0.037200
+              0.002100 0.028000 0.039240 0.002100 0.028000 0.041280 0.002100 0.028000 0.043320
+              0.002100 0.028000 0.045360 0.002100 0.028000 0.047400 0.002100 0.028000 0.048634
+              0.001699 0.028000 0.049397 0.000649 0.028000 0.049397 -0.000649 0.028000 0.048634
+              -0.001699 0.028000 0.047400 -0.002100 0.028000 0.045250 -0.002100 0.028000
+              0.043100 -0.002100 0.028000 0.040950 -0.002100 0.028000 0.038800 -0.002100
+              0.028000 0.036650 -0.002100 0.028000 0.034500 -0.002100 0.028000" element="
+              0 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11 11 12 12 13 13 14 14 15 15 16 16 17
+              17 18 18 19 19 20 20 21 21 22 22 23 23 24 24 25 25 26 26 27 27 28 28 29 29 30 30
+              31 31 32 32 33 33 34 34 35 35 36 36 37 37 38 38 39 39 40 40 41 41 42 42 43 43 44
+              44 45 45 46 46 47 47 48 48 49 49 50 50 51 51 52 52 53 53 54 54 55 55 56 56 57 57
+              58 58 59 59 60 60 61 61 62 62 63 63 64 64 65 65 66 66 67">
+      <pin id="5 6 7 8 9 10 11 12 13"/>
+      <contact condim="1" selfcollide="auto" friction="0.05"/>
+      <edge equality="true" solref="0.001 1" solimp="0.999 0.9999 0.00002"/>
+      <elasticity young="2e11" poisson="0.3" damping="0.008" yield="0.0018"/>
+    </flexcomp>
+
+    <!-- plastic_clip 1-DOF linear slider carriage carrying the vertical brass IPC flex pin -->
+    <body name="plastic_clip_pusher" pos="0.034500 0.004200 0.010">
+      <joint name="plastic_clip_slide" type="slide" axis="0.742103 -0.670286 0" range="-0.002 0.083546"
+             stiffness="2800" springref="0.103546" damping="1000"/>
+      <geom class="vise_jaw" type="cylinder" pos="0 0 0" size="0.0030 0.0022" mass="0.025"/>
+    </body>
+
+  </worldbody>
+
+  <deformable>
+
+    <flex name="elastic_clip_pin" dim="1" radius="0.00135" material="pin_mat"
+          body="elastic_clip_pusher elastic_clip_pusher"
+          vertex="0 0 0.002  0 0 0.027"
+          element="0 1">
+      <contact condim="1" friction="0.05"/>
+    </flex>
+
+
+    <flex name="plastic_clip_pin" dim="1" radius="0.00135" material="pin_mat"
+          body="plastic_clip_pusher plastic_clip_pusher"
+          vertex="0 0 0.002  0 0 0.027"
+          element="0 1">
+      <contact condim="1" friction="0.05"/>
+    </flex>
+
+  </deformable>
+</mujoco>

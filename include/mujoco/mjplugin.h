@@ -30,8 +30,8 @@ typedef struct mjResource_ {
   mjVFS* vfs;                                   // pointer to the VFS
   char timestamp[512];                          // timestamp of the resource
   const struct mjpResourceProvider* provider;   // pointer to the provider
-  const char* args;  // resource arguments/hints, URI query format key=val&...
-                     // (optional)
+  const char* args;                             // resource arguments/hints, URI query format
+                                                // key=val&... (optional)
 } mjResource;
 
 // callback for opening a resource, returns zero on failure.
@@ -88,8 +88,8 @@ typedef int (*mjfCanDecode)(const mjResource* resource);
 
 // the struct defining the decoder plugin's interface
 typedef struct mjpDecoder {
-  const char* content_type;
-  const char* extension;
+  const char* content_type;  // MIME content type (optional if extension is set)
+  const char* extension;     // pipe-separated extensions (optional if content_type is set)
   // user-facing functions
   mjfCanDecode can_decode;  // quickly check if this decoder can handle the resource
   mjfDecode decode;         // main decoding function
@@ -99,14 +99,15 @@ typedef struct mjpDecoder {
 
 //---------------------------------- Encoder -------------------------------------------------------
 
+// encode an mjSpec (and optional mjModel) into resource->data; return byte count, or <0 on error
 typedef mjtSize (*mjfEncode)(const mjSpec* s, const mjModel* m, const mjVFS* vfs,
                             mjResource* resource);
 
 typedef struct mjpEncoder {
-  const char* content_type;
-  const char* extension;
-  mjfEncode encode;  //  Function to encode an mjSpec and mjModel to a mjResource.
-  mjfCloseResource close_resource;  // Function to close/free the resource.
+  const char* content_type;         // MIME content type (optional if extension is set)
+  const char* extension;            // pipe-separated extensions (optional if content_type is set)
+  mjfEncode encode;                 // encode an mjSpec and mjModel to an mjResource
+  mjfCloseResource close_resource;  // close/free the resource
 } mjpEncoder;
 
 //---------------------------------- Plugins -------------------------------------------------------
@@ -152,7 +153,7 @@ typedef struct mjpPlugin_ {
   void (*advance)(const mjModel* m, mjData* d, int instance);
 
   // called by mjv_updateScene (optional)
-  void (*visualize)(const mjModel*m, mjData* d, const mjvOption* opt, mjvScene* scn, int instance);
+  void (*visualize)(const mjModel* m, mjData* d, const mjvOption* opt, mjvScene* scn, int instance);
 
   // methods specific to actuators (optional)
 
@@ -179,12 +180,12 @@ typedef struct mjpPlugin_ {
 } mjpPlugin;
 
 typedef struct mjSDF_ {
-  const mjpPlugin** plugin;
-  int* id;
-  mjtSDFType type;
-  mjtNum* relpos;
-  mjtNum* relmat;
-  mjtGeom* geomtype;
+  const mjpPlugin** plugin;       // SDF plugin pointers (1 or 2; NULL entry for built-in/octree)
+  int* id;                        // plugin instance, mesh, or geom ids (1 or 2)
+  mjtSDFType type;                // SDF composition type
+  mjtNum* relpos;                 // translation for y = relmat*x + relpos, sdf[0] -> sdf[1] (3)
+  mjtNum* relmat;                 // rotation matrix for y = relmat*x + relpos (9)
+  mjtGeom* geomtype;              // geom types (1 or 2)
 } mjSDF;
 
 //------------------------------------ Initialization ----------------------------------------------
@@ -196,36 +197,36 @@ typedef struct mjSDF_ {
       static void _mj_init_##n(void)
   #endif
 #elif defined(_MSC_VER)
-    // on x86, symbols are decorated with a leading underscore
-    #ifdef _M_IX86
-      #define LINKER_NAME "__mj_ptr_"
+  // on x86, symbols are decorated with a leading underscore
+  #ifdef _M_IX86
+    #define LINKER_NAME "__mj_ptr_"
+  #else
+    #define LINKER_NAME "_mj_ptr_"
+  #endif
+
+  #pragma section(".CRT$XCU", read)
+
+  #if !defined(mjEXTERNC)
+    #if defined(__cplusplus)
+      #define mjEXTERNC extern "C"
     #else
-      #define LINKER_NAME "_mj_ptr_"
-    #endif
+      #define mjEXTERNC
+    #endif  // defined(__cplusplus)
+  #endif  // !defined(mjEXTERNC)
 
-    #pragma section(".CRT$XCU", read)
-
-    #if !defined(mjEXTERNC)
-      #if defined(__cplusplus)
-        #define mjEXTERNC extern "C"
-      #else
-        #define mjEXTERNC
-      #endif  // defined(__cplusplus)
-    #endif  // !defined(mjEXTERNC)
-
-    #define mjPLUGIN_LIB_INIT(n)                                                          \
-      static void __cdecl _mj_init_##n(void);                                             \
-      /* use mjEXTERNC to prevent C++ name mangling */                                    \
-      /* allocate the function pointer to the .CRT$XCU section of the executable */       \
-      /* functions in this section are executed on startup before calling main() */       \
-      mjEXTERNC __declspec(allocate(".CRT$XCU"))                                          \
-      void (__cdecl * _mj_ptr_##n)(void) = _mj_init_##n;                                  \
-      /* Force the linker to include the pointer symbol */                                \
-      __pragma(comment(linker, "/include:" LINKER_NAME #n))                               \
-      static void __cdecl _mj_init_##n(void)
+  #define mjPLUGIN_LIB_INIT(n)                                                            \
+    static void __cdecl _mj_init_##n(void);                                               \
+    /* use mjEXTERNC to prevent C++ name mangling */                                      \
+    /* allocate the function pointer to the .CRT$XCU section of the executable */         \
+    /* functions in this section are executed on startup before calling main() */         \
+    mjEXTERNC __declspec(allocate(".CRT$XCU"))                                            \
+    void (__cdecl * _mj_ptr_##n)(void) = _mj_init_##n;                                    \
+    /* force the linker to include the pointer symbol */                                  \
+    __pragma(comment(linker, "/include:" LINKER_NAME #n))                                 \
+    static void __cdecl _mj_init_##n(void)
 
 #else
-    #error "Unknown compiler: Plugin registration not supported."
+  #error "Unknown compiler: Plugin registration not supported."
 #endif
 
 // function pointer type for mj_loadAllPluginLibraries callback

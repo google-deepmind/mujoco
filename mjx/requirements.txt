@@ -2,20 +2,13 @@ absl-py==2.1.0 \
     --hash=sha256:526a04eadab8b4ee719ce68f204172ead1027549089702d99b9059f129ff1308
 etils[epath]==1.10.0; python_version >= '3.11' \
     --hash=sha256:0777fe60a234b4c65ca53470fc64f2dd2d0c6bca7fcc623fdaa8d7fa5a317098
-jax==0.11.1; python_version >= '3.13' and (sys_platform != 'darwin' or platform_machine != 'x86_64') \
+jax==0.11.1; python_version >= '3.13' \
     --hash=sha256:72ed60bf85a0b53d0f5b5cd61e37a8b25f369f6f88481feb98ab489894861a82 \
     --hash=sha256:43e0d45b1dac002eca04c2de73298395225dd0d4651e3f573a540eaa18abfd80
-jax==0.5.3; python_version >= '3.11' and python_version < '3.13' and (sys_platform != 'darwin' or platform_machine != 'x86_64') \
+jax==0.5.3; python_version >= '3.11' and python_version < '3.13' \
     --hash=sha256:1483dc237b4f47e41755d69429e8c3c138736716147cd43bb2b99b259d4e3c41 \
     --hash=sha256:f17fcb0fd61dc289394af6ce4de2dada2312f2689bb0d73642c6f026a95fbb2c
-# 0.4.38 is the last Jax release that provides macOS x86-64 wheels, and only up
-# to Python 3.13. Unfortunately, later releases can't readily be built from
-# sources because some dependencies, like jaxlib, don't provide tarballs.
-# Thus, building with Python 3.14+ on macOS x86-64 is disabled in the build
-# scripts; if it's still needed, we'll have to come up with another method.
-jax==0.4.38; python_version >= '3.11' and python_version <= '3.13' and sys_platform == 'darwin' and platform_machine == 'x86_64' \
-    --hash=sha256:78987306f7041ea8500d99df1a17c33ed92620c2268c4c3677fb24e06712be64
-jaxlib==0.11.1; python_version >= '3.13' and (sys_platform != 'darwin' or platform_machine != 'x86_64') \
+jaxlib==0.11.1; python_version >= '3.13' \
     --hash=sha256:384f633331c012491ccd65c38d47cd80d4131f5b3852694766bffa9385ddc9f3 \
     --hash=sha256:47bab3a7da8a818f9e7ddecd4ed815429caa2840eda9e968bb6d33b9d8c52067 \
     --hash=sha256:c3dcec3bb33ebf5c76dc33f962c796652c077edb246464fa32cb1d8fcb6087e6 \
@@ -38,7 +31,7 @@ jaxlib==0.11.1; python_version >= '3.13' and (sys_platform != 'darwin' or platfo
     --hash=sha256:d3945259807c26d231a2b61a63f4b6f1058f6519803b9bcc55ea2f1ae6a13108 \
     --hash=sha256:3bce7f70714ed7e1967b9725e67c0aa3e111ca7e0dc7434c5d7d1e2047a8de26 \
     --hash=sha256:a3064a14d47f03b777454667bc8bf0a7c2d506714fe108adacf734f63cd7a5ae
-jaxlib==0.5.3; python_version >= '3.11' and python_version < '3.13' and (sys_platform != 'darwin' or platform_machine != 'x86_64') \
+jaxlib==0.5.3; python_version >= '3.11' and python_version < '3.13' \
     --hash=sha256:29e1530fc81833216f1e28b578d0c59697654f72ee31c7a44ed7753baf5ac466 \
     --hash=sha256:48ff5c89fb8a0fe04d475e9ddc074b4879a91d7ab68a51cec5cd1e87f81e6c47 \
     --hash=sha256:520665929649f29f7d948d4070dbaf3e032a4c1f7c11f2863eac73320fcee784 \
@@ -51,28 +44,6 @@ jaxlib==0.5.3; python_version >= '3.11' and python_version < '3.13' and (sys_pla
     --hash=sha256:b62bd8b29e5a4f9bfaa57c8daf6e04820b2c994f448f3dec602d64255545e9f2 \
     --hash=sha256:bddf6360377aa1c792e47fd87f307c342e331e5ff3582f940b1bca00f6b4bc73 \
     --hash=sha256:d394dbde4a1c6bd67501cfb29d3819a10b900cb534cc0fc603319f7092f24cfa
-# See note above about macOS x86-64 support.
-jaxlib==0.4.38; python_version >= '3.11' and python_version <= '3.13' and sys_platform == 'darwin' and platform_machine == 'x86_64' \
-    --hash=sha256:55c19b9d3f33a6fc59f644aa5a21fba02639ccdd776cb4a9b5526625f57839ff \
-    --hash=sha256:30b2f52cb50d74734af2f477c2533a7a583e3bb7b2c8acdeb361ee77d940577a \
-    --hash=sha256:ee19c163a8fdf0839d4c18b88a5fbfb4e731ba7c437416d3e5483e570bb764e4 \
-    --hash=sha256:61aeccb9a27c67fdb8450f6357240019cd4511cb9d62a44e4764756d384853ad \
-    --hash=sha256:d6ab745a89d0fb737a36fe1d8b86659e3fffe6ee8303b20651b26193d5edc0ef \
-    --hash=sha256:b67fdeabd6dfed08b7768f3bdffb521160085f8305669bd197beef61d08de08b \
-    --hash=sha256:3fb0eaae7369157afecbead50aaf29e73ffddfa77a2335d721bd9794f3c510e4 \
-    --hash=sha256:43db58c4c427627296366a56c10318e1f00f503690e17f94bb4344293e1995e0 \
-    --hash=sha256:2751ff7037d6a997d0be0e77cc4be381c5a9f9bb8b314edb755c13a6fd969f45 \
-    --hash=sha256:35226968fc9de6873d1571670eac4117f5ed80e955f7a1775204d1044abe16c6 \
-    --hash=sha256:3fefea985f0415816f3bbafd3f03a437050275ef9bac9a72c1314e1644ac57c1 \
-    --hash=sha256:f33bcafe32c97a562ecf6894d7c41674c80c0acdedfa5423d49af51147149874 \
-    --hash=sha256:496f45b0e001a2341309cd0c74af0b670537dced79c168cb230cfcc773f0aa86 \
-    --hash=sha256:dad6c0a96567c06d083c0469fec40f201210b099365bd698be31a6d2ec88fd59 \
-    --hash=sha256:966cdec36cfa978f5b4582bcb4147fe511725b94c1a752dac3a5f52ce46b6fa3 \
-    --hash=sha256:41e55ae5818a882e5789e848f6f16687ac132bcfbb5a5fa114a5d18b78d05f2d \
-    --hash=sha256:6fe326b8af366387dd47ccf312583b2b17fed12712c9b74a648b18a13cbdbabf \
-    --hash=sha256:248cca3771ebf24b070f49701364ceada33e6139445b06c782cca5ac5ad92bf4 \
-    --hash=sha256:2ce77ba8cda9259a4bca97afc1c722e4291a6c463a63f8d372c6edc85117d625 \
-    --hash=sha256:4103db0b3a38a5dc132741237453c24d8547290a22079ba1b577d6c88c95300a
 pip==26.2 \
     --hash=sha256:2d8542afcc84cdd8e846c2b36b2861fad1da376dd98f8e7113e9108a3c331690 \
     --hash=sha256:931c303696af6fa3417112103b1cad26890e5a07eccb5b99783700e33f2b8aad

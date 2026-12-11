@@ -93,7 +93,7 @@ class EnableBit(enum.IntFlag):
   """
 
   INVDISCRETE = mujoco.mjtEnableBit.mjENBL_INVDISCRETE
-  # unsupported: OVERRIDE, ENERGY, FWDINV, ISLAND, DIAGEXACT, SPECULATIVE
+  # unsupported: OVERRIDE, ENERGY, FWDINV, ISLAND, DIAGEXACT, SPECULATIVE, PRIMALNOSLIP
   SLEEP = mujoco.mjtEnableBit.mjENBL_SLEEP
   IPC = mujoco.mjtEnableBit.mjENBL_IPC
 
@@ -193,6 +193,32 @@ class ConeType(enum.IntEnum):
   ELLIPTIC = mujoco.mjtCone.mjCONE_ELLIPTIC  # pyrefly: ignore[bad-assignment]
 
 
+class FricMix(enum.IntEnum):
+  """Friction mixing mode for equal-priority contacts.
+
+  Attributes:
+    MAX: element-wise maximum
+    GEOMETRIC: element-wise geometric mean
+    MIN: element-wise minimum
+  """
+
+  MAX = mujoco.mjtFricMix.mjFRICMIX_MAX  # pyrefly: ignore[bad-assignment]
+  GEOMETRIC = mujoco.mjtFricMix.mjFRICMIX_GEOMETRIC  # pyrefly: ignore[bad-assignment]
+  MIN = mujoco.mjtFricMix.mjFRICMIX_MIN  # pyrefly: ignore[bad-assignment]
+
+
+class SolMix(enum.IntEnum):
+  """Solver parameter mixing rule for equal-priority contact pairs.
+
+  Attributes:
+    AVERAGE: legacy element-wise arithmetic average (min for direct solref)
+    SERIES: viscoelastic series compliance (soft dominates)
+  """
+
+  AVERAGE = mujoco.mjtSolMix.mjSOLMIX_AVERAGE  # pyrefly: ignore[bad-assignment]
+  SERIES = mujoco.mjtSolMix.mjSOLMIX_SERIES  # pyrefly: ignore[bad-assignment]
+
+
 class JacobianType(enum.IntEnum):
   """Type of constraint Jacobian.
 
@@ -258,6 +284,7 @@ class WrapType(enum.IntEnum):
     SITE: pass through site
     SPHERE: wrap around sphere
     CYLINDER: wrap around (infinite) cylinder
+    SPOOL: wind around cylinder on a hinge, any number of turns
   """
 
   JOINT = mujoco.mjtWrap.mjWRAP_JOINT  # pyrefly: ignore[bad-assignment]
@@ -265,6 +292,7 @@ class WrapType(enum.IntEnum):
   SITE = mujoco.mjtWrap.mjWRAP_SITE  # pyrefly: ignore[bad-assignment]
   SPHERE = mujoco.mjtWrap.mjWRAP_SPHERE  # pyrefly: ignore[bad-assignment]
   CYLINDER = mujoco.mjtWrap.mjWRAP_CYLINDER  # pyrefly: ignore[bad-assignment]
+  SPOOL = mujoco.mjtWrap.mjWRAP_SPOOL  # pyrefly: ignore[bad-assignment]
 
 
 class TrnType(enum.IntEnum):
@@ -516,11 +544,13 @@ class Option(PyTreeNode):
   wind: jax.Array
   jacobian: JacobianType
   cone: ConeType
+  fricmix: FricMix
   disableflags: DisableBit
   enableflags: int
   integrator: IntegratorType
   solver: SolverType
   timestep: jax.Array
+  solmix: SolMix
   _impl: Union[OptionJAX, mjxw_types.OptionWarp]
 
 
@@ -549,6 +579,7 @@ class ModelJAX(PyTreeNode):
   geom_rbound_hfield: np.ndarray
   mesh_convex: Tuple[ConvexMesh, ...]
   tendon_hasfrictionloss: np.ndarray
+  tendon_iscable: np.ndarray
   wrap_inside_maxiter: int
   wrap_inside_tolerance: float
   wrap_inside_z_init: float
@@ -732,7 +763,6 @@ class Model(PyTreeNode):
   geom_group: np.ndarray
   geom_matid: jax.Array
   geom_priority: np.ndarray
-  geom_solmix: jax.Array
   geom_solref: jax.Array
   geom_solimp: jax.Array
   geom_size: jax.Array
@@ -743,12 +773,12 @@ class Model(PyTreeNode):
   geom_friction: jax.Array
   geom_margin: jax.Array
   geom_gap: jax.Array
-  geom_fluid: np.ndarray
+  geom_fluid: jax.Array
   geom_rgba: jax.Array
   site_type: np.ndarray
   site_bodyid: np.ndarray
   site_sameframe: np.ndarray
-  site_size: np.ndarray
+  site_size: jax.Array
   site_pos: jax.Array
   site_quat: jax.Array
   cam_mode: np.ndarray
@@ -761,7 +791,7 @@ class Model(PyTreeNode):
   cam_mat0: jax.Array
   cam_fovy: jax.Array
   cam_resolution: np.ndarray
-  cam_sensorsize: np.ndarray
+  cam_sensorsize: jax.Array
   cam_intrinsic: jax.Array
   light_mode: np.ndarray
   light_type: jax.Array
@@ -864,7 +894,7 @@ class Model(PyTreeNode):
   tendon_invweight0: jax.Array
   wrap_type: np.ndarray
   wrap_objid: np.ndarray
-  wrap_prm: np.ndarray
+  wrap_prm: jax.Array
   actuator_trntype: np.ndarray
   actuator_dyntype: np.ndarray
   actuator_gaintype: np.ndarray
@@ -897,7 +927,7 @@ class Model(PyTreeNode):
   sensor_intprm: np.ndarray
   sensor_dim: np.ndarray
   sensor_adr: np.ndarray
-  sensor_cutoff: np.ndarray
+  sensor_cutoff: jax.Array
   numeric_adr: np.ndarray
   numeric_data: np.ndarray
   tuple_adr: np.ndarray

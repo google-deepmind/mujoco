@@ -966,7 +966,12 @@ Compute actuator force qfrc_actuator.
 
 .. mujoco-include:: mj_fwdAcceleration
 
-Add up all non-constraint forces, compute qacc_smooth.
+Add up all non-constraint forces into ``qfrc_smooth`` and compute the unconstrained acceleration ``qacc_smooth``.
+
+:ref:`mj_forward` and :ref:`mj_step` do not compute ``qacc_smooth`` or ``efc_b`` on constrained
+:ref:`discrete<geIntegration>` Newton and CG steps (see :ref:`Warmstart<soWarmstart>`) and set both to zero. To get
+``qacc_smooth`` in that case, call :ref:`mj_fwdAcceleration` after :ref:`mj_forward`; it always computes it (and
+``efc_b`` is then ``J * qacc_smooth - efc_aref``, e.g., via :ref:`mj_mulJacVec`).
 
 .. _mj_fwdConstraint:
 
@@ -1040,7 +1045,7 @@ Apply the analytical formula for inverse constraint dynamics.
 
 .. mujoco-include:: mj_compareFwdInv
 
-Compare forward and inverse dynamics, save results in fwdinv.
+Compare forward and inverse dynamics, save results in solver_fwdinv.
 
 .. _Subcomponents:
 
@@ -1164,7 +1169,7 @@ Compute flex-related quantities.
 
 .. mujoco-include:: mj_tendon
 
-Compute tendon lengths, velocities and moment arms.
+Compute tendon lengths and moment arms.
 
 .. _mj_transmission:
 
@@ -1336,7 +1341,8 @@ Find constraint islands.
 
 .. mujoco-include:: mj_projectConstraint
 
-Compute inverse constraint inertia efc_AR.
+Compute efc_Y (dual or diagexact), efc_diagA (diagexact),
+and inverse constraint inertia efc_AR (dual).
 
 .. _mj_referenceConstraint:
 
@@ -1354,7 +1360,7 @@ Compute efc_vel, efc_aref.
 
 .. mujoco-include:: mj_constraintUpdate
 
-Compute ``efc_state``, ``efc_force``, ``qfrc_constraint``, and (optionally) cone Hessians.
+Compute ``efc_state``, ``efc_force``, and ``qfrc_constraint``.
 If ``cost`` is not ``NULL``, set ``*cost = s(jar)`` where ``jar = Jac*qacc - aref``.
 
 *Nullable:* ``cost``
@@ -1655,7 +1661,7 @@ Check if file exists in VFS; return 1: exists, 0: not found.
 
 .. mujoco-include:: mj_deleteVFS
 
-Delete all files from VFS and deallocates VFS internal memory.
+Delete all files from VFS and deallocate VFS internal memory.
 
 .. _Assetcache:
 
@@ -1990,7 +1996,7 @@ Mark a new frame on the mjData stack.
 
 .. mujoco-include:: mj_freeStack
 
-Free the current mjData stack frame. All pointers returned by mj_stackAlloc since the last call
+Free the current mjData stack frame. All pointers returned by mj_stackAlloc* since the last call
 to mj_markStack must no longer be used afterwards.
 
 .. _mj_stackAllocByte:
@@ -2103,7 +2109,7 @@ Activate plugin; return 0 on success.
 
 .. mujoco-include:: mjs_setDeepCopy
 
-Turn deep copy on or off attach; return 0 on success.
+Turn deep copy on or off during attach; return 0 on success.
 
 .. _Errorandmemory:
 
@@ -2325,7 +2331,7 @@ Get number of warnings accumulated in the spec.
 
 .. mujoco-include:: mjs_getWarning
 
-Get the i-th warning message (returns nullptr if index out of bounds).
+Get the index-th warning message (return NULL if index is out of bounds).
 
 .. _Miscellaneous:
 
@@ -2715,7 +2721,7 @@ Copy perturb pos,quat from selected body; set scale for perturbation.
 
 .. mujoco-include:: mjv_applyPerturbPose
 
-Set perturb pos,quat in d->mocap when selected body is mocap, and in d->qpos otherwise.
+Set perturb pos,quat in d->mocap_pos, d->mocap_quat for mocap bodies, and in d->qpos otherwise.
 
 Write d->qpos only if flg_paused and subtree root for selected body has free joint.
 
@@ -2744,7 +2750,7 @@ Return the average of two OpenGL cameras.
 
 .. mujoco-include:: mjv_camera2GLCamera
 
-Converts a mjvCamera to a mjvGLCamera.
+Convert an mjvCamera to an mjvGLCamera.
 
 .. _mjv_select:
 
@@ -3072,7 +3078,7 @@ Viewport is in OpenGL framebuffer; client buffer starts at (0,0).
 
 .. mujoco-include:: mjr_blitBuffer
 
-Blit from src viewpoint in current framebuffer to dst viewport in other framebuffer.
+Blit from src viewport in current framebuffer to dst viewport in other framebuffer.
 
 If src, dst have different size and flg_depth==0, color is interpolated with GL_LINEAR.
 
@@ -3363,6 +3369,15 @@ Initializes the mjrfAmbientOcclusionOpts to default values.
 
 Initializes the mjrfRenderOpts to default values.
 
+.. _mjrf_modelRenderOpts:
+
+`mjrf_modelRenderOpts <#mjrf_modelRenderOpts>`__
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mjrf_modelRenderOpts
+
+Configures the rendering options based on the parameters in an mjModel.
+
 .. _mjrf_defaultRenderRequest:
 
 `mjrf_defaultRenderRequest <#mjrf_defaultRenderRequest>`__
@@ -3432,7 +3447,7 @@ Sets the clear color for the renderer.
 
 .. mujoco-include:: mjrf_defaultFrameStats
 
-Initializes the mjrFrameStats to default values.
+Initializes the mjrfFrameStats to default values.
 
 .. _mjrf_getFrameStats:
 
@@ -3441,7 +3456,7 @@ Initializes the mjrFrameStats to default values.
 
 .. mujoco-include:: mjrf_getFrameStats
 
-Returns the stats for the given frame but updating the given `stats_out`.
+Returns the stats for the given frame by updating the given `stats_out`.
 
 .. _mjrf_defaultTextureConfig:
 
@@ -4171,7 +4186,7 @@ Signed Distance Functions
 
 .. mujoco-include:: mjc_getSDF
 
-get sdf from geom id
+Get SDF plugin from geom id.
 
 .. _mjc_distance:
 
@@ -4180,7 +4195,7 @@ get sdf from geom id
 
 .. mujoco-include:: mjc_distance
 
-signed distance function
+Signed distance function.
 
 .. _mjc_gradient:
 
@@ -4189,7 +4204,7 @@ signed distance function
 
 .. mujoco-include:: mjc_gradient
 
-gradient of sdf
+Gradient of signed distance function.
 
 .. _Plugins-api:
 
@@ -4311,7 +4326,8 @@ Globally register a decoder. This function is thread-safe.
 
 If an identical mjpDecoder is already registered, this function does nothing.
 
-If a non-identical mjpDecoder with the same name is already registered, an mju_error is raised.
+If a non-identical mjpDecoder with the same content_type or extension is already registered,
+an mju_error is raised.
 
 .. _mjp_defaultDecoder:
 
@@ -4344,7 +4360,8 @@ Globally register an encoder. This function is thread-safe.
 
 If an identical mjpEncoder is already registered, this function does nothing.
 
-If a non-identical mjpEncoder with the same name is already registered, an mju_error is raised.
+If a non-identical mjpEncoder with the same content_type or extension is already registered,
+an mju_error is raised.
 
 .. _mjp_defaultEncoder:
 
@@ -4976,7 +4993,7 @@ Set res = 0.
 
 .. mujoco-include:: mju_copy3
 
-Set res = vec.
+Set res = data.
 
 .. _mju_scl3:
 
@@ -5129,7 +5146,7 @@ Set res = (1,0,0,0).
 
 .. mujoco-include:: mju_copy4
 
-Set res = vec.
+Set res = data.
 
 .. _mju_normalize4:
 
@@ -5718,38 +5735,72 @@ Eigenvalue decomposition of symmetric 3x3 matrix, mat = eigvec * diag(eigval) * 
 
 .. mujoco-include:: mju_boxQP
 
-Minimize :math:`\tfrac{1}{2} x^T H x + x^T g \quad \text{s.t.} \quad l \le x \le u`, return rank or -1 if failed.
+Solve the box-constrained quadratic program
+
+.. math::
+   \min_x \; \tfrac{1}{2} x^T H x + x^T g \quad \text{s.t.} \quad l \le x \le u
+
+Return the rank of the unconstrained subspace, or -1 on failure.
 
 inputs:
-  ``n``           - problem dimension
+  .. list-table::
+     :width: 85%
+     :widths: 15 20 65
+     :header-rows: 1
+     :align: left
 
-  ``H``           - SPD matrix                ``n*n``
+     * - Argument
+       - Size
+       - Description
+     * - ``n``
+       -
+       - Problem dimension.
+     * - ``H``
+       - :math:`n \times n`
+       - Symmetric positive definite matrix :math:`H`.
+     * - ``g``
+       - :math:`n`
+       - Bias vector :math:`g`.
+     * - ``lower``
+       - :math:`n`
+       - Lower bounds :math:`l` on :math:`x`. Optional.
+     * - ``upper``
+       - :math:`n`
+       - Upper bounds :math:`u` on :math:`x`. Optional.
+     * - ``res``
+       - :math:`n`
+       - Initial value of :math:`x`, used to warmstart the solver.
 
-  ``g``           - bias vector               ``n``
+outputs:
+  .. list-table::
+     :width: 85%
+     :widths: 15 20 65
+     :header-rows: 1
+     :align: left
 
-  ``lower``       - lower bounds              ``n``
-
-  ``upper``       - upper bounds              ``n``
-
-  ``res``         - solution warmstart        ``n``
-
-return value:
-  ``nfree <= n``  - rank of unconstrained subspace, -1 if failure
-
-outputs (required):
-  ``res``         - solution                  ``n``
-
-  ``R``           - subspace Cholesky factor  ``nfree*nfree``,    allocated: ``n*(n+7)``
-
-outputs (optional):
-  ``index``       - set of free dimensions    ``nfree``,          allocated: ``n``
+     * - Argument
+       - Size
+       - Description
+     * - ``res``
+       - :math:`n`
+       - Solution :math:`x`.
+     * - ``R``
+       - :math:`n_{free} \times n_{free}`
+       - Cholesky factor of the unconstrained subspace. Allocated size :math:`n (n + 7)`.
+     * - ``index``
+       - :math:`n_{free}`
+       - Integer array, the set of free dimensions. Allocated size :math:`n`. Optional.
+     * - return value
+       -
+       - Rank :math:`n_{free} \le n` of the unconstrained subspace, or -1 on failure.
 
 notes:
-  The initial value of ``res`` is used to warmstart the solver.
-  ``R`` must have allocated size ``n*(n+7)``, but only ``nfree*nfree`` values are used as output.
-  ``index`` (if given) must have allocated size ``n``, but only ``nfree`` values are used as output.
+  ``R`` must have allocated size :math:`n (n + 7)`, but only :math:`n_{free} \times n_{free}` values are used as
+  output. ``index`` (if given) must have allocated size :math:`n`, but only :math:`n_{free}` values are used as output.
+
   The convenience function :ref:`mju_boxQPmalloc` allocates the required data structures.
-  Only the lower triangles of H and R are read from and written to, respectively.
+
+  Only the lower triangles of :math:`H` and ``R`` are read from and written to, respectively.
 
 .. _mju_boxQPmalloc:
 
@@ -5761,6 +5812,133 @@ notes:
 Allocate heap memory for box-constrained Quadratic Program.
 As in :ref:`mju_boxQP`, ``index``, ``lower``, and ``upper`` are optional.
 Free all pointers with ``mju_free()``.
+
+.. _mju_QP:
+
+`mju_QP <#mju_QP>`__
+~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mju_QP
+
+Solve the quadratic program
+
+.. math::
+   \min_x \; \tfrac{1}{2} x^T H x + x^T g \quad \text{s.t.} \quad l \le x \le u, \quad l_A \le A x \le u_A
+
+with a dual active-set method. Return the number of active constraints, or a negative value on failure.
+
+inputs:
+  .. list-table::
+     :width: 90%
+     :widths: 20 15 65
+     :header-rows: 1
+     :align: left
+
+     * - Argument
+       - Size
+       - Description
+     * - ``n``
+       -
+       - Number of variables.
+     * - ``m``
+       -
+       - Number of rows of :math:`A`.
+     * - ``H``
+       - :math:`n \times n`
+       - Positive semidefinite matrix :math:`H`.
+     * - ``g``
+       - :math:`n`
+       - Bias vector :math:`g`.
+     * - ``lower``
+       - :math:`n`
+       - Lower bounds :math:`l` on :math:`x`. Optional.
+     * - ``upper``
+       - :math:`n`
+       - Upper bounds :math:`u` on :math:`x`. Optional.
+     * - ``A``
+       - :math:`m \times n`
+       - Constraint matrix :math:`A`. Optional.
+     * - ``alower``
+       - :math:`m`
+       - Lower bounds :math:`l_A` on :math:`A x`. Optional.
+     * - ``aupper``
+       - :math:`m`
+       - Upper bounds :math:`u_A` on :math:`A x`. Optional.
+     * - ``threshold``
+       - :math:`n + m`
+       - Multiplier thresholds of soft constraints. Optional.
+     * - ``compliance``
+       - :math:`n + m`
+       - Constraint compliances, positive for soft constraints. Optional.
+     * - ``active``
+       - :math:`n + m`
+       - Integer array, the active set used to warmstart the solver. Optional.
+     * - ``work``
+       - see below
+       - Workspace. Optional.
+
+outputs:
+  .. list-table::
+     :width: 90%
+     :widths: 20 15 65
+     :header-rows: 1
+     :align: left
+
+     * - Argument
+       - Size
+       - Description
+     * - ``res``
+       - :math:`n`
+       - Solution :math:`x`.
+     * - ``dual``
+       - :math:`n + m`
+       - Constraint multipliers :math:`\lambda`. Optional.
+     * - ``active``
+       - :math:`n + m`
+       - Integer array, the constraint states. Optional.
+     * - return value
+       -
+       - | Number of active constraints, or
+         | -1: :math:`H` is not positive semidefinite
+         | -2: constraints are infeasible
+         | -3: objective is unbounded on the feasible set
+         | -4: iteration limit reached
+
+notes:
+  Constraints are the :math:`n` bounds on :math:`x` followed by the :math:`m` rows of :math:`A`. This is the order of
+  ``dual``, ``active``, ``threshold`` and ``compliance``, so that :math:`\lambda = (\lambda_x, \lambda_A)`.
+
+  A bound with absolute value :ref:`mjMAXVAL<glNumeric>` or larger is ignored. Equal lower and upper bounds define an
+  equality constraint.
+
+  A positive multiplier corresponds to an upper bound and a negative one to a lower bound, so that at the solution
+  :math:`H x + g + \lambda_x + A^T \lambda_A = 0`.
+
+  Constraint states are 0: inactive, ±1: holds at its upper/lower bound, ±2: yields.
+
+  A constraint with positive ``compliance`` is soft. It holds exactly while the absolute value of its multiplier is
+  below its threshold :math:`w`. Beyond that it yields, and is violated by :math:`c \, (|\lambda| - w)`, where
+  :math:`c` is its compliance. This is the minimizer of the penalty :math:`w s + s^2 / (2 c)` on the violation
+  :math:`s`. A zero threshold gives a quadratic penalty. A large compliance approaches the exact
+  :math:`\ell_1` penalty: the constraint yields with constant force. Problems where all constraints are soft are
+  always feasible.
+
+  Nonzero values of ``active`` are used to warmstart the solver. Passing the states returned by a previous call
+  speeds up the solution of a sequence of similar problems.
+
+  On failure, ``res`` is the unconstrained minimum corrected by the multipliers found so far.
+
+  Only the lower triangle of :math:`H` is read.
+
+  :math:`H` can be singular, in which case a proximal term is added and iterated to convergence. This includes linear
+  programs, where :math:`H = 0`. If the objective is unbounded on the feasible set, this is detected when a step of the
+  proximal iteration has no curvature, decreases the objective and approaches no bound.
+
+  The method follows the dual active-set approach of
+  `Arnström, Bemporad and Axehill (2022) <https://arxiv.org/abs/2103.16236>`__.
+
+  ``work`` (if given) must have allocated size :math:`n^2 + (n+m)(2n+m+13)`. If not given, a smaller workspace is
+  allocated internally.
 
 .. _Attachment:
 
@@ -6100,7 +6278,7 @@ Set actuator to velocity servo; return error if any.
 
 .. mujoco-include:: mjs_setToOrientation
 
-Set actuator to orientation servo.
+Set actuator to orientation servo; return error if any.
 
 .. _mjs_setToPID:
 
@@ -6109,7 +6287,7 @@ Set actuator to orientation servo.
 
 .. mujoco-include:: mjs_setToPID
 
-Set actuator to PID controller.
+Set actuator to PID controller; return error if any.
 
 .. _mjs_setToDamper:
 
@@ -6118,7 +6296,7 @@ Set actuator to PID controller.
 
 .. mujoco-include:: mjs_setToDamper
 
-Set actuator to activate damper; return error if any.
+Set actuator to active damper; return error if any.
 
 .. _mjs_setToCylinder:
 
@@ -6136,7 +6314,7 @@ Set actuator to hydraulic or pneumatic cylinder; return error if any.
 
 .. mujoco-include:: mjs_setToMuscle
 
-Set actuator to muscle; return error if any.a
+Set actuator to muscle; return error if any.
 
 .. _mjs_setToAdhesion:
 
@@ -6221,7 +6399,7 @@ Add material.
 .. mujoco-include:: mjs_makeMesh
 
 Generate a built-in procedural mesh of type :ref:`mjtMeshBuiltin` with the given parameters. Returns 0 on success; on
-failure, returns a nonzero value and sets the error of the spec. The parameters of the sphere, hemisphere, cone,
+failure, returns -1 and sets the error of the spec. The parameters of the sphere, hemisphere, cone,
 supersphere, supertorus, wedge and plate types are those of the corresponding :ref:`mesh/builtin<asset-mesh-builtin>`
 attribute. The procedural types below generate the same shapes as the corresponding :ref:`flexcomp<body-flexcomp>`
 types; their nodes are stored in double precision in ``usernode``.
@@ -6250,7 +6428,7 @@ Find and get utilities
 
 .. mujoco-include:: mjs_getSpec
 
-Get spec from body.
+Get spec from element.
 
 .. _mjs_getOriginSpec:
 
@@ -6259,8 +6437,9 @@ Get spec from body.
 
 .. mujoco-include:: mjs_getOriginSpec
 
-get spec that originally defined an element
-contrary to mjs_getSpec, this does not change after attachment
+Get spec that originally defined an element.
+
+Contrary to mjs_getSpec, this does not change after attachment.
 
 .. _mjs_getCompiler:
 
@@ -6424,7 +6603,7 @@ Get wrapped element in tendon path.
 
 .. mujoco-include:: mjs_getWrapSideSite
 
-Get wrapped element side site in tendon path if it has one, nullptr otherwise.
+Get wrapped element side site in tendon path if it has one, NULL otherwise.
 
 .. _mjs_getWrapDivisor:
 
@@ -6433,7 +6612,7 @@ Get wrapped element side site in tendon path if it has one, nullptr otherwise.
 
 .. mujoco-include:: mjs_getWrapDivisor
 
-Get divisor of mjsWrap wrapping a puller.
+Get divisor of mjsWrap wrapping a pulley.
 
 .. _mjs_getWrapCoef:
 

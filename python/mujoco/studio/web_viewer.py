@@ -45,7 +45,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, NamedTuple
 import webbrowser
 import zlib
 
@@ -71,9 +71,7 @@ _MODEL_EXTENSIONS = ('.xml', '.urdf', '.mjb', '.mjz', '.zip')
 _STATE_FRAME_PERIOD = 1.0 / 60.0
 
 _THEMES = {
-    'light': ux.GuiTheme.LIGHT,
-    'dark': ux.GuiTheme.DARK,
-    'classic': ux.GuiTheme.CLASSIC,
+    name.lower(): member for name, member in ux.GuiTheme.__members__.items()
 }
 
 
@@ -177,6 +175,18 @@ def _pick_drop_root(paths: list[str]) -> str | None:
   return shallow[0]
 
 
+class _BatchFieldsKey(NamedTuple):
+  """Identifies the per-simulation model fields published to the web server.
+
+  A new key means the browser has to fetch the fields again: another model,
+  another version of the fields, or another number of simulations.
+  """
+
+  model_crc32: int
+  fields_seq: int
+  nsim: int
+
+
 class WebViewer(viewer_protocol.Viewer):
   """Simulation-agnostic web viewer for MuJoCo models."""
 
@@ -218,16 +228,17 @@ class WebViewer(viewer_protocol.Viewer):
         extra_geoms=extra_geoms,
     )
 
-    # TODO(matijak): Consider binding to loopback by default, with an opt-in
-    # (e.g. a ViewerConfig.host field and a --host flag) for all interfaces, so
-    # that the viewer is not reachable from the network by default.
-    self._host = '::'
+    web_server.validate_max_spectators(config.max_spectators)
+
+    # The viewer is reachable from other machines by default. A private viewer
+    # binds loopback, so only this machine can connect.
+    self._host = '127.0.0.1' if config.private else '::'
     # Bind the listening socket up front, in this process, so a bind conflict
     # surfaces here as one clear error.
     self._http_sock = web_server.bind_public_socket(
         self._host, config.http_port
     )
-    self._http_port = self._http_sock.getsockname()[1]
+    self._host, self._http_port = self._http_sock.getsockname()[:2]
 
     # Headless ImGui context whose frames the web server streams at /ui.
     self._headless_ui = headless_ui.HeadlessUi(
@@ -248,12 +259,17 @@ class WebViewer(viewer_protocol.Viewer):
     # The persistent single-port server (HTTP + /ui + /state + /drop).
     self._model_crc32 = 0
     self._model_dirty = False
+    self._theme = ux.GuiTheme.LIGHT
     self._next_state_time = 0.0
 
     # The browser moves the camera locally at the browser's frame rate rather
     # than once per network round trip.
     self._client_camera = client_camera.ClientCameraSync()
     self.client_camera = self._client_camera
+
+    # The per-simulation model fields last published to the server, or None; see
+    # _batch_blocks.
+    self._batch_fields_key: _BatchFieldsKey | None = None
 
     # Files dropped onto the browser page arrive here from the server thread as
     # a dict of relative path -> bytes.
@@ -262,18 +278,25 @@ class WebViewer(viewer_protocol.Viewer):
     # Temp dir holding the most recent drop's files; removed when the next drop
     # supersedes it (its model is already parsed) and on close.
     self._drop_dir = None
-    self._start_server()
+    self._web_server: web_server.WebServer | None = self._create_server()
+
+    # Dispatch lifecycle event so handlers can cache the viewer reference and
+    # announce their loaded theme before the server starts accepting clients.
+    try:
+      self.dispatch(viewer_protocol.ViewerInitEvent(viewer=self))
+      self._publish_state()
+      self._web_server.start()
+    except BaseException:
+      self.close()
+      raise
     _print_url_banner(self._host, self._http_port)
     if config.open_browser:
       _open_browser(self._http_port)
 
-    # Dispatch lifecycle event so handlers can cache the viewer reference.
-    try:
-      self.dispatch(viewer_protocol.ViewerInitEvent(viewer=self))
-      self._publish_state()
-    except BaseException:
-      self.close()  # The server is already up; nothing else will stop it.
-      raise
+  @property
+  def host(self) -> str:
+    """Address bound by this viewer (a loopback address when private)."""
+    return self._host
 
   @property
   def port(self) -> int:
@@ -284,8 +307,8 @@ class WebViewer(viewer_protocol.Viewer):
   # Server lifecycle.
   # ---------------------------------------------------------------------------
 
-  def _start_server(self) -> None:
-    """Creates and starts the web server, serving the current model.
+  def _create_server(self) -> web_server.WebServer:
+    """Creates the web server for the current model without starting it yet.
 
     The server thread is started once and persists.  On model changes, call
     _update_model() to swap the model bytes served at /model without restarting
@@ -297,13 +320,15 @@ class WebViewer(viewer_protocol.Viewer):
     # changes, the browser refetches /model by reloading the page.
     self._model_crc32 = zlib.crc32(mjb_data)
 
-    self._web_server = web_server.WebServer(
+    server = web_server.WebServer(
         http_sock=self._http_sock,
         ui=self._headless_ui,
         mjb_data=mjb_data,
         drop_queue=self._drop_queue,
+        max_spectators=self.config.max_spectators,
     )
-    self._web_server.start()
+    server.send_theme(self._theme.name.lower())
+    return server
 
   def _update_model(self) -> None:
     """Swaps the model bytes served at /model without restarting the server."""
@@ -355,15 +380,29 @@ class WebViewer(viewer_protocol.Viewer):
     mjb_data = state_payload.serialize_model_bundle(event.model)
     self._web_server.add_model(mjb_data)
 
+  @property
+  def status_bar_window(self) -> tuple[float, float, float, float] | None:
+    """Browser-reported ``(x, y, w, h)`` rect for the remote StatusBar window."""
+    return self._headless_ui.status_bar_window()
+
   @messages.handler(priority=messages.Priority.CRITICAL)
   def _on_update(self, _: messages.UpdateEvent) -> None:
     """Applies any UI theme picked by the controller browser."""
     if self._web_server is None:
       return
     theme = _THEMES.get(self._web_server.pop_theme() or '')
-    if theme is not None:
+    if theme is not None and theme != self._theme:
+      self._theme = theme
       ux.setup_theme(theme)
       self.dispatch(viewer_protocol.ThemeEvent(theme=theme))
+
+  @messages.handler(priority=messages.Priority.INTERNAL)
+  def _on_theme(self, event: viewer_protocol.ThemeEvent) -> None:
+    """Pushes Studio-initiated theme changes to the controller browser."""
+    if self._web_server is None or event.theme == self._theme:
+      return
+    self._theme = event.theme
+    self._web_server.send_theme(event.theme.name.lower())
 
   # ---------------------------------------------------------------------------
   # Viewer interface.
@@ -415,6 +454,7 @@ class WebViewer(viewer_protocol.Viewer):
                 self.camera
             ),
         ),
+        self._batch_blocks(),
     )
     self._web_server.update_state(payload)
 
@@ -428,7 +468,7 @@ class WebViewer(viewer_protocol.Viewer):
       self._web_server.notify_ui_frame()
 
   def sync_idle(self) -> None:
-    """Streams state to spectators when no /ui controller drives frames."""
+    """Streams state to spectators when nobody controls."""
     if self._web_server is None:
       return
     if self._model_dirty or (
@@ -437,13 +477,47 @@ class WebViewer(viewer_protocol.Viewer):
     ):
       self._publish_state()
 
+  def _batch_blocks(self) -> list[tuple[int, bytes]]:
+    """The batched simulation's simulation poses as a payload block, if any.
+
+    The poses stream with every frame. The per-simulation model fields change
+    rarely, so they are published to the web server instead, which serves them
+    at `/model?batch_fields`; the poses block carries their sequence number and
+    the browser fetches them when it changes.
+
+    Returns:
+      The extra blocks for `serialize_state_payload`.
+    """
+    view = self.batch.view(self.model)
+    fields = None
+    key = None
+    if view is not None and view.model_fields:
+      key = _BatchFieldsKey(self._model_crc32, view.fields_seq, view.nsim)
+      if key != self._batch_fields_key:
+        fields = state_payload.pack_batch_model_fields(view, self.model)
+    if key != self._batch_fields_key and self._web_server is not None:
+      self._batch_fields_key = key
+      self._web_server.update_batch_fields(fields)
+    if view is None:
+      return []
+    return [(
+        state_payload.TAG_BATCH_STATES,
+        state_payload.pack_batch_states(view, self.model),
+    )]
+
   def close(self) -> None:
     self._stop_server()
     self._http_sock.close()
     if self._drop_dir is not None:
       shutil.rmtree(self._drop_dir, ignore_errors=True)
       self._drop_dir = None
-    super().close()
+    try:
+      super().close()
+    finally:
+      # On this (the viewer) thread: ImGui's current context is process-wide,
+      # and the HeadlessUi may be garbage-collected on another thread while a
+      # different viewer draws.
+      self._headless_ui.close()
 
   def get_drop_file(self) -> str:
     """Returns the path of a model file dropped onto the browser page, or ''.

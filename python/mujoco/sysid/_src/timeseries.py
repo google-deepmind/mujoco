@@ -101,6 +101,8 @@ def _resolve_signals(
       )
 
     canon_name, sig_type, width = resolved
+    if canon_name in result:
+      raise ValueError(f"Duplicate signal name '{canon_name}'.")
     result[canon_name] = (sig_type, np.arange(idx, idx + width))
     idx += width
 
@@ -183,7 +185,11 @@ def _joint_or_body_width(
 
   # Free body
   bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY.value, name)
-  if bid >= 0 and model.body_dofnum[bid] == 6:
+  if (
+      bid >= 0
+      and model.body_jntnum[bid] == 1
+      and model.jnt_type[model.body_jntadr[bid]] == mujoco.mjtJoint.mjJNT_FREE
+  ):
     return 7 if sig_type == SignalType.MjStateQPos else 6
 
   return 0
@@ -244,15 +250,16 @@ class TimeSeries:
 
     # Bodies with free joints, named by body rather than joint.
     for body_id in range(model.nbody):
-      b = model.body(body_id)
-      body_name = b.name
-      dof_adr = model.body_dofadr[body_id]
-
-      if dof_adr >= 0 and b.dofnum[0] == 6:
+      first_jnt = model.body_jntadr[body_id]
+      if (
+          first_jnt >= 0
+          and model.jnt_type[first_jnt] == mujoco.mjtJoint.mjJNT_FREE
+      ):
+        body_name = model.body(body_id).name
+        dof_adr = model.body_dofadr[body_id]
         # Use the body's first joint qposadr for qpos. Free joints have
         # 7 qpos elements but only 6 dofs, so dofadr and qposadr diverge
         # for subsequent entries.
-        first_jnt = model.body_jntadr[body_id]
         qpos_adr = model.jnt_qposadr[first_jnt]
         qpos_indices = np.arange(qpos_adr, qpos_adr + 7)
         qpos_map[f"{body_name}_qpos"] = (SignalType.MjStateQPos, qpos_indices)
@@ -338,6 +345,8 @@ class TimeSeries:
             f"Signal '{name}' must have positive width, got {width}."
         )
 
+      if name in signal_mapping_dict:
+        raise ValueError(f"Duplicate signal name '{name}'.")
       indices = np.arange(current_index, current_index + width)
       signal_mapping_dict[name] = (sig_type, indices)
       current_index += width
@@ -516,7 +525,8 @@ class TimeSeries:
     """Return a new TimeSeries containing only the named signals.
 
     Columns are re-indexed so the resulting ``signal_mapping`` has contiguous
-    indices starting from 0.
+    indices starting from 0. Signals that share a column keep a shared index
+    in the result; each source column is copied only once.
 
     Args:
       ts: The source TimeSeries.
@@ -542,7 +552,10 @@ class TimeSeries:
       kept_indices_set.update(ts.signal_mapping[name][1])
     new_index_counter = 0
     for original_index in all_original_indices:
-      if original_index in kept_indices_set:
+      if (
+          original_index in kept_indices_set
+          and original_index not in original_to_new_index_map
+      ):
         original_to_new_index_map[original_index] = new_index_counter
         new_index_counter += 1
         original_indices_to_keep.append(original_index)
@@ -579,7 +592,7 @@ class TimeSeries:
           f"Length of times ({len(self.times)}) and data ({len(self.data)})"
           " must match"
       )
-    if not np.all(np.diff(self.times) > 0):
+    if not np.all(self.times[1:] > self.times[:-1]):
       raise ValueError("times must be strictly increasing")
 
   def __len__(self) -> int:
@@ -606,7 +619,7 @@ class TimeSeries:
     """
     np.savetxt(
         path,
-        np.concatenate([self.times[:, None], self.data], axis=1),
+        np.column_stack((self.times, self.data)),
         delimiter=",",
     )
 
@@ -651,10 +664,16 @@ class TimeSeries:
       indices = np.clip(indices, 0, len(self.times) - 1)
       return self.data[indices]
 
+    # Hold a single sample: interp1d returns NaN at the sample time for a
+    # single multi-dimensional sample.
+    if method == "linear" and self.times.size == 1:
+      shape = t.shape + self.data.shape[1:]
+      return np.broadcast_to(self.data[0], shape).copy()
+
     return scipy.interpolate.interp1d(
         self.times,
         self.data,
-        kind=method,
+        kind=5 if method == "quintic" else method,
         axis=0,
         bounds_error=False,
         fill_value=(self.data[0], self.data[-1]),  # pyright: ignore
@@ -698,7 +717,8 @@ class TimeSeries:
       new_times: Optional array of new timestamps. If provided, target_dt is
         ignored.
       target_dt: Optional time interval for regular resampling. Only used if
-        new_times is None.
+        new_times is None. The generated grid covers the input time span and
+        can end up to one interval after the last input timestamp.
       method: Interpolation method to use.
 
     Returns:
@@ -715,18 +735,23 @@ class TimeSeries:
       if target_dt <= 0:
         raise ValueError("target_dt must be a positive float")
 
-      # Create evenly spaced timestamps.
-      new_nsteps = (
-          int(np.ceil((self.times[-1] - self.times[0]) / target_dt)) + 1
-      )
-      new_times = np.linspace(
-          self.times[0], self.times[-1], new_nsteps, endpoint=True
-      )
+      # Keep the requested spacing: rollout executes this exact timestep.
+      start, end = self.times[0], self.times[-1]
+      n_intervals = int(np.ceil((end - start) / target_dt))
+      # Division can round an aligned endpoint just above an integer, while
+      # start + (n_intervals - 1) * target_dt can round 1 ULP below end.
+      if n_intervals > 0:
+        prev_end = start + (n_intervals - 1) * target_dt
+        if prev_end >= end or np.isclose(
+            prev_end - start, end - start, rtol=1e-12, atol=1e-12 * target_dt
+        ):
+          n_intervals -= 1
+      new_times = start + np.arange(n_intervals + 1) * target_dt
     else:
       # Make sure new_times is valid.
       if new_times.ndim != 1:
         raise ValueError("new_times must be a 1D array")
-      if not np.all(np.diff(new_times) > 0):
+      if not np.all(new_times[1:] > new_times[:-1]):
         raise ValueError("new_times must be strictly increasing")
 
     assert new_times is not None
@@ -785,29 +810,31 @@ class TimeSeries:
     data_shape = self.data.shape
     n_samples = len(self)
 
-    dt_stats = self.dt_statistics()
-    mean_dt = dt_stats["mean"]
-    min_dt = dt_stats["min"]
-    max_dt = dt_stats["max"]
+    dt_summary = "n/a"
+    if n_samples > 1:
+      dt_stats = self.dt_statistics()
+      mean_dt = dt_stats["mean"]
+      min_dt = dt_stats["min"]
+      max_dt = dt_stats["max"]
+      is_uniform = dt_stats["std"] / mean_dt < 0.01  # Less than 1% variation.
+      dt_summary = f"{mean_dt:.3g}" + (
+          " (uniform)"
+          if is_uniform
+          else f" (min={min_dt:.3g}, max={max_dt:.3g})"
+      )
 
-    is_uniform = dt_stats["std"] / mean_dt < 0.01  # Less than 1% variation.
-
-    # Calculate data range (min/max values).
-    data_min = np.min(self.data)
-    data_max = np.max(self.data)
-    data_range = f"[{data_min:.3g}, {data_max:.3g}]"
+    data_range = "n/a"
+    if self.data.size:
+      data_min = np.min(self.data)
+      data_max = np.max(self.data)
+      data_range = f"[{data_min:.3g}, {data_max:.3g}]"
 
     parts = [
         "TimeSeries(",
         f"  samples={n_samples}",
         f"  shape={data_shape}",
         f"  time_range=[{t_start:.3g}, {t_end:.3g}] (duration={duration:.3g})",
-        f"  dt={mean_dt:.3g}"
-        + (
-            " (uniform)"
-            if is_uniform
-            else f" (min={min_dt:.3g}, max={max_dt:.3g})"
-        ),
+        f"  dt={dt_summary}",
         f"  data_range={data_range}",
         f"  signal_mapping={self.signal_mapping}",
         ")",

@@ -104,6 +104,12 @@
          .. grid-item::
             :ref:`actuatorgroupdisable<option-actuatorgroupdisable>`
 
+         .. grid-item::
+            :ref:`fricmix<option-fricmix>`
+
+         .. grid-item::
+            :ref:`solmix<option-solmix>`
+
 
       .. dropdown:: :ref:`flag<option-flag>` :octicon:`dot`
 
@@ -193,6 +199,9 @@
 
             .. grid-item::
                :ref:`speculative<option-flag-speculative>`
+
+            .. grid-item::
+               :ref:`primalnoslip<option-flag-primalnoslip>`
 
 
    .. dropdown:: :ref:`compiler<compiler>` |*|
@@ -409,6 +418,9 @@
 
             .. grid-item::
                :ref:`face<asset-mesh-face>`
+
+            .. grid-item::
+               :ref:`facetexcoord<asset-mesh-facetexcoord>`
 
             .. grid-item::
                :ref:`refpos<asset-mesh-refpos>`
@@ -1149,6 +1161,9 @@
                :ref:`sensorsize<body-camera-sensorsize>`
 
             .. grid-item::
+               :ref:`distortion<body-camera-distortion>`
+
+            .. grid-item::
                :ref:`user<body-camera-user>`
 
 
@@ -1433,6 +1448,12 @@
                .. grid-item::
                   :ref:`passive<flexcomp-contact-passive>`
 
+               .. grid-item::
+                  :ref:`adhesion<flexcomp-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flexcomp-contact-adhesionside>`
+
 
          .. dropdown:: :ref:`pin<flexcomp-pin>` |*|
 
@@ -1576,6 +1597,12 @@
 
                .. grid-item::
                   :ref:`passive<flex-contact-passive>`
+
+               .. grid-item::
+                  :ref:`adhesion<flex-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flex-contact-adhesionside>`
 
 
          .. dropdown:: :ref:`edge<flex-edge>` :octicon:`dot`
@@ -2023,6 +2050,9 @@
 
                .. grid-item::
                   :ref:`sidesite<spatial-geom-sidesite>`
+
+               .. grid-item::
+                  :ref:`turns<spatial-geom-turns>`
 
 
          .. dropdown:: :ref:`pulley<spatial-pulley>` |*|
@@ -4661,6 +4691,12 @@
             .. grid-item::
                :ref:`body2<sensor-distance-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-distance-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-distance-site2>`
+
 
       .. dropdown:: :ref:`normal<sensor-normal>` |*|
 
@@ -4703,6 +4739,12 @@
             .. grid-item::
                :ref:`body2<sensor-normal-body2>`
 
+            .. grid-item::
+               :ref:`site1<sensor-normal-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-normal-site2>`
+
 
       .. dropdown:: :ref:`fromto<sensor-fromto>` |*|
 
@@ -4744,6 +4786,12 @@
 
             .. grid-item::
                :ref:`body2<sensor-fromto-body2>`
+
+            .. grid-item::
+               :ref:`site1<sensor-fromto-site1>`
+
+            .. grid-item::
+               :ref:`site2<sensor-fromto-site2>`
 
 
       .. dropdown:: :ref:`contact<sensor-contact>` |*|
@@ -5725,6 +5773,9 @@
 
             .. grid-item::
                :ref:`sensorsize<default-camera-sensorsize>`
+
+            .. grid-item::
+               :ref:`distortion<default-camera-distortion>`
 
             .. grid-item::
                :ref:`user<default-camera-user>`

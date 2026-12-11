@@ -25,6 +25,7 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
+
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -49,10 +50,11 @@ def _render_shim(
     # Model
     nworld: int,
     block_dim: mjwp_types.BlockDim,
+    cam_distortion: wp.array2d[mjwp_types.vec8],
     cam_fovy: wp.array2d[float],
     cam_intrinsic: wp.array2d[wp.vec4],
     cam_projection: wp.array[int],
-    cam_sensorsize: wp.array[wp.vec2],
+    cam_sensorsize: wp.array2d[wp.vec2],
     flex_edge: wp.array[wp.vec2i],
     flex_radius: wp.array[float],
     flex_vertadr: wp.array[int],
@@ -85,8 +87,8 @@ def _render_shim(
     cam_xmat: wp.array2d[wp.mat33],
     cam_xpos: wp.array2d[wp.vec3],
     flexvert_xpos: wp.array2d[wp.vec3],
-    geom_xmat: wp.array2d[wp.mat33],
     geom_xpos: wp.array2d[wp.vec3],
+    geom_xquat: wp.array2d[wp.quat],
     light_xdir: wp.array2d[wp.vec3],
     light_xpos: wp.array2d[wp.vec3],
     _jax_token: wp.array[int],
@@ -102,6 +104,7 @@ def _render_shim(
   _d.efc = _e
   _d.contact = _c
   _m.block_dim = block_dim
+  _m.cam_distortion = cam_distortion
   _m.cam_fovy = cam_fovy
   _m.cam_intrinsic = cam_intrinsic
   _m.cam_projection = cam_projection
@@ -137,8 +140,8 @@ def _render_shim(
   _d.cam_xmat = cam_xmat
   _d.cam_xpos = cam_xpos
   _d.flexvert_xpos = flexvert_xpos
-  _d.geom_xmat = geom_xmat
   _d.geom_xpos = geom_xpos
+  _d.geom_xquat = geom_xquat
   _d.light_xdir = light_xdir
   _d.light_xpos = light_xpos
   _d.nworld = nworld
@@ -165,16 +168,18 @@ def _render_jax_impl(m: types.Model, d: types.Data, ctx: RenderContextPytree):
       vmap_method=None,
       in_out_argnames=set([]),
       stage_in_argnames=set([
+          'cam_distortion',
           'cam_fovy',
           'cam_intrinsic',
+          'cam_sensorsize',
           'cam_xmat',
           'cam_xpos',
           'flexvert_xpos',
           'geom_matid',
           'geom_rgba',
           'geom_size',
-          'geom_xmat',
           'geom_xpos',
+          'geom_xquat',
           'light_active',
           'light_ambient',
           'light_attenuation',
@@ -201,6 +206,7 @@ def _render_jax_impl(m: types.Model, d: types.Data, ctx: RenderContextPytree):
   out = jf(
       render_ctx.nworld,
       m._impl.block_dim,
+      m._impl.cam_distortion,
       m.cam_fovy,
       m.cam_intrinsic,
       m._impl.cam_projection,
@@ -236,8 +242,8 @@ def _render_jax_impl(m: types.Model, d: types.Data, ctx: RenderContextPytree):
       d.cam_xmat,
       d.cam_xpos,
       d._impl.flexvert_xpos,
-      d.geom_xmat,
       d.geom_xpos,
+      d._impl.geom_xquat,
       d._impl.light_xdir,
       d._impl.light_xpos,
       d._impl._jax_token,

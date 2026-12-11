@@ -444,6 +444,12 @@ TEST_F(HeaderTest, MjDataScalarsOrdered) {
   CheckAddressOrdering(scalars, "mjData scalar");
 }
 
+#define X(type, name)                                         \
+  static_assert(std::is_same_v<decltype(mjData::name), type>, \
+                "Type mismatch for mjData::" #name);
+MJDATA_SCALAR
+#undef X
+
 TEST_F(HeaderTest, MjDataVectorsOrdered) {
   mjData d;
   std::vector<std::pair<const void*, const char*>> vectors;

@@ -49,7 +49,7 @@ MJAPI int mju_stat(const char* filename, struct stat* file_stat);
 
 //------------------------------ malloc and free ---------------------------------------------------
 
-// allocate memory; byte-align on 8; pad size to multiple of 8
+// allocate memory; byte-align on 64; pad size to multiple of 64
 MJAPI void* mju_malloc(size_t size);
 
 // free memory with free() by default
@@ -80,9 +80,8 @@ MJAPI extern void (*mju_user_warning)(const char*);
 
 //------------------------------ public message logging --------------------------------------------
 
-// log a fatal error message, write to logfile and console, pause and exit
+// log a fatal error message, write to logfile and console, and exit
 MJAPI void mju_error(const char* msg, ...) mjPRINTFLIKE(1, 2);
-MJAPI void mju_error_v(const char* msg, va_list args);
 
 // log a warning message, write to logfile and console
 MJAPI void mju_warning(const char* msg, ...) mjPRINTFLIKE(1, 2);
@@ -109,7 +108,7 @@ MJAPI mjfLogHandler _mjPRIVATE_getGlobalLogHandler(void);
 MJAPI mjtBool mju_isTopicEnabled(int topic);
 
 // strip directory from __FILE__ (cross-platform)
-static inline const char* BaseName(const char* path) {
+static inline const char* mju_baseName(const char* path) {
   const char* slash = strrchr(path, '/');
   const char* bslash = strrchr(path, '\\');
   if (slash && bslash) return (slash > bslash ? slash : bslash) + 1;
@@ -118,27 +117,30 @@ static inline const char* BaseName(const char* path) {
   return path;
 }
 
+
 // internal macro to emit a structured error with source location
-#define mjERROR(...)                                           \
-  {                                                            \
-    mjLogMessage _msg = {.level = mjLOG_ERROR,                 \
-                         .func = __func__,                     \
-                         .file = __FILE__,                     \
-                         .line = __LINE__};                    \
-    snprintf(_msg.subject, sizeof(_msg.subject), __VA_ARGS__); \
-    mju_message(&_msg);                                        \
-  }
+#define mjERROR(...)                                             \
+  do {                                                           \
+    mjLogMessage _msg = {.level = mjLOG_ERROR,                   \
+                         .func = __func__,                       \
+                         .file = __FILE__,                       \
+                         .line = __LINE__};                      \
+    snprintf(_msg.subject, sizeof(_msg.subject), __VA_ARGS__);   \
+    mju_message(&_msg);                                          \
+  } while (0)
 
 // internal macro to emit a structured debug trace with fast producer-side topic filtering
 #ifndef MJ_DISABLE_DEBUG_TRACING
-#define mjDEBUG(_topic, ...)                                   \
-  if (mju_isTopicEnabled(_topic)) {                            \
-    mjLogMessage _msg = {.level = mjLOG_DEBUG,                 \
-                         .topic = _topic,                      \
-                         .func = __func__};                    \
-    snprintf(_msg.subject, sizeof(_msg.subject), __VA_ARGS__); \
-    mju_message(&_msg);                                        \
-  }
+#define mjDEBUG(_topic, ...)                                       \
+  do {                                                             \
+    if (mju_isTopicEnabled(_topic)) {                              \
+      mjLogMessage _msg = {.level = mjLOG_DEBUG,                   \
+                           .topic = _topic,                        \
+                           .func = __func__};                      \
+      snprintf(_msg.subject, sizeof(_msg.subject), __VA_ARGS__);   \
+      mju_message(&_msg);                                          \
+    }                                                              \
+  } while (0)
 #else
 #define mjDEBUG(_topic, ...) ((void)0)
 #endif

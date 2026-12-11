@@ -16,11 +16,13 @@
 
 #include "src/engine/engine_collision_convex.h"
 
+#include <cmath>
 #include <string>
 #include <string_view>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <ccd/vec3.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mujoco.h>
 #include "test/fixture.h"
@@ -536,6 +538,233 @@ TEST_F(MjcConvexTest, HFieldMarginAndGap) {
   }
   EXPECT_GT(ngeom, 0);
   EXPECT_GT(nflex, 0);
+}
+
+TEST_F(MjcConvexTest, HillclimbWarmStartMatchesBruteForce) {
+  // 24-vertex 12-gon prism with flat caps and 10 interior vertices so
+  // vert_globalid is non-identity; exercises cold start, warm start with
+  // grid_idx != meshindex, and back-to-back queries with grid_idx == meshindex.
+  std::string verts;
+  for (int i = 0; i < 10; ++i) {
+    double a = 0.6 * i;
+    verts += std::to_string(0.02 * std::cos(a)) + " " +
+             std::to_string(0.02 * std::sin(a)) + " 0  ";
+  }
+  for (int k = 0; k < 12; ++k) {
+    double a = 2.0 * mjPI * k / 12.0;
+    double x = 0.12 * std::cos(a);
+    double y = 0.12 * std::sin(a);
+    verts += std::to_string(x) + " " + std::to_string(y) + " -0.08  ";
+    verts += std::to_string(x) + " " + std::to_string(y) + " 0.08  ";
+  }
+  std::string xml = std::string(R"(
+  <mujoco>
+    <asset>
+      <mesh name="p" vertex=")") +
+                    verts + R"("/>
+    </asset>
+    <worldbody>
+      <body pos="0.1 -0.2 0.3" euler="15 25 35">
+        <freejoint/>
+        <geom name="g" type="mesh" mesh="p"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+
+  int g = mj_name2id(m.get(), mjOBJ_GEOM, "g");
+  mjCCDObj obj_warm, obj_cold;
+  mjc_initCCDObj(&obj_warm, m.get(), d.get(), g, 0);
+  mjc_initCCDObj(&obj_cold, m.get(), d.get(), g, 0);
+  ASSERT_THAT(obj_warm.data.mesh.graph, NotNull());
+
+  int mid = m->geom_dataid[g];
+  int nvert = m->mesh_vertnum[mid];
+  const float* vdata = m->mesh_vert + 3 * m->mesh_vertadr[mid];
+
+  for (int t = 0; t < 40; ++t) {
+    mjtNum dir[3];
+    // Repeat identical direction on consecutive iterations (t % 5 == 3, 4) to
+    // guarantee the grid_idx == imax warm-start branch runs.
+    if (t % 5 == 3 || t % 5 == 4) {
+      dir[0] = 0;
+      dir[1] = 0;
+      dir[2] = 1;
+    } else {
+      double th = 0.73 * t;
+      double ph = 1.11 * t;
+      dir[0] = std::cos(th) * std::cos(ph);
+      dir[1] = std::sin(th) * std::cos(ph);
+      dir[2] = std::sin(ph);
+    }
+    obj_cold.meshindex = -1;
+    mjtNum res_warm[3], res_cold[3];
+    obj_warm.support(res_warm, &obj_warm, dir);
+    obj_cold.support(res_cold, &obj_cold, dir);
+
+    // Non-tied rotated directions produce bit-identical support vertices.
+    EXPECT_EQ(obj_warm.meshindex, obj_cold.meshindex);
+    EXPECT_EQ(obj_warm.vertindex, obj_cold.vertindex);
+    for (int k = 0; k < 3; ++k) {
+      EXPECT_EQ(res_warm[k], res_cold[k]);
+    }
+
+    // Brute-force maximum projection over all mesh vertices.
+    mjtNum best_dot = -1e30;
+    for (int v = 0; v < nvert; ++v) {
+      mjtNum lv[3] = {vdata[3 * v], vdata[3 * v + 1], vdata[3 * v + 2]};
+      mjtNum gv[3];
+      mju_mulMatVec3(gv, obj_warm.mat, lv);
+      mju_addTo3(gv, obj_warm.pos);
+      mjtNum dot = mju_dot3(gv, dir);
+      if (dot > best_dot) best_dot = dot;
+    }
+    EXPECT_EQ(mju_dot3(res_warm, dir), best_dot);
+  }
+}
+
+TEST_F(MjcConvexTest, SiteCCDObjCenterAndSupport) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="sphere_s" type="sphere" pos="1 2 3" size="0.4"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int sphere_s = mj_name2id(model.get(), mjOBJ_SITE, "sphere_s");
+
+  // valid site sets site id, center returns site_xpos, and libccd support works
+  mjCCDObj site_obj;
+  mjc_initCCDObjSite(&site_obj, model.get(), data.get(), sphere_s, 0);
+  EXPECT_EQ(site_obj.geom, -1);
+  EXPECT_EQ(site_obj.site, sphere_s);
+  ASSERT_NE(site_obj.support, nullptr);
+
+  mjtNum center[3];
+  mjc_center(center, &site_obj);
+  EXPECT_MJTNUM_EQ(center[0], 1.0);
+  EXPECT_MJTNUM_EQ(center[1], 2.0);
+  EXPECT_MJTNUM_EQ(center[2], 3.0);
+
+  ccd_vec3_t dir = {{1, 0, 0}};
+  ccd_vec3_t sup;
+  mjccd_support(&site_obj, &dir, &sup);
+  EXPECT_MJTNUM_EQ(sup.v[0], 1.4);
+  EXPECT_MJTNUM_EQ(sup.v[1], 2.0);
+  EXPECT_MJTNUM_EQ(sup.v[2], 3.0);
+}
+
+TEST_F(MjcConvexTest, HFieldBoxMultiContact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="2 2 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="-0.6 0.6 0.095">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Box rests strictly inside a single hfield triangle: multicontact must
+  // produce all 4 corners.
+  ASSERT_EQ(data->ncon, 4);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[2].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].frame[2], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[2].frame[2], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].frame[2], 1.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldTiltedMultiContact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="2 2 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <body pos="0.3 -0.2 0.5" euler="15 -10 25">
+        <geom name="terrain" type="hfield" hfield="hf"/>
+      </body>
+      <body pos="0.3 -0.2 0.5" euler="15 -10 25">
+        <body pos="-0.6 0.6 0.095">
+          <joint type="slide" axis="0 0 1"/>
+          <geom type="box" size="0.1 0.1 0.1"/>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int g_hf = mj_name2id(model.get(), mjOBJ_GEOM, "terrain");
+  const mjtNum* xmat = data->geom_xmat + 9 * g_hf;
+
+  ASSERT_EQ(data->ncon, 4);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[2].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[0], xmat[2], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[1], xmat[5], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], xmat[8], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].frame[0], xmat[2], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].frame[1], xmat[5], MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[3].frame[2], xmat[8], MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldCapsuleMultiContact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="2 2 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="-0.6 0.6 0.045">
+        <freejoint/>
+        <geom type="capsule" size="0.05 0.15" euler="0 90 0"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Horizontal capsule resting strictly inside a single hfield triangle
+  // produces 2 contacts.
+  ASSERT_EQ(data->ncon, 2);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].frame[2], 1.0, MjTol(1e-6, 1e-5));
 }
 
 }  // namespace

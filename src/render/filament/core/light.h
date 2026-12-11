@@ -23,7 +23,7 @@
 #include <utils/Entity.h>
 #include <mujoco/mjrfilament.h>
 #include <mujoco/mujoco.h>
-#include "render/filament/core/types.h"
+#include "render/filament/private/types.h"
 
 namespace mujoco {
 
@@ -31,6 +31,9 @@ namespace mujoco {
 // IndirectLight.
 class Light : public mjrfLight {
  public:
+  // Validates the given light params, emitting mju_warning on failure.
+  static bool ValidateParams(const mjrfLightParams& params);
+
   Light(filament::Engine* engine, const mjrfLightParams& params);
   ~Light() noexcept;
 

@@ -1,0 +1,83 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="Tape lift">
+  <include file="scene.xml"/>
+
+  <!-- Flex-to-flex adhesive pickup: a thin one-sided 2D adhesive tape rests across a firm rubber
+       3D trilinear deformable cube on a workbench plate. An overdamped spring raises the left pull
+       tab on load: the tape partially peels at the left edge, drapes its free tail over the far
+       edge, and hoists the elastically deformed cube cleanly into the air via AL-IPC adhesion. -->
+
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" tolerance="1e-6">
+    <flag ipc="enable"/>
+  </option>
+
+  <statistic center="0.055 0 0.095" extent="0.26"/>
+
+  <visual>
+    <global elevation="-15" azimuth="96"/>
+    <map znear="0.001"/>
+  </visual>
+
+  <asset>
+    <material name="plate" rgba=".18 .20 .24 1" specular=".25" shininess=".2"/>
+    <material name="handle" rgba=".72 .75 .80 1" specular=".7" shininess=".6"/>
+  </asset>
+
+  <worldbody>
+    <camera name="closeup" pos="0.035 -0.30 0.165" xyaxes="0.99 -0.10 0 0.02 0.24 0.97"/>
+
+    <!-- Static workbench plate (top surface at z = 0.016) -->
+    <geom name="plate" type="box" size="0.11 0.07 0.008" pos="0.055 0 0.008"
+          material="plate" condim="3" friction="0.8 0.005 0.0001"/>
+
+    <!-- Firm rubber 3D trilinear deformable cube (0.05 m edge, top surface at z = 0.067) -->
+    <flexcomp name="cube" type="grid" dim="3" dof="trilinear" count="3 3 3" cellcount="2 2 2"
+              spacing="0.025 0.025 0.025" pos="0.050 0 0.042" radius="0.001" mass="0.032"
+              rgba=".88 .38 .28 1">
+      <elasticity young="4.5e3" poisson="0.35" damping="0.012"/>
+      <contact condim="3" friction="0.8 0.005 0.0001" selfcollide="none"/>
+    </flexcomp>
+
+    <!-- Pull tab attached to the left end of the tape; overdamped spring hoists smoothly on load -->
+    <body name="tab" pos="0 0 0.0682">
+      <joint name="lift_z" type="slide" axis="0 0 1" range="-0.02 0.18"
+             stiffness="28" damping="80" springref="0.16"/>
+      <geom name="bar" type="capsule" fromto="0 -0.022 0 0 0.022 0" size="0.0025"
+            mass="0.04" material="handle" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- Thin floppy 2D adhesive tape draped across the cube (underside -n sticky) -->
+    <flexcomp name="tape" type="grid" dim="2" count="19 5 1" spacing="0.00611 0.009 0.009"
+              pos="0.055 0 0.0682" radius="0.0008" mass="0.0015" rgba=".95 .76 .16 1">
+      <elasticity young="3e6" poisson="0.25" thickness="2.5e-4" elastic2d="both" damping="0.002"/>
+      <contact condim="3" friction="1.0 0.005 0.0001" selfcollide="none"
+               adhesion="6200" gap="0.0025" adhesionside="neg"/>
+    </flexcomp>
+  </worldbody>
+
+  <equality>
+    <connect body1="tape_0" body2="tab" anchor="0 0 0" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
+    <connect body1="tape_1" body2="tab" anchor="0 0 0" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
+    <connect body1="tape_2" body2="tab" anchor="0 0 0" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
+    <connect body1="tape_3" body2="tab" anchor="0 0 0" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
+    <connect body1="tape_4" body2="tab" anchor="0 0 0" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
+  </equality>
+
+  <actuator>
+    <motor name="lift" joint="lift_z" ctrlrange="-5 5"/>
+  </actuator>
+</mujoco>

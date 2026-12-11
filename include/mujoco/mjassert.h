@@ -32,7 +32,8 @@
   #define MJ_STATIC_ASSERT(expr) static_assert(expr)
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
   #define MJ_ASSERT_SIZE(type, size) \
-    _Static_assert(sizeof(type) == (size), #type " must be " #size " bytes for MuJoCo ABI stability")
+    _Static_assert(sizeof(type) == (size), \
+                   #type " must be " #size " bytes for MuJoCo ABI stability")
   #define MJ_STATIC_ASSERT(expr) _Static_assert(expr, #expr)
 #else
   #define MJ_ASSERT_SIZE(type, size) \
@@ -82,6 +83,8 @@ MJ_ASSERT_SIZE(mjtSameFrame, 4);
 MJ_ASSERT_SIZE(mjtSleepPolicy, 4);
 MJ_ASSERT_SIZE(mjtLRMode, 4);
 MJ_ASSERT_SIZE(mjtFlexSelf, 4);
+MJ_ASSERT_SIZE(mjtFricMix, 4);
+MJ_ASSERT_SIZE(mjtSolMix, 4);
 MJ_ASSERT_SIZE(mjtSDFType, 4);
 
 // mjData enums

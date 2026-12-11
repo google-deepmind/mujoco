@@ -23,8 +23,8 @@
 
 #include <ccd/vec3.h>
 
-#include <mujoco/mjexport.h>
 #include <mujoco/mjdata.h>
+#include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 
@@ -38,6 +38,7 @@ extern "C" {
 // internal object type for convex collision detection
 struct _mjCCDObj {
   int geom;
+  int site;
   int geom_type;
   mjtNum size[4];
   mjtNum pos[3];
@@ -67,14 +68,18 @@ struct _mjCCDObj {
       const mjtNum* polynormal;
       const int* graph;
       const int* extrema;
+      const int* hullblk;
+      const float* hulledge_vert;
+      const int* hulledge_id;
     } mesh;
 
     // hfield prism data
     struct {
-      mjtNum prism[6][3];
+      mjtNum prism[18];
       const float* hfield_data;
       int hfield_nrow;
       int hfield_ncol;
+      int prism_id;
     } hfield;
 
     // flex data from mjModel and mjData
@@ -102,13 +107,13 @@ MJAPI void mjc_initCCDObjSite(mjCCDObj* obj, const mjModel* m, const mjData* d, 
                               mjtNum margin);
 
 // center function for convex collision algorithms
-MJAPI void mjc_center(mjtNum res[3], const mjCCDObj *obj);
+MJAPI void mjc_center(mjtNum res[3], const mjCCDObj* obj);
 
 // libccd center function
-MJAPI void mjccd_center(const void *obj, ccd_vec3_t *center);
+MJAPI void mjccd_center(const void* obj, ccd_vec3_t* center);
 
 // libccd support function
-MJAPI void mjccd_support(const void *obj, const ccd_vec3_t *dir, ccd_vec3_t *vec);
+MJAPI void mjccd_support(const void* obj, const ccd_vec3_t* dir, ccd_vec3_t* vec);
 
 // support function for point
 void mjc_pointSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]);
@@ -116,18 +121,21 @@ void mjc_pointSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]);
 // support function for line (capsule)
 void mjc_lineSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]);
 
+// return number of contacts supported by a single pass of narrowphase
+int mjc_maxContacts(const mjModel* m, int type1, int type2);
+
 // pairwise geom collision functions using ccd
 int mjc_PlaneConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtNum margin);
 int mjc_ConvexHField(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtNum margin);
 MJAPI int mjc_Convex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2, mjtNum margin);
+int mjc_SubConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int sub_g1,
+                  int g2, int sub_g2, mjtNum margin);
 
 // geom-elem or elem-elem or vert-elem collision function using ccd
 int mjc_ConvexElem(const mjModel* m, mjData* d, mjPreContact* con, int g1, int f1, int e1, int v1,
                    int f2, int e2, mjtNum margin);
-
-// heightfield-elem collision function using ccd
-int mjc_HFieldElem(const mjModel* m, mjData* d, mjPreContact* con, int g, int f, int e,
-                   mjtNum margin);
+int mjc_SubConvexElem(const mjModel* m, mjData* d, mjPreContact* con, int g1, int sub_g1,
+                      int f1, int e1, int v1, int f2, int e2, mjtNum margin);
 
 // fix contact frame normal
 void mjc_fixNormal(const mjModel* m, const mjData* d, mjPreContact* con, int g1, int g2);

@@ -14,6 +14,32 @@
 
 build --incompatible_strict_action_env
 
+# Optional optimization presets matching CMake/PyPI release settings. Kept
+# opt-in so default CI/dev builds stay fast and cross-toolchain portable.
+#
+# AVX (-mavx / /arch:AVX) is enabled by default on x86_64 via :enable_avx.
+# Disable on pre-AVX CPUs with --//:enable_avx=false (or
+# --@mujoco//:enable_avx=false from a downstream module).
+#
+# Production builds:
+#   Clang + LLD (Linux):  bazel build --config=release --config=thin_lto_lld //...
+#   Apple Clang (macOS):  bazel build --config=release --config=thin_lto //...
+#   GCC (Linux):          bazel build --config=release --config=lto //...
+build:release --compilation_mode=opt
+build:release --copt=-O3
+
+# Clang ThinLTO (saves ~12% static / ~15% shared step time vs non-LTO).
+# For custom LLVM toolchains that expose the native Bazel thin_lto feature,
+# pass --features=thin_lto directly instead of -flto=thin flags.
+build:thin_lto --copt=-flto=thin
+build:thin_lto --linkopt=-flto=thin
+build:thin_lto_lld --config=thin_lto
+build:thin_lto_lld --linkopt=-fuse-ld=lld
+
+# GCC LTO.
+build:lto --copt=-flto=auto
+build:lto --linkopt=-flto=auto
+
 # Retry transient HTTP/CDN errors (e.g. GitHub Releases 504s) when fetching
 # external repositories.
 common --experimental_repository_downloader_retries=10

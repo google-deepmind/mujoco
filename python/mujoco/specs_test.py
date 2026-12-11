@@ -186,6 +186,11 @@ class SpecsTest(absltest.TestCase):
     # Create a spec.
     spec = mujoco.MjSpec()
 
+    # Option.
+    self.assertEqual(spec.option.fricmix, mujoco.mjtFricMix.mjFRICMIX_MAX)
+    spec.option.fricmix = mujoco.mjtFricMix.mjFRICMIX_MIN
+    self.assertEqual(spec.option.fricmix, mujoco.mjtFricMix.mjFRICMIX_MIN)
+
     # Add material.
     material = spec.add_material(texrepeat=[1, 2], emission=-1)
     np.testing.assert_array_equal(material.texrepeat, [1, 2])
@@ -2275,6 +2280,45 @@ class SpecsTest(absltest.TestCase):
 
     self.assertEqual(model.geom_matid[0], 1)
 
+  def test_tendon_spool(self):
+    spec = mujoco.MjSpec()
+    drum = spec.worldbody.add_body(name='drum')
+    drum.add_joint(name='drum', axis=[0, 1, 0])
+    drum.add_geom(
+        name='drum',
+        type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+        size=[0.04, 0.03, 0],
+        zaxis=[0, 1, 0],
+    )
+    drum.add_site(name='anchor', pos=[0, 0, 0.04])
+    spec.worldbody.add_site(name='end', pos=[0.3, 0, 0.1])
+    tendon = spec.add_tendon()
+    tendon.wrap_site('anchor')
+    wrap = tendon.wrap_geom('drum', '')
+    tendon.wrap_site('end')
+
+    # Without turns the cylinder is an obstacle.
+    self.assertTrue(np.isnan(wrap.turns))
+    model = spec.compile()
+    self.assertEqual(model.wrap_type[1], mujoco.mjtWrap.mjWRAP_CYLINDER)
+
+    # With turns it is a spool: positive rotation winds positive turns on.
+    wrap.turns = 3
+    model = spec.compile()
+    self.assertEqual(model.wrap_type[1], mujoco.mjtWrap.mjWRAP_SPOOL)
+    self.assertEqual(wrap.type, mujoco.mjtWrap.mjWRAP_SPOOL)
+    self.assertEqual(wrap.target, spec.geom('drum'))
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    length = data.ten_length[0]
+    self.assertGreater(length, 2.5 * 2 * np.pi * 0.04)
+    data.qpos[0] = 1
+    mujoco.mj_forward(model, data)
+    self.assertAlmostEqual(data.ten_length[0], length + 0.04)
+
+    xml = spec.to_xml()
+    self.assertIn('<geom geom="drum" turns="3"/>', xml)
+
   def test_tendon_path(self):
     spec = mujoco.MjSpec()
 
@@ -2588,8 +2632,8 @@ class SpecsTest(absltest.TestCase):
     self.assertIsNotNone(model)
     self.assertGreater(model.nflex, 0)
 
-    # Verify elastic2d is forwarded to Make() and produces shell-mode
-    # strain constraints (equality=3 + elastic2d=2 triggers shell path).
+    # Verify elastic2d is forwarded to Make() and produces a shell cage
+    # (elastic2d=3 triggers shell path; equality=3 is rejected on shells).
     spec2 = mujoco.MjSpec()
     body2 = spec2.worldbody.add_body(name='shell_body')
     flex2 = body2.make_flex(
@@ -2601,8 +2645,8 @@ class SpecsTest(absltest.TestCase):
         dof='trilinear',
         cellcount=[2, 2, 1],
         mass=0.5,
-        equality=3,  # strain
-        elastic2d=1,  # bend
+        equality=0,
+        elastic2d=3,  # both
     )
     flex2.young = 1e3
     flex2.thickness = 0.01
@@ -2610,8 +2654,26 @@ class SpecsTest(absltest.TestCase):
     self.assertIsNotNone(flex2)
     model2 = spec2.compile()
     self.assertIsNotNone(model2)
-    # Shell mode creates face-based constraints; verify they exist.
-    self.assertGreater(model2.neq, 0)
+    self.assertLess(model2.flex_interp[0], 0)
+    self.assertGreater(model2.nflexcagevert, 0)
+
+    spec3 = mujoco.MjSpec()
+    body3 = spec3.worldbody.add_body(name='bad_shell_body')
+    with self.assertRaisesRegex(
+        ValueError, "equality='strain' is not supported for interpolated shells"
+    ):
+      body3.make_flex(
+          name='bad_shell_flex',
+          type='grid',
+          dim=3,
+          count=[3, 3, 3],
+          spacing=[0.1, 0.1, 0.1],
+          dof='trilinear',
+          cellcount=[2, 2, 1],
+          mass=0.5,
+          equality=3,  # strain
+          elastic2d=1,  # bend
+      )
 
   def test_make_flex_defaults(self):
     # Create a spec with minimal flexcomp args (defaults).
@@ -2639,6 +2701,28 @@ class SpecsTest(absltest.TestCase):
     self.assertIsNotNone(flex)
     model = spec.compile()
     self.assertIsNotNone(model)
+
+  def test_make_flex_2d_orthotropic_shear(self):
+    spec = mujoco.MjSpec()
+    body = spec.worldbody.add_body(name='cloth_body')
+    flex = body.make_flex(
+        name='cloth',
+        type='grid',
+        dim=2,
+        count=[3, 3, 1],
+        spacing=[0.1, 0.1, 0.1],
+        radius=0.005,
+        mass=0.1,
+        elastic2d=3,
+    )
+    flex.young = 1e5
+    flex.poisson = 0.3
+    flex.shear = 5e3
+    flex.thickness = 0.002
+    flex.selfcollide = mujoco.mjtFlexSelf.mjFLEXSELF_NONE
+    model = spec.compile()
+    self.assertIsNotNone(model)
+    self.assertGreater(model.nflextexcoord, 0)
 
   def test_make_flex_mesh(self):
     # Create a spec with flexcomp consuming a mesh asset.
@@ -3123,6 +3207,63 @@ class SpecsTest(absltest.TestCase):
       spec.fuse_static(vfs=vfs)
     with self.assertRaisesWithLiteralMatch(RuntimeError, "VFS is closed"):
       spec.discard_visual(vfs=vfs)
+
+  def test_mesh_userfacetexcoord_to_xml_roundtrip(self):
+    spec = mujoco.MjSpec()
+    mesh = spec.add_mesh(name='tet')
+    mesh.uservert = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]
+    mesh.userface = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]
+    mesh.usertexcoord = [0, 0, 1, 0, 0, 1] * 4
+    mesh.userfacetexcoord = list(range(12))
+    spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname='tet')
+
+    # Uncompiled to_xml round-trip.
+    xml_uncompiled = spec.to_xml()
+    reloaded = mujoco.MjSpec.from_string(xml_uncompiled).compile()
+    np.testing.assert_array_equal(
+        reloaded.mesh_facetexcoord.ravel(), list(range(12))
+    )
+
+    # Compiled to_xml round-trip.
+    model = spec.compile()
+    xml_compiled = spec.to_xml()
+    reloaded_compiled = mujoco.MjSpec.from_string(xml_compiled).compile()
+    np.testing.assert_array_equal(
+        reloaded_compiled.mesh_facetexcoord, model.mesh_facetexcoord
+    )
+    np.testing.assert_allclose(
+        reloaded_compiled.mesh_texcoord, model.mesh_texcoord
+    )
+
+  def test_option_solmix(self):
+    spec = mujoco.MjSpec()
+    self.assertEqual(spec.option.solmix, mujoco.mjtSolMix.mjSOLMIX_AVERAGE)
+    spec.option.solmix = mujoco.mjtSolMix.mjSOLMIX_SERIES
+    g0 = spec.worldbody.add_geom(
+        name='g0', size=[0.1, 0, 0], solref=[0.02, 1], solimp=[0, 0.95, 0.01, 0.5, 2]
+    )
+    g1 = spec.worldbody.add_geom(
+        name='g1', size=[0.1, 0, 0], solref=[0.004, 1], solimp=[0.9, 0.8, 0, 0.5, 2]
+    )
+    spec.add_pair(
+        geomname1=g0.name,
+        geomname2=g1.name,
+        solref=[np.nan, 0],
+        solimp=[np.nan, 0, 0, 0, 0],
+    )
+    model = spec.compile()
+    self.assertEqual(model.opt.solmix, mujoco.mjtSolMix.mjSOLMIX_SERIES)
+    np.testing.assert_allclose(
+        model.pair_solref[0], [np.sqrt(0.5 * (0.02**2 + 0.004**2)), 1.0]
+    )
+    np.testing.assert_allclose(
+        model.pair_solimp[0],
+        [0.0, 2 * 0.95 * 0.8 / (0.95 + 0.8), 0.005, 0.5, 2.0],
+    )
+    xml = spec.to_xml()
+    self.assertIn('solmix="series"', xml)
+    reloaded = mujoco.MjSpec.from_string(xml).compile()
+    self.assertEqual(reloaded.opt.solmix, mujoco.mjtSolMix.mjSOLMIX_SERIES)
 
 
 if __name__ == '__main__':

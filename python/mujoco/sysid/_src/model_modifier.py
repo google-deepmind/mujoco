@@ -26,24 +26,9 @@ import numpy as np
 
 
 def remove_visuals(in_spec: mujoco.MjSpec) -> mujoco.MjSpec:
-  """Remove visual elements from a Spec."""
+  """Remove visual-only elements while preserving the physical model."""
   spec = in_spec.copy()
-  all_geoms = spec.worldbody.find_all("geom")
-  for geom in all_geoms:
-    if geom.contype == 0 and geom.conaffinity == 0:
-      if geom.type == mujoco.mjtGeom.mjGEOM_MESH and geom.meshname:
-        meshname = geom.meshname
-        mesh = spec.mesh(meshname)
-        if mesh:  # multiple geoms can ref same mesh.
-          spec.delete(mesh)
-      spec.delete(geom)
-
-  for mat in spec.materials:
-    spec.delete(mat)
-  for tex in spec.textures:
-    spec.delete(tex)
-
-  spec.compile()  # TODO(b/0): is this compile necessary?
+  spec.discard_visual()
   return spec
 
 
@@ -60,10 +45,10 @@ def _get_obj_or_raise(spec: mujoco.MjSpec, obj_type: str, obj_name: str) -> Any:
 def apply_param_modifiers_spec(
     params: ParameterDict, spec: mujoco.MjSpec
 ) -> mujoco.MjSpec:
+  """Apply current parameter values, including frozen values, to the spec."""
   for key in params.keys():
     param = params[key]
-    if not param.frozen:
-      param.apply_modifier(spec)
+    param.apply_modifier(spec)
   return spec
 
 
@@ -85,6 +70,8 @@ def _infer_inertial(spec: mujoco.MjSpec, body_name: str) -> mujoco.MjsBody:
   body.inertia = model.body(body_name).inertia
   body.ipos = model.body(body_name).ipos
   body.iquat = model.body(body_name).iquat
+  # The compiled iquat replaces any euler/axisangle/... orientation.
+  body.ialt.type = mujoco.mjtOrientation.mjORIENTATION_QUAT
   return body
 
 
@@ -419,10 +406,10 @@ def apply_body_theta_inertia(
   body.mass = pi[0]
   body.ipos = pi[1:4] / pi[0]
 
-  # This tells the compiler to ignore the diagonal inertia and instead
-  # calculate it from the full inertia.
+  # fullinertia (below) is in body-frame axes, so the inertial frame is the
+  # identity; diagonal inertia must be zero when fullinertia is set.
   body.inertia[:] = 0.0
-  body.iquat[:] = np.nan
+  body.iquat[:] = [1.0, 0.0, 0.0, 0.0]
 
   I_bar = pi[4:].reshape((3, 3))
   skew_ipos = skew(body.ipos)

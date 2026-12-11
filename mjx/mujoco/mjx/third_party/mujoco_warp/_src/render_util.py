@@ -13,17 +13,27 @@
 # limitations under the License.
 # ==============================================================================
 
+import warnings
+
 import mujoco
 import numpy as np
 import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src import bvh
+from mujoco.mjx.third_party.mujoco_warp._src import render_optix
 from mujoco.mjx.third_party.mujoco_warp._src import types
+from mujoco.mjx.third_party.mujoco_warp._src import util_pkg
 from mujoco.mjx.third_party.mujoco_warp._src import warp_util
+from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import ProjectionType
 from mujoco.mjx.third_party.mujoco_warp._src.types import RenderContext
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec8
 
 wp.set_module_options({"enable_backward": False, "default_grid_stride": False})
+
+# number of angle steps and of bisection iterations used to invert a lens distortion model
+_DISTORTION_NSTEP = 32
+_DISTORTION_NBISECT = 24
 
 
 @wp.kernel
@@ -78,6 +88,167 @@ def create_warp_texture(mjm: mujoco.MjModel, tex_id: int) -> wp.Texture2D:
 
 
 @wp.func
+def _kannala_brandt_radius(
+  # In:
+  coef: vec8,
+  theta: float,
+) -> float:
+  """Distorted radius at which a ray at angle theta from the optical axis is imaged."""
+  theta2 = theta * theta
+  return theta * (1.0 + theta2 * (coef[0] + theta2 * (coef[1] + theta2 * (coef[2] + theta2 * coef[3]))))
+
+
+@wp.func
+def _kannala_brandt_radius_derivative(
+  # In:
+  coef: vec8,
+  theta: float,
+) -> float:
+  """Derivative of the distorted radius with respect to the angle theta."""
+  theta2 = theta * theta
+  return 1.0 + theta2 * (3.0 * coef[0] + theta2 * (5.0 * coef[1] + theta2 * (7.0 * coef[2] + theta2 * 9.0 * coef[3])))
+
+
+@wp.func
+def _kannala_brandt_theta(
+  # In:
+  coef: vec8,
+  radius: float,
+) -> float:
+  """Angle from the optical axis of the ray imaged at a distorted radius.
+
+  The model is inverted over the angles, starting at the optical axis, for which
+  the radius increases with the angle: past the angle where the radius peaks, the
+  image folds over itself and a radius no longer identifies a single ray.
+
+  Returns:
+    The angle in [0, pi], or -1 if no ray is imaged at the radius.
+  """
+  step = wp.static(wp.pi / float(_DISTORTION_NSTEP))
+
+  # bracket the angle between two steps
+  lo = float(0.0)
+  hi = float(0.0)
+  found = int(0)
+  for i in range(_DISTORTION_NSTEP):
+    hi = float(i + 1) * step
+    if _kannala_brandt_radius_derivative(coef, hi) <= 0.0:
+      # the radius peaks within this step: bracket up to the peak
+      peak_hi = hi
+      hi = lo
+      for _ in range(_DISTORTION_NBISECT):
+        mid = 0.5 * (hi + peak_hi)
+        if _kannala_brandt_radius_derivative(coef, mid) > 0.0:
+          hi = mid
+        else:
+          peak_hi = mid
+      if _kannala_brandt_radius(coef, hi) >= radius:
+        found = 1
+      break
+    if _kannala_brandt_radius(coef, hi) >= radius:
+      found = 1
+      break
+    lo = hi
+
+  if found == 0:
+    return -1.0
+
+  for _ in range(_DISTORTION_NBISECT):
+    mid = 0.5 * (lo + hi)
+    if _kannala_brandt_radius(coef, mid) < radius:
+      lo = mid
+    else:
+      hi = mid
+
+  return 0.5 * (lo + hi)
+
+
+@wp.func
+def _compute_pinhole_xy(
+  # In:
+  fovy: float,
+  sensorsize: wp.vec2,
+  intrinsic: wp.vec4,
+  img_w: int,
+  img_h: int,
+  px: int,
+  py: int,
+) -> tuple[float, float]:
+  """Compute normalized image-plane (x, y) at z = -1 for a pinhole or fisheye camera."""
+  inv_img_h = 1.0 / float(img_h)
+  aspect = float(img_w) * inv_img_h
+  sensor_h = sensorsize[1]
+
+  # Check if we have intrinsics (sensorsize[1] != 0)
+  if sensor_h != 0.0:
+    fx = intrinsic[0]
+    fy = intrinsic[1]
+    cx = intrinsic[2]
+    cy = intrinsic[3]
+    sensor_w = sensorsize[0]
+
+    target_aspect = aspect
+    sensor_aspect = sensor_w / sensor_h
+    if target_aspect > sensor_aspect:
+      sensor_h = sensor_w / target_aspect
+    elif target_aspect < sensor_aspect:
+      sensor_w = sensor_h * target_aspect
+
+    inv_fx = 1.0 / fx
+    inv_fy = 1.0 / fy
+    half_sensor_w = 0.5 * sensor_w
+    half_sensor_h = 0.5 * sensor_h
+    left = -inv_fx * (half_sensor_w - cx)
+    right = inv_fx * (half_sensor_w + cx)
+    top = inv_fy * (half_sensor_h - cy)
+    bottom = -inv_fy * (half_sensor_h + cy)
+  else:
+    fovy_rad = fovy * wp.static(wp.pi / 180.0)
+    half_height = wp.tan(0.5 * fovy_rad)
+    half_width = half_height * aspect
+    left = -half_width
+    right = half_width
+    top = half_height
+    bottom = -half_height
+
+  u = (float(px) + 0.5) / float(img_w)
+  v = (float(py) + 0.5) * inv_img_h
+  x = left + (right - left) * u
+  y = top + (bottom - top) * v
+  return x, y
+
+
+@wp.func
+def compute_fisheye_ray(
+  # In:
+  fovy: float,
+  sensorsize: wp.vec2,
+  intrinsic: wp.vec4,
+  distortion: vec8,
+  img_w: int,
+  img_h: int,
+  px: int,
+  py: int,
+) -> wp.vec3:
+  """Compute ray direction for a pixel of a Kannala-Brandt fisheye camera.
+
+  Returns:
+    Direction of the ray in camera space, or zero if no ray is imaged at the
+    pixel.
+  """
+  # the pinhole parameters map distorted normalized image coordinates to pixels
+  xd, yd = _compute_pinhole_xy(fovy, sensorsize, intrinsic, img_w, img_h, px, py)
+  radius = wp.sqrt(xd * xd + yd * yd)
+  if radius < MJ_MINVAL:
+    return wp.vec3(0.0, 0.0, -1.0)
+  theta = _kannala_brandt_theta(distortion, radius)
+  if theta < 0.0:
+    return wp.vec3(0.0, 0.0, 0.0)
+  scale = wp.sin(theta) / radius
+  return wp.vec3(scale * xd, scale * yd, -wp.cos(theta))
+
+
+@wp.func
 def compute_ray(
   # In:
   projection: int,
@@ -99,9 +270,8 @@ def compute_ray(
     Direction of the ray in camera space, and the offset of the ray from the
     camera's center. The latter is only used for orthographic cameras.
   """
-  inv_img_h = 1.0 / float(img_h)
-
   if projection == ProjectionType.ORTHOGRAPHIC:
+    inv_img_h = 1.0 / float(img_h)
     # Compute ray direction
     direction = wp.vec3(0.0, 0.0, -1.0)  # always pointing forward
 
@@ -119,48 +289,8 @@ def compute_ray(
     offset = wp.vec3(x, y, 0.0)
 
   else:  # projection == ProjectionType.PERSPECTIVE:
-    # Compute ray direction
-    aspect = float(img_w) * inv_img_h
-    sensor_h = sensorsize[1]
-
-    # Check if we have intrinsics (sensorsize[1] != 0)
-    if sensor_h != 0.0:
-      fx = intrinsic[0]
-      fy = intrinsic[1]
-      cx = intrinsic[2]
-      cy = intrinsic[3]
-      sensor_w = sensorsize[0]
-
-      target_aspect = aspect
-      sensor_aspect = sensor_w / sensor_h
-      if target_aspect > sensor_aspect:
-        sensor_h = sensor_w / target_aspect
-      elif target_aspect < sensor_aspect:
-        sensor_w = sensor_h * target_aspect
-
-      inv_fx_znear = znear / fx
-      inv_fy_znear = znear / fy
-      half_sensor_w = 0.5 * sensor_w
-      half_sensor_h = 0.5 * sensor_h
-      left = -inv_fx_znear * (half_sensor_w - cx)
-      right = inv_fx_znear * (half_sensor_w + cx)
-      top = inv_fy_znear * (half_sensor_h - cy)
-      bottom = -inv_fy_znear * (half_sensor_h + cy)
-    else:
-      fovy_rad = fovy * wp.static(wp.pi / 180.0)
-      half_height = znear * wp.tan(0.5 * fovy_rad)
-      half_width = half_height * aspect
-      left = -half_width
-      right = half_width
-      top = half_height
-      bottom = -half_height
-
-    u = (float(px) + 0.5) / float(img_w)
-    v = (float(py) + 0.5) * inv_img_h
-    x = left + (right - left) * u
-    y = top + (bottom - top) * v
-
-    direction = wp.normalize(wp.vec3(x, y, -znear))
+    x, y = _compute_pinhole_xy(fovy, sensorsize, intrinsic, img_w, img_h, px, py)
+    direction = wp.normalize(wp.vec3(x, y, -1.0))
 
     # Ray offset from center not used for perspective cameras
     offset = wp.vec3(0.0, 0.0, 0.0)
@@ -290,6 +420,30 @@ def get_segmentation(rc: RenderContext, camera_index: int, seg_out: wp.array3d[w
   )
 
 
+# Rows per ray tile by backend. OptiX orders its launch indices for coherence itself, so tiling
+# there only scatters the pixel writes.
+TILE_ROWS = {"warp": 8, "optix": 1}
+
+
+@wp.func
+def tile_pixel(
+  # In:
+  rayid_local: int,
+  img_w: int,
+  img_h: int,
+  tile_rows: int,
+) -> tuple[int, int, int]:
+  """Map a camera-local ray index to a 2D-tiled (px, py, pixelid) coordinate."""
+  strip_pixels = img_w * tile_rows
+  strip_id = rayid_local // strip_pixels
+  base_y = strip_id * tile_rows
+  strip_h = wp.min(tile_rows, img_h - base_y)
+  in_strip = rayid_local - strip_id * strip_pixels
+  px = in_strip // strip_h
+  py = base_y + (in_strip % strip_h)
+  return px, py, py * img_w + px
+
+
 @wp.kernel
 def _build_rays(
   # In:
@@ -300,19 +454,43 @@ def _build_rays(
   fovy: float,
   sensorsize: wp.vec2,
   intrinsic: wp.vec4,
+  distortion: vec8,
   znear: float,
   n: int,
   sx: int,
   sy: int,
+  tile_rows: int,
   # Out:
   ray_out: wp.array[wp.vec3],
   ray_offset_out: wp.array[wp.vec3],
 ):
-  xid, yid = wp.tid()
-  ray_dir, ray_offset = compute_ray(
-    projection, fovy, sensorsize, intrinsic, img_w * n, img_h * n, xid * n + sx, yid * n + sy, znear
-  )
-  idx = offset + xid + yid * img_w
+  rayid_local = wp.tid()
+  px, py, _ = tile_pixel(rayid_local, img_w, img_h, tile_rows)
+  if projection == ProjectionType.FISHEYE:
+    ray_dir = compute_fisheye_ray(
+      fovy,
+      sensorsize,
+      intrinsic,
+      distortion,
+      img_w * n,
+      img_h * n,
+      px * n + sx,
+      py * n + sy,
+    )
+    ray_offset = wp.vec3(0.0, 0.0, 0.0)
+  else:
+    ray_dir, ray_offset = compute_ray(
+      projection,
+      fovy,
+      sensorsize,
+      intrinsic,
+      img_w * n,
+      img_h * n,
+      px * n + sx,
+      py * n + sy,
+      znear,
+    )
+  idx = offset + rayid_local
   ray_out[idx] = ray_dir
   ray_offset_out[idx] = ray_offset
 
@@ -348,6 +526,7 @@ def create_render_context(
   splat_adr: np.ndarray | None = None,
   splat_group_id: np.ndarray | None = None,
   deterministic: bool = False,
+  backend: str = "warp",
 ) -> RenderContext:
   """Creates a render context on device.
 
@@ -372,12 +551,13 @@ def create_render_context(
                 An empty list includes no cameras.
     flex_render_smooth: Whether to render flex meshes smoothly.
     use_precomputed_rays: Use precomputed rays instead of computing during rendering.
-                          When using domain randomization for camera intrinsics, set to False.
+                          When using domain randomization for camera intrinsics or lens
+                          distortion coefficients, set to False.
     render_skybox: Whether to shade missed rays with the MuJoCo skybox texture.
                    Requires the model to contain a texture with type `mjTEXTURE_SKYBOX`.
     shadow_light_fraction: Fraction of a light's direct contribution reaching an
       occluded point. 0 is a true shadow.
-    samples_per_pixel: Sub-pixel samples per axis, averaged. Costs n*n renders.
+    samples_per_pixel: Sub-pixel samples per axis, averaged over n*n rays per pixel.
     enable_vertex_normals: Shade meshes from their authored vertex normals,
       matching mjr_uploadMesh. When False, use the face normal.
     enable_backface_culling: Drop primitive-ray hits whose normal faces away from
@@ -407,6 +587,10 @@ def create_render_context(
                     use the first splat group.
     deterministic: Whether to use deterministic execution for flex BVH vertex
                    normal accumulation.
+    backend: Ray-casting backend, "warp" (Warp BVH) or "optix" (requires the optix extra
+             and an OptiX-capable GPU). If "optix" is unavailable for the device or
+             model, a warning explains why and "warp" is used. OptiX launches cannot be
+             recorded into CUDA graphs.
 
   Returns:
     The render context containing rendering fields and output arrays on device.
@@ -471,15 +655,20 @@ def create_render_context(
   mesh_registry = {}
   mesh_bvh_id = [wp.uint64(0) for _ in range(nmesh)]
   mesh_bounds_size = [wp.vec3(0.0, 0.0, 0.0) for _ in range(nmesh)]
+  mesh_bvh_rot = [wp.mat33(np.eye(3, dtype=np.float32)) for _ in range(nmesh)]
+  has_reframed_meshes = False
 
   for mid in range(nmesh):
-    mesh, half = bvh.build_mesh_bvh(mjm, mid, constructor=constructor)
+    mesh, half, bvh_rot, reframed = bvh.build_mesh_bvh(mjm, mid, constructor=constructor)
     mesh_registry[mesh.id] = mesh
     mesh_bvh_id[mid] = mesh.id
     mesh_bounds_size[mid] = half
+    mesh_bvh_rot[mid] = bvh_rot
+    has_reframed_meshes = has_reframed_meshes or reframed
 
   mesh_bvh_id_arr = wp.array(mesh_bvh_id, dtype=wp.uint64)
   mesh_bounds_size_arr = wp.array(mesh_bounds_size, dtype=wp.vec3)
+  mesh_bvh_rot_arr = wp.array(mesh_bvh_rot, dtype=wp.mat33)
 
   # HField BVHs
   nhfield = mjm.nhfield
@@ -497,6 +686,30 @@ def create_render_context(
 
   hfield_bvh_id_arr = wp.array(hfield_bvh_id, dtype=wp.uint64)
   hfield_bounds_size_arr = wp.array(hfield_bounds_size, dtype=wp.vec3)
+
+  if backend not in ("warp", "optix"):
+    raise ValueError(f"backend must be 'warp' or 'optix', got {backend!r}")
+  if backend == "optix":
+    reason = ""
+    wo = render_optix.get_wo()
+    if wo is None:
+      reason = "warp-optix is not installed (pip install mujoco-warp[optix])"
+    elif splat_count or np.any(mjm.flex_dim == 1):
+      reason = "the OptiX backend does not support 1D flexes or splats yet"
+    elif not flex_render_smooth and np.any(mjm.flex_dim == 2):
+      reason = "the OptiX backend renders 2D flexes smooth only"
+    elif nworld * mjm.ngeom + mjm.nflex >= 1 << 24:
+      reason = "OptiX instance ids hold 24 bits, so nworld * ngeom + nflex must be below 2**24"
+    else:
+      device = wp.get_device()
+      try:
+        # OptiX raises device-specific errors when it cannot create a context.
+        wo.get_context(device)
+      except Exception as e:
+        reason = f"OptiX is not supported on device {device.alias} ({e})"
+    if reason:
+      warnings.warn(f"backend='optix' is unavailable, using backend='warp': {reason}")
+      backend = "warp"
 
   # Flex BVHs
   nflex = mjm.nflex
@@ -517,10 +730,12 @@ def create_render_context(
     else:
       flex_geom_flexid.append(f)
       flex_geom_edgeid.append(-1)
-      fmesh, group_root = bvh.build_flex_bvh(mjm, mjd, nworld, f, deterministic=bool(deterministic))
-      flex_registry[f] = fmesh
-      flex_bvh_id[f] = fmesh.id
-      flex_group_root[:, f] = group_root.numpy()
+      # The OptiX backend builds its own flex surfaces.
+      if backend == "warp":
+        fmesh, group_root = bvh.build_flex_bvh(mjm, mjd, nworld, f, deterministic=bool(deterministic))
+        flex_registry[f] = fmesh
+        flex_bvh_id[f] = fmesh.id
+        flex_group_root[:, f] = group_root.numpy()
 
   # Locate skybox texture
   skybox_tex_ids = np.nonzero(mjm.tex_type == mujoco.mjtTexture.mjTEXTURE_SKYBOX)[0] if mjm.ntex else np.array([], dtype=int)
@@ -652,48 +867,60 @@ def create_render_context(
 
   if samples_per_pixel < 1:
     raise ValueError("samples_per_pixel must be at least 1.")
-  if samples_per_pixel > 1 and not use_precomputed_rays:
-    raise ValueError("samples_per_pixel > 1 requires use_precomputed_rays=True: dynamic rays carry no sub-pixel jitter.")
   if samples_per_pixel > 1 and ri == 0:
     raise ValueError("samples_per_pixel > 1 requires at least one camera with render_rgb=True.")
   nsamples = samples_per_pixel * samples_per_pixel
-  ray = wp.zeros(int(total) * nsamples, dtype=wp.vec3)
-  ray_offset = wp.zeros(int(total) * nsamples, dtype=wp.vec3)
-
   cam_projection = mjm.cam_projection
 
-  for sample in range(nsamples):
-    offset = sample * int(total)
-    for idx, cam_id_val in enumerate(active_cam_indices):
-      cam_id = int(cam_id_val)
-      img_w = int(cam_res_np[idx][0])
-      img_h = int(cam_res_np[idx][1])
-      wp.launch(
-        kernel=_build_rays,
-        dim=(img_w, img_h),
-        inputs=[
-          offset,
-          img_w,
-          img_h,
-          int(mjm.cam_projection[cam_id]),
-          float(mjm.cam_fovy[cam_id]),
-          wp.vec2(float(mjm.cam_sensorsize[cam_id, 0]), float(mjm.cam_sensorsize[cam_id, 1])),
-          wp.vec4(
-            float(mjm.cam_intrinsic[cam_id, 0]),
-            float(mjm.cam_intrinsic[cam_id, 1]),
-            float(mjm.cam_intrinsic[cam_id, 2]),
-            float(mjm.cam_intrinsic[cam_id, 3]),
-          ),
-          znear,
-          samples_per_pixel,
-          sample % samples_per_pixel,
-          sample // samples_per_pixel,
-        ],
-        outputs=[ray, ray_offset],
-      )
-      offset += img_w * img_h
+  # TODO(team): remove version check once mujoco >= 4.0.2 is required.
+  if util_pkg.check_version("mujoco>=4.0.2"):
+    cam_distortion = mjm.cam_distortion
+  else:
+    cam_distortion = np.zeros((mjm.ncam, 8), dtype=np.float32)
 
-  aa_accum = wp.zeros((nworld, ri if nsamples > 1 else 1), dtype=wp.vec3)
+  for cam_id in active_cam_indices:
+    if int(cam_projection[cam_id]) == int(ProjectionType.PERSPECTIVE) and np.any(cam_distortion[cam_id] != 0):
+      raise NotImplementedError(f"Camera {cam_id}: perspective lens distortion is not supported yet.")
+
+  if use_precomputed_rays:
+    ray = wp.zeros(int(total) * nsamples, dtype=wp.vec3)
+    ray_offset = wp.zeros(int(total) * nsamples, dtype=wp.vec3)
+
+    for sample in range(nsamples):
+      offset = sample * int(total)
+      for idx, cam_id_val in enumerate(active_cam_indices):
+        cam_id = int(cam_id_val)
+        img_w = int(cam_res_np[idx][0])
+        img_h = int(cam_res_np[idx][1])
+        wp.launch(
+          kernel=_build_rays,
+          dim=img_w * img_h,
+          inputs=[
+            offset,
+            img_w,
+            img_h,
+            int(mjm.cam_projection[cam_id]),
+            float(mjm.cam_fovy[cam_id]),
+            wp.vec2(float(mjm.cam_sensorsize[cam_id, 0]), float(mjm.cam_sensorsize[cam_id, 1])),
+            wp.vec4(
+              float(mjm.cam_intrinsic[cam_id, 0]),
+              float(mjm.cam_intrinsic[cam_id, 1]),
+              float(mjm.cam_intrinsic[cam_id, 2]),
+              float(mjm.cam_intrinsic[cam_id, 3]),
+            ),
+            vec8(*[float(coef) for coef in cam_distortion[cam_id]]),
+            znear,
+            samples_per_pixel,
+            sample % samples_per_pixel,
+            sample // samples_per_pixel,
+            TILE_ROWS[backend],
+          ],
+          outputs=[ray, ray_offset],
+        )
+        offset += img_w * img_h
+  else:
+    ray = wp.empty(0, dtype=wp.vec3)
+    ray_offset = wp.empty(0, dtype=wp.vec3)
 
   bvh_ngeom = len(geom_enabled_idx)
 
@@ -713,6 +940,9 @@ def create_render_context(
 
   has_orthographic_camera = any(
     int(mjm.cam_projection[cam_id]) == int(ProjectionType.ORTHOGRAPHIC) for cam_id in active_cam_indices
+  )
+  has_lens_distortion = any(
+    int(mjm.cam_projection[cam_id]) == int(ProjectionType.FISHEYE) for cam_id in active_cam_indices
   )
 
   rc = RenderContext(
@@ -739,6 +969,8 @@ def create_render_context(
     mesh_registry=mesh_registry,
     mesh_bvh_id=mesh_bvh_id_arr,
     mesh_bounds_size=mesh_bounds_size_arr,
+    mesh_bvh_rot=mesh_bvh_rot_arr,
+    has_reframed_meshes=has_reframed_meshes,
     mesh_texcoord=wp.array(mjm.mesh_texcoord, dtype=wp.vec2),
     mesh_texcoord_offsets=wp.array(mjm.mesh_texcoordadr, dtype=int),
     mesh_facetexcoord=wp.array(mjm.mesh_facetexcoord, dtype=wp.vec3i),
@@ -780,7 +1012,6 @@ def create_render_context(
     enable_backface_culling=enable_backface_culling,
     shadow_light_fraction=shadow_light_fraction,
     samples_per_pixel=samples_per_pixel,
-    aa_accum=aa_accum,
     geom_ray_types=geom_ray_types,
     enable_vertex_normals=enable_vertex_normals,
     enable_specular=enable_specular,
@@ -789,6 +1020,9 @@ def create_render_context(
     light_attenuation_is_default=light_attenuation_is_default,
     has_spot_lights=has_spot_lights,
     has_orthographic_camera=has_orthographic_camera,
+    any_rgb=any(render_rgb),
+    any_seg=any(render_seg),
+    has_lens_distortion=has_lens_distortion,
     splat_position=splat_position,
     splat_rotation=splat_rotation,
     splat_scale=splat_scale,
@@ -799,9 +1033,18 @@ def create_render_context(
     splat_upper=splat_upper,
     splat_group_root=splat_group_root,
     splat_count=splat_count,
+    backend=backend,
   )
 
-  bvh.build_scene_bvh(mjm, mjd, rc, nworld)
+  if backend == "optix":
+    # render imports this module, so import it here.
+    from mujoco.mjx.third_party.mujoco_warp._src import render  # noqa: PLC0415
+
+    render_optix.build_scene_bvh(mjm, mjd, rc, nworld)
+    rc._megakernel = render._build_megakernel(mjm.nlight, rc)
+    rc.optix.pipeline = render_optix.create_pipeline(rc.optix, rc._megakernel, rc.geom_ray_types, rc.enable_backface_culling)
+  else:
+    bvh.build_scene_bvh(mjm, mjd, rc, nworld)
 
   warp_util.mark_batched(rc)
   return rc

@@ -15,6 +15,8 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_SORT_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_SORT_H_
 
+#include <string.h>  // IWYU pragma: keep
+
 // threshold size of a run to do insertion sort on
 #define _mjRUNSIZE 32
 
@@ -31,13 +33,14 @@
   }                                                                                                \
 }
 
+
 // sub-macro that merges two sub-sorted arrays [start, ..., mid), [mid, ..., end) together
 #define _mjMERGE(type, src, dest, start, mid, end, cmp, context)                                   \
 {                                                                                                  \
   int i = start, j = mid, k = start;                                                               \
   while (i < mid && j < end) {                                                                     \
     if (cmp(src + i, src + j, context) <= 0) {                                                     \
-       dest[k++] = src[i++];                                                                       \
+      dest[k++] = src[i++];                                                                        \
     } else {                                                                                       \
       dest[k++] = src[j++];                                                                        \
     }                                                                                              \
@@ -45,6 +48,7 @@
   if      (i < mid) memcpy(dest + k, src + i, (mid - i) * sizeof(type));                           \
   else if (j < end) memcpy(dest + k, src + j, (end - j) * sizeof(type));                           \
 }
+
 
 // defines an inline stable sorting function via tiled merge sorting (timsort)
 // function is of form:
@@ -87,6 +91,7 @@
     root = swap;                                                                                   \
   }                                                                                                \
 }
+
 
 // defines an inline function that selects the bottom k elements using partial heap sort
 // buf needs to be of size k

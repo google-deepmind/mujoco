@@ -72,6 +72,20 @@ def main() -> None:
       help='Web Viewer port (0 picks first free port >= 8080).',
   )
   parser.add_argument(
+      '--private',
+      action='store_true',
+      help='Accept Web Viewer connections only from this machine (localhost).',
+  )
+  parser.add_argument(
+      '--max_spectators',
+      type=int,
+      default=32,
+      help=(
+          'Maximum number of Web Viewer spectators in addition to the'
+          ' controller (0 to 32; 0 disables spectators; default 32).'
+      ),
+  )
+  parser.add_argument(
       '--width', type=int, default=1200, help='Width of the output image.'
   )
   parser.add_argument(
@@ -93,6 +107,8 @@ def main() -> None:
       height=args.height,
       gfx=args.gfx or '',
       http_port=args.port,
+      private=args.private,
+      max_spectators=args.max_spectators,
       hot_reload=args.hot_reload,
   )
 

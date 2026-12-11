@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "user/user_init.h"
+
 #include <string.h>
+
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mjspec.h>
 #include "engine/engine_init.h"
 #include "engine/engine_io.h"
-#include "user/user_api.h"
 
 
 // default model attributes
@@ -134,12 +136,11 @@ void mjs_defaultGeom(mjsGeom* geom) {
   geom->friction[0] = 1;
   geom->friction[1] = 0.005;
   geom->friction[2] = 0.0001;
-  geom->solmix      = 1.0;
   mj_defaultSolRefImp(geom->solref, geom->solimp);
 
   // inertia-related
   geom->mass        = mjNAN;
-  geom->density     = 1000;  // water density (1000 Kg / m^3)
+  geom->density     = 1000;  // water density (1000 kg / m^3)
   geom->typeinertia = mjINERTIA_VOLUME;
 
   // color
@@ -231,7 +232,6 @@ void mjs_defaultFlex(mjsFlex* flex) {
   flex->friction[0] = 1;
   flex->friction[1] = 0.005;
   flex->friction[2] = 0.0001;
-  flex->solmix      = 1.0;
   mj_defaultSolRefImp(flex->solref, flex->solimp);
 
   // set other defaults
@@ -379,25 +379,25 @@ void mjs_defaultSensor(mjsSensor* sensor) {
 }
 
 
-// Default numeric attributes.
+// default numeric attributes
 void mjs_defaultNumeric(mjsNumeric* numeric) {
   memset(numeric, 0, sizeof(mjsNumeric));
 }
 
 
-// Default text attributes.
+// default text attributes
 void mjs_defaultText(mjsText* text) {
   memset(text, 0, sizeof(mjsText));
 }
 
 
-// Default tuple attributes.
+// default tuple attributes
 void mjs_defaultTuple(mjsTuple* tuple) {
   memset(tuple, 0, sizeof(mjsTuple));
 }
 
 
-// Default keyframe attributes.
+// default keyframe attributes
 void mjs_defaultKey(mjsKey* key) {
   memset(key, 0, sizeof(mjsKey));
 }

@@ -63,10 +63,10 @@ class DisconnectNotice {
 // tooltips. Role transitions raise a short toast at the top of the canvas.
 // The cluster ends with a theme picker for the local UI's theme; the bar
 // only shows and changes it, the app applies and stores it. Owns its
-// presentation state: the transition detector, the toast timer, the
-// measured cluster width, and the spectator-limit edit grace.
+// presentation state: the transition detector and the toast timer.
 class RoleWindow {
  public:
+  // Draws the role bar and toast.
   void Draw(const SessionView& view, SessionActions& actions, GuiTheme* theme);
 
   // The bar's height in logical pixels for the current DPI and font scale,
@@ -75,41 +75,49 @@ class RoleWindow {
   // change at any time.
   float BarHeight() const;
 
+  // Middle rectangle inside the controller's bottom bar where the remote
+  // "StatusBar" window is placed, in logical pixels (x, y, width, height); see
+  // studio/ux/status_bar.h. Width is 0 when no embedded window fits (compact
+  // viewport, downloading, or not controlling).
+  ImVec4 StatusBarWindow() const { return status_bar_window_; }
+
  private:
   static constexpr double kToastSec = 2.5;
   // State-stream silence before the rate token turns into a stall warning
   // (matches DisconnectNotice::kServerSilenceNoticeSec).
   static constexpr double kStallAfterSec = 3.0;
-  // Max spectators edit grace: the local value wins over the roster until
-  // the edit is this old (see the InputInt).
-  static constexpr double kEditGraceSec = 1.5;
 
   void UpdateTransitions(const SessionView& view, double now);
   void DrawBar(const SessionView& view, SessionActions& actions,
                GuiTheme* theme);
-  void DrawDownloading(const SessionView& view);
+  void DrawDownloading(const SessionView& view, bool compact);
   void DrawRoleChip(const SessionView& view);
-  void DrawCameraToken(const SessionView& view, SessionActions& actions);
-  void DrawCapacityToken(const SessionView& view, SessionActions& actions);
+  void DrawCameraToken(const SessionView& view, SessionActions& actions,
+                       bool compact);
+  void DrawCapacityToken(const SessionView& view);
   void DrawActions(const SessionView& view, SessionActions& actions,
-                   GuiTheme* theme);
+                   GuiTheme* theme, bool compact);
   void DrawThemeButton(GuiTheme* theme);
-  void DrawDataRate(const SessionView& view);
+  void DrawDataRate(const SessionView& view, bool fixed_width = false);
   void DrawFpsCapToken(const SessionView& view, SessionActions& actions);
   void DrawToast(const SessionView& view, double now);
+  float MeasureControllerLeftWidth(const SessionView& view, float pad_x) const;
+  float MeasureControllerRightWidth(const SessionView& view, float pad_x) const;
+
+  // Bar sizes in logical pixels at this frame's DPI and font scale.
+  float Px(float pixels) const { return pixels * scale_; }
 
   // The theme being drawn this frame.
   GuiTheme theme_ = GuiTheme::kDark;
+  // This frame's DPI times font scale (see Px).
+  float scale_ = 1.0f;
+  // Middle rectangle [x, y, width, height] for the remote StatusBar window.
+  ImVec4 status_bar_window_{0.0f, 0.0f, 0.0f, 0.0f};
   // Role changes and the toast each one deserves; a button click registers
   // the wording it expects (see RoleTransitions).
   RoleTransitions transitions_;
   const char* toast_text_ = nullptr;
   double toast_at_ = -1e9;
-  // The right-aligned cluster is measured as it draws; last frame's width
-  // places it this frame (the usual ImGui right-alignment trick).
-  float cluster_width_ = 0.0f;
-  int max_spectators_edit_ = -1;
-  double max_spectators_edit_time_ = -1e9;
 };
 
 }  // namespace mujoco::studio

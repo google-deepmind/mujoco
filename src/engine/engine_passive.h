@@ -28,44 +28,6 @@ extern "C" {
 // all passive forces
 MJAPI void mj_passive(const mjModel* m, mjData* d);
 
-// adhesion forces: constant attraction along the normals of adhesive contacts
-int mj_adhesion(const mjModel* m, mjData* d);
-
-
-
-
-//------------------------- fluid models -----------------------------------------------------------
-
-// fluid forces based on inertia-box approximation
-void mj_inertiaBoxFluidModel(const mjModel* m, mjData* d, int i);
-
-// fluid forces based on ellipsoid approximation
-void mj_ellipsoidFluidModel(const mjModel* m, mjData* d, int bodyid);
-
-// compute forces due to added mass (potential flow)
-void mj_addedMassForces(
-    const mjtNum local_vels[6], const mjtNum local_accels[6],
-    mjtNum fluid_density, const mjtNum virtual_mass[3],
-    const mjtNum virtual_inertia[3], mjtNum local_force[6]);
-
-// compute forces due to viscous effects
-void mj_viscousForces(
-    const mjtNum local_vels[6], mjtNum fluid_density,
-    mjtNum fluid_viscosity, const mjtNum size[3],
-    mjtNum magnus_lift_coef, mjtNum kutta_lift_coef,
-    mjtNum blunt_drag_coef, mjtNum slender_drag_coef,
-    mjtNum ang_drag_coef, mjtNum local_force[6]);
-
-void readFluidGeomInteraction(const mjtNum* geom_fluid_coefs,
-                              mjtNum* geom_fluid_coef,
-                              mjtNum* blunt_drag_coef,
-                              mjtNum* slender_drag_coef,
-                              mjtNum* ang_drag_coef,
-                              mjtNum* kutta_lift_coef,
-                              mjtNum* magnus_lift_coef,
-                              mjtNum virtual_mass[3],
-                              mjtNum virtual_inertia[3]);
-
 
 #ifdef __cplusplus
 }

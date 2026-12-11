@@ -76,15 +76,26 @@ def _scipy_least_squares(
     **kwargs,
 ) -> scipy_optimize.OptimizeResult:
   """Run scipy least_squares with optional MuJoCo finite-difference Jacobian."""
-  max_nfev = kwargs.pop("max_iters", 200)
   if kwargs.pop("verbose", True):
     verbose = 2
   else:
     verbose = 0
-  loss = kwargs.pop("loss", "linear")
+  # Defaults for scipy's least_squares. Remaining kwargs are forwarded to it
+  # and take precedence over these.
+  options: dict[str, Any] = {
+      "max_nfev": kwargs.pop("max_iters", 200),
+      "verbose": verbose,
+      "loss": "linear",
+      "jac": "2-point",
+  }
 
-  jac_arg: str | Callable[..., Any]
   if use_mujoco_jac:
+    if "jac" in kwargs:
+      raise ValueError(
+          "The 'scipy_parallel_fd' optimizer computes the Jacobian with MuJoCo"
+          " finite differences and does not accept 'jac'. Use"
+          " optimizer='scipy' to pass a Jacobian."
+      )
     # This is the default step size for finite difference used in
     # scipy's least_squares and mujoco's minimize finite difference
     # https://github.com/scipy/scipy/blob/91e18f3bd355477b
@@ -103,19 +114,13 @@ def _scipy_least_squares(
           bounds=[bounds[0].reshape((-1, 1)), bounds[1].reshape((-1, 1))],
       )[0]
 
-    jac_arg = _jac_fn
-  else:
-    jac_arg = "2-point"
+    options["jac"] = _jac_fn
 
   return scipy_optimize.least_squares(
       residual_fn,
       x0,
       bounds=bounds,
-      max_nfev=max_nfev,
-      verbose=verbose,
-      loss=loss,
-      jac=jac_arg,  # pyright: ignore[reportArgumentType]
-      **kwargs,
+      **(options | kwargs),
   )
 
 
@@ -203,7 +208,8 @@ def optimize(
     check_conditioning: If True, estimate ``cond(J^T J)`` at the starting
       point and emit a warning if it suggests numerical ill-conditioning.
       Costs one extra finite-difference Jacobian.
-    **optimizer_kwargs: Forwarded to the backend. Common ones:
+    **optimizer_kwargs: Forwarded to the backend. For the scipy backends they
+      take precedence over the defaults set by this function. Common ones:
 
       * ``max_iters``: maximum number of optimizer iterations.
       * ``verbose``: per-backend verbosity flag (separate from this
@@ -211,6 +217,11 @@ def optimize(
       * ``loss``: scipy loss function name (scipy backends only).
       * ``x_scale``: per-parameter scaling, forwarded to the backend; see
         :func:`scipy.optimize.least_squares` and
+        :func:`mujoco.minimize.least_squares`.
+      * ``jac``: Jacobian callable or finite-difference scheme for the
+        ``"scipy"`` backend (defaults to ``"2-point"``). Rejected by
+        ``"scipy_parallel_fd"``, which computes its own Jacobian. The
+        ``"mujoco"`` backend takes ``jacobian`` instead; see
         :func:`mujoco.minimize.least_squares`.
 
   Returns:

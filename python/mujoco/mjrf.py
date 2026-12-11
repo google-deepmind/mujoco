@@ -22,11 +22,9 @@ if TYPE_CHECKING:
 else:
   try:
     _rf = importlib.import_module('mujoco._render_filament')
-    globals().update(
-        {k: v for k, v in vars(_rf).items() if not k.startswith('_')}
-    )
-    del _rf
-  except ImportError as _err:
+  except ModuleNotFoundError as _err:
+    if _err.name != 'mujoco._render_filament':
+      raise
     raise ImportError(
         "Filament rendering requires 'mujoco-studio' to be installed. "
         'Install it with:\n'
@@ -34,4 +32,8 @@ else:
         'or install the full MuJoCo bundle with:\n'
         '  pip install mujoco'
     ) from _err
+  globals().update(
+      {k: v for k, v in vars(_rf).items() if not k.startswith('_')}
+  )
+  del _rf
 del importlib, TYPE_CHECKING

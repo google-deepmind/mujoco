@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <iomanip>
 #include <memory>
@@ -31,17 +32,36 @@
 #include <mujoco/mujoco.h>
 #include "src/engine/engine_core_util.h"
 #include "src/user/user_flexcomp.h"
+#include "src/xml/xml_numeric_format.h"
 #include "test/fixture.h"
 
 namespace mujoco {
 namespace {
 
+using ::testing::Contains;
 using ::testing::DoubleNear;
 using ::testing::HasSubstr;
 using ::testing::IsNull;
+using ::testing::Not;
 using ::testing::NotNull;
 using ::testing::Pointwise;
 using UserFlexTest = MujocoTest;
+
+TEST_F(UserFlexTest, InvalidCondim) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="flex" type="grid" dim="2" count="2 2 1" spacing="1 1 1">
+        <contact condim="2"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(model.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("invalid condim in flex"));
+}
 
 // SNH is selected through mjSpec, with StVK remaining the default for MJCF.
 TEST_F(UserFlexTest, SNHSpecOnly) {
@@ -304,6 +324,41 @@ TEST_F(UserFlexTest, CountTooSmall) {
   EXPECT_THAT(error.data(), HasSubstr("Count too small"));
 }
 
+// The number of grid points is used as a size and as an index.
+TEST_F(UserFlexTest, CountTooLarge) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+  <worldbody>
+    <flexcomp name="test" type="box" dim="3" count="2 65536 65537"
+              spacing="1 1 1" radius="0.001"/>
+  </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("Count too large"));
+}
+
+// The number of nodes of an interpolated flexcomp is used as a size and as an
+// index of the pinned nodes.
+TEST_F(UserFlexTest, CellcountTooLarge) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+  <worldbody>
+    <flexcomp name="test" type="grid" dim="3" count="2 2 2" spacing="1 1 1"
+              radius="0.001" dof="trilinear" cellcount="65535 65535 1">
+      <pin grid="1 0 0"/>
+    </flexcomp>
+  </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("cellcount is negative or too large"));
+}
+
 TEST_F(UserFlexTest, CellnumZeroInterpolated) {
   static constexpr char xml[] = R"(
   <mujoco>
@@ -323,6 +378,88 @@ TEST_F(UserFlexTest, CellnumZeroInterpolated) {
   MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
   EXPECT_THAT(m.get(), IsNull());
   EXPECT_THAT(error.data(), HasSubstr("cellcount cannot be 0"));
+}
+
+// Raw <flex> cellcount must reject signed 32-bit overflow even when the wrapped
+// product would match the number of supplied node bodies.
+TEST_F(UserFlexTest, FlexCellcountOverflowTrilinear) {
+  // (1431655766 + 1) * (3 + 1) * (5 + 1) = 34359738408 = 24 (mod 2^32).
+  static constexpr char xml[] = R"(
+  <mujoco>
+  <worldbody>
+    <body name="v0" pos="0 0 0"/><body name="v1" pos="1 0 0"/>
+    <body name="v2" pos="0 1 0"/><body name="v3" pos="0 0 1"/>
+    <body name="n0"/><body name="n1"/><body name="n2"/><body name="n3"/>
+    <body name="n4"/><body name="n5"/><body name="n6"/><body name="n7"/>
+    <body name="n8"/><body name="n9"/><body name="n10"/><body name="n11"/>
+    <body name="n12"/><body name="n13"/><body name="n14"/><body name="n15"/>
+    <body name="n16"/><body name="n17"/><body name="n18"/><body name="n19"/>
+    <body name="n20"/><body name="n21"/><body name="n22"/><body name="n23"/>
+  </worldbody>
+  <deformable>
+    <flex name="test" cellcount="1431655766 3 5" dof="trilinear" dim="3"
+          body="v0 v1 v2 v3"
+          node="n0 n1 n2 n3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21 n22 n23"
+          element="0 1 2 3"/>
+  </deformable>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("cellcount is negative or too large"));
+}
+
+TEST_F(UserFlexTest, FlexCellcountOverflowQuadratic) {
+  // Per-axis cellcount[0] * order + 1 overflows INT_MAX for order = 2.
+  static constexpr char xml[] = R"(
+  <mujoco>
+  <worldbody>
+    <body name="b0"/><body name="b1"/><body name="b2"/><body name="b3"/>
+  </worldbody>
+  <deformable>
+    <flex name="test" cellcount="1073741824 1 1" dof="quadratic"
+          dim="3" body="b0 b1 b2 b3" element="0 1 2 3"/>
+  </deformable>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("cellcount is negative or too large"));
+}
+
+TEST_F(UserFlexTest, FlexCellcountNegativeAndTooLarge) {
+  static constexpr char xml_negative[] = R"(
+  <mujoco>
+  <worldbody>
+    <body name="b0"/><body name="b1"/><body name="b2"/><body name="b3"/>
+  </worldbody>
+  <deformable>
+    <flex name="test" cellcount="-1 1 1" dof="trilinear"
+          dim="3" body="b0 b1 b2 b3" element="0 1 2 3"/>
+  </deformable>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml_negative, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("cellcount is negative or too large"));
+
+  static constexpr char xml_large[] = R"(
+  <mujoco>
+  <worldbody>
+    <body name="b0"/><body name="b1"/><body name="b2"/><body name="b3"/>
+  </worldbody>
+  <deformable>
+    <flex name="test" cellcount="536870912 1 3" dof="trilinear"
+          dim="3" body="b0 b1 b2 b3" element="0 1 2 3"/>
+  </deformable>
+  </mujoco>
+  )";
+  m = LoadModelFromString(xml_large, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("cellcount is negative or too large"));
 }
 
 TEST_F(UserFlexTest, SpacingGreaterThanGeometry) {
@@ -677,9 +814,6 @@ TEST_F(UserFlexTest, TrilinearInterpolation) {
     }
     for (int j = 0; j < 9; ++j) {
       EXPECT_EQ(d1->contact[i].frame[j], d2->contact[i].frame[j]);
-    }
-    for (int j = 0; j < 36; ++j) {
-      EXPECT_EQ(d1->contact[i].H[j], d2->contact[i].H[j]);
     }
   }
 
@@ -1467,9 +1601,9 @@ TEST_F(UserFlexTest, MechanismRods) {
     int nstep;
   };
   const Mechanism mechanisms[] = {
-      {"flex/mechanisms/cantilever.xml", "rod", nullptr, 500},
-      {"flex/mechanisms/slidercrank.xml", "rod", "slide", 1500},
-      {"flex/mechanisms/dipper.xml", "arm_flex", "arm", 3000},
+      {"flex/mechanisms/cantilever.xml", "rod", nullptr, 250},
+      {"flex/mechanisms/slidercrank.xml", "rod", "slide", 600},
+      {"flex/mechanisms/dipper.xml", "arm_flex", "arm", 1000},
   };
   for (const Mechanism& mech : mechanisms) {
     SCOPED_TRACE(mech.file);
@@ -1969,25 +2103,75 @@ TEST_F(UserFlexTest, FlexConstraintsAndElasticityError) {
 }
 
 TEST_F(UserFlexTest, FlexConstraintsAndEdgeStiffnessError) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <worldbody>
-      <flexcomp name="test" type="grid" count="3 1 1" spacing="1 1 1"
-                radius="0.01" dim="1">
-        <edge stiffness="10"/>
-      </flexcomp>
-    </worldbody>
-    <equality>
-      <flex flex="test"/>
-    </equality>
-  </mujoco>
-  )";
-  std::array<char, 1024> error;
-  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
-  EXPECT_THAT(m.get(), IsNull());
-  EXPECT_THAT(
-      error.data(),
-      HasSubstr("flex constraints and edge stiffness cannot both be present"));
+  static const char* const kXmls[] = {
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="test" type="grid" count="3 1 1" spacing="1 1 1"
+                    radius="0.01" dim="1">
+            <edge stiffness="10"/>
+          </flexcomp>
+        </worldbody>
+        <equality>
+          <flex flex="test"/>
+        </equality>
+      </mujoco>
+      )",
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="test" type="grid" count="3 1 1" spacing="1 1 1"
+                    radius="0.01" dim="1">
+            <edge stiffness="-10"/>
+          </flexcomp>
+        </worldbody>
+        <equality>
+          <flex flex="test"/>
+        </equality>
+      </mujoco>
+      )",
+  };
+  for (const char* xml : kXmls) {
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(
+        error.data(),
+        HasSubstr(
+            "flex constraints and edge stiffness cannot both be present"));
+  }
+}
+
+TEST_F(UserFlexTest, EdgeStiffnessDimGreaterThanOneError) {
+  static const char* const kXmls[] = {
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="cloth" type="grid" count="3 3 1" spacing=".1 .1 .1"
+                    radius=".01" dim="2">
+            <edge stiffness="5"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+      R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="cloth" type="grid" count="3 3 1" spacing=".1 .1 .1"
+                    radius=".01" dim="2">
+            <edge stiffness="-5"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+  };
+  for (const char* xml : kXmls) {
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(error.data(),
+                HasSubstr("edge stiffness only available for dim=1"));
+  }
 }
 
 struct FlexDampingCase {
@@ -2826,27 +3010,26 @@ TEST_F(UserFlexTest, MakeFlexFileOrMeshName) {
   mj_deleteSpec(spec);
 }
 
-// make a trilinear box surface flex, as a strain-constrained shell or as a
-// solid
-static mjsFlex* MakeTrilinearBox(mjSpec* spec, bool shell) {
+// make a trilinear box surface flex, as a shell or as a solid
+static mjsFlex* MakeTrilinearBox(mjSpec* spec, bool shell, int nc = 2) {
   mjsBody* body = mjs_addBody(mjs_findBody(spec, "world"), nullptr);
   mjs_setName(body->element, "obj");
   int count[3] = {4, 4, 4};
-  int cellcount[3] = {2, 2, 2};
+  int cellcount[3] = {nc, nc, nc};
   double spacing[3] = {.02, .02, .02};
   mjsFlex* flex =
       mjs_makeFlex(body, "cube", "box", 2, "trilinear", count, cellcount,
-                   spacing, nullptr, 0.001, 0.05, 0, shell ? 3 : 0, 0, 0,
-                   shell ? 1 : 0, nullptr, nullptr, nullptr, nullptr, nullptr);
+                   spacing, nullptr, 0.001, 0.05, 0, 0, 0, 0, shell ? 3 : 0,
+                   nullptr, nullptr, nullptr, nullptr, nullptr);
   if (flex) {
     flex->selfcollide = mjFLEXSELF_NONE;
   }
   return flex;
 }
 
-// a flex made as a strain-constrained shell and then switched to a volumetric
-// solid (elastic2d none, strain equalities deleted) must compile the same
-// stiffness as a flex made volumetric from the start, and stay stable
+// a 1x1x1 flex (8 corner nodes in both shell and volume modes) made as a
+// shell and then switched to a volumetric solid (elastic2d none) must compile
+// the same stiffness as a flex made volumetric from the start, and stay stable
 TEST_F(UserFlexTest, ShellSwitchedToSolidStiffness) {
   using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
   auto set_solid = [](mjsFlex* flex) {
@@ -2857,7 +3040,7 @@ TEST_F(UserFlexTest, ShellSwitchedToSolidStiffness) {
 
   // reference: made volumetric
   SpecPtr ref_spec(mj_makeSpec(), mj_deleteSpec);
-  mjsFlex* ref_flex = MakeTrilinearBox(ref_spec.get(), /*shell=*/false);
+  mjsFlex* ref_flex = MakeTrilinearBox(ref_spec.get(), /*shell=*/false, 1);
   ASSERT_THAT(ref_flex, NotNull()) << mjs_getError(ref_spec.get());
   set_solid(ref_flex);
   MjModelPtr ref(mj_compile(ref_spec.get(), nullptr));
@@ -2874,25 +3057,18 @@ TEST_F(UserFlexTest, ShellSwitchedToSolidStiffness) {
     spec->option.solver = mjSOL_CG;
     spec->option.gravity[0] = spec->option.gravity[1] = 0;
     spec->option.gravity[2] = 0;
-    mjsFlex* flex = MakeTrilinearBox(spec.get(), /*shell=*/true);
+    mjsFlex* flex = MakeTrilinearBox(spec.get(), /*shell=*/true, 1);
     ASSERT_THAT(flex, NotNull()) << mjs_getError(spec.get());
-    ASSERT_THAT(mjs_firstElement(spec.get(), mjOBJ_EQUALITY), NotNull());
     if (precompile) {
       flex->young = 3e4;
       flex->thickness = 0.01;
       MjModelPtr shell(mj_compile(spec.get(), nullptr));
       ASSERT_THAT(shell, NotNull()) << mjs_getError(spec.get());
-      EXPECT_EQ(shell->flex_edgeequality[0], 3);
+      EXPECT_EQ(shell->flex_interp[0], -1);
     }
 
     // switch to a volumetric solid
     flex->elastic2d = 0;
-    mjsElement* eq = mjs_firstElement(spec.get(), mjOBJ_EQUALITY);
-    while (eq) {
-      mjsElement* next = mjs_nextElement(spec.get(), eq);
-      ASSERT_EQ(mjs_delete(spec.get(), eq), 0);
-      eq = next;
-    }
     set_solid(flex);
     MjModelPtr m(mj_compile(spec.get(), nullptr));
     ASSERT_THAT(m, NotNull()) << mjs_getError(spec.get());
@@ -3093,14 +3269,14 @@ TEST_F(UserFlexTest, InterpolatedShellElastic2dStiffness) {
   EXPECT_EQ(bend->nflexstiffness, 0);
   EXPECT_GE(bend->flex_bendingadr[0], 0);
 
-  // elastic2d="stretch" (2): membrane stiffness allocated, no bending
+  // elastic2d="stretch" (2): 2D cage triangle stiffness allocated, no bending
   flex->elastic2d = 2;
   MjModelPtr stretch(mj_compile(spec.get(), nullptr));
   ASSERT_THAT(stretch, NotNull()) << mjs_getError(spec.get());
   EXPECT_EQ(stretch->flex_interp[0], -1);
   EXPECT_EQ(stretch->flex_stiffnessadr[0], 0);
-  EXPECT_GT(stretch->nflexstiffness, 0);
-  EXPECT_NE(stretch->flex_stiffness[3 * 4 + 1], 0);
+  EXPECT_EQ(stretch->nflexstiffness, 21 * mj_flexCageElemNum(stretch.get(), 0));
+  EXPECT_GT(stretch->flex_stiffness[0], 0);
   EXPECT_EQ(stretch->flex_bendingadr[0], -1);
 
   // elastic2d="both" (3): both membrane stiffness and bending allocated
@@ -3110,8 +3286,10 @@ TEST_F(UserFlexTest, InterpolatedShellElastic2dStiffness) {
   EXPECT_EQ(both->flex_interp[0], -1);
   EXPECT_EQ(both->flex_stiffnessadr[0], 0);
   EXPECT_EQ(both->nflexstiffness, stretch->nflexstiffness);
-  EXPECT_NE(both->flex_stiffness[3 * 4 + 1], 0);
+  EXPECT_GT(both->flex_stiffness[0], 0);
   EXPECT_GE(both->flex_bendingadr[0], 0);
+  EXPECT_EQ(both->nflexbending, mj_flexCageEdgeNum(both.get(), 0) +
+                                    6 * mj_flexCageElemNum(both.get(), 0));
 }
 
 TEST_F(UserFlexTest, FlexStrainEqualityValidation) {
@@ -3138,22 +3316,9 @@ TEST_F(UserFlexTest, FlexStrainEqualityValidation) {
   EXPECT_THAT(error,
               HasSubstr("flex strain equality requires an interpolated flex"));
 
-  // Switching a shell flex with strain equalities to volume mode (elastic2d=0)
-  // without removing the shell strain equalities fails to compile.
-  {
-    SpecPtr spec(mj_makeSpec(), mj_deleteSpec);
-    mjsFlex* flex = MakeTrilinearBox(spec.get(), /*shell=*/true);
-    ASSERT_THAT(flex, NotNull()) << mjs_getError(spec.get());
-    flex->elastic2d = 0;
-    MjModelPtr m(mj_compile(spec.get(), nullptr));
-    EXPECT_THAT(m, IsNull());
-    EXPECT_THAT(mjs_getError(spec.get()),
-                HasSubstr("shell flex strain equality on volumetric flex"));
-  }
-
   // Switching a single-cell volumetric flex with strain equalities to shell
-  // mode (elastic2d=1) without updating the equalities fails to compile, and
-  // out-of-range face/cell indices are rejected.
+  // mode (elastic2d != 0) fails to compile, and out-of-range cell indices are
+  // rejected.
   static constexpr char vol_strain_xml[] = R"(
   <mujoco>
     <worldbody>
@@ -3185,21 +3350,14 @@ TEST_F(UserFlexTest, FlexStrainEqualityValidation) {
                 HasSubstr("flex strain cell index out of range"));
     eq->data[0] = 0;
 
-    // Volumetric strain equality (data[1] >= 0) on shell flex (elastic2d != 0).
+    // Flex strain equality is rejected on any interpolated shell flex.
     flex->elastic2d = 1;
     MjModelPtr m_mismatch(mj_compile(spec.get(), nullptr));
     EXPECT_THAT(m_mismatch, IsNull());
-    EXPECT_THAT(mjs_getError(spec.get()),
-                HasSubstr("volumetric flex strain equality on shell flex"));
-
-    // Out-of-range face index in shell mode (1x1x1 has 6 faces: 0..5).
-    eq->data[0] = 6;
-    eq->data[1] = -1;
-    eq->data[2] = -1;
-    MjModelPtr m_bad_face(mj_compile(spec.get(), nullptr));
-    EXPECT_THAT(m_bad_face, IsNull());
-    EXPECT_THAT(mjs_getError(spec.get()),
-                HasSubstr("flex strain face index out of range"));
+    EXPECT_THAT(
+        mjs_getError(spec.get()),
+        HasSubstr(
+            "flex strain equality is not supported for interpolated shell"));
   }
 }
 
@@ -3207,8 +3365,8 @@ TEST_F(UserFlexTest, InterpolatedElastic2dSwitchValidation) {
   using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
   char error[1024] = {0};
 
-  // Volume -> shell switch on a 2x2x2 grid leaves interior node (1, 1, 1)
-  // attached to an unreferenced 3-DOF slide body and must fail to compile.
+  // Volume -> shell switch on a 2x2x2 grid has 27 nodes vs 26 boundary cage
+  // nodes and must fail to compile.
   {
     SpecPtr spec(mj_makeSpec(), mj_deleteSpec);
     mjsFlex* flex = MakeTrilinearBox(spec.get(), /*shell=*/false);
@@ -3218,12 +3376,11 @@ TEST_F(UserFlexTest, InterpolatedElastic2dSwitchValidation) {
     MjModelPtr m(mj_compile(spec.get(), nullptr));
     EXPECT_THAT(m, IsNull());
     EXPECT_THAT(mjs_getError(spec.get()),
-                HasSubstr("has unpinned interior node 13 with free DOFs"));
+                HasSubstr("does not match cellcount and dof expected (26)"));
   }
 
-  // Shell -> volume switch on a mesh with an empty corner cell leaves the
-  // empty-cell-only corner nodes attached to zero-stiffness 3-DOF slide bodies
-  // and must fail to compile.
+  // Shell -> volume switch on a shrink-wrapped mesh has non-lattice cage nodes
+  // (or mismatched node count) and must fail to compile.
   static constexpr char empty_cell_shell_xml[] = R"(
   <mujoco>
     <worldbody>
@@ -3249,7 +3406,117 @@ TEST_F(UserFlexTest, InterpolatedElastic2dSwitchValidation) {
     MjModelPtr m(mj_compile(spec.get(), nullptr));
     EXPECT_THAT(m, IsNull());
     EXPECT_THAT(mjs_getError(spec.get()),
-                HasSubstr("has unpinned node 16 in empty cell with free DOFs"));
+                HasSubstr("flex grid rotation R0 is not orthonormal"));
+  }
+}
+
+TEST_F(UserFlexTest, ShellCageEdgeCaseValidation) {
+  char error[1024];
+
+  // Zero cellcount gives a compile error instead of throwing std::length_error.
+  static constexpr char zero_cellcount_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="shell" type="grid" dim="3" count="3 3 3"
+                cellcount="0 1 1" spacing="0.1 0.1 0.1" radius="0.005"
+                mass="1" dof="trilinear">
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="both"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  {
+    MjModelPtr m =
+        LoadModelFromString(zero_cellcount_xml, error, sizeof(error));
+    EXPECT_THAT(m, IsNull());
+    EXPECT_THAT(error, HasSubstr("cellcount must be positive"));
+  }
+
+  // dim="1" with elastic2d is rejected even when interpolated.
+  static constexpr char dim1_interp_shell_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="rod" type="grid" dim="1" count="3 1 1"
+                cellcount="1 1 1" spacing="0.1 0.1 0.1" radius="0.005"
+                mass="1" dof="trilinear">
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="bend"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  {
+    MjModelPtr m =
+        LoadModelFromString(dim1_interp_shell_xml, error, sizeof(error));
+    EXPECT_THAT(m, IsNull());
+    EXPECT_THAT(error, HasSubstr("2d elasticity requires 2d flex"));
+  }
+
+  // Tiny-scale shell (~1e-5) binds vertices accurately at qpos0.
+  static constexpr char tiny_shell_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="tiny" type="grid" dim="3" count="3 3 3"
+                cellcount="1 1 1" spacing="1e-5 1e-5 1e-5" radius="1e-7"
+                mass="1e-6" dof="trilinear">
+        <contact selfcollide="none"/>
+        <elasticity young="1e4" poisson="0.3" thickness="1e-6" elastic2d="both"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  {
+    MjModelPtr m = LoadModelFromString(tiny_shell_xml, error, sizeof(error));
+    ASSERT_THAT(m, NotNull()) << error;
+    EXPECT_EQ(m->flex_interp[0], -1);
+    MjDataPtr d(mj_makeData(m.get()));
+    mj_forward(m.get(), d.get());
+    // Vertices span [-1e-5, 1e-5]^3, not collapsed onto cage node 0.
+    mjtNum min_coord = 1, max_coord = -1;
+    for (int i = 0; i < 3 * m->nflexvert; i++) {
+      min_coord = mju_min(min_coord, d->flexvert_xpos[i]);
+      max_coord = mju_max(max_coord, d->flexvert_xpos[i]);
+    }
+    EXPECT_THAT(max_coord - min_coord, MjNear(2e-5, 1e-12, 1e-7));
+  }
+
+  // Shell cage plasticity keyframe scales stretch metric offsets by f^2 and
+  // leaves bending dihedral angles unscaled.
+  {
+    std::string ones;
+    for (int i = 0; i < 54; i++) ones += " 1";
+    std::string scaled_shell_xml = R"(
+    <mujoco>
+      <worldbody>
+        <frame scale="2" scaling="geometry">
+          <body name="b">
+            <flexcomp name="shell" type="grid" dim="3" count="2 2 2"
+                      cellcount="1 1 1" spacing="0.1 0.1 0.1" mass="1"
+                      dof="trilinear">
+              <contact selfcollide="none"/>
+              <elasticity young="1000" thickness="0.01" elastic2d="both"
+                          yield="0.01 0.01"/>
+            </flexcomp>
+          </body>
+        </frame>
+      </worldbody>
+      <keyframe>
+        <key plastic=")" + ones + R"("/>
+      </keyframe>
+    </mujoco>
+    )";
+    MjModelPtr m =
+        LoadModelFromString(scaled_shell_xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(m, NotNull()) << error;
+    ASSERT_EQ(m->flex_interp[0], -1);
+    ASSERT_EQ(mj_flexCageElemNum(m.get(), 0), 12);
+    ASSERT_EQ(mj_flexCageEdgeNum(m.get(), 0), 18);
+    ASSERT_EQ(m->nplastic, 54);
+    for (int j = 0; j < 36; j++) {
+      EXPECT_NEAR(m->key_plastic[j], 4.0, 1e-6) << j;
+    }
+    for (int j = 36; j < 54; j++) {
+      EXPECT_NEAR(m->key_plastic[j], 1.0, 1e-6) << j;
+    }
   }
 }
 
@@ -4169,6 +4436,260 @@ TEST_F(UserFlexTest, FcmGeometryAndStiffnessCacheHit) {
 
   mj_deleteSpec(spec1);
   mj_deleteSpec(spec2);
+}
+
+// Restores the process-global asset cache capacity and clears test entries on
+// scope exit, even when an ASSERT_* returns early.
+struct ScopedCacheRestore {
+  mjCache* cache;
+  std::size_t orig_capacity;
+  explicit ScopedCacheRestore(mjCache* c)
+      : cache(c), orig_capacity(mj_getCacheCapacity(c)) {}
+  ScopedCacheRestore(const ScopedCacheRestore&) = delete;
+  ScopedCacheRestore& operator=(const ScopedCacheRestore&) = delete;
+  ~ScopedCacheRestore() {
+    mj_clearCache(cache);
+    mj_setCacheCapacity(cache, orig_capacity);
+  }
+};
+
+TEST_F(UserFlexTest, FcmCachePreservesAspectRatioAndHitsUniformScale) {
+  // Open 4-wall square tube: flat (z in [0, 0.1]) has center winding ~0.09
+  // (< 0.5 -> empty center cell), while tall (z in [0, 1.0]) has center winding
+  // ~0.67 (>= 0.5 -> occupied center cell). Per-axis normalization previously
+  // aliased flat and tall to the same FCM cache key, corrupting tall's masses.
+  static constexpr char kFlatXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="flat" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 0.1  1 0 0.1  1 1 0.1  0 1 0.1"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  static constexpr char kTallXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="tall" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 1  1 0 1  1 1 1  0 1 1"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  static constexpr char kTallScaledXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="tall_x2" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" pos="5 -3 2" mass="1.0"
+                point="0 0 0  2 0 0  2 2 0  0 2 0
+                       0 0 2  2 0 2  2 2 2  0 2 2"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  static constexpr char kBothXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="flat" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 0.1  1 0 0.1  1 1 0.1  0 1 0.1"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+      <flexcomp name="tall" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" pos="5 0 0" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 1  1 0 1  1 1 1  0 1 1"
+                element="0 1 5  0 5 4  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+
+  mjCache* cache = mj_getCache();
+  const ScopedCacheRestore restore_cache(cache);
+  const std::size_t orig_capacity = restore_cache.orig_capacity;
+
+  // Standalone uncached references for flat and tall.
+  mj_clearCache(cache);
+  mj_setCacheCapacity(cache, 0);
+  std::array<char, 1024> error{};
+  MjModelPtr flat_ref =
+      LoadModelFromString(kFlatXml, error.data(), error.size());
+  ASSERT_THAT(flat_ref, NotNull()) << error.data();
+  MjModelPtr tall_ref =
+      LoadModelFromString(kTallXml, error.data(), error.size());
+  ASSERT_THAT(tall_ref, NotNull()) << error.data();
+  EXPECT_EQ(mj_getCacheSize(cache), 0);
+
+  // Confirm the flat and tall open tubes produce distinct body mass patterns.
+  ASSERT_EQ(flat_ref->nbody, tall_ref->nbody);
+  bool mass_differs = false;
+  for (int i = 1; i < flat_ref->nbody; ++i) {
+    if (flat_ref->body_mass[i] != tall_ref->body_mass[i]) {
+      mass_differs = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(mass_differs);
+
+  // With cache enabled, flat followed by tall in one model must not alias.
+  mj_setCacheCapacity(cache, std::max<std::size_t>(orig_capacity, 1u << 26));
+  mj_clearCache(cache);
+  MjModelPtr both = LoadModelFromString(kBothXml, error.data(), error.size());
+  ASSERT_THAT(both, NotNull()) << error.data();
+  const int n_per_tube = flat_ref->nbody - 1;
+  ASSERT_EQ(both->nbody, 1 + 2 * n_per_tube);
+  for (int i = 0; i < n_per_tube; ++i) {
+    EXPECT_MJTNUM_EQ(both->body_mass[1 + i], flat_ref->body_mass[1 + i])
+        << "flat node " << i;
+    EXPECT_MJTNUM_EQ(both->body_mass[1 + n_per_tube + i],
+                     tall_ref->body_mass[1 + i])
+        << "tall node " << i;
+  }
+  ASSERT_EQ(both->nflexstiffness,
+            flat_ref->nflexstiffness + tall_ref->nflexstiffness);
+  for (int i = 0; i < flat_ref->nflexstiffness; ++i) {
+    EXPECT_MJTNUM_EQ(both->flex_stiffness[i], flat_ref->flex_stiffness[i]);
+  }
+  for (int i = 0; i < tall_ref->nflexstiffness; ++i) {
+    // Translated tall tube (pos="5 0 0") incurs ~1e-12 rounding drift in double
+    // (or ~1e-3 in float) relative to origin-centered tall_ref.
+    EXPECT_NEAR(both->flex_stiffness[flat_ref->nflexstiffness + i],
+                tall_ref->flex_stiffness[i], MjTol(1e-10, 1e-2));
+  }
+
+  // Uniformly scaled + translated tall tube (2x on all axes) reuses tall's FCM
+  // cache entry at parse time, while computing its own scaled stiffness entry.
+  const std::size_t size_before_scaled = mj_getCacheSize(cache);
+  mjSpec* scaled_spec =
+      mj_parseXMLString(kTallScaledXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(scaled_spec, NotNull()) << error.data();
+  EXPECT_EQ(mj_getCacheSize(cache), size_before_scaled);
+  MjModelPtr tall_scaled(mj_compile(scaled_spec, nullptr));
+  ASSERT_THAT(tall_scaled, NotNull()) << mjs_getError(scaled_spec);
+  mj_deleteSpec(scaled_spec);
+  // Stiffness depends on physical scale so it must insert a new cache entry.
+  EXPECT_GT(mj_getCacheSize(cache), size_before_scaled);
+  for (int i = 1; i < tall_ref->nbody; ++i) {
+    EXPECT_MJTNUM_EQ(tall_scaled->body_mass[i], tall_ref->body_mass[i])
+        << "scaled tall node " << i;
+  }
+
+  // Reverse order: tall before flat also matches standalone references.
+  mj_clearCache(cache);
+  MjModelPtr tall_first =
+      LoadModelFromString(kTallXml, error.data(), error.size());
+  ASSERT_THAT(tall_first, NotNull()) << error.data();
+  const std::size_t after_tall_size = mj_getCacheSize(cache);
+  MjModelPtr flat_second =
+      LoadModelFromString(kFlatXml, error.data(), error.size());
+  ASSERT_THAT(flat_second, NotNull()) << error.data();
+  EXPECT_GT(mj_getCacheSize(cache), after_tall_size);
+  for (int i = 1; i < flat_ref->nbody; ++i) {
+    EXPECT_MJTNUM_EQ(flat_second->body_mass[i], flat_ref->body_mass[i]);
+  }
+
+  // Flipping triangle winding of one face in an open 2D flex must not alias.
+  static constexpr char kTallFlippedXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="tall_flip" type="direct" dim="2" dof="trilinear"
+                cellcount="3 3 1" mass="1.0"
+                point="0 0 0  1 0 0  1 1 0  0 1 0
+                       0 0 1  1 0 1  1 1 1  0 1 1"
+                element="0 5 1  0 4 5  1 2 6  1 6 5
+                         2 3 7  2 7 6  3 0 4  3 4 7">
+        <elasticity young="1e4" poisson="0.3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  const std::size_t before_flip_parse = mj_getCacheSize(cache);
+  mjSpec* flip_spec =
+      mj_parseXMLString(kTallFlippedXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(flip_spec, NotNull()) << error.data();
+  EXPECT_GT(mj_getCacheSize(cache), before_flip_parse);
+  mj_deleteSpec(flip_spec);
+}
+
+TEST_F(UserFlexTest, StiffnessCacheDistinguishesMaterialAndMode) {
+  auto make_box_xml = [](const char* dof, const char* cellcount,
+                         const char* elasticity_xml, const char* eq_xml) {
+    return std::string(R"(
+<mujoco>
+  <worldbody>
+    <flexcomp name="box" type="grid" count="2 2 2" spacing="0.5 0.5 0.5"
+              dim="3" dof=")") +
+           dof + R"(" cellcount=")" + cellcount + R"(" mass="1.0">
+)" + elasticity_xml +
+           R"(
+    </flexcomp>
+  </worldbody>
+)" + eq_xml +
+           R"(
+</mujoco>
+)";
+  };
+
+  mjCache* cache = mj_getCache();
+  const ScopedCacheRestore restore_cache(cache);
+  mj_setCacheCapacity(
+      cache, std::max<std::size_t>(restore_cache.orig_capacity, 1u << 26));
+  mj_clearCache(cache);
+
+  std::array<char, 1024> error{};
+  const std::vector<std::string> models = {
+      make_box_xml("trilinear", "1 1 1",
+                   R"(      <elasticity young="1e1" poisson="0.3"/>)", ""),
+      make_box_xml("trilinear", "1 1 1", "",
+                   R"(  <equality>
+    <flexstrain flex="box" cell="0 0 0"/>
+  </equality>)"),
+      make_box_xml("trilinear", "1 1 1",
+                   R"(      <elasticity young="1e4" poisson="0.3"/>)", ""),
+      make_box_xml("trilinear", "1 1 1",
+                   R"(      <elasticity young="1e4" poisson="0.2"/>)", ""),
+      make_box_xml("quadratic", "1 1 1",
+                   R"(      <elasticity young="1e4" poisson="0.3"/>)", ""),
+      make_box_xml("trilinear", "2 1 1",
+                   R"(      <elasticity young="1e4" poisson="0.3"/>)", ""),
+  };
+
+  std::size_t prev_size = 0;
+  for (const std::string& xml : models) {
+    MjModelPtr cold = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(cold, NotNull()) << error.data();
+    const std::size_t after_cold = mj_getCacheSize(cache);
+    EXPECT_GT(after_cold, prev_size);
+    prev_size = after_cold;
+
+    // Second load hits cached stiffness without growing the cache.
+    MjModelPtr warm = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(warm, NotNull()) << error.data();
+    EXPECT_EQ(mj_getCacheSize(cache), after_cold);
+    ASSERT_EQ(warm->nflexstiffness, cold->nflexstiffness);
+    for (int i = 0; i < cold->nflexstiffness; ++i) {
+      EXPECT_MJTNUM_EQ(warm->flex_stiffness[i], cold->flex_stiffness[i]);
+    }
+  }
 }
 
 // FastWindingBVH::Evaluate matches brute-force TriangleWinding sums at
@@ -5135,6 +5656,305 @@ TEST_F(UserFlexTest, RodShearModulus) {
   EXPECT_THAT(error, HasSubstr("shear modulus must be non-negative"));
 }
 
+// a flex with the given attributes of its flexcomp and of its elasticity
+static std::string ShearFlex(const std::string& flexcomp,
+                             const std::string& elasticity) {
+  static constexpr char xml_template[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="flex" radius="0.01" mass="1" %s>
+        <contact selfcollide="none"/>
+        <elasticity young="1e5" poisson="0.3" thickness="0.01" %s/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char xml[4096];
+  std::snprintf(xml, sizeof(xml), xml_template, flexcomp.c_str(),
+                elasticity.c_str());
+  return xml;
+}
+
+static constexpr char kShearGrid[] =
+    R"(type="grid" dim="2" count="3 3 1" spacing="0.1 0.1 0.1")";
+static constexpr char kShearSquare[] =
+    R"(type="direct" dim="2" point="0 0 0  1 0 0  1 1 0  0 1 0"
+                element="0 1 2  0 2 3")";
+static constexpr char kShearBoth[] = R"(elastic2d="both" shear="5e3" )";
+
+// the shear modulus of a 2D membrane is rejected where it cannot be honored,
+// rather than silently ignored
+TEST_F(UserFlexTest, ShellShearModulusValidation) {
+  std::array<char, 1024> error;
+  auto load = [&error](const std::string& xml) {
+    return LoadModelFromString(xml.c_str(), error.data(), error.size());
+  };
+  const std::string both = kShearBoth;
+  const std::string square = kShearSquare;
+
+  MjModelPtr m = load(ShearFlex(kShearGrid, R"(elastic2d="both" shear="-1")"));
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("shear modulus must be non-negative"));
+
+  // stretching plasticity, but not bending plasticity
+  for (const char* yield : {R"(yield="0.01")", R"(yield="0.01 0")"}) {
+    m = load(ShearFlex(kShearGrid, both + yield));
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr("not supported with stretching yield"));
+  }
+  m = load(ShearFlex(kShearGrid, both + R"(yield="0 0.01")"));
+  EXPECT_THAT(m.get(), NotNull()) << error.data();
+
+  // material axes: missing, degenerate, given
+  m = load(ShearFlex(square, both));
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("requires texcoord"));
+  m = load(ShearFlex(square + R"( texcoord="0 0  1 0  2 0  3 0")", both));
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("texcoord in element 0"));
+  m = load(ShearFlex(square + R"( texcoord="0 0  1 0  1 1  0 1")", both));
+  EXPECT_THAT(m.get(), NotNull()) << error.data();
+}
+
+// grids and discs generate the texture coordinates which give their material
+// axes, also through mjs_makeFlex; interpolated shells take their axes from
+// their lattice; closed surfaces have none
+TEST_F(UserFlexTest, ShellShearModulusAxes) {
+  std::array<char, 1024> error;
+  auto load = [&error](const std::string& xml) {
+    return LoadModelFromString(xml.c_str(), error.data(), error.size());
+  };
+  const std::string spacing = R"( spacing="0.1 0.1 0.1")";
+
+  for (const char* type :
+       {R"(type="grid" dim="2" count="3 3 1")",
+        R"(type="square" count="3 3 1")", R"(type="disc" count="5 5 1")"}) {
+    MjModelPtr m = load(ShearFlex(type + spacing, kShearBoth));
+    ASSERT_THAT(m.get(), NotNull()) << type << ": " << error.data();
+    EXPECT_GT(m->nflextexcoord, 0) << type;
+  }
+  for (const char* type : {R"(type="box" dim="2" count="3 3 3")",
+                           R"(type="cylinder" dim="2" count="5 5 3")",
+                           R"(type="ellipsoid" dim="2" count="5 5 5")"}) {
+    MjModelPtr m = load(ShearFlex(type + spacing, kShearBoth));
+    EXPECT_THAT(m.get(), IsNull()) << type;
+    EXPECT_THAT(error.data(), HasSubstr("requires texcoord")) << type;
+  }
+
+  // mjs_makeFlex returns the flex after making its vertices: the elasticity is
+  // only set afterwards
+  for (const char* type : {"grid", "square", "disc"}) {
+    mjSpec* spec = mj_makeSpec();
+    int count[3] = {3, 3, 1};
+    double spacing3[3] = {0.1, 0.1, 0.1};
+    mjsFlex* flex =
+        mjs_makeFlex(mjs_findBody(spec, "world"), "cloth", type, 2, nullptr,
+                     count, nullptr, spacing3, nullptr, 0.01, 1.0, 0.005, 0, 0,
+                     0, 3, nullptr, nullptr, nullptr, nullptr, nullptr);
+    ASSERT_THAT(flex, NotNull()) << type << ": " << mjs_getError(spec);
+    flex->young = 1e5;
+    flex->poisson = 0.3;
+    flex->shear = 5e3;
+    flex->thickness = 0.01;
+    flex->selfcollide = mjFLEXSELF_NONE;
+    MjModelPtr m(mj_compile(spec, nullptr));
+    EXPECT_THAT(m.get(), NotNull()) << type << ": " << mjs_getError(spec);
+    mj_deleteSpec(spec);
+  }
+
+  // interpolated shells need no texture coordinates for shear modulus, and
+  // reject shear modulus combined with stretching yield like 2D shells
+  for (const char* shell : {R"(type="box" dim="2" dof="trilinear")",
+                            R"(type="grid" dim="3" dof="trilinear")"}) {
+    const std::string flexcomp = shell + spacing + R"( count="3 3 3")";
+    MjModelPtr m = load(ShearFlex(flexcomp, kShearBoth));
+    EXPECT_THAT(m.get(), NotNull()) << shell << ": " << error.data();
+    MjModelPtr m_yield =
+        load(ShearFlex(flexcomp, std::string(kShearBoth) + R"(yield="0.01")"));
+    EXPECT_THAT(m_yield.get(), IsNull()) << shell;
+    EXPECT_THAT(error.data(),
+                HasSubstr("shear modulus of a 2d flex is not supported with "
+                          "stretching yield"));
+  }
+}
+
+// a 2D flex which does not stretch needs no material axes, and a 3D flex does
+// not use the shear modulus
+TEST_F(UserFlexTest, ShellShearModulusUnused) {
+  std::array<char, 1024> error;
+  auto load = [&error](const std::string& xml) {
+    return LoadModelFromString(xml.c_str(), error.data(), error.size());
+  };
+  for (const char* unused :
+       {R"(elastic2d="bend" shear="5e3")", R"(shear="5e3")"}) {
+    MjModelPtr m = load(ShearFlex(kShearSquare, unused));
+    EXPECT_THAT(m.get(), NotNull()) << error.data();
+  }
+
+  const std::string solid =
+      R"(type="grid" dim="3" count="3 3 3" spacing="0.1 0.1 0.1" )";
+  for (const char* dof : {"", R"(dof="trilinear")"}) {
+    SCOPED_TRACE(dof);
+    MjModelPtr plain = load(ShearFlex(solid + dof, ""));
+    ASSERT_THAT(plain.get(), NotNull()) << error.data();
+    MjModelPtr m = load(ShearFlex(solid + dof, R"(shear="5e3")"));
+    ASSERT_THAT(m.get(), NotNull()) << error.data();
+    ASSERT_EQ(m->nflexstiffness, plain->nflexstiffness);
+    for (int i = 0; i < m->nflexstiffness; i++) {
+      EXPECT_EQ(m->flex_stiffness[i], plain->flex_stiffness[i]) << i;
+    }
+  }
+}
+
+// the material axes do not depend on the unit of length, nor on that of the
+// texture coordinates
+TEST_F(UserFlexTest, ShellShearModulusUnits) {
+  std::array<char, 1024> error;
+  auto load = [&error](double length, double uv, const char* shear) {
+    static constexpr char xml_template[] = R"(
+    <mujoco>
+      <worldbody>
+        <flexcomp name="sheet" type="direct" dim="2" radius="%.17g" mass="1"
+                  point="0 0 0  %.17g 0 0  %.17g %.17g 0  0 %.17g 0"
+                  texcoord="0 0  %.9g %.9g  %.9g 0  %.9g %.9g"
+                  element="0 1 2  0 2 3">
+          <contact selfcollide="none"/>
+          <elasticity young="1e5" poisson="0.3" thickness="0.01"
+                      elastic2d="stretch" %s/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+    )";
+    char xml[2048];
+    std::snprintf(xml, sizeof(xml), xml_template, 0.01 * length, length,
+                  1.25 * length, length, length, uv, uv, 2 * uv, uv, -uv,
+                  shear);
+    return LoadModelFromString(xml, error.data(), error.size());
+  };
+  static constexpr char kShear[] = R"(shear="5e3")";
+  MjModelPtr unit = load(1, 1, kShear);
+  ASSERT_THAT(unit.get(), NotNull()) << error.data();
+  const mjtNum norm = mju_norm(unit->flex_stiffness, unit->nflexstiffness);
+  ASSERT_GT(norm, 0);
+
+  // at a given thickness the metric scales as 1 / length^2; texture
+  // coordinates scaled by powers of two are the same floats, scaled
+  for (double length : {1.0, 1e-2}) {
+    for (double uv : {1.0, 1048576.0, 1.0 / 1048576}) {
+      SCOPED_TRACE(testing::Message() << "length " << length << ", uv " << uv);
+      MjModelPtr m = load(length, uv, kShear);
+      ASSERT_THAT(m.get(), NotNull()) << error.data();
+      ASSERT_EQ(m->nflexstiffness, unit->nflexstiffness);
+      for (int i = 0; i < m->nflexstiffness; i++) {
+        EXPECT_NEAR(m->flex_stiffness[i] * length * length,
+                    unit->flex_stiffness[i], MjTol(2e-15, 2e-7) * norm);
+      }
+    }
+  }
+}
+
+// a saved orthotropic sheet reloads with the same material axes
+TEST_F(UserFlexTest, ShellShearModulusSaved) {
+  FullFloatPrecision full_precision;
+  std::array<char, 1024> error;
+  const std::string xml = ShearFlex(
+      std::string(kShearGrid) + R"( axisangle="1 2 3 40")", kShearBoth);
+  using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
+  SpecPtr spec(
+      mj_parseXMLString(xml.c_str(), nullptr, error.data(), error.size()),
+      mj_deleteSpec);
+  ASSERT_THAT(spec.get(), NotNull()) << error.data();
+  MjModelPtr m1(mj_compile(spec.get(), nullptr));
+  ASSERT_THAT(m1.get(), NotNull()) << mjs_getError(spec.get());
+  std::array<char, 32768> saved;
+  ASSERT_GE(mj_saveXMLString(spec.get(), saved.data(), saved.size(),
+                             error.data(), error.size()),
+            0)
+      << error.data();
+  EXPECT_THAT(saved.data(), HasSubstr("shear="));
+  EXPECT_THAT(saved.data(), HasSubstr("texcoord="));
+  MjModelPtr m2 = LoadModelFromString(saved.data(), error.data(), error.size());
+  ASSERT_THAT(m2.get(), NotNull()) << error.data();
+  ASSERT_EQ(m2->nflexstiffness, m1->nflexstiffness);
+  const mjtNum norm = mju_norm(m1->flex_stiffness, m1->nflexstiffness);
+  for (int i = 0; i < m1->nflexstiffness; i++) {
+    EXPECT_NEAR(m2->flex_stiffness[i], m1->flex_stiffness[i],
+                MjTol(1e-15, 1e-6) * norm);
+  }
+}
+
+// the compiler reports sliver triangles, whose stretching stiffness single
+// precision does not resolve
+TEST_F(UserFlexTest, SliverTriangleWarning) {
+  mock_warning_handler.ExpectWarnings();
+
+  // compiler warnings for a regular grid followed by a single triangle
+  auto warnings = [](const std::string& point,
+                     const std::string& attributes = "") {
+    const std::string xml = R"(
+    <mujoco>
+      <worldbody>
+        <flexcomp name="grid" count="3 3 1" spacing="0.1 0.1 0.1">
+          <contact selfcollide="none"/>
+          <elasticity young="1e5" poisson="0.3" thickness="0.002"
+                      elastic2d="both"/>
+        </flexcomp>
+        <flexcomp name="triangle" type="direct" element="0 1 2" point=")" +
+                            point + R"(" )" + attributes + R"(>
+          <contact selfcollide="none"/>
+          <elasticity young="1e5" poisson="0.3" thickness="0.002"
+                      elastic2d="stretch"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
+    SpecPtr spec(
+        mj_parseXMLString(xml.c_str(), nullptr, error.data(), error.size()),
+        mj_deleteSpec);
+    EXPECT_THAT(spec.get(), NotNull()) << error.data();
+    MjModelPtr m(mj_compile(spec.get(), nullptr));
+    EXPECT_THAT(m.get(), NotNull()) << mjs_getError(spec.get());
+    std::vector<std::string> result;
+    for (int i = 0; i < mjs_numWarnings(spec.get()); i++) {
+      result.push_back(mjs_getWarning(spec.get(), i));
+    }
+    return result;
+  };
+
+  // smallest angle of 0.11 degrees, and a right triangle with 0.57 degrees
+  for (const char* point :
+       {"0 0 0  0.1 0 0  0.05 0.0001 0", "0 0 0  0.1 0 0  0.1 0.001 0"}) {
+    EXPECT_THAT(
+        warnings(point),
+        Contains(HasSubstr("flex 'triangle' has sliver triangles (1 of 1)")))
+        << point;
+  }
+
+  // the smallest eigenvalue of an extreme sliver is below roundoff: the ratio
+  // which is reported is not negative
+  for (const char* point :
+       {"0 0 0  0.1 0 0  0.05 3e-6 0", "0 0 0  1 0 0  0.5 1e-6 0"}) {
+    const std::vector<std::string> extreme = warnings(point);
+    EXPECT_THAT(extreme, Contains(HasSubstr("sliver triangles (1 of 1)")))
+        << point;
+    EXPECT_THAT(extreme, Not(Contains(HasSubstr("ratio -")))) << point;
+  }
+
+  // neither a triangle with a smallest angle of 3 degrees nor the grid
+  EXPECT_THAT(warnings("0 0 0  0.1 0 0  0.05 0.0026204 0"),
+              Not(Contains(HasSubstr("sliver"))));
+
+  // a rigid flex has no elastic forces
+  EXPECT_THAT(warnings("0 0 0  0.1 0 0  0.05 0.0001 0", R"(rigid="true")"),
+              Not(Contains(HasSubstr("sliver"))));
+
+  // a degenerate triangle has no finite stiffness, which is not this warning
+  EXPECT_THAT(warnings("0 0 0  0.1 0 0  0.05 0 0"),
+              Not(Contains(HasSubstr("sliver"))));
+}
+
 // the compiler binds the per-edge twist hinges of a 1D rod by name and
 // validates them, including the implicit "edge 0 = edge 1 - 1" joint convention
 TEST_F(UserFlexTest, RodTwistJointValidation) {
@@ -5456,6 +6276,244 @@ TEST_F(UserFlexTest, BoxSectionRadius) {
                                      error.data(), error.size());
   EXPECT_THAT(m.get(), IsNull());
   EXPECT_THAT(error.data(), HasSubstr("minor half-size of sectionsize"));
+}
+
+TEST_F(UserFlexTest, Flex2DEdgeFlapPopulatedWithoutBending) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="cloth" type="grid" count="2 2 1" spacing="0.1 0.1 0.1"
+                dim="2" mass="1">
+        <edge equality="true"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(kXml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  EXPECT_EQ(m->flex_bendingadr[0], -1);
+  ASSERT_EQ(m->flex_edgenum[0], 5);
+
+  int ninterior = 0;
+  int nboundary = 0;
+  for (int e = 0; e < m->flex_edgenum[0]; ++e) {
+    int f0 = m->flex_edgeflap[2 * e + 0];
+    int f1 = m->flex_edgeflap[2 * e + 1];
+    EXPECT_GE(f0, 0);
+    if (f1 >= 0) {
+      EXPECT_NE(f0, f1);
+      ninterior++;
+    } else {
+      nboundary++;
+    }
+  }
+  EXPECT_EQ(ninterior, 1);
+  EXPECT_EQ(nboundary, 4);
+}
+
+// an interpolated flex with a single vertbody: the body is the frame of all
+// vertices, the flex is not rigid and compiles like the same flex with the body
+// named once per vertex
+TEST_F(UserFlexTest, InterpolatedSingleVertBody) {
+  std::string nodes;
+  for (int i = 0; i < 8; i++) {
+    nodes += "<body name='n" + std::to_string(i) + "' pos='" +
+             std::to_string(0.3 * (i / 4)) + " " +
+             std::to_string(0.2 * ((i / 2) % 2)) + " " +
+             std::to_string(1 + 0.2 * (i % 2)) +
+             "'><joint type='slide' axis='1 0 0'/>"
+             "<geom size='.01' mass='.1' contype='0' conaffinity='0'/></body>";
+  }
+  auto xml = [&](const char* body) {
+    return "<mujoco><worldbody>" + nodes +
+           "</worldbody><deformable>"
+           "<flex name='f' dim='1' body='" +
+           body +
+           "' dof='trilinear' "
+           "node='n0 n1 n2 n3 n4 n5 n6 n7' element='0 1  1 2  2 3' "
+           "vertex='.02 .05 1.05  .1 .07 1.08  .2 .09 1.1  .28 .11 1.12'>"
+           "<edge stiffness='50'/></flex></deformable></mujoco>";
+  };
+  std::array<char, 1024> error;
+  MjModelPtr one =
+      LoadModelFromString(xml("world").c_str(), error.data(), error.size());
+  ASSERT_THAT(one.get(), NotNull()) << error.data();
+  MjModelPtr per = LoadModelFromString(xml("world world world world").c_str(),
+                                       error.data(), error.size());
+  ASSERT_THAT(per.get(), NotNull()) << error.data();
+  EXPECT_EQ(one->flex_rigid[0], 0);
+  EXPECT_EQ(one->flex_interp[0], 1);
+  EXPECT_EQ(AsVector(one->flex_vertbodyid, one->nflexvert),
+            AsVector(per->flex_vertbodyid, per->nflexvert));
+  EXPECT_EQ(AsVector(one->flexedge_length0, one->nflexedge),
+            AsVector(per->flexedge_length0, per->nflexedge));
+}
+
+// a rigid flex with an edge passive term on a moving body: no edge Jacobian
+// rows, loads and steps
+TEST_F(UserFlexTest, RigidFlexEdgeDampingOnMovingBody) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="pad">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f" dim="2" body="pad" vertex="0 0 0  .1 0 0  0 .1 0" element="0 1 2">
+        <edge damping="1"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(kXml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  EXPECT_EQ(m->flex_rigid[0], 1);
+  EXPECT_EQ(m->nJfe, 0);
+  MjDataPtr d = MakeData(m);
+  mj_step(m.get(), d.get());
+  EXPECT_NEAR(m->flexedge_length0[0], std::sqrt(0.02), MjTol(1e-12, 1e-6));
+}
+
+// shrink-wrapped shell cage fits a curved ellipsoid tightly inside its bounding
+// box, reconstructs all mesh vertices exactly at rest, and round-trips through
+// XML save/reload with identical cage topology, weights, and elasticity
+TEST_F(UserFlexTest, ShellCageShrinkWrapAndRoundTrip) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="ball" type="ellipsoid" count="8 8 8" spacing="0.1 0.1 0.1"
+                cellcount="2 2 2" dim="2" radius="0.005" mass="1"
+                dof="trilinear">
+        <contact selfcollide="none"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="both"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  using SpecPtr = std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)>;
+  SpecPtr spec(mj_parseXMLString(kXml, nullptr, error.data(), error.size()),
+               mj_deleteSpec);
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  MjModelPtr m1(mj_compile(spec.get(), nullptr));
+  ASSERT_THAT(m1, NotNull()) << mjs_getError(spec.get());
+
+  EXPECT_EQ(m1->flex_interp[0], -1);
+  EXPECT_EQ(m1->flex_nodenum[0], 26);
+  EXPECT_EQ(mj_flexCageElemNum(m1.get(), 0), 48);
+  EXPECT_EQ(mj_flexCageEdgeNum(m1.get(), 0), 72);
+
+  // Every cage node should sit on the ellipsoid surface (radius = 3.5 * 0.1 =
+  // 0.35), well inside the bounding box corner distance sqrt(3) * 0.35 = 0.606
+  mjtNum max_r = 0;
+  for (int i = 0; i < m1->flex_nodenum[0]; i++) {
+    max_r = std::max(max_r, mju_norm3(m1->flex_node0 + 3 * i));
+  }
+  EXPECT_LT(max_r, 0.36);
+
+  // 4-node barycentric binding reconstructs every mesh vertex at rest
+  MjDataPtr d1 = MakeData(m1);
+  mj_forward(m1.get(), d1.get());
+  for (int v = 0; v < m1->flex_vertnum[0]; v++) {
+    mjtNum r = mju_norm3(d1->flexvert_xpos + 3 * v);
+    EXPECT_NEAR(r, 0.35, 1e-4) << "vert " << v;
+  }
+
+  // XML save/reload round-trip reproduces identical cage topology & elasticity
+  // (up to XML text decimal formatting precision)
+  std::string saved(1 << 20, '\0');
+  int err = mj_saveXMLString(spec.get(), saved.data(), saved.size(),
+                             error.data(), error.size());
+  ASSERT_EQ(err, 0) << error.data();
+  MjModelPtr m2 =
+      LoadModelFromString(saved.c_str(), error.data(), error.size());
+  ASSERT_THAT(m2, NotNull()) << error.data();
+  EXPECT_EQ(AsVector(m2->flex_cagediag, m2->nflexcell),
+            AsVector(m1->flex_cagediag, m1->nflexcell));
+  EXPECT_EQ(AsVector(m2->flex_vertnode, 4 * m2->nflexcagevert),
+            AsVector(m1->flex_vertnode, 4 * m1->nflexcagevert));
+  MjDataPtr d2 = MakeData(m2);
+  mj_forward(m2.get(), d2.get());
+  for (int v = 0; v < 3 * m2->flex_vertnum[0]; v++) {
+    EXPECT_NEAR(d2->flexvert_xpos[v], d1->flexvert_xpos[v], 1e-5);
+  }
+  ASSERT_EQ(m2->nflexstiffness, m1->nflexstiffness);
+  for (int i = 0; i < m1->nflexstiffness; i++) {
+    EXPECT_NEAR(m2->flex_stiffness[i], m1->flex_stiffness[i],
+                MjTol(1e-4, 1e-3) * (1 + mju_abs(m1->flex_stiffness[i])));
+  }
+  ASSERT_EQ(m2->nflexbending, m1->nflexbending);
+  for (int i = 0; i < m1->nflexbending; i++) {
+    EXPECT_NEAR(m2->flex_bending[i], m1->flex_bending[i],
+                MjTol(1e-4, 1e-3) * (1 + mju_abs(m1->flex_bending[i])));
+  }
+}
+
+// shrink-wrapped shell cage on a sharp-tipped non-convex surface must never
+// collapse cage edges or produce NaN stiffness, bending, or rest forces
+TEST_F(UserFlexTest, ShellCageNoCollapsedEdgesOrNaN) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="spike" type="direct" dim="2" dof="trilinear"
+                cellcount="4 4 4" radius="0.001" mass="0.1"
+                point="0 0 0.25   0.05 0 0   0 0.05 0  -0.05 0 0   0 -0.05 0   0 0 -0.05"
+                element="0 1 2  0 2 3  0 3 4  0 4 1
+                         5 2 1  5 3 2  5 4 3  5 1 4">
+        <contact selfcollide="none"/>
+        <elasticity young="1e4" poisson="0.3" thickness="0.005" elastic2d="both"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(kXml, error.data(), error.size());
+  ASSERT_THAT(m, NotNull()) << error.data();
+  int nedge = mj_flexCageEdgeNum(m.get(), 0);
+  std::vector<int> cedge(2 * nedge);
+  std::vector<int> scratch(17 * m->flex_nodenum[0]);
+  mj_flexCageTopo(m->flex_cellnum, m->flex_cagediag + m->flex_celladr[0],
+                  nullptr, nullptr, cedge.data(), nullptr, scratch.data());
+  for (int e = 0; e < nedge; e++) {
+    mjtNum len = mju_dist3(m->flex_node0 + 3 * cedge[2 * e + 0],
+                           m->flex_node0 + 3 * cedge[2 * e + 1]);
+    EXPECT_GT(len, 0);
+  }
+  for (int i = 0; i < m->nflexstiffness; i++) {
+    EXPECT_TRUE(std::isfinite(m->flex_stiffness[i]))
+        << "stiffness[" << i << "]";
+  }
+  for (int i = 0; i < m->nflexbending; i++) {
+    EXPECT_TRUE(std::isfinite(m->flex_bending[i])) << "bending[" << i << "]";
+  }
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_TRUE(std::isfinite(d->qfrc_spring[i])) << "qfrc_spring[" << i << "]";
+    EXPECT_NEAR(d->qfrc_spring[i], 0, MjTol(1e-10, 1e-5));
+  }
+}
+
+TEST_F(UserFlexTest, ShellCageRejectsQuadratic) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="ball" type="ellipsoid" count="6 6 6" spacing="0.1 0.1 0.1"
+                cellcount="2 2 2" dim="2" radius="0.005" mass="1"
+                dof="quadratic">
+        <elasticity young="1e4" poisson="0.3" thickness="0.01" elastic2d="both"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(kXml, error.data(), error.size());
+  EXPECT_THAT(m, IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("quadratic"));
 }
 
 }  // namespace

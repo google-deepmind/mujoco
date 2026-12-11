@@ -474,9 +474,6 @@ struct MjContact {
   void set_mu(mjtNum value) {
     ptr_->mu = value;
   }
-  emscripten::val H() const {
-    return emscripten::val(emscripten::typed_memory_view(36, ptr_->H));
-  }
   int dim() const {
     return ptr_->dim;
   }
@@ -848,6 +845,18 @@ struct MjOption {
   }
   void set_sdf_iterations(int value) {
     ptr_->sdf_iterations = value;
+  }
+  int fricmix() const {
+    return ptr_->fricmix;
+  }
+  void set_fricmix(int value) {
+    ptr_->fricmix = value;
+  }
+  int solmix() const {
+    return ptr_->solmix;
+  }
+  void set_solmix(int value) {
+    ptr_->solmix = value;
   }
 
  private:
@@ -1890,6 +1899,15 @@ struct MjvGLCamera {
   void set_orthographic(int value) {
     ptr_->orthographic = value;
   }
+  int projection() const {
+    return ptr_->projection;
+  }
+  void set_projection(int value) {
+    ptr_->projection = value;
+  }
+  emscripten::val distortion() const {
+    return emscripten::val(emscripten::typed_memory_view(8, ptr_->distortion));
+  }
 
  private:
   mjvGLCamera* ptr_;
@@ -2192,6 +2210,9 @@ struct MjvOption {
   }
   void set_flex_layer(int value) {
     ptr_->flex_layer = value;
+  }
+  emscripten::val offset() const {
+    return emscripten::val(emscripten::typed_memory_view(3, ptr_->offset));
   }
 
  private:
@@ -2563,12 +2584,6 @@ struct MjsFlex {
   emscripten::val friction() const {
     return emscripten::val(emscripten::typed_memory_view(3, ptr_->friction));
   }
-  double solmix() const {
-    return ptr_->solmix;
-  }
-  void set_solmix(double value) {
-    ptr_->solmix = value;
-  }
   emscripten::val solref() const {
     return emscripten::val(emscripten::typed_memory_view(2, ptr_->solref));
   }
@@ -2586,6 +2601,18 @@ struct MjsFlex {
   }
   void set_gap(double value) {
     ptr_->gap = value;
+  }
+  double adhesion() const {
+    return ptr_->adhesion;
+  }
+  void set_adhesion(double value) {
+    ptr_->adhesion = value;
+  }
+  int adhesionside() const {
+    return ptr_->adhesionside;
+  }
+  void set_adhesionside(int value) {
+    ptr_->adhesionside = value;
   }
   int dim() const {
     return ptr_->dim;
@@ -3681,6 +3708,12 @@ struct MjsWrap {
   void set_type(mjtWrap value) {
     ptr_->type = value;
   }
+  double turns() const {
+    return ptr_->turns;
+  }
+  void set_turns(double value) {
+    ptr_->turns = value;
+  }
   mjString info() const {
     return (ptr_ && ptr_->info) ? *(ptr_->info) : "";
   }
@@ -3765,6 +3798,9 @@ struct MjsCamera {
   }
   emscripten::val principal_pixel() const {
     return emscripten::val(emscripten::typed_memory_view(2, ptr_->principal_pixel));
+  }
+  emscripten::val distortion() const {
+    return emscripten::val(emscripten::typed_memory_view(8, ptr_->distortion));
   }
   mjDoubleVec &userdata() const {
     return *(ptr_->userdata);
@@ -4084,18 +4120,6 @@ struct MjModel {
   void set_nflexbending(int value) {
     ptr_->nflexbending = static_cast<mjtSize>(value);
   }
-  int nefm0dof() const {
-    return static_cast<int>(ptr_->nefm0dof);
-  }
-  void set_nefm0dof(int value) {
-    ptr_->nefm0dof = static_cast<mjtSize>(value);
-  }
-  int nefm0L() const {
-    return static_cast<int>(ptr_->nefm0L);
-  }
-  void set_nefm0L(int value) {
-    ptr_->nefm0L = static_cast<mjtSize>(value);
-  }
   int nefmCvert() const {
     return static_cast<int>(ptr_->nefmCvert);
   }
@@ -4113,6 +4137,18 @@ struct MjModel {
   }
   void set_nflexshelldata(int value) {
     ptr_->nflexshelldata = static_cast<mjtSize>(value);
+  }
+  int nflexcell() const {
+    return static_cast<int>(ptr_->nflexcell);
+  }
+  void set_nflexcell(int value) {
+    ptr_->nflexcell = static_cast<mjtSize>(value);
+  }
+  int nflexcagevert() const {
+    return static_cast<int>(ptr_->nflexcagevert);
+  }
+  void set_nflexcagevert(int value) {
+    ptr_->nflexcagevert = static_cast<mjtSize>(value);
   }
   int nflextexcoord() const {
     return static_cast<int>(ptr_->nflextexcoord);
@@ -4161,6 +4197,18 @@ struct MjModel {
   }
   void set_nmeshgraph(int value) {
     ptr_->nmeshgraph = static_cast<mjtSize>(value);
+  }
+  int nmeshhullvert() const {
+    return static_cast<int>(ptr_->nmeshhullvert);
+  }
+  void set_nmeshhullvert(int value) {
+    ptr_->nmeshhullvert = static_cast<mjtSize>(value);
+  }
+  int nmeshhullblk() const {
+    return static_cast<int>(ptr_->nmeshhullblk);
+  }
+  void set_nmeshhullblk(int value) {
+    ptr_->nmeshhullblk = static_cast<mjtSize>(value);
   }
   int nmeshpoly() const {
     return static_cast<int>(ptr_->nmeshpoly);
@@ -4795,9 +4843,6 @@ struct MjModel {
   emscripten::val geom_castshadow() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->ngeom, reinterpret_cast<uint8_t*>(ptr_->geom_castshadow)));
   }
-  emscripten::val geom_solmix() const {
-    return emscripten::val(emscripten::typed_memory_view(ptr_->ngeom, ptr_->geom_solmix));
-  }
   emscripten::val geom_solref() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->ngeom * mjNREF, ptr_->geom_solref));
   }
@@ -4921,6 +4966,9 @@ struct MjModel {
   emscripten::val cam_intrinsic() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->ncam * 4, ptr_->cam_intrinsic));
   }
+  emscripten::val cam_distortion() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->ncam * mjNDISTCOEF, ptr_->cam_distortion));
+  }
   emscripten::val cam_user() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->ncam * ptr_->nuser_cam, ptr_->cam_user));
   }
@@ -5002,9 +5050,6 @@ struct MjModel {
   emscripten::val flex_priority() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_priority));
   }
-  emscripten::val flex_solmix() const {
-    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_solmix));
-  }
   emscripten::val flex_solref() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex * mjNREF, ptr_->flex_solref));
   }
@@ -5029,6 +5074,12 @@ struct MjModel {
   emscripten::val flex_passive() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_passive));
   }
+  emscripten::val flex_adhesion() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_adhesion));
+  }
+  emscripten::val flex_adhesionside() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_adhesionside));
+  }
   emscripten::val flex_dim() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_dim));
   }
@@ -5043,6 +5094,12 @@ struct MjModel {
   }
   emscripten::val flex_cellnum() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex * 3, ptr_->flex_cellnum));
+  }
+  emscripten::val flex_celladr() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_celladr));
+  }
+  emscripten::val flex_cagevertadr() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_cagevertadr));
   }
   emscripten::val flex_nodeadr() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_nodeadr));
@@ -5104,6 +5161,18 @@ struct MjModel {
   emscripten::val flex_vertcell() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflexvert, ptr_->flex_vertcell));
   }
+  emscripten::val flex_cellempty() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexcell, reinterpret_cast<uint8_t*>(ptr_->flex_cellempty)));
+  }
+  emscripten::val flex_cagediag() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexcell, reinterpret_cast<uint8_t*>(ptr_->flex_cagediag)));
+  }
+  emscripten::val flex_vertnode() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexcagevert * 4, ptr_->flex_vertnode));
+  }
+  emscripten::val flex_vertweight() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexcagevert * 4, ptr_->flex_vertweight));
+  }
   emscripten::val flex_edge() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflexedge * 2, ptr_->flex_edge));
   }
@@ -5143,6 +5212,12 @@ struct MjModel {
   emscripten::val flexedge_invweight0() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflexedge, ptr_->flexedge_invweight0));
   }
+  emscripten::val flexvert_weight0() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexvert, ptr_->flexvert_weight0));
+  }
+  emscripten::val flexelem_weight0() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflexelem, ptr_->flexelem_weight0));
+  }
   emscripten::val flex_radius() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_radius));
   }
@@ -5154,21 +5229,6 @@ struct MjModel {
   }
   emscripten::val flex_bending() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflexbending, ptr_->flex_bending));
-  }
-  emscripten::val efm0_dofid() const {
-    return emscripten::val(emscripten::typed_memory_view(ptr_->nefm0dof, ptr_->efm0_dofid));
-  }
-  emscripten::val efm0_L_rownnz() const {
-    return emscripten::val(emscripten::typed_memory_view(ptr_->nefm0dof, ptr_->efm0_L_rownnz));
-  }
-  emscripten::val efm0_L_rowadr() const {
-    return emscripten::val(emscripten::typed_memory_view(ptr_->nefm0dof, ptr_->efm0_L_rowadr));
-  }
-  emscripten::val efm0_L_colind() const {
-    return emscripten::val(emscripten::typed_memory_view(ptr_->nefm0L, ptr_->efm0_L_colind));
-  }
-  emscripten::val efm0_L() const {
-    return emscripten::val(emscripten::typed_memory_view(ptr_->nefm0L, ptr_->efm0_L));
   }
   emscripten::val efmC_perm() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nefmCvert, ptr_->efmC_perm));
@@ -5260,6 +5320,9 @@ struct MjModel {
   emscripten::val mesh_graphadr() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nmesh, ptr_->mesh_graphadr));
   }
+  emscripten::val mesh_hullvertadr() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nmesh, ptr_->mesh_hullvertadr));
+  }
   emscripten::val mesh_extrema() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nmesh * 27, ptr_->mesh_extrema));
   }
@@ -5283,6 +5346,15 @@ struct MjModel {
   }
   emscripten::val mesh_graph() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nmeshgraph, ptr_->mesh_graph));
+  }
+  emscripten::val mesh_hullblk() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nmeshhullvert * 2, ptr_->mesh_hullblk));
+  }
+  emscripten::val mesh_hulledge_vert() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nmeshhullblk * 12, ptr_->mesh_hulledge_vert));
+  }
+  emscripten::val mesh_hulledge_id() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nmeshhullblk * 4, ptr_->mesh_hulledge_id));
   }
   emscripten::val mesh_scale() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nmesh * 3, ptr_->mesh_scale));
@@ -6507,12 +6579,6 @@ struct MjsGeom {
   emscripten::val friction() const {
     return emscripten::val(emscripten::typed_memory_view(3, ptr_->friction));
   }
-  double solmix() const {
-    return ptr_->solmix;
-  }
-  void set_solmix(double value) {
-    ptr_->solmix = value;
-  }
   emscripten::val solref() const {
     return emscripten::val(emscripten::typed_memory_view(2, ptr_->solref));
   }
@@ -6679,6 +6745,12 @@ struct MjsMesh {
   }
   void set_needsdf(mjtBool value) {
     ptr_->needsdf = value;
+  }
+  mjtBool needhull() const {
+    return ptr_->needhull;
+  }
+  void set_needhull(mjtBool value) {
+    ptr_->needhull = value;
   }
   int maxhullvert() const {
     return ptr_->maxhullvert;
@@ -6995,6 +7067,12 @@ struct MjData {
   }
   void set_nefmcon(int value) {
     ptr_->nefmcon = value;
+  }
+  int nefmconK() const {
+    return ptr_->nefmconK;
+  }
+  void set_nefmconK(int value) {
+    ptr_->nefmconK = value;
   }
   int nefmT() const {
     return ptr_->nefmT;
@@ -7614,6 +7692,9 @@ struct MjData {
   }
   emscripten::val efm_con_val() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nefmcon, ptr_->efm_con_val));
+  }
+  emscripten::val efm_conK() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nefmconK, ptr_->efm_conK));
   }
   emscripten::val efm_L() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nefmL, ptr_->efm_L));
