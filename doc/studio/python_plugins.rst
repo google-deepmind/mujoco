@@ -269,7 +269,7 @@ or a helper module imported from the same directory is saved, preserving camera 
 
 When a Python scene also reads base XML files—for example via ``mujoco.MjSpec.from_file('robot.xml')``—pass them via
 ``self.handle.set_model(spec, watch=['robot.xml'])`` so saving those XMLs or their ``<include>`` and mesh assets
-triggers ``reload()`` as well. See `python_scene.py
+triggers ``reload(keep_state=True)`` as well. See `python_scene.py
 <https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/sample/studio/python_scene.py>`__ for a complete
 parametric scene paired with a Dear ImGui control panel.
 
@@ -566,7 +566,7 @@ restarting the process:
   pose, UI docking layout, and ``WebViewer`` browser connections—and dispatches ``HotReloadEvent(plugins=...)`` so
   swapped plugins can reconcile state or call ``self.handle.reload()``. Saving the active XML/URDF model file, files
   passed to ``handle.set_model(..., watch=[...])``, or their ``<include>`` and mesh assets automatically triggers
-  ``handle.reload()``.
+  ``handle.reload(keep_state=True)``.
 - **Fixed boundary & error recovery**: Framework modules, ``__main__``, the C++ binary, and the set of registered plugin
   instances are fixed across reloads. Syntax, import, or model compilation errors leave the previous code and model
   running and retry on the next save; exceptions raised by a swapped plugin's handlers are logged once to the Studio

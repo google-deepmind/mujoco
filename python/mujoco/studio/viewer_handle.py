@@ -87,6 +87,128 @@ def _clamp_shown_ids(
   return np.arange(min(max(int(default_nsim), 1), nsim), dtype=np.int64)
 
 
+# The state kept by reload(keep_state=True): everything mj_getState saves
+# except the solver warmstart and the applied forces. Leaving out xfrc_applied,
+# which has an entry per body, lets bodies without joints be added or removed
+# without a restart.
+_KEEP_STATE_SIG = int(
+    mujoco.mjtState.mjSTATE_FULLPHYSICS
+    | mujoco.mjtState.mjSTATE_CTRL
+    | mujoco.mjtState.mjSTATE_EQ_ACTIVE
+    | mujoco.mjtState.mjSTATE_MOCAP_POS
+    | mujoco.mjtState.mjSTATE_MOCAP_QUAT
+    | mujoco.mjtState.mjSTATE_USERDATA
+)
+
+
+def _state_layout(model: mujoco.MjModel) -> tuple[object, ...]:
+  """Returns an equality key for what ``_KEEP_STATE_SIG`` refers to."""
+  # Two models with equal keys can exchange state. Names and types are included
+  # so reordering is noticed even when sizes match; swapping two unnamed
+  # elements of the same type is not. Only sensors with history and tendons or
+  # flexes with plastic state are included, so edits to ordinary ones do not
+  # restart the simulation.
+  mocap_names = [''] * model.nmocap
+  if model.nmocap:
+    for i in np.flatnonzero(model.body_mocapid >= 0).tolist():
+      mocap_names[model.body_mocapid[i]] = model.body(i).name
+
+  history = ()
+  if model.nhistory:
+    hist = np.flatnonzero(model.sensor_historyadr >= 0)
+    history = (
+        model.actuator_history.tobytes(),
+        model.actuator_historyadr.tobytes(),
+        tuple(model.sensor(i).name for i in hist.tolist()),
+        model.sensor_type[hist].tobytes(),
+        model.sensor_dim[hist].tobytes(),
+        model.sensor_history[hist].tobytes(),
+        model.sensor_historyadr[hist].tobytes(),
+    )
+
+  plastic = ()
+  if model.nplastic:
+    pten = np.flatnonzero(model.tendon_plasticadr >= 0)
+    pflex = np.flatnonzero(model.flex_plasticadr >= 0)
+    plastic = (
+        model.jnt_plasticadr.tobytes(),
+        tuple(model.tendon(i).name for i in pten.tolist()),
+        model.tendon_plasticadr[pten].tobytes(),
+        tuple(
+            mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_FLEX, i) or ''
+            for i in pflex.tolist()
+        ),
+        model.flex_plasticadr[pflex].tobytes(),
+        model.flex_plasticmode[pflex].tobytes(),
+        model.flex_dim[pflex].tobytes(),
+        model.flex_elemnum[pflex].tobytes(),
+        model.flex_edgenum[pflex].tobytes(),
+        model.flex_interp[pflex].tobytes(),
+        model.flex_cellnum[pflex].tobytes(),
+    )
+
+  return (
+      mujoco.mj_stateSize(model, _KEEP_STATE_SIG),
+      tuple(model.joint(i).name for i in range(model.njnt)),
+      model.jnt_type.tobytes(),
+      tuple(model.actuator(i).name for i in range(model.nactuator)),
+      model.actuator_ctrlnum.tobytes(),
+      model.actuator_actnum.tobytes(),
+      tuple(mocap_names),
+      tuple(model.equality(i).name for i in range(model.neq)),
+      model.eq_type.tobytes(),
+      tuple(
+          mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_PLUGIN, i) or ''
+          for i in range(model.nplugin)
+      ),
+      model.plugin.tobytes(),
+      model.plugin_statenum.tobytes(),
+      model.nhistory,
+      history,
+      model.nplastic,
+      plastic,
+      model.nuserdata,
+  )
+
+
+@dataclasses.dataclass(frozen=True)
+class _SavedState:
+  """The state saved by ``mj_getState`` and the layout it was saved with."""
+
+  layout: tuple[object, ...]
+  values: np.ndarray
+
+  @classmethod
+  def read(
+      cls, model: mujoco.MjModel, data: mujoco.MjData
+  ) -> '_SavedState | None':
+    """Snapshots ``_KEEP_STATE_SIG`` from ``data``, or None if untouched."""
+    values = np.empty(mujoco.mj_stateSize(model, _KEEP_STATE_SIG), np.float64)
+    mujoco.mj_getState(model, data, values, _KEEP_STATE_SIG)
+    # Skip saving when data is still at the model's initial state, so XML edits
+    # to initial poses or eq_active show right away when paused or after Reset.
+    if data.time == 0.0:
+      fresh = np.empty(len(values), np.float64)
+      mujoco.mj_getState(model, mujoco.MjData(model), fresh, _KEEP_STATE_SIG)
+      if np.array_equal(values, fresh, equal_nan=True):
+        return None
+    return cls(layout=_state_layout(model), values=values)
+
+  def write(self, model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    """Restores the saved state into ``data`` if the model layout matches."""
+    # TODO(matijak): Consider matching joints, actuators and mocap bodies by
+    # name when the layout has changed, instead of restarting. A user who adds
+    # or removes an object while the robot holds a pose would then see the
+    # robot stay in that pose, with its controls and mocap targets, and only a
+    # new object appear at its initial pose. Unnamed joints, actuators and
+    # mocap bodies cannot be matched, so they would still be reset.
+    if (
+        mujoco.mj_stateSize(model, _KEEP_STATE_SIG) == len(self.values)
+        and _state_layout(model) == self.layout
+    ):
+      mujoco.mj_setState(model, data, self.values, _KEEP_STATE_SIG)
+
+
 class ViewerHandle:
   """A handle for interacting with a running viewer application from the sim."""
 
@@ -135,6 +257,9 @@ class ViewerHandle:
     self._watched: tuple[str, ...] = ()
     # Polls _watched (plus <include>s and assets) when model hot reload is on.
     self._model_files: hot_reload.FileWatcher | None = None
+    # The state to carry over to the next model; set only while
+    # reload(keep_state=True) is dispatching.
+    self._kept_state: _SavedState | None = None
 
     # Instantiate handlers from user plugins + framework defaults.
     all_sim_plugins: list[Any] = list(sim_plugins or [])
@@ -275,14 +400,16 @@ class ViewerHandle:
         base XML loaded with ``MjSpec.from_file('robot.xml')`` to make the
         initial spec). A model file loaded via ``path`` is already watched
         automatically; ``watch`` lets a Python scene (where ``path`` is empty)
-        also trigger ``reload()`` when those files or their ``<include>``s and
-        assets are saved.
+        also trigger ``reload(keep_state=True)`` when those files or their
+        ``<include>``s and assets are saved.
     """
     # Compile the spec if needed and create data when not provided.
     if isinstance(model, mujoco.MjSpec):
       model = model.compile()
     if data is None:
       data = mujoco.MjData(model)
+      if self._kept_state is not None:
+        self._kept_state.write(model, data)
 
     # Normalize the model path and the files to watch for model hot reload.
     model_path = os.path.abspath(path) if path else ''
@@ -303,15 +430,36 @@ class ViewerHandle:
     self.dispatch(event)
     self.send_to_viewer(event)
 
-  def reload(self) -> None:
+  def reload(self, keep_state: bool = False) -> None:
     """Reloads the current model, as the Reload button does.
 
     Dispatches ``LoadModelEvent(path=self.model_path)``: a model file is parsed
     again, or a sim plugin that handles ``LoadModelEvent`` builds the model
     again (e.g. after a GUI event or ``HotReloadEvent``). Call on the sim
     thread.
+
+    Args:
+      keep_state: Whether the simulation carries on from where it was instead
+        of restarting. The whole state (time, joint positions and velocities,
+        controls, actuator activations, mocap poses and so on) is copied to
+        the new model with ``mj_getState`` and ``mj_setState``, provided the
+        new model has the same joints, actuators, mocap bodies, equality
+        constraints, plugins, history buffers, and plastic state in the same
+        order; otherwise the simulation starts from the new model's initial
+        state. Once the simulation has moved or been edited from its initial
+        state, an edit to an initial value, such as the starting position of a
+        free body, only shows after a reset; while ``data`` still matches a
+        fresh ``MjData`` for the previous model (e.g. paused or right after
+        Reset), the restore is skipped so the new initial state takes effect
+        right away. This applies to a model published during this call for
+        which ``set_model`` creates the data.
     """
-    self.dispatch(messages.LoadModelEvent(path=self.model_path))
+    if keep_state and self.model is not None and self.data is not None:
+      self._kept_state = _SavedState.read(self.model, self.data)
+    try:
+      self.dispatch(messages.LoadModelEvent(path=self.model_path))
+    finally:
+      self._kept_state = None
 
   def _watch_model(self, files: Iterable[str]) -> None:
     """With model hot reload on, reloads the model when ``files`` are saved."""
@@ -389,7 +537,8 @@ class ViewerHandle:
       # hot_reload on the viewer thread, start the watcher on the next sync().
       self._watch_model(self._watched)
     if self._model_files is not None and self._model_files.poll():
-      self.reload()
+      # An edit to the model should not restart the simulation.
+      self.reload(keep_state=True)
 
     # Process incoming events from the viewer.
     for event in events:

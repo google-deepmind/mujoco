@@ -366,9 +366,10 @@ class LoadModelEvent(Event):
   * **Model hot reload** (``--hot_reload=all`` or ``=model``): when the shown
     model file, one of its dependencies, or a file passed to
     ``ViewerHandle.set_model(watch=...)`` is saved, ``ViewerHandle.sync`` calls
-    ``reload()``, as above. Saving a sim plugin's own code dispatches
-    ``HotReloadEvent`` instead; the plugin calls ``reload()`` from its handler
-    to rebuild its scene (see the example below).
+    ``reload(keep_state=True)``, as above but the simulation carries on from
+    where it was (see ``ViewerHandle.reload``). Saving a sim plugin's own code
+    dispatches ``HotReloadEvent`` instead; the plugin calls ``reload()`` from
+    its handler to rebuild its scene (see the example below).
 
   A sim plugin that builds a model in Python handles ``LoadModelEvent`` to
   build and publish the model, and ``HotReloadEvent`` to rebuild it when its

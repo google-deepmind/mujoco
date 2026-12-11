@@ -199,6 +199,9 @@ Studio
   to, or needs a restart, and ``ViewerHandle.request_stop`` to end the simulation loop from another thread. These are
   for tools that run Studio in the background, such as the Studio sidecar of the Antigravity Robotics plugin, which
   previously had to read log text and set a private field.
+- Saving the shown model file with hot reload on now keeps the simulation state instead of restarting when the state
+  layout is unchanged (edits to initial values still take effect while the simulation is at its initial state). The
+  Reload button and ``ViewerHandle.reload()`` still reset; pass ``keep_state=True`` to keep state from code.
 
 Python bindings
 ^^^^^^^^^^^^^^^
