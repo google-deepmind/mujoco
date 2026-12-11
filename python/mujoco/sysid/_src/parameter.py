@@ -144,13 +144,17 @@ class Parameter:
   ) -> None:
     """Shift values within ``at_bound_tol * (hi - lo)`` of a bound to
     ``lo + fraction*(hi-lo)`` (or symmetric for the upper bound). Interior
-    components are unchanged."""
+    components and components with an infinite bound are unchanged."""
     lo, hi = self.get_bounds()
+    finite = np.isfinite(lo) & np.isfinite(hi)
+    # Keep unused arithmetic finite for components with infinite bounds.
+    lo = np.where(finite, lo, 0)
+    hi = np.where(finite, hi, 0)
     rng = hi - lo
     safe_rng = np.where(rng > 0, rng, 1.0)
     v = self.as_vector().copy()
-    at_lo = (v - lo) <= at_bound_tol * safe_rng
-    at_hi = (hi - v) <= at_bound_tol * safe_rng
+    at_lo = finite & ((v - lo) <= at_bound_tol * safe_rng)
+    at_hi = finite & ((hi - v) <= at_bound_tol * safe_rng)
     v = np.where(at_lo, lo + fraction * rng, v)
     v = np.where(at_hi, hi - fraction * rng, v)
     self.update_from_vector(v)
