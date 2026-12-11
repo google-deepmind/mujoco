@@ -3296,6 +3296,10 @@ bool MeshPolygonKey(std::pair<double, double>& angles,
   // rounded azimuthal and polar angles
   rtheta = std::round(std::atan2(normal[1], normal[0]) / angle_tol);
   rphi   = std::round(std::acos(normal[2]) / angle_tol);
+
+  // merge the bins on either side of the atan2 branch cut at +-pi
+  double rpole = std::round(mjPI / angle_tol);
+  if (rtheta == -rpole) rtheta = rpole;
   angles = std::make_pair(rtheta, rphi);
   return true;
 }

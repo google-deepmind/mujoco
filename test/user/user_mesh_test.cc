@@ -1737,6 +1737,38 @@ TEST_F(MjCMeshTest, InteriorVertexNonPlanarOutline) {
   }
 }
 
+TEST_F(MjCMeshTest, PolygonsOfNearlyFlatFaces) {
+  // a box with the center of one face pushed out, tilting the 4 triangles
+  // around it by 1e-4 or 1e-3 rad: they merge into one polygon (6 in total),
+  // including for -x, where atan2 wraps around
+  auto npoly = [](const char* center) {
+    std::string xml = absl::StrFormat(R"(
+    <mujoco>
+      <asset>
+        <mesh name="box" vertex="-0.1 -0.1 -0.1  0.1 -0.1 -0.1  0.1 0.1 -0.1  -0.1 0.1 -0.1
+                                 -0.1 -0.1  0.1  0.1 -0.1  0.1  0.1 0.1  0.1  -0.1 0.1  0.1
+                                 %s"/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="box"/>
+      </worldbody>
+    </mujoco>
+    )",
+                                      center);
+    std::array<char, 1024> error;
+    MjModelPtr model =
+        LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(model, NotNull()) << error.data();
+    return model ? model->nmeshpoly : -1;
+  };
+  for (const char* center :
+       {"0.10001 0 0", "-0.10001 0 0", "0 0.10001 0", "0 -0.10001 0",
+        "0 0 0.10001", "0 0 -0.10001", "0.1001 0 0", "-0.1001 0 0",
+        "0 0.1001 0", "0 -0.1001 0"}) {
+    EXPECT_EQ(npoly(center), 6) << "center: " << center;
+  }
+}
+
 TEST_F(MjCMeshTest, NegativeScaleUserMeshCompiles) {
   static constexpr char xml[] = R"(
   <mujoco>
