@@ -613,7 +613,7 @@ def counts(efc_type: np.ndarray) -> Tuple[int, int, int, int]:
   nc_e = (efc_type == ConstraintType.CONTACT_ELLIPTIC).sum()
   nc = nc_f + nc_p + nc_e
 
-  return ne, nf, nl, nc
+  return ne, nf, nl, nc  # pyrefly: ignore[bad-return]
 
 
 def make_efc_type(
