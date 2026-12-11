@@ -184,6 +184,9 @@ Studio
 ^^^^^^
 - Expanded the features of the Studio console UI to include widgets for text/topic filtering, line wrapping,
   auto-scroll control, warning/error navigation, and more.
+- Fixed mouse perturbations and right-drag and two-finger pans falling behind the cursor horizontally in landscape
+  viewports, where they followed only ``1 / aspect_ratio`` of the horizontal mouse motion. Rotating a selected body by
+  dragging now also turns it at the same rate horizontally and vertically.
 
 Python bindings
 ^^^^^^^^^^^^^^^

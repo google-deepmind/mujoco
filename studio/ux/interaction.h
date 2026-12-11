@@ -42,6 +42,12 @@ struct PickResult {
 // 1 / aspect_ratio; otherwise returns 1.
 float PortraitFovScale(const mjvCamera* camera, float aspect_ratio);
 
+// Converts mouse deltas normalized by the viewport width (`dx`) and height
+// (`dy`) into fractions of the camera's vertical frustum span, the unit of
+// mjv_moveCamera's planar moves and InitPerturb's `pert->scale`.
+void DragToFrustumUnits(const mjModel* m, const mjvCamera* camera, float aspect_ratio, mjtNum* dx,
+                        mjtNum* dy);
+
 // Derives the GL camera for `camera` in a Studio primary viewport of the given
 // `aspect_ratio` (width / height), applying the shorter-axis FOV rule for free
 // and tracking cameras in portrait viewports. Fixed model cameras are left

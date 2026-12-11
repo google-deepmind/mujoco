@@ -523,7 +523,9 @@ TEST(InteractionTest, MovePerturbScalesVerticalDragAndIsotropicRotationInPortrai
   EXPECT_NEAR(track_pert.refpos[2], 0.4, 1e-5);
 
   // Fixed model cameras (both fovy-only and intrinsic-calibrated) leave
-  // vertical perturbation unscaled in portrait.
+  // vertical perturbation unscaled in portrait. Horizontally, the fovy-only
+  // camera's width follows the 0.5 aspect ratio, while the calibrated camera's
+  // frustum width is explicit.
   mjvCamera fixed_cam;
   mjv_defaultCamera(&fixed_cam);
   fixed_cam.type = mjCAMERA_FIXED;
@@ -534,7 +536,8 @@ TEST(InteractionTest, MovePerturbScalesVerticalDragAndIsotropicRotationInPortrai
     fixed_pert.select = 1;
     InitPerturb(m, d, &fixed_cam, &fixed_pert, mjPERT_TRANSLATE);
     MovePerturb(m, d, &fixed_cam, &fixed_pert, mjMOUSE_MOVE_V, 0.1, -0.1, 0.5f);
-    EXPECT_NEAR(fixed_pert.refpos[0], fixed_pert.refpos[2], 1e-5);
+    const mjtNum width_scale = cam_id == 0 ? 0.5 : 1.0;
+    EXPECT_NEAR(fixed_pert.refpos[0], width_scale * fixed_pert.refpos[2], 1e-5);
   }
 
   // MoveCamera scales vertical planar pan in portrait.
@@ -543,6 +546,87 @@ TEST(InteractionTest, MovePerturbScalesVerticalDragAndIsotropicRotationInPortrai
   mjvCamera expected_cam = free_cam;
   MoveCamera(m, d, &free_cam, CameraMotion::PLANAR_MOVE_V, 0.1, 0.2, 0.5f);
   mjv_moveCamera(m, mjMOUSE_MOVE_V, 0.1, 0.4, &expected_cam);
+  EXPECT_NEAR(free_cam.lookat[0], expected_cam.lookat[0], 1e-6);
+  EXPECT_NEAR(free_cam.lookat[1], expected_cam.lookat[1], 1e-6);
+  EXPECT_NEAR(free_cam.lookat[2], expected_cam.lookat[2], 1e-6);
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+TEST(InteractionTest, MovePerturbTracksCursorAndRotatesIsotropicallyInLandscape) {
+  // Free camera at (0, -2, 0) looking along +y with fovy = 90 deg. At y = 0
+  // (depth 2), a 400x200 landscape viewport spans 8.0 horizontally and 4.0
+  // vertically, so a 20-pixel drag is 0.4 m along either axis.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <visual>
+      <global fovy="90"/>
+    </visual>
+    <worldbody>
+      <body name="box" pos="0 0 0">
+        <freejoint/>
+        <geom type="sphere" size="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(kXml, nullptr, error.data(), error.size());
+  ASSERT_NE(spec, nullptr) << error.data();
+  mjModel* m = mj_compile(spec, nullptr);
+  mj_deleteSpec(spec);
+  ASSERT_NE(m, nullptr);
+  mjData* d = mj_makeData(m);
+  mj_forward(m, d);
+
+  mjvCamera cam;
+  mjv_defaultFreeCamera(m, &cam);
+  cam.lookat[0] = 0.0;
+  cam.lookat[1] = 0.0;
+  cam.lookat[2] = 0.0;
+  cam.distance = 2.0;
+  cam.azimuth = 90.0;
+  cam.elevation = 0.0;
+
+  // 20 pixels right and 20 pixels up in 400x200: dx = 0.05, dy = -0.1.
+  mjvPerturb pert;
+  mjv_defaultPerturb(&pert);
+  pert.select = 1;
+  InitPerturb(m, d, &cam, &pert, mjPERT_TRANSLATE);
+  MovePerturb(m, d, &cam, &pert, mjMOUSE_MOVE_V, 0.05, -0.1, 2.0f);
+  EXPECT_NEAR(pert.refpos[0], 0.4, 1e-5);
+  EXPECT_NEAR(pert.refpos[1], 0.0, 1e-5);
+  EXPECT_NEAR(pert.refpos[2], 0.4, 1e-5);
+
+  // Equal 20-pixel horizontal and vertical rotation drags rotate equally, and
+  // a diagonal drag rotates about an unskewed 45-deg axis.
+  mjvPerturb rot_h;
+  mjv_defaultPerturb(&rot_h);
+  rot_h.select = 1;
+  InitPerturb(m, d, &cam, &rot_h, mjPERT_ROTATE);
+  MovePerturb(m, d, &cam, &rot_h, mjMOUSE_ROTATE_V, 0.05, 0.0, 2.0f);
+
+  mjvPerturb rot_v;
+  mjv_defaultPerturb(&rot_v);
+  rot_v.select = 1;
+  InitPerturb(m, d, &cam, &rot_v, mjPERT_ROTATE);
+  MovePerturb(m, d, &cam, &rot_v, mjMOUSE_ROTATE_V, 0.0, 0.1, 2.0f);
+  EXPECT_NEAR(rot_h.refquat[0], rot_v.refquat[0], 1e-6);
+
+  mjvPerturb rot_diag;
+  mjv_defaultPerturb(&rot_diag);
+  rot_diag.select = 1;
+  InitPerturb(m, d, &cam, &rot_diag, mjPERT_ROTATE);
+  MovePerturb(m, d, &cam, &rot_diag, mjMOUSE_ROTATE_V, 0.05, 0.1, 2.0f);
+  EXPECT_NEAR(rot_diag.refquat[1], rot_diag.refquat[3], 1e-6);
+
+  // MoveCamera's planar pan widens dx the same way.
+  mjvCamera free_cam;
+  mjv_defaultFreeCamera(m, &free_cam);
+  mjvCamera expected_cam = free_cam;
+  MoveCamera(m, d, &free_cam, CameraMotion::PLANAR_MOVE_V, 0.05, 0.1, 2.0f);
+  mjv_moveCamera(m, mjMOUSE_MOVE_V, 0.1, 0.1, &expected_cam);
   EXPECT_NEAR(free_cam.lookat[0], expected_cam.lookat[0], 1e-6);
   EXPECT_NEAR(free_cam.lookat[1], expected_cam.lookat[1], 1e-6);
   EXPECT_NEAR(free_cam.lookat[2], expected_cam.lookat[2], 1e-6);
