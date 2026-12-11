@@ -303,7 +303,7 @@ void mju_zero(mjtNum* res, int n) {
 
 
 // res = 0, at given indices
-void mju_zeroInd(mjtNum* res, int n, const int* ind) {
+void mju_zeroInd(mjtNum* res, const int* ind, int n) {
   for (int i = 0; i < n; i++) {
     res[ind[i]] = 0;
   }

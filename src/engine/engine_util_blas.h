@@ -146,7 +146,7 @@ MJAPI mjtNum mju_normalize4(mjtNum vec[4]);
 MJAPI void mju_zero(mjtNum* res, int n);
 
 // res = 0, at given indices
-void mju_zeroInd(mjtNum* res, int n, const int* ind);
+void mju_zeroInd(mjtNum* res, const int* ind, int n);
 
 // res = val
 MJAPI void mju_fill(mjtNum* res, mjtNum val, int n);

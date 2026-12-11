@@ -1114,12 +1114,12 @@ void mj_passive(const mjModel* m, mjData* d) {
 
   // clear passive force vectors for awake dofs
   if (sleep_filter) {
-    mju_zeroInd(d->qfrc_spring,   nv, dof_awake_ind);
-    mju_zeroInd(d->qfrc_damper,   nv, dof_awake_ind);
-    mju_zeroInd(d->qfrc_gravcomp, nv, dof_awake_ind);
-    mju_zeroInd(d->qfrc_fluid,    nv, dof_awake_ind);
-    mju_zeroInd(d->qfrc_adhesion, nv, dof_awake_ind);
-    mju_zeroInd(d->qfrc_passive,  nv, dof_awake_ind);
+    mju_zeroInd(d->qfrc_spring,   dof_awake_ind, nv);
+    mju_zeroInd(d->qfrc_damper,   dof_awake_ind, nv);
+    mju_zeroInd(d->qfrc_gravcomp, dof_awake_ind, nv);
+    mju_zeroInd(d->qfrc_fluid,    dof_awake_ind, nv);
+    mju_zeroInd(d->qfrc_adhesion, dof_awake_ind, nv);
+    mju_zeroInd(d->qfrc_passive,  dof_awake_ind, nv);
   } else {
     mju_zero(d->qfrc_spring,   nv);
     mju_zero(d->qfrc_damper,   nv);
