@@ -571,12 +571,13 @@ static bool TakesMoved(const mjCBody* body, const mjCFrame* frame = nullptr) {
 }
 
 
-// attach body to a frame of the parent
-static mjsElement* attachBody(mjCFrame*      parent,
-                              const mjCBody* child,
-                              const char*    prefix,
-                              const char*    suffix) {
-  mjCBody*    mutable_child = const_cast<mjCBody*>(child);
+// attach child body or frame to parent frame or body
+template <typename Parent, typename Child>
+static mjsElement* AttachElement(Parent*      parent,
+                                 const Child* child,
+                                 const char*  prefix,
+                                 const char*  suffix) {
+  Child*      mutable_child = const_cast<Child*>(child);
   std::string oldprefix     = mutable_child->prefix;
   std::string oldsuffix     = mutable_child->suffix;
   mutable_child->prefix     = prefix ? prefix : "";
@@ -602,34 +603,19 @@ static mjsElement* attachBody(mjCFrame*      parent,
 }
 
 
-// attach frame to a parent body
-static mjsElement* attachFrame(mjCBody*        parent,
-                               const mjCFrame* child,
-                               const char*     prefix,
-                               const char*     suffix) {
-  mjCFrame*   mutable_child = const_cast<mjCFrame*>(child);
-  std::string oldprefix     = mutable_child->prefix;
-  std::string oldsuffix     = mutable_child->suffix;
-  mutable_child->prefix     = prefix ? prefix : "";
-  mutable_child->suffix     = suffix ? suffix : "";
-  mjsElement* result        = nullptr;
-  try {
-    *parent               += *mutable_child;
-    result                 = parent->last_attached->element;
-    parent->last_attached  = nullptr;
-  } catch (mjCError& e) { parent->model->SetError(e); }
-
-  // a copy, or a failed attachment, leaves the child as it was; the namespace which the attachment
-  // gives the model of the child is cleared only when it succeeds
-  if (!result || parent->model->GetDeepCopy()) {
-    mutable_child->prefix = oldprefix;
-    mutable_child->suffix = oldsuffix;
-  }
-  if (!result) {
-    mutable_child->model->prefix.clear();
-    mutable_child->model->suffix.clear();
-  }
-  return result;
+// create a temporary frame matching a parent site's pose
+static mjCFrame* CreateSiteFrame(mjCSite* parent) {
+  mjSpec*   spec  = mjs_getSpec(parent->spec.element);
+  mjCBody*  body  = parent->Body();
+  mjCFrame* frame = body->AddFrame(parent->frame);
+  frame->SetParent(body);
+  mjuu_copyvec(frame->spec.pos, parent->spec.pos, 3);
+  mjuu_copyvec(frame->spec.quat, parent->spec.quat, 4);
+  mjs_resolveOrientation(frame->spec.quat,
+                         spec->compiler.degree,
+                         spec->compiler.eulerseq,
+                         &parent->spec.alt);
+  return frame;
 }
 
 
@@ -638,24 +624,11 @@ static mjsElement* attachToSite(mjCSite*       parent,
                                 const mjCBody* child,
                                 const char*    prefix,
                                 const char*    suffix) {
-  mjSpec*   spec  = mjs_getSpec(parent->spec.element);
   mjCBody*  body  = parent->Body();
-  mjCFrame* frame = body->AddFrame(parent->frame);
-  frame->SetParent(body);
-  frame->spec.pos[0]  = parent->spec.pos[0];
-  frame->spec.pos[1]  = parent->spec.pos[1];
-  frame->spec.pos[2]  = parent->spec.pos[2];
-  frame->spec.quat[0] = parent->spec.quat[0];
-  frame->spec.quat[1] = parent->spec.quat[1];
-  frame->spec.quat[2] = parent->spec.quat[2];
-  frame->spec.quat[3] = parent->spec.quat[3];
-  mjs_resolveOrientation(frame->spec.quat,
-                         spec->compiler.degree,
-                         spec->compiler.eulerseq,
-                         &parent->spec.alt);
+  mjCFrame* frame = CreateSiteFrame(parent);
 
   // the frame which was added for the attachment is removed if it fails, keeping its error
-  mjsElement* attached = attachBody(frame, child, prefix, suffix);
+  mjsElement* attached = AttachElement(frame, child, prefix, suffix);
   if (!attached) {
     try {
       *body->model -= frame;
@@ -670,23 +643,9 @@ static mjsElement* attachFrameToSite(mjCSite*        parent,
                                      const mjCFrame* child,
                                      const char*     prefix,
                                      const char*     suffix) {
-  mjSpec*   spec  = mjs_getSpec(parent->spec.element);
-  mjCBody*  body  = parent->Body();
-  mjCFrame* frame = body->AddFrame(parent->frame);
-  frame->SetParent(body);
-  frame->spec.pos[0]  = parent->spec.pos[0];
-  frame->spec.pos[1]  = parent->spec.pos[1];
-  frame->spec.pos[2]  = parent->spec.pos[2];
-  frame->spec.quat[0] = parent->spec.quat[0];
-  frame->spec.quat[1] = parent->spec.quat[1];
-  frame->spec.quat[2] = parent->spec.quat[2];
-  frame->spec.quat[3] = parent->spec.quat[3];
-  mjs_resolveOrientation(frame->spec.quat,
-                         spec->compiler.degree,
-                         spec->compiler.eulerseq,
-                         &parent->spec.alt);
-
-  mjsElement* attached_frame = attachFrame(body, child, prefix, suffix);
+  mjCBody*    body           = parent->Body();
+  mjCFrame*   frame          = CreateSiteFrame(parent);
+  mjsElement* attached_frame = AttachElement(body, child, prefix, suffix);
   if (!attached_frame) {
     try {
       *body->model -= frame;
@@ -810,26 +769,26 @@ mjsElement* mjs_attach(mjsElement*       parent,
   switch (parent->elemtype) {
     case mjOBJ_FRAME:
       if (child->elemtype == mjOBJ_BODY) {
-        result = attachBody(static_cast<mjCFrame*>(parent),
-                            static_cast<const mjCBody*>(child),
-                            prefix,
-                            suffix);
+        result = AttachElement(static_cast<mjCFrame*>(parent),
+                               static_cast<const mjCBody*>(child),
+                               prefix,
+                               suffix);
       } else {
         mjsBody*    parent_body    = mjs_getParent(parent);
         mjCFrame*   frame          = static_cast<mjCFrame*>(parent);
-        mjsElement* attached_frame = attachFrame(static_cast<mjCBody*>(parent_body->element),
-                                                 static_cast<const mjCFrame*>(child),
-                                                 prefix,
-                                                 suffix);
+        mjsElement* attached_frame = AttachElement(static_cast<mjCBody*>(parent_body->element),
+                                                   static_cast<const mjCFrame*>(child),
+                                                   prefix,
+                                                   suffix);
         if (mjs_setFrame(attached_frame, &frame->spec)) { return nullptr; }
         result = attached_frame;
       }
       break;
     case mjOBJ_BODY:
-      result = attachFrame(static_cast<mjCBody*>(parent),
-                           static_cast<const mjCFrame*>(child),
-                           prefix,
-                           suffix);
+      result = AttachElement(static_cast<mjCBody*>(parent),
+                             static_cast<const mjCFrame*>(child),
+                             prefix,
+                             suffix);
       break;
     case mjOBJ_SITE:
       if (child->elemtype == mjOBJ_BODY) {
@@ -946,25 +905,16 @@ int mj_copyBack(mjSpec* s, const mjModel* m) {
 }
 
 
-// remove body from mjSpec, return 0 on success
-int mjs_delete(mjSpec* s, mjsElement* element) {
+// run an operation on an unattached model, recording mjCError and returning -1 on failure
+template <typename Fn>
+static int RunOnUnattachedModel(mjSpec* s, const char* attached_error, Fn&& fn) {
   mjCModel* model = static_cast<mjCModel*>(s->element);
   if (model->IsAttached()) {
-    model->SetError(mjCError(nullptr, "Cannot delete element from an attached mjSpec."));
-    return -1;
-  }
-  if (!element) {
-    model->SetError(mjCError(nullptr, "Element is null."));
+    model->SetError(mjCError(nullptr, "%s", attached_error));
     return -1;
   }
   try {
-    if (element->elemtype == mjOBJ_DEFAULT) {
-      mjCDef* def  = static_cast<mjCDef*>(element);
-      *model      -= *def;
-    } else {
-      *model -= element;
-    }
-    return 0;
+    return fn(model);
   } catch (mjCError& e) {
     model->SetError(e);
     return -1;
@@ -972,28 +922,49 @@ int mjs_delete(mjSpec* s, mjsElement* element) {
 }
 
 
+// unwrap optional mjsDefault handle to internal mjCDef pointer
+static mjCDef* UnwrapDefault(const mjsDefault* defspec) {
+  return defspec ? static_cast<mjCDef*>(defspec->element) : nullptr;
+}
+
+
+// remove body from mjSpec, return 0 on success
+int mjs_delete(mjSpec* s, mjsElement* element) {
+  return RunOnUnattachedModel(s,
+                              "Cannot delete element from an attached mjSpec.",
+                              [&](mjCModel* model) {
+                                if (!element) {
+                                  model->SetError(mjCError(nullptr, "Element is null."));
+                                  return -1;
+                                }
+                                if (element->elemtype == mjOBJ_DEFAULT) {
+                                  mjCDef* def  = static_cast<mjCDef*>(element);
+                                  *model      -= *def;
+                                } else {
+                                  *model -= element;
+                                }
+                                return 0;
+                              });
+}
+
+
 // add child body to body, return child spec
 mjsBody* mjs_addBody(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCDef*  def  = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCBody* body = static_cast<mjCBody*>(bodyspec->element)->AddBody(def);
+  mjCBody* body = static_cast<mjCBody*>(bodyspec->element)->AddBody(UnwrapDefault(defspec));
   return &body->spec;
 }
 
 
 // add site to body, return site spec
 mjsSite* mjs_addSite(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCDef*  def  = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCBody* body = static_cast<mjCBody*>(bodyspec->element);
-  mjCSite* site = body->AddSite(def);
+  mjCSite* site = static_cast<mjCBody*>(bodyspec->element)->AddSite(UnwrapDefault(defspec));
   return &site->spec;
 }
 
 
 // add joint to body
 mjsJoint* mjs_addJoint(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCDef*   def   = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCBody*  body  = static_cast<mjCBody*>(bodyspec->element);
-  mjCJoint* joint = body->AddJoint(def);
+  mjCJoint* joint = static_cast<mjCBody*>(bodyspec->element)->AddJoint(UnwrapDefault(defspec));
   return &joint->spec;
 }
 
@@ -1008,27 +979,21 @@ mjsJoint* mjs_addFreeJoint(mjsBody* bodyspec) {
 
 // add geom to body
 mjsGeom* mjs_addGeom(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCDef*  def  = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCBody* body = static_cast<mjCBody*>(bodyspec->element);
-  mjCGeom* geom = body->AddGeom(def);
+  mjCGeom* geom = static_cast<mjCBody*>(bodyspec->element)->AddGeom(UnwrapDefault(defspec));
   return &geom->spec;
 }
 
 
 // add camera to body
 mjsCamera* mjs_addCamera(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCDef*    def    = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCBody*   body   = static_cast<mjCBody*>(bodyspec->element);
-  mjCCamera* camera = body->AddCamera(def);
+  mjCCamera* camera = static_cast<mjCBody*>(bodyspec->element)->AddCamera(UnwrapDefault(defspec));
   return &camera->spec;
 }
 
 
 // add light to body
 mjsLight* mjs_addLight(mjsBody* bodyspec, const mjsDefault* defspec) {
-  mjCDef*   def   = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCBody*  body  = static_cast<mjCBody*>(bodyspec->element);
-  mjCLight* light = body->AddLight(def);
+  mjCLight* light = static_cast<mjCBody*>(bodyspec->element)->AddLight(UnwrapDefault(defspec));
   return &light->spec;
 }
 
@@ -1197,9 +1162,7 @@ mjsFrame* mjs_addFrame(mjsBody* bodyspec, mjsFrame* parentframe) {
 
 // add mesh to model
 mjsMesh* mjs_addMesh(mjSpec* s, const mjsDefault* defspec) {
-  mjCDef*   def    = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCModel* modelC = static_cast<mjCModel*>(s->element);
-  mjCMesh*  mesh   = modelC->AddMesh(def);
+  mjCMesh* mesh = static_cast<mjCModel*>(s->element)->AddMesh(UnwrapDefault(defspec));
   return &mesh->spec;
 }
 
@@ -1222,18 +1185,14 @@ mjsSkin* mjs_addSkin(mjSpec* s) {
 
 // add texture to model
 mjsTexture* mjs_addTexture(mjSpec* s, const mjsDefault* defspec) {
-  mjCModel*   modelC  = static_cast<mjCModel*>(s->element);
-  mjCDef*     def     = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCTexture* texture = modelC->AddTexture(def);
+  mjCTexture* texture = static_cast<mjCModel*>(s->element)->AddTexture(UnwrapDefault(defspec));
   return &texture->spec;
 }
 
 
 // add material to model
 mjsMaterial* mjs_addMaterial(mjSpec* s, const mjsDefault* defspec) {
-  mjCModel*    modelC   = static_cast<mjCModel*>(s->element);
-  mjCDef*      def      = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCMaterial* material = modelC->AddMaterial(def);
+  mjCMaterial* material = static_cast<mjCModel*>(s->element)->AddMaterial(UnwrapDefault(defspec));
   return &material->spec;
 }
 
@@ -1525,9 +1484,7 @@ int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, int npar
 
 // add pair to model
 mjsPair* mjs_addPair(mjSpec* s, const mjsDefault* defspec) {
-  mjCModel* modelC = static_cast<mjCModel*>(s->element);
-  mjCDef*   def    = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCPair*  pair   = modelC->AddPair(def);
+  mjCPair* pair = static_cast<mjCModel*>(s->element)->AddPair(UnwrapDefault(defspec));
   return &pair->spec;
 }
 
@@ -1542,18 +1499,14 @@ mjsExclude* mjs_addExclude(mjSpec* s) {
 
 // add equality to model
 mjsEquality* mjs_addEquality(mjSpec* s, const mjsDefault* defspec) {
-  mjCModel*    modelC   = static_cast<mjCModel*>(s->element);
-  mjCDef*      def      = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCEquality* equality = modelC->AddEquality(def);
+  mjCEquality* equality = static_cast<mjCModel*>(s->element)->AddEquality(UnwrapDefault(defspec));
   return &equality->spec;
 }
 
 
 // add tendon to model
 mjsTendon* mjs_addTendon(mjSpec* s, const mjsDefault* defspec) {
-  mjCModel*  modelC = static_cast<mjCModel*>(s->element);
-  mjCDef*    def    = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCTendon* tendon = modelC->AddTendon(def);
+  mjCTendon* tendon = static_cast<mjCModel*>(s->element)->AddTendon(UnwrapDefault(defspec));
   return &tendon->spec;
 }
 
@@ -1592,9 +1545,7 @@ mjsWrap* mjs_wrapPulley(mjsTendon* tendonspec, double divisor) {
 
 // add actuator to model
 mjsActuator* mjs_addActuator(mjSpec* s, const mjsDefault* defspec) {
-  mjCModel*    modelC   = static_cast<mjCModel*>(s->element);
-  mjCDef*      def      = defspec ? static_cast<mjCDef*>(defspec->element) : 0;
-  mjCActuator* actuator = modelC->AddActuator(def);
+  mjCActuator* actuator = static_cast<mjCModel*>(s->element)->AddActuator(UnwrapDefault(defspec));
   return &actuator->spec;
 }
 
@@ -1680,6 +1631,21 @@ static void SetControl(mjsActuator* actuator, mjtActuator type) {
 }
 
 
+// set biasprm[2]; negative: regular damping, positive: dampratio
+static const char* SetActuatorDamping(mjsActuator* actuator, double kv[1], double dampratio[1]) {
+  if (kv && dampratio) { return "kv and dampratio cannot both be defined"; }
+  if (kv) {
+    if (*kv < 0) { return "kv cannot be negative"; }
+    actuator->biasprm[2] = -(*kv);
+  }
+  if (dampratio) {
+    if (*dampratio < 0) { return "dampratio cannot be negative"; }
+    actuator->biasprm[2] = *dampratio;
+  }
+  return nullptr;
+}
+
+
 // set actuator to motor
 const char* mjs_setToMotor(mjsActuator* actuator) {
   SetControl(actuator, mjACTUATOR_MOTOR);
@@ -1698,17 +1664,7 @@ const char* mjs_setToPosition(mjsActuator* actuator,
   actuator->gainprm[0] = kp;
   actuator->biasprm[1] = -kp;
 
-  // set biasprm[2]; negative: regular damping, positive: dampratio
-  if (dampratio && kv) { return "kv and dampratio cannot both be defined"; }
-
-  if (kv) {
-    if (*kv < 0) return "kv cannot be negative";
-    actuator->biasprm[2] = -(*kv);
-  }
-  if (dampratio) {
-    if (*dampratio < 0) return "dampratio cannot be negative";
-    actuator->biasprm[2] = *dampratio;
-  }
+  if (const char* err = SetActuatorDamping(actuator, kv, dampratio)) { return err; }
   if (timeconst) {
     if (*timeconst < 0) return "timeconst cannot be negative";
     actuator->dynprm[0] = *timeconst;
@@ -1760,14 +1716,7 @@ const char* mjs_setToOrientation(
   SetControl(actuator, mjACTUATOR_ORIENTATION);
   actuator->gainprm[0] = kp;
   actuator->biasprm[1] = -kp;
-  if (kv) {
-    if (*kv < 0) return "kv cannot be negative";
-    actuator->biasprm[2] = -(*kv);
-  }
-  if (dampratio) {
-    if (*dampratio < 0) return "dampratio cannot be negative";
-    actuator->biasprm[2] = *dampratio;
-  }
+  if (const char* err = SetActuatorDamping(actuator, kv, dampratio)) { return err; }
   actuator->ctrlspec = ctrlspec;
   actuator->gaintype = mjGAIN_SO3;
   actuator->biastype = mjBIAS_SO3;
@@ -1789,14 +1738,7 @@ const char* mjs_setToPID(mjsActuator* actuator,
   if (kv && dampratio) { return "kv and dampratio cannot both be defined"; }
   SetControl(actuator, mjACTUATOR_PID);
   actuator->biasprm[1] = -kp;
-  if (kv) {
-    if (*kv < 0) return "kv cannot be negative";
-    actuator->biasprm[2] = -(*kv);
-  }
-  if (dampratio) {
-    if (*dampratio < 0) return "dampratio cannot be negative";
-    actuator->biasprm[2] = *dampratio;
-  }
+  if (const char* err = SetActuatorDamping(actuator, kv, dampratio)) { return err; }
 
   // controller states: ki in gainprm[0], imax in dynprm[0], slewmax in dynprm[1]
   double ki_value   = ki ? *ki : 0;
@@ -2166,6 +2108,23 @@ mjsBody* mjs_findBody(const mjSpec* s, const char* name) {
 }
 
 
+// return true for element types living in the kinematic body tree
+static bool IsTreeObject(mjtObj type) {
+  switch (type) {
+    case mjOBJ_BODY:
+    case mjOBJ_FRAME:
+    case mjOBJ_JOINT:
+    case mjOBJ_GEOM:
+    case mjOBJ_SITE:
+    case mjOBJ_CAMERA:
+    case mjOBJ_LIGHT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+
 // find element in spec by name
 mjsElement* mjs_findElement(const mjSpec* s, mjtObj type, const char* name) {
   mjCModel* model = static_cast<mjCModel*>(s->element);
@@ -2181,18 +2140,10 @@ mjsElement* mjs_findElement(const mjSpec* s, mjtObj type, const char* name) {
     }
   }
 
-  switch (type) {
-    case mjOBJ_BODY:
-    case mjOBJ_SITE:
-    case mjOBJ_GEOM:
-    case mjOBJ_JOINT:
-    case mjOBJ_CAMERA:
-    case mjOBJ_LIGHT:
-    case mjOBJ_FRAME:
-      return model->FindTree(model->GetWorld(), type, std::string(name));  // recursive search
-    default:
-      return model->SearchObject(type, name);
+  if (IsTreeObject(type)) {
+    return model->FindTree(model->GetWorld(), type, std::string(name));  // recursive search
   }
+  return model->SearchObject(type, name);
 }
 
 
@@ -2206,38 +2157,17 @@ mjsBody* mjs_findChild(const mjsBody* bodyspec, const char* name) {
 
 // get parent body
 mjsBody* mjs_getParent(const mjsElement* element) {
-  switch (element->elemtype) {
-    case mjOBJ_BODY:
-    case mjOBJ_FRAME:
-    case mjOBJ_JOINT:
-    case mjOBJ_GEOM:
-    case mjOBJ_SITE:
-    case mjOBJ_CAMERA:
-    case mjOBJ_LIGHT: {
-      mjCBody* parent = static_cast<mjCBody*>(static_cast<const mjCBase*>(element)->GetParent());
-      return parent ? &parent->spec : nullptr;
-    }
-    default:
-      return nullptr;
-  }
+  if (!IsTreeObject(element->elemtype)) { return nullptr; }
+  mjCBody* parent = static_cast<mjCBody*>(static_cast<const mjCBase*>(element)->GetParent());
+  return parent ? &parent->spec : nullptr;
 }
 
 
 // get parent frame
 mjsFrame* mjs_getFrame(const mjsElement* element) {
+  if (!IsTreeObject(element->elemtype)) { return nullptr; }
   const mjCBase* base = static_cast<const mjCBase*>(element);
-  switch (element->elemtype) {
-    case mjOBJ_BODY:
-    case mjOBJ_FRAME:
-    case mjOBJ_JOINT:
-    case mjOBJ_GEOM:
-    case mjOBJ_SITE:
-    case mjOBJ_CAMERA:
-    case mjOBJ_LIGHT:
-      return base->frame ? &(base->frame->spec) : nullptr;
-    default:
-      return nullptr;
-  }
+  return base->frame ? &(base->frame->spec) : nullptr;
 }
 
 
@@ -2274,49 +2204,25 @@ const char* mjs_resolveOrientation(double                quat[4],
 
 // fuse the static bodies of the spec with their parents
 int mjs_fuseStatic(mjSpec* s, const mjVFS* vfs) {
-  mjCModel* model = static_cast<mjCModel*>(s->element);
-  if (model->IsAttached()) {
-    model->SetError(mjCError(nullptr, "Cannot fuse the static bodies of an attached mjSpec."));
-    return -1;
-  }
-  try {
-    return model->FuseStatic(vfs);
-  } catch (mjCError& e) {
-    model->SetError(e);
-    return -1;
-  }
+  return RunOnUnattachedModel(s,
+                              "Cannot fuse the static bodies of an attached mjSpec.",
+                              [&](mjCModel* model) { return model->FuseStatic(vfs); });
 }
 
 
 // discard the visual elements of the spec
 int mjs_discardVisual(mjSpec* s, const mjVFS* vfs) {
-  mjCModel* model = static_cast<mjCModel*>(s->element);
-  if (model->IsAttached()) {
-    model->SetError(mjCError(nullptr, "Cannot discard the visual elements of an attached mjSpec."));
-    return -1;
-  }
-  try {
-    return model->DiscardVisual(vfs);
-  } catch (mjCError& e) {
-    model->SetError(e);
-    return -1;
-  }
+  return RunOnUnattachedModel(s,
+                              "Cannot discard the visual elements of an attached mjSpec.",
+                              [&](mjCModel* model) { return model->DiscardVisual(vfs); });
 }
 
 
 // merge the duplicate textures and meshes of the spec
 int mjs_dedupAssets(mjSpec* s) {
-  mjCModel* model = static_cast<mjCModel*>(s->element);
-  if (model->IsAttached()) {
-    model->SetError(mjCError(nullptr, "Cannot merge the assets of an attached mjSpec."));
-    return -1;
-  }
-  try {
-    return model->DedupAssets();
-  } catch (mjCError& e) {
-    model->SetError(e);
-    return -1;
-  }
+  return RunOnUnattachedModel(s,
+                              "Cannot merge the assets of an attached mjSpec.",
+                              [](mjCModel* model) { return model->DedupAssets(); });
 }
 
 
@@ -2595,217 +2501,155 @@ double mjs_getWrapCoef(const mjsWrap* wrap) {
 }
 
 
+// downcast mjsElement to its spec struct when the type tag matches
+template <typename CType, mjtObj ObjType>
+static auto* AsElement(mjsElement* element) {
+  if (element && element->elemtype == ObjType) { return &(static_cast<CType*>(element)->spec); }
+  return static_cast<decltype(&(static_cast<CType*>(element)->spec))>(nullptr);
+}
+
+
 // return body given mjsElement
 mjsBody* mjs_asBody(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_BODY) {
-    return &(static_cast<mjCBody*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCBody, mjOBJ_BODY>(element);
 }
 
 
 // return geom given mjsElement
 mjsGeom* mjs_asGeom(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_GEOM) {
-    return &(static_cast<mjCGeom*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCGeom, mjOBJ_GEOM>(element);
 }
 
 
 // return joint given mjsElement
 mjsJoint* mjs_asJoint(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_JOINT) {
-    return &(static_cast<mjCJoint*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCJoint, mjOBJ_JOINT>(element);
 }
 
 
 // Return site given mjsElement
 mjsSite* mjs_asSite(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_SITE) {
-    return &(static_cast<mjCSite*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCSite, mjOBJ_SITE>(element);
 }
 
 
 // return camera given mjsElement
 mjsCamera* mjs_asCamera(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_CAMERA) {
-    return &(static_cast<mjCCamera*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCCamera, mjOBJ_CAMERA>(element);
 }
 
 
 // return light given mjsElement
 mjsLight* mjs_asLight(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_LIGHT) {
-    return &(static_cast<mjCLight*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCLight, mjOBJ_LIGHT>(element);
 }
 
 
 // return frame given mjsElement
 mjsFrame* mjs_asFrame(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_FRAME) {
-    return &(static_cast<mjCFrame*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCFrame, mjOBJ_FRAME>(element);
 }
 
 
 // return actuator given mjsElement
 mjsActuator* mjs_asActuator(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_ACTUATOR) {
-    return &(static_cast<mjCActuator*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCActuator, mjOBJ_ACTUATOR>(element);
 }
 
 
 // return sensor given mjsElement
 mjsSensor* mjs_asSensor(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_SENSOR) {
-    return &(static_cast<mjCSensor*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCSensor, mjOBJ_SENSOR>(element);
 }
 
 
 // return flex given mjsElement
 mjsFlex* mjs_asFlex(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_FLEX) {
-    return &(static_cast<mjCFlex*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCFlex, mjOBJ_FLEX>(element);
 }
 
 
 // return pair given mjsElement
 mjsPair* mjs_asPair(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_PAIR) {
-    return &(static_cast<mjCPair*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCPair, mjOBJ_PAIR>(element);
 }
 
 
 // return equality given mjsElement
 mjsEquality* mjs_asEquality(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_EQUALITY) {
-    return &(static_cast<mjCEquality*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCEquality, mjOBJ_EQUALITY>(element);
 }
 
 
 // return exclude given mjsElement
 mjsExclude* mjs_asExclude(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_EXCLUDE) {
-    return &(static_cast<mjCBodyPair*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCBodyPair, mjOBJ_EXCLUDE>(element);
 }
 
 
 // return tendon given mjsElement
 mjsTendon* mjs_asTendon(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_TENDON) {
-    return &(static_cast<mjCTendon*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCTendon, mjOBJ_TENDON>(element);
 }
 
 
 // return numeric given mjsElement
 mjsNumeric* mjs_asNumeric(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_NUMERIC) {
-    return &(static_cast<mjCNumeric*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCNumeric, mjOBJ_NUMERIC>(element);
 }
 
 
 // return text given mjsElement
 mjsText* mjs_asText(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_TEXT) {
-    return &(static_cast<mjCText*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCText, mjOBJ_TEXT>(element);
 }
 
 
 // return tuple given mjsElement
 mjsTuple* mjs_asTuple(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_TUPLE) {
-    return &(static_cast<mjCTuple*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCTuple, mjOBJ_TUPLE>(element);
 }
 
 
 // return key given mjsElement
 mjsKey* mjs_asKey(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_KEY) { return &(static_cast<mjCKey*>(element)->spec); }
-  return nullptr;
+  return AsElement<mjCKey, mjOBJ_KEY>(element);
 }
 
 
 // return mesh given mjsElement
 mjsMesh* mjs_asMesh(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_MESH) {
-    return &(static_cast<mjCMesh*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCMesh, mjOBJ_MESH>(element);
 }
 
 
 // return hfield given mjsElement
 mjsHField* mjs_asHField(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_HFIELD) {
-    return &(static_cast<mjCHField*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCHField, mjOBJ_HFIELD>(element);
 }
 
 
 // return skin given mjsElement
 mjsSkin* mjs_asSkin(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_SKIN) {
-    return &(static_cast<mjCSkin*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCSkin, mjOBJ_SKIN>(element);
 }
 
 
 // return texture given mjsElement
 mjsTexture* mjs_asTexture(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_TEXTURE) {
-    return &(static_cast<mjCTexture*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCTexture, mjOBJ_TEXTURE>(element);
 }
 
 
 // return material given mjsElement
 mjsMaterial* mjs_asMaterial(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_MATERIAL) {
-    return &(static_cast<mjCMaterial*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCMaterial, mjOBJ_MATERIAL>(element);
 }
 
 
 // return plugin given mjsElement
 mjsPlugin* mjs_asPlugin(mjsElement* element) {
-  if (element && element->elemtype == mjOBJ_PLUGIN) {
-    return &(static_cast<mjCPlugin*>(element)->spec);
-  }
-  return nullptr;
+  return AsElement<mjCPlugin, mjOBJ_PLUGIN>(element);
 }
 
 
@@ -2828,12 +2672,20 @@ int mjs_setName(mjsElement* element, const char* name) {
 }
 
 
+// replace vector contents with size elements from array
+template <typename T>
+static void AssignArray(std::vector<T>* dest, const T* array, int size) {
+  if (size > 0) {
+    dest->assign(array, array + size);
+  } else {
+    dest->clear();
+  }
+}
+
+
 // copy buffer to destination buffer
 void mjs_setBuffer(mjByteVec* dest, const void* array, int size) {
-  const std::byte* buffer = static_cast<const std::byte*>(array);
-  dest->clear();
-  dest->reserve(size);
-  std::copy_n(buffer, size, std::back_inserter(*dest));
+  AssignArray(dest, static_cast<const std::byte*>(array), size);
 }
 
 
@@ -2870,8 +2722,7 @@ void mjs_appendString(mjStringVec* dest, const char* text) {
 
 // copy int array to vector
 void mjs_setInt(mjIntVec* dest, const int* array, int size) {
-  dest->assign(size, 0.0);
-  for (int i = 0; i < size; ++i) { (*dest)[i] = array[i]; }
+  AssignArray(dest, array, size);
 }
 
 
@@ -2883,8 +2734,7 @@ void mjs_appendIntVec(mjIntVecVec* dest, const int* array, int size) {
 
 // copy float array to vector
 void mjs_setFloat(mjFloatVec* dest, const float* array, int size) {
-  dest->assign(size, 0.0);
-  for (int i = 0; i < size; ++i) { (*dest)[i] = array[i]; }
+  AssignArray(dest, array, size);
 }
 
 
@@ -2896,8 +2746,7 @@ void mjs_appendFloatVec(mjFloatVecVec* dest, const float* array, int size) {
 
 // copy double array to vector
 void mjs_setDouble(mjDoubleVec* dest, const double* array, int size) {
-  dest->assign(size, 0.0);
-  for (int i = 0; i < size; ++i) { (*dest)[i] = array[i]; }
+  AssignArray(dest, array, size);
 }
 
 
@@ -2960,45 +2809,42 @@ const void* mjs_getPluginAttributes(const mjsPlugin* plugin) {
 
 // -------------------------- GLOBAL ASSET CACHE -------------------------------
 
+static mjCCache* UpcastCache(mjCache* cache) {
+  return cache ? reinterpret_cast<mjCCache*>(cache->impl_) : nullptr;
+}
+
+
+static const mjCCache* UpcastCache(const mjCache* cache) {
+  return cache ? reinterpret_cast<const mjCCache*>(cache->impl_) : nullptr;
+}
+
+
 // get the capacity of the asset cache in bytes
 size_t mj_getCacheCapacity(const mjCache* cache) {
-  if (cache) {
-    const mjCCache* ccache = reinterpret_cast<const mjCCache*>(cache->impl_);
-    if (ccache) { return ccache->Capacity(); }
-  }
-  return 0;
+  const mjCCache* ccache = UpcastCache(cache);
+  return ccache ? ccache->Capacity() : 0;
 }
 
 
 // set the capacity of the asset cache in bytes (0 to disable)
 size_t mj_setCacheCapacity(mjCache* cache, size_t size) {
-  if (cache) {
-    mjCCache* ccache = reinterpret_cast<mjCCache*>(cache->impl_);
-    if (ccache) {
-      ccache->SetCapacity(size);
-      return ccache->Capacity();
-    }
-  }
-  return 0;
+  mjCCache* ccache = UpcastCache(cache);
+  if (!ccache) { return 0; }
+  ccache->SetCapacity(size);
+  return ccache->Capacity();
 }
 
 
 // get the current size of the asset cache in bytes
 size_t mj_getCacheSize(const mjCache* cache) {
-  if (cache) {
-    const mjCCache* ccache = reinterpret_cast<const mjCCache*>(cache->impl_);
-    if (ccache) { return ccache->Size(); }
-  }
-  return 0;
+  const mjCCache* ccache = UpcastCache(cache);
+  return ccache ? ccache->Size() : 0;
 }
 
 
 // clear the asset cache
 void mj_clearCache(mjCache* cache) {
-  if (cache) {
-    mjCCache* ccache = reinterpret_cast<mjCCache*>(cache->impl_);
-    if (ccache) { ccache->Reset(); }
-  }
+  if (mjCCache* ccache = UpcastCache(cache)) { ccache->Reset(); }
 }
 
 // get the internal asset cache used by the compiler
@@ -3017,169 +2863,108 @@ mjCache* mj_getCache() {
 }
 
 
-// return 1 if a field was authored, 0 otherwise
-int mjs_isAuthored(const void* elem_ptr, const void* field_ptr) {
-  if (!elem_ptr || !field_ptr) return 0;
-  const mjsElement* el = *reinterpret_cast<const mjsElement* const*>(elem_ptr);
-  if (!el) return 0;
+namespace {
 
-  // model-level sub-structs (compiler, option, visual)
-  if (el->elemtype == mjOBJ_MODEL) {
-    const mjCModel* cel = static_cast<const mjCModel*>(el);
+struct AuthoredBit {
+  uint64_t* mask = nullptr;
+  uint64_t  bit  = 0;
+};
 
-    int idx = 0;
-
-#define CHECK_FIELD(FIELD_PATH, AUTHORED_MASK)                               \
-  if (field_ptr == &FIELD_PATH) return (AUTHORED_MASK & (1ULL << idx)) != 0; \
-  idx++;
-#define CHECK_FIELD_VEC(FIELD_PATH, AUTHORED_MASK)         \
-  if (field_ptr == FIELD_PATH || field_ptr == &FIELD_PATH) \
-    return (AUTHORED_MASK & (1ULL << idx)) != 0;           \
-  idx++;
-
-#define X(type, name, dim) CHECK_FIELD(cel->spec.compiler.name, cel->spec.compiler.authored)
-#define XVEC(type, name, dim) CHECK_FIELD_VEC(cel->spec.compiler.name, cel->spec.compiler.authored)
-    idx = 0;
-    MJSCOMPILER_FIELDS
-#undef X
-#undef XVEC
-
-#define X(type, name, dim) CHECK_FIELD(cel->spec.option.name, cel->spec.authored.option)
-#define XVEC(type, name, dim) CHECK_FIELD_VEC(cel->spec.option.name, cel->spec.authored.option)
-    idx = 0;
-    MJOPTION_FIELDS
-#undef X
-#undef XVEC
-
-#define X(type, name, dim) \
-  CHECK_FIELD(cel->spec.visual.global.name, cel->spec.authored.visual_global)
-    idx = 0;
-    MJVISUAL_GLOBAL_FIELDS
-#undef X
-
-#define X(type, name, dim) \
-  CHECK_FIELD(cel->spec.visual.quality.name, cel->spec.authored.visual_quality)
-    idx = 0;
-    MJVISUAL_QUALITY_FIELDS
-#undef X
-
-#define X(type, name, dim) \
-  CHECK_FIELD(cel->spec.visual.headlight.name, cel->spec.authored.visual_headlight)
-#define XVEC(type, name, dim) \
-  CHECK_FIELD_VEC(cel->spec.visual.headlight.name, cel->spec.authored.visual_headlight)
-    idx = 0;
-    MJVISUAL_HEADLIGHT_FIELDS
-#undef X
-#undef XVEC
-
-#define X(type, name, dim) CHECK_FIELD(cel->spec.visual.map.name, cel->spec.authored.visual_map)
-    idx = 0;
-    MJVISUAL_MAP_FIELDS
-#undef X
-
-#define X(type, name, dim) CHECK_FIELD(cel->spec.visual.scale.name, cel->spec.authored.visual_scale)
-    idx = 0;
-    MJVISUAL_SCALE_FIELDS
-#undef X
-
-#define XVEC(type, name, dim) \
-  CHECK_FIELD_VEC(cel->spec.visual.rgba.name, cel->spec.authored.visual_rgba)
-    idx = 0;
-    MJVISUAL_RGBA_FIELDS
-#undef XVEC
-
-#undef CHECK_FIELD
-#undef CHECK_FIELD_VEC
-  }
-
-  return 0;
-}
-
-
-// record explicit authoring of an element's field
-void mjs_setAuthored(const void* elem_ptr, const void* field_ptr, int authored) {
-  if (!elem_ptr || !field_ptr) return;
+// locate the authored tracking bitmask and bit matching field_ptr
+AuthoredBit FindAuthoredBit(const void* elem_ptr, const void* field_ptr) {
+  if (!elem_ptr || !field_ptr) { return {}; }
   mjsElement* el = const_cast<mjsElement*>(*reinterpret_cast<const mjsElement* const*>(elem_ptr));
-  if (!el) return;
-
-#define SET_FIELD(FIELD_PATH, AUTHORED_MASK) \
-  if (field_ptr == &FIELD_PATH) {            \
-    if (authored)                            \
-      AUTHORED_MASK |= (1ULL << idx);        \
-    else                                     \
-      AUTHORED_MASK &= ~(1ULL << idx);       \
-    return;                                  \
-  }                                          \
-  idx++;
-
-#define SET_FIELD_VEC(FIELD_PATH, AUTHORED_MASK)             \
-  if (field_ptr == FIELD_PATH || field_ptr == &FIELD_PATH) { \
-    if (authored)                                            \
-      AUTHORED_MASK |= (1ULL << idx);                        \
-    else                                                     \
-      AUTHORED_MASK &= ~(1ULL << idx);                       \
-    return;                                                  \
-  }                                                          \
-  idx++;
+  if (!el) { return {}; }
 
   // model-level sub-structs (compiler, option, visual)
   if (el->elemtype == mjOBJ_MODEL) {
     mjCModel* cel = static_cast<mjCModel*>(el);
     int       idx = 0;
 
-#define X(type, name, dim) SET_FIELD(cel->spec.compiler.name, cel->spec.compiler.authored)
-#define XVEC(type, name, dim) SET_FIELD_VEC(cel->spec.compiler.name, cel->spec.compiler.authored)
+#define MATCH_FIELD(FIELD_PATH, AUTHORED_MASK)                          \
+  if (field_ptr == &FIELD_PATH) return {&(AUTHORED_MASK), 1ULL << idx}; \
+  idx++;
+#define MATCH_FIELD_VEC(FIELD_PATH, AUTHORED_MASK)                                                 \
+  if (field_ptr == FIELD_PATH || field_ptr == &FIELD_PATH) return {&(AUTHORED_MASK), 1ULL << idx}; \
+  idx++;
+
+#define X(type, name, dim) MATCH_FIELD(cel->spec.compiler.name, cel->spec.compiler.authored)
+#define XVEC(type, name, dim) MATCH_FIELD_VEC(cel->spec.compiler.name, cel->spec.compiler.authored)
     idx = 0;
     MJSCOMPILER_FIELDS
 #undef X
 #undef XVEC
 
-#define X(type, name, dim) SET_FIELD(cel->spec.option.name, cel->spec.authored.option)
-#define XVEC(type, name, dim) SET_FIELD_VEC(cel->spec.option.name, cel->spec.authored.option)
+#define X(type, name, dim) MATCH_FIELD(cel->spec.option.name, cel->spec.authored.option)
+#define XVEC(type, name, dim) MATCH_FIELD_VEC(cel->spec.option.name, cel->spec.authored.option)
     idx = 0;
     MJOPTION_FIELDS
 #undef X
 #undef XVEC
 
-#define X(type, name, dim) SET_FIELD(cel->spec.visual.global.name, cel->spec.authored.visual_global)
+#define X(type, name, dim) \
+  MATCH_FIELD(cel->spec.visual.global.name, cel->spec.authored.visual_global)
     idx = 0;
     MJVISUAL_GLOBAL_FIELDS
 #undef X
 
 #define X(type, name, dim) \
-  SET_FIELD(cel->spec.visual.quality.name, cel->spec.authored.visual_quality)
+  MATCH_FIELD(cel->spec.visual.quality.name, cel->spec.authored.visual_quality)
     idx = 0;
     MJVISUAL_QUALITY_FIELDS
 #undef X
 
 #define X(type, name, dim) \
-  SET_FIELD(cel->spec.visual.headlight.name, cel->spec.authored.visual_headlight)
+  MATCH_FIELD(cel->spec.visual.headlight.name, cel->spec.authored.visual_headlight)
 #define XVEC(type, name, dim) \
-  SET_FIELD_VEC(cel->spec.visual.headlight.name, cel->spec.authored.visual_headlight)
+  MATCH_FIELD_VEC(cel->spec.visual.headlight.name, cel->spec.authored.visual_headlight)
     idx = 0;
     MJVISUAL_HEADLIGHT_FIELDS
 #undef X
 #undef XVEC
 
-#define X(type, name, dim) SET_FIELD(cel->spec.visual.map.name, cel->spec.authored.visual_map)
+#define X(type, name, dim) MATCH_FIELD(cel->spec.visual.map.name, cel->spec.authored.visual_map)
     idx = 0;
     MJVISUAL_MAP_FIELDS
 #undef X
 
-#define X(type, name, dim) SET_FIELD(cel->spec.visual.scale.name, cel->spec.authored.visual_scale)
+#define X(type, name, dim) MATCH_FIELD(cel->spec.visual.scale.name, cel->spec.authored.visual_scale)
     idx = 0;
     MJVISUAL_SCALE_FIELDS
 #undef X
 
 #define XVEC(type, name, dim) \
-  SET_FIELD_VEC(cel->spec.visual.rgba.name, cel->spec.authored.visual_rgba)
+  MATCH_FIELD_VEC(cel->spec.visual.rgba.name, cel->spec.authored.visual_rgba)
     idx = 0;
     MJVISUAL_RGBA_FIELDS
 #undef XVEC
+
+#undef MATCH_FIELD
+#undef MATCH_FIELD_VEC
   }
 
-#undef SET_FIELD
-#undef SET_FIELD_VEC
+  return {};
+}
+
+}  // namespace
+
+
+// return 1 if a field was authored, 0 otherwise
+int mjs_isAuthored(const void* elem_ptr, const void* field_ptr) {
+  AuthoredBit loc = FindAuthoredBit(elem_ptr, field_ptr);
+  return loc.mask ? (*loc.mask & loc.bit) != 0 : 0;
+}
+
+
+// record explicit authoring of an element's field
+void mjs_setAuthored(const void* elem_ptr, const void* field_ptr, int authored) {
+  AuthoredBit loc = FindAuthoredBit(elem_ptr, field_ptr);
+  if (!loc.mask) { return; }
+  if (authored) {
+    *loc.mask |= loc.bit;
+  } else {
+    *loc.mask &= ~loc.bit;
+  }
 }
 
 
