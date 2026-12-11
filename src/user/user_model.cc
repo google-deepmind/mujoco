@@ -2616,13 +2616,14 @@ void mjCModel::LengthRange(mjModel* m, mjData* data) {
     cnt++;
   }
 
-  const auto nthread = NumCompilerThreads(cnt);
+  const auto    nthread    = NumCompilerThreads(cnt);
+  constexpr int kLRMsgSize = 200;
 
   // single thread
   if (!compiler.usethread || cnt < 2 || nthread < 2) {
-    char err[200];
+    char err[kLRMsgSize];
     for (int i = 0; i < m->nactuator; i++) {
-      if (!mj_setLengthRange(m, data, i, &compiler.LRopt, err, 200)) {
+      if (!mj_setLengthRange(m, data, i, &compiler.LRopt, err, kLRMsgSize)) {
         throw mjCError(0, "%s", err);
       }
     }
@@ -2632,7 +2633,7 @@ void mjCModel::LengthRange(mjModel* m, mjData* data) {
   else {
     // allocate mjData for each thread
     // using vectors to allow arbitrary number of threads without stack overflow
-    std::vector<std::vector<char>> err(nthread, std::vector<char>(200));
+    std::vector<std::vector<char>> err(nthread, std::vector<char>(kLRMsgSize));
     std::vector<mjData*>           pdata(nthread);
     pdata[0] = data;
 
@@ -2645,7 +2646,7 @@ void mjCModel::LengthRange(mjModel* m, mjData* data) {
     // prepare thread function arguments
     std::vector<LRThreadArg> arg(nthread);
     for (int i = 0; i < nthread; i++) {
-      LRThreadArg temp = {m, pdata[i], i * num, num, &compiler.LRopt, err[i].data(), 200};
+      LRThreadArg temp = {m, pdata[i], i * num, num, &compiler.LRopt, err[i].data(), kLRMsgSize};
       arg[i]           = temp;
       err[i][0]        = 0;
     }
@@ -6512,15 +6513,16 @@ static void EstimateFlexArena(const mjModel* m,
   for (int f = 0; f < m->nflex; f++) {
     if (m->flex_rigid[f]) { continue; }
     if (m->flex_interp[f] > 0) {
-      int        order    = m->flex_interp[f];
-      int        cx       = m->flex_cellnum[3 * f + 0];
-      int        cy       = m->flex_cellnum[3 * f + 1];
-      int        cz       = m->flex_cellnum[3 * f + 2];
-      int        npe      = (order + 1) * (order + 1) * (order + 1);
-      int        nelem_fe = cx * cy * cz;
-      const int* bodyid   = m->flex_nodebodyid + m->flex_nodeadr[f];
-      int        gindices[125];
-      int        slots[125];
+      int           order         = m->flex_interp[f];
+      int           cx            = m->flex_cellnum[3 * f + 0];
+      int           cy            = m->flex_cellnum[3 * f + 1];
+      int           cz            = m->flex_cellnum[3 * f + 2];
+      int           npe           = (order + 1) * (order + 1) * (order + 1);
+      int           nelem_fe      = cx * cy * cz;
+      const int*    bodyid        = m->flex_nodebodyid + m->flex_nodeadr[f];
+      constexpr int kMaxCellNodes = 125;  // oversized scratch; max npe is 27 for order <= 2
+      int           gindices[kMaxCellNodes];
+      int           slots[kMaxCellNodes];
       for (int fe = 0; fe < nelem_fe; fe++) {
         int ci = fe / (cy * cz);
         int cj = (fe / cz) % cy;
@@ -6699,8 +6701,12 @@ void mjCModel::CompileTree(const mjVFS* vfs, bool textures, bool keyframes) {
   if (!bodies_[0]->joints.empty()) { throw mjCError(0, "joint found in world body"); }
 
   // check for too many body+flex
-  if (bodies_.size() + flexes_.size() >= 65534) {
-    throw mjCError(0, "number of bodies plus flexes must be less than 65534");
+  constexpr size_t kMaxBodyPlusFlex = 65534;
+  if (bodies_.size() + flexes_.size() >= kMaxBodyPlusFlex) {
+    throw mjCError(0,
+                   "number of bodies plus flexes must be less than %d",
+                   nullptr,
+                   static_cast<int>(kMaxBodyPlusFlex));
   }
 
   // add missing keyframes
@@ -7306,7 +7312,10 @@ static void PrintIndent(std::stringstream& ss, int depth) {
 
 
 void mjCModel::PrintTree(std::stringstream& tree, const mjCBody* body, int depth) {
-  if (depth == 1024) { throw mjCError(body, "depth limit exceeded in signature computation"); }
+  constexpr int kMaxSignatureDepth = 1024;
+  if (depth == kMaxSignatureDepth) {
+    throw mjCError(body, "depth limit exceeded in signature computation");
+  }
   PrintIndent(tree, depth);
   tree << "<body>\n";
   for (const auto& joint : body->joints) {

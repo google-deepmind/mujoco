@@ -99,6 +99,8 @@ mjSpec* mj_parse(
     vfs = &local_vfs;
   }
 
+  mjResource  fallback = {};
+  std::string fullname;
   mjResource* resource = mju_openResource("", filename, vfs, error, error_sz);
   // If we are unable to open the resource, we will create our own resource with
   // just the filename. This allows decoders that rely on other systems to fetch
@@ -117,32 +119,9 @@ mjSpec* mj_parse(
       return mj_parseXML(filename, vfs, error, error_sz);
     }
   } else {
-    resource  = (mjResource*)mju_malloc(sizeof(mjResource));
-    cleanup  += [resource]() {
-      if (resource) mju_free(resource);
-    };
-
-    if (resource == nullptr) {
-      if (error) { mju_strncpy(error, "could not allocate memory", error_sz); }
-      return nullptr;
-    }
-
-    // clear out resource
-    memset(resource, 0, sizeof(mjResource));
-
-    // make space for filename
-    std::string fullname  = filename;
-    std::size_t n         = fullname.size();
-    resource->name        = (char*)mju_malloc(sizeof(char) * (n + 1));
-    cleanup              += [resource]() {
-      if (resource) mju_free(resource->name);
-    };
-
-    if (resource->name == nullptr) {
-      if (error) { mju_strncpy(error, "could not allocate memory", error_sz); }
-      return nullptr;
-    }
-    memcpy(resource->name, fullname.c_str(), sizeof(char) * (n + 1));
+    fullname      = filename;
+    fallback.name = fullname.data();
+    resource      = &fallback;
   }
 
   mjSpec* spec = mju_decodeResource(resource, content_type, vfs, error, error_sz);
@@ -749,7 +728,7 @@ mjsElement* mjs_attach(mjsElement*       parent,
   }
 
   if (child->elemtype == mjOBJ_MODEL) {
-    mjCModel* child_model = static_cast<mjCModel*>((mjsElement*)child);
+    mjCModel* child_model = static_cast<mjCModel*>(const_cast<mjsElement*>(child));
     mjsBody*  worldbody   = mjs_findBody(&child_model->spec, "world");
     if (!worldbody) {
       model->SetError(mjCError(0, "Child does not have a world body."));
@@ -1072,31 +1051,13 @@ mjsFlex* mjs_makeFlex(mjsBody*     body,
   fcomp.doftype = FlexcompDofFromStr(dof);
 
   // topology
-  if (count) {
-    fcomp.count[0] = count[0];
-    fcomp.count[1] = count[1];
-    fcomp.count[2] = count[2];
-  }
-  if (cellcount) {
-    fcomp.cellcount[0] = cellcount[0];
-    fcomp.cellcount[1] = cellcount[1];
-    fcomp.cellcount[2] = cellcount[2];
-  }
-  if (spacing) {
-    fcomp.spacing[0] = spacing[0];
-    fcomp.spacing[1] = spacing[1];
-    fcomp.spacing[2] = spacing[2];
-  }
-  if (scale) {
-    fcomp.scale[0] = scale[0];
-    fcomp.scale[1] = scale[1];
-    fcomp.scale[2] = scale[2];
-  }
+  if (count) { mjuu_copyvec(fcomp.count, count, 3); }
+  if (cellcount) { mjuu_copyvec(fcomp.cellcount, cellcount, 3); }
+  if (spacing) { mjuu_copyvec(fcomp.spacing, spacing, 3); }
+  if (scale) { mjuu_copyvec(fcomp.scale, scale, 3); }
   if (origin) {
     fcomp.has_origin = true;
-    fcomp.origin[0]  = origin[0];
-    fcomp.origin[1]  = origin[1];
-    fcomp.origin[2]  = origin[2];
+    mjuu_copyvec(fcomp.origin, origin, 3);
   }
 
   // physics
@@ -1113,17 +1074,8 @@ mjsFlex* mjs_makeFlex(mjsBody*     body,
   fcomp.gen_texcoord             = true;
 
   // pose
-  if (pos) {
-    fcomp.pos[0] = pos[0];
-    fcomp.pos[1] = pos[1];
-    fcomp.pos[2] = pos[2];
-  }
-  if (quat) {
-    fcomp.quat[0] = quat[0];
-    fcomp.quat[1] = quat[1];
-    fcomp.quat[2] = quat[2];
-    fcomp.quat[3] = quat[3];
-  }
+  if (pos) { mjuu_copyvec(fcomp.pos, pos, 3); }
+  if (quat) { mjuu_copyvec(fcomp.quat, quat, 4); }
 
   // file is the name of a mesh asset if one exists, otherwise a file name
   if (file) {
@@ -1200,227 +1152,144 @@ mjsMaterial* mjs_addMaterial(mjSpec* s, const mjsDefault* defspec) {
 int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, int nparams) {
   mjCMesh*  meshC = static_cast<mjCMesh*>(mesh->element);
   mjCModel* m     = meshC->model;
+  auto      fail  = [m](const char* msg) {
+    m->SetError(mjCError(0, "%s", msg));
+    return -1;
+  };
+  auto read_grid = [params](int count[3], double spacing[3]) {
+    for (int i = 0; i < 3; i++) {
+      count[i]   = static_cast<int>(params[i]);
+      spacing[i] = params[i + 3];
+    }
+  };
+  auto finish_grid = [&](int dim, const char* err_msg) {
+    if ((dim == 3 ? mesh->usertet : mesh->userface)->empty()) { return fail(err_msg); }
+    if (dim < 3 && mesh->inertia == mjMESH_INERTIA_LEGACY) { mesh->inertia = mjMESH_INERTIA_SHELL; }
+    return 0;
+  };
+
   switch (builtin) {
     case mjMESH_BUILTIN_HEMISPHERE: {
-      if (nparams != 1) {
-        m->SetError(mjCError(0, "Hemisphere mesh type requires 1 parameter"));
-        return -1;
-      }
+      if (nparams != 1) { return fail("Hemisphere mesh type requires 1 parameter"); }
       int subdiv = static_cast<int>(params[0]);
-      if (subdiv < 0) {
-        m->SetError(mjCError(0, "Hemisphere resolution cannot be negative"));
-        return -1;
-      }
-      if (subdiv > 10) {
-        m->SetError(mjCError(0, "Hemisphere resolution cannot be greater than 10"));
-        return -1;
-      }
+      if (subdiv < 0) { return fail("Hemisphere resolution cannot be negative"); }
+      if (subdiv > 10) { return fail("Hemisphere resolution cannot be greater than 10"); }
       meshC->MakeHemisphere(subdiv, /*make_faces*/ true, /*make_cap*/ true);
       return 0;
     }
 
     case mjMESH_BUILTIN_SPHERE: {
-      if (nparams != 1) {
-        m->SetError(mjCError(0, "Sphere mesh type requires 1 parameter"));
-        return -1;
-      }
+      if (nparams != 1) { return fail("Sphere mesh type requires 1 parameter"); }
       int subdiv = static_cast<int>(params[0]);
-      if (subdiv < 0) {
-        m->SetError(mjCError(0, "Sphere subdivision cannot be negative"));
-        return -1;
-      }
-      if (subdiv > 4) {
-        m->SetError(mjCError(0, "Sphere subdivision cannot be greater than 4"));
-        return -1;
-      }
+      if (subdiv < 0) { return fail("Sphere subdivision cannot be negative"); }
+      if (subdiv > 4) { return fail("Sphere subdivision cannot be greater than 4"); }
       meshC->MakeSphere(subdiv, /*make_faces*/ true);
       return 0;
     }
 
     case mjMESH_BUILTIN_SUPERSPHERE: {
-      if (nparams != 3) {
-        m->SetError(mjCError(0, "Supersphere mesh type requires 3 parameters"));
-        return -1;
-      }
+      if (nparams != 3) { return fail("Supersphere mesh type requires 3 parameters"); }
       int res = static_cast<int>(params[0]);
-      if (res < 3) {
-        m->SetError(mjCError(0, "Supersphere resolution must be greater than 2"));
-        return -1;
-      }
+      if (res < 3) { return fail("Supersphere resolution must be greater than 2"); }
       double e = params[1];
-      if (e < 0) {
-        m->SetError(mjCError(0, "Supersphere 'e' cannot be negative"));
-        return -1;
-      }
+      if (e < 0) { return fail("Supersphere 'e' cannot be negative"); }
       double n = params[2];
-      if (n < 0) {
-        m->SetError(mjCError(0, "Supersphere 'n' cannot be negative"));
-        return -1;
-      }
+      if (n < 0) { return fail("Supersphere 'n' cannot be negative"); }
       meshC->MakeSupersphere(res, e, n);
       return 0;
     }
 
     case mjMESH_BUILTIN_SUPERTORUS: {
-      if (nparams != 4) {
-        m->SetError(mjCError(0, "Supertorus mesh type requires 4 parameters"));
-        return -1;
-      }
+      if (nparams != 4) { return fail("Supertorus mesh type requires 4 parameters"); }
       int res = static_cast<int>(params[0]);
-      if (res < 3) {
-        m->SetError(mjCError(0, "Supertorus resolution must be greater than 2"));
-        return -1;
-      }
+      if (res < 3) { return fail("Supertorus resolution must be greater than 2"); }
       double radius = params[1];
-      if (radius <= 0 || radius > 1) {
-        m->SetError(mjCError(0, "Supertorus radius must be in (0, 1]"));
-        return -1;
-      }
+      if (radius <= 0 || radius > 1) { return fail("Supertorus radius must be in (0, 1]"); }
       double s = params[2];
-      if (s <= 0) {
-        m->SetError(mjCError(0, "Supertorus 's' must be greater than 0"));
-        return -1;
-      }
+      if (s <= 0) { return fail("Supertorus 's' must be greater than 0"); }
       double t = params[3];
-      if (t <= 0) {
-        m->SetError(mjCError(0, "Supertorus 't' must be greater than 0"));
-        return -1;
-      }
+      if (t <= 0) { return fail("Supertorus 't' must be greater than 0"); }
       meshC->MakeSupertorus(res, radius, s, t);
       return 0;
     }
 
     case mjMESH_BUILTIN_WEDGE: {
-      if (nparams != 5) {
-        m->SetError(mjCError(0, "Wedge builtin mesh types require 5 parameters"));
-        return -1;
-      }
-      int resolution[2] = {static_cast<int>(params[0]), static_cast<int>(params[1])};
-
-      double fov[2] = {params[2], params[3]};
-      double gamma  = params[4];
+      if (nparams != 5) { return fail("Wedge builtin mesh types require 5 parameters"); }
+      int    resolution[2] = {static_cast<int>(params[0]), static_cast<int>(params[1])};
+      double fov[2]        = {params[2], params[3]};
+      double gamma         = params[4];
       if (fov[0] <= 0 || fov[0] > 180) {
-        m->SetError(mjCError(0, "fov[0] must be a float between (0, 180] degrees"));
-        return -1;
+        return fail("fov[0] must be a float between (0, 180] degrees");
       }
       if (fov[1] <= 0 || fov[1] > 90) {
-        m->SetError(mjCError(0, "`fov[1]` must be a float between (0, 90] degrees"));
-        return -1;
+        return fail("`fov[1]` must be a float between (0, 90] degrees");
       }
       if (resolution[0] <= 0 || resolution[1] <= 0) {
-        m->SetError(mjCError(0, "Horizontal and vertical resolutions must be positive"));
-        return -1;
+        return fail("Horizontal and vertical resolutions must be positive");
       }
       if (gamma < 0 || gamma > 1) {
-        m->SetError(mjCError(0, "`gamma` must be a nonnegative float between [0, 1]"));
-        return -1;
+        return fail("`gamma` must be a nonnegative float between [0, 1]");
       }
       meshC->MakeWedge(resolution, fov, gamma);
       return 0;
     }
 
     case mjMESH_BUILTIN_PLATE: {
-      if (nparams != 2) {
-        m->SetError(mjCError(0, "Plate builtin mesh type requires 2 parameters"));
-        return -1;
-      }
+      if (nparams != 2) { return fail("Plate builtin mesh type requires 2 parameters"); }
       int resolution[2] = {static_cast<int>(params[0]), static_cast<int>(params[1])};
       if (resolution[0] <= 0 || resolution[1] <= 0) {
-        m->SetError(mjCError(0, "Horizontal and vertical resolutions must be positive"));
-        return -1;
+        return fail("Horizontal and vertical resolutions must be positive");
       }
       meshC->MakeRect(resolution);
       return 0;
     }
 
     case mjMESH_BUILTIN_CONE: {
-      if (nparams != 2) {
-        m->SetError(mjCError(0, "Cone mesh type requires 2 parameters"));
-        return -1;
-      }
+      if (nparams != 2) { return fail("Cone mesh type requires 2 parameters"); }
       int nedge = static_cast<int>(params[0]);
-      if (nedge < 3) {
-        m->SetError(mjCError(0, "Cone nvert must be at least 3"));
-        return -1;
-      }
-      if (!(params[1] >= 0 && params[1] <= 1)) {
-        m->SetError(mjCError(0, "Cone radius must be in [0, 1]"));
-        return -1;
-      }
+      if (nedge < 3) { return fail("Cone nvert must be at least 3"); }
+      if (!(params[1] >= 0 && params[1] <= 1)) { return fail("Cone radius must be in [0, 1]"); }
       meshC->MakeCone(nedge, params[1]);
       return 0;
     }
 
     case mjMESH_BUILTIN_GRID: {
       if (nparams != 6 && nparams != 7) {
-        m->SetError(
-            mjCError(0, "Grid mesh type requires 6 or 7 parameters (count[3], spacing[3], [dim])"));
-        return -1;
+        return fail("Grid mesh type requires 6 or 7 parameters (count[3], spacing[3], [dim])");
       }
-      int    count[3]   = {static_cast<int>(params[0]),
-                           static_cast<int>(params[1]),
-                           static_cast<int>(params[2])};
-      double spacing[3] = {params[3], params[4], params[5]};
-      int    dim        = (nparams == 7) ? static_cast<int>(params[6]) : 3;
-      if (dim < 2 || dim > 3) {
-        m->SetError(mjCError(0, "Grid dim must be 2 or 3"));
-        return -1;
-      }
+      int    count[3];
+      double spacing[3];
+      read_grid(count, spacing);
+      int dim = (nparams == 7) ? static_cast<int>(params[6]) : 3;
+      if (dim < 2 || dim > 3) { return fail("Grid dim must be 2 or 3"); }
       for (int i = 0; i < dim; i++) {
-        if (count[i] < 1) {
-          m->SetError(mjCError(0, "Grid count must be positive"));
-          return -1;
-        }
+        if (count[i] < 1) { return fail("Grid count must be positive"); }
       }
       for (int i = dim; i < 3; i++) {
-        if (count[i] != 1) {
-          m->SetError(mjCError(0, "Grid count must be 1 along dimensions beyond dim"));
-          return -1;
-        }
+        if (count[i] != 1) { return fail("Grid count must be 1 along dimensions beyond dim"); }
       }
-      if (mjuu_gridSize(count) < 0) {
-        m->SetError(mjCError(0, "Grid count too large"));
-        return -1;
-      }
+      if (mjuu_gridSize(count) < 0) { return fail("Grid count too large"); }
       meshC->MakeGrid(count, spacing, dim, false);
-      if ((dim == 3 ? mesh->usertet : mesh->userface)->empty()) {
-        m->SetError(mjCError(0, "Failed to create grid mesh"));
-        return -1;
-      }
-      if (dim < 3 && mesh->inertia == mjMESH_INERTIA_LEGACY) {
-        mesh->inertia = mjMESH_INERTIA_SHELL;
-      }
-      return 0;
+      return finish_grid(dim, "Failed to create grid mesh");
     }
 
     case mjMESH_BUILTIN_BOX:
     case mjMESH_BUILTIN_CYLINDER:
     case mjMESH_BUILTIN_ELLIPSOID: {
       if (nparams != 6 && nparams != 7) {
-        m->SetError(mjCError(0,
-                             "Box/cylinder/ellipsoid mesh type requires 6 or 7 parameters "
-                             "(count[3], spacing[3], [dim])"));
-        return -1;
+        return fail(
+            "Box/cylinder/ellipsoid mesh type requires 6 or 7 parameters "
+            "(count[3], spacing[3], [dim])");
       }
-      int    count[3]   = {static_cast<int>(params[0]),
-                           static_cast<int>(params[1]),
-                           static_cast<int>(params[2])};
-      double spacing[3] = {params[3], params[4], params[5]};
-      int    dim        = (nparams == 7) ? static_cast<int>(params[6]) : 3;
-      if (dim < 2 || dim > 3) {
-        m->SetError(mjCError(0, "Mesh dim must be 2 or 3 for box/cylinder/ellipsoid"));
-        return -1;
-      }
+      int    count[3];
+      double spacing[3];
+      read_grid(count, spacing);
+      int dim = (nparams == 7) ? static_cast<int>(params[6]) : 3;
+      if (dim < 2 || dim > 3) { return fail("Mesh dim must be 2 or 3 for box/cylinder/ellipsoid"); }
       for (int i = 0; i < 3; i++) {
-        if (count[i] < 2) {
-          m->SetError(mjCError(0, "Box/cylinder/ellipsoid count must be at least 2"));
-          return -1;
-        }
+        if (count[i] < 2) { return fail("Box/cylinder/ellipsoid count must be at least 2"); }
       }
-      if (mjuu_gridSize(count) < 0) {
-        m->SetError(mjCError(0, "Box/cylinder/ellipsoid count too large"));
-        return -1;
-      }
+      if (mjuu_gridSize(count) < 0) { return fail("Box/cylinder/ellipsoid count too large"); }
       if (builtin == mjMESH_BUILTIN_BOX) {
         meshC->MakeBox(count, spacing, dim, false, true);
       } else if (builtin == mjMESH_BUILTIN_CYLINDER) {
@@ -1428,57 +1297,32 @@ int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, int npar
       } else {
         meshC->MakeEllipsoid(count, spacing, dim, false, true);
       }
-      if ((dim == 3 ? mesh->usertet : mesh->userface)->empty()) {
-        m->SetError(mjCError(0, "Failed to create box/cylinder/ellipsoid mesh"));
-        return -1;
-      }
-      if (dim < 3 && mesh->inertia == mjMESH_INERTIA_LEGACY) {
-        mesh->inertia = mjMESH_INERTIA_SHELL;
-      }
-      return 0;
+      return finish_grid(dim, "Failed to create box/cylinder/ellipsoid mesh");
     }
 
     case mjMESH_BUILTIN_SQUARE:
     case mjMESH_BUILTIN_DISC: {
       if (nparams != 6) {
-        m->SetError(
-            mjCError(0, "Square/disc mesh type requires 6 parameters (count[3], spacing[3])"));
-        return -1;
+        return fail("Square/disc mesh type requires 6 parameters (count[3], spacing[3])");
       }
-      int    count[3]   = {static_cast<int>(params[0]),
-                           static_cast<int>(params[1]),
-                           static_cast<int>(params[2])};
-      double spacing[3] = {params[3], params[4], params[5]};
+      int    count[3];
+      double spacing[3];
+      read_grid(count, spacing);
       for (int i = 0; i < 2; i++) {
-        if (count[i] < 1) {
-          m->SetError(mjCError(0, "Count must be positive"));
-          return -1;
-        }
+        if (count[i] < 1) { return fail("Count must be positive"); }
       }
-      if (count[2] != 1) {
-        m->SetError(mjCError(0, "Square/disc count[2] must be 1"));
-        return -1;
-      }
-      if (mjuu_gridSize(count) < 0) {
-        m->SetError(mjCError(0, "Square/disc count too large"));
-        return -1;
-      }
+      if (count[2] != 1) { return fail("Square/disc count[2] must be 1"); }
+      if (mjuu_gridSize(count) < 0) { return fail("Square/disc count too large"); }
       if (builtin == mjMESH_BUILTIN_SQUARE) {
         meshC->MakeGrid(count, spacing, 2, false);
       } else {
         meshC->MakeDisc(count, spacing, false);
       }
-      if (mesh->userface->empty()) {
-        m->SetError(mjCError(0, "Failed to create square/disc mesh"));
-        return -1;
-      }
-      if (mesh->inertia == mjMESH_INERTIA_LEGACY) { mesh->inertia = mjMESH_INERTIA_SHELL; }
-      return 0;
+      return finish_grid(2, "Failed to create square/disc mesh");
     }
 
     default:
-      m->SetError(mjCError(0, "Unsupported mesh type"));
-      return -1;
+      return fail("Unsupported mesh type");
   }
 }
 
