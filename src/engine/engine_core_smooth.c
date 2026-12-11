@@ -3112,11 +3112,6 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
       continue;
     }
 
-    // skip contact involving flex
-    if (con->geom[0] < 0 || con->geom[1] < 0) {
-      continue;
-    }
-
     // lfrc = contact-local force:torque vector
     mjtNum lfrc[6];
     mj_contactForce(m, d, i, lfrc);
@@ -3126,8 +3121,23 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
     mju_mulMatTVec3(cfrc+3, con->frame, lfrc);
 
     // apply at the contact point, opposite for body 1
-    addExternal(m, d, m->geom_bodyid[con->geom[0]], con->pos, cfrc, -1);
-    addExternal(m, d, m->geom_bodyid[con->geom[1]], con->pos, cfrc, 1);
+    if (con->geom[0] >= 0 && con->geom[1] >= 0) {
+      addExternal(m, d, m->geom_bodyid[con->geom[0]], con->pos, cfrc, -1);
+      addExternal(m, d, m->geom_bodyid[con->geom[1]], con->pos, cfrc, 1);
+    } else {
+      // flex contact: distribute to vertex/node bodies by interpolation weights
+      int bid[mjMAXFLEXINTERPW];
+      mjtNum bw[mjMAXFLEXINTERPW];
+      for (int side=0; side < 2; side++) {
+        mjtNum sign = side ? 1 : -1;
+        int nb = mj_contactBodyWeight(m, d, con, side, bid, bw);
+        for (int k=0; k < nb; k++) {
+          if (bw[k]) {
+            addExternal(m, d, bid[k], con->pos, cfrc, sign*bw[k]);
+          }
+        }
+      }
+    }
   }
 
   // cfrc_ext += connect, weld, flex constraints
