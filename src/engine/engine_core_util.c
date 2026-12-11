@@ -96,6 +96,20 @@ int mj_isPyramidal(const mjModel* m) {
 }
 
 
+// return 1 if body is the root of a free rigid subtree (single free joint, fixed descendants)
+mjtBool mj_isFreeBody(const mjModel* m, int body) {
+  // must have exactly one joint, of free type
+  if (m->body_jntnum[body] != 1 || m->jnt_type[m->body_jntadr[body]] != mjJNT_FREE) {
+    return false;
+  }
+
+  int adr = m->jnt_dofadr[m->body_jntadr[body]];
+
+  // descendants must not add degrees of freedom
+  return m->tree_dofnum[m->dof_treeid[adr]] == 6;
+}
+
+
 // determine type of solver
 int mj_isDual(const mjModel* m) {
   if (m->opt.solver == mjSOL_PGS ||
@@ -2104,6 +2118,42 @@ void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum result[6]
     // report the net interface force: the solver's cone force minus the adhesive pull
     result[0] -= con->adhesion;
   }
+}
+
+
+// get a representative body from a flex contact side
+int mj_flexBody(const mjModel* m, const mjContact* con, int side) {
+  int f = con->flex[side];
+
+  // flex vertex contact (non-interpolated)
+  if (con->vert[side] >= 0 && m->flex_interp[f] == 0) {
+    return m->flex_vertbodyid[m->flex_vertadr[f] + con->vert[side]];
+  }
+
+  // flex element contact (non-interpolated): return first dynamic vertex body if any
+  if (con->elem[side] >= 0 && m->flex_interp[f] == 0) {
+    int dim = m->flex_dim[f];
+    const int* edata = m->flex_elem + m->flex_elemdataadr[f] + con->elem[side]*(dim+1);
+    const int* vertbodyid = m->flex_vertbodyid + m->flex_vertadr[f];
+    for (int j = 0; j <= dim; j++) {
+      int b = vertbodyid[edata[j]];
+      if (m->body_treeid[b] >= 0) {
+        return b;
+      }
+    }
+    return vertbodyid[edata[0]];
+  }
+
+  // interpolated flex: return the first dynamic node body if any, else first node body
+  int nodenum = m->flex_nodenum[f];
+  const int* nodebodyid = m->flex_nodebodyid + m->flex_nodeadr[f];
+  for (int j = 0; j < nodenum; j++) {
+    int b = nodebodyid[j];
+    if (m->body_treeid[b] >= 0) {
+      return b;
+    }
+  }
+  return nodebodyid[0];
 }
 
 

@@ -39,6 +39,9 @@ MJAPI int mj_isSparse(const mjModel* m);
 // determine type of solver
 MJAPI int mj_isDual(const mjModel* m);
 
+// return 1 if body is the root of a free rigid subtree: a free joint with fixed descendants
+mjtBool mj_isFreeBody(const mjModel* m, int body);
+
 
 //-------------------------- Jacobian-related ------------------------------------------------------
 
@@ -204,6 +207,9 @@ MJAPI int mj_flexInterpWeights(const mjModel* m, int f, const mjtNum coord[3],
 // return number of weights (<= mjMAXFLEXINTERPW)
 MJAPI int mj_flexVertWeights(const mjModel* m, int f, int v, int* node, mjtNum* weight);
 
+
+// get a representative body from a flex contact side
+int mj_flexBody(const mjModel* m, const mjContact* con, int side);
 
 // extract 6D force:torque for one contact, in contact frame
 MJAPI void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum result[6]);

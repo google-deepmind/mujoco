@@ -807,20 +807,6 @@ void mjd_freeBias_vel(const mjModel* m, const mjData* d, int jnt, mjtNum B[36]) 
 }
 
 
-// return 1 if body is the root of a free rigid subtree (single free joint, fixed descendants)
-mjtBool mj_isFreeBody(const mjModel* m, int body) {
-  // must have exactly one joint, of free type
-  if (m->body_jntnum[body] != 1 || m->jnt_type[m->body_jntadr[body]] != mjJNT_FREE) {
-    return false;
-  }
-
-  int adr = m->jnt_dofadr[m->body_jntadr[body]];
-
-  // descendants must not add degrees of freedom
-  return m->tree_dofnum[m->dof_treeid[adr]] == 6;
-}
-
-
 // 6x6 block A = M - h * (d qfrc_smooth / d qvel) for the free joint of a rigid subtree
 //   returns 1 and writes A if jnt is the free joint of an awake rigid subtree, 0 otherwise
 //   requires valid d->qDeriv rows for the block, computed with flg_bias = 0; the bias
