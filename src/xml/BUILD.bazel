@@ -183,6 +183,7 @@ cc_library(
     visibility = ["//:__subpackages__"],
     deps = [
         ":xml_base",
+        ":xml_shortcut",
         ":xml_util",
         "//:libmujoco_hdrs",
         "//src/engine:engine_util_misc",
@@ -219,6 +220,7 @@ cc_library(
     deps = [
         ":xml_base",
         ":xml_numeric_format",
+        ":xml_shortcut",
         ":xml_util",
         "//:libmujoco_hdrs",
         "//src/engine:engine_io",
@@ -228,6 +230,33 @@ cc_library(
         "//src/user:user_model",
         "//src/user:user_util",
         "@tinyxml2",
+    ],
+)
+
+cc_library(
+    name = "xml_shortcut",
+    srcs = ["xml_shortcut.cc"],
+    hdrs = ["xml_shortcut.h"],
+    conlyopts = ["-std=c11"],
+    copts = [
+        "-I" + MJ_ROOT + "/src",
+        "-fexceptions",
+        "-ffp-contract=off",
+        "-fno-math-errno",
+        "-fvisibility=hidden",
+    ] + mj_avx_copts(),
+    cxxopts = [
+        "-fvisibility-inlines-hidden",
+        "-std=c++20",
+    ],
+    linkstatic = True,
+    local_defines = [
+        "MUJOCO_DLL_EXPORTS",
+        "_GNU_SOURCE",
+    ],
+    deps = [
+        "//:libmujoco_hdrs",
+        "//src/user:user_model",
     ],
 )
 

@@ -24,6 +24,7 @@
 #include <mujoco/mjspec.h>
 #include "user/user_objects.h"
 #include "xml/xml_base.h"
+#include "xml/xml_shortcut.h"
 #include "tinyxml2.h"
 
 class mjXWriter : public mjXBase {

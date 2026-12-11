@@ -43,6 +43,7 @@
 #include "user/user_util.h"
 #include "xml/xml_base.h"
 #include "xml/xml_numeric_format.h"
+#include "xml/xml_shortcut.h"
 #include "xml/xml_util.h"
 #include "tinyxml2.h"
 
