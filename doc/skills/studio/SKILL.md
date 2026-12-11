@@ -89,8 +89,8 @@ when your task touches these areas:
     `.. _StudioDiffSync:`, `.. _StudioPriorities:`, `.. _StudioHotReload:`) —
     Authoring `ViewerPlugin` & `SimPlugin` extensions, `viewer.extra_geoms`
     (`MjvGeom`) vs `mujoco.mjrf`, full Viewer & Sim lifecycle event tables
-    (including `HotReloadEvent`), `send_if_changes` diff sync, handler
-    priorities, and `--hot_reload`.
+    (including `HotReloadEvent` and `ReloadStatusEvent`), `send_if_changes`
+    diff sync, handler priorities, and `--hot_reload`.
 -   **[studio/cpp.rst](../../studio/cpp.rst)** (`.. _StudioCppLauncher:`,
     `.. _StudioCppPlugins:`, `.. _StudioLiveCpp:`) — C++ `LaunchStudio`,
     `LauncherConfig`, `GuiPlugin` / `ScenePlugin` / `ModelPlugin` /
@@ -297,6 +297,11 @@ To step and pace physics directly in the caller loop instead, omit
 `StepControl()` and step after `model, data = handle.sync(model, data)` (see
 `python/mujoco/sample/studio/custom_sim_loop.py`).
 
+To end the loop from another thread (an HTTP handler, a watchdog timer), call
+`handle.request_stop()` rather than closing the handle there: the next
+`handle.is_running()` closes it on the loop's own thread, so sim plugins still
+get `ExitEvent`.
+
 ## 3. Plugin & Messaging Essentials
 
 All cross-thread communication in `messages.py` uses two channel base classes
@@ -501,6 +506,9 @@ time-to-visual-feedback** rather than upfront batch verification:
     and uncaught thread exceptions are captured into the Studio Console
     (`ux.console_gui`). Scripts and tests can inspect captured host logs
     programmatically via `ux.get_console_lines()` and `ux.get_console_counts()`.
+    A plugin that needs the *outcome* of a hot reload or model-file load
+    (reloaded, failed, or restart required) should handle
+    `messages.ReloadStatusEvent` instead of parsing console text.
 -   **Browser Logs (`WebViewer` / `MuJoCo Live`)**: Client-side WebGL, WASM, or
     WebSocket errors appear only in the browser developer console. Inspect them
     via the `chrome-devtools` MCP (`list_console_messages`) when available, or

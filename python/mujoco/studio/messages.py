@@ -18,7 +18,14 @@ import contextlib
 import dataclasses
 import enum
 import inspect
-from typing import Any, Callable, Protocol, get_type_hints, runtime_checkable
+from typing import (
+    Any,
+    Callable,
+    ClassVar,
+    Protocol,
+    get_type_hints,
+    runtime_checkable,
+)
 
 import mujoco
 from mujoco.studio import sim
@@ -743,6 +750,57 @@ class HotReloadEvent(Event):
   """
 
   plugins: tuple[Any, ...]
+
+
+class ReloadStatus(enum.Enum):
+  """How loading or reloading a plugin module or the model went."""
+
+  OK = 'ok'
+  # The previous code or model stays in use.
+  FAILED = 'failed'
+  # The edit cannot be applied to the running process.
+  RESTART_REQUIRED = 'restart_required'
+
+
+@dataclasses.dataclass(frozen=True)
+class ReloadStatusEvent(Event):
+  """Reports how loading or reloading a plugin module or the model file went.
+
+  For code that shows the outcome somewhere other than the log (a status page,
+  an editor, an agent). Viewer and sim plugins all receive every status, so one
+  handler in one plugin is enough. A status holds until the next one with the
+  same ``name``: ``OK`` after ``FAILED`` means the problem is fixed.
+
+  * **Plugin modules** (with hot reload on): ``FAILED`` when reloading a saved
+    module raised, or a handler of one of its reloaded plugins raised (once per
+    handler and reload); ``RESTART_REQUIRED`` when a framework module was
+    edited, or a plugin class was renamed, removed or changed in a way that
+    cannot be swapped in.
+  * **The model** (hot reload on or off): each time ``ViewerHandle`` loads a
+    model file, reported under the name ``ReloadStatusEvent.MODEL``. A model
+    that a sim plugin builds in Python is not reported.
+
+  A handler tells the two apart by the name::
+
+    if event.name == messages.ReloadStatusEvent.MODEL:
+      ...  # The model file.
+    else:
+      ...  # The plugin module called event.name.
+
+  Attributes:
+    MODEL: The ``name`` that model-file loads are reported under. It is not a
+      valid module name, so it cannot clash with a plugin module such as a
+      user's ``model.py``.
+    name: The module's name, or ``MODEL`` for the model file.
+    status: How it went.
+    details: The error or the reason; empty for ``OK``.
+  """
+
+  MODEL: ClassVar[str] = '<model>'
+
+  name: str
+  status: ReloadStatus
+  details: str = ''
 
 
 # ---------------------------------------------------------------------------

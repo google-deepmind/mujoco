@@ -114,6 +114,8 @@ class ViewerHandle:
 
     self._sim_endpoint = sim_endpoint
     self._is_running = True
+    # Set by request_stop(), possibly from another thread.
+    self._stop_requested = False
     self._is_alive_fn = is_alive_fn
     self._shutdown_fn = shutdown_fn
     self._forward_error_fn = forward_error_fn
@@ -193,14 +195,25 @@ class ViewerHandle:
     # which one, so the browser can show it when the page goes dead.
     self.close(reason=messages.describe_exception(exc_val))
 
+  def request_stop(self) -> None:
+    """Asks the sim loop to exit; safe to call from any thread.
+
+    The next ``is_running()`` call closes the handle (on the sim thread, so sim
+    plugins still get their ``ExitEvent``) and returns False.
+    """
+    self._stop_requested = True
+
   def is_running(self) -> bool:
     """Returns True while the viewer is open.
 
-    Closes the handle once the viewer has gone away, so this is also where an
-    unhandled viewer-thread exception is re-raised (see ``close()``).
+    Closes the handle once the viewer has gone away or ``request_stop()`` was
+    called, so this is also where an unhandled viewer-thread exception is
+    re-raised (see ``close()``).
     """
-    if not self._is_running or (
-        self._is_alive_fn is not None and not self._is_alive_fn()
+    if (
+        not self._is_running
+        or self._stop_requested
+        or (self._is_alive_fn is not None and not self._is_alive_fn())
     ):
       self.close()
     return self._is_running
@@ -581,13 +594,28 @@ class ViewerHandle:
       self.model_path = path
     try:
       model = parser.load(path)
-    except Exception:  # pylint: disable=broad-exception-caught
+    except Exception as e:  # pylint: disable=broad-exception-caught
       if path == self.model_path and self._model_files is None:
         self._watch_model([path])  # So that saving a fix loads it.
       # A broken file must not take down the running viewer.
       logger.exception('Loading %r failed; keeping the previous model.', path)
+      self._report_model_status(
+          messages.ReloadStatus.FAILED, f'Loading {path!r} failed: {e}'
+      )
       return
     self.set_model(model, path=path)
+    self._report_model_status(messages.ReloadStatus.OK)
+
+  def _report_model_status(
+      self, status: messages.ReloadStatus, details: str = ''
+  ) -> None:
+    """Tells sim and viewer plugins how loading the model file went."""
+    event = messages.ReloadStatusEvent(
+        messages.ReloadStatusEvent.MODEL, status, details
+    )
+    self.dispatch(event)
+    if self._is_running:
+      self.send_to_viewer(event)
 
   def _set_state(
       self,

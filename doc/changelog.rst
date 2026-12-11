@@ -195,6 +195,10 @@ Studio
 ^^^^^^
 - Expanded the features of the Studio console UI to include widgets for text/topic filtering, line wrapping,
   auto-scroll control, warning/error navigation, and more.
+- Added ``messages.ReloadStatusEvent``, which tells Python plugins when a plugin module or the model file reloads, fails
+  to, or needs a restart, and ``ViewerHandle.request_stop`` to end the simulation loop from another thread. These are
+  for tools that run Studio in the background, such as the Studio sidecar of the Antigravity Robotics plugin, which
+  previously had to read log text and set a private field.
 
 Python bindings
 ^^^^^^^^^^^^^^^
