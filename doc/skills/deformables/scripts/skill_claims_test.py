@@ -67,7 +67,7 @@ class SkillClaimsTest(absltest.TestCase):
 
   def test_all_xml_snippets_compile_and_step(self):
     xml_blocks = _fenced_blocks('xml')
-    self.assertGreaterEqual(len(xml_blocks), 5)
+    self.assertGreaterEqual(len(xml_blocks), 6)
     for idx, xml in enumerate(xml_blocks):
       with self.subTest(snippet=idx):
         model = mujoco.MjModel.from_xml_string(xml)
@@ -90,6 +90,16 @@ class SkillClaimsTest(absltest.TestCase):
         elif 'model="soft_and_plastic"' in xml:
           mujoco.mj_step(model, data, 150)
           self.assertGreater(float(np.max(np.abs(data.plastic))), 0.0)
+        elif 'model="adhesive_tape"' in xml:
+          min_lam = 0.0
+          for _ in range(100):
+            mujoco.mj_step(model, data)
+            min_lam = min(min_lam, float(np.min(data.flexvert_lambda)))
+          # Active tensile adhesion yields negative flexvert_lambda on peel.
+          self.assertLess(min_lam, 0.0)
+          # Right tail stays bonded to the plate while the left tab lifts.
+          self.assertGreater(float(data.flexvert_xpos[0, 2]), 0.03)
+          self.assertLess(float(data.flexvert_xpos[-1, 2]), 0.023)
         else:
           mujoco.mj_step(model, data, 5)
         self.assertEqual(
@@ -737,6 +747,86 @@ class SkillClaimsTest(absltest.TestCase):
     warned = sliver_warnings(0.5)
     self.assertLen(warned, 1)
     self.assertIn('sliver triangles (300 of 300)', warned[0])
+
+  def test_ipc_adhesion_latching_sides_and_release_liner(self):
+    def run_patch(
+        z0: float,
+        gravity_z: float,
+        adhesionside: str = 'neg',
+        floor_attrs: str = '',
+    ) -> tuple[float, float]:
+      xml = f"""<mujoco>
+        <option integrator="discrete" tolerance="1e-6"
+                gravity="0 0 {gravity_z}">
+          <flag ipc="enable"/>
+        </option>
+        <worldbody>
+          <geom name="floor" type="plane" size="1 1 0.1" {floor_attrs}/>
+          <flexcomp name="patch" type="grid" dim="2" count="3 3 1"
+                    spacing="0.02 0.02 0.02" pos="0 0 {z0}" radius="0.001"
+                    mass="0.005">
+            <elasticity young="1e6" poisson="0.2" thickness="1e-3"
+                        elastic2d="both" damping="0.005"/>
+            <contact condim="3" selfcollide="none" adhesion="5000" gap="0.005"
+                     adhesionside="{adhesionside}"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>"""
+      m = mujoco.MjModel.from_xml_string(xml)
+      d = mujoco.MjData(m)
+      min_lam = 0.0
+      for _ in range(40):
+        mujoco.mj_step(m, d)
+        min_lam = min(min_lam, float(np.min(d.flexvert_lambda)))
+      return float(np.mean(d.flexvert_xpos[:, 2])), min_lam
+
+    # 1. Zero snap-in before touch: hovering within gap (2 mm above standoff)
+    # under zero gravity exerts zero pull and keeps flexvert_lambda == 0.
+    z_hover, lam_hover = run_patch(z0=0.003, gravity_z=0.0)
+    self.assertAlmostEqual(z_hover, 0.003, places=6)
+    self.assertEqual(lam_hover, 0.0)
+
+    # 2. Contact latching: touching floor with sticky -n side ('neg') holds
+    # against upward pull with negative tensile flexvert_lambda.
+    z_stuck, lam_stuck = run_patch(z0=0.001, gravity_z=20.0, adhesionside='neg')
+    self.assertLess(z_stuck, 0.0025)
+    self.assertLess(lam_stuck, 0.0)
+
+    # 3. adhesionside selectivity: sticky +n side ('pos') does not stick to
+    # floor below and lifts cleanly under the same upward acceleration.
+    z_pos, lam_pos = run_patch(z0=0.001, gravity_z=20.0, adhesionside='pos')
+    self.assertGreater(z_pos, 0.04)
+    self.assertGreaterEqual(lam_pos, 0.0)
+
+    # 4. Release liner: higher-priority floor with adhesion="0" overrides flex
+    # adhesion and lets the patch lift freely.
+    z_liner, lam_liner = run_patch(
+        z0=0.001,
+        gravity_z=20.0,
+        adhesionside='neg',
+        floor_attrs='priority="1" adhesion="0"',
+    )
+    self.assertGreater(z_liner, 0.04)
+    self.assertGreaterEqual(lam_liner, 0.0)
+
+    # 5. MjsFlex fields compile into flex_adhesion and flex_adhesionside.
+    spec = mujoco.MjSpec()
+    spec.option.integrator = mujoco.mjtIntegrator.mjINT_DISCRETE
+    spec.option.enableflags |= mujoco.mjtEnableBit.mjENBL_IPC
+    fl = spec.worldbody.add_body(name='h').make_flex(
+        name='p',
+        type='grid',
+        dim=2,
+        count=[3, 3, 1],
+        spacing=[0.02, 0.02, 0.02],
+        radius=0.001,
+        mass=0.005,
+    )
+    fl.young, fl.thickness, fl.elastic2d = 1e6, 1e-3, 3
+    fl.adhesion, fl.gap, fl.adhesionside = 4000.0, 0.004, 2
+    m = spec.compile()
+    self.assertEqual(float(m.flex_adhesion[0]), 4000.0)
+    self.assertEqual(int(m.flex_adhesionside[0]), 2)
 
 
 if __name__ == '__main__':

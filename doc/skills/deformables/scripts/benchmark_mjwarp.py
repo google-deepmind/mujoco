@@ -14,8 +14,8 @@
 # ==============================================================================
 """CPU vs. MJWarp flex benchmark reproducing ../references/mjwarp.md.
 
-Measures 1000-step rollouts from qpos0 across all XML scenes under model/flex/
-plus model/plastic/clay.xml, comparing single-core C MuJoCo (float64) against
+Measures 1000-step rollouts from qpos0 across all flex XML scenes under
+model/flex/ and model/plastic/, comparing single-core C MuJoCo (float64) against
 mujoco_warp (float32) at nworld=1 and nworld=64.
 """
 
@@ -42,7 +42,7 @@ _BACKEND = flags.DEFINE_enum(
 _MUJOCO_ROOT = flags.DEFINE_string(
     'mujoco_root',
     str(_DEFAULT_ROOT),
-    'Root directory containing model/flex/ and model/plastic/clay.xml.',
+    'Root directory containing model/flex/ and model/plastic/.',
 )
 _SCENES = flags.DEFINE_list(
     'scenes', None, 'Optional subset of scene names (e.g. belt.xml,cable.xml).'
@@ -68,13 +68,17 @@ _PINNED_HEAVY = (
     'bag.xml',
     'drape.xml',
     'model/plastic/clay.xml',
+    'model/plastic/paper.xml',
     'gripper.xml',
+    'bag_hoop.xml',
+    'model/plastic/foil.xml',
     'floppy.xml',
+    'model/plastic/roller.xml',
     'basket.xml',
-    'mechanisms/cantilever.xml',
+    'model/plastic/cable_knot.xml',
     'sphere_full.xml',
-    'coil.xml',
-    'curved_rods.xml',
+    'model/plastic/paperclip.xml',
+    'model/plastic/torsion.xml',
 )
 
 
@@ -84,9 +88,15 @@ def _discover_scenes(root: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
       p for p in flex_dir.rglob('*.xml') if 'asset' not in p.parts
   )
   scenes = [(p.relative_to(flex_dir).as_posix(), p) for p in flex_xmls]
-  clay = root / 'model' / 'plastic' / 'clay.xml'
-  if clay.exists():
-    scenes.append(('model/plastic/clay.xml', clay))
+  plastic_dir = root / 'model' / 'plastic'
+  if plastic_dir.is_dir():
+    plastic_xmls = sorted(
+        p for p in plastic_dir.rglob('*.xml') if 'asset' not in p.parts
+    )
+    scenes.extend(
+        (f'model/plastic/{p.relative_to(plastic_dir).as_posix()}', p)
+        for p in plastic_xmls
+    )
   return scenes
 
 
