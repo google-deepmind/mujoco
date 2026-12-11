@@ -4945,5 +4945,24 @@ TEST_F(XMLWriterTest, OptionSolMixRoundTrip) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(XMLWriterTest, FullFloatPrecisionRestoresPrevious) {
+  const int initial = _mjPRIVATE__get_xml_precision();
+  {
+    ExactFloatPrecision exact;
+    EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 0);
+    {
+      FullFloatPrecision full;
+      EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 17);
+      {
+        FullFloatPrecision nested_full;
+        EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 17);
+      }
+      EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 17);
+    }
+    EXPECT_EQ(_mjPRIVATE__get_xml_precision(), 0);
+  }
+  EXPECT_EQ(_mjPRIVATE__get_xml_precision(), initial);
+}
+
 }  // namespace
 }  // namespace mujoco

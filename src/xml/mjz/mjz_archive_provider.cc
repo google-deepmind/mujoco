@@ -114,6 +114,8 @@ int ZipMount(mjResource* resource) {
     }
   }
 
+  handle->is_valid = true;
+
   const int num_files = mz_zip_reader_get_num_files(&handle->archive);
   for (int i = 0; i < num_files; ++i) {
     mz_zip_archive_file_stat stat;
@@ -126,8 +128,7 @@ int ZipMount(mjResource* resource) {
     }
   }
 
-  handle->is_valid = true;
-  resource->data   = handle.release();
+  resource->data = handle.release();
   return 1;
 }
 
