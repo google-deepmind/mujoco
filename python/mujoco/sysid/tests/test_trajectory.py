@@ -19,6 +19,7 @@ from unittest import mock
 import mujoco
 from mujoco.sysid._src import timeseries
 from mujoco.sysid._src.trajectory import create_initial_state
+from mujoco.sysid._src.trajectory import ModelSequences
 from mujoco.sysid._src.trajectory import sysid_rollout
 from mujoco.sysid._src.trajectory import SystemTrajectory
 import numpy as np
@@ -75,6 +76,26 @@ def sample_trajectory(mock_model):
         state=state,
     )
     yield traj, control_mapping, sensordata_mapping, state_mapping
+
+
+@pytest.mark.parametrize("names", ["only_one", ["extra", "unexpected"]])
+def test_model_sequences_rejects_mismatched_names(names):
+  spec = mujoco.MjSpec.from_string("<mujoco/>")
+  model = spec.compile()
+  signal = timeseries.TimeSeries(np.array([0.0]), np.empty((1, 0)))
+  initial_state = np.zeros(
+      mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS.value)
+  )
+  count = 2 if isinstance(names, str) else 1
+  with pytest.raises(ValueError, match="sequence_name"):
+    ModelSequences(
+        "model",
+        spec,
+        names,
+        [initial_state] * count,
+        [signal] * count,
+        [signal] * count,
+    )
 
 
 def test_save_and_load_with_signal_mapping(

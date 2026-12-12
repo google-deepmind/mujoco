@@ -434,7 +434,8 @@ class ModelSequences:
   Args:
     name: Identifier for this model group (used for file-naming on save).
     spec: MjSpec that will be recompiled with candidate parameters.
-    sequence_name: Name(s) identifying each measured sequence.
+    sequence_name: Name(s) identifying each measured sequence, one per
+      initial state.
     initial_state: Initial state(s) for each sequence.
     control: Measured control TimeSeries for each sequence.
     sensordata: Measured sensor TimeSeries for each sequence.
@@ -478,6 +479,13 @@ class ModelSequences:
         if isinstance(sensordata, timeseries.TimeSeries)
         else list(sensordata)
     )
+
+    if len(self.sequence_name) != len(self.initial_state):
+      raise ValueError(
+          "sequence_name must contain one name per measured sequence; got"
+          f" {len(self.sequence_name)} names for {len(self.initial_state)}"
+          " initial states"
+      )
 
     self.measured_rollout: list[SystemTrajectory] = []
     for initial_state_, control_, sensordata_ in zip(
