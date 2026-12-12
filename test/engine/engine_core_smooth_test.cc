@@ -4022,6 +4022,262 @@ TEST_F(CoreSmoothTest, RnePostConstraintFlexstrainRowAdvance) {
               MjTol(1e-10, 1e-4));
 }
 
+namespace {
+
+// true if body b is in the subtree rooted at root
+bool BodyInSubtree(const mjModel* m, int b, int root) {
+  while (b > 0) {
+    if (b == root) return true;
+    b = m->body_parentid[b];
+  }
+  return false;
+}
+
+// external contact wrench and gravity wrench on holder's subtree about site
+void ComputeSubtreeWrenches(const mjModel* m, const mjData* d, int holder,
+                            int site, mjtNum f_ext[3], mjtNum t_ext[3],
+                            mjtNum f_grav[3], mjtNum t_grav[3],
+                            int* n_ext_con) {
+  mju_zero3(f_ext);
+  mju_zero3(t_ext);
+  mju_zero3(f_grav);
+  mju_zero3(t_grav);
+  *n_ext_con = 0;
+
+  const mjtNum* o = d->site_xpos + 3 * site;
+  for (int b = 1; b < m->nbody; b++) {
+    if (!BodyInSubtree(m, b, holder)) continue;
+    mjtNum mg[3];
+    mju_scl3(mg, m->opt.gravity, m->body_mass[b]);
+    mju_addTo3(f_grav, mg);
+    mjtNum r[3], tau[3];
+    mju_sub3(r, d->xipos + 3 * b, o);
+    mju_cross(tau, r, mg);
+    mju_addTo3(t_grav, tau);
+  }
+
+  for (int i = 0; i < d->ncon; i++) {
+    const mjContact* con = d->contact + i;
+    if (con->efc_address < 0) continue;
+    bool in_sub[2] = {false, false};
+    for (int s = 0; s < 2; s++) {
+      int b = 0;
+      if (con->geom[s] >= 0) {
+        b = m->geom_bodyid[con->geom[s]];
+      } else {
+        int f = con->flex[s];
+        if (m->flex_interp[f]) {
+          b = m->flex_nodebodyid[m->flex_nodeadr[f]];
+        } else if (con->vert[s] >= 0) {
+          b = m->flex_vertbodyid[m->flex_vertadr[f] + con->vert[s]];
+        } else {
+          int dim = m->flex_dim[f];
+          int v = m->flex_elem[m->flex_elemdataadr[f] + con->elem[s] * (dim + 1)];
+          b = m->flex_vertbodyid[m->flex_vertadr[f] + v];
+        }
+      }
+      in_sub[s] = BodyInSubtree(m, b, holder);
+    }
+    if (in_sub[0] == in_sub[1]) continue;
+
+    mjtNum lfrc[6], fw[3], tw[3], r[3], rxf[3];
+    mj_contactForce(m, d, i, lfrc);
+    mju_mulMatTVec3(fw, con->frame, lfrc);
+    mju_mulMatTVec3(tw, con->frame, lfrc + 3);
+    mju_sub3(r, con->pos, o);
+    mju_cross(rxf, r, fw);
+
+    mjtNum sign = in_sub[1] ? 1 : -1;
+    mju_addToScl3(f_ext, fw, sign);
+    mju_addToScl3(t_ext, tw, sign);
+    mju_addToScl3(t_ext, rxf, sign);
+    (*n_ext_con)++;
+  }
+}
+
+// check quasi-static force/torque equilibrium at sensor site "s" on "holder"
+void ExpectSubtreeSensorEquilibrium(const mjModel* m, mjData* d,
+                                    mjtNum f_tol, mjtNum t_tol,
+                                    mjtNum min_f_ext, mjtNum min_t_ext = 0) {
+  mj_rnePostConstraint(m, d);
+  mj_sensorAcc(m, d);
+
+  int holder = mj_name2id(m, mjOBJ_BODY, "holder");
+  int site = mj_name2id(m, mjOBJ_SITE, "s");
+  int fsens = mj_name2id(m, mjOBJ_SENSOR, "f");
+  int tsens = mj_name2id(m, mjOBJ_SENSOR, "t");
+  ASSERT_GT(holder, 0);
+  ASSERT_GE(site, 0);
+  ASSERT_GE(fsens, 0);
+  ASSERT_GE(tsens, 0);
+
+  mjtNum f_ext[3], t_ext[3], f_grav[3], t_grav[3];
+  int n_ext_con = 0;
+  ComputeSubtreeWrenches(m, d, holder, site, f_ext, t_ext, f_grav, t_grav,
+                         &n_ext_con);
+  ASSERT_GT(n_ext_con, 0);
+  EXPECT_GT(mju_norm3(f_ext), min_f_ext);
+  if (min_t_ext > 0) {
+    EXPECT_GT(mju_norm3(t_ext), min_t_ext);
+  }
+
+  mjtNum f_sens[3], t_sens[3];
+  mju_mulMatVec3(f_sens, d->site_xmat + 9 * site,
+                 d->sensordata + m->sensor_adr[fsens]);
+  mju_mulMatVec3(t_sens, d->site_xmat + 9 * site,
+                 d->sensordata + m->sensor_adr[tsens]);
+
+  for (int k = 0; k < 3; k++) {
+    EXPECT_NEAR(f_sens[k] + f_ext[k] + f_grav[k], 0, f_tol) << "force axis " << k;
+    EXPECT_NEAR(t_sens[k] + t_ext[k] + t_grav[k], 0, t_tol) << "torque axis " << k;
+  }
+}
+
+}  // namespace
+
+// flex and rigid contact forces in mj_rnePostConstraint
+TEST_F(CoreSmoothTest, RnePostConstraintFlexContacts) {
+  struct Case {
+    const char* name;
+    const char* option;
+    const char* ground;
+    const char* pos;
+    const char* site;
+    const char* tool;
+    bool two_axis;
+    mjtNum ctrl[2];
+    int steps;
+    mjtNum f_tol;
+    mjtNum t_tol;
+    mjtNum min_t;
+    bool check_flex_flex;
+    bool check_interp;
+    bool check_rigid_fz;
+  };
+
+  const Case cases[] = {
+      {"flex1d_box", "",
+       R"(<geom type="box" pos="0 0 -.01" size=".1 .1 .01"/>)",
+       "0 0 .032", "0 0 0",
+       R"(<flexcomp name="rod" type="direct" dim="1" radius=".001" mass=".005"
+            point="0 0 0  0 0 -.005  0 0 -.01  0 0 -.015  0 0 -.02  0 0 -.025  0 0 -.03"
+            element="0 1 1 2 2 3 3 4 4 5 5 6">
+            <edge equality="true"/><pin id="0 1"/></flexcomp>)",
+       false, {0, -5}, 3000, MjTol(1e-4, 1e-2), MjTol(1e-5, 1e-3), 0,
+       false, false, false},
+      {"flex1d_oblique",
+       R"(<option timestep="0.001" integrator="implicitfast"/>)",
+       R"(<geom type="plane" size=".2 .2 .01" friction="0.8 0.005 0.0001"/>)",
+       "0 0 .045", "0 0 .01",
+       R"(<flexcomp name="rod" type="direct" dim="1" radius=".002" mass=".01"
+            point="0 0 0  .006 0 -.008  .012 0 -.016  .018 0 -.024  .024 0 -.032  .030 0 -.040"
+            element="0 1 1 2 2 3 3 4 4 5">
+            <edge equality="true" solref="0.005 1"/>
+            <contact friction="0.8 0.005 0.0001"/><pin id="0 1"/></flexcomp>)",
+       true, {3, -5}, 4000, MjTol(1e-4, 2e-2), MjTol(1e-5, 2e-3),
+       static_cast<mjtNum>(0.02), false, false, false},
+      {"flex_flex", "",
+       R"(<body name="pad_holder" pos="0 0 0">
+            <flexcomp name="pad" type="grid" count="3 3 1" spacing=".015 .015 .015"
+              radius=".002" mass=".02" dim="2">
+              <edge equality="true"/><pin id="0 1 2 3 4 5 6 7 8"/></flexcomp></body>)",
+       "0 0 .036", "0 0 0",
+       R"(<flexcomp name="rod" type="direct" dim="1" radius=".002" mass=".005"
+            point="0 0 0  0 0 -.005  0 0 -.01  0 0 -.015  0 0 -.02  0 0 -.025  0 0 -.03"
+            element="0 1 1 2 2 3 3 4 4 5 5 6">
+            <edge equality="true"/><pin id="0 1"/></flexcomp>)",
+       false, {0, -5}, 3000, MjTol(1e-4, 1e-2), MjTol(1e-5, 1e-3), 0,
+       true, false, false},
+      {"flex2d_grid", "",
+       R"(<geom type="plane" size=".2 .2 .01"/>)",
+       "0 0 .025", "0 0 0",
+       R"(<flexcomp name="sheet" type="grid" count="3 3 1" spacing=".01 .01 .01"
+            pos="0 0 -.01" radius=".002" mass=".01" dim="2">
+            <edge equality="true"/><pin id="0 1 2 6 7 8"/></flexcomp>)",
+       false, {0, -5}, 3000, MjTol(1e-4, 1e-2), MjTol(1e-5, 1e-3), 0,
+       false, false, false},
+      {"flex3d_tet", "",
+       R"(<geom type="plane" size=".2 .2 .01"/>)",
+       "0 0 .025", "0 0 0",
+       R"(<flexcomp name="block" type="box" count="2 2 2" spacing=".01 .01 .01"
+            pos="0 0 -.01" radius=".002" mass=".02" dim="3">
+            <contact selfcollide="none"/><edge equality="true"/>
+            <pin id="1 3 5 7"/></flexcomp>)",
+       false, {0, -5}, 3000, MjTol(1e-4, 1e-2), MjTol(1e-5, 1e-3), 0,
+       false, false, false},
+      {"flex3d_interp", R"(<option integrator="discrete"/>)",
+       R"(<geom type="plane" size=".2 .2 .01"/>)",
+       "0 0 .030", "0 0 0",
+       R"(<flexcomp name="pad" type="grid" count="3 3 3" cellcount="1 1 1"
+            spacing=".01 .01 .01" pos="0 0 -.015" radius=".002"
+            mass=".02" dim="3" dof="trilinear">
+            <contact selfcollide="none" passive="false"/>
+            <elasticity young="1e5" poisson="0.3"/><pin id="1 3 5 7"/></flexcomp>)",
+       false, {0, -5}, 3000, MjTol(1e-4, 2e-2), MjTol(1e-5, 2e-3), 0,
+       false, true, false},
+      {"rigid_regression", "",
+       R"(<geom type="box" pos="0 0 -.01" size=".1 .1 .01" friction="0.8 0.005 0.0001"/>)",
+       "0 0 .032", "0 0 .01",
+       R"(<geom type="box" size=".002 .002 .015" pos=".01 0 -.015" mass=".005"
+            friction="0.8 0.005 0.0001"/>)",
+       true, {2, -5}, 3000, MjTol(1e-8, 1e-3), MjTol(1e-9, 1e-4),
+       static_cast<mjtNum>(0.01), false, false, true},
+  };
+
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    std::string joints = c.two_axis
+        ? R"(<joint name="x" type="slide" axis="1 0 0" damping="30"/>
+             <joint name="z" type="slide" axis="0 0 1" damping="30"/>)"
+        : R"(<joint name="z" type="slide" axis="0 0 1" damping="20"/>)";
+    std::string actuators = c.two_axis
+        ? R"(<motor joint="x" gear="1"/><motor joint="z" gear="1"/>)"
+        : R"(<motor joint="z" gear="1"/>)";
+    std::string xml = std::string("<mujoco>") + c.option + "<worldbody>" +
+        c.ground + R"(<body name="carriage" pos=")" + c.pos + R"(">)" + joints +
+        R"(<inertial pos="0 0 0" mass="1" diaginertia="1e-3 1e-3 1e-3"/>
+           <body name="holder"><site name="s" pos=")" + c.site + R"("/>)" +
+        c.tool + "</body></body></worldbody><actuator>" + actuators +
+        R"(</actuator><sensor><force name="f" site="s"/>
+           <torque name="t" site="s"/></sensor></mujoco>)";
+
+    char error[1024];
+    MjModelPtr model = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    if (c.check_interp) {
+      ASSERT_GT(model->nflex, 0);
+      ASSERT_NE(model->flex_interp[0], 0);
+    }
+    MjDataPtr data = MakeData(model);
+    if (c.two_axis) {
+      data->ctrl[0] = c.ctrl[0];
+      data->ctrl[1] = c.ctrl[1];
+    } else {
+      data->ctrl[0] = c.ctrl[1];
+    }
+    for (int i = 0; i < c.steps; i++) {
+      mj_step(model.get(), data.get());
+    }
+    if (c.check_flex_flex) {
+      bool has_flex_flex = false;
+      for (int i = 0; i < data->ncon; i++) {
+        if (data->contact[i].flex[0] >= 0 && data->contact[i].flex[1] >= 0) {
+          has_flex_flex = true;
+          break;
+        }
+      }
+      EXPECT_TRUE(has_flex_flex);
+    }
+    ExpectSubtreeSensorEquilibrium(model.get(), data.get(),
+                                   c.f_tol, c.t_tol, 10, c.min_t);
+    if (c.check_rigid_fz) {
+      int fsens = mj_name2id(model.get(), mjOBJ_SENSOR, "f");
+      EXPECT_NEAR(data->sensordata[model->sensor_adr[fsens] + 2],
+                  static_cast<mjtNum>(-14.81), MjTol(1e-6, 1e-3));
+    }
+  }
+}
+
 // --------------------------- site actuators ----------------------------------
 
 // Test Cartesian position control using site transmission with refsite
