@@ -14,17 +14,24 @@
 
 // Tests for user/user_api.cc.
 
+#include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>  // NOLINT
+#include <fstream>
 #include <functional>
+#include <ios>
 #include <map>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -2190,6 +2197,238 @@ TEST_F(MujocoTest, DisableCache) {
 
   mj_setCacheCapacity(cache, capacity);
   mj_deleteVFS(vfs.get());
+}
+
+TEST_F(MujocoTest, DiskMeshSameSecondOverwriteInvalidatesCache) {
+  namespace fs = std::filesystem;
+  const fs::path obj_path =
+      fs::path(testing::TempDir()) / "mujoco_same_second_mesh.obj";
+  auto write_obj = [&](const std::string& content) {
+    std::ofstream out(obj_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.is_open());
+    out.write(content.data(), content.size());
+    out.close();
+    ASSERT_TRUE(out.good());
+  };
+
+  static constexpr char kMeshV1[] =
+      "v -1 -1  1\nv  1 -1  1\nv -1  1  1\nv  1  1  1\n"
+      "v -1 -1 -1\nv  1 -1 -1\nv -1  1 -1\nv  1  1 -1\n";
+
+  // Different-length OBJ body to test size-based invalidation at identical
+  // mtime.
+  static constexpr char kMeshV3[] =
+      "# longer\n"
+      "v -9 -9  9\nv  9 -9  9\nv -9  9  9\nv  9  9  9\n"
+      "v -9 -9 -9\nv  9 -9 -9\nv -9  9 -9\nv  9  9 -9\n";
+
+  auto max_abs_vert = [](const mjModel* m) {
+    float max_val = 0.0f;
+    for (int i = 0; i < 3 * m->nmeshvert; ++i) {
+      max_val = std::max(max_val, std::abs(m->mesh_vert[i]));
+    }
+    return max_val;
+  };
+
+  const std::string xml = absl::StrFormat(R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube" file="%s"/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="cube"/>
+    </worldbody>
+  </mujoco>)",
+                                          obj_path.string());
+
+  mjCache* cache = mj_getCache();
+  mj_clearCache(cache);
+
+  write_obj(kMeshV1);
+  const auto whole_sec =
+      std::chrono::floor<std::chrono::seconds>(fs::last_write_time(obj_path));
+  const auto t1 = whole_sec + std::chrono::milliseconds(100);
+  fs::last_write_time(obj_path, t1);
+  const auto t1_actual = fs::last_write_time(obj_path);
+
+  std::array<char, 1024> error;
+  MjModelPtr m1 = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m1, NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(max_abs_vert(m1.get()), 1.0f);
+  const std::size_t cached_size = mj_getCacheSize(cache);
+  EXPECT_GT(cached_size, 0);
+
+  // Unchanged reload hits cache cleanly without growing cache size.
+  MjModelPtr m1_hit = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m1_hit, NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(max_abs_vert(m1_hit.get()), 1.0f);
+  EXPECT_EQ(mj_getCacheSize(cache), cached_size);
+
+  // Same-size overwrite within the same second (sub-second mtime change).
+  // Windows _wstat has only 1-second mtime granularity, so gate this check.
+  auto prev_mtime = t1_actual;
+#if defined(__linux__) || defined(__APPLE__)
+  static constexpr char kMeshV2[] =
+      "v -5 -5  5\nv  5 -5  5\nv -5  5  5\nv  5  5  5\n"
+      "v -5 -5 -5\nv  5 -5 -5\nv -5  5 -5\nv  5  5 -5\n";
+  static_assert(sizeof(kMeshV1) == sizeof(kMeshV2));
+  write_obj(kMeshV2);
+  const auto t2 = whole_sec + std::chrono::milliseconds(600);
+  fs::last_write_time(obj_path, t2);
+  const auto t2_actual = fs::last_write_time(obj_path);
+  if (t2_actual != t1_actual) {
+    MjModelPtr m2 = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m2, NotNull()) << error.data();
+    EXPECT_FLOAT_EQ(max_abs_vert(m2.get()), 5.0f);
+    prev_mtime = t2_actual;
+  }
+#endif
+
+  // Different-size overwrite restoring the exact previous mtime.
+  write_obj(kMeshV3);
+  fs::last_write_time(obj_path, prev_mtime);
+  MjModelPtr m3 = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m3, NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(max_abs_vert(m3.get()), 9.0f);
+
+  std::error_code ec;
+  fs::remove(obj_path, ec);
+  mj_clearCache(cache);
+}
+
+TEST_F(MujocoTest, UncacheableProviderDoesNotGrowCache) {
+  static constexpr char kObj[] =
+      "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+      "f 1 2 3\nf 1 4 2\nf 1 3 4\nf 2 4 3\n";
+
+  struct State {
+    std::atomic<int> reads{0};
+    bool set_timestamp = false;
+  };
+
+  auto init_provider = [](mjpResourceProvider* p, State* state,
+                          mjfResourceModified mod) {
+    mjp_defaultProvider(p);
+    p->data = state;
+    p->open = [](mjResource* res) -> int {
+      auto* s = static_cast<State*>(res->provider->data);
+      if (s->set_timestamp) {
+        std::strcpy(res->timestamp, "v1");
+      }
+      return 1;
+    };
+    p->read = [](mjResource* res, const void** buf) -> int {
+      auto* s = static_cast<State*>(res->provider->data);
+      s->reads.fetch_add(1, std::memory_order_relaxed);
+      std::string_view name(res->name);
+      if (name.ends_with(".obj")) {
+        *buf = kObj;
+        return static_cast<int>(sizeof(kObj) - 1);
+      }
+      *buf = tex1;
+      return static_cast<int>(sizeof(tex1));
+    };
+    p->close = [](mjResource*) {};
+    p->modified = mod;
+  };
+
+  mjCache* cache = mj_getCache();
+  mj_clearCache(cache);
+
+  auto check_uncacheable = [&](const char* mount_dir, bool set_timestamp,
+                               mjfResourceModified mod) {
+    State state;
+    state.set_timestamp = set_timestamp;
+    mjpResourceProvider provider;
+    init_provider(&provider, &state, mod);
+
+    auto vfs = std::make_unique<mjVFS>();
+    mj_defaultVFS(vfs.get());
+    ASSERT_EQ(mj_mountVFS(vfs.get(), mount_dir, &provider), 0);
+
+    const std::string xml = absl::StrFormat(R"(
+    <mujoco>
+      <asset>
+        <mesh name="m" file="%s/tet.obj"/>
+        <texture name="t" content_type="image/png" file="%s/tex.png" type="2d"/>
+        <hfield name="h" content_type="image/png" file="%s/hf.png" size="1 1 1 0.1"/>
+        <material name="mat" texture="t"/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="m" material="mat"/>
+        <geom type="hfield" hfield="h"/>
+      </worldbody>
+    </mujoco>)",
+                                            mount_dir, mount_dir, mount_dir);
+
+    std::array<char, 1024> error;
+    for (int i = 0; i < 2; ++i) {
+      MjModelPtr m =
+          LoadModelFromString(xml, error.data(), error.size(), vfs.get());
+      ASSERT_THAT(m, NotNull()) << error.data();
+      EXPECT_EQ(m->nmeshvert, 4);
+      EXPECT_EQ(m->ntexdata, 18);
+      EXPECT_EQ(m->nhfielddata, 6);
+      EXPECT_EQ(mj_getCacheSize(cache), 0);
+    }
+    EXPECT_EQ(state.reads.load(std::memory_order_relaxed), 6);
+    mj_deleteVFS(vfs.get());
+  };
+
+  // 1. modified == nullptr (no timestamp)
+  check_uncacheable("/nomod", false, nullptr);
+
+  // 2. modified == nullptr (with timestamp)
+  check_uncacheable("/nomod_ts", true, nullptr);
+
+  // 3. modified set, empty timestamp (must neither cache nor false-hit)
+  check_uncacheable("/empty_ts", false,
+                    [](const mjResource* res, const char* ts) {
+                      return std::strcmp(res->timestamp, ts) == 0 ? 0 : 1;
+                    });
+
+  // 4. modified always reports modified despite non-empty timestamp
+  check_uncacheable("/always_mod", true,
+                    [](const mjResource*, const char*) { return 1; });
+
+  // Control: a valid provider with matching non-empty timestamp populates cache
+  // and hits on reload (3 reads instead of 6).
+  State valid_state;
+  valid_state.set_timestamp = true;
+  mjpResourceProvider valid_provider;
+  init_provider(&valid_provider, &valid_state,
+                [](const mjResource* res, const char* ts) {
+                  return std::strcmp(res->timestamp, ts) == 0 ? 0 : 1;
+                });
+  auto vfs = std::make_unique<mjVFS>();
+  mj_defaultVFS(vfs.get());
+  ASSERT_EQ(mj_mountVFS(vfs.get(), "/valid_cache", &valid_provider), 0);
+  static constexpr char kValidXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="m" file="/valid_cache/tet.obj"/>
+      <texture name="t" content_type="image/png" file="/valid_cache/tex.png" type="2d"/>
+      <hfield name="h" content_type="image/png" file="/valid_cache/hf.png" size="1 1 1 0.1"/>
+      <material name="mat" texture="t"/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="m" material="mat"/>
+      <geom type="hfield" hfield="h"/>
+    </worldbody>
+  </mujoco>)";
+  std::array<char, 1024> error;
+  MjModelPtr m1 =
+      LoadModelFromString(kValidXml, error.data(), error.size(), vfs.get());
+  ASSERT_THAT(m1, NotNull()) << error.data();
+  const std::size_t size_after_first = mj_getCacheSize(cache);
+  EXPECT_GT(size_after_first, 0);
+  MjModelPtr m2 =
+      LoadModelFromString(kValidXml, error.data(), error.size(), vfs.get());
+  ASSERT_THAT(m2, NotNull()) << error.data();
+  EXPECT_EQ(mj_getCacheSize(cache), size_after_first);
+  EXPECT_EQ(valid_state.reads.load(std::memory_order_relaxed), 3);
+  mj_deleteVFS(vfs.get());
+  mj_clearCache(cache);
 }
 
 // -------------------------------- test textures ------------------------------

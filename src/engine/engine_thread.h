@@ -39,6 +39,7 @@ static inline int mju_numThread(const mjData* d) {
   return d->threadpool ? mju_numThreadPool(d->threadpool) : 1;
 }
 
+
 // internal helper for mju_dispatch: dispatch ntask tasks to an active thread pool
 MJAPI void mju_dispatchPool(const mjModel* m, mjData* d, mjTaskFunc func, void* arg, int ntask);
 

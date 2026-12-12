@@ -14,13 +14,16 @@
 // IWYU pragma: private, include "third_party/mujoco/include/mujoco.h"
 // IWYU pragma: friend "third_party/mujoco/src/.*"
 
-#ifndef MUJOCO_SRC_ENGINE_ENGINE_RESOURCE_H_
-#define MUJOCO_SRC_ENGINE_ENGINE_RESOURCE_H_
+#ifndef MUJOCO_SRC_USER_USER_RESOURCE_H_
+#define MUJOCO_SRC_USER_USER_RESOURCE_H_
 
 #include <cstddef>
 
 #include <mujoco/mjexport.h>
-#include <mujoco/mujoco.h>
+#include <mujoco/mjmodel.h>
+#include <mujoco/mjplugin.h>
+#include <mujoco/mjspec.h>
+#include <mujoco/mjtype.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,6 +41,7 @@ MJAPI void mju_closeResource(mjResource* resource);
 // return negative value if error
 MJAPI int mju_readResource(mjResource* resource, const void** buffer);
 
+// write nbytes from buffer to the named resource; return bytes written or -1 on error
 MJAPI mjtSize mju_writeResource(const char*  name,
                                 const void*  buffer,
                                 mjtSize      nbytes,
@@ -62,4 +66,4 @@ MJAPI mjSpec* mju_decodeResource(
 }
 #endif
 
-#endif  // MUJOCO_SRC_ENGINE_ENGINE_RESOURCE_H_
+#endif  // MUJOCO_SRC_USER_USER_RESOURCE_H_

@@ -42,10 +42,10 @@ static int hfieldBoundsToSubgrid(const mjModel* m, int hid, const mjtNum aamm[6]
   }
 
   // compute sub-grid cell bounds [rmin, rmax) x [cmin, cmax)
-  *cmin = (int) mju_max(0, mju_floor((aamm[0] + size[0]) / (2.0 * size[0]) * nc));
-  *cmax = (int) mju_min(nc, mju_ceil((aamm[3] + size[0]) / (2.0 * size[0]) * nc));
-  *rmin = (int) mju_max(0, mju_floor((aamm[1] + size[1]) / (2.0 * size[1]) * nr));
-  *rmax = (int) mju_min(nr, mju_ceil((aamm[4] + size[1]) / (2.0 * size[1]) * nr));
+  *cmin = (int) mju_max(0, mju_floor((aamm[0] + size[0]) / (2 * size[0]) * nc));
+  *cmax = (int) mju_min(nc, mju_ceil((aamm[3] + size[0]) / (2 * size[0]) * nc));
+  *rmin = (int) mju_max(0, mju_floor((aamm[1] + size[1]) / (2 * size[1]) * nr));
+  *rmax = (int) mju_min(nr, mju_ceil((aamm[4] + size[1]) / (2 * size[1]) * nr));
 
   // ensure non-empty range when AAMM lies exactly on a grid line (symmetric on interior lines)
   if (*cmin == *cmax) {
@@ -88,14 +88,14 @@ int mjc_hfieldSubgridGeom(const mjModel* m, const mjData* d, int g1, int g2, mjt
   mjCCDObj obj2;
   mjc_initCCDObj(&obj2, m, d, g2, 0);
   mji_mulMatTMat3(obj2.mat, mat1, mat2);
-  mji_copy3(obj2.pos, local_pos);
+  mju_copy3(obj2.pos, local_pos);
 
   // compute AAMM expanded by margin in -/+ x, y, and z directions
   mjtNum aamm[6], res[3], dir[3] = {0, 0, 0};
   for (int i = 0; i < 3; i++) {
     dir[i] = 1;
     obj2.support(res, &obj2, dir);
-    aamm[i + 3] = res[i] + margin;
+    aamm[i+3] = res[i] + margin;
 
     dir[i] = -1;
     obj2.support(res, &obj2, dir);
@@ -123,7 +123,7 @@ int mjc_hfieldSubgridElem(const mjModel* m, const mjData* d, int g, int f, int e
   for (int i = 0; i <= dim; i++) {
     const mjtNum* v = d->flexvert_xpos + 3*(m->flex_vertadr[f] + edata[i]);
     mjtNum vec[3], evert[3];
-    mji_sub3(vec, v, hpos);
+    mju_sub3(vec, v, hpos);
     mji_mulMatTVec3(evert, hmat, vec);
     for (int k = 0; k < 3; k++) {
       aamm[k] = mju_min(aamm[k], evert[k]);

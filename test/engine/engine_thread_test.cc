@@ -327,5 +327,24 @@ TEST_F(ThreadTest, DispatchStartsEachThreadOnItsHomeSlice) {
   mj_deleteData(d);
 }
 
+TEST_F(ThreadTest, DispatchPoolPreservesPreexistingThreadlock) {
+  static constexpr char kXml[] = "<mujoco><worldbody/></mujoco>";
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  mjData* d = mj_makeData(m.get());
+  mju_threadpool(d, 1);
+
+  mj_markStack(d);
+  d->threadlock = 1;
+  auto noop = +[](const mjModel*, mjData*, void*, int, int) {};
+  mju_dispatchPool(m.get(), d, noop, nullptr, 2);
+  EXPECT_EQ(d->threadlock, 1);
+
+  d->threadlock = 0;
+  mj_freeStack(d);
+  mj_deleteData(d);
+}
+
 }  // namespace
 }  // namespace mujoco

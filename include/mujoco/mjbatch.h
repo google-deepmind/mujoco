@@ -40,7 +40,7 @@ typedef struct mjBatchConfig_ {  // parameters of mjb_makeBatch
 typedef struct mjBatchRecord_ {  // mjData field or state recorded by mjb_rollout
   const char* field;             // mjData field (as for mjb_output), NULL: record a state
   int spec;                      // mjtState bits of the recorded state
-  void* buf;                     // output (n x nstep x size), of the field's type
+  void* buf;                     // output (n x nstep x size), of the field's type; n: nid or nsim
 } mjBatchRecord;
 
 // Set default batch parameters: one thread per logical CPU, one mjData per thread.

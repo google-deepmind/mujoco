@@ -21,12 +21,96 @@ import numpy as np
 import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src import math as mjmath
+from mujoco.mjx.third_party.mujoco_warp._src import passive
 from mujoco.mjx.third_party.mujoco_warp._src import smooth
 from mujoco.mjx.third_party.mujoco_warp._src import types
 from mujoco.mjx.third_party.mujoco_warp._src.types import TrnType
 from mujoco.mjx.third_party.mujoco_warp._src.types import WrapType
 
 wp.set_module_options({"default_grid_stride": False})
+
+
+# 15-point Gauss-Kronrod quadrature constants for added-mass elliptic integrals (addedMassKappa).
+_vec15 = wp.types.vector(length=15, dtype=float)
+
+# Gauss-Kronrod K15 quadrature weights mapped to the unit interval [0, 1].
+_KRONROD_W = _vec15(
+  0.01146766,
+  0.03154605,
+  0.05239501,
+  0.07032663,
+  0.08450236,
+  0.09517529,
+  0.10221647,
+  0.10474107,
+  0.10221647,
+  0.09517529,
+  0.08450236,
+  0.07032663,
+  0.05239501,
+  0.03154605,
+  0.01146766,
+)
+
+# Transformed integration nodes lambda(x) = scale * x^3 / (1 - x)^2 without scale.
+_KRONROD_L = _vec15(
+  7.865151709349917e-08,
+  1.7347976913907274e-05,
+  0.0003548008144506193,
+  0.002846636252924549,
+  0.014094260903596077,
+  0.053063261727396636,
+  0.17041978741317773,
+  0.5,
+  1.4036301548686991,
+  3.9353484827022642,
+  11.644841677041734,
+  39.53187807410903,
+  177.5711362220801,
+  1429.4772912937397,
+  54087.416549217705,
+)
+
+# Differential Jacobian weights dl/dx = x^2 * (3 - x) / (1 - x)^3 at K15 nodes.
+_KRONROD_D = _vec15(
+  5.538677720489877e-05,
+  0.002080868285293228,
+  0.016514126520723166,
+  0.07261900344370877,
+  0.23985243401862602,
+  0.6868318249020725,
+  1.8551129519182894,
+  5.0,
+  14.060031152313941,
+  43.28941239611009,
+  156.58546376397112,
+  747.9826085305024,
+  5827.4042950027115,
+  116754.0197944512,
+  25482945.327264845,
+)
+
+
+@wp.func
+def _added_mass_kappa(dx: float, dy: float, dz: float) -> float:
+  # Normalize by max semiaxis (scale-invariant) to avoid float32 overflow/underflow in dx^3*dy*dz.
+  s = wp.max(dx, wp.max(dy, dz))
+  if s <= 0.0:
+    return 0.0
+  inv_s = 1.0 / s
+  dx *= inv_s
+  dy *= inv_s
+  dz *= inv_s
+  invdx2 = mjmath.safe_div(1.0, dx * dx)
+  invdy2 = mjmath.safe_div(1.0, dy * dy)
+  invdz2 = mjmath.safe_div(1.0, dz * dz)
+  scale = wp.pow(dx * dx * dx * dy * dz, 0.4)
+  kappa = float(0.0)
+  for i in range(15):
+    lam = scale * _KRONROD_L[i]
+    denom = (1.0 + lam * invdx2) * wp.sqrt((1.0 + lam * invdx2) * (1.0 + lam * invdy2) * (1.0 + lam * invdz2))
+    kappa += scale * _KRONROD_D[i] / denom * _KRONROD_W[i]
+  return kappa * invdx2
 
 
 # TODO: Update kernel_analyzer to support Model fields as outputs so it can be enabled here.
@@ -125,6 +209,89 @@ def _copy_tendon_length0(
   worldid, tenid = wp.tid()
   tendon_length0_id = worldid % tendon_length0_out.shape[0]
   tendon_length0_out[tendon_length0_id, tenid] = ten_length_in[worldid, tenid]
+
+
+@wp.kernel
+def _compute_dof_length(
+  # Model:
+  nflex: int,
+  body_parentid: wp.array[int],
+  body_geomnum: wp.array[int],
+  body_geomadr: wp.array[int],
+  jnt_type: wp.array[int],
+  jnt_dofadr: wp.array[int],
+  jnt_bodyid: wp.array[int],
+  dof_bodyid: wp.array[int],
+  dof_jntid: wp.array[int],
+  geom_rbound: wp.array2d[float],
+  flex_interp: wp.array[int],
+  flex_nodeadr: wp.array[int],
+  flex_nodenum: wp.array[int],
+  flex_vertadr: wp.array[int],
+  flex_edgeadr: wp.array[int],
+  flex_edgenum: wp.array[int],
+  flex_nodebodyid: wp.array[int],
+  flex_vertbodyid: wp.array[int],
+  flex_edge: wp.array[wp.vec2i],
+  flexedge_length0: wp.array[float],
+  # Data in:
+  xpos_in: wp.array2d[wp.vec3],
+  xipos_in: wp.array2d[wp.vec3],
+  xanchor_in: wp.array2d[wp.vec3],
+  geom_xpos_in: wp.array2d[wp.vec3],
+  # Out:
+  dof_length_out: wp.array2d[float],
+):
+  worldid, dofid = wp.tid()
+  jntid = dof_jntid[dofid]
+  jtype = jnt_type[jntid]
+  offset = dofid - jnt_dofadr[jntid]
+
+  if jtype == int(types.JointType.SLIDE.value) or (jtype == int(types.JointType.FREE.value) and offset < 3):
+    dof_length_out[worldid, dofid] = 1.0
+    return
+
+  bodyid = dof_bodyid[dofid]
+  if bodyid == 0:
+    dof_length_out[worldid, dofid] = 0.0
+    return
+
+  rmax = float(0.0)
+  xipos = xipos_in[worldid, bodyid]
+  for j in range(jnt_type.shape[0]):
+    jbody = jnt_bodyid[j]
+    if jbody == bodyid or body_parentid[jbody] == bodyid:
+      rmax = wp.max(rmax, wp.length(xipos - xanchor_in[worldid, j]))
+
+  geom_rbound_id = worldid % geom_rbound.shape[0]
+  geomadr = body_geomadr[bodyid]
+  for g in range(geomadr, geomadr + body_geomnum[bodyid]):
+    rbound = geom_rbound[geom_rbound_id, g]
+    if rbound > 0.0:
+      rmax = wp.max(rmax, rbound + wp.length(xipos - geom_xpos_in[worldid, g]))
+
+  # adjust body size for flex edges involving body
+  for f in range(nflex):
+    if flex_interp[f] != 0:
+      nodeadr = flex_nodeadr[f]
+      nodeend = nodeadr + flex_nodenum[f]
+      for v1 in range(nodeadr, nodeend):
+        if flex_nodebodyid[v1] == bodyid:
+          xpos1 = xpos_in[worldid, bodyid]
+          for v2 in range(nodeadr, nodeend):
+            rmax = wp.max(rmax, wp.length(xpos1 - xpos_in[worldid, flex_nodebodyid[v2]]))
+          break
+    else:
+      vertadr = flex_vertadr[f]
+      edgeadr = flex_edgeadr[f]
+      for e in range(edgeadr, edgeadr + flex_edgenum[f]):
+        edge = flex_edge[e]
+        b1 = flex_vertbodyid[vertadr + edge[0]]
+        b2 = flex_vertbodyid[vertadr + edge[1]]
+        if b1 == bodyid or b2 == bodyid:
+          rmax = wp.max(rmax, flexedge_length0[e])
+
+  dof_length_out[worldid, dofid] = wp.max(rmax, 1.0e-5)
 
 
 @wp.kernel
@@ -266,6 +433,45 @@ def _minv_entry(
     return 0.0
   start = tree_dofadr[treeid]
   return Minv_in[worldid, Minv_block_adr[i] + (i - start) * tree_dofnum[treeid] + (j - start)]
+
+
+@wp.kernel
+def _compute_fluid(
+  # Model:
+  geom_type: wp.array[int],
+  geom_size: wp.array2d[wp.vec3],
+  # Out:
+  geom_fluid_out: wp.array3d[float],
+):
+  worldid, geomid = wp.tid()
+  if geom_fluid_out[worldid, geomid, 0] <= 0.0:
+    return
+
+  size = geom_size[worldid % geom_size.shape[0], geomid]
+  semiaxes = passive.geom_semiaxes(size, geom_type[geomid])
+  dx = semiaxes[0]
+  dy = semiaxes[1]
+  dz = semiaxes[2]
+
+  volume = wp.static(4.0 / 3.0 * wp.pi) * dx * dy * dz
+  kx = _added_mass_kappa(dx, dy, dz)
+  ky = _added_mass_kappa(dy, dz, dx)
+  kz = _added_mass_kappa(dz, dx, dy)
+
+  yz = dy * dy - dz * dz
+  zx = dz * dz - dx * dx
+  xy = dx * dx - dy * dy
+  bound_eps = 1.0e-14
+  Ixfac = yz * yz * wp.abs(kz - ky) / wp.max(bound_eps, wp.abs(2.0 * yz + (dy * dy + dz * dz) * (ky - kz)))
+  Iyfac = zx * zx * wp.abs(kx - kz) / wp.max(bound_eps, wp.abs(2.0 * zx + (dz * dz + dx * dx) * (kz - kx)))
+  Izfac = xy * xy * wp.abs(ky - kx) / wp.max(bound_eps, wp.abs(2.0 * xy + (dx * dx + dy * dy) * (kx - ky)))
+
+  geom_fluid_out[worldid, geomid, 6] = volume * kx / wp.max(bound_eps, 2.0 - kx)
+  geom_fluid_out[worldid, geomid, 7] = volume * ky / wp.max(bound_eps, 2.0 - ky)
+  geom_fluid_out[worldid, geomid, 8] = volume * kz / wp.max(bound_eps, 2.0 - kz)
+  geom_fluid_out[worldid, geomid, 9] = volume * Ixfac * 0.2
+  geom_fluid_out[worldid, geomid, 10] = volume * Iyfac * 0.2
+  geom_fluid_out[worldid, geomid, 11] = volume * Izfac * 0.2
 
 
 @wp.kernel
@@ -561,6 +767,13 @@ def _set_fixed(m: types.Model):
     outputs=[m.body_subtreemass],
   )
 
+  wp.launch(
+    _compute_fluid,
+    dim=(m.geom_fluid.shape[0], m.ngeom),
+    inputs=[m.geom_type, m.geom_size],
+    outputs=[m.geom_fluid],
+  )
+
 
 def _kinematics0(m: types.Model, d: types.Data, spool: bool = False):
   """Run kinematics and tendon lengths in qpos0; with spool, set the spool winding constants."""
@@ -597,6 +810,38 @@ def _kinematics0(m: types.Model, d: types.Data, spool: bool = False):
 def _set_kinematics0(m: types.Model, d: types.Data):
   """Compute kinematic quantities in qpos0 (requires _kinematics0)."""
   wp.launch(_copy_tendon_length0, dim=(m.tendon_length0.shape[0], m.ntendon), inputs=[d.ten_length], outputs=[m.tendon_length0])
+
+  wp.launch(
+    _compute_dof_length,
+    dim=(m.dof_length.shape[0], m.nv),
+    inputs=[
+      m.nflex,
+      m.body_parentid,
+      m.body_geomnum,
+      m.body_geomadr,
+      m.jnt_type,
+      m.jnt_dofadr,
+      m.jnt_bodyid,
+      m.dof_bodyid,
+      m.dof_jntid,
+      m.geom_rbound,
+      m.flex_interp,
+      m.flex_nodeadr,
+      m.flex_nodenum,
+      m.flex_vertadr,
+      m.flex_edgeadr,
+      m.flex_edgenum,
+      m.flex_nodebodyid,
+      m.flex_vertbodyid,
+      m.flex_edge,
+      m.flexedge_length0,
+      d.xpos,
+      d.xipos,
+      d.xanchor,
+      d.geom_xpos,
+    ],
+    outputs=[m.dof_length],
+  )
 
   wp.launch(
     _compute_eq_data0,
@@ -747,6 +992,7 @@ def set_const(
   cam_pos, cam_quat                   Camera pose in body frame.
   light_pos, light_dir                Light position and direction in body frame.
   tendon_stiffness, tendon_damping    Only if changing from/to zero.
+  wrap_prm                            Pulley divisor and tendon wrap parameters.
   ==================================  ==============================================
 
   For selective updates, pass SetConstGroup flags to groups:
@@ -755,10 +1001,11 @@ def set_const(
   Modified Field        Groups
   ====================  =================================================
   body_mass             SetConstGroup.ALL
-  geom_size             SetConstGroup.FIXED (or ALL if tendon wraps geom)
+  geom_size             SetConstGroup.FIXED | SetConstGroup.KIN0 (or ALL if tendon wraps geom)
   cam_pos, cam_quat     SetConstGroup.KIN0
   light_pos, light_dir  SetConstGroup.KIN0
   eq_data               SetConstGroup.KIN0
+  wrap_prm              SetConstGroup.KIN0 | SetConstGroup.INERT0
   body_inertia          SetConstGroup.INERT0
   dof_armature          SetConstGroup.INERT0
   qpos0                 SetConstGroup.KIN0 | SetConstGroup.INERT0
@@ -768,8 +1015,10 @@ def set_const(
     - Fixed quantities (SetConstGroup.FIXED):
       - body_subtreemass: mass of body and all descendants
       - geom_aabb, geom_rbound, geom_size (hfield): geom bounds
+      - geom_fluid: ellipsoid fluid added mass and inertia
     - Kinematic qpos0 quantities (SetConstGroup.KIN0):
       - wrap_prm of spool wraps: winding angle in qpos0
+      - dof_length: characteristic length associated with each DOF
       - tendon_length0: tendon resting lengths
       - eq_data: connect anchors and marked weld poses (eq_data[11])
       - cam_pos0, cam_poscom0, cam_mat0: camera references
@@ -782,8 +1031,9 @@ def set_const(
 
   Skips:
     - actuator_length0: not in mjwarp
-    - dof_length, flexedge_length0, flexedge_invweight0, flexvert_weight0, flexelem_weight0: unbatched in mjwarp
+    - flexedge_length0, flexedge_invweight0, flexvert_weight0, flexelem_weight0: unbatched in mjwarp
     - tendon_lengthspring (from qpos_spring): SPRING group unsupported in mjwarp
+    - geom_fluid activation flags (has_fluid, body_fluid_*): precomputed at put_model time
 
   Args:
     m: The model containing kinematic and dynamic information (device).

@@ -35,6 +35,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import DeterminismType
 from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import EqType
+from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
 from mujoco.mjx.third_party.mujoco_warp._src.types import ObjType
@@ -247,11 +248,14 @@ def _flex_vertices(
   nflex: int,
   flex_interp: wp.array[int],
   flex_cellnum: wp.array[wp.vec3i],
+  flex_cagevertadr: wp.array[int],
   flex_nodeadr: wp.array[int],
   flex_vertadr: wp.array[int],
   flex_vertnum: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_vertcell: wp.array[int],
+  flex_vertnode: wp.array[wp.vec4i],
+  flex_vertweight: wp.array[wp.vec4],
   flex_vert: wp.array[wp.vec3],
   flex_vert0: wp.array[wp.vec3],
   flex_centered: wp.array[bool],
@@ -270,8 +274,20 @@ def _flex_vertices(
       break
 
   order = flex_interp[f]
-  if order != 0:
-    # Interpolated flex: vertex position = weighted sum of node positions
+  if order < 0:
+    # Shell cage mode: 4-node linear barycentric binding onto coarse cage nodes
+    cv = flex_cagevertadr[f] + locid
+    vn = flex_vertnode[cv]
+    vw = flex_vertweight[cv]
+    nstart = flex_nodeadr[f]
+    result = wp.vec3(0.0, 0.0, 0.0)
+    for k in range(4):
+      w = vw[k]
+      if w != 0.0:
+        result += w * flexnode_xpos_in[worldid, nstart + vn[k]]
+    flexvert_xpos_out[worldid, vertid] = result
+  elif order > 0:
+    # Volumetric interpolated flex: vertex position = trilinear sum of cell node positions
     coord = flex_vert0[vertid]
     cn = flex_cellnum[f]
     cx = cn[0]
@@ -310,7 +326,6 @@ def _flex_vertices(
     # Accumulate weighted node positions
     result = wp.vec3(0.0, 0.0, 0.0)
     two = int(2)
-    three = int(3)
     for li in range(two):
       for lj in range(two):
         for lk in range(two):
@@ -319,25 +334,8 @@ def _flex_vertices(
             gi = ci + li
             gj = cj + lj
             gk = ck + lk
-            is_int = order < 0 and gi > 0 and gi < cx and gj > 0 and gj < cy and gk > 0 and gk < cz
-            idx_x = wp.vec3i(0, cx, gi)
-            idx_y = wp.vec3i(0, cy, gj)
-            idx_z = wp.vec3i(0, cz, gk)
-            s = float(gi) / float(cx)
-            t = float(gj) / float(cy)
-            u = float(gk) / float(cz)
-            wx = wp.vec3(1.0 - s, s, -1.0)
-            wy = wp.vec3(1.0 - t, t, -1.0)
-            wz = wp.vec3(1.0 - u, u, -1.0)
-            a_start = int(0) if is_int else int(2)
-            for a in range(a_start, three):
-              for b in range(a_start, three):
-                for c in range(a_start, three):
-                  if is_int and a == 2 and b == 2 and c == 2:
-                    continue
-                  w_tfi = w * wx[a] * wy[b] * wz[c] if is_int else w
-                  node_idx = (idx_x[a] * ny_g + idx_y[b]) * nz_g + idx_z[c]
-                  result += w_tfi * flexnode_xpos_in[worldid, nstart + node_idx]
+            node_idx = (gi * ny_g + gj) * nz_g + gk
+            result += w * flexnode_xpos_in[worldid, nstart + node_idx]
 
     flexvert_xpos_out[worldid, vertid] = result
   else:
@@ -518,117 +516,6 @@ def kinematics(m: Model, d: Data):
   """Computes forward kinematics for bodies, inertial frames, geoms, and sites."""
   kinematics1(m, d)
   kinematics2(m, d)
-
-
-@wp.kernel
-def _flex_face_kinematics(
-  # Model:
-  flex_interp: wp.array[int],
-  flex_cellnum: wp.array[wp.vec3i],
-  flex_node0: wp.array[wp.vec3],
-  flex_face_map: wp.array[wp.vec2i],
-  flex_face: wp.array2d[int],
-  # Data in:
-  flexnode_xpos_in: wp.array2d[wp.vec3],
-  # Data out:
-  face_xpos_out: wp.array3d[wp.vec3],
-  face_quat_out: wp.array2d[wp.quat],
-):
-  worldid, face_id = wp.tid()
-
-  mapping = flex_face_map[face_id]
-  f = mapping[0]
-  face_elem_idx = mapping[1]
-
-  order = flex_interp[f]
-  order_abs = -order
-  cellnum = flex_cellnum[f]
-  cx = cellnum[0]
-  cy = cellnum[1]
-  cz = cellnum[2]
-  t1 = wp.vec3(0.0)
-  t2 = wp.vec3(0.0)
-  gidx0 = int(-1)
-  gidx1 = int(-1)
-  for local_idx in range(9):
-    gidx = flex_face[face_id, local_idx]
-    if gidx != -1:
-      if local_idx == 0:
-        gidx0 = gidx
-      gidx1 = gidx
-      node_pos = flexnode_xpos_in[worldid, gidx]
-
-      face_xpos_out[worldid, face_id, local_idx] = node_pos
-
-      l0 = local_idx // (order_abs + 1)
-      l1 = local_idx % (order_abs + 1)
-
-      dphi0 = float(l0 - 1) if order_abs == 2 else (-1.0 + 2.0 * float(l0))
-      dphi1 = float(l1 - 1) if order_abs == 2 else (-1.0 + 2.0 * float(l1))
-      phi0 = wp.where(l0 == 1, 1.0, 0.0) if order_abs == 2 else 0.5
-      phi1 = wp.where(l1 == 1, 1.0, 0.0) if order_abs == 2 else 0.5
-
-      grad0 = dphi0 * phi1
-      grad1 = phi0 * dphi1
-
-      t1 += node_pos * grad0
-      t2 += node_pos * grad1
-    else:
-      face_xpos_out[worldid, face_id, local_idx] = wp.vec3(0.0)
-
-  normal_axis, _, _, _, _, _ = support.get_face_metadata(cx, cy, cz, face_elem_idx, order_abs)
-  axis0 = (normal_axis + 1) % 3
-  axis1 = (normal_axis + 2) % 3
-  if gidx0 != -1 and gidx1 != -1:
-    dref = flex_node0[gidx1] - flex_node0[gidx0]
-    d0 = dref[axis0]
-    d1 = dref[axis1]
-    if d0 > MJ_MINVAL:
-      t1 = t1 / d0
-    if d1 > MJ_MINVAL:
-      t2 = t2 / d1
-
-  normal = wp.cross(t1, t2)
-
-  F = wp.mat33(0.0)
-  if normal_axis == 0:
-    F = wp.mat33(
-      normal[0],
-      t1[0],
-      t2[0],
-      normal[1],
-      t1[1],
-      t2[1],
-      normal[2],
-      t1[2],
-      t2[2],
-    )
-  elif normal_axis == 1:
-    F = wp.mat33(
-      t2[0],
-      normal[0],
-      t1[0],
-      t2[1],
-      normal[1],
-      t1[1],
-      t2[2],
-      normal[2],
-      t1[2],
-    )
-  else:
-    F = wp.mat33(
-      t1[0],
-      t2[0],
-      normal[0],
-      t1[1],
-      t2[1],
-      normal[1],
-      t1[2],
-      t2[2],
-      normal[2],
-    )
-
-  face_quat_out[worldid, face_id] = support.mat33_to_quat_polar(F)
 
 
 @wp.func
@@ -825,11 +712,14 @@ def flex(m: Model, d: Data):
       m.nflex,
       m.flex_interp,
       m.flex_cellnum,
+      m.flex_cagevertadr,
       m.flex_nodeadr,
       m.flex_vertadr,
       m.flex_vertnum,
       m.flex_vertbodyid,
       m.flex_vertcell,
+      m.flex_vertnode,
+      m.flex_vertweight,
       m.flex_vert,
       m.flex_vert0,
       m.flex_centered,
@@ -861,23 +751,6 @@ def flex(m: Model, d: Data):
       d.flexedge_J,
       d.flexedge_length,
       d.flexedge_velocity,
-    ],
-  )
-
-  wp.launch(
-    _flex_face_kinematics,
-    dim=(d.nworld, m.nflexface),
-    inputs=[
-      m.flex_interp,
-      m.flex_cellnum,
-      m.flex_node0,
-      m.flex_face_map,
-      m.flex_face,
-      d.flexnode_xpos,
-    ],
-    outputs=[
-      d.face_xpos,
-      d.face_quat,
     ],
   )
 
@@ -2407,7 +2280,7 @@ def _cfrc_ext_tendon_actuator(deterministic: bool = False):
 
 
 @cache_kernel
-def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
+def _cfrc_ext_spatial_tendon(nwrap: int, enable_sleep: bool = False, deterministic: bool = False):
   module_options = {"enable_backward": False}
   if deterministic:
     module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
@@ -2416,6 +2289,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
   @wp.kernel(module="unique", module_options=module_options)
   def kernel(
     # Model:
+    ntree: int,
     body_parentid: wp.array[int],
     body_rootid: wp.array[int],
     body_dofnum: wp.array[int],
@@ -2430,6 +2304,8 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
     tendon_num: wp.array[int],
     tendon_actuatorid: wp.array[int],
     tendon_plasticadr: wp.array[int],
+    tendon_treenum: wp.array[int],
+    tendon_treeid: wp.array[wp.vec2i],
     ten_J_rownnz: wp.array[int],
     ten_J_rowadr: wp.array[int],
     ten_J_colind: wp.array[int],
@@ -2449,6 +2325,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
     actuator_armature: wp.array2d[float],
     actuator_gear: wp.array2d[wp.spatial_vector],
     # Data in:
+    ntree_awake_in: wp.array[int],
     qvel_in: wp.array2d[float],
     plastic_in: wp.array2d[float],
     qacc_in: wp.array2d[float],
@@ -2461,6 +2338,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
     ten_length_in: wp.array2d[float],
     wrap_obj_in: wp.array2d[wp.vec2i],
     wrap_xpos_in: wp.array2d[wp.spatial_vector],
+    tree_awake_in: wp.array2d[int],
     ten_velocity_in: wp.array2d[float],
     cvel_in: wp.array2d[wp.spatial_vector],
     cdof_dot_in: wp.array2d[wp.spatial_vector],
@@ -2476,6 +2354,18 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
     # fixed tendon: acts through the joints
     if tendon_type[tenid] == TendonType.FIXED:
       return
+
+    # Match MuJoCo C mj_rnePostConstraint: skip sleeping spatial tendons (no active path).
+    if wp.static(enable_sleep):
+      if ntree_awake_in[worldid] < ntree:
+        treenum = tendon_treenum[tenid]
+        if treenum == 1:
+          if _tree_asleep(tree_awake_in, worldid, tendon_treeid[tenid][0]):
+            return
+        elif treenum == 2:
+          tid = tendon_treeid[tenid]
+          if _tree_asleep(tree_awake_in, worldid, tid[0]) and _tree_asleep(tree_awake_in, worldid, tid[1]):
+            return
 
     frc = ten_frc_in[worldid, tenid]
 
@@ -2580,7 +2470,7 @@ def _cfrc_ext_spatial_tendon(nwrap: int, deterministic: bool = False):
 
       # pulley: divides the force in the next branch, skip its marker in the path
       if wtype == WrapType.PULLEY:
-        scaled_frc = frc / wrap_prm[worldid % wrap_prm.shape[0], j]
+        scaled_frc = math.safe_div(frc, wrap_prm[worldid % wrap_prm.shape[0], j])
         prevbody = -1
         p += 1
         continue
@@ -2742,9 +2632,10 @@ def rne_postconstraint(m: Model, d: Data):
 
     det_atomics = bool(m.opt.deterministic & DeterminismType.ATOMICS)
     wp.launch(
-      _cfrc_ext_spatial_tendon(m.nwrap if det_atomics else 0, det_atomics),
+      _cfrc_ext_spatial_tendon(m.nwrap if det_atomics else 0, bool(m.opt.enableflags & EnableBit.SLEEP), det_atomics),
       dim=(d.nworld, m.ntendon),
       inputs=[
+        m.ntree,
         m.body_parentid,
         m.body_rootid,
         m.body_dofnum,
@@ -2759,6 +2650,8 @@ def rne_postconstraint(m: Model, d: Data):
         m.tendon_num,
         m.tendon_actuatorid,
         m.tendon_plasticadr,
+        m.tendon_treenum,
+        m.tendon_treeid,
         m.ten_J_rownnz,
         m.ten_J_rowadr,
         m.ten_J_colind,
@@ -2777,6 +2670,7 @@ def rne_postconstraint(m: Model, d: Data):
         m.actuator_dampingpoly,
         m.actuator_armature,
         m.actuator_gear,
+        d.ntree_awake,
         d.qvel,
         d.plastic,
         d.qacc,
@@ -2789,6 +2683,7 @@ def rne_postconstraint(m: Model, d: Data):
         d.ten_length,
         d.wrap_obj,
         d.wrap_xpos,
+        d.tree_awake,
         d.ten_velocity,
         d.cvel,
         d.cdof_dot,
@@ -2828,16 +2723,17 @@ def _accumulate_jac_dot_chain(
   dpnt: wp.vec3,
   dvel: wp.vec3,
   bodyid: int,
+  stop_bodyid: int,
   rowadr: int,
   rownnz: int,
   scale: float,
   worldid: int,
 ) -> float:
-  """Walk body chain from bodyid to root, accumulate Jdot' * qvel contributions."""
+  """Walk body chain from bodyid up to stop_bodyid (exclusive), accumulate Jdot' * qvel."""
   dot = float(0.0)
   ptr = rownnz - 1
   bid = bodyid
-  while bid > 0:
+  while bid > 0 and bid != stop_bodyid:
     bdofadr = body_dofadr[bid]
     bdofnum = body_dofnum[bid]
     # iterate DOFs in this body in descending order
@@ -2871,6 +2767,16 @@ def _accumulate_jac_dot_chain(
         dot += Jdot * qvel_in[worldid, dof]
     bid = body_parentid[bid]
   return dot
+
+
+@wp.func
+def _body_lca(body_parentid: wp.array[int], b0: int, b1: int) -> int:
+  while b0 != b1:
+    if b0 > b1:
+      b0 = body_parentid[b0]
+    else:
+      b1 = body_parentid[b1]
+  return b0
 
 
 @wp.func
@@ -2953,6 +2859,8 @@ def _tendon_dot(
 
       # dpnt = 3D position difference, normalize; dvel = d / dt (dpnt)
       dpnt, norm = math.normalize_with_norm(wpnt1 - wpnt0)
+      if norm < MJ_MINVAL:
+        dpnt = wp.vec3(1.0, 0.0, 0.0)
       dvel = pvel_lin1 - pvel_lin0
       dvel += dpnt * (-wp.dot(dpnt, dvel))
       if norm > MJ_MINVAL:
@@ -2960,52 +2868,59 @@ def _tendon_dot(
       else:
         dvel = wp.vec3(0.0)
 
+      # lowest common ancestor body (shared ancestor dofs cancel in J and Jdot)
+      ancestor = _body_lca(body_parentid, wbody0, wbody1)
+
       # body0 contributes with negative sign, body1 with positive
       inv_divisor = math.safe_div(float(1.0), divisor)
-      dot_total += _accumulate_jac_dot_chain(
-        body_parentid,
-        body_dofnum,
-        body_dofadr,
-        jnt_type,
-        jnt_dofadr,
-        dof_jntid,
-        ten_J_colind,
-        qvel_in,
-        cdof_in,
-        cvel_in,
-        cdof_dot_in,
-        offset0,
-        pvel_lin0,
-        dpnt,
-        dvel,
-        wbody0,
-        rowadr,
-        rownnz,
-        -inv_divisor,
-        worldid,
-      )
-      dot_total += _accumulate_jac_dot_chain(
-        body_parentid,
-        body_dofnum,
-        body_dofadr,
-        jnt_type,
-        jnt_dofadr,
-        dof_jntid,
-        ten_J_colind,
-        qvel_in,
-        cdof_in,
-        cvel_in,
-        cdof_dot_in,
-        offset1,
-        pvel_lin1,
-        dpnt,
-        dvel,
-        wbody1,
-        rowadr,
-        rownnz,
-        inv_divisor,
-        worldid,
-      )
+      if wbody0 != ancestor:
+        dot_total += _accumulate_jac_dot_chain(
+          body_parentid,
+          body_dofnum,
+          body_dofadr,
+          jnt_type,
+          jnt_dofadr,
+          dof_jntid,
+          ten_J_colind,
+          qvel_in,
+          cdof_in,
+          cvel_in,
+          cdof_dot_in,
+          offset0,
+          pvel_lin0,
+          dpnt,
+          dvel,
+          wbody0,
+          ancestor,
+          rowadr,
+          rownnz,
+          -inv_divisor,
+          worldid,
+        )
+      if wbody1 != ancestor:
+        dot_total += _accumulate_jac_dot_chain(
+          body_parentid,
+          body_dofnum,
+          body_dofadr,
+          jnt_type,
+          jnt_dofadr,
+          dof_jntid,
+          ten_J_colind,
+          qvel_in,
+          cdof_in,
+          cvel_in,
+          cdof_dot_in,
+          offset1,
+          pvel_lin1,
+          dpnt,
+          dvel,
+          wbody1,
+          ancestor,
+          rowadr,
+          rownnz,
+          inv_divisor,
+          worldid,
+        )
 
     # TODO(team): j += 2 if geom wrapping
     j += 1
@@ -4416,9 +4331,12 @@ def skip_qacc_smooth(m: Model, d: Data) -> bool:
   """Whether qacc_smooth and its factorization are skipped (opt.run_qacc_smooth)."""
   return (
     (not m.opt.run_qacc_smooth)
-    and (m.opt.solver == SolverType.NEWTON)
+    and (
+      m.opt.solver == SolverType.NEWTON
+      or (m.opt.solver == SolverType.CG and m.opt.integrator == IntegratorType.DISCRETE and m.nflexrodhinge == 0)
+    )
     and (not (m.opt.disableflags & DisableBit.WARMSTART))
-    and (m.opt.noslip_iterations == 0)
+    and (m.opt.noslip_iterations == 0 or bool(m.opt.enableflags & EnableBit.PRIMALNOSLIP))
     and (m.opt.iterations > 0)
     and (d.njmax > 0)
   )
@@ -5049,10 +4967,11 @@ def _spatial_site_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     ten_J_rowadr: wp.array[int],
     ten_J_colind: wp.array[int],
     wrap_objid: wp.array[int],
+    wrap_prm: wp.array2d[float],
     tendon_site_pair_adr: wp.array[int],
     wrap_site_pair_adr: wp.array[int],
     wrap_site_pair_lca: wp.array[int],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     # Data in:
     site_xpos_in: wp.array2d[wp.vec3],
     subtree_com_in: wp.array2d[wp.vec3],
@@ -5068,7 +4987,10 @@ def _spatial_site_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     tenid = tendon_site_pair_adr[elementid]
 
     # pulley scaling
-    pulley_scale = wrap_pulley_scale[site_pair_adr]
+    pulley_scale = float(1.0)
+    padr = wrap_pulley_adr[site_pair_adr]
+    if padr >= 0:
+      pulley_scale = math.safe_div(1.0, wrap_prm[worldid % wrap_prm.shape[0], padr])
 
     id0 = wrap_objid[site_pair_adr + 0]
     id1 = wrap_objid[site_pair_adr + 1]
@@ -5158,7 +5080,7 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     tendon_geom_adr: wp.array[int],
     wrap_geom_adr: wp.array[int],
     wrap_geom_lca: wp.array[wp.vec3i],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     # Data in:
     qpos_in: wp.array2d[float],
     xaxis_in: wp.array2d[wp.vec3],
@@ -5185,9 +5107,13 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
       return
 
     tenid = tendon_geom_adr[elementid]
+    wrap_prm_id = worldid % wrap_prm.shape[0]
 
     # pulley scaling
-    pulley_scale = wrap_pulley_scale[wrap_adr]
+    pulley_scale = float(1.0)
+    padr = wrap_pulley_adr[wrap_adr]
+    if padr >= 0:
+      pulley_scale = math.safe_div(1.0, wrap_prm[wrap_prm_id, padr])
 
     # site-geom-site
     wrap_objid_site0 = wrap_objid[wrap_adr - 1]
@@ -5210,7 +5136,7 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
     bodyid_site1 = site_bodyid[wrap_objid_site1]
     lca = wrap_geom_lca[elementid]
 
-    wrapprm = wrap_prm[worldid % wrap_prm.shape[0], wrap_adr]
+    wrapprm = wrap_prm[wrap_prm_id, wrap_adr]
 
     if geom_type == WrapType.SPOOL:
       # the hinge of the spool is the last joint of the cylinder's body
@@ -5225,9 +5151,7 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
       wind = -sgn * (wrapprm + (qpos_in[worldid, qadr] - qpos0[worldid % qpos0.shape[0], qadr]))
 
       # wind from the first site, the hinge angle selects the number of turns
-      length_geomgeom, geom_pnt0, geom_pnt1 = util_misc.wrap_spool(
-        site_pnt0, site_pnt1, geom_xpos, geom_xmat, geomsize, wind
-      )
+      length_geomgeom, geom_pnt0, geom_pnt1 = util_misc.wrap_spool(site_pnt0, site_pnt1, geom_xpos, geom_xmat, geomsize, wind)
     else:
       # find wrap object sidesite (if it exists)
       sideid = int(wp.round(wrapprm))
@@ -5402,16 +5326,6 @@ def _spatial_geom_tendon(max_ten_J_rownnz: int, deterministic: bool = False):
   return kernel
 
 
-@wp.func
-def _body_lca(body_parentid: wp.array[int], b0: int, b1: int) -> int:
-  while b0 != b1:
-    if b0 > b1:
-      b0 = body_parentid[b0]
-    else:
-      b1 = body_parentid[b1]
-  return b0
-
-
 @cache_kernel
 def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, deterministic: bool = False):
   module_options = {"enable_backward": False}
@@ -5443,7 +5357,7 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     wrap_geom_adr: wp.array[int],
     wrap_chain_adr: wp.array[int],
     max_wrap_chain: int,
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     # Data in:
     qpos_in: wp.array2d[float],
     xaxis_in: wp.array2d[wp.vec3],
@@ -5473,7 +5387,11 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     tenid = tendon_geom_adr[elementid]
 
     # pulley scaling
-    pulley_scale = wrap_pulley_scale[adr]
+    wrap_prm_id = worldid % wrap_prm.shape[0]
+    pulley_scale = float(1.0)
+    padr = wrap_pulley_adr[adr]
+    if padr >= 0:
+      pulley_scale = math.safe_div(1.0, wrap_prm[wrap_prm_id, padr])
 
     # spool: the drum precedes the idlers
     spool = wrap_type[adr] == WrapType.SPOOL
@@ -5494,11 +5412,11 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     site_pnt0 = site_xpos_in[worldid, site0]
     site_pnt1 = site_xpos_in[worldid, site1]
 
-    # map to the frame of the first cylinder, or of the drum of a spool, whose xy plane contains all
-    # circles
+    # map to an axis-only frame of the first cylinder, or of the drum of a spool, whose xy plane
+    # contains all circles (independent of spin about the cylinder axis)
     geomid0 = wrap_objid[adr]
     xpos = geom_xpos_in[worldid, geomid0]
-    xmat = math.quat_to_mat(geom_xquat_in[worldid, geomid0])
+    xmat = util_misc.axis_frame(math.quat_to_mat(geom_xquat_in[worldid, geomid0])[:, 2])
     xmatT = wp.transpose(xmat)
     p0 = xmatT @ (site_pnt0 - xpos)
     p1 = xmatT @ (site_pnt1 - xpos)
@@ -5518,7 +5436,7 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
       circle[k] = wp.vec3(loc[0], loc[1], radius)
 
       # sidesite projected onto the circle
-      sideid = int(wp.round(wrap_prm[worldid % wrap_prm.shape[0], adr + nspool + k]))
+      sideid = int(wp.round(wrap_prm[wrap_prm_id, adr + nspool + k]))
       side = xmatT @ (site_xpos_in[worldid, sideid] - xpos)
       dif = wp.vec2(side[0], side[1]) - center
       nrm = wp.length(dif)
@@ -5545,6 +5463,7 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     # positive in the direction of the winding angle; otherwise it is paid out and starts at the
     # anchor
     wound = bool(False)
+    o0 = int(0)
     r0 = float(0.0)
     chain_end = end
     dentry = wp.vec2(0.0)
@@ -5609,7 +5528,7 @@ def _spatial_chain_tendon(max_ten_J_rownnz: int, max_wrap_chain: int, determinis
     # planar wrap from the anchor point, unless wound on a drum; a paid out spool keeps the polyline
     # from the center of the drum, so that the sides of the idlers do not change at payout
     if not wound:
-      npath = util_misc.wrap_chain(end, n, circle, poly, 0.0, 0, pre, orient, node, tan_scratch, best, arg, path)
+      npath = util_misc.wrap_chain(end, n, circle, poly, 0.0, o0, pre, orient, node, tan_scratch, best, arg, path)
 
     # unroll the axial coordinate: linear in cumulative planar length
     slope = float(0.0)
@@ -6015,10 +5934,11 @@ def tendon(m: Model, d: Data):
       m.ten_J_rowadr,
       m.ten_J_colind,
       m.wrap_objid,
+      m.wrap_prm,
       m.tendon_site_pair_adr,
       m.wrap_site_pair_adr,
       m.wrap_site_pair_lca,
-      m.wrap_pulley_scale,
+      m.wrap_pulley_adr,
       d.site_xpos,
       d.subtree_com,
       d.cdof,
@@ -6051,7 +5971,7 @@ def tendon(m: Model, d: Data):
       m.tendon_geom_adr,
       m.wrap_geom_adr,
       m.wrap_geom_lca,
-      m.wrap_pulley_scale,
+      m.wrap_pulley_adr,
       d.qpos,
       d.xaxis,
       d.geom_xpos,
@@ -6094,7 +6014,7 @@ def tendon(m: Model, d: Data):
         m.wrap_geom_adr,
         m.wrap_chain_adr,
         m.max_wrap_chain,
-        m.wrap_pulley_scale,
+        m.wrap_pulley_adr,
         d.qpos,
         d.xaxis,
         d.geom_xpos,

@@ -269,7 +269,7 @@ or a helper module imported from the same directory is saved, preserving camera 
 
 When a Python scene also reads base XML files—for example via ``mujoco.MjSpec.from_file('robot.xml')``—pass them via
 ``self.handle.set_model(spec, watch=['robot.xml'])`` so saving those XMLs or their ``<include>`` and mesh assets
-triggers ``reload()`` as well. See `python_scene.py
+triggers ``reload(keep_state=True)`` as well. See `python_scene.py
 <https://github.com/google-deepmind/mujoco/blob/main/python/mujoco/sample/studio/python_scene.py>`__ for a complete
 parametric scene paired with a Dear ImGui control panel.
 
@@ -390,6 +390,9 @@ events to ``ViewerPlugin`` instances in chronological order:
        connected browsers download it in the background, so the later ``ModelEvent`` switches without a download.
    * - ``HotReloadEvent(plugins)``
      - Dispatched between frames when :ref:`hot reload <StudioHotReload>` swaps modified plugin classes.
+   * - ``ReloadStatusEvent(name, status, details)``
+     - Reports how loading or reloading a plugin module or the model file went: ``OK``, ``FAILED``, or
+       ``RESTART_REQUIRED``. Viewer and simulation plugins receive the same statuses.
    * - ``UpdateEvent()``
      - Dispatched every active frame after incoming simulation events and snapshots are applied, to update visuals,
        populate ``viewer.extra_geoms``, prepare GUI data, or upload textures via ``viewer.upload_image``.
@@ -433,6 +436,11 @@ events to ``SimPlugin`` instances in chronological order:
    * - ``HotReloadEvent(plugins)``
      - Dispatched inside ``handle.sync()`` when :ref:`hot reload <StudioHotReload>` swaps modified simulation plugin
        classes.
+   * - ``ReloadStatusEvent(name, status, details)``
+     - Dispatched inside ``handle.sync()`` for each plugin module that was reloaded, failed to reload, or needs a
+       restart, and wherever ``ViewerHandle`` loads a model file or fails to: on startup, UI Reload, file
+       drag-and-drop, and model file hot-reload. Handle it to show these outcomes somewhere other than the Studio
+       Console, for example in a status file that an editor or agent reads.
    * - ``PreStepEvent(model, data)``
      - Dispatched on each ``handle.sync()`` after incoming viewer resets, state overrides, and perturbations are applied
        and before physics advances. Write controls, external forces, or ``model.opt`` edits, or call
@@ -558,8 +566,9 @@ restarting the process:
   pose, UI docking layout, and ``WebViewer`` browser connections—and dispatches ``HotReloadEvent(plugins=...)`` so
   swapped plugins can reconcile state or call ``self.handle.reload()``. Saving the active XML/URDF model file, files
   passed to ``handle.set_model(..., watch=[...])``, or their ``<include>`` and mesh assets automatically triggers
-  ``handle.reload()``.
+  ``handle.reload(keep_state=True)``.
 - **Fixed boundary & error recovery**: Framework modules, ``__main__``, the C++ binary, and the set of registered plugin
   instances are fixed across reloads. Syntax, import, or model compilation errors leave the previous code and model
   running and retry on the next save; exceptions raised by a swapped plugin's handlers are logged once to the Studio
-  Console rather than terminating the loop.
+  Console rather than terminating the loop. Each of these outcomes, and each edit that cannot be applied without a
+  restart, is also dispatched to plugins as a ``ReloadStatusEvent``.

@@ -23,6 +23,7 @@
 
 #include <gtest/gtest.h>
 #include <mujoco/mujoco.h>
+#include "role_transitions.h"
 #include "state_payload.h"
 #include "web_client_websocket.h"
 
@@ -104,6 +105,9 @@ class FakeSessionCallbacks : public Session::Callbacks {
   }
   void ConnectRemoteUi() override { ++connect_ui_calls; }
   void ShutdownRemoteUi() override { ++shutdown_ui_calls; }
+  void OnRoleChanged(SessionRole role) override {
+    role_changes.push_back(role);
+  }
   void SetCameraMode(int mode) override { last_camera_mode = mode; }
 
   int session_accepted_calls = 0;
@@ -113,6 +117,7 @@ class FakeSessionCallbacks : public Session::Callbacks {
   uint32_t last_model_changed_crc = 0;
   int connect_ui_calls = 0;
   int shutdown_ui_calls = 0;
+  std::vector<SessionRole> role_changes;
   int last_camera_mode = -1;
   bool ready_for_payload = true;
 };
@@ -211,8 +216,7 @@ TEST_F(WebClientSessionTest, RosterSettlesClaimingAndGrantProtectsFreshClaim) {
   session_.HandleRemoteUiState(RemoteUiState::kClosedOrError, 1006);
   EXPECT_EQ(callbacks_.connect_ui_calls, 1);
   session_.HandleRemoteUiState(RemoteUiState::kClosedOrError, 1006);
-  ws->PushText(
-      "viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=8");
+  ws->PushText("viewers=1;role=none;queue_pos=0;queue_len=0;max_spectators=8");
   session_.Update();
   EXPECT_EQ(session_.Role(), SessionRole::kClaiming);
   EXPECT_EQ(callbacks_.shutdown_ui_calls, 0);
@@ -389,6 +393,48 @@ TEST_F(WebClientSessionTest, ParsesMaxSpectatorsAndClampsNegativeValues) {
   session_.Update();
   session_.FillView(&view);
   EXPECT_EQ(view.max_spectators, 0);
+}
+
+TEST(SpectatorCameraResolveTest, ResolvesBuiltInAndExactModelNames) {
+  const std::vector<std::string> cams = {"overhead", "wrist_left", "Camera 2"};
+  EXPECT_EQ(ResolveSpectatorCameraMode("tumble", cams), kSpecCamTumble);
+  EXPECT_EQ(ResolveSpectatorCameraMode("wasd", cams), kSpecCamWasd);
+  EXPECT_EQ(ResolveSpectatorCameraMode("free", cams), kSpecCamWasd);
+  EXPECT_EQ(ResolveSpectatorCameraMode("follow", cams), kSpecCamFollow);
+  EXPECT_EQ(ResolveSpectatorCameraMode("controller", cams), kSpecCamFollow);
+
+  EXPECT_EQ(ResolveSpectatorCameraMode("overhead", cams), kSpecCamModelBase);
+  EXPECT_EQ(ResolveSpectatorCameraMode("wrist_left", cams),
+            kSpecCamModelBase + 1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("Camera 2", cams),
+            kSpecCamModelBase + 2);
+
+  // Numeric strings only match if a camera is literally named that string.
+  EXPECT_EQ(ResolveSpectatorCameraMode("0", cams), -1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("2", cams), -1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("missing", cams), -1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("", cams), -1);
+
+  const std::vector<std::string> numeric_named_cams = {"overhead", "0"};
+  EXPECT_EQ(ResolveSpectatorCameraMode("0", numeric_named_cams),
+            kSpecCamModelBase + 1);
+  EXPECT_EQ(ResolveSpectatorCameraMode("1", numeric_named_cams), -1);
+}
+
+TEST_F(WebClientSessionTest, NotifiesOnRoleTransitionsToSpectating) {
+  session_.HandleRemoteUiState(RemoteUiState::kOpen, 0);
+  EXPECT_EQ(callbacks_.role_changes,
+            (std::vector<SessionRole>{SessionRole::kControlling}));
+
+  // Repeated open frames do not re-fire OnRoleChanged.
+  session_.HandleRemoteUiState(RemoteUiState::kOpen, 0);
+  EXPECT_EQ(callbacks_.role_changes.size(), 1u);
+
+  // Releasing control notifies kSpectating immediately.
+  session_.ReleaseControl();
+  EXPECT_EQ(callbacks_.role_changes,
+            (std::vector<SessionRole>{SessionRole::kControlling,
+                                      SessionRole::kSpectating}));
 }
 
 }  // namespace

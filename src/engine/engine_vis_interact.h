@@ -18,31 +18,12 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
-#include <mujoco/mjvisualize.h>
 #include <mujoco/mjtype.h>
+#include <mujoco/mjvisualize.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// transform pose from room to model space
-MJAPI void mjv_room2model(mjtNum* modelpos, mjtNum* modelquat, const mjtNum* roompos,
-                          const mjtNum* roomquat, const mjvScene* scn);
-
-// transform pose from model to room space
-MJAPI void mjv_model2room(mjtNum* roompos, mjtNum* roomquat, const mjtNum* modelpos,
-                          const mjtNum* modelquat, const mjvScene* scn);
-
-// get camera info in model space: average left and right OpenGL cameras
-MJAPI void mjv_cameraInModel(mjtNum* headpos, mjtNum* forward, mjtNum* up,
-                             const mjvScene* scn);
-
-// get camera info in room space: average left and right OpenGL cameras
-MJAPI void mjv_cameraInRoom(mjtNum* headpos, mjtNum* forward, mjtNum* up,
-                            const mjvScene* scn);
-
-// get frustum height at unit distance from camera; average left and right OpenGL cameras
-MJAPI mjtNum mjv_frustumHeight(const mjvScene* scn);
 
 // rotate 3D vec in horizontal plane by angle between (0,1) and (forward_x,forward_y)
 MJAPI void mjv_alignToCamera(mjtNum* res, const mjtNum* vec, const mjtNum* forward);
@@ -69,14 +50,7 @@ MJAPI void mjv_applyPerturbPose(const mjModel* m, mjData* d, const mjvPerturb* p
 // set perturb force,torque in d->xfrc_applied, if selected body is dynamic
 MJAPI void mjv_applyPerturbForce(const mjModel* m, mjData* d, const mjvPerturb* pert);
 
-// return the average of two OpenGL cameras
-MJAPI mjvGLCamera mjv_averageCamera(const mjvGLCamera* cam1, const mjvGLCamera* cam2);
-
-// converts a mjvCamera to a mjvGLCamera
-MJAPI mjvGLCamera mjv_camera2GLCamera(const mjModel* model, const mjData* data,
-                                      const mjvCamera* mjv_camera);
-
-// Select geom, flex or skin with mouse, return bodyid; -1: none selected.
+// select geom, flex or skin with mouse, return bodyid; -1: none selected
 MJAPI int mjv_select(const mjModel* m, const mjData* d, const mjvOption* vopt,
                      mjtNum aspectratio, mjtNum relx, mjtNum rely,
                      const mjvScene* scn, mjtNum selpnt[3],

@@ -29,7 +29,6 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -37,13 +36,13 @@
 #include <mujoco/mjspec.h>
 #include <mujoco/mjtype.h>
 #include <mujoco/mjvisualize.h>
-#include <mujoco/mujoco.h>
 #include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_flexcomp.h"
 #include "user/user_objects.h"
 #include "user/user_util.h"
 #include "xml/xml_base.h"
+#include "xml/xml_shortcut.h"
 #include "xml/xml_util.h"
 #include "tinyxml2.h"
 
@@ -57,79 +56,7 @@ using tinyxml2::XMLText;
 
 //---------------------------------- helper utilities ----------------------------------------------
 
-// GetAttrPtr: overload for scalar and pointer fields
-template <typename T>
-inline auto GetAttrPtr(T& val) -> std::enable_if_t<!std::is_array_v<T>, decltype(&val)> {
-  if constexpr (std::is_pointer_v<T>) {
-    return val;
-  } else {
-    return &val;
-  }
-}
-
-// GetAttrPtr: overload for array fields
-template <typename T, size_t N>
-inline T* GetAttrPtr(T (&arr)[N]) {
-  return arr;
-}
-
-
-// helper class for reading attributes while recording authored bits
-struct Reader {
-  Reader(XMLElement* xml_node, const void* elem) : xml_node_(xml_node), elem_(elem) {}
-
-  template <typename T>
-  int operator()(const char* attr, int len, T& data, bool required = false, bool exact = true) {
-    int res = mjXReader::ReadAttr(xml_node_, attr, len, GetAttrPtr(data), text_, required, exact);
-    if (res) mjs_setAuthored(elem_, &data, 1);
-    return res;
-  }
-
-  template <typename T>
-  bool operator()(const char* attr, T& data, const mjMap* map, int mapsz, bool required = false) {
-    int  map_val_temp;
-    bool res = mjXReader::MapValue(xml_node_, attr, &map_val_temp, map, mapsz, required);
-    if (res) {
-      data = static_cast<T>(map_val_temp);
-      mjs_setAuthored(elem_, &data, 1);
-    }
-    return res;
-  }
-
-  bool operator()(const char* attr, int& data, bool required = false) {
-    bool res = mjXUtil::ReadAttrInt(xml_node_, attr, &data, required);
-    if (res) mjs_setAuthored(elem_, &data, 1);
-    return res;
-  }
-
-  bool operator()(const char* attr, mjString* target) {
-    std::string txt_temp;
-    bool        res = mjXUtil::ReadAttrTxt(xml_node_, attr, txt_temp);
-    if (res) {
-      mjs_setString(target, txt_temp.c_str());
-      mjs_setAuthored(elem_, target, 1);
-    }
-    return res;
-  }
-
-  template <typename T>
-  bool txt(const char* attr, T& target, void (&set_func)(T&, const char*)) {
-    std::string txt_temp;
-    bool        res = mjXUtil::ReadAttrTxt(xml_node_, attr, txt_temp);
-    if (res) {
-      set_func(target, txt_temp.c_str());
-      mjs_setAuthored(elem_, &target, 1);
-    }
-    return res;
-  }
-
-  void set_node(XMLElement* node) { xml_node_ = node; }
-
-  XMLElement* xml_node_;
-  const void* elem_;
-  std::string text_;
-};
-
+// ReadPluginConfigs reads child <config> attributes into plugin p.
 void ReadPluginConfigs(tinyxml2::XMLElement* elem, mjsPlugin* p) {
   std::map<string, string, std::less<> > config_attribs;
 
@@ -158,7 +85,7 @@ void ReadPluginConfigs(tinyxml2::XMLElement* elem, mjsPlugin* p) {
   }
 }
 
-static void UpdateString(string& psuffix, int count, int i) {
+void UpdateString(string& psuffix, int count, int i) {
   int    ndigits  = std::to_string(count).length();
   string i_string = std::to_string(i);
   string prefix   = "";
@@ -201,7 +128,7 @@ void mjXReader::PrintSchema(std::stringstream& str, bool html, bool pad) {
 
 
 // main entry point for XML parser
-//  mjCModel is allocated here; caller is responsible for deallocation
+//  populates the spec supplied via SetModel
 void mjXReader::Parse(XMLElement* root, const mjVFS* vfs) {
   // check schema
   const mjXSchema& schema = Schema();
@@ -226,113 +153,56 @@ void mjXReader::Parse(XMLElement* root, const mjVFS* vfs) {
     mjs_setString(spec->comment, "");
   }
 
+  auto for_each = [&](const char* tag, auto&& fn) {
+    for (XMLElement* section = FirstChildElement(root, tag); section;
+         section             = NextSiblingElement(section, tag)) {
+      fn(section);
+    }
+  };
+
   //------------------- parse MuJoCo sections embedded in all XML formats
-
-  for (XMLElement* section = FirstChildElement(root, "compiler"); section;
-       section             = NextSiblingElement(section, "compiler")) {
-    Compiler(section, spec);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "option"); section;
-       section             = NextSiblingElement(section, "option")) {
-    Option(section, spec, &spec->option);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "size"); section;
-       section             = NextSiblingElement(section, "size")) {
-    Size(section, spec);
-  }
+  for_each("compiler", [&](XMLElement* s) { Compiler(s, spec); });
+  for_each("option", [&](XMLElement* s) { Option(s, spec, &spec->option); });
+  for_each("size", [&](XMLElement* s) { Size(s, spec); });
 
   //------------------ parse MJCF-specific sections
-
-  for (XMLElement* section = FirstChildElement(root, "visual"); section;
-       section             = NextSiblingElement(section, "visual")) {
-    Visual(section);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "statistic"); section;
-       section             = NextSiblingElement(section, "statistic")) {
-    Statistic(section);
-  }
+  for_each("visual", [&](XMLElement* s) { Visual(s); });
+  for_each("statistic", [&](XMLElement* s) { Statistic(s); });
 
   readingdefaults = true;
-  for (XMLElement* section = FirstChildElement(root, "default"); section;
-       section             = NextSiblingElement(section, "default")) {
-    Default(section, nullptr, vfs);
-  }
+  for_each("default", [&](XMLElement* s) { Default(s, nullptr, vfs); });
   readingdefaults = false;
 
-  for (XMLElement* section = FirstChildElement(root, "extension"); section;
-       section             = NextSiblingElement(section, "extension")) {
-    Extension(section);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "custom"); section;
-       section             = NextSiblingElement(section, "custom")) {
-    Custom(section);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "asset"); section;
-       section             = NextSiblingElement(section, "asset")) {
-    Asset(section, vfs);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "contact"); section;
-       section             = NextSiblingElement(section, "contact")) {
-    Contact(section);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "deformable"); section;
-       section             = NextSiblingElement(section, "deformable")) {
-    Deformable(section, vfs);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "equality"); section;
-       section             = NextSiblingElement(section, "equality")) {
-    Equality(section);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "tendon"); section;
-       section             = NextSiblingElement(section, "tendon")) {
-    Tendon(section);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "actuator"); section;
-       section             = NextSiblingElement(section, "actuator")) {
-    Actuator(section);
-  }
-
-  for (XMLElement* section = FirstChildElement(root, "sensor"); section;
-       section             = NextSiblingElement(section, "sensor")) {
-    Sensor(section);
-  }
+  for_each("extension", [&](XMLElement* s) { Extension(s); });
+  for_each("custom", [&](XMLElement* s) { Custom(s); });
+  for_each("asset", [&](XMLElement* s) { Asset(s, vfs); });
+  for_each("contact", [&](XMLElement* s) { Contact(s); });
+  for_each("deformable", [&](XMLElement* s) { Deformable(s, vfs); });
+  for_each("equality", [&](XMLElement* s) { Equality(s); });
+  for_each("tendon", [&](XMLElement* s) { Tendon(s); });
+  for_each("actuator", [&](XMLElement* s) { Actuator(s); });
+  for_each("sensor", [&](XMLElement* s) { Sensor(s); });
 
   // set deepcopy flag to true to copy child specs during attach calls
   mjs_setDeepCopy(spec, true);
-
-  for (XMLElement* section = FirstChildElement(root, "worldbody"); section;
-       section             = NextSiblingElement(section, "worldbody")) {
-    Body(section, mjs_findBody(spec, "world"), nullptr, vfs);
-  }
+  for_each("worldbody", [&](XMLElement* s) { Body(s, mjs_findBody(spec, "world"), nullptr, vfs); });
 
   // set deepcopy flag to false to disable copying during attach in all future calls
   mjs_setDeepCopy(spec, false);
 
   // keyframes describe the complete model, so they are parsed after the kinematic tree: the
   // attachments and deletions which expand a replicate would store and copy them as they go
-  for (XMLElement* section = FirstChildElement(root, "keyframe"); section;
-       section             = NextSiblingElement(section, "keyframe")) {
-    Keyframe(section);
-  }
+  for_each("keyframe", [&](XMLElement* s) { Keyframe(s); });
 }
 
 
 // compiler section parser
 void mjXReader::Compiler(XMLElement* section, mjSpec* s) {
-  Reader read(section, s);
-
   // strippath is stored on the spec, not the compiler options
-  read("strippath", s->strippath, bool_map, 2);
+  if (int n = 0; MapValue(section, "strippath", &n, bool_map, 2)) {
+    s->strippath = (n == 1);
+    mjs_setAuthored(s, &s->strippath, 1);
+  }
 
   // global coordinates are no longer supported
   if (int n = 0; MapValue(section, "coordinate", &n, coordinate_map, 2)) {
@@ -342,9 +212,9 @@ void mjXReader::Compiler(XMLElement* section, mjSpec* s) {
                      "load and save them in MuJoCo 2.3.3 or older");
     }
   }
-  if (ReadAttrTxt(section, "assetdir", read.text_)) {
-    mjs_setString(s->compiler.meshdir, read.text_.c_str());
-    mjs_setString(s->compiler.texturedir, read.text_.c_str());
+  if (string assetdir; ReadAttrTxt(section, "assetdir", assetdir)) {
+    mjs_setString(s->compiler.meshdir, assetdir.c_str());
+    mjs_setString(s->compiler.texturedir, assetdir.c_str());
   }
   // mechanical attributes; meshdir/texturedir override assetdir above
   ReadAttrTableCore(section,
@@ -368,8 +238,6 @@ void mjXReader::Compiler(XMLElement* section, mjSpec* s) {
 
 // option section parser
 void mjXReader::Option(XMLElement* section, mjSpec* s, mjOption* opt) {
-  Reader read(section, s);
-
   // mechanical attributes
   ReadAttrTableCore(section,
                     opt,
@@ -379,72 +247,45 @@ void mjXReader::Option(XMLElement* section, mjSpec* s, mjOption* opt) {
                     /*authored=*/s);
 
   // actuatorgroupdisable
-  constexpr int num_bitflags = 31;
-  int           disabled_act_groups[num_bitflags];
-  int num_found = read("actuatorgroupdisable", num_bitflags, disabled_act_groups, false, false);
+  int    disabled_act_groups[kNumActuatorGroups];
+  string text;
+  int    num_found = ReadAttr(section,
+                              "actuatorgroupdisable",
+                              kNumActuatorGroups,
+                              disabled_act_groups,
+                              text,
+                              false,
+                              false);
   for (int i = 0; i < num_found; i++) {
     int group = disabled_act_groups[i];
     if (group < 0) {
       throw mjXError(section, "disabled actuator group value must be non-negative");
     }
-    if (group > num_bitflags - 1) {
+    if (group > kNumActuatorGroups - 1) {
       throw mjXError(section, "disabled actuator group value cannot exceed 30");
     }
     opt->disableactuator        |= (1 << group);
     s->authored.disableactuator |= (1 << group);
   }
 
-  // read disable sub-element
+  // read flag sub-element (disable and enable flags)
   XMLElement* elem = FindSubElem(section, "flag");
   if (elem) {
     int n = 0;
-#define READDSBL(NAME, MASK)                                \
-  if (MapValue(elem, NAME, &n, enable_map, 2)) {            \
-    opt->disableflags        ^= (opt->disableflags & MASK); \
-    opt->disableflags        |= (n ? 0 : MASK);             \
-    s->authored.disableflags |= MASK;                       \
-  }
-    // clang-format off
-    READDSBL("constraint",   mjDSBL_CONSTRAINT)
-    READDSBL("equality",     mjDSBL_EQUALITY)
-    READDSBL("frictionloss", mjDSBL_FRICTIONLOSS)
-    READDSBL("limit",        mjDSBL_LIMIT)
-    READDSBL("contact",      mjDSBL_CONTACT)
-    READDSBL("spring",       mjDSBL_SPRING)
-    READDSBL("damper",       mjDSBL_DAMPER)
-    READDSBL("gravity",      mjDSBL_GRAVITY)
-    READDSBL("clampctrl",    mjDSBL_CLAMPCTRL)
-    READDSBL("warmstart",    mjDSBL_WARMSTART)
-    READDSBL("filterparent", mjDSBL_FILTERPARENT)
-    READDSBL("actuation",    mjDSBL_ACTUATION)
-    READDSBL("refsafe",      mjDSBL_REFSAFE)
-    READDSBL("sensor",       mjDSBL_SENSOR)
-    READDSBL("midphase",     mjDSBL_MIDPHASE)
-    READDSBL("eulerdamp",    mjDSBL_EULERDAMP)
-    READDSBL("autoreset",    mjDSBL_AUTORESET)
-    READDSBL("nativeccd",    mjDSBL_NATIVECCD)
-    READDSBL("island",       mjDSBL_ISLAND)
-    READDSBL("multiccd",     mjDSBL_MULTICCD)
-    // clang-format on
-#undef READDSBL
-
-#define READENBL(NAME, MASK)                              \
-  if (MapValue(elem, NAME, &n, enable_map, 2)) {          \
-    opt->enableflags        ^= (opt->enableflags & MASK); \
-    opt->enableflags        |= (n ? MASK : 0);            \
-    s->authored.enableflags |= MASK;                      \
-  }
-    // clang-format off
-    READENBL("override",    mjENBL_OVERRIDE)
-    READENBL("energy",      mjENBL_ENERGY)
-    READENBL("fwdinv",      mjENBL_FWDINV)
-    READENBL("invdiscrete", mjENBL_INVDISCRETE)
-    READENBL("sleep",       mjENBL_SLEEP)
-    READENBL("diagexact",   mjENBL_DIAGEXACT)
-    READENBL("ipc",         mjENBL_IPC)
-    READENBL("speculative", mjENBL_SPECULATIVE)
-    // clang-format on
-#undef READENBL
+    for (const mjMap& flag : kDisableFlags) {
+      if (MapValue(elem, flag.key, &n, enable_map, 2)) {
+        opt->disableflags        &= ~flag.value;
+        opt->disableflags        |= (n ? 0 : flag.value);
+        s->authored.disableflags |= flag.value;
+      }
+    }
+    for (const mjMap& flag : kEnableFlags) {
+      if (MapValue(elem, flag.key, &n, enable_map, 2)) {
+        opt->enableflags        &= ~flag.value;
+        opt->enableflags        |= (n ? flag.value : 0);
+        s->authored.enableflags |= flag.value;
+      }
+    }
   }
 }
 
@@ -524,7 +365,7 @@ void mjXReader::Size(XMLElement* section, mjSpec* s) {
     }();
 
     if (memory.has_value()) {
-      if (*memory / sizeof(mjtNum) > std::numeric_limits<std::size_t>::max()) {
+      if (*memory > static_cast<std::size_t>(std::numeric_limits<mjtSize>::max())) {
         throw mjXError(section, "%s", err_msg);
       }
       s->memory = *memory;
@@ -618,10 +459,10 @@ void mjXReader::OneFlex(XMLElement* elem, mjsFlex* flex) {
   if (elasticity) {
     ReadAttrTable(elasticity, flex, flex->element, kElasticityAttrs, kElasticityAttrsN);
 
-    // a single yield strain is also the bending yield strain of non-interpolated 2D flexes
+    // a single yield strain is also the bending yield strain of non-interpolated 1D and 2D flexes
     if (ReadAttr(elasticity, "yield", 2, flex->stressyield, text, false, false) == 1) {
-      bool shell           = flex->dim == 2 && flex->nodebody->empty();
-      flex->stressyield[1] = shell ? flex->stressyield[0] : 0;
+      bool has_bend        = (flex->dim == 1 || flex->dim == 2) && flex->nodebody->empty();
+      flex->stressyield[1] = has_bend ? flex->stressyield[0] : 0;
     }
   }
 
@@ -766,17 +607,9 @@ void mjXReader::OneTexture(XMLElement* elem, mjsTexture* texture, const mjVFS* v
   }
 
   // separate files
-  std::vector<string> cubefiles(6);
-  std::vector<string> cubefile_names =
-      {"fileright", "fileleft", "fileup", "filedown", "filefront", "fileback"};
-  for (int i = 0; i < cubefiles.size(); i++) {
-    auto maybe_file = ReadAttrFile(elem, cubefile_names[i].c_str(), vfs, TextureDir());
-    if (maybe_file.has_value()) {
-      cubefiles[i] = maybe_file.value().Str();
-    } else {
-      cubefiles[i] = "";
-    }
-    mjs_setInStringVec(texture->cubefiles, i, cubefiles[i].c_str());
+  for (int i = 0; i < static_cast<int>(std::size(kCubeFileAttrs)); i++) {
+    auto maybe_file = ReadAttrFile(elem, kCubeFileAttrs[i], vfs, TextureDir());
+    mjs_setInStringVec(texture->cubefiles, i, maybe_file ? maybe_file->c_str() : "");
   }
 
   // write error info
@@ -901,7 +734,6 @@ void mjXReader::OneLight(XMLElement* elem, mjsLight* light) {
 }
 
 
-// pair element parser
 // read the mechanical attributes of an element, driven by its generated rows
 void mjXReader::ReadAttrTable(
     XMLElement* elem, void* obj, mjsElement* el, const mjXAttr* rows, int nrow) {
@@ -1049,6 +881,7 @@ void mjXReader::ReadAttrTableCore(XMLElement*    elem,
 }
 
 
+// pair element parser
 void mjXReader::OnePair(XMLElement* elem, mjsPair* pair) {
   ReadAttrTable(elem, pair, pair->element, kPairAttrs, kPairAttrsN);
 
@@ -1140,7 +973,6 @@ void mjXReader::OneEquality(XMLElement* elem, mjsEquality* equality) {
       case mjEQ_DISTANCE:
         throw mjXError(elem,
                        "support for distance equality constraints was removed in MuJoCo 2.2.2");
-        break;
 
       default:  // SHOULD NOT OCCUR
         throw mjXError(elem, "unrecognized equality constraint type");
@@ -1226,29 +1058,22 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
   ReadAttrTable(elem, actuator, actuator->element, rows, nrow);
 
   // transmission target and type
-  if (ReadAttrTxt(elem, "joint", target)) {
-    mjs_setString(actuator->target, target.c_str());
-    actuator->trntype = mjTRN_JOINT;
-  }
-  if (ReadAttrTxt(elem, "jointinparent", target)) {
-    mjs_setString(actuator->target, target.c_str());
-    actuator->trntype = mjTRN_JOINTINPARENT;
-  }
-  if (ReadAttrTxt(elem, "tendon", target)) {
-    mjs_setString(actuator->target, target.c_str());
-    actuator->trntype = mjTRN_TENDON;
-  }
-  if (ReadAttrTxt(elem, "cranksite", target)) {
-    mjs_setString(actuator->target, target.c_str());
-    actuator->trntype = mjTRN_SLIDERCRANK;
-  }
-  if (ReadAttrTxt(elem, "site", target)) {
-    mjs_setString(actuator->target, target.c_str());
-    actuator->trntype = mjTRN_SITE;
-  }
-  if (ReadAttrTxt(elem, "body", target)) {
-    mjs_setString(actuator->target, target.c_str());
-    actuator->trntype = mjTRN_BODY;
+  static constexpr struct {
+    const char* attr;
+    mjtTrn      trn;
+  } kTargets[] = {
+      {"joint",         mjTRN_JOINT        },
+      {"jointinparent", mjTRN_JOINTINPARENT},
+      {"tendon",        mjTRN_TENDON       },
+      {"cranksite",     mjTRN_SLIDERCRANK  },
+      {"site",          mjTRN_SITE         },
+      {"body",          mjTRN_BODY         },
+  };
+  for (const auto& t : kTargets) {
+    if (ReadAttrTxt(elem, t.attr, target)) {
+      mjs_setString(actuator->target, target.c_str());
+      actuator->trntype = t.trn;
+    }
   }
   // slidercrank-specific parameters
   int r1 = ReadAttr(elem, "cranklength", 1, &actuator->cranklength, text);
@@ -1301,6 +1126,15 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
       s.has_dampratio = dr;
     }
 
+    auto sync_inheritrange = [&](bool has_inherit, bool has_range, double range[2]) {
+      if (has_range && !has_inherit) {
+        s.inheritrange = 0;
+      } else if (has_inherit && s.inheritrange > 0 && !has_range) {
+        range[0] = 0;
+        range[1] = 0;
+      }
+    };
+
     switch (acttype) {
       case mjACTUATOR_POSITION:
       case mjACTUATOR_INTVELOCITY: {
@@ -1308,13 +1142,10 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
         bool has_inherit = ReadAttr(elem, "inheritrange", 1, &s.inheritrange, text);
         bool has_range =
             elem->Attribute(acttype == mjACTUATOR_POSITION ? "ctrlrange" : "actrange") != nullptr;
-        if (has_range && !has_inherit) {
-          s.inheritrange = 0;
-        } else if (has_inherit && s.inheritrange > 0 && !has_range) {
-          double* range = acttype == mjACTUATOR_POSITION ? actuator->ctrlrange : actuator->actrange;
-          range[0]      = 0;
-          range[1]      = 0;
-        }
+        sync_inheritrange(
+            has_inherit,
+            has_range,
+            acttype == mjACTUATOR_POSITION ? actuator->ctrlrange : actuator->actrange);
         if (ReadAttr(elem, "timeconst", 1, s.timeconst, text)) { s.has_timeconst = true; }
         break;
       }
@@ -1332,12 +1163,7 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
         // posrange is an alias of ctrlrange (the position-setpoint input)
         bool has_posrange = ReadAttr(elem, "posrange", 2, actuator->ctrlrange, text) ||
                             elem->Attribute("ctrlrange") != nullptr;
-        if (has_posrange && !has_inherit) {
-          s.inheritrange = 0;
-        } else if (has_inherit && s.inheritrange > 0 && !has_posrange) {
-          actuator->ctrlrange[0] = 0;
-          actuator->ctrlrange[1] = 0;
-        }
+        sync_inheritrange(has_inherit, has_posrange, actuator->ctrlrange);
         break;
       }
       case mjACTUATOR_CYLINDER:
@@ -1481,8 +1307,9 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
     ReadAttr(elasticity, "damping", 1, &dflex.damping, text);
     ReadAttr(elasticity, "thickness", 1, &dflex.thickness, text);
     if (ReadAttr(elasticity, "yield", 2, dflex.stressyield, text, false, false) == 1) {
-      dflex.stressyield[1] = dflex.stressyield[0];  // reset in Make() if not a 2D shell
-      fcomp.yield_single   = true;
+      dflex.stressyield[1] =
+          dflex.stressyield[0];  // reset in Make() if not a 1D/2D non-interp flex
+      fcomp.yield_single = true;
     }
     MapValue(elasticity, "elastic2d", &dflex.elastic2d, elastic2d_map, 4);
     MapValue(elasticity, "section", &dflex.section, flexsection_map, flexsection_sz);
@@ -1504,23 +1331,22 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
     MapValue(cont, "selfcollide", &dflex.selfcollide, flexself_map, 5);
     if (MapValue(cont, "passive", &n, bool_map, 2)) { dflex.passive = (n == 1); }
     ReadAttrInt(cont, "activelayers", &dflex.activelayers);
+    ReadAttr(cont, "adhesion", 1, &dflex.adhesion, text);
+    MapValue(cont, "adhesionside", &dflex.adhesionside, adhesionside_map, adhesionside_sz);
   }
 
   // pin
   XMLElement* epin = FirstChildElement(elem, "pin");
   while (epin) {
-    auto id = ReadAttrVec<int>(epin, "id");
-    if (id.has_value()) { fcomp.pinid.insert(fcomp.pinid.end(), id->begin(), id->end()); }
-    auto range = ReadAttrVec<int>(epin, "range");
-    if (range.has_value()) {
-      fcomp.pinrange.insert(fcomp.pinrange.end(), range->begin(), range->end());
-    }
-    auto grid = ReadAttrVec<int>(epin, "grid");
-    if (grid.has_value()) { fcomp.pingrid.insert(fcomp.pingrid.end(), grid->begin(), grid->end()); }
-    auto gridrange = ReadAttrVec<int>(epin, "gridrange");
-    if (gridrange.has_value()) {
-      fcomp.pingridrange.insert(fcomp.pingridrange.end(), gridrange->begin(), gridrange->end());
-    }
+    auto append_ints = [&](const char* attr, std::vector<int>& dst) {
+      if (auto vals = ReadAttrVec<int>(epin, attr)) {
+        dst.insert(dst.end(), vals->begin(), vals->end());
+      }
+    };
+    append_ints("id", fcomp.pinid);
+    append_ints("range", fcomp.pinrange);
+    append_ints("grid", fcomp.pingrid);
+    append_ints("gridrange", fcomp.pingridrange);
 
     // advance
     epin = NextSiblingElement(epin, "pin");
@@ -1681,7 +1507,7 @@ void mjXReader::Extension(XMLElement* section) {
           mjs_setString(p->info, ("line " + std::to_string(elem->GetLineNum())).c_str());
           ReadAttrTxt(child, "name", name, /* required = */ true);
           mjs_setString(p->name, name.c_str());
-          if (!p->name) { throw mjXError(child, "plugin instance must have a name"); }
+          if (p->name->empty()) { throw mjXError(child, "plugin instance must have a name"); }
           ReadPluginConfigs(child, p);
         }
         child = NextSiblingElement(child);
@@ -2101,6 +1927,23 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
   vector<BodyFrame> stack;
   stack.push_back({FirstChildElement(section), body, frame});
 
+  auto check_joint_parent = [&](XMLElement* e) {
+    // no joints allowed in world body
+    if (mjs_getId(body->element) == 0) { throw mjXError(e, "World body cannot have joints"); }
+    // joints would be replicated into the parent body
+    if (replicate_body && body == replicate_body) {
+      throw mjXError(e, "joint cannot be a direct child of replicate");
+    }
+  };
+  auto read_childclass = [&](XMLElement* e, string* out = nullptr) -> const mjsDefault* {
+    string classname;
+    if (!ReadAttrTxt(e, "childclass", classname)) { return nullptr; }
+    const mjsDefault* childdef = mjs_findDefault(spec, classname.c_str());
+    if (!childdef) { throw mjXError(e, "unknown default childclass"); }
+    if (out) { *out = std::move(classname); }
+    return childdef;
+  };
+
   // iterate over sub-elements; attributes set while parsing parent body
   while (!stack.empty()) {
     XMLElement* elem = stack.back().elem;
@@ -2136,13 +1979,7 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
 
     // joint sub-element
     else if (name == "joint") {
-      // no joints allowed in world body
-      if (mjs_getId(body->element) == 0) { throw mjXError(elem, "World body cannot have joints"); }
-
-      // joints would be replicated into the parent body
-      if (replicate_body && body == replicate_body) {
-        throw mjXError(elem, "joint cannot be a direct child of replicate");
-      }
+      check_joint_parent(elem);
 
       // create joint and parse
       mjsJoint* joint = mjs_addJoint(body, def);
@@ -2152,13 +1989,7 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
 
     // freejoint sub-element
     else if (name == "freejoint") {
-      // no joints allowed in world body
-      if (mjs_getId(body->element) == 0) { throw mjXError(elem, "World body cannot have joints"); }
-
-      // joints would be replicated into the parent body
-      if (replicate_body && body == replicate_body) {
-        throw mjXError(elem, "joint cannot be a direct child of replicate");
-      }
+      check_joint_parent(elem);
 
       // create free joint without defaults
       mjsJoint* joint = mjs_addFreeJoint(body);
@@ -2168,9 +1999,9 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
       mjs_setDefault(joint->element, def);
 
       // read attributes
-      string name;
-      if (ReadAttrTxt(elem, "name", name)) {
-        if (mjs_setName(joint->element, name.c_str())) {
+      string joint_name;
+      if (ReadAttrTxt(elem, "name", joint_name)) {
+        if (mjs_setName(joint->element, joint_name.c_str())) {
           throw mjXError(elem, "%s", mjs_getError(spec));
         }
       }
@@ -2224,10 +2055,8 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
     // frame sub-element
     else if (name == "frame") {
       // read childdef
-      bool has_childclass = ReadAttrTxt(elem, "childclass", text);
-
-      const mjsDefault* childdef = has_childclass ? mjs_findDefault(spec, text.c_str()) : nullptr;
-      if (has_childclass && !childdef) { throw mjXError(elem, "unknown default childclass"); }
+      string            childclass;
+      const mjsDefault* childdef = read_childclass(elem, &childclass);
 
       // create frame
       mjsFrame* pframe = mjs_addFrame(body, frame);
@@ -2235,15 +2064,13 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
       mjs_setDefault(pframe->element, childdef ? childdef : def);
 
       // read attributes
-      string name, childclass;
-      if (ReadAttrTxt(elem, "name", name)) {
-        if (mjs_setName(pframe->element, name.c_str())) {
+      string frame_name;
+      if (ReadAttrTxt(elem, "name", frame_name)) {
+        if (mjs_setName(pframe->element, frame_name.c_str())) {
           throw mjXError(elem, "%s", mjs_getError(spec));
         }
       }
-      if (ReadAttrTxt(elem, "childclass", childclass)) {
-        mjs_setString(pframe->childclass, childclass.c_str());
-      }
+      if (childdef) { mjs_setString(pframe->childclass, childclass.c_str()); }
       ReadAttr(elem, "pos", 3, pframe->pos, text);
       ReadQuat(elem, "quat", pframe->quat, text);
       ReadAlternative(elem, pframe->alt);
@@ -2279,10 +2106,7 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
       mjs_resolveOrientation(rotation, spec->compiler.degree, spec->compiler.eulerseq, &alt);
 
       // read childdef
-      bool has_childclass = ReadAttrTxt(elem, "childclass", text);
-
-      const mjsDefault* childdef = has_childclass ? mjs_findDefault(spec, text.c_str()) : nullptr;
-      if (has_childclass && !childdef) { throw mjXError(elem, "unknown default childclass"); }
+      const mjsDefault* childdef = read_childclass(elem);
 
       // create subtree
       mjsBody* subtree = mjs_addBody(body, childdef);
@@ -2334,10 +2158,8 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
     // body sub-element
     else if (name == "body") {
       // read childdef
-      bool has_childclass = ReadAttrTxt(elem, "childclass", text);
-
-      const mjsDefault* childdef = has_childclass ? mjs_findDefault(spec, text.c_str()) : nullptr;
-      if (has_childclass && !childdef) { throw mjXError(elem, "unknown default childclass"); }
+      string            childclass;
+      const mjsDefault* childdef = read_childclass(elem, &childclass);
 
       // create child body
       mjsBody* child = mjs_addBody(body, childdef);
@@ -2349,10 +2171,7 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
 
       // mechanical attributes
       ReadAttrTable(elem, child, child->element, kBodyAttrs, kBodyAttrsN);
-      string childclass;
-      if (ReadAttrTxt(elem, "childclass", childclass)) {
-        mjs_setString(child->childclass, childclass.c_str());
-      }
+      if (childdef) { mjs_setString(child->childclass, childclass.c_str()); }
 
       // orientation alternatives
       ReadQuat(elem, "quat", child->quat, text);
@@ -2528,10 +2347,6 @@ void mjXReader::Deformable(XMLElement* section, const mjVFS* vfs) {
     // get sub-element name
     name = elem->Value();
 
-    // get class if specified, otherwise use default0
-    const mjsDefault* def = GetClass(elem);
-    if (!def) { def = mjs_getSpecDefault(spec); }
-
     // flex sub-element
     if (name == "flex") {
       // create flex and parse
@@ -2575,7 +2390,6 @@ void mjXReader::Tendon(XMLElement* section) {
       // get wrap type
       string   type = sub->Value();
       mjsWrap* wrap;
-      ;
 
       // read attributes depending on type
       if (type == "site") {
@@ -2640,6 +2454,26 @@ void mjXReader::Actuator(XMLElement* section) {
 
 // sensor section parser
 void mjXReader::Sensor(XMLElement* section) {
+  auto read_ordered_mask = [](XMLElement* e, const mjMap* map, int nbits, int default_bit) {
+    std::vector<int> keys(nbits);
+    int              nkeys = MapValues(e, "data", keys.data(), map, nbits);
+    if (!nkeys) { return 1 << default_bit; }
+    int dataspec = 1 << keys[0];
+    // check ordering while adding bits to dataspec
+    for (int i = 1; i < nkeys; ++i) {
+      if (keys[i] <= keys[i - 1]) {
+        string correct_order;
+        for (int j = 0; j < nbits; ++j) {
+          correct_order += map[j].key;
+          if (j < nbits - 1) { correct_order += ", "; }
+        }
+        throw mjXError(e, "data attributes must be in order: %s", correct_order.c_str());
+      }
+      dataspec |= 1 << keys[i];
+    }
+    return dataspec;
+  };
+
   int         n;
   XMLElement* elem = FirstChildElement(section);
   while (elem) {
@@ -2651,7 +2485,6 @@ void mjXReader::Sensor(XMLElement* section) {
     // mechanical attributes shared by all sensor types
     ReadAttrTable(elem, sensor, sensor->element, kSensorBaseAttrs, kSensorBaseAttrsN);
 
-    // common robotic sensors, attached to a site
     // sensors fully described by the schema: constants and references
     bool dispatched = false;
     for (int i = 0; i < kSensorDispatchN; i++) {
@@ -2669,27 +2502,7 @@ void mjXReader::Sensor(XMLElement* section) {
       sensor->objtype = use_site ? mjOBJ_SITE : mjOBJ_CAMERA;
 
       // process data specification (intprm[0])
-      std::vector<int> raydata(mjNRAYDATA);
-
-      int dataspec = 1 << mjRAYDATA_DIST;
-      int nkeys    = MapValues(elem, "data", raydata.data(), raydata_map, mjNRAYDATA);
-      if (nkeys) {
-        dataspec = 1 << raydata[0];
-
-        // check ordering while adding bits to dataspec
-        for (int i = 1; i < nkeys; ++i) {
-          if (raydata[i] <= raydata[i - 1]) {
-            std::string correct_order;
-            for (int j = 0; j < mjNRAYDATA; ++j) {
-              correct_order += raydata_map[j].key;
-              if (j < mjNRAYDATA - 1) correct_order += ", ";
-            }
-            throw mjXError(elem, "data attributes must be in order: %s", correct_order.c_str());
-          }
-          dataspec |= 1 << raydata[i];
-        }
-      }
-      sensor->intprm[0] = dataspec;
+      sensor->intprm[0] = read_ordered_mask(elem, raydata_map, mjNRAYDATA, mjRAYDATA_DIST);
     } else if (type == "distance" || type == "normal" || type == "fromto") {
       bool has_body1 = ReadAttrTxt(elem, "body1", objname);
       bool has_site1 = ReadAttrTxt(elem, "site1", objname);
@@ -2739,26 +2552,7 @@ void mjXReader::Sensor(XMLElement* section) {
       }
 
       // process data specification (intprm[0])
-      int              dataspec = 1 << mjCONDATA_FOUND;
-      std::vector<int> condata(mjNCONDATA);
-      int              nkeys = MapValues(elem, "data", condata.data(), condata_map, mjNCONDATA);
-      if (nkeys) {
-        dataspec = 1 << condata[0];
-
-        // check ordering while adding bits to dataspec
-        for (int i = 1; i < nkeys; ++i) {
-          if (condata[i] <= condata[i - 1]) {
-            std::string correct_order;
-            for (int j = 0; j < mjNCONDATA; ++j) {
-              correct_order += condata_map[j].key;
-              if (j < mjNCONDATA - 1) correct_order += ", ";
-            }
-            throw mjXError(elem, "data attributes must be in order: %s", correct_order.c_str());
-          }
-          dataspec |= 1 << condata[i];
-        }
-      }
-      sensor->intprm[0] = dataspec;
+      sensor->intprm[0] = read_ordered_mask(elem, condata_map, mjNCONDATA, mjCONDATA_FOUND);
 
       // reduction type (intprm[1])
       sensor->intprm[1] = 0;
@@ -2784,10 +2578,7 @@ void mjXReader::Sensor(XMLElement* section) {
       if (MapValue(elem, "datatype", &n, datatype_map, datatype_sz)) {
         sensor->datatype = (mjtDataType)n;
       }
-    }
-
-    // tactile sensor
-    if (type == "tactile") {
+    } else if (type == "tactile") {
       sensor->type    = mjSENS_TACTILE;
       sensor->reftype = mjOBJ_GEOM;
       ReadAttrTxt(elem, "geom", refname, /*required=*/true);
@@ -2795,10 +2586,7 @@ void mjXReader::Sensor(XMLElement* section) {
       // associate the sensor with a mesh
       sensor->objtype = mjOBJ_MESH;
       ReadAttrTxt(elem, "mesh", objname, /*required=*/true);
-      mjs_setString(sensor->objname, objname.c_str());
-    }
-
-    else if (type == "plugin") {
+    } else if (type == "plugin") {
       sensor->type = mjSENS_PLUGIN;
       OnePlugin(elem, &sensor->plugin);
       ReadAttrTxt(elem, "objtype", text);
@@ -2867,9 +2655,7 @@ const mjsDefault* mjXReader::GetClass(XMLElement* section) {
   if (!ReadAttrTxt(section, "class", text)) { return nullptr; }
 
   const mjsDefault* def = mjs_findDefault(spec, text.c_str());
-  if (!def) {
-    throw mjXError(section, string("unknown default class name '" + text + "'").c_str());
-  }
+  if (!def) { throw mjXError(section, "unknown default class name '%s'", text.c_str()); }
   return def;
 }
 

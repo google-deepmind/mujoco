@@ -1911,5 +1911,140 @@ TEST_F(MjvSceneTest, OptionOffsetShiftsGeomsLightsFlexAndSkin) {
 
   FreeSceneObjects();
 }
+
+TEST_F(MjvSceneTest, CatenaryHorizontalSpacingIsUniform) {
+  const mjtNum x0[3] = {0, 0, 1};
+  const mjtNum x1[3] = {1, 0, 1};
+  const mjtNum grav[3] = {0, 0, -9.81};
+  constexpr int kN = 5;
+  mjtNum pts[3 * kN] = {};
+  ASSERT_EQ(mjv_catenary(x0, x1, grav, 2.0, pts, kN), kN);
+  for (int i = 0; i < kN; ++i) {
+    EXPECT_MJTNUM_EQ(pts[3 * i], static_cast<mjtNum>(i) / (kN - 1));
+  }
+}
+
+TEST_F(MjvSceneTest, CameraFrameNullForwardComputesHeadpos) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body pos="1 2 3">
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  mjvCamera cam;
+  mjv_defaultCamera(&cam);
+  cam.type = mjCAMERA_FREE;
+  cam.lookat[0] = 0.5;
+  cam.lookat[1] = -1.0;
+  cam.lookat[2] = 2.0;
+  cam.distance = 4.0;
+  cam.azimuth = 30.0;
+  cam.elevation = -20.0;
+
+  mjtNum expected[3], forward[3], actual[3];
+  mjv_cameraFrame(expected, forward, nullptr, nullptr, nullptr, &cam);
+  mjv_cameraFrame(actual, nullptr, nullptr, nullptr, nullptr, &cam);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(actual[i], expected[i]);
+  }
+
+  cam.type = mjCAMERA_TRACKING;
+  cam.trackbodyid = 1;
+  mjv_cameraFrame(expected, forward, nullptr, nullptr, data.get(), &cam);
+  mjv_cameraFrame(actual, nullptr, nullptr, nullptr, data.get(), &cam);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(actual[i], expected[i]);
+  }
+}
+
+TEST_F(MjvSceneTest, MovePerturbZoomLeavesPerturbUnchanged) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model = LoadModelFromString(kXml);
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  mjvScene scn;
+  mjv_defaultScene(&scn);
+  mjv_defaultPerturb(&pert_);
+  pert_.select = 1;
+
+  mjv_movePerturb(model.get(), data.get(), mjMOUSE_ZOOM, 0.25, -0.35, &scn,
+                  &pert_);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_MJTNUM_EQ(pert_.refpos[i], static_cast<mjtNum>(0.0));
+  }
+  EXPECT_MJTNUM_EQ(pert_.refquat[0], static_cast<mjtNum>(1.0));
+  for (int i = 1; i < 4; ++i) {
+    EXPECT_MJTNUM_EQ(pert_.refquat[i], static_cast<mjtNum>(0.0));
+  }
+}
+
+TEST_F(MjvSceneTest, SelectSkipsUnbonedCloserSkin) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="b0" pos="0 0 0"/>
+      <body name="b1" pos="0 0 0"/>
+    </worldbody>
+    <deformable>
+      <skin name="s0" vertex="-1 -1 0.5  1 -1 0.5  0 1 0.5" face="0 1 2">
+        <bone body="b0" bindpos="0 0 0" bindquat="1 0 0 0"
+              vertid="0 1 2" vertweight="1 1 1"/>
+      </skin>
+      <skin name="s1" vertex="-1 -1 0  1 -1 0  0 1 0" face="0 1 2">
+        <bone body="b1" bindpos="0 0 0" bindquat="1 0 0 0"
+              vertid="0 1 2" vertweight="1 1 1"/>
+      </skin>
+    </deformable>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  InitSceneObjects(model.get());
+  mjv_defaultOption(&opt_);
+  cam_.type = mjCAMERA_FREE;
+  cam_.lookat[0] = 0.0;
+  cam_.lookat[1] = 0.0;
+  cam_.lookat[2] = 0.0;
+  cam_.distance = 2.0;
+  cam_.azimuth = 90.0;
+  cam_.elevation = -90.0;
+  mjv_updateScene(model.get(), data.get(), &opt_, &pert_, &cam_, mjCAT_ALL,
+                  &scn_);
+
+  // drop bone bindings on closer skin so only the farther skin binds a body
+  model->skin_bonenum[0] = 0;
+
+  mjtNum selpnt[3] = {0, 0, 0};
+  int geomid = -1, flexid = -1, skinid = -1;
+  int selbody = mjv_select(model.get(), data.get(), &opt_, 1.0, 0.5, 0.5, &scn_,
+                           selpnt, &geomid, &flexid, &skinid);
+  EXPECT_EQ(skinid, 1);
+  EXPECT_EQ(selbody, mj_name2id(model.get(), mjOBJ_BODY, "b1"));
+
+  FreeSceneObjects();
+}
 }  // namespace
 }  // namespace mujoco

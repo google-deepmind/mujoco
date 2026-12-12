@@ -525,7 +525,8 @@ class TimeSeries:
     """Return a new TimeSeries containing only the named signals.
 
     Columns are re-indexed so the resulting ``signal_mapping`` has contiguous
-    indices starting from 0.
+    indices starting from 0. Signals that share a column keep a shared index
+    in the result; each source column is copied only once.
 
     Args:
       ts: The source TimeSeries.
@@ -551,7 +552,10 @@ class TimeSeries:
       kept_indices_set.update(ts.signal_mapping[name][1])
     new_index_counter = 0
     for original_index in all_original_indices:
-      if original_index in kept_indices_set:
+      if (
+          original_index in kept_indices_set
+          and original_index not in original_to_new_index_map
+      ):
         original_to_new_index_map[original_index] = new_index_counter
         new_index_counter += 1
         original_indices_to_keep.append(original_index)
@@ -713,7 +717,8 @@ class TimeSeries:
       new_times: Optional array of new timestamps. If provided, target_dt is
         ignored.
       target_dt: Optional time interval for regular resampling. Only used if
-        new_times is None.
+        new_times is None. The generated grid covers the input time span and
+        can end up to one interval after the last input timestamp.
       method: Interpolation method to use.
 
     Returns:
@@ -730,13 +735,18 @@ class TimeSeries:
       if target_dt <= 0:
         raise ValueError("target_dt must be a positive float")
 
-      # Create evenly spaced timestamps.
-      new_nsteps = (
-          int(np.ceil((self.times[-1] - self.times[0]) / target_dt)) + 1
-      )
-      new_times = np.linspace(
-          self.times[0], self.times[-1], new_nsteps, endpoint=True
-      )
+      # Keep the requested spacing: rollout executes this exact timestep.
+      start, end = self.times[0], self.times[-1]
+      n_intervals = int(np.ceil((end - start) / target_dt))
+      # Division can round an aligned endpoint just above an integer, while
+      # start + (n_intervals - 1) * target_dt can round 1 ULP below end.
+      if n_intervals > 0:
+        prev_end = start + (n_intervals - 1) * target_dt
+        if prev_end >= end or np.isclose(
+            prev_end - start, end - start, rtol=1e-12, atol=1e-12 * target_dt
+        ):
+          n_intervals -= 1
+      new_times = start + np.arange(n_intervals + 1) * target_dt
     else:
       # Make sure new_times is valid.
       if new_times.ndim != 1:

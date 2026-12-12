@@ -320,3 +320,199 @@ def test_single_observation_native_motor_gain_calibration():
 
   np.testing.assert_allclose(optimized["gain"].value, [1.0], atol=1e-6)
   assert np.isfinite(result.fun).all()
+
+
+def test_identification_retains_frozen_mass():
+  """Optimization excludes frozen parameters while applying their fixed values."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body name="body">
+        <joint name="slide" type="slide" axis="1 0 0"/>
+        <inertial mass="1" pos="0 0 0" diaginertia="0.01 0.01 0.01"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator><motor name="motor" joint="slide"/></actuator>
+    <sensor>
+      <jointpos name="position" joint="slide"/>
+      <jointvel name="velocity" joint="slide"/>
+    </sensor>
+  </mujoco>
+  """)
+  mass = sysid.Parameter(
+      "mass",
+      1.0,
+      0.5,
+      3.0,
+      frozen=True,
+      modifier=lambda s, p: setattr(s.body("body"), "mass", p.value[0]),
+  )
+  mass.value[:] = 2.0
+  gain = sysid.Parameter(
+      "gain",
+      1.0,
+      0.25,
+      2.0,
+      modifier=lambda s, p: s.actuator("motor").gainprm.__setitem__(
+          0, p.value[0]
+      ),
+  )
+  params = sysid.ParameterDict({"mass": mass, "gain": gain})
+  true_spec = spec.copy()
+  true_spec.body("body").mass = 2.0
+  true_spec.actuator("motor").gainprm[0] = 1.5
+  model = true_spec.compile()
+  initial_state = sysid.create_initial_state(
+      model, np.array([0.2]), np.array([0.1])
+  )
+  times = np.arange(21) * model.opt.timestep
+  control = np.full((len(times), 1), 2.0)
+  state, sensor = rollout.rollout(
+      model, mujoco.MjData(model), initial_state, control[:-1]
+  )
+  sequence = sysid.ModelSequences(
+      "body",
+      spec,
+      "measurement",
+      initial_state,
+      sysid.TimeSeries(times, control),
+      sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+  )
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[sequence], n_threads=1
+  )
+
+  optimized, result = sysid.optimize(
+      params, residual_fn, optimizer="mujoco", verbose=False, max_iters=30
+  )
+
+  np.testing.assert_allclose(optimized["gain"].value, [1.5], atol=1e-5)
+  np.testing.assert_array_equal(optimized["mass"].value, [2.0])
+  assert optimized["mass"].frozen
+  assert result.x.size == 1
+
+
+def test_native_calibration_with_integer_sensor_counts():
+  """Calibrating a gain against integer sensor counts recovers fractional gain."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body><joint name="slide" type="slide"/><geom size="0.1"/></body>
+    </worldbody>
+    <actuator><motor name="motor" joint="slide"/></actuator>
+    <sensor><jointactuatorfrc name="force" joint="slide"/></sensor>
+  </mujoco>
+  """)
+  model = spec.compile()
+  initial_state = sysid.create_initial_state(model, np.array([0.2]))
+  times = np.arange(4) * model.opt.timestep
+  control = np.full((len(times), 1), 2.0)
+  state, sensor = rollout.rollout(
+      model, mujoco.MjData(model), initial_state, control[:-1]
+  )
+  counts = (sensor[0] * 2).astype(np.int64)
+  sequence = sysid.ModelSequences(
+      "motor",
+      spec,
+      "measurement",
+      initial_state,
+      sysid.TimeSeries(times, control),
+      sysid.TimeSeries.from_names(state[0, :, 0], counts, model),
+  )
+  gain = sysid.Parameter("gain", 0.8, 0.25, 2.0)
+  params = sysid.ParameterDict({"gain": gain})
+  transform = sysid.SignalTransform(normalize=False)
+  transform.gain("force", gain, target="measured")
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[sequence], modify_residual=transform.apply, n_threads=1
+  )
+
+  optimized, _ = sysid.optimize(
+      params, residual_fn, optimizer="scipy", verbose=False, max_iters=20
+  )
+
+  np.testing.assert_allclose(optimized["gain"].value, [0.5], atol=1e-6)
+  np.testing.assert_array_equal(sequence.sensordata[0].data, counts)
+
+
+@pytest.fixture
+def off_grid_control_problem():
+  """Builds a slide-mass problem with off-grid control timestamps."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body name="body">
+        <joint name="slide" type="slide" axis="1 0 0"/>
+        <inertial mass="1" pos="0 0 0" diaginertia="0.01 0.01 0.01"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator><motor name="motor" joint="slide"/></actuator>
+    <sensor>
+      <jointpos name="position" joint="slide"/>
+      <jointvel name="velocity" joint="slide"/>
+    </sensor>
+  </mujoco>
+  """)
+  model = spec.compile()
+  initial_state = sysid.create_initial_state(
+      model, np.array([0.2]), np.array([0.1])
+  )
+  recorded_times = np.array([0.0, 0.02, 0.04, 0.06, 0.08, 0.095])
+  control = sysid.TimeSeries(recorded_times, (100 * recorded_times)[:, None])
+  simulation_times = np.arange(11) * model.opt.timestep
+  simulation_control = control.resample(new_times=simulation_times).data
+  state, sensor = rollout.rollout(
+      model, mujoco.MjData(model), initial_state, simulation_control[:-1]
+  )
+  sequence = sysid.ModelSequences(
+      "body",
+      spec,
+      "measurement",
+      initial_state,
+      control,
+      sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+  )
+  params = sysid.ParameterDict()
+  params.add(
+      sysid.Parameter(
+          "mass",
+          1.0,
+          0.5,
+          2.0,
+          modifier=lambda s, p: setattr(s.body("body"), "mass", p.value[0]),
+      )
+  )
+  residual_fn = sysid.build_residual_fn(
+      models_sequences=[sequence], n_threads=1
+  )
+  return params, residual_fn
+
+
+def test_native_residual_matches_off_grid_control_measurements(
+    off_grid_control_problem,
+):
+  """Native residuals are zero for off-grid controls at the true parameters."""
+  params, residual_fn = off_grid_control_problem
+
+  values, _, _ = residual_fn(params.as_vector(), params)
+
+  np.testing.assert_allclose(values[0], 0.0, atol=1e-12)
+
+
+def test_optimization_recovers_mass_with_off_grid_controls(
+    off_grid_control_problem,
+):
+  """Optimization recovers true mass when control timestamps are off-grid."""
+  params, residual_fn = off_grid_control_problem
+  params["mass"].value[:] = 1.2
+
+  optimized, _ = sysid.optimize(
+      params, residual_fn, optimizer="mujoco", verbose=False, max_iters=30
+  )
+
+  np.testing.assert_allclose(optimized["mass"].value, [1.0], atol=1e-5)

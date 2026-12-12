@@ -39,14 +39,33 @@ MJAPI int mj_isSparse(const mjModel* m);
 // determine type of solver
 MJAPI int mj_isDual(const mjModel* m);
 
+// return 1 if body is the root of a free rigid subtree: a free joint with fixed descendants
+mjtBool mj_isFreeBody(const mjModel* m, int body);
+
+// return 1 if the 3 translational cdof axes starting at dof da form the 3x3 identity matrix
+static inline int mju_cdofSlideIsEye(const mjtNum* cdof, int da) {
+  const mjtNum* c0 = cdof + 6*(da+0) + 3;
+  const mjtNum* c1 = cdof + 6*(da+1) + 3;
+  const mjtNum* c2 = cdof + 6*(da+2) + 3;
+  return c0[0] == 1 && c0[1] == 0 && c0[2] == 0 &&
+         c1[0] == 0 && c1[1] == 1 && c1[2] == 0 &&
+         c2[0] == 0 && c2[1] == 0 && c2[2] == 1;
+}
+
+
+//-------------------------- Jacobian-related ------------------------------------------------------
+
+// multiply Jacobian by vector
+MJAPI void mj_mulJacVec(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum* vec);
+
+// multiply JacobianT by vector
+MJAPI void mj_mulJacTVec(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum* vec);
+
 
 //-------------------------- sparse chains ---------------------------------------------------------
 
 // merge dof chains for two bodies
 int mj_mergeChain(const mjModel* m, int* chain, int b1, int b2, int flg_skipcommon);
-
-// merge dof chains for two different simple bodies
-int mj_mergeChainSimple(const mjModel* m, int* chain, int b1, int b2);
 
 // get body chain
 int mj_bodyChain(const mjModel* m, int body, int* chain);
@@ -93,11 +112,6 @@ void mj_jacSparse(const mjModel* m, const mjData* d,
                   mjtNum* jacp, mjtNum* jacr, const mjtNum* point, int body,
                   int NV, const int* chain, int flg_skipcommon);
 
-// sparse Jacobian difference for simple body contacts
-void mj_jacSparseSimple(const mjModel* m, const mjData* d,
-                        mjtNum* jacdifp, mjtNum* jacdifr, const mjtNum* point,
-                        int body, int flg_second, int NV, int start);
-
 // compute 3/6-by-NV sparse Jacobian time derivative of global point attached to given body
 MJAPI void mj_jacDotSparse(const mjModel* m, const mjData* d,
                            mjtNum* jacp, mjtNum* jacr, const mjtNum* point, int body,
@@ -110,8 +124,9 @@ MJAPI int mj_jacDifPair(const mjModel* m, const mjData* d, int* chain,
                         mjtNum* jac1r, mjtNum* jac2r, mjtNum* jacdifr,
                         int issparse, int flg_skipcommon);
 
-// sort dynamic welded bodies by tree_dofadr and merge duplicates (summing weights when non-NULL);
-// return unique count if all distinct welded bodies lie in distinct trees and fit in maxn, else -1
+// sort dynamic welded bodies by treeid (which orders tree_dofadr) and merge duplicates
+// (summing weights when non-NULL); return unique count if all distinct welded bodies lie in
+// distinct trees and fit in maxn, else -1
 int mj_jacDisjointBodies(const mjModel* m, int n, const int* body, const mjtNum* weight,
                          int* out_bw, mjtNum* out_w, int maxn);
 
@@ -153,55 +168,64 @@ MJAPI void mj_local2Global(mjData* d, mjtNum xpos[3], mjtNum xmat[9],
                            const mjtNum pos[3], const mjtNum quat[4],
                            int body, mjtByte sameframe);
 
-// map from body local to global Cartesian position, quaternion and matrix
-void mj_local2GlobalQuat(mjData* d, mjtNum* xpos, mjtNum* xquat, mjtNum* xmat,
-                         const mjtNum pos[3], const mjtNum quat[4],
-                         int body, mjtByte sameframe);
-
 
 //-------------------------- miscellaneous ---------------------------------------------------------
 
-// Fast-path eligibility for standard flex attachment mappings.
-MJAPI int mj_flexBodySimple(const mjModel* m, int body);
+// fast-path eligibility for standard flex attachment mappings
+int mj_flexBodySimple(const mjModel* m, int body);
 MJAPI int mj_flexSimple(const mjModel* m, int f);
 
-// For standard and interpolated flexes, gather J*vec in world coordinates; scatter adds
-// scale*J'*vec to forces. Requires kinematics and comPos, and current flexvert_xpos for general
-// attachments.
+// gather J*vec in world coordinates for standard and interpolated flexes; scatter adds
+// scale*J'*vec to forces (requires kinematics, comPos, and flexvert_xpos for general attachments)
 MJAPI void mj_flexGather(const mjModel* m, mjData* d, int f, mjtNum* res, const mjtNum* vec);
 MJAPI void mj_flexScatter(const mjModel* m, mjData* d, int f, mjtNum* res,
                           const mjtNum* vec, mjtNum scale);
 
-// gather global node positions and velocities (interior nodes of shell-mode flexes via TFI)
+// gather/scatter world vectors directly on the flex_node bodies of an interpolated flex
+void mj_flexNodeGather(const mjModel* m, const mjData* d, int f, mjtNum* res, const mjtNum* vec);
+void mj_flexNodeScatter(const mjModel* m, const mjData* d, int f, mjtNum* res,
+                        const mjtNum* vec, mjtNum scale);
+
+// gather global node positions and velocities
 MJAPI void mju_flexGatherState(const mjModel* m, const mjData* d, int f, mjtNum* xpos, mjtNum* vel);
 
-//---------------------------- flex interpolation -------------------------------------------------
-// Single implementation of the vertex interpolation of interpolated flexes (flex_interp != 0):
-// Lagrange basis of order |flex_interp| in the vertex's cell, with interior lattice nodes of
-// shell-mode flexes (flex_interp < 0) given by Coons TFI of the boundary nodes.
 
-// maximum number of lattice node weights of an interpolated point (mj_flexInterpWeights):
-// one quadratic cell (3x3x3) in shell mode touches at most 6*9 + 12*3 + 8 = 98 boundary nodes
-#define mjMAXFLEXINTERPW 98
+//---------------------------- flex interpolation --------------------------------------------------
+// Vertex interpolation of interpolated flexes (flex_interp != 0):
+//   flex_interp > 0: 3D Lagrange basis of order flex_interp in the vertex's active cell.
+//   flex_interp < 0: 4-node linear barycentric binding onto a shrink-wrapped coarse triangle cage.
+
+// maximum number of lattice node weights of an interpolated point:
+// 27 for a quadratic 3D cell (3x3x3); up to 4 per vertex (12 per triangle contact) for a shell cage
+#define mjMAXFLEXINTERPW 27
 
 // world position of (global) lattice node n of interpolated flex f
 MJAPI void mj_flexNodePos(const mjModel* m, const mjData* d, int f, int n, mjtNum pos[3]);
 
-// vertex vectors (3*vertnum) of interpolated flex f from a lattice node vector whose interior nodes
-// of shell-mode flexes are complete (as from mju_flexGatherState)
+// complete a lattice node vector (3*nodenum) in place (no-op; shell cages have no interior nodes)
+void mj_flexInterpNodes(const mjModel* m, int f, mjtNum* nodevec);
+
+// vertex vectors (3*vertnum) of interpolated flex f from its node vector
 MJAPI void mj_flexInterpVert(const mjModel* m, int f, const mjtNum* nodevec, mjtNum* vertvec);
 
-// lattice node weights of a point at [0,1]^3 reference coordinates coord of interpolated flex f in
-// its active cell (mju_flexActiveCell); return number of weights (<= mjMAXFLEXINTERPW)
+// lattice node weights of a point at [0,1]^3 reference coordinates coord of a volumetric
+// interpolated flex f in its active cell (mju_flexActiveCell); return number of weights
 MJAPI int mj_flexInterpWeights(const mjModel* m, int f, const mjtNum coord[3],
                                int* node, mjtNum* weight);
 
+// node weights of local vertex v of interpolated flex f (works for both volume and shell modes);
+// return number of weights (<= mjMAXFLEXINTERPW)
+MJAPI int mj_flexVertWeights(const mjModel* m, int f, int v, int* node, mjtNum* weight);
+
+
+// get a representative body from a flex contact side
+int mj_flexBody(const mjModel* m, const mjContact* con, int side);
 
 // extract 6D force:torque for one contact, in contact frame
 MJAPI void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum result[6]);
 
 // count the number of length limit violations for tendon i (0, 1 or 2)
-int tendonLimit(const mjModel* m, const mjtNum* ten_length, int i);
+int mj_tendonLimit(const mjModel* m, const mjtNum* ten_length, int i);
 
 // cable (spatial tendon i with spring range [0, L], L > 0): pull-only spring-damper forces and
 // tension derivatives w.r.t. length and velocity (all outputs optional); return 0 if not a cable
@@ -221,11 +245,22 @@ MJAPI mjtNum mj_actuatorArmature(const mjModel* m, mjtObj type, int id);
 // return DC motor winding resistance at the current temperature
 mjtNum mj_dcmotorResistance(const mjModel* m, const mjData* d, int id);
 
+// unpack geom_fluid_coefs into interaction flag, drag, lift, virtual mass, and virtual inertia
+void mj_readFluidGeomInteraction(const mjtNum* geom_fluid_coefs,
+                                 mjtNum* geom_fluid_coef,
+                                 mjtNum* blunt_drag_coef,
+                                 mjtNum* slender_drag_coef,
+                                 mjtNum* ang_drag_coef,
+                                 mjtNum* kutta_lift_coef,
+                                 mjtNum* magnus_lift_coef,
+                                 mjtNum virtual_mass[3],
+                                 mjtNum virtual_inertia[3]);
+
 // high-level warning function: count warnings in mjData, print only the first time
 MJAPI void mj_warning(mjData* d, int warning, int info);
 
 
-//-------------------------- effective-metric predicates ------------------------------------------
+//-------------------------- effective-metric predicates -------------------------------------------
 
 // the selected integrator performs the constraint solve in the effective metric
 int mj_isMetric(const mjModel* m);
@@ -235,7 +270,7 @@ int mj_effUseQH(const mjData* d);
 
 // do the tendon and actuator classes enter the metric (excluded under solver=PGS only;
 // noslip atop a primal solver keeps them)
-MJAPI int mj_effCouplings(const mjModel* m);
+int mj_effCouplings(const mjModel* m);
 
 // tendon i has a spring: nonzero stiffness or stiffness polynomial
 int mj_tendonHasStiffness(const mjModel* m, int i);
@@ -269,6 +304,9 @@ MJAPI int mj_effTendonPossible(const mjModel* m, int i);
 // can this actuator contribute to the metric (model-level type check)
 int mj_effActuatorPossible(const mjModel* m, int i);
 
+// runtime option validation for the discrete integrator: mjERROR on unsupported combinations
+void mj_checkDiscrete(const mjModel* m);
+
 
 //-------------------------- flex elasticity -------------------------------------------------------
 
@@ -280,6 +318,101 @@ void mj_flexHessian(const mjModel* m, mjData* d, int f);
 // add scale * cached Hessian * vec to res; vectors use flex-local Cartesian vertex order
 void mj_flexHessianMul(const mjModel* m, const mjData* d, int f, mjtNum* res,
                        const mjtNum* vec, mjtNum scale);
+
+// number of coarse surface quads / triangles / edges on a shell cage flex (flex_interp < 0)
+int mj_flexCageQuadNum(const mjModel* m, int f);
+MJAPI int mj_flexCageElemNum(const mjModel* m, int f);
+MJAPI int mj_flexCageEdgeNum(const mjModel* m, int f);
+
+// reconstruct coarse shell cage topology from cellnum (cx, cy, cz) and per-quad diagonal flags;
+// elem (3*2*Q), elemedge (3*2*Q), edge (2*3*Q), edgeflap (2*3*Q) are optional (NULL to skip);
+// scratch must hold 17*(Q+2) ints when any edge output is non-NULL (may be NULL if only elem)
+MJAPI void mj_flexCageTopo(const int cellnum[3], const mjtBool* diag,
+                           int* elem, int* elemedge, int* edge, int* edgeflap,
+                           int* scratch);
+
+// stack-allocate and reconstruct requested shell cage topology arrays for flex f on d's stack;
+// caller must hold a mj_markStack(d) frame (internal scratch is freed before returning)
+void mj_flexCageTopoStack(const mjModel* m, mjData* d, int f,
+                          int** elem, int** elemedge, int** edge, int** edgeflap);
+
+// compute rest edge lengths of a shell cage flex from m->flex_node0 (length: 3*Q)
+void mj_flexCageEdgeLen0(const mjModel* m, int f, const int* edge, int nedge, mjtNum* len0);
+
+// assemble the unscaled Cartesian stretch Hessian of a shrink-wrapped shell cage (flex_interp < 0)
+// into caller-provided diag (6*nodenum) and offdiag (9*cageedgenum) using caller-provided topology
+void mj_flexCageHessian(const mjModel* m, const mjData* d, int f, const mjtNum* xpos,
+                        const int* elem, const int* elemedge, const int* edge,
+                        const mjtNum* rest, mjtNum* diagonal, mjtNum* offdiag);
+
+// add scale * cage Hessian * vec to res; vectors use flex-local Cartesian node order
+void mj_flexCageHessianMul(const mjModel* m, int f, const int* edge, int nedge,
+                           const mjtNum* diagonal, const mjtNum* offdiag,
+                           mjtNum* res, const mjtNum* vec, mjtNum scale);
+
+
+//-------------------------- 2D shell bending ------------------------------------------------------
+
+// 2D shell flex_bending layout (size: edgenum + mjSHELL_BEND_SIZE * elemnum, shared by both
+// standard 2D flexes and shrink-wrapped shell cages with flex_interp < 0):
+//   [0 .. edgenum-1]:                     rest dihedral angle theta_0 per edge (0 on boundary)
+//   [edgenum + 6*t + 0..5]:               upper triangle [M00, M01, M02, M11, M12, M22] of the
+//                                         3x3 SPD area-weighted Crouzeix-Raviart bending matrix
+//                                         M_T for triangle t, indexed by elemedge[3*t + 0..2]
+#define mjSHELL_BEND_SIZE 6
+
+// wrap an angle into [-pi, pi]
+static inline mjtNum mj_wrapAngle(mjtNum a) {
+  const mjtNum pi = mjPI;
+  if (a > pi || a < -pi) {
+    a -= 2*pi * mju_floor((a + pi) / (2*pi));
+  }
+  return a;
+}
+
+
+// signed dihedral angle theta in [-pi, pi] between triangles (x0, x1, x2) and (x1, x0, x3) across
+// shared edge (x0, x1), and its exact gradient grad[0..3] with respect to (x0, x1, x2, x3);
+// regularizes nearly collapsed flaps (altitude/edge < 1e-3); returns 0 if completely degenerate
+int mj_dihedralAngleGrad(const mjtNum x0[3], const mjtNum x1[3],
+                         const mjtNum x2[3], const mjtNum x3[3],
+                         mjtNum* theta_out, mjtNum grad[4][3]);
+
+// collect the up-to-6 unique local vertex ids of triangle t's 2D bending patch (its 3 vertices
+// plus the opposite flap vertices of its interior edges) into patch[0..np-1]; returns np
+static inline int mj_shellBendPatch(const int elem[3], const int eedge[3],
+                                    const int* edgeflap, int patch[6]) {
+  int np = 3;
+  patch[0] = elem[0];
+  patch[1] = elem[1];
+  patch[2] = elem[2];
+  for (int k = 0; k < 3; k++) {
+    const int* flap = edgeflap + 2*eedge[k];
+    if (flap[1] < 0) {
+      continue;
+    }
+    int opp = -1;
+    if (flap[0] == elem[k]) {
+      opp = flap[1];
+    } else if (flap[1] == elem[k]) {
+      opp = flap[0];
+    } else {
+      continue;
+    }
+    int found = 0;
+    for (int i = 0; i < np; i++) {
+      if (patch[i] == opp) {
+        found = 1;
+        break;
+      }
+    }
+    if (!found && np < 6) {
+      patch[np++] = opp;
+    }
+  }
+  return np;
+}
+
 
 //-------------------------- 1D rod bending --------------------------------------------------------
 
@@ -339,15 +472,32 @@ void mj_rodPairWeights(mjtNum g[4], mjtNum Wk[16], mjtNum Wd[16],
 // twist hinge DOFs; returns 1 if handled
 //   each edge carries its tangent (3) and reference director (3) across steps by minimal-rotation
 //   parallel transport in d->plastic + flex_plasticadr[f] (6*nedge numbers), followed by the
-//   unwrapped reference twist of each hinge (nhinge numbers); ktheta_out (optional, nedge numbers)
-//   receives the bending stiffness d2E/dtheta_e^2 of each twist angle, clamped at 0 per hinge side;
-//   state_out (optional) receives the updated state for the current configuration
+//   unwrapped reference twist of each hinge (nhinge numbers), and when flex_plasticmode[f] & 1,
+//   the plastic material curvature and twist offsets (w1_p, w2_p, dtheta_p) per hinge (3*nhinge
+//   numbers); ktheta_out (optional, nedge numbers) receives the bending stiffness d2E/dtheta_e^2
+//   of each twist angle, clamped at 0 per hinge side; state_out (optional) receives the updated
+//   time-parallel frame and reference twist state (6*nedge + nhinge numbers)
 MJAPI int mj_rodChain(const mjModel* m, mjData* d, int f, mjtNum* energy_out,
                       mjtNum* frc, mjtNum* qfrc_out,
                       mjtNum* Wk_out, mjtNum* Wd_out, mjtNum* ktheta_out,
                       mjtNum* state_out);
 
-// size of the time-parallel state of a 1D DER rod in d->plastic (6*nedge + nhinge, or 0 if none)
+// effective rest curvature kb0 of a non-DER single rod hinge (including plastic offset if active)
+mjtNum mj_rodSingleKb0(const mjModel* m, const mjData* d, int f, const mjtNum* hinge,
+                       int has_twist);
+
+// effective rest parameters prm[4] of a non-DER rod hinge pair (including plastic offsets)
+void mj_rodPairPrm(const mjModel* m, const mjData* d, int f, int h, const mjtNum* hinge,
+                   int has_twist, mjtNum prm[4]);
+
+// advance plastic bending and twist state of a 1D flex rod via return mapping
+void mj_rodPlasticReturn(const mjModel* m, mjData* d, int f, const mjtNum* qvel);
+
+// potential energy (bending and twist) of a 1D flex rod
+mjtNum mj_rodEnergy(const mjModel* m, mjData* d, int f);
+
+// size of the state of a 1D rod in d->plastic (DER: 6*nedge + nhinge [+ 3*nhinge if plastic];
+// non-DER: vertnum + edgenum if plastic; or 0 if none)
 int mj_rodStateSize(const mjModel* m, int f);
 
 // return 1 if 1D flex f is an open DER rod chain with per-edge twist DOFs or box section, 0 else
@@ -423,15 +573,24 @@ static inline void mj_stretchMetric(mjtNum metric[36], const mjtNum* packed, int
 }
 
 
-// gather squared-length differences in local edge order
-static inline void mj_stretchElongation(mjtNum elongation[6], const int* edge,
-                                        const mjtNum* length, const mjtNum* reference,
-                                        const mjtNum* plastic, int nedge) {
-  for (int e = 0; e < nedge; e++) {
-    int idx = edge[e];
-    elongation[e] = length[idx]*length[idx] - reference[idx]*reference[idx] -
-                    (plastic ? plastic[e] : 0);
-  }
+// multiply packed symmetric 3x3 edge metric directly without unpacking
+static inline void mj_stretchTension3(mjtNum t[3], const mjtNum* p, const mjtNum s[3]) {
+  mjtNum s0 = s[0], s1 = s[1], s2 = s[2];
+  t[0] = p[0]*s0 + p[1]*s1 + p[2]*s2;
+  t[1] = p[1]*s0 + p[3]*s1 + p[4]*s2;
+  t[2] = p[2]*s0 + p[4]*s1 + p[5]*s2;
+}
+
+
+// multiply packed symmetric 6x6 edge metric directly without unpacking
+static inline void mj_stretchTension6(mjtNum t[6], const mjtNum* p, const mjtNum s[6]) {
+  mjtNum s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3], s4 = s[4], s5 = s[5];
+  t[0] = p[0]*s0 + p[1]*s1 + p[2]*s2 + p[3]*s3 + p[4]*s4 + p[5]*s5;
+  t[1] = p[1]*s0 + p[6]*s1 + p[7]*s2 + p[8]*s3 + p[9]*s4 + p[10]*s5;
+  t[2] = p[2]*s0 + p[7]*s1 + p[11]*s2 + p[12]*s3 + p[13]*s4 + p[14]*s5;
+  t[3] = p[3]*s0 + p[8]*s1 + p[12]*s2 + p[15]*s3 + p[16]*s4 + p[17]*s5;
+  t[4] = p[4]*s0 + p[9]*s1 + p[13]*s2 + p[16]*s3 + p[18]*s4 + p[19]*s5;
+  t[5] = p[5]*s0 + p[10]*s1 + p[14]*s2 + p[17]*s3 + p[19]*s4 + p[20]*s5;
 }
 
 
@@ -472,25 +631,9 @@ static inline void mj_stretchForce(mjtNum* force, const int* vert, const mjtNum 
 }
 
 
-// prepare the material and geometric coefficients shared by both solver paths
-static inline void mj_stretchStiffness(mjtNum metric[36], mjtNum tension[6], const mjtNum* packed,
-                                       const int* edge, const mjtNum* length,
-                                       const mjtNum* reference, const mjtNum* plastic, int nedge) {
-  mjtNum elongation[6];
-  mj_stretchElongation(elongation, edge, length, reference, plastic, nedge);
-  mj_stretchElasticity(metric, tension, packed, elongation, nedge);
+//-------------------------- Stable Neo-Hookean tetrahedra -----------------------------------------
 
-  // a compressed edge's geometric block is negative semidefinite; keep only the tensile
-  // part for the SPD solver metric, exactly as in the original StVK operator and assembler
-  // passive forces retain the full tension, and the material metric is not modified
-  for (int e = 0; e < nedge; e++) {
-    tension[e] = mju_max(tension[e], 0);
-  }
-}
-
-//-------------------------- Stable Neo-Hookean tetrahedra ---------------------
-
-// Standard 3D elements use a 24-number flex_stiffness record. StVK stores its
+// standard 3D elements use a 24-number flex_stiffness record. StVK stores its
 // packed quadratic metric in [0:21] and zeros in [21:24]. For SNH the record
 // stores:
 //   [0:21] symmetric K, [21] gamma = -mu / (72 * V0), [22] beta = V0*(lambda+2

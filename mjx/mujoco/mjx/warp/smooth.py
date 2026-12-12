@@ -318,7 +318,7 @@ def _tendon_shim(
     wrap_jnt_adr: wp.array[int],
     wrap_objid: wp.array[int],
     wrap_prm: wp.array2d[float],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     wrap_site_pair_adr: wp.array[int],
     wrap_site_pair_lca: wp.array[int],
     wrap_type: wp.array[int],
@@ -375,7 +375,7 @@ def _tendon_shim(
   _m.wrap_jnt_adr = wrap_jnt_adr
   _m.wrap_objid = wrap_objid
   _m.wrap_prm = wrap_prm
-  _m.wrap_pulley_scale = wrap_pulley_scale
+  _m.wrap_pulley_adr = wrap_pulley_adr
   _m.wrap_site_pair_adr = wrap_site_pair_adr
   _m.wrap_site_pair_lca = wrap_site_pair_lca
   _m.wrap_type = wrap_type
@@ -432,6 +432,7 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
           'ten_wrapadr',
           'ten_wrapnum',
           'wrap_obj',
+          'wrap_prm',
           'wrap_xpos',
           'xaxis',
       ]),
@@ -479,8 +480,8 @@ def _tendon_jax_impl(m: types.Model, d: types.Data):
       m._impl.wrap_geom_lca,
       m._impl.wrap_jnt_adr,
       m.wrap_objid,
-      jax.numpy.expand_dims(m.wrap_prm, 0),
-      m._impl.wrap_pulley_scale,
+      m.wrap_prm,
+      m._impl.wrap_pulley_adr,
       m._impl.wrap_site_pair_adr,
       m._impl.wrap_site_pair_lca,
       m.wrap_type,

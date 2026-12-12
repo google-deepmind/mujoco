@@ -199,6 +199,7 @@
     X   ( mjString*,      material,        1      ) \
     XVEC( float,          rgba,            4      ) \
     X   ( int,            group,           1      ) \
+    X   ( mjtBool,        castshadow,      1      ) \
     X   ( mjString*,      hfieldname,      1      ) \
     X   ( mjString*,      meshname,        1      ) \
     X   ( double,         fitscale,        1      ) \
@@ -278,7 +279,7 @@
 //-------------------------------- mjsFlex ---------------------------------------------------------
 
 #define MJSFLEX_FIELDS                           \
-    X   ( mjsElement*,   element,       1      ) \
+    X   ( mjsElement*,    element,       1      ) \
     X   ( int,            contype,       1      ) \
     X   ( int,            conaffinity,   1      ) \
     X   ( int,            condim,        1      ) \
@@ -288,6 +289,8 @@
     XVEC( mjtNum,         solimp,        mjNIMP ) \
     X   ( double,         margin,        1      ) \
     X   ( double,         gap,           1      ) \
+    X   ( double,         adhesion,      1      ) \
+    X   ( int,            adhesionside,  1      ) \
     X   ( int,            dim,           1      ) \
     X   ( double,         radius,        1      ) \
     XVEC( double,         size,          3      ) \
@@ -334,6 +337,7 @@
     X   ( mjtMeshInertia,  inertia,          1 ) \
     X   ( mjtBool,         smoothnormal,     1 ) \
     X   ( mjtBool,         needsdf,          1 ) \
+    X   ( mjtBool,         needhull,         1 ) \
     X   ( int,             maxhullvert,      1 ) \
     X   ( mjFloatVec*,     uservert,         1 ) \
     X   ( mjFloatVec*,     usernormal,       1 ) \

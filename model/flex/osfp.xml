@@ -1,0 +1,177 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<!-- 1:1 OSFP-800G latching transceiver and cage (OSFP MSA Rev 5.x + DC switch rack dimensions:
+     22.58 x 13.00 mm module nose, 22.85 x 13.50 mm cage cavity, 22.6 x 15.6 mm front collar stop)
+     under IPC contact at 2 ms timesteps, with zero convex decomposition or SDFs.
+     Two 4-cell cantilevered spring-steel cage side tabs deflect elastically on insertion (<=40 N),
+     snap into 90-deg side latch pockets to hold >125 N axial tug, and are cammed outward for
+     smooth extraction (<=30 N) by pulling the red elastomer pull-tab slider (pure slide joints). -->
+<mujoco model="OSFP-800G">
+  <include file="scene.xml"/>
+
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" gravity="0 0 0">
+    <flag ipc="enable"/>
+  </option>
+
+  <size memory="64M"/>
+
+  <statistic center="0.005 0 0.0384" extent="0.11"/>
+
+  <visual>
+    <global elevation="-24" azimuth="132"/>
+    <map znear="0.001"/>
+  </visual>
+
+  <asset>
+    <material name="pcb_fr4" rgba=".04 .28 .16 1" specular="0.45" shininess="0.45" metallic="0.04" roughness="0.34"/>
+    <material name="cage_nickel" rgba=".72 .75 .79 1" specular="0.88" shininess="0.80" metallic="0.62" roughness="0.24"/>
+    <material name="spring_steel" rgba=".88 .66 .22 1" specular="0.90" shininess="0.84" metallic="0.76" roughness="0.20"/>
+    <material name="plug_body" rgba=".22 .25 .30 1" specular="0.72" shininess="0.65" metallic="0.58" roughness="0.28"/>
+    <material name="heatsink" rgba=".30 .34 .40 1" specular="0.80" shininess="0.75" metallic="0.68" roughness="0.24"/>
+    <material name="red_tab" rgba=".92 .18 .14 1" specular="0.28" shininess="0.22" metallic="0.04" roughness="0.46"/>
+    <material name="boot_black" rgba=".10 .11 .13 1" specular="0.18" shininess="0.15" metallic="0.04" roughness="0.62"/>
+    <material name="cam_steel" rgba=".86 .89 .93 1" specular="0.95" shininess="0.88" metallic="0.72" roughness="0.18"/>
+    <material name="gold" rgba=".98 .78 .24 1" specular="0.95" shininess="0.90" metallic="0.72" roughness="0.16"/>
+    <material name="brass" rgba=".88 .68 .26 1" specular="0.85" shininess="0.78" metallic="0.65" roughness="0.24"/>
+    <material name="bezel_panel" rgba=".28 .31 .36 1" specular="0.65" shininess="0.55" metallic="0.52" roughness="0.32"/>
+  </asset>
+
+  <default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <camera name="iso" pos="-0.098 -0.128 0.105" xyaxes="0.79 -0.61 0 0.26 0.34 0.90"/>
+    <camera name="top" pos="0.012 0 0.125" xyaxes="1 0 0 0 1 0"/>
+    <light pos="-0.08 -0.14 0.22" dir="0.35 0.55 -0.75" cutoff="45" softness="1" range="1.2" diffuse=".65 .63 .60" intensity="900" castshadow="false"/>
+    <light pos="0.12 0.10 0.16" dir="-0.55 -0.45 -0.70" cutoff="55" softness="1" range="1.2" diffuse=".40 .48 .62" intensity="420" castshadow="false"/>
+
+    <!-- Switch host PCB, brass standoffs, and rear high-speed SMT connector pads -->
+    <body name="board" childclass="visual">
+      <geom type="box" size="0.042 0.026 0.0012" pos="0.041 0 0.0294" material="pcb_fr4"/>
+      <geom type="cylinder" fromto="0.006 -0.021 0.0000 0.006 -0.021 0.0282" size="0.0022" material="brass"/>
+      <geom type="cylinder" fromto="0.006  0.021 0.0000 0.006  0.021 0.0282" size="0.0022" material="brass"/>
+      <geom type="cylinder" fromto="0.076 -0.021 0.0000 0.076 -0.021 0.0282" size="0.0022" material="brass"/>
+      <geom type="cylinder" fromto="0.076  0.021 0.0000 0.076  0.021 0.0282" size="0.0022" material="brass"/>
+      <!-- Cage PCB press-fit retention legs -->
+      <geom type="box" size="0.0014 0.0005 0.0016" pos="0.010 -0.0122 0.0310" material="cage_nickel"/>
+      <geom type="box" size="0.0014 0.0005 0.0016" pos="0.010  0.0122 0.0310" material="cage_nickel"/>
+      <geom type="box" size="0.0014 0.0005 0.0016" pos="0.050 -0.0122 0.0310" material="cage_nickel"/>
+      <geom type="box" size="0.0014 0.0005 0.0016" pos="0.050  0.0122 0.0310" material="cage_nickel"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 -0.00937 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 -0.00813 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 -0.00688 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 -0.00562 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 -0.00438 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 -0.00313 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 -0.00187 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 -0.00063 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 0.00063 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 0.00187 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 0.00313 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 0.00438 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 0.00562 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 0.00688 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 0.00813 0.0308" material="gold"/>
+      <geom type="box" size="0.0005 0.00045 0.00025" pos="0.0645 0.00937 0.0308" material="gold"/>
+    </body>
+
+    <!-- Rigid 1:1 OSFP cage (22.85 x 13.50 mm inner cavity, front faceplate stop, side latch windows) -->
+    <flexcomp name="cage" type="mesh" file="osfp_cage.obj" dim="2"
+              pos="0 0 0.0384" radius="0.000035" mass="0.05" rigid="true"
+              material="cage_nickel" flatskin="true">
+      <contact condim="3" friction="0.18" selfcollide="none" contype="1" conaffinity="2"/>
+    </flexcomp>
+
+    <!-- Twin 4-cell cantilevered spring-steel cage side latch tabs (effective bending modulus tuned
+         for the 4-cell Q1 lattice so tip stiffness matches OSFP MSA: <=40 N insert, >=125 N tug hold) -->
+    <flexcomp name="latch_left" type="mesh" file="osfp_latch_left.obj" dim="2"
+              pos="0 0 0.0384" radius="0.000035" mass="0.001" dof="trilinear" cellcount="4 1 1"
+              material="spring_steel" flatskin="true">
+      <elasticity young="1.2e9" poisson="0.3" damping="0.002" elastic2d="none"/>
+      <contact condim="3" friction="0.15" selfcollide="none" contype="1" conaffinity="6"/>
+      <pin id="0 1 2 3"/>
+    </flexcomp>
+
+    <flexcomp name="latch_right" type="mesh" file="osfp_latch_right.obj" dim="2"
+              pos="0 0 0.0384" radius="0.000035" mass="0.001" dof="trilinear" cellcount="4 1 1"
+              material="spring_steel" flatskin="true">
+      <elasticity young="1.2e9" poisson="0.3" damping="0.002" elastic2d="none"/>
+      <contact condim="3" friction="0.15" selfcollide="none" contype="1" conaffinity="6"/>
+      <pin id="0 1 2 3"/>
+    </flexcomp>
+
+    <!-- Sliding OSFP-800G transceiver assembly (pure slide joints -> full linear CCD) -->
+    <body name="carrier" pos="-0.064 0 0.0384">
+      <inertial pos="0.015 0 0" mass="0.045" diaginertia="1.5e-6 1.2e-5 1.3e-5"/>
+      <joint name="insert" type="slide" axis="1 0 0" damping="12"/>
+      <joint name="shift_y" type="slide" axis="0 1 0" stiffness="20" damping="2"/>
+      <joint name="shift_z" type="slide" axis="0 0 1" stiffness="20" damping="2"/>
+
+      <!-- Rigid die-cast OSFP-800G plug housing (22.58 x 13.00 mm nose) riding on slide carrier -->
+      <flexcomp name="plug" type="mesh" file="osfp_plug.obj" dim="2"
+                pos="0 0 0" radius="0.000035" mass="0.030" rigid="true"
+                material="plug_body" flatskin="true">
+        <contact condim="3" friction="0.18" selfcollide="none" contype="2" conaffinity="1"/>
+      </flexcomp>
+
+      <!-- Visual OSFP rear strain-relief boot, DAC twinax stub & collar grip ribs -->
+      <geom class="visual" type="box" pos="-0.0255 0 -0.0036" size="0.0055 0.0072 0.0040" material="boot_black"/>
+      <geom class="visual" type="cylinder" fromto="-0.031 0 -0.0036 -0.056 0 -0.012" size="0.0036" material="boot_black"/>
+      <geom class="visual" type="box" pos="-0.0110 0 0.0080" size="0.0085 0.0095 0.0003" material="heatsink"/>
+
+      <!-- Pull-tab cam-release slider (6.0 mm axial release stroke before pulling plug out) -->
+      <body name="pull_tab" pos="0 0 0">
+        <inertial pos="-0.035 0 0.002" mass="0.005" diaginertia="2e-7 5e-7 5e-7"/>
+        <joint name="pull_tab_slide" type="slide" axis="-1 0 0" range="0.0 0.006" stiffness="150" damping="2.5"/>
+
+        <!-- Twin steel cam-release wedges riding inside plug side slots -->
+        <flexcomp name="cam_left" type="mesh" file="osfp_cam_left.obj" dim="2"
+                  pos="0 0 0" radius="0.000035" mass="0.001" rigid="true"
+                  material="cam_steel" flatskin="true">
+          <contact condim="3" friction="0.12" selfcollide="none" contype="4" conaffinity="1"/>
+        </flexcomp>
+        <flexcomp name="cam_right" type="mesh" file="osfp_cam_right.obj" dim="2"
+                  pos="0 0 0" radius="0.000035" mass="0.001" rigid="true"
+                  material="cam_steel" flatskin="true">
+          <contact condim="3" friction="0.12" selfcollide="none" contype="4" conaffinity="1"/>
+        </flexcomp>
+
+        <!-- Red elastomer pull-tab arms (wrapping cam rails cleanly at z=0..3.6mm), paddle & tactile bead -->
+        <geom class="visual" type="box" pos="-0.0210 -0.0096 0.0014" size="0.0022 0.0011 0.0024" material="red_tab"/>
+        <geom class="visual" type="box" pos="-0.0210  0.0096 0.0014" size="0.0022 0.0011 0.0024" material="red_tab"/>
+        <geom class="visual" type="box" pos="-0.0275 -0.0096 0.0026" size="0.0068 0.0011 0.0013" material="red_tab"/>
+        <geom class="visual" type="box" pos="-0.0275  0.0096 0.0026" size="0.0068 0.0011 0.0013" material="red_tab"/>
+        <geom class="visual" type="box" pos="-0.0430  0.0000 0.0036" size="0.0090 0.0088 0.0016" material="red_tab"/>
+        <geom class="visual" type="box" pos="-0.0527  0.0000 0.0036" size="0.0023 0.0088 0.0030" material="red_tab"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <!-- Axial drive on transceiver housing (0 = ready, +0.064 = seated against faceplate) -->
+    <position name="insert" joint="insert" kp="4000" kv="60" ctrlrange="-0.010 0.070" forcerange="-150 150"/>
+    <!-- Pull-tab release actuator (0 = latched, +0.006 = fully cammed outward to unlatch) -->
+    <position name="unlatch" joint="pull_tab_slide" kp="4000" kv="25" ctrlrange="0.0 0.006" forcerange="-40 40"/>
+  </actuator>
+
+  <keyframe>
+    <key name="ready" ctrl="0.0 0.0"/>
+    <key name="insert" ctrl="0.066 0.0"/>
+  </keyframe>
+</mujoco>

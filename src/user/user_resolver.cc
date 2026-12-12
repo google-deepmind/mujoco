@@ -20,6 +20,7 @@
 #include <functional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <mujoco/mjspec.h>
@@ -68,6 +69,33 @@ struct Resolver {
   Resolver(mjtConflict mode, mjSpec* parent, const mjSpec* child)
       : mode(mode), parent(parent), child(child) {}
 
+  // format "FIELD: parent has X, child has Y" for an authored child field
+  static std::string FormatPrefix(const char*        name,
+                                  const std::string& p_val,
+                                  bool               parent_authored,
+                                  const std::string& c_val) {
+    std::string p_str = p_val + (parent_authored ? "" : " (default)");
+    return std::string(name) + ": parent has " + p_str + ", child has " + c_val;
+  }
+
+  // defer marking parent field authored when merging equal values
+  void DeferMarkParentAuthored(const void* field_ptr) {
+    if (!mjs_isAuthored(parent, field_ptr) && mode == mjCONFLICT_MERGE) {
+      mjSpec* pspec = parent;
+      ops.push_back([pspec, field_ptr]() { mjs_setAuthored(pspec, field_ptr, 1); });
+    }
+  }
+
+  // handle a difference when only the child field is authored
+  void ResolveChildOnly(const std::string& p, std::function<void()> adopt_op) {
+    if (mode == mjCONFLICT_MERGE) {
+      ops.push_back(std::move(adopt_op));
+      warnings.push_back(p + ", adopting child value");
+    } else {
+      warnings.push_back(p + ", keeping parent value");
+    }
+  }
+
   // resolve a scalar field conflict
   template <typename T>
   void operator()(
@@ -80,33 +108,20 @@ struct Resolver {
     bool parent_authored = mjs_isAuthored(parent, &pval) || (pval != dval);
 
     if (pval == cval) {
-      if (!mjs_isAuthored(parent, &pval) && mode == mjCONFLICT_MERGE) {
-        mjSpec* pspec = parent;
-        ops.push_back([pspec, &pval]() { mjs_setAuthored(pspec, &pval, 1); });
-      }
+      DeferMarkParentAuthored(&pval);
       return;
     }
 
     // "FIELD: parent has X, child has Y"
-    auto prefix = [&]() {
-      std::string p_str = fmtVal(pval) + (parent_authored ? "" : " (default)");
-      std::string c_str = fmtVal(cval) + (child_authored ? "" : " (default)");
-      return std::string(name) + ": parent has " + p_str + ", child has " + c_str;
-    };
+    auto prefix = [&]() { return FormatPrefix(name, fmtVal(pval), parent_authored, fmtVal(cval)); };
 
     // only child authored: adopt or keep
     if (!parent_authored) {
-      std::string p = prefix();
-      if (mode == mjCONFLICT_MERGE) {
-        mjSpec* pspec = parent;
-        ops.push_back([pspec, &pval, cval]() {
-          pval = cval;
-          mjs_setAuthored(pspec, &pval, 1);
-        });
-        warnings.push_back(p + ", adopting child value");
-      } else {
-        warnings.push_back(p + ", keeping parent value");
-      }
+      mjSpec* pspec = parent;
+      ResolveChildOnly(prefix(), [pspec, &pval, cval]() {
+        pval = cval;
+        mjs_setAuthored(pspec, &pval, 1);
+      });
       return;
     }
 
@@ -146,29 +161,17 @@ struct Resolver {
                   mjtNum (&pval)[N],
                   const mjtNum (&cval)[N],
                   const mjtNum (&dval)[N]) {
-    // check authored status
-    bool child_authored = mjs_isAuthored(child, cval);
-
-    // fall back to default comparison for fields without authored tracking
-    if (!child_authored) {
+    auto is_authored = [&](const mjSpec* spec, const mjtNum(&val)[N]) {
+      if (mjs_isAuthored(spec, val)) { return true; }
       for (int i = 0; i < N; i++) {
-        if (cval[i] != dval[i]) {
-          child_authored = true;
-          break;
-        }
+        if (val[i] != dval[i]) { return true; }
       }
-    }
-    if (!child_authored) return;
+      return false;
+    };
 
-    bool parent_authored = mjs_isAuthored(parent, pval);
-    if (!parent_authored) {
-      for (int i = 0; i < N; i++) {
-        if (pval[i] != dval[i]) {
-          parent_authored = true;
-          break;
-        }
-      }
-    }
+    // check authored status, falling back to default comparison for fields without tracking
+    if (!is_authored(child, cval)) return;
+    bool parent_authored = is_authored(parent, pval);
 
     bool equal = true;
     for (int i = 0; i < N; i++) {
@@ -178,35 +181,24 @@ struct Resolver {
       }
     }
     if (equal) {
-      if (!mjs_isAuthored(parent, pval) && mode == mjCONFLICT_MERGE) {
-        mjSpec* pspec = parent;
-        ops.push_back([pspec, &pval]() { mjs_setAuthored(pspec, pval, 1); });
-      }
+      DeferMarkParentAuthored(pval);
       return;
     }
 
     // "FIELD: parent has X Y Z, child has X Y Z"
     auto prefix = [&]() {
-      std::string p_str = fmtArr(pval, N) + (parent_authored ? "" : " (default)");
-      std::string c_str = fmtArr(cval, N) + (child_authored ? "" : " (default)");
-      return std::string(name) + ": parent has " + p_str + ", child has " + c_str;
+      return FormatPrefix(name, fmtArr(pval, N), parent_authored, fmtArr(cval, N));
     };
 
     // only child authored: adopt or keep
     if (!parent_authored) {
-      std::string p = prefix();
-      if (mode == mjCONFLICT_MERGE) {
-        std::array<mjtNum, N> vals;
-        for (int i = 0; i < N; i++) vals[i] = cval[i];
-        mjSpec* pspec = parent;
-        ops.push_back([pspec, &pval, vals]() {
-          for (int i = 0; i < N; i++) pval[i] = vals[i];
-          mjs_setAuthored(pspec, pval, 1);
-        });
-        warnings.push_back(p + ", adopting child value");
-      } else {
-        warnings.push_back(p + ", keeping parent value");
-      }
+      std::array<mjtNum, N> vals;
+      for (int i = 0; i < N; i++) vals[i] = cval[i];
+      mjSpec* pspec = parent;
+      ResolveChildOnly(prefix(), [pspec, &pval, vals]() {
+        for (int i = 0; i < N; i++) pval[i] = vals[i];
+        mjs_setAuthored(pspec, pval, 1);
+      });
       return;
     }
 
@@ -228,9 +220,10 @@ struct Resolver {
     return auth | val;
   }
 
-  // resolve bitfield conflicts
-  void operator()(
-      int& pval, const int& cval, const char* const names[], int nbit, int& pauth, int cauth) {
+  // resolve bitfield conflicts formatted with label(bit_index)
+  template <typename LabelFn>
+  void ResolveBitfield(
+      int& pval, const int& cval, int nbit, int& pauth, int cauth, const LabelFn& label) {
     // compute effective authored bitmasks
     int eff_cauth = EffectiveBitAuthored(child, cval, cauth);
     if (!eff_cauth) return;
@@ -241,9 +234,7 @@ struct Resolver {
     if (mode == mjCONFLICT_MERGE) {
       int added = cval & ~pval;
       for (int i = 0; i < nbit; i++) {
-        if ((added >> i) & 1) {
-          warnings.push_back(std::string("flag '") + names[i] + "': added from child");
-        }
+        if ((added >> i) & 1) { warnings.push_back(label(i) + ": added from child"); }
       }
       int adopted_auth = cauth | cval;
       if (cval || (adopted_auth & ~pauth)) {
@@ -260,14 +251,12 @@ struct Resolver {
     int diff = (pval ^ cval) & both;
     for (int i = 0; i < nbit; i++) {
       if ((diff >> i) & 1) {
-        bool parent_set = (pval >> i) & 1;
-
-        std::string msg = std::string("flag '") +
-                          names[i] +
-                          "': parent " +
-                          (parent_set ? "set" : "unset") +
-                          ", child " +
-                          (parent_set ? "unset" : "set");
+        bool        parent_set = (pval >> i) & 1;
+        std::string msg        = label(i) +
+                                 ": parent " +
+                                 (parent_set ? "set" : "unset") +
+                                 ", child " +
+                                 (parent_set ? "unset" : "set");
         if (mode == mjCONFLICT_ERROR) {
           errs.push_back(msg);
         } else {
@@ -277,51 +266,19 @@ struct Resolver {
     }
   }
 
+  // resolve bitfield conflicts
+  void operator()(
+      int& pval, const int& cval, const char* const names[], int nbit, int& pauth, int cauth) {
+    ResolveBitfield(pval, cval, nbit, pauth, cauth, [&](int i) {
+      return std::string("flag '") + names[i] + "'";
+    });
+  }
+
   // resolve disableactuator bitfield conflicts
   void operator()(int& pval, const int& cval, int& pauth, int cauth) {
-    // compute effective authored bitmasks
-    int eff_cauth = EffectiveBitAuthored(child, cval, cauth);
-    if (!eff_cauth) return;
-
-    int eff_pauth = EffectiveBitAuthored(parent, pval, pauth);
-
-    // merge set bits and authored bitmask from child
-    if (mode == mjCONFLICT_MERGE) {
-      for (int i = 0; i < mjNGROUP; i++) {
-        if (((cval & ~pval) >> i) & 1) {
-          char buf[64];
-          snprintf(buf, sizeof(buf), "disableactuator group %d: added from child", i);
-          warnings.push_back(buf);
-        }
-      }
-      int adopted_auth = cauth | cval;
-      if (cval || (adopted_auth & ~pauth)) {
-        ops.push_back([&pval, &pauth, cval, adopted_auth]() {
-          pval  |= cval;
-          pauth |= adopted_auth;
-        });
-      }
-      return;
-    }
-    int both = eff_pauth & eff_cauth;
-    int diff = (pval ^ cval) & both;
-    for (int i = 0; i < mjNGROUP; i++) {
-      if ((diff >> i) & 1) {
-        char buf[128];
-        bool parent_set = (pval >> i) & 1;
-        snprintf(buf,
-                 sizeof(buf),
-                 "disableactuator group %d: parent %s, child %s",
-                 i,
-                 parent_set ? "set" : "unset",
-                 parent_set ? "unset" : "set");
-        if (mode == mjCONFLICT_ERROR) {
-          errs.push_back(buf);
-        } else {
-          warnings.push_back(std::string(buf) + ", keeping parent");
-        }
-      }
-    }
+    ResolveBitfield(pval, cval, mjNGROUP, pauth, cauth, [](int i) {
+      return "disableactuator group " + std::to_string(i);
+    });
   }
 
   // apply deferred mutations (only if no errors)
@@ -424,12 +381,12 @@ void VisitConflicts(mjSpec* parent, const mjSpec* child, Resolver& r) {
 }
 
 // compose subject line for conflict messages
-std::string ConflictSubject(const mjSpec* parent, const mjSpec* child) {
-  const char* mode_str = parent->compiler.conflict == mjCONFLICT_MERGE   ? "merge"
-                         : parent->compiler.conflict == mjCONFLICT_ERROR ? "error"
-                                                                         : "warning";
-  std::string pname    = *parent->modelname;
-  std::string cname    = *child->modelname;
+std::string ConflictSubject(const mjSpec* parent, const mjSpec* child, mjtConflict mode) {
+  const char*        mode_str = mode == mjCONFLICT_MERGE   ? "merge"
+                                : mode == mjCONFLICT_ERROR ? "error"
+                                                           : "warning";
+  const std::string& pname    = *parent->modelname;
+  const std::string& cname    = *child->modelname;
 
   bool has_parent = (pname != "MuJoCo Model" && !pname.empty());
   bool has_child  = (cname != "MuJoCo Model" && !cname.empty());
@@ -462,7 +419,7 @@ bool ResolveConflicts(mjSpec*       parent,
 
   if (!r.Apply()) {
     if (error_msg) {
-      *error_msg = ConflictSubject(parent, child);
+      *error_msg = ConflictSubject(parent, child, mode);
       for (const auto& e : r.errs) {
         error_msg->append("\n");
         error_msg->append(e);
@@ -472,7 +429,7 @@ bool ResolveConflicts(mjSpec*       parent,
   }
 
   if (!r.warnings.empty()) {
-    if (warning_subject) { *warning_subject = ConflictSubject(parent, child); }
+    if (warning_subject) { *warning_subject = ConflictSubject(parent, child, mode); }
     if (warning_body) {
       warning_body->clear();
       for (size_t i = 0; i < r.warnings.size(); ++i) {

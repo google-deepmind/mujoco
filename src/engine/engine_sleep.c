@@ -14,8 +14,8 @@
 
 #include "engine/engine_sleep.h"
 
-#include <stdio.h>
 #include <stddef.h>
+#include <stdio.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmacro.h>
@@ -64,7 +64,7 @@ void mj_updateSleepInit(const mjModel* m, mjData* d, int flg_staticawake) {
     // static body
     if (body_treeid[i] < 0) {
       if (body_mocapid[body_rootid[i]] >= 0) {
-        // mocap body are always awake
+        // mocap bodies are always awake
         body_awake[i] = mjS_AWAKE;
       } else {
         // mark static body unless flg_staticawake is set
@@ -101,9 +101,10 @@ void mj_updateSleepInit(const mjModel* m, mjData* d, int flg_staticawake) {
   d->nv_awake = nv_awake;
 }
 
+
 // compute sleep arrays from tree_asleep
 void mj_updateSleep(const mjModel* m, mjData* d) {
-  mj_updateSleepInit(m, d, /*flg_staticawake*/0);
+  mj_updateSleepInit(m, d, /*flg_staticawake=*/0);
 }
 
 
@@ -122,6 +123,38 @@ static int isSmaller(const mjtNum* vec, const mjtNum* weight, int n, mjtNum tol)
 }
 
 
+// return 1 if n mjtNum elements are all-zero bytes (preserves mju_isZeroByte -0.0 semantics)
+static inline int isZeroNum(const mjtNum* ptr, int n) {
+  const unsigned char* bytes = (const unsigned char*) ptr;
+  return mju_isZeroByte(bytes, (size_t)n * sizeof(mjtNum));
+}
+
+
+// return total body slots for flex f (vertices/nodes plus twist-rod edges)
+//   writes vertex/node slice to *bodyid and its length to *num
+static int flexBodySlice(const mjModel* m, int f, const int** bodyid, int* num) {
+  if (m->flex_interp[f]) {
+    *bodyid = m->flex_nodebodyid + m->flex_nodeadr[f];
+    *num = m->flex_nodenum[f];
+  } else {
+    *bodyid = m->flex_vertbodyid + m->flex_vertadr[f];
+    *num = m->flex_vertnum[f];
+  }
+  int nedge = mj_rodHasTwist(m, f) ? (int)m->flex_bending[m->flex_bendingadr[f]] + 1 : 0;
+  return *num + nedge;
+}
+
+
+// return idx-th body id of flex f across vertices/nodes [0, num) and twist joints [num, total)
+static inline int flexBodyAt(const mjModel* m, int f, const int* bodyid, int num, int idx) {
+  if (idx < num) {
+    return bodyid[idx];
+  }
+  int jnt = mj_rodChainTwistJnt(m, f, idx - num);
+  return jnt >= 0 ? m->jnt_bodyid[jnt] : -1;
+}
+
+
 // return 1 if tree i can sleep, 0 otherwise
 static int treeCanSleep(const mjModel* m, const mjData* d, int i, mjtNum tol) {
   // check sleep policy
@@ -133,14 +166,14 @@ static int treeCanSleep(const mjModel* m, const mjData* d, int i, mjtNum tol) {
   // check xfrc_applied
   int adr = m->tree_bodyadr[i];
   int num = m->tree_bodynum[i];
-  if (!mju_isZeroByte((const unsigned char*)(d->xfrc_applied+6*adr), 6*num*sizeof(mjtNum))) {
+  if (!isZeroNum(d->xfrc_applied+6*adr, 6*num)) {
     return 0;
   }
 
   // check qfrc_applied
   adr = m->tree_dofadr[i];
   num = m->tree_dofnum[i];
-  if (!mju_isZeroByte((const unsigned char*)(d->qfrc_applied+adr), num*sizeof(mjtNum))) {
+  if (!isZeroNum(d->qfrc_applied+adr, num)) {
     return 0;
   }
 
@@ -148,7 +181,7 @@ static int treeCanSleep(const mjModel* m, const mjData* d, int i, mjtNum tol) {
   if (tol) {
     return isSmaller(d->qvel+adr, m->dof_length+adr, num, tol);
   } else {
-    return mju_isZeroByte((const unsigned char*)(d->qvel+adr), num*sizeof(mjtNum));
+    return isZeroNum(d->qvel+adr, num);
   }
 }
 
@@ -204,11 +237,31 @@ static inline const char* plural(int n) {
       }                                                                     \
     }                                                                       \
   } while (0)
+
+
+// emit debug trace message listing woke (reason != NULL) or slept tree indices
+static void logSleepTrees(const int* trees, int n, mjtNum time,
+                          const char* reason, const char* func) {
+  char buf[1024] = "";
+  int pos = 0;
+  if (reason) {
+    MJ_APPEND_BUF(buf, pos, "t=%6.3g, woke due to %s tree%s ", time, reason, plural(n));
+  } else {
+    MJ_APPEND_BUF(buf, pos, "t=%6.2g, slept tree%s ", time, plural(n));
+  }
+  for (int j=0; j < n; j++) {
+    MJ_APPEND_BUF(buf, pos, "%d%s", trees[j], (j == n - 1) ? "" : " ");
+  }
+  mjLogMessage msg = {.level = mjLOG_DEBUG, .topic = mjTOPIC_SLEEP, .func = func};
+  mju_strncpy(msg.subject, buf, sizeof(msg.subject));
+  mju_message(&msg);
+}
 #endif
 
 
 // wake tree i and its associated cycle, return number of woke trees
-int mj_wakeIsland(int* tree_asleep, int ntree, int i, int wakeval, const char* reason, mjtNum time) {
+int mj_wakeIsland(int* tree_asleep, int ntree, int i, int wakeval,
+                  const char* reason, mjtNum time) {
   int nwoke = 0;
 
   // i is invalid; SHOULD NOT OCCUR
@@ -217,7 +270,7 @@ int mj_wakeIsland(int* tree_asleep, int ntree, int i, int wakeval, const char* r
     return nwoke;
   }
 
-  // tree i already awake: set to wakeval if larger than current value
+  // tree i already awake: keep the more negative countdown (longer awake time)
   int asleep_val = tree_asleep[i];
   if (asleep_val < 0) {
     tree_asleep[i] = mjMIN(wakeval, asleep_val);
@@ -253,16 +306,7 @@ int mj_wakeIsland(int* tree_asleep, int ntree, int i, int wakeval, const char* r
 
 #ifndef MJ_DISABLE_DEBUG_TRACING
     if (reason && mju_isTopicEnabled(mjTOPIC_SLEEP)) {
-      int nprint = mjMIN(nwoke, 1024);
-      char buf[1024] = "";
-      int pos = 0;
-      MJ_APPEND_BUF(buf, pos, "t=%6.3g, woke due to %s tree%s ", time, reason, plural(nprint));
-      for (int j = 0; j < nprint; j++) {
-        MJ_APPEND_BUF(buf, pos, "%d%s", woke_trees[j], (j == nprint - 1) ? "" : " ");
-      }
-      mjLogMessage msg = {.level = mjLOG_DEBUG, .topic = mjTOPIC_SLEEP, .func = __func__};
-      mju_strncpy(msg.subject, buf, sizeof(msg.subject));
-      mju_message(&msg);
+      logSleepTrees(woke_trees, mjMIN(nwoke, 1024), time, reason, __func__);
     }
 #endif
   }
@@ -271,7 +315,7 @@ int mj_wakeIsland(int* tree_asleep, int ntree, int i, int wakeval, const char* r
 }
 
 
-static int kAwake = -(1+mjMINAWAKE);  // tree_asleep value for fully awake tree
+static const int kAwake = -(1+mjMINAWAKE);  // tree_asleep value for fully awake tree
 
 
 // under non-metric integrators, constraint-free flexes cannot sleep: wake sleeping trees and
@@ -285,11 +329,12 @@ static int wakeNonMetricFlex(const mjModel* m, mjData* d, int flg_wake) {
     if (m->flex_edgeequality[f] || !mj_effFlexPossible(m, f)) {
       continue;
     }
-    int num = m->flex_interp[f] ? m->flex_nodenum[f] : m->flex_vertnum[f];
-    const int* bodyid = m->flex_interp[f] ? m->flex_nodebodyid + m->flex_nodeadr[f]
-                                          : m->flex_vertbodyid + m->flex_vertadr[f];
-    for (int j = 0; j < num; j++) {
-      int t = m->body_treeid[bodyid[j]];
+    const int* bodyid;
+    int num;
+    int total = flexBodySlice(m, f, &bodyid, &num);
+    for (int j = 0; j < total; j++) {
+      int b = flexBodyAt(m, f, bodyid, num, j);
+      int t = b >= 0 ? m->body_treeid[b] : -1;
       if (t < 0) {
         continue;
       }
@@ -299,26 +344,6 @@ static int wakeNonMetricFlex(const mjModel* m, mjData* d, int flg_wake) {
         }
       } else {
         d->tree_asleep[t] = kAwake;
-      }
-    }
-    if (mj_rodHasTwist(m, f)) {
-      int nedge = (int)m->flex_bending[m->flex_bendingadr[f]] + 1;
-      for (int e = 0; e < nedge; e++) {
-        int jnt = mj_rodChainTwistJnt(m, f, e);
-        if (jnt < 0) {
-          continue;
-        }
-        int t = m->body_treeid[m->jnt_bodyid[jnt]];
-        if (t < 0) {
-          continue;
-        }
-        if (d->tree_asleep[t] >= 0) {
-          if (flg_wake) {
-            nwoke += mj_wakeIsland(d->tree_asleep, m->ntree, t, kAwake, "perturbation", d->time);
-          }
-        } else {
-          d->tree_asleep[t] = kAwake;
-        }
       }
     }
   }
@@ -353,49 +378,13 @@ int mj_wake(const mjModel* m, mjData* d) {
       continue;
     }
 
-    // if qpos mismatch or cannot sleep: wake up
+    // if awake flag disagrees with tree_asleep or tree cannot sleep: wake up
     if (d->tree_awake[i] || !treeCanSleep(m, d, i, 0)) {
       nwoke += mj_wakeIsland(d->tree_asleep, ntree, i, kAwake, "perturbation", d->time);
     }
   }
 
   return nwoke;
-}
-
-
-// get a representative body from a flex contact side
-int mj_flexBody(const mjModel* m, const mjContact* con, int side) {
-  int f = con->flex[side];
-
-  // flex vertex contact (non-interpolated)
-  if (con->vert[side] >= 0 && m->flex_interp[f] == 0) {
-    return m->flex_vertbodyid[m->flex_vertadr[f] + con->vert[side]];
-  }
-
-  // flex element contact (non-interpolated): return first dynamic vertex body if any
-  if (con->elem[side] >= 0 && m->flex_interp[f] == 0) {
-    int dim = m->flex_dim[f];
-    const int* edata = m->flex_elem + m->flex_elemdataadr[f] + con->elem[side]*(dim+1);
-    const int* vertbodyid = m->flex_vertbodyid + m->flex_vertadr[f];
-    for (int j = 0; j <= dim; j++) {
-      int b = vertbodyid[edata[j]];
-      if (m->body_treeid[b] >= 0) {
-        return b;
-      }
-    }
-    return vertbodyid[edata[0]];
-  }
-
-  // interpolated flex: return the first dynamic node body if any, else first node body
-  int nodenum = m->flex_nodenum[f];
-  const int* nodebodyid = m->flex_nodebodyid + m->flex_nodeadr[f];
-  for (int j = 0; j < nodenum; j++) {
-    int b = nodebodyid[j];
-    if (m->body_treeid[b] >= 0) {
-      return b;
-    }
-  }
-  return nodebodyid[0];
 }
 
 
@@ -470,7 +459,7 @@ int mj_wakeTendon(const mjModel* m, mjData* d) {
 
     // skip tendons that are not constrained or do not affect the discrete metric
     int has_limit = !mjDISABLED(mjDSBL_CONSTRAINT) && !mjDISABLED(mjDSBL_LIMIT) &&
-                    (treenum == 2) && tendonLimit(m, d->ten_length, i);
+                    (treenum == 2) && mj_tendonLimit(m, d->ten_length, i);
     int has_friction = !mjDISABLED(mjDSBL_CONSTRAINT) && !mjDISABLED(mjDSBL_FRICTIONLOSS) &&
                        (treenum == 2) && (m->tendon_frictionloss[i] > 0);
     int is_constraint = has_limit || has_friction;
@@ -568,32 +557,15 @@ int mj_wakeEquality(const mjModel* m, mjData* d) {
     case mjEQ_FLEX:
     case mjEQ_FLEXSTRAIN: {
       int f = id1;
-      int num, adr;
       const int* bodyid;
-      if (m->flex_interp[f]) {
-        num = m->flex_nodenum[f];
-        adr = m->flex_nodeadr[f];
-        bodyid = m->flex_nodebodyid;
-      } else {
-        num = m->flex_vertnum[f];
-        adr = m->flex_vertadr[f];
-        bodyid = m->flex_vertbodyid;
-      }
-
-      int nedge = mj_rodHasTwist(m, f) ? (int)m->flex_bending[m->flex_bendingadr[f]] + 1 : 0;
+      int num;
+      int total = flexBodySlice(m, f, &bodyid, &num);
 
       // check if any dynamic tree is awake and track most-awake countdown
       int any_awake = 0, wakeval = 0;
-      for (int j = 0; j < num; j++) {
-        int treeid = m->body_treeid[bodyid[adr+j]];
-        if (treeid >= 0 && d->tree_awake[treeid]) {
-          any_awake = 1;
-          wakeval = mjMIN(wakeval, d->tree_asleep[treeid]);
-        }
-      }
-      for (int e = 0; e < nedge; e++) {
-        int jnt = mj_rodChainTwistJnt(m, f, e);
-        int treeid = jnt >= 0 ? m->body_treeid[m->jnt_bodyid[jnt]] : -1;
+      for (int j = 0; j < total; j++) {
+        int b = flexBodyAt(m, f, bodyid, num, j);
+        int treeid = b >= 0 ? m->body_treeid[b] : -1;
         if (treeid >= 0 && d->tree_awake[treeid]) {
           any_awake = 1;
           wakeval = mjMIN(wakeval, d->tree_asleep[treeid]);
@@ -602,16 +574,9 @@ int mj_wakeEquality(const mjModel* m, mjData* d) {
 
       // wake all sleeping islands spanned by the flex
       if (any_awake) {
-        for (int j = 0; j < num; j++) {
-          int treeid = m->body_treeid[bodyid[adr+j]];
-          if (treeid >= 0 && d->tree_asleep[treeid] >= 0) {
-            nwoke += mj_wakeIsland(d->tree_asleep, m->ntree, treeid, wakeval,
-                                   "flex equality", d->time);
-          }
-        }
-        for (int e = 0; e < nedge; e++) {
-          int jnt = mj_rodChainTwistJnt(m, f, e);
-          int treeid = jnt >= 0 ? m->body_treeid[m->jnt_bodyid[jnt]] : -1;
+        for (int j = 0; j < total; j++) {
+          int b = flexBodyAt(m, f, bodyid, num, j);
+          int treeid = b >= 0 ? m->body_treeid[b] : -1;
           if (treeid >= 0 && d->tree_asleep[treeid] >= 0) {
             nwoke += mj_wakeIsland(d->tree_asleep, m->ntree, treeid, wakeval,
                                    "flex equality", d->time);
@@ -675,16 +640,16 @@ static inline void mj_sleepTrees(const mjModel* m, mjData* d, const int* tree, i
   for (int i=0; i < n; i++) {
     // create cycle
     int current = tree[i];
-    int next = (i == n - 1) ? tree[0] : tree[i + 1];
+    int next = (i == n - 1) ? tree[0] : tree[i+1];
     if (d->tree_asleep[current] == -1) {
       d->tree_asleep[current] = next;
     }
 
     // SHOULD NOT OCCUR
     else if (d->tree_asleep[current] >= 0) {
-      mjERROR("trying to sleep tree %d which is already asleep", i);
+      mjERROR("trying to sleep tree %d which is already asleep", current);
     } else {
-      mjERROR("trying to sleep tree %d which is not ready to sleep", i);
+      mjERROR("trying to sleep tree %d which is not ready to sleep", current);
     }
 
     // set tree velocity and acceleration to zero
@@ -701,15 +666,7 @@ static inline void mj_sleepTrees(const mjModel* m, mjData* d, const int* tree, i
 
 #ifndef MJ_DISABLE_DEBUG_TRACING
   if (mju_isTopicEnabled(mjTOPIC_SLEEP)) {
-    char buf[1024] = "";
-    int pos = 0;
-    MJ_APPEND_BUF(buf, pos, "t=%6.2g, slept tree%s ", d->time, plural(n));
-    for (int i = 0; i < n; i++) {
-      MJ_APPEND_BUF(buf, pos, "%d%s", tree[i], (i == n - 1) ? "" : " ");
-    }
-    mjLogMessage msg = {.level = mjLOG_DEBUG, .topic = mjTOPIC_SLEEP, .func = __func__};
-    mju_strncpy(msg.subject, buf, sizeof(msg.subject));
-    mju_message(&msg);
+    logSleepTrees(tree, n, d->time, /*reason=*/NULL, __func__);
   }
 #endif
 }
@@ -740,7 +697,7 @@ int mj_sleep(const mjModel* m, mjData* d) {
     if (treeCanSleep(m, d, i, m->opt.sleep_tolerance)) {
       d->tree_asleep[i] += (d->tree_asleep[i] < -1);
     } else {
-      d->tree_asleep[i] = -(1+mjMINAWAKE);
+      d->tree_asleep[i] = kAwake;
     }
   }
 
@@ -836,27 +793,27 @@ static mjNOINLINE mjtSleepState actuatorSleepStateOther(const mjModel* m, const 
 
 
 // return sleep state of equality i (outlined to keep mj_sleepState compact on simple-object paths)
-static mjNOINLINE mjtSleepState mj_equalitySleepState(const mjModel* m, const mjData* d, int i) {
+static mjNOINLINE mjtSleepState equalitySleepState(const mjModel* m, const mjData* d, int i) {
   mjtEq eqtype = m->eq_type[i];
   mjtObj objtype;
 
   switch (eqtype) {
-    case mjEQ_CONNECT:
-    case mjEQ_WELD:
-      objtype = m->eq_objtype[i];
-      break;
-    case mjEQ_JOINT:
-      objtype = mjOBJ_JOINT;
-      break;
-    case mjEQ_TENDON:
-      objtype = mjOBJ_TENDON;
-      break;
-    case mjEQ_FLEX:
-    case mjEQ_FLEXSTRAIN:
-      objtype = mjOBJ_FLEX;
-      break;
-    default:
-      return mjS_AWAKE;
+  case mjEQ_CONNECT:
+  case mjEQ_WELD:
+    objtype = m->eq_objtype[i];
+    break;
+  case mjEQ_JOINT:
+    objtype = mjOBJ_JOINT;
+    break;
+  case mjEQ_TENDON:
+    objtype = mjOBJ_TENDON;
+    break;
+  case mjEQ_FLEX:
+  case mjEQ_FLEXSTRAIN:
+    objtype = mjOBJ_FLEX;
+    break;
+  default:
+    return mjS_AWAKE;
   }
 
   int id1 = m->eq_obj1id[i];
@@ -871,7 +828,7 @@ static mjNOINLINE mjtSleepState mj_equalitySleepState(const mjModel* m, const mj
 
 
 // return sleep state of kinematic subtree rooted at body i
-static mjtSleepState mj_subtreeSleepState(const mjModel* m, const mjData* d, int i) {
+static mjtSleepState subtreeSleepState(const mjModel* m, const mjData* d, int i) {
   // dynamic or mocap root shares sleep state with its entire subtree
   if (d->body_awake[i] != mjS_STATIC) {
     return (mjtSleepState) d->body_awake[i];
@@ -899,7 +856,7 @@ static mjtSleepState mj_subtreeSleepState(const mjModel* m, const mjData* d, int
 
 
 // return sleep state of sensor i (AWAKE or ASLEEP, never STATIC; outlined from mj_sleepState)
-static mjNOINLINE mjtSleepState mj_sensorSleepState(const mjModel* m, const mjData* d, int i) {
+static mjNOINLINE mjtSleepState sensorSleepState(const mjModel* m, const mjData* d, int i) {
   mjtSensor type = m->sensor_type[i];
   mjtObj objtype = m->sensor_objtype[i];
   mjtObj reftype = m->sensor_reftype[i];
@@ -940,14 +897,14 @@ static mjNOINLINE mjtSleepState mj_sensorSleepState(const mjModel* m, const mjDa
       (type == mjSENS_INSIDESITE && objtype == mjOBJ_XBODY) ||
       (type == mjSENS_INSIDESITE && objtype == mjOBJ_BODY && objid > 0 &&
        m->body_mass[objid] < mjMINVAL && m->body_subtreemass[objid] >= mjMINVAL)) {
-    s_obj = mj_subtreeSleepState(m, d, objid);
+    s_obj = subtreeSleepState(m, d, objid);
   } else {
     s_obj = mj_sleepState(m, d, objtype, objid);
   }
 
   mjtSleepState s_ref;
   if (type == mjSENS_CONTACT && reftype == mjOBJ_XBODY) {
-    s_ref = mj_subtreeSleepState(m, d, refid);
+    s_ref = subtreeSleepState(m, d, refid);
   } else {
     s_ref = mj_sleepState(m, d, reftype, refid);
   }
@@ -977,42 +934,19 @@ static mjNOINLINE mjtSleepState mj_sensorSleepState(const mjModel* m, const mjDa
 
 
 // return sleep state of flex i (outlined to keep mj_sleepState compact on simple-object paths)
-static mjNOINLINE mjtSleepState mj_flexSleepState(const mjModel* m, const mjData* d, int i) {
+static mjNOINLINE mjtSleepState flexSleepState(const mjModel* m, const mjData* d, int i) {
   // scan all dynamic bodies: awake if any is awake, asleep if all are asleep, else static
-  int num, adr;
   const int* bodyid;
-  if (m->flex_interp[i]) {
-    num = m->flex_nodenum[i];
-    adr = m->flex_nodeadr[i];
-    bodyid = m->flex_nodebodyid;
-  } else {
-    num = m->flex_vertnum[i];
-    adr = m->flex_vertadr[i];
-    bodyid = m->flex_vertbodyid;
-  }
+  int num;
+  int total = flexBodySlice(m, i, &bodyid, &num);
   int has_asleep = 0;
-  for (int j = 0; j < num; j++) {
-    int b = bodyid[adr+j];
-    if (m->body_treeid[b] >= 0) {
+  for (int j = 0; j < total; j++) {
+    int b = flexBodyAt(m, i, bodyid, num, j);
+    if (b >= 0 && m->body_treeid[b] >= 0) {
       if (d->body_awake[b] == mjS_AWAKE) {
         return mjS_AWAKE;
       }
       has_asleep = 1;
-    }
-  }
-  if (mj_rodHasTwist(m, i)) {
-    int nedge = (int)m->flex_bending[m->flex_bendingadr[i]] + 1;
-    for (int e = 0; e < nedge; e++) {
-      int jnt = mj_rodChainTwistJnt(m, i, e);
-      if (jnt >= 0) {
-        int b = m->jnt_bodyid[jnt];
-        if (m->body_treeid[b] >= 0) {
-          if (d->body_awake[b] == mjS_AWAKE) {
-            return mjS_AWAKE;
-          }
-          has_asleep = 1;
-        }
-      }
     }
   }
   return has_asleep ? mjS_ASLEEP : mjS_STATIC;
@@ -1056,7 +990,7 @@ mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int 
 
   // complex types
   case mjOBJ_EQUALITY:
-    return mj_equalitySleepState(m, d, i);
+    return equalitySleepState(m, d, i);
   case mjOBJ_TENDON:
     return mj_tendonSleepState(m, d, i);
   case mjOBJ_ACTUATOR: {
@@ -1072,9 +1006,9 @@ mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int 
     return actuatorSleepStateOther(m, d, i);
   }
   case mjOBJ_SENSOR:
-    return mj_sensorSleepState(m, d, i);
+    return sensorSleepState(m, d, i);
   case mjOBJ_FLEX:
-    return mj_flexSleepState(m, d, i);
+    return flexSleepState(m, d, i);
 
   // undefined sleep state, return AWAKE
   case mjOBJ_UNKNOWN:

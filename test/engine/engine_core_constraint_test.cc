@@ -38,6 +38,7 @@
 namespace mujoco {
 namespace {
 
+using ::testing::HasSubstr;
 using ::testing::NotNull;
 using ::testing::Pointwise;
 
@@ -1252,7 +1253,7 @@ TEST_F(CoreConstraintTest, StrainConstraintQuadratic) {
   }
 }
 
-TEST_F(CoreConstraintTest, ShellModeBendZeroForceAtRest) {
+TEST_F(CoreConstraintTest, ShellModeRejectsStrainEquality) {
   static constexpr char xml[] = R"(
   <mujoco>
     <option gravity="0 0 0"/>
@@ -1271,23 +1272,31 @@ TEST_F(CoreConstraintTest, ShellModeBendZeroForceAtRest) {
 
   char error[1024] = {0};
   MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m.get(), testing::NotNull()) << error;
-  MjDataPtr d = MakeData(m);
+  EXPECT_THAT(m.get(), testing::IsNull());
+  EXPECT_THAT(error, testing::HasSubstr("equality='strain' is not supported"));
 
-  mj_forward(m.get(), d.get());
+  static constexpr char xml_eq[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp type="grid" count="4 4 4" spacing=".07 .07 .07" pos="0 0 1"
+                dim="3" cellcount="1 1 1" radius=".001" mass="5"
+                name="softbody" dof="trilinear">
+        <elasticity young="1e3" poisson="0.1" elastic2d="bend" thickness="0.02"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+    <equality>
+      <flexstrain flex="softbody"/>
+    </equality>
+  </mujoco>
+  )";
 
-  // Check number of equalities
-  EXPECT_EQ(m->neq, 6);
-
-  // 6 faces * 6 modes per face = 36
-  // (5 membrane modes from pure 2D eigendecomposition + 1 explicit warp)
-  EXPECT_EQ(d->ne, 36);
-
-  // all constraint residuals should be zero at rest
-  for (int i = 0; i < d->ne; i++) {
-    EXPECT_NEAR(d->efc_pos[i], 0, 1e-10)
-        << "nonzero constraint residual at " << i;
-  }
+  error[0] = '\0';
+  MjModelPtr m_eq = LoadModelFromString(xml_eq, error, sizeof(error));
+  EXPECT_THAT(m_eq.get(), testing::IsNull());
+  EXPECT_THAT(error,
+              testing::HasSubstr("flex strain equality is not supported"));
 }
 
 // Test quadratic passive forces (no constraints) for stability
@@ -3590,21 +3599,6 @@ TEST_F(CoreConstraintTest, FlexStrainFastPathMatchesGeneral) {
         </worldbody>
       </mujoco>
       )",
-      // 2D trilinear shell, rotated node frames (order == 1 face tangents)
-      R"(
-      <mujoco>
-        <option jacobian="sparse"/>
-        <worldbody>
-          <flexcomp name="shell_rot" type="grid" count="2 2 2"
-                    spacing="0.1 0.1 0.1" euler="45 90 0" dim="3"
-                    dof="trilinear" mass="1">
-            <edge equality="strain" solref="0.001 1"/>
-            <elasticity young="1e3" poisson="0.25" elastic2d="bend"
-                        thickness="0.02"/>
-          </flexcomp>
-        </worldbody>
-      </mujoco>
-      )",
   };
 
   for (const char* xml : kXmls) {
@@ -3664,6 +3658,40 @@ TEST_F(CoreConstraintTest, FlexStrainFastPathMatchesGeneral) {
       }
     }
   }
+}
+
+// Verify diagApprox logs eq_type (not efc_type) for an unknown equality type.
+TEST_F(CoreConstraintTest, DiagApproxUnknownEqualityTypeLogsEqType) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <body name="b">
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <equality>
+      <connect body1="b" anchor="0 0 0"/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->nefc, 0);
+  ASSERT_EQ(d->efc_type[0], mjCNSTR_EQUALITY);
+
+  m->eq_type[0] = 99;
+  std::string message = MjuErrorMessageFrom(mj_inverseSkip)(
+      m.get(), d.get(), mjSTAGE_POS, /*skipsensor=*/1);
+
+  // Clear the markStack frame skipped by longjmp before MjDataPtr destruction.
+  mj_resetData(m.get(), d.get());
+
+  EXPECT_THAT(message, HasSubstr("unknown constraint type 99"));
 }
 
 }  // namespace

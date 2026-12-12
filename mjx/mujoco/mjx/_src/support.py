@@ -657,19 +657,12 @@ def _length_circle(
     p0: jax.Array, p1: jax.Array, ind: jax.Array, rad: jax.Array
 ) -> jax.Array:
   """Compute length of circle."""
-  # compute angle between 0 and pi
+  # use arctan2 via _winding_angle instead of arccos so AD stays finite at 0/pi
   p0n = math.normalize(p0).reshape(-1)
   p1n = math.normalize(p1).reshape(-1)
-
-  # clip input to closed interval for jp.arccos to prevent potential nan
-  # TODO(taylorhowell): add test for case where clip is necessary
-  angle = jp.arccos(jp.clip(jp.dot(p0n, p1n), -1, 1))
-
-  # flip if necessary
-  cross = p0[1] * p1[0] - p0[0] * p1[1]
-  flip = ((cross > 0) & (ind != 0)) | ((cross < 0) & (ind == 0))
-  angle = jp.where(flip, 2 * jp.pi - angle, angle)
-
+  signed = _winding_angle(p0n, p1n)
+  signed = jp.where(ind == 0, -signed, signed)
+  angle = jp.where(signed < -1e-6, signed + 2 * jp.pi, jp.abs(signed))
   return rad * angle
 
 
@@ -881,6 +874,13 @@ def wrap_spool_circle(
   return wlen, pnt
 
 
+def axis_frame(z: jax.Array) -> jax.Array:
+  """Builds an SO(3) frame whose z-axis is normalized z, spin-independent."""
+  a = math.normalize(z)
+  b, c = math.orthogonals(a)
+  return jp.stack([b, c, a], axis=1)
+
+
 def wrap_spool(
     x0: jax.Array,
     x1: jax.Array,
@@ -890,7 +890,8 @@ def wrap_spool(
     wind: jax.Array,
 ) -> Tuple[jax.Array, jax.Array, jax.Array]:
   """Wind tendon around a cylinder, starting at a point fixed to it."""
-  # map sites to wrap object's local frame
+  # map sites to an axis-only frame (independent of spin about cylinder axis)
+  xmat = axis_frame(xmat[:, 2])
   p0 = (x0 - xpos) @ xmat
   p1 = (x1 - xpos) @ xmat
 
@@ -974,11 +975,23 @@ def wrap_inside(
   no_wrap2 = cosG < -1 + mjMINVAL
   early_return0 = cosG > 1 - mjMINVAL
 
-  G = jp.arccos(cosG)  # pylint: disable=invalid-name
+  def _safe_sqrt1m(v: jax.Array) -> jax.Array:
+    inner = jp.abs(v) < 1.0
+    vs = jp.where(inner, v, 0.0)
+    rem = 1.0 - vs * vs
+    ok = inner & (rem > 0.0)
+    return jp.where(ok, jp.sqrt(jp.where(ok, rem, 1.0)), 0.0)
+
+  in_cos = jp.abs(cosG) < 1.0
+  G = jp.where(  # pylint: disable=invalid-name
+      in_cos,
+      jp.arccos(jp.where(in_cos, cosG, 0.0)),
+      jp.where(cosG <= -1.0, jp.pi, 0.0),
+  )
 
   # initialize solver
   z = jp.array([z_init])
-  f = jp.arcsin(A * z) + jp.arcsin(B * z) - 2 * jp.arcsin(z) + G
+  f = _safe_arcsin(A * z) + _safe_arcsin(B * z) - 2 * _safe_arcsin(z) + G
 
   # make sure initialization is not on the other side
   early_return1 = f > 0
@@ -993,9 +1006,9 @@ def wrap_inside(
 
     # compute derivative
     df = (
-        A / jp.maximum(mjMINVAL, jp.sqrt(1 - z * z * A * A))
-        + B / jp.maximum(mjMINVAL, jp.sqrt(1 - z * z * B * B))
-        - 2 / jp.maximum(mjMINVAL, jp.sqrt(1 - z * z))
+        A / jp.maximum(mjMINVAL, _safe_sqrt1m(A * z))
+        + B / jp.maximum(mjMINVAL, _safe_sqrt1m(B * z))
+        - 2 / jp.maximum(mjMINVAL, _safe_sqrt1m(z))
     )
 
     # check sign; SHOULD NOT OCCUR
@@ -1009,9 +1022,9 @@ def wrap_inside(
 
     # evaluate solution
     f_next = (
-        jp.arcsin(A * z_next)
-        + jp.arcsin(B * z_next)
-        - 2 * jp.arcsin(z_next)
+        _safe_arcsin(A * z_next)
+        + _safe_arcsin(B * z_next)
+        - 2 * _safe_arcsin(z_next)
         + G
     )
 
@@ -1033,7 +1046,9 @@ def wrap_inside(
   sign = end[0] * end[3] - end[1] * end[2] > 0
   vec = jp.where(sign, end[:2], end[2:])
   vec = math.normalize(vec)
-  ang = jp.arcsin(z) - jp.where(sign, jp.arcsin(A * z), jp.arcsin(B * z))
+  ang = _safe_arcsin(z) - jp.where(
+      sign, _safe_arcsin(A * z), _safe_arcsin(B * z)
+  )
   pnt_sol = radius * jp.array([
       jp.cos(ang) * vec[0] - jp.sin(ang) * vec[1],
       jp.sin(ang) * vec[0] + jp.cos(ang) * vec[1],
@@ -1126,17 +1141,13 @@ def wrap(
   res = jp.concatenate([res0, res1])
 
   # perform correction for cylinder case
-  l0 = jp.sqrt(
-      (p0[0] - res[0]) * (p0[0] - res[0]) + (p0[1] - res[1]) * (p0[1] - res[1])
-  )
-  l1 = jp.sqrt(
-      (p1[0] - res[3]) * (p1[0] - res[3]) + (p1[1] - res[4]) * (p1[1] - res[4])
-  )
+  l0 = _norm2(p0[:2] - res[:2])
+  l1 = _norm2(p1[:2] - res[3:5])
   r2 = p0[2] + (p1[2] - p0[2]) * math.safe_div(l0, l0 + wlen + l1)
   r5 = p0[2] + (p1[2] - p0[2]) * math.safe_div(l0 + wlen, l0 + wlen + l1)
   height = jp.abs(r5 - r2)
 
-  wlen = jp.where(is_sphere, wlen, jp.sqrt(wlen * wlen + height * height))
+  wlen = jp.where(is_sphere, wlen, _norm2(jp.stack([wlen, height], axis=-1)))
   res = jp.where(
       is_sphere, res, res.at[jp.array([2, 5])].set(jp.concatenate([r2, r5]))
   )
@@ -1160,6 +1171,16 @@ def _norm2(x: jax.Array) -> jax.Array:
   sq = jp.sum(x * x, axis=-1)
   pos = sq > 0
   return jp.where(pos, jp.sqrt(jp.where(pos, sq, 1.0)), 0.0)
+
+
+def _safe_arcsin(v: jax.Array) -> jax.Array:
+  """Clamped arcsin with finite forward/reverse gradient at and past +-1."""
+  inner = jp.abs(v) < 1.0
+  return jp.where(
+      inner,
+      jp.arcsin(jp.where(inner, v, 0.0)),
+      jp.sign(v) * (0.5 * jp.pi),
+  )
 
 
 def _sweep(c: jax.Array, a: jax.Array, b: jax.Array) -> jax.Array:
@@ -1215,11 +1236,7 @@ def _chain_tangent(
   rho = oi * ri - oj * rj
   far = dist > mujoco.mjMINVAL
   x = jp.where(far, rho / jp.where(far, dist, 1.0), jp.where(rho < 0, -2, 2))
-  xc = jp.clip(x, -1, 1)
-  inner = jp.abs(xc) < 1
-  asin = jp.where(
-      inner, jp.arcsin(jp.where(inner, xc, 0.0)), jp.sign(xc) * jp.pi / 2
-  )
+  asin = _safe_arcsin(x)
   phi = (
       jp.arctan2(
           jp.where(far, dif[..., 1], 0.0), jp.where(far, dif[..., 0], 1.0)
@@ -1271,7 +1288,8 @@ def wrap_chain(
     radius: (m,) circle radii
     side: (m, 2) sidesites
     start_circle: radius r0 and orientation o0 (1: counterclockwise, -1:
-      clockwise) of a start circle with center end[:2], which the path leaves
+      clockwise) of a start circle with center end[:2]; if r0 == 0, the path
+      starts at end[:2] and nonzero o0 resolves antiparallel initial sweep ties
     poly0: (2,) start of the polyline through the sidesites, end[:2] if None
 
   Returns:
@@ -1307,6 +1325,20 @@ def wrap_chain(
 
   # prefix windings around each center (m, m + 2), local turn signs
   sweeps = _sweep(center[:, None], poly[None, :-1], poly[None, 1:])
+  if start_circle is not None:
+    o0 = start_circle[1]
+    p0, q0 = poly[0] - center, poly[1] - center
+    cr = p0[:, 0] * q0[:, 1] - p0[:, 1] * q0[:, 0]
+    dt = p0[:, 0] * q0[:, 0] + p0[:, 1] * q0[:, 1]
+    tol = 128.0 * jp.finfo(sweeps.dtype).eps
+    anti = (dt < 0.0) & (jp.abs(cr) <= tol * (-dt))
+    s0 = sweeps[:, 0]
+    shift = jp.where(
+        anti & (o0 > 0) & (s0 < 0),
+        2 * jp.pi,
+        jp.where(anti & (o0 < 0) & (s0 > 0), -2 * jp.pi, 0.0),
+    )
+    sweeps = sweeps.at[:, 0].add(jax.lax.stop_gradient(shift))
   pre = jp.concatenate([jp.zeros((m, 1)), jp.cumsum(sweeps, axis=1)], axis=1)
   k = np.arange(m)
   orient = jp.where(pre[k, k + 2] - pre[k, k] > 0, 1.0, -1.0)
@@ -1345,7 +1377,8 @@ def wrap_chain(
   # tangent pieces a -> b (n, n)
   nori_j = jp.array(nori)
   if start_circle is not None:
-    nori_j = nori_j.at[0].set(sg(start_circle[1]))
+    o0_start = jp.where(start_circle[0] > 0, start_circle[1], 0.0)
+    nori_j = nori_j.at[0].set(sg(o0_start))
   ti, tj, _ = _chain_tangent(
       cn[:, None],
       rn[:, None],
@@ -1437,7 +1470,9 @@ def wrap_chain(
   active_e = jp.concatenate([jp.ones(1, bool), active, jp.ones(1, bool)])
   ori_e = jp.concatenate([jp.zeros(1), ori, jp.zeros(1)])
   if start_circle is not None:
-    ori_e = ori_e.at[0].set(sg(start_circle[1]))
+    ori_e = ori_e.at[0].set(
+        sg(jp.where(start_circle[0] > 0, start_circle[1], 0.0))
+    )
   prv, cur = [], jp.array(0)
   for e in range(1, m + 2):
     prv.append(cur)

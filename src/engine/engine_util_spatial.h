@@ -100,10 +100,10 @@ MJAPI void mju_euler2Quat(mjtNum quat[4], const mjtNum euler[3], const char* seq
 MJAPI void mju_cross(mjtNum res[3], const mjtNum a[3], const mjtNum b[3]);
 
 // cross-product for motion vector
-void mju_crossMotion(mjtNum res[6], const mjtNum vel[6], const mjtNum v[6]);
+MJAPI void mju_crossMotion(mjtNum res[6], const mjtNum vel[6], const mjtNum v[6]);
 
 // cross-product for force vectors
-void mju_crossForce(mjtNum res[6], const mjtNum vel[6], const mjtNum f[6]);
+MJAPI void mju_crossForce(mjtNum res[6], const mjtNum vel[6], const mjtNum f[6]);
 
 // express inertia in com-based frame
 void mju_inertCom(mjtNum* res, const mjtNum inert[3], const mjtNum mat[9],

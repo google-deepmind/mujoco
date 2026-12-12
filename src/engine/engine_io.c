@@ -16,6 +16,7 @@
 
 #include <inttypes.h>  // IWYU pragma: keep
 #include <limits.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -39,6 +40,7 @@
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
+#include "engine/engine_util_sparse.h"
 
 #ifdef mjUSEASAN
   #include <sanitizer/asan_interface.h>
@@ -504,7 +506,7 @@ static const char* setRuntimeSizes(mjModel* m, const mjModel* sizes) {
 // load binary MJB model
 mjModel* mj_loadModelBuffer(const void* buffer, mjtSize buffer_sz) {
   mjtSize ptrbuf = 0;
-  mjModel *m = 0;
+  mjModel* m = 0;
 
   if (buffer_sz < NHEADER*sizeof(int)) {
     mju_warning("Model file has an incomplete header");
@@ -550,7 +552,10 @@ mjModel* mj_loadModelBuffer(const void* buffer, mjtSize buffer_sz) {
   }
 
   // read mjModel construction fields
-  mjtSize raw_sizes[256];
+#define X(name) + 1
+  enum { kNumModelSizes = 0 MJMODEL_SIZES };
+#undef X
+  mjtSize raw_sizes[kNumModelSizes];
   bufread(raw_sizes, sizeof(mjtSize)*nsize, buffer_sz, buffer, &ptrbuf);
 
   // copy the sizes to an mjModel struct, only its sizes are used
@@ -664,7 +669,7 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
                          int reduced, int upper,
                          int* remaining) {
   // no dofs, nothing to do
-  if (!nv) {
+  if (nv <= 0) {
     return;
   }
 
@@ -690,7 +695,7 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
   // accumulate rowadr
   rowadr[0] = 0;
   for (int i = 1; i < nv; i++) {
-    rowadr[i] = rowadr[i - 1] + rownnz[i - 1];
+    rowadr[i] = rowadr[i-1] + rownnz[i-1];
   }
 
   // populate colind
@@ -725,7 +730,7 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
 
   // check total nnz; SHOULD NOT OCCUR
   int expected_nnz = upper ? nD : (reduced ? nC : nM);
-  if (rowadr[nv - 1] + rownnz[nv - 1] != expected_nnz) {
+  if (rowadr[nv-1] + rownnz[nv-1] != expected_nnz) {
     mjERROR("sum of rownnz different from expected");
   }
 
@@ -734,16 +739,17 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
     for (int i = 0; i < nv; i++) {
       int adr = rowadr[i];
       int j = 0;
-      while (colind[adr + j] < i && j < rownnz[i]) {
+      while (j < rownnz[i] && colind[adr+j] < i) {
         j++;
       }
-      if (colind[adr + j] != i) {
+      if (j >= rownnz[i] || colind[adr+j] != i) {
         mjERROR("diagonal index not found");
       }
       diag[i] = j;
     }
   }
 }
+
 
 // construct sparse representation of body-dof matrix
 void mj_makeBSparse(int nv, int nbody, int nB,
@@ -774,11 +780,11 @@ void mj_makeBSparse(int nv, int nbody, int nB,
   // compute rowadr
   B_rowadr[0] = 0;
   for (int i = 1; i < nbody; i++) {
-    B_rowadr[i] = B_rowadr[i - 1] + B_rownnz[i - 1];
+    B_rowadr[i] = B_rowadr[i-1] + B_rownnz[i-1];
   }
 
   // check if total nnz != nB; SHOULD NOT OCCUR
-  if (nB != B_rowadr[nbody - 1] + B_rownnz[nbody - 1]) {
+  if (nB != B_rowadr[nbody-1] + B_rownnz[nbody-1]) {
     mjERROR("sum of rownnz different from nB");
   }
 
@@ -1034,7 +1040,7 @@ void mj_makeRawData(mjData** dest, const mjModel* m) {
     mjERROR("could not allocate mjData");
   }
 
-  // prevent spurious timing print from mj_resetData before _resetData zeroes the struct
+  // prevent spurious timing print from mj_resetData before resetData zeroes the struct
   d->timer[mjTIMER_STEP].number = 0;
 
   // compute buffer size, including padding to align the first array at any buffer address
@@ -1075,7 +1081,7 @@ void mj_makeRawData(mjData** dest, const mjModel* m) {
   d->threadpool = save_threadpool;
   d->threadlock = 0;
 
-  // clear nplugin (overwritten by _initPlugin)
+  // clear nplugin (overwritten by mj_initPlugin)
   d->nplugin = 0;
 
   // set all trees awake, treat static bodies as awake: plugin init can call mj_kinematics
@@ -1103,7 +1109,7 @@ mjData* mj_makeData(const mjModel* m) {
 
 // copy mjData, if dest==NULL create new data;
 // flg_all  1: copy all fields,  0: skip fields not required for visualization
-mjData* mj_copyDataVisual(mjData* dest, const mjModel* m, const mjData* src, int flg_all) {
+static mjData* mj_copyDataVisual(mjData* dest, const mjModel* m, const mjData* src, int flg_all) {
   void* save_buffer;
   void* save_arena;
 
@@ -1238,19 +1244,21 @@ mjData* mj_copyDataVisual(mjData* dest, const mjModel* m, const mjData* src, int
 }
 
 
+// copy mjData; m is only required to contain the size fields from MJMODEL_INTS
 mjData* mj_copyData(mjData* dest, const mjModel* m, const mjData* src) {
   return mj_copyDataVisual(dest, m, src, /*flg_all=*/1);
 }
 
 
+// copy mjData fields needed for visualization
 mjData* mjv_copyData(mjData* dest, const mjModel* m, const mjData* src) {
   return mj_copyDataVisual(dest, m, src, /*flg_all=*/0);
 }
 
 
 // number of position and velocity coordinates for each joint type
-const int nPOS[4] = {7, 4, 1, 1};
-const int nVEL[4] = {6, 3, 1, 1};
+static const int nPOS[4] = {7, 4, 1, 1};
+static const int nVEL[4] = {6, 3, 1, 1};
 
 
 // initialize plastic state from model spring references
@@ -1283,10 +1291,12 @@ void mj_resetPlastic(const mjModel* m, mjData* d) {
         if (m->flex_interp[f] > 0) {
           n = 6 * m->flex_cellnum[3*f+0] * m->flex_cellnum[3*f+1] * m->flex_cellnum[3*f+2];
         } else if (m->flex_interp[f] < 0) {
-          int cx = m->flex_cellnum[3*f+0];
-          int cy = m->flex_cellnum[3*f+1];
-          int cz = m->flex_cellnum[3*f+2];
-          n = 3 * 2 * (cy*cz + cx*cz + cx*cy);
+          if (m->flex_plasticmode[f] & 2) {
+            n += 3 * mj_flexCageElemNum(m, f);
+          }
+          if (m->flex_plasticmode[f] & 1) {
+            n += mj_flexCageEdgeNum(m, f);
+          }
         } else if (dim == 1) {
           n = mj_rodStateSize(m, f);
         } else {
@@ -1309,7 +1319,7 @@ void mj_resetPlastic(const mjModel* m, mjData* d) {
 
 // clear data, set defaults; must not call mju_error (warn instead), as callers rely on
 // mj_resetData as an infallible recovery path to restore a valid mjData after a trapped error
-static void _resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
+static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   // warn if history buffers cannot be initialized
   mjtNum dt = m->opt.timestep;
   if (m->nhistory && dt <= 0) {
@@ -1494,7 +1504,7 @@ static void _resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
 #endif
           for (int j = n - 1; j >= 0; j--) {
             mjtNum r = (t0 - (n-1-j)*period) / dt;
-            mjtNum r_round = mju_floor(r + 0.5);
+            mjtNum r_round = mju_floor(r + 0.5f);
             if (mju_abs(r - r_round) <= reltol * mju_max(1, mju_abs(r))) {
               r = r_round;
             }
@@ -1728,23 +1738,22 @@ void mj_resetData(const mjModel* m, mjData* d) {
   // emit step timing diagnostics before timers are cleared
   mj_logTimingDiagnostics(d);
 
-  _resetData(m, d, 0);
+  resetData(m, d, 0);
 }
-
 
 
 // clear data, set data->qpos = model->qpos0, fill with debug_value
 void mj_resetDataDebug(const mjModel* m, mjData* d, unsigned char debug_value) {
-  _resetData(m, d, debug_value);
+  resetData(m, d, debug_value);
 }
 
 
-// Reset data. If 0 <= key < nkey, set fields from specified keyframe.
+// reset data; if 0 <= key < nkey, set fields from specified keyframe
 void mj_resetDataKeyframe(const mjModel* m, mjData* d, int key) {
   // emit step timing diagnostics before timers are cleared
   mj_logTimingDiagnostics(d);
 
-  _resetData(m, d, 0);
+  resetData(m, d, 0);
 
   // copy keyframe data if key is valid
   if (key >= 0 && key < m->nkey) {
@@ -2079,7 +2088,8 @@ static const char* validateTreeLayout(const mjModel* m) {
     if (dofnum > 6) {
       return "Invalid model: body has more than 6 dofs.";
     }
-    if ((dofnum > 0 && m->body_dofadr[i] != dofadr) || (jntnum > 0 && m->body_jntadr[i] != jntadr)) {
+    if ((dofnum > 0 && m->body_dofadr[i] != dofadr) ||
+        (jntnum > 0 && m->body_jntadr[i] != jntadr)) {
       return "Invalid model: body_jntadr or body_dofadr is not in body order.";
     }
 
@@ -2585,38 +2595,45 @@ static const char* validateActuators(const mjModel* m) {
 
 
 // validate num nodes of a bounding volume hierarchy at address adr, whose leaves have ids
-// smaller than nleaf; return 1 if valid, 0 otherwise
+// smaller than nleaf; return 1 if valid strict DFS preorder, 0 otherwise
 static int validBvh(const mjModel* m, int adr, int num, int nleaf) {
   // the root is read without checking the number of nodes
   if (num == 0) {
     return adr == -1;
   }
+  if (num < 0 || (num & 1) == 0) {
+    return 0;
+  }
 
-  for (int i=0; i < num; i++) {
+  int cap = (num + 1) / 2;
+  int* sidx = (int*)mju_malloc((size_t)cap * sizeof(int));
+  int valid = 1, sp = 0;
+  for (int i=num-1; i >= 0; i--) {
     const int* child = m->bvh_child + 2*((mjtSize)adr + i);
     int nodeid = m->bvh_nodeid[adr+i];
 
     // leaf: no children, the id of its element
     if (child[0] == -1 && child[1] == -1) {
-      if (nodeid < 0 || nodeid >= nleaf) {
-        return 0;
+      if (nodeid < 0 || nodeid >= nleaf || sp >= cap) {
+        valid = 0;
+        break;
       }
-      continue;
+      sidx[sp++] = i;
     }
 
-    // internal node: no id, two children which are both used without checks; they are local
-    // and after their parent, the traversal stays in the tree and terminates
-    if (nodeid != -1) {
-      return 0;
-    }
-    for (int k=0; k < 2; k++) {
-      if (child[k] <= i || child[k] >= num) {
-        return 0;
+    // internal node: no id, strict DFS preorder (left = i+1, right follows left subtree)
+    else {
+      if (nodeid != -1 || sp < 2 || child[0] != sidx[sp-1] || child[1] != sidx[sp-2]) {
+        valid = 0;
+        break;
       }
+      sidx[sp-2] = i;
+      sp--;
     }
   }
+  mju_free(sidx);
 
-  return 1;
+  return valid && sp == 1;
 }
 
 
@@ -2625,13 +2642,15 @@ static const char* validateBvh(const mjModel* m) {
   // static trees come first, bvh_aabb has no room for the others
   for (int i=0; i < m->nbody; i++) {
     if (!validBvh(m, m->body_bvhadr[i], m->body_bvhnum[i], m->ngeom) ||
-        (m->body_bvhnum[i] > 0 && !validRange(m->body_bvhadr[i], m->body_bvhnum[i], m->nbvhstatic))) {
+        (m->body_bvhnum[i] > 0 &&
+         !validRange(m->body_bvhadr[i], m->body_bvhnum[i], m->nbvhstatic))) {
       return "Invalid model: bounding volume hierarchy of a body out of bounds.";
     }
   }
   for (int i=0; i < m->nmesh; i++) {
     if (!validBvh(m, m->mesh_bvhadr[i], m->mesh_bvhnum[i], m->mesh_facenum[i]) ||
-        (m->mesh_bvhnum[i] > 0 && !validRange(m->mesh_bvhadr[i], m->mesh_bvhnum[i], m->nbvhstatic))) {
+        (m->mesh_bvhnum[i] > 0 &&
+         !validRange(m->mesh_bvhadr[i], m->mesh_bvhnum[i], m->nbvhstatic))) {
       return "Invalid model: bounding volume hierarchy of a mesh out of bounds.";
     }
   }
@@ -2651,6 +2670,8 @@ static const char* validateBvh(const mjModel* m) {
 
 // validate the convex hull graphs and the octrees of the meshes
 static const char* validateMeshes(const mjModel* m) {
+  // hull blocks are packed back-to-back in mesh and vertex order, so checking all of them is linear
+  mjtSize nextblk = 0;
   for (int i=0; i < m->nmesh; i++) {
     // graph: numvert, numface, vert_edgeadr(numvert), vert_globalid(numvert),
     //        edge_localid(numvert+3*numface), face_globalid(3*numface)
@@ -2698,6 +2719,33 @@ static const char* validateMeshes(const mjModel* m) {
           return "Invalid model: mesh_extrema out of bounds.";
         }
       }
+
+      // 4-wide SoA hull edge blocks
+      mjtSize hvadr = m->mesh_hullvertadr[i];
+      if (hvadr >= 0) {
+        if (!validRange(hvadr, numvert, m->nmeshhullvert)) {
+          return "Invalid model: mesh_hullblk out of bounds.";
+        }
+        const int* hullblk = m->mesh_hullblk + 2*hvadr;
+        for (mjtSize j=0; j < numvert; j++) {
+          int b0 = hullblk[2*j];
+          int b1 = hullblk[2*j+1];
+          if (b0 != nextblk || b1 < b0 || b1 > m->nmeshhullblk) {
+            return "Invalid model: mesh_hullblk out of bounds.";
+          }
+          nextblk = b1;
+          for (int b=b0; b < b1; b++) {
+            const int* ids = m->mesh_hulledge_id + 4*(mjtSize)b;
+            for (int k=0; k < 4; k++) {
+              if (ids[k] < 0 || ids[k] >= numvert) {
+                return "Invalid model: mesh_hulledge_id out of bounds.";
+              }
+            }
+          }
+        }
+      }
+    } else if (m->mesh_hullvertadr[i] != -1) {
+      return "Invalid model: mesh_hullvertadr of a mesh without graph is not -1.";
     }
 
     // octree: the root is read without checking the number of nodes; a node is a leaf or has
@@ -2762,7 +2810,7 @@ static const char* validateFlexes(const mjModel* m) {
     if (dim < 1 || dim > 3) {
       return "Invalid model: flex_dim out of bounds.";
     }
-    if (m->flex_interp[f] < -2 || m->flex_interp[f] > 2) {
+    if (m->flex_interp[f] < -1 || m->flex_interp[f] > 2) {
       return "Invalid model: flex_interp out of bounds.";
     }
 
@@ -2874,6 +2922,7 @@ const char* mj_validateReferences(const mjModel* m) {
   X(mesh_faceadr,       nmesh,          nmeshface     , m->mesh_facenum        ) \
   X(mesh_bvhadr,        nmesh,          nbvh          , m->mesh_bvhnum         ) \
   X(mesh_graphadr,      nmesh,          nmeshgraph    , 0                      ) \
+  X(mesh_hullvertadr,   nmesh,          nmeshhullvert , 0                      ) \
   X(mesh_polyadr,       nmesh,          nmeshpoly     , m->mesh_polynum        ) \
   X(mesh_polyvertadr,   nmeshpoly,      nmeshpolyvert , m->mesh_polyvertnum    ) \
   X(mesh_polymapadr,    nmeshvert,      nmeshpolymap  , m->mesh_polymapnum     ) \
@@ -2886,6 +2935,7 @@ const char* mj_validateReferences(const mjModel* m) {
   X(flex_elemedgeadr,   nflex,          nflexelemedge , 0                      ) \
   X(flex_shelldataadr,  nflex,          nflexshelldata, 0                      ) \
   X(flex_celladr,       nflex,          nflexcell     , 0                      ) \
+  X(flex_cagevertadr,   nflex,          nflexcagevert , 0                      ) \
   X(flex_edge,          nflexedge*2,    nflexvert     , 0                      ) \
   X(flex_elem,          nflexelemdata,  nflexvert     , 0                      ) \
   X(flex_elemedge,      nflexelemedge,  nflexedge     , 0                      ) \
@@ -2955,7 +3005,7 @@ const char* mj_validateReferences(const mjModel* m) {
   X(name_pluginadr,     nplugin,        nnames        , 0                      )
 
   #define X(adrarray, nadrs, ntarget, numarray) {             \
-    int *nums = (numarray);                                   \
+    int* nums = (numarray);                                   \
     for (mjtSize i=0; i<m->nadrs; i++) {                      \
       int adr = m->adrarray[i];                               \
       int num = (nums ? nums[i] : 1);                         \
@@ -3040,7 +3090,6 @@ const char* mj_validateReferences(const mjModel* m) {
   VALIDATE_SPARSE(B,          m->nbody,       m->nv,       m->nB,     1);
   VALIDATE_SPARSE(ten_J,      m->ntendon,     m->nv,       m->nJten,  0);
   VALIDATE_SPARSE(flexedge_J, m->nflexedge,   m->nv,       m->nJfe,   1);
-  VALIDATE_SPARSE(efm0_L,     m->nefm0dof,    m->nefm0dof, m->nefm0L, 1);
   #undef VALIDATE_SPARSE
 
   // special logic that doesn't fit in the macro:
@@ -3177,11 +3226,6 @@ const char* mj_validateReferences(const mjModel* m) {
       return "Invalid model: mapM2D out of bounds.";
     }
   }
-  for (int i=0; i < m->nefm0dof; i++) {
-    if (m->efm0_dofid[i] < 0 || m->efm0_dofid[i] >= m->nv) {
-      return "Invalid model: efm0_dofid out of bounds.";
-    }
-  }
   for (int i=0; i < m->nefmCvert; i++) {
     if (m->efmC_perm[i] < -1 || m->efmC_perm[i] >= m->nv) {
       return "Invalid model: efmC_perm out of bounds.";
@@ -3192,15 +3236,73 @@ const char* mj_validateReferences(const mjModel* m) {
     if (condim != 1 && condim != 3 && condim != 4 && condim != 6) {
       return "Invalid model: flex_condim out of bounds.";
     }
-    // number of cells of an interpolated flex, computed without overflow
+    if (!isfinite(m->flex_adhesion[f]) || m->flex_adhesion[f] < 0) {
+      return "Invalid model: flex_adhesion must be finite and non-negative.";
+    }
+    if (m->flex_adhesionside[f] < 0 || m->flex_adhesionside[f] > 2) {
+      return "Invalid model: flex_adhesionside out of bounds.";
+    }
+    // number of cells (volume) or surface quads (shell), computed without overflow
     const int* cellnum = m->flex_cellnum + 3*f;
-    mjtSize ncellsize = boundedProduct(boundedProduct(cellnum[0], cellnum[1], INT_MAX),
-                                       cellnum[2], INT_MAX);
+    mjtSize ncellsize = 0;
+    if (m->flex_interp[f] > 0) {
+      ncellsize = boundedProduct(boundedProduct(cellnum[0], cellnum[1], INT_MAX),
+                                 cellnum[2], INT_MAX);
+    } else if (m->flex_interp[f] < 0) {
+      mjtSize nxy = boundedProduct(cellnum[0], cellnum[1], INT_MAX);
+      mjtSize nyz = boundedProduct(cellnum[1], cellnum[2], INT_MAX);
+      mjtSize nxz = boundedProduct(cellnum[0], cellnum[2], INT_MAX);
+      if (cellnum[0] < 1 || cellnum[1] < 1 || cellnum[2] < 1 ||
+          nxy < 0 || nyz < 0 || nxz < 0 ||
+          nxy > INT_MAX / 54 - nyz || nxy + nyz > INT_MAX / 54 - nxz) {
+        return "Invalid model: flex_cellnum out of bounds.";
+      }
+      ncellsize = 2 * (nxy + nyz + nxz);
+    }
     if (m->flex_interp[f] ? !validRange(m->flex_celladr[f], ncellsize, m->nflexcell)
                           : (m->flex_celladr[f] != -1)) {
       return "Invalid model: flex_celladr out of bounds.";
     }
-    int ncell = m->flex_interp[f] ? (int)ncellsize : 0;
+    if (m->flex_interp[f] < 0) {
+      if (m->flex_edgeequality[f] == 3) {
+        return "Invalid model: shell flex cannot use strain equality.";
+      }
+      if (!validRange(m->flex_cagevertadr[f], m->flex_vertnum[f], m->nflexcagevert)) {
+        return "Invalid model: flex_cagevertadr out of bounds.";
+      }
+      int nn = m->flex_nodenum[f];
+      int ncv = m->flex_vertnum[f];
+      int nce = (int)(2 * ncellsize);
+      int ncg = (int)(3 * ncellsize);
+      if (nn != (int)ncellsize + 2) {
+        return "Invalid model: shell flex_nodenum does not match flex_cellnum.";
+      }
+      const int* vn = m->flex_vertnode + 4*m->flex_cagevertadr[f];
+      for (int v=0; v < 4*ncv; v++) {
+        if (vn[v] < 0 || vn[v] >= nn) {
+          return "Invalid model: flex_vertnode out of bounds.";
+        }
+      }
+      if (m->flex_bendingadr[f] >= 0) {
+        mjtSize ntri = boundedProduct(nce, mjSHELL_BEND_SIZE, INT_MAX);
+        if (ntri < 0 || ntri > INT_MAX - ncg ||
+            !validRange(m->flex_bendingadr[f], (mjtSize)ncg + ntri, m->nflexbending)) {
+          return "Invalid model: flex_bendingadr out of bounds.";
+        }
+      }
+      if (m->flex_stiffnessadr[f] >= 0) {
+        mjtSize nstiff = boundedProduct(nce, 21, INT_MAX);
+        if (nstiff < 0 || !validRange(m->flex_stiffnessadr[f], nstiff, m->nflexstiffness)) {
+          return "Invalid model: flex_stiffnessadr out of bounds.";
+        }
+      }
+    } else {
+      if (m->flex_cagevertadr[f] != -1) {
+        return "Invalid model: non-shell flex has cage topology.";
+      }
+    }
+    int ncell = m->flex_interp[f] > 0 ? (int)ncellsize :
+                (m->flex_interp[f] < 0 ? (int)(2 * ncellsize) : 0);
     for (int v=0; v < m->flex_vertnum[f]; v++) {
       int c = m->flex_vertcell[m->flex_vertadr[f] + v];
       if (m->flex_interp[f] ? (c < 0 || c >= ncell) : (c != -1)) {
@@ -3208,6 +3310,14 @@ const char* mj_validateReferences(const mjModel* m) {
       }
     }
     int dim = m->flex_dim[f];
+    if (dim == 2 && !m->flex_interp[f] && m->flex_bendingadr[f] >= 0) {
+      int nedge = m->flex_edgenum[f];
+      mjtSize ntri = boundedProduct(m->flex_elemnum[f], mjSHELL_BEND_SIZE, INT_MAX);
+      if (nedge < 0 || ntri < 0 || ntri > INT_MAX - nedge ||
+          !validRange(m->flex_bendingadr[f], (mjtSize)nedge + ntri, m->nflexbending)) {
+        return "Invalid model: flex_bendingadr out of bounds.";
+      }
+    }
     if (dim == 1 && m->flex_bendingadr[f] >= 0) {
       mjtNum nhinge = m->flex_bending[m->flex_bendingadr[f]];
       if (!(nhinge >= 0 && nhinge < (1 << 28))) {
@@ -3239,27 +3349,29 @@ const char* mj_validateReferences(const mjModel* m) {
     if (m->flex_interp[f] > 0) {
       nplastic = 6 * (mjtSize)ncell;
     } else if (m->flex_interp[f] < 0) {
-      // faces of the grid of cells, computed without overflow
-      mjtSize nyz = boundedProduct(cellnum[1], cellnum[2], INT_MAX);
-      mjtSize nxz = boundedProduct(cellnum[0], cellnum[2], INT_MAX);
-      mjtSize nxy = boundedProduct(cellnum[0], cellnum[1], INT_MAX);
-      if (nyz < 0 || nxz < 0 || nxy < 0) {
-        return "Invalid model: flex_cellnum out of bounds.";
+      if (m->flex_plasticmode[f] & 2) {
+        nplastic += 3 * (mjtSize)mj_flexCageElemNum(m, f);
       }
-      nplastic = 3 * 2 * (nyz + nxz + nxy);
+      if (m->flex_plasticmode[f] & 1) {
+        nplastic += mj_flexCageEdgeNum(m, f);
+      }
     } else if (dim == 1) {
       if (m->flex_plasticadr[f] >= 0 && m->flex_bendingadr[f] >= 0) {
         nplastic = mj_rodStateSize(m, f);
       }
     } else {
-      nplastic = (m->flex_plasticmode[f] & 2) ? (dim == 2 ? 3 : 6) * (mjtSize)m->flex_elemnum[f] : 0;
+      nplastic = (m->flex_plasticmode[f] & 2)
+                     ? (dim == 2 ? 3 : 6) * (mjtSize)m->flex_elemnum[f]
+                     : 0;
       if (m->flex_plasticmode[f] & 1) {
         nplastic += m->flex_edgenum[f];
       }
     }
     int mode = m->flex_plasticmode[f];
     if (mode < 0 || mode > 3 || (mode && m->flex_plasticadr[f] < 0) ||
-        ((mode & 2) && dim < 2) || ((mode & 1) && (dim != 2 || m->flex_interp[f]))) {
+        ((mode & 2) && dim < 2) ||
+        ((mode & 1) &&
+         (m->flex_interp[f] > 0 || (m->flex_interp[f] == 0 && dim != 1 && dim != 2)))) {
       return "Invalid model: flex_plasticmode out of bounds.";
     }
     if (m->flex_plasticadr[f] != -1 &&
@@ -3465,6 +3577,9 @@ const char* mj_validateReferences(const mjModel* m) {
     case mjEQ_FLEXSTRAIN:
       if (obj1id >= m->nflex || obj1id < 0) {
         return "Invalid model: eq_obj1id out of bounds.";
+      }
+      if (m->eq_type[i] == mjEQ_FLEXSTRAIN && m->flex_interp[obj1id] < 0) {
+        return "Invalid model: mjEQ_FLEXSTRAIN is not supported on shell flexes.";
       }
 
       // -1 is the value used if second object is omitted

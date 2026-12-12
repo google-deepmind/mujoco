@@ -27,12 +27,6 @@ extern "C" {
 
 //-------------------------- Jacobian-related ------------------------------------------------------
 
-// multiply Jacobian by vector
-MJAPI void mj_mulJacVec(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum* vec);
-
-// multiply JacobianT by vector
-MJAPI void mj_mulJacTVec(const mjModel* m, const mjData* d, mjtNum* res, const mjtNum* vec);
-
 // subtract Jdot*v correction from result vector
 MJAPI void mj_Jdotv(const mjModel* m, mjData* d, mjtNum* result);
 
@@ -71,13 +65,8 @@ MJAPI void mj_contactParam(const mjModel* m, int* condim, mjtNum* solref,
 // add contact to d->contact list; return 0 if success; 1 if buffer full
 MJAPI int mj_addContact(const mjModel* m, mjData* d, const mjContact* con);
 
+
 //-------------------------- constraint instantiation ----------------------------------------------
-
-// equality constraints
-void mj_instantiateEquality(const mjModel* m, mjData* d);
-
-// frictionless and frictional contacts
-void mj_instantiateContact(const mjModel* m, mjData* d);
 
 // compute Jacobian for contact, return number of DOFs affected
 //
@@ -108,18 +97,10 @@ int mj_contactJacobianBodies(const mjModel* m, mjData* d, const mjContact* con, 
                              mjtNum* jacdifp, mjtNum* jacdifr, int* chain);
 
 
-//------------------------ parameter computation/extraction ----------------------------------------
-
-// compute efc_diagA
-void mj_diagApprox(const mjModel* m, mjData* d);
-
-// compute efc_R, efc_D, efc_KDIP, adjust diagA
-void mj_makeImpedance(const mjModel* m, mjData* d);
-
-
 //---------------------------- top-level API for constraint construction ---------------------------
 
-// main driver: call all functions above
+// main driver: precount, allocate, instantiate constraints, compute diagApprox and,
+// if non-metric, impedance
 MJAPI void mj_makeConstraint(const mjModel* m, mjData* d);
 
 // compute efc_AR

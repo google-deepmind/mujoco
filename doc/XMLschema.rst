@@ -200,6 +200,9 @@
             .. grid-item::
                :ref:`speculative<option-flag-speculative>`
 
+            .. grid-item::
+               :ref:`primalnoslip<option-flag-primalnoslip>`
+
 
    .. dropdown:: :ref:`compiler<compiler>` |*|
 
@@ -930,6 +933,9 @@
                :ref:`shellinertia<body-geom-shellinertia>`
 
             .. grid-item::
+               :ref:`solmix<body-geom-solmix>`
+
+            .. grid-item::
                :ref:`solref<body-geom-solref>`
 
             .. grid-item::
@@ -1419,6 +1425,9 @@
                   :ref:`friction<flexcomp-contact-friction>`
 
                .. grid-item::
+                  :ref:`solmix<flexcomp-contact-solmix>`
+
+               .. grid-item::
                   :ref:`solref<flexcomp-contact-solref>`
 
                .. grid-item::
@@ -1438,6 +1447,12 @@
 
                .. grid-item::
                   :ref:`passive<flexcomp-contact-passive>`
+
+               .. grid-item::
+                  :ref:`adhesion<flexcomp-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flexcomp-contact-adhesionside>`
 
 
          .. dropdown:: :ref:`pin<flexcomp-pin>` |*|
@@ -1560,6 +1575,9 @@
                   :ref:`friction<flex-contact-friction>`
 
                .. grid-item::
+                  :ref:`solmix<flex-contact-solmix>`
+
+               .. grid-item::
                   :ref:`solref<flex-contact-solref>`
 
                .. grid-item::
@@ -1579,6 +1597,12 @@
 
                .. grid-item::
                   :ref:`passive<flex-contact-passive>`
+
+               .. grid-item::
+                  :ref:`adhesion<flex-contact-adhesion>`
+
+               .. grid-item::
+                  :ref:`adhesionside<flex-contact-adhesionside>`
 
 
          .. dropdown:: :ref:`edge<flex-edge>` :octicon:`dot`
@@ -5578,6 +5602,9 @@
 
             .. grid-item::
                :ref:`shellinertia<default-geom-shellinertia>`
+
+            .. grid-item::
+               :ref:`solmix<default-geom-solmix>`
 
             .. grid-item::
                :ref:`solref<default-geom-solref>`

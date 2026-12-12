@@ -114,6 +114,7 @@
             <attribute name="diagexact" type="keyword" valid_values="disable enable" default="disable"/>
             <attribute name="ipc" type="keyword" valid_values="disable enable" default="disable"/>
             <attribute name="speculative" type="keyword" valid_values="disable enable" default="disable"/>
+            <attribute name="primalnoslip" type="keyword" valid_values="disable enable" default="disable"/>
           </attributes>
         </element>
       </children>
@@ -350,6 +351,7 @@
                 <attribute name="mass" type="float"/>
                 <attribute name="density" type="float" default="1000"/>
                 <attribute name="shellinertia" type="keyword" valid_values="false true"/>
+                <attribute name="solmix" type="float"/>
                 <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                 <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                 <attribute name="margin" type="float"/>
@@ -774,6 +776,7 @@
             <attribute name="mass" type="float"/>
             <attribute name="density" type="float" default="1000"/>
             <attribute name="shellinertia" type="keyword" valid_values="false true"/>
+            <attribute name="solmix" type="float"/>
             <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
             <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
             <attribute name="margin" type="float"/>
@@ -1348,6 +1351,7 @@
                 <attribute name="mass" type="float"/>
                 <attribute name="density" type="float" default="1000"/>
                 <attribute name="shellinertia" type="keyword" valid_values="false true"/>
+                <attribute name="solmix" type="float"/>
                 <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                 <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                 <attribute name="margin" type="float"/>
@@ -1533,6 +1537,7 @@
                     <attribute name="condim" type="int" default="3"/>
                     <attribute name="priority" type="int"/>
                     <attribute name="friction" type="array" array_type="float" array_size="3" default="1 0.005 0.0001"/>
+                    <attribute name="solmix" type="float"/>
                     <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                     <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                     <attribute name="margin" type="float"/>
@@ -1540,6 +1545,8 @@
                     <attribute name="selfcollide" type="keyword" valid_values="none narrow bvh sap auto" default="auto"/>
                     <attribute name="activelayers" type="int" default="1"/>
                     <attribute name="passive" type="keyword" valid_values="false true"/>
+                    <attribute name="adhesion" type="float"/>
+                    <attribute name="adhesionside" type="keyword" valid_values="both pos neg"/>
                   </attributes>
                 </element>
                 <element name="pin" repeated="true">
@@ -1584,6 +1591,7 @@
             <attribute name="mass" type="float"/>
             <attribute name="density" type="float" default="1000"/>
             <attribute name="shellinertia" type="keyword" valid_values="false true"/>
+            <attribute name="solmix" type="float"/>
             <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
             <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
             <attribute name="margin" type="float"/>
@@ -1755,6 +1763,7 @@
                 <attribute name="condim" type="int" default="3"/>
                 <attribute name="priority" type="int"/>
                 <attribute name="friction" type="array" array_type="float" array_size="3" default="1 0.005 0.0001"/>
+                <attribute name="solmix" type="float"/>
                 <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                 <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                 <attribute name="margin" type="float"/>
@@ -1762,6 +1771,8 @@
                 <attribute name="selfcollide" type="keyword" valid_values="none narrow bvh sap auto" default="auto"/>
                 <attribute name="activelayers" type="int" default="1"/>
                 <attribute name="passive" type="keyword" valid_values="false true"/>
+                <attribute name="adhesion" type="float"/>
+                <attribute name="adhesionside" type="keyword" valid_values="both pos neg"/>
               </attributes>
             </element>
             <element name="pin" repeated="true">
@@ -1819,6 +1830,7 @@
                 <attribute name="condim" type="int" default="3"/>
                 <attribute name="priority" type="int"/>
                 <attribute name="friction" type="array" array_type="float" array_size="3" default="1 0.005 0.0001"/>
+                <attribute name="solmix" type="float"/>
                 <attribute name="solref" type="array" array_type="float" array_size="2" default="0.02 1"/>
                 <attribute name="solimp" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
                 <attribute name="margin" type="float"/>
@@ -1826,6 +1838,8 @@
                 <attribute name="selfcollide" type="keyword" valid_values="none narrow bvh sap auto" default="auto"/>
                 <attribute name="activelayers" type="int" default="1"/>
                 <attribute name="passive" type="keyword" valid_values="false true"/>
+                <attribute name="adhesion" type="float"/>
+                <attribute name="adhesionside" type="keyword" valid_values="both pos neg"/>
               </attributes>
             </element>
             <element name="edge">

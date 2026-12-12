@@ -18,6 +18,8 @@ cmake_minimum_required(VERSION 3.16)
 set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
 # Default to GLVND if available.
 set(CMAKE_POLICY_DEFAULT_CMP0072 NEW)
+# Allow normal variables to override option() in FetchContent dependencies.
+set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 
 # This line has to appear before 'PROJECT' in order to be able to disable incremental linking
 set(MSVC_INCREMENTAL_DEFAULT ON)
@@ -50,34 +52,140 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(_INSTALL_SIMULATE OFF)
 endif()
 
-list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
-list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/../cmake")
+find_package(Threads REQUIRED)
+
+set(MUJOCO_SIMULATE_COMPILE_OPTIONS)
+set(MUJOCO_SIMULATE_LINK_OPTIONS)
 
 if(SIMULATE_STANDALONE)
-  include(SimulateOptions)
+  set(CMAKE_C_STANDARD 11)
+  set(CMAKE_C_STANDARD_REQUIRED ON)
+  set(CMAKE_C_EXTENSIONS OFF)
+  set(CMAKE_CXX_STANDARD 20)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_CXX_EXTENSIONS OFF)
+
+  if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+  endif()
+
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+  if(WIN32)
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_SECURE_NO_DEPRECATE NOMINMAX)
+  endif()
+
+  if(MSVC)
+    list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS /STACK:16777216)
+  elseif(WIN32)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+      list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -Wl,/STACK:16777216)
+    else()
+      list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -Wl,--stack,16777216)
+    endif()
+  endif()
+
+  include(FetchContent)
+
+  option(MUJOCO_SIMULATE_USE_SYSTEM_MUJOCO "Use installed MuJoCo version." ON)
+  if(NOT TARGET mujoco::mujoco)
+    if(MUJOCO_SIMULATE_USE_SYSTEM_MUJOCO)
+      find_package(mujoco REQUIRED)
+    else()
+      set(MUJOCO_BUILD_EXAMPLES OFF)
+      set(MUJOCO_BUILD_SIMULATE OFF)
+      set(MUJOCO_BUILD_STUDIO OFF)
+      set(MUJOCO_BUILD_TESTS OFF)
+      set(MUJOCO_TEST_PYTHON_UTIL OFF)
+      FetchContent_Declare(
+        mujoco
+        GIT_REPOSITORY https://github.com/google-deepmind/mujoco.git
+        GIT_TAG main
+      )
+      FetchContent_MakeAvailable(mujoco)
+    endif()
+  endif()
+
+  option(MUJOCO_SIMULATE_USE_SYSTEM_GLFW "Use installed GLFW version." OFF)
+  if(NOT TARGET glfw)
+    if(MUJOCO_SIMULATE_USE_SYSTEM_GLFW)
+      find_package(glfw3 REQUIRED)
+    else()
+      # Keep in sync with cmake/third_party_deps/glfw.cmake.
+      option(MUJOCO_EXTRAS_STATIC_GLFW "Link simulate against GLFW statically." ON)
+      if(MUJOCO_EXTRAS_STATIC_GLFW)
+        if(DEFINED BUILD_SHARED_LIBS)
+          set(_MUJOCO_GLFW_BUILD_SHARED_LIBS_OLD "${BUILD_SHARED_LIBS}")
+          set(_MUJOCO_GLFW_BUILD_SHARED_LIBS_WAS_DEFINED TRUE)
+        else()
+          set(_MUJOCO_GLFW_BUILD_SHARED_LIBS_WAS_DEFINED FALSE)
+        endif()
+        set(BUILD_SHARED_LIBS OFF CACHE INTERNAL "Build SHARED libraries")
+      endif()
+
+      set(GLFW_BUILD_EXAMPLES OFF)
+      set(GLFW_BUILD_TESTS OFF)
+      set(GLFW_BUILD_DOCS OFF)
+      set(GLFW_INSTALL OFF)
+      FetchContent_Declare(
+        glfw3
+        GIT_REPOSITORY https://github.com/glfw/glfw.git
+        GIT_TAG 7b6aead9fb88b3623e3b3725ebb42670cbe4c579
+      )
+      FetchContent_MakeAvailable(glfw3)
+
+      if(MUJOCO_EXTRAS_STATIC_GLFW)
+        if(_MUJOCO_GLFW_BUILD_SHARED_LIBS_WAS_DEFINED)
+          set(BUILD_SHARED_LIBS
+              "${_MUJOCO_GLFW_BUILD_SHARED_LIBS_OLD}"
+              CACHE BOOL "Build SHARED libraries" FORCE
+          )
+          unset(_MUJOCO_GLFW_BUILD_SHARED_LIBS_OLD)
+        else()
+          unset(BUILD_SHARED_LIBS CACHE)
+        endif()
+        unset(_MUJOCO_GLFW_BUILD_SHARED_LIBS_WAS_DEFINED)
+      endif()
+    endif()
+  endif()
+
+  if(NOT TARGET lodepng)
+    # Keep in sync with cmake/third_party_deps/lodepng.cmake.
+    FetchContent_Declare(
+      lodepng
+      GIT_REPOSITORY https://github.com/lvandeve/lodepng.git
+      GIT_TAG 22561883dd63fd1850f18e1f6adac321e4f609b0
+    )
+    FetchContent_MakeAvailable(lodepng)
+    if(NOT TARGET lodepng)
+      add_library(
+        lodepng OBJECT "${lodepng_SOURCE_DIR}/lodepng.cpp" "${lodepng_SOURCE_DIR}/lodepng.h"
+      )
+      set_target_properties(lodepng PROPERTIES POSITION_INDEPENDENT_CODE ON)
+      target_include_directories(lodepng PUBLIC "${lodepng_SOURCE_DIR}")
+    endif()
+  endif()
 else()
   enforce_mujoco_macosx_min_version()
-endif()
-include(SimulateDependencies)
+  include(third_party_deps/glfw)
+  include(third_party_deps/lodepng)
 
-set(MUJOCO_SIMULATE_COMPILE_OPTIONS "${AVX_COMPILE_OPTIONS}" "${EXTRA_COMPILE_OPTIONS}")
-set(MUJOCO_SIMULATE_LINK_OPTIONS "${EXTRA_LINK_OPTIONS}")
+  list(APPEND MUJOCO_SIMULATE_COMPILE_OPTIONS ${AVX_COMPILE_OPTIONS} ${EXTRA_COMPILE_OPTIONS})
+  list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS ${EXTRA_LINK_OPTIONS})
 
-if(MUJOCO_HARDEN)
-  if(WIN32)
-    set(MUJOCO_SIMULATE_LINK_OPTIONS "${MUJOCO_SIMULATE_LINK_OPTIONS}" -Wl,/DYNAMICBASE)
-  else()
-    set(MUJOCO_SIMULATE_COMPILE_OPTIONS "${MUJOCO_SIMULATE_COMPILE_OPTIONS}" -fPIE -fPIC)
-    if(APPLE)
-      set(MUJOCO_SIMULATE_LINK_OPTIONS "${MUJOCO_SIMULATE_LINK_OPTIONS}" -Wl,-pie)
+  if(MUJOCO_HARDEN)
+    if(WIN32)
+      list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -Wl,/DYNAMICBASE)
     else()
-      set(MUJOCO_SIMULATE_LINK_OPTIONS "${MUJOCO_SIMULATE_LINK_OPTIONS}" -pie)
+      list(APPEND MUJOCO_SIMULATE_COMPILE_OPTIONS -fPIE -fPIC)
+      if(APPLE)
+        list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -Wl,-pie)
+      else()
+        list(APPEND MUJOCO_SIMULATE_LINK_OPTIONS -pie)
+      endif()
     endif()
   endif()
 endif()
-
-# Fetch lodepng dependency.
-include(third_party_deps/lodepng)
 
 # Simulate library
 add_library(platform_ui_adapter OBJECT)
@@ -115,10 +223,14 @@ target_sources(
 target_include_directories(libmujoco_simulate
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
-        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/simulate>
     PRIVATE
         $<TARGET_PROPERTY:lodepng,INTERFACE_INCLUDE_DIRECTORIES>
 )
+if(NOT SIMULATE_STANDALONE)
+  target_include_directories(
+    libmujoco_simulate PUBLIC $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/simulate>
+  )
+endif()
 target_compile_options(libmujoco_simulate PRIVATE ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
 target_link_libraries(libmujoco_simulate PUBLIC mujoco::mujoco)
 target_link_options(libmujoco_simulate PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
@@ -130,17 +242,16 @@ endif()
 
 # Build simulate executable
 if(SIMULATE_BUILD_EXECUTABLE)
-  if(APPLE)
+  set(SIMULATE_RESOURCE_FILES "")
+  if(APPLE AND NOT SIMULATE_STANDALONE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco.icns")
     set(SIMULATE_RESOURCE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco.icns)
-  elseif(WIN32)
+  elseif(WIN32 AND NOT SIMULATE_STANDALONE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../dist/simulate.rc")
     set(SIMULATE_RESOURCE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../dist/simulate.rc)
-  else()
-    set(SIMULATE_RESOURCE_FILES "")
   endif()
 
   add_executable(simulate main.cc array_safety.h ${SIMULATE_RESOURCE_FILES})
   target_compile_options(simulate PUBLIC ${MUJOCO_SIMULATE_COMPILE_OPTIONS})
-  if(WIN32)
+  if(WIN32 AND NOT SIMULATE_STANDALONE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../dist/mujoco.ico")
     add_custom_command(
       TARGET simulate
       PRE_BUILD
@@ -168,7 +279,7 @@ if(SIMULATE_BUILD_EXECUTABLE)
 
   target_link_options(simulate PRIVATE ${MUJOCO_SIMULATE_LINK_OPTIONS})
 
-  if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
+  if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS AND NOT SIMULATE_STANDALONE)
     set_target_properties(
       simulate
       PROPERTIES INSTALL_RPATH @executable_path/../Frameworks
@@ -216,7 +327,7 @@ if(SIMULATE_BUILD_EXECUTABLE)
   endif()
 
   # Do not install if macOS Bundles are created as RPATH is managed manually there.
-  if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS)
+  if(APPLE AND MUJOCO_BUILD_MACOS_FRAMEWORKS AND NOT SIMULATE_STANDALONE)
     set(_INSTALL_SIMULATE OFF)
   endif()
 
@@ -236,25 +347,21 @@ if(SIMULATE_BUILD_EXECUTABLE)
       MUJOCO_ENABLE_RPATH
     )
 
-    if(NOT MUJOCO_SIMULATE_USE_SYSTEM_GLFW)
-      # We downloaded GLFW. Depending if it is a static or shared LIBRARY we might
-      # need to install it.
-      get_target_property(MJ_GLFW_LIBRARY_TYPE glfw TYPE)
-      if(MJ_GLFW_LIBRARY_TYPE STREQUAL SHARED_LIBRARY)
-        install(
-          TARGETS glfw
-          EXPORT ${PROJECT_NAME}
-          RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
-          LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
-          ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
-          PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT simulate
-        )
-      endif()
+    get_target_property(MJ_GLFW_IMPORTED glfw IMPORTED)
+    get_target_property(MJ_GLFW_LIBRARY_TYPE glfw TYPE)
+    if(NOT MJ_GLFW_IMPORTED AND MJ_GLFW_LIBRARY_TYPE STREQUAL SHARED_LIBRARY)
+      # We downloaded GLFW as a shared library, so install it alongside simulate.
+      install(
+        TARGETS glfw
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
+        PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT simulate
+      )
     endif()
 
     install(
       TARGETS simulate
-      EXPORT ${PROJECT_NAME}
       RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
       LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
       ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
@@ -265,12 +372,11 @@ if(SIMULATE_BUILD_EXECUTABLE)
     # Specify public headers for libmujoco_simulate
 
     install(
-    TARGETS libmujoco_simulate
-    EXPORT mujoco
-    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
-    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
-    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
-    PUBLIC_HEADER DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/simulate" COMPONENT simulate
+      TARGETS libmujoco_simulate
+      RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT simulate
+      LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
+      ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT simulate
+      PUBLIC_HEADER DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/simulate" COMPONENT simulate
     )
   endif()
 endif()

@@ -83,14 +83,15 @@ typedef enum mjtDisableBit {      // disable default feature bitflags
 typedef enum mjtEnableBit {       // enable optional feature bitflags
   mjENBL_OVERRIDE     = 1<<0,     // override contact parameters
   mjENBL_ENERGY       = 1<<1,     // energy computation
-  mjENBL_FWDINV       = 1<<2,     // record solver statistics
+  mjENBL_FWDINV       = 1<<2,     // compare forward and inverse dynamics
   mjENBL_INVDISCRETE  = 1<<3,     // discrete-time inverse dynamics
   mjENBL_SLEEP        = 1<<4,     // sleeping
   mjENBL_DIAGEXACT    = 1<<5,     // exact diagonal of constraint inertia
   mjENBL_IPC          = 1<<6,     // IPC flex contact mode of the discrete integrator
   mjENBL_SPECULATIVE  = 1<<7,     // speculative contacts
+  mjENBL_PRIMALNOSLIP = 1<<8,     // primal NoSlip solver for Newton and CG
 
-  mjNENABLE           = 8         // number of enable flags
+  mjNENABLE           = 9         // number of enable flags
 } mjtEnableBit;
 
 
@@ -142,7 +143,7 @@ typedef enum mjtProjection {      // type of camera projection
 typedef enum mjtCamLight {        // tracking mode for camera and light
   mjCAMLIGHT_FIXED    = 0,        // pos and rot fixed in body
   mjCAMLIGHT_TRACK,               // pos tracks body, rot fixed in global
-  mjCAMLIGHT_TRACKCOM,            // pos tracks subtree com, rot fixed in body
+  mjCAMLIGHT_TRACKCOM,            // pos tracks subtree com, rot fixed in global
   mjCAMLIGHT_TARGETBODY,          // pos fixed in body, rot tracks target body
   mjCAMLIGHT_TARGETBODYCOM        // pos fixed in body, rot tracks target subtree com
 } mjtCamLight;
@@ -174,7 +175,7 @@ typedef enum mjtTextureRole {     // role of texture map in rendering
   mjTEXROLE_EMISSIVE,             // light emission
   mjTEXROLE_RGBA,                 // base color, opacity
   mjTEXROLE_ORM,                  // occlusion, roughness, metallic
-  mjNTEXROLE
+  mjNTEXROLE                      // number of texture roles
 } mjtTextureRole;
 
 
@@ -305,7 +306,7 @@ typedef enum mjtCtrlInput {       // input signature (actuator_ctrlspec): presen
 } mjtCtrlInput;
 
 
-typedef enum mjtObj {             // type of MujoCo object
+typedef enum mjtObj {             // type of MuJoCo object
   mjOBJ_UNKNOWN       = 0,        // unknown object type
   mjOBJ_BODY,                     // body
   mjOBJ_XBODY,                    // body, used to access regular frame instead of i-frame
@@ -359,9 +360,9 @@ typedef enum mjtSensor {         // type of sensor
   mjSENS_JOINTVEL,                // scalar joint velocity (hinge and slide only)
   mjSENS_TENDONPOS,               // scalar tendon position
   mjSENS_TENDONVEL,               // scalar tendon velocity
-  mjSENS_ACTUATORPOS,             // scalar actuator position
-  mjSENS_ACTUATORVEL,             // scalar actuator velocity
-  mjSENS_ACTUATORFRC,             // scalar actuator force
+  mjSENS_ACTUATORPOS,             // actuator position (one per output)
+  mjSENS_ACTUATORVEL,             // actuator velocity (one per output)
+  mjSENS_ACTUATORFRC,             // actuator force (one per output)
   mjSENS_JOINTACTFRC,             // scalar actuator force, measured at the joint
   mjSENS_TENDONACTFRC,            // scalar actuator force, measured at the tendon
 
@@ -606,7 +607,7 @@ typedef enum mjtTimer {             // internal timers
   mjTIMER_VELOCITY,                 // fwdVelocity
   mjTIMER_ACTUATION,                // fwdActuation
   mjTIMER_CONSTRAINT,               // fwdConstraint
-  mjTIMER_ADVANCE,                  // mj_Euler, mj_implicit
+  mjTIMER_ADVANCE,                  // mj_Euler, mj_implicit, mj_discrete
 
   // breakdown of fwdPosition
   mjTIMER_POS_KINEMATICS,           // kinematics, com, tendon, transmission
@@ -665,7 +666,7 @@ typedef struct mjLogConfig_ {     // log handler default configuration
   mjtBool logto_console;          // print to console (default: true)
   mjtBool logto_file;             // print to log file (default: true)
   char logfile[1024];             // log file path (default: "MUJOCO_LOG.TXT")
-  int topics;                     // enabled info topic bitmask (default: 0)
+  int topics;                     // enabled info/debug topic bitmask, 1<<(topic-1) (default: 0)
 } mjLogConfig;
 
 // function type for log handler callback; must be thread-safe, must not call mju_error

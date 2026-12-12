@@ -46,9 +46,6 @@ MJAPI void mjd_passive_vel(const mjModel* m, mjData* d);
 // subtract (d qfrc_bias / d qvel) from qDeriv (dense version)
 MJAPI void mjd_rne_vel_dense(const mjModel* m, mjData* d);
 
-// return 1 if body is the root of a free rigid subtree: a free joint with fixed descendants
-mjtBool mj_isFreeBody(const mjModel* m, int body);
-
 // 6x6 block B = d qfrc_bias / d qvel for the free joint of a rigid subtree
 //   requires valid d->crb, computed by mj_crb
 MJAPI void mjd_freeBias_vel(const mjModel* m, const mjData* d, int jnt, mjtNum B[36]);
@@ -74,8 +71,7 @@ size_t mjd_flexInterp_mulBytes(const mjModel* m);
 // precompute unscaled K_rot for all elements into cache (same layout as m->flex_stiffness)
 MJAPI void mjd_flexInterp_cacheKrot(const mjModel* m, mjData* d, mjtNum* K_rot_out);
 
-// compute res += scale * K_bend * vec for standard (non-interp) flex bending, over the convex
-// stencils
+// compute res += scale * K_bend * vec for standard (non-interp) 2D flex bending
 //   scale = s1 + s2 * max(0, flex_damping[f])  per flex
 MJAPI void mjd_flexBend_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                             mjtNum s1, mjtNum s2);
@@ -86,11 +82,6 @@ MJAPI void mjd_flexBend_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtN
 MJAPI void mjd_flexStretch_mul(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec,
                                mjtNum s1, mjtNum s2);
 
-// assemble the standard-flex implicit stiffness (s1 + s2*damping)*(K_bend + K_stretch) into
-// dof-level CSR; phase 1 (colind==NULL) fills rownnz/rowadr and returns total nnz, phase 2
-// fills colind and, unless val is NULL (structure only), val. Interp flexes are assembled iff
-// Krot (mjd_flexInterp_cacheKrot cache) is non-NULL and the centered fast path applies (check
-// mjd_flexInterpAssemblable first).
 // The flex-contact law, shared by the passive penalty and the IPC contact mode. A pair with
 // normal row `row` and stiffness `scale` costs
 //
@@ -102,11 +93,11 @@ MJAPI void mjd_flexStretch_mul(const mjModel* m, mjData* d, mjtNum* res, const m
 // `k` the stiffness it is defined against. The passive penalty is the case lam = 0, scale = k.
 // The slack is frozen across an inner solve: computed once per outer iteration, passed back in.
 // Convention: scale*row'row must equal h^2 * k * J'J, however the producer splits the factors.
-MJAPI mjtNum mjd_flexContactSlack(mjtNum k, mjtNum gap, mjtNum lam);
-MJAPI mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam);
+mjtNum mjd_flexContactSlack(mjtNum k, mjtNum gap, mjtNum lam);
+mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam);
 
 // natural frequency of the law: pair stiffness = mjFLEXCONTACT_OMEGA2 * min nonzero vertex mass
-#define mjFLEXCONTACT_OMEGA2 5e7
+#define mjFLEXCONTACT_OMEGA2 ((mjtNum)5e7)
 
 // Lagged Coulomb friction of the flex-contact law, shared by the passive penalty and the IPC
 // contact mode. A pair with friction coefficient `mu` that carries the normal force `fn` and
@@ -125,13 +116,13 @@ MJAPI mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam)
 // tangent row is then never stiffer in the metric than the pair's normal row (h*c <= h^2*k), so
 // friction cannot worsen the metric's conditioning beyond what the normal law already costs. The
 // cap binds where the lagged normal force is far above the load, as the penalty's is on impact.
-MJAPI mjtNum mjd_flexContactFriction(mjtNum mu, mjtNum fn, mjtNum vt, mjtNum cmax);
+mjtNum mjd_flexContactFriction(mjtNum mu, mjtNum fn, mjtNum vt, mjtNum cmax);
 
 // slip speed below which the friction law is viscous (m/s)
 #define mjFLEXCONTACT_VSLIP 1e-3
 
 // point mass of global flex vertex gv, 0 when it has no 3-dof body of its own (pinned)
-MJAPI mjtNum mjd_flexVertMass(const mjModel* m, const mjData* d, int gv);
+mjtNum mjd_flexVertMass(const mjModel* m, const mjData* d, int gv);
 
 // per-flex contact stiffness scale:
 //   interpolated flex: count of dynamic (3-dof) nodes
@@ -146,6 +137,11 @@ MJAPI mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const m
                                       const int* const side_bid[2],
                                       const mjtNum* const side_bw[2]);
 
+// assemble the standard-flex implicit stiffness (s1 + s2*damping)*(K_bend + K_stretch) into
+// dof-level CSR; phase 1 (colind==NULL) fills rownnz/rowadr and returns total nnz, phase 2
+// fills colind and, unless val is NULL (structure only), val. Interp flexes are assembled iff
+// Krot (mjd_flexInterp_cacheKrot cache) is non-NULL and every node sits on a fixed or simple
+// 3-dof slider body (check mjd_flexInterpAssemblable first).
 MJAPI int mjd_flexStiff_assemble(const mjModel* m, mjData* d, int* rownnz, int* rowadr,
                                  int* colind, mjtNum* val, mjtNum s1, mjtNum s2,
                                  int flg_bend, int flg_stretch, const mjtNum* Krot);
@@ -161,11 +157,11 @@ MJAPI int mjd_flexStiff_assembleGen(const mjModel* m, mjData* d, int* rownnz, in
                                     int flg_bend, int flg_stretch, const mjtNum* Krot,
                                     int flg_general);
 
-// can all interp flexes be assembled to dof-level CSR? (centered fast path everywhere)
+// can all interp flexes be assembled to dof-level CSR? (simple slider everywhere)
 MJAPI mjtBool mjd_flexInterpAssemblable(const mjModel* m);
 
 // does any flex contribute assemblable implicit stiffness? (existence check)
-MJAPI mjtBool mjd_flexStiff_any(const mjModel* m, int flg_interp);
+mjtBool mjd_flexStiff_any(const mjModel* m, int flg_interp);
 
 //------------------------- helpers shared with engine_metric.c ------------------------------------
 
@@ -207,8 +203,7 @@ void mjd_flexInterp_mulRange(const mjModel* m, mjData* d, mjtNum* res, const mjt
                              mjtNum s1, mjtNum s2, const mjtNum* K_rot_cache,
                              int first, int last);
 
-// compute res += scale * K_bend * vec for standard (non-interp) flex bending, over the convex
-// stencils
+// compute res += scale * K_bend * vec for standard (non-interp) 2D flex bending
 //   scale = s1 + s2 * max(0, flex_damping[f])  per flex
 //   for stiffness+damping: s1=h^2, s2=h  =>  scale = h^2 + h*damping
 //   for stiffness only:    s1=h,   s2=0  =>  scale = h

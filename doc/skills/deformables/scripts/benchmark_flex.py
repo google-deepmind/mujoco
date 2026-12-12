@@ -220,11 +220,7 @@ _BAD_STATE = (
 # timed steps and then hold still, so every row settles to a static sag. The
 # free tip mass and the attachment equalities use solref = 2 * timestep, like
 # the block contacts, because they act on light flex vertices. Jointed mounts
-# keep their origin _MOUNT_X behind the clamp face to avoid a known engine bug
-# in mj_flexPassiveInterp / mj_flexPassiveBendInterp: its direct-write fast
-# path writes R' f only into each node body's 3 slide DOFs (omitting the free
-# nodes' share on parent joint DOFs, and writing into the parent's first 3 DOFs
-# when a pinned node sits at the parent's (0, 0, 0) origin).
+# keep their origin _MOUNT_X behind the clamp face.
 _MOUNT_X = 0.02
 _DRIVE_HZ = 2.0
 _SLIDE_AMP = 0.02

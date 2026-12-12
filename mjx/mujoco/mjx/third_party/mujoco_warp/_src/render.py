@@ -1047,7 +1047,7 @@ def _build_megakernel(nlight: int, rc: RenderContext, block_dim: int = 0):
     geom_rgba: wp.array2d[wp.vec4],
     cam_projection: wp.array[int],
     cam_fovy: wp.array2d[float],
-    cam_sensorsize: wp.array[wp.vec2],
+    cam_sensorsize: wp.array2d[wp.vec2],
     cam_intrinsic: wp.array2d[wp.vec4],
     cam_distortion: wp.array2d[vec8],
     light_type: wp.array2d[int],
@@ -1181,7 +1181,7 @@ def _build_megakernel(nlight: int, rc: RenderContext, block_dim: int = 0):
 
     if wp.static(not rc_static["use_precomputed_rays"]):
       cam_fovy_val = cam_fovy[worldid % cam_fovy.shape[0], mujoco_cam_id]
-      cam_sensor_val = cam_sensorsize[mujoco_cam_id]
+      cam_sensor_val = cam_sensorsize[worldid % cam_sensorsize.shape[0], mujoco_cam_id]
       cam_intr_val = cam_intrinsic[worldid % cam_intrinsic.shape[0], mujoco_cam_id]
       if wp.static(rc_static["has_lens_distortion"]):
         cam_dist_val = cam_distortion[worldid % cam_distortion.shape[0], mujoco_cam_id]

@@ -192,14 +192,15 @@ void mju_dispatchPool(const mjModel* m, mjData* d, mjTaskFunc func, void* arg,
   ThreadPoolContext& ctx = *reinterpret_cast<ThreadPoolContext*>(d->threadpool);
 
   // lock mjData and mark stack frame, memory will be freed after thread completion
-  if (!d->threadlock) {
+  bool acquired_lock = !d->threadlock;
+  if (acquired_lock) {
     mj_markStack(d);
     d->threadlock = true;
   }
 
   ctx.Dispatch(m, d, func, arg, ntask);
 
-  if (d->threadlock) {
+  if (acquired_lock) {
     // update max usage statistics
     d->maxuse_stack = mjMAX(d->maxuse_stack, d->pstack);
     d->maxuse_arena = mjMAX(d->maxuse_arena, d->pstack + d->parena);

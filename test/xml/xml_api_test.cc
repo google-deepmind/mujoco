@@ -556,5 +556,10 @@ TEST_F(MujocoTest, SchemaValidationErrors) {
               HasSubstr("unique element 'inertial' found 2 times"));
 }
 
+TEST_F(MujocoTest, ParseXMLNullErrorBuffer) {
+  EXPECT_THAT(mj_parseXML("nonexistent_model_file.xml", nullptr, nullptr, 1024),
+              IsNull());
+}
+
 }  // namespace
 }  // namespace mujoco

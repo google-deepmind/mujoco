@@ -1,0 +1,86 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<mujoco model="Tape peel">
+  <include file="scene.xml"/>
+
+  <!-- Progressive 90-degree peel of a one-sided 2D adhesive tape off a firm anchored 3D trilinear
+       elastomer pad under AL-IPC contact. Overdamped springs on the pull bar drive a smooth peel
+       on load, pulling a localized elastic ridge along the pad surface that snaps back cleanly as
+       the peel front advances. -->
+
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" tolerance="1e-6">
+    <flag ipc="enable"/>
+  </option>
+
+  <statistic center="0.09 0 0.11" extent="0.33"/>
+
+  <visual>
+    <global elevation="-14" azimuth="130"/>
+    <map znear="0.001"/>
+  </visual>
+
+  <asset>
+    <material name="plate" rgba=".18 .20 .24 1" specular=".25" shininess=".2"/>
+    <material name="handle" rgba=".72 .75 .80 1" specular=".7" shininess=".6"/>
+  </asset>
+
+  <worldbody>
+    <camera name="closeup" pos="-0.12 -0.34 0.21" xyaxes="0.89 -0.45 0 0.11 0.22 0.97"/>
+
+    <!-- Static workbench plate (top surface at z = 0.016) -->
+    <geom name="plate" type="box" size="0.12 0.055 0.008" pos="0.08 0 0.008"
+          material="plate" condim="3" friction="1 0.005 0.0001" contype="2" conaffinity="2"/>
+
+    <!-- Firm 3D trilinear elastomer pad anchored along its bottom face (top at z = 0.048) -->
+    <flexcomp name="pad" type="grid" dim="3" dof="trilinear" count="13 5 3" cellcount="6 2 2"
+              spacing="0.015 0.015 0.016" pos="0.08 0 0.032" radius="0.001" mass="0.06"
+              rgba=".24 .62 .76 1">
+      <elasticity young="3.8e3" poisson="0.35" damping="0.012"/>
+      <contact condim="3" friction="1 0.005 0.0001" selfcollide="none" contype="1" conaffinity="1"/>
+      <pin gridrange="0 0 0 6 2 0"/>
+    </flexcomp>
+
+    <!-- Pull bar attached to the left edge of the tape; overdamped springs drive a 90-deg peel -->
+    <body name="handle" pos="0 0 0.049">
+      <joint name="slide_x" type="slide" axis="1 0 0" range="-0.05 0.26"
+             stiffness="85" damping="140" springref="0.24"/>
+      <joint name="lift_z" type="slide" axis="0 0 1" range="0 0.26"
+             stiffness="85" damping="140" springref="0.23"/>
+      <geom name="bar" type="capsule" fromto="0 -0.022 0 0 0.022 0" size="0.003"
+            mass="0.02" material="handle" contype="0" conaffinity="0"/>
+    </body>
+
+    <!-- One-sided 2D adhesive tape (L = 0.16 m, W = 0.030 m, underside -n sticky) -->
+    <flexcomp name="tape" type="grid" dim="2" count="17 4 1" spacing="0.010 0.010 0.010"
+              pos="0.08 0 0.049" radius="0.001" mass="0.004" rgba=".95 .76 .16 1">
+      <elasticity young="5e6" poisson="0.2" thickness="1e-3" elastic2d="both" damping="0.002"/>
+      <contact condim="3" friction="1 0.005 0.0001" selfcollide="none" contype="1" conaffinity="1"
+               adhesion="8000" gap="0.005" adhesionside="neg"/>
+    </flexcomp>
+  </worldbody>
+
+  <equality>
+    <connect body1="tape_0" body2="handle" anchor="0 0 0" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
+    <connect body1="tape_1" body2="handle" anchor="0 0 0" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
+    <connect body1="tape_2" body2="handle" anchor="0 0 0" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
+    <connect body1="tape_3" body2="handle" anchor="0 0 0" solref="0.004 1" solimp="0.99 0.999 0.0001"/>
+  </equality>
+
+  <actuator>
+    <motor name="pull_x" joint="slide_x" ctrlrange="-5 5"/>
+    <motor name="pull_z" joint="lift_z" ctrlrange="-5 5"/>
+  </actuator>
+</mujoco>

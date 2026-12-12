@@ -38,6 +38,7 @@ static inline int mjc_hfieldPrismId(int r, int c, int tri, int nc) {
   return (r * nc + c) * 2 + tri;
 }
 
+
 // decode heightfield prism id into grid cell (r, c) and triangle index tri in {0, 1}
 // given number of cell columns nc = ncol - 1
 static inline void mjc_hfieldPrismCoords(int prism_id, int nc, int* r, int* c, int* tri) {

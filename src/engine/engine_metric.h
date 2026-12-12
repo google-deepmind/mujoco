@@ -35,7 +35,7 @@ extern "C" {
 // two tangent rows with conid = ~i (< 0), whose velocity-dependent damping scale h*c and force
 // -c*(row.qvel) are refreshed at the velocity stage by mj_effContactPassive (and skipped by the
 // positional shift in mj_effShift).
-MJAPI void mj_effContactPassive(const mjModel* m, mjData* d);
+void mj_effContactPassive(const mjModel* m, mjData* d);
 
 // actuation-stage refresh of the metric: actuator gains, their shift, the backbone (factored
 // if flg_factor)
@@ -59,7 +59,8 @@ typedef struct {
 } mjEffRank1Iter;
 
 // yield the next live rank-1 term of the metric; init the cursor to {0}, returns 0 when
-// exhausted. Producers: tendons, then actuator output rows; zero entries are skipped.
+// exhausted. Producers: tendons, actuator output rows, passive flex contacts, and 1D rod twist
+// hinges; zero entries are skipped.
 // A new metric class becomes a new case here, invisible to every consumer.
 // flg_contact selects the passive-contact class, for callers that account for contact separately
 int mj_effRank1Next(const mjModel* m, const mjData* d, mjEffRank1Iter* it,
@@ -71,7 +72,7 @@ MJAPI void mj_effMulAddIsland(const mjModel* m, mjData* d, mjtNum* res,
 
 // implicit effective metric Mtilde = M + (h^2+h*d)*K: per-step arena object (see mjdata.h efm_*)
 // build (or deactivate, active==0); the gate decision belongs to the caller
-MJAPI void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor);
+void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor);
 
 // refresh the metric's smooth-force shift c = h*K*qvel (values only, velocity stage)
 MJAPI void mj_effShift(const mjModel* m, mjData* d);
@@ -89,12 +90,13 @@ MJAPI void mj_effMulAdd(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* 
 // returned under-converged.
 MJAPI void mj_effSolve(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b);
 
-// stack bytes mj_effLower takes on an island of size nv with nr1 rank-1 rows and nR nonzeros
+// stack bytes mj_effLower takes on an island of size nv with (nr1, nR) from mj_effLowerCap:
+// nr1 counts multi-dof (nnz >= 2) rank-1 rows; when nr1 == 0, nR counts single-dof diagonal rows
 size_t mj_effLowerScratch(int nv, int nr1, int nR);
 
-// upper bound on nonzeros in lower-triangular CSR of S (or M + S if flg_addM); writes rank-1
-// row count, nonzero count, and whether aggregated contact CSR is used into *nr1_out, *nR_out,
-// and *flg_conK_out
+// upper bound on nonzeros in lower-triangular CSR of S (or M + S if flg_addM); writes multi-dof
+// rank-1 row count, nonzero count (or single-dof count when nr1 == 0), and whether aggregated
+// contact CSR is used into *nr1_out, *nR_out, and *flg_conK_out
 MJAPI int mj_effLowerCap(const mjModel* m, mjData* d, int island, int flg_addM,
                          int* nr1_out, int* nR_out, int* flg_conK_out);
 
@@ -109,13 +111,13 @@ MJAPI int mj_effLower(const mjModel* m, mjData* d, int island, int flg_addM,
 MJAPI void mj_effPrec(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b);
 
 // island-local metric preconditioner x ~= (M + B)_island^-1 b, vectors in
-// island-local dof coordinates; L: folded per-dof diagonal (mj_effPrecFold) or
+// island-local dof coordinates; L: folded preconditioner buffer (mj_effPrecFold) or
 // NULL; qLD/qLDiagInv/M_* are the island's gathered backbone factor
-void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
-                      int island, const mjtNum* L, const mjtNum* qLD,
-                      const mjtNum* qLDiagInv,
-                      const int* M_rownnz, const int* M_rowadr,
-                      const int* M_colind);
+MJAPI void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
+                            int island, const mjtNum* L, const mjtNum* qLD,
+                            const mjtNum* qLDiagInv,
+                            const int* M_rownnz, const int* M_rowadr,
+                            const int* M_colind);
 
 // the model's vertex ordering of the sparse factor, into efmC_perm (from mj_setConst)
 MJAPI void mj_effCholSetConst(mjModel* m, mjData* d);
@@ -124,26 +126,46 @@ MJAPI void mj_effCholSetConst(mjModel* m, mjData* d);
 MJAPI size_t mj_effMulAddScratch(const mjModel* m, const mjData* d);
 
 // stack bytes mj_effPrec and mj_effPrecIsland take, at most
-MJAPI size_t mj_effPrecScratch(const mjModel* m, const mjData* d);
+size_t mj_effPrecScratch(const mjModel* m, const mjData* d);
 
-// length of the per-dof diagonal fold for covered flex triples and 1D DER rod twist chains,
-// 0 if none
+// length of the folded CG preconditioner buffer (per-dof diagonal for covered flex triples and
+// 1D DER rod twist chains, plus packed Cholesky blocks for uncovered awake trees), 0 if none
 MJAPI int mj_effFoldDiagSize(const mjModel* m, const mjData* d, int island);
 
-// fold the passive-contact and efc row diagonals (D > 0, active or not) into a solver-owned
-// per-dof diagonal L (mj_effFoldDiagSize) for covered flex triples and 1D DER rod twist chains;
-// returns 1 when folded, 0 if none
-MJAPI int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int island, int nefc,
+// fold passive-contact and efc row curvature (D > 0, active or not) into a solver-owned buffer L
+// of length nL (up to mj_effFoldDiagSize; if trimmed to nv+1, tree blocks are omitted): inverted
+// per-dof diagonal on covered flex triples, additive diagonal on 1D DER rod twist chains, and
+// factored dense blocks M_t + S_t + J_t'*D*J_t on touched uncovered awake trees; returns 1 when
+// folded, 0 if none
+MJAPI int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int nL, int island, int nefc,
                          const mjtNum* efc_D, int is_sparse, const mjtNum* J,
                          const int* J_rownnz, const int* J_rowadr, const int* J_colind);
 
-// mj_effPrec with the folded per-dof diagonal L (mj_effPrecFold)
-void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
-                      const mjtNum* L);
+// mj_effPrec with the folded preconditioner buffer L (mj_effPrecFold)
+MJAPI void mj_effPrecBlocks(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b,
+                            const mjtNum* L);
 
-// a constraint solve with this solver runs monolithically: CG when the step's metric buffer holds
-// the sparse factor, which leaves no room for the per-island lists, and sleep is off
+// a constraint solve with this solver runs monolithically: CG when the step qualifies for or
+// holds the sparse flex factor, and sleep is off
 int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver);
+
+// return smooth-solve skip mode for constrained discrete primal solvers (Newton and CG):
+//   0: compute full qacc_smooth and efc_b (normal warmstart)
+//   1: skip all awake DOFs (every awake DOF in a constrained island, or monolithic solve)
+//   2: skip constrained islands (island_nefc > 0) and solve remaining awake unconstrained
+//      backbone-only DOFs via the already-factored qH/qLD backbone
+int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d);
+
+// zero x on constrained islands (island_nefc > 0) and solve awake unconstrained DOFs via the
+// pre-factored qH/qLD backbone (leaving sleeping DOFs untouched); requires mode 2 above
+void mj_effSolveUnconstrained(const mjModel* m, mjData* d, mjtNum* x);
+
+// pre-fill aggregated contact CSR single-threaded before parallel island solves read it
+void mj_effEnsureConK(mjData* d);
+
+// build aggregated contact CSR (d->efm_conK) for the current packed d->efm_con_ind/val rows,
+// storing the buffer on the caller's stack frame (no retained arena growth)
+MJAPI void mj_effConKReserveStack(const mjModel* m, mjData* d);
 
 
 #ifdef __cplusplus

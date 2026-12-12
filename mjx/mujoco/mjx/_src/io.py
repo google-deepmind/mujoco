@@ -533,8 +533,8 @@ def _put_model_warp(
         k not in batch_sizes and mjxw.types._BATCH_DIM['Model'].get(k, False)
     ):
       field = field.reshape(field.shape[1:])
-    if k in ('geom_dataid', 'wrap_prm') and field.ndim > 1:
-      # Batched geom_dataid and wrap_prm are not supported in MJX.
+    if k == 'geom_dataid' and field.ndim > 1:
+      # Batched geom_dataid is not supported in MJX.
       field = field[0]
     fields[k] = field
 

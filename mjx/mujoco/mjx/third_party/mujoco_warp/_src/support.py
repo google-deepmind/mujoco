@@ -361,6 +361,82 @@ def rod_edge_state(
 
 
 @wp.func
+def rod_hinge_kb(xa: wp.vec3, xv: wp.vec3, xb: wp.vec3) -> Tuple[bool, wp.vec3]:
+  """Curvature binormal kb = 2 (e0 x e1) / (|e0||e1| + e0.e1) of a 1D rod hinge."""
+  e0 = xv - xa
+  e1 = xb - xv
+  l0 = wp.length(e0)
+  l1 = wp.length(e1)
+  denom = l0 * l1 + wp.dot(e0, e1)
+  if l0 < MJ_MINVAL or l1 < MJ_MINVAL or denom < MJ_MINVAL:
+    return False, wp.vec3(0.0)
+  return True, (2.0 / denom) * wp.cross(e0, e1)
+
+
+@wp.func
+def rod_single_kb0(
+  # Model:
+  flex_plasticadr: wp.array[int],
+  flex_plasticmode: wp.array[int],
+  flex_bending: wp.array[float],
+  flex_rod_has_twist: wp.array[bool],
+  # Data in:
+  plastic_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  f: int,
+  adr: int,
+) -> float:
+  """Effective rest curvature kb0 of a non-DER single rod hinge (mj_rodSingleKb0)."""
+  kb0 = flex_bending[adr + 6]
+  padr = flex_plasticadr[f]
+  if padr >= 0 and (flex_plasticmode[f] & 1) != 0 and not flex_rod_has_twist[f]:
+    v1 = int(flex_bending[adr + 1])
+    kb0 = wp.max(0.0, kb0 + plastic_in[worldid, padr + v1])
+  return kb0
+
+
+@wp.func
+def rod_pair_prm(
+  # Model:
+  flex_vertnum: wp.array[int],
+  flex_edgenum: wp.array[int],
+  flex_plasticadr: wp.array[int],
+  flex_plasticmode: wp.array[int],
+  flex_bending: wp.array[float],
+  flex_rod_has_twist: wp.array[bool],
+  # Data in:
+  plastic_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  f: int,
+  h: int,
+  adr: int,
+) -> wp.vec4:
+  """Effective rest parameters (r0a, r0b, tc, ts) of a non-DER rod hinge pair (mj_rodPairPrm)."""
+  r0a = flex_bending[adr + 6]
+  r0b = flex_bending[adr + 7]
+  tc = flex_bending[adr + 8]
+  ts = flex_bending[adr + 9]
+  padr = flex_plasticadr[f]
+  if padr >= 0 and (flex_plasticmode[f] & 1) != 0 and not flex_rod_has_twist[f]:
+    v1 = int(flex_bending[adr + 1])
+    v2 = int(flex_bending[adr + 2])
+    r0a = wp.max(0.0, r0a + plastic_in[worldid, padr + v1])
+    r0b = wp.max(0.0, r0b + plastic_in[worldid, padr + v2])
+    if h < flex_edgenum[f]:
+      dphi_p = plastic_in[worldid, padr + flex_vertnum[f] + h]
+      if dphi_p != 0.0:
+        cp = wp.cos(dphi_p)
+        sp = wp.sin(dphi_p)
+        tc_new = tc * cp - ts * sp
+        ts_new = ts * cp + tc * sp
+        tc = tc_new
+        ts = ts_new
+  return wp.vec4(r0a, r0b, tc, ts)
+
+
+@wp.func
 def rod_edge_director(
   # Model:
   flex_vertadr: wp.array[int],
@@ -1895,13 +1971,12 @@ def add_interp_point_weights(
   scale: float,
   cn: wp.vec3i,
   nstart: int,
-  is_shell: bool,
   use_weld: bool,
   local_nb: int,
   local_bodies: vec_interp_body,
   local_weights: vec_interp_weight,
 ) -> tuple[int, vec_interp_body, vec_interp_weight]:
-  """Accumulates trilinear cell node body weights at reference coord (with Coons TFI in shell mode).
+  """Accumulates trilinear cell node body weights at reference coord (volume mode).
 
   The weights are evaluated in the active cell of coord (see mju_flexActiveCell): its natural cell,
   or the nearest non-empty cell if that cell is empty (celladr: address in flex_cellempty,
@@ -1945,7 +2020,6 @@ def add_interp_point_weights(
   cy1 = cy + 1
   cz1 = cz + 1
   n_corners = int(8)
-  three = int(3)
   for c_idx in range(n_corners):
     basis = eval_basis_trilinear(local, c_idx)
     if basis != 0.0:
@@ -1953,28 +2027,11 @@ def add_interp_point_weights(
       gi = ci + ((c_idx >> 2) & 1)
       gj = cj + ((c_idx >> 1) & 1)
       gk = ck + (c_idx & 1)
-      is_int = is_shell and gi > 0 and gi < cx and gj > 0 and gj < cy and gk > 0 and gk < cz
-      idx_x = wp.vec3i(0, cx, gi)
-      idx_y = wp.vec3i(0, cy, gj)
-      idx_z = wp.vec3i(0, cz, gk)
-      s = float(gi) / float(cx)
-      t = float(gj) / float(cy)
-      u = float(gk) / float(cz)
-      wx = wp.vec3(1.0 - s, s, -1.0)
-      wy = wp.vec3(1.0 - t, t, -1.0)
-      wz = wp.vec3(1.0 - u, u, -1.0)
-      a_start = int(0) if is_int else int(2)
-      for a in range(a_start, three):
-        for b in range(a_start, three):
-          for c in range(a_start, three):
-            if is_int and a == 2 and b == 2 and c == 2:
-              continue
-            w_tfi = nw * wx[a] * wy[b] * wz[c] if is_int else nw
-            nidx = nstart + (idx_x[a] * cy1 + idx_y[b]) * cz1 + idx_z[c]
-            bid = flex_nodebodyid[nidx]
-            if use_weld:
-              bid = body_weldid[bid]
-            local_nb, local_bodies, local_weights = add_interp_weight(local_nb, local_bodies, local_weights, bid, w_tfi)
+      nidx = nstart + (gi * cy1 + gj) * cz1 + gk
+      bid = flex_nodebodyid[nidx]
+      if use_weld:
+        bid = body_weldid[bid]
+      local_nb, local_bodies, local_weights = add_interp_weight(local_nb, local_bodies, local_weights, bid, nw)
   return local_nb, local_bodies, local_weights
 
 
@@ -1986,11 +2043,14 @@ def add_flex_interp_weights(
   flex_interp: wp.array[int],
   flex_cellnum: wp.array[wp.vec3i],
   flex_celladr: wp.array[int],
+  flex_cagevertadr: wp.array[int],
   flex_nodeadr: wp.array[int],
   flex_vertadr: wp.array[int],
   flex_elemdataadr: wp.array[int],
   flex_nodebodyid: wp.array[int],
   flex_cellempty: wp.array[bool],
+  flex_vertnode: wp.array[wp.vec4i],
+  flex_vertweight: wp.array[wp.vec4],
   flex_elem: wp.array[int],
   flex_vert0: wp.array[wp.vec3],
   # Data in:
@@ -2007,11 +2067,47 @@ def add_flex_interp_weights(
   local_bodies: vec_interp_body,
   local_weights: vec_interp_weight,
 ) -> tuple[int, vec_interp_body, vec_interp_weight]:
-  """Accumulates interpolated flex contact side bodies and weights at the blended reference coord.
+  """Accumulates interpolated flex contact side bodies and weights (volume or shell cage).
 
-  As in mj_contactBodyWeight, the weights are the cell basis at the blended reference coordinates
-  of the contact vertex or element vertices, in their active cell.
+  For shell cages (flex_interp < 0), blends each vertex's 4 linear barycentric cage weights.
+  For volumetric flexes (flex_interp > 0), evaluates the cell basis at the blended reference coord.
   """
+  if flex_interp[f] < 0:
+    if scale == 0.0:
+      return local_nb, local_bodies, local_weights
+    cvadr = flex_cagevertadr[f]
+    nstart = flex_nodeadr[f]
+    if vert_id >= 0:
+      vn = flex_vertnode[cvadr + vert_id]
+      vw = flex_vertweight[cvadr + vert_id]
+      for k in range(4):
+        w = scale * vw[k]
+        if w != 0.0:
+          bid = flex_nodebodyid[nstart + vn[k]]
+          if use_weld:
+            bid = body_weldid[bid]
+          local_nb, local_bodies, local_weights = add_interp_weight(local_nb, local_bodies, local_weights, bid, w)
+    elif elem_id >= 0:
+      dim_f = flex_dim[f]
+      edata_adr = flex_elemdataadr[f] + elem_id * (dim_f + 1)
+      w_elem = flex_elem_weights(
+        flex_dim, flex_vertadr, flex_elemdataadr, flex_elem, flexvert_xpos_in, f, elem_id, con_pos, worldid
+      )
+      for vi in range(dim_f + 1):
+        we = scale * w_elem[vi]
+        if we != 0.0:
+          lv = flex_elem[edata_adr + vi]
+          vn = flex_vertnode[cvadr + lv]
+          vw = flex_vertweight[cvadr + lv]
+          for k in range(4):
+            w = we * vw[k]
+            if w != 0.0:
+              bid = flex_nodebodyid[nstart + vn[k]]
+              if use_weld:
+                bid = body_weldid[bid]
+              local_nb, local_bodies, local_weights = add_interp_weight(local_nb, local_bodies, local_weights, bid, w)
+    return local_nb, local_bodies, local_weights
+
   coord = wp.vec3(0.0)
   if vert_id >= 0:
     coord = flex_vert0[flex_vertadr[f] + vert_id]
@@ -2022,9 +2118,16 @@ def add_flex_interp_weights(
     w_elem = flex_elem_weights(
       flex_dim, flex_vertadr, flex_elemdataadr, flex_elem, flexvert_xpos_in, f, elem_id, con_pos, worldid
     )
+    lo = flex_vert0[vert_adr_f + flex_elem[edata_adr]]
+    hi = lo
     for vi in range(dim_f + 1):
-      v_idx = flex_elem[edata_adr + vi]
-      coord += w_elem[vi] * flex_vert0[vert_adr_f + v_idx]
+      v0 = flex_vert0[vert_adr_f + flex_elem[edata_adr + vi]]
+      coord += w_elem[vi] * v0
+      lo = wp.min(lo, v0)
+      hi = wp.max(hi, v0)
+
+    # clip to the box of the blended vertices: rounding can carry the convex blend past a cell face
+    coord = wp.min(wp.max(coord, lo), hi)
   else:
     return local_nb, local_bodies, local_weights
 
@@ -2037,7 +2140,6 @@ def add_flex_interp_weights(
     scale,
     flex_cellnum[f],
     flex_nodeadr[f],
-    flex_interp[f] < 0,
     use_weld,
     local_nb,
     local_bodies,
@@ -2080,223 +2182,6 @@ def _top4_interp(
       selected_W[3] / sum_W,
     )
   return selected_b, selected_W
-
-
-@wp.func
-def get_face_metadata(
-  # In:
-  cellnum_x: int,
-  cellnum_y: int,
-  cellnum_z: int,
-  face_elem_idx: int,
-  order_abs: int,
-) -> Tuple[int, int, int, int, int, int]:
-  size01 = cellnum_y * cellnum_z
-  size23 = cellnum_x * cellnum_z
-  size45 = cellnum_x * cellnum_y
-
-  face_id = 0
-  within_face = 0
-
-  if face_elem_idx < size01:
-    face_id = 0
-    within_face = face_elem_idx
-  elif face_elem_idx < 2 * size01:
-    face_id = 1
-    within_face = face_elem_idx - size01
-  elif face_elem_idx < 2 * size01 + size23:
-    face_id = 2
-    within_face = face_elem_idx - 2 * size01
-  elif face_elem_idx < 2 * size01 + 2 * size23:
-    face_id = 3
-    within_face = face_elem_idx - 2 * size01 - size23
-  elif face_elem_idx < 2 * size01 + 2 * size23 + size45:
-    face_id = 4
-    within_face = face_elem_idx - 2 * size01 - 2 * size23
-  else:
-    face_id = 5
-    within_face = face_elem_idx - 2 * size01 - 2 * size23 - size45
-
-  normal_axis = face_id // 2
-
-  c1 = 0
-  if face_id == 0 or face_id == 1:
-    c1 = cellnum_z
-  elif face_id == 2 or face_id == 3:
-    c1 = cellnum_x
-  else:
-    c1 = cellnum_y
-
-  fixed_dim = 0
-  if normal_axis == 0:
-    fixed_dim = cellnum_x
-  elif normal_axis == 1:
-    fixed_dim = cellnum_y
-  else:
-    fixed_dim = cellnum_z
-  g_fixed = (face_id % 2) * fixed_dim * order_abs
-
-  q0 = within_face // c1
-  q1 = within_face % c1
-
-  ny_g = cellnum_y * order_abs + 1
-  nz_g = cellnum_z * order_abs + 1
-
-  return normal_axis, g_fixed, q0, q1, ny_g, nz_g
-
-
-@wp.func
-def gather_face_node_index_fast(
-  # In:
-  normal_axis: int,
-  g_fixed: int,
-  q0: int,
-  q1: int,
-  ny_g: int,
-  nz_g: int,
-  local_idx: int,
-  order_abs: int,
-) -> int:
-  l0 = local_idx // (order_abs + 1)
-  l1 = local_idx % (order_abs + 1)
-
-  g = wp.vec3i(0, 0, 0)
-  if normal_axis == 0:
-    g = wp.vec3i(g_fixed, q0 * order_abs + l0, q1 * order_abs + l1)
-  elif normal_axis == 1:
-    g = wp.vec3i(q1 * order_abs + l1, g_fixed, q0 * order_abs + l0)
-  else:
-    g = wp.vec3i(q0 * order_abs + l0, q1 * order_abs + l1, g_fixed)
-
-  return g[0] * ny_g * nz_g + g[1] * nz_g + g[2]
-
-
-@wp.func
-def gather_face_node_index(
-  # In:
-  cellnum_x: int,
-  cellnum_y: int,
-  cellnum_z: int,
-  face_elem_idx: int,
-  local_idx: int,
-  order_abs: int,
-) -> int:
-  normal_axis, g_fixed, q0, q1, ny_g, nz_g = get_face_metadata(cellnum_x, cellnum_y, cellnum_z, face_elem_idx, order_abs)
-  return gather_face_node_index_fast(normal_axis, g_fixed, q0, q1, ny_g, nz_g, local_idx, order_abs)
-
-
-@wp.func
-def compute_interp_face_quat(
-  # Model:
-  flex_node0: wp.array[wp.vec3],
-  # Data in:
-  flexnode_xpos_in: wp.array2d[wp.vec3],
-  # In:
-  cellnum_x: int,
-  cellnum_y: int,
-  cellnum_z: int,
-  face_elem_idx: int,
-  nstart: int,
-  order_abs: int,
-  worldid: int,
-) -> wp.quat:
-  normal_axis, g_fixed, q0, q1, ny_g, nz_g = get_face_metadata(
-    cellnum_x,
-    cellnum_y,
-    cellnum_z,
-    face_elem_idx,
-    order_abs,
-  )
-
-  t1 = wp.vec3(0.0)
-  t2 = wp.vec3(0.0)
-
-  npc = (order_abs + 1) * (order_abs + 1)
-  gidx0 = int(0)
-  gidx1 = int(0)
-
-  for local_idx in range(9):
-    if local_idx < npc:
-      gidx = gather_face_node_index_fast(
-        normal_axis,
-        g_fixed,
-        q0,
-        q1,
-        ny_g,
-        nz_g,
-        local_idx,
-        order_abs,
-      )
-      if local_idx == 0:
-        gidx0 = gidx
-      gidx1 = gidx
-      node_pos = flexnode_xpos_in[worldid, nstart + gidx]
-
-      l0 = local_idx // (order_abs + 1)
-      l1 = local_idx % (order_abs + 1)
-
-      dphi0 = float(l0 - 1) if order_abs == 2 else (-1.0 + 2.0 * float(l0))
-      dphi1 = float(l1 - 1) if order_abs == 2 else (-1.0 + 2.0 * float(l1))
-      phi0 = wp.where(l0 == 1, 1.0, 0.0) if order_abs == 2 else 0.5
-      phi1 = wp.where(l1 == 1, 1.0, 0.0) if order_abs == 2 else 0.5
-
-      grad0 = dphi0 * phi1
-      grad1 = phi0 * dphi1
-
-      t1 += node_pos * grad0
-      t2 += node_pos * grad1
-
-  axis0 = (normal_axis + 1) % 3
-  axis1 = (normal_axis + 2) % 3
-  dref = flex_node0[nstart + gidx1] - flex_node0[nstart + gidx0]
-  d0 = dref[axis0]
-  d1 = dref[axis1]
-  if d0 > MJ_MINVAL:
-    t1 = t1 / d0
-  if d1 > MJ_MINVAL:
-    t2 = t2 / d1
-
-  normal = wp.cross(t1, t2)
-
-  F = wp.mat33(0.0)
-  if normal_axis == 0:
-    F = wp.mat33(
-      normal[0],
-      t1[0],
-      t2[0],
-      normal[1],
-      t1[1],
-      t2[1],
-      normal[2],
-      t1[2],
-      t2[2],
-    )
-  elif normal_axis == 1:
-    F = wp.mat33(
-      t2[0],
-      normal[0],
-      t1[0],
-      t2[1],
-      normal[1],
-      t1[1],
-      t2[2],
-      normal[2],
-      t1[2],
-    )
-  else:
-    F = wp.mat33(
-      t1[0],
-      t2[0],
-      normal[0],
-      t1[1],
-      t2[1],
-      normal[1],
-      t1[2],
-      t2[2],
-      normal[2],
-    )
-
-  return mat33_to_quat_polar(F)
 
 
 @wp.func
@@ -2438,6 +2323,7 @@ def contact_bodies_and_weights(
   flex_interp: wp.array[int],
   flex_cellnum: wp.array[wp.vec3i],
   flex_celladr: wp.array[int],
+  flex_cagevertadr: wp.array[int],
   flex_nodeadr: wp.array[int],
   flex_vertadr: wp.array[int],
   flex_elemadr: wp.array[int],
@@ -2446,6 +2332,8 @@ def contact_bodies_and_weights(
   flex_nodebodyid: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_cellempty: wp.array[bool],
+  flex_vertnode: wp.array[wp.vec4i],
+  flex_vertweight: wp.array[wp.vec4],
   flex_elem: wp.array[int],
   flex_vert0: wp.array[wp.vec3],
   flex_rod_has_twist: wp.array[bool],
@@ -2486,11 +2374,14 @@ def contact_bodies_and_weights(
       flex_interp,
       flex_cellnum,
       flex_celladr,
+      flex_cagevertadr,
       flex_nodeadr,
       flex_vertadr,
       flex_elemdataadr,
       flex_nodebodyid,
       flex_cellempty,
+      flex_vertnode,
+      flex_vertweight,
       flex_elem,
       flex_vert0,
       flexvert_xpos_in,

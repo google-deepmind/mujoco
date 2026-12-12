@@ -29,7 +29,7 @@ extern "C" {
 
 //------------------------------- initialization ---------------------------------------------------
 
-// Set default options for length range computation.
+// set default options for length range computation
 MJAPI void mj_defaultLROpt(mjLROpt* opt);
 
 // set options to default values
@@ -73,24 +73,24 @@ MJAPI mjtSize mj_sizeModel(const mjModel* m);
 MJAPI const char* mj_validateReferences(const mjModel* m);
 
 // construct sparse representation of dof-dof matrix
-MJAPI void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
-                               const int* dof_parentid, const int* dof_simplenum,
-                               int* rownnz, int* rowadr, int* diag, int* colind,
-                               int reduced, int upper, int* remaining);
+void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
+                         const int* dof_parentid, const int* dof_simplenum,
+                         int* rownnz, int* rowadr, int* diag, int* colind,
+                         int reduced, int upper, int* remaining);
 
 // construct sparse representation of body-dof matrix
-MJAPI void mj_makeBSparse(int nv, int nbody, int nB,
-                          const int* body_dofnum, const int* body_parentid, const int* body_dofadr,
-                          int* B_rownnz, int* B_rowadr, int* B_colind,
-                          int* count);
+void mj_makeBSparse(int nv, int nbody, int nB,
+                    const int* body_dofnum, const int* body_parentid, const int* body_dofadr,
+                    int* B_rownnz, int* B_rowadr, int* B_colind,
+                    int* count);
 
 // construct index mappings between M <-> D, M (legacy) -> M (CSR)
-MJAPI void mj_makeDofDofMaps(int nv, int nM, int nC, int nD,
-                             const int* dof_Madr, const int* dof_simplenum, const int* dof_parentid,
-                             const int* D_rownnz, const int* D_rowadr, const int* D_colind,
-                             const int* M_rownnz, const int* M_rowadr, const int* M_colind,
-                             int* mapM2D, int* mapD2M, int* mapM2M,
-                             int* M, int* scratch);
+void mj_makeDofDofMaps(int nv, int nM, int nC, int nD,
+                       const int* dof_Madr, const int* dof_simplenum, const int* dof_parentid,
+                       const int* D_rownnz, const int* D_rowadr, const int* D_colind,
+                       const int* M_rownnz, const int* M_rowadr, const int* M_colind,
+                       int* mapM2D, int* mapD2M, int* mapM2M,
+                       int* M, int* scratch);
 
 //------------------------------- mjData -----------------------------------------------------------
 
@@ -101,8 +101,8 @@ MJAPI mjData* mj_makeData(const mjModel* m);
 // allocate mjData corresponding to given model, used internally
 MJAPI void mj_makeRawData(mjData** dest, const mjModel* m);
 
-// Copy mjData.
-// m is only required to contain the size fields from MJMODEL_INTS.
+// copy mjData
+// m is only required to contain the size fields from MJMODEL_INTS
 MJAPI mjData* mj_copyData(mjData* dest, const mjModel* m, const mjData* src);
 
 // copy mjData, skip large arrays not required for abstract visualization
@@ -120,7 +120,7 @@ MJAPI void mj_resetData(const mjModel* m, mjData* d);
 // set data to defaults, fill everything else with debug_value
 MJAPI void mj_resetDataDebug(const mjModel* m, mjData* d, unsigned char debug_value);
 
-// Reset data. If 0 <= key < nkey, set fields from specified keyframe.
+// reset data; if 0 <= key < nkey, set fields from specified keyframe
 MJAPI void mj_resetDataKeyframe(const mjModel* m, mjData* d, int key);
 
 // init plugins; on failure, destroy the instances already initialized and return the id of the

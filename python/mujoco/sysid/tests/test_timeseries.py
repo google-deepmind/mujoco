@@ -603,3 +603,90 @@ def test_single_sample_does_not_bypass_interpolation_method_validation():
   with pytest.raises(NotImplementedError):
     series.interpolate(0.5, method="invalid")
   np.testing.assert_array_equal(series.interpolate(0.5, method="zoh"), [[2.5]])
+
+
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("enabled", [["position"], ["x"], ["position", "x"]])
+def test_slice_shared_columns_once(batched, enabled):
+  """Signals sharing a column keep a shared index without duplicating data."""
+  data = (
+      np.arange(18).reshape(3, 2, 3) if batched else np.arange(9).reshape(3, 3)
+  )
+  mapping = {
+      "position": (SignalType.MjSensor, np.array([1, 0])),
+      "x": (SignalType.MjSensor, np.array([0])),
+      "unused": (SignalType.CustomObs, np.array([2])),
+  }
+  original = TimeSeries(np.arange(3.0), data, mapping)
+  columns = [1, 0] if "position" in enabled else [0]
+
+  sliced = TimeSeries.slice_by_name(original, enabled)
+
+  np.testing.assert_array_equal(sliced.data, data[..., columns])
+  assert list(sliced.signal_mapping) == enabled
+  if "position" in enabled:
+    np.testing.assert_array_equal(sliced.get_indices("position")[1], [0, 1])
+  if "x" in enabled:
+    np.testing.assert_array_equal(
+        sliced.get_indices("x")[1], [columns.index(0)]
+    )
+  np.testing.assert_array_equal(
+      TimeSeries.slice_by_name(sliced, enabled).data, sliced.data
+  )
+  np.testing.assert_array_equal(original.data, data)
+  np.testing.assert_array_equal(original.get_indices("position")[1], [1, 0])
+  np.testing.assert_array_equal(original.get_indices("x")[1], [0])
+
+
+def test_nonoverlapping_slice_preserves_mapping_order():
+  """Slicing non-overlapping signals preserves original mapping column order."""
+  data = np.arange(9).reshape(3, 3)
+  original = TimeSeries.create(
+      np.arange(3.0),
+      data,
+      {
+          "tail": (SignalType.MjSensor, [2]),
+          "pair": (SignalType.MjSensor, [0, 1]),
+      },
+  )
+
+  sliced = TimeSeries.slice_by_name(original, ["pair", "tail"])
+
+  np.testing.assert_array_equal(sliced.data, data[:, [2, 0, 1]])
+  np.testing.assert_array_equal(sliced.get_indices("tail")[1], [0])
+  np.testing.assert_array_equal(sliced.get_indices("pair")[1], [1, 2])
+
+
+@pytest.mark.parametrize(
+    "start,end,step,n_intervals",
+    [
+        (0.0, 0.35, 0.1, 4),
+        (3.0, 3.35, 0.1, 4),
+        (0.0, 0.3, 0.1, 3),
+        (0.3, 0.9, 0.1, 6),
+        (0.0, 0.1 + 0.2, 0.1, 3),
+        (2 * 0.002, 21 * 0.002, 0.002, 19),
+        (-0.3, 0.0, 0.1, 3),
+        (1.7e9, 1.7e9 + 0.001, 0.002, 1),
+        (1.7e9, 1.7e9 + 0.005, 0.002, 3),
+        (1.7e9, 1.7e9 + 0.006, 0.002, 3),
+    ],
+)
+def test_resample_preserves_requested_step(start, end, step, n_intervals):
+  """Resampling with target_dt preserves the requested step size."""
+  times = np.array([start, end])
+  series = TimeSeries(times, (2 * (times - start) + 3)[:, None])
+  expected_times = start + step * np.arange(n_intervals + 1)
+
+  actual = series.resample(target_dt=step)
+  expected = series.resample(new_times=expected_times)
+
+  np.testing.assert_allclose(actual.times, expected_times)
+  np.testing.assert_allclose(
+      np.diff(actual.times), step, atol=np.spacing(max(abs(start), abs(end)))
+  )
+  np.testing.assert_allclose(actual.data, expected.data)
+  assert actual.times[-1] >= end or np.isclose(
+      actual.times[-1] - start, end - start, rtol=1e-12, atol=1e-12 * step
+  )
+  assert actual.times[-2] < end

@@ -14,8 +14,6 @@
 
 #include "user/user_cache.h"
 
-#include <cstdlib>
-#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -33,6 +31,7 @@ mjCAsset mjCAsset::Copy(const mjCAsset& other) {
   asset.timestamp_ = other.Timestamp();
   asset.data_      = other.data_;
   asset.size_      = other.size_;
+  asset.type_tag_  = other.type_tag_;
   return asset;
 }
 
@@ -57,31 +56,51 @@ const std::string* mjCCache::HasAsset(const std::string& id) {
 }
 
 
-// inserts an asset into the cache, if asset is already in the cache, its data
-// is updated only if the timestamps disagree
+// returns true if resource carries a modification callback and non-empty timestamp
+bool mjCCache::HasTimestamp(const mjResource* resource) {
+  return resource != nullptr &&
+         resource->provider != nullptr &&
+         resource->provider->modified != nullptr &&
+         resource->timestamp[0] != '\0';
+}
+
+
+// inserts an asset into the cache; if an asset with the same id is already
+// present, its data and timestamp are replaced
 bool mjCCache::Insert(const std::string&          modelname,
                       const std::string&          id,
                       const mjResource*           resource,
                       std::shared_ptr<const void> data,
-                      std::size_t                 size) {
+                      std::size_t                 size,
+                      const void*                 type_tag) {
+  if (!type_tag) { return false; }
+  // skip un-checkable resources so dead entries cannot pollute the cache
+  if (resource == nullptr || mju_isModifiedResource(resource, resource->timestamp) != 0) {
+    return false;
+  }
+
   std::lock_guard<std::mutex> lock(mutex_);
 
-  // check if asset is too large to fit in the cache
-  if ((size_ + size > capacity_) && lookup_.find(id) == lookup_.end()) { return false; }
-  mjCAsset asset(modelname, id, resource, data, size);
-  auto [it, inserted] = lookup_.insert({id, asset});
-  mjCAsset* asset_ptr = &(it->second);
-
-  if (!inserted) {
-    if (size_ - asset_ptr->BytesCount() + size > capacity_) { return false; }
+  auto it = lookup_.find(id);
+  if (it != lookup_.end()) {
+    mjCAsset* asset_ptr = &(it->second);
+    if (asset_ptr->TypeTag() != type_tag) { return false; }
+    std::size_t base_size = size_ - asset_ptr->BytesCount();
+    if (size > capacity_ || base_size > capacity_ - size) { return false; }
+    mjCAsset asset(modelname, id, resource, std::move(data), size, type_tag);
     models_[modelname].insert(asset_ptr);  // add it for the model
     asset_ptr->AddReference(modelname);
-    if (it->second.Timestamp() == asset.Timestamp()) { return true; }
     asset_ptr->SetTimestamp(asset.Timestamp());
-    size_ = size_ - asset_ptr->BytesCount() + size;
+    size_ = base_size + size;
     asset_ptr->ReplaceData(asset);
     return true;
   }
+
+  // check if asset is too large to fit in the cache
+  if (size > capacity_ || size_ > capacity_ - size) { return false; }
+
+  mjCAsset  asset(modelname, id, resource, std::move(data), size, type_tag);
+  mjCAsset* asset_ptr = &(lookup_.emplace(id, std::move(asset)).first->second);
 
   // new asset
   asset_ptr->SetInsertNum(insert_num_++);
@@ -94,21 +113,33 @@ bool mjCCache::Insert(const std::string&          modelname,
 
 // populate data from the cache into the given function, return true if data was
 // copied
-bool mjCCache::PopulateData(const std::string& id, const mjResource* resource, mjCDataFunc fn) {
+bool mjCCache::PopulateData(const std::string& id,
+                            const mjResource*  resource,
+                            mjCDataFunc        fn,
+                            const void*        type_tag) {
+  if (!type_tag) { return false; }
+  if (resource == nullptr ||
+      resource->provider == nullptr ||
+      resource->provider->modified == nullptr) {
+    return false;
+  }
+
   std::lock_guard<std::mutex> lock(mutex_);
   auto                        it = lookup_.find(id);
   if (it == lookup_.end()) { return false; }
+  if (it->second.TypeTag() != type_tag) { return false; }
 
   if (mju_isModifiedResource(resource, it->second.Timestamp().c_str())) { return false; }
 
   mjCAsset* asset = &(it->second);
+  if (!asset->PopulateData(fn)) { return false; }
 
   // update priority queue
   entries_.erase(asset);
   asset->IncrementAccess();
   entries_.insert(asset);
 
-  return asset->PopulateData(fn);
+  return true;
 }
 
 
@@ -117,7 +148,7 @@ void mjCCache::RemoveModel(const std::string& filename) {
   std::lock_guard<std::mutex> lock(mutex_);
   for (mjCAsset* asset : models_[filename]) {
     asset->RemoveReference(filename);
-    if (!asset->HasReferences()) { Delete(asset, filename); }
+    if (!asset->HasReferences()) { Delete(asset, &filename); }
   }
   models_.erase(filename);
 }
@@ -126,7 +157,7 @@ void mjCCache::RemoveModel(const std::string& filename) {
 // Wipes out all internal data for the given model
 void mjCCache::Reset(const std::string& filename) {
   std::lock_guard<std::mutex> lock(mutex_);
-  for (auto asset : models_[filename]) { Delete(asset, filename); }
+  for (auto asset : models_[filename]) { Delete(asset, &filename); }
   models_.erase(filename);
 }
 
@@ -163,23 +194,14 @@ void mjCCache::DeleteAsset(const std::string& id) {
 
 
 // Deletes a single asset (internal)
-void mjCCache::Delete(mjCAsset* asset) {
+void mjCCache::Delete(mjCAsset* asset, const std::string* skip) {
   size_ -= asset->BytesCount();
   entries_.erase(asset);
-  for (auto& reference : asset->References()) { models_[reference].erase(asset); }
-  lookup_.erase(asset->Id());
-}
-
-
-// Deletes a single asset (internal)
-void mjCCache::Delete(mjCAsset* asset, const std::string& skip) {
-  size_ -= asset->BytesCount();
-  entries_.erase(asset);
-
   for (auto& reference : asset->References()) {
-    if (reference != skip) { models_[reference].erase(asset); }
+    if (!skip || reference != *skip) { models_[reference].erase(asset); }
   }
-  lookup_.erase(asset->Id());
+  std::string id = asset->Id();
+  lookup_.erase(id);
 }
 
 

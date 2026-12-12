@@ -22,13 +22,11 @@
 #include <mujoco/mjmodel.h>
 
 
-
-
 //------------------------------------- Contact ----------------------------------------------------
 
 typedef struct mjPreContact_ {     // contact parameters set by narrowphase collision functions
-  mjtNum dist;
-  mjtNum pos[3];
+  mjtNum dist;                     // distance between nearest points; neg: penetration
+  mjtNum pos[3];                   // position of contact point: midpoint between geoms
   mjtNum normal[3];                // contact normal of the collision
   mjtNum tangent[3];               // first tangent direction
 } mjPreContact;
@@ -357,8 +355,8 @@ typedef struct mjData_ {
   int*    efc_J_rowsuper;    // number of subsequent rows in supernode           (nefc x 1)
   int*    efc_J_colind;      // column indices in constraint Jacobian            (nJ x 1)
   mjtNum* efc_J;             // constraint Jacobian                              (nJ x 1)
-  mjtNum* efc_pos;           // constraint position (equality, contact)          (nefc x 1)
-  mjtNum* efc_margin;        // inclusion margin (contact)                       (nefc x 1)
+  mjtNum* efc_pos;           // constraint position (equality, limit, contact)   (nefc x 1)
+  mjtNum* efc_margin;        // inclusion margin (limit, contact)                (nefc x 1)
   mjtNum* efc_frictionloss;  // frictionloss (friction)                          (nefc x 1)
   mjtNum* efc_diagA;         // diagonal of A matrix, approximate or exact       (nefc x 1)
   mjtNum* efc_KBIP;          // stiffness, damping, impedance, imp'              (nefc x 4)
@@ -401,7 +399,7 @@ typedef struct mjData_ {
   mjtNum* iefc_D;            // constraint mass                                  (nefc x 1)
   mjtNum* iefc_R;            // inverse constraint mass                          (nefc x 1)
 
-  // computed by mj_projectConstraint (PGS solver)
+  // computed by mj_projectConstraint (dual solver; efc_Y also for diagexact)
   int*    efc_Y_rownnz;      // number of non-zeros in Y row                     (nefc x 1)
   int*    efc_Y_rowadr;      // row start address in Y colind array              (nefc x 1)
   int*    efc_Y_colind;      // column indices in sparse Y                       (nY x 1)

@@ -18,15 +18,15 @@
 // header version; should match the library version as returned by mj_version()
 #define mjVERSION_HEADER 4001001
 
-// needed to define size_t, fabs and log10
+// needed to define size_t and standard math functions
 #include <stdlib.h>
 #include <math.h>
 
 // type definitions
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
-#include <mujoco/mjmodel.h>
 #include <mujoco/mjmacro.h>
+#include <mujoco/mjmodel.h>
 #include <mujoco/mjplugin.h>
 #include <mujoco/mjrender.h>
 #include <mujoco/mjsan.h>
@@ -34,7 +34,7 @@
 #include <mujoco/mjtype.h>
 #include <mujoco/mjui.h>
 #include <mujoco/mjvisualize.h>
-#include <mujoco/mjassert.h>
+#include <mujoco/mjassert.h>  // ABI size checks
 
 // this is a C-API
 #ifdef __cplusplus
@@ -103,7 +103,7 @@ MJAPI int mj_containsBufferVFS(mjVFS* vfs, const char* name);
 // Check if file exists in VFS; return 1: exists, 0: not found.
 MJAPI int mj_containsFileVFS(mjVFS* vfs, const char* directory, const char* filename);
 
-// Delete all files from VFS and deallocates VFS internal memory.
+// Delete all files from VFS and deallocate VFS internal memory.
 MJAPI void mj_deleteVFS(mjVFS* vfs);
 
 //------------------------------------ Asset cache -------------------------------------------------
@@ -155,7 +155,7 @@ MJAPI mjtSize mj_encode(const mjSpec* s, const mjModel* m, const char* filename,
 // Nullable: vfs
 MJAPI mjModel* mj_compile(mjSpec* s, const mjVFS* vfs);
 
-// Copy the values which were changed in a model to the spec it was compiled from; return 1 on success.
+// Copy the values changed in a model back to the spec it was compiled from; return 1 on success.
 MJAPI int mj_copyBack(mjSpec* s, const mjModel* m);
 
 // Recompile spec to model, preserving the state; return 0 on success.
@@ -185,7 +185,7 @@ MJAPI int mj_saveLastXML(const char* filename, const mjModel* m, char* error, in
 MJAPI void mj_freeLastXML(void);
 
 // Save spec to XML string; return 0 on success, -1 on failure.
-// If length of the output buffer is too small; return the required size.
+// If length of the output buffer is too small, return the required size.
 // Nullable: error
 MJAPI int mj_saveXMLString(const mjSpec* s, char* xml, int xml_sz, char* error, int error_sz);
 
@@ -286,11 +286,11 @@ MJAPI void mj_resetDataKeyframe(const mjModel* m, mjData* d, int key);
 // Mark a new frame on the mjData stack.
 MJAPI void mj_markStack(mjData* d);
 
-// Free the current mjData stack frame. All pointers returned by mj_stackAlloc since the last call
+// Free the current mjData stack frame. All pointers returned by mj_stackAlloc* since the last call
 // to mj_markStack must no longer be used afterwards.
 MJAPI void mj_freeStack(mjData* d);
 
-#endif  // ADDRESS_SANITIZER
+#endif  // !mjUSEASAN
 
 // Allocate a number of bytes on mjData stack at a specific alignment.
 // Call mju_error on stack overflow.
@@ -328,7 +328,7 @@ MJAPI void mj_deleteSpec(mjSpec* s);
 // Activate plugin; return 0 on success.
 MJAPI int mjs_activatePlugin(mjSpec* s, const char* name);
 
-// Turn deep copy on or off attach; return 0 on success.
+// Turn deep copy on or off during attach; return 0 on success.
 MJAPI int mjs_setDeepCopy(mjSpec* s, int deepcopy);
 
 
@@ -407,7 +407,7 @@ MJAPI void mj_invVelocity(const mjModel* m, mjData* d);
 // Apply the analytical formula for inverse constraint dynamics.
 MJAPI void mj_invConstraint(const mjModel* m, mjData* d);
 
-// Compare forward and inverse dynamics, save results in fwdinv.
+// Compare forward and inverse dynamics, save results in solver_fwdinv.
 MJAPI void mj_compareFwdInv(const mjModel* m, mjData* d);
 
 
@@ -449,7 +449,7 @@ MJAPI void mj_camlight(const mjModel* m, mjData* d);
 // Compute flex-related quantities.
 MJAPI void mj_flex(const mjModel* m, mjData* d);
 
-// Compute tendon lengths, velocities and moment arms.
+// Compute tendon lengths and moment arms.
 MJAPI void mj_tendon(const mjModel* m, mjData* d);
 
 // Compute actuator transmission lengths and moments.
@@ -461,13 +461,13 @@ MJAPI void mj_crb(const mjModel* m, mjData* d);
 // Make inertia matrix.
 MJAPI void mj_makeM(const mjModel* m, mjData* d);
 
-// Compute sparse L'*D*L factorizaton of inertia matrix.
+// Compute sparse L'*D*L factorization of inertia matrix.
 MJAPI void mj_factorM(const mjModel* m, mjData* d);
 
-// Solve linear system M * x = y using factorization:  x = inv(L'*D*L)*y
+// Solve linear system M * x = y using factorization:  x = inv(L'*D*L)*y.
 MJAPI void mj_solveM(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* y, int n);
 
-// Half of linear solve:  x = sqrt(inv(D))*inv(L')*y
+// Half of linear solve:  x = sqrt(inv(D))*inv(L')*y.
 MJAPI void mj_solveM2(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* y,
                       const mjtNum* sqrtInvD, int n);
 
@@ -500,14 +500,15 @@ MJAPI void mj_makeConstraint(const mjModel* m, mjData* d);
 // Find constraint islands.
 MJAPI void mj_island(const mjModel* m, mjData* d);
 
-// Compute inverse constraint inertia efc_AR.
+// Compute efc_Y (dual or diagexact), efc_diagA (diagexact),
+// and inverse constraint inertia efc_AR (dual).
 MJAPI void mj_projectConstraint(const mjModel* m, mjData* d);
 
 // Compute efc_vel, efc_aref.
 MJAPI void mj_referenceConstraint(const mjModel* m, mjData* d);
 
 // Compute efc_state, efc_force, qfrc_constraint.
-// If cost is not NULL, set *cost = s(jar) where jar = Jac*qacc-aref.
+// If cost is not NULL, set *cost = s(jar) where jar = efc_J*qacc - efc_aref.
 // Nullable: cost
 MJAPI void mj_constraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar, mjtNum cost[1]);
 
@@ -796,7 +797,7 @@ MJAPI void mjv_moveModel(const mjModel* m, int action, mjtNum reldx, mjtNum reld
 // Copy perturb pos,quat from selected body; set scale for perturbation.
 MJAPI void mjv_initPerturb(const mjModel* m, mjData* d, const mjvScene* scn, mjvPerturb* pert);
 
-// Set perturb pos,quat in d->mocap when selected body is mocap, and in d->qpos otherwise.
+// Set perturb pos,quat in d->mocap_pos, d->mocap_quat for mocap bodies, and in d->qpos otherwise.
 // Write d->qpos only if flg_paused and subtree root for selected body has free joint.
 MJAPI void mjv_applyPerturbPose(const mjModel* m, mjData* d, const mjvPerturb* pert,
                                 int flg_paused);
@@ -807,7 +808,7 @@ MJAPI void mjv_applyPerturbForce(const mjModel* m, mjData* d, const mjvPerturb* 
 // Return the average of two OpenGL cameras.
 MJAPI mjvGLCamera mjv_averageCamera(const mjvGLCamera* cam1, const mjvGLCamera* cam2);
 
-// Converts a mjvCamera to a mjvGLCamera.
+// Convert an mjvCamera to an mjvGLCamera.
 MJAPI mjvGLCamera mjv_camera2GLCamera(const mjModel* model, const mjData* data,
                                       const mjvCamera* mjv_camera);
 
@@ -875,7 +876,7 @@ MJAPI void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], m
 
 // Compute camera frustum: vertical, horizontal, and clip planes.
 // Nullable: zver, zhor, zclip
-MJAPI void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2],  const mjModel* m,
+MJAPI void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2], const mjModel* m,
                              const mjvCamera* cam);
 
 
@@ -932,7 +933,7 @@ MJAPI void mjr_readPixels(unsigned char* rgb, float* depth,
 MJAPI void mjr_drawPixels(const unsigned char* rgb, const float* depth,
                           mjrRect viewport, const mjrContext* con);
 
-// Blit from src viewpoint in current framebuffer to dst viewport in other framebuffer.
+// Blit from src viewport in current framebuffer to dst viewport in other framebuffer.
 // If src, dst have different size and flg_depth==0, color is interpolated with GL_LINEAR.
 MJAPI void mjr_blitBuffer(mjrRect src, mjrRect dst,
                           int flg_color, int flg_depth, const mjrContext* con);
@@ -1057,7 +1058,7 @@ MJAPI int mjs_isWarning(mjSpec* s);
 // Get number of warnings accumulated in the spec.
 MJAPI int mjs_numWarnings(const mjSpec* spec);
 
-// Get the i-th warning message (returns nullptr if index out of bounds).
+// Get the index-th warning message (return NULL if index is out of bounds).
 MJAPI const char* mjs_getWarning(const mjSpec* spec, int index);
 
 //---------------------------------- Standard math -------------------------------------------------
@@ -1103,7 +1104,7 @@ MJAPI const char* mjs_getWarning(const mjSpec* spec, int index);
 // Set res = 0.
 MJAPI void mju_zero3(mjtNum res[3]);
 
-// Set res = vec.
+// Set res = data.
 MJAPI void mju_copy3(mjtNum res[3], const mjtNum data[3]);
 
 // Set res = vec*scl.
@@ -1154,7 +1155,7 @@ MJAPI void mju_zero4(mjtNum res[4]);
 // Set res = (1,0,0,0).
 MJAPI void mju_unit4(mjtNum res[4]);
 
-// Set res = vec.
+// Set res = data.
 MJAPI void mju_copy4(mjtNum res[4], const mjtNum data[4]);
 
 // Normalize vector; return length before normalization.
@@ -1366,7 +1367,7 @@ MJAPI int mju_bandDiag(int i, int ntotal, int nband, int ndense);
 // Eigenvalue decomposition of symmetric 3x3 matrix, mat = eigvec * diag(eigval) * eigvec'.
 MJAPI int mju_eig3(mjtNum eigval[3], mjtNum eigvec[9], mjtNum quat[4], const mjtNum mat[9]);
 
-// minimize 0.5*x'*H*x + x'*g  s.t. lower <= x <= upper; return rank or -1 if failed
+// Minimize 0.5*x'*H*x + x'*g  s.t. lower <= x <= upper; return rank or -1 if failed.
 //   inputs:
 //     n           - problem dimension
 //     H           - SPD matrix                n*n
@@ -1383,21 +1384,21 @@ MJAPI int mju_eig3(mjtNum eigval[3], mjtNum eigvec[9], mjtNum quat[4], const mjt
 //     index       - set of free dimensions    nfree          allocated: n
 //   notes:
 //     the initial value of res is used to warmstart the solver
-//     R must have allocatd size n*(n+7), but only nfree*nfree values are used in output
+//     R must have allocated size n*(n+7), but only nfree*nfree values are used in output
 //     index (if given) must have allocated size n, but only nfree values are used in output
-//     only the lower triangles of H and R and are read from and written to, respectively
+//     only the lower triangles of H and R are read from and written to, respectively
 //     the convenience function mju_boxQPmalloc allocates the required data structures
 // Nullable: index, lower, upper
 MJAPI int mju_boxQP(mjtNum* res, mjtNum* R, int* index, const mjtNum* H, const mjtNum* g, int n,
                     const mjtNum* lower, const mjtNum* upper);
 
-// allocate heap memory for box-constrained Quadratic Program
+// Allocate heap memory for box-constrained Quadratic Program.
 //   as in mju_boxQP, index, lower, and upper are optional
 //   free all pointers with mju_free()
 MJAPI void mju_boxQPmalloc(mjtNum** res, mjtNum** R, int** index, mjtNum** H, mjtNum** g, int n,
                            mjtNum** lower, mjtNum** upper);
 
-// minimize 0.5*x'*H*x + x'*g  s.t. lower <= x <= upper, alower <= A*x <= aupper
+// Minimize 0.5*x'*H*x + x'*g  s.t. lower <= x <= upper, alower <= A*x <= aupper.
 //   inputs:
 //     n           - number of variables
 //     m           - number of rows of A
@@ -1517,7 +1518,7 @@ MJAPI void mju_insertionSortInt(int* list, int n);
 MJAPI mjtNum mju_Halton(int index, int base);
 
 // Call strncpy, then set dst[n-1] = 0.
-MJAPI char* mju_strncpy(char *dst, const char *src, int n);
+MJAPI char* mju_strncpy(char* dst, const char* src, int n);
 
 // Sigmoid function over 0<=x<=1 using quintic polynomial.
 MJAPI mjtNum mju_sigmoid(mjtNum x);
@@ -1525,32 +1526,32 @@ MJAPI mjtNum mju_sigmoid(mjtNum x);
 
 //---------------------------------- Signed Distance Functions -------------------------------------
 
-// get sdf from geom id
+// Get SDF plugin from geom id.
 MJAPI const mjpPlugin* mjc_getSDF(const mjModel* m, int id);
 
-// signed distance function
+// Signed distance function.
 MJAPI mjtNum mjc_distance(const mjModel* m, const mjData* d, const mjSDF* s, const mjtNum x[3]);
 
-// gradient of sdf
+// Gradient of signed distance function.
 MJAPI void mjc_gradient(const mjModel* m, const mjData* d, const mjSDF* s, mjtNum gradient[3],
                         const mjtNum x[3]);
 
 
 //---------------------------------- Derivatives ---------------------------------------------------
 
-// Finite differenced transition matrices (control theory notation)
+// Finite differenced transition matrices (control theory notation).
 //   d(x_next) = A*dx + B*du
 //   d(sensor) = C*dx + D*du
 //   required output matrix dimensions:
 //      A: (2*nv+na x 2*nv+na)
 //      B: (2*nv+na x nu)
-//      D: (nsensordata x 2*nv+na)
-//      C: (nsensordata x nu)
+//      C: (nsensordata x 2*nv+na)
+//      D: (nsensordata x nu)
 // Nullable: A, B, C, D
 MJAPI void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_centered,
                             mjtNum* A, mjtNum* B, mjtNum* C, mjtNum* D);
 
-// Finite differenced Jacobians of (force, sensors) = mj_inverse(state, acceleration)
+// Finite differenced Jacobians of (force, sensors) = mj_inverse(state, acceleration).
 //   All outputs are optional. Output dimensions (transposed w.r.t Control Theory convention):
 //     DfDq: (nv x nv)
 //     DfDv: (nv x nv)
@@ -1567,9 +1568,9 @@ MJAPI void mjd_transitionFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg
 //     flg_actuation specifies whether to subtract qfrc_actuator from qfrc_inverse
 // Nullable: DfDq, DfDv, DfDa, DsDq, DsDv, DsDa, DmDq
 MJAPI void mjd_inverseFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_actuation,
-                         mjtNum *DfDq, mjtNum *DfDv, mjtNum *DfDa,
-                         mjtNum *DsDq, mjtNum *DsDv, mjtNum *DsDa,
-                         mjtNum *DmDq);
+                         mjtNum* DfDq, mjtNum* DfDv, mjtNum* DfDa,
+                         mjtNum* DsDq, mjtNum* DsDv, mjtNum* DsDa,
+                         mjtNum* DmDq);
 
 // Derivatives of mju_subQuat.
 // Nullable: Da, Db
@@ -1624,7 +1625,8 @@ MJAPI const mjpResourceProvider* mjp_getProviderAtSlot(int slot);
 
 // Globally register a decoder. This function is thread-safe.
 // If an identical mjpDecoder is already registered, this function does nothing.
-// If a non-identical mjpDecoder with the same name is already registered, an mju_error is raised.
+// If a non-identical mjpDecoder with the same content_type or extension is already registered,
+// an mju_error is raised.
 MJAPI void mjp_registerDecoder(const mjpDecoder* decoder);
 
 // Set default resource decoder definition.
@@ -1636,7 +1638,8 @@ MJAPI const mjpDecoder* mjp_findDecoder(const mjResource* resource, const char* 
 
 // Globally register an encoder. This function is thread-safe.
 // If an identical mjpEncoder is already registered, this function does nothing.
-// If a non-identical mjpEncoder with the same name is already registered, an mju_error is raised.
+// If a non-identical mjpEncoder with the same content_type or extension is already registered,
+// an mju_error is raised.
 MJAPI void mjp_registerEncoder(const mjpEncoder* encoder);
 
 // Set default resource encoder definition.
@@ -1821,28 +1824,29 @@ MJAPI const char* mjs_setToPosition(mjsActuator* actuator, double kp, double kv[
 
 // Set actuator to integrated velocity; return error if any.
 MJAPI const char* mjs_setToIntVelocity(mjsActuator* actuator, double kp, double kv[1],
-                                       double dampratio[1], double timeconst[1], double inheritrange);
+                                       double dampratio[1], double timeconst[1],
+                                       double inheritrange);
 
 // Set actuator to velocity servo; return error if any.
 MJAPI const char* mjs_setToVelocity(mjsActuator* actuator, double kv);
 
-// Set actuator to orientation servo.
+// Set actuator to orientation servo; return error if any.
 MJAPI const char* mjs_setToOrientation(mjsActuator* actuator, double kp, double kv[1],
                                        double dampratio[1], int ctrlspec);
 
-// Set actuator to PID controller.
+// Set actuator to PID controller; return error if any.
 MJAPI const char* mjs_setToPID(mjsActuator* actuator, double kp, double kv[1], double dampratio[1],
                                double ki[1], double imax[1], double slewmax[1], double inheritrange,
                                int ctrlspec);
 
-// Set actuator to activate damper; return error if any.
+// Set actuator to active damper; return error if any.
 MJAPI const char* mjs_setToDamper(mjsActuator* actuator, double kv);
 
 // Set actuator to hydraulic or pneumatic cylinder; return error if any.
 MJAPI const char* mjs_setToCylinder(mjsActuator* actuator, double timeconst,
                                     double bias, double area, double diameter);
 
-// Set actuator to muscle; return error if any.a
+// Set actuator to muscle; return error if any.
 MJAPI const char* mjs_setToMuscle(mjsActuator* actuator, double timeconst[2], double tausmooth,
                                   double range[2], double force, double scale, double lmin,
                                   double lmax, double vmax, double fpmax, double fvmax);
@@ -1883,11 +1887,11 @@ MJAPI int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, in
 
 //---------------------------------- Find and get utilities ----------------------------------------
 
-// Get spec from body.
+// Get spec from element.
 MJAPI mjSpec* mjs_getSpec(const mjsElement* element);
 
-// get spec that originally defined an element
-// contrary to mjs_getSpec, this does not change after attachment
+// Get spec that originally defined an element.
+// Contrary to mjs_getSpec, this does not change after attachment.
 MJAPI mjSpec* mjs_getOriginSpec(const mjsElement* element);
 
 // Get compiler associated with element's origin spec.
@@ -1942,10 +1946,10 @@ MJAPI mjsElement* mjs_nextElement(const mjSpec* s, const mjsElement* element);
 // Get wrapped element in tendon path.
 MJAPI mjsElement* mjs_getWrapTarget(const mjsWrap* wrap);
 
-// Get wrapped element side site in tendon path if it has one, nullptr otherwise.
+// Get wrapped element side site in tendon path if it has one, NULL otherwise.
 MJAPI mjsSite* mjs_getWrapSideSite(const mjsWrap* wrap);
 
-// Get divisor of mjsWrap wrapping a puller.
+// Get divisor of mjsWrap wrapping a pulley.
 MJAPI double mjs_getWrapDivisor(const mjsWrap* wrap);
 
 // Get coefficient of mjsWrap wrapping a joint.
@@ -2035,7 +2039,7 @@ MJAPI int mjs_fuseStatic(mjSpec* s, const mjVFS* vfs);
 // Nullable: vfs
 MJAPI int mjs_discardVisual(mjSpec* s, const mjVFS* vfs);
 
-// Merge the textures and meshes of the spec which would compile to the same asset; return the number
+// Merge textures and meshes of the spec that would compile to the same asset; return the number
 // merged, -1 on error.
 MJAPI int mjs_dedupAssets(mjSpec* s);
 
@@ -2065,7 +2069,7 @@ MJAPI void mjs_deleteUserValue(mjsElement* element, const char* key);
 // Return sensor dimension.
 MJAPI int mjs_sensorDim(const mjsSensor* sensor);
 
-//---------------------------------- Element initialization  ---------------------------------------
+//---------------------------------- Element initialization ----------------------------------------
 
 // Default spec attributes.
 MJAPI void mjs_defaultSpec(mjSpec* spec);

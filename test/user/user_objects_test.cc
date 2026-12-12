@@ -1871,6 +1871,25 @@ TEST_F(CameraSpecTest, FovyLimits) {
   EXPECT_THAT(error.data(), HasSubstr("line 6"));
 }
 
+TEST_F(CameraSpecTest, FovyErrorFormatsDouble) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom size="1"/>
+        <camera name="wide" fovy="180.5"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  EXPECT_THAT(m.get(), IsNull());
+  EXPECT_THAT(
+      error.data(),
+      HasSubstr("fovy too large in camera 'wide' (id = 0, value = 180.5)"));
+}
+
 TEST_F(CameraSpecTest, DuplicatedFocalIgnorePixel) {
   static constexpr char xml[] = R"(
   <mujoco>
@@ -2919,6 +2938,263 @@ TEST_F(TendonTest,
   mj_deleteSpec(parent);
 }
 
+TEST_F(TendonTest, ActuatorArmatureRejectsGeomWrappingTendon) {
+  for (const char* geom_type : {"sphere", "cylinder"}) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        <site name="s0" pos="-0.12 0 0.9"/>
+        <body name="link" pos="0 0 1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.3" size="0.02"/>
+          <geom name="wrap" type=")") +
+                      geom_type +
+                      R"(" size="0.06 0.06" pos="0 0 -0.15"/>
+          <site name="s2" pos="0.12 0 -0.25"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="wrap_ten">
+          <site site="s0"/>
+          <geom geom="wrap"/>
+          <site site="s2"/>
+        </spatial>
+      </tendon>
+      <actuator>
+        <motor name="wrap_act" tendon="wrap_ten" armature="0.05"/>
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull()) << geom_type;
+    EXPECT_THAT(error.data(), HasSubstr("wrap_ten"));
+    EXPECT_THAT(error.data(), HasSubstr("wrap_act"));
+    EXPECT_THAT(error.data(), HasSubstr("geom wrapping"));
+  }
+
+  // spool wrap with actuator armature is also rejected
+  {
+    static constexpr char xml_spool[] = R"(
+    <mujoco>
+      <worldbody>
+        <site name="s0" pos="0.2 0 0"/>
+        <body name="drum">
+          <joint name="j1"/>
+          <geom name="g" type="cylinder" size="0.05 0.05"/>
+          <site name="s1" pos="0.05 0 0"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="spool_ten">
+          <site site="s1"/>
+          <geom geom="g" turns="1"/>
+          <site site="s0"/>
+        </spatial>
+      </tendon>
+      <actuator>
+        <motor name="spool_act" tendon="spool_ten" armature="0.05"/>
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml_spool, error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull());
+    EXPECT_THAT(error.data(), HasSubstr("spool_ten"));
+    EXPECT_THAT(error.data(), HasSubstr("spool_act"));
+    EXPECT_THAT(error.data(), HasSubstr("geom wrapping"));
+  }
+
+  // control: zero actuator armature on geom-wrapping tendon compiles
+  {
+    static constexpr char xml_ok[] = R"(
+    <mujoco>
+      <worldbody>
+        <site name="s0" pos="-0.12 0 0.9"/>
+        <body name="link" pos="0 0 1">
+          <joint name="j1" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.3" size="0.02"/>
+          <geom name="wrap" size="0.06" pos="0 0 -0.15"/>
+          <site name="s2" pos="0.12 0 -0.25"/>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="wrap_ten">
+          <site site="s0"/>
+          <geom geom="wrap"/>
+          <site site="s2"/>
+        </spatial>
+      </tendon>
+      <actuator>
+        <motor name="wrap_act" tendon="wrap_ten"/>
+      </actuator>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml_ok, error.data(), error.size());
+    EXPECT_THAT(m.get(), NotNull()) << error.data();
+  }
+}
+
+TEST_F(TendonTest, TendonArmatureWarnsOnMultiBranchAndMultiTree) {
+  const std::vector<std::pair<const char*, const char*>> warned = {
+      // spatial tendon with own armature spanning sibling branches
+      {"cross_spatial", R"(
+      <mujoco>
+        <worldbody>
+          <body name="base">
+            <joint name="j0"/>
+            <geom size="0.05"/>
+            <body name="armA" pos="0.1 0 0">
+              <joint name="jA" axis="0 1 0"/>
+              <geom size="0.05"/>
+              <site name="sA" pos="0.2 0 0"/>
+            </body>
+            <body name="armB" pos="-0.1 0 0">
+              <joint name="jB" axis="1 0 0"/>
+              <geom size="0.05"/>
+              <site name="sB" pos="-0.2 0 0"/>
+            </body>
+          </body>
+        </worldbody>
+        <tendon>
+          <spatial name="cross_spatial" armature="0.8">
+            <site site="sA"/>
+            <site site="sB"/>
+          </spatial>
+        </tendon>
+      </mujoco>
+      )"},
+      // fixed tendon with own armature spanning two trees
+      {"two_tree_fixed", R"(
+      <mujoco>
+        <worldbody>
+          <body>
+            <joint name="j1" type="slide"/>
+            <geom size="0.1"/>
+          </body>
+          <body>
+            <joint name="j2" type="slide"/>
+            <geom size="0.1"/>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="two_tree_fixed" armature="1.0">
+            <joint joint="j1" coef="1"/>
+            <joint joint="j2" coef="-1"/>
+          </fixed>
+        </tendon>
+      </mujoco>
+      )"},
+      // actuator armature on sibling-branch fixed tendon
+      {"act_fixed", R"(
+      <mujoco>
+        <worldbody>
+          <body name="base">
+            <joint name="j0"/>
+            <geom size="0.05"/>
+            <body name="a" pos="0.1 0 0">
+              <joint name="jA"/>
+              <geom size="0.05"/>
+            </body>
+            <body name="b" pos="-0.1 0 0">
+              <joint name="jB"/>
+              <geom size="0.05"/>
+            </body>
+          </body>
+        </worldbody>
+        <tendon>
+          <fixed name="act_fixed">
+            <joint joint="jA" coef="1"/>
+            <joint joint="jB" coef="1"/>
+          </fixed>
+        </tendon>
+        <actuator>
+          <motor tendon="act_fixed" armature="0.5"/>
+        </actuator>
+      </mujoco>
+      )"},
+  };
+  for (const auto& [name, xml] : warned) {
+    mock_warning_handler.ExpectWarnings(
+        "inertial coupling between branches is not modeled");
+    std::array<char, 1024> error;
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << name << ": " << error.data();
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << name << ": " << mjs_getError(spec);
+    EXPECT_EQ(mjs_numWarnings(spec), 1) << name;
+    EXPECT_THAT(mjs_getWarning(spec, 0), HasSubstr(name));
+    EXPECT_THAT(mjs_getWarning(spec, 0),
+                HasSubstr("inertial coupling between branches is not modeled"));
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+
+    MjModelPtr m2 = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m2.get(), NotNull()) << name << ": " << error.data();
+    EXPECT_THAT(error.data(), HasSubstr(name));
+    EXPECT_THAT(error.data(),
+                HasSubstr("inertial coupling between branches is not modeled"));
+    testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+  }
+
+  // controls: single-chain armature tendons and zero-armature multi-branch
+  // tendons compile without warning
+  {
+    static constexpr char xml[] = R"(
+    <mujoco>
+      <worldbody>
+        <body name="base">
+          <joint name="j0"/>
+          <geom size="0.05"/>
+          <site name="s0"/>
+          <body name="a" pos="0.1 0 0">
+            <joint name="jA"/>
+            <geom size="0.05"/>
+            <site name="sA"/>
+          </body>
+          <body name="b" pos="-0.1 0 0">
+            <joint name="jB"/>
+            <geom size="0.05"/>
+            <site name="sB"/>
+          </body>
+        </body>
+      </worldbody>
+      <tendon>
+        <spatial name="chain_spatial" armature="0.5">
+          <site site="s0"/>
+          <site site="sA"/>
+        </spatial>
+        <fixed name="chain_fixed" armature="0.5">
+          <joint joint="j0" coef="1"/>
+          <joint joint="jA" coef="1"/>
+        </fixed>
+        <spatial name="cross_no_arm">
+          <site site="sA"/>
+          <site site="sB"/>
+        </spatial>
+        <fixed name="cross_fixed_no_arm">
+          <joint joint="jA" coef="1"/>
+          <joint joint="jB" coef="1"/>
+        </fixed>
+      </tendon>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << error.data();
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(mjs_numWarnings(spec), 0);
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+
+    MjModelPtr m2 = LoadModelFromString(xml, error.data(), error.size());
+    ASSERT_THAT(m2.get(), NotNull()) << error.data();
+    EXPECT_STREQ(error.data(), "");
+  }
+}
+
 // a two-cylinder chain; each test replaces one attribute or element to make it
 // invalid
 static constexpr char kChainXml[] = R"(
@@ -3704,6 +3980,216 @@ TEST_F(TendonTest, ChainRotatedAxesRoundTrip) {
   MjModelPtr reloaded =
       LoadModelFromString(saved.c_str(), error.data(), error.size());
   EXPECT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved;
+}
+
+// a wrapping chain whose side site or non-adjacent segment falls within
+// 1e-3 rad of a cylinder center emits a compile warning naming the side site
+// or offending segment; offsetting it clears the warning, and single geoms do
+// not trigger it
+TEST_F(TendonTest, ChainCollinearSideSiteWarning) {
+  auto compile_spec = [](const char* xml,
+                         const std::vector<const char*>& expected) {
+    char error[1024] = "";
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error, sizeof(error));
+    EXPECT_THAT(spec, NotNull()) << error;
+    if (!spec) return;
+    mjModel* m = mj_compile(spec, nullptr);
+    EXPECT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(mjs_numWarnings(spec), static_cast<int>(expected.size()));
+    for (int i = 0;
+         i < mjs_numWarnings(spec) && i < static_cast<int>(expected.size());
+         i++) {
+      std::string msg = mjs_getWarning(spec, i);
+      EXPECT_EQ(msg.substr(0, msg.find('\n')), expected[i]);
+    }
+    if (m) mj_deleteModel(m);
+    mj_deleteSpec(spec);
+  };
+
+  // spool + idler with side site directly opposite drum center (adjacent)
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <body name="shaft" pos="-.25 0 .5">
+        <joint type="hinge" axis="0 -1 0"/>
+        <geom name="drum" type="cylinder" size=".08 .02" zaxis="0 1 0"/>
+        <site name="anc" pos="0 0 .08"/>
+      </body>
+      <geom name="idler" type="cylinder" pos=".25 0 .5"
+            size=".08 .02" zaxis="0 1 0"/>
+      <site name="side" pos=".42 0 .5"/>
+      <site name="eye" pos="0 0 .42"/>
+    </worldbody>
+    <tendon>
+      <spatial name="belt">
+        <site site="anc"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="idler" sidesite="side"/>
+        <site site="eye"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'belt' (id = 0): wrapping chain side site 'side' of "
+                "geom 'idler' at pos 2 is nearly collinear with a chain "
+                "segment in qpos0; offset it off the line of centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // plain 2-cylinder chain with both side sites on the centerline (adjacent)
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+      <geom name="c2" type="cylinder" pos=".5 0 0" size=".05 .04"/>
+      <site name="s0" pos=".25 -.1 0"/>
+      <site name="ss1" pos="-.15 0 0"/>
+      <site name="ss2" pos=".62 0 0"/>
+      <site name="s1" pos=".25 -.1 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="plain">
+        <site site="s0"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'plain' (id = 0): wrapping chain side site 'ss1' of "
+                "geom 'c1' at pos 1 is nearly collinear with a chain segment "
+                "in qpos0; offset it off the line of centers",
+                "tendon 'plain' (id = 0): wrapping chain side site 'ss2' of "
+                "geom 'c2' at pos 2 is nearly collinear with a chain segment "
+                "in qpos0; offset it off the line of centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // non-adjacent segment q = 2 (pos 2 -> pos 3) collinear with c1 (pos 1):
+  // warning names segment endpoints instead of c1's own side site
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+      <geom name="c2" type="cylinder" pos=".5 .05 0" size=".05 .04"/>
+      <site name="s0" pos="-.3 .1 0"/>
+      <site name="ss1" pos="0 .15 0"/>
+      <site name="ss2" pos=".5 -.1 0"/>
+      <site name="s1" pos="-.4 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="nonadj">
+        <site site="s0"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'nonadj' (id = 0): wrapping chain segment between pos "
+                "2 and pos 3 is nearly collinear with the center of geom 'c1' "
+                "at pos 1 in qpos0; offset a segment endpoint off the line of "
+                "centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // offsetting segment endpoint s1 clears the non-adjacent warning
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c1" type="cylinder" pos="0 0 0" size=".08 .04"/>
+      <geom name="c2" type="cylinder" pos=".5 .05 0" size=".05 .04"/>
+      <site name="s0" pos="-.3 .1 0"/>
+      <site name="ss1" pos="0 .15 0"/>
+      <site name="ss2" pos=".5 -.1 0"/>
+      <site name="s1" pos="-.4 .01 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="nonadj">
+        <site site="s0"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {});
+
+  // spool + 2-idler non-adjacent segment q = 0 (pos 1 -> pos 2) collinear with
+  // idler c2 (pos 3)
+  mock_warning_handler.ExpectWarnings("collinear");
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <body name="shaft">
+        <joint type="hinge" axis="0 0 1"/>
+        <geom name="drum" type="cylinder" size=".08 .04"/>
+        <site name="anc" pos="0 .08 0"/>
+      </body>
+      <geom name="c1" type="cylinder" pos=".5 .05 0" size=".05 .04"/>
+      <geom name="c2" type="cylinder" pos=".25 0 0" size=".05 .04"/>
+      <site name="ss1" pos=".5 -.1 0"/>
+      <site name="ss2" pos=".25 .15 0"/>
+      <site name="s1" pos=".25 .3 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="spool_nonadj">
+        <site site="anc"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="c1" sidesite="ss1"/>
+        <geom geom="c2" sidesite="ss2"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {"tendon 'spool_nonadj' (id = 0): wrapping chain segment "
+                "between pos 1 and pos 2 is nearly collinear with the center "
+                "of geom 'c2' at pos 3 in qpos0; offset a segment endpoint off "
+                "the line of centers"});
+  testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+
+  // offset > 1e-3 rad clears the warning (0.005 / 0.17 = 0.029 rad)
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <body name="shaft" pos="-.25 0 .5">
+        <joint type="hinge" axis="0 -1 0"/>
+        <geom name="drum" type="cylinder" size=".08 .02" zaxis="0 1 0"/>
+        <site name="anc" pos="0 0 .08"/>
+      </body>
+      <geom name="idler" type="cylinder" pos=".25 0 .5"
+            size=".08 .02" zaxis="0 1 0"/>
+      <site name="side" pos=".42 0 .505"/>
+      <site name="eye" pos="0 0 .42"/>
+    </worldbody>
+    <tendon>
+      <spatial name="belt">
+        <site site="anc"/>
+        <geom geom="drum" turns="5"/>
+        <geom geom="idler" sidesite="side"/>
+        <site site="eye"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {});
+
+  // single-cylinder near-2*pi wrap (1e-7 rad) must not trigger a chain warning
+  compile_spec(R"(
+  <mujoco>
+    <worldbody>
+      <geom name="c" type="cylinder" size="1 .1"/>
+      <site name="a" pos="1 -1e-7 0"/>
+      <site name="b" pos="1 1e-7 0"/>
+      <site name="side" pos="-2 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <geom geom="c" sidesite="side"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>)",
+               {});
 }
 
 TEST_F(TendonTest, ChainBallJoint) {
@@ -5247,6 +5733,61 @@ TEST_F(MujocoTest, OptionSolMix) {
   EXPECT_EQ(LoadModelFromString("<mujoco><option solmix='bogus'/></mujoco>",
                                 error.data(), error.size()),
             nullptr);
+}
+
+TEST_F(MujocoTest, FreeJointLimitedWarnsUnlessInherited) {
+  std::array<char, 1024> error;
+  auto compile = [&](const char* xml, int expected_warnings) {
+    mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+    ASSERT_THAT(spec, NotNull()) << error.data();
+    mjModel* m = mj_compile(spec, nullptr);
+    ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+    EXPECT_EQ(m->jnt_limited[0], 0);
+    ASSERT_EQ(mjs_numWarnings(spec), expected_warnings);
+    if (expected_warnings > 0) {
+      EXPECT_THAT(mjs_getWarning(spec, 0),
+                  HasSubstr("free joint cannot be limited"));
+    }
+    mj_deleteModel(m);
+    mj_deleteSpec(spec);
+  };
+
+  compile(R"(
+    <mujoco>
+      <default><joint limited="true"/></default>
+      <worldbody>
+        <body>
+          <joint name="root" type="free"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+          0);
+  compile(R"(
+    <mujoco>
+      <default><default class="c"><joint limited="true"/></default></default>
+      <worldbody>
+        <body childclass="c">
+          <joint name="root" type="free"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+          0);
+  mock_warning_handler.ExpectWarnings("free joint cannot be limited");
+  compile(R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint name="root" type="free" limited="true"/>
+          <geom size=".1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+  )",
+          1);
 }
 
 }  // namespace

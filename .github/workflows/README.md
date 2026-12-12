@@ -188,6 +188,8 @@ bash .github/workflows/build_steps.sh test_wasm        # Jasmine suite against w
   ```sh
   bash .github/workflows/build_steps.sh test_bazel  # bazel test //... + sample/ Bzlmod check
   ```
+  To quickly check BUILD file changes without building anything, run
+  `analyze_bazel` instead (`bazel build --nobuild` for both modules).
 </details>
 
 ## Developer workflows

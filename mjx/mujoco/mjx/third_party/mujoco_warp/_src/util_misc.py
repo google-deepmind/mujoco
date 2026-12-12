@@ -565,6 +565,31 @@ def _sweep(c: wp.vec2, a: wp.vec2, b: wp.vec2) -> float:
 
 
 @wp.func
+def axis_frame(z: wp.vec3) -> wp.mat33:
+  """Builds an SO(3) frame whose z-axis is normalized z, spin-independent."""
+  z = wp.normalize(z)
+  b, c = math.orthogonals(z)
+  return wp.matrix_from_cols(b, c, z)
+
+
+@wp.func
+def _sweep_spool(c: wp.vec2, a: wp.vec2, b: wp.vec2, o0: int) -> float:
+  """Signed angle swept by a -> b around c, breaking antiparallel ties to side o0*pi."""
+  p = a - c
+  q = b - c
+  cross = p[0] * q[1] - p[1] * q[0]
+  dot = wp.dot(p, q)
+  ang = wp.atan2(cross, dot)
+  # 128 * FLT_EPSILON = 2^-16
+  if dot < 0.0 and wp.abs(cross) <= 1.52587890625e-5 * (-dot):
+    if o0 > 0 and ang < 0.0:
+      ang += 2.0 * wp.pi
+    elif o0 < 0 and ang > 0.0:
+      ang -= 2.0 * wp.pi
+  return ang
+
+
+@wp.func
 def _chain_winding(pre: wp.array[float], m: int, k: int, i: int, j: int) -> float:
   """Winding angle of the polyline from element i to element j around the center of circle k."""
   adr = (k - 1) * (m + 2)
@@ -877,7 +902,7 @@ def wrap_chain(
     circle: Circle centers and radii (m,).
     poly: Polyline: start point, sidesites projected onto their circles, end point (m + 2,).
     r0: Radius of the start circle that the path leaves, 0 for a start point.
-    o0: Orientation in which the path leaves the start circle (1: counterclockwise, -1: clockwise).
+    o0: Orientation leaving the start circle (1: CCW, -1: CW); if r0 == 0, resolves initial ties.
     pre_out: Prefix sums of polyline winding angles around each center (m * (m + 2),).
     orient_out: Local turn sign of the polyline at each sidesite, 0 if not touchable (m,).
     node_out: Scratch for the path nodes (2 * m + 2,).
@@ -897,7 +922,10 @@ def wrap_chain(
     w = float(0.0)
     pre_out[adr] = 0.0
     for q in range(m + 1):
-      w += _sweep(ck, poly[q], poly[q + 1])
+      if q == 0 and o0 != 0:
+        w += _sweep_spool(ck, poly[0], poly[1], o0)
+      else:
+        w += _sweep(ck, poly[q], poly[q + 1])
       pre_out[adr + q + 1] = w
 
   # touchable circles: positive radius, no endpoint inside, not contained in another circle
@@ -920,16 +948,19 @@ def wrap_chain(
     orient_out[k] = wp.where(keep, wp.where(turn > 0.0, 1, -1), 0)
 
   # shortest valid path, checked against all circles or only those it passes
-  npath = _chain_dp(end, circle, poly, pre_out, orient_out, m, r0, o0, True, node_out, tan_out, best_out, arg_out, path_out)
+  o0_start = wp.where(r0 > 0.0, o0, 0)
+  npath = _chain_dp(
+    end, circle, poly, pre_out, orient_out, m, r0, o0_start, True, node_out, tan_out, best_out, arg_out, path_out
+  )
   if npath == 0:
     npath = _chain_dp(
-      end, circle, poly, pre_out, orient_out, m, r0, o0, False, node_out, tan_out, best_out, arg_out, path_out
+      end, circle, poly, pre_out, orient_out, m, r0, o0_start, False, node_out, tan_out, best_out, arg_out, path_out
     )
   if npath > 0:
     return npath
 
   # no valid path (out-of-order geodesic or overlapping circles): touch all circles
-  path_out[0] = wp.vec2i(0, o0)
+  path_out[0] = wp.vec2i(0, o0_start)
   nall = int(1)
   for k in range(1, m + 1):
     o = orient_out[k - 1]
@@ -1003,7 +1034,8 @@ def wrap_spool(
   Returns:
     Length of wrap else -1.0 if no wrap, pair of 3D wrap points.
   """
-  # map sites to wrap object's local frame
+  # map sites to an axis-only frame, independent of spin around the cylinder axis
+  mat = axis_frame(mat[:, 2])
   matT = wp.transpose(mat)
   p0 = matT @ (x0 - pos)
   p1 = matT @ (x1 - pos)

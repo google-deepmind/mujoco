@@ -86,7 +86,7 @@ directory.
 
 Versioned releases are available as precompiled binaries from the GitHub
 [releases page], built for Linux (x86-64 and AArch64), Windows (x86-64 only),
-and macOS (universal). This is the recommended way to use the software.
+and macOS (arm64 only). This is the recommended way to use the software.
 
 ### Building from source
 

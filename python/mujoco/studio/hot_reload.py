@@ -93,6 +93,9 @@ State across reloads and ``HotReloadEvent``:
   - Trigger an immediate side effect so the edit is visible right away (e.g.
     rebuilding and publishing a procedural ``MjSpec`` scene, or re-sending a UI
     state snapshot).
+
+Every reload, failed reload and edit that needs a restart is also dispatched to
+all plugins as a ``messages.ReloadStatusEvent``.
 """
 
 from collections.abc import Iterable
@@ -191,6 +194,8 @@ class _RegistryState:
   swapped: set[int] = dataclasses.field(default_factory=set)
   # (plugin id, handler name) pairs whose exception has been logged.
   logged: set[tuple[int, str]] = dataclasses.field(default_factory=set)
+  # How many of Reloader._statuses this registry's plugins have been told.
+  seen_statuses: int = 0
 
 
 class Reloader:
@@ -218,10 +223,18 @@ class Reloader:
     self._deps: dict[str, set[str]] = {}
     self._pinned: set[str] = set()
     self._failed: set[str] = set()
+    # Reloadable modules -> the generation that last reloaded them.
+    self._reloaded_in: dict[str, int] = {}
     self._warned: set[str] = set()
     self._registries: weakref.WeakKeyDictionary[Any, _RegistryState] = (
         weakref.WeakKeyDictionary()
     )
+    # Every status so far, appended by whichever thread reports it. Never
+    # trimmed: it gains one small entry per reload. The sim and viewer
+    # registries both read it directly, which relies on them sharing a process;
+    # a launcher that splits them across processes would have to send statuses
+    # over the message channel instead, as ViewerHandle does for the model.
+    self._statuses: list[messages.ReloadStatusEvent] = []
     self.generation = 0
 
   @property
@@ -251,18 +264,35 @@ class Reloader:
     if state is None:
       state = self._register(registry, host)
 
-    now = time.monotonic()
-    # Another thread may be reloading; it will bump the generation when done.
-    if now >= self._next_poll and self._lock.acquire(blocking=False):
-      try:
+    # Another thread may be reloading or swapping; skip the lock so this
+    # thread's frame or step loop never stalls. It will pick up the new
+    # classes and statuses on its next tick.
+    if not self._lock.acquire(blocking=False):
+      return
+    try:
+      now = time.monotonic()
+      if now >= self._next_poll:
         self._next_poll = now + self._poll_interval
         self._reload_changed()
-      finally:
-        self._lock.release()
+      swapped = []
+      if state.seen_generation != self.generation:
+        swapped = self._swap_classes(registry, state)
+      statuses = self._statuses[state.seen_statuses :]
+      state.seen_statuses += len(statuses)
+    finally:
+      self._lock.release()
 
-    if state.seen_generation != self.generation:
-      state.seen_generation = self.generation
-      self._swap_classes(registry, state)
+    # Dispatch outside the lock so plugin handlers do not hold it.
+    if swapped:
+      registry.dispatch(messages.HotReloadEvent(plugins=tuple(swapped)))
+    for status in statuses:
+      registry.dispatch(status)
+
+  def _report(
+      self, name: str, status: messages.ReloadStatus, details: str = ''
+  ) -> None:
+    """Records a status for every registry's next ``tick()`` to dispatch."""
+    self._statuses.append(messages.ReloadStatusEvent(name, status, details))
 
   # -- Watch set ---------------------------------------------------------------
 
@@ -311,7 +341,11 @@ class Reloader:
           )
 
       _log('Watching ' + (', '.join(sorted(self._deps)) or 'nothing'))
-      state = _RegistryState(host=host, seen_generation=self.generation)
+      state = _RegistryState(
+          host=host,
+          seen_generation=self.generation,
+          seen_statuses=len(self._statuses),
+      )
       self._registries[registry] = state
       return state
 
@@ -353,10 +387,17 @@ class Reloader:
         deps.add(dep.__name__)
     self._deps[module.__name__] = deps
 
-  def _warn_once(self, key: str, text: str) -> None:
+  def _warn_once(
+      self, key: str, text: str, *, restart_module: str = ''
+  ) -> None:
+    """Warns once per ``key``; ``restart_module`` is reported as needing one."""
     if key not in self._warned:
       self._warned.add(key)
       _log(text, logging.WARNING)
+      if restart_module:
+        self._report(
+            restart_module, messages.ReloadStatus.RESTART_REQUIRED, text
+        )
 
   # -- Reloading ---------------------------------------------------------------
 
@@ -365,12 +406,13 @@ class Reloader:
     changed = set()
     for path in self._files.poll():
       names = self._path_to_modules.get(path, set())
-      if names & self._pinned:
+      pinned = names & self._pinned
+      if pinned:
         # TODO(matijak): Also surface a restart prompt in the WebViewer.
-        _log(
-            f'{path} changed; restart required (not hot-reloadable).',
-            logging.WARNING,
-        )
+        text = f'{path} changed; restart required (not hot-reloadable).'
+        _log(text, logging.WARNING)
+        for name in sorted(pinned):
+          self._report(name, messages.ReloadStatus.RESTART_REQUIRED, text)
       changed |= names & self._deps.keys()
     if not changed:
       return
@@ -389,16 +431,16 @@ class Reloader:
         utils.reload_module(module)
       except Exception as e:  # pylint: disable=broad-exception-caught
         # A syntax error's location is all that matters, not importlib frames.
-        details = (
+        details = ''.join(
             traceback.format_exception_only(e)
             if isinstance(e, SyntaxError)
             else traceback.format_exception(e)
-        )
+        ).rstrip('\n')
         _log(
-            f'Reloading {name} failed; keeping the previous code.\n'
-            + ''.join(details).rstrip('\n'),
+            f'Reloading {name} failed; keeping the previous code.\n' + details,
             logging.ERROR,
         )
+        self._report(name, messages.ReloadStatus.FAILED, details)
         failed.add(name)
         continue
       self._update_deps(module)
@@ -408,28 +450,45 @@ class Reloader:
     if reloaded:
       _log('Reloaded ' + ', '.join(reloaded))
       self.generation += 1
+      for name in reloaded:
+        self._reloaded_in[name] = self.generation
+        self._report(name, messages.ReloadStatus.OK)
 
   # -- Swapping ----------------------------------------------------------------
 
   def _swap_classes(
       self, registry: plugin_registry.PluginRegistry, state: _RegistryState
-  ) -> None:
-    """Points plugins at their reloaded classes and rebuilds handler tables."""
+  ) -> list[Any]:
+    """Points plugins at their reloaded classes and rebuilds handler tables.
+
+    Args:
+      registry: The registry whose plugins to update.
+      state: What this reloader has recorded for the registry.
+
+    Returns:
+      The plugins whose class was replaced, for the caller to pass on in the
+      hot-reload event.
+    """
+    since, state.seen_generation = state.seen_generation, self.generation
     swapped = []
     for plugin in registry.plugins:
       if plugin is state.host or not self._options.reloads(plugin):
         continue
       old_cls = type(plugin)
+      if self._reloaded_in.get(old_cls.__module__, 0) <= since:
+        continue  # Its module was not reloaded, so its class is unchanged.
       new_cls = utils.current_class(old_cls)
-      if new_cls is None:
+      # A reload leaves the names its module no longer defines bound to their
+      # old values, so finding the old class means the module dropped it. A
+      # class defined in a function cannot be looked up at all.
+      if new_cls is None or new_cls is old_cls:
         cls_name = utils.class_name(old_cls)
         self._warn_once(
             f'missing:{cls_name}@{self.generation}',
             f'Cannot hot-reload {cls_name}: class was renamed or removed'
             ' from its module; restart required.',
+            restart_module=old_cls.__module__,
         )
-        continue
-      if new_cls is old_cls:
         continue
       try:
         plugin.__class__ = new_cls
@@ -438,6 +497,7 @@ class Reloader:
         self._warn_once(
             f'{cls_name}@{self.generation}',
             f'Cannot hot-reload {cls_name} ({e}); restart required.',
+            restart_module=old_cls.__module__,
         )
         continue
       # If a class-level default was edited in the source file, drop the
@@ -454,7 +514,7 @@ class Reloader:
       swapped.append(plugin)
       state.swapped.add(id(plugin))
     if not swapped:
-      return
+      return []
 
     state.logged.clear()
     registry.rebuild_handlers(
@@ -464,7 +524,7 @@ class Reloader:
     )
 
     _log('Updated ' + ', '.join(type(p).__qualname__ for p in swapped))
-    registry.dispatch(messages.HotReloadEvent(plugins=tuple(swapped)))
+    return swapped
 
   def _log_exceptions(
       self,
@@ -481,13 +541,18 @@ class Reloader:
       try:
         return bound(message)
       except Exception:  # pylint: disable=broad-exception-caught
-        _unwind_imgui_frame()
+        if isinstance(message, messages.BuildGuiEvent):
+          _unwind_imgui_frame()
         if key not in state.logged:
           state.logged.add(key)
+          details = traceback.format_exc().rstrip('\n')
           _log(
               f'{label} raised (repeats hidden until the next reload):\n'
-              + traceback.format_exc().rstrip('\n'),
+              + details,
               logging.ERROR,
+          )
+          self._report(
+              type(plugin).__module__, messages.ReloadStatus.FAILED, details
           )
         return None
 
@@ -502,8 +567,12 @@ def _unwind_imgui_frame() -> None:
   or plot (or between a push and its pop) would take the viewer down even
   though the exception itself is caught and logged. Unwinding to the state
   right after ``NewFrame()`` also keeps a half-built window or plot from
-  leaking into the plugins that run after the failing one. A no-op when no
-  ImGui frame is in progress (e.g. on the sim side, or for non-GUI handlers).
+  leaking into the plugins that run after the failing one.
+
+  Only call this for ``BuildGuiEvent`` handlers on the viewer thread: Dear
+  ImGui's current context is process-global, so calling it from a sim-thread
+  handler would unwind the viewer thread's active frame and abort on the
+  viewer's next ``End*()``.
   """
   try:
     # Imported here so that the sim side never loads the UX bindings and the

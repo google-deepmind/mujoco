@@ -1710,7 +1710,6 @@ def _equality_flexstrain(is_sparse: bool, newton: bool, is_discrete: bool = Fals
     njmax_in: int,
     njmax_nnz_in: int,
     flexnode_xpos_in: wp.array2d[wp.vec3],
-    face_quat_in: wp.array2d[wp.quat],
     # Data out:
     ne_out: wp.array[int],
     nefc_out: wp.array[int],
@@ -1740,11 +1739,11 @@ def _equality_flexstrain(is_sparse: bool, newton: bool, is_discrete: bool = Fals
 
     f = eq_obj1id[eqid]
     order = flex_interp[f]
-    if order == 0:
+    if order <= 0:
       return
 
-    # nodes per cell
-    npc = wp.where(order < 0, 4, 8)
+    # nodes per cell (trilinear volume: 8)
+    npc = int(8)
 
     # cell indices from eq_data
     data = eq_data[worldid % eq_data.shape[0], eqid]
@@ -1753,7 +1752,6 @@ def _equality_flexstrain(is_sparse: bool, newton: bool, is_discrete: bool = Fals
     ck = int(data[2])
 
     cellnum = flex_cellnum[f]
-    cx = cellnum[0]
     cy = cellnum[1]
     cz = cellnum[2]
     nstart = flex_nodeadr[f]
@@ -1763,15 +1761,7 @@ def _equality_flexstrain(is_sparse: bool, newton: bool, is_discrete: bool = Fals
     ndof_cell = 3 * npc
 
     # read eigenmode data from flex_stiffness
-    cell_idx = wp.where(order < 0, ci, ci * cy * cz + cj * cz + ck)
-    normal_axis = 0
-    g_fixed = 0
-    q0 = 0
-    q1 = 0
-    ny_g_face = 0
-    nz_g_face = 0
-    if order < 0:
-      normal_axis, g_fixed, q0, q1, ny_g_face, nz_g_face = support.get_face_metadata(cx, cy, cz, cell_idx, 1)
+    cell_idx = ci * cy * cz + cj * cz + ck
     k_base = flex_stiffnessadr[f] + cell_idx * ndof_cell * ndof_cell
     neig = int(flex_stiffness[k_base])
 
@@ -1781,54 +1771,31 @@ def _equality_flexstrain(is_sparse: bool, newton: bool, is_discrete: bool = Fals
     solref = eq_solref[worldid % eq_solref.shape[0], eqid]
     solimp = eq_solimp[worldid % eq_solimp.shape[0], eqid]
 
-    # gather cell node positions and reference positions (order==1: npc=8)
-    # We compute the corotational quaternion from the deformation gradient
-    # at the cell center (0.5, 0.5, 0.5)
-
-    cell_quat = wp.quat(0.0, 0.0, 0.0, 1.0)
-    if order < 0:
-      cell_quat = face_quat_in[worldid, cell_idx]
-    else:
-      cell_quat = support.compute_interp_cell_quat(
-        flex_node0,
-        flexnode_xpos_in,
-        1,
-        ci,
-        cj,
-        ck,
-        cy,
-        cz,
-        ny_g,
-        nz_g,
-        nstart,
-        worldid,
-      )
+    # Compute the corotational quaternion from the deformation gradient at the cell center
+    cell_quat = support.compute_interp_cell_quat(
+      flex_node0,
+      flexnode_xpos_in,
+      1,
+      ci,
+      cj,
+      ck,
+      cy,
+      cz,
+      ny_g,
+      nz_g,
+      nstart,
+      worldid,
+    )
     cell_quat_inv = wp.quat(-cell_quat[0], -cell_quat[1], -cell_quat[2], cell_quat[3])
 
     # Compute average invweight across cell nodes (translation component)
     avg_invweight = float(0.0)
-    idx_iw = int(0)
     for li_iw in range(2):
       for lj_iw in range(2):
         for lk_iw in range(2):
-          if idx_iw < npc:
-            gidx_iw = wp.where(
-              order < 0,
-              support.gather_face_node_index_fast(
-                normal_axis,
-                g_fixed,
-                q0,
-                q1,
-                ny_g_face,
-                nz_g_face,
-                idx_iw,
-                1,
-              ),
-              (ci + li_iw) * ny_g * nz_g + (cj + lj_iw) * nz_g + (ck + lk_iw),
-            )
-            bodyid_iw = flex_nodebodyid[nstart + gidx_iw]
-            avg_invweight += body_invweight0[worldid % body_invweight0.shape[0], bodyid_iw][0]
-            idx_iw += 1
+          gidx_iw = (ci + li_iw) * ny_g * nz_g + (cj + lj_iw) * nz_g + (ck + lk_iw)
+          bodyid_iw = flex_nodebodyid[nstart + gidx_iw]
+          avg_invweight += body_invweight0[worldid % body_invweight0.shape[0], bodyid_iw][0]
     avg_invweight /= float(npc)
 
     rownnz = flexstrain_J_rownnz[eqstrainid]
@@ -1869,33 +1836,18 @@ def _equality_flexstrain(is_sparse: bool, newton: bool, is_discrete: bool = Fals
       for li2 in range(2):
         for lj2 in range(2):
           for lk2 in range(2):
-            if idx2 < npc:
-              gidx2 = wp.where(
-                order < 0,
-                support.gather_face_node_index_fast(
-                  normal_axis,
-                  g_fixed,
-                  q0,
-                  q1,
-                  ny_g_face,
-                  nz_g_face,
-                  idx2,
-                  1,
-                ),
-                (ci + li2) * ny_g * nz_g + (cj + lj2) * nz_g + (ck + lk2),
-              )
+            gidx2 = (ci + li2) * ny_g * nz_g + (cj + lj2) * nz_g + (ck + lk2)
+            xpos_n = flexnode_xpos_in[worldid, nstart + gidx2]
+            refpos_n = flex_node0[nstart + gidx2]
 
-              xpos_n = flexnode_xpos_in[worldid, nstart + gidx2]
-              refpos_n = flex_node0[nstart + gidx2]
+            # Rotate xpos to corotational frame
+            xrot = wp.quat_rotate(cell_quat_inv, xpos_n)
+            displ = wp.vec3(xrot[0] - refpos_n[0], xrot[1] - refpos_n[1], xrot[2] - refpos_n[2])
 
-              # Rotate xpos to corotational frame
-              xrot = wp.quat_rotate(cell_quat_inv, xpos_n)
-              displ = wp.vec3(xrot[0] - refpos_n[0], xrot[1] - refpos_n[1], xrot[2] - refpos_n[2])
+            for c in range(3):
+              residual += flex_stiffness[eigvec_base + 3 * idx2 + c] * displ[c]
 
-              for c in range(3):
-                residual += flex_stiffness[eigvec_base + 3 * idx2 + c] * displ[c]
-
-              idx2 += 1
+            idx2 += 1
 
       efc_pos_out[worldid, efcid] = residual
 
@@ -1920,48 +1872,33 @@ def _equality_flexstrain(is_sparse: bool, newton: bool, is_discrete: bool = Fals
         for li3 in range(2):
           for lj3 in range(2):
             for lk3 in range(2):
-              if idx3 < npc:
-                gidx3 = wp.where(
-                  order < 0,
-                  support.gather_face_node_index_fast(
-                    normal_axis,
-                    g_fixed,
-                    q0,
-                    q1,
-                    ny_g_face,
-                    nz_g_face,
-                    idx3,
-                    1,
-                  ),
-                  (ci + li3) * ny_g * nz_g + (cj + lj3) * nz_g + (ck + lk3),
+              gidx3 = (ci + li3) * ny_g * nz_g + (cj + lj3) * nz_g + (ck + lk3)
+              bodyid3 = flex_nodebodyid[nstart + gidx3]
+              xpos_n3 = flexnode_xpos_in[worldid, nstart + gidx3]
+
+              if body_isdofancestor[bodyid3, q] != 0:
+                # Rotate eigenvector component to world frame
+                eig_local = wp.vec3(
+                  flex_stiffness[eigvec_base + 3 * idx3 + 0],
+                  flex_stiffness[eigvec_base + 3 * idx3 + 1],
+                  flex_stiffness[eigvec_base + 3 * idx3 + 2],
                 )
+                eig_world = wp.quat_rotate(cell_quat, eig_local)
 
-                bodyid3 = flex_nodebodyid[nstart + gidx3]
-                xpos_n3 = flexnode_xpos_in[worldid, nstart + gidx3]
-
-                if body_isdofancestor[bodyid3, q] != 0:
-                  # Rotate eigenvector component to world frame
-                  eig_local = wp.vec3(
-                    flex_stiffness[eigvec_base + 3 * idx3 + 0],
-                    flex_stiffness[eigvec_base + 3 * idx3 + 1],
-                    flex_stiffness[eigvec_base + 3 * idx3 + 2],
-                  )
-                  eig_world = wp.quat_rotate(cell_quat, eig_local)
-
-                  jacp, jacr = support.jac_dof(
-                    body_parentid,
-                    body_rootid,
-                    dof_bodyid,
-                    body_isdofancestor,
-                    subtree_com_in,
-                    cdof_in,
-                    xpos_n3,
-                    bodyid3,
-                    q,
-                    worldid,
-                  )
-                  J_val += wp.dot(eig_world, jacp)
-                idx3 += 1
+                jacp, jacr = support.jac_dof(
+                  body_parentid,
+                  body_rootid,
+                  dof_bodyid,
+                  body_isdofancestor,
+                  subtree_com_in,
+                  cdof_in,
+                  xpos_n3,
+                  bodyid3,
+                  q,
+                  worldid,
+                )
+                J_val += wp.dot(eig_world, jacp)
+              idx3 += 1
 
         if wp.static(is_sparse):
           efc_J_colind_out[worldid, 0, efc_rowadr + sparseid] = q
@@ -2832,6 +2769,7 @@ def _flex_interp_rownnz(
   flex_interp: wp.array[int],
   flex_cellnum: wp.array[wp.vec3i],
   flex_celladr: wp.array[int],
+  flex_cagevertadr: wp.array[int],
   flex_nodeadr: wp.array[int],
   flex_vertadr: wp.array[int],
   flex_elemadr: wp.array[int],
@@ -2840,6 +2778,8 @@ def _flex_interp_rownnz(
   flex_nodebodyid: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_cellempty: wp.array[bool],
+  flex_vertnode: wp.array[wp.vec4i],
+  flex_vertweight: wp.array[wp.vec4],
   flex_elem: wp.array[int],
   flex_vert0: wp.array[wp.vec3],
   flex_rod_has_twist: wp.array[bool],
@@ -2876,11 +2816,14 @@ def _flex_interp_rownnz(
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemdataadr,
           flex_nodebodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flexvert_xpos_in,
@@ -2903,6 +2846,7 @@ def _flex_interp_rownnz(
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemadr,
@@ -2911,6 +2855,8 @@ def _flex_interp_rownnz(
           flex_nodebodyid,
           flex_vertbodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flex_rod_has_twist,
@@ -2979,6 +2925,7 @@ def _efc_contact_init_flex(cone_type: types.ConeType, is_sparse: bool, newton: b
     flex_interp: wp.array[int],
     flex_cellnum: wp.array[wp.vec3i],
     flex_celladr: wp.array[int],
+    flex_cagevertadr: wp.array[int],
     flex_nodeadr: wp.array[int],
     flex_vertadr: wp.array[int],
     flex_elemadr: wp.array[int],
@@ -2987,6 +2934,8 @@ def _efc_contact_init_flex(cone_type: types.ConeType, is_sparse: bool, newton: b
     flex_nodebodyid: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_cellempty: wp.array[bool],
+    flex_vertnode: wp.array[wp.vec4i],
+    flex_vertweight: wp.array[wp.vec4],
     flex_elem: wp.array[int],
     flex_vert0: wp.array[wp.vec3],
     flex_rod_has_twist: wp.array[bool],
@@ -3092,6 +3041,7 @@ def _efc_contact_init_flex(cone_type: types.ConeType, is_sparse: bool, newton: b
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemadr,
@@ -3100,6 +3050,8 @@ def _efc_contact_init_flex(cone_type: types.ConeType, is_sparse: bool, newton: b
           flex_nodebodyid,
           flex_vertbodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flex_rod_has_twist,
@@ -3126,6 +3078,7 @@ def _efc_contact_init_flex(cone_type: types.ConeType, is_sparse: bool, newton: b
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemadr,
@@ -3134,6 +3087,8 @@ def _efc_contact_init_flex(cone_type: types.ConeType, is_sparse: bool, newton: b
           flex_nodebodyid,
           flex_vertbodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flex_rod_has_twist,
@@ -3159,6 +3114,7 @@ def _efc_contact_init_flex(cone_type: types.ConeType, is_sparse: bool, newton: b
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemadr,
@@ -3167,6 +3123,8 @@ def _efc_contact_init_flex(cone_type: types.ConeType, is_sparse: bool, newton: b
           flex_nodebodyid,
           flex_vertbodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flex_rod_has_twist,
@@ -3550,6 +3508,7 @@ def _flex_interp_jac(
   flex_interp: wp.array[int],
   flex_cellnum: wp.array[wp.vec3i],
   flex_celladr: wp.array[int],
+  flex_cagevertadr: wp.array[int],
   flex_nodeadr: wp.array[int],
   flex_vertadr: wp.array[int],
   flex_elemadr: wp.array[int],
@@ -3558,6 +3517,8 @@ def _flex_interp_jac(
   flex_nodebodyid: wp.array[int],
   flex_vertbodyid: wp.array[int],
   flex_cellempty: wp.array[bool],
+  flex_vertnode: wp.array[wp.vec4i],
+  flex_vertweight: wp.array[wp.vec4],
   flex_elem: wp.array[int],
   flex_vert0: wp.array[wp.vec3],
   body_isdofancestor: wp.array2d[int],
@@ -3620,11 +3581,14 @@ def _flex_interp_jac(
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemdataadr,
           flex_nodebodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flexvert_xpos_in,
@@ -3648,6 +3612,7 @@ def _flex_interp_jac(
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemadr,
@@ -3656,6 +3621,8 @@ def _flex_interp_jac(
           flex_nodebodyid,
           flex_vertbodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flex_rod_has_twist,
@@ -3783,6 +3750,7 @@ def _efc_contact_jac_sparse_flex(cone_type: types.ConeType):
     flex_interp: wp.array[int],
     flex_cellnum: wp.array[wp.vec3i],
     flex_celladr: wp.array[int],
+    flex_cagevertadr: wp.array[int],
     flex_nodeadr: wp.array[int],
     flex_vertadr: wp.array[int],
     flex_elemadr: wp.array[int],
@@ -3792,6 +3760,8 @@ def _efc_contact_jac_sparse_flex(cone_type: types.ConeType):
     flex_nodebodyid: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_cellempty: wp.array[bool],
+    flex_vertnode: wp.array[wp.vec4i],
+    flex_vertweight: wp.array[wp.vec4],
     flex_elem: wp.array[int],
     flex_vert0: wp.array[wp.vec3],
     body_isdofancestor: wp.array2d[int],
@@ -3872,6 +3842,7 @@ def _efc_contact_jac_sparse_flex(cone_type: types.ConeType):
         flex_interp,
         flex_cellnum,
         flex_celladr,
+        flex_cagevertadr,
         flex_nodeadr,
         flex_vertadr,
         flex_elemadr,
@@ -3880,6 +3851,8 @@ def _efc_contact_jac_sparse_flex(cone_type: types.ConeType):
         flex_nodebodyid,
         flex_vertbodyid,
         flex_cellempty,
+        flex_vertnode,
+        flex_vertweight,
         flex_elem,
         flex_vert0,
         body_isdofancestor,
@@ -3926,6 +3899,7 @@ def _efc_contact_jac_sparse_flex(cone_type: types.ConeType):
         flex_interp,
         flex_cellnum,
         flex_celladr,
+        flex_cagevertadr,
         flex_nodeadr,
         flex_vertadr,
         flex_elemadr,
@@ -3934,6 +3908,8 @@ def _efc_contact_jac_sparse_flex(cone_type: types.ConeType):
         flex_nodebodyid,
         flex_vertbodyid,
         flex_cellempty,
+        flex_vertnode,
+        flex_vertweight,
         flex_elem,
         flex_vert0,
         flex_rod_has_twist,
@@ -3959,6 +3935,7 @@ def _efc_contact_jac_sparse_flex(cone_type: types.ConeType):
         flex_interp,
         flex_cellnum,
         flex_celladr,
+        flex_cagevertadr,
         flex_nodeadr,
         flex_vertadr,
         flex_elemadr,
@@ -3967,6 +3944,8 @@ def _efc_contact_jac_sparse_flex(cone_type: types.ConeType):
         flex_nodebodyid,
         flex_vertbodyid,
         flex_cellempty,
+        flex_vertnode,
+        flex_vertweight,
         flex_elem,
         flex_vert0,
         flex_rod_has_twist,
@@ -4429,6 +4408,7 @@ def _efc_contact_jac_dense_flex(nv_pad: int, cone_type: types.ConeType, nmaxcond
     flex_interp: wp.array[int],
     flex_cellnum: wp.array[wp.vec3i],
     flex_celladr: wp.array[int],
+    flex_cagevertadr: wp.array[int],
     flex_nodeadr: wp.array[int],
     flex_vertadr: wp.array[int],
     flex_elemadr: wp.array[int],
@@ -4438,6 +4418,8 @@ def _efc_contact_jac_dense_flex(nv_pad: int, cone_type: types.ConeType, nmaxcond
     flex_nodebodyid: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_cellempty: wp.array[bool],
+    flex_vertnode: wp.array[wp.vec4i],
+    flex_vertweight: wp.array[wp.vec4],
     flex_elem: wp.array[int],
     flex_vert0: wp.array[wp.vec3],
     body_isdofancestor: wp.array2d[int],
@@ -4511,6 +4493,7 @@ def _efc_contact_jac_dense_flex(nv_pad: int, cone_type: types.ConeType, nmaxcond
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemadr,
@@ -4519,6 +4502,8 @@ def _efc_contact_jac_dense_flex(nv_pad: int, cone_type: types.ConeType, nmaxcond
           flex_nodebodyid,
           flex_vertbodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flex_rod_has_twist,
@@ -4544,6 +4529,7 @@ def _efc_contact_jac_dense_flex(nv_pad: int, cone_type: types.ConeType, nmaxcond
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemadr,
@@ -4552,6 +4538,8 @@ def _efc_contact_jac_dense_flex(nv_pad: int, cone_type: types.ConeType, nmaxcond
           flex_nodebodyid,
           flex_vertbodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flex_rod_has_twist,
@@ -5032,11 +5020,14 @@ def _flex_interp_invweight(
   flex_interp: wp.array[int],
   flex_cellnum: wp.array[wp.vec3i],
   flex_celladr: wp.array[int],
+  flex_cagevertadr: wp.array[int],
   flex_nodeadr: wp.array[int],
   flex_vertadr: wp.array[int],
   flex_elemdataadr: wp.array[int],
   flex_nodebodyid: wp.array[int],
   flex_cellempty: wp.array[bool],
+  flex_vertnode: wp.array[wp.vec4i],
+  flex_vertweight: wp.array[wp.vec4],
   flex_elem: wp.array[int],
   flex_vert0: wp.array[wp.vec3],
   # Data in:
@@ -5057,11 +5048,14 @@ def _flex_interp_invweight(
     flex_interp,
     flex_cellnum,
     flex_celladr,
+    flex_cagevertadr,
     flex_nodeadr,
     flex_vertadr,
     flex_elemdataadr,
     flex_nodebodyid,
     flex_cellempty,
+    flex_vertnode,
+    flex_vertweight,
     flex_elem,
     flex_vert0,
     flexvert_xpos_in,
@@ -5104,6 +5098,7 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
     flex_interp: wp.array[int],
     flex_cellnum: wp.array[wp.vec3i],
     flex_celladr: wp.array[int],
+    flex_cagevertadr: wp.array[int],
     flex_nodeadr: wp.array[int],
     flex_vertadr: wp.array[int],
     flex_elemadr: wp.array[int],
@@ -5112,6 +5107,8 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
     flex_nodebodyid: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_cellempty: wp.array[bool],
+    flex_vertnode: wp.array[wp.vec4i],
+    flex_vertweight: wp.array[wp.vec4],
     flex_elem: wp.array[int],
     flex_vert0: wp.array[wp.vec3],
     flex_rod_has_twist: wp.array[bool],
@@ -5203,11 +5200,14 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemdataadr,
           flex_nodebodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flexvert_xpos_in,
@@ -5225,6 +5225,7 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemadr,
@@ -5233,6 +5234,8 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
           flex_nodebodyid,
           flex_vertbodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flex_rod_has_twist,
@@ -5277,11 +5280,14 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemdataadr,
           flex_nodebodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flexvert_xpos_in,
@@ -5299,6 +5305,7 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
           flex_interp,
           flex_cellnum,
           flex_celladr,
+          flex_cagevertadr,
           flex_nodeadr,
           flex_vertadr,
           flex_elemadr,
@@ -5307,6 +5314,8 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
           flex_nodebodyid,
           flex_vertbodyid,
           flex_cellempty,
+          flex_vertnode,
+          flex_vertweight,
           flex_elem,
           flex_vert0,
           flex_rod_has_twist,
@@ -5824,7 +5833,6 @@ def make_constraint(m: types.Model, d: types.Data):
               d.njmax,
               d.njmax_nnz,
               d.flexnode_xpos,
-              d.face_quat,
             ],
             outputs=[
               d.ne,
@@ -6092,6 +6100,7 @@ def make_constraint(m: types.Model, d: types.Data):
             m.flex_interp,
             m.flex_cellnum,
             m.flex_celladr,
+            m.flex_cagevertadr,
             m.flex_nodeadr,
             m.flex_vertadr,
             m.flex_elemadr,
@@ -6100,6 +6109,8 @@ def make_constraint(m: types.Model, d: types.Data):
             m.flex_nodebodyid,
             m.flex_vertbodyid,
             m.flex_cellempty,
+            m.flex_vertnode,
+            m.flex_vertweight,
             m.flex_elem,
             m.flex_vert0,
             m.flex_rod_has_twist,
@@ -6199,6 +6210,7 @@ def make_constraint(m: types.Model, d: types.Data):
               m.flex_interp,
               m.flex_cellnum,
               m.flex_celladr,
+              m.flex_cagevertadr,
               m.flex_nodeadr,
               m.flex_vertadr,
               m.flex_elemadr,
@@ -6208,6 +6220,8 @@ def make_constraint(m: types.Model, d: types.Data):
               m.flex_nodebodyid,
               m.flex_vertbodyid,
               m.flex_cellempty,
+              m.flex_vertnode,
+              m.flex_vertweight,
               m.flex_elem,
               m.flex_vert0,
               m.body_isdofancestor,
@@ -6299,6 +6313,7 @@ def make_constraint(m: types.Model, d: types.Data):
               m.flex_interp,
               m.flex_cellnum,
               m.flex_celladr,
+              m.flex_cagevertadr,
               m.flex_nodeadr,
               m.flex_vertadr,
               m.flex_elemadr,
@@ -6308,6 +6323,8 @@ def make_constraint(m: types.Model, d: types.Data):
               m.flex_nodebodyid,
               m.flex_vertbodyid,
               m.flex_cellempty,
+              m.flex_vertnode,
+              m.flex_vertweight,
               m.flex_elem,
               m.flex_vert0,
               m.body_isdofancestor,
@@ -6410,6 +6427,7 @@ def make_constraint(m: types.Model, d: types.Data):
             m.flex_interp,
             m.flex_cellnum,
             m.flex_celladr,
+            m.flex_cagevertadr,
             m.flex_nodeadr,
             m.flex_vertadr,
             m.flex_elemadr,
@@ -6418,6 +6436,8 @@ def make_constraint(m: types.Model, d: types.Data):
             m.flex_nodebodyid,
             m.flex_vertbodyid,
             m.flex_cellempty,
+            m.flex_vertnode,
+            m.flex_vertweight,
             m.flex_elem,
             m.flex_vert0,
             m.flex_rod_has_twist,
