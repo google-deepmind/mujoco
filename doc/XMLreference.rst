@@ -3179,7 +3179,7 @@ helps clarify the role of bodies and geoms in MuJoCo.
    This attribute can only be used with capsule, box, cylinder and ellipsoid geoms. It provides an alternative
    specification of the geom length as well as the frame position and orientation. The six numbers are the 3D
    coordinates of one point followed by the 3D coordinates of another point. The elongated part of the geom connects
-   these two points, with the +Z axis of the geom's frame oriented from the first towards the second point, while in the
+   these two points, with the +Z axis of the geom's frame oriented from the second towards the first point, while in the
    perpendicular direction, the geom sizes are both equal to the first value of the :at:`size` attribute. The frame
    orientation is obtained with the same procedure as the :at:`zaxis` attribute described in :ref:`Frame orientations
    <COrientation>`. The frame position is in the middle between the end points. If this attribute is specified, the
@@ -3362,7 +3362,7 @@ tendons, constructing slider-crank transmissions for actuators.
    This attribute can only be used with capsule, cylinder, ellipsoid and box sites. It provides an alternative
    specification of the site length as well as the frame position and orientation. The six numbers are the 3D
    coordinates of one point followed by the 3D coordinates of another point. The elongated part of the site connects
-   these two points, with the +Z axis of the site's frame oriented from the first towards the second point. The frame
+   these two points, with the +Z axis of the site's frame oriented from the second towards the first point. The frame
    orientation is obtained with the same procedure as the zaxis attribute described in :ref:`Frame orientations
    <COrientation>`. The frame position is in the middle between the two points. If this attribute is specified, the
    remaining position and orientation-related attributes are ignored.
