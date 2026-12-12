@@ -14,7 +14,6 @@
 
 #include "engine/engine_solver.h"
 
-#include <float.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -3640,8 +3639,19 @@ static inline mjPrimalPnt primalBetterPnt(mjPrimalPnt a, mjPrimalPnt b) {
 }
 
 
+// relative tolerance for line-search ties: on pieces with equal curvature (e.g. frictionloss in
+// its linear zone) Newton steps can land exactly on an evaluated point and secant steps on the
+// midpoint, up to rounding that the Newton direction's conditioning amplifies
+#ifdef mjUSESINGLE
+  #define PRIMAL_LS_TIETOL 3.4526698e-4f           // sqrt(FLT_EPSILON)
+#else
+  #define PRIMAL_LS_TIETOL 1.4901161193847656e-8   // sqrt(DBL_EPSILON)
+#endif
+
+
 // safeguarded Illinois-damped secant point strictly inside (pl->alpha, pr->alpha)
-// sets *used_mid = 1 if degenerate or rounded to an endpoint and falls back to midpoint
+// sets *used_mid = 1 if degenerate, rounded to an endpoint or tied with the midpoint, and falls
+// back to midpoint
 static mjtNum primalSecantAlpha(const mjPrimalPnt* pl, const mjPrimalPnt* pr,
                                 mjtNum wl, mjtNum wr, int* used_mid) {
   mjtNum lo = pl->alpha;
@@ -3652,8 +3662,9 @@ static mjtNum primalSecantAlpha(const mjPrimalPnt* pl, const mjPrimalPnt* pr,
   mjtNum gr = wr * pr->deriv[0];
   mjtNum denom = gr - gl;
 
-  // secant fraction clipped away from endpoints to guarantee bracket shrinkage
-  if (denom > mjMINVAL) {
+  // secant fraction clipped away from endpoints to guarantee bracket shrinkage;
+  // a fraction within PRIMAL_LS_TIETOL of 1/2 (|gl + gr| small) is a tie with the midpoint
+  if (denom > mjMINVAL && mju_abs(gl + gr) >= 2*PRIMAL_LS_TIETOL*denom) {
     mjtNum t = mju_clip(-gl / denom, 0.1, 0.9);
     mjtNum cand = lo + t*(hi - lo);
 
@@ -3668,14 +3679,6 @@ static mjtNum primalSecantAlpha(const mjPrimalPnt* pl, const mjPrimalPnt* pr,
   *used_mid = 1;
   return (lo + hi)/2;
 }
-
-
-// relative rounding margin for line-search steps that land on an evaluated bracket end
-#ifdef mjUSESINGLE
-  #define PRIMAL_LS_ENDTOL (16*FLT_EPSILON)
-#else
-  #define PRIMAL_LS_ENDTOL (16*DBL_EPSILON)
-#endif
 
 
 // bracketed 1-eval/iter 3-tier search (Newton -> Illinois secant -> midpoint)
@@ -3724,6 +3727,7 @@ static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrima
   mjtNum weight_l = 1, weight_r = 1;  // Illinois damping weights (halved when endpoint stalls)
   int tier = TIER_NEWTON;             // current step-selection tier
   int newton_streak = 0;              // consecutive non-halving Newton steps
+  mjtNum init_width = pr.alpha - pl.alpha;  // initial bracket width, sets the tier 0 tie range
   while (ctx->LSiter < ls_iterations) {
     mjtNum lo = pl.alpha, hi = pr.alpha;
     mjtNum width = hi - lo;
@@ -3755,9 +3759,11 @@ static mjNOINLINE mjtNum primalSearchBracket(mjPrimalContext* ctx, const mjPrima
 
     // tier 0: try untried in-bracket Newton step from the shallower-slope endpoint
     if (tier == TIER_NEWTON) {
-      // keep steps out of rounding range of the far endpoint, which is already evaluated,
-      // unless its own Newton step is shorter (it is at the minimum)
-      mjtNum margin = PRIMAL_LS_ENDTOL*mju_max(mju_abs(lo), mju_abs(hi));
+      // keep steps out of tie range of the far endpoint, which is already evaluated,
+      // unless its own Newton step is shorter (it is at the minimum); rounding does not
+      // shrink with the bracket, so the range follows the initial width, up to a quarter
+      // of the current width so that Newton steps stay possible
+      mjtNum margin = mju_min(width/4, PRIMAL_LS_TIETOL*init_width);
 
       // compute Newton candidate from left endpoint if not yet tried
       mjtNum alpha_l = 0;
@@ -3983,8 +3989,8 @@ static mjtNum PrimalSearch(mjPrimalContext* ctx, mjtNum tolerance, mjtNum ls_ite
 
     // on overshoot, stay inside (0, p1.alpha) and hand off to bracket search after 2 steps
     if (bracketed) {
-      // a step back onto alpha = 0 (p0, already evaluated) can round to just inside
-      mjtNum margin = PRIMAL_LS_ENDTOL*mju_abs(p1.alpha);
+      // a step back onto alpha = 0 (p0, already evaluated) can land just inside
+      mjtNum margin = PRIMAL_LS_TIETOL*mju_abs(p1.alpha);
       int in_bracket = (p1.alpha > 0) ? (next > margin && next < p1.alpha)
                                       : (next < -margin && next > p1.alpha);
       if (!in_bracket || nstep >= 2) {
