@@ -2349,7 +2349,7 @@ static mjNOINLINE void factorIUpdateRow(mjtNum* mat, const int* rowadr, const in
   for (int p=diag-1; p >= b; p--) {
     mjtNum* rp = mat + rowadr[col[p]];
     mjtNum tp = s[p] * invD;
-    mju_addToScl(rp, s, -tp, p + 1);
+    mji_addToScl(rp, s, -tp, p + 1);
     s[p] = tp;
   }
 
@@ -2407,7 +2407,7 @@ static mjNOINLINE int factorIUpdateChain2(mjtNum* mat, mjtNum* diaginv,
 
   // eliminate row k into row k-1 first so k-1's pivot is ready
   mjtNum t_top = s0[diag1] * invD0;
-  mju_addToScl(s1, s0, -t_top, diag);
+  mji_addToScl(s1, s0, -t_top, diag);
   s0[diag1] = t_top;
 
   // clamp small or non-positive pivot of row k-1 from below

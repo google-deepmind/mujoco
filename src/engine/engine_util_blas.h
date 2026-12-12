@@ -190,6 +190,35 @@ MJAPI void mju_subFrom(mjtNum* res, const mjtNum* vec, int n);
 // res += vec*scl
 MJAPI void mju_addToScl(mjtNum* res, const mjtNum* vec, mjtNum scl, int n);
 
+// res += vec*scl (inline helper)
+static inline
+void mji_addToScl(mjtNum* res, const mjtNum* vec, mjtNum scl, int n) {
+  int i = 0;
+  if (n >= 4) {
+    mjtNum4 s = v4_splat(scl);
+    for (; i <= n - 4; i += 4) {
+      v4_store(res + i, v4_add(v4_load(res + i), v4_mul(v4_load(vec + i), s)));
+    }
+  }
+
+  int n_i = n - i;
+  if (n_i == 3) {
+    mjtNum r0 = res[i+0] + vec[i+0]*scl;
+    mjtNum r1 = res[i+1] + vec[i+1]*scl;
+    mjtNum r2 = res[i+2] + vec[i+2]*scl;
+    res[i+0] = r0;
+    res[i+1] = r1;
+    res[i+2] = r2;
+  } else if (n_i == 2) {
+    mjtNum r0 = res[i+0] + vec[i+0]*scl;
+    mjtNum r1 = res[i+1] + vec[i+1]*scl;
+    res[i+0] = r0;
+    res[i+1] = r1;
+  } else if (n_i == 1) {
+    res[i] += vec[i]*scl;
+  }
+}
+
 // res += vec*scl, at given indices
 void mju_addToSclInd(mjtNum* res, const mjtNum* vec, const int* ind, mjtNum scl, int n);
 

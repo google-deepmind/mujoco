@@ -3720,10 +3720,14 @@ void mj_rodPairWeights(mjtNum g[4], mjtNum Wk[16], mjtNum Wd[16],
 
 // nominal pose of body b at qpos0 (slide/hinge joints at 0)
 static void rodBodyPose0(const mjModel* m, int b, mjtNum pos[3], mjtNum quat[4]) {
-  mju_zero3(pos);
-  quat[0] = 1;
-  quat[1] = quat[2] = quat[3] = 0;
-  for (int cur = b; cur > 0; cur = m->body_parentid[cur]) {
+  if (b <= 0) {
+    mju_zero3(pos);
+    mju_unit4(quat);
+    return;
+  }
+  mju_copy3(pos, m->body_pos + 3*b);
+  mju_copy4(quat, m->body_quat + 4*b);
+  for (int cur = m->body_parentid[b]; cur > 0; cur = m->body_parentid[cur]) {
     mjtNum p[3], q[4];
     mju_rotVecQuat(p, pos, m->body_quat + 4*cur);
     mju_add3(pos, p, m->body_pos + 3*cur);
@@ -3737,9 +3741,12 @@ static void rodBodyPose0(const mjModel* m, int b, mjtNum pos[3], mjtNum quat[4])
 static void rodVertPos0(const mjModel* m, int gv, mjtNum xpos0[3], mjtNum xquat0[4]) {
   int b = m->flex_vertbodyid[gv];
   rodBodyPose0(m, b, xpos0, xquat0);
-  mjtNum off[3];
-  mju_rotVecQuat(off, m->flex_vert + 3*gv, xquat0);
-  mju_addTo3(xpos0, off);
+  const mjtNum* v = m->flex_vert + 3*gv;
+  if (v[0] || v[1] || v[2]) {
+    mjtNum off[3];
+    mju_rotVecQuat(off, v, xquat0);
+    mju_addTo3(xpos0, off);
+  }
 }
 
 
