@@ -257,6 +257,40 @@ class MinimizeTest(absltest.TestCase):
         else:
           self.assertAlmostEqual(grad[i].item(), 0, places=4)
 
+  def test_nonfinite_x0_with_bounds(self) -> None:
+    bounds = [np.array([-1.0]), np.array([1.0])]
+    for value in (np.inf, -np.inf, np.nan):
+      for box in (None, bounds):
+        with self.subTest(value=value, bounded=box is not None):
+          evaluated = []
+
+          def residual(x):
+            evaluated.append(x.copy())
+            return x
+
+          with self.assertRaisesRegex(ValueError, 'x0 must be finite'):
+            minimize.least_squares(
+                np.array([value]), residual, bounds=box, verbose=0
+            )
+          self.assertEmpty(evaluated)
+
+  def test_finite_x0_outside_bounds_is_clipped(self) -> None:
+    for value in (-2.0, 2.0):
+      evaluated = []
+
+      def residual(x):
+        evaluated.append(x.copy())
+        return x
+
+      x, _ = minimize.least_squares(
+          np.array([value]),
+          residual,
+          bounds=[np.array([-1.0]), np.array([1.0])],
+          verbose=0,
+      )
+      np.testing.assert_array_equal(evaluated[0], [[np.sign(value)]])
+      np.testing.assert_allclose(x, [0.0], atol=1e-8)
+
   def test_bounds_with_different_shapes(self) -> None:
     # Compare the bounds after flattening them to avoid cross-coordinate
     # comparisons caused by NumPy broadcasting.
