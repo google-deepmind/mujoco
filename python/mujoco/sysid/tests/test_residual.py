@@ -172,8 +172,8 @@ def test_construct_ts_from_defaults_reordered_and_subset_sensors():
   np.testing.assert_allclose(sel_predicted.data, measured_data)
 
 
-@pytest.fixture
-def mass_problem():
+@pytest.fixture(params=[False, True], ids=["equal_samples", "unequal_samples"])
+def mass_problem(request):
   spec = mujoco.MjSpec.from_string("""
   <mujoco>
     <option timestep="0.01" gravity="0 0 0"/>
@@ -202,11 +202,14 @@ def mass_problem():
     state, sensor = rollout.rollout(
         model, mujoco.MjData(model), initial_state, control[:-1]
     )
+    stride = i + 1 if request.param else 1
     trajectories.append(
         sysid.SystemTrajectory(
             model,
             sysid.TimeSeries(times, control),
-            sysid.TimeSeries.from_names(state[0, :, 0], sensor[0], model),
+            sysid.TimeSeries.from_names(
+                state[0, ::stride, 0], sensor[0, ::stride], model
+            ),
             initial_state,
             state=None,
         )
@@ -223,12 +226,18 @@ def mass_problem():
       )
   )
 
-  def evaluate(x, p, n_chunks=2):
+  def evaluate(x, p, n_chunks=2, chunk_index=None, modify_residual=None):
+    selected = (
+        trajectories[:n_chunks]
+        if chunk_index is None
+        else [trajectories[chunk_index]]
+    )
     return residual.model_residual(
         x,
         p,
         lambda values: model_modifier.apply_param_modifiers(values, spec),
-        trajectories[:n_chunks],
+        selected,
+        modify_residual=modify_residual,
         n_threads=1,
     )
 
@@ -243,9 +252,13 @@ def test_batched_columns_match_separate_native_evaluations(
 ):
   params, evaluate = mass_problem
   candidates = np.linspace(0.8, 1.4, n_fd)[None, :]
-  expected = np.column_stack(
-      [evaluate(candidates[:, i], params, n_chunks)[0] for i in range(n_fd)]
-  )
+  expected = np.column_stack([
+      np.concatenate([
+          evaluate(candidates[:, i], params, chunk_index=j)[0]
+          for j in range(n_chunks)
+      ])
+      for i in range(n_fd)
+  ])
 
   actual = evaluate(candidates, params, n_chunks)[0]
 
@@ -268,6 +281,64 @@ def test_multitrajectory_optimization_recovers_mass(mass_problem, optimizer):
   np.testing.assert_allclose(optimized["mass"].value, [1.0], atol=1e-5)
   assert result.jac.shape[1] == 1
   assert np.isfinite(result.jac).all()
+
+
+@pytest.mark.parametrize("custom_residual", [False, True])
+@pytest.mark.parametrize("batched", [False, True])
+def test_residual_shapes_match_independent_chunks(
+    mass_problem, custom_residual, batched
+):
+  params, evaluate = mass_problem
+
+  def modify_residual(
+      params, predicted, measured, model, return_pred_all, **kw
+  ):
+    del params, model, return_pred_all, kw
+    predicted = predicted.resample(measured.times)
+    values = measured.data - predicted.data
+    # A custom objective can select one channel for lower-rate experiments.
+    if len(measured) < 10:
+      values = values[:, 0]
+    return values, predicted, measured
+
+  callback = modify_residual if custom_residual else None
+  candidates = np.array([[0.8, 1.4]])
+  expected = np.column_stack([
+      np.concatenate([
+          evaluate(x, params, chunk_index=j, modify_residual=callback)[0]
+          for j in range(3)
+      ])
+      for x in candidates.T
+  ])
+  x = candidates if batched else candidates[:, 0]
+  expected = expected if batched else expected[:, 0]
+
+  actual = evaluate(x, params, n_chunks=3, modify_residual=callback)[0]
+
+  assert actual.shape == expected.shape
+  np.testing.assert_allclose(actual, expected)
+
+
+def test_residual_count_must_match_across_candidates(mass_problem):
+  params, evaluate = mass_problem
+
+  def modify_residual(
+      params, predicted, measured, model, return_pred_all, **kw
+  ):
+    del model, return_pred_all, kw
+    predicted = predicted.resample(measured.times)
+    values = measured.data - predicted.data
+    if params["mass"].value[0] < 1.0:
+      values = values[:, 0]
+    return values, predicted, measured
+
+  with pytest.raises(ValueError):
+    evaluate(
+        np.array([[0.8, 1.4]]),
+        params,
+        n_chunks=3,
+        modify_residual=modify_residual,
+    )
 
 
 @pytest.mark.parametrize("enabled", [["position"], ["x"], ["position", "x"]])
