@@ -472,7 +472,7 @@ class USDTendon(USDObject):
         )
         self.texcoords.Set(part_uv_geometry["mesh_texcoord"])
         self.texcoords.SetIndices(
-            Vt.IntArray(list(range(part_geometry["mesh_facenum"] * 3)))
+            Vt.IntArray(list(range(part_geometries[name]["mesh_facenum"] * 3)))
         )
         for _, ref in self.usd_refs.items():
           self._set_refinement_properties(ref["usd_prim"])
