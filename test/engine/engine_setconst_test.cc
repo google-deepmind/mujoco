@@ -1724,5 +1724,176 @@ TEST_F(SetConstTest, FlexContactWeights) {
   EXPECT_NEAR(sum_v, 1.0, MjTol(1e-12, 1e-6));
 }
 
+// Compare constant weights against full-model solves, including right-hand sides
+// that span trees and both constraint-Jacobian layouts.
+TEST_F(SetConstTest, MultiTreeInertiaWeightsMatchFullSolve) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option><flag contact="disable"/></option>
+    <worldbody>
+      <body name="static"><geom size=".1"/></body>
+      <body name="mocap" mocap="true" pos="3 0 0"><geom size=".1"/></body>
+      <body name="simple">
+        <joint type="slide"/>
+        <geom size=".1" mass="1"/>
+      </body>
+      <body name="free" pos="1 0 0">
+        <freejoint/>
+        <geom type="box" size=".2 .1 .15" mass="2"/>
+        <body name="welded" pos=".4 .1 0">
+          <geom size=".08" mass=".3"/>
+          <site name="s1" pos=".1 .1 0"/>
+          <body pos=".2 0 .1">
+            <joint name="hinge" axis="0 1 0"/>
+            <geom type="capsule" size=".05" fromto="0 0 0 .4 0 0" mass=".5"/>
+          </body>
+        </body>
+        <body pos="0 .2 .1">
+          <joint type="hinge" axis="1 1 1" ref="25"/>
+          <geom type="box" size=".05 .08 .12" mass=".4"/>
+        </body>
+      </body>
+      <body name="ball" pos="0 1 0">
+        <joint type="ball"/>
+        <geom type="box" size=".1 .2 .3" mass="1.5"/>
+        <site name="s2" pos=".1 0 .1"/>
+        <body pos=".3 0 0">
+          <joint name="slide" type="slide" axis="0 1 0"/>
+          <geom size=".1" mass=".6"/>
+        </body>
+      </body>
+      <body name="hinged" pos="0 -1 0">
+        <joint name="hinge2" axis="1 0 0"/>
+        <geom type="capsule" size=".05" fromto="0 0 0 .3 .1 0" mass=".8"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="cross" dim="1" body="free ball" vertex=".1 .1 0  .1 .1 0" element="0 1">
+        <edge stiffness="10"/>
+      </flex>
+    </deformable>
+    <tendon>
+      <spatial name="spanning" armature=".2"><site site="s1"/><site site="s2"/></spatial>
+      <fixed name="fixed"><joint joint="hinge" coef="1"/>
+        <joint joint="hinge2" coef="2"/></fixed>
+    </tendon>
+    <equality><connect body1="free" body2="ball" anchor=".2 .3 0"/></equality>
+    <actuator>
+      <motor tendon="spanning"/>
+      <motor tendon="fixed"/>
+      <motor site="s1" refsite="s2"/>
+    </actuator>
+  </mujoco>
+  )";
+  mock_warning_handler.ExpectWarnings("inertial coupling between branches is not modeled");
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d(mj_makeData(m.get()));
+  ASSERT_THAT(d.get(), NotNull());
+  ASSERT_GT(m->ntree, 1);
+  ASSERT_EQ(m->body_simple[mj_name2id(m.get(), mjOBJ_BODY, "simple")], 2);
+
+  const int nv = m->nv;
+  ASSERT_EQ(m->tendon_treenum[0], 2);
+  ASSERT_EQ(m->nflexedge, 1);
+  ASSERT_GT(m->flexedge_J_rownnz[0], 0);
+  int first_tree = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "free")];
+  int second_tree = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "ball")];
+  ASSERT_NE(first_tree, second_tree);
+  std::vector<mjtNum> jac(6 * nv), solved(6 * nv);
+  for (int jacobian : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    m->opt.jacobian = jacobian;
+    for (int pass = 0; pass < 2; pass++) {
+      if (pass) {
+        for (int b = 1; b < m->nbody; b++) {
+          m->body_mass[b] *= 1.1;
+          for (int j = 0; j < 3; j++) m->body_inertia[3 * b + j] *= 1.1;
+        }
+      }
+      mj_setConst(m.get(), d.get());
+      // mj_setConst ends at qpos_spring; the weight oracle must use qpos0.
+      mj_resetData(m.get(), d.get());
+      mj_forward(m.get(), d.get());
+
+      for (int b = 1; b < m->nbody; b++) {
+        // Simple slide-only bodies use 1/mass, not the trace of the partial Jacobian.
+        if (m->body_simple[b] == 2) {
+          EXPECT_NEAR(m->body_invweight0[2 * b], 1 / m->body_mass[b],
+                      MjTol(1e-12, 1e-6)) << "simple body " << b;
+          EXPECT_EQ(m->body_invweight0[2 * b + 1], 0);
+          continue;
+        }
+        mj_jacBodyCom(m.get(), d.get(), jac.data(), jac.data() + 3 * nv, b);
+        mj_solveM(m.get(), d.get(), solved.data(), jac.data(), 6);
+        for (int kind = 0; kind < 2; kind++) {
+          mjtNum sum = 0;
+          for (int j = 0; j < 3; j++) {
+            int row = 3 * kind + j;
+            sum += mju_dot(jac.data() + row * nv, solved.data() + row * nv, nv);
+          }
+          EXPECT_NEAR(m->body_invweight0[2 * b + kind], sum / 3, MjTol(1e-12, 1e-6))
+              << "body " << b << ", component " << kind;
+        }
+      }
+
+      for (int j = 0; j < m->njnt; j++) {
+        int id = m->jnt_dofadr[j];
+        int n = m->jnt_type[j] == mjJNT_FREE ? 6 :
+                m->jnt_type[j] == mjJNT_BALL ? 3 : 1;
+        mjtNum diag[6];
+        for (int k = 0; k < n; k++) {
+          mju_zero(jac.data(), nv);
+          jac[id + k] = 1;
+          mj_solveM(m.get(), d.get(), solved.data(), jac.data(), 1);
+          diag[k] = solved[id + k];
+        }
+        for (int k = 0; k < n; k++) {
+          mjtNum expected = n == 1 ? diag[0] :
+              (diag[3 * (k / 3)] + diag[3 * (k / 3) + 1] +
+               diag[3 * (k / 3) + 2]) / 3;
+          EXPECT_NEAR(m->dof_invweight0[id + k], expected, MjTol(1e-12, 1e-6))
+              << "joint " << j << ", component " << k;
+        }
+      }
+
+      mju_zero(jac.data(), nv);
+      bool first_nonzero = false, second_nonzero = false;
+      for (int a = m->flexedge_J_rowadr[0];
+           a < m->flexedge_J_rowadr[0] + m->flexedge_J_rownnz[0]; a++) {
+        jac[m->flexedge_J_colind[a]] = d->flexedge_J[a];
+        int tree = m->dof_treeid[m->flexedge_J_colind[a]];
+        first_nonzero |= tree == first_tree && d->flexedge_J[a] != 0;
+        second_nonzero |= tree == second_tree && d->flexedge_J[a] != 0;
+      }
+      ASSERT_TRUE(first_nonzero && second_nonzero);
+      mj_solveM(m.get(), d.get(), solved.data(), jac.data(), 1);
+      EXPECT_NEAR(m->flexedge_invweight0[0], mju_dot(jac.data(), solved.data(), nv),
+                  MjTol(1e-12, 1e-6));
+
+      for (int t = 0; t < m->ntendon; t++) {
+        mju_zero(jac.data(), nv);
+        int end = m->ten_J_rowadr[t] + m->ten_J_rownnz[t];
+        for (int a = m->ten_J_rowadr[t]; a < end; a++) {
+          jac[m->ten_J_colind[a]] = d->ten_J[a];
+        }
+        mj_solveM(m.get(), d.get(), solved.data(), jac.data(), 1);
+        EXPECT_NEAR(m->tendon_invweight0[t], mju_dot(jac.data(), solved.data(), nv),
+                    MjTol(1e-12, 1e-6)) << "tendon " << t;
+      }
+      for (int out = 0; out < m->nout; out++) {
+        mju_zero(jac.data(), nv);
+        int end = d->moment_rowadr[out] + d->moment_rownnz[out];
+        for (int a = d->moment_rowadr[out]; a < end; a++) {
+          jac[d->moment_colind[a]] = d->actuator_moment[a];
+        }
+        mj_solveM(m.get(), d.get(), solved.data(), jac.data(), 1);
+        EXPECT_NEAR(m->actuator_acc0[out], mju_norm(solved.data(), nv),
+                    MjTol(1e-12, 1e-6)) << "output " << out;
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

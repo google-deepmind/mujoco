@@ -934,7 +934,7 @@
     X( dof_bodyid,           0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( dof_jntid,            0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( dof_parentid,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
-    X( dof_treeid,           mjSC_IN,    0,          0,          0          ) \
+    X( dof_treeid,           mjSC_IN,    0,          mjSC_IN,    0          ) \
     X( dof_simplenum,        0,          0,          mjSC_IN,    0          ) \
     X( dof_armature,         0,          0,          mjSC_IN,    0          ) \
     X( dof_invweight0,       0,          0,          mjSC_OUT,   0          ) \
@@ -942,8 +942,8 @@
     X( dof_length,           0,          mjSC_OUT,   0,          0          ) \
     X( tree_bodyadr,         mjSC_OUT,   0,          0,          0          ) \
     X( tree_bodynum,         mjSC_OUT,   0,          0,          0          ) \
-    X( tree_dofadr,          mjSC_OUT,   0,          0,          0          ) \
-    X( tree_dofnum,          mjSC_OUT,   0,          0,          0          ) \
+    X( tree_dofadr,          mjSC_OUT,   0,          mjSC_IN,    0          ) \
+    X( tree_dofnum,          mjSC_OUT,   0,          mjSC_IN,    0          ) \
     X( tree_sleep_policy,    mjSC_INOUT, 0,          0,          0          ) \
     X( geom_type,            mjSC_IN,    0,          0,          0          ) \
     X( geom_contype,         mjSC_IN,    0,          0,          0          ) \
