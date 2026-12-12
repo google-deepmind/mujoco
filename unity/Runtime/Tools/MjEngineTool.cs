@@ -166,6 +166,21 @@ public static class MjEngineTool {
     return new Quaternion(x:mjQuat.x, y:mjQuat.z, z:mjQuat.y, w:-mjQuat.w);
   }
 
+  // Returns the Unity rotation of a frame whose Mujoco z axis points along 'mjVector'.
+  // mju_quatZ2Vec builds the same frame as the compiler does for fromto and zaxis. For a vector
+  // along -z it turns the frame by 180 degrees about the x axis. Quaternion.FromToRotation picks
+  // a different axis for opposite vectors in different Unity versions. The result has w >= 0,
+  // as Quaternion.FromToRotation returns.
+  public static unsafe Quaternion UnityQuaternionFromMjZAxis(Vector3 mjVector) {
+    double* vec = stackalloc double[] { mjVector.x, mjVector.y, mjVector.z };
+    double* quat = stackalloc double[4];
+    MujocoLib.mju_quatZ2Vec(quat, vec);
+    var rotation = UnityQuaternion(quat);
+    return rotation.w < 0
+        ? new Quaternion(-rotation.x, -rotation.y, -rotation.z, -rotation.w)
+        : rotation;
+  }
+
   // Converts a Mujoco matrix to a Unity quaternion.
   // The matrix coordinates are at the 'entryIndex * 9' of the 'mjMat' array.
   public static unsafe Quaternion UnityQuaternionFromMatrix(double* mjMat) {
@@ -325,8 +340,8 @@ public static class MjEngineTool {
     Vector3 fromPoint, toPoint;
     if (ParseFromToMjcf(mjcf, out fromPoint, out toPoint)) {
       transform.localPosition = Vector3.Lerp(toPoint, fromPoint, 0.5f);
-      transform.localRotation = Quaternion.FromToRotation(
-          Vector3.up, (toPoint - fromPoint).normalized);
+      // The compiler points the frame's z axis from the second point towards the first.
+      transform.localRotation = UnityQuaternionFromMjZAxis(MjVector3(fromPoint - toPoint));
     } else {
       // Parse the regular transform.
       transform.localPosition = MjEngineTool.UnityVector3(
@@ -338,10 +353,8 @@ public static class MjEngineTool {
             mjcf.GetQuaternionAttribute("quat",
                                         defaultValue: MjEngineTool.MjQuaternionIdentity));
       } else if (mjcf.HasAttribute("zaxis")) {
-        var upAxis = MjEngineTool.UnityVector3(
+        transform.localRotation = UnityQuaternionFromMjZAxis(
             mjcf.GetVector3Attribute("zaxis", defaultValue: MjEngineTool.MjVector3Up));
-        transform.localRotation = Quaternion.FromToRotation(
-            Vector3.up, upAxis);
       } else if (mjcf.HasAttribute("xyaxes")) {
         var xyaxes = mjcf.GetFloatArrayAttribute(
             "xyaxes", defaultValue: new float[] { 1, 0, 0, 0, 1, 0 });
