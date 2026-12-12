@@ -669,7 +669,7 @@ void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
                          int reduced, int upper,
                          int* remaining) {
   // no dofs, nothing to do
-  if (!nv) {
+  if (nv <= 0) {
     return;
   }
 

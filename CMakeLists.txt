@@ -238,6 +238,14 @@ if(NOT EMSCRIPTEN)
     )
     # Bind internal function calls directly to bypass the PLT.
     target_link_options(mujoco PRIVATE -Wl,-Bsymbolic-functions)
+    # Match -Wl,-Bsymbolic-functions at compile/LTO time so GCC can inline and
+    # specialize internal C MJAPI calls (Clang defaults to
+    # -fhalf-no-semantic-interposition). Restricted to C because hot engine
+    # helpers are all in C, and enabling this on C++ triggers a GCC 15 LTO ICE
+    # in xml_util.cc (local-dynamic TLS '%&' output_operand error).
+    target_compile_options(
+      mujoco PRIVATE $<$<COMPILE_LANG_AND_ID:C,GNU>:-fno-semantic-interposition>
+    )
     set_property(
       TARGET mujoco
       APPEND
