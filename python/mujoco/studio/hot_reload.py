@@ -541,7 +541,8 @@ class Reloader:
       try:
         return bound(message)
       except Exception:  # pylint: disable=broad-exception-caught
-        _unwind_imgui_frame()
+        if isinstance(message, messages.BuildGuiEvent):
+          _unwind_imgui_frame()
         if key not in state.logged:
           state.logged.add(key)
           details = traceback.format_exc().rstrip('\n')
@@ -566,8 +567,12 @@ def _unwind_imgui_frame() -> None:
   or plot (or between a push and its pop) would take the viewer down even
   though the exception itself is caught and logged. Unwinding to the state
   right after ``NewFrame()`` also keeps a half-built window or plot from
-  leaking into the plugins that run after the failing one. A no-op when no
-  ImGui frame is in progress (e.g. on the sim side, or for non-GUI handlers).
+  leaking into the plugins that run after the failing one.
+
+  Only call this for ``BuildGuiEvent`` handlers on the viewer thread: Dear
+  ImGui's current context is process-global, so calling it from a sim-thread
+  handler would unwind the viewer thread's active frame and abort on the
+  viewer's next ``End*()``.
   """
   try:
     # Imported here so that the sim side never loads the UX bindings and the
