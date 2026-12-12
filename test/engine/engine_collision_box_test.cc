@@ -15,6 +15,7 @@
 // Tests for engine/engine_collision_box.c.
 
 #include <cmath>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -1035,6 +1036,155 @@ TEST_F(MjCollisionBoxTest, CapsuleBoxParallelEdge) {
   int num_h = mjc_CapsuleBox(model_h.get(), data_h.get(), precon, 1, 0, -0.01);
   EXPECT_GT(num_h, 0);
 #endif
+}
+
+TEST_F(MjCollisionBoxTest, CapsuleBoxNaNPose) {
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kCapsuleBox, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  // NaN position or orientation of a capsule whose centerline is in the box
+  mjPreContact precon[mjMAXCONPAIR];
+  for (int i : {0, 3}) {
+    mj_resetData(model.get(), data.get());
+    data->qpos[i] = std::numeric_limits<mjtNum>::quiet_NaN();
+    mj_kinematics(model.get(), data.get());
+    EXPECT_EQ(mjc_CapsuleBox(model.get(), data.get(), precon, 1, 0, 0), 0);
+    mj_forward(model.get(), data.get());
+    EXPECT_EQ(data->ncon, 0);
+  }
+}
+
+TEST_F(MjCollisionBoxTest, ZeroRadiusCableThroughBox) {
+  // a cable flex with radius="0" crossing a tilted box has the contacts of the
+  // same cable with a tiny radius
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="box" size=".2 .15 .05" quat="1 .3 .1 .2"/>
+      <flexcomp name="cable" type="grid" count="8 1 1" spacing=".07 .07 .07"
+                dim="1" radius="0" pos="0 .05 -.02">
+        <edge equality="true"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  int ncon = data->ncon;
+  ASSERT_GT(ncon, 0);
+  std::vector<mjContact> contact(data->contact, data->contact + ncon);
+
+  constexpr mjtNum kRadius = 1e-4;
+  model->flex_radius[0] = kRadius;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, ncon);
+  for (int i = 0; i < ncon; i++) {
+    EXPECT_NEAR(contact[i].dist, data->contact[i].dist + kRadius, MjTol(1e-12, 1e-6));
+    for (int j = 0; j < 3; j++) {
+      EXPECT_NEAR(contact[i].frame[j], data->contact[i].frame[j], MjTol(1e-5, 5e-3));
+    }
+  }
+}
+
+TEST_F(MjCollisionBoxTest, CapsuleBoxZeroRadius) {
+  // a zero radius, as for a cable flex with radius="0", or a radius below the
+  // rounding error of a position far from the origin: shifting the centerline
+  // out of the box by its depth and the radius must still clear the box
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kCapsuleBox, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+  const mjtNum* box_size = model->geom_size;
+  mjtNum* size = model->geom_size + 3;
+  mjtNum* box_pos = data->geom_xpos;
+  mjtNum* box_mat = data->geom_xmat;
+  size[1] = 0.25;
+
+  // place the capsule at box-frame position p with box-frame axis a
+  auto place = [&](const mjtNum p[3], const mjtNum a[3]) {
+    mjtNum v[3], quat[4];
+    mju_mulMatVec3(v, box_mat, p);
+    mju_add3(data->geom_xpos + 3, box_pos, v);
+    mju_mulMatVec3(v, box_mat, a);
+    mju_quatZ2Vec(quat, v);
+    mju_quat2Mat(data->geom_xmat + 9, quat);
+  };
+
+  std::mt19937 rng(0);
+  std::uniform_real_distribution<double> uniform(0.0, 1.0);
+  mjPreContact con[mjMAXCONPAIR];
+  const mjtNum s = 1 / mju_sqrt(2);
+  for (mjtNum far : {0.0, 1000.0}) {
+    size[0] = 0.1 * std::numeric_limits<mjtNum>::epsilon() * far;
+    mjtNum tol = MjTol(1e-12, 1e-6) * (1 + far), ntol = MjTol(1e-5, 5e-3);
+    for (int it = 0; it < 50; it++) {
+      mjtNum quat[4];
+      for (int i = 0; i < 4; i++) quat[i] = uniform(rng) - 0.5;
+      mju_normalize4(quat);
+      mju_quat2Mat(box_mat, quat);
+      box_pos[0] = far;
+
+      // along the box x axis, depth d below the +z face: two contacts
+      mjtNum d = 0.01 + 0.09 * uniform(rng);
+      mjtNum p1[3] = {0, 0, box_size[2] - d}, a1[3] = {1, 0, 0};
+      place(p1, a1);
+      int n = mjc_CapsuleBox(model.get(), data.get(), con, 1, 0, 0);
+      EXPECT_EQ(n, 2);
+      for (int i = 0; i < n; i++) {
+        EXPECT_NEAR(con[i].dist, -d - size[0], tol);
+        for (int j = 0; j < 3; j++) {
+          EXPECT_NEAR(con[i].normal[j], -box_mat[3*j + 2], ntol);
+        }
+      }
+
+      // diagonally across a z edge, e inside both faces: one contact
+      mjtNum e = 0.01 + 0.04 * uniform(rng);
+      mjtNum p2[3] = {box_size[0] - e, e - box_size[1], 0}, a2[3] = {s, s, 0};
+      place(p2, a2);
+      n = mjc_CapsuleBox(model.get(), data.get(), con, 1, 0, 0);
+      EXPECT_EQ(n, 1);
+      for (int i = 0; i < n; i++) {
+        EXPECT_NEAR(con[i].dist, -mju_sqrt(2) * e - size[0], tol);
+        for (int j = 0; j < 3; j++) {
+          EXPECT_NEAR(con[i].normal[j], s * (box_mat[3*j + 1] - box_mat[3*j]), ntol);
+        }
+      }
+    }
+  }
+}
+
+TEST_F(MjCollisionBoxTest, CapsuleBoxHugeBox) {
+  // every depth of the centerline is above mjMAXVAL
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kCapsuleBox, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  mj_kinematics(model.get(), data.get());
+  mjPreContact con[mjMAXCONPAIR];
+
+  // capsule along z at the center: exit through an x face, by 1e11 + radius
+  for (int i = 0; i < 3; i++) model->geom_size[i] = 1e11;
+  int n = mjc_CapsuleBox(model.get(), data.get(), con, 1, 0, 0);
+  EXPECT_EQ(n, 2);
+  for (int i = 0; i < n; i++) {
+    EXPECT_NEAR(con[i].dist / 1e11, -1, MjTol(1e-9, 1e-6));
+    EXPECT_NEAR(mju_abs(con[i].normal[0]), 1, MjTol(1e-12, 1e-6));
+  }
+
+  // infinite box: no finite contact
+  for (int i = 0; i < 3; i++) {
+    model->geom_size[i] = std::numeric_limits<mjtNum>::infinity();
+  }
+  n = mjc_CapsuleBox(model.get(), data.get(), con, 1, 0, 0);
+  for (int i = 0; i < n; i++) {
+    EXPECT_FALSE(std::isfinite(con[i].dist));
+  }
 }
 
 }  // namespace
