@@ -560,6 +560,12 @@ static int hasAwakeDofs(const mjModel* m, const mjData* d, int bf, int sleep_fil
 }
 
 
+// return 1 if bodyflex is a mocap body or welded to one, 0 otherwise
+static inline int isMocap(const mjModel* m, int bf) {
+  return bf < m->nbody && m->body_treeid[bf] < 0 && m->body_weldid[bf] != 0;
+}
+
+
 // return 1 if element is active, 0 otherwise
 static int mj_isElemActive(const mjModel* m, int f, int e) {
   if (m->flex_dim[f] < 3) {
@@ -3085,9 +3091,9 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
       addPair(m, b1, b2, &npair, bfpair, maxpair);
     }
 
-    // add body:flex pairs, skip if flex has no dofs (like b1) or is asleep
+    // add body:flex pairs, skip if flex has no dofs (like b1), or is asleep and b1 world-static
     for (int f=0; f < nflex; f++) {
-      if (!flexCollidable(m, f) || !hasAwakeDofs(m, d, nbody+f, sleep_filter)) continue;
+      if (!flexCollidable(m, f) || !hasAwakeDofs(m, d, nbody+f, filter_b2)) continue;
       addPair(m, b1, nbody+f, &npair, bfpair, maxpair);
     }
   }
@@ -3101,8 +3107,9 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
       continue;
     }
     int is_awake = hasAwakeDofs(m, d, i, sleep_filter);
-    int is_mocap = (i < nbody && m->body_treeid[i] < 0 && m->body_weldid[i] != 0);
-    if (sleep_filter && i < nbody && d->body_awake[i] == mjS_ASLEEP) {
+    int is_mocap = isMocap(m, i);
+    // asleep: body or flex with dofs that are not awake
+    if (sleep_filter && !has_asleep && !is_awake && hasAwakeDofs(m, d, i, 0)) {
       has_asleep = 1;
     }
     mjtByte act = (mjtByte)(is_awake || (sleep_filter && is_mocap));
@@ -3150,10 +3157,12 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
           }
         }
 
-        // flex pair: skip if neither side has awake dofs
+        // flex pair: skip if neither side has awake dofs, but a mocap body also pairs with a
+        // sleeping flex, which the contact then wakes
         // (smaller id first: a body is cheaper to test than a flex)
         else if (!hasAwakeDofs(m, d, mjMIN(bf1, bf2), sleep_filter) &&
-                 !hasAwakeDofs(m, d, mjMAX(bf1, bf2), sleep_filter)) {
+                 !hasAwakeDofs(m, d, mjMAX(bf1, bf2),
+                               sleep_filter && !isMocap(m, mjMIN(bf1, bf2)))) {
           continue;
         }
 

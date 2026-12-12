@@ -2713,6 +2713,74 @@ TEST_F(MjCollisionTest, BroadphaseSleepMocapAndStaticPlanes) {
                           GeomPair("mocap_geom", "s1"), GeomPair("s1", "s2")));
 }
 
+TEST_F(MjCollisionTest, BroadphaseSleepMocapAndFlex) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option>
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <geom name="floor" type="plane" size="5 5 0.1"/>
+      <body name="pusher" mocap="true" pos="5 0 0.1">
+        <geom name="mocap_geom" size="0.1"/>
+      </body>
+      <body name="wall" mocap="true" pos="-5 0 0">
+        <geom name="mocap_plane" type="plane" size="5 5 0.1" zaxis="1 0 0"/>
+      </body>
+      <body name="static" pos="0.05 0.05 0.01">
+        <geom name="static_geom" size="0.02"/>
+      </body>
+      <flexcomp name="cloth" type="grid" count="3 3 1" spacing="0.05 0.05 0.05"
+                pos="0 0 0.01" radius="0.01" dim="2" mass="0.1">
+        <edge equality="true"/>
+      </flexcomp>
+      <body name="rigid_body">
+        <flexcomp name="rigid" type="grid" count="3 3 1" spacing="0.05 0.05 0.05"
+                  pos="0 0 0.1" radius="0.01" dim="2" rigid="true"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // let the cloth fall asleep
+  int steps = 0;
+  while (d->ntree_awake > 0 && steps++ < 10000) {
+    mj_step(m.get(), d.get());
+  }
+  ASSERT_EQ(d->ntree_awake, 0);
+
+  // move the mocap sphere (SAP) and plane (always colliding) into both flexes while nothing
+  // is awake: mj_collision must pair them with the sleeping cloth, but not with the rigid
+  // flex (no dofs); the static geom touching the cloth gets no contacts
+  for (const char* name : {"pusher", "wall"}) {
+    d->mocap_pos[3 * m->body_mocapid[mj_name2id(m.get(), mjOBJ_BODY, name)]] = 0;
+  }
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  mj_collision(m.get(), d.get());
+
+  int mocap_geom = mj_name2id(m.get(), mjOBJ_GEOM, "mocap_geom");
+  int mocap_plane = mj_name2id(m.get(), mjOBJ_GEOM, "mocap_plane");
+  int cloth = mj_name2id(m.get(), mjOBJ_FLEX, "cloth");
+  int ncloth[2] = {0, 0};
+  for (int i = 0; i < d->ncon; i++) {
+    const mjContact& con = d->contact[i];
+    int g = con.geom[0] >= 0 ? con.geom[0] : con.geom[1];
+    int f = con.flex[0] >= 0 ? con.flex[0] : con.flex[1];
+    EXPECT_TRUE(g == mocap_geom || g == mocap_plane);
+    EXPECT_EQ(f, cloth);
+    if (f == cloth) {
+      ncloth[g == mocap_plane]++;
+    }
+  }
+  EXPECT_GT(ncloth[0], 0);
+  EXPECT_GT(ncloth[1], 0);
+}
+
 TEST_F(MjCollisionTest, BroadphaseSleepMatchesUnfiltered) {
   auto ordered_geom_pairs = [](const mjData* d) {
     std::vector<std::pair<int, int>> pairs;
