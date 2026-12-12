@@ -278,6 +278,8 @@ Bug fixes
 - Fixed contact :ref:`override<option-flag-override>` dropping per-geom and per-flex :at:`gap` in SAP broadphase and
   multi-geom body BVH midphase. Setting :ref:`o_margin<option-o_margin>` to 0 under override also no longer falls back
   to per-geom margins, and flex self-collision now zeroes its midphase margin and narrowphase gap.
+- Fixed the :ref:`damper<actuator-damper>` actuator shortcut ignoring its documented default damping coefficient.
+  An omitted :at:`kv` now gives a coefficient of 1 instead of 0; specify :at:`kv="0"` to retain zero damping.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

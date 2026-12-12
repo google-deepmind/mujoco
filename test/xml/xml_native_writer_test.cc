@@ -135,6 +135,60 @@ TEST_F(XMLWriterTest, KeepsDeclaredInputs) {
   EXPECT_EQ(AsVector(model2->actuator_ctrlspec, model2->nactuator), ctrlspec);
 }
 
+TEST_F(XMLWriterTest, DamperKvRoundTrip) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="omitted">
+        <damper ctrlrange="0 1"/>
+      </default>
+      <default class="zero">
+        <damper ctrlrange="0 1" kv="0"/>
+      </default>
+      <default class="two">
+        <damper ctrlrange="0 1" kv="2"/>
+      </default>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="hinge"/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <damper joint="hinge" ctrlrange="0 1"/>
+      <damper joint="hinge" ctrlrange="0 1" kv="0"/>
+      <damper joint="hinge" ctrlrange="0 1" kv="2"/>
+      <damper class="omitted" joint="hinge"/>
+      <damper class="zero" joint="hinge"/>
+      <damper class="two" joint="hinge"/>
+    </actuator>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->nactuator, 6);
+
+  const mjtNum expected[] = {-1.0, 0.0, -2.0, -1.0, 0.0, -2.0};
+  for (int i = 0; i < model->nactuator; i++) {
+    EXPECT_EQ(model->actuator_gainprm[i * mjNGAIN + 2], expected[i])
+        << "actuator " << i;
+  }
+
+  // save/reload preserves the effective coefficient, including explicit zero
+  std::string saved_xml = SaveAndReadXml(model.get());
+  MjModelPtr reloaded =
+      LoadModelFromString(saved_xml.c_str(), error.data(), error.size());
+  ASSERT_THAT(reloaded.get(), NotNull()) << error.data() << "\n" << saved_xml;
+  ASSERT_EQ(reloaded->nactuator, model->nactuator);
+  for (int i = 0; i < reloaded->nactuator; i++) {
+    EXPECT_EQ(reloaded->actuator_gainprm[i * mjNGAIN + 2], expected[i])
+        << "actuator " << i << "\n"
+        << saved_xml;
+  }
+}
+
 TEST_F(XMLWriterTest, SavesMemory) {
   {
     static constexpr char xml[] = R"(

@@ -36,6 +36,7 @@ void mjXShortcutDefaults(mjXShortcut* s, mjtActuator type) {
       s->kp = 1;
       break;
     case mjACTUATOR_VELOCITY:
+    case mjACTUATOR_DAMPER:
       s->kv = 1;
       break;
     case mjACTUATOR_CYLINDER:
