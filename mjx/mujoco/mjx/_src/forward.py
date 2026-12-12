@@ -458,7 +458,7 @@ def euler(m: Model, d: Data) -> Data:
 
   # integrate damping implicitly
   qacc = d.qacc
-  if not m.opt.disableflags & DisableBit.EULERDAMP:
+  if not m.opt.disableflags & (DisableBit.EULERDAMP | DisableBit.DAMPER):
     if support.is_sparse(m):
       diag_adr = m.M_rowadr + m.M_rownnz - 1
       M = d._impl.M.at[diag_adr].add(m.opt.timestep * m.dof_damping)
