@@ -507,6 +507,187 @@ TEST_F(SleepTest, Equality) {
   mj_deleteModel(m);
 }
 
+// Compare the first forward after a wake with the same state initially awake.
+void ExpectWakeTendonData(const mjModel* m, const mjData* d, const mjData* ref) {
+  EXPECT_EQ(d->ne, ref->ne);
+  EXPECT_EQ(d->nf, ref->nf);
+  EXPECT_EQ(d->nl, ref->nl);
+  for (int i = 0; i < m->ntendon; i++) {
+    EXPECT_NEAR(d->ten_length[i], ref->ten_length[i], MjTol(1e-12, 1e-5));
+  }
+  for (int i = 0; i < m->nJten; i++) {
+    EXPECT_NEAR(d->ten_J[i], ref->ten_J[i], MjTol(1e-12, 1e-5));
+  }
+  for (int i = 0; i < m->nv; i++) {
+    EXPECT_NEAR(d->qacc[i], ref->qacc[i], MjTol(1e-7, 5e-3));
+    EXPECT_NEAR(d->qfrc_constraint[i], ref->qfrc_constraint[i], MjTol(1e-7, 5e-3));
+  }
+  ASSERT_EQ(d->nefc, ref->nefc);
+  for (int i = 0; i < ref->nefc; i++) {
+    EXPECT_EQ(d->efc_type[i], ref->efc_type[i]);
+    EXPECT_EQ(d->efc_id[i], ref->efc_id[i]);
+    EXPECT_NEAR(d->efc_force[i], ref->efc_force[i], MjTol(1e-7, 5e-3));
+  }
+}
+
+TEST_F(SleepTest, RefreshTendonsAfterEqualityWake) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" sleep_tolerance=".01">
+      <flag sleep="enable" warmstart="disable"/>
+    </option>
+    <worldbody>
+      <body>
+        <joint name="a" type="slide" frictionloss=".25"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body pos="1 0 0">
+        <joint name="b" type="slide" frictionloss=".25"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed frictionloss="10" range=".2 .8"><joint joint="a" coef="1"/></fixed>
+      <fixed frictionloss="10" range=".2 .8"><joint joint="b" coef="1"/></fixed>
+    </tendon>
+    <equality>
+      <joint joint1="a" joint2="b" polycoef=".1 1 0 0 0" active="false"/>
+    </equality>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  for (mjtIntegrator integrator : {mjINT_EULER, mjINT_IMPLICITFAST, mjINT_IMPLICIT, mjINT_DISCRETE}) {
+    for (mjtJacobian jacobian : {mjJAC_DENSE, mjJAC_SPARSE}) {
+      SCOPED_TRACE(::testing::Message() << "integrator=" << integrator << " jacobian=" << jacobian);
+      m->opt.integrator = integrator;
+      m->opt.jacobian = jacobian;
+      MjDataPtr d = MakeData(m);
+      MjDataPtr ref = MakeData(m);
+      d->qpos[0] = d->qpos[1] = .5;
+      mj_forward(m.get(), d.get());
+      for (int i = 0; i < mjMINAWAKE + 10; i++) {
+        mj_step(m.get(), d.get());
+      }
+      ASSERT_EQ(d->ntree_awake, 0);
+      ref->qpos[0] = d->qpos[0];
+      ref->qpos[1] = d->qpos[1];
+      ref->eq_active[0] = d->eq_active[0] = 1;
+      mj_forward(m.get(), ref.get());
+      mj_forward(m.get(), d.get());
+      ASSERT_EQ(d->ntree_awake, 2);
+      ASSERT_EQ(ref->ne, 1);
+      ASSERT_EQ(ref->nf, 4);
+      ASSERT_EQ(ref->nl, 0);
+      EXPECT_GT(mju_abs(ref->efc_force[ref->ne + 2]), 1);
+      EXPECT_GT(mju_abs(ref->efc_force[ref->ne + 3]), 1);
+      ExpectWakeTendonData(m.get(), d.get(), ref.get());
+    }
+  }
+}
+
+TEST_F(SleepTest, RefreshTendonsAfterMocapContactWake) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" sleep_tolerance=".01">
+      <flag sleep="enable" warmstart="disable"/>
+    </option>
+    <worldbody>
+      <body>
+        <joint name="j" type="slide" axis="1 0 0"/>
+        <geom size=".1" mass="1"/>
+      </body>
+      <body mocap="true" pos="2 0 0">
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed frictionloss="10" range=".2 .8"><joint joint="j" coef="1"/></fixed>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  MjDataPtr ref = MakeData(m);
+  d->qpos[0] = .5;
+  mj_forward(m.get(), d.get());
+  for (int i = 0; i < mjMINAWAKE + 10; i++) {
+    mj_step(m.get(), d.get());
+  }
+  ASSERT_EQ(d->ntree_awake, 0);
+  ref->qpos[0] = d->qpos[0];
+  ref->mocap_pos[0] = d->mocap_pos[0] = .65;
+  mj_forward(m.get(), ref.get());
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ntree_awake, 1);
+  ASSERT_GT(d->ncon, 0);
+  ASSERT_EQ(ref->nl, 0);
+  ExpectWakeTendonData(m.get(), d.get(), ref.get());
+}
+
+TEST_F(SleepTest, RefreshTendonsAfterTendonWake) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0" sleep_tolerance=".01">
+      <flag sleep="enable" warmstart="disable"/>
+    </option>
+    <worldbody>
+      <body>
+        <joint name="a" type="slide"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body pos="1 0 0">
+        <joint name="b" type="slide"/>
+        <geom size=".1" mass="1" contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="coupled">
+        <joint joint="a" coef="1"/><joint joint="b" coef="-1"/>
+      </fixed>
+      <fixed name="local" frictionloss="10" range=".2 .8">
+        <joint joint="b" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  MjDataPtr kin = MakeData(m);
+  MjDataPtr ref = MakeData(m);
+  for (mjData* data : {d.get(), kin.get()}) {
+    data->qpos[0] = data->qpos[1] = .5;
+    mj_forward(m.get(), data);
+    for (int i = 0; i < mjMINAWAKE + 10; i++) {
+      mj_step(m.get(), data);
+    }
+    ASSERT_EQ(data->ntree_awake, 0);
+  }
+  int coupled = mj_name2id(m.get(), mjOBJ_TENDON, "coupled");
+  int local = mj_name2id(m.get(), mjOBJ_TENDON, "local");
+  ASSERT_GE(coupled, 0);
+  ASSERT_GE(local, 0);
+  m->tendon_frictionloss[coupled] = 1;
+  ref->qpos[0] = d->qpos[0];
+  ref->qpos[1] = d->qpos[1];
+  ref->qfrc_applied[0] = d->qfrc_applied[0] = kin->qfrc_applied[0] = 5;
+  mj_fwdKinematics(m.get(), kin.get());
+  ASSERT_EQ(kin->ntree_awake, 2);
+  EXPECT_NEAR(kin->ten_length[local], .5, MjTol(1e-12, 1e-5));
+  EXPECT_NEAR(kin->ten_J[m->ten_J_rowadr[local]], 1, MjTol(1e-12, 1e-5));
+  mj_forward(m.get(), ref.get());
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ntree_awake, 2);
+  ASSERT_EQ(ref->nl, 0);
+  ExpectWakeTendonData(m.get(), d.get(), ref.get());
+}
+
+
 // Test that the free-body implicit (gyroscopic) solve doesn't break the sleep
 // qvel=0 invariant. A standalone free body with high viscosity should
 // eventually go to sleep, and after sleeping, qvel/qacc must be exactly zero.
