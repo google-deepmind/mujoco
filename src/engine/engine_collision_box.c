@@ -21,6 +21,7 @@
 
 
 // conservative rounding slack for unnormalized fast-reject tests (preserves bit-exact output)
+// and for the least clearance of a capsule centerline shifted out of the box
 #ifdef mjUSESINGLE
   #define mjBOX_FASTEPS 1e-4f
 #else
@@ -129,7 +130,7 @@ static mjtNum segmentBoxDepth(mjtNum n[3], const mjtNum p[3], const mjtNum u[3],
     mjtNum d = mju_abs(h[0]*c[0]) + mju_abs(h[1]*c[1]) + mju_abs(h[2]*c[2]) +
                L*mju_abs(mju_dot3(c, u)) - mju_abs(cp);
 
-    // the first face always counts, so a NaN input gives a NaN depth
+    // the first face always counts, so n is set even if no depth is below mjMAXVAL
     if (k == 0 || d < depth) {
       depth = d;
       mju_scl3(n, c, cp < 0 ? -1 : 1);
@@ -235,10 +236,15 @@ int mjraw_CapsuleBox(mjPreContact* con, mjtNum margin,
   if (inside) {
     mjtNum out[3], shift = segmentBoxDepth(out, pos, axis, halflength, size2);
     if (shift > 0) {
-      shift += size1[0];
+      // clear the box by the radius, or by more than the rounding error of the shift
+      mjtNum shift_scale = shift;
+      for (i = 0; i < 3; i++) {
+        shift_scale = mju_max(shift_scale, mju_max(mju_abs(pos1[i]), mju_abs(pos2[i])));
+      }
+      shift += mju_max(mjBOX_FASTEPS*shift_scale, size1[0]);
       mji_mulMatVec3(dif, mat2, out);
       mju_addScl3(tmp1, pos1, dif, shift);
-      // recurses at most once: the shifted centerline is radius outside the box
+      // recurses at most once: the shifted centerline is outside the box
       n = mjraw_CapsuleBox(con, margin + shift, tmp1, mat1, size1,
                            pos2, mat2, size2);
       for (i = 0; i < n; i++) {
