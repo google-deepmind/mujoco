@@ -246,6 +246,12 @@ if(NOT EMSCRIPTEN)
     target_compile_options(
       mujoco PRIVATE $<$<COMPILE_LANG_AND_ID:C,GNU>:-fno-semantic-interposition>
     )
+    # GCC < 12 does not mark -fsemantic-interposition as an Optimization option,
+    # so lto-wrapper drops it from per-TU LTO bytecode and only forwards it to
+    # lto1 when passed on the link command line.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 12)
+      target_link_options(mujoco PRIVATE -fno-semantic-interposition)
+    endif()
     set_property(
       TARGET mujoco
       APPEND
