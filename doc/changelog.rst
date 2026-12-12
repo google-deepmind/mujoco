@@ -336,6 +336,8 @@ Bug fixes
   control columns are now reordered to match the model's actuator order (raising ``ValueError`` on missing or invalid
   mappings). Previously, control columns were applied in raw array order regardless of their names. Contribution by
   :github:user:`Afloat16`.
+- Fixed the :ref:`damper<actuator-damper>` actuator shortcut ignoring its documented default damping coefficient.
+  An omitted :at:`kv` now gives a coefficient of 1 instead of 0; specify :at:`kv="0"` to retain zero damping.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

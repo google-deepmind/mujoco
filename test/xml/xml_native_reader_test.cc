@@ -3991,6 +3991,99 @@ TEST_F(ActuatorParseTest, DamperInheritsKv) {
   EXPECT_EQ(model->actuator_gainprm[2], -5.0);
 }
 
+TEST_F(ActuatorParseTest, DamperDefaultKv) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint name="hinge"/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <damper joint="hinge" ctrlrange="0 1"/>
+      <damper joint="hinge" ctrlrange="0 1" kv="0"/>
+      <damper joint="hinge" ctrlrange="0 1" kv="1"/>
+      <damper joint="hinge" ctrlrange="0 1" kv="2"/>
+    </actuator>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->nactuator, 4);
+
+  // omitted kv uses the documented default of 1
+  EXPECT_EQ(model->actuator_gainprm[0 * mjNGAIN + 2], -1.0);
+
+  // explicit values, including zero, are preserved
+  EXPECT_EQ(model->actuator_gainprm[1 * mjNGAIN + 2], 0.0);
+  EXPECT_EQ(model->actuator_gainprm[2 * mjNGAIN + 2], -1.0);
+  EXPECT_EQ(model->actuator_gainprm[3 * mjNGAIN + 2], -2.0);
+}
+
+TEST_F(ActuatorParseTest, DamperKvInheritance) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <default class="omitted">
+        <damper ctrlrange="0 1"/>
+      </default>
+      <default class="zero">
+        <damper ctrlrange="0 1" kv="0"/>
+      </default>
+      <default class="two">
+        <damper ctrlrange="0 1" kv="2"/>
+      </default>
+      <default class="parent-positive">
+        <damper ctrlrange="0 1" kv="2"/>
+        <default class="child-positive">
+          <damper ctrlrange="0 1"/>
+        </default>
+      </default>
+      <default class="parent-zero">
+        <damper ctrlrange="0 1" kv="0"/>
+        <default class="child-zero">
+          <damper ctrlrange="0 1"/>
+        </default>
+      </default>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="hinge"/>
+        <geom size="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <damper class="omitted" joint="hinge"/>
+      <damper class="zero" joint="hinge"/>
+      <damper class="two" joint="hinge"/>
+      <damper class="child-positive" joint="hinge"/>
+      <damper class="child-positive" joint="hinge" kv="0"/>
+      <damper class="child-zero" joint="hinge" kv="2"/>
+    </actuator>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->nactuator, 6);
+
+  // an omitted coefficient uses the documented default, also in a class
+  EXPECT_EQ(model->actuator_gainprm[0 * mjNGAIN + 2], -1.0);
+
+  // explicit class coefficients, including zero, are preserved
+  EXPECT_EQ(model->actuator_gainprm[1 * mjNGAIN + 2], 0.0);
+  EXPECT_EQ(model->actuator_gainprm[2 * mjNGAIN + 2], -2.0);
+
+  // a child class inherits the parent's coefficient
+  EXPECT_EQ(model->actuator_gainprm[3 * mjNGAIN + 2], -2.0);
+
+  // actuator-level values override inherited values, including explicit zero
+  EXPECT_EQ(model->actuator_gainprm[4 * mjNGAIN + 2], 0.0);
+  EXPECT_EQ(model->actuator_gainprm[5 * mjNGAIN + 2], -2.0);
+}
+
 // a general default is the base of every shortcut with its gain model; a
 // shortcut sets its own dynamics and inherits mechanical attributes
 TEST_F(ActuatorParseTest, ShortcutsInheritFromGeneral) {
@@ -4060,8 +4153,9 @@ TEST_F(ActuatorParseTest, ShortcutsInheritFromGeneral) {
   EXPECT_EQ(actuator("limited")->biasprm[2], -10);
   EXPECT_EQ(actuator("limited")->forcerange[1], 50);
 
-  // damper: an affine gain is not found in a fixed-gain general default
-  EXPECT_EQ(actuator("damper")->gainprm[2], 0);
+  // damper: an affine gain is not found in a fixed-gain general default, so
+  // the shortcut uses its documented kv=1 default
+  EXPECT_EQ(actuator("damper")->gainprm[2], -1);
   EXPECT_EQ(actuator("damper")->ctrlrange[1], 2);
 
   // a class written with another shortcut is skipped: the position parameters
