@@ -271,6 +271,13 @@ def test_split(sample_trajectory):
     assert chunk.state.signal_mapping == traj.state.signal_mapping
 
 
+@pytest.mark.parametrize("chunk_size", [0, -1])
+def test_split_rejects_nonpositive_chunk_sizes(sample_trajectory, chunk_size):
+  traj, _, _, _ = sample_trajectory
+  with pytest.raises(ValueError, match="chunk_size must be positive"):
+    traj.split(chunk_size)
+
+
 def test_check_compatible_sensor_mismatch(box_model):
   """Mismatched sensor dimensions between data and model are caught before rollout."""
   times = np.array([0.0, 0.01, 0.02])

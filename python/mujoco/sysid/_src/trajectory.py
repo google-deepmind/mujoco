@@ -217,11 +217,16 @@ class SystemTrajectory:
     (needed to extract the initial state for each chunk).
 
     Args:
-      chunk_size: Number of time steps per chunk.
+      chunk_size: Positive number of time steps per chunk.
 
     Returns:
       A list of SystemTrajectory chunks.
+
+    Raises:
+      ValueError: If chunk_size is not positive or state is missing.
     """
+    if chunk_size <= 0:
+      raise ValueError("chunk_size must be positive")
     if self.state is None:
       raise ValueError("Cannot split rollout with missing state field.")
     steps = len(self.sensordata.times)
