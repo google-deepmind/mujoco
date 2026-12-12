@@ -19,6 +19,8 @@ import tempfile
 
 from absl.testing import absltest
 from etils import epath
+import numpy as np
+
 import mujoco
 
 try:
@@ -28,6 +30,47 @@ except ModuleNotFoundError:
 
 
 class ExporterTest(absltest.TestCase):
+
+  @absltest.skipIf(exporter_module is None, "USD library is not available.")
+  def test_cylinder_face_orientation(self):
+    model = mujoco.MjModel.from_xml_string("""
+<mujoco>
+  <worldbody>
+    <geom name="cylinder" type="cylinder" size="0.4 0.6"/>
+  </worldbody>
+</mujoco>
+""")
+    data = mujoco.MjData(model)
+    exporter = exporter_module.USDExporter(
+        model,
+        output_directory="cylinder",
+        output_directory_root=self.create_tempdir().full_path,
+    )
+    mujoco.mj_forward(model, data)
+    exporter.update_scene(data)
+
+    meshes = [
+        prim
+        for prim in exporter.stage.Traverse()
+        if prim.GetTypeName() == "Mesh"
+    ]
+    self.assertLen(meshes, 1)
+    mesh = meshes[0]
+    self.assertEqual(mesh.GetAttribute("orientation").Get(), "rightHanded")
+    self.assertFalse(mesh.GetAttribute("doubleSided").Get())
+    np.testing.assert_array_equal(
+        mesh.GetAttribute("faceVertexCounts").Get(), 3
+    )
+    points = np.array(mesh.GetAttribute("points").Get())
+    indices = np.array(mesh.GetAttribute("faceVertexIndices").Get()).reshape(
+        -1, 3
+    )
+    vertices = points[indices]
+    normals = np.cross(
+        vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0]
+    )
+    from_center = vertices.mean(axis=1) - points.mean(axis=0)
+    self.assertTrue(np.all(np.einsum("ij,ij->i", normals, from_center) > 0))
 
   @absltest.skipIf(exporter_module is None, "USD library is not available.")
   def test_usd_export(self):
