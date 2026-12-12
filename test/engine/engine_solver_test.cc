@@ -3559,5 +3559,195 @@ TEST_F(SolverTest, NewtonSkipsCgPreconditionerWhenGradientNotSmall) {
   EXPECT_EQ(data->efm_L[0], 1);
 }
 
+// A frictionloss row in its linear zone at both ends of a line-search bracket
+// makes the Newton step from one end land on the other end, up to rounding. If
+// the search spends an evaluation there, a small ls_iterations budget makes the
+// result depend on rounding: a 1-ulp change in qvel moves qacc by O(1).
+TEST_F(SolverTest, NewtonLineSearchSkipsStepOntoBracketEnd) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0" integrator="implicitfast"
+            iterations="3" ls_iterations="5" tolerance="1e-8"/>
+    <default>
+      <joint armature="0.0004" damping="0.01" frictionloss="0.01"/>
+      <geom type="capsule" size="0.008" contype="0" conaffinity="0"/>
+      <position kp="2" kv="0.1"/>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="j1" axis="1 0 0"/>
+        <geom fromto="0 0 0 0 0 0.02"/>
+        <body pos="0 0 0.02">
+          <joint name="j2" axis="0 1 0"/>
+          <geom fromto="0 0 0 0 0 0.045"/>
+          <body pos="0 0 0.045">
+            <joint name="j3" axis="0 1 0"/>
+            <geom fromto="0 0 0 0 0 0.03"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j1"/>
+      <position joint="j2"/>
+      <position joint="j3"/>
+    </actuator>
+  </mujoco>
+  )";
+  constexpr mjtNum qpos[] = {
+      static_cast<mjtNum>(0.008105850269110499),
+      static_cast<mjtNum>(0.03650937152215876),
+      static_cast<mjtNum>(0.21402005306264466),
+  };
+  constexpr mjtNum qvel[] = {
+      static_cast<mjtNum>(0.5449021889697508),
+      static_cast<mjtNum>(0.3856235244536516),
+      static_cast<mjtNum>(0.5241472677207901),
+  };
+  constexpr mjtNum ctrl[] = {
+      static_cast<mjtNum>(0.02907687627244686),
+      static_cast<mjtNum>(0.06962093582898732),
+      static_cast<mjtNum>(0.2354957926775919),
+  };
+  constexpr mjtNum warmstart[] = {
+      static_cast<mjtNum>(-60.626062350343446),
+      static_cast<mjtNum>(33.49921712874748),
+      static_cast<mjtNum>(-60.95025626816017),
+  };
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+
+  auto solve = [&](mjtNum qvel2) {
+    MjDataPtr data = MakeData(model);
+    mju_copy(data->qpos, qpos, model->nq);
+    mju_copy(data->qvel, qvel, model->nv);
+    mju_copy(data->ctrl, ctrl, model->nu);
+    mju_copy(data->qacc_warmstart, warmstart, model->nv);
+    data->qvel[2] = qvel2;
+    mj_forward(model.get(), data.get());
+    return data;
+  };
+
+  MjDataPtr data = solve(qvel[2]);
+  MjDataPtr nudged = solve(std::nextafter(qvel[2], mjMAXVAL));
+  for (int i = 0; i < model->nv; i++) {
+    EXPECT_NEAR(nudged->qacc[i], data->qacc[i], MjTol(1e-13, 2e-4))
+        << "dof " << i;
+  }
+}
+
+// The same frictionloss structure in a stiffer chain puts a Newton step back
+// from the first trial point onto alpha = 0, a Newton step in the bracket onto
+// an evaluated end, or a secant step onto the bracket midpoint, up to errors
+// that the ill-conditioned Newton step amplifies far beyond a few ulps. None of
+// these near ties may decide the result.
+TEST_F(SolverTest, NewtonLineSearchNearTiesDoNotDependOnRounding) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0" integrator="implicitfast"
+            iterations="3" ls_iterations="5" tolerance="1e-8"/>
+    <default>
+      <joint armature="4e-5" damping="0.01" frictionloss="0.01"/>
+      <geom type="capsule" size="0.008" contype="0" conaffinity="0"/>
+      <position kp="200" kv="2"/>
+    </default>
+    <worldbody>
+      <body>
+        <joint name="j0" axis="1 0 0"/>
+        <geom fromto="0 0 0 0 0 0.03"/>
+        <body pos="0 0 0.03">
+          <joint name="j1" axis="0 1 0"/>
+          <geom fromto="0 0 0 0 0 0.03"/>
+          <body pos="0 0 0.03">
+            <joint name="j2" axis="0 1 0"/>
+            <geom fromto="0 0 0 0 0 0.03"/>
+            <body pos="0 0 0.03">
+              <joint name="j3" axis="1 0 0"/>
+              <geom fromto="0 0 0 0 0 0.03"/>
+            </body>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+    <actuator>
+      <position joint="j0"/>
+      <position joint="j1"/>
+      <position joint="j2"/>
+      <position joint="j3"/>
+    </actuator>
+  </mujoco>
+  )";
+
+  struct State {
+    double qpos[4], qvel[4], ctrl[4], warmstart[4];
+    int dof;  // qvel entry moved by one ulp
+  };
+  constexpr State kStates[] = {
+      // Newton step back onto alpha = 0 in the overshoot loop
+      {{1.0119395458916849, -0.013653267582358224, -0.066805846870077151,
+        0.76391593737075536},
+       {-0.00030357513779962061, 1.5093304900623099, -1.4507850127678672,
+        -1.4999998283779739},
+       {1.0119376726672014, 0.0014530654026853815, -0.078426872498037703,
+        0.74879096547476598},
+       {0.098497836128427885, -401.79293810491845, 1964.8936815019483,
+        1.4923069615850864},
+       1},
+      // Newton step onto an evaluated bracket end
+      {{0.22093592862537356, -0.13507242095715499, 0.68333729588417302,
+        0.031474317637833107},
+       {1.5004646911577333, 0.00021270736817016698, 1.4999977367620441,
+        1.3517234995032441},
+       {0.23605946044722695, -0.13507271876907834, 0.69846264135792779,
+        0.042289650041749782},
+       {507.69411679762999, -0.56448391159802824, -0.51382676296650232,
+        -7140.6271317421788},
+       0},
+      // secant step onto the bracket midpoint
+      {{0.30762522058244751, 0.30390146802407125, 0.69847818781501769,
+        0.12485820520509794},
+       {1.500118973300189, 1.4999877534065247, 1.499991850651893,
+        -0.16731035855602142},
+       {0.32266417061175756, 0.3190265251847072, 0.71360358994190254,
+        0.12356557788120948},
+       {-162.15638652826885, 7.836669773469227, -2.2609518499536563,
+        2005.7532462485631},
+       0},
+  };
+
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+
+  auto solve = [&](const State& state, int ulps) {
+    MjDataPtr data = MakeData(model);
+    for (int i = 0; i < model->nv; i++) {
+      data->qpos[i] = state.qpos[i];
+      data->qvel[i] = state.qvel[i];
+      data->ctrl[i] = state.ctrl[i];
+      data->qacc_warmstart[i] = state.warmstart[i];
+    }
+    if (ulps) {
+      data->qvel[state.dof] =
+          std::nextafter(data->qvel[state.dof], ulps*mjMAXVAL);
+    }
+    mj_forward(model.get(), data.get());
+    return data;
+  };
+
+  for (int s = 0; s < 3; s++) {
+    MjDataPtr data = solve(kStates[s], 0);
+    for (int ulps : {-1, 1}) {
+      MjDataPtr nudged = solve(kStates[s], ulps);
+      for (int i = 0; i < model->nv; i++) {
+        EXPECT_NEAR(nudged->qacc[i], data->qacc[i], MjTol(1e-10, 5e-2))
+            << "state " << s << ", " << ulps << " ulp, dof " << i;
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco
