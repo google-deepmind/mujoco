@@ -215,6 +215,24 @@ class MinimizeTest(absltest.TestCase):
     expected_x = np.ones(20)
     np.testing.assert_array_almost_equal(x, expected_x)
 
+  def test_trial_point_respects_bounds(self) -> None:
+    for sign in (-1, 1):
+      lo, hi = sorted((sign * 0.1, sign * 2.0))
+
+      def residual(x):
+        self.assertGreaterEqual(x.item(), lo)
+        self.assertLessEqual(x.item(), hi)
+        return x + sign
+
+      x, _ = minimize.least_squares(
+          np.array([float(sign)]),
+          residual,
+          bounds=(np.array([lo]), np.array([hi])),
+          jacobian=lambda x, r: np.ones((1, 1)),
+          verbose=0,
+      )
+      self.assertAlmostEqual(x.item(), sign * 0.1)
+
   def test_bounds(self) -> None:
     def residual(x):
       return np.stack([1 - x[0, :], 10 * (x[1, :] - x[0, :] ** 2)])
