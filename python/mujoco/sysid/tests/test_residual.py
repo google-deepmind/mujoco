@@ -14,6 +14,8 @@
 # ==============================================================================
 """Tests for residual functions."""
 
+import pickle
+
 import mujoco
 from mujoco import rollout
 from mujoco import sysid
@@ -127,6 +129,47 @@ def test_save_results_can_request_all_signals(gain_problem, tmp_path):
   ):
     assert (tmp_path / name).is_file()
   assert residual_fn(result.x, opt_params)[1][0][0].data.shape[1] == 1
+
+
+@pytest.mark.parametrize("gain", [1.0, 1.5])
+def test_reporting_all_signals_preserves_selected_residual(gain_problem, gain):
+  sequence, params, residual_fn = gain_problem
+  # An unselected channel must not contribute to the fitted objective, even
+  # when its prediction is requested for the report.
+  sequence.measured_rollout[0].sensordata.data[:, 1] += 20.0
+  x = np.array([gain])
+  selected = residual_fn(x, params, return_pred_all=False)
+  all_signals = residual_fn(x, params, return_pred_all=True)
+
+  np.testing.assert_array_equal(all_signals[0], selected[0])
+  assert selected[1][0][0].data.shape[1] == 1
+  assert all_signals[1][0][0].data.shape[1] == 2
+  assert all_signals[2][0][0].data.shape[1] == 2
+
+
+def test_saved_intervals_use_only_fitted_sensors(gain_problem, tmp_path):
+  sequence, params, residual_fn = gain_problem
+  measured = sequence.measured_rollout[0].sensordata.data
+  measured[:, 0] += np.linspace(-0.01, 0.01, len(measured))
+  measured[:, 1] += 20.0
+  optimized, result = sysid.optimize(
+      params, residual_fn, optimizer="scipy", verbose=False, max_iters=20
+  )
+  selected_residual, _, _ = residual_fn(result.x, optimized)
+  expected_covariance, expected_intervals = sysid.calculate_intervals(
+      selected_residual, result.jac
+  )
+
+  sysid.save_results(
+      tmp_path, [sequence], params, optimized, result, residual_fn
+  )
+
+  with (tmp_path / "confidence.pkl").open("rb") as handle:
+    confidence = pickle.load(handle)
+  assert np.all(np.isfinite(expected_intervals))
+  assert np.all(expected_intervals > 0)
+  np.testing.assert_allclose(confidence["cov"], expected_covariance)
+  np.testing.assert_allclose(confidence["intervals"], expected_intervals)
 
 
 def test_construct_ts_from_defaults_reordered_and_subset_sensors():

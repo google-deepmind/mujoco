@@ -243,7 +243,8 @@ class SignalTransform:
       sensordata_predicted: Predicted sensor TimeSeries from rollout.
       sensordata_measured: Measured sensor TimeSeries (ground truth).
       model: MuJoCo model for sensor metadata lookup.
-      return_pred_all: Whether to return all predicted signals.
+      return_pred_all: Whether to return all predicted and measured signals.
+        The residual always includes only the enabled sensors.
       state: Unused; part of the ModifyResidualFn signature.
       sensor_weights: Per-sensor weighting for the residual.
 
@@ -298,16 +299,17 @@ class SignalTransform:
       res = signal_modifier.normalize_residual(res, sensordata_measured.data)
 
     # 7. Slice to enabled sensors.
-    if not return_pred_all and self._enabled_sensors is not None:
+    if self._enabled_sensors is not None:
       indices = signal_modifier.get_sensor_indices(model, self._enabled_sensors)
-      sensordata_predicted = timeseries.TimeSeries(
-          sensordata_predicted.times,
-          sensordata_predicted.data[:, indices],
-      )
-      sensordata_measured = timeseries.TimeSeries(
-          sensordata_measured.times,
-          sensordata_measured.data[:, indices],
-      )
       res = res[:, indices]
+      if not return_pred_all:
+        sensordata_predicted = timeseries.TimeSeries(
+            sensordata_predicted.times,
+            sensordata_predicted.data[:, indices],
+        )
+        sensordata_measured = timeseries.TimeSeries(
+            sensordata_measured.times,
+            sensordata_measured.data[:, indices],
+        )
 
     return res, sensordata_predicted, sensordata_measured
