@@ -7805,6 +7805,17 @@ the child body, and the force points from the child towards the parent. The comp
 forces acting on the system, including contacts as well as external perturbations. Using this sensor often requires
 creating a dummy body welded to its parent (i.e., having no joint elements).
 
+The measurement is a body-parent interaction force, rather than a contact force localized to the site's volume.
+Multiple force sensors on the same body measure the same force, expressed in their respective site frames. To model
+separate load cells, place each on its own child body and arrange the geoms so that the intended loads pass through
+those bodies. To compare or sum the readings, first rotate each force vector into a common frame, for example using
+the corresponding :ref:`mjData` field ``site_xmat``. A force sensor on the common parent also includes the parent's own
+inertial and external force contributions, so its reading need not equal the sum of its children's readings.
+
+For a single-axis load cell, use the component along the measurement axis; parallel single-axis cells alone cannot
+recover an arbitrary three-dimensional force vector. For a sensor measuring the sum of normal contact forces within
+a site volume, use :ref:`touch <sensor-touch>`.
+
 The presence of this sensor in a model triggers a call to :ref:`mj_rnePostConstraint` during sensor computation.
 
 .. _sensor-force-name:
