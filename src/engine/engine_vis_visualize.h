@@ -47,11 +47,8 @@ MJAPI void mjv_addGeoms(const mjModel* m, mjData* d, const mjvOption* opt,
 // make list of lights only
 MJAPI void mjv_makeLights(const mjModel* m, const mjData* d, mjvScene* scn);
 
-// update camera only
-MJAPI void mjv_updateCamera(const mjModel* m, const mjData* d, mjvCamera* cam, mjvScene* scn);
-
 // update visible flexes only
-MJAPI void mjv_updateActiveFlex(const mjModel* m, mjData* d, mjvScene* scn, const mjvOption* opt);
+void mjv_updateActiveFlex(const mjModel* m, mjData* d, mjvScene* scn, const mjvOption* opt);
 
 // update skins only
 MJAPI void mjv_updateSkin(const mjModel* m, const mjData* d, mjvScene* scn);
@@ -59,18 +56,6 @@ MJAPI void mjv_updateSkin(const mjModel* m, const mjData* d, mjvScene* scn);
 // update visible skins only
 MJAPI void mjv_updateActiveSkin(const mjModel* m, const mjData* d, mjvScene* scn,
                                 const mjvOption* opt);
-
-// computes the camera position, forward, up, and right vectors
-MJAPI void mjv_cameraFrame(mjtNum headpos[3], mjtNum forward[3], mjtNum up[3], mjtNum right[3],
-                           const mjData* d, const mjvCamera* cam);
-
-// computes the camera frustums, i.e. vertical, horizontal, and clip planes
-MJAPI void mjv_cameraFrustum(float zver[2], float zhor[2], float zclip[2],  const mjModel* m,
-                             const mjvCamera* cam);
-
-// moves the eye of an orthographic free or tracking camera behind the model, extends zfar to match
-void mjv_orthographicEye(mjtNum headpos[3], float zclip[2], const mjModel* m,
-                         const mjtNum lookat[3], const mjtNum forward[3]);
 
 // determines if tendon should be rendered as a catenary curve and, if so, computes its length
 MJAPI int mjv_isCatenary(const mjModel* m, const mjData* d, int i, mjtNum* length);

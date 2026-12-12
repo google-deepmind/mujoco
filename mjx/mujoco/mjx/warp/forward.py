@@ -14,6 +14,7 @@
 # ==============================================================================
 
 """DO NOT EDIT. This file is auto-generated."""
+
 import dataclasses
 import functools
 import jax
@@ -22,7 +23,6 @@ from mujoco.mjx.warp import ffi
 import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
-
 
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
@@ -135,7 +135,7 @@ def _forward_shim(
     cam_projection: wp.array[int],
     cam_quat: wp.array2d[wp.quat],
     cam_resolution: wp.array[wp.vec2i],
-    cam_sensorsize: wp.array[wp.vec2],
+    cam_sensorsize: wp.array2d[wp.vec2],
     cam_targetbodyid: wp.array[int],
     dof_armature: wp.array2d[float],
     dof_bodyid: wp.array[int],
@@ -144,18 +144,12 @@ def _forward_shim(
     dof_frictionloss: wp.array2d[float],
     dof_invweight0: wp.array2d[float],
     dof_jntid: wp.array[int],
-    dof_length: wp.array[float],
+    dof_length: wp.array2d[float],
     dof_parentid: wp.array[int],
     dof_solimp: wp.array2d[mjwp_types.vec5],
     dof_solref: wp.array2d[wp.vec2],
     dof_subtreenum: wp.array[int],
     dof_treeid: wp.array[int],
-    efm0_L: wp.array[float],
-    efm0_L_colind: wp.array[int],
-    efm0_L_rowadr: wp.array[int],
-    efm0_L_rownnz: wp.array[int],
-    efm0_active: bool,
-    efm0_dofid: wp.array[int],
     efm_BT_adr: wp.array[int],
     efm_BT_off: wp.array[int],
     efm_BT_row: wp.array[int],
@@ -172,10 +166,14 @@ def _forward_shim(
     efm_chol_active: bool,
     efm_con_max_dof: int,
     efm_con_stride: int,
+    efm_dof2blk: wp.array[int],
     efm_dofid: wp.array[int],
     efm_general_csr: bool,
     efm_max_chain: int,
     efm_prec_exact: bool,
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_tree_row_off: int,
     eq_connect_adr: wp.array[int],
     eq_data: wp.array2d[mjwp_types.vec12],
     eq_flex_adr: wp.array[int],
@@ -190,12 +188,22 @@ def _forward_shim(
     eq_type: wp.array[int],
     eq_wld_adr: wp.array[int],
     flex_activelayers: wp.array[int],
-    flex_bend_interp_map: wp.array[wp.vec2i],
     flex_bending: wp.array[float],
     flex_bendingadr: wp.array[int],
     flex_bvh_tree: tuple[wp.array[int], ...],
     flex_bvhadr: wp.array[int],
     flex_bvhflexid: wp.array[int],
+    flex_cageedge: wp.array[wp.vec2i],
+    flex_cageedgeadr: wp.array[int],
+    flex_cageedgeflap: wp.array[wp.vec2i],
+    flex_cageedgelen0: wp.array[float],
+    flex_cageedgenum: wp.array[int],
+    flex_cageelem: wp.array[wp.vec3i],
+    flex_cageelemadr: wp.array[int],
+    flex_cageelemedge: wp.array[wp.vec3i],
+    flex_cageelemflexid: wp.array[int],
+    flex_cageelemnum: wp.array[int],
+    flex_cagevertadr: wp.array[int],
     flex_cell_map: wp.array[wp.vec4i],
     flex_celladr: wp.array[int],
     flex_cellempty: wp.array[bool],
@@ -226,9 +234,6 @@ def _forward_shim(
     flex_elemflexid: wp.array[int],
     flex_elemlayer: wp.array[int],
     flex_elemnum: wp.array[int],
-    flex_face: wp.array2d[int],
-    flex_face_map: wp.array[wp.vec2i],
-    flex_faceadr: wp.array[int],
     flex_friction: wp.array[wp.vec3],
     flex_gap: wp.array[float],
     flex_interp: wp.array[int],
@@ -272,7 +277,9 @@ def _forward_shim(
     flex_vertbodyid: wp.array[int],
     flex_vertcell: wp.array[int],
     flex_vertflexid: wp.array[int],
+    flex_vertnode: wp.array[wp.vec4i],
     flex_vertnum: wp.array[int],
+    flex_vertweight: wp.array[wp.vec4],
     flexedge_J_colind: wp.array[int],
     flexedge_J_rowadr: wp.array[int],
     flexedge_J_rownnz: wp.array[int],
@@ -295,7 +302,7 @@ def _forward_shim(
     geom_condim: wp.array[int],
     geom_contype: wp.array[int],
     geom_dataid: wp.array2d[int],
-    geom_fluid: wp.array2d[float],
+    geom_fluid: wp.array3d[float],
     geom_friction: wp.array2d[wp.vec3],
     geom_gap: wp.array2d[float],
     geom_group: wp.array[int],
@@ -368,10 +375,17 @@ def _forward_shim(
     max_efc_J_rownnz: int,
     max_ten_J_rownnz: int,
     max_wrap_chain: int,
+    mesh_extrema: wp.array2d[int],
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_id: wp.array[wp.vec4i],
+    mesh_hulledge_vert: wp.array[mjwp_types.vec12],
+    mesh_hullvert_max: int,
+    mesh_hullvert_p75: int,
+    mesh_hullvertadr: wp.array[int],
     mesh_normal: wp.array[wp.vec3],
     mesh_normaladr: wp.array[int],
     mesh_normalnum: wp.array[int],
@@ -401,16 +415,16 @@ def _forward_shim(
     nbvhdynamic: int,
     nbvhstatic: int,
     ncam: int,
-    nefm0dof: int,
     nefmK: int,
     nefmL: int,
+    nefm_tree_blk: int,
+    nefm_tree_val: int,
     nefmdof: int,
     neq: int,
     nflex: int,
-    nflexbend_interp: int,
+    nflexcageelem: int,
     nflexedge: int,
     nflexelem: int,
-    nflexface: int,
     nflexintcell: int,
     nflexnode: int,
     nflexrodedge: int,
@@ -472,7 +486,7 @@ def _forward_shim(
     sensor_contact_acc_adr: wp.array[int],
     sensor_contact_pos_adr: wp.array[int],
     sensor_contact_vel_adr: wp.array[int],
-    sensor_cutoff: wp.array[float],
+    sensor_cutoff: wp.array2d[float],
     sensor_datatype: wp.array[int],
     sensor_delay: wp.array2d[float],
     sensor_dim: wp.array[int],
@@ -504,7 +518,7 @@ def _forward_shim(
     site_bodyid: wp.array[int],
     site_pos: wp.array2d[wp.vec3],
     site_quat: wp.array2d[wp.quat],
-    site_size: wp.array[wp.vec3],
+    site_size: wp.array2d[wp.vec3],
     site_type: wp.array[int],
     taxel_sensorid: wp.array[int],
     taxel_vertadr: wp.array[int],
@@ -538,6 +552,8 @@ def _forward_shim(
     tendon_solref_lim: wp.array2d[wp.vec2],
     tendon_stiffness: wp.array2d[float],
     tendon_stiffnesspoly: wp.array2d[wp.vec2],
+    tendon_treeid: wp.array[wp.vec2i],
+    tendon_treenum: wp.array[int],
     tendon_type: wp.array[int],
     tree_dofadr: wp.array[int],
     tree_dofnum: wp.array[int],
@@ -549,7 +565,7 @@ def _forward_shim(
     wrap_jnt_adr: wp.array[int],
     wrap_objid: wp.array[int],
     wrap_prm: wp.array2d[float],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     wrap_site_pair_adr: wp.array[int],
     wrap_site_pair_lca: wp.array[int],
     wrap_type: wp.array[int],
@@ -639,8 +655,6 @@ def _forward_shim(
     efm_ts: wp.array2d[float],
     energy: wp.array[wp.vec2],
     eq_active: wp.array2d[bool],
-    face_quat: wp.array2d[wp.quat],
-    face_xpos: wp.array3d[wp.vec3],
     flex_aabb_max: wp.array2d[wp.vec3],
     flex_aabb_min: wp.array2d[wp.vec3],
     flex_hessian_valid: wp.array2d[bool],
@@ -893,12 +907,6 @@ def _forward_shim(
   _m.dof_solref = dof_solref
   _m.dof_subtreenum = dof_subtreenum
   _m.dof_treeid = dof_treeid
-  _m.efm0_L = efm0_L
-  _m.efm0_L_colind = efm0_L_colind
-  _m.efm0_L_rowadr = efm0_L_rowadr
-  _m.efm0_L_rownnz = efm0_L_rownnz
-  _m.efm0_active = efm0_active
-  _m.efm0_dofid = efm0_dofid
   _m.efm_BT_adr = efm_BT_adr
   _m.efm_BT_off = efm_BT_off
   _m.efm_BT_row = efm_BT_row
@@ -915,10 +923,14 @@ def _forward_shim(
   _m.efm_chol_active = efm_chol_active
   _m.efm_con_max_dof = efm_con_max_dof
   _m.efm_con_stride = efm_con_stride
+  _m.efm_dof2blk = efm_dof2blk
   _m.efm_dofid = efm_dofid
   _m.efm_general_csr = efm_general_csr
   _m.efm_max_chain = efm_max_chain
   _m.efm_prec_exact = efm_prec_exact
+  _m.efm_tree_id = efm_tree_id
+  _m.efm_tree_off = efm_tree_off
+  _m.efm_tree_row_off = efm_tree_row_off
   _m.eq_connect_adr = eq_connect_adr
   _m.eq_data = eq_data
   _m.eq_flex_adr = eq_flex_adr
@@ -933,12 +945,22 @@ def _forward_shim(
   _m.eq_type = eq_type
   _m.eq_wld_adr = eq_wld_adr
   _m.flex_activelayers = flex_activelayers
-  _m.flex_bend_interp_map = flex_bend_interp_map
   _m.flex_bending = flex_bending
   _m.flex_bendingadr = flex_bendingadr
   _m.flex_bvh_tree = flex_bvh_tree
   _m.flex_bvhadr = flex_bvhadr
   _m.flex_bvhflexid = flex_bvhflexid
+  _m.flex_cageedge = flex_cageedge
+  _m.flex_cageedgeadr = flex_cageedgeadr
+  _m.flex_cageedgeflap = flex_cageedgeflap
+  _m.flex_cageedgelen0 = flex_cageedgelen0
+  _m.flex_cageedgenum = flex_cageedgenum
+  _m.flex_cageelem = flex_cageelem
+  _m.flex_cageelemadr = flex_cageelemadr
+  _m.flex_cageelemedge = flex_cageelemedge
+  _m.flex_cageelemflexid = flex_cageelemflexid
+  _m.flex_cageelemnum = flex_cageelemnum
+  _m.flex_cagevertadr = flex_cagevertadr
   _m.flex_cell_map = flex_cell_map
   _m.flex_celladr = flex_celladr
   _m.flex_cellempty = flex_cellempty
@@ -969,9 +991,6 @@ def _forward_shim(
   _m.flex_elemflexid = flex_elemflexid
   _m.flex_elemlayer = flex_elemlayer
   _m.flex_elemnum = flex_elemnum
-  _m.flex_face = flex_face
-  _m.flex_face_map = flex_face_map
-  _m.flex_faceadr = flex_faceadr
   _m.flex_friction = flex_friction
   _m.flex_gap = flex_gap
   _m.flex_interp = flex_interp
@@ -1015,7 +1034,9 @@ def _forward_shim(
   _m.flex_vertbodyid = flex_vertbodyid
   _m.flex_vertcell = flex_vertcell
   _m.flex_vertflexid = flex_vertflexid
+  _m.flex_vertnode = flex_vertnode
   _m.flex_vertnum = flex_vertnum
+  _m.flex_vertweight = flex_vertweight
   _m.flexedge_J_colind = flexedge_J_colind
   _m.flexedge_J_rowadr = flexedge_J_rowadr
   _m.flexedge_J_rownnz = flexedge_J_rownnz
@@ -1111,10 +1132,17 @@ def _forward_shim(
   _m.max_efc_J_rownnz = max_efc_J_rownnz
   _m.max_ten_J_rownnz = max_ten_J_rownnz
   _m.max_wrap_chain = max_wrap_chain
+  _m.mesh_extrema = mesh_extrema
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
   _m.mesh_graphadr = mesh_graphadr
+  _m.mesh_hullblk = mesh_hullblk
+  _m.mesh_hulledge_id = mesh_hulledge_id
+  _m.mesh_hulledge_vert = mesh_hulledge_vert
+  _m.mesh_hullvert_max = mesh_hullvert_max
+  _m.mesh_hullvert_p75 = mesh_hullvert_p75
+  _m.mesh_hullvertadr = mesh_hullvertadr
   _m.mesh_normal = mesh_normal
   _m.mesh_normaladr = mesh_normaladr
   _m.mesh_normalnum = mesh_normalnum
@@ -1144,16 +1172,16 @@ def _forward_shim(
   _m.nbvhdynamic = nbvhdynamic
   _m.nbvhstatic = nbvhstatic
   _m.ncam = ncam
-  _m.nefm0dof = nefm0dof
   _m.nefmK = nefmK
   _m.nefmL = nefmL
+  _m.nefm_tree_blk = nefm_tree_blk
+  _m.nefm_tree_val = nefm_tree_val
   _m.nefmdof = nefmdof
   _m.neq = neq
   _m.nflex = nflex
-  _m.nflexbend_interp = nflexbend_interp
+  _m.nflexcageelem = nflexcageelem
   _m.nflexedge = nflexedge
   _m.nflexelem = nflexelem
-  _m.nflexface = nflexface
   _m.nflexintcell = nflexintcell
   _m.nflexnode = nflexnode
   _m.nflexrodedge = nflexrodedge
@@ -1314,6 +1342,8 @@ def _forward_shim(
   _m.tendon_solref_lim = tendon_solref_lim
   _m.tendon_stiffness = tendon_stiffness
   _m.tendon_stiffnesspoly = tendon_stiffnesspoly
+  _m.tendon_treeid = tendon_treeid
+  _m.tendon_treenum = tendon_treenum
   _m.tendon_type = tendon_type
   _m.tree_dofadr = tree_dofadr
   _m.tree_dofnum = tree_dofnum
@@ -1325,7 +1355,7 @@ def _forward_shim(
   _m.wrap_jnt_adr = wrap_jnt_adr
   _m.wrap_objid = wrap_objid
   _m.wrap_prm = wrap_prm
-  _m.wrap_pulley_scale = wrap_pulley_scale
+  _m.wrap_pulley_adr = wrap_pulley_adr
   _m.wrap_site_pair_adr = wrap_site_pair_adr
   _m.wrap_site_pair_lca = wrap_site_pair_lca
   _m.wrap_type = wrap_type
@@ -1413,8 +1443,6 @@ def _forward_shim(
   _d.efm_ts = efm_ts
   _d.energy = energy
   _d.eq_active = eq_active
-  _d.face_quat = face_quat
-  _d.face_xpos = face_xpos
   _d.flex_aabb_max = flex_aabb_max
   _d.flex_aabb_min = flex_aabb_min
   _d.flex_hessian_valid = flex_hessian_valid
@@ -1573,8 +1601,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       'efm_fluid': d._impl.efm_fluid.shape,
       'efm_ts': d._impl.efm_ts.shape,
       'energy': d._impl.energy.shape,
-      'face_quat': d._impl.face_quat.shape,
-      'face_xpos': d._impl.face_xpos.shape,
       'flex_aabb_max': d._impl.flex_aabb_max.shape,
       'flex_aabb_min': d._impl.flex_aabb_min.shape,
       'flex_rod_chain_ok': d._impl.flex_rod_chain_ok.shape,
@@ -1714,7 +1740,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
   }
   jf = ffi.jax_callable_variadic_tuple(
       _forward_shim,
-      num_outputs=177,
+      num_outputs=175,
       output_dims=output_dims,
       vmap_method=None,
       in_out_argnames=set([
@@ -1757,8 +1783,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'efm_fluid',
           'efm_ts',
           'energy',
-          'face_quat',
-          'face_xpos',
           'flex_aabb_max',
           'flex_aabb_min',
           'flex_rod_chain_ok',
@@ -1942,6 +1966,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'cam_pos0',
           'cam_poscom0',
           'cam_quat',
+          'cam_sensorsize',
           'cam_xmat',
           'cam_xpos',
           'cdof',
@@ -1987,6 +2012,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'dof_invweight0',
           'dof_island',
           'dof_islandid',
+          'dof_length',
           'dof_solimp',
           'dof_solref',
           'efc__D',
@@ -2023,8 +2049,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'eq_data',
           'eq_solimp',
           'eq_solref',
-          'face_quat',
-          'face_xpos',
           'flex_aabb_max',
           'flex_aabb_min',
           'flex_hessian_valid',
@@ -2052,6 +2076,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'flexvert_xpos',
           'geom_aabb',
           'geom_adhesion',
+          'geom_fluid',
           'geom_friction',
           'geom_gap',
           'geom_margin',
@@ -2156,6 +2181,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'qpos0',
           'qpos_spring',
           'qvel',
+          'sensor_cutoff',
           'sensor_delay',
           'sensor_history',
           'sensor_historyadr',
@@ -2163,6 +2189,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'sensordata',
           'site_pos',
           'site_quat',
+          'site_size',
           'site_xpos',
           'site_xquat',
           'solver_niter',
@@ -2195,6 +2222,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'tree_awake',
           'tree_island',
           'wrap_obj',
+          'wrap_prm',
           'wrap_xpos',
           'xanchor',
           'xaxis',
@@ -2283,8 +2311,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'efm_fluid',
           'efm_ts',
           'energy',
-          'face_quat',
-          'face_xpos',
           'flex_aabb_max',
           'flex_aabb_min',
           'flex_rod_chain_ok',
@@ -2490,12 +2516,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.dof_solref,
       m._impl.dof_subtreenum,
       m.dof_treeid,
-      m._impl.efm0_L,
-      m._impl.efm0_L_colind,
-      m._impl.efm0_L_rowadr,
-      m._impl.efm0_L_rownnz,
-      m._impl.efm0_active,
-      m._impl.efm0_dofid,
       m._impl.efm_BT_adr,
       m._impl.efm_BT_off,
       m._impl.efm_BT_row,
@@ -2512,10 +2532,14 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.efm_chol_active,
       m._impl.efm_con_max_dof,
       m._impl.efm_con_stride,
+      m._impl.efm_dof2blk,
       m._impl.efm_dofid,
       m._impl.efm_general_csr,
       m._impl.efm_max_chain,
       m._impl.efm_prec_exact,
+      m._impl.efm_tree_id,
+      m._impl.efm_tree_off,
+      m._impl.efm_tree_row_off,
       m._impl.eq_connect_adr,
       m.eq_data,
       m._impl.eq_flex_adr,
@@ -2530,12 +2554,22 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.eq_type,
       m._impl.eq_wld_adr,
       m._impl.flex_activelayers,
-      m._impl.flex_bend_interp_map,
       m._impl.flex_bending,
       m._impl.flex_bendingadr,
       m._impl.flex_bvh_tree,
       m._impl.flex_bvhadr,
       m._impl.flex_bvhflexid,
+      m._impl.flex_cageedge,
+      m._impl.flex_cageedgeadr,
+      m._impl.flex_cageedgeflap,
+      m._impl.flex_cageedgelen0,
+      m._impl.flex_cageedgenum,
+      m._impl.flex_cageelem,
+      m._impl.flex_cageelemadr,
+      m._impl.flex_cageelemedge,
+      m._impl.flex_cageelemflexid,
+      m._impl.flex_cageelemnum,
+      m._impl.flex_cagevertadr,
       m._impl.flex_cell_map,
       m._impl.flex_celladr,
       m._impl.flex_cellempty,
@@ -2566,9 +2600,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_elemflexid,
       m._impl.flex_elemlayer,
       m._impl.flex_elemnum,
-      m._impl.flex_face,
-      m._impl.flex_face_map,
-      m._impl.flex_faceadr,
       m._impl.flex_friction,
       m._impl.flex_gap,
       m.flex_interp,
@@ -2612,7 +2643,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_vertbodyid,
       m._impl.flex_vertcell,
       m._impl.flex_vertflexid,
+      m._impl.flex_vertnode,
       m.flex_vertnum,
+      m._impl.flex_vertweight,
       m._impl.flexedge_J_colind,
       m._impl.flexedge_J_rowadr,
       m._impl.flexedge_J_rownnz,
@@ -2708,10 +2741,17 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.max_efc_J_rownnz,
       m._impl.max_ten_J_rownnz,
       m._impl.max_wrap_chain,
+      m._impl.mesh_extrema,
       m.mesh_face,
       m.mesh_faceadr,
       m.mesh_graph,
       m.mesh_graphadr,
+      m._impl.mesh_hullblk,
+      m._impl.mesh_hulledge_id,
+      m._impl.mesh_hulledge_vert,
+      m._impl.mesh_hullvert_max,
+      m._impl.mesh_hullvert_p75,
+      m._impl.mesh_hullvertadr,
       m.mesh_normal,
       m.mesh_normaladr,
       m.mesh_normalnum,
@@ -2741,16 +2781,16 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.nbvhdynamic,
       m._impl.nbvhstatic,
       m.ncam,
-      m._impl.nefm0dof,
       m._impl.nefmK,
       m._impl.nefmL,
+      m._impl.nefm_tree_blk,
+      m._impl.nefm_tree_val,
       m._impl.nefmdof,
       m.neq,
       m.nflex,
-      m._impl.nflexbend_interp,
+      m._impl.nflexcageelem,
       m._impl.nflexedge,
       m._impl.nflexelem,
-      m._impl.nflexface,
       m._impl.nflexintcell,
       m._impl.nflexnode,
       m._impl.nflexrodedge,
@@ -2878,6 +2918,8 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.tendon_solref_lim,
       m.tendon_stiffness,
       m.tendon_stiffnesspoly,
+      m._impl.tendon_treeid,
+      m._impl.tendon_treenum,
       m.tendon_type,
       m._impl.tree_dofadr,
       m._impl.tree_dofnum,
@@ -2888,8 +2930,8 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.wrap_geom_lca,
       m._impl.wrap_jnt_adr,
       m.wrap_objid,
-      jax.numpy.expand_dims(m.wrap_prm, 0),
-      m._impl.wrap_pulley_scale,
+      m.wrap_prm,
+      m._impl.wrap_pulley_adr,
       m._impl.wrap_site_pair_adr,
       m._impl.wrap_site_pair_lca,
       m.wrap_type,
@@ -2978,8 +3020,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       d._impl.efm_ts,
       d._impl.energy,
       d.eq_active,
-      d._impl.face_quat,
-      d._impl.face_xpos,
       d._impl.flex_aabb_max,
       d._impl.flex_aabb_min,
       d._impl.flex_hessian_valid,
@@ -3166,144 +3206,142 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       '_impl.efm_fluid': out[36],
       '_impl.efm_ts': out[37],
       '_impl.energy': out[38],
-      '_impl.face_quat': out[39],
-      '_impl.face_xpos': out[40],
-      '_impl.flex_aabb_max': out[41],
-      '_impl.flex_aabb_min': out[42],
-      '_impl.flex_rod_chain_ok': out[43],
-      '_impl.flex_rod_chain_valid': out[44],
-      '_impl.flex_rod_end_torque': out[45],
-      '_impl.flex_rod_frame0_loc': out[46],
-      '_impl.flex_rod_frame0_ref': out[47],
-      '_impl.flex_rod_ref_ok': out[48],
-      '_impl.flex_rod_tail_loc': out[49],
-      '_impl.flex_rodedge_frc': out[50],
-      '_impl.flex_rodedge_grad': out[51],
-      '_impl.flex_rodedge_ktheta': out[52],
-      '_impl.flex_rodedge_tridiag': out[53],
-      '_impl.flex_rodhinge_Wd': out[54],
-      '_impl.flex_rodhinge_Wk': out[55],
-      '_impl.flex_rodhinge_g': out[56],
-      '_impl.flex_rodhinge_om0': out[57],
-      '_impl.flexedge_J': out[58],
-      '_impl.flexedge_hessian': out[59],
-      '_impl.flexedge_length': out[60],
-      '_impl.flexedge_velocity': out[61],
-      '_impl.flexnode_xpos': out[62],
-      '_impl.flexvert_hessian': out[63],
-      '_impl.flexvert_xpos': out[64],
-      'geom_xpos': out[65],
-      '_impl.geom_xquat': out[66],
-      'history': out[67],
-      '_impl.island_dofadr': out[68],
-      '_impl.island_idofadr': out[69],
-      '_impl.island_iefcadr': out[70],
-      '_impl.island_ne': out[71],
-      '_impl.island_nefc': out[72],
-      '_impl.island_nf': out[73],
-      '_impl.island_nv': out[74],
-      '_impl.light_xdir': out[75],
-      '_impl.light_xpos': out[76],
-      '_impl.map_dof2idof': out[77],
-      '_impl.map_efc2iefc': out[78],
-      '_impl.map_idof2dof': out[79],
-      '_impl.map_iefc2efc': out[80],
-      '_impl.moment_colind': out[81],
-      '_impl.moment_rowadr': out[82],
-      '_impl.moment_rownnz': out[83],
-      '_impl.nacon': out[84],
-      '_impl.nbody_awake': out[85],
-      '_impl.ncdof': out[86],
-      '_impl.ncollision': out[87],
-      '_impl.ne': out[88],
-      '_impl.nefc': out[89],
-      '_impl.nf': out[90],
-      '_impl.nidof': out[91],
-      '_impl.nisland': out[92],
-      '_impl.nl': out[93],
-      '_impl.ntree_awake': out[94],
-      '_impl.nv_awake': out[95],
-      '_impl.overflow': out[96],
-      '_impl.qH': out[97],
-      '_impl.qHDiagInv': out[98],
-      '_impl.qHLD': out[99],
-      '_impl.qLD': out[100],
-      '_impl.qLDiagInv': out[101],
-      'qacc': out[102],
-      'qacc_smooth': out[103],
-      'qfrc_actuator': out[104],
-      '_impl.qfrc_adhesion': out[105],
-      'qfrc_bias': out[106],
-      'qfrc_constraint': out[107],
-      '_impl.qfrc_damper': out[108],
-      'qfrc_fluid': out[109],
-      'qfrc_gravcomp': out[110],
-      'qfrc_passive': out[111],
-      'qfrc_smooth': out[112],
-      '_impl.qfrc_spring': out[113],
-      'qvel': out[114],
-      'sensordata': out[115],
-      'site_xpos': out[116],
-      '_impl.site_xquat': out[117],
-      '_impl.solver_niter': out[118],
-      '_impl.subtree_angmom': out[119],
-      'subtree_com': out[120],
-      '_impl.subtree_linvel': out[121],
-      '_impl.ten_J': out[122],
-      'ten_length': out[123],
-      '_impl.ten_velocity': out[124],
-      '_impl.ten_wrapadr': out[125],
-      '_impl.ten_wrapnum': out[126],
-      '_impl.tree_asleep': out[127],
-      '_impl.tree_awake': out[128],
-      '_impl.tree_island': out[129],
-      '_impl.wrap_obj': out[130],
-      '_impl.wrap_xpos': out[131],
-      'xanchor': out[132],
-      'xaxis': out[133],
-      'xipos': out[134],
-      '_impl.xiquat': out[135],
-      'xpos': out[136],
-      'xquat': out[137],
-      '_impl.contact__adhesion': out[138],
-      '_impl.contact__dim': out[139],
-      '_impl.contact__dist': out[140],
-      '_impl.contact__efc_address': out[141],
-      '_impl.contact__elem': out[142],
-      '_impl.contact__flex': out[143],
-      '_impl.contact__frame': out[144],
-      '_impl.contact__friction': out[145],
-      '_impl.contact__geom': out[146],
-      '_impl.contact__geomcollisionid': out[147],
-      '_impl.contact__includemargin': out[148],
-      '_impl.contact__pos': out[149],
-      '_impl.contact__solimp': out[150],
-      '_impl.contact__solref': out[151],
-      '_impl.contact__solreffriction': out[152],
-      '_impl.contact__surfacevel': out[153],
-      '_impl.contact__type': out[154],
-      '_impl.contact__vert': out[155],
-      '_impl.contact__worldid': out[156],
-      '_impl.efc__D': out[157],
-      '_impl.efc__J': out[158],
-      '_impl.efc__J_colind': out[159],
-      '_impl.efc__J_rowadr': out[160],
-      '_impl.efc__J_rownnz': out[161],
-      '_impl.efc__Jqvel': out[162],
-      '_impl.efc__Ma': out[163],
-      '_impl.efc__aref': out[164],
-      '_impl.efc__force': out[165],
-      '_impl.efc__frictionloss': out[166],
-      '_impl.efc__id': out[167],
-      '_impl.efc__island': out[168],
-      '_impl.efc__jtdaj_adr': out[169],
-      '_impl.efc__jtdaj_nblock': out[170],
-      '_impl.efc__jtdaj_nrow': out[171],
-      '_impl.efc__margin': out[172],
-      '_impl.efc__pos': out[173],
-      '_impl.efc__state': out[174],
-      '_impl.efc__type': out[175],
-      '_impl.efc__vel': out[176],
+      '_impl.flex_aabb_max': out[39],
+      '_impl.flex_aabb_min': out[40],
+      '_impl.flex_rod_chain_ok': out[41],
+      '_impl.flex_rod_chain_valid': out[42],
+      '_impl.flex_rod_end_torque': out[43],
+      '_impl.flex_rod_frame0_loc': out[44],
+      '_impl.flex_rod_frame0_ref': out[45],
+      '_impl.flex_rod_ref_ok': out[46],
+      '_impl.flex_rod_tail_loc': out[47],
+      '_impl.flex_rodedge_frc': out[48],
+      '_impl.flex_rodedge_grad': out[49],
+      '_impl.flex_rodedge_ktheta': out[50],
+      '_impl.flex_rodedge_tridiag': out[51],
+      '_impl.flex_rodhinge_Wd': out[52],
+      '_impl.flex_rodhinge_Wk': out[53],
+      '_impl.flex_rodhinge_g': out[54],
+      '_impl.flex_rodhinge_om0': out[55],
+      '_impl.flexedge_J': out[56],
+      '_impl.flexedge_hessian': out[57],
+      '_impl.flexedge_length': out[58],
+      '_impl.flexedge_velocity': out[59],
+      '_impl.flexnode_xpos': out[60],
+      '_impl.flexvert_hessian': out[61],
+      '_impl.flexvert_xpos': out[62],
+      'geom_xpos': out[63],
+      '_impl.geom_xquat': out[64],
+      'history': out[65],
+      '_impl.island_dofadr': out[66],
+      '_impl.island_idofadr': out[67],
+      '_impl.island_iefcadr': out[68],
+      '_impl.island_ne': out[69],
+      '_impl.island_nefc': out[70],
+      '_impl.island_nf': out[71],
+      '_impl.island_nv': out[72],
+      '_impl.light_xdir': out[73],
+      '_impl.light_xpos': out[74],
+      '_impl.map_dof2idof': out[75],
+      '_impl.map_efc2iefc': out[76],
+      '_impl.map_idof2dof': out[77],
+      '_impl.map_iefc2efc': out[78],
+      '_impl.moment_colind': out[79],
+      '_impl.moment_rowadr': out[80],
+      '_impl.moment_rownnz': out[81],
+      '_impl.nacon': out[82],
+      '_impl.nbody_awake': out[83],
+      '_impl.ncdof': out[84],
+      '_impl.ncollision': out[85],
+      '_impl.ne': out[86],
+      '_impl.nefc': out[87],
+      '_impl.nf': out[88],
+      '_impl.nidof': out[89],
+      '_impl.nisland': out[90],
+      '_impl.nl': out[91],
+      '_impl.ntree_awake': out[92],
+      '_impl.nv_awake': out[93],
+      '_impl.overflow': out[94],
+      '_impl.qH': out[95],
+      '_impl.qHDiagInv': out[96],
+      '_impl.qHLD': out[97],
+      '_impl.qLD': out[98],
+      '_impl.qLDiagInv': out[99],
+      'qacc': out[100],
+      'qacc_smooth': out[101],
+      'qfrc_actuator': out[102],
+      '_impl.qfrc_adhesion': out[103],
+      'qfrc_bias': out[104],
+      'qfrc_constraint': out[105],
+      '_impl.qfrc_damper': out[106],
+      'qfrc_fluid': out[107],
+      'qfrc_gravcomp': out[108],
+      'qfrc_passive': out[109],
+      'qfrc_smooth': out[110],
+      '_impl.qfrc_spring': out[111],
+      'qvel': out[112],
+      'sensordata': out[113],
+      'site_xpos': out[114],
+      '_impl.site_xquat': out[115],
+      '_impl.solver_niter': out[116],
+      '_impl.subtree_angmom': out[117],
+      'subtree_com': out[118],
+      '_impl.subtree_linvel': out[119],
+      '_impl.ten_J': out[120],
+      'ten_length': out[121],
+      '_impl.ten_velocity': out[122],
+      '_impl.ten_wrapadr': out[123],
+      '_impl.ten_wrapnum': out[124],
+      '_impl.tree_asleep': out[125],
+      '_impl.tree_awake': out[126],
+      '_impl.tree_island': out[127],
+      '_impl.wrap_obj': out[128],
+      '_impl.wrap_xpos': out[129],
+      'xanchor': out[130],
+      'xaxis': out[131],
+      'xipos': out[132],
+      '_impl.xiquat': out[133],
+      'xpos': out[134],
+      'xquat': out[135],
+      '_impl.contact__adhesion': out[136],
+      '_impl.contact__dim': out[137],
+      '_impl.contact__dist': out[138],
+      '_impl.contact__efc_address': out[139],
+      '_impl.contact__elem': out[140],
+      '_impl.contact__flex': out[141],
+      '_impl.contact__frame': out[142],
+      '_impl.contact__friction': out[143],
+      '_impl.contact__geom': out[144],
+      '_impl.contact__geomcollisionid': out[145],
+      '_impl.contact__includemargin': out[146],
+      '_impl.contact__pos': out[147],
+      '_impl.contact__solimp': out[148],
+      '_impl.contact__solref': out[149],
+      '_impl.contact__solreffriction': out[150],
+      '_impl.contact__surfacevel': out[151],
+      '_impl.contact__type': out[152],
+      '_impl.contact__vert': out[153],
+      '_impl.contact__worldid': out[154],
+      '_impl.efc__D': out[155],
+      '_impl.efc__J': out[156],
+      '_impl.efc__J_colind': out[157],
+      '_impl.efc__J_rowadr': out[158],
+      '_impl.efc__J_rownnz': out[159],
+      '_impl.efc__Jqvel': out[160],
+      '_impl.efc__Ma': out[161],
+      '_impl.efc__aref': out[162],
+      '_impl.efc__force': out[163],
+      '_impl.efc__frictionloss': out[164],
+      '_impl.efc__id': out[165],
+      '_impl.efc__island': out[166],
+      '_impl.efc__jtdaj_adr': out[167],
+      '_impl.efc__jtdaj_nblock': out[168],
+      '_impl.efc__jtdaj_nrow': out[169],
+      '_impl.efc__margin': out[170],
+      '_impl.efc__pos': out[171],
+      '_impl.efc__state': out[172],
+      '_impl.efc__type': out[173],
+      '_impl.efc__vel': out[174],
   })
   return d
 
@@ -3319,7 +3357,6 @@ def forward(m: types.Model, d: types.Data):
 def forward_vmap(unused_axis_size, is_batched, m: types.Model, d: types.Data):
   d = forward(m, d)
   return d, is_batched[1]
-
 
 
 @ffi.format_args_for_warp
@@ -3417,7 +3454,7 @@ def _step_shim(
     cam_projection: wp.array[int],
     cam_quat: wp.array2d[wp.quat],
     cam_resolution: wp.array[wp.vec2i],
-    cam_sensorsize: wp.array[wp.vec2],
+    cam_sensorsize: wp.array2d[wp.vec2],
     cam_targetbodyid: wp.array[int],
     dof_armature: wp.array2d[float],
     dof_bodyid: wp.array[int],
@@ -3426,18 +3463,12 @@ def _step_shim(
     dof_frictionloss: wp.array2d[float],
     dof_invweight0: wp.array2d[float],
     dof_jntid: wp.array[int],
-    dof_length: wp.array[float],
+    dof_length: wp.array2d[float],
     dof_parentid: wp.array[int],
     dof_solimp: wp.array2d[mjwp_types.vec5],
     dof_solref: wp.array2d[wp.vec2],
     dof_subtreenum: wp.array[int],
     dof_treeid: wp.array[int],
-    efm0_L: wp.array[float],
-    efm0_L_colind: wp.array[int],
-    efm0_L_rowadr: wp.array[int],
-    efm0_L_rownnz: wp.array[int],
-    efm0_active: bool,
-    efm0_dofid: wp.array[int],
     efm_BT_adr: wp.array[int],
     efm_BT_off: wp.array[int],
     efm_BT_row: wp.array[int],
@@ -3454,10 +3485,14 @@ def _step_shim(
     efm_chol_active: bool,
     efm_con_max_dof: int,
     efm_con_stride: int,
+    efm_dof2blk: wp.array[int],
     efm_dofid: wp.array[int],
     efm_general_csr: bool,
     efm_max_chain: int,
     efm_prec_exact: bool,
+    efm_tree_id: wp.array[int],
+    efm_tree_off: wp.array[int],
+    efm_tree_row_off: int,
     eq_connect_adr: wp.array[int],
     eq_data: wp.array2d[mjwp_types.vec12],
     eq_flex_adr: wp.array[int],
@@ -3472,12 +3507,23 @@ def _step_shim(
     eq_type: wp.array[int],
     eq_wld_adr: wp.array[int],
     flex_activelayers: wp.array[int],
-    flex_bend_interp_map: wp.array[wp.vec2i],
     flex_bending: wp.array[float],
     flex_bendingadr: wp.array[int],
     flex_bvh_tree: tuple[wp.array[int], ...],
     flex_bvhadr: wp.array[int],
     flex_bvhflexid: wp.array[int],
+    flex_cageedge: wp.array[wp.vec2i],
+    flex_cageedgeadr: wp.array[int],
+    flex_cageedgeflap: wp.array[wp.vec2i],
+    flex_cageedgeflexid: wp.array[int],
+    flex_cageedgelen0: wp.array[float],
+    flex_cageedgenum: wp.array[int],
+    flex_cageelem: wp.array[wp.vec3i],
+    flex_cageelemadr: wp.array[int],
+    flex_cageelemedge: wp.array[wp.vec3i],
+    flex_cageelemflexid: wp.array[int],
+    flex_cageelemnum: wp.array[int],
+    flex_cagevertadr: wp.array[int],
     flex_cell_map: wp.array[wp.vec4i],
     flex_celladr: wp.array[int],
     flex_cellempty: wp.array[bool],
@@ -3508,9 +3554,6 @@ def _step_shim(
     flex_elemflexid: wp.array[int],
     flex_elemlayer: wp.array[int],
     flex_elemnum: wp.array[int],
-    flex_face: wp.array2d[int],
-    flex_face_map: wp.array[wp.vec2i],
-    flex_faceadr: wp.array[int],
     flex_friction: wp.array[wp.vec3],
     flex_gap: wp.array[float],
     flex_interp: wp.array[int],
@@ -3554,7 +3597,9 @@ def _step_shim(
     flex_vertbodyid: wp.array[int],
     flex_vertcell: wp.array[int],
     flex_vertflexid: wp.array[int],
+    flex_vertnode: wp.array[wp.vec4i],
     flex_vertnum: wp.array[int],
+    flex_vertweight: wp.array[wp.vec4],
     flex_yield: wp.array[wp.vec2],
     flexedge_J_colind: wp.array[int],
     flexedge_J_rowadr: wp.array[int],
@@ -3578,7 +3623,7 @@ def _step_shim(
     geom_condim: wp.array[int],
     geom_contype: wp.array[int],
     geom_dataid: wp.array2d[int],
-    geom_fluid: wp.array2d[float],
+    geom_fluid: wp.array3d[float],
     geom_friction: wp.array2d[wp.vec3],
     geom_gap: wp.array2d[float],
     geom_group: wp.array[int],
@@ -3655,10 +3700,17 @@ def _step_shim(
     max_efc_J_rownnz: int,
     max_ten_J_rownnz: int,
     max_wrap_chain: int,
+    mesh_extrema: wp.array2d[int],
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_id: wp.array[wp.vec4i],
+    mesh_hulledge_vert: wp.array[mjwp_types.vec12],
+    mesh_hullvert_max: int,
+    mesh_hullvert_p75: int,
+    mesh_hullvertadr: wp.array[int],
     mesh_normal: wp.array[wp.vec3],
     mesh_normaladr: wp.array[int],
     mesh_normalnum: wp.array[int],
@@ -3689,16 +3741,17 @@ def _step_shim(
     nbvhdynamic: int,
     nbvhstatic: int,
     ncam: int,
-    nefm0dof: int,
     nefmK: int,
     nefmL: int,
+    nefm_tree_blk: int,
+    nefm_tree_val: int,
     nefmdof: int,
     neq: int,
     nflex: int,
-    nflexbend_interp: int,
+    nflexcageedge: int,
+    nflexcageelem: int,
     nflexedge: int,
     nflexelem: int,
-    nflexface: int,
     nflexintcell: int,
     nflexnode: int,
     nflexrodedge: int,
@@ -3763,7 +3816,7 @@ def _step_shim(
     sensor_contact_acc_adr: wp.array[int],
     sensor_contact_pos_adr: wp.array[int],
     sensor_contact_vel_adr: wp.array[int],
-    sensor_cutoff: wp.array[float],
+    sensor_cutoff: wp.array2d[float],
     sensor_datatype: wp.array[int],
     sensor_delay: wp.array2d[float],
     sensor_dim: wp.array[int],
@@ -3795,7 +3848,7 @@ def _step_shim(
     site_bodyid: wp.array[int],
     site_pos: wp.array2d[wp.vec3],
     site_quat: wp.array2d[wp.quat],
-    site_size: wp.array[wp.vec3],
+    site_size: wp.array2d[wp.vec3],
     site_type: wp.array[int],
     taxel_sensorid: wp.array[int],
     taxel_vertadr: wp.array[int],
@@ -3830,6 +3883,8 @@ def _step_shim(
     tendon_springyield: wp.array2d[float],
     tendon_stiffness: wp.array2d[float],
     tendon_stiffnesspoly: wp.array2d[wp.vec2],
+    tendon_treeid: wp.array[wp.vec2i],
+    tendon_treenum: wp.array[int],
     tendon_type: wp.array[int],
     tree_dofadr: wp.array[int],
     tree_dofnum: wp.array[int],
@@ -3841,7 +3896,7 @@ def _step_shim(
     wrap_jnt_adr: wp.array[int],
     wrap_objid: wp.array[int],
     wrap_prm: wp.array2d[float],
-    wrap_pulley_scale: wp.array[float],
+    wrap_pulley_adr: wp.array[int],
     wrap_site_pair_adr: wp.array[int],
     wrap_site_pair_lca: wp.array[int],
     wrap_type: wp.array[int],
@@ -3932,8 +3987,6 @@ def _step_shim(
     efm_ts: wp.array2d[float],
     energy: wp.array[wp.vec2],
     eq_active: wp.array2d[bool],
-    face_quat: wp.array2d[wp.quat],
-    face_xpos: wp.array3d[wp.vec3],
     flex_aabb_max: wp.array2d[wp.vec3],
     flex_aabb_min: wp.array2d[wp.vec3],
     flex_hessian_valid: wp.array2d[bool],
@@ -4191,12 +4244,6 @@ def _step_shim(
   _m.dof_solref = dof_solref
   _m.dof_subtreenum = dof_subtreenum
   _m.dof_treeid = dof_treeid
-  _m.efm0_L = efm0_L
-  _m.efm0_L_colind = efm0_L_colind
-  _m.efm0_L_rowadr = efm0_L_rowadr
-  _m.efm0_L_rownnz = efm0_L_rownnz
-  _m.efm0_active = efm0_active
-  _m.efm0_dofid = efm0_dofid
   _m.efm_BT_adr = efm_BT_adr
   _m.efm_BT_off = efm_BT_off
   _m.efm_BT_row = efm_BT_row
@@ -4213,10 +4260,14 @@ def _step_shim(
   _m.efm_chol_active = efm_chol_active
   _m.efm_con_max_dof = efm_con_max_dof
   _m.efm_con_stride = efm_con_stride
+  _m.efm_dof2blk = efm_dof2blk
   _m.efm_dofid = efm_dofid
   _m.efm_general_csr = efm_general_csr
   _m.efm_max_chain = efm_max_chain
   _m.efm_prec_exact = efm_prec_exact
+  _m.efm_tree_id = efm_tree_id
+  _m.efm_tree_off = efm_tree_off
+  _m.efm_tree_row_off = efm_tree_row_off
   _m.eq_connect_adr = eq_connect_adr
   _m.eq_data = eq_data
   _m.eq_flex_adr = eq_flex_adr
@@ -4231,12 +4282,23 @@ def _step_shim(
   _m.eq_type = eq_type
   _m.eq_wld_adr = eq_wld_adr
   _m.flex_activelayers = flex_activelayers
-  _m.flex_bend_interp_map = flex_bend_interp_map
   _m.flex_bending = flex_bending
   _m.flex_bendingadr = flex_bendingadr
   _m.flex_bvh_tree = flex_bvh_tree
   _m.flex_bvhadr = flex_bvhadr
   _m.flex_bvhflexid = flex_bvhflexid
+  _m.flex_cageedge = flex_cageedge
+  _m.flex_cageedgeadr = flex_cageedgeadr
+  _m.flex_cageedgeflap = flex_cageedgeflap
+  _m.flex_cageedgeflexid = flex_cageedgeflexid
+  _m.flex_cageedgelen0 = flex_cageedgelen0
+  _m.flex_cageedgenum = flex_cageedgenum
+  _m.flex_cageelem = flex_cageelem
+  _m.flex_cageelemadr = flex_cageelemadr
+  _m.flex_cageelemedge = flex_cageelemedge
+  _m.flex_cageelemflexid = flex_cageelemflexid
+  _m.flex_cageelemnum = flex_cageelemnum
+  _m.flex_cagevertadr = flex_cagevertadr
   _m.flex_cell_map = flex_cell_map
   _m.flex_celladr = flex_celladr
   _m.flex_cellempty = flex_cellempty
@@ -4267,9 +4329,6 @@ def _step_shim(
   _m.flex_elemflexid = flex_elemflexid
   _m.flex_elemlayer = flex_elemlayer
   _m.flex_elemnum = flex_elemnum
-  _m.flex_face = flex_face
-  _m.flex_face_map = flex_face_map
-  _m.flex_faceadr = flex_faceadr
   _m.flex_friction = flex_friction
   _m.flex_gap = flex_gap
   _m.flex_interp = flex_interp
@@ -4313,7 +4372,9 @@ def _step_shim(
   _m.flex_vertbodyid = flex_vertbodyid
   _m.flex_vertcell = flex_vertcell
   _m.flex_vertflexid = flex_vertflexid
+  _m.flex_vertnode = flex_vertnode
   _m.flex_vertnum = flex_vertnum
+  _m.flex_vertweight = flex_vertweight
   _m.flex_yield = flex_yield
   _m.flexedge_J_colind = flexedge_J_colind
   _m.flexedge_J_rowadr = flexedge_J_rowadr
@@ -4414,10 +4475,17 @@ def _step_shim(
   _m.max_efc_J_rownnz = max_efc_J_rownnz
   _m.max_ten_J_rownnz = max_ten_J_rownnz
   _m.max_wrap_chain = max_wrap_chain
+  _m.mesh_extrema = mesh_extrema
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
   _m.mesh_graphadr = mesh_graphadr
+  _m.mesh_hullblk = mesh_hullblk
+  _m.mesh_hulledge_id = mesh_hulledge_id
+  _m.mesh_hulledge_vert = mesh_hulledge_vert
+  _m.mesh_hullvert_max = mesh_hullvert_max
+  _m.mesh_hullvert_p75 = mesh_hullvert_p75
+  _m.mesh_hullvertadr = mesh_hullvertadr
   _m.mesh_normal = mesh_normal
   _m.mesh_normaladr = mesh_normaladr
   _m.mesh_normalnum = mesh_normalnum
@@ -4448,16 +4516,17 @@ def _step_shim(
   _m.nbvhdynamic = nbvhdynamic
   _m.nbvhstatic = nbvhstatic
   _m.ncam = ncam
-  _m.nefm0dof = nefm0dof
   _m.nefmK = nefmK
   _m.nefmL = nefmL
+  _m.nefm_tree_blk = nefm_tree_blk
+  _m.nefm_tree_val = nefm_tree_val
   _m.nefmdof = nefmdof
   _m.neq = neq
   _m.nflex = nflex
-  _m.nflexbend_interp = nflexbend_interp
+  _m.nflexcageedge = nflexcageedge
+  _m.nflexcageelem = nflexcageelem
   _m.nflexedge = nflexedge
   _m.nflexelem = nflexelem
-  _m.nflexface = nflexface
   _m.nflexintcell = nflexintcell
   _m.nflexnode = nflexnode
   _m.nflexrodedge = nflexrodedge
@@ -4623,6 +4692,8 @@ def _step_shim(
   _m.tendon_springyield = tendon_springyield
   _m.tendon_stiffness = tendon_stiffness
   _m.tendon_stiffnesspoly = tendon_stiffnesspoly
+  _m.tendon_treeid = tendon_treeid
+  _m.tendon_treenum = tendon_treenum
   _m.tendon_type = tendon_type
   _m.tree_dofadr = tree_dofadr
   _m.tree_dofnum = tree_dofnum
@@ -4634,7 +4705,7 @@ def _step_shim(
   _m.wrap_jnt_adr = wrap_jnt_adr
   _m.wrap_objid = wrap_objid
   _m.wrap_prm = wrap_prm
-  _m.wrap_pulley_scale = wrap_pulley_scale
+  _m.wrap_pulley_adr = wrap_pulley_adr
   _m.wrap_site_pair_adr = wrap_site_pair_adr
   _m.wrap_site_pair_lca = wrap_site_pair_lca
   _m.wrap_type = wrap_type
@@ -4722,8 +4793,6 @@ def _step_shim(
   _d.efm_ts = efm_ts
   _d.energy = energy
   _d.eq_active = eq_active
-  _d.face_quat = face_quat
-  _d.face_xpos = face_xpos
   _d.flex_aabb_max = flex_aabb_max
   _d.flex_aabb_min = flex_aabb_min
   _d.flex_hessian_valid = flex_hessian_valid
@@ -4884,8 +4953,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       'efm_fluid': d._impl.efm_fluid.shape,
       'efm_ts': d._impl.efm_ts.shape,
       'energy': d._impl.energy.shape,
-      'face_quat': d._impl.face_quat.shape,
-      'face_xpos': d._impl.face_xpos.shape,
       'flex_aabb_max': d._impl.flex_aabb_max.shape,
       'flex_aabb_min': d._impl.flex_aabb_min.shape,
       'flex_hessian_valid': d._impl.flex_hessian_valid.shape,
@@ -5031,7 +5098,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
   }
   jf = ffi.jax_callable_variadic_tuple(
       _step_shim,
-      num_outputs=184,
+      num_outputs=182,
       output_dims=output_dims,
       vmap_method=None,
       in_out_argnames=set([
@@ -5075,8 +5142,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'efm_fluid',
           'efm_ts',
           'energy',
-          'face_quat',
-          'face_xpos',
           'flex_aabb_max',
           'flex_aabb_min',
           'flex_hessian_valid',
@@ -5266,6 +5331,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'cam_pos0',
           'cam_poscom0',
           'cam_quat',
+          'cam_sensorsize',
           'cam_xmat',
           'cam_xpos',
           'cdof',
@@ -5311,6 +5377,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'dof_invweight0',
           'dof_island',
           'dof_islandid',
+          'dof_length',
           'dof_solimp',
           'dof_solref',
           'efc__D',
@@ -5347,8 +5414,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'eq_data',
           'eq_solimp',
           'eq_solref',
-          'face_quat',
-          'face_xpos',
           'flex_aabb_max',
           'flex_aabb_min',
           'flex_hessian_valid',
@@ -5376,6 +5441,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'flexvert_xpos',
           'geom_aabb',
           'geom_adhesion',
+          'geom_fluid',
           'geom_friction',
           'geom_gap',
           'geom_margin',
@@ -5483,6 +5549,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'qpos0',
           'qpos_spring',
           'qvel',
+          'sensor_cutoff',
           'sensor_delay',
           'sensor_history',
           'sensor_historyadr',
@@ -5490,6 +5557,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'sensordata',
           'site_pos',
           'site_quat',
+          'site_size',
           'site_xpos',
           'site_xquat',
           'solver_niter',
@@ -5523,6 +5591,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'tree_awake',
           'tree_island',
           'wrap_obj',
+          'wrap_prm',
           'wrap_xpos',
           'xanchor',
           'xaxis',
@@ -5612,8 +5681,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'efm_fluid',
           'efm_ts',
           'energy',
-          'face_quat',
-          'face_xpos',
           'flex_aabb_max',
           'flex_aabb_min',
           'flex_hessian_valid',
@@ -5829,12 +5896,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.dof_solref,
       m._impl.dof_subtreenum,
       m.dof_treeid,
-      m._impl.efm0_L,
-      m._impl.efm0_L_colind,
-      m._impl.efm0_L_rowadr,
-      m._impl.efm0_L_rownnz,
-      m._impl.efm0_active,
-      m._impl.efm0_dofid,
       m._impl.efm_BT_adr,
       m._impl.efm_BT_off,
       m._impl.efm_BT_row,
@@ -5851,10 +5912,14 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.efm_chol_active,
       m._impl.efm_con_max_dof,
       m._impl.efm_con_stride,
+      m._impl.efm_dof2blk,
       m._impl.efm_dofid,
       m._impl.efm_general_csr,
       m._impl.efm_max_chain,
       m._impl.efm_prec_exact,
+      m._impl.efm_tree_id,
+      m._impl.efm_tree_off,
+      m._impl.efm_tree_row_off,
       m._impl.eq_connect_adr,
       m.eq_data,
       m._impl.eq_flex_adr,
@@ -5869,12 +5934,23 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.eq_type,
       m._impl.eq_wld_adr,
       m._impl.flex_activelayers,
-      m._impl.flex_bend_interp_map,
       m._impl.flex_bending,
       m._impl.flex_bendingadr,
       m._impl.flex_bvh_tree,
       m._impl.flex_bvhadr,
       m._impl.flex_bvhflexid,
+      m._impl.flex_cageedge,
+      m._impl.flex_cageedgeadr,
+      m._impl.flex_cageedgeflap,
+      m._impl.flex_cageedgeflexid,
+      m._impl.flex_cageedgelen0,
+      m._impl.flex_cageedgenum,
+      m._impl.flex_cageelem,
+      m._impl.flex_cageelemadr,
+      m._impl.flex_cageelemedge,
+      m._impl.flex_cageelemflexid,
+      m._impl.flex_cageelemnum,
+      m._impl.flex_cagevertadr,
       m._impl.flex_cell_map,
       m._impl.flex_celladr,
       m._impl.flex_cellempty,
@@ -5905,9 +5981,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_elemflexid,
       m._impl.flex_elemlayer,
       m._impl.flex_elemnum,
-      m._impl.flex_face,
-      m._impl.flex_face_map,
-      m._impl.flex_faceadr,
       m._impl.flex_friction,
       m._impl.flex_gap,
       m.flex_interp,
@@ -5951,7 +6024,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_vertbodyid,
       m._impl.flex_vertcell,
       m._impl.flex_vertflexid,
+      m._impl.flex_vertnode,
       m.flex_vertnum,
+      m._impl.flex_vertweight,
       m._impl.flex_yield,
       m._impl.flexedge_J_colind,
       m._impl.flexedge_J_rowadr,
@@ -6052,10 +6127,17 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.max_efc_J_rownnz,
       m._impl.max_ten_J_rownnz,
       m._impl.max_wrap_chain,
+      m._impl.mesh_extrema,
       m.mesh_face,
       m.mesh_faceadr,
       m.mesh_graph,
       m.mesh_graphadr,
+      m._impl.mesh_hullblk,
+      m._impl.mesh_hulledge_id,
+      m._impl.mesh_hulledge_vert,
+      m._impl.mesh_hullvert_max,
+      m._impl.mesh_hullvert_p75,
+      m._impl.mesh_hullvertadr,
       m.mesh_normal,
       m.mesh_normaladr,
       m.mesh_normalnum,
@@ -6086,16 +6168,17 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.nbvhdynamic,
       m._impl.nbvhstatic,
       m.ncam,
-      m._impl.nefm0dof,
       m._impl.nefmK,
       m._impl.nefmL,
+      m._impl.nefm_tree_blk,
+      m._impl.nefm_tree_val,
       m._impl.nefmdof,
       m.neq,
       m.nflex,
-      m._impl.nflexbend_interp,
+      m._impl.nflexcageedge,
+      m._impl.nflexcageelem,
       m._impl.nflexedge,
       m._impl.nflexelem,
-      m._impl.nflexface,
       m._impl.nflexintcell,
       m._impl.nflexnode,
       m._impl.nflexrodedge,
@@ -6227,6 +6310,8 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.tendon_springyield,
       m.tendon_stiffness,
       m.tendon_stiffnesspoly,
+      m._impl.tendon_treeid,
+      m._impl.tendon_treenum,
       m.tendon_type,
       m._impl.tree_dofadr,
       m._impl.tree_dofnum,
@@ -6237,8 +6322,8 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.wrap_geom_lca,
       m._impl.wrap_jnt_adr,
       m.wrap_objid,
-      jax.numpy.expand_dims(m.wrap_prm, 0),
-      m._impl.wrap_pulley_scale,
+      m.wrap_prm,
+      m._impl.wrap_pulley_adr,
       m._impl.wrap_site_pair_adr,
       m._impl.wrap_site_pair_lca,
       m.wrap_type,
@@ -6328,8 +6413,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       d._impl.efm_ts,
       d._impl.energy,
       d.eq_active,
-      d._impl.face_quat,
-      d._impl.face_xpos,
       d._impl.flex_aabb_max,
       d._impl.flex_aabb_min,
       d._impl.flex_hessian_valid,
@@ -6518,150 +6601,148 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       '_impl.efm_fluid': out[37],
       '_impl.efm_ts': out[38],
       '_impl.energy': out[39],
-      '_impl.face_quat': out[40],
-      '_impl.face_xpos': out[41],
-      '_impl.flex_aabb_max': out[42],
-      '_impl.flex_aabb_min': out[43],
-      '_impl.flex_hessian_valid': out[44],
-      '_impl.flex_rod_chain_ok': out[45],
-      '_impl.flex_rod_chain_valid': out[46],
-      '_impl.flex_rod_end_torque': out[47],
-      '_impl.flex_rod_frame0_loc': out[48],
-      '_impl.flex_rod_frame0_ref': out[49],
-      '_impl.flex_rod_ref_ok': out[50],
-      '_impl.flex_rod_tail_loc': out[51],
-      '_impl.flex_rodedge_frc': out[52],
-      '_impl.flex_rodedge_grad': out[53],
-      '_impl.flex_rodedge_ktheta': out[54],
-      '_impl.flex_rodedge_tridiag': out[55],
-      '_impl.flex_rodhinge_Wd': out[56],
-      '_impl.flex_rodhinge_Wk': out[57],
-      '_impl.flex_rodhinge_g': out[58],
-      '_impl.flex_rodhinge_om0': out[59],
-      '_impl.flexedge_J': out[60],
-      '_impl.flexedge_hessian': out[61],
-      '_impl.flexedge_length': out[62],
-      '_impl.flexedge_velocity': out[63],
-      '_impl.flexnode_xpos': out[64],
-      '_impl.flexvert_hessian': out[65],
-      '_impl.flexvert_xpos': out[66],
-      'geom_xpos': out[67],
-      '_impl.geom_xquat': out[68],
-      'history': out[69],
-      '_impl.island_dofadr': out[70],
-      '_impl.island_idofadr': out[71],
-      '_impl.island_iefcadr': out[72],
-      '_impl.island_ne': out[73],
-      '_impl.island_nefc': out[74],
-      '_impl.island_nf': out[75],
-      '_impl.island_nv': out[76],
-      '_impl.light_xdir': out[77],
-      '_impl.light_xpos': out[78],
-      '_impl.map_dof2idof': out[79],
-      '_impl.map_efc2iefc': out[80],
-      '_impl.map_idof2dof': out[81],
-      '_impl.map_iefc2efc': out[82],
-      '_impl.moment_colind': out[83],
-      '_impl.moment_rowadr': out[84],
-      '_impl.moment_rownnz': out[85],
-      '_impl.nacon': out[86],
-      '_impl.nbody_awake': out[87],
-      '_impl.ncdof': out[88],
-      '_impl.ncollision': out[89],
-      '_impl.ne': out[90],
-      '_impl.nefc': out[91],
-      '_impl.nf': out[92],
-      '_impl.nidof': out[93],
-      '_impl.nisland': out[94],
-      '_impl.nl': out[95],
-      '_impl.ntree_awake': out[96],
-      '_impl.nv_awake': out[97],
-      '_impl.overflow': out[98],
-      'plastic': out[99],
-      '_impl.qH': out[100],
-      '_impl.qHDiagInv': out[101],
-      '_impl.qHLD': out[102],
-      '_impl.qLD': out[103],
-      '_impl.qLDiagInv': out[104],
-      '_impl.qLU': out[105],
-      'qacc': out[106],
-      'qacc_smooth': out[107],
-      'qacc_warmstart': out[108],
-      'qfrc_actuator': out[109],
-      '_impl.qfrc_adhesion': out[110],
-      'qfrc_bias': out[111],
-      'qfrc_constraint': out[112],
-      '_impl.qfrc_damper': out[113],
-      'qfrc_fluid': out[114],
-      'qfrc_gravcomp': out[115],
-      'qfrc_passive': out[116],
-      'qfrc_smooth': out[117],
-      '_impl.qfrc_spring': out[118],
-      'qpos': out[119],
-      'qvel': out[120],
-      'sensordata': out[121],
-      'site_xpos': out[122],
-      '_impl.site_xquat': out[123],
-      '_impl.solver_niter': out[124],
-      '_impl.subtree_angmom': out[125],
-      'subtree_com': out[126],
-      '_impl.subtree_linvel': out[127],
-      '_impl.ten_J': out[128],
-      'ten_length': out[129],
-      '_impl.ten_velocity': out[130],
-      '_impl.ten_wrapadr': out[131],
-      '_impl.ten_wrapnum': out[132],
-      'time': out[133],
-      '_impl.tree_asleep': out[134],
-      '_impl.tree_awake': out[135],
-      '_impl.tree_island': out[136],
-      '_impl.wrap_obj': out[137],
-      '_impl.wrap_xpos': out[138],
-      'xanchor': out[139],
-      'xaxis': out[140],
-      'xipos': out[141],
-      '_impl.xiquat': out[142],
-      'xpos': out[143],
-      'xquat': out[144],
-      '_impl.contact__adhesion': out[145],
-      '_impl.contact__dim': out[146],
-      '_impl.contact__dist': out[147],
-      '_impl.contact__efc_address': out[148],
-      '_impl.contact__elem': out[149],
-      '_impl.contact__flex': out[150],
-      '_impl.contact__frame': out[151],
-      '_impl.contact__friction': out[152],
-      '_impl.contact__geom': out[153],
-      '_impl.contact__geomcollisionid': out[154],
-      '_impl.contact__includemargin': out[155],
-      '_impl.contact__pos': out[156],
-      '_impl.contact__solimp': out[157],
-      '_impl.contact__solref': out[158],
-      '_impl.contact__solreffriction': out[159],
-      '_impl.contact__surfacevel': out[160],
-      '_impl.contact__type': out[161],
-      '_impl.contact__vert': out[162],
-      '_impl.contact__worldid': out[163],
-      '_impl.efc__D': out[164],
-      '_impl.efc__J': out[165],
-      '_impl.efc__J_colind': out[166],
-      '_impl.efc__J_rowadr': out[167],
-      '_impl.efc__J_rownnz': out[168],
-      '_impl.efc__Jqvel': out[169],
-      '_impl.efc__Ma': out[170],
-      '_impl.efc__aref': out[171],
-      '_impl.efc__force': out[172],
-      '_impl.efc__frictionloss': out[173],
-      '_impl.efc__id': out[174],
-      '_impl.efc__island': out[175],
-      '_impl.efc__jtdaj_adr': out[176],
-      '_impl.efc__jtdaj_nblock': out[177],
-      '_impl.efc__jtdaj_nrow': out[178],
-      '_impl.efc__margin': out[179],
-      '_impl.efc__pos': out[180],
-      '_impl.efc__state': out[181],
-      '_impl.efc__type': out[182],
-      '_impl.efc__vel': out[183],
+      '_impl.flex_aabb_max': out[40],
+      '_impl.flex_aabb_min': out[41],
+      '_impl.flex_hessian_valid': out[42],
+      '_impl.flex_rod_chain_ok': out[43],
+      '_impl.flex_rod_chain_valid': out[44],
+      '_impl.flex_rod_end_torque': out[45],
+      '_impl.flex_rod_frame0_loc': out[46],
+      '_impl.flex_rod_frame0_ref': out[47],
+      '_impl.flex_rod_ref_ok': out[48],
+      '_impl.flex_rod_tail_loc': out[49],
+      '_impl.flex_rodedge_frc': out[50],
+      '_impl.flex_rodedge_grad': out[51],
+      '_impl.flex_rodedge_ktheta': out[52],
+      '_impl.flex_rodedge_tridiag': out[53],
+      '_impl.flex_rodhinge_Wd': out[54],
+      '_impl.flex_rodhinge_Wk': out[55],
+      '_impl.flex_rodhinge_g': out[56],
+      '_impl.flex_rodhinge_om0': out[57],
+      '_impl.flexedge_J': out[58],
+      '_impl.flexedge_hessian': out[59],
+      '_impl.flexedge_length': out[60],
+      '_impl.flexedge_velocity': out[61],
+      '_impl.flexnode_xpos': out[62],
+      '_impl.flexvert_hessian': out[63],
+      '_impl.flexvert_xpos': out[64],
+      'geom_xpos': out[65],
+      '_impl.geom_xquat': out[66],
+      'history': out[67],
+      '_impl.island_dofadr': out[68],
+      '_impl.island_idofadr': out[69],
+      '_impl.island_iefcadr': out[70],
+      '_impl.island_ne': out[71],
+      '_impl.island_nefc': out[72],
+      '_impl.island_nf': out[73],
+      '_impl.island_nv': out[74],
+      '_impl.light_xdir': out[75],
+      '_impl.light_xpos': out[76],
+      '_impl.map_dof2idof': out[77],
+      '_impl.map_efc2iefc': out[78],
+      '_impl.map_idof2dof': out[79],
+      '_impl.map_iefc2efc': out[80],
+      '_impl.moment_colind': out[81],
+      '_impl.moment_rowadr': out[82],
+      '_impl.moment_rownnz': out[83],
+      '_impl.nacon': out[84],
+      '_impl.nbody_awake': out[85],
+      '_impl.ncdof': out[86],
+      '_impl.ncollision': out[87],
+      '_impl.ne': out[88],
+      '_impl.nefc': out[89],
+      '_impl.nf': out[90],
+      '_impl.nidof': out[91],
+      '_impl.nisland': out[92],
+      '_impl.nl': out[93],
+      '_impl.ntree_awake': out[94],
+      '_impl.nv_awake': out[95],
+      '_impl.overflow': out[96],
+      'plastic': out[97],
+      '_impl.qH': out[98],
+      '_impl.qHDiagInv': out[99],
+      '_impl.qHLD': out[100],
+      '_impl.qLD': out[101],
+      '_impl.qLDiagInv': out[102],
+      '_impl.qLU': out[103],
+      'qacc': out[104],
+      'qacc_smooth': out[105],
+      'qacc_warmstart': out[106],
+      'qfrc_actuator': out[107],
+      '_impl.qfrc_adhesion': out[108],
+      'qfrc_bias': out[109],
+      'qfrc_constraint': out[110],
+      '_impl.qfrc_damper': out[111],
+      'qfrc_fluid': out[112],
+      'qfrc_gravcomp': out[113],
+      'qfrc_passive': out[114],
+      'qfrc_smooth': out[115],
+      '_impl.qfrc_spring': out[116],
+      'qpos': out[117],
+      'qvel': out[118],
+      'sensordata': out[119],
+      'site_xpos': out[120],
+      '_impl.site_xquat': out[121],
+      '_impl.solver_niter': out[122],
+      '_impl.subtree_angmom': out[123],
+      'subtree_com': out[124],
+      '_impl.subtree_linvel': out[125],
+      '_impl.ten_J': out[126],
+      'ten_length': out[127],
+      '_impl.ten_velocity': out[128],
+      '_impl.ten_wrapadr': out[129],
+      '_impl.ten_wrapnum': out[130],
+      'time': out[131],
+      '_impl.tree_asleep': out[132],
+      '_impl.tree_awake': out[133],
+      '_impl.tree_island': out[134],
+      '_impl.wrap_obj': out[135],
+      '_impl.wrap_xpos': out[136],
+      'xanchor': out[137],
+      'xaxis': out[138],
+      'xipos': out[139],
+      '_impl.xiquat': out[140],
+      'xpos': out[141],
+      'xquat': out[142],
+      '_impl.contact__adhesion': out[143],
+      '_impl.contact__dim': out[144],
+      '_impl.contact__dist': out[145],
+      '_impl.contact__efc_address': out[146],
+      '_impl.contact__elem': out[147],
+      '_impl.contact__flex': out[148],
+      '_impl.contact__frame': out[149],
+      '_impl.contact__friction': out[150],
+      '_impl.contact__geom': out[151],
+      '_impl.contact__geomcollisionid': out[152],
+      '_impl.contact__includemargin': out[153],
+      '_impl.contact__pos': out[154],
+      '_impl.contact__solimp': out[155],
+      '_impl.contact__solref': out[156],
+      '_impl.contact__solreffriction': out[157],
+      '_impl.contact__surfacevel': out[158],
+      '_impl.contact__type': out[159],
+      '_impl.contact__vert': out[160],
+      '_impl.contact__worldid': out[161],
+      '_impl.efc__D': out[162],
+      '_impl.efc__J': out[163],
+      '_impl.efc__J_colind': out[164],
+      '_impl.efc__J_rowadr': out[165],
+      '_impl.efc__J_rownnz': out[166],
+      '_impl.efc__Jqvel': out[167],
+      '_impl.efc__Ma': out[168],
+      '_impl.efc__aref': out[169],
+      '_impl.efc__force': out[170],
+      '_impl.efc__frictionloss': out[171],
+      '_impl.efc__id': out[172],
+      '_impl.efc__island': out[173],
+      '_impl.efc__jtdaj_adr': out[174],
+      '_impl.efc__jtdaj_nblock': out[175],
+      '_impl.efc__jtdaj_nrow': out[176],
+      '_impl.efc__margin': out[177],
+      '_impl.efc__pos': out[178],
+      '_impl.efc__state': out[179],
+      '_impl.efc__type': out[180],
+      '_impl.efc__vel': out[181],
   })
   return d
 

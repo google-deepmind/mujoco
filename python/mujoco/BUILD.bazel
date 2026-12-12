@@ -467,6 +467,7 @@ py_test(
     srcs = ["rollout_test.py"],
     deps = [
         ":mujoco",
+        "//plugin/actuator:register",
         "//python/mujoco/pypi:absltest",
         "//python/mujoco/pypi:numpy",
         "//python/mujoco/pypi:parameterized",

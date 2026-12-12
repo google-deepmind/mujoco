@@ -22,6 +22,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -56,15 +57,28 @@ class FakeWebSocket : public WebSocket {
     sent_text.emplace_back(text);
     return true;
   }
-  std::vector<Bytes> TakeMessages() override {
-    std::vector<Bytes> messages;
-    messages.swap(received);
-    return messages;
+  std::vector<Frame> TakeFrames() override {
+    std::vector<Frame> frames;
+    frames.swap(received_frames);
+    return frames;
+  }
+
+  void PushBinary(Bytes data) {
+    Frame frame;
+    frame.binary = std::move(data);
+    received_frames.push_back(std::move(frame));
+  }
+
+  void PushText(std::string text) {
+    Frame frame;
+    frame.is_text = true;
+    frame.text = std::move(text);
+    received_frames.push_back(std::move(frame));
   }
 
   std::vector<Bytes> sent;             // Binary messages, oldest first.
   std::vector<std::string> sent_text;  // Text messages, oldest first.
-  std::vector<Bytes> received;         // Taken by the next TakeMessages().
+  std::vector<Frame> received_frames;  // Taken by TakeFrames, arrival order.
   ReadyState state = ReadyState::kOpen;
   int close_code = 0;
 };
@@ -107,8 +121,12 @@ class FakeCallbacks : public RemoteUi::Callbacks {
   }
 
   bool GpuReady() override { return gpu_ready; }
+  void OnTheme(std::string_view server_theme) override {
+    received_themes.emplace_back(server_theme);
+  }
 
   std::unordered_map<uintptr_t, UploadedTexture> textures;
+  std::vector<std::string> received_themes;
   uintptr_t next_handle = 100;
   int upload_calls = 0;
   bool gpu_ready = true;
@@ -598,8 +616,8 @@ TEST_F(RemoteUiTest, SocketHandshakeReceiveAndInputRoundTrip) {
   const netui::Bytes draw_msg = netui::EncodeDrawFrame(
       RenderSerializedFrame("Streamed over socket", 1), 1);
   const uint64_t expected_bytes = tex_msg.size() + draw_msg.size();
-  socket->received.push_back(tex_msg);
-  socket->received.push_back(draw_msg);
+  socket->PushBinary(tex_msg);
+  socket->PushBinary(draw_msg);
 
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/3);
   ASSERT_NE(remote_ui_.RemoteDrawData(), nullptr);
@@ -659,16 +677,16 @@ TEST_F(RemoteUiTest, DropsMessagesThatAreNotOneCommand) {
       MakeTextureMsg(5, netui::Texture::Action::kCreate,
                      netui::Texture::Format::kRgba8, 2, 2, pixels);
 
-  socket->received.emplace_back(message.begin(),
-                                message.begin() + 4);  // Shorter than a header.
-  socket->received.emplace_back(message.begin(), message.end() - 1);
+  socket->PushBinary(netui::Bytes(
+      message.begin(), message.begin() + 4));  // Shorter than a header.
+  socket->PushBinary(netui::Bytes(message.begin(), message.end() - 1));
   netui::Bytes doubled = message;
   doubled.insert(doubled.end(), message.begin(), message.end());
-  socket->received.push_back(std::move(doubled));  // Two commands.
+  socket->PushBinary(std::move(doubled));  // Two commands.
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
   EXPECT_EQ(callbacks_.upload_calls, 0);
 
-  socket->received.push_back(message);
+  socket->PushBinary(message);
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
   EXPECT_EQ(callbacks_.upload_calls, 1);
 }
@@ -714,15 +732,14 @@ TEST_F(RemoteUiTest, AcksEachBatchOfMessagesHoldingADrawFrame) {
 
   // Textures alone are not acked: the server waits for the frame's ack.
   std::vector<uint8_t> pixels(4 * 4 * 4, 200);
-  socket->received.push_back(MakeTextureMsg(1, netui::Texture::Action::kCreate,
-                                            netui::Texture::Format::kRgba8, 4,
-                                            4, pixels));
+  socket->PushBinary(MakeTextureMsg(1, netui::Texture::Action::kCreate,
+                                    netui::Texture::Format::kRgba8, 4, 4,
+                                    pixels));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
   EXPECT_TRUE(socket->sent_text.empty());
 
   const netui::SerializedFrame serialized = RenderSerializedFrame("Acked", 1);
-  socket->received.push_back(
-      netui::EncodeDrawFrame(serialized, /*frame_index=*/1));
+  socket->PushBinary(netui::EncodeDrawFrame(serialized, /*frame_index=*/1));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/3);
   EXPECT_EQ(socket->sent_text, std::vector<std::string>{"ui_ack=1"});
 
@@ -733,11 +750,53 @@ TEST_F(RemoteUiTest, AcksEachBatchOfMessagesHoldingADrawFrame) {
   // Frames received together get one ack, for the newest: the server only
   // waits for that one.
   for (uint64_t frame_index : {2, 3}) {
-    socket->received.push_back(netui::EncodeDrawFrame(serialized, frame_index));
+    socket->PushBinary(netui::EncodeDrawFrame(serialized, frame_index));
   }
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/5);
   EXPECT_EQ(socket->sent_text,
             (std::vector<std::string>{"ui_ack=1", "ui_ack=3"}));
+}
+
+TEST_F(RemoteUiTest, SendsThemeOnlyWhenPickedWhileConnected) {
+  FakeWebSocket* first = ConnectFakeSocket();
+  first->state = ReadyState::kConnecting;
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
+  remote_ui_.SendTheme("dark");
+  EXPECT_TRUE(first->sent.empty());
+  EXPECT_TRUE(first->sent_text.empty());
+
+  // Connecting sends Hello and waits for Studio to push its theme rather than
+  // sending an unsolicited browser theme.
+  first->state = ReadyState::kOpen;
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
+  ASSERT_EQ(first->sent.size(), 1u);
+  EXPECT_EQ(CommandIn<netui::Hello>(first->sent[0]).header.kind,
+            netui::MessageKind::kHello);
+  EXPECT_TRUE(first->sent_text.empty());
+
+  // Picking a theme while connected sends immediately on /ui.
+  remote_ui_.SendTheme("light");
+  EXPECT_EQ(first->sent_text, std::vector<std::string>{"theme=light"});
+
+  // Changing theme while disconnected does not send, and reconnecting sends no
+  // unsolicited theme either.
+  remote_ui_.Shutdown();
+  remote_ui_.SendTheme("classic");
+  FakeWebSocket* second = ConnectFakeSocket();
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/3);
+  EXPECT_TRUE(second->sent_text.empty());
+}
+
+TEST_F(RemoteUiTest, ReceivesServerThemeWithoutEchoing) {
+  FakeWebSocket* socket = ConnectFakeSocket();
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
+  EXPECT_TRUE(socket->sent_text.empty());
+
+  // Server-pushed theme invokes OnTheme without echoing back over /ui.
+  socket->PushText("theme=light");
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
+  EXPECT_EQ(callbacks_.received_themes, std::vector<std::string>{"light"});
+  EXPECT_TRUE(socket->sent_text.empty());
 }
 
 TEST_F(RemoteUiTest, ClampsScreenSizeAndPreservesFloatMousePosition) {
@@ -763,16 +822,16 @@ TEST_F(RemoteUiTest, CopiesClipboardMessagesAndInterceptsOpenUrls) {
   FakeWebSocket* socket = ConnectFakeSocket();
   ImGui::SetClipboardText("");
 
-  socket->received.push_back(netui::EncodeClipboard("camera_xml"));
+  socket->PushBinary(netui::EncodeClipboard("camera_xml"));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
   EXPECT_STREQ(ImGui::GetClipboardText(), "camera_xml");
   EXPECT_TRUE(socket->sent_text.empty());  // Clipboard messages are not acked.
 
   // URLs marked with Clipboard::kOpenUrl open in the browser (or, for other
   // schemes, are refused) instead of overwriting the clipboard.
-  socket->received.push_back(
+  socket->PushBinary(
       netui::EncodeClipboard("https://mujoco.org", /*open_url=*/true));
-  socket->received.push_back(
+  socket->PushBinary(
       netui::EncodeClipboard("javascript:alert(1)", /*open_url=*/true));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
   EXPECT_STREQ(ImGui::GetClipboardText(), "camera_xml");
@@ -959,7 +1018,7 @@ TEST_F(RemoteUiTest, SessionAcceptanceMouseCursorAndTextureCleanupOnShutdown) {
 
   netui::Hello server_hello;
   const auto hello_bytes = std::as_bytes(std::span(&server_hello, 1));
-  socket->received.emplace_back(hello_bytes.begin(), hello_bytes.end());
+  socket->PushBinary(netui::Bytes(hello_bytes.begin(), hello_bytes.end()));
   remote_ui_.ReceiveAndProcessCommands(/*frame=*/2);
   EXPECT_TRUE(remote_ui_.IsSessionAccepted());
 
@@ -1072,6 +1131,98 @@ TEST_F(RemoteUiTest, PreservesPhysicalModifierKeysUnderMacOsBehaviors) {
   ASSERT_EQ(socket->sent.size(), 3u);
   const netui::Input sent_touch = CommandIn<netui::Input>(socket->sent[2]);
   EXPECT_NE(sent_touch.header.flags & netui::Input::kTouchScreen, 0u);
+}
+
+TEST_F(RemoteUiTest, ClipsRegularStatusBarAndOverlayListsSeparately) {
+  FakeWebSocket* socket = ConnectFakeSocket();
+  RegisterDummyTexture(/*tex_id=*/1);
+  remote_ui_.ReceiveAndProcessCommands(/*frame=*/1);
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(1280.0f, 720.0f);
+  io.AddMousePosEvent(500.0f, 690.0f);
+  remote_ui_.SetScreenArea(1280.0f, 720.0f);
+  const ImVec4 status_bar_window(360.0f, 688.0f, 740.0f, 32.0f);
+  remote_ui_.SetStatusBarBounds(/*bar_height=*/32.0f, status_bar_window);
+
+  // Build two frames (Dear ImGui hides a brand-new AlwaysAutoResize tooltip on
+  // Frame 1 to measure it) with a regular window overlapping the bottom bar,
+  // an embedded StatusBar wider than status_bar_window, and a tooltip.
+  for (int frame = 0; frame < 2; ++frame) {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(10.0f, 660.0f));
+    ImGui::SetNextWindowSize(ImVec2(200.0f, 60.0f));
+    ImGui::Begin("Floating");
+    ImGui::TextUnformatted("Regular");
+    ImGui::End();
+
+    ImGui::SetNextWindowPos(ImVec2(300.0f, 688.0f));
+    ImGui::SetNextWindowSize(ImVec2(900.0f, 32.0f));
+    ImGui::Begin("StatusBar");
+    ImGui::TextUnformatted("Status");
+    ImGui::End();
+
+    ImGui::SetNextWindowPos(ImVec2(500.0f, 680.0f));
+    ImGui::BeginTooltip();
+    ImGui::TextUnformatted("Tip");
+    ImGui::EndTooltip();
+
+    if (frame == 1) {
+      remote_ui_.CaptureAndSendInput();
+    }
+    ImGui::Render();
+  }
+
+  // Sent Input carries full viewport + status_bar_window.
+  ASSERT_GE(socket->sent.size(), 2u);
+  const netui::Input sent = CommandIn<netui::Input>(socket->sent.back());
+  EXPECT_EQ(sent.screen_size[0], 1280);
+  EXPECT_EQ(sent.screen_size[1], 720);
+  EXPECT_EQ(sent.status_bar_window[0], 360);
+  EXPECT_EQ(sent.status_bar_window[1], 688);
+  EXPECT_EQ(sent.status_bar_window[2], 740);
+  EXPECT_EQ(sent.status_bar_window[3], 32);
+
+  netui::SerializedFrame serialized;
+  netui::SerializeDrawData(ImGui::GetDrawData(), ImGuiMouseCursor_Arrow,
+                           &serialized, /*status_bar_window_name=*/"StatusBar");
+  remote_ui_.ProcessDrawFrameMessage(
+      netui::EncodeDrawFrame(serialized, /*frame_index=*/1));
+  ImDrawData* draw_data = remote_ui_.RemoteDrawData();
+  ASSERT_NE(draw_data, nullptr);
+  ASSERT_EQ(draw_data->CmdLists.Size, 3);
+  EXPECT_FALSE(remote_ui_.IsOverlayList(0));
+  EXPECT_FALSE(remote_ui_.IsOverlayList(1));
+  EXPECT_TRUE(remote_ui_.IsOverlayList(2));
+  EXPECT_FALSE(remote_ui_.IsOverlayList(-1));
+  EXPECT_FALSE(remote_ui_.IsOverlayList(3));
+
+  // Regular window is clipped above y = 688 (720 - 32).
+  ASSERT_GT(draw_data->CmdLists[0]->CmdBuffer.Size, 0);
+  for (const ImDrawCmd& cmd : draw_data->CmdLists[0]->CmdBuffer) {
+    EXPECT_LE(cmd.ClipRect.w, 688.0f);
+  }
+  // StatusBar is clipped to [360, 688, 1100, 720].
+  ASSERT_GT(draw_data->CmdLists[1]->CmdBuffer.Size, 0);
+  for (const ImDrawCmd& cmd : draw_data->CmdLists[1]->CmdBuffer) {
+    EXPECT_GE(cmd.ClipRect.x, 360.0f);
+    EXPECT_GE(cmd.ClipRect.y, 688.0f);
+    EXPECT_LE(cmd.ClipRect.z, 1100.0f);
+    EXPECT_LE(cmd.ClipRect.w, 720.0f);
+  }
+  // Tooltip overlay may extend into the full 720px viewport.
+  ASSERT_GT(draw_data->CmdLists[2]->CmdBuffer.Size, 0);
+  bool tooltip_past_scene = false;
+  for (const ImDrawCmd& cmd : draw_data->CmdLists[2]->CmdBuffer) {
+    if (cmd.ClipRect.w > 688.0f) tooltip_past_scene = true;
+  }
+  EXPECT_TRUE(tooltip_past_scene);
+
+  // Collapsing status_bar_window width to 0 immediately drops StatusBar
+  // commands.
+  remote_ui_.SetStatusBarBounds(/*bar_height=*/32.0f,
+                                ImVec4(0.0f, 688.0f, 0.0f, 32.0f));
+  EXPECT_EQ(draw_data->CmdLists[1]->CmdBuffer.Size, 0);
 }
 }  // namespace
 }  // namespace mujoco::studio

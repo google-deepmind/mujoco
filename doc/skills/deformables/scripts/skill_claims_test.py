@@ -32,11 +32,42 @@ def _fenced_blocks(lang: str) -> list[str]:
   return re.findall(pattern, text, flags=re.MULTILINE | re.DOTALL)
 
 
+def _sliver_sheet(angle_deg: float, shear: float = 0.0) -> mujoco.MjModel:
+  """Returns 300 separate triangles which all have the given smallest angle."""
+  rng = np.random.default_rng(0)
+  angle, points = np.radians(angle_deg), []
+  for _ in range(300):
+    base, side = 0.01 * (1 + rng.random()), 0.01 * (0.5 + rng.random())
+    tri = np.array(
+        [[0, 0], [base, 0], [side * np.cos(angle), side * np.sin(angle)]]
+    )
+    turn = rng.random() * 2 * np.pi
+    rot = np.array(
+        [[np.cos(turn), -np.sin(turn)], [np.sin(turn), np.cos(turn)]]
+    )
+    points.append(tri @ rot.T + rng.random(2))
+  points = np.concatenate(points)
+  point = ' '.join(f'{x:.17g} {y:.17g} 0' for x, y in points)
+  texcoord = ' '.join(f'{x:.9g} {y:.9g}' for x, y in points)
+  element = ' '.join(str(i) for i in range(len(points)))
+  return mujoco.MjModel.from_xml_string(f"""<mujoco>
+    <worldbody>
+      <flexcomp name="s" type="direct" dim="2" radius="1e-5" mass="1"
+                point="{point}" element="{element}" texcoord="{texcoord}">
+        <contact contype="0" conaffinity="0" selfcollide="none"/>
+        <elasticity young="1e5" poisson="0.3" thickness="0.001"
+                    elastic2d="stretch" shear="{shear}"/>
+        <edge equality="false"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>""")
+
+
 class SkillClaimsTest(absltest.TestCase):
 
   def test_all_xml_snippets_compile_and_step(self):
     xml_blocks = _fenced_blocks('xml')
-    self.assertGreaterEqual(len(xml_blocks), 5)
+    self.assertGreaterEqual(len(xml_blocks), 6)
     for idx, xml in enumerate(xml_blocks):
       with self.subTest(snippet=idx):
         model = mujoco.MjModel.from_xml_string(xml)
@@ -56,13 +87,19 @@ class SkillClaimsTest(absltest.TestCase):
           self.assertGreater(float(data.xpos[model.body('slider').id, 0]), 0.35)
           twist = float(data.joint('cable_twist').qpos[0])
           self.assertBetween(twist, 0.8, 3.0)
-        elif (
-            'model="soft_and_plastic"' in xml
-            and mujoco.MJTNUM_DTYPE != np.float32
-        ):
-          # 3D dof="full" yield onset overflows R*R in float32 (gramDet3D).
+        elif 'model="soft_and_plastic"' in xml:
           mujoco.mj_step(model, data, 150)
           self.assertGreater(float(np.max(np.abs(data.plastic))), 0.0)
+        elif 'model="adhesive_tape"' in xml:
+          min_lam = 0.0
+          for _ in range(100):
+            mujoco.mj_step(model, data)
+            min_lam = min(min_lam, float(np.min(data.flexvert_lambda)))
+          # Active tensile adhesion yields negative flexvert_lambda on peel.
+          self.assertLess(min_lam, 0.0)
+          # Right tail stays bonded to the plate while the left tab lifts.
+          self.assertGreater(float(data.flexvert_xpos[0, 2]), 0.03)
+          self.assertLess(float(data.flexvert_xpos[-1, 2]), 0.023)
         else:
           mujoco.mj_step(model, data, 5)
         self.assertEqual(
@@ -118,11 +155,12 @@ class SkillClaimsTest(absltest.TestCase):
         self.assertEqual(int(model.flex_dim[0]), dim)
         if expect_shell:
           self.assertLess(int(model.flex_interp[0]), 0)
-          # Center node (1, 1, 1) of a 2x2x2 shell lattice is auto-pinned.
-          center_body = int(model.flex_nodebodyid[1 * 9 + 1 * 3 + 1])
-          self.assertEqual(int(model.body_weldid[center_body]), 0)
+          # Shrink-wrapped shell cage creates boundary nodes only (26 for 2x2x2,
+          # omitting the 1 interior node of the 3x3x3 lattice).
+          self.assertEqual(int(model.flex_nodenum[0]), 26)
         else:
           self.assertGreater(int(model.flex_interp[0]), 0)
+          self.assertEqual(int(model.flex_nodenum[0]), 27)
           center_body = int(model.flex_nodebodyid[1 * 9 + 1 * 3 + 1])
           self.assertGreater(int(model.body_dofnum[center_body]), 0)
 
@@ -154,19 +192,35 @@ class SkillClaimsTest(absltest.TestCase):
     self.assertGreater(shell_load_z('both'), 0.06)
     self.assertLess(shell_load_z('bend'), 0.045)
 
-    # Flat 2D sheet has a degenerate 3D bounding box for interpolated lattices.
+    # Flat 2D sheet has a degenerate 3D bounding box for volumetric lattices.
     for dof in ('trilinear', 'quadratic'):
       flat_xml = f"""<mujoco>
         <option integrator="discrete"/>
         <worldbody>
           <flexcomp name="flat" type="grid" dim="2" dof="{dof}" count="5 5 1"
                     cellcount="2 2 1" spacing="0.05 0.05 0.05" radius="0.002">
-            <elasticity young="1e5" thickness="0.002" elastic2d="both"/>
+            <elasticity young="1e5" elastic2d="none"/>
           </flexcomp>
         </worldbody>
       </mujoco>"""
       with self.assertRaisesRegex(ValueError, 'R0 is not orthonormal'):
         mujoco.MjModel.from_xml_string(flat_xml)
+
+    # dof='quadratic' is volume-only; shell elastic2d requires dof='trilinear'.
+    quad_shell_xml = """<mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <flexcomp name="qshell" type="box" dim="3" dof="quadratic"
+                  count="4 4 4" cellcount="2 2 2" spacing="0.04 0.04 0.04"
+                  pos="0 0 0.2" radius="0.002" mass="0.2">
+          <elasticity young="1e5" thickness="0.01" elastic2d="both"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>"""
+    with self.assertRaisesRegex(
+        ValueError, "dof='quadratic' is not supported with elastic2d"
+    ):
+      mujoco.MjModel.from_xml_string(quad_shell_xml)
 
   def test_effsolve_follows_solver_and_exact_on_rods_and_2d(self):
     # 1D rod and non-interpolated 2D flex use exact sparse Cholesky (1 iter).
@@ -494,7 +548,7 @@ class SkillClaimsTest(absltest.TestCase):
     self.assertGreaterEqual(cg_below_cap, 0.99)
     self.assertAlmostEqual(z_newton, z_cg, delta=1e-3)
 
-  def test_staggered_plate_beats_grid_bias_within_5pct_kirchhoff(self):
+  def test_grid_and_staggered_plates_match_kirchhoff(self):
     if mujoco.MJTNUM_DTYPE == np.float32:
       self.skipTest('Sub-millimeter Kirchhoff plate test requires float64.')
     a, t, e_mod, nu, q = 0.24, 0.003, 1.8e8, 0.30, 5.0
@@ -544,7 +598,7 @@ class SkillClaimsTest(absltest.TestCase):
         f'type="grid" count="17 17 1" spacing="{sp} {sp} {sp}"',
         '<pin gridrange="0 0 16 0 0 16 16 16 0 0 0 16 16 0 16 16"/>',
     )
-    self.assertLess(grid_err, -0.35)
+    self.assertLessEqual(abs(grid_err), 0.10)
 
     py_blocks = _fenced_blocks('python')
     stagger_code = next(c for c in py_blocks if 'point_attr' in c)
@@ -595,6 +649,184 @@ class SkillClaimsTest(absltest.TestCase):
 
     self.assertLess(abs(end_twist_err(True)), 1e-3)
     self.assertAlmostEqual(end_twist_err(False), -1.0 / (n - 1), delta=2e-3)
+
+  def test_shear_makes_2d_membrane_orthotropic_along_texcoord(self):
+    young, poisson, eps = 1e5, 0.3, 1e-5
+    g_iso = young / (2 * (1 + poisson))
+
+    def sheet(elasticity: str, texcoord: str = '') -> mujoco.MjModel:
+      return mujoco.MjModel.from_xml_string(f"""<mujoco>
+        <worldbody>
+          <flexcomp name="s" type="direct" dim="2" radius="0.001" mass="1"
+                    point="0 0 0 1 0 0 1 1 0 0 1 0" element="0 1 2 0 2 3"
+                    {texcoord}>
+            <contact contype="0" conaffinity="0" selfcollide="none"/>
+            <elasticity young="{young}" poisson="{poisson}" thickness="0.01"
+                        elastic2d="stretch" {elasticity}/>
+            <edge equality="false"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>""")
+
+    def energy(m: mujoco.MjModel, gradient) -> float:
+      d = mujoco.MjData(m)
+      mujoco.mj_forward(m, d)
+      u = eps * d.flexvert_xpos[:, :2] @ np.asarray(gradient, dtype=float).T
+      for v in range(m.nflexvert):
+        adr = m.jnt_qposadr[m.body_jntadr[m.flex_vertbodyid[v]]]
+        d.qpos[adr : adr + 2] = u[v]
+      mujoco.mj_forward(m, d)
+      return float(-0.5 * d.qfrc_spring @ d.qpos)
+
+    stretch_x, shear_xy = [[1, 0], [0, 0]], [[0, 1], [0, 0]]
+    along_xy = 'texcoord="0 0 1 0 1 1 0 1"'
+    along_bias = 'texcoord="0 0 1 -1 2 0 1 1"'  # u = x + y, v = y - x
+    iso = sheet('')
+    soft = sheet(f'shear="{0.1 * g_iso}"', along_xy)
+    bias = sheet(f'shear="{0.1 * g_iso}"', along_bias)
+
+    # Only the shear along the material axes softens, by G / G_iso.
+    self.assertAlmostEqual(
+        energy(soft, stretch_x) / energy(iso, stretch_x), 1.0, delta=1e-3
+    )
+    self.assertAlmostEqual(
+        energy(soft, shear_xy) / energy(iso, shear_xy), 0.1, delta=1e-3
+    )
+    # The axes follow texcoord: on the bias, stretching along x softens.
+    self.assertLess(energy(bias, stretch_x) / energy(iso, stretch_x), 0.9)
+    self.assertAlmostEqual(
+        energy(bias, shear_xy) / energy(iso, shear_xy), 1.0, delta=1e-3
+    )
+    with self.assertRaisesRegex(ValueError, 'requires texcoord'):
+      sheet(f'shear="{0.1 * g_iso}"')
+
+  def test_sliver_triangles_exceed_float32_conditioning(self):
+    if mujoco.MJTNUM_DTYPE == np.float32:
+      self.skipTest('The condition number of the metric requires float64.')
+
+    def unresolved(angle_deg: float, shear: float = 0.0) -> tuple[int, float]:
+      m = _sliver_sheet(angle_deg, shear)
+      k = m.flex_stiffness.reshape(-1, 21)[:, :6]
+      rows, cols = np.triu_indices(3)
+      metric = np.zeros((len(k), 3, 3))
+      metric[:, rows, cols] = metric[:, cols, rows] = k
+      eig = np.linalg.eigvalsh(metric)
+      self.assertGreater(eig.min(), 0)  # positive definite in float64
+      condition = eig[:, 2] / eig[:, 0]
+      # float32 does not resolve the smallest eigenvalue above 1 / epsilon.
+      count = int((condition > 1 / np.finfo(np.float32).eps).sum())
+      return count, float(np.median(condition))
+
+    count_05, cond_05 = unresolved(0.5)
+    count_2, cond_2 = unresolved(2.0)
+    # The condition number grows as 1 / angle^4: 4x the angle, 256x smaller.
+    self.assertAlmostEqual(cond_05 / cond_2 / 256, 1.0, delta=0.1)
+    # Every triangle below ~1 degree, elongated ones up to ~3 degrees.
+    self.assertEqual(count_05, 300)
+    self.assertEqual(unresolved(1.0)[0], 300)
+    self.assertBetween(count_2, 1, 299)
+    self.assertGreater(unresolved(3.0)[0], 0)
+    self.assertEqual(unresolved(4.0)[0], 0)
+    # A soft shear modulus needs better triangles.
+    g_iso = 1e5 / (2 * (1 + 0.3))
+    self.assertGreater(unresolved(7.0, 0.01 * g_iso)[0], 0)
+    self.assertEqual(unresolved(10.0, 0.01 * g_iso)[0], 0)
+
+  def test_compiler_warns_about_sliver_triangles(self):
+    def sliver_warnings(angle_deg: float) -> list[str]:
+      messages = []
+      callback = mujoco.get_mju_user_warning()
+      mujoco.set_mju_user_warning(messages.append)
+      try:
+        _sliver_sheet(angle_deg)
+      finally:
+        mujoco.set_mju_user_warning(callback)
+      return [message for message in messages if 'sliver' in message]
+
+    self.assertEmpty(sliver_warnings(4.0))
+    warned = sliver_warnings(0.5)
+    self.assertLen(warned, 1)
+    self.assertIn('sliver triangles (300 of 300)', warned[0])
+
+  def test_ipc_adhesion_latching_sides_and_release_liner(self):
+    def run_patch(
+        z0: float,
+        gravity_z: float,
+        adhesionside: str = 'neg',
+        floor_attrs: str = '',
+    ) -> tuple[float, float]:
+      xml = f"""<mujoco>
+        <option integrator="discrete" tolerance="1e-6"
+                gravity="0 0 {gravity_z}">
+          <flag ipc="enable"/>
+        </option>
+        <worldbody>
+          <geom name="floor" type="plane" size="1 1 0.1" {floor_attrs}/>
+          <flexcomp name="patch" type="grid" dim="2" count="3 3 1"
+                    spacing="0.02 0.02 0.02" pos="0 0 {z0}" radius="0.001"
+                    mass="0.005">
+            <elasticity young="1e6" poisson="0.2" thickness="1e-3"
+                        elastic2d="both" damping="0.005"/>
+            <contact condim="3" selfcollide="none" adhesion="5000" gap="0.005"
+                     adhesionside="{adhesionside}"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>"""
+      m = mujoco.MjModel.from_xml_string(xml)
+      d = mujoco.MjData(m)
+      min_lam = 0.0
+      for _ in range(40):
+        mujoco.mj_step(m, d)
+        min_lam = min(min_lam, float(np.min(d.flexvert_lambda)))
+      return float(np.mean(d.flexvert_xpos[:, 2])), min_lam
+
+    # 1. Zero snap-in before touch: hovering within gap (2 mm above standoff)
+    # under zero gravity exerts zero pull and keeps flexvert_lambda == 0.
+    z_hover, lam_hover = run_patch(z0=0.003, gravity_z=0.0)
+    self.assertAlmostEqual(z_hover, 0.003, places=6)
+    self.assertEqual(lam_hover, 0.0)
+
+    # 2. Contact latching: touching floor with sticky -n side ('neg') holds
+    # against upward pull with negative tensile flexvert_lambda.
+    z_stuck, lam_stuck = run_patch(z0=0.001, gravity_z=20.0, adhesionside='neg')
+    self.assertLess(z_stuck, 0.0025)
+    self.assertLess(lam_stuck, 0.0)
+
+    # 3. adhesionside selectivity: sticky +n side ('pos') does not stick to
+    # floor below and lifts cleanly under the same upward acceleration.
+    z_pos, lam_pos = run_patch(z0=0.001, gravity_z=20.0, adhesionside='pos')
+    self.assertGreater(z_pos, 0.04)
+    self.assertGreaterEqual(lam_pos, 0.0)
+
+    # 4. Release liner: higher-priority floor with adhesion="0" overrides flex
+    # adhesion and lets the patch lift freely.
+    z_liner, lam_liner = run_patch(
+        z0=0.001,
+        gravity_z=20.0,
+        adhesionside='neg',
+        floor_attrs='priority="1" adhesion="0"',
+    )
+    self.assertGreater(z_liner, 0.04)
+    self.assertGreaterEqual(lam_liner, 0.0)
+
+    # 5. MjsFlex fields compile into flex_adhesion and flex_adhesionside.
+    spec = mujoco.MjSpec()
+    spec.option.integrator = mujoco.mjtIntegrator.mjINT_DISCRETE
+    spec.option.enableflags |= mujoco.mjtEnableBit.mjENBL_IPC
+    fl = spec.worldbody.add_body(name='h').make_flex(
+        name='p',
+        type='grid',
+        dim=2,
+        count=[3, 3, 1],
+        spacing=[0.02, 0.02, 0.02],
+        radius=0.001,
+        mass=0.005,
+    )
+    fl.young, fl.thickness, fl.elastic2d = 1e6, 1e-3, 3
+    fl.adhesion, fl.gap, fl.adhesionside = 4000.0, 0.004, 2
+    m = spec.compile()
+    self.assertEqual(float(m.flex_adhesion[0]), 4000.0)
+    self.assertEqual(int(m.flex_adhesionside[0]), 2)
 
 
 if __name__ == '__main__':

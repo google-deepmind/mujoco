@@ -20,11 +20,11 @@
 #include <mujoco/mjtype.h>
 
 
-#define mjNGROUP        6         // number of geom, site, joint, skin groups with visflags
+#define mjNGROUP        6         // count of geom, site, joint, tendon, actuator, flex, skin groups
 #define mjMAXLIGHT      100       // maximum number of lights in a scene
 #define mjMAXOVERLAY    500       // maximum number of characters in overlay text
 #define mjMAXLINE       100       // maximum number of lines per plot
-#define mjMAXLINEPNT    1001      // maximum number points per line
+#define mjMAXLINEPNT    1001      // maximum number of points per line
 #define mjMAXPLANEGRID  200       // maximum number of grid divisions for plane
 
 
@@ -231,8 +231,8 @@ typedef struct mjvGeom_ {         // abstract geom
   int      type;                  // geom type (mjtGeom)
   int      dataid;                // mesh, hfield or plane id; -1: none; mesh: 2*id or 2*id+1 (hull);
                                   // multi-material flex: material slice index
-  int      objtype;               // mujoco object type; mjOBJ_UNKNOWN for decor
-  int      objid;                 // mujoco object id; -1 for decor
+  int      objtype;               // MuJoCo object type; mjOBJ_UNKNOWN for decor
+  int      objid;                 // MuJoCo object id; -1 for decor
   int      category;              // visual category
   int      matid;                 // material id; -1: no textured material
   int      texid;                 // texture id; -1: none
@@ -241,7 +241,8 @@ typedef struct mjvGeom_ {         // abstract geom
   int      segid;                 // segmentation id; -1: not shown
 
   // spatial transform
-  float    size[3];               // size parameters; multi-material flex: (radius, face offset, face count)
+  float    size[3];               // size parameters; multi-material flex:
+                                  // (radius, face offset, face count)
   float    pos[3];                // Cartesian position
   float    mat[9];                // Cartesian orientation
 
@@ -267,8 +268,8 @@ typedef struct mjvGeom_ {         // abstract geom
 
 typedef struct mjvLight_ {        // OpenGL light
   int      id;                    // light id, -1 for headlight
-  float    pos[3];                // position rel. to body frame
-  float    dir[3];                // direction rel. to body frame
+  float    pos[3];                // position in world frame
+  float    dir[3];                // direction in world frame
   int      type;                  // type (mjtLightType)
   int      texid;                 // texture id for image lights
   float    attenuation[3];        // OpenGL attenuation (quadratic model)
@@ -280,7 +281,7 @@ typedef struct mjvLight_ {        // OpenGL light
   mjtByte  headlight;             // headlight
   mjtByte  castshadow;            // does light cast shadows
   float    bulbradius;            // bulb radius for soft shadows
-  float    intensity;             // intensity, in candelas
+  float    intensity;             // intensity, in candela
   float    range;                 // range of effectiveness
   float    softness;              // spotlight edge softness
 } mjvLight;

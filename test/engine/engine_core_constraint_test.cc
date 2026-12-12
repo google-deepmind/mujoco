@@ -38,6 +38,7 @@
 namespace mujoco {
 namespace {
 
+using ::testing::HasSubstr;
 using ::testing::NotNull;
 using ::testing::Pointwise;
 
@@ -1252,7 +1253,7 @@ TEST_F(CoreConstraintTest, StrainConstraintQuadratic) {
   }
 }
 
-TEST_F(CoreConstraintTest, ShellModeBendZeroForceAtRest) {
+TEST_F(CoreConstraintTest, ShellModeRejectsStrainEquality) {
   static constexpr char xml[] = R"(
   <mujoco>
     <option gravity="0 0 0"/>
@@ -1271,23 +1272,31 @@ TEST_F(CoreConstraintTest, ShellModeBendZeroForceAtRest) {
 
   char error[1024] = {0};
   MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m.get(), testing::NotNull()) << error;
-  MjDataPtr d = MakeData(m);
+  EXPECT_THAT(m.get(), testing::IsNull());
+  EXPECT_THAT(error, testing::HasSubstr("equality='strain' is not supported"));
 
-  mj_forward(m.get(), d.get());
+  static constexpr char xml_eq[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp type="grid" count="4 4 4" spacing=".07 .07 .07" pos="0 0 1"
+                dim="3" cellcount="1 1 1" radius=".001" mass="5"
+                name="softbody" dof="trilinear">
+        <elasticity young="1e3" poisson="0.1" elastic2d="bend" thickness="0.02"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+    <equality>
+      <flexstrain flex="softbody"/>
+    </equality>
+  </mujoco>
+  )";
 
-  // Check number of equalities
-  EXPECT_EQ(m->neq, 6);
-
-  // 6 faces * 6 modes per face = 36
-  // (5 membrane modes from pure 2D eigendecomposition + 1 explicit warp)
-  EXPECT_EQ(d->ne, 36);
-
-  // all constraint residuals should be zero at rest
-  for (int i = 0; i < d->ne; i++) {
-    EXPECT_NEAR(d->efc_pos[i], 0, 1e-10)
-        << "nonzero constraint residual at " << i;
-  }
+  error[0] = '\0';
+  MjModelPtr m_eq = LoadModelFromString(xml_eq, error, sizeof(error));
+  EXPECT_THAT(m_eq.get(), testing::IsNull());
+  EXPECT_THAT(error,
+              testing::HasSubstr("flex strain equality is not supported"));
 }
 
 // Test quadratic passive forces (no constraints) for stability
@@ -3463,6 +3472,226 @@ TEST_F(CoreConstraintTest, SolMix) {
   ASSERT_EQ(d_ser->ncon, 1);
   ASSERT_GT(d_ser->nefc, 0);
   EXPECT_NEAR(d_ser->efc_KBIP[2], mjMINIMP, MjTol(1e-8, 1e-5));
+}
+
+// Verify con_diag reuse and mj_regularizeConstraint(flg_diag) never
+// double-scale efc_diagA across mj_forward, mj_forwardSkip, mj_step1/mj_step2,
+// mj_forward + mj_step2 (batch continuation), and mj_inverse / mj_inverseSkip.
+TEST_F(CoreConstraintTest, FlexContactDiagApproxSkipAndStep2) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002"/>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <flexcomp name="pad" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
+                pos="0 0 0.045" dim="3" mass="1" radius="0.01" dof="trilinear"
+                cellcount="1 1 1">
+        <elasticity young="1e4" poisson="0.2" damping="1.0"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+
+  for (int jac : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    for (int diagexact : {0, 1}) {
+      m->opt.jacobian = jac;
+      if (diagexact) {
+        m->opt.enableflags |= mjENBL_DIAGEXACT;
+      } else {
+        m->opt.enableflags &= ~mjENBL_DIAGEXACT;
+      }
+
+      // Full forward vs skip re-entries from POS and VEL stages.
+      MjDataPtr d_fwd = MakeData(m);
+      mj_forward(m.get(), d_fwd.get());
+      ASSERT_GT(d_fwd->ncon, 0);
+      ASSERT_GT(d_fwd->nefc, 0);
+
+      MjDataPtr d_skip = MakeData(m);
+      mj_forward(m.get(), d_skip.get());
+      mj_forwardSkip(m.get(), d_skip.get(), mjSTAGE_POS, 0);
+      EXPECT_EQ(std::memcmp(d_fwd->efc_diagA, d_skip->efc_diagA,
+                            d_fwd->nefc * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_fwd->efc_R, d_skip->efc_R,
+                            d_fwd->nefc * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_fwd->qacc, d_skip->qacc, m->nv * sizeof(mjtNum)),
+                0);
+
+      mj_forwardSkip(m.get(), d_skip.get(), mjSTAGE_VEL, 0);
+      EXPECT_EQ(std::memcmp(d_fwd->efc_diagA, d_skip->efc_diagA,
+                            d_fwd->nefc * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_fwd->qacc, d_skip->qacc, m->nv * sizeof(mjtNum)),
+                0);
+
+      // mj_step vs mj_step1 + mj_step2 vs mj_forward + mj_step2.
+      MjDataPtr d_step = MakeData(m);
+      mj_step(m.get(), d_step.get());
+
+      MjDataPtr d_split = MakeData(m);
+      mj_step1(m.get(), d_split.get());
+      mj_step2(m.get(), d_split.get());
+      EXPECT_EQ(
+          std::memcmp(d_step->qpos, d_split->qpos, m->nq * sizeof(mjtNum)), 0);
+      EXPECT_EQ(
+          std::memcmp(d_step->qvel, d_split->qvel, m->nv * sizeof(mjtNum)), 0);
+
+      MjDataPtr d_cont = MakeData(m);
+      mj_forward(m.get(), d_cont.get());
+      mj_step2(m.get(), d_cont.get());
+      EXPECT_EQ(std::memcmp(d_step->qpos, d_cont->qpos, m->nq * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_step->qvel, d_cont->qvel, m->nv * sizeof(mjtNum)),
+                0);
+
+      // mj_inverse vs mj_inverseSkip(mjSTAGE_VEL).
+      MjDataPtr d_inv = MakeData(m);
+      mju_copy(d_inv->qacc, d_fwd->qacc, m->nv);
+      mj_inverse(m.get(), d_inv.get());
+
+      MjDataPtr d_inv_skip = MakeData(m);
+      mju_copy(d_inv_skip->qacc, d_fwd->qacc, m->nv);
+      mj_inverse(m.get(), d_inv_skip.get());
+      mj_inverseSkip(m.get(), d_inv_skip.get(), mjSTAGE_VEL, 0);
+      EXPECT_EQ(std::memcmp(d_inv->efc_diagA, d_inv_skip->efc_diagA,
+                            d_inv->nefc * sizeof(mjtNum)),
+                0);
+      EXPECT_EQ(std::memcmp(d_inv->qfrc_inverse, d_inv_skip->qfrc_inverse,
+                            m->nv * sizeof(mjtNum)),
+                0);
+    }
+  }
+}
+
+// Verify mjEQ_FLEXSTRAIN fast path (distinct simple 3-DOF slider bodies, both
+// identity and rotated slide frames, 3D volume and 2D shell) matches the
+// general cell_pos_and_jac / cell_strain_jacobian path in sparse and dense
+// mode.
+TEST_F(CoreConstraintTest, FlexStrainFastPathMatchesGeneral) {
+  static constexpr const char* kXmls[] = {
+      // 3D trilinear volume, identity node frames (all_eye == 1)
+      R"(
+      <mujoco>
+        <option jacobian="sparse"/>
+        <worldbody>
+          <flexcomp name="vol_eye" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
+                    dim="3" dof="trilinear" mass="1">
+            <edge equality="strain" solref="0.001 1"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+      // 3D trilinear volume, rotated node frames (all_eye == 0)
+      R"(
+      <mujoco>
+        <option jacobian="sparse"/>
+        <worldbody>
+          <flexcomp name="vol_rot" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
+                    euler="90 30 0" dim="3" dof="trilinear" mass="1">
+            <edge equality="strain" solref="0.001 1"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>
+      )",
+  };
+
+  for (const char* xml : kXmls) {
+    for (int jac : {mjJAC_SPARSE, mjJAC_DENSE}) {
+      std::array<char, 1024> error;
+      MjModelPtr m_fast = LoadModelFromString(xml, error.data(), error.size());
+      ASSERT_THAT(m_fast.get(), NotNull()) << error.data();
+      MjModelPtr m_gen = LoadModelFromString(xml, error.data(), error.size());
+      ASSERT_THAT(m_gen.get(), NotNull()) << error.data();
+
+      m_fast->opt.jacobian = jac;
+      m_gen->opt.jacobian = jac;
+      for (int b = 1; b < m_gen->nbody; b++) {
+        m_gen->body_simple[b] = 0;
+      }
+
+      MjDataPtr d_fast = MakeData(m_fast);
+      MjDataPtr d_gen = MakeData(m_gen);
+      for (int i = 0; i < m_fast->nq; i++) {
+        mjtNum delta = 0.01 * (mju_Halton(i + 1, 2) - 0.5);
+        d_fast->qpos[i] += delta;
+        d_gen->qpos[i] += delta;
+      }
+
+      mj_forward(m_fast.get(), d_fast.get());
+      mj_forward(m_gen.get(), d_gen.get());
+      ASSERT_GT(d_fast->nefc, 0);
+      ASSERT_EQ(d_fast->nefc, d_gen->nefc);
+
+      int nv = m_fast->nv;
+      int nefc = d_fast->nefc;
+      for (int r = 0; r < nefc; r++) {
+        EXPECT_NEAR(d_fast->efc_pos[r], d_gen->efc_pos[r], MjTol(1e-13, 1e-6))
+            << "row " << r;
+      }
+
+      // Compare full Jacobian matrix (reconstructed from sparse or dense).
+      std::vector<mjtNum> J_fast(nefc * nv, 0), J_gen(nefc * nv, 0);
+      if (jac == mjJAC_SPARSE) {
+        for (int r = 0; r < nefc; r++) {
+          EXPECT_EQ(d_fast->efc_J_rownnz[r], d_gen->efc_J_rownnz[r]);
+          for (int k = 0; k < d_fast->efc_J_rownnz[r]; k++) {
+            int adr = d_fast->efc_J_rowadr[r] + k;
+            J_fast[r * nv + d_fast->efc_J_colind[adr]] = d_fast->efc_J[adr];
+          }
+          for (int k = 0; k < d_gen->efc_J_rownnz[r]; k++) {
+            int adr = d_gen->efc_J_rowadr[r] + k;
+            J_gen[r * nv + d_gen->efc_J_colind[adr]] = d_gen->efc_J[adr];
+          }
+        }
+      } else {
+        mju_copy(J_fast.data(), d_fast->efc_J, nefc * nv);
+        mju_copy(J_gen.data(), d_gen->efc_J, nefc * nv);
+      }
+      for (int i = 0; i < nefc * nv; i++) {
+        EXPECT_NEAR(J_fast[i], J_gen[i], MjTol(1e-13, 1e-6)) << "idx " << i;
+      }
+    }
+  }
+}
+
+// Verify diagApprox logs eq_type (not efc_type) for an unknown equality type.
+TEST_F(CoreConstraintTest, DiagApproxUnknownEqualityTypeLogsEqType) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <body name="b">
+        <freejoint/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <equality>
+      <connect body1="b" anchor="0 0 0"/>
+    </equality>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->nefc, 0);
+  ASSERT_EQ(d->efc_type[0], mjCNSTR_EQUALITY);
+
+  m->eq_type[0] = 99;
+  std::string message = MjuErrorMessageFrom(mj_inverseSkip)(
+      m.get(), d.get(), mjSTAGE_POS, /*skipsensor=*/1);
+
+  // Clear the markStack frame skipped by longjmp before MjDataPtr destruction.
+  mj_resetData(m.get(), d.get());
+
+  EXPECT_THAT(message, HasSubstr("unknown constraint type 99"));
 }
 
 }  // namespace

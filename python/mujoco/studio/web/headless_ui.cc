@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -304,6 +305,11 @@ class HeadlessUi {
     return reinterpret_cast<intptr_t>(implot_context_);
   }
 
+  std::tuple<float, float, float, float> StatusBarWindow() const {
+    const auto rect = session_.StatusBarWindow();
+    return {rect[0], rect[1], rect[2], rect[3]};
+  }
+
   // ---- The UI stream, called from the web server's thread. -----------------
 
   py::bytes StartSession(const py::bytes& handshake) {
@@ -395,6 +401,9 @@ void InitHeadlessUi(py::module_& m) {
            "this object is garbage-collected.")
       .def("get_context", &HeadlessUi::GetContext)
       .def("get_implot_context", &HeadlessUi::GetImPlotContext)
+      .def("status_bar_window", &HeadlessUi::StatusBarWindow,
+           "Returns the browser's remote StatusBar window rect (x, y, width, "
+           "height) in logical pixels, or all zeros when none is reported.")
       .def("upload_image", &HeadlessUi::UploadImage)
       .def("start_session", &HeadlessUi::StartSession, py::arg("handshake"),
            "Starts streaming to a newly connected browser. Takes the browser's "

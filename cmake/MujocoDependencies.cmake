@@ -85,37 +85,23 @@ set(BUILD_SHARED_LIBS
 
 include(third_party_deps/lodepng)
 
-if(NOT TARGET marchingcubecpp)
-  find_package(Git REQUIRED)
-  _mujoco_ensure_git_retry_script()
-  if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18")
-    set(_MARCHINGCUBE_EXTRA_ARGS SOURCE_SUBDIR _mujoco_header_only)
-  else()
-    set(_MARCHINGCUBE_EXTRA_ARGS)
-  endif()
-  FetchContent_Declare(
-    marchingcubecpp
-    # GIT_REPOSITORY https://github.com/aparis69/MarchingCubeCpp.git
-    # GIT_TAG ${MUJOCO_DEP_VERSION_MarchingCubeCpp}
-    DOWNLOAD_COMMAND
-      ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>
-      COMMAND ${GIT_EXECUTABLE} init <SOURCE_DIR>
-      COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> remote add origin https://github.com/aparis69/MarchingCubeCpp.git
-      COMMAND ${CMAKE_COMMAND} -P "${_MUJOCO_GIT_RETRY_SCRIPT}" -- ${GIT_EXECUTABLE} -C <SOURCE_DIR> fetch --depth 1 origin ${MUJOCO_DEP_VERSION_MarchingCubeCpp}
-      COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> -c advice.detachedHead=false checkout FETCH_HEAD
-    UPDATE_DISCONNECTED TRUE
-    ${_MARCHINGCUBE_EXTRA_ARGS}
-  )
-
-  FetchContent_GetProperties(marchingcubecpp)
-  if(NOT marchingcubecpp_POPULATED)
-    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18")
-      FetchContent_MakeAvailable(marchingcubecpp)
-    else()
-      FetchContent_Populate(marchingcubecpp)
-    endif()
-    include_directories(${marchingcubecpp_SOURCE_DIR})
-  endif()
+findorfetch(
+  USE_SYSTEM_PACKAGE
+  OFF
+  PACKAGE_NAME
+  marchingcubecpp
+  LIBRARY_NAME
+  marchingcubecpp
+  GIT_REPO
+  https://github.com/aparis69/MarchingCubeCpp.git
+  GIT_TAG
+  ${MUJOCO_DEP_VERSION_MarchingCubeCpp}
+  TARGETS
+  marchingcubecpp
+  HEADER_ONLY
+)
+if(marchingcubecpp_SOURCE_DIR)
+  include_directories(${marchingcubecpp_SOURCE_DIR})
 endif()
 
 set(QHULL_ENABLE_TESTING OFF)
@@ -145,7 +131,13 @@ findorfetch(
 target_include_directories(
   qhullstatic_r INTERFACE $<BUILD_INTERFACE:${qhull_SOURCE_DIR}/src/libqhull_r>
 )
+target_compile_options(qhullstatic_r PRIVATE ${AVX_COMPILE_OPTIONS})
+target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_MATH_COMPILE_OPTIONS})
 target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+target_compile_options(qhullstatic_r PRIVATE ${MUJOCO_PGO_COMPILE_OPTIONS})
+if(MUJOCO_PGO_LINK_OPTIONS)
+  target_link_options(qhullstatic_r INTERFACE $<BUILD_INTERFACE:${MUJOCO_PGO_LINK_OPTIONS}>)
+endif()
 target_link_options(qhullstatic_r PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
 
 set(tinyxml2_BUILD_TESTING OFF)
@@ -230,7 +222,13 @@ if(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
   unset(CMAKE_POLICY_VERSION_MINIMUM)
   unset(CMAKE_POLICY_VERSION_MINIMUM_LOCALLY_DEFINED)
 endif()
+target_compile_options(ccd PRIVATE ${AVX_COMPILE_OPTIONS})
+target_compile_options(ccd PRIVATE ${MUJOCO_MATH_COMPILE_OPTIONS})
 target_compile_options(ccd PRIVATE ${MUJOCO_MACOS_COMPILE_OPTIONS})
+target_compile_options(ccd PRIVATE ${MUJOCO_PGO_COMPILE_OPTIONS})
+if(MUJOCO_PGO_LINK_OPTIONS)
+  target_link_options(ccd INTERFACE $<BUILD_INTERFACE:${MUJOCO_PGO_LINK_OPTIONS}>)
+endif()
 target_link_options(ccd PRIVATE ${MUJOCO_MACOS_LINK_OPTIONS})
 
 # libCCD has an unconditional `#define _CRT_SECURE_NO_WARNINGS` on Windows.
@@ -402,42 +400,28 @@ if(MUJOCO_TEST_PYTHON_UTIL)
     # Support new IN_LIST if() operator.
     set(CMAKE_POLICY_DEFAULT_CMP0057 NEW)
 
-    find_package(Git REQUIRED)
-    _mujoco_ensure_git_retry_script()
-    if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18")
-      set(_EIGEN3_EXTRA_ARGS SOURCE_SUBDIR _mujoco_header_only)
-    else()
-      set(_EIGEN3_EXTRA_ARGS)
-    endif()
-    FetchContent_Declare(
+    findorfetch(
+      USE_SYSTEM_PACKAGE
+      OFF
+      PACKAGE_NAME
       Eigen3
-      # GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
-      # GIT_TAG ${MUJOCO_DEP_VERSION_Eigen3}
-      DOWNLOAD_COMMAND
-        ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>
-        COMMAND ${GIT_EXECUTABLE} init <SOURCE_DIR>
-        COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> remote add origin https://gitlab.com/libeigen/eigen.git
-        COMMAND ${CMAKE_COMMAND} -P "${_MUJOCO_GIT_RETRY_SCRIPT}" -- ${GIT_EXECUTABLE} -C <SOURCE_DIR> fetch --depth 1 origin ${MUJOCO_DEP_VERSION_Eigen3}
-        COMMAND ${GIT_EXECUTABLE} -C <SOURCE_DIR> -c advice.detachedHead=false checkout FETCH_HEAD
-      UPDATE_DISCONNECTED TRUE
-      ${_EIGEN3_EXTRA_ARGS}
+      LIBRARY_NAME
+      Eigen3
+      GIT_REPO
+      https://gitlab.com/libeigen/eigen.git
+      GIT_TAG
+      ${MUJOCO_DEP_VERSION_Eigen3}
+      TARGETS
+      Eigen3::Eigen
+      HEADER_ONLY
     )
 
-    FetchContent_GetProperties(Eigen3)
-    if(NOT eigen3_POPULATED)
-      if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18")
-        FetchContent_MakeAvailable(Eigen3)
-      else()
-        FetchContent_Populate(Eigen3)
-      endif()
-
-      # Mark the library as IMPORTED as a workaround for https://gitlab.kitware.com/cmake/cmake/-/issues/15415
-      if(NOT TARGET Eigen3::Eigen)
-        add_library(Eigen3::Eigen INTERFACE IMPORTED)
-        set_target_properties(
-          Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${eigen3_SOURCE_DIR}"
-        )
-      endif()
+    # Mark the library as IMPORTED as a workaround for https://gitlab.kitware.com/cmake/cmake/-/issues/15415
+    if(NOT TARGET Eigen3::Eigen)
+      add_library(Eigen3::Eigen INTERFACE IMPORTED)
+      set_target_properties(
+        Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${eigen3_SOURCE_DIR}"
+      )
     endif()
   endif()
 endif()

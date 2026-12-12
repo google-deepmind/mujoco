@@ -46,6 +46,7 @@ using ::testing::FloatEq;
 using ::testing::HasSubstr;
 using ::testing::IsNan;
 using ::testing::IsNull;
+using ::testing::Not;
 using ::testing::NotNull;
 
 using XMLReaderTest = MujocoTest;
@@ -2893,6 +2894,34 @@ TEST_F(XMLReaderTest, FlexYieldOneOrTwoValues) {
   EXPECT_FLOAT_EQ(model->flex_yield[2 * id2 + 1], 0.004);
 }
 
+// ----------------------- test removed solmix attribute -----------------------
+
+TEST_F(XMLReaderTest, RemovedSolmixIgnored) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <geom solmix="0.5"/>
+    </default>
+    <worldbody>
+      <geom size=".1" solmix="0.2"/>
+      <flexcomp name="comp" type="grid" count="3 3 1" spacing=".1 .1 .1" dim="2">
+        <contact solmix="0.3"/>
+      </flexcomp>
+    </worldbody>
+    <deformable>
+      <flex name="direct" dim="2" body="world world world" vertex="0 0 0 1 0 0 0 1 0"
+            element="0 1 2">
+        <contact solmix="0.4"/>
+      </flex>
+    </deformable>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_THAT(SaveAndReadXml(model.get()), Not(HasSubstr("solmix")));
+}
+
 TEST_F(XMLReaderTest, FlexYieldErrors) {
   std::array<char, 1024> error;
 
@@ -2924,8 +2953,8 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   EXPECT_THAT(model.get(), IsNull());
   EXPECT_THAT(error.data(), HasSubstr("yield cannot be negative"));
 
-  // 3D and interpolated flexes have no bending plasticity: a positive bending
-  // yield strain is an error
+  // 3D and volumetric interpolated flexes have no bending plasticity: a
+  // positive bending yield strain is an error
   static constexpr char xml_3d[] = R"(
   <mujoco>
     <worldbody>
@@ -2938,7 +2967,7 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   model = LoadModelFromString(xml_3d, error.data(), error.size());
   EXPECT_THAT(model.get(), IsNull());
   EXPECT_THAT(error.data(),
-              HasSubstr("bending yield requires a non-interpolated 2d flex"));
+              HasSubstr("bending yield requires a 1d rod or 2d shell flex"));
   static constexpr char xml_interp[] = R"(
   <mujoco>
     <worldbody>
@@ -2952,7 +2981,24 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   model = LoadModelFromString(xml_interp, error.data(), error.size());
   EXPECT_THAT(model.get(), IsNull());
   EXPECT_THAT(error.data(),
-              HasSubstr("bending yield requires a non-interpolated 2d flex"));
+              HasSubstr("bending yield requires a 1d rod or 2d shell flex"));
+
+  // interpolated shell flexes (elastic2d != none) support bending yield
+  static constexpr char xml_interp_shell[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="f" type="grid" count="2 2 2" spacing=".1 .1 .1" dim="3"
+                dof="trilinear">
+        <elasticity young="1000" thickness="0.01" elastic2d="both" yield="0.05 0.01"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  model = LoadModelFromString(xml_interp_shell, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(model->flex_yield[0], 0.05);
+  EXPECT_FLOAT_EQ(model->flex_yield[1], 0.01);
+  EXPECT_EQ(model->flex_plasticmode[0], 3);
 
   // a single value on an interpolated flex is only the stretching yield strain
   static constexpr char xml_interp_single[] = R"(
@@ -2971,20 +3017,33 @@ TEST_F(XMLReaderTest, FlexYieldErrors) {
   EXPECT_EQ(model->flex_yield[1], 0);
   EXPECT_EQ(model->flex_plasticmode[0], 2);
 
-  // 1D flexes have no plasticity: a positive bending yield strain is an error
+  // 1D flexes support bending plasticity via a single yield or second column
   static constexpr char xml_1d[] = R"(
   <mujoco>
     <worldbody>
-      <flexcomp name="f" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
-        <elasticity yield="0 0.2"/>
+      <flexcomp name="one" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0.02"/>
+      </flexcomp>
+      <flexcomp name="two" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0 0.03"/>
+      </flexcomp>
+      <flexcomp name="stretch_only" type="grid" count="4 1 1" spacing=".1 .1 .1" dim="1">
+        <elasticity young="1000" yield="0.04 0"/>
       </flexcomp>
     </worldbody>
   </mujoco>
   )";
   model = LoadModelFromString(xml_1d, error.data(), error.size());
-  EXPECT_THAT(model.get(), IsNull());
-  EXPECT_THAT(error.data(),
-              HasSubstr("flex plasticity requires a 2d or 3d flex"));
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  EXPECT_FLOAT_EQ(model->flex_yield[0], 0.02);
+  EXPECT_FLOAT_EQ(model->flex_yield[1], 0.02);
+  EXPECT_EQ(model->flex_plasticmode[0], 1);
+  EXPECT_EQ(model->flex_yield[2], 0);
+  EXPECT_FLOAT_EQ(model->flex_yield[3], 0.03);
+  EXPECT_EQ(model->flex_plasticmode[1], 1);
+  EXPECT_FLOAT_EQ(model->flex_yield[4], 0.04);
+  EXPECT_EQ(model->flex_yield[5], 0);
+  EXPECT_EQ(model->flex_plasticmode[2], 0);
 }
 
 // ----------------------- test skin parsing --------------------------------
@@ -6341,6 +6400,64 @@ TEST_F(XMLReaderTest, HeadlightActive) {
         LoadModelFromString(xml.c_str(), error.data(), error.size());
     EXPECT_THAT(bad.get(), IsNull()) << out_of_range;
     EXPECT_THAT(error.data(), HasSubstr("invalid keyword")) << out_of_range;
+  }
+}
+
+TEST_F(XMLReaderTest, MemorySizeOverflowSignedMjtSize) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <size memory="8E"/>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  EXPECT_THAT(spec, IsNull()) << "parsed memory=" << spec->memory;
+  if (spec) {
+    mj_deleteSpec(spec);
+  }
+}
+
+TEST_F(XMLReaderTest, InvalidDefaultClassNameFormatSpecifier) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <geom class="bad%s"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), IsNull()) << error.data();
+  EXPECT_THAT(error.data(), HasSubstr("unknown default class name 'bad%s'"));
+}
+
+TEST_F(XMLReaderTest, EmptyPluginInstanceName) {
+  mjpPlugin plugin;
+  mjp_defaultPlugin(&plugin);
+  plugin.name = "mujoco.test.empty_instance_name";
+  plugin.capabilityflags |= mjPLUGIN_PASSIVE;
+  plugin.nstate = +[](const mjModel* m, int instance) { return 0; };
+  plugin.compute =
+      +[](const mjModel* m, mjData* d, int instance, int capability_bit) {};
+  mjp_registerPlugin(&plugin);
+
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.test.empty_instance_name">
+        <instance name=""/>
+      </plugin>
+    </extension>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  EXPECT_THAT(spec, IsNull());
+  EXPECT_THAT(error.data(), HasSubstr("plugin instance must have a name"));
+  if (spec) {
+    mj_deleteSpec(spec);
   }
 }
 

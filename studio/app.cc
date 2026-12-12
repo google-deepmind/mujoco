@@ -67,6 +67,7 @@
 #include "studio/ux/picture_gui.h"
 #include "studio/ux/plugin.h"
 #include "studio/ux/status_bar.h"
+#include "studio/ux/theme.h"
 #include "studio/ux/touch_gesture.h"
 
 namespace mujoco::studio {
@@ -1311,7 +1312,8 @@ void App::BuildGui() {
 
   ImGui::GetIO().FontGlobalScale = ui_.font_scale;
 
-  const ImVec4 workspace_rect = ConfigureDockingLayout(tmp_.toolbar, tmp_.status_bar);
+  const ImVec4 workspace_rect =
+      ConfigureDockingLayout(tmp_.toolbar, tmp_.status_bar ? StatusBarHeight() : 0.0f);
 
   // Place charts in bottom right corner of the workspace.
   const ImVec2 chart_size(250, 500);
@@ -1416,15 +1418,10 @@ void App::BuildGui() {
         std::clamp(max_line_width + padding, min_target_width, max_workspace_width);
 
     if (BeginOverlay("WarningOverlay", OverlayPos::kBottom, workspace_rect, target_width, 0.8f)) {
-      const bool is_dark = ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x < 0.5f;
       if (!model_holder_->warning().empty()) {
-        const ImVec4 warning_color =
-            is_dark ? ImVec4(1.0f, 0.8f, 0.2f, 1.0f) : ImVec4(0.7f, 0.45f, 0.0f, 1.0f);
-        ImGui::TextColored(warning_color, "Warning:");
+        ImGui::TextColored(LogLevelColor(mjLOG_WARNING), "Warning:");
       } else {
-        const ImVec4 error_color =
-            is_dark ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : ImVec4(0.8f, 0.1f, 0.1f, 1.0f);
-        ImGui::TextColored(error_color, "Compiler Error:");
+        ImGui::TextColored(LogLevelColor(mjLOG_ERROR), "Compiler Error:");
       }
       ImGui::Separator();
       if (max_line_width + padding > max_workspace_width) {
@@ -2165,7 +2162,15 @@ void App::StatusBarGui() {
   } else {
     status_text = "Running";
   }
-  mujoco::studio::StatusBarGui(status_text, &tmp_.console);
+
+  if (BeginStatusBarWindow()) {
+    ImGui::TextUnformatted(status_text);
+    EndStatusBarWindow();
+  }
+  if (BeginStatusBarWindow(StatusBarAlignment::kRight)) {
+    Console::Get().StatusGui(&tmp_.console);
+    EndStatusBarWindow();
+  }
 }
 
 void App::MainMenuGui() {

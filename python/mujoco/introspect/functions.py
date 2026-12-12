@@ -220,7 +220,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Delete all files from VFS and deallocates VFS internal memory.',
+         doc='Delete all files from VFS and deallocate VFS internal memory.',
      )),
     ('mj_getCacheSize',
      FunctionDecl(
@@ -525,7 +525,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Copy the values which were changed in a model to the spec it was compiled from; return 1 on success.',  # pylint: disable=line-too-long
+         doc='Copy the values changed in a model back to the spec it was compiled from; return 1 on success.',  # pylint: disable=line-too-long
      )),
     ('mj_recompile',
      FunctionDecl(
@@ -716,7 +716,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='int'),
              ),
          ),
-         doc='Save spec to XML string; return 0 on success, -1 on failure. If length of the output buffer is too small; return the required size.',  # pylint: disable=line-too-long
+         doc='Save spec to XML string; return 0 on success, -1 on failure. If length of the output buffer is too small, return the required size.',  # pylint: disable=line-too-long
      )),
     ('mj_saveXML',
      FunctionDecl(
@@ -1301,7 +1301,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Free the current mjData stack frame. All pointers returned by mj_stackAlloc since the last call to mj_markStack must no longer be used afterwards.',  # pylint: disable=line-too-long
+         doc='Free the current mjData stack frame. All pointers returned by mj_stackAlloc* since the last call to mj_markStack must no longer be used afterwards.',  # pylint: disable=line-too-long
      )),
     ('mj_stackAllocByte',
      FunctionDecl(
@@ -1524,7 +1524,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='int'),
              ),
          ),
-         doc='Turn deep copy on or off attach; return 0 on success.',
+         doc='Turn deep copy on or off during attach; return 0 on success.',
      )),
     ('mj_printFormattedModel',
      FunctionDecl(
@@ -2028,7 +2028,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Compare forward and inverse dynamics, save results in fwdinv.',
+         doc='Compare forward and inverse dynamics, save results in solver_fwdinv.',  # pylint: disable=line-too-long
      )),
     ('mj_sensorPos',
      FunctionDecl(
@@ -2288,7 +2288,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Compute tendon lengths, velocities and moment arms.',
+         doc='Compute tendon lengths and moment arms.',
      )),
     ('mj_transmission',
      FunctionDecl(
@@ -2368,7 +2368,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc="Compute sparse L'*D*L factorizaton of inertia matrix.",
+         doc="Compute sparse L'*D*L factorization of inertia matrix.",
      )),
     ('mj_solveM',
      FunctionDecl(
@@ -2404,7 +2404,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='int'),
              ),
          ),
-         doc="Solve linear system M * x = y using factorization:  x = inv(L'*D*L)*y",  # pylint: disable=line-too-long
+         doc="Solve linear system M * x = y using factorization:  x = inv(L'*D*L)*y.",  # pylint: disable=line-too-long
      )),
     ('mj_solveM2',
      FunctionDecl(
@@ -2446,7 +2446,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='int'),
              ),
          ),
-         doc="Half of linear solve:  x = sqrt(inv(D))*inv(L')*y",
+         doc="Half of linear solve:  x = sqrt(inv(D))*inv(L')*y.",
      )),
     ('mj_comVel',
      FunctionDecl(
@@ -2662,7 +2662,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Compute inverse constraint inertia efc_AR.',
+         doc='Compute efc_Y (dual or diagexact), efc_diagA (diagexact), and inverse constraint inertia efc_AR (dual).',  # pylint: disable=line-too-long
      )),
     ('mj_referenceConstraint',
      FunctionDecl(
@@ -2716,7 +2716,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  nullable=True,
              ),
          ),
-         doc='Compute efc_state, efc_force, qfrc_constraint. If cost is not NULL, set *cost = s(jar) where jar = Jac*qacc-aref.',  # pylint: disable=line-too-long
+         doc='Compute efc_state, efc_force, qfrc_constraint. If cost is not NULL, set *cost = s(jar) where jar = efc_J*qacc - efc_aref.',  # pylint: disable=line-too-long
      )),
     ('mj_stateSize',
      FunctionDecl(
@@ -5044,7 +5044,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='int'),
              ),
          ),
-         doc='Set perturb pos,quat in d->mocap when selected body is mocap, and in d->qpos otherwise. Write d->qpos only if flg_paused and subtree root for selected body has free joint.',  # pylint: disable=line-too-long
+         doc='Set perturb pos,quat in d->mocap_pos, d->mocap_quat for mocap bodies, and in d->qpos otherwise. Write d->qpos only if flg_paused and subtree root for selected body has free joint.',  # pylint: disable=line-too-long
      )),
     ('mjv_applyPerturbForce',
      FunctionDecl(
@@ -5116,7 +5116,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Converts a mjvCamera to a mjvGLCamera.',
+         doc='Convert an mjvCamera to an mjvGLCamera.',
      )),
     ('mjv_select',
      FunctionDecl(
@@ -5992,7 +5992,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Blit from src viewpoint in current framebuffer to dst viewport in other framebuffer. If src, dst have different size and flg_depth==0, color is interpolated with GL_LINEAR.',  # pylint: disable=line-too-long
+         doc='Blit from src viewport in current framebuffer to dst viewport in other framebuffer. If src, dst have different size and flg_depth==0, color is interpolated with GL_LINEAR.',  # pylint: disable=line-too-long
      )),
     ('mjr_setAux',
      FunctionDecl(
@@ -6732,7 +6732,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='int'),
              ),
          ),
-         doc='Get the i-th warning message (returns nullptr if index out of bounds).',  # pylint: disable=line-too-long
+         doc='Get the index-th warning message (return NULL if index is out of bounds).',  # pylint: disable=line-too-long
      )),
     ('mju_zero3',
      FunctionDecl(
@@ -6769,7 +6769,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Set res = vec.',
+         doc='Set res = data.',
      )),
     ('mju_scl3',
      FunctionDecl(
@@ -7169,7 +7169,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Set res = vec.',
+         doc='Set res = data.',
      )),
     ('mju_normalize4',
      FunctionDecl(
@@ -8910,7 +8910,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  nullable=True,
              ),
          ),
-         doc="minimize 0.5*x'*H*x + x'*g  s.t. lower <= x <= upper; return rank or -1 if failed   inputs:     n           - problem dimension     H           - SPD matrix                n*n     g           - bias vector               n     lower       - lower bounds              n     upper       - upper bounds              n     res         - solution warmstart        n   return value:     nfree <= n  - rank of unconstrained subspace, -1 if failure   outputs (required):     res         - solution                  n     R           - subspace Cholesky factor  nfree*nfree    allocated: n*(n+7)   outputs (optional):     index       - set of free dimensions    nfree          allocated: n   notes:     the initial value of res is used to warmstart the solver     R must have allocatd size n*(n+7), but only nfree*nfree values are used in output     index (if given) must have allocated size n, but only nfree values are used in output     only the lower triangles of H and R and are read from and written to, respectively     the convenience function mju_boxQPmalloc allocates the required data structures",  # pylint: disable=line-too-long
+         doc="Minimize 0.5*x'*H*x + x'*g  s.t. lower <= x <= upper; return rank or -1 if failed.   inputs:     n           - problem dimension     H           - SPD matrix                n*n     g           - bias vector               n     lower       - lower bounds              n     upper       - upper bounds              n     res         - solution warmstart        n   return value:     nfree <= n  - rank of unconstrained subspace, -1 if failure   outputs (required):     res         - solution                  n     R           - subspace Cholesky factor  nfree*nfree    allocated: n*(n+7)   outputs (optional):     index       - set of free dimensions    nfree          allocated: n   notes:     the initial value of res is used to warmstart the solver     R must have allocated size n*(n+7), but only nfree*nfree values are used in output     index (if given) must have allocated size n, but only nfree values are used in output     only the lower triangles of H and R are read from and written to, respectively     the convenience function mju_boxQPmalloc allocates the required data structures",  # pylint: disable=line-too-long
      )),
     ('mju_boxQPmalloc',
      FunctionDecl(
@@ -8978,7 +8978,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='allocate heap memory for box-constrained Quadratic Program   as in mju_boxQP, index, lower, and upper are optional   free all pointers with mju_free()',  # pylint: disable=line-too-long
+         doc='Allocate heap memory for box-constrained Quadratic Program.   as in mju_boxQP, index, lower, and upper are optional   free all pointers with mju_free()',  # pylint: disable=line-too-long
      )),
     ('mju_QP',
      FunctionDecl(
@@ -9082,7 +9082,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  nullable=True,
              ),
          ),
-         doc="minimize 0.5*x'*H*x + x'*g  s.t. lower <= x <= upper, alower <= A*x <= aupper   inputs:     n           - number of variables     m           - number of rows of A     H           - PSD matrix                n*n     g           - bias vector               n     lower       - lower bounds on x         n     upper       - upper bounds on x         n     A           - constraint matrix         m*n     alower      - lower bounds on A*x       m     aupper      - upper bounds on A*x       m     threshold   - multiplier thresholds     n+m     compliance  - constraint compliances    n+m     active      - active set warmstart      n+m   return value:     number of active constraints, or     -1: H is not PSD, -2: infeasible, -3: unbounded, -4: iteration limit   outputs (required):     res         - solution                  n   outputs (optional):     dual        - constraint multipliers    n+m     active      - constraint states         n+m   notes:     constraints are the n bounds on x followed by the m rows of A     a bound with absolute value mjMAXVAL or larger is ignored, equal bounds are an equality     a positive multiplier corresponds to an upper bound, a negative one to a lower bound     constraint states are 0: inactive, +-1: holds at upper/lower bound, +-2: yields     a constraint with positive compliance is soft: it holds while the absolute value of     its multiplier is below threshold, and is then violated by compliance*(|dual|-threshold)     nonzero values of active are used to warmstart the solver     only the lower triangle of H is read     a singular H is handled with proximal iterations, H = 0 is a linear program     work (if given) must have allocated size n*n + (n+m)*(2*n+m+13)",  # pylint: disable=line-too-long
+         doc="Minimize 0.5*x'*H*x + x'*g  s.t. lower <= x <= upper, alower <= A*x <= aupper.   inputs:     n           - number of variables     m           - number of rows of A     H           - PSD matrix                n*n     g           - bias vector               n     lower       - lower bounds on x         n     upper       - upper bounds on x         n     A           - constraint matrix         m*n     alower      - lower bounds on A*x       m     aupper      - upper bounds on A*x       m     threshold   - multiplier thresholds     n+m     compliance  - constraint compliances    n+m     active      - active set warmstart      n+m   return value:     number of active constraints, or     -1: H is not PSD, -2: infeasible, -3: unbounded, -4: iteration limit   outputs (required):     res         - solution                  n   outputs (optional):     dual        - constraint multipliers    n+m     active      - constraint states         n+m   notes:     constraints are the n bounds on x followed by the m rows of A     a bound with absolute value mjMAXVAL or larger is ignored, equal bounds are an equality     a positive multiplier corresponds to an upper bound, a negative one to a lower bound     constraint states are 0: inactive, +-1: holds at upper/lower bound, +-2: yields     a constraint with positive compliance is soft: it holds while the absolute value of     its multiplier is below threshold, and is then violated by compliance*(|dual|-threshold)     nonzero values of active are used to warmstart the solver     only the lower triangle of H is read     a singular H is handled with proximal iterations, H = 0 is a linear program     work (if given) must have allocated size n*n + (n+m)*(2*n+m+13)",  # pylint: disable=line-too-long
      )),
     ('mju_muscleGain',
      FunctionDecl(
@@ -9643,7 +9643,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='int'),
              ),
          ),
-         doc='get sdf from geom id',
+         doc='Get SDF plugin from geom id.',
      )),
     ('mjc_distance',
      FunctionDecl(
@@ -9676,7 +9676,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='signed distance function',
+         doc='Signed distance function.',
      )),
     ('mjc_gradient',
      FunctionDecl(
@@ -9716,7 +9716,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='gradient of sdf',
+         doc='Gradient of signed distance function.',
      )),
     ('mjd_transitionFD',
      FunctionDecl(
@@ -9772,7 +9772,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  nullable=True,
              ),
          ),
-         doc='Finite differenced transition matrices (control theory notation)   d(x_next) = A*dx + B*du   d(sensor) = C*dx + D*du   required output matrix dimensions:      A: (2*nv+na x 2*nv+na)      B: (2*nv+na x nu)      D: (nsensordata x 2*nv+na)      C: (nsensordata x nu)',  # pylint: disable=line-too-long
+         doc='Finite differenced transition matrices (control theory notation).   d(x_next) = A*dx + B*du   d(sensor) = C*dx + D*du   required output matrix dimensions:      A: (2*nv+na x 2*nv+na)      B: (2*nv+na x nu)      C: (nsensordata x 2*nv+na)      D: (nsensordata x nu)',  # pylint: disable=line-too-long
      )),
     ('mjd_inverseFD',
      FunctionDecl(
@@ -9849,7 +9849,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  nullable=True,
              ),
          ),
-         doc='Finite differenced Jacobians of (force, sensors) = mj_inverse(state, acceleration)   All outputs are optional. Output dimensions (transposed w.r.t Control Theory convention):     DfDq: (nv x nv)     DfDv: (nv x nv)     DfDa: (nv x nv)     DsDq: (nv x nsensordata)     DsDv: (nv x nsensordata)     DsDa: (nv x nsensordata)     DmDq: (nv x nC)   single-letter shortcuts:     inputs: q=qpos, v=qvel, a=qacc     outputs: f=qfrc_inverse, s=sensordata, m=M   notes:     optionally computes mass matrix Jacobian DmDq     flg_actuation specifies whether to subtract qfrc_actuator from qfrc_inverse',  # pylint: disable=line-too-long
+         doc='Finite differenced Jacobians of (force, sensors) = mj_inverse(state, acceleration).   All outputs are optional. Output dimensions (transposed w.r.t Control Theory convention):     DfDq: (nv x nv)     DfDv: (nv x nv)     DfDa: (nv x nv)     DsDq: (nv x nsensordata)     DsDv: (nv x nsensordata)     DsDa: (nv x nsensordata)     DmDq: (nv x nC)   single-letter shortcuts:     inputs: q=qpos, v=qvel, a=qacc     outputs: f=qfrc_inverse, s=sensordata, m=M   notes:     optionally computes mass matrix Jacobian DmDq     flg_actuation specifies whether to subtract qfrc_actuator from qfrc_inverse',  # pylint: disable=line-too-long
      )),
     ('mjd_subQuat',
      FunctionDecl(
@@ -10080,7 +10080,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Globally register a decoder. This function is thread-safe. If an identical mjpDecoder is already registered, this function does nothing. If a non-identical mjpDecoder with the same name is already registered, an mju_error is raised.',  # pylint: disable=line-too-long
+         doc='Globally register a decoder. This function is thread-safe. If an identical mjpDecoder is already registered, this function does nothing. If a non-identical mjpDecoder with the same content_type or extension is already registered, an mju_error is raised.',  # pylint: disable=line-too-long
      )),
     ('mjp_defaultDecoder',
      FunctionDecl(
@@ -10130,7 +10130,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Globally register an encoder. This function is thread-safe. If an identical mjpEncoder is already registered, this function does nothing. If a non-identical mjpEncoder with the same name is already registered, an mju_error is raised.',  # pylint: disable=line-too-long
+         doc='Globally register an encoder. This function is thread-safe. If an identical mjpEncoder is already registered, this function does nothing. If a non-identical mjpEncoder with the same content_type or extension is already registered, an mju_error is raised.',  # pylint: disable=line-too-long
      )),
     ('mjp_defaultEncoder',
      FunctionDecl(
@@ -11305,7 +11305,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='int'),
              ),
          ),
-         doc='Set actuator to orientation servo.',
+         doc='Set actuator to orientation servo; return error if any.',
      )),
     ('mjs_setToPID',
      FunctionDecl(
@@ -11368,7 +11368,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='int'),
              ),
          ),
-         doc='Set actuator to PID controller.',
+         doc='Set actuator to PID controller; return error if any.',
      )),
     ('mjs_setToDamper',
      FunctionDecl(
@@ -11388,7 +11388,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='double'),
              ),
          ),
-         doc='Set actuator to activate damper; return error if any.',
+         doc='Set actuator to active damper; return error if any.',
      )),
     ('mjs_setToCylinder',
      FunctionDecl(
@@ -11482,7 +11482,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  type=ValueType(name='double'),
              ),
          ),
-         doc='Set actuator to muscle; return error if any.a',
+         doc='Set actuator to muscle; return error if any.',
      )),
     ('mjs_setToAdhesion',
      FunctionDecl(
@@ -11735,7 +11735,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Get spec from body.',
+         doc='Get spec from element.',
      )),
     ('mjs_getOriginSpec',
      FunctionDecl(
@@ -11751,7 +11751,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='get spec that originally defined an element contrary to mjs_getSpec, this does not change after attachment',  # pylint: disable=line-too-long
+         doc='Get spec that originally defined an element. Contrary to mjs_getSpec, this does not change after attachment.',  # pylint: disable=line-too-long
      )),
     ('mjs_getCompiler',
      FunctionDecl(
@@ -12105,7 +12105,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Get wrapped element side site in tendon path if it has one, nullptr otherwise.',  # pylint: disable=line-too-long
+         doc='Get wrapped element side site in tendon path if it has one, NULL otherwise.',  # pylint: disable=line-too-long
      )),
     ('mjs_getWrapDivisor',
      FunctionDecl(
@@ -12119,7 +12119,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Get divisor of mjsWrap wrapping a puller.',
+         doc='Get divisor of mjsWrap wrapping a pulley.',
      )),
     ('mjs_getWrapCoef',
      FunctionDecl(
@@ -12655,7 +12655,7 @@ FUNCTIONS: Mapping[str, FunctionDecl] = dict([
                  ),
              ),
          ),
-         doc='Merge the textures and meshes of the spec which would compile to the same asset; return the number merged, -1 on error.',  # pylint: disable=line-too-long
+         doc='Merge textures and meshes of the spec that would compile to the same asset; return the number merged, -1 on error.',  # pylint: disable=line-too-long
      )),
     ('mjs_adoptInertial',
      FunctionDecl(

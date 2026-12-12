@@ -115,6 +115,14 @@ int VertexAttributeTypeSize(const mjrVertexAttribute& attrib) {
   }
 }
 
+static int TotalVertexSize(const mjrfMeshConfig& config) {
+  int total_vertex_size = 0;
+  for (int i = 0; i < config.num_attributes; ++i) {
+    total_vertex_size += VertexAttributeTypeSize(config.attributes[i]);
+  }
+  return total_vertex_size;
+}
+
 // Fills an index buffer with a basic incrementing sequence.
 template <typename T>
 int FillSequence(std::byte* buffer, std::size_t num_bytes) {
@@ -177,6 +185,11 @@ bool Mesh::ValidateConfig(const mjrfMeshConfig& config) {
     seen_usages |= bit;
 
     if (attrib.usage == mjVERTEX_ATTRIBUTE_USAGE_POSITION) {
+      if (attrib.type != mjVERTEX_ATTRIBUTE_TYPE_FLOAT2 &&
+          attrib.type != mjVERTEX_ATTRIBUTE_TYPE_FLOAT3) {
+        mju_warning("Unsupported position attribute type: %d", attrib.type);
+        return false;
+      }
       positions = &attrib;
     } else if (attrib.usage == mjVERTEX_ATTRIBUTE_USAGE_NORMAL) {
       if (attrib.type != mjVERTEX_ATTRIBUTE_TYPE_FLOAT3) {
@@ -265,10 +278,7 @@ void Mesh::InitVertexBuffer() {
     // contains the data in the order specified by the attributes array,
     // starting from the first attribute's payload.
     vb_builder.bufferCount(1);
-    int total_vertex_size = 0;
-    for (int i = 0; i < config_.num_attributes; ++i) {
-      total_vertex_size += VertexAttributeTypeSize(config_.attributes[i]);
-    }
+    const int total_vertex_size = TotalVertexSize(config_);
 
     // We assume the buffer is tightly packed with no padding between
     // attributes. As such, the stride is equal to the total vertex size and
@@ -326,10 +336,7 @@ void Mesh::UpdateVertexBuffer(const mjrfMeshData& data, Releaser& releaser) {
   }
 
   if (config_.interleaved) {
-    int total_vertex_size = 0;
-    for (int i = 0; i < config_.num_attributes; ++i) {
-      total_vertex_size += VertexAttributeTypeSize(config_.attributes[i]);
-    }
+    const int total_vertex_size = TotalVertexSize(config_);
 
     const void* bytes = data.vertices[0];
     const size_t nbytes = data.num_vertices * total_vertex_size;
@@ -447,18 +454,32 @@ void Mesh::UpdateBounds(const mjrfMeshData& data) {
     bounds_min = float3(FLT_MAX, FLT_MAX, FLT_MAX);
     bounds_max = float3(-FLT_MAX, -FLT_MAX, -FLT_MAX);
 
-    if (config_.attributes[0].usage != mjVERTEX_ATTRIBUTE_USAGE_POSITION ||
+    const mjrVertexAttribute& attrib = config_.attributes[0];
+    if (attrib.usage != mjVERTEX_ATTRIBUTE_USAGE_POSITION ||
         data.vertices[0] == nullptr) {
       mju_warning("mjrfMeshData has no positions.");
       return;
     }
-    const float* positions =
-        reinterpret_cast<const float*>(data.vertices[0]);
+    if (attrib.type != mjVERTEX_ATTRIBUTE_TYPE_FLOAT2 &&
+        attrib.type != mjVERTEX_ATTRIBUTE_TYPE_FLOAT3) {
+      mju_warning("Unsupported position attribute type: %d", attrib.type);
+      return;
+    }
 
+    const std::byte* position_bytes =
+        reinterpret_cast<const std::byte*>(data.vertices[0]);
+    const std::size_t size = attrib.type == mjVERTEX_ATTRIBUTE_TYPE_FLOAT2
+                                 ? sizeof(float) * 2
+                                 : sizeof(float) * 3;
+    const int stride = config_.interleaved ? TotalVertexSize(config_)
+                                           : VertexAttributeTypeSize(attrib);
+
+    float3 position(0.0f);
     for (int i = 0; i < data.num_vertices; ++i) {
-      const float3 position = ReadFloat3(positions, i);
+      std::memcpy(position.v, position_bytes, size);
       bounds_min = min(bounds_min, position);
       bounds_max = max(bounds_max, position);
+      position_bytes += stride;
     }
     bounds_.emplace().set(bounds_min, bounds_max);
   }

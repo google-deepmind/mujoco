@@ -15,29 +15,37 @@
 #ifndef MUJOCO_SRC_USER_USER_API_H_
 #define MUJOCO_SRC_USER_USER_API_H_
 
-#include <math.h>
 #include <stddef.h>
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjspec.h>
 #include <mujoco/mjtype.h>
+#include "user/user_init.h"  // IWYU pragma: export
 
 
 // this is a C-API
 #ifdef __cplusplus
-  #include <string>
-  #include <vector>
-
 extern "C" {
 #endif
-
-#define mjNAN NAN  // used to mark undefined fields
 
 //---------------------------------- Top-level spec manipulation -----------------------------------
 
 // Create spec.
 MJAPI mjSpec* mj_makeSpec(void);
+
+// Parse file into spec using a registered decoder or XML/URDF parser.
+MJAPI mjSpec* mj_parse(
+    const char* filename, const char* content_type, const mjVFS* vfs, char* error, int error_sz);
+
+// Encode spec and/or model to file.
+MJAPI mjtSize mj_encode(const mjSpec*  s,
+                        const mjModel* m,
+                        const char*    filename,
+                        const char*    content_type,
+                        const mjVFS*   vfs,
+                        char*          error,
+                        int            error_sz);
 
 // Compile spec to model.
 MJAPI mjModel* mj_compile(mjSpec* s, const mjVFS* vfs);
@@ -64,8 +72,17 @@ MJAPI mjSpec* mj_copySpec(const mjSpec* s);
 // Get compiler error message from spec.
 MJAPI const char* mjs_getError(mjSpec* s);
 
+// Get compiler timers from spec.
+MJAPI const double* mjs_getTimer(mjSpec* s);
+
 // Return 1 if compiler error is a warning.
 MJAPI int mjs_isWarning(mjSpec* s);
+
+// Get number of compiler warnings on spec.
+MJAPI int mjs_numWarnings(const mjSpec* spec);
+
+// Get the i-th compiler warning message (or NULL if out of bounds).
+MJAPI const char* mjs_getWarning(const mjSpec* spec, int index);
 
 // Delete spec.
 MJAPI void mj_deleteSpec(mjSpec* s);
@@ -297,11 +314,14 @@ MJAPI int mjs_makeMesh(mjsMesh* mesh, mjtMeshBuiltin builtin, double* params, in
 
 //---------------------------------- Find/get utilities --------------------------------------------
 
-// Get spec from body.
+// Get spec from element.
 MJAPI mjSpec* mjs_getSpec(const mjsElement* element);
 
-// get spec that originally defined an element
-// contrary to mjs_getSpec, this does not change after attachment
+// Get compiler options for an element.
+MJAPI mjsCompiler* mjs_getCompiler(const mjsElement* element);
+
+// Get spec that originally defined an element.
+// Contrary to mjs_getSpec, this does not change after attachment.
 MJAPI mjSpec* mjs_getOriginSpec(const mjsElement* element);
 
 // Find spec (model asset) by name.
@@ -356,10 +376,10 @@ MJAPI mjsElement* mjs_nextElement(const mjSpec* s, const mjsElement* element);
 // Get wrapped element in tendon path.
 MJAPI mjsElement* mjs_getWrapTarget(const mjsWrap* wrap);
 
-// Get wrapped element in tendon path.
+// Get side site of mjsWrap wrapping a geom.
 MJAPI mjsSite* mjs_getWrapSideSite(const mjsWrap* wrap);
 
-// Get divisor of mjsWrap wrapping a puller.
+// Get divisor of mjsWrap wrapping a pulley.
 MJAPI double mjs_getWrapDivisor(const mjsWrap* wrap);
 
 // Get coefficient of mjsWrap wrapping a joint.
@@ -494,6 +514,7 @@ MJAPI const double* mjs_getDouble(const mjDoubleVec* source, int* size);
 // Get number of elements a tendon wraps.
 MJAPI int mjs_getWrapNum(const mjsTendon* tendonspec);
 
+// Get i-th wrap element in tendon path.
 MJAPI mjsWrap* mjs_getWrap(const mjsTendon* tendonspec, int i);
 
 // Get plugin attributes.
@@ -538,7 +559,7 @@ MJAPI mjsFrame* mjs_bodyToFrame(mjsBody** body);
 // Set user payload.
 MJAPI void mjs_setUserValue(mjsElement* element, const char* key, const void* data);
 
-// Set user payload.
+// Set user payload with a cleanup callback.
 MJAPI void mjs_setUserValueWithCleanup(mjsElement* element,
                                        const char* key,
                                        const void* data,
@@ -552,84 +573,6 @@ MJAPI void mjs_deleteUserValue(mjsElement* element, const char* key);
 
 // Return sensor dimension.
 MJAPI int mjs_sensorDim(const mjsSensor* sensor);
-
-//---------------------------------- Initialization  -----------------------------------------------
-
-// Default spec attributes.
-MJAPI void mjs_defaultSpec(mjSpec* spec);
-
-// Default orientation attributes.
-MJAPI void mjs_defaultOrientation(mjsOrientation* orient);
-
-// Default body attributes.
-MJAPI void mjs_defaultBody(mjsBody* body);
-
-// Default frame attributes.
-MJAPI void mjs_defaultFrame(mjsFrame* frame);
-
-// Default joint attributes.
-MJAPI void mjs_defaultJoint(mjsJoint* joint);
-
-// Default geom attributes.
-MJAPI void mjs_defaultGeom(mjsGeom* geom);
-
-// Default site attributes.
-MJAPI void mjs_defaultSite(mjsSite* site);
-
-// Default camera attributes.
-MJAPI void mjs_defaultCamera(mjsCamera* camera);
-
-// Default light attributes.
-MJAPI void mjs_defaultLight(mjsLight* light);
-
-// Default flex attributes.
-MJAPI void mjs_defaultFlex(mjsFlex* flex);
-
-// Default mesh attributes.
-MJAPI void mjs_defaultMesh(mjsMesh* mesh);
-
-// Default height field attributes.
-MJAPI void mjs_defaultHField(mjsHField* hfield);
-
-// Default skin attributes.
-MJAPI void mjs_defaultSkin(mjsSkin* skin);
-
-// Default texture attributes.
-MJAPI void mjs_defaultTexture(mjsTexture* texture);
-
-// Default material attributes.
-MJAPI void mjs_defaultMaterial(mjsMaterial* material);
-
-// Default pair attributes.
-MJAPI void mjs_defaultPair(mjsPair* pair);
-
-// Default equality attributes.
-MJAPI void mjs_defaultEquality(mjsEquality* equality);
-
-// Default tendon attributes.
-MJAPI void mjs_defaultTendon(mjsTendon* tendon);
-
-// Default actuator attributes.
-MJAPI void mjs_defaultActuator(mjsActuator* actuator);
-
-// Default sensor attributes.
-MJAPI void mjs_defaultSensor(mjsSensor* sensor);
-
-// Default numeric attributes.
-MJAPI void mjs_defaultNumeric(mjsNumeric* numeric);
-
-// Default text attributes.
-MJAPI void mjs_defaultText(mjsText* text);
-
-// Default tuple attributes.
-MJAPI void mjs_defaultTuple(mjsTuple* tuple);
-
-// Default keyframe attributes.
-MJAPI void mjs_defaultKey(mjsKey* key);
-
-// Default plugin attributes.
-MJAPI void mjs_defaultPlugin(mjsPlugin* plugin);
-
 
 //---------------------------------- Compiler cache ------------------------------------------------
 

@@ -51,7 +51,7 @@ typedef enum mjrGraphicsApi_ {
 typedef struct mjrfContextConfig_ {
   int graphics_api;               // rendering graphics API [mjrGraphicsApi]
   mjtBool software_rendering;     // force backend to use software rendering
-  void* native_window;            // platform-dependent window handle (or nullptr for windowless)
+  void* native_window;            // platform-dependent window handle (or NULL for windowless)
 } mjrfContextConfig;
 
 // Initializes the mjrfContextConfig to default values.
@@ -104,7 +104,7 @@ typedef enum mjrShadowType_ {
 // Types of ambient occlusion algorithms available to use.
 typedef enum mjrAmbientOcclusionType_ {
   mjAMBIENT_OCCLUSION_TYPE_NONE = 0,
-  mjAMBIENT_OCCLUSION_TYPE_SCALABLE,      // scalable ambient occlusion (appoximate)
+  mjAMBIENT_OCCLUSION_TYPE_SCALABLE,      // scalable ambient occlusion (approximate)
   mjAMBIENT_OCCLUSION_TYPE_GROUND_TRUTH,  // ground truth based ambient occlusion (accurate)
 } mjrAmbientOcclusionType;
 
@@ -337,7 +337,7 @@ typedef struct mjrfReadPixelsRequest_ {
   void* output;                   // buffer into which the pixels will be stored
   mjtSize num_bytes;              // size of output buffer
   mjrfCallback read_completed;    // callback when read is complete; can use to free output
-  void* user_data;                // user data for read_completed_callback
+  void* user_data;                // user data for read_completed callback
 } mjrfReadRequest;
 
 // Initializes the mjrfReadRequest to default values.
@@ -373,10 +373,10 @@ typedef struct mjrfFrameStats_ {
   double frame_rate;              // frame rate, in frames per second
 } mjrfFrameStats;
 
-// Initializes the mjrFrameStats to default values.
+// Initializes the mjrfFrameStats to default values.
 MJRFAPI void mjrf_defaultFrameStats(mjrfFrameStats* stats);
 
-// Returns the stats for the given frame but updating the given `stats_out`.
+// Returns the stats for the given frame by updating the given `stats_out`.
 MJRFAPI void mjrf_getFrameStats(mjrfContext* ctx, mjrfFrameHandle frame, mjrfFrameStats* stats_out);
 
 // Parameters for creating a texture (mjrfTexture).
@@ -400,7 +400,7 @@ MJRFAPI void mjrf_destroyTexture(mjrfTexture* texture);
 
 // Binary data payload for an mjrfTexture.
 typedef struct mjrfTextureData_ {
-  const void* bytes;              // pointer to image data, or nullptr for empty texture
+  const void* bytes;              // pointer to image data, or NULL for empty texture
   mjtSize num_bytes;              // number of bytes in the image data
   mjrfCallback release;           // callback when data has finished uploading
   void* user_data;                // user data for release callback
@@ -452,8 +452,8 @@ typedef struct mjrfMeshData_ {
   mjtSize num_indices;            // number of indices
   const void* indices;            // indices data array
   mjtBool compute_bounds;         // if true, compute bounds from vertex positions
-  float bounds_min[3];            // min/max bounds; assume unset if bounds_min == bounds_max
-  float bounds_max[3];
+  float bounds_min[3];            // min bounds; assume unset if bounds_min == bounds_max
+  float bounds_max[3];            // max bounds; assume unset if bounds_min == bounds_max
   mjrfCallback release;           // callback when data has finished uploading
   void* user_data;                // user data for release callback
 } mjrfMeshData;
@@ -511,7 +511,7 @@ typedef struct mjrfLightParams_ {
   float softness;                 // spot light edge softness, fraction of cone angle in [0, 1]
   int shadow_map_size;            // size of shadow map texture, 0 to use default size
   float bulb_radius;              // bulb radius, used for soft shadows
-  float image_diffuse_scale;      // image light diffuse factor, default to 1.0
+  float image_diffuse_scale;      // image light diffuse factor, defaults to 1.0
 } mjrfLightParams;
 
 // Initializes the mjrfLightParams to default values.
@@ -560,12 +560,12 @@ MJRFAPI int mjrf_getLightType(const mjrfLight* light);
 typedef struct mjrfMaterial_ {
   float color[4];                 // object color; defaults to white
   int32_t segmentation_id;        // ID for segmentation rendering; maps to RGB8 (lower 24 bits)
-  int32_t island_id;              // ID to which the renderable belongs
+  int32_t island_id;              // island ID to which the renderable belongs
   int sleep_state;                // sleep state of the renderable [mjtSleepState]
   float uv_scale[3];              // scale applied to UV coordinates; defaults to (1,1,1)
   float uv_offset[3];             // offset applied to UV coordinates; defaults to (0,0,0)
   float scissor[4];               // if non-zero, applies scissor testing when rendering
-  float metallic;                 // metallic factory [0, 1]; disabled if < 0
+  float metallic;                 // metallic factor [0, 1]; disabled if < 0
   float roughness;                // roughness factor [0, 1]; disabled if < 0
   float specular;                 // specular factor [0, 1]; disabled if < 0
   float glossiness;               // glossiness factor [0, 1]; disabled if < 0

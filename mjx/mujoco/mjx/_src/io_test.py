@@ -300,6 +300,13 @@ class ModelIOTest(parameterized.TestCase):
     self.assertEqual(mx.wrap_type[1], mujoco.mjtWrap.mjWRAP_SPOOL)
     self.assertEqual(mx.wrap_type[2], mujoco.mjtWrap.mjWRAP_CYLINDER)
 
+  def test_proximal_enableflag_not_implemented(self):
+    m = mujoco.MjModel.from_xml_string(
+        '<mujoco><option><flag primalnoslip="enable"/></option><worldbody/></mujoco>'
+    )
+    with self.assertRaisesRegex(NotImplementedError, 'mjENBL_PRIMALNOSLIP'):
+      mjx.put_model(m)
+
   def test_pgs_not_implemented(self):
     with self.assertRaises(NotImplementedError):
       mjx.put_model(

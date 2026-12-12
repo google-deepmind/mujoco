@@ -14,6 +14,7 @@
 # ==============================================================================
 
 """DO NOT EDIT. This file is auto-generated."""
+
 import dataclasses
 import functools
 import jax
@@ -43,6 +44,7 @@ _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
 
+
 @ffi.format_args_for_warp
 def _collision_shim(
     # Model
@@ -54,6 +56,7 @@ def _collision_shim(
     flex_bvh_tree: tuple[wp.array[int], ...],
     flex_bvhadr: wp.array[int],
     flex_bvhflexid: wp.array[int],
+    flex_cagevertadr: wp.array[int],
     flex_conaffinity: wp.array[int],
     flex_condim: wp.array[int],
     flex_contype: wp.array[int],
@@ -93,6 +96,7 @@ def _collision_shim(
     flex_vertadr: wp.array[int],
     flex_vertbodyid: wp.array[int],
     flex_vertflexid: wp.array[int],
+    flex_vertnode: wp.array[wp.vec4i],
     flex_vertnum: wp.array[int],
     flg_surfacevel: bool,
     geom_aabb: wp.array3d[wp.vec3],
@@ -129,10 +133,17 @@ def _collision_shim(
     hfield_nrow: wp.array[int],
     hfield_size: wp.array[wp.vec4],
     jnt_qposadr: wp.array[int],
+    mesh_extrema: wp.array2d[int],
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_id: wp.array[wp.vec4i],
+    mesh_hulledge_vert: wp.array[mjwp_types.vec12],
+    mesh_hullvert_max: int,
+    mesh_hullvert_p75: int,
+    mesh_hullvertadr: wp.array[int],
     mesh_octadr: wp.array[int],
     mesh_polyadr: wp.array[int],
     mesh_polymap: wp.array[int],
@@ -238,6 +249,7 @@ def _collision_shim(
   _m.flex_bvh_tree = flex_bvh_tree
   _m.flex_bvhadr = flex_bvhadr
   _m.flex_bvhflexid = flex_bvhflexid
+  _m.flex_cagevertadr = flex_cagevertadr
   _m.flex_conaffinity = flex_conaffinity
   _m.flex_condim = flex_condim
   _m.flex_contype = flex_contype
@@ -277,6 +289,7 @@ def _collision_shim(
   _m.flex_vertadr = flex_vertadr
   _m.flex_vertbodyid = flex_vertbodyid
   _m.flex_vertflexid = flex_vertflexid
+  _m.flex_vertnode = flex_vertnode
   _m.flex_vertnum = flex_vertnum
   _m.flg_surfacevel = flg_surfacevel
   _m.geom_aabb = geom_aabb
@@ -313,10 +326,17 @@ def _collision_shim(
   _m.hfield_nrow = hfield_nrow
   _m.hfield_size = hfield_size
   _m.jnt_qposadr = jnt_qposadr
+  _m.mesh_extrema = mesh_extrema
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
   _m.mesh_graphadr = mesh_graphadr
+  _m.mesh_hullblk = mesh_hullblk
+  _m.mesh_hulledge_id = mesh_hulledge_id
+  _m.mesh_hulledge_vert = mesh_hulledge_vert
+  _m.mesh_hullvert_max = mesh_hullvert_max
+  _m.mesh_hullvert_p75 = mesh_hullvert_p75
+  _m.mesh_hullvertadr = mesh_hullvertadr
   _m.mesh_octadr = mesh_octadr
   _m.mesh_polyadr = mesh_polyadr
   _m.mesh_polymap = mesh_polymap
@@ -568,6 +588,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_bvh_tree,
       m._impl.flex_bvhadr,
       m._impl.flex_bvhflexid,
+      m._impl.flex_cagevertadr,
       m._impl.flex_conaffinity,
       m._impl.flex_condim,
       m._impl.flex_contype,
@@ -607,6 +628,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.flex_vertadr,
       m._impl.flex_vertbodyid,
       m._impl.flex_vertflexid,
+      m._impl.flex_vertnode,
       m.flex_vertnum,
       m.flg_surfacevel,
       m.geom_aabb,
@@ -643,10 +665,17 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.hfield_nrow,
       m.hfield_size,
       m.jnt_qposadr,
+      m._impl.mesh_extrema,
       m.mesh_face,
       m.mesh_faceadr,
       m.mesh_graph,
       m.mesh_graphadr,
+      m._impl.mesh_hullblk,
+      m._impl.mesh_hulledge_id,
+      m._impl.mesh_hulledge_vert,
+      m._impl.mesh_hullvert_max,
+      m._impl.mesh_hullvert_p75,
+      m._impl.mesh_hullvertadr,
       m.mesh_octadr,
       m._impl.mesh_polyadr,
       m._impl.mesh_polymap,

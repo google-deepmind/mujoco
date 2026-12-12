@@ -14,23 +14,18 @@
 
 #include "user/user_resource.h"
 
-#include <sys/types.h>
-#include <sys/stat.h>
-
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <string>
-#include <string_view>
-#include <mujoco/mujoco.h>
 
 #include <mujoco/mjplugin.h>
+#include <mujoco/mujoco.h>
 #include "engine/engine_plugin.h"
 #include "user/user_util.h"
 #include "user/user_vfs.h"
 
-static mjResource* openResourceInternal(
+mjResource* mju_openResource(
     const char* dir, const char* name, const mjVFS* vfs, char* error, size_t nerror) {
   if (error && nerror > 0) { error[0] = '\0'; }
 
@@ -62,11 +57,6 @@ static mjResource* openResourceInternal(
   }
 
   return resource;
-}
-
-mjResource* mju_openResource(
-    const char* dir, const char* name, const mjVFS* vfs, char* error, size_t nerror) {
-  return openResourceInternal(dir, name, vfs, error, nerror);
 }
 
 void mju_closeResource(mjResource* resource) {
@@ -130,7 +120,7 @@ void mju_getResourceDir(mjResource* resource, const char** dir, int* ndir) {
     int prefix_len = 0;
 
     const mjpResourceProvider* provider = resource->provider;
-    if (provider && provider->prefix) { prefix_len = strlen(provider->prefix) + 1; }
+    if (provider && provider->prefix) { prefix_len = std::strlen(provider->prefix) + 1; }
 
     *dir  = resource->name;
     *ndir = prefix_len;
@@ -158,7 +148,7 @@ mjSpec* mju_decodeResource(
   }
   if (!decoder) {
     if (error && error_sz > 0) {
-      snprintf(error, error_sz, "could not find decoder for resource '%s'", resource->name);
+      std::snprintf(error, error_sz, "could not find decoder for resource '%s'", resource->name);
     }
     return nullptr;
   }

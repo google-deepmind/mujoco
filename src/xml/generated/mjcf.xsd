@@ -534,6 +534,14 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="kw_adhesionside">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="both"/>
+      <xs:enumeration value="pos"/>
+      <xs:enumeration value="neg"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="double1to10">
     <xs:restriction>
       <xs:simpleType>
@@ -1217,6 +1225,7 @@
     <xs:attribute name="diagexact" type="kw_enable" default="disable"/>
     <xs:attribute name="ipc" type="kw_enable" default="disable"/>
     <xs:attribute name="speculative" type="kw_enable" default="disable"/>
+    <xs:attribute name="primalnoslip" type="kw_enable" default="disable"/>
   </xs:complexType>
 
   <xs:complexType name="global">
@@ -1466,6 +1475,11 @@
     <xs:attribute name="shellinertia" type="kw_bool">
       <xs:annotation>
         <xs:documentation>saved unless mesh</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="solmix" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>removed in 4.1.0; accepted and ignored</xs:documentation>
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
@@ -2255,6 +2269,11 @@
     <xs:attribute name="shellinertia" type="kw_bool">
       <xs:annotation>
         <xs:documentation>saved unless mesh</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="solmix" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>removed in 4.1.0; accepted and ignored</xs:documentation>
       </xs:annotation>
     </xs:attribute>
     <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
@@ -4085,6 +4104,11 @@
     <xs:attribute name="condim" type="xs:int" default="3"/>
     <xs:attribute name="priority" type="xs:int"/>
     <xs:attribute name="friction" type="double1to3" default="1 0.005 0.0001"/>
+    <xs:attribute name="solmix" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>removed in 4.1.0; accepted and ignored</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
     <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
     <xs:attribute name="solimp" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
     <xs:attribute name="margin" type="xs:double"/>
@@ -4092,6 +4116,8 @@
     <xs:attribute name="selfcollide" type="kw_flexself" default="auto"/>
     <xs:attribute name="activelayers" type="xs:int" default="1"/>
     <xs:attribute name="passive" type="kw_bool"/>
+    <xs:attribute name="adhesion" type="xs:double"/>
+    <xs:attribute name="adhesionside" type="kw_adhesionside"/>
   </xs:complexType>
 
   <xs:complexType name="pin">

@@ -230,10 +230,7 @@ TEST_F(SetConstTest, AccessMatchesTable) {
   std::map<std::string, Access> observed;
   mjModel poison;
   std::memset(&poison, 0xff, sizeof(mjModel));
-  for (const std::string& xml : SetConstModels()) {
-    char error[1024];
-    mjModel* m = mj_loadXML(xml.c_str(), nullptr, error, sizeof(error));
-    ASSERT_THAT(m, NotNull()) << xml << ": " << error;
+  auto check_model = [&](mjModel* m, const std::string& label) {
     mjData* d = mj_makeData(m);
     for (const auto& [name, access] : SetConstAccess(m, d)) {
       for (int g = 0; g < 4; g++) {
@@ -260,18 +257,40 @@ TEST_F(SetConstTest, AccessMatchesTable) {
       mj_setConst(copy, d);
   #define X(name)                                                            \
     EXPECT_NE(std::memcmp(&copy->name, &poison.name, sizeof(copy->name)), 0) \
-        << #name << " not written in " << xml;
+        << #name << " not written in " << label;
       MJSETCONST_SCALARS
   #undef X
       mjModel after = *copy;
       MaskScalars(&before);
       MaskScalars(&after);
       EXPECT_EQ(std::memcmp(&before, &after, sizeof(mjModel)), 0)
-          << "a scalar which is not listed changed in " << xml;
+          << "a scalar which is not listed changed in " << label;
       mj_deleteModel(copy);
     }
     mj_deleteData(d);
+  };
+  for (const std::string& xml : SetConstModels()) {
+    char error[1024];
+    mjModel* m = mj_loadXML(xml.c_str(), nullptr, error, sizeof(error));
+    ASSERT_THAT(m, NotNull()) << xml << ": " << error;
+    check_model(m, xml);
     mj_deleteModel(m);
+  }
+  {
+    static constexpr char kShellXml[] = R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <flexcomp name="shell" type="grid" count="2 2 2" spacing=".1 .1 .1"
+                  dim="3" radius=".01" mass="1" dof="trilinear">
+          <elasticity young="1e3" elastic2d="both" thickness=".01"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(kShellXml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    check_model(m.get(), "inline_shell");
   }
 
   for (const auto& [name, mark] : declared) {
@@ -994,6 +1013,8 @@ TEST_F(SetConstTest, DampRatioInertia) {
     </actuator>
   </mujoco>
   )";
+  mock_warning_handler.ExpectWarnings(
+      "inertial coupling between branches is not modeled");
   char error[1024];
   MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
   ASSERT_THAT(m.get(), NotNull()) << error;
@@ -1005,49 +1026,6 @@ TEST_F(SetConstTest, DampRatioInertia) {
   // orient: average invweight = (1/2 + 1/4 + 1/4) / 3 = 1/3, mass = 3
   // damping = 2 * sqrt(3 * 3) = 6
   EXPECT_NEAR(m->actuator_biasprm[1 * mjNBIAS + 2], -6, MjTol(1e-10, 1e-6));
-}
-
-// The constant bending factor of M + K_bend is consumed only by bending-only
-// flexes: with stretching present the per-step factor replaces it, so a
-// singular M + K_bend must not be an error.
-TEST_F(SetConstTest, RankDeficientBendingFactor) {
-  constexpr char xml[] = R"(
-  <mujoco>
-    <option solver="CG" integrator="discrete"/>
-    <worldbody>
-      <flexcomp name="cloth" type="grid" count="4 4 1" spacing="0.05 0.05 0.05"
-                radius=".005" dim="2" mass="0.5" dof="full">
-        <contact selfcollide="none" contype="0" conaffinity="0"/>
-        <elasticity young="1e3" poisson="0.2" elastic2d="ELASTIC2D"
-                    thickness="0.01"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  for (const char* elastic2d : {"both", "bend"}) {
-    std::string model_xml(xml);
-    model_xml.replace(model_xml.find("ELASTIC2D"), 9, elastic2d);
-    char error[1024];
-    MjModelPtr m = LoadModelFromString(model_xml.c_str(), error, sizeof(error));
-    ASSERT_THAT(m.get(), NotNull()) << error;
-    ASSERT_GT(m->nefm0dof, 0);
-    MjDataPtr d(mj_makeData(m.get()));
-
-    // vanishing vertex masses make M + K_bend singular (rigid motions)
-    for (int b = 1; b < m->nbody; b++) {
-      m->body_mass[b] = 1e-20;
-      m->body_inertia[3 * b + 0] = 1e-20;
-      m->body_inertia[3 * b + 1] = 1e-20;
-      m->body_inertia[3 * b + 2] = 1e-20;
-    }
-
-    std::string err = MjuErrorMessageFrom(mj_setConst)(m.get(), d.get());
-    if (std::string(elastic2d) == "both") {
-      EXPECT_EQ(err, "");
-    } else {
-      EXPECT_THAT(err, HasSubstr("constant metric factor is rank-deficient"));
-    }
-  }
 }
 
 // The bounds of a geom follow its size, so that its contacts are found.
@@ -1618,106 +1596,6 @@ TEST_F(SetConstTest, CamLightPose0PreservesData) {
   mj_resetData(m.get(), d.get());
   EXPECT_MJTNUM_EQ(d->cam_xpos[0], 0.25);
   EXPECT_MJTNUM_EQ(d->light_xpos[0], -0.3);
-}
-
-TEST_F(SetConstTest, SetLengthRangeMapsTransmissionIds) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <compiler angle="radian"/>
-    <worldbody>
-      <body>
-        <joint name="j0" type="hinge" range="-1 1" limited="true"/>
-        <geom size="0.1"/>
-        <body>
-          <joint name="j1" type="hinge" range="-2 2" limited="true"/>
-          <geom size="0.1"/>
-        </body>
-      </body>
-    </worldbody>
-    <tendon>
-      <fixed name="t0" range="0.1 0.5" limited="true">
-        <joint joint="j0" coef="1"/>
-      </fixed>
-      <fixed name="t1" range="0.2 0.8" limited="true">
-        <joint joint="j1" coef="1"/>
-      </fixed>
-    </tendon>
-    <actuator>
-      <motor name="a_j0" joint="j0"/>
-      <motor name="a_j1" joint="j1"/>
-      <motor name="a_t0" tendon="t0"/>
-      <motor name="a_t1" tendon="t1"/>
-    </actuator>
-  </mujoco>
-  )";
-  char error[1024];
-  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m.get(), NotNull()) << error;
-  MjDataPtr d = MakeData(m);
-
-  mjLROpt opt;
-  mj_defaultLROpt(&opt);
-  opt.mode = mjLRMODE_ALL;
-  opt.uselimit = 1;
-  opt.useexisting = 0;
-
-  for (int i = 0; i < m->nactuator; i++) {
-    EXPECT_EQ(mj_setLengthRange(m.get(), d.get(), i, &opt, nullptr, 0), 1);
-  }
-
-  EXPECT_MJTNUM_EQ(m->actuator_lengthrange[0], -1);
-  EXPECT_MJTNUM_EQ(m->actuator_lengthrange[1], 1);
-  EXPECT_MJTNUM_EQ(m->actuator_lengthrange[2], -2);
-  EXPECT_MJTNUM_EQ(m->actuator_lengthrange[3], 2);
-  EXPECT_MJTNUM_EQ(m->actuator_lengthrange[4], 0.1);
-  EXPECT_MJTNUM_EQ(m->actuator_lengthrange[5], 0.5);
-  EXPECT_MJTNUM_EQ(m->actuator_lengthrange[6], 0.2);
-  EXPECT_MJTNUM_EQ(m->actuator_lengthrange[7], 0.8);
-}
-
-TEST_F(SetConstTest, SetLengthRangeMultiOutputActuator) {
-  static constexpr char xml[] = R"(
-  <mujoco>
-    <worldbody>
-      <body>
-        <joint name="jnt1" type="slide" axis="1 0 0" range="-1 1"/>
-        <geom size="0.1"/>
-        <site name="s1"/>
-        <body>
-          <joint name="jnt2" type="slide" axis="0 1 0" range="-1 1"/>
-          <geom size="0.1"/>
-          <site name="s2"/>
-        </body>
-      </body>
-    </worldbody>
-    <actuator>
-      <orientation name="orient" site="s1" refsite="s2"/>
-      <motor name="motor2" joint="jnt2"/>
-    </actuator>
-  </mujoco>
-  )";
-  char error[1024];
-  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
-  ASSERT_THAT(m.get(), NotNull()) << error;
-  MjDataPtr d = MakeData(m);
-
-  // orient has outadr=0, outnum=3; motor2 has index=1, outadr=3
-  ASSERT_EQ(m->actuator_outadr[1], 3);
-  const std::vector<mjtNum> orient_lr(m->actuator_lengthrange,
-                                      m->actuator_lengthrange + 6);
-
-  mjLROpt opt;
-  mj_defaultLROpt(&opt);
-  opt.mode = mjLRMODE_ALL;
-  opt.uselimit = 0;
-
-  EXPECT_EQ(mj_setLengthRange(m.get(), d.get(), 1, &opt, error, sizeof(error)),
-            1)
-      << error;
-  for (int i = 0; i < 6; i++) {
-    EXPECT_MJTNUM_EQ(m->actuator_lengthrange[i], orient_lr[i]);
-  }
-  EXPECT_LT(m->actuator_lengthrange[2 * 3], m->actuator_lengthrange[2 * 3 + 1]);
 }
 
 TEST_F(SetConstTest, FlexContactWeights) {

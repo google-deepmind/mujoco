@@ -81,11 +81,11 @@ void mj_defaultOption(mjOption* opt) {
   // solver overrides
   opt->o_margin           = 0;
   mj_defaultSolRefImp(opt->o_solref, opt->o_solimp);
-  opt->o_friction[0] = 1;
-  opt->o_friction[1] = 1;
-  opt->o_friction[2] = 0.005;
-  opt->o_friction[3] = 0.0001;
-  opt->o_friction[4] = 0.0001;
+  opt->o_friction[0]      = 1;
+  opt->o_friction[1]      = 1;
+  opt->o_friction[2]      = 0.005;
+  opt->o_friction[3]      = 0.0001;
+  opt->o_friction[4]      = 0.0001;
 
   // discrete options
   opt->integrator         = mjINT_EULER;
@@ -117,10 +117,10 @@ void mj_defaultStatistic(mjStatistic* stat) {
   memset(stat, 0, sizeof(mjStatistic));
 
   mju_zero3(stat->center);
-  stat->extent = 2;
+  stat->extent      = 2;
   stat->meaninertia = 1;
-  stat->meanmass = 1;
-  stat->meansize = 0.2;
+  stat->meanmass    = 1;
+  stat->meansize    = 0.2;
 }
 
 
@@ -240,6 +240,7 @@ void mj_defaultVisual(mjVisual* vis) {
 
 // set default options for length range computation
 void mj_defaultLROpt(mjLROpt* opt) {
+  memset(opt, 0, sizeof(mjLROpt));
   opt->mode           = mjLRMODE_MUSCLE;
   opt->useexisting    = 1;
   opt->uselimit       = 0;

@@ -192,12 +192,11 @@
     X( nflexelemdata )        \
     X( nflexstiffness )       \
     X( nflexbending )         \
-    X( nefm0dof )             \
-    X( nefm0L )               \
     X( nefmCvert )            \
     X( nflexelemedge )        \
     X( nflexshelldata )       \
     X( nflexcell )            \
+    X( nflexcagevert )        \
     X( nflextexcoord )        \
     X( nJfe )                 \
     X( nmesh )                \
@@ -206,6 +205,8 @@
     X( nmeshtexcoord )        \
     X( nmeshface )            \
     X( nmeshgraph )           \
+    X( nmeshhullvert )        \
+    X( nmeshhullblk )         \
     X( nmeshpoly )            \
     X( nmeshpolyvert )        \
     X( nmeshpolymap )         \
@@ -491,12 +492,15 @@
     X   ( int,     flex_selfcollide,      nflex,         1                    ) \
     X   ( int,     flex_activelayers,     nflex,         1                    ) \
     X   ( int,     flex_passive,          nflex,         1                    ) \
+    X   ( mjtNum,  flex_adhesion,         nflex,         1                    ) \
+    X   ( int,     flex_adhesionside,     nflex,         1                    ) \
     X   ( int,     flex_dim,              nflex,         1                    ) \
     X   ( int,     flex_matid,            nflexelem,     1                    ) \
     X   ( int,     flex_group,            nflex,         1                    ) \
     X   ( int,     flex_interp,           nflex,         1                    ) \
     X   ( int,     flex_cellnum,          nflex,         3                    ) \
     X   ( int,     flex_celladr,          nflex,         1                    ) \
+    X   ( int,     flex_cagevertadr,      nflex,         1                    ) \
     X   ( int,     flex_nodeadr,          nflex,         1                    ) \
     X   ( int,     flex_nodenum,          nflex,         1                    ) \
     X   ( int,     flex_vertadr,          nflex,         1                    ) \
@@ -518,13 +522,16 @@
     X   ( int,     flex_vertbodyid,       nflexvert,     1                    ) \
     X   ( int,     flex_vertcell,         nflexvert,     1                    ) \
     X   ( mjtBool, flex_cellempty,        nflexcell,     1                    ) \
+    X   ( mjtBool, flex_cagediag,         nflexcell,     1                    ) \
+    X   ( int,     flex_vertnode,         nflexcagevert, 4                    ) \
+    X   ( mjtNum,  flex_vertweight,       nflexcagevert, 4                    ) \
     X   ( int,     flex_edge,             nflexedge,     2                    ) \
     X   ( int,     flex_edgeflap,         nflexedge,     2                    ) \
     X   ( int,     flex_elem,             nflexelemdata, 1                    ) \
     X   ( int,     flex_elemtexcoord,     nflexelemdata, 1                    ) \
     X   ( int,     flex_elemedge,         nflexelemedge, 1                    ) \
     X   ( int,     flex_elemlayer,        nflexelem,     1                    ) \
-    X   ( int,     flex_shell,            nflexshelldata,1                    ) \
+    X   ( int,     flex_shell,            nflexshelldata, 1                   ) \
     X   ( mjtNum,  flex_vert,             nflexvert,     3                    ) \
     X   ( mjtNum,  flex_vert0,            nflexvert,     3                    ) \
     X   ( mjtNum,  flex_node,             nflexnode,     3                    ) \
@@ -537,11 +544,6 @@
     X   ( mjtNum,  flex_size,             nflex,         3                    ) \
     X   ( mjtNum,  flex_stiffness,        nflexstiffness, 1                   ) \
     X   ( mjtNum,  flex_bending,          nflexbending,  1                    ) \
-    X   ( int,     efm0_dofid,            nefm0dof,      1                    ) \
-    X   ( int,     efm0_L_rownnz,         nefm0dof,      1                    ) \
-    X   ( int,     efm0_L_rowadr,         nefm0dof,      1                    ) \
-    X   ( int,     efm0_L_colind,         nefm0L,        1                    ) \
-    X   ( mjtNum,  efm0_L,                nefm0L,        1                    ) \
     X   ( int,     efmC_perm,             nefmCvert,     1                    ) \
     X   ( mjtNum,  flex_damping,          nflex,         1                    ) \
     X   ( mjtNum,  flex_yield,            nflex,         2                    ) \
@@ -574,6 +576,7 @@
     X   ( int,     mesh_texcoordadr,      nmesh,         1                    ) \
     X   ( int,     mesh_texcoordnum,      nmesh,         1                    ) \
     X   ( int,     mesh_graphadr,         nmesh,         1                    ) \
+    X   ( int,     mesh_hullvertadr,      nmesh,         1                    ) \
     X   ( int,     mesh_extrema,          nmesh,         27                   ) \
     XNV ( float,   mesh_vert,             nmeshvert,     3                    ) \
     XNV ( float,   mesh_normal,           nmeshnormal,   3                    ) \
@@ -582,6 +585,9 @@
     XNV ( int,     mesh_facenormal,       nmeshface,     3                    ) \
     XNV ( int,     mesh_facetexcoord,     nmeshface,     3                    ) \
     XNV ( int,     mesh_graph,            nmeshgraph,    1                    ) \
+    XNV ( int,     mesh_hullblk,          nmeshhullvert, 2                    ) \
+    XNV ( float,   mesh_hulledge_vert,    nmeshhullblk,  12                   ) \
+    XNV ( int,     mesh_hulledge_id,      nmeshhullblk,  4                    ) \
     X   ( mjtNum,  mesh_scale,            nmesh,         3                    ) \
     X   ( mjtNum,  mesh_pos,              nmesh,         3                    ) \
     X   ( mjtNum,  mesh_quat,             nmesh,         4                    ) \
@@ -915,7 +921,7 @@
     X( body_conaffinity,     mjSC_OUT,   0,          0,          0          ) \
     X( body_bvhadr,          mjSC_IN,    0,          0,          0          ) \
     X( body_bvhnum,          mjSC_IN,    0,          0,          0          ) \
-    X( bvh_child,            mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
+    X( bvh_child,            mjSC_IN,    0,          0,          0          ) \
     X( bvh_nodeid,           mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
     X( bvh_aabb,             mjSC_OUT,   0,          0,          0          ) \
     X( jnt_type,             0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
@@ -977,47 +983,50 @@
     X( flex_dim,             mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_interp,          mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_cellnum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
-    X( flex_nodeadr,         mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
-    X( flex_nodenum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
+    X( flex_celladr,         0,          0,          0,          mjSC_IN    ) \
+    X( flex_cagevertadr,     0,          mjSC_IN,    mjSC_IN,    0          ) \
+    X( flex_nodeadr,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( flex_nodenum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_vertadr,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_vertnum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_edgeadr,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_edgenum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_elemadr,         0,          mjSC_IN,    mjSC_IN,    0          ) \
-    X( flex_elemnum,         0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( flex_elemnum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_elemdataadr,     0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_stiffnessadr,    mjSC_IN,    0,          0,          mjSC_IN    ) \
+    X( flex_elemedgeadr,     0,          0,          0,          mjSC_IN    ) \
     X( flex_bendingadr,      mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_shellnum,        0,          mjSC_IN,    0,          0          ) \
     X( flex_shelldataadr,    0,          mjSC_IN,    0,          0          ) \
     X( flex_nodebodyid,      mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_vertbodyid,      mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_vertcell,        0,          mjSC_IN,    mjSC_IN,    0          ) \
+    X( flex_cagediag,        0,          0,          0,          mjSC_IN    ) \
+    X( flex_vertnode,        0,          mjSC_IN,    mjSC_IN,    0          ) \
+    X( flex_vertweight,      0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_edge,            mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_edgeflap,        0,          0,          0,          mjSC_IN    ) \
     X( flex_elem,            0,          mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
+    X( flex_elemedge,        0,          0,          0,          mjSC_IN    ) \
     X( flex_shell,           0,          mjSC_IN,    0,          0          ) \
     X( flex_vert,            0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_vert0,           0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_node,            0,          mjSC_IN,    mjSC_IN,    0          ) \
-    X( flexedge_length0,     0,          mjSC_OUT,   0,          0          ) \
+    X( flex_node0,           0,          0,          0,          mjSC_IN    ) \
+    X( flexedge_length0,     0,          mjSC_OUT,   0,          mjSC_IN    ) \
     X( flexedge_invweight0,  0,          0,          mjSC_OUT,   0          ) \
     X( flexvert_weight0,     0,          mjSC_OUT,   0,          0          ) \
     X( flexelem_weight0,     0,          mjSC_OUT,   0,          0          ) \
     X( flex_radius,          0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_stiffness,       mjSC_IN,    0,          0,          mjSC_IN    ) \
     X( flex_bending,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
-    X( efm0_dofid,           0,          0,          0,          mjSC_OUT   ) \
-    X( efm0_L_rownnz,        0,          0,          0,          mjSC_OUT   ) \
-    X( efm0_L_rowadr,        0,          0,          0,          mjSC_OUT   ) \
-    X( efm0_L_colind,        0,          0,          0,          mjSC_OUT   ) \
-    X( efm0_L,               0,          0,          0,          mjSC_OUT   ) \
     X( efmC_perm,            0,          0,          0,          mjSC_OUT   ) \
     X( flex_damping,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_edgestiffness,   mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_edgedamping,     mjSC_IN,    mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_edgeequality,    mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
-    X( flex_rigid,           mjSC_IN,    0,          0,          mjSC_IN    ) \
+    X( flex_rigid,           mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flexedge_rigid,       0,          0,          mjSC_IN,    0          ) \
     X( flex_centered,        0,          mjSC_IN,    mjSC_IN,    0          ) \
     X( flex_bvhadr,          0,          mjSC_IN,    mjSC_IN,    0          ) \
@@ -1258,8 +1267,8 @@
     X  ( mjtNum,  iefc_force,        MJ_D(nefc),     1 ) \
     X  ( mjtNum,  ifrc_constraint,   MJ_D(nidof),    1 )
 
-// array fields of mjData that live in d->arena
-#define MJDATA_ARENA_POINTERS_EFM                        \
+// array fields of mjData for the effective metric in d->arena
+#define MJDATA_ARENA_POINTERS_EFM                            \
     X  ( mjtNum,   efm_c,             MJ_M(nv),          1 ) \
     X  ( mjtNum,   efm_diag,          MJ_M(nv),          1 ) \
     X  ( mjtNum,   efm_ck,            MJ_M(nv),          1 ) \
@@ -1291,17 +1300,17 @@
     MJDATA_ARENA_POINTERS_EFM
 
 
-// scalar fields of mjData
+// scalar fields of mjData (threadlock is intentionally omitted)
 #define MJDATA_SCALAR                  \
-    X( size_t,    narena             ) \
-    X( size_t,    nbuffer            ) \
+    X( mjtSize,   narena             ) \
+    X( mjtSize,   nbuffer            ) \
     X( int,       nplugin            ) \
     X( size_t,    pstack             ) \
     X( size_t,    pbase              ) \
     X( size_t,    parena             ) \
     X( uintptr_t, threadpool         ) \
-    X( size_t,    maxuse_stack       ) \
-    X( size_t,    maxuse_arena       ) \
+    X( mjtSize,   maxuse_stack       ) \
+    X( mjtSize,   maxuse_arena       ) \
     X( int,       maxuse_con         ) \
     X( int,       maxuse_efc         ) \
     X( int,       ncon               ) \

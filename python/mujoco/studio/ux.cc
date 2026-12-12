@@ -17,8 +17,10 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <imgui.h>
@@ -35,6 +37,7 @@
 #include <mujoco/studio/ux/interaction.h>
 #include <mujoco/studio/ux/picture_gui.h>
 #include <mujoco/studio/ux/status_bar.h>
+#include <mujoco/studio/ux/theme.h>
 #include "specs_wrapper.h"
 #include "structs.h"
 #include "studio/batch_view_py.h"
@@ -181,6 +184,21 @@ void InitUx(py::module_& m) {
       py::arg("theme"), "Set up Dear ImGui visual theme.");
 
   m.def(
+      "log_level_color",
+      [](int level) {
+        if (level < mjLOG_DEBUG || level > mjLOG_ERROR) {
+          throw py::value_error("Invalid mjtLogLevel value: " +
+                                std::to_string(level));
+        }
+        py::gil_scoped_release no_gil;
+        const ImVec4 c =
+            mujoco::studio::LogLevelColor(static_cast<mjtLogLevel>(level));
+        return std::make_tuple(c.x, c.y, c.z, c.w);
+      },
+      py::arg("level"),
+      "Returns the theme-adapted RGBA color (r, g, b, a) for an mjtLogLevel.");
+
+  m.def(
       "set_imgui_context",
       [](intptr_t ptr) {
         ImGui::SetCurrentContext(reinterpret_cast<ImGuiContext*>(ptr));
@@ -209,15 +227,16 @@ void InitUx(py::module_& m) {
 
   m.def(
       "configure_docking_layout",
-      [](bool show_toolbar, bool show_status_bar) {
+      [](bool show_toolbar, float status_bar_height) {
         py::gil_scoped_release no_gil;
         ImVec4 r = mujoco::studio::ConfigureDockingLayout(show_toolbar,
-                                                          show_status_bar);
+                                                          status_bar_height);
         return std::make_tuple(r.x, r.y, r.z, r.w);
       },
-      py::arg("show_toolbar") = true, py::arg("show_status_bar") = true,
+      py::arg("show_toolbar") = true, py::arg("status_bar_height") = 0.0f,
       "Configure the docking layout with Options (left) and Inspector (right) "
-      "panes. Returns (x, y, w, h) of the central workspace area.");
+      "panes, reserving status_bar_height pixels at the bottom (0 when "
+      "hidden). Returns (x, y, w, h) of the central workspace area.");
 
   m.def(
       "step_control_gui",
@@ -663,14 +682,61 @@ void InitUx(py::module_& m) {
       "Renders the Studio Console table.");
 
   m.def(
-      "status_bar_gui",
-      [](const std::string& status_text, bool show_console) {
+      "console_status_gui",
+      [](bool show_console) {
         py::gil_scoped_release no_gil;
-        mujoco::studio::StatusBarGui(status_text.c_str(), &show_console);
+        mujoco::studio::Console::Get().StatusGui(&show_console);
         return show_console;
       },
-      py::arg("status_text"), py::arg("show_console"),
-      "Renders Studio's status bar. Returns updated show_console state.");
+      py::arg("show_console"),
+      "Renders the Console summary button in the status bar; returns whether "
+      "the Console window should be shown.");
+
+  m.def(
+      "status_bar_height",
+      []() {
+        py::gil_scoped_release no_gil;
+        return mujoco::studio::StatusBarHeight();
+      },
+      "Returns the DPI- and font-scaled height of the native status bar in "
+      "logical pixels.");
+
+  m.def(
+      "status_bar_separator",
+      []() {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::StatusBarSeparator();
+      },
+      "Draws a dot separator between status bar items on the current line.");
+
+  py::enum_<mujoco::studio::StatusBarAlignment>(m, "StatusBarAlignment")
+      .value("LEFT", mujoco::studio::StatusBarAlignment::kLeft)
+      .value("RIGHT", mujoco::studio::StatusBarAlignment::kRight);
+
+  m.def(
+      "begin_status_bar_window",
+      [](mujoco::studio::StatusBarAlignment align,
+         std::optional<std::array<float, 4>> status_bar_window) {
+        py::gil_scoped_release no_gil;
+        if (status_bar_window.has_value()) {
+          const ImVec4 rect((*status_bar_window)[0], (*status_bar_window)[1],
+                            (*status_bar_window)[2], (*status_bar_window)[3]);
+          return mujoco::studio::BeginStatusBarWindow(align, &rect);
+        }
+        return mujoco::studio::BeginStatusBarWindow(align, nullptr);
+      },
+      py::arg("align") = mujoco::studio::StatusBarAlignment::kLeft,
+      py::arg("status_bar_window") = std::nullopt,
+      "Opens (or appends to) the StatusBar window on the requested side; "
+      "call end_status_bar_window() only when this returns True.");
+
+  m.def(
+      "end_status_bar_window",
+      []() {
+        py::gil_scoped_release no_gil;
+        mujoco::studio::EndStatusBarWindow();
+      },
+      "Closes a StatusBar section opened by begin_status_bar_window().");
 
   m.attr("FREE_CAMERA_IDX") = mujoco::studio::kFreeCameraIdx;
   m.attr("TUMBLE_CAMERA_IDX") = mujoco::studio::kTumbleCameraIdx;

@@ -276,6 +276,7 @@ class App(plugin.ViewerPlugin):
     install_console_hooks()
     self.theme = ux.load_settings(def_theme=self.theme)
     ux.setup_theme(self.theme)
+    self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
     self.align_camera()
     self.viewer.dispatch(InitEvent(app=self))
 
@@ -420,6 +421,7 @@ class App(plugin.ViewerPlugin):
         self.ux_state,
         pick_fn=self._pick_scene,
         active_offset_fn=lambda: self.viewer.batch.active_offset(self.model),
+        bottom_inset=self._status_bar_bottom_inset(),
     )
 
   def set_active_sim(self, index: int) -> None:
@@ -568,6 +570,7 @@ class App(plugin.ViewerPlugin):
         move_camera=self.viewer.client_camera is None,
         pick_fn=self._pick_scene,
         active_offset_fn=lambda: self.viewer.batch.active_offset(self.model),
+        bottom_inset=self._status_bar_bottom_inset(),
     )
 
   def reset_physics(self) -> None:
@@ -646,6 +649,11 @@ class App(plugin.ViewerPlugin):
       # Forward single-step requests as events (reliable, never dropped).
       self._forward_single_step()
 
+  def _status_bar_bottom_inset(self) -> float:
+    """Returns bottom viewport pixels reserved by an external status bar."""
+    window = self.viewer.status_bar_window
+    return window[3] if window is not None else 0.0
+
   def build_gui(self) -> None:
     """Emit full Studio UI."""
     # TODO(matijak): Consider adding a PreBuildGuiEvent and moving the theme and
@@ -653,9 +661,13 @@ class App(plugin.ViewerPlugin):
     # dockspace exists before any plugin's BuildGuiEvent handler submits
     # windows, instead of relying on App's Priority.CRITICAL.
     ux.setup_theme(self.theme)
+    self.viewer.show_status_bar = self.config.show_status_bar
+    status_bar_height = self._status_bar_bottom_inset() or (
+        ux.status_bar_height() if self.config.show_status_bar else 0.0
+    )
     workspace_rect = ux.configure_docking_layout(
         show_toolbar=self.config.show_toolbar,
-        show_status_bar=self.config.show_status_bar,
+        status_bar_height=status_bar_height,
     )
 
     io = imgui.GetIO()
@@ -677,8 +689,13 @@ class App(plugin.ViewerPlugin):
             ux.save_settings(self.theme)
           if imgui.MenuItem('Reset Config'):
             ux.reset_config()
+            prev_theme = self.theme
+            # Update self.theme first so _on_theme skips save_settings and
+            # leaves the reset ini file clean while still notifying listeners.
             self.theme = ux.load_settings(def_theme=ux.GuiTheme.LIGHT)
             ux.setup_theme(self.theme)
+            if self.theme != prev_theme:
+              self.viewer.dispatch(plugin.ThemeEvent(theme=self.theme))
           imgui.Separator()
           if imgui.MenuItem('Options', 'Tab', self.config.show_options):
             self.config.show_options = not self.config.show_options
@@ -700,10 +717,9 @@ class App(plugin.ViewerPlugin):
           if imgui.MenuItem('Console', '', self.config.show_console):
             self.config.show_console = not self.config.show_console
           imgui.Separator()
-          changed, self.theme = ux.theme_menu_gui(self.theme)
+          changed, theme = ux.theme_menu_gui(self.theme)
           if changed:
-            ux.setup_theme(self.theme)
-            ux.save_settings(self.theme)
+            self.viewer.dispatch(plugin.ThemeEvent(theme=theme))
           imgui.EndMenu()
         if imgui.BeginMenu('Help'):
           version = f'Version {mujoco.mj_versionString()}'
@@ -874,9 +890,19 @@ class App(plugin.ViewerPlugin):
 
       # -- Status bar ---------------------------------------------------------
       if self.config.show_status_bar:
-        self.config.show_console = ux.status_bar_gui(
-            self.status, self.config.show_console
-        )
+        status_bar_window = self.viewer.status_bar_window
+        if ux.begin_status_bar_window(
+            ux.StatusBarAlignment.LEFT, status_bar_window
+        ):
+          imgui.TextUnformatted(self.status)
+          ux.end_status_bar_window()
+        if ux.begin_status_bar_window(
+            ux.StatusBarAlignment.RIGHT, status_bar_window
+        ):
+          self.config.show_console = ux.console_status_gui(
+              self.config.show_console
+          )
+          ux.end_status_bar_window()
 
     # Mirrored for viewers whose client moves the camera (client_camera), after
     # everything above that can switch the camera mode.
@@ -920,6 +946,10 @@ class App(plugin.ViewerPlugin):
 
   @messages.handler(priority=messages.Priority.INTERNAL)
   def _on_theme(self, event: plugin.ThemeEvent) -> None:
+    # Startup (_on_viewer_init) and Reset Config update self.theme before
+    # dispatching so this returns early without re-saving the config file.
+    if event.theme == self.theme:
+      return
     self.theme = event.theme
     ux.setup_theme(self.theme)
     ux.save_settings(self.theme)

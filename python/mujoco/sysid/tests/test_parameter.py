@@ -216,3 +216,51 @@ def test_move_off_bounds_dict_skips_frozen_and_returns_self():
   assert pdict.move_off_bounds() is pdict
   np.testing.assert_allclose(pdict["free"].value, [0.05])
   np.testing.assert_allclose(pdict["frozen"].value, [0.0])
+
+
+@pytest.mark.parametrize("shape", [(1,), (3,), (2, 3), (2, 1, 2)])
+def test_randomize_preserves_shapes_and_frozen_values(shape):
+  """Randomized parameters retain their shapes and leave frozen values intact."""
+  nominal = np.zeros(shape)
+  lower = np.full(shape, -1.0)
+  upper = np.full(shape, 1.0)
+  free = parameter.Parameter("free", nominal, lower, upper)
+  frozen = parameter.Parameter("frozen", nominal, lower, upper, frozen=True)
+  frozen.value = np.full(shape, 0.25)
+  params = parameter.ParameterDict({"free": free, "frozen": frozen})
+
+  params.randomize(np.random.default_rng(42))
+  first_sample = free.value.copy()
+
+  assert free.value.shape == shape
+  assert np.all(free.value >= lower)
+  assert np.all(free.value <= upper)
+  np.testing.assert_array_equal(free.nominal, nominal)
+  np.testing.assert_array_equal(frozen.value, np.full(shape, 0.25))
+
+  # Re-seeding with the same seed reproduces the same shaped sample.
+  params.randomize(np.random.default_rng(42))
+  np.testing.assert_array_equal(free.value, first_sample)
+
+
+def test_randomized_matrix_reaches_native_model_modifier(box_spec):
+  """Randomized multidimensional parameters retain their shape for modifiers."""
+  nominal = np.array([[0.1, 0.1, 0.1], [0.0, 0.0, 0.0]])
+  lower = np.array([[0.08, 0.08, 0.08], [-0.01, -0.01, -0.01]])
+  upper = np.array([[0.12, 0.12, 0.12], [0.01, 0.01, 0.01]])
+
+  def modify_body(spec, param):
+    body = spec.body("box")
+    body.inertia[:] = param.value[0]
+    body.ipos[:] = param.value[1]
+
+  param = parameter.Parameter(
+      "inertial", nominal, lower, upper, modifier=modify_body
+  )
+  params = parameter.ParameterDict({"inertial": param})
+  params.randomize(np.random.default_rng(42))
+  model = model_modifier.apply_param_modifiers(params, box_spec)
+
+  assert param.value.shape == nominal.shape
+  np.testing.assert_allclose(model.body("box").inertia, param.value[0])
+  np.testing.assert_allclose(model.body("box").ipos, param.value[1])

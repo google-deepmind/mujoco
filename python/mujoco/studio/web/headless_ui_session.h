@@ -27,6 +27,7 @@
 #ifndef MUJOCO_PYTHON_STUDIO_WEB_HEADLESS_UI_SESSION_H_
 #define MUJOCO_PYTHON_STUDIO_WEB_HEADLESS_UI_SESSION_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -94,6 +95,11 @@ class HeadlessUiSession {
   // Platform_GetClipboardTextFn (UI thread only).
   const char* GetClipboardText() const;
 
+  // Returns the browser's reported remote "StatusBar" window rect
+  // [x, y, width, height] in logical pixels (UI thread only, updated by
+  // ApplyInput()).
+  std::array<float, 4> StatusBarWindow() const { return status_bar_window_; }
+
  private:
   // Encodes pending Dear ImGui texture updates (or all live textures when
   // `resend_all` is true).
@@ -123,8 +129,8 @@ class HeadlessUiSession {
   std::vector<netui::Bytes> pending_clipboards_;  // Oldest first.
   std::vector<netui::Input> pending_inputs_;      // Oldest first.
   std::vector<std::string> pending_pastes_;       // Oldest first.
-  uint64_t session_id_ = 0;        // Incremented by every StartSession().
-  uint64_t next_frame_index_ = 1;  // Index of the next frame taken.
+  uint64_t session_id_ = 0;         // Incremented by every StartSession().
+  uint64_t next_frame_index_ = 1;   // Index of the next frame taken.
   bool session_active_ = false;     // Between StartSession() and EndSession().
   bool has_input_ = false;          // The session's browser has sent input.
   bool resend_textures_ = false;    // Re-create all textures with next frame.
@@ -138,6 +144,7 @@ class HeadlessUiSession {
   std::string ui_clipboard_text_;  // Latest pasted or copied clipboard text.
   uint64_t frame_session_id_ = 0;  // The session the frame is laid out for.
   netui::Input previous_input_;    // The last applied Input.
+  std::array<float, 4> status_bar_window_ = {0.0f, 0.0f, 0.0f, 0.0f};
   int next_texture_id_ = 1;
   bool has_previous_input_ = false;
   // True for the one frame in which a synthetic paste shortcut is held down,

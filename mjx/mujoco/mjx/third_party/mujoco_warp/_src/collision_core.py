@@ -21,6 +21,7 @@ from typing import Any, Tuple
 import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src.math import quat_to_mat
+from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINMU
 from mujoco.mjx.third_party.mujoco_warp._src.types import ContactType
 from mujoco.mjx.third_party.mujoco_warp._src.types import FricMix
@@ -28,6 +29,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
 from mujoco.mjx.third_party.mujoco_warp._src.types import SolMix
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec12
 
 wp.set_module_options({"enable_backward": False, "default_grid_stride": False})
 
@@ -51,6 +53,12 @@ class Geom:
   vert: wp.array[wp.vec3]
   graphadr: int
   graph: wp.array[int]
+  hullvertadr: int
+  dataid: int
+  extrema: wp.array2d[int]
+  hullblk: wp.array[wp.vec2i]
+  hulledge_vert: wp.array[vec12]
+  hulledge_id: wp.array[wp.vec4i]
   mesh_polynum: int
   mesh_polyadr: int
   mesh_polynormal: wp.array[wp.vec3]
@@ -64,6 +72,67 @@ class Geom:
 
 
 @wp.func
+def mesh_extrema_index(local_dir: wp.vec3) -> int:
+  """Returns the 3x3x3 grid index closest to local_dir."""
+  cx = wp.where(local_dir[0] > 0.4, 2, wp.where(local_dir[0] < -0.4, 0, 1))
+  cy = wp.where(local_dir[1] > 0.4, 2, wp.where(local_dir[1] < -0.4, 0, 1))
+  cz = wp.where(local_dir[2] > 0.4, 2, wp.where(local_dir[2] < -0.4, 0, 1))
+  return cx * 9 + cy * 3 + cz
+
+
+@wp.func
+def mesh_outline_support(geom: Geom, local_dir: wp.vec3, vertid: int) -> int:
+  """Returns the mesh support vertex, moved off the interior of a merged polygon.
+
+  A support vertex interior to a polygon merged from nearly coplanar faces (mapped to a single
+  polygon but not on its outline) is not part of the polygonal geometry: it is replaced with the
+  polygon outline vertex furthest along local_dir, which is the exact support with the polygon flat.
+  """
+  if geom.mesh_polynum <= 0:
+    return vertid
+  if geom.mesh_polymapnum[geom.vertadr + vertid] != 1:
+    return vertid
+  poly = geom.mesh_polymap[geom.mesh_polymapadr[geom.vertadr + vertid]]
+  adr = geom.mesh_polyvertadr[geom.mesh_polyadr + poly]
+  noutline = geom.mesh_polyvertnum[geom.mesh_polyadr + poly]
+
+  best = vertid
+  max_dist = float(-MJ_MAXVAL)
+  for i in range(noutline):
+    v = geom.mesh_polyvert[adr + i]
+    # vertex on the outline: not interior
+    if v == vertid:
+      return vertid
+    dist = wp.dot(local_dir, geom.vert[geom.vertadr + v])
+    if dist > max_dist:
+      max_dist = dist
+      best = v
+  return best
+
+
+@wp.func
+def hillclimb_hull(geom: Geom, local_dir: wp.vec3, imax: int, max_dist: float) -> int:
+  """Returns the local id of the hull vertex furthest along local_dir, starting from imax.
+
+  Walks 4-wide SoA neighbor blocks (x0..3, y0..3, z0..3); tail lanes repeat the owner vertex,
+  which never beats max_dist.
+  """
+  prev = int(-1)
+  while imax != prev:
+    prev = imax
+    blk = geom.hullblk[geom.hullvertadr + imax]
+    for b in range(blk[0], blk[1]):
+      ev = geom.hulledge_vert[b]
+      ids = geom.hulledge_id[b]
+      for k in range(4):
+        dist = wp.dot(local_dir, wp.vec3(ev[k], ev[4 + k], ev[8 + k]))
+        if dist > max_dist:
+          max_dist = dist
+          imax = ids[k]
+  return imax
+
+
+@wp.func
 def geom_collision_pair_from_types(
   # Model:
   geom_dataid: wp.array2d[int],
@@ -71,8 +140,13 @@ def geom_collision_pair_from_types(
   mesh_vertadr: wp.array[int],
   mesh_vertnum: wp.array[int],
   mesh_graphadr: wp.array[int],
+  mesh_hullvertadr: wp.array[int],
+  mesh_extrema: wp.array2d[int],
   mesh_vert: wp.array[wp.vec3],
   mesh_graph: wp.array[int],
+  mesh_hullblk: wp.array[wp.vec2i],
+  mesh_hulledge_vert: wp.array[vec12],
+  mesh_hulledge_id: wp.array[wp.vec4i],
   mesh_polynum: wp.array[int],
   mesh_polyadr: wp.array[int],
   mesh_polynormal: wp.array[wp.vec3],
@@ -113,14 +187,20 @@ def geom_collision_pair_from_types(
 
   if geom_type1 == GeomType.MESH:
     dataid = geom_dataid[dataid_setid, g1]
+    geom1.dataid = dataid
     geom1.vertadr = wp.where(dataid >= 0, mesh_vertadr[dataid], -1)
     geom1.vertnum = wp.where(dataid >= 0, mesh_vertnum[dataid], -1)
     geom1.graphadr = wp.where(dataid >= 0, mesh_graphadr[dataid], -1)
+    geom1.hullvertadr = wp.where(dataid >= 0, mesh_hullvertadr[dataid], -1)
     geom1.mesh_polynum = wp.where(dataid >= 0, mesh_polynum[dataid], -1)
     geom1.mesh_polyadr = wp.where(dataid >= 0, mesh_polyadr[dataid], -1)
 
+    geom1.extrema = mesh_extrema
     geom1.vert = mesh_vert
     geom1.graph = mesh_graph
+    geom1.hullblk = mesh_hullblk
+    geom1.hulledge_vert = mesh_hulledge_vert
+    geom1.hulledge_id = mesh_hulledge_id
     geom1.mesh_polynormal = mesh_polynormal
     geom1.mesh_polyvertadr = mesh_polyvertadr
     geom1.mesh_polyvertnum = mesh_polyvertnum
@@ -131,14 +211,20 @@ def geom_collision_pair_from_types(
 
   if geom_type2 == GeomType.MESH:
     dataid = geom_dataid[dataid_setid, g2]
+    geom2.dataid = dataid
     geom2.vertadr = wp.where(dataid >= 0, mesh_vertadr[dataid], -1)
     geom2.vertnum = wp.where(dataid >= 0, mesh_vertnum[dataid], -1)
     geom2.graphadr = wp.where(dataid >= 0, mesh_graphadr[dataid], -1)
+    geom2.hullvertadr = wp.where(dataid >= 0, mesh_hullvertadr[dataid], -1)
     geom2.mesh_polynum = wp.where(dataid >= 0, mesh_polynum[dataid], -1)
     geom2.mesh_polyadr = wp.where(dataid >= 0, mesh_polyadr[dataid], -1)
 
+    geom2.extrema = mesh_extrema
     geom2.vert = mesh_vert
     geom2.graph = mesh_graph
+    geom2.hullblk = mesh_hullblk
+    geom2.hulledge_vert = mesh_hulledge_vert
+    geom2.hulledge_id = mesh_hulledge_id
     geom2.mesh_polynormal = mesh_polynormal
     geom2.mesh_polyvertadr = mesh_polyvertadr
     geom2.mesh_polyvertnum = mesh_polyvertnum
@@ -165,8 +251,13 @@ def geom_collision_pair(
   mesh_vertadr: wp.array[int],
   mesh_vertnum: wp.array[int],
   mesh_graphadr: wp.array[int],
+  mesh_hullvertadr: wp.array[int],
+  mesh_extrema: wp.array2d[int],
   mesh_vert: wp.array[wp.vec3],
   mesh_graph: wp.array[int],
+  mesh_hullblk: wp.array[wp.vec2i],
+  mesh_hulledge_vert: wp.array[vec12],
+  mesh_hulledge_id: wp.array[wp.vec4i],
   mesh_polynum: wp.array[int],
   mesh_polyadr: wp.array[int],
   mesh_polynormal: wp.array[wp.vec3],
@@ -191,8 +282,13 @@ def geom_collision_pair(
     mesh_vertadr,
     mesh_vertnum,
     mesh_graphadr,
+    mesh_hullvertadr,
+    mesh_extrema,
     mesh_vert,
     mesh_graph,
+    mesh_hullblk,
+    mesh_hulledge_vert,
+    mesh_hulledge_id,
     mesh_polynum,
     mesh_polyadr,
     mesh_polynormal,

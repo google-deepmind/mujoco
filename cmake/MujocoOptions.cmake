@@ -60,7 +60,9 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 if(MSVC)
   add_compile_options(/Gy /Gw /Oi)
-  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  # Ninja already parallelizes per translation unit, and ccache skips caching
+  # when /MP is passed.
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_GENERATOR MATCHES "Visual Studio")
     add_compile_options(/MP)
   endif()
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -84,6 +86,48 @@ if(MUJOCO_ENABLE_AVX)
 else()
   set(AVX_COMPILE_OPTIONS)
 endif()
+
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU" OR (CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT MSVC))
+  set(MUJOCO_MATH_COMPILE_OPTIONS -ffp-contract=off -fno-math-errno)
+else()
+  set(MUJOCO_MATH_COMPILE_OPTIONS)
+endif()
+
+# Enable LSE-dispatched outline atomics on aarch64 ELF targets (keeps armv8-a compatibility).
+function(get_outline_atomics_option OUTPUT_VAR)
+  if(APPLE OR WIN32 OR EMSCRIPTEN)
+    set("${OUTPUT_VAR}" PARENT_SCOPE)
+    return()
+  endif()
+  if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set("${OUTPUT_VAR}" PARENT_SCOPE)
+    return()
+  endif()
+  if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+    set("${OUTPUT_VAR}" PARENT_SCOPE)
+    return()
+  endif()
+  include(CheckCSourceCompiles)
+  set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} -moutline-atomics")
+  check_c_source_compiles(
+    "
+    int main(void) {
+      int x = 0;
+      int expected = 0;
+      __atomic_fetch_add(&x, 1, __ATOMIC_ACQ_REL);
+      return __atomic_compare_exchange_n(&x, &expected, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+  "
+    CAN_BUILD_OUTLINE_ATOMICS
+  )
+  if(CAN_BUILD_OUTLINE_ATOMICS)
+    set("${OUTPUT_VAR}" -moutline-atomics PARENT_SCOPE)
+  else()
+    set("${OUTPUT_VAR}" PARENT_SCOPE)
+  endif()
+endfunction()
+
+get_outline_atomics_option(MUJOCO_OUTLINE_ATOMICS_OPTION)
 
 option(MUJOCO_BUILD_MACOS_FRAMEWORKS "Build libraries as macOS Frameworks" OFF)
 
@@ -122,6 +166,35 @@ if(MUJOCO_ENABLE_LTO)
   if(NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION AND (CMAKE_BUILD_TYPE AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug"))
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
   endif()
+endif()
+
+option(MUJOCO_PGO_GENERATE "Build with Clang IR PGO instrumentation enabled." OFF)
+set(MUJOCO_PGO_USE_PROFILE
+    ""
+    CACHE FILEPATH "Path to a merged .profdata file for Clang IR PGO."
+)
+mark_as_advanced(MUJOCO_PGO_GENERATE MUJOCO_PGO_USE_PROFILE)
+
+set(MUJOCO_PGO_COMPILE_OPTIONS)
+set(MUJOCO_PGO_LINK_OPTIONS)
+if(MUJOCO_PGO_GENERATE AND MUJOCO_PGO_USE_PROFILE)
+  message(FATAL_ERROR "MUJOCO_PGO_GENERATE and MUJOCO_PGO_USE_PROFILE are mutually exclusive.")
+elseif(MUJOCO_PGO_GENERATE)
+  if(MSVC OR NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "MUJOCO_PGO_GENERATE requires non-MSVC Clang for C and C++.")
+  endif()
+  set(MUJOCO_PGO_COMPILE_OPTIONS -fprofile-generate)
+  set(MUJOCO_PGO_LINK_OPTIONS -fprofile-generate)
+elseif(MUJOCO_PGO_USE_PROFILE)
+  if(MSVC OR NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "MUJOCO_PGO_USE_PROFILE requires non-MSVC Clang for C and C++.")
+  endif()
+  get_filename_component(_mujoco_pgo_profile "${MUJOCO_PGO_USE_PROFILE}" ABSOLUTE)
+  if(NOT EXISTS "${_mujoco_pgo_profile}" OR IS_DIRECTORY "${_mujoco_pgo_profile}")
+    message(FATAL_ERROR "PGO profile not found: ${_mujoco_pgo_profile}")
+  endif()
+  set(MUJOCO_PGO_COMPILE_OPTIONS "-fprofile-use=${_mujoco_pgo_profile}" -Wno-backend-plugin)
+  unset(_mujoco_pgo_profile)
 endif()
 
 include(MujocoHarden)

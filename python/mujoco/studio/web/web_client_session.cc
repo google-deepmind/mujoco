@@ -28,6 +28,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "logging.h"
@@ -47,7 +48,6 @@ constexpr char kMsgGrant[] = "grant";
 // The model bundles the page may prefetch, "prefetch=<crc32>:<bytes>,...";
 // handled by the page's JS (index.html), which owns the model cache.
 constexpr char kMsgPrefetchPrefix[] = "prefetch=";
-constexpr char kMsgThemePrefix[] = "theme=";
 
 // Liveness heartbeat period. A hidden tab's rendering loop stops, so Update()
 // and the heartbeat stop with it. The server kicks spectators (and releases a
@@ -62,6 +62,20 @@ constexpr double kUiRetrySec = 1.0;
 constexpr int kMaxUiRejects = 3;
 
 }  // namespace
+
+int ResolveSpectatorCameraMode(std::string_view spec,
+                               std::span<const std::string> model_cameras) {
+  if (spec.empty()) return -1;
+  if (spec == "tumble") return kSpecCamTumble;
+  if (spec == "wasd" || spec == "free") return kSpecCamWasd;
+  if (spec == "follow" || spec == "controller") return kSpecCamFollow;
+  for (size_t i = 0; i < model_cameras.size(); ++i) {
+    if (spec == model_cameras[i]) {
+      return kSpecCamModelBase + static_cast<int>(i);
+    }
+  }
+  return -1;
+}
 
 double Session::DefaultClock() {
 #ifdef __EMSCRIPTEN__
@@ -86,6 +100,7 @@ void Session::SendText(const char* text) {
 }
 
 void Session::SetRole(SessionRole role) {
+  const bool changed = role != role_;
   role_ = role;
 #ifdef __EMSCRIPTEN__
   // Warning: clang-format splits `!==` into `!= =`, so avoid that syntax!
@@ -93,6 +108,9 @@ void Session::SetRole(SessionRole role) {
       { Module.isSpectator = !!$0; },
       role == SessionRole::kControlling ? 0 : 1);
 #endif
+  if (changed) {
+    callbacks_.OnRoleChanged(role);
+  }
 }
 
 bool ParseRoster(const char* text, Roster* roster) {
@@ -237,7 +255,6 @@ void Session::HandleRemoteUiState(RemoteUiState state, int close_code) {
     ui_reject_count_ = 0;
     if (role_ != SessionRole::kControlling) {
       SetRole(SessionRole::kControlling);  // The claim succeeded.
-      SendTheme();  // The remote UI takes this page's theme.
     }
     return;
   }
@@ -318,16 +335,6 @@ void Session::ReleaseControl() {
 void Session::SetCameraMode(int mode) { callbacks_.SetCameraMode(mode); }
 
 void Session::SetFpsCap(int fps_cap) { callbacks_.SetFpsCap(fps_cap); }
-
-void Session::SetTheme(const char* theme) {
-  theme_ = theme;
-  SendTheme();
-}
-
-void Session::SendTheme() {
-  if (theme_.empty()) return;
-  SendText((std::string(kMsgThemePrefix) + theme_).c_str());
-}
 
 void Session::SendCamera(const mjvCamera& camera, uint32_t generation) {
   if (socket_) {

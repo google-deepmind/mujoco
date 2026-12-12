@@ -1,5 +1,5 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("//:build_defs.bzl", "MJ_ROOT")
+load("//:build_defs.bzl", "MJ_ROOT", "mj_avx_copts", "mujoco_c_conlyopts")
 
 licenses(["notice"])
 
@@ -16,8 +16,9 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
@@ -37,8 +38,9 @@ cc_library(
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
@@ -57,27 +59,17 @@ cc_library(
     ],
 )
 
-_C_CONLYOPTS = [
-    "-std=c11",
-    "-Werror",
-    "-Wall",
-    "-Wpedantic",
-    "-Wstrict-prototypes",
-    "-Wunused",
-    "-Wvla",
-    "-Wimplicit-fallthrough",
-]
-
 cc_library(
     name = "render_context",
     srcs = ["render_context.c"],
     hdrs = ["render_context.h"],
-    conlyopts = _C_CONLYOPTS + ["-std=c11"],
+    conlyopts = mujoco_c_conlyopts + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
@@ -102,12 +94,13 @@ cc_library(
     name = "render_gl2",
     srcs = ["render_gl2.c"],
     hdrs = ["render_gl2.h"],
-    conlyopts = _C_CONLYOPTS + ["-std=c11"],
+    conlyopts = mujoco_c_conlyopts + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
@@ -128,12 +121,13 @@ cc_library(
     name = "render_gl3",
     srcs = ["render_gl3.c"],
     hdrs = ["render_gl3.h"],
-    conlyopts = _C_CONLYOPTS + ["-std=c11"],
+    conlyopts = mujoco_c_conlyopts + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",
@@ -151,7 +145,7 @@ cc_library(
         ":render_util",
         "//:libmujoco_hdrs",
         "//src/engine:engine_sort",
-        "//src/engine:engine_vis",  # buildcleaner: keep
+        "//src/engine:engine_vis_camera",  # buildcleaner: keep
         "//src/engine:engine_vis_init",
     ],
 )
@@ -160,12 +154,13 @@ cc_library(
     name = "render_util",
     srcs = ["render_util.c"],
     hdrs = ["render_util.h"],
-    conlyopts = _C_CONLYOPTS + ["-std=c11"],
+    conlyopts = mujoco_c_conlyopts + ["-std=c11"],
     copts = [
         "-I" + MJ_ROOT + "/src",
         "-ffp-contract=off",
+        "-fno-math-errno",
         "-fvisibility=hidden",
-    ],
+    ] + mj_avx_copts(),
     cxxopts = [
         "-fvisibility-inlines-hidden",
         "-std=c++20",

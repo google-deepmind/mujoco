@@ -16,7 +16,9 @@
 
 import mujoco
 from mujoco.sysid._src import model_modifier
+from mujoco.sysid._src import parameter
 import numpy as np
+import pytest
 
 
 def test_apply_pgain(arm_spec):
@@ -173,6 +175,122 @@ def test_remove_visuals(arm_spec):
   assert not cleaned_spec.materials
 
 
+def test_remove_visuals_retains_shared_collision_mesh():
+  """Removing a visual mesh keeps the mesh if a collision geom shares it."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <asset>
+      <mesh name="shape" vertex="0 0 0  1 0 0  0 1 0  0 0 1"/>
+    </asset>
+    <worldbody>
+      <body>
+        <joint/>
+        <inertial mass="1" pos="0 0 0" diaginertia="1 1 1"/>
+        <geom name="collision" type="mesh" mesh="shape"/>
+        <geom name="visual" type="mesh" mesh="shape"
+              contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  """)
+
+  cleaned = model_modifier.remove_visuals(spec)
+  model = cleaned.compile()
+
+  assert cleaned.geom("visual") is None
+  assert cleaned.mesh("shape") is not None
+  assert model.ngeom == 1
+  assert model.nmesh == 1
+  assert model.geom("collision").dataid == model.mesh("shape").id
+  assert spec.geom("visual") is not None
+  assert spec.compile().ngeom == 2
+
+
+def test_remove_visuals_clears_material_references():
+  """Stripping visuals clears material refs on remaining collision geoms."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <asset>
+      <texture name="texture" type="2d" builtin="checker" width="8" height="8"/>
+      <material name="material" texture="texture"/>
+    </asset>
+    <worldbody>
+      <body>
+        <joint/>
+        <geom name="collision" size="0.1" material="material"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  """)
+
+  cleaned = model_modifier.remove_visuals(spec)
+  model = cleaned.compile()
+
+  assert not cleaned.materials
+  assert not cleaned.textures
+  assert cleaned.geom("collision").material == ""
+  assert model.ngeom == 1
+  assert spec.geom("collision").material == "material"
+  assert spec.compile().nmat == 1
+
+
+def test_remove_visuals_preserves_inferred_inertia_and_acceleration():
+  """Removing visual geoms preserves body inertia inferred before stripping."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body name="body">
+        <joint name="slide" type="slide"/>
+        <geom name="visual" size="0.1" mass="1" pos="0.2 0 0"
+              contype="0" conaffinity="0"/>
+        <geom name="collision" size="0.1" mass="2"/>
+      </body>
+    </worldbody>
+    <actuator><motor joint="slide"/></actuator>
+  </mujoco>
+  """)
+  original = spec.compile()
+
+  cleaned = model_modifier.remove_visuals(spec)
+  model = cleaned.compile()
+
+  assert cleaned.geom("visual") is None
+  np.testing.assert_array_equal(model.body_mass, original.body_mass)
+  np.testing.assert_allclose(model.body_inertia, original.body_inertia)
+  np.testing.assert_allclose(model.body_ipos, original.body_ipos)
+  original_data = mujoco.MjData(original)
+  cleaned_data = mujoco.MjData(model)
+  original_data.ctrl[:] = cleaned_data.ctrl[:] = 1.0
+  mujoco.mj_forward(original, original_data)
+  mujoco.mj_forward(model, cleaned_data)
+  np.testing.assert_allclose(cleaned_data.qacc, original_data.qacc)
+
+
+def test_remove_visuals_keeps_geoms_used_by_explicit_contact_pairs():
+  """Geoms in explicit contact pairs are retained when stripping visuals."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <worldbody>
+      <geom name="floor" type="plane" size="1 1 0.1"/>
+      <body pos="0 0 0.1">
+        <joint type="slide"/>
+        <geom name="paired" size="0.1" contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+    <contact><pair geom1="floor" geom2="paired"/></contact>
+  </mujoco>
+  """)
+
+  cleaned = model_modifier.remove_visuals(spec)
+  model = cleaned.compile()
+
+  assert cleaned.geom("paired") is not None
+  assert model.ngeom == 2
+  assert model.npair == 1
+  assert model.pair_geom2[0] == model.geom("paired").id
+
+
 def test_apply_param_modifiers(box_spec, box_params):
   """The full modifier pipeline applies parameter callbacks and produces an updated model."""
   spec = box_spec.copy()
@@ -190,3 +308,52 @@ def test_apply_param_modifiers(box_spec, box_params):
   spec2 = box_spec.copy()
   result = model_modifier.apply_param_modifiers_spec(box_params, spec2)
   assert isinstance(result, mujoco.MjSpec)
+
+
+@pytest.mark.parametrize("compile_model", [False, True])
+def test_frozen_parameter_reaches_model(compile_model):
+  """Frozen parameters still apply their modifiers when building a model."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0"/>
+    <worldbody>
+      <body name="body">
+        <joint name="slide" type="slide" axis="1 0 0"/>
+        <inertial mass="1" pos="0 0 0" diaginertia="0.01 0.01 0.01"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+    <actuator><motor name="motor" joint="slide"/></actuator>
+  </mujoco>
+  """)
+  mass = parameter.Parameter(
+      "mass",
+      1.0,
+      0.5,
+      3.0,
+      frozen=True,
+      modifier=lambda s, p: setattr(s.body("body"), "mass", p.value[0]),
+  )
+  mass.value[:] = 2.0
+  gain = parameter.Parameter(
+      "gain",
+      1.0,
+      0.25,
+      2.0,
+      modifier=lambda s, p: s.actuator("motor").gainprm.__setitem__(
+          0, p.value[0]
+      ),
+  )
+  params = parameter.ParameterDict({"mass": mass, "gain": gain})
+  params.update_from_vector(np.array([1.5]))
+
+  if compile_model:
+    model = model_modifier.apply_param_modifiers(params, spec)
+  else:
+    model = model_modifier.apply_param_modifiers_spec(params, spec).compile()
+
+  np.testing.assert_allclose(model.body("body").mass, [2.0])
+  np.testing.assert_allclose(model.actuator("motor").gainprm[0], 1.5)
+  np.testing.assert_array_equal(params.as_vector(), [1.5])
+  np.testing.assert_array_equal(params["mass"].nominal, [1.0])
+  np.testing.assert_array_equal(params["mass"].value, [2.0])

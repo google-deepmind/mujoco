@@ -32,6 +32,7 @@
 #include <initializer_list>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -48,7 +49,7 @@
 #include "render/filament/support/renderer.h"
 #include "studio/hal/graphics_mode.h"
 #include "studio/hal/window.h"
-#include "studio/render/model_scene.h"
+#include "studio/render/batched_model_scene.h"
 #include "studio/sim/model_holder.h"
 #include "studio/ux/camera_control.h"
 #include "studio/ux/clipboard.h"
@@ -76,23 +77,21 @@ extern "C" GLenum __wrap_glGetError(void) { return GL_NO_ERROR; }
 
 using ::mujoco::studio::DisconnectNotice;
 using ::mujoco::studio::GuiTheme;
+using ::mujoco::studio::kSpecCamFollow;
+using ::mujoco::studio::kSpecCamModelBase;
+using ::mujoco::studio::kSpecCamTumble;
+using ::mujoco::studio::kSpecCamWasd;
 using ::mujoco::studio::OpenWebSocket;
+using ::mujoco::studio::ParseTheme;
 using ::mujoco::studio::RemoteUi;
 using ::mujoco::studio::RemoteUiState;
+using ::mujoco::studio::ResolveSpectatorCameraMode;
 using ::mujoco::studio::RoleWindow;
 using ::mujoco::studio::Session;
 using ::mujoco::studio::SessionRole;
 using ::mujoco::studio::SessionView;
 using ::mujoco::studio::StatePayloadView;
-
-// How a spectating page drives its camera. The free modes control the local
-// camera directly; kSpecCamFollow mirrors the controller's camera from the
-// state broadcast.
-enum SpectatorCamMode {
-  kSpecCamTumble = 0,  // Orbit around the lookat point with the mouse.
-  kSpecCamWasd,        // Fly camera: WASD/QE moves, mouse drag turns.
-  kSpecCamFollow,      // Follow the controller's camera.
-};
+using ::mujoco::studio::ThemeKey;
 
 // Byte-rate telemetry shown in the role window.
 struct Telemetry {
@@ -116,6 +115,7 @@ class AppCallbacks final : public RemoteUi::Callbacks,
   uintptr_t UploadTexture(uintptr_t current, const std::byte* rgba,
                           uint32_t width, uint32_t height) override;
   bool GpuReady() override;
+  void OnTheme(std::string_view theme) override;
 
   // Session::Callbacks
   void OnSessionAccepted() override;
@@ -124,6 +124,7 @@ class AppCallbacks final : public RemoteUi::Callbacks,
   void OnModelChanged(uint32_t model_crc32) override;
   void ConnectRemoteUi() override;
   void ShutdownRemoteUi() override;
+  void OnRoleChanged(SessionRole role) override;
   void SetCameraMode(int mode) override;
   void SetFpsCap(int fps_cap) override;
 };
@@ -137,7 +138,7 @@ struct App {
   // they were rewritten to (see RegisterBundledTextures). Must outlive the
   // model, which points into it.
   std::vector<char> model_paths;
-  std::unique_ptr<mujoco::studio::ModelScene> model_scene;
+  std::unique_ptr<mujoco::studio::BatchedModelScene> model_scene;
   std::unique_ptr<mujoco::ImguiBridge> imgui_bridge;
   mjvPerturb perturb;
   mjvCamera camera;
@@ -148,6 +149,10 @@ struct App {
   // camera mode and the controller, which maps input with the viewer's input
   // state from the latest payload and sends the moved camera back.
   int spectator_cam_mode = kSpecCamTumble;
+  std::vector<std::string> model_cameras;
+  // Model camera name requested via ?camera=... or by picking a model camera,
+  // re-resolved against model_cameras whenever a model loads.
+  std::string requested_camera_name;
   mujoco::studio::ViewerInputState viewer_input;
   bool view_mouse_focus = false;   // The 3D view has the mouse (drag) focus.
   bool pinch_mouse_focus = false;  // The 3D view has the multi-touch focus.
@@ -159,9 +164,9 @@ struct App {
   bool camera_generation_valid = false;
 
   // The part of the canvas above the role bar, in logical pixels (x, y,
-  // width, height): the 3D scene renders into it, the remote UI lays out in
-  // it, 3D labels project into it. Refreshed every frame from the bar's
-  // height, which follows the font scale.
+  // width, height): the 3D scene renders into it, 3D labels project into it,
+  // and regular remote windows are clipped to it. Refreshed every frame from
+  // the bar's height, which follows the font scale.
   ImVec4 scene_rect = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
 
   Telemetry telemetry;
@@ -182,6 +187,17 @@ struct App {
 
   // User-injected geoms received with the state payload.
   std::vector<mjvGeom> extra_geoms;
+
+  // The simulations of a batch received with the state payload
+  // (kTagBatchStates). The per-sim model fields are fetched separately (GET
+  // /model?batch_fields) when the payload's fields sequence changes, and kept
+  // across frames.
+  mujoco::studio::BatchPayload batch;
+  bool batch_fields_fetching = false;
+  uint32_t batch_fields_wanted_seq = 0;
+  uint32_t batch_fields_failed_seq = 0;
+  int batch_fields_failures = 0;
+  double next_batch_fields_retry_ms = 0.0;
 
   ModelDownloadStatus download_status;
   bool initial_model_loaded = false;
@@ -245,6 +261,9 @@ bool IsFilamentReady() {
   return g_app.renderer && g_app.model_holder && g_app.model_holder->ok();
 }
 
+void FetchBatchFields(uint32_t seq);
+void ApplyBatchFields(const std::byte* data, size_t size);
+
 // Enqueues a parsed state payload to be applied on the next rendered frame.
 // Called via AppCallbacks::OnPayload after Session validates model CRC and
 // payload readiness.
@@ -265,23 +284,148 @@ void ApplyStatePayload(const StatePayloadView& view) {
   g_app.state_queue.Push(view);
 }
 
-void SetSpectatorCameraMode(int mode) {
-  if (mode == g_app.spectator_cam_mode) {
+constexpr double kBatchFieldsRetryDelayMs = 2000.0;
+constexpr int kMaxBatchFieldsFailures = 2;  // initial try + one delayed retry
+
+void ResetBatchFieldsRetry() {
+  g_app.batch_fields_failed_seq = 0;
+  g_app.batch_fields_failures = 0;
+  g_app.next_batch_fields_retry_ms = 0.0;
+}
+
+void RecordBatchFieldsFailure() {
+  if (g_app.batch_fields_wanted_seq == 0) {
     return;
+  }
+  if (g_app.batch_fields_failed_seq == g_app.batch_fields_wanted_seq) {
+    ++g_app.batch_fields_failures;
+  } else {
+    g_app.batch_fields_failed_seq = g_app.batch_fields_wanted_seq;
+    g_app.batch_fields_failures = 1;
+  }
+  g_app.next_batch_fields_retry_ms =
+      g_app.batch_fields_failures < kMaxBatchFieldsFailures
+          ? emscripten_get_now() + kBatchFieldsRetryDelayMs
+          : 0.0;
+}
+
+// Fetches the per-sim model fields with sequence `seq` from the server (GET
+// /model?batch_fields) unless a fetch is already in flight or `seq` is waiting
+// on its retry delay / already exhausted retries. The response is kept only if
+// it still carries the sequence the latest poses ask for; a stale one is
+// dropped and the next poses trigger another fetch.
+void FetchBatchFields(uint32_t seq) {
+  if (g_app.batch_fields_fetching) {
+    return;
+  }
+  if (seq == g_app.batch_fields_failed_seq) {
+    if (g_app.batch_fields_failures >= kMaxBatchFieldsFailures ||
+        emscripten_get_now() < g_app.next_batch_fields_retry_ms) {
+      return;
+    }
+  } else if (g_app.batch_fields_failed_seq != 0) {
+    ResetBatchFieldsRetry();
+  }
+  g_app.batch_fields_fetching = true;
+  g_app.batch_fields_wanted_seq = seq;
+  emscripten_fetch_attr_t attr;
+  emscripten_fetch_attr_init(&attr);
+  snprintf(attr.requestMethod, sizeof(attr.requestMethod), "GET");
+  attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY;
+  attr.withCredentials = EM_TRUE;  // Same origin as the page.
+  attr.onsuccess = [](emscripten_fetch_t* fetch) {
+    g_app.batch_fields_fetching = false;
+    ApplyBatchFields(reinterpret_cast<const std::byte*>(fetch->data),
+                     static_cast<size_t>(fetch->numBytes));
+    emscripten_fetch_close(fetch);
+  };
+  attr.onerror = [](emscripten_fetch_t* fetch) {
+    g_app.batch_fields_fetching = false;
+    RecordBatchFieldsFailure();
+    LOG(Warning, "Fetching simulation fields failed (HTTP %d)", fetch->status);
+    emscripten_fetch_close(fetch);
+  };
+  const std::string url = "/model?batch_fields&sid=" + GetSessionId();
+  emscripten_fetch(&attr, url.c_str());
+}
+
+// Keeps a fetched per-simulation model fields payload if it is the one wanted.
+void ApplyBatchFields(const std::byte* data, size_t size) {
+  mujoco::studio::BatchModelFieldsHeader header;
+  if (size < sizeof(header)) {
+    RecordBatchFieldsFailure();
+    LOG(Warning, "Malformed simulation fields payload (%zu bytes)", size);
+    return;
+  }
+  memcpy(&header, data, sizeof(header));
+  if (g_app.batch_fields_wanted_seq == 0 ||
+      header.seq != g_app.batch_fields_wanted_seq) {
+    return;  // Superseded or cleared across a model reload.
+  }
+  if (!g_app.batch.SetFields(data, size)) {
+    RecordBatchFieldsFailure();
+    LOG(Warning, "Malformed simulation fields payload (%zu bytes)", size);
+    return;
+  }
+  ResetBatchFieldsRetry();
+}
+
+std::vector<std::string> CollectModelCameras(const mjModel* model) {
+  std::vector<std::string> cameras;
+  if (!model) return cameras;
+  cameras.reserve(model->ncam);
+  for (int i = 0; i < model->ncam; ++i) {
+    const char* name = mj_id2name(model, mjOBJ_CAMERA, i);
+    if (name != nullptr && name[0] != '\0') {
+      cameras.emplace_back(name);
+    } else {
+      cameras.push_back("Camera " + std::to_string(i));
+    }
+  }
+  return cameras;
+}
+
+void ApplySpectatorCameraMode(const mjModel* model) {
+  if (!model) return;
+  if (g_app.spectator_cam_mode >= kSpecCamModelBase &&
+      g_app.spectator_cam_mode - kSpecCamModelBase >= model->ncam) {
+    g_app.spectator_cam_mode = kSpecCamTumble;
+  }
+  if (g_app.session.Role() == SessionRole::kControlling) {
+    return;
+  }
+  if (g_app.spectator_cam_mode == kSpecCamTumble) {
+    mujoco::studio::SetCamera(model, &g_app.camera,
+                              mujoco::studio::kTumbleCameraIdx);
+  } else if (g_app.spectator_cam_mode == kSpecCamWasd) {
+    mujoco::studio::SetCamera(model, &g_app.camera,
+                              mujoco::studio::kFreeCameraIdx);
+  } else if (g_app.spectator_cam_mode >= kSpecCamModelBase) {
+    const int cam_id = g_app.spectator_cam_mode - kSpecCamModelBase;
+    mujoco::studio::SetCamera(model, &g_app.camera, cam_id);
+  }
+  // kSpecCamFollow: the next state payload restores the controller's camera.
+}
+
+void SetSpectatorCameraMode(int mode) {
+  const int max_mode =
+      kSpecCamModelBase + static_cast<int>(g_app.model_cameras.size()) - 1;
+  if (mode < 0 || mode > max_mode) {
+    return;
+  }
+  if (mode < kSpecCamModelBase) {
+    g_app.requested_camera_name.clear();
+    if (mode == g_app.spectator_cam_mode) {
+      return;
+    }
+  } else {
+    g_app.requested_camera_name = g_app.model_cameras[mode - kSpecCamModelBase];
   }
   g_app.spectator_cam_mode = mode;
   if (!g_app.model_holder || !g_app.model_holder->ok()) {
     return;
   }
-  const mjModel* model = g_app.model_holder->model();
-  if (mode == kSpecCamTumble) {
-    mujoco::studio::SetCamera(model, &g_app.camera,
-                              mujoco::studio::kTumbleCameraIdx);
-  } else if (mode == kSpecCamWasd) {
-    mujoco::studio::SetCamera(model, &g_app.camera,
-                              mujoco::studio::kFreeCameraIdx);
-  }
-  // kSpecCamFollow: the next state payload restores the controller's camera.
+  ApplySpectatorCameraMode(g_app.model_holder->model());
 }
 
 // Moves g_app.camera from this frame's mouse drags/wheel and WASD/QE keys with
@@ -373,14 +517,30 @@ bool MoveLocalCamera(const mjModel* model, bool wasd, bool viewer_mouse_focus,
   return moved;
 }
 
-// Local camera control for a spectating page in a free camera mode. The
-// controller moves its camera in HandleControllerCameraInput instead.
+// Local camera control for a spectating page: keyboard shortcuts switch
+// cameras in any mode, while mouse/touch and WASD movement apply only in the
+// free modes. The controller moves its camera in HandleControllerCameraInput
+// instead.
 void HandleSpectatorCameraInput() {
-  if (g_app.spectator_cam_mode == kSpecCamFollow) {
-    return;
-  }
   if (!g_app.model_holder || !g_app.model_holder->ok() ||
       g_app.download_status.is_downloading) {
+    return;
+  }
+  if (!ImGui::GetIO().WantCaptureKeyboard) {
+    const int max_mode =
+        kSpecCamModelBase + static_cast<int>(g_app.model_cameras.size()) - 1;
+    if (mujoco::studio::ImGui_IsChordJustPressed(ImGuiKey_Escape)) {
+      SetSpectatorCameraMode(kSpecCamTumble);
+    } else if (mujoco::studio::ImGui_IsChordJustPressed(
+                   ImGuiKey_LeftBracket)) {
+      SetSpectatorCameraMode(std::max(0, g_app.spectator_cam_mode - 1));
+    } else if (mujoco::studio::ImGui_IsChordJustPressed(
+                   ImGuiKey_RightBracket)) {
+      SetSpectatorCameraMode(std::min(max_mode, g_app.spectator_cam_mode + 1));
+    }
+  }
+  if (g_app.spectator_cam_mode == kSpecCamFollow ||
+      g_app.spectator_cam_mode >= kSpecCamModelBase) {
     return;
   }
   const mjModel* model = g_app.model_holder->model();
@@ -428,24 +588,11 @@ void HandleControllerCameraInput() {
 }
 
 // Styles the browser's local ImGui context (the role bar and notices) with
-// one of the Studio themes. Picked with the role bar's theme button and
-// remembered in localStorage so it survives page reloads (every model change
-// reloads the page). The remote UI follows this page's theme while it
-// controls (see Session::SetTheme).
+// one of the Studio themes. Remembered in localStorage for spectators and
+// reconnects; while this page controls, Studio pushes its active theme on /ui
+// connect and View -> Theme changes, and picking a theme in the role bar sends
+// it back over /ui (see RemoteUi::SendTheme).
 constexpr char kThemeStorageKey[] = "mjwv_theme";
-
-// The theme's key in localStorage: "light", "dark" or "classic".
-const char* ThemeStorageValue(GuiTheme theme) {
-  switch (theme) {
-    case GuiTheme::kLight:
-      return "light";
-    case GuiTheme::kClassic:
-      return "classic";
-    case GuiTheme::kDark:
-      return "dark";
-  }
-  return "dark";
-}
 
 // The theme stored by a previous page load, or dark.
 GuiTheme LoadTheme() {
@@ -453,10 +600,7 @@ GuiTheme LoadTheme() {
                              "localStorage.getItem('" + kThemeStorageKey +
                              "') || ''; } catch (e) { return ''; } })()";
   const char* name = emscripten_run_script_string(script.c_str());
-  const std::string stored = name != nullptr ? name : "";
-  if (stored == "light") return GuiTheme::kLight;
-  if (stored == "classic") return GuiTheme::kClassic;
-  return GuiTheme::kDark;
+  return ParseTheme(name != nullptr ? name : "").value_or(GuiTheme::kDark);
 }
 
 void ApplyTheme(GuiTheme theme) {
@@ -466,11 +610,9 @@ void ApplyTheme(GuiTheme theme) {
   // whole page, bar included.
   mujoco::studio::SetupTheme(theme);
   const std::string script = std::string("try { localStorage.setItem('") +
-                             kThemeStorageKey + "', '" +
-                             ThemeStorageValue(theme) + "'); } catch (e) {}";
+                             kThemeStorageKey + "', '" + ThemeKey(theme) +
+                             "'); } catch (e) {}";
   emscripten_run_script(script.c_str());
-  // The remote UI follows this page's theme while it controls.
-  g_app.session.SetTheme(ThemeStorageValue(theme));
 }
 
 // --- AppCallbacks method bodies (see the class declaration above App). ---
@@ -489,6 +631,13 @@ uintptr_t AppCallbacks::UploadTexture(uintptr_t current, const std::byte* rgba,
 }
 
 bool AppCallbacks::GpuReady() { return IsFilamentReady(); }
+
+void AppCallbacks::OnTheme(std::string_view theme_name) {
+  if (std::optional<GuiTheme> theme = ParseTheme(theme_name);
+      theme && *theme != g_app.theme) {
+    ApplyTheme(*theme);
+  }
+}
 
 constexpr double kInitialModelRetryDelayMs = 2000.0;
 
@@ -527,6 +676,10 @@ void AppCallbacks::OnModelChanged(uint32_t model_crc32) {
   // page restores the unsigned value.
   g_app.download_status.is_downloading = true;
   g_app.state_queue.Clear();
+  g_app.batch.ClearStates();
+  g_app.batch.ClearFields();
+  g_app.batch_fields_wanted_seq = 0;
+  ResetBatchFieldsRetry();
   EM_ASM({ reloadModel($0); }, model_crc32);
 }
 
@@ -535,6 +688,14 @@ void AppCallbacks::ConnectRemoteUi() {
 }
 
 void AppCallbacks::ShutdownRemoteUi() { g_app.remote_ui.Shutdown(); }
+
+void AppCallbacks::OnRoleChanged(SessionRole role) {
+  if (role == SessionRole::kSpectating && g_app.initial_model_loaded &&
+      g_app.spectator_cam_mode >= kSpecCamModelBase && g_app.model_holder &&
+      g_app.model_holder->ok()) {
+    ApplySpectatorCameraMode(g_app.model_holder->model());
+  }
+}
 
 void AppCallbacks::SetCameraMode(int mode) { SetSpectatorCameraMode(mode); }
 
@@ -571,6 +732,7 @@ void BuildBrowserGui() {
   view.have_remote_frame = g_app.remote_ui.RemoteDrawData() != nullptr;
   view.seconds_since_last_payload = stale_sec;
   view.camera_mode = g_app.spectator_cam_mode;
+  view.model_cameras = g_app.model_cameras;
   view.fps_cap = g_app.fps_cap;
   view.is_downloading = g_app.download_status.is_downloading;
   view.bytes_downloaded = g_app.download_status.bytes_downloaded;
@@ -582,6 +744,7 @@ void BuildBrowserGui() {
   g_app.role_window.Draw(view, g_app.session, &theme);
   if (theme != g_app.theme) {
     ApplyTheme(theme);
+    g_app.remote_ui.SendTheme(ThemeKey(theme));
   }
 }
 
@@ -626,6 +789,16 @@ static mujoco::Renderer::View GetSceneView() {
                                  : 1.0f;
   view.camera =
       mujoco::studio::ViewCamera(model, data, &g_app.camera, aspect_ratio);
+  if (g_app.camera.type != mjCAMERA_FREE) {
+    if (const mujoco::studio::BatchView* batch = g_app.batch.view();
+        batch != nullptr && batch->active_sim >= 0 &&
+        batch->active_sim < batch->nsim && batch->offsets != nullptr) {
+      const float* offset = batch->offsets + 3 * batch->active_sim;
+      view.camera.pos[0] += offset[0];
+      view.camera.pos[1] += offset[1];
+      view.camera.pos[2] += offset[2];
+    }
+  }
   view.rel_viewport[1] = (viewport.bottom + 0.5f) / height;
   view.rel_viewport[3] = (viewport.height + 0.5f) / height;
   if (g_app.render_flags[mjRND_SEGMENT]) {
@@ -781,15 +954,18 @@ void MainLoopImpl() {
 
   // Process incoming UI data BEFORE the ImGui frame: textures and draw
   // frames must be ready before we start the local ImGui frame and render.
-  // The role bar's height (it follows the font scale) sets this frame's
-  // scene rect: the remote UI lays out in it and its draw data is clipped
-  // to it, so the streamed Studio UI never runs under the bar.
+  // The role bar's height (it follows the font scale) sets `scene_rect` above
+  // the bar; the remote UI receives the full viewport size alongside the role
+  // bar bounds so regular windows clip above the bar while the embedded
+  // StatusBar renders in `status_bar_window`.
   if (g_app.window) {
+    const float win_w = static_cast<float>(g_app.window->GetWidth());
+    const float win_h = static_cast<float>(g_app.window->GetHeight());
     const float bar_h = g_app.role_window.BarHeight();
-    g_app.scene_rect = ImVec4(
-        0.0f, 0.0f, static_cast<float>(g_app.window->GetWidth()),
-        std::max(0.0f, static_cast<float>(g_app.window->GetHeight()) - bar_h));
-    g_app.remote_ui.SetScreenArea(g_app.scene_rect.z, g_app.scene_rect.w);
+    g_app.scene_rect = ImVec4(0.0f, 0.0f, win_w, std::max(0.0f, win_h - bar_h));
+    g_app.remote_ui.SetScreenArea(win_w, win_h);
+    g_app.remote_ui.SetStatusBarBounds(bar_h,
+                                       g_app.role_window.StatusBarWindow());
   }
   g_app.remote_ui.ReceiveAndProcessCommands(g_app.frame_count);
 
@@ -822,6 +998,12 @@ void MainLoopImpl() {
   }
 
   BuildBrowserGui();
+  // Refresh the remote status-bar clip rect immediately so any resize or
+  // role-cluster width change this frame never overlaps local bar controls.
+  if (g_app.window) {
+    g_app.remote_ui.SetStatusBarBounds(g_app.role_window.BarHeight(),
+                                       g_app.role_window.StatusBarWindow());
+  }
 
   // Sync the 3D scene before ImGui::Render() because ModelScene::Sync() calls
   // DrawTextAt, which emits 3D label text into the active ImGui frame via
@@ -860,6 +1042,13 @@ void MainLoopImpl() {
         }
         if (adopt_camera) {
           g_app.camera = rs.camera;
+        } else if (g_app.session.Role() == SessionRole::kSpectating &&
+                   g_app.spectator_cam_mode >= kSpecCamModelBase) {
+          const int cam_id = g_app.spectator_cam_mode - kSpecCamModelBase;
+          if (cam_id < model->ncam && (g_app.camera.type != mjCAMERA_FIXED ||
+                                       g_app.camera.fixedcamid != cam_id)) {
+            mujoco::studio::SetCamera(model, &g_app.camera, cam_id);
+          }
         }
         g_app.perturb = rs.perturb;
         g_app.vis_options = rs.vis_options;
@@ -879,6 +1068,29 @@ void MainLoopImpl() {
       }
       g_app.extra_geoms.swap(g_app.scratch_state.extra_geoms);
       g_app.viewer_input = g_app.scratch_state.viewer_input;
+      g_app.batch.ClearStates();
+      if (!g_app.scratch_state.has_batch_states) {
+        g_app.batch.ClearFields();
+        ResetBatchFieldsRetry();
+      } else if (g_app.batch.SetStates(g_app.scratch_state.batch_states.data(),
+                                       g_app.scratch_state.batch_states.size(),
+                                       model)) {
+        if (g_app.batch.header().fields_seq == 0) {
+          g_app.batch.ClearFields();
+          ResetBatchFieldsRetry();
+        }
+      }
+    }
+
+    if (g_app.initial_model_loaded && !g_app.download_status.is_downloading &&
+        g_app.batch.has_states()) {
+      const mujoco::studio::BatchStatesHeader& h = g_app.batch.header();
+      if (h.fields_seq != 0 &&
+          (!g_app.batch.has_fields() ||
+           h.fields_seq != g_app.batch.fields_seq() ||
+           h.nsim != g_app.batch.fields_nsim())) {
+        FetchBatchFields(h.fields_seq);
+      }
     }
 
     const int width = FramebufferWidth();
@@ -891,7 +1103,7 @@ void MainLoopImpl() {
         g_app.model_scene->Sync(
             g_app.model_holder->model(), g_app.model_holder->data(),
             SceneViewport(width, height), &g_app.vis_options, &g_app.perturb,
-            &g_app.camera, std::span(g_app.extra_geoms));
+            &g_app.camera, std::span(g_app.extra_geoms), g_app.batch.view());
       }
       can_submit = true;
     }
@@ -919,7 +1131,13 @@ void MainLoopImpl() {
         local_lists.push_back(local_draw_data->CmdLists[i]);
       }
 
-      // Clear and rebuild: 3D scene labels first, then remote, then local UI.
+      // Clear and rebuild in back-to-front order:
+      // 1. 3D scene labels.
+      // 2. Opaque bottom bar backdrop (behind the embedded remote StatusBar).
+      // 3. Regular remote windows and embedded StatusBar.
+      // 4. Local bottom bar clusters (left/right controls or fallback bar).
+      // 5. Remote popups and tooltips (so they draw above the bar clusters).
+      // 6. Local overlays (combo popups, toasts, disconnect notices).
       local_draw_data->CmdLists.resize(0);
       local_draw_data->TotalVtxCount = 0;
       local_draw_data->TotalIdxCount = 0;
@@ -928,22 +1146,56 @@ void MainLoopImpl() {
         return list->_OwnerName != nullptr &&
                std::strncmp(list->_OwnerName, "labels", 6) == 0;
       };
+      auto is_bar_bg_list = [](const ImDrawList* list) {
+        return list->_OwnerName != nullptr &&
+               std::strcmp(list->_OwnerName, "##RoleBarBg") == 0;
+      };
+      auto is_bar_cluster_list = [](const ImDrawList* list) {
+        return list->_OwnerName != nullptr &&
+               (std::strcmp(list->_OwnerName, "##RoleBarLeft") == 0 ||
+                std::strcmp(list->_OwnerName, "##RoleBarRight") == 0 ||
+                std::strcmp(list->_OwnerName, "##RoleBar") == 0);
+      };
 
-      // 3D scene labels (background).
+      // 1. 3D scene labels (background).
       for (int i = 0; i < local_lists.Size; ++i) {
         if (is_label_list(local_lists[i])) {
           local_draw_data->AddDrawList(local_lists[i]);
         }
       }
 
-      // Remote draw lists.
-      for (int i = 0; i < remote_draw_data->CmdLists.Size; ++i) {
-        local_draw_data->AddDrawList(remote_draw_data->CmdLists[i]);
+      // 2. Opaque bottom bar backdrop (behind remote StatusBar).
+      for (int i = 0; i < local_lists.Size; ++i) {
+        if (is_bar_bg_list(local_lists[i])) {
+          local_draw_data->AddDrawList(local_lists[i]);
+        }
       }
 
-      // Local browser overlay draw lists (foreground).
+      // 3. Regular remote windows and embedded StatusBar.
+      for (int i = 0; i < remote_draw_data->CmdLists.Size; ++i) {
+        if (!g_app.remote_ui.IsOverlayList(i)) {
+          local_draw_data->AddDrawList(remote_draw_data->CmdLists[i]);
+        }
+      }
+
+      // 4. Local bottom bar clusters.
       for (int i = 0; i < local_lists.Size; ++i) {
-        if (!is_label_list(local_lists[i])) {
+        if (is_bar_cluster_list(local_lists[i])) {
+          local_draw_data->AddDrawList(local_lists[i]);
+        }
+      }
+
+      // 5. Remote popups and tooltips (above local bar clusters).
+      for (int i = 0; i < remote_draw_data->CmdLists.Size; ++i) {
+        if (g_app.remote_ui.IsOverlayList(i)) {
+          local_draw_data->AddDrawList(remote_draw_data->CmdLists[i]);
+        }
+      }
+
+      // 6. Foreground local overlays (local combo popups, toasts, notices).
+      for (int i = 0; i < local_lists.Size; ++i) {
+        if (!is_label_list(local_lists[i]) && !is_bar_bg_list(local_lists[i]) &&
+            !is_bar_cluster_list(local_lists[i])) {
           local_draw_data->AddDrawList(local_lists[i]);
         }
       }
@@ -963,10 +1215,14 @@ void MainLoopImpl() {
 
 void SetupScene(mjModel* m) {
   g_app.model_scene.reset();
+  g_app.batch.ClearStates();
+  g_app.batch.ClearFields();
+  g_app.batch_fields_wanted_seq = 0;
+  ResetBatchFieldsRetry();
   if (m) {
     // 3D labels project into the scene rect, not the whole window: the
     // scene renders above the role bar.
-    g_app.model_scene = std::make_unique<mujoco::studio::ModelScene>(
+    g_app.model_scene = std::make_unique<mujoco::studio::BatchedModelScene>(
         g_app.renderer->GetContext(), g_app.renderer->GetScene("studio"), m,
         [](const char* text, float x, float y, float z) {
           mujoco::studio::DrawTextAtInRect(text, x, y, z, g_app.scene_rect);
@@ -975,6 +1231,8 @@ void SetupScene(mjModel* m) {
 
   // Upload any CPU-buffered streamed UI textures without GPU handles yet.
   g_app.remote_ui.UpdateTextures();
+
+  g_app.model_cameras = CollectModelCameras(m);
 
   // Only initialize default camera/perturb/vis_options on the initial model
   // load; on subsequent model reloads, keep the current camera and visual
@@ -991,6 +1249,32 @@ void SetupScene(mjModel* m) {
     } else {
       mjv_defaultFreeCamera(m, &g_app.camera);
     }
+  }
+
+  // Resolve any requested model camera (from ?camera=... or a previous model's
+  // selection) against the loaded model's cameras, without letting built-in
+  // mode names shadow model cameras named e.g. "follow" or "free".
+  if (m && !g_app.requested_camera_name.empty()) {
+    auto it = std::find(g_app.model_cameras.begin(), g_app.model_cameras.end(),
+                        g_app.requested_camera_name);
+    if (it != g_app.model_cameras.end()) {
+      g_app.spectator_cam_mode =
+          kSpecCamModelBase +
+          static_cast<int>(it - g_app.model_cameras.begin());
+      ApplySpectatorCameraMode(m);
+    } else if (g_app.initial_model_loaded &&
+               g_app.spectator_cam_mode >= kSpecCamModelBase) {
+      g_app.spectator_cam_mode = kSpecCamTumble;
+      ApplySpectatorCameraMode(m);
+    }
+  } else if (m && g_app.spectator_cam_mode >=
+                      kSpecCamModelBase +
+                          static_cast<int>(g_app.model_cameras.size())) {
+    g_app.spectator_cam_mode = kSpecCamTumble;
+    ApplySpectatorCameraMode(m);
+  } else if (m && !g_app.initial_model_loaded &&
+             g_app.spectator_cam_mode == kSpecCamWasd) {
+    ApplySpectatorCameraMode(m);
   }
 }
 
@@ -1328,11 +1612,40 @@ void StartApp() {
   }
   g_app.callbacks.SetFpsCap(saved_fps_cap);
 
+  const char* url_cam = emscripten_run_script_string(
+      "(function() { try { return "
+      "new URLSearchParams(window.location.search).get('camera') || ''; "
+      "} catch (e) { return ''; } })()");
+  if (url_cam != nullptr && url_cam[0] != '\0') {
+    const int resolved =
+        ResolveSpectatorCameraMode(url_cam, g_app.model_cameras);
+    if (resolved >= 0) {
+      g_app.spectator_cam_mode = resolved;
+    } else {
+      g_app.requested_camera_name = url_cam;
+    }
+  }
+
   // Connect /state first so the server can reject surplus browsers before this
   // page fetches /model or tries to claim /ui.
   g_app.session.Connect(OpenWebSocket(WsUrl("/state")));
 
   emscripten_set_main_loop(MainLoop, 0, 0);
+}
+
+emscripten::val GetModelCameras() {
+  emscripten::val arr = emscripten::val::array();
+  for (size_t i = 0; i < g_app.model_cameras.size(); ++i) {
+    arr.set(i, g_app.model_cameras[i]);
+  }
+  return arr;
+}
+
+bool SetSpectatorCamera(std::string spec) {
+  const int resolved = ResolveSpectatorCameraMode(spec, g_app.model_cameras);
+  if (resolved < 0) return false;
+  SetSpectatorCameraMode(resolved);
+  return true;
 }
 
 int main(int argc, char** argv) {
@@ -1372,4 +1685,11 @@ EMSCRIPTEN_BINDINGS(web_client_bindings) {
 
   // Clears the downloading flag when the initial /model fetch fails.
   emscripten::function("onModelDownloadFailed", &OnModelDownloadFailed);
+
+  // Returns the display names of all cameras defined in the loaded model.
+  emscripten::function("getModelCameras", &GetModelCameras);
+
+  // Selects a spectator camera mode ("tumble", "wasd", "follow", or an exact
+  // model camera name). Returns false if unrecognized.
+  emscripten::function("setSpectatorCamera", &SetSpectatorCamera);
 }

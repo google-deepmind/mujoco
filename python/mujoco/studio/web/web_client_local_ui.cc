@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <string>
 
 #include <imgui.h>
 #include "studio/ux/imgui_widgets.h"
@@ -58,6 +59,69 @@ constexpr char kButtonWidthText[] = "Request control";
 constexpr float kStealGap = 8.0f;
 // Space between the left tokens and the right-aligned buttons, unscaled.
 constexpr float kClusterGap = 14.0f;
+// Gaps shared between drawing and controller width measurement, unscaled.
+constexpr float kRoleChipGap = 2.0f;
+constexpr float kQueueGap = 10.0f;
+// Minimum steady width for the data-rate token in controller mode, so the
+// remote status_bar_window next to it does not jitter once per second.
+constexpr char kMinDataRateText[] = "9999 KiB/s";
+
+struct DataRateText {
+  std::string text;
+  bool stalled;
+};
+
+std::string FormatCapacityText(const SessionView& view) {
+  char buf[48];
+  snprintf(buf, sizeof(buf), "%d/%d spectators", std::max(0, view.viewers - 1),
+           std::max(0, view.max_spectators));
+  return buf;
+}
+
+DataRateText FormatDataRateText(const SessionView& view,
+                                double stall_after_sec) {
+  char buf[64];
+  if (view.seconds_since_last_payload > stall_after_sec) {
+    snprintf(buf, sizeof(buf), "%s stalled %.0fs", ICON_FA_EXCLAMATION_TRIANGLE,
+             view.seconds_since_last_payload);
+    return {buf, /*stalled=*/true};
+  }
+  const uint64_t total_kib =
+      view.sim_bytes_per_sec / 1024 + view.gui_bytes_per_sec / 1024;
+  snprintf(buf, sizeof(buf), "%" PRIu64 " KiB/s", total_kib);
+  return {buf, /*stalled=*/false};
+}
+
+std::string FormatQueueText(int queue_len) {
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%d waiting", queue_len);
+  return buf;
+}
+
+// Framerate cap options shared between DrawFpsCapToken and width measurement.
+constexpr const char* kFpsLabels[] = {"30 FPS", "60 FPS", "120 FPS",
+                                      "Uncapped"};
+constexpr int kFpsValues[] = {30, 60, 120, 0};
+
+float FpsComboWidth() {
+  float widest = 0.0f;
+  for (const char* label : kFpsLabels) {
+    widest = std::max(widest, ImGui::CalcTextSize(label).x);
+  }
+  return widest + 2.0f * ImGui::GetStyle().FramePadding.x;
+}
+
+float ActionButtonWidth(bool compact, float scale) {
+  const float pad_x = 2.0f * ImGui::GetStyle().FramePadding.x;
+  return std::ceil(compact ? (ImGui::CalcTextSize("Request").x + pad_x)
+                           : (ImGui::CalcTextSize(kButtonWidthText).x + pad_x +
+                              8.0f * scale));
+}
+
+float ThemeButtonWidth() {
+  return std::ceil(ImGui::CalcTextSize(ICON_FA_PAINT_BRUSH).x +
+                   2.0f * ImGui::GetStyle().FramePadding.x);
+}
 
 // The bar's UI scale: the main viewport's DPI scale, which unlike
 // GetWindowDpiScale() is valid outside a window, times the font scale.
@@ -121,16 +185,23 @@ void DrawDisconnectWindow(const char* window_id,
   ImGui::End();
 }
 
+constexpr float kStatusDotRadius = 4.0f;
+constexpr float kStatusDotPadX = 2.0f;
+
+float StatusDotWidth(float scale) {
+  return 2.0f * (kStatusDotRadius + kStatusDotPadX) * scale;
+}
+
 // A coloured status dot, vertically centred on the current frame line, with
 // its sizes multiplied by `scale`.
 void StatusDot(const ImVec4& color, float scale = 1.0f) {
-  const float radius = 4.0f * scale;
+  const float radius = kStatusDotRadius * scale;
   const ImVec2 pos = ImGui::GetCursorScreenPos();
   const float h = ImGui::GetFrameHeight();
   ImGui::GetWindowDrawList()->AddCircleFilled(
-      ImVec2(pos.x + radius + 2.0f * scale, pos.y + h * 0.5f), radius,
+      ImVec2(pos.x + radius + kStatusDotPadX * scale, pos.y + h * 0.5f), radius,
       ImGui::GetColorU32(color));
-  ImGui::Dummy(ImVec2(radius * 2.0f + 4.0f * scale, h));
+  ImGui::Dummy(ImVec2(StatusDotWidth(scale), h));
 }
 
 // A button tinted with color (nullptr for the default button colours).
@@ -222,18 +293,108 @@ void RoleWindow::DrawBar(const SessionView& view, SessionActions& actions,
                          GuiTheme* theme) {
   const ImGuiIO& io = ImGui::GetIO();
   const float bar_h = BarHeight();
+  const float bar_y = io.DisplaySize.y - bar_h;
   const bool compact = io.DisplaySize.x < Px(560.0f);
-  ImGui::SetNextWindowPos(ImVec2(0.0f, io.DisplaySize.y - bar_h),
-                          ImGuiCond_Always);
-  ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, bar_h), ImGuiCond_Always);
+  const float border = kStatusBarBorder;
 
   // Push FramePadding first: GetFrameHeight() depends on it, and the
   // vertical window padding must centre the frames actually drawn.
-  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                      ImVec2(Px(compact ? 4.0f : 6.0f), Px(2.0f)));
-  const float border = 1.0f;
+  ImGui::PushStyleVar(
+      ImGuiStyleVar_FramePadding,
+      ImVec2(Px(compact ? 4.0f : kStatusBarEmbeddedFramePadding.x),
+             Px(kStatusBarEmbeddedFramePadding.y)));
   const float vpad = std::floor(
       std::max(0.0f, (bar_h - 2.0f * border - ImGui::GetFrameHeight()) * 0.5f));
+
+  // Opaque whatever the theme's window alpha: the scene is rendered right
+  // up to the bar (and, at a fractional DPI scale, a pixel under it) and
+  // must not show through.
+  ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+  bg.w = 1.0f;
+
+  // Split the desktop controller bar around the remote "StatusBar" window
+  // (see studio/ux/status_bar.h for the full layout and compositing overview).
+  // When too narrow to fit both clusters plus a gap, fall through to ##RoleBar.
+  if (view.role == SessionRole::kControlling && !view.is_downloading &&
+      !compact) {
+    const float pad_x = Px(8.0f);
+    const float window_right_gap = Px(10.0f);
+    const float left_w = MeasureControllerLeftWidth(view, pad_x);
+    const float right_w = MeasureControllerRightWidth(view, pad_x);
+    const float right_x = std::floor(io.DisplaySize.x - right_w);
+    const float window_right = std::floor(right_x - window_right_gap);
+    if (window_right >= left_w + Px(16.0f)) {
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, border);
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+      ImGui::PushStyleColor(ImGuiCol_WindowBg, bg);
+      ImGui::SetNextWindowPos(ImVec2(0.0f, bar_y), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, bar_h),
+                               ImGuiCond_Always);
+      ImGui::Begin(
+          "##RoleBarBg", nullptr,
+          ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+              ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+              ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav |
+              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs);
+      ImGui::End();
+      ImGui::PopStyleColor();
+      ImGui::PopStyleVar(4);
+
+      const float inner_y = bar_y + border;
+      const float inner_h = std::max(1.0f, bar_h - 2.0f * border);
+
+      constexpr ImGuiWindowFlags kClusterFlags =
+          ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+          ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoDocking |
+          ImGuiWindowFlags_NoSavedSettings |
+          ImGuiWindowFlags_NoBringToFrontOnFocus |
+          ImGuiWindowFlags_NoBackground;
+
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, vpad));
+
+      ImGui::SetNextWindowPos(ImVec2(0.0f, inner_y), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(left_w, inner_h), ImGuiCond_Always);
+      ImGui::Begin("##RoleBarLeft", nullptr, kClusterFlags);
+      ImGui::SetCursorPosX(pad_x);
+      DrawRoleChip(view);
+      StatusBarSeparator();
+      DrawCapacityToken(view);
+      StatusBarSeparator();
+      DrawDataRate(view, /*fixed_width=*/true);
+      StatusBarSeparator();
+      DrawFpsCapToken(view, actions);
+      const float left_end_x = std::ceil(ImGui::GetItemRectMax().x);
+      ImGui::End();
+
+      ImGui::SetNextWindowPos(ImVec2(right_x, inner_y), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(right_w, inner_h), ImGuiCond_Always);
+      ImGui::Begin("##RoleBarRight", nullptr, kClusterFlags);
+      DrawActions(view, actions, theme, /*compact=*/false);
+      ImGui::End();
+
+      ImGui::PopStyleVar(5);
+
+      const float window_x = std::max(left_w, left_end_x);
+      const float window_w = std::max(0.0f, window_right - window_x);
+      status_bar_window_ = ImVec4(window_x, bar_y, window_w, bar_h);
+      return;
+    }
+  }
+
+  // Non-controlling, downloading, or narrow viewport: one single local bar
+  // window and no embedded remote status bar window (height is still reported
+  // so remote docking stays above the bar).
+  status_bar_window_ = ImVec4(0.0f, bar_y, 0.0f, bar_h);
+
+  ImGui::SetNextWindowPos(ImVec2(0.0f, bar_y), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, bar_h), ImGuiCond_Always);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, border);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
@@ -243,12 +404,6 @@ void RoleWindow::DrawBar(const SessionView& view, SessionActions& actions,
   // between columns and (with NoPadOuterX) none at its outer edges.
   ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,
                       ImVec2(Px(compact ? 6.0f : kClusterGap) * 0.5f, 0.0f));
-
-  // Opaque whatever the theme's window alpha: the scene is rendered right
-  // up to the bar (and, at a fractional DPI scale, a pixel under it) and
-  // must not show through.
-  ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
-  bg.w = 1.0f;
   ImGui::PushStyleColor(ImGuiCol_WindowBg, bg);
 
   ImGui::Begin("##RoleBar", nullptr,
@@ -269,16 +424,15 @@ void RoleWindow::DrawBar(const SessionView& view, SessionActions& actions,
     // control actions fit within 350-360 px without clipping.
     DrawRoleChip(view);
     if (view.role == SessionRole::kSpectating) {
-      StatusSeparatorGui();
+      StatusBarSeparator();
       DrawCameraToken(view, actions, compact);
-    } else if (!compact && view.role == SessionRole::kControlling) {
-      StatusSeparatorGui();
-      DrawCapacityToken(view);
     }
+    // Controller fallback omits DrawCapacityToken so medium widths (>= 560 px,
+    // too narrow to split) still fit the queue counter and stall warning.
     if (!compact) {
-      StatusSeparatorGui();
+      StatusBarSeparator();
       DrawDataRate(view);
-      StatusSeparatorGui();
+      StatusBarSeparator();
       DrawFpsCapToken(view, actions);
     }
 
@@ -290,6 +444,34 @@ void RoleWindow::DrawBar(const SessionView& view, SessionActions& actions,
 
   ImGui::PopStyleColor();
   ImGui::PopStyleVar(6);
+}
+
+float RoleWindow::MeasureControllerLeftWidth(const SessionView& view,
+                                             float pad_x) const {
+  const float sep_w = StatusBarSeparatorWidth();
+  const float chip_w = StatusDotWidth(scale_) + Px(kRoleChipGap) +
+                       ImGui::CalcTextSize("Controlling").x;
+  const float cap_w = ImGui::CalcTextSize(FormatCapacityText(view).c_str()).x;
+  const DataRateText rate = FormatDataRateText(view, kStallAfterSec);
+  const float rate_w = std::max(ImGui::CalcTextSize(kMinDataRateText).x,
+                                ImGui::CalcTextSize(rate.text.c_str()).x);
+
+  // Small safety slack (+2 px) covers subpixel cursor rounding between items.
+  return std::ceil(pad_x + chip_w + sep_w + cap_w + sep_w + rate_w + sep_w +
+                   FpsComboWidth()) +
+         2.0f;
+}
+
+float RoleWindow::MeasureControllerRightWidth(const SessionView& view,
+                                              float pad_x) const {
+  float queue_w = 0.0f;
+  if (view.queue_len > 0) {
+    queue_w = ImGui::CalcTextSize(FormatQueueText(view.queue_len).c_str()).x +
+              Px(kQueueGap);
+  }
+  return std::ceil(queue_w + ActionButtonWidth(/*compact=*/false, scale_) +
+                   Px(kStealGap) + ThemeButtonWidth() + pad_x) +
+         2.0f;
 }
 
 void RoleWindow::DrawDownloading(const SessionView& view, bool compact) {
@@ -343,39 +525,69 @@ void RoleWindow::DrawRoleChip(const SessionView& view) {
     if (view.queue_pos > 0) color = PaletteFor(theme_).attention;
   }
   StatusDot(color, scale_);
-  ImGui::SameLine(0.0f, Px(2.0f));
+  ImGui::SameLine(0.0f, Px(kRoleChipGap));
   ImGui::AlignTextToFramePadding();
   ImGui::TextColored(color, "%s", word);
 }
 
 // The spectator's camera: a combo drawn as plain text (no arrow; the hover
 // highlight is affordance enough) followed by the word "camera", so it
-// reads "Controller camera". Sized to its widest option so nothing shifts
-// on selection. The indices are [SpectatorCamMode].
-// TODO(matijak): Use the studio camera-selection UI here in future, so
-// a spectator can also pick any camera defined in the model.
+// reads "Controller camera" or "wrist_cam camera". Lists the built-in free
+// and follow modes followed by any fixed cameras defined in the model.
 void RoleWindow::DrawCameraToken(const SessionView& view,
                                  SessionActions& actions, bool compact) {
   static constexpr const char* kModes[] = {"Tumble", "WASD", "Controller"};
   static constexpr const char* kCompactModes[] = {"Tumble", "WASD", "Follow"};
-  constexpr int kNumModes = 3;
+  constexpr int kNumBuiltInModes = kSpecCamModelBase;
+  const int num_model_cams = static_cast<int>(view.model_cameras.size());
+  const int num_total = kNumBuiltInModes + num_model_cams;
   const char* const* preview_modes = compact ? kCompactModes : kModes;
+  const int current = std::clamp(view.camera_mode, 0, num_total - 1);
+
+  const char* preview_label =
+      current < kNumBuiltInModes
+          ? preview_modes[current]
+          : view.model_cameras[current - kSpecCamModelBase].c_str();
+  const char* full_label =
+      current < kNumBuiltInModes
+          ? kModes[current]
+          : view.model_cameras[current - kSpecCamModelBase].c_str();
+
+  // Size to at least the widest built-in mode so switching built-in modes does
+  // not shift the bar, growing for longer model camera names up to a safe cap
+  // (in compact portrait viewports, stay within the built-in width so the role
+  // bar never overflows).
   float widest = 0.0f;
-  for (int i = 0; i < kNumModes; ++i) {
+  for (int i = 0; i < kNumBuiltInModes; ++i) {
     widest = std::max(widest, ImGui::CalcTextSize(preview_modes[i]).x);
   }
+  const float max_text_w = compact ? widest : Px(180.0f);
+  const float text_w = std::min(
+      max_text_w, std::max(widest, ImGui::CalcTextSize(preview_label).x));
   ImGui::SetNextItemWidth(
-      std::ceil(widest + 2.0f * ImGui::GetStyle().FramePadding.x));
-  const int current = std::clamp(view.camera_mode, 0, kNumModes - 1);
-  if (ImGui::BeginCombo("##camera", preview_modes[current],
+      std::ceil(text_w + 2.0f * ImGui::GetStyle().FramePadding.x));
+
+  if (ImGui::BeginCombo("##camera", preview_label,
                         ImGuiComboFlags_NoArrowButton)) {
-    for (int i = 0; i < kNumModes; ++i) {
+    for (int i = 0; i < kNumBuiltInModes; ++i) {
       if (ImGui::Selectable(kModes[i], i == current)) {
         actions.SetCameraMode(i);
       }
     }
+    if (num_model_cams > 0) {
+      ImGui::Separator();
+      for (int i = 0; i < num_model_cams; ++i) {
+        ImGui::PushID(i);
+        const int mode = kSpecCamModelBase + i;
+        if (ImGui::Selectable(view.model_cameras[i].c_str(), mode == current)) {
+          actions.SetCameraMode(mode);
+        }
+        ImGui::PopID();
+      }
+    }
     ImGui::EndCombo();
   }
+  ImGui::SetItemTooltip("Camera: %s", full_label);
   if (!compact) {
     ImGui::SameLine(0.0f, Px(4.0f));
     ImGui::AlignTextToFramePadding();
@@ -393,7 +605,7 @@ void RoleWindow::DrawCapacityToken(const SessionView& view) {
                             : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
 
   ImGui::AlignTextToFramePadding();
-  ImGui::TextColored(color, "%d/%d spectators", spectators, limit);
+  ImGui::TextColored(color, "%s", FormatCapacityText(view).c_str());
   if (spectators_disabled) {
     ImGui::SetItemTooltip("Spectators are disabled by the host.");
   } else {
@@ -403,27 +615,20 @@ void RoleWindow::DrawCapacityToken(const SessionView& view) {
 
 void RoleWindow::DrawFpsCapToken(const SessionView& view,
                                  SessionActions& actions) {
-  static constexpr const char* kLabels[] = {"30 FPS", "60 FPS", "120 FPS",
-                                            "Uncapped"};
-  static constexpr int kValues[] = {30, 60, 120, 0};
-  constexpr int kNumOptions = 4;
-  float widest = 0.0f;
-  for (const char* label : kLabels) {
-    widest = std::max(widest, ImGui::CalcTextSize(label).x);
-  }
-  ImGui::SetNextItemWidth(widest + 2.0f * ImGui::GetStyle().FramePadding.x);
+  constexpr int kNumOptions = sizeof(kFpsLabels) / sizeof(kFpsLabels[0]);
+  ImGui::SetNextItemWidth(FpsComboWidth());
   int current = 1;  // Default: 60 FPS
   for (int i = 0; i < kNumOptions; ++i) {
-    if (view.fps_cap == kValues[i]) {
+    if (view.fps_cap == kFpsValues[i]) {
       current = i;
       break;
     }
   }
-  if (ImGui::BeginCombo("##fps_cap", kLabels[current],
+  if (ImGui::BeginCombo("##fps_cap", kFpsLabels[current],
                         ImGuiComboFlags_NoArrowButton)) {
     for (int i = 0; i < kNumOptions; ++i) {
-      if (ImGui::Selectable(kLabels[i], i == current)) {
-        actions.SetFpsCap(kValues[i]);
+      if (ImGui::Selectable(kFpsLabels[i], i == current)) {
+        actions.SetFpsCap(kFpsValues[i]);
       }
     }
     ImGui::EndCombo();
@@ -434,10 +639,7 @@ void RoleWindow::DrawFpsCapToken(const SessionView& view,
 void RoleWindow::DrawActions(const SessionView& view, SessionActions& actions,
                              GuiTheme* theme, bool compact) {
   const float pad_x = 2.0f * ImGui::GetStyle().FramePadding.x;
-  const float btn_w = std::ceil(
-      compact ? (ImGui::CalcTextSize("Request").x + pad_x)
-              : (ImGui::CalcTextSize(kButtonWidthText).x + pad_x + Px(8.0f)));
-  const ImVec2 size(btn_w, 0.0f);
+  const ImVec2 size(ActionButtonWidth(compact, scale_), 0.0f);
   const ImVec2 steal_size =
       compact ? ImVec2(std::ceil(ImGui::CalcTextSize("Steal").x + pad_x), 0.0f)
               : size;
@@ -504,10 +706,10 @@ void RoleWindow::DrawActions(const SessionView& view, SessionActions& actions,
     // leftwards (the cluster is right-aligned as a whole).
     if (view.queue_len > 0) {
       ImGui::AlignTextToFramePadding();
-      ImGui::TextColored(PaletteFor(theme_).attention, "%d waiting",
-                         view.queue_len);
+      ImGui::TextColored(PaletteFor(theme_).attention, "%s",
+                         FormatQueueText(view.queue_len).c_str());
       ImGui::SetItemTooltip("Spectators waiting for control.");
-      ImGui::SameLine(0.0f, Px(compact ? 6.0f : 10.0f));
+      ImGui::SameLine(0.0f, Px(compact ? 6.0f : kQueueGap));
     }
     const bool spectators_disabled = view.max_spectators <= 0;
     ImGui::BeginDisabled(spectators_disabled);
@@ -534,8 +736,7 @@ void RoleWindow::DrawActions(const SessionView& view, SessionActions& actions,
 void RoleWindow::DrawThemeButton(GuiTheme* theme) {
   static constexpr GuiTheme kThemes[] = {GuiTheme::kLight, GuiTheme::kDark,
                                          GuiTheme::kClassic};
-  ImGui::SetNextItemWidth(std::ceil(ImGui::CalcTextSize(ICON_FA_PAINT_BRUSH).x +
-                                    2.0f * ImGui::GetStyle().FramePadding.x));
+  ImGui::SetNextItemWidth(ThemeButtonWidth());
   if (ImGui::BeginCombo("##theme", ICON_FA_PAINT_BRUSH,
                         ImGuiComboFlags_NoArrowButton)) {
     for (GuiTheme item : kThemes) {
@@ -549,22 +750,31 @@ void RoleWindow::DrawThemeButton(GuiTheme* theme) {
 }
 
 // The download rate, after the role's own token: dim, at its natural
-// width, and amber only when the state stream has gone quiet.
-void RoleWindow::DrawDataRate(const SessionView& view) {
+// width (or padded to a steady minimum width in controller mode so the
+// remote status_bar_window next to it doesn't jitter once per second), and
+// amber only when the state stream has gone quiet.
+void RoleWindow::DrawDataRate(const SessionView& view, bool fixed_width) {
   const uint64_t sim_kib = view.sim_bytes_per_sec / 1024;
   const uint64_t gui_kib = view.gui_bytes_per_sec / 1024;
+  const DataRateText rate = FormatDataRateText(view, kStallAfterSec);
   ImGui::AlignTextToFramePadding();
-  if (view.seconds_since_last_payload > kStallAfterSec) {
-    ImGui::TextColored(PaletteFor(theme_).attention, "%s stalled %.0fs",
-                       ICON_FA_EXCLAMATION_TRIANGLE,
-                       view.seconds_since_last_payload);
+  if (rate.stalled) {
+    ImGui::TextColored(PaletteFor(theme_).attention, "%s", rate.text.c_str());
   } else {
-    ImGui::TextDisabled("%" PRIu64 " KiB/s", sim_kib + gui_kib);
+    ImGui::TextDisabled("%s", rate.text.c_str());
   }
   ImGui::SetItemTooltip("Sim data rate: %" PRIu64
                         " KiB/s\n"
                         "GUI data rate: %" PRIu64 " KiB/s",
                         sim_kib, gui_kib);
+  if (fixed_width) {
+    const float min_w = ImGui::CalcTextSize(kMinDataRateText).x;
+    const float used_w = ImGui::GetItemRectSize().x;
+    if (used_w < min_w) {
+      ImGui::SameLine(0.0f, 0.0f);
+      ImGui::Dummy(ImVec2(min_w - used_w, 0.0f));
+    }
+  }
 }
 
 // The transition moment: a small rounded toast at the top centre of the

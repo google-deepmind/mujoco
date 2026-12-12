@@ -179,6 +179,45 @@ def _dense_J_to_sparse(
       adr += cols.size
 
 
+def _mesh_hull_blocks(mjm: mujoco.MjModel) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+  """Packs 4-wide SoA hull edge blocks from mesh_graph, as the MuJoCo compiler does.
+
+  Each hull vertex owns a [start, end) range of blocks holding up to 4 neighbors, stored as
+  (x0..3, y0..3, z0..3) with tail lanes padded by the owner vertex.
+  """
+  hullvertadr = np.full(mjm.nmesh, -1, dtype=np.int32)
+  hullblk, edge_vert, edge_id = [], [], []
+  for i in range(mjm.nmesh):
+    graphadr = mjm.mesh_graphadr[i]
+    if graphadr < 0 or mjm.mesh_vertnum[i] < 10:  # mjMESH_HILLCLIMB_MIN
+      continue
+    graph = mjm.mesh_graph[graphadr:]
+    numvert = graph[0]
+    vert_edgeadr = graph[2 : 2 + numvert]
+    vert_globalid = graph[2 + numvert : 2 + 2 * numvert]
+    edge_localid = graph[2 + 2 * numvert :]
+    vert = mjm.mesh_vert[mjm.mesh_vertadr[i] :]
+    hullvertadr[i] = len(hullblk)
+    for v in range(numvert):
+      e0 = vert_edgeadr[v]
+      deg = 0
+      while edge_localid[e0 + deg] >= 0:
+        deg += 1
+      nblk = (deg + 3) // 4
+      ids = np.full(4 * nblk, v, dtype=np.int32)
+      ids[:deg] = edge_localid[e0 : e0 + deg]
+      ids = ids.reshape(nblk, 4)
+      hullblk.append((len(edge_id), len(edge_id) + nblk))
+      edge_id.extend(ids)
+      edge_vert.extend(vert[vert_globalid[ids]].transpose(0, 2, 1).reshape(nblk, 12))
+  return (
+    hullvertadr,
+    np.array(hullblk, dtype=np.int32).reshape(-1, 2),
+    np.array(edge_vert, dtype=np.float32).reshape(-1, 12),
+    np.array(edge_id, dtype=np.int32).reshape(-1, 4),
+  )
+
+
 def _flex_has_stiffness(mjm: mujoco.MjModel, f: int) -> bool:
   """Whether flex f has a nonzero stretch stiffness record, see mj_flexHasStiffness."""
   adr = int(mjm.flex_stiffnessadr[f])
@@ -186,7 +225,9 @@ def _flex_has_stiffness(mjm: mujoco.MjModel, f: int) -> bool:
     return False
   order = int(mjm.flex_interp[f])
   if order < 0:
-    return True
+    cx, cy, cz = int(mjm.flex_cellnum[f, 0]), int(mjm.flex_cellnum[f, 1]), int(mjm.flex_cellnum[f, 2])
+    nelem = 4 * (cx * cy + cy * cz + cx * cz)
+    return any(mjm.flex_stiffness[adr + 21 * t] != 0 for t in range(nelem))
   if order == 0:
     return bool(mjm.flex_stiffness[adr] != 0)
   cx, cy, cz = mjm.flex_cellnum[f]
@@ -201,27 +242,11 @@ def _get_nflexintcell(mjm: mujoco.MjModel) -> int:
   if mjm.nflex > 0:
     for fi in range(mjm.nflex):
       order = int(mjm.flex_interp[fi])
-      if order == 0 or mjm.flex_edgeequality[fi] == 3 or not _flex_has_stiffness(mjm, fi):
+      if order <= 0 or mjm.flex_edgeequality[fi] == 3 or not _flex_has_stiffness(mjm, fi):
         continue
       cx, cy, cz = (int(x) for x in mjm.flex_cellnum[fi])
-      if order < 0:
-        nflexintcell += 2 * (cy * cz + cx * cz + cx * cy)
-      else:
-        nflexintcell += cx * cy * cz
+      nflexintcell += cx * cy * cz
   return nflexintcell
-
-
-def _get_nflexface(mjm: mujoco.MjModel) -> int:
-  nflexface = 0
-  if mjm.nflex > 0:
-    for fi in range(mjm.nflex):
-      order = mjm.flex_interp[fi]
-      if order >= 0:
-        continue
-      cx, cy, cz = mjm.flex_cellnum[fi]
-      nfaces = 2 * (cy * cz + cx * cz + cx * cy)
-      nflexface += int(nfaces)
-  return nflexface
 
 
 def _flex_body_simple(mjm: mujoco.MjModel, body: int) -> bool:
@@ -242,8 +267,12 @@ def _flex_body_simple(mjm: mujoco.MjModel, body: int) -> bool:
 
 
 def _flex_simple(mjm: mujoco.MjModel, f: int) -> bool:
-  for v in range(int(mjm.flex_vertadr[f]), int(mjm.flex_vertadr[f] + mjm.flex_vertnum[f])):
-    bodyid = int(mjm.flex_vertbodyid[v])
+  if mjm.flex_interp[f] < 0:
+    bodyids = mjm.flex_nodebodyid[int(mjm.flex_nodeadr[f]) : int(mjm.flex_nodeadr[f] + mjm.flex_nodenum[f])]
+  else:
+    bodyids = mjm.flex_vertbodyid[int(mjm.flex_vertadr[f]) : int(mjm.flex_vertadr[f] + mjm.flex_vertnum[f])]
+  for bodyid in bodyids:
+    bodyid = int(bodyid)
     if bodyid < 0:
       continue
     b = int(mjm.body_weldid[bodyid])
@@ -273,6 +302,16 @@ def _eff_flex_stiff_possible(mjm: mujoco.MjModel, f: int) -> bool:
     return True
   if badr < 0:
     return False
+  if mjm.flex_dim[f] == 2 and mjm.flex_interp[f] == 0:
+    start = badr + int(mjm.flex_edgenum[f])
+    end = start + types.SHELL_BEND_SIZE * int(mjm.flex_elemnum[f])
+    return bool(np.any(mjm.flex_bending[start:end] != 0))
+  if mjm.flex_interp[f] < 0:
+    cx, cy, cz = int(mjm.flex_cellnum[f, 0]), int(mjm.flex_cellnum[f, 1]), int(mjm.flex_cellnum[f, 2])
+    nq = 2 * (cx * cy + cy * cz + cx * cz)
+    start = badr + 3 * nq
+    end = start + types.SHELL_BEND_SIZE * (2 * nq)
+    return bool(np.any(mjm.flex_bending[start:end] != 0))
   end = mjm.nflexbending
   for g in range(f + 1, mjm.nflex):
     if mjm.flex_bendingadr[g] >= 0:
@@ -282,9 +321,9 @@ def _eff_flex_stiff_possible(mjm: mujoco.MjModel, f: int) -> bool:
 
 
 def _flex_interp_assemblable(mjm: mujoco.MjModel) -> bool:
-  """Whether interpolated flex stiffness can be assembled into efm_K (mjd_flexInterpAssemblable)."""
+  """Whether volumetric interpolated flex stiffness can be assembled into efm_K (mjd_flexInterpAssemblable)."""
   for fi in range(mjm.nflex):
-    if mjm.flex_interp[fi] != 0:
+    if mjm.flex_interp[fi] > 0:
       if not mjm.flex_rigid[fi] and mjm.flex_edgeequality[fi] != 3 and _flex_has_stiffness(mjm, fi):
         nodeadr = int(mjm.flex_nodeadr[fi])
         for n in range(int(mjm.flex_nodenum[fi])):
@@ -384,12 +423,12 @@ def _efm_flex_flags(mjm: mujoco.MjModel) -> tuple[np.ndarray, bool, bool, bool, 
   """Computes flex assemblability and general effective-metric CSR flags."""
   # simple flexes: every vertex body is world-welded or a 3-slide (x, y, z) body on a static parent
   flex_simple = np.array([_flex_simple(mjm, f) for f in range(mjm.nflex)], dtype=bool)
-  # non-simple vertex flexes that contribute elastic stiffness (mj_effFlexStiffPossible)
+  # non-simple vertex and shell-cage flexes that contribute elastic stiffness (mj_effFlexStiffPossible)
   has_non_simple_flex = bool(
     mjm.nflex > 0
-    and any(mjm.flex_interp[f] == 0 and not flex_simple[f] and _eff_flex_stiff_possible(mjm, f) for f in range(mjm.nflex))
+    and any(mjm.flex_interp[f] <= 0 and not flex_simple[f] and _eff_flex_stiff_possible(mjm, f) for f in range(mjm.nflex))
   )
-  # interpolated flexes are assemblable only if every node body (after welding) is a 3-DOF slider
+  # volumetric interpolated flexes are assemblable only if every node body (after welding) is a 3-DOF slider
   flex_interp_assemblable = _flex_interp_assemblable(mjm)
 
   # Newton needs the general (ancestor-Jacobian) efm_K CSR if any flex is
@@ -406,8 +445,15 @@ def _efm_flex_flags(mjm: mujoco.MjModel) -> tuple[np.ndarray, bool, bool, bool, 
     for fi in range(mjm.nflex):
       if mjm.flex_rigid[fi]:
         continue
-      if mjm.flex_interp[fi] != 0:
+      if mjm.flex_interp[fi] > 0:
         if mjm.flex_edgeequality[fi] != 3 and _flex_has_stiffness(mjm, fi):
+          nodeadr = int(mjm.flex_nodeadr[fi])
+          for n in range(int(mjm.flex_nodenum[fi])):
+            bid = int(mjm.flex_nodebodyid[nodeadr + n])
+            if bid >= 0:
+              participating.add(int(mjm.body_weldid[bid]))
+      elif mjm.flex_interp[fi] < 0:
+        if _eff_flex_stiff_possible(mjm, fi):
           nodeadr = int(mjm.flex_nodeadr[fi])
           for n in range(int(mjm.flex_nodenum[fi])):
             bid = int(mjm.flex_nodebodyid[nodeadr + n])
@@ -433,6 +479,51 @@ def _efm_flex_flags(mjm: mujoco.MjModel) -> tuple[np.ndarray, bool, bool, bool, 
   return flex_simple, has_non_simple_flex, flex_interp_assemblable, efm_general_csr, efm_max_chain
 
 
+def _rod_twist_chain_dofs(
+  mjm: mujoco.MjModel,
+  flex_rod_has_twist: np.ndarray,
+  flex_rod_edgeadr: np.ndarray,
+  flex_rod_edgenum: np.ndarray,
+  flex_rodedge_jnt: np.ndarray,
+) -> tuple[bool, set[int]]:
+  """Returns (all_exact, twist_dofs) matching _eff_twist_solve eligibility."""
+  all_exact = True
+  twist_dofs: set[int] = set()
+  for fi in range(mjm.nflex):
+    if mjm.flex_rigid[fi] or not flex_rod_has_twist[fi]:
+      continue
+    b_adr = int(mjm.flex_bendingadr[fi])
+    if b_adr < 0 or int(mjm.flex_bending[b_adr]) <= 0:
+      continue
+    eadr = int(flex_rod_edgeadr[fi])
+    nedge = int(flex_rod_edgenum[fi])
+    e0 = -1
+    e1 = -2
+    chain_ok = True
+    chain_dofs: list[int] = []
+    for e in range(nedge):
+      jnt = int(flex_rodedge_jnt[eadr + e])
+      dof = int(mjm.jnt_dofadr[jnt]) if jnt >= 0 else -1
+      if dof < 0:
+        if e0 >= 0 and e1 < e0:
+          e1 = e - 1
+        continue
+      if e1 >= e0 and e0 >= 0:
+        chain_ok = False
+        break
+      if e0 < 0:
+        e0 = e
+      if int(mjm.M_rownnz[dof]) != 1 or int(mjm.tree_dofnum[mjm.dof_treeid[dof]]) != 1:
+        chain_ok = False
+        break
+      chain_dofs.append(dof)
+    if e0 < 0 or not chain_ok:
+      all_exact = False
+      continue
+    twist_dofs.update(chain_dofs)
+  return all_exact, twist_dofs
+
+
 def _get_efm_data(
   mjm: mujoco.MjModel,
   efm_general_csr: bool,
@@ -449,6 +540,8 @@ def _get_efm_data(
   mjm_tmp.opt.disableflags &= ~(
     int(mujoco.mjtDisableBit.mjDSBL_ISLAND) | int(mujoco.mjtDisableBit.mjDSBL_SPRING) | int(mujoco.mjtDisableBit.mjDSBL_DAMPER)
   )
+  # Skip collision and constraints; efm_K/efm_dofid/efm_L do not depend on them.
+  mjm_tmp.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_CONSTRAINT)
   mjm_tmp.flex_edgestiffness[:] = 0.0
   mjm_tmp.flex_edgedamping[:] = 0.0
   if not efm_general_csr:
@@ -456,14 +549,33 @@ def _get_efm_data(
       mjm_tmp.flex_vertbodyid[:] = np.where(
         mjm_tmp.flex_vertbodyid >= 0, mjm_tmp.body_weldid[mjm_tmp.flex_vertbodyid], mjm_tmp.flex_vertbodyid
       )
+    if mjm_tmp.nflexnode > 0:
+      mjm_tmp.flex_nodebodyid[:] = np.where(
+        mjm_tmp.flex_nodebodyid >= 0, mjm_tmp.body_weldid[mjm_tmp.flex_nodebodyid], mjm_tmp.flex_nodebodyid
+      )
     for f in range(mjm_tmp.nflex):
-      if mjm_tmp.flex_interp[f] != 0:
+      if mjm_tmp.flex_interp[f] > 0:
         if not flex_interp_assemblable:
           mjm_tmp.flex_rigid[f] = True
       elif not _flex_simple(mjm_tmp, f):
         mjm_tmp.flex_rigid[f] = True
   d = mujoco.MjData(mjm_tmp)
   mujoco.mj_fwdPosition(mjm_tmp, d)
+  if (
+    not efm_general_csr
+    and mjm_tmp.nv > 0
+    and int(d.nefmdof) > 0
+    and (int(d.nefmL) <= 1 or float(d.efm_L[0]) not in (1.0, 2.0))
+  ):
+    active_stiff = [f for f in range(mjm_tmp.nflex) if not mjm_tmp.flex_rigid[f] and _eff_flex_stiff_possible(mjm_tmp, f)]
+    if active_stiff and all(
+      int(mjm_tmp.flex_dim[f]) == 1 and int(mjm_tmp.flex_interp[f]) == 0 and _flex_simple(mjm_tmp, f) for f in active_stiff
+    ):
+      mjm_tmp.opt.solver = mujoco.mjtSolver.mjSOL_CG
+      mjm_tmp.opt.iterations = max(1, int(mjm_tmp.opt.iterations))
+      mjm_tmp.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_WARMSTART) | int(mujoco.mjtDisableBit.mjDSBL_ACTUATION)
+      d.qfrc_applied[:] = 1.0
+      mujoco.mj_forwardSkip(mjm_tmp, d, mujoco.mjtStage.mjSTAGE_POS, 1)
   return d
 
 
@@ -719,8 +831,21 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       raise NotImplementedError(f"{names} not supported.")
 
   # TODO(team): remove version check once mujoco >= 4.0.2 is required.
-  if util_pkg.check_version("mujoco>=4.0.2") and (mjm.cam_distortion != 0).any():
-    raise NotImplementedError("Camera lens distortion coefficients are not supported.")
+  if util_pkg.check_version("mujoco>=4.0.2"):
+    perspective_distorted = (mjm.cam_projection == mujoco.mjtProjection.mjPROJ_PERSPECTIVE) & (mjm.cam_distortion != 0).any(
+      axis=1
+    )
+    if perspective_distorted.any():
+      raise NotImplementedError("Perspective camera lens distortion is not supported.")
+
+    for sid in range(mjm.nsensor):
+      stype = mjm.sensor_type[sid]
+      if stype == mujoco.mjtSensor.mjSENS_RANGEFINDER and mjm.sensor_objtype[sid] == mujoco.mjtObj.mjOBJ_CAMERA:
+        if mjm.cam_projection[mjm.sensor_objid[sid]] == mujoco.mjtProjection.mjPROJ_FISHEYE:
+          raise NotImplementedError("Camera rangefinder sensor is not supported for fisheye cameras.")
+      elif stype == mujoco.mjtSensor.mjSENS_CAMPROJECTION and mjm.sensor_reftype[sid] == mujoco.mjtObj.mjOBJ_CAMERA:
+        if mjm.cam_projection[mjm.sensor_refid[sid]] == mujoco.mjtProjection.mjPROJ_FISHEYE:
+          raise NotImplementedError("Camprojection sensor is not supported for fisheye cameras.")
 
   # opt: check supported features in scalar types
   for field, field_type, mj_type in (
@@ -755,7 +880,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   if (mjm.opt.enableflags & mujoco.mjtEnableBit.mjENBL_SLEEP) and (mjm.eq_type == mujoco.mjtEq.mjEQ_FLEX).any():
     raise NotImplementedError("Flex equality constraints are not supported with sleeping enabled.")
 
-  if mjm.opt.noslip_iterations > 0:
+  if mjm.opt.noslip_iterations > 0 and not (mjm.opt.enableflags & types.EnableBit.PRIMALNOSLIP):
     if mjm.opt.integrator == mujoco.mjtIntegrator.mjINT_DISCRETE:
       raise NotImplementedError("noslip solver not implemented for the discrete integrator.")
 
@@ -777,14 +902,19 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     for fi in range(mjm.nflex):
       if abs(mjm.flex_interp[fi]) == 2:
         raise NotImplementedError("Quadratic flex interpolation (dof=quadratic) is not supported.")
-      if mjm.flex_interp[fi] >= 0:
-        continue
-      bendingadr = mjm.flex_bendingadr[fi]
-      if bendingadr < 0:
-        continue
-      nedge = int(mjm.flex_bending[bendingadr])
-      if nedge > 0 and mjm.flex_damping[fi] > 0.0:
-        warnings.warn("Bending damping is not yet supported for interpolated flex shells.")
+      # TODO(team): remove once mujoco >= 4.1.1 is required.
+      if mjm.flex_dim[fi] == 2 and mjm.flex_interp[fi] == 0 and mjm.flex_bendingadr[fi] >= 0:
+        badr = int(mjm.flex_bendingadr[fi])
+        bend_end = mjm.nflexbending
+        for g in range(fi + 1, mjm.nflex):
+          if mjm.flex_bendingadr[g] >= 0:
+            bend_end = int(mjm.flex_bendingadr[g])
+            break
+        expected_len = int(mjm.flex_edgenum[fi]) + types.SHELL_BEND_SIZE * int(mjm.flex_elemnum[fi])
+        if not util_pkg.check_version("mujoco>=4.1.1.dev0") or (bend_end - badr) != expected_len:
+          raise NotImplementedError("2D flex CR1 bending requires mujoco>=4.1.1.")
+      if mjm.flex_interp[fi] < 0 and (not hasattr(mjm, "nflexcagevert") or not util_pkg.check_version("mujoco>=4.1.1.dev0")):
+        raise NotImplementedError("Shell-mode interpolated flexes (flex_interp < 0) require mujoco>=4.1.1.")
 
   # array sizes may change in the future
   if mujoco.mjNPOLY != 2:
@@ -862,7 +992,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   opt.warn_overflow = int(types.OverflowType.ALL)
   opt.deterministic = int(types.DeterminismType.NONE)
   opt.run_rne_postconstraint = False
-  opt.run_qacc_smooth = True
+  opt.run_qacc_smooth = opt.integrator != types.IntegratorType.DISCRETE
   contact_sensor_maxmatch_id = mujoco.mj_name2id(mjm, mujoco.mjtObj.mjOBJ_NUMERIC, "contact_sensor_maxmatch")
   if contact_sensor_maxmatch_id > -1:
     opt.contact_sensor_maxmatch = mjm.numeric_data[mjm.numeric_adr[contact_sensor_maxmatch_id]]
@@ -886,9 +1016,24 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     m.flex_celladr = np.array([sum(ncell[:f]) if ncell[f] else -1 for f in range(mjm.nflex)], dtype=np.int32)
     m.flex_cellempty = np.zeros(m.nflexcell, dtype=bool)
   # TODO(team): remove once mujoco >= 4.1.1 is required.
+  if m.mesh_hullvertadr is None:
+    m.mesh_hullvertadr, m.mesh_hullblk, m.mesh_hulledge_vert, m.mesh_hulledge_id = _mesh_hull_blocks(mjm)
+    m.nmeshhullvert = len(m.mesh_hullblk)
+    m.nmeshhullblk = len(m.mesh_hulledge_id)
+  # TODO(team): remove once mujoco >= 4.1.1 is required.
+  if not hasattr(mjm, "nflexcagevert"):
+    m.nflexcagevert = 0
+    m.flex_cagevertadr = np.full(mjm.nflex, -1, dtype=np.int32)
+    m.flex_cagediag = np.zeros(m.nflexcell, dtype=bool)
+    m.flex_vertnode = np.zeros((0, 4), dtype=np.int32)
+    m.flex_vertweight = np.zeros((0, 4), dtype=np.float32)
+  # TODO(team): remove once mujoco >= 4.1.1 is required.
   if not util_pkg.check_version("mujoco>=4.1.1.dev0"):
     m.flexvert_weight0 = np.zeros(mjm.nflexvert, dtype=np.float32)
     m.flexelem_weight0 = np.zeros(mjm.nflexelem, dtype=np.float32)
+  # TODO(team): remove once mujoco >= 4.0.2 is required.
+  if m.cam_distortion is None:
+    m.cam_distortion = np.zeros((mjm.ncam, 8), dtype=np.float32)
 
   m.opt = opt
   m.callback = types.Callback()
@@ -916,8 +1061,8 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     is_discrete = mjm.opt.integrator == mujoco.mjtIntegrator.mjINT_DISCRETE
     if np.any((mjm.flex_rigid != 0) & ~(is_discrete & (mjm.flex_dim == 2))):
       raise NotImplementedError("Rigid flexes are not implemented.")
-    # TODO(team): skip element pairs driven by a common grid node, as in mjc_ElemSharedNode
-    if np.any((mjm.flex_interp != 0) & (mjm.flex_selfcollide != 0) & ((mjm.flex_contype & mjm.flex_conaffinity) != 0)):
+    # TODO(team): skip volumetric element pairs driven by a common grid node, as in mjc_ElemSharedNode
+    if np.any((mjm.flex_interp > 0) & (mjm.flex_selfcollide != 0) & ((mjm.flex_contype & mjm.flex_conaffinity) != 0)):
       raise NotImplementedError("Self-collision of interpolated flexes (dof=trilinear or quadratic) is not implemented.")
   m.nmaxcondim = np.concatenate(condim_arrays).max()
   m.nmaxpyramid = np.maximum(1, 2 * (m.nmaxcondim - 1))
@@ -949,7 +1094,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.efm_general_csr = efm_general_csr
   m.efm_max_chain = efm_max_chain
   m.has_flex_edge_stiff_damp = bool(
-    any(not mjm.flex_rigid[f] and (mjm.flex_edgestiffness[f] > 0 or mjm.flex_edgedamping[f] > 0) for f in range(mjm.nflex))
+    any(not mjm.flex_rigid[f] and (mjm.flex_edgestiffness[f] != 0 or mjm.flex_edgedamping[f] != 0) for f in range(mjm.nflex))
   )
   m.has_tendon_stiffness = bool(mjm.ntendon > 0 and (np.any(m.tendon_stiffness != 0) or np.any(m.tendon_stiffnesspoly != 0)))
   tendon_actuator = mjm.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON
@@ -1017,6 +1162,13 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.has_2d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 2))
   m.has_3d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 3))
   m.max_flex_dim = int(np.max(mjm.flex_dim)) if mjm.nflex > 0 else 0
+  hull_verts = sorted(
+    int(mjm.mesh_graph[mjm.mesh_graphadr[i]])
+    for i in range(mjm.nmesh)
+    if mjm.mesh_graphadr[i] >= 0 and mjm.mesh_vertnum[i] >= 10
+  )
+  m.mesh_hullvert_p75 = hull_verts[(3 * len(hull_verts) - 1) // 4] if hull_verts else 0
+  m.mesh_hullvert_max = hull_verts[-1] if hull_verts else 0
   m.block_dim = types.BlockDim()
   # Derive CG solver block_dim from nv: clamp(round_up_to_32(nv), 32, 256)
   _nv_block = max(32, min(256, ((mjm.nv + 31) // 32) * 32))
@@ -1033,37 +1185,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.efm_K_rownnz = efm_d.efm_K_rownnz if efm_d else np.zeros(mjm.nv, dtype=np.int32)
   m.efm_K_rowadr = efm_d.efm_K_rowadr if efm_d else np.zeros(mjm.nv, dtype=np.int32)
   m.efm_K_colind = efm_d.efm_K_colind if (efm_d and efm_d.efm_K_colind is not None) else np.zeros(0, dtype=np.int32)
-  has_stretch_or_interp = any(
-    not mjm.flex_rigid[f]
-    and mjm.flex_edgeequality[f] != 3
-    and (
-      _flex_has_stiffness(mjm, f)
-      if mjm.flex_interp[f] != 0
-      else (
-        mjm.flex_stiffnessadr[f] >= 0
-        and np.any(
-          mjm.flex_stiffness[
-            mjm.flex_stiffnessadr[f] : mjm.flex_stiffnessadr[f]
-            + (types.FLEX_STIFFNESS_3D if mjm.flex_dim[f] == 3 else 21) * mjm.flex_elemnum[f]
-          ]
-          != 0
-        )
-      )
-    )
-    for f in range(mjm.nflex)
-  )
-  m.efm0_active = bool(
-    mjm.nefm0dof > 0
-    and not has_stretch_or_interp
-    and not m.has_flex_passive
-    and not m.has_non_simple_flex
-    and not m.efm_general_csr
-  )
-  m.nefmdof = int(efm_d.nefmdof) if (efm_d and not m.efm0_active) else 0
-  m.efm_dofid = (
-    efm_d.efm_dofid if (efm_d and not m.efm0_active and efm_d.efm_dofid is not None) else np.zeros(0, dtype=np.int32)
-  )
-  chol_info = _get_efm_chol_info(mjm, efm_d if not m.efm0_active else None)
+  m.nefmdof = int(efm_d.nefmdof) if efm_d else 0
+  m.efm_dofid = efm_d.efm_dofid if (efm_d and efm_d.efm_dofid is not None) else np.zeros(0, dtype=np.int32)
+  chol_info = _get_efm_chol_info(mjm, efm_d)
   m.efm_chol_active = bool(chol_info["active"])
   m.nefmL = int(chol_info["nefmL"])
   m.nefmBT = int(chol_info["nefmBT"])
@@ -1079,23 +1203,18 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
 
   m.has_unsupported_flex_interp = bool(any(int(x) < -1 or int(x) >= 2 for x in mjm.flex_interp))
 
-  # Precompute flex_cell_map
+  # Precompute flex_cell_map (volumetric interpolated flexes only; shell cages use flex_cageelem)
   flex_cell_map = []
   if mjm.nflex > 0:
     for fi in range(mjm.nflex):
       order = int(mjm.flex_interp[fi])
-      if order == 0 or mjm.flex_edgeequality[fi] == 3 or not _flex_has_stiffness(mjm, fi):
+      if order <= 0 or mjm.flex_edgeequality[fi] == 3 or not _flex_has_stiffness(mjm, fi):
         continue
       cx, cy, cz = (int(x) for x in mjm.flex_cellnum[fi])
-      if order < 0:
-        nfaces = 2 * (cy * cz + cx * cz + cx * cy)
-        for fe in range(nfaces):
-          flex_cell_map.append((fi, fe, 0, 0))
-      else:
-        for ci in range(cx):
-          for cj in range(cy):
-            for ck in range(cz):
-              flex_cell_map.append((fi, ci, cj, ck))
+      for ci in range(cx):
+        for cj in range(cy):
+          for ck in range(cz):
+            flex_cell_map.append((fi, ci, cj, ck))
   if not flex_cell_map:
     m.flex_cell_map = np.zeros((0, 4), dtype=np.int32)
   else:
@@ -1290,51 +1409,42 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.eq_jnt_adr = np.nonzero(mjm.eq_type == types.EqType.JOINT)[0]
   m.eq_ten_adr = np.nonzero(mjm.eq_type == types.EqType.TENDON)[0]
   m.eq_flex_adr = np.nonzero(mjm.eq_type == types.EqType.FLEX)[0]
-  m.eq_flexstrain_adr = np.nonzero(mjm.eq_type == types.EqType.FLEXSTRAIN)[0]
-  m.neq_flexstrain = m.eq_flexstrain_adr.size
-  # Precompute flex strain Jacobian sparsity pattern
+  all_flexstrain_adr = np.nonzero(mjm.eq_type == types.EqType.FLEXSTRAIN)[0]
+  vol_flexstrain_adr = []
   flexstrain_J_rownnz = []
   flexstrain_J_colind = []
 
+  for eqid in all_flexstrain_adr:
+    eqid = int(eqid)
+    f = int(mjm.eq_obj1id[eqid])
+    order = int(mjm.flex_interp[f])
+    if order <= 0:
+      continue
+    nstart = int(mjm.flex_nodeadr[f])
+    # Volume mode: 3D cell eigenmodes
+    vol_flexstrain_adr.append(eqid)
+    ci = int(mjm.eq_data[eqid, 0])
+    cj = int(mjm.eq_data[eqid, 1])
+    ck = int(mjm.eq_data[eqid, 2])
+    cellnum = mjm.flex_cellnum[f]
+    cy = int(cellnum[1])
+    cz = int(cellnum[2])
+    ny_g = cy * order + 1
+    nz_g = cz * order + 1
+    node_bodies = [
+      mjm.flex_nodebodyid[nstart + (ci * order + li) * ny_g * nz_g + (cj * order + lj) * nz_g + (ck * order + lk)]
+      for li in range(order + 1)
+      for lj in range(order + 1)
+      for lk in range(order + 1)
+    ]
+    active_dof_mask = np.any(body_isdofancestor[node_bodies, :] != 0, axis=0)
+    sorted_dofs = np.nonzero(active_dof_mask)[0].tolist()
+    flexstrain_J_rownnz.append(len(sorted_dofs))
+    flexstrain_J_colind.extend(sorted_dofs)
+
+  m.eq_flexstrain_adr = np.array(vol_flexstrain_adr, dtype=np.int32)
+  m.neq_flexstrain = m.eq_flexstrain_adr.size
   if m.neq_flexstrain > 0:
-    for eqstrainid, eqid in enumerate(m.eq_flexstrain_adr):
-      f = int(mjm.eq_obj1id[eqid])
-      order = int(mjm.flex_interp[f])
-      order_abs = abs(order)
-      ci = int(mjm.eq_data[eqid, 0])
-      cj = int(mjm.eq_data[eqid, 1])
-      ck = int(mjm.eq_data[eqid, 2])
-
-      cellnum = mjm.flex_cellnum[f]
-      cy = cellnum[1]
-      cz = cellnum[2]
-      nstart = mjm.flex_nodeadr[f]
-      ny_g = cy * order_abs + 1
-      nz_g = cz * order_abs + 1
-
-      if order < 0:
-        # Shell mode: 2D bilinear quad
-        npc = (order_abs + 1) * (order_abs + 1)
-        node_bodies = []
-        for idx in range(npc):
-          gidx = support.gather_face_node_index(int(cellnum[0]), int(cy), int(cz), ci, idx, order_abs)
-          node_bodies.append(mjm.flex_nodebodyid[nstart + gidx])
-      else:
-        # Solid mode: 3D trilinear voxel
-        node_bodies = [
-          mjm.flex_nodebodyid[
-            nstart + (ci * order_abs + li) * ny_g * nz_g + (cj * order_abs + lj) * nz_g + (ck * order_abs + lk)
-          ]
-          for li in range(order_abs + 1)
-          for lj in range(order_abs + 1)
-          for lk in range(order_abs + 1)
-        ]
-
-      active_dof_mask = np.any(body_isdofancestor[node_bodies, :] != 0, axis=0)
-      sorted_dofs = np.nonzero(active_dof_mask)[0].tolist()
-      flexstrain_J_rownnz.append(len(sorted_dofs))
-      flexstrain_J_colind.extend(sorted_dofs)
-
     m.flexstrain_J_rownnz = np.array(flexstrain_J_rownnz, dtype=np.int32)
     m.flexstrain_J_colind = np.array(flexstrain_J_colind, dtype=np.int32)
     m.flexstrain_J_rowadr = np.cumsum([0] + flexstrain_J_rownnz[:-1], dtype=np.int32)
@@ -1342,7 +1452,6 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     m.flexstrain_J_rownnz = np.zeros((0,), dtype=np.int32)
     m.flexstrain_J_rowadr = np.zeros((0,), dtype=np.int32)
     m.flexstrain_J_colind = np.zeros((0,), dtype=np.int32)
-
   m.nJfs = m.flexstrain_J_colind.size
 
   # fixed tendon
@@ -1410,13 +1519,13 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     )
   m.wrap_geom_lca = np.array(wrap_geom_lca, dtype=np.int32).reshape(-1, 3)
 
-  # pulley scaling
-  m.wrap_pulley_scale = np.ones(mjm.nwrap, dtype=float)
+  # pulley wrap address
+  m.wrap_pulley_adr = np.full(mjm.nwrap, -1, dtype=int)
   pulley_adr = np.nonzero(mjm.wrap_type == mujoco.mjtWrap.mjWRAP_PULLEY)[0]
   for tadr, tnum in zip(mjm.tendon_adr, mjm.tendon_num):
     for padr in pulley_adr:
       if tadr <= padr < tadr + tnum:
-        m.wrap_pulley_scale[padr : tadr + tnum] = 1.0 / mjm.wrap_prm[padr]
+        m.wrap_pulley_adr[padr : tadr + tnum] = padr
 
   m.actuator_trntype_body_adr = np.nonzero(mjm.actuator_trntype == mujoco.mjtTrn.mjTRN_BODY)[0]
 
@@ -1736,28 +1845,127 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.flex_bvhflexid = flex_bvhflexid
   m.flex_bvh_tree = tuple(wp.array(flex_bvh_tree[i], dtype=int) for i in sorted(flex_bvh_tree))
 
-  flex_bend_interp_map = []
-  flex_face_map = []
-  flex_faceadr = np.zeros(mjm.nflex, dtype=np.int32)
-  if mjm.nflex > 0:
-    face_offset = 0
-    for fi in range(mjm.nflex):
-      flex_faceadr[fi] = face_offset
-      order = mjm.flex_interp[fi]
-      if order >= 0:
+  # Derive coarse shell cage topology from flex_cellnum + flex_cagediag (matches C mj_flexCageTopo)
+  cage_elemadr = np.full(mjm.nflex, -1, dtype=np.int32)
+  cage_elemnum = np.zeros(mjm.nflex, dtype=np.int32)
+  cage_edgeadr = np.full(mjm.nflex, -1, dtype=np.int32)
+  cage_edgenum = np.zeros(mjm.nflex, dtype=np.int32)
+  cage_elems_list = []
+  cage_elemedges_list = []
+  cage_edges_list = []
+  cage_edgeflaps_list = []
+  cage_edgelen0_list = []
+  cage_elemflexid_list = []
+  cage_edgeflexid_list = []
+  elem_off = 0
+  edge_off = 0
+  _local_edge = ((1, 2), (2, 0), (0, 1))
+  for fi in range(mjm.nflex):
+    if mjm.flex_interp[fi] < 0:
+      cx, cy, cz = int(mjm.flex_cellnum[fi, 0]), int(mjm.flex_cellnum[fi, 1]), int(mjm.flex_cellnum[fi, 2])
+      nx, ny, nz = cx + 1, cy + 1, cz + 1
+      nq = 2 * (cx * cy + cy * cz + cx * cz)
+      cadr = int(mjm.flex_celladr[fi])
+      if (
+        not hasattr(mjm, "flex_cagediag")
+        or not hasattr(mjm, "flex_cagevertadr")
+        or int(mjm.flex_cagevertadr[fi]) < 0
+        or cadr < 0
+        or cadr + nq > mjm.nflexcell
+      ):
         continue
+      diag = mjm.flex_cagediag[cadr : cadr + nq]
+      slice0 = ny * nz
+      mid_slice = 2 * (ny + nz - 2)
 
-      bendingadr = mjm.flex_bendingadr[fi]
-      if bendingadr >= 0:
-        nedge = int(mjm.flex_bending[bendingadr])
-        for e in range(nedge):
-          flex_bend_interp_map.append((fi, e))
+      def _cid(gi: int, gj: int, gk: int) -> int:
+        if gi == 0:
+          return gj * nz + gk
+        if gi == nx - 1:
+          return slice0 + (nx - 2) * mid_slice + gj * nz + gk
+        base = slice0 + (gi - 1) * mid_slice
+        if gj == 0:
+          return base + gk
+        if gj == ny - 1:
+          return base + nz + 2 * (ny - 2) + gk
+        return base + nz + 2 * (gj - 1) + (1 if gk == nz - 1 else 0)
 
-      cx, cy, cz = mjm.flex_cellnum[fi]
-      nfaces = 2 * (cy * cz + cx * cz + cx * cy)
-      for face_idx in range(nfaces):
-        flex_face_map.append((fi, face_idx))
-      face_offset += nfaces
+      quads = []
+      for j in range(cy):
+        for k in range(cz):
+          quads.append((_cid(0, j, k), _cid(0, j, k + 1), _cid(0, j + 1, k + 1), _cid(0, j + 1, k)))
+          quads.append((_cid(nx - 1, j, k), _cid(nx - 1, j + 1, k), _cid(nx - 1, j + 1, k + 1), _cid(nx - 1, j, k + 1)))
+      for i in range(cx):
+        for k in range(cz):
+          quads.append((_cid(i, 0, k), _cid(i + 1, 0, k), _cid(i + 1, 0, k + 1), _cid(i, 0, k + 1)))
+          quads.append((_cid(i, ny - 1, k), _cid(i, ny - 1, k + 1), _cid(i + 1, ny - 1, k + 1), _cid(i + 1, ny - 1, k)))
+      for i in range(cx):
+        for j in range(cy):
+          quads.append((_cid(i, j, 0), _cid(i, j + 1, 0), _cid(i + 1, j + 1, 0), _cid(i + 1, j, 0)))
+          quads.append((_cid(i, j, nz - 1), _cid(i + 1, j, nz - 1), _cid(i + 1, j + 1, nz - 1), _cid(i, j + 1, nz - 1)))
+
+      tris = []
+      for qi, (q0, q1, q2, q3) in enumerate(quads):
+        if not diag[qi]:
+          tris.append((q0, q1, q2))
+          tris.append((q0, q2, q3))
+        else:
+          tris.append((q0, q1, q3))
+          tris.append((q1, q2, q3))
+
+      ntri = len(tris)
+      edge_map = {}
+      edges = []
+      flaps = []
+      ee = np.zeros((ntri, 3), dtype=np.int32)
+      for t, v in enumerate(tris):
+        for e in range(3):
+          a, b = v[_local_edge[e][0]], v[_local_edge[e][1]]
+          key = (a, b) if a < b else (b, a)
+          opp = v[e]
+          eid = edge_map.get(key)
+          if eid is None:
+            eid = len(edges)
+            edge_map[key] = eid
+            edges.append(key)
+            flaps.append([opp, -1])
+          else:
+            flaps[eid][1] = opp
+          ee[t, e] = eid
+
+      nedge = len(edges)
+      edges_arr = np.array(edges, dtype=np.int32)
+      nstart = int(mjm.flex_nodeadr[fi])
+      node0 = mjm.flex_node0[nstart : nstart + int(mjm.flex_nodenum[fi])]
+      len0 = np.linalg.norm(node0[edges_arr[:, 1]] - node0[edges_arr[:, 0]], axis=1).astype(np.float32)
+
+      cage_elemadr[fi] = elem_off
+      cage_elemnum[fi] = ntri
+      cage_edgeadr[fi] = edge_off
+      cage_edgenum[fi] = nedge
+      cage_elems_list.append(np.array(tris, dtype=np.int32))
+      cage_elemedges_list.append(ee)
+      cage_edges_list.append(edges_arr)
+      cage_edgeflaps_list.append(np.array(flaps, dtype=np.int32))
+      cage_edgelen0_list.append(len0)
+      cage_elemflexid_list.append(np.full(ntri, fi, dtype=np.int32))
+      cage_edgeflexid_list.append(np.full(nedge, fi, dtype=np.int32))
+      elem_off += ntri
+      edge_off += nedge
+
+  m.nflexcageelem = elem_off
+  m.nflexcageedge = edge_off
+  m.flex_cageelemadr = cage_elemadr
+  m.flex_cageelemnum = cage_elemnum
+  m.flex_cageedgeadr = cage_edgeadr
+  m.flex_cageedgenum = cage_edgenum
+  m.flex_cageelem = np.concatenate(cage_elems_list, axis=0) if cage_elems_list else np.zeros((0, 3), dtype=np.int32)
+  m.flex_cageelemedge = np.concatenate(cage_elemedges_list, axis=0) if cage_elemedges_list else np.zeros((0, 3), dtype=np.int32)
+  m.flex_cageedge = np.concatenate(cage_edges_list, axis=0) if cage_edges_list else np.zeros((0, 2), dtype=np.int32)
+  m.flex_cageedgeflap = np.concatenate(cage_edgeflaps_list, axis=0) if cage_edgeflaps_list else np.zeros((0, 2), dtype=np.int32)
+  m.flex_cageedgelen0 = np.concatenate(cage_edgelen0_list, axis=0) if cage_edgelen0_list else np.zeros((0,), dtype=np.float32)
+  m.flex_cageelemflexid = np.concatenate(cage_elemflexid_list, axis=0) if cage_elemflexid_list else np.zeros((0,), dtype=np.int32)
+  m.flex_cageedgeflexid = np.concatenate(cage_edgeflexid_list, axis=0) if cage_edgeflexid_list else np.zeros((0,), dtype=np.int32)
 
   # 1D rod bending hinges: (flex id, address of the hinge data in flex_bending)
   flex_rodhinge_map = []
@@ -1872,9 +2080,7 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
       flex_elem_rodedge[elem_start + e, 0] = edge_idx
       flex_elem_rodedge[elem_start + e, 1] = edge_sign
 
-    any_aniso = bool((records[:, 5] != 0).any() or (records[:, 9] != 0).any())
-    any_twist_jnt = bool((records[:, 7] >= 0).any())
-    flex_rod_is_chain[fi] = bool(not mjm.flex_rigid[fi] and (any_aniso or any_twist_jnt))
+    flex_rod_is_chain[fi] = bool(not mjm.flex_rigid[fi] and has_twist)
     nflexrodedge += nedge
 
   m.nflexrodedge = nflexrodedge
@@ -1896,39 +2102,13 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.flex_elem_rodedge = flex_elem_rodedge
   m.flex_vert_rodelem = flex_vert_rodelem
 
-  if m.efm_chol_active:
-    all_twist_chains_exact = True
-    twist_dofs = set()
-    for fi in range(nflex):
-      if mjm.flex_rigid[fi] or not flex_rod_has_twist[fi]:
-        continue
-      b_adr = int(mjm.flex_bendingadr[fi])
-      if b_adr < 0 or int(mjm.flex_bending[b_adr]) <= 0:
-        continue
-      eadr = int(flex_rod_edgeadr[fi])
-      nedge = int(flex_rod_edgenum[fi])
-      e0 = -1
-      e1 = -2
-      for e in range(nedge):
-        jnt = int(m.flex_rodedge_jnt[eadr + e])
-        dof = int(mjm.jnt_dofadr[jnt]) if jnt >= 0 else -1
-        if dof < 0:
-          if e0 >= 0 and e1 < e0:
-            e1 = e - 1
-          continue
-        if e1 >= e0 and e0 >= 0:
-          all_twist_chains_exact = False
-          break
-        if e0 < 0:
-          e0 = e
-        if int(mjm.M_rownnz[dof]) != 1 or int(mjm.tree_dofnum[mjm.dof_treeid[dof]]) != 1:
-          all_twist_chains_exact = False
-          break
-        twist_dofs.add(dof)
-      if e0 < 0 or not all_twist_chains_exact:
-        all_twist_chains_exact = False
-        break
+  all_twist_chains_exact, twist_dofs = (
+    _rod_twist_chain_dofs(mjm, flex_rod_has_twist, flex_rod_edgeadr, flex_rod_edgenum, m.flex_rodedge_jnt)
+    if (m.efm_chol_active or (m.nefmdof > 0 and nflexrodedge > 0))
+    else (True, set())
+  )
 
+  if m.efm_chol_active:
     m.efm_all_covered_or_twist = bool(all_twist_chains_exact and (3 * m.nefmdof + len(twist_dofs) == mjm.nv))
     tendon_diag_only = not (m.has_tendon_stiffness or m.has_tendon_damping) or m.max_ten_J_rownnz <= 1
     actuator_diag_only = True
@@ -1948,39 +2128,65 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     m.efm_all_covered_or_twist = False
     m.efm_prec_exact = False
 
-  if not flex_bend_interp_map:
-    m.nflexbend_interp = 0
-    m.flex_bend_interp_map = np.zeros((0, 2), dtype=np.int32)
+  efm_tree_ids: list[int] = []
+  efm_tree_offs: list[int] = []
+  efm_dof2blk = np.full(mjm.nv, -1, dtype=np.int32)
+  efm_tree_val = 0
+  if m.nefmdof > 0:
+    cov = np.sort(m.efm_dofid)
+    ncov = len(cov)
+    for t in range(mjm.ntree):
+      bn = int(mjm.tree_dofnum[t])
+      if bn <= 0 or bn > types.EFM_TREE_BLK_MAX:
+        continue
+      g0 = int(mjm.tree_dofadr[t])
+      cov_idx = int(np.searchsorted(cov, g0))
+      if cov_idx < ncov and int(cov[cov_idx]) < g0 + bn:
+        continue
+      # Exclude 1-DOF rod twist chains statically so tree-block layout stays graph-invariant
+      # even if disableflags is mutated after put_model (remains SPD either way).
+      if bn == 1 and g0 in twist_dofs:
+        continue
+      ntri = (bn * (bn + 1)) // 2
+      if efm_tree_val + ntri > types.EFM_TREE_BLK_CAP:
+        continue
+      bi = len(efm_tree_ids)
+      efm_tree_ids.append(t)
+      efm_tree_offs.append(efm_tree_val)
+      efm_dof2blk[g0 : g0 + bn] = bi
+      efm_tree_val += ntri
+  m.nefm_tree_blk = len(efm_tree_ids)
+  m.nefm_tree_val = efm_tree_val
+  efm_tree_offs_strict = [
+    int(mjm.tree_dofnum[t]) * (int(mjm.tree_dofnum[t]) - 1) // 2 for t in efm_tree_ids if int(mjm.tree_dofnum[t]) > 1
+  ]
+  if efm_tree_offs_strict:
+    # Non-interpolated flex contacts span up to 4 bodies per side (8 trees total).
+    max_row_trees = 8
+    if mjm.neq > 0:
+      known_eq = {
+        int(mujoco.mjtEq.mjEQ_CONNECT),
+        int(mujoco.mjtEq.mjEQ_WELD),
+        int(mujoco.mjtEq.mjEQ_JOINT),
+        int(mujoco.mjtEq.mjEQ_TENDON),
+        int(mujoco.mjtEq.mjEQ_FLEX),
+        int(mujoco.mjtEq.mjEQ_FLEXSTRAIN),
+      }
+      if {int(et) for et in mjm.eq_type} - known_eq:
+        max_row_trees = len(efm_tree_offs_strict)
+    if m.max_ten_J_rownnz > 1:
+      has_eq_ten = mjm.neq > 0 and bool(np.any(mjm.eq_type == int(mujoco.mjtEq.mjEQ_TENDON)))
+      ten_dofs = (2 if has_eq_ten else 1) * m.max_ten_J_rownnz
+      max_row_trees = max(max_row_trees, ten_dofs // 2)
+    if mjm.nflex > 0 and bool(np.any(mjm.flex_interp != 0)):
+      max_row_trees = max(max_row_trees, 2 * types.FLEX_INTERP_MAX_NODES)
+    efm_tree_offs_strict.sort(reverse=True)
+    m.efm_tree_row_off = sum(efm_tree_offs_strict[:max_row_trees])
   else:
-    m.nflexbend_interp = len(flex_bend_interp_map)
-    m.flex_bend_interp_map = np.array(flex_bend_interp_map, dtype=np.int32)
-
-  if not flex_face_map:
-    m.nflexface = 0
-    m.flex_face_map = np.zeros((0, 2), dtype=np.int32)
-  else:
-    m.nflexface = len(flex_face_map)
-    m.flex_face_map = np.array(flex_face_map, dtype=np.int32)
-  m.flex_faceadr = flex_faceadr
-
-  if m.nflexface > 0:
-    flex_face = np.zeros((m.nflexface, 9), dtype=np.int32)
-    for face_id, (fi, face_elem_idx) in enumerate(flex_face_map):
-      order = mjm.flex_interp[fi]
-      order_abs = -order
-      cx, cy, cz = mjm.flex_cellnum[fi]
-      nstart = mjm.flex_nodeadr[fi]
-      npc = (order_abs + 1) * (order_abs + 1)
-
-      for local_idx in range(9):
-        if local_idx < npc:
-          gidx = support.gather_face_node_index(int(cx), int(cy), int(cz), int(face_elem_idx), int(local_idx), int(order_abs))
-          flex_face[face_id, local_idx] = nstart + gidx
-        else:
-          flex_face[face_id, local_idx] = -1
-    m.flex_face = flex_face
-  else:
-    m.flex_face = np.zeros((0, 9), dtype=np.int32)
+    m.efm_tree_row_off = 0
+  m.efm_tree_id = np.array(efm_tree_ids, dtype=np.int32)
+  m.efm_tree_off = np.array(efm_tree_offs, dtype=np.int32)
+  m.efm_dof2blk = efm_dof2blk
 
   sizes = {f.name: getattr(m, f.name) for f in dataclasses.fields(types.Model) if f.type is int}
   sizes.update(
@@ -2181,15 +2387,41 @@ def _flex_side_nnz(mjm: mujoco.MjModel, fi: int) -> int:
     else:
       for v in range(int(mjm.flex_vertnum[fi])):
         f_nnz = max(f_nnz, _body_set_nnz(mjm, {mjm.flex_vertbodyid[vert_start + v]}))
+  elif int(mjm.flex_interp[fi]) < 0:
+    # Shell cage mode: each vertex binds to at most 4 coarse cage nodes.
+    if not hasattr(mjm, "flex_cagevertadr") or int(mjm.flex_cagevertadr[fi]) < 0:
+      return 0
+    cvadr = int(mjm.flex_cagevertadr[fi])
+    nstart = int(mjm.flex_nodeadr[fi])
+    dim = int(mjm.flex_dim[fi])
+    elem_num = int(mjm.flex_elemnum[fi])
+    elem_data_start = int(mjm.flex_elemdataadr[fi])
+    if elem_num > 0:
+      for e in range(elem_num):
+        elem_bodies = set()
+        for k in range(dim + 1):
+          lv = int(mjm.flex_elem[elem_data_start + e * (dim + 1) + k])
+          for j in range(4):
+            if mjm.flex_vertweight[cvadr + lv, j] != 0.0:
+              bid = int(mjm.flex_nodebodyid[nstart + int(mjm.flex_vertnode[cvadr + lv, j])])
+              if bid >= 0:
+                elem_bodies.add(bid)
+        f_nnz = max(f_nnz, _body_set_nnz(mjm, elem_bodies))
+    else:
+      for lv in range(int(mjm.flex_vertnum[fi])):
+        vert_bodies = {
+          int(mjm.flex_nodebodyid[nstart + int(mjm.flex_vertnode[cvadr + lv, j])])
+          for j in range(4)
+          if mjm.flex_vertweight[cvadr + lv, j] != 0.0
+          and int(mjm.flex_nodebodyid[nstart + int(mjm.flex_vertnode[cvadr + lv, j])]) >= 0
+        }
+        f_nnz = max(f_nnz, _body_set_nnz(mjm, vert_bodies))
   else:
-    # Interpolated flexes index a full 3D node grid (see
-    # support.add_interp_point_weights), so take the max over all cells;
-    # shell interior nodes contribute their boundary (Coons TFI) nodes.
-    order = abs(int(mjm.flex_interp[fi]))
-    is_shell = int(mjm.flex_interp[fi]) < 0
+    # Volumetric interpolated flexes index a full 3D node grid (see
+    # support.add_interp_point_weights), so take the max over all cells.
+    order = int(mjm.flex_interp[fi])
     cx, cy, cz = (int(x) for x in mjm.flex_cellnum[fi])
     nstart = int(mjm.flex_nodeadr[fi])
-    nx = cx * order + 1
     ny = cy * order + 1
     nz = cz * order + 1
     for ci in range(cx):
@@ -2200,18 +2432,9 @@ def _flex_side_nnz(mjm: mujoco.MjModel, fi: int) -> int:
             for lj in range(order + 1):
               for lk in range(order + 1):
                 gi, gj, gk = ci * order + li, cj * order + lj, ck * order + lk
-                if is_shell and 0 < gi < nx - 1 and 0 < gj < ny - 1 and 0 < gk < nz - 1:
-                  for bi in (0, gi, nx - 1):
-                    for bj in (0, gj, ny - 1):
-                      for bk in (0, gk, nz - 1):
-                        if bi in (0, nx - 1) or bj in (0, ny - 1) or bk in (0, nz - 1):
-                          bid = int(mjm.flex_nodebodyid[nstart + (bi * ny + bj) * nz + bk])
-                          if bid >= 0:
-                            cell_bodies.add(bid)
-                else:
-                  bid = int(mjm.flex_nodebodyid[nstart + (gi * ny + gj) * nz + gk])
-                  if bid >= 0:
-                    cell_bodies.add(bid)
+                bid = int(mjm.flex_nodebodyid[nstart + (gi * ny + gj) * nz + gk])
+                if bid >= 0:
+                  cell_bodies.add(bid)
           f_nnz = max(f_nnz, _body_set_nnz(mjm, cell_bodies))
   return f_nnz
 
@@ -2489,13 +2712,13 @@ def _efc_rownnz(mjm: mujoco.MjModel) -> list[tuple[int, int]]:
           rows.append((1, mjm.flexedge_J_rownnz[edge_start + e]))
 
     elif eq_type == mujoco.mjtEq.mjEQ_FLEXSTRAIN:
-      # strain constraints: each cell produces neig rows, each dense (nv)
+      # strain constraints: volume cells emit eigenmode rows
       obj1id = mjm.eq_obj1id[i]
-      if obj1id < mjm.nflex:
-        # estimate neig from stiffness data
+      if obj1id < mjm.nflex and int(mjm.flex_interp[obj1id]) > 0:
         adr = mjm.flex_stiffnessadr[obj1id]
-        neig = int(mjm.flex_stiffness[adr])
-        rows.append((neig, mjm.nv))
+        if adr >= 0:
+          neig = int(mjm.flex_stiffness[adr])
+          rows.append((neig, mjm.nv))
 
   # friction constraints
   rows.append(((mjm.dof_frictionloss > 0).sum(), 1))
@@ -2842,7 +3065,6 @@ def make_data(
   sizes["nvmax"] = nvmax
   sizes["nvmax_pad"] = _nvmax_pad(nvmax)
   sizes["nflexintcell"] = _get_nflexintcell(mjm)
-  sizes["nflexface"] = _get_nflexface(mjm)
   sizes["nflexrodhinge"], sizes["nflexrodedge"] = _get_nflexrod_counts(mjm)
   _, _, flex_interp_assemblable, efm_general_csr, _ = _efm_flex_flags(mjm)
   efm_d = _get_efm_data(mjm, efm_general_csr, flex_interp_assemblable)
@@ -2990,7 +3212,7 @@ def put_data(
     mjd: The data object containing current state and output arrays (host).
     nworld: The number of worlds.
     nconmax: Number of contacts to allocate per world.  Contacts exist in large
-             heterogenous arrays: one world may have more than nconmax contacts.
+             heterogeneous arrays: one world may have more than nconmax contacts.
     nccdmax: Number of CCD contacts to allocate per world. Same semantics as nconmax.
     njmax: Number of constraints to allocate per world.  Constraint arrays are
            batched by world: no world may have more than njmax constraints.
@@ -3075,7 +3297,6 @@ def put_data(
   sizes["njmax"] = njmax
   sizes["nvmax"] = nvmax
   sizes["nvmax_pad"] = _nvmax_pad(nvmax)
-  sizes["nflexface"] = _get_nflexface(mjm)
   sizes["nflexrodhinge"], sizes["nflexrodedge"] = _get_nflexrod_counts(mjm)
   _, _, flex_interp_assemblable, efm_general_csr, _ = _efm_flex_flags(mjm)
   efm_d = _get_efm_data(mjm, efm_general_csr, flex_interp_assemblable)
@@ -3366,7 +3587,7 @@ def get_data_into(
     efc_idx = np.array(np.arange(nefc_raw))
     contact_efc_address_ordered = np.empty(0)
 
-  efc_idx = efc_idx[:nefc_raw]  # dont emit indices for overflow constraints
+  efc_idx = efc_idx[:nefc_raw]  # don't emit indices for overflow constraints
   nefc = len(efc_idx)
   ne = min(ne, nefc)
   nf = min(nf, nefc - ne)

@@ -2632,8 +2632,8 @@ class SpecsTest(absltest.TestCase):
     self.assertIsNotNone(model)
     self.assertGreater(model.nflex, 0)
 
-    # Verify elastic2d is forwarded to Make() and produces shell-mode
-    # strain constraints (equality=3 + elastic2d=2 triggers shell path).
+    # Verify elastic2d is forwarded to Make() and produces a shell cage
+    # (elastic2d=3 triggers shell path; equality=3 is rejected on shells).
     spec2 = mujoco.MjSpec()
     body2 = spec2.worldbody.add_body(name='shell_body')
     flex2 = body2.make_flex(
@@ -2645,8 +2645,8 @@ class SpecsTest(absltest.TestCase):
         dof='trilinear',
         cellcount=[2, 2, 1],
         mass=0.5,
-        equality=3,  # strain
-        elastic2d=1,  # bend
+        equality=0,
+        elastic2d=3,  # both
     )
     flex2.young = 1e3
     flex2.thickness = 0.01
@@ -2654,8 +2654,26 @@ class SpecsTest(absltest.TestCase):
     self.assertIsNotNone(flex2)
     model2 = spec2.compile()
     self.assertIsNotNone(model2)
-    # Shell mode creates face-based constraints; verify they exist.
-    self.assertGreater(model2.neq, 0)
+    self.assertLess(model2.flex_interp[0], 0)
+    self.assertGreater(model2.nflexcagevert, 0)
+
+    spec3 = mujoco.MjSpec()
+    body3 = spec3.worldbody.add_body(name='bad_shell_body')
+    with self.assertRaisesRegex(
+        ValueError, "equality='strain' is not supported for interpolated shells"
+    ):
+      body3.make_flex(
+          name='bad_shell_flex',
+          type='grid',
+          dim=3,
+          count=[3, 3, 3],
+          spacing=[0.1, 0.1, 0.1],
+          dof='trilinear',
+          cellcount=[2, 2, 1],
+          mass=0.5,
+          equality=3,  # strain
+          elastic2d=1,  # bend
+      )
 
   def test_make_flex_defaults(self):
     # Create a spec with minimal flexcomp args (defaults).
@@ -2683,6 +2701,28 @@ class SpecsTest(absltest.TestCase):
     self.assertIsNotNone(flex)
     model = spec.compile()
     self.assertIsNotNone(model)
+
+  def test_make_flex_2d_orthotropic_shear(self):
+    spec = mujoco.MjSpec()
+    body = spec.worldbody.add_body(name='cloth_body')
+    flex = body.make_flex(
+        name='cloth',
+        type='grid',
+        dim=2,
+        count=[3, 3, 1],
+        spacing=[0.1, 0.1, 0.1],
+        radius=0.005,
+        mass=0.1,
+        elastic2d=3,
+    )
+    flex.young = 1e5
+    flex.poisson = 0.3
+    flex.shear = 5e3
+    flex.thickness = 0.002
+    flex.selfcollide = mujoco.mjtFlexSelf.mjFLEXSELF_NONE
+    model = spec.compile()
+    self.assertIsNotNone(model)
+    self.assertGreater(model.nflextexcoord, 0)
 
   def test_make_flex_mesh(self):
     # Create a spec with flexcomp consuming a mesh asset.

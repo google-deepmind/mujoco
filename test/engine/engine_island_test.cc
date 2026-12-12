@@ -1251,5 +1251,167 @@ TEST_F(IslandTest, SingleIslandFastPathAndCopy) {
             AsVector(d_full->efc_force, d_full->nefc));
 }
 
+// Verify single-tree flex fast path and sparse efc_J_colind scan in mj_island
+// match dense/monolithic island discovery and dynamics.
+TEST_F(IslandTest, FlexSingleTreeAndSparseColind) {
+  // Single-tree trilinear flex attached under a movable parent body colliding
+  // with a free box, plus an unrelated free sphere in a second island.
+  static constexpr char xml_single_tree[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002"/>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <body name="hand" pos="0 0 0.2">
+        <joint type="slide" axis="0 0 1"/>
+        <geom type="box" size="0.02 0.02 0.02" contype="0" conaffinity="0"/>
+        <flexcomp name="pad" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
+                  pos="0 0 -0.05" dim="3" mass="0.5" radius="0.01"
+                  dof="trilinear" cellcount="1 1 1">
+          <pin id="4 5 6 7"/>
+          <elasticity young="1e4" poisson="0.2"/>
+          <contact selfcollide="none"/>
+        </flexcomp>
+      </body>
+      <body name="box" pos="0 0 0.05">
+        <freejoint/>
+        <geom type="box" size="0.06 0.06 0.06"/>
+      </body>
+      <body name="other" pos="1.0 0 0.09">
+        <freejoint/>
+        <geom type="sphere" size="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {};
+  MjModelPtr m = LoadModelFromString(xml_single_tree, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_EQ(m->nflex, 1);
+
+  // Confirm all lattice node bodies of "pad" belong to the same tree.
+  int shared_tree = m->body_treeid[m->flex_nodebodyid[m->flex_nodeadr[0]]];
+  ASSERT_GE(shared_tree, 0);
+  for (int i = 1; i < m->flex_nodenum[0]; i++) {
+    ASSERT_EQ(m->body_treeid[m->flex_nodebodyid[m->flex_nodeadr[0] + i]],
+              shared_tree);
+  }
+
+  for (int jac : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    m->opt.jacobian = jac;
+    m->opt.disableflags &= ~mjDSBL_ISLAND;
+    MjDataPtr d_isl = MakeData(m);
+    mj_forward(m.get(), d_isl.get());
+    ASSERT_GT(d_isl->ncon, 0);
+    ASSERT_EQ(d_isl->nisland, 2);
+
+    int box_tree = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "box")];
+    int other_tree = m->body_treeid[mj_name2id(m.get(), mjOBJ_BODY, "other")];
+    EXPECT_EQ(d_isl->tree_island[shared_tree], d_isl->tree_island[box_tree]);
+    EXPECT_NE(d_isl->tree_island[shared_tree], d_isl->tree_island[other_tree]);
+
+    m->opt.disableflags |= mjDSBL_ISLAND;
+    MjDataPtr d_mono = MakeData(m);
+    mj_forward(m.get(), d_mono.get());
+    EXPECT_THAT(AsVector(d_isl->qacc, m->nv),
+                Pointwise(MjNear(1e-11, 1e-4), AsVector(d_mono->qacc, m->nv)));
+  }
+
+  // Multi-tree shell flex colliding with ground: sparse efc_J_colind scan must
+  // match dense mj_contactBodyWeight island assignment identically.
+  static constexpr char xml_shell[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002"/>
+    <worldbody>
+      <geom type="plane" size="2 2 0.1"/>
+      <flexcomp name="sh" type="grid" count="3 3 3" spacing="0.1 0.1 0.1"
+                pos="0 0 0.09" dim="3" mass="1" radius="0.01" dof="trilinear"
+                cellcount="2 2 2">
+        <elasticity young="1e4" poisson="0.2" elastic2d="both" thickness="0.01"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <body name="isolated" pos="1.5 0 0.09">
+        <freejoint/>
+        <geom type="sphere" size="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr ms = LoadModelFromString(xml_shell, error, sizeof(error));
+  ASSERT_THAT(ms.get(), NotNull()) << error;
+
+  ms->opt.jacobian = mjJAC_DENSE;
+  MjDataPtr ds_dense = MakeData(ms);
+  mj_forward(ms.get(), ds_dense.get());
+
+  ms->opt.jacobian = mjJAC_SPARSE;
+  MjDataPtr ds_sparse = MakeData(ms);
+  mj_forward(ms.get(), ds_sparse.get());
+
+  ASSERT_GT(ds_dense->ncon, 0);
+  ASSERT_EQ(ds_dense->nisland, ds_sparse->nisland);
+  EXPECT_EQ(AsVector(ds_dense->tree_island, ms->ntree),
+            AsVector(ds_sparse->tree_island, ms->ntree));
+  EXPECT_EQ(AsVector(ds_dense->efc_island, ds_dense->nefc),
+            AsVector(ds_sparse->efc_island, ds_sparse->nefc));
+
+  // Sparse multi-tree flex contact directly on a hinge axis: the hinge column
+  // vanishes numerically in efc_J, yet must stay structurally in efc_J_colind
+  // so sparse island discovery still merges both trees identically to dense.
+  static constexpr char xml_hinge_axis[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="probe" type="sphere" pos="0 0 -0.05" size="0.04"/>
+      <body name="b0" pos="-0.2 0 0">
+        <joint name="h0" type="hinge" pos="0.2 0 0" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="1" diaginertia="0.1 0.1 0.1"/>
+      </body>
+      <body name="b1" pos="0.2 0 0">
+        <joint name="s1" type="slide" axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="1" diaginertia="0.1 0.1 0.1"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="seg" dim="1" radius="0.02" body="b0 b1" element="0 1"/>
+    </deformable>
+  </mujoco>
+  )";
+  MjModelPtr mh = LoadModelFromString(xml_hinge_axis, error, sizeof(error));
+  ASSERT_THAT(mh.get(), NotNull()) << error;
+  int h_dof = mh->jnt_dofadr[mj_name2id(mh.get(), mjOBJ_JOINT, "h0")];
+  int t_b0 = mh->body_treeid[mj_name2id(mh.get(), mjOBJ_BODY, "b0")];
+  int t_b1 = mh->body_treeid[mj_name2id(mh.get(), mjOBJ_BODY, "b1")];
+  ASSERT_NE(t_b0, t_b1);
+
+  mh->opt.jacobian = mjJAC_DENSE;
+  MjDataPtr dh_dense = MakeData(mh);
+  mj_forward(mh.get(), dh_dense.get());
+
+  mh->opt.jacobian = mjJAC_SPARSE;
+  MjDataPtr dh_sparse = MakeData(mh);
+  mj_forward(mh.get(), dh_sparse.get());
+
+  ASSERT_GT(dh_sparse->ncon, 0);
+  ASSERT_GT(dh_sparse->nefc, 0);
+  // Confirm hinge DOF appears structurally in efc_J_colind with 0 numeric value
+  bool found_zero_hinge_col = false;
+  for (int r = 0; r < dh_sparse->nefc; ++r) {
+    int adr = dh_sparse->efc_J_rowadr[r];
+    int nnz = dh_sparse->efc_J_rownnz[r];
+    for (int k = 0; k < nnz; ++k) {
+      if (dh_sparse->efc_J_colind[adr + k] == h_dof) {
+        EXPECT_MJTNUM_EQ(dh_sparse->efc_J[adr + k], 0);
+        found_zero_hinge_col = true;
+      }
+    }
+  }
+  EXPECT_TRUE(found_zero_hinge_col);
+  EXPECT_EQ(dh_sparse->nisland, 1);
+  EXPECT_EQ(dh_sparse->tree_island[t_b0], dh_sparse->tree_island[t_b1]);
+  EXPECT_EQ(AsVector(dh_dense->tree_island, mh->ntree),
+            AsVector(dh_sparse->tree_island, mh->ntree));
+  EXPECT_EQ(AsVector(dh_dense->efc_island, dh_dense->nefc),
+            AsVector(dh_sparse->efc_island, dh_sparse->nefc));
+}
+
 }  // namespace
 }  // namespace mujoco

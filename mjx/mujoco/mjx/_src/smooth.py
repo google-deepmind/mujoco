@@ -682,7 +682,7 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
   connect_id = m.eq_type == EqType.CONNECT
   nconnect = connect_id.sum()
 
-  if nconnect:
+  if d._impl.ne and nconnect:
     cfrc_connect_force = d._impl.efc_force[: 3 * nconnect].reshape(
         (nconnect, 3)
     )
@@ -731,7 +731,7 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
   weld_id = m.eq_type == EqType.WELD
   nweld = weld_id.sum()
 
-  if nweld:
+  if d._impl.ne and nweld:
     cfrc_weld = d._impl.efc_force[
         3 * nconnect : 3 * nconnect + 6 * nweld
     ].reshape((nweld, 6))
@@ -817,7 +817,7 @@ def rne_postconstraint(m: Model, d: Data) -> Data:
     cfrc_ext_equality.append(jp.vstack([cfrc_com1_weld, cfrc_com2_weld]))
     cfrc_ext_equality_adr.append(jp.concatenate([k1_weld, k2_weld]))
 
-  if nconnect or nweld:
+  if cfrc_ext_equality:
     cfrc_ext = cfrc_ext.at[jp.concatenate(cfrc_ext_equality_adr)].add(
         jp.vstack(cfrc_ext_equality)
     )
@@ -900,7 +900,9 @@ def _tendon_chain(
   nchain = radius.shape[0]
   xpos = geom_xpos[0]
 
-  # map to the frame of the first cylinder, whose xy plane contains all circles
+  # map to an axis-only frame of the first cylinder, whose xy plane contains all
+  # circles (independent of spin about the cylinder axis)
+  xmat = support.axis_frame(xmat[:, 2])
   p0 = (x0 - xpos) @ xmat
   p1 = (x1 - xpos) @ xmat
   end = jp.concatenate([p0[:2], p1[:2]])
@@ -1027,7 +1029,9 @@ def _tendon_spool_chain(
   xpos = geom_xpos[0]
   r0 = radius[0]
 
-  # map to the frame of the drum, whose xy plane contains all circles
+  # map to an axis-only frame of the drum, whose xy plane contains all circles
+  # (independent of spin about the cylinder axis)
+  xmat = support.axis_frame(xmat[:, 2])
   p0 = (x0 - xpos) @ xmat
   p1 = (x1 - xpos) @ xmat
   center = ((geom_xpos[1:] - xpos) @ xmat)[:, :2]
@@ -1061,7 +1065,7 @@ def _tendon_spool_chain(
           jp.concatenate([anchor, p1[:2]]),
       ]),
       jp.stack([r0, 0.0]),
-      jp.stack([o0, 0.0]),
+      jp.stack([o0, jp.where(can_wind, o0, 0.0)]),
   )
   exit_ = start_c[0]
 
@@ -1201,12 +1205,12 @@ def tendon(m: Model, d: Data) -> Data:
       for adr, num in zip(m.tendon_adr, m.tendon_num)
   ])
 
-  divisor = np.ones(m.nwrap)
+  divisor = jp.ones(m.nwrap)
   for adr, num in zip(m.tendon_adr, m.tendon_num):
     for id_pulley in wrap_id_pulley:
       if adr <= id_pulley < adr + num:
-        divisor[id_pulley : adr + num] = np.maximum(
-            mujoco.mjMINVAL, m.wrap_prm[id_pulley]
+        divisor = divisor.at[id_pulley : adr + num].set(
+            jp.maximum(mujoco.mjMINVAL, m.wrap_prm[id_pulley])
         )
 
   # process spatial tendon sites
@@ -1302,12 +1306,11 @@ def tendon(m: Model, d: Data) -> Data:
   body_id_geom = m.geom_bodyid[wrap_objid_geom]
   body_id_site1 = m.site_bodyid[wrap_objid_site1]
 
-  # find wrap object sidesites (if any exist); a spool has none
+  # find wrap object sidesites (if any exist); spools are excluded below
   is_spool = geom_type == WrapType.SPOOL
-  side_id = np.where(is_spool, -1, np.round(m.wrap_prm[wrap_id_geom]))
-  side_id = side_id.astype(int)
+  side_id = jp.round(m.wrap_prm[wrap_id_geom]).astype(int)
   side = d.site_xpos[side_id]
-  has_sidesite = np.expand_dims(np.array(side_id >= 0), -1)
+  has_sidesite = jp.expand_dims(side_id >= 0, -1)
 
   # wrap inside
   # TODO(taylorhowell): check that is_wrap_inside is consistent with
@@ -1506,7 +1509,7 @@ def tendon(m: Model, d: Data) -> Data:
     geomid = m.wrap_objid[wrap_id]
     site0 = m.wrap_objid[start - 1]
     site1 = m.wrap_objid[start + nchain]
-    sideid = np.round(m.wrap_prm[wrap_id]).astype(int)
+    sideid = jp.round(m.wrap_prm[wrap_id]).astype(int)
     length, moment, pnt, active = jax.vmap(
         functools.partial(_tendon_chain, m, d)
     )(
@@ -1541,7 +1544,7 @@ def tendon(m: Model, d: Data) -> Data:
     geomid = m.wrap_objid[wrap_id]
     site0 = m.wrap_objid[start - 1]
     site1 = m.wrap_objid[start + nchain]
-    sideid = np.round(m.wrap_prm[wrap_id[:, 1:]]).astype(int)
+    sideid = jp.round(m.wrap_prm[wrap_id[:, 1:]]).astype(int)
 
     # predicted winding angle: the hinge of the spool is the last joint of the
     # drum's body, along or against the cylinder axis
@@ -1823,12 +1826,12 @@ def tendon_dot(m: Model, d: Data) -> jax.Array:
   # process pulleys
   (wrap_id_pulley,) = np.nonzero(m.wrap_type == WrapType.PULLEY)
 
-  divisor = np.ones(m.nwrap)
+  divisor = jp.ones(m.nwrap)
   for adr, num in zip(m.tendon_adr, m.tendon_num):
     for id_pulley in wrap_id_pulley:
       if adr <= id_pulley < adr + num:
-        divisor[id_pulley : adr + num] = np.maximum(
-            mujoco.mjMINVAL, m.wrap_prm[id_pulley]
+        divisor = divisor.at[id_pulley : adr + num].set(
+            jp.maximum(mujoco.mjMINVAL, m.wrap_prm[id_pulley])
         )
 
   # process spatial tendon sites
@@ -1895,6 +1898,27 @@ def tendon_dot(m: Model, d: Data) -> jax.Array:
       site_bodyid0,
       site_bodyid1,
   )
+
+  # shared ancestor dofs move both points rigidly and cancel in J and Jdot
+  noncommon = np.ones((wrap_id_site_pair.size, m.nv), dtype=bool)
+  for k, (b0, b1) in enumerate(zip(site_bodyid0, site_bodyid1)):
+    b0 = m.body_weldid[b0]
+    b1 = m.body_weldid[b1]
+    da0 = (
+        m.body_dofadr[b0] + m.body_dofnum[b0] - 1 if m.body_dofnum[b0] else -1
+    )
+    da1 = (
+        m.body_dofadr[b1] + m.body_dofnum[b1] - 1 if m.body_dofnum[b1] else -1
+    )
+    while da0 != da1:
+      if da0 > da1:
+        da0 = m.dof_parentid[da0]
+      else:
+        da1 = m.dof_parentid[da1]
+    while da0 >= 0:
+      noncommon[k, da0] = False
+      da0 = m.dof_parentid[da0]
+  momentdots = jp.where(noncommon, momentdots, 0.0)
 
   if wrap_id_site_pair.size:
     divisor_site_pair = divisor[wrap_id_site_pair]

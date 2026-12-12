@@ -18,6 +18,10 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmodel.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 //------------------------------ monolithic solvers ------------------------------------------------
 
 // PGS solver
@@ -26,11 +30,11 @@ void mj_solPGS(const mjModel* m, mjData* d, int maxiter);
 // No Slip solver (modified PGS)
 void mj_solNoSlip(const mjModel* m, mjData* d, int maxiter);
 
-// CG solver
-void mj_solCG(const mjModel* m, mjData* d, int maxiter);
+// CG solver (flg_skip_smooth: qacc_smooth was skipped by the forward pipeline)
+void mj_solCG(const mjModel* m, mjData* d, int maxiter, int flg_skip_smooth);
 
-// Newton solver
-void mj_solNewton(const mjModel* m, mjData* d, int maxiter);
+// Newton solver (flg_skip_smooth: qacc_smooth was skipped by the forward pipeline)
+void mj_solNewton(const mjModel* m, mjData* d, int maxiter, int flg_skip_smooth);
 
 
 //------------------------------ per-island solvers ------------------------------------------------
@@ -41,13 +45,17 @@ void mj_solPGS_island(const mjModel* m, mjData* d, int island, int maxiter);
 // NoSlip solver (one island, no dualFinish — caller handles it)
 void mj_solNoSlip_island(const mjModel* m, mjData* d, int island, int maxiter);
 
-// CG solver
-void mj_solCG_island(const mjModel* m, mjData* d, int island, int maxiter);
+// CG solver (flg_skip_smooth: qacc_smooth was skipped by the forward pipeline)
+void mj_solCG_island(const mjModel* m, mjData* d, int island, int maxiter, int flg_skip_smooth);
 
-// Newton entry point
-void mj_solNewton_island(const mjModel* m, mjData* d, int island, int maxiter);
+// Newton entry point (flg_skip_smooth: qacc_smooth was skipped by the forward pipeline)
+void mj_solNewton_island(const mjModel* m, mjData* d, int island, int maxiter, int flg_skip_smooth);
 
 // map efc_force to joint space (used after dual island dispatch)
 void mj_dualFinish(const mjModel* m, mjData* d);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif  // MUJOCO_SRC_ENGINE_ENGINE_SOLVER_H_

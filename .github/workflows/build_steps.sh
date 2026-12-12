@@ -189,9 +189,16 @@ _setup_ext_deps_args() {
             if [[ -n "${target_deps_dir}" ]]; then
                 local staged_dir="${target_deps_dir}/${dep_name}-src"
                 if [[ ! -d "${staged_dir}" ]]; then
-                    cp -al "${dep_path}" "${staged_dir}" 2>/dev/null || \
-                        cp -RLp "${dep_path}" "${staged_dir}" || \
-                        cp -rp "${dep_path}" "${staged_dir}"
+                    # A failed copy (e.g. hardlinks across drives) leaves a
+                    # partial tree behind; remove it so that the next attempt
+                    # does not nest the dependency inside it.
+                    cp -al "${dep_path}" "${staged_dir}" 2>/dev/null || {
+                        rm -rf "${staged_dir}" &&
+                            cp -RLp "${dep_path}" "${staged_dir}"
+                    } || {
+                        rm -rf "${staged_dir}" &&
+                            cp -rp "${dep_path}" "${staged_dir}"
+                    }
                 fi
                 use_path="${staged_dir}"
             fi
@@ -233,7 +240,9 @@ _populate_ext_deps_cache() {
             echo "Populating external dependencies cache for ${dst_name}..."
             mkdir -p "${ext_deps_dir}"
             rm -rf "${src}/.git"
-            cp -RLp "${src}" "${dst}" || cp -rp "${src}" "${dst}"
+            cp -RLp "${src}" "${dst}" || {
+                rm -rf "${dst}" && cp -rp "${src}" "${dst}"
+            }
         fi
     done
 }
@@ -323,53 +332,63 @@ copy_plugins_window() {
 
 configure_samples() {
     echo "Configuring samples..."
-    # Samples are tiny, so they keep the default IPO/LTO: disabling it saves no
-    # meaningful build time and would expose the same gcc -Werror false positives
-    # that -O3-without-LTO triggers (see configure_mujoco).
-    local ext_deps_args=()
-    mkdir -p build
-    _setup_ext_deps_args build
+    # Copy sample/ outside the repo so standalone builds cannot accidentally
+    # depend on ../cmake or other sibling directories.
+    local tmpdir="${TMPDIR:-/tmp}"
+    local sample_dir="${tmpdir}/standalone_sample"
+    rm -rf "${sample_dir}"
+    cp -r sample "${sample_dir}"
 
-    cd build &&
-    cmake .. \
+    local ext_deps_args=()
+    mkdir -p "${sample_dir}/build"
+    _setup_ext_deps_args "${sample_dir}/build"
+
+    cmake -S "${sample_dir}" -B "${sample_dir}/build" \
         --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
-        -Dmujoco_ROOT:STRING=${TMPDIR}/mujoco_install \
+        -Dmujoco_ROOT:STRING="${tmpdir}/mujoco_install" \
         ${CCACHE_ARGS} \
         ${CMAKE_ARGS} \
         "${ext_deps_args[@]}" &&
-    _populate_ext_deps_cache .
+    _populate_ext_deps_cache "${sample_dir}/build"
 }
 
 
 build_samples() {
     echo "Building samples..."
-    cmake --build . --config=Release ${CMAKE_BUILD_ARGS}
+    local tmpdir="${TMPDIR:-/tmp}"
+    cmake --build "${tmpdir}/standalone_sample/build" --config=Release ${CMAKE_BUILD_ARGS}
 }
 
 
 configure_simulate() {
     echo "Configuring simulate..."
-    # See configure_samples: keep the default IPO/LTO for this small build.
-    local ext_deps_args=()
-    mkdir -p build
-    _setup_ext_deps_args build
+    # Copy simulate/ outside the repo so standalone builds cannot accidentally
+    # depend on ../cmake or ../dist.
+    local tmpdir="${TMPDIR:-/tmp}"
+    local simulate_dir="${tmpdir}/standalone_simulate"
+    rm -rf "${simulate_dir}"
+    cp -r simulate "${simulate_dir}"
 
-    cd build &&
-    cmake .. \
+    local ext_deps_args=()
+    mkdir -p "${simulate_dir}/build"
+    _setup_ext_deps_args "${simulate_dir}/build"
+
+    cmake -S "${simulate_dir}" -B "${simulate_dir}/build" \
         --no-warn-unused-cli \
         -DCMAKE_BUILD_TYPE:STRING=Release \
-        -Dmujoco_ROOT:STRING=${TMPDIR}/mujoco_install \
+        -Dmujoco_ROOT:STRING="${tmpdir}/mujoco_install" \
         ${CCACHE_ARGS} \
         ${CMAKE_ARGS} \
         "${ext_deps_args[@]}" &&
-    _populate_ext_deps_cache .
+    _populate_ext_deps_cache "${simulate_dir}/build"
 }
 
 
 build_simulate() {
     echo "Building simulate..."
-    cmake --build . --config=Release ${CMAKE_BUILD_ARGS}
+    local tmpdir="${TMPDIR:-/tmp}"
+    cmake --build "${tmpdir}/standalone_simulate/build" --config=Release ${CMAKE_BUILD_ARGS}
 }
 
 
@@ -1136,6 +1155,47 @@ test_bazel() {
     pushd sample > /dev/null
     bazel build //...
     popd > /dev/null
+}
+
+
+# Loads and analyzes every Bazel target, including the sample module, without
+# building or testing anything. This is a fast check for broken BUILD files
+# (bad loads, unknown attributes, missing labels).
+analyze_bazel() {
+    echo "Analyzing MuJoCo Bazel targets..."
+    bazel build --nobuild //...
+
+    echo "Analyzing standalone sample Bzlmod module..."
+    pushd sample > /dev/null
+    bazel build --nobuild //...
+    popd > /dev/null
+}
+
+
+# Sets the step output cmake=false if a pull request only changes Bazel files,
+# which the CMake build doesn't use, and cmake=true otherwise. Expects the pull
+# request's merge commit to be checked out with fetch-depth: 2, so that HEAD^1
+# is the base branch.
+check_cmake_changes() {
+    local cmake=true
+    if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+        local changed
+        changed="$(git diff --name-only HEAD^1 HEAD)"
+        if [[ -n "${changed}" ]]; then
+            cmake=false
+            local path
+            while IFS= read -r path; do
+                case "$(basename "${path}")" in
+                    BUILD.bazel|MODULE.bazel|REPO.bazel|.bazelrc|.bazelversion|*.bzl) ;;
+                    *) cmake=true; break ;;
+                esac
+            done <<< "${changed}"
+        fi
+        echo "Files changed by the pull request:"
+        echo "${changed}"
+    fi
+    echo "cmake=${cmake}"
+    echo "cmake=${cmake}" >> "${GITHUB_OUTPUT}"
 }
 
 

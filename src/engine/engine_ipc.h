@@ -18,11 +18,12 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
-#include "engine/engine_collision_continuous.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+struct mjcFlexPair_;
 
 // IPC contact mode of the discrete integrator (flag ipc): owns the full step. Minimizes the
 // incremental potential with penetration-free contact by a barrier-free augmented-Lagrangian
@@ -32,8 +33,8 @@ void mj_ipc(const mjModel* m, mjData* d);
 
 // number of distinct pairs among cand and an optional old active set (nold pairs in old, or
 // nold=0/old=NULL for empty old set); allocates from the arena (for testing only)
-MJAPI int mj_ipcCountDistinct(mjData* d, const mjcFlexPair* cand, int ncand,
-                              const mjcFlexPair* old, int nold);
+MJAPI int mj_ipcCountDistinct(mjData* d, const struct mjcFlexPair_* cand, int ncand,
+                              const struct mjcFlexPair_* old, int nold);
 
 
 #ifdef __cplusplus

@@ -1,0 +1,152 @@
+<!-- Copyright 2026 DeepMind Technologies Limited
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+
+<!-- 1:1 USB-IF Type-C Rev 2.x plug (8.25 x 2.40 mm) & receptacle (8.34 x 2.56 mm cage,
+     6.69 x 0.70 mm tongue) with twin 4-cell cantilevered stainless-steel side retention springs.
+     Pure slide joints (linear CCD), exact clearances (0.045 mm Y / 0.080 mm Z), USB-IF forces
+     (5-20 N insert, 8-20 N extract) at 2 ms timesteps. -->
+<mujoco model="USB-C">
+  <include file="scene.xml"/>
+
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" gravity="0 0 0">
+    <flag ipc="enable"/>
+  </option>
+
+  <size memory="64M"/>
+
+  <statistic center="-0.002 0 .012" extent=".034"/>
+
+  <visual>
+    <global elevation="-22" azimuth="50"/>
+    <map znear="0.001"/>
+  </visual>
+
+  <asset>
+    <mesh name="usbc_grip" file="usbc_grip.obj"/>
+    <material name="pcb_fr4" rgba=".04 .28 .16 1" specular="0.45" shininess="0.45" metallic="0.04" roughness="0.34"/>
+    <material name="nickel" rgba=".86 .89 .93 1" specular="0.92" shininess="0.85" metallic="0.58" roughness="0.22"/>
+    <material name="stainless" rgba=".78 .82 .87 1" specular="0.95" shininess="0.88" metallic="0.64" roughness="0.18"/>
+    <material name="spring_steel" rgba=".86 .68 .28 1" specular="0.92" shininess="0.85" metallic="0.72" roughness="0.20"/>
+    <material name="gold" rgba=".98 .78 .24 1" specular="0.95" shininess="0.90" metallic="0.72" roughness="0.16"/>
+    <material name="brass" rgba=".88 .68 .26 1" specular="0.85" shininess="0.78" metallic="0.65" roughness="0.24"/>
+    <material name="overmold" rgba=".09 .10 .12 1" specular="0.22" shininess="0.18" metallic="0.04" roughness="0.58"/>
+    <material name="cable_mat" rgba=".07 .08 .10 1" specular="0.15" shininess="0.12" metallic="0.0" roughness="0.78"/>
+    <material name="ic_pkg" rgba=".08 .09 .11 1" specular="0.30" shininess="0.25" metallic="0.06" roughness="0.48"/>
+    <material name="smd_cap" rgba=".72 .52 .30 1" specular="0.55" shininess="0.50" metallic="0.12" roughness="0.32"/>
+  </asset>
+
+  <default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <camera name="front" pos="-0.029 -0.034 0.025" xyaxes="0.75 -0.66 0 0.21 0.24 0.95"/>
+    <light pos="-0.04 -0.06 0.09" dir="0.4 0.6 -0.8" cutoff="45" softness="1" range="0.6" diffuse=".98 .95 .90" intensity="900" castshadow="false"/>
+    <light pos="0.05 0.05 0.06" dir="-0.6 -0.5 -0.6" cutoff="55" softness="1" range="0.6" diffuse=".65 .78 .98" intensity="450" castshadow="false"/>
+
+    <!-- Realistic 1.6 mm FR-4 PCB flush with receptacle mouth -->
+    <body name="board" childclass="visual">
+      <geom type="box" size="0.0100 0.0115 0.0008" pos="0.0105 0 0.0091" material="pcb_fr4"/>
+      <geom type="cylinder" fromto="0.0030 -0.0088 0.0000 0.0030 -0.0088 0.0083" size="0.0013" material="brass"/>
+      <geom type="cylinder" fromto="0.0030 -0.0088 0.0099 0.0030 -0.0088 0.0105" size="0.0011" material="nickel"/>
+      <geom type="cylinder" fromto="0.0030 0.0088 0.0000 0.0030 0.0088 0.0083" size="0.0013" material="brass"/>
+      <geom type="cylinder" fromto="0.0030 0.0088 0.0099 0.0030 0.0088 0.0105" size="0.0011" material="nickel"/>
+      <geom type="cylinder" fromto="0.0180 -0.0088 0.0000 0.0180 -0.0088 0.0083" size="0.0013" material="brass"/>
+      <geom type="cylinder" fromto="0.0180 -0.0088 0.0099 0.0180 -0.0088 0.0105" size="0.0011" material="nickel"/>
+      <geom type="cylinder" fromto="0.0180 0.0088 0.0000 0.0180 0.0088 0.0083" size="0.0013" material="brass"/>
+      <geom type="cylinder" fromto="0.0180 0.0088 0.0099 0.0180 0.0088 0.0105" size="0.0011" material="nickel"/>
+      <geom type="box" size="0.0008 0.00035 0.0006" pos="0.0024  0.0047 0.0102" material="nickel"/>
+      <geom type="box" size="0.0008 0.00035 0.0006" pos="0.0024 -0.0047 0.0102" material="nickel"/>
+      <geom type="box" size="0.0008 0.00035 0.0006" pos="0.0066  0.0047 0.0102" material="nickel"/>
+      <geom type="box" size="0.0008 0.00035 0.0006" pos="0.0066 -0.0047 0.0102" material="nickel"/>
+      <geom type="box" size="0.0012 0.00022 0.00008" pos="0.0096 -0.00350 0.00996" material="gold"/>
+      <geom type="box" size="0.0012 0.00022 0.00008" pos="0.0096 -0.00250 0.00996" material="gold"/>
+      <geom type="box" size="0.0012 0.00022 0.00008" pos="0.0096 -0.00150 0.00996" material="gold"/>
+      <geom type="box" size="0.0012 0.00022 0.00008" pos="0.0096 -0.00050 0.00996" material="gold"/>
+      <geom type="box" size="0.0012 0.00022 0.00008" pos="0.0096 0.00050 0.00996" material="gold"/>
+      <geom type="box" size="0.0012 0.00022 0.00008" pos="0.0096 0.00150 0.00996" material="gold"/>
+      <geom type="box" size="0.0012 0.00022 0.00008" pos="0.0096 0.00250 0.00996" material="gold"/>
+      <geom type="box" size="0.0012 0.00022 0.00008" pos="0.0096 0.00350 0.00996" material="gold"/>
+      <geom type="box" size="0.0024 0.0024 0.00045" pos="0.0144 0 0.01035" material="ic_pkg"/>
+      <geom type="box" size="0.0006 0.00035 0.00030" pos="0.0124  0.0044 0.01020" material="smd_cap"/>
+      <geom type="box" size="0.0006 0.00035 0.00030" pos="0.0124 -0.0044 0.01020" material="smd_cap"/>
+    </body>
+
+    <!-- Rigid 1:1 USB-IF outer brushed-nickel receptacle cage (8.34 x 2.56 mm inner opening) -->
+    <flexcomp name="cage" type="mesh" file="usbc_cage.obj" dim="2"
+              pos="0 0 0.012" radius="0.000018" mass="0.01" rigid="true"
+              material="nickel" flatskin="false">
+      <contact condim="3" friction="0.15" selfcollide="none" contype="1" conaffinity="2"/>
+    </flexcomp>
+
+    <!-- Rigid 1:1 USB-IF cantilevered gold-plated center tongue (6.69 x 0.70 mm) -->
+    <flexcomp name="tongue" type="mesh" file="usbc_tongue.obj" dim="2"
+              pos="0 0 0.012" radius="0.000018" mass="0.005" rigid="true"
+              material="gold" flatskin="true">
+      <contact condim="3" friction="0.15" selfcollide="none" contype="1" conaffinity="2"/>
+    </flexcomp>
+
+    <!-- Twin 4-cell cantilevered stainless-steel side retention springs (effective bending modulus
+         tuned for the 4-cell Q1 lattice so forces match USB-IF: 5-20 N insert, 8-20 N extract) -->
+    <flexcomp name="latch_left" type="mesh" file="usbc_latch_left.obj" dim="2"
+              pos="0 0 0.012" radius="0.000018" mass="0.0005" dof="trilinear" cellcount="4 1 1"
+              material="spring_steel" flatskin="true">
+      <elasticity young="6.0e9" poisson="0.3" damping="0.002" elastic2d="none"/>
+      <contact condim="3" friction="0.18" selfcollide="none" contype="4" conaffinity="2"/>
+      <pin id="0 1 2 3"/>
+    </flexcomp>
+
+    <flexcomp name="latch_right" type="mesh" file="usbc_latch_right.obj" dim="2"
+              pos="0 0 0.012" radius="0.000018" mass="0.0005" dof="trilinear" cellcount="4 1 1"
+              material="spring_steel" flatskin="true">
+      <elasticity young="6.0e9" poisson="0.3" damping="0.002" elastic2d="none"/>
+      <contact condim="3" friction="0.18" selfcollide="none" contype="4" conaffinity="2"/>
+      <pin id="0 1 2 3"/>
+    </flexcomp>
+
+    <!-- Pure slide-joint compliant carrier holding the rigid 8.25 x 2.40 mm stainless USB-C plug shell -->
+    <body name="carrier" pos="-0.0012 0 0.012">
+      <inertial pos="-0.008 0 0" mass="0.008" diaginertia="1e-7 2e-7 2e-7"/>
+      <joint name="insert" type="slide" axis="1 0 0" damping="6"/>
+      <joint name="shift_y" type="slide" axis="0 1 0" stiffness="80" damping="1.5"/>
+      <joint name="shift_z" type="slide" axis="0 0 1" stiffness="80" damping="1.5"/>
+
+      <!-- Rigid 1:1 stainless-steel USB-C hollow plug barrel (zero artificial softening!) -->
+      <flexcomp name="plug" type="mesh" file="usbc_plug.obj" dim="2"
+                pos="0 0 0" radius="0.000018" mass="0.004" rigid="true"
+                material="stainless" flatskin="false">
+        <contact condim="3" friction="0.16" selfcollide="none" contype="2" conaffinity="5"/>
+      </flexcomp>
+
+      <!-- Visual sculpted overmold grip, ribbed strain relief & braided cable -->
+      <geom class="visual" type="mesh" mesh="usbc_grip" material="overmold"/>
+      <geom class="visual" type="cylinder" fromto="-0.0220 0 0 -0.0208 0 0" size="0.0022" material="overmold"/>
+      <geom class="visual" type="cylinder" fromto="-0.0237 0 0 -0.0225 0 0" size="0.0020" material="overmold"/>
+      <geom class="visual" type="cylinder" fromto="-0.0254 0 0 -0.0242 0 0" size="0.00185" material="overmold"/>
+      <geom class="visual" type="cylinder" fromto="-0.0420 0 0 -0.0208 0 0" size="0.00170" material="cable_mat"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="insert" joint="insert" kp="4000" kv="30" ctrlrange="-0.004 0.011" forcerange="-35 35"/>
+  </actuator>
+
+  <keyframe>
+    <key name="ready" ctrl="0.0"/>
+    <key name="insert" ctrl="0.0095"/>
+  </keyframe>
+</mujoco>

@@ -251,6 +251,14 @@ void ModelRenderables::UpdateQuality() {
       SetGeomMesh(sites_[i].get(), model_resources_, type, model->site_dataid[i]);
     }
   }
+  for (int i = 0; i < model->nflex; ++i) {
+    if (model->flex_dim[i] == 1 && !flex_box_mesh_[i]) {
+      for (auto& edge : flexes_[i]) {
+        mjrf_setRenderableGeomMesh(edge.get(), mjGEOM_CAPSULE, nstack, nslice,
+                                   1);
+      }
+    }
+  }
   for (auto& [_, pair] : slider_cranks_) {
     mjrf_setRenderableGeomMesh(pair[0].get(), mjGEOM_CYLINDER, nstack, nslice,
                                nquad);
@@ -339,7 +347,8 @@ void ModelRenderables::Update(const mjData* data) {
           for (auto& edge : edges) {
             mjrf_setRenderableGeomMesh(edge.get(),
                                        is_box ? mjGEOM_BOX : mjGEOM_CAPSULE,
-                                       is_box ? 1 : 4, is_box ? 1 : 8, 1);
+                                       is_box ? 1 : numstacks_,
+                                       is_box ? 1 : numslices_, 1);
           }
           flex_box_mesh_[i] = is_box;
         }
@@ -571,7 +580,8 @@ void ModelRenderables::AddFlexGeoms() {
         auto renderable = CreateRenderable(ctx, params);
         mjrf_setRenderableGeomMesh(renderable.get(),
                                    is_box ? mjGEOM_BOX : mjGEOM_CAPSULE,
-                                   is_box ? 1 : 4, is_box ? 1 : 8, 1);
+                                   is_box ? 1 : numstacks_,
+                                   is_box ? 1 : numslices_, 1);
         mjrf_setRenderableSize(renderable.get(), size);
         mjrf_setRenderableMaterial(renderable.get(), &material);
         parts.push_back(std::move(renderable));

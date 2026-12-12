@@ -21,6 +21,7 @@
 #include <span>
 #include <utility>
 
+#include <filament/Box.h>
 #include <filament/Engine.h>
 #include <filament/Material.h>
 #include <filament/RenderableManager.h>
@@ -224,6 +225,33 @@ void Renderable::UpdateTransform() {
 }
 
 const mat4f& Renderable::GetTransform() const { return transform_; }
+
+bool Renderable::IsBehindPlane(const filament::math::double4& plane) {
+  if (parts_.empty()) {
+    return false;
+  }
+  const filament::TransformManager& tm = GetEngine()->getTransformManager();
+  const filament::math::double3 normal = plane.xyz;
+  for (const Part& part : parts_) {
+    if (!part.mesh || !part.mesh->HasBounds()) {
+      return false;
+    }
+    // Support function of the part's oriented bounding box along the normal.
+    const filament::Box box = part.mesh->GetBounds();
+    const filament::math::mat4 xform(
+        tm.getTransform(tm.getInstance(part.entity)));
+    const filament::math::double3 center =
+        (xform * filament::math::double4(box.center, 1.0)).xyz;
+    double extent = 0.0;
+    for (int i = 0; i < 3; ++i) {
+      extent += std::abs(dot(xform[i].xyz, normal)) * box.halfExtent[i];
+    }
+    if (dot(normal, center) + plane.w + extent >= 0.0) {
+      return false;
+    }
+  }
+  return true;
+}
 
 void Renderable::SetPartTransform(int index, const mat4f& transform) {
   filament::TransformManager& tm = GetEngine()->getTransformManager();

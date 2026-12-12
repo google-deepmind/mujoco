@@ -50,6 +50,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat43
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat63
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec5
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec12
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
 from mujoco.mjx.third_party.mujoco_warp._src.warp_util import event_scope
 
@@ -71,8 +72,13 @@ def _hfield_filter(
   mesh_vertadr: wp.array[int],
   mesh_vertnum: wp.array[int],
   mesh_graphadr: wp.array[int],
+  mesh_hullvertadr: wp.array[int],
+  mesh_extrema: wp.array2d[int],
   mesh_vert: wp.array[wp.vec3],
   mesh_graph: wp.array[int],
+  mesh_hullblk: wp.array[wp.vec2i],
+  mesh_hulledge_vert: wp.array[vec12],
+  mesh_hulledge_id: wp.array[wp.vec4i],
   hfield_size: wp.array[wp.vec4],
   # Data in:
   geom_xpos_in: wp.array2d[wp.vec3],
@@ -134,11 +140,17 @@ def _hfield_filter(
   # load mesh vertex data for support function queries
   if geomtype2 == GeomType.MESH:
     dataid = geom_dataid[dataid_setid, g2]
+    geom2.dataid = dataid
     geom2.vertadr = wp.where(dataid >= 0, mesh_vertadr[dataid], -1)
     geom2.vertnum = wp.where(dataid >= 0, mesh_vertnum[dataid], -1)
     geom2.graphadr = wp.where(dataid >= 0, mesh_graphadr[dataid], -1)
+    geom2.hullvertadr = wp.where(dataid >= 0, mesh_hullvertadr[dataid], -1)
+    geom2.extrema = mesh_extrema
     geom2.vert = mesh_vert
     geom2.graph = mesh_graph
+    geom2.hullblk = mesh_hullblk
+    geom2.hulledge_vert = mesh_hulledge_vert
+    geom2.hulledge_id = mesh_hulledge_id
 
   # use support functions for tight AABB bounds
   xmax = support(geom2, geomtype2, wp.vec3(1.0, 0.0, 0.0)).point[0]
@@ -195,8 +207,13 @@ def ccd_hfield_kernel_builder(
     mesh_vertadr: wp.array[int],
     mesh_vertnum: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullvertadr: wp.array[int],
+    mesh_extrema: wp.array2d[int],
     mesh_vert: wp.array[wp.vec3],
     mesh_graph: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_vert: wp.array[vec12],
+    mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_polynum: wp.array[int],
     mesh_polyadr: wp.array[int],
     mesh_polynormal: wp.array[wp.vec3],
@@ -279,8 +296,13 @@ def ccd_hfield_kernel_builder(
       mesh_vertadr,
       mesh_vertnum,
       mesh_graphadr,
+      mesh_hullvertadr,
+      mesh_extrema,
       mesh_vert,
       mesh_graph,
+      mesh_hullblk,
+      mesh_hulledge_vert,
+      mesh_hulledge_id,
       hfield_size,
       geom_xpos_in,
       geom_xquat_in,
@@ -334,8 +356,13 @@ def ccd_hfield_kernel_builder(
       mesh_vertadr,
       mesh_vertnum,
       mesh_graphadr,
+      mesh_hullvertadr,
+      mesh_extrema,
       mesh_vert,
       mesh_graph,
+      mesh_hullblk,
+      mesh_hulledge_vert,
+      mesh_hulledge_id,
       mesh_polynum,
       mesh_polyadr,
       mesh_polynormal,
@@ -756,6 +783,23 @@ _CCD_OVERSUBSCRIBE_WAVES = 2
 _CCD_MIN_BLOCKS = 8
 
 
+def should_use_mesh_extrema(hullvert_p75: int, hullvert_max: int, is_cuda: bool, arch: int) -> bool:
+  """Returns whether to enable compile-time mesh_extrema seeding in CCD kernels.
+
+  Seeding reduces hill-climbing iterations across all hull sizes, but on CUDA sm < 100
+  it adds local-memory spill inside the register-capped CCD kernel (~200 B/thread for
+  MESH-MESH), regressing small-hull models. On sm >= 100 the local stack delta is zero
+  and seeding wins down to 16-vertex hulls; CPU has no register-spill penalty.
+  """
+  if hullvert_max <= 0:
+    return False
+  if not is_cuda:
+    return True
+  if arch >= 100:
+    return hullvert_max >= 16
+  return hullvert_p75 >= 32
+
+
 @cache_kernel
 def ccd_kernel_builder(
   geomtype1: int,
@@ -766,6 +810,7 @@ def ccd_kernel_builder(
   geomgeomid: int,
   block_dim: int,
   warn_overflow: int,
+  enable_extrema: bool = True,
 ):
   """Kernel builder for non-heightfield CCD collisions (no hfield args)."""
 
@@ -858,6 +903,7 @@ def ccd_kernel_builder(
       geomtype2,
       geom1.pos,
       geom2.pos,
+      wp.static(bool(enable_extrema)),
     )
 
     ccdid = int(-1)
@@ -889,6 +935,7 @@ def ccd_kernel_builder(
         epa_norm2_in[ccdid],
         epa_horizon_in[ccdid],
         wp.static(bool(warn_overflow & OverflowType.EPA_HORIZON)),
+        wp.static(bool(enable_extrema)),
         worldid,
         overflow_out,
       )
@@ -1061,8 +1108,13 @@ def ccd_kernel_builder(
     mesh_vertadr: wp.array[int],
     mesh_vertnum: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_hullvertadr: wp.array[int],
+    mesh_extrema: wp.array2d[int],
     mesh_vert: wp.array[wp.vec3],
     mesh_graph: wp.array[int],
+    mesh_hullblk: wp.array[wp.vec2i],
+    mesh_hulledge_vert: wp.array[vec12],
+    mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_polynum: wp.array[int],
     mesh_polyadr: wp.array[int],
     mesh_polynormal: wp.array[wp.vec3],
@@ -1157,8 +1209,13 @@ def ccd_kernel_builder(
         mesh_vertadr,
         mesh_vertnum,
         mesh_graphadr,
+        mesh_hullvertadr,
+        mesh_extrema,
         mesh_vert,
         mesh_graph,
+        mesh_hullblk,
+        mesh_hulledge_vert,
+        mesh_hulledge_id,
         mesh_polynum,
         mesh_polyadr,
         mesh_polynormal,
@@ -1403,8 +1460,13 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
           m.mesh_vertadr,
           m.mesh_vertnum,
           m.mesh_graphadr,
+          m.mesh_hullvertadr,
+          m.mesh_extrema,
           m.mesh_vert,
           m.mesh_graph,
+          m.mesh_hullblk,
+          m.mesh_hulledge_vert,
+          m.mesh_hulledge_id,
           m.mesh_polynum,
           m.mesh_polyadr,
           m.mesh_polynormal,
@@ -1447,11 +1509,14 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
       )
 
   # Launch non-heightfield collision kernels (no hfield args, 80 args total)
+  device = d.ncollision.device
+  use_extrema = should_use_mesh_extrema(m.mesh_hullvert_p75, m.mesh_hullvert_max, device.is_cuda, device.arch)
   for geom_pair in collision_table:
     g1 = geom_pair[0].value
     g2 = geom_pair[1].value
     count, geomgeomid = _pair_count(g1, g2)
     if g1 != GeomType.HFIELD and g2 != GeomType.HFIELD and count:
+      pair_has_mesh = g1 == GeomType.MESH or g2 == GeomType.MESH
       ccd_k = ccd_kernel_builder(
         g1,
         g2,
@@ -1461,8 +1526,9 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
         geomgeomid,
         m.block_dim.convex_ccd,
         int(m.opt.warn_overflow),
+        use_extrema and pair_has_mesh,
       )
-      ccd_grid = _ccd_grid_size(ccd_k, d.naconmax, d.ncollision.device)
+      ccd_grid = _ccd_grid_size(ccd_k, d.naconmax, device)
       wp.launch(
         ccd_k,
         dim=ccd_grid,
@@ -1485,8 +1551,13 @@ def convex_narrowphase(m: Model, d: Data, ctx: CollisionContext, collision_table
           m.mesh_vertadr,
           m.mesh_vertnum,
           m.mesh_graphadr,
+          m.mesh_hullvertadr,
+          m.mesh_extrema,
           m.mesh_vert,
           m.mesh_graph,
+          m.mesh_hullblk,
+          m.mesh_hulledge_vert,
+          m.mesh_hulledge_id,
           m.mesh_polynum,
           m.mesh_polyadr,
           m.mesh_polynormal,

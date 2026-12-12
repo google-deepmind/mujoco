@@ -14,8 +14,12 @@
 
 #include "studio/ux/theme.h"
 
+#include <optional>
+#include <string_view>
+
 #include <imgui.h>
 #include <imgui_internal.h>  // ImTrunc
+#include <mujoco/mujoco.h>
 
 namespace mujoco::studio {
 
@@ -252,4 +256,37 @@ const char* ThemeName(GuiTheme theme) {
   return "Dark";
 }
 
+const char* ThemeKey(GuiTheme theme) {
+  switch (theme) {
+    case GuiTheme::kLight:
+      return "light";
+    case GuiTheme::kDark:
+      return "dark";
+    case GuiTheme::kClassic:
+      return "classic";
+  }
+  return "dark";
+}
+
+std::optional<GuiTheme> ParseTheme(std::string_view key) {
+  if (key == "light") return GuiTheme::kLight;
+  if (key == "dark") return GuiTheme::kDark;
+  if (key == "classic") return GuiTheme::kClassic;
+  return std::nullopt;
+}
+
+ImVec4 LogLevelColor(mjtLogLevel level) {
+  const bool is_dark = ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x < 0.5f;
+  switch (level) {
+    case mjLOG_DEBUG:
+      return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+    case mjLOG_WARNING:
+      return is_dark ? ImVec4(1.0f, 0.8f, 0.2f, 1.0f) : ImVec4(0.7f, 0.45f, 0.0f, 1.0f);
+    case mjLOG_ERROR:
+      return is_dark ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : ImVec4(0.8f, 0.1f, 0.1f, 1.0f);
+    case mjLOG_INFO:
+    default:
+      return ImGui::GetStyleColorVec4(ImGuiCol_Text);
+  }
+}
 }  // namespace mujoco::studio

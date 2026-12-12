@@ -225,7 +225,7 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
         (nface && !scn->flexface)   ||
         (nface && !scn->flexnormal) ||
         (nface && !scn->flextexcoord)) {
-      mju_error("Could not allocate flex buffers");
+      mjERROR("could not allocate flex buffers");
     }
 
     // copy constant edge and vertex data
@@ -242,11 +242,7 @@ void mjv_makeScene(const mjModel* m, mjvScene* scn, int maxgeom) {
   }
 
   // set number of skins
-  if (m) {
-    scn->nskin = m->nskin;
-  } else {
-    scn->nskin = 0;
-  }
+  scn->nskin = m ? m->nskin : 0;
 
   // allocate skin data
   if (scn->nskin) {
@@ -364,7 +360,7 @@ void mjv_defaultFreeCamera(const mjModel* m, mjvCamera* cam) {
   cam->lookat[0]    = m->stat.center[0];
   cam->lookat[1]    = m->stat.center[1];
   cam->lookat[2]    = m->stat.center[2];
-  cam->distance     = 1.5 * m->stat.extent;
+  cam->distance     = 1.5f * m->stat.extent;
   cam->azimuth      = m->vis.global.azimuth;
   cam->elevation    = m->vis.global.elevation;
   cam->orthographic = m->vis.global.orthographic;
@@ -383,7 +379,7 @@ void mjv_defaultPerturb(mjvPerturb* pert) {
 
 
 // predefined line colors
-static const float _linergb[8][3] = {
+static const float linergb[8][3] = {
   {1.0, 0.3, 0.3},
   {0.1, 1.0, 0.1},
   {0.3, 0.3, 1.0},
@@ -436,9 +432,9 @@ void mjv_defaultFigure(mjvFigure* fig) {
   for (int n=0; n < mjMAXLINE; n++) {
     // predefined colors
     if (n < 8) {
-      fig->linergb[n][0] = _linergb[n][0];
-      fig->linergb[n][1] = _linergb[n][1];
-      fig->linergb[n][2] = _linergb[n][2];
+      fig->linergb[n][0] = linergb[n][0];
+      fig->linergb[n][1] = linergb[n][1];
+      fig->linergb[n][2] = linergb[n][2];
     }
 
     // automatically generated colors: Halton sequence
@@ -473,7 +469,6 @@ float mjv_rbound(const mjvGeom* geom) {
 
   case mjGEOM_BOX:
     return sqrtf(s[0]*s[0] + s[1]*s[1] + s[2]*s[2]);
-    break;
 
   default:  // not accurate for arrows, but they are not transparent
     return mjMAX(s[0], mjMAX(s[1], s[2]));

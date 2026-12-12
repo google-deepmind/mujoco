@@ -22,6 +22,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -33,6 +34,7 @@
 #include "src/engine/engine_derivative_fd.h"
 #include "src/engine/engine_forward.h"
 #include "src/engine/engine_io.h"
+#include "src/engine/engine_step.h"
 #include "src/engine/engine_util_blas.h"
 #include "src/engine/engine_util_sparse.h"
 #include "test/engine/flex_test_fixture.h"
@@ -3205,7 +3207,7 @@ TEST_F(DerivativeTest, FlexBendDerivativesRotated) {
           <pin id="0"/>
           <contact selfcollide="none" contype="0" conaffinity="0"/>
           <elasticity young="1e4" poisson="0.3" thickness="0.01"
-                      elastic2d="bend" damping="0"/>
+                      elastic2d="bend" damping="0.1"/>
         </flexcomp>
       </body>
       <flexcomp name="flat" type="grid" count="3 3 1" spacing="0.1 0.1 0.1"
@@ -3213,7 +3215,7 @@ TEST_F(DerivativeTest, FlexBendDerivativesRotated) {
         <pin id="0"/>
           <contact selfcollide="none" contype="0" conaffinity="0"/>
         <elasticity young="1e4" poisson="0.3" thickness="0.01"
-                    elastic2d="bend" damping="0"/>
+                    elastic2d="bend" damping="0.1"/>
       </flexcomp>
     </worldbody>
   </mujoco>
@@ -3227,25 +3229,20 @@ TEST_F(DerivativeTest, FlexBendDerivativesRotated) {
   ASSERT_EQ(model->nflex, 2);
   MjDataPtr data = MakeData(model);
 
-  // deform both flexes out of plane so the bending stencil carries real force
-  for (int i = 0; i < nv; i++) {
-    data->qpos[i] += 2e-3 * (mju_Halton(i, 2) - 0.5);
-  }
-  mj_forward(model.get(), data.get());
-
   std::vector<mjtNum> vec(nv), res(nv, 0);
   for (int i = 0; i < nv; i++) {
     vec[i] = mju_Halton(i, 3) - 0.5;
   }
-  mjd_flexBend_mul(model.get(), data.get(), res.data(), vec.data(), 1, 0);
-
   mjtNum eps = MjEps(1e-7, 1e-4);
+
+  // 1. At rest (dtheta = 0), Gauss-Newton stiffness mjd_flexBend_mul(1, 0)
+  //    equals the exact position Jacobian -d(qfrc_spring)/dq on both rot and
+  //    flat flexes.
+  mj_forward(model.get(), data.get());
+  mjd_flexBend_mul(model.get(), data.get(), res.data(), vec.data(), 1, 0);
   mjData* perturbed = mj_copyData(NULL, model.get(), data.get());
   mju_addToScl(perturbed->qpos, vec.data(), eps, nv);
   mj_forward(model.get(), perturbed);
-
-  // check each flex on its own: the unrotated one is the control that isolates
-  // the rotation
   for (int f = 0; f < model->nflex; f++) {
     SCOPED_TRACE(model->names + model->name_flexadr[f]);
     mjtNum max_err = 0, scale = 0;
@@ -3254,26 +3251,57 @@ TEST_F(DerivativeTest, FlexBendDerivativesRotated) {
       int adr = model->body_dofadr[body];
       for (int x = 0; x < model->body_dofnum[body]; x++) {
         mjtNum fd =
-            -(perturbed->qfrc_passive[adr + x] - data->qfrc_passive[adr + x]) /
+            -(perturbed->qfrc_spring[adr + x] - data->qfrc_spring[adr + x]) /
             eps;
         max_err = mju_max(max_err, mju_abs(res[adr + x] - fd));
         scale = mju_max(scale, mju_abs(fd));
       }
     }
-    // bending is linear in position, so the difference is exact up to roundoff
     EXPECT_GT(scale, 1e-3)
         << "test should exercise nontrivial bending stiffness";
     EXPECT_LT(max_err, MjTol(1e-4, 1e-2) * scale)
-        << "mjd_flexBend_mul is not the Jacobian of the flex bending force";
+        << "mjd_flexBend_mul is not the rest Jacobian of the bending force";
+  }
+
+  // 2. At a deformed configuration, the velocity derivative
+  //    mjd_flexBend_mul(0, 1) equals the exact damping Jacobian
+  //    -d(qfrc_damper)/dqvel on both rot and flat flexes.
+  for (int i = 0; i < nv; i++) {
+    data->qpos[i] += 2e-3 * (mju_Halton(i, 2) - 0.5);
+  }
+  mj_forward(model.get(), data.get());
+  mju_zero(res.data(), nv);
+  mjd_flexBend_mul(model.get(), data.get(), res.data(), vec.data(), 0, 1);
+  mj_copyData(perturbed, model.get(), data.get());
+  mju_addToScl(perturbed->qvel, vec.data(), eps, nv);
+  mj_forward(model.get(), perturbed);
+  for (int f = 0; f < model->nflex; f++) {
+    SCOPED_TRACE(model->names + model->name_flexadr[f]);
+    mjtNum max_err = 0, scale = 0;
+    for (int k = 0; k < model->flex_vertnum[f]; k++) {
+      int body = model->flex_vertbodyid[model->flex_vertadr[f] + k];
+      int adr = model->body_dofadr[body];
+      for (int x = 0; x < model->body_dofnum[body]; x++) {
+        mjtNum fd =
+            -(perturbed->qfrc_damper[adr + x] - data->qfrc_damper[adr + x]) /
+            eps;
+        max_err = mju_max(max_err, mju_abs(res[adr + x] - fd));
+        scale = mju_max(scale, mju_abs(fd));
+      }
+    }
+    EXPECT_GT(scale, 1e-4) << "test should exercise nontrivial bending damping";
+    EXPECT_LT(max_err, MjTol(1e-4, 1e-2) * scale)
+        << "mjd_flexBend_mul is not the velocity Jacobian of bending damping";
   }
   mj_deleteData(perturbed);
 }
 
-// A rest crease sharper than 90 degrees gives a negative bending stencil (cos
-// theta < 0 in the Cubic Shells energy). The solver metric keeps only the
-// convex stencils, so the bending operator and its assembly stay PSD, while the
-// passive force keeps every stencil.
-TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
+// A rest crease sharper than 90 degrees still has strictly positive
+// semidefinite area-weighted CR1 bending stiffness (unlike Cubic Shells, which
+// went negative past 90 degrees). Both the crease and flat flex carry PSD
+// bending in the solver metric and their matrix-free and assembled operators
+// agree.
+TEST_F(DerivativeTest, FlexBendMetricCreasePSD) {
   static const char* const kXml = R"(
   <mujoco>
     <option timestep="0.005" integrator="discrete" solver="CG"/>
@@ -3299,24 +3327,22 @@ TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
   MjDataPtr data = MakeData(model);
   mj_forward(model.get(), data.get());
 
-  // the interior edge's stencil: negative on the crease, positive on the flat
-  // flex
+  // rest forces vanish on both the sharp crease and the flat flex, and both
+  // carry positive-trace triangle bending stiffness matrices M_T
+  EXPECT_NEAR(mju_norm(data->qfrc_spring, nv), 0, MjTol(1e-12, 1e-6));
   for (int f = 0; f < 2; f++) {
     int interior = 0;
     for (int e = 0; e < model->flex_edgenum[f]; e++) {
       int adr = model->flex_edgeadr[f] + e;
-      if (model->flex_edgeflap[2 * adr + 1] < 0) continue;
-      const mjtNum* b =
-          model->flex_bending + model->flex_bendingadr[f] + 17 * e;
-      mjtNum trace = b[0] + b[5] + b[10] + b[15];
-      if (f == 0) {
-        EXPECT_LT(trace, 0);
-      } else {
-        EXPECT_GT(trace, 0);
-      }
-      interior++;
+      if (model->flex_edgeflap[2 * adr + 1] >= 0) interior++;
     }
     EXPECT_EQ(interior, 1);
+    const mjtNum* M = model->flex_bending + model->flex_bendingadr[f] +
+                      model->flex_edgenum[f];
+    for (int t = 0; t < model->flex_elemnum[f]; t++) {
+      mjtNum trace = M[6 * t + 0] + M[6 * t + 3] + M[6 * t + 5];
+      EXPECT_GT(trace, 0);
+    }
   }
 
   // dense bending operator
@@ -3331,7 +3357,7 @@ TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
     }
   }
 
-  // the crease's dofs carry no metric bending, the flat flex's do
+  // both the sharp crease and the flat flex carry nontrivial PSD bending
   auto dofs = [&](int f, int* first, int* last) {
     int b0 = model->flex_vertbodyid[model->flex_vertadr[f]];
     int b1 = model->flex_vertbodyid[model->flex_vertadr[f] +
@@ -3349,7 +3375,7 @@ TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
       if (i >= f0 && i < f1) flat = mju_max(flat, mju_abs(B[i * nv + j]));
     }
   }
-  EXPECT_EQ(crease, 0);
+  EXPECT_GT(crease, 0);
   EXPECT_GT(flat, 0);
 
   // PSD along any direction, and the assembly agrees
@@ -3386,7 +3412,7 @@ TEST_F(DerivativeTest, FlexBendMetricDropsConcaveStencils) {
   }
   EXPECT_GT(force, 0);
 
-  // stepping stays finite for both bending-only (efm0_L) and bending+stretching
+  // stepping stays finite for both bending-only and bending+stretching
   for (int step = 0; step < 10; step++) {
     mj_step(model.get(), data.get());
   }
@@ -4472,102 +4498,142 @@ TEST_F(DerivativeTest, FlexStiffAssembleInterp) {
   }
 }
 
-// verify shell-mode interpolated flex (flex_interp < 0, elastic2d="stretch")
-// derivatives and CSR assembly: mjd_flexInterp_mul matches finite differences
-// of qfrc_passive across rotations, is symmetric and PSD, includes the x-normal
-// faces (where k_elem[0] == 0), and matches mjd_flexStiff_assemble
+// verify shell-mode interpolated flex (flex_interp < 0, elastic2d="stretch",
+// "bend", and "both") derivatives and CSR assembly: mjd_flexStretch_mul and
+// mjd_flexBend_mul match finite differences of qfrc_passive across rotations,
+// are symmetric and PSD, and match mjd_flexStiff_assemble
 TEST_F(DerivativeTest, FlexInterpShellDerivatives) {
-  static const char* const kXml = R"(
-  <mujoco>
-    <option integrator="discrete"/>
-    <worldbody>
-      <flexcomp name="flex" type="grid" count="4 4 4" spacing="0.1 0.2 0.3"
-                cellcount="1 2 2" radius=".01" dim="3" mass="1" dof="trilinear">
-        <contact selfcollide="none" contype="0" conaffinity="0"/>
-        <elasticity young="1e4" poisson="0.3" damping="5"
-                    elastic2d="stretch" thickness="0.02"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
+  for (const char* elastic2d : {"stretch", "bend", "both"}) {
+    SCOPED_TRACE(elastic2d);
+    std::string xml = std::string(R"(
+    <mujoco>
+      <option integrator="discrete"/>
+      <worldbody>
+        <flexcomp name="flex" type="grid" count="4 4 4" spacing="0.1 0.2 0.3"
+                  cellcount="1 2 2" radius=".01" dim="3" mass="1" dof="trilinear">
+          <contact selfcollide="none" contype="0" conaffinity="0"/>
+          <elasticity young="1e4" poisson="0.3" damping="5"
+                      elastic2d=")") +
+                      elastic2d + R"(" thickness="0.02"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>
+    )";
 
-  char error[1024];
-  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
-  ASSERT_THAT(model.get(), NotNull()) << error;
-  EXPECT_EQ(model->flex_interp[0], -1);
-  ASSERT_EQ(mjd_flexInterpAssemblable(model.get()), 1);
-  int nv = model->nv;
-  MjDataPtr data = MakeData(model);
+    char error[1024];
+    MjModelPtr model = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    EXPECT_EQ(model->flex_interp[0], -1);
+    int nv = model->nv;
+    MjDataPtr data = MakeData(model);
 
-  for (mjtNum angle : {0.0, 0.5, mjPI / 2}) {
-    RotateFlexGrid(model.get(), data.get(), "flex", angle);
-    mj_forward(model.get(), data.get());
+    for (mjtNum angle : {0.0, 0.5, mjPI / 2}) {
+      RotateFlexGrid(model.get(), data.get(), "flex", angle);
+      mj_forward(model.get(), data.get());
 
-    // assemble dense K via mjd_flexInterp_mul (with damping=0, h=1)
-    mjtNum save_damping = model->flex_damping[0];
-    model->flex_damping[0] = 0;
-    std::vector<mjtNum> H(nv * nv, 0);
-    mulKD_dense(model.get(), data.get(), H.data(), nv, 1.0);
-    model->flex_damping[0] = save_damping;
-
-    std::vector<mjtNum> vec(nv), res(nv, 0);
-    for (int i = 0; i < nv; i++) {
-      vec[i] = mju_Halton(i, 2) - 0.5;
-    }
-    mju_mulMatVec(res.data(), H.data(), vec.data(), nv, nv);
-
-    // finite difference of mj_passive at zero velocity
-    mjtNum eps = MjEps(1e-6, 1e-3);
-    mjData* data_perturbed = mj_copyData(NULL, model.get(), data.get());
-    mju_addToScl(data_perturbed->qpos, vec.data(), eps, nv);
-    mj_forward(model.get(), data_perturbed);
-    for (int i = 0; i < nv; ++i) {
-      mjtNum fd =
-          -(data_perturbed->qfrc_passive[i] - data->qfrc_passive[i]) / eps;
-      EXPECT_THAT(res[i], MjNear(fd, 5e-3, 5.0))
-          << "shell stiffness mismatch at DOF " << i << " angle " << angle;
-    }
-    mj_deleteData(data_perturbed);
-
-    // interior nodes on x=0 (node 4) and x=max (node 13) only belong to faces 0
-    // and 1 (where k_elem[0] == 0); verify their diagonal blocks are nonzero
-    for (int node_idx : {4, 13}) {
-      int bid = model->flex_nodebodyid[model->flex_nodeadr[0] + node_idx];
-      int dadr = model->body_dofadr[bid];
-      mjtNum trace = H[(dadr + 0) * nv + (dadr + 0)] +
-                     H[(dadr + 1) * nv + (dadr + 1)] +
-                     H[(dadr + 2) * nv + (dadr + 2)];
-      EXPECT_GT(trace, 1.0) << "expected positive stiffness trace on x-face "
-                               "interior node "
-                            << node_idx;
-    }
-
-    // verify CSR assembly matches mjd_flexInterp_mul
-    std::vector<mjtNum> krot(model->nflexstiffness, 0);
-    mjd_flexInterp_cacheKrot(model.get(), data.get(), krot.data());
-    mjtNum s1 = 4e-6, s2 = 2e-3;
-    std::vector<int> rownnz(nv), rowadr(nv);
-    int nnz = mjd_flexStiff_assemble(
-        model.get(), data.get(), rownnz.data(), rowadr.data(), NULL, NULL, s1,
-        s2, /*flg_bend=*/0, /*flg_stretch=*/0, krot.data());
-    ASSERT_GT(nnz, 0);
-    std::vector<int> colind(nnz);
-    std::vector<mjtNum> val(nnz);
-    mjd_flexStiff_assemble(model.get(), data.get(), rownnz.data(),
-                           rowadr.data(), colind.data(), val.data(), s1, s2,
-                           /*flg_bend=*/0, /*flg_stretch=*/0, krot.data());
-
-    std::vector<mjtNum> res_op(nv, 0), res_csr(nv, 0);
-    mjd_flexInterp_mul(model.get(), data.get(), res_op.data(), vec.data(), -s1,
-                       -s2, krot.data());
-    for (int i = 0; i < nv; i++) {
-      mjtNum sum = 0;
-      for (int k = 0; k < rownnz[i]; k++) {
-        sum += val[rowadr[i] + k] * vec[colind[rowadr[i] + k]];
+      std::vector<mjtNum> vec(nv), res(nv, 0);
+      for (int i = 0; i < nv; i++) {
+        vec[i] = mju_Halton(i, 2) - 0.5;
       }
-      res_csr[i] = sum;
-      EXPECT_THAT(res_csr[i], MjNear(res_op[i], 1e-12, 2e-5))
-          << "shell CSR/operator mismatch at DOF " << i;
+
+      // operator apply (damping=0, s1=1, s2=0) matches -d(qfrc_passive)/dq
+      mjtNum save_damping = model->flex_damping[0];
+      model->flex_damping[0] = 0;
+      mjd_flexStretch_mul(model.get(), data.get(), res.data(), vec.data(), 1,
+                          0);
+      mjd_flexBend_mul(model.get(), data.get(), res.data(), vec.data(), 1, 0);
+      model->flex_damping[0] = save_damping;
+
+      // finite difference of mj_passive at zero velocity
+      mjtNum eps = MjEps(1e-6, 1e-3);
+      mjData* data_perturbed = mj_copyData(NULL, model.get(), data.get());
+      mju_addToScl(data_perturbed->qpos, vec.data(), eps, nv);
+      mj_forward(model.get(), data_perturbed);
+      for (int i = 0; i < nv; ++i) {
+        mjtNum fd =
+            -(data_perturbed->qfrc_passive[i] - data->qfrc_passive[i]) / eps;
+        EXPECT_THAT(res[i], MjNear(fd, 5e-3, 5.0))
+            << "shell stiffness mismatch at DOF " << i << " angle " << angle;
+      }
+      mj_deleteData(data_perturbed);
+
+      // verify CSR assembly matches mjd_flexBend_mul + mjd_flexStretch_mul,
+      // is symmetric, and is positive semidefinite
+      mjtNum s1 = 4e-6, s2 = 2e-3;
+      std::vector<int> rownnz(nv), rowadr(nv);
+      int nnz = mjd_flexStiff_assemble(model.get(), data.get(), rownnz.data(),
+                                       rowadr.data(), NULL, NULL, s1, s2,
+                                       /*flg_bend=*/1, /*flg_stretch=*/1, NULL);
+      ASSERT_GT(nnz, 0);
+      std::vector<int> colind(nnz);
+      std::vector<mjtNum> val(nnz);
+      mjd_flexStiff_assemble(model.get(), data.get(), rownnz.data(),
+                             rowadr.data(), colind.data(), val.data(), s1, s2,
+                             /*flg_bend=*/1, /*flg_stretch=*/1, NULL);
+
+      std::vector<mjtNum> dense(nv * nv, 0);
+      mjtNum max_diag = 0;
+      for (int i = 0; i < nv; i++) {
+        for (int k = 0; k < rownnz[i]; k++) {
+          int j = colind[rowadr[i] + k];
+          dense[i * nv + j] += val[rowadr[i] + k];
+        }
+        max_diag = mju_max(max_diag, mju_abs(dense[i * nv + i]));
+      }
+      ASSERT_GT(max_diag, 0);
+      for (int i = 0; i < nv; i++) {
+        for (int j = i + 1; j < nv; j++) {
+          EXPECT_THAT(dense[i * nv + j], MjNear(dense[j * nv + i], 1e-10, 1e-5))
+              << "shell CSR asymmetry at (" << i << ", " << j << ") angle "
+              << angle;
+        }
+      }
+      std::vector<mjtNum> chol = dense;
+      mjtNum shift = MjEps(1e-10, 1e-4) * max_diag;
+      for (int i = 0; i < nv; i++) {
+        chol[i * nv + i] += shift;
+      }
+      EXPECT_EQ(mju_cholFactor(chol.data(), nv, 0), nv)
+          << "shell CSR matrix not PSD at angle " << angle;
+
+      std::vector<mjtNum> res_op(nv, 0), res_csr(nv, 0);
+      mjd_flexBend_mul(model.get(), data.get(), res_op.data(), vec.data(), s1,
+                       s2);
+      mjd_flexStretch_mul(model.get(), data.get(), res_op.data(), vec.data(),
+                          s1, s2);
+      for (int i = 0; i < nv; i++) {
+        mjtNum sum = 0;
+        for (int k = 0; k < rownnz[i]; k++) {
+          sum += val[rowadr[i] + k] * vec[colind[rowadr[i] + k]];
+        }
+        res_csr[i] = sum;
+        EXPECT_THAT(res_csr[i], MjNear(res_op[i], 1e-12, 2e-5))
+            << "shell CSR/operator mismatch at DOF " << i;
+      }
+
+      // finite difference of damping derivative -d(qfrc_damper)/dv
+      // (use small velocity for stretch/both since Kharevych Rayleigh damping
+      // has an O(h*|v|/L) quadratic term; bend damping is strictly linear)
+      mjtNum vel_scale = (std::string(elastic2d) == "bend") ? 0.2 : 1e-4;
+      for (int i = 0; i < nv; i++) {
+        data->qvel[i] = vel_scale * (mju_Halton(i, 3) - 0.5);
+      }
+      mj_forward(model.get(), data.get());
+      std::vector<mjtNum> res_damp(nv, 0);
+      mjd_flexStretch_mul(model.get(), data.get(), res_damp.data(), vec.data(),
+                          0, 1);
+      mjd_flexBend_mul(model.get(), data.get(), res_damp.data(), vec.data(), 0,
+                       1);
+      mjData* data_vel = mj_copyData(NULL, model.get(), data.get());
+      mju_addToScl(data_vel->qvel, vec.data(), eps, nv);
+      mj_forward(model.get(), data_vel);
+      for (int i = 0; i < nv; i++) {
+        mjtNum fd = -(data_vel->qfrc_damper[i] - data->qfrc_damper[i]) / eps;
+        EXPECT_THAT(res_damp[i], MjNear(fd, 5e-3, 5.0))
+            << "shell damping mismatch at DOF " << i << " angle " << angle;
+      }
+      mj_deleteData(data_vel);
+      mju_zero(data->qvel, nv);
     }
   }
 }
@@ -5336,6 +5402,894 @@ TEST_F(DerivativeTest, EffMetricPositiveSemidefinite) {
     }
     EXPECT_EQ(mju_cholFactor(S.data(), nv, 0.5 * eps), nv);
   }
+}
+
+// Verify single-pass simple assembly (efm_K via mjd_flexStiff_assembleGenArena)
+// matches two-pass mjd_flexStiff_assemble bit-for-bit and reproduces the
+// matrix-free operators when participating bodies have mixed identity and
+// rotated frames (all_eye == 0, mixed slot_eye).
+TEST_F(DerivativeTest, FlexStiffAssembleSimpleRotatedAndSinglePass) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002" solver="CG"/>
+    <worldbody>
+      <flexcomp name="cloth_eye" type="grid" count="3 3 1" spacing="0.1 0.1 1"
+                radius="0.005" dim="2" mass="0.1" pos="-0.4 0 0.5">
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <elasticity young="5e3" poisson="0.3" thickness="0.01" damping="0.02"
+                    elastic2d="both"/>
+      </flexcomp>
+      <body name="rot_frame" pos="0.4 0 0.5" euler="25 -40 15">
+        <flexcomp name="cloth_rot" type="grid" count="3 3 1" spacing="0.1 0.1 1"
+                  radius="0.005" dim="2" mass="0.1">
+          <contact selfcollide="none" contype="0" conaffinity="0"/>
+          <elasticity young="4e3" poisson="0.25" thickness="0.01" damping="0.01"
+                      elastic2d="both"/>
+        </flexcomp>
+      </body>
+      <body name="rod_frame" pos="0 0.4 0.5" euler="-30 20 50">
+        <flexcomp name="rod_rot" type="grid" count="5 1 1" spacing="0.1 0.1 0.1"
+                  radius="0.005" dim="1" mass="0.1">
+          <contact selfcollide="none" contype="0" conaffinity="0"/>
+          <elasticity young="1e4" poisson="0.3" damping="0.01"/>
+        </flexcomp>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024] = {0};
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  int nv = model->nv;
+  MjDataPtr data = MakeData(model);
+  for (int i = 0; i < nv; i++) {
+    data->qpos[i] += 0.015 * (mju_Halton(i + 1, 2) - 0.5);
+  }
+  mj_forward(model.get(), data.get());
+  ASSERT_GT(data->nefmK, 0);
+  ASSERT_EQ(data->efm_active, 1);
+
+  mjtNum h = model->opt.timestep;
+  mjtNum s1 = h * h, s2 = h;
+  std::vector<int> rownnz(nv), rowadr(nv);
+  int nnz = mjd_flexStiff_assemble(model.get(), data.get(), rownnz.data(),
+                                   rowadr.data(), nullptr, nullptr, s1, s2,
+                                   /*flg_bend=*/1, /*flg_stretch=*/1, nullptr);
+  ASSERT_EQ(nnz, data->nefmK);
+  std::vector<int> colind(nnz);
+  std::vector<mjtNum> val(nnz);
+  mjd_flexStiff_assemble(model.get(), data.get(), rownnz.data(), rowadr.data(),
+                         colind.data(), val.data(), s1, s2, /*flg_bend=*/1,
+                         /*flg_stretch=*/1, nullptr);
+
+  for (int i = 0; i < nv; i++) {
+    EXPECT_EQ(data->efm_K_rownnz[i], rownnz[i]) << "row " << i;
+    EXPECT_EQ(data->efm_K_rowadr[i], rowadr[i]) << "row " << i;
+  }
+  for (int k = 0; k < nnz; k++) {
+    EXPECT_EQ(data->efm_K_colind[k], colind[k]) << "col " << k;
+    EXPECT_EQ(data->efm_K_val[k], val[k]) << "val " << k;
+  }
+
+  // CSR product must match matrix-free operators on rotated + identity frames.
+  std::vector<mjtNum> vec(nv), res_op(nv, 0), res_csr(nv, 0);
+  for (int i = 0; i < nv; i++) {
+    vec[i] = mju_Halton(i + 1, 3) - 0.5;
+  }
+  mjd_flexBend_mul(model.get(), data.get(), res_op.data(), vec.data(), s1, s2);
+  mjd_flexStretch_mul(model.get(), data.get(), res_op.data(), vec.data(), s1,
+                      s2);
+  mjtNum norm = 0;
+  for (int i = 0; i < nv; i++) {
+    mjtNum sum = 0;
+    for (int k = 0; k < rownnz[i]; k++) {
+      sum += val[rowadr[i] + k] * vec[colind[rowadr[i] + k]];
+    }
+    res_csr[i] = sum;
+    norm = mju_max(norm, mju_abs(res_op[i]));
+  }
+  ASSERT_GT(norm, 0);
+  mjtNum tol = MjTol(1e-11, 1e-4) * norm;
+  for (int i = 0; i < nv; i++) {
+    EXPECT_NEAR(res_csr[i], res_op[i], tol) << "dof " << i;
+  }
+}
+
+// Verify mjd_flexInterp_cacheKrot, mjd_flexInterp_mul (fast path with rotated
+// node frames and fixed/pinned nodes), and flexStiffAssembleSimple /
+// flexStiffAssembleGeneral (articulated trilinear flex) agree closely.
+TEST_F(DerivativeTest, FlexInterpKrotAndGeneralAssembleParity) {
+  // Part 1: rotated trilinear grid with pinned nodes (dofnum == 0, !all_eye).
+  static constexpr char kSimpleXml[] = R"(
+  <mujoco>
+    <option timestep="0.005" integrator="discrete" solver="CG"/>
+    <worldbody>
+      <flexcomp name="rot_grid" type="grid" count="2 2 2"
+                spacing="0.1 0.1 0.1" euler="90 30 0" dim="3"
+                dof="trilinear" mass="1">
+        <pin id="0 1"/>
+        <elasticity young="1e3" poisson="0.2" damping="0.02"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m_fast = LoadModelFromString(kSimpleXml, error, sizeof(error));
+  ASSERT_THAT(m_fast.get(), NotNull()) << error;
+  MjModelPtr m_gen = LoadModelFromString(kSimpleXml, error, sizeof(error));
+  ASSERT_THAT(m_gen.get(), NotNull()) << error;
+  for (int b = 1; b < m_gen->nbody; b++) {
+    m_gen->body_simple[b] = 0;
+  }
+  ASSERT_EQ(mjd_flexInterpAssemblable(m_fast.get()), 1);
+
+  int nv = m_fast->nv;
+  MjDataPtr d_fast = MakeData(m_fast);
+  MjDataPtr d_gen = MakeData(m_gen);
+  for (int i = 0; i < m_fast->nq; i++) {
+    mjtNum delta = 0.015 * (mju_Halton(i + 1, 2) - 0.5);
+    d_fast->qpos[i] += delta;
+    d_gen->qpos[i] += delta;
+  }
+  mj_forward(m_fast.get(), d_fast.get());
+  mj_forward(m_gen.get(), d_gen.get());
+
+  std::vector<mjtNum> krot(m_fast->nflexstiffness, 0);
+  mjd_flexInterp_cacheKrot(m_fast.get(), d_fast.get(), krot.data());
+
+  mjtNum h = m_fast->opt.timestep;
+  mjtNum s1 = h * h, s2 = h;
+  std::vector<mjtNum> vec(nv), res_cached(nv, 0), res_uncached(nv, 0),
+      res_gen(nv, 0), res_csr(nv, 0);
+  for (int i = 0; i < nv; i++) {
+    vec[i] = mju_Halton(i + 1, 3) - 0.5;
+  }
+  mjd_flexInterp_mul(m_fast.get(), d_fast.get(), res_cached.data(), vec.data(),
+                     -s1, -s2, krot.data());
+  mjd_flexInterp_mul(m_fast.get(), d_fast.get(), res_uncached.data(),
+                     vec.data(), -s1, -s2, nullptr);
+  mjd_flexInterp_mul(m_gen.get(), d_gen.get(), res_gen.data(), vec.data(), -s1,
+                     -s2, krot.data());
+
+  std::vector<int> rownnz(nv), rowadr(nv);
+  int nnz = mjd_flexStiff_assemble(m_fast.get(), d_fast.get(), rownnz.data(),
+                                   rowadr.data(), nullptr, nullptr, s1, s2, 1,
+                                   1, krot.data());
+  ASSERT_GT(nnz, 0);
+  std::vector<int> colind(nnz);
+  std::vector<mjtNum> val(nnz);
+  mjd_flexStiff_assemble(m_fast.get(), d_fast.get(), rownnz.data(),
+                         rowadr.data(), colind.data(), val.data(), s1, s2, 1, 1,
+                         krot.data());
+  for (int r = 0; r < nv; r++) {
+    mjtNum sum = 0;
+    for (int k = 0; k < rownnz[r]; k++) {
+      sum += val[rowadr[r] + k] * vec[colind[rowadr[r] + k]];
+    }
+    res_csr[r] = sum;
+  }
+
+  mjtNum scale = mju_norm(res_gen.data(), nv) / mju_sqrt((mjtNum)nv) + 1;
+  EXPECT_THAT(res_cached,
+              Pointwise(MjNear(1e-12 * scale, 1e-4 * scale), res_uncached));
+  EXPECT_THAT(res_cached,
+              Pointwise(MjNear(1e-12 * scale, 1e-4 * scale), res_gen));
+  EXPECT_THAT(res_csr, Pointwise(MjNear(1e-12 * scale, 1e-4 * scale), res_gen));
+
+  // Part 2: articulated trilinear flex with non-contiguous CSR rows
+  // (free body interleaved between two articulated fingers).
+  static constexpr char kArtXml[] = R"(
+  <mujoco>
+    <option timestep="0.005" integrator="discrete" solver="Newton"/>
+    <worldbody>
+      <body name="base" pos="0 0 0.5">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom type="box" size="0.05 0.05 0.05" mass="1"/>
+        <body name="finger1" pos="0.1 0 0">
+          <joint type="slide" axis="1 0 0"/>
+          <geom type="box" size="0.02 0.02 0.02" mass="0.5"/>
+          <flexcomp name="f1" type="grid" count="2 2 2" spacing="0.08 0.08 0.08"
+                    euler="0 45 0" dim="3" dof="trilinear" mass="0.5">
+            <pin id="0 1 2 3"/>
+            <elasticity young="1e3" poisson="0.2" damping="0.05"/>
+          </flexcomp>
+        </body>
+        <body name="mid_rigid" pos="0 0.2 0">
+          <joint type="slide" axis="0 0 1"/>
+          <geom type="sphere" size="0.02" mass="0.2"/>
+        </body>
+        <body name="finger2" pos="-0.1 0 0">
+          <joint type="slide" axis="-1 0 0"/>
+          <geom type="box" size="0.02 0.02 0.02" mass="0.5"/>
+          <flexcomp name="f2" type="grid" count="2 2 2" spacing="0.08 0.08 0.08"
+                    euler="0 -45 0" dim="3" dof="trilinear" mass="0.5">
+            <pin id="4 5 6 7"/>
+            <elasticity young="1e3" poisson="0.2" damping="0.05"/>
+          </flexcomp>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m_art = LoadModelFromString(kArtXml, error, sizeof(error));
+  ASSERT_THAT(m_art.get(), NotNull()) << error;
+  ASSERT_EQ(mjd_flexInterpAssemblable(m_art.get()), 0);
+  int nva = m_art->nv;
+  MjDataPtr d_art = MakeData(m_art);
+  for (int i = 0; i < m_art->nq; i++) {
+    d_art->qpos[i] += 0.02 * (mju_Halton(i + 1, 2) - 0.5);
+  }
+  mj_forward(m_art.get(), d_art.get());
+  ASSERT_GT(d_art->nefmK, 0);
+
+  std::vector<mjtNum> krot_a(m_art->nflexstiffness, 0);
+  mjd_flexInterp_cacheKrot(m_art.get(), d_art.get(), krot_a.data());
+  std::vector<mjtNum> vec_a(nva), res_op_a(nva, 0), res_csr_a(nva, 0);
+  for (int i = 0; i < nva; i++) {
+    vec_a[i] = mju_Halton(i + 1, 5) - 0.5;
+  }
+  mjd_flexInterp_mul(m_art.get(), d_art.get(), res_op_a.data(), vec_a.data(),
+                     -s1, -s2, krot_a.data());
+  for (int r = 0; r < nva; r++) {
+    mjtNum sum = 0;
+    for (int k = 0; k < d_art->efm_K_rownnz[r]; k++) {
+      int adr = d_art->efm_K_rowadr[r] + k;
+      sum += d_art->efm_K_val[adr] * vec_a[d_art->efm_K_colind[adr]];
+    }
+    res_csr_a[r] = sum;
+  }
+  mjtNum scale_a = mju_norm(res_op_a.data(), nva) / mju_sqrt((mjtNum)nva) + 1;
+  EXPECT_THAT(res_csr_a,
+              Pointwise(MjNear(1e-12 * scale_a, 1e-4 * scale_a), res_op_a));
+
+  // Part 3: unrotated body_simple == 2 nodes (d->xmat == I_3) with permuted
+  // and negated slide axes (Z, -Y, -X); verify simple CSR assembly matches
+  // mjd_flexInterp_mul and general path.
+  static constexpr char kPermXml[] = R"(
+  <mujoco>
+    <option timestep="0.005" integrator="discrete" solver="CG"/>
+    <worldbody>
+      <flexcomp name="perm_grid" type="grid" count="2 2 2"
+                spacing="0.1 0.1 0.1" dim="3" dof="trilinear" mass="1">
+        <pin id="0"/>
+        <elasticity young="1e3" poisson="0.2" damping="0.02"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m_pfast = LoadModelFromString(kPermXml, error, sizeof(error));
+  ASSERT_THAT(m_pfast.get(), NotNull()) << error;
+  MjModelPtr m_pgen = LoadModelFromString(kPermXml, error, sizeof(error));
+  ASSERT_THAT(m_pgen.get(), NotNull()) << error;
+  const mjtNum perm_axes[9] = {0, 0, 1, 0, -1, 0, -1, 0, 0};
+  for (int b = 1; b < m_pfast->nbody; b++) {
+    if (m_pfast->body_dofnum[b] == 3) {
+      ASSERT_EQ(m_pfast->body_simple[b], 2);
+      int jadr = m_pfast->body_jntadr[b];
+      mju_copy(m_pfast->jnt_axis + 3 * jadr, perm_axes, 9);
+      mju_copy(m_pgen->jnt_axis + 3 * jadr, perm_axes, 9);
+    }
+    m_pgen->body_simple[b] = 0;
+  }
+  ASSERT_EQ(mjd_flexInterpAssemblable(m_pfast.get()), 1);
+
+  int nvp = m_pfast->nv;
+  MjDataPtr d_pfast = MakeData(m_pfast);
+  MjDataPtr d_pgen = MakeData(m_pgen);
+  for (int i = 0; i < m_pfast->nq; i++) {
+    mjtNum delta = static_cast<mjtNum>(0.015) * (mju_Halton(i + 1, 2) - 0.5);
+    d_pfast->qpos[i] += delta;
+    d_pgen->qpos[i] += delta;
+  }
+  mj_forward(m_pfast.get(), d_pfast.get());
+  mj_forward(m_pgen.get(), d_pgen.get());
+
+  std::vector<mjtNum> krot_p(m_pfast->nflexstiffness, 0);
+  mjd_flexInterp_cacheKrot(m_pfast.get(), d_pfast.get(), krot_p.data());
+  std::vector<mjtNum> vec_p(nvp), res_pfast(nvp, 0), res_pgen(nvp, 0),
+      res_pcsr(nvp, 0);
+  for (int i = 0; i < nvp; i++) {
+    vec_p[i] = mju_Halton(i + 1, 3) - 0.5;
+  }
+  mjd_flexInterp_mul(m_pfast.get(), d_pfast.get(), res_pfast.data(),
+                     vec_p.data(), -s1, -s2, krot_p.data());
+  mjd_flexInterp_mul(m_pgen.get(), d_pgen.get(), res_pgen.data(), vec_p.data(),
+                     -s1, -s2, krot_p.data());
+
+  std::vector<int> p_rownnz(nvp), p_rowadr(nvp);
+  int p_nnz = mjd_flexStiff_assemble(m_pfast.get(), d_pfast.get(),
+                                     p_rownnz.data(), p_rowadr.data(), nullptr,
+                                     nullptr, s1, s2, 1, 1, krot_p.data());
+  ASSERT_GT(p_nnz, 0);
+  std::vector<int> p_colind(p_nnz);
+  std::vector<mjtNum> p_val(p_nnz);
+  mjd_flexStiff_assemble(m_pfast.get(), d_pfast.get(), p_rownnz.data(),
+                         p_rowadr.data(), p_colind.data(), p_val.data(), s1, s2,
+                         1, 1, krot_p.data());
+  for (int r = 0; r < nvp; r++) {
+    mjtNum sum = 0;
+    for (int k = 0; k < p_rownnz[r]; k++) {
+      sum += p_val[p_rowadr[r] + k] * vec_p[p_colind[p_rowadr[r] + k]];
+    }
+    res_pcsr[r] = sum;
+  }
+  mjtNum scale_p = mju_norm(res_pgen.data(), nvp) / mju_sqrt((mjtNum)nvp) + 1;
+  EXPECT_THAT(res_pfast,
+              Pointwise(MjNear(1e-12 * scale_p, 1e-4 * scale_p), res_pgen));
+  EXPECT_THAT(res_pcsr,
+              Pointwise(MjNear(1e-12 * scale_p, 1e-4 * scale_p), res_pgen));
+}
+
+// cross-branch velocity-derivative terms are excluded from qDeriv (no diagonal
+// or in-branch entries), while raw finite differences retain their true partial
+TEST_F(DerivativeTest, CrossBranchVelocityDerivExcluded) {
+  auto check_zero_qderiv = [](const char* xml, const char* label,
+                              mjtNum qvel_init = 0.0, bool set_ctrl = false) {
+    char error[1024] = "";
+    MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << label << ": " << error;
+    mjModel* m = model.get();
+    MjDataPtr data = MakeData(model);
+    mjData* d = data.get();
+    for (int i = 0; i < m->nv; i++) {
+      d->qvel[i] = qvel_init * (i % 2 == 0 ? 1.0 : -0.7);
+    }
+    if (set_ctrl && m->nu > 0) {
+      for (int i = 0; i < m->nu; i++) {
+        d->ctrl[i] = 0.5;
+      }
+      for (int i = 0; i < m->na; i++) {
+        d->act[i] = 0.5;
+      }
+    }
+    for (mjtJacobian sparsity : {mjJAC_DENSE, mjJAC_SPARSE}) {
+      m->opt.jacobian = sparsity;
+      mj_forward(m, d);
+      for (int flg_bias : {0, 1}) {
+        mjd_smooth_vel(m, d, flg_bias);
+        for (int k = 0; k < m->nD; k++) {
+          EXPECT_EQ(d->qDeriv[k], 0)
+              << label << " flg_bias=" << flg_bias << " k=" << k;
+        }
+      }
+      mju_zero(d->qDeriv, m->nD);
+      mjd_smooth_velFD(m, d, MjEps(1e-6, 1e-3));
+      EXPECT_GT(mju_norm(d->qDeriv, m->nD), 1e-3) << label;
+    }
+  };
+
+  // spatial tendon linear damping across two trees
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial damping="25">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )",
+                    "spatial_damping");
+
+  // fixed tendon damping spanning sibling branches under a shared parent
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint name="p" type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <body pos="0 0.2 0">
+          <joint name="l" type="slide" axis="1 0 0"/>
+          <geom size=".05" mass="1"/>
+        </body>
+        <body pos="0 -0.2 0">
+          <joint name="r" type="slide" axis="1 0 0"/>
+          <geom size=".05" mass="1"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed damping="40">
+        <joint joint="p" coef="1"/>
+        <joint joint="l" coef="1"/>
+        <joint joint="r" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>
+  )",
+                    "fixed_shared_parent");
+
+  // spatial tendon polynomial damping (dampingpoly, linear damping = 0)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial damping="0 10 5">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )",
+                    "dampingpoly", 1.0);
+
+  // folded actuator damping (mj_actuatorDamping on tendon)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="t" damping="20"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "folded_actuator_damping");
+
+  // pull-only cable (springlength="0 L", taut)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="200" damping="30" springlength="0 0.5">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )",
+                    "cable_taut", 0.5);
+
+  // affine bias_vel + affine gain_vel tendon actuators
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <general tendon="t" biastype="affine" biasprm="0 0 -15"/>
+      <general tendon="t" gaintype="affine" gainprm="0 0 -12"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "affine_tendon", 0.0, true);
+
+  // muscle actuator on cross-branch tendon
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <muscle tendon="t" lengthrange="0.5 1.5" force="200"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "muscle_tendon", 0.2, true);
+
+  // dcmotor (stateless and stateful with actearly) on cross-branch tendon
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <dcmotor tendon="t" motorconst="2" resistance="0.5"/>
+      <dcmotor tendon="t" motorconst="2" resistance="0.5" inductance="0 0.001"
+               input="pos vel" controller="10 0 5"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "dcmotor_tendon", 0.3, true);
+
+  // slidercrank across two independent trees
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="crank"/>
+      </body>
+      <body pos="0 0 1">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+        <site name="slider"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <general cranksite="crank" slidersite="slider" cranklength="1.5"
+               biastype="affine" biasprm="0 0 -15"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "slidercrank", 0.2);
+
+  // site+refsite across two sibling branches (incl. orthogonal zero moment)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="0 1 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <general site="s0" refsite="s1" gear="1 0 0 0 0 0"
+               biastype="affine" biasprm="0 0 -20"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "site_refsite_orthogonal");
+
+  // SO3 orientation with refsite across two branches
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <body pos="1 0 0">
+        <joint axis="0 0 1"/>
+        <geom size=".05" mass="1"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <orientation site="s0" refsite="s1" kp="10" kv="5"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "so3_refsite");
+
+  // body adhesion contact between two separate trees (excluded)
+  check_zero_qderiv(R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body name="b0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+      <body name="b1" pos="0 0 0.19">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size="0.1" mass="1"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <general body="b0" biastype="affine" biasprm="0 0 -10"/>
+    </actuator>
+  </mujoco>
+  )",
+                    "body_adhesion_two_trees", 0.1);
+
+  // Verify body adhesion against world (ground plane) stays INCLUDED (single
+  // chain)
+  {
+    static constexpr char kGroundAdhesion[] = R"(
+    <mujoco>
+      <option gravity="0 0 0"/>
+      <worldbody>
+        <geom type="plane" size="1 1 0.1"/>
+        <body name="b0" pos="0 0 0.09">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size="0.1" mass="1"/>
+        </body>
+        <body name="other" pos="5 0 1">
+          <joint type="slide" axis="0 0 1"/>
+          <geom size="0.1" mass="1"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <general body="b0" biastype="affine" biasprm="0 0 -10"/>
+      </actuator>
+    </mujoco>
+    )";
+    char error[1024] = "";
+    MjModelPtr model =
+        LoadModelFromString(kGroundAdhesion, error, sizeof(error));
+    ASSERT_THAT(model.get(), NotNull()) << error;
+    MjDataPtr data = MakeData(model);
+    mj_forward(model.get(), data.get());
+    ASSERT_GT(data->ncon, 0);
+    mjd_smooth_vel(model.get(), data.get(), /*flg_bias=*/0);
+    EXPECT_NEAR(data->qDeriv[model->D_rowadr[0] + model->D_diag[0]], -10,
+                MjTol(1e-12, 1e-5));
+    EXPECT_EQ(data->qDeriv[model->D_rowadr[1] + model->D_diag[1]], 0);
+  }
+}
+
+// spatial tendon whose Jacobian crosses zero stays structurally excluded
+TEST_F(DerivativeTest, CrossBranchStructuralZeroCrossing) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="0 1 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t" damping="20">
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+
+  for (mjtNum y : {mjtNum(-0.1), mjtNum(0.0), mjtNum(0.1)}) {
+    d->qpos[0] = 0;
+    d->qpos[1] = y;
+    mj_forward(m, d);
+    if (y == 0) {
+      // second DOF Jacobian is exactly zero, yet tendon remains excluded
+      ASSERT_EQ(d->ten_J[1], 0);
+    }
+    mjd_smooth_vel(m, d, /*flg_bias=*/0);
+    for (int k = 0; k < m->nD; k++) {
+      EXPECT_EQ(d->qDeriv[k], 0) << "y=" << y << " k=" << k;
+    }
+  }
+}
+
+// partially sleeping cross-branch tendon stays excluded (no implicit/explicit
+// flip)
+TEST_F(DerivativeTest, CrossBranchPartialSleepExcluded) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body sleep="allowed">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="a"/>
+      </body>
+      <body pos="1 0 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1"/>
+        <site name="b"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial>
+        <site site="a"/>
+        <site site="b"/>
+      </spatial>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+  // mutate damping after compile to exercise sleep_filter when one tree sleeps
+  m->tendon_damping[0] = 20;
+  d->qvel[0] = 0.5;
+  mj_forward(m, d);
+  ASSERT_TRUE(d->tree_awake[0]);
+  ASSERT_FALSE(d->tree_awake[1]);
+  mjd_smooth_vel(m, d, /*flg_bias=*/0);
+  // mjd_smooth_vel zeroes only awake rows under sleep_filter; inspect awake
+  // rows so the sleeping row remains uninitialized under MSan
+  for (int i = 0; i < d->nv_awake; i++) {
+    int dof = d->dof_awake_ind[i];
+    int rowadr = m->D_rowadr[dof];
+    int rownnz = m->D_rownnz[dof];
+    for (int k = 0; k < rownnz; k++) {
+      EXPECT_EQ(d->qDeriv[rowadr + k], 0) << "dof=" << dof << " k=" << k;
+    }
+  }
+  // also verify the sleeping row is left untouched (neither zeroed nor written)
+  int sleep_adr = m->D_rowadr[1] + m->D_diag[1];
+  constexpr mjtNum kSentinel = 42;
+  d->qDeriv[sleep_adr] = kSentinel;
+  mjd_smooth_vel(m, d, /*flg_bias=*/0);
+  EXPECT_EQ(d->qDeriv[m->D_rowadr[0] + m->D_diag[0]], 0);
+  EXPECT_EQ(d->qDeriv[sleep_adr], kSentinel);
+}
+
+// single-chain tendons and actuators match raw finite-difference velocity
+// derivatives
+TEST_F(DerivativeTest, SingleChainTermsMatchFD) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <site name="anchor"/>
+      <body pos="0.2 0 0">
+        <joint name="j0" axis="0 1 0"/>
+        <geom type="capsule" fromto="0 0 0 0.4 0 0" size=".03" mass="1"/>
+        <site name="s0" pos="0.2 0 0"/>
+        <body pos="0.4 0 0">
+          <joint name="j1" axis="0 1 0"/>
+          <geom type="capsule" fromto="0 0 0 0.4 0 0" size=".03" mass="1"/>
+          <site name="s1" pos="0.3 0 0.1"/>
+        </body>
+      </body>
+      <body pos="0 1 0">
+        <freejoint/>
+        <geom size=".1" mass="1"/>
+        <site name="fs" pos="0.05 0 0"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="tfix" damping="3">
+        <joint joint="j0" coef="0.5"/>
+        <joint joint="j1" coef="-0.8"/>
+      </fixed>
+      <spatial name="tspat" damping="2" stiffness="10">
+        <site site="anchor"/>
+        <site site="s0"/>
+        <site site="s1"/>
+      </spatial>
+      <spatial name="tfree" damping="4">
+        <site site="anchor"/>
+        <site site="fs"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <general tendon="tfix" biastype="affine" biasprm="0 0 -5"/>
+      <general site="s1" refsite="s0" gear="1 0 0 0 0 0"
+               biastype="affine" biasprm="0 0 -2"/>
+      <orientation site="s1" refsite="s0" kp="5" kv="1.5"/>
+      <dcmotor tendon="tspat" motorconst="1.5" resistance="0.8"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024] = "";
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+  d->qpos[0] = 0.4;
+  d->qpos[1] = -0.3;
+  d->qvel[0] = 0.2;
+  d->qvel[1] = -0.4;
+  d->qvel[2] = 0.1;
+  d->qvel[5] = 0.3;
+  mj_forward(m, d);
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  vector<mjtNum> analytic = AsVector(d->qDeriv, m->nD);
+  EXPECT_GT(mju_norm(analytic.data(), m->nD), 1.0);
+
+  mju_zero(d->qDeriv, m->nD);
+  mjd_smooth_velFD(m, d, MjEps(1e-6, 1e-3));
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-7, 3e-3), analytic));
 }
 
 }  // namespace

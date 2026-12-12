@@ -78,7 +78,10 @@ void RescaleDock(float ratio);
 //
 // Returns the size and position of the remaining workspace area which can then
 // be used to place additional elements (e.g. floating charts).
-ImVec4 ConfigureDockingLayout(bool show_toolbar = true, bool show_status_bar = false);
+// Reserves `status_bar_height` logical pixels below the dockspace (0 when no
+// status bar is shown). Creating and positioning the "StatusBar" window is
+// owned by BeginStatusBarWindow().
+ImVec4 ConfigureDockingLayout(bool show_toolbar = true, float status_bar_height = 0.0f);
 
 // logarithmically spaced real-time slow-down coefficients (percent)
 // clang-format off

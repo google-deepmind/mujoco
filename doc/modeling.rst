@@ -633,19 +633,18 @@ general guidelines and observations:
    with large mass ratios or other model properties causing poor conditioning, PGS convergence tends to be rather slow.
    Keep in mind that PGS performs sequential updates, and therefore breaks symmetry in systems where the physics should
    be symmetric. In contrast, CG and Newton perform parallel updates and preserve symmetry.
--  The NoSlip solver is a modified PGS solver. It is executed as a post-processing step after the main solver (which can
-   be Newton, CG or PGS). The main solver updates all unknowns. In contrast, the NoSlip solver updates only the
-   constraint forces in friction dimensions, and ignores constraint regularization. This has the effect of suppressing
-   the drift or slip caused by the soft-constraint model. However, this cascade of optimization steps is no longer
-   solving a well-defined optimization problem (or any other problem); instead it is just an adhoc mechanism. While it
-   usually does its job, we have seen some instabilities in models with more complex interactions among multiple
-   contacts.
+-  The default NoSlip solver is a modified PGS solver executed as a post-processing step after the main solver (Newton,
+   CG, or PGS). It updates only the constraint forces in friction dimensions with regularization disabled, which
+   suppresses soft-constraint drift but is an ad-hoc cascade that can occasionally cause instabilities in complex
+   multi-contact models. With Newton or CG, the :ref:`primalnoslip<option-flag-primalnoslip>` flag runs NoSlip inside
+   the main solver instead, which is faster on contact-rich models; see :ref:`NoSlip<soNoSlip>` for its mechanics and
+   for when to keep the default.
 -  PGS has a setup cost (in terms of CPU time) for computing the inverse inertia in constraint space. Similarly, Newton
    has a setup cost for the initial factorization of the Hessian, and incurs additional factorization costs depending on
-   how many factorization updates are needed later. CG does not have any setup cost. Since the NoSlip solver is also a
-   PGS solver, the PGS setup cost will be paid whenever NoSlip is enabled, even if the main solver is CG or Newton. The
-   setup operation for the main PGS and NoSlip PGS is the same, thus the setup cost is paid only once when both are
-   enabled.
+   how many factorization updates are needed later. CG does not have any setup cost. Since the default NoSlip solver is
+   also a PGS solver, the PGS setup cost is paid whenever NoSlip is enabled unless
+   :ref:`primalnoslip<option-flag-primalnoslip>` is set with Newton or CG; when both PGS and dual NoSlip are enabled,
+   the setup operation is shared and paid once.
 
 .. _CBodyOrdering:
 
@@ -1243,7 +1242,9 @@ The following limitations apply:
 - A side site also determines how the tendon passes the neighbors of its idler. If the projection of a side site onto
   its idler moves relative to a neighboring idler and crosses the ray from that idler's center opposite the projection
   of the idler's own side site, the tendon jumps to the other side of the neighbor, with a jump in length. In the
-  example this happens beyond 100°, and the range of the elbow, ±80°, keeps a margin from it.
+  example this happens beyond 100°, and the range of the elbow, ±80°, keeps a margin from it. A model should not start
+  at such a crossing, where the side is ambiguous; the compiler warns when a side site is within 0.001 rad of it in the
+  initial configuration.
 - Cylinders that overlap while the tendon passes them on opposite sides pinch the tendon at a single point. While
   pinched, the moment arm differs from the derivative of the length by an amount proportional to the overlap, and
   :ref:`mj_rnePostConstraint` (``cfrc_ext``, ``cfrc_int``, and force/torque sensors) omits the zero-length bridge
@@ -2053,14 +2054,14 @@ better visualize and understand the contact configuration and resulting forces.
      dimensions harder relative to the normal dimension without increasing the friction coefficient. It reduces slow
      slippage but does not guarantee exact sticking. The slip rate also depends on contact parameters, loading,
      geometry and dynamics, so ``impratio`` alone does not define a universal rate.
-  b. For stronger suppression, enable the NoSlip solver by setting
+  b. For stronger suppression, enable :ref:`NoSlip<soNoSlip>` by setting
      :ref:`noslip_iterations<option-noslip_iterations>` to a positive integer. A small number (1, 2 or 3) is usually
-     sufficient. In its friction-only post-processing sweep, NoSlip sets the regularizer to zero for the updated
-     friction dimensions. The degree of suppression depends on solver convergence; the iteration limit caps the work,
-     while :ref:`noslip_tolerance<option-noslip_tolerance>` is an early-termination threshold rather than a bound on
-     residual slip. Exact zero slip is not guaranteed. NoSlip also adds computational cost, makes inverse dynamics
-     ill-defined and can occasionally cause instabilities in complex multi-contact systems. See the
-     :ref:`NoSlip solver<soNoSlip>` for details.
+     sufficient. By default, NoSlip runs a friction-only dual post-processing sweep with zero regularization; with
+     Newton or CG, the :ref:`primalnoslip<option-flag-primalnoslip>` flag runs it inside the main solver instead, which
+     is faster on contact-rich models (see :ref:`NoSlip<soNoSlip>` for mechanics, option semantics, and when to keep the
+     default). The degree of suppression depends on solver convergence; the iteration limit caps the work, while
+     :ref:`noslip_tolerance<option-noslip_tolerance>` is an early-termination threshold rather than a bound on residual
+     slip. NoSlip adds computational cost and makes inverse dynamics ill-defined.
 
 .. _CTunneling:
 
@@ -2447,7 +2448,9 @@ Deformables
    flex-geom contact rows with an implicit penalty force, cheaper and more stable in piled cloth; for ``condim >= 3``
    it models lagged Coulomb sliding friction (regularized below ``1e-3`` m/s, so sustained tangential load creeps
    slowly). The experimental :ref:`ipc <option-flag-ipc>` flag gives intersection-free contact with the same lagged
-   Coulomb friction for thin 2D flexes, using ``Newton`` or ``CG``.
+   Coulomb friction for supported flexes, using ``Newton`` or ``CG``, and supports cohesive
+   :ref:`adhesion <flex-contact-adhesion>` (with optional one-sided :ref:`adhesionside <flex-contact-adhesionside>` on
+   2D shells) against static geoms and other flexes.
 
 .. _CTuningSysid:
 
