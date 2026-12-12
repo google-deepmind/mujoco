@@ -6750,20 +6750,26 @@ void mjCModel::CompileTree(const mjVFS* vfs, bool textures, bool keyframes) {
   // TODO(quaglino): Consolidate the two calls to pair->Compile() in TryCompile.
   for (auto pair : pairs_) pair->Compile();
 
-  // mark meshes that need convex hull
-  for (int i = 0; i < geoms_.size(); i++) {
-    bool is_in_pair = false;
-    for (const mjCPair* pair : pairs_) {
-      if ((pair->geom1 && pair->geom1->id == geoms_[i]->id) ||
-          (pair->geom2 && pair->geom2->id == geoms_[i]->id)) {
-        is_in_pair = true;
-        break;
+  // Build the membership index only if a zero-mask mesh needs it. ProcessLists assigned geom
+  // IDs, and pair compilation has resolved and validated both endpoints.
+  std::vector<bool> in_pair;
+  auto is_in_pair = [&](int geom_id) -> bool {
+    if (pairs_.empty()) { return false; }
+    if (in_pair.empty()) {
+      in_pair.resize(geoms_.size());
+      for (const mjCPair* pair : pairs_) {
+        in_pair[pair->geom1->id] = true;
+        in_pair[pair->geom2->id] = true;
       }
     }
+    return in_pair[geom_id];
+  };
 
+  // mark meshes that need convex hull
+  for (int i = 0; i < geoms_.size(); i++) {
     if (geoms_[i]->mesh &&
         (geoms_[i]->spec.type == mjGEOM_MESH || geoms_[i]->spec.type == mjGEOM_SDF) &&
-        (geoms_[i]->spec.contype || geoms_[i]->spec.conaffinity || is_in_pair)) {
+        (geoms_[i]->spec.contype || geoms_[i]->spec.conaffinity || is_in_pair(i))) {
       geoms_[i]->mesh->SetNeedHull(true);
     }
   }
