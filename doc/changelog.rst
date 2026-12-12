@@ -208,6 +208,9 @@ Python bindings
 - Decoupled ``mujoco._render_filament`` from ``mujoco.studio._studio`` into a standalone extension module linked against
   ``libmujoco_filament``, so importing ``mujoco.mjrf`` or ``mujoco.rendering.filament`` no longer loads MuJoCo Studio or
   SDL2.
+- ``mujoco.batch.Batch.bind`` now warns when ``cacc``, ``cfrc_int`` or ``cfrc_ext`` is bound for a model with no sensor
+  that makes the engine run :ref:`mj_rnePostConstraint`, since those fields then stay zero after every call. See
+  :issue:`4102`.
 
 OpenUSD
 ^^^^^^^
