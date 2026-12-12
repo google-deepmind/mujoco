@@ -14,7 +14,6 @@
 
 #include "engine/engine_vis_init.h"
 
-#include <math.h>
 #include <string.h>
 
 #include <mujoco/mjmacro.h>
@@ -443,34 +442,5 @@ void mjv_defaultFigure(mjvFigure* fig) {
       fig->linergb[n][1] = 0.1f + 0.8f*mju_Halton(n, 3);
       fig->linergb[n][2] = 0.1f + 0.8f*mju_Halton(n, 5);
     }
-  }
-}
-
-
-// compute rbound for mjvGeom
-float mjv_rbound(const mjvGeom* geom) {
-  // model geom: return
-  if (geom->objtype == mjOBJ_GEOM) {
-    return geom->modelrbound;
-  }
-
-  // compute rbound according to type
-  const float* s = geom->size;
-  switch ((mjtGeom) geom->type) {
-  case mjGEOM_SPHERE:
-  case mjGEOM_DISC:
-    return s[0];
-
-  case mjGEOM_CAPSULE:
-    return (s[0]+s[2]);
-
-  case mjGEOM_CYLINDER:
-    return sqrtf(s[0]*s[0] + s[2]*s[2]);
-
-  case mjGEOM_BOX:
-    return sqrtf(s[0]*s[0] + s[1]*s[1] + s[2]*s[2]);
-
-  default:  // not accurate for arrows, but they are not transparent
-    return mjMAX(s[0], mjMAX(s[1], s[2]));
   }
 }

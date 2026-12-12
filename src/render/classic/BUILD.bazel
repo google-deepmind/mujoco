@@ -146,7 +146,7 @@ cc_library(
         "//:libmujoco_hdrs",
         "//src/engine:engine_sort",
         "//src/engine:engine_vis_camera",  # buildcleaner: keep
-        "//src/engine:engine_vis_init",
+        "//src/engine:engine_vis_visualize",
     ],
 )
 

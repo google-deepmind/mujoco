@@ -396,8 +396,8 @@ static int addOrientedLineBox(mjvScene* scn, int objid, const mjtNum xpos[3],
 
 
 // initialize given fields when not NULL, set the rest to their default values
-void mjv_initGeom(mjvGeom* geom, int type, const mjtNum* size,
-                  const mjtNum* pos, const mjtNum* mat, const float* rgba) {
+void mjv_initGeom(mjvGeom* geom, int type, const mjtNum size[3],
+                  const mjtNum pos[3], const mjtNum mat[9], const float rgba[4]) {
   // assign type
   geom->type = type;
 
@@ -4132,5 +4132,34 @@ int mjv_catenary(const mjtNum x0[3], const mjtNum x1[3], const mjtNum gravity[3]
 
       return ncatenary;
     }
+  }
+}
+
+
+// compute rbound for mjvGeom
+float mjv_rbound(const mjvGeom* geom) {
+  // model geom: return
+  if (geom->objtype == mjOBJ_GEOM) {
+    return geom->modelrbound;
+  }
+
+  // compute rbound according to type
+  const float* s = geom->size;
+  switch ((mjtGeom) geom->type) {
+  case mjGEOM_SPHERE:
+  case mjGEOM_DISC:
+    return s[0];
+
+  case mjGEOM_CAPSULE:
+    return (s[0]+s[2]);
+
+  case mjGEOM_CYLINDER:
+    return sqrtf(s[0]*s[0] + s[2]*s[2]);
+
+  case mjGEOM_BOX:
+    return sqrtf(s[0]*s[0] + s[1]*s[1] + s[2]*s[2]);
+
+  default:  // not accurate for arrows, but they are not transparent
+    return mjMAX(s[0], mjMAX(s[1], s[2]));
   }
 }

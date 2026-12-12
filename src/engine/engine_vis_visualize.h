@@ -33,8 +33,8 @@ MJAPI void mjv_connector(mjvGeom* geom, int type, mjtNum width,
                          const mjtNum from[3], const mjtNum to[3]);
 
 // initialize given fields when not NULL, set the rest to their default values
-MJAPI void mjv_initGeom(mjvGeom* geom, int type, const mjtNum* size,
-                        const mjtNum* pos, const mjtNum* mat, const float* rgba);
+MJAPI void mjv_initGeom(mjvGeom* geom, int type, const mjtNum size[3],
+                        const mjtNum pos[3], const mjtNum mat[9], const float rgba[4]);
 
 // update entire scene
 MJAPI void mjv_updateScene(const mjModel* m, mjData* d, const mjvOption* opt,
@@ -76,6 +76,9 @@ MJAPI int mjv_spool(const mjModel* m, const mjData* d, int i, int adr, mjtNum* p
 
 // convert HSV to RGB
 MJAPI void mjv_hsv2rgb(float *RGB, float H, float S, float V);
+
+// compute rbound for mjvGeom
+float mjv_rbound(const mjvGeom* geom);
 
 #ifdef __cplusplus
 }

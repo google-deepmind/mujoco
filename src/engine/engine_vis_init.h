@@ -54,9 +54,6 @@ MJAPI void mjv_defaultPerturb(mjvPerturb* pert);
 // set default figure
 MJAPI void mjv_defaultFigure(mjvFigure* fig);
 
-// compute rbound for mjvGeom
-float mjv_rbound(const mjvGeom* geom);
-
 #ifdef __cplusplus
 }
 #endif
