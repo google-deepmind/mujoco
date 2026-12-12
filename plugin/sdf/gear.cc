@@ -20,7 +20,6 @@
 
 #include <mujoco/mjplugin.h>
 #include <mujoco/mjtype.h>
-#include <mujoco/mjvisualize.h>
 #include <mujoco/mujoco.h>
 #include "sdf.h"
 #include "gear.h"
@@ -164,20 +163,6 @@ Gear::Gear(const mjModel* m, mjData* d, int instance) {
   }
 }
 
-// plugin computation
-void Gear::Compute(const mjModel* m, mjData* d, int instance) {
-  visualizer_.Next();
-}
-
-// plugin reset
-void Gear::Reset() { visualizer_.Reset(); }
-
-// plugin visualization
-void Gear::Visualize(const mjModel* m, mjData* d, const mjvOption* opt,
-                     mjvScene* scn, int instance) {
-  visualizer_.Visualize(m, d, opt, scn, instance);
-}
-
 // sdf
 mjtNum Gear::Distance(const mjtNum point[3]) const {
   return distance(point, attribute);
@@ -227,18 +212,11 @@ void Gear::RegisterPlugin() {
   };
   plugin.reset = +[](const mjModel* m, mjtNum* plugin_state, void* plugin_data,
                      int instance) {
-    auto sdf = reinterpret_cast<Gear*>(plugin_data);
-    sdf->Reset();
-  };
-  plugin.visualize = +[](const mjModel* m, mjData* d, const mjvOption* opt,
-                         mjvScene* scn, int instance) {
-    auto* sdf = reinterpret_cast<Gear*>(d->plugin_data[instance]);
-    sdf->Visualize(m, d, opt, scn, instance);
+    // do nothing
   };
   plugin.compute =
       +[](const mjModel* m, mjData* d, int instance, int capability_bit) {
-        auto* sdf = reinterpret_cast<Gear*>(d->plugin_data[instance]);
-        sdf->Compute(m, d, instance);
+        // do nothing;
       };
   plugin.sdf_distance =
       +[](const mjtNum point[3], const mjData* d, int instance) {
@@ -248,7 +226,6 @@ void Gear::RegisterPlugin() {
   plugin.sdf_gradient = +[](mjtNum gradient[3], const mjtNum point[3],
                             const mjData* d, int instance) {
     auto* sdf = reinterpret_cast<Gear*>(d->plugin_data[instance]);
-    sdf->visualizer_.AddPoint(point);
     sdf->Gradient(gradient, point);
   };
   plugin.sdf_staticdistance =

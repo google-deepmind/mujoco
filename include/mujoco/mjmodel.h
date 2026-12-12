@@ -120,8 +120,8 @@ typedef struct mjOption_ {        // physics options
   int disableactuator;            // bit flags for disabling actuators by group id
 
   // sdf collision settings
-  int sdf_initpoints;             // number of starting points for gradient descent
-  int sdf_iterations;             // max number of iterations for gradient descent
+  int sdf_initpoints;             // deprecated (ignored; SDF pairs cap at mjMAXCONPAIR)
+  int sdf_iterations;             // max local polish iterations per SDF contact (capped at 3; 0 skips)
 
   // contact mixing settings
   int fricmix;                    // friction mixing rule for contact pairs (mjtFricMix)

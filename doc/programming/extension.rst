@@ -299,24 +299,23 @@ concerning the available SDFs and how to write your own implicit geometry, pleas
 <https://github.com/google-deepmind/mujoco/blob/main/plugin/sdf/README.md>`__. The rest of this section will give more
 detail concerning the collision algorithm and the plugin engine interface.
 
-Collision points are found by minimizing the function A + B + abs(max(A, B)), where A and B are the two colliding
-SDFs, via gradient descent. Because SDFs are non-convex, multiple starting points are required in order to converge to
-multiple local minima. The number of starting points is set using :ref:`sdf_initpoints<option-sdf_initpoints>`, and
-are initialized using the Halton sequence inside the intersection of the axis-aligned bounding boxes. The number of
-gradient descent iterations is set using :ref:`sdf_iterations<option-sdf_iterations>`.
+Collision points are found in two phases. First, both colliding surfaces are seeded within the overlapping bounding
+region (traversing the octree for mesh-backed SDFs, the compiled marching-cubes BVH for plugin SDFs, the static mesh
+BVH for triangle meshes, or analytic surface grids for primitives) and evaluated against the opposing geom. Next,
+spatially distributed candidates selected via farthest-point sampling undergo local secant-curvature tangent polishing
+projected onto the source zero-isosurface, and surviving contacts are reduced to at most ``mjMAXCONPAIR``. The number of
+polish steps per candidate is controlled by :ref:`sdf_iterations<option-sdf_iterations>` (capped internally at 3; ``0``
+skips polishing and emits the unpolished seeded contacts directly).
 
 While *exact* SDFs---encoding the precise signed distance to the surface---are preferred, collisions are possible with
-any function whose value vanishes at the surface and grows monotonically away from it, with a negative sign in the
-interior. For such functions, it is still possible to find collisions, albeit with a possibly
-increased number of starting points. Note that if :math:`\|\nabla f\| \neq 1` near the zero level set, contact
-penetration depth is scaled accordingly and gradient-descent projection steps are distorted, so
-:math:`\|\nabla f\| \approx 1` near the surface is recommended.
+approximate SDFs whose value vanishes at the surface and grows monotonically away from it, with a negative sign in the
+interior. Note that if :math:`\|\nabla f\| \neq 1` near the zero level set, contact penetration depth is scaled
+accordingly and surface projection steps are distorted; furthermore, mid-tree BVH culling assumes
+:math:`\|\nabla f\| \le 1.5` so steep fields with :math:`\|\nabla f\| > 1.5` can over-prune subtrees. Keeping
+:math:`\|\nabla f\| \approx 1` (and at most :math:`1.5`) near the surface is therefore recommended.
 
 The ``sdf_distance`` method is called by the compiler to produce a visual mesh for rendering using the marching cubes
 algorithm implemented by `MarchingCubeCpp <https://github.com/aparis69/MarchingCubeCpp>`__.
-
-Future improvement to the gradient descent algorithm, such as a line search which takes advantage of the properties of
-SDFs, might reduce the number of iterations and/or starting points.
 
 For the sdf plugin, the following methods need to be specified
 

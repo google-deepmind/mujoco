@@ -14,7 +14,6 @@
 # ==============================================================================
 
 """DO NOT EDIT. This file is auto-generated."""
-
 import dataclasses
 import functools
 import jax
@@ -50,6 +49,7 @@ def _collision_shim(
     # Model
     nworld: int,
     block_dim: mjwp_types.BlockDim,
+    bvh_aabb: wp.array2d[wp.vec3],
     bvh_child: wp.array[wp.vec2i],
     bvh_nodeid: wp.array[int],
     flex_activelayers: wp.array[int],
@@ -133,6 +133,7 @@ def _collision_shim(
     hfield_nrow: wp.array[int],
     hfield_size: wp.array[wp.vec4],
     jnt_qposadr: wp.array[int],
+    mesh_bvhadr: wp.array[int],
     mesh_extrema: wp.array2d[int],
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
@@ -165,8 +166,8 @@ def _collision_shim(
     ngeom: int,
     nmesh: int,
     nmeshdegmax: int,
-    nmeshface: int,
     npair: int,
+    nplugin: int,
     npolygonmax: int,
     nxn_geom_pair_filtered: wp.array[wp.vec2i],
     nxn_pairid: wp.array[wp.vec2i],
@@ -196,7 +197,6 @@ def _collision_shim(
     opt__enableflags: int,
     opt__fricmix: int,
     opt__integrator: int,
-    opt__sdf_initpoints: int,
     opt__sdf_iterations: int,
     opt__solmix: int,
     opt__warn_overflow: int,
@@ -243,6 +243,7 @@ def _collision_shim(
   _d.efc = _e
   _d.contact = _c
   _m.block_dim = block_dim
+  _m.bvh_aabb = bvh_aabb
   _m.bvh_child = bvh_child
   _m.bvh_nodeid = bvh_nodeid
   _m.flex_activelayers = flex_activelayers
@@ -326,6 +327,7 @@ def _collision_shim(
   _m.hfield_nrow = hfield_nrow
   _m.hfield_size = hfield_size
   _m.jnt_qposadr = jnt_qposadr
+  _m.mesh_bvhadr = mesh_bvhadr
   _m.mesh_extrema = mesh_extrema
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
@@ -358,8 +360,8 @@ def _collision_shim(
   _m.ngeom = ngeom
   _m.nmesh = nmesh
   _m.nmeshdegmax = nmeshdegmax
-  _m.nmeshface = nmeshface
   _m.npair = npair
+  _m.nplugin = nplugin
   _m.npolygonmax = npolygonmax
   _m.nxn_geom_pair_filtered = nxn_geom_pair_filtered
   _m.nxn_pairid = nxn_pairid
@@ -376,7 +378,6 @@ def _collision_shim(
   _m.opt.enableflags = opt__enableflags
   _m.opt.fricmix = opt__fricmix
   _m.opt.integrator = opt__integrator
-  _m.opt.sdf_initpoints = opt__sdf_initpoints
   _m.opt.sdf_iterations = opt__sdf_iterations
   _m.opt.solmix = opt__solmix
   _m.opt.warn_overflow = opt__warn_overflow
@@ -582,6 +583,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
   out = jf(
       d.qpos.shape[0],
       m._impl.block_dim,
+      m._impl.bvh_aabb,
       m._impl.bvh_child,
       m._impl.bvh_nodeid,
       m._impl.flex_activelayers,
@@ -665,6 +667,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.hfield_nrow,
       m.hfield_size,
       m.jnt_qposadr,
+      m.mesh_bvhadr,
       m._impl.mesh_extrema,
       m.mesh_face,
       m.mesh_faceadr,
@@ -697,8 +700,8 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.ngeom,
       m.nmesh,
       m._impl.nmeshdegmax,
-      m.nmeshface,
       m.npair,
+      m._impl.nplugin,
       m._impl.npolygonmax,
       m._impl.nxn_geom_pair_filtered,
       m._impl.nxn_pairid,
@@ -728,7 +731,6 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.opt.enableflags,
       m.opt.fricmix,
       m.opt.integrator,
-      m.opt._impl.sdf_initpoints,
       m.opt._impl.sdf_iterations,
       m.opt.solmix,
       m.opt._impl.warn_overflow,

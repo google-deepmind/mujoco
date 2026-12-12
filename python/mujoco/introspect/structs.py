@@ -360,12 +360,12 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='sdf_initpoints',
                  type=ValueType(name='int'),
-                 doc='number of starting points for gradient descent',
+                 doc='deprecated (ignored; SDF pairs cap at mjMAXCONPAIR)',
              ),
              StructFieldDecl(
                  name='sdf_iterations',
                  type=ValueType(name='int'),
-                 doc='max number of iterations for gradient descent',
+                 doc='max local polish iterations per SDF contact (capped at 3; 0 skips)',  # pylint: disable=line-too-long
              ),
              StructFieldDecl(
                  name='fricmix',

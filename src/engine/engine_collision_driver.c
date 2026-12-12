@@ -92,13 +92,10 @@ int mj_maxContact(const mjModel* m, int g1, int g2, int has_margin) {
     if (type1 == mjGEOM_PLANE || type2 == mjGEOM_PLANE) {
       return 4;
     }
-    if (type1 == mjGEOM_MESH || type2 == mjGEOM_MESH) {
-      return mjMAXCONPAIR;
-    }
     if (type1 == mjGEOM_HFIELD || type2 == mjGEOM_HFIELD) {
       return 0;
     }
-    return mjMIN(mjMAXCONPAIR, mjMAX(0, m->opt.sdf_initpoints));
+    return mjMAXCONPAIR;
   }
 
   if (type1 == mjGEOM_HFIELD || type2 == mjGEOM_HFIELD) {
@@ -3264,6 +3261,8 @@ typedef struct {
   int* nconbuffer;          // contact count for each collision pair
   char* epabuffer;          // buffer for nativeccd
   int ccd_size;             // size of nativeccd buffer
+  char* sdfbuffer;          // buffer for SDF narrowphase
+  size_t sdf_size;          // size of SDF narrowphase buffer
   mjcPair* pairbuffer;      // collision pairs
   int npair;                // number of collision pairs
   int chunksize;            // number of pairs to process per task
@@ -3386,6 +3385,7 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
   mjContactArg* conargs = (mjContactArg*)arg;
   mjPreContact* conbuffer = conargs->conbuffer;
   char* epabuffer = conargs->epabuffer;
+  char* sdfbuffer = conargs->sdfbuffer;
   int chunksize = conargs->chunksize;
   int globalidx = chunksize * idx;
   mjcPair* pair = conargs->pairbuffer + globalidx;
@@ -3397,6 +3397,9 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
 
   if (epabuffer) {
     mjc_setCCDBuffer(epabuffer + thread_id * conargs->ccd_size);
+  }
+  if (sdfbuffer) {
+    mjc_setSdfBuffer(sdfbuffer + thread_id * conargs->sdf_size);
   }
   for (int i = 0; i < n; i++) {
     int conpos = pair[i].conpos;
@@ -3512,6 +3515,9 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
   }
   if (epabuffer) {
     mjc_setCCDBuffer(NULL);
+  }
+  if (sdfbuffer) {
+    mjc_setSdfBuffer(NULL);
   }
 }
 
@@ -3744,6 +3750,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
   int maxcon = 0;
   int has_flex = 0;
   int has_ccd = 0;
+  int has_sdf = 0;
   int user_collider = !isDefaultCollisionFunc();
   for (int i = 0; i < npair; i++) {
     pairbuffer[i] = buffer[i];
@@ -3751,6 +3758,14 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
     maxcon += pairMaxContact(m, buffer + i);
     if (buffer[i].type == mjCPAIR_GEOM_FLEX) {
       has_flex = 1;
+      if (m->geom_type[buffer[i].geom_flex.g] == mjGEOM_SDF) {
+        has_sdf = 1;
+      }
+    } else if (buffer[i].type == mjCPAIR_GEOM_GEOM &&
+               m->geom_type[buffer[i].geom_geom.g2] == mjGEOM_SDF &&
+               m->geom_type[buffer[i].geom_geom.g1] != mjGEOM_PLANE &&
+               m->geom_type[buffer[i].geom_geom.g1] != mjGEOM_HFIELD) {
+      has_sdf = 1;
     }
     if (!has_ccd && pairNeedsCCD(m, buffer + i, user_collider)) {
       has_ccd = 1;
@@ -3763,6 +3778,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
     int nmeshdegmax = mjDISABLED(mjDSBL_MULTICCD) ? 0 : m->nmeshdegmax;
     ccd_size = mjc_ccdSize(npolygonmax, nmeshdegmax, m->opt.ccd_iterations);
   }
+  size_t sdf_size = has_sdf ? mjc_sdfBufferSize() : 0;
 
   // buffer data has been copied to metadata on the stack;
   // reclaim arena space so contacts can overwrite the buffer region
@@ -3770,6 +3786,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
 
   mjContactArg arg;
   arg.ccd_size = ccd_size;
+  arg.sdf_size = sdf_size;
   arg.pairbuffer = pairbuffer;
   arg.nconbuffer = mjSTACKALLOC(d, npair, int);
   arg.conbuffer = mjSTACKALLOC(d, maxcon, mjPreContact);
@@ -3779,11 +3796,12 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
   arg.maxcon = maxcon;
   arg.user_collider = user_collider;
 
-  // dispatch narrowphase to threads with local stack allocation for EPA
+  // dispatch narrowphase to threads with local stack allocation for EPA and SDF scratch
   {
     mj_markStack(d);
     int nactive = (nchunk < 2) ? 1 : nthread;
     arg.epabuffer = has_ccd ? mj_stackAllocByte(d, ccd_size * nactive, sizeof(mjtNum)) : NULL;
+    arg.sdfbuffer = has_sdf ? mj_stackAllocByte(d, sdf_size * nactive, sizeof(mjtNum)) : NULL;
     mju_dispatch(m, d, collisionTask, &arg, nchunk);
     mj_freeStack(d);
   }

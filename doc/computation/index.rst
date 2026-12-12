@@ -2114,7 +2114,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
      - | HFieldCCD
        | :ref:`mjMAXCONPAIR <glNumericEngine>`
      - | HFieldSDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Sphere
      - | primitive
        | **1**
@@ -2129,7 +2129,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
      - | CCD
        | **1**
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Capsule
      -
      - | primitive
@@ -2159,7 +2159,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
          </div>
 
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Ellipsoid
      -
      -
@@ -2172,7 +2172,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
      - | CCD
        | **1**
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Cylinder
      -
      -
@@ -2208,7 +2208,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
          </div>
 
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Box
      -
      -
@@ -2227,7 +2227,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
          </div>
 
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - Mesh
      -
      -
@@ -2245,7 +2245,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
          </div>
 
      - | MeshSDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
    * - SDF
      -
      -
@@ -2254,7 +2254,7 @@ parameters :ref:`nativeccd<option-flag-nativeccd>` and :ref:`multiccd<option-fla
      -
      -
      - | SDF
-       | :ref:`sdf_initpoints <option-sdf_initpoints>`
+       | :ref:`mjMAXCONPAIR <glNumericEngine>`
 
 .. raw:: html
 

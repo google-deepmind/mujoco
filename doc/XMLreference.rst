@@ -533,12 +533,14 @@ adjust it properly through the XML.
 .. _option-sdf_iterations:
 
 :at:`sdf_iterations`: :at-val:`int, "10"`
-   Number of iterations used for Signed Distance Field collisions (per initial point).
+   Maximum number of local surface-polish iterations per surviving contact candidate in Signed Distance Field
+   collisions (capped internally at 3; setting ``0`` skips polishing and emits raw surface-seeded contacts).
 
 .. _option-sdf_initpoints:
 
 :at:`sdf_initpoints`: :at-val:`int, "40"`
-   Number of starting points used for finding contacts with Signed Distance Field collisions.
+   Deprecated and ignored by the unified Signed Distance Field narrowphase (retained for backwards compatibility); SDF
+   collision pairs emit up to ``mjMAXCONPAIR`` contacts.
 
 .. youtube:: H9qG9Zf2W44
    :align: right

@@ -13,10 +13,8 @@
 # limitations under the License.
 # ==============================================================================
 """MJX Warp types.
-
 DO NOT EDIT. This file is auto-generated.
 """
-
 import dataclasses
 import typing
 from typing import Tuple
@@ -25,7 +23,6 @@ from jax import tree_util
 from jax.interpreters import batching
 from mujoco.mjx._src import dataclasses as mjx_dataclasses
 import numpy as np
-
 if typing.TYPE_CHECKING:
   GraphMode = int
 
@@ -237,6 +234,7 @@ class ModelWarp(PyTreeNode):
   body_isdofancestor: np.ndarray
   body_subtreenum: np.ndarray
   body_tree: Tuple[np.ndarray, ...]
+  bvh_aabb: np.ndarray
   bvh_child: np.ndarray
   bvh_nodeid: np.ndarray
   callback: Callback
@@ -762,7 +760,6 @@ DATA_NON_VMAP = {
     'nworld',
 }
 
-
 def _to_elt(cont, _, d, axis):
   return DataWarp(**{
       f.name: (
@@ -1105,6 +1102,7 @@ _NDIM = {
         'body_tree': -1,
         'body_treeid': 1,
         'body_weldid': 1,
+        'bvh_aabb': 3,
         'bvh_child': 2,
         'bvh_nodeid': 1,
         'cam_bodyid': 1,
@@ -1403,6 +1401,7 @@ _NDIM = {
         'max_flex_dim': 0,
         'max_ten_J_rownnz': 0,
         'max_wrap_chain': 0,
+        'mesh_bvhadr': 1,
         'mesh_extrema': 2,
         'mesh_face': 2,
         'mesh_faceadr': 1,
@@ -2027,6 +2026,7 @@ _BATCH_DIM = {
         'body_tree': False,
         'body_treeid': False,
         'body_weldid': False,
+        'bvh_aabb': False,
         'bvh_child': False,
         'bvh_nodeid': False,
         'cam_bodyid': False,
@@ -2325,6 +2325,7 @@ _BATCH_DIM = {
         'max_flex_dim': False,
         'max_ten_J_rownnz': False,
         'max_wrap_chain': False,
+        'mesh_bvhadr': False,
         'mesh_extrema': False,
         'mesh_face': False,
         'mesh_faceadr': False,

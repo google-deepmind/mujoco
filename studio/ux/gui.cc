@@ -1577,8 +1577,7 @@ void PhysicsGui(mjModel* model, mjSpec* spec, float min_width) {
     ImGui_LogStepper("CCD Tol", &opt.ccd_tolerance, {.min = 0.0, .max = 1.0, .zero_below = 1e-8});
     ImGui_LogStepper("Sleep Tol", &opt.sleep_tolerance,
                      {.min = 0.0, .max = 1.0, .zero_below = 1e-6});
-    ImGui_Input("SDF Iter", &opt.sdf_iterations, {1, 20, 1, 10});
-    ImGui_Input("SDF Init", &opt.sdf_initpoints, {1, 100, 1, 10});
+    ImGui_Input("SDF Iter", &opt.sdf_iterations, {0, 3, 1, 1});
     ImGui::TreePop();
   }
 

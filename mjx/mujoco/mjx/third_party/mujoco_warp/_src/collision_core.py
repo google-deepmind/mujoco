@@ -702,7 +702,20 @@ class CollisionContext:
     woke: wake flag for incremental collision pass  (1,)
     awake_prev: body awake snapshot before wake     (nworld, nbody)
     nsdf: SDF collision candidate count             (1,)
-    sdf_collisionid: SDF candidate collision ids    (naconmax,)
+    sdf_collisionid: SDF candidate collision ids    (max_sdf_pairs,)
+    sdf_nseed: SDF raw seed counts (2 per pair)     (2 * max_sdf_pairs,)
+    sdf_seed_pos: SDF seed world positions          (seed_cap,)
+    sdf_seed_normal: SDF seed world normals         (seed_cap,)
+    sdf_seed_dist: SDF seed signed distances        (seed_cap,)
+    sdf_seed_xsrc: SDF seed local source points     (seed_cap,)
+    sdf_seed_nsrc: SDF seed local source normals    (seed_cap,)
+    sdf_seed_h: SDF seed local patch spacing        (seed_cap,)
+    sdf_seed_mind2: SDF FPS min-distance scratch    (seed_cap,)
+    sdf_total_cand: SDF flat polish pool count      (1,)
+    sdf_cand_start: SDF polish slice start per pair (max_sdf_pairs,)
+    sdf_ncand: SDF polish candidate count per pair  (max_sdf_pairs,)
+    sdf_cand_idx: SDF polish candidate seed indices (cand_cap,)
+    sdf_cand_pair: SDF owning pair per polish cand  (cand_cap,)
     nccd: CCD collider count per geom pair type     (ngeom_types * (ngeom_types + 1) // 2,)
     epa_vert: vertices in EPA polytope              (naccdmax, 10 + 2 * epa_iterations)
     epa_vert_index: vertex indices in EPA polytope  (naccdmax, 10 + 2 * epa_iterations)
@@ -732,6 +745,19 @@ class CollisionContext:
   awake_prev: wp.array = None
   nsdf: wp.array = None
   sdf_collisionid: wp.array = None
+  sdf_nseed: wp.array = None
+  sdf_seed_pos: wp.array = None
+  sdf_seed_normal: wp.array = None
+  sdf_seed_dist: wp.array = None
+  sdf_seed_xsrc: wp.array = None
+  sdf_seed_nsrc: wp.array = None
+  sdf_seed_h: wp.array = None
+  sdf_seed_mind2: wp.array = None
+  sdf_total_cand: wp.array = None
+  sdf_cand_start: wp.array = None
+  sdf_ncand: wp.array = None
+  sdf_cand_idx: wp.array = None
+  sdf_cand_pair: wp.array = None
   nccd: wp.array = None
   epa_vert: wp.array = None
   epa_vert_index: wp.array = None

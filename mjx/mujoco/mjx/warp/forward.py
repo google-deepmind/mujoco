@@ -14,7 +14,6 @@
 # ==============================================================================
 
 """DO NOT EDIT. This file is auto-generated."""
-
 import dataclasses
 import functools
 import jax
@@ -23,6 +22,7 @@ from mujoco.mjx.warp import ffi
 import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
+
 
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
@@ -122,6 +122,7 @@ def _forward_shim(
     body_tree: tuple[wp.array[int], ...],
     body_treeid: wp.array[int],
     body_weldid: wp.array[int],
+    bvh_aabb: wp.array2d[wp.vec3],
     bvh_child: wp.array[wp.vec2i],
     bvh_nodeid: wp.array[int],
     cam_bodyid: wp.array[int],
@@ -375,6 +376,7 @@ def _forward_shim(
     max_efc_J_rownnz: int,
     max_ten_J_rownnz: int,
     max_wrap_chain: int,
+    mesh_bvhadr: wp.array[int],
     mesh_extrema: wp.array2d[int],
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
@@ -440,6 +442,7 @@ def _forward_shim(
     nmeshdegmax: int,
     nmeshface: int,
     npair: int,
+    nplugin: int,
     npolygonmax: int,
     nrangefinder: int,
     nsensorcollision: int,
@@ -593,7 +596,6 @@ def _forward_shim(
     opt__run_collision_detection: bool,
     opt__run_qacc_smooth: bool,
     opt__run_rne_postconstraint: bool,
-    opt__sdf_initpoints: int,
     opt__sdf_iterations: int,
     opt__solmix: int,
     opt__solver: int,
@@ -879,6 +881,7 @@ def _forward_shim(
   _m.body_tree = body_tree
   _m.body_treeid = body_treeid
   _m.body_weldid = body_weldid
+  _m.bvh_aabb = bvh_aabb
   _m.bvh_child = bvh_child
   _m.bvh_nodeid = bvh_nodeid
   _m.cam_bodyid = cam_bodyid
@@ -1132,6 +1135,7 @@ def _forward_shim(
   _m.max_efc_J_rownnz = max_efc_J_rownnz
   _m.max_ten_J_rownnz = max_ten_J_rownnz
   _m.max_wrap_chain = max_wrap_chain
+  _m.mesh_bvhadr = mesh_bvhadr
   _m.mesh_extrema = mesh_extrema
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
@@ -1197,6 +1201,7 @@ def _forward_shim(
   _m.nmeshdegmax = nmeshdegmax
   _m.nmeshface = nmeshface
   _m.npair = npair
+  _m.nplugin = nplugin
   _m.npolygonmax = npolygonmax
   _m.nrangefinder = nrangefinder
   _m.nsensorcollision = nsensorcollision
@@ -1239,7 +1244,6 @@ def _forward_shim(
   _m.opt.run_collision_detection = opt__run_collision_detection
   _m.opt.run_qacc_smooth = opt__run_qacc_smooth
   _m.opt.run_rne_postconstraint = opt__run_rne_postconstraint
-  _m.opt.sdf_initpoints = opt__sdf_initpoints
   _m.opt.sdf_iterations = opt__sdf_iterations
   _m.opt.solmix = opt__solmix
   _m.opt.solver = opt__solver
@@ -2488,6 +2492,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.body_tree,
       m.body_treeid,
       m.body_weldid,
+      m._impl.bvh_aabb,
       m._impl.bvh_child,
       m._impl.bvh_nodeid,
       m.cam_bodyid,
@@ -2741,6 +2746,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.max_efc_J_rownnz,
       m._impl.max_ten_J_rownnz,
       m._impl.max_wrap_chain,
+      m.mesh_bvhadr,
       m._impl.mesh_extrema,
       m.mesh_face,
       m.mesh_faceadr,
@@ -2806,6 +2812,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.nmeshdegmax,
       m.nmeshface,
       m.npair,
+      m._impl.nplugin,
       m._impl.npolygonmax,
       m._impl.nrangefinder,
       m._impl.nsensorcollision,
@@ -2959,7 +2966,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.opt._impl.run_collision_detection,
       m.opt._impl.run_qacc_smooth,
       m.opt._impl.run_rne_postconstraint,
-      m.opt._impl.sdf_initpoints,
       m.opt._impl.sdf_iterations,
       m.opt.solmix,
       m.opt.solver,
@@ -3359,6 +3365,7 @@ def forward_vmap(unused_axis_size, is_batched, m: types.Model, d: types.Data):
   return d, is_batched[1]
 
 
+
 @ffi.format_args_for_warp
 def _step_shim(
     # Model
@@ -3441,6 +3448,7 @@ def _step_shim(
     body_tree: tuple[wp.array[int], ...],
     body_treeid: wp.array[int],
     body_weldid: wp.array[int],
+    bvh_aabb: wp.array2d[wp.vec3],
     bvh_child: wp.array[wp.vec2i],
     bvh_nodeid: wp.array[int],
     cam_bodyid: wp.array[int],
@@ -3700,6 +3708,7 @@ def _step_shim(
     max_efc_J_rownnz: int,
     max_ten_J_rownnz: int,
     max_wrap_chain: int,
+    mesh_bvhadr: wp.array[int],
     mesh_extrema: wp.array2d[int],
     mesh_face: wp.array[wp.vec3i],
     mesh_faceadr: wp.array[int],
@@ -3768,6 +3777,7 @@ def _step_shim(
     nmeshface: int,
     npair: int,
     nplastic: int,
+    nplugin: int,
     npolygonmax: int,
     nrangefinder: int,
     nsensorcollision: int,
@@ -3924,7 +3934,6 @@ def _step_shim(
     opt__run_collision_detection: bool,
     opt__run_qacc_smooth: bool,
     opt__run_rne_postconstraint: bool,
-    opt__sdf_initpoints: int,
     opt__sdf_iterations: int,
     opt__sleep_tolerance: wp.array[float],
     opt__solmix: int,
@@ -4216,6 +4225,7 @@ def _step_shim(
   _m.body_tree = body_tree
   _m.body_treeid = body_treeid
   _m.body_weldid = body_weldid
+  _m.bvh_aabb = bvh_aabb
   _m.bvh_child = bvh_child
   _m.bvh_nodeid = bvh_nodeid
   _m.cam_bodyid = cam_bodyid
@@ -4475,6 +4485,7 @@ def _step_shim(
   _m.max_efc_J_rownnz = max_efc_J_rownnz
   _m.max_ten_J_rownnz = max_ten_J_rownnz
   _m.max_wrap_chain = max_wrap_chain
+  _m.mesh_bvhadr = mesh_bvhadr
   _m.mesh_extrema = mesh_extrema
   _m.mesh_face = mesh_face
   _m.mesh_faceadr = mesh_faceadr
@@ -4543,6 +4554,7 @@ def _step_shim(
   _m.nmeshface = nmeshface
   _m.npair = npair
   _m.nplastic = nplastic
+  _m.nplugin = nplugin
   _m.npolygonmax = npolygonmax
   _m.nrangefinder = nrangefinder
   _m.nsensorcollision = nsensorcollision
@@ -4585,7 +4597,6 @@ def _step_shim(
   _m.opt.run_collision_detection = opt__run_collision_detection
   _m.opt.run_qacc_smooth = opt__run_qacc_smooth
   _m.opt.run_rne_postconstraint = opt__run_rne_postconstraint
-  _m.opt.sdf_initpoints = opt__sdf_initpoints
   _m.opt.sdf_iterations = opt__sdf_iterations
   _m.opt.sleep_tolerance = opt__sleep_tolerance
   _m.opt.solmix = opt__solmix
@@ -5868,6 +5879,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.body_tree,
       m.body_treeid,
       m.body_weldid,
+      m._impl.bvh_aabb,
       m._impl.bvh_child,
       m._impl.bvh_nodeid,
       m.cam_bodyid,
@@ -6127,6 +6139,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.max_efc_J_rownnz,
       m._impl.max_ten_J_rownnz,
       m._impl.max_wrap_chain,
+      m.mesh_bvhadr,
       m._impl.mesh_extrema,
       m.mesh_face,
       m.mesh_faceadr,
@@ -6195,6 +6208,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.nmeshface,
       m.npair,
       m.nplastic,
+      m._impl.nplugin,
       m._impl.npolygonmax,
       m._impl.nrangefinder,
       m._impl.nsensorcollision,
@@ -6351,7 +6365,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.opt._impl.run_collision_detection,
       m.opt._impl.run_qacc_smooth,
       m.opt._impl.run_rne_postconstraint,
-      m.opt._impl.sdf_initpoints,
       m.opt._impl.sdf_iterations,
       m.opt._impl.sleep_tolerance,
       m.opt.solmix,

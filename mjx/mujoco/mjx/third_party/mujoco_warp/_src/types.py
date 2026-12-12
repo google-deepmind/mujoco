@@ -1119,8 +1119,8 @@ class Option:
     ccd_iterations: number of iterations in convex collision detection
     disableflags: bit flags for disabling standard features
     enableflags: bit flags for enabling optional features
-    sdf_initpoints: number of starting points for gradient descent
-    sdf_iterations: max number of iterations for gradient descent
+    sdf_initpoints: deprecated and ignored (retained for compatibility; SDF pairs cap at MJ_MAXCONPAIR)
+    sdf_iterations: max local polish iterations per SDF contact candidate (capped at 3; 0 skips polish)
     fricmix: friction mixing rule for contact pairs (FricMix)
     solmix: solver parameter mixing rule for contact pairs (SolMix)
 
@@ -1369,6 +1369,7 @@ class Model:
     body_conaffinity: OR over all geom conaffinities         (nbody,)
     bvh_child: left and right children in tree               (nbvh, 2)
     bvh_nodeid: geom or elem id of node; -1: non-leaf        (nbvh,)
+    bvh_aabb: static bounding volume boxes (center, size)    (nbvhstatic, 2, 3)
     oct_child: octree children                               (noct, 8)
     oct_aabb: octree axis-aligned bounding boxes             (noct, 2, 3)
     oct_coeff: octree interpolation coefficients             (noct, 8)
@@ -1541,6 +1542,7 @@ class Model:
     mesh_vertadr: first vertex address                       (nmesh,)
     mesh_vertnum: number of vertices                         (nmesh,)
     mesh_faceadr: first face address                         (nmesh,)
+    mesh_bvhadr: address of bvh root; -1: no bvh             (nmesh,)
     mesh_octadr: octree address for each mesh                (nmesh,)
     mesh_normaladr: first normal address                     (nmesh,)
     mesh_normalnum: number of normals                        (nmesh,)
@@ -2010,6 +2012,7 @@ class Model:
   body_conaffinity: array("nbody", int)
   bvh_child: array("nbvh", wp.vec2i)
   bvh_nodeid: array("nbvh", int)
+  bvh_aabb: array("nbvhstatic", 2, wp.vec3)
   oct_child: array("noct", vec8i)
   oct_aabb: array("noct", 2, wp.vec3)
   oct_coeff: array("noct", vec8)
@@ -2182,6 +2185,7 @@ class Model:
   mesh_vertadr: array("nmesh", int)
   mesh_vertnum: array("nmesh", int)
   mesh_faceadr: array("nmesh", int)
+  mesh_bvhadr: array("nmesh", int)
   mesh_octadr: array("nmesh", int)
   mesh_normaladr: array("nmesh", int)
   mesh_normalnum: array("nmesh", int)

@@ -2188,13 +2188,13 @@ TEST_F(MjCollisionTest, MaxContactSdfPairs) {
   EXPECT_EQ(mj_maxContact(m.get(), mesh, sdf, 0), mjMAXCONPAIR);
   EXPECT_EQ(mj_maxContact(m.get(), sdf, mesh, 0), mjMAXCONPAIR);
   EXPECT_EQ(mj_maxContact(m.get(), hfield, sdf, 0), 0);
-  EXPECT_EQ(mj_maxContact(m.get(), sphere, sdf, 0), 2);
+  EXPECT_EQ(mj_maxContact(m.get(), sphere, sdf, 0), mjMAXCONPAIR);
 
   m->opt.sdf_initpoints = 2 * mjMAXCONPAIR;
   EXPECT_EQ(mj_maxContact(m.get(), sphere, sdf, 0), mjMAXCONPAIR);
 
   m->opt.sdf_initpoints = -5;
-  EXPECT_EQ(mj_maxContact(m.get(), sphere, sdf, 0), 0);
+  EXPECT_EQ(mj_maxContact(m.get(), sphere, sdf, 0), mjMAXCONPAIR);
 }
 
 TEST_F(MjCollisionTest, FlexBVHPruningIncludesFlexGap) {

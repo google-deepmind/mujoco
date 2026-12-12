@@ -744,5 +744,314 @@ TEST_F(SdfTest, TetrahedralFlexCollidesWithSdf) {
   }
 }
 
+TEST_F(SdfTest, SdfIterationsZeroDetectsContacts) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option sdf_iterations="0" sdf_initpoints="16"/>
+    <asset>
+      <mesh name="cube"
+            vertex="-0.5 -0.5 -0.5  0.5 -0.5 -0.5
+                    -0.5  0.5 -0.5  0.5  0.5 -0.5
+                    -0.5 -0.5  0.5  0.5 -0.5  0.5
+                    -0.5  0.5  0.5  0.5  0.5  0.5"/>
+    </asset>
+    <worldbody>
+      <geom type="sphere" size="0.5"/>
+      <body pos="0 0 0.95">
+        <freejoint/>
+        <geom type="sdf" mesh="cube"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+  mj_forward(model.get(), data.get());
+
+  ASSERT_GE(data->ncon, 1);
+  mjtNum min_dist = mjMAXVAL;
+  for (int i = 0; i < data->ncon; ++i) {
+    min_dist = mju_min(min_dist, data->contact[i].dist);
+    EXPECT_GT(data->contact[i].frame[2], 0.9);
+  }
+  EXPECT_NEAR(min_dist, -0.05, 0.02);
+}
+
+TEST_F(SdfTest, CylinderBoundaryGradientAndCollision) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="cube"
+            vertex="-0.5 -0.5 -0.5  0.5 -0.5 -0.5
+                    -0.5  0.5 -0.5  0.5  0.5 -0.5
+                    -0.5 -0.5  0.5  0.5 -0.5  0.5
+                    -0.5  0.5  0.5  0.5  0.5  0.5"/>
+    </asset>
+    <worldbody>
+      <geom name="cyl" type="cylinder" size="0.3 0.5"/>
+      <body pos="0 0 0.95">
+        <freejoint/>
+        <geom name="sdf" type="sdf" mesh="cube"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+  mj_forward(model.get(), data.get());
+
+  // exact boundary gradient on cylinder barrel (a[0] == 0) and cap (a[1] == 0)
+  int cyl_id = 0;
+  mjtGeom geomtype = mjGEOM_CYLINDER;
+  const mjpPlugin* plugin = nullptr;
+  mjSDF sdf;
+  sdf.id = &cyl_id;
+  sdf.type = mjSDFTYPE_SINGLE;
+  sdf.plugin = &plugin;
+  sdf.geomtype = &geomtype;
+
+  mjtNum barrel_pt[3] = {static_cast<mjtNum>(0.3), 0, 0};
+  mjtNum cap_pt[3] = {0, 0, static_cast<mjtNum>(0.5)};
+  mjtNum grad[3];
+  mjc_gradient(model.get(), data.get(), &sdf, grad, barrel_pt);
+  EXPECT_NEAR(grad[0], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(grad[1], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(grad[2], 0.0, MjTol(1e-6, 1e-5));
+
+  mjc_gradient(model.get(), data.get(), &sdf, grad, cap_pt);
+  EXPECT_NEAR(grad[0], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(grad[1], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(grad[2], 1.0, MjTol(1e-6, 1e-5));
+
+  ASSERT_GE(data->ncon, 1);
+  mjtNum min_dist = mjMAXVAL;
+  for (int i = 0; i < data->ncon; ++i) {
+    min_dist = mju_min(min_dist, data->contact[i].dist);
+    EXPECT_GT(data->contact[i].frame[2], 0.99);
+  }
+  EXPECT_NEAR(min_dist, -0.05, 5e-3);
+}
+
+TEST_F(SdfTest, MeshSdfVertexPseudonormalAndOpenSheetOverhang) {
+  static constexpr char kCubeVerts[] =
+      "-0.5 -0.5 -0.5  0.5 -0.5 -0.5 -0.5 0.5 -0.5  0.5 0.5 -0.5 "
+      "-0.5 -0.5  0.5  0.5 -0.5  0.5 -0.5 0.5  0.5  0.5 0.5  0.5";
+  char error[1024];
+
+  // 1. Diagonal corner contact against non-octree closed mesh exercises
+  // angle-weighted vertex pseudonormal sign classification.
+  std::string corner_xml = std::string(R"(<mujoco>
+    <asset>
+      <mesh name="bvh_cube" vertex=")") +
+                           kCubeVerts + R"("/>
+      <mesh name="sdf_cube" vertex=")" +
+                           kCubeVerts + R"("/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="bvh_cube"/>
+      <body pos="0.96 0.96 0.96">
+        <freejoint/>
+        <geom type="sdf" mesh="sdf_cube"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m_corner =
+      LoadModelFromString(corner_xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(m_corner.get(), NotNull()) << error;
+  ASSERT_EQ(m_corner->mesh_octadr[0], -1);
+  MjDataPtr d_corner = MakeData(m_corner);
+  mj_forward(m_corner.get(), d_corner.get());
+  ASSERT_GE(d_corner->ncon, 1);
+  EXPECT_LT(d_corner->contact[0].dist, 0);
+
+  // 2. Open 2-triangle sheet: overhang outside lateral boundary (inside mesh
+  // AABB) must be rejected while direct overlap above the sheet detects
+  // contact.
+  auto make_sheet_xml = [&](const char* pos) {
+    return std::string(R"(<mujoco>
+      <asset>
+        <mesh name="sheet"
+              vertex="0 0 0  1 0 0  1 1 0  0.9 1 0.05"
+              face="0 1 2  0 2 3"/>
+        <mesh name="sdf_cube" scale="0.2 0.2 0.2" vertex=")") +
+           kCubeVerts + R"("/>
+      </asset>
+      <worldbody>
+        <geom type="mesh" mesh="sheet"/>
+        <body pos=")" +
+           pos + R"(">
+          <freejoint/>
+          <geom type="sdf" mesh="sdf_cube"/>
+        </body>
+      </worldbody>
+    </mujoco>)";
+  };
+  MjModelPtr m_over = LoadModelFromString(make_sheet_xml("0.1 0.9 0.0").c_str(),
+                                          error, sizeof(error));
+  ASSERT_THAT(m_over.get(), NotNull()) << error;
+  MjDataPtr d_over = MakeData(m_over);
+  mj_forward(m_over.get(), d_over.get());
+  EXPECT_EQ(d_over->ncon, 0);
+
+  MjModelPtr m_hit = LoadModelFromString(make_sheet_xml("0.7 0.2 0.08").c_str(),
+                                         error, sizeof(error));
+  ASSERT_THAT(m_hit.get(), NotNull()) << error;
+  MjDataPtr d_hit = MakeData(m_hit);
+  mj_forward(m_hit.get(), d_hit.get());
+  ASSERT_GE(d_hit->ncon, 1);
+  EXPECT_NEAR(d_hit->contact[0].dist, -0.02, 5e-3);
+
+  // 3. Mesh target with compiled octree bypasses the 0.25*r_ref open-sheet cap
+  // and detects deep penetration (> 0.25*r_ref = 0.217) into a large box mesh.
+  std::string deep_xml = std::string(R"(<mujoco>
+    <asset>
+      <mesh name="floor_mesh"
+            vertex="-5 -5 -1  5 -5 -1 -5 5 -1  5 5 -1
+                    -5 -5  0  5 -5  0 -5 5  0  5 5  0"/>
+      <mesh name="sdf_cube" vertex=")") +
+                         kCubeVerts + R"("/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="floor_mesh"/>
+      <geom type="sdf" mesh="floor_mesh" contype="0" conaffinity="0"/>
+      <body pos="0 0 0.2">
+        <freejoint/>
+        <geom type="sdf" mesh="sdf_cube"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m_deep =
+      LoadModelFromString(deep_xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(m_deep.get(), NotNull()) << error;
+  ASSERT_GE(m_deep->mesh_octadr[0], 0);
+  MjDataPtr d_deep = MakeData(m_deep);
+  mj_forward(m_deep.get(), d_deep.get());
+  ASSERT_GE(d_deep->ncon, 1);
+  mjtNum min_dist = mjMAXVAL;
+  for (int i = 0; i < d_deep->ncon; ++i) {
+    min_dist = mju_min(min_dist, d_deep->contact[i].dist);
+  }
+  EXPECT_LT(min_dist, -0.25);
+}
+
+TEST_F(SdfTest, HighAspectRatioPreservesSupportPolygon) {
+  auto check_case = [](const char* size_str, const char* pos_str,
+                       mjtNum min_span_x, mjtNum min_span_y) {
+    std::string xml = std::string(R"(<mujoco>
+      <asset>
+        <mesh name="slab" vertex="-1 -1 -0.1  1 -1 -0.1  1 1 -0.1  -1 1 -0.1
+                                  -1 -1  0.0  1 -1  0.0  1 1  0.0  -1 1  0.0"/>
+      </asset>
+      <worldbody>
+        <geom type="sdf" mesh="slab"/>
+        <body pos=")") +
+                      pos_str + R"(">
+          <freejoint/>
+          <geom type="box" size=")" +
+                      size_str + R"("/>
+        </body>
+      </worldbody>
+    </mujoco>)";
+    char error[1024] = {0};
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    ASSERT_GE(d->ncon, 4);
+    mjtNum xmin = mjMAXVAL, xmax = -mjMAXVAL;
+    mjtNum ymin = mjMAXVAL, ymax = -mjMAXVAL;
+    for (int i = 0; i < d->ncon; ++i) {
+      xmin = mju_min(xmin, d->contact[i].pos[0]);
+      xmax = mju_max(xmax, d->contact[i].pos[0]);
+      ymin = mju_min(ymin, d->contact[i].pos[1]);
+      ymax = mju_max(ymax, d->contact[i].pos[1]);
+    }
+    EXPECT_GT(xmax - xmin, min_span_x);
+    EXPECT_GT(ymax - ymin, min_span_y);
+  };
+
+  // 100:1 standing box tip (1cm x 1cm x 1m): must preserve 2D tip support.
+  check_case("0.005 0.005 0.50", "0 0 0.499", static_cast<mjtNum>(0.006),
+             static_cast<mjtNum>(0.006));
+  // 100:1 standing blade edge (1m x 1cm x 20cm): must preserve 2D strip width.
+  check_case("0.50 0.005 0.10", "0 0 0.099", static_cast<mjtNum>(0.5),
+             static_cast<mjtNum>(0.006));
+}
+
+TEST_F(SdfTest, FlexSdf2DAnd3DContactsAndScale) {
+  // 1. Small 2D cloth (0.2m x 0.2m) resting on a large 4m x 4m SDF slab:
+  //    r_ref must incorporate flex_r so contacts span the cloth rather than
+  //    collapsing under the slab's large rbound, for both polished and iter=0.
+  for (int iter : {3, 0}) {
+    std::string xml =
+        "<mujoco><option sdf_iterations=\"" + std::to_string(iter) + R"("/>
+      <asset>
+        <mesh name="slab" vertex="-2 -2 -0.2  2 -2 -0.2  2 2 -0.2  -2 2 -0.2
+                                  -2 -2  0.0  2 -2  0.0  2 2  0.0  -2 2  0.0"/>
+      </asset>
+      <worldbody>
+        <geom type="sdf" mesh="slab"/>
+        <flexcomp name="cloth" type="grid" count="5 5 1" spacing="0.05 0.05 0.05"
+                  pos="0 0 -0.005" dim="2">
+          <contact selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    char error[1024] = {0};
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    ASSERT_GE(d->ncon, 4);
+    mjtNum xmin = mjMAXVAL, xmax = -mjMAXVAL;
+    mjtNum ymin = mjMAXVAL, ymax = -mjMAXVAL;
+    for (int i = 0; i < d->ncon; ++i) {
+      EXPECT_LT(d->contact[i].dist, 0);
+      EXPECT_NEAR(d->contact[i].dist, static_cast<mjtNum>(-0.005),
+                  static_cast<mjtNum>(2e-3));
+      EXPECT_GT(d->contact[i].frame[2], static_cast<mjtNum>(0.9));
+      xmin = mju_min(xmin, d->contact[i].pos[0]);
+      xmax = mju_max(xmax, d->contact[i].pos[0]);
+      ymin = mju_min(ymin, d->contact[i].pos[1]);
+      ymax = mju_max(ymax, d->contact[i].pos[1]);
+    }
+    EXPECT_GT(xmax - xmin, static_cast<mjtNum>(0.1));
+    EXPECT_GT(ymax - ymin, static_cast<mjtNum>(0.1));
+  }
+
+  // 2. 3D tetrahedral flex penetrating an octree SDF slab.
+  static constexpr char kFlex3DXml[] = R"(<mujoco>
+    <asset>
+      <mesh name="slab" vertex="-1 -1 -0.2  1 -1 -0.2  1 1 -0.2  -1 1 -0.2
+                                -1 -1  0.0  1 -1  0.0  1 1  0.0  -1 1  0.0"/>
+    </asset>
+    <worldbody>
+      <geom type="sdf" mesh="slab"/>
+      <flexcomp name="box3d" type="box" count="3 3 3" spacing="0.1 0.1 0.1"
+                pos="0 0 0.09" dim="3">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  char error[1024] = {0};
+  MjModelPtr m3 = LoadModelFromString(kFlex3DXml, error, sizeof(error));
+  ASSERT_THAT(m3.get(), NotNull()) << error;
+  MjDataPtr d3 = MakeData(m3);
+  mj_forward(m3.get(), d3.get());
+  ASSERT_GE(d3->ncon, 4);
+  mjtNum min_dist = mjMAXVAL;
+  for (int i = 0; i < d3->ncon; ++i) {
+    min_dist = mju_min(min_dist, d3->contact[i].dist);
+    EXPECT_GT(d3->contact[i].frame[2], static_cast<mjtNum>(0.9));
+  }
+  EXPECT_NEAR(min_dist, static_cast<mjtNum>(-0.01), static_cast<mjtNum>(2e-3));
+}
+
 }  // namespace
 }  // namespace mujoco

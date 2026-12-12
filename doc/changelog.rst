@@ -86,11 +86,14 @@ Engine
 - Added 4-wide SoA convex hull edge block fields to :ref:`mjModel` (``nmeshhullvert``, ``nmeshhullblk``,
   ``mesh_hullvertadr``, ``mesh_hullblk``, ``mesh_hulledge_vert``, ``mesh_hulledge_id``) for meshes with at least
   10 vertices.
-- Fixed SDF collision narrowphase issues: raised the pre-FPS candidate buffer above ``mjMAXCONPAIR`` with
-  scale-relative contact deduplication matching convex collisions, honored ``margin`` across SDF narrowphase paths,
-  and enabled 3D tetrahedral flexes against SDF geoms. In MuJoCo Warp, fixed mesh octree SDF shadowing, world-frame
-  ray mapping and hit normals in the non-octree ``ray_mesh`` fallback, contact midpoint shift sign, ``margin + gap``
-  AABB padding, and narrowphase launch-grid sizing.
+- Unified SDF, Mesh-SDF, and (in MuJoCo C) Flex-SDF narrowphase into a two-phase surface-seeded algorithm in MuJoCo and
+  MuJoCo Warp, with optional local polish controlled by :ref:`opt.sdf_iterations<option-sdf_iterations>` (``0`` skips
+  polish), BVH-backed closest signed points for mesh targets, and removal of the legacy ``SdfVisualizer`` from the
+  first-party SDF plugins. Deprecated :ref:`opt.sdf_initpoints<option-sdf_initpoints>` (now ignored; all SDF pairs cap
+  at ``mjMAXCONPAIR``), scheduled for removal in a future release.
+
+  **Migration:** Remove ``sdf_initpoints`` from ``<option>`` in MJCF models; no replacement is required because SDF
+  collision pairs now emit up to ``mjMAXCONPAIR`` contacts uniformly.
 
 Compiler
 ^^^^^^^^

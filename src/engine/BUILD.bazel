@@ -660,6 +660,8 @@ cc_library(
     ],
     deps = [
         ":engine_inline",
+        ":engine_macro",
+        ":engine_memory",
         ":engine_plugin",
         ":engine_util_blas",
         ":engine_util_errmem",
