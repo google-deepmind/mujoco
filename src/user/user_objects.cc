@@ -4286,6 +4286,126 @@ void mjCGeom::NameSpace(const mjCModel* m) {
 }
 
 
+// compute surface area and optional surface-averaged second moments <x^2>, <y^2>, <z^2>
+// of an ellipsoid shell with semi-axes size[0..2] via Gauss-Legendre x trapezoidal quadrature
+static double EllipsoidShellIntegrals(const double size[3], double second_moments[3]) {
+  static constexpr int kNu   = 64;
+  static constexpr int kNphi = 32;
+  struct EllipsoidQuadrature {
+    std::array<double, kNu>   u;
+    std::array<double, kNu>   wu;
+    std::array<double, kNphi> cos2_phi;
+    std::array<double, kNphi> sin2_phi;
+    double                    dphi;
+
+    EllipsoidQuadrature() {
+      // kNu-point Gauss-Legendre nodes and weights on [-1, 1], mapped to [0, 1]
+      constexpr int kHalf = (kNu + 1) / 2;
+      for (int i = 0; i < kHalf; ++i) {
+        double z  = std::cos(mjPI * (i + 0.75) / (kNu + 0.5));
+        double pp = 0.0;
+        for (int iter = 0; iter < 32; ++iter) {
+          double p1 = 1.0;
+          double p2 = 0.0;
+          for (int j = 0; j < kNu; ++j) {
+            double p3 = p2;
+            p2        = p1;
+            p1        = ((2 * j + 1) * z * p2 - j * p3) / (j + 1);
+          }
+          pp        = kNu * (z * p1 - p2) / (z * z - 1.0);
+          double z1 = z;
+          z         = z1 - p1 / pp;
+          if (std::abs(z - z1) <= 1e-15 * (1.0 + std::abs(z))) {
+            break;
+          }
+        }
+        double w        = 2.0 / ((1.0 - z * z) * pp * pp);
+        u[i]            = 0.5 * (1.0 - z);
+        u[kNu - 1 - i]  = 0.5 * (1.0 + z);
+        wu[i]           = 0.5 * w;
+        wu[kNu - 1 - i] = 0.5 * w;
+      }
+
+      // midpoint trapezoidal nodes on [0, pi/2] (periodic even integrand)
+      dphi = (0.5 * mjPI) / kNphi;
+      for (int j = 0; j < kNphi; ++j) {
+        double phi  = (j + 0.5) * dphi;
+        double cphi = std::cos(phi);
+        double sphi = std::sin(phi);
+        cos2_phi[j] = cphi * cphi;
+        sin2_phi[j] = sphi * sphi;
+      }
+    }
+  };
+  static const EllipsoidQuadrature kQuad;
+
+  // sort semi-axes descending (a >= b >= c) for smooth quadrature and axis-permutation invariance
+  double s[3]   = {size[0], size[1], size[2]};
+  int    idx[3] = {0, 1, 2};
+  if (s[0] < s[1]) {
+    std::swap(s[0], s[1]);
+    std::swap(idx[0], idx[1]);
+  }
+  if (s[1] < s[2]) {
+    std::swap(s[1], s[2]);
+    std::swap(idx[1], idx[2]);
+  }
+  if (s[0] < s[1]) {
+    std::swap(s[0], s[1]);
+    std::swap(idx[0], idx[1]);
+  }
+
+  double a = s[0];
+  if (a <= 0.0) {
+    if (second_moments) {
+      second_moments[0] = second_moments[1] = second_moments[2] = 0.0;
+    }
+    return 0.0;
+  }
+
+  // normalize by largest axis a to prevent overflow/underflow
+  double rb   = s[1] / a;
+  double rc   = s[2] / a;
+  double rb2  = rb * rb;
+  double rc2  = rc * rc;
+  double rbrc = rb * rc;
+  double ab2  = rb2;
+  double bc2  = rbrc * rbrc;
+  double ac2  = rc2;
+
+  double octant_area = 0.0;
+  double sx2         = 0.0;
+  double sy2         = 0.0;
+  double sz2         = 0.0;
+  for (int i = 0; i < kNu; ++i) {
+    double ui = kQuad.u[i];
+    double u2 = ui * ui;
+    double s2 = 1.0 - u2;
+    double wu = kQuad.wu[i] * kQuad.dphi;
+    for (int j = 0; j < kNphi; ++j) {
+      double c2  = kQuad.cos2_phi[j];
+      double s2p = kQuad.sin2_phi[j];
+      double dS  = std::sqrt(bc2 * s2 * c2 + ac2 * s2 * s2p + ab2 * u2) * wu;
+      octant_area += dS;
+      if (second_moments) {
+        sx2 += s2 * c2 * dS;
+        sy2 += rb2 * s2 * s2p * dS;
+        sz2 += rc2 * u2 * dS;
+      }
+    }
+  }
+
+  double a2 = a * a;
+  if (second_moments) {
+    double inv_area        = a2 / octant_area;
+    second_moments[idx[0]] = sx2 * inv_area;
+    second_moments[idx[1]] = sy2 * inv_area;
+    second_moments[idx[2]] = sz2 * inv_area;
+  }
+  return 8.0 * a2 * octant_area;
+}
+
+
 // compute geom volume / surface area
 double mjCGeom::GetVolume() const {
   // get from mesh
@@ -4335,15 +4455,8 @@ double mjCGeom::GetVolume() const {
       switch (typeinertia) {
         case mjINERTIA_VOLUME:
           return 4 * mjPI * size[0] * size[1] * size[2] / 3;
-        case mjINERTIA_SHELL: {
-          // Thomsen approximation
-          // https://www.numericana.com/answer/ellipsoid.htm#thomsen
-          double p   = 1.6075;
-          double tmp = std::pow(size[0] * size[1], p) +
-                       std::pow(size[1] * size[2], p) +
-                       std::pow(size[2] * size[0], p);
-          return 4 * mjPI * std::pow(tmp / 3, 1 / p);
-        }
+        case mjINERTIA_SHELL:
+          return EllipsoidShellIntegrals(size, nullptr);
       }
       break;
     }
@@ -4490,38 +4603,11 @@ void mjCGeom::SetInertia(void) {
           return;
         }
         case mjINERTIA_SHELL: {
-          // approximate shell inertia by subtracting ellipsoid from expanded ellipsoid
-          double eps = 1e-6;
-
-          // solid volume (a)
-          double Va = 4 * mjPI * size[0] * size[1] * size[2] / 3;
-
-          // expanded volume (b)
-          double ae = size[0] + eps;
-          double be = size[1] + eps;
-          double ce = size[2] + eps;
-          double Vb = 4 * mjPI * ae * be * ce / 3;
-
-          // density
-          double density = mass_ / (Vb - Va);
-
-          // inertia
-          double mass_a = Va * density;
-          double inertia_a[3];
-          inertia_a[0] = mass_a * (s11 + s22) / 5;
-          inertia_a[1] = mass_a * (s00 + s22) / 5;
-          inertia_a[2] = mass_a * (s00 + s11) / 5;
-
-          double mass_b = Vb * density;
-          double inertia_b[3];
-          inertia_b[0] = mass_b * (be * be + ce * ce) / 5;
-          inertia_b[1] = mass_b * (ae * ae + ce * ce) / 5;
-          inertia_b[2] = mass_b * (ae * ae + be * be) / 5;
-
-          // shell inertia
-          inertia[0] = inertia_b[0] - inertia_a[0];
-          inertia[1] = inertia_b[1] - inertia_a[1];
-          inertia[2] = inertia_b[2] - inertia_a[2];
+          double avg_r2[3];
+          EllipsoidShellIntegrals(size, avg_r2);
+          inertia[0] = mass_ * (avg_r2[1] + avg_r2[2]);
+          inertia[1] = mass_ * (avg_r2[0] + avg_r2[2]);
+          inertia[2] = mass_ * (avg_r2[0] + avg_r2[1]);
           return;
         }
       }
