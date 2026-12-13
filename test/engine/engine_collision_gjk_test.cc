@@ -3972,6 +3972,21 @@ mjtNum GroundCubeDepth(const mjtNum ground[12], const mjtNum cube[12]) {
   return depth;
 }
 
+TEST_F(MjGjkTest, GroundCubeOriginWithinRoundingOfTetrahedronFace) {
+  // the origin is outside GJK's tetrahedron only by the rounding of its 30 m vertices
+  const mjtNum ground[12] = {
+      -0.17682778835296631, -0.15575867891311646, 0.083493530750274658,
+      0.70731103420257568, -0.55477362871170044, -0.43810629844665527,
+      0.62303465604782104, 0.19643574953079224, 0.7571265697479248,
+      -0.33397412300109863, -0.8084794282913208, 0.48458445072174072};
+  const mjtNum cube[12] = {
+      0.0067961886525154114, 0.0062540359795093536, -0.0024679598864167929,
+      0.55506813526153564, 0.43696784973144531, 0.70778399705886841,
+      -0.19636790454387665, -0.75801354646682739, 0.62197661399841309,
+      0.80829375982284546, -0.48422551155090332, -0.33494269847869873};
+  EXPECT_NEAR(GroundCubeDepth(ground, cube), -4.91e-4, 1e-5);
+}
+
 TEST_F(MjGjkTest, GroundCubeGjkDistanceAboveToleranceWithoutSeparation) {
   // GJK stalls on a sliver triangle 1e-5 from the origin without finding a separating direction
   const mjtNum ground[12] = {

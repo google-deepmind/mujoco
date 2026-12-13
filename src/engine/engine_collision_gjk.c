@@ -14,6 +14,7 @@
 
 #include "engine/engine_collision_gjk.h"
 
+#include <float.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -38,12 +39,15 @@
   // minimal tolerance for EPA
   #define mjMINEPATOL 1e-7f
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
+  // machine epsilon
+  #define mjEPS FLT_EPSILON
 #else
   #define mjMINDIST2 mjMINVAL2
   #define mjMINDIST3 mjMINVAL2
   #define mjMINDIST4 mjMINVAL2
   #define mjMINEPATOL mjMINVAL
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
+  #define mjEPS DBL_EPSILON
 #endif  // mjUSESINGLE
 
 // align memory size on 8-byte boundary; needed for single precision
@@ -1429,6 +1433,18 @@ static int polytope3(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
 }
 
 
+// squared distance of a face from the origin that is within the rounding of vertices
+static mjtNum roundoff2(const Polytope* pt, int v1, int v2, int v3, int v4) {
+  mjtNum r2 = 1;
+  const int v[4] = {v1, v2, v3, v4};
+  for (int i = 0; i < 4; i++) {
+    mjtNum d2 = dot3(pt->verts[v[i]].vert, pt->verts[v[i]].vert);
+    if (d2 > r2) r2 = d2;
+  }
+  return 64 * mjEPS * mjEPS * r2;
+}
+
+
 // create a polytope from a 3-simplex (returns 0 on success)
 static int polytope4(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj* obj2) {
   int v1 = insertVertex(pt, obj1, obj2, 0);
@@ -1471,7 +1487,7 @@ static int polytope4(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
     if (dist1 < dmin) dmin = dist1, t1 = v1, t2 = v4, t3 = v2;
     if (dist2 < dmin) dmin = dist2, t1 = v1, t2 = v3, t3 = v4;
     if (dist3 < dmin) dmin = dist3, t1 = v4, t2 = v3, t3 = v2;
-    if (dmin < mjMINEPATOL2) {
+    if (dmin < roundoff2(pt, v1, v2, v3, v4)) {
       replaceSimplex3(pt, obj1, obj2, t1, t2, t3);
       return polytope3(pt, status, obj1, obj2, 1);
     }
