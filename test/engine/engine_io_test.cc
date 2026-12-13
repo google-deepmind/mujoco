@@ -3142,5 +3142,32 @@ TEST_F(EngineIoTest, FricMixSaveLoad) {
   }
 }
 
+TEST_F(EngineIoTest, StackBytesAvailableThreadSafeAndClamped) {
+  static constexpr char xml[] = "<mujoco><worldbody/></mujoco>";
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  MjDataPtr data = MakeData(model);
+  ASSERT_THAT(data, NotNull());
+
+  // Clamp to 0 rather than underflowing size_t if pstack + parena > narena.
+  size_t orig_pstack = data->pstack;
+  data->pstack = data->narena + 64;
+  EXPECT_EQ(mj_stackBytesAvailable(data.get()), 0u);
+  data->pstack = orig_pstack;
+
+  // Concurrent mj_stackAllocByte and mj_stackBytesAvailable under threadlock.
+  mju_threadpool(data.get(), 4);
+  auto task = +[](const mjModel*, mjData* d, void*, int, int) {
+    for (int i = 0; i < 16; ++i) {
+      size_t avail = mj_stackBytesAvailable(d);
+      EXPECT_LE(avail, d->narena);
+      EXPECT_NE(mj_stackAllocByte(d, 64, 8), nullptr);
+    }
+  };
+  mju_dispatchPool(model.get(), data.get(), task, nullptr, 32);
+  EXPECT_EQ(data->pstack, orig_pstack);
+}
+
 }  // namespace
 }  // namespace mujoco

@@ -117,14 +117,18 @@
   #define mjNO_SANITIZE_CFI
 #endif
 
-// Atomics helper for size_t.
+// Atomics helpers for size_t.
 #if defined(_MSC_VER) && !defined(__clang__)
   #include <intrin.h>
   #define mj_atomic_add_size_t(ptr, val) \
       (size_t)_InterlockedExchangeAdd64((__int64 volatile*)(ptr), (__int64)(val))
+  #define mj_atomic_load_size_t(ptr) \
+      (size_t)_InterlockedCompareExchange64((__int64 volatile*)(ptr), 0, 0)
 #else
   #define mj_atomic_add_size_t(ptr, val) \
       __atomic_fetch_add(ptr, val, __ATOMIC_RELAXED)
+  #define mj_atomic_load_size_t(ptr) \
+      __atomic_load_n(ptr, __ATOMIC_RELAXED)
 #endif
 
 // Atomics helpers for mjtBool (1-byte _Bool) with acquire/release semantics.
