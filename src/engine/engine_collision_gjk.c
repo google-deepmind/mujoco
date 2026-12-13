@@ -3079,8 +3079,9 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
     return status->dist[0];
   }
 
-  if (status->dist[0] <= config->tolerance && obj1->nsupp > 1
-      && config->buffer && !status->separated) {
+  // a GJK distance above the tolerance is no proof of separation: on a simplex with long edges,
+  // rounding can keep it there while the geoms overlap
+  if (obj1->nsupp > 1 && config->buffer && !status->separated) {
     mjtNum gjk_dist = status->dist[0];
     status->dist[0] = 0;  // assume touching
     Polytope pt;

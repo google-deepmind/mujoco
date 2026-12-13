@@ -3936,4 +3936,54 @@ TEST_F(MjGjkTest, EpaOriginBeyondFace) {
   ASSERT_EQ(data->ncon, 1);
   EXPECT_GT(mju_dot3(data->contact[0].frame, exact_normal), 0.99);
 }
+
+// a 2 cm cube on a 60 m ground, both far from the world axes: in single precision the simplices
+// that mix ground and cube vertices are slivers with edges from 1 cm to 85 m
+mjtNum GroundCubeDepth(const mjtNum ground[12], const mjtNum cube[12]) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="ground" scale="30 30 .25"
+        vertex="-1 -1 -1 1 -1 -1 -1 1 -1 1 1 -1 -1 -1 1 1 -1 1 -1 1 1 1 1 1"/>
+      <mesh name="cube" scale=".01 .01 .01"
+        vertex="-1 -1 -1 1 -1 -1 -1 1 -1 1 1 -1 -1 -1 1 1 -1 1 -1 1 1 1 1 1"/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="ground"/>
+      <body mocap="true">
+        <geom type="mesh" mesh="cube"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  const mjtNum* pose[2] = {ground, cube};
+  for (int g = 0; g < 2; ++g) {
+    mju_copy3(data->geom_xpos + 3*g, pose[g]);
+    mju_copy(data->geom_xmat + 9*g, pose[g] + 3, 9);
+  }
+
+  mjCCDStatus status;
+  std::vector<mjtNum> dir, pos;
+  mjtNum depth = 0;
+  Penetration(status, depth, dir, pos, model, data, 0, 1);
+  return depth;
+}
+
+TEST_F(MjGjkTest, GroundCubeGjkDistanceAboveToleranceWithoutSeparation) {
+  // GJK stalls on a sliver triangle 1e-5 from the origin without finding a separating direction
+  const mjtNum ground[12] = {
+      -0.11399418115615845, 0.10269886255264282, -0.1973784863948822,
+      0.45597675442695618, 0.42294895648956299, -0.78307050466537476,
+      -0.41079545021057129, 0.88054800033569336, 0.23639462888240814,
+      0.78951400518417358, 0.21389134228229523, 0.57525491714477539};
+  const mjtNum cube[12] = {
+      0.0032830128911882639, -0.003937926609069109, 0.0071075018495321274,
+      -0.42112261056900024, 0.78187102079391479, 0.45971071720123291,
+      -0.88223463296890259, -0.23546862602233887, -0.40769729018211365,
+      -0.21051919460296631, -0.57726311683654785, 0.78895467519760132};
+  EXPECT_NEAR(GroundCubeDepth(ground, cube), -1.34e-3, 1e-5);
+}
 }  // namespace mujoco
