@@ -1145,6 +1145,111 @@ static mjtNum pgsSweepEllipticSparse(const mjModel* m, const mjData* d, mjtNum* 
 }
 
 
+// extrapolate equality constraint forces with Nesterov momentum;
+// fmom preserves the extrapolated force for the restart check since the sweep overwrites force
+static inline void pgsNesterovEq(mjtNum* restrict force, mjtNum* restrict fprev,
+                                 mjtNum* restrict fmom, const int* restrict efclist,
+                                 mjtNum beta, int ne) {
+  if (!efclist) {
+    for (int c=0; c < ne; c++) {
+      mjtNum fs = force[c];
+      mjtNum fn = fs + beta*(fs - fprev[c]);
+      fprev[c] = fs;
+      force[c] = fn;
+      fmom[c] = fn;
+    }
+  } else {
+    for (int c=0; c < ne; c++) {
+      int i = efclist[c];
+      mjtNum fs = force[i];
+      mjtNum fn = fs + beta*(fs - fprev[c]);
+      fprev[c] = fs;
+      force[i] = fn;
+      fmom[c] = fn;
+    }
+  }
+}
+
+
+// extrapolate and project friction loss constraint forces with Nesterov momentum;
+// fmom preserves the extrapolated force across the sweep (which overwrites force)
+static inline void pgsNesterovFloss(mjtNum* restrict force, mjtNum* restrict fprev,
+                                    mjtNum* restrict fmom, const mjtNum* restrict floss,
+                                    const int* restrict efclist, mjtNum beta,
+                                    int ne, int nenf) {
+  if (!efclist) {
+    for (int c=ne; c < nenf; c++) {
+      mjtNum fs = force[c];
+      mjtNum fn = mju_clip(fs + beta*(fs - fprev[c]), -floss[c], floss[c]);
+      fprev[c] = fs;
+      force[c] = fn;
+      fmom[c] = fn;
+    }
+  } else {
+    for (int c=ne; c < nenf; c++) {
+      int i = efclist[c];
+      mjtNum fs = force[i];
+      mjtNum fn = mju_clip(fs + beta*(fs - fprev[c]), -floss[i], floss[i]);
+      fprev[c] = fs;
+      force[i] = fn;
+      fmom[c] = fn;
+    }
+  }
+}
+
+
+// extrapolate and clamp inequality constraint forces with Nesterov momentum;
+// fmom preserves the extrapolated force across the sweep (which overwrites force)
+static inline void pgsNesterovIneq(mjtNum* restrict force, mjtNum* restrict fprev,
+                                   mjtNum* restrict fmom, const int* restrict efclist,
+                                   mjtNum beta, int nenf, int nefc) {
+  if (!efclist) {
+    for (int c=nenf; c < nefc; c++) {
+      mjtNum fs = force[c];
+      mjtNum fn = fs + beta*(fs - fprev[c]);
+      if (fn < 0) {
+        fn = 0;
+      }
+      fprev[c] = fs;
+      force[c] = fn;
+      fmom[c] = fn;
+    }
+  } else {
+    for (int c=nenf; c < nefc; c++) {
+      int i = efclist[c];
+      mjtNum fs = force[i];
+      mjtNum fn = fs + beta*(fs - fprev[c]);
+      if (fn < 0) {
+        fn = 0;
+      }
+      fprev[c] = fs;
+      force[i] = fn;
+      fmom[c] = fn;
+    }
+  }
+}
+
+
+// extrapolate constraint forces with Nesterov momentum (elliptic case, projected separately)
+static inline void pgsNesterovEll(mjtNum* restrict force, mjtNum* restrict fprev,
+                                  const int* restrict efclist, mjtNum beta, int nefc) {
+  if (!efclist) {
+    for (int c=0; c < nefc; c++) {
+      mjtNum fs = force[c];
+      force[c] = fs + beta*(fs - fprev[c]);
+      fprev[c] = fs;
+    }
+  } else {
+    for (int c=0; c < nefc; c++) {
+      int i = efclist[c];
+      mjtNum fs = force[i];
+      force[i] = fs + beta*(fs - fprev[c]);
+      fprev[c] = fs;
+    }
+  }
+}
+
+
 // core PGS solver: iterates over constraints specified by efclist
 //   island: island index for stats (use -1 for monolithic, mapped to 0)
 //   ne, nf, nefc: constraint type counts
@@ -1236,48 +1341,19 @@ static void solPGS(const mjModel* m, mjData* d, int island,
         // fused extrapolate, project, and save for scalar-only constraints
         if (!has_elliptic) {
           // equality: extrapolate without projection
-          for (int c=0; c < ne; c++) {
-            int i = efclist ? efclist[c] : c;
-            mjtNum fs = force[i];
-            mjtNum fn = fs + beta*(fs - force_prev[c]);
-            force_prev[c] = fs;
-            force[i] = fn;
-            force_momentum[c] = fn;
-          }
+          pgsNesterovEq(force, force_prev, force_momentum, efclist, beta, ne);
 
           // friction loss: extrapolate and project onto bounds
-          for (int c=ne; c < nenf; c++) {
-            int i = efclist ? efclist[c] : c;
-            mjtNum fs = force[i];
-            mjtNum fn = mju_clip(fs + beta*(fs - force_prev[c]), -floss[i], floss[i]);
-            force_prev[c] = fs;
-            force[i] = fn;
-            force_momentum[c] = fn;
-          }
+          pgsNesterovFloss(force, force_prev, force_momentum, floss, efclist, beta, ne, nenf);
 
           // limit and contact: extrapolate and clamp to non-negative
-          for (int c=nenf; c < nefc; c++) {
-            int i = efclist ? efclist[c] : c;
-            mjtNum fs = force[i];
-            mjtNum fn = fs + beta*(fs - force_prev[c]);
-            if (fn < 0) {
-              fn = 0;
-            }
-            force_prev[c] = fs;
-            force[i] = fn;
-            force_momentum[c] = fn;
-          }
+          pgsNesterovIneq(force, force_prev, force_momentum, efclist, beta, nenf, nefc);
         }
 
         // general case with elliptic contacts
         else {
           // extrapolate force and save pre-extrapolation value
-          for (int c=0; c < nefc; c++) {
-            int i = efclist ? efclist[c] : c;
-            mjtNum fs = force[i];
-            force[i] = fs + beta*(fs - force_prev[c]);
-            force_prev[c] = fs;
-          }
+          pgsNesterovEll(force, force_prev, efclist, beta, nefc);
 
           // friction loss: project onto bounds
           for (int c=ne; c < nenf; c++) {
