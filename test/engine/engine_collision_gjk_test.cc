@@ -4001,4 +4001,20 @@ TEST_F(MjGjkTest, GroundCubeGjkDistanceAboveToleranceWithoutSeparation) {
       -0.21051919460296631, -0.57726311683654785, 0.78895467519760132};
   EXPECT_NEAR(GroundCubeDepth(ground, cube), -1.34e-3, 1e-5);
 }
+
+TEST_F(MjGjkTest, GroundCubeOriginInsideSliverTetrahedron) {
+  // the origin is inside a tetrahedron whose faces are slivers, but rounding in the side tests
+  // computed from the longest edges put it outside
+  const mjtNum ground[12] = {
+      0.21426217257976532, 0.11321465671062469, 0.061434198170900345,
+      -0.85704869031906128, -0.51386195421218872, 0.037595123052597046,
+      -0.45285859704017639, 0.78608334064483643, 0.42070421576499939,
+      -0.24573677778244019, 0.34353873133659363, -0.90641850233078003};
+  const mjtNum cube[12] = {
+      -0.0082617281004786491, -0.0043373489752411842, -0.0021409678738564253,
+      0.51357942819595337, -0.037101536989212036, -0.85723960399627686,
+      -0.78627705574035645, -0.42032620310783386, -0.45287337899208069,
+      -0.34351792931556702, 0.90661430358886719, -0.24504297971725464};
+  EXPECT_NEAR(GroundCubeDepth(ground, cube), -4.38e-4, 1e-5);
+}
 }  // namespace mujoco

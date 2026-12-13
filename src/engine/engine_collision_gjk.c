@@ -1005,22 +1005,65 @@ static inline void replaceBestSimplex3(Polytope* pt, mjCCDObj* obj1, mjCCDObj* o
 }
 
 
+// n = (p1 - p0) x (p2 - p0), from the two edges that leave out the longest one: their product of
+// lengths, which bounds the rounding of n, is the smallest of the three edge pairs
+static void triangleNormal(mjtNum n[3], const mjtNum p0[3], const mjtNum p1[3],
+                           const mjtNum p2[3]) {
+  mjtNum e01[3], e12[3], e20[3];
+  sub3(e01, p1, p0);
+  sub3(e12, p2, p1);
+  sub3(e20, p0, p2);
+  mjtNum l01 = dot3(e01, e01), l12 = dot3(e12, e12), l20 = dot3(e20, e20);
+  if (l12 >= l01 && l12 >= l20) {
+    cross3(n, e20, e01);  // (p0 - p2) x (p1 - p0)
+  } else if (l20 >= l01) {
+    cross3(n, e01, e12);  // (p1 - p0) x (p2 - p1)
+  } else {
+    cross3(n, e12, e20);  // (p2 - p1) x (p0 - p2)
+  }
+}
+
+
+// dot(n, p) for a point p on the plane with normal n through p0, p1, p2, taken at the vertex
+// closest to the origin so that the rounding of n is scaled by the smallest norm
+static mjtNum planeOffset(const mjtNum n[3], const mjtNum p0[3], const mjtNum p1[3],
+                          const mjtNum p2[3]) {
+  mjtNum d0 = dot3(p0, p0), d1 = dot3(p1, p1), d2 = dot3(p2, p2);
+  const mjtNum* p = (d0 <= d1 && d0 <= d2) ? p0 : (d1 <= d2 ? p1 : p2);
+  return dot3(n, p);
+}
+
+
+// squared distance of the origin from the plane defined by p0, p1, p2
+static mjtNum planeDist2(const mjtNum p0[3], const mjtNum p1[3], const mjtNum p2[3]) {
+  mjtNum n[3];
+  triangleNormal(n, p0, p1, p2);
+  mjtNum nn = dot3(n, n);
+  if (nn == 0) return 0;
+  mjtNum offset = planeOffset(n, p0, p1, p2);
+  return offset * offset / nn;
+}
+
+
 // return 1 if the origin and p3 are on the same side of the plane defined by p0, p1, p2
 static int sameSide(const mjtNum p0[3], const mjtNum p1[3],
                     const mjtNum p2[3], const mjtNum p3[3]) {
-    mjtNum diff1[3], diff2[3], diff3[3], diff4[3], n[3];
-    sub3(diff1, p1, p0);
-    sub3(diff2, p2, p0);
-    cross3(n, diff1, diff2);
+  mjtNum n[3], diff[3];
+  triangleNormal(n, p0, p1, p2);
+  sub3(diff, p3, p0);
+  mjtNum dot1 = dot3(n, diff);
+  mjtNum dot2 = -planeOffset(n, p0, p1, p2);
+  if (dot1 > 0 && dot2 > 0) return 1;
+  if (dot1 < 0 && dot2 < 0) return 1;
+  return 0;
+}
 
-    sub3(diff3, p3, p0);
-    mjtNum dot1 = dot3(n, diff3);
 
-    scl3(diff4, p0, -1);
-    mjtNum dot2 = dot3(n, diff4);
-    if (dot1 > 0 && dot2 > 0) return 1;
-    if (dot1 < 0 && dot2 < 0) return 1;
-    return 0;
+// return 1 if the origin and p3 are on opposite sides of the plane defined by p0, p1, p2, with
+// the origin at least sqrt(tol2) from the plane
+static int missesOrigin(const mjtNum p0[3], const mjtNum p1[3], const mjtNum p2[3],
+                        const mjtNum p3[3], mjtNum tol2) {
+  return !sameSide(p0, p1, p2, p3) && planeDist2(p0, p1, p2) >= tol2;
 }
 
 
@@ -1410,19 +1453,19 @@ static int polytope3(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
   // verify that the polytope contains the origin
   mjtNum tol2 = status->tolerance * status->tolerance;
   if (is_hexa) {
-    if ((!sameSide(v4, v1, v2, v3) && dist0 >= tol2) ||
-        (!sameSide(v4, v3, v1, v2) && dist1 >= tol2) ||
-        (!sameSide(v4, v2, v3, v1) && dist2 >= tol2) ||
-        (!sameSide(v5, v2, v1, v3) && dist3 >= tol2) ||
-        (!sameSide(v5, v1, v3, v2) && dist4 >= tol2) ||
-        (!sameSide(v5, v3, v2, v1) && dist5 >= tol2)) {
+    if (missesOrigin(v4, v1, v2, v3, tol2) ||
+        missesOrigin(v4, v3, v1, v2, tol2) ||
+        missesOrigin(v4, v2, v3, v1, tol2) ||
+        missesOrigin(v5, v2, v1, v3, tol2) ||
+        missesOrigin(v5, v1, v3, v2, tol2) ||
+        missesOrigin(v5, v3, v2, v1, tol2)) {
       return mjEPA_P3_MISSING_ORIGIN;
     }
   } else {
-    if ((!sameSide(v1, v2, v4, v5) && dist0 >= tol2) ||
-        (!sameSide(v1, v5, v2, v4) && dist1 >= tol2) ||
-        (!sameSide(v1, v4, v5, v2) && dist2 >= tol2) ||
-        (!sameSide(v5, v4, v2, v1) && dist3 >= tol2)) {
+    if (missesOrigin(v1, v2, v4, v5, tol2) ||
+        missesOrigin(v1, v5, v2, v4, tol2) ||
+        missesOrigin(v1, v4, v5, v2, tol2) ||
+        missesOrigin(v5, v4, v2, v1, tol2)) {
       return mjEPA_P3_MISSING_ORIGIN;
     }
   }
@@ -1482,13 +1525,16 @@ static int polytope4(Polytope* pt, mjCCDStatus* status, mjCCDObj* obj1, mjCCDObj
 
   // numerically verify that the origin lies in the tetrahedron interior
   if (!testTetra(pt->verts[v1].vert, pt->verts[v2].vert, pt->verts[v3].vert, pt->verts[v4].vert)) {
-    mjtNum dmin = dist0;
-    int t1 = v1, t2 = v2, t3 = v3;
-    if (dist1 < dmin) dmin = dist1, t1 = v1, t2 = v4, t3 = v2;
-    if (dist2 < dmin) dmin = dist2, t1 = v1, t2 = v3, t3 = v4;
-    if (dist3 < dmin) dmin = dist3, t1 = v4, t2 = v3, t3 = v2;
+    const int faces[4][3] = {{v1, v2, v3}, {v1, v4, v2}, {v1, v3, v4}, {v4, v3, v2}};
+    const int* closest = faces[0];
+    mjtNum dmin = mjMAX_LIMIT;
+    for (int i = 0; i < 4; i++) {
+      const int* f = faces[i];
+      mjtNum d2 = planeDist2(pt->verts[f[0]].vert, pt->verts[f[1]].vert, pt->verts[f[2]].vert);
+      if (d2 < dmin) dmin = d2, closest = f;
+    }
     if (dmin < roundoff2(pt, v1, v2, v3, v4)) {
-      replaceSimplex3(pt, obj1, obj2, t1, t2, t3);
+      replaceSimplex3(pt, obj1, obj2, closest[0], closest[1], closest[2]);
       return polytope3(pt, status, obj1, obj2, 1);
     }
     return mjEPA_P4_MISSING_ORIGIN;
