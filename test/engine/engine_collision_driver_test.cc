@@ -4111,15 +4111,326 @@ TEST_F(MjCollisionTest, Flex2DCapsuleInteriorEdgeAndVFold) {
                           0};
   mju_copy(d->qpos, qpos_ridge, 7);
   mj_forward(m.get(), d.get());
-  ASSERT_GE(d->ncon, 1);
-  mjtNum min_dist = mjMAXVAL;
-  for (int i = 0; i < d->ncon; ++i) {
-    if (d->contact[i].dist < min_dist) {
-      min_dist = d->contact[i].dist;
+  ASSERT_EQ(d->ncon, 1);
+  EXPECT_LT(d->contact[0].frame[2], -0.99);
+  EXPECT_NEAR(d->contact[0].dist, -0.02, tol);
+}
+
+TEST_F(MjCollisionTest, Flex2DCapsuleInteriorEdgeUniqueness) {
+  static constexpr char kClothXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+                spacing="0.1 0.1 0.1" radius="0.005" mass="0.2">
+        <contact selfcollide="none"/>
+        <elasticity young="1e4" poisson="0.2" thickness="0.002"/>
+      </flexcomp>
+      <body name="cap" pos="0 0.03 0.0249">
+        <freejoint/>
+        <geom name="cap" type="capsule" size="0.02 0.12"
+              quat="0.70710678118654757 0 0.70710678118654757 0"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kClothXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  const int cap_q =
+      m->jnt_qposadr[m->body_jntadr[mj_name2id(m.get(), mjOBJ_BODY, "cap")]];
+  const mjtNum reach = static_cast<mjtNum>(0.02 + 0.005);
+  const mjtNum tol = MjTol(1e-10, 1e-5);
+
+  // 1. Level capsule across 3x3 cloth: 3 interior + 2 boundary edges emit
+  // once each (no twins), from both sides (+z and -z).
+  for (mjtNum side : {static_cast<mjtNum>(1), static_cast<mjtNum>(-1)}) {
+    mj_resetData(m.get(), d.get());
+    d->qpos[cap_q + 0] = 0;
+    d->qpos[cap_q + 1] = static_cast<mjtNum>(0.03);
+    d->qpos[cap_q + 2] = side * (reach - static_cast<mjtNum>(1e-4));
+    d->qpos[cap_q + 3] = 1;
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 5) << "side=" << side;
+    std::vector<mjtNum> xs;
+    for (int i = 0; i < d->ncon; ++i) {
+      EXPECT_NEAR(d->contact[i].dist, -1e-4, MjTol(1e-12, 1e-5));
+      EXPECT_NEAR(d->contact[i].frame[2], -side, MjTol(1e-12, 1e-5));
+      xs.push_back(d->contact[i].pos[0]);
     }
-    EXPECT_LT(d->contact[i].frame[2], -0.99);
+    std::sort(xs.begin(), xs.end());
+    EXPECT_NEAR(xs[0], -0.10, tol);
+    EXPECT_NEAR(xs[1], -0.07, tol);
+    EXPECT_NEAR(xs[2], 0.00, tol);
+    EXPECT_NEAR(xs[3], 0.03, tol);
+    EXPECT_NEAR(xs[4], 0.10, tol);
   }
-  EXPECT_NEAR(min_dist, -0.02, tol);
+
+  // 2. Long sloping capsule crossing the cloth's extended plane far outside
+  // the mesh (dz = +1e-5 vs -1e-5): same 3 contacts and continuous force.
+  static constexpr char kLongClothXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp name="cloth" type="grid" dim="2" count="3 3 1"
+                spacing="0.1 0.1 0.1" radius="0.005" mass="0.2">
+        <contact selfcollide="none"/>
+        <elasticity young="1e4" poisson="0.2" thickness="0.002"/>
+      </flexcomp>
+      <body name="cap" pos="0 0.03 0.3">
+        <freejoint/>
+        <geom name="cap" type="capsule" size="0.02 0.7"
+              quat="0.70710678118654757 0 0.70710678118654757 0"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  m = LoadModelFromString(kLongClothXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  d = MakeData(m);
+  const int lcap_q =
+      m->jnt_qposadr[m->body_jntadr[mj_name2id(m.get(), mjOBJ_BODY, "cap")]];
+  const mjtNum slope = static_cast<mjtNum>(0.02);
+  const mjtNum tilt = mju_atan2(slope, 1);
+  const mjtNum h0 = (reach - static_cast<mjtNum>(1e-4)) / mju_cos(tilt);
+  const mjtNum dz_vals[2] = {static_cast<mjtNum>(1e-5),
+                             static_cast<mjtNum>(-1e-5)};
+  mjtNum total_force[2] = {0, 0};
+  mjtNum diag_force[2] = {0, 0};
+  int elems[2][3] = {};
+  for (int k = 0; k < 2; ++k) {
+    mjtNum xend = (h0 - dz_vals[k]) / slope;
+    mj_resetData(m.get(), d.get());
+    d->qpos[lcap_q + 0] = xend - static_cast<mjtNum>(0.7) * mju_cos(tilt);
+    d->qpos[lcap_q + 1] = static_cast<mjtNum>(0.03);
+    d->qpos[lcap_q + 2] = dz_vals[k] + static_cast<mjtNum>(0.7) * mju_sin(tilt);
+    d->qpos[lcap_q + 3] = mju_cos(static_cast<mjtNum>(0.5) * tilt);
+    d->qpos[lcap_q + 4] = 0;
+    d->qpos[lcap_q + 5] = mju_sin(static_cast<mjtNum>(0.5) * tilt);
+    d->qpos[lcap_q + 6] = 0;
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 3) << "k=" << k;
+    for (int i = 0; i < d->ncon; ++i) {
+      mjtNum f[6];
+      mj_contactForce(m.get(), d.get(), i, f);
+      total_force[k] += f[0];
+      if (mju_abs(d->contact[i].pos[0] - static_cast<mjtNum>(0.03)) <
+          static_cast<mjtNum>(0.01)) {
+        diag_force[k] += f[0];
+      }
+      elems[k][i] = d->contact[i].elem[0] >= 0 ? d->contact[i].elem[0]
+                                               : d->contact[i].elem[1];
+    }
+    std::sort(elems[k], elems[k] + 3);
+  }
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(elems[0][i], elems[1][i]);
+  }
+  EXPECT_GT(diag_force[0], static_cast<mjtNum>(0.01));
+  EXPECT_NEAR(diag_force[0], diag_force[1], MjTol(1e-4, 5e-4));
+  EXPECT_NEAR(total_force[0], total_force[1], MjTol(1e-4, 5e-4));
+
+  // 3. Piercing either side of a shared interior edge within capsule radius
+  // (end caps beyond capsule radius from the cloth so only the open shaft
+  // passes within r of the interior edge): both sides must emit only a single
+  // -z exit with no lateral snag regardless of triangle ownership order.
+  static constexpr char kPairXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="cap" pos="-0.02 0.5 0.4">
+        <freejoint/>
+        <geom name="cap" type="capsule" size="0.05 0.5"/>
+      </body>
+      <flexcomp name="cloth" type="direct" dim="2" radius="0"
+                point="0 0 0  0 1 0  -1 0.5 0  1 0.5 0"
+                element="0 1 2  1 0 3">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  m = LoadModelFromString(kPairXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  d = MakeData(m);
+  for (mjtNum x : {static_cast<mjtNum>(-0.02), static_cast<mjtNum>(0.02)}) {
+    mj_resetData(m.get(), d.get());
+    d->qpos[0] = x;
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 1) << "x=" << x;
+    EXPECT_NEAR(d->contact[0].dist, -0.15, tol);
+    EXPECT_NEAR(d->contact[0].frame[0], 0, tol);
+    EXPECT_NEAR(d->contact[0].frame[1], 0, tol);
+    EXPECT_NEAR(d->contact[0].frame[2], -1, tol);
+  }
+
+  // 4. Sweeping dihedral across slightly convex (-1e-4), flat (0), slightly
+  // concave (+1e-4), and deeper concave (+0.03, where d1 * d2 < 0 on both
+  // extended planes): all four emit 1 contact for the interior edge plus 2
+  // boundary edges (3 total, no twin on convex and no drop on concave).
+  static constexpr char kFoldXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="cap" pos="0 0.25 0.03" euler="0 90 0">
+        <freejoint/>
+        <geom name="cap" type="capsule" size="0.05 1.5"/>
+      </body>
+      <flexcomp name="cloth" type="direct" dim="2" radius="0"
+                point="0 0 0  0 1 0  -1 0.5 0  1 0.5 0"
+                element="0 1 2  1 0 3">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  m = LoadModelFromString(kFoldXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  d = MakeData(m);
+  for (mjtNum zout : {static_cast<mjtNum>(-1e-4), static_cast<mjtNum>(0.0),
+                      static_cast<mjtNum>(1e-4), static_cast<mjtNum>(0.03)}) {
+    mj_resetData(m.get(), d.get());
+    d->qpos[7 + 3 * 2 + 2] = zout;
+    d->qpos[7 + 3 * 3 + 2] = zout;
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 3) << "zout=" << zout;
+    int n_interior = 0;
+    for (int i = 0; i < d->ncon; ++i) {
+      if (mju_abs(d->contact[i].pos[0]) < static_cast<mjtNum>(0.1)) {
+        EXPECT_NEAR(d->contact[i].dist, -0.02, tol) << "zout=" << zout;
+        EXPECT_NEAR(d->contact[i].frame[2], -1, tol) << "zout=" << zout;
+        n_interior++;
+      }
+    }
+    EXPECT_EQ(n_interior, 1) << "zout=" << zout;
+  }
+
+  // 5. Sharp 90 deg convex crease: level and tilted grazing shaft emit 1
+  // contact (no twin across the ridge).
+  for (mjtNum graze : {static_cast<mjtNum>(0.0), static_cast<mjtNum>(0.3)}) {
+    mj_resetData(m.get(), d.get());
+    d->qpos[7 + 3 * 2 + 2] = -1;
+    d->qpos[7 + 3 * 3 + 2] = -1;
+    d->qpos[0] = 0;
+    d->qpos[1] = static_cast<mjtNum>(0.5);
+    d->qpos[2] = static_cast<mjtNum>(0.03) / mju_cos(graze);
+    const mjtNum rot = mjPI / 2 + graze;
+    d->qpos[3] = mju_cos(static_cast<mjtNum>(0.5) * rot);
+    d->qpos[4] = 0;
+    d->qpos[5] = mju_sin(static_cast<mjtNum>(0.5) * rot);
+    d->qpos[6] = 0;
+    mj_forward(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 1) << "graze=" << graze;
+    EXPECT_NEAR(d->contact[0].dist, -0.02, tol) << "graze=" << graze;
+    EXPECT_NEAR(d->contact[0].frame[0], -mju_sin(graze), tol)
+        << "graze=" << graze;
+    EXPECT_NEAR(d->contact[0].frame[2], -mju_cos(graze), tol)
+        << "graze=" << graze;
+  }
+
+  // 6. Unoriented (same-direction) winding on the shared edge still emits once.
+  static constexpr char kSameWindXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="cap" pos="0 0.5 0.03" euler="0 90 0">
+        <freejoint/>
+        <geom name="cap" type="capsule" size="0.05 0.5"/>
+      </body>
+      <flexcomp name="cloth" type="direct" dim="2" radius="0"
+                point="0 0 0  0 1 0  -1 0.5 -0.5  1 0.5 -0.5"
+                element="0 1 2  0 1 3">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  m = LoadModelFromString(kSameWindXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 1);
+  EXPECT_NEAR(d->contact[0].dist, -0.02, tol);
+
+  // 7. Same-body filter skips the owner triangle (vertex 2 pinned to worldbody,
+  // capsule geom also on worldbody): the active neighbor must emit the edge.
+  static constexpr char kPinnedOwnerXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="cap" type="capsule" size="0.05 0.5"
+            pos="0 0.5 0.03" euler="0 90 0"/>
+      <flexcomp name="cloth" type="direct" dim="2" radius="0"
+                point="0 0 0  0 1 0  -1 0.5 -0.5  1 0.5 -0.5"
+                element="0 1 2  1 0 3">
+        <pin id="2"/>
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  m = LoadModelFromString(kPinnedOwnerXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 1);
+  EXPECT_NEAR(d->contact[0].dist, -0.02, tol);
+  EXPECT_NEAR(d->contact[0].frame[2], -1, tol);
+
+  // 8. Folded-cloth piercing where owner T0 has d1 * d2 > 0 while the shaft
+  // pierces non-owner T1: segTouchesTri suppresses the lateral snag on T0 so
+  // only the -z exit through T1 is emitted.
+  static constexpr char kFoldPierceXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="cap" pos="0.02 0.5 0.4">
+        <freejoint/>
+        <geom name="cap" type="capsule" size="0.05 0.5"/>
+      </body>
+      <flexcomp name="cloth" type="direct" dim="2" radius="0"
+                point="0 0 0  0 1 0  -0.1 0.5 1  1 0.5 0"
+                element="0 1 2  1 0 3">
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  m = LoadModelFromString(kFoldPierceXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 1);
+  EXPECT_NEAR(d->contact[0].dist, -0.15, tol);
+  EXPECT_NEAR(d->contact[0].frame[0], 0, tol);
+  EXPECT_NEAR(d->contact[0].frame[1], 0, tol);
+  EXPECT_NEAR(d->contact[0].frame[2], -1, tol);
+
+  // 9. Same-body filter skips non-owner T1 (vertex 3 pinned to worldbody,
+  // capsule geom also on worldbody piercing T1): owner T0 must still emit the
+  // interior edge rather than suppressing it via segTouchesTri(T1).
+  static constexpr char kPinnedNonOwnerXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="cap" type="capsule" size="0.05 0.5" pos="0.02 0.5 0.4"/>
+      <flexcomp name="cloth" type="direct" dim="2" radius="0"
+                point="0 0 0  0 1 0  -1 0.5 0  1 0.5 0"
+                element="0 1 2  1 0 3">
+        <pin id="3"/>
+        <edge equality="true"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  m = LoadModelFromString(kPinnedNonOwnerXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 1);
+  EXPECT_NEAR(d->contact[0].dist, -0.03, tol);
+  EXPECT_NEAR(d->contact[0].frame[0], -1, tol);
 }
 
 TEST_F(MjCollisionTest, Flex2DCapsuleDegenerateNoNaN) {

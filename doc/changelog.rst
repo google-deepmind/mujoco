@@ -181,6 +181,10 @@ Deformables
 - :ref:`mj_energyPos` (and the :ref:`e_potential<sensor-e_potential>` sensor) now includes bending and twist elastic
   energy for 1D :ref:`flexes<deformable-flex>` (discrete elastic rods), in both CPU MuJoCo and MuJoCo Warp. Previously
   only edge-stretch energy was summed.
+- Fixed duplicate interior-edge contacts when colliding a capsule with a 2D :ref:`flex<deformable-flex>`, in both CPU
+  MuJoCo and MuJoCo Warp. Each shared edge is now owned by its first adjacent triangle in ``flex_edgeflap`` and skipped
+  only when the capsule axis intersects the neighboring triangle, removing contact popping across extended triangle
+  planes. Existing models with capsule--2D-flex contacts can change behavior.
 
 Rendering
 ^^^^^^^^^

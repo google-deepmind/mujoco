@@ -56,20 +56,38 @@ static int sphereTriangle(mjPreContact* con, mjtNum margin, const mjtNum* s,
 
 
 // populate nbr[k] with the opposite vertex of the adjacent triangle across Stencil2D edge k,
-// or NULL on a boundary edge
+// or NULL on a boundary edge; when edge_own and nbr_active are non-NULL, also populate 3-bit
+// masks indicating interior edges whose neighbor is active (not filtered by geom_body) and
+// owned by this triangle (first incident triangle in flex_elem order)
 static void triNeighbors(const mjModel* m, const mjtNum* vertxpos, int f, int e,
-                         const int* edata, const mjtNum* nbr[3]) {
+                         const int* edata, const mjtNum* nbr[3], int geom_body,
+                         int* edge_own, int* nbr_active) {
   nbr[0] = nbr[1] = nbr[2] = NULL;
+  int own = 0, active = 0;
   if (m->flex_elemedge && m->flex_edgeflap && m->flex_elemedgeadr[f] >= 0) {
     const int* eedge = m->flex_elemedge + m->flex_elemedgeadr[f] + 3*e;
+    const int* bdata = m->flex_vertbodyid + m->flex_vertadr[f];
     int eadr = m->flex_edgeadr[f];
     for (int k=0; k < 3; k++) {
       const int* flap = m->flex_edgeflap + 2*(eadr + eedge[k]);
       if (flap[0] >= 0 && flap[1] >= 0) {
-        int vnbr = (flap[0] == edata[k]) ? flap[1] : flap[0];
+        int is_first = (flap[0] == edata[k]);
+        int vnbr = is_first ? flap[1] : flap[0];
         nbr[k] = vertxpos + 3*vnbr;
+        if (geom_body < 0 || geom_body != bdata[vnbr]) {
+          active |= (1 << k);
+          if (is_first) {
+            own |= (1 << k);
+          }
+        }
       }
     }
+  }
+  if (edge_own) {
+    *edge_own = own;
+  }
+  if (nbr_active) {
+    *nbr_active = active;
   }
 }
 
@@ -753,12 +771,101 @@ static inline void capsuleContact(mjPreContact* con, mjtNum dist, const mjtNum p
 }
 
 
+// return 1 if segment (a, b) touches or pierces triangle (c, e, v) within capsuleTriangle's
+// relative rounding tolerance (edge_dst is the distance to the shared edge (c, e))
+static int segTouchesTri(const mjtNum a[3], const mjtNum b[3], const mjtNum ab[3],
+                         const mjtNum c[3], const mjtNum e[3], const mjtNum v[3],
+                         mjtNum edge_dst, mjtNum touch_rel, mjtNum pareps) {
+  mjtNum u1[3], u2[3], la[3], lb[3];
+  mju_sub3(u1, e, c);
+  mju_sub3(u2, v, c);
+  mju_sub3(la, a, c);
+  mju_sub3(lb, b, c);
+
+  mjtNum uu1 = mju_dot3(u1, u1);
+  mjtNum uu2 = mju_dot3(u2, u2);
+  mjtNum nh[3];
+  mji_cross(nh, u1, u2);
+  mjtNum n2 = mju_dot3(nh, nh);
+  if (n2 <= pareps * uu1 * uu2) {
+    return 0;
+  }
+
+  mjtNum la2 = mju_dot3(la, la);
+  mjtNum lb2 = mju_dot3(lb, lb);
+  mjtNum umax = mjMAX(uu1, uu2);
+  mjtNum lmax = mjMAX(la2, lb2);
+  mjtNum scale2 = mjMAX(umax, lmax);
+  mjtNum touch = touch_rel * mju_sqrt(scale2);
+  if (edge_dst <= touch) {
+    return 1;
+  }
+
+  mju_scl3(nh, nh, 1 / mju_sqrt(n2));
+  mjtNum d1 = mju_dot3(nh, la);
+  mjtNum d2 = mju_dot3(nh, lb);
+  if (mjMIN(d1, d2) > touch || mjMAX(d1, d2) < -touch) {
+    return 0;
+  }
+
+  mjtNum touch2 = touch*touch;
+
+  // interior plane crossing
+  if (d1*d2 < 0) {
+    mjtNum x[3], qx[3], dx[3];
+    mju_addScl3(x, la, ab, d1 / (d1 - d2));
+    triClosest(qx, x, u1, u2);
+    mju_sub3(dx, x, qx);
+    if (mju_dot3(dx, dx) <= touch2) {
+      return 1;
+    }
+  }
+
+  // segment endpoints near the triangle plane
+  const mjtNum d[2] = {d1, d2};
+  const mjtNum* ends[2] = {la, lb};
+  for (int i=0; i < 2; i++) {
+    if (mju_abs(d[i]) <= touch) {
+      mjtNum q[3], dif[3];
+      triClosest(q, ends[i], u1, u2);
+      mju_sub3(dif, q, ends[i]);
+      if (mju_dot3(dif, dif) <= touch2) {
+        return 1;
+      }
+    }
+  }
+
+  // other two neighbor edges against segment (covers opposite vertex v and coplanar crossings)
+  const mjtNum u0[3] = {0, 0, 0};
+  const mjtNum* ec[2] = {u0, u1};
+  for (int i=0; i < 2; i++) {
+    mjtNum w[4];
+    int n = mjc_segWeights(w, la, lb, ec[i], u2);
+    for (int r=0; r < n; r++) {
+      mjtNum p[3], q[3], dif[3];
+      mju_addScl3(p, la, ab, w[2*r]);
+      for (int j=0; j < 3; j++) {
+        q[j] = ec[i][j] + w[2*r+1]*(u2[j] - ec[i][j]);
+      }
+      mju_sub3(dif, q, p);
+      if (mju_dot3(dif, dif) <= touch2) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+
 // capsule : triangle with radius; nbr[k] is the opposite vertex of the adjacent
-// triangle across Stencil2D edge k ((t2, t3), (t3, t1), (t1, t2)), or NULL on a boundary
+// triangle across Stencil2D edge k ((t2, t3), (t3, t1), (t1, t2)), or NULL on a boundary;
+// nbr_active bit k is 1 if that adjacent triangle is active against this geom, and edge_own
+// bit k is 1 if this triangle owns that interior edge for regime-1 contact emission
 static int capsuleTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
                            const mjtNum* mat, const mjtNum* size,
                            const mjtNum* t1, const mjtNum* t2, const mjtNum* t3,
-                           mjtNum rt, const mjtNum* const nbr[3]) {
+                           mjtNum rt, const mjtNum* const nbr[3], int edge_own,
+                           int nbr_active) {
 #ifdef mjUSESINGLE
   const mjtNum touch_rel = 1e-6f;
   const mjtNum pareps = 1e-7f;
@@ -905,16 +1012,7 @@ static int capsuleTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
         }
         mjtNum dst = mju_normalize3(dif);
 
-        // skip interior edge pushed from the neighbour triangle's side when crossing the plane;
-        // a touching edge has no reliable direction and must reach the regime 2 check below
-        if (dst > touch && nbr[k] && valid_tri && d1*d2 <= 0) {
-          mjtNum onbr[3];
-          mju_sub3(onbr, nbr[k], t1);
-          mju_subFrom3(onbr, q);
-          if (mju_dot3(dif, onbr) < 0) {
-            continue;
-          }
-        }
+        // touching edge has no reliable direction and must reach regime 2 on both triangles
         if (dst <= touch && valid_tri) {
           regime2 = 1;
           mju_copy3(p_touch, p);
@@ -922,6 +1020,20 @@ static int capsuleTriangle(mjPreContact* con, mjtNum margin, const mjtNum* pos,
         }
         if (dst > rbound || cnt >= mjMAXCONPAIR) {
           continue;
+        }
+
+        // emit each active interior edge at most once: skip on the non-owner triangle, and on
+        // the owner skip if the capsule axis crosses or touches the neighbor triangle so piercing
+        // near an interior edge yields only the neighbor's normal exit regardless of triangle order
+        if (nbr[k] && (nbr_active & (1 << k))) {
+          if (!(edge_own & (1 << k))) {
+            continue;
+          }
+          mjtNum vnbr[3];
+          mju_sub3(vnbr, nbr[k], t1);
+          if (segTouchesTri(a, b, ab, c, e, vnbr, dst, touch_rel, pareps)) {
+            continue;
+          }
         }
         con[cnt].dist = dst - radius - rt;
         mju_copy3(con[cnt].normal, dif);
@@ -1572,7 +1684,7 @@ int mjc_SubGeomElem(const mjModel* m, mjData* d, mjPreContact* con, int g, int s
   else if (type == mjGEOM_BOX && dim == 2) {
     const mjtNum* vertxpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
     const mjtNum* nbr[3];
-    triNeighbors(m, vertxpos, f, e, edata, nbr);
+    triNeighbors(m, vertxpos, f, e, edata, nbr, -1, NULL, NULL);
     ncon = boxTriangle(con, margin, d->geom_xpos + 3*g,
                        d->geom_xmat + 9*g, m->geom_size + 3*g,
                        vertxpos + 3*edata[0], vertxpos + 3*edata[1],
@@ -1583,11 +1695,12 @@ int mjc_SubGeomElem(const mjModel* m, mjData* d, mjPreContact* con, int g, int s
   else if (type == mjGEOM_CAPSULE && dim == 2) {
     const mjtNum* vertxpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
     const mjtNum* nbr[3];
-    triNeighbors(m, vertxpos, f, e, edata, nbr);
+    int edge_own, nbr_active;
+    triNeighbors(m, vertxpos, f, e, edata, nbr, b, &edge_own, &nbr_active);
     ncon = capsuleTriangle(con, margin, d->geom_xpos + 3*g, d->geom_xmat + 9*g,
                            m->geom_size + 3*g, vertxpos + 3*edata[0],
                            vertxpos + 3*edata[1], vertxpos + 3*edata[2],
-                           m->flex_radius[f], nbr);
+                           m->flex_radius[f], nbr, edge_own, nbr_active);
   }
 
   // sphere/capsule : tetrahedron

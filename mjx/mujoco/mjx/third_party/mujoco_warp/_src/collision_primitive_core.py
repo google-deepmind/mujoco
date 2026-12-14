@@ -2231,6 +2231,82 @@ def box_triangle_regime2(
 
 
 @wp.func
+def _seg_touches_triangle(
+  # In:
+  a: wp.vec3,
+  b: wp.vec3,
+  ab: wp.vec3,
+  c: wp.vec3,
+  e: wp.vec3,
+  v: wp.vec3,
+  edge_dst: float,
+) -> bool:
+  """Returns whether segment (a, b) touches or pierces triangle (c, e, v).
+
+  Port of segTouchesTri from engine_collision_flex.c.
+  """
+  u0 = wp.vec3(0.0)
+  u1 = e - c
+  u2 = v - c
+  la = a - c
+  lb = b - c
+
+  uu1 = wp.dot(u1, u1)
+  uu2 = wp.dot(u2, u2)
+  nh = wp.cross(u1, u2)
+  n2 = wp.dot(nh, nh)
+  if n2 <= _BOXBOX_PAREPS * uu1 * uu2:
+    return False
+
+  scale2 = wp.max(wp.max(uu1, uu2), wp.max(wp.dot(la, la), wp.dot(lb, lb)))
+  touch = _BOXBOX_SEPEPS * wp.sqrt(scale2)
+  if edge_dst <= touch:
+    return True
+
+  nh = nh / wp.sqrt(n2)
+  d1 = wp.dot(nh, la)
+  d2 = wp.dot(nh, lb)
+  if wp.min(d1, d2) > touch or wp.max(d1, d2) < -touch:
+    return False
+
+  touch2 = touch * touch
+
+  # interior plane crossing
+  if d1 * d2 < 0.0:
+    x = la + ab * (d1 / (d1 - d2))
+    w = tri_weights(x, u0, u1, u2)
+    qx = w[1] * u1 + w[2] * u2
+    dx = x - qx
+    if wp.dot(dx, dx) <= touch2:
+      return True
+
+  # segment endpoints near the triangle plane
+  for i in range(2):
+    di = d1 if i == 0 else d2
+    if wp.abs(di) <= touch:
+      end = la if i == 0 else lb
+      w = tri_weights(end, u0, u1, u2)
+      q = w[1] * u1 + w[2] * u2
+      dif = q - end
+      if wp.dot(dif, dif) <= touch2:
+        return True
+
+  # other two neighbor edges against segment (covers opposite vertex v and coplanar crossings)
+  for i in range(2):
+    ec = u0 if i == 0 else u1
+    n_seg, w0, w1 = _segment_weights(la, lb, ec, u2)
+    for r in range(n_seg):
+      wr = w0 if r == 0 else w1
+      p = la + ab * wr[0]
+      q = ec + (u2 - ec) * wr[1]
+      dif = q - p
+      if wp.dot(dif, dif) <= touch2:
+        return True
+
+  return False
+
+
+@wp.func
 def capsule_triangle(
   # In:
   capsule_pos: wp.vec3,
@@ -2243,6 +2319,8 @@ def capsule_triangle(
   tri_radius: float,
   margin: float,
   nbr_mask: int,
+  edge_own: int,
+  nbr_active: int,
   nbr0: wp.vec3,
   nbr1: wp.vec3,
   nbr2: wp.vec3,
@@ -2262,6 +2340,8 @@ def capsule_triangle(
     tri_radius: Triangle (flex element) radius.
     margin: Collision margin for filtering contacts.
     nbr_mask: 3-bit mask; bit k is 1 if Stencil2D edge k has a neighbour triangle.
+    edge_own: 3-bit mask; bit k is 1 if this triangle owns interior edge k.
+    nbr_active: 3-bit mask; bit k is 1 if the neighbour across edge k is active for this geom.
     nbr0: Opposite vertex of neighbour across Stencil2D edge 0 (t2, t3).
     nbr1: Opposite vertex of neighbour across Stencil2D edge 1 (t3, t1).
     nbr2: Opposite vertex of neighbour across Stencil2D edge 2 (t1, t2).
@@ -2391,24 +2471,29 @@ def capsule_triangle(
           dst = wp.length(dif)
           nrm_i = wp.vec3(1.0, 0.0, 0.0) if dst < MJ_MINVAL else dif / dst
 
-          # skip interior edge pushed from the neighbour triangle's side when crossing the plane;
-          # a touching edge has no reliable direction and must reach the regime 2 check below
-          if dst > touch and (nbr_mask & (1 << k)) != 0 and valid_tri and d1 * d2 <= 0.0:
-            nbr_k = nbr0 if k == 0 else (nbr1 if k == 1 else nbr2)
-            onbr = (nbr_k - t1) - q_seg
-            if wp.dot(nrm_i, onbr) < 0.0:
-              continue
-
+          # touching edge has no reliable direction and must reach regime 2 on both triangles
           if dst <= touch and valid_tri:
             regime2 = True
             p_touch = p_seg
             break
-          if dst <= rbound and cnt < 8:
-            d_con = dst - capsule_radius - tri_radius
-            contact_dist[cnt] = d_con
-            contact_pos[cnt] = 0.5 * (p_seg + q_seg + nrm_i * (capsule_radius - tri_radius)) + t1
-            contact_normal[cnt] = nrm_i
-            cnt += 1
+          if dst > rbound or cnt >= 8:
+            continue
+
+          # emit each active interior edge at most once: skip on the non-owner triangle, and on
+          # the owner skip if the capsule axis crosses or touches the neighbor triangle so piercing
+          # near an interior edge yields only the neighbor's normal exit regardless of element order
+          if (nbr_mask & (1 << k)) != 0 and (nbr_active & (1 << k)) != 0:
+            if (edge_own & (1 << k)) == 0:
+              continue
+            nbr_k = nbr0 if k == 0 else (nbr1 if k == 1 else nbr2)
+            if _seg_touches_triangle(a, b, ab, c, e, nbr_k - t1, dst):
+              continue
+
+          d_con = dst - capsule_radius - tri_radius
+          contact_dist[cnt] = d_con
+          contact_pos[cnt] = 0.5 * (p_seg + q_seg + nrm_i * (capsule_radius - tri_radius)) + t1
+          contact_normal[cnt] = nrm_i
+          cnt += 1
 
     # contacts of separated features are discarded when the core shapes touch
     if not regime2:

@@ -667,6 +667,8 @@ def _collide_geom_triangle_detect(
   t2: wp.vec3,
   t3: wp.vec3,
   nbr_mask: int,
+  edge_own: int,
+  nbr_active: int,
   nbr0: wp.vec3,
   nbr1: wp.vec3,
   nbr2: wp.vec3,
@@ -724,7 +726,21 @@ def _collide_geom_triangle_detect(
     cap_half_len = size_val[1]
     cap_axis = wp.vec3(rot[0, 2], rot[1, 2], rot[2, 2])
     ncon, cap_dists, cap_poss, cap_nrms = collision_primitive_core.capsule_triangle(
-      pos, cap_axis, cap_radius, cap_half_len, t1, t2, t3, tri_radius, margin, nbr_mask, nbr0, nbr1, nbr2
+      pos,
+      cap_axis,
+      cap_radius,
+      cap_half_len,
+      t1,
+      t2,
+      t3,
+      tri_radius,
+      margin,
+      nbr_mask,
+      edge_own,
+      nbr_active,
+      nbr0,
+      nbr1,
+      nbr2,
     )
     for i in range(ncon):
       _write_candidate(
@@ -2760,6 +2776,8 @@ def _flex_narrowphase_elem_detect(warn_overflow: int, has_cylinder_geom: bool, h
       elif f_dim == 2 and (gtype == int(GeomType.SPHERE) or gtype == int(GeomType.CAPSULE) or gtype == int(GeomType.BOX)):
         # neighbour triangles, loaded per geom that needs them rather than carried across geoms
         nbr_mask = int(0)
+        edge_own = int(0)
+        nbr_active = int(0)
         nbr0 = wp.vec3(0.0, 0.0, 0.0)
         nbr1 = wp.vec3(0.0, 0.0, 0.0)
         nbr2 = wp.vec3(0.0, 0.0, 0.0)
@@ -2772,9 +2790,14 @@ def _flex_narrowphase_elem_detect(warn_overflow: int, has_cylinder_geom: bool, h
               flap = flex_edgeflap[eadr + flex_elemedge[ee_base + k]]
               if flap[0] >= 0 and flap[1] >= 0:
                 vk = v0 if k == 0 else (v1 if k == 1 else v2)
-                vnbr = flap[1] if flap[0] == vk else flap[0]
+                is_first = flap[0] == vk
+                vnbr = flap[1] if is_first else flap[0]
                 nbr_pos = flexvert_xpos_in[worldid, vert_adr + vnbr]
                 nbr_mask = nbr_mask | (1 << k)
+                if gtype == int(GeomType.CAPSULE) and (b < 0 or b != flex_vertbodyid[vert_adr + vnbr]):
+                  nbr_active = nbr_active | (1 << k)
+                  if is_first:
+                    edge_own = edge_own | (1 << k)
                 if k == 0:
                   nbr0 = nbr_pos
                 elif k == 1:
@@ -2792,6 +2815,8 @@ def _flex_narrowphase_elem_detect(warn_overflow: int, has_cylinder_geom: bool, h
           t2,
           t3,
           nbr_mask,
+          edge_own,
+          nbr_active,
           nbr0,
           nbr1,
           nbr2,
