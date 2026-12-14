@@ -3094,18 +3094,21 @@ def _flex_narrowphase_elem_detect(warn_overflow: int, has_cylinder_geom: bool, h
                 vk = v0 if k == 0 else (v1 if k == 1 else v2)
                 is_first = flap[0] == vk
                 vnbr = flap[1] if is_first else flap[0]
-                nbr_pos = flexvert_xpos_in[worldid, vert_adr + vnbr]
                 nbr_mask = nbr_mask | (1 << k)
+                load_nbr = gtype == int(GeomType.BOX)
                 if gtype == int(GeomType.CAPSULE) and (b < 0 or b != flex_vertbodyid[vert_adr + vnbr]):
                   nbr_active = nbr_active | (1 << k)
                   if is_first:
                     edge_own = edge_own | (1 << k)
-                if k == 0:
-                  nbr0 = nbr_pos
-                elif k == 1:
-                  nbr1 = nbr_pos
-                else:
-                  nbr2 = nbr_pos
+                    load_nbr = True
+                if load_nbr:
+                  nbr_pos = flexvert_xpos_in[worldid, vert_adr + vnbr]
+                  if k == 0:
+                    nbr0 = nbr_pos
+                  elif k == 1:
+                    nbr1 = nbr_pos
+                  else:
+                    nbr2 = nbr_pos
 
         _collide_geom_triangle_detect(
           max_candidates,
