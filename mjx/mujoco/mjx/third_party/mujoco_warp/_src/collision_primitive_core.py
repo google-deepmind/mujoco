@@ -1515,13 +1515,29 @@ def tri_weights(p: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3) -> wp.vec3:
 
   # face region abc
   denom = va + vb + vc
-  if denom > 0.0:
-    inv = 1.0 / denom
-    t = vb * inv
-    u = vc * inv
-    return wp.vec3(1.0 - t - u, t, u)
 
-  return wp.vec3(1.0, 0.0, 0.0)
+  # collapsed or needle triangle: the areas are rounding noise, project onto the longest edge
+  nrm = wp.cross(ab, ac)
+  bc = c - b
+  ab2 = wp.dot(ab, ab)
+  ac2 = wp.dot(ac, ac)
+  bc2 = wp.dot(bc, bc)
+  lmax2 = wp.max(ab2, wp.max(ac2, bc2))
+  if denom <= 0.0 or wp.dot(nrm, nrm) <= 1e-5 * lmax2 * lmax2:
+    if ab2 >= ac2 and ab2 >= bc2:
+      s = wp.clamp(safe_div(dot1, ab2), 0.0, 1.0)
+      return wp.vec3(1.0 - s, s, 0.0)
+    elif ac2 >= bc2:
+      s = wp.clamp(dot2 / ac2, 0.0, 1.0)
+      return wp.vec3(1.0 - s, 0.0, s)
+    else:
+      s = wp.clamp(d43 / bc2, 0.0, 1.0)
+      return wp.vec3(0.0, 1.0 - s, s)
+
+  inv = 1.0 / denom
+  t = vb * inv
+  u = vc * inv
+  return wp.vec3(1.0 - t - u, t, u)
 
 
 @wp.func

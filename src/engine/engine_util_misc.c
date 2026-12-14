@@ -2777,8 +2777,31 @@ void mjc_triWeights(mjtNum w[3], const mjtNum p[3], const mjtNum a[3], const mjt
 
   // face region ABC
   mjtNum denom = va + vb + vc;
-  if (denom <= 0) {
-    w[0] = 1, w[1] = 0, w[2] = 0;
+
+  // collapsed or needle triangle: the areas are rounding noise, project onto the longest edge
+#ifdef mjUSESINGLE
+  const mjtNum pareps = 1e-5f;
+#else
+  const mjtNum pareps = 1e-11;
+#endif
+  mjtNum nrm[3];
+  mji_cross(nrm, ab, ac);
+  mjtNum bc[3] = {c[0] - b[0], c[1] - b[1], c[2] - b[2]};
+  mjtNum ab2 = mju_dot3(ab, ab), ac2 = mju_dot3(ac, ac), bc2 = mju_dot3(bc, bc);
+  mjtNum lmax2 = mjMAX(ab2, ac2);
+  lmax2 = mjMAX(lmax2, bc2);
+  if (denom <= 0 || mju_dot3(nrm, nrm) <= pareps * lmax2 * lmax2) {
+    w[0] = 0, w[1] = 0, w[2] = 0;
+    if (ab2 >= ac2 && ab2 >= bc2) {
+      mjtNum s = ab2 > 0 ? mju_clip(dot1 / ab2, 0, 1) : 0;
+      w[0] = 1 - s, w[1] = s;
+    } else if (ac2 >= bc2) {
+      mjtNum s = mju_clip(dot2 / ac2, 0, 1);
+      w[0] = 1 - s, w[2] = s;
+    } else {
+      mjtNum s = mju_clip(d43 / bc2, 0, 1);
+      w[1] = 1 - s, w[2] = s;
+    }
     return;
   }
   mjtNum d = 1 / denom, t = vb * d, u = vc * d;

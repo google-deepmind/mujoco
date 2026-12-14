@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -5248,6 +5249,132 @@ TEST_F(MjCollisionTest, OverrideFlexGap) {
     mj_forward(mf.get(), df.get());
     ASSERT_GT(df->ncon, 0) << "flex:flex om=" << om;
     EXPECT_EQ(df->contact[0].exclude, 1);
+  }
+}
+
+TEST_F(MjCollisionTest, SphereCollapsedFlexTriangle) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <flexcomp name="tri" type="direct" dim="2" radius="0.02" mass="0.3"
+                point="0 0 0  1 0 0  0 1 0" element="0 1 2">
+        <contact selfcollide="none" margin="0.05"/>
+        <elasticity young="1e4" poisson="0.2" thickness="0.002"/>
+      </flexcomp>
+      <body name="ball" pos="0.3 0.3 0.5">
+        <freejoint/>
+        <geom name="ball" type="sphere" size="0.12" margin="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  int ballg = mj_name2id(m.get(), mjOBJ_GEOM, "ball");
+  int ballq =
+      m->jnt_qposadr[m->body_jntadr[mj_name2id(m.get(), mjOBJ_BODY, "ball")]];
+  constexpr mjtNum kRs = 0.12;
+  constexpr mjtNum kRt = 0.02;
+  const mjtNum ref[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+  const mjtNum margin = m->geom_margin[ballg] + m->flex_margin[0];
+  const mjtNum tol = MjTol(1e-9, 1e-5);
+  const mjtNum near_ratio = MjEps(1e-8, 5e-4);
+  const mjtNum needle_ratio = MjEps(1e-8, 1e-4);
+
+  auto seg_dist = [](const mjtNum p[3], const mjtNum a[3], const mjtNum b[3]) {
+    mjtNum ab[3], ap[3], diff[3];
+    mju_sub3(ab, b, a);
+    mju_sub3(ap, p, a);
+    mjtNum den = mju_dot3(ab, ab);
+    mjtNum t = den > 0 ? mju_clip(mju_dot3(ab, ap) / den, 0, 1) : 0;
+    mju_addScl3(diff, ap, ab, -t);
+    return mju_norm3(diff);
+  };
+
+  std::mt19937_64 gen(12345);
+  std::uniform_real_distribution<double> uni(-1, 1);
+
+  // Five degenerate families: exact collinear (C between A and B, C beyond B,
+  // C before A), nearly collinear (h/L ~ 1e-8 double / 5e-4 float), and
+  // short-edge needle (|AC| << |AB| with sin^2(angle A) = 0.5).
+  for (int fam = 0; fam < 5; ++fam) {
+    int ncon = 0;
+    for (int k = 0; k < 300; ++k) {
+      mjtNum a[3], b[3], c[3], s_pos[3];
+      for (int i = 0; i < 3; ++i) {
+        a[i] = static_cast<mjtNum>(0.3 * uni(gen));
+        b[i] = a[i] + static_cast<mjtNum>(0.4 * uni(gen));
+      }
+      mjtNum ab[3];
+      mju_sub3(ab, b, a);
+      mjtNum ab_len = mju_norm3(ab);
+      if (ab_len < static_cast<mjtNum>(0.05)) {
+        b[0] += static_cast<mjtNum>(0.2);
+        mju_sub3(ab, b, a);
+        ab_len = mju_norm3(ab);
+      }
+
+      mjtNum h = 0;
+      if (fam < 3) {
+        mjtNum s = static_cast<mjtNum>(fam == 0   ? 0.5 + 0.45 * uni(gen)
+                                       : fam == 1 ? 1.5 + 0.45 * uni(gen)
+                                                  : -0.5 + 0.45 * uni(gen));
+        mju_addScl3(c, a, ab, s);
+      } else {
+        mjtNum axis[3] = {0, 0, 0};
+        axis[mju_abs(ab[0]) <= mju_abs(ab[1]) ? 0 : 1] = 1;
+        mjtNum perp[3];
+        mju_cross(perp, ab, axis);
+        mju_normalize3(perp);
+        if (fam == 3) {
+          mjtNum s = static_cast<mjtNum>(0.5 + 0.45 * uni(gen));
+          h = near_ratio * ab_len;
+          mju_addScl3(c, a, ab, s);
+          mju_addToScl3(c, perp, h);
+        } else {
+          h = needle_ratio * ab_len;
+          mju_addScl3(c, a, ab, needle_ratio);
+          mju_addToScl3(c, perp, h);
+        }
+      }
+
+      mjtNum u = static_cast<mjtNum>(0.5 + 0.7 * uni(gen));
+      for (int i = 0; i < 3; ++i) {
+        s_pos[i] = a[i] + u * ab[i] + static_cast<mjtNum>(0.09 * uni(gen));
+      }
+
+      mj_resetData(m.get(), d.get());
+      const mjtNum* p[3] = {a, b, c};
+      for (int v = 0; v < 3; ++v) {
+        int body = m->flex_vertbodyid[m->flex_vertadr[0] + v];
+        int qadr = m->jnt_qposadr[m->body_jntadr[body]];
+        for (int i = 0; i < 3; ++i) {
+          d->qpos[qadr + i] = p[v][i] - ref[v][i];
+        }
+      }
+      mju_copy3(d->qpos + ballq, s_pos);
+      mj_forward(m.get(), d.get());
+
+      const mjtNum* x = d->flexvert_xpos;
+      mjtNum exact = mju_min(seg_dist(s_pos, x, x + 3),
+                             mju_min(seg_dist(s_pos, x, x + 6),
+                                     seg_dist(s_pos, x + 3, x + 6))) -
+                     kRs - kRt;
+      const mjtNum check_tol = tol + h;
+      if (exact < margin - check_tol) {
+        ASSERT_EQ(d->ncon, 1) << "family " << fam << " pose " << k;
+        EXPECT_NEAR(d->contact[0].dist, exact, check_tol)
+            << "family " << fam << " pose " << k;
+        ncon++;
+      } else if (exact > margin + check_tol) {
+        EXPECT_EQ(d->ncon, 0) << "family " << fam << " pose " << k;
+      }
+    }
+    EXPECT_GT(ncon, 200) << "family " << fam;
   }
 }
 
