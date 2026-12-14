@@ -207,6 +207,10 @@ Rendering
 
 Studio
 ^^^^^^
+- Added app-hosted GUI support (``plugin.HostedGui``, ``plugin.GuiShapeHint``, ``submit_hosted_gui``,
+  ``messages.HostGuiEvent``, and ``viewer.gui_host``) to the Python Studio plugin API so plugins can submit UI panels
+  with optional descriptions and shape hints while cooperating plugins or the designated application host control their
+  placement and Dear ImGui container.
 - Expanded the features of the Studio console UI to include widgets for text/topic filtering, line wrapping,
   auto-scroll control, warning/error navigation, and more.
 - Added ``messages.ReloadStatusEvent``, which tells Python plugins when a plugin module or the model file reloads, fails
