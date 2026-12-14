@@ -258,6 +258,10 @@ Models
 
 Bug fixes
 ^^^^^^^^^
+- Fixed errors raised in a task of the :ref:`thread pool<mju_threadpool>` exiting the process or leaving its
+  threads running (:issue:`4118`). An error raised on a worker thread went to the global handler instead of the
+  handler of the calling thread, and an error on the calling thread unwound past the pool before the workers had
+  stopped, leaving ``mjData`` locked. The error is now raised on the calling thread once all threads have stopped.
 - Fixed numerical inaccuracies and reversed EPA normals in :ref:`nativeccd<option-flag-nativeccd>` convex collision
   detection (:issue:`3914`). Previously, cancellation in origin-to-plane/line projections and witness recovery and
   unsigned EPA face distances/bounds could produce tilted, reversed, or dropped contacts, especially in single precision
