@@ -32,6 +32,19 @@ def _load_spatialrt() -> Any:
     ) from exc
 
 
+def _resolve_device(device: str) -> str:
+  """Resolves 'auto' to an active PyTorch accelerator device string."""
+  if device != 'auto':
+    return device
+  try:
+    torch_mod = importlib.import_module('torch')
+    if torch_mod.cuda.is_available():
+      return 'cuda:0'
+  except ModuleNotFoundError:
+    pass
+  return 'cpu'
+
+
 class SpatialRTRenderer:
   """Batched offscreen RGB-D renderer for MuJoCo without OpenGL or EGL contexts.
 
@@ -59,11 +72,12 @@ class SpatialRTRenderer:
     if num_envs <= 0:
       raise ValueError(f'num_envs must be positive, got {num_envs}.')
 
+    resolved_device = _resolve_device(device)
     self._model = model
     self._height = height
     self._width = width
     self._num_envs = num_envs
-    self._device = device
+    self._device = resolved_device
     self._srt = (
         spatialrt_module if spatialrt_module is not None else _load_spatialrt()
     )
@@ -74,7 +88,7 @@ class SpatialRTRenderer:
       self._tmp_dir = tempfile.TemporaryDirectory()
       resolved_capsule = pathlib.Path(self._tmp_dir.name) / 'arena_capsule.npz'
       self._srt.build_demo_arena_capsule(
-          resolved_capsule, device=device, face_res=160
+          resolved_capsule, device=resolved_device, face_res=160
       )
     else:
       resolved_capsule = pathlib.Path(capsule_path)
@@ -85,6 +99,7 @@ class SpatialRTRenderer:
         'width': width,
         'height': height,
         'offset_pos': offset_pos,
+        'device': resolved_device,
     }
     if mount_body_name is not None:
       attach_kwargs['mount_body_name'] = mount_body_name
