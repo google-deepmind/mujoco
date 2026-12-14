@@ -1899,11 +1899,10 @@ static inline mjtNum witnessOnFace(mjtNum w1[3], mjtNum w2[3], const mjtNum v[3]
 
 
 // clip a polygon against another polygon, return number of contacts written
-static int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
-                       const mjtNum* face1, int nface1,
-                       const mjtNum* face2, int nface2, const mjtNum n[3],
-                       const mjtNum dir[3], mjtNum* buffer, int npolygonmax,
-                       mjtNum margin) {
+static inline int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
+                              const mjtNum* face1, int nface1, const mjtNum* face2, int nface2,
+                              const mjtNum n[3], const mjtNum dir[3], mjtNum* buffer,
+                              int npolygonmax, mjtNum margin) {
   // clipping face needs to be at least a triangle, or a plane (nface1 == 0)
   if (nface1 != 0 && nface1 < 3) {
     return 0;
@@ -2892,27 +2891,36 @@ static int multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, 
   mjtNum margin2 = (hasShapeMargin(obj2) && obj2->geom_type != mjGEOM_CAPSULE) ? obj2->margin/2 : 0;
   mjtNum margin = margin1 + margin2;
 
-  int nx;
+  int swap = 0;  // whether to swap geom1 and geom2 for polygonClip
+  const mjtNum* clip_n;  // normal of the clipping plane
+
   if (edgecon1 || obj2->geom_type == mjGEOM_PLANE) {
     // face1 is an edge or face2 is a plane; clip face1 against face2
     scl3(wit_dir, n2 + 3*j, -1.0);
     copy3(normal, wit_dir);
-    nx = polygonClip(x2, x1, dist, nconmax, face2, nface2, face1, nface1, n2 + 3*j, wit_dir,
-                     polygon, npolygonmax, margin);
+    swap = 1;
+    clip_n = n2 + 3*j;
   } else if (edgecon2 || obj1->geom_type == mjGEOM_PLANE) {
     // face2 is an edge or face1 is a plane; clip face2 against face1
     int ind = edgecon2 ? j : i;
     scl3(wit_dir, n1 + 3*ind, -1.0);
     copy3(normal, n1 + 3*ind);
-    nx = polygonClip(x1, x2, dist, nconmax, face1, nface1, face2, nface2, n1 + 3*ind, wit_dir,
-                     polygon, npolygonmax, margin);
+    clip_n = n1 + 3*ind;
   } else {
     // face-face collision
     copy3(wit_dir, n2 + 3*j);
     scl3(normal, n2 + 3*j, -1.0);
-    nx = polygonClip(x1, x2, dist, nconmax, face1, nface1, face2, nface2, n1 + 3*i, wit_dir,
-                     polygon, npolygonmax, margin);
+    clip_n = n1 + 3*i;
   }
+
+  mjtNum* clip_x1 = swap ? x2 : x1;
+  mjtNum* clip_x2 = swap ? x1 : x2;
+  const mjtNum* clip_face1 = swap ? face2 : face1;
+  const mjtNum* clip_face2 = swap ? face1 : face2;
+  int clip_nface1 = swap ? nface2 : nface1;
+  int clip_nface2 = swap ? nface1 : nface2;
+  int nx = polygonClip(clip_x1, clip_x2, dist, nconmax, clip_face1, clip_nface1, clip_face2,
+                       clip_nface2, clip_n, wit_dir, polygon, npolygonmax, margin);
 
   if (nx > 0) {
     inflate(nx, x1, x2, dist, margin1, margin2, normal);

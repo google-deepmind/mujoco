@@ -2608,30 +2608,54 @@ def multicontact(
   margin2 = wp.where(geomtype2 != GeomType.CAPSULE, 0.5 * geom2.margin, 0.0)
   margin = margin1 + margin2
 
-  # face1 is an edge; clip face1 against face2
   if is_edge_contact_geom1:
+    # face1 is an edge; clip face1 against face2
     wit_dir = -n2[j]
     normal = wit_dir
-    nclipped, clipped1, clipped2, d = _polygon_clip(
-      plane_normal, plane_dist, face2, nface2, face1, nface1, n2[j], wit_dir, margin, polygon, clipped
-    )
+    clip_face1 = face2
+    clip_nface1 = nface2
+    clip_face2 = face1
+    clip_nface2 = nface1
+    clip_n = n2[j]
+  elif is_edge_contact_geom2:
+    # face2 is an edge; clip face2 against face1
+    wit_dir = -n1[j]
+    normal = n1[j]
+    clip_face1 = face1
+    clip_nface1 = nface1
+    clip_face2 = face2
+    clip_nface2 = nface2
+    clip_n = n1[j]
+  else:
+    # face-face collision
+    wit_dir = n2[j]
+    normal = -n2[j]
+    clip_face1 = face1
+    clip_nface1 = nface1
+    clip_face2 = face2
+    clip_nface2 = nface2
+    clip_n = n1[i]
+
+  nclipped, clipped1, clipped2, d = _polygon_clip(
+    plane_normal,
+    plane_dist,
+    clip_face1,
+    clip_nface1,
+    clip_face2,
+    clip_nface2,
+    clip_n,
+    wit_dir,
+    margin,
+    polygon,
+    clipped,
+  )
+  if is_edge_contact_geom1:
     # the faces were flipped in calling _polygon_clip so we need to flip them back
     clipped_w1 = clipped2
     clipped_w2 = clipped1
-  # face2 is an edge; clip face2 against face1
-  elif is_edge_contact_geom2:
-    wit_dir = -n1[j]
-    normal = n1[j]
-    nclipped, clipped_w1, clipped_w2, d = _polygon_clip(
-      plane_normal, plane_dist, face1, nface1, face2, nface2, n1[j], wit_dir, margin, polygon, clipped
-    )
-  # face-face collision
   else:
-    wit_dir = n2[j]
-    normal = -n2[j]
-    nclipped, clipped_w1, clipped_w2, d = _polygon_clip(
-      plane_normal, plane_dist, face1, nface1, face2, nface2, n1[i], wit_dir, margin, polygon, clipped
-    )
+    clipped_w1 = clipped1
+    clipped_w2 = clipped2
 
   if nclipped < 1:
     return 1, witness1, witness2, dists
