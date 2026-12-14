@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <random>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -3936,4 +3937,62 @@ TEST_F(MjGjkTest, EpaOriginBeyondFace) {
   ASSERT_EQ(data->ncon, 1);
   EXPECT_GT(mju_dot3(data->contact[0].frame, exact_normal), 0.99);
 }
+
+TEST_F(MjGjkTest, Hull4NoDuplicateContacts) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.5 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body name="box" pos="0 0 0.049">
+        <freejoint/>
+        <geom name="b" type="box" size="0.15 0.1 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m = LoadModelFromString(kXml);
+  MjDataPtr d = MakeData(m);
+
+  std::mt19937_64 gen(2026);
+  std::uniform_real_distribution<double> uni(-1, 1);
+
+  int nquad = 0;
+  for (int k = 0; k < 500; ++k) {
+    mjtNum x = static_cast<mjtNum>(0.5 + 0.15 * uni(gen));
+    mjtNum y = static_cast<mjtNum>(-0.5 + 0.15 * uni(gen));
+    mjtNum yaw = static_cast<mjtNum>(mjPI * uni(gen));
+    mj_resetData(m.get(), d.get());
+    d->qpos[0] = x;
+    d->qpos[1] = y;
+    d->qpos[2] = 0.049;
+    d->qpos[3] = mju_cos(0.5 * yaw);
+    d->qpos[4] = 0;
+    d->qpos[5] = 0;
+    d->qpos[6] = mju_sin(0.5 * yaw);
+    mj_forward(m.get(), d.get());
+
+    if (d->ncon <= 2) {
+      continue;
+    }
+    if (d->ncon == 4) {
+      nquad++;
+    }
+    for (int i = 0; i < d->ncon; ++i) {
+      for (int j = i + 1; j < d->ncon; ++j) {
+        mjtNum diff[3];
+        mju_sub3(diff, d->contact[i].pos, d->contact[j].pos);
+        bool same_pos = mju_norm3(diff) < MjEps(1e-12, 1e-6);
+        bool same_dist = mju_abs(d->contact[i].dist - d->contact[j].dist) <
+                         MjEps(1e-12, 1e-6);
+        EXPECT_FALSE(same_pos && same_dist) << "pose " << k;
+      }
+    }
+  }
+  EXPECT_GT(nquad, 100);
+}
+
 }  // namespace mujoco

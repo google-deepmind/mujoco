@@ -1558,33 +1558,43 @@ def _polygon_quad(polygon: wp.array[wp.vec3], npolygon: int) -> wp.vec4i:
   res = wp.vec4i(0, b, c, d)
   m = _area4(polygon[0], polygon[b], polygon[c], polygon[d])
   for a in range(npolygon):
-    while True:
-      m_next = _area4(polygon[a], polygon[b], polygon[c], polygon[(d + 1) % npolygon])
-      if m_next <= m:
-        break
-      m = m_next
-      d = (d + 1) % npolygon
-      res = wp.vec4i(a, b, c, d)
-      while True:
-        m_next = _area4(polygon[a], polygon[b], polygon[(c + 1) % npolygon], polygon[d])
-        if m_next <= m:
-          break
-        m = m_next
-        c = (c + 1) % npolygon
-        res = wp.vec4i(a, b, c, d)
-      while True:
-        m_next = _area4(polygon[a], polygon[(b + 1) % npolygon], polygon[c], polygon[d])
-        if m_next <= m:
-          break
-        m = m_next
-        b = (b + 1) % npolygon
-        res = wp.vec4i(a, b, c, d)
+    # keep a, b, c, d distinct and in cyclic order
     if b == a:
       b = (b + 1) % npolygon
       if c == b:
         c = (c + 1) % npolygon
         if d == c:
           d = (d + 1) % npolygon
+    while True:
+      d_next = (d + 1) % npolygon
+      if d_next == a:
+        break
+      m_next = _area4(polygon[a], polygon[b], polygon[c], polygon[d_next])
+      if m_next <= m:
+        break
+      m = m_next
+      d = d_next
+      res = wp.vec4i(a, b, c, d)
+      while True:
+        c_next = (c + 1) % npolygon
+        if c_next == d:
+          break
+        m_next = _area4(polygon[a], polygon[b], polygon[c_next], polygon[d])
+        if m_next <= m:
+          break
+        m = m_next
+        c = c_next
+        res = wp.vec4i(a, b, c, d)
+      while True:
+        b_next = (b + 1) % npolygon
+        if b_next == c:
+          break
+        m_next = _area4(polygon[a], polygon[b_next], polygon[c], polygon[d])
+        if m_next <= m:
+          break
+        m = m_next
+        b = b_next
+        res = wp.vec4i(a, b, c, d)
   return res
 
 

@@ -1823,8 +1823,21 @@ static inline void hull4(int res[4], const mjtNum* hull, int nhull) {
   res[0] = 0, res[1] = 1, res[2] = 2, res[3] = 3;
   mjtNum m = area4(hull, a, b, c, d), m_next;
   for (; a < nhull; a++) {
+    // keep a, b, c, d distinct and in cyclic order
+    if (b == a) {
+      b = (b + 1) % nhull;
+      if (c == b) {
+        c = (c + 1) % nhull;
+        if (d == c) {
+          d = (d + 1) % nhull;
+        }
+      }
+    }
     while (1) {
       int d_next = (d + 1) % nhull;
+      if (d_next == a) {
+        break;
+      }
       m_next = area4(hull, a, b, c, d_next);
       if (m_next <= m) {
         break;
@@ -1833,6 +1846,9 @@ static inline void hull4(int res[4], const mjtNum* hull, int nhull) {
       res[0] = a, res[1] = b, res[2] = c, res[3] = d;
       while (1) {
         int c_next = (c + 1) % nhull;
+        if (c_next == d) {
+          break;
+        }
         m_next = area4(hull, a, b, c_next, d);
         if (m_next <= m) {
           break;
@@ -1842,21 +1858,15 @@ static inline void hull4(int res[4], const mjtNum* hull, int nhull) {
       }
       while (1) {
         int b_next = (b + 1) % nhull;
+        if (b_next == c) {
+          break;
+        }
         m_next = area4(hull, a, b_next, c, d);
         if (m_next <= m) {
           break;
         }
         b = b_next, m = m_next;
         res[0] = a, res[1] = b, res[2] = c, res[3] = d;
-      }
-    }
-    if (b == a) {
-      b = (b + 1) % nhull;
-      if (c == b) {
-        c = (c + 1) % nhull;
-        if (d == c) {
-          d = (d + 1) % nhull;
-        }
       }
     }
   }
