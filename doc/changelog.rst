@@ -210,7 +210,9 @@ Studio
 - Added app-hosted GUI support (``plugin.HostedGui``, ``plugin.GuiShapeHint``, ``submit_hosted_gui``,
   ``messages.HostGuiEvent``, and ``viewer.gui_host``) to the Python Studio plugin API so plugins can submit UI panels
   with optional descriptions and shape hints while cooperating plugins or the designated application host control their
-  placement and Dear ImGui container.
+  placement and Dear ImGui container. The default ``studio_app.App`` registers as the designated host, maps shape hints
+  to dock panes (right for tall/square/default, console for wide) while respecting saved ``.ini`` layouts, and lists
+  hosted panels with description tooltips in a ``Plugins`` menu.
 - Expanded the features of the Studio console UI to include widgets for text/topic filtering, line wrapping,
   auto-scroll control, warning/error navigation, and more.
 - Added ``messages.ReloadStatusEvent``, which tells Python plugins when a plugin module or the model file reloads, fails

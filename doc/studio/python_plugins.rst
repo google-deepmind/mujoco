@@ -79,7 +79,11 @@ bar, model hierarchy
 and property inspector, visualization options panel, simulation profiler, timeline scrubber, status bar, and an
 integrated Studio Console that captures MuJoCo log messages, Python ``logging`` records, ``warnings.warn`` calls, and
 uncaught thread exceptions. Click the status bar counts to toggle the Console, or right-click inside it to clear, copy,
-or configure engine logging.
+or configure engine logging. ``studio_app.App`` also registers as ``viewer.gui_host`` to host plugins that use
+:ref:`app-hosted GUIs <StudioHostedGui>`: it places ``TALL``, ``SQUARE``, or unspecified panels on the right pane and
+``WIDE`` panels on the bottom console pane (bringing newly docked panels to the front on first sight), exposes toggles
+(with description tooltips) in a **Plugins** menu, accepts startup visibility and dock overrides (including
+``dock='floating'``) through ``studio_app.Config``, and respects user rearrangements saved in the ``.ini`` file.
 
 .. _StudioSceneOverlays:
 

@@ -83,6 +83,21 @@ void RescaleDock(float ratio);
 // owned by BeginStatusBarWindow().
 ImVec4 ConfigureDockingLayout(bool show_toolbar = true, float status_bar_height = 0.0f);
 
+// Dock node IDs created by ConfigureDockingLayout(). Fields are 0 when no
+// corresponding dock node exists in the current ImGui context.
+struct DockNodes {
+  ImGuiID root = 0;
+  ImGuiID main = 0;
+  ImGuiID options = 0;
+  ImGuiID inspector = 0;
+  ImGuiID properties = 0;
+  ImGuiID console = 0;
+  ImGuiID profiler = 0;
+};
+
+// Returns the dock node IDs from the standard Studio docking layout.
+DockNodes GetDockNodes();
+
 // logarithmically spaced real-time slow-down coefficients (percent)
 // clang-format off
 static constexpr std::array<const char*, 31> kPercentRealTime = {
