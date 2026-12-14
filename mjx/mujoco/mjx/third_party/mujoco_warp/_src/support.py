@@ -962,6 +962,30 @@ def eff_tendon_possible(
 
 
 @wp.func
+def capstan_bend_active(
+  # Data in:
+  ten_Jslip_in: wp.array2d[float],
+  cap_beta_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  capadr: int,
+  slipadr: int,
+  rownnz: int,
+  bend: int,
+) -> bool:
+  """Return whether bend capadr + bend has positive exponent and nonzero slip Jacobian."""
+  if rownnz <= 0:
+    return False
+  if not (cap_beta_in[worldid, capadr + bend] > 0.0):
+    return False
+  srow = slipadr + bend * rownnz
+  for j in range(rownnz):
+    if ten_Jslip_in[worldid, srow + j] != 0.0:
+      return True
+  return False
+
+
+@wp.func
 def eff_actuator_possible(
   # Model:
   opt_disableflags: int,

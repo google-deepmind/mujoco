@@ -981,7 +981,8 @@ with a 1 at the joint address. For tendons this is known as the moment arm vecto
 ``tendon`` : 1
    Tendons are scalar quantities, thus defining friction loss for a tendon always adds one scalar constraint. For
    spatial tendons this could be used to model friction between the tendon and the surfaces it wraps around. Such
-   friction will be load-independent though. To construct a more detailed model of this phenomenon, create several small
+   friction will be load-independent though. For friction that grows with the tension of the tendon, use
+   :ref:`capstan friction<CCapstan>`. To construct a more detailed model of this phenomenon, create several small
    floating spheres and connect them with tendons in series. Then the contacts between the spheres and the surrounding
    surfaces will have load-dependent (i.e., Coulomb) friction, but this is less efficient to simulate.
 
@@ -1586,23 +1587,25 @@ representations of the constraint Jacobian and related matrices.
      instabilities in complex multi-contact systems. Under the ``discrete`` integrator, :math:`AR` uses only the
      diagonal ``qH`` backbone (disallowing flexes), so the dual pass can over-predict friction on models with multi-DOF
      tendon or actuator stiffness or damping (bodies held by friction may creep against the load); with Newton or CG,
-     prefer the primal loop there.
+     prefer the primal loop there. The dual pass does not apply to :ref:`capstan friction<CCapstan>`.
    - **Primal loop** (:ref:`primalnoslip<option-flag-primalnoslip>` flag, Newton and CG). After each solve, the
      reference acceleration of the friction dimensions is shifted by :math:`R_F f_F` (or its antisymmetric tangential
      projection for pyramidal cones) and the same convex problem is solved again, warm-started and reusing the Hessian
      factorization. This is the method of multipliers applied to the friction dimensions: the friction force (or
-     tangential pyramid component) is the multiplier and :math:`R_F^{-1}` the penalty weight. The first pass solves the
-     soft problem (at a relaxed tolerance when further passes follow), and further passes converge to the solution with
-     :math:`R_F = 0` in the friction dimensions while normal forces stay soft, so unlike the dual pass the limit solves
-     a single convex problem. Sliding contacts are part of this loop as well as sticking ones: with elliptic cones the
-     sliding solution no longer depends on ``impratio``, and with pyramidal cones the dependence is reduced rather than
-     removed. Normal forces are solved together with friction throughout. Because it never builds :math:`AR` (which is
-     expensive and otherwise unused by Newton and CG), the primal loop can be much cheaper than the dual pass, and under
-     the ``discrete`` integrator it uses the full metric, including coupled tendons, actuators and flexes. In this mode
-     :ref:`noslip_iterations<option-noslip_iterations>` is the maximum number of passes (1 to 5 are typical) rather than
-     PGS sweeps, :ref:`noslip_tolerance<option-noslip_tolerance>` is the threshold on the change of the shift on active
-     friction dimensions between passes, and :ref:`iterations<option-iterations>` caps the total solver iterations over
-     all passes.
+     tangential pyramid component) is the multiplier and :math:`R_F^{-1}` the penalty weight. Since :math:`R_F` is
+     diagonal, the same row-wise shift is the exact multiplier step for a coupled block of
+     :ref:`capstan friction<CCapstan>`, and every row of an active block counts toward the stopping threshold. The first
+     pass solves the soft problem (at a relaxed tolerance when further passes follow), and further passes converge to
+     the solution with :math:`R_F = 0` in the friction dimensions while normal forces stay soft, so unlike the dual pass
+     the limit solves a single convex problem. Sliding contacts are part of this loop as well as sticking ones: with
+     elliptic cones the sliding solution no longer depends on ``impratio``, and with pyramidal cones the dependence is
+     reduced rather than removed. Normal forces are solved together with friction throughout. Because it never builds
+     :math:`AR` (which is expensive and otherwise unused by Newton and CG), the primal loop can be much cheaper than the
+     dual pass, and under the ``discrete`` integrator it uses the full metric, including coupled tendons, actuators and
+     flexes. In this mode :ref:`noslip_iterations<option-noslip_iterations>` is the maximum number of passes (1 to 5 are
+     typical) rather than PGS sweeps, :ref:`noslip_tolerance<option-noslip_tolerance>` is the threshold on the change of
+     the shift on active friction dimensions between passes, and :ref:`iterations<option-iterations>` caps the total
+     solver iterations over all passes.
 
    The primal loop is off by default because the dual pass holds some constraints better:
 

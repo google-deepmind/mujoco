@@ -275,6 +275,20 @@ class TendonType(enum.IntEnum):
   SPATIAL = mujoco.mjtTendon.mjTENDON_SPATIAL  # pyrefly: ignore[bad-assignment]
 
 
+class TendonRef(enum.IntEnum):
+  """Tension reference rule for frictional tendons.
+
+  Attributes:
+    MEAN: free-length-weighted mean of segment tensions
+    FIRST: first segment tension
+    LAST: last segment tension
+  """
+
+  MEAN = mujoco.mjtTendonRef.mjTENREF_MEAN  # pyrefly: ignore[bad-assignment]
+  FIRST = mujoco.mjtTendonRef.mjTENREF_FIRST  # pyrefly: ignore[bad-assignment]
+  LAST = mujoco.mjtTendonRef.mjTENREF_LAST  # pyrefly: ignore[bad-assignment]
+
+
 class WrapType(enum.IntEnum):
   """Type of tendon wrap object.
 
@@ -380,6 +394,7 @@ class ConstraintType(enum.IntEnum):
   CONTACT_FRICTIONLESS = mujoco.mjtConstraint.mjCNSTR_CONTACT_FRICTIONLESS  # pyrefly: ignore[bad-assignment]
   CONTACT_PYRAMIDAL = mujoco.mjtConstraint.mjCNSTR_CONTACT_PYRAMIDAL  # pyrefly: ignore[bad-assignment]
   CONTACT_ELLIPTIC = mujoco.mjtConstraint.mjCNSTR_CONTACT_ELLIPTIC  # pyrefly: ignore[bad-assignment]
+  FRICTION_CAPSTAN = mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN  # pyrefly: ignore[bad-assignment]
 
 
 class CamLightType(enum.IntEnum):
@@ -580,6 +595,13 @@ class ModelJAX(PyTreeNode):
   mesh_convex: Tuple[ConvexMesh, ...]
   tendon_hasfrictionloss: np.ndarray
   tendon_iscable: np.ndarray
+  ncap: int
+  tendon_tensionref: np.ndarray
+  tendon_capadr: np.ndarray
+  tendon_capnum: np.ndarray
+  cap_tendonid: np.ndarray
+  cap_wrapid: np.ndarray
+  wrap_capstan: jax.Array
   wrap_inside_maxiter: int
   wrap_inside_tolerance: float
   wrap_inside_z_init: float
@@ -1043,8 +1065,12 @@ class DataJAX(PyTreeNode):
   ten_wrapadr: jax.Array
   ten_wrapnum: jax.Array
   ten_J: jax.Array  # pylint:disable=invalid-name
+  ten_Jslip: jax.Array  # pylint:disable=invalid-name
   wrap_obj: jax.Array
   wrap_xpos: jax.Array
+  cap_beta: jax.Array
+  cap_weight: jax.Array
+  ten_tref: jax.Array
   actuator_moment: jax.Array
   crb: jax.Array
   M: jax.Array  # pylint:disable=invalid-name

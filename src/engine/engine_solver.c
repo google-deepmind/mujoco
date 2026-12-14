@@ -14,6 +14,7 @@
 
 #include "engine/engine_solver.h"
 
+#include <float.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -418,52 +419,18 @@ static inline int ellipticState3(const mjtNum f[3], const mjContact* con) {
 }
 
 
-// set efc_state to dual constraint state; if count_change != 0, count changes into *nchange_out
-//   iterates over efclist (or sequentially if NULL), classifies by ne/nf ranges
-//   when count_change == 0, state[] is write-only (safe on uninitialized efc_state)
-static inline int dualStateImpl(const mjData* d, const mjtNum* restrict force,
-                                int* restrict state, int ne, int nf, int nefc,
-                                const int* restrict efclist, int has_elliptic,
-                                int count_change, int* nchange_out) {
-  const mjtNum* restrict floss = d->efc_frictionloss;
-  int nchange = 0;
-
-  // equality and friction always active
-  int nactive = ne + nf;
-
-  // equality
-  for (int c=0; c < ne; c++) {
-    int i = efclist ? efclist[c] : c;
-    if (count_change) {
-      nchange += (state[i] != mjCNSTRSTATE_QUADRATIC);
-    }
-    state[i] = mjCNSTRSTATE_QUADRATIC;
-  }
-
-  // friction
-  for (int c=ne; c < ne+nf; c++) {
-    int i = efclist ? efclist[c] : c;
-    mjtNum fi = force[i];
-    int result;
-    if (fi <= -floss[i]) {
-      result = mjCNSTRSTATE_LINEARPOS;  // opposite of primal
-    } else if (fi >= floss[i]) {
-      result = mjCNSTRSTATE_LINEARNEG;
-    } else {
-      result = mjCNSTRSTATE_QUADRATIC;
-    }
-    if (count_change) {
-      nchange += (state[i] != result);
-    }
-    state[i] = result;
-  }
-
-  // limit and contact
+// classify limit and contact rows [start, nefc); return active count added, updating *nchange_io
+static inline int dualStateContacts(const mjData* d, const mjtNum* restrict force,
+                                    int* restrict state, int start, int nefc,
+                                    const int* restrict efclist, int has_elliptic,
+                                    int count_change, int* nchange_io) {
+  int nactive = 0;
+  int nchange = *nchange_io;
   const int* restrict efc_type = d->efc_type;
   const int* restrict efc_id = d->efc_id;
   if (!has_elliptic) {
     // non-negative constraints only (no elliptic contacts)
-    for (int c=ne+nf; c < nefc; c++) {
+    for (int c=start; c < nefc; c++) {
       int i = efclist ? efclist[c] : c;
       int active = (force[i] > 0);
       int result = active ? mjCNSTRSTATE_QUADRATIC : mjCNSTRSTATE_SATISFIED;
@@ -475,7 +442,7 @@ static inline int dualStateImpl(const mjData* d, const mjtNum* restrict force,
     }
   } else {
     // mixed non-negative and elliptic constraints
-    for (int c=ne+nf; c < nefc; c++) {
+    for (int c=start; c < nefc; c++) {
       int i = efclist ? efclist[c] : c;
 
       // non-negative
@@ -556,6 +523,65 @@ static inline int dualStateImpl(const mjData* d, const mjtNum* restrict force,
       }
     }
   }
+  *nchange_io = nchange;
+  return nactive;
+}
+
+
+// set efc_state to dual constraint state; if count_change != 0, count changes into *nchange_out
+//   iterates over efclist (or sequentially if NULL), classifies by ne/nf ranges
+//   when count_change == 0, state[] is write-only (safe on uninitialized efc_state)
+static inline int dualStateImpl(const mjModel* m, const mjData* d,
+                                const mjtNum* restrict force, int* restrict state,
+                                int ne, int nf, int nefc, const int* restrict efclist,
+                                int has_elliptic, int has_capstan,
+                                int count_change, int* nchange_out) {
+  const mjtNum* restrict floss = d->efc_frictionloss;
+  int nchange = 0;
+
+  // equality and friction always active (minus slack capstan rows below)
+  int nactive = ne + nf;
+
+  // equality
+  for (int c=0; c < ne; c++) {
+    int i = efclist ? efclist[c] : c;
+    if (count_change) {
+      nchange += (state[i] != mjCNSTRSTATE_QUADRATIC);
+    }
+    state[i] = mjCNSTRSTATE_QUADRATIC;
+  }
+
+  // friction
+  for (int c=ne; c < ne+nf; c++) {
+    int i = efclist ? efclist[c] : c;
+    int result;
+    if (has_capstan && d->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+      mjtNum Tref = mj_capstanTref(m->cap_tendonid, d->ten_tref, d->efc_id[i]);
+      if (Tref > 0) {
+        result = mjCNSTRSTATE_CONE;
+      } else {
+        result = mjCNSTRSTATE_SATISFIED;
+        nactive--;
+      }
+    } else {
+      mjtNum fi = force[i];
+      if (fi <= -floss[i]) {
+        result = mjCNSTRSTATE_LINEARPOS;  // opposite of primal
+      } else if (fi >= floss[i]) {
+        result = mjCNSTRSTATE_LINEARNEG;
+      } else {
+        result = mjCNSTRSTATE_QUADRATIC;
+      }
+    }
+    if (count_change) {
+      nchange += (state[i] != result);
+    }
+    state[i] = result;
+  }
+
+  // limit and contact
+  nactive += dualStateContacts(d, force, state, ne+nf, nefc, efclist, has_elliptic,
+                               count_change, &nchange);
 
   // write state change count if requested
   if (count_change) {
@@ -566,37 +592,39 @@ static inline int dualStateImpl(const mjData* d, const mjtNum* restrict force,
 
 
 // set efc_state to dual constraint state (write-only, safe on uninitialized state); return nactive
-static int dualStateSet(const mjData* d, const mjtNum* restrict force, int* restrict state,
-                        int ne, int nf, int nefc, const int* restrict efclist,
-                        int has_elliptic) {
-  return dualStateImpl(d, force, state, ne, nf, nefc, efclist, has_elliptic,
+static int dualStateSet(const mjModel* m, const mjData* d, const mjtNum* restrict force,
+                        int* restrict state, int ne, int nf, int nefc,
+                        const int* restrict efclist, int has_elliptic, int has_capstan) {
+  return dualStateImpl(m, d, force, state, ne, nf, nefc, efclist, has_elliptic, has_capstan,
                        /*count_change=*/0, NULL);
 }
 
 
 // update efc_state and count changes from prior state in one pass; return nactive
-static int dualStateUpdate(const mjData* d, const mjtNum* restrict force, int* restrict state,
-                           int ne, int nf, int nefc, const int* restrict efclist,
-                           int has_elliptic, int* nchange_out) {
-  return dualStateImpl(d, force, state, ne, nf, nefc, efclist, has_elliptic,
+static int dualStateUpdate(const mjModel* m, const mjData* d, const mjtNum* restrict force,
+                           int* restrict state, int ne, int nf, int nefc,
+                           const int* restrict efclist, int has_elliptic, int has_capstan,
+                           int* nchange_out) {
+  return dualStateImpl(m, d, force, state, ne, nf, nefc, efclist, has_elliptic, has_capstan,
                        /*count_change=*/1, nchange_out);
 }
 
 
 // set efc_state to dual constraint state; return nactive
 //   iterates over efclist (or sequentially if NULL), classifies by ne/nf ranges
-static int dualState(const mjData* d, int* state,
+static int dualState(const mjModel* m, const mjData* d, int* state,
                      int ne, int nf, int nefc, const int* efclist) {
-  return dualStateSet(d, d->efc_force, state, ne, nf, nefc, efclist, /*has_elliptic=*/1);
+  return dualStateSet(m, d, d->efc_force, state, ne, nf, nefc, efclist,
+                      /*has_elliptic=*/1, m->ncap > 0);
 }
 
 
 // update constraint state, return nactive and nchange
-static int dualStateChange(const mjData* d, int* state,
+static int dualStateChange(const mjModel* m, const mjData* d, int* state,
                            int ne, int nf, int nefc,
                            const int* efclist, int* nchange) {
-  return dualStateUpdate(d, d->efc_force, state, ne, nf, nefc, efclist, /*has_elliptic=*/1,
-                         nchange);
+  return dualStateUpdate(m, d, d->efc_force, state, ne, nf, nefc, efclist,
+                         /*has_elliptic=*/1, m->ncap > 0, nchange);
 }
 
 
@@ -1250,6 +1278,154 @@ static inline void pgsNesterovEll(mjtNum* restrict force, mjtNum* restrict fprev
 }
 
 
+// capstan friction block update (one majorised chain projection step); return improvement
+static mjtNum pgsUpdateCapstan(const mjModel* m, const mjData* d, mjtNum* restrict force, int i) {
+#ifdef mjUSESINGLE
+  const mjtNum pad = 1e-5f, steptol = 4*FLT_EPSILON;
+#else
+  const mjtNum pad = 1e-12, steptol = 4*DBL_EPSILON;
+#endif
+  int M = mj_capstanBlockLen(d->efc_type, d->efc_id, m->cap_tendonid, i, d->ne + d->nf);
+  mjtNum res_c[mjMAXCAPBEND], old_c[mjMAXCAPBEND], shift[mjMAXCAPBEND];
+  mjtNum A_c[mjMAXCAPBEND*mjMAXCAPBEND], sq[mjMAXCAPBEND], rsum[mjMAXCAPBEND], D[mjMAXCAPBEND];
+  mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+  residual(m, d, force, res_c, i, M, 0);
+  mju_copy(old_c, force+i, M);
+
+  // extract dense M x M AR submatrix
+  extractBlock(m, d, A_c, i, M, /*flg_subR=*/0);
+
+  // diagonal majoriser D_r = A_rr*(1 + sum_{j!=r} |A_rj|/sqrt(A_rr*A_jj)) >= A_c in Loewner order
+  // (padded against IEEE rounding; exact for M == 1 and uncoupled diagonal blocks)
+  for (int r=0; r < M; r++) {
+    sq[r] = mju_sqrt(A_c[r*(M+1)]);
+    rsum[r] = 0;
+  }
+  for (int r=0; r < M; r++) {
+    for (int j=0; j < r; j++) {
+      mjtNum sym = A_c[r*M+j]/2 + A_c[j*M+r]/2;
+      mjtNum s_lo = mju_min(sq[r], sq[j]), s_hi = mju_max(sq[r], sq[j]);
+      mjtNum ac = (mju_abs(sym) / s_lo) / s_hi;
+      rsum[r] += ac;
+      rsum[j] += ac;
+    }
+  }
+  for (int r=0; r < M; r++) {
+    mjtNum aii = A_c[r*(M+1)];
+    D[r] = rsum[r] > 0 ? aii*(1 + pad)*(1 + rsum[r]) : aii;
+    shift[r] = res_c[r] - D[r]*old_c[r];
+  }
+
+  mj_capstanGather(beta_b, weight_b, d->efc_id + i, d->cap_beta, d->cap_weight, M);
+  mjtNum Tref = mj_capstanTref(m->cap_tendonid, d->ten_tref, d->efc_id[i]);
+  mjtNum fnew[mjMAXCAPBEND], Tnew[mjMAXCAPBEND+1];
+  if (mj_capstanProjectStrict(fnew, Tnew, M, beta_b, weight_b, Tref, shift, D) < 0) {
+    return 0;
+  }
+
+  // treat rounding-level moves as a no-op only if every row is within 4*eps of its own local
+  // adjacent segment tensions max(|T_r|, |T_{r+1}|) (exact T from capstanFace avoids subtraction
+  // cancellation across exp(-sum beta) attenuation and equal-tension bends where f_r ~ 0)
+  mjtNum df[mjMAXCAPBEND];
+  int moved = 0;
+  for (int r=0; r < M; r++) {
+    df[r] = fnew[r] - old_c[r];
+    mjtNum tloc = mju_max(mju_abs(Tnew[r]), mju_abs(Tnew[r+1]));
+    if (mju_abs(df[r]) > steptol*tloc) {
+      moved = 1;
+    }
+  }
+  if (!moved) {
+    return 0;
+  }
+  mju_copy(force+i, fnew, M);
+
+  // exact face descent / lower bound from projection optimality (res_c'*df <= -df'*D*df,
+  // equality on a constant active face): df'*(D - 0.5*A_c)*df >= 0.5*df'*D*df >= 0
+  mjtNum qd = 0;
+  for (int r=0; r < M; r++) {
+    qd += D[r]*df[r]*df[r];
+  }
+  return mju_max(qd - mju_mulVecMatVec(df, A_c, df, M)/2, qd/2);
+}
+
+
+// capstan-enabled PGS sweep (handles capstan blocks, scalar rows, and elliptic contacts)
+static mjNOINLINE mjtNum pgsSweepCapstan(
+    const mjModel* m, const mjData* d, mjtNum* restrict force,
+    const mjtNum* restrict ARdiag, const int* restrict ARdiagoff,
+    const int* restrict blockstart, const int* restrict efclist,
+    int ne, int nf, int nblocks, int is_sparse) {
+  const mjtNum* restrict AR = d->efc_AR;
+  const mjtNum* restrict b = d->efc_b;
+  const mjtNum* restrict floss = d->efc_frictionloss;
+  const int* restrict efc_type = d->efc_type;
+  const int* restrict efc_id = d->efc_id;
+  const int* restrict rowadr = d->efc_AR_rowadr;
+  const int* restrict rownnz = d->efc_AR_rownnz;
+  const int* restrict colind = d->efc_AR_colind;
+  int d_nefc = d->nefc;
+  int nenf = ne + nf;
+  mjtNum improvement = 0;
+
+  for (int bi=0; bi < nblocks; bi++) {
+    int c = blockstart[bi];
+    int i = efclist ? efclist[c] : c;
+    int type = efc_type[i];
+
+    // capstan friction block: one majorised chain projection step over Euler-Eytelwein polytope
+    if (type == mjCNSTR_FRICTION_CAPSTAN) {
+      improvement += pgsUpdateCapstan(m, d, force, i);
+    }
+
+    // elliptic cone contact
+    else if (type == mjCNSTR_CONTACT_ELLIPTIC) {
+      const mjContact* con = d->contact + efc_id[i];
+      int diagoff = is_sparse ? ARdiagoff[c] : 0;
+      improvement += pgsUpdateEllipticGeneral(m, d, force, i, con->dim, diagoff, ARdiag[2*c],
+                                              con->friction);
+    }
+
+    // simple constraint (dim == 1)
+    else {
+      mjtNum res0;
+      if (is_sparse) {
+        int adr = rowadr[i];
+        res0 = b[i] + mju_dotSparse(AR+adr, force, rownnz[i], colind+adr);
+      } else {
+        res0 = b[i] + mju_dot(AR+i*d_nefc, force, d_nefc);
+      }
+      improvement += pgsScalarStep(force+i, res0, ARdiag[2*c], ARdiag[2*c+1],
+                                   c, ne, nenf, floss, i);
+    }
+  }
+  return improvement;
+}
+
+
+// project momentum of one capstan block onto its friction cone; returns block length
+static mjNOINLINE int pgsProjectCapstan(const mjModel* m, const mjData* d,
+                                        mjtNum* restrict force, const mjtNum* restrict force_prev,
+                                        int c, int i) {
+  int M = mj_capstanBlockLen(d->efc_type, d->efc_id, m->cap_tendonid, i, d->ne + d->nf);
+  mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+  mjtNum neg_f[mjMAXCAPBEND], ones[mjMAXCAPBEND];
+  mj_capstanGather(beta_b, weight_b, d->efc_id + i, d->cap_beta, d->cap_weight, M);
+  for (int k=0; k < M; k++) {
+    neg_f[k] = -force[i+k];
+    ones[k] = 1;
+  }
+  mjtNum Tref = mj_capstanTref(m->cap_tendonid, d->ten_tref, d->efc_id[i]);
+  mjtNum fproj[mjMAXCAPBEND];
+  if (mj_capstanProjectStrict(fproj, NULL, M, beta_b, weight_b, Tref, neg_f, ones) >= 0) {
+    mju_copy(force+i, fproj, M);
+  } else {
+    mju_copy(force+i, force_prev+c, M);
+  }
+  return M;
+}
+
+
 // core PGS solver: iterates over constraints specified by efclist
 //   island: island index for stats (use -1 for monolithic, mapped to 0)
 //   ne, nf, nefc: constraint type counts
@@ -1279,15 +1455,20 @@ static void solPGS(const mjModel* m, mjData* d, int island,
   mjtNum* ARdiag = mjSTACKALLOC(d, 2*nefc, mjtNum);  // interleaved (inv, 1/inv)
   int* blockstart = mjSTACKALLOC(d, nefc, int);
 
-  // build block-index array: one entry per constraint block; detect elliptic contacts
+  // build block-index array: one entry per constraint block; detect elliptic and capstan blocks
   int nblocks = 0;
   int has_elliptic = 0;
+  int has_capstan = 0;
+  int has_ncap = (m->ncap > 0 && nf > 0);
   for (int c=0; c < nefc; ) {
     blockstart[nblocks++] = c;
     int i = efclist ? efclist[c] : c;
     if (d->efc_type[i] == mjCNSTR_CONTACT_ELLIPTIC) {
       has_elliptic = 1;
       c += d->contact[d->efc_id[i]].dim;
+    } else if (has_ncap && d->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+      has_capstan = 1;
+      c += mj_capstanBlockLen(d->efc_type, d->efc_id, m->cap_tendonid, i, d->ne + d->nf);
     } else {
       c++;
     }
@@ -1315,7 +1496,7 @@ static void solPGS(const mjModel* m, mjData* d, int island,
 
   // initial constraint state (only needed before loop when recording per-iter nchange stats)
   if (record_stats) {
-    dualStateSet(d, force, d->efc_state, ne, nf, nefc, efclist, has_elliptic);
+    dualStateSet(m, d, force, d->efc_state, ne, nf, nefc, efclist, has_elliptic, has_capstan);
   }
 
   // seed PCG32 RNG with a fixed seed
@@ -1339,7 +1520,7 @@ static void solPGS(const mjModel* m, mjData* d, int island,
       // update with momentum, save pre-extrapolation and extrapolated values
       if (beta > 0) {
         // fused extrapolate, project, and save for scalar-only constraints
-        if (!has_elliptic) {
+        if (!has_elliptic && !has_capstan) {
           // equality: extrapolate without projection
           pgsNesterovEq(force, force_prev, force_momentum, efclist, beta, ne);
 
@@ -1350,14 +1531,18 @@ static void solPGS(const mjModel* m, mjData* d, int island,
           pgsNesterovIneq(force, force_prev, force_momentum, efclist, beta, nenf, nefc);
         }
 
-        // general case with elliptic contacts
+        // general case with elliptic contacts or capstan blocks
         else {
           // extrapolate force and save pre-extrapolation value
           pgsNesterovEll(force, force_prev, efclist, beta, nefc);
 
-          // friction loss: project onto bounds
+          // friction loss and capstan: project onto bounds / cone
           for (int c=ne; c < nenf; c++) {
             int i = efclist ? efclist[c] : c;
+            if (has_capstan && d->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+              c += pgsProjectCapstan(m, d, force, force_prev, c, i) - 1;
+              continue;
+            }
             force[i] = mju_clip(force[i], -floss[i], floss[i]);
           }
 
@@ -1395,7 +1580,10 @@ static void solPGS(const mjModel* m, mjData* d, int island,
 
     // perform one sweep over constraint blocks
     mjtNum improvement = 0;
-    if (!has_elliptic) {
+    if (has_capstan) {
+      improvement = pgsSweepCapstan(m, d, force, ARdiag, ARdiagoff, blockstart, efclist,
+                                    ne, nf, nblocks, is_sparse);
+    } else if (!has_elliptic) {
       // scalar-only constraints
       if (!is_sparse) {
         improvement = pgsSweepScalarDense(d, force, ARdiag, blockstart, efclist, ne, nf, nblocks);
@@ -1416,8 +1604,8 @@ static void solPGS(const mjModel* m, mjData* d, int island,
     improvement *= scale;
     if (record_stats && iter < mjNSOLVER) {
       int nchange = 0;
-      int nactive = dualStateUpdate(d, force, d->efc_state, ne, nf, nefc,
-                                    efclist, has_elliptic, &nchange);
+      int nactive = dualStateUpdate(m, d, force, d->efc_state, ne, nf, nefc,
+                                    efclist, has_elliptic, has_capstan, &nchange);
       saveStats(d, island_stat, iter, improvement, 0, 0, nactive, nchange, 0, 0);
     }
 
@@ -1453,7 +1641,7 @@ static void solPGS(const mjModel* m, mjData* d, int island,
 
   // finalize constraint state when per-iter state tracking was skipped
   if (!record_stats || iter > mjNSOLVER) {
-    dualStateSet(d, force, d->efc_state, ne, nf, nefc, efclist, has_elliptic);
+    dualStateSet(m, d, force, d->efc_state, ne, nf, nefc, efclist, has_elliptic, has_capstan);
   }
 
   // finalize statistics
@@ -1489,8 +1677,8 @@ void mj_solPGS_island(const mjModel* m, mjData* d, int island, int maxiter) {
   int nf = d->island_nf[island];
   int nefc = d->island_nefc[island];
   int iefcadr = d->island_iefcadr[island];
-
-  solPGS(m, d, island, ne, nf, nefc, d->map_iefc2efc + iefcadr, maxiter);
+  const int* efclist = d->map_iefc2efc + iefcadr;
+  solPGS(m, d, island, ne, nf, nefc, efclist, maxiter);
 }
 
 
@@ -1520,7 +1708,7 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
   ARdiaginv(m, d, ARinv, /*interleaved=*/0, NULL, nefc, efclist, 1);
 
   // initial constraint state
-  dualState(d, d->efc_state, ne, nf, nefc, efclist);
+  dualState(m, d, d->efc_state, ne, nf, nefc, efclist);
 
   // main iteration
   while (iter < maxiter) {
@@ -1538,6 +1726,11 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
     // perform one sweep: dry friction
     for (int c=ne; c < ne+nf; c++) {
       int i = efclist ? efclist[c] : c;
+
+      // leave coupled capstan friction rows untouched
+      if (m->ncap > 0 && d->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+        continue;
+      }
 
       // compute residual, save old
       residual(m, d, force, res, i, 1, 1);
@@ -1675,7 +1868,7 @@ static void solNoSlip(const mjModel* m, mjData* d, int island,
 
     // update constraint state
     int nchange;
-    int nactive = dualStateChange(d, d->efc_state, ne, nf, nefc, efclist, &nchange);
+    int nactive = dualStateChange(m, d, d->efc_state, ne, nf, nefc, efclist, &nchange);
 
     // scale improvement, save stats
     improvement *= scale;
@@ -1893,6 +2086,14 @@ typedef struct {
   int LSresult;           // linesearch result
   mjtNum LSslope;         // linesearch slope at solution
   mjtNum snorm;           // search vector length from PrimalSearch
+
+  // capstan friction arrays (kept at end so earlier hot fields preserve compact offsets)
+  int has_capstan;        // 1: capstan friction blocks present, 0: none
+  int max_cap_bends;      // max bend count in any capstan block of this solve
+  const int* cap_tendonid;
+  const mjtNum* cap_beta;
+  const mjtNum* cap_weight;
+  const mjtNum* ten_tref;
 } mjPrimalContext;
 
 
@@ -1948,6 +2149,42 @@ static void scanConeRuns(mjPrimalContext* ctx) {
     }
   }
   ctx->ncone_runs = nruns;
+}
+
+
+// number of consecutive capstan rows of one tendon starting at row i in ctx
+static int capstanBlockLen(const mjPrimalContext* ctx, int i) {
+  return mj_capstanBlockLen(ctx->efc_type, ctx->efc_id, ctx->cap_tendonid, i, ctx->ne + ctx->nf);
+}
+
+
+// gather bend coefficients and tail weights of the M capstan rows starting at row i in ctx
+static void capstanGather(mjtNum* beta, mjtNum* weight, const mjPrimalContext* ctx, int i, int M) {
+  mj_capstanGather(beta, weight, ctx->efc_id + i, ctx->cap_beta, ctx->cap_weight, M);
+}
+
+
+// scan friction rows in ctx for capstan blocks and wire capstan array pointers if present
+static mjNOINLINE void primalScanCapstan(const mjModel* m, const mjData* d, mjPrimalContext* ctx) {
+  int max_M = 0;
+  for (int i = ctx->ne; i < ctx->ne + ctx->nf; i++) {
+    if (ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+      int M = mj_capstanBlockLen(ctx->efc_type, ctx->efc_id, m->cap_tendonid, i,
+                                 ctx->ne + ctx->nf);
+      if (M > max_M) {
+        max_M = M;
+      }
+      i += M - 1;
+    }
+  }
+  if (max_M > 0) {
+    ctx->has_capstan = 1;
+    ctx->max_cap_bends = max_M;
+    ctx->cap_tendonid = m->cap_tendonid;
+    ctx->cap_beta = d->cap_beta;
+    ctx->cap_weight = d->cap_weight;
+    ctx->ten_tref = d->ten_tref;
+  }
 }
 
 
@@ -2073,6 +2310,11 @@ static void PrimalPointers(const mjModel* m, const mjData* d, mjPrimalContext* c
     if (has_elliptic) {
       scanConeRuns(ctx);
     }
+  }
+
+  // check whether any capstan friction block is present in this solve
+  if (m->ncap > 0 && ctx->nf > 0) {
+    primalScanCapstan(m, d, ctx);
   }
 }
 
@@ -2389,7 +2631,7 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
     CARVE_NUM(ctx->grad,   nv);
     CARVE_NUM(ctx->Mgrad,  nv);
     CARVE_NUM(ctx->search, nv);
-    if (is_elliptic) {
+    if (is_elliptic || ctx->has_capstan) {
       CARVE_NUM(ctx->quad, 3*nefc);
     }
     if (is_sparse) {
@@ -2398,10 +2640,12 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
 
     // solver-specific arrays
     if (flg_Newton) {
+      int has_cone = is_elliptic || ctx->has_capstan;
       CARVE_NUM(ctx->D,       nefc);
       CARVE_NUM(ctx->cholupd, nv);
-      if (is_elliptic) {
-        CARVE_NUM(ctx->LTJ, 5*nv);
+      if (has_cone) {
+        int max_cone_rows = mjMAX(is_elliptic ? 5 : 0, ctx->max_cap_bends);
+        CARVE_NUM(ctx->LTJ, (size_t)max_cone_rows*nv);
       }
       if (is_sparse) {
         _Static_assert(sizeof(mjtNum) >= sizeof(int), "cholscratch must hold nv ints");
@@ -2409,7 +2653,7 @@ static void PrimalAllocate(const mjModel* m, mjData* d, mjPrimalContext* ctx, in
       } else {
         ctx->nL = nv*nv;
         CARVE_NUM(ctx->L, ctx->nL);
-        if (is_elliptic) {
+        if (has_cone) {
           ctx->nH = nv*nv;
           CARVE_NUM(ctx->H, ctx->nH);
           CARVE_NUM(ctx->Lcone, ctx->nL);
@@ -2544,6 +2788,8 @@ static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
   mj_constraintUpdate_impl(ctx->ne, ctx->nf, ctx->nefc, ctx->efc_D, ctx->efc_R,
                            ctx->efc_frictionloss, ctx->Jaref, ctx->efc_type, ctx->efc_id,
                            ctx->is_elliptic ? ctx->contact : NULL,
+                           ctx->cap_tendonid, ctx->cap_beta, ctx->cap_weight,
+                           ctx->ten_tref,
                            ctx->efc_state, ctx->efc_force,
                            &(ctx->cost));
 
@@ -2558,7 +2804,7 @@ static void PrimalUpdateConstraint(mjPrimalContext* ctx) {
   // count active and cone
   ctx->nactive = 0;
   ctx->ncone = 0;
-  if (!ctx->is_elliptic) {
+  if (!ctx->is_elliptic && !ctx->has_capstan) {
     for (int i=0; i < nefc; i++) {
       ctx->nactive += (ctx->efc_state[i] != mjCNSTRSTATE_SATISFIED);
     }
@@ -2872,6 +3118,32 @@ static void PrimalPrepareEllipticScalar(mjPrimalContext* ctx, int start, int end
 }
 
 
+// cache per-capstan block quantities at alpha=0 for exact linesearch cost increments
+static mjNOINLINE void PrimalPrepareCapstan(mjPrimalContext* ctx) {
+  int ne = ctx->ne, nf = ctx->nf;
+  for (int i=ne; i < ne + nf; i++) {
+    if (ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN) {
+      int M = capstanBlockLen(ctx, i);
+      mjtNum Tref = mj_capstanTref(ctx->cap_tendonid, ctx->ten_tref, ctx->efc_id[i]);
+      mjtNum f0[mjMAXCAPBEND] = {0}, Hv[mjMAXCAPBEND] = {0};
+      int sig0 = -1;
+      if (Tref > 0) {
+        mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+        capstanGather(beta_b, weight_b, ctx, i, M);
+        mj_capstanSolveBlockDir(f0, Hv, &sig0, M, beta_b, weight_b, Tref,
+                                ctx->Jaref + i, ctx->efc_R + i, ctx->Jv + i);
+      }
+      ctx->quad[3*i] = (mjtNum)sig0;
+      for (int k=0; k < M; k++) {
+        ctx->quad[3*(i+k)+1] = f0[k];
+        ctx->quad[3*(i+k)+2] = Hv[k];
+      }
+      i += M - 1;
+    }
+  }
+}
+
+
 // prepare quadratic polynomials and contact cone quantities
 static void PrimalPrepare(mjPrimalContext* ctx) {
   int nv = ctx->nv, ne = ctx->ne;
@@ -2906,6 +3178,12 @@ static void PrimalPrepare(mjPrimalContext* ctx) {
   ctx->quadGauss[1] = qg1;
   ctx->quadGauss[2] = qg2;
 
+  // cache per capstan block at alpha=0: packed active set in quad[3*i], force f0 in
+  //  quad[3*(i+k)+1], and the face direction H0*Jv in quad[3*(i+k)+2], for exact cost increments
+  if (ctx->has_capstan) {
+    PrimalPrepareCapstan(ctx);
+  }
+
   // fast path: no elliptic cones (unilateral rows are evaluated directly from Jaref, Jv, efc_D)
   if (!ctx->is_elliptic) {
     return;
@@ -2924,6 +3202,32 @@ static void PrimalPrepare(mjPrimalContext* ctx) {
       PrimalPrepareEllipticScalar(ctx, run->start, run->end);
     }
   }
+}
+
+
+// cost increment s(alpha) - s(0) of the capstan block at row i with force f_a at alpha, from the
+//  values cached at alpha=0 by PrimalPrepare; when both alpha=0 and alpha settle on the same
+//  active set, the convex normal cone ensures s is quadratic in alpha along [0, alpha] and the
+//  increment is formed without differencing costs or tolerance heuristics
+static mjtNum capstanCostDif(const mjPrimalContext* ctx, int i, int M, mjtNum alpha,
+                             const mjtNum* f_a, int sig_a) {
+  const mjtNum* v = ctx->Jv + i;
+  if (sig_a >= 0 && ctx->quad[3*i] == (mjtNum)sig_a) {
+    mjtNum slope = 0, curv = 0;
+    for (int k=0; k < M; k++) {
+      slope -= v[k]*ctx->quad[3*(i+k)+1];
+      curv += v[k]*ctx->quad[3*(i+k)+2];
+    }
+    return alpha*(slope + alpha*curv/2);
+  }
+
+  // face changed: s(alpha) - s(0) = -alpha v.f_a - (x0 + R f0).d - d.R.d/2, d = f_a - f0
+  mjtNum dif = 0;
+  for (int k=0; k < M; k++) {
+    mjtNum f0 = ctx->quad[3*(i+k)+1], R = ctx->efc_R[i+k], d = f_a[k] - f0;
+    dif -= alpha*v[k]*f_a[k] + d*(ctx->Jaref[i+k] + R*f0) + R*d*d/2;
+  }
+  return dif;
 }
 
 
@@ -3066,28 +3370,28 @@ static inline mjtNum4 frictionCost4(mjtNum4 vx, mjtMask4 m_q, mjtMask4 m_n,
 }
 
 
-// branchless 4-wide evaluation for friction rows [ne, ne+nf)
+// branchless 4-wide evaluation for non-capstan friction rows [lo, hi)
 //  outlined to keep PrimalEval's stack frame small when nf == 0
-static mjNOINLINE void PrimalEvalFriction(const mjPrimalContext* ctx, mjtNum alpha,
-                                          mjtNum* cost, mjtNum deriv[2]) {
-  int ne = ctx->ne, nf = ctx->nf;
-  const mjtNum* Jaref_f = ctx->Jaref + ne;
-  const mjtNum* Jv_f    = ctx->Jv + ne;
-  const mjtNum* floss_f = ctx->efc_frictionloss + ne;
-  const mjtNum* D_f     = ctx->efc_D + ne;
-  const mjtNum* R_f     = ctx->efc_R + ne;
+static mjNOINLINE void PrimalEvalFriction(const mjPrimalContext* ctx, int lo, int hi,
+                                          mjtNum alpha, mjtNum* cost, mjtNum deriv[2]) {
+  int n = hi - lo;
+  const mjtNum* Jaref_f = ctx->Jaref + lo;
+  const mjtNum* Jv_f    = ctx->Jv + lo;
+  const mjtNum* floss_f = ctx->efc_frictionloss + lo;
+  const mjtNum* D_f     = ctx->efc_D + lo;
+  const mjtNum* R_f     = ctx->efc_R + lo;
   mjtNum c_acc = *cost, d0_acc = deriv[0], d1_acc = deriv[1];
   int k = 0;
 
   // 4-wide SIMD Huber cost delta and derivatives
   // scalar equivalent: cost += frictionCostDif(start, x, f, Rf, D); update deriv[0..1]
-  if (nf >= 4) {
+  if (n >= 4) {
     mjtNum4 valpha = v4_splat(alpha);
     mjtNum4 vhalf  = v4_splat(0.5);
     mjtNum4 vnhalf = v4_splat(-0.5);
     mjtNum4 vzero  = v4_splat(0);
 
-    for (; k+4 <= nf; k += 4) {
+    for (; k+4 <= n; k += 4) {
       // search point, friction loss, bound (Rf)
       mjtNum4 vstart = v4_load(Jaref_f+k);
       mjtNum4 vdir   = v4_load(Jv_f+k);
@@ -3140,7 +3444,7 @@ static mjNOINLINE void PrimalEvalFriction(const mjPrimalContext* ctx, mjtNum alp
   }
 
   // scalar remainder
-  for (; k < nf; k++) {
+  for (; k < n; k++) {
     // search point, friction loss, bound (Rf)
     mjtNum start = Jaref_f[k];
     mjtNum dir   = Jv_f[k];
@@ -3654,6 +3958,41 @@ static void PrimalEvalEllipticScalar(const mjPrimalContext* ctx, int start, int 
 }
 
 
+// evaluate shifted linesearch friction cost and derivatives with capstan blocks
+static mjNOINLINE void PrimalEvalCapstan(const mjPrimalContext* ctx, mjtNum alpha,
+                                         mjtNum* cost, mjtNum deriv[2]) {
+  int ne = ctx->ne, end = ne + ctx->nf;
+  int end_scalar = end;
+  while (end_scalar > ne && ctx->efc_type[end_scalar-1] == mjCNSTR_FRICTION_CAPSTAN) {
+    end_scalar--;
+  }
+  if (end_scalar > ne) {
+    PrimalEvalFriction(ctx, ne, end_scalar, alpha, cost, deriv);
+  }
+
+  for (int i=end_scalar; i < end; ) {
+    // capstan friction block
+    int M = capstanBlockLen(ctx, i);
+    mjtNum Tref = mj_capstanTref(ctx->cap_tendonid, ctx->ten_tref, ctx->efc_id[i]);
+    if (Tref > 0) {
+      mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+      mjtNum x_a[mjMAXCAPBEND], f_a[mjMAXCAPBEND], Hv[mjMAXCAPBEND];
+      capstanGather(beta_b, weight_b, ctx, i, M);
+      for (int k=0; k < M; k++) {
+        x_a[k] = ctx->Jaref[i+k] + alpha*ctx->Jv[i+k];
+      }
+      int sig_a = -1;
+      mj_capstanSolveBlockDir(f_a, Hv, &sig_a, M, beta_b, weight_b, Tref,
+                              x_a, ctx->efc_R + i, ctx->Jv + i);
+      *cost += capstanCostDif(ctx, i, M, alpha, f_a, sig_a);
+      deriv[0] -= mju_dot(f_a, ctx->Jv + i, M);
+      deriv[1] += mju_max(0, mju_dot(Hv, ctx->Jv + i, M));
+    }
+    i += M;
+  }
+}
+
+
 // evaluate shifted linesearch cost: cost(alpha) - cost(0), and derivatives
 static void PrimalEval(mjPrimalContext* ctx, mjPrimalPnt* p) {
   // clear result
@@ -3665,7 +4004,12 @@ static void PrimalEval(mjPrimalContext* ctx, mjPrimalPnt* p) {
 
   // friction: compute cost(alpha) - cost(0) directly
   if (ctx->nf > 0) {
-    PrimalEvalFriction(ctx, alpha, &cost, deriv);
+    int ne = ctx->ne, end = ne + ctx->nf;
+    if (!ctx->has_capstan) {
+      PrimalEvalFriction(ctx, ne, end, alpha, &cost, deriv);
+    } else {
+      PrimalEvalCapstan(ctx, alpha, &cost, deriv);
+    }
   }
 
   // unilateral prefix [ne+nf, efc_cone_start)
@@ -4453,7 +4797,7 @@ static void primalTryReorder(const mjModel* m, mjData* d, mjPrimalContext* ctx,
       mj_stackBytes(nH_cap * sizeof(mjtNum), _Alignof(mjtNum)) +
       mj_stackBytes(2 * nH_cap * sizeof(int), _Alignof(int));
   size_t nLp_int = 3*nL_perm + 2*(size_t)nv;
-  size_t nLp_num = ctx->is_elliptic ? 2*nL_perm : nL_perm;
+  size_t nLp_num = (ctx->is_elliptic || ctx->has_capstan) ? 2*nL_perm : nL_perm;
   size_t Lp_bytes =
       mj_stackBytes(nLp_int * sizeof(int), _Alignof(int)) +
       mj_stackBytes(nLp_num * sizeof(mjtNum), _Alignof(mjtNum));
@@ -4735,8 +5079,9 @@ static int MakeHessian(const mjModel* m, mjData* d, mjPrimalContext* ctx) {
 
     // nL is known: check stack space, then allocate L_colind, LT_colind, LT_map, L, Lcone
     // L_colind + LT_colind + LT_map + pathcost + L_super
+    int has_cone = ctx->is_elliptic || ctx->has_capstan;
     size_t nL_int = 3*(size_t)ctx->nL + 2*(size_t)nv;
-    size_t nL_num = ctx->is_elliptic ? 2*(size_t)ctx->nL : (size_t)ctx->nL;  // L + Lcone
+    size_t nL_num = has_cone ? 2*(size_t)ctx->nL : (size_t)ctx->nL;  // L + Lcone
     size_t L_bytes =
         mj_stackBytes(nL_int * sizeof(int), _Alignof(int)) +
         mj_stackBytes(nL_num * sizeof(mjtNum), _Alignof(mjtNum));
@@ -4754,7 +5099,7 @@ static int MakeHessian(const mjModel* m, mjData* d, mjPrimalContext* ctx) {
     ctx->pathcost      = L_intblock + 3*ctx->nL;
     ctx->L_super       = L_intblock + 3*ctx->nL + nv;
     ctx->L             = L_numblock;
-    ctx->Lcone         = ctx->is_elliptic ? L_numblock + ctx->nL : NULL;
+    ctx->Lcone         = has_cone ? L_numblock + ctx->nL : NULL;
 
     // symbolic Cholesky: populate L_colind and LT structures
     mju_cholFactorSymbolic(ctx->L_colind, ctx->L_rownnz, ctx->L_rowadr,
@@ -4866,12 +5211,13 @@ static int primalConeFactor(mjtNum V[30], const mjContact* con, mjtNum D0, const
 
 
 // compute res (nrow x nc) = V (nrow x dim) * J (dim x nc, stride jstride),
-// indexing J at cols[k] when cols != NULL (otherwise k); uses V[r*dim] == 0 for r > 0;
-// mjALWAYS_INLINE constant-folds cols at each call site and fuses common condim=3,6 cases
-static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[30],
+// indexing J at cols[k] when cols != NULL (otherwise k); when !full, uses V[r*dim] == 0 for r > 0;
+// mjALWAYS_INLINE constant-folds cols and fuses condim=3,6; full selects general V at runtime
+static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum* restrict V,
                                            const mjtNum* restrict J, int nrow, int dim,
-                                           int nc, int jstride, const int* restrict cols) {
-  if (dim == 3 && nrow == 2) {
+                                           int nc, int jstride, const int* restrict cols,
+                                           int full) {
+  if (!full && dim == 3 && nrow == 2) {
     const mjtNum* restrict j0 = J, * restrict j1 = J + jstride, * restrict j2 = J + 2*jstride;
     mjtNum* restrict l0 = res, * restrict l1 = res + nc;
     mjtNum v00 = V[0], v01 = V[1], v02 = V[2], v11 = V[4], v12 = V[5];
@@ -4881,7 +5227,7 @@ static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[
       l0[k] = v00*j0[col] + v01*x1 + v02*x2;
       l1[k] =               v11*x1 + v12*x2;
     }
-  } else if (dim == 6 && nrow == 5) {
+  } else if (!full && dim == 6 && nrow == 5) {
     const mjtNum* restrict j0 = J,             * restrict j1 = J + jstride;
     const mjtNum* restrict j2 = J + 2*jstride, * restrict j3 = J + 3*jstride;
     const mjtNum* restrict j4 = J + 4*jstride, * restrict j5 = J + 5*jstride;
@@ -4901,7 +5247,7 @@ static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[
   } else if (!cols) {
     for (int r=0; r < nrow; r++) {
       const mjtNum* v = V + r*dim;
-      int c0 = (r > 0);
+      int c0 = full ? 0 : (r > 0);
       mju_scl(res + r*nc, J + c0*jstride, v[c0], nc);
       for (int c=c0+1; c < dim; c++) {
         mju_addToScl(res + r*nc, J + c*jstride, v[c], nc);
@@ -4912,7 +5258,7 @@ static mjALWAYS_INLINE void primalConeMulJ(mjtNum* restrict res, const mjtNum V[
       int col = cols[k];
       for (int r=0; r < nrow; r++) {
         const mjtNum* v = V + r*dim;
-        int c0 = (r > 0);
+        int c0 = full ? 0 : (r > 0);
         mjtNum s = v[c0] * J[c0*jstride+col];
         for (int c=c0+1; c < dim; c++) {
           s += v[c] * J[c*jstride+col];
@@ -5000,7 +5346,12 @@ static mjALWAYS_INLINE mjtNum primalConeDot1(const mjtNum* la, const mjtNum* res
 }
 
 
-// add LTJ' * LTJ (nrow x nnz, nrow in 1..5, lower triangle) into sparse symmetric H
+// mjMAXCAPBEND also sizes scratch for elliptic cones (condim <= 6, factor nrow <= 5, 30 entries)
+_Static_assert(mjMAXCAPBEND >= 5 && mjMAXCAPBEND*mjMAXCAPBEND >= 30,
+               "mjMAXCAPBEND-sized scratch must hold elliptic cone factor");
+
+
+// add LTJ' * LTJ (nrow x nnz, nrow in 1..mjMAXCAPBEND, lower triangle) into sparse symmetric H
 static mjALWAYS_INLINE void primalAddConeOuterSparseN(
     mjtNum* restrict H, const int* restrict H_rownnz, const int* restrict H_rowadr,
     const int* restrict H_colind, int nnz, const int* restrict cols,
@@ -5009,8 +5360,8 @@ static mjALWAYS_INLINE void primalAddConeOuterSparseN(
     int r = cols[a], adr = H_rowadr[r], hnnz = H_rownnz[r];
     const int* restrict hcol = H_colind + adr;
     mjtNum* restrict hval = H + adr;
-    mjtNum la[5];
-    mjtNum4 vla[5];
+    mjtNum la[mjMAXCAPBEND];
+    mjtNum4 vla[mjMAXCAPBEND];
     for (int c=0; c < nrow; c++) {
       la[c] = LTJ[c*nnz+a];
       vla[c] = v4_splat(la[c]);
@@ -5086,14 +5437,14 @@ static void primalAddRowOuterDense(mjtNum* restrict H, const mjtNum* restrict ro
 }
 
 
-// add lower triangle of LTJ'*LTJ (nrow x nnz, nrow in 1..5) into dense H (nv x nv)
+// add lower triangle of LTJ'*LTJ (nrow x nnz, nrow in 1..mjMAXCAPBEND) into dense H (nv x nv)
 //  when cols != NULL, scatter through cols[0..nnz-1] using 4-wide SIMD on contiguous runs
 static mjALWAYS_INLINE void primalAddConeOuterDenseN(
     mjtNum* restrict H, const mjtNum* restrict LTJ, int nnz, int nv,
     int lo, const int* restrict cols, int nrow) {
   for (int a=0; a < nnz; a++) {
-    mjtNum la[5];
-    mjtNum4 vla[5];
+    mjtNum la[mjMAXCAPBEND];
+    mjtNum4 vla[mjMAXCAPBEND];
     for (int c=0; c < nrow; c++) {
       la[c] = LTJ[c*nnz+a];
       vla[c] = v4_splat(la[c]);
@@ -5132,8 +5483,8 @@ static mjALWAYS_INLINE void primalAddConeOuterDenseN(
 
 // add (V*J)' * (V*J) (lower triangle) into dense symmetric matrix H (nv x nv)
 static void primalAddConeOuterDense(mjtNum* restrict H, const mjtNum* restrict J,
-                                    const mjtNum V[30], int nrow, int dim, int nv,
-                                    mjtNum* restrict LTJ, int* restrict cols) {
+                                    const mjtNum* restrict V, int nrow, int dim, int nv,
+                                    mjtNum* restrict LTJ, int* restrict cols, int full) {
   // collect nonzero columns across the contact's dim Jacobian rows
   int nnz = 0;
   if (dim == 3) {
@@ -5163,9 +5514,9 @@ static void primalAddConeOuterDense(mjtNum* restrict H, const mjtNum* restrict J
   int contiguous = (cols[nnz-1] - lo + 1 == nnz);
   const int* scols = contiguous ? NULL : cols;
   if (contiguous) {
-    primalConeMulJ(LTJ, V, J + lo, nrow, dim, nnz, nv, NULL);
+    primalConeMulJ(LTJ, V, J + lo, nrow, dim, nnz, nv, NULL, full);
   } else {
-    primalConeMulJ(LTJ, V, J, nrow, dim, nnz, nv, cols);
+    primalConeMulJ(LTJ, V, J, nrow, dim, nnz, nv, cols, full);
   }
   // specialize compile-time nrow for condim = 3, 6, 4 elliptic cones
   if (nrow == 2) {
@@ -5286,6 +5637,19 @@ static void FactorizeHessian(mjData* d, mjPrimalContext* ctx, int flg_recompute)
 }
 
 
+// compute rank-r factor Hfac (r x M) of capstan block Hessian H = Hfac'*Hfac; return rank
+static int capstanConeFactor(mjtNum* Hfac, const mjPrimalContext* ctx, int i, int M) {
+  mjtNum Tref = mj_capstanTref(ctx->cap_tendonid, ctx->ten_tref, ctx->efc_id[i]);
+  if (!(Tref > 0)) {
+    return 0;
+  }
+  mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+  capstanGather(beta_b, weight_b, ctx, i, M);
+  return mj_capstanSolveBlock(NULL, NULL, Hfac, M, beta_b, weight_b, Tref,
+                              ctx->Jaref + i, ctx->efc_R + i);
+}
+
+
 // elliptic case with many cones: rebuild Lcone with one factorization
 static void HessianConeFolded(mjData* d, mjPrimalContext* ctx) {
   int nv = ctx->nv, nefc = ctx->nefc;
@@ -5294,25 +5658,33 @@ static void HessianConeFolded(mjData* d, mjPrimalContext* ctx) {
   // start from quadratic Hessian H = M + S + J_quad'*D_quad*J_quad
   mju_copy(Hcone, ctx->H, ctx->nH);
 
-  // scatter cone contact Hessians Jc'*Hc*Jc into Hcone, where Hc = V'*V
+  // scatter cone contact and capstan block Hessians Jc'*Hc*Jc into Hcone, where Hc = V'*V
   for (int i=0; i < nefc; i++) {
     if (ctx->efc_state[i] == mjCNSTRSTATE_CONE) {
-      const mjContact* con = ctx->contact + ctx->efc_id[i];
-      int dim = con->dim;
-      mjtNum V[30];
-      int nrow = primalConeFactor(V, con, ctx->efc_D[i], ctx->Jaref+i);
+      int is_cap = ctx->has_capstan && ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN;
+      int dim, nrow;
+      mjtNum V[mjMAXCAPBEND*mjMAXCAPBEND];
+      if (is_cap) {
+        dim = capstanBlockLen(ctx, i);
+        nrow = capstanConeFactor(V, ctx, i, dim);
+      } else {
+        const mjContact* con = ctx->contact + ctx->efc_id[i];
+        dim = con->dim;
+        nrow = primalConeFactor(V, con, ctx->efc_D[i], ctx->Jaref+i);
+      }
       if (nrow > 0) {
         if (ctx->is_sparse) {
           int nnz = ctx->J_rownnz[i];
           if (nnz > 0) {
-            primalConeMulJ(ctx->LTJ, V, ctx->HJ+ctx->J_rowadr[i], nrow, dim, nnz, nnz, NULL);
+            primalConeMulJ(ctx->LTJ, V, ctx->HJ+ctx->J_rowadr[i], nrow, dim, nnz, nnz,
+                           NULL, is_cap);
             primalAddConeOuterSparse(Hcone, ctx->H_rownnz, ctx->H_rowadr, ctx->H_colind, nrow, nnz,
                                      ctx->HJ_colind+ctx->J_rowadr[i], ctx->LTJ);
             ctx->nupdate += nrow;
           }
         } else {
           primalAddConeOuterDense(Hcone, ctx->J+i*nv, V, nrow, dim, nv,
-                                  ctx->LTJ, ctx->dense_cols);
+                                  ctx->LTJ, ctx->dense_cols, is_cap);
           ctx->nupdate += nrow;
         }
       }
@@ -5339,17 +5711,24 @@ static void HessianConeUpdate(mjData* d, mjPrimalContext* ctx) {
   // add contributions
   for (int i=0; i < nefc; i++) {
     if (ctx->efc_state[i] == mjCNSTRSTATE_CONE) {
-      const mjContact* con = ctx->contact + ctx->efc_id[i];
-      int dim = con->dim;
-      mjtNum V[30];
-      int nrow = primalConeFactor(V, con, ctx->efc_D[i], ctx->Jaref+i);
+      int is_cap = ctx->has_capstan && ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN;
+      int dim, nrow;
+      mjtNum V[mjMAXCAPBEND*mjMAXCAPBEND];
+      if (is_cap) {
+        dim = capstanBlockLen(ctx, i);
+        nrow = capstanConeFactor(V, ctx, i, dim);
+      } else {
+        const mjContact* con = ctx->contact + ctx->efc_id[i];
+        dim = con->dim;
+        nrow = primalConeFactor(V, con, ctx->efc_D[i], ctx->Jaref+i);
+      }
 
       // sparse
       if (ctx->is_sparse) {
         // get nnz for row i (same for all rows in contact)
         const int nnz = ctx->J_rownnz[i];
         if (nrow > 0 && nnz > 0) {
-          primalConeMulJ(LTJ, V, ctx->HJ+ctx->J_rowadr[i], nrow, dim, nnz, nnz, NULL);
+          primalConeMulJ(LTJ, V, ctx->HJ+ctx->J_rowadr[i], nrow, dim, nnz, nnz, NULL, is_cap);
           for (int r=0; r < nrow; r++) {
             mju_cholUpdateSparse(ctx->Lcone, LTJ+r*nnz, nv, 1,
                                  ctx->L_rownnz, ctx->L_rowadr, ctx->L_colind, nnz,
@@ -5361,7 +5740,7 @@ static void HessianConeUpdate(mjData* d, mjPrimalContext* ctx) {
 
       // dense
       else if (nrow > 0) {
-        primalConeMulJ(LTJ, V, ctx->J+i*nv, nrow, dim, nv, nv, NULL);
+        primalConeMulJ(LTJ, V, ctx->J+i*nv, nrow, dim, nv, nv, NULL, is_cap);
         for (int r=0; r < nrow; r++) {
           mju_cholUpdate(ctx->Lcone, LTJ+r*nv, nv, 1);
         }
@@ -5388,13 +5767,15 @@ static int HessianConeFoldFaster(const mjPrimalContext* ctx, mjtSize cost_L) {
 
   for (int i=0; i < nefc; i++) {
     if (ctx->efc_state[i] == mjCNSTRSTATE_CONE) {
-      int dim = ctx->contact[ctx->efc_id[i]].dim;
+      int is_cap = ctx->has_capstan && ctx->efc_type[i] == mjCNSTR_FRICTION_CAPSTAN;
+      int dim = is_cap ? capstanBlockLen(ctx, i) : ctx->contact[ctx->efc_id[i]].dim;
+      int nupd = is_cap ? dim : dim - 1;
       if (ctx->is_sparse) {
         int nnz = ctx->J_rownnz[i];
-        U += (mjtSize)(dim - 1) * primalRowUpdateCost(ctx, i, 1);
-        S += (mjtSize)(dim - 1) * nnz * nnz;
+        U += (mjtSize)nupd * primalRowUpdateCost(ctx, i, 1);
+        S += (mjtSize)nupd * nnz * nnz;
       } else {
-        U += (mjtSize)(dim - 1) * primalRowUpdateCost(ctx, i, dim);
+        U += (mjtSize)nupd * primalRowUpdateCost(ctx, i, dim);
       }
       i += dim - 1;
     }
@@ -5684,9 +6065,10 @@ static mjtNum primalProxShift(const mjPrimalContext* ctx, const mjtNum* prox_shi
 
   // frictionloss rows: shift aref by +R*f; measure progress on sticking (QUADRATIC) rows
   // (saturated LINEAR rows have constant force +-floss, so shifting them does not alter the solve)
+  // and on every row of an active capstan block (CONE), whose forces stay coupled when sliding
   for (int i=ne; i < ne+nf; i++) {
     new_shift[i] = R[i]*f[i];
-    if (state[i] == mjCNSTRSTATE_QUADRATIC) {
+    if (state[i] == mjCNSTRSTATE_QUADRATIC || state[i] == mjCNSTRSTATE_CONE) {
       mjtNum ds = new_shift[i] - prox_shift[i];
       if (ds) {
         md = mju_max(md, mju_abs(ds));

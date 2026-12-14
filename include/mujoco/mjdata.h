@@ -255,9 +255,12 @@ typedef struct mjData_ {
   int*    ten_wrapadr;       // start address of tendon's path                   (ntendon x 1)
   int*    ten_wrapnum;       // number of wrap points in path                    (ntendon x 1)
   mjtNum* ten_J;             // tendon Jacobian                                  (nJten x 1)
+  mjtNum* ten_Jslip;         // frictional bend slip Jacobians                   (nJtenslip x 1)
   mjtNum* ten_length;        // tendon lengths                                   (ntendon x 1)
   int*    wrap_obj;          // geom id; -1: site; -2: pulley                    (nwrap x 2)
   mjtNum* wrap_xpos;         // Cartesian 3D points in all paths                 (nwrap x 6)
+  mjtNum* cap_beta;          // capstan exponent mu*theta per frictional bend    (ncap x 1)
+  mjtNum* cap_weight;        // cumulative tail weight per frictional bend       (ncap x 1)
 
   // computed by mj_fwdPosition/mj_transmission
   mjtNum* actuator_length;   // actuator lengths, one per force output           (nout x 1)
@@ -331,6 +334,7 @@ typedef struct mjData_ {
   mjtNum* qacc_smooth;       // unconstrained acceleration                       (nv x 1)
 
   // computed by mj_fwdConstraint/mj_inverse
+  mjtNum* ten_tref;          // tendon reference tension for capstan friction    (ntendon x 1)
   mjtNum* qfrc_constraint;   // constraint force (flag ipc: incl. flex contact)  (nv x 1)
 
   // computed by mj_inverse

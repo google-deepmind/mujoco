@@ -494,6 +494,7 @@ static const mjXDefaultEntry kDefaults_mjsTendon[] = {
   {"solreffriction", (int)offsetof(mjsTendon, solref_friction), 4, mjNREF, 2, 0, {0.02, 1.0}},
   {"solimpfriction", (int)offsetof(mjsTendon, solimp_friction), 4, mjNIMP, 5, 0, {0.9, 0.95, 0.001, 0.5, 2.0}},
   {"frictionloss", (int)offsetof(mjsTendon, frictionloss), 0, 1, 0, 0, {0}},
+  {"tensionref", (int)offsetof(mjsTendon, tensionref), 2, 1, 1, 0, {(double)mjTENREF_MEAN}},
   {"springlength", (int)offsetof(mjsTendon, springlength), 0, 2, 2, 0, {-1.0, -1.0}},
   {"springyield", (int)offsetof(mjsTendon, springyield), 0, 1, 0, 0, {0}},
   {"width", (int)offsetof(mjsTendon, width), 0, 1, 1, 0, {0.003}},

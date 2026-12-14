@@ -784,7 +784,8 @@ static void makeTendonSparse(mjModel* m) {
   mju_zeroInt(rownnz, ntendon);
   mju_zeroInt(rowadr, ntendon);
 
-  // compute rownnz, rowadr, and colind for each tendon
+  // compute rownnz, rowadr, colind, and capstan slip offsets for each tendon
+  int slipadr = 0;
   for (int i = 0; i < ntendon; i++) {
     rowadr[i] = (i > 0 ? rowadr[i-1] + rownnz[i-1] : 0);
     int adr = m->tendon_adr[i];
@@ -858,6 +859,14 @@ static void makeTendonSparse(mjModel* m) {
           colind[rowadr[i] + k] = tmp;
         }
       }
+    }
+
+    // set capstan slip Jacobian offset
+    if (m->tendon_capnum[i] > 0) {
+      m->tendon_slipadr[i] = slipadr;
+      slipadr += m->tendon_capnum[i] * nnz;
+    } else {
+      m->tendon_slipadr[i] = -1;
     }
   }
 }

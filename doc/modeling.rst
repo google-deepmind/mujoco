@@ -1385,6 +1385,193 @@ The following limitations apply:
 - Like other geoms in a tendon path, a spool cannot be combined with tendon
   :ref:`armature<tendon-spatial-armature>`.
 
+.. _CCapstan:
+
+Capstan friction
+^^^^^^^^^^^^^^^^
+
+.. youtube:: bOz-b5bSbcM
+   :align: right
+   :width: 40%
+
+A rope wound around a post holds a heavy load with a small pull, because the friction at the post grows with the
+tension of the rope. *Capstan friction* models this for a :ref:`spatial tendon<tendon-spatial>` at an interior
+:ref:`site<spatial-site>` or at a wrapped :ref:`geom<spatial-geom>`. At such a
+*frictional bend*, the tensions :math:`T_{\text{before}}` and :math:`T_{\text{after}}` of the tendon on its two sides
+can differ, within the bound of the `Euler–Eytelwein law <https://en.wikipedia.org/wiki/Capstan_equation>`__,
+also known as the capstan equation:
+
+.. math::
+
+   e^{-\mu\theta} \le \frac{T_{\text{after}}}{T_{\text{before}}} \le e^{\mu\theta},
+
+where :math:`\mu` is the friction coefficient and :math:`\theta` is the angle through which the tendon turns at the
+bend. Within the bound the bend holds; at the bound the tendon slides through it. Unlike
+:ref:`frictionloss<tendon-spatial-frictionloss>`, which is independent of the tension, capstan friction is proportional
+to it.
+
+The :at:`capstan` attribute of an interior :ref:`site<spatial-site-capstan>` or of a wrapping
+:ref:`geom<spatial-geom-capstan>` (sphere, cylinder, or wrapping-chain idler) sets :math:`\mu` and makes that element a
+frictional bend:
+
+.. code-block:: xml
+
+   <tendon>
+     <spatial name="cable" springlength="0 0.5" stiffness="1e4" damping="10" tensionref="mean">
+       <site site="origin"/>
+       <geom geom="cylinder" sidesite="cyl_side" capstan="0.4"/>
+       <site site="mid" capstan="0.5"/>
+       <site site="insertion"/>
+     </spatial>
+   </tendon>
+
+The video shows the capstan `example models <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__. In
+the `capstan_wrap <https://github.com/google-deepmind/mujoco/blob/main/model/tendon/capstan_wrap.xml>`__ example model,
+a 1 kg counterweight holds a 3 kg load over a fixed post as long as the tendon wraps the post by more than
+:math:`\ln(3)/\mu`. The figure below shows a frictional site (a) and a wrapped cylinder (b), which turns with the
+tendon if it is on a hinge. Panel (c) shows a tendon with two frictional bends and the tensions :math:`T_0, T_1, T_2`
+on either side of them.
+
+.. _CCapstanFigure:
+
+.. image:: images/modeling/tendon_capstan_light.svg
+   :width: 100%
+   :align: center
+   :class: only-light
+
+.. image:: images/modeling/tendon_capstan_dark.svg
+   :width: 100%
+   :align: center
+   :class: only-dark
+
+The angle :math:`\theta` is the total turn of the tendon direction at the bend, computed from the current
+configuration:
+
+- **Site:** the angle between the directions of the tendon into and out of the site, :math:`\theta \in [0, \pi]`.
+- **Sphere:** the angle of the wrapped arc, :math:`\theta = s / r`, where :math:`s` is the length of the arc and
+  :math:`r` is the radius of the sphere.
+- **Cylinder and wrapping-chain idler:** :math:`\theta = \Delta\phi \cos\gamma`, where :math:`\Delta\phi` is the angle
+  of the arc around the axis of the cylinder and :math:`\gamma` is the pitch angle of the helix.
+- **Inside wrap** (side site inside a sphere or cylinder): the angle between the directions of the tendon into and out
+  of the geom, as for a site.
+- **No contact:** while the tendon does not wrap the geom, or lifts off an idler of a wrapping chain,
+  :math:`\theta = 0` and the bend has no friction.
+
+The tension is constant between frictional bends and changes only at them, so a tendon with :math:`n` frictional bends
+has :math:`n+1` tensions, as in panel (c). The scalar force of the tendon sets a reference tension, and friction
+determines the tensions around it. The :ref:`tensionref<tendon-spatial-tensionref>` attribute selects the reference:
+
+- ``mean`` (default): the average tension over the length of the tendon, with each frictional wrapped arc counted half
+  on either side and turns wound on a :ref:`spool<CSpool>` not counted. It is unchanged when the path is reversed.
+- ``first``: the tension at the start of the path.
+- ``last``: the tension at the end of the path.
+
+With ``first``, for example, the force of the tendon acts at the start of the path, and the friction at each bend
+changes the tension that reaches the end. Choose ``first`` or ``last`` when the spring or actuator of the tendon stands
+for one at that end of the path, such as a motor pulling a cable.
+
+A tendon with capstan friction that has the default :ref:`rgba<tendon-spatial-rgba>` and no material is drawn orange
+where its tension is above the reference tension and blue where it is below.
+
+Capstan friction adds no state. The tension it acts on comes from the spring, damper, and actuators of the tendon, so a
+tendon without these has no capstan friction. Forces from :ref:`frictionloss<tendon-spatial-frictionloss>`, length
+limits, equality constraints, and armature do not contribute to this tension.
+
+Friction acts on the motion of the tendon relative to the surface of the bend. A wrapped geom on a hinge turns with the
+tendon as long as the torque needed to turn it stays within the capstan bound; beyond it the tendon slides over the
+geom. Without :at:`capstan` the tendon applies no friction torque to the geom, so a geom that should turn with the
+tendon, or drive it, needs a positive :at:`capstan`.
+
+The coefficient ``m->wrap_capstan`` can be changed at run time on any element that accepts :at:`capstan`, including
+setting it to 0 to remove the friction at that bend. The number of frictional bends of each tendon,
+``m->tendon_capnum``, is fixed at compile time (see limitations below). The
+:ref:`frictionloss<option-flag-frictionloss>` disable flag also disables capstan friction.
+
+Like contact friction and :ref:`frictionloss<tendon-spatial-frictionloss>`, capstan friction is a soft constraint, with
+impedance given by :ref:`solreffriction<tendon-spatial-solreffriction>` and
+:ref:`solimpfriction<tendon-spatial-solimpfriction>`. Under MuJoCo's :ref:`soft constraint model<Constraint>`, a holding
+bend *creeps* at a speed proportional to the friction force it holds, as described below. :ref:`NoSlip<soNoSlip>`
+removes such creep, but its default dual mode does not apply to capstan friction: set
+:ref:`noslip_iterations<option-noslip_iterations>` together with the :ref:`primalnoslip<option-flag-primalnoslip>` flag
+(Newton and CG solvers, in C and MuJoCo Warp). A single bend needs a few passes, while a tendon with several bends and a
+large total :math:`\sum\mu\theta` can need tens of passes.
+
+The bends of a tendon are coupled: while one bend slides, the other bends of the tendon slip as well, even within their
+bounds. Setting :at:`tensionref` to the end of the path next to the sliding bends avoids this when they all lie on one
+side of the holding bends; :ref:`primalnoslip<option-flag-primalnoslip>` does not remove it.
+
+Unless the primal :ref:`NoSlip<soNoSlip>` is active, a holding bend creeps at the speed
+:math:`v = \tau_{\text{creep}}\,a`, where :math:`a` is the acceleration at which the bend would slip without friction
+(the friction force it holds times the inverse inertia of the slip motion), and
+
+.. math::
+
+   \tau_{\text{creep}} = \frac{1 - d_0}{d_0}\,\frac{d_1 \tau}{2}
+
+is the creep time constant, with time constant :math:`\tau` from :ref:`solreffriction<tendon-spatial-solreffriction>`
+and impedance values :math:`d_0, d_1` from :ref:`solimpfriction<tendon-spatial-solimpfriction>`. On serial chains, the
+solver's diagonal estimate of the inverse inertia, computed in ``qpos0``, can differ from the true value and changes the
+creep by the same ratio. A bend holds friction forces up to :math:`(e^{\mu\theta} - 1)\,T`, where :math:`T` is the
+smaller of its two tensions, so :math:`a` can exceed gravity many times over when a small tension holds a heavy load
+across a large :math:`\sum\mu\theta`. Moving :at:`solimpfriction` toward 1 and shortening :math:`\tau` reduce the creep,
+as the table shows. Unless :ref:`refsafe<option-flag-refsafe>` is disabled, integrators other than ``discrete`` clamp
+:math:`\tau` to at least :math:`2h`, where :math:`h` is the timestep. The ``discrete`` integrator bounds
+:math:`\tau_{\text{creep}}` from below at about :math:`10^{-4} h`.
+
+.. list-table::
+   :header-rows: 1
+
+   * - :at:`solreffriction`
+     - :at:`solimpfriction`
+     - Creep time constant :math:`\tau_{\text{creep}}`
+   * - ``0.02 1`` (default)
+     - ``0.9 0.95`` (default)
+     - 1.1 ms
+   * - ``0.02 1``
+     - ``0.999 0.999``
+     - 10 µs
+   * - ``0.004 1``
+     - ``0.999 0.999``
+     - 2 µs
+   * - ``0.004 1``
+     - ``0.9999 0.9999``
+     - 0.2 µs
+
+Tight impedance can make the tension at a sliding bend oscillate from step to step, because the friction bounds use the
+tension at the start of the step and the damping and stiffness of the tendon, amplified by friction, act explicitly.
+Oscillation is avoided if
+
+.. math::
+
+   h\,A\,e^{\sum\mu\theta}\,(b + h\,k) \le 1,
+
+where :math:`b` and :math:`k` are the damping and stiffness of the tendon, the sum is over all frictional bends of the
+tendon, and :math:`A` is the inverse inertia of the tendon length (:math:`1/m` for one moving body of mass :math:`m`,
+or :math:`1/m_0 + 1/m_1` when both ends move). Beyond this bound, oscillation is most likely with ``Euler`` (less so
+with ``implicitfast`` or ``discrete``), with :at:`tensionref` far from the moving load, and under ``mean`` with
+unequal lengths between the bends. ``mean`` with similar lengths between the bends is the most robust, and taut cables
+(``springlength="0 L"``) and undamped springs are rarely affected. If oscillation appears, reduce :math:`h` or
+:math:`b`, or loosen the friction impedance.
+
+The following limitations apply:
+
+- :at:`capstan` cannot be set on path endpoints, fixed tendons, or :ref:`spool<spatial-geom-turns>` drums; idlers of a
+  wrapping chain after a spool can have it.
+- A tendon can have at most 8 frictional bends, counting sites and geoms together.
+- A tendon with capstan friction cannot contain a :ref:`pulley<spatial-pulley>`.
+- The tendon needs nonzero :ref:`stiffness<tendon-spatial-stiffness>` or a tendon actuator to provide the tension
+  that sets the bounds; a tendon held taut only by a length :ref:`limit<tendon-spatial-limited>` is rejected at compile
+  time.
+- Setting ``m->tendon_stiffness`` to 0 at run time removes the spring from that tension, and on a cable
+  (``springlength="0 L"``) the damper as well.
+- At run time only the first ``m->tendon_capnum`` bends with positive ``m->wrap_capstan`` in path order have friction,
+  so making a bend compiled with ``capstan="0"`` frictional can take friction away from a bend further along the path;
+  compile such a bend with a small positive :at:`capstan` instead, and set it to 0 after loading to start frictionless.
+- The default dual :ref:`NoSlip<soNoSlip>` does not apply to capstan friction, and MuJoCo Warp rejects it on models with
+  capstan friction; use :ref:`primalnoslip<option-flag-primalnoslip>` instead.
+- To prevent overflow, :math:`\mu\theta` is clamped at 36 in double precision and at 16 in single precision, MuJoCo
+  Warp, and single-precision MJX-JAX, which caps the tension ratio across a bend.
+
 .. _CSensor:
 
 Sensors

@@ -472,8 +472,10 @@ static int unionContactTrees(const mjModel* m, const mjData* d, int* parent,
 
 
 // union the awake trees of all dofs in tendon i's Jacobian: the static ten_J sparsity is
-// the coupling footprint of the tendon's metric term, whatever the number of path trees
-static void unionTendonTrees(const mjModel* m, const mjData* d, int* parent, int i) {
+// the coupling footprint of the tendon's metric term, whatever the number of path trees;
+// when activate is nonzero, ensure the first awake tree is marked active even if single-tree
+// and return its id (or -1 if none)
+static int unionTendonTrees(const mjModel* m, const mjData* d, int* parent, int i, int activate) {
   int start = m->ten_J_rowadr[i], end = start + m->ten_J_rownnz[i];
   int tree1 = -1;
   for (int j=start; j < end; j++) {
@@ -483,10 +485,14 @@ static void unionTendonTrees(const mjModel* m, const mjData* d, int* parent, int
     }
     if (tree1 < 0) {
       tree1 = tree2;
+      if (activate && parent[tree1] == -1) {
+        parent[tree1] = tree1;
+      }
     } else if (tree1 != tree2) {
       dsuMerge(parent, tree1, tree2);
     }
   }
+  return tree1;
 }
 
 
@@ -526,6 +532,24 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
 
       // fill remaining contiguous rows of the same contact
       while (i + 1 < nefc && efc_id_arr[i+1] == efc_id && efc_type_arr[i+1] == efc_type) {
+        efc_tree[++i] = tree;
+      }
+      continue;
+    }
+
+    // capstan friction: union all trees of the tendon so every bend in its block shares one island
+    if (efc_type == mjCNSTR_FRICTION_CAPSTAN) {
+      int t = m->cap_tendonid[efc_id];
+      int tree = unionTendonTrees(m, d, parent, t, /*activate=*/1);
+      if (tree < 0) {
+        *err_i = i;
+        return "no tree found for constraint %d";
+      }
+      efc_tree[i] = tree;
+
+      // fill remaining contiguous rows of the same frictional tendon
+      while (i + 1 < nefc && efc_type_arr[i+1] == mjCNSTR_FRICTION_CAPSTAN &&
+             m->cap_tendonid[efc_id_arr[i+1]] == t) {
         efc_tree[++i] = tree;
       }
       continue;
@@ -608,7 +632,7 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
       if (m->tendon_treenum[i] < 2 || !mj_effTendonPossible(m, i)) {
         continue;
       }
-      unionTendonTrees(m, d, parent, i);
+      unionTendonTrees(m, d, parent, i, /*activate=*/0);
     }
 
     // actuator gains couple every tree their transmission touches (mj_effActuatorPossible);
@@ -622,7 +646,7 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
       int tid2 = m->actuator_trnid[2*i+1];
       switch ((mjtTrn) m->actuator_trntype[i]) {
       case mjTRN_TENDON:
-        unionTendonTrees(m, d, parent, tid);
+        unionTendonTrees(m, d, parent, tid, /*activate=*/0);
         break;
       case mjTRN_SITE:
       case mjTRN_SLIDERCRANK:

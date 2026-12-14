@@ -120,6 +120,8 @@ class mjCModel_ : public mjsElement {
   mjtSize nhfielddata;     // number of data points in all hfields
   mjtSize ntexdata;        // number of texture bytes
   mjtSize nwrap;           // number of wrap objects in all tendon paths
+  mjtSize ncap;            // number of frictional bends in all tendon paths
+  mjtSize nJtenslip;       // number of non-zeros in sparse ten_Jslip matrix
   mjtSize nsensordata;     // number of mjtNums in sensor data vector
   mjtSize nhistory;        // number of mjtNums in history buffer
   mjtSize nplastic;        // number of mjtNums in plastic state vector

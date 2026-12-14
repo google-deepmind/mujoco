@@ -243,9 +243,12 @@ typedef struct mjData_ {
   int*    ten_wrapadr;       // start address of tendon's path                   (ntendon x 1)
   int*    ten_wrapnum;       // number of wrap points in path                    (ntendon x 1)
   mjtNum* ten_J;             // tendon Jacobian                                  (nJten x 1)
+  mjtNum* ten_Jslip;         // frictional bend slip Jacobians                   (nJtenslip x 1)
   mjtNum* ten_length;        // tendon lengths                                   (ntendon x 1)
   int*    wrap_obj;          // geom id; -1: site; -2: pulley                    (nwrap x 2)
   mjtNum* wrap_xpos;         // Cartesian 3D points in all paths                 (nwrap x 6)
+  mjtNum* cap_beta;          // capstan exponent mu*theta per frictional bend    (ncap x 1)
+  mjtNum* cap_weight;        // cumulative tail weight per frictional bend       (ncap x 1)
 
   // computed by mj_fwdPosition/mj_transmission
   mjtNum* actuator_length;   // actuator lengths, one per force output           (nout x 1)
@@ -319,6 +322,7 @@ typedef struct mjData_ {
   mjtNum* qacc_smooth;       // unconstrained acceleration                       (nv x 1)
 
   // computed by mj_fwdConstraint/mj_inverse
+  mjtNum* ten_tref;          // tendon reference tension for capstan friction    (ntendon x 1)
   mjtNum* qfrc_constraint;   // constraint force (flag ipc: incl. flex contact)  (nv x 1)
 
   // computed by mj_inverse
@@ -680,6 +684,8 @@ typedef struct mjModel_ {
   mjtSize ntendon;                // number of tendons
   mjtSize nJten;                  // number of non-zeros in sparse ten_J matrix
   mjtSize nwrap;                  // number of wrap objects in all tendon paths
+  mjtSize ncap;                   // number of frictional bends in all tendon paths
+  mjtSize nJtenslip;              // number of non-zeros in sparse ten_Jslip matrix
   mjtSize nsensor;                // number of sensors
   mjtSize nnumeric;               // number of numeric custom fields
   mjtSize nnumericdata;           // number of mjtNums in all numeric fields
@@ -1124,8 +1130,12 @@ typedef struct mjModel_ {
 
   // tendons
   int*      tendon_type;          // type of tendon (mjtTendon)               (ntendon x 1)
+  int*      tendon_tensionref;    // tension reference rule (mjtTendonRef)    (ntendon x 1)
   int*      tendon_adr;           // address of first object in tendon's path (ntendon x 1)
   int*      tendon_num;           // number of objects in tendon's path       (ntendon x 1)
+  int*      tendon_capadr;        // start addr of frictional bends (-1:none) (ntendon x 1)
+  int*      tendon_capnum;        // number of frictional bends               (ntendon x 1)
+  int*      tendon_slipadr;       // start addr in ten_Jslip (-1: none)       (ntendon x 1)
   int*      tendon_matid;         // material id for rendering                (ntendon x 1)
   int*      tendon_actuatorid;    // actuator contributing damping / armature (ntendon x 1)
   int*      tendon_group;         // group for visibility                     (ntendon x 1)
@@ -1162,6 +1172,8 @@ typedef struct mjModel_ {
   int*      wrap_type;            // wrap object type (mjtWrap)               (nwrap x 1)
   int*      wrap_objid;           // object id: geom, site, joint             (nwrap x 1)
   mjtNum*   wrap_prm;             // divisor, coef, site id, winding          (nwrap x 1)
+  mjtNum*   wrap_capstan;         // capstan friction coefficient             (nwrap x 1)
+  int*      cap_tendonid;         // tendon id of frictional bend             (ncap x 1)
 
   // actuators
   int*      actuator_trntype;     // transmission type (mjtTrn)               (nactuator x 1)
@@ -2481,6 +2493,7 @@ typedef struct mjsTendon_ {        // tendon specification
   double springyield;              // plastic yield threshold (0: elastic)
   double damping[mjNPOLY+1];       // damping coefficients
   double frictionloss;             // friction loss
+  mjtTendonRef tensionref;         // tension reference rule for capstan friction
   mjtNum solref_friction[mjNREF];  // solver reference: tendon friction
   mjtNum solimp_friction[mjNIMP];  // solver impedance: tendon friction
   double armature;                 // inertia associated with tendon velocity
@@ -2508,6 +2521,7 @@ typedef struct mjsWrap_ {          // wrapping object specification
   mjsElement* element;             // element type
   mjtWrap type;                    // wrap type
   double turns;                    // turns wound on a cylinder in qpos0; nan: ordinary wrap
+  double capstan;                  // capstan friction coefficient at interior site or wrapping geom
   mjString* info;                  // message appended to errors
 } mjsWrap;
 typedef struct mjsActuator_ {      // actuator specification
@@ -2638,7 +2652,7 @@ typedef struct mjsDefault_ {       // default specification
 typedef enum mjtDisableBit {      // disable default feature bitflags
   mjDSBL_CONSTRAINT   = 1<<0,     // entire constraint solver
   mjDSBL_EQUALITY     = 1<<1,     // equality constraints
-  mjDSBL_FRICTIONLOSS = 1<<2,     // joint and tendon frictionloss constraints
+  mjDSBL_FRICTIONLOSS = 1<<2,     // joint and tendon frictionloss and capstan constraints
   mjDSBL_LIMIT        = 1<<3,     // joint and tendon limit constraints
   mjDSBL_CONTACT      = 1<<4,     // contact constraints
   mjDSBL_SPRING       = 1<<5,     // passive spring forces
@@ -2782,6 +2796,11 @@ typedef enum mjtTendon {          // type of tendon
   mjTENDON_FIXED      = 0,        // linear combination of joint coordinates
   mjTENDON_SPATIAL                // path through sites, around geoms
 } mjtTendon;
+typedef enum mjtTendonRef {       // tension reference rule for frictional tendons
+  mjTENREF_MEAN       = 0,        // free-length-weighted mean of segment tensions
+  mjTENREF_FIRST,                 // first segment tension
+  mjTENREF_LAST                   // last segment tension
+} mjtTendonRef;
 typedef enum mjtWrap {            // type of tendon wrap object
   mjWRAP_NONE         = 0,        // null object
   mjWRAP_JOINT,                   // constant moment arm
@@ -3073,14 +3092,15 @@ typedef enum mjtConstraint {        // type of constraint
   mjCNSTR_LIMIT_TENDON,             // tendon limit
   mjCNSTR_CONTACT_FRICTIONLESS,     // frictionless contact
   mjCNSTR_CONTACT_PYRAMIDAL,        // frictional contact, pyramidal friction cone
-  mjCNSTR_CONTACT_ELLIPTIC          // frictional contact, elliptic friction cone
+  mjCNSTR_CONTACT_ELLIPTIC,         // frictional contact, elliptic friction cone
+  mjCNSTR_FRICTION_CAPSTAN          // tendon capstan friction
 } mjtConstraint;
 typedef enum mjtConstraintState {   // constraint state
-  mjCNSTRSTATE_SATISFIED = 0,       // constraint satisfied, zero cost (limit, contact)
+  mjCNSTRSTATE_SATISFIED = 0,       // constraint satisfied, zero cost (limit, contact, capstan)
   mjCNSTRSTATE_QUADRATIC,           // quadratic cost (equality, friction, limit, contact)
   mjCNSTRSTATE_LINEARNEG,           // linear cost, negative side (friction)
   mjCNSTRSTATE_LINEARPOS,           // linear cost, positive side (friction)
-  mjCNSTRSTATE_CONE                 // squared distance to cone cost (elliptic contact)
+  mjCNSTRSTATE_CONE                 // squared distance to cone cost (elliptic contact, capstan)
 } mjtConstraintState;
 typedef enum mjtWarning {           // warning types
   mjWARN_INERTIA         = 0,       // (near) singular inertia matrix

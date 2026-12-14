@@ -204,6 +204,14 @@ inline constexpr mjMap equality_map[] = {
 };
 inline constexpr int equality_sz = 8;
 
+// enum tendonref
+inline constexpr mjMap tendonref_map[] = {
+  {"mean",   mjTENREF_MEAN},
+  {"first",  mjTENREF_FIRST},
+  {"last",   mjTENREF_LAST},
+};
+inline constexpr int tendonref_sz = 3;
+
 // enum texture
 inline constexpr mjMap texture_map[] = {
   {"2d",      mjTEXTURE_2D},

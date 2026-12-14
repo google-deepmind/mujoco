@@ -2816,14 +2816,18 @@ void mjXWriter::Tendon(XMLElement* root) {
           break;
         }
 
-        case mjWRAP_SITE:
+        case mjWRAP_SITE: {
           wrapelem = InsertEnd(elem, "site");
           WriteAttrTxt(wrapelem, "site", authored_ ? wrap->name : wrap->obj->name);
+          double capstan = Values<mjsWrap>(wrap)->capstan;
+          double zero    = 0;
+          WriteAttr(wrapelem, "capstan", 1, &capstan, &zero);
           break;
+        }
 
         case mjWRAP_SPHERE:
         case mjWRAP_CYLINDER:
-        case mjWRAP_SPOOL:
+        case mjWRAP_SPOOL: {
           wrapelem = InsertEnd(elem, "geom");
           WriteAttrTxt(wrapelem, "geom", authored_ ? wrap->name : wrap->obj->name);
           if (!wrap->sidesite.empty()) { WriteAttrTxt(wrapelem, "sidesite", wrap->sidesite); }
@@ -2831,7 +2835,11 @@ void mjXWriter::Tendon(XMLElement* root) {
           if (mjuu_defined(wrap->spec.turns)) {
             WriteAttrTxt(wrapelem, "turns", mujoco::ShortestNumber(wrap->spec.turns));
           }
+          double capstan = Values<mjsWrap>(wrap)->capstan;
+          double zero    = 0;
+          WriteAttr(wrapelem, "capstan", 1, &capstan, &zero);
           break;
+        }
 
         case mjWRAP_PULLEY:
           wrapelem = InsertEnd(elem, "pulley");

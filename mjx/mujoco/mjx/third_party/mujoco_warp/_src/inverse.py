@@ -227,6 +227,8 @@ def _zero_qfrc_constraint_nefc(nefc_in: wp.array[int], qfrc_constraint_out: wp.a
 
 def inv_constraint(m: Model, d: Data):
   """Inverse constraint solver."""
+  constraint.capstan_tref_refresh(m, d)
+
   # no constraints
   if d.njmax == 0:
     d.qfrc_constraint.zero_()

@@ -1488,8 +1488,23 @@ static void addSpatialTendonGeoms(const mjModel* m, mjData* d, const mjvOption* 
 
     // conditions not met: draw straight lines or wrapped geodesics
     if (!draw_catenary) {
-      for (int j=d->ten_wrapadr[i]; j < d->ten_wrapadr[i]+d->ten_wrapnum[i]-1; j++) {
+      // default gray tendon without material: recolored below by capstan tension and limit
+      // impedance
+      int tendon_matid = m->tendon_matid[i];
+      const float* tr = m->tendon_rgba + 4*i;
+      int defgray = tendon_matid == -1 && tr[0] == 0.5f && tr[1] == 0.5f &&
+                    tr[2] == 0.5f && tr[3] == 1;
+      // tensions between the frictional bends, if the tendon has active capstan friction
+      mjtNum T[mjMAXCAPBEND+1];
+      int has_cap = defgray && mjv_capstanTensions(m, d, i, T);
+      int w = m->tendon_adr[i], p = d->ten_wrapadr[i], pend = p + d->ten_wrapnum[i];
+      int grp = 0, g0 = 0, g1 = 0;
+
+      for (int j=p; j < pend-1; j++) {
         if (d->wrap_obj[j] != -2 && d->wrap_obj[j+1] != -2) {
+          if (has_cap) {
+            mjv_capstanWrapGroup(m, d, i, j, &w, &p, &grp, &g0, &g1);
+          }
           mjtNum pts[3*mjMAXSPOOL];
           int npoints = tendonSegmentPoints(m, d, i, j, pts);
 
@@ -1503,13 +1518,29 @@ static void addSpatialTendonGeoms(const mjModel* m, mjData* d, const mjvOption* 
             mjv_connector(thisgeom, mjGEOM_CAPSULE, m->tendon_width[i], pts+3*s, pts+3*s+3);
 
             // set material properties
-            int tendon_matid = m->tendon_matid[i];
             float rgba[4];
-            f2f(rgba, m->tendon_rgba+4*i, 4);
+            f2f(rgba, tr, 4);
 
-            // if tendon has no material and the color is the default gray, re-color it using limit impedance
-            if (tendon_matid == -1 && rgba[0] == 0.5f && rgba[1] == 0.5f &&
-                rgba[2] == 0.5f && rgba[3] == 1) {
+            // if tendon has no material and the color is the default gray, re-color it using
+            // capstan tension and limit impedance
+            if (defgray) {
+              if (has_cap) {
+                // tension of this piece; along a frictional arc, interpolate geometrically between
+                // the tensions on its two sides
+                mjtNum frac = (s + (mjtNum)0.5) / (npoints - 1);
+                mjtNum tseg = g0 == g1 ? T[g0]
+                    : mju_exp((1 - frac)*mju_log(T[g0]) + frac*mju_log(T[g1]));
+                // mix towards actuatorpositive where tension is above the reference and towards
+                // actuatornegative where it is below, saturating at a factor of 2
+                float u = (float)mju_clip(mju_log(tseg / d->ten_tref[i]) / mju_log(2), -1, 1);
+                const float* tgt = u < 0 ? m->vis.rgba.actuatornegative
+                                         : m->vis.rgba.actuatorpositive;
+                float a = u < 0 ? -u : u;
+                for (int k=0; k < 3; k++) {
+                  rgba[k] = (1 - a)*rgba[k] + a*tgt[k];
+                }
+              }
+
               // get impedance if this tendon is limited
               mjtNum imp = limitImpedance(d, mjCNSTR_LIMIT_TENDON, i);
 

@@ -1,0 +1,238 @@
+<mujoco model="capstan_scales">
+  <!-- Two spring scales across a fixed brass capstan post (wrap angle pi, mu = 0.35).
+
+       Pulling the coral right scale downward with the pull slider first stretches only the right
+       spring while the rope sticks on the post, then slips once right tension reaches e^(mu*pi)
+       (about 3x) left tension. Reversing the slider flips which scale reads higher (hysteresis):
+       hold_left and hold_right share pull = 0 with opposite sides higher. Each tick is 10 N, with
+       bold ticks at 0, 30, 60, 90, and 120 N. Keyframes: equal_rest, pull_slip, hold_left,
+       ease_slip, hold_right. -->
+  <option timestep="0.002" gravity="0 0 0" integrator="discrete" solver="Newton"
+          noslip_iterations="30">
+    <flag primalnoslip="enable"/>
+  </option>
+
+  <statistic center="0 0 0.475" extent="0.90"/>
+
+  <visual>
+    <global azimuth="104" elevation="-12" offwidth="1280" offheight="720"/>
+    <headlight ambient="0.26 0.26 0.28" diffuse="0.26 0.26 0.26" specular="0.08 0.08 0.08"/>
+    <rgba haze="0.69 0.74 0.80 1"/>
+    <quality shadowsize="4096"/>
+    <map shadowclip="2.5"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.48 0.62 0.78"
+             rgb2="0.69 0.74 0.80" width="32" height="512"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.72 0.74 0.77"
+             rgb2="0.67 0.69 0.72" width="512" height="512"/>
+    <material name="ground" texture="grid" texrepeat="4 4" texuniform="true" reflectance="0.05"
+              specular="0.1" shininess="0.2" roughness="0.88" metallic="0.0"/>
+    <material name="frame" rgba="0.28 0.33 0.40 1" specular="0.2" shininess="0.3"
+              roughness="0.58" metallic="0.10"/>
+    <material name="metal" rgba="0.72 0.76 0.81 1" specular="0.35" shininess="0.45"
+              roughness="0.46" metallic="0.22"/>
+    <material name="brass" rgba="0.60 0.44 0.19 1" specular="0.35" shininess="0.45"
+              roughness="0.42" metallic="0.25"/>
+    <material name="load" rgba="0.16 0.52 0.88 1" specular="0.25" shininess="0.35"
+              roughness="0.45" metallic="0.0"/>
+    <material name="accent" rgba="0.92 0.33 0.18 1" specular="0.25" shininess="0.35"
+              roughness="0.45" metallic="0.0"/>
+    <material name="shell" rgba="0.88 0.90 0.93 0.18" specular="0.2" shininess="0.35"
+              roughness="0.35" metallic="0.0"/>
+    <material name="card" rgba="0.85 0.86 0.88 1" specular="0.1" shininess="0.2"
+              roughness="0.85" metallic="0.0"/>
+    <material name="dark" rgba="0.17 0.19 0.23 1" specular="0.15" shininess="0.25"
+              roughness="0.68" metallic="0.0"/>
+  </asset>
+
+  <default>
+    <geom contype="0" conaffinity="0"/>
+    <site size="0.004" rgba="0.90 0.60 0.08 1"/>
+    <default class="coil_jnt">
+      <joint type="slide" axis="0 0 1"/>
+    </default>
+    <default class="coil_geom">
+      <geom type="cylinder" size="0.020 0.0014" material="metal" mass="0.0005"/>
+    </default>
+    <default class="tick_maj">
+      <geom type="box" size="0.020 0.0018 0.0028" material="dark"/>
+    </default>
+    <default class="tick_min">
+      <geom type="box" size="0.011 0.0014 0.0014" material="frame"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="key" type="directional" pos="0.8 -1.1 2.0" dir="-0.35 0.45 -0.82"
+           diffuse="0.90 0.88 0.84" specular="0.20 0.20 0.20"/>
+    <geom name="ground" type="plane" size="0 0 0.05" material="ground"/>
+
+    <!-- base plinth, rear stanchion, right guide rail, and clamped capstan post -->
+    <geom type="box" pos="0 0.015 0.015" size="0.25 0.095 0.015" material="frame"/>
+    <geom type="box" pos="0 0.070 0.435" size="0.030 0.016 0.405" material="frame"/>
+    <geom type="capsule" fromto="0 0.070 0.84 0 -0.036 0.84" size="0.016" material="frame"/>
+    <geom type="box" pos="0 -0.034 0.84" size="0.026 0.006 0.026" material="dark"/>
+    <geom name="post" type="cylinder" pos="0 0 0.84" size="0.095 0.028" zaxis="0 1 0"
+          material="brass"/>
+    <geom type="cylinder" pos="0  0.032 0.84" size="0.108 0.004" zaxis="0 1 0" material="frame"/>
+    <site name="post_side" pos="0 0 0.98" group="3"/>
+    <geom type="capsule" fromto="0.095 0.044 0.03 0.095 0.044 0.66" size="0.007" material="metal"/>
+
+    <!-- fixed left spring scale (0 to 120 N, 20 mm per 10 N) -->
+    <body name="scale_L_frame" pos="-0.095 0 0.32">
+      <geom type="cylinder" pos="0 0 -0.151" size="0.012 0.139" material="frame"/>
+      <geom type="cylinder" pos="0 0 -0.006" size="0.028 0.006" material="frame"/>
+      <geom type="cylinder" pos="0 0  0.246" size="0.028 0.006" material="frame"/>
+      <geom type="box" pos="-0.050 0.005 0.12" size="0.024 0.003 0.128" material="card"/>
+      <geom class="tick_maj" pos="-0.048 0.0018 0.00"/>
+      <geom class="tick_min" pos="-0.039 0.0018 0.02"/>
+      <geom class="tick_min" pos="-0.039 0.0018 0.04"/>
+      <geom class="tick_maj" pos="-0.048 0.0018 0.06"/>
+      <geom class="tick_min" pos="-0.039 0.0018 0.08"/>
+      <geom class="tick_min" pos="-0.039 0.0018 0.10"/>
+      <geom class="tick_maj" pos="-0.048 0.0018 0.12"/>
+      <geom class="tick_min" pos="-0.039 0.0018 0.14"/>
+      <geom class="tick_min" pos="-0.039 0.0018 0.16"/>
+      <geom class="tick_maj" pos="-0.048 0.0018 0.18"/>
+      <geom class="tick_min" pos="-0.039 0.0018 0.20"/>
+      <geom class="tick_min" pos="-0.039 0.0018 0.22"/>
+      <geom class="tick_maj" pos="-0.048 0.0018 0.24"/>
+      <site name="base_L" pos="0 0 0" group="3"/>
+      <body name="cL1">
+        <joint name="cL1" class="coil_jnt"/>
+        <geom class="coil_geom"/>
+      </body>
+      <body name="cL2">
+        <joint name="cL2" class="coil_jnt"/>
+        <geom class="coil_geom"/>
+      </body>
+      <body name="cL3">
+        <joint name="cL3" class="coil_jnt"/>
+        <geom class="coil_geom"/>
+      </body>
+      <body name="cL4">
+        <joint name="cL4" class="coil_jnt"/>
+        <geom class="coil_geom"/>
+      </body>
+      <body name="hook_L">
+        <joint name="scale_L" type="slide" axis="0 0 1" limited="true" range="0 0.255"
+               stiffness="500" damping="8"/>
+        <geom type="cylinder" size="0.023 0.005" material="load" mass="0.15"/>
+        <geom type="box" pos="-0.038 -0.004 0" size="0.022 0.0022 0.0045"
+              material="load" mass="0"/>
+        <geom type="capsule" fromto="0 0 0.005 0 0 0.026" size="0.005" material="metal" mass="0"/>
+        <site name="bar_L" pos="0 0 0" group="3"/>
+        <site name="rope_L" pos="0 0 0.026"/>
+      </body>
+      <geom type="cylinder" pos="0 0 0.12" size="0.026 0.12" material="shell"/>
+    </body>
+
+    <!-- movable right spring scale driven vertically by pull actuator -->
+    <body name="drive" pos="0.095 0 0.32">
+      <joint name="pull" type="slide" axis="0 0 -1" limited="true" range="-0.09 0.22"
+             damping="10" armature="0.5"/>
+      <geom type="box" pos="0 0.030 0.00" size="0.016 0.018 0.012" material="frame" mass="0.20"/>
+      <geom type="box" pos="0 0.030 0.24" size="0.016 0.018 0.012" material="frame" mass="0.10"/>
+      <geom type="cylinder" pos="0 0 -0.006" size="0.028 0.006" material="frame" mass="0.05"/>
+      <geom type="cylinder" pos="0 0  0.246" size="0.028 0.006" material="frame" mass="0.05"/>
+      <geom type="capsule" fromto="0 0 -0.010 0 0 -0.050" size="0.008" material="metal" mass="0"/>
+      <geom type="capsule" fromto="-0.045 0 -0.054 0.045 0 -0.054" size="0.011"
+            material="accent" mass="0"/>
+      <geom type="box" pos="0.050 0.005 0.12" size="0.024 0.003 0.128" material="card" mass="0"/>
+      <geom class="tick_maj" pos="0.048 0.0018 0.00" mass="0"/>
+      <geom class="tick_min" pos="0.039 0.0018 0.02" mass="0"/>
+      <geom class="tick_min" pos="0.039 0.0018 0.04" mass="0"/>
+      <geom class="tick_maj" pos="0.048 0.0018 0.06" mass="0"/>
+      <geom class="tick_min" pos="0.039 0.0018 0.08" mass="0"/>
+      <geom class="tick_min" pos="0.039 0.0018 0.10" mass="0"/>
+      <geom class="tick_maj" pos="0.048 0.0018 0.12" mass="0"/>
+      <geom class="tick_min" pos="0.039 0.0018 0.14" mass="0"/>
+      <geom class="tick_min" pos="0.039 0.0018 0.16" mass="0"/>
+      <geom class="tick_maj" pos="0.048 0.0018 0.18" mass="0"/>
+      <geom class="tick_min" pos="0.039 0.0018 0.20" mass="0"/>
+      <geom class="tick_min" pos="0.039 0.0018 0.22" mass="0"/>
+      <geom class="tick_maj" pos="0.048 0.0018 0.24" mass="0"/>
+      <site name="base_R" pos="0 0 0" group="3"/>
+      <body name="cR1">
+        <joint name="cR1" class="coil_jnt"/>
+        <geom class="coil_geom"/>
+      </body>
+      <body name="cR2">
+        <joint name="cR2" class="coil_jnt"/>
+        <geom class="coil_geom"/>
+      </body>
+      <body name="cR3">
+        <joint name="cR3" class="coil_jnt"/>
+        <geom class="coil_geom"/>
+      </body>
+      <body name="cR4">
+        <joint name="cR4" class="coil_jnt"/>
+        <geom class="coil_geom"/>
+      </body>
+      <body name="hook_R">
+        <joint name="scale_R" type="slide" axis="0 0 1" limited="true" range="0 0.255"
+               stiffness="500" damping="8"/>
+        <geom type="cylinder" size="0.023 0.005" material="accent" mass="0.15"/>
+        <geom type="box" pos="0.038 -0.004 0" size="0.022 0.0022 0.0045"
+              material="accent" mass="0"/>
+        <geom type="capsule" fromto="0 0 0.005 0 0 0.026" size="0.005" material="metal" mass="0"/>
+        <site name="bar_R" pos="0 0 0" group="3"/>
+        <site name="rope_R" pos="0 0 0.026"/>
+      </body>
+      <geom type="cylinder" pos="0 0 0.12" size="0.026 0.12" material="shell" mass="0"/>
+    </body>
+  </worldbody>
+
+  <equality>
+    <joint joint1="cL1" joint2="scale_L" polycoef="0 0.2 0 0 0" solref="0.002 1"/>
+    <joint joint1="cL2" joint2="scale_L" polycoef="0 0.4 0 0 0" solref="0.002 1"/>
+    <joint joint1="cL3" joint2="scale_L" polycoef="0 0.6 0 0 0" solref="0.002 1"/>
+    <joint joint1="cL4" joint2="scale_L" polycoef="0 0.8 0 0 0" solref="0.002 1"/>
+    <joint joint1="cR1" joint2="scale_R" polycoef="0 0.2 0 0 0" solref="0.002 1"/>
+    <joint joint1="cR2" joint2="scale_R" polycoef="0 0.4 0 0 0" solref="0.002 1"/>
+    <joint joint1="cR3" joint2="scale_R" polycoef="0 0.6 0 0 0" solref="0.002 1"/>
+    <joint joint1="cR4" joint2="scale_R" polycoef="0 0.8 0 0 0" solref="0.002 1"/>
+  </equality>
+
+  <tendon>
+    <spatial name="rope" width="0.009" stiffness="20000" damping="40"
+             springlength="0 1.1636" tensionref="mean"
+             solreffriction="0.004 1" solimpfriction="0.99 0.999">
+      <site site="rope_L"/>
+      <geom geom="post" sidesite="post_side" capstan="0.35"/>
+      <site site="rope_R"/>
+    </spatial>
+    <spatial name="gauge_L" width="0.011" rgba="0.16 0.52 0.88 1">
+      <site site="base_L"/>
+      <site site="bar_L"/>
+    </spatial>
+    <spatial name="gauge_R" width="0.011" rgba="0.92 0.33 0.18 1">
+      <site site="base_R"/>
+      <site site="bar_R"/>
+    </spatial>
+  </tendon>
+
+  <actuator>
+    <position name="pull" joint="pull" kp="40000" kv="550" ctrlrange="-0.07 0.20"/>
+  </actuator>
+
+  <keyframe>
+    <key name="equal_rest" ctrl="0"
+         qpos="0.01203 0.02406 0.03609 0.04812 0.06015 -0.00076
+               0.01209 0.02418 0.03626 0.04835 0.06044"/>
+    <key name="pull_slip" ctrl="0.2"
+         qpos="0.01580 0.03160 0.04740 0.06320 0.07900 0.19704
+               0.04738 0.09475 0.14213 0.18950 0.23688"/>
+    <key name="hold_left" ctrl="0"
+         qpos="0.01604 0.03209 0.04813 0.06417 0.08022 -0.00051
+               0.00813 0.01625 0.02438 0.03251 0.04063"/>
+    <key name="ease_slip" ctrl="-0.07"
+         qpos="0.00778 0.01556 0.02335 0.03113 0.03891 -0.07016
+               0.00262 0.00525 0.00787 0.01049 0.01311"/>
+    <key name="hold_right" ctrl="0"
+         qpos="0.00770 0.01539 0.02309 0.03079 0.03849 -0.00102
+               0.01637 0.03274 0.04912 0.06549 0.08186"/>
+  </keyframe>
+</mujoco>

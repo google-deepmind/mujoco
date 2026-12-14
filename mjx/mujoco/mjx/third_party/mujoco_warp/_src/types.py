@@ -56,6 +56,9 @@ Q_LD_BLOCK_SPARSE = -1
 # maximum number of plugin attributes
 _NPLUGINATTR = 128
 
+# maximum number of frictional bends per tendon (capstan block size, vec8 / vec9)
+MAX_CAPBEND = 8
+
 # max nodes per interpolated flex cell ((2 + 1)^3 for quadratic)
 FLEX_INTERP_MAX_NODES = 27
 
@@ -676,6 +679,7 @@ class ConstraintType(enum.IntEnum):
     CONTACT_FRICTIONLESS: frictionless contact
     CONTACT_PYRAMIDAL: frictional contact, pyramidal friction cone
     CONTACT_ELLIPTIC: frictional contact, elliptic friction cone
+    FRICTION_CAPSTAN: tendon capstan friction
   """
 
   EQUALITY = mujoco.mjtConstraint.mjCNSTR_EQUALITY
@@ -686,6 +690,8 @@ class ConstraintType(enum.IntEnum):
   CONTACT_FRICTIONLESS = mujoco.mjtConstraint.mjCNSTR_CONTACT_FRICTIONLESS
   CONTACT_PYRAMIDAL = mujoco.mjtConstraint.mjCNSTR_CONTACT_PYRAMIDAL
   CONTACT_ELLIPTIC = mujoco.mjtConstraint.mjCNSTR_CONTACT_ELLIPTIC
+  # TODO(team): use mujoco.mjtConstraint.mjCNSTR_FRICTION_CAPSTAN when mujoco>=4.1.1 is required
+  FRICTION_CAPSTAN = 8
 
 
 class SensorType(enum.IntEnum):
@@ -897,6 +903,21 @@ class TendonType(enum.IntEnum):
   SPATIAL = mujoco.mjtTendon.mjTENDON_SPATIAL
 
 
+class TendonRef(enum.IntEnum):
+  """Tension reference rule for frictional tendons.
+
+  Attributes:
+    MEAN: free-length-weighted mean of segment tensions
+    FIRST: first segment tension
+    LAST: last segment tension
+  """
+
+  # TODO(team): use mujoco.mjtTendonRef when mujoco>=4.1.1 is required
+  MEAN = 0
+  FIRST = 1
+  LAST = 2
+
+
 class WrapType(enum.IntEnum):
   """Type of tendon wrapping object.
 
@@ -1006,6 +1027,10 @@ class vec8i(wp.types.vector(length=8, dtype=int)):
   pass
 
 
+class vec9f(wp.types.vector(length=9, dtype=float)):
+  pass
+
+
 class vec16f(wp.types.vector(length=16, dtype=float)):
   pass
 
@@ -1065,6 +1090,7 @@ class mat113f(wp.types.matrix(shape=(11, 3), dtype=float)):
 vec5 = vec5f
 vec6 = vec6f
 vec8 = vec8f
+vec9 = vec9f
 vec10 = vec10f
 vec11 = vec11f
 vec12 = vec12f
@@ -1330,6 +1356,8 @@ class Model:
     ntendon: number of tendons
     nJten: number of non-zeros in sparse tendon Jacobian
     nwrap: number of wrap objects in all tendon paths
+    ncap: number of frictional bends in all tendon paths
+    nJtenslip: number of non-zeros in sparse ten_Jslip matrix
     nsensor: number of sensors
     nkey: number of keyframes
     nmocap: number of mocap bodies
@@ -1598,8 +1626,12 @@ class Model:
     eq_solimp: constraint solver impedance                   (*, neq, mjNIMP)
     eq_data: numeric data for constraint                     (*, neq, mjNEQDATA)
     tendon_type: type of tendon (TendonType)                 (ntendon,)
+    tendon_tensionref: tension reference rule (TendonRef)    (ntendon,)
     tendon_adr: address of first object in tendon's path     (ntendon,)
     tendon_num: number of objects in tendon's path           (ntendon,)
+    tendon_capadr: start addr of frictional bends (-1: none) (ntendon,)
+    tendon_capnum: number of frictional bends                (ntendon,)
+    tendon_slipadr: start addr in ten_Jslip (-1: none)       (ntendon,)
     tendon_actuatorid: actuator adding damping/armature      (ntendon,)
     tendon_plasticadr: start addr in plastic state (-1: none) (ntendon,)
     tendon_treenum: number of trees along tendon's path      (ntendon,)
@@ -1629,6 +1661,8 @@ class Model:
     wrap_type: wrap object type (WrapType)                   (nwrap,)
     wrap_objid: object id: geom, site, joint                 (nwrap,)
     wrap_prm: divisor, coef, site id, hinge winding in qpos0 (*, nwrap)
+    wrap_capstan: capstan friction coefficient               (*, nwrap)
+    cap_tendonid: tendon id of frictional bend               (ncap,)
     actuator_trntype: transmission type (TrnType)            (nactuator,)
     actuator_dyntype: dynamics type (DynType)                (nactuator,)
     actuator_gaintype: gain type (GainType)                  (nactuator,)
@@ -1915,6 +1949,8 @@ class Model:
     flex_rodedge_jnt: twist hinge joint id of each DER chain edge; -1 none  (nflexrodedge,)
     flex_elem_rodedge: (chain edge index, orientation sign) per flex elem   (nflexelem, 2)
     flex_vert_rodelem: incident local element index per flex vertex         (nflexvert,)
+    ncapblock: number of tendons with frictional bends
+    capblock_tendonid: tendon id of capstan block                           (ncapblock,)
   """
 
   nq: int
@@ -1969,6 +2005,8 @@ class Model:
   ntendon: int
   nJten: int
   nwrap: int
+  ncap: int
+  nJtenslip: int
   nsensor: int
   nkey: int
   nmocap: int
@@ -2237,8 +2275,12 @@ class Model:
   eq_solimp: array("*", "neq", vec5)
   eq_data: array("*", "neq", vec12)
   tendon_type: array("ntendon", int)
+  tendon_tensionref: array("ntendon", int)
   tendon_adr: array("ntendon", int)
   tendon_num: array("ntendon", int)
+  tendon_capadr: array("ntendon", int)
+  tendon_capnum: array("ntendon", int)
+  tendon_slipadr: array("ntendon", int)
   tendon_actuatorid: array("ntendon", int)
   tendon_plasticadr: array("ntendon", int)
   tendon_treenum: array("ntendon", int)
@@ -2268,6 +2310,8 @@ class Model:
   wrap_type: array("nwrap", int)
   wrap_objid: array("nwrap", int)
   wrap_prm: array("*", "nwrap", float)
+  wrap_capstan: array("*", "nwrap", float)
+  cap_tendonid: array("ncap", int)
   actuator_trntype: array("nactuator", int)
   actuator_dyntype: array("nactuator", int)
   actuator_gaintype: array("nactuator", int)
@@ -2539,6 +2583,8 @@ class Model:
   flex_rodedge_jnt: array("nflexrodedge", int)
   flex_elem_rodedge: array("nflexelem", wp.vec2i)
   flex_vert_rodelem: array("nflexvert", int)
+  ncapblock: int
+  capblock_tendonid: array("ncapblock", int)
 
 
 class ContactType(enum.IntFlag):
@@ -2716,9 +2762,12 @@ class Data:
     ten_wrapadr: start address of tendon's path                 (nworld, ntendon)
     ten_wrapnum: number of wrap points in path                  (nworld, ntendon)
     ten_J: tendon Jacobian                                      (nworld, nJten)
+    ten_Jslip: frictional bend slip Jacobians                   (nworld, nJtenslip)
     ten_length: tendon lengths                                  (nworld, ntendon)
     wrap_obj: geomid; -1: site; -2: pulley                      (nworld, nwrap, 2)
     wrap_xpos: Cartesian 3D points in all paths                 (nworld, nwrap, 6)
+    cap_beta: capstan exponent mu*theta per frictional bend     (nworld, ncap)
+    cap_weight: cumulative tail weight per frictional bend      (nworld, ncap)
     actuator_length: actuator lengths                           (nworld, nu)
     moment_rownnz: number of non-zeros in actuator_moment row   (nworld, nu)
     moment_rowadr: row start address in actuator_moment         (nworld, nu)
@@ -2755,6 +2804,7 @@ class Data:
     qfrc_actuator: actuator force                               (nworld, nv)
     qfrc_smooth: net unconstrained force                        (nworld, nv)
     qacc_smooth: unconstrained acceleration                     (nworld, nv)
+    ten_tref: tendon reference tension for capstan friction (nworld, ntendon)
     qfrc_constraint: constraint force                           (nworld, nv)
     qfrc_inverse: net external force; should equal:             (nworld, nv)
                   qfrc_applied + J.T @ xfrc_applied
@@ -2834,6 +2884,11 @@ class Data:
     flex_rod_tail_loc: 1D rod qpos0 last-edge frame (t, u)      (nworld, nflex, 2, 3)
                        in the frame of its last body
     flex_rodhinge_om0: 1D rod hinge reference curvatures        (nworld, nflexrodhinge, 2)
+    capblock_efcadr: first efc row of capstan block; -1: none   (nworld, ncapblock)
+    capblock_num: number of emitted rows in capstan block       (nworld, ncapblock)
+    capblock_beta: effective capstan exponent per emitted bend, (nworld, ncapblock, 8)
+                   zero when block is inactive or k >= capblock_num
+    capblock_weight: normalized group weights per segment group (nworld, ncapblock, 9)
   """
 
   solver_niter: array("nworld", int)
@@ -2891,9 +2946,12 @@ class Data:
   ten_wrapadr: array("nworld", "ntendon", int)
   ten_wrapnum: array("nworld", "ntendon", int)
   ten_J: array("nworld", "nJten", float)
+  ten_Jslip: array("nworld", "nJtenslip", float)
   ten_length: array("nworld", "ntendon", float)
   wrap_obj: array("nworld", "nwrap", wp.vec2i)
   wrap_xpos: array("nworld", "nwrap", wp.spatial_vector)
+  cap_beta: array("nworld", "ncap", float)
+  cap_weight: array("nworld", "ncap", float)
   actuator_length: array("nworld", "nactuator", float)
   moment_rownnz: array("nworld", "nactuator", int)
   moment_rowadr: array("nworld", "nactuator", int)
@@ -2928,6 +2986,7 @@ class Data:
   qfrc_actuator: array("nworld", "nv", float)
   qfrc_smooth: array("nworld", "nv", float)
   qacc_smooth: array("nworld", "nv", float)
+  ten_tref: array("nworld", "ntendon", float)
   qfrc_constraint: array("nworld", "nv", float)
   qfrc_inverse: array("nworld", "nv", float)
   cacc: array("nworld", "nbody", wp.spatial_vector)
@@ -3002,6 +3061,10 @@ class Data:
   flex_rod_frame0_ref: array("nworld", "nflex", 2, wp.vec3)
   flex_rod_tail_loc: array("nworld", "nflex", 2, wp.vec3)
   flex_rodhinge_om0: array("nworld", "nflexrodhinge", wp.vec2)
+  capblock_efcadr: array("nworld", "ncapblock", int)
+  capblock_num: array("nworld", "ncapblock", int)
+  capblock_beta: array("nworld", "ncapblock", vec8)
+  capblock_weight: array("nworld", "ncapblock", vec9)
 
 
 @dataclasses.dataclass
@@ -3074,6 +3137,24 @@ class SolverContext:
   # holds whether each diagonal tile has off-diagonal entries until the symbolic factorization
   h_tile_is_diag: Optional[wp.array2d[int]] = None
   h_rhs_work: Optional[wp.array3d[float]] = None
+  cap_H: Optional[wp.array4d[float]] = None
+  cap_sigma: Optional[wp.array2d[int]] = None
+  cap_tab_n: Optional[wp.array2d[int]] = None
+  cap_tab_a: Optional[wp.array3d[float]] = None
+  cap_tab_q: Optional[wp.array3d[wp.vec3]] = None
+  cap_tab_sig: Optional[wp.array3d[int]] = None
+  cap_ls_alpha: Optional[wp.array2d[float]] = None
+  cap_ls_pts: Optional[wp.array3d[wp.vec3]] = None
+  cap_ls_done: Optional[wp.array[bool]] = None
+  cap_ls_converged: Optional[wp.array[bool]] = None
+  cap_ls_nsolving: Optional[wp.array[int]] = None
+  cap_ls_iter: Optional[wp.array[int]] = None
+  cap_ls_quad_gauss: Optional[wp.array[wp.vec3]] = None
+  cap_ls_p0_delta: Optional[wp.array[wp.vec3]] = None
+  cap_ls_lo: Optional[wp.array[wp.vec3]] = None
+  cap_ls_hi: Optional[wp.array[wp.vec3]] = None
+  cap_ls_bracket_alpha: Optional[wp.array2d[float]] = None
+  cap_ls_gtol: Optional[wp.array[float]] = None
 
 
 @dataclasses.dataclass

@@ -108,6 +108,40 @@ def cable(m: Model, d: Data) -> Tuple[jax.Array, jax.Array, np.ndarray]:
   return -t, dtdv, m._impl.tendon_iscable
 
 
+def tendon_force(m: Model, d: Data) -> jax.Array:
+  """Smooth spring-damper force per tendon (pull-only law for cables)."""
+  if not isinstance(d._impl, DataJAX) or not isinstance(m._impl, ModelJAX):
+    raise ValueError('tendon_force requires JAX backend implementation.')
+
+  # tendon-level springs
+  if not m.opt.disableflags & DisableBit.SPRING:
+    below, above = m.tendon_lengthspring.T - d.ten_length
+    frc_spring = jp.where(below > 0, m.tendon_stiffness * below, 0)
+    frc_spring = jp.where(above < 0, m.tendon_stiffness * above, frc_spring)
+  else:
+    frc_spring = jp.zeros(m.ntendon)
+
+  # tendon-level dampers
+  if not m.opt.disableflags & DisableBit.DAMPER:
+    ten_vel = (
+        jp.where(m._impl.tendon_iscable, 0.0, d._impl.ten_velocity)
+        if m._impl.tendon_iscable.any()
+        else d._impl.ten_velocity
+    )
+    frc_damper = -m.tendon_damping * ten_vel
+  else:
+    frc_damper = jp.zeros(m.ntendon)
+
+  frc = frc_spring + frc_damper
+
+  # cables: pull-only spring-damper (direct -T avoids -S + (S - T) cancellation)
+  if m._impl.tendon_iscable.any():
+    cable_frc, _, iscable = cable(m, d)
+    frc = jp.where(iscable, cable_frc, frc)
+
+  return frc
+
+
 def _spring_damper(m: Model, d: Data) -> jax.Array:
   """Applies joint level spring and damping forces."""
   if not isinstance(d._impl, DataJAX) and not isinstance(m._impl, ModelJAX):
@@ -156,33 +190,7 @@ def _spring_damper(m: Model, d: Data) -> jax.Array:
   if not m.opt.disableflags & DisableBit.DAMPER:
     qfrc -= m.dof_damping * d.qvel
 
-  # tendon-level springs
-  if not m.opt.disableflags & DisableBit.SPRING:
-    below, above = m.tendon_lengthspring.T - d.ten_length
-    frc_spring = jp.where(below > 0, m.tendon_stiffness * below, 0)
-    frc_spring = jp.where(above < 0, m.tendon_stiffness * above, frc_spring)
-  else:
-    frc_spring = jp.zeros(m.ntendon)
-
-  # tendon-level dampers
-  if not m.opt.disableflags & DisableBit.DAMPER:
-    ten_vel = (
-        jp.where(m._impl.tendon_iscable, 0.0, d._impl.ten_velocity)
-        if m._impl.tendon_iscable.any()
-        else d._impl.ten_velocity
-    )
-    frc_damper = -m.tendon_damping * ten_vel
-  else:
-    frc_damper = jp.zeros(m.ntendon)
-
-  frc = frc_spring + frc_damper
-
-  # cables: pull-only spring-damper (direct -T avoids -S + (S - T) cancellation)
-  if m._impl.tendon_iscable.any():
-    cable_frc, _, iscable = cable(m, d)
-    frc = jp.where(iscable, cable_frc, frc)
-
-  qfrc += d._impl.ten_J.T @ frc
+  qfrc += d._impl.ten_J.T @ tendon_force(m, d)
 
   return qfrc
 

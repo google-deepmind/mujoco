@@ -52,6 +52,46 @@ Upcoming Version (not yet released)
      :ref:`solref<flex-contact-solref>` / :ref:`solimp<flex-contact-solimp>` if softer compliance is desired) or
      :ref:`IPC<option-flag-ipc>` for intersection-free flex contact.
 
+Significant new features
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. youtube:: bOz-b5bSbcM
+   :align: right
+   :width: 40%
+
+- :ref:`Spatial tendons<tendon-spatial>` now support :ref:`capstan friction<CCapstan>`, friction at a bend that grows
+  with the tension, so that a tendon over a site or around a geom can hold a load heavier than the pull on its other
+  end. Set :ref:`capstan<spatial-site-capstan>` on interior :ref:`sites<spatial-site>` or
+  :ref:`capstan<spatial-geom-capstan>` on wrapping :ref:`geoms<spatial-geom>` (spheres, cylinders, and wrapping-chain
+  idlers), and select the reference tension that the force of the tendon sets with
+  :ref:`tensionref<tendon-spatial-tensionref>` (:ref:`mjtTendonRef`). The frictional bends of a tendon form one
+  constraint block (:ref:`mjCNSTR_FRICTION_CAPSTAN<mjtConstraint>`) that keeps the tension ratio at every bend within
+  the Euler–Eytelwein bound, without adding state. :ref:`primalnoslip<option-flag-primalnoslip>` (see below) removes the
+  creep of holding bends, which the default :ref:`NoSlip<soNoSlip>` does not. Also available in MJX (without
+  :ref:`primalnoslip<option-flag-primalnoslip>`) and MuJoCo Warp. In the visualizer, tendons with capstan friction and
+  the default color are colored by tension. Example models are in
+  `model/tendon <https://github.com/google-deepmind/mujoco/tree/main/model/tendon>`__ (:issue:`3005`). Below, a
+  frictional site (a), a wrapped cylinder (b), and the tensions on either side of two frictional bends (c).
+
+  .. image:: images/modeling/tendon_capstan_light.svg
+     :align: center
+     :width: 100%
+     :class: only-light
+
+  .. image:: images/modeling/tendon_capstan_dark.svg
+     :align: center
+     :width: 100%
+     :class: only-dark
+
+- Added the :ref:`primalnoslip<option-flag-primalnoslip>` enable flag (:ref:`mjENBL_PRIMALNOSLIP<mjtEnableBit>`), which
+  runs :ref:`NoSlip<soNoSlip>` inside the Newton and CG solvers instead of as a dual PGS post-processing pass. This is
+  faster, by 1.2x to 2.1x on the `house of cards <https://github.com/google-deepmind/mujoco/tree/main/model/cards/>`__
+  and `arch <https://github.com/google-deepmind/mujoco/tree/main/model/arch/>`__ example models, solves normal forces
+  together with friction, and under the ``discrete`` integrator uses the full metric, including coupled tendons,
+  actuators and flexes. The flag is off by default, since the default NoSlip is better at holding torsional and rolling
+  friction with small coefficients and soft ``frictionloss``; see :ref:`NoSlip<soNoSlip>` for details. Also available
+  in MuJoCo Warp, not in MJX.
+
 General
 ^^^^^^^
 - Removed Intel (``x86_64``) and ``universal2`` support from pre-built macOS releases and nightly Python dev wheels.
@@ -79,14 +119,6 @@ Engine
   1.5x--2.3x faster on 2D ``discrete`` ``CG`` cloth (``poncho`` 2.1x, ``poncho_edgeequality`` 2.3x, ``bag`` 1.5x,
   with 48--57% fewer iterations on ``poncho`` and ``bag``; ``poncho*.xml`` also switched to ``CG``), and 1.04x--1.3x
   faster on ``discrete`` ``Newton`` 1D rods and 2D cloth.
-- Added the :ref:`primalnoslip<option-flag-primalnoslip>` enable flag (:ref:`mjENBL_PRIMALNOSLIP<mjtEnableBit>`), which
-  runs :ref:`NoSlip<soNoSlip>` inside the Newton and CG solvers instead of as a dual PGS post-processing pass. This is
-  faster, by 1.2x to 2.1x on the `house of cards <https://github.com/google-deepmind/mujoco/tree/main/model/cards/>`__
-  and `arch <https://github.com/google-deepmind/mujoco/tree/main/model/arch/>`__ example models, solves normal forces
-  together with friction, and under the ``discrete`` integrator uses the full metric, including coupled tendons,
-  actuators and flexes. The flag is off by default, since the default NoSlip is better at holding torsional and rolling
-  friction with small coefficients and soft ``frictionloss``; see :ref:`NoSlip<soNoSlip>` for details. Also available
-  in MuJoCo Warp, not in MJX.
 - Added :ref:`multiccd<coMultiCCD>` support for :ref:`height field<asset-hfield>` prisms in the native CCD pipeline,
   producing up to 4 contacts per prism for boxes, meshes, and cylinders, and up to 2 contacts for capsules.
 - Added site support (:at:`site1` / :at:`site2`, :ref:`mjOBJ_SITE<mjtObj>`) to the :ref:`distance<sensor-distance>`,

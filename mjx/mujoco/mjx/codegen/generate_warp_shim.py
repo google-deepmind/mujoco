@@ -75,6 +75,7 @@ def _clean_type(type_: str):
       'vec6i',
       'vec8',
       'vec8i',
+      'vec9',
       'vec10',
       'vec10f',
       'vec12',

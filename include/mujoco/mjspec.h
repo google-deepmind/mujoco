@@ -752,6 +752,7 @@ typedef struct mjsTendon_ {        // tendon specification
   double springyield;              // plastic yield threshold (0: elastic)
   double damping[mjNPOLY+1];       // damping coefficients
   double frictionloss;             // friction loss
+  mjtTendonRef tensionref;         // tension reference rule for capstan friction
   mjtNum solref_friction[mjNREF];  // solver reference: tendon friction
   mjtNum solimp_friction[mjNIMP];  // solver impedance: tendon friction
   double armature;                 // inertia associated with tendon velocity
@@ -781,6 +782,7 @@ typedef struct mjsWrap_ {          // wrapping object specification
   mjsElement* element;             // element type
   mjtWrap type;                    // wrap type
   double turns;                    // turns wound on a cylinder in qpos0; nan: ordinary wrap
+  double capstan;                  // capstan friction coefficient at interior site or wrapping geom
   mjString* info;                  // message appended to errors
 } mjsWrap;
 

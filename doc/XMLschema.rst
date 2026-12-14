@@ -1995,6 +1995,9 @@
                :ref:`frictionloss<tendon-spatial-frictionloss>`
 
             .. grid-item::
+               :ref:`tensionref<tendon-spatial-tensionref>`
+
+            .. grid-item::
                :ref:`springlength<tendon-spatial-springlength>`
 
             .. grid-item::
@@ -2033,6 +2036,9 @@
                .. grid-item::
                   :ref:`site<spatial-site-site>`
 
+               .. grid-item::
+                  :ref:`capstan<spatial-site-capstan>`
+
 
          .. dropdown:: :ref:`geom<spatial-geom>` |*|
 
@@ -2047,6 +2053,9 @@
 
                .. grid-item::
                   :ref:`turns<spatial-geom-turns>`
+
+               .. grid-item::
+                  :ref:`capstan<spatial-geom-capstan>`
 
 
          .. dropdown:: :ref:`pulley<spatial-pulley>` |*|
@@ -5911,6 +5920,9 @@
 
             .. grid-item::
                :ref:`frictionloss<default-tendon-frictionloss>`
+
+            .. grid-item::
+               :ref:`tensionref<default-tendon-tensionref>`
 
             .. grid-item::
                :ref:`springlength<default-tendon-springlength>`

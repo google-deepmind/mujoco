@@ -453,6 +453,9 @@ indicated otherwise.
    * - ``mjMAXFLEXNODES``
      - 27
      - The maximum number of nodes in a trilinear flex element.
+   * - ``mjMAXCAPBEND``
+     - 8
+     - The maximum number of frictional bends in a tendon with :ref:`capstan friction<CCapstan>`.
    * - ``mjMINAWAKE``
      - 10
      - The minimum number of timesteps that must pass after a tree is awoken, before it is allowed to go back to sleep.

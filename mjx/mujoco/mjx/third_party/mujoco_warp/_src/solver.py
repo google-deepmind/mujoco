@@ -19,6 +19,8 @@ from typing import Any, Optional
 
 import warp as wp
 
+from mujoco.mjx.third_party.mujoco_warp._src import capstan
+from mujoco.mjx.third_party.mujoco_warp._src import constraint
 from mujoco.mjx.third_party.mujoco_warp._src import derivative
 from mujoco.mjx.third_party.mujoco_warp._src import island
 from mujoco.mjx.third_party.mujoco_warp._src import math
@@ -50,6 +52,11 @@ _SPARSE_BLOCK_CHOLESKY_DIM = 96
 def _has_passive(m: types.Model) -> bool:
   """Whether passive spring or damper forces are enabled."""
   return not ((m.opt.disableflags & types.DisableBit.SPRING) and (m.opt.disableflags & types.DisableBit.DAMPER))
+
+
+def _has_capstan(m: types.Model) -> bool:
+  """Whether capstan friction constraints are active."""
+  return m.ncapblock > 0 and not (m.opt.disableflags & (types.DisableBit.CONSTRAINT | types.DisableBit.FRICTIONLOSS))
 
 
 def create_inverse_context(m: types.Model, d: types.Data) -> InverseContext:
@@ -144,6 +151,10 @@ def create_solver_context(
     h_tile_is_diag = None
     h_rhs_work = None
 
+  alloc_cap_ls = _has_capstan(m)
+  alloc_cap_h = alloc_h and alloc_cap_ls
+  ncap = m.ncapblock if alloc_cap_ls else 0
+
   return SolverContext(
     Jaref=wp.empty((nworld, njmax), dtype=float),
     search_dot=wp.empty((nworld,), dtype=float),
@@ -189,6 +200,24 @@ def create_solver_context(
       if (m.opt.integrator == types.IntegratorType.DISCRETE and m.nflex > 0 and m.nflexvert > 0)
       else None
     ),
+    cap_H=wp.empty((nworld, m.ncapblock, 8, 8), dtype=float) if alloc_cap_h else None,
+    cap_sigma=wp.zeros((nworld, ncap), dtype=int) if alloc_cap_ls else None,
+    cap_tab_n=wp.zeros((nworld, ncap), dtype=int) if alloc_cap_ls else None,
+    cap_tab_a=wp.empty((nworld, ncap, capstan.MAX_CAP_PIECES + 1), dtype=float) if alloc_cap_ls else None,
+    cap_tab_q=wp.empty((nworld, ncap, capstan.MAX_CAP_PIECES), dtype=wp.vec3) if alloc_cap_ls else None,
+    cap_tab_sig=wp.empty((nworld, ncap, capstan.MAX_CAP_PIECES), dtype=int) if alloc_cap_ls else None,
+    cap_ls_alpha=wp.empty((nworld, 3), dtype=float) if alloc_cap_ls else None,
+    cap_ls_pts=wp.empty((nworld, 3, ncap), dtype=wp.vec3) if alloc_cap_ls else None,
+    cap_ls_done=wp.empty((nworld,), dtype=bool) if alloc_cap_ls else None,
+    cap_ls_converged=wp.empty((nworld,), dtype=bool) if alloc_cap_ls else None,
+    cap_ls_nsolving=wp.empty((1,), dtype=int) if alloc_cap_ls else None,
+    cap_ls_iter=wp.empty((nworld,), dtype=int) if alloc_cap_ls else None,
+    cap_ls_quad_gauss=wp.empty((nworld,), dtype=wp.vec3) if alloc_cap_ls else None,
+    cap_ls_p0_delta=wp.empty((nworld,), dtype=wp.vec3) if alloc_cap_ls else None,
+    cap_ls_lo=wp.empty((nworld,), dtype=wp.vec3) if alloc_cap_ls else None,
+    cap_ls_hi=wp.empty((nworld,), dtype=wp.vec3) if alloc_cap_ls else None,
+    cap_ls_bracket_alpha=wp.empty((nworld, 2), dtype=float) if alloc_cap_ls else None,
+    cap_ls_gtol=wp.empty((nworld,), dtype=float) if alloc_cap_ls else None,
   )
 
 
@@ -1095,6 +1124,223 @@ def _sparse_row_dot(
   return val
 
 
+@wp.func
+def _prepare_elliptic_contact_quad(
+  # Data in:
+  contact_friction_in: wp.array[types.vec5],
+  contact_dim_in: wp.array[int],
+  contact_efc_address_in: wp.array2d[int],
+  efc_D_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  efcid: int,
+  conid: int,
+  mu_scale: float,
+  ctx_Jaref_in: wp.array2d[float],
+  ctx_jv_in: wp.array2d[float],
+  # Out:
+  ctx_quad_out: wp.array2d[wp.vec3],
+):
+  """Compute and store elliptic cone quad coefficients for primary contact row efcid."""
+  Jaref = ctx_Jaref_in[worldid, efcid]
+  jv = ctx_jv_in[worldid, efcid]
+  efc_D = efc_D_in[worldid, efcid]
+
+  jvD = jv * efc_D
+  quad = wp.vec3(0.5 * Jaref * Jaref * efc_D, jvD * Jaref, 0.5 * jv * jvD)
+
+  # primary row: accumulate secondary rows and write quad, quad1, quad2
+  dim = wp.min(contact_dim_in[conid], contact_efc_address_in.shape[1])
+  friction = contact_friction_in[conid]
+  mu = friction[0] * mu_scale
+
+  u0 = Jaref * mu
+  v0 = jv * mu
+
+  u_tan = types.vec5(0.0)
+  v_tan = types.vec5(0.0)
+  uu = float(0.0)
+  uv = float(0.0)
+  vv = float(0.0)
+  det = float(0.0)
+  row_max = wp.min(efc_D_in.shape[1], ctx_quad_out.shape[1])
+  for j in range(1, dim):
+    efcidj = contact_efc_address_in[conid, j]
+    if efcidj >= 0 and efcidj < row_max:
+      jvj = ctx_jv_in[worldid, efcidj]
+      jarefj = ctx_Jaref_in[worldid, efcidj]
+      dj = efc_D_in[worldid, efcidj]
+      DJj = dj * jarefj
+
+      quad += wp.vec3(0.5 * jarefj * DJj, jvj * DJj, 0.5 * jvj * dj * jvj)
+
+      # rescale to make primal cone circular
+      frictionj = friction[j - 1]
+      uj = jarefj * frictionj
+      vj = jvj * frictionj
+
+      for k in range(j - 1):
+        djk = uj * v_tan[k] - u_tan[k] * vj
+        det += djk * djk
+      u_tan[j - 1] = uj
+      v_tan[j - 1] = vj
+
+      uu += uj * uj
+      uv += uj * vj
+      vv += vj * vj
+
+  v_norm = float(0.0)
+  u_par = float(0.0)
+  u_perp_sq = uu
+  if vv > 0.0:
+    v_norm = wp.sqrt(vv)
+    u_par = uv / v_norm
+    u_perp_sq = det / vv
+
+  ctx_quad_out[worldid, efcid] = quad
+
+  efcid1 = contact_efc_address_in[conid, 1]
+  if efcid1 >= 0 and efcid1 < ctx_quad_out.shape[1]:
+    ctx_quad_out[worldid, efcid1] = wp.vec3(u0, v0, u_perp_sq)
+
+  mu2 = mu * mu
+  efcid2 = contact_efc_address_in[conid, 2]
+  if efcid2 >= 0 and efcid2 < ctx_quad_out.shape[1]:
+    ctx_quad_out[worldid, efcid2] = wp.vec3(u_par, v_norm, math.safe_div(efc_D, mu2 * (1.0 + mu2)))
+
+
+@wp.func
+def _ls_p0_noise_bounds(
+  # In:
+  gtol: float,
+  rows_cost: float,
+  rows_hessian: float,
+  gauss_slope: float,
+  p0_slope: float,
+) -> tuple[float, float, bool]:
+  """Compute rounding-noise bound and alpha=0 slope convergence for the linesearch."""
+  # The bracketing search reads derivative sums whose rounding noise is ~eps
+  # times their gross magnitude, so roots below eps * |q1| / p0[2] (and never
+  # below 8 ulps of the unit ray anchor) are noise, not descent: an accepted
+  # step under this floor means the stale ray is exhausted and the fast path
+  # must rebuild the world. Per quadratic row |q1| = sqrt(2 * cost * hessian),
+  # so Cauchy-Schwarz bounds the row total by sums already reduced for p0; the
+  # smooth term is added exactly. Friction linear rows fall outside the bound,
+  # which only lowers the floor toward the fixed 8-ulp base. On the Newton path
+  # the row hessian is p0[2] less the smooth term, as exact as the solve.
+  q1_abs = wp.sqrt(2.0 * wp.max(rows_cost, 0.0) * wp.max(rows_hessian, 0.0)) + wp.abs(gauss_slope)
+  noise = _ALPHA_NOISE_EPS * q1_abs
+  # set acceptance tolerance to avoid exceeding gtol in f32
+  gtol_accept = wp.max(gtol, noise)
+  # a slope at alpha = 0 below rounding noise means the start is already the line minimum
+  ls_converged = wp.abs(p0_slope) < noise
+  return q1_abs, gtol_accept, ls_converged
+
+
+@wp.func
+def _ls_init_bracket(
+  # In:
+  p0_delta: wp.vec3,
+  lo_in: wp.vec3,
+  lo_alpha_in: float,
+) -> tuple[wp.vec3, float, wp.vec3, float]:
+  """Order alpha=0 and the initial trial point into bracket endpoints (lo, hi)."""
+  lo_less = lo_in[1] < p0_delta[1]
+  lo = wp.where(lo_less, lo_in, p0_delta)
+  lo_alpha = wp.where(lo_less, lo_alpha_in, 0.0)
+  hi = wp.where(lo_less, p0_delta, lo_in)
+  hi_alpha = wp.where(lo_less, 0.0, lo_alpha_in)
+  return lo, lo_alpha, hi, hi_alpha
+
+
+@wp.func
+def _ls_next_alphas(lo: wp.vec3, lo_alpha: float, hi: wp.vec3, hi_alpha: float) -> tuple[float, float, float]:
+  """Return the next three trial alphas (lo Newton, hi Newton, midpoint)."""
+  return (
+    lo_alpha - math.safe_div(lo[1], lo[2]),
+    hi_alpha - math.safe_div(hi[1], hi[2]),
+    0.5 * (lo_alpha + hi_alpha),
+  )
+
+
+@wp.func
+def _ls_pack_3alphas(lo: wp.vec3, hi: wp.vec3, mid: wp.vec3) -> wp.mat33:
+  """Pack three vec3 sums into mat33 columns for a single tile_reduce."""
+  return wp.mat33(lo[0], hi[0], mid[0], lo[1], hi[1], mid[1], lo[2], hi[2], mid[2])
+
+
+@wp.func
+def _ls_bracket_step(
+  # In:
+  lo: wp.vec3,
+  lo_alpha: float,
+  hi: wp.vec3,
+  hi_alpha: float,
+  lo_next: wp.vec3,
+  lo_next_alpha: float,
+  hi_next: wp.vec3,
+  hi_next_alpha: float,
+  mid: wp.vec3,
+  mid_alpha: float,
+  gtol_accept: float,
+) -> tuple[wp.vec3, float, wp.vec3, float, bool]:
+  """Update the linesearch bracket from three trial points and report convergence."""
+  # accept the lowest-cost converged candidate regardless of the sign of its derivative
+  conv_lo = wp.abs(lo_next[1]) < gtol_accept and lo_next[0] < 0.0
+  conv_hi = wp.abs(hi_next[1]) < gtol_accept and hi_next[0] < 0.0
+  conv_mid = wp.abs(mid[1]) < gtol_accept and mid[0] < 0.0
+  converged = conv_lo or conv_hi or conv_mid
+  swap_lo = bool(False)
+  swap_hi = bool(False)
+  if converged:
+    conv_pt = wp.vec3(types.MJ_MAXVAL, 0.0, 0.0)
+    conv_alpha = float(0.0)
+    if conv_lo and lo_next[0] < conv_pt[0]:
+      conv_pt = lo_next
+      conv_alpha = lo_next_alpha
+    if conv_hi and hi_next[0] < conv_pt[0]:
+      conv_pt = hi_next
+      conv_alpha = hi_next_alpha
+    if conv_mid and mid[0] < conv_pt[0]:
+      conv_pt = mid
+      conv_alpha = mid_alpha
+    lo = conv_pt
+    lo_alpha = conv_alpha
+    hi = conv_pt
+    hi_alpha = conv_alpha
+  else:
+    # bracket swapping
+    # swap lo:
+    swap_lo_lo_next = _in_bracket(lo, lo_next)
+    lo = wp.where(swap_lo_lo_next, lo_next, lo)
+    lo_alpha = wp.where(swap_lo_lo_next, lo_next_alpha, lo_alpha)
+    swap_lo_mid = _in_bracket(lo, mid)
+    lo = wp.where(swap_lo_mid, mid, lo)
+    lo_alpha = wp.where(swap_lo_mid, mid_alpha, lo_alpha)
+    swap_lo_hi_next = _in_bracket(lo, hi_next)
+    lo = wp.where(swap_lo_hi_next, hi_next, lo)
+    lo_alpha = wp.where(swap_lo_hi_next, hi_next_alpha, lo_alpha)
+    swap_lo = swap_lo_lo_next or swap_lo_mid or swap_lo_hi_next
+
+    # swap hi:
+    # also accept a Newton step that crosses the minimizer from an undershooting hi,
+    # turning the one-sided search into an opposite-sign bracket
+    swap_hi_hi_next = _in_bracket(hi, hi_next) or (hi[1] < 0.0 and hi_next[1] > 0.0)
+    hi = wp.where(swap_hi_hi_next, hi_next, hi)
+    hi_alpha = wp.where(swap_hi_hi_next, hi_next_alpha, hi_alpha)
+    swap_hi_mid = _in_bracket(hi, mid)
+    hi = wp.where(swap_hi_mid, mid, hi)
+    hi_alpha = wp.where(swap_hi_mid, mid_alpha, hi_alpha)
+    swap_hi_lo_next = _in_bracket(hi, lo_next)
+    hi = wp.where(swap_hi_lo_next, lo_next, hi)
+    hi_alpha = wp.where(swap_hi_lo_next, lo_next_alpha, hi_alpha)
+    swap_hi = swap_hi_hi_next or swap_hi_mid or swap_hi_lo_next
+
+  # check for convergence
+  ls_done = converged or (not swap_lo and not swap_hi)
+  return lo, lo_alpha, hi, hi_alpha, ls_done
+
+
 @cache_kernel
 def _linesearch_iterative_kernel(
   ls_iterations: int,
@@ -1233,70 +1479,24 @@ def _linesearch_iterative_kernel(
           if conid < nacon:
             efcid0 = contact_efc_address_in[conid, 0]
             if efcid == efcid0:
-              Jaref = ctx_Jaref_in[worldid, efcid]
-              jv = ctx_jv_in[worldid, efcid]
-              efc_D = efc_D_in[worldid, efcid]
-
-              jvD = jv * efc_D
-              quad = wp.vec3(0.5 * Jaref * Jaref * efc_D, jvD * Jaref, 0.5 * jv * jvD)
-
-              # primary row: accumulate secondary rows and write quad, quad1, quad2
-              dim = contact_dim_in[conid]
-              friction = contact_friction_in[conid]
               mu_scale = impratio_invsqrt
               if wp.static(IS_DISCRETE):
-                mu_scale = _elliptic_mu_scale(efc_D, efc_D_in[worldid, contact_efc_address_in[conid, 1]])
-              mu = friction[0] * mu_scale
-
-              u0 = Jaref * mu
-              v0 = jv * mu
-
-              u_tan = types.vec5(0.0)
-              v_tan = types.vec5(0.0)
-              uu = float(0.0)
-              uv = float(0.0)
-              vv = float(0.0)
-              det = float(0.0)
-              for j in range(1, dim):
-                efcidj = contact_efc_address_in[conid, j]
-                jvj = ctx_jv_in[worldid, efcidj]
-                jarefj = ctx_Jaref_in[worldid, efcidj]
-                dj = efc_D_in[worldid, efcidj]
-                DJj = dj * jarefj
-
-                quad += wp.vec3(0.5 * jarefj * DJj, jvj * DJj, 0.5 * jvj * dj * jvj)
-
-                # rescale to make primal cone circular
-                frictionj = friction[j - 1]
-                uj = jarefj * frictionj
-                vj = jvj * frictionj
-
-                for k in range(j - 1):
-                  djk = uj * v_tan[k] - u_tan[k] * vj
-                  det += djk * djk
-                u_tan[j - 1] = uj
-                v_tan[j - 1] = vj
-
-                uu += uj * uj
-                uv += uj * vj
-                vv += vj * vj
-
-              v_norm = float(0.0)
-              u_par = float(0.0)
-              u_perp_sq = uu
-              if vv > 0.0:
-                v_norm = wp.sqrt(vv)
-                u_par = uv / v_norm
-                u_perp_sq = det / vv
-
-              ctx_quad_out[worldid, efcid] = quad
-
-              efcid1 = contact_efc_address_in[conid, 1]
-              ctx_quad_out[worldid, efcid1] = wp.vec3(u0, v0, u_perp_sq)
-
-              mu2 = mu * mu
-              efcid2 = contact_efc_address_in[conid, 2]
-              ctx_quad_out[worldid, efcid2] = wp.vec3(u_par, v_norm, efc_D / (mu2 * (1.0 + mu2)))
+                efcid1 = contact_efc_address_in[conid, 1]
+                if efcid1 >= 0:
+                  mu_scale = _elliptic_mu_scale(efc_D_in[worldid, efcid], efc_D_in[worldid, efcid1])
+              _prepare_elliptic_contact_quad(
+                contact_friction_in,
+                contact_dim_in,
+                contact_efc_address_in,
+                efc_D_in,
+                worldid,
+                efcid,
+                conid,
+                mu_scale,
+                ctx_Jaref_in,
+                ctx_jv_in,
+                ctx_quad_out,
+              )
 
       _syncthreads()  # ensure all quads are written before reading
 
@@ -1442,19 +1642,7 @@ def _linesearch_iterative_kernel(
       rows_hessian = rows[2]
     p0_delta = wp.vec3(0.0, p0[1], p0[2])
 
-    # The bracketing search reads derivative sums whose rounding noise is ~eps
-    # times their gross magnitude, so roots below eps * |q1| / p0[2] (and never
-    # below 8 ulps of the unit ray anchor) are noise, not descent: an accepted
-    # step under this floor means the stale ray is exhausted and the fast path
-    # must rebuild the world. Per quadratic row |q1| = sqrt(2 * cost * hessian),
-    # so Cauchy-Schwarz bounds the row total by sums already reduced for p0; the
-    # smooth term is added exactly. Friction linear rows fall outside the bound,
-    # which only lowers the floor toward the fixed 8-ulp base. On the Newton path
-    # the row hessian is p0[2] less the smooth term, as exact as the solve.
-    q1_abs = wp.sqrt(2.0 * wp.max(rows_cost, 0.0) * wp.max(rows_hessian, 0.0)) + wp.abs(ctx_quad_gauss[1])
-
-    # set acceptance tolerance to avoid exceeding gtol in f32
-    gtol_accept = wp.max(gtol, _ALPHA_NOISE_EPS * q1_abs)
+    q1_abs, gtol_accept, ls_converged = _ls_p0_noise_bounds(gtol, rows_cost, rows_hessian, ctx_quad_gauss[1], p0[1])
 
     noise_floor = float(0.0)
     if wp.static(INCREMENTAL):
@@ -1462,9 +1650,6 @@ def _linesearch_iterative_kernel(
 
     alpha = float(0.0)
     improvement = float(0.0)
-
-    # a slope at alpha = 0 below rounding noise means the start is already the line minimum
-    ls_converged = wp.abs(p0[1]) < _ALPHA_NOISE_EPS * q1_abs
 
     if wp.static(NEWTON):
       lo_in = _eval_pt(ctx_quad_gauss, lo_alpha_in) + lo_in_rows
@@ -1542,16 +1727,10 @@ def _linesearch_iterative_kernel(
     # main iterative loop - skip if already converged
     if not ls_converged:
       # initialize bounds
-      lo_less = lo_in[1] < p0[1]
-      lo = wp.where(lo_less, lo_in, p0_delta)
-      lo_alpha = wp.where(lo_less, lo_alpha_in, 0.0)
-      hi = wp.where(lo_less, p0_delta, lo_in)
-      hi_alpha = wp.where(lo_less, 0.0, lo_alpha_in)
+      lo, lo_alpha, hi, hi_alpha = _ls_init_bracket(p0_delta, lo_in, lo_alpha_in)
 
       for _ in range(LS_ITERATIONS):
-        lo_next_alpha = lo_alpha - math.safe_div(lo[1], lo[2])
-        hi_next_alpha = hi_alpha - math.safe_div(hi[1], hi[2])
-        mid_alpha = 0.5 * (lo_alpha + hi_alpha)
+        lo_next_alpha, hi_next_alpha, mid_alpha = _ls_next_alphas(lo, lo_alpha, hi, hi_alpha)
 
         local_lo = wp.vec3(0.0)
         local_hi = wp.vec3(0.0)
@@ -1619,23 +1798,10 @@ def _linesearch_iterative_kernel(
           local_mid += r_mid
 
         # reduce with packed mat33 (3 vec3s into columns: col0=lo, col1=hi, col2=mid)
-        local_combined = wp.mat33(
-          local_lo[0],
-          local_hi[0],
-          local_mid[0],
-          local_lo[1],
-          local_hi[1],
-          local_mid[1],
-          local_lo[2],
-          local_hi[2],
-          local_mid[2],
-        )
-
-        # reduce with packed mat33 (3 vec3s into columns: col0=lo, col1=hi, col2=mid)
         # this is faster than 3 vec3 reductions because it avoids synchronization barriers
+        local_combined = _ls_pack_3alphas(local_lo, local_hi, local_mid)
         combined_tile = wp.tile(local_combined, preserve_type=True)
-        combined_sum = wp.tile_reduce(wp.add, combined_tile)
-        result = combined_sum[0]
+        result = wp.tile_reduce(wp.add, combined_tile)[0]
 
         # extract columns back to vec3s and add quad_gauss contributions
         gauss_lo, gauss_hi, gauss_mid = _eval_pt_3alphas(ctx_quad_gauss, lo_next_alpha, hi_next_alpha, mid_alpha)
@@ -1643,59 +1809,9 @@ def _linesearch_iterative_kernel(
         hi_next = gauss_hi + wp.vec3(result[0, 1], result[1, 1], result[2, 1])
         mid = gauss_mid + wp.vec3(result[0, 2], result[1, 2], result[2, 2])
 
-        # accept the lowest-cost converged candidate regardless of the sign of its derivative
-        conv_lo = wp.abs(lo_next[1]) < gtol_accept and lo_next[0] < 0.0
-        conv_hi = wp.abs(hi_next[1]) < gtol_accept and hi_next[0] < 0.0
-        conv_mid = wp.abs(mid[1]) < gtol_accept and mid[0] < 0.0
-        converged = conv_lo or conv_hi or conv_mid
-        swap_lo = False
-        swap_hi = False
-        if converged:
-          conv_pt = wp.vec3(types.MJ_MAXVAL, 0.0, 0.0)
-          conv_alpha = float(0.0)
-          if conv_lo and lo_next[0] < conv_pt[0]:
-            conv_pt = lo_next
-            conv_alpha = lo_next_alpha
-          if conv_hi and hi_next[0] < conv_pt[0]:
-            conv_pt = hi_next
-            conv_alpha = hi_next_alpha
-          if conv_mid and mid[0] < conv_pt[0]:
-            conv_pt = mid
-            conv_alpha = mid_alpha
-          lo = conv_pt
-          lo_alpha = conv_alpha
-          hi = conv_pt
-          hi_alpha = conv_alpha
-        else:
-          # bracket swapping
-          # swap lo:
-          swap_lo_lo_next = _in_bracket(lo, lo_next)
-          lo = wp.where(swap_lo_lo_next, lo_next, lo)
-          lo_alpha = wp.where(swap_lo_lo_next, lo_next_alpha, lo_alpha)
-          swap_lo_mid = _in_bracket(lo, mid)
-          lo = wp.where(swap_lo_mid, mid, lo)
-          lo_alpha = wp.where(swap_lo_mid, mid_alpha, lo_alpha)
-          swap_lo_hi_next = _in_bracket(lo, hi_next)
-          lo = wp.where(swap_lo_hi_next, hi_next, lo)
-          lo_alpha = wp.where(swap_lo_hi_next, hi_next_alpha, lo_alpha)
-          swap_lo = swap_lo_lo_next or swap_lo_mid or swap_lo_hi_next
-
-          # swap hi:
-          # also accept a Newton step that crosses the minimizer from an undershooting hi,
-          # turning the one-sided search into an opposite-sign bracket
-          swap_hi_hi_next = _in_bracket(hi, hi_next) or (hi[1] < 0.0 and hi_next[1] > 0.0)
-          hi = wp.where(swap_hi_hi_next, hi_next, hi)
-          hi_alpha = wp.where(swap_hi_hi_next, hi_next_alpha, hi_alpha)
-          swap_hi_mid = _in_bracket(hi, mid)
-          hi = wp.where(swap_hi_mid, mid, hi)
-          hi_alpha = wp.where(swap_hi_mid, mid_alpha, hi_alpha)
-          swap_hi_lo_next = _in_bracket(hi, lo_next)
-          hi = wp.where(swap_hi_lo_next, lo_next, hi)
-          hi_alpha = wp.where(swap_hi_lo_next, lo_next_alpha, hi_alpha)
-          swap_hi = swap_hi_hi_next or swap_hi_mid or swap_hi_lo_next
-
-        # check for convergence
-        ls_done = converged or (not swap_lo and not swap_hi)
+        lo, lo_alpha, hi, hi_alpha, ls_done = _ls_bracket_step(
+          lo, lo_alpha, hi, hi_alpha, lo_next, lo_next_alpha, hi_next, hi_next_alpha, mid, mid_alpha, gtol_accept
+        )
 
         # update alpha if improved
         improved = lo[0] < 0.0 or hi[0] < 0.0
@@ -1752,7 +1868,7 @@ def _linesearch_iterative_kernel(
             "To disable the print warning: m.opt.warn_overflow &= ~mjw.OverflowType.LS_ITERATIONS (or = 0 for all)\n",
             wp.static(LS_ITERATIONS),
           )
-        wp.atomic_or(overflow_out, worldid, wp.static(OverflowType.LS_ITERATIONS))
+        wp.atomic_or(overflow_out, worldid, int(OverflowType.LS_ITERATIONS.value))  # kernel_analyzer: ignore[atomic]
 
   return kernel
 
@@ -1980,6 +2096,1107 @@ def _mul_jac_vec(
   )
 
 
+@wp.func
+def _capstan_gather(
+  # Data in:
+  efc_D_in: wp.array2d[float],
+  # In:
+  worldid: int,
+  efcid0: int,
+  nbend: int,
+  ctx_Jaref_in: wp.array2d[float],
+  ctx_jv_in: wp.array2d[float],
+) -> tuple[types.vec8, types.vec8, types.vec8]:
+  """R, x0, dx of one capstan block, padded with inert bends (R = 1, x = dx = 0)."""
+  R = types.vec8(1.0)
+  x0 = types.vec8(0.0)
+  dx = types.vec8(0.0)
+  for k in range(capstan.MAX_CAP_BENDS):
+    if k < nbend:
+      row = efcid0 + k
+      R[k] = 1.0 / wp.max(types.MJ_MINVAL, efc_D_in[worldid, row])
+      x0[k] = ctx_Jaref_in[worldid, row]
+      dx[k] = ctx_jv_in[worldid, row]
+  return R, x0, dx
+
+
+@wp.kernel(module="unique", enable_backward=False, grid_stride=False)
+def _capstan_ls_setup_kernel(
+  # Model:
+  capblock_tendonid: wp.array[int],
+  # Data in:
+  ten_tref_in: wp.array2d[float],
+  efc_D_in: wp.array2d[float],
+  efc_force_in: wp.array2d[float],
+  capblock_efcadr_in: wp.array2d[int],
+  capblock_num_in: wp.array2d[int],
+  capblock_beta_in: wp.array2d[types.vec8],
+  capblock_weight_in: wp.array2d[types.vec9],
+  # In:
+  ctx_Jaref_in: wp.array2d[float],
+  ctx_jv_in: wp.array2d[float],
+  done_in: wp.array[bool],
+  cap_sigma_in: wp.array2d[int],
+  # Out:
+  cap_ls_pts_out: wp.array3d[wp.vec3],
+  cap_tab_n_out: wp.array2d[int],
+  cap_tab_a_out: wp.array3d[float],
+  cap_tab_q_out: wp.array3d[wp.vec3],
+  cap_tab_sig_out: wp.array3d[int],
+):
+  """Exact s(alpha) along the search line as a table of pieces (one direction solve each)."""
+  worldid, capid = wp.tid()
+  if done_in[worldid]:
+    return
+  efcid0 = capblock_efcadr_in[worldid, capid]
+  if efcid0 < 0:
+    cap_ls_pts_out[worldid, 0, capid] = wp.vec3(0.0, 0.0, 0.0)
+    cap_tab_n_out[worldid, capid] = 0
+    return
+  nbend = capblock_num_in[worldid, capid]
+  R0, x00, dx = _capstan_gather(efc_D_in, worldid, efcid0, nbend, ctx_Jaref_in, ctx_jv_in)
+  up, dn, em, eq, w, R, x0 = capstan.capstan_pad(
+    nbend, capblock_beta_in[worldid, capid], capblock_weight_in[worldid, capid], R0, x00
+  )
+  c = capstan.capstan_tref(ten_tref_in, worldid, capblock_tendonid[capid])
+  if c <= 0.0:
+    cap_ls_pts_out[worldid, 0, capid] = wp.vec3(0.0, 0.0, 0.0)
+    cap_tab_n_out[worldid, capid] = 1
+    cap_tab_a_out[worldid, capid, 0] = 0.0
+    cap_tab_a_out[worldid, capid, 1] = 1.0e30
+    cap_tab_q_out[worldid, capid, 0] = wp.vec3(0.0, 0.0, 0.0)
+    cap_tab_sig_out[worldid, capid, 0] = eq
+    return
+  sig = cap_sigma_in[worldid, capid]
+  if sig < 0:
+    # unsettled face: skip the line table so trial steps go to capstan_line_walk
+    f0 = types.vec8(0.0)
+    for k in range(capstan.MAX_CAP_BENDS):
+      if k < nbend:
+        f0[k] = efc_force_in[worldid, efcid0 + k]
+    s0 = wp.max(0.0, capstan.capstan_cost(R, x0, f0))
+    sp0 = -wp.dot(dx, f0)
+    cap_ls_pts_out[worldid, 0, capid] = wp.vec3(s0, sp0, 0.0)
+    cap_tab_n_out[worldid, capid] = 0
+    return
+  # _update_constraint_capstan sets cap_sigma = -1 on failed projection,
+  # so sig >= 0 guarantees _face_ok
+  T, f, lam, u, _face_ok = capstan.capstan_face(sig, up, dn, em, w, c, R, x0)
+  mu = capstan.capstan_multipliers(sig, up, dn, w, R, x0, T, f, lam, u)
+  a = float(0.0)
+  ds = float(0.0)  # s(a) - s(0) at the piece start, accumulated exactly along the pieces
+  n = int(0)
+  alive = bool(True)
+  while n < capstan.MAX_CAP_PIECES and alive:
+    xa = x0 + a * dx
+    tstep, sig_n, T_n, f_n, lam_n, mu_n, u_n, df = capstan.capstan_line_piece(
+      up, dn, em, w, c, R, xa, dx, sig, T, f, lam, mu, u
+    )
+    q1 = -wp.dot(dx, f)
+    q2_raw = -wp.dot(dx, df)
+    if tstep < 0.0:
+      if n == 0:
+        s0 = wp.max(0.0, capstan.capstan_cost(R, x0, f))
+        cap_ls_pts_out[worldid, 0, capid] = wp.vec3(s0, q1, 0.0)
+      alive = False
+    else:
+      q = wp.vec3(ds, q1, wp.max(0.0, q2_raw))
+      cap_tab_a_out[worldid, capid, n] = a
+      cap_tab_q_out[worldid, capid, n] = q
+      cap_tab_sig_out[worldid, capid, n] = sig
+      if n == 0:
+        s0 = wp.max(0.0, capstan.capstan_cost(R, x0, f))
+        cap_ls_pts_out[worldid, 0, capid] = wp.vec3(s0, q[1], q[2])
+      n += 1
+      if tstep >= 1.0e29:
+        alive = False
+        cap_tab_a_out[worldid, capid, n] = 1.0e30
+      else:
+        a_n = a + tstep
+        ds_n = ds + tstep * (q[1] + 0.5 * tstep * q[2])
+        cap_tab_a_out[worldid, capid, n] = a_n
+        # steps beyond a = 4 are rare: leave them to the exact fallback instead of more pieces
+        if a_n >= 4.0 or sig_n < 0:
+          alive = False
+        else:
+          a = a_n
+          ds = ds_n
+          sig = sig_n
+          T = T_n
+          f = f_n
+          lam = lam_n
+          mu = mu_n
+          u = u_n
+  cap_tab_n_out[worldid, capid] = n
+
+
+@wp.func
+def _capstan_tab_piece(
+  # In:
+  worldid: int,
+  capid: int,
+  alpha: float,
+  cap_tab_n_in: wp.array2d[int],
+  cap_tab_a_in: wp.array3d[float],
+) -> int:
+  """Piece of the exact line table containing alpha, or -1 if alpha is off the table."""
+  n = cap_tab_n_in[worldid, capid]
+  if n <= 0 or alpha < 0.0:
+    return -1
+  k = int(0)
+  for kk in range(1, capstan.MAX_CAP_PIECES):
+    if kk < n:
+      if alpha >= cap_tab_a_in[worldid, capid, kk]:
+        k = kk
+  a_hi = cap_tab_a_in[worldid, capid, k + 1]
+  if a_hi >= 1.0e29 or alpha < a_hi:
+    return k
+  return -1
+
+
+@wp.func
+def _capstan_tab_value(
+  # In:
+  worldid: int,
+  capid: int,
+  pt: int,
+  alpha: float,
+  cap_tab_n_in: wp.array2d[int],
+  cap_tab_a_in: wp.array3d[float],
+  cap_tab_q_in: wp.array3d[wp.vec3],
+  cap_ls_pts_in: wp.array3d[wp.vec3],
+) -> wp.vec3:
+  """(s, s', s'') of a capstan block at alpha: exact table piece, or the fallback projection."""
+  k = _capstan_tab_piece(worldid, capid, alpha, cap_tab_n_in, cap_tab_a_in)
+  if k < 0:
+    return cap_ls_pts_in[worldid, pt, capid]
+  q = cap_tab_q_in[worldid, capid, k]
+  d = alpha - cap_tab_a_in[worldid, capid, k]
+  return wp.vec3(q[0] + d * (q[1] + 0.5 * d * q[2]), q[1] + d * q[2], q[2])
+
+
+@wp.kernel(module="unique", enable_backward=False)
+def _capstan_ls_fallback_kernel(
+  # Model:
+  capblock_tendonid: wp.array[int],
+  # Data in:
+  ten_tref_in: wp.array2d[float],
+  efc_D_in: wp.array2d[float],
+  capblock_efcadr_in: wp.array2d[int],
+  capblock_num_in: wp.array2d[int],
+  capblock_beta_in: wp.array2d[types.vec8],
+  capblock_weight_in: wp.array2d[types.vec9],
+  # In:
+  ctx_Jaref_in: wp.array2d[float],
+  ctx_jv_in: wp.array2d[float],
+  cap_ls_alpha_in: wp.array2d[float],
+  done_in: wp.array[bool],
+  cap_sigma_in: wp.array2d[int],
+  cap_tab_n_in: wp.array2d[int],
+  cap_tab_a_in: wp.array3d[float],
+  cap_tab_q_in: wp.array3d[wp.vec3],
+  cap_tab_sig_in: wp.array3d[int],
+  # Out:
+  cap_ls_pts_out: wp.array3d[wp.vec3],
+):
+  """Exact (s(alpha) - s(0), s', s'') at trial steps off the table (rare), by walking pieces."""
+  worldid, capid, pt = wp.tid()
+  if done_in[worldid]:
+    return
+  efcid0 = capblock_efcadr_in[worldid, capid]
+  alpha = cap_ls_alpha_in[worldid, pt]
+  if efcid0 < 0:
+    cap_ls_pts_out[worldid, pt, capid] = wp.vec3(0.0, 0.0, 0.0)
+    return
+  if _capstan_tab_piece(worldid, capid, alpha, cap_tab_n_in, cap_tab_a_in) >= 0:
+    return
+  nbend = capblock_num_in[worldid, capid]
+  R, x0, dx = _capstan_gather(efc_D_in, worldid, efcid0, nbend, ctx_Jaref_in, ctx_jv_in)
+  n = cap_tab_n_in[worldid, capid]
+  up, dn, em, eq, w, Rp, xp = capstan.capstan_pad(
+    nbend, capblock_beta_in[worldid, capid], capblock_weight_in[worldid, capid], R, x0
+  )
+  c = capstan.capstan_tref(ten_tref_in, worldid, capblock_tendonid[capid])
+  val = wp.vec3(0.0, 0.0, 0.0)
+  if c > 0.0:
+    # walk from alpha = 0 backward, or forward from the end of the table
+    a_s = float(0.0)
+    ds_s = float(0.0)
+    guess = cap_sigma_in[worldid, capid]
+    if alpha >= 0.0 and n > 0:
+      a_end = cap_tab_a_in[worldid, capid, n]
+      q = cap_tab_q_in[worldid, capid, n - 1]
+      t = a_end - cap_tab_a_in[worldid, capid, n - 1]
+      a_s = a_end
+      ds_s = q[0] + t * (q[1] + 0.5 * t * q[2])
+      guess = cap_tab_sig_in[worldid, capid, n - 1]
+    val = capstan.capstan_line_walk(up, dn, em, eq, w, c, Rp, xp, dx, a_s, ds_s, guess, alpha)
+  cap_ls_pts_out[worldid, pt, capid] = val
+
+
+@cache_kernel
+def _capstan_ls_p0_kernel(cone_type: types.ConeType, is_discrete: bool):
+  IS_ELLIPTIC = cone_type == types.ConeType.ELLIPTIC
+  IS_DISCRETE = is_discrete
+
+  if IS_ELLIPTIC:
+    _compute_efc_eval_pt_alpha_zero = _compute_efc_eval_pt_alpha_zero_elliptic
+  else:
+    _compute_efc_eval_pt_alpha_zero = _compute_efc_eval_pt_alpha_zero_pyramidal
+
+  @wp.kernel(module="unique", enable_backward=False, grid_stride=True, module_options={"fast_math": True})
+  def kernel(
+    # Model:
+    nv: int,
+    opt_tolerance: wp.array[float],
+    opt_ls_tolerance: wp.array[float],
+    opt_impratio_invsqrt: wp.array[float],
+    ncapblock: int,
+    # Data in:
+    ne_in: wp.array[int],
+    nf_in: wp.array[int],
+    nefc_in: wp.array[int],
+    qfrc_smooth_in: wp.array2d[float],
+    contact_friction_in: wp.array[types.vec5],
+    contact_dim_in: wp.array[int],
+    contact_efc_address_in: wp.array2d[int],
+    efc_type_in: wp.array2d[int],
+    efc_id_in: wp.array2d[int],
+    efc_D_in: wp.array2d[float],
+    efc_frictionloss_in: wp.array2d[float],
+    efc_Ma_in: wp.array2d[float],
+    njmax_in: int,
+    nacon_in: wp.array[int],
+    # In:
+    ctx_inertia_scale_in: wp.array[float],
+    ctx_Jaref_in: wp.array2d[float],
+    ctx_search_in: wp.array2d[float],
+    ctx_search_dot_in: wp.array[float],
+    ctx_mv_in: wp.array2d[float],
+    ctx_jv_in: wp.array2d[float],
+    ctx_done_in: wp.array[bool],
+    cap_ls_pts_in: wp.array3d[wp.vec3],
+    # Out:
+    ctx_quad_out: wp.array2d[wp.vec3],
+    ctx_improvement_out: wp.array[float],
+    ctx_alpha_out: wp.array[float],
+    cap_ls_alpha_out: wp.array2d[float],
+    cap_ls_done_out: wp.array[bool],
+    cap_ls_converged_out: wp.array[bool],
+    cap_ls_iter_out: wp.array[int],
+    cap_ls_quad_gauss_out: wp.array[wp.vec3],
+    cap_ls_p0_delta_out: wp.array[wp.vec3],
+    cap_ls_gtol_out: wp.array[float],
+  ):
+    worldid, tid = wp.tid()
+    if ctx_done_in[worldid]:
+      if tid == 0:
+        cap_ls_done_out[worldid] = True
+        cap_ls_converged_out[worldid] = True
+      return
+
+    nefc = wp.min(njmax_in, nefc_in[worldid])
+    ne = wp.min(nefc, ne_in[worldid])
+    nf = nf_in[worldid]
+
+    if wp.static(IS_ELLIPTIC):
+      impratio_invsqrt = opt_impratio_invsqrt[worldid % opt_impratio_invsqrt.shape[0]]
+      nacon = wp.min(
+        nacon_in[0],
+        wp.min(
+          contact_efc_address_in.shape[0],
+          wp.min(contact_friction_in.shape[0], contact_dim_in.shape[0]),
+        ),
+      )
+      for efcid in range(tid, nefc, wp.block_dim()):
+        if efc_type_in[worldid, efcid] == types.ConstraintType.CONTACT_ELLIPTIC:
+          conid = efc_id_in[worldid, efcid]
+          if conid >= 0 and conid < nacon:
+            efcid0 = contact_efc_address_in[conid, 0]
+            if efcid == efcid0:
+              mu_scale = impratio_invsqrt
+              if wp.static(IS_DISCRETE):
+                efcid1 = contact_efc_address_in[conid, 1]
+                if efcid1 >= 0 and efcid1 < nefc:
+                  mu_scale = _elliptic_mu_scale(efc_D_in[worldid, efcid], efc_D_in[worldid, efcid1])
+              _prepare_elliptic_contact_quad(
+                contact_friction_in,
+                contact_dim_in,
+                contact_efc_address_in,
+                efc_D_in,
+                worldid,
+                efcid,
+                conid,
+                mu_scale,
+                ctx_Jaref_in,
+                ctx_jv_in,
+                ctx_quad_out,
+              )
+      _syncthreads()
+
+    tolerance = opt_tolerance[worldid % opt_tolerance.shape[0]]
+    ls_tolerance = opt_ls_tolerance[worldid % opt_ls_tolerance.shape[0]]
+    snorm = wp.sqrt(ctx_search_dot_in[worldid])
+    gtol = tolerance * ls_tolerance * snorm / ctx_inertia_scale_in[worldid]
+
+    local_gauss = wp.vec2(0.0)
+    for dofid in range(tid, nv, wp.block_dim()):
+      search = ctx_search_in[worldid, dofid]
+      local_gauss += wp.vec2(
+        search * (efc_Ma_in[worldid, dofid] - qfrc_smooth_in[worldid, dofid]),
+        0.5 * search * ctx_mv_in[worldid, dofid],
+      )
+    for efcid in range(tid, ne, wp.block_dim()):
+      jv = ctx_jv_in[worldid, efcid]
+      jvD = jv * efc_D_in[worldid, efcid]
+      local_gauss += wp.vec2(jvD * ctx_Jaref_in[worldid, efcid], 0.5 * jv * jvD)
+    gauss_reduced = wp.tile_reduce(wp.add, wp.tile(local_gauss, preserve_type=True))[0]
+    ctx_quad_gauss = wp.vec3(0.0, gauss_reduced[0], gauss_reduced[1])
+
+    local_p0 = wp.vec3(0.0)
+    for efcid in range(ne + tid, nefc, wp.block_dim()):
+      efc_type = efc_type_in[worldid, efcid]
+      if efc_type == types.ConstraintType.FRICTION_CAPSTAN:
+        continue
+      if wp.static(IS_ELLIPTIC):
+        efc_id = 0
+        contact_friction = types.vec5(0.0)
+        efc_addr0 = int(0)
+        mu_scale = impratio_invsqrt
+        ctx_quad = wp.vec3(0.0)
+        quad1 = wp.vec3(0.0)
+        quad2 = wp.vec3(0.0)
+        if efc_type == types.ConstraintType.CONTACT_ELLIPTIC:
+          efc_id = efc_id_in[worldid, efcid]
+          if efc_id < 0 or efc_id >= nacon:
+            continue
+          efc_addr0 = contact_efc_address_in[efc_id, 0]
+          if efcid != efc_addr0:
+            continue
+          contact_friction = contact_friction_in[efc_id]
+          efc_addr1 = contact_efc_address_in[efc_id, 1]
+          efc_addr2 = contact_efc_address_in[efc_id, 2]
+          ctx_quad = ctx_quad_out[worldid, efcid]
+          if efc_addr1 >= 0 and efc_addr1 < nefc:
+            quad1 = ctx_quad_out[worldid, efc_addr1]
+            if wp.static(IS_DISCRETE):
+              mu_scale = _elliptic_mu_scale(efc_D_in[worldid, efcid], efc_D_in[worldid, efc_addr1])
+          if efc_addr2 >= 0 and efc_addr2 < nefc:
+            quad2 = ctx_quad_out[worldid, efc_addr2]
+        local_p0 += _compute_efc_eval_pt_alpha_zero(
+          efcid,
+          ne,
+          nf,
+          mu_scale,
+          efc_type,
+          efc_D_in[worldid],
+          efc_frictionloss_in[worldid],
+          ctx_Jaref_in[worldid, efcid],
+          ctx_jv_in[worldid, efcid],
+          ctx_quad,
+          contact_friction,
+          efc_addr0,
+          quad1,
+          quad2,
+        )
+      else:
+        local_p0 += _compute_efc_eval_pt_alpha_zero(
+          efcid,
+          ne,
+          nf,
+          efc_D_in[worldid, efcid],
+          efc_frictionloss_in[worldid],
+          ctx_Jaref_in[worldid, efcid],
+          ctx_jv_in[worldid, efcid],
+        )
+
+    for capid in range(tid, ncapblock, wp.block_dim()):
+      local_p0 += cap_ls_pts_in[worldid, 0, capid]
+
+    rows = wp.tile_reduce(wp.add, wp.tile(local_p0, preserve_type=True))[0]
+
+    if tid == 0:
+      p0 = wp.vec3(ctx_quad_gauss[0], ctx_quad_gauss[1], 2.0 * ctx_quad_gauss[2]) + rows
+      p0_delta = wp.vec3(0.0, p0[1], p0[2])
+      _, gtol_accept, ls_converged = _ls_p0_noise_bounds(gtol, rows[0], rows[2], ctx_quad_gauss[1], p0[1])
+      lo_alpha_in = -math.safe_div(p0[1], p0[2])
+
+      cap_ls_quad_gauss_out[worldid] = ctx_quad_gauss
+      cap_ls_p0_delta_out[worldid] = p0_delta
+      cap_ls_gtol_out[worldid] = gtol_accept
+      cap_ls_alpha_out[worldid, 0] = lo_alpha_in
+      ctx_alpha_out[worldid] = 0.0
+      ctx_improvement_out[worldid] = 0.0
+      cap_ls_done_out[worldid] = ls_converged
+      cap_ls_converged_out[worldid] = ls_converged
+      cap_ls_iter_out[worldid] = 0
+
+  return kernel
+
+
+@cache_kernel
+def _capstan_ls_init_bracket_kernel(ls_iterations: int, cone_type: types.ConeType, is_discrete: bool):
+  LS_ITERATIONS = ls_iterations
+  IS_ELLIPTIC = cone_type == types.ConeType.ELLIPTIC
+  IS_DISCRETE = is_discrete
+
+  if IS_ELLIPTIC:
+    _compute_efc_eval_pt = _compute_efc_eval_pt_elliptic
+  else:
+    _compute_efc_eval_pt = _compute_efc_eval_pt_pyramidal
+
+  @wp.kernel(module="unique", enable_backward=False, grid_stride=True, module_options={"fast_math": True})
+  def kernel(
+    # Model:
+    opt_impratio_invsqrt: wp.array[float],
+    ncapblock: int,
+    # Data in:
+    ne_in: wp.array[int],
+    nf_in: wp.array[int],
+    nefc_in: wp.array[int],
+    contact_friction_in: wp.array[types.vec5],
+    contact_efc_address_in: wp.array2d[int],
+    efc_type_in: wp.array2d[int],
+    efc_id_in: wp.array2d[int],
+    efc_D_in: wp.array2d[float],
+    efc_frictionloss_in: wp.array2d[float],
+    njmax_in: int,
+    nacon_in: wp.array[int],
+    # In:
+    ctx_Jaref_in: wp.array2d[float],
+    ctx_jv_in: wp.array2d[float],
+    ctx_quad_in: wp.array2d[wp.vec3],
+    cap_ls_pts_in: wp.array3d[wp.vec3],
+    cap_tab_n_in: wp.array2d[int],
+    cap_tab_a_in: wp.array3d[float],
+    cap_tab_q_in: wp.array3d[wp.vec3],
+    cap_ls_quad_gauss_in: wp.array[wp.vec3],
+    cap_ls_gtol_in: wp.array[float],
+    cap_ls_p0_delta_in: wp.array[wp.vec3],
+    # Out:
+    ctx_alpha_out: wp.array[float],
+    ctx_improvement_out: wp.array[float],
+    cap_ls_alpha_out: wp.array2d[float],
+    cap_ls_done_out: wp.array[bool],
+    cap_ls_converged_out: wp.array[bool],
+    cap_ls_lo_out: wp.array[wp.vec3],
+    cap_ls_hi_out: wp.array[wp.vec3],
+    cap_ls_bracket_alpha_out: wp.array2d[float],
+  ):
+    worldid, tid = wp.tid()
+    if cap_ls_done_out[worldid]:
+      return
+
+    nefc = wp.min(njmax_in, nefc_in[worldid])
+    ne = wp.min(nefc, ne_in[worldid])
+    nf = nf_in[worldid]
+    lo_alpha_in = cap_ls_alpha_out[worldid, 0]
+    impratio_invsqrt = float(0.0)
+    nacon = int(0)
+    if wp.static(IS_ELLIPTIC):
+      impratio_invsqrt = opt_impratio_invsqrt[worldid % opt_impratio_invsqrt.shape[0]]
+      nacon = wp.min(nacon_in[0], wp.min(contact_efc_address_in.shape[0], contact_friction_in.shape[0]))
+
+    local_lo_in = wp.vec3(0.0)
+    for efcid in range(ne + tid, nefc, wp.block_dim()):
+      efc_type = efc_type_in[worldid, efcid]
+      if efc_type == types.ConstraintType.FRICTION_CAPSTAN:
+        continue
+      if wp.static(IS_ELLIPTIC):
+        efc_id = 0
+        contact_friction = types.vec5(0.0)
+        efc_addr0 = int(0)
+        mu_scale = impratio_invsqrt
+        ctx_quad = wp.vec3(0.0)
+        quad1 = wp.vec3(0.0)
+        quad2 = wp.vec3(0.0)
+        if efc_type == types.ConstraintType.CONTACT_ELLIPTIC:
+          efc_id = efc_id_in[worldid, efcid]
+          if efc_id < 0 or efc_id >= nacon:
+            continue
+          efc_addr0 = contact_efc_address_in[efc_id, 0]
+          if efcid != efc_addr0:
+            continue
+          contact_friction = contact_friction_in[efc_id]
+          efc_addr1 = contact_efc_address_in[efc_id, 1]
+          efc_addr2 = contact_efc_address_in[efc_id, 2]
+          ctx_quad = ctx_quad_in[worldid, efcid]
+          if efc_addr1 >= 0 and efc_addr1 < nefc:
+            quad1 = ctx_quad_in[worldid, efc_addr1]
+            if wp.static(IS_DISCRETE):
+              mu_scale = _elliptic_mu_scale(efc_D_in[worldid, efcid], efc_D_in[worldid, efc_addr1])
+          if efc_addr2 >= 0 and efc_addr2 < nefc:
+            quad2 = ctx_quad_in[worldid, efc_addr2]
+        pt = _compute_efc_eval_pt(
+          efcid,
+          lo_alpha_in,
+          ne,
+          nf,
+          mu_scale,
+          efc_type,
+          efc_D_in[worldid],
+          efc_frictionloss_in[worldid],
+          ctx_Jaref_in[worldid, efcid],
+          ctx_jv_in[worldid, efcid],
+          ctx_quad,
+          contact_friction,
+          efc_addr0,
+          quad1,
+          quad2,
+        )
+      else:
+        pt = _compute_efc_eval_pt(
+          efcid,
+          lo_alpha_in,
+          ne,
+          nf,
+          efc_D_in[worldid, efcid],
+          efc_frictionloss_in[worldid],
+          ctx_Jaref_in[worldid, efcid],
+          ctx_jv_in[worldid, efcid],
+        )
+      local_lo_in += wp.vec3(pt[0], pt[1], pt[2])
+
+    for capid in range(tid, ncapblock, wp.block_dim()):
+      local_lo_in += _capstan_tab_value(worldid, capid, 0, lo_alpha_in, cap_tab_n_in, cap_tab_a_in, cap_tab_q_in, cap_ls_pts_in)
+
+    lo_in_sum = wp.tile_reduce(wp.add, wp.tile(local_lo_in, preserve_type=True))[0]
+
+    if tid == 0:
+      lo_in = _eval_pt(cap_ls_quad_gauss_in[worldid], lo_alpha_in) + lo_in_sum
+      gtol_accept = cap_ls_gtol_in[worldid]
+      if wp.abs(lo_in[1]) < gtol_accept and lo_in[0] < 0.0:
+        cap_ls_done_out[worldid] = True
+        cap_ls_converged_out[worldid] = True
+        ctx_alpha_out[worldid] = lo_alpha_in
+        ctx_improvement_out[worldid] = -lo_in[0]
+      elif wp.static(LS_ITERATIONS <= 0):
+        cap_ls_done_out[worldid] = True
+        cap_ls_converged_out[worldid] = False
+      else:
+        lo, lo_alpha, hi, hi_alpha = _ls_init_bracket(cap_ls_p0_delta_in[worldid], lo_in, lo_alpha_in)
+        lo_next_alpha, hi_next_alpha, mid_alpha = _ls_next_alphas(lo, lo_alpha, hi, hi_alpha)
+        cap_ls_lo_out[worldid] = lo
+        cap_ls_hi_out[worldid] = hi
+        cap_ls_bracket_alpha_out[worldid, 0] = lo_alpha
+        cap_ls_bracket_alpha_out[worldid, 1] = hi_alpha
+        cap_ls_alpha_out[worldid, 0] = lo_next_alpha
+        cap_ls_alpha_out[worldid, 1] = hi_next_alpha
+        cap_ls_alpha_out[worldid, 2] = mid_alpha
+
+  return kernel
+
+
+@cache_kernel
+def _capstan_ls_zoom_kernel(ls_iterations: int, cone_type: types.ConeType, is_discrete: bool, fused: bool):
+  LS_ITERATIONS = ls_iterations
+  IS_ELLIPTIC = cone_type == types.ConeType.ELLIPTIC
+  IS_DISCRETE = is_discrete
+  FUSED = fused
+  MAX_STEPS = ls_iterations if fused else 1
+
+  if IS_ELLIPTIC:
+    _compute_efc_eval_pt_3alphas = _compute_efc_eval_pt_3alphas_elliptic
+  else:
+    _compute_efc_eval_pt_3alphas = _compute_efc_eval_pt_3alphas_pyramidal
+
+  @wp.kernel(module="unique", enable_backward=False, grid_stride=True, module_options={"fast_math": True})
+  def kernel(
+    # Model:
+    opt_impratio_invsqrt: wp.array[float],
+    ncapblock: int,
+    # Data in:
+    ne_in: wp.array[int],
+    nf_in: wp.array[int],
+    nefc_in: wp.array[int],
+    contact_friction_in: wp.array[types.vec5],
+    contact_efc_address_in: wp.array2d[int],
+    efc_type_in: wp.array2d[int],
+    efc_id_in: wp.array2d[int],
+    efc_D_in: wp.array2d[float],
+    efc_frictionloss_in: wp.array2d[float],
+    njmax_in: int,
+    nacon_in: wp.array[int],
+    capblock_efcadr_in: wp.array2d[int],
+    # In:
+    ctx_Jaref_in: wp.array2d[float],
+    ctx_jv_in: wp.array2d[float],
+    ctx_quad_in: wp.array2d[wp.vec3],
+    cap_ls_pts_in: wp.array3d[wp.vec3],
+    cap_tab_n_in: wp.array2d[int],
+    cap_tab_a_in: wp.array3d[float],
+    cap_tab_q_in: wp.array3d[wp.vec3],
+    cap_ls_quad_gauss_in: wp.array[wp.vec3],
+    cap_ls_gtol_in: wp.array[float],
+    # Out:
+    ctx_alpha_out: wp.array[float],
+    ctx_improvement_out: wp.array[float],
+    cap_ls_alpha_out: wp.array2d[float],
+    cap_ls_done_out: wp.array[bool],
+    cap_ls_converged_out: wp.array[bool],
+    cap_ls_lo_out: wp.array[wp.vec3],
+    cap_ls_hi_out: wp.array[wp.vec3],
+    cap_ls_bracket_alpha_out: wp.array2d[float],
+    cap_ls_nsolving_out: wp.array[int],
+    cap_ls_iter_out: wp.array[int],
+  ):
+    worldid, tid = wp.tid()
+    if cap_ls_done_out[worldid]:
+      return
+
+    nefc = wp.min(njmax_in, nefc_in[worldid])
+    ne = wp.min(nefc, ne_in[worldid])
+    nf = nf_in[worldid]
+    impratio_invsqrt = float(0.0)
+    nacon = int(0)
+    if wp.static(IS_ELLIPTIC):
+      impratio_invsqrt = opt_impratio_invsqrt[worldid % opt_impratio_invsqrt.shape[0]]
+      nacon = wp.min(nacon_in[0], wp.min(contact_efc_address_in.shape[0], contact_friction_in.shape[0]))
+    lo_next_alpha = cap_ls_alpha_out[worldid, 0]
+    hi_next_alpha = cap_ls_alpha_out[worldid, 1]
+    mid_alpha = cap_ls_alpha_out[worldid, 2]
+    if wp.static(FUSED):
+      lo = cap_ls_lo_out[worldid]
+      hi = cap_ls_hi_out[worldid]
+      lo_alpha = cap_ls_bracket_alpha_out[worldid, 0]
+      hi_alpha = cap_ls_bracket_alpha_out[worldid, 1]
+      gtol_accept = cap_ls_gtol_in[worldid]
+      quad_gauss = cap_ls_quad_gauss_in[worldid]
+      ls_it = cap_ls_iter_out[worldid]
+    done = bool(False)
+    converged_out = bool(False)
+
+    for _ in range(MAX_STEPS):
+      if wp.static(FUSED):
+        # escape to the per-iteration loop if any trial step is off a capstan table
+        local_miss = int(0)
+        for capid in range(tid, ncapblock, wp.block_dim()):
+          if capblock_efcadr_in[worldid, capid] >= 0:
+            if _capstan_tab_piece(worldid, capid, lo_next_alpha, cap_tab_n_in, cap_tab_a_in) < 0:
+              local_miss += 1
+            if _capstan_tab_piece(worldid, capid, hi_next_alpha, cap_tab_n_in, cap_tab_a_in) < 0:
+              local_miss += 1
+            if _capstan_tab_piece(worldid, capid, mid_alpha, cap_tab_n_in, cap_tab_a_in) < 0:
+              local_miss += 1
+        if wp.tile_reduce(wp.add, wp.tile(local_miss))[0] > 0:
+          break
+
+      local_lo = wp.vec3(0.0)
+      local_hi = wp.vec3(0.0)
+      local_mid = wp.vec3(0.0)
+
+      for efcid in range(ne + tid, nefc, wp.block_dim()):
+        efc_type = efc_type_in[worldid, efcid]
+        if efc_type == types.ConstraintType.FRICTION_CAPSTAN:
+          continue
+        if wp.static(IS_ELLIPTIC):
+          efc_id = 0
+          contact_friction = types.vec5(0.0)
+          efc_addr0 = int(0)
+          mu_scale = impratio_invsqrt
+          ctx_quad = wp.vec3(0.0)
+          quad1 = wp.vec3(0.0)
+          quad2 = wp.vec3(0.0)
+          if efc_type == types.ConstraintType.CONTACT_ELLIPTIC:
+            efc_id = efc_id_in[worldid, efcid]
+            if efc_id < 0 or efc_id >= nacon:
+              continue
+            efc_addr0 = contact_efc_address_in[efc_id, 0]
+            if efcid != efc_addr0:
+              continue
+            contact_friction = contact_friction_in[efc_id]
+            efc_addr1 = contact_efc_address_in[efc_id, 1]
+            efc_addr2 = contact_efc_address_in[efc_id, 2]
+            ctx_quad = ctx_quad_in[worldid, efcid]
+            if efc_addr1 >= 0 and efc_addr1 < nefc:
+              quad1 = ctx_quad_in[worldid, efc_addr1]
+              if wp.static(IS_DISCRETE):
+                mu_scale = _elliptic_mu_scale(efc_D_in[worldid, efcid], efc_D_in[worldid, efc_addr1])
+            if efc_addr2 >= 0 and efc_addr2 < nefc:
+              quad2 = ctx_quad_in[worldid, efc_addr2]
+          r_lo, r_hi, r_mid = _compute_efc_eval_pt_3alphas(
+            efcid,
+            lo_next_alpha,
+            hi_next_alpha,
+            mid_alpha,
+            ne,
+            nf,
+            mu_scale,
+            efc_type,
+            efc_D_in[worldid],
+            efc_frictionloss_in[worldid],
+            ctx_Jaref_in[worldid, efcid],
+            ctx_jv_in[worldid, efcid],
+            ctx_quad,
+            contact_friction,
+            efc_addr0,
+            quad1,
+            quad2,
+          )
+        else:
+          r_lo, r_hi, r_mid = _compute_efc_eval_pt_3alphas(
+            efcid,
+            lo_next_alpha,
+            hi_next_alpha,
+            mid_alpha,
+            ne,
+            nf,
+            efc_D_in[worldid, efcid],
+            efc_frictionloss_in[worldid],
+            ctx_Jaref_in[worldid, efcid],
+            ctx_jv_in[worldid, efcid],
+          )
+        local_lo += r_lo
+        local_hi += r_hi
+        local_mid += r_mid
+
+      for capid in range(tid, ncapblock, wp.block_dim()):
+        if capblock_efcadr_in[worldid, capid] >= 0:
+          local_lo += _capstan_tab_value(
+            worldid, capid, 0, lo_next_alpha, cap_tab_n_in, cap_tab_a_in, cap_tab_q_in, cap_ls_pts_in
+          )
+          local_hi += _capstan_tab_value(
+            worldid, capid, 1, hi_next_alpha, cap_tab_n_in, cap_tab_a_in, cap_tab_q_in, cap_ls_pts_in
+          )
+          local_mid += _capstan_tab_value(worldid, capid, 2, mid_alpha, cap_tab_n_in, cap_tab_a_in, cap_tab_q_in, cap_ls_pts_in)
+
+      local_combined = _ls_pack_3alphas(local_lo, local_hi, local_mid)
+      result = wp.tile_reduce(wp.add, wp.tile(local_combined, preserve_type=True))[0]
+
+      if wp.static(not FUSED):
+        if tid != 0:
+          return
+        lo = cap_ls_lo_out[worldid]
+        hi = cap_ls_hi_out[worldid]
+        lo_alpha = cap_ls_bracket_alpha_out[worldid, 0]
+        hi_alpha = cap_ls_bracket_alpha_out[worldid, 1]
+        gtol_accept = cap_ls_gtol_in[worldid]
+        quad_gauss = cap_ls_quad_gauss_in[worldid]
+        ls_it = cap_ls_iter_out[worldid]
+
+      gauss_lo, gauss_hi, gauss_mid = _eval_pt_3alphas(quad_gauss, lo_next_alpha, hi_next_alpha, mid_alpha)
+      lo_next = gauss_lo + wp.vec3(result[0, 0], result[1, 0], result[2, 0])
+      hi_next = gauss_hi + wp.vec3(result[0, 1], result[1, 1], result[2, 1])
+      mid = gauss_mid + wp.vec3(result[0, 2], result[1, 2], result[2, 2])
+
+      lo, lo_alpha, hi, hi_alpha, ls_done = _ls_bracket_step(
+        lo, lo_alpha, hi, hi_alpha, lo_next, lo_next_alpha, hi_next, hi_next_alpha, mid, mid_alpha, gtol_accept
+      )
+
+      improved = lo[0] < 0.0 or hi[0] < 0.0
+      lo_better = lo[0] < hi[0]
+      if improved and tid == 0:
+        ctx_alpha_out[worldid] = wp.where(lo_better, lo_alpha, hi_alpha)
+        ctx_improvement_out[worldid] = -wp.where(lo_better, lo[0], hi[0])
+
+      ls_it += 1
+      if ls_done:
+        done = True
+        converged_out = True
+        break
+      if ls_it >= wp.static(LS_ITERATIONS):
+        done = True
+        break
+      lo_next_alpha, hi_next_alpha, mid_alpha = _ls_next_alphas(lo, lo_alpha, hi, hi_alpha)
+
+    if tid == 0:
+      cap_ls_iter_out[worldid] = ls_it
+      if done:
+        cap_ls_done_out[worldid] = True
+        cap_ls_converged_out[worldid] = converged_out
+      else:
+        cap_ls_lo_out[worldid] = lo
+        cap_ls_hi_out[worldid] = hi
+        cap_ls_bracket_alpha_out[worldid, 0] = lo_alpha
+        cap_ls_bracket_alpha_out[worldid, 1] = hi_alpha
+        cap_ls_alpha_out[worldid, 0] = lo_next_alpha
+        cap_ls_alpha_out[worldid, 1] = hi_next_alpha
+        cap_ls_alpha_out[worldid, 2] = mid_alpha
+        wp.atomic_add(cap_ls_nsolving_out, 0, 1)  # kernel_analyzer: ignore[atomic]
+
+  return kernel
+
+
+@cache_kernel
+def _capstan_ls_finalize_kernel(warn_overflow: int, ls_iterations: int):
+  LS_ITERATIONS = ls_iterations
+
+  @wp.kernel(module="unique", enable_backward=False, grid_stride=True)
+  def kernel(
+    # Model:
+    nv: int,
+    # Data in:
+    nefc_in: wp.array[int],
+    njmax_in: int,
+    # In:
+    ctx_search_in: wp.array2d[float],
+    ctx_mv_in: wp.array2d[float],
+    ctx_jv_in: wp.array2d[float],
+    ctx_alpha_in: wp.array[float],
+    ctx_done_in: wp.array[bool],
+    cap_ls_converged_in: wp.array[bool],
+    # Data out:
+    qacc_out: wp.array2d[float],
+    efc_Ma_out: wp.array2d[float],
+    overflow_out: wp.array[int],
+    # Out:
+    ctx_Jaref_out: wp.array2d[float],
+  ):
+    worldid, tid = wp.tid()
+    if ctx_done_in[worldid]:
+      return
+
+    alpha = ctx_alpha_in[worldid]
+    nefc = wp.min(njmax_in, nefc_in[worldid])
+    for dofid in range(tid, nv, wp.block_dim()):
+      qacc_out[worldid, dofid] += alpha * ctx_search_in[worldid, dofid]
+      efc_Ma_out[worldid, dofid] += alpha * ctx_mv_in[worldid, dofid]
+    for efcid in range(tid, nefc, wp.block_dim()):
+      ctx_Jaref_out[worldid, efcid] += alpha * ctx_jv_in[worldid, efcid]
+
+    if tid == 0:
+      if not cap_ls_converged_in[worldid]:
+        if wp.static(bool(warn_overflow & OverflowType.LS_ITERATIONS)):
+          wp.printf(
+            "linesearch iterations limit reached - please increase ls_iterations beyond %u\n"
+            "To disable the print warning: m.opt.warn_overflow &= ~mjw.OverflowType.LS_ITERATIONS (or = 0 for all)\n",
+            wp.static(LS_ITERATIONS),
+          )
+        wp.atomic_or(overflow_out, worldid, int(OverflowType.LS_ITERATIONS.value))  # kernel_analyzer: ignore[atomic]
+
+  return kernel
+
+
+def _linesearch_capstan(m: types.Model, d: types.Data, ctx: SolverContext, tolerance: wp.array[float] | None = None):
+  """Linesearch with capstan block evaluation decoupled into a flat (nworld, ncapblock) batch."""
+  sc = _sparse_compact(ctx)
+  mj = ctx.compact_m_full if sc else m
+  dj = ctx.compact_d_full if sc else d
+  is_discrete = m.opt.integrator == types.IntegratorType.DISCRETE
+  ls_block_dim = m.block_dim.linesearch_iterative
+
+  # exact piecewise-quadratic table of each capstan block along the search line
+  wp.launch(
+    _capstan_ls_setup_kernel,
+    dim=(d.nworld, mj.ncapblock),
+    inputs=[
+      mj.capblock_tendonid,
+      dj.ten_tref,
+      d.efc.D,
+      d.efc.force,
+      dj.capblock_efcadr,
+      dj.capblock_num,
+      dj.capblock_beta,
+      dj.capblock_weight,
+      ctx.Jaref,
+      ctx.jv,
+      ctx.done,
+      ctx.cap_sigma,
+    ],
+    outputs=[ctx.cap_ls_pts, ctx.cap_tab_n, ctx.cap_tab_a, ctx.cap_tab_q, ctx.cap_tab_sig],
+  )
+
+  # reduce p0 and check zero-step convergence
+  wp.launch_tiled(
+    _capstan_ls_p0_kernel(m.opt.cone, is_discrete),
+    dim=d.nworld,
+    inputs=[
+      m.nv,
+      m.opt.tolerance if tolerance is None else tolerance,
+      m.opt.ls_tolerance,
+      m.opt.impratio_invsqrt,
+      mj.ncapblock,
+      d.ne,
+      d.nf,
+      d.nefc,
+      d.qfrc_smooth,
+      d.contact.friction,
+      d.contact.dim,
+      d.contact.efc_address,
+      d.efc.type,
+      d.efc.id,
+      d.efc.D,
+      d.efc.frictionloss,
+      d.efc.Ma,
+      d.njmax,
+      d.nacon,
+      ctx.inertia_scale,
+      ctx.Jaref,
+      ctx.search,
+      ctx.search_dot,
+      ctx.mv,
+      ctx.jv,
+      ctx.done,
+      ctx.cap_ls_pts,
+    ],
+    outputs=[
+      ctx.quad,
+      ctx.improvement,
+      ctx.alpha,
+      ctx.cap_ls_alpha,
+      ctx.cap_ls_done,
+      ctx.cap_ls_converged,
+      ctx.cap_ls_iter,
+      ctx.cap_ls_quad_gauss,
+      ctx.cap_ls_p0_delta,
+      ctx.cap_ls_gtol,
+    ],
+    block_dim=ls_block_dim,
+  )
+
+  def _launch_fallback(num_pts: int):
+    wp.launch(
+      _capstan_ls_fallback_kernel,
+      dim=(d.nworld, mj.ncapblock, num_pts),
+      inputs=[
+        mj.capblock_tendonid,
+        dj.ten_tref,
+        d.efc.D,
+        dj.capblock_efcadr,
+        dj.capblock_num,
+        dj.capblock_beta,
+        dj.capblock_weight,
+        ctx.Jaref,
+        ctx.jv,
+        ctx.cap_ls_alpha,
+        ctx.cap_ls_done,
+        ctx.cap_sigma,
+        ctx.cap_tab_n,
+        ctx.cap_tab_a,
+        ctx.cap_tab_q,
+        ctx.cap_tab_sig,
+      ],
+      outputs=[ctx.cap_ls_pts],
+    )
+
+  # evaluate lo_in at alpha = -p0[1]/p0[2] and init bracket
+  _launch_fallback(1)
+  wp.launch_tiled(
+    _capstan_ls_init_bracket_kernel(m.opt.ls_iterations, m.opt.cone, is_discrete),
+    dim=d.nworld,
+    inputs=[
+      m.opt.impratio_invsqrt,
+      mj.ncapblock,
+      d.ne,
+      d.nf,
+      d.nefc,
+      d.contact.friction,
+      d.contact.efc_address,
+      d.efc.type,
+      d.efc.id,
+      d.efc.D,
+      d.efc.frictionloss,
+      d.njmax,
+      d.nacon,
+      ctx.Jaref,
+      ctx.jv,
+      ctx.quad,
+      ctx.cap_ls_pts,
+      ctx.cap_tab_n,
+      ctx.cap_tab_a,
+      ctx.cap_tab_q,
+      ctx.cap_ls_quad_gauss,
+      ctx.cap_ls_gtol,
+      ctx.cap_ls_p0_delta,
+    ],
+    outputs=[
+      ctx.alpha,
+      ctx.improvement,
+      ctx.cap_ls_alpha,
+      ctx.cap_ls_done,
+      ctx.cap_ls_converged,
+      ctx.cap_ls_lo,
+      ctx.cap_ls_hi,
+      ctx.cap_ls_bracket_alpha,
+    ],
+    block_dim=ls_block_dim,
+  )
+
+  def _launch_zoom(fused: bool):
+    wp.launch_tiled(
+      _capstan_ls_zoom_kernel(m.opt.ls_iterations, m.opt.cone, is_discrete, fused),
+      dim=d.nworld,
+      inputs=[
+        m.opt.impratio_invsqrt,
+        mj.ncapblock,
+        d.ne,
+        d.nf,
+        d.nefc,
+        d.contact.friction,
+        d.contact.efc_address,
+        d.efc.type,
+        d.efc.id,
+        d.efc.D,
+        d.efc.frictionloss,
+        d.njmax,
+        d.nacon,
+        dj.capblock_efcadr,
+        ctx.Jaref,
+        ctx.jv,
+        ctx.quad,
+        ctx.cap_ls_pts,
+        ctx.cap_tab_n,
+        ctx.cap_tab_a,
+        ctx.cap_tab_q,
+        ctx.cap_ls_quad_gauss,
+        ctx.cap_ls_gtol,
+      ],
+      outputs=[
+        ctx.alpha,
+        ctx.improvement,
+        ctx.cap_ls_alpha,
+        ctx.cap_ls_done,
+        ctx.cap_ls_converged,
+        ctx.cap_ls_lo,
+        ctx.cap_ls_hi,
+        ctx.cap_ls_bracket_alpha,
+        ctx.cap_ls_nsolving,
+        ctx.cap_ls_iter,
+      ],
+      block_dim=ls_block_dim,
+    )
+
+  # escaped worlds: 3-point bracket zoom loop via wp.capture_while
+  def _ls_step_body():
+    ctx.cap_ls_nsolving.zero_()
+    _launch_fallback(3)
+    _launch_zoom(fused=False)
+
+  if m.opt.ls_iterations > 0:
+    # zoom loop fused into one launch while all trial steps are on the exact tables
+    ctx.cap_ls_nsolving.zero_()
+    _launch_zoom(fused=True)
+    if m.opt.graph_conditional:
+      wp.capture_while(ctx.cap_ls_nsolving, while_body=_ls_step_body)
+    else:
+      for _ in range(m.opt.ls_iterations):
+        _ls_step_body()
+
+  # update qacc, Ma, Jaref, and overflow flags
+  wp.launch_tiled(
+    _capstan_ls_finalize_kernel(int(m.opt.warn_overflow), m.opt.ls_iterations),
+    dim=d.nworld,
+    inputs=[
+      m.nv,
+      d.nefc,
+      d.njmax,
+      ctx.search,
+      ctx.mv,
+      ctx.jv,
+      ctx.alpha,
+      ctx.done,
+      ctx.cap_ls_converged,
+    ],
+    outputs=[
+      d.qacc,
+      d.efc.Ma,
+      d.overflow,
+      ctx.Jaref,
+    ],
+    block_dim=ls_block_dim,
+  )
+
+
 @event_scope
 def _linesearch(m: types.Model, d: types.Data, ctx: SolverContext, tolerance: wp.array[float] | None = None):
   """Linesearch for constraint solver.
@@ -2001,7 +3218,14 @@ def _linesearch(m: types.Model, d: types.Data, ctx: SolverContext, tolerance: wp
   # Fuse small dense models, or sparse models with enough CUDA worlds.
   # Sparse compact solves retain the full model's sparse J traversal.
   sc = _sparse_compact(ctx)
-  fuse_jv = m.nv <= 50 and not sc and (not m.is_sparse or (d.qacc.device.is_cuda and d.nworld >= 4 * d.qacc.device.sm_count))
+  mj = ctx.compact_m_full if sc else m
+  has_capstan = _has_capstan(mj)
+  fuse_jv = (
+    m.nv <= 50
+    and not sc
+    and not has_capstan
+    and (not m.is_sparse or (d.qacc.device.is_cuda and d.nworld >= 4 * d.qacc.device.sm_count))
+  )
 
   # jv = J @ search (when not fused into iterative kernel), independent of mv below
   jv_stream = None if fuse_jv else side_stream(d.qacc.device)
@@ -2014,7 +3238,9 @@ def _linesearch(m: types.Model, d: types.Data, ctx: SolverContext, tolerance: wp
   if jv_stream is not None:
     wp.wait_stream(jv_stream)
 
-  if tolerance is None:
+  if has_capstan:
+    _linesearch_capstan(m, d, ctx, tolerance=tolerance)
+  elif tolerance is None:
     _linesearch_iterative(m, d, ctx, fuse_jv)
   else:
     _linesearch_iterative(m, d, ctx, fuse_jv, tolerance=tolerance)
@@ -2873,6 +4099,129 @@ def _update_gradient_h_incremental_sparse(compact: bool, max_records: int = 0, d
   return kernel
 
 
+@cache_kernel
+def _update_constraint_capstan(newton: bool, cone_rows: bool = False, warmstart: bool = True):
+  NEWTON = newton
+  CONE_ROWS = cone_rows
+  WARMSTART = warmstart
+
+  @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
+  def kernel(
+    # Model:
+    capblock_tendonid: wp.array[int],
+    # Data in:
+    ten_tref_in: wp.array2d[float],
+    efc_D_in: wp.array2d[float],
+    capblock_efcadr_in: wp.array2d[int],
+    capblock_num_in: wp.array2d[int],
+    capblock_beta_in: wp.array2d[types.vec8],
+    capblock_weight_in: wp.array2d[types.vec9],
+    # In:
+    ctx_Jaref_in: wp.array2d[float],
+    ctx_done_in: wp.array[bool],
+    ctx_alpha_in: wp.array[float],
+    cap_tab_n_in: wp.array2d[int],
+    cap_tab_a_in: wp.array3d[float],
+    cap_tab_sig_in: wp.array3d[int],
+    # Data out:
+    efc_force_out: wp.array2d[float],
+    efc_state_out: wp.array2d[int],
+    # Out:
+    cap_sigma_out: wp.array2d[int],
+    cap_H_out: wp.array4d[float],
+    ctx_cone_coef_out: wp.array2d[types.vec6],
+    ctx_cone_weight_out: wp.array2d[float],
+    ctx_cone_base_out: wp.array2d[int],
+  ):
+    """Exact block projection and face Hessian (Newton).
+
+    Warm-started from the face found by the line search at its accepted step (one face solve when
+    it is still optimal).
+    """
+    worldid, capid = wp.tid()
+    if ctx_done_in[worldid]:
+      return
+    efcid0 = capblock_efcadr_in[worldid, capid]
+    if efcid0 < 0:
+      return
+
+    nbend = capblock_num_in[worldid, capid]
+    R0 = types.vec8(1.0)
+    x0 = types.vec8(0.0)
+    for k in range(capstan.MAX_CAP_BENDS):
+      if k < nbend:
+        row = efcid0 + k
+        R0[k] = 1.0 / wp.max(types.MJ_MINVAL, efc_D_in[worldid, row])
+        x0[k] = ctx_Jaref_in[worldid, row]
+    up, dn, em, eq, w, R, x = capstan.capstan_pad(
+      nbend, capblock_beta_in[worldid, capid], capblock_weight_in[worldid, capid], R0, x0
+    )
+    c = capstan.capstan_tref(ten_tref_in, worldid, capblock_tendonid[capid])
+
+    guess = int(0)
+    use_guess = bool(False)
+    if wp.static(WARMSTART):
+      n = cap_tab_n_in[worldid, capid]
+      if n > 0:
+        al = ctx_alpha_in[worldid]
+        kp = int(0)
+        for kk in range(1, capstan.MAX_CAP_PIECES):
+          if kk < n:
+            if al >= cap_tab_a_in[worldid, capid, kk]:
+              kp = kk
+        guess = cap_tab_sig_in[worldid, capid, kp]
+        use_guess = guess >= 0
+    f, _cost, sig, rank = capstan.capstan_project_padded(up, dn, em, eq, w, c, R, x, guess, use_guess)
+    if c <= 0.0:
+      blk_state = types.ConstraintState.SATISFIED.value
+    elif rank == nbend:
+      blk_state = types.ConstraintState.QUADRATIC.value
+    elif rank > 0:
+      blk_state = types.ConstraintState.CONE.value
+    else:
+      blk_state = types.ConstraintState.LINEARNEG.value
+
+    for k in range(capstan.MAX_CAP_BENDS):
+      if k < nbend:
+        row = efcid0 + k
+        efc_force_out[worldid, row] = f[k]
+        efc_state_out[worldid, row] = blk_state
+        if wp.static(CONE_ROWS):
+          if blk_state == types.ConstraintState.CONE.value:
+            ctx_cone_coef_out[worldid, row] = types.vec6(0.0)
+            ctx_cone_weight_out[worldid, row] = 0.0
+            ctx_cone_base_out[worldid, row] = 0
+    if wp.static(WARMSTART):
+      cap_sigma_out[worldid, capid] = sig
+
+    if wp.static(NEWTON):
+      if blk_state == types.ConstraintState.CONE.value:
+        h_ok = bool(True)
+        for j in range(capstan.MAX_CAP_BENDS):
+          if j < nbend:
+            e = types.vec8(0.0)
+            e[j] = 1.0
+            _t, df, _n, _du, df_ok = capstan.capstan_face(sig, up, dn, em, w, 0.0, R, e)
+            h_ok = h_ok and df_ok
+            for k in range(capstan.MAX_CAP_BENDS):
+              if k < nbend:
+                cap_H_out[worldid, capid, k, j] = -df[k]
+        if not h_ok:
+          # Unlike C capstanFaceFactor (pivoted Cholesky F'F stays PSD if one column fails),
+          # Warp accumulates unfactored dense J^T H J directly; zeroing a single column leaves
+          # H asymmetric or indefinite, so zero the whole block and mark LINEARNEG (matches MJX).
+          if wp.static(WARMSTART):
+            cap_sigma_out[worldid, capid] = -1
+          for k in range(capstan.MAX_CAP_BENDS):
+            if k < nbend:
+              efc_state_out[worldid, efcid0 + k] = types.ConstraintState.LINEARNEG.value
+              for j in range(capstan.MAX_CAP_BENDS):
+                if j < nbend:
+                  cap_H_out[worldid, capid, k, j] = 0.0
+
+  return kernel
+
+
 def _update_constraint(
   m: types.Model,
   d: types.Data,
@@ -2924,6 +4273,41 @@ def _update_efc_force(m: types.Model, d: types.Data, ctx: SolverContext | Invers
       ctx.cone_base if cone_rows else None,
     ],
   )
+
+  sc = _sparse_compact(ctx)
+  mj = ctx.compact_m_full if sc else m
+  dj = ctx.compact_d_full if sc else d
+  if _has_capstan(mj):
+    warmstart = isinstance(ctx, SolverContext)
+    compute_hess = warmstart and ctx.cap_H is not None and ctx.cap_H.shape[1] > 0
+    wp.launch(
+      _update_constraint_capstan(compute_hess, cone_rows, warmstart),
+      dim=(d.nworld, mj.ncapblock),
+      inputs=[
+        mj.capblock_tendonid,
+        dj.ten_tref,
+        d.efc.D,
+        dj.capblock_efcadr,
+        dj.capblock_num,
+        dj.capblock_beta,
+        dj.capblock_weight,
+        ctx.Jaref,
+        ctx.done,
+        ctx.alpha if warmstart else None,
+        ctx.cap_tab_n if warmstart else None,
+        ctx.cap_tab_a if warmstart else None,
+        ctx.cap_tab_sig if warmstart else None,
+      ],
+      outputs=[
+        d.efc.force,
+        d.efc.state,
+        ctx.cap_sigma if warmstart else None,
+        ctx.cap_H if compute_hess else None,
+        ctx.cone_coef if cone_rows else None,
+        ctx.cone_weight if cone_rows else None,
+        ctx.cone_base if cone_rows else None,
+      ],
+    )
 
 
 def _update_qfrc_constraint_rows(m: types.Model, d: types.Data, ctx: SolverContext | InverseContext, changed: wp.array):
@@ -3000,9 +4384,11 @@ def _update_qfrc_constraint(
   changed = ctx.state_changed_count if stable_fast else d.nefc
   sc = _sparse_compact(ctx)
   if m.is_sparse or sc:
+    mj = ctx.compact_m_full if sc else m
     dj = ctx.compact_d_full if sc else d
-    # Newton builds JTDAJ blocks for its Hessian; they cover every row but DOF friction
-    blocks = m.opt.solver == types.SolverType.NEWTON
+    has_capstan = _has_capstan(mj)
+    # Newton builds JTDAJ blocks for its Hessian; they cover every row but DOF friction and capstan
+    blocks = m.opt.solver == types.SolverType.NEWTON and not has_capstan
     wp.launch(
       _init_qfrc_constraint_sparse(sc, blocks),
       dim=(d.nworld, m.nv),
@@ -3707,7 +5093,12 @@ def _update_gradient_JTDAJ_dense_tiled_compact(nv_pad: int, tile_size: int, njma
 
 @cache_kernel
 def _update_gradient_JTDAJ_dense_tiled(
-  nv_pad: int, tile_size: int, njmax: int, nC: int, elliptic: bool = False, enable_sleep: bool = False
+  nv_pad: int,
+  tile_size: int,
+  njmax: int,
+  nC: int,
+  elliptic: bool = False,
+  enable_sleep: bool = False,
 ):
   if njmax < tile_size:
     tile_size = njmax
@@ -3994,17 +5385,26 @@ def _block_col_nonzero(efc_J_in: wp.array3d[float], worldid: int, rowadr: int, r
 
 
 @cache_kernel
-def _mark_h_tile_pattern_efc(nwords: int, skip_unchanged: bool = False, skip_noflip: bool = False):
+def _mark_h_tile_pattern_efc(
+  nwords: int,
+  skip_unchanged: bool = False,
+  skip_noflip: bool = False,
+  has_capstan: bool = False,
+):
   NWORDS = nwords
   SKIP_UNCHANGED = skip_unchanged
   SKIP_NOFLIP = skip_noflip
+  HAS_CAPSTAN = has_capstan
 
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
+    # Model:
+    cap_tendonid: wp.array[int],
     # Data in:
     nefc_in: wp.array[int],
     contact_dim_in: wp.array[int],
     contact_efc_address_in: wp.array2d[int],
+    efc_type_in: wp.array2d[int],
     efc_id_in: wp.array2d[int],
     efc_J_rownnz_in: wp.array2d[int],
     efc_J_rowadr_in: wp.array2d[int],
@@ -4022,7 +5422,8 @@ def _mark_h_tile_pattern_efc(nwords: int, skip_unchanged: bool = False, skip_nof
     """Adds the J^T D J tiles of the rows that contribute to H."""
     worldid, efcid = wp.tid()
 
-    if efcid >= nefc_in[worldid] or ctx_done_in[worldid]:
+    nefc = wp.min(nefc_in[worldid], efc_J_rownnz_in.shape[1])
+    if efcid >= nefc or ctx_done_in[worldid]:
       return
 
     if wp.static(SKIP_NOFLIP):
@@ -4041,10 +5442,24 @@ def _mark_h_tile_pattern_efc(nwords: int, skip_unchanged: bool = False, skip_nof
     # support, so the head row marks the columns nonzero in any of them.
     nrow = int(1)
     if state == types.ConstraintState.CONE.value:
-      conid = efc_id_in[worldid, efcid]
-      if efcid != contact_efc_address_in[conid, 0]:
-        return
-      nrow = contact_dim_in[conid]
+      is_capstan = bool(False)
+      if wp.static(HAS_CAPSTAN):
+        is_capstan = efc_type_in[worldid, efcid] == types.ConstraintType.FRICTION_CAPSTAN.value
+      if is_capstan:
+        tenid = cap_tendonid[efc_id_in[worldid, efcid]]
+        if efcid > 0 and efc_type_in[worldid, efcid - 1] == types.ConstraintType.FRICTION_CAPSTAN.value:
+          if cap_tendonid[efc_id_in[worldid, efcid - 1]] == tenid:
+            return
+        while efcid + nrow < nefc and efc_type_in[worldid, efcid + nrow] == types.ConstraintType.FRICTION_CAPSTAN.value:
+          if cap_tendonid[efc_id_in[worldid, efcid + nrow]] != tenid:
+            break
+          nrow += 1
+      else:
+        conid = efc_id_in[worldid, efcid]
+        if efcid != contact_efc_address_in[conid, 0]:
+          return
+        # a contact that overflows njmax keeps only its leading rows
+        nrow = wp.min(contact_dim_in[conid], nefc - efcid)
 
     rownnz = efc_J_rownnz_in[worldid, efcid]
     rowadr = efc_J_rowadr_in[worldid, efcid]
@@ -4527,12 +5942,14 @@ def _prepare_cholesky_sparse_tiles(
       outputs=[h_row_mask, h_col_mask, h_tile_is_diag],
     )
     wp.launch(
-      _mark_h_tile_pattern_efc(h_col_mask.shape[2], skip_unchanged, skip_noflip),
+      _mark_h_tile_pattern_efc(h_col_mask.shape[2], skip_unchanged, skip_noflip, _has_capstan(m)),
       dim=(d.nworld, d.njmax),
       inputs=[
+        m.cap_tendonid,
         d.nefc,
         d.contact.dim,
         d.contact.efc_address,
+        d.efc.type,
         d.efc.id,
         d.efc.J_rownnz,
         d.efc.J_rowadr,
@@ -5061,6 +6478,109 @@ def _update_mgrad_cg(m: types.Model, d: types.Data, ctx: SolverContext):
     smooth.solve_m(m, d, ctx.Mgrad, ctx.grad, x_scratch=ctx.solve_ld_scratch)
 
 
+@cache_kernel
+def _update_gradient_capstan_hessian(
+  compact: bool,
+  include_quad: bool = False,
+  enable_sleep: bool = False,
+  deterministic: bool = False,
+):
+  COMPACT = compact
+  INCLUDE_QUAD = include_quad
+  ENABLE_SLEEP = enable_sleep
+  module_options = {"enable_backward": False}
+  if deterministic:
+    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
+
+  @wp.kernel(module="unique", module_options=module_options, grid_stride=False)
+  def kernel(
+    # Model:
+    dof_treeid: wp.array[int],
+    tendon_capadr: wp.array[int],
+    tendon_slipadr: wp.array[int],
+    ten_J_rownnz: wp.array[int],
+    ten_J_rowadr: wp.array[int],
+    ten_J_colind: wp.array[int],
+    capblock_tendonid: wp.array[int],
+    # Data in:
+    ten_Jslip_in: wp.array2d[float],
+    tree_awake_in: wp.array2d[int],
+    efc_id_in: wp.array2d[int],
+    efc_D_in: wp.array2d[float],
+    efc_state_in: wp.array2d[int],
+    dof_cdof_in: wp.array2d[int],
+    capblock_efcadr_in: wp.array2d[int],
+    capblock_num_in: wp.array2d[int],
+    # In:
+    cap_H_in: wp.array4d[float],
+    ctx_done_in: wp.array[bool],
+    # Out:
+    h_out: wp.array3d[float],
+  ):
+    worldid, capid, entry = wp.tid()
+    if ctx_done_in[worldid]:
+      return
+    efcid0 = capblock_efcadr_in[worldid, capid]
+    if efcid0 < 0:
+      return
+    state0 = efc_state_in[worldid, efcid0]
+    is_quad = wp.static(INCLUDE_QUAD) and (state0 == types.ConstraintState.QUADRATIC.value)
+    is_cone = state0 == types.ConstraintState.CONE.value
+    if not (is_quad or is_cone):
+      return
+    tenid = capblock_tendonid[capid]
+    rownnz = ten_J_rownnz[tenid]
+    if entry >= rownnz * (rownnz + 1) // 2:
+      return
+
+    jj = int((wp.sqrt(float(8 * entry + 1)) - 1.0) * 0.5)
+    if jj * (jj + 1) // 2 > entry:
+      jj -= 1
+    elif (jj + 1) * (jj + 2) // 2 <= entry:
+      jj += 1
+    ii = entry - jj * (jj + 1) // 2
+
+    nbend = capblock_num_in[worldid, capid]
+    capadr = tendon_capadr[tenid]
+    j_base = tendon_slipadr[tenid]
+    val = float(0.0)
+    if is_quad:
+      for a in range(nbend):
+        bend = efc_id_in[worldid, efcid0 + a] - capadr
+        ja = ten_Jslip_in[worldid, j_base + bend * rownnz + ii]
+        jb = ten_Jslip_in[worldid, j_base + bend * rownnz + jj]
+        val += ja * efc_D_in[worldid, efcid0 + a] * jb
+    else:
+      jb_vec = types.vec8(0.0)
+      for b in range(nbend):
+        bend = efc_id_in[worldid, efcid0 + b] - capadr
+        jb_vec[b] = ten_Jslip_in[worldid, j_base + bend * rownnz + jj]
+      for a in range(nbend):
+        bend = efc_id_in[worldid, efcid0 + a] - capadr
+        ja = ten_Jslip_in[worldid, j_base + bend * rownnz + ii]
+        if ja != 0.0:
+          hb = float(0.0)
+          for b in range(nbend):
+            hb += cap_H_in[worldid, capid, a, b] * jb_vec[b]
+          val += ja * hb
+
+    if val != 0.0:
+      rowadr_ten = ten_J_rowadr[tenid]
+      dofi = ten_J_colind[rowadr_ten + ii]
+      dofj = ten_J_colind[rowadr_ten + jj]
+      if wp.static(COMPACT):
+        dofi = dof_cdof_in[worldid, dofi]
+        dofj = dof_cdof_in[worldid, dofj]
+        if dofi < 0 or dofj < 0:
+          return
+      elif wp.static(ENABLE_SLEEP):
+        if _is_dof_asleep(dof_treeid, tree_awake_in, worldid, dofi) or _is_dof_asleep(dof_treeid, tree_awake_in, worldid, dofj):
+          return
+      wp.atomic_add(h_out[worldid, wp.min(dofi, dofj)], wp.max(dofi, dofj), val)  # kernel_analyzer: ignore[atomic]
+
+  return kernel
+
+
 def _update_gradient(m: types.Model, d: types.Data, ctx: SolverContext, compact: bool = False, grad: bool = True):
   # grad = Ma - qfrc_smooth - qfrc_constraint (CG iterations set it in _update_qfrc_constraint)
   if m.opt.solver == types.SolverType.CG:
@@ -5206,6 +6726,36 @@ def _update_gradient(m: types.Model, d: types.Data, ctx: SolverContext, compact:
 
     if is_discrete:
       _add_discrete_metric_h(m, d, ctx.h, ctx.done)
+
+    mj_cap = ctx.compact_m_full if sc else m
+    dj_cap = ctx.compact_d_full if sc else d
+    if _has_capstan(mj_cap) and ctx.cap_H is not None and ctx.cap_H.shape[1] > 0:
+      n_tri_max = max(1, mj_cap.max_ten_J_rownnz * (mj_cap.max_ten_J_rownnz + 1) // 2)
+      det_atomics = bool(m.opt.deterministic & types.DeterminismType.ATOMICS)
+      wp.launch(
+        _update_gradient_capstan_hessian(compact, m.is_sparse or sc, enable_sleep and not compact, det_atomics),
+        dim=(d.nworld, mj_cap.ncapblock, n_tri_max),
+        inputs=[
+          mj_cap.dof_treeid,
+          mj_cap.tendon_capadr,
+          mj_cap.tendon_slipadr,
+          mj_cap.ten_J_rownnz,
+          mj_cap.ten_J_rowadr,
+          mj_cap.ten_J_colind,
+          mj_cap.capblock_tendonid,
+          dj_cap.ten_Jslip,
+          dj_cap.tree_awake,
+          d.efc.id,
+          d.efc.D,
+          d.efc.state,
+          dj_cap.dof_cdof,
+          dj_cap.capblock_efcadr,
+          dj_cap.capblock_num,
+          ctx.cap_H,
+          ctx.done,
+        ],
+        outputs=[ctx.h],
+      )
 
     _cholesky_factorize_solve(m, d, ctx, compact=compact)
   else:
@@ -5532,12 +7082,12 @@ _ALPHA_NOISE_EPS = 8.0 * 1.1920929e-07  # 8 * float32 eps
 
 def _use_incremental(m: types.Model) -> bool:
   """Whether constraint state changes are tracked for incremental H updates."""
-  return m.opt.solver == types.SolverType.NEWTON and m.opt.cone != types.ConeType.ELLIPTIC
+  return m.opt.solver == types.SolverType.NEWTON and m.opt.cone != types.ConeType.ELLIPTIC and not _has_capstan(m)
 
 
 def _linesearch_update_efc(m: types.Model, d: types.Data) -> bool:
   """Whether the CG linesearch sets pyramidal efc force and state with Jaref."""
-  if m.opt.solver != types.SolverType.CG or m.opt.cone != types.ConeType.PYRAMIDAL:
+  if m.opt.solver != types.SolverType.CG or m.opt.cone != types.ConeType.PYRAMIDAL or _has_capstan(m):
     return False
   # with fewer worlds than SMs, long rows run faster over (nworld, njmax) in _update_efc_force
   device = d.qacc.device
@@ -5770,6 +7320,8 @@ def _constraint_row_cost_diff(
   if efcid < nrow_equality:
     return 0.5 * D * (jar_w * jar_w - jar_s * jar_s)
   if efcid < nrow_equality + nrow_friction:
+    if efc_type_in[worldid, efcid] == types.ConstraintType.FRICTION_CAPSTAN:
+      return 0.0
     f = efc_frictionloss_in[worldid, efcid]
     rf = math.safe_div(f, D)
     return _eval_frictionloss_cost_diff(jar_s, jar_w - jar_s, f, rf, D)
@@ -5794,65 +7346,113 @@ def _constraint_row_cost_diff(
   ) - _elliptic_row_cost(contact_efc_address_in, efc_D_in, friction, mu, dim, Dm, conid, worldid, jar_s, jar_smooth_in)
 
 
-@wp.kernel(module="unique", enable_backward=False)
-def _warmstart_cost(
+@wp.kernel(module="unique", enable_backward=False, grid_stride=False)
+def _warmstart_capstan_cost(
   # Model:
-  nv: int,
-  opt_impratio_invsqrt: wp.array[float],
+  capblock_tendonid: wp.array[int],
   # Data in:
-  ne_in: wp.array[int],
-  nf_in: wp.array[int],
   nefc_in: wp.array[int],
-  contact_friction_in: wp.array[types.vec5],
-  contact_dim_in: wp.array[int],
-  contact_efc_address_in: wp.array2d[int],
-  efc_type_in: wp.array2d[int],
-  efc_id_in: wp.array2d[int],
+  ten_tref_in: wp.array2d[float],
   efc_D_in: wp.array2d[float],
-  efc_frictionloss_in: wp.array2d[float],
+  capblock_efcadr_in: wp.array2d[int],
+  capblock_num_in: wp.array2d[int],
+  capblock_beta_in: wp.array2d[types.vec8],
+  capblock_weight_in: wp.array2d[types.vec9],
   # In:
   jar_warmstart_in: wp.array2d[float],
   jar_smooth_in: wp.array2d[float],
-  da_in: wp.array2d[float],
-  Mda_in: wp.array2d[float],
   # Out:
-  use_smooth_out: wp.array[bool],
+  cap_ls_pts_out: wp.array3d[wp.vec3],
 ):
-  """Selects qacc_smooth when it costs less than the warmstart, one block per world."""
-  worldid, tid = wp.tid()
-  nthread = wp.block_dim()
-  if tid == 0:
-    use_smooth_out[worldid] = False
-  nefc = wp.min(nefc_in[worldid], efc_type_in.shape[1])
-  if nefc == 0:
+  """Cost difference (warmstart - smooth) of capstan block capid."""
+  worldid, capid = wp.tid()
+  efcid0 = capblock_efcadr_in[worldid, capid]
+  nbend = capblock_num_in[worldid, capid]
+  nefc = wp.min(nefc_in[worldid], jar_warmstart_in.shape[1])
+  if efcid0 < 0 or efcid0 + nbend > nefc:
+    cap_ls_pts_out[worldid, 0, capid] = wp.vec3(0.0, 0.0, 0.0)
     return
-  impratio_invsqrt = opt_impratio_invsqrt[worldid % opt_impratio_invsqrt.shape[0]]
-  ne = ne_in[worldid]
-  nf = nf_in[worldid]
-  # cost difference warmstart - smooth, rows and dofs split over the block
-  diff = float(0.0)
-  for efcid in range(tid, nefc, nthread):
-    diff += _constraint_row_cost_diff(
-      contact_friction_in,
-      contact_dim_in,
-      contact_efc_address_in,
-      efc_type_in,
-      efc_id_in,
-      efc_D_in,
-      efc_frictionloss_in,
-      impratio_invsqrt,
-      ne,
-      nf,
-      efcid,
-      worldid,
-      jar_warmstart_in,
-      jar_smooth_in,
-    )
-  for dofid in range(tid, nv, nthread):
-    diff += 0.5 * da_in[worldid, dofid] * Mda_in[worldid, dofid]
-  total = wp.tile_sum(wp.tile(diff))[0]
-  if tid == 0:
-    use_smooth_out[worldid] = total > 0.0
+  c = capstan.capstan_tref(ten_tref_in, worldid, capblock_tendonid[capid])
+  if c <= 0.0:
+    cap_ls_pts_out[worldid, 0, capid] = wp.vec3(0.0, 0.0, 0.0)
+    return
+  R0, x_w0, x_s = _capstan_gather(efc_D_in, worldid, efcid0, nbend, jar_warmstart_in, jar_smooth_in)
+  up, dn, em, eq, w, R, x_w = capstan.capstan_pad(
+    nbend, capblock_beta_in[worldid, capid], capblock_weight_in[worldid, capid], R0, x_w0
+  )
+  _fw, cost_w, _sigw, _rw = capstan.capstan_project_padded(up, dn, em, eq, w, c, R, x_w, 0, False)
+  _fs, cost_s, _sigs, _rs = capstan.capstan_project_padded(up, dn, em, eq, w, c, R, x_s, 0, False)
+  cap_ls_pts_out[worldid, 0, capid] = wp.vec3(cost_w - cost_s, 0.0, 0.0)
+
+
+@cache_kernel
+def _warmstart_cost(has_capstan: bool):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    nv: int,
+    opt_impratio_invsqrt: wp.array[float],
+    ncapblock: int,
+    # Data in:
+    ne_in: wp.array[int],
+    nf_in: wp.array[int],
+    nefc_in: wp.array[int],
+    contact_friction_in: wp.array[types.vec5],
+    contact_dim_in: wp.array[int],
+    contact_efc_address_in: wp.array2d[int],
+    efc_type_in: wp.array2d[int],
+    efc_id_in: wp.array2d[int],
+    efc_D_in: wp.array2d[float],
+    efc_frictionloss_in: wp.array2d[float],
+    # In:
+    jar_warmstart_in: wp.array2d[float],
+    jar_smooth_in: wp.array2d[float],
+    da_in: wp.array2d[float],
+    Mda_in: wp.array2d[float],
+    cap_ls_pts_in: wp.array3d[wp.vec3],
+    # Out:
+    use_smooth_out: wp.array[bool],
+  ):
+    """Selects qacc_smooth when it costs less than the warmstart, one block per world."""
+    worldid, tid = wp.tid()
+    nthread = wp.block_dim()
+    if tid == 0:
+      use_smooth_out[worldid] = False
+    nefc = wp.min(nefc_in[worldid], efc_type_in.shape[1])
+    if nefc == 0:
+      return
+    impratio_invsqrt = opt_impratio_invsqrt[worldid % opt_impratio_invsqrt.shape[0]]
+    ne = ne_in[worldid]
+    nf = nf_in[worldid]
+    # cost difference warmstart - smooth, rows and dofs split over the block
+    diff = float(0.0)
+    for efcid in range(tid, nefc, nthread):
+      diff += _constraint_row_cost_diff(
+        contact_friction_in,
+        contact_dim_in,
+        contact_efc_address_in,
+        efc_type_in,
+        efc_id_in,
+        efc_D_in,
+        efc_frictionloss_in,
+        impratio_invsqrt,
+        ne,
+        nf,
+        efcid,
+        worldid,
+        jar_warmstart_in,
+        jar_smooth_in,
+      )
+    if wp.static(has_capstan):
+      for capid in range(tid, ncapblock, nthread):
+        diff += cap_ls_pts_in[worldid, 0, capid][0]
+    for dofid in range(tid, nv, nthread):
+      diff += 0.5 * da_in[worldid, dofid] * Mda_in[worldid, dofid]
+    total = wp.tile_sum(wp.tile(diff))[0]
+    if tid == 0:
+      use_smooth_out[worldid] = total > 0.0
+
+  return kernel
 
 
 @wp.kernel
@@ -5893,13 +7493,33 @@ def _warmstart_best(m: types.Model, d: types.Data, ctx: SolverContext):
   _init_jaref(m, d, ctx)
   wp.launch(_warmstart_diff, dim=(d.nworld, m.nv), inputs=[d.qacc, d.qacc_smooth], outputs=[ctx.search])
   derivative.eff_mul_m(m, d, ctx.mv, ctx.search, flex_scratch=ctx.flex_scratch)
+  has_capstan = _has_capstan(m)
+  if has_capstan:
+    wp.launch(
+      _warmstart_capstan_cost,
+      dim=(d.nworld, m.ncapblock),
+      inputs=[
+        m.capblock_tendonid,
+        d.nefc,
+        d.ten_tref,
+        d.efc.D,
+        d.capblock_efcadr,
+        d.capblock_num,
+        d.capblock_beta,
+        d.capblock_weight,
+        ctx.Jaref,
+        ctx.jv,
+      ],
+      outputs=[ctx.cap_ls_pts],
+    )
   wp.launch_tiled(
-    _warmstart_cost,
+    _warmstart_cost(has_capstan),
     dim=d.nworld,
     block_dim=m.block_dim.warmstart_cost,
     inputs=[
       m.nv,
       m.opt.impratio_invsqrt,
+      m.ncapblock if has_capstan else 0,
       d.ne,
       d.nf,
       d.nefc,
@@ -5914,6 +7534,7 @@ def _warmstart_best(m: types.Model, d: types.Data, ctx: SolverContext):
       ctx.jv,
       ctx.search,
       ctx.mv,
+      ctx.cap_ls_pts if has_capstan else None,
     ],
     outputs=[ctx.search_unchanged],
   )
@@ -6221,7 +7842,9 @@ def _prox_step_shift_tiled(is_newton: bool, incremental: bool = False):
         D = efc_D_in[worldid, efcid]
         if D > 0.0:
           new_s = math.safe_div(efc_force_in[worldid, efcid], D)
+        # every row of a capstan block counts, its forces stay coupled when sliding
         active = efc_state_in[worldid, efcid] == quad_val
+        active = active or efc_type_in[worldid, efcid] == int(types.ConstraintType.FRICTION_CAPSTAN.value)
       else:
         tp = efc_type_in[worldid, efcid]
         if tp == int(types.ConstraintType.CONTACT_ELLIPTIC.value):
@@ -6598,6 +8221,7 @@ def _solve_proximal(
 
 @event_scope
 def solve(m: types.Model, d: types.Data):
+  constraint.capstan_tref_refresh(m, d)
   if m.nv == 0:
     d.solver_niter.fill_(0)
     return
@@ -8003,6 +9627,8 @@ def _noslip_state(
       state = int(types.ConstraintState.LINEARPOS)
     elif force >= frictionloss:
       state = int(types.ConstraintState.LINEARNEG)
+  elif efc_type == int(types.ConstraintType.FRICTION_CAPSTAN):
+    return
   elif efc_type == int(types.ConstraintType.CONTACT_ELLIPTIC):
     conid = efc_id_in[worldid, efcid]
     adr = contact_efc_address_in[conid, 0]
@@ -8046,6 +9672,8 @@ def noslip(m: types.Model, d: types.Data):
   """
   if m.opt.integrator == types.IntegratorType.DISCRETE:
     raise NotImplementedError("noslip solver not implemented for the discrete integrator.")
+  if m.ncap:
+    raise NotImplementedError("dual noslip is not supported with capstan friction, use primalnoslip.")
 
   if d.njmax == 0 or m.nv == 0:
     return

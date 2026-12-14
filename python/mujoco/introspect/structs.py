@@ -1264,6 +1264,16 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='number of wrap objects in all tendon paths',
              ),
              StructFieldDecl(
+                 name='ncap',
+                 type=ValueType(name='mjtSize'),
+                 doc='number of frictional bends in all tendon paths',
+             ),
+             StructFieldDecl(
+                 name='nJtenslip',
+                 type=ValueType(name='mjtSize'),
+                 doc='number of non-zeros in sparse ten_Jslip matrix',
+             ),
+             StructFieldDecl(
                  name='nsensor',
                  type=ValueType(name='mjtSize'),
                  doc='number of sensors',
@@ -4225,6 +4235,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('ntendon',),
              ),
              StructFieldDecl(
+                 name='tendon_tensionref',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='tension reference rule (mjtTendonRef)',
+                 array_extent=('ntendon',),
+             ),
+             StructFieldDecl(
                  name='tendon_adr',
                  type=PointerType(
                      inner_type=ValueType(name='int'),
@@ -4238,6 +4256,30 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                      inner_type=ValueType(name='int'),
                  ),
                  doc="number of objects in tendon's path",
+                 array_extent=('ntendon',),
+             ),
+             StructFieldDecl(
+                 name='tendon_capadr',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='start addr of frictional bends (-1:none)',
+                 array_extent=('ntendon',),
+             ),
+             StructFieldDecl(
+                 name='tendon_capnum',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='number of frictional bends',
+                 array_extent=('ntendon',),
+             ),
+             StructFieldDecl(
+                 name='tendon_slipadr',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='start addr in ten_Jslip (-1: none)',
                  array_extent=('ntendon',),
              ),
              StructFieldDecl(
@@ -4511,6 +4553,22 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='divisor, coef, site id, winding',
                  array_extent=('nwrap',),
+             ),
+             StructFieldDecl(
+                 name='wrap_capstan',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='capstan friction coefficient',
+                 array_extent=('nwrap',),
+             ),
+             StructFieldDecl(
+                 name='cap_tendonid',
+                 type=PointerType(
+                     inner_type=ValueType(name='int'),
+                 ),
+                 doc='tendon id of frictional bend',
+                 array_extent=('ncap',),
              ),
              StructFieldDecl(
                  name='actuator_trntype',
@@ -6418,6 +6476,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('nJten',),
              ),
              StructFieldDecl(
+                 name='ten_Jslip',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='frictional bend slip Jacobians',
+                 array_extent=('nJtenslip',),
+             ),
+             StructFieldDecl(
                  name='ten_length',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
@@ -6440,6 +6506,22 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='Cartesian 3D points in all paths',
                  array_extent=('nwrap', 6),
+             ),
+             StructFieldDecl(
+                 name='cap_beta',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='capstan exponent mu*theta per frictional bend',
+                 array_extent=('ncap',),
+             ),
+             StructFieldDecl(
+                 name='cap_weight',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='cumulative tail weight per frictional bend',
+                 array_extent=('ncap',),
              ),
              StructFieldDecl(
                  name='actuator_length',
@@ -6736,6 +6818,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  ),
                  doc='unconstrained acceleration',
                  array_extent=('nv',),
+             ),
+             StructFieldDecl(
+                 name='ten_tref',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtNum'),
+                 ),
+                 doc='tendon reference tension for capstan friction',
+                 array_extent=('ntendon',),
              ),
              StructFieldDecl(
                  name='qfrc_constraint',
@@ -9874,6 +9964,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='friction loss',
              ),
              StructFieldDecl(
+                 name='tensionref',
+                 type=ValueType(name='mjtTendonRef'),
+                 doc='tension reference rule for capstan friction',
+             ),
+             StructFieldDecl(
                  name='solref_friction',
                  type=ArrayType(
                      inner_type=ValueType(name='mjtNum'),
@@ -10003,6 +10098,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='turns',
                  type=ValueType(name='double'),
                  doc='turns wound on a cylinder in qpos0; nan: ordinary wrap',
+             ),
+             StructFieldDecl(
+                 name='capstan',
+                 type=ValueType(name='double'),
+                 doc='capstan friction coefficient at interior site or wrapping geom',  # pylint: disable=line-too-long
              ),
              StructFieldDecl(
                  name='info',

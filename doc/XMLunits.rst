@@ -600,7 +600,11 @@
      - :math:`1`
    * - :ref:`tendon/spatial/user<tendon-spatial-user>`
      - *other*
+   * - :ref:`spatial/site/capstan<spatial-site-capstan>`
+     - :math:`1`
    * - :ref:`spatial/geom/turns<spatial-geom-turns>`
+     - :math:`1`
+   * - :ref:`spatial/geom/capstan<spatial-geom-capstan>`
      - :math:`1`
    * - :ref:`spatial/pulley/divisor<spatial-pulley-divisor>`
      - :math:`1`

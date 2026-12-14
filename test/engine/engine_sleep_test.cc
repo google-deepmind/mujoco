@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -1832,6 +1833,183 @@ TEST_F(SleepTest, SleepingDofQaccZeroWithNoConstraints) {
   mj_rnePostConstraint(m.get(), d.get());
   EXPECT_THAT(AsVector(d->cacc + 6, 6),
               ElementsAre(0, 0, 0, 0, 0, -m->opt.gravity[2]));
+}
+
+void StepUntilAsleep(const mjModel* m, mjData* d) {
+  for (int step = 0; d->ntree_awake > 0 && step < 5000; step++) {
+    mj_step(m, d);
+  }
+  ASSERT_EQ(d->ntree_awake, 0);
+}
+
+// Two sleepable trees connected by an actuator-driven capstan tendon (site or
+// wrapped cylinder): both sleep at rest, perturbing one wakes the other when
+// friction is active, and leaves it asleep when zeroed or lifted off.
+TEST_F(SleepTest, CapstanTwoTreeSleepWake) {
+  static constexpr char kSiteXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body pos="-1 0 0" sleep="allowed">
+        <joint type="slide" axis="-1 0 0" damping="10"/>
+        <geom size="0.05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <site name="peg" pos="0 0 1"/>
+      <body pos="1 0 0" sleep="allowed">
+        <joint type="slide" axis="1 0 0" damping="10"/>
+        <geom size="0.05" mass="1"/>
+        <site name="s1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="s0"/>
+        <site site="peg" capstan="0.4"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="t"/>
+    </actuator>
+  </mujoco>)";
+  static constexpr char kGeomXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body pos="-1 0 0" sleep="allowed">
+        <joint type="slide" axis="-1 0 0" damping="10"/>
+        <geom size="0.05" mass="1"/>
+        <site name="s0"/>
+      </body>
+      <body name="sheave" pos="0 0 0.5" sleep="allowed">
+        <joint type="hinge" axis="0 1 0" damping="5"/>
+        <geom name="cyl" type="cylinder" size="0.1 0.1" euler="90 0 0"
+              mass="1"/>
+      </body>
+      <site name="side" pos="0 0 0.8"/>
+      <site name="s1" pos="1 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="t">
+        <site site="s0"/>
+        <geom geom="cyl" sidesite="side" capstan="0.4"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="t"/>
+    </actuator>
+  </mujoco>)";
+
+  char error[1024];
+  for (bool is_geom : {false, true}) {
+    MjModelPtr m = LoadModelFromString(is_geom ? kGeomXml : kSiteXml, error,
+                                       sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+
+    StepUntilAsleep(m.get(), d.get());
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->ntree_awake, 0);
+    EXPECT_EQ(d->nf, 0);
+    EXPECT_EQ(d->ten_tref[0], 0);
+    EXPECT_EQ(d->qacc[0], 0);
+    EXPECT_EQ(d->qacc_smooth[0], 0);
+
+    d->qvel[0] = 0.5;
+    mj_step(m.get(), d.get());
+    EXPECT_GT(d->cap_beta[0], 0);
+    EXPECT_EQ(d->ntree_awake, 2);
+    EXPECT_EQ(d->nf, 1);
+
+    // isolated sleeping singleton wakes via mj_wakeTendon, not mj_wakeIsland
+    mj_resetData(m.get(), d.get());
+    mj_forward(m.get(), d.get());
+    d->tree_asleep[1] = 1;
+    mj_updateSleep(m.get(), d.get());
+    ASSERT_EQ(d->tree_awake[0], 1);
+    ASSERT_EQ(d->tree_awake[1], 0);
+    d->qvel[0] = 0.5;
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->tree_awake[1], 1);
+    EXPECT_EQ(d->nf, 1);
+
+    // disable friction: zero wrap_capstan (site) or lift off cylinder (geom)
+    if (is_geom) {
+      m->body_pos[3 * mj_name2id(m.get(), mjOBJ_BODY, "sheave") + 2] = -0.5;
+      m->site_pos[3 * mj_name2id(m.get(), mjOBJ_SITE, "side") + 2] = -0.2;
+      mj_resetData(m.get(), d.get());
+    } else {
+      m->wrap_capstan[1] = 0;
+    }
+    StepUntilAsleep(m.get(), d.get());
+    d->qvel[0] = 0.5;
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->tree_awake[0], 1);
+    EXPECT_EQ(d->tree_awake[1], 0);
+    EXPECT_EQ(d->nf, 0);
+  }
+}
+
+// Tendon spanning 3 trees gets AUTO_NEVER and rejects explicit sleep="allowed".
+TEST_F(SleepTest, CapstanThreeTreeSleepPolicy) {
+  static constexpr char kXmlFmt[] = R"(
+  <mujoco>
+    <option integrator="%s" gravity="0 0 0">
+      <flag sleep="enable" contact="disable"/>
+    </option>
+    <worldbody>
+      <body pos="0 0 0" %s>
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass=".2"/>
+        <site name="s0"/>
+      </body>
+      <body pos=".5 0 .3">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05" mass=".2"/>
+        <site name="s1"/>
+      </body>
+      <body pos="1 0 0">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".05" mass=".2"/>
+        <site name="s2"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="50" springlength="0 2">
+        <site site="s0"/>
+        <site site="s1" capstan="0.4"/>
+        <site site="s2"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+
+  char xml[1024], error[1024];
+  for (const char* integrator : {"Euler", "discrete"}) {
+    std::snprintf(xml, sizeof(xml), kXmlFmt, integrator, "");
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    ASSERT_EQ(m->tendon_treenum[0], 3);
+    MjDataPtr d = MakeData(m);
+    for (int t = 0; t < 3; t++) {
+      EXPECT_EQ(m->tree_sleep_policy[t], mjSLEEP_AUTO_NEVER);
+      if (t > 0) {
+        d->tree_asleep[t] = t;
+        d->tree_awake[t] = 0;
+      }
+    }
+    mj_forward(m.get(), d.get());
+    for (int t = 0; t < 3; t++) EXPECT_EQ(d->tree_awake[t], 1);
+  }
+
+  std::snprintf(xml, sizeof(xml), kXmlFmt, "Euler", R"(sleep="allowed")");
+  EXPECT_EQ(LoadModelFromString(xml, error, sizeof(error)).get(), nullptr);
+  EXPECT_THAT(error, testing::HasSubstr("spans more than 2 trees"));
 }
 
 }  // namespace

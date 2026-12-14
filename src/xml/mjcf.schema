@@ -236,6 +236,12 @@ enum equality : mjtEq {
   distance     = mjEQ_DISTANCE
 }
 
+enum tendonref : mjtTendonRef {
+  mean         = mjTENREF_MEAN
+  first        = mjTENREF_FIRST
+  last         = mjTENREF_LAST
+}
+
 enum texture : mjtTexture {
   "2d"     = mjTEXTURE_2D
   cube     = mjTEXTURE_CUBE
@@ -1374,6 +1380,7 @@ element spatial : mjsTendon {
   solreffriction     : double[1..mjNREF] = {0.02, 1} (field=solref_friction, dim=solref)
   solimpfriction     : double[1..mjNIMP] = {0.9, 0.95, 0.001, 0.5, 2} (field=solimp_friction, dim="1, 1, Q, 1, 1")
   frictionloss       : double (dim=F)
+  tensionref         : enum<tendonref> = mean
   springlength       : double[1..2] = {-1, -1} (reading=custom, dim=Q)  # one value: copied to both
   springyield        : double (dim=Q)
   width              : double = 0.003 (dim=L)
@@ -1392,6 +1399,7 @@ element spatial : mjsTendon {
 # read via the mjs_wrapSite constructor: attributes are arguments
 element spatial_site (xml=site) {
   site               : ref<site> (required)
+  capstan            : double (dim=1)  # capstan friction coefficient at interior site
 }
 
 # read via the mjs_wrapGeom constructor: attributes are arguments
@@ -1399,6 +1407,7 @@ element spatial_geom (xml=geom) {
   geom               : ref<geom> (required)
   sidesite           : ref<site>
   turns              : double (dim=1)  # turns around a spool in qpos0, makes the geom a spool
+  capstan            : double (dim=1)  # capstan friction coefficient at wrapping geom
 }
 
 # read via the mjs_wrapPulley constructor: attributes are arguments
@@ -2297,6 +2306,7 @@ element default_tendon (xml=tendon) {
   solreffriction     : double[1..mjNREF] (dim=solref)
   solimpfriction     : double[1..mjNIMP] (dim="1, 1, Q, 1, 1")
   frictionloss       : double (dim=F)
+  tensionref         : enum<tendonref> = mean
   springlength       : double[1..2] (dim=Q)
   springyield        : double (dim=Q)
   width              : double (dim=L)

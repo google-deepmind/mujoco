@@ -1345,6 +1345,18 @@ When the :ref:`island solver <mjwIsland>` is active, behavior differs from MuJoC
   separately from :func:`mjw.make_constraint <mujoco_warp.make_constraint>` (or :func:`mjw.step <mujoco_warp.step>`)
   fixes whichever solver matches ``Data.island_order`` at capture time.
 
+Capstan friction
+----------------
+
+MuJoCo Warp emits :ref:`capstan friction <CCapstan>` rows as MuJoCo does: a bend with zero exponent :math:`\mu\theta`, a
+tendon whose positive-exponent bends all have zero slip Jacobian, and a sleeping tendon have no rows. The default
+``njmax`` adds ``ncap`` as headroom for bends that are inactive in the data it is sized from, and a tendon whose rows do
+not fit in ``njmax`` is left out whole. Bend exponents are clamped at 16, as in single-precision MuJoCo, instead of 36.
+Capstan friction is not supported with dual :ref:`NoSlip <soNoSlip>` (use
+:ref:`primalnoslip <option-flag-primalnoslip>`). ``efc.state`` also differs on capstan rows: MuJoCo marks every active
+row ``CONE``, while MuJoCo Warp marks all rows of a tendon ``QUADRATIC``, ``CONE`` or ``LINEARNEG`` when all, some or
+none of its bends hold.
+
 Options
 -------
 

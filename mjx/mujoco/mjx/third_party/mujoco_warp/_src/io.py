@@ -144,19 +144,32 @@ def _jtdaj_groups(mjm: mujoco.MjModel, mjd: mujoco.MjData, dof_friction: bool = 
   nrow = np.diff(np.append(adr, nefc))
   if dof_friction:
     return adr, nrow
-  keep = etype[adr] != mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF
+  keep = (etype[adr] != mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF) & (etype[adr] != int(types.ConstraintType.FRICTION_CAPSTAN))
   return adr[keep], nrow[keep]
 
 
 def _dense_J_supports(mjm: mujoco.MjModel, mjd: mujoco.MjData):
   """Each block's rows and the union of their nonzero columns, DOF friction rows included."""
   dense_J = mjd.efc_J.reshape((mjd.nefc, -1))
+  cap_type = int(types.ConstraintType.FRICTION_CAPSTAN)
+  has_cap = _capstan_sizes(mjm)["ncapblock"] > 0
   for start, nrow in zip(*_jtdaj_groups(mjm, mjd, dof_friction=True)):
-    yield start, nrow, np.flatnonzero(np.any(dense_J[start : start + nrow] != 0.0, axis=0))
+    if has_cap and int(mjd.efc_type[start]) == cap_type:
+      tenid = int(mjm.cap_tendonid[int(mjd.efc_id[start])])
+      ta = int(mjm.ten_J_rowadr[tenid])
+      rn = int(mjm.ten_J_rownnz[tenid])
+      yield start, nrow, np.asarray(mjm.ten_J_colind[ta : ta + rn], dtype=np.int32)
+    else:
+      yield start, nrow, np.flatnonzero(np.any(dense_J[start : start + nrow] != 0.0, axis=0))
 
 
 def _dense_J_to_sparse(
-  mjd: mujoco.MjData, supports: list, rownnz: np.ndarray, rowadr: np.ndarray, colind: np.ndarray, J: np.ndarray
+  mjd: mujoco.MjData,
+  supports: list,
+  rownnz: np.ndarray,
+  rowadr: np.ndarray,
+  colind: np.ndarray,
+  J: np.ndarray,
 ):
   """Sparse rows of MuJoCo's dense efc_J; the rows of each JTDAJ block share one support.
 
@@ -768,6 +781,87 @@ def _lowest_common_ancestor(body_parentid: np.ndarray, body1: int, body2: int) -
   return int(body1)
 
 
+def _capstan_sizes(mjm: mujoco.MjModel) -> dict[str, int]:
+  """Returns the capstan friction array sizes, zero for mujoco without capstan friction."""
+  # TODO(team): remove once mujoco >= 4.1.1 is required. Checks the field rather than the version,
+  # since both older and newer 4.1.1.dev* builds sort under 4.1.1.
+  if not hasattr(mjm, "ncap"):
+    return {"ncap": 0, "nJtenslip": 0, "ncapblock": 0}
+  return {"ncap": mjm.ncap, "nJtenslip": mjm.nJtenslip, "ncapblock": int((mjm.tendon_capnum > 0).sum())}
+
+
+def _check_capstan(mjm: mujoco.MjModel):
+  """Raises NotImplementedError for capstan friction features that are not supported."""
+  if mjm.opt.noslip_iterations > 0 and not (mjm.opt.enableflags & types.EnableBit.PRIMALNOSLIP):
+    raise NotImplementedError("dual noslip is not supported with capstan friction, use primalnoslip.")
+
+  for t in np.nonzero(mjm.tendon_capnum > 0)[0]:
+    wrap_type = mjm.wrap_type[mjm.tendon_adr[t] : mjm.tendon_adr[t] + mjm.tendon_num[t]]
+    if (wrap_type == mujoco.mjtWrap.mjWRAP_PULLEY).any():
+      raise NotImplementedError(f"tendon {t}: pulleys are not supported with capstan friction.")
+    wrap_capstan = mjm.wrap_capstan[mjm.tendon_adr[t] : mjm.tendon_adr[t] + mjm.tendon_num[t]]
+    supported_wrap = (
+      (wrap_type == types.WrapType.SITE) | (wrap_type == types.WrapType.SPHERE) | (wrap_type == types.WrapType.CYLINDER)
+    )
+    if ((wrap_capstan > 0) & ~supported_wrap).any():
+      raise NotImplementedError(f"tendon {t}: capstan friction is only supported on sites, spheres, and cylinders.")
+  if (mjm.tendon_capnum > types.MAX_CAPBEND).any():
+    raise NotImplementedError(f"at most {types.MAX_CAPBEND} frictional bends per tendon are supported.")
+
+
+def _capblock_data(
+  mjm: mujoco.MjModel, mjd: mujoco.MjData, njmax: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+  """Returns capblock_efcadr, capblock_num, capblock_beta, capblock_weight of a host mjData.
+
+  capblock_efcadr is -1 and capblock_num is 0 for an inactive block (no rows emitted by MuJoCo).
+  """
+  capblock = np.nonzero(mjm.tendon_capnum > 0)[0]
+  efcadr = np.full(capblock.size, -1, dtype=np.int32)
+  blk_num = np.zeros(capblock.size, dtype=np.int32)
+  beta = np.zeros((capblock.size, types.MAX_CAPBEND))
+  weight = np.zeros((capblock.size, types.MAX_CAPBEND + 1))
+
+  nefc = min(mjd.nefc, njmax)
+  rows = np.flatnonzero(mjd.efc_type[:nefc] == types.ConstraintType.FRICTION_CAPSTAN)
+  row_tendon = mjm.cap_tendonid[mjd.efc_id[rows]]
+
+  for i, t in enumerate(capblock):
+    adr = int(mjm.tendon_capadr[t])
+    num = min(int(mjm.tendon_capnum[t]), types.MAX_CAPBEND)
+    trows = rows[row_tendon == t]
+    n = int(trows.size)
+    if n == 0 or n > num or int(trows[-1] - trows[0] + 1) != n:
+      continue
+    ids = mjd.efc_id[trows]
+    if int(ids[0]) < adr or int(ids[-1]) >= adr + num or (n > 1 and np.any(ids[1:] <= ids[:-1])):
+      continue
+    efcadr[i] = int(trows[0])
+    blk_num[i] = n
+    nnz = int(mjm.ten_J_rownnz[t])
+    any_slip = False
+    for cid in ids:
+      k = int(cid) - adr
+      jslip = mjd.ten_Jslip[mjm.tendon_slipadr[t] + k * nnz : mjm.tendon_slipadr[t] + (k + 1) * nnz]
+      if mjd.cap_beta[cid] > 0 and np.any(jslip != 0):
+        any_slip = True
+        break
+    if any_slip:
+      b = mjd.cap_beta[ids]
+      beta[i, :n] = np.where(b > 0, b, 0.0)
+
+    # group weights from tail weights of the emitted bends, as mj_capstanSolveBlock
+    w = mjd.cap_weight[ids]
+    wgrp = np.zeros(n + 1)
+    wgrp[0] = max(0.0, 1.0 - w[0])
+    wgrp[1:n] = np.maximum(0.0, w[:-1] - w[1:])
+    wgrp[n] = max(0.0, w[n - 1])
+    wsum = wgrp.sum()
+    weight[i, : n + 1] = wgrp / wsum if wsum > mujoco.mjMINVAL else 1.0 / (n + 1)
+
+  return efcadr, blk_num, beta, weight
+
+
 def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) -> types.Model:
   """Creates a model on device.
 
@@ -873,6 +967,10 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
 
   if (mjm.sensor_plugin != -1).any():
     raise NotImplementedError("Sensor plugins not supported.")
+
+  # TODO(team): remove once mujoco >= 4.1.1 is required.
+  if hasattr(mjm, "ncap") and mjm.ncap > 0:
+    _check_capstan(mjm)
 
   # TODO(team): contact sensor linvel and angvel for flex contacts (contact Jacobian)
   contact_dataspec = mjm.sensor_intprm[mjm.sensor_type == mujoco.mjtSensor.mjSENS_CONTACT, 0]
@@ -1015,6 +1113,21 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   # TODO(team): remove once mujoco >= 4.0.2 is required.
   if m.cam_distortion is None:
     m.cam_distortion = np.zeros((mjm.ncam, 8), dtype=np.float32)
+  # TODO(team): remove once mujoco >= 4.1.1 is required.
+  if m.tendon_capadr is None:
+    m.ncap = 0
+    m.nJtenslip = 0
+    m.tendon_tensionref = np.zeros(mjm.ntendon, dtype=np.int32)
+    m.tendon_capadr = np.full(mjm.ntendon, -1, dtype=np.int32)
+    m.tendon_capnum = np.zeros(mjm.ntendon, dtype=np.int32)
+    m.tendon_slipadr = np.full(mjm.ntendon, -1, dtype=np.int32)
+    m.wrap_capstan = np.zeros(mjm.nwrap)
+    m.cap_tendonid = np.zeros(0, dtype=np.int32)
+
+  # capstan blocks: tendons with frictional bends
+  capblock = np.nonzero(np.asarray(m.tendon_capnum) > 0)[0].astype(np.int32)
+  m.ncapblock = capblock.size
+  m.capblock_tendonid = capblock
 
   m.opt = opt
   m.callback = types.Callback()
@@ -2278,7 +2391,9 @@ def _default_njmax(mjm: mujoco.MjModel, mjd: Optional[mujoco.MjData] = None) -> 
   valid_sizes = (2 + (np.arange(19) % 2)) * (2 ** (np.arange(19) // 2 + 3))  # 16, 24, 32, 48, ... 8192
   has_sdf = (mjm.geom_type == mujoco.mjtGeom.mjGEOM_SDF).any()
   has_flex = mjm.nflex > 0
-  njmax = max(mjm.nv * 2.26 * (mjm.nhfield > 0) * 18 + 53, 512 * has_flex, 256 * has_sdf, mjd.nefc if mjd else 0)
+  # headroom for capstan rows of bends that are inactive in mjd
+  ncap = _capstan_sizes(mjm)["ncap"]
+  njmax = max(mjm.nv * 2.26 * (mjm.nhfield > 0) * 18 + 53, 512 * has_flex, 256 * has_sdf, mjd.nefc if mjd else 0) + ncap
   if njmax > valid_sizes[-1]:
     return int(njmax)
   return int(valid_sizes[np.searchsorted(valid_sizes, njmax)])
@@ -2626,6 +2741,10 @@ def _efc_rownnz(mjm: mujoco.MjModel) -> list[tuple[int, int]]:
   for i in range(mjm.ntendon):
     if mjm.tendon_frictionloss[i] > 0:
       rows.append((1, mjm.ten_J_rownnz[i]))
+  if _capstan_sizes(mjm)["ncap"]:
+    for i in range(mjm.ntendon):
+      if mjm.tendon_capnum[i] > 0:
+        rows.append((int(mjm.tendon_capnum[i]), int(mjm.ten_J_rownnz[i])))
 
   # limit constraints (assume all active)
   for i in range(mjm.njnt):
@@ -2966,6 +3085,7 @@ def make_data(
   sizes["nvmax"] = nvmax
   sizes["nvmax_pad"] = _nvmax_pad(nvmax)
   sizes["nflexintcell"] = _get_nflexintcell(mjm)
+  sizes.update(_capstan_sizes(mjm))
   sizes["nflexrodhinge"], sizes["nflexrodedge"] = _get_nflexrod_counts(mjm)
   _, _, flex_interp_assemblable, efm_general_csr, _ = _efm_flex_flags(mjm)
   efm_d = _get_efm_data(mjm, efm_general_csr, flex_interp_assemblable)
@@ -3076,6 +3196,8 @@ def make_data(
     # compact arrays (populated by _allocate_compact_arrays; skip eager allocation)
     **{name: None for name in _COMPACT_DATA_FIELDS},
     **_sleep_arrays(mjm, np.full(mjm.ntree, -(1 + types.MJ_MINAWAKE), dtype=np.int32), nworld),
+    "capblock_efcadr": wp.full((nworld, sizes["ncapblock"]), -1, dtype=int),
+    "capblock_num": wp.zeros((nworld, sizes["ncapblock"]), dtype=int),
   }
   for f in dataclasses.fields(types.Data):
     if f.name in d_kwargs:
@@ -3198,6 +3320,7 @@ def put_data(
   sizes["njmax"] = njmax
   sizes["nvmax"] = nvmax
   sizes["nvmax_pad"] = _nvmax_pad(nvmax)
+  sizes.update(_capstan_sizes(mjm))
   sizes["nflexrodhinge"], sizes["nflexrodedge"] = _get_nflexrod_counts(mjm)
   _, _, flex_interp_assemblable, efm_general_csr, _ = _efm_flex_flags(mjm)
   efm_d = _get_efm_data(mjm, efm_general_csr, flex_interp_assemblable)
@@ -3211,13 +3334,16 @@ def put_data(
   # MuJoCo's dense efc_J loads as sparse rows that keep their block's union support
   supports = list(_dense_J_supports(mjm, mjd)) if is_sparse(mjm) and not mujoco.mj_isSparse(mjm) and mjd.nefc else []
   supports_nnz = sum(nrow * cols.size for _, nrow, cols in supports)
+  loaded_nnz = 0
+  if is_sparse(mjm) and mjd.nefc:
+    loaded_nnz = int(mjd.efc_J_rownnz[: mjd.nefc].sum()) if mujoco.mj_isSparse(mjm) else supports_nnz
   if njmax_nnz is None:
     if is_sparse(mjm):
-      njmax_nnz = max(_default_njmax_nnz(mjm, nconmax, njmax), supports_nnz)
+      njmax_nnz = max(_default_njmax_nnz(mjm, nconmax, njmax), loaded_nnz)
     else:
       njmax_nnz = njmax * mjm.nv
-  elif njmax_nnz < supports_nnz:
-    raise ValueError(f"njmax_nnz {njmax_nnz} is below the {supports_nnz} Jacobian entries of the loaded constraints")
+  elif njmax_nnz < loaded_nnz:
+    raise ValueError(f"njmax_nnz {njmax_nnz} is below the {loaded_nnz} Jacobian entries of the loaded constraints")
 
   # Capture sleep state before mj_kinematics, which resets tree_asleep as a side effect.
   tree_asleep_init = mjd.tree_asleep.copy()
@@ -3362,6 +3488,7 @@ def put_data(
       else wp.zeros((nworld, 0), dtype=float)
     ),
   }
+  capblock = None
   for f in dataclasses.fields(types.Data):
     if f.name in d_kwargs:
       continue
@@ -3387,6 +3514,11 @@ def put_data(
       val = np.zeros(mjm.nactuator, dtype=np.float32)
       if mjd.nefmA > 0 and mjd.efm_as is not None and mjd.efm_aid is not None:
         val[mjd.efm_aid[: mjd.nefmA]] = mjd.efm_as[: mjd.nefmA]
+    elif f.name in ("capblock_efcadr", "capblock_num", "capblock_beta", "capblock_weight"):
+      if sizes["ncapblock"] and capblock is None:
+        capblock_fields = ("capblock_efcadr", "capblock_num", "capblock_beta", "capblock_weight")
+        capblock = dict(zip(capblock_fields, _capblock_data(mjm, mjd, njmax)))
+      val = capblock[f.name] if capblock else None
     d_kwargs[f.name] = _create_array(val, f.type, sizes)
 
   d = types.Data(**d_kwargs)
@@ -3667,6 +3799,11 @@ def get_data_into(
   result.ten_length[:] = d.ten_length.numpy()[world_id]
   if mjm.ntendon > 0:
     result.ten_J[:] = d.ten_J.numpy()[world_id]
+  if _capstan_sizes(mjm)["ncap"]:
+    result.ten_Jslip[:] = d.ten_Jslip.numpy()[world_id]
+    result.cap_beta[:] = d.cap_beta.numpy()[world_id]
+    result.cap_weight[:] = d.cap_weight.numpy()[world_id]
+    result.ten_tref[:] = d.ten_tref.numpy()[world_id]
   result.ten_wrapadr[:] = d.ten_wrapadr.numpy()[world_id]
   result.ten_wrapnum[:] = d.ten_wrapnum.numpy()[world_id]
   result.wrap_obj[:] = d.wrap_obj.numpy()[world_id]
@@ -4006,6 +4143,30 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
         plastic_out[worldid, padr + 0] = lengthspring[0]
         plastic_out[worldid, padr + 1] = lengthspring[1]
 
+  @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
+  def reset_capstan(
+    # Model:
+    nactuator: int,
+    ncapblock: int,
+    # In:
+    reset_in: wp.array[bool],
+    # Data out:
+    actuator_force_out: wp.array2d[float],
+    capblock_efcadr_out: wp.array2d[int],
+    capblock_num_out: wp.array2d[int],
+  ):
+    worldid = wp.tid()
+
+    if wp.static(reset is not None):
+      if not reset_in[worldid]:
+        return
+
+    for i in range(nactuator):
+      actuator_force_out[worldid, i] = 0.0
+    for i in range(ncapblock):
+      capblock_efcadr_out[worldid, i] = -1
+      capblock_num_out[worldid, i] = 0
+
   if reset is None:
     reset_input = wp.ones(d.nworld, dtype=bool)
   elif isinstance(reset, wp.array):
@@ -4145,6 +4306,14 @@ def reset_data(m: types.Model, d: types.Data, reset: Optional[wp.array] = None):
         reset_input,
       ],
       outputs=[d.plastic],
+    )
+
+  if m.ncap > 0:
+    wp.launch(
+      reset_capstan,
+      dim=d.nworld,
+      inputs=[m.nactuator, m.ncapblock, reset_input],
+      outputs=[d.actuator_force, d.capblock_efcadr, d.capblock_num],
     )
 
   if sleep_enabled:

@@ -185,6 +185,14 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="kw_tendonref">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="mean"/>
+      <xs:enumeration value="first"/>
+      <xs:enumeration value="last"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="kw_texture">
     <xs:restriction base="xs:string">
       <xs:enumeration value="2d"/>
@@ -1630,6 +1638,7 @@
     <xs:attribute name="solreffriction" type="double1to2"/>
     <xs:attribute name="solimpfriction" type="double1to5"/>
     <xs:attribute name="frictionloss" type="xs:double"/>
+    <xs:attribute name="tensionref" type="kw_tendonref" default="mean"/>
     <xs:attribute name="springlength" type="double1to2"/>
     <xs:attribute name="springyield" type="xs:double"/>
     <xs:attribute name="width" type="xs:double"/>
@@ -2560,6 +2569,7 @@
     <xs:attribute name="solreffriction" type="double1to2" default="0.02 1"/>
     <xs:attribute name="solimpfriction" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
     <xs:attribute name="frictionloss" type="xs:double"/>
+    <xs:attribute name="tensionref" type="kw_tendonref" default="mean"/>
     <xs:attribute name="springlength" type="double1to2" default="-1 -1">
       <xs:annotation>
         <xs:documentation>one value: copied to both</xs:documentation>
@@ -4133,6 +4143,11 @@
 
   <xs:complexType name="spatial_site">
     <xs:attribute name="site" type="xs:string" use="required"/>
+    <xs:attribute name="capstan" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>capstan friction coefficient at interior site</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
   </xs:complexType>
 
   <xs:complexType name="spatial_geom">
@@ -4141,6 +4156,11 @@
     <xs:attribute name="turns" type="xs:double">
       <xs:annotation>
         <xs:documentation>turns around a spool in qpos0, makes the geom a spool</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="capstan" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>capstan friction coefficient at wrapping geom</xs:documentation>
       </xs:annotation>
     </xs:attribute>
   </xs:complexType>

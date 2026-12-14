@@ -541,6 +541,7 @@ inline constexpr mjXAttr kSpatialAttrs[] = {
   {"solreffriction", mjXAttr::kNum, mjNREF, false, false, false, false, (int)offsetof(mjsTendon, solref_friction)},
   {"solimpfriction", mjXAttr::kNum, mjNIMP, false, false, false, false, (int)offsetof(mjsTendon, solimp_friction)},
   {"frictionloss", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, frictionloss)},
+  {"tensionref", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsTendon, tensionref), tendonref_map, tendonref_sz},
   {"springyield", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, springyield)},
   {"width", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsTendon, width)},
   {"material", mjXAttr::kString, 1, true, false, false, false, (int)offsetof(mjsTendon, material)},

@@ -647,105 +647,136 @@ def _wake_collision_kernel(
     woke_out[0] = 1
 
 
-@wp.kernel
-def _wake_tendon_kernel(
-  # Model:
-  ntree: int,
-  ntendon: int,
-  opt_integrator: int,
-  opt_disableflags: int,
-  body_treeid: wp.array[int],
-  jnt_bodyid: wp.array[int],
-  geom_bodyid: wp.array[int],
-  site_bodyid: wp.array[int],
-  tendon_adr: wp.array[int],
-  tendon_num: wp.array[int],
-  tendon_actuatorid: wp.array[int],
-  tendon_limited: wp.array[int],
-  tendon_range: wp.array2d[wp.vec2],
-  tendon_margin: wp.array2d[float],
-  tendon_stiffness: wp.array2d[float],
-  tendon_stiffnesspoly: wp.array2d[wp.vec2],
-  tendon_damping: wp.array2d[float],
-  tendon_dampingpoly: wp.array2d[wp.vec2],
-  tendon_frictionloss: wp.array2d[float],
-  wrap_type: wp.array[int],
-  wrap_objid: wp.array[int],
-  # Data in:
-  ten_length_in: wp.array2d[float],
-  tree_awake_in: wp.array2d[int],
-  # Data out:
-  tree_asleep_out: wp.array2d[int],
-  # Out:
-  woke_out: wp.array[int],
-):
-  worldid, tenid = wp.tid()
+@cache_kernel
+def _wake_tendon_kernel(has_capstan: bool = False):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    ntree: int,
+    opt_integrator: int,
+    opt_disableflags: int,
+    body_treeid: wp.array[int],
+    jnt_bodyid: wp.array[int],
+    geom_bodyid: wp.array[int],
+    site_bodyid: wp.array[int],
+    tendon_adr: wp.array[int],
+    tendon_num: wp.array[int],
+    tendon_capadr: wp.array[int],
+    tendon_capnum: wp.array[int],
+    tendon_slipadr: wp.array[int],
+    tendon_actuatorid: wp.array[int],
+    tendon_treenum: wp.array[int],
+    tendon_treeid: wp.array[wp.vec2i],
+    ten_J_rownnz: wp.array[int],
+    tendon_limited: wp.array[int],
+    tendon_range: wp.array2d[wp.vec2],
+    tendon_margin: wp.array2d[float],
+    tendon_stiffness: wp.array2d[float],
+    tendon_stiffnesspoly: wp.array2d[wp.vec2],
+    tendon_damping: wp.array2d[float],
+    tendon_dampingpoly: wp.array2d[wp.vec2],
+    tendon_frictionloss: wp.array2d[float],
+    wrap_type: wp.array[int],
+    wrap_objid: wp.array[int],
+    # Data in:
+    ten_Jslip_in: wp.array2d[float],
+    ten_length_in: wp.array2d[float],
+    cap_beta_in: wp.array2d[float],
+    tree_awake_in: wp.array2d[int],
+    # Data out:
+    tree_asleep_out: wp.array2d[int],
+    # Out:
+    woke_out: wp.array[int],
+  ):
+    worldid, tenid = wp.tid()
 
-  adr = tendon_adr[tenid]
-  num = tendon_num[tenid]
+    adr = tendon_adr[tenid]
+    num = tendon_num[tenid]
 
-  # Pass 1: Check if any tree involved in the tendon is awake
-  any_awake = int(0)
-  wakeval = int(K_AWAKE_VAL)
+    # Pass 1: Check if any tree involved in the tendon is awake
+    any_awake = int(0)
+    wakeval = int(K_AWAKE_VAL)
 
-  for i in range(num):
-    idx = adr + i
-    t_type = wrap_type[idx]
-    t_objid = wrap_objid[idx]
-    t = int(-1)
-    if t_type == WrapType.JOINT:
-      t = body_treeid[jnt_bodyid[t_objid]]
-    elif t_type == WrapType.SITE:
-      t = body_treeid[site_bodyid[t_objid]]
-    elif t_type == WrapType.SPHERE or t_type == WrapType.CYLINDER or t_type == WrapType.SPOOL:
-      t = body_treeid[geom_bodyid[t_objid]]
+    for i in range(num):
+      idx = adr + i
+      t_type = wrap_type[idx]
+      t_objid = wrap_objid[idx]
+      t = int(-1)
+      if t_type == WrapType.JOINT:
+        t = body_treeid[jnt_bodyid[t_objid]]
+      elif t_type == WrapType.SITE:
+        t = body_treeid[site_bodyid[t_objid]]
+      elif t_type == WrapType.SPHERE or t_type == WrapType.CYLINDER or t_type == WrapType.SPOOL:
+        t = body_treeid[geom_bodyid[t_objid]]
 
-    if t >= 0:
-      if tree_awake_in[worldid, t] == 1:
-        any_awake = 1
-        val = tree_asleep_out[worldid, t]
-        if val < wakeval:
-          wakeval = val
+      if t >= 0:
+        if tree_awake_in[worldid, t] == 1:
+          any_awake = 1
+          val = tree_asleep_out[worldid, t]
+          if val < wakeval:
+            wakeval = val
 
-  # Pass 2: Wake sleeping trees if limit, frictionloss, or discrete metric is active
-  if any_awake == 1:
-    has_limit = (
-      not (opt_disableflags & DisableBit.CONSTRAINT)
-      and not (opt_disableflags & DisableBit.LIMIT)
-      and _tendon_limit_active(tendon_limited, tendon_range, tendon_margin, ten_length_in, worldid, tenid)
-    )
-    has_friction = (
-      not (opt_disableflags & DisableBit.CONSTRAINT)
-      and not (opt_disableflags & DisableBit.FRICTIONLOSS)
-      and tendon_frictionloss[worldid % tendon_frictionloss.shape[0], tenid] > 0.0
-    )
-    is_metric = opt_integrator == IntegratorType.DISCRETE and support.eff_tendon_possible(
-      opt_disableflags,
-      tendon_actuatorid,
-      tendon_stiffness,
-      tendon_stiffnesspoly,
-      tendon_damping,
-      tendon_dampingpoly,
-      worldid,
-      tenid,
-    )
-    if has_limit or has_friction or is_metric:
-      for i in range(num):
-        idx = adr + i
-        t_type = wrap_type[idx]
-        t_objid = wrap_objid[idx]
-        t = int(-1)
-        if t_type == WrapType.JOINT:
-          t = body_treeid[jnt_bodyid[t_objid]]
-        elif t_type == WrapType.SITE:
-          t = body_treeid[site_bodyid[t_objid]]
-        elif t_type == WrapType.SPHERE or t_type == WrapType.CYLINDER or t_type == WrapType.SPOOL:
-          t = body_treeid[geom_bodyid[t_objid]]
+    # Pass 2: Wake sleeping trees if limit, frictionloss, capstan, or discrete metric is active
+    if any_awake == 1:
+      has_limit = (
+        not (opt_disableflags & DisableBit.CONSTRAINT)
+        and not (opt_disableflags & DisableBit.LIMIT)
+        and _tendon_limit_active(tendon_limited, tendon_range, tendon_margin, ten_length_in, worldid, tenid)
+      )
+      has_capstan_active = bool(False)
+      if wp.static(has_capstan):
+        # Match C mj_wakeTendon (engine_sleep.c): gate capstan wake on two-tree tendons with
+        # opposite awake states (models with treenum > 2 mark all trees AUTO_NEVER in mj_setConst).
+        if (
+          tendon_treenum[tenid] == 2
+          and not (opt_disableflags & DisableBit.CONSTRAINT)
+          and not (opt_disableflags & DisableBit.FRICTIONLOSS)
+          and tendon_capnum[tenid] > 0
+        ):
+          tid = tendon_treeid[tenid]
+          if tree_awake_in[worldid, tid[0]] != tree_awake_in[worldid, tid[1]]:
+            capadr = tendon_capadr[tenid]
+            capnum = tendon_capnum[tenid]
+            slipadr = tendon_slipadr[tenid]
+            nnz = ten_J_rownnz[tenid]
+            for b in range(capnum):
+              if support.capstan_bend_active(ten_Jslip_in, cap_beta_in, worldid, capadr, slipadr, nnz, b):
+                has_capstan_active = True
+                break
+      has_friction = (
+        not (opt_disableflags & DisableBit.CONSTRAINT)
+        and not (opt_disableflags & DisableBit.FRICTIONLOSS)
+        and (tendon_frictionloss[worldid % tendon_frictionloss.shape[0], tenid] > 0.0 or has_capstan_active)
+      )
+      is_metric = opt_integrator == IntegratorType.DISCRETE and support.eff_tendon_possible(
+        opt_disableflags,
+        tendon_actuatorid,
+        tendon_stiffness,
+        tendon_stiffnesspoly,
+        tendon_damping,
+        tendon_dampingpoly,
+        worldid,
+        tenid,
+      )
+      if has_limit or has_friction or is_metric:
+        for i in range(num):
+          idx = adr + i
+          t_type = wrap_type[idx]
+          t_objid = wrap_objid[idx]
+          t = int(-1)
+          if t_type == WrapType.JOINT:
+            t = body_treeid[jnt_bodyid[t_objid]]
+          elif t_type == WrapType.SITE:
+            t = body_treeid[site_bodyid[t_objid]]
+          elif t_type == WrapType.SPHERE or t_type == WrapType.CYLINDER or t_type == WrapType.SPOOL:
+            t = body_treeid[geom_bodyid[t_objid]]
 
-        if t >= 0:
-          if tree_awake_in[worldid, t] == 0:
-            if _wake_tree(ntree, worldid, t, wakeval, tree_asleep_out) > 0:
-              woke_out[0] = 1
+          if t >= 0:
+            if tree_awake_in[worldid, t] == 0:
+              if _wake_tree(ntree, worldid, t, wakeval, tree_asleep_out) > 0:
+                woke_out[0] = 1
+
+  return kernel
 
 
 @wp.func
@@ -1152,11 +1183,10 @@ def wake_tendon(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
   if woke is None:
     woke = wp.empty(1, dtype=int)
   wp.launch(
-    _wake_tendon_kernel,
+    _wake_tendon_kernel(bool(m.ncap)),
     dim=(d.nworld, m.ntendon),
     inputs=[
       m.ntree,
-      m.ntendon,
       m.opt.integrator,
       m.opt.disableflags,
       m.body_treeid,
@@ -1165,7 +1195,13 @@ def wake_tendon(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
       m.site_bodyid,
       m.tendon_adr,
       m.tendon_num,
+      m.tendon_capadr,
+      m.tendon_capnum,
+      m.tendon_slipadr,
       m.tendon_actuatorid,
+      m.tendon_treenum,
+      m.tendon_treeid,
+      m.ten_J_rownnz,
       m.tendon_limited,
       m.tendon_range,
       m.tendon_margin,
@@ -1176,7 +1212,9 @@ def wake_tendon(m: types.Model, d: types.Data, woke: Optional[wp.array] = None):
       m.tendon_frictionloss,
       m.wrap_type,
       m.wrap_objid,
+      d.ten_Jslip,
       d.ten_length,
+      d.cap_beta,
       d.tree_awake,
     ],
     outputs=[d.tree_asleep, woke],

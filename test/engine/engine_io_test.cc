@@ -2628,6 +2628,83 @@ TEST_F(ValidateReferencesTest, RodPlasticBending) {
   EXPECT_INVALID(flex_bending[adr], 1 << 28, "rod hinge count");
 }
 
+TEST_F(ValidateReferencesTest, CapstanValidation) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body pos="-0.6 0 0">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom name="spool" type="cylinder" size="0.1 0.1" euler="90 0 0"/>
+        <site name="anchor" pos="0 0 0.1"/>
+      </body>
+      <geom name="idler" type="cylinder" pos="0 0 0.2" size="0.08 0.1"
+            euler="90 0 0"/>
+      <site name="idler_side" pos="0 0 0.35"/>
+      <site name="peg" pos="0.5 0 0.2"/>
+      <body pos="1 0 0">
+        <joint name="j" type="slide" axis="0 0 -1"/>
+        <geom size="0.05"/>
+        <site name="end"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="10">
+        <site site="anchor"/>
+        <geom geom="spool" turns="1"/>
+        <geom geom="idler" sidesite="idler_side" capstan="0.3"/>
+        <site site="peg" capstan="0.4"/>
+        <site site="end"/>
+      </spatial>
+      <fixed>
+        <joint joint="j" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>)";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->wrap_type[1], mjWRAP_SPOOL);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  EXPECT_INVALID(tendon_tensionref[0], 99, "tendon_tensionref");
+  EXPECT_INVALID(wrap_capstan[3], -0.1, "out of bounds");
+  EXPECT_INVALID(wrap_capstan[0], 0.1, "unsupported wrap object");  // endpoint
+  EXPECT_INVALID(wrap_capstan[1], 0.2, "unsupported wrap object");  // spool
+  EXPECT_INVALID(tendon_capnum[0], 9, "out of bounds");
+  EXPECT_INVALID(tendon_capnum[0], 1, "exceeds tendon_capnum");
+  EXPECT_INVALID(tendon_capadr[0], 5, "tendon_capadr");
+  EXPECT_INVALID(tendon_capadr[0], std::numeric_limits<int>::max(),
+                 "tendon_capadr");
+  EXPECT_INVALID(tendon_slipadr[0], model->nJtenslip + 1, "tendon_slipadr");
+  EXPECT_INVALID(cap_tendonid[0], -1, "cap_tendonid");
+  EXPECT_INVALID(cap_tendonid[0], 5, "cap_tendonid");
+
+  // unreferenced slots (sum(tendon_capnum) < ncap) rejected on validate & load
+  MockWarningHandler warning_handler;
+  warning_handler.ExpectWarnings();
+  model->wrap_capstan[2] = model->wrap_capstan[3] = 0;
+  model->tendon_capnum[0] = 0;
+  model->tendon_capadr[0] = model->tendon_slipadr[0] = -1;
+  auto check_bad_mjb = [&](int cap_tid, const char* substr) {
+    model->cap_tendonid[0] = cap_tid;
+    EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr(substr));
+    std::vector<char> mjb(mj_sizeModel(model.get()));
+    mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+    EXPECT_THAT(MjModelPtr(mj_loadModelBuffer(mjb.data(), mjb.size())).get(),
+                IsNull());
+  };
+  check_bad_mjb(-1, "cap_tendonid");
+  check_bad_mjb(5, "cap_tendonid");
+  check_bad_mjb(0, "ncap");
+
+  // reassign capstan slots to fixed tendon
+  model->tendon_capnum[1] = 2;
+  model->tendon_capadr[1] = model->tendon_slipadr[1] = 0;
+  model->cap_tendonid[0] = model->cap_tendonid[1] = 1;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("spatial"));
+}
+
 #undef EXPECT_INVALID
 
 TEST_F(ValidateReferencesTest, HistoryAndMoment) {
@@ -3167,6 +3244,70 @@ TEST_F(EngineIoTest, StackBytesAvailableThreadSafeAndClamped) {
   };
   mju_dispatchPool(model.get(), data.get(), task, nullptr, 32);
   EXPECT_EQ(data->pstack, orig_pstack);
+}
+
+TEST_F(EngineIoTest, CapstanMjbRoundTripAfterZeroing) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 -10"/>
+    <worldbody>
+      <body pos="-0.6 0 0">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom name="spool" type="cylinder" size="0.1 0.1" euler="90 0 0"/>
+        <site name="anchor" pos="0 0 0.1"/>
+      </body>
+      <geom name="idler" type="cylinder" pos="0 0 0.2" size="0.08 0.1"
+            euler="90 0 0"/>
+      <site name="idler_side" pos="0 0 0.35"/>
+      <site name="mid" pos="0.5 0 0.25"/>
+      <geom name="sph" type="sphere" pos="0.8 0 0.2" size="0.08"/>
+      <site name="sph_side" pos="0.8 0 0.35"/>
+      <body pos="1.2 0 0">
+        <joint type="slide" axis="0 0 -1"/>
+        <geom size="0.05" mass="1"/>
+        <site name="end"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial stiffness="200" springlength="1.5">
+        <site site="anchor"/>
+        <geom geom="spool" turns="1"/>
+        <geom geom="idler" sidesite="idler_side" capstan="0.3"/>
+        <site site="mid" capstan="0.35"/>
+        <geom geom="sph" sidesite="sph_side" capstan="0.4"/>
+        <site site="end"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+
+  std::array<char, 1024> error;
+  MjModelPtr model = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(model.get(), NotNull()) << error.data();
+  ASSERT_EQ(model->tendon_capnum[0], 3);
+
+  auto check_roundtrip = [&](int expected_nf) {
+    std::vector<char> mjb(mj_sizeModel(model.get()));
+    mj_saveModel(model.get(), nullptr, mjb.data(), mjb.size());
+    MjModelPtr loaded(mj_loadModelBuffer(mjb.data(), mjb.size()));
+    ASSERT_THAT(loaded.get(), NotNull());
+    EXPECT_EQ(loaded->tendon_capnum[0], 3);
+    for (int w = 0; w < model->nwrap; w++) {
+      EXPECT_EQ(loaded->wrap_capstan[w], model->wrap_capstan[w]);
+    }
+    MjDataPtr d_orig = MakeData(model), d_load = MakeData(loaded);
+    mj_forward(model.get(), d_orig.get());
+    mj_forward(loaded.get(), d_load.get());
+    EXPECT_EQ(d_load->nf, expected_nf);
+    for (int i = 0; i < model->nv; i++) {
+      EXPECT_EQ(d_load->qacc[i], d_orig->qacc[i]);
+    }
+  };
+
+  model->wrap_capstan[2] = 0;  // zero geom bend
+  check_roundtrip(2);
+  model->wrap_capstan[3] = 0;  // zero site bend
+  model->wrap_capstan[4] = 0;  // zero remaining sphere bend
+  check_roundtrip(0);
 }
 
 }  // namespace

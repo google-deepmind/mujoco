@@ -479,6 +479,7 @@
     X   ( double,        springyield,     1         ) \
     XVEC( double,        damping,         mjNPOLY+1 ) \
     X   ( double,        frictionloss,    1         ) \
+    X   ( mjtTendonRef,  tensionref,      1         ) \
     XVEC( mjtNum,        solref_friction, mjNREF    ) \
     XVEC( mjtNum,        solimp_friction, mjNIMP    ) \
     X   ( double,        armature,        1         ) \
@@ -503,6 +504,7 @@
     X( mjsElement*, element, 1 ) \
     X( mjtWrap,     type,    1 ) \
     X( double,      turns,   1 ) \
+    X( double,      capstan, 1 ) \
     X( mjString*,   info,    1 )
 
 
