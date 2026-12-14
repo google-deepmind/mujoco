@@ -1871,7 +1871,7 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
 
       // parse the child
       std::array<char, 1024> error;
-      auto                   filename = modelfiledir_ + ReadAttrFile(elem, "file", vfs).value();
+      FilePath filename = ReadAttrFilePath(elem, "file", vfs, modelfiledir_);
 
       mjSpec* child =
           mj_parse(filename.c_str(), content_type.c_str(), vfs, error.data(), error.size());

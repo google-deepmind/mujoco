@@ -142,6 +142,12 @@ class mjXUtil {
       const mujoco::user::FilePath& dir      = mujoco::user::FilePath(),
       bool                          required = false);
 
+  // Return the loadable path for a required attribute, including the chosen
+  // model or include directory.
+  static mujoco::user::FilePath ReadAttrFilePath(
+      tinyxml2::XMLElement* elem, const char* attr, const mjVFS* vfs,
+      const mujoco::user::FilePath& dir);
+
   // if attribute is present, return numerical value of attribute
   template <typename T>
   static std::optional<T> ReadAttrNum(tinyxml2::XMLElement* elem,
