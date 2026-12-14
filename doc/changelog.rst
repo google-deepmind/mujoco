@@ -254,6 +254,9 @@ OpenUSD
 - Added :doc:`mjcPhysics <OpenUSD/mjcPhysics>` ``MjcCameraAPI`` (resolution, output types, tracking, IPD, projection
   override, distortion; :commit:`19174080`) and updated the USD decoder to import ``UsdGeomCamera`` prims with aperture
   offsets and ``MjcCameraAPI`` attributes (:commit:`c7bcb9d5`).
+- The USD decoder and the MJCF to USD conversion use the C++ schema classes and tokens of the
+  `Newton USD schemas <https://github.com/newton-physics/newton-usd-schemas>`__ instead of private copies of their
+  tokens, and MuJoCo registers the matching Newton schemas instead of v0.4.0.
 - ``LayerSink`` now preserves authored body scales via ``xformOp:scale:mujoco`` and handles non-uniformly scaled or
   sheared ancestors via ``xformOp:transform:mujocoParentInv`` (previously dropped body scales and sheared rotating
   bodies).

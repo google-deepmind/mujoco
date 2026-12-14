@@ -44,7 +44,14 @@
 #include <mujoco/mujoco.h>
 #include "kinematic_tree.h"
 #include "material_parsing.h"
-#include "newton_tokens.h"
+#include "newton_usd_schemas/articulationRootAPI.h"
+#include "newton_usd_schemas/collisionAPI.h"
+#include "newton_usd_schemas/jointAPI.h"
+#include "newton_usd_schemas/massAPI.h"
+#include "newton_usd_schemas/materialAPI.h"
+#include "newton_usd_schemas/meshCollisionAPI.h"
+#include "newton_usd_schemas/mimicAPI.h"
+#include "newton_usd_schemas/sceneAPI.h"
 #include <pxr/base/gf/declare.h>
 #include <pxr/base/gf/camera.h>
 #include <pxr/base/gf/matrix4d.h>
@@ -92,7 +99,6 @@
 #include <pxr/usd/usdShade/material.h>
 #include <pxr/usd/usdShade/materialBindingAPI.h>
 
-using mujoco::NewtonTokens;
 using mujoco::usd::SetUsdPrimPathUserValue;
 using pxr::MjcPhysicsTokens;
 using pxr::TfToken;
@@ -496,21 +502,21 @@ void ParseUsdPhysicsScene(mjSpec* spec,
   // Parse Newton scene attributes if present (works for Newton-only files)
   pxr::UsdPrim scene_prim = physics_scene.GetPrim();
   auto newton_iterations =
-      scene_prim.GetAttribute(NewtonTokens->newtonMaxSolverIterations);
+      pxr::NewtonPhysicsSceneAPI(scene_prim).GetMaxSolverIterationsAttr();
   if (newton_iterations && newton_iterations.HasAuthoredValue()) {
     int val;
     newton_iterations.Get(&val);
     if (val >= 0) spec->option.iterations = val;
   }
   auto newton_timesteps =
-      scene_prim.GetAttribute(NewtonTokens->newtonTimeStepsPerSecond);
+      pxr::NewtonPhysicsSceneAPI(scene_prim).GetTimeStepsPerSecondAttr();
   if (newton_timesteps && newton_timesteps.HasAuthoredValue()) {
     int val;
     newton_timesteps.Get(&val);
     if (val > 0) spec->option.timestep = 1.0 / val;
   }
   auto newton_gravity =
-      scene_prim.GetAttribute(NewtonTokens->newtonGravityEnabled);
+      pxr::NewtonPhysicsSceneAPI(scene_prim).GetGravityEnabledAttr();
   if (newton_gravity && newton_gravity.HasAuthoredValue()) {
     bool enabled;
     newton_gravity.Get(&enabled);
@@ -950,7 +956,7 @@ void ParseUsdPhysicsMassAPIForBody(mjsBody* body,
   }
 
   auto newton_inertia_attr =
-      mass_api.GetPrim().GetAttribute(NewtonTokens->newtonInertia);
+      pxr::NewtonPhysicsMassAPI(mass_api.GetPrim()).GetInertiaAttr();
   if (newton_inertia_attr && newton_inertia_attr.HasAuthoredValue()) {
     pxr::VtDoubleArray inertia;
     newton_inertia_attr.Get(&inertia);
@@ -988,7 +994,7 @@ void ParseNewtonMassAPIForGeom(mjsGeom* geom, const pxr::UsdPrim& prim) {
   auto shell_inertia_attr =
       prim.GetAttribute(MjcPhysicsTokens->mjcShellinertia);
   auto newton_mass_model_attr =
-      prim.GetAttribute(NewtonTokens->newtonMassModel);
+      pxr::NewtonPhysicsMassAPI(prim).GetMassModelAttr();
 
   bool shell_inertia_authored =
       shell_inertia_attr && shell_inertia_attr.HasAuthoredValue();
@@ -1090,8 +1096,9 @@ void ParseMjcPhysicsCollisionAPI(
   // margin, gap
   if (!mjc_margin_authored || !mjc_gap_authored) {
     pxr::UsdPrim prim = collision_api.GetPrim();
-    auto newton_margin = prim.GetAttribute(NewtonTokens->newtonContactMargin);
-    auto newton_gap = prim.GetAttribute(NewtonTokens->newtonContactGap);
+    auto newton_margin =
+        pxr::NewtonPhysicsCollisionAPI(prim).GetContactMarginAttr();
+    auto newton_gap = pxr::NewtonPhysicsCollisionAPI(prim).GetContactGapAttr();
     float n_margin = 0, n_gap = 0;
     bool has_newton_margin = newton_margin && newton_margin.HasAuthoredValue();
     bool has_newton_gap = newton_gap && newton_gap.HasAuthoredValue();
@@ -1110,7 +1117,8 @@ void ParseMjcPhysicsMeshCollisionAPI(
     mjsMesh* mesh, const pxr::MjcPhysicsMeshCollisionAPI& mesh_collision_api) {
   auto inertia_attr = mesh_collision_api.GetInertiaAttr();
   auto newton_mass_model_attr =
-      mesh_collision_api.GetPrim().GetAttribute(NewtonTokens->newtonMassModel);
+      pxr::NewtonPhysicsMassAPI(mesh_collision_api.GetPrim())
+          .GetMassModelAttr();
 
   bool inertia_authored = inertia_attr.HasAuthoredValue();
   bool newton_mass_model_authored =
@@ -1161,8 +1169,9 @@ void ParseMjcPhysicsMeshCollisionAPI(
   }
 
   auto maxhullvert_attr = mesh_collision_api.GetMaxHullVertAttr();
-  auto newton_maxhull = mesh_collision_api.GetPrim().GetAttribute(
-      NewtonTokens->newtonMaxHullVertices);
+  auto newton_maxhull =
+      pxr::NewtonPhysicsMeshCollisionAPI(mesh_collision_api.GetPrim())
+          .GetMaxHullVerticesAttr();
   if (maxhullvert_attr.HasAuthoredValue()) {
     maxhullvert_attr.Get(&mesh->maxhullvert);
     if (!newton_maxhull || !newton_maxhull.HasAuthoredValue()) {
@@ -1862,11 +1871,11 @@ void ParseMjcPhysicsJointAPI(mjsJoint* mj_joint,
       joint_api.GetPrim().GetAttribute(MjcPhysicsTokens->mjcFrictionloss);
 
   auto newton_armature_attr =
-      joint_api.GetPrim().GetAttribute(NewtonTokens->newtonArmature);
+      pxr::NewtonPhysicsJointAPI(joint_api.GetPrim()).GetArmatureAttr();
   auto newton_damping_attr =
-      joint_api.GetPrim().GetAttribute(NewtonTokens->newtonDamping);
+      pxr::NewtonPhysicsJointAPI(joint_api.GetPrim()).GetDampingAttr();
   auto newton_friction_attr =
-      joint_api.GetPrim().GetAttribute(NewtonTokens->newtonFriction);
+      pxr::NewtonPhysicsJointAPI(joint_api.GetPrim()).GetFrictionAttr();
 
   bool mjc_armature_authored =
       mjc_armature_attr && mjc_armature_attr.HasAuthoredValue();
@@ -1962,7 +1971,7 @@ void ParseMjcPhysicsMaterialAPI(
   // mjc takes precedence for backwards compatibility.
   auto mjc_torsional = material_api.GetTorsionalFrictionAttr();
   auto newton_torsional =
-      material_prim.GetAttribute(NewtonTokens->newtonTorsionalFriction);
+      pxr::NewtonPhysicsMaterialAPI(material_prim).GetTorsionalFrictionAttr();
   if (mjc_torsional.HasAuthoredValue()) {
     mjc_torsional.Get(&geom->friction[1]);
     if (!newton_torsional || !newton_torsional.HasAuthoredValue()) {
@@ -1980,7 +1989,7 @@ void ParseMjcPhysicsMaterialAPI(
   // Rolling friction: same deprecation/fallback pattern.
   auto mjc_rolling = material_api.GetRollingFrictionAttr();
   auto newton_rolling =
-      material_prim.GetAttribute(NewtonTokens->newtonRollingFriction);
+      pxr::NewtonPhysicsMaterialAPI(material_prim).GetRollingFrictionAttr();
   if (mjc_rolling.HasAuthoredValue()) {
     mjc_rolling.Get(&geom->friction[2]);
     if (!newton_rolling || !newton_rolling.HasAuthoredValue()) {
@@ -1997,7 +2006,7 @@ void ParseMjcPhysicsMaterialAPI(
 
   // Contact adhesion: newton:contactAdhesion -> geom->adhesion
   auto newton_adhesion =
-      material_prim.GetAttribute(NewtonTokens->newtonContactAdhesion);
+      pxr::NewtonPhysicsMaterialAPI(material_prim).GetContactAdhesionAttr();
   if (newton_adhesion && newton_adhesion.HasAuthoredValue()) {
     float val;
     newton_adhesion.Get(&val);
@@ -2055,8 +2064,8 @@ mjsGeom* ParseUsdGeomGprim(mjSpec* spec, const pxr::UsdPrim& gprim,
     mjsMesh* mesh = ParseUsdMesh(spec, gprim, geom, caches.xform_cache);
     if (mesh != nullptr &&
         (gprim.HasAPI<pxr::MjcPhysicsMeshCollisionAPI>() ||
-         gprim.HasAPI(NewtonTokens->NewtonMeshCollisionAPI) ||
-         gprim.HasAPI(NewtonTokens->NewtonMassAPI))) {
+         gprim.HasAPI<pxr::NewtonPhysicsMeshCollisionAPI>() ||
+         gprim.HasAPI<pxr::NewtonPhysicsMassAPI>())) {
       ParseMjcPhysicsMeshCollisionAPI(mesh,
                                       pxr::MjcPhysicsMeshCollisionAPI(gprim));
     }
@@ -2137,7 +2146,7 @@ void ParseUsdPhysicsCollider(mjSpec* spec,
     pxr::UsdPrim bound_material_prim = bound_material.GetPrim();
     if (bound_material_prim.HasAPI<pxr::UsdPhysicsMaterialAPI>() ||
         bound_material_prim.HasAPI<pxr::MjcPhysicsMaterialAPI>() ||
-        bound_material_prim.HasAPI(NewtonTokens->NewtonMaterialAPI)) {
+        bound_material_prim.HasAPI<pxr::NewtonPhysicsMaterialAPI>()) {
       ParseUsdPhysicsMaterialAPI(
           geom, pxr::UsdPhysicsMaterialAPI(bound_material_prim));
       ParseMjcPhysicsMaterialAPI(
@@ -2177,8 +2186,8 @@ void ParseUsdPhysicsCollider(mjSpec* spec,
   if (!MaybeParseGeomPrimitive(prim, geom, caches.xform_cache)) {
     mjsMesh* mesh = ParseUsdMesh(spec, prim, geom, caches.xform_cache);
     if (mesh != nullptr && (prim.HasAPI<pxr::MjcPhysicsMeshCollisionAPI>() ||
-                            prim.HasAPI(NewtonTokens->NewtonMeshCollisionAPI) ||
-                            prim.HasAPI(NewtonTokens->NewtonMassAPI))) {
+                            prim.HasAPI<pxr::NewtonPhysicsMeshCollisionAPI>() ||
+                            prim.HasAPI<pxr::NewtonPhysicsMassAPI>())) {
       ParseMjcPhysicsMeshCollisionAPI(mesh,
                                       pxr::MjcPhysicsMeshCollisionAPI(prim));
     }
@@ -2190,8 +2199,8 @@ void ParseJointEnabled(mjsEquality* eq, const pxr::UsdPhysicsJoint& joint) {
   if (eq->type == mjEQ_JOINT) {
     // Mimic activation is independent of the follower joint's enabled state.
     // An unauthored mimic flag uses the schema default of true.
-    joint.GetPrim()
-        .GetAttribute(NewtonTokens->newtonMimicEnabled)
+    pxr::NewtonPhysicsMimicAPI(joint.GetPrim())
+        .GetMimicEnabledAttr()
         .Get(&jointEnabled);
   } else {
     joint.GetJointEnabledAttr().Get(&jointEnabled);
@@ -2237,7 +2246,7 @@ void ParseMjcEqualityAPISolverParams(
 
 void ParseConstraint(mjSpec* spec, const pxr::UsdPrim& prim, mjsBody* body,
                      pxr::UsdGeomXformCache& xform_cache) {
-  if (prim.HasAPI(NewtonTokens->NewtonMimicAPI) ||
+  if (prim.HasAPI<pxr::NewtonPhysicsMimicAPI>() ||
       prim.HasAPI<pxr::MjcPhysicsEqualityJointAPI>()) {
     pxr::MjcPhysicsEqualityJointAPI eq_joint_api(prim);
     mjsEquality* eq = mjs_addEquality(spec, nullptr);
@@ -2252,7 +2261,7 @@ void ParseConstraint(mjSpec* spec, const pxr::UsdPrim& prim, mjsBody* body,
     // Authored MJC aliases take precedence over Newton properties, as for
     // joint parameters. Schema defaults are not authored overrides.
     auto mjc_target = prim.GetRelationship(MjcPhysicsTokens->mjcTarget);
-    auto newton_target = prim.GetRelationship(NewtonTokens->newtonMimicJoint);
+    auto newton_target = pxr::NewtonPhysicsMimicAPI(prim).GetMimicJointRel();
     pxr::SdfPathVector targets;
     if (mjc_target && mjc_target.HasAuthoredTargets()) {
       // An explicitly empty target also wins: it constrains joint1 to a
@@ -2271,8 +2280,8 @@ void ParseConstraint(mjSpec* spec, const pxr::UsdPrim& prim, mjsBody* body,
 
     auto mjc_coef0 = eq_joint_api.GetCoef0Attr();
     auto mjc_coef1 = eq_joint_api.GetCoef1Attr();
-    auto newton_coef0 = prim.GetAttribute(NewtonTokens->newtonMimicCoef0);
-    auto newton_coef1 = prim.GetAttribute(NewtonTokens->newtonMimicCoef1);
+    auto newton_coef0 = pxr::NewtonPhysicsMimicAPI(prim).GetMimicCoef0Attr();
+    auto newton_coef1 = pxr::NewtonPhysicsMimicAPI(prim).GetMimicCoef1Attr();
     if (mjc_coef0 && mjc_coef0.HasAuthoredValue()) {
       mjc_coef0.Get(&eq->data[0]);
       mju_warning(
@@ -2610,7 +2619,7 @@ void ParseUsdPhysicsJoint(mjSpec* spec, const pxr::UsdPrim& prim, mjsBody* body,
   }
 
   if (prim.HasAPI<pxr::MjcPhysicsJointAPI>() ||
-      prim.HasAPI(NewtonTokens->NewtonJointAPI)) {
+      prim.HasAPI<pxr::NewtonPhysicsJointAPI>()) {
     ParseMjcPhysicsJointAPI(mj_joint, pxr::MjcPhysicsJointAPI(prim));
   }
 }
@@ -2924,7 +2933,7 @@ void ParseUsdFilteredPairsAPI(mjSpec* spec, const pxr::UsdPrim& prim) {
 
 void ParseNewtonArticulationRootAPI(mjSpec* spec, const pxr::UsdPrim& prim) {
   auto add_mobility_attr =
-      prim.GetAttribute(NewtonTokens->newtonJointsAddMobility);
+      pxr::NewtonPhysicsArticulationRootAPI(prim).GetJointsAddMobilityAttr();
   if (add_mobility_attr && add_mobility_attr.HasAuthoredValue()) {
     bool add_mobility;
     add_mobility_attr.Get(&add_mobility);
@@ -2951,7 +2960,7 @@ mjsBody* ParseUsdPhysicsRigidbody(
     ParseUsdPhysicsMassAPIForBody(body, pxr::UsdPhysicsMassAPI(prim));
   }
 
-  if (prim.HasAPI(NewtonTokens->NewtonArticulationRootAPI)) {
+  if (prim.HasAPI<pxr::NewtonPhysicsArticulationRootAPI>()) {
     ParseNewtonArticulationRootAPI(spec, prim);
   }
 

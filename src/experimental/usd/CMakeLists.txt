@@ -278,7 +278,7 @@ target_link_libraries(${MJCF_PLUGIN_TARGET_NAME} PRIVATE
 function(install_newton_usd_plugin install_base_dir)
   include(FetchContent)
 
-  set(NEWTON_USD_SCHEMAS_TAG v0.4.0)
+  set(NEWTON_USD_SCHEMAS_TAG akaufman/binaryless-schema)
   set(NEWTON_TARBALL_PATH
       "${MUJOCO_CMAKE_DEP_CACHE}/newton-usd-schemas-${NEWTON_USD_SCHEMAS_TAG}.tar.gz"
   )
@@ -296,7 +296,7 @@ function(install_newton_usd_plugin install_base_dir)
   else()
     FetchContent_Declare(
       newton-usd-schemas
-      GIT_REPOSITORY https://github.com/newton-physics/newton-usd-schemas.git
+      GIT_REPOSITORY https://github.com/andrewkaufman/newton-usd-schemas.git
       GIT_TAG ${NEWTON_USD_SCHEMAS_TAG}
       GIT_SHALLOW TRUE
       UPDATE_DISCONNECTED TRUE
@@ -313,10 +313,11 @@ function(install_newton_usd_plugin install_base_dir)
     endif()
   endif()
 
-  set(NEWTON_USD_DIR "${newton-usd-schemas_SOURCE_DIR}/newton_usd_schemas")
+  set(NEWTON_USD_DIR "${newton-usd-schemas_SOURCE_DIR}/newton_usd_schemas/resources")
   if(NOT EXISTS "${NEWTON_USD_DIR}")
-    message(FATAL_ERROR "newton_usd_schemas directory not found in fetched repository")
+    message(FATAL_ERROR "newton_usd_schemas/resources directory not found in fetched repository")
   endif()
+  set(NEWTON_USD_SCHEMAS_INCLUDE_DIR "${newton-usd-schemas_SOURCE_DIR}/include" CACHE INTERNAL "")
 
   set(NEWTON_BUILD_DIR "${CMAKE_BINARY_DIR}/${install_base_dir}/newton")
   file(MAKE_DIRECTORY "${NEWTON_BUILD_DIR}")
@@ -373,6 +374,7 @@ install(FILES
 install_newton_usd_plugin(
   ${MJ_USD_INSTALL_DIR_LIB}
 )
+target_include_directories(mujoco_usd PRIVATE ${NEWTON_USD_SCHEMAS_INCLUDE_DIR})
 
 # Install shared libraries and public USD headers
 install(DIRECTORY

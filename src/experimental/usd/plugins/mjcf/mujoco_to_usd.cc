@@ -28,6 +28,7 @@
 #include <mujoco/mjspec.h>
 #include <mujoco/mujoco.h>
 #include "mjcf/utils.h"
+#include "newton_usd_schemas/tokens.h"
 #include <pxr/base/arch/attributes.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/quatd.h>
@@ -120,23 +121,6 @@ TF_DEFINE_PRIVATE_TOKENS(kTokens,
                          (UsdPrimvarReader_float2)
                          (UsdUVTexture)
                          (UsdPreviewSurface)
-                         ((NewtonMaterialAPI, "NewtonMaterialAPI"))
-                         ((NewtonMeshCollisionAPI, "NewtonMeshCollisionAPI"))
-                         ((NewtonJointAPI, "NewtonJointAPI"))
-                         ((NewtonMassAPI, "NewtonMassAPI"))
-                         ((newtonTorsionalFriction, "newton:torsionalFriction"))
-                         ((newtonRollingFriction, "newton:rollingFriction"))
-                         ((newtonArmature, "newton:armature"))
-                         ((newtonDamping, "newton:damping"))
-                         ((newtonFriction, "newton:friction"))
-                         ((newtonMassModel, "newton:massModel"))
-                         ((newtonMaxHullVertices, "newton:maxHullVertices"))
-                         ((newtonMaxSolverIterations, "newton:maxSolverIterations"))
-                         ((newtonTimeStepsPerSecond, "newton:timeStepsPerSecond"))
-                         ((newtonGravityEnabled, "newton:gravityEnabled"))
-                         ((newtonContactMargin, "newton:contactMargin"))
-                         ((newtonContactGap, "newton:contactGap"))
-                         ((newtonContactAdhesion, "newton:contactAdhesion"))
                         );
 
 // Using to satisfy TF_REGISTRY_FUNCTION macro below and avoid operating in PXR_NS.
@@ -452,15 +436,17 @@ class ModelWriter {
 
     // Newton mass model attribute (partially replaces deprecated mjc:inertia)
     if (mesh->inertia == mjtMeshInertia::mjMESH_INERTIA_SHELL) {
-      ApplyApiSchema(layer_, mesh_spec, kTokens->NewtonMassAPI);
+      ApplyApiSchema(layer_, mesh_spec, pxr::NewtonTokens->NewtonMassAPI);
       WriteUniformAttribute(mesh_spec, pxr::SdfValueTypeNames->Token,
-                            kTokens->newtonMassModel, MjcPhysicsTokens->shell);
+                            pxr::NewtonTokens->newtonMassModel,
+                            MjcPhysicsTokens->shell);
     }
 
     // Newton mesh attribute (replaces deprecated mjc:maxhullvert)
     if (mesh->maxhullvert != -1) {
       WriteUniformAttribute(mesh_spec, pxr::SdfValueTypeNames->Int,
-                            kTokens->newtonMaxHullVertices, mesh->maxhullvert);
+                            pxr::NewtonTokens->newtonMaxHullVertices,
+                            mesh->maxhullvert);
     }
 
     // NOTE: The geometry data taken from the spec is the post-compilation
@@ -830,16 +816,17 @@ class ModelWriter {
 
     // Newton scene attributes (auto-applied via MjcSceneAPI -> NewtonSceneAPI)
     WriteUniformAttribute(physics_scene_spec, pxr::SdfValueTypeNames->Int,
-                          kTokens->newtonMaxSolverIterations,
+                          pxr::NewtonTokens->newtonMaxSolverIterations,
                           spec_->option.iterations);
     if (spec_->option.timestep > 0) {
       WriteUniformAttribute(physics_scene_spec, pxr::SdfValueTypeNames->Int,
-                            kTokens->newtonTimeStepsPerSecond,
+                            pxr::NewtonTokens->newtonTimeStepsPerSecond,
                             static_cast<int>(std::round(1.0 / spec_->option.timestep)));
     }
     bool gravity_disabled = spec_->option.disableflags & mjDSBL_GRAVITY;
     WriteUniformAttribute(physics_scene_spec, pxr::SdfValueTypeNames->Bool,
-                          kTokens->newtonGravityEnabled, !gravity_disabled);
+                          pxr::NewtonTokens->newtonGravityEnabled,
+                          !gravity_disabled);
   }
 
   void WriteMeshes() {
@@ -963,14 +950,14 @@ class ModelWriter {
     }
     // Newton material attributes (replaces deprecated mjc:torsionalfriction / mjc:rollingfriction)
     WriteUniformAttribute(material_spec, pxr::SdfValueTypeNames->Float,
-                          kTokens->newtonTorsionalFriction,
+                          pxr::NewtonTokens->newtonTorsionalFriction,
                           (float)geom->friction[1]);
     WriteUniformAttribute(material_spec, pxr::SdfValueTypeNames->Float,
-                          kTokens->newtonRollingFriction,
+                          pxr::NewtonTokens->newtonRollingFriction,
                           (float)geom->friction[2]);
     if (geom->adhesion != 0.0f) {
       WriteUniformAttribute(material_spec, pxr::SdfValueTypeNames->Float,
-                            kTokens->newtonContactAdhesion,
+                            pxr::NewtonTokens->newtonContactAdhesion,
                             (float)geom->adhesion);
     }
 
@@ -1733,9 +1720,9 @@ class ModelWriter {
     }
 
     if (geom->typeinertia == mjtGeomInertia::mjINERTIA_SHELL) {
-      ApplyApiSchema(layer_, geom_spec, kTokens->NewtonMassAPI);
+      ApplyApiSchema(layer_, geom_spec, pxr::NewtonTokens->NewtonMassAPI);
       WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Token,
-                            kTokens->newtonMassModel,
+                            pxr::NewtonTokens->newtonMassModel,
                             MjcPhysicsTokens->shell);
     }
 
@@ -1790,10 +1777,10 @@ class ModelWriter {
 
       // Newton collision attributes (replaces deprecated mjc:margin / mjc:gap)
       WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Float,
-                            kTokens->newtonContactMargin,
+                            pxr::NewtonTokens->newtonContactMargin,
                             static_cast<float>(geom->margin));
       WriteUniformAttribute(geom_spec, pxr::SdfValueTypeNames->Float,
-                            kTokens->newtonContactGap,
+                            pxr::NewtonTokens->newtonContactGap,
                             static_cast<float>(geom->gap));
 
       mjsDefault *geom_default = mjs_getDefault(geom->element);
@@ -2173,7 +2160,7 @@ class ModelWriter {
       // Newton joint attributes (replaces deprecated mjc:armature / mjc:damping
       // / mjc:frictionloss)
       WriteUniformAttribute(joint_spec, pxr::SdfValueTypeNames->Float,
-                            kTokens->newtonArmature,
+                            pxr::NewtonTokens->newtonArmature,
                             static_cast<float>(joint->armature));
 
       // MuJoCo angular damping is per radian; Newton expects per degree.
@@ -2182,11 +2169,11 @@ class ModelWriter {
         damping *= mjPI / 180.0;
       }
       WriteUniformAttribute(joint_spec, pxr::SdfValueTypeNames->Float,
-                            kTokens->newtonDamping,
+                            pxr::NewtonTokens->newtonDamping,
                             static_cast<float>(damping));
 
       WriteUniformAttribute(joint_spec, pxr::SdfValueTypeNames->Float,
-                            kTokens->newtonFriction,
+                            pxr::NewtonTokens->newtonFriction,
                             static_cast<float>(joint->frictionloss));
     }
     if (joint_id >= 0) {
