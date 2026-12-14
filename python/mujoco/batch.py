@@ -58,6 +58,7 @@ installed as one makes the batch's calls raise ValueError.
 import copy
 import difflib
 import functools
+import warnings
 from typing import Any, Dict, FrozenSet, Iterable, Optional, Sequence, Tuple, Union
 
 import mujoco
@@ -83,6 +84,27 @@ _STATE_FIELDS = {
     'plugin_state': mujoco.mjtState.mjSTATE_PLUGIN,
     'plastic': mujoco.mjtState.mjSTATE_PLASTIC,
 }
+
+# MjData fields that only mj_rnePostConstraint computes. mj_step and mj_forward
+# run it only when a sensor needs it, so without such a sensor they stay zero.
+_POST_CONSTRAINT_FIELDS = frozenset({'cacc', 'cfrc_int', 'cfrc_ext'})
+
+# sensor types that make the engine run mj_rnePostConstraint
+_POST_CONSTRAINT_SENSORS = frozenset(
+    int(t)
+    for t in (
+        mujoco.mjtSensor.mjSENS_ACCELEROMETER,
+        mujoco.mjtSensor.mjSENS_FORCE,
+        mujoco.mjtSensor.mjSENS_TORQUE,
+        mujoco.mjtSensor.mjSENS_FRAMELINACC,
+        mujoco.mjtSensor.mjSENS_FRAMEANGACC,
+    )
+)
+# user and plugin sensors get it whenever they compute at the acc stage
+_STAGED_SENSORS = (
+    int(mujoco.mjtSensor.mjSENS_USER),
+    int(mujoco.mjtSensor.mjSENS_PLUGIN),
+)
 
 # MjData named-view attributes computed from several fields, not slices of one:
 # never probed, since the template MjData is not forwarded (uninitialized)
@@ -212,6 +234,18 @@ class Batch:
     if raw is None or template is None:
       raise _not_bindable(self._data, name)
     out = raw.view(template.dtype).reshape(self.nsim, *template.shape)
+    if name in _POST_CONSTRAINT_FIELDS and not _runs_rne_post_constraint(
+        self.model
+    ):
+      warnings.warn(
+          f'{name} is computed by mj_rnePostConstraint, which mj_step and'
+          ' mj_forward run only for models with a sensor that needs it'
+          ' (accelerometer, force, torque, framelinacc, frameangacc, or an'
+          ' acceleration-stage user or plugin sensor). This model has none, so'
+          f' {name} will stay zero; add such a sensor, or run mj_forward and'
+          ' mj_rnePostConstraint on get_model(sim) and get_data(sim).',
+          stacklevel=2,
+      )
     # an output: a write would be lost at the next call
     out.flags.writeable = False
     self._bound[name] = out
@@ -886,6 +920,19 @@ def _template(data: mujoco.MjData, name: str) -> Optional[np.ndarray]:
   if isinstance(value, int) and not isinstance(value, bool):
     return np.zeros((), np.int32)
   return None
+
+
+def _runs_rne_post_constraint(model: mujoco.MjModel) -> bool:
+  """Whether mj_forward runs mj_rnePostConstraint for model's sensors."""
+  if model.opt.disableflags & int(mujoco.mjtDisableBit.mjDSBL_SENSOR):
+    return False
+  acc = int(mujoco.mjtStage.mjSTAGE_ACC)
+  for sensor_type, needstage in zip(model.sensor_type, model.sensor_needstage):
+    if int(sensor_type) in _POST_CONSTRAINT_SENSORS:
+      return True
+    if int(sensor_type) in _STAGED_SENSORS and int(needstage) == acc:
+      return True
+  return False
 
 
 def _not_bindable(data: mujoco.MjData, name: str) -> ValueError:
