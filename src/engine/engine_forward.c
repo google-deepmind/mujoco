@@ -1207,6 +1207,42 @@ static void discreteGyro(const mjModel* m, mjData* d) {
 }
 
 
+// minimum residual constraints (nefc - max_island_efc) to dispatch island solves in parallel
+enum { mjMIN_PARALLEL_ISLAND_EFC = 128 };
+
+
+// return 1 if island solves have enough balanced work to dispatch across threads
+static int shouldParallelSolve(const mjData* d, int nisland, int nefc) {
+  if (!d->threadpool || nisland < 2) {
+    return 0;
+  }
+
+  int max_efc = 0;
+  const int* island_nefc = d->island_nefc;
+  for (int i=0; i < nisland; i++) {
+    if (island_nefc[i] > max_efc) {
+      max_efc = island_nefc[i];
+    }
+  }
+
+  // skip dispatch if work outside the largest island is small, or if one island dominates (> 75%)
+  int rem_efc = nefc - max_efc;
+  return rem_efc >= mjMIN_PARALLEL_ISLAND_EFC && 4*(size_t)rem_efc >= (size_t)nefc;
+}
+
+
+// dispatch island constraint solves across threads or run serially on the main thread
+static void dispatchIslands(const mjModel* m, mjData* d, int nisland, int nefc, int skip_smooth) {
+  if (shouldParallelSolve(d, nisland, nefc)) {
+    mju_dispatch(m, d, solveIslandTask, &skip_smooth, nisland);
+  } else {
+    for (int island=0; island < nisland; island++) {
+      solveIslandTask(m, d, &skip_smooth, 0, island);
+    }
+  }
+}
+
+
 // compute efc_b, efc_force, qfrc_constraint; update qacc
 static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg_island,
                           int skip_smooth) {
@@ -1265,7 +1301,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
   if (islands_supported) {
     switch ((mjtSolver) solver) {
     case mjSOL_PGS:
-      mju_dispatch(m, d, solveIslandTask, &skip_smooth, nisland);
+      dispatchIslands(m, d, nisland, nefc, skip_smooth);
       break;
 
     case mjSOL_CG:
@@ -1295,7 +1331,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
         mju_gather(d->iefc_aref,       d->efc_aref,        d->map_iefc2efc, nefc);
       }
 
-      mju_dispatch(m, d, solveIslandTask, &skip_smooth, nisland);
+      dispatchIslands(m, d, nisland, nefc, skip_smooth);
 
       // copy back solver outputs (scatter dofs since ni <= nv)
       if (nisland == 1 && nidof == nv) {
