@@ -63,6 +63,8 @@ General
 - Decoupled standalone ``sample/`` and ``simulate/`` CMake builds from internal ``cmake/`` helpers and sibling
   repository paths so they build out-of-tree using standard ``find_package`` and ``FetchContent``, and removed the
   duplicated ``sample/cmake`` and ``simulate/cmake`` directories.
+- Added ``cmake/populate_dep_cache.py`` to populate a local ``MUJOCO_CMAKE_DEP_CACHE`` archive directory for offline
+  CMake builds, and documented :ref:`offline builds and CLI dependency overrides <inBuildOffline>`.
 
 Engine
 ^^^^^^
