@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <thread>  // NOLINT(build/c++11)
@@ -38,6 +39,7 @@
 #include "src/engine/engine_ipc.h"
 #include "src/engine/engine_memory.h"
 #include "src/engine/engine_metric.h"
+#include "src/engine/engine_step.h"
 #include "test/fixture.h"
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -6159,6 +6161,165 @@ TEST_F(IpcTest, AdhesionFlexFlexEqualPriorityUnequalRangeC1) {
              /*adh_bot=*/500.0, /*da_bot=*/0.008);
   check_case(/*adh_top=*/500.0, /*da_top=*/0.008,
              /*adh_bot=*/1000.0, /*da_bot=*/0.002);
+}
+
+// Long-idle flexvert_conage values are clamped in decay/aging and cannot
+// trigger unbounded stiffness-decay loops or divide-by-zero R on new contacts.
+TEST_F(IpcTest, HugeConageSaturatesAndStepsCleanly) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002" solver="Newton" gravity="0 0 0">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="1 1 0.1"/>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0.0005" mass="0.05" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3" elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="idle" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0.5" mass="0.05" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3" elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  mjModel* m = Load(xml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  for (int v = 0; v < m->nflexvert; v++) {
+    d->flexvert_conage[v] = (v % 2 == 0) ? 2000000 : -2000000;
+  }
+  for (int s = 0; s < 3; s++) mj_step(m, d);
+  for (int i = 0; i < m->nv; i++) EXPECT_FALSE(mju_isBad(d->qvel[i]));
+  for (int v = 0; v < m->nflexvert; v++) {
+    EXPECT_LE(std::abs(d->flexvert_conage[v]), 1000) << "vert " << v;
+  }
+  EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+
+  // Starting from zero, quiet aging across many steps also stays saturated.
+  mj_resetData(m, d);
+  for (int s = 0; s < 1200; s++) mj_step(m, d);
+  for (int v = 0; v < m->nflexvert; v++) {
+    EXPECT_LE(std::abs(d->flexvert_conage[v]), 1000) << "long vert " << v;
+  }
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// A diverging IPC inner solve skips mj_commit and leaves the real bad qacc for
+// post-IPC mj_checkAcc (without fabricating 2 * mjMAXVAL or advancing time when
+// mjDSBL_AUTORESET is set, and auto-resetting otherwise).
+TEST_F(IpcTest, BadInnerSolveAccPropagatesWithoutCommit) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" gravity="0 0 0">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="1 1 0.1"/>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+                pos="0 0 0.0005" mass="0.05" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3" elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  mjModel* m = Load(xml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  MockWarningHandler warning_handler;
+  warning_handler.ExpectWarnings("QACC");
+  for (int entry = 0; entry < 3; entry++) {
+    for (bool autoreset : {false, true}) {
+      mj_resetData(m, d);
+      if (autoreset) {
+        m->opt.disableflags &= ~mjDSBL_AUTORESET;
+      } else {
+        m->opt.disableflags |= mjDSBL_AUTORESET;
+      }
+      const mjtNum t0 = static_cast<mjtNum>(0.25);
+      d->time = t0;
+      std::vector<mjtNum> qpos0(d->qpos, d->qpos + m->nq);
+      std::vector<mjtNum> qvel0(d->qvel, d->qvel + m->nv);
+      for (int v = 0; v < m->nflexvert; v++) {
+        d->flexvert_lambda[v] = static_cast<mjtNum>(1e15);
+      }
+      if (entry == 0) {
+        mj_step(m, d);
+      } else if (entry == 1) {
+        mj_step1(m, d);
+        mj_step2(m, d);
+      } else {
+        mj_stepSkip(m, d, mjSTAGE_NONE, 0);
+      }
+      EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1)
+          << "entry=" << entry << " autoreset=" << autoreset;
+      int idx = d->warning[mjWARN_BADQACC].lastinfo;
+      ASSERT_GE(idx, 0);
+      ASSERT_LT(idx, m->nv);
+      for (int v = 0; v < m->nflexvert; v++) {
+        EXPECT_EQ(d->flexvert_lambda[v], 0) << "vert " << v;
+      }
+      if (autoreset) {
+        EXPECT_EQ(d->time, 0) << "entry=" << entry;
+      } else {
+        EXPECT_EQ(d->time, t0) << "entry=" << entry;
+        EXPECT_TRUE(mju_isBad(d->qacc[idx])) << "entry=" << entry;
+        EXPECT_NE(d->qacc[idx], 2 * mjMAXVAL) << "entry=" << entry;
+        EXPECT_EQ(std::vector<mjtNum>(d->qpos, d->qpos + m->nq), qpos0);
+        EXPECT_EQ(std::vector<mjtNum>(d->qvel, d->qvel + m->nv), qvel0);
+      }
+    }
+  }
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// When forward-stage qacc is already bad and mjDSBL_AUTORESET is set, the
+// post-IPC check does not emit a second mjWARN_BADQACC on the same step.
+TEST_F(IpcTest, BadForwardAccWarnsOnceWithAutoresetDisabled) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" gravity="0 0 0">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="1 1 0.1"/>
+      <flexcomp name="c" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+                pos="0 0 0.05" mass="0.05" radius="0.001">
+        <elasticity young="1e5" poisson="0.2" thickness="1e-3" elastic2d="both"/>
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  mjModel* m = Load(xml);
+  ASSERT_THAT(m, NotNull());
+  m->opt.disableflags |= mjDSBL_AUTORESET;
+  mjData* d = mj_makeData(m);
+  MockWarningHandler warning_handler;
+  warning_handler.ExpectWarnings("QACC");
+  for (int entry = 0; entry < 3; entry++) {
+    mj_resetData(m, d);
+    if (entry == 0) {
+      d->qfrc_applied[0] = std::numeric_limits<mjtNum>::quiet_NaN();
+      mj_step(m, d);
+    } else if (entry == 1) {
+      mj_step1(m, d);
+      d->qfrc_applied[0] = std::numeric_limits<mjtNum>::quiet_NaN();
+      mj_step2(m, d);
+    } else {
+      d->qfrc_applied[0] = std::numeric_limits<mjtNum>::quiet_NaN();
+      mj_stepSkip(m, d, mjSTAGE_NONE, 0);
+    }
+    EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1) << "entry=" << entry;
+    EXPECT_TRUE(mju_isBad(d->qacc[0])) << "entry=" << entry;
+  }
+  mj_deleteData(d);
+  mj_deleteModel(m);
 }
 
 }  // namespace

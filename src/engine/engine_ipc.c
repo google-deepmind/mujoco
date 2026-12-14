@@ -175,8 +175,35 @@ static void ipc_initPairParams(const mjModel* m, ipcCon* aset, int naset, const 
 }
 
 
+#define IPC_CNT_CAP 610              // saturate |age|/|cnt| (0.9^600 < 4e-28, below force noise)
+
+
 // cnt -> decay exponent c (AL normal-contact aging): c = cnt>=0 ? cnt : max(-cnt-6, 0).
-static inline int ipc_cntExp(int cnt) { return cnt >= 0 ? cnt : (-cnt - 6 > 0 ? -cnt - 6 : 0); }
+static inline int ipc_cntExp(int cnt) {
+  int c = cnt >= 0 ? cnt : (cnt < -IPC_CNT_CAP ? IPC_CNT_CAP : (-cnt - 6 > 0 ? -cnt - 6 : 0));
+  return c > IPC_CNT_CAP ? IPC_CNT_CAP : c;
+}
+
+
+// decayed stiffness scale*IPC_DECAY^cexp in O(1), bounded so long-idle pairs never stall
+static inline mjtNum ipc_decayScale(mjtNum scale, int cexp) {
+  if (cexp <= 0) {
+    return scale;
+  }
+  if (cexp >= 600) {
+    return 0;
+  }
+  return scale * mju_pow(IPC_DECAY, (mjtNum)cexp);
+}
+
+
+// advance a signed age/cnt one quiet tick, saturating to avoid overflow/runaway decay work
+static inline int ipc_ageQuiet(int a) {
+  if (a >= 0) {
+    return a >= IPC_CNT_CAP ? IPC_CNT_CAP : a + 1;
+  }
+  return a <= -IPC_CNT_CAP ? -IPC_CNT_CAP : a - 1;
+}
 
 // sort two ints ascending in place
 static inline void ipc_sort2(int* a, int* b) {
@@ -280,7 +307,7 @@ static void ipc_ageStep(int* age, const ipcCon* aset, int naset, const int* pt2v
   for (int i=0; i < npt; i++) {
     int g = pt2vg[i];
     if (loaded[i]) age[g] = (age[g] == 0 || age[g] > 5) ? 0 : -1;
-    else           age[g] += (age[g] >= 0) ? 1 : -1;
+    else           age[g] = ipc_ageQuiet(age[g]);
   }
 }
 
@@ -312,14 +339,14 @@ static void ipc_flexLamUpdate(mjData* d, const mjtNum* x, const mjtNum* xfree, i
       if (adh_fmax && adh_fmax[c] > 0 && craw < adh_da[c]) {
         con->cnt = 0;  // keep adhesively engaged pair from aging out
       } else {
-        con->cnt += (con->cnt >= 0) ? 1 : -1;
+        con->cnt = ipc_ageQuiet(con->cnt);
       }
       continue;
     }
     mjtNum mu = con->mu;
     if (craw - (lam0 ? lam0 / mu : 0) > 0) {  // inactive
       con->lam = 0;
-      con->cnt += (con->cnt >= 0) ? 1 : -1;
+      con->cnt = ipc_ageQuiet(con->cnt);
     } else {  // active
       con->lam = lam0 - craw * mu;
       con->cnt = (con->cnt == 0 || con->cnt > 5) ? 0 : -1;
@@ -605,10 +632,7 @@ static mjtNum ipc_contactCost(const mjtNum* x, const mjtNum* xfree, const ipcCon
     mjtNum mu = con->mu;
     mjtNum dd = mjd_flexContactResidual(mu, craw, 0, con->lam);  // the wall at lam/mu
     if (dd < 0) {  // one-sided, as the pair's row: no cost outside the wall
-      int cexp = ipc_cntExp(con->cnt);
-      mjtNum scale = mu;
-      for (int e=0; e < cexp; e++)
-        scale *= IPC_DECAY;
+      mjtNum scale = ipc_decayScale(mu, ipc_cntExp(con->cnt));
       E += scale * dd * dd/2;
     }
   }
@@ -1224,6 +1248,56 @@ static void ipc_points(const mjModel* m, mjData* d, const mjtNum* w, const mjtNu
       mj_flexInterpVert(m, fk, nb, x + 3 * inp->fxadr[k]);
     }
   }
+}
+
+
+// return an owned dof driving IPC point v, falling back to the first owned dof (-1 if none)
+static int ipc_pointOwnedDof(const mjModel* m, int v, const int* dofadr, const int* pjnv,
+                             const int* pjadr, const int* pjdof, const int* pt2flex,
+                             const ipcInterp* inp, const char* own) {
+  if (dofadr[v] >= 0 && own[dofadr[v]]) {
+    return dofadr[v];
+  }
+  if (pjnv[v] > 0 && own[pjdof[pjadr[v]]]) {
+    return pjdof[pjadr[v]];
+  }
+  if (inp) {
+    int k = pt2flex[v];
+    int n0 = inp->fnadr[k];
+    if (n0 >= 0) {
+      int nn = m->flex_nodenum[inp->flist[k]];
+      for (int ln=0; ln < nn; ln++) {
+        int ni = n0 + ln;
+        if (inp->ndofadr[ni] >= 0 && own[inp->ndofadr[ni]]) {
+          return inp->ndofadr[ni];
+        }
+        if (inp->npjnv[ni] > 0 && own[inp->npjdof[inp->npjadr[ni]]]) {
+          return inp->npjdof[inp->npjadr[ni]];
+        }
+      }
+    }
+  }
+  for (int i=0; i < m->nv; i++) {
+    if (own[i]) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+
+// restore pre-friction smooth fields and detach temporary stack-backed contact metric rows
+static void ipc_restoreFriction(mjData* d, const mjtNum* efm_c_saved,
+                                const mjtNum* qacc_smooth_saved, int nv) {
+  if (efm_c_saved) {
+    mju_copy(d->efm_c, efm_c_saved, nv);
+    mju_copy(d->qacc_smooth, qacc_smooth_saved, nv);
+  }
+  d->nefmcon = 0;
+  d->efm_con_ind = NULL;
+  d->efm_con_val = NULL;
+  d->nefmconK = 0;
+  d->efm_conK = NULL;
 }
 
 
@@ -3033,6 +3107,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
   int hold_1d = 0, hold_1d_cap = 0; // consecutive 1D admission holds
   mjtNum last_ls_alpha = 1.0;  // accepted line-search step of the last iteration
   int nefc_qp = 0;             // nefc as the QP saw it; the merit scores exactly these rows
+  int bad_dof = -1;            // set when an inner solve yields a bad qacc or non-finite x
   for (int outer=0; outer < outer_cap && nown > 0; outer++) {  // nown: rigid-only runs too
     ipcCon* wcon = aset;  // the working set is the persistent active set
     int wncon = naset;
@@ -3230,18 +3305,17 @@ void mj_ipc(const mjModel* m, mjData* d) {
             mjtNum D, refc;
             if (pass == 0) {
               mjtNum mu = con->mu;
-              int cexp = ipc_cntExp(con->cnt);
-              D = mu;
-              for (int e=0; e < cexp; e++)
-                D *= IPC_DECAY;
+              D = ipc_decayScale(mu, ipc_cntExp(con->cnt));
               refc = -mjd_flexContactResidual(mu, con->ld0 - delta, 0, con->lam);
             } else {
               mjtNum dp = IPC_ADH_PEAK * adh_da[c];
               if (dp <= mjMINVAL) continue;
               D = adh_fmax[c] / dp;
-              if (!(D * ih2 > mjMINVAL) || !isfinite(D * ih2)) continue;
               refc = con->ld0 - delta;  // flipped unilateral row: J*qacc - refc = -(d_lin - delta)
             }
+            // D = mu/h^2: the inertia is in acceleration units, 1/h^2 heavier than in position form
+            mjtNum Dih2 = D * ih2;
+            if (!(Dih2 > mjMINVAL) || !isfinite(Dih2)) continue;
             int np = 0, nx_pair = 0, has_interp_pair = 0;
             esxadr[npair] = nx;
             // the reference is exact: the h*Rqv terms cancel per vertex against J*qacc
@@ -3288,9 +3362,9 @@ void mj_ipc(const mjModel* m, mjData* d) {
                                          esxdof + nx, esxval + nx, nx_pair);
             }
             if (np == 0 && nx_pair == 0) continue;
-            // D = mu/h^2: the inertia is in acceleration units, 1/h^2 heavier than in position form
+            if (!isfinite(refc)) continue;
             esnpt[npair] = np;
-            esD[npair] = D * ih2;
+            esD[npair] = Dih2;
             esref[npair] = refc;
             esxnum[npair] = nx_pair;
             nx += nx_pair;
@@ -3320,8 +3394,20 @@ void mj_ipc(const mjModel* m, mjData* d) {
         for (int i=0; i < mjNISLAND; i++) d->solver_niter[i] += niter[i];
         d->nefc = savednefc;
         // the proposal: the solve's acceleration as a tangent on the owned dofs, and its points
-        for (int i=0; i < m->nv; i++)
-          wprop[i] = own[i] ? d->qvel[i] + h * d->qacc[i] : 0;
+        for (int i=0; i < m->nv; i++) {
+          if (own[i]) {
+            if (mju_isBad(d->qacc[i])) {
+              bad_dof = i;
+              break;
+            }
+            wprop[i] = d->qvel[i] + h * d->qacc[i];
+          } else {
+            wprop[i] = 0;
+          }
+        }
+        if (bad_dof >= 0) {
+          break;
+        }
         ipc_points(m, d, wprop, xold, qn_a, h, npt, dofadr, pbody, pjnv, pt2vg, npa, own,
                    isflexdof, wtmp, inp, xprop);
         // the omitted pairs' most violated row at the proposal
@@ -3371,9 +3457,14 @@ void mj_ipc(const mjModel* m, mjData* d) {
         }
         // the converged solution is a search direction, not a commit: the AL energy is finite,
         // so a converged step is large and must be line-searched
-        for (int i=0; i < m->nv; i++)
-          ddw[i] = own[i] ? wprop[i] - w[i] : 0;
+        if (bad_dof < 0) {
+          for (int i=0; i < m->nv; i++)
+            ddw[i] = own[i] ? wprop[i] - w[i] : 0;
+        }
         mj_freeStack(d);
+      }
+      if (bad_dof >= 0) {
+        break;
       }
       if (na_artic)  // FK at q_n (+) h*w so rigid contacts read live poses; M stays at q_n
         ipc_treePose(m, d, w, qn_a, h, own, isflexdof, wtmp);
@@ -3437,6 +3528,34 @@ void mj_ipc(const mjModel* m, mjData* d) {
           x[i] = xn[i];
         last_ls_alpha = alpha;
       }
+    }
+    if (bad_dof >= 0) {
+      if (adh) {
+        mj_freeStack(d);
+      }
+      break;
+    }
+    // abort before multiplier update and swept broadphase if any moving point became non-finite
+    for (int v=0; v < npt && bad_dof < 0; v++) {
+      if (fidx[v] < 0 && pjnv[v] <= 0) {
+        continue;
+      }
+      for (int c=0; c < 3; c++) {
+        mjtNum dv = x[3 * v + c] - xfree[3 * v + c];
+        if (!isfinite(dv)) {
+          bad_dof = ipc_pointOwnedDof(m, v, dofadr, pjnv, pjadr, pjdof, pt2flex, inp, own);
+          if (bad_dof >= 0 && !mju_isBad(d->qacc[bad_dof])) {
+            d->qacc[bad_dof] = dv;
+          }
+          break;
+        }
+      }
+    }
+    if (bad_dof >= 0) {
+      if (adh) {
+        mj_freeStack(d);
+      }
+      break;
     }
     // non-penetration advance, in this order: multiplier update on the persistent set, re-query
     // the candidates at xfree over the swept segment xfree -> x, CCD fraction, merge the admitted
@@ -3629,6 +3748,16 @@ void mj_ipc(const mjModel* m, mjData* d) {
     mj_kinematics(m, d);
     mj_comPos(m, d);
   }
+  if (bad_dof >= 0) {
+    ipc_restoreFriction(d, efm_c_saved, qacc_smooth_saved, m->nv);
+    // skip commit so post-IPC mj_checkAcc sees the real bad qacc at pre-step qpos/qvel/time
+    mju_zero(d->flexvert_lambda, m->nflexvert);
+    mj_freeStack(d);
+    (void)ipc_tick(d, ipc_tm, mjTIMER_ADVANCE);
+    d->timer[mjTIMER_ADVANCE].number++;
+    d->timer[mjTIMER_CONSTRAINT].number = con_num;
+    return;
+  }
   // the accepted tangent's endpoint q_n (+) h*wfree over every owned dof, slides and joints alike
   // (the operation ipc_treePose applied to the trial tangents), its velocity wfree, and the
   // effective acceleration (v_new - v_old)/h matching ipc_tangentQacc; a dof the step does not
@@ -3673,15 +3802,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
       d->qfrc_constraint[colind[a]] -= cf * vt * val[a];
     adr += 2 + nnz;
   }
-  if (efm_c_saved) {
-    mju_copy(d->efm_c, efm_c_saved, m->nv);
-    mju_copy(d->qacc_smooth, qacc_smooth_saved, m->nv);
-  }
-  d->nefmcon = 0;
-  d->efm_con_ind = NULL;
-  d->efm_con_val = NULL;
-  d->nefmconK = 0;
-  d->efm_conK = NULL;
+  ipc_restoreFriction(d, efm_c_saved, qacc_smooth_saved, m->nv);
   // the acceleration-stage sensors: with an IPC-owned flex in the model, the forward pass skipped
   // the constraint stage (engine_forward.c) and computed them at the free-flight acceleration.
   // Recompute them at the pre-step state from the step's acceleration and constraint force, so a

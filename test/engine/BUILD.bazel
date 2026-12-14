@@ -435,6 +435,7 @@ cc_test(
         "//src/engine:engine_ipc",
         "//src/engine:engine_memory",
         "//src/engine:engine_metric",
+        "//src/engine:engine_step",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],
