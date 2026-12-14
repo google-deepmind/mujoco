@@ -3936,4 +3936,85 @@ TEST_F(MjGjkTest, EpaOriginBeyondFace) {
   ASSERT_EQ(data->ncon, 1);
   EXPECT_GT(mju_dot3(data->contact[0].frame, exact_normal), 0.99);
 }
+
+// a 2 cm cube on a 60 m ground, both far from the world axes: in single precision the simplices
+// that mix ground and cube vertices are slivers with edges from 1 cm to 85 m
+mjtNum GroundCubeDepth(const mjtNum ground[12], const mjtNum cube[12]) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="ground" scale="30 30 .25"
+        vertex="-1 -1 -1 1 -1 -1 -1 1 -1 1 1 -1 -1 -1 1 1 -1 1 -1 1 1 1 1 1"/>
+      <mesh name="cube" scale=".01 .01 .01"
+        vertex="-1 -1 -1 1 -1 -1 -1 1 -1 1 1 -1 -1 -1 1 1 -1 1 -1 1 1 1 1 1"/>
+    </asset>
+    <worldbody>
+      <geom type="mesh" mesh="ground"/>
+      <body mocap="true">
+        <geom type="mesh" mesh="cube"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  const mjtNum* pose[2] = {ground, cube};
+  for (int g = 0; g < 2; ++g) {
+    mju_copy3(data->geom_xpos + 3*g, pose[g]);
+    mju_copy(data->geom_xmat + 9*g, pose[g] + 3, 9);
+  }
+
+  mjCCDStatus status;
+  std::vector<mjtNum> dir, pos;
+  mjtNum depth = 0;
+  Penetration(status, depth, dir, pos, model, data, 0, 1);
+  return depth;
+}
+
+TEST_F(MjGjkTest, GroundCubeOriginWithinRoundingOfTetrahedronFace) {
+  // the origin is outside GJK's tetrahedron only by the rounding of its 30 m vertices
+  const mjtNum ground[12] = {
+      -0.17682778835296631, -0.15575867891311646, 0.083493530750274658,
+      0.70731103420257568, -0.55477362871170044, -0.43810629844665527,
+      0.62303465604782104, 0.19643574953079224, 0.7571265697479248,
+      -0.33397412300109863, -0.8084794282913208, 0.48458445072174072};
+  const mjtNum cube[12] = {
+      0.0067961886525154114, 0.0062540359795093536, -0.0024679598864167929,
+      0.55506813526153564, 0.43696784973144531, 0.70778399705886841,
+      -0.19636790454387665, -0.75801354646682739, 0.62197661399841309,
+      0.80829375982284546, -0.48422551155090332, -0.33494269847869873};
+  EXPECT_NEAR(GroundCubeDepth(ground, cube), -4.91e-4, 1e-5);
+}
+
+TEST_F(MjGjkTest, GroundCubeGjkDistanceAboveToleranceWithoutSeparation) {
+  // GJK stalls on a sliver triangle 1e-5 from the origin without finding a separating direction
+  const mjtNum ground[12] = {
+      -0.11399418115615845, 0.10269886255264282, -0.1973784863948822,
+      0.45597675442695618, 0.42294895648956299, -0.78307050466537476,
+      -0.41079545021057129, 0.88054800033569336, 0.23639462888240814,
+      0.78951400518417358, 0.21389134228229523, 0.57525491714477539};
+  const mjtNum cube[12] = {
+      0.0032830128911882639, -0.003937926609069109, 0.0071075018495321274,
+      -0.42112261056900024, 0.78187102079391479, 0.45971071720123291,
+      -0.88223463296890259, -0.23546862602233887, -0.40769729018211365,
+      -0.21051919460296631, -0.57726311683654785, 0.78895467519760132};
+  EXPECT_NEAR(GroundCubeDepth(ground, cube), -1.34e-3, 1e-5);
+}
+
+TEST_F(MjGjkTest, GroundCubeOriginInsideSliverTetrahedron) {
+  // the origin is inside a tetrahedron whose faces are slivers, but rounding in the side tests
+  // computed from the longest edges put it outside
+  const mjtNum ground[12] = {
+      0.21426217257976532, 0.11321465671062469, 0.061434198170900345,
+      -0.85704869031906128, -0.51386195421218872, 0.037595123052597046,
+      -0.45285859704017639, 0.78608334064483643, 0.42070421576499939,
+      -0.24573677778244019, 0.34353873133659363, -0.90641850233078003};
+  const mjtNum cube[12] = {
+      -0.0082617281004786491, -0.0043373489752411842, -0.0021409678738564253,
+      0.51357942819595337, -0.037101536989212036, -0.85723960399627686,
+      -0.78627705574035645, -0.42032620310783386, -0.45287337899208069,
+      -0.34351792931556702, 0.90661430358886719, -0.24504297971725464};
+  EXPECT_NEAR(GroundCubeDepth(ground, cube), -4.38e-4, 1e-5);
+}
 }  // namespace mujoco
