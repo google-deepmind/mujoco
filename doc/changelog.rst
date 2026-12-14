@@ -92,6 +92,9 @@ Engine
   across multiple kinematic branches or trees now warns that cross-branch inertia coupling is not modeled.
 - Nonzero :ref:`actuator armature<actuator-general-armature>` on a geom-wrapping spatial tendon now raises a named
   compile error instead of failing with a generic engine error during compilation.
+- Tasks dispatched to a :ref:`thread pool<mju_threadpool>` now reuse the stack memory of finished tasks on the
+  same thread. Previously, every task's stack allocations were kept until the dispatch ended, so the stack used by a
+  pooled step with many constraint islands grew with the number of islands rather than the number of threads.
 - Added 4-wide SoA convex hull edge block fields to :ref:`mjModel` (``nmeshhullvert``, ``nmeshhullblk``,
   ``mesh_hullvertadr``, ``mesh_hullblk``, ``mesh_hulledge_vert``, ``mesh_hulledge_id``) for meshes with at least
   10 vertices.
