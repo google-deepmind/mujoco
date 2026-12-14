@@ -257,8 +257,6 @@ class ModelWarp(PyTreeNode):
   efm_L_rownnz: np.ndarray
   efm_all_covered_or_twist: bool
   efm_chol_active: bool
-  efm_con_max_dof: int
-  efm_con_stride: int
   efm_dof2blk: np.ndarray
   efm_dofid: np.ndarray
   efm_general_csr: bool
@@ -328,7 +326,6 @@ class ModelWarp(PyTreeNode):
   flex_interp_assemblable: bool
   flex_margin: np.ndarray
   flex_node: np.ndarray
-  flex_passive: np.ndarray
   flex_plasticadr: np.ndarray
   flex_plasticmode: np.ndarray
   flex_priority: np.ndarray
@@ -394,7 +391,6 @@ class ModelWarp(PyTreeNode):
   has_efm_actuator: bool
   has_ellipsoid_geom: bool
   has_flex_edge_stiff_damp: bool
-  has_flex_passive: bool
   has_flex_selfcollide: bool
   has_flex_snh: bool
   has_flex_stiff: bool
@@ -1148,8 +1144,6 @@ _NDIM = {
         'efm_L_rownnz': 1,
         'efm_all_covered_or_twist': 0,
         'efm_chol_active': 0,
-        'efm_con_max_dof': 0,
-        'efm_con_stride': 0,
         'efm_dof2blk': 1,
         'efm_dofid': 1,
         'efm_general_csr': 0,
@@ -1233,7 +1227,6 @@ _NDIM = {
         'flex_nodeadr': 1,
         'flex_nodebodyid': 1,
         'flex_nodenum': 1,
-        'flex_passive': 1,
         'flex_plasticadr': 1,
         'flex_plasticmode': 1,
         'flex_priority': 1,
@@ -1324,7 +1317,6 @@ _NDIM = {
         'has_efm_actuator': 0,
         'has_ellipsoid_geom': 0,
         'has_flex_edge_stiff_damp': 0,
-        'has_flex_passive': 0,
         'has_flex_selfcollide': 0,
         'has_flex_snh': 0,
         'has_flex_stiff': 0,
@@ -2072,8 +2064,6 @@ _BATCH_DIM = {
         'efm_L_rownnz': False,
         'efm_all_covered_or_twist': False,
         'efm_chol_active': False,
-        'efm_con_max_dof': False,
-        'efm_con_stride': False,
         'efm_dof2blk': False,
         'efm_dofid': False,
         'efm_general_csr': False,
@@ -2157,7 +2147,6 @@ _BATCH_DIM = {
         'flex_nodeadr': False,
         'flex_nodebodyid': False,
         'flex_nodenum': False,
-        'flex_passive': False,
         'flex_plasticadr': False,
         'flex_plasticmode': False,
         'flex_priority': False,
@@ -2248,7 +2237,6 @@ _BATCH_DIM = {
         'has_efm_actuator': False,
         'has_ellipsoid_geom': False,
         'has_flex_edge_stiff_damp': False,
-        'has_flex_passive': False,
         'has_flex_selfcollide': False,
         'has_flex_snh': False,
         'has_flex_stiff': False,

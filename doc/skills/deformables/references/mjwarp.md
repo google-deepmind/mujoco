@@ -20,15 +20,15 @@ skips, default `make_data` flex buffer heuristics, or supported flex features
 
 -   **Use `MJWarp` for batched rollouts (`nworld >= 64`):** All 38 runnable
     scenes finish 1000 steps with `0` NaNs and beat 1 CPU core at `nworld=64`
-    (`1.1x`-`62.8x` higher throughput per world-step). At `nworld=1`, kernel
+    (`1.1x`-`197.7x` higher throughput per world-step). At `nworld=1`, kernel
     launch and single-CTA solver latency make GPU slower than a fast CPU core on
     most models (e.g. `gripper_2d.xml` is `6.6x` slower at `nworld=1`, `5.9x`
     faster at `nworld=64`; GPU beats 1 CPU core at `nworld=1` on the largest
-    `CG` + `discrete` scenes: `model/plastic/clay.xml`,
+    `CG` + `discrete` scenes: `drape.xml`, `model/plastic/clay.xml`,
     `poncho_edgeequality.xml`, and `poncho.xml`); prefer `mujoco.batch.Batch` or
     `mujoco.rollout` on CPU for single-world or small-batch runs.
 -   **Size buffers explicitly (`make_data` / `put_data`):** Default `make_data`
-    capacities overflow on 21 of 38 runnable scenes (16 `nefc`, 5 narrowphase,
+    capacities overflow on 21 of 38 runnable scenes (17 `nefc`, 4 narrowphase,
     4 CCD, 2 broadphase, 1 `njmax_nnz`), dropping constraints or producing
     `NaN`s. Start with `nconmax=16384`, `njmax=16384`, `njmax_nnz=1048576`
     (clears capacity overflows on all 38 scenes) and tighten per scene via
@@ -47,13 +47,13 @@ skips, default `make_data` flex buffer heuristics, or supported flex features
         hits) without factoring a dense Hessian, running in `1.23`-`1.46`
         ms/step at `nworld=1` and `17.9x`-`18.7x` faster than 1 CPU core at
         `nworld=64`.
-    -   **`Newton` + `discrete` (Track A, 14 runnable scenes):** `mujoco_warp`
+    -   **`Newton` + `discrete` (Track A, 13 runnable scenes):** `mujoco_warp`
         defaults `opt.run_qacc_smooth = False` under `discrete` (matching C
         MuJoCo's constrained-step `qacc_smooth` skip), cutting `nworld=1`
         latency across 1D rods (`0.89`-`1.65` ms/step with exact sparse
         3x3-blocked Cholesky `effChol`, `1.9x`-`9.6x` faster than 1 CPU core at
         `nworld=64`), `model/plastic/foil.xml` (`2.31` ms/step, `20.9x` at
-        `nworld=64`), `pinch.xml` (`2.71` ms/step, `18.0x` at `nworld=64`),
+        `nworld=64`), `pinch.xml` (`1.64` ms/step, `14.8x` at `nworld=64`),
         `strain.xml` (`1.22` ms, `20.5x` at `nworld=64`), `hollow_vs_solid.xml`
         (`4.06` ms, `10.3x` at `nworld=64`), and articulated
         `gripper_trilinear.xml` (`1.58` ms, `1.1x` at `nworld=64`). Other
@@ -62,39 +62,36 @@ skips, default `make_data` flex buffer heuristics, or supported flex features
         runs, unlike CPU `mj_effSolve` (direct Cholesky under `Newton`,
         Eisenstat SGS under `CG`): serial per-world factorizations or sweeps
         over large `nv` lose badly to `(nworld, nv)`-parallel GPU matvecs. The
-        remaining three high-latency `nworld=1` scenes are `gripper.xml`
+        remaining two high-latency `nworld=1` scenes are `gripper.xml`
         (`25.43` ms/step, `2.0x` at `nworld=64` due to dense 3D contact Cholesky
-        fill-in), `model/plastic/paper.xml` (`34.09` ms/step at `nworld=1`,
+        fill-in) and `model/plastic/paper.xml` (`34.09` ms/step at `nworld=1`,
         `5.4x` at `nworld=64`, `nv = 1736` with dense edge-equality + bending
-        Cholesky fill-in), and `drape.xml` (`44.43` ms/step at `nworld=1`,
-        `11.6x` faster than C at `nworld=64` because `Newton` routes `nefc == 0`
-        passive-contact cloth through per-world sparse-tile Cholesky under both
-        `run_qacc_smooth=False` (`solve`) and `run_qacc_smooth=True`
-        (`eff_solve_newton`); switch to `solver="CG"` if single-world latency
-        matters more than force-accurate `Newton`).
-    -   **`CG` + `discrete` (Track A, 9 runnable scenes: `bunny_multicell.xml`,
-        `bunny_shell.xml`, `floppy.xml`, `poncho.xml`,
+        Cholesky fill-in).
+    -   **`CG` + `discrete` (Track A, 10 runnable scenes: `bunny_multicell.xml`,
+        `bunny_shell.xml`, `drape.xml`, `floppy.xml`, `poncho.xml`,
         `poncho_edgeequality.xml`, `press.xml`, `model/plastic/clay.xml`,
         `model/plastic/roller.xml`, `model/plastic/torsion.xml`):** Although
         both solvers check `improvement < opt.tolerance || gradient <
         opt.tolerance` in `mj_solPrimal`, `Newton`'s exact Hessian step is
         force-accurate (`~1e-15`), whereas `CG` is energy-accurate and stops
         once `improvement < opt.tolerance` (`gradient ~ O(sqrt(tolerance))`).
-        Where `CG` finishes below `opt.iterations` (`0%` cap hits, including
+        Where `CG` avoids `Newton`'s dense Cholesky fill-in (`0%` cap hits on
         `poncho.xml` and `poncho_edgeequality.xml` with `iterations="200"`,
         which also benefit from per-tree rigid-body preconditioner blocks on
-        mixed rigid-flex models), it avoids `Newton`'s Cholesky fill-in:
-        `poncho.xml` drops from `~100` ms to `5.64` ms at `nworld=1` (`1.15x`
-        faster than C, `39.0x` at `nworld=64`), `poncho_edgeequality.xml` drops
-        from `~123` ms to `2.20` ms at `nworld=1` (`2.5x` faster than C, `41.7x`
-        at `nworld=64`), `floppy.xml` runs in `1.62` ms (`25.5x` at
-        `nworld=64`), `model/plastic/roller.xml` runs in `1.86` ms (`17.8x` at
-        `nworld=64`), `model/plastic/torsion.xml` runs in `1.61` ms (`7.7x` at
-        `nworld=64`), `press.xml` runs in `0.92` ms (`10.6x` at `nworld=64`),
-        and `model/plastic/clay.xml` (`nv = 6349`) runs in `1.46` ms at
-        `nworld=1` (`5.4x` faster than C, `62.8x` at `nworld=64`). On stiff
-        coupled contacts where `CG` stalls at `opt.iterations` (`strain`,
-        `gripper`), keep `Newton`.
+        mixed rigid-flex models), GPU speedups are large: `drape.xml` drops
+        from `452.08` ms (`Newton`) to `5.88` ms at `nworld=1` (`8.8x` faster
+        than C, `197.7x` at `nworld=64`), `poncho.xml` drops from `~100` ms to
+        `5.64` ms at `nworld=1` (`1.15x` faster than C, `39.0x` at
+        `nworld=64`), `poncho_edgeequality.xml` drops from `~123` ms to `2.20`
+        ms at `nworld=1` (`2.5x` faster than C, `41.7x` at `nworld=64`),
+        `floppy.xml` runs in `1.62` ms (`25.5x` at `nworld=64`),
+        `model/plastic/roller.xml` runs in `1.86` ms (`17.8x` at `nworld=64`),
+        `model/plastic/torsion.xml` runs in `1.61` ms (`7.7x` at `nworld=64`),
+        `press.xml` runs in `0.92` ms (`10.6x` at `nworld=64`), and
+        `model/plastic/clay.xml` (`nv = 6349`) runs in `1.46` ms at `nworld=1`
+        (`5.4x` faster than C, `62.8x` at `nworld=64`). On stiff coupled
+        contacts where `CG` stalls at `opt.iterations` (`strain`, `gripper`),
+        keep `Newton`.
 -   **Unsupported on `MJWarp` (`MJX-JAX` supports no flex at all):**
     `dof="quadratic"` (`mechanisms/cantilever.xml`, `quadratic.xml`,
     `bunny_quadratic.xml`), `<flag ipc="enable"/>` including IPC flex adhesion
@@ -114,7 +111,7 @@ overall `nworld=1` ratio vs. C, H100 `nworld=64` `ms / world-step` and
 throughput speedup vs. 1 C core (`> 1x` = faster than C), and which default
 `make_data(model)` buffers overflowed without explicit sizing.
 
-### 2.1 `Newton` + `discrete` (25 Scenes)
+### 2.1 `Newton` + `discrete` (24 Scenes)
 
 *Measured at MuJoCo `4.1.1` with `benchmark_mjwarp.py` (1000 steps, AMD EPYC 7B13 CPU vs. Forge H100).*
 
@@ -126,7 +123,6 @@ throughput speedup vs. 1 C core (`> 1x` = faster than C), and which default
 | `cable.xml` | 157 | 100% | 0.15 | 1.19 (1.19) | 8.1x slower | 0.030 (4.9x) | ok |
 | `coil.xml` | 280 | 100% | 0.30 | 1.65 (1.61) | 5.4x slower | 0.041 (7.4x) | ok |
 | `curved_rods.xml` | 283 | 89% | 0.32 | 1.39 (1.38) | 4.4x slower | 0.033 (9.6x) | ok |
-| `drape.xml` | 1521 | 94% | 13.15 | 44.43 (51.98) | 3.4x slower | 1.137 (11.6x) | narrowphase, broadphase |
 | `gripper.xml` | 1047 | 100% | 1.00 | 25.43 (25.43) | 25.4x slower | 0.497 (2.0x) | `nefc` |
 | `gripper_trilinear.xml` | 33 | 100% | 0.04 | 1.58 (1.58) | 39.6x slower | 0.036 (1.1x) | ok |
 | `hollow_vs_solid.xml` | 594 | 95% | 1.15 | 4.06 (3.99) | 3.5x slower | 0.112 (10.3x) | `nefc` |
@@ -139,14 +135,14 @@ throughput speedup vs. 1 C core (`> 1x` = faster than C), and which default
 | `model/plastic/paper.xml` | 1736 | 99% | 7.33 | 34.09 (36.30) | 4.6x slower | 1.359 (5.4x) | `nefc` |
 | `model/plastic/paperclip.xml` | 490 | 0% | 2.13 | -- | Unsupported (`ipc`) | -- | -- |
 | `osfp.xml` | 100 | 0% | 0.09 | -- | Unsupported (`ipc`) | -- | -- |
-| `pinch.xml` | 491 | 99% | 1.30 | 2.71 (2.51) | 2.1x slower | 0.072 (18.0x) | ok |
+| `pinch.xml` | 246 | 99% | 0.56 | 1.64 (1.53) | 3.0x slower | 0.038 (14.8x) | ok |
 | `rj45.xml` | 52 | 0% | 0.08 | -- | Unsupported (`ipc`) | -- | -- |
 | `strain.xml` | 54 | 84% | 0.91 | 1.22 (1.09) | 1.3x slower | 0.044 (20.5x) | `nefc`, CCD |
 | `tape_lift.xml` | 367 | 0% | 4.36 | -- | Unsupported (`ipc`) | -- | -- |
 | `tape_peel.xml` | 332 | 0% | 4.94 | -- | Unsupported (`ipc`) | -- | -- |
 | `usbc.xml` | 99 | 0% | 0.08 | -- | Unsupported (`ipc`) | -- | -- |
 
-### 2.2 `CG` + `discrete` (10 Scenes)
+### 2.2 `CG` + `discrete` (11 Scenes)
 
 *Measured at MuJoCo `4.1.1` with `benchmark_mjwarp.py` (1000 steps, AMD EPYC 7B13 CPU vs. Forge H100).*
 
@@ -155,6 +151,7 @@ throughput speedup vs. 1 C core (`> 1x` = faster than C), and which default
 | `bunny_multicell.xml` | 178 | 96% | 0.30 | 1.67 (1.60) | 5.6x slower | 0.045 (6.7x) | `nefc`, `njmax_nnz`, narrowphase |
 | `bunny_quadratic.xml` | 82 | 87% | 0.28 | -- | Unsupported (`quadratic`) | -- | -- |
 | `bunny_shell.xml` | 169 | 96% | 0.29 | 1.45 (1.12) | 5.0x slower | 0.040 (7.1x) | `nefc`, narrowphase |
+| `drape.xml` | 1521 | 94% | 51.78 | 5.88 (6.30) | 8.8x faster | 0.262 (197.7x) | `nefc`, broadphase |
 | `floppy.xml` | 1153 | 70% | 1.24 | 1.62 (2.01) | 1.3x slower | 0.049 (25.5x) | ok |
 | `model/plastic/clay.xml` | 6349 | 4% | 7.93 | 1.46 (1.24) | 5.4x faster | 0.126 (62.8x) | CCD |
 | `model/plastic/roller.xml` | 794 | 97% | 0.95 | 1.86 (1.64) | 2.0x slower | 0.053 (17.8x) | CCD |

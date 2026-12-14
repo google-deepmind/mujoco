@@ -2540,15 +2540,6 @@ int mj_flexHasStiffness(const mjModel* m, int f) {
 }
 
 
-// does flex f use the penalty form of passive contact: a deformable flex of dim >= 2
-// that asks for it, and not under the ipc flag, which solves the same law for every supported
-// flex itself (running both would apply each pair's force twice)
-int mj_effFlexContactPossible(const mjModel* m, int f) {
-  return m->flex_passive[f] && !m->flex_rigid[f] && m->flex_dim[f] >= 2 &&
-         !mjENABLED(mjENBL_IPC);
-}
-
-
 // does flex f contribute elastic stiffness to the metric. Unlike the assembler gate
 // mjd_flexStiff_active (engine_derivative.c), interpolated flexes are included: their
 // stiffness is carried matrix-free
@@ -2594,13 +2585,13 @@ int mj_effFlexStiffPossible(const mjModel* m, int f) {
 }
 
 
-// does flex f need the implicit metric treatment: elastic stiffness or passive contact
+// does flex f need the implicit metric treatment: elastic stiffness
 int mj_effFlexPossible(const mjModel* m, int f) {
-  return mj_effFlexStiffPossible(m, f) || mj_effFlexContactPossible(m, f);
+  return mj_effFlexStiffPossible(m, f);
 }
 
 
-// does any flex need the implicit metric treatment: elastic stiffness or passive contact
+// does any flex need the implicit metric treatment: elastic stiffness
 int mj_effFlexAny(const mjModel* m) {
   for (int f=0; f < m->nflex; f++) {
     if (mj_effFlexPossible(m, f)) {
@@ -2667,17 +2658,13 @@ void mj_checkDiscrete(const mjModel* m) {
     mjERROR("flag ipc does not support flag sleep");
   }
 
-  // SNH and passive flex contact require the discrete integrator's effective metric
+  // SNH elasticity requires the discrete integrator's effective metric
   if (!mj_isMetric(m)) {
     for (int f=0; f < m->nflex; f++) {
       int stiffnessadr = m->flex_stiffnessadr[f];
       if (!m->flex_interp[f] && m->flex_dim[f] == 3 && stiffnessadr >= 0 &&
           m->flex_stiffness[stiffnessadr+21] != 0) {
         mjERROR("stable Neo-Hookean elasticity requires integrator='discrete'");
-      }
-      if (mj_effFlexContactPossible(m, f)) {
-        mjERROR("passive flex contact requires an integrator with the effective metric: "
-                "set integrator='discrete'");
       }
     }
 

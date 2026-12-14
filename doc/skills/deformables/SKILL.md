@@ -39,7 +39,7 @@ metadata:
 > - **Removed APIs:** `<composite>`, `mujoco.elasticity.cable`, `<flexvert>`,
 >   and `<edge equality="vert"/>` (`2`) are removed; use `<flexcomp>`/`<flex>`.
 > - **Integrators:** `<elasticity>` rejects `implicit`/`implicitfast`;
->   `passive="true"` & `MjSpec` `flex.elastic3d = 1` reject non-`discrete`.
+>   `MjSpec` `flex.elastic3d = 1` rejects non-`discrete`.
 > - **No `<edge stiffness/damping>` under `discrete`:** Use `<elasticity
 >   damping="..."/>` (seconds) and `<edge equality="..."/>` instead.
 > - **Parent joints & joint `damping`:** Unpinned `full`/`trilinear`/`quadratic`
@@ -398,20 +398,13 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
     defaults to `"auto"` (`sap` 1D/2D, `bvh` 3D); use `"none"` if non-folding,
     never `"narrow"` (`O(N^2)`). Interpolated self-collision skips same/adjacent
     cells (needs `cellcount >= 3`); self-collisions ignore `margin`/`gap`.
-    Non-passive interpolated flexes cap at 50 contacts/geom (`mjMAXCONPAIR`);
-    passive flexes keep all contacts. Under heavy indenters, use `solref` ~
-    `2*timestep` + `"0.9999 0.9999 0.001"` `solimp`.
--   **Solver contacts vs. `passive="true"` vs. `ipc`:**
-    -   *Grasping / exact stiction / `condim="4"`/`"6"`:* Keep `passive="false"`
-        with `<option cone="elliptic" impratio="10"/>` and `condim="4"`/`"6"
-        priority="1"` (exact Coulomb cone, torsional/rolling friction).
-    -   *Piled cloth & moving-body contacts (`passive="true"`, `dim >= 2`
-        non-rigid; ignored on `1`/`rigid`):* Implicit normal penalty in `M_hat`
-        (handles flex-flex, self, and static/mocap/moving geom pairs) with
-        isotropic lagged Coulomb sliding friction (`condim >= 3`, `1e-3` m/s
-        slip threshold; `condim="1"` for frictionless; `condim` 4/6 stay
-        passive as sliding-only; `discrete` + `Newton`/`CG`, `sleep`+`island`
-        ok in C, `drape.xml`, `pinch.xml`).
+    Interpolated flexes cap at 50 contacts/geom (`mjMAXCONPAIR`). Under heavy
+    indenters, use `solref` ~ `2*timestep` + `"0.9999 0.9999 0.001"` `solimp`.
+-   **Solver contacts vs. `ipc`:**
+    -   *Grasping / exact stiction / `condim="4"`/`"6"` / general contact:* Use
+        standard solver contacts with `<option cone="elliptic" impratio="10"/>`
+        and `condim="4"`/`"6" priority="1"` (exact Coulomb cone,
+        torsional/rolling friction; `drape.xml`, `pinch.xml`).
     -   *IPC (`<flag ipc="enable"/>`):* Experimental barrier AL+CCD contact for
         `dim="2"` flexes (including `rigid="true"` concave housings/plugs with 0
         extra flex DOFs on static or pure slide-only bodies), interpolated
@@ -543,7 +536,7 @@ assert np.all(np.isfinite(data.flexvert_xpos))
 | `data.flexvert_xpos` | `(model.nflexvert, 3)` | World vertex positions (m) after `mj_forward`/`mj_step`; static-pinned points stay fixed. |
 | `data.plastic` | `(model.nplastic,)` | Plastic strain (`yield > 0`) plus 1D rod reference frames and twists; saved by `mjSTATE_PLASTIC` (`mjSTATE_PHYSICS`). |
 | `data.flexvert_lambda` | `(model.nflexvert,)` | Weighted IPC flex contact multipliers: positive = compressive normal load, negative = active tensile adhesion when not under compression (`0` when unbonded); zeroed by `mj_resetData` and not saved by `mj_getState`/`mj_setState`. |
-| `data.contact[i]` | `MjContact` | Flex contacts set `flex`/`elem`/`vert >= 0` (`exclude == 4`, `efc_address == -1` when `passive="true"`). |
+| `data.contact[i]` | `MjContact` | Flex contacts set `flex`/`elem`/`vert >= 0`. |
 | `data.solver[k]` | `MjSolverStat` | Last step stat on island `i` (`n = data.solver_niter[i]`): `k = i*mujoco.mjNSOLVER + n - 1`; force-accurate `Newton` reaches `gradient < opt.tolerance` (`~1e-15`), while energy-accurate `CG` stops once `improvement < opt.tolerance` at `gradient ~ O(sqrt(tolerance))` (`n == opt.iterations` flags cap stall). |
 | `data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number` | `int` | Assert `== 0` in tests to catch transient `QACC` blowups. |
 
@@ -556,27 +549,26 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 
 -   **Use for batched rollouts:** At `nworld=64` on H100, all 38 runnable flex
     scenes (of 52 across `model/flex/` and `model/plastic/`) finish 1000 steps
-    with `0` NaNs and beat 1 CPU core (`1.1x`-`62.8x` vs. AMD EPYC 7B13); at
+    with `0` NaNs and beat 1 CPU core (`1.1x`-`197.7x` vs. AMD EPYC 7B13); at
     `nworld=1` it is usually slower (`gripper_2d.xml`: `6.6x` slower at `1`,
     `5.9x` faster at `64` -- use CPU `mujoco.batch.Batch` / `mujoco.rollout` for
     small batches).
 -   **Integrator & solver regimes:** **`Euler`** runs `< 2.4` ms/step at `1`
     world across all 15 runnable scenes (`12` `Newton`, plus `3` `CG` on
     `basket`/`plate`/`sphere_full`, `17.9x`-`18.7x` at `64`). **`Newton` +
-    `discrete`** (`14` runnable scenes, `opt.run_qacc_smooth = False` by
+    `discrete`** (`13` runnable scenes, `opt.run_qacc_smooth = False` by
     default) runs 1D rods in `0.89`-`1.65` ms at `1` world via exact sparse
-    `effChol` (`1.9x`-`9.6x` at `64`) and reaches `18.0x`-`20.9x` at `64` on
-    `pinch.xml` (`2.71` ms), `strain.xml` (`1.22` ms), and `plastic/foil.xml`
-    (`2.31` ms), while `gripper.xml` (`25.4` ms), `plastic/paper.xml` (`34.1`
-    ms, `5.4x` at `64`), and `drape.xml` (`44.4` ms at `1`, `11.6x` at `64`)
-    remain Cholesky-bound at `nworld=1`. **`CG` + `discrete`** (`9` runnable
-    scenes: `bunny_multicell`, `bunny_shell`, `floppy`, `poncho`,
-    `poncho_edgeequality`, `press`, `plastic/clay`, `plastic/roller`,
-    `plastic/torsion`) avoids dense fill-in and reaches `6.7x`-`62.8x` CPU
-    throughput at `64` worlds when `solver_niter < iterations` (`poncho.xml`
-    `5.6` ms / `39.0x`, `poncho_edgeequality.xml` `2.2` ms / `41.7x` with
-    `iterations="200"`, `plastic/roller.xml` `1.9` ms / `17.8x`,
-    `plastic/clay.xml` `1.5` ms / `62.8x`). Unlike CPU, other `discrete` flexes
+    `effChol` (`1.9x`-`9.6x` at `64`) and reaches `14.8x`-`20.9x` at `64` on
+    `pinch.xml` (`1.64` ms), `strain.xml` (`1.22` ms), and `plastic/foil.xml`
+    (`2.31` ms), while `gripper.xml` (`25.4` ms) and `plastic/paper.xml` (`34.1`
+    ms, `5.4x` at `64`) remain Cholesky-bound at `nworld=1`. **`CG` +
+    `discrete`** (`10` runnable scenes: `bunny_multicell`, `bunny_shell`,
+    `drape`, `floppy`, `poncho`, `poncho_edgeequality`, `press`, `plastic/clay`,
+    `plastic/roller`, `plastic/torsion`) avoids dense fill-in and reaches
+    `6.7x`-`197.7x` CPU throughput at `64` worlds (`drape.xml` `5.9` ms /
+    `197.7x`, `poncho.xml` `5.6` ms / `39.0x`, `poncho_edgeequality.xml` `2.2`
+    ms / `41.7x` with `iterations="200"`, `plastic/roller.xml` `1.9` ms /
+    `17.8x`, `plastic/clay.xml` `1.5` ms / `62.8x`). Unlike CPU, other `discrete` flexes
     keep parallel Jacobi PCG in `eff_solve` when `run_qacc_smooth` runs: serial
     per-world sweeps are much slower on GPU (`references/mjwarp.md`).
 -   **Size buffers (`make_data` / `put_data`):** Defaults overflow on 21/38
@@ -593,7 +585,7 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 
 | Symptom / Error | Root Cause | Fix |
 | :--- | :--- | :--- |
-| Runtime error on `implicit`, `implicitfast`, `Euler`, or `RK4` | `<elasticity>` rejects `implicit`/`implicitfast`; `passive="true"` and `MjSpec` `flex.elastic3d = 1` reject all non-`discrete` integrators | Set `<option integrator="discrete" solver="Newton"/>`. |
+| Runtime error on `implicit`, `implicitfast`, `Euler`, or `RK4` | `<elasticity>` rejects `implicit`/`implicitfast`; `MjSpec` `flex.elastic3d = 1` rejects all non-`discrete` integrators | Set `<option integrator="discrete" solver="Newton"/>`. |
 | `"PGS and noslip not yet supported"`, slow `Newton`, or unconverged `CG` | `discrete` flex rejects `PGS` and dual `noslip_iterations > 0` (without `<flag primalnoslip="enable"/>`); `Newton` factors can fill in at large `nv`, while energy-accurate `CG` stops once `improvement < tolerance` at `gradient ~ O(sqrt(tolerance))` and can hit `opt.iterations` on stiff coupled contacts | Use `Newton` when `gradient < opt.tolerance` is required or `solver_niter == opt.iterations`; use `CG` on large/high-fill-in meshes that finish below `opt.iterations`; keep `noslip_iterations="0"` or enable `<flag primalnoslip="enable"/>` with `Newton`/`CG`. |
 | `mjWARN_INERTIA` (`"Flex stiffness is too ill-conditioned..."`) | `mj_effSolve` PCG on `M_hat` hit `opt.iterations` (under `solver="CG"`, or on tight-stack/matrix-free fallback under `Newton`), leaving `qacc_smooth` under-converged | Switch to `solver="Newton"` (direct Cholesky), increase `<option iterations="300"/>` (or `"500"`), or reduce `young` / mesh or lattice resolution. |
 | Compile error on parent/ancestor joints or joint `damping` | Unpinned `full`/`trilinear`/`quadratic` flex under jointed body, or `<default><joint damping="..."/>` active on flex | Remove parent joints (or `<pin>` >= 1 node), and scope joint `damping` defaults away from `<flexcomp>`. |
@@ -601,7 +593,7 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 | `dim="2"` zero stiffness, `"positive thickness"`, `"R0 is not orthonormal"`, or `"Pin grid..."` | `elastic2d` defaults to `"none"`; `thickness` defaults to `-1`; flat `dim="2"` interpolated lattice has degenerate 3D bounding box; `<pin grid>` int count mismatch | Set `elastic2d="both"`/`"stretch"` with `thickness > 0`, use `dof="full"` on flat sheets, and pass `dim` ints per `grid` point / `2*dim` per `gridrange`. |
 | `"flex constraints and elasticity (young) cannot both be present"` | `<edge equality>` plus `young > 0` on a 2D/3D flex (only 1D rods and `elastic2d="bend"` allow both) | Drop `young` (Track B) or drop `<edge equality>` (Track A). |
 | 3D beam too stiff; 1D rod stretches; or `"positive radius"` | `trilinear` under-predicts bending deflection by 50-98% and `poisson > 0.45` locks; `<edge equality>` stretch scales with `timeconst` (`>= 2*timestep` under `refsafe`) and vertex count | Use `dof="quadratic" cellcount="2 1 1"` and `poisson <= 0.45`; tighten `<edge equality="true" solref="0.002 1"/>` (`discrete`) and `radius > 0`. |
-| Cloth slides or creeps on static sphere; or `<connect>` end jitters | `condim="1"` or `friction="0"` disables friction (or `passive="true"`/`ipc` lagged friction creeps up to `1e-3` m/s); `<exclude>` ignores `flex:geom` pairs so attached geom hits flex | Set `condim="3"` and positive `friction` (or `passive="false"` for exact stiction / `condim="4"`/`"6"`); isolate fittings with `contype`/`conaffinity` bitmasks (`0` or `2`). |
+| Cloth slides or creeps on static sphere; or `<connect>` end jitters | `condim="1"` or `friction="0"` disables friction (or `ipc` lagged friction creeps up to `1e-3` m/s); `<exclude>` ignores `flex:geom` pairs so attached geom hits flex | Set `condim="3"` and positive `friction` (or standard solver contacts for exact stiction / `condim="4"`/`"6"`); isolate fittings with `contype`/`conaffinity` bitmasks (`0` or `2`). |
 | Heavy rigid body sinks into a fine flex or droops on `<connect>`/`<weld>` | Contact and equality stiffnesses scale with light flex vertex masses (`0.02 1` default `solref` droops mm; default `solimp` penetrates 0.5-1.3 mm) | Set `solref="0.002 1"` on `<connect>`/`<weld>`; for contacts set `solref="0.004 1"` (`~2*timestep`) and `solimp="0.9999 0.9999 0.001"`, or use coarser DOFs. |
 | IPC flex adhesion does not stick or peel | Failing to stick: missing `<flag ipc="enable"/>`, wrong `adhesionside` (`pos`/`neg` opposite face normal), target is a moving rigid body instead of a static geom or flex, higher-priority `adhesion="0"` partner, or surfaces never physically touched to latch; failing to peel: overly high `adhesion`/`gap` (fracture energy `G_c = 0.5 * sigma * d_a`) | Enable `<flag ipc="enable"/>` with `integrator="discrete"` on a `dim >= 2` IPC flex; verify `adhesionside` (`+n`/`-n`) or use `"both"`; target static geoms (`body_weldid == 0`) or flexes; establish initial contact first; to ease peeling, lower `adhesion`/`gap` or add a higher-priority `adhesion="0"` starter edge. |
 | `mjWARN_CNSTRFULL`, or `MJWarp` `d.overflow` / `NaN`s | Heavy contact fill-in exceeded `mjData.arena` (or small `<size memory="4M"/>`); on `MJWarp`, default `make_data` capacities (`nefc`, narrowphase, CCD, `njmax_nnz`) overflowed | Remove small `<size memory>` or raise `<size memory="100M"/>` (`spec.memory` bytes); on `MJWarp`, pass `nconmax >= 16384`, `njmax >= 16384`, `njmax_nnz >= 1048576`. |
@@ -611,8 +603,7 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 -   **1D rods & mechanisms:** `cable.xml`, `coil.xml`, `curved_rods.xml`,
     `knot.xml` (`ipc`), `belt.xml`, `pulley.xml`, `mechanisms/cantilever.xml`,
     `mechanisms/slidercrank.xml`, `mechanisms/dipper.xml`.
--   **2D cloth, shells & adhesion:** `drape.xml` (`passive="true"`),
-    `pinch.xml` (`efc` vs. `passive="true"`), `poncho.xml`,
+-   **2D cloth, shells & adhesion:** `drape.xml`, `pinch.xml`, `poncho.xml`,
     `poncho_edgeequality.xml`, `cloth_sdf.xml`, `flag.xml`, `floppy.xml`,
     `pancake.xml`, `plate.xml`, `trampoline.xml`, `basket.xml` (`type="box"
     dim="2"`), `bag.xml`, `bag_hoop.xml` (`ipc`), `tape_peel.xml`,

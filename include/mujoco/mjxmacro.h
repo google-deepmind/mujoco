@@ -491,7 +491,6 @@
     X   ( mjtNum,  flex_gap,              nflex,         1                    ) \
     X   ( int,     flex_selfcollide,      nflex,         1                    ) \
     X   ( int,     flex_activelayers,     nflex,         1                    ) \
-    X   ( int,     flex_passive,          nflex,         1                    ) \
     X   ( mjtNum,  flex_adhesion,         nflex,         1                    ) \
     X   ( int,     flex_adhesionside,     nflex,         1                    ) \
     X   ( int,     flex_dim,              nflex,         1                    ) \
@@ -979,7 +978,6 @@
     X( light_poscom0,        0,          mjSC_OUT,   0,          0          ) \
     X( light_pos0,           0,          mjSC_OUT,   0,          0          ) \
     X( light_dir0,           0,          mjSC_OUT,   0,          0          ) \
-    X( flex_passive,         mjSC_IN,    0,          0,          mjSC_IN    ) \
     X( flex_dim,             mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_interp,          mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \
     X( flex_cellnum,         mjSC_IN,    mjSC_IN,    mjSC_IN,    mjSC_IN    ) \

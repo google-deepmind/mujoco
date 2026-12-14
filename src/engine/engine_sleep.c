@@ -364,7 +364,7 @@ int mj_wake(const mjModel* m, mjData* d) {
     return ntree - d->ntree_awake;
   }
 
-  // wake sleeping passive flexes if integrator is non-metric
+  // wake sleeping elastic flexes if integrator is non-metric
   if (d->ntree_awake < ntree) {
     nwoke += wakeNonMetricFlex(m, d, /*flg_wake=*/1);
   }

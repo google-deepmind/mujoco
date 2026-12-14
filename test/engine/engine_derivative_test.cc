@@ -5283,7 +5283,7 @@ TEST_F(DerivativeTest, EffMetricPositiveSemidefinite) {
       <flexcomp name="sheet" type="grid" dim="2" count="4 4 1"
                 spacing="0.05 0.05 0.05" pos="0 0.5 0.004" radius="0.005"
                 mass="0.1">
-        <contact selfcollide="none" passive="true"/>
+        <contact selfcollide="none"/>
         <elasticity young="1e5" poisson="0.3" damping="DAMPING"
                     thickness="0.005" elastic2d="both"/>
       </flexcomp>

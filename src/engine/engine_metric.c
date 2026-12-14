@@ -127,7 +127,7 @@ int mj_effRank1Next(const mjModel* m, const mjData* d, mjEffRank1Iter* it,
     return 1;
   }
 
-  // class 2: one entry per passive flex contact, published by effContactBuild. Skipped
+  // class 2: packed contact rows (e.g. IPC lagged friction). Skipped
   // wholesale when the caller accounts for contact separately
   while (it->cls == 2) {
     if (!flg_contact || it->k >= d->nefmcon) {
@@ -266,7 +266,7 @@ static inline int efmGeneralCSR(const mjData* d) {
 static int effConKMulAdd(mjData* d, mjtNum* res, const mjtNum* vec, int island);
 
 
-// rank-1 terms (tendon, actuator, 1D rod twist) and passive contacts: res += sum scale*r'*r*vec
+// rank-1 terms (tendon, actuator, 1D rod twist) and metric contacts: res += sum scale*r'*r*vec
 static inline void effMulAddRank1(const mjModel* m, mjData* d, mjtNum* res,
                                   const mjtNum* vec, int flg_contact) {
   mjEffRank1Iter it = {0};
@@ -367,7 +367,7 @@ void mj_effMulAdd(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* vec, i
     }
   }
 
-  // rank-1 terms (tendon, actuator, 1D rod twist) and passive flex contacts
+  // rank-1 terms (tendon, actuator, 1D rod twist) and metric contacts
   effMulAddRank1(m, d, res, vec, flg_contact);
 
   int gen_csr = efmGeneralCSR(d);
@@ -621,15 +621,14 @@ static mjtNum* effCholStepValues(const mjData* d, const mjEffChol* c) {
 }
 
 
-//------------------ aggregated passive-contact lower-triangle CSR --------------------------------
-// Sums the symmetric outer products sum scale * r' * r of passive flex contacts into a single
+//------------------ aggregated metric-contact lower-triangle CSR ---------------------------------
+// Sums the symmetric outer products sum scale * r' * r of packed metric contact rows into a single
 // lower-triangular + diagonal CSR matrix packed into d->efm_conK:
 //   [status][nv, nnz, nR_max, nR_con, ngroup, nbundle, rownnz(nv), rowadr(nv), colind(nnz),
 //    grp_adr(ngroup+1), grp_con(2*nbundle)][nnz mjtNum values]
 // Holds no pointer, so mj_copyData carries it with efm_conK. The sparsity pattern and contact
-// support groups are built once at the position stage (effConKReserve); the numeric values are
-// filled lazily (effConKEnsure) and invalidated in place by mj_effContactPassive whenever
-// velocity-stage friction scales change (no arena allocation on mj_forwardSkip(mjSTAGE_POS)).
+// support groups are built by mj_effConKReserveStack; the numeric values are filled lazily
+// (effConKEnsure).
 
 #define EFF_CONK_READY   1
 #define EFF_CONK_PENDING 2
@@ -716,7 +715,7 @@ static uint32_t effConKHash(const int* col, int nnz) {
 
 // group contacts with identical DOF supports, build the lower-triangular + diagonal CSR pattern
 // from the unique groups, and allocate d->efm_conK on the arena (values filled lazily)
-static void effConKReserveFrac(const mjModel* m, mjData* d, int frac_shift) {
+static void effConKReserveArena(const mjModel* m, mjData* d) {
   int nv = m->nv;
   if (!d->nefmcon || nv <= 0) {
     return;
@@ -868,9 +867,9 @@ static void effConKReserveFrac(const mjModel* m, mjData* d, int frac_shift) {
     rownnz[i] = cnt;
     nnz_tot += (uint64_t)cnt;
   }
-  // leave enough remaining arena/stack free (frac_shift >= 1 caps budget <= SIZE_MAX/2) so
-  // optional efm_conK cannot starve downstream allocations or wrap 32-bit size_t multiplications
-  size_t budget = mj_stackBytesAvailable(d) >> frac_shift;
+  // leave at least 3/4 of the remaining arena/stack free so optional efm_conK
+  // cannot starve downstream allocations or wrap 32-bit size_t multiplications
+  size_t budget = mj_stackBytesAvailable(d) >> 2;
   if (!nnz_tot || nnz_tot > (uint64_t)INT_MAX ||
       nnz_tot > (uint64_t)(budget / sizeof(mjtNum))) {
     mj_freeStack(d);
@@ -938,11 +937,6 @@ static void effConKReserveFrac(const mjModel* m, mjData* d, int frac_shift) {
   mj_freeStack(d);
 }
 
-static void effConKReserve(const mjModel* m, mjData* d) {
-  effConKReserveFrac(m, d, /*frac_shift=*/1);
-}
-
-
 // build aggregated contact CSR (d->efm_conK) on the caller's stack frame so d->parena is restored
 void mj_effConKReserveStack(const mjModel* m, mjData* d) {
   d->efm_conK = NULL;
@@ -951,7 +945,7 @@ void mj_effConKReserveStack(const mjModel* m, mjData* d) {
     return;
   }
   size_t saved_parena = d->parena;
-  effConKReserveFrac(m, d, /*frac_shift=*/2);
+  effConKReserveArena(m, d);
   if (!effConKReserved(d)) {
     return;
   }
@@ -1131,7 +1125,7 @@ static int effConKReady(mjData* d, int is_island, mjEffConK* ck) {
 }
 
 
-// return 1 if island has no passive-contact DOFs in ck
+// return 1 if island has no metric-contact DOFs in ck
 static int effConKIslandEmpty(const mjData* d, const mjEffConK* ck, int island) {
   int nv = d->island_nv[island];
   const int* idof2dof = d->map_idof2dof + d->island_idofadr[island];
@@ -1265,7 +1259,7 @@ static void effCholMinDegree(mjData* d, int nb, const int* kadr, const int* knbr
 }
 
 
-// count or collect unordered covered-vertex block pairs coupled by passive flex contacts whose
+// count or collect unordered covered-vertex block pairs coupled by metric contacts whose
 // participating dofs are all covered (skipping mixed covered/uncovered contacts avoids a
 // one-sided preconditioner term that squares the contact condition number)
 static int effCholContactPairs(const mjModel* m, const mjData* d, const int* blk, int nb,
@@ -1762,7 +1756,7 @@ static void effCholFinish(const mjEffCholPass* p, mjEffChol* c) {
 static int effCholDimOk(const mjModel* m, int allow2d, int allow3d, int flg_general) {
   for (int f=0; f < m->nflex; f++) {
     int covered = mjd_flexStiff_activeGen(m, f, /*flg_bend=*/1, /*flg_stretch=*/1, flg_general) ||
-                  mjd_flexInterp_processed(m, f) || mj_effFlexContactPossible(m, f);
+                  mjd_flexInterp_processed(m, f);
     if (!covered) {
       continue;
     }
@@ -2222,7 +2216,7 @@ static void effCholFill(const mjModel* m, mjData* d, const mjEffChol* c, mjtNum*
     }
   }
 
-  // scatter passive flex contact rank-1 terms (scale * row' * row) on covered triples
+  // scatter metric contact rank-1 terms (scale * row' * row) on covered triples
   if (d->nefmcon) {
     for (int k=0; k < nb; k++) qmark[k] = -1;
     for (int adr=0, cid=0; adr < d->nefmcon; cid++) {
@@ -2448,7 +2442,7 @@ static void effCholApply(mjData* d, const mjEffChol* c, mjtNum* x, const mjtNum*
 
 static int effMatrixFree(const mjModel* m, const mjData* d);
 
-// analyse the step's efm_K (+ passive contact) pattern and allocate d->efm_L with the analysis
+// analyse the step's efm_K (+ metric contact) pattern and allocate d->efm_L with the analysis
 // and the factor; extra_headroom bytes are kept free after reservation for downstream stack frames
 static mjtNum* effCholReserve(const mjModel* m, mjData* d, int nb, const int* dofid,
                               size_t extra_headroom, int* ntail) {
@@ -3141,7 +3135,7 @@ static int effSolveSGS(const mjModel* m, mjData* d, mjtNum* x, mjtNum* r_io, mjt
   mjtNum* Dsub = mjSTACKALLOC(d, nv, mjtNum);
 
   // fold non-contact rank-1 diagonals into D, invD, Dsub = 2*D - D0 on covered triples
-  // (passive contacts stay outside the split, matching qH in mj_effActuation: folding their
+  // (metric contacts stay outside the split, matching qH in mj_effActuation: folding their
   // rank-1 outer-product diagonals without off-diagonals crushes orthogonal-mode eigenvalues)
   for (int k=0; k < nb; k++) {
     int i = dofid[k], pos = kdiag[k];
@@ -3840,7 +3834,7 @@ static int effCholHasDof(const int* dofid, int nb, int dof) {
 }
 
 
-// return 1 if effChol + qH cover all covered-tree inertia blocks and active passive contact,
+// return 1 if effChol + qH cover all covered-tree inertia blocks and active metric contacts,
 // tendon, and actuator rank-1 terms without omitting off-diagonals or covered-block diagonals
 static int effCholCoversMetric(const mjModel* m, const mjData* d) {
   int nb = d->nefmdof;
@@ -3853,7 +3847,7 @@ static int effCholCoversMetric(const mjModel* m, const mjData* d) {
     }
   }
 
-  // passive flex contacts: every dof of an active contact must lie in a covered block
+  // metric contacts: every dof of an active contact must lie in a covered block
   if (d->nefmcon && 3*nb < m->nv) {
     for (int adr=0; adr < d->nefmcon; ) {
       int nnz = d->efm_con_ind[adr];
@@ -4144,7 +4138,7 @@ void mj_effPrec(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b) {
 
 //------------------ folded per-dof diagonal of the CG preconditioner ------------------------------
 // The CG constraint solve iterates on M + K + rank-1 classes + J'*D*J. mj_effPrecFold folds the
-// passive-contact and efc row diagonals (for every row with D > 0, active or not) into a
+// metric-contact and efc row diagonals (for every row with D > 0, active or not) into a
 // solver-owned per-dof diagonal L (mj_effFoldDiagSize): covered flex triples store the inverted
 // total diagonal 1 / (M_diag + efm_sdiag + K_diag + K_con_diag + J'DJ_diag), while 1D DER rod
 // twist chains read the additive contact/efc diagonal in effTwistSolve.
@@ -4357,7 +4351,7 @@ static void effPrecFoldTreeBlocks(const mjModel* m, mjData* d, mjtNum* L, int is
     return;
   }
 
-  // assemble M + efm_diag + efm_fluid + efm_K (+ aggregated passive contacts) per block
+  // assemble M + efm_diag + efm_fluid + efm_K (+ aggregated metric contacts) per block
   for (int bi = 0; bi < nblk; bi++) {
     int g0 = blk_g0[bi], bn = blk_bn[bi];
     mjtNum* B = L + blk_off[bi];
@@ -4404,7 +4398,7 @@ static void effPrecFoldTreeBlocks(const mjModel* m, mjData* d, mjtNum* L, int is
     }
   }
 
-  // accumulate within-tree rank-1 terms (tendons, actuators, raw passive contacts, rod twist)
+  // accumulate within-tree rank-1 terms (tendons, actuators, raw metric contacts, rod twist)
   const int* dof2idof = (island >= 0) ? d->map_dof2idof : NULL;
   mjEffRank1Iter it = {0};
   mjEffRank1 e;
@@ -4469,7 +4463,7 @@ static void effPrecFoldTreeBlocks(const mjModel* m, mjData* d, mjtNum* L, int is
 }
 
 
-// fold passive-contact and efc row curvature into L of length nL (up to mj_effFoldDiagSize) for
+// fold metric-contact and efc row curvature into L of length nL (up to mj_effFoldDiagSize) for
 // covered flex triples, 1D DER rod twist chains, and touched uncovered awake trees; returns 1 when
 // folded
 int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int nL, int island, int nefc,
@@ -4486,7 +4480,7 @@ int mj_effPrecFold(const mjModel* m, mjData* d, mjtNum* L, int nL, int island, i
   int idofadr = island >= 0 ? d->island_idofadr[island] : 0;
   mju_zero(L, nfold);
 
-  // passive-contact diagonal
+  // metric-contact diagonal
   mjEffConK ck;
   int use_conK = effConKReady(d, /*is_island=*/island >= 0, &ck);
   if (use_conK) {
@@ -4594,8 +4588,8 @@ int mj_effCGMonolithic(const mjModel* m, const mjData* d, int solver) {
 }
 
 
-// return 1 if the model may add metric terms beyond M/joint diag/fluid (flex elasticity/passive
-// contact, tendon spring/damper, or actuator gain/bias, including 1-DOF entries folded into qH);
+// return 1 if the model may add metric terms beyond M/joint diag/fluid (flex elasticity,
+// tendon spring/damper, or actuator gain/bias, including 1-DOF entries folded into qH);
 // model-level so sleep-invariant
 static int effHasCoupling(const mjModel* m) {
   if (mj_effFlexAny(m)) {
@@ -4619,7 +4613,7 @@ static int effHasCoupling(const mjModel* m) {
 
 // return 1 if every awake unconstrained DOF (tree_island < 0 or island_nefc == 0) is strictly
 // governed by the factored qH/qLD backbone (no flex stiffness CSR, no matrix-free flex, no
-// passive contact, and no multi-DOF rank-1 tendon/actuator/twist coupling touching it)
+// metric contact, and no multi-DOF rank-1 tendon/actuator/twist coupling touching it)
 static int effSkipUnconstrainedOK(const mjModel* m, const mjData* d) {
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < m->nv;
   if (d->nefmK) {
@@ -5157,10 +5151,9 @@ void mj_effShift(const mjModel* m, mjData* d) {
     }
   }
 
-  // contact: -h*K_contact*v from the packed normal rows (conid >= 0, see effContactBuild), so
-  // the shift and the operator apply one definition of contact; tangent friction rows (conid < 0)
-  // are pure dampers whose force at qvel is accumulated into qfrc_damper by mj_effContactPassive;
-  // each normal row's scale carries h^2*k, so the shift's -h*K*v is -(1/h)*scale*row'(row.v)
+  // contact: -h*K_contact*v from any packed normal rows (conid >= 0); tangent friction rows
+  // (conid < 0) are pure dampers; each normal row's scale carries h^2*k, so the shift's
+  // -h*K*v is -(1/h)*scale*row'(row.v)
   for (int adr=0; adr < d->nefmcon; ) {
     int nnz = d->efm_con_ind[adr];
     if (d->efm_con_ind[adr+1] >= 0) {
@@ -5647,7 +5640,7 @@ void mj_effMulAddIsland(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* 
     }
   }
 
-  // passive flex contacts: use aggregated lower-triangle CSR (O(island_nv + island_nnz), no
+  // metric contacts: use aggregated lower-triangle CSR (O(island_nv + island_nnz), no
   // cross-island scans) when beneficial, otherwise walk the packed rows
   if (d->nefmcon && !effConKMulAdd(d, res, vec, island)) {
     const int* ind = d->efm_con_ind;
@@ -5932,328 +5925,6 @@ void mj_effPrecIsland(const mjModel* m, mjData* d, mjtNum* x, const mjtNum* b, i
 }
 
 
-// append one packed contact row at adr (layout in engine_metric.h); returns the address after
-// it, adr itself for a row without entries
-static int effContactRow(mjData* d, int adr, const mjtNum* row, const int* chain, int nv_con,
-                         int issparse, mjtNum scale, mjtNum force, int conid) {
-  int nnz = 0;
-  for (int a = 0; a < nv_con; a++) {
-    // a dense model gets no chain: every dof is returned, so compact the row on its nonzeros
-    if (!issparse && row[a] == 0) {
-      continue;
-    }
-    d->efm_con_ind[adr + 2 + nnz] = issparse ? chain[a] : a;
-    d->efm_con_val[adr + 2 + nnz] = row[a];
-    nnz++;
-  }
-  if (!nnz) {
-    return adr;
-  }
-  d->efm_con_ind[adr] = nnz;
-  d->efm_con_ind[adr+1] = conid;
-  d->efm_con_val[adr] = scale;
-  d->efm_con_val[adr+1] = force;
-  return adr + 2 + nnz;
-}
-
-
-// publish passive flex contact as the metric's rank-1 contact class, one packed row per pair
-// ([nnz, conid, colind...] / [scale, force, val...], see engine_metric.h): matrix-free contact
-// costs O(nnz) per pair where the stiffness CSR cost O(nnz^2), and the CSR's sparsity no longer
-// grows with the contact set.
-// A pair with friction (condim >= 3) that carries load reserves its two tangent rows here with
-// conid = ~i; their velocity-dependent damping scale h*c and force -c*(row.qvel) are refreshed
-// at the velocity stage by mj_effContactPassive
-static void effContactBuild(const mjModel* m, mjData* d, mjtNum h) {
-  d->nefmcon = 0;
-  if (!d->ncon || !mjd_flexPassiveContact_any(m)) {
-    return;
-  }
-  mjtNum scale = h*h;
-  int nv = m->nv, issparse = mj_isSparse(m);
-  mj_markStack(d);
-  mjtNum* jacdif = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jac1 = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jac2 = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jacn = mjSTACKALLOC(d, 3*nv, mjtNum);
-  int* chain = mjSTACKALLOC(d, nv, int);
-  mjtNum* flex_scale = m->nflex ? mjSTACKALLOC(d, m->nflex, mjtNum) : NULL;
-  int max_side = 0;
-  for (int f = 0; f < m->nflex; f++) {
-    int o = m->flex_interp[f];
-    flex_scale[f] = mjd_flexContactScale(m, d, f);
-    if (o) {
-      int sn = (o < 0 || o >= 2) ? mjMAXFLEXINTERPW : 8;
-      if (sn > max_side) {
-        max_side = sn;
-      }
-    }
-  }
-  mjtNum* kcon = mjSTACKALLOC(d, d->ncon, mjtNum);
-
-  // optional inner stack cache for interpolated contact weights (Pass 1 -> Pass 2);
-  // reserves Pass-1 mj_jacSumCount scratch and pops before EFMALLOC if arena headroom is tight
-  int cache_active = 0;
-  int* cache_adr = NULL;
-  int* cache_nb = NULL;
-  int* cache_bid = NULL;
-  mjtNum* cache_bw = NULL;
-  size_t cache_cap = 0, cache_used = 0;
-  if (max_side > 0) {
-    size_t avail = mj_stackBytesAvailable(d);
-    size_t pass1_scratch = issparse ? (mj_stackFrameBytes() + 2*effIntBytes(nv)) : 0;
-    size_t fixed = mj_stackFrameBytes() + 2*effIntBytes(d->ncon) + pass1_scratch +
-                   (effIntBytes(1) - sizeof(int)) + (effNumBytes(1) - sizeof(mjtNum));
-    size_t entry_bytes = sizeof(int) + sizeof(mjtNum);
-    if (avail > fixed + entry_bytes) {
-      size_t cap_mem = ((avail - fixed) / 4) / entry_bytes;
-      size_t cap_max = (size_t)d->ncon * (size_t)(2*max_side);
-      cache_cap = cap_mem < cap_max ? cap_mem : cap_max;
-      if (cache_cap > (size_t)INT_MAX) {
-        cache_cap = (size_t)INT_MAX;
-      }
-      size_t cache_bytes = mj_stackFrameBytes() + 2*effIntBytes(d->ncon) +
-                           effIntBytes(cache_cap) + effNumBytes(cache_cap);
-      if (cache_cap > 0 && cache_bytes + pass1_scratch <= avail) {
-        mj_markStack(d);
-        cache_active = 1;
-        cache_adr = mjSTACKALLOC(d, d->ncon, int);
-        cache_nb = mjSTACKALLOC(d, d->ncon, int);
-        cache_bid = mjSTACKALLOC(d, cache_cap, int);
-        cache_bw = mjSTACKALLOC(d, cache_cap, mjtNum);
-      }
-    }
-  }
-
-  // pass 1: packed length, two header entries plus nnz per row
-  int bid[2*mjMAXFLEXINTERPW];
-  mjtNum bw[2*mjMAXFLEXINTERPW];
-  for (int i = 0; i < d->ncon; i++) {
-    if (cache_active) {
-      cache_nb[i] = 0;
-    }
-    const mjContact* con = d->contact + i;
-    if (con->exclude != 4) {
-      kcon[i] = 0;
-      continue;
-    }
-    int f0 = con->flex[0], f1 = con->flex[1];
-    int interp0 = f0 >= 0 && m->flex_interp[f0];
-    int interp1 = f1 >= 0 && m->flex_interp[f1];
-    int nv_con;
-    if (interp0 || interp1) {
-      int nb0 = mj_contactBodyWeight(m, d, con, 0, bid, bw);
-      int nb1 = mj_contactBodyWeight(m, d, con, 1, bid + nb0, bw + nb0);
-      int nb = nb0 + nb1;
-      int side_nb[2] = {nb0, nb1};
-      const int* side_bid[2] = {bid, bid + nb0};
-      const mjtNum* side_bw[2] = {bw, bw + nb0};
-      kcon[i] = mjd_flexContactStiffness(m, d, con, flex_scale, side_nb, side_bid, side_bw);
-      if (kcon[i] <= 0) {
-        continue;
-      }
-      nv_con = mj_contactJacobianBodies(m, d, con, mjMIN(con->dim, 3), nb, bid, NULL,
-                                        NULL, NULL, chain);
-      if (nv_con && cache_active && nb > 0 && cache_used + (size_t)nb <= cache_cap) {
-        mju_scl(bw, bw, -1, nb0);
-        cache_adr[i] = (int)cache_used;
-        cache_nb[i] = nb;
-        mju_copyInt(cache_bid + cache_used, bid, nb);
-        mju_copy(cache_bw + cache_used, bw, nb);
-        cache_used += (size_t)nb;
-      }
-    } else {
-      kcon[i] = mjd_flexContactStiffness(m, d, con, flex_scale, NULL, NULL, NULL);
-      if (kcon[i] <= 0) {
-        continue;
-      }
-      nv_con = mj_contactJacobian(m, d, con, mjMIN(con->dim, 3), NULL, NULL, NULL, NULL,
-                                  NULL, NULL, chain);
-    }
-    if (nv_con) {
-      d->nefmcon += 2 + nv_con;   // an upper bound in a dense model, trimmed to `adr` below
-
-      // the two friction rows, published only under load: an upper bound as well
-      if (con->dim >= 3 && con->friction[0] > 0) {
-        d->nefmcon += 2*(2 + nv_con);
-      }
-    } else {
-      d->contact[i].exclude = 3;   // affects no dofs, as the passive force used to mark it
-    }
-  }
-  if (!d->nefmcon) {
-    if (cache_active) {
-      mj_freeStack(d);
-    }
-    mj_freeStack(d);
-    return;
-  }
-  if (cache_active) {
-    // leave room for both efm_con arena buffers and worst-case mj_jacSum scratch in Pass 2
-    size_t pass2_scratch = mj_stackFrameBytes() +
-                           (issparse ? 3*effNumBytes(3*(size_t)nv) + 2*effIntBytes(nv)
-                                     : effNumBytes(3*(size_t)nv));
-    size_t efm_need = effIntBytes(d->nefmcon) + effNumBytes(d->nefmcon) + pass2_scratch;
-    if (efm_need > mj_stackBytesAvailable(d)) {
-      mj_freeStack(d);
-      cache_active = 0;
-    }
-  }
-  d->efm_con_ind = EFMALLOC(int, d->nefmcon);
-  d->efm_con_val = EFMALLOC(mjtNum, d->nefmcon);
-
-  // pass 2: fill position-stage geometry and normal forces; velocity-stage friction is filled in
-  // mj_effContactPassive
-  int adr = 0;
-  for (int i = 0; i < d->ncon; i++) {
-    const mjContact* con = d->contact + i;
-    mjtNum k = kcon[i];
-    if (con->exclude != 4 || k <= 0) {
-      continue;
-    }
-    int nv_con;
-    if (cache_active && cache_nb[i] > 0) {
-      int adr_c = cache_adr[i];
-      nv_con = mj_contactJacobianBodies(m, d, con, mjMIN(con->dim, 3),
-                                        cache_nb[i], cache_bid + adr_c, cache_bw + adr_c,
-                                        jacdif, NULL, chain);
-    } else {
-      nv_con = mj_contactJacobian(m, d, con, mjMIN(con->dim, 3), jacdif, NULL, jac1, jac2,
-                                  NULL, NULL, chain);
-    }
-    if (!nv_con) {
-      continue;
-    }
-    mju_mulMatMat(jacn, con->frame, jacdif, con->dim > 1 ? 3 : 1, 3, nv_con);
-    mjtNum s = mjd_flexContactSlack(k, con->dist, /*lam=*/0);
-    mjtNum fn = -k*mjd_flexContactResidual(k, con->dist, s, /*lam=*/0);
-    adr = effContactRow(d, adr, jacn, chain, nv_con, issparse, scale * k, fn, i);
-
-    if (con->dim >= 3 && con->friction[0] > 0 && fn > 0) {
-      for (int r = 0; r < 2; r++) {
-        adr = effContactRow(d, adr, jacn + (r+1)*nv_con, chain, nv_con, issparse, 0, 0, ~i);
-      }
-    }
-  }
-  d->nefmcon = adr;   // the dense compaction can land below the bound counted above
-  if (cache_active) {
-    mj_freeStack(d);
-  }
-  mj_freeStack(d);
-}
-
-
-// refresh tangent friction rows at the current velocity and accumulate normal forces into
-// d->qfrc_spring and friction forces into d->qfrc_damper
-void mj_effContactPassive(const mjModel* m, mjData* d) {
-  const int* ind = d->efm_con_ind;
-  mjtNum* val = d->efm_con_val;
-  mjtNum h = m->opt.timestep;
-  mjtNum* flex_scale = NULL;
-  int need_free = 0, updated_tangent = 0;
-
-  for (int adr = 0; adr < d->nefmcon; ) {
-    int tag = ind[adr+1];
-    int i;
-    mjtNum hk, fn, vel0 = 0;
-
-    if (tag >= 0) {
-      // normal spring row of contact i
-      i = tag;
-      int nnz = ind[adr];
-      hk = val[adr] / h;
-      fn = val[adr+1];
-      const int* colind = ind + adr + 2;
-      const mjtNum* row = val + adr + 2;
-      for (int a = 0; a < nnz; a++) {
-        // fused multiply-add: rounding the product first moves the results by an ulp
-        d->qfrc_spring[colind[a]] += fn * row[a];
-      }
-      int next = adr + 2 + nnz;
-      if (next >= d->nefmcon || ind[next+1] != ~i) {
-        adr = next;
-        continue;
-      }
-      for (int a = 0; a < nnz; a++) {
-        vel0 += row[a] * d->qvel[colind[a]];
-      }
-      adr = next;
-    } else {
-      // tangent row(s) whose normal Jacobian compacted to zero (vel0 = 0)
-      i = ~tag;
-      if (!flex_scale && m->nflex) {
-        mj_markStack(d);
-        need_free = 1;
-        flex_scale = mjSTACKALLOC(d, m->nflex, mjtNum);
-        for (int f = 0; f < m->nflex; f++) {
-          flex_scale[f] = mjd_flexContactScale(m, d, f);
-        }
-      }
-      const mjContact* con = d->contact + i;
-      mjtNum k = mjd_flexContactStiffness(m, d, con, flex_scale, NULL, NULL, NULL);
-      mjtNum s = mjd_flexContactSlack(k, con->dist, /*lam=*/0);
-      hk = h * k;
-      fn = -k * mjd_flexContactResidual(k, con->dist, s, /*lam=*/0);
-    }
-
-    // collect the contact's one or two tangent rows and their relative speeds
-    int tadr[2], nt = 0;
-    mjtNum vt[2] = {0, 0};
-    while (adr < d->nefmcon && ind[adr + 1] == ~i && nt < 2) {
-      int tnnz = ind[adr];
-      const int* tcol = ind + adr + 2;
-      const mjtNum* trow = val + adr + 2;
-      mjtNum vtr = 0;
-      for (int a = 0; a < tnnz; a++) {
-        vtr += trow[a] * d->qvel[tcol[a]];
-      }
-      tadr[nt] = adr;
-      vt[nt] = vtr;
-      nt++;
-      adr += 2 + tnnz;
-    }
-
-    // the lagged normal force is the one the previous step delivered. The step is implicit, so for
-    // a pair that step already resolved that is the penalty force at the position it ended on, fn.
-    // A pair that was apart as that step began (its distance one step back, dist - h*vel0, is
-    // positive) was not in it: its fn is the force of a penetration reached in free flight, far
-    // above any load, and it carries no friction until the next step
-    const mjContact* con = d->contact + i;
-    mjtNum c = 0;
-    if (con->dist - h*vel0 <= 0) {
-      c = mjd_flexContactFriction(con->friction[0], fn, mju_sqrt(vt[0]*vt[0] + vt[1]*vt[1]), hk);
-    }
-    for (int r = 0; r < nt; r++) {
-      updated_tangent = 1;
-      int tr = tadr[r], tnnz = ind[tr];
-      mjtNum ft = -c * vt[r];
-      val[tr] = h * c;
-      val[tr+1] = ft;
-      if (ft != 0) {
-        const int* tcol = ind + tr + 2;
-        const mjtNum* trow = val + tr + 2;
-        for (int a = 0; a < tnnz; a++) {
-          d->qfrc_damper[tcol[a]] += ft * trow[a];
-        }
-      }
-    }
-  }
-
-  // invalidate cached sparse Cholesky factor and aggregated contact CSR when velocity-stage
-  // friction scales changed
-  if (updated_tangent && effCholReserved(d) && d->efm_L[0] == 1) {
-    d->efm_L[0] = EFF_CHOL_PENDING;
-  }
-  if (updated_tangent && effConKReserved(d) && d->efm_conK[0] == EFF_CONK_READY) {
-    d->efm_conK[0] = EFF_CONK_PENDING;
-  }
-
-  if (need_free) {
-    mj_freeStack(d);
-  }
-}
-
-
 // build the per-step implicit effective metric on the arena, or deactivate it. The activation gate
 // (integrator=discrete) belongs to the caller; internal assembly and factor selection still consult
 // m->opt.solver (e.g. general CSR under Newton).
@@ -6350,8 +6021,8 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
   }
 
   // the tendon and actuator diagonals join the qH backbone: force the diagonal machinery on.
-  // Fluid drag and passive flex contact enter only while their forces are applied: mj_passive
-  // skips them, like every passive force, when both the spring and damper forces are disabled
+  // Fluid drag enters only while its forces are applied: mj_passive skips it,
+  // like every passive force, when both the spring and damper forces are disabled
   int passive = !(mjDISABLED(mjDSBL_SPRING) && mjDISABLED(mjDSBL_DAMPER));
   int any_fluid = passive && (m->opt.viscosity > 0 || m->opt.density > 0);
   int any_twist = 0;
@@ -6391,7 +6062,7 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
 
   // assemble flex stiffness CSR (simple flexes for all solvers; general articulated attachments
   // under Newton)
-  int assemble_any = mjd_flexStiff_any(m, krot != NULL) || mjd_flexPassiveContact_any(m);
+  int assemble_any = mjd_flexStiff_any(m, krot != NULL);
   if (gen_csr) {
     for (int f=0; !assemble_any && f < m->nflex; f++) {
       assemble_any = mjd_flexStiff_activeGen(m, f, /*flg_bend=*/1, /*flg_stretch=*/1, 1) ||
@@ -6405,10 +6076,6 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
                                               /*bend*/ 1, /*stretch*/ 1, krot, gen_csr);
   }
 
-  // passive flex contact is a rank-1 class, not CSR entries (see effContactBuild)
-  if (passive) {
-    effContactBuild(m, d, h);
-  }
   if (d->nefmK) {
     // per-step factor of the flex block of (M + K): the stiffness is constant during the
     // step, so one factorization here turns every preconditioner application into a direct
@@ -6441,15 +6108,5 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
       d->efm_L = p;
       d->nefmL = EFF_HDR;
     }
-  }
-
-  // aggregated lower-triangular CSR of passive flex contacts (optional; reserved after
-  // effIslandBuild so it cannot starve mandatory arena allocations; values filled lazily on
-  // first use; skipped under IPC or when 3x3 sparse Cholesky covers the whole step)
-  if (flg_factor && d->nefmcon > 0 && !mjENABLED(mjENBL_IPC) &&
-      !(!d->nefc && !d->nefmT && !d->nefmA &&
-        (effCholReserved(d) || effCholCanReserve(m, d)) &&
-        effCholCoversMetric(m, d))) {
-    effConKReserve(m, d);
   }
 }

@@ -43,7 +43,6 @@ _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
 
-
 @ffi.format_args_for_warp
 def _collision_shim(
     # Model
@@ -76,11 +75,9 @@ def _collision_shim(
     flex_gap: wp.array[float],
     flex_interp: wp.array[int],
     flex_margin: wp.array[float],
-    flex_passive: wp.array[int],
     flex_plasticadr: wp.array[int],
     flex_priority: wp.array[int],
     flex_radius: wp.array[float],
-    flex_rigid: wp.array[bool],
     flex_rod_box_size: wp.array[wp.vec2],
     flex_rod_edgeadr: wp.array[int],
     flex_rod_edgenum: wp.array[int],
@@ -123,7 +120,6 @@ def _collision_shim(
     has_3d_flex: bool,
     has_cylinder_geom: bool,
     has_ellipsoid_geom: bool,
-    has_flex_passive: bool,
     has_flex_selfcollide: bool,
     has_plane_geom: bool,
     has_sdf_geom: bool,
@@ -196,7 +192,6 @@ def _collision_shim(
     opt__disableflags: int,
     opt__enableflags: int,
     opt__fricmix: int,
-    opt__integrator: int,
     opt__sdf_iterations: int,
     opt__solmix: int,
     opt__warn_overflow: int,
@@ -270,11 +265,9 @@ def _collision_shim(
   _m.flex_gap = flex_gap
   _m.flex_interp = flex_interp
   _m.flex_margin = flex_margin
-  _m.flex_passive = flex_passive
   _m.flex_plasticadr = flex_plasticadr
   _m.flex_priority = flex_priority
   _m.flex_radius = flex_radius
-  _m.flex_rigid = flex_rigid
   _m.flex_rod_box_size = flex_rod_box_size
   _m.flex_rod_edgeadr = flex_rod_edgeadr
   _m.flex_rod_edgenum = flex_rod_edgenum
@@ -317,7 +310,6 @@ def _collision_shim(
   _m.has_3d_flex = has_3d_flex
   _m.has_cylinder_geom = has_cylinder_geom
   _m.has_ellipsoid_geom = has_ellipsoid_geom
-  _m.has_flex_passive = has_flex_passive
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_plane_geom = has_plane_geom
   _m.has_sdf_geom = has_sdf_geom
@@ -377,7 +369,6 @@ def _collision_shim(
   _m.opt.disableflags = opt__disableflags
   _m.opt.enableflags = opt__enableflags
   _m.opt.fricmix = opt__fricmix
-  _m.opt.integrator = opt__integrator
   _m.opt.sdf_iterations = opt__sdf_iterations
   _m.opt.solmix = opt__solmix
   _m.opt.warn_overflow = opt__warn_overflow
@@ -610,11 +601,9 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_gap,
       m.flex_interp,
       m._impl.flex_margin,
-      m._impl.flex_passive,
       m._impl.flex_plasticadr,
       m._impl.flex_priority,
       m._impl.flex_radius,
-      m._impl.flex_rigid,
       m._impl.flex_rod_box_size,
       m._impl.flex_rod_edgeadr,
       m._impl.flex_rod_edgenum,
@@ -657,7 +646,6 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_3d_flex,
       m._impl.has_cylinder_geom,
       m._impl.has_ellipsoid_geom,
-      m._impl.has_flex_passive,
       m._impl.has_flex_selfcollide,
       m._impl.has_plane_geom,
       m._impl.has_sdf_geom,
@@ -730,7 +718,6 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.opt.disableflags,
       m.opt.enableflags,
       m.opt.fricmix,
-      m.opt.integrator,
       m.opt._impl.sdf_iterations,
       m.opt.solmix,
       m.opt._impl.warn_overflow,

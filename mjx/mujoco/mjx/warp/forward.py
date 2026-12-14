@@ -43,7 +43,6 @@ _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
 
-
 @ffi.format_args_for_warp
 def _forward_shim(
     # Model
@@ -165,8 +164,6 @@ def _forward_shim(
     efm_L_rownnz: wp.array[int],
     efm_all_covered_or_twist: bool,
     efm_chol_active: bool,
-    efm_con_max_dof: int,
-    efm_con_stride: int,
     efm_dof2blk: wp.array[int],
     efm_dofid: wp.array[int],
     efm_general_csr: bool,
@@ -245,7 +242,6 @@ def _forward_shim(
     flex_nodeadr: wp.array[int],
     flex_nodebodyid: wp.array[int],
     flex_nodenum: wp.array[int],
-    flex_passive: wp.array[int],
     flex_plasticadr: wp.array[int],
     flex_plasticmode: wp.array[int],
     flex_priority: wp.array[int],
@@ -289,11 +285,9 @@ def _forward_shim(
     flexedge_invweight0: wp.array[float],
     flexedge_length0: wp.array[float],
     flexedge_rigid: wp.array[bool],
-    flexelem_weight0: wp.array[float],
     flexstrain_J_colind: wp.array[int],
     flexstrain_J_rowadr: wp.array[int],
     flexstrain_J_rownnz: wp.array[int],
-    flexvert_weight0: wp.array[float],
     flg_adhesion: bool,
     flg_surfacevel: bool,
     geom_aabb: wp.array3d[wp.vec3],
@@ -328,7 +322,6 @@ def _forward_shim(
     has_efm_actuator: bool,
     has_ellipsoid_geom: bool,
     has_flex_edge_stiff_damp: bool,
-    has_flex_passive: bool,
     has_flex_selfcollide: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
@@ -924,8 +917,6 @@ def _forward_shim(
   _m.efm_L_rownnz = efm_L_rownnz
   _m.efm_all_covered_or_twist = efm_all_covered_or_twist
   _m.efm_chol_active = efm_chol_active
-  _m.efm_con_max_dof = efm_con_max_dof
-  _m.efm_con_stride = efm_con_stride
   _m.efm_dof2blk = efm_dof2blk
   _m.efm_dofid = efm_dofid
   _m.efm_general_csr = efm_general_csr
@@ -1004,7 +995,6 @@ def _forward_shim(
   _m.flex_nodeadr = flex_nodeadr
   _m.flex_nodebodyid = flex_nodebodyid
   _m.flex_nodenum = flex_nodenum
-  _m.flex_passive = flex_passive
   _m.flex_plasticadr = flex_plasticadr
   _m.flex_plasticmode = flex_plasticmode
   _m.flex_priority = flex_priority
@@ -1048,11 +1038,9 @@ def _forward_shim(
   _m.flexedge_invweight0 = flexedge_invweight0
   _m.flexedge_length0 = flexedge_length0
   _m.flexedge_rigid = flexedge_rigid
-  _m.flexelem_weight0 = flexelem_weight0
   _m.flexstrain_J_colind = flexstrain_J_colind
   _m.flexstrain_J_rowadr = flexstrain_J_rowadr
   _m.flexstrain_J_rownnz = flexstrain_J_rownnz
-  _m.flexvert_weight0 = flexvert_weight0
   _m.flg_adhesion = flg_adhesion
   _m.flg_surfacevel = flg_surfacevel
   _m.geom_aabb = geom_aabb
@@ -1087,7 +1075,6 @@ def _forward_shim(
   _m.has_efm_actuator = has_efm_actuator
   _m.has_ellipsoid_geom = has_ellipsoid_geom
   _m.has_flex_edge_stiff_damp = has_flex_edge_stiff_damp
-  _m.has_flex_passive = has_flex_passive
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
@@ -2535,8 +2522,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.efm_L_rownnz,
       m._impl.efm_all_covered_or_twist,
       m._impl.efm_chol_active,
-      m._impl.efm_con_max_dof,
-      m._impl.efm_con_stride,
       m._impl.efm_dof2blk,
       m._impl.efm_dofid,
       m._impl.efm_general_csr,
@@ -2615,7 +2600,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.flex_nodeadr,
       m.flex_nodebodyid,
       m.flex_nodenum,
-      m._impl.flex_passive,
       m._impl.flex_plasticadr,
       m._impl.flex_plasticmode,
       m._impl.flex_priority,
@@ -2659,11 +2643,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flexedge_invweight0,
       m._impl.flexedge_length0,
       m._impl.flexedge_rigid,
-      m._impl.flexelem_weight0,
       m._impl.flexstrain_J_colind,
       m._impl.flexstrain_J_rowadr,
       m._impl.flexstrain_J_rownnz,
-      m._impl.flexvert_weight0,
       m._impl.flg_adhesion,
       m.flg_surfacevel,
       m.geom_aabb,
@@ -2698,7 +2680,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_efm_actuator,
       m._impl.has_ellipsoid_geom,
       m._impl.has_flex_edge_stiff_damp,
-      m._impl.has_flex_passive,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,
@@ -3491,8 +3472,6 @@ def _step_shim(
     efm_L_rownnz: wp.array[int],
     efm_all_covered_or_twist: bool,
     efm_chol_active: bool,
-    efm_con_max_dof: int,
-    efm_con_stride: int,
     efm_dof2blk: wp.array[int],
     efm_dofid: wp.array[int],
     efm_general_csr: bool,
@@ -3572,7 +3551,6 @@ def _step_shim(
     flex_nodeadr: wp.array[int],
     flex_nodebodyid: wp.array[int],
     flex_nodenum: wp.array[int],
-    flex_passive: wp.array[int],
     flex_plasticadr: wp.array[int],
     flex_plasticmode: wp.array[int],
     flex_priority: wp.array[int],
@@ -3617,11 +3595,9 @@ def _step_shim(
     flexedge_invweight0: wp.array[float],
     flexedge_length0: wp.array[float],
     flexedge_rigid: wp.array[bool],
-    flexelem_weight0: wp.array[float],
     flexstrain_J_colind: wp.array[int],
     flexstrain_J_rowadr: wp.array[int],
     flexstrain_J_rownnz: wp.array[int],
-    flexvert_weight0: wp.array[float],
     flg_adhesion: bool,
     flg_surfacevel: bool,
     geom_aabb: wp.array3d[wp.vec3],
@@ -3658,7 +3634,6 @@ def _step_shim(
     has_efm_actuator: bool,
     has_ellipsoid_geom: bool,
     has_flex_edge_stiff_damp: bool,
-    has_flex_passive: bool,
     has_flex_selfcollide: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
@@ -4268,8 +4243,6 @@ def _step_shim(
   _m.efm_L_rownnz = efm_L_rownnz
   _m.efm_all_covered_or_twist = efm_all_covered_or_twist
   _m.efm_chol_active = efm_chol_active
-  _m.efm_con_max_dof = efm_con_max_dof
-  _m.efm_con_stride = efm_con_stride
   _m.efm_dof2blk = efm_dof2blk
   _m.efm_dofid = efm_dofid
   _m.efm_general_csr = efm_general_csr
@@ -4349,7 +4322,6 @@ def _step_shim(
   _m.flex_nodeadr = flex_nodeadr
   _m.flex_nodebodyid = flex_nodebodyid
   _m.flex_nodenum = flex_nodenum
-  _m.flex_passive = flex_passive
   _m.flex_plasticadr = flex_plasticadr
   _m.flex_plasticmode = flex_plasticmode
   _m.flex_priority = flex_priority
@@ -4394,11 +4366,9 @@ def _step_shim(
   _m.flexedge_invweight0 = flexedge_invweight0
   _m.flexedge_length0 = flexedge_length0
   _m.flexedge_rigid = flexedge_rigid
-  _m.flexelem_weight0 = flexelem_weight0
   _m.flexstrain_J_colind = flexstrain_J_colind
   _m.flexstrain_J_rowadr = flexstrain_J_rowadr
   _m.flexstrain_J_rownnz = flexstrain_J_rownnz
-  _m.flexvert_weight0 = flexvert_weight0
   _m.flg_adhesion = flg_adhesion
   _m.flg_surfacevel = flg_surfacevel
   _m.geom_aabb = geom_aabb
@@ -4435,7 +4405,6 @@ def _step_shim(
   _m.has_efm_actuator = has_efm_actuator
   _m.has_ellipsoid_geom = has_ellipsoid_geom
   _m.has_flex_edge_stiff_damp = has_flex_edge_stiff_damp
-  _m.has_flex_passive = has_flex_passive
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
@@ -5922,8 +5891,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.efm_L_rownnz,
       m._impl.efm_all_covered_or_twist,
       m._impl.efm_chol_active,
-      m._impl.efm_con_max_dof,
-      m._impl.efm_con_stride,
       m._impl.efm_dof2blk,
       m._impl.efm_dofid,
       m._impl.efm_general_csr,
@@ -6003,7 +5970,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.flex_nodeadr,
       m.flex_nodebodyid,
       m.flex_nodenum,
-      m._impl.flex_passive,
       m._impl.flex_plasticadr,
       m._impl.flex_plasticmode,
       m._impl.flex_priority,
@@ -6048,11 +6014,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flexedge_invweight0,
       m._impl.flexedge_length0,
       m._impl.flexedge_rigid,
-      m._impl.flexelem_weight0,
       m._impl.flexstrain_J_colind,
       m._impl.flexstrain_J_rowadr,
       m._impl.flexstrain_J_rownnz,
-      m._impl.flexvert_weight0,
       m._impl.flg_adhesion,
       m.flg_surfacevel,
       m.geom_aabb,
@@ -6089,7 +6053,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_efm_actuator,
       m._impl.has_ellipsoid_geom,
       m._impl.has_flex_edge_stiff_damp,
-      m._impl.has_flex_passive,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,

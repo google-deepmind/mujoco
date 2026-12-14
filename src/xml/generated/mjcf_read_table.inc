@@ -473,7 +473,6 @@ inline constexpr mjXAttr kFlexcomp_contactAttrs[] = {
   {"gap", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, gap)},
   {"selfcollide", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsFlex, selfcollide), flexself_map, flexself_sz},
   {"activelayers", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, activelayers)},
-  {"passive", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsFlex, passive), bool_map, 2},
   {"adhesion", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, adhesion)},
   {"adhesionside", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsFlex, adhesionside), adhesionside_map, adhesionside_sz},
 };

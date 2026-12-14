@@ -3507,7 +3507,6 @@ static int countContact(const mjModel* m, mjData* d, int* nnz) {
   // sleep filtering
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
 
-  int has_flex = m->nflex > 0;
   int* chain = NULL;
 
   for (int i=0; i < ncon; i++) {
@@ -3516,18 +3515,6 @@ static int countContact(const mjModel* m, mjData* d, int* nnz) {
     // skip if excluded
     if (con->exclude) {
       continue;
-    }
-
-    // passive path: any contact involving a flex with passive contact enabled (flex-flex,
-    // self-collision, or flex-vs-geom, static or moving); passive if either flex asks for it
-    if (has_flex) {
-      int f0 = con->flex[0], f1 = con->flex[1];
-      if ((f0 > -1 && mj_effFlexContactPossible(m, f0)) ||
-          (f1 > -1 && mj_effFlexContactPossible(m, f1))) {
-        con->efc_address = -1;
-        con->exclude = 4;
-        continue;
-      }
     }
 
     // check for contact with sleeping tree; SHOULD NOT OCCUR

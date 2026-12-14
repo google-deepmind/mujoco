@@ -528,12 +528,10 @@ cc_library(
     deps = [
         ":engine_callback",
         ":engine_core_constraint",
-        ":engine_core_smooth",
         ":engine_core_util",
         ":engine_crossplatform",
         ":engine_inline",
         ":engine_memory",
-        ":engine_metric",
         ":engine_plugin",
         ":engine_sleep",
         ":engine_support",

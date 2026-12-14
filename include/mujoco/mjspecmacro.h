@@ -296,7 +296,6 @@
     XVEC( double,         size,          3      ) \
     X   ( mjtBool,        flatskin,      1      ) \
     X   ( mjtFlexSelf,    selfcollide,   1      ) \
-    X   ( int,            passive,       1      ) \
     X   ( int,            activelayers,  1      ) \
     X   ( int,            group,         1      ) \
     X   ( double,         edgestiffness, 1      ) \

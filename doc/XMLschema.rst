@@ -1446,9 +1446,6 @@
                   :ref:`activelayers<flexcomp-contact-activelayers>`
 
                .. grid-item::
-                  :ref:`passive<flexcomp-contact-passive>`
-
-               .. grid-item::
                   :ref:`adhesion<flexcomp-contact-adhesion>`
 
                .. grid-item::
@@ -1594,9 +1591,6 @@
 
                .. grid-item::
                   :ref:`activelayers<flex-contact-activelayers>`
-
-               .. grid-item::
-                  :ref:`passive<flex-contact-passive>`
 
                .. grid-item::
                   :ref:`adhesion<flex-contact-adhesion>`

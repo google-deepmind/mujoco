@@ -239,64 +239,6 @@ constexpr char kClothXml[] = R"(
 </mujoco>
 )";
 
-// The flag applies model-wide: every supported flex has passive contact of the
-// flag's own kind, so the penalty form is replaced rather than added to.
-// Running both applies each pair's force twice; that drove the sheets 1.9 m
-// into each other and then to NaN.
-TEST_F(IpcTest, FlagOverridesPassiveContact) {
-  static constexpr char kWith[] = R"(
-  <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="Newton" iterations="400">
-      <flag ipc="enable"/>
-    </option>
-    <worldbody>
-      <flexcomp name="lower" type="grid" dim="2" count="9 9 1" spacing=".04 .04 1"
-                radius=".004" mass=".3" pos="0 0 .2">
-        <contact selfcollide="auto" passive="true"/>
-        <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both" damping="1e-4"/>
-        <pin id="0 8 72 80"/>
-      </flexcomp>
-      <flexcomp name="upper" type="grid" dim="2" count="5 5 1" spacing=".04 .04 1"
-                radius=".004" mass=".1" pos="0 0 .27">
-        <contact selfcollide="auto" passive="true"/>
-        <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both" damping="1e-4"/>
-      </flexcomp>
-    </worldbody>
-  </mujoco>
-  )";
-  std::string without(kWith);
-  for (size_t i = without.find(" passive=\"true\""); i != std::string::npos;
-       i = without.find(" passive=\"true\"")) {
-    without.erase(i, std::string(" passive=\"true\"").size());
-  }
-
-  mjModel* mw = Load(kWith);
-  mjModel* mo = Load(without.c_str());
-  mjData* dw = mj_makeData(mw);
-  mjData* do_ = mj_makeData(mo);
-
-  for (int s = 0; s < 60; s++) {
-    mj_step(mw, dw);
-    mj_step(mo, do_);
-    // the passive path must be off: no contact is excluded to it, and it
-    // publishes no rows for the metric
-    for (int i = 0; i < dw->ncon; i++) {
-      ASSERT_NE(dw->contact[i].exclude, 4) << "passive exclusion at step " << s;
-    }
-    ASSERT_EQ(dw->nefmcon, 0) << "passive rows published at step " << s;
-    ASSERT_FALSE(dw->warning[mjWARN_BADQACC].number)
-        << "diverged at step " << s;
-  }
-  for (int i = 0; i < mw->nq; i++) {
-    EXPECT_EQ(dw->qpos[i], do_->qpos[i]) << "qpos " << i << " differs";
-  }
-
-  mj_deleteData(do_);
-  mj_deleteData(dw);
-  mj_deleteModel(mo);
-  mj_deleteModel(mw);
-}
-
 // Friction under the flag is the lagged Coulomb law of passive contact, with
 // the pairs' multipliers as the normal force. A cloth on a slope (gravity is
 // tilted, the plane is not) is held below the friction angle up to the creep of

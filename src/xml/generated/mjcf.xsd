@@ -4115,7 +4115,6 @@
     <xs:attribute name="gap" type="xs:double"/>
     <xs:attribute name="selfcollide" type="kw_flexself" default="auto"/>
     <xs:attribute name="activelayers" type="xs:int" default="1"/>
-    <xs:attribute name="passive" type="kw_bool"/>
     <xs:attribute name="adhesion" type="xs:double"/>
     <xs:attribute name="adhesionside" type="kw_adhesionside"/>
   </xs:complexType>

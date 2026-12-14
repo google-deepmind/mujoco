@@ -326,13 +326,11 @@ def clz64(x: wp.uint64) -> int: ...
 
 
 @lru_cache(maxsize=None)
-def _create_blocked_cholesky_sparse_tiles_factorize_solve_func(
+def create_blocked_cholesky_sparse_tiles_factorize_solve_newton_func(
   block_size: int,
   matrix_size_static: int,
-  with_newton_decrement: bool,
   vector_size_static: int,
 ):
-  WITH_NEWTON_DECREMENT = with_newton_decrement
   nwords_static = (matrix_size_static // block_size + 63) // 64
 
   @wp.func
@@ -485,27 +483,9 @@ def _create_blocked_cholesky_sparse_tiles_factorize_solve_func(
         )
         wp.tile_upper_solve_inplace(U_tile, tmp_tile)
 
-    sums = wp.vec2(0.0)
-    if wp.static(WITH_NEWTON_DECREMENT):
-      sums = wp.static(_create_newton_decrement_func(matrix_size_static, vector_size_static))(rhs_tile, b, result_out)
-    else:
-      active_solution = wp.tile_view(rhs_tile, shape=(vector_size_static, 1), offset=(0, 0))
-      wp.tile_store(result_out, active_solution, offset=(0, 0), bounds_check=False)
-    return sums
+    return wp.static(_create_newton_decrement_func(matrix_size_static, vector_size_static))(rhs_tile, b, result_out)
 
   return blocked_cholesky_sparse_tiles_factorize_solve_func
-
-
-def create_blocked_cholesky_sparse_tiles_factorize_solve_func(
-  block_size: int, matrix_size_static: int, vector_size_static: int
-):
-  return _create_blocked_cholesky_sparse_tiles_factorize_solve_func(block_size, matrix_size_static, False, vector_size_static)
-
-
-def create_blocked_cholesky_sparse_tiles_factorize_solve_newton_func(
-  block_size: int, matrix_size_static: int, vector_size_static: int
-):
-  return _create_blocked_cholesky_sparse_tiles_factorize_solve_func(block_size, matrix_size_static, True, vector_size_static)
 
 
 @lru_cache(maxsize=None)

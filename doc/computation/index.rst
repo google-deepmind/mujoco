@@ -774,7 +774,7 @@ Discrete-time (``discrete``)
 
       The following combinations are not supported and raise a runtime error:
 
-      - Models with flex elasticity or passive flex contact under the ``PGS`` :ref:`solver<option-solver>` or with
+      - Models with flex elasticity under the ``PGS`` :ref:`solver<option-solver>` or with
         :ref:`noslip<option-noslip_iterations>` post-processing.
       - Flex :ref:`edge stiffness<flex-edge-stiffness>` or :ref:`damping<flex-edge-damping>` (use
         :ref:`elasticity<flex-elasticity>` or :ref:`edge equality<flexcomp-edge-equality>` instead).
@@ -1632,13 +1632,13 @@ representations of the constraint Jacobian and related matrices.
    ``efc_b``) and start the solver directly from ``qacc_warmstart`` when all of the following hold:
 
    - The effective metric is active on a model that may add terms beyond inertia, joint spring/damper, and fluid drag
-     (flex elasticity/passive contact, tendon spring/damper, or actuator gain/bias, including 1-DOF entries folded
+     (flex elasticity, tendon spring/damper, or actuator gain/bias, including 1-DOF entries folded
      into ``qH``), :ref:`warmstart<option-flag-warmstart>` is enabled, and :ref:`IPC<option-flag-ipc>` is off.
    - :ref:`NoSlip<soNoSlip>` is off or in primal mode (:ref:`primalnoslip<option-flag-primalnoslip>`).
    - :ref:`iterations<option-iterations>` is positive and ``nefc > 0``.
    - For ``CG``, the model has no 1D bending rods (``CG`` with 1D bending rods keeps computing ``qacc_smooth``).
    - Either :ref:`islands<option-flag-island>` are active with every awake unconstrained DOF governed solely by
-     the factored ``qH``/``qLD`` backbone (no flex stiffness, passive contact, or multi-DOF rank-1 coupling on
+     the factored ``qH``/``qLD`` backbone (no flex stiffness or multi-DOF rank-1 coupling on
      unconstrained DOFs, in which case unconstrained DOFs are solved directly while constrained islands skip
      ``qacc_smooth``), or the solver runs monolithically with all DOFs awake (including when
      :ref:`sleep<option-flag-sleep>` is off).

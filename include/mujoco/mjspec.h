@@ -549,7 +549,6 @@ typedef struct mjsFlex_ {          // flex specification
   double size[3];                  // vertex bounding box half sizes in qpos0
   mjtBool flatskin;                // render flex skin with flat shading
   mjtFlexSelf selfcollide;         // mode for flex self collision
-  int passive;                     // mode for passive collisions
   int activelayers;                // number of active element layers in 3D
   int group;                       // group for visualization
   double edgestiffness;            // edge stiffness

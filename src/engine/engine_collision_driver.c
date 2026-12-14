@@ -839,11 +839,9 @@ static void pushGeomGeom(const mjModel* m, mjData* d, mjcPairArena* arena,
 }
 
 
-// flex with few dofs (rigid or non-passive interpolated): its contacts can be reduced to
-// mjMAXCONPAIR; passive penalty contacts are kept because each carries its own force and solver
-// cost is independent of contact count (aggregated in efm_conK)
+// flex with few dofs (rigid or interpolated): its contacts can be reduced to mjMAXCONPAIR
 static inline int flexReducible(const mjModel* m, int f) {
-  return m->flex_rigid[f] || (m->flex_interp[f] && !mj_effFlexContactPossible(m, f));
+  return m->flex_rigid[f] || m->flex_interp[f];
 }
 
 

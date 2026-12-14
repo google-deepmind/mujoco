@@ -2641,12 +2641,6 @@ struct MjsFlex {
   void set_selfcollide(mjtFlexSelf value) {
     ptr_->selfcollide = value;
   }
-  int passive() const {
-    return ptr_->passive;
-  }
-  void set_passive(int value) {
-    ptr_->passive = value;
-  }
   int activelayers() const {
     return ptr_->activelayers;
   }
@@ -5070,9 +5064,6 @@ struct MjModel {
   }
   emscripten::val flex_activelayers() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_activelayers));
-  }
-  emscripten::val flex_passive() const {
-    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_passive));
   }
   emscripten::val flex_adhesion() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_adhesion));

@@ -2825,14 +2825,6 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('nflex',),
              ),
              StructFieldDecl(
-                 name='flex_passive',
-                 type=PointerType(
-                     inner_type=ValueType(name='int'),
-                 ),
-                 doc='passive collisions enabled',
-                 array_extent=('nflex',),
-             ),
-             StructFieldDecl(
                  name='flex_adhesion',
                  type=PointerType(
                      inner_type=ValueType(name='mjtNum'),
@@ -5630,7 +5622,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
              StructFieldDecl(
                  name='exclude',
                  type=ValueType(name='int'),
-                 doc='0: include, 1: in gap, 2: fused, 3: no dofs, 4: passive',
+                 doc='0: include, 1: in gap, 2: fused, 3: no dofs',
              ),
              StructFieldDecl(
                  name='efc_address',
@@ -8927,11 +8919,6 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='selfcollide',
                  type=ValueType(name='mjtFlexSelf'),
                  doc='mode for flex self collision',
-             ),
-             StructFieldDecl(
-                 name='passive',
-                 type=ValueType(name='int'),
-                 doc='mode for passive collisions',
              ),
              StructFieldDecl(
                  name='activelayers',

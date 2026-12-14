@@ -2277,7 +2277,7 @@ Global options
    :ref:`gyroscopic derivatives <geFreeBody>` to standalone free bodies (``Euler`` handles only joint :at:`damping`
    implicitly). Use ``RK4`` (4x cost per step) for nearly energy-conserving or tumbling systems, and ``implicit``
    (unsymmetric LU) for fast-spinning coupled multi-link chains where Coriolis derivatives matter. Models with flex
-   :ref:`elasticity <flex-elasticity>` or passive flex contact require ``discrete`` (they raise an error under
+   :ref:`elasticity <flex-elasticity>` require ``discrete`` (they raise an error under
    ``implicit`` and ``implicitfast``); see :ref:`Deformables <CTuningDeformable>`.
 
    .. note::
@@ -2443,12 +2443,11 @@ Deformables
    is bending-only, rods combine it with edge equality for stretching. Avoid edge :at:`stiffness` and :at:`damping`,
    which are explicit and rejected by ``discrete``.
 
-**Contact** (:ref:`selfcollide <flex-contact-selfcollide>`: ``"auto"``, :ref:`passive <flex-contact-passive>`: ``"false"``):
-   Set ``selfcollide="none"`` unless the flex folds onto itself. ``passive="true"`` replaces flex-flex, self and
-   flex-geom contact rows with an implicit penalty force, cheaper and more stable in piled cloth; for ``condim >= 3``
-   it models lagged Coulomb sliding friction (regularized below ``1e-3`` m/s, so sustained tangential load creeps
-   slowly). The experimental :ref:`ipc <option-flag-ipc>` flag gives intersection-free contact with the same lagged
-   Coulomb friction for supported flexes, using ``Newton`` or ``CG``, and supports cohesive
+**Contact** (:ref:`selfcollide <flex-contact-selfcollide>`: ``"auto"``):
+   Set ``selfcollide="none"`` unless the flex folds onto itself. Standard constraint-solver contacts handle unilateral
+   contact and exact friction cones (use ``<option cone="elliptic" impratio="10"/>`` for grasping/stiction). The
+   experimental :ref:`ipc <option-flag-ipc>` flag gives intersection-free contact with lagged Coulomb sliding friction
+   (regularized below ``1e-3`` m/s) for supported flexes, using ``Newton`` or ``CG``, and supports cohesive
    :ref:`adhesion <flex-contact-adhesion>` (with optional one-sided :ref:`adhesionside <flex-contact-adhesionside>` on
    2D shells) against static geoms and other flexes.
 

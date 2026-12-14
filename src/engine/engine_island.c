@@ -597,34 +597,6 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
     }
   }
 
-  // passive flex contacts (exclude == 4) also carry metric terms without efc rows: union the
-  // awake trees of their bodies so two flexes (or a flex and a rigid body) coupled by passive
-  // contact share one island
-  if (m->nflex && mj_isMetric(m)) {
-    for (int i=0; i < d->ncon; i++) {
-      const mjContact* con = d->contact + i;
-      if (con->exclude != 4) {
-        continue;
-      }
-      int t0 = contactSideTree(m, con, flex_tree, 0);
-      int t1 = contactSideTree(m, con, flex_tree, 1);
-      if (t0 >= -1 && t1 >= -1) {
-        if (t0 >= 0 && t1 >= 0 && t0 != t1 && d->tree_awake[t0] && d->tree_awake[t1]) {
-          dsuMerge(parent, t0, t1);
-        }
-        continue;
-      }
-      int body[2*mjMAXFLEXINTERPW];
-      int nb = mj_contactBodyWeight(m, d, con, 0, body, NULL);
-      nb += mj_contactBodyWeight(m, d, con, 1, body+nb, NULL);
-
-      int tree1 = -1;
-      for (int j=0; j < nb; j++) {
-        mergeAwakeTree(d, parent, &tree1, m->body_treeid[body[j]]);
-      }
-    }
-  }
-
   // discrete metric: tendon stiffness/damping couples every tree in the tendon's path
   // with no constraint row (mj_effTendonPossible); the coupling footprint is the static
   // ten_J sparsity, covering tendons that span any number of trees. Awake trees only: the

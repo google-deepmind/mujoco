@@ -1278,7 +1278,6 @@ element flexcomp_contact : mjsFlex (xml=contact) {
   gap                : double (dim=L)
   selfcollide        : enum<flexself> = auto
   activelayers       : int = 1
-  passive            : bool
   adhesion           : double (dim="M L^-1 T^-2")
   adhesionside       : enum<adhesionside>
 }

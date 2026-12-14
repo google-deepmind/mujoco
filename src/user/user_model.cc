@@ -3636,7 +3636,6 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->flex_flatskin[i]      = pfl->flatskin;
     m->flex_selfcollide[i]   = pfl->selfcollide;
     m->flex_activelayers[i]  = pfl->activelayers;
-    m->flex_passive[i]       = pfl->passive;
     m->flex_adhesion[i]      = (mjtNum)pfl->adhesion;
     m->flex_adhesionside[i]  = pfl->adhesionside;
     m->flex_bvhnum[i]        = pfl->tree.Nbvh();
@@ -3748,14 +3747,6 @@ void mjCModel::CopyObjects(mjModel* m) {
 
     // set interpolation type: positive = volumetric, negative = shell mode
     m->flex_interp[i] = pfl->spec.elastic2d ? -pfl->spec.order : pfl->spec.order;
-
-    if (m->flex_passive[i] && (m->flex_rigid[i] || m->flex_dim[i] < 2)) {
-      AddWarning("flex '" +
-                     pfl->name +
-                     "' has passive contact, which is not supported for rigid "
-                     "or 1D flexes: attribute ignored",
-                 pfl);
-    }
 
     // set cell count for multi-cell finite cell method
     m->flex_cellnum[3 * i + 0] = pfl->spec.cellcount[0];

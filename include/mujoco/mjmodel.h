@@ -559,7 +559,6 @@ typedef struct mjModel_ {
   mjtNum*   flex_gap;             // additional contact detection buffer      (nflex x 1)
   int*      flex_selfcollide;     // self collision mode (mjtFlexSelf)        (nflex x 1)
   int*      flex_activelayers;    // number of active element layers, 3D only (nflex x 1)
-  int*      flex_passive;         // passive collisions enabled               (nflex x 1)
   mjtNum*   flex_adhesion;        // peak adhesive stress (N/m^2)             (nflex x 1)
   int*      flex_adhesionside;    // adhesive side: 0:both, 1:+n, 2:-n        (nflex x 1)
 

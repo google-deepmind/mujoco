@@ -30,7 +30,6 @@ from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import clz64
 from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import create_blocked_cholesky_augmented_factorize_solve_newton_func
 from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import create_blocked_cholesky_factorize_solve_func
 from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import create_blocked_cholesky_solve_newton_func
-from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import create_blocked_cholesky_sparse_tiles_factorize_solve_func
 from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import create_blocked_cholesky_sparse_tiles_factorize_solve_newton_func
 from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import create_blocked_cholesky_sparse_tiles_solve_newton_func
 from mujoco.mjx.third_party.mujoco_warp._src.block_cholesky import ctz64
@@ -3429,156 +3428,6 @@ def _add_efmK_metric_dense(nv: int, enable_sleep: bool = False, deterministic: b
 
 
 @cache_kernel
-def _add_flexcon_metric_dense_blocks(max_records: int, enable_sleep: bool = False, deterministic: bool = False):
-  ENABLE_SLEEP = enable_sleep
-  module_options = {"enable_backward": False}
-  if deterministic:
-    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
-    module_options["deterministic_max_records"] = max_records
-
-  @wp.kernel(module="unique", module_options=module_options)
-  def kernel(
-    # Model:
-    dof_treeid: wp.array[int],
-    efm_con_stride: int,
-    # Data in:
-    tree_awake_in: wp.array2d[int],
-    contact_worldid_in: wp.array[int],
-    # In:
-    efm_con_dof_in: wp.array2d[int],
-    efm_con_nnz_in: wp.array[int],
-    sort_val_in: wp.array[int],
-    grp_start_in: wp.array[int],
-    grp_badr_in: wp.array[int],
-    dense_grp_ids_in: wp.array[int],
-    ndense_in: wp.array[int],
-    B_pool_in: wp.array[float],
-    slots: int,
-    ctx_done_in: wp.array[bool],
-    # Out:
-    h_out: wp.array3d[float],
-  ):
-    slot, tid = wp.tid()
-    ndense = ndense_in[0]
-    d_idx = slot
-    while d_idx < ndense:
-      g = dense_grp_ids_in[d_idx]
-      rep = sort_val_in[grp_start_in[g]]
-      worldid = contact_worldid_in[rep // efm_con_stride]
-      if not ctx_done_in[worldid]:
-        L = efm_con_nnz_in[rep]
-        ntri = (L * (L + 1)) // 2
-        badr = grp_badr_in[g]
-        idx = tid
-        while idx < ntri:
-          val = B_pool_in[badr + idx]
-          if val != float(0.0):
-            p, q = passive.tri_row_col(idx)
-            # efm_con_dof is sorted ascending and q <= p, so c1 <= c2 (upper triangle of h_out)
-            c1 = efm_con_dof_in[rep, q]
-            c2 = efm_con_dof_in[rep, p]
-            if wp.static(ENABLE_SLEEP):
-              if not (
-                _is_dof_asleep(dof_treeid, tree_awake_in, worldid, c1) or _is_dof_asleep(dof_treeid, tree_awake_in, worldid, c2)
-              ):
-                wp.atomic_add(h_out, worldid, c1, c2, val)
-            else:
-              wp.atomic_add(h_out, worldid, c1, c2, val)
-          idx += wp.static(passive.CON_THREADS_PER_GROUP)
-      d_idx += slots
-
-  return kernel
-
-
-@cache_kernel
-def _add_flexcon_metric_dense(use_list: bool, max_records: int, enable_sleep: bool = False, deterministic: bool = False):
-  ENABLE_SLEEP = enable_sleep
-  module_options = {"enable_backward": False}
-  if deterministic:
-    module_options["deterministic"] = wp.DeterministicMode.RUN_TO_RUN
-    module_options["deterministic_max_records"] = max_records
-
-  @wp.kernel(module="unique", module_options=module_options)
-  def kernel(
-    # Model:
-    dof_treeid: wp.array[int],
-    efm_con_stride: int,
-    # Data in:
-    tree_awake_in: wp.array2d[int],
-    contact_worldid_in: wp.array[int],
-    nacon_in: wp.array[int],
-    # In:
-    efm_con_dof_in: wp.array2d[int],
-    efm_con_val_in: wp.array2d[float],
-    efm_con_scale_in: wp.array[float],
-    efm_con_nnz_in: wp.array[int],
-    rank1_row_ids_in: wp.array[int],
-    nrank1_in: wp.array[int],
-    slots: int,
-    ctx_done_in: wp.array[bool],
-    # Out:
-    h_out: wp.array3d[float],
-  ):
-    if wp.static(use_list):
-      nrank1 = nrank1_in[0]
-      tid_all = wp.tid()
-      k = tid_all // wp.static(passive.CON_THREADS_PER_GROUP)
-      tid = tid_all - k * wp.static(passive.CON_THREADS_PER_GROUP)
-      while k < nrank1:
-        rowid = rank1_row_ids_in[k]
-        worldid = contact_worldid_in[rowid // efm_con_stride]
-        if not ctx_done_in[worldid]:
-          scale = efm_con_scale_in[rowid]
-          nnz = efm_con_nnz_in[rowid]
-          if scale != 0.0 and nnz > 0:
-            ntri = (nnz * (nnz + 1)) // 2
-            idx = tid
-            while idx < ntri:
-              p, q = passive.tri_row_col(idx)
-              val = scale * efm_con_val_in[rowid, p] * efm_con_val_in[rowid, q]
-              if val != 0.0:
-                c1 = efm_con_dof_in[rowid, q]
-                c2 = efm_con_dof_in[rowid, p]
-                if wp.static(ENABLE_SLEEP):
-                  if not (
-                    _is_dof_asleep(dof_treeid, tree_awake_in, worldid, c1)
-                    or _is_dof_asleep(dof_treeid, tree_awake_in, worldid, c2)
-                  ):
-                    wp.atomic_add(h_out, worldid, c1, c2, val)
-                else:
-                  wp.atomic_add(h_out, worldid, c1, c2, val)
-              idx += wp.static(passive.CON_THREADS_PER_GROUP)
-        k += slots
-      return
-
-    rowid = wp.tid()
-    cid = rowid // efm_con_stride
-    nacon = wp.min(nacon_in[0], contact_worldid_in.shape[0])
-    if cid >= nacon:
-      return
-    worldid = contact_worldid_in[cid]
-    if ctx_done_in[worldid]:
-      return
-    scale = efm_con_scale_in[rowid]
-    nnz = efm_con_nnz_in[rowid]
-    if scale != 0.0 and nnz > 0:
-      for i in range(nnz):
-        c1 = efm_con_dof_in[rowid, i]
-        if wp.static(ENABLE_SLEEP):
-          if _is_dof_asleep(dof_treeid, tree_awake_in, worldid, c1):
-            continue
-        s_v1 = scale * efm_con_val_in[rowid, i]
-        for j in range(i, nnz):
-          c2 = efm_con_dof_in[rowid, j]
-          if wp.static(ENABLE_SLEEP):
-            if _is_dof_asleep(dof_treeid, tree_awake_in, worldid, c2):
-              continue
-          wp.atomic_add(h_out, worldid, c1, c2, s_v1 * efm_con_val_in[rowid, j])
-
-  return kernel
-
-
-@cache_kernel
 def _add_rod_twist_metric_dense(enable_sleep: bool = False):
   ENABLE_SLEEP = enable_sleep
 
@@ -4844,69 +4693,11 @@ def _cholesky_factorize_solve(
       )
 
 
-@cache_kernel
-def _eff_cholesky_solve(tile_size: int):
-  @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
-  def kernel(
-    # In:
-    rhs_in: wp.array2d[float],
-    h_in: wp.array3d[float],
-    # Out:
-    res_out: wp.array2d[float],
-  ):
-    worldid = wp.tid()
-    TILE_SIZE = wp.static(tile_size)
-    mat_tile = wp.tile_load(h_in[worldid], shape=(TILE_SIZE, TILE_SIZE))
-    wp.tile_cholesky_inplace(mat_tile, fill_mode="upper")
-    rhs_tile = wp.tile_load(rhs_in[worldid], shape=TILE_SIZE)
-    out_tile = wp.tile_cholesky_solve(mat_tile, rhs_tile, fill_mode="upper")
-    wp.tile_store(res_out[worldid], out_tile)
-
-  return kernel
-
-
-@cache_kernel
-def _eff_cholesky_blocked_sparse_tiles(tile_size: int, matrix_size: int, vector_size: int):
-  @wp.kernel(
-    module="unique",
-    enable_backward=False,
-    grid_stride=False,
-    module_options={"enable_mathdx_gemm": False},
-  )
-  def kernel(
-    # In:
-    rhs_work_in: wp.array3d[float],
-    h_in: wp.array3d[float],
-    row_mask_in: wp.array3d[wp.uint64],
-    col_mask_in: wp.array3d[wp.uint64],
-    tile_is_diag_in: wp.array2d[int],
-    # Out:
-    hfactor_out: wp.array3d[float],
-    res_out: wp.array3d[float],
-  ):
-    worldid = wp.tid()
-    TILE_SIZE = wp.static(tile_size)
-    wp.static(create_blocked_cholesky_sparse_tiles_factorize_solve_func(TILE_SIZE, matrix_size, vector_size))(
-      h_in[worldid],
-      rhs_work_in[worldid],
-      rhs_work_in[worldid],
-      row_mask_in[worldid],
-      col_mask_in[worldid],
-      tile_is_diag_in[worldid],
-      matrix_size,
-      hfactor_out[worldid],
-      res_out[worldid],
-    )
-
-  return kernel
-
-
 def _add_discrete_metric_h(
   m: types.Model,
   d: types.Data,
   h: wp.array3d[float],
   done: wp.array[bool],
-  efm_con: Optional[tuple] = None,
 ):
   """Accumulates discrete effective-metric terms into the upper triangle of h."""
   det_atomics = bool(m.opt.deterministic & types.DeterminismType.ATOMICS)
@@ -4960,165 +4751,6 @@ def _add_discrete_metric_h(
         done,
       ],
       outputs=[h],
-    )
-  if passive.flex_passive_contact(m):
-    con_data = efm_con if efm_con is not None else passive.build_efm_con(m, d)
-    if isinstance(con_data, passive.EfmCon) and con_data.B_pool is not None:
-      if con_data.max_dense_groups > 0:
-        base_blk = _add_flexcon_metric_dense_blocks(0, enable_sleep, False)
-        slots_blk = passive.con_group_slots(con_data.max_dense_groups, passive.CON_THREADS_PER_GROUP, base_blk)
-        blk_rec = 0
-        if det_atomics:
-          grp_per_slot = ceil(con_data.max_dense_groups / slots_blk)
-          tri_per_lane = ceil((m.efm_con_max_dof * (m.efm_con_max_dof + 1) // 2) / passive.CON_THREADS_PER_GROUP)
-          blk_rec = grp_per_slot * tri_per_lane
-        wp.launch(
-          _add_flexcon_metric_dense_blocks(blk_rec, enable_sleep, det_atomics),
-          dim=(slots_blk, passive.CON_THREADS_PER_GROUP),
-          inputs=[
-            m.dof_treeid,
-            m.efm_con_stride,
-            d.tree_awake,
-            d.contact.worldid,
-            con_data.dof,
-            con_data.nnz,
-            con_data.sort_val,
-            con_data.grp_start,
-            con_data.grp_badr,
-            con_data.dense_grp_ids,
-            con_data.ndense,
-            con_data.B_pool,
-            slots_blk,
-            done,
-          ],
-          outputs=[h],
-        )
-      nrowmax = con_data.nnz.shape[0]
-      if nrowmax > 0:
-        base_r1 = _add_flexcon_metric_dense(True, 0, enable_sleep, False)
-        slots_r1 = passive.con_group_slots(nrowmax, passive.CON_THREADS_PER_GROUP, base_r1)
-        r1_rec = 0
-        if det_atomics:
-          tri_per_lane = ceil((m.efm_con_max_dof * (m.efm_con_max_dof + 1) // 2) / passive.CON_THREADS_PER_GROUP)
-          r1_rec = ceil(nrowmax / slots_r1) * tri_per_lane
-        wp.launch(
-          _add_flexcon_metric_dense(True, r1_rec, enable_sleep, det_atomics),
-          dim=slots_r1 * passive.CON_THREADS_PER_GROUP,
-          inputs=[
-            m.dof_treeid,
-            m.efm_con_stride,
-            d.tree_awake,
-            d.contact.worldid,
-            d.nacon,
-            con_data.dof,
-            con_data.val,
-            con_data.scale,
-            con_data.nnz,
-            con_data.rank1_row_ids,
-            con_data.nrank1,
-            slots_r1,
-            done,
-          ],
-          outputs=[h],
-        )
-    else:
-      efm_con_dof, efm_con_val, efm_con_scale, _, efm_con_nnz = con_data[:5]
-      max_rec = (m.efm_con_max_dof * (m.efm_con_max_dof + 1) // 2) if det_atomics else 0
-      wp.launch(
-        _add_flexcon_metric_dense(False, max_rec, enable_sleep, det_atomics),
-        dim=efm_con_nnz.shape[0],
-        inputs=[
-          m.dof_treeid,
-          m.efm_con_stride,
-          d.tree_awake,
-          d.contact.worldid,
-          d.nacon,
-          efm_con_dof,
-          efm_con_val,
-          efm_con_scale,
-          efm_con_nnz,
-          efm_con_nnz,
-          efm_con_nnz,
-          0,
-          done,
-        ],
-        outputs=[h],
-      )
-
-
-def use_eff_solve_newton(m: types.Model, d: types.Data) -> bool:
-  """Whether direct Cholesky can solve the unconstrained effective-metric system."""
-  return (
-    m.opt.solver == types.SolverType.NEWTON
-    and passive.flex_passive_contact(m)
-    and not m.has_non_simple_flex
-    and m.flex_interp_assemblable
-    and not (m.opt.enableflags & types.EnableBit.SLEEP)
-    and m.nv > 0
-    and d.naconmax > 0
-  )
-
-
-@event_scope
-def eff_solve_newton(m: types.Model, d: types.Data, qacc: wp.array2d[float], efm_con: Optional[tuple] = None):
-  """Solves (M + S) qacc = qfrc_eff via direct Cholesky factorization."""
-  nworld = d.nworld
-  nv = m.nv
-  nv_pad = m.nv_pad
-  done = wp.zeros((nworld,), dtype=bool)
-  h = wp.empty((nworld, nv_pad, nv_pad), dtype=float)
-  wp.launch(
-    _update_gradient_init_h_sparse(False, False),
-    dim=(nworld, nv_pad, _INIT_H_SECTOR),
-    inputs=[nv, m.dof_treeid, m.M_elemid, d.nf, d.qH, d.tree_awake, d.efc.D, d.efc.state, d.dof_frictionadr, d.cdof_dof, done],
-    outputs=[h],
-  )
-  _add_discrete_metric_h(m, d, h, done, efm_con=efm_con)
-
-  # the one-tile and blocked solvers read a zero-padded right-hand side
-  if nv <= _SPARSE_BLOCK_CHOLESKY_DIM or m.M_tile_full:
-    rhs = wp.zeros((nworld, nv_pad), dtype=float)
-  else:
-    rhs = wp.empty((nworld, nv), dtype=float)
-  wp.launch(
-    _add_qfrc_smooth_eff,
-    dim=(nworld, nv),
-    inputs=[m.opt.enableflags, m.dof_treeid, d.tree_awake, d.qfrc_smooth, d.efm_c, d.efm_ca],
-    outputs=[rhs],
-  )
-
-  if nv <= types.H_ONE_TILE_MAX:
-    wp.launch_tiled(
-      _eff_cholesky_solve(nv_pad),
-      dim=nworld,
-      inputs=[rhs, h],
-      outputs=[qacc],
-      block_dim=m.block_dim.update_gradient_cholesky,
-    )
-  elif nv <= _SPARSE_BLOCK_CHOLESKY_DIM or m.M_tile_full:
-    wp.launch_tiled(
-      _cholesky_factorize_solve_blocked(types.TILE_SIZE_JTDAJ_DENSE, nv_pad, nv),
-      dim=nworld,
-      inputs=[h, rhs.reshape(shape=(nworld, nv_pad, 1))],
-      outputs=[h, qacc.reshape(shape=(nworld, nv, 1))],
-      block_dim=m.block_dim.update_gradient_cholesky_blocked,
-    )
-  else:
-    tile_size = types.TILE_SIZE_JTDAJ_DENSE
-    ntiles = nv_pad // tile_size
-    nwords = (ntiles + 63) // 64
-    h_tile_nz = wp.empty((nworld, ntiles, ntiles), dtype=int)
-    h_row_mask = wp.empty((nworld, ntiles, nwords), dtype=wp.uint64)
-    h_col_mask = wp.empty((nworld, ntiles, nwords), dtype=wp.uint64)
-    h_tile_is_diag = wp.empty((nworld, ntiles), dtype=int)
-    h_rhs_work = wp.empty((nworld, nv_pad, 1), dtype=float)
-    _prepare_cholesky_sparse_tiles(m, d, done, h, h, rhs, h_tile_nz, h_row_mask, h_col_mask, h_tile_is_diag, h_rhs_work)
-    wp.launch_tiled(
-      _eff_cholesky_blocked_sparse_tiles(tile_size, nv_pad, nv),
-      dim=nworld,
-      inputs=[h_rhs_work, h, h_row_mask, h_col_mask, h_tile_is_diag],
-      outputs=[h, qacc.reshape(shape=(nworld, nv, 1))],
-      block_dim=m.block_dim.update_gradient_cholesky_blocked,
     )
 
 
@@ -5573,7 +5205,7 @@ def _update_gradient(m: types.Model, d: types.Data, ctx: SolverContext, compact:
         )
 
     if is_discrete:
-      _add_discrete_metric_h(m, d, ctx.h, ctx.done, ctx.efm_con)
+      _add_discrete_metric_h(m, d, ctx.h, ctx.done)
 
     _cholesky_factorize_solve(m, d, ctx, compact=compact)
   else:
@@ -6260,7 +5892,7 @@ def _warmstart_best(m: types.Model, d: types.Data, ctx: SolverContext):
   _init_jaref(m, dataclasses.replace(d, qacc=d.qacc_smooth), dataclasses.replace(ctx, Jaref=ctx.jv))
   _init_jaref(m, d, ctx)
   wp.launch(_warmstart_diff, dim=(d.nworld, m.nv), inputs=[d.qacc, d.qacc_smooth], outputs=[ctx.search])
-  derivative.eff_mul_m(m, d, ctx.mv, ctx.search, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch)
+  derivative.eff_mul_m(m, d, ctx.mv, ctx.search, flex_scratch=ctx.flex_scratch)
   wp.launch_tiled(
     _warmstart_cost,
     dim=d.nworld,
@@ -6317,14 +5949,11 @@ def init_context(
 ):
   if m.opt.integrator == types.IntegratorType.DISCRETE:
     if isinstance(ctx, types.SolverContext):
-      if passive.flex_passive_contact(m) and ctx.efm_con is None:
-        ctx.efm_con = passive.build_efm_con(m, d)
       if ctx.tw_diag is not None and m.opt.solver == types.SolverType.CG:
         derivative.eff_prec_fold(
           m,
           d,
           tw_diag=ctx.tw_diag,
-          efm_con=ctx.efm_con,
           tree_blk_val=ctx.tree_blk_val,
           tree_blk_active=ctx.tree_blk_active,
         )
@@ -6968,7 +6597,7 @@ def _solve_proximal(
 
 
 @event_scope
-def solve(m: types.Model, d: types.Data, efm_con: Optional[tuple] = None):
+def solve(m: types.Model, d: types.Data):
   if m.nv == 0:
     d.solver_niter.fill_(0)
     return
@@ -6995,7 +6624,7 @@ def solve(m: types.Model, d: types.Data, efm_con: Optional[tuple] = None):
     return
 
   ctx = create_solver_context(m, d, inplace_cholesky=True)
-  _solve(m, d, ctx, efm_con=efm_con)
+  _solve(m, d, ctx)
   if m.opt.noslip_iterations > 0 and not (m.opt.enableflags & types.EnableBit.PRIMALNOSLIP):
     noslip(m, d)
 
@@ -7003,14 +6632,12 @@ def solve(m: types.Model, d: types.Data, efm_con: Optional[tuple] = None):
     island.compute_island_mapping(m, d)
 
 
-def _solve(m: types.Model, d: types.Data, ctx: SolverContext, compact: bool = False, efm_con: Optional[tuple] = None):
+def _solve(m: types.Model, d: types.Data, ctx: SolverContext, compact: bool = False):
   """Finds forces that satisfy constraints."""
   if m.opt.integrator == types.IntegratorType.DISCRETE:
     d = dataclasses.replace(d, qfrc_smooth=_get_qfrc_smooth_eff(m, d, ctx))
 
     # effective-metric scratch for the solver iterations, which may run inside wp.capture_while
-    if passive.flex_passive_contact(m):
-      ctx.efm_con = efm_con if efm_con is not None else passive.build_efm_con(m, d)
     if m.nflex and m.nflexvert and ctx.flex_scratch is None:
       ctx.flex_scratch = passive.flex_stretch_scratch(m, d)
 
@@ -7175,7 +6802,7 @@ def _sparse_compact(ctx: SolverContext | InverseContext) -> bool:
 def _mul_m_compact_aware(m: types.Model, d: types.Data, ctx: SolverContext | InverseContext, res, vec, skip):
   """M @ vec: full-coordinate sparse walk under compact, support.mul_m natively."""
   if m.opt.integrator == types.IntegratorType.DISCRETE:
-    derivative.eff_mul_m(m, d, res, vec, skip=skip, efm_con=ctx.efm_con, flex_scratch=ctx.flex_scratch)
+    derivative.eff_mul_m(m, d, res, vec, skip=skip, flex_scratch=ctx.flex_scratch)
     return
   dfull = ctx.compact_d_full
   if dfull is not None:

@@ -282,16 +282,13 @@ int mj_tendonHasDamping(const mjModel* m, int i);
 // any cell counts (empty cells carry an all-zero block)
 int mj_flexHasStiffness(const mjModel* m, int f);
 
-// does flex f use the passive contact path (metric-carried contacts)
-MJAPI int mj_effFlexContactPossible(const mjModel* m, int f);
-
 // does flex f contribute elastic stiffness to the metric
 int mj_effFlexStiffPossible(const mjModel* m, int f);
 
-// does flex f need the implicit metric treatment: elastic stiffness or passive contact
+// does flex f need the implicit metric treatment: elastic stiffness
 MJAPI int mj_effFlexPossible(const mjModel* m, int f);
 
-// does any flex need the implicit metric treatment: elastic stiffness or passive contact
+// does any flex need the implicit metric treatment: elastic stiffness
 int mj_effFlexAny(const mjModel* m);
 
 // damping of flex f in the metric: flex_damping clamped at 0

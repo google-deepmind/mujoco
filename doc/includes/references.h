@@ -60,7 +60,7 @@ typedef struct mjContact_ {        // result of collision detection functions
   int     vert[2];                 // vertex ids;  -1 for geom or flex element
 
   // flag set by mj_setContact or mj_instantiateContact
-  int     exclude;                 // 0: include, 1: in gap, 2: fused, 3: no dofs, 4: passive
+  int     exclude;                 // 0: include, 1: in gap, 2: fused, 3: no dofs
 
   // address computed by mj_instantiateContact
   int     efc_address;             // address in efc; -1: not included
@@ -929,7 +929,6 @@ typedef struct mjModel_ {
   mjtNum*   flex_gap;             // additional contact detection buffer      (nflex x 1)
   int*      flex_selfcollide;     // self collision mode (mjtFlexSelf)        (nflex x 1)
   int*      flex_activelayers;    // number of active element layers, 3D only (nflex x 1)
-  int*      flex_passive;         // passive collisions enabled               (nflex x 1)
   mjtNum*   flex_adhesion;        // peak adhesive stress (N/m^2)             (nflex x 1)
   int*      flex_adhesionside;    // adhesive side: 0:both, 1:+n, 2:-n        (nflex x 1)
 
@@ -2297,7 +2296,6 @@ typedef struct mjsFlex_ {          // flex specification
   double size[3];                  // vertex bounding box half sizes in qpos0
   mjtBool flatskin;                // render flex skin with flat shading
   mjtFlexSelf selfcollide;         // mode for flex self collision
-  int passive;                     // mode for passive collisions
   int activelayers;                // number of active element layers in 3D
   int group;                       // group for visualization
   double edgestiffness;            // edge stiffness
