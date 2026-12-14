@@ -5211,7 +5211,10 @@ void mjCCamera::PointToLocal() {
 
 void mjCCamera::NameSpace(const mjCModel* m) {
   mjCBase::NameSpace(m);
-  if (!spec_targetbody_.empty()) { spec_targetbody_ = m->prefix + spec_targetbody_ + m->suffix; }
+  // the world body keeps its name
+  if (!spec_targetbody_.empty() && spec_targetbody_ != "world") {
+    spec_targetbody_ = m->prefix + spec_targetbody_ + m->suffix;
+  }
 }
 
 
@@ -5438,7 +5441,10 @@ void mjCLight::PointToLocal() {
 
 void mjCLight::NameSpace(const mjCModel* m) {
   mjCBase::NameSpace(m);
-  if (!spec_targetbody_.empty()) { spec_targetbody_ = m->prefix + spec_targetbody_ + m->suffix; }
+  // the world body keeps its name
+  if (!spec_targetbody_.empty() && spec_targetbody_ != "world") {
+    spec_targetbody_ = m->prefix + spec_targetbody_ + m->suffix;
+  }
   if (!spec_texture_.empty()) { spec_texture_ = m->prefix + spec_texture_ + m->suffix; }
 }
 

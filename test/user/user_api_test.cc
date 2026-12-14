@@ -3845,6 +3845,8 @@ TEST_F(MujocoTest, AttachWorldAndSelfReferences) {
       <body name="body">
         <joint type="slide"/>
         <geom size=".1"/>
+        <camera mode="targetbody" target="world"/>
+        <light mode="targetbody" target="world"/>
       </body>
       <flexcomp name="cable" type="grid" count="3 1 1" spacing=".1 .1 .1"
                 dim="1" mass=".1" radius=".01">
@@ -3889,6 +3891,10 @@ TEST_F(MujocoTest, AttachWorldAndSelfReferences) {
   EXPECT_THAT(AsVector(model->eq_obj2id, 2), ElementsAre(0, body));
   ASSERT_EQ(model->ntuple, 1);
   EXPECT_THAT(AsVector(model->tuple_objid, 3), ElementsAre(body, 0, 0));
+  ASSERT_EQ(model->ncam, 1);
+  EXPECT_EQ(model->cam_targetbodyid[0], 0);
+  ASSERT_EQ(model->nlight, 1);
+  EXPECT_EQ(model->light_targetbodyid[0], 0);
 
   mj_deleteModel(model);
   mj_deleteSpec(parent);
