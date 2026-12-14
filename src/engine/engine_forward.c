@@ -14,6 +14,7 @@
 
 #include "engine/engine_forward.h"
 
+#include <math.h>
 #include <stddef.h>
 
 #include <mujoco/mjdata.h>
@@ -1087,8 +1088,9 @@ static void warmstart(const mjModel* m, mjData* d) {
     // update constraints and cost(qacc_warmstart); qfrc_constraint is set by solver/dualFinish
     mjtNum cost_warmstart;
     mj_constraintUpdate_impl(d->ne, d->nf, nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                             jar, d->efc_type, d->efc_id, d->contact, d->efc_state,
-                             d->efc_force, &cost_warmstart);
+                             jar, d->efc_type, d->efc_id, d->contact,
+                             m->ncap ? m->cap_tendonid : NULL, d->cap_beta, d->cap_weight,
+                             d->ten_tref, d->efc_state, d->efc_force, &cost_warmstart);
 
     // PGS
     if (m->opt.solver == mjSOL_PGS) {
@@ -1125,8 +1127,9 @@ static void warmstart(const mjModel* m, mjData* d) {
       // cost(qacc_smooth)
       mjtNum cost_smooth;
       mj_constraintUpdate_impl(d->ne, d->nf, nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                               d->efc_b, d->efc_type, d->efc_id, d->contact, d->efc_state,
-                               d->efc_force, &cost_smooth);
+                               d->efc_b, d->efc_type, d->efc_id, d->contact,
+                               m->ncap ? m->cap_tendonid : NULL, d->cap_beta, d->cap_weight,
+                               d->ten_tref, d->efc_state, d->efc_force, &cost_smooth);
 
       // use qacc_smooth if better
       if (cost_warmstart > cost_smooth) {
@@ -1207,14 +1210,102 @@ static void discreteGyro(const mjModel* m, mjData* d) {
 }
 
 
+// minimum residual constraints (nefc - max_island_efc) to dispatch island solves in parallel
+enum { mjMIN_PARALLEL_ISLAND_EFC = 128 };
+
+
+// return 1 if island solves have enough balanced work to dispatch across threads
+static int shouldParallelSolve(const mjData* d, int nisland, int nefc) {
+  if (!d->threadpool || nisland < 2) {
+    return 0;
+  }
+
+  int max_efc = 0;
+  const int* island_nefc = d->island_nefc;
+  for (int i=0; i < nisland; i++) {
+    if (island_nefc[i] > max_efc) {
+      max_efc = island_nefc[i];
+    }
+  }
+
+  // skip dispatch if work outside the largest island is small, or if one island dominates (> 75%)
+  int rem_efc = nefc - max_efc;
+  return rem_efc >= mjMIN_PARALLEL_ISLAND_EFC && 4*(size_t)rem_efc >= (size_t)nefc;
+}
+
+
+// dispatch island constraint solves across threads or run serially on the main thread
+static void dispatchIslands(const mjModel* m, mjData* d, int nisland, int nefc, int skip_smooth) {
+  if (shouldParallelSolve(d, nisland, nefc)) {
+    mju_dispatch(m, d, solveIslandTask, &skip_smooth, nisland);
+  } else {
+    for (int island=0; island < nisland; island++) {
+      solveIslandTask(m, d, &skip_smooth, 0, island);
+    }
+  }
+}
+
+
+// refresh start-of-step capstan reference tension in d->ten_tref
+void mj_capstanRefreshTref(const mjModel* m, mjData* d) {
+  if (!m->ncap) {
+    return;
+  }
+
+  int ntendon = m->ntendon;
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
+  mjtNum* ten_f = d->ten_tref;
+  mju_zero(ten_f, ntendon);
+
+  // accumulate tendon-transmission actuator forces (signed, negative = pulling)
+  if (!mjDISABLED(mjDSBL_ACTUATION)) {
+    for (int a=0; a < m->nactuator; a++) {
+      if (m->actuator_trntype[a] == mjTRN_TENDON) {
+        if (mj_actuatorDisabled(m, a)) {
+          continue;
+        }
+        int t = m->actuator_trnid[2*a];
+        if (m->tendon_capnum[t] > 0) {
+          if (sleep_filter && mj_tendonSleepState(m, d, t) == mjS_ASLEEP) {
+            continue;
+          }
+          int out = m->actuator_outadr[a];
+          ten_f[t] += d->actuator_force[out] * m->actuator_gear[6*out];
+        }
+      }
+    }
+  }
+
+  // add smooth spring + damper (direct -T for cables avoids -S + (S - T) cancellation), gate at 0
+  for (int t=0; t < ntendon; t++) {
+    if (m->tendon_capnum[t] > 0) {
+      if (sleep_filter && mj_tendonSleepState(m, d, t) == mjS_ASLEEP) {
+        ten_f[t] = 0;
+        continue;
+      }
+      mjtNum val;
+      if (mj_tendonCable(m, d, t, &val, NULL, NULL, NULL, NULL)) {
+        val = -(ten_f[t] + val);
+      } else {
+        mjtNum frc_spring, frc_damper;
+        mj_tendonSpringDamper(m, d, t, &frc_spring, &frc_damper);
+        val = -(ten_f[t] + frc_spring + frc_damper);
+      }
+      ten_f[t] = (val > 0 && isfinite(val)) ? val : 0;
+    }
+  }
+}
+
+
 // compute efc_b, efc_force, qfrc_constraint; update qacc
 static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg_island,
                           int skip_smooth) {
   TM_START;
   int nv = m->nv, nefc = d->nefc, nisland = d->nisland, nidof;
 
-  // always clear qfrc_constraint
+  // always clear qfrc_constraint and refresh capstan reference tension
   mju_zero(d->qfrc_constraint, nv);
+  mj_capstanRefreshTref(m, d);
 
   // no constraints: copy unconstrained acc, clear forces, return
   // (with the effective metric active, qacc_smooth is already the implicit answer)
@@ -1265,7 +1356,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
   if (islands_supported) {
     switch ((mjtSolver) solver) {
     case mjSOL_PGS:
-      mju_dispatch(m, d, solveIslandTask, &skip_smooth, nisland);
+      dispatchIslands(m, d, nisland, nefc, skip_smooth);
       break;
 
     case mjSOL_CG:
@@ -1295,7 +1386,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
         mju_gather(d->iefc_aref,       d->efc_aref,        d->map_iefc2efc, nefc);
       }
 
-      mju_dispatch(m, d, solveIslandTask, &skip_smooth, nisland);
+      dispatchIslands(m, d, nisland, nefc, skip_smooth);
 
       // copy back solver outputs (scatter dofs since ni <= nv)
       if (nisland == 1 && nidof == nv) {
@@ -2593,6 +2684,10 @@ void mj_fwdConstraintStage(const mjModel* m, mjData* d, int skip_smooth) {
   if (ipcSkipConstraint(m)) {
     mju_copy(d->qacc, d->qacc_smooth, m->nv);
     mju_zeroInt(d->solver_niter, mjNISLAND);
+    if (m->ncap) {
+      // mj_ipc refreshes ten_tref in mj_fwdConstraint if it solves; clear stale values otherwise
+      mju_zero(d->ten_tref, m->ntendon);
+    }
     d->timer[mjTIMER_CONSTRAINT].number++;
   } else {
     fwdConstraintChecked(m, d, skip_smooth);

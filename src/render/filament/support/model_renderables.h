@@ -117,6 +117,7 @@ class ModelRenderables {
   std::vector<UniquePtr<mjrfMesh>> flex_meshes_;
   std::vector<UniquePtr<mjrfMesh>> skin_meshes_;
   std::vector<filament::math::float4> point_cache_;
+  std::vector<mjtNum> tension_cache_;
 };
 }  // namespace mujoco
 

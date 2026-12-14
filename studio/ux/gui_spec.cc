@@ -541,7 +541,6 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       FIELD(size, "vertex bounding box half sizes in qpos0");
       FIELD(flatskin, "render flex skin with flat shading");
       FIELD(selfcollide, "mode for flex self collision");
-      FIELD(passive, "mode for passive collisions");
       FIELD(activelayers, "number of active element layers in 3D");
       FIELD(group, "group for visualization");
       FIELD(edgestiffness, "edge stiffness");

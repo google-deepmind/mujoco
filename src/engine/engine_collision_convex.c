@@ -1638,23 +1638,8 @@ int mjc_SubConvexElem(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
   mjc_setCCDObjFlex(&obj1, f1, e1, v1);
   mjc_setCCDObjFlex(&obj2, f2, e2, -1);
 
-  // find contacts
-  int ncon = mjc_penetration(m, d, &obj1, &obj2, con, 1, margin);
-
-  // fix normals for 2D flex
-  if (ncon && !mjDISABLED(mjDSBL_NATIVECCD) && sub_g1 < 0) {
-    // check if either object is a 2D flex
-    int isflex2d = 0;
-    if (f1 >= 0 && m->flex_dim[f1] == 2) isflex2d = 1;
-    if (f2 >= 0 && m->flex_dim[f2] == 2) isflex2d = 1;
-
-    if (isflex2d) {
-      for (int i = 0; i < ncon; i++) {
-        mjc_fixNormal(m, d, con + i, g1, -1);
-      }
-    }
-  }
-  return ncon;
+  // 2D flex curved-geom normal fixing runs after dedupFlexPreContacts on the raw CCD witness normal
+  return mjc_penetration(m, d, &obj1, &obj2, con, 1, margin);
 }
 
 

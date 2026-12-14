@@ -549,7 +549,6 @@ typedef struct mjsFlex_ {          // flex specification
   double size[3];                  // vertex bounding box half sizes in qpos0
   mjtBool flatskin;                // render flex skin with flat shading
   mjtFlexSelf selfcollide;         // mode for flex self collision
-  int passive;                     // mode for passive collisions
   int activelayers;                // number of active element layers in 3D
   int group;                       // group for visualization
   double edgestiffness;            // edge stiffness
@@ -753,6 +752,7 @@ typedef struct mjsTendon_ {        // tendon specification
   double springyield;              // plastic yield threshold (0: elastic)
   double damping[mjNPOLY+1];       // damping coefficients
   double frictionloss;             // friction loss
+  mjtTendonRef tensionref;         // tension reference rule for capstan friction
   mjtNum solref_friction[mjNREF];  // solver reference: tendon friction
   mjtNum solimp_friction[mjNIMP];  // solver impedance: tendon friction
   double armature;                 // inertia associated with tendon velocity
@@ -782,6 +782,7 @@ typedef struct mjsWrap_ {          // wrapping object specification
   mjsElement* element;             // element type
   mjtWrap type;                    // wrap type
   double turns;                    // turns wound on a cylinder in qpos0; nan: ordinary wrap
+  double capstan;                  // capstan friction coefficient at interior site or wrapping geom
   mjString* info;                  // message appended to errors
 } mjsWrap;
 

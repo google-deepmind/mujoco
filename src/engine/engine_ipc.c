@@ -2113,10 +2113,8 @@ static void ipc_seedLambda(mjData* d, ipcCon* aset, int naset, const mjtNum* pal
 
 
 // Lagged Coulomb friction of the pairs the step starts with (aset, linearized at the committed
-// position), published as the metric's contact class for the step; the class is otherwise empty
-// under the ipc flag, where the pairs' normal forces ride the constraint rows. As for passive
-// contact (effContactBuild in engine_metric.c), a pair's two tangent rows carry the damping of
-// mjd_flexContactFriction, here from
+// position), published as the metric's contact class for the step; a pair's two tangent rows
+// carry the damping of mjd_flexContactFriction, here from
 //   the tangential speed  of the pair's gap-gradient weights over its points' velocities;
 //   the normal force      of a pair resting at its standoff (IPC_FRIC_REST): the multiplier it
 //                         was seeded with by ipc_seedLambda.

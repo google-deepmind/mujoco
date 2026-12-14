@@ -14,6 +14,8 @@
 
 #include "engine/engine_core_constraint.h"
 
+#include <float.h>
+#include <math.h>
 #include <stddef.h>
 
 #include <mujoco/mjdata.h>
@@ -441,10 +443,11 @@ static void mj_addConstraint(const mjModel* m, mjData* d,
   int *nnz = d->efc_J_rownnz, *adr = d->efc_J_rowadr, *ind = d->efc_J_colind;
   mjtNum *J = d->efc_J;
 
-  // init empty guard for constraints other than contact
+  // init empty guard for constraints other than contact and capstan friction
   if (type == mjCNSTR_CONTACT_FRICTIONLESS ||
       type == mjCNSTR_CONTACT_PYRAMIDAL ||
-      type == mjCNSTR_CONTACT_ELLIPTIC) {
+      type == mjCNSTR_CONTACT_ELLIPTIC ||
+      type == mjCNSTR_FRICTION_CAPSTAN) {
     empty = 0;
   } else {
     empty = 1;
@@ -519,7 +522,9 @@ static void mj_addConstraint(const mjModel* m, mjData* d,
   d->nefc += size;
   if (type == mjCNSTR_EQUALITY) {
     d->ne += size;
-  } else if (type == mjCNSTR_FRICTION_DOF || type == mjCNSTR_FRICTION_TENDON) {
+  } else if (type == mjCNSTR_FRICTION_DOF ||
+             type == mjCNSTR_FRICTION_TENDON ||
+             type == mjCNSTR_FRICTION_CAPSTAN) {
     d->nf += size;
   } else if (type == mjCNSTR_LIMIT_JOINT || type == mjCNSTR_LIMIT_TENDON) {
     d->nl += size;
@@ -1228,6 +1233,61 @@ static inline int addConstraintCount(const mjModel* m, int size, int NV) {
 }
 
 
+// instantiate capstan friction rows for one spatial tendon
+static mjNOINLINE int instantiateCapstanTendon(const mjModel* m, mjData* d, int i, int count_only,
+                                               int* nnz, int issparse, mjtNum* jac) {
+  int capadr = m->tendon_capadr[i];
+  int capnum = m->tendon_capnum[i];
+  int slipadr = m->tendon_slipadr[i];
+  int ten_nnz = m->ten_J_rownnz[i];
+  if (!ten_nnz) {
+    return 0;
+  }
+  int has_slip = 0;
+  for (int b=0; b < capnum; b++) {
+    if (d->cap_beta[capadr+b] > 0 &&
+        !mju_isZero(d->ten_Jslip + slipadr + b*ten_nnz, ten_nnz)) {
+      has_slip = 1;
+      break;
+    }
+  }
+  if (!has_slip) {
+    return 0;
+  }
+  int nf = 0;
+  int nv = m->nv;
+  const int* colind = m->ten_J_colind + m->ten_J_rowadr[i];
+  for (int b=0; b < capnum; b++) {
+    int c = capadr + b;
+    if (!(d->cap_beta[c] > 0)) {
+      continue;
+    }
+    const mjtNum* Jslip = d->ten_Jslip + slipadr + b*ten_nnz;
+    if (count_only) {
+      nf += addConstraintCount(m, 1, ten_nnz);
+      if (nnz) *nnz += ten_nnz;
+    } else {
+      int efcadr = d->nefc;
+      if (issparse) {
+        mj_addConstraint(m, d, Jslip, 0, 0, 0,
+                         1, mjCNSTR_FRICTION_CAPSTAN, c, ten_nnz, colind);
+      } else {
+        mju_zero(jac, nv);
+        for (int k=0; k < ten_nnz; k++) {
+          jac[colind[k]] = Jslip[k];
+        }
+        mj_addConstraint(m, d, jac, 0, 0, 0,
+                         1, mjCNSTR_FRICTION_CAPSTAN, c, 0, NULL);
+      }
+      if (d->nefc > efcadr) {
+        recordTendonEfcAdr(d, i, efcadr);
+      }
+    }
+  }
+  return nf;
+}
+
+
 // frictional DOFs and tendons
 // count_only: count constraints and Jacobian nonzeros without instantiating
 static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, int* nnz) {
@@ -1312,6 +1372,18 @@ static int mj_instantiateFriction(const mjModel* m, mjData* d, int count_only, i
         if (d->nefc > efcadr) {
           recordTendonEfcAdr(d, i, efcadr);
         }
+      }
+    }
+  }
+
+  // find capstan tendons
+  if (m->ncap > 0) {
+    for (int i=0; i < m->ntendon; i++) {
+      if (m->tendon_capnum[i] > 0) {
+        if (sleep_filter && mj_tendonSleepState(m, d, i) == mjS_ASLEEP) {
+          continue;
+        }
+        nf += instantiateCapstanTendon(m, d, i, count_only, nnz, issparse, jac);
       }
     }
   }
@@ -1516,6 +1588,12 @@ static int noDofs(const mjModel* m, const int* body, int n) {
     }
   }
   return 1;
+}
+
+
+// return 1 if flex f can have negative node weights (higher-order or shrink-wrapped shell cage)
+static inline int flexHasSignedWeights(const mjModel* m, int f) {
+  return f >= 0 && (m->flex_interp[f] >= 2 || m->flex_interp[f] < 0);
 }
 
 
@@ -1889,10 +1967,28 @@ static mjNOINLINE void instantiateContactGeneral(const mjModel* m, mjData* d, mj
   int nb1 = mj_contactBodyWeight(m, d, con, 1, bid+nb0, bweight+nb0);
   int nb = nb0 + nb1;
   if (con_diag) {
+    // higher-order (flex_interp >= 2) and shell-cage (flex_interp < 0) flexes have negative shape
+    // weights; use w^2 on those sides so pinned nodes cannot cancel tran/rot near 0 and blow up D
+    int sq0 = flexHasSignedWeights(m, con->flex[0]);
+    int sq1 = flexHasSignedWeights(m, con->flex[1]);
     mjtNum tran = 0, rot = 0;
     for (int k=0; k < nb; k++) {
-      tran += m->body_invweight0[2*bid[k]] * bweight[k];
-      rot += m->body_invweight0[2*bid[k]+1] * bweight[k];
+      mjtNum w = bweight[k];
+      mjtNum wk = (k < nb0 ? sq0 : sq1) ? w*w : w;
+      tran += m->body_invweight0[2*bid[k]] * wk;
+      rot += m->body_invweight0[2*bid[k]+1] * wk;
+    }
+    // redirected flex_interp == 1 sliver vertices extrapolate into [-0.02, 1.02]^3 (and
+    // barycentric weights can round slightly negative), so keep the squared fallback for <= 0
+    if (tran <= 0 || rot < 0) {
+      mjtNum t2 = 0, r2 = 0;
+      for (int k=0; k < nb; k++) {
+        mjtNum ww = bweight[k] * bweight[k];
+        t2 += m->body_invweight0[2*bid[k]] * ww;
+        r2 += m->body_invweight0[2*bid[k]+1] * ww;
+      }
+      if (tran <= 0) tran = t2;
+      if (rot < 0) rot = r2;
     }
     con_diag[2*conid] = tran;
     con_diag[2*conid+1] = rot;
@@ -2447,6 +2543,25 @@ static void instantiateContact(const mjModel* m, mjData* d, mjtNum* con_diag) {
 
 //------------------------ compute constraint parameters -------------------------------------------
 
+// approximate inverse inertia for one capstan friction constraint row
+static mjNOINLINE mjtNum diagApproxCapstan(const mjModel* m, const mjData* d, int i) {
+  mjtNum row_w = 0;
+  if (mj_isSparse(m)) {
+    int nnz_r = d->efc_J_rownnz[i], adr_r = d->efc_J_rowadr[i];
+    for (int k=0; k < nnz_r; k++) {
+      mjtNum Jval = d->efc_J[adr_r+k];
+      row_w += Jval * Jval * m->dof_invweight0[d->efc_J_colind[adr_r+k]];
+    }
+  } else {
+    const mjtNum* Jrow = d->efc_J + i*m->nv;
+    for (int k=0; k < m->nv; k++) {
+      row_w += Jrow[k] * Jrow[k] * m->dof_invweight0[k];
+    }
+  }
+  return mju_max(mjMINVAL, row_w);
+}
+
+
 // compute diagApprox, optionally reusing precomputed flex contact (tran, rot) from con_diag
 static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
   int id, dim, b1, b2, f, weldcnt = 0;
@@ -2558,6 +2673,10 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
       dA[i] = m->tendon_invweight0[id];
       break;
 
+    case mjCNSTR_FRICTION_CAPSTAN:
+      dA[i] = diagApproxCapstan(m, d, i);
+      break;
+
     case mjCNSTR_CONTACT_FRICTIONLESS:
     case mjCNSTR_CONTACT_PYRAMIDAL:
     case mjCNSTR_CONTACT_ELLIPTIC:
@@ -2577,15 +2696,21 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
           rot = con_diag[2*id+1];
         } else {
           tran = rot = 0;
+          mjtNum t2 = 0, r2 = 0;
           for (int side=0; side < 2; side++) {
             int bid[mjMAXFLEXINTERPW];
             mjtNum bweight[mjMAXFLEXINTERPW];
             int nb = mj_contactBodyWeight(m, d, con, side, bid, bweight);
+            int sq = flexHasSignedWeights(m, con->flex[side]);
             for (int k=0; k < nb; k++) {
-              tran += m->body_invweight0[2*bid[k]] * bweight[k];
-              rot += m->body_invweight0[2*bid[k]+1] * bweight[k];
+              mjtNum w = bweight[k], ww = w*w, wk = sq ? ww : w;
+              mjtNum it = m->body_invweight0[2*bid[k]], ir = m->body_invweight0[2*bid[k]+1];
+              tran += it * wk; rot += ir * wk;
+              t2 += it * ww;   r2 += ir * ww;
             }
           }
+          if (tran <= 0) tran = t2;
+          if (rot < 0) rot = r2;
         }
       }
 
@@ -2878,6 +3003,14 @@ static void mj_makeImpedance(const mjModel* m, mjData* d) {
       raw_si = m->tendon_solimp_fri + mjNIMP*id;
       is_friction = 1;
       break;
+
+    case mjCNSTR_FRICTION_CAPSTAN: {
+      int t = m->cap_tendonid[id];
+      raw_sr = m->tendon_solref_fri + mjNREF*t;
+      raw_si = m->tendon_solimp_fri + mjNIMP*t;
+      is_friction = 1;
+      break;
+    }
 
     case mjCNSTR_CONTACT_FRICTIONLESS:
       con = contact + id;
@@ -3507,7 +3640,6 @@ static int countContact(const mjModel* m, mjData* d, int* nnz) {
   // sleep filtering
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
 
-  int has_flex = m->nflex > 0;
   int* chain = NULL;
 
   for (int i=0; i < ncon; i++) {
@@ -3516,18 +3648,6 @@ static int countContact(const mjModel* m, mjData* d, int* nnz) {
     // skip if excluded
     if (con->exclude) {
       continue;
-    }
-
-    // passive path: any contact involving a flex with passive contact enabled (flex-flex,
-    // self-collision, or flex-vs-geom, static or moving); passive if either flex asks for it
-    if (has_flex) {
-      int f0 = con->flex[0], f1 = con->flex[1];
-      if ((f0 > -1 && mj_effFlexContactPossible(m, f0)) ||
-          (f1 > -1 && mj_effFlexContactPossible(m, f1))) {
-        con->efc_address = -1;
-        con->exclude = 4;
-        continue;
-      }
     }
 
     // check for contact with sleeping tree; SHOULD NOT OCCUR
@@ -3758,6 +3878,10 @@ static void backsubY(mjtNum* restrict Y, const int* restrict Y_rownnz,
 void mj_makeConstraint(const mjModel* m, mjData* d) {
   // clear sizes
   d->ne = d->nf = d->nl = d->nefc = d->nJ = d->nA = d->nY = 0;
+  if (m->ncap) {
+    // clear before re-allocating efc_force so vis cannot read stale tref with uninitialized forces
+    mju_zero(d->ten_tref, m->ntendon);
+  }
 
   // disabled: return
   if (mjDISABLED(mjDSBL_CONSTRAINT)) {
@@ -4285,6 +4409,982 @@ void mj_referenceConstraint(const mjModel* m, mjData* d) {
   // bias adhesive contact rows: a force offset (D*R*edge = edge), independent of the row factor,
   // so it is added after the division
   mj_adhesionRef(m, d);
+}
+
+
+//---------------------------- capstan friction block solver ---------------------------------------
+
+// active-set codes of a capstan bend
+enum {
+  mjCAPFREE = 0,                   // jump strictly inside its ratio bounds
+  mjCAPUP   = 1,                   // T_{k+1} = e^beta T_k
+  mjCAPLO   = 2,                   // T_{k+1} = e^-beta T_k
+  mjCAPEQ   = 3                    // zero angle: T_{k+1} = T_k
+};
+
+
+// bend exponents are clamped at about -log(epsilon), so that e^beta cannot overflow; this is exact
+// to rounding for tensionref "mean", and caps the tension ratio across a bend at e^mjCAPBETAMAX for
+// "first" and "last" (MuJoCo Warp uses 16, capstan.BETA_MAX)
+#ifdef mjUSESINGLE
+  #define mjCAPBETAMAX 16.0f
+#else
+  #define mjCAPBETAMAX 36.0
+#endif
+
+
+// exp(b) - 1 without cancellation
+static mjtNum capstanExpm1(mjtNum b) {
+#ifdef mjUSESINGLE
+  return expm1f(b);
+#else
+  return expm1(b);
+#endif
+}
+
+
+// ratios minus one of a bend: up = e^beta - 1, dn = e^-beta - 1 (0 for zero angle), em = e^-beta
+static void capstanRatios(int M, const mjtNum* beta, mjtNum* up, mjtNum* dn, mjtNum* em) {
+  for (int k=0; k < M; k++) {
+    up[k] = beta[k] > 0 ? capstanExpm1(beta[k]) : 0;
+    dn[k] = beta[k] > 0 ? capstanExpm1(-beta[k]) : 0;
+    em[k] = 1 / (1 + up[k]);
+  }
+}
+
+
+// ratio minus one of a linked bend
+static mjtNum capstanGain(int code, mjtNum up, mjtNum dn) {
+  return code == mjCAPUP ? up : (code == mjCAPLO ? dn : 0);
+}
+
+
+// tension basis of a face: tensions joined by linked bends are T_g = tau_c*u_g in cluster c, with
+//  u the products of the tension ratios, scaled to 1 at the largest tension of each cluster (kept
+//  below 1e30 while building, so that float does not overflow)
+static void capstanBasis(int M, const int* sig, const mjtNum* up, const mjtNum* em, mjtNum* u) {
+  int linked = 0;
+  for (int k=0; k < M; k++) {
+    linked |= sig[k] == mjCAPUP || sig[k] == mjCAPLO;
+  }
+  for (int g=0; g <= M; g++) {
+    u[g] = 1;
+  }
+  if (!linked) {
+    return;
+  }
+
+  int g0 = 0;
+  for (int k=0; k <= M; k++) {
+    // end of a cluster: scale to 1 at its largest tension
+    if (k == M || sig[k] == mjCAPFREE) {
+      mjtNum top = 0;
+      for (int g=g0; g <= k; g++) {
+        top = mju_max(top, u[g]);
+      }
+      if (top != 1) {
+        mjtNum inv = 1 / top;
+        for (int g=g0; g <= k; g++) {
+          u[g] *= inv;
+        }
+      }
+      g0 = k + 1;
+      continue;
+    }
+
+    // linked bend: ratio e^beta, e^-beta or 1
+    u[k+1] = sig[k] == mjCAPUP ? u[k]*(1 + up[k]) :
+             sig[k] == mjCAPLO ? u[k]*em[k] : u[k];
+    if (u[k+1] > (mjtNum)1e30) {
+      for (int g=g0; g <= k + 1; g++) {
+        u[g] *= (mjtNum)1e-30;
+      }
+    }
+  }
+}
+
+
+// inward Riccati sweep along an unweighted tail toward the anchor cluster
+//  sgn = +1 sweeps left side start..end-1 forward; sgn = -1 sweeps right side start..end+1 backward
+static void capstanSweepTailIn(int start, int end, int sgn, const int* sig, const mjtNum* up,
+                               const mjtNum* dn, const mjtNum* R, const mjtNum* x,
+                               const mjtNum* u, mjtNum* phi, mjtNum* psi, mjtNum* rho,
+                               mjtNum* A_out, mjtNum* B_out) {
+  mjtNum A = 0, B = 0;
+  for (int k=start; k != end; k += sgn) {
+    if (sig[k] == mjCAPFREE) {
+      mjtNum a = u[sgn > 0 ? k : k+1], b = u[sgn > 0 ? k+1 : k];
+      mjtNum D = R[k]*a*a + A, inv = 1 / (D > 0 ? D : mjMINVAL);
+      mjtNum An = R[k]*b*b*A*inv;
+      mjtNum Bn = b*(sgn > 0 ? R[k]*a*B + x[k]*A : R[k]*a*B - x[k]*A)*inv;
+      phi[k] = R[k]*a*b*inv;
+      psi[k] = sgn > 0 ? b*A*inv : -b*A*inv;
+      rho[k] = (sgn > 0 ? x[k]*a - B : -(x[k]*a + B))*inv;
+      A = An;
+      B = Bn;
+    } else {
+      mjtNum d = capstanGain(sig[k], up[k], dn[k])*u[k];
+      A += R[k]*d*d;
+      B += x[k]*d;
+    }
+  }
+  *A_out = A;
+  *B_out = B;
+}
+
+
+// outward recovery sweep along an unweighted tail away from the anchor cluster
+//  sgn = +1 sweeps left side downward; sgn = -1 sweeps right side upward; returns 1 if all finite
+static int capstanSweepTailOut(int start, int end, int sgn, mjtNum tau, const int* sig,
+                               const mjtNum* up, const mjtNum* dn, const mjtNum* u,
+                               const mjtNum* phi, const mjtNum* psi, const mjtNum* rho,
+                               mjtNum* T, mjtNum* f) {
+  for (int k=start; k != end; k -= sgn) {
+    int next = sgn > 0 ? k : k + 1;
+    if (sig[k] == mjCAPFREE) {
+      f[k] = sgn > 0 ? psi[k]*tau - u[k]*rho[k] : psi[k]*tau + u[k+1]*rho[k];
+      int diff = u[k] == 1 && u[k+1] == 1 && (sgn > 0 ? psi[k] <= 0.5f : psi[k] >= -0.5f);
+      tau = diff ? (sgn > 0 ? tau - f[k] : tau + f[k]) : phi[k]*tau + rho[k];
+    } else {
+      f[k] = capstanGain(sig[k], up[k], dn[k])*u[k]*tau;
+    }
+    T[next] = tau*u[next];
+    if (!isfinite(f[k]) || !isfinite(T[next])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
+// preparation and direct solve for non-root or small-weight capstanFace inputs: runs whenever
+//  w[0]*u[0] < wmin (every face solve for tensionref="last" where w[0] == 0, interior anchors,
+//  or deeply attenuated root weights); rescales wu = w*u/wumax when wumax < wmin so det does not
+//  underflow (*scaled_out = 1), and solves directly if all nonzero weights lie in a single
+//  non-root cluster (avoiding cancellation down a free tail when |x| >> c);
+//  returns 1 if solved, 0 to run the general sweep, -1 on underflow/overflow
+static int capstanFaceAnchored(int M, const int* sig, const mjtNum* up, const mjtNum* dn,
+                               const mjtNum* w, mjtNum c, mjtNum wmin, const mjtNum* R,
+                               const mjtNum* x, const mjtNum* u, mjtNum* wu, mjtNum* cs_out,
+                               int* scaled_out, mjtNum* T, mjtNum* f, mjtNum* nu) {
+  wu[0] = w[0]*u[0];
+  mjtNum wumax = wu[0];
+  int wlo = wu[0] > 0 ? 0 : M + 1, whi = wu[0] > 0 ? 0 : -1;
+  for (int g=1; g <= M; g++) {
+    wu[g] = w[g]*u[g];
+    if (wu[g] > 0) {
+      if (g < wlo) {
+        wlo = g;
+      }
+      whi = g;
+      wumax = mju_max(wumax, wu[g]);
+    }
+  }
+  if (wumax <= 0) {
+    return -1;
+  }
+  mjtNum cs = c;
+  int scaled = 0;
+  if (wumax < wmin) {
+    for (int g=0; g <= M; g++) {
+      wu[g] /= wumax;
+    }
+    cs = c / wumax;
+    if (!isfinite(cs)) {
+      return -1;
+    }
+    scaled = 1;
+  }
+  *cs_out = cs;
+  *scaled_out = scaled;
+  if (wlo <= 0) {
+    return 0;
+  }
+  for (int k=wlo; k < whi; k++) {
+    if (sig[k] == mjCAPFREE) {
+      return 0;
+    }
+  }
+  int g0 = wlo, g1 = whi;
+  while (g0 > 0 && sig[g0-1] != mjCAPFREE) {
+    g0--;
+  }
+  while (g1 < M && sig[g1] != mjCAPFREE) {
+    g1++;
+  }
+  if (g0 <= 0) {
+    return 0;
+  }
+
+  mjtNum phi[mjMAXCAPBEND], psi[mjMAXCAPBEND], rho[mjMAXCAPBEND];
+  mjtNum wsum = 0;
+  for (int g=g0; g <= g1; g++) {
+    wsum += wu[g];
+  }
+  mjtNum tauc = cs / wsum;
+  if (!isfinite(tauc)) {
+    return -1;
+  }
+
+  // left side 0..g0-1: forward sweep toward cluster g0
+  mjtNum Al, Bl;
+  capstanSweepTailIn(0, g0, 1, sig, up, dn, R, x, u, phi, psi, rho, &Al, &Bl);
+
+  // anchor cluster g0..g1
+  mjtNum Ac = 0, Bc = 0;
+  for (int g=g0; g <= g1; g++) {
+    T[g] = tauc*u[g];
+  }
+  for (int k=g0; k < g1; k++) {
+    mjtNum d = capstanGain(sig[k], up[k], dn[k])*u[k];
+    f[k] = d*tauc;
+    if (!isfinite(f[k])) {
+      return -1;
+    }
+    Ac += R[k]*d*d;
+    Bc += x[k]*d;
+  }
+
+  // right side g1..M-1: backward sweep toward cluster g1
+  mjtNum Ar, Br;
+  capstanSweepTailIn(M - 1, g1 - 1, -1, sig, up, dn, R, x, u, phi, psi, rho, &Ar, &Br);
+
+  *nu = ((Al + Ac + Ar)*tauc + (Bl + Bc + Br)) / wsum;
+  if (!isfinite(*nu)) {
+    return -1;
+  }
+
+  // outward sweeps from anchor cluster (skip tau +- f when |psi| > 0.5 to avoid cancellation)
+  if (!capstanSweepTailOut(g0 - 1, -1, 1, tauc, sig, up, dn, u, phi, psi, rho, T, f) ||
+      !capstanSweepTailOut(g1, M, -1, tauc, sig, up, dn, u, phi, psi, rho, T, f)) {
+    return -1;
+  }
+  return 1;
+}
+
+
+// solve the 2x2 root system A*tau + E*nu = -B, sb*tau + se*nu = r2 (A, sb, se >= 0, E = -sb <= 0);
+//  solves directly when se = 0 so small sb never squares and underflows, and falls back to a
+//  row-scaled solve when det = A*se - E*sb or a numerator underflows or overflows
+static int capstanFaceRoot(mjtNum A, mjtNum B, mjtNum E, mjtNum sb, mjtNum se, mjtNum r2,
+                           mjtNum det, mjtNum* tau_out, mjtNum* nu_out) {
+  mjtNum tau = 0, nu = 0;
+  if (se == 0) {
+    tau = r2 / sb;
+    nu = (-B - A*tau) / E;
+  } else {
+    int need_scale = !(det > 0 && isfinite(det));
+    if (!need_scale) {
+      tau = (-B*se - E*r2) / det;
+      nu = (A*r2 + sb*B) / det;
+      need_scale = !isfinite(tau) || !isfinite(nu);
+    }
+    if (need_scale) {
+      // row-scaled 2x2 solve when A*se - E*sb or a numerator underflows or overflows
+      mjtNum s0 = mju_max(A, -E), s1 = mju_max(sb, se);
+      mjtNum a0 = A / s0, e0 = E / s0, b0 = -B / s0;
+      mjtNum b1 = sb / s1, e1 = se / s1, r1 = r2 / s1;
+      mjtNum dets = a0*e1 - e0*b1;
+      tau = (b0*e1 - e0*r1) / dets;
+      nu = (a0*r1 - b1*b0) / dets;
+    }
+  }
+  if (!isfinite(tau) || !isfinite(nu)) {
+    return 0;
+  }
+  *tau_out = tau;
+  *nu_out = nu;
+  return 1;
+}
+
+
+// forward sensitivity sweep s* = sum_k w_k u_k dtau_k/d(1, tau0, nu); sb_out/se_out are optional
+static void capstanFaceForward(int M, const int* sig, const mjtNum* w, const mjtNum* u,
+                               const mjtNum* wu, int scaled, const mjtNum* phi,
+                               const mjtNum* psi, const mjtNum* rho, const mjtNum* eps,
+                               mjtNum* sa_out, mjtNum* samax_out,
+                               mjtNum* sb_out, mjtNum* se_out) {
+  mjtNum a = 0, b = 1, e = 0, sa = 0, samax = 0, sb = scaled ? wu[0] : w[0]*u[0], se = 0;
+  for (int k=0; k < M; k++) {
+    if (sig[k] == mjCAPFREE) {
+      int diff = u[k] == 1 && u[k+1] == 1 && mju_abs(psi[k]) <= 0.5f;
+      a = diff ? a + (psi[k]*a + rho[k]) : phi[k]*a + rho[k];
+      if (sb_out) {
+        b = diff ? b + psi[k]*b : phi[k]*b;
+        e = diff ? e + (psi[k]*e + eps[k]) : phi[k]*e + eps[k];
+      }
+    }
+    mjtNum wuk = scaled ? wu[k+1] : w[k+1]*u[k+1];
+    sa += wuk*a;
+    samax += mju_abs(wuk*a);
+    if (sb_out) {
+      sb += wuk*b;
+      se += wuk*e;
+    }
+  }
+  *sa_out = sa;
+  *samax_out = samax;
+  if (sb_out) {
+    *sb_out = sb;
+    *se_out = se;
+  }
+}
+
+
+// minimizer on a face of the capstan block: T0, jumps f, multiplier nu of w.T = c, in the cluster
+//  scales tau of the face basis u (all coefficients stay bounded for any ratios)
+//  backward: tail value V(tau) = A tau^2/2 + (B + nu E) tau of the cluster of tension k, and across
+//  a free bend k: tau_next = phi tau + rho + nu eps, jump f_k = psi tau + u_{k+1} (rho + nu eps);
+//  writes the basis u, and when tiny weights are rescaled sets *scaled_out = 1 with wu = w*u/wscale
+//  (leaving nu scaled by wscale); otherwise *scaled_out = 0 so callers use w directly and preserve
+//  exact float32 multiplication order on subnormal u; returns 1 on success, 0 on under/overflow
+static int capstanFace(int M, const int* sig, const mjtNum* up, const mjtNum* dn,
+                       const mjtNum* em, const mjtNum* w, mjtNum c, const mjtNum* R,
+                       const mjtNum* x, mjtNum* T, mjtNum* f, mjtNum* nu, mjtNum* u,
+                       mjtNum* wu, int* scaled_out) {
+#ifdef mjUSESINGLE
+  const mjtNum wmin = 1e-4f;
+#else
+  const mjtNum wmin = 1e-12;
+#endif
+  mjtNum phi[mjMAXCAPBEND], psi[mjMAXCAPBEND], rho[mjMAXCAPBEND], eps[mjMAXCAPBEND];
+  mjtNum inva[mjMAXCAPBEND];
+  capstanBasis(M, sig, up, em, u);
+
+  mjtNum cs = c, wu0 = w[0]*u[0];
+  int scaled = 0;
+  if (wu0 < wmin) {
+    int st = capstanFaceAnchored(M, sig, up, dn, w, c, wmin, R, x, u, wu, &cs, &scaled, T, f, nu);
+    *scaled_out = scaled;
+    if (st) {
+      return st > 0;
+    }
+  } else {
+    *scaled_out = 0;
+  }
+
+  mjtNum A = 0, B = 0, E = -(scaled ? wu[M] : w[M]*u[M]);
+  for (int k=M-1; k >= 0; k--) {
+    if (sig[k] == mjCAPFREE) {
+      // free jump f_k = a tau_next - b tau
+      mjtNum a = u[k+1], b = u[k];
+      mjtNum D = R[k]*a*a + A, inv = 1 / (D > 0 ? D : mjMINVAL);
+      mjtNum An = R[k]*b*b*A*inv, Bn = b*(R[k]*a*B - x[k]*A)*inv;
+      inva[k] = inv;
+      phi[k] = R[k]*a*b*inv;
+      psi[k] = -b*A*inv;
+      rho[k] = -(x[k]*a + B)*inv;
+      eps[k] = -E*inv;
+      E = R[k]*a*b*E*inv;
+      A = An;
+      B = Bn;
+    } else {
+      // linked jump f_k = g u_k tau
+      mjtNum d = capstanGain(sig[k], up[k], dn[k])*u[k];
+      inva[k] = phi[k] = psi[k] = rho[k] = eps[k] = 0;
+      A += R[k]*d*d;
+      B += x[k]*d;
+    }
+    E -= scaled ? wu[k] : w[k]*u[k];
+  }
+
+  // root: [A E; sb se] [tau0; nu] = [-B; cs - sa], s* = sum_k w_k u_k dtau_k/d(1, tau0, nu)
+  mjtNum sa, samax, sb, se;
+  capstanFaceForward(M, sig, w, u, wu, scaled, phi, psi, rho, eps, &sa, &samax, &sb, &se);
+  mjtNum det = A*se - E*sb, tau = 0;
+  *nu = 0;
+  if (!capstanFaceRoot(A, B, E, sb, se, cs - sa, det, &tau, nu)) {
+    return 0;
+  }
+
+  // shift nu = nu0 + dnu once when large sliding x causes cancellation in cs - sa or rho + nu*eps
+  mjtNum dnu = *nu;
+  if (se > 0 && *nu != 0 && samax > 4*(mju_abs(cs) + mju_abs(sb*tau))) {
+    mjtNum nu0 = *nu, rho2[mjMAXCAPBEND];
+    mjtNum B2 = -(scaled ? nu0*wu[M] : nu0*w[M]*u[M]);
+    int ok2 = isfinite(B2);
+    for (int k=M-1; k >= 0 && ok2; k--) {
+      if (sig[k] == mjCAPFREE) {
+        rho2[k] = -(x[k]*u[k+1] + B2)*inva[k];
+        B2 = phi[k]*B2 + psi[k]*x[k];
+        ok2 = isfinite(rho2[k]) && isfinite(B2);
+      } else {
+        mjtNum d = capstanGain(sig[k], up[k], dn[k])*u[k];
+        rho2[k] = 0;
+        B2 += x[k]*d;
+        ok2 = isfinite(B2);
+      }
+      B2 -= scaled ? nu0*wu[k] : nu0*w[k]*u[k];
+    }
+    if (ok2 && isfinite(B2)) {
+      mjtNum sa2, samax2;
+      capstanFaceForward(M, sig, w, u, wu, scaled, phi, psi, rho2, NULL, &sa2, &samax2, NULL, NULL);
+      mjtNum t2 = 0, dn2 = 0;
+      if (isfinite(sa2) && samax2 < samax &&
+          capstanFaceRoot(A, B2, E, sb, se, cs - sa2, det, &t2, &dn2) &&
+          isfinite(nu0 + dn2)) {
+        tau = t2;
+        dnu = dn2;
+        *nu = nu0 + dn2;
+        for (int k=0; k < M; k++) {
+          if (sig[k] == mjCAPFREE) {
+            rho[k] = rho2[k];
+          }
+        }
+      }
+    }
+  }
+
+  T[0] = tau*u[0];
+  int ok = 1;
+
+  // forward: jumps directly, no tension differences
+  for (int k=0; k < M; k++) {
+    if (sig[k] == mjCAPFREE) {
+      f[k] = psi[k]*tau + u[k+1]*rho[k] + u[k+1]*(dnu*eps[k]);
+      int diff = u[k] == 1 && u[k+1] == 1 && mju_abs(psi[k]) <= 0.5f;
+      tau = diff ? tau + f[k] : phi[k]*tau + rho[k] + dnu*eps[k];
+    } else {
+      f[k] = capstanGain(sig[k], up[k], dn[k])*u[k]*tau;
+    }
+    T[k+1] = tau*u[k+1];
+    if (!isfinite(f[k]) || !isfinite(T[k+1])) {
+      ok = 0;
+    }
+  }
+  return ok;
+}
+
+
+// signed multipliers of linked bends (dual capstan recursion) and the size of their terms, scaled
+//  by the face basis u (from capstanFace) of the bend's second tension; each multiplier follows
+//  from the stationarity of the tensions on either side of it in its cluster, picking the side
+//  with the smaller dual tolerance floor mag_k + base*s_k (the other side cancels when a cluster
+//  spans many orders of magnitude); s_k: largest u among the tensions of the side used, the scale
+//  of its terms; when scaled != 0, uses rescaled weights wu = w*u/wscale from capstanFace;
+//  otherwise uses w directly in nu*w*u order so subnormal u[k] in float32 is not truncated by
+//  pre-multiplying w[k]*u[k]; for free bends rfa bounds cancellation error in f_k = T_{k+1} - T_k
+//  at free_scale = eps/tol_d so tol_d*rfa matches eps*R_k*max(|T_k|,|T_{k+1}|) (eps = 2*u)
+static void capstanMultipliers(int M, const int* sig, const mjtNum* up, const mjtNum* dn,
+                               const mjtNum* w, const mjtNum* wu, int scaled, const mjtNum* R,
+                               const mjtNum* x, const mjtNum* f, const mjtNum* T, mjtNum nu,
+                               const mjtNum* u, mjtNum tol_d, mjtNum base, mjtNum* mu,
+                               mjtNum* mag, mjtNum* s) {
+  int linked = 0;
+  for (int k=0; k < M; k++) {
+    mu[k] = mag[k] = 0;
+    s[k] = u[k+1];
+    linked |= sig[k] == mjCAPUP || sig[k] == mjCAPLO;
+  }
+  if (!linked) {
+    return;
+  }
+#ifdef mjUSESINGLE
+  const mjtNum free_scale = FLT_EPSILON / tol_d;
+#else
+  const mjtNum free_scale = DBL_EPSILON / tol_d;
+#endif
+
+  mjtNum y[mjMAXCAPBEND], ya[mjMAXCAPBEND];
+  for (int k=0; k < M; k++) {
+    mjtNum rf = R[k]*f[k], rfa = mju_abs(rf);
+    if (sig[k] == mjCAPFREE) {
+      rfa = mju_max(rfa, (free_scale*R[k])*mju_max(mju_abs(T[k]), mju_abs(T[k+1])));
+    }
+    y[k] = rf + x[k];
+    ya[k] = rfa + mju_abs(x[k]);
+  }
+
+  // from the tensions after the bend: mu_k = q_{k+1} - y_k
+  mjtNum q = scaled ? nu*wu[M] : nu*w[M]*u[M], qa = mju_abs(q), sb = u[M];
+  for (int k=M-1; k >= 0; k--) {
+    if (sig[k] != mjCAPFREE) {
+      mjtNum d = capstanGain(sig[k], up[k], dn[k])*u[k];
+      mu[k] = q - u[k+1]*y[k];
+      mag[k] = qa + u[k+1]*ya[k];
+      s[k] = sb;
+      q = q - d*y[k] + (scaled ? nu*wu[k] : nu*w[k]*u[k]);
+      qa = qa + (u[k] + u[k+1])*ya[k] + (scaled ? mju_abs(nu)*wu[k] : mju_abs(nu)*w[k]*u[k]);
+      sb = mju_max(sb, u[k]);
+    } else {
+      mjtNum uk = u[k];
+      q = scaled ? (uk > 0 ? uk*y[k] : 0) + nu*wu[k]
+                 : (uk > 0 ? uk*(y[k] + nu*w[k]) : 0);
+      qa = scaled ? (uk > 0 ? uk*ya[k] : 0) + mju_abs(nu)*wu[k]
+                  : (uk > 0 ? uk*(ya[k] + mju_abs(nu)*w[k]) : 0);
+      sb = uk;
+    }
+  }
+
+  // from the tensions before the bend: r_k mu_k = y_{k-1} - y_k - nu w_k + mu_{k-1}
+  mjtNum p = 0, pa = 0, sf = 0, yp = 0, ypa = 0;
+  for (int k=0; k < M; k++) {
+    if (sig[k] != mjCAPFREE) {
+      mjtNum uk = u[k];
+      if (uk > 0) {
+        p += scaled ? uk*(yp - y[k]) - nu*wu[k] : uk*(yp - y[k] - nu*w[k]);
+        pa += scaled ? uk*(ypa + ya[k]) + mju_abs(nu)*wu[k]
+                     : uk*(ypa + ya[k] + mju_abs(nu)*w[k]);
+      } else if (scaled) {
+        p -= nu*wu[k];
+        pa += mju_abs(nu)*wu[k];
+      }
+      sf = mju_max(sf, uk);
+      if (sf > 0 && (s[k] == 0 || pa + base*sf < mag[k] + base*s[k])) {
+        mu[k] = p;
+        mag[k] = pa;
+        s[k] = sf;
+      }
+    } else {
+      p = pa = sf = 0;
+    }
+    yp = y[k];
+    ypa = ya[k];
+  }
+}
+
+
+// pack per-bend active-set codes into an int (2 bits/bend, fits exactly in float32 mantissa)
+static int capstanPackSig(int M, const int* sig) {
+  _Static_assert(2*mjMAXCAPBEND <= 23, "packed capstan active set must fit in float32 mantissa");
+  int packed = 0;
+  for (int k=0; k < M; k++) {
+    packed |= (sig[k] & 3) << (2*k);
+  }
+  return packed;
+}
+
+
+// exact projection onto the capstan polytope with diagonal R, by the primal active-set method
+//  with O(M) face solves along the chain; w: M+1 group weights; returns face rank (free bends),
+//  -1 if the active set does not settle
+static int capstanProjectChain(int M, const mjtNum* w, const mjtNum* beta, mjtNum c,
+                               const mjtNum* R, const mjtNum* x, int* sig, mjtNum* f,
+                               mjtNum* T, mjtNum* cost, int strict_primal) {
+#ifdef mjUSESINGLE
+  const mjtNum tol_p = 1e-5f, tol_d = 1e-5f;
+#else
+  const mjtNum tol_p = 1e-12, tol_d = 1e-11;
+#endif
+  mjtNum up[mjMAXCAPBEND], dn[mjMAXCAPBEND], ft[mjMAXCAPBEND], mu[mjMAXCAPBEND];
+  mjtNum mag[mjMAXCAPBEND], ms[mjMAXCAPBEND], u[mjMAXCAPBEND+1], em[mjMAXCAPBEND];
+  mjtNum wu[mjMAXCAPBEND+1], Tt[mjMAXCAPBEND+1];
+  mjtNum nu = 0, nut = 0, xmax = 0;
+
+  capstanRatios(M, beta, up, dn, em);
+  for (int g=0; g <= M; g++) {
+    T[g] = c;
+  }
+  for (int k=0; k < M; k++) {
+    sig[k] = beta[k] > 0 ? mjCAPFREE : mjCAPEQ;
+    f[k] = 0;
+    xmax = mju_max(xmax, mju_abs(x[k]));
+  }
+
+  int maxit = 8*M + 20, done = 0, scaled = 0, last_vsig = -1, dbl_vsig = -1;
+  for (int it=0; it < maxit && !done; it++) {
+    if (!capstanFace(M, sig, up, dn, em, w, c, R, x, Tt, ft, &nut, u, wu, &scaled)) {
+      return -1;
+    }
+
+    // ratio test over free bends (first minimum, upper before lower)
+    mjtNum scale = c, tmin = Tt[0];
+    for (int g=0; g <= M; g++) {
+      scale = mju_max(scale, mju_max(mju_abs(T[g]), mju_abs(Tt[g])));
+      tmin = mju_min(tmin, Tt[g]);
+    }
+    // a clearly negative tension means slack violations below the tolerance were amplified by
+    // linked bends: then test the slacks strictly
+    int strict = strict_primal || tmin < -tol_p*scale;
+    mjtNum amin = 1;
+    int bm = -1, bs = 0;
+    for (int k=0; k < M; k++) {
+      if (sig[k] == mjCAPFREE) {
+        // slacks T_k - e^-beta T_{k+1} >= 0 and T_{k+1} - e^-beta T_k >= 0: from the exact
+        //  cluster tensions when e^-beta <= 1/2 (no cancellation against f_k when one tension is
+        //  tiny), from (f_k, dn_k) otherwise (no cancellation at small beta); local tolerance
+        //  scales match the two terms; a violated bound is taken even if its step rounds to 1
+        mjtNum hp_t = em[k] <= 0.5f ? Tt[k] - em[k]*Tt[k+1] : -dn[k]*Tt[k] - em[k]*ft[k];
+        mjtNum hm_t = em[k] <= 0.5f ? Tt[k+1] - em[k]*Tt[k] : ft[k] - dn[k]*Tt[k];
+        mjtNum sp = em[k] <= 0.5f ? mju_abs(Tt[k]) + em[k]*mju_abs(Tt[k+1])
+                                  : (-dn[k])*mju_abs(Tt[k]) + em[k]*mju_abs(ft[k]);
+        mjtNum sm = em[k] <= 0.5f ? mju_abs(Tt[k+1]) + em[k]*mju_abs(Tt[k])
+                                  : mju_abs(ft[k]) + (-dn[k])*mju_abs(Tt[k]);
+        mjtNum thr_p = strict ? 0 : -tol_p*sp;
+        mjtNum thr_m = strict ? 0 : -tol_p*sm;
+        if (hp_t < thr_p) {
+          mjtNum hp_c = em[k] <= 0.5f ? T[k] - em[k]*T[k+1] : -dn[k]*T[k] - em[k]*f[k];
+          hp_c = mju_max(0, hp_c);
+          mjtNum a = hp_c / (hp_c - hp_t);
+          if (a < amin || bm < 0) {
+            amin = a;
+            bm = k;
+            bs = mjCAPUP;
+          }
+        }
+        if (hm_t < thr_m) {
+          mjtNum hm_c = em[k] <= 0.5f ? T[k+1] - em[k]*T[k] : f[k] - dn[k]*T[k];
+          hm_c = mju_max(0, hm_c);
+          mjtNum a = hm_c / (hm_c - hm_t);
+          if (a < amin || bm < 0) {
+            amin = a;
+            bm = k;
+            bs = mjCAPLO;
+          }
+        }
+      }
+    }
+    if (bm >= 0) {
+      for (int k=0; k < M; k++) {
+        f[k] = (1 - amin)*f[k] + amin*ft[k];
+      }
+      for (int g=0; g <= M; g++) {
+        T[g] = (1 - amin)*T[g] + amin*Tt[g];
+      }
+      sig[bm] = bs;
+      continue;
+    }
+
+    // stationary on the face: drop the most negative multiplier, if any
+    nu = nut;
+    mju_copy(f, ft, M);
+    mju_copy(T, Tt, M + 1);
+    mjtNum rfmax = 0;
+    for (int k=0; k < M; k++) {
+      rfmax = mju_max(rfmax, mju_abs(R[k]*f[k]));
+    }
+    mjtNum base = xmax + rfmax + mjMINVAL, lmin = 0;
+    capstanMultipliers(M, sig, up, dn, w, wu, scaled, R, x, f, T, nu, u, tol_d, base,
+                       mu, mag, ms);
+    int jm = -1;
+    for (int k=0; k < M; k++) {
+      if (sig[k] == mjCAPUP || sig[k] == mjCAPLO) {
+        mjtNum bterm = ms[k] > 0 ? base*ms[k] : 0;
+        mjtNum lam = (sig[k] == mjCAPUP ? mu[k] : -mu[k]) + tol_d*(mag[k] + bterm);
+        if (lam < lmin) {
+          lmin = lam;
+          jm = k;
+        }
+      }
+    }
+    if (jm < 0) {
+      // an LO bend followed, through EQ bends, by an UP bend can pass the single-bend test
+      // by cancellation: check the uncancelled valley residual y_lo - y_up - nu*w_floor
+      int jlo = -1, jup = -1, in_lo = 0, klo = 0;
+      mjtNum vmin = 0, ylo = 0, yalo = 0, umid = 0, wacc = 0, wuacc = 0;
+      for (int k=0; k < M; k++) {
+        if (in_lo && sig[k] == mjCAPUP) {
+          mjtNum rf = R[k]*f[k];
+          mjtNum y = rf + x[k], ya = mju_abs(rf) + mju_abs(x[k]);
+          mjtNum v;
+          if (!scaled) {
+            v = ylo - y - nu*wacc + tol_d*(yalo + ya + mju_abs(nu)*wacc + base);
+          } else if (wacc == 0) {
+            v = ylo - y + tol_d*(yalo + ya + base);
+          } else {
+            v = umid*(ylo - y) - nu*wuacc +
+                tol_d*(umid*(yalo + ya + base) + mju_abs(nu)*wuacc);
+          }
+          if (v < vmin) {
+            vmin = v;
+            jlo = klo;
+            jup = k;
+          }
+        }
+        if (sig[k] == mjCAPLO) {
+          mjtNum rf = R[k]*f[k];
+          in_lo = 1;
+          klo = k;
+          ylo = rf + x[k];
+          yalo = mju_abs(rf) + mju_abs(x[k]);
+          umid = u[k+1];
+          wacc = w[k+1];
+          wuacc = scaled ? wu[k+1] : 0;
+        } else if (in_lo && sig[k] == mjCAPEQ) {
+          wacc += w[k+1];
+          wuacc += scaled ? wu[k+1] : 0;
+        } else {
+          in_lo = 0;
+        }
+      }
+      if (jup < 0) {
+        done = 1;
+        break;
+      }
+      // try dropping only the single violated wall first; double-drop when both or neither
+      // wall is negative (symmetric cancellation) or if rounding sent us back to the same face
+      int vsig = capstanPackSig(M, sig);
+      int dlo = -mu[jlo] < 0, dup = mu[jup] < 0;
+      if (dlo != dup && vsig != last_vsig) {
+        last_vsig = vsig;
+        sig[dlo ? jlo : jup] = mjCAPFREE;
+      } else if (vsig != dbl_vsig) {
+        dbl_vsig = vsig;
+        sig[jlo] = mjCAPFREE;
+        sig[jup] = mjCAPFREE;
+      } else {
+        // already tried double drop on this face; exit unsettled (done = 0)
+        break;
+      }
+      continue;
+    }
+    sig[jm] = mjCAPFREE;
+  }
+
+  int rank = 0;
+  mjtNum s = 0;
+  for (int k=0; k < M; k++) {
+    rank += (sig[k] == mjCAPFREE);
+    s -= x[k]*f[k] + R[k]*f[k]*f[k]/2;
+  }
+  *cost = s;
+  return (done && isfinite(s)) ? rank : -1;
+}
+
+
+// factor F (rank x M, F'F = H) of the face Hessian H = -df/dx, by pivoted Cholesky;
+//  returns the achieved rank (pivots exceeding mjMINVAL, 0 if any column solve failed)
+static int capstanFaceFactor(int M, const int* sig, const mjtNum* w, const mjtNum* beta,
+                             const mjtNum* R, int rank, mjtNum* F) {
+  mjtNum up[mjMAXCAPBEND], dn[mjMAXCAPBEND], em[mjMAXCAPBEND], e[mjMAXCAPBEND], df[mjMAXCAPBEND];
+  mjtNum H[mjMAXCAPBEND*mjMAXCAPBEND], Tb[mjMAXCAPBEND+1], nu, ub[mjMAXCAPBEND+1];
+  mjtNum wu[mjMAXCAPBEND+1];
+  int used[mjMAXCAPBEND], scaled;
+  capstanRatios(M, beta, up, dn, em);
+  for (int k=0; k < M; k++) {
+    e[k] = 0;
+    used[k] = 0;
+  }
+
+  // columns of H: face solves for unit directions, with c = 0
+  for (int j=0; j < M; j++) {
+    e[j] = 1;
+    if (!capstanFace(M, sig, up, dn, em, w, 0, R, e, Tb, df, &nu, ub, wu, &scaled)) {
+      mju_zero(F, rank*M);
+      return 0;
+    }
+    e[j] = 0;
+    for (int k=0; k < M; k++) {
+      H[k*M + j] = -df[k];
+    }
+  }
+  for (int i=0; i < M; i++) {
+    for (int j=0; j < i; j++) {
+      H[i*M + j] = H[j*M + i] = H[i*M + j]/2 + H[j*M + i]/2;
+    }
+  }
+
+  // pivoted Cholesky, largest remaining diagonal first
+  mju_zero(F, rank*M);
+  int u = 0;
+  for (; u < rank; u++) {
+    int p = -1;
+    for (int k=0; k < M; k++) {
+      if (!used[k] && (p < 0 || H[k*M + k] > H[p*M + p])) {
+        p = k;
+      }
+    }
+    if (p < 0 || !(H[p*M + p] > mjMINVAL) || !isfinite(H[p*M + p])) {
+      break;
+    }
+    used[p] = 1;
+    mjtNum inv = 1 / mju_sqrt(H[p*M + p]);
+    for (int k=0; k < M; k++) {
+      F[u*M + k] = H[p*M + k]*inv;
+    }
+    for (int i=0; i < M; i++) {
+      for (int j=0; j < M; j++) {
+        H[i*M + j] -= F[u*M + i]*F[u*M + j];
+      }
+    }
+  }
+  return u;
+}
+
+
+// directional Hessian-vector product Hdir = H * dir = -df/dx(dir) on face sig;
+//  returns 1 on success, 0 on under/overflow
+static int capstanFaceMul(int M, const int* sig, const mjtNum* w, const mjtNum* beta,
+                          const mjtNum* R, const mjtNum* dir, mjtNum* Hdir) {
+  mjtNum up[mjMAXCAPBEND], dn[mjMAXCAPBEND], em[mjMAXCAPBEND];
+  mjtNum Tb[mjMAXCAPBEND+1], df[mjMAXCAPBEND], ub[mjMAXCAPBEND+1], wu[mjMAXCAPBEND+1];
+  mjtNum nu;
+  int scaled;
+  capstanRatios(M, beta, up, dn, em);
+  if (!capstanFace(M, sig, up, dn, em, w, 0, R, dir, Tb, df, &nu, ub, wu, &scaled)) {
+    mju_zero(Hdir, M);
+    return 0;
+  }
+  for (int k=0; k < M; k++) {
+    Hdir[k] = -df[k];
+  }
+  return 1;
+}
+
+
+// solve the capstan-friction block QP and optionally compute its cost and Hessian factor/product
+static int capstanSolveBlock(mjtNum* force, mjtNum* tension, mjtNum* cost, mjtNum* Hfac,
+                             const mjtNum* dir, mjtNum* Hdir,
+                             int M, const mjtNum* beta, const mjtNum* weight, mjtNum Tref,
+                             const mjtNum* x, const mjtNum* R, int strict_primal, int* ok_out,
+                             int* sig_out) {
+  if (M <= 0 || M > mjMAXCAPBEND || !(Tref > 0 && isfinite(Tref))) {
+    if (force && M > 0 && M <= mjMAXCAPBEND) {
+      mju_zero(force, M);
+    }
+    if (tension && M > 0 && M <= mjMAXCAPBEND) {
+      mju_zero(tension, M + 1);
+    }
+    if (Hdir && M > 0 && M <= mjMAXCAPBEND) {
+      mju_zero(Hdir, M);
+    }
+    if (cost) {
+      *cost = 0;
+    }
+    if (ok_out) {
+      *ok_out = M > 0 && M <= mjMAXCAPBEND && isfinite(Tref);
+    }
+    if (sig_out) {
+      *sig_out = -1;
+    }
+    return 0;
+  }
+
+  // clamp bend exponents
+  mjtNum betac[mjMAXCAPBEND];
+  for (int m=0; m < M; m++) {
+    betac[m] = beta[m] > 0 ? mju_min(beta[m], mjCAPBETAMAX) : 0;
+  }
+  beta = betac;
+
+  int N = M + 1;
+
+  // group weights from monotone tail weights
+  mjtNum wgrp[mjMAXCAPBEND+1];
+  wgrp[0] = mju_max(0, 1 - weight[0]);
+  for (int g=1; g < M; g++) {
+    wgrp[g] = mju_max(0, weight[g-1] - weight[g]);
+  }
+  wgrp[M] = mju_max(0, weight[M-1]);
+  mjtNum wsum = 0;
+  for (int g=0; g < N; g++) {
+    wsum += wgrp[g];
+  }
+  if (wsum > mjMINVAL) {
+    for (int g=0; g < N; g++) {
+      wgrp[g] /= wsum;
+    }
+  } else {
+    for (int g=0; g < N; g++) {
+      wgrp[g] = 1 / (mjtNum)N;
+    }
+  }
+
+  // exact O(M)-per-face active-set chain solve
+  int sig[mjMAXCAPBEND];
+  mjtNum f[mjMAXCAPBEND], T[mjMAXCAPBEND+1], s = 0;
+  int rank = capstanProjectChain(M, wgrp, beta, Tref, R, x, sig, f, T, &s, strict_primal);
+  int settled = rank >= 0;
+  if (ok_out) {
+    *ok_out = settled;
+  }
+
+  // if the active set did not settle, keep the last finite passive iterate or fall back to zero
+  if (rank < 0) {
+    int fok = 1;
+    s = 0;
+    for (int k=0; k < M; k++) {
+      fok = fok && isfinite(f[k]);
+      s -= x[k]*f[k] + R[k]*f[k]*f[k]/2;
+    }
+    for (int g=0; g <= M; g++) {
+      fok = fok && isfinite(T[g]);
+    }
+    if (!fok || !isfinite(s) || s < 0) {
+      mju_zero(f, M);
+      for (int g=0; g <= M; g++) {
+        T[g] = Tref;
+      }
+      s = 0;
+    }
+    rank = 0;
+  }
+  if (force) {
+    mju_copy(force, f, M);
+  }
+  if (tension) {
+    mju_copy(tension, T, M + 1);
+  }
+  if (cost) {
+    *cost = mju_max(0, s);
+  }
+  int fac_ok = 1;
+  if (Hfac && rank > 0) {
+    int achieved = capstanFaceFactor(M, sig, wgrp, beta, R, rank, Hfac);
+    fac_ok = (achieved == rank);
+    rank = achieved;
+  }
+  if (Hdir) {
+    if (rank > 0) {
+      fac_ok = capstanFaceMul(M, sig, wgrp, beta, R, dir, Hdir) && fac_ok;
+    } else {
+      mju_zero(Hdir, M);
+    }
+  }
+  if (sig_out) {
+    *sig_out = (settled && fac_ok) ? capstanPackSig(M, sig) : -1;
+  }
+  return rank;
+}
+
+
+// solve the capstan-friction block QP, compute H*dir and return the packed active set (-1 if
+// unsettled or directional solve failed), for exact same-face detection in primal line search
+int mj_capstanSolveBlockDir(mjtNum* force, mjtNum* Hdir, int* sig_out,
+                            int M, const mjtNum* beta, const mjtNum* weight, mjtNum Tref,
+                            const mjtNum* x, const mjtNum* R, const mjtNum* dir) {
+  return capstanSolveBlock(force, NULL, NULL, NULL, dir, Hdir, M, beta, weight, Tref,
+                           x, R, 0, NULL, sig_out);
+}
+
+
+// solve the capstan-friction block QP and optionally compute its cost and Hessian factor
+int mj_capstanSolveBlock(mjtNum* force, mjtNum* cost, mjtNum* Hfac,
+                         int M, const mjtNum* beta, const mjtNum* weight, mjtNum Tref,
+                         const mjtNum* x, const mjtNum* R) {
+  return capstanSolveBlock(force, NULL, cost, Hfac, NULL, NULL, M, beta, weight, Tref,
+                           x, R, 0, NULL, NULL);
+}
+
+
+// strict-primal projection for iterative dual solvers (no deadband skip of violated ratio bounds)
+int mj_capstanProjectStrict(mjtNum* force, mjtNum* tension, int M, const mjtNum* beta,
+                            const mjtNum* weight, mjtNum Tref, const mjtNum* x, const mjtNum* R) {
+  int ok = 0;
+  int rank = capstanSolveBlock(force, tension, NULL, NULL, NULL, NULL, M, beta, weight, Tref,
+                               x, R, 1, &ok, NULL);
+  return ok ? rank : -1;
+}
+
+
+// number of consecutive capstan rows of the tendon of capstan row i, among rows i..end-1
+int mj_capstanBlockLen(const int* type, const int* id, const int* cap_tendonid, int i, int end) {
+  int t = cap_tendonid[id[i]];
+  int M = 1;
+  while (i + M < end && type[i+M] == mjCNSTR_FRICTION_CAPSTAN && cap_tendonid[id[i+M]] == t) {
+    M++;
+  }
+  return M;
+}
+
+
+// gather bend coefficients and tail weights of the M capstan rows with ids id[0..M-1]
+void mj_capstanGather(mjtNum* beta, mjtNum* weight, const int* id, const mjtNum* cap_beta,
+                      const mjtNum* cap_weight, int M) {
+  for (int k=0; k < M; k++) {
+    beta[k] = cap_beta[id[k]];
+    weight[k] = cap_weight[id[k]];
+  }
 }
 
 
@@ -4840,13 +5940,50 @@ static mjNOINLINE mjtNum updateEllipticContacts(int start, int nefc,
 }
 
 
+// update trailing capstan friction blocks in [cap_start, end), outlined to keep caller stack small
+static mjNOINLINE mjtNum updateCapstanFriction(int cap_start, int end,
+                                               const mjtNum* R, const mjtNum* jar,
+                                               const int* type, const int* id,
+                                               const int* cap_tendonid, const mjtNum* cap_beta,
+                                               const mjtNum* cap_weight, const mjtNum* ten_tref,
+                                               int* state, mjtNum* force, int flg_cost, mjtNum s) {
+  for (int i=cap_start; i < end; ) {
+    // capstan friction block: contiguous bends of one tendon
+    int M = mj_capstanBlockLen(type, id, cap_tendonid, i, end);
+    mjtNum Tref = mj_capstanTref(cap_tendonid, ten_tref, id[i]);
+    if (!(Tref > 0)) {
+      for (int m=0; m < M; m++) {
+        force[i+m] = 0;
+        state[i+m] = mjCNSTRSTATE_SATISFIED;
+      }
+    } else {
+      mjtNum beta_b[mjMAXCAPBEND], weight_b[mjMAXCAPBEND];
+      mj_capstanGather(beta_b, weight_b, id + i, cap_beta, cap_weight, M);
+      mjtNum blk_cost = 0;
+      mj_capstanSolveBlock(force + i, flg_cost ? &blk_cost : NULL, NULL,
+                           M, beta_b, weight_b, Tref, jar + i, R + i);
+      if (flg_cost) {
+        s += blk_cost;
+      }
+      for (int m=0; m < M; m++) {
+        state[i+m] = mjCNSTRSTATE_CONE;
+      }
+    }
+    i += M;
+  }
+  return s;
+}
+
+
 // compute efc_state, efc_force
 //  optional: cost(qacc) = s_hat(jar)
 void mj_constraintUpdate_impl(int ne, int nf, int nefc,
                               const mjtNum* D, const mjtNum* R, const mjtNum* floss,
                               const mjtNum* jar, const int* type, const int* id,
-                              const mjContact* contact, int* state, mjtNum* force,
-                              mjtNum cost[1]) {
+                              const mjContact* contact, const int* cap_tendonid,
+                              const mjtNum* cap_beta, const mjtNum* cap_weight,
+                              const mjtNum* ten_tref,
+                              int* state, mjtNum* force, mjtNum cost[1]) {
   mjtNum s = 0;
 
   // no constraints: clear cost, return
@@ -4867,7 +6004,14 @@ void mj_constraintUpdate_impl(int ne, int nf, int nefc,
   }
 
   // ==== friction
-  for (int i=ne; i < ne + nf; i++) {
+  int end_f = ne + nf;
+  int end_scalar = end_f;
+  if (cap_tendonid) {
+    while (end_scalar > ne && type[end_scalar-1] == mjCNSTR_FRICTION_CAPSTAN) {
+      end_scalar--;
+    }
+  }
+  for (int i=ne; i < end_scalar; i++) {
     // linear negative
     if (jar[i] <= -R[i]*floss[i]) {
       if (cost) {
@@ -4896,6 +6040,10 @@ void mj_constraintUpdate_impl(int ne, int nf, int nefc,
       }
       state[i] = mjCNSTRSTATE_QUADRATIC;
     }
+  }
+  if (end_scalar < end_f) {
+    s = updateCapstanFriction(end_scalar, end_f, R, jar, type, id, cap_tendonid, cap_beta,
+                              cap_weight, ten_tref, state, force, cost != NULL, s);
   }
 
   // ==== contact: fast path when no elliptic contacts exist (contact == NULL)
@@ -4950,7 +6098,8 @@ void mj_constraintUpdate_impl(int ne, int nf, int nefc,
 // optional: cost(qacc) = s_hat(jar) where jar = Jac*qacc-aref
 void mj_constraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar, mjtNum cost[1]) {
   mj_constraintUpdate_impl(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                           jar, d->efc_type, d->efc_id, d->contact, d->efc_state, d->efc_force,
-                           cost);
+                           jar, d->efc_type, d->efc_id, d->contact,
+                           m->ncap ? m->cap_tendonid : NULL, d->cap_beta, d->cap_weight,
+                           d->ten_tref, d->efc_state, d->efc_force, cost);
   mj_mulJacTVec(m, d, d->qfrc_constraint, d->efc_force);
 }

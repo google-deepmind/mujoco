@@ -135,6 +135,40 @@ target directory.
    `continuous integration setup <https://github.com/google-deepmind/mujoco/blob/main/.github/workflows/build.yml>`_ on
    GitHub.
 
+.. _inBuildOffline:
+
+Offline builds and overriding dependencies
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+In air-gapped or restricted-network environments, you can pre-fetch MuJoCo's CMake dependencies on an online machine
+with ``cmake/populate_dep_cache.py`` and pass the resulting directory via ``MUJOCO_CMAKE_DEP_CACHE``:
+
+.. code-block:: shell
+
+   # On an online machine:
+   python3 cmake/populate_dep_cache.py --output-dir /path/to/cache
+
+   # On the offline machine:
+   cmake -B build -DMUJOCO_CMAKE_DEP_CACHE=/path/to/cache
+   cmake --build build
+
+You can also override individual dependency versions or sources from the CMake command line without editing CMake
+files:
+
+- ``-DMUJOCO_DEP_VERSION_<dep>=<tag_or_sha>`` overrides the tag or commit fetched for a dependency (online, or offline
+  when a matching ``<LIB>-<tag_or_sha>.tar.gz`` tarball is placed in ``MUJOCO_CMAKE_DEP_CACHE``).
+- ``-DFETCHCONTENT_SOURCE_DIR_<DEP>=<path>`` points CMake's ``FetchContent`` directly at a local checkout or custom
+  fork (note that CMake skips ``PATCH_COMMAND`` for pre-populated source directories).
+
+**Caveats:**
+
+- A local ``git`` binary is still required during offline builds for dependencies that apply patches via
+  ``git --git-dir=. apply`` (``qhull``, ``ccd``, ``abseil``, ``filament``, and ``libwebp``; MinGW ``benchmark`` builds
+  also require ``sed``).
+- For offline Python binding builds, pass ``-DMUJOCO_CMAKE_DEP_CACHE=/path/to/cache`` through ``MUJOCO_CMAKE_ARGS``.
+- For offline OpenUSD builds (``-DMUJOCO_WITH_USD=ON``), pass ``--include-usd`` to ``cmake/populate_dep_cache.py`` and
+  pre-build OpenUSD via ``cmake/third_party_deps/openusd`` with ``-DMUJOCO_CMAKE_DEP_CACHE=/path/to/cache``.
+
 .. _inBuildBazel:
 
 Building with Bazel

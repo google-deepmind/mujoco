@@ -659,6 +659,113 @@ class BuildGuiEvent(Event):
   """Lifecycle event dispatched on every frame on the viewer side to build ImGui elements."""
 
 
+# Builds a hosted GUI's interior widgets inside the container its host opened.
+BuildGuiFn = Callable[[], None]
+
+
+class GuiShapeHint(enum.Enum):
+  """Advisory shape hint for an app-hosted GUI panel.
+
+  Hosts may use this hint to pick an initial dock pane or container proportion
+  (for example, docking tall panels on a side pane, wide panels in a horizontal
+  strip, and floating square panels). Leaving the hint unset (`None`) lets the
+  host apply its own default placement.
+  """
+
+  TALL = 'tall'
+  WIDE = 'wide'
+  SQUARE = 'square'
+
+
+@dataclasses.dataclass
+class HostedGui:
+  """State of an app-hosted Dear ImGui GUI.
+
+  The viewer creates a `HostedGui` the first time a given ID is submitted via
+  `submit_hosted_gui`, refreshes `name`, `description`, and `shape_hint` on
+  subsequent frames, and removes it from `viewer.hosted_guis` on any frame
+  where no plugin submits it while keeping its `open` state if submitted again
+  later.
+
+  Attributes:
+    name: Dear ImGui label/ID string.
+    open: Whether this hosted GUI is shown; apps toggle this in menus,
+      checkboxes, or container close buttons.
+    description: Optional short description shown by hosts in tooltips,
+      headers, or menus.
+    shape_hint: Optional advisory shape hint (`GuiShapeHint.TALL`, `WIDE`, or
+      `SQUARE`), or `None` to use the host's default placement.
+  """
+
+  name: str
+  open: bool = True
+  description: str = ''
+  shape_hint: GuiShapeHint | None = None
+
+  @property
+  def id(self) -> str:
+    """Stable Dear ImGui ID (the part after `###`, or `name` itself)."""
+    return self.name.split('###', 1)[-1]
+
+  @property
+  def label(self) -> str:
+    """Visible Dear ImGui label (the part before `##`, or `name` itself)."""
+    return self.name.split('##', 1)[0]
+
+
+@dataclasses.dataclass(frozen=True)
+class HostGuiEvent(Event):
+  """Lifecycle event dispatched after BuildGuiEvent to host plugin GUIs.
+
+  Handlers should pair `Begin*`/`End*` and `Push*`/`Pop*` calls in straight-line
+  code around `build(gui)`, not in `try`/`finally`: if a hot-reloaded plugin
+  raises while it builds, the viewer closes everything left open in the frame.
+
+  Attributes:
+    guis: Hosted GUIs submitted during this frame's `BuildGuiEvent`, in
+      submission order. Application plugins claim entries via `claim(...)` or
+      `claim_all()` and invoke `build(gui)` inside whatever Dear ImGui
+      container they choose (docked window, tile, tab, collapsing header, child
+      pane, modal, or menu). Any entry left unclaimed after all handlers run is
+      rendered by the viewer in a fallback floating window.
+  """
+
+  guis: tuple[HostedGui, ...] = ()
+  _claimed: set[int] = dataclasses.field(
+      default_factory=set, init=False, repr=False, compare=False
+  )
+  _build_fn: Callable[[HostedGui], None] | None = dataclasses.field(
+      default=None, repr=False, compare=False
+  )
+
+  def is_claimed(self, gui: HostedGui) -> bool:
+    """Returns whether `gui` has already been claimed."""
+    return id(gui) in self._claimed
+
+  @property
+  def unclaimed(self) -> tuple[HostedGui, ...]:
+    """Unclaimed `guis` in submission order without claiming them."""
+    return tuple(g for g in self.guis if not self.is_claimed(g))
+
+  def claim(self, gui: HostedGui) -> bool:
+    """Marks `gui` as claimed; returns False if already claimed."""
+    gid = id(gui)
+    if gid in self._claimed:
+      return False
+    self._claimed.add(gid)
+    return True
+
+  def claim_all(self) -> tuple[HostedGui, ...]:
+    """Claims and returns all unclaimed `guis` in submission order."""
+    return tuple(g for g in self.guis if self.claim(g))
+
+  def build(self, gui: HostedGui) -> None:
+    """Claims `gui` (if unclaimed) and runs its builder callback."""
+    self.claim(gui)
+    if self._build_fn is not None:
+      self._build_fn(gui)
+
+
 @dataclasses.dataclass(frozen=True)
 class MjOptionSnapshot(Snapshot):
   """Bidirectional snapshot carrying mjOption state between sim and viewer."""
@@ -826,6 +933,7 @@ class Priority(enum.IntEnum):
   same priority, their relative order is undefined.
   """
 
+  LOWEST = 0  # For catch-all designated host handlers (e.g. HostGuiEvent).
   INTERNAL = 1  # For built-in handlers.
   LIBRARY = 10  # For library extensions.
   USER = 100  # For user extensions. Default when no priority is specified.

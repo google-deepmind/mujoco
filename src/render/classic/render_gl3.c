@@ -23,7 +23,7 @@
 #include <mujoco/mjvisualize.h>
 #include <mujoco/mujoco.h>
 #include "engine/engine_sort.h"
-#include "engine/engine_vis_init.h"
+#include "engine/engine_vis_visualize.h"
 #include "render/classic/render_context.h"
 #include "render/classic/render_gl2.h"
 #include "render/classic/render_util.h"

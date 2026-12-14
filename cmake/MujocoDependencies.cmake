@@ -54,7 +54,7 @@ set(MUJOCO_DEP_VERSION_gtest
 )
 
 set(MUJOCO_DEP_VERSION_benchmark
-    bb67fdf279965081f2b7f971643a3b9ed63cb8bb
+    9fe0854e991597a9c772e1302f76a0a3fda5e434
     CACHE STRING "Version of `benchmark` to be fetched."
 )
 

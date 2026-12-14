@@ -2121,6 +2121,7 @@ class mjCWrap_ : public mjCBase {
 class mjCWrap : public mjCWrap_, private mjsWrap {
   friend class mjCTendon;
   friend class mjCModel;
+  friend class mjXWriter;
 
  public:
   mjsWrap spec;

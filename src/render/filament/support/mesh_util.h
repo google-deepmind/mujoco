@@ -52,10 +52,13 @@ MJRFAPI UniquePtr<mjrfMesh> CreateDiscMesh(mjrfContext* ctx, float inner_radius,
 
 // Populates the set of points that define the given tendon. Points are
 // added in pairs, representing the start and end of a segment of the tendon.
-// The w-component of the point stores the width/radius of the tendon.
+// The w-component of the point stores the width/radius of the tendon. If
+// tensions is non-null and the tendon has active capstan friction, fills it
+// with one tension per segment; otherwise leaves it empty.
 MJRFAPI void GatherSpatialTendonPoints(
     const mjModel* model, const mjData* data, int tendon_id,
-    std::vector<filament::math::float4>& points);
+    std::vector<filament::math::float4>& points,
+    std::vector<mjtNum>* tensions = nullptr);
 
 }  // namespace mujoco
 

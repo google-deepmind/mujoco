@@ -1116,7 +1116,7 @@ void mjCModel::ComputeSparseSizes() {
   // no dofs, quick return
   if (nv == 0) {
     nM = nD = nB = nC = 0;
-    nJten             = 0;
+    nJten = nJtenslip = 0;
     return;
   }
 
@@ -1257,7 +1257,8 @@ void mjCModel::ComputeSparseSizes() {
   }
   nC = nOD + nv;
 
-  nJten = 0;
+  nJten     = 0;
+  nJtenslip = 0;
   if (nv > 0) {
     std::vector<bool> dof_bitmap(nv, false);
     for (std::size_t t = 0; t < tendons_.size(); t++) {
@@ -1290,7 +1291,9 @@ void mjCModel::ComputeSparseSizes() {
         }
         if (lca < 0) { lca = 0; }
 
+        int capnum = 0;
         for (const auto* wrap : tendon->path) {
+          if (wrap->capstan > 0) { capnum++; }
           int bodyid = GetBodyIdFromWrap(wrap);
           if (bodyid > lca) {
             mjCBody* b = bodies_[bodyid];
@@ -1303,6 +1306,7 @@ void mjCModel::ComputeSparseSizes() {
           }
         }
         for (int j = 0; j < nv; j++) { nnz += dof_bitmap[j]; }
+        nJtenslip += static_cast<mjtSize>(capnum) * nnz;
       }
       nJten += nnz;
 
@@ -1433,6 +1437,8 @@ void mjCModel::Clear() {
   nhfielddata    = 0;
   ntexdata       = 0;
   nwrap          = 0;
+  ncap           = 0;
+  nJtenslip      = 0;
   nsensordata    = 0;
   nhistory       = 0;
   nplastic       = 0;
@@ -2418,8 +2424,13 @@ void mjCModel::SetSizes() {
     ntexdata              += static_cast<mjtSize>(tex->nchannel) * tex->width * tex->height;
   }
 
-  // nwrap
-  for (int i = 0; i < ntendon; i++) { nwrap += static_cast<mjtSize>(tendons_[i]->path.size()); }
+  // nwrap and ncap
+  for (int i = 0; i < ntendon; i++) {
+    nwrap += static_cast<mjtSize>(tendons_[i]->path.size());
+    for (const auto* wrap : tendons_[i]->path) {
+      if (wrap->capstan > 0) { ncap++; }
+    }
+  }
 
   // nsensordata
   for (int i = 0; i < nsensor; i++) { nsensordata += sensors_[i]->dim; }
@@ -3636,7 +3647,6 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->flex_flatskin[i]      = pfl->flatskin;
     m->flex_selfcollide[i]   = pfl->selfcollide;
     m->flex_activelayers[i]  = pfl->activelayers;
-    m->flex_passive[i]       = pfl->passive;
     m->flex_adhesion[i]      = (mjtNum)pfl->adhesion;
     m->flex_adhesionside[i]  = pfl->adhesionside;
     m->flex_bvhnum[i]        = pfl->tree.Nbvh();
@@ -3748,14 +3758,6 @@ void mjCModel::CopyObjects(mjModel* m) {
 
     // set interpolation type: positive = volumetric, negative = shell mode
     m->flex_interp[i] = pfl->spec.elastic2d ? -pfl->spec.order : pfl->spec.order;
-
-    if (m->flex_passive[i] && (m->flex_rigid[i] || m->flex_dim[i] < 2)) {
-      AddWarning("flex '" +
-                     pfl->name +
-                     "' has passive contact, which is not supported for rigid "
-                     "or 1D flexes: attribute ignored",
-                 pfl);
-    }
 
     // set cell count for multi-cell finite cell method
     m->flex_cellnum[3 * i + 0] = pfl->spec.cellcount[0];
@@ -3984,14 +3986,17 @@ void mjCModel::CopyObjects(mjModel* m) {
   for (int i = 0; i < njnt; i++) {
     if (joints_[i]->springyield > 0) { plastic_adr += joints_[i]->nq(); }
   }
+  int cap_adr = 0;
   for (int i = 0; i < ntendon; i++) {
     // get pointer
     mjCTendon* pte = tendons_[i];
 
     // set fields
     m->tendon_type[i]       = pte->Type();
+    m->tendon_tensionref[i] = pte->tensionref;
     m->tendon_adr[i]        = adr;
     m->tendon_num[i]        = (int)pte->path.size();
+    m->tendon_slipadr[i]    = -1;
     m->tendon_matid[i]      = pte->matid;
     m->tendon_group[i]      = pte->group;
     m->tendon_plasticadr[i] = pte->springyield > 0 ? plastic_adr : -1;
@@ -4021,11 +4026,14 @@ void mjCModel::CopyObjects(mjModel* m) {
     mjuu_copyvec(m->tendon_user + nuser_tendon * i, pte->get_userdata().data(), nuser_tendon);
     mjuu_copyvec(m->tendon_rgba + 4 * i, pte->rgba, 4);
 
-    // set wraps
+    // set wraps and capstan bend map
+    int cap_start = cap_adr;
     for (int j = 0; j < (int)pte->path.size(); j++) {
-      m->wrap_type[adr + j]  = pte->path[j]->Type();
-      m->wrap_objid[adr + j] = pte->path[j]->obj ? pte->path[j]->obj->id : -1;
-      m->wrap_prm[adr + j]   = (mjtNum)(pte->path[j]->prm * pte->path[j]->prmscale);
+      m->wrap_type[adr + j]    = pte->path[j]->Type();
+      m->wrap_objid[adr + j]   = pte->path[j]->obj ? pte->path[j]->obj->id : -1;
+      m->wrap_prm[adr + j]     = (mjtNum)(pte->path[j]->prm * pte->path[j]->prmscale);
+      m->wrap_capstan[adr + j] = (mjtNum)pte->path[j]->capstan;
+      if (pte->path[j]->capstan > 0) { m->cap_tendonid[cap_adr++] = i; }
       if (pte->path[j]->Type() == mjWRAP_SPHERE || pte->path[j]->Type() == mjWRAP_CYLINDER) {
         m->wrap_prm[adr + j] = (mjtNum)pte->path[j]->sideid;
       }
@@ -4036,6 +4044,9 @@ void mjCModel::CopyObjects(mjModel* m) {
         m->wrap_prm[adr + j] = (mjtNum)(2 * mjPI * pte->path[j]->spec.turns);
       }
     }
+    int cap_num         = cap_adr - cap_start;
+    m->tendon_capadr[i] = cap_num > 0 ? cap_start : -1;
+    m->tendon_capnum[i] = cap_num;
 
     // advance address counter
     adr += (int)pte->path.size();
@@ -6839,6 +6850,42 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   for (auto tendon : tendons_) tendon->Compile();
   for (auto equality : equalities_) equality->Compile();
   for (auto actuator : actuators_) actuator->Compile();
+
+  // verify every frictional tendon has a pre-solve tension source (stiffness or tendon actuator)
+  for (auto tendon : tendons_) {
+    bool has_capstan = false;
+    for (const mjCWrap* wrap : tendon->path) {
+      if (wrap->capstan > 0) {
+        has_capstan = true;
+        break;
+      }
+    }
+    if (!has_capstan) { continue; }
+
+    bool has_stiffness = false;
+    for (int k = 0; k < mjNPOLY + 1; k++) {
+      if (tendon->stiffness[k] != 0) {
+        has_stiffness = true;
+        break;
+      }
+    }
+    bool has_actuator = false;
+    if (!has_stiffness) {
+      for (const mjCActuator* actuator : actuators_) {
+        if (actuator->trntype == mjTRN_TENDON && actuator->trnid[0] == tendon->id) {
+          has_actuator = true;
+          break;
+        }
+      }
+    }
+    if (!has_stiffness && !has_actuator) {
+      throw mjCError(tendon,
+                     "tendon '%s' (id = %d): capstan friction requires nonzero stiffness or a "
+                     "tendon-transmission actuator (limit-only tendons are not supported)",
+                     tendon->name.c_str(),
+                     tendon->id);
+    }
+  }
   for (auto sensor : sensors_) sensor->Compile();
   for (auto numeric : numerics_) numeric->Compile();
   for (auto text : texts_) text->Compile();
@@ -7461,6 +7508,8 @@ bool mjCModel::CopyBack(const mjModel* m) {
       neq != m->neq ||
       ntendon != m->ntendon ||
       nwrap != m->nwrap ||
+      ncap != m->ncap ||
+      nJtenslip != m->nJtenslip ||
       nsensor != m->nsensor ||
       nnumeric != m->nnumeric ||
       nnumericdata != m->nnumericdata ||
@@ -8152,9 +8201,19 @@ void mjCModel::BackValues(const mjModel* m, bool tospec, bool write) {
     copy(pt->spec.damping + 1, pt->damping + 1, m->tendon_dampingpoly + mjNPOLY * i, mjNPOLY);
     copy(&pt->spec.armature, &pt->armature, m->tendon_armature + i);
     copy(&pt->spec.frictionloss, &pt->frictionloss, m->tendon_frictionloss + i);
+    if (m->tendon_tensionref[i] != pt->tensionref) {
+      if (write) {
+        pt->tensionref = static_cast<mjtTendonRef>(m->tendon_tensionref[i]);
+        if (tospec) { pt->spec.tensionref = pt->tensionref; }
+      }
+    }
     copy(pt->spec.springlength, pt->springlength, m->tendon_lengthspring + 2 * i, 2);
     copy(&pt->spec.springyield, &pt->springyield, m->tendon_springyield + i);
     copyvector(pt->spec_userdata_, pt->userdata_, m->tendon_user + nuser_tendon * i, nuser_tendon);
+    for (int j = 0; j < (int)pt->path.size(); j++) {
+      mjCWrap* pw = pt->path[j];
+      copy(&pw->spec.capstan, &pw->capstan, m->wrap_capstan + (m->tendon_adr[i] + j));
+    }
   }
 
   // actuators

@@ -20,6 +20,7 @@ import dataclasses
 import enum
 import logging
 from typing import Any
+
 import mujoco
 from mujoco.studio import batch
 from mujoco.studio import endpoints
@@ -29,7 +30,19 @@ from mujoco.studio import plugin_registry
 from mujoco.studio import ux
 from mujoco.studio.web import client_camera
 
+from mujoco.studio.dear_imgui import dear_imgui as imgui
+
 logger = logging.getLogger(__name__)
+
+
+@dataclasses.dataclass(frozen=True)
+class _HostedGuiSubmission:
+  """One plugin's queued hosted-GUI submission for the current frame."""
+
+  gui: messages.HostedGui
+  build_gui: messages.BuildGuiFn
+  owner: Any
+
 
 GFX_MODES = (
     'opengl',
@@ -167,6 +180,16 @@ class Viewer(abc.ABC):
     # Plugin infrastructure.
     all_plugins = [self] + list(plugins or [])
     self.plugins = plugin_registry.PluginRegistry(all_plugins)
+    self._gui_host: Any = None
+    # Keeps one HostedGui per ID ever submitted so `open` survives frames in
+    # which no plugin submits that ID.
+    self._hosted_gui_states: dict[str, messages.HostedGui] = {}
+    self._hosted_guis: dict[str, messages.HostedGui] = {}
+    self._hosted_gui_owners: dict[int, Any] = {}
+    self._hosted_gui_pending: dict[str, _HostedGuiSubmission] = {}
+    self._hosted_gui_accepting: bool = False
+    self._hosted_gui_active_event: messages.HostGuiEvent | None = None
+    self._hosted_gui_warned_duplicates: set[str] = set()
     if config.hot_reload:
       # Process-wide; also covers the sim's plugins.
       hot_reload.enable(config.hot_reload)
@@ -231,6 +254,244 @@ class Viewer(abc.ABC):
   def dispatch(self, message: messages.Message) -> None:
     """Dispatches a message to registered handlers in priority order."""
     self.plugins.dispatch(message)
+
+  @property
+  def gui_host(self) -> Any:
+    """The designated top-level host plugin for this viewer, or None."""
+    return self._gui_host
+
+  @gui_host.setter
+  def gui_host(self, host: Any) -> None:
+    """Registers the single designated host plugin for this viewer.
+
+    Only a top-level application plugin that owns global chrome (theme,
+    dockspace, menu bar) and catch-all `HostGuiEvent` hosting should set
+    `self.viewer.gui_host = self` during `ViewerInitEvent` at
+    `Priority.CRITICAL`. Cooperating plugins that only host their own sibling
+    panels must not claim `gui_host`.
+
+    Args:
+      host: The designated host plugin instance, or `None` to clear it. Setting
+        the same instance again is a no-op.
+
+    Raises:
+      RuntimeError: If a different plugin is already registered as `gui_host`.
+    """
+    if host is None:
+      self._gui_host = None
+      return
+    if host is self._gui_host:
+      return
+    if self._gui_host is not None:
+      existing_name = type(self._gui_host).__qualname__
+      new_name = type(host).__qualname__
+      raise RuntimeError(
+          f'Viewer already has a designated gui_host ({existing_name});'
+          f' {new_name} cannot also register as gui_host. Load only one'
+          ' top-level application plugin, or let cooperating plugins claim'
+          ' their sibling hosted GUIs at normal priority without setting'
+          ' viewer.gui_host.'
+      )
+    self._gui_host = host
+
+  @property
+  def hosted_guis(self) -> tuple[messages.HostedGui, ...]:
+    """Hosted GUIs submitted on the latest frame, in submission order."""
+    return tuple(self._hosted_guis.values())
+
+  def hosted_gui(self, name_or_id: str) -> messages.HostedGui | None:
+    """Finds an active `HostedGui` by exact name or `###id`."""
+    return self._hosted_guis.get(name_or_id.split('###', 1)[-1])
+
+  def hosted_gui_owner(self, gui: messages.HostedGui) -> Any | None:
+    """Returns the registered `ViewerPlugin` that owns `gui`, or None."""
+    return self._hosted_gui_owners.get(id(gui))
+
+  def build_hosted_gui(self, gui: messages.HostedGui) -> None:
+    """Builds a submitted hosted GUI during the active `HostGuiEvent`.
+
+    Cooperating plugins whose own hosted GUI callback renders claimed child
+    panels can call `self.viewer.build_hosted_gui(child)` without storing the
+    `HostGuiEvent` instance across frames.
+
+    Args:
+      gui: A `HostedGui` entry submitted on the current frame.
+
+    Raises:
+      RuntimeError: If called outside `HostGuiEvent`.
+    """
+    if self._hosted_gui_active_event is None:
+      raise RuntimeError(
+          'build_hosted_gui() can only be called during HostGuiEvent.'
+      )
+    self._hosted_gui_active_event.build(gui)
+
+  def submit_hosted_gui(
+      self,
+      name: str,
+      build_gui: messages.BuildGuiFn,
+      *,
+      default_open: bool = True,
+      description: str = '',
+      shape_hint: messages.GuiShapeHint | None = None,
+      owner: Any = None,
+  ) -> messages.HostedGui:
+    """Queues an app-hosted GUI to be built during this frame's `HostGuiEvent`.
+
+    Creates a `HostedGui` the first time a given ID (the suffix after `###`, or
+    `name` itself) is submitted, reuses that entry (preserving `open`) if the ID
+    is submitted again after missing a frame, refreshes `name`, `description`,
+    and `shape_hint` on subsequent frames, and queues `build_gui` to be invoked
+    by a cooperating plugin or the designated application host during
+    `HostGuiEvent` (or by the viewer's fallback floating window if unclaimed).
+
+    Args:
+      name: Dear ImGui label/ID string.
+      build_gui: Zero-argument callable that submits the hosted GUI's interior
+        widgets.
+      default_open: Initial `HostedGui.open` value the first time this ID is
+        submitted.
+      description: Optional short description shown by hosts in tooltips,
+        headers, or menus.
+      shape_hint: Optional advisory shape hint (`GuiShapeHint.TALL`, `WIDE`, or
+        `SQUARE`), or `None` to use the host's default placement.
+      owner: Optional plugin instance recorded as the owner for this frame.
+
+    Returns:
+      The live `HostedGui` entry for this ID, so the caller can read or set
+      `open` on the same frame. A duplicate submission returns the entry of
+      the first one.
+
+    Raises:
+      RuntimeError: If called outside `BuildGuiEvent` (including recursively
+        from inside a hosted GUI callback).
+      ValueError: If `name` is empty, contains a NUL byte, or has an empty ID
+        after `###`.
+    """
+    # Only accept submissions while BuildGuiEvent is being dispatched.
+    if not self._hosted_gui_accepting:
+      raise RuntimeError(
+          'submit_hosted_gui() can only be called directly inside a'
+          ' BuildGuiEvent handler (not inside a hosted GUI callback or outside'
+          ' Viewer.dispatch_gui()).'
+      )
+
+    # Reject empty, NUL-containing, or empty-ID names before ImGui::Begin.
+    gid = name.split('###', 1)[-1]
+    if not name or '\x00' in name or not gid:
+      raise ValueError(
+          f'Hosted GUI name {name!r} must be non-empty, contain no NUL bytes,'
+          ' and have a non-empty ID after "###".'
+      )
+
+    # Ignore duplicate IDs within the same frame and log a warning once.
+    existing = self._hosted_gui_pending.get(gid)
+    if existing is not None:
+      if gid not in self._hosted_gui_warned_duplicates:
+        self._hosted_gui_warned_duplicates.add(gid)
+        first_name = (
+            type(existing.owner).__qualname__
+            if existing.owner is not None
+            else 'unknown'
+        )
+        second_name = (
+            type(owner).__qualname__ if owner is not None else 'unknown'
+        )
+        logger.warning(
+            'Duplicate hosted GUI ID %r submitted in the same frame by %s and'
+            ' %s; use a distinct name or ###id suffix.',
+            gid,
+            first_name,
+            second_name,
+        )
+      return existing.gui
+
+    # Reuse saved state so `open` survives unsubmitted frames; refresh metadata.
+    gui = self._hosted_gui_states.get(gid)
+    if gui is None:
+      gui = messages.HostedGui(
+          name=name,
+          open=default_open,
+          description=description,
+          shape_hint=shape_hint,
+      )
+      self._hosted_gui_states[gid] = gui
+    else:
+      gui.name = name
+      gui.description = description
+      gui.shape_hint = shape_hint
+
+    # Queue the callback to run when a host builds this GUI in HostGuiEvent.
+    self._hosted_gui_pending[gid] = _HostedGuiSubmission(
+        gui=gui, build_gui=build_gui, owner=owner
+    )
+    return gui
+
+  def dispatch_gui(self) -> None:
+    """Runs one GUI frame: collect submissions, host them, draw fallbacks."""
+    # Phase 1: collect hosted-GUI submissions during BuildGuiEvent.
+    self._hosted_gui_pending.clear()
+    self._hosted_gui_accepting = True
+    try:
+      self.dispatch(messages.BuildGuiEvent())
+    finally:
+      self._hosted_gui_accepting = False
+
+    # Publish this frame's active hosted GUIs and owners.
+    submissions = tuple(self._hosted_gui_pending.values())
+    self._hosted_gui_pending.clear()
+    self._hosted_guis = {sub.gui.id: sub.gui for sub in submissions}
+    self._hosted_gui_owners = {
+        id(sub.gui): sub.owner for sub in submissions if sub.owner is not None
+    }
+    by_id = {id(sub.gui): sub for sub in submissions}
+
+    # Wrap callbacks on demand so hot-reloaded plugins stay isolated from hosts.
+    def build_one(gui: messages.HostedGui) -> None:
+      if self._hosted_gui_active_event is not host_event:
+        raise RuntimeError(
+            'HostGuiEvent.build() can only be called during the active'
+            ' HostGuiEvent.'
+        )
+      sub = by_id.get(id(gui))
+      if sub is None:
+        return
+      raw_name = getattr(sub.build_gui, '__name__', None)
+      fn_name = (
+          f'{raw_name}[{gui.id}]'
+          if raw_name and raw_name != '<lambda>'
+          else gui.id
+      )
+      fn = self.plugins.wrap_callback(sub.owner, sub.build_gui, fn_name)
+      fn()
+
+    # Phase 2: let cooperating plugins and the designated host claim and build
+    # submitted GUIs. Isolate HandledPluginError per handler so that a failing
+    # hot-reloaded callback inside a higher-priority cooperating plugin unwinds
+    # its ImGui state without skipping lower-priority hosts (such as the
+    # designated host at Priority.LOWEST), avoiding a one-frame menu drop or
+    # panel detachment into floating fallback windows.
+    guis = tuple(sub.gui for sub in submissions)
+    host_event = messages.HostGuiEvent(guis=guis, _build_fn=build_one)
+    self._hosted_gui_active_event = host_event
+    try:
+      self.plugins.dispatch(
+          host_event, on_handled_error=hot_reload.unwind_imgui_frame
+      )
+
+      # Fallback: draw any unclaimed open GUIs in plain floating windows.
+      for item in guis:
+        if not host_event.claim(item) or not item.open:
+          continue
+        try:
+          expanded, item.open = imgui.Begin(item.name, item.open)
+          if expanded:
+            host_event.build(item)
+          imgui.End()
+        except plugin_registry.HandledPluginError:
+          hot_reload.unwind_imgui_frame()
+    finally:
+      self._hosted_gui_active_event = None
 
   @property
   def status_bar_window(self) -> tuple[float, float, float, float] | None:
@@ -350,7 +611,7 @@ def run_viewer_loop(viewer: Viewer) -> None:
       if frame:
         # Dispatch lifecycle events.
         viewer.dispatch(messages.UpdateEvent())
-        viewer.dispatch(messages.BuildGuiEvent())
+        viewer.dispatch_gui()
 
         # Render the scene.
         viewer.sync()

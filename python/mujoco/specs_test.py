@@ -3265,6 +3265,40 @@ class SpecsTest(absltest.TestCase):
     reloaded = mujoco.MjSpec.from_string(xml).compile()
     self.assertEqual(reloaded.opt.solmix, mujoco.mjtSolMix.mjSOLMIX_SERIES)
 
+  def test_capstan_spec(self):
+    spec = mujoco.MjSpec()
+    b = spec.worldbody.add_body()
+    b.add_joint(type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, 1])
+    b.add_geom(size=[0.05, 0, 0])
+    b.add_site(name='s0', pos=[-1, 0, 0])
+    spec.worldbody.add_site(name='peg', pos=[0, 0, 1])
+    spec.worldbody.add_site(name='s1', pos=[1, 0, 0])
+
+    ten = spec.add_tendon(
+        name='t', stiffness=50.0, tensionref=mujoco.mjtTendonRef.mjTENREF_FIRST
+    )
+    ten.wrap_site('s0')
+    w = ten.wrap_site('peg')
+    w.capstan = 0.45
+    ten.wrap_site('s1')
+
+    m = spec.compile()
+    self.assertEqual(m.ncap, 1)
+    self.assertEqual(
+        m.tendon_tensionref[0], mujoco.mjtTendonRef.mjTENREF_FIRST
+    )
+    self.assertAlmostEqual(m.wrap_capstan[1], 0.45)
+    self.assertIn('capstan="0.45"', spec.to_xml())
+    self.assertIn('tensionref="first"', spec.to_xml())
+
+    ten.tensionref = mujoco.mjtTendonRef.mjTENREF_LAST
+    w.capstan = 0.25
+    m2 = spec.compile()
+    self.assertEqual(
+        m2.tendon_tensionref[0], mujoco.mjtTendonRef.mjTENREF_LAST
+    )
+    self.assertAlmostEqual(m2.wrap_capstan[1], 0.25)
+
 
 if __name__ == '__main__':
   absltest.main()

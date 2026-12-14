@@ -3279,6 +3279,71 @@ TEST_F(AsWrittenTest, SavesWhatWasCopiedBack) {
   mj_deleteSpec(spec);
 }
 
+// Compiled XML writes use the compiled wrap capstan value (not uncompiled
+// edits on mjsWrap::capstan), while authored writes use the spec value.
+TEST_F(XMLWriterTest, CapstanCompiledWriteUsesCompiledValue) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body pos="-1 0 0">
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05"/>
+        <site name="s0"/>
+      </body>
+      <site name="mid" pos="0 0 .5"/>
+      <geom name="cyl" type="cylinder" pos=".5 0 .5" size=".05 .05"
+            zaxis="0 1 0"/>
+      <site name="side" pos=".5 0 .7"/>
+      <site name="s1" pos="1 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="t" stiffness="100">
+        <site site="s0"/>
+        <site site="mid" capstan="0.3"/>
+        <geom geom="cyl" sidesite="side" capstan="0.4"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+
+  // mutate spec.capstan without recompiling; compiled values stay 0.3 / 0.4
+  mjsTendon* ten = mjs_asTendon(mjs_findElement(spec, mjOBJ_TENDON, "t"));
+  ASSERT_THAT(ten, NotNull());
+  mjs_getWrap(ten, 1)->capstan = 0.9;
+  mjs_getWrap(ten, 2)->capstan = 0.8;
+
+  std::string saved = SaveAndReadXml(spec);
+  EXPECT_THAT(saved, HasSubstr(R"(site="mid" capstan="0.3")"));
+  EXPECT_THAT(saved, HasSubstr(R"(geom="cyl" sidesite="side" capstan="0.4")"));
+  EXPECT_THAT(saved, Not(HasSubstr("0.9")));
+  EXPECT_THAT(saved, Not(HasSubstr("0.8")));
+
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+
+  // authored (saveaswritten) write reflects mjsWrap::capstan edits
+  mjSpec* spec_w = ParseAsWritten(xml);
+  ASSERT_THAT(spec_w, NotNull());
+  mjModel* model_w = mj_compile(spec_w, nullptr);
+  ASSERT_THAT(model_w, NotNull()) << mjs_getError(spec_w);
+  mjsTendon* ten_w = mjs_asTendon(mjs_findElement(spec_w, mjOBJ_TENDON, "t"));
+  ASSERT_THAT(ten_w, NotNull());
+  mjs_getWrap(ten_w, 1)->capstan = 0.9;
+  mjs_getWrap(ten_w, 2)->capstan = 0.8;
+  std::string saved_w = SaveAndReadXml(spec_w);
+  EXPECT_THAT(saved_w, HasSubstr(R"(site="mid" capstan="0.9")"));
+  EXPECT_THAT(saved_w,
+              HasSubstr(R"(geom="cyl" sidesite="side" capstan="0.8")"));
+
+  mj_deleteModel(model_w);
+  mj_deleteSpec(spec_w);
+}
+
 // an inertial which compilation does not use is saved as it was written
 TEST_F(AsWrittenTest, SavesUnusedInertial) {
   static constexpr char xml[] = R"(

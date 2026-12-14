@@ -180,6 +180,9 @@ void mj_invConstraint(const mjModel* m, mjData* d) {
   TM_START;
   int nefc = d->nefc;
 
+  // refresh capstan reference tension from start-of-step smooth tendon forces
+  mj_capstanRefreshTref(m, d);
+
   // no constraints: clear, return
   if (!nefc) {
     mju_zero(d->qfrc_constraint, m->nv);

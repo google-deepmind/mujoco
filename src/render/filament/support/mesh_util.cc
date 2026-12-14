@@ -666,7 +666,11 @@ UniquePtr<mjrfMesh> CreateDiscMesh(mjrfContext* ctx, float inner_radius,
 }
 
 void GatherSpatialTendonPoints(const mjModel* model, const mjData* data,
-                               int tendon_id, std::vector<float4>& points) {
+                               int tendon_id, std::vector<float4>& points,
+                               std::vector<mjtNum>* tensions) {
+  if (tensions) {
+    tensions->clear();
+  }
   mjtNum length = 0.f;
   const bool is_catenary = mjv_isCatenary(model, data, tendon_id, &length);
   const int max_segments = mjMIN(model->vis.quality.numslices + 1, mjMAXCURVE);
@@ -688,11 +692,19 @@ void GatherSpatialTendonPoints(const mjModel* model, const mjData* data,
       points.emplace_back(ReadFloat3(pts, j + 1), width);
     }
   } else {
+    mjtNum T[mjMAXCAPBEND + 1];
+    const int has_cap =
+        tensions && mjv_capstanTensions(model, data, tendon_id, T);
     const int adr = data->ten_wrapadr[tendon_id];
     const int num = data->ten_wrapnum[tendon_id];
+    int w = model->tendon_adr[tendon_id], p = adr, grp = 0;
     for (int j = adr; j < adr + num - 1; j++) {
       if (data->wrap_obj[j] == -2 || data->wrap_obj[j + 1] == -2) {
         continue;
+      }
+      int g0 = 0, g1 = 0;
+      if (has_cap) {
+        mjv_capstanWrapGroup(model, data, tendon_id, j, &w, &p, &grp, &g0, &g1);
       }
 
       // same geom: arc, otherwise straight (e.g. between geoms in a chain)
@@ -711,10 +723,22 @@ void GatherSpatialTendonPoints(const mjModel* model, const mjData* data,
         for (int k = 0; k < npoints - 1; ++k) {
           points.emplace_back(ReadFloat3(pts, k), width);
           points.emplace_back(ReadFloat3(pts, k + 1), width);
+          if (has_cap) {
+            // Tension of this piece; along a frictional arc, interpolate
+            // geometrically between the tensions on its two sides.
+            mjtNum frac = (k + static_cast<mjtNum>(0.5)) / (npoints - 1);
+            tensions->push_back(
+                g0 == g1 ? T[g0]
+                         : std::exp((1 - frac) * std::log(T[g0]) +
+                                    frac * std::log(T[g1])));
+          }
         }
       } else {
         points.emplace_back(ReadFloat3(data->wrap_xpos, j + 0), width);
         points.emplace_back(ReadFloat3(data->wrap_xpos, j + 1), width);
+        if (has_cap) {
+          tensions->push_back(T[g0]);
+        }
       }
     }
   }

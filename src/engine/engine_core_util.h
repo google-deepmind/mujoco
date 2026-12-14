@@ -135,6 +135,10 @@ MJAPI int mj_jacSum(const mjModel* m, mjData* d, int* chain,
                     int n, const int* body, const mjtNum* weight,
                     const mjtNum point[3], mjtNum* jacp, mjtNum* jacr, int flg_rot);
 
+// compute element vertices and barycentric weights for a contact point, return #vertices
+int mj_elemVertWeight(const mjModel* m, const mjData* d, int f, int e, int v,
+                      const mjtNum point[3], int* vertid, mjtNum* weight);
+
 // compute bodies and weights of one side of a contact, return number of bodies
 //   the weights interpolate the side at the contact point; weight can be NULL
 MJAPI int mj_contactBodyWeight(const mjModel* m, const mjData* d,
@@ -282,16 +286,13 @@ int mj_tendonHasDamping(const mjModel* m, int i);
 // any cell counts (empty cells carry an all-zero block)
 int mj_flexHasStiffness(const mjModel* m, int f);
 
-// does flex f use the passive contact path (metric-carried contacts)
-MJAPI int mj_effFlexContactPossible(const mjModel* m, int f);
-
 // does flex f contribute elastic stiffness to the metric
 int mj_effFlexStiffPossible(const mjModel* m, int f);
 
-// does flex f need the implicit metric treatment: elastic stiffness or passive contact
+// does flex f need the implicit metric treatment: elastic stiffness
 MJAPI int mj_effFlexPossible(const mjModel* m, int f);
 
-// does any flex need the implicit metric treatment: elastic stiffness or passive contact
+// does any flex need the implicit metric treatment: elastic stiffness
 int mj_effFlexAny(const mjModel* m);
 
 // damping of flex f in the metric: flex_damping clamped at 0

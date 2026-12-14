@@ -44,6 +44,7 @@ public const double mjMAXIMP = 0.9999;
 public const int mjMAXCONPAIR = 50;
 public const int mjMAXTREEDEPTH = 50;
 public const int mjMAXFLEXNODES = 27;
+public const int mjMAXCAPBEND = 8;
 public const int mjMINAWAKE = 10;
 public const int mjNEQDATA = 12;
 public const int mjNDYN = 10;
@@ -124,7 +125,7 @@ public const int mjSC_IN = 1;
 public const int mjSC_OUT = 2;
 public const int mjSC_INOUT = 3;
 public const bool THIRD_PARTY_MUJOCO_MUJOCO_H_ = true;
-public const int mjVERSION_HEADER = 4001001;
+public const int mjVERSION_HEADER = 4002000;
 
 
 // ------------------------------------Enums------------------------------------
@@ -267,6 +268,11 @@ public enum mjtEq : int{
 public enum mjtTendon : int{
   mjTENDON_FIXED = 0,
   mjTENDON_SPATIAL = 1,
+}
+public enum mjtTendonRef : int{
+  mjTENREF_MEAN = 0,
+  mjTENREF_FIRST = 1,
+  mjTENREF_LAST = 2,
 }
 public enum mjtWrap : int{
   mjWRAP_NONE = 0,
@@ -524,6 +530,7 @@ public enum mjtConstraint : int{
   mjCNSTR_CONTACT_FRICTIONLESS = 5,
   mjCNSTR_CONTACT_PYRAMIDAL = 6,
   mjCNSTR_CONTACT_ELLIPTIC = 7,
+  mjCNSTR_FRICTION_CAPSTAN = 8,
 }
 public enum mjtConstraintState : int{
   mjCNSTRSTATE_SATISFIED = 0,
@@ -1170,6 +1177,8 @@ public unsafe struct mjModel_ {
   public UInt64 ntendon;
   public UInt64 nJten;
   public UInt64 nwrap;
+  public UInt64 ncap;
+  public UInt64 nJtenslip;
   public UInt64 nsensor;
   public UInt64 nnumeric;
   public UInt64 nnumericdata;
@@ -1381,7 +1390,6 @@ public unsafe struct mjModel_ {
   public double* flex_gap;
   public int* flex_selfcollide;
   public int* flex_activelayers;
-  public int* flex_passive;
   public double* flex_adhesion;
   public int* flex_adhesionside;
   public int* flex_dim;
@@ -1557,8 +1565,12 @@ public unsafe struct mjModel_ {
   public double* eq_solimp;
   public double* eq_data;
   public int* tendon_type;
+  public int* tendon_tensionref;
   public int* tendon_adr;
   public int* tendon_num;
+  public int* tendon_capadr;
+  public int* tendon_capnum;
+  public int* tendon_slipadr;
   public int* tendon_matid;
   public int* tendon_actuatorid;
   public int* tendon_group;
@@ -1593,6 +1605,8 @@ public unsafe struct mjModel_ {
   public int* wrap_type;
   public int* wrap_objid;
   public double* wrap_prm;
+  public double* wrap_capstan;
+  public int* cap_tendonid;
   public int* actuator_trntype;
   public int* actuator_dyntype;
   public int* actuator_gaintype;
@@ -5892,9 +5906,12 @@ public unsafe struct mjData_ {
   public int* ten_wrapadr;
   public int* ten_wrapnum;
   public double* ten_J;
+  public double* ten_Jslip;
   public double* ten_length;
   public int* wrap_obj;
   public double* wrap_xpos;
+  public double* cap_beta;
+  public double* cap_weight;
   public double* actuator_length;
   public int* moment_rownnz;
   public int* moment_rowadr;
@@ -5932,6 +5949,7 @@ public unsafe struct mjData_ {
   public double* qfrc_actuator;
   public double* qfrc_smooth;
   public double* qacc_smooth;
+  public double* ten_tref;
   public double* qfrc_constraint;
   public double* qfrc_inverse;
   public double* cacc;

@@ -93,6 +93,9 @@ MJAPI void mj_fwdActuation(const mjModel* m, mjData* d);
 // add up all non-constraint forces, compute qacc_smooth
 MJAPI void mj_fwdAcceleration(const mjModel* m, mjData* d);
 
+// refresh start-of-step capstan reference tension in d->ten_tref
+void mj_capstanRefreshTref(const mjModel* m, mjData* d);
+
 // forward constraint
 MJAPI void mj_fwdConstraint(const mjModel* m, mjData* d);
 

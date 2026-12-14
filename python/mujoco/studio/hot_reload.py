@@ -98,7 +98,7 @@ Every reload, failed reload and edit that needs a restart is also dispatched to
 all plugins as a ``messages.ReloadStatusEvent``.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import dataclasses
 import logging
 import sys
@@ -520,7 +520,12 @@ class Reloader:
     registry.rebuild_handlers(
         wrap=lambda p, b: (
             self._log_exceptions(p, b, state) if id(p) in state.swapped else b
-        )
+        ),
+        wrap_callback=lambda p, fn, name: (
+            self._wrap_callback(p, fn, name, state)
+            if id(p) in state.swapped
+            else fn
+        ),
     )
 
     _log('Updated ' + ', '.join(type(p).__qualname__ for p in swapped))
@@ -540,9 +545,12 @@ class Reloader:
     def handler(message: messages.Message) -> Any:
       try:
         return bound(message)
+      except plugin_registry.HandledPluginError:
+        # Let handled hosted-GUI errors pass through without blaming the host.
+        raise
       except Exception:  # pylint: disable=broad-exception-caught
-        if isinstance(message, messages.BuildGuiEvent):
-          _unwind_imgui_frame()
+        if isinstance(message, (messages.BuildGuiEvent, messages.HostGuiEvent)):
+          unwind_imgui_frame()
         if key not in state.logged:
           state.logged.add(key)
           details = traceback.format_exc().rstrip('\n')
@@ -558,8 +566,59 @@ class Reloader:
 
     return handler
 
+  def _wrap_callback(
+      self,
+      plugin: Any,
+      fn: Callable[[], None],
+      name: str,
+      state: _RegistryState,
+  ) -> Callable[[], None]:
+    """Wraps a reloaded plugin's deferred GUI callback.
 
-def _unwind_imgui_frame() -> None:
+    Logs the first exception once, reports ``ReloadStatus.FAILED``, suppresses
+    the callback on subsequent frames until the next reload, and raises
+    ``HandledPluginError`` so the enclosing host pass exits before its trailing
+    ``End*()`` calls and the viewer can unwind the ImGui frame cleanly.
+
+    Args:
+      plugin: The plugin instance that owns the callback.
+      fn: Zero-argument hosted-GUI builder callable.
+      name: Stable label used for log deduplication and error messages.
+      state: Per-registry hot-reload bookkeeping state.
+
+    Returns:
+      A wrapped zero-argument callable with hot-reload exception isolation.
+    """
+    key = (id(plugin), f'gui:{name}')
+    label = f'{type(plugin).__qualname__}.{name}'
+
+    def callback() -> None:
+      # Suppress callbacks that already failed until the next reload.
+      if key in state.logged:
+        return
+      try:
+        fn()
+      except plugin_registry.HandledPluginError:
+        # Let handled nested child errors propagate without blaming the parent.
+        raise
+      except Exception as err:  # pylint: disable=broad-exception-caught
+        # Log once, report failure status, and exit before trailing End* calls.
+        state.logged.add(key)
+        details = traceback.format_exc().rstrip('\n')
+        _log(
+            f'{label} raised (repeats hidden until the next reload):\n'
+            + details,
+            logging.ERROR,
+        )
+        self._report(
+            type(plugin).__module__, messages.ReloadStatus.FAILED, details
+        )
+        raise plugin_registry.HandledPluginError from err
+
+    return callback
+
+
+def unwind_imgui_frame() -> None:
   """Closes the ImGui/ImPlot Begin*/Push* calls a handler left open.
 
   Dear ImGui and ImPlot abort the process when a frame or plot is missing its
@@ -569,10 +628,11 @@ def _unwind_imgui_frame() -> None:
   right after ``NewFrame()`` also keeps a half-built window or plot from
   leaking into the plugins that run after the failing one.
 
-  Only call this for ``BuildGuiEvent`` handlers on the viewer thread: Dear
-  ImGui's current context is process-global, so calling it from a sim-thread
-  handler would unwind the viewer thread's active frame and abort on the
-  viewer's next ``End*()``.
+  Only call this on the viewer thread while an ImGui frame is open (for example
+  from ``BuildGuiEvent`` or ``HostGuiEvent`` error paths): Dear ImGui's current
+  context is process-global, so calling it from a sim-thread handler would
+  unwind the viewer thread's active frame and abort on the viewer's next
+  ``End*()``.
   """
   try:
     # Imported here so that the sim side never loads the UX bindings and the

@@ -93,7 +93,6 @@ MJAPI void mjd_flexStretch_mul(const mjModel* m, mjData* d, mjtNum* res, const m
 // `k` the stiffness it is defined against. The passive penalty is the case lam = 0, scale = k.
 // The slack is frozen across an inner solve: computed once per outer iteration, passed back in.
 // Convention: scale*row'row must equal h^2 * k * J'J, however the producer splits the factors.
-mjtNum mjd_flexContactSlack(mjtNum k, mjtNum gap, mjtNum lam);
 mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam);
 
 // natural frequency of the law: pair stiffness = mjFLEXCONTACT_OMEGA2 * min nonzero vertex mass
@@ -111,7 +110,7 @@ mjtNum mjd_flexContactResidual(mjtNum k, mjtNum gap, mjtNum s, mjtNum lam);
 // mu*fn; a sticking one creeps at mjFLEXCONTACT_VSLIP times the fraction of mu*fn in use.
 // Both the normal force and the slip speed are lagged: a pair that starts to slide is held above
 // mu*fn for the step in which it does, and `fn` must be a force the pair has delivered, not one
-// it is about to (the penalty's force on first penetration is not: see effContactBuild).
+// it is about to.
 // c is capped at `cmax`, for which the producers pass h*k with k the pair's normal stiffness: a
 // tangent row is then never stiffer in the metric than the pair's normal row (h*c <= h^2*k), so
 // friction cannot worsen the metric's conditioning beyond what the normal law already costs. The
@@ -123,19 +122,6 @@ mjtNum mjd_flexContactFriction(mjtNum mu, mjtNum fn, mjtNum vt, mjtNum cmax);
 
 // point mass of global flex vertex gv, 0 when it has no 3-dof body of its own (pinned)
 mjtNum mjd_flexVertMass(const mjModel* m, const mjData* d, int gv);
-
-// per-flex contact stiffness scale:
-//   interpolated flex: count of dynamic (3-dof) nodes
-//   standard flex: total dynamic (3-dof) vertex mass M_dyn
-mjtNum mjd_flexContactScale(const mjModel* m, const mjData* d, int f);
-
-// passive contact stiffness of a pair; force and Hessian must use the same value
-//   flex_scale (optional, size nflex) provides precomputed mjd_flexContactScale(m, d, f)
-//   side_nb, side_bid, side_bw (optional) reuse precomputed bodies/weights when side_nb[side] >= 0
-MJAPI mjtNum mjd_flexContactStiffness(const mjModel* m, const mjData* d, const mjContact* con,
-                                      const mjtNum* flex_scale, const int side_nb[2],
-                                      const int* const side_bid[2],
-                                      const mjtNum* const side_bw[2]);
 
 // assemble the standard-flex implicit stiffness (s1 + s2*damping)*(K_bend + K_stretch) into
 // dof-level CSR; phase 1 (colind==NULL) fills rownnz/rowadr and returns total nnz, phase 2
@@ -174,10 +160,6 @@ mjtNum mjd_actuatorLenDeriv(const mjModel* m, const mjData* d, int i);
 
 // d(force)/d(velocity) of actuator i: all gain and bias types
 mjtNum mjd_actuatorVelDeriv(const mjModel* m, const mjData* d, int i);
-
-// does any flex use the passive contact path? Distinct from elasticity: an empty CSR is valid for
-// elastic models (matrix-free operators) but means "nothing" for a contact-only flex.
-mjtBool mjd_flexPassiveContact_any(const mjModel* m);
 
 // does this standard flex contribute implicit stiffness under the given term flags?
 mjtBool mjd_flexStiff_active(const mjModel* m, int f, int flg_bend, int flg_stretch);

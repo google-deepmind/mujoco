@@ -116,6 +116,8 @@ jobs:
 
     - name: Prepare Linux
       if: ${{ runner.os == 'Linux' }}
+      env:
+        CMAKE_ARGS: ${{ matrix.cmake_args }}
       run: bash ./.github/workflows/build_steps.sh prepare_linux
 
     - name: Prepare macOS
@@ -311,14 +313,14 @@ jobs:
 
   # This job quickly determines if WASM bindings are broken.
   wasm:
-    name: "ubuntu-24.04-clang-18-wasm"
-    runs-on: ubuntu-24.04
+    name: "ubuntu-26.04-clang-20-wasm"
+    runs-on: ubuntu-26.04
     env:
-      label: "ubuntu-24.04-clang-18-wasm"
+      label: "ubuntu-26.04-clang-20-wasm"
       cmake_args: >-
         -G Ninja
-        -DCMAKE_C_COMPILER:STRING=clang-18
-        -DCMAKE_CXX_COMPILER:STRING=clang++-18
+        -DCMAKE_C_COMPILER:STRING=clang-20
+        -DCMAKE_CXX_COMPILER:STRING=clang++-20
         -DMUJOCO_HARDEN:BOOL=ON
     steps:
     - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -332,6 +334,8 @@ jobs:
 
     - name: Prepare Linux
       if: ${{ runner.os == 'Linux' }}
+      env:
+        CMAKE_ARGS: ${{ env.cmake_args }}
       run: bash ./.github/workflows/build_steps.sh prepare_linux
 
     - name: Setup ccache
@@ -396,14 +400,14 @@ jobs:
   # of in every matrix job. MuJoCo is built WITHOUT the C++ test suite (MJX does
   # not need it) to keep the build lean.
   mjx:
-    name: "ubuntu-24.04-clang-18-mjx"
-    runs-on: ubuntu-24.04
+    name: "ubuntu-26.04-clang-20-mjx"
+    runs-on: ubuntu-26.04
     env:
       TMPDIR: "/tmp"
       CMAKE_ARGS: >-
         -G Ninja
-        -DCMAKE_C_COMPILER:STRING=clang-18
-        -DCMAKE_CXX_COMPILER:STRING=clang++-18
+        -DCMAKE_C_COMPILER:STRING=clang-20
+        -DCMAKE_CXX_COMPILER:STRING=clang++-20
         -DMUJOCO_HARDEN:BOOL=ON
         -DMUJOCO_BUILD_TESTS:BOOL=OFF
     steps:
@@ -436,7 +440,7 @@ jobs:
     - name: Setup ccache
       uses: hendrikmuhs/ccache-action@d62db5f07c26379fc4b4e0916f098a92573c3b03 # v1.2.23
       with:
-        key: ubuntu-24.04-clang-18-mjx
+        key: ubuntu-26.04-clang-20-mjx
         max-size: "100M"
         save: ${{ github.ref_name == 'main' }}
 

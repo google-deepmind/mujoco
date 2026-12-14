@@ -242,6 +242,16 @@ ENUMS: Mapping[str, EnumDecl] = dict([
              ('mjTENDON_SPATIAL', 1),
          ]),
      )),
+    ('mjtTendonRef',
+     EnumDecl(
+         name='mjtTendonRef',
+         declname='enum mjtTendonRef',
+         values=dict([
+             ('mjTENREF_MEAN', 0),
+             ('mjTENREF_FIRST', 1),
+             ('mjTENREF_LAST', 2),
+         ]),
+     )),
     ('mjtWrap',
      EnumDecl(
          name='mjtWrap',
@@ -612,6 +622,7 @@ ENUMS: Mapping[str, EnumDecl] = dict([
              ('mjCNSTR_CONTACT_FRICTIONLESS', 5),
              ('mjCNSTR_CONTACT_PYRAMIDAL', 6),
              ('mjCNSTR_CONTACT_ELLIPTIC', 7),
+             ('mjCNSTR_FRICTION_CAPSTAN', 8),
          ]),
      )),
     ('mjtConstraintState',

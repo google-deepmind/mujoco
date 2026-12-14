@@ -27,7 +27,7 @@ set(MSVC_INCREMENTAL_DEFAULT ON)
 
 project(
   mujoco_simulate
-  VERSION 4.1.1
+  VERSION 4.2.0
   DESCRIPTION "MuJoCo simulate binaries"
   HOMEPAGE_URL "https://mujoco.org"
 )
@@ -154,7 +154,7 @@ if(SIMULATE_STANDALONE)
     FetchContent_Declare(
       lodepng
       GIT_REPOSITORY https://github.com/lvandeve/lodepng.git
-      GIT_TAG 22561883dd63fd1850f18e1f6adac321e4f609b0
+      GIT_TAG 7b2893e35891c0c85bee5595caafaf3c2044b409
     )
     FetchContent_MakeAvailable(lodepng)
     if(NOT TARGET lodepng)

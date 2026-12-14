@@ -533,12 +533,14 @@ adjust it properly through the XML.
 .. _option-sdf_iterations:
 
 :at:`sdf_iterations`: :at-val:`int, "10"`
-   Number of iterations used for Signed Distance Field collisions (per initial point).
+   Maximum number of local surface-polish iterations per surviving contact candidate in Signed Distance Field
+   collisions (capped internally at 3; setting ``0`` skips polishing and emits raw surface-seeded contacts).
 
 .. _option-sdf_initpoints:
 
 :at:`sdf_initpoints`: :at-val:`int, "40"`
-   Number of starting points used for finding contacts with Signed Distance Field collisions.
+   Deprecated and ignored by the unified Signed Distance Field narrowphase (retained for backwards compatibility); SDF
+   collision pairs emit up to ``mjMAXCONPAIR`` contacts.
 
 .. youtube:: H9qG9Zf2W44
    :align: right
@@ -609,7 +611,8 @@ from its default.
 .. _option-flag-frictionloss:
 
 :at:`frictionloss`: :at-val:`[disable, enable], "enable"`
-   This flag disables all standard computations related to friction loss constraints.
+   This flag disables all standard computations related to friction loss constraints, including
+   :ref:`capstan friction<CCapstan>` on spatial tendons.
 
 .. _option-flag-limit:
 
@@ -829,9 +832,7 @@ from its default.
    metre-scale models with millimetre-thick flexes: its detection band and convergence speed are fixed at 3 mm and
    0.05 m/s, and its rest standoff is capped at 1 mm for ``dim >= 2`` flexes while pairs involving a 1D flex use the
    flex's physical radius.
-   Contact is passive under this flag whatever :ref:`passive<flex-contact-passive>` says, since the flag replaces
-   the penalty form of passive contact — the same contact law with the multiplier held at zero — with the
-   augmented-Lagrangian solve, rather than returning any flex to the constraint solver. Flex contact is solved by a
+   Flex contact is solved by a
    barrier-free augmented-Lagrangian outer loop around the discrete solve: each step minimizes an incremental
    potential subject to linearized contact constraints, carried as one-sided rows of the constraint solver whose
    multipliers are updated between solves, re-linearizing contact at trial positions, and every committed position
@@ -861,8 +862,9 @@ from its default.
    `Roman arch <https://github.com/google-deepmind/mujoco/tree/main/model/arch/>`__ example model), because the dual
    matrix :math:`AR` is not built, and it solves normal forces together with friction instead of holding them fixed.
    Under the ``discrete`` integrator it uses the full metric, including coupled tendons, actuators and flexes, where the
-   default NoSlip uses an approximation. The flag has no effect if :ref:`noslip_iterations<option-noslip_iterations>` is
-   0 or the solver is PGS.
+   default NoSlip uses an approximation. It also covers :ref:`capstan friction<CCapstan>`, to which the default
+   NoSlip does not apply. The flag has no effect if :ref:`noslip_iterations<option-noslip_iterations>` is 0 or the
+   solver is PGS.
 
    With the flag set, :ref:`noslip_iterations<option-noslip_iterations>` is the maximum number of passes, each a
    warm-started solve of the full problem (1 to 5 are typical), rather than the number of PGS sweeps;
@@ -4093,7 +4095,6 @@ saving the XML:
 .. _flexcomp-contact-solimp:
 .. _flexcomp-contact-margin:
 .. _flexcomp-contact-gap:
-.. _flexcomp-contact-passive:
 .. _flexcomp-contact-adhesion:
 .. _flexcomp-contact-adhesionside:
 
@@ -4977,35 +4978,6 @@ extensions specific to flexes.
 |deformable/flex/contact attrib list|
    Same meaning as regular :ref:`geom <body-geom>` attributes.
 
-.. _flex-contact-passive:
-
-:at:`passive`: :at-val:`[true, false], "false"`
-   When enabled, contact of this flex with another flex, with itself, or with any geom (static, mocap, or moving) is
-   not added to the contact solver and is instead applied as a passive force.
-
-   Contacts with ``condim >= 3`` include isotropic lagged Coulomb sliding friction using the pair's first ``friction``
-   coefficient, integrated implicitly as viscous damping regularized below ``1e-3`` m/s from the normal penalty force
-   and slip velocity at the start of the step (skipping contacts on first impact). Pairs with ``condim`` 4 or 6 still
-   take the passive path as sliding-only (``condim`` 3), ignoring torsional and rolling friction. Mocap bodies have no
-   ``qvel``, so passive contact damping and friction see a stationary surface (matching the constraint solver). Because
-   static friction is approximated by viscous regularization, sustained tangential load produces slow creep on the
-   order of ``1 mm/s``; set ``condim="1"`` for frictionless contacts, or leave this option off when exact dry stiction
-   or torsional/rolling friction is required.
-
-   The force is a penalty on penetration depth whose stiffness is chosen as a natural frequency scaled by the minimum
-   nonzero participating effective mass (the vertex mass, the effective cage node mass scaled by the node-to-vertex
-   ratio for interpolated flexes, or the body's translational effective mass for moving geoms), so a single value is
-   appropriate across model scales and mesh resolutions; it is not user-specified. That stiffness is integrated
-   implicitly, its curvature being carried by the effective metric, and is therefore far stiffer than an explicit force
-   at the same timestep could be. It follows that the feature requires the ``discrete``
-   :ref:`integrator<option-integrator>`, with the ``CG`` or ``Newton`` :ref:`solver<option-solver>` and no
-   :ref:`noslip<option-noslip_iterations>` iterations (with :ref:`sleep<option-flag-sleep>` supported when
-   :ref:`islands<option-flag-island>` are enabled). A model requesting passive flex collisions otherwise is rejected
-   with an error.
-
-   Being a penalty force, it does not guarantee non-penetration: a thin flex moving fast enough to cross another
-   within one step will pass through it. This is an experimental feature.
-
 .. _flex-contact-adhesion:
 
 :at:`adhesion`: :at-val:`real, "0"`
@@ -5638,6 +5610,16 @@ example model <https://github.com/google-deepmind/mujoco/blob/main/test/engine/t
 :at:`frictionloss`: :at-val:`real, "0"`
    Friction loss caused by dry friction. To enable friction loss, set this attribute to a positive value.
 
+.. _tendon-spatial-tensionref:
+
+:at:`tensionref`: :at-val:`[mean, first, last], "mean"`
+   With :ref:`capstan friction<CCapstan>`, the tension of the tendon changes at each frictional bend. This attribute
+   selects the reference tension that the scalar force of the tendon sets; friction determines the tensions around it.
+   ``mean`` is the average tension over the length of the tendon, not counting turns wound on a spool, which is
+   unchanged when the path is reversed; ``first`` and ``last`` are the tensions at the start and at the end of the path.
+   The attribute has no effect without capstan friction. See panel (c) of the
+   :ref:`capstan friction figure<CCapstanFigure>`.
+
 .. _tendon-spatial-width:
 
 :at:`width`: :at-val:`real, "0.003"`
@@ -5656,6 +5638,11 @@ example model <https://github.com/google-deepmind/mujoco/blob/main/test/engine/t
    corresponding material properties. If a :at:`material` is unspecified and :at:`rgba` has the default value, limited
    tendons whose length exceeds the limit are recolored using the value of the :ref:`constraint impedance<soParameters>`
    :math:`d` to mix the default color and :ref:`rgba/constraint<visual-rgba-constraint>`.
+   With :ref:`capstan friction<CCapstan>`, such tendons are also colored by tension: each segment is mixed towards
+   :ref:`rgba/actuatorpositive<visual-rgba-actuatorpositive>` where its tension is above the
+   :ref:`reference tension<tendon-spatial-tensionref>` and towards
+   :ref:`rgba/actuatornegative<visual-rgba-actuatornegative>` where it is below, reaching the full color at a factor
+   of 2.
 
 .. _tendon-spatial-springlength:
 
@@ -5763,6 +5750,15 @@ bodies.
 :at:`site`: :at-val:`string, required`
    The name of the site that the tendon must pass through.
 
+.. _spatial-site-capstan:
+
+:at:`capstan`: :at-val:`real, "0"`
+   :ref:`Capstan friction<CCapstan>` coefficient :math:`\mu` at this site. When positive, the tensions of the tendon
+   on the two sides of the site can differ by up to a factor :math:`e^{\mu\theta}`, where :math:`\theta` is the angle
+   through which the tendon turns at the site. Not allowed on the first and last site of the path; the requirements on
+   the tendon are listed in :ref:`capstan friction<CCapstan>`. See panel (a) of the
+   :ref:`capstan friction figure<CCapstanFigure>`.
+
 
 .. _spatial-geom:
 
@@ -5811,9 +5807,11 @@ for the path, the requirements and the limitations.
       :class: only-dark
 
    The tendon snaps off the geom when an endpoint crosses the ray opposite the side site, so side sites should be placed
-   such that the endpoints do not cross this ray over the range of motion, typically near the middle of the wrapped
-   arc. Specifying a side site is often needed in practice. If the side site is inside the geom, the tendon is
-   constrained to pass through the interior of the geom.
+   such that the endpoints do not cross this ray over the range of motion, typically near the middle of the wrapped arc.
+   If the geom rotates, as a pulley on a hinge does, place the side site in a body that does not rotate with it;
+   otherwise the rotation carries the side site around the geom and the tendon flips to the other side. Specifying a
+   side site is often needed in practice. If the side site is inside the geom, the tendon is constrained to pass through
+   the interior of the geom.
 
 .. _spatial-geom-turns:
 
@@ -5840,6 +5838,16 @@ for the path, the requirements and the limitations.
    on, as in panel (a) of the :ref:`spool figure<CSpoolFigure>`. The path is the one with the nearest number of turns
    that the positions of the anchor and of the fairlead or the first idler allow, so the value only has to be accurate
    to within half a turn; 0 selects the shortest path.
+
+.. _spatial-geom-capstan:
+
+:at:`capstan`: :at-val:`real, "0"`
+   :ref:`Capstan friction<CCapstan>` coefficient :math:`\mu` on this geom (sphere, cylinder, or wrapping-chain idler).
+   When positive, the tensions of the tendon on the two sides of the geom can differ by up to a factor
+   :math:`e^{\mu\theta}`, where :math:`\theta` is the angle through which the tendon turns on the geom, 0 while the
+   tendon does not wrap it. Not allowed on a :ref:`spool<spatial-geom-turns>` drum; the requirements on the tendon are
+   listed in :ref:`capstan friction<CCapstan>`. See panel (b) of the
+   :ref:`capstan friction figure<CCapstanFigure>`.
 
 
 .. _spatial-pulley:
@@ -10410,12 +10418,16 @@ disables the rendering of the corresponding object.
 .. _visual-rgba-actuatornegative:
 
 :at:`actuatornegative`: :at-val:`real(4), "0.2 0.6 0.9 1"`
-   Actuator color for most negative value of the control.
+   Actuator color for most negative value of the control. Also the color of tendon segments whose tension is below the
+   reference tension, for tendons with :ref:`capstan friction<CCapstan>` and the default
+   :ref:`rgba<tendon-spatial-rgba>`.
 
 .. _visual-rgba-actuatorpositive:
 
 :at:`actuatorpositive`: :at-val:`real(4), "0.9 0.4 0.2 1"`
-   Actuator color for most positive value of the control.
+   Actuator color for most positive value of the control. Also the color of tendon segments whose tension is above the
+   reference tension, for tendons with :ref:`capstan friction<CCapstan>` and the default
+   :ref:`rgba<tendon-spatial-rgba>`.
 
 .. _visual-rgba-com:
 
@@ -10930,6 +10942,8 @@ if omitted.
 .. _default-tendon-solimpfriction:
 
 .. _default-tendon-frictionloss:
+
+.. _default-tendon-tensionref:
 
 .. _default-tendon-springlength:
 

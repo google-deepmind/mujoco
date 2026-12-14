@@ -1329,7 +1329,6 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
     ReadAttr(cont, "margin", 1, &dflex.margin, text);
     ReadAttr(cont, "gap", 1, &dflex.gap, text);
     MapValue(cont, "selfcollide", &dflex.selfcollide, flexself_map, 5);
-    if (MapValue(cont, "passive", &n, bool_map, 2)) { dflex.passive = (n == 1); }
     ReadAttrInt(cont, "activelayers", &dflex.activelayers);
     ReadAttr(cont, "adhesion", 1, &dflex.adhesion, text);
     MapValue(cont, "adhesionside", &dflex.adhesionside, adhesionside_map, adhesionside_sz);
@@ -2395,6 +2394,7 @@ void mjXReader::Tendon(XMLElement* section) {
       if (type == "site") {
         ReadAttrTxt(sub, "site", text, true);
         wrap = mjs_wrapSite(tendon, text.c_str());
+        ReadAttr(sub, "capstan", 1, &wrap->capstan, text);
       }
 
       else if (type == "geom") {
@@ -2402,6 +2402,7 @@ void mjXReader::Tendon(XMLElement* section) {
         if (!ReadAttrTxt(sub, "sidesite", text1)) { text1.clear(); }
         wrap = mjs_wrapGeom(tendon, text.c_str(), text1.c_str());
         ReadAttr(sub, "turns", 1, &wrap->turns, text);
+        ReadAttr(sub, "capstan", 1, &wrap->capstan, text);
       }
 
       else if (type == "pulley") {

@@ -58,8 +58,11 @@ prepare_linux() {
     echo "Preparing Linux..."
     sudo apt-get update
     local extra_pkgs=()
-    if apt-cache show libclang-rt-18-dev >/dev/null 2>&1; then
-        extra_pkgs+=(libclang-rt-18-dev)
+    if [[ "${CMAKE_ARGS:-} ${CC:-}" =~ clang-([0-9]+) ]]; then
+        local rt_pkg="libclang-rt-${BASH_REMATCH[1]}-dev"
+        if apt-cache show "${rt_pkg}" >/dev/null 2>&1; then
+            extra_pkgs+=("${rt_pkg}")
+        fi
     fi
     sudo apt-get install -y \
         libgl1-mesa-dev \

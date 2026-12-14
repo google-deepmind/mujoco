@@ -5790,5 +5790,284 @@ TEST_F(MujocoTest, FreeJointLimitedWarnsUnlessInherited) {
           1);
 }
 
+TEST_F(MujocoTest, CapstanCompileErrors) {
+  auto make_xml = [](const char* ten_attrs, const char* path,
+                     const char* extra_body = "", const char* act = "") {
+    return std::string(R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint name="j" type="slide" axis="0 0 1"/>
+          <geom size=".05"/>
+          <site name="s0" pos="-1 0 0"/>
+        </body>
+        <site name="peg" pos="0 0 1"/>
+        <site name="s1" pos="1 0 0"/>
+        <site name="s2" pos="2 0 0"/>)") +
+           extra_body + R"(
+      </worldbody>
+      <tendon>
+        <spatial name="rope" )" +
+           ten_attrs + ">" + path + R"(
+        </spatial>
+      </tendon>)" +
+           act + "</mujoco>";
+  };
+  auto expect_err = [](const std::string& xml, const char* substr) {
+    char error[1024] = "";
+    EXPECT_THAT(LoadModelFromString(xml.c_str(), error, sizeof(error)).get(),
+                IsNull())
+        << substr;
+    EXPECT_THAT(error, HasSubstr(substr));
+  };
+
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0"/><site site="peg" capstan="-0.1"/><site site="s1"/>)"),
+      "capstan");
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0" capstan="0.2"/><site site="peg"/><site site="s1"/>)"),
+      "endpoints");
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0"/><site site="peg"/><site site="s1" capstan="0.2"/>)"),
+      "endpoints");
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0"/><site site="peg" capstan="0.3"/><site site="s1"/>)"
+          R"(<pulley divisor="2"/><site site="s1"/><site site="s2"/>)"),
+      "pulley");
+  expect_err(
+      make_xml(
+          R"(limited="true" range="0 3")",
+          R"(<site site="s0"/><site site="peg" capstan="0.3"/><site site="s1"/>)"),
+      "tendon 'rope' (id = 0): capstan friction requires nonzero stiffness or "
+      "a tendon-transmission actuator (limit-only tendons are not supported)");
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="s0"/><site site="peg" capstan="1e11"/><site site="s1"/>)"),
+      "capstan must be in [0,");
+
+  // spool wrap with capstan rejected
+  expect_err(
+      make_xml(
+          R"(stiffness="10")",
+          R"(<site site="a"/><geom geom="cyl" turns="2" capstan="0.2"/><site site="s1"/>)",
+          R"(<body pos="-2 0 0"><joint type="hinge" axis="0 0 1"/>)"
+          R"(<geom name="cyl" type="cylinder" size="0.05 0.1"/>)"
+          R"(<site name="a" pos="0.05 0 0"/></body>)"),
+      "spool");
+
+  // 8 mixed geom+site frictional bends allowed; 9 rejected
+  auto make_mixed_xml = [](int ngeoms, int nsites) {
+    std::string body = R"(<site name="s0"/>)", path = R"(<site site="s0"/>)";
+    for (int k = 0; k < ngeoms; k++) {
+      std::string g = "g" + std::to_string(k), p = "p" + std::to_string(k);
+      body += "<geom name=\"" + g + "\" size=\"0.05\" pos=\"" +
+              std::to_string(0.2 * (k + 1)) + " 0 0\"/>";
+      body += "<site name=\"" + p + "\" pos=\"" +
+              std::to_string(0.2 * (k + 1) + 0.1) + " 0 0\"/>";
+      path += "<geom geom=\"" + g + "\" capstan=\"0.1\"/>";
+      path +=
+          "<site site=\"" + p + (k < nsites ? "\" capstan=\"0.1\"/>" : "\"/>");
+    }
+    return "<mujoco><worldbody>" + body +
+           R"(<site name="se" pos="2 0 0"/></worldbody><tendon><spatial stiffness="10">)" +
+           path + R"(<site site="se"/></spatial></tendon></mujoco>)";
+  };
+  char err[1024] = "";
+  MjModelPtr m8 =
+      LoadModelFromString(make_mixed_xml(4, 4).c_str(), err, sizeof(err));
+  ASSERT_THAT(m8.get(), NotNull()) << err;
+  EXPECT_EQ(m8->ncap, 8);
+  expect_err(make_mixed_xml(5, 4), "at most 8 frictional bends");
+
+  // capstan == mjMAXVAL compiles and round-trips through MJB
+  std::string at_max = make_xml(
+      R"(stiffness="10")",
+      R"(<site site="s0"/><site site="peg" capstan="1e10"/><site site="s1"/>)");
+  MjModelPtr mmax = LoadModelFromString(at_max.c_str(), err, sizeof(err));
+  ASSERT_THAT(mmax.get(), NotNull()) << err;
+  std::vector<char> buf(mj_sizeModel(mmax.get()));
+  mj_saveModel(mmax.get(), nullptr, buf.data(), buf.size());
+  MjModelPtr mload(mj_loadModelBuffer(buf.data(), buf.size()));
+  ASSERT_THAT(mload.get(), NotNull());
+  EXPECT_EQ(mload->wrap_capstan[1], static_cast<mjtNum>(1e10));
+
+  // mjSpec errors: NaN, Inf, > FLT_MAX, invalid tensionref, fixed tendon
+  mjSpec* s = mj_parseXMLString(at_max.c_str(), nullptr, err, sizeof(err));
+  ASSERT_THAT(s, NotNull()) << err;
+  mjsTendon* ten = mjs_asTendon(mjs_firstElement(s, mjOBJ_TENDON));
+  mjsWrap* w1 = mjs_getWrap(ten, 1);
+  for (double bad : {std::numeric_limits<double>::quiet_NaN(),
+                     std::numeric_limits<double>::infinity(), 1e40}) {
+    w1->capstan = bad;
+    EXPECT_THAT(mj_compile(s, nullptr), IsNull());
+    EXPECT_THAT(mjs_getError(s), HasSubstr("capstan"));
+  }
+  w1->capstan = 0.2;
+  ten->tensionref = static_cast<mjtTendonRef>(3);
+  EXPECT_THAT(mj_compile(s, nullptr), IsNull());
+  EXPECT_THAT(mjs_getError(s), HasSubstr("tensionref"));
+  ten->tensionref = mjTENREF_MEAN;
+  mjsTendon* tf = mjs_addTendon(s, nullptr);
+  tf->stiffness[0] = 10;
+  mjs_wrapJoint(tf, "j", 1.0)->capstan = 0.2;
+  EXPECT_THAT(mj_compile(s, nullptr), IsNull());
+  EXPECT_THAT(mjs_getError(s), HasSubstr("capstan"));
+  mj_deleteSpec(s);
+
+  // valid tension sources: actuator only, stiffnesspoly only, or capstan=0
+  static constexpr char kValidXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="0 0 1"/>
+        <geom size=".05"/>
+        <site name="s0" pos="-1 0 0"/>
+      </body>
+      <site name="peg" pos="0 0 1"/>
+      <site name="s1" pos="1 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="act_only">
+        <site site="s0"/>
+        <site site="peg" capstan="0.3"/>
+        <site site="s1"/>
+      </spatial>
+      <spatial stiffness="0 5 0">
+        <site site="s0"/>
+        <site site="peg" capstan="0.3"/>
+        <site site="s1"/>
+      </spatial>
+      <spatial>
+        <site site="s0"/>
+        <site site="peg" capstan="0"/>
+        <site site="s1"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="act_only"/>
+    </actuator>
+  </mujoco>)";
+  MjModelPtr mv = LoadModelFromString(kValidXml, err, sizeof(err));
+  ASSERT_THAT(mv.get(), NotNull()) << err;
+  EXPECT_EQ(mv->ncap, 2);
+}
+
+TEST_F(MujocoTest, CapstanXmlAndSpecRoundTrip) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <tendon tensionref="first"/>
+      <default class="last_ref">
+        <tendon tensionref="last"/>
+      </default>
+    </default>
+    <worldbody>
+      <body pos="-0.6 0 0">
+        <joint type="hinge" axis="0 1 0"/>
+        <geom name="spool" type="cylinder" size="0.1 0.1" euler="90 0 0"/>
+        <site name="anchor" pos="0 0 0.1"/>
+      </body>
+      <geom name="idler0" type="cylinder" pos="-0.2 0 0.25" size="0.08 0.1"
+            euler="90 0 0"/>
+      <site name="side0" pos="-0.2 0 0.4"/>
+      <geom name="idler1" type="cylinder" pos="0.2 0 0.25" size="0.08 0.1"
+            euler="90 0 0"/>
+      <site name="side1" pos="0.2 0 0.4"/>
+      <site name="mid" pos="0.5 0 0"/>
+      <geom name="sph" type="sphere" pos="0.8 0 0.2" size="0.08"/>
+      <site name="sph_side" pos="0.8 0 0.35"/>
+      <site name="end" pos="1.1 0 0"/>
+    </worldbody>
+    <tendon>
+      <spatial name="t_first" stiffness="50">
+        <site site="anchor"/>
+        <geom geom="spool" turns="1"/>
+        <geom geom="idler0" sidesite="side0" capstan="0.35"/>
+        <geom geom="idler1" sidesite="side1" capstan="0.25"/>
+        <site site="mid" capstan="0.15"/>
+        <geom geom="sph" sidesite="sph_side" capstan="0.45"/>
+        <site site="end"/>
+      </spatial>
+      <spatial class="last_ref" stiffness="50">
+        <site site="anchor"/>
+        <site site="mid" capstan="0.6"/>
+        <site site="end"/>
+      </spatial>
+      <spatial tensionref="mean" stiffness="50">
+        <site site="anchor"/>
+        <site site="mid" capstan="0.2"/>
+        <site site="end"/>
+      </spatial>
+    </tendon>
+  </mujoco>)";
+
+  char error[1024] = "";
+  const mjtNum tol = MjTol(1e-12, 1e-6);
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error, sizeof(error));
+  ASSERT_THAT(spec, NotNull()) << error;
+  MjModelPtr m1(mj_compile(spec, nullptr));
+  ASSERT_THAT(m1.get(), NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(m1->ncap, 6);
+  EXPECT_EQ(m1->tendon_tensionref[0], mjTENREF_FIRST);
+  EXPECT_EQ(m1->tendon_tensionref[1], mjTENREF_LAST);
+  EXPECT_EQ(m1->tendon_tensionref[2], mjTENREF_MEAN);
+  EXPECT_EQ(m1->wrap_type[1], mjWRAP_SPOOL);
+  EXPECT_EQ(m1->wrap_capstan[1], 0);
+  EXPECT_NEAR(m1->wrap_capstan[2], 0.35, tol);
+  EXPECT_NEAR(m1->wrap_capstan[4], 0.15, tol);
+  EXPECT_NEAR(m1->wrap_capstan[5], 0.45, tol);
+
+  // XML round trip
+  std::string saved(8192, '\0');
+  EXPECT_EQ(
+      mj_saveXMLString(spec, saved.data(), saved.size(), error, sizeof(error)),
+      0)
+      << error;
+  MjModelPtr m2 = LoadModelFromString(saved.c_str(), error, sizeof(error));
+  ASSERT_THAT(m2.get(), NotNull()) << error;
+  EXPECT_EQ(m2->ncap, m1->ncap);
+  EXPECT_EQ(m2->nJtenslip, m1->nJtenslip);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_EQ(m2->tendon_tensionref[i], m1->tendon_tensionref[i]);
+  }
+  for (int i = 0; i < m1->nwrap; i++) {
+    EXPECT_NEAR(m2->wrap_capstan[i], m1->wrap_capstan[i], tol);
+  }
+
+  // spec copy, mutate, recompile, copyBack (both geom and site wraps)
+  mjSpec* copy = mj_copySpec(spec);
+  ASSERT_THAT(copy, NotNull());
+  mjsTendon* ten = mjs_asTendon(mjs_findElement(copy, mjOBJ_TENDON, "t_first"));
+  ASSERT_THAT(ten, NotNull());
+  ten->tensionref = mjTENREF_LAST;
+  mjs_getWrap(ten, 2)->capstan = 0.6;
+  mjs_getWrap(ten, 4)->capstan = 0.75;
+  MjModelPtr m3(mj_compile(copy, nullptr));
+  ASSERT_THAT(m3.get(), NotNull()) << mjs_getError(copy);
+  EXPECT_EQ(m3->tendon_tensionref[0], mjTENREF_LAST);
+  EXPECT_NEAR(m3->wrap_capstan[2], 0.6, tol);
+  EXPECT_NEAR(m3->wrap_capstan[4], 0.75, tol);
+
+  m3->tendon_tensionref[0] = mjTENREF_MEAN;
+  m3->wrap_capstan[2] = 0.2;
+  m3->wrap_capstan[4] = 0.25;
+  EXPECT_EQ(mj_copyBack(copy, m3.get()), 1);
+  EXPECT_EQ(ten->tensionref, mjTENREF_MEAN);
+  EXPECT_NEAR(mjs_getWrap(ten, 2)->capstan, 0.2, tol);
+  EXPECT_NEAR(mjs_getWrap(ten, 4)->capstan, 0.25, tol);
+
+  mj_deleteSpec(copy);
+  mj_deleteSpec(spec);
+}
+
 }  // namespace
 }  // namespace mujoco

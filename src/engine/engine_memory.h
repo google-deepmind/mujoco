@@ -64,7 +64,7 @@ MJAPI mjtNum* mj_stackAllocNum(mjData* d, size_t size);
 MJAPI int* mj_stackAllocInt(mjData* d, size_t size);
 
 // free bytes between the arena and the stack
-size_t mj_stackBytesAvailable(const mjData* d);
+MJAPI size_t mj_stackBytesAvailable(const mjData* d);
 
 // stack bytes one allocation of the given size and alignment takes, at most
 MJAPI size_t mj_stackBytes(size_t bytes, size_t alignment);

@@ -33,8 +33,8 @@ MJAPI void mjv_connector(mjvGeom* geom, int type, mjtNum width,
                          const mjtNum from[3], const mjtNum to[3]);
 
 // initialize given fields when not NULL, set the rest to their default values
-MJAPI void mjv_initGeom(mjvGeom* geom, int type, const mjtNum* size,
-                        const mjtNum* pos, const mjtNum* mat, const float* rgba);
+MJAPI void mjv_initGeom(mjvGeom* geom, int type, const mjtNum size[3],
+                        const mjtNum pos[3], const mjtNum mat[9], const float rgba[4]);
 
 // update entire scene
 MJAPI void mjv_updateScene(const mjModel* m, mjData* d, const mjvOption* opt,
@@ -76,6 +76,68 @@ MJAPI int mjv_spool(const mjModel* m, const mjData* d, int i, int adr, mjtNum* p
 
 // convert HSV to RGB
 MJAPI void mjv_hsv2rgb(float *RGB, float H, float S, float V);
+
+// compute rbound for mjvGeom
+float mjv_rbound(const mjvGeom* geom);
+
+// tensions T[0..capnum] of capstan tendon i, one per stretch between frictional bends: the
+// reference tension plus the weighted friction forces; return 0 if no capstan row is active
+static inline int mjv_capstanTensions(const mjModel* m, const mjData* d, int i,
+                                      mjtNum T[mjMAXCAPBEND+1]) {
+  int capnum = m->tendon_capnum[i], capadr = m->tendon_capadr[i], active = 0;
+  if (!capnum || !d->nf) {
+    return 0;
+  }
+  mjtNum tref = d->ten_tref[i], cap_f[mjMAXCAPBEND] = {0};
+  if (!(tref > 0)) {
+    return 0;
+  }
+  for (int r=d->ne; r < d->ne + d->nf; r++) {
+    int c = d->efc_id[r] - capadr;
+    if (d->efc_type[r] == mjCNSTR_FRICTION_CAPSTAN && c >= 0 && c < capnum) {
+      cap_f[c] = d->efc_force[r];
+      active = 1;
+    }
+  }
+  if (!active) {
+    return 0;
+  }
+  const mjtNum* w = d->cap_weight + capadr;
+  for (int g=0; g <= capnum; g++) {
+    mjtNum tg = tref;
+    for (int b=0; b < capnum; b++) {
+      tg += (b < g ? 1 - w[b] : -w[b]) * cap_f[b];
+    }
+    T[g] = tg > (mjtNum)mjMINVAL ? tg : (mjtNum)mjMINVAL;
+  }
+  return 1;
+}
+
+// advance the cursor (w, p, grp) over the wrap objects of tendon i up to path segment j;
+// g0, g1 index the tensions at the two ends of the segment (they differ on a frictional arc)
+static inline void mjv_capstanWrapGroup(const mjModel* m, const mjData* d, int i, int j,
+                                        int* w_ptr, int* p_ptr, int* grp_ptr,
+                                        int* g0, int* g1) {
+  int adr = m->tendon_adr[i], wend = adr + m->tendon_num[i];
+  int pend = d->ten_wrapadr[i] + d->ten_wrapnum[i], capnum = m->tendon_capnum[i];
+  int w = *w_ptr, p = *p_ptr, grp = *grp_ptr, gprev = grp;
+  while (w < wend && p <= j) {
+    int type = m->wrap_type[w];
+    int isgeom = type != mjWRAP_PULLEY && type != mjWRAP_SITE;
+    int wrapped = isgeom && p < pend && d->wrap_obj[p] == m->wrap_objid[w];
+    int step = type != mjWRAP_SPOOL && w > adr && w < wend - 1 &&
+               m->wrap_capstan[w] > 0 && grp < capnum;
+    gprev = wrapped ? grp : grp + step;
+    grp += step;
+    p += wrapped ? 2 : (isgeom ? 0 : 1);
+    w++;
+  }
+  *w_ptr = w;
+  *p_ptr = p;
+  *grp_ptr = grp;
+  *g0 = (p == j + 2) ? gprev : grp;
+  *g1 = grp;
+}
 
 #ifdef __cplusplus
 }

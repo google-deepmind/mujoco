@@ -468,6 +468,7 @@
                 <attribute name="solreffriction" type="array" array_type="float" array_size="2"/>
                 <attribute name="solimpfriction" type="array" array_type="float" array_size="5"/>
                 <attribute name="frictionloss" type="float"/>
+                <attribute name="tensionref" type="keyword" valid_values="mean first last" default="mean"/>
                 <attribute name="springlength" type="array" array_type="float" array_size="2"/>
                 <attribute name="springyield" type="float"/>
                 <attribute name="width" type="float"/>
@@ -893,6 +894,7 @@
             <attribute name="solreffriction" type="array" array_type="float" array_size="2"/>
             <attribute name="solimpfriction" type="array" array_type="float" array_size="5"/>
             <attribute name="frictionloss" type="float"/>
+            <attribute name="tensionref" type="keyword" valid_values="mean first last" default="mean"/>
             <attribute name="springlength" type="array" array_type="float" array_size="2"/>
             <attribute name="springyield" type="float"/>
             <attribute name="width" type="float"/>
@@ -1544,7 +1546,6 @@
                     <attribute name="gap" type="float"/>
                     <attribute name="selfcollide" type="keyword" valid_values="none narrow bvh sap auto" default="auto"/>
                     <attribute name="activelayers" type="int" default="1"/>
-                    <attribute name="passive" type="keyword" valid_values="false true"/>
                     <attribute name="adhesion" type="float"/>
                     <attribute name="adhesionside" type="keyword" valid_values="both pos neg"/>
                   </attributes>
@@ -1770,7 +1771,6 @@
                 <attribute name="gap" type="float"/>
                 <attribute name="selfcollide" type="keyword" valid_values="none narrow bvh sap auto" default="auto"/>
                 <attribute name="activelayers" type="int" default="1"/>
-                <attribute name="passive" type="keyword" valid_values="false true"/>
                 <attribute name="adhesion" type="float"/>
                 <attribute name="adhesionside" type="keyword" valid_values="both pos neg"/>
               </attributes>
@@ -1837,7 +1837,6 @@
                 <attribute name="gap" type="float"/>
                 <attribute name="selfcollide" type="keyword" valid_values="none narrow bvh sap auto" default="auto"/>
                 <attribute name="activelayers" type="int" default="1"/>
-                <attribute name="passive" type="keyword" valid_values="false true"/>
                 <attribute name="adhesion" type="float"/>
                 <attribute name="adhesionside" type="keyword" valid_values="both pos neg"/>
               </attributes>
@@ -1932,6 +1931,7 @@
             <attribute name="solreffriction" type="array" array_type="float" array_size="2" default="0.02 1"/>
             <attribute name="solimpfriction" type="array" array_type="float" array_size="5" default="0.9 0.95 0.001 0.5 2"/>
             <attribute name="frictionloss" type="float"/>
+            <attribute name="tensionref" type="keyword" valid_values="mean first last" default="mean"/>
             <attribute name="springlength" type="array" array_type="float" array_size="2" default="-1 -1"/>
             <attribute name="springyield" type="float"/>
             <attribute name="width" type="float" default="0.003"/>
@@ -1947,6 +1947,7 @@
             <element name="site" repeated="true">
               <attributes>
                 <attribute name="site" type="reference" reference_namespace="site" required="true"/>
+                <attribute name="capstan" type="float"/>
               </attributes>
             </element>
             <element name="geom" repeated="true">
@@ -1954,6 +1955,7 @@
                 <attribute name="geom" type="reference" reference_namespace="geom" required="true"/>
                 <attribute name="sidesite" type="reference" reference_namespace="site"/>
                 <attribute name="turns" type="float"/>
+                <attribute name="capstan" type="float"/>
               </attributes>
             </element>
             <element name="pulley" repeated="true">

@@ -8028,6 +8028,15 @@ void mjCTendon::Compile(void) {
     throw mjCError(this, "tendon '%s' (id = %d) must have positive width", name.c_str(), id);
   }
 
+  // check tensionref enum range
+  if (tensionref < mjTENREF_MEAN || tensionref > mjTENREF_LAST) {
+    throw mjCError(this,
+                   "tendon '%s' (id = %d): invalid tensionref value %d",
+                   name.c_str(),
+                   id,
+                   tensionref);
+  }
+
   // compile objects in path
   ResolveReferences(model);
   ApplyGauge();
@@ -8035,6 +8044,68 @@ void mjCTendon::Compile(void) {
   if (armature < 0) {
     throw mjCError(this,
                    "tendon '%s' (id = %d): tendon armature cannot be negative",
+                   name.c_str(),
+                   id);
+  }
+
+  // check capstan attributes
+  int  ncap_bends = 0;
+  bool has_pulley = false;
+  for (int i = 0; i < sz; i++) {
+    const mjCWrap* w = path[i];
+    if (w->Type() == mjWRAP_PULLEY) { has_pulley = true; }
+    if (!std::isfinite(w->capstan) || w->capstan < 0 || w->capstan > mjMAXVAL) {
+      char msg[512];
+      mju::sprintf_arr(msg,
+                       "tendon '%s' (id = %d): capstan must be in [0, %g] (pos %d)",
+                       name.c_str(),
+                       id,
+                       (double)mjMAXVAL,
+                       i);
+      throw mjCError(this, "%s", msg);
+    }
+    if (w->capstan > 0) {
+      if (!spatial) {
+        throw mjCError(this,
+                       "tendon '%s' (id = %d): capstan is only supported on spatial tendons",
+                       name.c_str(),
+                       id);
+      }
+      if (w->Type() == mjWRAP_SPOOL) {
+        throw mjCError(this,
+                       "tendon '%s' (id = %d): capstan is not supported on spool wraps (pos %d)",
+                       name.c_str(),
+                       id,
+                       i);
+      }
+      if (w->Type() != mjWRAP_SITE && w->Type() != mjWRAP_SPHERE && w->Type() != mjWRAP_CYLINDER) {
+        throw mjCError(
+            this,
+            "tendon '%s' (id = %d): capstan is only supported on site and geom wraps (pos %d)",
+            name.c_str(),
+            id,
+            i);
+      }
+      if (i == 0 || i == sz - 1) {
+        throw mjCError(this,
+                       "tendon '%s' (id = %d): capstan cannot be set on path endpoints (pos %d)",
+                       name.c_str(),
+                       id,
+                       i);
+      }
+      ncap_bends++;
+      if (ncap_bends > mjMAXCAPBEND) {
+        throw mjCError(this,
+                       "tendon '%s' (id = %d): at most %d frictional bends supported per tendon",
+                       name.c_str(),
+                       id,
+                       mjMAXCAPBEND);
+      }
+    }
+  }
+  if (ncap_bends > 0 && has_pulley) {
+    throw mjCError(this,
+                   "tendon '%s' (id = %d): pulley is not supported with capstan friction",
                    name.c_str(),
                    id);
   }
@@ -8220,11 +8291,12 @@ mjCWrap::mjCWrap(mjCModel* _model, mjCTendon* _tendon) {
   tendon = _tendon;
 
   // clear variables
-  spec.type  = mjWRAP_NONE;
-  spec.turns = mjNAN;
-  obj        = nullptr;
-  sideid     = -1;
-  prm        = 0;
+  spec.type    = mjWRAP_NONE;
+  spec.turns   = mjNAN;
+  spec.capstan = 0;
+  obj          = nullptr;
+  sideid       = -1;
+  prm          = 0;
   sidesite.clear();
 
   // point to local

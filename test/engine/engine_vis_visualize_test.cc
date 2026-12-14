@@ -2046,5 +2046,80 @@ TEST_F(MjvSceneTest, SelectSkipsUnbonedCloserSkin) {
 
   FreeSceneObjects();
 }
+
+TEST_F(MjvSceneTest, CapstanVisualAfterFwdPosition) {
+  MjModelPtr m = LoadModelFromString(R"(<mujoco><option integrator="discrete"/>
+  <worldbody><flexcomp name="f" type="grid" dim="2" count="2 2 1"
+  spacing=".1 .1 1" radius=".01" mass=".05" pos="0 0 2"/><site name="a"
+  pos="-1 0 0"/><site name="b" pos="0 0 1"/><body pos="1 0 0"><joint
+  type="slide"/><geom size=".1"/><site name="c"/></body></worldbody><tendon>
+  <spatial stiffness="10" springlength="0 1"><site site="a"/><site site="b"
+  capstan=".5"/><site site="c"/></spatial></tendon></mujoco>)");
+  MjDataPtr d = MakeData(m);
+  InitSceneObjects(m.get());
+  auto vis = [&] {
+    mjv_updateScene(m.get(), d.get(), &opt_, &pert_, &cam_, mjCAT_ALL, &scn_);
+  };
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  mj_flex(m.get(), d.get());
+  mj_tendon(m.get(), d.get());
+  vis();
+  mj_resetData(m.get(), d.get());
+  mj_fwdPosition(m.get(), d.get());
+  vis();
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->ten_tref[0], 0);
+  mj_fwdPosition(m.get(), d.get());
+  vis();
+  m->opt.enableflags |= mjENBL_IPC;
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->ten_tref[0], 0);
+  vis();
+  FreeSceneObjects();
+}
+
+TEST_F(MjvSceneTest, CapstanTendonTensionColor) {
+  constexpr char kXml[] = R"(<mujoco><worldbody><site name="a" pos="-1 0 0"/>
+  <site name="b" pos="0 0 1"/><body pos="1 0 0"><joint type="slide"
+  axis="1 0 0"/><geom size=".1"/><site name="c"/></body></worldbody><tendon>
+  <spatial stiffness="100" springlength="0 2"><site site="a"/><site site="b"
+  capstan=".5"/><site site="c"/></spatial></tendon></mujoco>)";
+  char err[256];
+  MjModelPtr m = LoadModelFromString(kXml, err, sizeof(err));
+  ASSERT_THAT(m.get(), NotNull()) << err;
+  MjDataPtr d = MakeData(m);
+  d->qvel[0] = 1;
+  mj_forward(m.get(), d.get());
+  InitSceneObjects(m.get());
+  mjv_defaultOption(&opt_);
+  mjv_updateScene(m.get(), d.get(), &opt_, &pert_, &cam_, mjCAT_ALL, &scn_);
+  auto check = [](const float* g, const float* tgt) {
+    float a = (g[0] - 0.5f) / (tgt[0] - 0.5f);
+    EXPECT_TRUE(a > 0.1f && a <= 1.0f) << a;
+    for (int k = 0; k < 3; ++k)
+      EXPECT_NEAR(g[k], (1 - a) * 0.5f + a * tgt[k], 1e-5f);
+  };
+  const float *lo = nullptr, *hi = nullptr;
+  for (int i = 0; i < scn_.ngeom; ++i)
+    if (scn_.geoms[i].objtype == mjOBJ_TENDON)
+      (lo ? hi : lo) = scn_.geoms[i].rgba;
+  ASSERT_TRUE(lo && hi);
+  check(lo, m->vis.rgba.actuatornegative);
+  check(hi, m->vis.rgba.actuatorpositive);
+  m->tendon_rgba[0] = 0.2f;
+  mjv_updateScene(m.get(), d.get(), &opt_, &pert_, &cam_, mjCAT_ALL, &scn_);
+  int ntendon_geom = 0;
+  for (int i = 0; i < scn_.ngeom; ++i) {
+    if (scn_.geoms[i].objtype == mjOBJ_TENDON) {
+      ++ntendon_geom;
+      for (int k = 0; k < 3; ++k) {
+        EXPECT_FLOAT_EQ(scn_.geoms[i].rgba[k], m->tendon_rgba[k]);
+      }
+    }
+  }
+  EXPECT_EQ(ntendon_geom, 2);
+  FreeSceneObjects();
+}
 }  // namespace
 }  // namespace mujoco
