@@ -3895,6 +3895,44 @@ TEST_F(MujocoTest, AttachWorldAndSelfReferences) {
   mj_deleteSpec(child);
 }
 
+// keyframes without a name are not given the prefix and suffix as their name
+TEST_F(MujocoTest, AttachUnnamedKeyframes) {
+  static constexpr char xml_child[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="body">
+        <joint type="slide"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <keyframe>
+      <key qpos="1"/>
+      <key qpos="2"/>
+      <key name="named" qpos="3"/>
+    </keyframe>
+  </mujoco>)";
+
+  std::array<char, 1000> er;
+  mjSpec* child = mj_parseXMLString(xml_child, 0, er.data(), er.size());
+  ASSERT_THAT(child, NotNull()) << er.data();
+  mjSpec* parent = mj_makeSpec();
+  mjsFrame* frame = mjs_addFrame(mjs_findBody(parent, "world"), nullptr);
+  ASSERT_THAT(mjs_attach(frame->element, child->element, "p-", "-s"), NotNull())
+      << mjs_getError(parent);
+
+  mjModel* model = mj_compile(parent, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(parent);
+  ASSERT_EQ(model->nkey, 3);
+  EXPECT_THAT(AsVector(model->key_qpos, 3), ElementsAre(1, 2, 3));
+  EXPECT_STREQ(mj_id2name(model, mjOBJ_KEY, 0), nullptr);
+  EXPECT_STREQ(mj_id2name(model, mjOBJ_KEY, 1), nullptr);
+  EXPECT_STREQ(mj_id2name(model, mjOBJ_KEY, 2), "p-named-s");
+
+  mj_deleteModel(model);
+  mj_deleteSpec(parent);
+  mj_deleteSpec(child);
+}
+
 // deleting a body deletes the skins, flexes and tuples which reference it, and
 // a replicated body is referenced by replicated skins
 TEST_F(MujocoTest, DeleteAndReplicateSkinFlexTuple) {

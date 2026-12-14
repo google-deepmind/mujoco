@@ -5087,7 +5087,9 @@ void mjCModel::StoreKeyframes(mjCModel* dest) {
         copy.name = PendingKeyName();
         CopyState(info.name, copy.name);
       }
-      dest->AddPendingKey(prefix + key->name + suffix, copy);
+      // an unnamed keyframe stays unnamed, like other elements
+      std::string name = key->name.empty() ? "" : prefix + key->name + suffix;
+      dest->AddPendingKey(name, copy);
     } else if (dest && this != dest) {
       // a pending keyframe which is kept last is not copied, another model takes it as it is
       if (!warned) {
