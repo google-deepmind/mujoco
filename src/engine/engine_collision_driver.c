@@ -3626,6 +3626,494 @@ static int addPairContacts(const mjModel* m, mjData* d, const mjPreContact* prec
 }
 
 
+#ifdef mjUSESINGLE
+static const mjtNum kAnalyticFlexDedupEps = 1e-5f;
+static const mjtNum kMinFlexDedupPosTol = 1e-5f;
+#else
+static const mjtNum kAnalyticFlexDedupEps = 1e-10;
+static const mjtNum kMinFlexDedupPosTol = 1e-9;
+#endif
+static const mjtNum kFlexDedupNormalCos = (mjtNum)0.99;
+// spherical vertex caps tolerate slightly larger GJK/EPA tangent wobble at sharp collider apices
+static const mjtNum kFlexDedupVertNormalCos = (mjtNum)0.9;
+
+typedef enum {
+  mjFLEXFEAT_VERT = 0,
+  mjFLEXFEAT_BOXROD,
+  mjFLEXFEAT_EDGE,
+  mjFLEXFEAT_FACE,
+  mjFLEXFEAT_INTERIOR,
+} mjtFlexFeatKind;
+
+typedef struct {
+  int kind;
+  int v[4];     // sorted local vertex ids of active feature (all element verts if INTERIOR)
+  int sv[4];    // sorted local vertex ids of the full element for order-invariant tie-breaks
+  mjtNum len;   // characteristic feature length for witness proximity matching
+} mjFlexFeat;
+
+typedef struct {
+  uint64_t hash;
+  int slot;
+  int next;
+  int e0;
+  int e1;
+  int sub_g;
+  mjtNum dist;
+  mjtNum pos[3];
+  mjtNum cmp_n[3];
+  mjtNum q0[3];
+  mjtNum q1[3];
+  mjFlexFeat f0;
+  mjFlexFeat f1;
+} mjFlexDedupEntry;
+
+
+// insertion-sort n <= 4 vertex indices ascending
+static inline void sortVerts4(int v[4], int n) {
+  for (int i = 1; i < n; i++) {
+    int key = v[i], j = i - 1;
+    while (j >= 0 && v[j] > key) {
+      v[j + 1] = v[j];
+      j--;
+    }
+    v[j + 1] = key;
+  }
+  for (int i = n; i < 4; i++) {
+    v[i] = -1;
+  }
+}
+
+
+// classify a reconstructed flex witness point q into its canonical topological feature
+static void classifyFlexFeature(const mjModel* m, const mjData* d, int f, int e,
+                                int is_boxrod, mjtNum rod_half, const mjtNum q[3],
+                                mjtNum eps, mjFlexFeat* out) {
+  int dim = m->flex_dim[f];
+  int vertadr = m->flex_vertadr[f];
+  const mjtNum* vert = d->flexvert_xpos + 3 * vertadr;
+  int vid[4];
+  mjtNum w[4];
+  int nw = mj_elemVertWeight(m, d, f, e, -1, q, vid, w);
+
+  int cnt = 0;
+  for (int k = 0; k < nw; k++) {
+    int lv = vid[k] - vertadr;
+    out->sv[k] = lv;
+    if (w[k] > eps) {
+      out->v[cnt++] = lv;
+    }
+  }
+  sortVerts4(out->sv, nw);
+  sortVerts4(out->v, cnt);
+
+  if (cnt == 1) {
+    if (is_boxrod) {
+      out->kind = mjFLEXFEAT_BOXROD;
+      mjtNum seg = mju_dist3(vert + 3 * out->sv[0], vert + 3 * out->sv[1]);
+      out->len = mjMAX(seg, 2 * rod_half);
+    } else {
+      out->kind = mjFLEXFEAT_VERT;
+      out->len = 0;
+    }
+  } else if (cnt == 2 && dim >= 2) {
+    out->kind = mjFLEXFEAT_EDGE;
+    out->len = mju_dist3(vert + 3 * out->v[0], vert + 3 * out->v[1]);
+  } else if (cnt == 3 && dim == 3) {
+    out->kind = mjFLEXFEAT_FACE;
+    mjtNum d01 = mju_dist3(vert + 3 * out->v[0], vert + 3 * out->v[1]);
+    mjtNum d12 = mju_dist3(vert + 3 * out->v[1], vert + 3 * out->v[2]);
+    mjtNum d20 = mju_dist3(vert + 3 * out->v[2], vert + 3 * out->v[0]);
+    out->len = mjMAX(d01, mjMAX(d12, d20));
+  } else {
+    out->kind = mjFLEXFEAT_INTERIOR;
+    for (int k = 0; k < 4; k++) {
+      out->v[k] = out->sv[k];
+    }
+    out->len = 0;
+  }
+}
+
+
+// lexicographic comparison of two 4-element integer arrays
+static inline int cmpInt4(const int a[4], const int b[4]) {
+  for (int k = 0; k < 4; k++) {
+    if (a[k] != b[k]) {
+      return a[k] < b[k] ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+
+// lexicographic comparison of canonical topological flex features
+static inline int flexFeatCompare(const mjFlexFeat* a, const mjFlexFeat* b) {
+  if (a->kind != b->kind) {
+    return a->kind < b->kind ? -1 : 1;
+  }
+  return cmpInt4(a->v, b->v);
+}
+
+
+// hash a canonical topological feature into running 64-bit state
+static inline uint64_t flexFeatHash(uint64_t h, const mjFlexFeat* f) {
+  h ^= (uint64_t)(uint32_t)f->kind + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  for (int k = 0; k < 4; k++) {
+    h ^= (uint64_t)(uint32_t)f->v[k] + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  }
+  return h;
+}
+
+
+// return 1 if witnesses match within scaled tolerance for non-vertex shared features
+static inline int flexFeatPosMatch(const mjFlexFeat* a, const mjtNum qa[3],
+                                   const mjFlexFeat* b, const mjtNum qb[3], mjtNum eps) {
+  if (a->kind == mjFLEXFEAT_VERT || a->kind == mjFLEXFEAT_INTERIOR) {
+    return 1;
+  }
+  mjtNum tol = mjMAX(eps * mjMAX(a->len, b->len), kMinFlexDedupPosTol);
+  mjtNum dx = qa[0] - qb[0], dy = qa[1] - qb[1], dz = qa[2] - qb[2];
+  return dx*dx + dy*dy + dz*dz <= tol*tol;
+}
+
+
+// return 1 if 2D flex vs cylinder/ellipsoid pair needs deferred normal fixing
+static inline int needsFlexFixNormal(const mjModel* m, int g, int f) {
+  return m->flex_dim[f] == 2 &&
+         (m->geom_type[g] == mjGEOM_CYLINDER || m->geom_type[g] == mjGEOM_ELLIPSOID);
+}
+
+
+// extract grouping key (geom, flex0, flex1) for a geom-elem or elem-elem pair
+static inline void flexPairKey(const mjcPair* p, int* g, int* f0, int* f1) {
+  int is_ee = (p->type == mjCPAIR_ELEM_ELEM);
+  *g = is_ee ? -1 : p->geom_elem.g;
+  *f0 = is_ee ? p->elem_elem.f1 : p->geom_elem.f;
+  *f1 = is_ee ? p->elem_elem.f2 : -1;
+}
+
+
+// compare emitting flex collision pair indices by (type, geom, flex0, flex1, index)
+static inline int flexPairIndexCompare(const int* i1, const int* i2, void* context) {
+  const mjcPair* pairs = (const mjcPair*)context;
+  const mjcPair* p1 = pairs + *i1;
+  const mjcPair* p2 = pairs + *i2;
+  if (p1->type != p2->type) {
+    return p1->type < p2->type ? -1 : 1;
+  }
+  int g1, f10, f11, g2, f20, f21;
+  flexPairKey(p1, &g1, &f10, &f11);
+  flexPairKey(p2, &g2, &f20, &f21);
+  if (g1 != g2) {
+    return g1 < g2 ? -1 : 1;
+  }
+  if (f10 != f20) {
+    return f10 < f20 ? -1 : 1;
+  }
+  if (f11 != f21) {
+    return f11 < f21 ? -1 : 1;
+  }
+  return (*i1 < *i2) ? -1 : (*i1 > *i2);
+}
+
+mjSORT(flexPairIndexSort, int, flexPairIndexCompare);
+
+
+// deduplicate equivalent precontacts emitted across adjacent flex elements
+static void dedupFlexPreContacts(const mjModel* m, mjData* d, mjContactArg* arg) {
+  // gather emitting flex pairs so split filter groups or interleaved flex ids deduplicate together
+  int nemit = 0;
+  int total_flex_con = 0;
+  for (int k = 0; k < arg->npair; k++) {
+    int type = arg->pairbuffer[k].type;
+    if ((type == mjCPAIR_GEOM_ELEM || type == mjCPAIR_ELEM_ELEM) && arg->nconbuffer[k] > 0) {
+      nemit++;
+      total_flex_con += arg->nconbuffer[k];
+    }
+  }
+  if (nemit == 0) {
+    return;
+  }
+
+  // low stack skips dedup (diverges from Warp), emitting mjWARN_CONTACTFULL below instead of aborting
+  size_t order_bytes = mj_stackFrameBytes() +
+                       mj_stackBytes((size_t)nemit * sizeof(int), _Alignof(int));
+  if (mj_stackBytesAvailable(d) < order_bytes) {
+    goto fix_all_normals;
+  }
+  mj_markStack(d);
+  int* order = mjSTACKALLOC(d, nemit, int);
+  int nidx = 0;
+  int sorted = 1;
+  for (int k = 0; k < arg->npair; k++) {
+    int type = arg->pairbuffer[k].type;
+    if ((type == mjCPAIR_GEOM_ELEM || type == mjCPAIR_ELEM_ELEM) && arg->nconbuffer[k] > 0) {
+      if (nidx > 0 && sorted &&
+          flexPairIndexCompare(order + nidx - 1, &k, arg->pairbuffer) > 0) {
+        sorted = 0;
+      }
+      order[nidx++] = k;
+    }
+  }
+  if (!sorted) {
+    // keep arg->pairbuffer untouched because filterPreContacts requires contiguous increasing groups
+    if (mj_stackBytesAvailable(d) < order_bytes) {
+      mj_freeStack(d);
+      goto fix_all_normals;
+    }
+    mj_markStack(d);
+    int* sortbuf = mjSTACKALLOC(d, nemit, int);
+    flexPairIndexSort(order, sortbuf, nemit, arg->pairbuffer);
+    mj_freeStack(d);
+  }
+
+  int warned = 0;
+  int start = 0;
+  while (start < nemit) {
+    const mjcPair* p0 = arg->pairbuffer + order[start];
+    int is_elem_elem = (p0->type == mjCPAIR_ELEM_ELEM);
+    int g, fl0, fl1;
+    flexPairKey(p0, &g, &fl0, &fl1);
+    int end = start;
+    int run_ncon = 0;
+    while (end < nemit) {
+      const mjcPair* pe = arg->pairbuffer + order[end];
+      int ge, fe0, fe1;
+      flexPairKey(pe, &ge, &fe0, &fe1);
+      if (pe->type != p0->type || ge != g || fe0 != fl0 || fe1 != fl1) {
+        break;
+      }
+      run_ncon += arg->nconbuffer[order[end]];
+      end++;
+    }
+    int fix_normal = !is_elem_elem && !mjDISABLED(mjDSBL_NATIVECCD) &&
+                     needsFlexFixNormal(m, g, fl0);
+    if (end - start <= 1) {
+      goto apply_fix_normal;
+    }
+
+    int analytic;
+    if (is_elem_elem) {
+      analytic = (m->flex_dim[fl0] == 1 && m->flex_dim[fl1] == 1);
+    } else {
+      int type = m->geom_type[g];
+      analytic = (m->flex_dim[fl0] <= 2) &&
+                 (type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE || type == mjGEOM_BOX);
+    }
+    mjtNum rod_size0[2] = {0, 0}, rod_size1[2] = {0, 0};
+    int has_boxrod0 = analytic && m->flex_dim[fl0] == 1 && mj_rodBoxSize(m, fl0, rod_size0);
+    int has_boxrod1 = is_elem_elem && analytic && m->flex_dim[fl1] == 1 &&
+                      mj_rodBoxSize(m, fl1, rod_size1);
+    // GJK/EPA witnesses on curved surfaces converge tangentially as sqrt(ccd_tolerance)
+    mjtNum eps = analytic ? kAnalyticFlexDedupEps
+                          : mjMIN((mjtNum)1e-2, 2 * mju_sqrt(m->opt.ccd_tolerance));
+
+    size_t nbucket = 16;
+    while (nbucket < 2 * (size_t)run_ncon) {
+      nbucket <<= 1;
+    }
+    size_t run_bytes = mj_stackFrameBytes() +
+                       mj_stackBytes(nbucket * sizeof(int), _Alignof(int)) +
+                       mj_stackBytes((size_t)run_ncon * sizeof(mjFlexDedupEntry),
+                                     _Alignof(mjFlexDedupEntry)) +
+                       mj_stackBytes((size_t)run_ncon * sizeof(mjtByte), _Alignof(mjtByte));
+    // low stack skips dedup (diverges from Warp) instead of aborting
+    if (nbucket > ((size_t)1 << 30) || mj_stackBytesAvailable(d) < run_bytes) {
+      if (!warned) {
+        mj_warning(d, mjWARN_CONTACTFULL, run_ncon);
+        warned = 1;
+      }
+      goto apply_fix_normal;
+    }
+
+    mj_markStack(d);
+    int* head = mjSTACKALLOC(d, (int)nbucket, int);
+    mjFlexDedupEntry* entries = mjSTACKALLOC(d, run_ncon, mjFlexDedupEntry);
+    mjtByte* keep = mjSTACKALLOC(d, run_ncon, mjtByte);
+    memset(head, -1, sizeof(int) * nbucket);
+    memset(keep, 1, run_ncon);
+
+    int nentry = 0;
+    int dropped = 0;
+    int slot = 0;
+    for (int oi = start; oi < end; oi++) {
+      int k = order[oi];
+      int nc = arg->nconbuffer[k];
+      const mjcPair* pk = arg->pairbuffer + k;
+      int e0 = is_elem_elem ? pk->elem_elem.e1 : pk->geom_elem.e;
+      int e1 = is_elem_elem ? pk->elem_elem.e2 : -1;
+      int sub_g = is_elem_elem ? -1 : pk->geom_elem.sub_g;
+      mjtNum bp[3], bm[9], bs[3];
+      int box0 = has_boxrod0 && mj_rodBoxElem(m, d, fl0, e0, bp, bm, bs);
+      int box1 = has_boxrod1 && mj_rodBoxElem(m, d, fl1, e1, bp, bm, bs);
+      mjtNum r0 = box0 ? 0 : m->flex_radius[fl0];
+      mjtNum r1 = is_elem_elem ? (box1 ? 0 : m->flex_radius[fl1]) : 0;
+      const mjPreContact* precon = arg->conbuffer + pk->conpos;
+
+      for (int c = 0; c < nc; c++, slot++) {
+        mjFlexDedupEntry cur;
+        cur.slot = slot;
+        cur.next = -1;
+        cur.e0 = e0;
+        cur.e1 = e1;
+        cur.sub_g = sub_g;
+        cur.dist = precon[c].dist;
+        mju_copy3(cur.pos, precon[c].pos);
+        mju_copy3(cur.cmp_n, precon[c].normal);
+
+        if (!is_elem_elem) {
+          mju_addScl3(cur.q0, cur.pos, cur.cmp_n, r0 + (mjtNum)0.5 * cur.dist);
+          classifyFlexFeature(m, d, fl0, e0, box0, rod_size0[0], cur.q0, eps, &cur.f0);
+          if (cur.f0.kind == mjFLEXFEAT_INTERIOR) {
+            continue;
+          }
+          cur.hash = flexFeatHash(0, &cur.f0);
+        } else {
+          mju_addScl3(cur.q0, cur.pos, cur.cmp_n, -(r0 + (mjtNum)0.5 * cur.dist));
+          mju_addScl3(cur.q1, cur.pos, cur.cmp_n, r1 + (mjtNum)0.5 * cur.dist);
+          classifyFlexFeature(m, d, fl0, e0, box0, rod_size0[0], cur.q0, eps, &cur.f0);
+          classifyFlexFeature(m, d, fl1, e1, box1, rod_size1[0], cur.q1, eps, &cur.f1);
+          if (cur.f0.kind == mjFLEXFEAT_INTERIOR && cur.f1.kind == mjFLEXFEAT_INTERIOR) {
+            continue;
+          }
+          // canonicalize self-collision feature order so (e1, e2) matches (e2, e1)
+          if (fl0 == fl1 && flexFeatCompare(&cur.f1, &cur.f0) < 0) {
+            mjFlexFeat tf = cur.f0;
+            cur.f0 = cur.f1;
+            cur.f1 = tf;
+            mjtNum tq[3];
+            mju_copy3(tq, cur.q0);
+            mju_copy3(cur.q0, cur.q1);
+            mju_copy3(cur.q1, tq);
+            mju_scl3(cur.cmp_n, cur.cmp_n, -1);
+          }
+          cur.hash = flexFeatHash(flexFeatHash(0, &cur.f0), &cur.f1);
+        }
+
+        int bucket = (int)(cur.hash & (uint64_t)(nbucket - 1));
+        cur.next = head[bucket];
+        head[bucket] = nentry;
+        entries[nentry++] = cur;
+      }
+    }
+
+    // sphere/capsule normals are arbitrary when the centerline coincides with the flex element
+    int sphere_cap = !is_elem_elem && analytic && !has_boxrod0 &&
+                     (m->geom_type[g] == mjGEOM_SPHERE || m->geom_type[g] == mjGEOM_CAPSULE);
+    mjtNum degen_dist = sphere_cap
+                            ? kMinFlexDedupPosTol - m->geom_size[3*g] - m->flex_radius[fl0]
+                            : 0;
+
+    // single-pass all-pairs dominance is order-invariant (matches Warp); a dominated entry can
+    // still suppress a third neighbor outside the survivor's equivalence cone
+    for (int i = 0; i < nentry; i++) {
+      const mjFlexDedupEntry* a = entries + i;
+      int pure_vert = a->f0.kind == mjFLEXFEAT_VERT &&
+                      (!is_elem_elem || a->f1.kind == mjFLEXFEAT_VERT);
+      // widen the vertex normal cone only for non-analytic CCD contacts where apex normals wobble
+      mjtNum min_cos = (pure_vert && !analytic) ? kFlexDedupVertNormalCos : kFlexDedupNormalCos;
+      int bucket = (int)(a->hash & (uint64_t)(nbucket - 1));
+      for (int bi = head[bucket]; bi >= 0; bi = entries[bi].next) {
+        if (bi == i) {
+          continue;
+        }
+        const mjFlexDedupEntry* ent = entries + bi;
+        if (ent->hash != a->hash) {
+          continue;
+        }
+        if (!is_elem_elem) {
+          if (ent->e0 == a->e0 && ent->sub_g == a->sub_g) {
+            continue;
+          }
+        } else if ((ent->e0 == a->e0 && ent->e1 == a->e1) ||
+                   (fl0 == fl1 && ent->e0 == a->e1 && ent->e1 == a->e0)) {
+          continue;
+        }
+        if (ent->dist > a->dist) {
+          continue;
+        }
+        if (flexFeatCompare(&ent->f0, &a->f0) != 0 ||
+            (is_elem_elem && flexFeatCompare(&ent->f1, &a->f1) != 0)) {
+          continue;
+        }
+        // require aligned contact normals (n_a' * n_b above threshold; wider on spherical vertices)
+        if (!(sphere_cap && ent->dist <= degen_dist && a->dist <= degen_dist) &&
+            mju_dot3(ent->cmp_n, a->cmp_n) <= min_cos) {
+          continue;
+        }
+        if (!flexFeatPosMatch(&ent->f0, ent->q0, &a->f0, a->q0, eps) ||
+            (is_elem_elem && !flexFeatPosMatch(&ent->f1, ent->q1, &a->f1, a->q1, eps))) {
+          continue;
+        }
+        int cmp = (ent->dist < a->dist) ? -1 : cmpInt4(ent->f0.sv, a->f0.sv);
+        if (!cmp && is_elem_elem) cmp = cmpInt4(ent->f1.sv, a->f1.sv);
+        for (int k = 0; !cmp && k < 3; k++) {
+          if (ent->pos[k] != a->pos[k]) cmp = ent->pos[k] < a->pos[k] ? -1 : 1;
+        }
+        for (int k = 0; !cmp && k < 3; k++) {
+          if (ent->cmp_n[k] != a->cmp_n[k]) cmp = ent->cmp_n[k] < a->cmp_n[k] ? -1 : 1;
+        }
+        if (cmp < 0 || (cmp == 0 && ent->slot < a->slot)) {
+          keep[a->slot] = 0;
+          dropped = 1;
+          break;
+        }
+      }
+    }
+
+    if (dropped) {
+      slot = 0;
+      for (int oi = start; oi < end; oi++) {
+        int k = order[oi];
+        int conpos = arg->pairbuffer[k].conpos;
+        int new_ncon = 0;
+        for (int c = 0; c < arg->nconbuffer[k]; c++, slot++) {
+          if (keep[slot]) {
+            if (new_ncon != c) {
+              arg->conbuffer[conpos + new_ncon] = arg->conbuffer[conpos + c];
+            }
+            new_ncon++;
+          }
+        }
+        arg->nconbuffer[k] = new_ncon;
+      }
+    }
+
+    mj_freeStack(d);
+
+  apply_fix_normal:
+    if (fix_normal) {
+      for (int oi = start; oi < end; oi++) {
+        int k = order[oi];
+        const mjcPair* pk = arg->pairbuffer + k;
+        for (int c = 0; c < arg->nconbuffer[k]; c++) {
+          mjc_fixNormal(m, d, arg->conbuffer + pk->conpos + c, g, -1);
+        }
+      }
+    }
+    start = end;
+  }
+
+  mj_freeStack(d);
+  return;
+
+fix_all_normals:
+  mj_warning(d, mjWARN_CONTACTFULL, total_flex_con);
+  // still apply deferred cylinder/ellipsoid normal adjustment when low stack bypasses dedup
+  if (!mjDISABLED(mjDSBL_NATIVECCD)) {
+    for (int k = 0; k < arg->npair; k++) {
+      const mjcPair* pk = arg->pairbuffer + k;
+      if (pk->type == mjCPAIR_GEOM_ELEM && arg->nconbuffer[k] > 0 &&
+          needsFlexFixNormal(m, pk->geom_elem.g, pk->geom_elem.f)) {
+        for (int c = 0; c < arg->nconbuffer[k]; c++) {
+          mjc_fixNormal(m, d, arg->conbuffer + pk->conpos + c, pk->geom_elem.g, -1);
+        }
+      }
+    }
+  }
+}
+
+
 // filter precontacts across a group of collision pairs down to mjMAXCONPAIR
 // the pairs of a group are contiguous, the first one is at start
 // removes unselected precontacts in-place, resets group to -1, and updates nconbuffer
@@ -3802,6 +4290,11 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
     arg.sdfbuffer = has_sdf ? mj_stackAllocByte(d, sdf_size * nactive, sizeof(mjtNum)) : NULL;
     mju_dispatch(m, d, collisionTask, &arg, nchunk);
     mj_freeStack(d);
+  }
+
+  // deduplicate equivalent shared-feature contacts across adjacent flex elements
+  if (m->nflex > 0) {
+    dedupFlexPreContacts(m, d, &arg);
   }
 
   // filter contact groups and compute total unclamped contact demand

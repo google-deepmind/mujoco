@@ -117,6 +117,10 @@ Compiler
 
 Deformables
 ^^^^^^^^^^^
+- Deduplicated equivalent post-narrowphase flex contacts across adjacent elements (vertices, box-rod endpoints, edges,
+  and 3D faces with aligned normals and matching witnesses, including stacked coplanar 2D cloths) in MuJoCo and MuJoCo
+  Warp. Removing duplicate contacts softens flex contacts toward their configured ``solref`` / ``solimp``, so models
+  with tightly tuned contact ``solref`` may need revisiting.
 - Added experimental adhesive contact support for :ref:`flexes<deformable-flex>` under
   :ref:`IPC<option-flag-ipc>` (``<flag ipc="enable"/>``) via the new :ref:`adhesion<flex-contact-adhesion>` (peak
   adhesive stress in :math:`\text{N/m}^2`, ``mjModel.flex_adhesion``) and

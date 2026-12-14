@@ -1363,8 +1363,8 @@ int mj_flexVertWeights(const mjModel* m, int f, int v, int* node, mjtNum* weight
 // compute element vertices and weights for given contact point, return #vertices
 //   weights are the barycentric coordinates of the point on the element closest to the contact
 //   if v is one of the element vertices, reduce element to fragment
-static int mj_elemVertWeight(const mjModel* m, const mjData* d, int f, int e, int v,
-                             const mjtNum point[3], int* vertid, mjtNum* weight) {
+int mj_elemVertWeight(const mjModel* m, const mjData* d, int f, int e, int v,
+                      const mjtNum point[3], int* vertid, mjtNum* weight) {
   // get flex info
   int dim = m->flex_dim[f];
   const int* edata = m->flex_elem + m->flex_elemdataadr[f] + e*(dim+1);

@@ -1189,8 +1189,9 @@ TEST_F(MjCollisionTest, ReducibleFlexContactLimitIsPerGeom) {
     // every vertex touches the plane, mjMAXCONPAIR contacts are kept
     EXPECT_EQ(bvh.nplane, mjMAXCONPAIR) << attrib;
 
-    // the spheres have more contacts, each sphere at most mjMAXCONPAIR
-    EXPECT_GT(bvh.ncon - bvh.nplane, mjMAXCONPAIR) << attrib;
+    // each of the 16 spheres touches a single shared vertex (deduplicated to
+    // 1 contact per sphere)
+    EXPECT_EQ(bvh.ncon - bvh.nplane, 16) << attrib;
     EXPECT_LE(bvh.maxsphere, mjMAXCONPAIR) << attrib;
 
     // same contacts without midphase
@@ -4947,24 +4948,20 @@ TEST_F(MjCollisionTest, Flex2DBoxInteriorEdgeSeparatingCores) {
     d->qpos[7 + 2] = delta;  // z of the first vertex
     d->qpos[7 + 3] = delta;  // x of the second vertex
     mj_forward(m.get(), d.get());
-    ASSERT_EQ(d->ncon, 2) << "delta " << delta;
-    for (int c = 0; c < 2; ++c) {
-      EXPECT_NEAR(d->contact[c].dist, -0.001, 2 * touch + tol)
-          << "delta " << delta;
-    }
+    ASSERT_EQ(d->ncon, 1) << "delta " << delta;
+    EXPECT_NEAR(d->contact[0].dist, -0.001, 2 * touch + tol)
+        << "delta " << delta;
 
     // inside the tolerance, the contact is along the edge axis; in single
     // precision the range is a few ulps wide and i = 4 may be outside of it
     if (i == 4 && !single) {
       const mjtNum axis = mju_sqrt(0.5);
-      for (int c = 0; c < 2; ++c) {
-        EXPECT_NEAR(d->contact[c].frame[0], axis, tol);
-        EXPECT_NEAR(d->contact[c].frame[1], 0, tol);
-        EXPECT_NEAR(d->contact[c].frame[2], axis, tol);
-        EXPECT_NEAR(d->contact[c].pos[0], 1 - 0.0005 * axis, tol);
-        EXPECT_NEAR(d->contact[c].pos[1], 0, tol);
-        EXPECT_NEAR(d->contact[c].pos[2], 1 - 0.0005 * axis, tol);
-      }
+      EXPECT_NEAR(d->contact[0].frame[0], axis, tol);
+      EXPECT_NEAR(d->contact[0].frame[1], 0, tol);
+      EXPECT_NEAR(d->contact[0].frame[2], axis, tol);
+      EXPECT_NEAR(d->contact[0].pos[0], 1 - 0.0005 * axis, tol);
+      EXPECT_NEAR(d->contact[0].pos[1], 0, tol);
+      EXPECT_NEAR(d->contact[0].pos[2], 1 - 0.0005 * axis, tol);
     }
   }
 }
@@ -5689,5 +5686,676 @@ TEST_F(MjCollisionTest, SphereCollapsedFlexTriangle) {
   }
 }
 
+bool RunFlexFwdPos(const std::string& xml, MjModelPtr* m, MjDataPtr* d) {
+  char error[1024];
+  *m = LoadModelFromString(xml, error, sizeof(error));
+  EXPECT_THAT(m->get(), NotNull()) << error;
+  if (!*m) {
+    return false;
+  }
+  *d = MakeData(*m);
+  mj_fwdPosition(m->get(), d->get());
+  return true;
+}
+
+TEST_F(MjCollisionTest, FlexDedupSharedVertex) {
+  // 1D rod, 2D cloth, and 3D two-tet mesh with a geom centered directly over an
+  // interior/shared vertex (including deep penetration dist < -2*flex_radius).
+  const std::string rod_xml = R"(
+      <flexcomp name="f" type="direct" dim="1"
+                point="-.1 0 0  0 0 0  .1 0 0" element="0 1  1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>)";
+  const std::string grid_xml = R"(
+      <flexcomp name="f" count="3 3 1" spacing=".1 .1 .1">
+        <contact selfcollide="none"/>
+      </flexcomp>)";
+  const std::string pyramid_xml = R"(
+      <flexcomp name="f" type="direct"
+                point="-.1 -.1 .02  .1 -.1 .02  .1 .1 .02  -.1 .1 .02  0 0 -.005"
+                element="0 1 4  1 2 4  2 3 4  3 0 4">
+        <contact selfcollide="none"/>
+      </flexcomp>)";
+  const std::string tet_xml = R"(
+      <flexcomp name="f" type="direct" dim="3"
+                point="0 0 0  .1 0 .05  -.1 0 .05  0 .1 .05  0 -.1 .05"
+                element="0 1 3 4  0 2 4 3">
+        <contact selfcollide="none"/>
+      </flexcomp>)";
+  struct Case {
+    const char* name;
+    const char* geom;
+    const std::string& flex;
+    bool check_deep;
+  };
+  const std::vector<Case> cases = {
+      {"1d_sphere", R"(<geom size=".03" pos="0 0 -.025"/>)", rod_xml, false},
+      {"2d_sphere", R"(<geom size=".03" pos="0 0 -.025"/>)", grid_xml, false},
+      {"2d_box", R"(<geom type="box" size=".03 .03 .03" pos="0 0 -.035"/>)",
+       pyramid_xml, false},
+      {"2d_capsule",
+       R"(<geom type="capsule" size=".02 .03" pos="0 0 -.025"
+            quat="0.7071068 0 0.7071068 0"/>)",
+       pyramid_xml, false},
+      {"2d_ellipsoid",
+       R"(<geom type="ellipsoid" size=".03 .03 .03" pos="0 0 -.025"/>)",
+       grid_xml, false},
+      {"3d_sphere", R"(<geom size=".03" pos="0 0 -.025"/>)", tet_xml, false},
+      {"1d_sphere_deep", R"(<geom size=".03" pos="0 0 -.01"/>)", rod_xml, true},
+      {"2d_sphere_deep", R"(<geom size=".03" pos="0 0 -.01"/>)", grid_xml,
+       true},
+  };
+
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    std::string xml = std::string(R"(
+  <mujoco>
+    <worldbody>
+      )") + c.geom + c.flex +
+                      R"(
+    </worldbody>
+  </mujoco>)";
+    MjModelPtr m;
+    MjDataPtr d;
+    ASSERT_TRUE(RunFlexFwdPos(xml, &m, &d));
+    EXPECT_EQ(d->ncon, 1);
+    if (c.check_deep) {
+      ASSERT_EQ(d->ncon, 1);
+      EXPECT_LT(d->contact[0].dist, -2 * m->flex_radius[0]);
+    }
+  }
+}
+
+TEST_F(MjCollisionTest, FlexDedupSharedEdgeAndFace) {
+  // 2D two-triangle quad: sphere directly under the shared diagonal edge
+  constexpr char xml_edge[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom size=".03" pos="0 0 -.025"/>
+      <flexcomp name="f" type="direct"
+                point="-.1 -.1 0  .1 -.1 0  .1 .1 0  -.1 .1 0"
+                element="0 1 2  0 2 3">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m_edge;
+  MjDataPtr d_edge;
+  ASSERT_TRUE(RunFlexFwdPos(xml_edge, &m_edge, &d_edge));
+  EXPECT_EQ(d_edge->ncon, 1);
+
+  // 3D two tets sharing face (0, 1, 2) in the z=0 plane with a small sphere
+  // centered squarely on the shared face: opposite outward normals (+z and -z,
+  // n_0' * n_1 < -0.99) are both retained to preserve symmetry.
+  constexpr char xml_face[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom size=".01" pos=".033 .033 0"/>
+      <flexcomp name="f" type="direct" dim="3" radius=".001"
+                point="0 0 0  .1 0 0  0 .1 0  .033 .033 .1  .033 .033 -.1"
+                element="0 1 2 3  0 2 1 4">
+        <contact selfcollide="none" activelayers="2"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m_face;
+  MjDataPtr d_face;
+  ASSERT_TRUE(RunFlexFwdPos(xml_face, &m_face, &d_face));
+  ASSERT_EQ(d_face->ncon, 2);
+  EXPECT_LT(mju_dot3(d_face->contact[0].frame, d_face->contact[1].frame),
+            -0.99);
+}
+
+TEST_F(MjCollisionTest, FlexDedupMultiBodyPinned) {
+  // 2D flex with two triangles sharing vertex 1; vertex 0 is pinned to body b1
+  // which has a colliding geom, and vertex 2 is pinned to body b2. Excluding
+  // the triangle pinned to b1 leaves the sibling triangle's contact against
+  // b1's geom intact after post-narrowphase deduplication.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="b1">
+        <freejoint/>
+        <geom size=".04" pos=".1 0 -.035"/>
+      </body>
+      <body name="b2">
+        <freejoint/>
+        <geom size=".01" pos="1 1 1"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="f" body="b1 world b2 world"
+            vertex="0 0 0  .1 0 0  .2 0 0  .1 .1 0"
+            element="0 1 3  1 2 3"/>
+    </deformable>
+  </mujoco>)";
+  MjModelPtr m;
+  MjDataPtr d;
+  ASSERT_TRUE(RunFlexFwdPos(xml, &m, &d));
+  EXPECT_EQ(d->ncon, 1);
+}
+
+TEST_F(MjCollisionTest, FlexDedupBoxSectionRods) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <geom name="table" type="box" size="0.5 0.5 0.02" pos="0 0 -0.028"/>
+      <flexcomp name="rod" count="3 1 1" spacing="0.1 0.1 0.1" dim="1"
+                mass="0.1">
+        <contact selfcollide="none"/>
+        <elasticity young="1e6" damping="0.01" section="box"
+                    sectionsize="0.01 0.01"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  // Straight flat rod: coincident corners at the middle vertex deduplicate (8
+  // -> 6).
+  MjModelPtr m;
+  MjDataPtr d_flat;
+  ASSERT_TRUE(RunFlexFwdPos(xml, &m, &d_flat));
+  EXPECT_EQ(d_flat->ncon, 6);
+
+  // Bent V-ridge: tilted segment end-face corners are distinct and both
+  // segments stay active.
+  MjDataPtr d_bent = MakeData(m);
+  d_bent->qpos[2] += 0.04;
+  d_bent->qpos[8] += 0.04;
+  mj_fwdPosition(m.get(), d_bent.get());
+  EXPECT_EQ(d_bent->ncon, 4);
+  EXPECT_NE(d_bent->contact[0].elem[1],
+            d_bent->contact[d_bent->ncon - 1].elem[1]);
+
+  // Twisted rod: rotated second segment keeps its distinct end-face corners.
+  MjDataPtr d_twist = MakeData(m);
+  int twist_jnt = -1;
+  for (int j = 0; j < m->njnt; j++) {
+    if (m->jnt_type[j] == mjJNT_HINGE) {
+      twist_jnt = j;
+    }
+  }
+  ASSERT_GE(twist_jnt, 0);
+  d_twist->qpos[m->jnt_qposadr[twist_jnt]] = 0.5;
+  mj_fwdPosition(m.get(), d_twist.get());
+  bool has_e0 = false, has_e1 = false;
+  for (int i = 0; i < d_twist->ncon; i++) {
+    has_e0 |= (d_twist->contact[i].elem[1] == 0);
+    has_e1 |= (d_twist->contact[i].elem[1] == 1);
+  }
+  EXPECT_TRUE(has_e0);
+  EXPECT_TRUE(has_e1);
+}
+
+TEST_F(MjCollisionTest, FlexDedupCrossFlexSharedBodies) {
+  for (const char* anchor : {"handle", "world"}) {
+    SCOPED_TRACE(anchor);
+    std::string xml = std::string(R"(
+  <mujoco>
+    <worldbody>
+      <body name="handle">
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+      </body>
+      <body name="a1">
+        <freejoint/>
+        <inertial pos="0.1 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="a2">
+        <freejoint/>
+        <inertial pos="0.05 0.1 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="a3">
+        <freejoint/>
+        <inertial pos="0.2 0.05 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b1">
+        <freejoint/>
+        <inertial pos="0.1 0 0.005" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="b2">
+        <freejoint/>
+        <inertial pos="0.15 -0.1 0.005" mass="0.1"
+                  diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="fa" radius="0.01" body=")") +
+                      anchor + R"( a1 a2 a3"
+            vertex="0 0 0  0.1 0 0  0.05 0.1 0  0.2 0.05 0"
+            element="0 1 2  1 3 2"/>
+      <flex name="fb" radius="0.01" body=")" +
+                      anchor + R"( b1 b2"
+            vertex="0 0 0.05  0.1 0 0.005  0.15 -0.1 0.005"
+            element="0 1 2"/>
+    </deformable>
+  </mujoco>)";
+    MjModelPtr m;
+    MjDataPtr d;
+    ASSERT_TRUE(RunFlexFwdPos(xml, &m, &d));
+    EXPECT_EQ(d->ncon, 1);
+  }
+}
+
+TEST_F(MjCollisionTest, FlexDedup3DSharedFaceExcludedOwner) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="probe">
+        <geom size="0.01" pos="0.033 0.033 0.005"/>
+      </body>
+      <body name="v0">
+        <freejoint/>
+        <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="v1">
+        <freejoint/>
+        <inertial pos="0.1 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="v2">
+        <freejoint/>
+        <inertial pos="0 0.1 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+      <body name="v4">
+        <freejoint/>
+        <inertial pos="0.033 0.033 -0.1" mass="0.1"
+                  diaginertia="1e-4 1e-4 1e-4"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="tets" dim="3" radius="0.001" body="v0 v1 v2 probe v4"
+            vertex="0 0 0  0.1 0 0  0 0.1 0  0.033 0.033 0.1  0.033 0.033 -0.1"
+            element="0 1 2 3  0 2 1 4">
+        <contact selfcollide="none" activelayers="2"/>
+      </flex>
+    </deformable>
+  </mujoco>)";
+  MjModelPtr m;
+  MjDataPtr d;
+  ASSERT_TRUE(RunFlexFwdPos(xml, &m, &d));
+  ASSERT_EQ(d->ncon, 1);
+  EXPECT_EQ(d->contact[0].elem[1], 1);
+}
+
+TEST_F(MjCollisionTest, FlexDedupStackedCoplanarCloth) {
+  auto run_order = [](const char* elems) {
+    std::string xml = std::string(R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="bottom" type="direct"
+                point="0 0 0  0.1 0 0  0.1 0.1 0  0 0.1 0"
+                element="0 1 2  0 2 3">
+        <contact selfcollide="none"/>
+      </flexcomp>
+      <flexcomp name="top" type="direct"
+                point="0 0 0.008  0.1 0 0.008  0.1 0.1 0.008  0 0.1 0.008"
+                element=")") +
+                      elems + R"(">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+    MjModelPtr m;
+    MjDataPtr d;
+    return RunFlexFwdPos(xml, &m, &d) ? d->ncon : -1;
+  };
+  int n_fwd = run_order("0 1 2  0 2 3");
+  int n_rev = run_order("0 2 3  0 1 2");
+  EXPECT_EQ(n_fwd, n_rev);
+  EXPECT_EQ(n_fwd, 2);
+}
+
+TEST_F(MjCollisionTest, FlexDedupElementOrderInvariance) {
+  auto run_xml = [](const std::string& xml) {
+    MjModelPtr m;
+    MjDataPtr d;
+    std::vector<std::array<mjtNum, 7>> out;
+    if (!RunFlexFwdPos(xml, &m, &d)) {
+      return out;
+    }
+    for (int i = 0; i < d->ncon; i++) {
+      const mjContact& c = d->contact[i];
+      out.push_back({c.dist, c.pos[0], c.pos[1], c.pos[2], c.frame[0],
+                     c.frame[1], c.frame[2]});
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+  };
+  struct OrderCase {
+    const char* name;
+    const char* prefix;
+    const char* elems_a;
+    const char* elems_b;
+    const char* suffix;
+  };
+  const OrderCase cases[] = {
+      {"1d_rod", R"(
+  <mujoco>
+    <worldbody>
+      <geom size=".03" pos="0 0 -.025"/>
+      <flexcomp name="f" type="direct" dim="1"
+                point="-.1 0 0  0 0 0  .1 0 0" element=")",
+       "0 1  1 2", "1 2  0 1", R"(">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)"},
+      {"2d_box", R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <geom type="box" size=".5 .5 .05" pos="0 0 -.052"/>
+      <flexcomp name="f" type="direct"
+                point="0 0 0  .1 0 0  .1 .1 0  0 .1 0" element=")",
+       "0 1 2  0 2 3", "0 2 3  0 1 2", R"(">
+        <contact selfcollide="none"/>
+        <elasticity young="1e3"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)"},
+      {"2d_folded_capsule", R"(
+  <mujoco>
+    <worldbody>
+      <geom type="capsule" fromto="0 0.9 2 0 1 -1" size="1.0"/>
+      <flexcomp name="fold" type="direct" radius="0.01"
+                point="-1 0 0  1 0 0  0 -1 0  0 0 1" element=")",
+       "0 1 2  0 3 1", "0 3 1  0 1 2", R"(">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)"},
+      {"3d_tets", R"(
+  <mujoco>
+    <worldbody>
+      <geom size=".03" pos="0 0 -.025"/>
+      <flexcomp name="f" type="direct" dim="3"
+                point="0 0 0  -.1 0 .05  0 .1 .05  0 -.1 .05  .1 0 .05"
+                element=")",
+       "0 1 2 3  0 2 4 3", "0 2 4 3  0 1 2 3", R"(">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    auto a = run_xml(std::string(c.prefix) + c.elems_a + c.suffix);
+    auto b = run_xml(std::string(c.prefix) + c.elems_b + c.suffix);
+    ASSERT_FALSE(a.empty());
+    ASSERT_EQ(a.size(), b.size());
+    for (size_t i = 0; i < a.size(); i++) {
+      for (int k = 0; k < 7; k++) {
+        EXPECT_NEAR(a[i][k], b[i][k], MjTol(1e-12, 1e-5));
+      }
+    }
+  }
+}
+
+TEST_F(MjCollisionTest, FlexDedupClothOnFlatBox) {
+  // 30x30 2D cloth (900 vertices) resting on a flat box emits exactly one
+  // contact per vertex without hitting the mjMAXCONPAIR cap or duplicating
+  // contacts across shared triangles.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="box" size="0.5 0.5 0.05" pos="0 0 -0.05"/>
+      <flexcomp name="cloth" count="30 30 1" spacing="0.014 0.014 0.014"
+                radius="0.003" pos="0 0 0.002" mass="0.1">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m;
+  MjDataPtr d;
+  ASSERT_TRUE(RunFlexFwdPos(xml, &m, &d));
+  ASSERT_EQ(m->nflexvert, 900);
+  EXPECT_EQ(d->ncon, 900);
+}
+
+TEST_F(MjCollisionTest, FlexDedupSplitPairRuns) {
+  // Non-reducible flex vs heightfield splits across group = -1 (single active
+  // prism) and group >= 0 (multi-prism) when a sibling geom sorts in between.
+  constexpr char hfield_xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="0.2 0.2 0.1 0.05"
+              elevation="0 0 0  0 1 0  0 0 0"/>
+    </asset>
+    <worldbody>
+      <geom name="hf" type="hfield" hfield="hf"/>
+      <geom name="sep" size="0.02" pos="-0.05 0.05 0.265"/>
+      <flexcomp name="rod" type="direct" dim="1" radius="0.01" mass="0.1"
+                point="0.04 -0.04 0.095  0.05 -0.05 0.055  -0.05 0.05 0.25"
+                element="0 1  1 2">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m;
+  MjDataPtr d;
+  ASSERT_TRUE(RunFlexFwdPos(hfield_xml, &m, &d));
+  int hf_ncon = 0;
+  int sep_ncon = 0;
+  for (int i = 0; i < d->ncon; i++) {
+    hf_ncon += (d->contact[i].geom[0] == 0);
+    sep_ncon += (d->contact[i].geom[0] == 1);
+  }
+  EXPECT_EQ(hf_ncon, 1);
+  EXPECT_EQ(sep_ncon, 1);
+
+  // Two flexes colliding with the same geom share local element indices that
+  // interleave in pairCompare; each flex must still deduplicate to 1 contact.
+  constexpr char multiflex_xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom size="0.04" pos="0 0 -0.035" conaffinity="2"/>
+      <flexcomp name="rod0" type="direct" dim="1" mass="0.1"
+                point="-0.1 0 0.04  0 0 0  0.1 0 0.04" element="0 1  1 2">
+        <contact selfcollide="none" contype="2"/>
+      </flexcomp>
+      <flexcomp name="rod1" type="direct" dim="1" mass="0.1"
+                point="0 -0.1 0.04  0 0 0  0 0.1 0.04" element="0 1  1 2">
+        <contact selfcollide="none" contype="2"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  ASSERT_TRUE(RunFlexFwdPos(multiflex_xml, &m, &d));
+  EXPECT_EQ(d->ncon, 2);
+}
+
+TEST_F(MjCollisionTest, FlexDedupTightStackFallback) {
+  // Tight memory budgets just below dedup's peak stack must emit
+  // mjWARN_CONTACTFULL, skip flex dedup cleanly instead of aborting, and still
+  // apply deferred mjc_fixNormal on curved 2D flex contacts.
+  auto make_xml = [](const std::string& geom_xml, const std::string& size_tag) {
+    return std::string(R"(
+  <mujoco>
+    )") + size_tag +
+           R"(
+    <worldbody>)" +
+           geom_xml + R"(
+      <flexcomp name="cloth" count="30 30 1" pos="0 0 0.004">
+        <contact selfcollide="none" condim="1"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  };
+  auto run_collision = [&](const std::string& xml, bool expect_warning,
+                           MjModelPtr* m_out, MjDataPtr* d_out) {
+    char error[1024];
+    *m_out = LoadModelFromString(xml, error, sizeof(error));
+    ASSERT_THAT(m_out->get(), NotNull()) << error;
+    *d_out = MakeData(*m_out);
+    if (expect_warning) {
+      mock_warning_handler.ExpectWarnings("Too many contacts");
+    }
+    mj_kinematics(m_out->get(), d_out->get());
+    mj_comPos(m_out->get(), d_out->get());
+    mj_flex(m_out->get(), d_out->get());
+    mj_collision(m_out->get(), d_out->get());
+    if (expect_warning) {
+      testing::Mock::VerifyAndClearExpectations(&mock_warning_handler);
+    }
+  };
+
+  const std::string box_geom = R"(
+      <geom type="box" size="1 1 0.05" pos="0 0 -0.05" condim="1"/>)";
+  MjModelPtr m_full;
+  MjDataPtr d_full;
+  ASSERT_NO_FATAL_FAILURE(run_collision(
+      make_xml(box_geom, "<size memory=\"32M\"/>"), false, &m_full, &d_full));
+  ASSERT_EQ(d_full->ncon, 900);
+
+  MjModelPtr m;
+  MjDataPtr d;
+  std::string tight_mem =
+      "<size memory=\"" + std::to_string(d_full->maxuse_stack - 4096) + "\"/>";
+  ASSERT_NO_FATAL_FAILURE(
+      run_collision(make_xml(box_geom, tight_mem), true, &m, &d));
+  EXPECT_GT(d->ncon, 0);
+  EXPECT_GE(d->warning[mjWARN_CONTACTFULL].number, 1);
+  EXPECT_GT(d->warning[mjWARN_CONTACTFULL].lastinfo, d_full->ncon);
+
+  // Two small boxes inflate arg.conbuffer (pairMaxContact = mjMAXCONPAIR) above
+  // BVH traversal while keeping each box run smaller than the full cylinder
+  // run, so cylinder dedup sets maxuse_stack and takes the fixNormal fallback.
+  const std::string small_box = R"(
+      <body>
+        <geom type="box" size="0.13 0.13 0.05" pos="0 0 -0.05" condim="1"/>
+      </body>)";
+  const std::string cyl_xml = std::string(R"(
+      <geom name="cyl" type="cylinder" size="1.0 0.5" pos="0 0 -0.95"
+            euler="90 0 0" condim="1"/>)") +
+                              small_box + small_box;
+  MjModelPtr mc_full;
+  MjDataPtr dc_full;
+  ASSERT_NO_FATAL_FAILURE(run_collision(
+      make_xml(cyl_xml, "<size memory=\"32M\"/>"), false, &mc_full, &dc_full));
+  int cyl_id = mj_name2id(mc_full.get(), mjOBJ_GEOM, "cyl");
+  int cyl_full_ncon = 0;
+  for (int i = 0; i < dc_full->ncon; i++) {
+    if (dc_full->contact[i].geom[0] == cyl_id) cyl_full_ncon++;
+  }
+  ASSERT_GT(cyl_full_ncon, 0);
+
+  MjModelPtr mc;
+  MjDataPtr dc;
+  std::string cyl_mem =
+      "<size memory=\"" + std::to_string(dc_full->maxuse_stack - 4096) + "\"/>";
+  ASSERT_NO_FATAL_FAILURE(
+      run_collision(make_xml(cyl_xml, cyl_mem), true, &mc, &dc));
+  EXPECT_GT(dc->ncon, 0);
+  EXPECT_GE(dc->warning[mjWARN_CONTACTFULL].number, 1);
+  EXPECT_GT(dc->warning[mjWARN_CONTACTFULL].lastinfo, cyl_full_ncon);
+  int matched_sloped = 0;
+  for (int i = 0; i < dc->ncon; i++) {
+    const mjContact& c = dc->contact[i];
+    if (c.geom[0] != cyl_id) continue;
+    for (int j = 0; j < dc_full->ncon; j++) {
+      const mjContact& ref = dc_full->contact[j];
+      if (c.geom[0] == ref.geom[0] && c.flex[1] == ref.flex[1] &&
+          c.elem[1] == ref.elem[1] &&
+          mju_dist3(c.pos, ref.pos) <
+              (mjtNum)(sizeof(mjtNum) == 4 ? 1e-6 : 1e-12)) {
+        EXPECT_THAT(
+            AsVector(c.frame, 3),
+            ::testing::Pointwise(MjNear(1e-12, 1e-6), AsVector(ref.frame, 3)));
+        if (ref.frame[0] * ref.frame[0] + ref.frame[1] * ref.frame[1] > 1e-2) {
+          matched_sloped++;
+        }
+        break;
+      }
+    }
+  }
+  EXPECT_GT(matched_sloped, 0);
+}
+
+TEST_F(MjCollisionTest, FlexDedupAnalyticVertexNormalCone) {
+  // Analytic capsule vertex hits 14.3 deg apart (n_a' * n_b ~= 0.969, between
+  // 0.9 and 0.99) must not collapse under the non-analytic vertex normal cone.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="capsule" size="0.02 0.006" pos="0 0 -0.0235" zaxis="1 0 0"/>
+      <flexcomp name="fan" type="direct" mass="0.2"
+                point="0 0 0  0.05 -0.04 0  0.05 0.04 0
+                       -0.05 -0.04 0  -0.05 0.04 0"
+                element="0 1 2  0 3 4">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m;
+  MjDataPtr d;
+  ASSERT_TRUE(RunFlexFwdPos(xml, &m, &d));
+  int pos_x = 0;
+  int neg_x = 0;
+  int shaft = 0;
+  for (int i = 0; i < d->ncon; i++) {
+    mjtNum nx = d->contact[i].frame[0];
+    if (nx > 0.2) {
+      pos_x++;
+    } else if (nx < -0.2) {
+      neg_x++;
+    } else if (mju_abs(nx) < 1e-6 && d->contact[i].frame[2] > 0.999) {
+      mjtNum qx = d->contact[i].pos[0];
+      if (mju_abs(qx) < 1e-6) {
+        shaft++;
+      }
+    }
+  }
+  EXPECT_EQ(pos_x, 1);
+  EXPECT_EQ(neg_x, 1);
+  EXPECT_EQ(shaft, 1);
+}
+
+TEST_F(MjCollisionTest, FlexDedupIpcWithDynamicGeom) {
+  // Native contacts declined by IPC (dynamic geom) deduplicate and step
+  // alongside IPC-owned static plane barriers without double counting.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete">
+      <flag ipc="enable"/>
+    </option>
+    <worldbody>
+      <geom name="floor" type="plane" size="1 1 0.05"/>
+      <flexcomp name="cloth" count="3 3 1" spacing="0.025 0.025 0.025"
+                radius="0.004" pos="0 0 0.005" mass="0.1">
+        <elasticity young="1e5" poisson="0.2" damping="0.001"
+                    thickness="0.002" elastic2d="both"/>
+      </flexcomp>
+      <body name="box_body" pos="0 0 0.028">
+        <freejoint/>
+        <geom name="dyn_box" type="box" size="0.05 0.05 0.02" mass="0.05"
+              condim="1"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  int floor_id = mj_name2id(m.get(), mjOBJ_GEOM, "floor");
+  int box_id = mj_name2id(m.get(), mjOBJ_GEOM, "dyn_box");
+
+  mj_forward(m.get(), d.get());
+  int floor_con = 0;
+  int box_con = 0;
+  for (int i = 0; i < d->ncon; i++) {
+    const mjContact& c = d->contact[i];
+    if (c.geom[0] == floor_id || c.geom[1] == floor_id) floor_con++;
+    if (c.geom[0] == box_id || c.geom[1] == box_id) box_con++;
+  }
+  EXPECT_EQ(floor_con, 0);
+  EXPECT_EQ(box_con, 9);
+
+  for (int step = 0; step < 5; step++) {
+    mj_step(m.get(), d.get());
+  }
+  EXPECT_FALSE(d->warning[mjWARN_BADQACC].number);
+  for (int i = 0; i < d->ncon; i++) {
+    EXPECT_NE(d->contact[i].geom[0], floor_id);
+    EXPECT_NE(d->contact[i].geom[1], floor_id);
+  }
+  EXPECT_GT(d->nefc, 0);
+}
 }  // namespace
 }  // namespace mujoco

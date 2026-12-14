@@ -482,7 +482,9 @@ TEST_F(CoreConstraintTest, DoflessContactsExcluded) {
     EXPECT_EQ(nvert, 10);
 
     // the elements with only pinned vertices touching the static or welded geom
-    EXPECT_EQ(nelem, 6);
+    // (two shared-diagonal triangles merge to 1, plus the distinct corner
+    // vertex hit, per cloth)
+    EXPECT_EQ(nelem, 4);
   }
 }
 

@@ -135,6 +135,10 @@ MJAPI int mj_jacSum(const mjModel* m, mjData* d, int* chain,
                     int n, const int* body, const mjtNum* weight,
                     const mjtNum point[3], mjtNum* jacp, mjtNum* jacr, int flg_rot);
 
+// compute element vertices and barycentric weights for a contact point, return #vertices
+int mj_elemVertWeight(const mjModel* m, const mjData* d, int f, int e, int v,
+                      const mjtNum point[3], int* vertid, mjtNum* weight);
+
 // compute bodies and weights of one side of a contact, return number of bodies
 //   the weights interpolate the side at the contact point; weight can be NULL
 MJAPI int mj_contactBodyWeight(const mjModel* m, const mjData* d,
