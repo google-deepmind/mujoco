@@ -14,9 +14,11 @@
 
 // Tests for engine/engine_island.c.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -26,6 +28,7 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjxmacro.h>
 #include <mujoco/mujoco.h>
+#include "src/engine/engine_memory.h"
 #include "src/engine/engine_thread.h"
 #include "test/fixture.h"
 
@@ -343,6 +346,174 @@ TEST_F(ThreadTest, DispatchPoolPreservesPreexistingThreadlock) {
 
   d->threadlock = 0;
   mj_freeStack(d);
+  mj_deleteData(d);
+}
+
+// model with n boxes resting on a plane, one constraint island each
+std::string RestingBoxes(int n) {
+  std::string xml = R"(<mujoco><size memory="64M"/><worldbody>
+    <geom type="plane" size="10 10 0.1"/>)";
+  for (int i = 0; i < n; ++i) {
+    xml += "<body pos=\"" + std::to_string(0.1 * (i % 20)) + " " +
+           std::to_string(0.1 * (i / 20)) +
+           " 0.0299\"><freejoint/><geom type=\"box\" size=\"0.03 0.03 0.03\"/>"
+           "</body>";
+  }
+  return xml + "</worldbody></mujoco>";
+}
+
+TEST_F(ThreadTest, PooledIslandStepReusesStackOfFinishedTasks) {
+  static constexpr int kIslands = 64;
+  static constexpr int kSteps = 20;
+  std::string xml = RestingBoxes(kIslands);
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  m->opt.disableflags &= ~mjDSBL_ISLAND;
+
+  mjData* serial = mj_makeData(m.get());
+  for (int i = 0; i < kSteps; ++i) {
+    mj_step(m.get(), serial);
+  }
+  ASSERT_EQ(serial->nisland, kIslands);
+
+  for (int nworker : {1, 3}) {
+    mjData* pooled = mj_makeData(m.get());
+    mju_threadpool(pooled, nworker);
+    for (int i = 0; i < kSteps; ++i) {
+      mj_step(m.get(), pooled);
+    }
+
+    EXPECT_EQ(std::memcmp(serial->qpos, pooled->qpos, sizeof(mjtNum) * m->nq),
+              0)
+        << nworker << " workers";
+    EXPECT_EQ(std::memcmp(serial->qvel, pooled->qvel, sizeof(mjtNum) * m->nv),
+              0)
+        << nworker << " workers";
+
+    // each thread reuses the stack of its finished islands: the peak grows with
+    // the number of threads, not the number of islands
+    EXPECT_LE(pooled->maxuse_stack, (nworker + 1) * serial->maxuse_stack)
+        << nworker << " workers";
+    mj_deleteData(pooled);
+  }
+
+  mj_deleteData(serial);
+}
+
+struct FixedStackTaskArgs {
+  static constexpr int kTasks = 1000;
+  static constexpr int kInts = 1000;
+  std::array<int, kTasks> output;
+};
+
+void FixedStackTask(const mjModel* m, mjData* d, void* arg, int thread_id,
+                    int task_id) {
+  auto* a = static_cast<FixedStackTaskArgs*>(arg);
+  mj_markStack(d);
+  int* ints = mj_stackAllocInt(d, FixedStackTaskArgs::kInts);
+  for (int i = 0; i < FixedStackTaskArgs::kInts; ++i) {
+    ints[i] = task_id;
+  }
+  a->output[task_id] = ints[FixedStackTaskArgs::kInts - 1];
+  mj_freeStack(d);
+}
+
+TEST_F(ThreadTest, DispatchPoolStackPeakBoundedByThreads) {
+  static constexpr char kXml[] =
+      "<mujoco><size memory=\"8M\"/><worldbody/></mujoco>";
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  mjData* d = mj_makeData(m.get());
+  static constexpr int kThreads = 4;
+  mju_threadpool(d, kThreads - 1);
+
+  FixedStackTaskArgs args;
+  mju_dispatchPool(m.get(), d, FixedStackTask, &args,
+                   FixedStackTaskArgs::kTasks);
+  for (int i = 0; i < FixedStackTaskArgs::kTasks; ++i) {
+    EXPECT_EQ(args.output[i], i);
+  }
+
+  // at most twice one task's buffer and frame per thread, as a task may be
+  // split across two chunks of its thread's stack; without reuse the peak is
+  // kTasks buffers
+  size_t task_bytes =
+      mj_stackBytes(sizeof(int) * FixedStackTaskArgs::kInts, alignof(int)) +
+      512;
+  EXPECT_LE(d->maxuse_stack, 2 * kThreads * task_bytes);
+  EXPECT_EQ(d->pstack, 0);
+
+  mj_deleteData(d);
+}
+
+struct UnfreedStackTaskArgs {
+  static constexpr int kTasks = 200;
+  std::array<int*, kTasks> buffers;
+};
+
+void UnfreedStackTask(const mjModel* m, mjData* d, void* arg, int thread_id,
+                      int task_id) {
+  auto* a = static_cast<UnfreedStackTaskArgs*>(arg);
+  int* buffer = mj_stackAllocInt(d, 4);
+  for (int i = 0; i < 4; ++i) {
+    buffer[i] = task_id;
+  }
+  a->buffers[task_id] = buffer;
+}
+
+TEST_F(ThreadTest, DispatchPoolKeepsUnfreedStackUntilDispatchEnds) {
+  static constexpr char kXml[] = "<mujoco><worldbody/></mujoco>";
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  mjData* d = mj_makeData(m.get());
+  mju_threadpool(d, 3);
+
+  // as without a pool, stack that a task does not free is not reused by later
+  // tasks
+  UnfreedStackTaskArgs args;
+  mju_dispatchPool(m.get(), d, UnfreedStackTask, &args,
+                   UnfreedStackTaskArgs::kTasks);
+  std::vector<int*> sorted(args.buffers.begin(), args.buffers.end());
+  std::sort(sorted.begin(), sorted.end());
+  for (int i = 1; i < UnfreedStackTaskArgs::kTasks; ++i) {
+    EXPECT_GE(sorted[i] - sorted[i - 1], 4) << "overlapping task buffers";
+  }
+  EXPECT_EQ(d->pstack, 0);
+
+  mj_deleteData(d);
+}
+
+void AllocateAvailableStackTask(const mjModel* m, mjData* d, void* arg,
+                                int thread_id, int task_id) {
+  // allocate twice, so that the second allocation has an existing thread stack
+  for (int i = 0; i < 2; ++i) {
+    mj_markStack(d);
+    size_t padding = mj_stackBytes(1, 1) - 1;
+    size_t bytes = mj_stackBytesAvailable(d) - padding;
+    char* buffer = static_cast<char*>(mj_stackAllocByte(d, bytes, 1));
+    buffer[0] = buffer[bytes - 1] = 1;
+    *static_cast<size_t*>(arg) += bytes;
+    mj_freeStack(d);
+  }
+}
+
+TEST_F(ThreadTest, DispatchPoolTaskCanAllocateAvailableStack) {
+  static constexpr char kXml[] =
+      "<mujoco><size memory=\"1M\"/><worldbody/></mujoco>";
+  char error[1024] = "";
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  mjData* d = mj_makeData(m.get());
+  mju_threadpool(d, 3);
+
+  size_t allocated = 0;
+  mju_dispatchPool(m.get(), d, AllocateAvailableStackTask, &allocated, 1);
+  EXPECT_GT(allocated, 0);
+  EXPECT_EQ(d->pstack, 0);
+
   mj_deleteData(d);
 }
 

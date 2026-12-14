@@ -208,6 +208,110 @@ static inline void* stackallocinternal(mjData* d, mjStackInfo* stack_info, size_
 }
 
 
+// stack bound to the calling thread for allocations during a pooled dispatch
+static mjTHREADLOCAL mjThreadStack* thread_stack = NULL;
+
+
+// bind the calling thread's stack, return the previously bound one
+mjThreadStack* mj_bindThreadStack(mjThreadStack* ts) {
+  mjThreadStack* prev = thread_stack;
+  thread_stack = ts;
+  return prev;
+}
+
+
+// return the stack bound to the calling thread for d, NULL if none
+static inline mjThreadStack* getThreadStack(const mjData* d) {
+  mjThreadStack* ts = thread_stack;
+  return (ts && ts->d == d) ? ts : NULL;
+}
+
+
+// header at the top of a thread stack chunk, the chunk memory is [lo, header)
+typedef struct {
+  uintptr_t next;  // next chunk of the same thread, 0 if none
+  uintptr_t lo;    // lowest address of the chunk
+} mjStackChunk;
+
+
+typedef struct {
+  uintptr_t chunk;       // value of ts->chunk immediately before mj_markStack
+  uintptr_t top;         // value of ts->top immediately before mj_markStack
+  uintptr_t stack_base;  // value of ts->stack_base immediately before mj_markStack
+  void* pc;              // program counter of the call site of mj_markStack (only set when under asan)
+} mjThreadStackFrame;
+
+
+// minimum size of a thread stack chunk
+#define mjMINCHUNK 4096
+
+
+// bytes a chunk takes in addition to its allocations
+#define mjCHUNKOVERHEAD (sizeof(mjStackChunk) + _Alignof(mjStackChunk) - 1)
+
+
+// atomically reserve a chunk on the mjData stack that fits one allocation, return its header;
+// chunks at least double the thread stack, if the stack has room, so that it needs few of them
+static uintptr_t reserveChunk(mjData* d, mjThreadStack* ts, size_t size, size_t alignment,
+                              const char* caller, int line) {
+  size_t chunk_size = mj_stackBytes(size, alignment) + mjCHUNKOVERHEAD;
+  size_t stack_available_bytes = (size_t)d->narena - d->parena;
+  size_t pstack = mj_atomic_load_size_t(&d->pstack);
+  size_t avail = (pstack < stack_available_bytes) ? (stack_available_bytes - pstack) : 0;
+  chunk_size = mjMAX(chunk_size, mjMIN(mjMAX(mjMINCHUNK, ts->reserved), avail));
+  ts->reserved += chunk_size;
+  size_t old_pstack = mj_atomic_add_size_t(&d->pstack, chunk_size);
+
+  // check for stack overflow
+  if (mjUNLIKELY(old_pstack + chunk_size > stack_available_bytes)) {
+    stackOverflowError(d, caller, line, " (threadlock)", (uintptr_t)stack_available_bytes,
+                       (uintptr_t)(stack_available_bytes - old_pstack), (uintptr_t)chunk_size);
+  }
+
+  uintptr_t hi = (uintptr_t)d->arena + (uintptr_t)d->narena - old_pstack;
+  uintptr_t header = hi - sizeof(mjStackChunk);
+  header -= fastmod(header, _Alignof(mjStackChunk));
+  ASAN_UNPOISON_MEMORY_REGION((void*)header, sizeof(mjStackChunk));
+  mjStackChunk* chunk = (mjStackChunk*)header;
+  chunk->next = 0;
+  chunk->lo = hi - chunk_size;
+  return header;
+}
+
+
+// allocate size bytes on a thread stack, reusing its chunks before reserving a new one
+static void* threadstackalloc(mjData* d, mjThreadStack* ts, size_t size, size_t alignment,
+                              const char* caller, int line) {
+  // resume at the first chunk if the top was restored to before any chunk existed
+  if (!ts->chunk && ts->first) {
+    ts->chunk = ts->top = ts->first;
+  }
+
+  while (1) {
+    mjStackChunk* chunk = (mjStackChunk*)ts->chunk;
+    if (chunk && ts->top - chunk->lo >= mj_stackBytes(size, alignment)) {
+      uintptr_t start_ptr = ts->top - (size + mjREDZONE);
+      start_ptr -= fastmod(start_ptr, alignment);
+      ts->top = start_ptr - mjREDZONE;
+      ASAN_UNPOISON_MEMORY_REGION((void*)start_ptr, size);
+      return (void*)start_ptr;
+    }
+
+    // move to the next chunk, or append a new one
+    uintptr_t next = chunk ? chunk->next : 0;
+    if (!next) {
+      next = reserveChunk(d, ts, size, alignment, caller, line);
+      if (chunk) {
+        chunk->next = next;
+      } else {
+        ts->first = next;
+      }
+    }
+    ts->chunk = ts->top = next;
+  }
+}
+
+
 // internal: allocate size bytes in mjData
 // declared inline so that modular arithmetic with specific alignments can be optimized out
 static inline void* stackalloc(mjData* d, size_t size, size_t alignment,
@@ -219,6 +323,11 @@ static inline void* stackalloc(mjData* d, size_t size, size_t alignment,
 
   // call in mju_dispatch: atomically reserve space on the stack
   if (d->threadlock) {
+    mjThreadStack* ts = getThreadStack(d);
+    if (ts) {
+      return threadstackalloc(d, ts, size, alignment, caller, line);
+    }
+
     size_t alloc_size = mj_stackBytes(size, alignment);
     size_t old_pstack = mj_atomic_add_size_t(&d->pstack, alloc_size);
 
@@ -263,6 +372,26 @@ void markstackinternal(mjData* d, mjStackInfo* stack_info) {
 }
 
 
+// thread stack mark stack frame, inline so ASAN errors point to correct code unit
+#ifdef mjUSEASAN
+static mjALWAYS_INLINE
+#else
+static inline
+#endif
+void markthreadstack(mjData* d, mjThreadStack* ts) {
+  uintptr_t chunk = ts->chunk, top = ts->top;
+  mjThreadStackFrame* s = (mjThreadStackFrame*) threadstackalloc(
+    d, ts, sizeof(mjThreadStackFrame), _Alignof(mjThreadStackFrame), NULL, 0);
+  s->chunk = chunk;
+  s->top = top;
+  s->stack_base = ts->stack_base;
+#ifdef mjUSEASAN
+  s->pc = __sanitizer_return_address();
+#endif
+  ts->stack_base = (uintptr_t) s;
+}
+
+
 // mjData mark stack frame
 #ifndef mjUSEASAN
 void mj_markStack(mjData* d)
@@ -270,8 +399,12 @@ void mj_markStack(mjData* d)
 void mj__markStack(mjData* d)
 #endif
 {
-  // no-op if called from mju_dispatch
+  // called from mju_dispatch: mark the thread stack if bound, else no-op
   if (d->threadlock) {
+    mjThreadStack* ts = getThreadStack(d);
+    if (ts) {
+      markthreadstack(d, ts);
+    }
     return;
   }
 
@@ -315,6 +448,49 @@ void freestackinternal(mjStackInfo* stack_info) {
 }
 
 
+// pop the top stack frame from a thread stack (poisoning freed chunks under ASan)
+#ifdef mjUSEASAN
+static mjALWAYS_INLINE
+#else
+static inline
+#endif
+void freethreadstack(mjThreadStack* ts) {
+  if (mjUNLIKELY(!ts->stack_base)) {
+    return;
+  }
+
+  mjThreadStackFrame* s = (mjThreadStackFrame*) ts->stack_base;
+#ifdef mjUSEASAN
+  // raise an error if caller function name doesn't match the most recent caller of mj_markStack
+  if (!mj__comparePcFuncName(s->pc, __sanitizer_return_address())) {
+    mjERROR("mj_markStack %s has no corresponding mj_freeStack (detected %s)",
+            mj__getPcDebugInfo(s->pc),
+            mj__getPcDebugInfo(__sanitizer_return_address()));
+  }
+#endif
+
+  // restore chunk, top and stack base
+  ts->chunk = s->chunk;
+  ts->top = s->top;
+  ts->stack_base = s->stack_base;
+
+  // if running under asan, poison the restored chunk below its top and all later chunks
+#ifdef mjUSEASAN
+  uintptr_t next = ts->first;
+  if (ts->chunk) {
+    mjStackChunk* chunk = (mjStackChunk*) ts->chunk;
+    ASAN_POISON_MEMORY_REGION((char*)chunk->lo, ts->top - chunk->lo);
+    next = chunk->next;
+  }
+  while (next) {
+    mjStackChunk* chunk = (mjStackChunk*) next;
+    ASAN_POISON_MEMORY_REGION((char*)chunk->lo, next - chunk->lo);
+    next = chunk->next;
+  }
+#endif
+}
+
+
 // mjData free stack frame
 #ifndef mjUSEASAN
 void mj_freeStack(mjData* d)
@@ -322,7 +498,12 @@ void mj_freeStack(mjData* d)
 void mj__freeStack(mjData* d)
 #endif
 {
+  // called from mju_dispatch: free the thread stack if bound, else no-op
   if (d->threadlock) {
+    mjThreadStack* ts = getThreadStack(d);
+    if (ts) {
+      freethreadstack(ts);
+    }
     return;
   }
 
@@ -368,7 +549,18 @@ int* mj_stackAllocInt(mjData* d, size_t size) {
 size_t mj_stackBytesAvailable(const mjData* d) {
   size_t pstack = d->threadlock ? mj_atomic_load_size_t(&d->pstack) : d->pstack;
   size_t avail = (d->parena < d->narena) ? (d->narena - d->parena) : 0;
-  return (pstack < avail) ? (avail - pstack) : 0;
+  avail = (pstack < avail) ? (avail - pstack) : 0;
+
+  // thread stack: the larger of the rest of its current chunk and a new chunk,
+  // so that one allocation of the returned size fits
+  mjThreadStack* ts = d->threadlock ? getThreadStack(d) : NULL;
+  if (ts) {
+    avail = (avail > mjCHUNKOVERHEAD) ? (avail - mjCHUNKOVERHEAD) : 0;
+    if (ts->chunk) {
+      avail = mjMAX(avail, ts->top - ((mjStackChunk*)ts->chunk)->lo);
+    }
+  }
+  return avail;
 }
 
 

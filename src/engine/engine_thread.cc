@@ -39,7 +39,8 @@ static inline void CpuPause() {}
 // context for thread pool stored on mjData
 class ThreadPoolContext {
  public:
-  explicit ThreadPoolContext(int nthread) : slots_(nthread + 1), threads_(nthread) {
+  explicit ThreadPoolContext(int nthread)
+      : slots_(nthread + 1), stacks_(nthread + 1), threads_(nthread) {
     for (int i = 0; i < nthread; i++) {
       threads_[i] = std::thread(&ThreadPoolContext::Worker, this, i + 1);
     }
@@ -59,13 +60,20 @@ class ThreadPoolContext {
     }
   }
 
-  // dispatch tasks to the thread pool and work on them on the main thread
+  // dispatch tasks to the thread pool and work on them on the main thread;
+  // with thread_stacks, each thread allocates on its own stack in the mjData stack
   void Dispatch(const mjModel* model, mjData* data, mjTaskFunc func, void* arg,
-                int ntask) {
+                int ntask, bool thread_stacks) {
     func_ = func;
     model_ = model;
     data_ = data;
     arg_ = arg;
+    thread_stacks_ = thread_stacks;
+    if (thread_stacks) {
+      for (mjThreadStack& stack : stacks_) {
+        stack = {data, 0, 0, 0, 0, 0};
+      }
+    }
 
     // partition [0, ntask) into contiguous per-worker slices for cpu L2 cache
     // affinity
@@ -110,6 +118,10 @@ class ThreadPoolContext {
 
   // claim own home slice first, then steal around the worker ring
   void RunTasks(int threadId) {
+    mjThreadStack* prev_stack = nullptr;
+    if (thread_stacks_) {
+      prev_stack = mj_bindThreadStack(&stacks_[threadId]);
+    }
     int nworker = slots_.size();
     for (int d = 0; d < nworker; d++) {
       WorkerSlot& slot = slots_[(threadId + d) % nworker];
@@ -121,6 +133,9 @@ class ThreadPoolContext {
         }
         func_(model_, data_, arg_, threadId, taskId);
       }
+    }
+    if (thread_stacks_) {
+      mj_bindThreadStack(prev_stack);
     }
   }
 
@@ -152,9 +167,13 @@ class ThreadPoolContext {
   mjData* data_;
   mjTaskFunc func_;
   void* arg_;
+  bool thread_stacks_ = false;
 
   // per-worker task slices for home-range execution and ring stealing
   std::vector<WorkerSlot> slots_;
+
+  // per-thread stacks, reused by the tasks each thread runs
+  std::vector<mjThreadStack> stacks_;
 
   // atomic counter for number of workers who completed their tasks
   alignas(64) std::atomic<int> ndone_{0};
@@ -191,14 +210,15 @@ void mju_dispatchPool(const mjModel* m, mjData* d, mjTaskFunc func, void* arg,
                       int ntask) {
   ThreadPoolContext& ctx = *reinterpret_cast<ThreadPoolContext*>(d->threadpool);
 
-  // lock mjData and mark stack frame, memory will be freed after thread completion
+  // lock mjData and mark stack frame, memory will be freed after thread completion;
+  // each thread allocates in chunks of this frame that its later tasks reuse
   bool acquired_lock = !d->threadlock;
   if (acquired_lock) {
     mj_markStack(d);
     d->threadlock = true;
   }
 
-  ctx.Dispatch(m, d, func, arg, ntask);
+  ctx.Dispatch(m, d, func, arg, ntask, acquired_lock);
 
   if (acquired_lock) {
     // update max usage statistics
