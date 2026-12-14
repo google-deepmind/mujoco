@@ -65,6 +65,9 @@ General
   duplicated ``sample/cmake`` and ``simulate/cmake`` directories.
 - Added ``cmake/populate_dep_cache.py`` to populate a local ``MUJOCO_CMAKE_DEP_CACHE`` archive directory for offline
   CMake builds, and documented :ref:`offline builds and CLI dependency overrides <inBuildOffline>`.
+- Included relocatable CMake package configuration files (``lib/cmake/mujoco/``) in Linux and Windows binary release
+  archives and ``lib/pkgconfig/mujoco.pc`` in Linux binary release archives so ``find_package(mujoco)`` and
+  ``pkg-config`` work directly against unpacked releases.
 
 Engine
 ^^^^^^
