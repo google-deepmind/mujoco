@@ -5038,7 +5038,7 @@ def _flex_interp_invweight(
   elemid: int,
   vertid: int,
   con_pos: wp.vec3,
-) -> float:
+) -> wp.vec2:
   local_bodies = support.vec_interp_body(-1)
   local_weights = support.vec_interp_weight(0.0)
   local_nb = int(0)
@@ -5071,14 +5071,23 @@ def _flex_interp_invweight(
     local_weights,
   )
 
-  # Accumulate linear weights for unique bodies
+  # Square weights for flexes that can carry negative shape weights (flex_interp >= 2 or < 0);
+  # also return the all-squared sum for the invweight <= 0 fallback (e.g. extrapolated flex_interp == 1).
+  interp = flex_interp[flexid]
   body_invweight0_id = worldid % body_invweight0.shape[0]
   invweight = float(0.0)
+  invweight_sq = float(0.0)
   for i in range(local_nb):
     b = local_bodies[i]
     w = local_weights[i]
-    invweight += body_invweight0[body_invweight0_id, b][0] * w
-  return invweight
+    ww = w * w
+    wk = w
+    if interp >= 2 or interp < 0:
+      wk = ww
+    iw = body_invweight0[body_invweight0_id, b][0]
+    invweight += iw * wk
+    invweight_sq += iw * ww
+  return wp.vec2(invweight, invweight_sq)
 
 
 @cache_kernel
@@ -5187,14 +5196,16 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
 
     body_invweight0_id = worldid % body_invweight0.shape[0]
     invweight1 = float(0.0)
+    invweight1_sq = float(0.0)
 
     if geom[0] >= 0:
       b1 = geom_bodyid[geom[0]]
       invweight1 = body_invweight0[body_invweight0_id, b1][0]
+      invweight1_sq = invweight1
     elif flex[0] >= 0:
       f1 = flex[0]
       if flex_interp[f1] != 0:
-        invweight1 = _flex_interp_invweight(
+        iw_pair1 = _flex_interp_invweight(
           body_invweight0,
           flex_dim,
           flex_interp,
@@ -5217,6 +5228,8 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
           vert[0],
           con_pos,
         )
+        invweight1 = iw_pair1[0]
+        invweight1_sq = iw_pair1[1]
       else:
         body_ids, weights = support.contact_bodies_and_weights(
           jnt_bodyid,
@@ -5258,23 +5271,33 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
         b1 = body_ids[1]
         b2 = body_ids[2]
         b3 = body_ids[3]
-        invweight1 = weights[0] * body_invweight0[body_invweight0_id, b0][0]
+        iw0 = body_invweight0[body_invweight0_id, b0][0]
+        invweight1 = weights[0] * iw0
+        invweight1_sq = weights[0] * weights[0] * iw0
         if b1 >= 0:
-          invweight1 += weights[1] * body_invweight0[body_invweight0_id, b1][0]
+          iw1 = body_invweight0[body_invweight0_id, b1][0]
+          invweight1 += weights[1] * iw1
+          invweight1_sq += weights[1] * weights[1] * iw1
         if b2 >= 0:
-          invweight1 += weights[2] * body_invweight0[body_invweight0_id, b2][0]
+          iw2 = body_invweight0[body_invweight0_id, b2][0]
+          invweight1 += weights[2] * iw2
+          invweight1_sq += weights[2] * weights[2] * iw2
         if b3 >= 0:
-          invweight1 += weights[3] * body_invweight0[body_invweight0_id, b3][0]
+          iw3 = body_invweight0[body_invweight0_id, b3][0]
+          invweight1 += weights[3] * iw3
+          invweight1_sq += weights[3] * weights[3] * iw3
 
     invweight2 = float(0.0)
+    invweight2_sq = float(0.0)
 
     if geom[1] >= 0:
       b2 = geom_bodyid[geom[1]]
       invweight2 = body_invweight0[body_invweight0_id, b2][0]
+      invweight2_sq = invweight2
     elif flex[1] >= 0:
       f2 = flex[1]
       if flex_interp[f2] != 0:
-        invweight2 = _flex_interp_invweight(
+        iw_pair2 = _flex_interp_invweight(
           body_invweight0,
           flex_dim,
           flex_interp,
@@ -5297,6 +5320,8 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
           vert[1],
           con_pos,
         )
+        invweight2 = iw_pair2[0]
+        invweight2_sq = iw_pair2[1]
       else:
         body_ids, weights = support.contact_bodies_and_weights(
           jnt_bodyid,
@@ -5338,15 +5363,25 @@ def _efc_contact_update_flex(cone_type: types.ConeType, flg_adhesion: bool = Fal
         b1 = body_ids[1]
         b2 = body_ids[2]
         b3 = body_ids[3]
-        invweight2 = weights[0] * body_invweight0[body_invweight0_id, b0][0]
+        iw0 = body_invweight0[body_invweight0_id, b0][0]
+        invweight2 = weights[0] * iw0
+        invweight2_sq = weights[0] * weights[0] * iw0
         if b1 >= 0:
-          invweight2 += weights[1] * body_invweight0[body_invweight0_id, b1][0]
+          iw1 = body_invweight0[body_invweight0_id, b1][0]
+          invweight2 += weights[1] * iw1
+          invweight2_sq += weights[1] * weights[1] * iw1
         if b2 >= 0:
-          invweight2 += weights[2] * body_invweight0[body_invweight0_id, b2][0]
+          iw2 = body_invweight0[body_invweight0_id, b2][0]
+          invweight2 += weights[2] * iw2
+          invweight2_sq += weights[2] * weights[2] * iw2
         if b3 >= 0:
-          invweight2 += weights[3] * body_invweight0[body_invweight0_id, b3][0]
+          iw3 = body_invweight0[body_invweight0_id, b3][0]
+          invweight2 += weights[3] * iw3
+          invweight2_sq += weights[3] * weights[3] * iw3
 
     invweight = invweight1 + invweight2
+    if invweight <= 0.0:
+      invweight = invweight1_sq + invweight2_sq
 
     invweight_scale = 1.0
     ref = solref_in[conid]

@@ -3696,5 +3696,181 @@ TEST_F(CoreConstraintTest, DiagApproxUnknownEqualityTypeLogsEqType) {
   EXPECT_THAT(message, HasSubstr("unknown constraint type 99"));
 }
 
+// Quadratic interpolation has negative shape weights at off-node points. When
+// high-positive-weight nodes are pinned to the world (body_invweight0 == 0)
+// and negative-weight nodes are light and free, a naive signed linear sum in
+// diagApprox yields dA <= 0 and clamps R to mjMINVAL (D ~ 1e15..1e16).
+TEST_F(CoreConstraintTest, QuadraticPinnedFlexDiagApproxPositive) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="discrete" timestep="0.002" cone="elliptic" impratio="10"/>
+    <worldbody>
+      <body pos="0 0 -0.025">
+        <joint type="slide" axis="0 0 1"/>
+        <geom type="sphere" size="0.02" mass="10"/>
+      </body>
+      <flexcomp name="pad" type="grid" count="5 5 5" spacing="0.02 0.02 0.02"
+                pos="0 0 0" dim="3" mass="0.002" radius="0.001"
+                dof="quadratic" cellcount="1 1 1">
+        <elasticity young="1e6" poisson="0.2" damping="0.01"/>
+        <contact selfcollide="none"/>
+        <pin id="0 1 3 4 6 7 9 10 12 13 15 16 18 19 21 22 24 25"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  for (int jac : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    m->opt.jacobian = jac;
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    ASSERT_GT(d->ncon, 0);
+    ASSERT_GT(d->nefc, 0);
+    bool saw_neg_linear = false;
+    for (int c = 0; c < d->ncon; c++) {
+      if (d->contact[c].exclude) continue;
+      mjtNum lin = 0;
+      for (int side = 0; side < 2; side++) {
+        int bid[mjMAXFLEXINTERPW];
+        mjtNum bw[mjMAXFLEXINTERPW];
+        int nb = mj_contactBodyWeight(m.get(), d.get(), d->contact + c, side,
+                                      bid, bw);
+        for (int k = 0; k < nb; k++)
+          lin += m->body_invweight0[2 * bid[k]] * bw[k];
+      }
+      if (lin < 0) saw_neg_linear = true;
+    }
+    EXPECT_TRUE(saw_neg_linear);
+    for (int i = 0; i < d->nefc; i++) {
+      EXPECT_EQ(d->efc_type[i], mjCNSTR_CONTACT_ELLIPTIC);
+      EXPECT_GT(d->efc_diagA[i], 0) << "efc " << i;
+      EXPECT_LT(d->efc_D[i], 1e10) << "efc " << i;
+    }
+    // Check fallback diagApprox (con_diag == NULL) via vel-skip re-entry.
+    mj_forwardSkip(m.get(), d.get(), mjSTAGE_VEL, 0);
+    for (int i = 0; i < d->nefc; i++) {
+      EXPECT_GT(d->efc_diagA[i], 0) << "skip efc " << i;
+      EXPECT_LT(d->efc_D[i], 1e10) << "skip efc " << i;
+    }
+  }
+}
+
+// Shrink-wrapped shell cages (flex_interp < 0) also produce negative weights.
+// Even when signed linear tran cancels to a tiny positive residual (bypassing a
+// tran <= 0 fallback), squaring weights on the shell side keeps diagA matching
+// sum(invweight * w^2) and avoids a stiffness spike.
+TEST_F(CoreConstraintTest, ShellCageNegativeWeightNearCancelUsesSquaredDiag) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body name="probe" pos="0 0 -0.081">
+        <joint type="slide" axis="0 0 1"/>
+        <geom type="sphere" size="0.03" mass="1" condim="1"/>
+      </body>
+      <flexcomp name="shell" type="grid" count="2 2 2" spacing="0.1 0.1 0.1"
+                dim="3" mass="0.08" radius="0.001" dof="trilinear"
+                cellcount="1 1 1">
+        <elasticity young="1e4" poisson="0.2" thickness="0.01" elastic2d="both"/>
+        <contact selfcollide="none" condim="1"/>
+        <pin id="0 2 4 6"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(xml, error.data(), error.size());
+  ASSERT_THAT(m.get(), NotNull()) << error.data();
+  ASSERT_LT(m->flex_interp[0], 0);
+
+  // Find the pinned bottom nodes (body_invweight0 == 0) and one free top node.
+  int free_node = -1;
+  mjtNum free_invw = 0;
+  for (int n = 0; n < m->flex_nodenum[0]; n++) {
+    int b = m->flex_nodebodyid[m->flex_nodeadr[0] + n];
+    if (m->body_invweight0[2 * b] > 0) {
+      free_node = n;
+      free_invw = m->body_invweight0[2 * b];
+      break;
+    }
+  }
+  ASSERT_GE(free_node, 0);
+  int probe_body = mj_name2id(m.get(), mjOBJ_BODY, "probe");
+  ASSERT_GT(probe_body, 0);
+  mjtNum probe_invw = m->body_invweight0[2 * probe_body];
+
+  // Assign valid affine weights (sum == 1) to every bottom-face vertex so that
+  // linear tran = probe_invw + w_neg * free_invw cancels to a tiny positive eps
+  // while staying within BindVerticesToCage's Lebesgue bound (<= 4).
+  constexpr mjtNum eps = sizeof(mjtNum) == sizeof(double)
+                             ? static_cast<mjtNum>(1e-8)
+                             : static_cast<mjtNum>(1e-5);
+  const mjtNum w_neg = -(probe_invw - eps) / free_invw;
+  ASSERT_LT(w_neg, 0);
+  ASSERT_GT(w_neg, -1);
+  int cvadr = m->flex_cagevertadr[0];
+  int assigned = 0;
+  for (int v = 0; v < m->flex_vertnum[0]; v++) {
+    int n0 = m->flex_vertnode[4 * (cvadr + v)];
+    mjtNum best_w = m->flex_vertweight[4 * (cvadr + v)];
+    for (int k = 1; k < 4; k++) {
+      mjtNum wk = m->flex_vertweight[4 * (cvadr + v) + k];
+      if (wk > best_w) {
+        best_w = wk;
+        n0 = m->flex_vertnode[4 * (cvadr + v) + k];
+      }
+    }
+    int b0 = m->flex_nodebodyid[m->flex_nodeadr[0] + n0];
+    if (m->body_invweight0[2 * b0] == 0) {
+      m->flex_vertnode[4 * (cvadr + v) + 0] = n0;
+      m->flex_vertnode[4 * (cvadr + v) + 1] = free_node;
+      m->flex_vertnode[4 * (cvadr + v) + 2] = n0;
+      m->flex_vertnode[4 * (cvadr + v) + 3] = n0;
+      m->flex_vertweight[4 * (cvadr + v) + 0] = 1 - w_neg;
+      m->flex_vertweight[4 * (cvadr + v) + 1] = w_neg;
+      m->flex_vertweight[4 * (cvadr + v) + 2] = 0;
+      m->flex_vertweight[4 * (cvadr + v) + 3] = 0;
+      assigned++;
+    }
+  }
+  ASSERT_EQ(assigned, 4);
+  const mjtNum expected_diag = probe_invw + w_neg * w_neg * free_invw;
+
+  for (int jac : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    m->opt.jacobian = jac;
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    ASSERT_GT(d->ncon, 0);
+    ASSERT_GT(d->nefc, 0);
+    bool saw_near_zero_pos_lin = false;
+    for (int c = 0; c < d->ncon; c++) {
+      if (d->contact[c].exclude) continue;
+      mjtNum lin = 0;
+      for (int side = 0; side < 2; side++) {
+        int bid[mjMAXFLEXINTERPW];
+        mjtNum bw[mjMAXFLEXINTERPW];
+        int nb = mj_contactBodyWeight(m.get(), d.get(), d->contact + c, side,
+                                      bid, bw);
+        for (int k = 0; k < nb; k++) {
+          lin += m->body_invweight0[2 * bid[k]] * bw[k];
+        }
+      }
+      if (lin > 0 && lin < 2 * eps) saw_near_zero_pos_lin = true;
+    }
+    EXPECT_TRUE(saw_near_zero_pos_lin);
+    for (int i = 0; i < d->nefc; i++) {
+      EXPECT_EQ(d->efc_type[i], mjCNSTR_CONTACT_FRICTIONLESS);
+      EXPECT_NEAR(d->efc_diagA[i], expected_diag, MjTol(1e-12, 1e-5))
+          << "efc " << i;
+    }
+    mj_forwardSkip(m.get(), d.get(), mjSTAGE_VEL, 0);
+    for (int i = 0; i < d->nefc; i++) {
+      EXPECT_NEAR(d->efc_diagA[i], expected_diag, MjTol(1e-12, 1e-5))
+          << "skip efc " << i;
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

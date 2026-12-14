@@ -306,6 +306,12 @@ Bug fixes
 - Fixed contact :ref:`override<option-flag-override>` dropping per-geom and per-flex :at:`gap` in SAP broadphase and
   multi-geom body BVH midphase. Setting :ref:`o_margin<option-o_margin>` to 0 under override also no longer falls back
   to per-geom margins, and flex self-collision now zeroes its midphase margin and narrowphase gap.
+- Fixed contact stiffness spikes on quadratic interpolated :ref:`flexes<deformable-flex>`
+  (:ref:`flexcomp/dof<body-flexcomp-dof>` ``"quadratic"``) and shrink-wrapped shell cages
+  (``mjModel.flex_interp < 0``, including MuJoCo Warp) when positive-weight nodes are pinned. Approximate contact
+  ``mjData.efc_diagA`` now squares shape weights instead of summing them linearly. Previously, negative weights could
+  cancel ``mjData.efc_diagA`` near or below zero, clamping ``mjData.efc_R`` to ``mjMINVAL`` and spiking
+  ``mjData.efc_D``. Existing ``dof="quadratic"`` and shell-cage flex models can change behavior.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------

@@ -1519,6 +1519,12 @@ static int noDofs(const mjModel* m, const int* body, int n) {
 }
 
 
+// return 1 if flex f can have negative node weights (higher-order or shrink-wrapped shell cage)
+static inline int flexHasSignedWeights(const mjModel* m, int f) {
+  return f >= 0 && (m->flex_interp[f] >= 2 || m->flex_interp[f] < 0);
+}
+
+
 // return 1 and populate bid[2] if contact has a single non-interpolated, non-twist body per side
 static inline int contactSingleBody(const mjModel* m, const mjContact* con, int bid[2]) {
   for (int side=0; side < 2; side++) {
@@ -1889,10 +1895,28 @@ static mjNOINLINE void instantiateContactGeneral(const mjModel* m, mjData* d, mj
   int nb1 = mj_contactBodyWeight(m, d, con, 1, bid+nb0, bweight+nb0);
   int nb = nb0 + nb1;
   if (con_diag) {
+    // higher-order (flex_interp >= 2) and shell-cage (flex_interp < 0) flexes have negative shape
+    // weights; use w^2 on those sides so pinned nodes cannot cancel tran/rot near 0 and blow up D
+    int sq0 = flexHasSignedWeights(m, con->flex[0]);
+    int sq1 = flexHasSignedWeights(m, con->flex[1]);
     mjtNum tran = 0, rot = 0;
     for (int k=0; k < nb; k++) {
-      tran += m->body_invweight0[2*bid[k]] * bweight[k];
-      rot += m->body_invweight0[2*bid[k]+1] * bweight[k];
+      mjtNum w = bweight[k];
+      mjtNum wk = (k < nb0 ? sq0 : sq1) ? w*w : w;
+      tran += m->body_invweight0[2*bid[k]] * wk;
+      rot += m->body_invweight0[2*bid[k]+1] * wk;
+    }
+    // redirected flex_interp == 1 sliver vertices extrapolate into [-0.02, 1.02]^3 (and
+    // barycentric weights can round slightly negative), so keep the squared fallback for <= 0
+    if (tran <= 0 || rot < 0) {
+      mjtNum t2 = 0, r2 = 0;
+      for (int k=0; k < nb; k++) {
+        mjtNum ww = bweight[k] * bweight[k];
+        t2 += m->body_invweight0[2*bid[k]] * ww;
+        r2 += m->body_invweight0[2*bid[k]+1] * ww;
+      }
+      if (tran <= 0) tran = t2;
+      if (rot < 0) rot = r2;
     }
     con_diag[2*conid] = tran;
     con_diag[2*conid+1] = rot;
@@ -2577,15 +2601,21 @@ static void diagApprox(const mjModel* m, mjData* d, const mjtNum* con_diag) {
           rot = con_diag[2*id+1];
         } else {
           tran = rot = 0;
+          mjtNum t2 = 0, r2 = 0;
           for (int side=0; side < 2; side++) {
             int bid[mjMAXFLEXINTERPW];
             mjtNum bweight[mjMAXFLEXINTERPW];
             int nb = mj_contactBodyWeight(m, d, con, side, bid, bweight);
+            int sq = flexHasSignedWeights(m, con->flex[side]);
             for (int k=0; k < nb; k++) {
-              tran += m->body_invweight0[2*bid[k]] * bweight[k];
-              rot += m->body_invweight0[2*bid[k]+1] * bweight[k];
+              mjtNum w = bweight[k], ww = w*w, wk = sq ? ww : w;
+              mjtNum it = m->body_invweight0[2*bid[k]], ir = m->body_invweight0[2*bid[k]+1];
+              tran += it * wk; rot += ir * wk;
+              t2 += it * ww;   r2 += ir * ww;
             }
           }
+          if (tran <= 0) tran = t2;
+          if (rot < 0) rot = r2;
         }
       }
 
