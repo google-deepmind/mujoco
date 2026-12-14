@@ -130,14 +130,6 @@ find_library(
   REQUIRED
 )
 
-find_library(
-  MJC_PHYSICS_LIB
-  NAMES mjcPhysics libmjcPhysics
-  PATHS "${MUJOCO_LIBRARY_DIR}" "${MUJOCO_BIN_DIR}"
-  NO_DEFAULT_PATH
-  REQUIRED
-)
-
 set(USD_PYTHON_COMMON_LIBS
   ${PXR_LIBRARIES}
   usd
@@ -188,75 +180,8 @@ target_link_libraries(
           ${USD_PYTHON_COMMON_LIBS}
 )
 
-add_library(
-  _mjcPhysics MODULE
-  MjcPhysics/module.cpp
-  MjcPhysics/moduleDeps.cc
-  MjcPhysics/wrapActuator.cpp
-  MjcPhysics/wrapCameraAPI.cpp
-  MjcPhysics/wrapCollisionAPI.cpp
-  MjcPhysics/wrapEqualityAPI.cpp
-  MjcPhysics/wrapEqualityConnectAPI.cpp
-  MjcPhysics/wrapEqualityJointAPI.cpp
-  MjcPhysics/wrapEqualityWeldAPI.cpp
-  MjcPhysics/wrapImageableAPI.cpp
-  MjcPhysics/wrapJointAPI.cpp
-  MjcPhysics/wrapKeyframe.cpp
-  MjcPhysics/wrapMaterialAPI.cpp
-  MjcPhysics/wrapMeshCollisionAPI.cpp
-  MjcPhysics/wrapSceneAPI.cpp
-  MjcPhysics/wrapSiteAPI.cpp
-  MjcPhysics/wrapTendon.cpp
-  MjcPhysics/wrapTokens.cpp
-)
-set_target_properties(
-  _mjcPhysics
-  PROPERTIES PREFIX ""
-             OUTPUT_NAME "_mjcPhysics"
-             CXX_VISIBILITY_PRESET default
-             LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_BINARY_DIR}/MjcPhysics>"
-)
-if(WIN32)
-  set_target_properties(_mjcPhysics PROPERTIES SUFFIX ".pyd")
-elseif(APPLE)
-  set_target_properties(_mjcPhysics PROPERTIES SUFFIX ".so")
-endif()
-target_compile_definitions(
-  _mjcPhysics
-  PRIVATE MFB_PACKAGE_NAME=mjcPhysics
-          MFB_ALT_PACKAGE_NAME=mjcPhysics
-          MFB_PACKAGE_MODULE=MjcPhysics
-)
-target_include_directories(
-  _mjcPhysics
-  PRIVATE ${Python3_INCLUDE_DIRS}
-          ${PXR_INCLUDE_DIRS}
-          ${MUJOCO_INCLUDE_DIR}
-)
-target_compile_options(_mjcPhysics PRIVATE -Wno-deprecated)
-target_link_libraries(
-  _mjcPhysics
-  PRIVATE mujoco
-          ${MJC_PHYSICS_LIB}
-          ${USD_PYTHON_COMMON_LIBS}
-)
-if(WIN32)
-  target_link_libraries(_mjcPhysics PRIVATE ${Python3_LIBRARIES})
-elseif(APPLE)
-  target_link_options(_mjcPhysics PRIVATE -Wl,-undefined,dynamic_lookup)
-  add_custom_command(
-    TARGET _mjcPhysics
-    POST_BUILD
-    COMMAND
-      install_name_tool -change
-      $<TARGET_PROPERTY:mujoco,INSTALL_NAME_DIR>/$<TARGET_FILE_NAME:mujoco>
-      @rpath/$<TARGET_FILE_NAME:mujoco> $<TARGET_FILE:_mjcPhysics>
-    VERBATIM
-  )
-endif()
-
 if(APPLE)
-  set_target_properties(writer layer_sink _mjcPhysics PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE)
+  set_target_properties(writer layer_sink PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE)
   set_property(
     TARGET writer layer_sink
     APPEND PROPERTY BUILD_RPATH "@loader_path/..;@loader_path/../_usd;@loader_path/../../pxr;@loader_path/../../pxr/.dylibs"
@@ -265,16 +190,8 @@ if(APPLE)
     TARGET writer layer_sink
     APPEND PROPERTY INSTALL_RPATH "@loader_path/..;@loader_path/../_usd;@loader_path/../../pxr;@loader_path/../../pxr/.dylibs"
   )
-  set_property(
-    TARGET _mjcPhysics
-    APPEND PROPERTY BUILD_RPATH "@loader_path/../..;@loader_path/../../_usd;@loader_path/../../../pxr;@loader_path/../../../pxr/.dylibs"
-  )
-  set_property(
-    TARGET _mjcPhysics
-    APPEND PROPERTY INSTALL_RPATH "@loader_path/../..;@loader_path/../../_usd;@loader_path/../../../pxr;@loader_path/../../../pxr/.dylibs"
-  )
 elseif(UNIX)
-  set_target_properties(writer layer_sink _mjcPhysics PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE)
+  set_target_properties(writer layer_sink PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE)
   set_property(
     TARGET writer layer_sink
     APPEND PROPERTY BUILD_RPATH "$ORIGIN/..;$ORIGIN/../_usd;$ORIGIN/../../pxr;$ORIGIN/../../usd_core.libs"
@@ -282,13 +199,5 @@ elseif(UNIX)
   set_property(
     TARGET writer layer_sink
     APPEND PROPERTY INSTALL_RPATH "$ORIGIN/..;$ORIGIN/../_usd;$ORIGIN/../../pxr;$ORIGIN/../../usd_core.libs"
-  )
-  set_property(
-    TARGET _mjcPhysics
-    APPEND PROPERTY BUILD_RPATH "$ORIGIN/../..;$ORIGIN/../../_usd;$ORIGIN/../../../pxr;$ORIGIN/../../../usd_core.libs"
-  )
-  set_property(
-    TARGET _mjcPhysics
-    APPEND PROPERTY INSTALL_RPATH "$ORIGIN/../..;$ORIGIN/../../_usd;$ORIGIN/../../../pxr;$ORIGIN/../../../usd_core.libs"
   )
 endif()

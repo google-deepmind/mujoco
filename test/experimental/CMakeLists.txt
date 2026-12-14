@@ -40,7 +40,6 @@ if(MUJOCO_WITH_USD)
            $<$<TARGET_EXISTS:Python3::Python>:Python3::Python>
   )
 
+  add_subdirectory(usd/mjcPhysics)
   add_subdirectory(usd/plugins/mjcf)
 endif()
-
-

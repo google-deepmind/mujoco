@@ -100,7 +100,7 @@ def register_plugins() -> None:
         except OSError:
           pass
 
-  for lib_stem in ('mjcPhysics', 'mujoco_usd', 'usdMjcf'):
+  for lib_stem in ('mujoco_usd', 'usdMjcf'):
     for ext in ('.so', '.dylib', '.dll'):
       for prefix in ('lib', ''):
         candidate = os.path.join(usd_dir, f'{prefix}{lib_stem}{ext}')
