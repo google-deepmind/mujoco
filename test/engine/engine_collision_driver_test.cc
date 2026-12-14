@@ -1378,6 +1378,71 @@ TEST_F(MjCollisionTest, Flex3DSphereCapsuleMatchMesh) {
   }
 }
 
+TEST_F(MjCollisionTest, Flex3DBoxMatchesConvex) {
+  // 1. Zero-radius flex tetrahedron vs box matches GJK/EPA (box vs mesh tet).
+  {
+    const std::string flex = R"(
+        <flexcomp name="tet" type="direct" dim="3" radius="0" mass="1"
+                  point="0 0 0  .1 0 0  0 .1 0  0 0 .1" element="0 1 2 3">
+          <contact selfcollide="none"/>
+        </flexcomp>)";
+    const std::string mesh = R"(
+        <body>
+          <freejoint/>
+          <geom type="mesh" mesh="tet"/>
+        </body>)";
+    const std::string nomulti = "<option " + CcdOption() + R"(>
+        <flag multiccd="disable"/>
+      </option>)";
+    for (const char* probe : {R"(<geom type="box" size=".02 .025 .015"/>)",
+                              R"(<geom type="box" size=".004 .03 .02"/>)"}) {
+      SCOPED_TRACE(probe);
+      EXPECT_GT(CompareProbeContacts(ProbeModel(probe, flex),
+                                     ProbeModel(probe, mesh, nomulti)),
+                50);
+    }
+  }
+
+  // 2. Non-zero flex radius and margin: analytic box : tet matches GJK/EPA
+  //    (same flex tet against an equivalent box mesh geom).
+  {
+    auto make_box_model = [](const char* probe_geom,
+                             const std::string& extra_option) {
+      return std::string(R"(
+        <mujoco>
+          )") +
+             extra_option + R"(
+          <asset>
+            <mesh name="boxmesh" vertex="
+              -.02 -.025 -.015   .02 -.025 -.015
+              -.02  .025 -.015   .02  .025 -.015
+              -.02 -.025  .015   .02 -.025  .015
+              -.02  .025  .015   .02  .025  .015"/>
+          </asset>
+          <worldbody>
+            <body>
+              <freejoint/>
+              )" +
+             probe_geom + R"(
+            </body>
+            <flexcomp name="tet" type="direct" dim="3" radius=".005" mass="1"
+                      point="0 0 0  .1 0 0  0 .1 0  0 0 .1" element="0 1 2 3">
+              <contact selfcollide="none" margin=".01"/>
+            </flexcomp>
+          </worldbody>
+        </mujoco>)";
+    };
+    const std::string nomulti = "<option " + CcdOption() + R"(>
+        <flag multiccd="disable"/>
+      </option>)";
+    EXPECT_GT(
+        CompareProbeContacts(
+            make_box_model(R"(<geom type="box" size=".02 .025 .015"/>)", ""),
+            make_box_model(R"(<geom type="mesh" mesh="boxmesh"/>)", nomulti)),
+        50);
+  }
+}
+
 TEST_F(MjCollisionTest, Flex3DSphereRadiusMarginMatchEllipsoid) {
   // with flex radius and margin, analytic sphere matches GJK/EPA with an
   // ellipsoid of equal radii, which uses the general geom : elem path
@@ -1499,6 +1564,60 @@ TEST_F(MjCollisionTest, Flex3DSphereCapsuleNearTouchingNormals) {
     const mjtNum normal[3] = {0, 0, 1};
     ExpectUnitTetrahedronContact(R"(<geom type="capsule" size=".01 5"/>)",
                                  "0 0 0", qpos, 1e-7 - .01, normal, tol);
+  }
+}
+
+TEST_F(MjCollisionTest, Flex3DBoxExactFeaturesAndLargeCoords) {
+  const mjtNum s3 = 1 / mju_sqrt(3.0);
+  const mjtNum tol = MjTol(1e-10, 1e-4);
+
+  // Box corner poking into diagonal face x + y + z = 1 (also at large offset).
+  for (const auto& [offset_str, off] :
+       std::vector<std::pair<const char*, std::array<mjtNum, 3>>>{
+           {"0 0 0", {0, 0, 0}}, {"100 -50 30", {100, -50, 30}}}) {
+    SCOPED_TRACE(offset_str);
+    // Box half-size 0.1; corner (-0.1, -0.1, -0.1) placed at (0.3, 0.3, 0.35),
+    // which is 0.05/sqrt(3) inside x + y + z = 1 along (-1,-1,-1)/sqrt(3).
+    const mjtNum qpos[7] = {off[0] + mjtNum{0.4},
+                            off[1] + mjtNum{0.4},
+                            off[2] + mjtNum{0.45},
+                            1,
+                            0,
+                            0,
+                            0};
+    const mjtNum normal[3] = {-s3, -s3, -s3};
+    ExpectUnitTetrahedronContact(R"(<geom type="box" size=".1 .1 .1"/>)",
+                                 offset_str, qpos, -0.05 * s3, normal, tol);
+  }
+
+  // Box flat face pressing into bottom tet face z = 0 (penetrating by 0.02).
+  {
+    const mjtNum qpos[7] = {0.25, 0.25, -0.08, 1, 0, 0, 0};
+    const mjtNum normal[3] = {0, 0, 1};
+    ExpectUnitTetrahedronContact(R"(<geom type="box" size=".1 .1 .1"/>)",
+                                 "0 0 0", qpos, -0.02, normal, tol);
+  }
+
+  // Degenerate flat tetrahedron falls back cleanly to CCD and matches box mesh.
+  {
+    const std::string flex = R"(
+        <flexcomp name="tet" type="direct" dim="3" radius=".005" mass="1"
+                  point="0 0 0  .1 0 0  0 .1 0  .03 .03 1e-8" element="0 1 2 3">
+          <contact selfcollide="none"/>
+        </flexcomp>)";
+    const std::string ccd = "<option " + CcdOption() + "/>";
+    MjModelPtr m = LoadModelFromString(
+        ProbeModel(R"(<geom type="box" size=".02 .02 .02"/>)", flex, ccd)
+            .c_str(),
+        nullptr, 0);
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    d->qpos[0] = 0.03;
+    d->qpos[1] = 0.03;
+    d->qpos[2] = 0.01;
+    mj_fwdPosition(m.get(), d.get());
+    EXPECT_EQ(d->ncon, 1);
+    EXPECT_NEAR(d->contact[0].dist, -0.015, MjTol(1e-6, 1e-4));
   }
 }
 

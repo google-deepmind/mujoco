@@ -2892,3 +2892,587 @@ def capsule_tetrahedron(
 
   dist = dist - radius - tet_radius
   return True, dist, v0 + p + nrm * (radius + 0.5 * dist), nrm
+
+
+@wp.func
+def box_tetrahedron(
+  # In:
+  box_pos: wp.vec3,
+  box_rot: wp.mat33,
+  box_size: wp.vec3,
+  v0: wp.vec3,
+  v1: wp.vec3,
+  v2: wp.vec3,
+  v3: wp.vec3,
+  tet_radius: float,
+  margin: float,
+) -> Tuple[bool, float, wp.vec3, wp.vec3]:
+  """Contact between a box and a tetrahedron with radius.
+
+  Port of boxTetrahedron from engine_collision_flex.c, the exact analytic counterpart of GJK/EPA:
+  slab reject + KKT-certified separated closest pair + 25-axis SAT for intersecting cores.
+
+  Args:
+    box_pos: Center of the box in world coordinates.
+    box_rot: Rotation matrix of the box (columns are box local axes in world frame).
+    box_size: Half-extents of the box.
+    v0: First tetrahedron vertex.
+    v1: Second tetrahedron vertex.
+    v2: Third tetrahedron vertex.
+    v3: Fourth tetrahedron vertex.
+    tet_radius: Tetrahedron (flex element) radius.
+    margin: Collision margin (used for early rejection).
+
+  Returns:
+    - Whether the tetrahedron is nondegenerate (otherwise distance is MJ_MAXVAL and pos/normal are
+      zero, signalling the caller to fall back to CCD).
+    - Contact distance (MJ_MAXVAL if rejected beyond margin).
+    - Contact position in world coordinates.
+    - Contact normal in world coordinates, from the box to the tetrahedron.
+  """
+  pad = margin + tet_radius
+
+  # transform tetrahedron vertices to box-local frame
+  rot_t = wp.transpose(box_rot)
+  tet = mat43()
+  tet[0] = rot_t @ (v0 - box_pos)
+  tet[1] = rot_t @ (v1 - box_pos)
+  tet[2] = rot_t @ (v2 - box_pos)
+  tet[3] = rot_t @ (v3 - box_pos)
+
+  # 1. box face axes: quick slab reject and initial SAT best axis
+  best_gap = float(-MJ_MAXVAL)
+  best_nrm = wp.vec3(0.0)
+  best_kind = int(0)
+  best_vi = int(0)
+  best_fi = int(0)
+  best_j = int(0)
+  best_k = int(0)
+  tmin_ax = wp.vec3(0.0)
+  tmax_ax = wp.vec3(0.0)
+  for j in range(3):
+    imin = int(0)
+    imax = int(0)
+    vmin = tet[0, j]
+    vmax = tet[0, j]
+    for i in range(1, 4):
+      val = tet[i, j]
+      if val < vmin:
+        vmin = val
+        imin = i
+      if val > vmax:
+        vmax = val
+        imax = i
+    tmin_ax[j] = vmin
+    tmax_ax[j] = vmax
+    gpos = vmin - box_size[j]
+    gneg = -vmax - box_size[j]
+    if gpos >= pad or gneg >= pad:
+      return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+    if gpos > best_gap:
+      best_gap = gpos
+      best_nrm = wp.vec3(0.0)
+      best_nrm[j] = 1.0
+      best_kind = 0
+      best_j = j
+      best_vi = imin
+    if gneg > best_gap:
+      best_gap = gneg
+      best_nrm = wp.vec3(0.0)
+      best_nrm[j] = -1.0
+      best_kind = 0
+      best_j = j
+      best_vi = imax
+
+  scale2 = wp.dot(box_size, box_size)
+  for i in range(4):
+    scale2 = wp.max(scale2, wp.length_sq(tet[i]))
+  touch = _BOXBOX_SEPEPS * wp.sqrt(scale2)
+
+  # 2. separated KKT vertex certificate
+  vert_bi = int(-1)
+  vert_bd2 = float(MJ_MAXVAL)
+  vert_bp = wp.vec3(0.0)
+  vd2 = wp.vec4(0.0)
+  any_inside = bool(False)
+  for i in range(4):
+    vi = tet[i]
+    p = wp.vec3(
+      wp.clamp(vi[0], -box_size[0], box_size[0]),
+      wp.clamp(vi[1], -box_size[1], box_size[1]),
+      wp.clamp(vi[2], -box_size[2], box_size[2]),
+    )
+    dist2 = wp.length_sq(vi - p)
+    vd2[i] = dist2
+    if dist2 <= touch * touch:
+      any_inside = True
+    if dist2 < vert_bd2:
+      vert_bd2 = dist2
+      vert_bi = i
+      vert_bp = p
+
+  if not any_inside and vert_bi >= 0:
+    dif = tet[vert_bi] - vert_bp
+    d = wp.sqrt(vert_bd2)
+    eps = touch * d
+    kkt = bool(True)
+    for i in range(4):
+      if i == vert_bi:
+        continue
+      if wp.dot(tet[i] - tet[vert_bi], dif) < -eps:
+        kkt = False
+        break
+    if kkt:
+      dist = d - tet_radius
+      if dist >= margin:
+        return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+      nloc = dif / d
+      pavg = vert_bp
+      tie_d2 = touch * (2.0 * d + touch)
+      ntie = int(1)
+      for i in range(4):
+        if i == vert_bi or vd2[i] - vert_bd2 > tie_d2:
+          continue
+        vi = tet[i]
+        pi = wp.vec3(
+          wp.clamp(vi[0], -box_size[0], box_size[0]),
+          wp.clamp(vi[1], -box_size[1], box_size[1]),
+          wp.clamp(vi[2], -box_size[2], box_size[2]),
+        )
+        pavg = pavg + pi
+        ntie += 1
+      if ntie > 1:
+        pavg = pavg / float(ntie)
+      ploc = pavg + nloc * (0.5 * dist)
+      return True, dist, box_pos + box_rot @ ploc, box_rot @ nloc
+
+  # 3. full exact SAT: 4 outward tet face normals (defer degeneracy check until needed)
+  e1 = tet[1] - tet[0]
+  e2 = tet[2] - tet[0]
+  e3 = tet[3] - tet[0]
+  vol6 = wp.dot(wp.cross(e1, e2), e3)
+  if wp.abs(vol6) <= 1.0e-6 * wp.length(e1) * wp.length(e2) * wp.length(e3):
+    return False, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+  fnrm = mat43()
+  foff = wp.vec4()
+  rbox = wp.vec4()
+  for i in range(4):
+    va = tet[(i + 1) % 4]
+    fn = wp.normalize(wp.cross(tet[(i + 2) % 4] - va, tet[(i + 3) % 4] - va))
+    if wp.dot(fn, tet[i] - va) > 0.0:
+      fn = -fn
+    fnrm[i] = fn
+    fo = wp.dot(fn, va)
+    foff[i] = fo
+    rb = wp.abs(fn[0]) * box_size[0] + wp.abs(fn[1]) * box_size[1] + wp.abs(fn[2]) * box_size[2]
+    rbox[i] = rb
+    gap = -fo - rb
+    if gap >= pad:
+      return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+    if gap > best_gap:
+      best_gap = gap
+      best_nrm = -fn
+      best_kind = 1
+      best_fi = i
+
+  # save best face gap (6 box faces + 4 tet faces) for edgebias tie-breaking
+  best_face_gap = best_gap
+
+  # 4. full exact SAT: 18 box-axis x tet-edge axes
+  for k in range(6):
+    j0, j1 = _tet_edge(k)
+    e = tet[j1] - tet[j0]
+    elen2 = wp.dot(e, e)
+    for j in range(3):
+      a = (j + 1) % 3
+      b = (j + 2) % 3
+      axa = -e[b]
+      axb = e[a]
+      n2 = axa * axa + axb * axb
+      if n2 <= _BOXBOX_PAREPS * elen2:
+        continue
+      rb_raw = wp.abs(axa) * box_size[a] + wp.abs(axb) * box_size[b]
+      tmin = axa * tet[0, a] + axb * tet[0, b]
+      tmax = tmin
+      for i in range(1, 4):
+        proj = axa * tet[i, a] + axb * tet[i, b]
+        tmin = wp.min(tmin, proj)
+        tmax = wp.max(tmax, proj)
+      gpos_raw = tmin - rb_raw
+      gneg_raw = -tmax - rb_raw
+      gmax_raw = wp.max(gpos_raw, gneg_raw)
+      thresh = best_gap + _BOXBOX_EDGEBIAS * (-best_face_gap) if (best_kind != 2 and best_face_gap < 0.0) else best_gap
+      check = wp.min(thresh, pad)
+      if check > 0.0:
+        if gmax_raw <= 0.0 or gmax_raw * gmax_raw < check * check * n2:
+          continue
+      elif gmax_raw < 0.0 and gmax_raw * gmax_raw > check * check * n2:
+        continue
+      inv = 1.0 / wp.sqrt(n2)
+      gpos = gpos_raw * inv
+      gneg = gneg_raw * inv
+      if gpos >= pad or gneg >= pad:
+        return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+      if gpos > thresh:
+        best_gap = gpos
+        best_nrm = wp.vec3(0.0)
+        best_nrm[a] = axa * inv
+        best_nrm[b] = axb * inv
+        best_kind = 2
+        best_j = j
+        best_k = k
+        thresh = best_gap
+      if gneg > thresh:
+        best_gap = gneg
+        best_nrm = wp.vec3(0.0)
+        best_nrm[a] = -axa * inv
+        best_nrm[b] = -axb * inv
+        best_kind = 2
+        best_j = j
+        best_k = k
+
+  # 5. separated cores within pad: exact global closest pair
+  if best_gap > 0.0:
+    # 5.0. if winning SAT axis is a box face and supporting tet feature overlaps the box face
+    #      rectangle, its clipped centroid achieves exact lower bound best_gap symmetrically
+    if best_kind == 0:
+      a = (best_j + 1) % 3
+      b = (best_j + 2) % 3
+      s = best_nrm[best_j]
+      minval = s * tet[best_vi, best_j]
+      poly = mat83()
+      ntie = int(0)
+      for i in range(4):
+        if s * tet[i, best_j] <= minval + touch:
+          poly[ntie] = tet[i]
+          ntie += 1
+      overlaps = bool(False)
+      cen_a = float(0.0)
+      cen_b = float(0.0)
+      if ntie == 1 or ntie == 4:
+        if wp.abs(tet[best_vi, a]) <= box_size[a] and wp.abs(tet[best_vi, b]) <= box_size[b]:
+          cen_a = tet[best_vi, a]
+          cen_b = tet[best_vi, b]
+          overlaps = True
+      elif ntie == 2:
+        e0 = poly[0]
+        ed = poly[1] - poly[0]
+        s0 = float(0.0)
+        s1 = float(1.0)
+        for cidx in range(4):
+          cax = a if (cidx < 2) else b
+          sg = -1.0 if ((cidx & 1) == 0) else 1.0
+          num = box_size[cax] - sg * e0[cax]
+          den = sg * ed[cax]
+          if wp.abs(den) <= MJ_MINVAL:
+            if num < 0.0:
+              s0 = 1.0
+              s1 = 0.0
+          elif den > 0.0:
+            s1 = wp.min(s1, num / den)
+          else:
+            s0 = wp.max(s0, num / den)
+        if s0 <= s1:
+          tm = 0.5 * (s0 + s1)
+          cen_a = e0[a] + tm * ed[a]
+          cen_b = e0[b] + tm * ed[b]
+          overlaps = True
+      elif ntie == 3:
+        npoly = ntie
+        for cidx in range(4):
+          if npoly <= 0:
+            break
+          cax = a if (cidx < 2) else b
+          sg = -1.0 if ((cidx & 1) == 0) else 1.0
+          cn = wp.vec3(0.0)
+          cn[cax] = sg
+          cp = wp.vec3(0.0)
+          cp[cax] = sg * box_size[cax]
+          npoly, poly = _box_triangle_clip(npoly, poly, cn, cp)
+        if npoly > 0:
+          cen = wp.vec3(0.0)
+          for i in range(npoly):
+            cen = cen + poly[i]
+          cen = cen / float(npoly)
+          cen_a = cen[a]
+          cen_b = cen[b]
+          overlaps = True
+      if overlaps:
+        dist = best_gap - tet_radius
+        if dist >= margin:
+          return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+        pb = wp.vec3(0.0)
+        pb[best_j] = s * box_size[best_j]
+        pb[a] = cen_a
+        pb[b] = cen_b
+        ploc = pb + best_nrm * (0.5 * dist)
+        return True, dist, box_pos + box_rot @ ploc, box_rot @ best_nrm
+
+    pad2 = pad * pad
+    have_cand = vert_bi >= 0 and vert_bd2 < pad2
+    best_d2 = wp.where(have_cand, vert_bd2, pad2)
+    p_best = vert_bp
+    q_best = tet[vert_bi] if have_cand else wp.vec3(0.0)
+
+    # 5a. fast KKT check: deepest box corner against each outer tet face
+    kkt_found = bool(False)
+    for i in range(4):
+      if kkt_found or rbox[i] <= foff[i] - touch:
+        continue
+      fn = fnrm[i]
+      corner = wp.vec3(
+        wp.where(fn[0] >= 0.0, -box_size[0], box_size[0]),
+        wp.where(fn[1] >= 0.0, -box_size[1], box_size[1]),
+        wp.where(fn[2] >= 0.0, -box_size[2], box_size[2]),
+      )
+      t0 = tet[(i + 1) % 4]
+      t1 = tet[(i + 2) % 4]
+      t2 = tet[(i + 3) % 4]
+      w = tri_weights(corner, t0, t1, t2)
+      q = w[0] * t0 + w[1] * t1 + w[2] * t2
+      dif = q - corner
+      d2 = wp.length_sq(dif)
+      if d2 < best_d2:
+        best_d2 = d2
+        have_cand = True
+        p_best = corner
+        q_best = q
+      if d2 > touch * touch:
+        d = wp.sqrt(d2)
+        eps = touch * d
+        ceps = _BOXBOX_SEPEPS * d
+        ok = (
+          dif[0] * corner[0] >= -ceps * box_size[0]
+          and dif[1] * corner[1] >= -ceps * box_size[1]
+          and dif[2] * corner[2] >= -ceps * box_size[2]
+        )
+        for m in range(4):
+          if ok and wp.dot(tet[m] - q, dif) < -eps:
+            ok = False
+        if ok:
+          if d2 >= pad2:
+            return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+          best_d2 = d2
+          have_cand = True
+          p_best = corner
+          q_best = q
+          kkt_found = True
+
+    # 5b. general exact separated fallback: AABB-culled box edges against outer tet faces
+    if not kkt_found:
+      for i in range(4):
+        if rbox[i] <= foff[i] - touch:
+          continue
+        fn = fnrm[i]
+        fo = foff[i]
+        t0 = tet[(i + 1) % 4]
+        t1 = tet[(i + 2) % 4]
+        t2 = tet[(i + 3) % 4]
+        for ax in range(3):
+          a = (ax + 1) % 3
+          b = (ax + 2) % 3
+          for sidx in range(4):
+            sa = -1.0 if (sidx & 1) == 0 else 1.0
+            sb = -1.0 if (sidx & 2) == 0 else 1.0
+            ea = sa * box_size[a]
+            eb = sb * box_size[b]
+            da_gap = wp.max(0.0, wp.max(tmin_ax[a] - ea, ea - tmax_ax[a]))
+            db_gap = wp.max(0.0, wp.max(tmin_ax[b] - eb, eb - tmax_ax[b]))
+            if da_gap * da_gap + db_gap * db_gap >= best_d2:
+              continue
+            e0 = wp.vec3(0.0)
+            e1 = wp.vec3(0.0)
+            e0[a] = ea
+            e1[a] = ea
+            e0[b] = eb
+            e1[b] = eb
+            e0[ax] = -box_size[ax]
+            e1[ax] = box_size[ax]
+            d0 = wp.dot(fn, e0) - fo
+            d1 = wp.dot(fn, e1) - fo
+            if d0 <= 0.0 and d1 <= 0.0:
+              continue
+            dmin = wp.min(d0, d1)
+            if dmin > 0.0 and dmin * dmin >= best_d2:
+              continue
+            di2, pi, qi, unused_feat = _segment_triangle(e0, e1, t0, t1, t2)
+            if di2 < best_d2:
+              best_d2 = di2
+              have_cand = True
+              p_best = pi
+              q_best = qi
+
+    if not have_cand:
+      return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+    d = wp.sqrt(best_d2)
+    dist = d - tet_radius
+    if dist >= margin:
+      return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+    nloc = (q_best - p_best) / d if d > touch else best_nrm
+    ploc = p_best + nloc * (0.5 * dist)
+    return True, dist, box_pos + box_rot @ ploc, box_rot @ nloc
+
+  # 6. intersecting cores: exact EPA depth, normal, and clipped witness midpoint
+  dist = best_gap - tet_radius
+  if dist >= margin:
+    return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  ploc = wp.vec3(0.0)
+  if best_kind == 0:
+    a = (best_j + 1) % 3
+    b = (best_j + 2) % 3
+    s = best_nrm[best_j]
+    minval = s * tet[best_vi, best_j]
+    poly = mat83()
+    ntie = int(0)
+    for i in range(4):
+      if s * tet[i, best_j] <= minval + touch:
+        poly[ntie] = tet[i]
+        ntie += 1
+    p_ref = tet[best_vi]
+    p_ref[a] = wp.clamp(p_ref[a], -box_size[a], box_size[a])
+    p_ref[b] = wp.clamp(p_ref[b], -box_size[b], box_size[b])
+    if ntie == 2:
+      e0 = poly[0]
+      ed = poly[1] - poly[0]
+      s0 = float(0.0)
+      s1 = float(1.0)
+      for cidx in range(4):
+        cax = a if (cidx < 2) else b
+        sg = -1.0 if ((cidx & 1) == 0) else 1.0
+        num = box_size[cax] - sg * e0[cax]
+        den = sg * ed[cax]
+        if wp.abs(den) <= MJ_MINVAL:
+          if num < 0.0:
+            s0 = 1.0
+            s1 = 0.0
+        elif den > 0.0:
+          s1 = wp.min(s1, num / den)
+        else:
+          s0 = wp.max(s0, num / den)
+      tm = 0.5 * (s0 + s1) if s0 <= s1 else 0.5
+      p_ref[best_j] = s * minval
+      p_ref[a] = wp.clamp(e0[a] + tm * ed[a], -box_size[a], box_size[a])
+      p_ref[b] = wp.clamp(e0[b] + tm * ed[b], -box_size[b], box_size[b])
+    elif ntie == 3:
+      npoly = ntie
+      for cidx in range(4):
+        if npoly <= 0:
+          break
+        cax = a if (cidx < 2) else b
+        sg = -1.0 if ((cidx & 1) == 0) else 1.0
+        cn = wp.vec3(0.0)
+        cn[cax] = sg
+        cp = wp.vec3(0.0)
+        cp[cax] = sg * box_size[cax]
+        npoly, poly = _box_triangle_clip(npoly, poly, cn, cp)
+      if npoly > 0:
+        cen = wp.vec3(0.0)
+        for i in range(npoly):
+          cen = cen + poly[i]
+        cen = cen / float(npoly)
+        p_ref[best_j] = s * minval
+        p_ref[a] = cen[a]
+        p_ref[b] = cen[b]
+    ploc = p_ref - best_nrm * (tet_radius + 0.5 * dist)
+  elif best_kind == 1:
+    nzero = int(0)
+    for m in range(3):
+      if wp.abs(best_nrm[m]) <= _BOXBOX_SEPEPS:
+        nzero += 1
+    p_box = wp.vec3(
+      wp.where(best_nrm[0] >= 0.0, box_size[0], -box_size[0]),
+      wp.where(best_nrm[1] >= 0.0, box_size[1], -box_size[1]),
+      wp.where(best_nrm[2] >= 0.0, box_size[2], -box_size[2]),
+    )
+    if nzero == 1:
+      zax = 0 if wp.abs(best_nrm[0]) <= _BOXBOX_SEPEPS else (1 if wp.abs(best_nrm[1]) <= _BOXBOX_SEPEPS else 2)
+      a = (zax + 1) % 3
+      b = (zax + 2) % 3
+      e0 = wp.vec3(0.0)
+      e1 = wp.vec3(0.0)
+      e0[a] = wp.where(best_nrm[a] >= 0.0, box_size[a], -box_size[a])
+      e1[a] = e0[a]
+      e0[b] = wp.where(best_nrm[b] >= 0.0, box_size[b], -box_size[b])
+      e1[b] = e0[b]
+      e0[zax] = -box_size[zax]
+      e1[zax] = box_size[zax]
+      ed = e1 - e0
+      t0 = tet[(best_fi + 1) % 4]
+      t1 = tet[(best_fi + 2) % 4]
+      t2 = tet[(best_fi + 3) % 4]
+      s0 = float(0.0)
+      s1 = float(1.0)
+      for k in range(3):
+        if s0 > s1:
+          break
+        tk = t0 if k == 0 else (t1 if k == 1 else t2)
+        tk1 = t1 if k == 0 else (t2 if k == 1 else t0)
+        tk2 = t2 if k == 0 else (t0 if k == 1 else t1)
+        side = wp.cross(tk2 - tk1, best_nrm)
+        if wp.dot(side, tk - tk1) > 0.0:
+          side = -side
+        num = -wp.dot(side, e0 - tk1)
+        den = wp.dot(side, ed)
+        if wp.abs(den) <= MJ_MINVAL:
+          if num < 0.0:
+            s0 = 1.0
+            s1 = 0.0
+        elif den > 0.0:
+          s1 = wp.min(s1, num / den)
+        else:
+          s0 = wp.max(s0, num / den)
+      tm = 0.5 * (s0 + s1) if s0 <= s1 else 0.5
+      p_box = e0 + tm * ed
+    elif nzero >= 2:
+      fax = 0 if wp.abs(best_nrm[0]) > _BOXBOX_SEPEPS else (1 if wp.abs(best_nrm[1]) > _BOXBOX_SEPEPS else 2)
+      a = (fax + 1) % 3
+      b = (fax + 2) % 3
+      fval = wp.where(best_nrm[fax] >= 0.0, box_size[fax], -box_size[fax])
+      poly = mat83()
+      for i in range(4):
+        sa = -1.0 if (i == 0 or i == 3) else 1.0
+        sb = -1.0 if (i < 2) else 1.0
+        pt = wp.vec3(0.0)
+        pt[fax] = fval
+        pt[a] = sa * box_size[a]
+        pt[b] = sb * box_size[b]
+        poly[i] = pt
+      t0 = tet[(best_fi + 1) % 4]
+      t1 = tet[(best_fi + 2) % 4]
+      t2 = tet[(best_fi + 3) % 4]
+      npoly = int(4)
+      for k in range(3):
+        if npoly <= 0:
+          break
+        tk = t0 if k == 0 else (t1 if k == 1 else t2)
+        tk1 = t1 if k == 0 else (t2 if k == 1 else t0)
+        tk2 = t2 if k == 0 else (t0 if k == 1 else t1)
+        side = wp.cross(tk2 - tk1, best_nrm)
+        if wp.dot(side, tk - tk1) > 0.0:
+          side = -side
+        npoly, poly = _box_triangle_clip(npoly, poly, side, tk1)
+      if npoly > 0:
+        cen = wp.vec3(0.0)
+        for i in range(npoly):
+          cen = cen + poly[i]
+        p_box = cen / float(npoly)
+    ploc = p_box + best_nrm * (0.5 * dist)
+  else:
+    a = (best_j + 1) % 3
+    b = (best_j + 2) % 3
+    be0 = wp.vec3(0.0)
+    be1 = wp.vec3(0.0)
+    be0[a] = wp.where(best_nrm[a] >= 0.0, box_size[a], -box_size[a])
+    be1[a] = be0[a]
+    be0[b] = wp.where(best_nrm[b] >= 0.0, box_size[b], -box_size[b])
+    be1[b] = be0[b]
+    be0[best_j] = -box_size[best_j]
+    be1[best_j] = box_size[best_j]
+    k0, k1 = _tet_edge(best_k)
+    nseg, wseg0, wseg1 = _segment_weights(be0, be1, tet[k0], tet[k1])
+    t = 0.5 * (wseg0[0] + wseg1[0]) if nseg == 2 else wseg0[0]
+    pb = be0 + t * (be1 - be0)
+    ploc = pb + best_nrm * (0.5 * dist)
+
+  return True, dist, box_pos + box_rot @ ploc, box_rot @ best_nrm

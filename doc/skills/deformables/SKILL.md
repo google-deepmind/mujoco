@@ -549,17 +549,17 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 
 -   **Use for batched rollouts:** At `nworld=64` on H100, all 38 runnable flex
     scenes (of 52 across `model/flex/` and `model/plastic/`) finish 1000 steps
-    with `0` NaNs and beat 1 CPU core (`1.1x`-`197.7x` vs. AMD EPYC 7B13); at
+    with `0` NaNs and beat 1 CPU core (`1.4x`-`197.7x` vs. AMD EPYC 7B13); at
     `nworld=1` it is usually slower (`gripper_2d.xml`: `6.6x` slower at `1`,
     `5.9x` faster at `64` -- use CPU `mujoco.batch.Batch` / `mujoco.rollout` for
     small batches).
 -   **Integrator & solver regimes:** **`Euler`** runs `< 2.4` ms/step at `1`
     world across all 15 runnable scenes (`12` `Newton`, plus `3` `CG` on
-    `basket`/`plate`/`sphere_full`, `17.9x`-`18.7x` at `64`). **`Newton` +
+    `basket`/`plate`/`sphere_full`, `18.6x`-`19.6x` at `64`). **`Newton` +
     `discrete`** (`13` runnable scenes, `opt.run_qacc_smooth = False` by
     default) runs 1D rods in `0.89`-`1.65` ms at `1` world via exact sparse
     `effChol` (`1.9x`-`9.6x` at `64`) and reaches `14.8x`-`20.9x` at `64` on
-    `pinch.xml` (`1.64` ms), `strain.xml` (`1.22` ms), and `plastic/foil.xml`
+    `pinch.xml` (`1.64` ms), `strain.xml` (`1.24` ms), and `plastic/foil.xml`
     (`2.31` ms), while `gripper.xml` (`25.4` ms) and `plastic/paper.xml` (`34.1`
     ms, `5.4x` at `64`) remain Cholesky-bound at `nworld=1`. **`CG` +
     `discrete`** (`10` runnable scenes: `bunny_multicell`, `bunny_shell`,
@@ -567,14 +567,14 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
     `plastic/roller`, `plastic/torsion`) avoids dense fill-in and reaches
     `6.7x`-`197.7x` CPU throughput at `64` worlds (`drape.xml` `5.9` ms /
     `197.7x`, `poncho.xml` `5.6` ms / `39.0x`, `poncho_edgeequality.xml` `2.2`
-    ms / `41.7x` with `iterations="200"`, `plastic/roller.xml` `1.9` ms /
-    `17.8x`, `plastic/clay.xml` `1.5` ms / `62.8x`). Unlike CPU, other `discrete` flexes
+    ms / `41.7x` with `iterations="200"`, `plastic/roller.xml` `1.8` ms /
+    `19.9x`, `plastic/clay.xml` `1.5` ms / `67.6x`). Unlike CPU, other `discrete` flexes
     keep parallel Jacobi PCG in `eff_solve` when `run_qacc_smooth` runs: serial
     per-world sweeps are much slower on GPU (`references/mjwarp.md`).
--   **Size buffers (`make_data` / `put_data`):** Defaults overflow on 21/38
-    scenes (`nefc`, causing `NaN`s); `nconmax >= 16384`, `njmax >= 16384`,
-    `njmax_nnz >= 1048576` cleared capacity overflows on all 38
-    (`--measure_alloc` / `d.overflow`).
+-   **Size buffers (`make_data` / `put_data`):** Defaults overflow on 19/38
+    scenes (`nefc`, narrowphase, broadphase, `njmax_nnz`, causing `NaN`s);
+    `nconmax >= 16384`, `njmax >= 16384`, `njmax_nnz >= 1048576` cleared
+    capacity overflows on all 38 (`--measure_alloc` / `d.overflow`).
 -   **Not supported:** `ipc` (including IPC flex adhesion: `flex_adhesion`,
     `flex_adhesionside` are CPU-only), `dof="quadratic"`, `rigid` flexes,
     volumetric interpolated self-collision (shell cages are supported),

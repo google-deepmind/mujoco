@@ -882,6 +882,7 @@ cc_library(
         ":engine_collision_convex",
         ":engine_collision_primitive",
         ":engine_core_util",
+        ":engine_crossplatform",
         ":engine_inline",
         ":engine_util_blas",
         ":engine_util_misc",
