@@ -2288,6 +2288,8 @@ class mjCSensor_ : public mjCBase {
   std::string         spec_objname_;
   std::string         spec_refname_;
   std::vector<double> spec_userdata_;
+
+  bool keepworld_ = false;  // attached from another model: "world" is not prefixed
 };
 
 class mjCSensor : public mjCSensor_, private mjsSensor {
