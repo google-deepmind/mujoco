@@ -1053,8 +1053,20 @@ int mjc_SubConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int su
   int isellipsoid1 = (obj1.geom_type == mjGEOM_ELLIPSOID || obj1.geom_type == mjGEOM_SPHERE);
   int isellipsoid2 = (obj2.geom_type == mjGEOM_ELLIPSOID || obj2.geom_type == mjGEOM_SPHERE);
 
+  // Native CCD does not deflate ellipsoid support for negative margins.
+  // Compute the geometric distance and apply the threshold to it instead.
+  int negative_ellipsoid_margin = margin < 0 && !mjDISABLED(mjDSBL_NATIVECCD) &&
+      obj1.geom_type == mjGEOM_ELLIPSOID && obj2.geom_type == mjGEOM_ELLIPSOID;
+  if (negative_ellipsoid_margin) {
+    obj1.margin = obj2.margin = 0;
+  }
+
   // find initial contact
-  int ncon = mjc_penetration(m, d, &obj1, &obj2, con, max_contacts, margin);
+  int ncon = mjc_penetration(m, d, &obj1, &obj2, con, max_contacts,
+                            negative_ellipsoid_margin ? 0 : margin);
+  if (negative_ellipsoid_margin && ncon && con[0].dist > margin) {
+    return 0;
+  }
 
   // fix normal for libccd
   if (mjDISABLED(mjDSBL_NATIVECCD) && ncon && g1 >= 0 && g2 >= 0) {
