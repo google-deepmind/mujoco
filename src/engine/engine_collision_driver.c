@@ -919,8 +919,25 @@ static void pushElemElem(mjData* d, mjcPairArena* arena, int f1, int e1,
 static void pushSelfElemElem(const mjModel* m, mjData* d, mjcPairArena* arena,
                              int f, int e1, int e2, int group) {
   // interpolated flex: skip elements driven by a common grid node
-  if (mjc_elemSharedNode(m, f, e1, e2)) {
-    return;
+  if (m->flex_interp[f]) {
+    if (mjc_elemSharedNode(m, f, e1, e2)) {
+      return;
+    }
+  } else {
+    // skip elements sharing a vertex body before allocating a pair slot on the arena
+    int dim = m->flex_dim[f];
+    const int* edata = m->flex_elem + m->flex_elemdataadr[f];
+    const int* edata1 = edata + e1*(dim + 1);
+    const int* edata2 = edata + e2*(dim + 1);
+    const int* bdata = m->flex_vertbodyid + m->flex_vertadr[f];
+    for (int i1 = 0; i1 <= dim; i1++) {
+      int b1 = bdata[edata1[i1]];
+      for (int i2 = 0; i2 <= dim; i2++) {
+        if (b1 == bdata[edata2[i2]]) {
+          return;
+        }
+      }
+    }
   }
   pushElemElem(d, arena, f, e1, f, e2, group);
 }

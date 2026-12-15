@@ -26,6 +26,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -3047,6 +3048,197 @@ TEST_F(MjCollisionTest, FlexSAPSelfCollideMatchesNarrow) {
   for (size_t i = 0; i < c_sap.size(); ++i) {
     EXPECT_EQ(c_sap[i].first, c_narrow[i].first);
     EXPECT_NEAR(c_sap[i].second, c_narrow[i].second, MjTol(1e-5, 1e-4));
+  }
+}
+
+TEST_F(MjCollisionTest, FlexSelfCollideSkipsSharedBodyPreArena) {
+  auto make_grid_xml = [](int n, const char* mode) {
+    return std::string(R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="cloth" type="grid" dim="2" count=")") +
+           std::to_string(n) + " " + std::to_string(n) + R"( 1"
+                    spacing="0.05 0.05 0.05" pos="0 0 0.5"
+                    radius="0.008" mass="1">
+            <edge equality="true"/>
+            <contact selfcollide=")" +
+           mode + R"("/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>)";
+  };
+
+  struct CollisionMemory {
+    mjtSize arena = 0;
+    mjtSize stack = 0;
+  };
+  auto measure_collision_mem = [&](const std::string& xml,
+                                   int expected_ncon) -> CollisionMemory {
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    if (!m) {
+      return {};
+    }
+    EXPECT_EQ(m->flex_interp[0], 0);
+    MjDataPtr d = MakeData(m);
+    mj_kinematics(m.get(), d.get());
+    mj_comPos(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    EXPECT_EQ(d->parena, 0u);
+    d->maxuse_arena = 0;
+    d->maxuse_stack = 0;
+    mj_collision(m.get(), d.get());
+    EXPECT_EQ(d->ncon, expected_ncon);
+    return {d->maxuse_arena, d->maxuse_stack};
+  };
+
+  // 1. 6-body, 5-triangle fan around a shared center vertex (all 10 pairs
+  // share body 0 and have overlapping AABBs; 0 non-adjacent pairs): bvh, sap,
+  // and narrow skip every pair before arena insertion, leaving parena at 0
+  // (maxuse_arena == maxuse_stack) and using far less arena than a 6-body,
+  // 2-triangle disjoint flex with one overlapping pair.
+  auto make_fan_xml = [](const char* mode) {
+    return std::string(R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="fan" type="direct" dim="2" radius="0.008" mass="1"
+                    point="0 0 0  .05 0 0  .015 .048 0
+                           -.04 .029 0  -.04 -.029 0  .015 -.048 0"
+                    element="0 1 2  0 2 3  0 3 4  0 4 5  0 5 1">
+            <edge equality="true"/>
+            <contact selfcollide=")") +
+           mode + R"("/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>)";
+  };
+  auto make_disjoint_xml = [](const char* mode) {
+    return std::string(R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="two" type="direct" dim="2" radius="0.008" mass="1"
+                    point="0 0 0  .05 0 0  0 .05 0
+                           .05 0 .004  .05 .05 .004  0 .05 .004"
+                    element="0 1 2  3 4 5">
+            <edge equality="true"/>
+            <contact selfcollide=")") +
+           mode + R"("/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>)";
+  };
+  CollisionMemory mem_fan_none = measure_collision_mem(make_fan_xml("none"), 0);
+  for (const char* mode : {"bvh", "sap", "narrow"}) {
+    SCOPED_TRACE(std::string("fan_") + mode);
+    CollisionMemory mem_fan = measure_collision_mem(make_fan_xml(mode), 0);
+    CollisionMemory mem_disjoint =
+        measure_collision_mem(make_disjoint_xml(mode), 1);
+    EXPECT_EQ(mem_fan.arena, mem_fan.stack);
+    if (std::strcmp(mode, "sap") != 0) {
+      EXPECT_EQ(mem_fan.arena, mem_fan_none.arena);
+    }
+    EXPECT_LT(mem_fan.arena, mem_disjoint.arena);
+  }
+
+  // 2. Straight 1D rod (16 segments, 15 adjacent AABB overlaps, 0 non-adjacent
+  // AABB overlaps since spacing 0.05 > 2*radius 0.016): bvh and sap skip all
+  // adjacent pairs before arena insertion (maxuse_arena == maxuse_stack, and
+  // bvh matches "none"), staying strictly below "narrow" (which pushes
+  // non-adjacent pairs onto the arena).
+  auto make_rod_xml = [](const char* mode) {
+    return std::string(R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="rod" type="grid" dim="1" count="17 1 1"
+                    spacing="0.05 0.05 0.05" pos="0 0 0.5"
+                    radius="0.008" mass="1">
+            <edge equality="true"/>
+            <contact selfcollide=")") +
+           mode + R"("/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>)";
+  };
+  CollisionMemory mem_rod_none = measure_collision_mem(make_rod_xml("none"), 0);
+  CollisionMemory mem_rod_bvh = measure_collision_mem(make_rod_xml("bvh"), 0);
+  CollisionMemory mem_rod_sap = measure_collision_mem(make_rod_xml("sap"), 0);
+  CollisionMemory mem_rod_narrow =
+      measure_collision_mem(make_rod_xml("narrow"), 0);
+  EXPECT_EQ(mem_rod_bvh.arena, mem_rod_bvh.stack);
+  EXPECT_EQ(mem_rod_bvh.arena, mem_rod_none.arena);
+  EXPECT_EQ(mem_rod_sap.arena, mem_rod_sap.stack);
+  EXPECT_LT(mem_rod_bvh.arena, mem_rod_narrow.arena);
+  EXPECT_LT(mem_rod_sap.arena, mem_rod_narrow.arena);
+
+  // 3. Folded 4x4 cloth with both adjacent and non-adjacent overlaps: verify
+  // cross-mode consistency across bvh, sap, and narrow (all route through
+  // pushSelfElemElem), confirming non-adjacent pairs still enter the arena and
+  // produce consistent contacts.
+  auto run_folded = [&](const char* mode, mjtSize* collision_arena) {
+    char error[1024];
+    std::string xml = make_grid_xml(4, mode);
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    if (!m) {
+      return std::vector<mjContact>{};
+    }
+    MjDataPtr d = MakeData(m);
+    int nvert = m->flex_vertnum[0];
+    for (int v = 0; v < nvert; ++v) {
+      int b = m->flex_vertbodyid[v];
+      int qadr = m->jnt_qposadr[m->body_jntadr[b]];
+      mjtNum x = m->body_pos[3 * b + 0];
+      if (x > mjtNum{0.02}) {
+        d->qpos[qadr + 0] = -2 * x + mjtNum{0.01};
+        d->qpos[qadr + 2] = mjtNum{0.005};
+      }
+    }
+    mj_kinematics(m.get(), d.get());
+    mj_comPos(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    d->maxuse_arena = 0;
+    d->maxuse_stack = 0;
+    mj_collision(m.get(), d.get());
+    *collision_arena = d->maxuse_arena;
+    std::vector<mjContact> cons(d->contact, d->contact + d->ncon);
+    std::sort(cons.begin(), cons.end(),
+              [](const mjContact& a, const mjContact& b) {
+                auto key = [](const mjContact& c) {
+                  return std::make_tuple(std::min(c.elem[0], c.elem[1]),
+                                         std::max(c.elem[0], c.elem[1]), c.dist,
+                                         c.pos[0], c.pos[1], c.pos[2]);
+                };
+                return key(a) < key(b);
+              });
+    return cons;
+  };
+
+  mjtSize arena_none = 0, arena_bvh = 0, arena_sap = 0, arena_narrow = 0;
+  EXPECT_TRUE(run_folded("none", &arena_none).empty());
+  auto c_bvh = run_folded("bvh", &arena_bvh);
+  auto c_sap = run_folded("sap", &arena_sap);
+  auto c_narrow = run_folded("narrow", &arena_narrow);
+  EXPECT_GT(arena_bvh, arena_none);
+  EXPECT_GT(arena_sap, arena_none);
+  EXPECT_GT(arena_narrow, arena_none);
+  ASSERT_GT(c_bvh.size(), 0u);
+  ASSERT_EQ(c_sap.size(), c_bvh.size());
+  ASSERT_EQ(c_narrow.size(), c_bvh.size());
+  const mjtNum tol = MjTol(1e-6, 1e-4);
+  for (size_t i = 0; i < c_bvh.size(); ++i) {
+    for (const auto* other : {&c_sap[i], &c_narrow[i]}) {
+      EXPECT_EQ(std::min(c_bvh[i].elem[0], c_bvh[i].elem[1]),
+                std::min(other->elem[0], other->elem[1]));
+      EXPECT_EQ(std::max(c_bvh[i].elem[0], c_bvh[i].elem[1]),
+                std::max(other->elem[0], other->elem[1]));
+      EXPECT_NEAR(c_bvh[i].dist, other->dist, tol);
+      mjtNum sign = (c_bvh[i].elem[0] == other->elem[0]) ? 1 : -1;
+      for (int k = 0; k < 3; ++k) {
+        EXPECT_NEAR(c_bvh[i].pos[k], other->pos[k], tol);
+        EXPECT_NEAR(c_bvh[i].frame[k], sign * other->frame[k], tol);
+      }
+    }
   }
 }
 
