@@ -2561,8 +2561,8 @@ static const char* validateTendons(const mjModel* m) {
 }
 
 
-// validate the controls and activations read and written by the actuators;
-// assumes that their transmissions and address ranges were already validated
+// validate the controls and activations read and written by the actuators, and the actuator ids
+// of joints and tendons; assumes that transmissions and address ranges were already validated
 static const char* validateActuators(const mjModel* m) {
   for (int i=0; i < m->nactuator; i++) {
     const mjtNum* dynprm = m->actuator_dynprm + mjNDYN*i;
@@ -2651,6 +2651,18 @@ static const char* validateActuators(const mjModel* m) {
       if (ctrlnum < ninput || (is_dcmotor && ctrlnum > 4)) {
         return "Invalid model: actuator_ctrlnum does not match actuator_ctrlspec.";
       }
+    }
+  }
+
+  // actuator adding damping and armature to a joint or tendon: its id, -1: none, -2: several
+  for (int i=0; i < m->njnt; i++) {
+    if (m->jnt_actuatorid[i] < -2 || m->jnt_actuatorid[i] >= m->nactuator) {
+      return "Invalid model: jnt_actuatorid out of bounds.";
+    }
+  }
+  for (int i=0; i < m->ntendon; i++) {
+    if (m->tendon_actuatorid[i] < -2 || m->tendon_actuatorid[i] >= m->nactuator) {
+      return "Invalid model: tendon_actuatorid out of bounds.";
     }
   }
 

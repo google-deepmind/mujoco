@@ -2305,6 +2305,23 @@ TEST_F(ValidateReferencesTest, TendonsAndActuators) {
   EXPECT_INVALID(actuator_ctrlnum[1], 0, "actuator_ctrlnum");
   EXPECT_INVALID(actuator_gaintype[0], mjGAIN_SO3, "SO3");
 
+  // actuators whose damping and armature are added to a joint or a tendon:
+  // an actuator id, -1 for none or -2 for several
+  ASSERT_EQ(model->nactuator, 2);
+  EXPECT_INVALID(jnt_actuatorid[0], 2, "jnt_actuatorid");
+  EXPECT_INVALID(jnt_actuatorid[0], -3, "jnt_actuatorid");
+  EXPECT_INVALID(tendon_actuatorid[0], 2, "tendon_actuatorid");
+  EXPECT_INVALID(tendon_actuatorid[1], -3, "tendon_actuatorid");
+  for (int id = -2; id < model->nactuator; id++) {
+    int saved_jnt = model->jnt_actuatorid[0];
+    int saved_tendon = model->tendon_actuatorid[1];
+    model->jnt_actuatorid[0] = id;
+    model->tendon_actuatorid[1] = id;
+    EXPECT_THAT(mj_validateReferences(model.get()), IsNull()) << id;
+    model->jnt_actuatorid[0] = saved_jnt;
+    model->tendon_actuatorid[1] = saved_tendon;
+  }
+
   // an integrator with fewer activations than controls writes to the
   // activations of the previous actuator
   ASSERT_EQ(model->actuator_actadr[1], 1);
