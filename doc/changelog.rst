@@ -332,6 +332,10 @@ Bug fixes
   interpolated :ref:`flexes<deformable-flex>` no longer crash on compile, and moving rigid flexes with edge
   stiffness/damping no longer fail with ``flexedge_J_rownnz too small`` (:commit:`b965ed6c`).
 - Fixed a crash and wrong results in :ref:`mju_QP` when a constraint multiplier exceeded ``1e30``.
+- Fixed :ref:`mujoco.sysid <PySysid>` ignoring ``TimeSeries.signal_mapping`` for control signals during rollout; named
+  control columns are now reordered to match the model's actuator order (raising ``ValueError`` on missing or invalid
+  mappings). Previously, control columns were applied in raw array order regardless of their names. Contribution by
+  :github:user:`Afloat16`.
 
 Version 4.1.0 (December 1, 2026)
 --------------------------------
