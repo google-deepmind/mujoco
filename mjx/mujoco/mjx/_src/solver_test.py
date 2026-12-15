@@ -829,22 +829,57 @@ class SolverTest(parameterized.TestCase):
         / float(wv[0] + wv[1] + wv[2] / eb)
     )
 
-    def _run(xs_, wg):
+    def _run(xs_, wg, dt=jp.float32):
+      b, w, c, r = (v.astype(dt) for v in (bv, wv, cv, rv))
       return jax.vmap(
           lambda x_: solver._capstan_face_solve(
-              sigv, dnv, bv, wv, cv, rv, x_, use_while_gate=wg
+              sigv, jp.expm1(-b), b, w, c, r, x_.astype(dt), use_while_gate=wg
           )
       )(xs_)
 
-    # shifted lanes stay at |x| <= 1e5: beyond that the float32 face solve is
-    # ill-conditioned and the two gates are not bit-identical on jax 0.11
-    for xs in (
-        jp.array([[0.1, 0.1], [sl * 1e5, 1e5], [sl * 1e4, 1e4]], jp.float32),
-        jp.array([[0.1, 0.1], [0.2, -0.3], [-0.4, 0.5]], jp.float32),
-    ):
-      out_c = jax.jit(lambda x_: _run(x_, False))(xs)
-      out_w = jax.jit(lambda x_: _run(x_, True))(xs)
-      for a_c, a_w in zip(out_c, out_w):
+    xs_shift = jp.array(
+        [[0.1, 0.1], [sl * 1e3, 1e3], [sl * 1e5, 1e5], [sl * 1e6, 1e6]],
+        jp.float32,
+    )
+    xs_plain = jp.array([[0.1, 0.1], [0.2, -0.3], [-0.4, 0.5]], jp.float32)
+    out_c = jax.jit(lambda x_: _run(x_, False))(xs_plain)
+    out_w = jax.jit(lambda x_: _run(x_, True))(xs_plain)
+    for a_c, a_w in zip(out_c[:4], out_w[:4]):
+      np.testing.assert_allclose(a_w, a_c, rtol=1e-6, atol=1e-5)
+    for a_c, a_w in zip(out_c[4:], out_w[4:]):
+      np.testing.assert_array_equal(a_w, a_c)
+
+    # Shifted lanes run _do_shift behind a while_loop barrier (vs inlined cond
+    # under vmap); 1-ULP XLA differences scale as 1/r (~50 N at 1e6), so verify
+    # unshifted/1e3 parity, f64 parity across all lanes, and equilibrium.
+    out_c = jax.jit(lambda x_: _run(x_, False))(xs_shift)
+    out_w = jax.jit(lambda x_: _run(x_, True))(xs_shift)
+    for a_c, a_w in zip(out_c[:4], out_w[:4]):
+      np.testing.assert_allclose(a_w[0], a_c[0], rtol=1e-6, atol=1e-5)
+      np.testing.assert_allclose(a_w[:2], a_c[:2], atol=1.0)
+    for a_c, a_w in zip(out_c[4:], out_w[4:]):
+      np.testing.assert_array_equal(a_w, a_c)
+    np.testing.assert_allclose(out_w[2], out_c[2], rtol=1e-5, atol=1e-5)
+    for out in (out_c, out_w):
+      t, f, nu = out[0], out[1], out[2]
+      np.testing.assert_allclose(t @ wv, cv, atol=1e-2)
+      np.testing.assert_allclose(f, t[:, 1:] - t[:, :-1], atol=1e-2)
+      np.testing.assert_allclose(f[:, 1], dnv[1] * t[:, 1], atol=1e-2)
+      g = rv * f + xs_shift
+      np.testing.assert_allclose(g[:, 0], -nu * wv[0], rtol=1e-6, atol=1e-6)
+      np.testing.assert_allclose(
+          g[:, 0] + dnv[1] * g[:, 1],
+          nu * (wv[1] + wv[2] / eb),
+          rtol=1e-6,
+          atol=1e-6,
+      )
+    with jax.enable_x64():
+      o64_c = jax.jit(lambda x_: _run(x_, False, jp.float64))(xs_shift)
+      o64_w = jax.jit(lambda x_: _run(x_, True, jp.float64))(xs_shift)
+      self.assertTrue(np.all(o64_c[5]))
+      for a_c, a_w in zip(o64_c[:4], o64_w[:4]):
+        np.testing.assert_allclose(a_w, a_c, rtol=1e-7, atol=1e-4)
+      for a_c, a_w in zip(o64_c[4:], o64_w[4:]):
         np.testing.assert_array_equal(a_w, a_c)
 
     x_mix = jp.array([[0.1, 0.1], [sl * 1e3, 1e3]], dtype=jp.float32)
