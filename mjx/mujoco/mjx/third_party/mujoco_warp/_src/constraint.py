@@ -6459,7 +6459,8 @@ def make_constraint(m: types.Model, d: types.Data):
       )
 
     # contact
-    if not (m.opt.disableflags & types.DisableBit.CONTACT):
+    has_flex = m.has_flex_geom_contact or m.has_flex_selfcollide or m.has_flex_flex_contact
+    if not (m.opt.disableflags & types.DisableBit.CONTACT) and (m.ngeom > 0 or has_flex):
       nmaxdim = int(m.nmaxpyramid) if m.opt.cone == types.ConeType.PYRAMIDAL else int(m.nmaxcondim)
 
       # Reinterpret to avoid unnecessary loads
@@ -6478,7 +6479,6 @@ def make_constraint(m: types.Model, d: types.Data):
         copy=False,
       )
 
-      has_flex = m.nflex > 0
       if has_flex:
         wp.launch(
           _efc_contact_init_flex(m.opt.cone, m.is_sparse, newton, m.flg_adhesion),

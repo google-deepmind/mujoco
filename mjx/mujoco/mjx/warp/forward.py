@@ -23,7 +23,6 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
-
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -42,6 +41,7 @@ _e = mjwarp.Constraint(
 _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
+
 
 @ffi.format_args_for_warp
 def _forward_shim(
@@ -324,6 +324,9 @@ def _forward_shim(
     has_efm_actuator: bool,
     has_ellipsoid_geom: bool,
     has_flex_edge_stiff_damp: bool,
+    has_flex_elem_geom_contact: bool,
+    has_flex_flex_contact: bool,
+    has_flex_geom_contact: bool,
     has_flex_selfcollide: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
@@ -1094,6 +1097,9 @@ def _forward_shim(
   _m.has_efm_actuator = has_efm_actuator
   _m.has_ellipsoid_geom = has_ellipsoid_geom
   _m.has_flex_edge_stiff_damp = has_flex_edge_stiff_damp
+  _m.has_flex_elem_geom_contact = has_flex_elem_geom_contact
+  _m.has_flex_flex_contact = has_flex_flex_contact
+  _m.has_flex_geom_contact = has_flex_geom_contact
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
@@ -2749,6 +2755,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_efm_actuator,
       m._impl.has_ellipsoid_geom,
       m._impl.has_flex_edge_stiff_damp,
+      m._impl.has_flex_elem_geom_contact,
+      m._impl.has_flex_flex_contact,
+      m._impl.has_flex_geom_contact,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,
@@ -3728,6 +3737,9 @@ def _step_shim(
     has_efm_actuator: bool,
     has_ellipsoid_geom: bool,
     has_flex_edge_stiff_damp: bool,
+    has_flex_elem_geom_contact: bool,
+    has_flex_flex_contact: bool,
+    has_flex_geom_contact: bool,
     has_flex_selfcollide: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
@@ -4516,6 +4528,9 @@ def _step_shim(
   _m.has_efm_actuator = has_efm_actuator
   _m.has_ellipsoid_geom = has_ellipsoid_geom
   _m.has_flex_edge_stiff_damp = has_flex_edge_stiff_damp
+  _m.has_flex_elem_geom_contact = has_flex_elem_geom_contact
+  _m.has_flex_flex_contact = has_flex_flex_contact
+  _m.has_flex_geom_contact = has_flex_geom_contact
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
@@ -6214,6 +6229,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_efm_actuator,
       m._impl.has_ellipsoid_geom,
       m._impl.has_flex_edge_stiff_damp,
+      m._impl.has_flex_elem_geom_contact,
+      m._impl.has_flex_flex_contact,
+      m._impl.has_flex_geom_contact,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,

@@ -8556,15 +8556,11 @@ def solve_compact(m: types.Model, d: types.Data):
   """
   _compact_gather(m, d)
 
-  # shallow-replace (m, d) so the stock dense Newton solver runs at nvmax_pad.
-  # Keep graph-conditional early-exit on CUDA (matches baseline: stops at convergence
-  # instead of running all iterations); fall back to the plain loop on CPU.
+  # Shallow-replace (m, d) so the stock dense Newton solver runs at nvmax_pad,
+  # keeping m.opt.graph_conditional for early exit on both CUDA and CPU.
   nvp = d.nvmax_pad
-  gc = m.opt.graph_conditional and wp.get_device().is_cuda
-  opt2 = dataclasses.replace(m.opt, graph_conditional=gc)
   m2 = dataclasses.replace(
     m,
-    opt=opt2,
     nv=nvp,
     nv_pad=nvp,
     is_sparse=False,

@@ -1776,6 +1776,9 @@ class Model:
     flg_surfacevel: whether model has non-zero surfacevel
     has_sdf_geom: whether the model contains SDF geoms
     has_flex_selfcollide: whether any flex has self-collision enabled
+    has_flex_geom_contact: whether any geom-flex pair can collide
+    has_flex_elem_geom_contact: whether any element-colliding geom-flex pair can collide
+    has_flex_flex_contact: whether any distinct flex-flex pair can collide
     has_flex_snh: whether any flex uses 3D SNH elasticity
     has_non_simple_flex: whether any flex has non-simple vertex bodies
     has_flex_edge_stiff_damp: whether any non-rigid flex has edge stiffness or damping
@@ -2422,6 +2425,9 @@ class Model:
   flg_surfacevel: bool
   has_sdf_geom: bool
   has_flex_selfcollide: bool
+  has_flex_geom_contact: bool
+  has_flex_elem_geom_contact: bool
+  has_flex_flex_contact: bool
   has_flex_snh: bool
   has_non_simple_flex: bool
   has_flex_edge_stiff_damp: bool

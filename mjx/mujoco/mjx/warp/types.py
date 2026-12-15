@@ -393,6 +393,9 @@ class ModelWarp(PyTreeNode):
   has_efm_actuator: bool
   has_ellipsoid_geom: bool
   has_flex_edge_stiff_damp: bool
+  has_flex_elem_geom_contact: bool
+  has_flex_flex_contact: bool
+  has_flex_geom_contact: bool
   has_flex_selfcollide: bool
   has_flex_snh: bool
   has_flex_stiff: bool
@@ -1345,6 +1348,9 @@ _NDIM = {
         'has_efm_actuator': 0,
         'has_ellipsoid_geom': 0,
         'has_flex_edge_stiff_damp': 0,
+        'has_flex_elem_geom_contact': 0,
+        'has_flex_flex_contact': 0,
+        'has_flex_geom_contact': 0,
         'has_flex_selfcollide': 0,
         'has_flex_snh': 0,
         'has_flex_stiff': 0,
@@ -2283,6 +2289,9 @@ _BATCH_DIM = {
         'has_efm_actuator': False,
         'has_ellipsoid_geom': False,
         'has_flex_edge_stiff_damp': False,
+        'has_flex_elem_geom_contact': False,
+        'has_flex_flex_contact': False,
+        'has_flex_geom_contact': False,
         'has_flex_selfcollide': False,
         'has_flex_snh': False,
         'has_flex_stiff': False,
