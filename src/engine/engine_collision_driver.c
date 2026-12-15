@@ -359,7 +359,8 @@ static mjtNum geomStepSweep(const mjModel* m, const mjData* d, int g, mjtNum min
                             mjtNum dx[3], mjtNum dw[3]) {
   if (dx) mju_zero3(dx);
   if (dw) mju_zero3(dw);
-  if (g < 0 || m->geom_type[g] == mjGEOM_PLANE || !mjc_GeomSupported(m->geom_type[g])) {
+  if (g < 0 || m->geom_type[g] == mjGEOM_PLANE || m->geom_type[g] == mjGEOM_SDF ||
+      !mjc_GeomSupported(m->geom_type[g])) {
     return 0;
   }
   mjtNum dx_copy[3], dw_copy[3];
@@ -383,7 +384,8 @@ static mjtNum bodyMinGeomSize(const mjModel* m, int b, int other, mjtNum min_siz
   for (int i=0; i < num; i++) {
     int g = adr + i;
     if ((!mjcb_contactfilter && filterGeomBody(m, g, other)) ||
-        m->geom_type[g] == mjGEOM_PLANE || !mjc_GeomSupported(m->geom_type[g])) {
+        m->geom_type[g] == mjGEOM_PLANE || m->geom_type[g] == mjGEOM_SDF ||
+        !mjc_GeomSupported(m->geom_type[g])) {
       continue;
     }
     min_size = mju_min(min_size, geomMinSize(m, g));
@@ -1830,7 +1832,8 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
   if (isbody1 && !isbody2) {
     for (int i=geomadr1; i < geomadr1+m->body_geomnum[bf1]; i++) {
       if (m->geom_type[i] == mjGEOM_SDF) {
-        if ((m->flex_dim[f2] == 2 || m->flex_dim[f2] == 3) && !filterGeomFlex(m, i, f2)) {
+        if ((m->flex_dim[f2] == 2 || m->flex_dim[f2] == 3) && !filterGeomFlex(m, i, f2) &&
+            !mjc_ipcOwnsFlexGeom(m, f2, i)) {
           pushGeomFlex(d, arena, i, f2, geomGroup(group, i, geomadr1));
         }
       }

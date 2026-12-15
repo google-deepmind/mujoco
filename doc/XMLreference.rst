@@ -810,9 +810,14 @@ from its default.
    interpolated flexes, interpolated ``dim="3"`` flexes via their boundary shell, and positive-radius circular
    ``dim="1"`` flexes) has its contact solved this way, while non-interpolated ``dim="3"``, zero-radius 1D, and
    box-section 1D flexes stay native. Contacts between two supported flexes, and between a supported flex and a static
-   plane, sphere, capsule, box or mesh (plus static cylinders and ellipsoids for ``dim >= 2``), are resolved by the mode
-   and the collision pipeline does not generate them; contacts with moving bodies and with the other geom types keep
-   their constraint rows. Pairs with combined ``condim >= 3`` carry
+   plane, sphere, capsule, box or mesh (plus static cylinders, ellipsoids and SDFs for ``dim >= 2``), are resolved by
+   the mode and the collision pipeline does not generate them; contacts with moving bodies and with the other geom
+   types keep their constraint rows. Static cylinders, ellipsoids and SDFs (both mesh octree SDFs and analytic plugin
+   SDFs) are tested at flex vertices only without geom edge or corner features against flex faces, so thin rims or
+   sharp ridges narrower than the flex mesh spacing can poke between vertices (refine the flex mesh or use a
+   ``rigid="true"`` flex for sharp-edged concave housings). Broad-phase pruning for plugin SDFs assumes
+   :math:`\|\nabla \phi\| \le 2` (consistent with the :ref:`SDF plugin<exSDF>` gradient guideline). Pairs with
+   combined ``condim >= 3`` carry
    isotropic lagged Coulomb sliding friction using the pair's first ``friction`` coefficient (regularized below
    ``1e-3`` m/s and evaluated from the normal load and slip velocity at the start of the step); on circular 1D DER
    rods this sliding friction also couples into the rod's explicit axial twist DOFs. ``condim="1"`` keeps a pair

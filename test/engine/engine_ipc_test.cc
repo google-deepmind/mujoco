@@ -61,8 +61,8 @@ static mjtNum SegSeg(const mjtNum* p1, const mjtNum* p2, const mjtNum* q1,
 }
 static mjtNum GeomDist(const mjModel* m, const mjData* d, int gi,
                        const mjtNum* x, mjtNum* n) {
-  return mjc_GeomDist(m, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, x, n,
-                      1e30);
+  return mjc_GeomDist(m, d, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, x,
+                      n, 1e30);
 }
 static int GeomVerts(const mjModel* m, const mjData* d, int gi, mjtNum* out) {
   return mjc_GeomVerts(m, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi,
@@ -1583,7 +1583,11 @@ TEST_F(IpcTest, NativeRowsExcludedForIpcPairs) {
 TEST_F(IpcTest, NativeRowsKeptForUnsupportedGeoms) {
   static constexpr char kModel[] = R"(
     <mujoco><option timestep="0.002" integrator="discrete" solver="Newton"><flag ipc="enable"/></option>
-      <asset><hfield name="hf" nrow="2" ncol="2" elevation="1 1 1 1" size=".2 .2 .1 .1"/></asset>
+      <asset>
+        <hfield name="hf" nrow="2" ncol="2" elevation="1 1 1 1" size=".2 .2 .1 .1"/>
+        <mesh name="boxmesh" vertex="-.2 -.2 -.1  .2 -.2 -.1  -.2 .2 -.1  .2 .2 -.1
+                                     -.2 -.2  .1  .2 -.2  .1  -.2 .2  .1  .2 .2  .1"/>
+      </asset>
       <worldbody>
         <geom name="drum" type="%s" %s/>
         <flexcomp name="sheet" type="grid" dim="2" count="9 9 1" spacing=".03 .03 1" radius=".003"
@@ -1595,7 +1599,8 @@ TEST_F(IpcTest, NativeRowsKeptForUnsupportedGeoms) {
   const char* geoms[][2] = {{"hfield", "hfield=\"hf\" pos=\"0 0 .3\""},
                             {"cylinder", "size=\".2 .1\" pos=\"0 0 .2\""},
                             {"ellipsoid", "size=\".2 .2 .1\" pos=\"0 0 .2\""},
-                            {"box", "size=\".2 .2 .1\" pos=\"0 0 .2\""}};
+                            {"box", "size=\".2 .2 .1\" pos=\"0 0 .2\""},
+                            {"sdf", "mesh=\"boxmesh\" pos=\"0 0 .2\""}};
   for (const auto& g : geoms) {
     char xml[1024];
     snprintf(xml, sizeof(xml), kModel, g[0], g[1]);
@@ -6318,6 +6323,204 @@ TEST_F(IpcTest, BadForwardAccWarnsOnceWithAutoresetDisabled) {
     EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1) << "entry=" << entry;
     EXPECT_TRUE(mju_isBad(d->qacc[0])) << "entry=" << entry;
   }
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// Register a stateless concave open-top hemispherical bowl plugin SDF:
+// lower hemisphere (z <= 0) of radius R = 0.20, half-thickness h = 0.015.
+static void RegisterConcaveBowlSdfPlugin() {
+  static constexpr char kName[] = "mujoco.test.ipc_concave_bowl_sdf";
+  if (mjp_getPlugin(kName, nullptr) != nullptr) {
+    return;
+  }
+  static constexpr mjtNum kR = 0.20;
+  static constexpr mjtNum kH = 0.015;
+
+  mjpPlugin plugin;
+  mjp_defaultPlugin(&plugin);
+  plugin.name = kName;
+  plugin.capabilityflags |= mjPLUGIN_SDF;
+  plugin.nstate = +[](const mjModel*, int) { return 0; };
+  plugin.init = +[](const mjModel*, mjData*, int) { return 0; };
+  plugin.destroy = +[](mjData*, int) {};
+  plugin.reset = +[](const mjModel*, mjtNum*, void*, int) {};
+  plugin.compute = +[](const mjModel*, mjData*, int, int) {};
+  plugin.sdf_distance = +[](const mjtNum p[3], const mjData*, int) {
+    if (p[2] <= 0) {
+      return mju_abs(mju_norm3(p) - kR) - kH;
+    }
+    mjtNum rxy = mju_sqrt(p[0] * p[0] + p[1] * p[1]);
+    mjtNum dr = rxy - kR;
+    return mju_sqrt(dr * dr + p[2] * p[2]) - kH;
+  };
+  plugin.sdf_gradient =
+      +[](mjtNum g[3], const mjtNum p[3], const mjData*, int) {
+        if (p[2] <= 0) {
+          mjtNum r = mju_norm3(p);
+          mjtNum s = r >= kR ? 1.0 : -1.0;
+          if (r > mjMINVAL) {
+            mju_scl3(g, p, s / r);
+          } else {
+            g[0] = 0;
+            g[1] = 0;
+            g[2] = 1;
+          }
+          return;
+        }
+        mjtNum rxy = mju_sqrt(p[0] * p[0] + p[1] * p[1]);
+        mjtNum dr = rxy - kR;
+        mjtNum d = mju_sqrt(dr * dr + p[2] * p[2]);
+        if (d <= mjMINVAL) {
+          g[0] = 0;
+          g[1] = 0;
+          g[2] = 1;
+          return;
+        }
+        mjtNum cxy = rxy > mjMINVAL ? (dr / (d * rxy)) : 0;
+        g[0] = p[0] * cxy;
+        g[1] = p[1] * cxy;
+        g[2] = p[2] / d;
+      };
+  plugin.sdf_staticdistance = +[](const mjtNum p[3], const mjtNum*) {
+    if (p[2] <= 0) {
+      return mju_abs(mju_norm3(p) - kR) - kH;
+    }
+    mjtNum rxy = mju_sqrt(p[0] * p[0] + p[1] * p[1]);
+    mjtNum dr = rxy - kR;
+    return mju_sqrt(dr * dr + p[2] * p[2]) - kH;
+  };
+  plugin.sdf_aabb = +[](mjtNum aabb[6], const mjtNum*) {
+    aabb[0] = 0;
+    aabb[1] = 0;
+    aabb[2] = -0.5 * (kR + kH) + 0.5 * kH;
+    aabb[3] = kR + kH;
+    aabb[4] = kR + kH;
+    aabb[5] = 0.5 * (kR + 2 * kH);
+  };
+  plugin.sdf_attribute = +[](mjtNum[], const char*[], const char*[]) {};
+  mjp_registerPlugin(&plugin);
+}
+
+// A 2D cloth dropped into a concave plugin SDF bowl enters the interior cavity
+// (well below the rim, where a convex hull would block it), generates zero
+// native contacts, and stays strictly outside the SDF on every step.
+TEST_F(IpcTest, ClothDropsIntoConcavePluginSdfBowl) {
+  RegisterConcaveBowlSdfPlugin();
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="Newton">
+      <flag ipc="enable"/>
+    </option>
+    <extension>
+      <plugin plugin="mujoco.test.ipc_concave_bowl_sdf">
+        <instance name="bowl"/>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="bowl_mesh"><plugin instance="bowl"/></mesh>
+    </asset>
+    <worldbody>
+      <geom name="bowl" type="sdf" mesh="bowl_mesh" pos="0 0 0.25">
+        <plugin instance="bowl"/>
+      </geom>
+      <flexcomp name="cloth" type="grid" dim="2" count="7 7 1"
+                spacing=".022 .022 1" radius=".003" mass=".05" pos="0 0 0.27">
+        <edge equality="true" solref=".004 1"/>
+        <contact selfcollide="none" contype="1" conaffinity="1"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  int gi = mj_name2id(m, mjOBJ_GEOM, "bowl");
+  ASSERT_GE(gi, 0);
+
+  mjtNum min_sdf = 1e30;
+  int native_con = 0;
+  for (int s = 0; s < 250; s++) {
+    mj_step(m, d);
+    native_con += d->ncon;
+    for (int v = 0; v < m->nflexvert; v++) {
+      mjtNum n[3];
+      mjtNum dist = GeomDist(m, d, gi, d->flexvert_xpos + 3 * v, n);
+      min_sdf = mju_min(min_sdf, dist);
+    }
+  }
+  mjtNum zmin = 1e30;
+  for (int v = 0; v < m->nflexvert; v++) {
+    zmin = mju_min(zmin, d->flexvert_xpos[3 * v + 2]);
+  }
+  EXPECT_EQ(native_con, 0);
+  EXPECT_GT(min_sdf, 0.0) << "flex vertices must not penetrate SDF";
+  // Bowl rim is at z = 0.25, inner floor is at z = 0.25 - 0.185 = 0.065.
+  EXPECT_LT(zmin, 0.15) << "cloth should fall into the concave interior";
+  EXPECT_GT(zmin, 0.05) << "cloth should rest on the bowl floor";
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+// A 3D deformable block dropped into a concave watertight mesh-SDF U-trough
+// enters the trough interior below the rim with zero native contacts and zero
+// penetration.
+TEST_F(IpcTest, Dim3FlexDropsIntoConcaveMeshSdfTrough) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.002" integrator="discrete" solver="Newton">
+      <flag ipc="enable"/>
+    </option>
+    <asset>
+      <mesh name="trough"
+            vertex="-0.20 -0.20 0.00   0.20 -0.20 0.00   0.20 -0.20 0.16   0.12 -0.20 0.16
+                     0.12 -0.20 0.05  -0.12 -0.20 0.05  -0.12 -0.20 0.16  -0.20 -0.20 0.16
+                    -0.20  0.20 0.00   0.20  0.20 0.00   0.20  0.20 0.16   0.12  0.20 0.16
+                     0.12  0.20 0.05  -0.12  0.20 0.05  -0.12  0.20 0.16  -0.20  0.20 0.16"
+            face="0 1 4  0 4 5  1 2 3  1 3 4  0 5 6  0 6 7
+                  8 12 9  8 13 12  9 11 10  9 12 11  8 14 13  8 15 14
+                  0 8 9  0 9 1   1 9 10  1 10 2   2 10 11  2 11 3
+                  3 11 12  3 12 4   4 12 13  4 13 5   5 13 14  5 14 6
+                  6 14 15  6 15 7   7 15 8  7 8 0"/>
+    </asset>
+    <worldbody>
+      <geom name="trough" type="sdf" mesh="trough" pos="0 0 0"/>
+      <flexcomp name="block" type="grid" dim="3" dof="trilinear" count="3 3 3"
+                spacing=".03 .03 .03" radius=".003" mass=".08" pos="0 0 0.21">
+        <elasticity young="1e4" poisson="0.2" damping="1e-3"/>
+        <contact selfcollide="none" contype="1" conaffinity="1"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  int gi = mj_name2id(m, mjOBJ_GEOM, "trough");
+  ASSERT_GE(gi, 0);
+
+  mjtNum min_sdf = 1e30;
+  int native_con = 0;
+  for (int s = 0; s < 200; s++) {
+    mj_step(m, d);
+    native_con += d->ncon;
+    for (int v = 0; v < m->nflexvert; v++) {
+      mjtNum n[3];
+      mjtNum dist = GeomDist(m, d, gi, d->flexvert_xpos + 3 * v, n);
+      min_sdf = mju_min(min_sdf, dist);
+    }
+  }
+  mjtNum zmin = 1e30;
+  for (int v = 0; v < m->nflexvert; v++) {
+    zmin = mju_min(zmin, d->flexvert_xpos[3 * v + 2]);
+  }
+  EXPECT_EQ(native_con, 0);
+  EXPECT_GT(min_sdf, 0.0) << "flex vertices must not penetrate mesh SDF";
+  // Trough rim is at z = 0.16, inner floor is at z = 0.05.
+  EXPECT_LT(zmin, 0.10) << "block should enter the concave trough interior";
+  EXPECT_GT(zmin, 0.04) << "block should rest on the trough floor";
+
   mj_deleteData(d);
   mj_deleteModel(m);
 }

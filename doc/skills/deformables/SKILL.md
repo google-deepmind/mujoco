@@ -413,7 +413,11 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
         positive-radius circular `dim="1"` flexes with isotropic lagged Coulomb
         sliding friction (`condim >= 3`, `1e-3` m/s slip threshold; `condim="1"`
         for frictionless; `discrete` + `Newton`/`CG`; static or slide-only
-        parent bodies; no `sleep`/`fwdinv`). For `dim="2"` flex-flex pairs, IPC
+        parent bodies; no `sleep`/`fwdinv`). Static `sdf` geoms (mesh octree and
+        analytic plugins) are supported for `dim >= 2` at flex vertices only
+        (smooth curved/concave obstacles such as `bowl_sdf.xml`; use finer flex
+        meshes or `rigid="true"` flexes for sharp ridges/rims narrower than the
+        flex edge length). For `dim="2"` flex-flex pairs, IPC
         rest standoff is `min(r1, r2, 1 mm)`, so size `radius` strictly below
         the tightest physical clearance in 1:1 connector assemblies (`bag.xml`,
         `knot.xml`, `osfp.xml`, `usbc.xml`, `rj45.xml`).

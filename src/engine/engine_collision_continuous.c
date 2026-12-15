@@ -24,11 +24,13 @@
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
+#include <mujoco/mjplugin.h>
 #include <mujoco/mjtype.h>
 #include "engine/engine_collision_convex.h"
 #include "engine/engine_collision_flex.h"
 #include "engine/engine_collision_gjk.h"
 #include "engine/engine_collision_primitive.h"
+#include "engine/engine_collision_sdf.h"
 #include "engine/engine_core_constraint.h"
 #include "engine/engine_core_util.h"
 #include "engine/engine_crossplatform.h"  // mj_atomic_add_size_t
@@ -83,32 +85,35 @@ mjtNum mjc_SegSeg(const mjtNum* p1, const mjtNum* p2, const mjtNum* q1, const mj
 int mjc_GeomSupported(int type) {
   return type == mjGEOM_PLANE || type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE ||
          type == mjGEOM_ELLIPSOID || type == mjGEOM_CYLINDER || type == mjGEOM_BOX ||
-         type == mjGEOM_MESH;
+         type == mjGEOM_MESH || type == mjGEOM_SDF;
 }
 
 
-// signed distance from a static geom's surface to world point x (positive outside) + outward unit
-// normal n. Closed-form for plane/sphere/capsule/box, GJK for mesh/cylinder/ellipsoid; returns
-// +large (no contact) for other types.
-mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gmat,
-                    const mjtNum* x, mjtNum* n, mjtNum distmax) {
+// signed distance from a static geom's surface to world point x (positive outside) + optional
+// outward unit normal n. Closed-form for plane/sphere/capsule/box, GJK for mesh/cylinder/ellipsoid,
+// mjc_distance/mjc_gradient for sdf; returns +large (no contact) for other types.
+mjtNum mjc_GeomDist(const mjModel* m, const mjData* d, int gi, const mjtNum* gpos,
+                    const mjtNum* gmat, const mjtNum* x, mjtNum* n, mjtNum distmax) {
   int type = m->geom_type[gi];
   const mjtNum* size = m->geom_size + 3 * gi;
   mjtNum dx[3] = {x[0] - gpos[0], x[1] - gpos[1], x[2] - gpos[2]};
-  n[0] = 0, n[1] = 0, n[2] = 1;
+  if (n) {
+    n[0] = 0;
+    n[1] = 0;
+    n[2] = 1;
+  }
 
   if (type == mjGEOM_PLANE) {
-    n[0] = gmat[2];
-    n[1] = gmat[5];
-    n[2] = gmat[8];  // local +z axis in world coords
-    return mju_dot3(n, dx);
+    mjtNum pn[3] = {gmat[2], gmat[5], gmat[8]};  // local +z axis in world coords
+    if (n) mju_copy3(n, pn);
+    return mju_dot3(pn, dx);
   }
   if (type == mjGEOM_SPHERE) {
     mjtNum L = mju_sqrt(mju_dot3(dx, dx));
     if (L < (mjtNum)1e-12) {
       return -size[0];
     }
-    mju_scl3(n, dx, 1 / L);
+    if (n) mju_scl3(n, dx, 1 / L);
     return L - size[0];
   }
   mjtNum p[3];
@@ -169,7 +174,7 @@ mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* 
     if (gdist > 0) {
       mjtNum diff[3] = {x[0] - x2[0], x[1] - x2[1], x[2] - x2[2]};
       if (mju_normalize3(diff) > 0) {
-        mju_copy3(n, diff);
+        if (n) mju_copy3(n, diff);
         return gdist;
       }
     }
@@ -222,10 +227,53 @@ mjtNum mjc_GeomDist(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* 
         nl[2] = 1;
       }
     }
+  } else if (type == mjGEOM_SDF) {
+    int inst = m->geom_plugin[gi];
+    if (inst < 0) {
+      int meshid = m->geom_dataid[gi];
+      if (meshid < 0 || m->mesh_octadr[meshid] < 0) {
+        return mjCONT_INF;
+      }
+      if (distmax < mjCONT_INF) {
+        const mjtNum* la = m->geom_aabb + 6 * gi;
+        mjtNum q2 = 0;
+        for (int k=0; k < 3; k++) {
+          mjtNum dk = mju_abs(p[k] - la[k]) - la[3 + k];
+          if (dk > 0) q2 += dk * dk;
+        }
+        mjtNum dmax = distmax > 0 ? distmax : 0;
+        if (q2 > dmax * dmax) {
+          return mjCONT_INF;
+        }
+      }
+    } else if (!d) {
+      return mjCONT_INF;
+    }
+    mjSDF sdf;
+    int id;
+    const mjpPlugin* plugin;
+    mjtGeom geomtype;
+    mjc_initSingleSDF(&sdf, &id, &plugin, &geomtype, m, gi);
+    if (inst >= 0 && !plugin) {
+      return mjCONT_INF;
+    }
+    dist = mjc_distance(m, d, &sdf, p);
+    if (mju_isBad(dist) || dist > distmax) {
+      return mjCONT_INF;
+    }
+    if (n) {
+      mjc_gradient(m, d, &sdf, nl, p);
+      if (mju_isBad(nl[0]) || mju_isBad(nl[1]) || mju_isBad(nl[2]) ||
+          mju_normalize3(nl) < mjMINVAL) {
+        nl[0] = 0;
+        nl[1] = 0;
+        nl[2] = 1;
+      }
+    }
   } else {
     return mjCONT_INF;  // unsupported geom -> no barrier
   }
-  mju_mulMatVec3(n, gmat, nl);  // geom-local normal -> world
+  if (n) mju_mulMatVec3(n, gmat, nl);  // geom-local normal -> world
   return dist;
 }
 
@@ -405,7 +453,7 @@ mjtNum mjc_pairGap(const mjcFlexPair* pair, const mjModel* m, const mjData* d, c
     }
     case mjcFLEX_VERT_GEOM: {  // flex vertex v vs static geom g surface
       int v = pair->idx[0], gi = pair->g;
-      mjtNum dd = mjc_GeomDist(m, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, &x[3*v], n,
+      mjtNum dd = mjc_GeomDist(m, d, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, &x[3*v], n,
                                cutoff + radii[v]);
       idv[0] = v;
       cw[0] = 1;
@@ -539,9 +587,8 @@ static mjtNum conGapAdv(const mjcFlexPair* con, const mjModel* m, const mjData* 
     case mjcFLEX_EDGE_EDGE:
       return mjc_SegSeg(P[0], P[1], P[2], P[3], c1, c2, st);  // midsurface, matching mjc_pairGap
     case mjcFLEX_VERT_GEOM: {
-      mjtNum nn[3];
-      return mjc_GeomDist(m, con->g, d->geom_xpos + 3 * con->g, d->geom_xmat + 9 * con->g, P[0],
-                          nn, mjCONT_INF);  // midsurface, matching mjc_pairGap
+      return mjc_GeomDist(m, d, con->g, d->geom_xpos + 3 * con->g, d->geom_xmat + 9 * con->g, P[0],
+                          NULL, mjCONT_INF);  // midsurface, matching mjc_pairGap
     }
     case mjcGEOM_CORNER_TRI:  // midsurface less the feature's radius, matching mjc_pairGap
       return mjc_PtTri(&gv[3 * con->idx[0]], P[0], P[1], P[2], cp, w) - featRadius(m, con->g);
@@ -647,9 +694,18 @@ mjtNum mjc_advance(const mjModel* m, const mjData* d, const mjtNum* x, const mjt
       }
       l = l2 > 0 ? mju_sqrt(l2) : 0;
     }
+    int is_sdf = (con->type == mjcFLEX_VERT_GEOM && m->geom_type[con->g] == mjGEOM_SDF);
+    if (is_sdf) {
+      // trilinear octree + boxProjection exterior satisfies |grad phi| <= sqrt(3) < 2
+      l *= (mjtNum)2.0;
+    }
     if (l < (mjtNum)1e-12) continue;
-    if (l <= (mjtNum)0.8 * g0)
-      continue;  // full alpha=1 step shrinks gap by <= l, stays above the 20% floor
+    if (l <= (mjtNum)0.8 * g0) {
+      if (!is_sdf || m->geom_plugin[con->g] < 0 ||
+          conGapAdv(con, m, d, x, dxw, 1.0, gv, ge, radii) >= (mjtNum)0.2 * g0) {
+        continue;  // full alpha=1 step shrinks gap by <= l, stays above the 20% floor
+      }
+    }
     if (approut)
       approut[c] =
           1;  // reaches the bisection -> the proxy closes this pair's gap this step (Alg.3 add)
@@ -657,16 +713,40 @@ mjtNum mjc_advance(const mjModel* m, const mjData* d, const mjtNum* x, const mjt
     // this pair's own collision time, found on its own and capped at the full step: the earliest
     // filter compares these across pairs, so none may be cut short at the running minimum of
     // the others, which would tie every later pair with the earliest one
-    mjtNum gtarget = (mjtNum)0.2 * g0, t = 0;
+    mjtNum gtarget = (mjtNum)0.2 * g0, t = 0, t_safe = 0, g_safe = g0;
     for (int it=0; it < 32; it++) {
       mjtNum g = (it == 0) ? g0 : conGapAdv(con, m, d, x, dxw, t, gv, ge, radii);
+      if (is_sdf && it > 0 && g < gtarget) {
+        // local |grad phi| exceeded l (e.g. non-unit-gradient plugin SDF or octree seam):
+        // backtrack to the last verified safe t with a tighter Lipschitz bound
+        mjtNum step = t - t_safe;
+        if (step <= (mjtNum)1e-12) {
+          t = t_safe;
+          break;
+        }
+        mjtNum dg = g_safe - g;
+        mjtNum l_req = dg > 0 ? (mjtNum)2.0 * (dg / step) : (mjtNum)2.0 * l;
+        l = l_req > l ? l_req : (mjtNum)2.0 * l;
+        t = t_safe + (g_safe - gtarget) / l;
+        continue;
+      }
+      t_safe = t;
+      g_safe = g;
       mjtNum room = g - gtarget;
       if (room <= (mjtNum)1e-9 * g0) break;
-      t += room / l;
-      if (t >= 1) {
-        t = 1.0;
-        break;
+      mjtNum dt = room / l;
+      if (t + dt >= 1) {
+        if (!is_sdf || t >= 1) {
+          t = 1.0;
+          break;
+        }
+        t = 1.0;  // verify t=1 for SDFs before accepting
+        continue;
       }
+      t += dt;
+    }
+    if (is_sdf && t != t_safe) {
+      t = t_safe;
     }
     if (toiout) {
       toiout[c] = t;
@@ -950,6 +1030,9 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
     if (l2 > bound2) bound2 = l2;
   }
   mjtNum bound = bound2 > 0 ? mju_sqrt(bound2) : 0;
+  if (con.type == mjcFLEX_VERT_GEOM && m->geom_type[con.g] == mjGEOM_SDF) {
+    bound *= (mjtNum)2.0;  // match mjc_advance's octree SDF Lipschitz bound
+  }
   mjtNum pb = mjc_pairBand(&con, radii, ghat);
   if (g < bo + pb + bound) {
     sinkPush(sink, &con);
@@ -1044,11 +1127,13 @@ static inline int ipcFlexSupported(const mjModel* m, int f) {
 
 
 // whether static geom type is handled by IPC for a flex of dimension dim: dim-1 segments only
-// have edge-interior pairs for planes, spheres, capsules, boxes and meshes (cylinders and
-// ellipsoids lack geom edge/corner features and stay native for dim 1)
+// have edge-interior pairs for planes, spheres, capsules, boxes and meshes (cylinders, ellipsoids
+// and SDFs lack geom edge/corner features and stay native for dim 1)
 static inline int ipcGeomSupported(int dim, int type) {
   if (!mjc_GeomSupported(type)) return 0;
-  if (dim == 1 && (type == mjGEOM_CYLINDER || type == mjGEOM_ELLIPSOID)) return 0;
+  if (dim == 1 && (type == mjGEOM_CYLINDER || type == mjGEOM_ELLIPSOID || type == mjGEOM_SDF)) {
+    return 0;
+  }
   return 1;
 }
 
@@ -1648,8 +1733,8 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
           int v = off_k + lv;
           if (cx->fidx[v] < 0 && !(cx->pjnv && cx->pjnv[v] > 0)) continue;
           if (cx->is_surf && !cx->is_surf[v]) continue;
-          mjtNum reach = cx->thresh + dl[v];
-          mjtNum marg = reach + radii[v];
+          mjtNum reach = cx->thresh + (gtype == mjGEOM_SDF ? (mjtNum)2.0 * dl[v] : dl[v]);
+          mjtNum marg = cx->thresh + dl[v] + radii[v];
           if (!aabbHit(gbox, x[3*v], x[3*v+1], x[3*v+2], marg, marg, marg)) {
             continue;
           }
@@ -2510,7 +2595,7 @@ static inline int isRayOccluded(const mjModel* m, const mjData* d, int g1, int g
   // mjcb_contactfilter on the main thread) instead of iterating over all geoms here
   for (int g3 = 0; g3 < m->ngeom; g3++) {
     int type = m->geom_type[g3];
-    if (g3 == g1 || g3 == g2 || !mjc_GeomSupported(type)) {
+    if (g3 == g1 || g3 == g2 || type == mjGEOM_SDF || !mjc_GeomSupported(type)) {
       continue;
     }
 
@@ -2590,6 +2675,7 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
                         mjtNum margin, mjPreContact* con, void* buffer) {
   int type1 = g1 >= 0 ? m->geom_type[g1] : -1, type2 = g2 >= 0 ? m->geom_type[g2] : -1;
   if (!mjc_GeomSupported(type1) || !mjc_GeomSupported(type2) ||
+      type1 == mjGEOM_SDF || type2 == mjGEOM_SDF ||
       (type1 == mjGEOM_PLANE && type2 == mjGEOM_PLANE)) {
     return 0;
   }

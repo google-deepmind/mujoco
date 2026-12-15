@@ -21,7 +21,9 @@
 #include "src/engine/engine_collision_continuous.h"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -50,8 +52,8 @@ static mjtNum SegSeg(const mjtNum* p1, const mjtNum* p2, const mjtNum* q1,
 }
 static mjtNum GeomDist(const mjModel* m, const mjData* d, int gi,
                        const mjtNum* x, mjtNum* n) {
-  return mjc_GeomDist(m, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, x, n,
-                      1e30);
+  return mjc_GeomDist(m, d, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi, x,
+                      n, 1e30);
 }
 static int GeomVerts(const mjModel* m, const mjData* d, int gi, mjtNum* out) {
   return mjc_GeomVerts(m, gi, d->geom_xpos + 3 * gi, d->geom_xmat + 9 * gi,
@@ -1687,6 +1689,274 @@ TEST_F(ContinuousCollisionTest, CandidatesTopoMatchesStandaloneLazyDim3Surf) {
 
   mj_freeStack(d.get());
   EXPECT_EQ(d->pstack, pstack0);
+}
+
+// Register a stateless analytic sphere plugin SDF: phi(p) = scale * (|p| - r).
+static void RegisterScaledSphereSdfPlugin(const char* name, mjtNum radius,
+                                          mjtNum scale) {
+  if (mjp_getPlugin(name, nullptr) != nullptr) {
+    return;
+  }
+  // Store radius/scale in static slots indexed by name.
+  struct Params {
+    const char* name;
+    mjtNum radius;
+    mjtNum scale;
+  };
+  static Params kSlots[2];
+  static int kCount = 0;
+  ASSERT_LT(kCount, 2);
+  int slot = kCount++;
+  kSlots[slot] = {name, radius, scale};
+
+  mjpPlugin plugin;
+  mjp_defaultPlugin(&plugin);
+  plugin.name = name;
+  plugin.capabilityflags |= mjPLUGIN_SDF;
+  plugin.nstate = +[](const mjModel*, int) { return 0; };
+  plugin.init = +[](const mjModel* m, mjData* d, int instance) {
+    const mjpPlugin* p = mjp_getPluginAtSlot(m->plugin[instance]);
+    for (int i = 0; i < kCount; i++) {
+      if (strcmp(p->name, kSlots[i].name) == 0) {
+        d->plugin_data[instance] = static_cast<uintptr_t>(i);
+        return 0;
+      }
+    }
+    return -1;
+  };
+  plugin.destroy = +[](mjData*, int) {};
+  plugin.reset = +[](const mjModel*, mjtNum*, void*, int) {};
+  plugin.compute = +[](const mjModel*, mjData*, int, int) {};
+  plugin.sdf_distance = +[](const mjtNum p[3], const mjData* d, int instance) {
+    const Params& pr = kSlots[static_cast<int>(d->plugin_data[instance])];
+    return pr.scale * (mju_norm3(p) - pr.radius);
+  };
+  plugin.sdf_gradient =
+      +[](mjtNum g[3], const mjtNum p[3], const mjData* d, int instance) {
+        const Params& pr = kSlots[static_cast<int>(d->plugin_data[instance])];
+        mjtNum r = mju_norm3(p);
+        if (r > mjMINVAL) {
+          mju_scl3(g, p, pr.scale / r);
+        } else {
+          mju_zero3(g);
+        }
+      };
+  if (slot == 0) {
+    plugin.sdf_staticdistance = +[](const mjtNum p[3], const mjtNum*) {
+      return kSlots[0].scale * (mju_norm3(p) - kSlots[0].radius);
+    };
+    plugin.sdf_aabb = +[](mjtNum aabb[6], const mjtNum*) {
+      aabb[0] = aabb[1] = aabb[2] = 0;
+      aabb[3] = aabb[4] = aabb[5] = kSlots[0].radius;
+    };
+  } else {
+    plugin.sdf_staticdistance = +[](const mjtNum p[3], const mjtNum*) {
+      return kSlots[1].scale * (mju_norm3(p) - kSlots[1].radius);
+    };
+    plugin.sdf_aabb = +[](mjtNum aabb[6], const mjtNum*) {
+      aabb[0] = aabb[1] = aabb[2] = 0;
+      aabb[3] = aabb[4] = aabb[5] = kSlots[1].radius;
+    };
+  }
+  plugin.sdf_attribute = +[](mjtNum[], const char*[], const char*[]) {};
+  mjp_registerPlugin(&plugin);
+}
+
+TEST_F(ContinuousCollisionTest, SdfGeomDistAndOwnership) {
+  RegisterScaledSphereSdfPlugin("mujoco.test.unit_sphere_sdf", 0.25, 1.0);
+  EXPECT_TRUE(mjc_GeomSupported(mjGEOM_SDF));
+
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"><flag ipc="enable"/></option>
+    <extension>
+      <plugin plugin="mujoco.test.unit_sphere_sdf">
+        <instance name="sph"/>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="cube" vertex="-0.2 -0.2 -0.2  0.2 -0.2 -0.2
+                                -0.2  0.2 -0.2  0.2  0.2 -0.2
+                                -0.2 -0.2  0.2  0.2 -0.2  0.2
+                                -0.2  0.2  0.2  0.2  0.2  0.2"/>
+      <mesh name="sph_mesh"><plugin instance="sph"/></mesh>
+    </asset>
+    <worldbody>
+      <geom name="mesh_sdf" type="sdf" mesh="cube" pos="1 0 0" euler="0 0 90"/>
+      <geom name="plugin_sdf" type="sdf" mesh="sph_mesh" pos="-1 0 0">
+        <plugin instance="sph"/>
+      </geom>
+      <body name="dyn" pos="0 2 0">
+        <freejoint/>
+        <geom name="dyn_sdf" type="sdf" mesh="cube" mass="1"/>
+      </body>
+      <flexcomp name="rod" type="grid" dim="1" count="3 1 1" spacing=".05 1 1"
+                radius=".005" pos="0 -2 0.5"/>
+      <flexcomp name="sheet" type="grid" dim="2" count="3 3 1"
+                spacing=".05 .05 1" radius=".005" pos="0 -2 1.0"/>
+      <flexcomp name="solid" type="grid" dim="3" dof="trilinear" count="2 2 2"
+                spacing=".05 .05 .05" radius=".005" pos="0 -2 1.5"/>
+    </worldbody>
+  </mujoco>)";
+
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  mj_forward(m, d);
+
+  int g_mesh = mj_name2id(m, mjOBJ_GEOM, "mesh_sdf");
+  int g_plug = mj_name2id(m, mjOBJ_GEOM, "plugin_sdf");
+  int g_dyn = mj_name2id(m, mjOBJ_GEOM, "dyn_sdf");
+  int f_rod = mj_name2id(m, mjOBJ_FLEX, "rod");
+  int f_sheet = mj_name2id(m, mjOBJ_FLEX, "sheet");
+  int f_solid = mj_name2id(m, mjOBJ_FLEX, "solid");
+
+  // IPC owns static SDF for dim 2 and dim 3, not dim 1 or dynamic SDF.
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_rod, g_mesh), 0);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_sheet, g_mesh), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_solid, g_mesh), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_sheet, g_plug), 1);
+  EXPECT_EQ(mjc_ipcOwnsFlexGeom(m, f_sheet, g_dyn), 0);
+
+  // Mesh octree SDF: exterior, interior, distmax culling, null normal, null d.
+  mjtNum n[3];
+  mjtNum p_ext[3] = {1.35, 0, 0};
+  mjtNum d_ext = GeomDist(m, d, g_mesh, p_ext, n);
+  EXPECT_NEAR(d_ext, 0.15, MjTol(1e-3, 2e-3));
+  EXPECT_NEAR(n[0], 1.0, MjTol(1e-2, 2e-2));
+  EXPECT_NEAR(mju_norm3(n), 1.0, MjTol(1e-6, 1e-4));
+  EXPECT_NEAR(mjc_GeomDist(m, nullptr, g_mesh, d->geom_xpos + 3 * g_mesh,
+                           d->geom_xmat + 9 * g_mesh, p_ext, nullptr, 1e30),
+              d_ext, MjTol(1e-6, 1e-4));
+  EXPECT_GT(mjc_GeomDist(m, d, g_mesh, d->geom_xpos + 3 * g_mesh,
+                         d->geom_xmat + 9 * g_mesh, p_ext, n, 0.05),
+            1e29);
+
+  mjtNum p_in[3] = {1.10, 0, 0};
+  mjtNum d_in = GeomDist(m, d, g_mesh, p_in, n);
+  EXPECT_NEAR(d_in, -0.10, MjTol(1e-3, 2e-3));
+  EXPECT_NEAR(n[0], 1.0, MjTol(1e-2, 2e-2));
+
+  // Plugin SDF: exterior, interior, center fallback normal, null d safety.
+  mjtNum p_plug_ext[3] = {-1.0, 0.40, 0.0};
+  EXPECT_NEAR(GeomDist(m, d, g_plug, p_plug_ext, n), 0.15, MjTol(1e-6, 1e-4));
+  EXPECT_NEAR(n[1], 1.0, MjTol(1e-6, 1e-4));
+  EXPECT_GT(mjc_GeomDist(m, d, g_plug, d->geom_xpos + 3 * g_plug,
+                         d->geom_xmat + 9 * g_plug, p_plug_ext, n, 0.05),
+            1e29);
+  EXPECT_GT(mjc_GeomDist(m, nullptr, g_plug, d->geom_xpos + 3 * g_plug,
+                         d->geom_xmat + 9 * g_plug, p_plug_ext, n, 1e30),
+            1e29);
+
+  mjtNum p_plug_center[3] = {-1.0, 0.0, 0.0};
+  EXPECT_NEAR(GeomDist(m, d, g_plug, p_plug_center, n), -0.25,
+              MjTol(1e-6, 1e-4));
+  EXPECT_NEAR(mju_norm3(n), 1.0, MjTol(1e-6, 1e-4));
+
+  // Rigid-body speculative advancement rejects SDF pairs cleanly.
+  mjPreContact con[4];
+  EXPECT_EQ(mjc_advanceGeomPair(m, d, g_dyn, g_mesh, 0.01, con, nullptr), 0);
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+TEST_F(ContinuousCollisionTest, SpeculativeRigidCcdSkipsSdfInOcclusionCheck) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.01"><flag speculative="enable"/></option>
+    <asset>
+      <mesh name="cube" vertex="-0.1 -0.1 -0.1  0.1 -0.1 -0.1
+                                -0.1  0.1 -0.1  0.1  0.1 -0.1
+                                -0.1 -0.1  0.1  0.1 -0.1  0.1
+                                -0.1  0.1  0.1  0.1  0.1  0.1"/>
+    </asset>
+    <worldbody>
+      <body name="ball" pos="0 0 0">
+        <freejoint/>
+        <geom name="ball" type="sphere" size="0.05" mass="1"/>
+      </body>
+      <geom name="mid_sdf" type="sdf" mesh="cube" pos="0.4 0 0"/>
+      <geom name="wall" type="box" size="0.05 0.5 0.5" pos="0.8 0 0"/>
+    </worldbody>
+  </mujoco>)";
+
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  d->qvel[0] = 100.0;  // sweeps ball past mid_sdf and into wall in one step
+  mj_forward(m, d);
+
+  int g_ball = mj_name2id(m, mjOBJ_GEOM, "ball");
+  int g_wall = mj_name2id(m, mjOBJ_GEOM, "wall");
+  mjPreContact con[4];
+  int ncon = mjc_advanceGeomPair(m, d, g_ball, g_wall, 0.0, con, nullptr);
+  EXPECT_GT(ncon, 0);
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
+TEST_F(ContinuousCollisionTest, SdfAdvanceNonUnitGradientNoTunneling) {
+  // Non-unit-gradient plugin SDF: phi(p) = 5 * (|p| - 0.2), |grad phi| = 5.
+  RegisterScaledSphereSdfPlugin("mujoco.test.scaled_sphere_sdf", 0.20, 5.0);
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <extension>
+      <plugin plugin="mujoco.test.scaled_sphere_sdf">
+        <instance name="sph"/>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="sph_mesh"><plugin instance="sph"/></mesh>
+    </asset>
+    <worldbody>
+      <geom name="sdf" type="sdf" mesh="sph_mesh" pos="0 0 0">
+        <plugin instance="sph"/>
+      </geom>
+    </worldbody>
+  </mujoco>)";
+
+  mjModel* m = Load(kXml);
+  ASSERT_THAT(m, NotNull());
+  mjData* d = mj_makeData(m);
+  mj_forward(m, d);
+
+  int gi = mj_name2id(m, mjOBJ_GEOM, "sdf");
+  mjtNum x[3] = {0.30, 0.0, 0.0};
+  mjtNum n[3];
+  mjtNum g0 = GeomDist(m, d, gi, x, n);
+  ASSERT_NEAR(g0, 0.50, MjTol(1e-6, 1e-4));
+
+  mjcFlexPair pair = {mjcFLEX_VERT_GEOM, {0, 0, 0, 0}, gi};
+  mjtNum rad = 0.0;
+  int pt2flex = 0;
+
+  // 1) Step where 2 * |dx| = 0.30 <= 0.8 * g0 = 0.40, yet x + dx = 0.15 is
+  // inside the sphere (g(1) = -0.25): early-out must catch this and backtrack.
+  mjtNum dx_early[3] = {-0.15, 0.0, 0.0};
+  int appr = 0;
+  mjtNum toi = 1.0;
+  mjtNum alpha1 = mjc_advance(m, d, x, dx_early, nullptr, nullptr, &rad, 1,
+                              &pair, 1, &g0, &pt2flex, &appr, &toi);
+  EXPECT_EQ(appr, 1);
+  EXPECT_GT(alpha1, 0.0);
+  EXPECT_LT(alpha1, 1.0);
+  mjtNum x1[3] = {x[0] + alpha1 * dx_early[0], 0.0, 0.0};
+  EXPECT_GT(GeomDist(m, d, gi, x1, n), 0.0);
+
+  // 2) Larger step where 2 * |dx| = 0.60 > 0.8 * g0: exercises loop backtrack.
+  mjtNum dx_loop[3] = {-0.30, 0.0, 0.0};
+  mjtNum alpha2 = mjc_advance(m, d, x, dx_loop, nullptr, nullptr, &rad, 1,
+                              &pair, 1, &g0, &pt2flex, &appr, &toi);
+  EXPECT_EQ(appr, 1);
+  EXPECT_GT(alpha2, 0.0);
+  EXPECT_LT(alpha2, 1.0);
+  mjtNum x2[3] = {x[0] + alpha2 * dx_loop[0], 0.0, 0.0};
+  EXPECT_GT(GeomDist(m, d, gi, x2, n), 0.0);
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
 }
 }  // namespace
 }  // namespace mujoco

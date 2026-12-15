@@ -60,6 +60,10 @@ Significant new features
     and flex--flex adhesion with area-weighted fracture energy, shear cohesion, multiplier-gated latching in
     ``mjData.flexvert_lambda``, and mixing with :ref:`geom/adhesion<body-geom-adhesion>`
     (``model/flex/tape_peel.xml``, ``model/flex/tape_lift.xml``).
+  - **Static SDF geoms:** Static mesh-octree and analytic plugin :ref:`SDF<body-geom-type>` geoms now participate in
+    vertex-level IPC contact for ``dim >= 2`` flexes, enabling penetration-free contact with smooth curved and concave
+    obstacles (``model/flex/bowl_sdf.xml``; sharp ridges narrower than the flex mesh spacing still require mesh
+    refinement or ``rigid="true"`` flexes).
 
 Performance
 ^^^^^^^^^^^
