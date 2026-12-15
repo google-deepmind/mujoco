@@ -16,6 +16,7 @@
 
 #include "src/engine/engine_collision_gjk.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -2234,7 +2235,7 @@ TEST_F(MjGjkTest, CylinderBoxBackFaceEdge) {
   ncons = Penetration(status2, dist, dir, pos, model, data, g1, g2);
   ASSERT_EQ(ncons, 1);
 
-  EXPECT_NEAR(status1.x1[3], status2.x1[0], 2 * kTolerance);
+  EXPECT_NEAR(status1.x1[0], status2.x1[0], 2 * kTolerance);
 }
 
 }  // namespace
@@ -3995,4 +3996,98 @@ TEST_F(MjGjkTest, Hull4NoDuplicateContacts) {
   EXPECT_GT(nquad, 100);
 }
 
+TEST_F(MjGjkTest, EdgeClipToSinglePointNoDuplicate) {
+  // Box tilted so an edge-face multicontact hits only a single point on an
+  // hfield prism edge (regression for 2-vertex edge clipping).
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.5 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body name="box" pos="0.5038702480 -0.6091923109 0.049">
+        <freejoint/>
+        <geom name="b" type="box" size="0.15 0.1 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+
+  const double yaw = 3.0766916881;
+  data->qpos[3] = static_cast<mjtNum>(std::cos(0.5 * yaw));
+  data->qpos[4] = 0;
+  data->qpos[5] = 0;
+  data->qpos[6] = static_cast<mjtNum>(std::sin(0.5 * yaw));
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+
+  // Diagonal-crossing box hitting an edge-face pair on prism 0 and a top face
+  // on prism 1: must produce 1 edge contact (not 2 duplicates).
+  mj_resetData(model.get(), data.get());
+  data->qpos[0] = static_cast<mjtNum>(0.0835687230);
+  data->qpos[1] = static_cast<mjtNum>(-0.0616366757);
+  data->qpos[2] = static_cast<mjtNum>(0.049);
+  const double yaw2 = -2.3781078577;
+  data->qpos[3] = static_cast<mjtNum>(std::cos(0.5 * yaw2));
+  data->qpos[6] = static_cast<mjtNum>(std::sin(0.5 * yaw2));
+  mj_forward(model.get(), data.get());
+  ASSERT_GT(data->ncon, 1);
+  for (int i = 0; i < data->ncon; ++i) {
+    for (int j = i + 1; j < data->ncon; ++j) {
+      EXPECT_GT(mju_dist3(data->contact[i].pos, data->contact[j].pos),
+                MjEps(1e-6, 1e-4))
+          << "duplicate contact pair (" << i << ", " << j << ")";
+    }
+  }
+}
+
+TEST_F(MjGjkTest, EdgeClipSingleEndpointMarginPrune) {
+  // Long box rotated 45 deg around Y so its bottom edge runs along Y, then
+  // tilted slightly around X in both directions so only one endpoint lies
+  // within margin of the floor box's top face.
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <geom name="floor" type="box" pos="0 0 -0.1" size="2 2 0.1"/>
+      <body name="bar" pos="0 0 0.1414213562">
+        <freejoint/>
+        <geom name="b" type="box" size="0.1 1.0 0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_NE(model, nullptr);
+  MjDataPtr data = MakeData(model);
+
+  const int g1 = mj_name2id(model.get(), mjOBJ_GEOM, "floor");
+  const int g2 = mj_name2id(model.get(), mjOBJ_GEOM, "b");
+  const mjtNum pitch = static_cast<mjtNum>(mjPI / 4.0);
+  const mjtNum qy[4] = {mju_cos(0.5 * pitch), 0, mju_sin(0.5 * pitch), 0};
+  const mjtNum tilt = static_cast<mjtNum>(0.002);  // ~0.115 deg, ~2 mm delta
+
+  for (mjtNum sign : {static_cast<mjtNum>(1), static_cast<mjtNum>(-1)}) {
+    mj_resetData(model.get(), data.get());
+    mjtNum qx[4] = {mju_cos(0.5 * sign * tilt), mju_sin(0.5 * sign * tilt), 0,
+                    0};
+    mju_mulQuat(data->qpos + 3, qx, qy);
+    mj_kinematics(model.get(), data.get());
+
+    mjCCDStatus status;
+    std::vector<mjtNum> dir, pos;
+    mjtNum dist;
+    int ncons = Penetration(status, dist, dir, pos, model, data, g1, g2, 0, 4);
+    ASSERT_EQ(ncons, 1) << "sign=" << sign;
+    // Positive X tilt lowers the -Y end and raises the +Y end (vice versa).
+    EXPECT_NEAR(pos[1], -sign * static_cast<mjtNum>(1.0), MjTol(1e-3, 1e-2))
+        << "sign=" << sign;
+    EXPECT_LT(dist, 0) << "sign=" << sign;
+  }
+}
 }  // namespace mujoco

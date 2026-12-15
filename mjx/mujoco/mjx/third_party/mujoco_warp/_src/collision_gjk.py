@@ -2179,6 +2179,85 @@ def _witness_on_face(v: wp.vec3, p: wp.vec3, n: wp.vec3, dir: wp.vec3) -> Tuple[
   return w1, w2, dist
 
 
+# clip a 2-vertex edge against a convex polygon
+@wp.func
+def _edge_clip(
+  # In:
+  face1: wp.array[wp.vec3],
+  nface1: int,
+  face2: wp.array[wp.vec3],
+  n: wp.vec3,
+  dir: wp.vec3,
+  margin: float,
+) -> Tuple[int, mat43, mat43, wp.vec4]:
+  witness1 = mat43()
+  witness2 = mat43()
+  dists = wp.vec4()
+
+  if nface1 < 3:
+    return 0, witness1, witness2, dists
+
+  p0 = face2[0]
+  p1 = face2[1]
+  span = p1 - p0
+  f0 = face1[0]
+  v1 = f0
+
+  # loop over each edge of the face
+  for e in range(nface1):
+    v0 = v1
+    v1 = face1[e + 1] if e + 1 < nface1 else f0
+    _, pn = _plane_normal(v0, v1, n)
+
+    # determine if clipped endpoints are in the halfspace of the clipping edge
+    inside1 = _halfspace(v0, pn, p0)
+    inside2 = _halfspace(v0, pn, p1)
+
+    # edge entirely outside the clipping edge, no contacts
+    if not inside1 and not inside2:
+      return 0, witness1, witness2, dists
+
+    # edge entirely inside the clipping edge, keep as is
+    if inside1 and inside2:
+      continue
+
+    # replace the outside endpoint with the intersection with the clipping edge
+    dist_p = wp.dot(p0 - v0, pn)
+    dist_q = wp.dot(p1 - v0, pn)
+    denom = dist_p - dist_q
+    if denom != 0.0:
+      t = wp.clamp(dist_p / denom, 0.0, 1.0)
+      pt = p0 + t * (p1 - p0)
+      if inside1:
+        p1 = pt
+      else:
+        p0 = pt
+
+  # prune endpoints beyond margin and collapse coincident endpoints to one contact
+  nx = int(0)
+  if wp.dot(p0 - f0, n) <= margin:
+    w1, w2, d = _witness_on_face(p0, f0, n, dir)
+    witness1[0] = w1
+    witness2[0] = w2
+    dists[0] = d
+    nx = 1
+  if wp.dot(p1 - f0, n) <= margin:
+    emit = True
+    if nx == 1:
+      # bound ULP scale by max of edge length and world coordinate magnitudes
+      scale2 = wp.max(wp.dot(span, span), wp.max(wp.dot(p0, p0), wp.dot(p1, p1)))
+      sep = p1 - p0
+      if wp.dot(sep, sep) <= 1e-12 * scale2:
+        emit = False
+    if emit:
+      w1, w2, d = _witness_on_face(p1, f0, n, dir)
+      witness1[nx] = w1
+      witness2[nx] = w2
+      dists[nx] = d
+      nx += 1
+  return nx, witness1, witness2, dists
+
+
 # clip a polygon against another polygon
 @wp.func
 def _polygon_clip(
@@ -2247,8 +2326,9 @@ def _polygon_clip(
       t = _plane_intersect(pn[e], pd[e], P, Q)
       if t > -INTERSECT_TOL and t < 1.0 + INTERSECT_TOL:
         t = wp.clamp(t, 0.0, 1.0)
-        clipped_out[nclipped] = P + t * (Q - P)
-        nclipped += 1
+        if (inside1 and t > 0.0) or (inside2 and t < 1.0):
+          clipped_out[nclipped] = P + t * (Q - P)
+          nclipped += 1
 
       # add Q as PQ is now back inside the clipping edge
       if inside2:
@@ -2273,33 +2353,6 @@ def _polygon_clip(
 
   if npolygon < 1:
     return 0, witness1, witness2, dists
-
-  # if the face is an edge, remove potential duplicates
-  if nface2 == 2 and npolygon > 2:
-    best1 = int(0)
-    best2 = int(1)
-    max_d = float(0.0)
-    for i in range(npolygon):
-      polygon_out_i = polygon_out[i]
-      for j in range(i + 1, npolygon):
-        diff = polygon_out[j] - polygon_out_i
-        d2 = wp.dot(diff, diff)
-        if d2 > max_d:
-          max_d = d2
-          best1 = i
-          best2 = j
-
-    w1, w2, d = _witness_on_face(polygon_out[best1], face1[0], n, dir)
-    witness1[0] = w1
-    witness2[0] = w2
-    dists[0] = d
-
-    w1, w2, d = _witness_on_face(polygon_out[best2], face1[0], n, dir)
-    witness1[1] = w1
-    witness2[1] = w2
-    dists[1] = d
-
-    return 2, witness1, witness2, dists
 
   if npolygon > 4:
     quad = _polygon_quad(polygon_out, npolygon)
@@ -2646,19 +2699,29 @@ def multicontact(
     clip_nface2 = nface2
     clip_n = n1[i]
 
-  nclipped, clipped1, clipped2, d = _polygon_clip(
-    plane_normal,
-    plane_dist,
-    clip_face1,
-    clip_nface1,
-    clip_face2,
-    clip_nface2,
-    clip_n,
-    wit_dir,
-    margin,
-    polygon,
-    clipped,
-  )
+  if clip_nface2 == 2:
+    nclipped, clipped1, clipped2, d = _edge_clip(
+      clip_face1,
+      clip_nface1,
+      clip_face2,
+      clip_n,
+      wit_dir,
+      margin,
+    )
+  else:
+    nclipped, clipped1, clipped2, d = _polygon_clip(
+      plane_normal,
+      plane_dist,
+      clip_face1,
+      clip_nface1,
+      clip_face2,
+      clip_nface2,
+      clip_n,
+      wit_dir,
+      margin,
+      polygon,
+      clipped,
+    )
   if is_edge_contact_geom1:
     # the faces were flipped in calling _polygon_clip so we need to flip them back
     clipped_w1 = clipped2

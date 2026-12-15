@@ -38,12 +38,15 @@
   // minimal tolerance for EPA
   #define mjMINEPATOL 1e-7f
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
+  // relative squared tolerance for coincident clipped endpoints
+  #define mjCLIPTOL2 1e-12f
 #else
   #define mjMINDIST2 mjMINVAL2
   #define mjMINDIST3 mjMINVAL2
   #define mjMINDIST4 mjMINVAL2
   #define mjMINEPATOL mjMINVAL
   #define mjMINEPATOL2 (mjMINEPATOL * mjMINEPATOL)
+  #define mjCLIPTOL2 1e-24
 #endif  // mjUSESINGLE
 
 // align memory size on 8-byte boundary; needed for single precision
@@ -1908,6 +1911,117 @@ static inline mjtNum witnessOnFace(mjtNum w1[3], mjtNum w2[3], const mjtNum v[3]
 }
 
 
+// return parameter t in [0, 1] where segment PQ intersects plane (p, pn), or mjMAXVAL if parallel
+static inline mjtNum planeIntersect(const mjtNum p[3], const mjtNum pn[3],
+                                    const mjtNum P[3], const mjtNum Q[3]) {
+  mjtNum dP[3], dQ[3];
+  sub3(dP, P, p);
+  sub3(dQ, Q, p);
+  mjtNum distP = dot3(dP, pn);
+  mjtNum distQ = dot3(dQ, pn);
+  mjtNum denom = distP - distQ;
+  if (denom == 0) {
+    return mjMAXVAL;
+  }
+  mjtNum t = distP / denom;
+  // clamp t to [0, 1]
+  return t < 0 ? 0 : (t > 1 ? 1 : t);
+}
+
+
+// prune vertices with distance from face1 exceeding margin in place, return count kept
+static inline int pruneMargin(mjtNum* verts, int nverts, const mjtNum face1[3],
+                              const mjtNum n[3], mjtNum margin) {
+  int cnt = 0;
+  for (int i = 0; i < nverts; i++) {
+    mjtNum diff[3];
+    sub3(diff, verts + 3*i, face1);
+    if (dot3(diff, n) <= margin) {
+      if (cnt != i) {
+        copy3(verts + 3*cnt, verts + 3*i);
+      }
+      cnt++;
+    }
+  }
+  return cnt;
+}
+
+
+// clip a 2-vertex edge against a convex polygon (or plane if nface1 == 0),
+// return number of contacts written
+static inline int edgeClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
+                           const mjtNum* face1, int nface1, const mjtNum* edge,
+                           const mjtNum n[3], const mjtNum dir[3], mjtNum margin) {
+  if (nface1 != 0 && nface1 < 3) {
+    return 0;
+  }
+  mjtNum clipped[6];
+  copy3(clipped + 0, edge + 0);
+  copy3(clipped + 3, edge + 3);
+
+  // loop over each edge of the face
+  for (int i = 0; i < nface1; i++) {
+    const mjtNum* P = face1 + 3*i;
+    const mjtNum* Q = face1 + 3*((i + 1 < nface1) ? i + 1 : 0);
+    mjtNum pn[3];
+    planeNormal(pn, P, Q, n);
+
+    // determine if clipped endpoints are in the halfspace of the clipping edge
+    int inside1 = halfspace(P, pn, clipped + 0);
+    int inside2 = halfspace(P, pn, clipped + 3);
+
+    // edge entirely outside the clipping edge, no contacts
+    if (!inside1 && !inside2) {
+      return 0;
+    }
+
+    // edge entirely inside the clipping edge, keep as is
+    if (inside1 && inside2) {
+      continue;
+    }
+
+    // replace the outside endpoint with the intersection with the clipping edge
+    mjtNum t = planeIntersect(P, pn, clipped + 0, clipped + 3);
+    if (t != mjMAXVAL) {
+      mjtNum PQ[3];
+      sub3(PQ, clipped + 3, clipped + 0);
+      addScl3(inside1 ? clipped + 3 : clipped + 0, clipped + 0, PQ, t);
+    }
+  }
+
+  // prune endpoints beyond margin
+  int nclipped = pruneMargin(clipped, 2, face1, n, margin);
+
+  // collapse coincident endpoints to one contact
+  if (nclipped == 2) {
+    mjtNum diff[3];
+
+    // bound ULP scale by max of edge length and world coordinate magnitudes
+    mjtNum s0 = dot3(clipped + 0, clipped + 0);
+    mjtNum s1 = dot3(clipped + 3, clipped + 3);
+    sub3(diff, edge + 3, edge + 0);
+    mjtNum len2 = dot3(diff, diff);
+
+    // take max of s0, s1, and edge length
+    mjtNum scale2 = s0 > s1 ? s0 : s1;
+    scale2 = scale2 > len2 ? scale2 : len2;
+
+    sub3(diff, clipped + 3, clipped + 0);
+    if (dot3(diff, diff) <= mjCLIPTOL2 * scale2) {
+      nclipped = 1;
+    }
+  }
+
+  // write witness points and distances
+  nclipped = (nclipped < nconmax) ? nclipped : nconmax;
+  for (int i = 0; i < nclipped; i++) {
+    mjtNum d = witnessOnFace(x1 + 3*i, x2 + 3*i, clipped + 3*i, face1, n, dir);
+    if (dist) dist[i] = d;
+  }
+  return nclipped;
+}
+
+
 // clip a polygon against another polygon, return number of contacts written
 static inline int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
                               const mjtNum* face1, int nface1, const mjtNum* face2, int nface2,
@@ -1943,7 +2057,6 @@ static inline int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
       // get edge PQ of the polygon
       const mjtNum* P = polygon + 3*i;
       const mjtNum* Q = (i < npolygon - 1) ? polygon + 3*(i+1) : polygon;
-      mjtNum PQ[3] = {Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]};
 
       // determine if P and Q are in the halfspace of the clipping edge
       int inside1 = halfspace(face1 + e, pn + e, P);
@@ -1961,16 +2074,11 @@ static inline int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
       }
 
       // add new vertex to clipped polygon where PQ intersects the clipping edge
-      mjtNum dP[3] = {P[0] - face1[e], P[1] - face1[e+1], P[2] - face1[e+2]};
-      mjtNum dQ[3] = {Q[0] - face1[e], Q[1] - face1[e+1], Q[2] - face1[e+2]};
-      mjtNum distP = dot3(dP, pn + e);
-      mjtNum distQ = dot3(dQ, pn + e);
-      mjtNum denom = distP - distQ;
-      if (denom != 0) {
-        mjtNum t = distP / denom;
-        if (t >= 0 && t <= 1) {
-          addScl3(clipped + 3*nclipped++, P, PQ, t);
-        }
+      mjtNum t = planeIntersect(face1 + e, pn + e, P, Q);
+      if (inside1 ? (t > 0 && t <= 1) : (t >= 0 && t < 1)) {
+        mjtNum PQ[3];
+        sub3(PQ, Q, P);
+        addScl3(clipped + 3*nclipped++, P, PQ, t);
       }
 
       // add Q as PQ is now back inside the clipping edge
@@ -1988,18 +2096,7 @@ static inline int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
   }
 
   // prune out vertices with distance from the face exceeding margin
-  int m = npolygon;
-  npolygon = 0;
-  for (int i = 0; i < m; i++) {
-    mjtNum diff[3];
-    sub3(diff, polygon + 3*i, face1);
-    if (dot3(diff, n) <= margin) {
-      if (npolygon != i) {
-        copy3(polygon + 3*npolygon, polygon + 3*i);
-      }
-      npolygon++;
-    }
-  }
+  npolygon = pruneMargin(polygon, npolygon, face1, n, margin);
 
   if (npolygon < 1) {
     return 0;
@@ -2014,32 +2111,6 @@ static inline int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
       if (dist) dist[i] = d;
     }
     return 4;
-  }
-
-  // if the face is an edge, remove potential duplicates
-  if (nface2 == 2 && npolygon > 2) {
-    // find the two most distant vertices in the polygon
-    int best1 = 0, best2 = 1;
-    mjtNum d = 0;
-    for (int i = 0; i < npolygon; i++) {
-      for (int j = i + 1; j < npolygon; j++) {
-        mjtNum diff[3];
-        sub3(diff, polygon + 3*j, polygon + 3*i);
-        mjtNum d2 = dot3(diff, diff);
-        if (d2 > d) {
-          d = d2;
-          best1 = i;
-          best2 = j;
-        }
-      }
-    }
-    mjtNum d0 = witnessOnFace(x1, x2, polygon + 3*best1, face1, n, dir);
-    mjtNum d1 = witnessOnFace(x1 + 3, x2 + 3, polygon + 3*best2, face1, n, dir);
-    if (dist) {
-      dist[0] = d0;
-      dist[1] = d1;
-    }
-    return 2;
   }
 
   // no pruning needed (cap to max contacts)
@@ -2929,8 +3000,14 @@ static int multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, 
   const mjtNum* clip_face2 = swap ? face1 : face2;
   int clip_nface1 = swap ? nface2 : nface1;
   int clip_nface2 = swap ? nface1 : nface2;
-  int nx = polygonClip(clip_x1, clip_x2, dist, nconmax, clip_face1, clip_nface1, clip_face2,
-                       clip_nface2, clip_n, wit_dir, polygon, npolygonmax, margin);
+  int nx;
+  if (clip_nface2 == 2) {
+    nx = edgeClip(clip_x1, clip_x2, dist, nconmax, clip_face1, clip_nface1, clip_face2,
+                  clip_n, wit_dir, margin);
+  } else {
+    nx = polygonClip(clip_x1, clip_x2, dist, nconmax, clip_face1, clip_nface1, clip_face2,
+                     clip_nface2, clip_n, wit_dir, polygon, npolygonmax, margin);
+  }
 
   if (nx > 0) {
     inflate(nx, x1, x2, dist, margin1, margin2, normal);
