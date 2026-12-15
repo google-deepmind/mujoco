@@ -2477,6 +2477,82 @@ TEST_F(MjGjkTest, CapsuleMeshMultiCCDTilted) {
   EXPECT_EQ(ncons, 1);
 }
 
+TEST_F(MjGjkTest, CapsuleMeshMultiCCDEdge) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <mesh name="boxmesh"
+            vertex="-1 -0.1 -0.1   1 -0.1 -0.1   1  0.1 -0.1  -1  0.1 -0.1
+                    -1 -0.1  0.1   1 -0.1  0.1   1  0.1  0.1  -1  0.1  0.1"/>
+      <mesh name="ridge"
+            vertex="-1 -1 -0.1   1 -1 -0.1   1  1 -0.1  -1  1 -0.1
+                    -1 -1  0.0   1 -1  0.0   1  1  0.0  -1  1  0.0
+                    -1  0  0.035 1  0  0.035"/>
+    </asset>
+    <worldbody>
+      <geom name="floor" type="mesh" mesh="boxmesh"/>
+      <geom name="ridge" type="mesh" mesh="ridge"/>
+      <geom name="cap_edge" type="capsule" pos="0 0.12 0.145"
+        zaxis="1 0 0" size="0.05 0.2"/>
+      <geom name="cap_deep" type="capsule" pos="0 0 0.10"
+        zaxis="1 0 0" size="0.05 0.2"/>
+      <geom name="cap_ridge_pos" type="capsule" pos="0 0 0.08"
+        zaxis="0 1 -0.02" size="0.05 0.2"/>
+      <geom name="cap_ridge_neg" type="capsule" pos="0 0 0.08"
+        zaxis="0 1 0.02" size="0.05 0.2"/>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  int floor = mj_name2id(model.get(), mjOBJ_GEOM, "floor");
+  int ridge = mj_name2id(model.get(), mjOBJ_GEOM, "ridge");
+  int cap_edge = mj_name2id(model.get(), mjOBJ_GEOM, "cap_edge");
+  int cap_deep = mj_name2id(model.get(), mjOBJ_GEOM, "cap_deep");
+  int cap_ridge_pos = mj_name2id(model.get(), mjOBJ_GEOM, "cap_ridge_pos");
+  int cap_ridge_neg = mj_name2id(model.get(), mjOBJ_GEOM, "cap_ridge_neg");
+
+  mjCCDStatus status;
+  std::vector<mjtNum> dir, pos;
+  mjtNum dist;
+
+  // capsule overhanging the box edge at ~24 deg: alignedFaceEdge must reject
+  // both top and side faces and keep the true edge contact
+  int ncons =
+      Penetration(status, dist, dir, pos, model, data, floor, cap_edge, 0, 2);
+  mjtNum expected_norm = mju_sqrt(0.02 * 0.02 + 0.045 * 0.045);
+  EXPECT_EQ(ncons, 1);
+  EXPECT_NEAR(dist, expected_norm - 0.05, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(status.normal[0], 0.0, MjTol(1e-4, 1e-3));
+  EXPECT_NEAR(status.normal[1], 0.02 / expected_norm, MjTol(1e-4, 1e-3));
+  EXPECT_NEAR(status.normal[2], 0.045 / expected_norm, MjTol(1e-4, 1e-3));
+
+  // capsule centerline penetrating the top face (EPA path): capsuleEdge must
+  // center both contacts on the capsule axis with zero lateral offset
+  ncons =
+      Penetration(status, dist, dir, pos, model, data, floor, cap_deep, 0, 2);
+  EXPECT_GT(status.epa_iterations, 0);
+  ASSERT_EQ(ncons, 2);
+  EXPECT_NEAR(dist, -0.05, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(status.normal[2], 1.0, MjTol(1e-5, 1e-4));
+  EXPECT_THAT(pos, Pointwise(DoubleNear(MjTol(1e-5, 1e-4)),
+                             {-0.2, 0.0, 0.075, 0.2, 0.0, 0.075}));
+
+  // shallow ridge (~2 deg faces): both faces pass mjFACE_TOL, so
+  // alignedFaceEdge must select the better-aligned face for each offset sign
+  const mjtNum ridge_ny = 0.035 / mju_sqrt(1.0 + 0.035 * 0.035);
+  const int ridge_caps[2] = {cap_ridge_pos, cap_ridge_neg};
+  const mjtNum ridge_signs[2] = {1, -1};
+  for (int i = 0; i < 2; ++i) {
+    ncons = Penetration(status, dist, dir, pos, model, data, ridge,
+                        ridge_caps[i], 0, 2);
+    ASSERT_EQ(ncons, 2);
+    EXPECT_NEAR(status.normal[1], ridge_signs[i] * ridge_ny, MjTol(1e-4, 1e-3));
+  }
+}
+
 TEST_F(MjGjkTest, Polytope3CoplanarSupport) {
   static constexpr char xml[] = R"(
   <mujoco>

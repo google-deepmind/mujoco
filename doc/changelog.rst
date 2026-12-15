@@ -283,6 +283,9 @@ Bug fixes
   attribute is accepted, ignored, not saved, and scheduled for future removal.
 - Fixed numerical inaccuracies and reversed EPA normals in :ref:`nativeccd<option-flag-nativeccd>` convex collision
   detection (:issue:`3914`), especially in single precision (``mjUSESINGLE``).
+- Fixed capsule edge recovery and edge--face alignment in :ref:`nativeccd<option-flag-nativeccd>` multicontact (also
+  in MuJoCo Warp). Previously, deeply penetrating capsules could inherit lateral witness offsets producing spurious
+  axial torque, and overhanging capsules or edges could snap to nearly perpendicular faces.
 - Fixed mesh collisions collapsing to one contact on convex hull vertices interior to merged nearly-coplanar faces
   (letting flat objects rock and drift): interior vertices now map to their merged polygon (``mesh_polymap``) and
   support queries substitute the deepest outline vertex (shrinking the collision hull by up to ~0.5% of face width;

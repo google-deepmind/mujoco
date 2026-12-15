@@ -2448,20 +2448,28 @@ static inline int cylinderEdge(mjtNum res[6], const mjCCDObj* obj, const mjtNum 
 }
 
 
-// recover edge of a capsule from witness point
-static int capsuleEdgeNormals(mjtNum res[3], mjtNum endverts[3], const mjCCDObj* obj,
-                              mjtNum v[3], const mjtNum w[3]) {
+// recover axis normal of a capsule
+static inline int capsuleEdgeNormals(mjtNum res[3], const mjCCDObj* obj) {
   res[0] = obj->mat[2];
   res[1] = obj->mat[5];
   res[2] = obj->mat[8];
-
-  mjtNum tmp[3];
-  sub3(tmp, w, obj->pos);
-  mjtNum pr = dot3(tmp, res);
-  mjtNum length = obj->size[1];
-  addScl3(v, w, res, -pr - length);
-  addScl3(endverts, w, res, -pr + length);
   return 1;
+}
+
+
+// recover contact edge of a capsule from a colliding geom face normal
+static inline int capsuleEdge(mjtNum res[6], const mjCCDObj* obj, const mjtNum normal[3]) {
+  mjtNum radius = obj->size[0];
+  mjtNum halflen = obj->size[1];
+  mjtNum axis[3] = {obj->mat[2], obj->mat[5], obj->mat[8]};
+
+  // offset capsule axis along -normal by radius so endpoints lie on the capsule surface
+  // facing the colliding plane and exert zero axial torque along axis
+  mjtNum center[3];
+  addScl3(center, obj->pos, normal, -radius);
+  addScl3(res + 0, center, axis, -halflen);
+  addScl3(res + 3, center, axis, halflen);
+  return 2;
 }
 
 
@@ -2607,24 +2615,31 @@ static inline int alignedFaces(int res[2], const mjtNum* v, int nv,
 }
 
 
-// find two normals that are perpendicular to each other within a tolerance, return 1 if found
+// find a face normal aligned with dir (within face_tol) and an edge perpendicular to it
 static inline int alignedFaceEdge(int res[2], const mjtNum* edge, int nedge,
-                                  const mjtNum* face, int nface, const mjtNum dir[3]) {
+                                  const mjtNum* face, int nface, const mjtNum dir[3],
+                                  mjtNum face_tol) {
+  mjtNum dir_tol = face_tol * norm3(dir);
+  mjtNum best = dir_tol > mjMINVAL ? dir_tol : mjMINVAL;
+  int found = 0;
   for (int i = 0; i < nface; i++) {
-    // ignore faces pointing away from the collision direction (negative dot product)
-    if (dot3(face + 3*i, dir) <= mjMINVAL) {
+    // ignore faces not aligned with the collision direction
+    mjtNum d = dot3(face + 3*i, dir);
+    if (d <= best) {
       continue;
     }
 
     for (int j = 0; j < nedge; j++) {
       if (mju_abs(dot3(edge + 3*j, face + 3*i)) < mjEDGE_TOL) {
+        best = d;
         res[0] = j;
         res[1] = i;
-        return 1;
+        found = 1;
+        break;
       }
     }
   }
-  return 0;
+  return found;
 }
 
 
@@ -2753,7 +2768,7 @@ static int hfieldFace(mjtNum* res, const mjCCDObj* obj, int ind) {
 
 // compute possible edge normals of a geom
 static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const mjCCDObj* obj,
-                                  mjtNum* triface, const int* trifacei, const mjtNum* x) {
+                                  mjtNum* triface, const int* trifacei) {
   if (obj->geom_type == mjGEOM_BOX) {
     return boxEdgeNormals(res, endverts, dim, obj, triface, trifacei);
   } else if (obj->geom_type == mjGEOM_MESH) {
@@ -2763,7 +2778,7 @@ static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const 
   } else if (obj->geom_type == mjGEOM_CYLINDER) {
     return cylinderEdgeNormals(res, dim, obj);
   } else if (obj->geom_type == mjGEOM_CAPSULE) {
-    return capsuleEdgeNormals(res, endverts, obj, triface, x);
+    return capsuleEdgeNormals(res, obj);
   }
   return 0;
 }
@@ -2898,14 +2913,14 @@ static int multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, 
     }
     for (int k = 0; k < 2; k++) {
       if (order[k] == 1 && nface1 < 3 && nnorms2) {
-        int nedge = geomEdgeNormals(edge, endverts, nface1, obj1, triface1, triface1i, x1);
-        if (alignedFaceEdge(res, edge, nedge, n2, nnorms2, dir)) {
+        int nedge = geomEdgeNormals(edge, endverts, nface1, obj1, triface1, triface1i);
+        if (alignedFaceEdge(res, edge, nedge, n2, nnorms2, dir, face_tol)) {
           edgecon1 = 1;
           break;
         }
       } else if (order[k] == 2 && nface2 < 3 && nnorms1) {
-        int nedge = geomEdgeNormals(edge, endverts, nface2, obj2, triface2, triface2i, x2);
-        if (alignedFaceEdge(res, edge, nedge, n1, nnorms1, dir_neg)) {
+        int nedge = geomEdgeNormals(edge, endverts, nface2, obj2, triface2, triface2i);
+        if (alignedFaceEdge(res, edge, nedge, n1, nnorms1, dir_neg, face_tol)) {
           edgecon2 = 1;
           break;
         }
@@ -2924,6 +2939,8 @@ static int multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, 
       if (!nface1) {
         return 1;
       }
+    } else if (obj1->geom_type == mjGEOM_CAPSULE) {
+      nface1 = capsuleEdge(face1, obj1, n2 + 3*j);
     } else {
       copy3(face1, triface1);
       copy3(face1 + 3, endverts + 3*i);
@@ -2954,6 +2971,8 @@ static int multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, 
       if (!nface2) {
         return 1;
       }
+    } else if (obj2->geom_type == mjGEOM_CAPSULE) {
+      nface2 = capsuleEdge(face2, obj2, n1 + 3*j);
     } else {
       copy3(face2, triface2);
       copy3(face2 + 3, endverts + 3*i);
@@ -2976,9 +2995,9 @@ static int multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, 
   // normal direction for witness recovery and contact inflation
   mjtNum wit_dir[3], normal[3];
 
-  // remaining uninflated margins (capsule edges are already inflated via x1/x2)
-  mjtNum margin1 = (hasShapeMargin(obj1) && obj1->geom_type != mjGEOM_CAPSULE) ? obj1->margin/2 : 0;
-  mjtNum margin2 = (hasShapeMargin(obj2) && obj2->geom_type != mjGEOM_CAPSULE) ? obj2->margin/2 : 0;
+  // remaining uninflated margins
+  mjtNum margin1 = hasShapeMargin(obj1) ? obj1->margin/2 : 0;
+  mjtNum margin2 = hasShapeMargin(obj2) ? obj2->margin/2 : 0;
   mjtNum margin = margin1 + margin2;
 
   int swap = 0;  // whether to swap geom1 and geom2 for polygonClip
