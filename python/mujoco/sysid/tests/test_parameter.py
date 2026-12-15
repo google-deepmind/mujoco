@@ -16,6 +16,8 @@
 
 import pickle
 
+import mujoco
+from mujoco import sysid
 from mujoco.sysid._src import model_modifier
 from mujoco.sysid._src import parameter
 import numpy as np
@@ -216,6 +218,82 @@ def test_move_off_bounds_dict_skips_frozen_and_returns_self():
   assert pdict.move_off_bounds() is pdict
   np.testing.assert_allclose(pdict["free"].value, [0.05])
   np.testing.assert_allclose(pdict["frozen"].value, [0.0])
+
+
+@pytest.mark.parametrize(
+    "nominal,lower,upper",
+    [
+        (1.0, -np.inf, np.inf),
+        (1.0, 0.0, np.inf),
+        (1.0, -np.inf, 10.0),
+        (0.0, 0.0, np.inf),
+        (10.0, -np.inf, 10.0),
+    ],
+)
+def test_move_off_bound_preserves_unbounded_components(nominal, lower, upper):
+  param = parameter.Parameter("value", nominal, lower, upper)
+
+  with np.errstate(invalid="raise", over="raise"):
+    param.move_off_bound()
+
+  np.testing.assert_array_equal(param.value, [nominal])
+  np.testing.assert_array_equal(param.min_value, [lower])
+  np.testing.assert_array_equal(param.max_value, [upper])
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.float32, np.float64])
+def test_move_off_bound_handles_mixed_matrix_bounds(dtype):
+  nominal = np.array([[0, 10, 1], [1, 1, 3]], dtype=dtype)
+  lower = np.array([[0, 0, -np.inf], [0, -np.inf, 3]])
+  upper = np.array([[10, 10, np.inf], [np.inf, 10, 3]])
+  param = parameter.Parameter("values", nominal, lower, upper)
+
+  with np.errstate(invalid="raise", over="raise"):
+    param.move_off_bound()
+
+  np.testing.assert_array_equal(param.value, [[0.5, 9.5, 1], [1, 1, 3]])
+  np.testing.assert_array_equal(param.nominal, nominal)
+  np.testing.assert_array_equal(param.min_value, lower)
+  np.testing.assert_array_equal(param.max_value, upper)
+
+
+def test_moved_start_allows_unbounded_sensor_calibration(arm_model):
+  times = np.arange(21) * arm_model.opt.timestep
+  control = sysid.TimeSeries(times, np.full((len(times), arm_model.nu), 0.1))
+  data = mujoco.MjData(arm_model)
+  initial_state = sysid.create_initial_state(
+      arm_model, data.qpos, data.qvel, data.act
+  )
+  predicted = sysid.sysid_rollout(arm_model, data, control, initial_state)[
+      0
+  ].sensordata
+  measured = sysid.TimeSeries(
+      predicted.times,
+      1.5 * predicted.data - 0.25,
+      predicted.signal_mapping,
+  )
+  gain = parameter.Parameter("gain", 0.5, 0.5, 2.0)
+  bias = parameter.Parameter("bias", 1.0, -np.inf, np.inf)
+  params = parameter.ParameterDict({"gain": gain, "bias": bias})
+  params.move_off_bounds()
+  transform = sysid.SignalTransform(normalize=False)
+  transform.gain("*", gain, target="predicted")
+  transform.bias("*", bias, target="predicted")
+
+  def residual_fn(x, current_params):
+    current_params.update_from_vector(x)
+    values, pred, observed = transform.apply(
+        current_params, predicted, measured, arm_model, return_pred_all=True
+    )
+    return [values.ravel()], [pred], [observed]
+
+  optimized, result = sysid.optimize(
+      params, residual_fn, optimizer="scipy", verbose=False
+  )
+
+  assert result.success
+  np.testing.assert_allclose(optimized.as_vector(), [1.5, -0.25], atol=1e-8)
+  np.testing.assert_allclose(result.fun, 0.0, atol=1e-8)
 
 
 @pytest.mark.parametrize("shape", [(1,), (3,), (2, 3), (2, 1, 2)])
