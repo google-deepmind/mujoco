@@ -161,6 +161,63 @@ def plane_cylinder(plane: GeomInfo, cylinder: GeomInfo) -> Collision:
   return dist, pos, frame
 
 
+@collider(ncon=4)
+def plane_cone(plane: GeomInfo, cone: GeomInfo) -> Collision:
+  """Calculates up to four contacts between a cone and a plane."""
+  n = plane.mat[:, 2]
+  axis = cone.mat[:, 2]
+
+  # radii at the ends along +axis (near) and -axis (far)
+  # make sure axis points towards plane
+  prjaxis = jp.dot(n, axis)
+  flip = prjaxis > 0
+  axis = jp.where(flip, -axis, axis)
+  prjaxis = jp.where(flip, -prjaxis, prjaxis)
+  rnear = jp.where(flip, cone.size[0], cone.size[2])
+  rfar = jp.where(flip, cone.size[2], cone.size[0])
+
+  # compute normal distance to cone center
+  dist0 = jp.dot(cone.pos - plane.pos, n)
+
+  # remove component of -normal along axis, compute length
+  vec = axis * prjaxis - n
+  len_ = math.norm(vec)
+  vec = jp.where(
+      len_ < 1e-12,
+      # disks parallel to plane: pick x-axis of cone
+      cone.mat[:, 0],
+      # general configuration: normalize vector
+      math.safe_div(vec, len_),
+  )
+
+  # project unit vector on normal
+  prjvec = jp.dot(vec, n)
+
+  # scale axis by half-length
+  axis *= cone.size[1]
+  prjaxis *= cone.size[1]
+
+  # points on the rims of the near and far disks closest to the plane
+  d_near = dist0 + prjaxis + rnear * prjvec
+  d_far = dist0 - prjaxis + rfar * prjvec
+  p_near = cone.pos + vec * rnear + axis - n * d_near * 0.5
+  p_far = cone.pos + vec * rfar - axis - n * d_far * 0.5
+
+  # triangle points on the deeper disk, unless it is the apex of a cone
+  near_deeper = d_near <= d_far
+  rk = jp.where(near_deeper, rnear, rfar)
+  axisk = jp.where(near_deeper, axis, -axis)
+  dist1 = dist0 + jp.dot(axisk, n) - 0.5 * rk * prjvec
+  dist1 = jp.where(rk > 0, dist1, 1e6)
+  vec1 = math.normalize(jp.cross(vec, axis)) * rk * jp.sqrt(3.0) * 0.5
+  center = cone.pos + axisk - vec * 0.5 * rk - n * dist1 * 0.5
+
+  dist = jp.array([d_near, d_far, dist1, dist1])
+  pos = jp.array([p_near, p_far, center + vec1, center - vec1])
+  frame = jp.stack([math.make_frame(n)] * 4, axis=0)
+  return dist, pos, frame
+
+
 def _sphere_sphere(
     pos1: jax.Array, radius1: jax.Array, pos2: jax.Array, radius2: jax.Array
 ) -> Tuple[jax.Array, jax.Array, jax.Array]:

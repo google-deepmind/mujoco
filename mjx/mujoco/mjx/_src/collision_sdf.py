@@ -125,6 +125,62 @@ def cylinder_jvp(primals, tangents):
   return primal_out, tangent_out
 
 
+def _cone_parts(pos: jax.Array, size: jax.Array):
+  """Closest-feature vectors of a cone in the (radial, axial) half-plane.
+
+  Following https://iquilezles.org/articles/distfunctions/ (capped cone), with
+  size = (radius at -z, half-height, radius at +z).
+
+  Args:
+    pos: query point in the cone frame
+    size: cone size
+
+  Returns:
+    the vectors to the closest point on the caps and on the slanted side, the
+    sign of the distance, and the radial distance of the query point
+  """
+  rb, h, rt = size[0], size[1], size[2]
+  r2 = pos[0] * pos[0] + pos[1] * pos[1]
+  r = jp.sqrt(jp.where(r2 > 0, r2, 1.0)) * (r2 > 0)
+  z = pos[2]
+  rcap = jp.where(z < 0, rb, rt)
+  ca = jp.array([r - jp.minimum(r, rcap), jp.abs(z) - h])
+  k1 = jp.array([rt, h])
+  k2 = jp.array([rt - rb, 2 * h])
+  q = jp.array([r, z])
+  t = jp.clip(jp.dot(k1 - q, k2) / jp.dot(k2, k2), 0, 1)
+  cb = q - k1 + k2 * t
+  sign = jp.where((cb[0] < 0) & (ca[1] < 0), -1.0, 1.0)
+  return ca, cb, sign, r
+
+
+@jax.custom_jvp
+def _cone(pos: jax.Array, size: jax.Array) -> jax.Array:
+  ca, cb, sign, _ = _cone_parts(pos, size)
+  d2 = jp.minimum(jp.dot(ca, ca), jp.dot(cb, cb))
+  return sign * jp.sqrt(jp.where(d2 > 0, d2, 1.0)) * (d2 > 0)
+
+
+def _cone_grad(x: jax.Array, size: jax.Array) -> jax.Array:
+  """Gradient of the cone SDF wrt query point and singularities removed."""
+  ca, cb, sign, r = _cone_parts(x, size)
+  use_ca = jp.dot(ca, ca) < jp.dot(cb, cb)
+  w = jp.where(use_ca, ca * jp.array([1.0, jp.where(x[2] < 0, -1.0, 1.0)]), cb)
+  w = sign * w / (math.norm(w) + 1e-12)
+  # radial direction, any direction on the axis
+  rdir = jp.where(r > 0, x[:2] / jp.where(r > 0, r, 1.0), jp.array([1.0, 0.0]))
+  return jp.array([w[0] * rdir[0], w[0] * rdir[1], w[1]])
+
+
+@_cone.defjvp
+def cone_jvp(primals, tangents):
+  x, y = primals
+  x_dot, _ = tangents
+  primal_out = _cone(x, y)
+  tangent_out = jp.dot(_cone_grad(x, y), x_dot)
+  return primal_out, tangent_out
+
+
 def _from_to(
     f: SDFFn,
     from_pos: jax.Array,
@@ -272,4 +328,104 @@ def cylinder_cylinder(c1: GeomInfo, c2: GeomInfo) -> Collision:
       mid - r * basis[2],
   ])
   optim_ = functools.partial(_optim, _cylinder, _cylinder, c1, c2)
+  return jax.vmap(optim_)(x0)
+
+
+def _sphere_cone(
+    center: jax.Array, radius: jax.Array, c: GeomInfo
+) -> Collision:
+  """Contact between a sphere and a cone, from the exact cone SDF."""
+  local = c.mat.T @ (center - c.pos)
+  dist = _cone(local, c.size) - radius
+  n = c.mat @ _cone_grad(local, c.size)
+  pos = center - n * (radius + 0.5 * dist)
+  # normal points from the sphere to the cone
+  return dist, pos, math.make_frame(-n)
+
+
+@collider(ncon=1)
+def sphere_cone(s: GeomInfo, c: GeomInfo) -> Collision:
+  """Calculates contact between a sphere and a cone."""
+  return _sphere_cone(s.pos, s.size[0], c)
+
+
+@collider(ncon=2)
+def capsule_cone(ca: GeomInfo, co: GeomInfo) -> Collision:
+  """Calculates contact between a capsule and a cone."""
+  # the SDF of a convex shape is convex along the capsule segment: find its
+  # minimum with a ternary search, then the farthest point towards the other
+  # end of the segment that is as close, to support a capsule resting along a
+  # face of the cone
+  axis = ca.mat[:, 2] * ca.size[1]
+  p0 = ca.pos - axis
+
+  def sdf(t):
+    return _cone(co.mat.T @ (p0 + 2 * t * axis - co.pos), co.size)
+
+  def ternary(bounds, _):
+    lo, hi = bounds
+    t1 = lo + (hi - lo) / 3
+    t2 = hi - (hi - lo) / 3
+    left = sdf(t1) < sdf(t2)
+    return (jp.where(left, lo, t1), jp.where(left, t2, hi)), None
+
+  (lo, hi), _ = jax.lax.scan(ternary, (0.0, 1.0), (), length=40)
+  tmin = 0.5 * (lo + hi)
+  dmin = sdf(tmin)
+  tol = 1e-5 * jp.maximum(ca.size[1], co.size[1])
+
+  # bisect between the minimum (inside) and the far end (outside the plateau)
+  def bisect(bounds, _):
+    tin, tout = bounds
+    tmid = 0.5 * (tin + tout)
+    flat = sdf(tmid) <= dmin + tol
+    return (jp.where(flat, tmid, tin), jp.where(flat, tout, tmid)), None
+
+  tend = jp.where(tmin < 0.5, 1.0, 0.0)
+  (tfar, _), _ = jax.lax.scan(bisect, (tmin, tend), (), length=30)
+  tfar = jp.where(sdf(tend) <= dmin + tol, tend, tfar)
+  t = jp.array([tmin, tfar])
+  centers = p0 + 2 * t[:, None] * axis
+  dist, pos, frame = jax.vmap(lambda x: _sphere_cone(x, ca.size[0], co))(centers)
+  # no second contact where the minimum is not on a plateau
+  single = 2 * jp.abs(tfar - tmin) * ca.size[1] < 1e-3 * ca.size[0]
+  dist = dist.at[1].set(jp.where(single, 1e6, dist[1]))
+  return dist, pos, frame
+
+
+@collider(ncon=1)
+def ellipsoid_cone(e: GeomInfo, c: GeomInfo) -> Collision:
+  """Calculates contact between an ellipsoid and a cone."""
+  x0 = 0.5 * (e.pos + c.pos)
+  return _optim(_ellipsoid, _cone, e, c, x0)
+
+
+def _four_starts(info1: GeomInfo, info2: GeomInfo, r: jax.Array) -> jax.Array:
+  basis = math.make_frame(info2.pos - info1.pos)
+  mid = 0.5 * (info1.pos + info2.pos)
+  return jp.array([
+      mid + r * basis[1],
+      mid + r * basis[2],
+      mid - r * basis[1],
+      mid - r * basis[2],
+  ])
+
+
+@collider(ncon=4)
+def cylinder_cone(cy: GeomInfo, co: GeomInfo) -> Collision:
+  """Calculates contact between a cylinder and a cone."""
+  r = jp.maximum(cy.size[0], jp.maximum(co.size[0], co.size[2]))
+  x0 = _four_starts(cy, co, r)
+  optim_ = functools.partial(_optim, _cylinder, _cone, cy, co)
+  return jax.vmap(optim_)(x0)
+
+
+@collider(ncon=4)
+def cone_cone(c1: GeomInfo, c2: GeomInfo) -> Collision:
+  """Calculates contact between two cones."""
+  r = jp.maximum(
+      jp.maximum(c1.size[0], c1.size[2]), jp.maximum(c2.size[0], c2.size[2])
+  )
+  x0 = _four_starts(c1, c2, r)
+  optim_ = functools.partial(_optim, _cone, _cone, c1, c2)
   return jax.vmap(optim_)(x0)
