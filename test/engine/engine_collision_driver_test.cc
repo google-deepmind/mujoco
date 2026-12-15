@@ -3242,6 +3242,335 @@ TEST_F(MjCollisionTest, FlexSelfCollideSkipsSharedBodyPreArena) {
   }
 }
 
+TEST_F(MjCollisionTest, Flex1D2DRodTriangleMatchesGeomAndSwap) {
+  const mjtNum tol = MjTol(1e-10, 1e-4);
+
+  auto run_and_sort = [](const std::string& xml) {
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    if (!m) return std::vector<mjContact>{};
+    MjDataPtr d = MakeData(m);
+    mj_fwdPosition(m.get(), d.get());
+    std::vector<mjContact> cons(d->contact, d->contact + d->ncon);
+    std::sort(cons.begin(), cons.end(),
+              [](const mjContact& a, const mjContact& b) {
+                return std::make_tuple(a.dist, a.pos[0], a.pos[1], a.pos[2],
+                                       a.frame[0], a.frame[1], a.frame[2]) <
+                       std::make_tuple(b.dist, b.pos[0], b.pos[1], b.pos[2],
+                                       b.frame[0], b.frame[1], b.frame[2]);
+              });
+    return cons;
+  };
+
+  auto check_swap = [&](const std::string& xml_ab, const std::string& xml_ba) {
+    auto cab = run_and_sort(xml_ab);
+    auto cba = run_and_sort(xml_ba);
+    EXPECT_GT(cab.size(), 0u);
+    EXPECT_EQ(cab.size(), cba.size());
+    if (cab.size() == cba.size()) {
+      // Sort cba with negated normal so ties break identically to cab.
+      std::sort(
+          cba.begin(), cba.end(), [](const mjContact& a, const mjContact& b) {
+            return std::make_tuple(a.dist, a.pos[0], a.pos[1], a.pos[2],
+                                   -a.frame[0], -a.frame[1], -a.frame[2]) <
+                   std::make_tuple(b.dist, b.pos[0], b.pos[1], b.pos[2],
+                                   -b.frame[0], -b.frame[1], -b.frame[2]);
+          });
+      for (size_t i = 0; i < cab.size(); ++i) {
+        EXPECT_NEAR(cab[i].dist, cba[i].dist, tol);
+        for (int k = 0; k < 3; ++k) {
+          EXPECT_NEAR(cab[i].pos[k], cba[i].pos[k], tol);
+          EXPECT_NEAR(cab[i].frame[k], -cba[i].frame[k], tol);
+        }
+      }
+    }
+    return cab;
+  };
+
+  // 1. Capsule 1D rod vs. 2D 2x2 cloth (2 triangles sharing diagonal edge):
+  // both separated and penetrating poses match rigid capsule geom & swap order.
+  for (double z : {0.012, -0.002}) {
+    SCOPED_TRACE("capsule_z=" + std::to_string(z));
+    std::string cloth = R"(
+      <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+                spacing="0.1 0.1 0.1" pos="0 0 0" radius="0.005" mass="1">
+        <edge equality="true"/>
+        <contact selfcollide="none" margin="0.002"/>
+      </flexcomp>)";
+    char rod_buf[512], geom_buf[512];
+    std::snprintf(rod_buf, sizeof(rod_buf), R"(
+      <flexcomp name="rod" type="direct" dim="1" radius="0.01" mass="0.1"
+                point="-0.03 0.0 %g  0.03 0.0 %g" element="0 1">
+        <edge equality="true"/>
+        <contact selfcollide="none" margin="0.002"/>
+      </flexcomp>)",
+                  z, z);
+    std::snprintf(geom_buf, sizeof(geom_buf), R"(
+      <geom name="cap" type="capsule" fromto="-0.03 0.0 %g  0.03 0.0 %g"
+            size="0.01" margin="0.002"/>)",
+                  z, z);
+    auto wrap = [](const std::string& body) {
+      return "<mujoco><worldbody>" + body + "</worldbody></mujoco>";
+    };
+
+    auto c_rod = check_swap(wrap(std::string(rod_buf) + cloth),
+                            wrap(cloth + std::string(rod_buf)));
+    auto c_geom = run_and_sort(wrap(std::string(geom_buf) + cloth));
+    ASSERT_EQ(c_rod.size(), c_geom.size());
+    EXPECT_GE(c_rod.size(), 2u);
+    for (size_t i = 0; i < c_rod.size(); ++i) {
+      EXPECT_NEAR(c_rod[i].dist, c_geom[i].dist, tol);
+      for (int k = 0; k < 3; ++k) {
+        EXPECT_NEAR(c_rod[i].pos[k], c_geom[i].pos[k], tol);
+        EXPECT_NEAR(c_rod[i].frame[k], c_geom[i].frame[k], tol);
+      }
+    }
+  }
+
+  // 2. Box-section 1D rod vs. 2D 2x2 cloth: separated (Regime 1) and
+  // penetrating (Regime 2) match rigid box geom and swap symmetry.
+  for (double z : {0.014, 0.004}) {
+    SCOPED_TRACE("box_z=" + std::to_string(z));
+    std::string cloth = R"(
+      <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+                spacing="0.1 0.1 0.1" pos="0 0 0" radius="0.005" mass="1">
+        <edge equality="true"/>
+        <contact selfcollide="none" margin="0.002"/>
+      </flexcomp>)";
+    char rod_buf[512], geom_buf[512];
+    std::snprintf(rod_buf, sizeof(rod_buf), R"(
+      <flexcomp name="brod" type="grid" dim="1" count="3 1 1"
+                spacing="0.08 0.08 0.08" pos="0 0 %g" mass="0.1">
+        <contact selfcollide="none" margin="0.002"/>
+        <elasticity young="1e6" damping="0.01" section="box"
+                    sectionsize="0.006 0.010"/>
+      </flexcomp>)",
+                  z);
+    // Two axis-aligned boxes matching the two 0.08 m segments of brod centered
+    // at x = -0.04 and x = +0.04 (u = +y has size 0.006, v = +z has 0.010).
+    std::snprintf(geom_buf, sizeof(geom_buf), R"(
+      <geom name="b0" type="box" pos="-0.04 0 %g"
+            size="0.04 0.006 0.010" margin="0.002"/>
+      <geom name="b1" type="box" pos="0.04 0 %g"
+            size="0.04 0.006 0.010" margin="0.002"/>)",
+                  z, z);
+    auto wrap = [](const std::string& body) {
+      return "<mujoco><worldbody>" + body + "</worldbody></mujoco>";
+    };
+
+    auto c_rod = check_swap(wrap(std::string(rod_buf) + cloth),
+                            wrap(cloth + std::string(rod_buf)));
+    ASSERT_GT(c_rod.size(), 0u);
+    // Asymmetric box cross-section check: swapping m1/m2 would change z
+    // half-thickness from 0.012 to 0.006 and break the 0.002 depth delta.
+    char rect_buf[512];
+    std::snprintf(rect_buf, sizeof(rect_buf), R"(
+      <flexcomp name="rrod" type="grid" dim="1" count="3 1 1"
+                spacing="0.08 0.08 0.08" pos="0 0 %g" mass="0.1">
+        <contact selfcollide="none" margin="0.002"/>
+        <elasticity young="1e6" damping="0.01" section="box"
+                    sectionsize="0.006 0.012"/>
+      </flexcomp>)",
+                  z);
+    auto c_rect = check_swap(wrap(std::string(rect_buf) + cloth),
+                             wrap(cloth + std::string(rect_buf)));
+    ASSERT_GT(c_rect.size(), 0u);
+    // Box half-thickness 0.012 must penetrate deeper than 0.010 by 0.002.
+    EXPECT_NEAR(c_rect[0].dist, c_rod[0].dist - 0.002, tol);
+    // Rigid box reference must have identical minimum distance.
+    auto c_geom = run_and_sort(wrap(std::string(geom_buf) + cloth));
+    ASSERT_GT(c_geom.size(), 0u);
+    EXPECT_NEAR(c_rod[0].dist, c_geom[0].dist, tol);
+  }
+
+  // 3. skip_body2 in triNeighbors: rod's second vertex shares a body with the
+  // neighbor triangle's opposite vertex, so broadphase filters that neighbor
+  // out. Without skip_body2, triangle 1 (which does not own the shared edge)
+  // would suppress the edge contact expecting filtered triangle 0 to emit it.
+  {
+    const char* xml_ab = R"(
+      <mujoco><worldbody>
+        <body name="shared" pos="0 0 0"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+        <body name="r0" pos="0.05 0.02 0.011"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+        <body name="c0" pos="0 0 0"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+        <body name="c1" pos="0.1 0 0"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+        <body name="c2" pos="0 0.1 0"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+      </worldbody><deformable>
+        <flex name="rod" dim="1" radius="0.008"
+              body="r0 shared" vertex="0 0 0  0.05 0.08 0.011"
+              element="0 1"/>
+        <flex name="cloth" dim="2" radius="0.005"
+              body="c0 c1 c2 shared"
+              vertex="0 0 0  0 0 0  0 0 0  0.1 0.1 0"
+              element="1 3 2  0 1 2"/>
+      </deformable></mujoco>)";
+    const char* xml_ba = R"(
+      <mujoco><worldbody>
+        <body name="shared" pos="0 0 0"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+        <body name="r0" pos="0.05 0.02 0.011"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+        <body name="c0" pos="0 0 0"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+        <body name="c1" pos="0.1 0 0"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+        <body name="c2" pos="0 0.1 0"><freejoint/>
+          <inertial pos="0 0 0" mass="0.1" diaginertia="1e-4 1e-4 1e-4"/>
+        </body>
+      </worldbody><deformable>
+        <flex name="cloth" dim="2" radius="0.005"
+              body="c0 c1 c2 shared"
+              vertex="0 0 0  0 0 0  0 0 0  0.1 0.1 0"
+              element="1 3 2  0 1 2"/>
+        <flex name="rod" dim="1" radius="0.008"
+              body="r0 shared" vertex="0 0 0  0.05 0.08 0.011"
+              element="0 1"/>
+      </deformable></mujoco>)";
+    auto c_skip = check_swap(xml_ab, xml_ba);
+    EXPECT_GE(c_skip.size(), 2u);
+    bool has_diag_contact = false;
+    for (const auto& c : c_skip) {
+      if (std::abs(c.pos[0] - 0.05) < 1e-3 &&
+          std::abs(c.pos[1] - 0.05) < 1e-3) {
+        has_diag_contact = true;
+      }
+    }
+    EXPECT_TRUE(has_diag_contact);
+  }
+}
+
+TEST_F(MjCollisionTest, Flex1D3DRodTetrahedronMatchesGeomAndSwap) {
+  const mjtNum tol = MjTol(1e-10, 1e-4);
+
+  auto run_one = [](const std::string& xml, mjContact* out) {
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    EXPECT_THAT(m.get(), NotNull()) << error;
+    if (!m) return -1;
+    MjDataPtr d = MakeData(m);
+    mj_fwdPosition(m.get(), d.get());
+    if (d->ncon > 0 && out) {
+      *out = d->contact[0];
+    }
+    return d->ncon;
+  };
+
+  auto wrap = [](const std::string& body) {
+    return "<mujoco><worldbody>" + body + "</worldbody></mujoco>";
+  };
+
+  std::string tet = R"(
+    <flexcomp name="tet" type="direct" dim="3" radius="0.003" mass="1"
+              point="0 0 0  0.1 0 0  0 0.1 0  0 0 0.1" element="0 1 2 3">
+      <contact selfcollide="none" margin="0.004"/>
+    </flexcomp>)";
+
+  // 1. Capsule 1D rod vs. 3D tetrahedron (separated and penetrating).
+  for (double z : {-0.012, 0.01}) {
+    SCOPED_TRACE("cap_tet_z=" + std::to_string(z));
+    char rod_buf[512], geom_buf[512];
+    std::snprintf(rod_buf, sizeof(rod_buf), R"(
+      <flexcomp name="rod" type="direct" dim="1" radius="0.008" mass="0.1"
+                point="0.02 0.02 %g  0.05 0.02 %g" element="0 1">
+        <edge equality="true"/>
+        <contact selfcollide="none" margin="0.004"/>
+      </flexcomp>)",
+                  z, z - 0.002);
+    std::snprintf(geom_buf, sizeof(geom_buf), R"(
+      <geom name="cap" type="capsule" fromto="0.02 0.02 %g  0.05 0.02 %g"
+            size="0.008" margin="0.004"/>)",
+                  z, z - 0.002);
+    mjContact c_ab, c_ba, c_geom;
+    ASSERT_EQ(run_one(wrap(std::string(rod_buf) + tet), &c_ab), 1);
+    ASSERT_EQ(run_one(wrap(tet + std::string(rod_buf)), &c_ba), 1);
+    ASSERT_EQ(run_one(wrap(std::string(geom_buf) + tet), &c_geom), 1);
+    EXPECT_NEAR(c_ab.dist, c_geom.dist, tol);
+    EXPECT_NEAR(c_ab.dist, c_ba.dist, tol);
+    for (int k = 0; k < 3; ++k) {
+      EXPECT_NEAR(c_ab.pos[k], c_geom.pos[k], tol);
+      EXPECT_NEAR(c_ab.frame[k], c_geom.frame[k], tol);
+      EXPECT_NEAR(c_ab.pos[k], c_ba.pos[k], tol);
+      EXPECT_NEAR(c_ab.frame[k], -c_ba.frame[k], tol);
+    }
+  }
+
+  // 2. Box-section 1D rod vs. 3D tetrahedron (separated and penetrating) with
+  // asymmetric sectionsize so m1/m2 axis swaps change penetration depth, and a
+  // slightly tilted base face so the Regime-1 witness point is unique.
+  std::string tet_tilt = R"(
+    <flexcomp name="tet" type="direct" dim="3" radius="0.003" mass="1"
+              point="0 0 0  0.1 0 0.004  0 0.1 0.002  0 0 0.1"
+              element="0 1 2 3">
+      <contact selfcollide="none" margin="0.004"/>
+    </flexcomp>)";
+  for (double z : {-0.013, 0.006}) {
+    SCOPED_TRACE("box_tet_z=" + std::to_string(z));
+    char rod_buf[512], geom_buf[512];
+    // Segment 0 spans x in [0.05, 0.12] (colliding); segment 1 spans
+    // [0.12, 0.19] (disjoint from tet).
+    std::snprintf(rod_buf, sizeof(rod_buf), R"(
+      <flexcomp name="brod" type="grid" dim="1" count="3 1 1"
+                spacing="0.07 0.07 0.07" pos="0.12 0.02 %g" mass="0.1">
+        <contact selfcollide="none" margin="0.004"/>
+        <elasticity young="1e6" damping="0.01" section="box"
+                    sectionsize="0.006 0.012"/>
+      </flexcomp>)",
+                  z);
+    std::snprintf(geom_buf, sizeof(geom_buf), R"(
+      <geom name="b0" type="box" pos="0.085 0.02 %g"
+            xyaxes="0 1 0  0 0 1" size="0.006 0.012 0.035" margin="0.004"/>)",
+                  z);
+    mjContact c_ab, c_ba, c_geom;
+    ASSERT_EQ(run_one(wrap(std::string(rod_buf) + tet_tilt), &c_ab), 1);
+    ASSERT_EQ(run_one(wrap(tet_tilt + std::string(rod_buf)), &c_ba), 1);
+    ASSERT_EQ(run_one(wrap(std::string(geom_buf) + tet_tilt), &c_geom), 1);
+    EXPECT_NEAR(c_ab.dist, c_geom.dist, tol);
+    EXPECT_NEAR(c_ab.dist, c_ba.dist, tol);
+    for (int k = 0; k < 3; ++k) {
+      EXPECT_NEAR(c_ab.pos[k], c_geom.pos[k], tol);
+      EXPECT_NEAR(c_ab.frame[k], c_geom.frame[k], tol);
+      EXPECT_NEAR(c_ab.pos[k], c_ba.pos[k], tol);
+      EXPECT_NEAR(c_ab.frame[k], -c_ba.frame[k], tol);
+    }
+  }
+
+  // 3. Degenerate (flat) tetrahedron falls back cleanly to mjc_ConvexElem with
+  // correct normal orientation in both 1D:3D and 3D:1D flex orderings.
+  std::string flat_tet = R"(
+    <flexcomp name="ft" type="direct" dim="3" radius="0.003" mass="1"
+              point="0 0 0  0.1 0 0  0 0.1 0  0.03 0.03 0" element="0 1 2 3">
+      <contact selfcollide="none" margin="0.004"/>
+    </flexcomp>)";
+  std::string rod = R"(
+    <flexcomp name="rod" type="direct" dim="1" radius="0.008" mass="0.1"
+              point="0.01 0.02 -0.008  0.05 0.02 -0.008" element="0 1">
+      <edge equality="true"/>
+      <contact selfcollide="none" margin="0.004"/>
+    </flexcomp>)";
+  mjContact cf_ab, cf_ba;
+  ASSERT_EQ(run_one(wrap(rod + flat_tet), &cf_ab), 1);
+  ASSERT_EQ(run_one(wrap(flat_tet + rod), &cf_ba), 1);
+  EXPECT_NEAR(cf_ab.dist, -0.003, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(cf_ba.dist, -0.003, MjTol(1e-5, 1e-4));
+  EXPECT_GT(cf_ab.frame[2], 0.99);
+  EXPECT_LT(cf_ba.frame[2], -0.99);
+}
+
 TEST_F(MjCollisionTest, HFieldSubgridAndPrismHelpers) {
   // Verify prism id encode/decode round-trip.
   int r = -1, c = -1, tri = -1;

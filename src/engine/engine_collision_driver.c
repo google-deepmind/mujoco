@@ -3336,6 +3336,9 @@ static inline int pairMaxContact(const mjModel* m, const mjcPair* pair) {
       if (dim1 == 1 && dim2 == 1 && mj_rodBoxSize(m, f1, NULL) && mj_rodBoxSize(m, f2, NULL)) {
         return mjMAXCONPAIR;
       }
+      if ((dim1 == 1 && dim2 == 2) || (dim1 == 2 && dim2 == 1)) {
+        return mjMAXCONPAIR;
+      }
       return (dim1 == 1 && dim2 == 1) ? 2 : 1;
     }
 
@@ -3911,7 +3914,8 @@ static void dedupFlexPreContacts(const mjModel* m, mjData* d, mjContactArg* arg)
 
     int analytic;
     if (is_elem_elem) {
-      analytic = (m->flex_dim[fl0] == 1 && m->flex_dim[fl1] == 1);
+      // 1D:{1D,2D,3D} use analytic colliders (degenerate flat-tet CCD fallbacks keep this path)
+      analytic = (m->flex_dim[fl0] == 1 || m->flex_dim[fl1] == 1);
     } else {
       int type = m->geom_type[g];
       analytic = (m->flex_dim[fl0] <= 2) &&

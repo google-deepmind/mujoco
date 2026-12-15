@@ -2683,7 +2683,15 @@ static int ipcSkipConstraint(const mjModel* m) {
 void mj_fwdConstraintStage(const mjModel* m, mjData* d, int skip_smooth) {
   if (ipcSkipConstraint(m)) {
     mju_copy(d->qacc, d->qacc_smooth, m->nv);
+    mju_zero(d->qfrc_constraint, m->nv);
     mju_zeroInt(d->solver_niter, mjNISLAND);
+    if (d->nefc) {
+      // mj_ipc solves on a stack copy of efc_* and only refreshes efc_state/efc_force on commit;
+      // zero arena solver outputs so neither mj_forward nor post-step efc_b holds stale arena bytes
+      mju_zero(d->efc_b, d->nefc);
+      mju_zero(d->efc_force, d->nefc);
+      mju_zeroInt(d->efc_state, d->nefc);
+    }
     if (m->ncap) {
       // mj_ipc refreshes ten_tref in mj_fwdConstraint if it solves; clear stale values otherwise
       mju_zero(d->ten_tref, m->ntendon);

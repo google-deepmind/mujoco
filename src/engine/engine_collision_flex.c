@@ -58,11 +58,11 @@ static int sphereTriangle(mjPreContact* con, mjtNum margin, const mjtNum* s,
 
 // populate nbr[k] with the opposite vertex of the adjacent triangle across Stencil2D edge k,
 // or NULL on a boundary edge; when edge_own and nbr_active are non-NULL, also populate 3-bit
-// masks indicating interior edges whose neighbor is active (not filtered by geom_body) and
-// owned by this triangle (first incident triangle in flex_elem order)
+// masks indicating interior edges whose neighbor is active (not filtered by skip_body1 or
+// skip_body2) and owned by this triangle (first incident triangle in flex_elem order)
 static void triNeighbors(const mjModel* m, const mjtNum* vertxpos, int f, int e,
-                         const int* edata, const mjtNum* nbr[3], int geom_body,
-                         int* edge_own, int* nbr_active) {
+                         const int* edata, const mjtNum* nbr[3], int skip_body1,
+                         int skip_body2, int* edge_own, int* nbr_active) {
   nbr[0] = nbr[1] = nbr[2] = NULL;
   int own = 0, active = 0;
   if (m->flex_elemedge && m->flex_edgeflap && m->flex_elemedgeadr[f] >= 0) {
@@ -75,7 +75,8 @@ static void triNeighbors(const mjModel* m, const mjtNum* vertxpos, int f, int e,
         int is_first = (flap[0] == edata[k]);
         int vnbr = is_first ? flap[1] : flap[0];
         nbr[k] = vertxpos + 3*vnbr;
-        if (geom_body < 0 || geom_body != bdata[vnbr]) {
+        int bv = bdata[vnbr];
+        if (bv < 0 || (bv != skip_body1 && bv != skip_body2)) {
           active |= (1 << k);
           if (is_first) {
             own |= (1 << k);
@@ -2365,7 +2366,7 @@ int mjc_SubGeomElem(const mjModel* m, mjData* d, mjPreContact* con, int g, int s
   else if (type == mjGEOM_BOX && dim == 2) {
     const mjtNum* vertxpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
     const mjtNum* nbr[3];
-    triNeighbors(m, vertxpos, f, e, edata, nbr, -1, NULL, NULL);
+    triNeighbors(m, vertxpos, f, e, edata, nbr, -1, -1, NULL, NULL);
     ncon = boxTriangle(con, margin, d->geom_xpos + 3*g,
                        d->geom_xmat + 9*g, m->geom_size + 3*g,
                        vertxpos + 3*edata[0], vertxpos + 3*edata[1],
@@ -2377,7 +2378,7 @@ int mjc_SubGeomElem(const mjModel* m, mjData* d, mjPreContact* con, int g, int s
     const mjtNum* vertxpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
     const mjtNum* nbr[3];
     int edge_own, nbr_active;
-    triNeighbors(m, vertxpos, f, e, edata, nbr, b, &edge_own, &nbr_active);
+    triNeighbors(m, vertxpos, f, e, edata, nbr, b, -1, &edge_own, &nbr_active);
     ncon = capsuleTriangle(con, margin, d->geom_xpos + 3*g, d->geom_xmat + 9*g,
                            m->geom_size + 3*g, vertxpos + 3*edata[0],
                            vertxpos + 3*edata[1], vertxpos + 3*edata[2],
@@ -2577,6 +2578,68 @@ int mjc_ElemElem(const mjModel* m, mjData* d, mjPreContact* con, int f1, int e1,
 
     // raw primitive
     ncon = mjraw_CapsuleCapsule(con, margin, pos1, mat1, size1, pos2, mat2, size2);
+  }
+
+  // 1D (box or capsule) : 2D (triangle)
+  else if ((dim1 == 1 && dim2 == 2) || (dim1 == 2 && dim2 == 1)) {
+    int flip = (dim1 == 2);
+    int f_rod = flip ? f2 : f1, e_rod = flip ? e2 : e1;
+    int f_tri = flip ? f1 : f2, e_tri = flip ? e1 : e2;
+    const int* edata_rod = flip ? edata2 : edata1;
+    const int* edata_tri = flip ? edata1 : edata2;
+    const int* bdata_rod = flip ? bdata2 : bdata1;
+    const mjtNum* vertxpos_tri = d->flexvert_xpos + 3*m->flex_vertadr[f_tri];
+    const mjtNum* nbr[3];
+    mjtNum bpos[3], bmat[9], bsize[3];
+    if (mj_rodBoxElem(m, d, f_rod, e_rod, bpos, bmat, bsize)) {
+      triNeighbors(m, vertxpos_tri, f_tri, e_tri, edata_tri, nbr, -1, -1, NULL, NULL);
+      ncon = boxTriangle(con, margin, bpos, bmat, bsize,
+                         vertxpos_tri + 3*edata_tri[0], vertxpos_tri + 3*edata_tri[1],
+                         vertxpos_tri + 3*edata_tri[2], m->flex_radius[f_tri], nbr);
+    } else {
+      mjtNum pos[3], mat[9], size[2];
+      makeCapsule(m, d, f_rod, edata_rod, pos, mat, size);
+      int edge_own, nbr_active;
+      triNeighbors(m, vertxpos_tri, f_tri, e_tri, edata_tri, nbr,
+                   bdata_rod[edata_rod[0]], bdata_rod[edata_rod[1]], &edge_own, &nbr_active);
+      ncon = capsuleTriangle(con, margin, pos, mat, size,
+                             vertxpos_tri + 3*edata_tri[0], vertxpos_tri + 3*edata_tri[1],
+                             vertxpos_tri + 3*edata_tri[2], m->flex_radius[f_tri],
+                             nbr, edge_own, nbr_active);
+    }
+    if (flip) {
+      for (int i = 0; i < ncon; i++) {
+        mju_scl3(con[i].normal, con[i].normal, -1);
+      }
+    }
+  }
+
+  // 1D (box or capsule) : 3D (tetrahedron)
+  else if ((dim1 == 1 && dim2 == 3) || (dim1 == 3 && dim2 == 1)) {
+    int flip = (dim1 == 3);
+    int f_rod = flip ? f2 : f1, e_rod = flip ? e2 : e1;
+    int f_tet = flip ? f1 : f2;
+    const int* edata_rod = flip ? edata2 : edata1;
+    const int* edata_tet = flip ? edata1 : edata2;
+    const mjtNum* vertxpos_tet = d->flexvert_xpos + 3*m->flex_vertadr[f_tet];
+    const mjtNum* v[4] = {vertxpos_tet + 3*edata_tet[0], vertxpos_tet + 3*edata_tet[1],
+                          vertxpos_tet + 3*edata_tet[2], vertxpos_tet + 3*edata_tet[3]};
+    mjtNum bpos[3], bmat[9], bsize[3];
+    if (mj_rodBoxElem(m, d, f_rod, e_rod, bpos, bmat, bsize)) {
+      ncon = boxTetrahedron(con, margin, bpos, bmat, bsize, v, m->flex_radius[f_tet]);
+    } else {
+      const mjtNum* vertxpos_rod = d->flexvert_xpos + 3*m->flex_vertadr[f_rod];
+      ncon = capsuleTetrahedron(con, margin, vertxpos_rod + 3*edata_rod[0],
+                                vertxpos_rod + 3*edata_rod[1], m->flex_radius[f_rod],
+                                v, m->flex_radius[f_tet]);
+    }
+    if (ncon < 0) {
+      ncon = mjc_ConvexElem(m, d, con, -1, f1, e1, -1, f2, e2, margin);
+    } else if (flip) {
+      for (int i = 0; i < ncon; i++) {
+        mju_scl3(con[i].normal, con[i].normal, -1);
+      }
+    }
   }
 
   // general convex collision
