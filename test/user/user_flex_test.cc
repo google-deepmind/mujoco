@@ -2783,6 +2783,69 @@ TEST_F(UserFlexTest, FlexcompMeshAssetAppliesMeshTransforms) {
   mj_deleteVFS(&vfs);
 }
 
+TEST_F(UserFlexTest, FlexcompMeshFileFaceIndexOutOfRange) {
+  // the last face refers to a vertex that is not in the file
+  static constexpr char unique_obj[] =
+      "v 0 0 0\n"
+      "v 1 0 0\n"
+      "v 0 1 0\n"
+      "v 0 0 1\n"
+      "f 1 3 2\n"
+      "f 1 2 4\n"
+      "f 2 3 1000\n";
+
+  // a repeated vertex makes the compiler merge vertices and remap the faces
+  static constexpr char repeated_obj[] =
+      "v 0 0 0\n"
+      "v 1 0 0\n"
+      "v 0 1 0\n"
+      "v 0 0 1\n"
+      "v 0 0 1\n"
+      "f 1 3 2\n"
+      "f 1 2 4\n"
+      "f 2 3 1000\n";
+
+  // surfaces, and a volume whose elements are built from the faces and the
+  // origin when the flexcomp is made
+  static constexpr char xml_unique[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="surface" type="mesh" file="unique.obj" dim="2"/>
+    </worldbody>
+  </mujoco>
+  )";
+  static constexpr char xml_repeated[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="surface" type="mesh" file="repeated.obj" dim="2"/>
+    </worldbody>
+  </mujoco>
+  )";
+  static constexpr char xml_volume[] = R"(
+  <mujoco>
+    <worldbody>
+      <flexcomp name="volume" type="mesh" file="unique.obj" dim="3"
+                origin=".2 .2 .2"/>
+    </worldbody>
+  </mujoco>
+  )";
+
+  mjVFS vfs;
+  mj_defaultVFS(&vfs);
+  mj_addBufferVFS(&vfs, "unique.obj", unique_obj, sizeof(unique_obj) - 1);
+  mj_addBufferVFS(&vfs, "repeated.obj", repeated_obj, sizeof(repeated_obj) - 1);
+
+  for (const char* xml : {xml_unique, xml_repeated, xml_volume}) {
+    char error[1024] = {0};
+    MjModelPtr m = LoadModelFromString(xml, error, sizeof(error), &vfs);
+    EXPECT_THAT(m, IsNull()) << xml;
+    EXPECT_THAT(error, HasSubstr("in face 2, vertex index 999 does not exist"))
+        << xml;
+  }
+
+  mj_deleteVFS(&vfs);
+}
+
 TEST_F(UserFlexTest, FlexcompMeshAssetGrid2DStaysInPlane) {
   // the principal axes of a flat mesh are not aligned with its plane, the flex
   // must stay in the frame of the asset

@@ -766,6 +766,14 @@ void mjCMesh::ProcessVertices(const std::vector<float>& vert, bool remove_repeat
     }
   }
 
+  // check that face vertices exist: they are looked up below and by the flexcomp before the
+  // flex is compiled
+  for (int i = 0; i < face_.size(); ++i) {
+    if (face_[i] < 0 || face_[i] >= nvert / 3) {
+      throw mjCError(this, "in face %d, vertex index %d does not exist", nullptr, i / 3, face_[i]);
+    }
+  }
+
   // no repeated vertices (just copy vertex data)
   if (3 * index == nvert) {
     vert_.reserve(nvert);
