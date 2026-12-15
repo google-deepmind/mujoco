@@ -402,6 +402,8 @@ class ModelWarp(PyTreeNode):
   has_fluid: bool
   has_non_simple_flex: bool
   has_plane_geom: bool
+  has_reducible_flex: bool
+  has_reducible_flex_pair: bool
   has_sdf_geom: bool
   has_tendon_damping: bool
   has_tendon_stiffness: bool
@@ -1357,6 +1359,8 @@ _NDIM = {
         'has_fluid': 0,
         'has_non_simple_flex': 0,
         'has_plane_geom': 0,
+        'has_reducible_flex': 0,
+        'has_reducible_flex_pair': 0,
         'has_sdf_geom': 0,
         'has_tendon_damping': 0,
         'has_tendon_stiffness': 0,
@@ -2298,6 +2302,8 @@ _BATCH_DIM = {
         'has_fluid': False,
         'has_non_simple_flex': False,
         'has_plane_geom': False,
+        'has_reducible_flex': False,
+        'has_reducible_flex_pair': False,
         'has_sdf_geom': False,
         'has_tendon_damping': False,
         'has_tendon_stiffness': False,

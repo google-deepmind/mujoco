@@ -1283,6 +1283,17 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
   m.has_1d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 1))
   m.has_2d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 2))
   m.has_3d_flex = bool(mjm.nflex > 0 and np.any(mjm.flex_dim == 3))
+  flex_reducible = (mjm.flex_rigid != 0) | (mjm.flex_interp != 0) if mjm.nflex > 0 else np.zeros(0, dtype=bool)
+  m.has_reducible_flex = bool(np.any(flex_reducible))
+  m.has_reducible_flex_pair = bool(
+    np.sum(flex_reducible) >= 2
+    or np.any(
+      flex_reducible
+      & (mjm.flex_rigid == 0)
+      & (mjm.flex_selfcollide != 0)
+      & ((mjm.flex_contype & mjm.flex_conaffinity) != 0)
+    )
+  )
   m.max_flex_dim = int(np.max(mjm.flex_dim)) if mjm.nflex > 0 else 0
   hull_verts = sorted(
     int(mjm.mesh_graph[mjm.mesh_graphadr[i]])

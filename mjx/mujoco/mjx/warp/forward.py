@@ -333,6 +333,8 @@ def _forward_shim(
     has_fluid: bool,
     has_non_simple_flex: bool,
     has_plane_geom: bool,
+    has_reducible_flex: bool,
+    has_reducible_flex_pair: bool,
     has_sdf_geom: bool,
     has_tendon_damping: bool,
     has_tendon_stiffness: bool,
@@ -1106,6 +1108,8 @@ def _forward_shim(
   _m.has_fluid = has_fluid
   _m.has_non_simple_flex = has_non_simple_flex
   _m.has_plane_geom = has_plane_geom
+  _m.has_reducible_flex = has_reducible_flex
+  _m.has_reducible_flex_pair = has_reducible_flex_pair
   _m.has_sdf_geom = has_sdf_geom
   _m.has_tendon_damping = has_tendon_damping
   _m.has_tendon_stiffness = has_tendon_stiffness
@@ -2764,6 +2768,8 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_fluid,
       m._impl.has_non_simple_flex,
       m._impl.has_plane_geom,
+      m._impl.has_reducible_flex,
+      m._impl.has_reducible_flex_pair,
       m._impl.has_sdf_geom,
       m._impl.has_tendon_damping,
       m._impl.has_tendon_stiffness,
@@ -3746,6 +3752,8 @@ def _step_shim(
     has_fluid: bool,
     has_non_simple_flex: bool,
     has_plane_geom: bool,
+    has_reducible_flex: bool,
+    has_reducible_flex_pair: bool,
     has_sdf_geom: bool,
     has_tendon_damping: bool,
     has_tendon_stiffness: bool,
@@ -4537,6 +4545,8 @@ def _step_shim(
   _m.has_fluid = has_fluid
   _m.has_non_simple_flex = has_non_simple_flex
   _m.has_plane_geom = has_plane_geom
+  _m.has_reducible_flex = has_reducible_flex
+  _m.has_reducible_flex_pair = has_reducible_flex_pair
   _m.has_sdf_geom = has_sdf_geom
   _m.has_tendon_damping = has_tendon_damping
   _m.has_tendon_stiffness = has_tendon_stiffness
@@ -6238,6 +6248,8 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_fluid,
       m._impl.has_non_simple_flex,
       m._impl.has_plane_geom,
+      m._impl.has_reducible_flex,
+      m._impl.has_reducible_flex_pair,
       m._impl.has_sdf_geom,
       m._impl.has_tendon_damping,
       m._impl.has_tendon_stiffness,

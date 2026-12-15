@@ -4592,12 +4592,25 @@ def _fps_pick_max_canonical(a: _FpsPickCanonical, b: _FpsPickCanonical) -> _FpsP
   return a if a.cidx < b.cidx else b
 
 
+@wp.func
+def _flex_reducible(
+  # Model:
+  flex_interp: wp.array[int],
+  flex_rigid: wp.array[bool],
+  # In:
+  f: int,
+) -> bool:
+  """Returns whether flex f has few DOFs (rigid or interpolated), matching C flexReducible."""
+  return flex_rigid[f] or flex_interp[f] != 0
+
+
 @cache_kernel
 def _parallel_fps(canonical_ties: bool):
   @wp.kernel(module="unique", enable_backward=False)
   def kernel(
     # Model:
-    flex_dim: wp.array[int],
+    flex_interp: wp.array[int],
+    flex_rigid: wp.array[bool],
     # In:
     flex_group_start_indices_in: wp.array[int],
     flex_num_groups_in: wp.array[int],
@@ -4630,10 +4643,16 @@ def _parallel_fps(canonical_ties: bool):
     if g_start < 0 or g_start >= ncand_limit:
       return
 
-    # skip FPS capping for 1D/2D flex-geom groups
+    # skip FPS capping unless the flex (or both flexes for flex-flex) is reducible (matches C flexReducible)
     first_cand = sort_val[g_start]
-    if cand_geom[first_cand][0] >= 0 and flex_dim[cand_flex[first_cand][1]] < 3:
-      return
+    f1 = cand_flex[first_cand][1]
+    if cand_geom[first_cand][0] >= 0:
+      if not _flex_reducible(flex_interp, flex_rigid, f1):
+        return
+    else:
+      f0 = cand_flex[first_cand][0]
+      if not (_flex_reducible(flex_interp, flex_rigid, f0) and _flex_reducible(flex_interp, flex_rigid, f1)):
+        return
 
     g_end = ncand_limit
     if g < flex_num_groups_in[0] - 1:
@@ -4852,8 +4871,8 @@ def _allocate_flex_workspace(m: Model, d: Data) -> FlexWorkspace:
   # only 1D elements have a rod box
   rod_shape = (d.nworld, m.nflexelem) if m.has_1d_flex else (1, 1)
 
-  has_geom_fps = m.has_3d_flex and m.has_flex_geom_contact
-  has_sap_fps = m.has_flex_selfcollide or m.has_flex_flex_contact
+  has_geom_fps = m.has_reducible_flex and m.has_flex_geom_contact
+  has_sap_fps = m.has_reducible_flex_pair
   has_fps = has_geom_fps or has_sap_fps
   if has_fps:
     nmax_geom_groups = d.nworld * m.ngeom * m.nflex if has_geom_fps else 0
@@ -4912,7 +4931,8 @@ def _run_filter_flex_fps(m: Model, ws: FlexWorkspace, canonical_ties: bool):
     _parallel_fps(canonical_ties),
     dim=ws.flex_group_start_indices.shape[0],
     inputs=[
-      m.flex_dim,
+      m.flex_interp,
+      m.flex_rigid,
       ws.flex_group_start_indices,
       ws.flex_num_groups,
       ws.ncand,
@@ -5441,7 +5461,7 @@ def _flex_geom_collision(
     m,
     d,
     ws,
-    enable_fps=m.has_3d_flex and m.ngeom > 0,
+    enable_fps=m.has_reducible_flex and m.ngeom > 0,
     vert_claim_win=vert_claim_win if use_vert_claim else None,
     cand_claim_slot=cand_claim_slot if use_vert_claim else None,
   )
@@ -5521,7 +5541,7 @@ def _flex_bvh_collision(
     ws,
   )
 
-  _filter_and_write_contacts(m, d, ws, enable_fps=True)
+  _filter_and_write_contacts(m, d, ws, enable_fps=m.has_reducible_flex_pair)
 
 
 @event_scope

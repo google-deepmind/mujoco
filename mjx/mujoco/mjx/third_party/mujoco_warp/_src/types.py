@@ -1801,6 +1801,8 @@ class Model:
     has_1d_flex: whether the model contains 1D flexes
     has_2d_flex: whether the model contains 2D flexes
     has_3d_flex: whether the model contains 3D flexes
+    has_reducible_flex: whether the model contains rigid or interpolated flexes
+    has_reducible_flex_pair: whether a reducible flex-flex or self-collision pair can occur
     max_flex_dim: maximum flex dimension in the model
     mesh_hullvert_p75: 75th-percentile hull vertex count across hill-climb meshes
     mesh_hullvert_max: maximum hull vertex count across hill-climb meshes
@@ -2450,6 +2452,8 @@ class Model:
   has_1d_flex: bool
   has_2d_flex: bool
   has_3d_flex: bool
+  has_reducible_flex: bool
+  has_reducible_flex_pair: bool
   max_flex_dim: int
   mesh_hullvert_p75: int
   mesh_hullvert_max: int
