@@ -1900,8 +1900,9 @@ static int halfspace(const mjtNum a[3], const mjtNum n[3], const mjtNum p[3]) {
 
 
 // compute witness points on face (given by point p and normal n) from clipped vertex
-static inline mjtNum witnessOnFace(mjtNum w1[3], mjtNum w2[3], const mjtNum v[3],
-                                   const mjtNum* p, const mjtNum n[3], const mjtNum dir[3]) {
+static inline mjtNum witnessOnFace(mjtNum* restrict w1, mjtNum* restrict w2,
+                                   const mjtNum* restrict v, const mjtNum* restrict p,
+                                   const mjtNum* restrict n, const mjtNum* restrict dir) {
   mjtNum d[3] = {v[0] - p[0], v[1] - p[1], v[2] - p[2]};
   mjtNum dn = dot3(d, n);
   addScl3(w1, v, n, -dn);
@@ -2023,10 +2024,11 @@ static inline int edgeClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
 
 
 // clip a polygon against another polygon, return number of contacts written
-static inline int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
-                              const mjtNum* face1, int nface1, const mjtNum* face2, int nface2,
-                              const mjtNum n[3], const mjtNum dir[3], mjtNum* buffer,
-                              int npolygonmax, mjtNum margin) {
+static inline int polygonClip(mjtNum* restrict x1, mjtNum* restrict x2, mjtNum* restrict dist,
+                              int nconmax, const mjtNum* restrict face1, int nface1,
+                              const mjtNum* restrict face2, int nface2, const mjtNum* restrict n,
+                              const mjtNum* restrict dir, mjtNum* restrict buffer, int npolygonmax,
+                              mjtNum margin) {
   // clipping face needs to be at least a triangle, or a plane (nface1 == 0)
   if (nface1 != 0 && nface1 < 3) {
     return 0;
@@ -2127,14 +2129,17 @@ static inline int polygonClip(mjtNum* x1, mjtNum* x2, mjtNum* dist, int nconmax,
 static inline void globalcoord(mjtNum res[3], const mjtNum mat[9], const mjtNum pos[3],
                               mjtNum l1, mjtNum l2, mjtNum l3) {
   // perform mat * (l1, l2, l3) + pos
-  res[0] = mat[0]*l1 + mat[1]*l2 + mat[2]*l3;
-  res[1] = mat[3]*l1 + mat[4]*l2 + mat[5]*l3;
-  res[2] = mat[6]*l1 + mat[7]*l2 + mat[8]*l3;
+  mjtNum r0 = mat[0]*l1 + mat[1]*l2 + mat[2]*l3;
+  mjtNum r1 = mat[3]*l1 + mat[4]*l2 + mat[5]*l3;
+  mjtNum r2 = mat[6]*l1 + mat[7]*l2 + mat[8]*l3;
   if (pos) {
-    res[0] += pos[0];
-    res[1] += pos[1];
-    res[2] += pos[2];
+    r0 += pos[0];
+    r1 += pos[1];
+    r2 += pos[2];
   }
+  res[0] = r0;
+  res[1] = r1;
+  res[2] = r2;
 }
 
 
@@ -2461,7 +2466,7 @@ static int capsuleEdgeNormals(mjtNum res[3], mjtNum endverts[3], const mjCCDObj*
 
 
 // recover face of a cylinder (approximated as a 16-gon) from its index
-static int cylinderFace(mjtNum res[48], const mjCCDObj* obj, int idx) {
+static int cylinderFace(mjtNum* restrict res, const mjCCDObj* restrict obj, int idx) {
   static const mjtNum cos_16[16] = {
     1.000000000000000,  0.923879532511287,  0.707106781186548,  0.382683432365090,
     0.000000000000000, -0.382683432365090, -0.707106781186547, -0.923879532511287,
@@ -2476,11 +2481,15 @@ static int cylinderFace(mjtNum res[48], const mjCCDObj* obj, int idx) {
   };
 
   // compute 16-gon cylinder face (size[0]: radius, size[1]: half-length)
+  const mjtNum* restrict mat = obj->mat;
+  const mjtNum* restrict pos = obj->pos;
+  mjtNum r = obj->size[0];
   mjtNum sgn = idx ? -1.0 : 1.0;
+  mjtNum hz = sgn * obj->size[1];
   for (int i = 0; i < 16; i++) {
-    mjtNum x = cos_16[i] * obj->size[0];
-    mjtNum y = -sin_16[i] * obj->size[0] * sgn;  // use sgn for correct orientation
-    globalcoord(res + 3*i, obj->mat, obj->pos, x, y, sgn * obj->size[1]);
+    mjtNum x = cos_16[i] * r;
+    mjtNum y = -sin_16[i] * r * sgn;  // use sgn for correct orientation
+    globalcoord(res + 3*i, mat, pos, x, y, hz);
   }
   return 16;
 }
