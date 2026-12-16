@@ -4985,6 +4985,286 @@ TEST_F(IpcTest, InterpolatedRefinementBoundedCG) {
   EXPECT_LE(it_fine, 25);
 }
 
+// Direct dim=2 stiff lightweight sheet: the elastic stiffness floor keeps
+// normal AL stiffness mu and adhesive tangential hold cmax = h*mu independent
+// of vanishing physical vertex mass (and disables cleanly under mjDSBL_SPRING).
+TEST_F(IpcTest, Direct2dElasticMassFloorVanishingMassAndSpringFlag) {
+  auto build_sheet = [&](double mass, double adhesion, double z0,
+                         double timestep, const char* elastic2d,
+                         bool edge_eq = false) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep=")"
+       << timestep << R"(" integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <geom type="plane" size="1 1 0.1"/>
+        <flexcomp name="s" type="grid" dim="2" count="3 3 1"
+          spacing="0.015 0.015 0.015" pos="0 0 )"
+       << z0 << R"(" mass=")" << mass << R"(" radius="0.001">)";
+    if (elastic2d != nullptr) {
+      ss << R"(
+          <elasticity young="3e7" poisson="0.3" thickness="4.5e-4"
+            elastic2d=")"
+         << elastic2d << R"("/>)";
+    }
+    ss << R"(
+          <contact ipc="true" selfcollide="none" adhesion=")"
+       << adhesion << R"(" gap="0.004" adhesionside="neg"/>
+          )"
+       << (edge_eq ? R"(<edge equality="true"/>)" : "") << R"(
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    return MjModelPtr(Load(ss.str().c_str()));
+  };
+
+  auto measure_shear = [&](double mass, bool disable_spring) {
+    MjModelPtr m =
+        build_sheet(mass, /*adhesion=*/14000, /*z0=*/0.001, 0.002, "both");
+    EXPECT_THAT(m.get(), NotNull());
+    if (disable_spring) m->opt.disableflags |= mjDSBL_SPRING;
+    MjDataPtr d = MakeData(m);
+    const mjtNum fx_total = static_cast<mjtNum>(0.5);
+    const int nv = m->flex_vertnum[0];
+    // Establish adhesion then apply uniform tangential pull.
+    mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double x0 = 0;
+    for (int v = 0; v < nv; v++) x0 += d->flexvert_xpos[3 * v];
+    x0 /= nv;
+    for (int v = 0; v < nv; v++) {
+      d->qfrc_applied[m->body_dofadr[m->flex_vertbodyid[v]]] = fx_total / nv;
+    }
+    for (int s = 0; s < 10; s++) mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double x1 = 0;
+    for (int v = 0; v < nv; v++) x1 += d->flexvert_xpos[3 * v];
+    x1 /= nv;
+    return x1 - x0;
+  };
+
+  // Dropping mass 1000x leaves tangential creep tiny and virtually unchanged.
+  double dx_heavy = measure_shear(1e-4, false);
+  double dx_light = measure_shear(1e-7, false);
+  EXPECT_GT(dx_heavy, 0.0);
+  EXPECT_LT(dx_light, 1e-4);
+  EXPECT_NEAR(dx_light, dx_heavy, MjTol(2e-6, 1e-5));
+
+  // Disabling springs removes the elastic floor and exposes soft mass-only
+  // cmax.
+  double dx_nospring = measure_shear(1e-6, true);
+  EXPECT_GT(dx_nospring, 100.0 * dx_light);
+
+  // Normal contact resolution on a slight overlap stays stiff when mass drops
+  // (without the floor, mu = omega2 * m_v is too soft to clear the overlap in
+  // one step).
+  auto measure_normal = [&](double mass, bool disable_spring) {
+    MjModelPtr m =
+        build_sheet(mass, /*adhesion=*/0, /*z0=*/0.0009, 0.0001, "both");
+    EXPECT_THAT(m.get(), NotNull());
+    if (disable_spring) m->opt.disableflags |= mjDSBL_SPRING;
+    MjDataPtr d = MakeData(m);
+    mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double zmin = 1e9;
+    for (int v = 0; v < m->flex_vertnum[0]; v++) {
+      zmin = std::min(zmin, static_cast<double>(d->flexvert_xpos[3 * v + 2]));
+    }
+    return zmin;
+  };
+  double z_heavy = measure_normal(1e-5, false);
+  double z_light = measure_normal(1e-8, false);
+  double z_nospring = measure_normal(1e-8, true);
+  EXPECT_GE(z_heavy, 0.001 - MjTol(1e-6, 5e-6));
+  EXPECT_GE(z_light, 0.001 - MjTol(1e-6, 5e-6));
+  EXPECT_LT(z_nospring, 0.00095);
+
+  // elastic2d="none" and pure edge-equality flexes add no elastic floor and
+  // step cleanly.
+  auto check_no_floor = [&](const char* elastic2d, bool edge_eq) {
+    MjModelPtr m = build_sheet(1e-6, /*adhesion=*/14000, /*z0=*/0.001, 0.002,
+                               elastic2d, edge_eq);
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    mj_step(m.get(), d.get());
+    const int nv = m->flex_vertnum[0];
+    for (int v = 0; v < nv; v++) {
+      d->qfrc_applied[m->body_dofadr[m->flex_vertbodyid[v]]] =
+          static_cast<mjtNum>(0.5) / nv;
+    }
+    for (int s = 0; s < 5; s++) mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double dx = 0;
+    for (int v = 0; v < nv; v++) {
+      EXPECT_TRUE(std::isfinite(d->flexvert_xpos[3 * v]));
+      dx += d->flexvert_xpos[3 * v];
+    }
+    EXPECT_GT(dx / nv, 20.0 * dx_light);
+  };
+  check_no_floor("none", false);
+  check_no_floor(nullptr, true);
+
+  // Bending-only direct dim=2 flex contributes a positive elastic floor.
+  MjModelPtr m_bend =
+      build_sheet(1e-7, /*adhesion=*/14000, /*z0=*/0.001, 0.002, "bend");
+  ASSERT_THAT(m_bend.get(), NotNull());
+  const int nv_bend = m_bend->flex_vertnum[0];
+  auto step_bend = [&](bool dis) {
+    m_bend->opt.disableflags = dis ? mjDSBL_SPRING : 0;
+    MjDataPtr db = MakeData(m_bend);
+    mj_step(m_bend.get(), db.get());
+    for (int v = 0; v < nv_bend; v++) {
+      db->qfrc_applied[m_bend->body_dofadr[m_bend->flex_vertbodyid[v]]] =
+          static_cast<mjtNum>(0.01) / nv_bend;
+    }
+    for (int s = 0; s < 5; s++) mj_step(m_bend.get(), db.get());
+    mj_kinematics(m_bend.get(), db.get());
+    mj_flex(m_bend.get(), db.get());
+    double dx = 0;
+    for (int v = 0; v < nv_bend; v++) dx += db->flexvert_xpos[3 * v];
+    return dx / nv_bend;
+  };
+  EXPECT_LT(step_bend(false), 0.5 * step_bend(true));
+}
+
+// The direct dim=2 elastic mass floor is invariant to 3D rigid rotation of the
+// rest configuration (using rest edge lengths and scaled flex_vert0).
+TEST_F(IpcTest, Direct2dElasticMassFloorRotationInvariance) {
+  auto run_rot = [&](const std::array<double, 9>& R) {
+    auto rot = [&](double x, double y, double z) {
+      return std::array<double, 3>{R[0] * x + R[1] * y + R[2] * z,
+                                   R[3] * x + R[4] * y + R[5] * z,
+                                   R[6] * x + R[7] * y + R[8] * z};
+    };
+    std::string pts;
+    for (double lx : {-0.015, 0.0, 0.015}) {
+      for (double ly : {-0.015, 0.0, 0.015}) {
+        auto p = rot(lx, ly, 0.001);
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "%.12g %.12g %.12g ", p[0], p[1], p[2]);
+        pts += buf;
+      }
+    }
+    auto nz = rot(0, 0, 1);
+    auto tx = rot(1, 0, 0);
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <geom type="plane" size="1 1 0.1" zaxis=")"
+       << nz[0] << " " << nz[1] << " " << nz[2] << R"("/>
+        <flexcomp name="s" type="direct" dim="2" mass="1e-6" radius="0.001"
+          point=")"
+       << pts << R"("
+          element="0 3 4 0 4 1 1 4 5 1 5 2 3 6 7 3 7 4 4 7 8 4 8 5">
+          <elasticity young="1e7" poisson="0.3" thickness="1e-3"
+            elastic2d="both"/>
+          <contact ipc="true" selfcollide="none" adhesion="14000" gap="0.004"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m(Load(ss.str().c_str()));
+    EXPECT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    const int nv = m->flex_vertnum[0];
+    double s0 = 0;
+    for (int v = 0; v < nv; v++) {
+      s0 += tx[0] * d->flexvert_xpos[3 * v] +
+            tx[1] * d->flexvert_xpos[3 * v + 1] +
+            tx[2] * d->flexvert_xpos[3 * v + 2];
+    }
+    s0 /= nv;
+    for (int v = 0; v < nv; v++) {
+      int da = m->body_dofadr[m->flex_vertbodyid[v]];
+      for (int c = 0; c < 3; c++) {
+        d->qfrc_applied[da + c] = static_cast<mjtNum>(0.5 * tx[c] / nv);
+      }
+    }
+    for (int s = 0; s < 10; s++) mj_step(m.get(), d.get());
+    mj_kinematics(m.get(), d.get());
+    mj_flex(m.get(), d.get());
+    double s1 = 0;
+    for (int v = 0; v < nv; v++) {
+      s1 += tx[0] * d->flexvert_xpos[3 * v] +
+            tx[1] * d->flexvert_xpos[3 * v + 1] +
+            tx[2] * d->flexvert_xpos[3 * v + 2];
+    }
+    return s1 / nv - s0;
+  };
+
+  std::array<double, 9> I = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  mjtNum axis[3] = {static_cast<mjtNum>(1), static_cast<mjtNum>(2),
+                    static_cast<mjtNum>(-1.5)};
+  mju_normalize3(axis);
+  mjtNum quat[4], rmat[9];
+  mju_axisAngle2Quat(quat, axis, static_cast<mjtNum>(0.93));
+  mju_quat2Mat(rmat, quat);
+  std::array<double, 9> R;
+  for (int i = 0; i < 9; i++) R[i] = static_cast<double>(rmat[i]);
+
+  double ds_id = run_rot(I);
+  double ds_rot = run_rot(R);
+  EXPECT_GT(ds_id, 0.0);
+  EXPECT_LT(ds_id, 1e-4);
+  EXPECT_NEAR(ds_rot, ds_id, MjTol(1e-7, 1e-5));
+}
+
+// The elastic mass floor adjusts contact stiffness only and does not alter
+// physical inertia or gravitational free-fall of a lightweight direct dim=2
+// sheet.
+TEST_F(IpcTest, Direct2dElasticMassFloorPreservesFreeFallInertia) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <flexcomp name="s" type="grid" dim="2" count="3 3 1"
+        spacing="0.015 0.015 0.015" pos="0 0 0.5" mass="1e-4" radius="0.001">
+        <elasticity young="1e7" poisson="0.3" thickness="4.5e-4"
+          elastic2d="both"/>
+        <contact ipc="true" selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  const int nv = m->flex_vertnum[0];
+  const double ax = 100.0;
+  for (int v = 0; v < nv; v++) {
+    int bid = m->flex_vertbodyid[v];
+    d->qfrc_applied[m->body_dofadr[bid]] =
+        m->body_mass[bid] * static_cast<mjtNum>(ax);
+  }
+  const int nsteps = 10;
+  const double h = static_cast<double>(m->opt.timestep);
+  for (int s = 0; s < nsteps; s++) mj_step(m.get(), d.get());
+  mj_kinematics(m.get(), d.get());
+  mj_flex(m.get(), d.get());
+
+  double vz_exp = -9.81 * nsteps * h;
+  double vx_exp = ax * nsteps * h;
+  double z_exp = 0.5 - 9.81 * h * h * (nsteps * (nsteps + 1) / 2.0);
+  double x_exp = ax * h * h * (nsteps * (nsteps + 1) / 2.0);
+  for (int v = 0; v < nv; v++) {
+    int da = m->body_dofadr[m->flex_vertbodyid[v]];
+    EXPECT_NEAR(d->qvel[da], vx_exp, MjTol(1e-9, 5e-3));
+    EXPECT_NEAR(d->qvel[da + 2], vz_exp, MjTol(1e-9, 5e-3));
+    EXPECT_NEAR(d->flexvert_xpos[3 * v + 2], z_exp, MjTol(1e-10, 1e-4));
+  }
+  double xmean = 0;
+  for (int v = 0; v < nv; v++) xmean += d->flexvert_xpos[3 * v];
+  EXPECT_NEAR(xmean / nv, x_exp, MjTol(1e-10, 1e-4));
+}
+
 //---------------------------------- IPC Flex Adhesion
 //---------------------------------------------
 
