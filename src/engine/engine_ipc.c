@@ -1665,13 +1665,53 @@ static void ipc_vertNormals(const mjModel* m, const ipcAdh* adh, const mjtNum* x
 }
 
 
+// return 1 if open segment orig + t*dir, t in (t_eps, d_c - t_eps), pierces triangle (A, B, C)
+// using Moller-Trumbore with a small barycentric guard so shared interior diagonals cannot leak
+static int ipc_segHitsTri(const mjtNum orig[3], const mjtNum dir[3], mjtNum d_c,
+                          const mjtNum A[3], const mjtNum B[3], const mjtNum C[3]) {
+#ifdef mjUSESINGLE
+  const mjtNum det_eps2 = 1e-10f;  // (~84 * FLT_EPSILON)^2: reject grazing or degenerate hits
+  const mjtNum bary_eps = 1e-4f;   // matches mjRAY_BOUNDEPS for float32 rounding on shared edges
+#else
+  const mjtNum det_eps2 = 1e-16;   // (1e-8)^2: reject grazing or degenerate hits
+  const mjtNum bary_eps = 1e-6;    // guard shared interior diagonals against rounding
+#endif
+  mjtNum e1[3], e2[3], pvec[3], tvec[3], qvec[3];
+  mju_sub3(e1, B, A);
+  mju_sub3(e2, C, A);
+  mju_cross(pvec, dir, e2);
+  mjtNum det = mju_dot3(e1, pvec);
+  mjtNum scale2 = mju_dot3(e1, e1) * mju_dot3(e2, e2);
+  if (!(mju_abs(det) > mjMINVAL) || !(det*det > det_eps2*scale2)) {
+    return 0;
+  }
+  mjtNum inv = 1 / det;
+  mju_sub3(tvec, orig, A);
+  mjtNum u = mju_dot3(tvec, pvec) * inv;
+  if (!(u >= -bary_eps && u <= 1 + bary_eps)) {
+    return 0;
+  }
+  mju_cross(qvec, tvec, e1);
+  mjtNum w = mju_dot3(dir, qvec) * inv;
+  if (!(w >= -bary_eps && u + w <= 1 + bary_eps)) {
+    return 0;
+  }
+  mjtNum t = mju_dot3(e2, qvec) * inv;
+  mjtNum t_eps = (mjtNum)1e-4 * d_c;
+  return t > t_eps && t < d_c - t_eps;
+}
+
+
 // compute per-pair adhesive peak force F_max and detachment range d_a at xfree; for flex-flex
-// vertex-triangle pairs, keep only the closest valid triangle per (vertex, target flex) and
-// halve the vertex dual area so both opposing vertex->triangle directions sum to the true area
+// vertex-triangle pairs, keep only the closest valid triangle per (vertex, target flex), halve the
+// vertex dual area so both opposing vertex->triangle directions sum to the true area, and suppress
+// pairs whose segment to the witness is occluded by a closer colliding triangle in aset
 static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
                                const ipcCon* aset, int naset, const mjtNum* xfree,
                                mjtNum* adh_fmax, mjtNum* adh_da) {
-  if (!adh || !naset) return;
+  if (!adh || naset <= 0) {
+    return;
+  }
   ipc_vertNormals(m, adh, xfree);
   for (int c=0; c < naset; c++) {
     adh_fmax[c] = 0;
@@ -1683,8 +1723,10 @@ static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
   int* best_c = mjSTACKALLOC(d, nbest > 0 ? nbest : 1, int);
   for (int i=0; i < nbest; i++) best_c[i] = -1;
 
+  int any_adh = 0, any_vt = 0;
   for (int c=0; c < naset; c++) {
     const ipcCon* con = &aset[c];
+    if (con->type == mjcFLEX_VERT_TRI) any_vt = 1;
     if (con->dup_rep >= 0 || mju_dot3(con->ln, con->ln) < 0.25) continue;
 
     if (con->type == mjcFLEX_VERT_GEOM) {
@@ -1744,6 +1786,7 @@ static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
       }
       adh_fmax[c] = fmax;
       adh_da[c] = da;
+      any_adh = 1;
     } else if (con->type == mjcFLEX_VERT_TRI) {
       int v = con->idx[0], A = con->idx[1], B = con->idx[2], C = con->idx[3];
       int k1 = adh->pt2flex[v], f1 = adh->flist[k1];
@@ -1827,6 +1870,72 @@ static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
         best_c[slot] = c;
         adh_fmax[c] = fmax;
         adh_da[c] = da;
+        any_adh = 1;
+      }
+    }
+  }
+  mj_freeStack(d);
+
+  // early-out when no pair is adhesively active or no VERT_TRI occluders exist
+  if (!any_adh || !any_vt || adh->npt <= 0) {
+    return;
+  }
+
+  // index all VERT_TRI pairs per vertex, keeping seam-deduped entries and non-adhesive liners;
+  // intentionally O(naset): only triangles in aset can occlude, so a non-adhesive liner beyond
+  // its repulsion band will not occlude a longer-range adhesive bond
+  mj_markStack(d);
+  int* vhead = mjSTACKALLOC(d, adh->npt, int);
+  int* vnext = mjSTACKALLOC(d, naset, int);
+  for (int i=0; i < adh->npt; i++) vhead[i] = -1;
+  for (int o=0; o < naset; o++) {
+    if (aset[o].type != mjcFLEX_VERT_TRI) continue;
+    int v = aset[o].idx[0];
+    vnext[o] = vhead[v];
+    vhead[v] = o;
+  }
+
+  // suppress adhesive pairs whose segment x_v -> x_v - ld0*ln pierces an intervening triangle
+  for (int c=0; c < naset; c++) {
+    if (adh_fmax[c] <= 0) continue;
+    const ipcCon* con = &aset[c];
+    if (con->type != mjcFLEX_VERT_TRI && con->type != mjcFLEX_VERT_GEOM) continue;
+    mjtNum d_c = con->ld0;
+    if (!(d_c > mjMINVAL) || mju_dot3(con->ln, con->ln) < 0.25) continue;
+    int v = con->idx[0];
+    int kv = adh->pt2flex[v], fv = adh->flist[kv];
+    int kc = (con->type == mjcFLEX_VERT_TRI) ? adh->pt2flex[con->idx[1]] : -1;
+    const mjtNum* orig = xfree + 3*v;
+    mjtNum dir[3] = {-con->ln[0], -con->ln[1], -con->ln[2]};
+
+    // also scan target-triangle vertex lists for a third flex skipped against v (e.g. static liner
+    // on static substrate, or shorter non-sticky reach) when v's collision mask accepts it
+    int nq = (con->type == mjcFLEX_VERT_TRI && adh->nfd >= 3) ? 4 : 1;
+    int occluded = 0;
+    for (int q=0; q < nq && !occluded; q++) {
+      for (int o=vhead[con->idx[q]]; o >= 0; o = vnext[o]) {
+        if (o == c) continue;
+        const ipcCon* occ = &aset[o];
+        if (q == 0 && occ->ld0 >= d_c) continue;
+        int ia = occ->idx[1], ib = occ->idx[2], ic = occ->idx[3];
+        if (ia == v || ib == v || ic == v) continue;
+        int ko = adh->pt2flex[ia];
+        // skip target flex; self-occlusion of self-adhesion (kv == kc) is intentionally omitted
+        if (ko == kc) continue;
+        if (q > 0) {
+          if (ko == kv) continue;
+          int fo = adh->flist[ko];
+          if (!(m->flex_contype[fv] & m->flex_conaffinity[fo]) &&
+              !(m->flex_contype[fo] & m->flex_conaffinity[fv])) {
+            continue;
+          }
+        }
+        if (ipc_segHitsTri(orig, dir, d_c, xfree + 3*ia, xfree + 3*ib, xfree + 3*ic)) {
+          adh_fmax[c] = 0;
+          adh_da[c] = 0;
+          occluded = 1;
+          break;
+        }
       }
     }
   }

@@ -6179,6 +6179,396 @@ TEST_F(IpcTest, AdhesionFlexFlexEqualPriorityUnequalRangeC1) {
              /*adh_bot=*/1000.0, /*da_bot=*/0.002);
 }
 
+// Sum vertical IPC constraint force on all free vertices of a named flex.
+double SumFlexConstraintFz(const mjModel* m, const mjData* d,
+                           const char* name) {
+  int fid = mj_name2id(m, mjOBJ_FLEX, name);
+  EXPECT_GE(fid, 0) << name;
+  if (fid < 0) return 0;
+  double fz = 0;
+  int va = m->flex_vertadr[fid], nv = m->flex_vertnum[fid];
+  for (int lv = 0; lv < nv; lv++) {
+    int bid = m->flex_vertbodyid[va + lv];
+    if (m->body_dofnum[bid] == 3) {
+      fz += d->qfrc_constraint[m->body_dofadr[bid] + 2];
+    }
+  }
+  return fz;
+}
+
+// Offset vertical qpos of all free vertices of a named flex (world-aligned).
+void SetFlexOffsetZ(const mjModel* m, mjData* d, const char* name, mjtNum dz) {
+  int fid = mj_name2id(m, mjOBJ_FLEX, name);
+  ASSERT_GE(fid, 0) << name;
+  int va = m->flex_vertadr[fid], nv = m->flex_vertnum[fid];
+  for (int lv = 0; lv < nv; lv++) {
+    int bid = m->flex_vertbodyid[va + lv];
+    if (m->body_jntnum[bid] == 3) {
+      int qa = m->jnt_qposadr[m->body_jntadr[bid] + 2];
+      d->qpos[qa] = dz;
+    }
+  }
+}
+
+// Three-layer sandwich (sticky A over sticky B over C): B blocks ghost A<->C
+// adhesion while A<->B and B<->C bonds remain intact.
+TEST_F(IpcTest, AdhesionOcclusionThreeLayerSandwich) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.0001" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <flexcomp name="C" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none"/>
+        <pin id="0 1 2 3 4 5 6 7 8"/>
+      </flexcomp>
+      <flexcomp name="B" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0.001" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.004"
+          adhesionside="neg"/>
+      </flexcomp>
+      <flexcomp name="A" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        pos="0 0 0.002" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.004"
+          adhesionside="neg"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* d = mj_makeData(m.get());
+  int fB = mj_name2id(m.get(), mjOBJ_FLEX, "B");
+  int fC = mj_name2id(m.get(), mjOBJ_FLEX, "C");
+
+  auto step_at = [&](mjtNum dz_a, mjtNum dz_b, bool enable_b, bool enable_c) {
+    m->flex_contype[fB] = enable_b ? 1 : 0;
+    m->flex_conaffinity[fB] = enable_b ? 1 : 0;
+    m->flex_contype[fC] = enable_c ? 1 : 0;
+    m->flex_conaffinity[fC] = enable_c ? 1 : 0;
+    mj_resetData(m.get(), d);
+    SetFlexOffsetZ(m.get(), d, "A", dz_a);
+    SetFlexOffsetZ(m.get(), d, "B", dz_b);
+    // Negative multiplier marks all vertices bonded without seeding repulsion.
+    for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+    mj_step(m.get(), d);
+    return std::pair<double, double>{SumFlexConstraintFz(m.get(), d, "A"),
+                                     SumFlexConstraintFz(m.get(), d, "B")};
+  };
+
+  // At rest standoff (s_AB = s_BC = 0, s_AC = 1 mm = d_p), no A->C ghost pull.
+  auto [fz_a_rest, fz_b_rest] = step_at(0, 0, true, true);
+  EXPECT_NEAR(fz_a_rest, 0.0, MjTol(1e-9, 1e-3));
+  EXPECT_NEAR(fz_b_rest, 0.0, MjTol(1e-9, 1e-3));
+
+  // Control: removing B exposes the strong A->C bond at peak separation d_p.
+  auto [fz_a_no_b, fz_b_no_b] = step_at(0, 0, false, true);
+  EXPECT_LT(fz_a_no_b, -1.0);
+
+  // Lifting A into softening (s_AB = 1.5 mm, s_AC = 2.5 mm < 4 mm) keeps A->B
+  // equal to the two-layer (no-C) pull with no extra A->C contribution.
+  auto [fz_a_lift, fz_b_lift] =
+      step_at(static_cast<mjtNum>(0.0015), 0, true, true);
+  auto [fz_a_lift_no_c, fz_b_lift_no_c] =
+      step_at(static_cast<mjtNum>(0.0015), 0, true, false);
+  EXPECT_LT(fz_a_lift, -1.0);
+  EXPECT_GT(fz_b_lift, 1.0);
+  EXPECT_NEAR(fz_a_lift, fz_a_lift_no_c, MjTol(1e-6, 1e-3));
+
+  // Lifting A and B together (s_AB = 0, s_BC = 0.5 mm, s_AC = 1.5 mm) keeps
+  // B->C strongly bonded while A sees no A->C ghost pull.
+  auto [fz_a_both, fz_b_both] = step_at(
+      static_cast<mjtNum>(0.0005), static_cast<mjtNum>(0.0005), true, true);
+  EXPECT_LT(fz_b_both, -1.0);
+  EXPECT_NEAR(fz_a_both, 0.0, MjTol(1e-2, 1e-2));
+
+  mj_deleteData(d);
+}
+
+// A non-sticky intervening liner (priority=1, adhesion=0) lets sticky A lift
+// freely above sticky C even when all vertices carry nonzero flexvert_lambda,
+// for both dynamic and static (pinned) liners.
+TEST_F(IpcTest, AdhesionOcclusionNonStickyLiner) {
+  for (bool pin_liner : {false, true}) {
+    std::ostringstream ss;
+    ss << R"(
+    <mujoco>
+      <option timestep="0.0005" integrator="discrete" gravity="0 0 0"/>
+      <default>
+        <flex>
+          <contact ipc="true"/>
+        </flex>
+      </default>
+      <worldbody>
+        <flexcomp name="C" type="grid" count="3 3 1" spacing="0.015 0.015 0.015"
+          pos="0 0 0" mass="0.09" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both"/>
+          <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+          <pin id="0 1 2 3 4 5 6 7 8"/>
+        </flexcomp>
+        <flexcomp name="B" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+          pos="0 0 0.001" mass="0.09" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both"/>
+          <contact selfcollide="none" priority="1" adhesion="0"/>
+          )"
+       << (pin_liner ? R"(<pin id="0 1 2 3 4 5 6 7 8"/>)" : "") << R"(
+        </flexcomp>
+        <flexcomp name="A" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+          pos="0 0 0.0022" mass="0.09" radius="0.001">
+          <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+            elastic2d="both"/>
+          <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m(Load(ss.str().c_str()));
+    ASSERT_THAT(m.get(), NotNull());
+    mjData* d = mj_makeData(m.get());
+    int fA = mj_name2id(m.get(), mjOBJ_FLEX, "A");
+    int fB = mj_name2id(m.get(), mjOBJ_FLEX, "B");
+    int va = m->flex_vertadr[fA], nva = m->flex_vertnum[fA];
+    const mjtNum az_lift = 1;  // 0.09 N total upward << A<->C ghost pull
+
+    auto run = [&](bool enable_b, mjtNum pal_val) {
+      m->flex_contype[fB] = enable_b ? 1 : 0;
+      m->flex_conaffinity[fB] = enable_b ? 1 : 0;
+      mj_resetData(m.get(), d);
+      for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = pal_val;
+      for (int lv = 0; lv < nva; lv++) {
+        int bid = m->flex_vertbodyid[va + lv];
+        d->qfrc_applied[m->body_dofadr[bid] + 2] = m->body_mass[bid] * az_lift;
+      }
+      mj_step(m.get(), d);
+      double vz = 0;
+      for (int lv = 0; lv < nva; lv++) {
+        int da = m->body_dofadr[m->flex_vertbodyid[va + lv]];
+        vz += d->qvel[da + 2];
+      }
+      return std::pair<double, double>{vz / nva,
+                                       SumFlexConstraintFz(m.get(), d, "A")};
+    };
+
+    const double expected_vz = static_cast<double>(az_lift) * m->opt.timestep;
+    for (mjtNum pal : {static_cast<mjtNum>(-1), static_cast<mjtNum>(1)}) {
+      auto [vz, fz] = run(/*enable_b=*/true, pal);
+      EXPECT_NEAR(fz, 0.0, MjTol(1e-12, 1e-6))
+          << "pin_liner=" << pin_liner << " pal=" << pal;
+      EXPECT_NEAR(vz, expected_vz, MjTol(1e-12, 1e-6))
+          << "pin_liner=" << pin_liner << " pal=" << pal;
+    }
+
+    // Control: without the liner, A is pulled downward by C despite the lift.
+    auto [vz_no_b, fz_no_b] = run(/*enable_b=*/false, static_cast<mjtNum>(-1));
+    EXPECT_LT(fz_no_b, -1.0) << "pin_liner=" << pin_liner;
+    EXPECT_LT(vz_no_b, 0.0) << "pin_liner=" << pin_liner;
+
+    mj_deleteData(d);
+  }
+}
+
+// A non-sticky flex liner occludes VERT_GEOM adhesion to a static geom below,
+// including when the static geom itself carries geom_adhesion > 0.
+TEST_F(IpcTest, AdhesionOcclusionVertGeomByFlexLiner) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.0001" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <geom name="floor" type="plane" size="1 1 0.1" adhesion="0.2"
+        gap="0.005"/>
+      <flexcomp name="liner" type="grid" count="3 3 1" spacing="0.03 0.03 0.03"
+        pos="0 0 0.001" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" priority="1" adhesion="0"/>
+        <pin id="0 1 2 3 4 5 6 7 8"/>
+      </flexcomp>
+      <flexcomp name="tape" type="grid" count="3 3 1" spacing="0.02 0.02 0.02"
+        pos="0 0 0.0022" mass="0.09" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* d = mj_makeData(m.get());
+  int fL = mj_name2id(m.get(), mjOBJ_FLEX, "liner");
+
+  for (mjtNum g_adh : {static_cast<mjtNum>(0), static_cast<mjtNum>(0.2)}) {
+    m->geom_adhesion[0] = g_adh;
+    for (bool enable_liner : {true, false}) {
+      m->flex_contype[fL] = enable_liner ? 1 : 0;
+      m->flex_conaffinity[fL] = enable_liner ? 1 : 0;
+      mj_resetData(m.get(), d);
+      for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+      mj_step(m.get(), d);
+      double fz = SumFlexConstraintFz(m.get(), d, "tape");
+      if (enable_liner) {
+        EXPECT_NEAR(fz, 0.0, MjTol(1e-12, 1e-6)) << "g_adh=" << g_adh;
+      } else {
+        EXPECT_LT(fz, -1.0) << "g_adh=" << g_adh;
+      }
+    }
+  }
+  mj_deleteData(d);
+}
+
+// Rays passing directly through a shared interior diagonal of a rotated,
+// off-origin two-triangle liner must not leak (even after seam deduplication).
+TEST_F(IpcTest, AdhesionOcclusionSharedDiagonalNoLeak) {
+  const double cx = 1.0, cy = 0.5;
+  const double yaw = 0.6457718232379019;  // 37 deg
+  const double ca = std::cos(yaw), sa = std::sin(yaw);
+  auto fmt_pt = [&](double lx, double ly, double z) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "%.12g %.12g %.12g ",
+                  cx + ca * lx - sa * ly, cy + sa * lx + ca * ly, z);
+    return std::string(buf);
+  };
+
+  // Two-triangle quad split along the diagonal (-0.03,-0.03) -> (0.03,0.03).
+  std::string liner_pts =
+      fmt_pt(-0.03, -0.03, 0.001) + fmt_pt(0.03, -0.03, 0.001) +
+      fmt_pt(0.03, 0.03, 0.001) + fmt_pt(-0.03, 0.03, 0.001);
+  // 3x3 tape patch whose vertices (-0.01,-0.01), (0,0), (0.01,0.01) lie
+  // directly on the liner's shared diagonal.
+  std::string tape_pts;
+  for (double lx : {-0.01, 0.0, 0.01}) {
+    for (double ly : {-0.01, 0.0, 0.01}) {
+      tape_pts += fmt_pt(lx, ly, 0.0022);
+    }
+  }
+  std::ostringstream ss;
+  ss << R"(
+  <mujoco>
+    <option timestep="0.0001" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <geom name="floor" type="plane" size="2 2 0.1"/>
+      <flexcomp name="liner" type="direct" dim="2" mass="0.04" radius="0.001"
+        point=")"
+     << liner_pts << R"(" element="0 1 2 0 2 3">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" priority="1" adhesion="0"/>
+        <pin id="0 1 2 3"/>
+      </flexcomp>
+      <flexcomp name="tape" type="direct" dim="2" mass="0.09" radius="0.001"
+        point=")"
+     << tape_pts << R"("
+        element="0 3 4 0 4 1 1 4 5 1 5 2 3 6 7 3 7 4 4 7 8 4 8 5">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(ss.str().c_str()));
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* d = mj_makeData(m.get());
+  int fT = mj_name2id(m.get(), mjOBJ_FLEX, "tape");
+  int va = m->flex_vertadr[fT], nv = m->flex_vertnum[fT];
+
+  for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+  mj_step(m.get(), d);
+  for (int lv = 0; lv < nv; lv++) {
+    int da = m->body_dofadr[m->flex_vertbodyid[va + lv]];
+    EXPECT_NEAR(d->qfrc_constraint[da + 2], 0.0, MjTol(1e-12, 1e-6))
+        << "tape vertex " << lv;
+  }
+
+  // Control: disabling the liner pulls every vertex (including diagonal ones).
+  int fL = mj_name2id(m.get(), mjOBJ_FLEX, "liner");
+  m->flex_contype[fL] = 0;
+  m->flex_conaffinity[fL] = 0;
+  mj_resetData(m.get(), d);
+  for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+  mj_step(m.get(), d);
+  for (int lv : {0, 4, 8}) {
+    int da = m->body_dofadr[m->flex_vertbodyid[va + lv]];
+    EXPECT_LT(d->qfrc_constraint[da + 2], -0.05) << "diag vertex " << lv;
+  }
+  mj_deleteData(d);
+}
+
+// A partial-coverage liner suppresses adhesion only on covered vertices while
+// the unoccluded side continues to bond to the substrate.
+TEST_F(IpcTest, AdhesionOcclusionPartialCoverageLiner) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.0001" integrator="discrete" gravity="0 0 0"/>
+    <default>
+      <flex>
+        <contact ipc="true"/>
+      </flex>
+    </default>
+    <worldbody>
+      <geom name="floor" type="plane" size="1 1 0.1"/>
+      <flexcomp name="liner" type="grid" count="2 2 1" spacing="0.06 0.08 0.01"
+        pos="-0.035 0 0.001" mass="0.04" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" priority="1" adhesion="0"/>
+        <pin id="0 1 2 3"/>
+      </flexcomp>
+      <flexcomp name="tape" type="grid" count="5 3 1" spacing="0.02 0.02 0.02"
+        pos="0 0 0.0022" mass="0.15" radius="0.001">
+        <elasticity young="5e5" poisson="0.2" thickness="1e-3"
+          elastic2d="both"/>
+        <contact selfcollide="none" adhesion="4000" gap="0.005"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m(Load(kXml));
+  ASSERT_THAT(m.get(), NotNull());
+  mjData* d = mj_makeData(m.get());
+  int fT = mj_name2id(m.get(), mjOBJ_FLEX, "tape");
+  int va = m->flex_vertadr[fT], nv = m->flex_vertnum[fT];
+
+  for (int v = 0; v < m->nflexvert; v++) d->flexvert_lambda[v] = -1;
+  mj_step(m.get(), d);
+
+  int n_covered = 0, n_open = 0;
+  for (int lv = 0; lv < nv; lv++) {
+    int bid = m->flex_vertbodyid[va + lv];
+    int da = m->body_dofadr[bid];
+    mjtNum x = d->flexvert_xpos[3 * (va + lv)];
+    if (x < static_cast<mjtNum>(-0.01)) {
+      EXPECT_NEAR(d->qfrc_constraint[da + 2], 0.0, MjTol(1e-12, 1e-6))
+          << "covered x=" << x;
+      n_covered++;
+    } else {
+      EXPECT_LT(d->qfrc_constraint[da + 2], -0.1) << "open x=" << x;
+      n_open++;
+    }
+  }
+  EXPECT_EQ(n_covered, 6);
+  EXPECT_EQ(n_open, 9);
+  mj_deleteData(d);
+}
+
 // Long-idle flexvert_conage values are clamped in decay/aging and cannot
 // trigger unbounded stiffness-decay loops or divide-by-zero R on new contacts.
 TEST_F(IpcTest, HugeConageSaturatesAndStepsCleanly) {
