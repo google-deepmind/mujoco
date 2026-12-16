@@ -5282,6 +5282,13 @@ void mjCCamera::Compile(void) {
     throw mjCError(this, "%s", ss.str().c_str());
   }
 
+  // make sure the image size is positive; fovy is recomputed below when sensorsize is given
+  if (!(sensor_size[0] > 0 && sensor_size[1] > 0) && !(fovy > 0)) {
+    std::stringstream ss;
+    ss << "fovy must be positive in camera '" << name << "' (id = " << id << ", value = " << fovy << ")";
+    throw mjCError(this, "%s", ss.str().c_str());
+  }
+
   // check projection and lens distortion
   if (proj < mjPROJ_PERSPECTIVE || proj > mjPROJ_FISHEYE) {
     throw mjCError(this, "invalid projection in camera '%s' (id = %d)", name.c_str(), id);

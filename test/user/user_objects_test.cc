@@ -1890,6 +1890,40 @@ TEST_F(CameraSpecTest, FovyErrorFormatsDouble) {
       HasSubstr("fovy too large in camera 'wide' (id = 0, value = 180.5)"));
 }
 
+TEST_F(CameraSpecTest, FovyMustBePositive) {
+  for (const char* camera : {R"(<camera name="cam" fovy="0"/>)",
+                             R"(<camera name="cam" fovy="-30"/>)",
+                             R"(<camera name="cam" projection="orthographic" fovy="0"/>)"}) {
+    std::string xml = std::string(R"(
+    <mujoco>
+      <worldbody>
+        )") + camera + R"(
+      </worldbody>
+    </mujoco>
+    )";
+    std::array<char, 1024> error;
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error.data(), error.size());
+    EXPECT_THAT(m.get(), IsNull()) << camera;
+    EXPECT_THAT(error.data(), HasSubstr("fovy must be positive in camera 'cam'"))
+        << camera;
+  }
+}
+
+TEST_F(CameraSpecTest, FovyIgnoredWithSensorsize) {
+  // fovy is computed from the intrinsics when sensorsize is given
+  mjSpec* spec = mj_makeSpec();
+  mjsCamera* camera = mjs_addCamera(mjs_findBody(spec, "world"), nullptr);
+  camera->fovy = 0;
+  camera->resolution[0] = camera->resolution[1] = 100;
+  camera->sensor_size[0] = camera->sensor_size[1] = 1;
+  camera->focal_length[0] = camera->focal_length[1] = 1;
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+  EXPECT_GT(m->cam_fovy[0], 0);
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
 TEST_F(CameraSpecTest, DuplicatedFocalIgnorePixel) {
   static constexpr char xml[] = R"(
   <mujoco>
