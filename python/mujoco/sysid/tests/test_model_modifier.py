@@ -357,3 +357,38 @@ def test_frozen_parameter_reaches_model(compile_model):
   np.testing.assert_array_equal(params.as_vector(), [1.5])
   np.testing.assert_array_equal(params["mass"].nominal, [1.0])
   np.testing.assert_array_equal(params["mass"].value, [2.0])
+
+
+def test_apply_param_modifiers_builds_from_pristine_spec():
+  """Builds never mutate the caller's spec, so modifiers never compound."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <worldbody>
+      <body name="mass">
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  """)
+  model0 = spec.compile()
+  params = parameter.ParameterDict()
+  params.add(
+      parameter.Parameter(
+          "mass_scale",
+          2.0,
+          0.5,
+          4.0,
+          modifier=lambda s, p: setattr(
+              s.body("mass"), "mass", s.body("mass").mass * p.value[0]
+          ),
+      )
+  )
+
+  first = model_modifier.apply_param_modifiers(params, spec)
+  second = model_modifier.apply_param_modifiers(params, spec)
+
+  np.testing.assert_allclose(
+      first.body("mass").mass, 2.0 * model0.body("mass").mass
+  )
+  np.testing.assert_array_equal(second.body_mass, first.body_mass)
+  np.testing.assert_array_equal(spec.compile().body_mass, model0.body_mass)

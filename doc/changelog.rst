@@ -2,6 +2,14 @@
 Changelog
 =========
 
+Upcoming Version (not yet released)
+-----------------------------------
+
+Bug fixes
+^^^^^^^^^
+- Fixed ``mujoco.sysid.apply_param_modifiers_spec`` mutating the caller's ``MjSpec`` in place and
+  ``mujoco.sysid.save_results`` writing the initial spec instead of the identified parameters.
+
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
 

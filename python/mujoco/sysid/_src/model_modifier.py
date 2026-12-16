@@ -45,9 +45,13 @@ def _get_obj_or_raise(spec: mujoco.MjSpec, obj_type: str, obj_name: str) -> Any:
 def apply_param_modifiers_spec(
     params: ParameterDict, spec: mujoco.MjSpec
 ) -> mujoco.MjSpec:
-  """Apply current parameter values, including frozen values, to the spec."""
-  for key in params.keys():
-    param = params[key]
+  """Returns a copy of ``spec`` with every modifier applied.
+
+  Working on a copy keeps the caller's spec pristine, so modifiers that edit
+  in place (e.g. ``*=``) never compound across builds.
+  """
+  spec = spec.copy()
+  for param in params.values():
     param.apply_modifier(spec)
   return spec
 
