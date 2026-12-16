@@ -31,6 +31,7 @@ from mujoco.mjx._src.types import Contact
 from mujoco.mjx._src.types import Data
 from mujoco.mjx._src.types import DataJAX
 from mujoco.mjx._src.types import DisableBit
+from mujoco.mjx._src.types import EnableBit
 from mujoco.mjx._src.types import EqType
 from mujoco.mjx._src.types import JointType
 from mujoco.mjx._src.types import Model
@@ -333,6 +334,30 @@ def _efc_equality_tendon(m: Model, d: Data) -> Optional[_Efc]:
   )
 
 
+def _creep_solparams(
+    m: Model, solref: jax.Array, solimp: jax.Array
+) -> Tuple[jax.Array, jax.Array]:
+  """Returns direct-format solref and flat solimp of implicitfrictionloss rows.
+
+  The rows keep the creep time (1 - d0) / (d0 * b), with b from the solref
+  not clamped by refsafe, and damp with b = 1 / h.
+  """
+  h = jp.maximum(mujoco.mjMINVAL, m.opt.timestep)
+  dmin = jp.clip(solimp[:, 0], mujoco.mjMINIMP, mujoco.mjMAXIMP)
+  dmax = jp.clip(solimp[:, 1], mujoco.mjMINIMP, mujoco.mjMAXIMP)
+  b = jp.where(
+      solref[:, 1] > 0,
+      2 / jp.maximum(mujoco.mjMINVAL, dmax * solref[:, 0]),
+      -solref[:, 1] / dmax,
+  )
+  s = 1 / jp.maximum(mujoco.mjMINVAL, h * b)
+  imp = dmin / (dmin + s * (1 - dmin))
+  imp = jp.clip(imp, mujoco.mjMINIMP, mujoco.mjMAXIMP)
+  solref = jp.stack([jp.zeros_like(imp), -imp / h], axis=-1)
+  solimp = solimp.at[:, 0].set(imp).at[:, 1].set(imp)
+  return solref, solimp
+
+
 def _efc_friction(m: Model, d: Data) -> Optional[_Efc]:
   """Calculates constraint rows for dof frictionloss."""
   if not isinstance(m._impl, ModelJAX) or not isinstance(d._impl, DataJAX):
@@ -356,6 +381,8 @@ def _efc_friction(m: Model, d: Data) -> Optional[_Efc]:
   args = jax.tree_util.tree_map(
       lambda *x: jp.concatenate(x), args_dof, args_ten
   )
+  if m.opt.enableflags & EnableBit.IMPLICITFRICTIONLOSS:
+    args = args[:3] + _creep_solparams(m, *args[3:])
 
   @jax.vmap
   def rows(j, frictionloss, invweight, solref, solimp):

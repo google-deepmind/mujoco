@@ -149,7 +149,7 @@ Engine
   (:ref:`mjENBL_IMPLICITFRICTIONLOSS<mjtEnableBit>`), which integrates friction loss of joints and tendons as an
   implicit damper with the same creep. Newton and CG need fewer iterations on models with many friction-loss joints, and
   the rows take the same form under all integrators, including ``discrete``; held joints resist sudden changes of load
-  less. Not yet available in MJX or MuJoCo Warp (:issue:`4127`).
+  less. Also available in MJX; not yet in MuJoCo Warp (:issue:`4127`).
 
 Compiler
 ^^^^^^^^
