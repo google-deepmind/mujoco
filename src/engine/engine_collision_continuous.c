@@ -2810,7 +2810,7 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
       obj2.margin = pad;
       mju_addToScl3(x1_all, normal, pad / 2);
       mju_addToScl3(x2_all, normal, -pad / 2);
-      nx = mjc_multicontact(&obj1, &obj2, x1_all, x2_all, dist_all, 4,
+      nx = mjc_multicontact(&obj1, &obj2, x1_all, x2_all, dist_all, NULL, 4,
                             m->nmeshdegmax, m->npolygonmax, buffer);
       for (int i = 0; i < nx; i++) {
         mju_addToScl3(x1_all + 3*i, normal, -pad / 2);

@@ -3801,6 +3801,130 @@ TEST_F(MjCollisionTest, HFieldFlexCollisionAndPinnedSkip) {
   EXPECT_EQ(d_pin->ncon, 0);
 }
 
+// return number of contact pairs whose positions coincide within pos_tol and
+// whose frame normals differ by less than normal_tol
+int NumDuplicateContacts(const mjData* d, mjtNum pos_tol, mjtNum normal_tol) {
+  int ndup = 0;
+  for (int i = 0; i < d->ncon; ++i) {
+    for (int j = i + 1; j < d->ncon; ++j) {
+      if (mju_dist3(d->contact[i].pos, d->contact[j].pos) <= pos_tol &&
+          mju_dist3(d->contact[i].frame, d->contact[j].frame) < normal_tol) {
+        ndup++;
+      }
+    }
+  }
+  return ndup;
+}
+
+TEST_F(MjCollisionTest, HFieldSharedVertexNoDuplicates) {
+  // flat 2x2-cell hfield: box covers the shared center vertex, edges and
+  // diagonals
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="0.5 0.5 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="0.01 0.02 0.049">
+        <freejoint/>
+        <geom type="box" size="0.3 0.3 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->ncon, 0);
+  EXPECT_EQ(NumDuplicateContacts(d.get(), 3e-4, 2.0), 0);
+
+  // serial fallback mjc_ConvexHField deduplicates the same shared features
+  int g_hf = mj_name2id(m.get(), mjOBJ_GEOM, "terrain");
+  mjPreContact pre[mjMAXCONPAIR];
+  int nserial = mjCOLLISIONFUNC[mjGEOM_HFIELD][mjGEOM_BOX](m.get(), d.get(),
+                                                           pre, g_hf, 1, 0);
+  EXPECT_EQ(nserial, d->ncon);
+}
+
+TEST_F(MjCollisionTest, HFieldTiltedNoDuplicates) {
+  // rotated, offset hfield produces rounding-level twins across shared edges
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="4" ncol="4" size="0.5 0.5 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf" pos="0.3 -0.7 0.2" euler="6 12 18"/>
+      <body pos="0.3 -0.7 0.249" euler="6 12 18">
+        <freejoint/>
+        <geom type="box" size="0.2 0.15 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->ncon, 0);
+  EXPECT_EQ(NumDuplicateContacts(d.get(), 2e-4, 1e-1), 0);
+}
+
+TEST_F(MjCollisionTest, HFieldRidgeKeepsDistinctNormals) {
+  // ridge along the cell diagonal: sphere touches both prisms at the ridge with
+  // distinct normals
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.5 0.5 0.1" elevation="1 0 0 1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="0 0 0.04">
+        <freejoint/>
+        <geom type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 2);
+  EXPECT_LT(mju_dot3(d->contact[0].frame, d->contact[1].frame), 0.9);
+}
+
+TEST_F(MjCollisionTest, HFieldSinglePrismKeepsAllContacts) {
+  // box resting on tri 1 only, next to the diagonal: all 4 face contacts
+  // survive deduplication
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.5 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="0.2 -0.2 0.049">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->ncon, 4);
+}
+
 TEST_F(MjCollisionTest, PlaneCapsuleNearParallelFrame) {
   static constexpr char kXml[] = R"(
   <mujoco>
@@ -6996,5 +7120,50 @@ TEST_F(MjCollisionTest, FlexDedupIpcWithDynamicGeom) {
   }
   EXPECT_GT(d->nefc, 0);
 }
+
+TEST_F(MjCollisionTest, HFieldRigidFlexDedup) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <size memory="64M"/>
+    <asset>
+      <hfield name="hf" nrow="33" ncol="33" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body name="flex_body" pos="0 0 0.005">
+        <freejoint/>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <flexcomp name="rigid" type="grid" count="25 25 1"
+                  spacing="0.06 0.06 0.06" dim="2" radius="0.01" rigid="true">
+          <contact selfcollide="none"/>
+        </flexcomp>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // Reducible rigid flex on a multi-cell flat hfield: dedup runs in O(n) per
+  // element run, caps to mjMAXCONPAIR, and keeps clean upward contacts with no
+  // per-element duplicates.
+  ASSERT_GT(d->ncon, 0);
+  EXPECT_LE(d->ncon, mjMAXCONPAIR);
+  for (int i = 0; i < d->ncon; ++i) {
+    EXPECT_GT(d->contact[i].frame[2], 0.99);
+    EXPECT_NEAR(d->contact[i].dist, -0.005, MjTol(1e-5, 1e-4));
+    for (int j = i + 1; j < d->ncon; ++j) {
+      if (d->contact[i].elem[1] == d->contact[j].elem[1]) {
+        mjtNum diff[3];
+        mju_sub3(diff, d->contact[i].pos, d->contact[j].pos);
+        EXPECT_GT(mju_norm3(diff), 1e-4);
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

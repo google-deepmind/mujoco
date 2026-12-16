@@ -152,6 +152,10 @@ Engine
   **Migration:** Remove ``sdf_initpoints`` from ``<option>``; no replacement is required.
 - Added :ref:`multiccd<coMultiCCD>` support for :ref:`height field<asset-hfield>` prisms in the native CCD pipeline
   (up to 4 contacts per prism for boxes, meshes, and cylinders; up to 2 for capsules).
+- Improved :ref:`height field<asset-hfield>` collision in the native CCD pipeline by projecting internal prism cut-wall
+  and concave-seam hits onto exterior faces, filtering coplanar-seam leans, and deduplicating coincident contacts across
+  adjacent prisms. This eliminates phantom internal-wall normals and duplicate seam contacts, and changes contact sets
+  on existing heightfield models.
 - Added site support (:at:`site1` / :at:`site2`, :ref:`mjOBJ_SITE<mjtObj>`) to the :ref:`distance<sensor-distance>`,
   :ref:`normal<sensor-normal>`, and :ref:`fromto<sensor-fromto>` :ref:`collision sensors<collision-sensors>`.
 

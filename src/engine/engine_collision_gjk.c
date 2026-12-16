@@ -2786,9 +2786,9 @@ static inline int geomEdgeNormals(mjtNum* res, mjtNum* endverts, int dim, const 
 
 // compute multiple contacts from GJK/EPA support vertices, assuming 1 initial contact in x1, x2
 // return number of contacts; if normal_out is non-NULL, uses it as initial direction and updates it
-static int multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjtNum* dist,
-                        mjtNum* normal_out, int nconmax, int nmeshdegmax, int npolygonmax,
-                        uint8_t* buffer) {
+int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjtNum* dist,
+                     mjtNum* normal_out, int nconmax, int nmeshdegmax, int npolygonmax,
+                     uint8_t* buffer) {
   if ((obj1->geom_type != mjGEOM_PLANE && obj1->nsupp < 1) ||
       (obj2->geom_type != mjGEOM_PLANE && obj2->nsupp < 1)) {
     return 1;
@@ -3048,14 +3048,6 @@ static int multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, 
 }
 
 
-// compute multiple contacts from GJK/EPA support vertices, assuming 1 initial contact in x1, x2
-// return number of contacts
-int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjtNum* dist,
-                     int nconmax, int nmeshdegmax, int npolygonmax, uint8_t* buffer) {
-  return multicontact(obj1, obj2, x1, x2, dist, NULL, nconmax, nmeshdegmax, npolygonmax, buffer);
-}
-
-
 // return byte size for EPA polytope buffers; if pt and buffer are non-NULL, populate slice pointers
 static size_t epaBufferLayout(Polytope* pt, uint8_t* buffer, int iterations) {
   int maxfaces = 6 * iterations;
@@ -3169,9 +3161,9 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
         status->dist[0] = mjMAX_LIMIT;
       } else if (config->max_contacts > 1 && status->dist[0] < 0
                  && config->buffer && obj1->nsupp > 0) {
-        status->nx = multicontact(obj1, obj2, status->x1, status->x2, status->dist,
-                                  status->normal, status->max_contacts, config->nmeshdegmax,
-                                  config->npolygonmax, config->buffer);
+        status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
+                                      status->normal, status->max_contacts, config->nmeshdegmax,
+                                      config->npolygonmax, config->buffer);
         mjtNum min_dist = status->dist[0];
         for (int i = 1; i < status->nx; i++) {
           if (status->dist[i] < min_dist) {
@@ -3228,9 +3220,9 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
 
       // get multiple contacts if requested
       if (config->max_contacts > 1 && face) {
-        status->nx = multicontact(obj1, obj2, status->x1, status->x2, status->dist,
-                                  status->normal, status->max_contacts, config->nmeshdegmax,
-                                  config->npolygonmax, config->buffer);
+        status->nx = mjc_multicontact(obj1, obj2, status->x1, status->x2, status->dist,
+                                      status->normal, status->max_contacts, config->nmeshdegmax,
+                                      config->npolygonmax, config->buffer);
       }
 
       // if EPA found no contact during a distance query, restore GJK distance and witness count
