@@ -1587,6 +1587,12 @@ static inline void addJacDotCol(mjtNum* jacp, mjtNum* jacr, const mjtNum* cdof,
 // compute 3/6-by-nv Jacobian time derivative of global point attached to given body
 void mj_jacDot(const mjModel* m, const mjData* d,
                mjtNum* jacp, mjtNum* jacr, const mjtNum point[3], int body) {
+  // make sure body is in range
+  if (body < 0 || body >= m->nbody) {
+    mjERROR("invalid body %d", body);
+    return;
+  }
+
   int nv = m->nv;
   mjtNum offset[3];
   mjtNum pvel[6];  // point velocity (rot:lin order)
@@ -1711,6 +1717,12 @@ void mj_jacDotSparse(const mjModel* m, const mjData* d,
 
 // compute subtree angular momentum matrix
 void mj_angmomMat(const mjModel* m, mjData* d, mjtNum* mat, int body) {
+  // make sure body is in range
+  if (body < 0 || body >= m->nbody) {
+    mjERROR("invalid body %d", body);
+    return;
+  }
+
   int nv = m->nv;
   mj_markStack(d);
 

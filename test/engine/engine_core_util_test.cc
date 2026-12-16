@@ -969,6 +969,11 @@ TEST_F(JacobianTest, InvalidIdError) {
                 HasSubstr("invalid body"));
     EXPECT_THAT(MjuErrorMessageFrom(mj_jacSubtreeCom)(m, d, jacp.data(), body),
                 HasSubstr("invalid body"));
+    EXPECT_THAT(MjuErrorMessageFrom(mj_jacDot)(m, d, jacp.data(), jacr.data(),
+                                               point, body),
+                HasSubstr("invalid body"));
+    EXPECT_THAT(MjuErrorMessageFrom(mj_angmomMat)(m, d, jacp.data(), body),
+                HasSubstr("invalid body"));
   }
   for (int geom : {-1, static_cast<int>(m->ngeom)}) {
     EXPECT_THAT(MjuErrorMessageFrom(mj_jacGeom)(m, d, jacp.data(), jacr.data(),
