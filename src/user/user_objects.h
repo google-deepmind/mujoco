@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -492,10 +493,10 @@ class mjCBase : public mjCBase_ {
   virtual void ResetId() { id = -1; }
 
   // increment, read, and decrement reference count; deletes this when count reaches zero
-  virtual void AddRef() { ++refcount; }
-  virtual int  GetRef() const { return refcount; }
+  virtual void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  virtual int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   virtual void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
   // Set and get user payload
@@ -508,7 +509,7 @@ class mjCBase : public mjCBase_ {
   mjCBase(const mjCBase& other);  // copy constructor
 
   // reference count for allowing deleting an attached object
-  int refcount = 1;
+  std::atomic<int> refcount{1};
 
   // Arbitrary user value that cleans up the data when destroyed.
   struct UserValue {
@@ -2540,27 +2541,27 @@ class mjCDef : public mjsElement {
   mjsDefault spec;
   mjCModel*  model;  // pointer to model that owns object
 
-  void AddRef() { ++refcount; }
-  int  GetRef() const { return refcount; }
+  void AddRef() { refcount.fetch_add(1, std::memory_order_relaxed); }
+  int  GetRef() const { return refcount.load(std::memory_order_acquire); }
   void Release() {
-    if (--refcount == 0) { delete this; }
+    if (refcount.fetch_sub(1, std::memory_order_acq_rel) == 1) { delete this; }
   }
 
  private:
-  int         refcount = 1;
-  mjCJoint    joint_;
-  mjCGeom     geom_;
-  mjCSite     site_;
-  mjCCamera   camera_;
-  mjCLight    light_;
-  mjCFlex     flex_;
-  mjCMesh     mesh_;
-  mjCTexture  texture_;
-  mjCMaterial material_;
-  mjCPair     pair_;
-  mjCEquality equality_;
-  mjCTendon   tendon_;
-  mjCActuator actuator_;
+  std::atomic<int> refcount{1};
+  mjCJoint         joint_;
+  mjCGeom          geom_;
+  mjCSite          site_;
+  mjCCamera        camera_;
+  mjCLight         light_;
+  mjCFlex          flex_;
+  mjCMesh          mesh_;
+  mjCTexture       texture_;
+  mjCMaterial      material_;
+  mjCPair          pair_;
+  mjCEquality      equality_;
+  mjCTendon        tendon_;
+  mjCActuator      actuator_;
 };
 
 #endif  // MUJOCO_SRC_USER_USER_OBJECTS_H_

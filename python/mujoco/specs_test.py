@@ -19,6 +19,7 @@ import inspect
 import math
 import os
 import textwrap
+import threading
 import typing
 import zipfile  # pylint: disable=unused-import
 
@@ -3455,6 +3456,74 @@ class SpecsTest(absltest.TestCase):
         m2.tendon_tensionref[0], mujoco.mjtTendonRef.mjTENREF_LAST
     )
     self.assertAlmostEqual(m2.wrap_capstan[1], 0.25)
+
+  def test_concurrent_element_refcount(self):
+    xml = textwrap.dedent("""
+      <mujoco>
+        <worldbody>
+          <body name="b"/>
+        </worldbody>
+      </mujoco>
+    """)
+    child_xml = textwrap.dedent("""
+      <mujoco>
+        <worldbody>
+          <body name="c"/>
+        </worldbody>
+      </mujoco>
+    """)
+    # Wrap handles and copies before each barrier so concurrent drops isolate
+    # mjCBase/mjCDef/mjCModel Release() refcounts without hitting pybind11's
+    # custom-holder init_instance race on concurrent first-time wrapping.
+    num_workers = 5
+    iters = 200
+    slots = [None] * num_workers
+    start_barrier = threading.Barrier(num_workers + 1)
+    done_barrier = threading.Barrier(num_workers + 1)
+    errors = []
+
+    def worker(idx):
+      try:
+        for _ in range(iters):
+          start_barrier.wait()
+          slots[idx] = None
+          done_barrier.wait()
+      except BaseException as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+        start_barrier.abort()
+        done_barrier.abort()
+
+    threads = [
+        threading.Thread(target=worker, args=(i,)) for i in range(num_workers)
+    ]
+    for t in threads:
+      t.start()
+    try:
+      for _ in range(iters):
+        s = mujoco.MjSpec.from_string(xml)
+        body = s.body('b')
+        default = s.default
+        self.assertEqual(body.name, 'b')
+        self.assertEqual(default.name, 'main')
+        child = mujoco.MjSpec.from_string(child_xml)
+        frame = s.worldbody.add_frame()
+        s.attach(child, frame=frame, prefix='c_')
+        copy0 = s.copy()
+        copy1 = s.copy()
+        self.assertIsNotNone(copy0.body('c_c'))
+        del child, frame
+        slots[:] = [s, body, default, copy0, copy1]
+        del s, body, default, copy0, copy1
+        start_barrier.wait()
+        done_barrier.wait()
+    except BaseException:
+      start_barrier.abort()
+      done_barrier.abort()
+      raise
+    finally:
+      for t in threads:
+        t.join()
+    self.assertEmpty(errors)
 
 
 if __name__ == '__main__':
