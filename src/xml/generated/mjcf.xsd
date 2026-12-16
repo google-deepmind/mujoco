@@ -965,7 +965,7 @@
 
   <xs:complexType name="default">
     <xs:annotation>
-      <xs:documentation>children, with cardinality the XSD cannot enforce (? at most one, ! exactly one, * any number, R recursive): default (R), mesh (?), texture (?), material (?), joint (?), geom (?), site (?), camera (?), light (?), pair (?), default_equality (?), default_tendon (?), general (?), motor (?), position (?), velocity (?), intvelocity (?), orientation (?), pid (?), damper (?), cylinder (?), muscle (?), adhesion (?), dcmotor (?)</xs:documentation>
+      <xs:documentation>children, with cardinality the XSD cannot enforce (? at most one, ! exactly one, * any number, R recursive): default (R), mesh (?), texture (?), material (?), joint (?), geom (?), site (?), camera (?), light (?), flex (?), pair (?), default_equality (?), default_tendon (?), general (?), motor (?), position (?), velocity (?), intvelocity (?), orientation (?), pid (?), damper (?), cylinder (?), muscle (?), adhesion (?), dcmotor (?)</xs:documentation>
     </xs:annotation>
     <xs:choice minOccurs="0" maxOccurs="unbounded">
       <xs:element name="default" type="default"/>
@@ -977,6 +977,7 @@
       <xs:element name="site" type="default_site"/>
       <xs:element name="camera" type="default_camera"/>
       <xs:element name="light" type="default_light"/>
+      <xs:element name="flex" type="default_flex"/>
       <xs:element name="pair" type="default_pair"/>
       <xs:element name="equality" type="default_equality"/>
       <xs:element name="tendon" type="default_tendon"/>
@@ -1608,6 +1609,23 @@
     <xs:attribute name="diffuse" type="float3" default="0.7 0.7 0.7"/>
     <xs:attribute name="specular" type="float3" default="0.3 0.3 0.3"/>
     <xs:attribute name="mode" type="kw_camlight" default="fixed"/>
+  </xs:complexType>
+
+  <xs:complexType name="default_flex">
+    <xs:annotation>
+      <xs:documentation>children, with cardinality the XSD cannot enforce (? at most one, ! exactly one, * any number, R recursive): flexcomp_contact (?), flex_edge (?), elasticity (?)</xs:documentation>
+    </xs:annotation>
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="contact" type="default_flexcomp_contact"/>
+      <xs:element name="edge" type="default_flex_edge"/>
+      <xs:element name="elasticity" type="default_elasticity"/>
+      <xs:element name="include" type="include"/>
+    </xs:choice>
+    <xs:attribute name="group" type="xs:int"/>
+    <xs:attribute name="radius" type="xs:double" default="0.005"/>
+    <xs:attribute name="material" type="xs:string"/>
+    <xs:attribute name="rgba" type="float4" default="0.5 0.5 0.5 1"/>
+    <xs:attribute name="flatskin" type="kw_bool"/>
   </xs:complexType>
 
   <xs:complexType name="default_pair">
@@ -2449,6 +2467,7 @@
       <xs:element name="include" type="include"/>
     </xs:choice>
     <xs:attribute name="name" type="xs:string" use="required"/>
+    <xs:attribute name="class" type="xs:string"/>
     <xs:attribute name="type" type="kw_fcomp"/>
     <xs:attribute name="group" type="xs:int"/>
     <xs:attribute name="dim" type="xs:int"/>
@@ -2489,6 +2508,7 @@
       <xs:element name="include" type="include"/>
     </xs:choice>
     <xs:attribute name="name" type="xs:string"/>
+    <xs:attribute name="class" type="xs:string"/>
     <xs:attribute name="group" type="xs:int"/>
     <xs:attribute name="dim" type="xs:int" default="2"/>
     <xs:attribute name="radius" type="xs:double" default="0.005"/>
@@ -3977,6 +3997,49 @@
     <xs:attribute name="role" type="xs:string" use="required"/>
   </xs:complexType>
 
+  <xs:complexType name="default_flexcomp_contact">
+    <xs:attribute name="contype" type="xs:int" default="1"/>
+    <xs:attribute name="conaffinity" type="xs:int" default="1"/>
+    <xs:attribute name="condim" type="xs:int" default="3"/>
+    <xs:attribute name="priority" type="xs:int"/>
+    <xs:attribute name="friction" type="double1to3" default="1 0.005 0.0001"/>
+    <xs:attribute name="solmix" type="xs:double">
+      <xs:annotation>
+        <xs:documentation>removed in 4.1.0; accepted and ignored</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="solref" type="double1to2" default="0.02 1"/>
+    <xs:attribute name="solimp" type="double1to5" default="0.9 0.95 0.001 0.5 2"/>
+    <xs:attribute name="margin" type="xs:double"/>
+    <xs:attribute name="gap" type="xs:double"/>
+    <xs:attribute name="selfcollide" type="kw_flexself" default="auto"/>
+    <xs:attribute name="activelayers" type="xs:int" default="1"/>
+    <xs:attribute name="adhesion" type="xs:double"/>
+    <xs:attribute name="adhesionside" type="kw_adhesionside"/>
+    <xs:attribute name="ipc" type="kw_bool"/>
+  </xs:complexType>
+
+  <xs:complexType name="default_flex_edge">
+    <xs:attribute name="stiffness" type="xs:double"/>
+    <xs:attribute name="damping" type="xs:double"/>
+  </xs:complexType>
+
+  <xs:complexType name="default_elasticity">
+    <xs:attribute name="young" type="xs:double"/>
+    <xs:attribute name="poisson" type="xs:double"/>
+    <xs:attribute name="shear" type="xs:double"/>
+    <xs:attribute name="damping" type="xs:double"/>
+    <xs:attribute name="thickness" type="xs:double" default="-1"/>
+    <xs:attribute name="yield" type="double1to2">
+      <xs:annotation>
+        <xs:documentation>stretch, bend; 1 value: both</xs:documentation>
+      </xs:annotation>
+    </xs:attribute>
+    <xs:attribute name="elastic2d" type="kw_elastic2d"/>
+    <xs:attribute name="section" type="kw_flexsection"/>
+    <xs:attribute name="sectionsize" type="double2"/>
+  </xs:complexType>
+
   <xs:complexType name="instance">
     <xs:annotation>
       <xs:documentation>children, with cardinality the XSD cannot enforce (? at most one, ! exactly one, * any number, R recursive): config (*)</xs:documentation>
@@ -4127,6 +4190,7 @@
     <xs:attribute name="activelayers" type="xs:int" default="1"/>
     <xs:attribute name="adhesion" type="xs:double"/>
     <xs:attribute name="adhesionside" type="kw_adhesionside"/>
+    <xs:attribute name="ipc" type="kw_bool"/>
   </xs:complexType>
 
   <xs:complexType name="pin">

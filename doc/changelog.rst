@@ -44,8 +44,17 @@ Significant new features
   actuators and flexes. The flag is off by default, since the default NoSlip is better at holding torsional and rolling
   friction with small coefficients and soft ``frictionloss``; see :ref:`NoSlip<soNoSlip>` for details. Also available
   in MuJoCo Warp, not in MJX.
-- Expanded experimental :ref:`IPC<option-flag-ipc>` (``<flag ipc="enable"/>``) contact for
-  :ref:`flexes<deformable-flex>`:
+- Expanded :ref:`IPC<flex-contact-ipc>` contact for :ref:`flexes<deformable-flex>`:
+
+  - **Per-flex opt-in, ``<default><flex>`` & flag deprecation:** Added per-flex :ref:`ipc<flex-contact-ipc>`
+    (``false`` / ``true``, default ``false``, ``mjModel.flex_ipc``, ``mjsFlex.ipc``) on ``<flex><contact>`` and
+    ``<flexcomp><contact>`` so IPC and standard constraint-solved flexes can coexist in the same model, plus
+    :ref:`default/flex<default-flex>` support (with ``class`` inheritance on ``<flex>`` and ``<flexcomp>``). The
+    model-wide ``<flag ipc="enable"/>`` is now deprecated (emits a compile warning, overrides ``ipc="false"`` for
+    backward compatibility, and will be removed in a future release).
+
+    **Migration:** Remove ``<flag ipc="enable"/>`` from ``<option>`` and add ``<contact ipc="true"/>`` to each IPC
+    ``<flex>`` or ``<flexcomp>``, or set it once for the model via ``<default><flex><contact ipc="true"/></flex></default>``.
 
   - **Interpolated 2D and 3D flexes** (:commit:`48eb5640`): ``dof="trilinear"`` (volume and shell) and
     ``dof="quadratic"`` (volume) flexes now support intersection-free IPC contact and lagged Coulomb friction for
@@ -159,7 +168,6 @@ Compiler
 
 Deformables
 ^^^^^^^^^^^
-
 .. admonition:: Breaking API changes
    :class: attention
 
@@ -168,7 +176,7 @@ Deformables
 
      **Migration:** Remove ``passive`` from flex ``<contact>`` elements and references to ``flex_passive`` /
      ``mjsFlex.passive``. Use constraint-solved contacts (tuning :ref:`solref<flex-contact-solref>` /
-     :ref:`solimp<flex-contact-solimp>`) or :ref:`IPC<option-flag-ipc>`.
+     :ref:`solimp<flex-contact-solimp>`) or :ref:`IPC<flex-contact-ipc>`.
 
    - ``dof="quadratic"`` and ``equality="strain"`` (:ref:`mjEQ_FLEXSTRAIN<mjtEq>`) are no longer supported with
      :ref:`elastic2d<flex-elasticity-elastic2d>` on interpolated shell flexes, and ``mjMAXFLEXINTERPW`` was reduced

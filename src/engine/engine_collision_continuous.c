@@ -1114,8 +1114,10 @@ static int maskFiltered(int contype1, int conaffinity1, int contype2, int conaff
 
 // whether flex f is handled by the IPC step: dim-2 flexes (vertex or interpolated), interpolated
 // dim-3 flexes with a boundary shell and BVH, and positive-radius circular-section dim-1 flexes
-// (non-interpolated dim-3, zero-radius 1D, and box-section 1D flexes stay native)
+// when flex_ipc[f] is set or the deprecated global flag ipc overrides it (non-interpolated dim-3,
+// zero-radius 1D, and box-section 1D flexes stay native)
 static inline int ipcFlexSupported(const mjModel* m, int f) {
+  if (!m->flex_ipc[f] && !mjENABLED(mjENBL_IPC)) return 0;
   if (m->flex_interp[f]) {
     if (!m->flex_nodebodyid) return 0;
     return m->flex_dim[f] == 2 ||
@@ -1138,15 +1140,15 @@ static inline int ipcGeomSupported(int dim, int type) {
 }
 
 
-// the pairs the IPC step owns under the ipc flag (see the header)
+// the pairs the IPC step owns (see the header)
 int mjc_ipcOwnsFlexFlex(const mjModel* m, int f1, int f2) {
-  return mjENABLED(mjENBL_IPC) && ipcFlexSupported(m, f1) && ipcFlexSupported(m, f2);
+  return ipcFlexSupported(m, f1) && ipcFlexSupported(m, f2);
 }
 
 
 // return 1 if IPC resolves contact between flex f and static geom g
 int mjc_ipcOwnsFlexGeom(const mjModel* m, int f, int g) {
-  return mjENABLED(mjENBL_IPC) && ipcFlexSupported(m, f) &&
+  return ipcFlexSupported(m, f) &&
          m->body_weldid[m->geom_bodyid[g]] == 0 &&
          ipcGeomSupported(m->flex_dim[f], m->geom_type[g]);
 }

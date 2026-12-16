@@ -1213,6 +1213,7 @@ class mjCFlex_ : public mjCBase {
   std::vector<double>              stiffness;     // elasticity stiffness matrix
   std::vector<double>              bending;       // bending stiffness matrix
   bool                has_strain_eq = false;      // true if strain constraints reference this flex
+  bool                yield_single  = false;      // true if elasticity yield was given as 1 value
   std::vector<bool>   cell_empty;                 // true if cell contains no mesh geometry
   std::vector<bool>   cell_full;                  // true if cell is 100% inside mesh
   std::vector<double> cell_vol;                   // material volume fraction per cell
@@ -1247,10 +1248,11 @@ class mjCFlex : public mjCFlex_, private mjsFlex {
   friend class mjCModel;
   friend class mjCFlexcomp;
   friend class mjCEquality;
+  friend class mjXReader;
   friend class mjXWriter;
 
  public:
-  explicit mjCFlex(mjCModel* = nullptr);
+  explicit mjCFlex(mjCModel* = nullptr, mjCDef* = nullptr);
   mjCFlex(const mjCFlex& other);
   mjCFlex& operator=(const mjCFlex& other);
 
@@ -2513,19 +2515,20 @@ class mjCDef : public mjsElement {
   void Compile(const mjCModel* model);
 
   // accessors
-  mjCJoint&    Joint() { return joint_; }
-  mjCGeom&     Geom() { return geom_; }
-  mjCSite&     Site() { return site_; }
-  mjCCamera&   Camera() { return camera_; }
-  mjCLight&    Light() { return light_; }
-  mjCFlex&     Flex() { return flex_; }
-  mjCMesh&     Mesh() { return mesh_; }
-  mjCTexture&  Texture() { return texture_; }
-  mjCMaterial& Material() { return material_; }
-  mjCPair&     Pair() { return pair_; }
-  mjCEquality& Equality() { return equality_; }
-  mjCTendon&   Tendon() { return tendon_; }
-  mjCActuator& Actuator() { return actuator_; }
+  mjCJoint&      Joint() { return joint_; }
+  mjCGeom&       Geom() { return geom_; }
+  mjCSite&       Site() { return site_; }
+  mjCCamera&     Camera() { return camera_; }
+  mjCLight&      Light() { return light_; }
+  mjCFlex&       Flex() { return flex_; }
+  const mjCFlex& Flex() const { return flex_; }
+  mjCMesh&       Mesh() { return mesh_; }
+  mjCTexture&    Texture() { return texture_; }
+  mjCMaterial&   Material() { return material_; }
+  mjCPair&       Pair() { return pair_; }
+  mjCEquality&   Equality() { return equality_; }
+  mjCTendon&     Tendon() { return tendon_; }
+  mjCActuator&   Actuator() { return actuator_; }
 
   // identifiers
   std::string          name;    // class name

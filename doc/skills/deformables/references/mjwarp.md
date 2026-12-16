@@ -94,7 +94,8 @@ skips, default `make_data` flex buffer heuristics, or supported flex features
         keep `Newton`.
 -   **Unsupported on `MJWarp` (`MJX-JAX` supports no flex at all):**
     `dof="quadratic"` (`mechanisms/cantilever.xml`, `quadratic.xml`,
-    `bunny_quadratic.xml`), `<flag ipc="enable"/>` including IPC flex adhesion
+    `bunny_quadratic.xml`), per-flex `<contact ipc="true"/>` (`flex_ipc`, and
+    deprecated `<flag ipc="enable"/>`) including IPC flex adhesion
     (`flex_adhesion`, `flex_adhesionside`; `bag.xml`, `bag_hoop.xml`,
     `knot.xml`, `model/plastic/cable_knot.xml`, `model/plastic/paperclip.xml`,
     `osfp.xml`, `rj45.xml`, `tape_lift.xml`, `tape_peel.xml`, `usbc.xml`), flex

@@ -6952,13 +6952,12 @@ TEST_F(MjCollisionTest, FlexDedupIpcWithDynamicGeom) {
   // alongside IPC-owned static plane barriers without double counting.
   constexpr char xml[] = R"(
   <mujoco>
-    <option integrator="discrete">
-      <flag ipc="enable"/>
-    </option>
+    <option integrator="discrete"/>
     <worldbody>
       <geom name="floor" type="plane" size="1 1 0.05"/>
       <flexcomp name="cloth" count="3 3 1" spacing="0.025 0.025 0.025"
                 radius="0.004" pos="0 0 0.005" mass="0.1">
+        <contact ipc="true"/>
         <elasticity young="1e5" poisson="0.2" damping="0.001"
                     thickness="0.002" elastic2d="both"/>
       </flexcomp>

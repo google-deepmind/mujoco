@@ -1392,6 +1392,7 @@ public unsafe struct mjModel_ {
   public int* flex_activelayers;
   public double* flex_adhesion;
   public int* flex_adhesionside;
+  public byte* flex_ipc;
   public int* flex_dim;
   public int* flex_matid;
   public int* flex_group;

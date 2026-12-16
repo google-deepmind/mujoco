@@ -1500,8 +1500,8 @@ T* mjCModel::AddObjectDefault(vector<T*>& list, mjCDef* def) {
 
 
 // add flex
-mjCFlex* mjCModel::AddFlex() {
-  return AddObject(flexes_);
+mjCFlex* mjCModel::AddFlex(mjCDef* def) {
+  return AddObjectDefault(flexes_, def);
 }
 
 
@@ -3649,6 +3649,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->flex_activelayers[i]  = pfl->activelayers;
     m->flex_adhesion[i]      = (mjtNum)pfl->adhesion;
     m->flex_adhesionside[i]  = pfl->adhesionside;
+    m->flex_ipc[i]           = pfl->ipc;
     m->flex_bvhnum[i]        = pfl->tree.Nbvh();
     m->flex_bvhadr[i]        = pfl->tree.Nbvh() ? bvh_adr : -1;
 
@@ -7246,12 +7247,40 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
     throw mjCError(0, "%s", validationerr);
   }
 
+  // warn when the deprecated global ipc flag is enabled
+  if (enableflags & mjENBL_IPC) {
+    AddWarning(
+        "flag 'ipc' is deprecated and will be removed in a future release: "
+        "use per-flex <contact ipc=\"true\"/> instead");
+  }
+
+  // reject explicit per-flex ipc="true" on flex types not supported by IPC
+  for (int f = 0; f < m->nflex; f++) {
+    if (!m->flex_ipc[f]) continue;
+    bool supported = false;
+    if (m->flex_interp[f]) {
+      supported = m->flex_nodebodyid &&
+                  (m->flex_dim[f] == 2 ||
+                   (m->flex_dim[f] == 3 && m->flex_shellnum[f] > 0 && m->flex_bvhadr[f] >= 0));
+    } else {
+      supported = m->flex_dim[f] == 2 ||
+                  (m->flex_dim[f] == 1 && m->flex_radius[f] > 0 && !mj_rodBoxSize(m, f, nullptr));
+    }
+    if (!supported) {
+      throw mjCError(flexes_[f],
+                     "flex '%s': ipc=\"true\" is only supported for dim=\"2\", interpolated "
+                     "dim=\"3\", and positive-radius circular dim=\"1\" flexes",
+                     flexes_[f]->name.c_str());
+    }
+  }
+
   // warn when a self-colliding 1D circular flex under IPC has edge length < 2*radius:
   // only adjacent edges are excluded from self-contact, so edges two apart start inside
   // the 2*radius physical standoff
-  if ((enableflags & mjENBL_IPC) && !(disableflags & mjDSBL_CONTACT)) {
+  if (!(disableflags & mjDSBL_CONTACT)) {
     for (int f = 0; f < m->nflex; f++) {
       if (m->flex_dim[f] != 1 ||
+          !(m->flex_ipc[f] || (enableflags & mjENBL_IPC)) ||
           m->flex_interp[f] ||
           m->flex_rigid[f] ||
           m->flex_radius[f] <= 0 ||

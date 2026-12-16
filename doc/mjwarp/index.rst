@@ -1381,6 +1381,8 @@ exceptions:
 - :ref:`mjENBL_OVERRIDE <mjtEnablebit>` is not available.
 - :ref:`mjENBL_FWDINV <mjtEnablebit>` is not available.
 - :ref:`mjENBL_SPECULATIVE <mjtEnablebit>` is not available.
+- :ref:`mjENBL_IPC <mjtEnablebit>` and per-flex :ref:`flex_ipc <flex-contact-ipc>` (``<contact ipc="true"/>``) are not
+  available.
 
 Additional MJWarp-only options are available:
 

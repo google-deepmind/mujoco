@@ -2885,16 +2885,14 @@ TEST_F(MetricTest, EffLowerMultiDofRank1Parity) {
 TEST_F(MetricTest, IpcFrictionConKCleanupAndParity) {
   static constexpr char kXml[] = R"(
   <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="Newton">
-      <flag ipc="enable"/>
-    </option>
+    <option timestep="0.002" integrator="discrete" solver="Newton"/>
     <size memory="16M"/>
     <worldbody>
       <geom type="plane" size="2 2 0.1" condim="3" friction="0.4"/>
       <flexcomp name="block" type="grid" count="5 5 2" cellcount="1 1 1"
                 spacing="0.02 0.02 0.02" radius="0.002" dim="3" mass="0.2"
                 pos="0 0 0.01" dof="trilinear">
-        <contact condim="3" friction="0.4" selfcollide="none"/>
+        <contact ipc="true" condim="3" friction="0.4" selfcollide="none"/>
         <elasticity young="1e5" poisson="0.25" damping="0.01"/>
       </flexcomp>
     </worldbody>

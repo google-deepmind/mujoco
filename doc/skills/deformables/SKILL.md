@@ -405,7 +405,7 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
         standard solver contacts with `<option cone="elliptic" impratio="10"/>`
         and `condim="4"`/`"6" priority="1"` (exact Coulomb cone,
         torsional/rolling friction; `drape.xml`, `pinch.xml`).
-    -   *IPC (`<flag ipc="enable"/>`):* Experimental barrier AL+CCD contact for
+    -   *IPC (`<contact ipc="true"/>`):* Barrier AL+CCD contact for
         `dim="2"` flexes (including `rigid="true"` concave housings/plugs with 0
         extra flex DOFs on static or pure slide-only bodies), interpolated
         (`trilinear`/`quadratic`, volume or shell) `dim="2"`/`"3"` flexes
@@ -420,10 +420,15 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
         flex edge length). For `dim="2"` flex-flex pairs, IPC
         rest standoff is `min(r1, r2, 1 mm)`, so size `radius` strictly below
         the tightest physical clearance in 1:1 connector assemblies (`bag.xml`,
-        `knot.xml`, `osfp.xml`, `usbc.xml`, `rj45.xml`).
+        `knot.xml`, `osfp.xml`, `usbc.xml`, `rj45.xml`). Per-flex
+        `<contact ipc="true"/>` (`flex_ipc=1`, default `false`; or
+        `<default><flex><contact ipc="true"/></flex></default>` model-wide) lets
+        IPC and standard constraint-solved flexes coexist in the same model (the
+        legacy model-wide `<flag ipc="enable"/>` is deprecated and acts as an
+        override).
     -   *AL-IPC flex adhesion (`<contact adhesion="..." gap="..."
         adhesionside="..."/>`):* Cohesive contact requiring
-        `<flag ipc="enable"/>` + `integrator="discrete"` on IPC-supported
+        `<contact ipc="true"/>` + `integrator="discrete"` on IPC-supported
         `dim >= 2` flexes (`full` 2D or interpolated `trilinear`/`quadratic`
         2D/3D; ignored without `ipc`; not 1D rods or non-interpolated 3D).
         -   **Parameters:** `adhesion` sets peak tensile stress `sigma`
@@ -453,16 +458,14 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
 
 ```xml
 <mujoco model="adhesive_tape">
-  <option timestep="0.002" integrator="discrete" solver="Newton" tolerance="1e-6" iterations="100">
-    <flag ipc="enable"/>
-  </option>
+  <option timestep="0.002" integrator="discrete" solver="Newton" tolerance="1e-6" iterations="100"/>
   <worldbody>
     <geom name="plate" type="box" size="0.06 0.05 0.01" pos="0.06 0 0.01" condim="3" friction="1 0.005 0.0001"/>
     <geom name="liner" type="box" size="0.02 0.05 0.01" pos="-0.02 0 0.01" priority="1" adhesion="0"/>
     <flexcomp name="tape" type="grid" dim="2" count="9 3 1" spacing="0.015 0.015 0.015"
               pos="0.04 0 0.021" radius="0.001" mass="0.004" rgba="0.95 0.76 0.16 1">
       <elasticity young="5e6" poisson="0.2" thickness="5e-4" elastic2d="both" damping="0.002"/>
-      <contact condim="3" friction="1 0.005 0.0001" selfcollide="none"
+      <contact ipc="true" condim="3" friction="1 0.005 0.0001" selfcollide="none"
                adhesion="6000" gap="0.004" adhesionside="neg"/>
     </flexcomp>
     <body name="tab" pos="-0.02 0 0.021">
@@ -579,8 +582,8 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
     scenes (`nefc`, narrowphase, broadphase, `njmax_nnz`, causing `NaN`s);
     `nconmax >= 16384`, `njmax >= 16384`, `njmax_nnz >= 1048576` cleared
     capacity overflows on all 38 (`--measure_alloc` / `d.overflow`).
--   **Not supported:** `ipc` (including IPC flex adhesion: `flex_adhesion`,
-    `flex_adhesionside` are CPU-only), `dof="quadratic"`, `rigid` flexes,
+-   **Not supported:** `ipc` (including per-flex `flex_ipc` and IPC flex
+    adhesion: `flex_adhesion`, `flex_adhesionside` are CPU-only), `dof="quadratic"`, `rigid` flexes,
     volumetric interpolated self-collision (shell cages are supported),
     flex-`SDF`/`HField`, `sleep` with `discrete`/`<edge equality="true"/>`, and
     contact sensor `linvel`/`angvel`.
@@ -599,7 +602,7 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 | 3D beam too stiff; 1D rod stretches; or `"positive radius"` | `trilinear` under-predicts bending deflection by 50-98% and `poisson > 0.45` locks; `<edge equality>` stretch scales with `timeconst` (`>= 2*timestep` under `refsafe`) and vertex count | Use `dof="quadratic" cellcount="2 1 1"` and `poisson <= 0.45`; tighten `<edge equality="true" solref="0.002 1"/>` (`discrete`) and `radius > 0`. |
 | Cloth slides or creeps on static sphere; or `<connect>` end jitters | `condim="1"` or `friction="0"` disables friction (or `ipc` lagged friction creeps up to `1e-3` m/s); `<exclude>` ignores `flex:geom` pairs so attached geom hits flex | Set `condim="3"` and positive `friction` (or standard solver contacts for exact stiction / `condim="4"`/`"6"`); isolate fittings with `contype`/`conaffinity` bitmasks (`0` or `2`). |
 | Heavy rigid body sinks into a fine flex or droops on `<connect>`/`<weld>` | Contact and equality stiffnesses scale with light flex vertex masses (`0.02 1` default `solref` droops mm; default `solimp` penetrates 0.5-1.3 mm) | Set `solref="0.002 1"` on `<connect>`/`<weld>`; for contacts set `solref="0.004 1"` (`~2*timestep`) and `solimp="0.9999 0.9999 0.001"`, or use coarser DOFs. |
-| IPC flex adhesion does not stick or peel | Failing to stick: missing `<flag ipc="enable"/>`, wrong `adhesionside` (`pos`/`neg` opposite face normal), target is a moving rigid body instead of a static geom or flex, higher-priority `adhesion="0"` partner, or surfaces never physically touched to latch; failing to peel: overly high `adhesion`/`gap` (fracture energy `G_c = 0.5 * sigma * d_a`) | Enable `<flag ipc="enable"/>` with `integrator="discrete"` on a `dim >= 2` IPC flex; verify `adhesionside` (`+n`/`-n`) or use `"both"`; target static geoms (`body_weldid == 0`) or flexes; establish initial contact first; to ease peeling, lower `adhesion`/`gap` or add a higher-priority `adhesion="0"` starter edge. |
+| IPC flex adhesion does not stick or peel | Failing to stick: missing `<contact ipc="true"/>`, wrong `adhesionside` (`pos`/`neg` opposite face normal), target is a moving rigid body instead of a static geom or flex, higher-priority `adhesion="0"` partner, or surfaces never physically touched to latch; failing to peel: overly high `adhesion`/`gap` (fracture energy `G_c = 0.5 * sigma * d_a`) | Enable `<contact ipc="true"/>` with `integrator="discrete"` on a `dim >= 2` IPC flex; verify `adhesionside` (`+n`/`-n`) or use `"both"`; target static geoms (`body_weldid == 0`) or flexes; establish initial contact first; to ease peeling, lower `adhesion`/`gap` or add a higher-priority `adhesion="0"` starter edge. |
 | `mjWARN_CNSTRFULL`, or `MJWarp` `d.overflow` / `NaN`s | Heavy contact fill-in exceeded `mjData.arena` (or small `<size memory="4M"/>`); on `MJWarp`, default `make_data` capacities (`nefc`, narrowphase, CCD, `njmax_nnz`) overflowed | Remove small `<size memory>` or raise `<size memory="100M"/>` (`spec.memory` bytes); on `MJWarp`, pass `nconmax >= 16384`, `njmax >= 16384`, `njmax_nnz >= 1048576`. |
 
 ## 9. Reference Models ([`model/flex/`](../../../model/flex/))

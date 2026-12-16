@@ -1794,7 +1794,7 @@ Adhesion
   the biased reference acceleration continues to pull the geoms together across this distance.
 
   In contrast to this cone-translation model for rigid contacts (which attracts across :at:`gap` even before contact),
-  :ref:`IPC flex adhesion<flex-contact-adhesion>` (under ``<flag ipc="enable"/>``) adds a :math:`C^1` piecewise-quadratic
+  :ref:`IPC flex adhesion<flex-contact-adhesion>` (under ``<contact ipc="true"/>``) adds a :math:`C^1` piecewise-quadratic
   cohesive potential on the detachment zone beyond the rest standoff, gated by contact latching so approaching surfaces
   exert no force at a distance until physical contact occurs.
 

@@ -1347,21 +1347,19 @@ TEST_F(ContinuousCollisionTest, ArenaExhaustionIPCMergeActiveSet) {
   constexpr char kXml[] = R"(
   <mujoco>
     <option timestep="0.002" integrator="discrete" solver="CG"
-            iterations="5" gravity="0 0 0">
-      <flag ipc="enable"/>
-    </option>
+            iterations="5" gravity="0 0 0"/>
     <size memory="220K"/>
     <worldbody>
       <geom type="plane" pos="0 0 0.08" size="1 1 0.01"/>
       <flexcomp name="s1" type="grid" dim="2" count="6 6 1"
                 spacing="0.02 0.02 0.02" pos="0 0 0.05"
                 radius="0.004" mass="0.1">
-        <contact selfcollide="none"/>
+        <contact ipc="true" selfcollide="none"/>
       </flexcomp>
       <flexcomp name="s2" type="grid" dim="2" count="6 6 1"
                 spacing="0.02 0.02 0.02" pos="0 0 0.085"
                 radius="0.004" mass="0.1">
-        <contact selfcollide="none"/>
+        <contact ipc="true" selfcollide="none"/>
       </flexcomp>
     </worldbody>
   </mujoco>
@@ -1768,7 +1766,7 @@ TEST_F(ContinuousCollisionTest, SdfGeomDistAndOwnership) {
 
   static constexpr char kXml[] = R"(
   <mujoco>
-    <option integrator="discrete"><flag ipc="enable"/></option>
+    <option integrator="discrete"/>
     <extension>
       <plugin plugin="mujoco.test.unit_sphere_sdf">
         <instance name="sph"/>
@@ -1791,11 +1789,17 @@ TEST_F(ContinuousCollisionTest, SdfGeomDistAndOwnership) {
         <geom name="dyn_sdf" type="sdf" mesh="cube" mass="1"/>
       </body>
       <flexcomp name="rod" type="grid" dim="1" count="3 1 1" spacing=".05 1 1"
-                radius=".005" pos="0 -2 0.5"/>
+                radius=".005" pos="0 -2 0.5">
+        <contact ipc="true"/>
+      </flexcomp>
       <flexcomp name="sheet" type="grid" dim="2" count="3 3 1"
-                spacing=".05 .05 1" radius=".005" pos="0 -2 1.0"/>
+                spacing=".05 .05 1" radius=".005" pos="0 -2 1.0">
+        <contact ipc="true"/>
+      </flexcomp>
       <flexcomp name="solid" type="grid" dim="3" dof="trilinear" count="2 2 2"
-                spacing=".05 .05 .05" radius=".005" pos="0 -2 1.5"/>
+                spacing=".05 .05 .05" radius=".005" pos="0 -2 1.5">
+        <contact ipc="true"/>
+      </flexcomp>
     </worldbody>
   </mujoco>)";
 

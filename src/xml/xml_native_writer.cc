@@ -580,10 +580,10 @@ string mjXWriter::AttachedSettings() const {
 //---------------------------------- class mjXWriter: one-element writers --------------------------
 
 // write flex
-void mjXWriter::OneFlex(XMLElement* elem, const mjCFlex* flex) {
+void mjXWriter::OneFlex(XMLElement* elem, const mjCFlex* flex, mjCDef* def) {
   string         text;
-  mjCFlex        defflex;
   const mjsFlex* values = Values<mjsFlex>(flex);
+  const mjsFlex* defval = &def->Flex().spec;
 
   if (values->elastic3d) {
     throw mjXError(0,
@@ -592,89 +592,89 @@ void mjXWriter::OneFlex(XMLElement* elem, const mjCFlex* flex) {
   }
 
   // common attributes
-  WriteAttrTxt(elem, "name", flex->name);
-  WriteAttrTable(elem, values, static_cast<const mjsFlex*>(&defflex), kFlexAttrs, kFlexAttrsN);
-  const auto& material = Pick(authored_, flex->spec.material, flex->get_material());
-  if (material != defflex.get_material() && !material.empty()) {
+  if (!writingdefaults) {
+    WriteAttrTxt(elem, "name", flex->name);
+    if (flex->classname != "main") { WriteAttrTxt(elem, "class", flex->classname); }
+  }
+  WriteAttrTable(elem, values, defval, kFlexAttrs, kFlexAttrsN);
+  const auto& material    = Pick(authored_, flex->spec.material, flex->get_material());
+  const auto& defmaterial = Pick(authored_, def->Flex().spec.material, def->Flex().get_material());
+  if (material != defmaterial && !material.empty()) {
     WriteAttrTxt(elem, "material", Numbers(material));
   }
-  WriteAttr(elem, "cellcount", 3, flex->spec.cellcount, defflex.spec.cellcount);
-  if (flex->spec.order != defflex.spec.order) {
-    string dof_str = "full";
-    if (flex->spec.order == 1)
-      dof_str = "trilinear";
-    else if (flex->spec.order == 2)
-      dof_str = "quadratic";
-    WriteAttrTxt(elem, "dof", dof_str);
-  }
 
-  // data vectors
-  const auto& vertbody     = Pick(authored_, flex->spec.vertbody, flex->get_vertbody());
-  const auto& vert         = Pick(authored_, flex->spec.vert, flex->get_vert());
-  const auto& element      = Pick(authored_, flex->spec.elem, flex->get_elem());
-  const auto& texcoord     = Pick(authored_, flex->spec.texcoord, flex->get_texcoord());
-  const auto& elemtexcoord = Pick(authored_, flex->spec.elemtexcoord, flex->get_elemtexcoord());
-  const auto& nodebody     = Pick(authored_, flex->spec.nodebody, flex->get_nodebody());
-  const auto& node         = Pick(authored_, flex->spec.node, flex->get_node());
-  if (!vertbody.empty()) {
-    text = Numbers(vertbody);
-    WriteAttrTxt(elem, "body", text);
+  const auto& nodebody = Pick(authored_, flex->spec.nodebody, flex->get_nodebody());
+  if (!writingdefaults) {
+    WriteAttr(elem, "cellcount", 3, flex->spec.cellcount, defval->cellcount);
+    if (flex->spec.order != defval->order) {
+      string dof_str = "full";
+      if (flex->spec.order == 1)
+        dof_str = "trilinear";
+      else if (flex->spec.order == 2)
+        dof_str = "quadratic";
+      WriteAttrTxt(elem, "dof", dof_str);
+    }
+
+    // data vectors
+    const auto& vertbody     = Pick(authored_, flex->spec.vertbody, flex->get_vertbody());
+    const auto& vert         = Pick(authored_, flex->spec.vert, flex->get_vert());
+    const auto& element      = Pick(authored_, flex->spec.elem, flex->get_elem());
+    const auto& texcoord     = Pick(authored_, flex->spec.texcoord, flex->get_texcoord());
+    const auto& elemtexcoord = Pick(authored_, flex->spec.elemtexcoord, flex->get_elemtexcoord());
+    const auto& node         = Pick(authored_, flex->spec.node, flex->get_node());
+    if (!vertbody.empty()) {
+      text = Numbers(vertbody);
+      WriteAttrTxt(elem, "body", text);
+    }
+    if (!vert.empty()) {
+      text = Numbers(vert);
+      WriteAttrTxt(elem, "vertex", text);
+    }
+    if (!element.empty()) {
+      text = Numbers(element);
+      WriteAttrTxt(elem, "element", text);
+    }
+    if (!texcoord.empty()) {
+      text = Numbers(texcoord);
+      WriteAttrTxt(elem, "texcoord", text);
+    }
+    if (!elemtexcoord.empty()) {
+      text = Numbers(elemtexcoord);
+      WriteAttrTxt(elem, "elemtexcoord", text);
+    }
+    if (!nodebody.empty()) {
+      text = Numbers(nodebody);
+      WriteAttrTxt(elem, "node", text);
+    }
+    if (!node.empty()) { WriteVector(elem, "nodecoord", node); }
   }
-  if (!vert.empty()) {
-    text = Numbers(vert);
-    WriteAttrTxt(elem, "vertex", text);
-  }
-  if (!element.empty()) {
-    text = Numbers(element);
-    WriteAttrTxt(elem, "element", text);
-  }
-  if (!texcoord.empty()) {
-    text = Numbers(texcoord);
-    WriteAttrTxt(elem, "texcoord", text);
-  }
-  if (!elemtexcoord.empty()) {
-    text = Numbers(elemtexcoord);
-    WriteAttrTxt(elem, "elemtexcoord", text);
-  }
-  if (!nodebody.empty()) {
-    text = Numbers(nodebody);
-    WriteAttrTxt(elem, "node", text);
-  }
-  if (!node.empty()) { WriteVector(elem, "nodecoord", node); }
 
   // contact subelement
   XMLElement* cont = InsertEnd(elem, "contact");
-  WriteAttrTable(cont,
-                 values,
-                 static_cast<const mjsFlex*>(&defflex),
-                 kFlexcomp_contactAttrs,
-                 kFlexcomp_contactAttrsN);
+  WriteAttrTable(cont, values, defval, kFlexcomp_contactAttrs, kFlexcomp_contactAttrsN);
 
   // remove contact if no attributes
   if (!cont->FirstAttribute()) { elem->DeleteChild(cont); }
 
   // elasticity subelement
   XMLElement* elastic = InsertEnd(elem, "elasticity");
-  WriteAttrTable(elastic,
-                 values,
-                 static_cast<const mjsFlex*>(&defflex),
-                 kElasticityAttrs,
-                 kElasticityAttrsN);
+  WriteAttrTable(elastic, values, defval, kElasticityAttrs, kElasticityAttrsN);
 
   // yield strains: a single value if it gives the bending yield strain, which is the stretching
   // yield strain for non-interpolated 1D and 2D flexes and zero otherwise
-  const double* yield    = values->stressyield;
-  bool          has_bend = (values->dim == 1 || values->dim == 2) && nodebody.empty();
-  bool          single   = yield[1] == (has_bend ? yield[0] : 0);
-  WriteAttr(elastic, "yield", single ? 1 : 2, yield, defflex.spec.stressyield);
+  const double* yield = values->stressyield;
+  if (yield[0] != defval->stressyield[0] || yield[1] != defval->stressyield[1]) {
+    bool has_bend = writingdefaults || ((values->dim == 1 || values->dim == 2) && nodebody.empty());
+    bool single   = yield[1] == (has_bend ? yield[0] : 0);
+    WriteAttr(elastic, "yield", single ? 1 : 2, yield);
+  }
+
+  // remove elasticity if no attributes
+  if (!elastic->FirstAttribute()) { elem->DeleteChild(elastic); }
 
   // edge subelement
   XMLElement* edge = InsertEnd(elem, "edge");
-  WriteAttrTable(edge,
-                 values,
-                 static_cast<const mjsFlex*>(&defflex),
-                 kFlex_edgeAttrs,
-                 kFlex_edgeAttrsN);
+  WriteAttrTable(edge, values, defval, kFlex_edgeAttrs, kFlex_edgeAttrsN);
 
   // remove edge if no attributes
   if (!edge->FirstAttribute()) { elem->DeleteChild(edge); }
@@ -2168,6 +2168,10 @@ void mjXWriter::Default(XMLElement* root, mjCDef* def) {
   write_member("site", [&](XMLElement* e) { OneSite(e, &def->Site(), parent); });
   write_member("camera", [&](XMLElement* e) { OneCamera(e, &def->Camera(), parent); });
   write_member("light", [&](XMLElement* e) { OneLight(e, &def->Light(), parent); });
+  write_member(
+      "flex",
+      [&](XMLElement* e) { OneFlex(e, &def->Flex(), parent); },
+      /*keep_if_children=*/true);
   write_member("pair", [&](XMLElement* e) { OnePair(e, &def->Pair(), parent); });
   write_member("equality", [&](XMLElement* e) { OneEquality(e, &def->Equality(), parent); });
   write_member("tendon", [&](XMLElement* e) { OneTendon(e, &def->Tendon(), parent); });
@@ -2771,7 +2775,7 @@ void mjXWriter::Deformable(XMLElement* root) {
     // create element and write
     mjCFlex* flex = (mjCFlex*)model->GetObject(mjOBJ_FLEX, i);
     elem          = InsertEnd(section, "flex");
-    OneFlex(elem, flex);
+    OneFlex(elem, flex, model->def_map[flex->classname]);
   }
 
   // write skins

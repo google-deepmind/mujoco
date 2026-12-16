@@ -269,6 +269,9 @@ MJAPI void mj_warning(mjData* d, int warning, int info);
 // the selected integrator performs the constraint solve in the effective metric
 int mj_isMetric(const mjModel* m);
 
+// IPC flex contact mode is active (per-flex ipc="true" or deprecated flag ipc)
+MJAPI int mj_isIPC(const mjModel* m);
+
 // does the active metric step populate the qH backbone factor (efm_diag or nefmK)
 int mj_effUseQH(const mjData* d);
 

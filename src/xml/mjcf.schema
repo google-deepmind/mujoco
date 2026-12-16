@@ -864,6 +864,7 @@ element default {
   child site ?
   child camera ?
   child light ?
+  child flex ?
   child pair ?
   child default_equality ?
   child default_tendon ?
@@ -1217,6 +1218,7 @@ element light : mjsLight {
 
 element flexcomp {
   name               : id<flex> (required)
+  class              : ref<default>
   type               : enum<fcomp>
   group              : int
   dim                : int
@@ -1286,6 +1288,7 @@ element flexcomp_contact : mjsFlex (xml=contact) {
   activelayers       : int = 1
   adhesion           : double (dim="M L^-1 T^-2")
   adhesionside       : enum<adhesionside>
+  ipc                : bool
 }
 
 element pin {
@@ -1305,21 +1308,22 @@ element deformable {
 
 element flex : mjsFlex {
   name               : id<flex>
+  class              : ref<default>
   group              : int
-  dim                : int = 2
+  dim                : int = 2 (nodefault)
   radius             : double = 0.005 (dim=L)
   material           : ref<material> (writing=custom)
   rgba               : float[4] = {0.5, 0.5, 0.5, 1} (dim=1)
   flatskin           : bool
-  body               : string (required, field=vertbody)   # space-separated body names
-  vertex             : double[] (field=vert, dim=L)
-  element            : int[] (required, field=elem)
-  texcoord           : float[] (dim=1)
-  elemtexcoord       : int[]
-  node               : string (field=nodebody)             # space-separated body names
-  nodecoord          : double[] (field=node, dim=L)        # node positions within body frames
-  cellcount          : int[3] = {1, 1, 1} (reading=custom)  # seeded before reading
-  dof                : enum<fdof> (reading=custom)        # lowers to interpolation order
+  body               : string (required, nodefault, field=vertbody)   # space-separated body names
+  vertex             : double[] (nodefault, field=vert, dim=L)
+  element            : int[] (required, nodefault, field=elem)
+  texcoord           : float[] (nodefault, dim=1)
+  elemtexcoord       : int[] (nodefault)
+  node               : string (nodefault, field=nodebody)             # space-separated body names
+  nodecoord          : double[] (nodefault, field=node, dim=L)        # node positions within body frames
+  cellcount          : int[3] = {1, 1, 1} (nodefault, reading=custom)  # seeded before reading
+  dof                : enum<fdof> (nodefault, reading=custom)          # lowers to interpolation order
   child flexcomp_contact ?
   child flex_edge ?
   child elasticity ?

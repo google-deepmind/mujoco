@@ -233,6 +233,7 @@ void mjs_defaultFlex(mjsFlex* flex) {
   flex->friction[1] = 0.005;
   flex->friction[2] = 0.0001;
   mj_defaultSolRefImp(flex->solref, flex->solimp);
+  flex->ipc         = 0;
 
   // set other defaults
   flex->dim          = 2;

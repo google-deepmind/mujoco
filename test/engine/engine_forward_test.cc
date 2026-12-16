@@ -5475,9 +5475,7 @@ TEST_F(ForwardTest, DiscreteArticulatedFlexNewtonIpcAndSleep) {
   // drive the pinned vertex into it, which the IPC barrier cannot resolve.
   static const char* const kIpcXml = R"(
   <mujoco>
-    <option timestep="0.002" integrator="discrete" solver="Newton" iterations="400">
-      <flag ipc="enable"/>
-    </option>
+    <option timestep="0.002" integrator="discrete" solver="Newton" iterations="400"/>
     <worldbody>
       <body name="v0" pos="0 0 .1">
         <joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>
@@ -5502,6 +5500,7 @@ TEST_F(ForwardTest, DiscreteArticulatedFlexNewtonIpcAndSleep) {
     </worldbody>
     <deformable>
       <flex name="patch" dim="2" body="v0 v1 v2 v3" element="0 1 2 1 3 2" radius=".004">
+        <contact ipc="true"/>
         <elasticity young="1e5" poisson=".2" thickness="2e-3" elastic2d="both"
                     damping="1e-4"/>
       </flex>

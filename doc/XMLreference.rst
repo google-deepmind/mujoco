@@ -801,23 +801,26 @@ from its default.
 .. _option-flag-ipc:
 
 :at:`ipc`: :at-val:`[disable, enable], "disable"`
-   This flag selects the IPC contact mode of the ``discrete`` :ref:`integrator<option-integrator>`; it is an error
-   with any other integrator. The mode is experimental. It keeps contact multipliers in :ref:`mjData` across steps
+   **Deprecated** (will be removed in a future release; use per-flex :ref:`contact/ipc="true"<flex-contact-ipc>`
+   or ``<default><flex><contact ipc="true"/></flex></default>`` instead). When enabled, emits a compile warning and overrides ``ipc="false"`` on all supported flexes, activating the
+   IPC contact mode of the ``discrete`` :ref:`integrator<option-integrator>` model-wide; it is an error with any other
+   integrator. It keeps contact multipliers in :ref:`mjData` across steps
    that no :ref:`state specification<mjtState>` covers, so :ref:`mj_getState` and :ref:`mj_setState` do not capture
    its full state and exact replay from a saved state is not supported. The mode solves its subproblems with a primal
    solver (``Newton`` by default, or ``CG``), so :ref:`solver<option-solver>` cannot be ``PGS``, and it cannot be
-   combined with the ``fwdinv`` or ``sleep`` flags. It applies model-wide: every supported flex (``dim="2"`` vertex or
+   combined with the ``fwdinv`` or ``sleep`` flags. Every supported flex (``dim="2"`` vertex or
    interpolated flexes, interpolated ``dim="3"`` flexes via their boundary shell, and positive-radius circular
-   ``dim="1"`` flexes) has its contact solved this way, while non-interpolated ``dim="3"``, zero-radius 1D, and
-   box-section 1D flexes stay native. Contacts between two supported flexes, and between a supported flex and a static
-   plane, sphere, capsule, box or mesh (plus static cylinders, ellipsoids and SDFs for ``dim >= 2``), are resolved by
-   the mode and the collision pipeline does not generate them; contacts with moving bodies and with the other geom
-   types keep their constraint rows. Static cylinders, ellipsoids and SDFs (both mesh octree SDFs and analytic plugin
-   SDFs) are tested at flex vertices only without geom edge or corner features against flex faces, so thin rims or
-   sharp ridges narrower than the flex mesh spacing can poke between vertices (refine the flex mesh or use a
-   ``rigid="true"`` flex for sharp-edged concave housings). Broad-phase pruning for plugin SDFs assumes
-   :math:`\|\nabla \phi\| \le 2` (consistent with the :ref:`SDF plugin<exSDF>` gradient guideline). Pairs with
-   combined ``condim >= 3`` carry
+   ``dim="1"`` flexes) with :ref:`ipc="true"<flex-contact-ipc>` (or any supported flex when this deprecated flag is
+   enabled) has its contact solved this way, while non-interpolated ``dim="3"``, zero-radius 1D, and box-section 1D
+   flexes stay native under the deprecated flag (explicit ``ipc="true"`` on an unsupported flex is a compile error).
+   Contacts between two supported IPC flexes, and between a supported IPC flex and a static plane, sphere, capsule, box
+   or mesh (plus static cylinders, ellipsoids and SDFs for ``dim >= 2``), are resolved by the mode and the collision
+   pipeline does not generate them; contacts with moving bodies and with the other geom types keep their constraint
+   rows. Static cylinders, ellipsoids and SDFs (both mesh octree SDFs and analytic plugin SDFs) are tested at flex
+   vertices only without geom edge or corner features against flex faces, so thin rims or sharp ridges narrower than the
+   flex mesh spacing can poke between vertices (refine the flex mesh or use a ``rigid="true"`` flex for sharp-edged
+   concave housings). Broad-phase pruning for plugin SDFs assumes :math:`\|\nabla \phi\| \le 2` (consistent with the
+   :ref:`SDF plugin<exSDF>` gradient guideline). Pairs with combined ``condim >= 3`` carry
    isotropic lagged Coulomb sliding friction using the pair's first ``friction`` coefficient (regularized below
    ``1e-3`` m/s and evaluated from the normal load and slip velocity at the start of the step); on circular 1D DER
    rods this sliding friction also couples into the rod's explicit axial twist DOFs. ``condim="1"`` keeps a pair
@@ -3827,6 +3830,12 @@ saving the XML:
    The name of the flex element being generated automatically. This name is used as a prefix for all bodies that are
    automatically generated here, and is also referenced by the corresponding flex equality constraint (if applicable).
 
+.. _body-flexcomp-class:
+
+:at:`class`: :at-val:`string, optional`
+   Defaults class for setting unspecified attributes of the generated :ref:`flex<deformable-flex>`. If omitted,
+   inherits the enclosing body's or frame's ``childclass`` (or the top-level ``main`` defaults class).
+
 .. _body-flexcomp-dim:
 
 :at:`dim`: :at-val:`int(1), "2"`
@@ -4102,10 +4111,12 @@ saving the XML:
 .. _flexcomp-contact-gap:
 .. _flexcomp-contact-adhesion:
 .. _flexcomp-contact-adhesionside:
+.. _flexcomp-contact-ipc:
 
 .. |body/flexcomp/contact attrib list| replace::
    :at:`internal`, :at:`selfcollide`, :at:`activelayers`, :at:`contype`, :at:`conaffinity`, :at:`condim`,
-   :at:`priority`, :at:`friction`, :at:`solmix`, :at:`solimp`, :at:`margin`, :at:`gap`, :at:`adhesion`, :at:`adhesionside`
+   :at:`priority`, :at:`friction`, :at:`solmix`, :at:`solimp`, :at:`margin`, :at:`gap`, :at:`adhesion`, :at:`adhesionside`,
+   :at:`ipc`
 
 |body/flexcomp/contact attrib list|
    Same as in :ref:`flex/contact<flex-contact>`. All attributes are passed through to the automatically-generated flex.
@@ -4575,6 +4586,11 @@ cases, the user will specify a :el:`flexcomp` which will then automatically cons
 :at:`name`: :at-val:`string, optional`
    Name of the flex.
 
+.. _deformable-flex-class:
+
+:at:`class`: :at-val:`string, optional`
+   Defaults class for setting unspecified attributes.
+
 .. _deformable-flex-dim:
 
 :at:`dim`: :at-val:`int, "2"`
@@ -4986,8 +5002,8 @@ extensions specific to flexes.
 .. _flex-contact-adhesion:
 
 :at:`adhesion`: :at-val:`real, "0"`
-   Peak adhesive stress (in :math:`\text{N/m}^2`) for IPC flex adhesion. Requires ``<flag ipc="enable"/>``
-   (:ref:`option/flag/ipc<option-flag-ipc>`) and is ignored otherwise; applies only to IPC-supported ``dim >= 2``
+   Peak adhesive stress (in :math:`\text{N/m}^2`) for IPC flex adhesion. Requires :ref:`ipc="true"<flex-contact-ipc>`
+   (or the deprecated :ref:`option/flag/ipc<option-flag-ipc>`) and is ignored otherwise; applies only to IPC-supported ``dim >= 2``
    flexes (2D shells and interpolated 3D flexes, not 1D rods or non-interpolated 3D flexes). When positive, activates
    a piecewise-quadratic cohesive potential across a detachment zone of width :ref:`gap<flex-contact-gap>` beyond the
    contact standoff (defaulting to twice the IPC detection band when :at:`gap` is ``0``), and couples tangential shear
@@ -5007,6 +5023,19 @@ extensions specific to flexes.
 :at:`adhesionside`: :at-val:`[both, pos, neg], "both"`
    Sticky face selector for 2D IPC flex adhesion: ``both`` makes both faces sticky, ``pos`` makes the ``+n`` winding
    face sticky, and ``neg`` makes the ``-n`` face sticky.
+
+.. _flex-contact-ipc:
+
+:at:`ipc`: :at-val:`[false, true], "false"`
+   Enables :ref:`IPC<option-flag-ipc>` contact for this flex (requires ``integrator="discrete"`` and
+   ``solver="Newton"`` or ``"CG"``, without ``fwdinv`` or ``sleep``). The default :at-val:`false` uses standard
+   constraint-solver contacts so IPC and constraint-solved flexes can coexist in the same model. Setting :at-val:`true`
+   resolves self-contacts, contacts with other IPC flexes, and contacts with supported static geoms via IPC for
+   supported flex types (``dim="2"``, interpolated ``dim="3"``, and positive-radius circular ``dim="1"``); setting
+   :at-val:`true` on an unsupported flex type is a compile error. To enable IPC for all flexes in a model or default
+   class, set ``<default><flex><contact ipc="true"/></flex></default>``. The deprecated model-wide
+   ``<flag ipc="enable"/>`` overrides ``ipc="false"`` for backward compatibility and will be removed in a future
+   release.
 
 
 .. _deformable-skin:
@@ -10882,6 +10911,28 @@ if omitted.
 
 | This element sets the attributes of the dummy :ref:`light <body-light>` element of the defaults class.
 | All light attributes are available here except: name, class.
+
+
+.. _default-flex:
+
+.. _default-flex-group:
+
+.. _default-flex-radius:
+
+.. _default-flex-material:
+
+.. _default-flex-rgba:
+
+.. _default-flex-flatskin:
+
+:el-prefix:`default/` |-| **flex** |?|
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+| This element sets the attributes and child elements (``<contact>``, ``<edge>``, ``<elasticity>``) of the dummy
+  :ref:`flex <deformable-flex>` element of the defaults class (inherited by both :ref:`flex <deformable-flex>` and
+  :ref:`flexcomp <body-flexcomp>`).
+| All flex attributes are available here except: name, class, dim, body, vertex, element, texcoord, elemtexcoord, node,
+  nodecoord, cellcount, dof.
 
 
 .. _default-pair:

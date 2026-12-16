@@ -2304,7 +2304,7 @@ static void effCholFill(const mjModel* m, mjData* d, const mjEffChol* c, mjtNum*
 
 static int effCholCanReserve(const mjModel* m, const mjData* d) {
   return d->nefmK > 0 && d->nefmdof > 0 && d->efm_dofid != NULL && m->nflexedge > 0 &&
-         !effCholReserved(d) && !effCholFailed(d) && !mjENABLED(mjENBL_IPC) &&
+         !effCholReserved(d) && !effCholFailed(d) && !mj_isIPC(m) &&
          effCholApplies(m, d, d->nefmdof, d->efm_dofid);
 }
 
@@ -2569,7 +2569,7 @@ static void effBlocks(const mjModel* m, mjData* d) {
   effCoveredBlocks(m, nv, d->efm_K_rownnz, adr);
   int ntail = 0;
   mjtNum* B = NULL;
-  if (mjENABLED(mjENBL_IPC)) {
+  if (mj_isIPC(m)) {
     B = effCholReserve(m, d, nb, adr, /*extra_headroom=*/0, &ntail);
   }
   d->efm_L = B;
@@ -4675,7 +4675,7 @@ static int effSkipUnconstrainedOK(const mjModel* m, const mjData* d) {
 //      backbone-only DOFs via the already-factored qH/qLD backbone
 int mj_effSkipQaccSmooth(const mjModel* m, const mjData* d) {
   if (!d->efm_active || (m->opt.solver != mjSOL_NEWTON && m->opt.solver != mjSOL_CG) ||
-      mjDISABLED(mjDSBL_WARMSTART) || mjENABLED(mjENBL_IPC) ||
+      mjDISABLED(mjDSBL_WARMSTART) || mj_isIPC(m) ||
       m->opt.iterations <= 0 || d->nefc == 0 ||
       (m->opt.noslip_iterations > 0 && !mjENABLED(mjENBL_PRIMALNOSLIP)) ||
       !effHasCoupling(m)) {
@@ -4814,7 +4814,7 @@ size_t mj_effMulAddScratch(const mjModel* m, const mjData* d) {
     size_t b = mjd_flexInterp_mulBytes(m);
     bytes = mjMAX(bytes, b);
   }
-  if (bytes && !mjDISABLED(mjDSBL_ISLAND) && !mjENABLED(mjENBL_IPC)) {
+  if (bytes && !mjDISABLED(mjDSBL_ISLAND) && !mj_isIPC(m)) {
     bytes += frame + 2*mj_stackBytes(sizeof(mjtNum)*m->nv, _Alignof(mjtNum));
   }
   return bytes;
@@ -6093,7 +6093,7 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
   // per-island flex/triple lists for mj_effMulAddIsland and mj_effPrecIsland; skip on
   // monolithic CG steps, which never index per-island lists
   if (d->nisland > 0 && d->nefc > 0 && m->nflex > 0 &&
-      !mjENABLED(mjENBL_IPC) && !effCholReserved(d) &&
+      !mj_isIPC(m) && !effCholReserved(d) &&
       !mj_effCGMonolithic(m, d, m->opt.solver)) {
     effIslandBuild(m, d);
   }
@@ -6101,7 +6101,7 @@ void mj_effBuild(const mjModel* m, mjData* d, int active, int flg_factor) {
   // cache the no-matrix-free state via a 1-word sentinel whenever no factor or island list was
   // allocated (e.g., islands disabled or monolithic CG), avoiding per-iteration flex scans
   if (flg_factor && !gen_csr && d->nefmL == 0 && d->nefmK > 0 &&
-      !mjENABLED(mjENBL_IPC) && !effMatrixFree(m, d)) {
+      !mj_isIPC(m) && !effMatrixFree(m, d)) {
     mjtNum* p = (mjtNum*)mj_arenaAllocByte(d, sizeof(mjtNum)*EFF_HDR, _Alignof(mjtNum));
     if (p) {
       p[0] = EFF_NOMF_TAG;

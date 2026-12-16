@@ -2632,11 +2632,12 @@ Deformables
 
 **Contact** (:ref:`selfcollide <flex-contact-selfcollide>`: ``"auto"``):
    Set ``selfcollide="none"`` unless the flex folds onto itself. Standard constraint-solver contacts handle unilateral
-   contact and exact friction cones (use ``<option cone="elliptic" impratio="10"/>`` for grasping/stiction). The
-   experimental :ref:`ipc <option-flag-ipc>` flag gives intersection-free contact with lagged Coulomb sliding friction
-   (regularized below ``1e-3`` m/s) for supported flexes, using ``Newton`` or ``CG``, and supports cohesive
-   :ref:`adhesion <flex-contact-adhesion>` (with optional one-sided :ref:`adhesionside <flex-contact-adhesionside>` on
-   2D shells) against static geoms and other flexes.
+   contact and exact friction cones (use ``<option cone="elliptic" impratio="10"/>`` for grasping/stiction). Per-flex
+   :ref:`contact/ipc="true" <flex-contact-ipc>` gives intersection-free contact with lagged Coulomb sliding
+   friction (regularized below ``1e-3`` m/s) for supported flexes under ``discrete`` + ``Newton`` or ``CG``, allowing
+   IPC and standard constraint-solved flexes to coexist in the same model, and supports
+   cohesive :ref:`adhesion <flex-contact-adhesion>` (with optional one-sided :ref:`adhesionside <flex-contact-adhesionside>`
+   on 2D shells) against static geoms and other flexes.
 
 .. _CTuningSysid:
 

@@ -98,8 +98,8 @@ static void discreteAcc(const mjModel* m, mjData* d) {
   // use selected integrator
   switch ((mjtIntegrator) m->opt.integrator) {
   case mjINT_DISCRETE:
-    if (mjENABLED(mjENBL_IPC)) {
-      mjERROR("discrete inverse dynamics is not supported with flag ipc");
+    if (mj_isIPC(m)) {
+      mjERROR("discrete inverse dynamics is not supported with IPC flex contact");
     }
     // qacc is already the discrete step map: the effective-metric terms are handled
     // natively by mj_inverseSkip, so INVDISCRETE is implied and there is nothing to do

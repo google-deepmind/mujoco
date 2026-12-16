@@ -436,16 +436,19 @@ void mjXReader::OneFlex(XMLElement* elem, mjsFlex* flex) {
   // mechanical attributes
   ReadAttrTable(elem, flex, flex->element, kFlexAttrs, kFlexAttrsN);
 
-  // cellcount is seeded before reading
-  flex->cellcount[0] = 1;
-  flex->cellcount[1] = 1;
-  flex->cellcount[2] = 1;
-  ReadAttr(elem, "cellcount", 3, flex->cellcount, text);
+  // cellcount and dof are topology-only (nodefault)
+  if (!readingdefaults) {
+    // cellcount is seeded before reading
+    flex->cellcount[0] = 1;
+    flex->cellcount[1] = 1;
+    flex->cellcount[2] = 1;
+    ReadAttr(elem, "cellcount", 3, flex->cellcount, text);
 
-  // dof lowers to interpolation order
-  flex->order = 0;
-  if (MapValue(elem, "dof", &n, fdof_map, mjNFCOMPDOFS)) {
-    flex->order = (n == mjFCOMPDOF_QUADRATIC) ? 2 : (n == mjFCOMPDOF_TRILINEAR ? 1 : 0);
+    // dof lowers to interpolation order
+    flex->order = 0;
+    if (MapValue(elem, "dof", &n, fdof_map, mjNFCOMPDOFS)) {
+      flex->order = (n == mjFCOMPDOF_QUADRATIC) ? 2 : (n == mjFCOMPDOF_TRILINEAR ? 1 : 0);
+    }
   }
 
   // sub-elements project into the flex
@@ -455,15 +458,25 @@ void mjXReader::OneFlex(XMLElement* elem, mjsFlex* flex) {
   }
   XMLElement* edge = FirstChildElement(elem, "edge");
   if (edge) { ReadAttrTable(edge, flex, flex->element, kFlex_edgeAttrs, kFlex_edgeAttrsN); }
+  mjCFlex*    flexC      = static_cast<mjCFlex*>(flex->element);
   XMLElement* elasticity = FirstChildElement(elem, "elasticity");
   if (elasticity) {
     ReadAttrTable(elasticity, flex, flex->element, kElasticityAttrs, kElasticityAttrsN);
 
     // a single yield strain is also the bending yield strain of non-interpolated 1D and 2D flexes
-    if (ReadAttr(elasticity, "yield", 2, flex->stressyield, text, false, false) == 1) {
-      bool has_bend        = (flex->dim == 1 || flex->dim == 2) && flex->nodebody->empty();
-      flex->stressyield[1] = has_bend ? flex->stressyield[0] : 0;
+    int nyield = ReadAttr(elasticity, "yield", 2, flex->stressyield, text, false, false);
+    if (nyield == 1) {
+      flexC->yield_single  = true;
+      flex->stressyield[1] = flex->stressyield[0];
+    } else if (nyield == 2) {
+      flexC->yield_single = false;
     }
+  }
+  if (!readingdefaults &&
+      flexC->yield_single &&
+      !flex->elastic2d &&
+      (!flex->nodebody->empty() || (flex->dim != 1 && flex->dim != 2))) {
+    flex->stressyield[1] = 0;
   }
 
   // write error info
@@ -1225,15 +1238,23 @@ void mjXReader::OneActuator(XMLElement* elem, mjsActuator* actuator, const mjsDe
 
 
 // make flexcomp
-void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, const mjVFS* vfs) {
+void mjXReader::OneFlexcomp(
+    XMLElement* elem, mjsBody* body, mjsFrame* frame, const mjsDefault* def, const mjVFS* vfs) {
   string text, material;
   int    n;
 
   // create out-of-DOM element
   auto         fcomp_ptr = std::make_unique<mjCFlexcomp>();
   mjCFlexcomp& fcomp     = *fcomp_ptr;
-  mjsFlex&     dflex     = *fcomp.def.spec.flex;
-  fcomp.frame            = frame;
+  if (def) {
+    const mjCDef* cdef = static_cast<const mjCDef*>(def->element);
+    fcomp.def.Flex()   = cdef->Flex();
+    fcomp.def.name     = cdef->name;
+    fcomp.yield_single = cdef->Flex().yield_single;
+    fcomp.def.PointToLocal();
+  }
+  mjsFlex& dflex = *fcomp.def.spec.flex;
+  fcomp.frame    = frame;
 
   // common properties
   ReadAttrTxt(elem, "name", fcomp.name, true);
@@ -1306,10 +1327,13 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
     ReadAttr(elasticity, "shear", 1, &dflex.shear, text);
     ReadAttr(elasticity, "damping", 1, &dflex.damping, text);
     ReadAttr(elasticity, "thickness", 1, &dflex.thickness, text);
-    if (ReadAttr(elasticity, "yield", 2, dflex.stressyield, text, false, false) == 1) {
+    int nyield = ReadAttr(elasticity, "yield", 2, dflex.stressyield, text, false, false);
+    if (nyield == 1) {
       dflex.stressyield[1] =
           dflex.stressyield[0];  // reset in Make() if not a 1D/2D non-interp flex
       fcomp.yield_single = true;
+    } else if (nyield == 2) {
+      fcomp.yield_single = false;
     }
     MapValue(elasticity, "elastic2d", &dflex.elastic2d, elastic2d_map, 4);
     MapValue(elasticity, "section", &dflex.section, flexsection_map, flexsection_sz);
@@ -1332,6 +1356,8 @@ void mjXReader::OneFlexcomp(XMLElement* elem, mjsBody* body, mjsFrame* frame, co
     ReadAttrInt(cont, "activelayers", &dflex.activelayers);
     ReadAttr(cont, "adhesion", 1, &dflex.adhesion, text);
     MapValue(cont, "adhesionside", &dflex.adhesionside, adhesionside_map, adhesionside_sz);
+    int ipc_val;
+    if (MapValue(cont, "ipc", &ipc_val, bool_map, 2)) { dflex.ipc = (ipc_val == 1); }
   }
 
   // pin
@@ -1441,6 +1467,10 @@ void mjXReader::Default(XMLElement* section, const mjsDefault* def, const mjVFS*
     // read light
     else if (name == "light")
       OneLight(elem, def->light);
+
+    // read flex
+    else if (name == "flex")
+      OneFlex(elem, def->flex);
 
     // read pair
     else if (name == "pair")
@@ -2048,7 +2078,7 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
     // flexcomp sub-element
     else if (name == "flexcomp") {
       // parse flexcomp
-      OneFlexcomp(elem, body, frame, vfs);
+      OneFlexcomp(elem, body, frame, def, vfs);
     }
 
     // frame sub-element
@@ -2348,8 +2378,25 @@ void mjXReader::Deformable(XMLElement* section, const mjVFS* vfs) {
 
     // flex sub-element
     if (name == "flex") {
-      // create flex and parse
+      // get class if specified, otherwise use default0
+      const mjsDefault* def = GetClass(elem);
+      if (!def) { def = mjs_getSpecDefault(spec); }
+
+      // create flex, apply default class, and parse
       mjsFlex* flex = mjs_addFlex(spec);
+      if (def) {
+        mjCFlex*      flexC    = static_cast<mjCFlex*>(flex->element);
+        const mjCDef* defC     = static_cast<const mjCDef*>(def->element);
+        mjCModel*     modelC   = flexC->model;
+        mjsCompiler*  compiler = flexC->compiler;
+        int           id       = flexC->id;
+        *flexC                 = defC->Flex();
+        flexC->model           = modelC;
+        flexC->compiler        = compiler;
+        flexC->id              = id;
+        flexC->classname       = defC->name;
+        flexC->PointToLocal();
+      }
       OneFlex(elem, flex);
     }
 
