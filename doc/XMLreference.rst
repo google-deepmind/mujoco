@@ -893,6 +893,44 @@ from its default.
    with the CG solver, and with Newton and elliptic cones at large batch sizes. See :ref:`NoSlip<soNoSlip>` for
    details.
 
+.. _option-flag-implicitfrictionloss:
+
+:at:`implicitfrictionloss`: :at-val:`[disable, enable], "disable"`
+   This flag integrates :ref:`friction loss<coFriction>` of joints and tendons as an implicit damper with the same
+   creep. A joint or tendon held by friction loss creeps at the velocity :math:`v = \tau_{\text{creep}}\,a`, where
+   :math:`a` is the acceleration at which it would move without friction and
+
+   .. math::
+
+      \tau_{\text{creep}} = \frac{1 - d_0}{d_0}\,\frac{1}{b}
+
+   is the creep time constant, with damping :math:`b` from :at:`solreffriction` (:math:`b = 2 / (d_1 \tau)` in the
+   standard format and :math:`b = -\text{solreffriction}[1] / d_1` in the direct format, see
+   :ref:`Reference<CSolverReference>`) and impedance values :math:`d_0, d_1` from :at:`solimpfriction`; 1.1 ms by
+   default (see the table in :ref:`capstan friction<CCapstan>` for other values). The same formula gives the creep
+   without the flag, where integrators other than ``discrete`` first clamp :math:`\tau` to at least :math:`2h` unless
+   :ref:`refsafe<option-flag-refsafe>` is disabled. With the flag, :at:`solreffriction` and :at:`solimpfriction` set
+   nothing but :math:`\tau_{\text{creep}}`. By default the held velocity approaches :math:`v` with the time constant
+   :math:`\tau_{\text{creep}} + 1/b` (10.6 ms by default). With the flag set, the constraint damps with :math:`b = 1/h`,
+   where :math:`h` is the timestep, and its impedance is chosen to keep :math:`\tau_{\text{creep}}`, so the held
+   velocity approaches :math:`v` with the factor :math:`\tau_{\text{creep}} / (h + \tau_{\text{creep}})` per step. The
+   rows take this form under all integrators; under ``discrete`` they take no implicit factor, and, as for all
+   constraints, their diagonal is computed in the discrete metric. Refsafe does not apply to them, since implicit
+   damping is stable at any timestep; :math:`\tau` is used as given.
+
+   The constraint is quadratic over a range of forces :math:`1 / (b h)` times wider than by default (4.75 at 2 ms with
+   the default parameters, 5.75 under ``discrete``), which saves Newton and CG iterations on models with many
+   friction-loss joints: 25% to 30% at a 2 ms timestep on the Menagerie humanoids, more at smaller timesteps and less at
+   larger ones. The cost is that a held joint resists a sudden change of load less: it cancels a fraction
+   :math:`h / (h + \tau_{\text{creep}})` of the acceleration (0.65 at 2 ms with the default parameters) instead of
+   :math:`d_0` (0.9 by default). The creep under a steady load and the displacement after an impulse do not change;
+   reducing :math:`\tau_{\text{creep}}` makes held joints stiffer, at the cost of more iterations. With
+   :ref:`primalnoslip<option-flag-primalnoslip>`, held joints converge to zero velocity at the end of the step, and each
+   pass leaves a fraction :math:`\tau_{\text{creep}} / (h + \tau_{\text{creep}})` of the remaining slip of an uncoupled
+   row instead of :math:`1 - d_0`.
+
+   :ref:`Capstan friction<CCapstan>` and contact friction are not affected.
+
 .. _compiler:
 
 **compiler** |*|
@@ -2645,6 +2683,9 @@ rotations as unit quaternions.
 :at:`solreffriction`, :at:`solimpfriction`
    Constraint solver parameters for simulating dry friction.
    See also :ref:`Friction<CSolverFriction>`.
+   Under a load below :at:`frictionloss`, a joint held by friction creeps at a speed set by these parameters through the
+   creep time constant :math:`\tau_{\text{creep}}` (see :ref:`implicitfrictionloss<option-flag-implicitfrictionloss>`);
+   with that flag, :math:`\tau_{\text{creep}}` is the only quantity they set.
 
 .. _body-joint-stiffness:
 
@@ -5600,6 +5641,10 @@ example model <https://github.com/google-deepmind/mujoco/blob/main/test/engine/t
 :at:`solreffriction`, :at:`solimpfriction`
    Constraint solver parameters for simulating dry friction in the tendon.
    See also :ref:`Friction<CSolverFriction>`.
+   Under a load below :at:`frictionloss`, a tendon held by friction loss creeps at a speed set by these parameters
+   through the creep time constant :math:`\tau_{\text{creep}}` (see
+   :ref:`implicitfrictionloss<option-flag-implicitfrictionloss>`); with that flag, :math:`\tau_{\text{creep}}` is the
+   only quantity they set for friction loss. :ref:`Capstan friction<CCapstan>` uses them as without the flag.
 
 .. _tendon-spatial-margin:
 

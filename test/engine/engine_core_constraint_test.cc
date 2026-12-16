@@ -6607,5 +6607,150 @@ TEST_F(CoreConstraintTest, CapstanBlockSolverRegressions) {
   }
 }
 
+// implicitfrictionloss: frictionloss rows keep their creep time c = R/(diagApprox*B) and damp
+// implicitly (B = 1/h, R = c*diagApprox/h) under every integrator; without damping the
+// discrete metric leaves diagApprox unchanged
+TEST_F(CoreConstraintTest, ImplicitFrictionLossRows) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002">
+      <flag implicitfrictionloss="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="1 1 1"/>
+      <body pos="0 0 1">
+        <joint name="standard" type="slide" axis="1 0 0" frictionloss="1"/>
+        <geom size=".1" contype="0" conaffinity="0"/>
+      </body>
+      <body pos="0 0 1">
+        <joint name="fast" type="slide" axis="1 0 0" frictionloss="1"
+               solreffriction="0.002 1"/>
+        <geom size=".1" contype="0" conaffinity="0"/>
+      </body>
+      <body pos="0 0 1">
+        <joint name="direct" type="slide" axis="1 0 0" frictionloss="1"
+               solreffriction="-1000 -50"/>
+        <geom size=".1" contype="0" conaffinity="0"/>
+      </body>
+      <body pos="0 0 .099">
+        <freejoint/>
+        <geom type="box" size=".1 .1 .1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="tendon" frictionloss="1">
+        <joint joint="standard" coef="1"/>
+        <joint joint="fast" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+  mjtNum h = m->opt.timestep;
+
+  // creep time (1-d0)/d0 / B from the unclamped solref, default solimp (0.9, 0.95)
+  const mjtNum r0 = (1 - 0.9) / 0.9;
+  const mjtNum creep[3] = {r0 * 0.95 * 0.02 / 2, r0 * 0.95 * 0.002 / 2, r0 * 0.95 / 50};
+
+  // reference: contact rows with the flag disabled
+  std::vector<mjtNum> contact_R, contact_aref;
+  for (int i = 0; i < m->nv; i++) d->qvel[i] = 0.1 * (i + 1);
+  m->opt.enableflags &= ~mjENBL_IMPLICITFRICTIONLOSS;
+  mj_forward(m, d);
+  for (int i = 0; i < d->nefc; i++) {
+    if (d->efc_type[i] == mjCNSTR_CONTACT_PYRAMIDAL) {
+      contact_R.push_back(d->efc_R[i]);
+      contact_aref.push_back(d->efc_aref[i]);
+    }
+  }
+  ASSERT_FALSE(contact_R.empty());
+  m->opt.enableflags |= mjENBL_IMPLICITFRICTIONLOSS;
+
+  for (int integrator : {mjINT_EULER, mjINT_RK4, mjINT_IMPLICIT,
+                         mjINT_IMPLICITFAST, mjINT_DISCRETE}) {
+    m->opt.integrator = integrator;
+    mj_forward(m, d);
+    int nfriction = 0, ncontact = 0;
+    for (int i = 0; i < d->nefc; i++) {
+      if (d->efc_type[i] == mjCNSTR_FRICTION_DOF ||
+          d->efc_type[i] == mjCNSTR_FRICTION_TENDON) {
+        int id = d->efc_id[i];
+        bool tendon = d->efc_type[i] == mjCNSTR_FRICTION_TENDON;
+        mjtNum c = tendon ? creep[0] : creep[id];
+        mjtNum invweight = tendon ? m->tendon_invweight0[id] : m->dof_invweight0[id];
+        EXPECT_THAT(d->efc_R[i] / (c * invweight / h), MjNear(1, 1e-14, 4e-6))
+            << "integrator " << integrator << " row " << i;
+        EXPECT_THAT(d->efc_aref[i] / (-d->efc_vel[i] / h), MjNear(1, 1e-14, 1e-6))
+            << "integrator " << integrator << " row " << i;
+        EXPECT_EQ(d->efc_KBIP[4*i + 1], 1 / h);
+        nfriction++;
+      } else if (d->efc_type[i] == mjCNSTR_CONTACT_PYRAMIDAL) {
+        if (integrator == mjINT_EULER) {
+          EXPECT_EQ(d->efc_R[i], contact_R[ncontact]);
+          EXPECT_EQ(d->efc_aref[i], contact_aref[ncontact]);
+        }
+        ncontact++;
+      }
+    }
+    EXPECT_EQ(nfriction, 4);
+  }
+}
+
+// implicitfrictionloss: a held joint creeps at c*diagApprox*load, as with the flag disabled,
+// and reaches that velocity within one step
+TEST_F(CoreConstraintTest, ImplicitFrictionLossCreep) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option timestep="0.002" gravity="0 0 0"/>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0" frictionloss="1"/>
+        <geom size=".1" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  mjModel* m = model.get();
+  MjDataPtr data = MakeData(model);
+  mjData* d = data.get();
+  const mjtNum load = 0.5;
+  const mjtNum creep = (1 - 0.9) / 0.9 * 0.95 * 0.02 / 2;
+  const mjtNum expected = creep * m->dof_invweight0[0] * load;
+
+  for (bool enable : {false, true}) {
+    for (int integrator : {mjINT_EULER, mjINT_DISCRETE}) {
+      m->opt.integrator = integrator;
+      if (enable) {
+        m->opt.enableflags |= mjENBL_IMPLICITFRICTIONLOSS;
+      } else {
+        m->opt.enableflags &= ~mjENBL_IMPLICITFRICTIONLOSS;
+      }
+      mj_resetData(m, d);
+      d->qfrc_applied[0] = load;
+      mj_step(m, d);
+      mjtNum first = d->qvel[0];
+      for (int k = 0; k < 200; k++) {
+        mj_step(m, d);
+      }
+      EXPECT_THAT(d->qvel[0] / expected, MjNear(1, 1e-7, 3e-6))
+          << "enable " << enable << " integrator " << integrator;
+      if (enable) {
+        // one step from rest reaches h/(h + c) of the creep
+        mjtNum h = m->opt.timestep;
+        EXPECT_THAT(first / expected, MjNear(h / (h + creep), 1e-14, 2e-6))
+            << "integrator " << integrator;
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

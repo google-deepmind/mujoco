@@ -2674,17 +2674,18 @@ typedef enum mjtDisableBit {      // disable default feature bitflags
   mjNDISABLE          = 20        // number of disable flags
 } mjtDisableBit;
 typedef enum mjtEnableBit {       // enable optional feature bitflags
-  mjENBL_OVERRIDE     = 1<<0,     // override contact parameters
-  mjENBL_ENERGY       = 1<<1,     // energy computation
-  mjENBL_FWDINV       = 1<<2,     // compare forward and inverse dynamics
-  mjENBL_INVDISCRETE  = 1<<3,     // discrete-time inverse dynamics
-  mjENBL_SLEEP        = 1<<4,     // sleeping
-  mjENBL_DIAGEXACT    = 1<<5,     // exact diagonal of constraint inertia
-  mjENBL_IPC          = 1<<6,     // IPC flex contact mode of the discrete integrator
-  mjENBL_SPECULATIVE  = 1<<7,     // speculative contacts
-  mjENBL_PRIMALNOSLIP = 1<<8,     // primal NoSlip solver for Newton and CG
+  mjENBL_OVERRIDE             = 1<<0,    // override contact parameters
+  mjENBL_ENERGY               = 1<<1,    // energy computation
+  mjENBL_FWDINV               = 1<<2,    // compare forward and inverse dynamics
+  mjENBL_INVDISCRETE          = 1<<3,    // discrete-time inverse dynamics
+  mjENBL_SLEEP                = 1<<4,    // sleeping
+  mjENBL_DIAGEXACT            = 1<<5,    // exact diagonal of constraint inertia
+  mjENBL_IPC                  = 1<<6,    // IPC flex contact mode of the discrete integrator
+  mjENBL_SPECULATIVE          = 1<<7,    // speculative contacts
+  mjENBL_PRIMALNOSLIP         = 1<<8,    // primal NoSlip solver for Newton and CG
+  mjENBL_IMPLICITFRICTIONLOSS = 1<<9,    // frictionloss as an implicit damper with the same creep
 
-  mjNENABLE           = 9         // number of enable flags
+  mjNENABLE                   = 10       // number of enable flags
 } mjtEnableBit;
 typedef enum mjtJoint {           // type of degree of freedom
   mjJNT_FREE          = 0,        // global position and orientation (quat)       (7)
@@ -3781,7 +3782,8 @@ const char* mjENABLESTRING[mjNENABLE] = {
   "DiagExact",
   "IPC",
   "Speculative",
-  "PrimalNoSlip"
+  "PrimalNoSlip",
+  "ImplicitFrictionLoss"
 };
 const char* mjTIMERSTRING[mjNTIMER]= {
   "step",
