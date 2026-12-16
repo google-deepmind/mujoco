@@ -1077,8 +1077,20 @@ The basic usage form is
   actuators, but any combination of :ref:`user input<siInput>` arrays can be specified by passing an optional
   ``control_spec`` bitflag.
 
+The ``state`` output holds the :ref:`full physics state<siFullPhysics>` after each step by default. The optional
+``state_spec`` bitflag selects other :ref:`state<siStateComponents>` components instead, with
+``nstate_out = mj_stateSize(model, state_spec)``. Since states are recorded after each step, user inputs in
+``state_spec`` hold the values applied during that step. For example, if a :ref:`mjcb_control` callback modifies the
+given open-loop controls, the controls that were actually applied are recorded with
+
+.. code-block:: python
+
+   state_spec = mujoco.mjtState.mjSTATE_FULLPHYSICS | mujoco.mjtState.mjSTATE_CTRL
+   state, sensordata = rollout.rollout(model, data, initial_state, control, state_spec=state_spec)
+
 If a rollout diverges, the current state and sensor values are used to fill the remainder of the trajectory.
-Therefore, non-increasing time values can be used to detect diverged rollouts.
+Therefore, non-increasing time values can be used to detect diverged rollouts (if ``state_spec`` includes
+``mjSTATE_TIME``).
 
 The ``rollout`` function is designed to be computationally stateless, so all inputs of the stepping pipeline are set and
 any values already present in the given ``MjData`` instance will have no effect on the output.
