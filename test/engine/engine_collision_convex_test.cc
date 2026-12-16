@@ -148,6 +148,36 @@ TEST_F(MjcConvexTest, NegativeMarginCapsuleEllipsoid) {
   EXPECT_EQ(data->contact[0].efc_address, -1);
 }
 
+TEST_F(MjcConvexTest, NegativeMarginCylinderEllipsoid) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option ccd_iterations="128" ccd_tolerance="1e-10"/>
+    <worldbody>
+      <geom name="a" type="cylinder" size=".007 .008"/>
+      <body>
+        <freejoint/>
+        <geom name="b" type="ellipsoid" size=".006 .007 .008" mass="1"/>
+      </body>
+    </worldbody>
+    <contact>
+      <pair geom1="a" geom2="b" margin="-.004"/>
+    </contact>
+  </mujoco>)";
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+
+  // The cylinder and ellipsoid overlap by only 2 mm.
+  data->qpos[0] = 0.011;
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->ncon, 0);
+
+  data->qpos[0] = 0.0058;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_THAT(data->contact[0].dist, MjNear(-0.0072, 3e-10, 1e-7));
+}
+
 TEST_F(MjcConvexTest, CylinderBoxHorizontal) {
   static constexpr char xml[] = R"(
   <mujoco>

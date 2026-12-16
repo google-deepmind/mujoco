@@ -3108,8 +3108,6 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
   status->max_contacts = config->max_contacts < maxcon ? config->max_contacts : maxcon;
   status->dist_cutoff = config->dist_cutoff;
 
-  mjtNum deflate1 = 0, deflate2 = 0;
-
   // special handling for sphere, capsule, and margin (shrink to underlying geom)
   if (obj1->geom_type == mjGEOM_SPHERE || obj2->geom_type == mjGEOM_SPHERE ||
       obj1->geom_type == mjGEOM_CAPSULE || obj2->geom_type == mjGEOM_CAPSULE ||
@@ -3184,13 +3182,6 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
       return 0;
     }
 
-    // GJK support adds only positive margins. Apply negative offsets after EPA.
-    // Heightfield prisms first need projection onto their exterior faces.
-    if (obj1->geom_type != mjGEOM_HFIELD && obj2->geom_type != mjGEOM_HFIELD) {
-      deflate1 = hasShapeMargin(obj1) && margin1 < 0 ? margin1/2 : 0;
-      deflate2 = hasShapeMargin(obj2) && margin2 < 0 ? margin2/2 : 0;
-    }
-
     // deep penetration, reset initial conditions and rerun GJK + EPA
     status->gjk_iterations = 0;
     obj1->center(status->x1, obj1);
@@ -3226,7 +3217,11 @@ mjtNum mjc_ccd(const mjCCDConfig* config, mjCCDStatus* status, mjCCDObj* obj1, m
     // simplex not on boundary (objects are penetrating)
     if (!ret) {
       Face* face = epa(status, &pt, obj1, obj2);
-      if (face && (deflate1 || deflate2)) {
+      // GJK support adds only positive margins. Heightfield prisms require projection first.
+      if (face && (obj1->margin < 0 || obj2->margin < 0) &&
+          obj1->geom_type != mjGEOM_HFIELD && obj2->geom_type != mjGEOM_HFIELD) {
+        mjtNum deflate1 = hasShapeMargin(obj1) && obj1->margin < 0 ? obj1->margin/2 : 0;
+        mjtNum deflate2 = hasShapeMargin(obj2) && obj2->margin < 0 ? obj2->margin/2 : 0;
         inflate(status->nx, status->x1, status->x2, status->dist,
                 deflate1, deflate2, status->normal);
       }
