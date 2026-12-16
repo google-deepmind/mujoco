@@ -37,8 +37,6 @@ if(UNIX AND NOT APPLE)
   endforeach()
 endif()
 set(USD_DECODER_SRCS
-    newton_tokens.cc
-    newton_tokens.h
     usd_decoder.cc
     kinematic_tree.cc
     kinematic_tree.h
@@ -49,6 +47,7 @@ set(USD_DECODER_SRCS
 add_library(usd_decoder_plugin SHARED ${USD_DECODER_SRCS})
 target_include_directories(usd_decoder_plugin PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/../..
+  ${NEWTON_USD_SCHEMAS_INCLUDE_DIR}
 )
 if(APPLE)
   set_target_properties(usd_decoder_plugin PROPERTIES

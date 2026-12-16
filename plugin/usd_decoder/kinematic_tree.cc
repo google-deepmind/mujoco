@@ -13,7 +13,8 @@
 // limitations under the License.
 
 #include "kinematic_tree.h"
-#include "newton_tokens.h"
+#include "newton_usd_schemas/mimicAPI.h"
+#include "newton_usd_schemas/siteAPI.h"
 
 #include <map>
 #include <memory>
@@ -38,8 +39,6 @@
 #include <pxr/usd/usdPhysics/joint.h>
 #include <pxr/usd/usdPhysics/rigidBodyAPI.h>
 #include <pxr/usd/usdPhysics/scene.h>
-
-using mujoco::NewtonTokens;
 
 bool GetJointBodies(const pxr::UsdPhysicsJoint& joint, pxr::SdfPath* from,
                     pxr::SdfPath* to) {
@@ -146,7 +145,7 @@ ExtractedPrims ExtractPrims(pxr::UsdStageRefPtr stage) {
       root->physics_scene = prim_path;
     }
 
-    if (prim.HasAPI(NewtonTokens->NewtonSiteAPI) ||
+    if (prim.HasAPI<pxr::NewtonPhysicsSiteAPI>() ||
         prim.HasAPI<pxr::MjcPhysicsSiteAPI>()) {
       current_node->sites.push_back(prim_path);
       // Sites should not have children.
@@ -261,7 +260,7 @@ std::unique_ptr<Node> BuildKinematicTree(const pxr::UsdStageRefPtr stage) {
     // If the joint has NewtonMimicAPI or MjcPhysicsEqualityJointAPI, also add
     // it to constraints so that ParseConstraint is called to create the
     // equality constraint.
-    if (joint.GetPrim().HasAPI(NewtonTokens->NewtonMimicAPI) ||
+    if (joint.GetPrim().HasAPI<pxr::NewtonPhysicsMimicAPI>() ||
         joint.GetPrim().HasAPI<pxr::MjcPhysicsEqualityJointAPI>()) {
       extraction.nodes[to_idx]->constraints.push_back(joint.GetPath());
     }
