@@ -63,20 +63,55 @@ Significant new features
   - **Interpolated 2D and 3D flexes** (:commit:`48eb5640`): ``dof="trilinear"`` (volume and shell) and
     ``dof="quadratic"`` (volume) flexes now support intersection-free IPC contact and lagged Coulomb friction for
     concave geometries without convex decomposition or SDFs (lattice nodes may ride static or slide-only articulated
-    bodies).
+    bodies; e.g., ``model/flex/osfp.xml``, ``usbc.xml``, ``rj45.xml``, below).
   - **1D rods and cables** (:commit:`2348b17f`): Positive-radius circular 1D flexes now support intersection-free IPC
     contact (self, 1D--1D, 1D--2D cloth, and static geoms), coupling sliding friction into 1D DER rod twist DOFs
     (``model/flex/knot.xml``).
+
+  .. image:: https://www.gstatic.com/mujoco/model/flex/tape_lift.webp
+     :align: right
+     :width: 33%
+     :target: https://github.com/google-deepmind/mujoco/blob/main/model/flex/tape_lift.xml
+
   - **Adhesive contact** (:commit:`20a2a58c`): Added :ref:`adhesion<flex-contact-adhesion>` (``mjModel.flex_adhesion``,
     peak stress in :math:`\text{N/m}^2`) and :ref:`adhesionside<flex-contact-adhesionside>` (``both``, ``pos``, ``neg``;
     ``mjModel.flex_adhesionside``), reusing :ref:`gap<flex-contact-gap>` as detachment range. Supports flex--static-geom
     and flex--flex adhesion with area-weighted fracture energy, shear cohesion, multiplier-gated latching in
     ``mjData.flexvert_lambda``, and mixing with :ref:`geom/adhesion<body-geom-adhesion>`
-    (``model/flex/tape_peel.xml``, ``model/flex/tape_lift.xml``).
+    (``model/flex/tape_peel.xml``, ``model/flex/tape_lift.xml``, right).
   - **Static SDF geoms:** Static mesh-octree and analytic plugin :ref:`SDF<body-geom-type>` geoms now participate in
     vertex-level IPC contact for ``dim >= 2`` flexes, enabling penetration-free contact with smooth curved and concave
     obstacles (``model/flex/bowl_sdf.xml``; sharp ridges narrower than the flex mesh spacing still require mesh
     refinement or ``rigid="true"`` flexes).
+
+  .. container:: custom-clear
+
+     .. raw:: html
+
+        <div style="clear: both;"></div>
+
+  .. grid:: 1 3 3 3
+     :gutter: 2
+     :padding: 0
+     :margin: 2 0 0 0
+
+     .. grid-item::
+
+        .. image:: https://www.gstatic.com/mujoco/model/flex/osfp.webp
+           :width: 100%
+           :target: https://github.com/google-deepmind/mujoco/blob/main/model/flex/osfp.xml
+
+     .. grid-item::
+
+        .. image:: https://www.gstatic.com/mujoco/model/flex/usbc.webp
+           :width: 100%
+           :target: https://github.com/google-deepmind/mujoco/blob/main/model/flex/usbc.xml
+
+     .. grid-item::
+
+        .. image:: https://www.gstatic.com/mujoco/model/flex/rj45.webp
+           :width: 100%
+           :target: https://github.com/google-deepmind/mujoco/blob/main/model/flex/rj45.xml
 
 Performance
 ^^^^^^^^^^^
