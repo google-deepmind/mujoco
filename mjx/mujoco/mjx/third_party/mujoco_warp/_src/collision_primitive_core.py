@@ -1918,6 +1918,39 @@ def box_triangle_edge_pair(
 
 
 @wp.func
+def _clip_plane_slack(
+  # In:
+  nin: int,
+  poly: mat83,
+  normal: wp.vec3,
+  point: wp.vec3,
+  slack: float,
+) -> Tuple[int, mat83]:
+  """Clips a convex polygon against the half-space dot(normal, v - point) <= slack."""
+  d = vec8()
+  for k in range(nin):
+    d[k] = wp.dot(normal, poly[k] - point) - slack
+
+  out = mat83()
+  nout = int(0)
+  for k in range(nin):
+    k1 = wp.where(k + 1 == nin, 0, k + 1)
+    dp = d[k]
+    dq = d[k1]
+
+    # emit the vertex if inside
+    if dp <= 0.0 and nout < _BOXBOX_MAXVERT:
+      out[nout] = poly[k]
+      nout += 1
+
+    # emit the intersection if the edge strictly crosses the plane
+    if ((dp < 0.0 and dq > 0.0) or (dp > 0.0 and dq < 0.0)) and nout < _BOXBOX_MAXVERT:
+      out[nout] = poly[k] + (poly[k1] - poly[k]) * (dp / (dp - dq))
+      nout += 1
+  return nout, out
+
+
+@wp.func
 def _box_triangle_clip(
   # In:
   nin: int,
@@ -1937,27 +1970,7 @@ def _box_triangle_clip(
     - Number of output vertices.
     - Output polygon vertices (one per row).
   """
-  d = vec8()
-  for k in range(nin):
-    d[k] = wp.dot(normal, poly[k] - point)
-
-  out = mat83()
-  nout = int(0)
-  for k in range(nin):
-    k1 = wp.where(k + 1 == nin, 0, k + 1)
-    dp = d[k]
-    dq = d[k1]
-
-    # emit the vertex if inside
-    if dp <= 0.0 and nout < _BOXBOX_MAXVERT:
-      out[nout] = poly[k]
-      nout += 1
-
-    # emit the intersection if the edge strictly crosses the plane
-    if ((dp < 0.0 and dq > 0.0) or (dp > 0.0 and dq < 0.0)) and nout < _BOXBOX_MAXVERT:
-      out[nout] = poly[k] + (poly[k1] - poly[k]) * (dp / (dp - dq))
-      nout += 1
-  return nout, out
+  return _clip_plane_slack(nin, poly, normal, point, 0.0)
 
 
 @wp.func
@@ -3476,3 +3489,756 @@ def box_tetrahedron(
     ploc = pb + best_nrm * (0.5 * dist)
 
   return True, dist, box_pos + box_rot @ ploc, box_rot @ best_nrm
+
+
+@wp.func
+def _tri_less(
+  # In:
+  a0: wp.vec3,
+  a1: wp.vec3,
+  a2: wp.vec3,
+  r1: float,
+  b0: wp.vec3,
+  b1: wp.vec3,
+  b2: wp.vec3,
+  r2: float,
+) -> bool:
+  """Lexicographic ordering of (triangle, radius) for bit-exact symmetry under swap."""
+  for j in range(3):
+    if a0[j] != b0[j]:
+      return a0[j] < b0[j]
+  for j in range(3):
+    if a1[j] != b1[j]:
+      return a1[j] < b1[j]
+  for j in range(3):
+    if a2[j] != b2[j]:
+      return a2[j] < b2[j]
+  return r1 < r2
+
+
+_TRITRI_CROSS_EPS = 1e-12  # sin^2 floor for edge-edge cross axes in float32
+
+
+@wp.func
+def _clip_seg_tri_prism(
+  # In:
+  u: wp.vec3,
+  v: wp.vec3,
+  tv: wp.mat33,
+  te: wp.mat33,
+  nunit: wp.vec3,
+  touch: float,
+) -> Tuple[bool, wp.vec3]:
+  """Clips segment (u, v) against the 3 outward edge planes of triangle tv."""
+  direction = v - u
+  dir2 = wp.dot(direction, direction)
+  t0 = float(0.0)
+  t1 = float(1.0)
+  for k in range(3):
+    if t0 > t1:
+      break
+    en = wp.cross(te[k], nunit)
+    en2 = wp.dot(en, en)
+    num = touch * wp.sqrt(en2) - wp.dot(en, u - tv[k])
+    den = wp.dot(en, direction)
+    if den * den <= _BOXBOX_PAREPS * en2 * dir2:
+      if num < 0.0:
+        return False, wp.vec3(0.0)
+    elif den > 0.0:
+      t1 = wp.min(t1, num / den)
+    else:
+      t0 = wp.max(t0, num / den)
+  if t0 > t1:
+    return False, wp.vec3(0.0)
+  return True, u + 0.5 * (t0 + t1) * direction
+
+
+@wp.func
+def _clip_tri_tri_prism(
+  # In:
+  sv: wp.mat33,
+  tv: wp.mat33,
+  te: wp.mat33,
+  nunit: wp.vec3,
+  touch: float,
+  scale: float,
+) -> Tuple[bool, wp.vec3]:
+  """Clips triangle sv against tv's edge planes; returns area-weighted centroid."""
+  poly = mat83()
+  poly[0] = sv[0]
+  poly[1] = sv[1]
+  poly[2] = sv[2]
+  npoly = int(3)
+  for k in range(3):
+    if npoly <= 0:
+      break
+    en = wp.cross(te[k], nunit)
+    en_len = wp.sqrt(wp.dot(en, en))
+    npoly, poly = _clip_plane_slack(npoly, poly, en, tv[k], touch * en_len)
+  if npoly <= 0:
+    return False, wp.vec3(0.0)
+  if npoly == 1:
+    return True, poly[0]
+  if npoly == 2:
+    return True, 0.5 * (poly[0] + poly[1])
+
+  ref = wp.vec3(0.0)
+  for i in range(npoly):
+    ref = ref + poly[i]
+  ref = ref / float(npoly)
+
+  area_sum = float(0.0)
+  cen = wp.vec3(0.0)
+  for i in range(npoly):
+    i1 = wp.where(i + 1 == npoly, 0, i + 1)
+    pi = poly[i]
+    pj = poly[i1]
+    w = wp.abs(wp.dot(wp.cross(pi - ref, pj - ref), nunit))
+    area_sum += w
+    cen = cen + w * (ref + pi + pj)
+  if area_sum > 16.0 * scale * touch:
+    return True, cen / (3.0 * area_sum)
+
+  # degenerate zero-area overlap: midpoint of farthest pair of clipped vertices
+  best_d2 = float(-1.0)
+  ia = int(0)
+  ib = int(0)
+  for i in range(npoly):
+    for j in range(i + 1, npoly):
+      dif = poly[j] - poly[i]
+      d2 = wp.dot(dif, dif)
+      if d2 > best_d2:
+        best_d2 = d2
+        ia = i
+        ib = j
+  return True, 0.5 * (poly[ia] + poly[ib])
+
+
+@wp.func
+def _face_support_witness(
+  # In:
+  nrm: wp.vec3,
+  want_max: bool,
+  iv: wp.mat33,
+  rv: wp.mat33,
+  re: wp.mat33,
+  rnunit: wp.vec3,
+  touch: float,
+  scale: float,
+) -> Tuple[int, wp.vec3]:
+  """Finds supporting vertices of iv along nrm and clips onto rv.
+
+  Returns (status, witness) where status is 1 if overlapping, 0 if outside, -1 if non-finite.
+  """
+  d = wp.vec3(wp.dot(iv[0], nrm), wp.dot(iv[1], nrm), wp.dot(iv[2], nrm))
+  tie = wp.vec3i(0, 0, 0)
+  ntie = int(0)
+  if want_max:
+    dmax = wp.max(d[0], wp.max(d[1], d[2]))
+    for i in range(3):
+      if d[i] >= dmax - touch:
+        tie[ntie] = i
+        ntie += 1
+  else:
+    dmin = wp.min(d[0], wp.min(d[1], d[2]))
+    for i in range(3):
+      if d[i] <= dmin + touch:
+        tie[ntie] = i
+        ntie += 1
+  if ntie == 0:
+    return -1, wp.vec3(0.0)
+  if ntie == 1:
+    v0 = iv[tie[0]]
+    touch2 = touch * touch
+    for k in range(3):
+      en = wp.cross(re[k], rnunit)
+      val = wp.dot(en, v0 - rv[k])
+      if val > 0.0 and val * val > touch2 * wp.dot(en, en):
+        return 0, wp.vec3(0.0)
+    return 1, v0
+  if ntie == 2:
+    ok, wit = _clip_seg_tri_prism(iv[tie[0]], iv[tie[1]], rv, re, rnunit, touch)
+    return wp.where(ok, 1, 0), wit
+  ok, wit = _clip_tri_tri_prism(iv, rv, re, rnunit, touch, scale)
+  return wp.where(ok, 1, 0), wit
+
+
+@wp.func
+def _seg_seg_closest(
+  # In:
+  pa: wp.vec3,
+  ea: wp.vec3,
+  a: float,
+  qc: wp.vec3,
+  ec: wp.vec3,
+  c: float,
+) -> Tuple[wp.vec3, wp.vec3]:
+  """Closest points on segments (pa, pa + ea) and (qc, qc + ec) via Lagrange + Binet-Cauchy."""
+  w0 = pa - qc
+  cr = wp.cross(ea, ec)
+  det = wp.dot(cr, cr)
+  b = wp.dot(ea, ec)
+  dd = wp.dot(ea, w0)
+  ee = wp.dot(ec, w0)
+  s = float(0.0)
+  t = float(0.0)
+  if det > _TRITRI_CROSS_EPS * a * c:
+    s = wp.clamp(wp.dot(cr, wp.cross(ec, w0)) / det, 0.0, 1.0)
+    t_unc = (b * s + ee) / c
+    if t_unc < 0.0:
+      t = 0.0
+      s = wp.clamp(-dd / a, 0.0, 1.0)
+    elif t_unc > 1.0:
+      t = 1.0
+      s = wp.clamp((b - dd) / a, 0.0, 1.0)
+    else:
+      t = t_unc
+  else:
+    s0 = -dd / a
+    s1 = (b - dd) / a
+    slo = wp.max(0.0, wp.min(s0, s1))
+    shi = wp.min(1.0, wp.max(s0, s1))
+    if slo <= shi:
+      s = 0.5 * (slo + shi)
+    else:
+      s = 0.0 if (s0 < 0.0 and s1 < 0.0) else 1.0
+    t = wp.clamp((b * s + ee) / c, 0.0, 1.0)
+  return pa + s * ea, qc + t * ec
+
+
+@wp.func
+def _tri_closest_with_normal(
+  # In:
+  x: wp.vec3,
+  v: wp.mat33,
+  e: wp.mat33,
+  e2: wp.vec3,
+  nu: wp.vec3,
+  h: float,
+) -> wp.vec3:
+  """Closest point on triangle v to x using validated unit normal nu and plane height h."""
+  xp = x - h * nu
+  inside = bool(True)
+  best_d2 = float(0.0)
+  best_pt = xp
+  for k in range(3):
+    en = wp.cross(e[k], nu)
+    rel = xp - v[k]
+    if wp.dot(en, rel) > 0.0:
+      s = wp.clamp(wp.dot(e[k], rel) / e2[k], 0.0, 1.0)
+      cand = v[k] + s * e[k]
+      dif = xp - cand
+      d2 = wp.dot(dif, dif)
+      if inside or d2 < best_d2:
+        best_d2 = d2
+        best_pt = cand
+        inside = False
+  return best_pt
+
+
+@wp.func
+def _tri_tri_closest_pair(
+  # In:
+  p: wp.mat33,
+  e1: wp.mat33,
+  e1_2: wp.vec3,
+  d_n1: wp.vec3,
+  n1_2: float,
+  n1u: wp.vec3,
+  inv_n1: float,
+  q: wp.mat33,
+  e2: wp.mat33,
+  e2_2: wp.vec3,
+  g_n2: wp.vec3,
+  n2_2: float,
+  n2u: wp.vec3,
+  inv_n2: float,
+  use_bound: bool,
+  max_d2: float,
+) -> Tuple[bool, float, wp.vec3, wp.vec3]:
+  """Exact closest point pair (p1 in T1, p2 in T2) via 6 VF + 9 interior EE tests."""
+  best_d2 = max_d2
+  have_cand = bool(False)
+  p1_best = wp.vec3(0.0)
+  p2_best = wp.vec3(0.0)
+
+  for j in range(3):
+    if (use_bound or have_cand) and d_n1[j] * d_n1[j] >= best_d2 * n1_2:
+      continue
+    pt = _tri_closest_with_normal(q[j], p, e1, e1_2, n1u, d_n1[j] * inv_n1)
+    dif = q[j] - pt
+    d2 = wp.dot(dif, dif)
+    if (not use_bound and not have_cand) or d2 < best_d2:
+      best_d2 = d2
+      p1_best = pt
+      p2_best = q[j]
+      have_cand = True
+
+  for i in range(3):
+    if (use_bound or have_cand) and g_n2[i] * g_n2[i] >= best_d2 * n2_2:
+      continue
+    qt = _tri_closest_with_normal(p[i], q, e2, e2_2, n2u, g_n2[i] * inv_n2)
+    dif = qt - p[i]
+    d2 = wp.dot(dif, dif)
+    if (not use_bound and not have_cand) or d2 < best_d2:
+      best_d2 = d2
+      p1_best = p[i]
+      p2_best = qt
+      have_cand = True
+
+  for i in range(3):
+    a = e1_2[i]
+    for j in range(3):
+      c = e2_2[j]
+      cr = wp.cross(e1[i], e2[j])
+      det = wp.dot(cr, cr)
+      if det <= _TRITRI_CROSS_EPS * a * c:
+        continue
+      w0 = p[i] - q[j]
+      snum = wp.dot(cr, wp.cross(e2[j], w0))
+      if snum > 0.0 and snum < det:
+        s = snum / det
+        b = wp.dot(e1[i], e2[j])
+        ee = wp.dot(e2[j], w0)
+        t = (b * s + ee) / c
+        if t > 0.0 and t < 1.0:
+          pt = p[i] + s * e1[i]
+          qt = q[j] + t * e2[j]
+          dif = qt - pt
+          d2 = wp.dot(dif, dif)
+          if (not use_bound and not have_cand) or d2 < best_d2:
+            best_d2 = d2
+            p1_best = pt
+            p2_best = qt
+            have_cand = True
+
+  return have_cand, best_d2, p1_best, p2_best
+
+
+@wp.func
+def triangle_triangle(
+  # In:
+  a0_in: wp.vec3,
+  a1_in: wp.vec3,
+  a2_in: wp.vec3,
+  r1_in: float,
+  b0_in: wp.vec3,
+  b1_in: wp.vec3,
+  b2_in: wp.vec3,
+  r2_in: float,
+  margin_in: float,
+) -> Tuple[bool, float, wp.vec3, wp.vec3]:
+  """Exact analytic triangle-triangle narrowphase with radii (port of triangleTriangle).
+
+  Returns (handled, dist, pos, normal). handled=False requests CCD fallback for
+  degenerate triangles; handled=True with dist >= margin means no contact.
+  """
+  if not (r1_in >= 0.0 and r2_in >= 0.0 and wp.isfinite(r1_in) and wp.isfinite(r2_in) and wp.isfinite(margin_in)):
+    return False, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  swapped = _tri_less(b0_in, b1_in, b2_in, r2_in, a0_in, a1_in, a2_in, r1_in)
+  a0 = b0_in if swapped else a0_in
+  a1 = b1_in if swapped else a1_in
+  a2 = b2_in if swapped else a2_in
+  r1 = r2_in if swapped else r1_in
+  b0 = a0_in if swapped else b0_in
+  b1 = a1_in if swapped else b1_in
+  b2 = a2_in if swapped else b2_in
+  r2 = r1_in if swapped else r2_in
+  margin = margin_in
+
+  rsum = r1 + r2
+  pad = rsum + margin
+
+  # shift origin to a0 for translation invariance
+  p = wp.mat33()
+  p[0] = wp.vec3(0.0)
+  p[1] = a1 - a0
+  p[2] = a2 - a0
+  q = wp.mat33()
+  q[0] = b0 - a0
+  q[1] = b1 - a0
+  q[2] = b2 - a0
+
+  # coordinate scale and exact power-of-2 rescaling outside [1e-2, 1e2] to prevent O(L^6)
+  # underflow/overflow (including subnormal/FTZ loss on touch2 * ax2) in float32
+  scale = wp.max(pad, 0.0)
+  for i in range(1, 3):
+    for j in range(3):
+      v = wp.abs(p[i, j])
+      if not wp.isfinite(v):
+        return False, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+      scale = wp.max(scale, v)
+  for i in range(3):
+    for j in range(3):
+      v = wp.abs(q[i, j])
+      if not wp.isfinite(v):
+        return False, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+      scale = wp.max(scale, v)
+  if not (scale > 0.0 and wp.isfinite(scale)):
+    return False, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  s_back = float(1.0)
+  if scale > 1e2 or scale < 1e-2:
+    exp = wp.clamp(wp.floor(wp.log2(scale)), -120.0, 120.0)
+    inv_s = wp.pow(2.0, -exp)
+    s_back = wp.pow(2.0, exp)
+    p[1] = p[1] * inv_s
+    p[2] = p[2] * inv_s
+    q[0] = q[0] * inv_s
+    q[1] = q[1] * inv_s
+    q[2] = q[2] * inv_s
+    r1 = r1 * inv_s
+    r2 = r2 * inv_s
+    margin = margin * inv_s
+    rsum = r1 + r2
+    pad = rsum + margin
+    scale = scale * inv_s
+  pad2 = pad * pad if pad > 0.0 else 0.0
+
+  # fast centroid-difference separating axis (zero sqrt)
+  cd = q[0] + q[1] + q[2] - p[1] - p[2]
+  cd2 = wp.dot(cd, cd)
+  if cd2 > 0.0:
+    p1_max = wp.max(0.0, wp.max(wp.dot(p[1], cd), wp.dot(p[2], cd)))
+    p2_min = wp.min(wp.dot(q[0], cd), wp.min(wp.dot(q[1], cd), wp.dot(q[2], cd)))
+    g_cd = p2_min - p1_max
+    if g_cd > 0.0 and g_cd * g_cd >= pad2 * cd2:
+      return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  e1 = wp.mat33()
+  e2 = wp.mat33()
+  e1_2 = wp.vec3(0.0)
+  e2_2 = wp.vec3(0.0)
+  for i in range(3):
+    i1 = (i + 1) % 3
+    e1i = p[i1] - p[i]
+    e2i = q[i1] - q[i]
+    e1[i] = e1i
+    e2[i] = e2i
+    e1_2[i] = wp.dot(e1i, e1i)
+    e2_2[i] = wp.dot(e2i, e2i)
+
+  # face normals from the two edges excluding the longest edge, checked against lmax^2
+  if e1_2[0] >= e1_2[1] and e1_2[0] >= e1_2[2]:
+    n1 = wp.cross(e1[1], e1[2])
+    l1_max2 = e1_2[0]
+  elif e1_2[1] >= e1_2[2]:
+    n1 = wp.cross(e1[2], e1[0])
+    l1_max2 = e1_2[1]
+  else:
+    n1 = wp.cross(e1[0], e1[1])
+    l1_max2 = e1_2[2]
+  n1_2 = wp.dot(n1, n1)
+  if not (n1_2 > _BOXBOX_PAREPS * l1_max2 * l1_max2):
+    return False, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  if e2_2[0] >= e2_2[1] and e2_2[0] >= e2_2[2]:
+    n2 = wp.cross(e2[1], e2[2])
+    l2_max2 = e2_2[0]
+  elif e2_2[1] >= e2_2[2]:
+    n2 = wp.cross(e2[2], e2[0])
+    l2_max2 = e2_2[1]
+  else:
+    n2 = wp.cross(e2[0], e2[1])
+    l2_max2 = e2_2[2]
+  n2_2 = wp.dot(n2, n2)
+  if not (n2_2 > _BOXBOX_PAREPS * l2_max2 * l2_max2):
+    return False, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  # fast plane reject along +-n1 (zero sqrt on miss)
+  d_n1 = wp.vec3(wp.dot(q[0], n1), wp.dot(q[1], n1), wp.dot(q[2], n1))
+  d1_min = wp.min(d_n1[0], wp.min(d_n1[1], d_n1[2]))
+  d1_max = wp.max(d_n1[0], wp.max(d_n1[1], d_n1[2]))
+  if d1_min > 0.0 and d1_min * d1_min >= pad2 * n1_2:
+    return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+  if d1_max < 0.0 and d1_max * d1_max >= pad2 * n1_2:
+    return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  # fast plane reject along +-n2 (zero sqrt on miss)
+  c2_raw = wp.dot(q[0], n2)
+  g_n2 = wp.vec3(-c2_raw, wp.dot(p[1], n2) - c2_raw, wp.dot(p[2], n2) - c2_raw)
+  g2_min = wp.min(g_n2[0], wp.min(g_n2[1], g_n2[2]))
+  g2_max = wp.max(g_n2[0], wp.max(g_n2[1], g_n2[2]))
+  if g2_max < 0.0 and g2_max * g2_max >= pad2 * n2_2:
+    return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+  if g2_min > 0.0 and g2_min * g2_min >= pad2 * n2_2:
+    return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  touch = _BOXBOX_SEPEPS * scale
+  touch2 = touch * touch
+
+  inv_n1 = 1.0 / wp.sqrt(n1_2)
+  inv_n2 = 1.0 / wp.sqrt(n2_2)
+  n1u = n1 * inv_n1
+  n2u = n2 * inv_n2
+
+  best_gap = d1_min * inv_n1
+  best_nrm = n1u
+  best_kind = int(0)
+  best_p1 = wp.vec3(0.0)
+  best_p2 = wp.vec3(0.0)
+
+  gap_n1neg = -d1_max * inv_n1
+  if gap_n1neg > best_gap:
+    best_gap = gap_n1neg
+    best_nrm = -n1u
+  gap_n2pos = -g2_max * inv_n2
+  if gap_n2pos > best_gap:
+    best_gap = gap_n2pos
+    best_nrm = n2u
+    best_kind = 1
+  gap_n2neg = g2_min * inv_n2
+  if gap_n2neg > best_gap:
+    best_gap = gap_n2neg
+    best_nrm = -n2u
+    best_kind = 1
+  if best_gap >= pad:
+    return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  best_face_gap = best_gap
+  ee_gap = best_face_gap - touch
+  ee_nrm = wp.vec3(0.0)
+  ee_p1 = wp.vec3(0.0)
+  ee_p2 = wp.vec3(0.0)
+  have_ee = bool(False)
+  separated = best_gap > touch
+  sep_gap = best_gap
+  sep_nrm = best_nrm
+
+  # fast face-overlap certificate when separated along +-n1 or +-n2
+  if separated:
+    if best_kind == 0:
+      ov, wit = _face_support_witness(best_nrm, False, q, p, e1, n1u, touch, scale)
+    else:
+      ov, wit = _face_support_witness(best_nrm, True, p, q, e2, n2u, touch, scale)
+    if ov > 0:
+      if best_kind == 0:
+        p2_cert = wit
+        h = wp.dot(p2_cert, best_nrm)
+        p1_cert = p2_cert - h * best_nrm
+      else:
+        p1_cert = wit
+        h = wp.dot(q[0], best_nrm) - wp.dot(p1_cert, best_nrm)
+        p2_cert = p1_cert + h * best_nrm
+      dist = h - rsum
+      if dist >= margin:
+        return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+      pos = a0 + 0.5 * s_back * (p1_cert + p2_cert + (r1 - r2) * best_nrm)
+      return True, dist * s_back, pos, -best_nrm if swapped else best_nrm
+
+  # coplanar / nearly-coplanar separation test along 6 in-plane edge normals (zero sqrt)
+  if not separated:
+    for k in range(3):
+      if separated:
+        break
+      en = wp.cross(e1[k], n1u)
+      pmax = wp.dot(en, p[k])
+      qmin = wp.min(wp.dot(en, q[0]), wp.min(wp.dot(en, q[1]), wp.dot(en, q[2])))
+      g_raw = qmin - pmax
+      if g_raw > 0.0:
+        if g_raw * g_raw >= pad2 * e1_2[k]:
+          return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+        if g_raw * g_raw > touch2 * e1_2[k]:
+          inv_e = 1.0 / wp.sqrt(e1_2[k])
+          separated = True
+          sep_gap = g_raw * inv_e
+          sep_nrm = en * inv_e
+    for k in range(3):
+      if separated:
+        break
+      en = wp.cross(e2[k], n2u)
+      qmax = wp.dot(en, q[k])
+      pmin = wp.min(wp.dot(en, p[0]), wp.min(wp.dot(en, p[1]), wp.dot(en, p[2])))
+      g_raw = pmin - qmax
+      if g_raw > 0.0:
+        if g_raw * g_raw >= pad2 * e2_2[k]:
+          return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+        if g_raw * g_raw > touch2 * e2_2[k]:
+          inv_e = 1.0 / wp.sqrt(e2_2[k])
+          separated = True
+          sep_gap = g_raw * inv_e
+          sep_nrm = -en * inv_e
+
+  # 9 edge-cross SAT axes (e1[i] x e2[j]); project all 3 vertices of both triangles
+  face_bias = best_face_gap + _BOXBOX_EDGEBIAS * wp.max(-best_face_gap, 0.0) + touch
+  for i in range(3):
+    i1 = (i + 1) % 3
+    iopp = (i + 2) % 3
+    for j in range(3):
+      j1 = (j + 1) % 3
+      jopp = (j + 2) % 3
+      ax = wp.cross(e1[i], e2[j])
+      ax2 = wp.dot(ax, ax)
+      if ax2 <= _TRITRI_CROSS_EPS * e1_2[i] * e2_2[j]:
+        if not separated and e1_2[i] > 0.0:
+          diff = q[j] - p[i]
+          off = diff - (wp.dot(diff, e1[i]) / e1_2[i]) * e1[i]
+          off2 = wp.dot(off, off)
+          if off2 > touch2:
+            a1_0 = wp.dot(off, p[i])
+            a1_1 = wp.dot(off, p[i1])
+            a1_o = wp.dot(off, p[iopp])
+            a2_0 = wp.dot(off, q[j])
+            a2_1 = wp.dot(off, q[j1])
+            a2_o = wp.dot(off, q[jopp])
+            p1_min = wp.min(a1_o, wp.min(a1_0, a1_1))
+            p1_max = wp.max(a1_o, wp.max(a1_0, a1_1))
+            p2_min = wp.min(a2_o, wp.min(a2_0, a2_1))
+            p2_max = wp.max(a2_o, wp.max(a2_0, a2_1))
+            gpos_o = p2_min - p1_max
+            gneg_o = p1_min - p2_max
+            g_raw = wp.max(gpos_o, gneg_o)
+            if g_raw > 0.0:
+              if g_raw * g_raw >= pad2 * off2:
+                return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+              if g_raw * g_raw > touch2 * off2:
+                inv_o = 1.0 / wp.sqrt(off2)
+                separated = True
+                sep_gap = g_raw * inv_o
+                sep_nrm = (off if gpos_o >= gneg_o else -off) * inv_o
+        continue
+
+      a0_p = wp.dot(ax, p[i])
+      a1_p = wp.dot(ax, p[i1])
+      ao_p = wp.dot(ax, p[iopp])
+      b0_p = wp.dot(ax, q[j])
+      b1_p = wp.dot(ax, q[j1])
+      bo_p = wp.dot(ax, q[jopp])
+      ae_min = wp.min(a0_p, a1_p)
+      ae_max = wp.max(a0_p, a1_p)
+      be_min = wp.min(b0_p, b1_p)
+      be_max = wp.max(b0_p, b1_p)
+      p1_min = wp.min(ao_p, ae_min)
+      p1_max = wp.max(ao_p, ae_max)
+      p2_min = wp.min(bo_p, be_min)
+      p2_max = wp.max(bo_p, be_max)
+      gpos_raw = p2_min - p1_max
+      gneg_raw = p1_min - p2_max
+      gmax_raw = wp.max(gpos_raw, gneg_raw)
+
+      if gmax_raw > 0.0:
+        if gmax_raw * gmax_raw >= pad2 * ax2:
+          return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+        if gmax_raw * gmax_raw > touch2 * ax2:
+          if not separated or gmax_raw * gmax_raw > sep_gap * sep_gap * ax2:
+            inv_ax = 1.0 / wp.sqrt(ax2)
+            separated = True
+            sep_gap = gmax_raw * inv_ax
+            sep_nrm = (ax if gpos_raw >= gneg_raw else -ax) * inv_ax
+      if separated:
+        continue
+
+      thresh = face_bias if best_kind != 2 else best_gap
+      gate = wp.min(thresh, ee_gap)
+      if gate > 0.0:
+        if gmax_raw <= 0.0 or gmax_raw * gmax_raw <= gate * gate * ax2:
+          continue
+      elif gmax_raw < 0.0 and gmax_raw * gmax_raw >= gate * gate * ax2:
+        continue
+
+      inv = 1.0 / wp.sqrt(ax2)
+      gpos = gpos_raw * inv
+      gneg = gneg_raw * inv
+      if gpos >= pad or gneg >= pad:
+        return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+      ext1_pos = (ae_min - ao_p) * inv
+      ext2_pos = (bo_p - be_max) * inv
+      cand_pos_ee = ext1_pos >= -touch and ext2_pos >= -touch and gpos > ee_gap
+      cand_pos_best = ext1_pos > touch and ext2_pos > touch and gpos > thresh
+
+      ext1_neg = (ao_p - ae_max) * inv
+      ext2_neg = (be_min - bo_p) * inv
+      cand_neg_ee = ext1_neg >= -touch and ext2_neg >= -touch and gneg > ee_gap
+      cand_neg_best = ext1_neg > touch and ext2_neg > touch and gneg > thresh
+
+      if cand_pos_ee or cand_pos_best or cand_neg_ee or cand_neg_best:
+        ep1, ep2 = _seg_seg_closest(p[i], e1[i], e1_2[i], q[j], e2[j], e2_2[j])
+        n_u = ax * inv
+        ed = ep2 - ep1
+        et = ed - wp.dot(ed, n_u) * n_u
+        if wp.dot(et, et) <= 16.0 * touch2:
+          if cand_pos_ee:
+            ee_gap = gpos
+            ee_nrm = n_u
+            ee_p1 = ep1
+            ee_p2 = ep2
+            have_ee = True
+          if cand_pos_best:
+            best_gap = gpos
+            best_nrm = n_u
+            best_p1 = ep1
+            best_p2 = ep2
+            best_kind = 2
+            thresh = best_gap
+          if cand_neg_ee and gneg > ee_gap:
+            ee_gap = gneg
+            ee_nrm = -n_u
+            ee_p1 = ep1
+            ee_p2 = ep2
+            have_ee = True
+          if cand_neg_best and gneg > thresh:
+            best_gap = gneg
+            best_nrm = -n_u
+            best_p1 = ep1
+            best_p2 = ep2
+            best_kind = 2
+
+  # Regime 1: strictly separated core triangles -> exact closest pair (always returns here)
+  if separated:
+    have_cand, best_d2, p1_best, p2_best = _tri_tri_closest_pair(
+      p, e1, e1_2, d_n1, n1_2, n1u, inv_n1, q, e2, e2_2, g_n2, n2_2, n2u, inv_n2, True, pad2
+    )
+    if not have_cand:
+      return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+    dst = wp.sqrt(best_d2)
+    dist = dst - rsum
+    if dist >= margin:
+      return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+    use_sep = dst <= touch or (dst <= 10.0 * touch and dst - sep_gap <= 1e-2 * dst + 0.25 * touch)
+    nrm = sep_nrm if use_sep else (p2_best - p1_best) / dst
+    pos = a0 + 0.5 * s_back * (p1_best + p2_best + (r1 - r2) * nrm)
+    return True, dist * s_back, pos, -nrm if swapped else nrm
+
+  # Regime 2: intersecting or touching core triangles along winning SAT axis
+  dist = best_gap - rsum
+  if dist >= margin:
+    return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+
+  p1_r2 = wp.vec3(0.0)
+  p2_r2 = wp.vec3(0.0)
+  if best_kind == 0 or best_kind == 1:
+    if best_kind == 0:
+      ov, wit = _face_support_witness(best_nrm, False, q, p, e1, n1u, touch, scale)
+    else:
+      ov, wit = _face_support_witness(best_nrm, True, p, q, e2, n2u, touch, scale)
+    if ov < 0:
+      return False, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+    if ov > 0:
+      if best_kind == 0:
+        p2_r2 = wit
+        h = wp.dot(p2_r2, best_nrm)
+        p1_r2 = p2_r2 - h * best_nrm
+      else:
+        p1_r2 = wit
+        h = wp.dot(q[0], best_nrm) - wp.dot(p1_r2, best_nrm)
+        p2_r2 = p1_r2 + h * best_nrm
+    elif have_ee:
+      best_gap = ee_gap
+      dist = best_gap - rsum
+      if dist >= margin:
+        return True, MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
+      best_nrm = ee_nrm
+      p1_r2 = ee_p1
+      p2_r2 = ee_p2
+    else:
+      _have_gr, _d2_gr, p1_r2, p2_r2 = _tri_tri_closest_pair(
+        p, e1, e1_2, d_n1, n1_2, n1u, inv_n1, q, e2, e2_2, g_n2, n2_2, n2u, inv_n2, False, 0.0
+      )
+  else:
+    p1_r2 = best_p1
+    p2_r2 = best_p2
+
+  pos = a0 + 0.5 * s_back * (p1_r2 + p2_r2 + (r1 - r2) * best_nrm)
+  return True, dist * s_back, pos, -best_nrm if swapped else best_nrm

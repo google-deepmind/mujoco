@@ -91,10 +91,10 @@ Performance
     reservation (:commit:`8b54e6e4`), skipped redundant ``qacc_smooth`` solves (:commit:`8f357dc3`, :commit:`aa1ce1fe`,
     :commit:`64e3f331`), and preconditioned constrained rigid-body trees alongside flex DOFs in ``CG``
     (:commit:`4ec3b859`).
-  - **Narrowphase, kinematics, and IPC:** Added analytic narrowphase for 3D (box--tetrahedron, :commit:`b1f9d221`) and
-    cross-flex 1D rod : 2D triangle / 3D tetrahedron collisions in MuJoCo and MuJoCo Warp (eliminating MuJoCo Warp
-    ``CCD`` default-buffer overflows, colliding box-section 1D rods with their rectangular cross-section against 2D/3D
-    flexes, and emitting multi-contact 1D--2D pairs); accelerated ``mju_mat2Rot``
+  - **Narrowphase, kinematics, and IPC:** Added analytic narrowphase for 3D (box--tetrahedron, :commit:`b1f9d221`),
+    2D (triangle--triangle), and cross-flex 1D rod : 2D triangle / 3D tetrahedron collisions in MuJoCo and MuJoCo Warp
+    (eliminating MuJoCo Warp ``CCD`` default-buffer overflows, colliding box-section 1D rods with their rectangular
+    cross-section against 2D/3D flexes, and emitting multi-contact 1D--2D pairs); accelerated ``mju_mat2Rot``
     with 3x3 Riemannian Newton steps (:commit:`110501b5`); and optimized flex kinematics, BVH refits, contact setup,
     and IPC pruning and caching (:commit:`50b36b70`, :commit:`5a2a0b9a`, :commit:`13790da2`, :commit:`7aef519d`,
     :commit:`77deeae4`, :commit:`64e8cf61`, :commit:`73a565f6`, :commit:`9febe7c1`).

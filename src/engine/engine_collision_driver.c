@@ -3917,8 +3917,9 @@ static void dedupFlexPreContacts(const mjModel* m, mjData* d, mjContactArg* arg)
 
     int analytic;
     if (is_elem_elem) {
-      // 1D:{1D,2D,3D} use analytic colliders (degenerate flat-tet CCD fallbacks keep this path)
-      analytic = (m->flex_dim[fl0] == 1 || m->flex_dim[fl1] == 1);
+      // 1D:{1D,2D,3D} and 2D:2D use analytic colliders (degenerate CCD fallbacks keep this path)
+      analytic = (m->flex_dim[fl0] == 1 || m->flex_dim[fl1] == 1) ||
+                 (m->flex_dim[fl0] == 2 && m->flex_dim[fl1] == 2);
     } else {
       int type = m->geom_type[g];
       analytic = (m->flex_dim[fl0] <= 2) &&
