@@ -101,10 +101,10 @@ Performance
 
 - **General CPU simulation and release builds:** ~1.09x faster across non-deformable models on x86-64, with larger gains
   on raycasting (2x--8x), sleeping scenes (1.7x on ``sleep_100_humanoids``), ``noslip`` (1.4x on ``boxpile_noslip4``),
-  and musculoskeletal tendons (1.4x on ``ms_human_700_full``), plus an additional ~6% on pre-built Linux releases from
-  Clang IR PGO:
+  and musculoskeletal tendons (1.4x on ``ms_human_700_full``), plus an additional ~6% on pre-built Linux and ~8% on
+  macOS releases from Clang IR PGO:
 
-  - **Release builds and toolchain:** Enabled Clang IR PGO on Linux releases with optional CMake PGO flags
+  - **Release builds and toolchain:** Enabled Clang IR PGO on Linux and macOS releases with optional CMake PGO flags
     (:commit:`0b8a6c94`), linked ``libmujoco.so`` with ``-Wl,-Bsymbolic-functions`` (:commit:`e7e04d00`) and GCC
     ``-fno-semantic-interposition`` (:commit:`f68ca00a`, :commit:`95adb65a`) while stripping unneeded local symbols,
     propagated math/AVX flags to ``ccd``/``qhull``/plugins (:commit:`fac9a2e4`), and added Bazel AVX/LTO presets
