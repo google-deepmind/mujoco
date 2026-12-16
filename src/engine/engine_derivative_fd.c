@@ -20,6 +20,7 @@
 #include <mujoco/mjmacro.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mjsan.h>  // IWYU pragma: keep
+#include "engine/engine_core_util.h"
 #include "engine/engine_forward.h"
 #include "engine/engine_inverse.h"
 #include "engine/engine_memory.h"
@@ -378,7 +379,7 @@ static void mjd_stepFD(const mjModel* m, mjData* d, mjtNum eps, mjtBool flg_cent
   mjtNum* ctrl = mjSTACKALLOC(d, nu, mjtNum);
 
   // IPC continuation state
-  int nflexvert = mjENABLED(mjENBL_IPC) ? m->nflexvert : 0;
+  int nflexvert = mj_isIPC(m) ? m->nflexvert : 0;
   mjtNum* ipc_lambda = mjSTACKALLOC(d, nflexvert, mjtNum);
   int* ipc_conage    = mjSTACKALLOC(d, nflexvert, int);
 

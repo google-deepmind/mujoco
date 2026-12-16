@@ -35,9 +35,7 @@
 
   <include file="scene.xml"/>
 
-  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" tolerance="1e-6">
-    <flag ipc="enable"/>
-  </option>
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" tolerance="1e-6"/>
 
   <size memory="50M"/>
 
@@ -46,6 +44,12 @@
   <visual>
     <global elevation="-30" azimuth="135"/>
   </visual>
+
+  <default>
+    <flex>
+      <contact ipc="true"/>
+    </flex>
+  </default>
 
   <worldbody>
     <body pos="0 0 0.296">

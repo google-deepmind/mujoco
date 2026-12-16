@@ -104,9 +104,10 @@ MJAPI mjtNum mjc_gjk(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum x1[3], mjtNum x2[3],
                      mjtNum dist_cutoff, mjtNum tolerance, int max_iterations);
 
 // compute multiple contacts from GJK/EPA support vertices, assuming 1 initial contact in x1, x2
-// return number of contacts
+// return number of contacts; if normal_out is non-NULL, uses it as initial direction and updates it
 MJAPI int mjc_multicontact(mjCCDObj* obj1, mjCCDObj* obj2, mjtNum* x1, mjtNum* x2, mjtNum* dist,
-                           int nconmax, int nmeshdegmax, int npolygonmax, uint8_t* buffer);
+                           mjtNum* normal_out, int nconmax, int nmeshdegmax, int npolygonmax,
+                           uint8_t* buffer);
 
 #ifdef __cplusplus
 }

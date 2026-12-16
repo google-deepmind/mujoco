@@ -656,13 +656,13 @@ TEST_F(DerivativeTest, StepSkipIPC) {
   static constexpr char kXml[] = R"(
   <mujoco>
     <option integrator="discrete" timestep="0.005">
-      <flag ipc="enable" warmstart="disable"/>
+      <flag warmstart="disable"/>
     </option>
     <worldbody>
       <geom type="plane" size="2 2 0.1"/>
       <flexcomp name="f" type="grid" count="2 2 1" spacing="0.1 0.1 0.1"
                 pos="0 0 0.02" dim="2" radius="0.01" mass="0.2">
-        <contact selfcollide="none" margin="0.03"/>
+        <contact ipc="true" selfcollide="none" margin="0.03"/>
         <elasticity young="1e3" poisson="0.2" damping="1"/>
       </flexcomp>
     </worldbody>
@@ -5016,9 +5016,7 @@ TEST_F(DerivativeTest, StepFDIPCRestoresContinuationState) {
   static const char* const kIpcCloth = R"(
   <mujoco>
     <option timestep="0.002" integrator="discrete" solver="CG"
-            iterations="30" tolerance="1e-10">
-      <flag ipc="enable"/>
-    </option>
+            iterations="30" tolerance="1e-10"/>
     <size memory="8M"/>
     <worldbody>
       <geom type="plane" size="2 2 0.05"/>
@@ -5026,7 +5024,7 @@ TEST_F(DerivativeTest, StepFDIPCRestoresContinuationState) {
       <flexcomp name="s1" type="grid" dim="2" count="3 3 1"
                 spacing="0.03 0.03 0.03" pos="0 0 0.081"
                 radius="0.004" mass="0.1">
-        <contact selfcollide="auto"/>
+        <contact ipc="true" selfcollide="auto"/>
         <elasticity young="5e3" poisson="0.3" thickness="0.002"/>
       </flexcomp>
     </worldbody>

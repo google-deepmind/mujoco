@@ -937,6 +937,7 @@ typedef struct mjModel_ {
   int*      flex_activelayers;    // number of active element layers, 3D only (nflex x 1)
   mjtNum*   flex_adhesion;        // peak adhesive stress (N/m^2)             (nflex x 1)
   int*      flex_adhesionside;    // adhesive side: 0:both, 1:+n, 2:-n        (nflex x 1)
+  mjtBool*  flex_ipc;             // enable IPC for this flex (0:no, 1:yes)   (nflex x 1)
 
   // flexes: other properties
   int*      flex_dim;             // 1: lines, 2: triangles, 3: tetrahedra    (nflex x 1)
@@ -2301,6 +2302,7 @@ typedef struct mjsFlex_ {          // flex specification
   double gap;                      // additional contact detection buffer
   double adhesion;                 // peak adhesive stress (N/m^2)
   int adhesionside;                // adhesive side: 0:both, 1:+n, 2:-n
+  mjtBool ipc;                     // enable IPC for this flex (0: false, 1: true)
 
   // other properties
   int dim;                         // element dimensionality
@@ -2674,18 +2676,18 @@ typedef enum mjtDisableBit {      // disable default feature bitflags
   mjNDISABLE          = 20        // number of disable flags
 } mjtDisableBit;
 typedef enum mjtEnableBit {       // enable optional feature bitflags
-  mjENBL_OVERRIDE             = 1<<0,    // override contact parameters
-  mjENBL_ENERGY               = 1<<1,    // energy computation
-  mjENBL_FWDINV               = 1<<2,    // compare forward and inverse dynamics
-  mjENBL_INVDISCRETE          = 1<<3,    // discrete-time inverse dynamics
-  mjENBL_SLEEP                = 1<<4,    // sleeping
-  mjENBL_DIAGEXACT            = 1<<5,    // exact diagonal of constraint inertia
-  mjENBL_IPC                  = 1<<6,    // IPC flex contact mode of the discrete integrator
-  mjENBL_SPECULATIVE          = 1<<7,    // speculative contacts
-  mjENBL_PRIMALNOSLIP         = 1<<8,    // primal NoSlip solver for Newton and CG
-  mjENBL_IMPLICITFRICTIONLOSS = 1<<9,    // frictionloss as an implicit damper with the same creep
+  mjENBL_OVERRIDE     = 1<<0,     // override contact parameters
+  mjENBL_ENERGY       = 1<<1,     // energy computation
+  mjENBL_FWDINV       = 1<<2,     // compare forward and inverse dynamics
+  mjENBL_INVDISCRETE  = 1<<3,     // discrete-time inverse dynamics
+  mjENBL_SLEEP        = 1<<4,     // sleeping
+  mjENBL_DIAGEXACT    = 1<<5,     // exact diagonal of constraint inertia
+  mjENBL_IPC          = 1<<6,     // deprecated: override flex_ipc=0 (use per-flex ipc="true")
+  mjENBL_SPECULATIVE  = 1<<7,     // speculative contacts
+  mjENBL_PRIMALNOSLIP = 1<<8,     // primal NoSlip solver for Newton and CG
+  mjENBL_IMPLICITFRICTIONLOSS = 1<<9,  // frictionloss as an implicit damper with the same creep
 
-  mjNENABLE                   = 10       // number of enable flags
+  mjNENABLE           = 10        // number of enable flags
 } mjtEnableBit;
 typedef enum mjtJoint {           // type of degree of freedom
   mjJNT_FREE          = 0,        // global position and orientation (quat)       (7)
@@ -4507,12 +4509,20 @@ int mjs_delete(mjSpec* spec, mjsElement* element);
 mjsActuator* mjs_addActuator(mjSpec* s, const mjsDefault* def);
 mjsSensor* mjs_addSensor(mjSpec* s);
 mjsFlex* mjs_addFlex(mjSpec* s);
+mjsFlex* mjs_addFlexDefault(mjSpec* s, const mjsDefault* def);
 mjsFlex* mjs_makeFlex(mjsBody* body, const char* name, const char* type, int dim,
                       const char* dof, const int count[3], const int cellcount[3],
                       const double spacing[3], const double scale[3], double radius,
                       double mass, double inertiabox, int equality, int rigid, int flatskin,
                       int elastic2d, const double pos[3], const double quat[4],
                       const double origin[3], const char* file, const mjVFS* vfs);
+mjsFlex* mjs_makeFlexDefault(mjsBody* body, const char* name, const char* type, int dim,
+                             const char* dof, const int count[3], const int cellcount[3],
+                             const double spacing[3], const double scale[3], double radius,
+                             double mass, double inertiabox, int equality, int rigid,
+                             int flatskin, int elastic2d, const double pos[3],
+                             const double quat[4], const double origin[3], const char* file,
+                             const mjVFS* vfs, const mjsDefault* def);
 mjsPair* mjs_addPair(mjSpec* s, const mjsDefault* def);
 mjsExclude* mjs_addExclude(mjSpec* s);
 mjsEquality* mjs_addEquality(mjSpec* s, const mjsDefault* def);

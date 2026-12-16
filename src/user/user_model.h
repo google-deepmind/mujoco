@@ -219,7 +219,7 @@ class mjCModel : public mjCModel_, private mjSpec {
   int  DedupAssets();                    // merge duplicate assets, return number merged
 
   // API for adding model elements
-  mjCFlex*     AddFlex();
+  mjCFlex*     AddFlex(mjCDef* def = nullptr);
   mjCMesh*     AddMesh(mjCDef* def = nullptr);
   mjCSkin*     AddSkin();
   mjCHField*   AddHField();

@@ -3414,7 +3414,7 @@ TEST_F(MjGjkTest, BoxNormalsFaceDiagonal) {
 
   auto buffer = std::vector<uint8_t>(mjc_ccdSize(4, 3, kMaxIterations));
   int ncons = mjc_multicontact(&obj1, &obj2, x1.data(), x2.data(), dist.data(),
-                               4, 3, 4, buffer.data());
+                               nullptr, 4, 3, 4, buffer.data());
   EXPECT_EQ(ncons, 4);
 }
 

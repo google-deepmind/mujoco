@@ -103,10 +103,13 @@ static int mjc_penetration(const mjModel* m, mjData* d, mjCCDObj* obj1, mjCCDObj
   mjtNum dist;
   void* buffer = ccd_buffer;
 
-  // set config
+  int is_prism = ((obj1->geom_type == mjGEOM_HFIELD && obj1->data.hfield.prism_id >= 0) ||
+                  (obj2->geom_type == mjGEOM_HFIELD && obj2->data.hfield.prism_id >= 0));
+
+  // set config (for prisms, run multicontact after exterior-face projection)
   config.max_iterations = m->opt.ccd_iterations;
   config.tolerance = m->opt.ccd_tolerance;
-  config.max_contacts = nconmax;
+  config.max_contacts = is_prism ? 1 : nconmax;
   config.dist_cutoff = 0;  // no geom distances needed
   config.npolygonmax = m->npolygonmax;
   config.nmeshdegmax = m->nmeshdegmax;
@@ -121,7 +124,21 @@ static int mjc_penetration(const mjModel* m, mjData* d, mjCCDObj* obj1, mjCCDObj
   }
 
   int ncon = 0;
+  int rejected = 0;
   if ((dist = mjc_ccd(&config, &status, obj1, obj2)) < 0) {
+    if (is_prism && status.nx > 0) {
+      if (!mjc_hfieldCheckAndProject(obj1, obj2, status.x1, status.x2, status.dist,
+                                     status.normal, config.tolerance)) {
+        // preserve the uncorrected contact in con[0] and signal rejection via -1 so the caller
+        // can fall back to it if every prism in the pair rejects
+        rejected = 1;
+        status.nx = 1;
+      } else if (nconmax > 1 && config.buffer && obj1->nsupp > 0 && obj2->nsupp > 0) {
+        status.nx = mjc_multicontact(obj1, obj2, status.x1, status.x2, status.dist,
+                                     status.normal, nconmax, config.nmeshdegmax,
+                                     config.npolygonmax, config.buffer);
+      }
+    }
     int nwitness = status.nx;
     for (int i = 0; i < nwitness; i++) {
       con[i].dist = margin + status.dist[i];
@@ -130,7 +147,7 @@ static int mjc_penetration(const mjModel* m, mjData* d, mjCCDObj* obj1, mjCCDObj
       mju_copy3(con[i].normal, status.normal);
       mju_zero3(con[i].tangent);
     }
-    ncon = nwitness;
+    ncon = rejected ? -1 : nwitness;
   }
   if (!buffer) {
     mj_freeStack(d);
@@ -194,19 +211,6 @@ static inline void mulMatTVec3(mjtNum res[3], const mjtNum mat[9], const mjtNum 
 }
 
 
-// transform a vector from local to global frame
-static inline void localToGlobal(mjtNum res[3], const mjtNum mat[9], const mjtNum dir[3],
-                                 const mjtNum pos[3]) {
-  // perform mat * dir + pos
-  res[0] = mat[0]*dir[0] + mat[1]*dir[1] + mat[2]*dir[2];
-  res[1] = mat[3]*dir[0] + mat[4]*dir[1] + mat[5]*dir[2];
-  res[2] = mat[6]*dir[0] + mat[7]*dir[1] + mat[8]*dir[2];
-  res[0] += pos[0];
-  res[1] += pos[1];
-  res[2] += pos[2];
-}
-
-
 // point support function
 void mjc_pointSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
   mju_copy3(res, obj->pos);
@@ -263,7 +267,7 @@ static void mjc_capsuleSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]
   local_supp[2] += (local_dir[2] >= 0 ? length : -length);
 
   // transform result to global frame
-  localToGlobal(res, mat, local_supp, pos);
+  mjc_localToGlobal(res, mat, local_supp, pos);
 }
 
 
@@ -302,7 +306,7 @@ static void mjc_ellipsoidSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[
   local_supp[2] *= norm_inv * size[2];
 
   // transform result to global frame
-  localToGlobal(res, mat, local_supp, pos);
+  mjc_localToGlobal(res, mat, local_supp, pos);
 }
 
 
@@ -327,7 +331,7 @@ static void mjc_cylinderSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3
   obj->vertindex = local_dir[2] >= 0 ? 0 : 1;
 
   // transform result to global frame
-  localToGlobal(res, mat, local_supp, pos);
+  mjc_localToGlobal(res, mat, local_supp, pos);
 }
 
 
@@ -353,7 +357,7 @@ static void mjc_boxSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
   obj->vertindex |= (local_supp[2] > 0) ? 4 : 0;
 
   // transform support point to global frame
-  localToGlobal(res, mat, local_supp, pos);
+  mjc_localToGlobal(res, mat, local_supp, pos);
 }
 
 
@@ -430,7 +434,7 @@ static void mjc_meshSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
   local_dir[2] = (mjtNum)verts[3*imax + 2];
 
   // transform result to global frame
-  localToGlobal(res, mat, local_dir, pos);
+  mjc_localToGlobal(res, mat, local_dir, pos);
 }
 
 
@@ -510,7 +514,7 @@ static void mjc_hillclimbSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[
   local_dir[2] = (mjtNum)verts[3*imax + 2];
 
   // transform result to global frame
-  localToGlobal(res, mat, local_dir, pos);
+  mjc_localToGlobal(res, mat, local_dir, pos);
 }
 
 
@@ -535,33 +539,20 @@ static void mjc_prismSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) 
   }
 
   obj->vertindex = ibest;
-  localToGlobal(res, obj->mat, prism + 3*ibest, obj->pos);
+  mjc_localToGlobal(res, obj->mat, prism + 3*ibest, obj->pos);
 }
 
 
 // initialize a virtual hfield triangular prism piece in hfield-local coordinates
 static void mjc_initHFieldPrism(mjCCDObj* obj, int prism_id) {
-  int nr = obj->data.hfield.hfield_nrow - 1;
-  int nc = obj->data.hfield.hfield_ncol - 1;
-  int r, c, tri;
-  mjc_hfieldPrismCoords(prism_id, nc, &r, &c, &tri);
-  mjtNum dx = (2 * obj->size[0]) / nc;
-  mjtNum dy = (2 * obj->size[1]) / nr;
-  const float* hdata = obj->data.hfield.hfield_data;
-
-  // Counter-clockwise top triangle vertices in grid (col, row) coordinates
-  int gc[3] = {c, c + tri, c + 1};
-  int gr[3] = {r + 1 - tri, r, r + 1};
-
   mjtNum* prism = obj->data.hfield.prism;
+
+  // top vertices 3, 4, 5, with bottom vertices 0, 1, 2 directly below them at z = -size[3]
+  mjc_hfieldTopTriangle(prism + 9, obj, prism_id);
   for (int k = 0; k < 3; k++) {
-    mjtNum x = dx * gc[k] - obj->size[0];
-    mjtNum y = dy * gr[k] - obj->size[1];
-    mjtNum z = hdata[gr[k] * (nc + 1) + gc[k]] * obj->size[2];
-    prism[3*k + 0] = prism[3*(3 + k) + 0] = x;
-    prism[3*k + 1] = prism[3*(3 + k) + 1] = y;
+    prism[3*k + 0] = prism[3*(3 + k) + 0];
+    prism[3*k + 1] = prism[3*(3 + k) + 1];
     prism[3*k + 2] = -obj->size[3];
-    prism[3*(3 + k) + 2] = z;
   }
   obj->data.hfield.prism_id = prism_id;
 }
@@ -1280,7 +1271,7 @@ int mjc_PlaneConvex(const mjModel* m, mjData* d, mjPreContact* con, int g1, int 
       (mjtNum)vertdata[3*face_polyvert[indices[i]] + 2]
     };
     mjtNum pnt[3];
-    localToGlobal(pnt, mat2, local_vert, pos2);
+    mjc_localToGlobal(pnt, mat2, local_vert, pos2);
 
     mju_sub3(diff, pnt, pos1);
     mjtNum vdist = mju_dot3(normal, diff);
@@ -1319,22 +1310,48 @@ int mjc_ConvexHField(const mjModel* m, mjData* d, mjPreContact* con, int g1, int
   int nc = ncol - 1;
   mjtNum size2 = m->hfield_size[4*hid + 2];
   const float* hdata = m->hfield_data + m->hfield_adr[hid];
+  mjtNum tol2 = mjc_dedupeTol2(m->geom_rbound[g1], m->geom_rbound[g2]);
 
+  // collide prisms in row-major order, merging contacts shared across prism edges and vertices
   int ncon = 0;
+  int has_rej = 0;
+  mjPreContact best_rej;
+  int conprism[mjMAXCONPAIR];
   mjPreContact tmp[4];
   for (int r = rmin; r < rmax && ncon < mjMAXCONPAIR; r++) {
     for (int c = cmin; c < cmax && ncon < mjMAXCONPAIR; c++) {
       int mask = mjc_hfieldCellMask(hdata, ncol, size2, r, c, zmin);
-      if (mask & 1) {
-        int k = mjc_SubConvex(m, d, tmp, g1, mjc_hfieldPrismId(r, c, 0, nc), g2, -1, margin);
-        for (int i = 0; i < k && ncon < mjMAXCONPAIR; i++) con[ncon++] = tmp[i];
-        if (ncon >= mjMAXCONPAIR) break;
-      }
-      if (mask & 2) {
-        int k = mjc_SubConvex(m, d, tmp, g1, mjc_hfieldPrismId(r, c, 1, nc), g2, -1, margin);
-        for (int i = 0; i < k && ncon < mjMAXCONPAIR; i++) con[ncon++] = tmp[i];
+      for (int tri = 0; tri < 2 && ncon < mjMAXCONPAIR; tri++) {
+        if (!(mask & (1 << tri))) {
+          continue;
+        }
+        int prism = mjc_hfieldPrismId(r, c, tri, nc);
+        int k = mjc_SubConvex(m, d, tmp, g1, prism, g2, -1, margin);
+        if (k < 0) {
+          if (!has_rej || tmp[0].dist < best_rej.dist) {
+            best_rej = tmp[0];
+            has_rej = 1;
+          }
+          continue;
+        }
+        for (int i = 0; i < k && ncon < mjMAXCONPAIR; i++) {
+          int dup = 0;
+          for (int j = 0; j < ncon && !dup; j++) {
+            dup = mjc_dedupePreContact(con + j, tmp + i, tol2,
+                                       mjc_isAdjacent(m, g1, conprism[j], prism));
+          }
+          if (!dup) {
+            conprism[ncon] = prism;
+            con[ncon++] = tmp[i];
+          }
+        }
       }
     }
+  }
+  // safety net: if penetrating prisms were found but all rejected, keep the deepest uncorrected one
+  if (ncon == 0 && has_rej) {
+    con[0] = best_rej;
+    ncon = 1;
   }
   return ncon;
 }
@@ -1610,21 +1627,45 @@ int mjc_SubConvexElem(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
     int nc = ncol - 1;
     mjtNum size2 = m->hfield_size[4*hid+2];
     const float* hdata = m->hfield_data + m->hfield_adr[hid];
+    const mjtNum* eaabb = d->flexelem_aabb + 6*(m->flex_elemadr[f2] + e2);
+    mjtNum re = mju_max(mju_max(eaabb[3], eaabb[4]), eaabb[5]);
+    mjtNum tol2 = mjc_dedupeTol2(m->geom_rbound[g1], re);
 
     int ncon = 0;
+    int has_rej = 0;
+    int conprism[mjMAXCONPAIR];
+    mjPreContact best_rej, tmp;
     for (int r = rmin; r < rmax && ncon < mjMAXCONPAIR; r++) {
       for (int c = cmin; c < cmax && ncon < mjMAXCONPAIR; c++) {
         int mask = mjc_hfieldCellMask(hdata, ncol, size2, r, c, zmin);
-        if (mask & 1) {
-          ncon += mjc_SubConvexElem(m, d, con + ncon, g1, mjc_hfieldPrismId(r, c, 0, nc),
-                                    f1, e1, v1, f2, e2, margin);
-          if (ncon >= mjMAXCONPAIR) break;
-        }
-        if (mask & 2) {
-          ncon += mjc_SubConvexElem(m, d, con + ncon, g1, mjc_hfieldPrismId(r, c, 1, nc),
-                                    f1, e1, v1, f2, e2, margin);
+        for (int tri = 0; tri < 2 && ncon < mjMAXCONPAIR; tri++) {
+          if (!(mask & (1 << tri))) {
+            continue;
+          }
+          int prism = mjc_hfieldPrismId(r, c, tri, nc);
+          int k = mjc_SubConvexElem(m, d, &tmp, g1, prism, f1, e1, v1, f2, e2, margin);
+          if (k < 0) {
+            if (!has_rej || tmp.dist < best_rej.dist) {
+              best_rej = tmp;
+              has_rej = 1;
+            }
+          } else if (k > 0) {
+            int dup = 0;
+            for (int j = 0; j < ncon && !dup; j++) {
+              dup = mjc_dedupePreContact(con + j, &tmp, tol2,
+                                         mjc_isAdjacent(m, g1, conprism[j], prism));
+            }
+            if (!dup) {
+              conprism[ncon] = prism;
+              con[ncon++] = tmp;
+            }
+          }
         }
       }
+    }
+    if (ncon == 0 && has_rej) {
+      con[0] = best_rej;
+      ncon = 1;
     }
     return ncon;
   }

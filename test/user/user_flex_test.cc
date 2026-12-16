@@ -6579,5 +6579,198 @@ TEST_F(UserFlexTest, ShellCageRejectsQuadratic) {
   EXPECT_THAT(error.data(), HasSubstr("quadratic"));
 }
 
+// mjs_makeFlex inherits the parent body's default class (or main), while
+// non-negative radius/flatskin/elastic2d arguments override the default
+TEST_F(UserFlexTest, MakeFlexInheritsDefaults) {
+  mjSpec* spec = mj_makeSpec();
+  spec->option.integrator = mjINT_DISCRETE;
+
+  mjsDefault* main_def = mjs_getSpecDefault(spec);
+  main_def->flex->ipc = 1;
+  main_def->flex->radius = 0.008;
+  main_def->flex->friction[0] = 0.6;
+  main_def->flex->flatskin = 1;
+  main_def->flex->elastic2d = 3;
+  main_def->flex->young = 5e3;
+  main_def->flex->thickness = 0.002;
+
+  mjsDefault* efc_def = mjs_addDefault(spec, "efc_flex", main_def);
+  efc_def->flex->ipc = 0;
+  efc_def->flex->radius = 0.012;
+  efc_def->flex->flatskin = 0;
+  efc_def->joint->armature = 0.25;
+
+  mjsDefault* other_def = mjs_addDefault(spec, "other_ipc", main_def);
+  other_def->flex->ipc = 1;
+  other_def->flex->radius = 0.007;
+  other_def->joint->armature = 99.0;
+
+  // mjs_addFlexDefault inherits a named default class directly
+  mjsFlex* f_named = mjs_addFlexDefault(spec, efc_def);
+  EXPECT_EQ(mjs_getDefault(f_named->element), efc_def);
+  EXPECT_EQ(f_named->ipc, 0);
+  EXPECT_DOUBLE_EQ(f_named->radius, 0.012);
+  EXPECT_DOUBLE_EQ(f_named->friction[0], 0.6);
+  EXPECT_EQ(mjs_delete(spec, f_named->element), 0);
+
+  int count[3] = {2, 2, 1};
+  double spacing[3] = {0.05, 0.05, 0.05};
+  double pos1[3] = {0, 0, 0.1};
+  double pos2[3] = {0.3, 0, 0.1};
+  double pos3[3] = {0.6, 0, 0.1};
+  double pos4[3] = {0.9, 0, 0.1};
+
+  // inherits main default via sentinel -1 for radius/flatskin/elastic2d
+  mjsFlex* f_main =
+      mjs_makeFlex(mjs_findBody(spec, "world"), "f_main", "grid", 2, nullptr,
+                   count, nullptr, spacing, nullptr, -1.0, 0.1, 0.005, 0, 0, -1,
+                   -1, pos1, nullptr, nullptr, nullptr, nullptr);
+  ASSERT_THAT(f_main, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(mjs_getDefault(f_main->element), main_def);
+  EXPECT_EQ(f_main->ipc, 1);
+  EXPECT_DOUBLE_EQ(f_main->radius, 0.008);
+  EXPECT_DOUBLE_EQ(f_main->friction[0], 0.6);
+  EXPECT_EQ(f_main->flatskin, 1);
+  EXPECT_EQ(f_main->elastic2d, 3);
+
+  // inherits parent body's default class (efc_flex)
+  mjsBody* holder = mjs_addBody(mjs_findBody(spec, "world"), efc_def);
+  mjs_setName(holder->element, "holder");
+  mjsFlex* f_body = mjs_makeFlex(
+      holder, "f_body", "grid", 2, nullptr, count, nullptr, spacing, nullptr,
+      -1.0, 0.1, 0.005, 0, 0, -1, -1, pos2, nullptr, nullptr, nullptr, nullptr);
+  ASSERT_THAT(f_body, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(mjs_getDefault(f_body->element), efc_def);
+  EXPECT_EQ(f_body->ipc, 0);
+  EXPECT_DOUBLE_EQ(f_body->radius, 0.012);
+  EXPECT_DOUBLE_EQ(f_body->friction[0], 0.6);
+  EXPECT_EQ(f_body->flatskin, 0);
+  EXPECT_EQ(f_body->elastic2d, 3);
+
+  // mjs_makeFlexDefault overrides the flex default without leaking other_def's
+  // joint defaults onto child vertex bodies or mutating holder's default class
+  mjsFlex* f_def =
+      mjs_makeFlexDefault(holder, "f_def", "grid", 2, nullptr, count, nullptr,
+                          spacing, nullptr, -1.0, 0.1, 0.005, 0, 0, -1, -1,
+                          pos4, nullptr, nullptr, nullptr, nullptr, other_def);
+  ASSERT_THAT(f_def, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(mjs_getDefault(holder->element), efc_def);
+  EXPECT_EQ(mjs_getDefault(f_def->element), other_def);
+  EXPECT_EQ(f_def->ipc, 1);
+  EXPECT_DOUBLE_EQ(f_def->radius, 0.007);
+  mjsBody* f_def_child = mjs_findBody(spec, "f_def_0");
+  ASSERT_THAT(f_def_child, NotNull());
+  EXPECT_EQ(mjs_getDefault(f_def_child->element), efc_def);
+  mjsJoint* f_def_jnt =
+      mjs_asJoint(mjs_firstChild(f_def_child, mjOBJ_JOINT, 0));
+  ASSERT_THAT(f_def_jnt, NotNull());
+  EXPECT_DOUBLE_EQ(f_def_jnt->armature, 0.25);
+
+  // explicit non-negative arguments override inherited defaults
+  mjsFlex* f_override =
+      mjs_makeFlex(mjs_findBody(spec, "world"), "f_override", "grid", 2,
+                   nullptr, count, nullptr, spacing, nullptr, 0.003, 0.1, 0.005,
+                   0, 0, 0, 1, pos3, nullptr, nullptr, nullptr, nullptr);
+  ASSERT_THAT(f_override, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(f_override->ipc, 1);
+  EXPECT_DOUBLE_EQ(f_override->radius, 0.003);
+  EXPECT_EQ(f_override->flatskin, 0);
+  EXPECT_EQ(f_override->elastic2d, 1);
+
+  MjModelPtr m(mj_compile(spec, nullptr));
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+  int id_main = mj_name2id(m.get(), mjOBJ_FLEX, "f_main");
+  int id_body = mj_name2id(m.get(), mjOBJ_FLEX, "f_body");
+  int id_override = mj_name2id(m.get(), mjOBJ_FLEX, "f_override");
+  EXPECT_EQ(m->flex_ipc[id_main], 1);
+  EXPECT_EQ(m->flex_ipc[id_body], 0);
+  EXPECT_EQ(m->flex_ipc[id_override], 1);
+  EXPECT_MJTNUM_EQ(m->flex_radius[id_main], 0.008);
+  EXPECT_MJTNUM_EQ(m->flex_radius[id_body], 0.012);
+  EXPECT_MJTNUM_EQ(m->flex_radius[id_override], 0.003);
+  EXPECT_EQ(m->flex_flatskin[id_main], 1);
+  EXPECT_EQ(m->flex_flatskin[id_body], 0);
+  EXPECT_EQ(m->flex_flatskin[id_override], 0);
+
+  mj_deleteSpec(spec);
+}
+
+// explicit flatskin="false" in <default><flex> is preserved by box/3D grid
+// flexcomps, while an unset default still auto-enables flatskin on boxes;
+// interpolated elastic2d shells write single-value yield when stretch == bend
+TEST_F(UserFlexTest, DefaultFlexFlatskinAndShellYieldRoundtrip) {
+  static constexpr char kFlatskinXml[] = R"(
+  <mujoco>
+    <default>
+      <flex flatskin="true"/>
+      <default class="smooth">
+        <flex flatskin="false"/>
+      </default>
+    </default>
+    <worldbody>
+      <flexcomp name="box_default" type="box" count="2 2 2"
+                spacing="0.05 0.05 0.05" pos="0 0 0.1" mass="0.1"/>
+      <flexcomp name="box_smooth" class="smooth" type="box" count="2 2 2"
+                spacing="0.05 0.05 0.05" pos="0.3 0 0.1" mass="0.1"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  MjModelPtr m = LoadModelFromString(kFlatskinXml, error.data(), error.size());
+  ASSERT_THAT(m, NotNull()) << error.data();
+  EXPECT_EQ(m->flex_flatskin[mj_name2id(m.get(), mjOBJ_FLEX, "box_default")],
+            1);
+  EXPECT_EQ(m->flex_flatskin[mj_name2id(m.get(), mjOBJ_FLEX, "box_smooth")], 0);
+
+  // unset flatskin in <default><flex> still auto-enables flatskin on box
+  static constexpr char kAutoFlatskinXml[] = R"(
+  <mujoco>
+    <default>
+      <flex radius="0.004"/>
+    </default>
+    <worldbody>
+      <flexcomp name="box_auto" type="box" count="2 2 2"
+                spacing="0.05 0.05 0.05" pos="0 0 0.1" mass="0.1"/>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr m_auto =
+      LoadModelFromString(kAutoFlatskinXml, error.data(), error.size());
+  ASSERT_THAT(m_auto, NotNull()) << error.data();
+  EXPECT_EQ(m_auto->flex_flatskin[0], 1);
+
+  // interpolated 2D shell with single-value yield writes 1 value and roundtrips
+  static constexpr char kShellYieldXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <flexcomp name="shell" type="grid" count="3 3 1" cellcount="1 1 1"
+                dim="2" dof="trilinear" spacing="0.05 0.05 0.05"
+                pos="0 0 0.1" mass="0.1">
+        <elasticity young="1e4" poisson="0.2" thickness="0.005"
+                    elastic2d="both" yield="0.05"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  mjSpec* spec =
+      mj_parseXMLString(kShellYieldXml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  MjModelPtr m1(mj_compile(spec, nullptr));
+  ASSERT_THAT(m1, NotNull()) << mjs_getError(spec);
+  char saved[8192];
+  ASSERT_EQ(
+      mj_saveXMLString(spec, saved, sizeof(saved), error.data(), error.size()),
+      0)
+      << error.data();
+  EXPECT_THAT(saved, HasSubstr("yield=\"0.05\""));
+  EXPECT_THAT(saved, Not(HasSubstr("yield=\"0.05 0.05\"")));
+  MjModelPtr m2 = LoadModelFromString(saved, error.data(), error.size());
+  ASSERT_THAT(m2, NotNull()) << error.data();
+  EXPECT_EQ(m2->nplastic, m1->nplastic);
+  EXPECT_GT(m2->nplastic, 0);
+  mj_deleteSpec(spec);
+}
+
 }  // namespace
 }  // namespace mujoco

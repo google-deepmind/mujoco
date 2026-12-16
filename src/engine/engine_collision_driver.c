@@ -3917,8 +3917,9 @@ static void dedupFlexPreContacts(const mjModel* m, mjData* d, mjContactArg* arg)
 
     int analytic;
     if (is_elem_elem) {
-      // 1D:{1D,2D,3D} use analytic colliders (degenerate flat-tet CCD fallbacks keep this path)
-      analytic = (m->flex_dim[fl0] == 1 || m->flex_dim[fl1] == 1);
+      // 1D:{1D,2D,3D} and 2D:2D use analytic colliders (degenerate CCD fallbacks keep this path)
+      analytic = (m->flex_dim[fl0] == 1 || m->flex_dim[fl1] == 1) ||
+                 (m->flex_dim[fl0] == 2 && m->flex_dim[fl1] == 2);
     } else {
       int type = m->geom_type[g];
       analytic = (m->flex_dim[fl0] <= 2) &&
@@ -4138,17 +4139,338 @@ fix_all_normals:
 }
 
 
+// return 1 if two collision pairs in the same group represent adjacent pieces
+static inline int arePairsAdjacent(const mjModel* m, const mjcPair* a, const mjcPair* b) {
+  if (a->type != b->type) {
+    return 0;
+  }
+  if (a->type == mjCPAIR_GEOM_GEOM) {
+    return mjc_isAdjacent(m, a->geom_geom.g1, a->geom_geom.sub_g1, b->geom_geom.sub_g1) &&
+           mjc_isAdjacent(m, a->geom_geom.g2, a->geom_geom.sub_g2, b->geom_geom.sub_g2);
+  }
+  if (a->type == mjCPAIR_GEOM_ELEM) {
+    return a->geom_elem.e == b->geom_elem.e &&
+           mjc_isAdjacent(m, a->geom_elem.g, a->geom_elem.sub_g, b->geom_elem.sub_g);
+  }
+  return 0;
+}
+
+
+// fold pre-contact b into one of the n kept pre-contacts in a if it duplicates one; return 1 if so
+static inline int dedupeIntoContacts(mjPreContact* a, int n, const mjPreContact* b,
+                                     mjtNum tol2, int adjacent) {
+  for (int j = 0; j < n; j++) {
+    if (mjc_dedupePreContact(a + j, b, tol2, adjacent)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
+// return heightfield prism id for an expanded geom-geom or geom-elem pair
+static inline int hfieldPairPrism(const mjcPair* p) {
+  return p->type == mjCPAIR_GEOM_GEOM ? p->geom_geom.sub_g1 : p->geom_elem.sub_g;
+}
+
+
+// deduplicate precontacts of an expanded heightfield prism run in [start, end) whose pairs are
+// sorted by increasing prism id; a prism (r, c, tri) only shares edges or vertices with earlier
+// prisms in cells (r - 1, c - 1), (r - 1, c), (r - 1, c + 1) if tri = 1, (r, c - 1), and (r, c)
+// if tri = 1, so two monotonic cursors sweep that window in O(n) without allocation; return new
+// total count
+static int dedupeHFieldContacts(const mjModel* m, mjContactArg* arg, int start, int end,
+                                int g, mjtNum tol2) {
+  const mjcPair* pairbuffer = arg->pairbuffer;
+  int nc = m->hfield_ncol[m->geom_dataid[g]] - 1;
+
+  int count = 0;
+  int prev = start;  // first pair in the row r - 1 window
+  int curr = start;  // first pair in the row r window
+  for (int k = start; k < end; k++) {
+    int ncon = arg->nconbuffer[k];
+    if (!ncon) {
+      continue;
+    }
+
+    int r, c, tri;
+    mjc_hfieldPrismCoords(hfieldPairPrism(pairbuffer + k), nc, &r, &c, &tri);
+    int c_lo = c > 0 ? c - 1 : 0;
+    int c_hi = c + tri < nc ? c + tri : nc - 1;
+    int prev_max = -1;
+    if (r > 0) {
+      int prev_min = mjc_hfieldPrismId(r - 1, c_lo, 0, nc);
+      prev_max = mjc_hfieldPrismId(r - 1, c_hi, 1, nc);
+      while (prev < k && hfieldPairPrism(pairbuffer + prev) < prev_min) {
+        prev++;
+      }
+    }
+    int curr_min = mjc_hfieldPrismId(r, c_lo, 0, nc);
+    while (curr < k && hfieldPairPrism(pairbuffer + curr) < curr_min) {
+      curr++;
+    }
+
+    int conpos = pairbuffer[k].conpos;
+    mjPreContact* con = arg->conbuffer + conpos;
+    int kept = 0;
+    for (int i = 0; i < ncon; i++) {
+      // earlier kept contacts of this prism and of adjacent prisms in rows r - 1 and r
+      int dup = dedupeIntoContacts(con, kept, con + i, tol2, 1);
+      for (int p = prev; !dup && p < k && hfieldPairPrism(pairbuffer + p) <= prev_max; p++) {
+        dup = dedupeIntoContacts(arg->conbuffer + pairbuffer[p].conpos, arg->nconbuffer[p],
+                                 con + i, tol2, 1);
+      }
+      for (int p = curr; !dup && p < k; p++) {
+        dup = dedupeIntoContacts(arg->conbuffer + pairbuffer[p].conpos, arg->nconbuffer[p],
+                                 con + i, tol2, 1);
+      }
+      if (!dup) {
+        if (kept != i) {
+          con[kept] = con[i];
+          if (arg->flexbuffer) {
+            arg->flexbuffer[conpos + kept] = arg->flexbuffer[conpos + i];
+          }
+        }
+        kept++;
+      }
+    }
+    arg->nconbuffer[k] = kept;
+    count += kept;
+  }
+  return count;
+}
+
+
+// return 1 if [start, end) is an expanded heightfield-vs-geom prism group sorted by prism id
+static inline int isSortedHFieldGroup(const mjModel* m, const mjContactArg* arg,
+                                      int start, int end) {
+  for (int k = start; k < end; k++) {
+    const mjcPair* p = arg->pairbuffer + k;
+    if (p->type != mjCPAIR_GEOM_GEOM || p->geom_geom.sub_g1 < 0 || p->geom_geom.sub_g2 >= 0 ||
+        m->geom_type[p->geom_geom.g1] != mjGEOM_HFIELD) {
+      return 0;
+    }
+    if (k > start && p->geom_geom.sub_g1 <= p[-1].geom_geom.sub_g1) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+
+// return 1 if [start, end) is a heightfield-vs-elem group whose per-element expanded prism runs
+// are sorted by increasing prism id
+static inline int isSortedHFieldElemGroup(const mjModel* m, const mjContactArg* arg,
+                                          int start, int end) {
+  for (int k = start; k < end; k++) {
+    const mjcPair* p = arg->pairbuffer + k;
+    if (p->type != mjCPAIR_GEOM_ELEM || m->geom_type[p->geom_elem.g] != mjGEOM_HFIELD) {
+      return 0;
+    }
+    if (k > start && p->geom_elem.sub_g >= 0) {
+      const mjcPair* prev = p - 1;
+      if (prev->geom_elem.g == p->geom_elem.g &&
+          prev->geom_elem.f == p->geom_elem.f &&
+          prev->geom_elem.e == p->geom_elem.e &&
+          prev->geom_elem.sub_g >= 0 &&
+          p->geom_elem.sub_g <= prev->geom_elem.sub_g) {
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+
+// deduplicate coincident precontacts across adjacent pieces in [start, end), return new total count
+static int dedupeContacts(const mjModel* m, mjData* d, mjContactArg* arg,
+                          int start, int end, int count) {
+  // heightfield-vs-geom prism groups: O(n) neighbor-window sweep
+  if (isSortedHFieldGroup(m, arg, start, end)) {
+    const mjcPair* p0 = arg->pairbuffer + start;
+    mjtNum tol2 = mjc_dedupeTol2(m->geom_rbound[p0->geom_geom.g1],
+                                 m->geom_rbound[p0->geom_geom.g2]);
+    return dedupeHFieldContacts(m, arg, start, end, p0->geom_geom.g1, tol2);
+  }
+
+  // heightfield-vs-elem groups: O(n) neighbor-window sweep per contiguous (g, f, e) run
+  if (isSortedHFieldElemGroup(m, arg, start, end)) {
+    int new_total = 0;
+    const mjcPair* pairbuffer = arg->pairbuffer;
+    int k = start;
+    while (k < end) {
+      const mjcPair* p = pairbuffer + k;
+      if (p->geom_elem.sub_g < 0) {
+        new_total += arg->nconbuffer[k];
+        k++;
+        continue;
+      }
+      int run_end = k + 1;
+      while (run_end < end &&
+             pairbuffer[run_end].geom_elem.sub_g >= 0 &&
+             pairbuffer[run_end].geom_elem.g == p->geom_elem.g &&
+             pairbuffer[run_end].geom_elem.f == p->geom_elem.f &&
+             pairbuffer[run_end].geom_elem.e == p->geom_elem.e) {
+        run_end++;
+      }
+      const mjtNum* eaabb = d->flexelem_aabb +
+                            6*(m->flex_elemadr[p->geom_elem.f] + p->geom_elem.e);
+      mjtNum re = mju_max(mju_max(eaabb[3], eaabb[4]), eaabb[5]);
+      mjtNum elem_tol2 = mjc_dedupeTol2(m->geom_rbound[p->geom_elem.g], re);
+      new_total += dedupeHFieldContacts(m, arg, k, run_end, p->geom_elem.g, elem_tol2);
+      k = run_end;
+    }
+    return new_total;
+  }
+
+  const mjcPair* p0 = arg->pairbuffer + start;
+  mjtNum tol2 = 0;
+  if (p0->type == mjCPAIR_GEOM_GEOM) {
+    tol2 = mjc_dedupeTol2(m->geom_rbound[p0->geom_geom.g1], m->geom_rbound[p0->geom_geom.g2]);
+  } else if (p0->type == mjCPAIR_GEOM_ELEM) {
+    const mjtNum* eaabb = d->flexelem_aabb +
+                          6*(m->flex_elemadr[p0->geom_elem.f] + p0->geom_elem.e);
+    mjtNum re = mju_max(mju_max(eaabb[3], eaabb[4]), eaabb[5]);
+    tol2 = mjc_dedupeTol2(m->geom_rbound[p0->geom_elem.g], re);
+  } else {
+    tol2 = mjc_dedupeTol2(1, 1);
+  }
+
+  mj_markStack(d);
+  mjPreContact** cons = mjSTACKALLOC(d, count, mjPreContact*);
+  int* pairs = mjSTACKALLOC(d, count, int);
+  mjtByte* drop = mjSTACKALLOC(d, count, mjtByte);
+  memset(drop, 0, count);
+  const mjcPair* pairbuffer = arg->pairbuffer;
+
+  int idx = 0;
+  for (int k = start; k < end; k++) {
+    int conpos = pairbuffer[k].conpos;
+    for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
+      cons[idx] = arg->conbuffer + conpos + c;
+      pairs[idx] = k;
+    }
+  }
+
+  for (int i = 0; i < count; i++) {
+    if (drop[i]) {
+      continue;
+    }
+    for (int j = i + 1; j < count; j++) {
+      if (drop[j]) {
+        continue;
+      }
+
+      // cheap position rejection before the adjacency lookup
+      mjtNum tmp[3];
+      mju_sub3(tmp, cons[i]->pos, cons[j]->pos);
+      if (mju_dot3(tmp, tmp) > tol2) {
+        continue;
+      }
+      int adjacent = arePairsAdjacent(m, pairbuffer + pairs[i], pairbuffer + pairs[j]);
+      if (mjc_dedupePreContact(cons[i], cons[j], tol2, adjacent)) {
+        drop[j] = 1;
+      }
+    }
+  }
+
+  int new_total = 0;
+  idx = 0;
+  for (int k = start; k < end; k++) {
+    int conpos = pairbuffer[k].conpos;
+    int new_ncon = 0;
+    for (int c = 0; c < arg->nconbuffer[k]; c++, idx++) {
+      if (!drop[idx]) {
+        if (new_ncon != c) {
+          arg->conbuffer[conpos + new_ncon] = arg->conbuffer[conpos + c];
+          if (arg->flexbuffer) {
+            arg->flexbuffer[conpos + new_ncon] = arg->flexbuffer[conpos + c];
+          }
+        }
+        new_ncon++;
+      }
+    }
+    arg->nconbuffer[k] = new_ncon;
+    new_total += new_ncon;
+  }
+  mj_freeStack(d);
+  return new_total;
+}
+
+
+// resolve negative nconbuffer sentinels (rejected prism fallbacks) so nconbuffer[i] >= 0 for all
+// downstream passes: if every prism in a group (or per contiguous (g, f, e) run within a reducible
+// flex group, or an ungrouped pair) rejected, restore the single deepest uncorrected fallback
+static void resolveRejectedPreContacts(mjContactArg* arg) {
+  int i = 0;
+  while (i < arg->npair) {
+    const mjcPair* p0 = arg->pairbuffer + i;
+    int group = p0->group;
+    if (group < 0) {
+      if (arg->nconbuffer[i] < 0) {
+        arg->nconbuffer[i] = 1;
+      }
+      i++;
+      continue;
+    }
+    int is_geom_elem = (p0->type == mjCPAIR_GEOM_ELEM);
+    int count = 0;
+    int best_rej = -1;
+    mjtNum best_rej_dist = mjMAXVAL;
+    int j = i;
+    while (j < arg->npair && arg->pairbuffer[j].group == group) {
+      const mjcPair* pj = arg->pairbuffer + j;
+      if (is_geom_elem &&
+          (pj->type != mjCPAIR_GEOM_ELEM ||
+           pj->geom_elem.g != p0->geom_elem.g ||
+           pj->geom_elem.f != p0->geom_elem.f ||
+           pj->geom_elem.e != p0->geom_elem.e)) {
+        break;
+      }
+      if (arg->nconbuffer[j] < 0) {
+        mjtNum dist = arg->conbuffer[pj->conpos].dist;
+        if (best_rej < 0 || dist < best_rej_dist) {
+          best_rej = j;
+          best_rej_dist = dist;
+        }
+        arg->nconbuffer[j] = 0;
+      } else {
+        count += arg->nconbuffer[j];
+      }
+      j++;
+    }
+    if (count == 0 && best_rej >= 0) {
+      arg->nconbuffer[best_rej] = 1;
+    }
+    i = j;
+  }
+}
+
+
 // filter precontacts across a group of collision pairs down to mjMAXCONPAIR
 // the pairs of a group are contiguous, the first one is at start
-// removes unselected precontacts in-place, resets group to -1, and updates nconbuffer
-static inline void filterPreContacts(mjData* d, mjContactArg* arg, int start, int group) {
-  // find the end of the group, reset group and count precontacts
+// deduplicates adjacent-seam precontacts, removes unselected precontacts in-place,
+// resets group to -1, and updates nconbuffer
+static inline void filterPreContacts(const mjModel* m, mjData* d, mjContactArg* arg,
+                                     int start, int group) {
+  // find the end of the group, reset group, and count total contacts
   int end = start;
   int count = 0;
+  int is_piece_group = 0;
   while (end < arg->npair && arg->pairbuffer[end].group == group) {
+    const mjcPair* p = arg->pairbuffer + end;
+    if ((p->type == mjCPAIR_GEOM_GEOM && (p->geom_geom.sub_g1 >= 0 || p->geom_geom.sub_g2 >= 0)) ||
+        (p->type == mjCPAIR_GEOM_ELEM && p->geom_elem.sub_g >= 0)) {
+      is_piece_group = 1;
+    }
     arg->pairbuffer[end].group = -1;
     count += arg->nconbuffer[end];
     end++;
+  }
+
+  // deduplicate coincident contacts across adjacent pieces before capping to mjMAXCONPAIR
+  if (is_piece_group && count > 1) {
+    count = dedupeContacts(m, d, arg, start, end, count);
   }
 
   // if total contacts <= mjMAXCONPAIR, return
@@ -4316,6 +4638,11 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
     mj_freeStack(d);
   }
 
+  // resolve rejected-prism fallback sentinels before any post-narrowphase passes
+  if (m->nhfield > 0) {
+    resolveRejectedPreContacts(&arg);
+  }
+
   // deduplicate equivalent shared-feature contacts across adjacent flex elements
   if (m->nflex > 0) {
     dedupFlexPreContacts(m, d, &arg);
@@ -4331,7 +4658,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
         mjERROR("filter group %d is not contiguous", pairbuffer[i].group);
       }
       lastgroup = pairbuffer[i].group;
-      filterPreContacts(d, &arg, i, pairbuffer[i].group);
+      filterPreContacts(m, d, &arg, i, pairbuffer[i].group);
     }
     total_demand += arg.nconbuffer[i];
   }

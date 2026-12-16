@@ -535,6 +535,9 @@ def _get_efm_data(
   mjm_tmp.opt.solver = mujoco.mjtSolver.mjSOL_NEWTON
   mjm_tmp.opt.noslip_iterations = 0
   mjm_tmp.opt.enableflags &= ~(int(mujoco.mjtEnableBit.mjENBL_SLEEP) | int(mujoco.mjtEnableBit.mjENBL_IPC))
+  # TODO(team): remove hasattr guard once mujoco >= 4.1.1 is required.
+  if hasattr(mjm_tmp, "flex_ipc") and mjm_tmp.nflex > 0:
+    mjm_tmp.flex_ipc[:] = 0
   mjm_tmp.opt.disableflags &= ~(
     int(mujoco.mjtDisableBit.mjDSBL_ISLAND) | int(mujoco.mjtDisableBit.mjDSBL_SPRING) | int(mujoco.mjtDisableBit.mjDSBL_DAMPER)
   )
@@ -978,6 +981,9 @@ def put_model(mjm: mujoco.MjModel, batch_sizes: dict[str, int] | None = None) ->
     raise NotImplementedError("Contact sensor linvel and angvel not supported for models with flexes.")
 
   if mjm.nflex > 0:
+    # TODO(team): support per-flex IPC and remove hasattr guard once mujoco >= 4.1.1 is required.
+    if hasattr(mjm, "flex_ipc") and np.any(mjm.flex_ipc != 0):
+      raise NotImplementedError("IPC flex contact (flex_ipc) is not supported.")
     for fi in range(mjm.nflex):
       if abs(mjm.flex_interp[fi]) == 2:
         raise NotImplementedError("Quadratic flex interpolation (dof=quadratic) is not supported.")

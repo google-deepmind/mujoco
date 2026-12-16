@@ -44,8 +44,21 @@ Significant new features
   actuators and flexes. The flag is off by default, since the default NoSlip is better at holding torsional and rolling
   friction with small coefficients and soft ``frictionloss``; see :ref:`NoSlip<soNoSlip>` for details. Also available
   in MuJoCo Warp, not in MJX.
-- Expanded experimental :ref:`IPC<option-flag-ipc>` (``<flag ipc="enable"/>``) contact for
-  :ref:`flexes<deformable-flex>`:
+- Expanded :ref:`IPC<flex-contact-ipc>` contact for :ref:`flexes<deformable-flex>` and graduated it out of
+  experimental status:
+
+  - **Per-flex opt-in, flex defaults, and flag deprecation:** Added per-flex :ref:`ipc<flex-contact-ipc>`
+    (``false`` / ``true``, default ``false``, ``mjModel.flex_ipc``, ``mjsFlex.ipc``) on ``<flex><contact>`` and
+    ``<flexcomp><contact>`` so IPC and standard constraint-solved flexes can coexist in the same model, plus
+    :ref:`default/flex<default-flex>` support (with ``class`` inheritance on ``<flex>`` and ``<flexcomp>``,
+    :ref:`mjs_addFlexDefault`, :ref:`mjs_makeFlexDefault`, and Python ``MjsFlex.classname`` / ``default=`` on
+    ``spec.add_flex`` and ``body.make_flex``; ``body.make_flex`` now defaults ``radius``/``flatskin``/``elastic2d`` to
+    ``None`` so ``radius`` inherits ``0.005`` from ``main`` and ``flatskin=0`` disables auto flat shading on
+    ``box``/``cylinder``/3D ``grid``). The model-wide ``<flag ipc="enable"/>`` is now deprecated (emits a compile
+    warning, overrides ``ipc="false"`` for backward compatibility, and will be removed in a future release).
+
+    **Migration:** Remove ``<flag ipc="enable"/>`` from ``<option>`` and add ``<contact ipc="true"/>`` to each IPC
+    ``<flex>`` or ``<flexcomp>``, or set it once for the model via ``<default><flex><contact ipc="true"/></flex></default>``.
 
   - **Interpolated 2D and 3D flexes** (:commit:`48eb5640`): ``dof="trilinear"`` (volume and shell) and
     ``dof="quadratic"`` (volume) flexes now support intersection-free IPC contact and lagged Coulomb friction for
@@ -78,10 +91,10 @@ Performance
     reservation (:commit:`8b54e6e4`), skipped redundant ``qacc_smooth`` solves (:commit:`8f357dc3`, :commit:`aa1ce1fe`,
     :commit:`64e3f331`), and preconditioned constrained rigid-body trees alongside flex DOFs in ``CG``
     (:commit:`4ec3b859`).
-  - **Narrowphase, kinematics, and IPC:** Added analytic narrowphase for 3D (box--tetrahedron, :commit:`b1f9d221`) and
-    cross-flex 1D rod : 2D triangle / 3D tetrahedron collisions in MuJoCo and MuJoCo Warp (eliminating MuJoCo Warp
-    ``CCD`` default-buffer overflows, colliding box-section 1D rods with their rectangular cross-section against 2D/3D
-    flexes, and emitting multi-contact 1D--2D pairs); accelerated ``mju_mat2Rot``
+  - **Narrowphase, kinematics, and IPC:** Added analytic narrowphase for 3D (box--tetrahedron, :commit:`b1f9d221`),
+    2D (triangle--triangle), and cross-flex 1D rod : 2D triangle / 3D tetrahedron collisions in MuJoCo and MuJoCo Warp
+    (eliminating MuJoCo Warp ``CCD`` default-buffer overflows, colliding box-section 1D rods with their rectangular
+    cross-section against 2D/3D flexes, and emitting multi-contact 1D--2D pairs); accelerated ``mju_mat2Rot``
     with 3x3 Riemannian Newton steps (:commit:`110501b5`); and optimized flex kinematics, BVH refits, contact setup,
     and IPC pruning and caching (:commit:`50b36b70`, :commit:`5a2a0b9a`, :commit:`13790da2`, :commit:`7aef519d`,
     :commit:`77deeae4`, :commit:`64e8cf61`, :commit:`73a565f6`, :commit:`9febe7c1`).
@@ -143,6 +156,10 @@ Engine
   **Migration:** Remove ``sdf_initpoints`` from ``<option>``; no replacement is required.
 - Added :ref:`multiccd<coMultiCCD>` support for :ref:`height field<asset-hfield>` prisms in the native CCD pipeline
   (up to 4 contacts per prism for boxes, meshes, and cylinders; up to 2 for capsules).
+- Improved :ref:`height field<asset-hfield>` collision in the native CCD pipeline by projecting internal prism cut-wall
+  and concave-seam hits onto exterior faces, filtering coplanar-seam leans, and deduplicating coincident contacts across
+  adjacent prisms. This eliminates phantom internal-wall normals and duplicate seam contacts, and changes contact sets
+  on existing heightfield models.
 - Added site support (:at:`site1` / :at:`site2`, :ref:`mjOBJ_SITE<mjtObj>`) to the :ref:`distance<sensor-distance>`,
   :ref:`normal<sensor-normal>`, and :ref:`fromto<sensor-fromto>` :ref:`collision sensors<collision-sensors>`.
 - Added the :ref:`implicitfrictionloss<option-flag-implicitfrictionloss>` enable flag
@@ -164,7 +181,6 @@ Compiler
 
 Deformables
 ^^^^^^^^^^^
-
 .. admonition:: Breaking API changes
    :class: attention
 
@@ -173,7 +189,7 @@ Deformables
 
      **Migration:** Remove ``passive`` from flex ``<contact>`` elements and references to ``flex_passive`` /
      ``mjsFlex.passive``. Use constraint-solved contacts (tuning :ref:`solref<flex-contact-solref>` /
-     :ref:`solimp<flex-contact-solimp>`) or :ref:`IPC<option-flag-ipc>`.
+     :ref:`solimp<flex-contact-solimp>`) or :ref:`IPC<flex-contact-ipc>`.
 
    - ``dof="quadratic"`` and ``equality="strain"`` (:ref:`mjEQ_FLEXSTRAIN<mjtEq>`) are no longer supported with
      :ref:`elastic2d<flex-elasticity-elastic2d>` on interpolated shell flexes, and ``mjMAXFLEXINTERPW`` was reduced

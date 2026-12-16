@@ -2174,6 +2174,14 @@ std::optional<MjsFlex> mjs_addFlex_wrapper(MjSpec& s) {
   return MjsFlex(result);
 }
 
+std::optional<MjsFlex> mjs_addFlexDefault_wrapper(MjSpec& s, const MjsDefault& def) {
+  mjsFlex* result = mjs_addFlexDefault(s.get(), def.get());
+  if (result == nullptr) {
+    return std::nullopt;
+  }
+  return MjsFlex(result);
+}
+
 std::optional<MjsFrame> mjs_addFrame_wrapper(MjsBody& body, MjsFrame& parentframe) {
   mjsFrame* result = mjs_addFrame(body.get(), parentframe.get());
   if (result == nullptr) {
@@ -2845,6 +2853,22 @@ std::optional<MjsFlex> mjs_makeFlex_wrapper(MjsBody& body, const String& name, c
   UNPACK_NULLABLE_ARRAY(double, quat);
   UNPACK_NULLABLE_ARRAY(double, origin);
   mjsFlex* result = mjs_makeFlex(body.get(), name.as<const std::string>().data(), type.as<const std::string>().data(), dim, dof.as<const std::string>().data(), count_.data(), cellcount_.data(), spacing_.data(), scale_.data(), radius, mass, inertiabox, equality, rigid, flatskin, elastic2d, pos_.data(), quat_.data(), origin_.data(), file.as<const std::string>().data(), vfs.get());
+  if (result == nullptr) {
+    return std::nullopt;
+  }
+  return MjsFlex(result);
+}
+
+std::optional<MjsFlex> mjs_makeFlexDefault_wrapper(MjsBody& body, const String& name, const StringOrNull& type, int dim, const StringOrNull& dof, const NumberArray& count, const NumberArray& cellcount, const NumberArray& spacing, const NumberArray& scale, double radius, double mass, double inertiabox, int equality, int rigid, int flatskin, int elastic2d, const NumberArray& pos, const NumberArray& quat, const NumberArray& origin, const StringOrNull& file, const MjVFS& vfs, const MjsDefault& def) {
+  CHECK_VAL(name);
+  UNPACK_NULLABLE_ARRAY(int, count);
+  UNPACK_NULLABLE_ARRAY(int, cellcount);
+  UNPACK_NULLABLE_ARRAY(double, spacing);
+  UNPACK_NULLABLE_ARRAY(double, scale);
+  UNPACK_NULLABLE_ARRAY(double, pos);
+  UNPACK_NULLABLE_ARRAY(double, quat);
+  UNPACK_NULLABLE_ARRAY(double, origin);
+  mjsFlex* result = mjs_makeFlexDefault(body.get(), name.as<const std::string>().data(), type.as<const std::string>().data(), dim, dof.as<const std::string>().data(), count_.data(), cellcount_.data(), spacing_.data(), scale_.data(), radius, mass, inertiabox, equality, rigid, flatskin, elastic2d, pos_.data(), quat_.data(), origin_.data(), file.as<const std::string>().data(), vfs.get(), def.get());
   if (result == nullptr) {
     return std::nullopt;
   }
@@ -5102,6 +5126,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("flex_gap", &MjModel::flex_gap)
     .property("flex_group", &MjModel::flex_group)
     .property("flex_interp", &MjModel::flex_interp)
+    .property("flex_ipc", &MjModel::flex_ipc)
     .property("flex_margin", &MjModel::flex_margin)
     .property("flex_matid", &MjModel::flex_matid)
     .property("flex_node", &MjModel::flex_node)
@@ -5925,6 +5950,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("gap", &MjsFlex::gap, &MjsFlex::set_gap)
     .property("group", &MjsFlex::group, &MjsFlex::set_group)
     .property("info", &MjsFlex::info, &MjsFlex::set_info, reference())
+    .property("ipc", &MjsFlex::ipc, &MjsFlex::set_ipc)
     .property("margin", &MjsFlex::margin, &MjsFlex::set_margin)
     .property("material", &MjsFlex::material, reference())
     .property("node", &MjsFlex::node, reference())
@@ -6587,6 +6613,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   function("mjs_addEquality", &mjs_addEquality_wrapper);
   function("mjs_addExclude", &mjs_addExclude_wrapper);
   function("mjs_addFlex", &mjs_addFlex_wrapper);
+  function("mjs_addFlexDefault", &mjs_addFlexDefault_wrapper);
   function("mjs_addFrame", &mjs_addFrame_wrapper);
   function("mjs_addFreeJoint", &mjs_addFreeJoint_wrapper);
   function("mjs_addGeom", &mjs_addGeom_wrapper);
@@ -6689,6 +6716,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
   function("mjs_getWrapTarget", &mjs_getWrapTarget_wrapper);
   function("mjs_isWarning", &mjs_isWarning_wrapper);
   function("mjs_makeFlex", &mjs_makeFlex_wrapper);
+  function("mjs_makeFlexDefault", &mjs_makeFlexDefault_wrapper);
   function("mjs_makeMesh", &mjs_makeMesh_wrapper);
   function("mjs_nextChild", &mjs_nextChild_wrapper);
   function("mjs_nextElement", &mjs_nextElement_wrapper);

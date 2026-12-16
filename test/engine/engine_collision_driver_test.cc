@@ -14,7 +14,9 @@
 
 // Tests for engine/engine_collision_driver.c.
 
+#include "src/engine/engine_collision_convex.h"
 #include "src/engine/engine_collision_driver.h"
+#include "src/engine/engine_collision_gjk.h"
 #include "src/engine/engine_collision_nonconvex.h"
 
 #include <algorithm>
@@ -1619,6 +1621,751 @@ TEST_F(MjCollisionTest, Flex3DBoxExactFeaturesAndLargeCoords) {
     mj_fwdPosition(m.get(), d.get());
     EXPECT_EQ(d->ncon, 1);
     EXPECT_NEAR(d->contact[0].dist, -0.015, MjTol(1e-6, 1e-4));
+  }
+}
+
+TEST_F(MjCollisionTest, Flex2DTriTriMatchesConvex) {
+  // Compare analytic triangleTriangle (via mj_fwdPosition) against reference
+  // GJK/EPA (mjc_ccd) across random 3D, coplanar, parallel-edge, and asymmetric
+  // radius/margin poses, plus swap symmetry.
+  auto run_suite = [](mjtNum r1, mjtNum r2, mjtNum margin) {
+    auto make_model = [](mjtNum rad1, mjtNum rad2, mjtNum marg) {
+      char xml[1024];
+      std::snprintf(xml, sizeof(xml), R"(
+        <mujoco>
+          <option ccd_tolerance="1e-12" ccd_iterations="200">
+            <flag multiccd="disable"/>
+          </option>
+          <worldbody>
+            <flexcomp name="f1" type="direct" dim="2" radius="%.6g" mass="1"
+                      point="0 0 0  .1 0 0  0 .1 0" element="0 1 2">
+              <contact selfcollide="none" margin="%.6g"/>
+            </flexcomp>
+            <flexcomp name="f2" type="direct" dim="2" radius="%.6g" mass="1"
+                      point="0 0 0  .1 0 0  0 .1 0" element="0 1 2">
+              <contact selfcollide="none" margin="0"/>
+            </flexcomp>
+          </worldbody>
+        </mujoco>)",
+                    (double)rad1, (double)marg, (double)rad2);
+      return LoadModelFromString(xml, nullptr, 0);
+    };
+    MjModelPtr m = make_model(r1, r2, margin);
+    MjModelPtr m_swap = make_model(r2, r1, margin);
+    ASSERT_THAT(m.get(), NotNull());
+    ASSERT_THAT(m_swap.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    MjDataPtr d_swap = MakeData(m_swap);
+    mj_fwdPosition(m.get(), d.get());
+    mj_fwdPosition(m_swap.get(), d_swap.get());
+
+    const mjtNum vref[3][3] = {{0, 0, 0}, {0.1, 0, 0}, {0, 0.1, 0}};
+    const mjtNum v1_0[3][3] = {{0, 0, 0}, {0.1, 0, 0}, {0.02, 0.09, 0}};
+    const mjtNum v2_0[3][3] = {{0, 0, 0}, {0.08, 0.01, 0}, {-0.01, 0.07, 0}};
+    // Edge 0 is parallel to v1_0's edge 0 (for real small-angle sweeps).
+    const mjtNum v2_par[3][3] = {{0, 0, 0}, {0.1, 0, 0}, {0.01, 0.07, 0}};
+    auto dist_to_tri = [](const mjtNum pt[3], const mjtNum t[3][3]) -> mjtNum {
+      auto sub = [](mjtNum o[3], const mjtNum u[3], const mjtNum v[3]) {
+        o[0] = u[0] - v[0];
+        o[1] = u[1] - v[1];
+        o[2] = u[2] - v[2];
+      };
+      mjtNum ab[3], ac[3], ap[3], bp[3], cp[3], cl[3], dif[3];
+      sub(ab, t[1], t[0]);
+      sub(ac, t[2], t[0]);
+      sub(ap, pt, t[0]);
+      mjtNum d1 = mju_dot3(ab, ap), d2 = mju_dot3(ac, ap);
+      if (d1 <= 0 && d2 <= 0) {
+        return mju_norm3(ap);
+      }
+      sub(bp, pt, t[1]);
+      mjtNum d3 = mju_dot3(ab, bp), d4 = mju_dot3(ac, bp);
+      if (d3 >= 0 && d4 <= d3) {
+        return mju_norm3(bp);
+      }
+      mjtNum vc = d1 * d4 - d3 * d2;
+      if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        mjtNum v = d1 / (d1 - d3);
+        mju_addScl3(cl, t[0], ab, v);
+        sub(dif, pt, cl);
+        return mju_norm3(dif);
+      }
+      sub(cp, pt, t[2]);
+      mjtNum d5 = mju_dot3(ab, cp), d6 = mju_dot3(ac, cp);
+      if (d6 >= 0 && d5 <= d6) {
+        return mju_norm3(cp);
+      }
+      mjtNum vb = d5 * d2 - d1 * d6;
+      if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+        mjtNum w = d2 / (d2 - d6);
+        mju_addScl3(cl, t[0], ac, w);
+        sub(dif, pt, cl);
+        return mju_norm3(dif);
+      }
+      mjtNum va = d3 * d6 - d5 * d4;
+      if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        mjtNum w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        mjtNum bc[3];
+        sub(bc, t[2], t[1]);
+        mju_addScl3(cl, t[1], bc, w);
+        sub(dif, pt, cl);
+        return mju_norm3(dif);
+      }
+      mjtNum denom = 1 / (va + vb + vc);
+      mjtNum v = vb * denom, w = vc * denom;
+      for (int k = 0; k < 3; k++) {
+        cl[k] = t[0][k] + v * ab[k] + w * ac[k];
+      }
+      sub(dif, pt, cl);
+      return mju_norm3(dif);
+    };
+    auto set_verts = [&](const mjModel* mod, mjData* dat, int f,
+                         const mjtNum cur[3][3]) {
+      for (int i = 0; i < 3; i++) {
+        int b = mod->flex_vertbodyid[mod->flex_vertadr[f] + i];
+        int qadr = mod->jnt_qposadr[mod->body_jntadr[b]];
+        for (int k = 0; k < 3; k++) {
+          dat->qpos[qadr + k] = cur[i][k] - vref[i][k];
+        }
+      }
+    };
+
+    std::vector<uint8_t> ccd_buf(mjc_ccdSize(0, 0, 200));
+    auto run_ccd = [&](const mjModel* mod, const mjData* dat,
+                       mjPreContact* out) {
+      mjCCDObj obj1, obj2;
+      mjc_initCCDObj(&obj1, mod, dat, -1, margin);
+      mjc_initCCDObj(&obj2, mod, dat, -1, margin);
+      obj1.flex = 0;
+      obj1.elem = 0;
+      obj1.vert = -1;
+      obj1.data.flex.vert_xpos += 3 * mod->flex_vertadr[0];
+      obj1.data.flex.aabb += 6 * mod->flex_elemadr[0];
+      obj1.data.flex.elem += mod->flex_elemdataadr[0];
+      obj2.flex = 1;
+      obj2.elem = 0;
+      obj2.vert = -1;
+      obj2.data.flex.vert_xpos += 3 * mod->flex_vertadr[1];
+      obj2.data.flex.aabb += 6 * mod->flex_elemadr[1];
+      obj2.data.flex.elem += mod->flex_elemdataadr[1];
+
+      mjCCDConfig cfg;
+      cfg.max_iterations = 200;
+      cfg.tolerance = MjEps(1e-10, 1e-5);
+      cfg.max_contacts = 1;
+      cfg.dist_cutoff = 0;
+      cfg.npolygonmax = 0;
+      cfg.nmeshdegmax = 0;
+      cfg.buffer = ccd_buf.data();
+      mjCCDStatus status;
+      if (mjc_ccd(&cfg, &status, &obj1, &obj2) < 0 && status.nx > 0) {
+        out->dist = margin + status.dist[0];
+        mju_add3(out->pos, status.x1, status.x2);
+        mju_scl3(out->pos, out->pos, 0.5);
+        mju_copy3(out->normal, status.normal);
+        return 1;
+      }
+      return 0;
+    };
+
+    std::mt19937 rng(12345);
+    std::uniform_real_distribution<double> u_pos(-0.12, 0.12);
+    std::uniform_real_distribution<double> u_ang(-3.14159265, 3.14159265);
+    std::uniform_real_distribution<double> u_norm(-1.0, 1.0);
+    const mjtNum dist_tol = MjTol(1e-6, 5e-4);
+    const mjtNum nrm_tol = MjTol(1e-4, 5e-3);
+    const mjtNum wit_tol = MjTol(1e-5, 5e-4);
+    int n_sep_hit = 0, n_pen_hit = 0, n_miss = 0;
+
+    for (int trial = 0; trial < 800; trial++) {
+      mjtNum a[3][3], b[3][3];
+      for (int i = 0; i < 3; i++) {
+        mju_copy3(a[i], v1_0[i]);
+      }
+      mjtNum q[4];
+      mjtNum shift[3];
+      const mjtNum(*v2_src)[3] = v2_0;
+      if (trial < 480) {
+        // general 3D random orientation + translation
+        for (int k = 0; k < 4; k++) q[k] = u_norm(rng);
+        mju_normalize4(q);
+        for (int k = 0; k < 3; k++) shift[k] = u_pos(rng);
+      } else if (trial < 620) {
+        // coplanar 2D poses (z = 0, like gripper_2d)
+        mjtNum ang = u_ang(rng);
+        q[0] = mju_cos(ang / 2);
+        q[1] = 0;
+        q[2] = 0;
+        q[3] = mju_sin(ang / 2);
+        shift[0] = u_pos(rng);
+        shift[1] = u_pos(rng);
+        shift[2] = 0;
+      } else if (trial < 700) {
+        // nearly-parallel planes separated by small z
+        mjtNum ang = u_ang(rng);
+        q[0] = mju_cos(ang / 2);
+        q[1] = mjtNum{1e-4} * u_norm(rng);
+        q[2] = mjtNum{1e-4} * u_norm(rng);
+        q[3] = mju_sin(ang / 2);
+        mju_normalize4(q);
+        shift[0] = u_pos(rng);
+        shift[1] = u_pos(rng);
+        shift[2] = mjtNum{0.015} * u_norm(rng);
+      } else if (trial < 760) {
+        // genuine nearly-parallel edges (theta in [1e-6, 1e-2], incl. reversed)
+        v2_src = v2_par;
+        mjtNum tilt = u_ang(rng);
+        mjtNum yaw =
+            mju_pow(mjtNum{10},
+                    mjtNum{-6} + mjtNum{4} * (mjtNum{0.5} * (u_norm(rng) + 1)));
+        if (trial % 2) yaw = -yaw;
+        if (trial % 4 >= 2) yaw += mjtNum{3.141592653589793};
+        mjtNum q1[4] = {mju_cos(tilt / 2), mju_sin(tilt / 2), 0, 0};
+        mjtNum q2[4] = {mju_cos(yaw / 2), 0, 0, mju_sin(yaw / 2)};
+        mju_mulQuat(q, q2, q1);
+        shift[0] = mjtNum{0.05} * u_norm(rng);
+        shift[1] = mjtNum{0.01} * u_norm(rng);
+        shift[2] = mjtNum{0.01} * u_norm(rng);
+      } else {
+        // grid-aligned random coordinates to force exact geometric ties
+        std::uniform_int_distribution<int> u_grid(-4, 4);
+        for (int i = 0; i < 3; i++) {
+          for (int k = 0; k < 3; k++) {
+            a[i][k] = mjtNum{0.025} * u_grid(rng);
+            b[i][k] = mjtNum{0.025} * u_grid(rng);
+          }
+        }
+        q[0] = 1;
+        q[1] = q[2] = q[3] = 0;
+        shift[0] = shift[1] = shift[2] = 0;
+      }
+      if (trial < 760) {
+        mjtNum mat[9];
+        mju_quat2Mat(mat, q);
+        for (int i = 0; i < 3; i++) {
+          mju_mulMatVec3(b[i], mat, v2_src[i]);
+          mju_addTo3(b[i], shift);
+        }
+      }
+      // Apply a shared random SO(3) rotation + non-power-of-2 offset to both
+      // triangles so axis alignment never masks rounding bugs.
+      mjtNum q_glob[4], mat_glob[9];
+      for (int k = 0; k < 4; k++) q_glob[k] = u_norm(rng);
+      mju_normalize4(q_glob);
+      mju_quat2Mat(mat_glob, q_glob);
+      mjtNum off_glob[3] = {static_cast<mjtNum>(0.37 * u_norm(rng)),
+                            static_cast<mjtNum>(-0.73 * u_norm(rng)),
+                            static_cast<mjtNum>(1.19 * u_norm(rng))};
+      for (int i = 0; i < 3; i++) {
+        mjtNum ta[3], tb[3];
+        mju_mulMatVec3(ta, mat_glob, a[i]);
+        mju_mulMatVec3(tb, mat_glob, b[i]);
+        mju_add3(a[i], ta, off_glob);
+        mju_add3(b[i], tb, off_glob);
+      }
+      set_verts(m.get(), d.get(), 0, a);
+      set_verts(m.get(), d.get(), 1, b);
+      mj_fwdPosition(m.get(), d.get());
+
+      mjPreContact con_ccd;
+      int na = d->ncon;
+      int nc = run_ccd(m.get(), d.get(), &con_ccd);
+
+      // Skip grazing boundary within tolerance where strict < margin can flip.
+      if (na != nc) {
+        mjtNum dd = (na > 0) ? d->contact[0].dist : con_ccd.dist;
+        EXPECT_NEAR(dd, margin, dist_tol) << "trial=" << trial;
+        continue;
+      }
+      if (na == 0) {
+        n_miss++;
+        continue;
+      }
+      EXPECT_EQ(na, 1);
+      const mjContact& ca = d->contact[0];
+      // Grid-aligned touching ties (trial >= 760) with rsum > 0 hit EPA's
+      // ~2.5e-6 rounded-polytope floor; analytic dist is exact and checked by
+      // the self-contained MTV invariant below.
+      EXPECT_NEAR(ca.dist, con_ccd.dist,
+                  trial >= 760 ? MjTol(5e-6, 5e-4) : dist_tol)
+          << "trial=" << trial;
+
+      // Self-contained witness and MTV invariants independent of mjc_ccd:
+      // reconstruct p1, p2 and check dist(p1, T1), dist(p2, T2), and MTV gap.
+      EXPECT_NEAR(mju_norm3(ca.frame), 1, MjTol(1e-10, 1e-5))
+          << "trial=" << trial;
+      mjtNum p1_rec[3], p2_rec[3];
+      for (int k = 0; k < 3; k++) {
+        p1_rec[k] = ca.pos[k] - (r1 + mjtNum{0.5} * ca.dist) * ca.frame[k];
+        p2_rec[k] = ca.pos[k] + (r2 + mjtNum{0.5} * ca.dist) * ca.frame[k];
+      }
+      EXPECT_LE(dist_to_tri(p1_rec, a), wit_tol) << "trial=" << trial;
+      EXPECT_LE(dist_to_tri(p2_rec, b), wit_tol) << "trial=" << trial;
+      mjtNum max_t1 =
+          mjMAX(mju_dot3(a[0], ca.frame),
+                mjMAX(mju_dot3(a[1], ca.frame), mju_dot3(a[2], ca.frame)));
+      mjtNum min_t2 =
+          mjMIN(mju_dot3(b[0], ca.frame),
+                mjMIN(mju_dot3(b[1], ca.frame), mju_dot3(b[2], ca.frame)));
+      EXPECT_NEAR(min_t2 - max_t1, ca.dist + r1 + r2, wit_tol)
+          << "trial=" << trial;
+
+      if (ca.dist > -(r1 + r2) + 1e-4) {
+        n_sep_hit++;
+        // Separated cores have a unique global normal.
+        EXPECT_GT(mju_dot3(ca.frame, con_ccd.normal), 1 - nrm_tol)
+            << "trial=" << trial << " dist=" << ca.dist;
+      } else {
+        n_pen_hit++;
+        // Intersecting cores: coplanar overlap allows +-n1.
+        if (trial >= 480 && trial < 620) {
+          EXPECT_GT(std::abs(mju_dot3(ca.frame, con_ccd.normal)), 1 - nrm_tol)
+              << "trial=" << trial;
+        }
+      }
+
+      // Bit-exact antisymmetry under swapping (f1, e1) <-> (f2, e2).
+      set_verts(m_swap.get(), d_swap.get(), 0, b);
+      set_verts(m_swap.get(), d_swap.get(), 1, a);
+      mj_fwdPosition(m_swap.get(), d_swap.get());
+      ASSERT_EQ(d_swap->ncon, 1) << "trial=" << trial;
+      const mjContact& cs = d_swap->contact[0];
+      EXPECT_EQ(ca.dist, cs.dist);
+      for (int k = 0; k < 3; k++) {
+        EXPECT_EQ(ca.pos[k], cs.pos[k]);
+        EXPECT_EQ(ca.frame[k], -cs.frame[k]);
+      }
+    }
+    EXPECT_GT(n_miss, 50);
+    if (r1 + r2 + margin > 0) {
+      EXPECT_GT(n_sep_hit, 30);
+    }
+    EXPECT_GT(n_pen_hit, 30);
+  };
+
+  {
+    SCOPED_TRACE("zero_radius");
+    run_suite(0, 0, 0);
+  }
+  {
+    SCOPED_TRACE("equal_radius");
+    run_suite(0.005, 0.005, 0);
+  }
+  {
+    SCOPED_TRACE("asym_radius_margin");
+    run_suite(0.003, 0.009, 0.005);
+  }
+}
+
+TEST_F(MjCollisionTest, Flex2DTriTriExactFeaturesAndLargeCoords) {
+  const mjtNum tol = MjTol(1e-10, 1e-4);
+
+  auto eval_pair = [&](const mjtNum a[3][3], mjtNum r1, const mjtNum b[3][3],
+                       mjtNum r2, mjtNum margin, mjContact* out) {
+    char xml[2048];
+    std::snprintf(xml, sizeof(xml), R"(
+      <mujoco>
+        <worldbody>
+          <flexcomp name="f1" type="direct" dim="2" radius="%.6g" mass="1"
+                    point="%.17g %.17g %.17g  %.17g %.17g %.17g
+                           %.17g %.17g %.17g"
+                    element="0 1 2">
+            <contact selfcollide="none" margin="%.6g"/>
+          </flexcomp>
+          <flexcomp name="f2" type="direct" dim="2" radius="%.6g" mass="1"
+                    point="%.17g %.17g %.17g  %.17g %.17g %.17g
+                           %.17g %.17g %.17g"
+                    element="0 1 2">
+            <contact selfcollide="none" margin="0"/>
+          </flexcomp>
+        </worldbody>
+      </mujoco>)",
+                  (double)r1, (double)a[0][0], (double)a[0][1], (double)a[0][2],
+                  (double)a[1][0], (double)a[1][1], (double)a[1][2],
+                  (double)a[2][0], (double)a[2][1], (double)a[2][2],
+                  (double)margin, (double)r2, (double)b[0][0], (double)b[0][1],
+                  (double)b[0][2], (double)b[1][0], (double)b[1][1],
+                  (double)b[1][2], (double)b[2][0], (double)b[2][1],
+                  (double)b[2][2]);
+    MjModelPtr m = LoadModelFromString(xml, nullptr, 0);
+    EXPECT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    mj_fwdPosition(m.get(), d.get());
+    if (d->ncon > 0 && out) {
+      *out = d->contact[0];
+    }
+    return d->ncon;
+  };
+
+  // 1. Vertex-face separated & penetrating, also at large world offset.
+  for (const std::array<mjtNum, 3>& off :
+       std::vector<std::array<mjtNum, 3>>{{0, 0, 0}, {100, -50, 30}}) {
+    mjtNum a[3][3] = {{off[0], off[1], off[2]},
+                      {off[0] + 1, off[1], off[2]},
+                      {off[0], off[1] + 1, off[2]}};
+    // Separated along +z by 0.004 with r1=0.003, r2=0.005 -> dist = -0.004.
+    mjtNum b_sep[3][3] = {
+        {off[0] + mjtNum{0.25}, off[1] + mjtNum{0.25}, off[2] + mjtNum{0.004}},
+        {off[0] + mjtNum{0.25}, off[1] + mjtNum{0.75}, off[2] + mjtNum{0.5}},
+        {off[0] + mjtNum{0.75}, off[1] + mjtNum{0.25}, off[2] + mjtNum{0.5}}};
+    mjContact c;
+    ASSERT_EQ(eval_pair(a, 0.003, b_sep, 0.005, 0, &c), 1);
+    EXPECT_NEAR(c.dist, -0.004, tol);
+    EXPECT_NEAR(c.frame[0], 0, tol);
+    EXPECT_NEAR(c.frame[1], 0, tol);
+    EXPECT_NEAR(c.frame[2], 1, tol);
+    EXPECT_NEAR(c.pos[0], off[0] + 0.25, tol);
+    EXPECT_NEAR(c.pos[1], off[1] + 0.25, tol);
+    EXPECT_NEAR(c.pos[2], off[2] + 0.001, tol);
+
+    // Penetrating vertex at z = -0.02 with r1=0.003, r2=0.005 -> dist = -0.028.
+    mjtNum b_pen[3][3] = {
+        {off[0] + mjtNum{0.25}, off[1] + mjtNum{0.25}, off[2] - mjtNum{0.02}},
+        {off[0] + mjtNum{0.25}, off[1] + mjtNum{0.75}, off[2] + mjtNum{0.5}},
+        {off[0] + mjtNum{0.75}, off[1] + mjtNum{0.25}, off[2] + mjtNum{0.5}}};
+    ASSERT_EQ(eval_pair(a, 0.003, b_pen, 0.005, 0, &c), 1);
+    EXPECT_NEAR(c.dist, -0.028, tol);
+    EXPECT_NEAR(c.frame[0], 0, tol);
+    EXPECT_NEAR(c.frame[1], 0, tol);
+    EXPECT_NEAR(c.frame[2], 1, tol);
+  }
+
+  // 2. Skew edge-edge crossing (separated by 0.003 along z, r1=r2=0.004).
+  {
+    mjtNum a[3][3] = {{-1, 0, 0}, {1, 0, 0}, {0, 0, -1}};
+    mjtNum b[3][3] = {{0, -1, 0.003}, {0, 1, 0.003}, {0, 0, 1.003}};
+    mjContact c;
+    ASSERT_EQ(eval_pair(a, 0.004, b, 0.004, 0, &c), 1);
+    EXPECT_NEAR(c.dist, -0.005, tol);
+    EXPECT_NEAR(c.frame[0], 0, tol);
+    EXPECT_NEAR(c.frame[1], 0, tol);
+    EXPECT_NEAR(c.frame[2], 1, tol);
+    EXPECT_NEAR(c.pos[0], 0, tol);
+    EXPECT_NEAR(c.pos[1], 0, tol);
+    EXPECT_NEAR(c.pos[2], 0.0015, tol);
+  }
+
+  // 3. Coplanar in-plane separation (like gripper_2d) -> in-plane normal +x.
+  {
+    mjtNum a[3][3] = {{-0.1, 0, 0}, {0, 0, 0}, {-0.05, 0.1, 0}};
+    mjtNum b[3][3] = {{0.003, -0.05, 0}, {0.003, 0.05, 0}, {0.1, 0, 0}};
+    mjContact c;
+    ASSERT_EQ(eval_pair(a, 0.004, b, 0.004, 0, &c), 1);
+    EXPECT_NEAR(c.dist, -0.005, tol);
+    EXPECT_NEAR(c.frame[0], 1, tol);
+    EXPECT_NEAR(c.frame[1], 0, tol);
+    EXPECT_NEAR(c.frame[2], 0, tol);
+  }
+
+  // 4. Degenerate (collinear) triangle falls back cleanly to mjc_ConvexElem.
+  {
+    mjtNum a[3][3] = {{0, 0, 0}, {0.1, 0, 0}, {0.05, 0, 0}};
+    mjtNum b[3][3] = {
+        {0, -0.05, 0.004}, {0.1, -0.05, 0.004}, {0.05, 0.05, 0.004}};
+    mjContact c;
+    ASSERT_EQ(eval_pair(a, 0.005, b, 0.005, 0, &c), 1);
+    EXPECT_NEAR(c.dist, -0.006, MjTol(1e-6, 1e-4));
+  }
+
+  // Helper to rotate+translate a pair by an arbitrary SO(3) + offset.
+  auto make_rot = [](int idx, mjtNum mat[9], mjtNum off[3]) {
+    mjtNum a1 = mjtNum{0.73} * idx + mjtNum{0.41};
+    mjtNum a2 = mjtNum{1.19} * idx + mjtNum{0.83};
+    mjtNum a3 = mjtNum{0.57} * idx + mjtNum{1.27};
+    mjtNum q1[4] = {mju_cos(a1 / 2), mju_sin(a1 / 2), 0, 0};
+    mjtNum q2[4] = {mju_cos(a2 / 2), 0, mju_sin(a2 / 2), 0};
+    mjtNum q3[4] = {mju_cos(a3 / 2), 0, 0, mju_sin(a3 / 2)};
+    mjtNum qt[4], q[4];
+    mju_mulQuat(qt, q2, q1);
+    mju_mulQuat(q, q3, qt);
+    mju_quat2Mat(mat, q);
+    off[0] = mjtNum{0.37} * (idx % 5 - 2);
+    off[1] = mjtNum{-0.61} * (idx % 3 - 1);
+    off[2] = mjtNum{0.89} * (idx % 4 - 1);
+  };
+  auto xform = [](mjtNum dst[3][3], const mjtNum src[3][3], const mjtNum mat[9],
+                  const mjtNum off[3]) {
+    for (int i = 0; i < 3; i++) {
+      mju_mulMatVec3(dst[i], mat, src[i]);
+      mju_addTo3(dst[i], off);
+    }
+  };
+
+  // 5. Rotated orthogonal skew edges near z ~ touch: never falls through to
+  //    Regime 2 with stale face best_gap.
+  {
+    const mjtNum touch_scale = MjEps(1e-12, 1e-6);
+    const mjtNum zs[] = {mjtNum{0.2} * touch_scale, mjtNum{0.9} * touch_scale,
+                         mjtNum{1.0} * touch_scale, mjtNum{1.5} * touch_scale,
+                         mjtNum{5.0} * touch_scale};
+    for (int zi = 0; zi < 5; zi++) {
+      mjtNum a0[3][3] = {{-0.5, 0, 0}, {0.5, 0, 0}, {0, 0, -0.5}};
+      mjtNum b0[3][3] = {{0, -0.5, zs[zi]}, {0, 0.5, zs[zi]}, {0, 0, 0.5}};
+      for (int r = 0; r < 10; r++) {
+        mjtNum mat[9], off[3], a[3][3], b[3][3];
+        make_rot(r + 10 * zi, mat, off);
+        xform(a, a0, mat, off);
+        xform(b, b0, mat, off);
+        mjContact c;
+        ASSERT_EQ(eval_pair(a, 0.005, b, 0.005, 0, &c), 1);
+        EXPECT_NEAR(c.dist, zs[zi] - mjtNum{0.01}, MjTol(1e-8, 1e-4));
+        mjtNum z_rot[3] = {mat[2], mat[5], mat[8]};
+        EXPECT_GT(mju_dot3(c.frame, z_rot), mjtNum{0.999});
+      }
+    }
+  }
+
+  // 6. Rotated coplanar inner-in-outer triangle, 6-gon Star-of-David overlap,
+  //    and +-eps clip-edge continuity (no 1-ULP EE win or vertex-avg jump).
+  {
+    const mjtNum outer0[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    const mjtNum inner0[3][3] = {{0.2, 0.2, 0}, {0.3, 0.2, 0}, {0.2, 0.3, 0}};
+    const mjtNum inner_cen[3] = {mjtNum{0.7 / 3.0}, mjtNum{0.7 / 3.0}, 0};
+    for (int r = 0; r < 20; r++) {
+      mjtNum mat[9], off[3], a[3][3], b[3][3], exp_pos[3];
+      make_rot(r, mat, off);
+      xform(a, outer0, mat, off);
+      xform(b, inner0, mat, off);
+      mju_mulMatVec3(exp_pos, mat, inner_cen);
+      mju_addTo3(exp_pos, off);
+      mjContact c;
+      ASSERT_EQ(eval_pair(a, 0.005, b, 0.005, 0, &c), 1);
+      EXPECT_NEAR(c.dist, -0.01, MjTol(1e-8, 1e-4));
+      for (int k = 0; k < 3; k++) {
+        EXPECT_NEAR(c.pos[k], exp_pos[k], MjTol(1e-8, 1e-4));
+      }
+    }
+    // Star-of-David 6-gon overlap centered at origin.
+    const mjtNum s3 = mju_sqrt(mjtNum{3});
+    const mjtNum up0[3][3] = {{0, 1, 0}, {-s3 / 2, -0.5, 0}, {s3 / 2, -0.5, 0}};
+    const mjtNum dn0[3][3] = {{0, -1, 0}, {s3 / 2, 0.5, 0}, {-s3 / 2, 0.5, 0}};
+    for (int r = 0; r < 10; r++) {
+      mjtNum mat[9], off[3], a[3][3], b[3][3];
+      make_rot(r + 50, mat, off);
+      xform(a, up0, mat, off);
+      xform(b, dn0, mat, off);
+      mjContact c;
+      ASSERT_EQ(eval_pair(a, 0.005, b, 0.005, 0, &c), 1);
+      for (int k = 0; k < 3; k++) {
+        EXPECT_NEAR(c.pos[k], off[k], MjTol(1e-8, 1e-4));
+      }
+    }
+    // +-eps clip-edge continuity on stacked identical triangles.
+    const mjtNum eps = MjEps(1e-13, 1e-6);
+    mjtNum b_neg[3][3] = {{-eps, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    mjtNum b_pos[3][3] = {{eps, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    mjContact cn, cp;
+    ASSERT_EQ(eval_pair(outer0, 0.005, b_neg, 0.005, 0, &cn), 1);
+    ASSERT_EQ(eval_pair(outer0, 0.005, b_pos, 0.005, 0, &cp), 1);
+    mjtNum jump[3];
+    mju_sub3(jump, cp.pos, cn.pos);
+    EXPECT_LT(mju_norm3(jump), MjTol(1e-9, 1e-4));
+  }
+
+  // 7. Edgebias-band tilted incident edge: vertex outside T1 never wins
+  //    unclamped over the crossing edge-edge axis.
+  {
+    const mjtNum a[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    const mjtNum dzs[] = {MjEps(1e-11, 1e-5), MjEps(1e-9, 5e-5),
+                          MjEps(1e-7, 2e-4)};
+    for (mjtNum dz : dzs) {
+      mjtNum b[3][3] = {
+          {-0.5, 0.3, -0.1}, {0.3, 0.3, mjtNum{-0.1} + dz}, {0.3, 0.3, 1.0}};
+      mjContact c;
+      ASSERT_EQ(eval_pair(a, 0.005, b, 0.005, 0, &c), 1);
+      EXPECT_GE(c.pos[0], -MjTol(1e-6, 1e-3));
+      EXPECT_LE(c.pos[0], mjtNum{0.3} + MjTol(1e-6, 1e-3));
+    }
+  }
+
+  // 8. Small-angle skew edge-edge: Binet-Cauchy precision, Regime-2 crossing
+  //    witness (not snapped to midpoint), and r=0 reversed-e2 / disjoint
+  //    checks.
+  {
+    const mjtNum theta = MjEps(3e-6, 3e-3);
+    const mjtNum zsep = MjEps(1e-9, 1e-5);
+    const mjtNum ct = mju_cos(theta), st = mju_sin(theta);
+    mjtNum a0[3][3] = {{-0.5, 0, 0}, {0.5, 0, 0}, {0, 0, -0.5}};
+    mjtNum b0[3][3] = {
+        {mjtNum{0.1} - mjtNum{0.5} * ct, -mjtNum{0.5} * st, zsep},
+        {mjtNum{0.1} + mjtNum{0.5} * ct, mjtNum{0.5} * st, zsep},
+        {0.1, 0, 0.5}};
+    for (int r = 0; r < 10; r++) {
+      mjtNum mat[9], off[3], a[3][3], b[3][3];
+      make_rot(r + 80, mat, off);
+      xform(a, a0, mat, off);
+      xform(b, b0, mat, off);
+      mjContact c;
+      ASSERT_EQ(eval_pair(a, 0.005, b, 0.005, 0, &c), 1);
+      mjtNum z_rot[3] = {mat[2], mat[5], mat[8]};
+      EXPECT_GT(mju_dot3(c.frame, z_rot), mjtNum{0.999});
+    }
+    // Regime-2 crossing at x = 0.8 with small theta: penetration depth in z
+    // is smaller than the lateral y overlap so the EE axis is the true MTV,
+    // and the witness stays near x = 0.8 (not snapped to midpoint 0.0).
+    const mjtNum th2 = MjEps(5e-5, 2e-3);
+    const mjtNum zpen = MjEps(1e-6, 1e-4);
+    const mjtNum c2 = mju_cos(th2), s2 = mju_sin(th2);
+    mjtNum ax[3][3] = {{-1, 0, 0}, {1, 0, 0}, {0, 0, -1}};
+    mjtNum bx[3][3] = {{mjtNum{0.8} - c2, -s2, -zpen},
+                       {mjtNum{0.8} + c2, s2, -zpen},
+                       {0.8, 0, 1}};
+    mjContact cx;
+    ASSERT_EQ(eval_pair(ax, 0.005, bx, 0.005, 0, &cx), 1);
+    EXPECT_NEAR(cx.pos[0], 0.8, MjTol(1e-4, 5e-3));
+
+    // Disjoint r=0 near-parallel -> 0 contacts; intersecting reversed-e2 -> 1.
+    const mjtNum th3 = MjEps(9e-9, 2e-4);
+    const mjtNum z3 = MjEps(1e-9, 1e-5);
+    const mjtNum c3 = mju_cos(th3), s3 = mju_sin(th3);
+    mjtNum ad[3][3] = {{0, 0, 0}, {1, 0, 0}, {0.5, 0, -0.5}};
+    mjtNum bd_sep[3][3] = {
+        {mjtNum{0.5} - mjtNum{0.5} * c3, -mjtNum{0.5} * s3, z3},
+        {mjtNum{0.5} + mjtNum{0.5} * c3, mjtNum{0.5} * s3, z3},
+        {0.5, 0, 0.5}};
+    EXPECT_EQ(eval_pair(ad, 0, bd_sep, 0, 0, nullptr), 0);
+    mjtNum bd_hit[3][3] = {
+        {mjtNum{0.5} + mjtNum{0.5} * c3, mjtNum{0.5} * s3, -z3},
+        {mjtNum{0.5} - mjtNum{0.5} * c3, -mjtNum{0.5} * s3, -z3},
+        {0.5, 0, 0.5}};
+    EXPECT_EQ(eval_pair(ad, 0, bd_hit, 0, 0, nullptr), 1);
+  }
+
+  // 9. Rotated grazing V-on-E on a 20 m edge at g = 0: stays at midpoint.
+  {
+    const mjtNum a0[3][3] = {{0, 0, 0}, {-0.5, -0.5, -1}, {0.5, -0.5, -1}};
+    const mjtNum b0[3][3] = {{-10, 0, 0}, {10, 0, 0}, {0, 1, 0}};
+    for (int r = 0; r < 10; r++) {
+      mjtNum mat[9], off[3], a[3][3], b[3][3];
+      make_rot(r + 120, mat, off);
+      xform(a, a0, mat, off);
+      xform(b, b0, mat, off);
+      mjContact c;
+      ASSERT_EQ(eval_pair(a, 0.005, b, 0.005, 0, &c), 1);
+      mjtNum err[3];
+      mju_sub3(err, c.pos, off);
+      EXPECT_LT(mju_norm3(err), MjTol(1e-5, 5e-3));
+    }
+  }
+
+  // 10. Rotated edge-on-edge clip and extreme scale sweep (1e-7 .. 1e7).
+  {
+    const mjtNum scales[] = {mjtNum{1e-7}, mjtNum{1e-5}, mjtNum{1}, mjtNum{1e5},
+                             mjtNum{1e7}};
+    for (mjtNum s : scales) {
+      mjtNum a0[3][3] = {{0, 0, 0}, {s, 0, 0}, {0, s, 0}};
+      mjtNum b0[3][3] = {{mjtNum{0.2} * s, mjtNum{0.2} * s, mjtNum{0.004} * s},
+                         {mjtNum{0.2} * s, mjtNum{0.6} * s, mjtNum{0.5} * s},
+                         {mjtNum{0.6} * s, mjtNum{0.2} * s, mjtNum{0.5} * s}};
+      mjtNum mat[9], off[3], a[3][3], b[3][3];
+      make_rot(17, mat, off);
+      for (int k = 0; k < 3; k++) off[k] *= s;
+      xform(a, a0, mat, off);
+      xform(b, b0, mat, off);
+      mjContact c;
+      ASSERT_EQ(eval_pair(a, mjtNum{0.005} * s, b, mjtNum{0.005} * s, 0, &c), 1)
+          << "scale=" << s;
+      EXPECT_NEAR(c.dist, mjtNum{-0.006} * s, MjTol(1e-8, 1e-3) * s)
+          << "scale=" << s;
+    }
+    // Rotated segment lying directly on T1's edge at L = 1 and L = 100.
+    for (mjtNum L : {mjtNum{1}, mjtNum{100}}) {
+      mjtNum a0[3][3] = {{0, 0, 0}, {L, 0, 0}, {0, L, 0}};
+      mjtNum b0[3][3] = {{-mjtNum{0.2} * L, 0, mjtNum{0.004} * L},
+                         {mjtNum{1.2} * L, 0, mjtNum{0.004} * L},
+                         {mjtNum{0.5} * L, 0, L}};
+      const mjtNum mid0[3] = {mjtNum{0.5} * L, 0, mjtNum{0.002} * L};
+      for (int r = 0; r < 10; r++) {
+        mjtNum mat[9], off[3], a[3][3], b[3][3], exp_pos[3];
+        make_rot(r + 160, mat, off);
+        for (int k = 0; k < 3; k++) off[k] *= L;
+        xform(a, a0, mat, off);
+        xform(b, b0, mat, off);
+        mju_mulMatVec3(exp_pos, mat, mid0);
+        mju_addTo3(exp_pos, off);
+        mjContact c;
+        ASSERT_EQ(eval_pair(a, mjtNum{0.005} * L, b, mjtNum{0.005} * L, 0, &c),
+                  1);
+        for (int k = 0; k < 3; k++) {
+          EXPECT_NEAR(c.pos[k], exp_pos[k], MjTol(1e-6, 1e-3) * L);
+        }
+      }
+    }
+  }
+
+  // 11. Cyclic vertex-permutation / winding invariance on a needle &
+  //     third-vertex independence on a separated vertex-face contact.
+  {
+    const mjtNum needle[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, mjtNum{1e-3}, 0}};
+    const mjtNum b[3][3] = {
+        {0.5, 0.0005, 0.004}, {0.5, 0.5, 0.5}, {0.9, 0.0005, 0.5}};
+    mjContact ref;
+    ASSERT_EQ(eval_pair(needle, 0.005, b, 0.005, 0, &ref), 1);
+    const int perms[5][3] = {
+        {1, 2, 0}, {2, 0, 1}, {0, 2, 1}, {2, 1, 0}, {1, 0, 2}};
+    for (int pi = 0; pi < 5; pi++) {
+      mjtNum ap[3][3];
+      for (int i = 0; i < 3; i++) mju_copy3(ap[i], needle[perms[pi][i]]);
+      mjContact cp;
+      ASSERT_EQ(eval_pair(ap, 0.005, b, 0.005, 0, &cp), 1);
+      EXPECT_NEAR(cp.dist, ref.dist, MjTol(1e-10, 1e-5));
+      for (int k = 0; k < 3; k++) {
+        EXPECT_NEAR(cp.pos[k], ref.pos[k], MjTol(1e-10, 1e-5));
+        EXPECT_NEAR(cp.frame[k], ref.frame[k], MjTol(1e-10, 1e-5));
+      }
+    }
+    // Separated needle in mjc_triWeights' fallback band ((1e-16, 1e-11] in f64,
+    // (1e-7, 1e-5] in f32): verify interior-face VF contact and Regime-1
+    // triTriClosestPair contact (bypassing faceSupportWitness).
+    const mjtNum h = MjEps(1e-6, 1e-3);
+    const mjtNum thin[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, h, 0}};
+    const mjtNum b_up[3][3] = {
+        {mjtNum{0.2}, mjtNum{0.4} * h, mjtNum{0.2} * h},
+        {mjtNum{0.2}, mjtNum{0.4} * h + mjtNum{0.1}, mjtNum{0.1}},
+        {mjtNum{0.3}, mjtNum{0.4} * h + mjtNum{0.1}, mjtNum{0.1}}};
+    mjContact c_up;
+    ASSERT_EQ(eval_pair(thin, mjtNum{0.1} * h, b_up, mjtNum{0.1} * h,
+                        mjtNum{0.1} * h, &c_up),
+              1);
+    EXPECT_NEAR(c_up.dist, 0, MjTol(1e-10, 1e-6));
+    EXPECT_NEAR(c_up.pos[0], mjtNum{0.2}, MjTol(1e-9, 1e-5));
+    EXPECT_NEAR(c_up.pos[1], mjtNum{0.4} * h, MjTol(1e-9, 1e-5));
+    EXPECT_NEAR(c_up.pos[2], mjtNum{0.1} * h, MjTol(1e-9, 1e-5));
+    EXPECT_NEAR(c_up.frame[0], 0, MjTol(1e-8, 1e-4));
+    EXPECT_NEAR(c_up.frame[1], 0, MjTol(1e-8, 1e-4));
+    EXPECT_NEAR(c_up.frame[2], 1, MjTol(1e-8, 1e-4));
+
+    const mjtNum b_sep[3][3] = {
+        {mjtNum{0.2}, mjtNum{0.4} * h, mjtNum{0.2} * h},
+        {mjtNum{0.2}, mjtNum{0.4} * h + mjtNum{0.1}, mjtNum{-0.01}},
+        {mjtNum{0.3}, mjtNum{0.4} * h + mjtNum{0.1}, mjtNum{-0.01}}};
+    mjContact c_thin;
+    ASSERT_EQ(eval_pair(thin, mjtNum{0.1} * h, b_sep, mjtNum{0.1} * h,
+                        mjtNum{0.1} * h, &c_thin),
+              1);
+    const mjtNum slope_y = mjtNum{0.01} + mjtNum{0.2} * h;
+    const mjtNum nlen = mju_sqrt(slope_y * slope_y + mjtNum{0.01});
+    const mjtNum exp_d =
+        (mjtNum{0.2} * h * mjtNum{0.1} - mjtNum{0.4} * h * slope_y) / nlen;
+    EXPECT_NEAR(c_thin.dist, exp_d - mjtNum{0.2} * h, MjTol(1e-10, 1e-6));
+    EXPECT_NEAR(c_thin.frame[0], 0, MjTol(1e-6, 1e-3));
+    EXPECT_NEAR(c_thin.frame[1], slope_y / nlen, MjTol(1e-6, 1e-3));
+    EXPECT_NEAR(c_thin.frame[2], mjtNum{0.1} / nlen, MjTol(1e-6, 1e-3));
+    // Third-vertex independence: moving the non-participating vertex of b does
+    // not change a separated vertex-face contact.
+    const mjtNum t1[3][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    const mjtNum b1[3][3] = {
+        {0.25, 0.25, 0.004}, {0.25, 0.75, 0.5}, {0.75, 0.25, 0.5}};
+    const mjtNum b2[3][3] = {
+        {0.25, 0.25, 0.004}, {0.25, 0.75, 0.5}, {1.5, -0.4, 0.9}};
+    mjContact c1, c2;
+    ASSERT_EQ(eval_pair(t1, 0.003, b1, 0.005, 0, &c1), 1);
+    ASSERT_EQ(eval_pair(t1, 0.003, b2, 0.005, 0, &c2), 1);
+    EXPECT_NEAR(c1.dist, c2.dist, tol);
+    for (int k = 0; k < 3; k++) {
+      EXPECT_NEAR(c1.pos[k], c2.pos[k], tol);
+      EXPECT_NEAR(c1.frame[k], c2.frame[k], tol);
+    }
   }
 }
 
@@ -3799,6 +4546,130 @@ TEST_F(MjCollisionTest, HFieldFlexCollisionAndPinnedSkip) {
   MjDataPtr d_pin = MakeData(m_pin);
   mj_forward(m_pin.get(), d_pin.get());
   EXPECT_EQ(d_pin->ncon, 0);
+}
+
+// return number of contact pairs whose positions coincide within pos_tol and
+// whose frame normals differ by less than normal_tol
+int NumDuplicateContacts(const mjData* d, mjtNum pos_tol, mjtNum normal_tol) {
+  int ndup = 0;
+  for (int i = 0; i < d->ncon; ++i) {
+    for (int j = i + 1; j < d->ncon; ++j) {
+      if (mju_dist3(d->contact[i].pos, d->contact[j].pos) <= pos_tol &&
+          mju_dist3(d->contact[i].frame, d->contact[j].frame) < normal_tol) {
+        ndup++;
+      }
+    }
+  }
+  return ndup;
+}
+
+TEST_F(MjCollisionTest, HFieldSharedVertexNoDuplicates) {
+  // flat 2x2-cell hfield: box covers the shared center vertex, edges and
+  // diagonals
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="0.5 0.5 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="0.01 0.02 0.049">
+        <freejoint/>
+        <geom type="box" size="0.3 0.3 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->ncon, 0);
+  EXPECT_EQ(NumDuplicateContacts(d.get(), 3e-4, 2.0), 0);
+
+  // serial fallback mjc_ConvexHField deduplicates the same shared features
+  int g_hf = mj_name2id(m.get(), mjOBJ_GEOM, "terrain");
+  mjPreContact pre[mjMAXCONPAIR];
+  int nserial = mjCOLLISIONFUNC[mjGEOM_HFIELD][mjGEOM_BOX](m.get(), d.get(),
+                                                           pre, g_hf, 1, 0);
+  EXPECT_EQ(nserial, d->ncon);
+}
+
+TEST_F(MjCollisionTest, HFieldTiltedNoDuplicates) {
+  // rotated, offset hfield produces rounding-level twins across shared edges
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="4" ncol="4" size="0.5 0.5 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf" pos="0.3 -0.7 0.2" euler="6 12 18"/>
+      <body pos="0.3 -0.7 0.249" euler="6 12 18">
+        <freejoint/>
+        <geom type="box" size="0.2 0.15 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_GT(d->ncon, 0);
+  EXPECT_EQ(NumDuplicateContacts(d.get(), 2e-4, 1e-1), 0);
+}
+
+TEST_F(MjCollisionTest, HFieldRidgeKeepsDistinctNormals) {
+  // ridge along the cell diagonal: sphere touches both prisms at the ridge with
+  // distinct normals
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.5 0.5 0.1" elevation="1 0 0 1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="0 0 0.04">
+        <freejoint/>
+        <geom type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 2);
+  EXPECT_LT(mju_dot3(d->contact[0].frame, d->contact[1].frame), 0.9);
+}
+
+TEST_F(MjCollisionTest, HFieldSinglePrismKeepsAllContacts) {
+  // box resting on tri 1 only, next to the diagonal: all 4 face contacts
+  // survive deduplication
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.5 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+      <body pos="0.2 -0.2 0.049">
+        <freejoint/>
+        <geom type="box" size="0.1 0.1 0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->ncon, 4);
 }
 
 TEST_F(MjCollisionTest, PlaneCapsuleNearParallelFrame) {
@@ -6616,18 +7487,20 @@ TEST_F(MjCollisionTest, FlexDedup3DSharedFaceExcludedOwner) {
 }
 
 TEST_F(MjCollisionTest, FlexDedupStackedCoplanarCloth) {
-  auto run_order = [](const char* elems) {
+  auto run_pose = [](const char* elems, const char* pose_attr) {
     std::string xml = std::string(R"(
   <mujoco>
     <worldbody>
-      <flexcomp name="bottom" type="direct"
+      <flexcomp name="bottom" type="direct" )") +
+                      pose_attr + R"(
                 point="0 0 0  0.1 0 0  0.1 0.1 0  0 0.1 0"
                 element="0 1 2  0 2 3">
         <contact selfcollide="none"/>
       </flexcomp>
-      <flexcomp name="top" type="direct"
+      <flexcomp name="top" type="direct" )" +
+                      pose_attr + R"(
                 point="0 0 0.008  0.1 0 0.008  0.1 0.1 0.008  0 0.1 0.008"
-                element=")") +
+                element=")" +
                       elems + R"(">
         <contact selfcollide="none"/>
       </flexcomp>
@@ -6637,10 +7510,14 @@ TEST_F(MjCollisionTest, FlexDedupStackedCoplanarCloth) {
     MjDataPtr d;
     return RunFlexFwdPos(xml, &m, &d) ? d->ncon : -1;
   };
-  int n_fwd = run_order("0 1 2  0 2 3");
-  int n_rev = run_order("0 2 3  0 1 2");
-  EXPECT_EQ(n_fwd, n_rev);
-  EXPECT_EQ(n_fwd, 2);
+  for (const char* pose : {"", R"(pos="0.37 -0.61 1.19" euler="27 41 63")",
+                           R"(pos="-1.13 0.79 -0.43" euler="-53 19 117")"}) {
+    SCOPED_TRACE(pose);
+    int n_fwd = run_pose("0 1 2  0 2 3", pose);
+    int n_rev = run_pose("0 2 3  0 1 2", pose);
+    EXPECT_EQ(n_fwd, n_rev);
+    EXPECT_EQ(n_fwd, 3);
+  }
 }
 
 TEST_F(MjCollisionTest, FlexDedupElementOrderInvariance) {
@@ -6952,13 +7829,12 @@ TEST_F(MjCollisionTest, FlexDedupIpcWithDynamicGeom) {
   // alongside IPC-owned static plane barriers without double counting.
   constexpr char xml[] = R"(
   <mujoco>
-    <option integrator="discrete">
-      <flag ipc="enable"/>
-    </option>
+    <option integrator="discrete"/>
     <worldbody>
       <geom name="floor" type="plane" size="1 1 0.05"/>
       <flexcomp name="cloth" count="3 3 1" spacing="0.025 0.025 0.025"
                 radius="0.004" pos="0 0 0.005" mass="0.1">
+        <contact ipc="true"/>
         <elasticity young="1e5" poisson="0.2" damping="0.001"
                     thickness="0.002" elastic2d="both"/>
       </flexcomp>
@@ -6997,5 +7873,50 @@ TEST_F(MjCollisionTest, FlexDedupIpcWithDynamicGeom) {
   }
   EXPECT_GT(d->nefc, 0);
 }
+
+TEST_F(MjCollisionTest, HFieldRigidFlexDedup) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <size memory="64M"/>
+    <asset>
+      <hfield name="hf" nrow="33" ncol="33" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body name="flex_body" pos="0 0 0.005">
+        <freejoint/>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <flexcomp name="rigid" type="grid" count="25 25 1"
+                  spacing="0.06 0.06 0.06" dim="2" radius="0.01" rigid="true">
+          <contact selfcollide="none"/>
+        </flexcomp>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // Reducible rigid flex on a multi-cell flat hfield: dedup runs in O(n) per
+  // element run, caps to mjMAXCONPAIR, and keeps clean upward contacts with no
+  // per-element duplicates.
+  ASSERT_GT(d->ncon, 0);
+  EXPECT_LE(d->ncon, mjMAXCONPAIR);
+  for (int i = 0; i < d->ncon; ++i) {
+    EXPECT_GT(d->contact[i].frame[2], 0.99);
+    EXPECT_NEAR(d->contact[i].dist, -0.005, MjTol(1e-5, 1e-4));
+    for (int j = i + 1; j < d->ncon; ++j) {
+      if (d->contact[i].elem[1] == d->contact[j].elem[1]) {
+        mjtNum diff[3];
+        mju_sub3(diff, d->contact[i].pos, d->contact[j].pos);
+        EXPECT_GT(mju_norm3(diff), 1e-4);
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

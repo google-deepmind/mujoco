@@ -1349,7 +1349,7 @@ static void fwdConstraint(const mjModel* m, mjData* d, mjtSolver solver, int flg
 
   // check if islands are supported: IPC solves its subproblem monolithically, and so does CG
   // when the step holds the sparse flex factor (mj_effCGMonolithic)
-  int islands_supported = flg_island && nisland > 0 && !mjENABLED(mjENBL_IPC) &&
+  int islands_supported = flg_island && nisland > 0 && !mj_isIPC(m) &&
                           !mj_effCGMonolithic(m, d, solver);
 
   // run solver over constraint islands
@@ -2665,7 +2665,7 @@ void mj_implicit(const mjModel* m, mjData* d) {
 // under the ipc flag a model with an IPC-owned flex takes its constraint solves inside mj_ipc, so
 // the forward pipeline skips its own (mj_ipc would discard it); a rigid-only model keeps it
 static int ipcSkipConstraint(const mjModel* m) {
-  if (!mjENABLED(mjENBL_IPC)) {
+  if (!mj_isIPC(m)) {
     return 0;
   }
   for (int i = 0; i < m->nflex; i++) {

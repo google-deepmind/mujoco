@@ -2851,6 +2851,14 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  array_extent=('nflex',),
              ),
              StructFieldDecl(
+                 name='flex_ipc',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjtBool'),
+                 ),
+                 doc='enable IPC for this flex (0:no, 1:yes)',
+                 array_extent=('nflex',),
+             ),
+             StructFieldDecl(
                  name='flex_dim',
                  type=PointerType(
                      inner_type=ValueType(name='int'),
@@ -8981,6 +8989,11 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  name='adhesionside',
                  type=ValueType(name='int'),
                  doc='adhesive side: 0:both, 1:+n, 2:-n',
+             ),
+             StructFieldDecl(
+                 name='ipc',
+                 type=ValueType(name='mjtBool'),
+                 doc='enable IPC for this flex (0: false, 1: true)',
              ),
              StructFieldDecl(
                  name='dim',

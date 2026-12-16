@@ -757,9 +757,7 @@ class SkillClaimsTest(absltest.TestCase):
     ) -> tuple[float, float]:
       xml = f"""<mujoco>
         <option integrator="discrete" tolerance="1e-6"
-                gravity="0 0 {gravity_z}">
-          <flag ipc="enable"/>
-        </option>
+                gravity="0 0 {gravity_z}"/>
         <worldbody>
           <geom name="floor" type="plane" size="1 1 0.1" {floor_attrs}/>
           <flexcomp name="patch" type="grid" dim="2" count="3 3 1"
@@ -767,8 +765,8 @@ class SkillClaimsTest(absltest.TestCase):
                     mass="0.005">
             <elasticity young="1e6" poisson="0.2" thickness="1e-3"
                         elastic2d="both" damping="0.005"/>
-            <contact condim="3" selfcollide="none" adhesion="5000" gap="0.005"
-                     adhesionside="{adhesionside}"/>
+            <contact ipc="true" condim="3" selfcollide="none" adhesion="5000"
+                     gap="0.005" adhesionside="{adhesionside}"/>
           </flexcomp>
         </worldbody>
       </mujoco>"""
@@ -809,10 +807,9 @@ class SkillClaimsTest(absltest.TestCase):
     self.assertGreater(z_liner, 0.04)
     self.assertGreaterEqual(lam_liner, 0.0)
 
-    # 5. MjsFlex fields compile into flex_adhesion and flex_adhesionside.
+    # 5. MjsFlex fields compile into flex_adhesion, flex_adhesionside, flex_ipc.
     spec = mujoco.MjSpec()
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_DISCRETE
-    spec.option.enableflags |= mujoco.mjtEnableBit.mjENBL_IPC
     fl = spec.worldbody.add_body(name='h').make_flex(
         name='p',
         type='grid',
@@ -823,10 +820,11 @@ class SkillClaimsTest(absltest.TestCase):
         mass=0.005,
     )
     fl.young, fl.thickness, fl.elastic2d = 1e6, 1e-3, 3
-    fl.adhesion, fl.gap, fl.adhesionside = 4000.0, 0.004, 2
+    fl.adhesion, fl.gap, fl.adhesionside, fl.ipc = 4000.0, 0.004, 2, 1
     m = spec.compile()
     self.assertEqual(float(m.flex_adhesion[0]), 4000.0)
     self.assertEqual(int(m.flex_adhesionside[0]), 2)
+    self.assertEqual(int(m.flex_ipc[0]), 1)
 
 
 if __name__ == '__main__':
