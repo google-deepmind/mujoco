@@ -470,6 +470,146 @@ class MuJoCoRolloutTest(parameterized.TestCase):
     np.testing.assert_array_equal(state, py_state)
     np.testing.assert_array_equal(sensordata, py_sensordata)
 
+  @parameterized.product(
+      model_name=tuple(ALL_MODELS),
+      state_spec=(
+          mujoco.mjtState.mjSTATE_QPOS | mujoco.mjtState.mjSTATE_QVEL,
+          mujoco.mjtState.mjSTATE_FULLPHYSICS | mujoco.mjtState.mjSTATE_CTRL,
+          mujoco.mjtState.mjSTATE_INTEGRATION,
+      ),
+      nthread=(0, 2),
+  )
+  def test_state_spec(self, model_name, state_spec, nthread):
+    model = mujoco.MjModel.from_xml_string(ALL_MODELS[model_name])
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    nstate_out = mujoco.mj_stateSize(model, state_spec)
+    data = [mujoco.MjData(model) for _ in range(max(1, nthread))]
+
+    nbatch = 4  # number of rollouts
+    nstep = 3  # number of timesteps
+
+    initial_state = randn(nbatch, nstate)
+    control_spec = (
+        mujoco.mjtState.mjSTATE_CTRL | mujoco.mjtState.mjSTATE_QFRC_APPLIED
+    )
+    ncontrol = mujoco.mj_stateSize(model, control_spec)
+    control = randn(nbatch, nstep, ncontrol)
+
+    state, sensordata = rollout.rollout(
+        model,
+        data,
+        initial_state,
+        control,
+        control_spec=control_spec,
+        state_spec=state_spec,
+    )
+    self.assertEqual(state.shape, (nbatch, nstep, nstate_out))
+
+    py_state, py_sensordata = py_rollout(
+        model,
+        data[0],
+        initial_state,
+        control,
+        control_spec=control_spec,
+        state_spec=state_spec,
+    )
+    np.testing.assert_array_equal(state, py_state)
+    np.testing.assert_array_equal(sensordata, py_sensordata)
+
+    # skip_checks with a preallocated output gives the same result
+    state_skip = empty(nbatch, nstep, nstate_out)
+    sensordata_skip = empty(nbatch, nstep, model.nsensordata)
+    with rollout.Rollout(nthread=nthread) as rollout_:
+      rollout_.rollout(
+          [model] * nbatch,
+          data,
+          initial_state,
+          control,
+          control_spec=control_spec,
+          skip_checks=True,
+          nstep=nstep,
+          state=state_skip,
+          sensordata=sensordata_skip,
+          state_spec=state_spec,
+      )
+    np.testing.assert_array_equal(state_skip, py_state)
+    np.testing.assert_array_equal(sensordata_skip, py_sensordata)
+
+  @parameterized.parameters(0, 2)
+  def test_state_spec_records_applied_control(self, nthread):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    data = [mujoco.MjData(model) for _ in range(max(1, nthread))]
+
+    nbatch = 3
+    nstep = 5
+    initial_state = zeros(nbatch, nstate)
+    control = randn(nbatch, nstep, model.nu)
+
+    # closed-loop controller that overrides the open-loop controls
+    def controller(m, d):
+      del m  # unused
+      d.ctrl[0] = d.time
+      d.ctrl[1] = -d.ctrl[1]
+
+    state_spec = mujoco.mjtState.mjSTATE_TIME | mujoco.mjtState.mjSTATE_CTRL
+    previous = mujoco.get_mjcb_control()
+    mujoco.set_mjcb_control(controller)
+    try:
+      state, _ = rollout.rollout(
+          model, data, initial_state, control, state_spec=state_spec
+      )
+    finally:
+      mujoco.set_mjcb_control(previous)
+
+    # time is recorded after the step, the control is the one applied during
+    # it, so the first control equals the time at the start of that step
+    time = state[..., 0]
+    applied = state[..., 1:]
+    np.testing.assert_array_equal(applied[:, 0, 0], initial_state[:, 0])
+    np.testing.assert_array_equal(applied[:, 1:, 0], time[:, :-1])
+    np.testing.assert_array_equal(applied[..., 1], -control[..., 1])
+
+  def test_bad_state_spec(self):
+    model = mujoco.MjModel.from_xml_string(TEST_XML)
+    nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+    data = mujoco.MjData(model)
+    initial_state = zeros(1, nstate)
+    bad_spec = 1 << mujoco.mjtState.mjNSTATE.value
+
+    with self.assertRaisesWithLiteralMatch(
+        ValueError, 'state_spec contains invalid mjtState bits'
+    ):
+      rollout.rollout(model, data, initial_state, state_spec=bad_spec)
+
+    with self.assertRaisesWithLiteralMatch(
+        ValueError, 'state_spec contains invalid mjtState bits'
+    ):
+      rollout.rollout(
+          [model],
+          data,
+          initial_state,
+          skip_checks=True,
+          nstep=1,
+          state=zeros(1, 1, nstate),
+          sensordata=zeros(1, 1, model.nsensordata),
+          state_spec=bad_spec,
+      )
+
+    # the state output must match state_spec, not mjSTATE_FULLPHYSICS
+    state_spec = mujoco.mjtState.mjSTATE_QPOS
+    nqpos = mujoco.mj_stateSize(model, state_spec)
+    with self.assertRaisesWithLiteralMatch(
+        ValueError, f'trailing dimension of state must be {nqpos}, got {nstate}'
+    ):
+      rollout.rollout(
+          model,
+          data,
+          initial_state,
+          state=zeros(1, 2, nstate),
+          state_spec=state_spec,
+      )
+
   def test_detect_divergence(self):
     model = mujoco.MjModel.from_xml_string(TEST_XML_DIVERGE)
     nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
@@ -1222,21 +1362,26 @@ class MuJoCoRolloutTest(parameterized.TestCase):
 # -------------- Python implementation of rollout functionality ----------------
 
 
-def get_state(model, data):
-  nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+def get_state(model, data, state_spec=mujoco.mjtState.mjSTATE_FULLPHYSICS):
+  nstate = mujoco.mj_stateSize(model, state_spec)
   state = empty(nstate)
-  mujoco.mj_getState(model, data, state, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+  mujoco.mj_getState(model, data, state, state_spec)
   return state.reshape((1, nstate))
 
 
 def step(
-    model, data, state, control, control_spec=mujoco.mjtState.mjSTATE_CTRL
+    model,
+    data,
+    state,
+    control,
+    control_spec=mujoco.mjtState.mjSTATE_CTRL,
+    state_spec=mujoco.mjtState.mjSTATE_FULLPHYSICS,
 ):
   if state is not None:
     mujoco.mj_setState(model, data, state, mujoco.mjtState.mjSTATE_FULLPHYSICS)
   mujoco.mj_setState(model, data, control, control_spec)
   mujoco.mj_step(model, data)
-  return (get_state(model, data), data.sensordata)
+  return (get_state(model, data, state_spec), data.sensordata)
 
 
 def one_rollout(
@@ -1245,16 +1390,22 @@ def one_rollout(
     initial_state,
     control,
     control_spec=mujoco.mjtState.mjSTATE_CTRL,
+    state_spec=mujoco.mjtState.mjSTATE_FULLPHYSICS,
 ):
   nstep = control.shape[0]
-  nstate = mujoco.mj_stateSize(model, mujoco.mjtState.mjSTATE_FULLPHYSICS)
+  nstate = mujoco.mj_stateSize(model, state_spec)
   state = empty(nstep, nstate)
   sensordata = empty(nstep, model.nsensordata)
 
   mujoco.mj_resetData(model, data)
   for t in range(nstep):
     state[t], sensordata[t] = step(
-        model, data, initial_state if t == 0 else None, control[t], control_spec
+        model,
+        data,
+        initial_state if t == 0 else None,
+        control[t],
+        control_spec,
+        state_spec,
     )
   return state, sensordata
 
@@ -1286,6 +1437,7 @@ def py_rollout(
     initial_state,
     control,
     control_spec=mujoco.mjtState.mjSTATE_CTRL,
+    state_spec=mujoco.mjtState.mjSTATE_FULLPHYSICS,
 ):
   initial_state = ensure_2d(initial_state)
   control = ensure_3d(control)
@@ -1295,13 +1447,13 @@ def py_rollout(
   if isinstance(model, mujoco.MjModel):
     model = [copy.copy(model) for _ in range(nbatch)]
 
-  nstate = mujoco.mj_stateSize(model[0], mujoco.mjtState.mjSTATE_FULLPHYSICS)
+  nstate = mujoco.mj_stateSize(model[0], state_spec)
 
   state = empty(nbatch, nstep, nstate)
   sensordata = empty(nbatch, nstep, model[0].nsensordata)
   for r in range(nbatch):
     state_r, sensordata_r = one_rollout(
-        model[r], data, initial_state[r], control[r], control_spec
+        model[r], data, initial_state[r], control[r], control_spec, state_spec
     )
     state[r] = state_r
     sensordata[r] = sensordata_r

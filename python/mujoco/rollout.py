@@ -61,6 +61,7 @@ class Rollout:
       state: Optional[npt.ArrayLike] = None,
       sensordata: Optional[npt.ArrayLike] = None,
       chunk_size: Optional[int] = None,
+      state_spec: int = mujoco.mjtState.mjSTATE_FULLPHYSICS.value,
   ):
     """Rolls out open-loop trajectories from initial states, get subsequent state and sensor values.
 
@@ -82,15 +83,18 @@ class Rollout:
       initial_warmstart: Initial qfrc_warmstart array (optional).
         ([nbatch or 1] x nv)
       state: State output array (optional).
-        (nbatch x nstep x nstate)
+        (nbatch x nstep x nstate_out), nstate_out = mj_stateSize(model, state_spec)
       sensordata: Sensor data output array (optional).
         (nbatch x nstep x nsensordata)
       chunk_size: Determines threadpool chunk size. If unspecified,
                   chunk_size = max(1, nbatch / (nthread * 10))
+      state_spec: mjtState specification of output states (default mjSTATE_FULLPHYSICS).
+        States are recorded after each step, so user inputs (e.g. mjSTATE_CTRL) hold the
+        values applied during that step, including changes made by mjcb_control.
 
     Returns:
       state:
-        State output array, (nbatch x nstep x nstate).
+        State output array, (nbatch x nstep x nstate_out).
       sensordata:
         Sensor data output array, (nbatch x nstep x nsensordata).
 
@@ -119,6 +123,7 @@ class Rollout:
           state,
           sensordata,
           chunk_size,
+          state_spec,
       )
       return state, sensordata
 
@@ -128,6 +133,10 @@ class Rollout:
     # check control_spec
     if control_spec & ~mujoco.mjtState.mjSTATE_USER.value:
       raise ValueError('control_spec can only contain bits in mjSTATE_USER')
+
+    # check state_spec
+    if state_spec & ~((1 << mujoco.mjtState.mjNSTATE.value) - 1):
+      raise ValueError('state_spec contains invalid mjtState bits')
 
     # check types
     if nstep is not None and (
@@ -208,6 +217,7 @@ class Rollout:
     nstate = mujoco.mj_stateSize(
         model[0], mujoco.mjtState.mjSTATE_FULLPHYSICS.value
     )
+    nstate_out = mujoco.mj_stateSize(model[0], state_spec)
     ncontrol = mujoco.mj_stateSize(model[0], control_spec)
     nv = model[0].nv
     nsensordata = model[0].nsensordata
@@ -215,6 +225,7 @@ class Rollout:
       if (
           nstate
           != mujoco.mj_stateSize(m, mujoco.mjtState.mjSTATE_FULLPHYSICS.value)
+          or nstate_out != mujoco.mj_stateSize(m, state_spec)
           or ncontrol != mujoco.mj_stateSize(m, control_spec)
           or nv != m.nv
           or nsensordata != m.nsensordata
@@ -222,7 +233,8 @@ class Rollout:
         raise ValueError('models are not compatible')
 
     # check trailing dimensions
-    _check_trailing_dimension(nstate, initial_state=initial_state, state=state)
+    _check_trailing_dimension(nstate, initial_state=initial_state)
+    _check_trailing_dimension(nstate_out, state=state)
     _check_trailing_dimension(ncontrol, control=control)
     _check_trailing_dimension(nv, initial_warmstart=initial_warmstart)
     _check_trailing_dimension(nsensordata, sensordata=sensordata)
@@ -235,7 +247,7 @@ class Rollout:
 
     # allocate output if not provided
     if state is None:
-      state = np.empty((nbatch, nstep, nstate), dtype=mujoco.MJTNUM_DTYPE)  # pyrefly: ignore[no-matching-overload]
+      state = np.empty((nbatch, nstep, nstate_out), dtype=mujoco.MJTNUM_DTYPE)  # pyrefly: ignore[no-matching-overload]
     if sensordata is None:
       sensordata = np.empty((nbatch, nstep, nsensordata), dtype=mujoco.MJTNUM_DTYPE)  # pyrefly: ignore[no-matching-overload]
 
@@ -251,6 +263,7 @@ class Rollout:
         state,
         sensordata,
         chunk_size,
+        state_spec,
     )
 
     # return outputs
@@ -287,6 +300,7 @@ def rollout(
     state: Optional[npt.ArrayLike] = None,
     sensordata: Optional[npt.ArrayLike] = None,
     chunk_size: Optional[int] = None,
+    state_spec: int = mujoco.mjtState.mjSTATE_FULLPHYSICS.value,
     persistent_pool: bool = False,
 ):
   """Rolls out open-loop trajectories from initial states, get subsequent states and sensor values.
@@ -309,16 +323,19 @@ def rollout(
     initial_warmstart: Initial qfrc_warmstart array (optional).
       ([nbatch or 1] x nv)
     state: State output array (optional).
-      (nbatch x nstep x nstate)
+      (nbatch x nstep x nstate_out), nstate_out = mj_stateSize(model, state_spec)
     sensordata: Sensor data output array (optional).
       (nbatch x nstep x nsensordata)
     chunk_size: Determines threadpool chunk size. If unspecified,
                 chunk_size = max(1, nbatch / (nthread * 10))
+    state_spec: mjtState specification of output states (default mjSTATE_FULLPHYSICS).
+      States are recorded after each step, so user inputs (e.g. mjSTATE_CTRL) hold the
+      values applied during that step, including changes made by mjcb_control.
     persistent_pool: Determines if a persistent thread pool is created or reused.
 
   Returns:
     state:
-      State output array, (nbatch x nstep x nstate).
+      State output array, (nbatch x nstep x nstate_out).
     sensordata:
       Sensor data output array, (nbatch x nstep x nsensordata).
 
@@ -358,6 +375,7 @@ def rollout(
         state=state,
         sensordata=sensordata,
         chunk_size=chunk_size,
+        state_spec=state_spec,
     )
   finally:
     if not persistent_pool:

@@ -262,6 +262,10 @@ Python bindings
 ^^^^^^^^^^^^^^^
 - Decoupled ``mujoco._render_filament`` from ``mujoco.studio._studio`` into a standalone extension linked against
   ``libmujoco_filament``, so importing ``mujoco.mjrf`` or ``mujoco.rendering.filament`` no longer loads Studio or SDL2.
+- Added a ``state_spec`` argument to :ref:`rollout<PyRollout>` that selects the
+  :ref:`state components<siStateComponents>` recorded in the ``state`` output (default ``mjSTATE_FULLPHYSICS``).
+  Including user inputs such as ``mjSTATE_CTRL`` records the controls applied at each step, after any changes made by
+  :ref:`mjcb_control` (:issue:`2735`).
 
 OpenUSD
 ^^^^^^^
