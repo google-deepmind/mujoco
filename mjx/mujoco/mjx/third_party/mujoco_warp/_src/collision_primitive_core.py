@@ -19,12 +19,14 @@ import warp as wp
 
 from mujoco.mjx.third_party.mujoco_warp._src.math import normalize_with_norm
 from mujoco.mjx.third_party.mujoco_warp._src.math import safe_div
+from mujoco.mjx.third_party.mujoco_warp._src.math import safe_sqrt
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat23
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat43
 from mujoco.mjx.third_party.mujoco_warp._src.types import mat83
 from mujoco.mjx.third_party.mujoco_warp._src.types import vec8
+from mujoco.mjx.third_party.mujoco_warp._src.types import vec8i
 
 wp.set_module_options({"enable_backward": False})
 
@@ -54,6 +56,11 @@ def plane_sphere(plane_normal: wp.vec3, plane_pos: wp.vec3, sphere_pos: wp.vec3,
   return dist, pos
 
 
+# center distance, relative to the summed radii, below which two sphere centers coincide; MuJoCo C
+# uses mjMINVAL in float64, but float32 rounding of the closest points is far larger than that
+_SPHERE_CENTER_EPS = 1e-6
+
+
 @wp.func
 def sphere_sphere(
   # In:
@@ -61,6 +68,8 @@ def sphere_sphere(
   radius1: float,
   pos2: wp.vec3,
   radius2: float,
+  axis1: wp.vec3,
+  axis2: wp.vec3,
 ) -> Tuple[float, wp.vec3, wp.vec3]:
   """Sphere-sphere collision calculation.
 
@@ -69,6 +78,8 @@ def sphere_sphere(
     radius1: Radius of the first sphere.
     pos2: Center position of the second sphere.
     radius2: Radius of the second sphere.
+    axis1: z-axis of the first geom, used for the normal when the centers coincide.
+    axis2: z-axis of the second geom, used for the normal when the centers coincide.
 
   Returns:
     - Distance between sphere surfaces (negative if overlapping).
@@ -77,8 +88,11 @@ def sphere_sphere(
   """
   dir = pos2 - pos1
   dist = wp.length(dir)
-  if dist == 0.0:
-    n = wp.vec3(1.0, 0.0, 0.0)
+  if dist < wp.max(MJ_MINVAL, _SPHERE_CENTER_EPS * (radius1 + radius2)):
+    # coincident centers: use the cross product of the geom z-axes, as MuJoCo C does
+    n, n_norm = normalize_with_norm(wp.cross(axis1, axis2))
+    if n_norm < 1.0e-4:
+      n = wp.vec3(1.0, 0.0, 0.0)
   else:
     n = dir / dist
   dist = dist - (radius1 + radius2)
@@ -90,6 +104,7 @@ def sphere_sphere(
 def sphere_capsule(
   # In:
   sphere_pos: wp.vec3,
+  sphere_axis: wp.vec3,
   sphere_radius: float,
   capsule_pos: wp.vec3,
   capsule_axis: wp.vec3,
@@ -100,6 +115,7 @@ def sphere_capsule(
 
   Args:
     sphere_pos: Center position of the sphere.
+    sphere_axis: z-axis of the sphere geom.
     sphere_radius: Radius of the sphere.
     capsule_pos: Center position of the capsule.
     capsule_axis: Axis direction of the capsule.
@@ -121,7 +137,7 @@ def sphere_capsule(
   pt = capsule_pos + capsule_axis * projection
 
   # Use sphere-sphere collision between sphere and closest point
-  return sphere_sphere(sphere_pos, sphere_radius, pt, capsule_radius)
+  return sphere_sphere(sphere_pos, sphere_radius, pt, capsule_radius, sphere_axis, capsule_axis)
 
 
 @wp.func
@@ -232,13 +248,17 @@ def capsule_capsule(
   # closest point pairs (2 for parallel axes), sphere-sphere test for each
   n, w0, w1 = _segment_weights(p1, p2, q1, q2)
 
-  dist, pos, normal = sphere_sphere(p1 + w0[0] * (p2 - p1), cap1_radius, q1 + w0[1] * (q2 - q1), cap2_radius)
+  dist, pos, normal = sphere_sphere(
+    p1 + w0[0] * (p2 - p1), cap1_radius, q1 + w0[1] * (q2 - q1), cap2_radius, cap1_axis, cap2_axis
+  )
   contact_dist[0] = dist
   contact_pos[0] = pos
   contact_normal[0] = normal
 
   if n == 2:
-    dist, pos, normal = sphere_sphere(p1 + w1[0] * (p2 - p1), cap1_radius, q1 + w1[1] * (q2 - q1), cap2_radius)
+    dist, pos, normal = sphere_sphere(
+      p1 + w1[0] * (p2 - p1), cap1_radius, q1 + w1[1] * (q2 - q1), cap2_radius, cap1_axis, cap2_axis
+    )
     contact_dist[1] = dist
     contact_pos[1] = pos
     contact_normal[1] = normal
@@ -392,6 +412,7 @@ def plane_box(
 def sphere_cylinder(
   # In:
   sphere_pos: wp.vec3,
+  sphere_axis: wp.vec3,
   sphere_radius: float,
   cylinder_pos: wp.vec3,
   cylinder_axis: wp.vec3,
@@ -402,6 +423,7 @@ def sphere_cylinder(
 
   Args:
     sphere_pos: Center position of the sphere.
+    sphere_axis: z-axis of the sphere geom.
     sphere_radius: Radius of the sphere.
     cylinder_pos: Center position of the cylinder.
     cylinder_axis: Axis direction of the cylinder.
@@ -425,7 +447,7 @@ def sphere_cylinder(
 
   if collide_side and collide_cap:
     dist_cap = cylinder_half_height - wp.abs(x)
-    dist_radius = cylinder_radius - wp.sqrt(p_proj_sqr)
+    dist_radius = cylinder_radius - safe_sqrt(p_proj_sqr)
 
     if dist_cap < dist_radius:
       collide_side = False
@@ -435,7 +457,7 @@ def sphere_cylinder(
   # side collision
   if collide_side:
     pos_target = cylinder_pos + a_proj
-    return sphere_sphere(sphere_pos, sphere_radius, pos_target, cylinder_radius)
+    return sphere_sphere(sphere_pos, sphere_radius, pos_target, cylinder_radius, sphere_axis, cylinder_axis)
   # cap collision
   elif collide_cap:
     if x > 0.0:
@@ -451,13 +473,13 @@ def sphere_cylinder(
     return dist, pos, -plane_normal  # flip normal after position calculation
   # corner collision
   else:
-    inv_len = safe_div(1.0, wp.sqrt(p_proj_sqr))
+    inv_len = safe_div(1.0, safe_sqrt(p_proj_sqr))
     p_proj = p_proj * (cylinder_radius * inv_len)
 
     cap_offset = cylinder_axis * (wp.sign(x) * cylinder_half_height)
     pos_corner = cylinder_pos + cap_offset + p_proj
 
-    return sphere_sphere(sphere_pos, sphere_radius, pos_corner, 0.0)
+    return sphere_sphere(sphere_pos, sphere_radius, pos_corner, 0.0, sphere_axis, cylinder_axis)
 
 
 @wp.func
@@ -509,7 +531,7 @@ def plane_cylinder(
   # If vector is nondegenerate, normalize and scale by radius
   # Otherwise use cylinder's x-axis scaled by radius
   if len_sqr >= _PLANE_PAREPS:
-    vec = vec * safe_div(cylinder_radius, wp.sqrt(len_sqr))
+    vec = vec * safe_div(cylinder_radius, safe_sqrt(len_sqr))
   else:
     vec = cylinder_mat[:, 0] * cylinder_radius
 
@@ -601,19 +623,20 @@ def _box_box_clip(
   # In:
   nin: int,
   poly: mat83,
+  candidates: vec8i,
   coord: int,
   sign: float,
   limit: float,
-) -> Tuple[int, mat83]:
+) -> Tuple[int, mat83, vec8i]:
   """Clips a polygon against the half-plane sign * v[coord] <= limit.
 
-  Vertices are (x, y, z) with z interpolated as an attribute. When every vertex
-  is already
-  inside, the polygon is returned untouched.
+  Vertices are (x, y, z) with z interpolated as an attribute. When every vertex is
+  already inside, the polygon is returned untouched.
 
   Args:
     nin: Number of input vertices.
     poly: Input polygon vertices (one per row).
+    candidates: Boundary masks for each vertex: incident edges 0-3, reference edges 4-7.
     coord: Clipping coordinate (0 or 1).
     sign: Half-plane orientation (+1 or -1).
     limit: Half-plane offset.
@@ -621,6 +644,7 @@ def _box_box_clip(
   Returns:
     - Number of output vertices.
     - Output polygon vertices (one per row).
+    - Boundary masks of the output vertices.
   """
   d = vec8()
   all_inside = bool(True)
@@ -629,22 +653,26 @@ def _box_box_clip(
     if not (d[k] <= 0.0):
       all_inside = False
   if all_inside:
-    return nin, poly
+    return nin, poly, candidates
 
   out = mat83()
+  out_candidates = vec8i(-1)
+  boundary = 1 << (4 + 2 * coord + wp.where(sign > 0.0, 0, 1))
   nout = int(0)
   for k in range(nin):
     k1 = wp.where(k + 1 == nin, 0, k + 1)
     dp = d[k]
     dq = d[k1]
 
-    # emit p if inside
+    # emit p if inside, retaining its boundary for subsequent clips
     if dp <= 0.0 and nout < _BOXBOX_MAXVERT:
       out[nout] = poly[k]
+      out_candidates[nout] = candidates[k] | wp.where(dp == 0.0, boundary, 0)
       nout += 1
 
     # emit intersection if the edge strictly crosses the plane
     if ((dp < 0.0 and dq > 0.0) or (dp > 0.0 and dq < 0.0)) and nout < _BOXBOX_MAXVERT:
+      out_candidates[nout] = (candidates[k] & candidates[k1]) | boundary
       p = poly[k]
       q = poly[k1]
       t = dp / (dp - dq)
@@ -655,7 +683,7 @@ def _box_box_clip(
       )
       nout += 1
 
-  return nout, out
+  return nout, out, out_candidates
 
 
 @wp.func
@@ -672,9 +700,7 @@ def box_box(
   """Core contact geometry calculation for box-box collision.
 
   Port of MuJoCo's mjc_BoxBox: separating-axis test with face-axis preference,
-  followed by
-  incident-face clipping (face axis) or a closest-point edge-edge contact (edge
-  axis).
+  followed by incident-face clipping (face axis) or a closest-point edge-edge contact.
 
   Args:
     box1_pos: Center position of the first box.
@@ -690,12 +716,49 @@ def box_box(
     - Number of contacts.
     - Vector of contact distances (MJ_MAXVAL for unpopulated contacts).
     - Matrix of contact positions (one per row).
-    - Contact normal vector, pointing from box1 to box2 (shared by all
-    contacts).
+    - Contact normal vector, pointing from box1 to box2 (shared by all contacts).
+  """
+  count, dist, pos, normal, candidates, feature = box_box_witness(
+    box1_pos, box1_rot, box1_size, box2_pos, box2_rot, box2_size, margin
+  )
+  return count, dist, pos, normal
+
+
+@wp.func
+def box_box_witness(
+  # In:
+  box1_pos: wp.vec3,
+  box1_rot: wp.mat33,
+  box1_size: wp.vec3,
+  box2_pos: wp.vec3,
+  box2_rot: wp.mat33,
+  box2_size: wp.vec3,
+  margin: float,
+) -> Tuple[int, vec8, mat83, wp.vec3, vec8i, wp.vec3i]:
+  """Core contact geometry and witness calculation for box-box collision.
+
+  Args:
+    box1_pos: Center position of the first box.
+    box1_rot: Rotation matrix of the first box.
+    box1_size: Half-extents of the first box along each axis.
+    box2_pos: Center position of the second box.
+    box2_rot: Rotation matrix of the second box.
+    box2_size: Half-extents of the second box along each axis.
+    margin: Collision tolerance (margin + gap).
+
+  Returns:
+    - Number of contacts.
+    - Vector of contact distances (MJ_MAXVAL for unpopulated contacts).
+    - Matrix of contact positions (one per row).
+    - Contact normal vector, pointing from box1 to box2.
+    - Vector of per-contact clipping masks or edge orientations.
+    - Vector encoding the selected faces or edges.
   """
   contact_dist = vec8(MJ_MAXVAL)
   contact_pos = mat83()
   contact_normal = wp.vec3(0.0)
+  candidates = vec8i(-1)
+  feature = wp.vec3i(-1, 0, 0)
 
   # rot: box2 axes in box1 frame (columns); pos21: box2 center in box1 frame;
   # pos12: box1 center in box2 frame
@@ -721,7 +784,7 @@ def box_box(
     radius2 = rotabs[i, 0] * box2_size[0] + rotabs[i, 1] * box2_size[1] + rotabs[i, 2] * box2_size[2]
     sep = wp.abs(pos21[i]) - box1_size[i] - radius2
     if sep > septol:
-      return 0, contact_dist, contact_pos, contact_normal
+      return 0, contact_dist, contact_pos, contact_normal, candidates, feature
     if sep > sep_best:
       sep_best = sep
       code = i
@@ -731,7 +794,7 @@ def box_box(
     radius1 = rotabs[0, j] * box1_size[0] + rotabs[1, j] * box1_size[1] + rotabs[2, j] * box1_size[2]
     sep = wp.abs(pos12[j]) - box2_size[j] - radius1
     if sep > septol:
-      return 0, contact_dist, contact_pos, contact_normal
+      return 0, contact_dist, contact_pos, contact_normal, candidates, feature
     if sep > sep_best:
       sep_best = sep
       code = 3 + j
@@ -756,7 +819,7 @@ def box_box(
       norm2 = ax1 * ax1 + ax2 * ax2
       if norm2 < _BOXBOX_PAREPS:
         continue
-      inv = 1.0 / wp.sqrt(norm2)
+      inv = 1.0 / safe_sqrt(norm2)
       ax1 = ax1 * inv
       ax2 = ax2 * inv
 
@@ -773,7 +836,7 @@ def box_box(
 
       sep = wp.abs(ax1 * pos21[i1] + ax2 * pos21[i2]) - radius1 - radius2
       if sep > septol:
-        return 0, contact_dist, contact_pos, contact_normal
+        return 0, contact_dist, contact_pos, contact_normal, candidates, feature
 
       # an edge axis must beat the best face axis by a bias-scaled amount: on exact ties
       # the face manifold (multiple points) is strictly better for the solver
@@ -787,6 +850,8 @@ def box_box(
       contact_dist,
       contact_pos,
       contact_normal,
+      candidates,
+      feature,
     )  # cannot happen: some face axis always sets code
 
   # winning edge pair (edge_i, edge_j) and its unit separating axis in box1 frame, set below
@@ -830,6 +895,7 @@ def box_box(
     j2 = (edge_j + 2) % 3
 
     # orient the separating axis from box1 toward box2
+    orientation = wp.where(wp.dot(axis, pos21) < 0.0, -1, 1)
     if wp.dot(axis, pos21) < 0.0:
       axis = -axis
 
@@ -902,11 +968,19 @@ def box_box(
           best_d2 = gap2
           w1 = p1
           w2 = p2
+          corner1, corner2 = int(0), int(0)
+          for k in range(3):
+            if c1[k] > 0.0:
+              corner1 |= 1 << k
+            if cc[k] > 0.0:
+              corner2 |= 1 << k
+          # Edge feature: separating-axis code and corner sign masks.
+          feature = wp.vec3i(code, corner1, corner2)
 
     # signed distance along the axis
     dist = wp.dot(w2 - w1, axis)
     if dist > septol:
-      return 0, contact_dist, contact_pos, contact_normal
+      return 0, contact_dist, contact_pos, contact_normal, candidates, feature
 
     # contact at the midpoint of the witness pair: for penetrating edges this is inside both
     # boxes; in the margin band it is midway between the two surfaces
@@ -915,7 +989,8 @@ def box_box(
     contact_dist[0] = dist
     contact_pos[0] = box1_rot @ mid + box1_pos
     contact_normal = box1_rot @ axis
-    return 1, contact_dist, contact_pos, contact_normal
+    candidates[0] = orientation
+    return 1, contact_dist, contact_pos, contact_normal, candidates, feature
 
   # ------------------------------ stage 2b: face contact
 
@@ -942,6 +1017,9 @@ def box_box(
       binc = k
   tinc = wp.where(sgn * rinc[a, binc] > 0.0, -1.0, 1.0)  # sign making the incident normal oppose
 
+  # Face feature: axis code, reference sign, and incident face (2 * axis + positive_sign).
+  feature = wp.vec3i(code, int(sgn), 2 * binc + wp.where(tinc > 0.0, 1, 0))
+
   # corners of the incident face in reference frame, cyclic winding; the in-plane
   # coordinates are (x, y) = the two non-a reference axes, z is the signed distance
   # above the reference face plane (negative = inside the reference box)
@@ -966,17 +1044,19 @@ def box_box(
 
   # corner signs (su, sv): (1, 1), (-1, 1), (-1, -1), (1, -1)
   poly = mat83()
+  poly_candidates = vec8i(-1)
   for k in range(4):
     su = wp.where(k == 0 or k == 3, 1.0, -1.0)
     sv = wp.where(k < 2, 1.0, -1.0)
     poly[k] = cx + su * du + sv * dv
+    poly_candidates[k] = (1 << k) | (1 << ((k + 3) % 4))
 
   # clip against the four side planes of the reference face
   nvert = int(4)
-  nvert, poly = _box_box_clip(nvert, poly, 0, 1.0, sizeref[ax])
-  nvert, poly = _box_box_clip(nvert, poly, 0, -1.0, sizeref[ax])
-  nvert, poly = _box_box_clip(nvert, poly, 1, 1.0, sizeref[ay])
-  nvert, poly = _box_box_clip(nvert, poly, 1, -1.0, sizeref[ay])
+  nvert, poly, poly_candidates = _box_box_clip(nvert, poly, poly_candidates, 0, 1.0, sizeref[ax])
+  nvert, poly, poly_candidates = _box_box_clip(nvert, poly, poly_candidates, 0, -1.0, sizeref[ax])
+  nvert, poly, poly_candidates = _box_box_clip(nvert, poly, poly_candidates, 1, 1.0, sizeref[ay])
+  nvert, poly, poly_candidates = _box_box_clip(nvert, poly, poly_candidates, 1, -1.0, sizeref[ay])
 
   # accept vertices within the margin band, dropping near-duplicates produced by clipping
   # at polygon corners; duplicate radius is relative to the reference face scale; accepted
@@ -995,10 +1075,11 @@ def box_box(
         break
     if not dupe:
       contact_pos[naccept] = poly[k]
+      candidates[naccept] = poly_candidates[k]
       naccept += 1
 
   if naccept == 0:
-    return 0, contact_dist, contact_pos, contact_normal
+    return 0, contact_dist, contact_pos, contact_normal, candidates, feature
 
   # world normal points from geom1 to geom2: along +sgn * a of the reference frame when box1
   # is the reference, opposite when box2 is
@@ -1018,7 +1099,7 @@ def box_box(
     contact_dist[k] = v[2]
     contact_pos[k] = matref @ posc + posref
 
-  return naccept, contact_dist, contact_pos, contact_normal
+  return naccept, contact_dist, contact_pos, contact_normal, candidates, feature
 
 
 @wp.func
@@ -1045,7 +1126,13 @@ def sphere_box(
     - Contact normal vectors.
   """
   center = wp.transpose(box_rot) @ (sphere_pos - box_pos)
+  dist, pos, normal = _sphere_box_local(center, sphere_radius, box_size)
+  return dist, box_pos + box_rot @ pos, box_rot @ normal
 
+
+@wp.func
+def _sphere_box_local(center: wp.vec3, sphere_radius: float, box_size: wp.vec3) -> Tuple[float, wp.vec3, wp.vec3]:
+  """Sphere-box contact with the sphere center, position and normal in the box frame."""
   clamped = wp.max(-box_size, wp.min(box_size, center))
   clamped_dir, dist = normalize_with_norm(clamped - center)
 
@@ -1062,18 +1149,16 @@ def sphere_box(
     nearest = wp.vec3(0.0)
     nearest[k // 2] = wp.where(k % 2, -1.0, 1.0)
     pos = center + nearest * (sphere_radius - closest) / 2.0
-    contact_normal = box_rot @ nearest
+    contact_normal = nearest
     contact_distance = -closest - sphere_radius
 
   else:
     deepest = center + clamped_dir * sphere_radius
     pos = 0.5 * (clamped + deepest)
-    contact_normal = box_rot @ clamped_dir
+    contact_normal = clamped_dir
     contact_distance = dist - sphere_radius
 
-  contact_position = box_pos + box_rot @ pos
-
-  return contact_distance, contact_position, contact_normal
+  return contact_distance, pos, contact_normal
 
 
 @wp.func
@@ -1085,7 +1170,7 @@ def _segment_box_depth(p: wp.vec3, u: wp.vec3, half_length: float, h: wp.vec3) -
   """
   depth = float(MJ_MAXVAL)
   n = wp.vec3()
-  for k in range(6):
+  for k in range(wp.static(6)):
     c = wp.vec3()
     c[k % 3] = 1.0
     norm = float(1.0)
@@ -1100,7 +1185,7 @@ def _segment_box_depth(p: wp.vec3, u: wp.vec3, half_length: float, h: wp.vec3) -
 
 
 @wp.func
-def capsule_box(
+def capsule_box_shift(
   # In:
   capsule_pos: wp.vec3,
   capsule_axis: wp.vec3,
@@ -1109,41 +1194,54 @@ def capsule_box(
   box_pos: wp.vec3,
   box_rot: wp.mat33,
   box_size: wp.vec3,
-) -> Tuple[wp.vec2, mat23, mat23]:
-  """Core contact geometry calculation for capsule-box collision.
+) -> Tuple[wp.vec3, float, wp.vec3]:
+  """Shift an intersecting capsule centerline outside the box before finding witnesses."""
+  boxmatT = wp.transpose(box_rot)
+  pos = boxmatT @ (capsule_pos - box_pos)
+  axis = boxmatT @ capsule_axis
+  depth, normal = _segment_box_depth(pos, axis, capsule_half_length, box_size)
+  shift = wp.where(depth > 0.0, depth + capsule_radius, 0.0)
+  offset = box_rot @ normal * shift
+  return capsule_pos + offset, shift, 0.5 * offset
+
+
+@wp.func
+def capsule_box_witness(
+  # In:
+  capsule_pos: wp.vec3,
+  capsule_axis: wp.vec3,
+  capsule_half_length: float,
+  box_pos: wp.vec3,
+  box_rot: wp.mat33,
+  box_size: wp.vec3,
+) -> Tuple[wp.vec2, wp.vec3i]:
+  """Core witness calculation for capsule-box collision.
 
   Args:
     capsule_pos: Center position of the capsule.
     capsule_axis: Axis direction of the capsule.
-    capsule_radius: Radius of the capsule.
     capsule_half_length: Half length of the capsule.
     box_pos: Center position of the box.
     box_rot: Rotation matrix of the box.
     box_size: Half-extents of the box along each axis.
 
   Returns:
-    - Vector of contact distances (MJ_MAXVAL for unpopulated contacts).
-    - Matrix of contact positions (one per row).
-    - Matrix of contact normal vectors (one per row).
+    - Primary segment coordinate and second-contact offset (-4 if absent), in half-length units.
+    - Collision type, box corner or face axis, and box edge axis.
   """
   # Based on the mjc implementation
   boxmatT = wp.transpose(box_rot)
   pos = boxmatT @ (capsule_pos - box_pos)
   axis = boxmatT @ capsule_axis
 
-  # centerline inside the box: shift out until touching, collide, shift contacts back
-  shift, out = _segment_box_depth(pos, axis, capsule_half_length, box_size)
-  shift = wp.where(shift > 0.0, shift + capsule_radius, 0.0)
-  pos += out * shift
-
   halfaxis = axis * capsule_half_length  # halfaxis is the capsule direction
-  axisdir = wp.int32(halfaxis[0] > 0.0) + 2 * wp.int32(halfaxis[1] > 0.0) + 4 * wp.int32(halfaxis[2] > 0.0)
 
   # keep track of closest point
   bestdist = wp.float32(1.0e32)
   bestsegmentpos = wp.float32(-12)
 
   # cltype: encoded collision configuration
+  # Negative types select the capsule endpoints (-3/-1); -4 marks no witness.
   # cltype / 3 == 0 : lower corner is closest to the capsule
   #            == 2 : upper corner is closest to the capsule
   #            == 1 : middle of the edge is closest to the capsule
@@ -1275,32 +1373,31 @@ def capsule_box(
         cledge = j  # axis index of closest box edge
         cltype = ct  # encoded collision configuration
 
-  best = wp.float32(0.0)
-
-  p = wp.vec2(pos.x, pos.y)
-  dd = wp.vec2(halfaxis.x, halfaxis.y)
-  s = wp.vec2(box_size[0], box_size[1])
   secondpos = wp.float32(-4.0)
-
-  uu = dd.x * s.y
-  vv = dd.y * s.x
-  w_neg = dd.x * p.y - dd.y * p.x < 0
-
-  best = wp.float32(-1.0)
-
-  ee1 = uu - vv
-  ee2 = uu + vv
-
-  if wp.abs(ee1) > best:
-    best = wp.abs(ee1)
-    c1 = wp.where((ee1 < 0) == w_neg, 0, 3)
-
-  if wp.abs(ee2) > best:
-    best = wp.abs(ee2)
-    c1 = wp.where((ee2 > 0) == w_neg, 1, 2)
-
   if cltype == -4:  # invalid type
-    return wp.vec2(MJ_MAXVAL), mat23(), mat23()
+    return wp.vec2(0.0, secondpos), wp.vec3i(-4, 0, 0)
+
+  feature = wp.vec3i(cltype, wp.where(cltype < 0, clface, clcorner), wp.max(cledge, 0))
+  secondpos = _capsule_box_secondary(pos, axis, halfaxis, box_size, bestsegmentpos, bestboxpos, feature)
+  return wp.vec2(bestsegmentpos, secondpos), feature
+
+
+@wp.func
+def _capsule_box_secondary(
+  # In:
+  pos: wp.vec3,
+  axis: wp.vec3,
+  halfaxis: wp.vec3,
+  box_size: wp.vec3,
+  bestsegmentpos: float,
+  bestboxpos: float,
+  feature: wp.vec3i,
+) -> float:
+  """Computes the second-contact offset for the selected capsule-box feature."""
+  cltype, clcorner, cledge = feature[0], feature[1], feature[2]
+  clface = clcorner  # For face contacts, feature[1] stores the face axis.
+  axisdir = wp.int32(halfaxis[0] > 0.0) + 2 * wp.int32(halfaxis[1] > 0.0) + 4 * wp.int32(halfaxis[2] > 0.0)
+  secondpos = wp.float32(-4.0)
 
   if cltype >= 0 and cltype // 3 != 1:  # closest to a corner of the box
     c1 = axisdir ^ clcorner
@@ -1315,21 +1412,15 @@ def capsule_box(
         mul = -1
         c1 = 7 - c1
 
-      # "de" and "dp" distance from first closest point on the capsule to both ends of it
-      # mul is a direction along the capsule's axis
-
+      # c1 has one set bit; it identifies the axis relative to this corner.
       if c1 == 1:
         ax = 0
-        ax1 = 1
-        ax2 = 2
       elif c1 == 2:
         ax = 1
-        ax1 = 2
-        ax2 = 0
-      elif c1 == 4:
+      else:
         ax = 2
-        ax1 = 0
-        ax2 = 1
+      ax1 = (ax + 1) % 3
+      ax2 = (ax + 2) % 3
 
       if axis[ax] * axis[ax] > 0.5:  # second point along the edge of the box
         m = 2.0 * safe_div(box_size[ax], wp.abs(halfaxis[ax]))
@@ -1343,7 +1434,7 @@ def capsule_box(
         secondpos = -min(1.0 + wp.float32(mul) * bestsegmentpos, m)
       secondpos *= wp.float32(mul)
 
-  elif cltype >= 0 and cltype // 3 == 1:  # we are on box's edge
+  elif cltype >= 0:  # we are on box's edge
     # Calculate relative orientation between capsule and edge
     # Two possible configurations:
     # - T configuration: c1 = 2^n (no additional contacts)
@@ -1352,16 +1443,9 @@ def capsule_box(
     c1 &= 7 - (1 << cledge)  # mask out edge axis to determine configuration
 
     if c1 == 1 or c1 == 2 or c1 == 4:  # create second contact point
-      if cledge == 0:
-        ax1 = 1
-        ax2 = 2
-      if cledge == 1:
-        ax1 = 2
-        ax2 = 0
-      if cledge == 2:
-        ax1 = 0
-        ax2 = 1
       ax = cledge
+      ax1 = (ax + 1) % 3
+      ax2 = (ax + 2) % 3
 
       # find which face the capsule has a lower angle, and switch the axis
       if wp.abs(axis[ax1]) > wp.abs(axis[ax2]):
@@ -1417,31 +1501,73 @@ def capsule_box(
 
       secondpos *= wp.float32(mul)
 
-  # create sphere in original orientation at first contact point
-  s1_pos_l = pos + halfaxis * bestsegmentpos
-  s1_pos_g = box_rot @ s1_pos_l + box_pos
+  return secondpos
 
-  # collide with sphere using core function
-  dist1, pos1, normal1 = sphere_box(s1_pos_g, capsule_radius, box_pos, box_rot, box_size)
 
-  # shift contacts back from the shifted capsule
-  back = box_rot @ out * (0.5 * shift)
+@wp.func
+def _capsule_box_contact(
+  # In:
+  capsule_pos: wp.vec3,
+  capsule_axis: wp.vec3,
+  capsule_radius: float,
+  capsule_half_length: float,
+  box_pos: wp.vec3,
+  box_rot: wp.mat33,
+  box_size: wp.vec3,
+  segment: float,
+) -> Tuple[float, wp.vec3, wp.vec3]:
+  """Evaluates sphere-box contact at one coordinate along the capsule segment."""
+  boxmatT = wp.transpose(box_rot)
+  pos = boxmatT @ (capsule_pos - box_pos)
+  halfaxis = (boxmatT @ capsule_axis) * capsule_half_length
+  # Stay in the box frame: a sphere center built in world coordinates rounds at the scale of
+  # the world position, so contacts would lose precision away from the origin.
+  dist, position, normal = _sphere_box_local(pos + halfaxis * segment, capsule_radius, box_size)
+  return dist, box_pos + box_rot @ position, box_rot @ normal
+
+
+@wp.func
+def capsule_box(
+  # In:
+  capsule_pos: wp.vec3,
+  capsule_axis: wp.vec3,
+  capsule_radius: float,
+  capsule_half_length: float,
+  box_pos: wp.vec3,
+  box_rot: wp.mat33,
+  box_size: wp.vec3,
+) -> Tuple[wp.vec2, mat23, mat23]:
+  """Core contact geometry calculation for capsule-box collision."""
+  capsule_pos, shift, back = capsule_box_shift(
+    capsule_pos, capsule_axis, capsule_radius, capsule_half_length, box_pos, box_rot, box_size
+  )
+  segment, feature = capsule_box_witness(capsule_pos, capsule_axis, capsule_half_length, box_pos, box_rot, box_size)
+  if feature[0] == -4:
+    return wp.vec2(MJ_MAXVAL), mat23(), mat23()
+
+  dist1, pos1, normal1 = _capsule_box_contact(
+    capsule_pos, capsule_axis, capsule_radius, capsule_half_length, box_pos, box_rot, box_size, segment[0]
+  )
+  dist2 = float(MJ_MAXVAL)
+  pos2 = wp.vec3()
+  normal2 = wp.vec3()
+  if segment[1] > -3.0:
+    dist2, pos2, normal2 = _capsule_box_contact(
+      capsule_pos,
+      capsule_axis,
+      capsule_radius,
+      capsule_half_length,
+      box_pos,
+      box_rot,
+      box_size,
+      segment[0] + segment[1],
+    )
+
   dist1 -= shift
   pos1 -= back
-
-  if secondpos > -3:  # secondpos was modified
-    s2_pos_l = pos + halfaxis * (secondpos + bestsegmentpos)
-    s2_pos_g = box_rot @ s2_pos_l + box_pos
-
-    # collide with sphere using core function
-    dist2, pos2, normal2 = sphere_box(s2_pos_g, capsule_radius, box_pos, box_rot, box_size)
+  if segment[1] > -3.0:
     dist2 -= shift
     pos2 -= back
-  else:
-    # no second contact: keep the unpopulated sentinel values
-    dist2 = MJ_MAXVAL
-    pos2 = wp.vec3()
-    normal2 = wp.vec3()
 
   return (
     wp.vec2(dist1, dist2),
@@ -1584,10 +1710,14 @@ def sphere_triangle(
   else:
     q = w[1] * u1 + w[2] * u2
 
-  dist, pos, nrm = sphere_sphere(s, sphere_radius, q, tri_radius)
+  nrm, dist = normalize_with_norm(q - s)
+  if dist < MJ_MINVAL:
+    nrm = wp.vec3(1.0, 0.0, 0.0)
+  dist -= sphere_radius + tri_radius
   if dist > margin:
     return MJ_MAXVAL, wp.vec3(0.0), wp.vec3(0.0)
 
+  pos = s + nrm * (sphere_radius + 0.5 * dist)
   return dist, pos + t1, nrm
 
 
@@ -1883,13 +2013,7 @@ def box_triangle_edge_pair(
     be1[c] = sc * box_size[c]
 
     nseg, w0, _w1 = _segment_weights(be0, be1, te0, te1)
-    if (
-      nseg != 1
-      or w0[0] <= MJ_MINVAL
-      or w0[0] >= 1.0 - MJ_MINVAL
-      or w0[1] <= MJ_MINVAL
-      or w0[1] >= 1.0 - MJ_MINVAL
-    ):
+    if nseg != 1 or w0[0] <= MJ_MINVAL or w0[0] >= 1.0 - MJ_MINVAL or w0[1] <= MJ_MINVAL or w0[1] >= 1.0 - MJ_MINVAL:
       continue
     p = be0 + w0[0] * (be1 - be0)
     q = te0 + w0[1] * (te1 - te0)
@@ -2023,10 +2147,11 @@ def box_triangle_regime2(
     poly[1] = v1
     poly[2] = v2
     npoly = int(3)
-    npoly, poly = _box_box_clip(npoly, poly, ax0, 1.0, box_size[ax0])
-    npoly, poly = _box_box_clip(npoly, poly, ax0, -1.0, box_size[ax0])
-    npoly, poly = _box_box_clip(npoly, poly, ay0, 1.0, box_size[ay0])
-    npoly, poly = _box_box_clip(npoly, poly, ay0, -1.0, box_size[ay0])
+    clip_candidates = vec8i(0)
+    npoly, poly, _ = _box_box_clip(npoly, poly, clip_candidates, ax0, 1.0, box_size[ax0])
+    npoly, poly, _ = _box_box_clip(npoly, poly, clip_candidates, ax0, -1.0, box_size[ax0])
+    npoly, poly, _ = _box_box_clip(npoly, poly, clip_candidates, ay0, 1.0, box_size[ay0])
+    npoly, poly, _ = _box_box_clip(npoly, poly, clip_candidates, ay0, -1.0, box_size[ay0])
     if npoly > 0:
       si = int(0)
       while si < 2:

@@ -13,15 +13,22 @@
 # limitations under the License.
 # ==============================================================================
 
-from typing import Optional, Union
+from typing import Optional, Tuple, Union
 
 import warp as wp
 
+from mujoco.mjx.third_party.mujoco_warp._src import math
+from mujoco.mjx.third_party.mujoco_warp._src import sleep
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import CtrlChart
 from mujoco.mjx.third_party.mujoco_warp._src.types import Data
+from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import GainType
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
+from mujoco.mjx.third_party.mujoco_warp._src.types import SensorType
+from mujoco.mjx.third_party.mujoco_warp._src.types import SleepState
+from mujoco.mjx.third_party.mujoco_warp._src.types import Stage
+from mujoco.mjx.third_party.mujoco_warp._src.warp_util import cache_kernel
 
 wp.set_module_options({"enable_backward": False, "default_grid_stride": False})
 
@@ -156,6 +163,99 @@ def _history_read_scalar(
 
 
 @wp.func
+def _history_time_eps(t: float) -> float:
+  """Float32 timestamp comparison tolerance, scaling with |t| above 1."""
+  return 1.0e-6 * wp.max(1.0, wp.abs(t))
+
+
+@wp.func
+def _history_read_bracket(
+  # In:
+  buf: wp.array2d[float],
+  worldid: int,
+  buf_offset: int,
+  n: int,
+  t: float,
+  interp: int,
+) -> Tuple[int, int, int, int, float, float, float, float]:
+  """Compute physical slot indices and interpolation weights for time t.
+
+  Returns (phys_lo, phys_hi, phys_lo_prev, phys_hi_next, c_lo, c_hi, w_lo, w_hi).
+  When phys_hi < 0, the interpolated result is the exact sample at phys_lo.
+  """
+  cursor = int(buf[worldid, buf_offset + 1])
+  times_offset = buf_offset + 2
+  eps = _history_time_eps(t)
+
+  oldest_phys = _history_physical_index(cursor, n, 0)
+  if t <= buf[worldid, times_offset + oldest_phys] + eps:
+    return oldest_phys, -1, -1, -1, 1.0, 0.0, 0.0, 0.0
+
+  newest_phys = _history_physical_index(cursor, n, n - 1)
+  if t >= buf[worldid, times_offset + newest_phys] - eps:
+    return newest_phys, -1, -1, -1, 1.0, 0.0, 0.0, 0.0
+
+  i = _history_find_index(buf, worldid, buf_offset, n, cursor, t)
+  phys_hi = _history_physical_index(cursor, n, i)
+  t_hi = buf[worldid, times_offset + phys_hi]
+  if wp.abs(t - t_hi) < eps:
+    return phys_hi, -1, -1, -1, 1.0, 0.0, 0.0, 0.0
+
+  phys_lo = _history_physical_index(cursor, n, i - 1)
+  if interp == 0:
+    return phys_lo, -1, -1, -1, 1.0, 0.0, 0.0, 0.0
+
+  t_lo = buf[worldid, times_offset + phys_lo]
+  dt = t_hi - t_lo
+  alpha = math.safe_div(t - t_lo, dt)
+  if interp == 1:
+    return phys_lo, phys_hi, -1, -1, 1.0 - alpha, alpha, 0.0, 0.0
+
+  # cubic spline interpolation (Catmull-Rom)
+  alpha2 = alpha * alpha
+  alpha3 = alpha2 * alpha
+  h00 = 2.0 * alpha3 - 3.0 * alpha2 + 1.0
+  h10 = alpha3 - 2.0 * alpha2 + alpha
+  h01 = -2.0 * alpha3 + 3.0 * alpha2
+  h11 = alpha3 - alpha2
+  phys_lo_prev = _history_physical_index(cursor, n, i - 2) if i > 1 else -1
+  w_lo = math.safe_div(h10 * dt, t_hi - buf[worldid, times_offset + phys_lo_prev]) if phys_lo_prev >= 0 else 0.0
+  phys_hi_next = _history_physical_index(cursor, n, i + 1) if i < n - 1 else -1
+  w_hi = math.safe_div(h11 * dt, buf[worldid, times_offset + phys_hi_next] - t_lo) if phys_hi_next >= 0 else 0.0
+  return phys_lo, phys_hi, phys_lo_prev, phys_hi_next, h00, h01, w_lo, w_hi
+
+
+@wp.func
+def _history_eval_bracket(
+  # In:
+  buf: wp.array2d[float],
+  worldid: int,
+  values_offset: int,
+  dim: int,
+  offset: int,
+  phys_lo: int,
+  phys_hi: int,
+  phys_lo_prev: int,
+  phys_hi_next: int,
+  c_lo: float,
+  c_hi: float,
+  w_lo: float,
+  w_hi: float,
+) -> float:
+  """Evaluate one element offset using precomputed bracket indices and weights."""
+  v_lo = buf[worldid, values_offset + phys_lo * dim + offset]
+  if phys_hi < 0:
+    return v_lo
+  v_hi = buf[worldid, values_offset + phys_hi * dim + offset]
+  val = c_lo * v_lo + c_hi * v_hi
+  if phys_lo_prev >= 0:
+    val += w_lo * (v_hi - buf[worldid, values_offset + phys_lo_prev * dim + offset])
+  if phys_hi_next >= 0:
+    val += w_hi * (buf[worldid, values_offset + phys_hi_next * dim + offset] - v_lo)
+  return val
+
+
+@wp.func
 def _history_read_vector(
   # In:
   adr: int,
@@ -174,83 +274,14 @@ def _history_read_vector(
   Returns 1 on success (value written to sensordata).
   interp: 0=zero-order-hold, 1=linear, 2=cubic (Catmull-Rom spline)
   """
-  cursor = int(buf[worldid, buf_offset + 1])
-  times_offset = buf_offset + 2
+  phys_lo, phys_hi, phys_lo_prev, phys_hi_next, c_lo, c_hi, w_lo, w_hi = _history_read_bracket(
+    buf, worldid, buf_offset, n, t, interp
+  )
   values_offset = buf_offset + 2 + n
-
-  oldest_phys = _history_physical_index(cursor, n, 0)
-  newest_phys = _history_physical_index(cursor, n, n - 1)
-  t_oldest = buf[worldid, times_offset + oldest_phys]
-  t_newest = buf[worldid, times_offset + newest_phys]
-
-  # extrapolate before oldest: copy oldest
-  if t <= t_oldest + 1e-6:
-    for d in range(dim):
-      sensordata_out[worldid, adr + d] = buf[worldid, values_offset + oldest_phys * dim + d]
-    return 1
-
-  # extrapolate after newest: copy newest
-  if t >= t_newest - 1e-6:
-    for d in range(dim):
-      sensordata_out[worldid, adr + d] = buf[worldid, values_offset + newest_phys * dim + d]
-    return 1
-
-  # find bracketing index
-  i = _history_find_index(buf, worldid, buf_offset, n, cursor, t)
-  phys_i = _history_physical_index(cursor, n, i)
-
-  # exact match
-  if wp.abs(t - buf[worldid, times_offset + phys_i]) < 1e-6:
-    for d in range(dim):
-      sensordata_out[worldid, adr + d] = buf[worldid, values_offset + phys_i * dim + d]
-    return 1
-
-  phys_lo = _history_physical_index(cursor, n, i - 1)
-  phys_hi = phys_i
-
-  # zero-order hold
-  if interp == 0:
-    for d in range(dim):
-      sensordata_out[worldid, adr + d] = buf[worldid, values_offset + phys_lo * dim + d]
-    return 1
-
-  dt = buf[worldid, times_offset + phys_hi] - buf[worldid, times_offset + phys_lo]
-  alpha = (t - buf[worldid, times_offset + phys_lo]) / dt
-
-  # linear interpolation
-  if interp == 1:
-    for d in range(dim):
-      v_lo = buf[worldid, values_offset + phys_lo * dim + d]
-      v_hi = buf[worldid, values_offset + phys_hi * dim + d]
-      sensordata_out[worldid, adr + d] = v_lo + alpha * (v_hi - v_lo)
-    return 1
-
-  # cubic spline interpolation (Catmull-Rom)
-  alpha2 = alpha * alpha
-  alpha3 = alpha2 * alpha
-  h00 = 2.0 * alpha3 - 3.0 * alpha2 + 1.0
-  h10 = alpha3 - 2.0 * alpha2 + alpha
-  h01 = -2.0 * alpha3 + 3.0 * alpha2
-  h11 = alpha3 - alpha2
-
   for d in range(dim):
-    v_lo = buf[worldid, values_offset + phys_lo * dim + d]
-    v_hi = buf[worldid, values_offset + phys_hi * dim + d]
-
-    # finite-differenced Catmull-Rom slopes, 0 at endpoints
-    m_lo = 0.0
-    if i > 1:
-      phys_lo_prev = _history_physical_index(cursor, n, i - 2)
-      dt_lo = buf[worldid, times_offset + phys_hi] - buf[worldid, times_offset + phys_lo_prev]
-      m_lo = (v_hi - buf[worldid, values_offset + phys_lo_prev * dim + d]) / dt_lo
-
-    m_hi = 0.0
-    if i < n - 1:
-      phys_hi_next = _history_physical_index(cursor, n, i + 1)
-      dt_hi = buf[worldid, times_offset + phys_hi_next] - buf[worldid, times_offset + phys_lo]
-      m_hi = (buf[worldid, values_offset + phys_hi_next * dim + d] - v_lo) / dt_hi
-
-    sensordata_out[worldid, adr + d] = h00 * v_lo + h10 * dt * m_lo + h01 * v_hi + h11 * dt * m_hi
+    sensordata_out[worldid, adr + d] = _history_eval_bracket(
+      buf, worldid, values_offset, dim, d, phys_lo, phys_hi, phys_lo_prev, phys_hi_next, c_lo, c_hi, w_lo, w_hi
+    )
   return 1
 
 
@@ -306,31 +337,28 @@ def _history_insert_scalar(
 
 
 @wp.func
-def _history_insert_vector(
+def _history_advance_slot(
   # In:
   worldid: int,
   buf_offset: int,
   n: int,
   dim: int,
   t: float,
-  src: wp.array2d[float],
-  src_adr: int,
   # Out:
   buf_out: wp.array2d[float],
-):
-  """Insert a vector value from src[worldid, src_adr:src_adr+dim] into history buffer at time t."""
+) -> int:
+  """Advance history buffer cursor/timestamps for time t and return flat value offset."""
   cursor = int(buf_out[worldid, buf_offset + 1])
   times_offset = buf_offset + 2
   values_offset = buf_offset + 2 + n
 
   i = _history_find_index(buf_out, worldid, buf_offset, n, cursor, t)
-
   slot_phys = -1
 
   # exact match
   if i < n:
     phys_i = _history_physical_index(cursor, n, i)
-    if wp.abs(t - buf_out[worldid, times_offset + phys_i]) < 1e-6:
+    if wp.abs(t - buf_out[worldid, times_offset + phys_i]) < _history_time_eps(t):
       slot_phys = phys_i
 
   if slot_phys < 0:
@@ -355,9 +383,26 @@ def _history_insert_vector(
       slot_phys = _history_physical_index(cursor, n, i - 1)
       buf_out[worldid, times_offset + slot_phys] = t
 
-  # copy values
+  return values_offset + slot_phys * dim
+
+
+@wp.func
+def _history_insert_vector(
+  # In:
+  worldid: int,
+  buf_offset: int,
+  n: int,
+  dim: int,
+  t: float,
+  src: wp.array2d[float],
+  src_adr: int,
+  # Out:
+  buf_out: wp.array2d[float],
+):
+  """Insert a vector value from src[worldid, src_adr:src_adr+dim] into history buffer at time t."""
+  val_offset = _history_advance_slot(worldid, buf_offset, n, dim, t, buf_out)
   for d in range(dim):
-    buf_out[worldid, values_offset + slot_phys * dim + d] = src[worldid, src_adr + d]
+    buf_out[worldid, val_offset + d] = src[worldid, src_adr + d]
 
 
 @wp.kernel
@@ -439,9 +484,291 @@ def _insert_ctrl_history_kernel(
   _history_insert_vector(worldid, buf_offset, nsample, ctrlnum, t, ctrl_in, uadr, history_out)
 
 
+@wp.func
+def interval_due(time_prev: float, period: float, t: float) -> bool:
+  # float32 tolerance (capped at 1e-3 * period) matching float64 MuJoCo C on exact-multiple ticks
+  eps = wp.min(1.0e-3 * period, 1.0e-6 * wp.max(period, wp.abs(t)))
+  return time_prev + period <= t + eps
+
+
+@wp.func
+def _find_sensor_id(nsensor: int, sensor_adr: wp.array[int], elem: int) -> int:
+  """Binary search sorted sensor_adr for the sensor containing flat element elem."""
+  lo = int(0)
+  hi = int(nsensor - 1)
+  while lo < hi:
+    mid = (lo + hi + 1) >> 1
+    if sensor_adr[mid] <= elem:
+      lo = mid
+    else:
+      hi = mid - 1
+  return lo
+
+
+@cache_kernel
+def _schedule_sensor_stage_builder(enable_sleep: bool, slept_only: bool = False):
+  @wp.kernel(module="unique", enable_backward=False)
+  def kernel(
+    # Model:
+    nbody: int,
+    body_mass: wp.array2d[float],
+    body_subtreemass: wp.array2d[float],
+    jnt_bodyid: wp.array[int],
+    geom_bodyid: wp.array[int],
+    site_bodyid: wp.array[int],
+    cam_bodyid: wp.array[int],
+    light_bodyid: wp.array[int],
+    tendon_treenum: wp.array[int],
+    tendon_treeid: wp.array[wp.vec2i],
+    actuator_trntype: wp.array[int],
+    actuator_trnid: wp.array[wp.vec2i],
+    sensor_type: wp.array[int],
+    sensor_objtype: wp.array[int],
+    sensor_objid: wp.array[int],
+    sensor_reftype: wp.array[int],
+    sensor_refid: wp.array[int],
+    sensor_history: wp.array2d[wp.vec2i],
+    sensor_historyadr: wp.array2d[int],
+    sensor_delay: wp.array2d[float],
+    sensor_interval: wp.array2d[wp.vec2],
+    body_subtreenum: wp.array[int],
+    # Data in:
+    nbody_awake_in: wp.array[int],
+    time_in: wp.array[float],
+    history_in: wp.array2d[float],
+    tree_awake_in: wp.array2d[int],
+    body_awake_in: wp.array2d[int],
+    # In:
+    world_slept_in: wp.array[bool],
+    tree_awake_next_in: wp.array2d[int],
+    body_awake_next_in: wp.array2d[int],
+    sensor_ids: wp.array[int],
+    # Out:
+    sensor_compute_out: wp.array2d[bool],
+    sensor_active_out: wp.array[int],
+  ):
+    """Mark stage sensors to evaluate, or plain sensors transitioning from awake to asleep."""
+    worldid, idx = wp.tid()
+    if wp.static(slept_only):
+      if not world_slept_in[worldid]:
+        return
+    sid = sensor_ids[idx]
+    if sensor_type[sid] == SensorType.USER:
+      return
+
+    nsample = sensor_history[worldid % sensor_history.shape[0], sid][0]
+    if wp.static(slept_only):
+      if nsample > 0:
+        return
+
+    if nsample <= 0:
+      if wp.static(enable_sleep):
+        if nbody_awake_in[worldid] < nbody:
+          if (
+            sleep.sensor_sleep_state(
+              body_mass,
+              body_subtreemass,
+              jnt_bodyid,
+              geom_bodyid,
+              site_bodyid,
+              cam_bodyid,
+              light_bodyid,
+              tendon_treenum,
+              tendon_treeid,
+              actuator_trntype,
+              actuator_trnid,
+              sensor_type,
+              sensor_objtype,
+              sensor_objid,
+              sensor_reftype,
+              sensor_refid,
+              body_subtreenum,
+              tree_awake_in,
+              body_awake_in,
+              worldid,
+              sid,
+            )
+            == SleepState.ASLEEP
+          ):
+            if wp.static(not slept_only):
+              sensor_compute_out[worldid, sid] = False
+            return
+      if wp.static(slept_only):
+        # Refresh only sensors transitioning to ASLEEP so still-awake trees keep t state.
+        if (
+          sleep.sensor_sleep_state(
+            body_mass,
+            body_subtreemass,
+            jnt_bodyid,
+            geom_bodyid,
+            site_bodyid,
+            cam_bodyid,
+            light_bodyid,
+            tendon_treenum,
+            tendon_treeid,
+            actuator_trntype,
+            actuator_trnid,
+            sensor_type,
+            sensor_objtype,
+            sensor_objid,
+            sensor_reftype,
+            sensor_refid,
+            body_subtreenum,
+            tree_awake_next_in,
+            body_awake_next_in,
+            worldid,
+            sid,
+          )
+          == SleepState.ASLEEP
+        ):
+          sensor_compute_out[worldid, sid] = True
+        return
+      sensor_active_out[sid] = 1
+      return
+
+    if sensor_delay[worldid % sensor_delay.shape[0], sid] > 0.0:
+      sensor_compute_out[worldid, sid] = False
+      return
+
+    period = sensor_interval[worldid % sensor_interval.shape[0], sid][0]
+    if period > 0.0:
+      buf_offset = sensor_historyadr[worldid % sensor_historyadr.shape[0], sid]
+      if not interval_due(history_in[worldid, buf_offset], period, time_in[worldid]):
+        sensor_compute_out[worldid, sid] = False
+        return
+
+    sensor_active_out[sid] = 1
+
+  return kernel
+
+
 @wp.kernel
-def _insert_sensor_history_stage(
+def _read_sensor_history_kernel(
   # Model:
+  nsensor: int,
+  sensor_dim: wp.array[int],
+  sensor_adr: wp.array[int],
+  sensor_history: wp.array2d[wp.vec2i],
+  sensor_historyadr: wp.array2d[int],
+  sensor_delay: wp.array2d[float],
+  # Data in:
+  time_in: wp.array[float],
+  history_in: wp.array2d[float],
+  # In:
+  sensor_compute_in: wp.array2d[bool],
+  # Data out:
+  sensordata_out: wp.array2d[float],
+):
+  """Coalesced per-element history read for skipped stage sensors."""
+  worldid, elem = wp.tid()
+  sid = _find_sensor_id(nsensor, sensor_adr, elem)
+  if sensor_compute_in[worldid, sid]:
+    return
+
+  hist = sensor_history[worldid % sensor_history.shape[0], sid]
+  if hist[0] <= 0:
+    return
+  delay = sensor_delay[worldid % sensor_delay.shape[0], sid]
+  query_t = time_in[worldid] - delay if delay > 0.0 else time_in[worldid]
+  buf_offset = sensor_historyadr[worldid % sensor_historyadr.shape[0], sid]
+  phys_lo, phys_hi, phys_lo_prev, phys_hi_next, c_lo, c_hi, w_lo, w_hi = _history_read_bracket(
+    history_in, worldid, buf_offset, hist[0], query_t, hist[1]
+  )
+  sensordata_out[worldid, elem] = _history_eval_bracket(
+    history_in,
+    worldid,
+    buf_offset + 2 + hist[0],
+    sensor_dim[sid],
+    elem - sensor_adr[sid],
+    phys_lo,
+    phys_hi,
+    phys_lo_prev,
+    phys_hi_next,
+    c_lo,
+    c_hi,
+    w_lo,
+    w_hi,
+  )
+
+
+@wp.kernel
+def _mark_slept_trees_kernel(
+  # Data in:
+  tree_asleep_in: wp.array2d[int],
+  tree_awake_in: wp.array2d[int],
+  # Out:
+  world_slept_out: wp.array[bool],
+  tree_awake_next_out: wp.array2d[int],
+):
+  """Compute post-sleep tree_awake and mark worlds where at least one tree just slept."""
+  worldid, treeid = wp.tid()
+  is_awake = int(tree_asleep_in[worldid, treeid] < 0)
+  tree_awake_next_out[worldid, treeid] = is_awake
+  if is_awake == 0 and tree_awake_in[worldid, treeid] != 0:
+    world_slept_out[worldid] = True
+
+
+@wp.kernel
+def _mark_slept_bodies_kernel(
+  # Model:
+  body_treeid: wp.array[int],
+  # Data in:
+  tree_asleep_in: wp.array2d[int],
+  body_awake_in: wp.array2d[int],
+  # Out:
+  body_awake_next_out: wp.array2d[int],
+):
+  """Compute post-sleep body_awake before update_sleep commits the transition."""
+  worldid, bodyid = wp.tid()
+  tree = body_treeid[bodyid]
+  if tree < 0:
+    body_awake_next_out[worldid, bodyid] = body_awake_in[worldid, bodyid]
+  else:
+    body_awake_next_out[worldid, bodyid] = SleepState.AWAKE if tree_asleep_in[worldid, tree] < 0 else SleepState.ASLEEP
+
+
+@wp.kernel
+def _schedule_delayed_sensors_rk4_kernel(
+  # Model:
+  sensor_type: wp.array[int],
+  sensor_history: wp.array2d[wp.vec2i],
+  sensor_historyadr: wp.array2d[int],
+  sensor_delay: wp.array2d[float],
+  sensor_interval: wp.array2d[wp.vec2],
+  # Data in:
+  time_in: wp.array[float],
+  history_in: wp.array2d[float],
+  # Out:
+  sensor_compute_out: wp.array2d[bool],
+  sensor_active_out: wp.array[int],
+):
+  """Mark due delayed sensors to pre-evaluate at RK4 stage 0."""
+  worldid, sid = wp.tid()
+  if sensor_type[sid] == SensorType.USER:
+    return
+
+  nsample = sensor_history[worldid % sensor_history.shape[0], sid][0]
+  if nsample <= 0:
+    return
+
+  delay = sensor_delay[worldid % sensor_delay.shape[0], sid]
+  if delay <= 0.0:
+    return
+
+  period = sensor_interval[worldid % sensor_interval.shape[0], sid][0]
+  if period > 0.0:
+    buf_offset = sensor_historyadr[worldid % sensor_historyadr.shape[0], sid]
+    if not interval_due(history_in[worldid, buf_offset], period, time_in[worldid]):
+      return
+
+  sensor_compute_out[worldid, sid] = True
+  sensor_active_out[sid] = 1
+
+
+@wp.kernel
+def _advance_sensor_history_kernel(
+  # Model:
+  sensor_type: wp.array[int],
   sensor_dim: wp.array[int],
   sensor_adr: wp.array[int],
   sensor_history: wp.array2d[wp.vec2i],
@@ -452,106 +779,45 @@ def _insert_sensor_history_stage(
   time_in: wp.array[float],
   sensordata_in: wp.array2d[float],
   # In:
-  sensor_ids: wp.array[int],
+  sensordata_delay_in: wp.array2d[float],
   # Data out:
   history_out: wp.array2d[float],
+  # Out:
+  sensor_compute_out: wp.array2d[bool],
+  sensor_active_out: wp.array[int],
+  slot_adr_out: wp.array2d[int],
 ):
-  """Insert current sensor values into history buffers for specific sensor IDs."""
-  worldid, idx = wp.tid()
-  sid = sensor_ids[idx]
-
-  hist = sensor_history[worldid % sensor_history.shape[0], sid]
-  nsample = hist[0]
-  if nsample == 0:
-    return
-
-  buf_offset = sensor_historyadr[worldid % sensor_historyadr.shape[0], sid]
-  dim = sensor_dim[sid]
-  interval_val = sensor_interval[worldid % sensor_interval.shape[0], sid]
-  period = interval_val[0]
-  t = time_in[worldid]
-
-  if period > 0.0:
-    # interval mode: check if condition is satisfied
-    time_prev = history_out[worldid, buf_offset]  # user slot stores time_prev
-    if time_prev + period <= t:
-      # advance time_prev by exact period
-      history_out[worldid, buf_offset] = time_prev + period
-      # insert sensor value
-      _history_insert_vector(worldid, buf_offset, nsample, dim, t, sensordata_in, sensor_adr[sid], history_out)
-  else:
-    _history_insert_vector(worldid, buf_offset, nsample, dim, t, sensordata_in, sensor_adr[sid], history_out)
-
-
-@wp.kernel
-def _apply_sensor_delay_kernel(
-  # Model:
-  sensor_dim: wp.array[int],
-  sensor_adr: wp.array[int],
-  sensor_history: wp.array2d[wp.vec2i],
-  sensor_historyadr: wp.array2d[int],
-  sensor_delay: wp.array2d[float],
-  sensor_interval: wp.array2d[wp.vec2],
-  # Data in:
-  time_in: wp.array[float],
-  history_in: wp.array2d[float],
-  # In:
-  sensor_ids: wp.array[int],
-  # Data out:
-  sensordata_out: wp.array2d[float],
-):
-  """Apply delay/interval logic for sensors after computation.
-
-  TODO(team): Revisit always-compute decision for computationally expensive sensors
-  with interval/period (e.g., raytracers)
-  """
-  worldid, idx = wp.tid()
-  sid = sensor_ids[idx]
-
-  hist = sensor_history[worldid % sensor_history.shape[0], sid]
-  nsample = hist[0]
+  """Advance due sensor history slots, copying cached values or scheduling delayed evaluation."""
+  worldid, sid = wp.tid()
+  nsample = sensor_history[worldid % sensor_history.shape[0], sid][0]
   if nsample <= 0:
     return
 
-  delay = sensor_delay[worldid % sensor_delay.shape[0], sid]
-  dim = sensor_dim[sid]
-  interp = hist[1]
   buf_offset = sensor_historyadr[worldid % sensor_historyadr.shape[0], sid]
+  period = sensor_interval[worldid % sensor_interval.shape[0], sid][0]
   t = time_in[worldid]
 
-  if delay > 0.0:
-    # delay > 0: read delayed value from buffer
-    _history_read_vector(
-      sensor_adr[sid],
-      history_in,
-      worldid,
-      buf_offset,
-      nsample,
-      dim,
-      t - delay,
-      interp,
-      sensordata_out,
-    )
+  if period > 0.0:
+    time_prev = history_out[worldid, buf_offset]
+    if not interval_due(time_prev, period, t):
+      return
+    history_out[worldid, buf_offset] = time_prev + period
+
+  dim = sensor_dim[sid]
+  val_offset = _history_advance_slot(worldid, buf_offset, nsample, dim, t, history_out)
+  delay = sensor_delay[worldid % sensor_delay.shape[0], sid]
+  adr = sensor_adr[sid]
+  # TODO(team): investigate coalesced per-element copies for high-rate wide sensors
+  if delay <= 0.0 or sensor_type[sid] == SensorType.USER:
+    for k in range(dim):
+      history_out[worldid, val_offset + k] = sensordata_in[worldid, adr + k]
+  elif sensordata_delay_in.shape[0] > 0:
+    for k in range(dim):
+      history_out[worldid, val_offset + k] = sensordata_delay_in[worldid, adr + k]
   else:
-    # interval-only (delay == 0, interval > 0): check interval condition
-    interval_val = sensor_interval[worldid % sensor_interval.shape[0], sid]
-    period = interval_val[0]
-    if period > 0.0:
-      time_prev = history_in[worldid, buf_offset]  # user slot
-      if time_prev + period > t:
-        # interval condition not satisfied: read from buffer
-        _history_read_vector(
-          sensor_adr[sid],
-          history_in,
-          worldid,
-          buf_offset,
-          nsample,
-          dim,
-          t,
-          interp,
-          sensordata_out,
-        )
-      # else: interval condition satisfied, keep computed value
+    sensor_compute_out[worldid, sid] = True
+    sensor_active_out[sid] = 1
+    slot_adr_out[worldid, sid] = val_offset
 
 
 @wp.kernel
@@ -760,43 +1026,167 @@ def insert_ctrl_history(m: Model, d: Data):
   )
 
 
-def apply_sensor_delay(m: Model, d: Data, sensorid: wp.array[int]):
-  """Apply delay/interval logic for given sensors after computation.
-
-  Matches MuJoCo C architecture where the delayed read (mj_sensorPos) occurs
-  before the fresh value insert (mj_advance). We save fresh sensordata,
-  overwrite with delayed values, then insert the saved fresh values.
-  """
-  if m.nhistory == 0 or sensorid.shape[0] == 0:
-    return
-
-  # Save fresh sensordata before delay overwrite
-  fresh_sensordata = wp.empty_like(d.sensordata)
-  wp.copy(fresh_sensordata, d.sensordata)
-
-  # Read delayed values from buffer → overwrite sensordata
+def _launch_schedule_stage(
+  m: Model,
+  d: Data,
+  sensor_stage_adr: wp.array,
+  enable_sleep: bool,
+  slept_only: bool,
+  world_slept: wp.array,
+  tree_awake_next: wp.array,
+  body_awake_next: wp.array,
+  sensor_compute: wp.array,
+  sensor_active: wp.array,
+):
+  """Launch the shared sensor-stage scheduling kernel."""
   wp.launch(
-    _apply_sensor_delay_kernel,
-    dim=(d.nworld, sensorid.shape[0]),
+    _schedule_sensor_stage_builder(enable_sleep, slept_only),
+    dim=(d.nworld, sensor_stage_adr.size),
     inputs=[
-      m.sensor_dim,
-      m.sensor_adr,
+      m.nbody,
+      m.body_mass,
+      m.body_subtreemass,
+      m.jnt_bodyid,
+      m.geom_bodyid,
+      m.site_bodyid,
+      m.cam_bodyid,
+      m.light_bodyid,
+      m.tendon_treenum,
+      m.tendon_treeid,
+      m.actuator_trntype,
+      m.actuator_trnid,
+      m.sensor_type,
+      m.sensor_objtype,
+      m.sensor_objid,
+      m.sensor_reftype,
+      m.sensor_refid,
+      m.sensor_history,
+      m.sensor_historyadr,
+      m.sensor_delay,
+      m.sensor_interval,
+      m.body_subtreenum,
+      d.nbody_awake,
+      d.time,
+      d.history,
+      d.tree_awake,
+      d.body_awake,
+      world_slept,
+      tree_awake_next,
+      body_awake_next,
+      sensor_stage_adr,
+    ],
+    outputs=[sensor_compute, sensor_active],
+  )
+
+
+def schedule_sensor_stage(
+  m: Model,
+  d: Data,
+  sensor_stage_adr: wp.array,
+  stage_has_history: bool,
+) -> Tuple[wp.array2d[bool], wp.array[int]]:
+  """Schedule stage sensors (history and sleep), reading history for skipped sensors."""
+  sensor_compute = wp.full((d.nworld, m.nsensor), True, dtype=bool)
+  sensor_active = wp.zeros(m.nsensor, dtype=int)
+  _launch_schedule_stage(
+    m,
+    d,
+    sensor_stage_adr,
+    bool(m.opt.enableflags & EnableBit.SLEEP),
+    False,
+    wp.empty(0, dtype=bool),
+    d.tree_awake,
+    d.body_awake,
+    sensor_compute,
+    sensor_active,
+  )
+  if stage_has_history:
+    wp.launch(
+      _read_sensor_history_kernel,
+      dim=(d.nworld, m.nsensordata),
+      inputs=[
+        m.nsensor,
+        m.sensor_dim,
+        m.sensor_adr,
+        m.sensor_history,
+        m.sensor_historyadr,
+        m.sensor_delay,
+        d.time,
+        d.history,
+        sensor_compute,
+      ],
+      outputs=[d.sensordata],
+    )
+  return sensor_compute, sensor_active
+
+
+def schedule_slept_sensors(
+  m: Model,
+  d: Data,
+  world_slept: wp.array,
+  tree_awake_next: wp.array,
+  body_awake_next: wp.array,
+  sensor_compute: wp.array,
+  empty_active: wp.array,
+):
+  """Populate pre-allocated sensor_compute for plain vel/acc sensors transitioning to asleep."""
+  world_slept.zero_()
+  sensor_compute.zero_()
+  wp.launch(
+    _mark_slept_trees_kernel,
+    dim=(d.nworld, m.ntree),
+    inputs=[d.tree_asleep, d.tree_awake],
+    outputs=[world_slept, tree_awake_next],
+  )
+  wp.launch(
+    _mark_slept_bodies_kernel,
+    dim=(d.nworld, m.nbody),
+    inputs=[m.body_treeid, d.tree_asleep, d.body_awake],
+    outputs=[body_awake_next],
+  )
+  for stage, stage_adr in ((Stage.VEL, m.sensor_stage_vel_adr), (Stage.ACC, m.sensor_stage_acc_adr)):
+    if m.sensor_plain_stages & (1 << int(stage)):
+      _launch_schedule_stage(
+        m, d, stage_adr, True, True, world_slept, tree_awake_next, body_awake_next, sensor_compute, empty_active
+      )
+
+
+def schedule_delayed_sensors_rk4(m: Model, d: Data) -> Tuple[wp.array2d[bool], wp.array[int]]:
+  """Return compute mask and active flags for due delayed sensors at RK4 stage 0."""
+  sensor_compute = wp.zeros((d.nworld, m.nsensor), dtype=bool)
+  sensor_active = wp.zeros(m.nsensor, dtype=int)
+  wp.launch(
+    _schedule_delayed_sensors_rk4_kernel,
+    dim=(d.nworld, m.nsensor),
+    inputs=[
+      m.sensor_type,
       m.sensor_history,
       m.sensor_historyadr,
       m.sensor_delay,
       m.sensor_interval,
       d.time,
       d.history,
-      sensorid,
     ],
-    outputs=[d.sensordata],
+    outputs=[sensor_compute, sensor_active],
   )
+  return sensor_compute, sensor_active
 
-  # Insert saved fresh sensor values into history buffers
+
+def advance_sensor_history_schedule(
+  m: Model,
+  d: Data,
+  sensordata_delay: Optional[wp.array] = None,
+) -> Tuple[wp.array2d[bool], wp.array[int], wp.array2d[int]]:
+  """Advance due sensor history slots and return delayed mask, active flags, and slot offsets."""
+  need_delay = m.has_sensor_delay and sensordata_delay is None
+  sensor_compute = wp.zeros((d.nworld, m.nsensor), dtype=bool) if need_delay else wp.empty((0, 0), dtype=bool)
+  sensor_active = wp.zeros(m.nsensor, dtype=int) if need_delay else wp.empty(0, dtype=int)
+  slot_adr = wp.empty((d.nworld, m.nsensor), dtype=int) if need_delay else wp.empty((0, 0), dtype=int)
   wp.launch(
-    _insert_sensor_history_stage,
-    dim=(d.nworld, sensorid.shape[0]),
+    _advance_sensor_history_kernel,
+    dim=(d.nworld, m.nsensor),
     inputs=[
+      m.sensor_type,
       m.sensor_dim,
       m.sensor_adr,
       m.sensor_history,
@@ -804,11 +1194,12 @@ def apply_sensor_delay(m: Model, d: Data, sensorid: wp.array[int]):
       m.sensor_delay,
       m.sensor_interval,
       d.time,
-      fresh_sensordata,
-      sensorid,
+      d.sensordata,
+      sensordata_delay if sensordata_delay is not None else wp.empty((0, 0), dtype=float),
     ],
-    outputs=[d.history],
+    outputs=[d.history, sensor_compute, sensor_active, slot_adr],
   )
+  return sensor_compute, sensor_active, slot_adr
 
 
 @wp.kernel

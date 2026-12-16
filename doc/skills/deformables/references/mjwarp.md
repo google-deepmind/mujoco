@@ -94,15 +94,18 @@ skips, default `make_data` flex buffer heuristics, or supported flex features
         keep `Newton`.
 -   **Unsupported on `MJWarp` (`MJX-JAX` supports no flex at all):**
     `dof="quadratic"` (`mechanisms/cantilever.xml`, `quadratic.xml`,
-    `bunny_quadratic.xml`), per-flex `<contact ipc="true"/>` (`flex_ipc`, and
-    deprecated `<flag ipc="enable"/>`) including IPC flex adhesion
-    (`flex_adhesion`, `flex_adhesionside`; `bag.xml`, `bag_hoop.xml`,
-    `knot.xml`, `model/plastic/cable_knot.xml`, `model/plastic/paperclip.xml`,
-    `osfp.xml`, `rj45.xml`, `tape_lift.xml`, `tape_peel.xml`, `usbc.xml`), flex
-    vs. `SDF` (`cloth_sdf.xml`) or `HField` geoms, `rigid="true"` flexes,
-    volumetric interpolated self-collision (shell cages are supported), `sleep`
-    with `discrete` flexes or `<edge equality="true"/>`, and flex contact
-    sensors reading `linvel`/`angvel`.
+    `bunny_quadratic.xml`), per-flex `<contact ipc="true"/>` (`flex_ipc`; used
+    by `bag.xml`, `bag_hoop.xml`, `knot.xml`, `model/plastic/cable_knot.xml`,
+    `model/plastic/paperclip.xml`, `osfp.xml`, `rj45.xml`, `tape_lift.xml`,
+    `tape_peel.xml`, `usbc.xml`), IPC on 1D/3D or interpolated 2D flexes, IPC
+    flex adhesion (`flex_adhesion`, `flex_adhesionside`), and IPC with capstan
+    friction (deprecated `<flag ipc="enable"/>` / `mjENBL_IPC` is supported for
+    non-interpolated `dim="2"` flexes), flex vs. `SDF` (`cloth_sdf.xml`) or
+    `HField` geoms, `rigid="true"` flexes (except `dim="2"` under
+    `integrator="discrete"` or `mjENBL_IPC`), volumetric interpolated
+    self-collision (shell cages are supported), `sleep` with `discrete` flexes
+    or `<edge equality="true"/>`, and flex contact sensors reading
+    `linvel`/`angvel`.
 
 ## 2. Per-Scene 1000-Step Timings (`model/flex/` & `model/plastic/`)
 

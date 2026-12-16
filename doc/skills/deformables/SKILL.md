@@ -583,8 +583,12 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
     scenes (`nefc`, narrowphase, broadphase, `njmax_nnz`, causing `NaN`s);
     `nconmax >= 16384`, `njmax >= 16384`, `njmax_nnz >= 1048576` cleared
     capacity overflows on all 38 (`--measure_alloc` / `d.overflow`).
--   **Not supported:** `ipc` (including per-flex `flex_ipc` and IPC flex
-    adhesion: `flex_adhesion`, `flex_adhesionside` are CPU-only), `dof="quadratic"`, `rigid` flexes,
+-   **Not supported:** per-flex `flex_ipc` (`<contact ipc="true"/>`), IPC on
+    1D/3D or interpolated 2D flexes, IPC flex adhesion (`flex_adhesion`,
+    `flex_adhesionside` are CPU-only), and IPC with capstan friction (the
+    deprecated model-wide `<flag ipc="enable"/>` / `mjENBL_IPC` supports
+    non-interpolated `dim="2"` flexes); `dof="quadratic"`, `rigid` flexes
+    (except `dim="2"` under `integrator="discrete"` or `mjENBL_IPC`),
     volumetric interpolated self-collision (shell cages are supported),
     flex-`SDF`/`HField`, `sleep` with `discrete`/`<edge equality="true"/>`, and
     contact sensor `linvel`/`angvel`.

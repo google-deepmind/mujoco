@@ -39,9 +39,14 @@ MJ_MAX_EPAFACES = 5
 
 TILE_SIZE_JTDAJ_SPARSE = 16
 TILE_SIZE_JTDAJ_DENSE = 16
+TILE_SIZE_CHOLESKY_LARGE = 32
+CHOLESKY_LARGE_DIM = 512
+
 # max Newton Hessian size factored as one tile; past it the blocked path's factor reuse wins on
 # Blackwell (Ada keeps one tile ahead to 64)
 H_ONE_TILE_MAX = 48
+# min Newton Hessian size for sparse-tile reverse block Cholesky
+SPARSE_BLOCK_CHOLESKY_DIM = 96
 
 # max M block size where dense tile-Cholesky beats sparse LDL (wins to ~64, degrades past ~80)
 M_BLOCK_DENSE_MAX = 64
@@ -80,20 +85,29 @@ class BlockDim:
     nxn_broadphase: NXN broadphase block dimension (collision_driver)
     convex_ccd: convex CCD kernel block dimension (collision_convex)
     flex_fps: flex contact FPS block dimension (collision_flex)
+    flex_broadphase_bounds: flex bounding box block dimension (collision_flex)
+    flex_bvh_query: flex BVH query block dimension (collision_flex)
     island_dsu: island discovery DSU block dimension (island)
+    flex_elasticity: flex elasticity block dimension (passive)
     ray: ray block dimension (ray)
     contact_sort: contact sort block dimension (sensor)
     energy_vel_kinetic: energy velocity kinetic block dimension (sensor)
+    kinematics_branch: kinematics branch block dimension (smooth)
+    cacc_branch: cacc branch block dimension (smooth)
+    comvel_branch: comvel branch block dimension (smooth)
     cholesky_factorize: block-dense Cholesky factorize block dimension (smooth)
     cholesky_factorize_solve: block-dense Cholesky factorize+solve block dimension (smooth)
     cholesky_solve: Cholesky solve block dimension (smooth)
     small_cholesky: scalar small-block Cholesky block dimension (smooth)
     factor_LD_sparse_fused: sparse LDL factorization block dimension (smooth)
+    kinematics_lanes: most kinematics lanes of a block that holds several groups (smooth)
     solve_LD_sparse_fused: solve LD sparse fused block dimension (smooth)
+    spatial_geom_tendon: spatial tendon geom wrapping block dimension (smooth)
+    spatial_tendon_wrap: spatial tendon wrap assembly block dimension (smooth)
     update_gradient_cholesky: update gradient Cholesky block dimension (solver)
     update_gradient_cholesky_blocked: update gradient Cholesky blocked block dimension (solver)
     update_gradient_JTDAJ_sparse: update gradient JTDAJ sparse block dimension (solver)
-    update_gradient_JTDAJ_dense: update gradient JTDAJ dense block dimension (solver)
+    update_gradient_JTDAJ_dense: largest update gradient JTDAJ dense block dimension (solver)
     linesearch_iterative: linesearch iterative block dimension (solver)
     update_constraint_qfrc_gradient_sparse_tiled: sparse gradient block dimension (solver)
     update_gradient_grad: update gradient grad block dimension (solver)
@@ -101,10 +115,13 @@ class BlockDim:
     solve_init_search_cg: solve init search CG block dimension (solver)
     contact_jac_tiled: contact Jacobian tiled block dimension (solver)
     noslip_solve: noslip solve block dimension, one thread per world (solver)
+    solve_megakernel: Newton iteration loop per world block dimension (solver)
     warmstart_cost: discrete warmstart cost comparison block dimension (solver)
     contact_jac_sparse: sparse contact Jacobian block dimension (constraint)
     eff_pcg: effective-metric PCG block dimension (derivative)
     discrete_free_gyro: discrete free-body gyroscopic solve block dimension (forward)
+    ipc_merit: IPC merit function reduction block dimension (ipc)
+    ipc_publish: IPC working-set row assignment block dimension (ipc)
     render: render block dimension (render)
   """
 
@@ -115,20 +132,32 @@ class BlockDim:
   convex_ccd: int = 64
   # collision_flex
   flex_fps: int = 256
+  flex_broadphase_bounds: int = 64
+  flex_bvh_query: int = 64
   # island
   island_dsu: int = 32
+  # passive
+  flex_elasticity: int = 32
   # ray
   ray: int = 64
   # sensor
   contact_sort: int = 64
   energy_vel_kinetic: int = 32
+  # smooth -- one thread walks a whole branch and nbranch is small, so small blocks reach more SMs
+  kinematics_branch: int = 32
+  cacc_branch: int = 32
+  comvel_branch: int = 32
   # smooth -- block tile-Cholesky widths
   cholesky_factorize: int = 32
   cholesky_factorize_solve: int = 32
   cholesky_solve: int = 64
   small_cholesky: int = 64
   factor_LD_sparse_fused: int = 64
+  kinematics_lanes: int = 64
   solve_LD_sparse_fused: int = 128
+  # smooth -- spatial tendons
+  spatial_geom_tendon: int = 32
+  spatial_tendon_wrap: int = 32
   # solver
   update_gradient_cholesky: int = 32
   update_gradient_cholesky_blocked: int = 32
@@ -141,12 +170,16 @@ class BlockDim:
   solve_init_search_cg: int = 256
   contact_jac_tiled: int = 32
   noslip_solve: int = 32
+  solve_megakernel: int = 32
   warmstart_cost: int = 256
   # constraint
   contact_jac_sparse: int = 128
   # derivative
   eff_pcg: int = 128
   discrete_free_gyro: int = 128
+  # ipc
+  ipc_merit: int = 64
+  ipc_publish: int = 256
   # render
   render: int = 64
 
@@ -193,12 +226,12 @@ class OverflowType(enum.IntFlag):
     CCD: CCD overflow / flex CCD overflow
     HFIELD: height field collision overflow
     CONTACT_MATCH: contact match sensor overflow
-    NVMAX: nvmax overflow (islands)
+    NVMAX: unused (nvmax is deprecated)
     EPA_HORIZON: EPA horizon buffer overflow
     ITERATIONS: solver iteration limit reached
     LS_ITERATIONS: linesearch iteration limit reached
     TACTILE: tactile sensor collision pair overflow
-    BADQACC: bad number in integrated acceleration (NaN, Inf, or ``|qacc| > MJ_MAXVAL``)
+    BADQACC: bad number in qacc (NaN, Inf, or ``|qacc| > MJ_MAXVAL``)
     ALL: all overflows
   """
 
@@ -210,6 +243,7 @@ class OverflowType(enum.IntFlag):
   CCD = 1 << 4
   HFIELD = 1 << 5
   CONTACT_MATCH = 1 << 6
+  # TODO(team): remove with the deprecated nvmax argument
   NVMAX = 1 << 7
   EPA_HORIZON = 1 << 8
   ITERATIONS = 1 << 9
@@ -262,8 +296,7 @@ class ProjectionType(enum.IntEnum):
 
   PERSPECTIVE = mujoco.mjtProjection.mjPROJ_PERSPECTIVE
   ORTHOGRAPHIC = mujoco.mjtProjection.mjPROJ_ORTHOGRAPHIC
-  # TODO(team): use mujoco.mjtProjection.mjPROJ_FISHEYE once mujoco >= 4.0.2 is required.
-  FISHEYE = 2
+  FISHEYE = mujoco.mjtProjection.mjPROJ_FISHEYE
 
 
 class Stage(enum.IntEnum):
@@ -309,6 +342,16 @@ class DeterminismType(enum.IntFlag):
   CONSTRAINT = 1 << 1
   ATOMICS = 1 << 2
   ALL = CONTACTS | CONSTRAINT | ATOMICS
+
+
+IPC_FLEX_ERRORS = (
+  "",
+  "IPC mode: flex has free vertices under a jointed body; pin them or attach the flex to a static body",
+  "IPC mode: flex is pinned to a body whose chain moves on a joint that is not a slide; "
+  "pin flexes to static bodies or to bodies on slide joints only",
+  "IPC mode: interpolated 2D flexes are not supported",
+  "IPC mode: flex adhesion is not supported",
+)
 
 
 class DisableBit(enum.IntFlag):
@@ -363,12 +406,16 @@ class EnableBit(enum.IntFlag):
     ENERGY: energy computation
     INVDISCRETE: discrete-time inverse dynamics
     SLEEP: sleeping
+    SPECULATIVE: speculative contact detection
+    IPC: IPC flex contact mode of the discrete integrator
     PRIMALNOSLIP: primal NoSlip solver for Newton and CG
   """
 
   ENERGY = mujoco.mjtEnableBit.mjENBL_ENERGY
   INVDISCRETE = mujoco.mjtEnableBit.mjENBL_INVDISCRETE
   SLEEP = mujoco.mjtEnableBit.mjENBL_SLEEP
+  SPECULATIVE = mujoco.mjtEnableBit.mjENBL_SPECULATIVE
+  IPC = mujoco.mjtEnableBit.mjENBL_IPC
   # TODO(team): use mujoco.mjtEnableBit.mjENBL_PRIMALNOSLIP when mujoco>=4.1.1 is required
   PRIMALNOSLIP = 1 << 8
   # unsupported: OVERRIDE, FWDINV, ISLAND, DIAGEXACT
@@ -554,10 +601,9 @@ class FricMix(enum.IntEnum):
     MIN: element-wise minimum
   """
 
-  # TODO(team): use mujoco.mjtFricMix when mujoco>=4.0.2 is required
-  MAX = 0
-  GEOMETRIC = 1
-  MIN = 2
+  MAX = mujoco.mjtFricMix.mjFRICMIX_MAX
+  GEOMETRIC = mujoco.mjtFricMix.mjFRICMIX_GEOMETRIC
+  MIN = mujoco.mjtFricMix.mjFRICMIX_MIN
 
 
 class SolMix(enum.IntEnum):
@@ -568,9 +614,8 @@ class SolMix(enum.IntEnum):
     SERIES: viscoelastic series compliance (soft dominates)
   """
 
-  # TODO(team): use mujoco.mjtSolMix when mujoco>=4.0.2 is required.
-  AVERAGE = 0
-  SERIES = 1
+  AVERAGE = mujoco.mjtSolMix.mjSOLMIX_AVERAGE
+  SERIES = mujoco.mjtSolMix.mjSOLMIX_SERIES
 
 
 class IntegratorType(enum.IntEnum):
@@ -856,7 +901,10 @@ class ObjType(enum.IntEnum):
     FLEX: flex
     SITE: site
     CAMERA: camera
+    LIGHT: light
+    MESH: mesh
     TENDON: tendon
+    ACTUATOR: actuator
   """
 
   UNKNOWN = mujoco.mjtObj.mjOBJ_UNKNOWN
@@ -867,7 +915,10 @@ class ObjType(enum.IntEnum):
   FLEX = mujoco.mjtObj.mjOBJ_FLEX
   SITE = mujoco.mjtObj.mjOBJ_SITE
   CAMERA = mujoco.mjtObj.mjOBJ_CAMERA
+  LIGHT = mujoco.mjtObj.mjOBJ_LIGHT
+  MESH = mujoco.mjtObj.mjOBJ_MESH
   TENDON = mujoco.mjtObj.mjOBJ_TENDON
+  ACTUATOR = mujoco.mjtObj.mjOBJ_ACTUATOR
 
 
 class EqType(enum.IntEnum):
@@ -935,8 +986,7 @@ class WrapType(enum.IntEnum):
   SITE = mujoco.mjtWrap.mjWRAP_SITE
   SPHERE = mujoco.mjtWrap.mjWRAP_SPHERE
   CYLINDER = mujoco.mjtWrap.mjWRAP_CYLINDER
-  # TODO(team): use mujoco.mjtWrap.mjWRAP_SPOOL when mujoco>=4.0.2 is required
-  SPOOL = 6
+  SPOOL = mujoco.mjtWrap.mjWRAP_SPOOL
 
 
 class State(enum.IntEnum):
@@ -1145,8 +1195,9 @@ class Option:
     ccd_iterations: number of iterations in convex collision detection
     disableflags: bit flags for disabling standard features
     enableflags: bit flags for enabling optional features
-    sdf_initpoints: deprecated and ignored (retained for compatibility; SDF pairs cap at MJ_MAXCONPAIR)
-    sdf_iterations: max local polish iterations per SDF contact candidate (capped at 3; 0 skips polish)
+    disableactuator: bit flags for disabling actuators by group
+    sdf_initpoints: deprecated and ignored (retained for compat; SDF pairs cap at MJ_MAXCONPAIR)
+    sdf_iterations: max local polish iterations per SDF candidate (capped at 3; 0 skips polish)
     fricmix: friction mixing rule for contact pairs (FricMix)
     solmix: solver parameter mixing rule for contact pairs (SolMix)
 
@@ -1163,8 +1214,8 @@ class Option:
     run_qacc_smooth: if False (default for DISCRETE, True otherwise), the Newton solver (and
       DISCRETE CG, except CG with 1D bending rods keeps computing qacc_smooth) starts every world
       from qacc_warmstart and the step skips computing qacc_smooth (left stale) and unused
-      factorizations; ignored with non-DISCRETE CG, disabled warmstart, dual noslip, or zero njmax
-      or iterations
+      factorizations; ignored with non-DISCRETE CG, disabled warmstart, dual noslip, IPC, or zero
+      njmax or iterations
     contact_sensor_maxmatch: max number of contacts considered by contact sensor matching criteria
                              contacts matched after this value is exceeded will be ignored
     warn_overflow: overflow warning bitmask (OverflowType)
@@ -1191,6 +1242,7 @@ class Option:
   ccd_iterations: int
   disableflags: int
   enableflags: int
+  disableactuator: int
   sdf_initpoints: int
   sdf_iterations: int
   fricmix: int
@@ -1249,6 +1301,50 @@ class Option:
   @ls_parallel_min_step.setter
   def ls_parallel_min_step(self, value: float):
     raise AttributeError("ls_parallel_min_step was removed in MuJoCo Warp 3.9.1.")
+
+
+@dataclasses.dataclass
+class LaneSet:
+  """Lanes of one kinematics launch.
+
+  A lane is one thread. It computes one joint of a body, or a body without joints, and reads the
+  poses of its ancestors from the other lanes of its group.
+
+  Attributes:
+    lane: (body id, joint id or -1, 1 if the lane starts its body | 2 if it ends it | 4 if its
+      joint is free, id of a parent body whose pose an earlier launch stored or -1); body id -1
+      pads a group
+    ancestorid: lane of the ancestor 2**i lanes up within the group, -1 if none (nround, nlane)
+    group: number of lanes per group
+  """
+
+  lane: wp.array[wp.vec4i]
+  ancestorid: wp.array2d[int]
+  group: int
+
+  def __eq__(self, other) -> bool:
+    if self.__class__ is not other.__class__:
+      return NotImplemented
+    return (
+      self.group == other.group
+      and np.array_equal(np.asarray(self.lane.numpy()), np.asarray(other.lane.numpy()))
+      and np.array_equal(np.asarray(self.ancestorid.numpy()), np.asarray(other.ancestorid.numpy()))
+    )
+
+  def __hash__(self) -> int:
+    lane = np.asarray(self.lane.numpy())
+    ancestorid = np.asarray(self.ancestorid.numpy())
+    return hash(
+      (
+        self.group,
+        lane.dtype.str,
+        lane.shape,
+        lane.tobytes(),
+        ancestorid.dtype.str,
+        ancestorid.shape,
+        ancestorid.tobytes(),
+      )
+    )
 
 
 @dataclasses.dataclass
@@ -1436,7 +1532,7 @@ class Model:
     tree_bodynum: number of bodies in tree (incl. root)      (ntree,)
     tree_dofadr: start address of tree's dofs                (ntree,)
     tree_dofnum: number of dofs in tree                      (ntree,)
-    tree_sleep_policy: tree sleep policy (SleepPolicy)       (ntree,)
+    tree_sleep_policy: tree sleep policy (SleepPolicy)       (*, ntree)
     geom_type: geometric type (GeomType)                     (ngeom,)
     geom_contype: geom contact type                          (ngeom,)
     geom_conaffinity: geom contact affinity                  (ngeom,)
@@ -1686,6 +1782,7 @@ class Model:
     actuator_damping: linear damping coefficient             (*, nactuator)
     actuator_dampingpoly: high-order damping coefficients    (*, nactuator, 2)
     actuator_armature: armature added to target              (*, nactuator)
+    actuator_group: group for visibility and disabling       (nactuator,)
     actuator_forcelimited: is force limited                  (nactuator,)
     actuator_forcerange: range of forces                     (*, nactuator, 2)
     actuator_ctrllimited: is control limited                 (nu,)
@@ -1749,12 +1846,15 @@ class Model:
     efm_BT_off: supernodal update block column offsets (nefmBT,)
     efm_L_M_src: M/qH CSR index for each diagonal block entry in efm_L (nefmL,)
     efm_L_K_src: efm_K CSR index for each entry in efm_L (nefmL,)
+    efm_L_comp_adr: component block boundaries in efm_L (ncomp+1,)
     efm_tree_id: tree index for each eligible uncovered discrete CG block (nefm_tree_blk,)
     efm_tree_off: packed lower-triangle offset for each eligible tree block (nefm_tree_blk,)
     efm_dof2blk: eligible uncovered tree block index per DOF, or -1 (nv,)
     callback: custom physics callbacks
     nbranch: number of branches (leaf-to-root paths)
     nv_pad: number of degrees of freedom + padding
+    island_tree_nv: width of the island solver's dense rows: the largest tree of 17 to 32 DOFs,
+                    padded to 4; 16 if there is none
     nacttrnbody: number of actuators with body transmission
     nsensorcollision: number of unique collisions for
                       geom distance sensors
@@ -1764,6 +1864,7 @@ class Model:
     nmaxcondim: maximum condim across geoms, pairs, and flexes
     nmaxpyramid: maximum number of pyramid directions
     nflexintcell: total interp cells (non-strain) for passive forces
+    max_flex_interp_npc: max nodes per interpolated flex cell
     is_sparse: constraint Jacobian/Hessian layout (sparse vs dense). Does not affect M, whose
       factorization is a per-block decision -- see M_tiles and m_block_layout
     qLD_block_total: packed length of the dense region per world (also the offset of the LDL region)
@@ -1772,16 +1873,22 @@ class Model:
     Minv_block_adr: offset of the dof's tree block in the packed inverse inertia (nv,)
     Minv_block_dofmax: number of dofs of the largest tree
     flg_adhesion: flag indicating if model has passive adhesion
+    flg_gravcomp: whether any body has non-zero gravcomp
     has_fluid: True if wind, density, or viscosity are non-zero at put_model time
     flg_surfacevel: whether model has non-zero surfacevel
     has_sdf_geom: whether the model contains SDF geoms
     has_flex_selfcollide: whether any flex has self-collision enabled
-    has_flex_geom_contact: whether any geom-flex pair can collide
-    has_flex_elem_geom_contact: whether any element-colliding geom-flex pair can collide
-    has_flex_flex_contact: whether any distinct flex-flex pair can collide
+    has_flex_flex_collide: whether at least two flexes have dynamic BVHs
+    has_flex_geom_contact: whether any geom-flex pair can collide at put_model
+    has_flex_elem_geom_contact: whether any element-colliding geom-flex pair can collide at
+      put_model
+    has_flex_flex_contact: whether any distinct flex-flex pair can collide at put_model
+    has_flex_rod_box: whether any 1D flex rod uses a box cross-section
     has_flex_snh: whether any flex uses 3D SNH elasticity
     has_non_simple_flex: whether any flex has non-simple vertex bodies
-    has_flex_edge_stiff_damp: whether any non-rigid flex has edge stiffness or damping
+    has_flex_edge_stiff_damp: whether any non-rigid flex has edge stiffness or damping at put_model
+    has_flex_elasticity: whether any non-interpolated flex has element stiffness at put_model
+    has_flex_2d_bending: whether any non-interpolated 2D flex has bending data at put_model
     has_flex_stiff: whether any flex contributes elastic stiffness
     has_tendon_stiffness: whether any tendon has positive stiffness
     has_tendon_damping: whether any tendon has positive damping
@@ -1795,6 +1902,10 @@ class Model:
     efm_max_chain: maximum kinematic chain length in general efm_K CSR
     flex_interp_assemblable: whether interpolated flex stiffness can be assembled into efm_K
     has_unsupported_flex_interp: whether model has unsupported flex interpolation orders
+    ipc_flex_error: IPC 2D flex topology validation error code (0 if valid)
+    ipc_max_pin_dofs: maximum carrier-chain DOFs on any pinned 2D flex vertex
+    ipc_max_ngv: upper bound on static geom corner features per world for IPC
+    ipc_max_nge: upper bound on static geom edge features per world for IPC
     has_ellipsoid_geom: whether the model contains ellipsoid geoms
     has_cylinder_geom: whether the model contains cylinder geoms
     has_plane_geom: whether the model contains plane geoms
@@ -1809,8 +1920,10 @@ class Model:
     block_dim: block dim options
     body_tree: list of body ids by tree level
     body_subtreenum: number of bodies in subtree, including self (nbody,)
+    body_subtree_treeid: tree id for subtree sleep checks (-1 if mixed/static) (nbody,)
     body_branches: flattened body ids for all branches
     body_branch_start: start index in body_branches for each branch   (nbranch + 1,)
+    kinematics_lanes: lanes of each kinematics launch; empty selects the branch traversal
     mocap_bodyid: id of body for mocap                       (nmocap,)
     body_fluid_ellipsoid: does body use ellipsoid fluid      (nbody,)
     body_is_free: is body root of a free rigid subtree       (nbody,)
@@ -1827,9 +1940,13 @@ class Model:
                   -2 if skipped
                 collision id, else -1
     nxn_pairid_filtered: active subset of nxn_pairid
+    nxn_geom_pair_body: representative body pair per filtered geom pair for sleep culling
+    nxn_treepair_body: representative body pair per sleep tree-pair group
+    nxn_treepair_adr: start offsets into nxn_geom_pair_filtered per tree-pair group
     geom_pair_type_count: count of max number of each
                           potential collision
     geom_plugin_index: geom index in plugin array            (ngeom,)
+    mesh_graphvert: mesh_vert in convex graph order          (nmeshvert, 3)
     eq_connect_adr: eq_* addresses of type `CONNECT`
     eq_wld_adr: eq_* addresses of type `WELD`
     eq_jnt_adr: eq_* addresses of type `JOINT`
@@ -1877,10 +1994,26 @@ class Model:
     sensor_e_kinetic: evaluate energy_vel
     sensor_tendonactfrc_adr: address for tendonactfrc sensor
     sensor_subtree_vel: evaluate subtree_vel
-    sensor_contact_pos_adr: addresses for position contact sensors (nsensor_contact_pos,)
-    sensor_contact_vel_adr: addresses for velocity contact sensors (nsensor_contact_vel,)
-    sensor_contact_acc_adr: addresses for acceleration contact sensors (nsensor_contact_acc,)
+    sensor_contact_pos_adr: addresses for position contact sensors,
+                            mindist and maxforce first (nsensor_contact_pos,)
+    sensor_contact_vel_adr: addresses for velocity contact sensors,
+                            mindist and maxforce first (nsensor_contact_vel,)
+    sensor_contact_acc_adr: addresses for acceleration contact sensors,
+                            mindist and maxforce first (nsensor_contact_acc,)
+    nsensor_contact_sort_pos: number of mindist and maxforce position contact sensors
+    nsensor_contact_sort_vel: number of mindist and maxforce velocity contact sensors
+    nsensor_contact_sort_acc: number of mindist and maxforce acceleration contact sensors
     sensor_rne_postconstraint: evaluate rne_postconstraint
+    has_sensor_history: any sensor allocates a history buffer
+    has_sensor_delay: any non-USER history sensor may have delay > 0
+    has_sensor_collision_interval: any collision sensor may have history with interval > 0
+    sensor_user_stages: bitmask of stages with USER sensors
+    sensor_history_stages: bitmask of stages with sensors that may use history
+    sensor_plain_stages: bitmask of stages with non-USER sensors that may omit history
+    sensor_delayed_stages: bitmask of stages with non-USER sensors that may have delay > 0
+    sensor_plain_types: bitmask of non-USER SensorType values guaranteed plain in all worlds
+    sensor_maybe_plain_types: bitmask of non-USER SensorType values that may omit history
+    sensor_delayed_types: bitmask of non-USER SensorType values that may have delay > 0
     sensor_rangefinder_bodyid: bodyid for rangefinder        (nrangefinder,)
     weld_tactile_id: weld body to tactile weld index         (nbody,)
     taxel_vertadr: tactile sensor vertex address             (nsensortaxel,)
@@ -1898,17 +2031,25 @@ class Model:
     M_tile_colmask: per Newton H tile, bitmask of the tiles above it coupled by M; read by the
                     sparse-tile Newton Cholesky                  (nv_tile, nv_tile_word)
     M_tile_offdiag: per Newton H tile, whether M couples DOFs within it (nv_tile,)
+    M_tile_size: tile size used to pad nv_pad and build M_tile_colmask
+    M_tile_has_efmK: whether efm_K sparsity was folded into M_tile_colmask
     M_tile_full: M and its fill-in cover every tile of the Newton H, so no tile can be skipped
+    h_perm: natural DOF -> permuted Newton H index (identity when has_h_perm is False) (nv,)
+    h_invperm: permuted Newton H index -> natural DOF (identity when has_h_perm is False) (nv,)
+    has_h_perm: whether sparse-tile Newton Cholesky uses a non-identity internal H permutation
     qD_fullm_i: D-structure row indices for RNE derivatives
     qD_fullm_j: D-structure column indices for RNE derivatives
     M_mulm_rowadr: sparse matmul row pointers
     M_mulm_entry: sparse matmul column (low 32 bits) and matrix address (high 32 bits)
     flex_elemflexid: maps each element index directly to its flexid         (nflexelem,)
     flex_bvhflexid: maps each dynamic bvh node to its flexid                (nbvhdynamic,)
+    flex_bvh_leaf: dynamic bvh node indices of leaf nodes                   (nflexbvhleaf,)
     flex_bvh_tree: internal flex bvh node ids by tree depth
     flex_edgeflexid: maps each edge index directly to its flexid            (nflexedge,)
     flex_shellflexid: maps each shell index directly to its flexid          (nflexshelldata,)
     flex_vertflexid: maps each vertex index directly to its flexid          (nflexvert,)
+    flex_plane_id: plane geom ids for flex collision                        (nflexplane,)
+    flex_geom_id: non-plane geom ids eligible by type for flex collision    (nflexgeom,)
     flex_shelladr: maps each flex to its start shell index                  (nflex,)
     flex_simple: whether all vertices of flex are on simple bodies          (nflex,)
     flex_stiff_possible: whether flex contributes elastic stiffness         (nflex,)
@@ -2090,7 +2231,7 @@ class Model:
   tree_bodynum: array("ntree", int)
   tree_dofadr: array("ntree", int)
   tree_dofnum: array("ntree", int)
-  tree_sleep_policy: array("ntree", int)
+  tree_sleep_policy: array("*", "ntree", int)
   geom_type: array("ngeom", int)
   geom_contype: array("ngeom", int)
   geom_conaffinity: array("ngeom", int)
@@ -2340,6 +2481,7 @@ class Model:
   actuator_damping: array("*", "nactuator", float)
   actuator_dampingpoly: array("*", "nactuator", wp.vec2)
   actuator_armature: array("*", "nactuator", float)
+  actuator_group: array("nactuator", int)
   actuator_forcelimited: array("nactuator", bool)
   actuator_forcerange: array("*", "nactuator", wp.vec2)
   actuator_ctrllimited: array("nu", bool)
@@ -2402,12 +2544,14 @@ class Model:
   efm_BT_off: array("nefmBT", int)
   efm_L_M_src: array("nefmL", int)
   efm_L_K_src: array("nefmL", int)
+  efm_L_comp_adr: array("nefm_comp_adr", int)
   efm_tree_id: array("nefm_tree_blk", int)
   efm_tree_off: array("nefm_tree_blk", int)
   efm_dof2blk: array("nv", int)
   callback: Callback
   nbranch: int
   nv_pad: int
+  island_tree_nv: int
   nacttrnbody: int
   nsensorcollision: int
   nsensortaxel: int
@@ -2416,6 +2560,7 @@ class Model:
   nmaxcondim: int
   nmaxpyramid: int
   nflexintcell: int
+  max_flex_interp_npc: int
   is_sparse: bool
   qLD_block_total: int
   qLD_block_adr: array("nv", int)
@@ -2423,16 +2568,21 @@ class Model:
   Minv_block_adr: array("nv", int)
   Minv_block_dofmax: int
   flg_adhesion: bool
+  flg_gravcomp: array(1, int)
   has_fluid: bool
   flg_surfacevel: bool
   has_sdf_geom: bool
   has_flex_selfcollide: bool
+  has_flex_flex_collide: bool
   has_flex_geom_contact: bool
   has_flex_elem_geom_contact: bool
   has_flex_flex_contact: bool
+  has_flex_rod_box: bool
   has_flex_snh: bool
   has_non_simple_flex: bool
   has_flex_edge_stiff_damp: bool
+  has_flex_elasticity: bool
+  has_flex_2d_bending: bool
   has_flex_stiff: bool
   has_tendon_stiffness: bool
   has_tendon_damping: bool
@@ -2446,6 +2596,10 @@ class Model:
   efm_max_chain: int
   flex_interp_assemblable: bool
   has_unsupported_flex_interp: bool
+  ipc_flex_error: int
+  ipc_max_pin_dofs: int
+  ipc_max_ngv: int
+  ipc_max_nge: int
   has_ellipsoid_geom: bool
   has_cylinder_geom: bool
   has_plane_geom: bool
@@ -2460,8 +2614,10 @@ class Model:
   block_dim: BlockDim
   body_tree: tuple[array("nbody", int), ...]
   body_subtreenum: array("nbody", int)
+  body_subtree_treeid: array("nbody", int)
   body_branches: array("nbody_branches", int)
   body_branch_start: array("nbranch_start", int)
+  kinematics_lanes: tuple[LaneSet, ...]
   mocap_bodyid: array("nmocap", int)
   body_fluid_ellipsoid: array("nbody", bool)
   body_is_free: array("nbody", bool)
@@ -2475,8 +2631,12 @@ class Model:
   nxn_geom_pair_filtered: array("nnxn_geom_pair_filtered", wp.vec2i)
   nxn_pairid: array("nnxn_geom_pair", wp.vec2i)
   nxn_pairid_filtered: array("nnxn_geom_pair_filtered", wp.vec2i)
+  nxn_geom_pair_body: array("nnxn_geom_pair_body", wp.vec2i)
+  nxn_treepair_body: array("nnxn_treepair", wp.vec2i)
+  nxn_treepair_adr: array("nnxn_treepair_adr", int)
   geom_pair_type_count: tuple[int, ...]
   geom_plugin_index: array("ngeom", int)
+  mesh_graphvert: array("nmeshvert", wp.vec3)
   eq_connect_adr: array("neq_connect", int)
   eq_wld_adr: array("neq_wld", int)
   eq_jnt_adr: array("neq_jnt", int)
@@ -2521,7 +2681,20 @@ class Model:
   sensor_contact_pos_adr: array("nsensor_contact_pos", int)
   sensor_contact_vel_adr: array("nsensor_contact_vel", int)
   sensor_contact_acc_adr: array("nsensor_contact_acc", int)
+  nsensor_contact_sort_pos: int
+  nsensor_contact_sort_vel: int
+  nsensor_contact_sort_acc: int
   sensor_rne_postconstraint: bool
+  has_sensor_history: bool
+  has_sensor_delay: bool
+  has_sensor_collision_interval: bool
+  sensor_user_stages: int
+  sensor_history_stages: int
+  sensor_plain_stages: int
+  sensor_delayed_stages: int
+  sensor_plain_types: int
+  sensor_maybe_plain_types: int
+  sensor_delayed_types: int
   sensor_rangefinder_bodyid: array("nrangefinder", int)
   weld_tactile_id: array("nbody", int)
   taxel_vertadr: array("nsensortaxel", int)
@@ -2538,7 +2711,12 @@ class Model:
   M_hinit_i: array("nC", int)  # row index of each CSR M entry (for densifying M into the dense Newton H)
   M_tile_colmask: array("nv_tile", "nv_tile_word", wp.uint64)  # per Newton H tile, bitmask of the tiles above it coupled by M
   M_tile_offdiag: array("nv_tile", int)  # per Newton H tile, whether M couples DOFs within it
+  M_tile_size: int  # tile size used to pad nv_pad and build M_tile_colmask
+  M_tile_has_efmK: bool  # whether efm_K sparsity was folded into M_tile_colmask
   M_tile_full: bool  # M and its fill-in cover every tile of the Newton H, so no tile can be skipped
+  h_perm: array("nv", int)  # natural DOF -> permuted Newton H index (identity when has_h_perm is False)
+  h_invperm: array("nv", int)  # permuted Newton H index -> natural DOF (identity when has_h_perm is False)
+  has_h_perm: bool  # whether sparse-tile Newton Cholesky uses a non-identity internal H permutation
   qD_fullm_i: array("nqD_fullm", int)  # D-structure (full square) row indices for RNE derivatives
   qD_fullm_j: array("nqD_fullm", int)  # D-structure (full square) column indices for RNE derivatives
   # Gather-based sparse mul_m indices (thread per DOF, no atomics)
@@ -2546,10 +2724,13 @@ class Model:
   M_mulm_entry: array("nM_mulm", wp.uint64)
   flex_elemflexid: array("nflexelem", int)
   flex_bvhflexid: array("nbvhdynamic", int)
+  flex_bvh_leaf: array("nflexbvhleaf", int)
   flex_bvh_tree: tuple[array("nbvhdynamic", int), ...]
   flex_edgeflexid: array("nflexedge", int)
   flex_shellflexid: array("nflexshelldata", int)
   flex_vertflexid: array("nflexvert", int)
+  flex_plane_id: array("nflexplane", int)
+  flex_geom_id: array("nflexgeom", int)
   flex_shelladr: array("nflex", int)
   flex_simple: array("nflex", bool)
   flex_stiff_possible: array("nflex", bool)
@@ -2603,10 +2784,12 @@ class ContactType(enum.IntFlag):
   Attributes:
     CONSTRAINT: contact for constraint solver
     SENSOR: contact for collision sensor (GEOMDIST, GEOMNORMAL, GEOMFROMTO)
+    SPECULATIVE: speculative contact active even when dist >= includemargin
   """
 
   CONSTRAINT = 1 << 0
   SENSOR = 1 << 1
+  SPECULATIVE = 1 << 2
 
 
 @dataclasses.dataclass
@@ -2662,6 +2845,11 @@ class Contact:
 class Constraint:
   """Constraint data.
 
+  With Data.island_order the rows are grouped by island, not by type, and the rows of an island
+  group with dense rows (Data.island_groups.group_dense) have J_rownnz 0: their entries are the
+  group's block of J, a row of the group's DOFs each. get_data_into restores MuJoCo's rows; the
+  columns of sleeping trees, which are in no group, stay zero in dense rows.
+
   Attributes:
     type: constraint type (ConstraintType)            (nworld, njmax)
     id: id of object of specific type                 (nworld, njmax)
@@ -2710,6 +2898,103 @@ class Constraint:
   island: array("nworld", "njmax", int)
   Ma: array("nworld", "nv", float)
   Jqvel: array("nworld", "njmax", float)
+
+
+@dataclasses.dataclass
+class IslandGroups:
+  """Island groups and their dense rows, shared by make_constraint and the island solve.
+
+  Warp only. The arrays are empty unless the model can take island rows (see island.island_rows);
+  nworld, ntree, nv, njmax and width are the sizes they are allocated for.
+  """
+
+  nworld: int
+  ntree: int
+  nv: int
+  njmax: int
+  width: int
+  ngroup: array("nworld", int)
+  island_group: array("nworld", "*", int)
+  group_idofadr: array("nworld", "*", int)
+  group_nv: array("nworld", "*", int)
+  group_nefc: array("nworld", "*", int)
+  group_iefcadr: array("nworld", "*", int)
+  group_island0: array("nworld", "*", int)
+  group_nisland: array("nworld", "*", int)
+  group_dense: array("nworld", "*", wp.vec4i)
+  group_asleep: array("nworld", "*", bool)
+  dof_group: array("nworld", "*", int)
+  dof_densecol: array("nworld", "*", int)
+  efc_group: array("nworld", "*", int)
+  # per world scratch of _island_world
+  tree_iofs: array("nworld", "*", int)
+  # make_constraint's discovery and island layout (allocated once: in a graph capture,
+  # allocations and frees are nodes)
+  island_parent: array("nworld", "*", int)
+  tree_nrow: array("nworld", "*", int)
+  island_rowadr: array("nworld", "*", int)
+  island_count: array("nworld", "*", int)
+  island_cursor: array("nworld", "*", int)
+  tree_group: array("nworld", "*", int)
+  island_acc: array("nworld", "*", int)
+
+
+@dataclasses.dataclass
+class IslandContext:
+  """Island-ordered solver state of a solve (see island_solver's module docstring)."""
+
+  # layout: tiles per side of the groups this solver solves (0 for sleeping groups), and the
+  # aligned DOF rows a world uses
+  tilebase: array("nworld", "*", int)
+  ntile: array("nworld", "*", int)
+  vbase: array("nworld", "*", int)
+  row2dof: array("nworld", "*", int)
+  dof2row: array("nworld", "*", int)
+  dof_poolrow: array("nworld", "*", int)
+  dof_local: array("nworld", "*", int)
+  # DOFs in tile-aligned island rows (padding is zero)
+  qacc: array("nworld", "*", float)
+  Ma: array("nworld", "*", float)
+  qfrc_smooth: array("nworld", "*", float)
+  frc: array("nworld", "*", float)
+  grad: array("nworld", "*", "*", float)
+  search: array("nworld", "*", "*", float)
+  mv: array("nworld", "*", float)
+  # per constraint row (make_constraint writes rows in island order)
+  row_jaref: array("nworld", "*", float)
+  row_jv: array("nworld", "*", float)
+  # whether a row's curvature is in H (H is updated only where this flips), and the weight of
+  # its J'J term in the megakernel's next H update (D or -D where it flipped, else 0)
+  row_quad: array("nworld", "*", bool)
+  row_w: array("nworld", "*", float)
+  # elliptic cones: per-contact quadratics along the search (see _cone_quad), and a group's list
+  # of the contacts in the cone's middle zone (first rows, relative to the group's)
+  row_cone: array("nworld", "*", wp.vec3)
+  cone_rows: array("nworld", "*", int)
+  # per-island dense blocks: Hessian and its factor
+  H: array("nworld", "*", "*", float)
+  U: array("nworld", "*", "*", float)
+  # per-island solver state
+  scale: array("nworld", "*", float)
+  done: array("nworld", "*", bool)
+  niter: array("nworld", "*", int)
+  alpha: array("nworld", "*", float)
+  improvement: array("nworld", "*", float)
+  search_dot: array("nworld", "*", float)
+  newton_decrement: array("nworld", "*", float)
+  # whether a row of an island flipped at the last evaluation (its H and factor are updated)
+  changed: array("nworld", "*", bool)
+  # a row of the group changed state at the last evaluation (else the search direction is kept, as
+  # the world solver's stable-state fast path)
+  state_changed: array("nworld", "*", bool)
+  # the search direction is unchanged: the group is done or stable (as the world solver's)
+  search_unchanged: array("nworld", "*", bool)
+  grad_scale: array("nworld", "*", float)
+  # compacted lists of (world * ntree + group), see _group_layout
+  group_count: array(4, int)
+  group_list: array(4, "*", int)
+  # all False: the initial J'DJ of every world
+  world_done: array("nworld", bool)
 
 
 @dataclasses.dataclass
@@ -2769,6 +3054,8 @@ class Data:
     flexedge_hessian: off-diagonal 3x3 blocks of stretch Hessian (nworld, nflexedge, 3, 3)
     flexedge_J: edge length Jacobian                            (nworld, nJfe)
     flexedge_length: flex edge lengths                          (nworld, nflexedge)
+    flexvert_lambda: flex contact multiplier                    (nworld, nflexvert)
+    flexvert_conage: flex contact age                           (nworld, nflexvert)
     ten_wrapadr: start address of tendon's path                 (nworld, ntendon)
     ten_wrapnum: number of wrap points in path                  (nworld, ntendon)
     ten_J: tendon Jacobian                                      (nworld, nJten)
@@ -2849,25 +3136,17 @@ class Data:
     map_iefc2efc: island-local EFC -> global EFC                (nworld, njmax)
     dof_islandid: island ID per island-DOF                      (nworld, nv)
     efc_islandid: island ID per island-EFC                      (nworld, njmax)
-    ncdof: number of active (compacted) DOFs per world          (nworld,)
-    dof_cdof: global DOF -> compacted DOF; -1 if inactive       (nworld, nv)
-    cdof_dof: compacted DOF -> global DOF; -1 if unused         (nworld, nvmax_pad)
-    cM: compacted dense inertia                                 (nworld, nvmax_pad, nvmax_pad)
-    cJ: compacted dense constraint Jacobian                     (nworld, njmax_pad, nvmax_pad)
-    cMa: compacted M @ qacc workspace                           (nworld, nvmax_pad)
-    cqfrc_smooth: compacted net unconstrained force             (nworld, nvmax_pad)
-    cqacc_smooth: compacted unconstrained acceleration          (nworld, nvmax_pad)
-    cqacc_warmstart: compacted warmstart acceleration           (nworld, nvmax_pad)
-    cqacc: compacted acceleration (solve output)                (nworld, nvmax_pad)
-    cqfrc_constraint: compacted constraint force                (nworld, nvmax_pad)
+    nxn_awake_tp_count: awake NxN tree-pair count per world     (nworld,)
+    nxn_awake_tp_id: awake NxN tree-pair ids per world          (nworld, nnxn_awake_tp)
+    nxn_awake_tp_prefix: awake NxN geom-pair prefix sums        (nworld, nnxn_awake_tp_prefix)
 
   warp only fields:
+    island_order: efc rows are in island order, as the island solver takes them
+    island_groups: island groups and their dense rows
     nworld: number of worlds
     naconmax: maximum number of contacts (shared across all worlds)
     naccdmax: maximum number of contacts for CCD (all worlds)
     njmax: maximum number of constraints per world
-    nvmax: capacity for compacted active DOFs per world
-    nvmax_pad: nvmax rounded up to the nearest multiple of TILE_SIZE_JTDAJ_DENSE
     njmax_pad: njmax rounded up to the nearest multiple of TILE_SIZE_JTDAJ
     njmax_nnz: number of non-zeros in constraint Jacobian
     nacon: number of detected contacts (across all worlds)      (1,)
@@ -2953,6 +3232,8 @@ class Data:
   flexedge_hessian: array("nworld", "nflexedge", wp.mat33)
   flexedge_J: array("nworld", "nJfe", float)
   flexedge_length: array("nworld", "nflexedge", float)
+  flexvert_lambda: array("nworld", "nflexvert", float)
+  flexvert_conage: array("nworld", "nflexvert", int)
   ten_wrapadr: array("nworld", "ntendon", int)
   ten_wrapnum: array("nworld", "ntendon", int)
   ten_J: array("nworld", "nJten", float)
@@ -3029,25 +3310,17 @@ class Data:
   map_iefc2efc: array("nworld", "njmax", int)
   dof_islandid: array("nworld", "nv", int)
   efc_islandid: array("nworld", "njmax", int)
-  ncdof: array("nworld", int)
-  dof_cdof: array("nworld", "nv", int)
-  cdof_dof: array("nworld", "nvmax_pad", int)
-  cM: array("nworld", "nvmax_pad", "nvmax_pad", float)
-  cJ: array("nworld", "njmax_pad", "nvmax_pad", float)
-  cMa: array("nworld", "nvmax_pad", float)
-  cqfrc_smooth: array("nworld", "nvmax_pad", float)
-  cqacc_smooth: array("nworld", "nvmax_pad", float)
-  cqacc_warmstart: array("nworld", "nvmax_pad", float)
-  cqacc: array("nworld", "nvmax_pad", float)
-  cqfrc_constraint: array("nworld", "nvmax_pad", float)
+  nxn_awake_tp_count: array("nworld", int)
+  nxn_awake_tp_id: array("nworld", "nnxn_awake_tp", int)
+  nxn_awake_tp_prefix: array("nworld", "nnxn_awake_tp_prefix", int)
 
   # warp only fields:
+  island_order: bool
+  island_groups: IslandGroups
   nworld: int
   naconmax: int
   naccdmax: int
   njmax: int
-  nvmax: int
-  nvmax_pad: int
   njmax_pad: int
   njmax_nnz: int
   nacon: array(1, int)
@@ -3088,10 +3361,8 @@ class InverseContext:
   quad_changed_count: wp.array[int]
   state_changed_count: wp.array[int]
   ls_exhausted: wp.array[bool]
-  # the full-coordinate Data, set by solve_compact (None natively)
-  compact_m_full: Optional["Model"] = None
-  compact_d_full: Optional["Data"] = None
   # discrete integrator effective-metric scratch (see SolverContext)
+  efm_con: Optional[tuple] = None
   flex_scratch: Optional[tuple] = None
   tw_diag: Optional[wp.array] = None
 
@@ -3124,13 +3395,11 @@ class SolverContext:
   quad_changed_ids: wp.array2d[int]
   quad_changed_count: wp.array[int]
   inertia_scale: wp.array[float]
-  # the full-coordinate Data, set by solve_compact (None natively)
-  compact_m_full: Optional["Model"] = None
-  compact_d_full: Optional["Data"] = None
   nsolving: Optional[wp.array] = None
   qfrc_smooth_eff: Optional[wp.array] = None
   # discrete integrator effective-metric scratch built before the solver loop, which may run
   # inside wp.capture_while where memory cannot be allocated (None otherwise)
+  efm_con: Optional[tuple] = None
   flex_scratch: Optional[tuple] = None
   solve_ld_scratch: Optional[wp.array] = None
   tw_diag: Optional[wp.array] = None
@@ -3140,10 +3409,15 @@ class SolverContext:
   cone_coef: Optional[wp.array] = None
   cone_weight: Optional[wp.array] = None
   cone_base: Optional[wp.array] = None
+  # sparse elliptic Newton: first rows of the contacts in the cone's middle zone per world, where
+  # ctx.h is the incremental base Hessian without their curvature (None otherwise)
+  cone_ids: Optional[wp.array] = None
   # only allocated when the sparse-tile pattern is detected from the values of H
   h_tile_nz: Optional[wp.array3d[int]] = None
   h_row_mask: Optional[wp.array3d[wp.uint64]] = None
   h_col_mask: Optional[wp.array3d[wp.uint64]] = None
+  h_col_list: Optional[wp.array3d[int]] = None
+  h_col_cnt: Optional[wp.array2d[int]] = None
   # holds whether each diagonal tile has off-diagonal entries until the symbolic factorization
   h_tile_is_diag: Optional[wp.array2d[int]] = None
   h_rhs_work: Optional[wp.array3d[float]] = None
@@ -3235,6 +3509,7 @@ class RenderContext:
     hfield_registry: hfield BVH id to warp mesh mapping
     hfield_bvh_id: hfield BVH ids
     hfield_bounds_size: hfield bounds half-extents
+    hfield_bounds_zcenter: hfield bounds center z in the geom frame
     flex_mesh_registry: per-flex mesh BVH registry (prevents garbage collection)
     flex_rgba: flex rgba
     flex_bvh_id: per-flex BVH ids
@@ -3322,8 +3597,13 @@ class RenderContext:
     splat_bvh_id: Splat BVH id
     splat_group_root: Per-world selected splat BVH root
     splat_count: Number of splats
+    splat_min_transmittance: Remaining transmittance below which Gaussian splat
+      compositing stops
+    splat_depth_transmittance_threshold: Remaining transmittance below which
+      Gaussian splat depth is recorded
     has_reframed_meshes: True iff any mesh BVH uses its authored frame
     any_rgb: True iff any active camera renders RGB
+    any_depth: True iff any active camera renders depth
     any_seg: True iff any active camera renders segmentation
     backend: Ray-casting backend, "warp" or "optix"
     optix: OptiX scene and pipeline when backend is "optix", else None
@@ -3361,6 +3641,7 @@ class RenderContext:
   hfield_registry: dict
   hfield_bvh_id: array("nhfield", wp.uint64)
   hfield_bounds_size: array("nhfield", wp.vec3)
+  hfield_bounds_zcenter: array("nhfield", float)
   flex_mesh_registry: dict
   flex_rgba: array("nflex", wp.vec4)
   flex_bvh_id: array("*", wp.uint64)
@@ -3410,8 +3691,11 @@ class RenderContext:
   splat_bvh_id: wp.uint64
   splat_group_root: array("nworld", int)
   splat_count: int
+  splat_min_transmittance: float
+  splat_depth_transmittance_threshold: float
   has_reframed_meshes: bool = False
   any_rgb: bool = False
+  any_depth: bool = False
   any_seg: bool = False
   geom_ray_types: tuple = ()
   backend: str = "warp"
