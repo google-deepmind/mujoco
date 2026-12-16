@@ -1856,6 +1856,50 @@ TEST_F(MjGjkTest, EllipsoidEllipsoid) {
   EXPECT_NEAR(dist, 0.7542, .0001);
 }
 
+TEST_F(MjGjkTest, EllipsoidEllipsoidShallowOverlap) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option ccd_tolerance="1e-6" ccd_iterations="35"/>
+    <worldbody>
+      <geom type="ellipsoid" size=".010 .008 .006"/>
+      <body>
+        <freejoint/>
+        <geom type="ellipsoid" size=".004 .006 .005"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, testing::NotNull());
+  MjDataPtr data = MakeData(model);
+
+  // Sum the support points along n for tangency, then overlap by 10
+  // micrometers.
+  mjtNum n[3] = {6, 2, 7};
+  mju_normalize3(n);
+  for (int i = 0; i < 2; ++i) {
+    const mjtNum* r = model->geom_size + 3 * i;
+    mjtNum scaled[3] = {r[0] * n[0], r[1] * n[1], r[2] * n[2]};
+    mjtNum length = mju_norm3(scaled);
+    for (int j = 0; j < 3; ++j) {
+      data->qpos[j] += r[j] * r[j] * n[j] / length;
+    }
+  }
+  mju_addToScl3(data->qpos, n, -1e-5);
+  mj_forward(model.get(), data.get());
+
+  ASSERT_EQ(data->ncon, 1);
+  ASSERT_THAT(data->contact[0].geom, ElementsAre(0, 1));
+  EXPECT_NEAR(data->contact[0].dist, -1e-5,
+              MjTol(model->opt.ccd_tolerance, model->opt.ccd_tolerance));
+  EXPECT_GT(mju_dot3(data->contact[0].frame, n), 0.99);
+
+  // Move the ellipsoids apart to leave a gap of 10 micrometers.
+  mju_addToScl3(data->qpos, n, 2e-5);
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->ncon, 0);
+}
+
 TEST_F(MjGjkTest, EllipsoidEllipsoidSlowConvergence) {
   // This example takes gjkIntersect 30 iterations to converge, thus failing to
   // detect collision if opt.ccd_iterations is set to 35. With gjkIntersect
