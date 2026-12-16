@@ -5975,15 +5975,59 @@ static mjNOINLINE mjtNum updateCapstanFriction(int cap_start, int end,
 }
 
 
+// update limit and contact rows in [start, nefc), accumulating optional primal cost into s
+static mjALWAYS_INLINE mjtNum updateContacts(int start, int nefc, const mjtNum* D,
+                                             const mjtNum* jar, const int* type, const int* id,
+                                             const mjContact* contact, int* state, mjtNum* force,
+                                             int flg_cost, mjtNum s) {
+  // fast path when no elliptic contacts exist (contact == NULL)
+  if (!contact) {
+    for (int i=start; i < nefc; i++) {
+      if (jar[i] >= 0) {
+        force[i] = 0;
+        state[i] = mjCNSTRSTATE_SATISFIED;
+      } else {
+        force[i] = -D[i]*jar[i];
+        if (flg_cost) {
+          s += D[i]*jar[i]*jar[i]/2;
+        }
+        state[i] = mjCNSTRSTATE_QUADRATIC;
+      }
+    }
+    return s;
+  }
+
+  // general path with elliptic cones
+  int i = start;
+  while (i < nefc && type[i] != mjCNSTR_CONTACT_ELLIPTIC) {
+    if (jar[i] >= 0) {
+      force[i] = 0;
+      state[i] = mjCNSTRSTATE_SATISFIED;
+    } else {
+      force[i] = -D[i]*jar[i];
+      if (flg_cost) {
+        s += D[i]*jar[i]*jar[i]/2;
+      }
+      state[i] = mjCNSTRSTATE_QUADRATIC;
+    }
+    i++;
+  }
+
+  // contacts with elliptic cones (outlined to keep this function small)
+  if (i < nefc) {
+    s = updateEllipticContacts(i, nefc, D, jar, type, id, contact, state, force, flg_cost, s);
+  }
+  return s;
+}
+
+
 // compute efc_state, efc_force
 //  optional: cost(qacc) = s_hat(jar)
 void mj_constraintUpdate_impl(int ne, int nf, int nefc,
                               const mjtNum* D, const mjtNum* R, const mjtNum* floss,
                               const mjtNum* jar, const int* type, const int* id,
-                              const mjContact* contact, const int* cap_tendonid,
-                              const mjtNum* cap_beta, const mjtNum* cap_weight,
-                              const mjtNum* ten_tref,
-                              int* state, mjtNum* force, mjtNum cost[1]) {
+                              const mjContact* contact, int* state, mjtNum* force,
+                              mjtNum cost[1]) {
   mjtNum s = 0;
 
   // no constraints: clear cost, return
@@ -6004,14 +6048,7 @@ void mj_constraintUpdate_impl(int ne, int nf, int nefc,
   }
 
   // ==== friction
-  int end_f = ne + nf;
-  int end_scalar = end_f;
-  if (cap_tendonid) {
-    while (end_scalar > ne && type[end_scalar-1] == mjCNSTR_FRICTION_CAPSTAN) {
-      end_scalar--;
-    }
-  }
-  for (int i=ne; i < end_scalar; i++) {
+  for (int i=ne; i < ne + nf; i++) {
     // linear negative
     if (jar[i] <= -R[i]*floss[i]) {
       if (cost) {
@@ -6041,53 +6078,46 @@ void mj_constraintUpdate_impl(int ne, int nf, int nefc,
       state[i] = mjCNSTRSTATE_QUADRATIC;
     }
   }
-  if (end_scalar < end_f) {
-    s = updateCapstanFriction(end_scalar, end_f, R, jar, type, id, cap_tendonid, cap_beta,
-                              cap_weight, ten_tref, state, force, cost != NULL, s);
-  }
 
-  // ==== contact: fast path when no elliptic contacts exist (contact == NULL)
-  if (!contact) {
-    for (int i=ne + nf; i < nefc; i++) {
-      if (jar[i] >= 0) {
-        force[i] = 0;
-        state[i] = mjCNSTRSTATE_SATISFIED;
-      } else {
-        force[i] = -D[i]*jar[i];
-        if (cost) {
-          s += D[i]*jar[i]*jar[i]/2;
-        }
-        state[i] = mjCNSTRSTATE_QUADRATIC;
-      }
+  // ==== contact
+  s = updateContacts(ne + nf, nefc, D, jar, type, id, contact, state, force, cost != NULL, s);
+
+  // assign cost
+  if (cost) {
+    *cost = s;
+  }
+}
+
+
+// compute efc_state, efc_force when trailing capstan friction rows may be present
+void mj_constraintUpdateCapstan(int ne, int nf, int nefc,
+                                const mjtNum* D, const mjtNum* R, const mjtNum* floss,
+                                const mjtNum* jar, const int* type, const int* id,
+                                const mjContact* contact, const int* cap_tendonid,
+                                const mjtNum* cap_beta, const mjtNum* cap_weight,
+                                const mjtNum* ten_tref, int* state, mjtNum* force,
+                                mjtNum cost[1]) {
+  int end_f = ne + nf;
+  int end_scalar = end_f;
+  if (cap_tendonid) {
+    while (end_scalar > ne && type[end_scalar-1] == mjCNSTR_FRICTION_CAPSTAN) {
+      end_scalar--;
     }
-    if (cost) {
-      *cost = s;
-    }
+  }
+  if (end_scalar == end_f) {
+    mj_constraintUpdate_impl(ne, nf, nefc, D, R, floss, jar, type, id, contact,
+                             state, force, cost);
     return;
   }
 
-  // update contact constraints (general path with elliptic cones)
-  int i = ne + nf;
-  while (i < nefc && type[i] != mjCNSTR_CONTACT_ELLIPTIC) {
-    if (jar[i] >= 0) {
-      force[i] = 0;
-      state[i] = mjCNSTRSTATE_SATISFIED;
-    } else {
-      force[i] = -D[i]*jar[i];
-      if (cost) {
-        s += D[i]*jar[i]*jar[i]/2;
-      }
-      state[i] = mjCNSTRSTATE_QUADRATIC;
-    }
-    i++;
+  mjtNum s = 0;
+  mj_constraintUpdate_impl(ne, end_scalar - ne, end_scalar, D, R, floss, jar, type, id,
+                           NULL, state, force, cost ? &s : NULL);
+  s = updateCapstanFriction(end_scalar, end_f, R, jar, type, id, cap_tendonid, cap_beta,
+                            cap_weight, ten_tref, state, force, cost != NULL, s);
+  if (end_f < nefc) {
+    s = updateContacts(end_f, nefc, D, jar, type, id, contact, state, force, cost != NULL, s);
   }
-
-  // contacts with elliptic cones (outlined to keep this function small)
-  if (i < nefc) {
-    s = updateEllipticContacts(i, nefc, D, jar, type, id, contact, state, force, cost != NULL, s);
-  }
-
-  // assign cost
   if (cost) {
     *cost = s;
   }
@@ -6097,9 +6127,15 @@ void mj_constraintUpdate_impl(int ne, int nf, int nefc,
 // compute efc_state, efc_force, qfrc_constraint
 // optional: cost(qacc) = s_hat(jar) where jar = Jac*qacc-aref
 void mj_constraintUpdate(const mjModel* m, mjData* d, const mjtNum* jar, mjtNum cost[1]) {
-  mj_constraintUpdate_impl(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
-                           jar, d->efc_type, d->efc_id, d->contact,
-                           m->ncap ? m->cap_tendonid : NULL, d->cap_beta, d->cap_weight,
-                           d->ten_tref, d->efc_state, d->efc_force, cost);
+  if (m->ncap) {
+    mj_constraintUpdateCapstan(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
+                               jar, d->efc_type, d->efc_id, d->contact, m->cap_tendonid,
+                               d->cap_beta, d->cap_weight, d->ten_tref, d->efc_state,
+                               d->efc_force, cost);
+  } else {
+    mj_constraintUpdate_impl(d->ne, d->nf, d->nefc, d->efc_D, d->efc_R, d->efc_frictionloss,
+                             jar, d->efc_type, d->efc_id, d->contact, d->efc_state,
+                             d->efc_force, cost);
+  }
   mj_mulJacTVec(m, d, d->qfrc_constraint, d->efc_force);
 }
