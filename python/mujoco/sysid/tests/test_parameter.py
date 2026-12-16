@@ -226,8 +226,6 @@ def test_move_off_bounds_dict_skips_frozen_and_returns_self():
         (1.0, -np.inf, np.inf),
         (1.0, 0.0, np.inf),
         (1.0, -np.inf, 10.0),
-        (0.0, 0.0, np.inf),
-        (10.0, -np.inf, 10.0),
     ],
 )
 def test_move_off_bound_preserves_unbounded_components(nominal, lower, upper):
@@ -241,17 +239,46 @@ def test_move_off_bound_preserves_unbounded_components(nominal, lower, upper):
   np.testing.assert_array_equal(param.max_value, [upper])
 
 
+@pytest.mark.parametrize(
+    "nominal,lower,upper,fraction,expected",
+    [
+        (0.0, 0.0, np.inf, 0.05, 0.05),
+        (1e-6, 0.0, np.inf, 0.05, 0.05),
+        (10.0, 10.0, np.inf, 0.05, 10.5),
+        (-10.0, -10.0, np.inf, 0.05, -9.5),
+        (0.0, -np.inf, 0.0, 0.05, -0.05),
+        (10.0, -np.inf, 10.0, 0.05, 9.5),
+        (10.0 - 1e-4, -np.inf, 10.0, 0.05, 9.5),
+        (0.0, 0.0, np.inf, 0.1, 0.1),
+    ],
+)
+def test_move_off_bound_nudges_one_sided_bounds(
+    nominal, lower, upper, fraction, expected
+):
+  """Values on a one-sided finite bound shift inward using max(|bound|, 1)."""
+  param = parameter.Parameter("value", nominal, lower, upper)
+
+  with np.errstate(invalid="raise", over="raise"):
+    param.move_off_bound(fraction=fraction)
+
+  np.testing.assert_allclose(param.value, [expected])
+  np.testing.assert_array_equal(param.min_value, [lower])
+  np.testing.assert_array_equal(param.max_value, [upper])
+
+
 @pytest.mark.parametrize("dtype", [np.int64, np.float32, np.float64])
 def test_move_off_bound_handles_mixed_matrix_bounds(dtype):
-  nominal = np.array([[0, 10, 1], [1, 1, 3]], dtype=dtype)
-  lower = np.array([[0, 0, -np.inf], [0, -np.inf, 3]])
-  upper = np.array([[10, 10, np.inf], [np.inf, 10, 3]])
+  nominal = np.array([[0, 10, 1], [0, 10, 3], [1, 1, 3]], dtype=dtype)
+  lower = np.array([[0, 0, -np.inf], [0, -np.inf, 3], [0, -np.inf, 3]])
+  upper = np.array([[10, 10, np.inf], [np.inf, 10, 3], [np.inf, 10, 3]])
   param = parameter.Parameter("values", nominal, lower, upper)
 
   with np.errstate(invalid="raise", over="raise"):
     param.move_off_bound()
 
-  np.testing.assert_array_equal(param.value, [[0.5, 9.5, 1], [1, 1, 3]])
+  np.testing.assert_allclose(
+      param.value, [[0.5, 9.5, 1.0], [0.05, 9.5, 3.0], [1.0, 1.0, 3.0]]
+  )
   np.testing.assert_array_equal(param.nominal, nominal)
   np.testing.assert_array_equal(param.min_value, lower)
   np.testing.assert_array_equal(param.max_value, upper)
