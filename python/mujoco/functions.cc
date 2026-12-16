@@ -386,7 +386,7 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
       pymodule,
       [](const raw::MjModel* m, const raw::MjData* d,
          Eigen::Ref<EigenVectorX> state, unsigned int sig) {
-        if (state.size() != mj_stateSize(m, sig)) {
+        if (state.size() != InterceptMjErrors(::mj_stateSize)(m, sig)) {
           throw py::type_error("state size should equal mj_stateSize(m, sig)");
         }
         return InterceptMjErrors(::mj_getState)(m, d, state.data(), sig);
@@ -396,10 +396,10 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
     [](const raw::MjModel* m,
        Eigen::Ref<const EigenVectorX> src, unsigned int srcsig,
        Eigen::Ref<EigenVectorX> dst, unsigned int dstsig) {
-        if (src.size() != mj_stateSize(m, srcsig)) {
+        if (src.size() != InterceptMjErrors(::mj_stateSize)(m, srcsig)) {
           throw py::type_error("src size should equal mj_stateSize(m, srcsig)");
         }
-        if (dst.size() != mj_stateSize(m, dstsig)) {
+        if (dst.size() != InterceptMjErrors(::mj_stateSize)(m, dstsig)) {
           throw py::type_error("dst size should equal mj_stateSize(m, dstsig)");
         }
         return InterceptMjErrors(::mj_extractState)(m, src.data(), srcsig,
@@ -409,7 +409,7 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
       pymodule,
       [](const raw::MjModel* m, raw::MjData* d,
          Eigen::Ref<const EigenVectorX> state, unsigned int sig) {
-        if (state.size() != mj_stateSize(m, sig)) {
+        if (state.size() != InterceptMjErrors(::mj_stateSize)(m, sig)) {
           throw py::type_error("state size should equal mj_stateSize(m, sig)");
         }
         return InterceptMjErrors(::mj_setState)(m, d, state.data(), sig);
@@ -850,11 +850,12 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
              mjtBool flg_static, int bodyexclude,
              std::optional<Eigen::Ref<Eigen::Vector<int, 1>>> geomid,
              std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
-            return mj_ray(m, d, &(*pnt)[0], &(*vec)[0],
-                          geomgroup.has_value() ? geomgroup->data() : nullptr,
-                          flg_static, bodyexclude,
-                          geomid.has_value() ? geomid->data() : nullptr,
-                          normal.has_value() ? normal->data() : nullptr);
+            return InterceptMjErrors(::mj_ray)(
+                m, d, &(*pnt)[0], &(*vec)[0],
+                geomgroup.has_value() ? geomgroup->data() : nullptr,
+                flg_static, bodyexclude,
+                geomid.has_value() ? geomid->data() : nullptr,
+                normal.has_value() ? normal->data() : nullptr);
           }),
       py::arg("m"), py::arg("d"), py::arg("pnt"), py::arg("vec"),
       py::arg("geomgroup"), py::arg("flg_static"), py::arg("bodyexclude"),
@@ -867,8 +868,9 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
           [](const raw::MjModel* m, const raw::MjData* d, int geomid,
              const mjtNum(*pnt)[3], const mjtNum(*vec)[3],
              std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
-            return mj_rayHfield(m, d, geomid, &(*pnt)[0], &(*vec)[0],
-                                normal.has_value() ? normal->data() : nullptr);
+            return InterceptMjErrors(::mj_rayHfield)(
+                m, d, geomid, &(*pnt)[0], &(*vec)[0],
+                normal.has_value() ? normal->data() : nullptr);
           }),
       py::arg("m"), py::arg("d"), py::arg("geomid"), py::arg("pnt"),
       py::arg("vec"), py::arg("normal") = std::nullopt,
@@ -880,8 +882,9 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
           [](const raw::MjModel* m, const raw::MjData* d, int geomid,
              const mjtNum(*pnt)[3], const mjtNum(*vec)[3],
              std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
-            return mj_rayMesh(m, d, geomid, &(*pnt)[0], &(*vec)[0],
-                              normal.has_value() ? normal->data() : nullptr);
+            return InterceptMjErrors(::mj_rayMesh)(
+                m, d, geomid, &(*pnt)[0], &(*vec)[0],
+                normal.has_value() ? normal->data() : nullptr);
           }),
       py::arg("m"), py::arg("d"), py::arg("geomid"), py::arg("pnt"),
       py::arg("vec"), py::arg("normal") = std::nullopt,
@@ -894,9 +897,9 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
              const mjtNum(*size)[3], const mjtNum(*pnt)[3],
              const mjtNum(*vec)[3], int geomtype,
              std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
-            return mju_rayGeom(&(*pos)[0], &(*mat)[0], &(*size)[0], &(*pnt)[0],
-                               &(*vec)[0], geomtype,
-                               normal.has_value() ? normal->data() : nullptr);
+            return InterceptMjErrors(::mju_rayGeom)(
+                &(*pos)[0], &(*mat)[0], &(*size)[0], &(*pnt)[0], &(*vec)[0],
+                geomtype, normal.has_value() ? normal->data() : nullptr);
           }),
       py::arg("pos"), py::arg("mat"), py::arg("size"), py::arg("pnt"),
       py::arg("vec"), py::arg("geomtype"), py::arg("normal") = std::nullopt,
@@ -911,10 +914,11 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
              const mjtNum(*vec)[3],
              std::optional<Eigen::Ref<Eigen::Vector<int, 1>>> vertid,
              std::optional<Eigen::Ref<Eigen::Vector<mjtNum, 3>>> normal) {
-            return mj_rayFlex(m, d, flex_layer, flg_vert, flg_edge, flg_face,
-                              flg_skin, flexid, &(*pnt)[0], &(*vec)[0],
-                              vertid.has_value() ? vertid->data() : nullptr,
-                              normal.has_value() ? normal->data() : nullptr);
+            return InterceptMjErrors(::mj_rayFlex)(
+                m, d, flex_layer, flg_vert, flg_edge, flg_face, flg_skin,
+                flexid, &(*pnt)[0], &(*vec)[0],
+                vertid.has_value() ? vertid->data() : nullptr,
+                normal.has_value() ? normal->data() : nullptr);
           }),
       py::arg("m"), py::arg("d"), py::arg("flex_layer"), py::arg("flg_vert"),
       py::arg("flg_edge"), py::arg("flg_face"), py::arg("flg_skin"),
@@ -1001,7 +1005,8 @@ PYBIND11_MODULE(_functions, pymodule, pybind11::mod_gil_not_used()) {
          const std::optional<raw::MjvPerturb*> pert, raw::MjvCamera* cam,
          int catmask, raw::MjvScene* scn) {
         const raw::MjvPerturb* pert_ptr = pert.has_value() ? *pert : nullptr;
-        return mjv_updateScene(m, d, opt, pert_ptr, cam, catmask, scn);
+        return InterceptMjErrors(::mjv_updateScene)(m, d, opt, pert_ptr, cam,
+                                                    catmask, scn);
       });
   Def<traits::mjv_addGeoms>(pymodule);
   Def<traits::mjv_makeLights>(pymodule);
