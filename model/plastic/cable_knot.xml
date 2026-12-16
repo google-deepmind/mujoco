@@ -16,9 +16,7 @@
 <!-- Load keyframe "start" to begin in the loose slipped-overhand knot configuration. -->
 <mujoco model="Cable knot workbench">
   <compiler autolimits="true"/>
-  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" gravity="0 0 -9.81">
-    <flag ipc="enable"/>
-  </option>
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" gravity="0 0 -9.81"/>
 
   <visual>
     <global elevation="-42" azimuth="90"/>
@@ -44,6 +42,9 @@
   </asset>
 
   <default>
+    <flex>
+      <contact ipc="true"/>
+    </flex>
     <default class="rail">
       <geom material="rail_mat" contype="0" conaffinity="0"/>
     </default>

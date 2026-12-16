@@ -2614,6 +2614,12 @@ struct MjsFlex {
   void set_adhesionside(int value) {
     ptr_->adhesionside = value;
   }
+  mjtBool ipc() const {
+    return ptr_->ipc;
+  }
+  void set_ipc(mjtBool value) {
+    ptr_->ipc = value;
+  }
   int dim() const {
     return ptr_->dim;
   }
@@ -5094,6 +5100,9 @@ struct MjModel {
   }
   emscripten::val flex_adhesionside() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_adhesionside));
+  }
+  emscripten::val flex_ipc() const {
+    return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, reinterpret_cast<uint8_t*>(ptr_->flex_ipc)));
   }
   emscripten::val flex_dim() const {
     return emscripten::val(emscripten::typed_memory_view(ptr_->nflex, ptr_->flex_dim));

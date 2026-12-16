@@ -136,6 +136,7 @@ cc_library(
         "_GNU_SOURCE",
     ],
     deps = [
+        ":engine_core_util",
         ":engine_forward",
         ":engine_inverse",
         ":engine_memory",

@@ -2754,6 +2754,163 @@ class SpecsTest(absltest.TestCase):
     with self.assertRaisesRegex(ValueError, "both 'file' and 'mesh'"):
       body.make_flex(name='both', mesh='test_mesh', file='test_mesh.obj')
 
+  def test_flex_defaults(self):
+    spec = mujoco.MjSpec()
+    spec.option.integrator = mujoco.mjtIntegrator.mjINT_DISCRETE
+    main = spec.default
+    main.flex.ipc = 1
+    main.flex.radius = 0.008
+    main.flex.friction = [0.7, 0.005, 0.0001]
+    main.flex.flatskin = 1
+    main.flex.elastic2d = 3
+    main.flex.young = 5e3
+    main.flex.thickness = 0.002
+
+    efc = spec.add_default('efc_flex', main)
+    efc.flex.ipc = 0
+    efc.flex.radius = 0.012
+    efc.flex.flatskin = 0
+    efc.joint.armature = 0.25
+
+    ipc_other = spec.add_default('ipc_other', main)
+    ipc_other.joint.armature = 99.0
+
+    # Bodies for raw add_flex triangles.
+    def add_tri_bodies(prefix, x_off):
+      names = []
+      for i, (dx, dy) in enumerate([(0, 0), (0.05, 0), (0, 0.05)]):
+        b = spec.worldbody.add_body(
+            name=f'{prefix}_{i}',
+            pos=[x_off + dx, dy, 0.1],
+            ipos=[0, 0, 0],
+            mass=0.01,
+            inertia=[1e-5, 1e-5, 1e-5],
+            explicitinertial=True,
+        )
+        b.add_joint(type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, 1])
+        names.append(b.name)
+      return names
+
+    b_main = add_tri_bodies('vm', 0.0)
+    b_pos = add_tri_bodies('vp', 0.2)
+    b_kw = add_tri_bodies('vk', 0.4)
+
+    # spec.add_flex inherits main, positional default, and kwarg default.
+    fl_main = spec.add_flex(name='fl_main', vertbody=b_main, elem=[0, 1, 2])
+    self.assertEqual(fl_main.classname.name, 'main')
+    self.assertEqual(fl_main.ipc, 1)
+    self.assertAlmostEqual(fl_main.radius, 0.008)
+    self.assertEqual(fl_main.flatskin, 1)
+
+    fl_pos = spec.add_flex(efc, name='fl_pos', vertbody=b_pos, elem=[0, 1, 2])
+    self.assertEqual(fl_pos.classname.name, 'efc_flex')
+    self.assertEqual(fl_pos.ipc, 0)
+    self.assertAlmostEqual(fl_pos.radius, 0.012)
+    self.assertAlmostEqual(fl_pos.friction[0], 0.7)
+    self.assertEqual(fl_pos.flatskin, 0)
+
+    fl_kw = spec.add_flex(
+        default=efc,
+        name='fl_kw',
+        vertbody=b_kw,
+        elem=[0, 1, 2],
+        radius=0.02,
+    )
+    self.assertEqual(fl_kw.classname.name, 'efc_flex')
+    self.assertEqual(fl_kw.ipc, 0)
+    self.assertAlmostEqual(fl_kw.radius, 0.02)
+
+    # body.make_flex inherits main, body's default, and explicit default=.
+    fc_main = spec.worldbody.make_flex(
+        name='fc_main',
+        type='grid',
+        dim=2,
+        count=[2, 2, 1],
+        spacing=[0.05, 0.05, 0.05],
+        pos=[0.0, 0.3, 0.1],
+        mass=0.1,
+    )
+    self.assertEqual(fc_main.classname.name, 'main')
+    self.assertEqual(fc_main.ipc, 1)
+    self.assertAlmostEqual(fc_main.radius, 0.008)
+    self.assertEqual(fc_main.flatskin, 1)
+    self.assertEqual(fc_main.elastic2d, 3)
+
+    holder = spec.worldbody.add_body(
+        name='holder', default=efc, pos=[0.2, 0.3, 0.1]
+    )
+    fc_body = holder.make_flex(
+        name='fc_body',
+        type='grid',
+        dim=2,
+        count=[2, 2, 1],
+        spacing=[0.05, 0.05, 0.05],
+        mass=0.1,
+    )
+    self.assertEqual(fc_body.classname.name, 'efc_flex')
+    self.assertEqual(fc_body.ipc, 0)
+    self.assertAlmostEqual(fc_body.radius, 0.012)
+    self.assertEqual(fc_body.flatskin, 0)
+
+    # Explicit default= on make_flex overrides flex properties without mutating
+    # body.classname or leaking default_'s joint defaults onto child bodies.
+    fc_explicit = holder.make_flex(
+        name='fc_explicit',
+        type='grid',
+        dim=2,
+        count=[2, 2, 1],
+        spacing=[0.05, 0.05, 0.05],
+        pos=[0.2, 0.0, 0.0],
+        radius=0.003,
+        flatskin=0,
+        mass=0.1,
+        default=ipc_other,
+    )
+    self.assertEqual(holder.classname.name, 'efc_flex')
+    self.assertEqual(fc_explicit.classname.name, 'ipc_other')
+    self.assertEqual(fc_explicit.ipc, 1)
+    self.assertAlmostEqual(fc_explicit.radius, 0.003)
+    self.assertEqual(fc_explicit.flatskin, 0)
+    child_body = spec.body('fc_explicit_0')
+    self.assertEqual(child_body.classname.name, 'efc_flex')
+    self.assertAlmostEqual(child_body.joints[0].armature, 0.25)
+
+    # Cross-spec default is rejected.
+    other = mujoco.MjSpec()
+    other_def = other.add_default('other', other.default)
+    with self.assertRaisesRegex(ValueError, 'does not belong to this spec'):
+      spec.add_flex(default=other_def)
+    with self.assertRaisesRegex(ValueError, 'does not belong to this spec'):
+      holder.make_flex(name='bad_def', default=other_def)
+    with self.assertRaisesRegex(ValueError, 'does not belong to this spec'):
+      fl_main.classname = other_def
+
+    # classname setter updates class for XML output and round-trips cleanly.
+    fl_main.classname = efc
+    self.assertEqual(fl_main.classname.name, 'efc_flex')
+    fl_main.classname = main
+
+    model = spec.compile()
+    flex_id = lambda name: mujoco.mj_name2id(
+        model, mujoco.mjtObj.mjOBJ_FLEX, name
+    )
+    self.assertEqual(model.flex_ipc[flex_id('fl_main')], 1)
+    self.assertEqual(model.flex_ipc[flex_id('fl_pos')], 0)
+    self.assertEqual(model.flex_ipc[flex_id('fc_main')], 1)
+    self.assertEqual(model.flex_ipc[flex_id('fc_body')], 0)
+    self.assertEqual(model.flex_ipc[flex_id('fc_explicit')], 1)
+
+    xml = spec.to_xml()
+    self.assertIn('<default class="efc_flex">', xml)
+    self.assertIn('name="fl_pos" class="efc_flex"', xml)
+    self.assertIn('name="fc_body" class="efc_flex"', xml)
+    spec2 = mujoco.MjSpec.from_string(xml)
+    self.assertEqual(spec2.flex('fl_pos').classname.name, 'efc_flex')
+    self.assertEqual(spec2.flex('fc_body').classname.name, 'efc_flex')
+    model2 = spec2.compile()
+    np.testing.assert_array_equal(model2.flex_ipc, model.flex_ipc)
+    np.testing.assert_allclose(model2.flex_radius, model.flex_radius)
+
   def test_authored_struct(self):
     spec = mujoco.MjSpec()
     # authored struct should be accessible with correct fields

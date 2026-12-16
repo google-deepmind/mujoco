@@ -291,6 +291,7 @@
     X   ( double,         gap,           1      ) \
     X   ( double,         adhesion,      1      ) \
     X   ( int,            adhesionside,  1      ) \
+    X   ( mjtBool,        ipc,           1      ) \
     X   ( int,            dim,           1      ) \
     X   ( double,         radius,        1      ) \
     XVEC( double,         size,          3      ) \

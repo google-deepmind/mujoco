@@ -1010,6 +1010,9 @@ void ExpectSetConstGroupsMatchAllGroups(const mjModel* m,
                                         const std::string& path) {
   constexpr int nsim = 2;
   int persistent = (m->opt.enableflags & (mjENBL_SLEEP | mjENBL_IPC)) != 0;
+  for (int f = 0; !persistent && f < m->nflex; f++) {
+    if (m->flex_ipc[f]) persistent = 1;
+  }
   MjModelPtr got(mj_copyModel(nullptr, m));
   MjModelPtr want(mj_copyModel(nullptr, m));
   char error[1000] = "";
@@ -2143,14 +2146,12 @@ TEST_F(BatchTest, CallerModelsChecks) {
 TEST_F(BatchTest, IpcNeedsPersistent) {
   static constexpr char xml[] = R"(
   <mujoco>
-    <option integrator="discrete">
-      <flag ipc="enable"/>
-    </option>
+    <option integrator="discrete"/>
     <worldbody>
-      <body>
-        <freejoint/>
-        <geom size=".1"/>
-      </body>
+      <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+                spacing="0.05 0.05 0.05" radius="0.005" mass="0.1">
+        <contact ipc="true" selfcollide="none"/>
+      </flexcomp>
     </worldbody>
   </mujoco>
   )";
@@ -2163,10 +2164,20 @@ TEST_F(BatchTest, IpcNeedsPersistent) {
   ASSERT_THAT(persistent.b, NotNull()) << error;
   EXPECT_EQ(mjb_step(persistent.b, nullptr, 0, 3, mjSTAGE_NONE), 0);
 
-  // enabled for one simulation through an expanded flag, it is rejected there
-  std::string off(xml);
-  off.replace(off.find("<flag ipc=\"enable\"/>"), 20, "");
-  MjModelPtr model_off = LoadModelFromString(off.c_str());
+  // enabled for one simulation through an expanded deprecated flag, it is
+  // rejected there
+  static constexpr char xml_off[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr model_off = LoadModelFromString(xml_off);
   ASSERT_THAT(model_off, NotNull());
   BatchPtr shared(MakeBatch(model_off.get(), 2, 1, 0));
   auto* enableflags = static_cast<int*>(

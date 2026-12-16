@@ -22,9 +22,7 @@
 <mujoco model="OSFP-800G">
   <include file="scene.xml"/>
 
-  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" gravity="0 0 0">
-    <flag ipc="enable"/>
-  </option>
+  <option timestep="0.002" integrator="discrete" solver="Newton" iterations="100" gravity="0 0 0"/>
 
   <size memory="64M"/>
 
@@ -50,6 +48,9 @@
   </asset>
 
   <default>
+    <flex>
+      <contact ipc="true"/>
+    </flex>
     <default class="visual">
       <geom contype="0" conaffinity="0"/>
     </default>

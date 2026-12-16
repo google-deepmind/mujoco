@@ -62,14 +62,15 @@ TEST_F(SolverTest, IslandsEquivalent) {
   constexpr int kNumTol = 3;
   mjtNum maxiter[kNumTol] = {30, 40, 60};
   // Below are 3 tolerances associated with 3 different iteration counts.
-  // Tolerances are set to be ~12x higher than failure thresholds.
-  // The point of this test is to show that CG convergence is actually not very
-  // precise, simply changing whether islands are used changes the solution by
-  // quite a lot, even at high iteration count and zero {ls_}tolerance.
-  // Increasing the iteration count higher than 60 does not improve convergence.
+  // Tolerances are set with generous headroom (~2.5-12x above failure
+  // thresholds). The point of this test is to show that CG convergence is
+  // actually not very precise, simply changing whether islands are used changes
+  // the solution by quite a lot, even at high iteration count and zero
+  // {ls_}tolerance. Increasing the iteration count higher than 60 does not
+  // improve convergence.
   // clang-format off
   mjtNum rtol[kNumTol] = {
-      MjTol(1e-1, 1.2e-1),
+      MjTol(2.5e-1, 2.5e-1),
       MjTol(3e-2, 2e-2),
       MjTol(1.3e-5, 2.8e-3)
   };

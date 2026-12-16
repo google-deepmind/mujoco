@@ -495,6 +495,7 @@
     X   ( int,     flex_activelayers,     nflex,         1                    ) \
     X   ( mjtNum,  flex_adhesion,         nflex,         1                    ) \
     X   ( int,     flex_adhesionside,     nflex,         1                    ) \
+    X   ( mjtBool, flex_ipc,              nflex,         1                    ) \
     X   ( int,     flex_dim,              nflex,         1                    ) \
     X   ( int,     flex_matid,            nflexelem,     1                    ) \
     X   ( int,     flex_group,            nflex,         1                    ) \

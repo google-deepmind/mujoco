@@ -475,6 +475,7 @@ inline constexpr mjXAttr kFlexcomp_contactAttrs[] = {
   {"activelayers", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, activelayers)},
   {"adhesion", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, adhesion)},
   {"adhesionside", mjXAttr::kEnum, 1, true, false, false, false, (int)offsetof(mjsFlex, adhesionside), adhesionside_map, adhesionside_sz},
+  {"ipc", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsFlex, ipc)},
 };
 inline constexpr int kFlexcomp_contactAttrsN = sizeof(kFlexcomp_contactAttrs) / sizeof(kFlexcomp_contactAttrs[0]);
 
@@ -482,18 +483,18 @@ inline constexpr int kFlexcomp_contactAttrsN = sizeof(kFlexcomp_contactAttrs) / 
 inline constexpr mjXAttr kFlexAttrs[] = {
   {"name", mjXAttr::kName, 1, true, false, true, false, -1},
   {"group", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, group)},
-  {"dim", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsFlex, dim)},
+  {"dim", mjXAttr::kInt, 1, true, false, true, false, (int)offsetof(mjsFlex, dim)},
   {"radius", mjXAttr::kDouble, 1, true, false, false, false, (int)offsetof(mjsFlex, radius)},
   {"material", mjXAttr::kStringVec, 1, true, false, false, true, (int)offsetof(mjsFlex, material)},
   {"rgba", mjXAttr::kFloat, 4, true, false, false, false, (int)offsetof(mjsFlex, rgba)},
   {"flatskin", mjXAttr::kBool, 1, true, false, false, false, (int)offsetof(mjsFlex, flatskin)},
-  {"body", mjXAttr::kStringVec, 1, true, true, false, false, (int)offsetof(mjsFlex, vertbody)},
-  {"vertex", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsFlex, vert)},
-  {"element", mjXAttr::kIntVec, 1, true, true, false, false, (int)offsetof(mjsFlex, elem)},
-  {"texcoord", mjXAttr::kFloatVec, 1, true, false, false, false, (int)offsetof(mjsFlex, texcoord)},
-  {"elemtexcoord", mjXAttr::kIntVec, 1, true, false, false, false, (int)offsetof(mjsFlex, elemtexcoord)},
-  {"node", mjXAttr::kStringVec, 1, true, false, false, false, (int)offsetof(mjsFlex, nodebody)},
-  {"nodecoord", mjXAttr::kDoubleVec, 1, true, false, false, false, (int)offsetof(mjsFlex, node)},
+  {"body", mjXAttr::kStringVec, 1, true, true, true, false, (int)offsetof(mjsFlex, vertbody)},
+  {"vertex", mjXAttr::kDoubleVec, 1, true, false, true, false, (int)offsetof(mjsFlex, vert)},
+  {"element", mjXAttr::kIntVec, 1, true, true, true, false, (int)offsetof(mjsFlex, elem)},
+  {"texcoord", mjXAttr::kFloatVec, 1, true, false, true, false, (int)offsetof(mjsFlex, texcoord)},
+  {"elemtexcoord", mjXAttr::kIntVec, 1, true, false, true, false, (int)offsetof(mjsFlex, elemtexcoord)},
+  {"node", mjXAttr::kStringVec, 1, true, false, true, false, (int)offsetof(mjsFlex, nodebody)},
+  {"nodecoord", mjXAttr::kDoubleVec, 1, true, false, true, false, (int)offsetof(mjsFlex, node)},
 };
 inline constexpr int kFlexAttrsN = sizeof(kFlexAttrs) / sizeof(kFlexAttrs[0]);
 

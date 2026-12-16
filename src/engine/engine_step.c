@@ -135,7 +135,7 @@ void mj_step(const mjModel* m, mjData* d) {
     break;
 
   case mjINT_DISCRETE:
-    if (mjENABLED(mjENBL_IPC)) {
+    if (mj_isIPC(m)) {
       mj_ipc(m, d);
       if (!badacc) {
         mj_checkAcc(m, d);
@@ -203,7 +203,7 @@ void mj_step2(const mjModel* m, mjData* d) {
 
   // integrate with Euler, implicit or discrete; RK4 defaults to Euler
   if (m->opt.integrator == mjINT_DISCRETE) {
-    if (mjENABLED(mjENBL_IPC)) {
+    if (mj_isIPC(m)) {
       mj_ipc(m, d);
       if (!badacc) {
         mj_checkAcc(m, d);
@@ -290,7 +290,7 @@ void mj_stepSkip(const mjModel* m, mjData* d, int skipstage, int skipsensor) {
 
   case mjINT_DISCRETE:
     // the solve already performed the velocity update: no skip-dependent work
-    if (mjENABLED(mjENBL_IPC)) {
+    if (mj_isIPC(m)) {
       mj_ipc(m, d);
       if (!badacc) {
         mj_checkAcc(m, d);

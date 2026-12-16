@@ -17,6 +17,7 @@
 #include "src/engine/engine_collision_convex.h"
 
 #include <cmath>
+#include <random>
 #include <string>
 #include <string_view>
 
@@ -765,6 +766,695 @@ TEST_F(MjcConvexTest, HFieldCapsuleMultiContact) {
   EXPECT_NEAR(data->contact[1].dist, -0.005, MjTol(1e-6, 1e-5));
   EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
   EXPECT_NEAR(data->contact[1].frame[2], 1.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldFlatSeamSmoothNormalAndDedup) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="5" ncol="5" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="0 0 0.045">
+        <freejoint/>
+        <geom type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Sphere sits directly on the interior grid vertex (0, 0) shared by 6 prisms:
+  // deduplication collapses all coincident seam hits to 1 exact vertical
+  // contact.
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[0], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[1], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldRuntimeDataMutation) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="0 0 0.095">
+        <freejoint/>
+        <geom type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+
+  // Initially flat at z = 0: sphere bottom at z = 0.045 -> no contact.
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->ncon, 0);
+
+  // Raise center vertex (row 1, col 1) to z = 0.05 (elevation = 0.5 * 0.1).
+  model->hfield_data[1 * 3 + 1] = 0.5f;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldConvexRidgeNormalPreserved) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="1 1 0.5 0.1"
+              elevation="0 1 0  0 1 0  0 1 0"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="0 0 0.545">
+        <freejoint/>
+        <geom type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Sphere rests on the sharp convex ridge along x = 0 (z = 0.5):
+  // exact vertical ridge normal (0, 0, 1) must be preserved.
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[0], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[1], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldConcaveValleyTwoWalls) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="1 1 1.0 0.1"
+              elevation="1 0 1  1 0 1  1 0 1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="0 0 0.06">
+        <freejoint/>
+        <geom type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // 45-degree V-valley along x = 0: sphere at z = 0.06 has distance
+  // 0.06/sqrt(2) = 0.04243 to each wall -> dist = 0.04243 - 0.05 = -0.00757 on
+  // both walls.
+  ASSERT_EQ(data->ncon, 2);
+  const mjtNum expected_dist = 0.06 / mju_sqrt(2.0) - 0.05;
+  const mjtNum inv_sqrt2 = 1.0 / mju_sqrt(2.0);
+  EXPECT_NEAR(data->contact[0].dist, expected_dist, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(data->contact[1].dist, expected_dist, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(mju_abs(data->contact[0].frame[0]), inv_sqrt2, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(data->contact[0].frame[2], inv_sqrt2, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(mju_abs(data->contact[1].frame[0]), inv_sqrt2, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(data->contact[1].frame[2], inv_sqrt2, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(data->contact[0].frame[0] + data->contact[1].frame[0], 0.0,
+              MjTol(1e-5, 1e-4));
+}
+
+TEST_F(MjcConvexTest, HFieldPerimeterWallAndBottom) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="1 1 0.1 0.2"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="1.045 0 -0.1">
+        <freejoint/>
+        <geom type="sphere" size="0.05"/>
+      </body>
+      <body pos="0 0 -0.245">
+        <freejoint/>
+        <geom type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Contact 0: +X outer perimeter skirt wall at x = 1.0.
+  // Contact 1: bottom base face at z = -0.2.
+  ASSERT_EQ(data->ncon, 2);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[0], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[1], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 0.0, MjTol(1e-6, 1e-5));
+
+  EXPECT_NEAR(data->contact[1].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].frame[0], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].frame[1], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[1].frame[2], -1.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldRotatedAndTranslated) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="5" ncol="5" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf" pos="1 2 3" euler="0 90 0"/>
+      <body pos="1.045 2 3">
+        <freejoint/>
+        <geom type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // HField local +Z is rotated to world +X at x = 1.0.
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[0], 1.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[1], 0.0, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 0.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldGeomDistance) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf" pos="0.5 -0.25 0.1"/>
+      <body pos="0.5 -0.25 0.17">
+        <freejoint/>
+        <geom name="ball" type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Sphere bottom at z = 0.12, hfield top at z = 0.10 -> exact clearance +0.02.
+  mjtNum fromto[6];
+  mjtNum dist = mj_geomDistance(model.get(), data.get(), 0, 1, 1.0, fromto);
+  EXPECT_NEAR(dist, 0.02, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(fromto[2], 0.10, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(fromto[5], 0.12, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldLibCCDFallback) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag nativeccd="disable"/>
+    </option>
+    <asset>
+      <hfield name="hf" nrow="3" ncol="3" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf" pos="0.5 -0.25 0.1"/>
+      <body pos="0.75 -0.05 0.145">
+        <freejoint/>
+        <geom name="ball" type="sphere" size="0.05"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  ASSERT_GE(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, -0.005, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-5, 1e-4));
+}
+
+TEST_F(MjcConvexTest, HFieldBoxStraddlingCoplanarDiagonal) {
+  static constexpr char xml[] = R"(
+  <mujoco model="hfield_box">
+    <asset>
+      <hfield name="terrain" nrow="7" ncol="7" size="2 2 0.35 0.15"
+              elevation="0.3 0.2 0.1 0.0 0.1 0.2 0.3
+                         0.2 0.3 0.2 0.1 0.2 0.3 0.2
+                         0.1 0.2 0.4 0.3 0.4 0.2 0.1
+                         0.0 0.1 0.3 0.5 0.3 0.1 0.0
+                         0.1 0.2 0.4 0.3 0.4 0.2 0.1
+                         0.2 0.3 0.2 0.1 0.2 0.3 0.2
+                         0.3 0.2 0.1 0.0 0.1 0.2 0.3"/>
+    </asset>
+    <worldbody>
+      <geom name="hf" type="hfield" hfield="terrain"/>
+      <body name="box" pos="-1.522677207463953 -0.22033049005970881 0.06225335803253635">
+        <freejoint/>
+        <geom name="box_geom" type="box" size="0.18 0.14 0.10" density="500"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mjtNum xmat[9] = {
+      0.27582557074416225,  0.91288194415988488, -0.30094320153565235,
+      -0.39958262206363437, 0.39365172759499756, 0.82787199826194557,
+      0.87421621048137177,  -0.1080965928618704, 0.47335097332027021};
+  mju_mat2Quat(data->qpos + 3, xmat);
+  mj_forward(model.get(), data.get());
+
+  // Box deeply penetrates a flat coplanar diagonal in cell (2, 0): both prisms
+  // lean across the shared diagonal seam, so the prism containing support(box,
+  // -n) must recover the upward top contact (neither mutually rejecting nor
+  // projecting onto the prism bottom face).
+  ASSERT_GE(data->ncon, 1);
+  EXPECT_LT(data->contact[0].dist, -0.2);
+  EXPECT_GT(data->contact[0].frame[2], 0.95);
+}
+
+TEST_F(MjcConvexTest, HFieldFlatBoxNoBottomProjection) {
+  static constexpr char xml[] = R"(
+  <mujoco model="hfield_box">
+    <asset>
+      <hfield name="terrain" nrow="7" ncol="7" size="2 2 0.45 0.15"/>
+    </asset>
+    <worldbody>
+      <geom name="hf" type="hfield" hfield="terrain"/>
+      <body name="box" pos="-0.37280900998464783 -0.14712976626822702 0.016604375241072028">
+        <freejoint/>
+        <geom name="box_geom" type="box" size="0.18 0.14 0.10" density="500"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mjtNum xmat[9] = {
+      0.96132634457216515,    -0.27541176528981975,   -0.00013700898089753598,
+      0.27541176087936398,    0.96132635427519586,    -5.0450825002932784e-05,
+      0.00014560509488357391, 1.0765822495441864e-05, 0.99999998934162515};
+  mju_mat2Quat(data->qpos + 3, xmat);
+  mj_forward(model.get(), data.get());
+
+  // Box penetrates a flat hfield by 8.34 cm across a diagonal seam (hfield
+  // bottom at z = -0.15): internal cut-wall projection must choose the top face
+  // (+Z), never the prism bottom face (-Z).
+  ASSERT_EQ(data->ncon, 8);
+  EXPECT_GT(data->contact[0].frame[2], 0.99);
+  EXPECT_GT(data->contact[1].frame[2], 0.99);
+  EXPECT_GT(data->contact[2].frame[2], 0.99);
+  EXPECT_GT(data->contact[3].frame[2], 0.99);
+  EXPECT_GT(data->contact[4].frame[2], 0.99);
+  EXPECT_GT(data->contact[5].frame[2], 0.99);
+  EXPECT_GT(data->contact[6].frame[2], 0.99);
+  EXPECT_GT(data->contact[7].frame[2], 0.99);
+  EXPECT_NEAR(data->contact[4].dist, -0.0834, MjTol(1e-3, 1e-3));
+  EXPECT_NEAR(data->contact[5].dist, -0.0834, MjTol(1e-3, 1e-3));
+}
+
+TEST_F(MjcConvexTest, HFieldConvexRidgeNormalConeBound) {
+  static constexpr char xml[] = R"(
+  <mujoco model="hfield_box">
+    <asset>
+      <hfield name="terrain" nrow="7" ncol="7" size="2 2 0.35 0.15"
+              elevation="0.3 0.2 0.1 0.0 0.1 0.2 0.3
+                         0.2 0.3 0.2 0.1 0.2 0.3 0.2
+                         0.1 0.2 0.4 0.3 0.4 0.2 0.1
+                         0.0 0.1 0.3 0.5 0.3 0.1 0.0
+                         0.1 0.2 0.4 0.3 0.4 0.2 0.1
+                         0.2 0.3 0.2 0.1 0.2 0.3 0.2
+                         0.3 0.2 0.1 0.0 0.1 0.2 0.3"/>
+    </asset>
+    <worldbody>
+      <geom name="hf" type="hfield" hfield="terrain"/>
+      <body name="box" pos="1.2291534755106039 -1.3018332947965632 0.21112095846018542">
+        <freejoint/>
+        <geom name="box_geom" type="box" size="0.18 0.14 0.10" density="500"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mjtNum xmat[9] = {
+      -0.025591262721486652,  0.98811668901313665,  0.1515602064066835,
+      -0.99963606309253816,   -0.02400025874001005, -0.012317830379743544,
+      -0.0085339696022078831, -0.15182027688727628, 0.98837127380792467};
+  mju_mat2Quat(data->qpos + 3, xmat);
+  mj_forward(model.get(), data.get());
+
+  // Box penetrates a gentle (~6 deg) convex peak at (1.333, -1.333): EPA's
+  // 81-deg horizontal normal leans far past the neighbor's top face normal and
+  // must be projected onto the top face.
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_LT(data->contact[0].dist, -0.1);
+  EXPECT_GT(data->contact[0].frame[2], 0.95);
+}
+
+TEST_F(MjcConvexTest, HFieldNoOppositeFaceProjection) {
+  static constexpr char xml[] = R"(
+  <mujoco model="hfield_box">
+    <asset>
+      <hfield name="terrain" nrow="7" ncol="7" size="2 2 0.35 0.15"
+              elevation="0.3 0.2 0.1 0.0 0.1 0.2 0.3
+                         0.2 0.3 0.2 0.1 0.2 0.3 0.2
+                         0.1 0.2 0.4 0.3 0.4 0.2 0.1
+                         0.0 0.1 0.3 0.5 0.3 0.1 0.0
+                         0.1 0.2 0.4 0.3 0.4 0.2 0.1
+                         0.2 0.3 0.2 0.1 0.2 0.3 0.2
+                         0.3 0.2 0.1 0.0 0.1 0.2 0.3"/>
+    </asset>
+    <worldbody>
+      <geom name="hf" type="hfield" hfield="terrain"/>
+      <body name="box" pos="1.290959802878253 1.3394672686806754 0.1732816533039348">
+        <freejoint/>
+        <geom name="box_geom" type="box" size="0.18 0.14 0.10" density="500"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mjtNum xmat[9] = {
+      0.42412264118593529,  -0.90528454058091345, -0.024080818480090055,
+      -0.886558646579369,   -0.42048076884575919, 0.19289813168156081,
+      -0.18475321758720173, -0.06046340724838381, -0.98092325131739644};
+  mju_mat2Quat(data->qpos + 3, xmat);
+  mj_forward(model.get(), data.get());
+
+  // Box sits well above the hfield bottom (z = -0.15): projection must never
+  // pick the bottom face (-Z) that the box never crosses; all contacts must
+  // point upward (+Z).
+  ASSERT_EQ(data->ncon, 5);
+  for (int i = 0; i < data->ncon; i++) {
+    EXPECT_GT(data->contact[i].frame[2], 0.95);
+  }
+}
+
+TEST_F(MjcConvexTest, HFieldBuriedNearCutWallPushedOutTop) {
+  // single cell split by the diagonal y = x into two prisms; flat top at z = 0
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="1 1 0.1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="-0.5 -0.48 -0.05">
+        <freejoint/>
+        <geom type="sphere" size="0.01"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Sphere is fully buried inside one prism, closer to the diagonal cut wall
+  // than to the top face: EPA exits through the cut wall, and the contact must
+  // be recovered on the top face (pushing the sphere up) rather than dropped.
+  ASSERT_EQ(data->ncon, 1);
+  EXPECT_NEAR(data->contact[0].dist, -0.06, MjTol(1e-6, 1e-5));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldSlotInsertionBottomContact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <size memory="10M"/>
+    <option timestep="0.002" gravity="0 0 -9.81">
+      <flag multiccd="enable"/>
+    </option>
+    <asset>
+      <hfield name="slot" nrow="13" ncol="41" size="0.020 0.006 0.08 0.02"
+              elevation="
+                1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+                1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"/>
+    </asset>
+    <worldbody>
+      <geom name="socket" type="hfield" hfield="slot"/>
+      <body name="peg" pos="0 0 0.042">
+        <freejoint/>
+        <geom name="peg_geom" type="box" size="0.019 0.005 0.05" mass="0.2"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Box bottom is at z = -0.008 (deeper than its 0.005 half-thickness in y), so
+  // EPA exits through internal +/-y cut walls of the 1 mm floor prisms;
+  // projection must still recover upward contacts on the slot floor.
+  ASSERT_GT(data->ncon, 0);
+  EXPECT_NEAR(data->contact[0].dist, -0.008, MjTol(1e-5, 1e-4));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-5, 1e-4));
+}
+
+TEST_F(MjcConvexTest, HFieldPointyMeshDeepContact) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="9" ncol="9" size="1 1 0.2 0.3"/>
+      <mesh name="pointy"
+            vertex="-.1 -.07 -.05  .1 -.07 -.05  .1 .07 -.05  -.1 .07 -.05
+                    -.06 -.04 .06  .06 -.04 .06  .06 .04 .06  -.06 .04 .06
+                    0 0 -.08"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="-0.018365817432462128 -0.39639541515912646 0.078349176842597804"
+            quat="0.11216143314766064 0.24399635536152969 -0.056156242695631568 0.96162990172459906">
+        <freejoint/>
+        <geom type="mesh" mesh="pointy"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Pointy mesh vertex penetrates ~17.3 mm below the flat hfield while EPA
+  // exits an internal diagonal cut wall with ~2 mm depth: projection must not
+  // drop it.
+  ASSERT_GT(data->ncon, 0);
+  EXPECT_NEAR(data->contact[0].dist, -0.0173, MjTol(1e-3, 1e-3));
+  EXPECT_NEAR(data->contact[0].frame[2], 1.0, MjTol(1e-6, 1e-5));
+}
+
+TEST_F(MjcConvexTest, HFieldUnderneathBottomNotPulledUp) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="11" ncol="11" size="0.5 0.5 0.1 0.2"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf"/>
+      <body pos="0.02 0.02 -0.22">
+        <freejoint/>
+        <geom type="sphere" size="0.025"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Sphere centered below the bottom plane (-0.2) poking 5 mm upward into the
+  // base must be pushed downward (-Z), never pulled upward through the terrain.
+  ASSERT_GT(data->ncon, 0);
+  for (int i = 0; i < data->ncon; i++) {
+    EXPECT_LT(data->contact[i].frame[2], -0.99);
+    EXPECT_NEAR(data->contact[i].dist, -0.005, MjTol(1e-6, 1e-5));
+  }
+}
+
+TEST_F(MjcConvexTest, HFieldFlatVsPlaneRandomPoses) {
+  static constexpr const char* kGeomSpecs[] = {
+      R"(<geom type="sphere" size="0.05"/>)",
+      R"(<geom type="box" size="0.08 0.05 0.03"/>)",
+      R"(<geom type="capsule" size="0.03 0.08"/>)",
+      R"(<geom type="cylinder" size="0.04 0.07"/>)",
+      R"(<geom type="ellipsoid" size="0.07 0.04 0.025"/>)",
+      R"(<geom type="mesh" mesh="pointy"/>)",
+  };
+  static constexpr mjtNum kTolerances[] = {1e-6, 1e-3};
+
+  for (const char* geom_xml : kGeomSpecs) {
+    std::string hf_xml =
+        R"(<mujoco>
+             <asset>
+               <hfield name="hf" nrow="9" ncol="9" size="1 1 0.2 0.3"/>
+               <mesh name="pointy"
+                     vertex="-.1 -.07 -.05  .1 -.07 -.05  .1 .07 -.05  -.1 .07 -.05
+                             -.06 -.04 .06  .06 -.04 .06  .06 .04 .06  -.06 .04 .06
+                             0 0 -.08"/>
+             </asset>
+             <worldbody>
+               <geom type="hfield" hfield="hf"/>
+               <body><freejoint/>)" +
+        std::string(geom_xml) +
+        R"(</body>
+             </worldbody>
+           </mujoco>)";
+    std::string pl_xml =
+        R"(<mujoco>
+             <asset>
+               <mesh name="pointy"
+                     vertex="-.1 -.07 -.05  .1 -.07 -.05  .1 .07 -.05  -.1 .07 -.05
+                             -.06 -.04 .06  .06 -.04 .06  .06 .04 .06  -.06 .04 .06
+                             0 0 -.08"/>
+             </asset>
+             <worldbody>
+               <geom type="plane" size="2 2 0.1"/>
+               <body><freejoint/>)" +
+        std::string(geom_xml) +
+        R"(</body>
+             </worldbody>
+           </mujoco>)";
+
+    MjModelPtr m_hf = LoadModelFromString(hf_xml);
+    MjModelPtr m_pl = LoadModelFromString(pl_xml);
+    ASSERT_THAT(m_hf, NotNull());
+    ASSERT_THAT(m_pl, NotNull());
+    MjDataPtr d_hf = MakeData(m_hf);
+    MjDataPtr d_pl = MakeData(m_pl);
+
+    for (mjtNum ccd_tol : kTolerances) {
+      m_hf->opt.ccd_tolerance = ccd_tol;
+      m_pl->opt.ccd_tolerance = ccd_tol;
+      std::mt19937 rng(42);
+      std::uniform_real_distribution<double> xy_dist(-0.5, 0.5);
+      std::uniform_real_distribution<double> z_dist(-0.04, 0.12);
+      std::normal_distribution<double> norm_dist(0.0, 1.0);
+
+      for (int trial = 0; trial < 200; trial++) {
+        mjtNum qpos[7];
+        qpos[0] = xy_dist(rng);
+        qpos[1] = xy_dist(rng);
+        qpos[2] = z_dist(rng);
+        mjtNum qn = 0;
+        for (int k = 0; k < 4; k++) {
+          qpos[3 + k] = norm_dist(rng);
+          qn += qpos[3 + k] * qpos[3 + k];
+        }
+        qn = mju_sqrt(qn);
+        for (int k = 0; k < 4; k++) {
+          qpos[3 + k] /= qn;
+        }
+
+        mju_copy(d_hf->qpos, qpos, 7);
+        mju_copy(d_pl->qpos, qpos, 7);
+        mj_forward(m_hf.get(), d_hf.get());
+        mj_forward(m_pl.get(), d_pl.get());
+
+        mjtNum pl_min_dist = 1.0;
+        for (int i = 0; i < d_pl->ncon; i++) {
+          pl_min_dist = mju_min(pl_min_dist, d_pl->contact[i].dist);
+        }
+        if (pl_min_dist < -1e-4) {
+          ASSERT_GT(d_hf->ncon, 0)
+              << "Missed contact for " << geom_xml << " tol=" << ccd_tol
+              << " trial=" << trial << " pl_dist=" << pl_min_dist;
+          mjtNum hf_min_dist = 1.0;
+          for (int i = 0; i < d_hf->ncon; i++) {
+            hf_min_dist = mju_min(hf_min_dist, d_hf->contact[i].dist);
+            // allow ~8 deg for multicontact face-face alignment on pointy
+            // meshes
+            EXPECT_GT(d_hf->contact[i].frame[2], 0.99)
+                << "Tilted normal for " << geom_xml << " tol=" << ccd_tol
+                << " trial=" << trial;
+          }
+          // allow ~0.5 mm for multicontact face/capsule alignment tolerance
+          // (~4.5 deg)
+          EXPECT_NEAR(hf_min_dist, pl_min_dist,
+                      mju_max(MjTol(5e-4, 1e-3), 5.0 * ccd_tol))
+              << "Depth mismatch for " << geom_xml << " tol=" << ccd_tol
+              << " trial=" << trial;
+        }
+      }
+    }
+  }
+}
+
+TEST_F(MjcConvexTest, HFieldLargeMarginCliffNoPlateauProjection) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <hfield name="hf" nrow="2" ncol="2" size="0.5 0.5 0.1 0.2"/>
+    </asset>
+    <worldbody>
+      <geom name="terrain" type="hfield" hfield="hf" margin="0.2"/>
+      <body pos="0.62 0 0.08">
+        <freejoint/>
+        <geom type="sphere" size="0.05" margin="0.2"/>
+      </body>
+    </worldbody>
+  </mujoco>)";
+
+  MjModelPtr model = LoadModelFromString(xml);
+  ASSERT_THAT(model, NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+
+  // Sphere is 12 cm laterally outside the x = 0.5 cliff edge and 8 cm above
+  // the top face: true distance to cliff edge is sqrt(0.12^2 + 0.08^2) - 0.05
+  // = +0.09422 (within margin 0.2), with diagonal outward normal. Must not be
+  // projected onto the infinite top plane (which would give dist = +0.03, +Z).
+  ASSERT_EQ(data->ncon, 1);
+  mjtNum expected_dist = mju_sqrt(0.12 * 0.12 + 0.08 * 0.08) - 0.05;
+  EXPECT_NEAR(data->contact[0].dist, expected_dist, MjTol(1e-5, 1e-4));
+  EXPECT_GT(data->contact[0].frame[0], 0.8);
+  EXPECT_LT(data->contact[0].frame[2], 0.6);
 }
 
 }  // namespace

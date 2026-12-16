@@ -542,6 +542,7 @@ typedef struct mjsFlex_ {          // flex specification
   double gap;                      // additional contact detection buffer
   double adhesion;                 // peak adhesive stress (N/m^2)
   int adhesionside;                // adhesive side: 0:both, 1:+n, 2:-n
+  mjtBool ipc;                     // enable IPC for this flex (0: false, 1: true)
 
   // other properties
   int dim;                         // element dimensionality

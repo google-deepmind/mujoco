@@ -59,6 +59,7 @@ typedef enum _mjtDof {
 class mjCFlexcomp {
  public:
   mjCFlexcomp();
+  void CopyDefault(const mjCDef* cdef);
   bool Make(mjsBody* body, char* error, int error_sz, const mjVFS* vfs = nullptr);
 
   // common properties set by user

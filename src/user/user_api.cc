@@ -979,8 +979,14 @@ mjsLight* mjs_addLight(mjsBody* bodyspec, const mjsDefault* defspec) {
 
 // add flex to model
 mjsFlex* mjs_addFlex(mjSpec* s) {
+  return mjs_addFlexDefault(s, nullptr);
+}
+
+
+// add flex to model with default class
+mjsFlex* mjs_addFlexDefault(mjSpec* s, const mjsDefault* defspec) {
   mjCModel* modelC = static_cast<mjCModel*>(s->element);
-  mjCFlex*  flex   = modelC->AddFlex();
+  mjCFlex*  flex   = modelC->AddFlex(UnwrapDefault(defspec));
   return &flex->spec;
 }
 
@@ -1037,6 +1043,54 @@ mjsFlex* mjs_makeFlex(mjsBody*     body,
                       const double origin[3],
                       const char*  file,
                       const mjVFS* vfs) {
+  return mjs_makeFlexDefault(body,
+                             name,
+                             type,
+                             dim,
+                             dof,
+                             count,
+                             cellcount,
+                             spacing,
+                             scale,
+                             radius,
+                             mass,
+                             inertiabox,
+                             equality,
+                             rigid,
+                             flatskin,
+                             elastic2d,
+                             pos,
+                             quat,
+                             origin,
+                             file,
+                             vfs,
+                             nullptr);
+}
+
+
+// add flexcomp with default class: create flex with auto-generated bodies/joints
+mjsFlex* mjs_makeFlexDefault(mjsBody*          body,
+                             const char*       name,
+                             const char*       type,
+                             int               dim,
+                             const char*       dof,
+                             const int         count[3],
+                             const int         cellcount[3],
+                             const double      spacing[3],
+                             const double      scale[3],
+                             double            radius,
+                             double            mass,
+                             double            inertiabox,
+                             int               equality,
+                             int               rigid,
+                             int               flatskin,
+                             int               elastic2d,
+                             const double      pos[3],
+                             const double      quat[4],
+                             const double      origin[3],
+                             const char*       file,
+                             const mjVFS*      vfs,
+                             const mjsDefault* defspec) {
   if (!body || !name) {
     mju_error("mjs_makeFlex: body and name must not be null");
     return nullptr;
@@ -1044,8 +1098,11 @@ mjsFlex* mjs_makeFlex(mjsBody*     body,
 
   mjCModel* model = static_cast<mjCBody*>(body->element)->model;
 
-  // create temporary flexcomp with defaults
-  mjCFlexcomp fcomp;
+  // create temporary flexcomp, inheriting defspec, parent body's default class, or main
+  mjCFlexcomp       fcomp;
+  const mjsDefault* def = defspec ? defspec : mjs_getDefault(body->element);
+  if (!def) { def = mjs_getSpecDefault(&model->spec); }
+  if (def) { fcomp.CopyDefault(static_cast<const mjCDef*>(def->element)); }
   fcomp.name    = name;
   fcomp.type    = FlexcompTypeFromStr(type);
   fcomp.doftype = FlexcompDofFromStr(dof);
@@ -1060,18 +1117,21 @@ mjsFlex* mjs_makeFlex(mjsBody*     body,
     mjuu_copyvec(fcomp.origin, origin, 3);
   }
 
-  // physics
-  fcomp.has_dim               = (dim > 0);
-  fcomp.def.spec.flex->dim    = dim;
-  fcomp.def.spec.flex->radius = radius;
+  // physics (negative radius/flatskin/elastic2d inherit from the default class)
+  fcomp.has_dim            = (dim > 0);
+  fcomp.def.spec.flex->dim = dim;
+  if (radius >= 0) { fcomp.def.spec.flex->radius = radius; }
   if (mass > 0) fcomp.mass = mass;
   if (inertiabox > 0) fcomp.inertiabox = inertiabox;
   fcomp.equality = equality;
   fcomp.rigid    = rigid;
 
-  fcomp.def.spec.flex->flatskin  = flatskin;
-  fcomp.def.spec.flex->elastic2d = elastic2d;
-  fcomp.gen_texcoord             = true;
+  if (flatskin >= 0) {
+    fcomp.def.spec.flex->flatskin = (flatskin != 0);
+    fcomp.has_flatskin            = true;
+  }
+  if (elastic2d >= 0) { fcomp.def.spec.flex->elastic2d = elastic2d; }
+  fcomp.gen_texcoord = true;
 
   // pose
   if (pos) { mjuu_copyvec(fcomp.pos, pos, 3); }

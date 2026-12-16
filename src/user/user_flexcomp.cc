@@ -165,6 +165,17 @@ mjCFlexcomp::mjCFlexcomp() {
 }
 
 
+// copy flex default properties from a default class
+void mjCFlexcomp::CopyDefault(const mjCDef* cdef) {
+  if (!cdef) { return; }
+  def.Flex()   = cdef->Flex();
+  def.name     = cdef->name;
+  yield_single = cdef->Flex().yield_single;
+  has_flatskin = cdef->Flex().has_flatskin;
+  def.PointToLocal();
+}
+
+
 // identify empty cells and pin nodes exclusively in empty cells
 void mjCFlexcomp::MarkEmptyCells(
     mjCFlex* flex, const double* points, const double minmax[6], int nx, int ny, int nz) {
@@ -1194,8 +1205,9 @@ bool mjCFlexcomp::Make(mjsBody* body, char* error, int error_sz, const mjVFS* vf
     pf->stressyield[1] = 0;
   }
 
-  flex->model = model;
-  flex->id    = id;
+  flex->model     = model;
+  flex->id        = id;
+  flex->classname = def.name.empty() ? "main" : def.name;
   mjs_setName(pf->element, name.c_str());
   mjs_setInt(pf->elem, element.data(), element.size());
   mjs_setFloat(pf->texcoord, texcoord.data(), texcoord.size());
@@ -3268,13 +3280,9 @@ static int EigendecomposeStiffness(const double* K_cell_data, double* out, int n
 //------------------ class mjCFlex implementation --------------------------------------------------
 
 // constructor
-mjCFlex::mjCFlex(mjCModel* _model) {
+mjCFlex::mjCFlex(mjCModel* _model, mjCDef* _def) {
   mjs_defaultFlex(&spec);
   elemtype = mjOBJ_FLEX;
-
-  // set model
-  model = _model;
-  if (_model) compiler = &_model->spec.compiler;
 
   // clear internal variables
   nvert       = 0;
@@ -3285,6 +3293,14 @@ mjCFlex::mjCFlex(mjCModel* _model) {
   plasticnum_ = 0;
   rigid       = false;
   centered    = false;
+
+  // reset to default if given
+  if (_def) { *this = _def->Flex(); }
+
+  // set model, def
+  model = _model;
+  if (_model) compiler = &_model->spec.compiler;
+  classname = (_def ? _def->name : (_model ? "main" : ""));
 
   PointToLocal();
   CopyFromSpec();

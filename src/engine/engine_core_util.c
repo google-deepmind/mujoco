@@ -2633,29 +2633,45 @@ int mj_effActuatorPossible(const mjModel* m, int i) {
 }
 
 
+// return 1 if IPC flex contact mode is active (per-flex ipc="true" or deprecated flag ipc)
+int mj_isIPC(const mjModel* m) {
+  if (mjENABLED(mjENBL_IPC)) {
+    return 1;
+  }
+  for (int f = 0; f < m->nflex; f++) {
+    if (m->flex_ipc[f]) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
 // runtime option validation for the discrete integrator
 void mj_checkDiscrete(const mjModel* m) {
+  int ipc = mj_isIPC(m);
+
   // the IPC contact mode is a mode of the discrete integrator: its inner solves are the
   // discrete solve, so no other integrator can host it
-  if (mjENABLED(mjENBL_IPC) && m->opt.integrator != mjINT_DISCRETE) {
-    mjERROR("flag ipc requires integrator='discrete'");
+  if (ipc && m->opt.integrator != mjINT_DISCRETE) {
+    mjERROR("IPC flex contact requires integrator='discrete'");
   }
 
   // the inner solves use a primal solver (Newton or CG) over the monolithic problem
-  if (mjENABLED(mjENBL_IPC) && m->opt.solver != mjSOL_NEWTON && m->opt.solver != mjSOL_CG) {
-    mjERROR("flag ipc requires solver='Newton' or 'CG'");
+  if (ipc && m->opt.solver != mjSOL_NEWTON && m->opt.solver != mjSOL_CG) {
+    mjERROR("IPC flex contact requires solver='Newton' or 'CG'");
   }
 
-  // inverse dynamics is not supported under the flag (discreteAcc), and this option runs it
+  // inverse dynamics is not supported under IPC (discreteAcc), and this option runs it
   // on every step
-  if (mjENABLED(mjENBL_IPC) && mjENABLED(mjENBL_FWDINV)) {
-    mjERROR("flag ipc does not support flag fwdinv: inverse dynamics is not available");
+  if (ipc && mjENABLED(mjENBL_FWDINV)) {
+    mjERROR("IPC flex contact does not support flag fwdinv: inverse dynamics is not available");
   }
 
   // the IPC step appends every articulated tree to its solve and writes the result back, with no
   // notion of a sleeping tree; sleeping bodies are also invisible to its flex broad phase
-  if (mjENABLED(mjENBL_IPC) && mjENABLED(mjENBL_SLEEP)) {
-    mjERROR("flag ipc does not support flag sleep");
+  if (ipc && mjENABLED(mjENBL_SLEEP)) {
+    mjERROR("IPC flex contact does not support flag sleep");
   }
 
   // SNH elasticity requires the discrete integrator's effective metric

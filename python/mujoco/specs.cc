@@ -97,6 +97,20 @@ mjVFS* GetOpenVfs(MjVfs* vfs) {
 mjVFS* GetOpenVfs(std::optional<MjVfs*> vfs) {
   return GetOpenVfs(vfs.value_or(nullptr));
 }
+
+bool DefaultBelongsToSpec(const raw::MjSpec* spec,
+                          const raw::MjsDefault* default_) {
+  const mjString* name = mjs_getName(default_->element);
+  return name && mjs_findDefault(spec, name->c_str()) == default_;
+}
+
+raw::MjsFlex* AddFlexWithDefault(raw::MjSpec* spec,
+                                 const raw::MjsDefault* default_) {
+  if (default_ && !DefaultBelongsToSpec(spec, default_)) {
+    throw pybind11::value_error("default does not belong to this spec");
+  }
+  return mjs_addFlexDefault(spec, default_);
+}
 }  // namespace
 
 template <typename LoadFunc>
@@ -986,13 +1000,18 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
          std::optional<std::string> dof, std::optional<std::vector<int>> count,
          std::optional<std::vector<int>> cellcount,
          std::optional<std::vector<double>> spacing,
-         std::optional<std::vector<double>> scale, double radius, double mass,
-         double inertiabox, int equality, int rigid, int flatskin,
-         int elastic2d, std::optional<std::vector<double>> pos,
+         std::optional<std::vector<double>> scale, std::optional<double> radius,
+         double mass, double inertiabox, int equality, int rigid,
+         std::optional<int> flatskin, std::optional<int> elastic2d,
+         std::optional<std::vector<double>> pos,
          std::optional<std::vector<double>> quat,
          std::optional<std::vector<double>> origin,
          std::optional<std::string> file, std::optional<std::string> mesh,
-         MjVfs* vfs) -> raw::MjsFlex* {
+         MjVfs* vfs, raw::MjsDefault* default_) -> raw::MjsFlex* {
+        if (default_ &&
+            !DefaultBelongsToSpec(mjs_getSpec(self.element), default_)) {
+          throw pybind11::value_error("default does not belong to this spec");
+        }
         const char* type_str = type.has_value() ? type->c_str() : nullptr;
         const char* dof_str = dof.has_value() ? dof->c_str() : nullptr;
         const char* file_str = file.has_value() ? file->c_str() : nullptr;
@@ -1073,11 +1092,12 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
         }
         const double* origin_ptr = origin.has_value() ? origin_arr : nullptr;
 
-        auto out =
-            mjs_makeFlex(&self, name.c_str(), type_str, dim, dof_str, count_ptr,
-                         cellcount_ptr, spacing_ptr, scale_ptr, radius, mass,
-                         inertiabox, equality, rigid, flatskin, elastic2d,
-                         pos_ptr, quat_ptr, origin_ptr, file_str, vfs_ptr);
+        auto out = mjs_makeFlexDefault(
+            &self, name.c_str(), type_str, dim, dof_str, count_ptr,
+            cellcount_ptr, spacing_ptr, scale_ptr, radius.value_or(-1.0), mass,
+            inertiabox, equality, rigid, flatskin.value_or(-1),
+            elastic2d.value_or(-1), pos_ptr, quat_ptr, origin_ptr, file_str,
+            vfs_ptr, default_);
         if (!out) {
           raw::MjSpec* spec = mjs_getSpec(self.element);
           throw pybind11::value_error(mjs_getError(spec));
@@ -1087,13 +1107,15 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       py::arg("name"), py::arg("type") = py::none(), py::arg("dim") = 3,
       py::arg("dof") = py::none(), py::arg("count") = py::none(),
       py::arg("cellcount") = py::none(), py::arg("spacing") = py::none(),
-      py::arg("scale") = py::none(), py::arg("radius") = 0.0,
+      py::arg("scale") = py::none(), py::arg("radius") = py::none(),
       py::arg("mass") = 1.0, py::arg("inertiabox") = 0.005,
-      py::arg("equality") = 0, py::arg("rigid") = 0, py::arg("flatskin") = 0,
-      py::arg("elastic2d") = 0, py::arg("pos") = py::none(),
-      py::arg("quat") = py::none(), py::arg("origin") = py::none(),
-      py::arg("file") = py::none(), py::arg("mesh") = py::none(),
-      py::arg("vfs") = py::none(), py::return_value_policy::reference_internal);
+      py::arg("equality") = 0, py::arg("rigid") = 0,
+      py::arg("flatskin") = py::none(), py::arg("elastic2d") = py::none(),
+      py::arg("pos") = py::none(), py::arg("quat") = py::none(),
+      py::arg("origin") = py::none(), py::arg("file") = py::none(),
+      py::arg("mesh") = py::none(), py::arg("vfs") = py::none(),
+      py::arg_v("default", nullptr),
+      py::return_value_policy::reference_internal);
   mjsBody.def(
       "find_child",
       [](raw::MjsBody& self, std::string& name) -> raw::MjsBody* {
@@ -1999,6 +2021,18 @@ PYBIND11_MODULE(_specs, m, pybind11::mod_gil_not_used()) {
       throw pybind11::value_error(mjs_getError(self.ptr));
     }
   });
+  mjsFlex.def_property(
+      "classname",
+      [](raw::MjsFlex& self) -> raw::MjsDefault* {
+        return mjs_getDefault(self.element);
+      },
+      [](raw::MjsFlex& self, raw::MjsDefault& default_) -> void {
+        if (!DefaultBelongsToSpec(mjs_getSpec(self.element), &default_)) {
+          throw pybind11::value_error("default does not belong to this spec");
+        }
+        mjs_setDefault(self.element, &default_);
+      },
+      py::return_value_policy::reference_internal);
 
   // ============================= MJSHFIELD ===================================
   mjSpec.def("delete", [](MjSpec& self, raw::MjsHField& obj) {
