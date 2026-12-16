@@ -64,10 +64,15 @@ Roll out batch of trajectories from initial states, get resulting states and sen
     warmstart0         (nbatch x nv)                  nbatch qacc_warmstart arrays
     control            (nbatch x nstep x ncontrol)    nbatch trajectories of nstep controls
   output arguments (optional):
-    state              (nbatch x nstep x nstate)      nbatch nstep states
+    state              (nbatch x nstep x nstate_out)  nbatch nstep states, where
+                           nstate_out = mj_stateSize(m, state_spec)
     sensordata         (nbatch x nstep x nsendordata) nbatch trajectories of nstep sensordata arrays
     chunk_size         integer, determines threadpool chunk size. If unspecified, the default is
                            chunk_size = max(1, nbatch / (nthread * 10))
+    state_spec         specification of output states, default mjSTATE_FULLPHYSICS
+                           states are recorded after each step, so user inputs in state_spec
+                           (e.g. mjSTATE_CTRL) hold the values applied during that step,
+                           including changes made by mjcb_control
 )";
 
 // whether models a and b give mjData the same layout
@@ -108,9 +113,11 @@ bool SameDataLayout(const mjModel* a, const mjModel* b) {
 void _unsafe_rollout(std::vector<const mjModel*>& m, mjData* d, int start_roll,
                      int end_roll, int nstep, unsigned int control_spec,
                      const mjtNum* state0, const mjtNum* warmstart0,
-                     const mjtNum* control, mjtNum* state, mjtNum* sensordata) {
+                     const mjtNum* control, mjtNum* state, mjtNum* sensordata,
+                     unsigned int state_spec) {
   // sizes
   size_t nstate = static_cast<size_t>(mj_stateSize(m[0], mjSTATE_FULLPHYSICS));
+  size_t nstate_out = static_cast<size_t>(mj_stateSize(m[0], state_spec));
   size_t ncontrol = static_cast<size_t>(mj_stateSize(m[0], control_spec));
   size_t nv = static_cast<size_t>(m[0]->nv);
   int nbody = m[0]->nbody, neq = m[0]->neq;
@@ -187,7 +194,7 @@ void _unsafe_rollout(std::vector<const mjModel*>& m, mjData* d, int start_roll,
         for (; t < nstep; t++) {
           size_t step = r*static_cast<size_t>(nstep) + t;
           if (state) {
-            mj_getState(m[r], d, state + step*nstate, mjSTATE_FULLPHYSICS);
+            mj_getState(m[r], d, state + step*nstate_out, state_spec);
           }
           if (sensordata) {
             mju_copy(sensordata + step*nsensordata, d->sensordata, nsensordata);
@@ -208,7 +215,7 @@ void _unsafe_rollout(std::vector<const mjModel*>& m, mjData* d, int start_roll,
 
       // copy out new state
       if (state) {
-        mj_getState(m[r], d, state + step*nstate, mjSTATE_FULLPHYSICS);
+        mj_getState(m[r], d, state + step*nstate_out, state_spec);
       }
 
       // copy out sensor values
@@ -225,7 +232,8 @@ void _unsafe_rollout_threaded(std::vector<const mjModel*>& m,
                               unsigned int control_spec, const mjtNum* state0,
                               const mjtNum* warmstart0, const mjtNum* control,
                               mjtNum* state, mjtNum* sensordata,
-                              ThreadPool* pool, int chunk_size) {
+                              unsigned int state_spec, ThreadPool* pool,
+                              int chunk_size) {
   int nfulljobs = nbatch / chunk_size;
   int chunk_remainder = nbatch % chunk_size;
   int njobs = (chunk_remainder > 0) ? nfulljobs + 1 : nfulljobs;
@@ -238,7 +246,8 @@ void _unsafe_rollout_threaded(std::vector<const mjModel*>& m,
     auto task = [=, &m, &d](void) {
       int id = pool->WorkerId();
       _unsafe_rollout(m, d[id], j*chunk_size, (j+1)*chunk_size,
-        nstep, control_spec, state0, warmstart0, control, state, sensordata);
+        nstep, control_spec, state0, warmstart0, control, state, sensordata,
+        state_spec);
     };
     pool->Schedule(task);
   }
@@ -248,7 +257,8 @@ void _unsafe_rollout_threaded(std::vector<const mjModel*>& m,
     auto task = [=, &m, &d](void) {
       _unsafe_rollout(m, d[pool->WorkerId()], nfulljobs*chunk_size,
         nfulljobs*chunk_size+chunk_remainder,
-        nstep, control_spec, state0, warmstart0, control, state, sensordata);
+        nstep, control_spec, state0, warmstart0, control, state, sensordata,
+        state_spec);
     };
     pool->Schedule(task);
   }
@@ -294,7 +304,7 @@ class Rollout {
                std::optional<const PyCArray> control,
                std::optional<const PyCArray> state,
                std::optional<const PyCArray> sensordata,
-               std::optional<int> chunk_size) {
+               std::optional<int> chunk_size, unsigned int state_spec) {
     // get raw pointers
     int nbatch = state0.shape(0);
     std::vector<const raw::MjModel*> model_ptrs(nbatch);
@@ -363,6 +373,11 @@ class Rollout {
       throw py::value_error("chunk_size must be a positive integer");
     }
 
+    // validate state_spec before mj_stateSize, which raises mjERROR on bad bits
+    if (state_spec & ~((1u << mjNSTATE) - 1)) {
+      throw py::value_error("state_spec contains invalid mjtState bits");
+    }
+
     // check that some steps need to be taken, return if not
     if (nbatch < 1 || nstep < 1) {
       return;
@@ -377,7 +392,8 @@ class Rollout {
         get_array_ptr(warmstart0, "warmstart0", nbatch, 1, model_ptrs[0]->nv);
     mjtNum* control_ptr =
         get_array_ptr(control, "control", nbatch, nstep, ncontrol);
-    mjtNum* state_ptr = get_array_ptr(state, "state", nbatch, nstep, nstate);
+    mjtNum* state_ptr = get_array_ptr(state, "state", nbatch, nstep,
+                                      mj_stateSize(model_ptrs[0], state_spec));
     mjtNum* sensordata_ptr = get_array_ptr(sensordata, "sensordata", nbatch,
                                            nstep, model_ptrs[0]->nsensordata);
 
@@ -396,12 +412,13 @@ class Rollout {
         }
         InterceptMjErrors(_unsafe_rollout_threaded)(
             model_ptrs, data_ptrs, nbatch, nstep, control_spec, state0_ptr,
-            warmstart0_ptr, control_ptr, state_ptr, sensordata_ptr,
+            warmstart0_ptr, control_ptr, state_ptr, sensordata_ptr, state_spec,
             this->pool_.get(), chunk_size_final);
       } else {
         InterceptMjErrors(_unsafe_rollout)(
             model_ptrs, data_ptrs[0], 0, nbatch, nstep, control_spec,
-            state0_ptr, warmstart0_ptr, control_ptr, state_ptr, sensordata_ptr);
+            state0_ptr, warmstart0_ptr, control_ptr, state_ptr, sensordata_ptr,
+            state_spec);
       }
     }
   }
@@ -435,6 +452,7 @@ PYBIND11_MODULE(_rollout, pymodule, pybind11::mod_gil_not_used()) {
         py::arg("state")      = py::none(),
         py::arg("sensordata") = py::none(),
         py::arg("chunk_size") = py::none(),
+        py::arg("state_spec") = static_cast<unsigned int>(mjSTATE_FULLPHYSICS),
         py::doc(rollout_doc));
 }
 
