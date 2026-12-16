@@ -6087,6 +6087,17 @@ Add sensor.
 
 Add flex.
 
+.. _mjs_addFlexDefault:
+
+`mjs_addFlexDefault <#mjs_addFlexDefault>`__
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mjs_addFlexDefault
+
+Add flex with default class.
+
+*Nullable:* ``def``
+
 .. _mjs_makeFlex:
 
 `mjs_makeFlex <#mjs_makeFlex>`__
@@ -6095,9 +6106,23 @@ Add flex.
 .. mujoco-include:: mjs_makeFlex
 
 Create a :ref:`flexcomp<body-flexcomp>` in ``body`` and return the resulting flex; the arguments correspond to the
-flexcomp attributes. If ``file`` is the name of an existing :ref:`mesh asset<asset-mesh>`, the flexcomp uses that mesh as
-with the :ref:`mesh<body-flexcomp-mesh>` attribute, otherwise ``file`` is the name of a mesh file. The flexcomp is
-expanded immediately, so later changes to the mesh asset do not affect the created flex.
+flexcomp attributes. The created flex inherits default properties from ``body``'s default class (falling back to
+``main``); passing a negative or ``NaN`` ``radius``, or a negative ``flatskin`` or ``elastic2d``, keeps the inherited
+default value. On ``box``, ``cylinder``, and 3D ``grid`` flexcomps, flat shading is still auto-enabled unless
+``flatskin`` is passed explicitly (non-negative) or set via XML ``<default><flex flatskin="..."/>``. If ``file`` is
+the name of an existing :ref:`mesh asset<asset-mesh>`, the flexcomp uses that mesh as with the
+:ref:`mesh<body-flexcomp-mesh>` attribute, otherwise ``file`` is the name of a mesh file. The flexcomp is expanded
+immediately, so later changes to the mesh asset do not affect the created flex.
+
+.. _mjs_makeFlexDefault:
+
+`mjs_makeFlexDefault <#mjs_makeFlexDefault>`__
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. mujoco-include:: mjs_makeFlexDefault
+
+Same as :ref:`mjs_makeFlex`, using ``def`` as the flex's default class when non-null (without changing ``body``'s
+default class for generated child bodies or joints).
 
 .. _mjs_addPair:
 

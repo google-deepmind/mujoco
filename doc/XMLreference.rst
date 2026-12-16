@@ -802,8 +802,9 @@ from its default.
 
 :at:`ipc`: :at-val:`[disable, enable], "disable"`
    **Deprecated** (will be removed in a future release; use per-flex :ref:`contact/ipc="true"<flex-contact-ipc>`
-   or ``<default><flex><contact ipc="true"/></flex></default>`` instead). When enabled, emits a compile warning and overrides ``ipc="false"`` on all supported flexes, activating the
-   IPC contact mode of the ``discrete`` :ref:`integrator<option-integrator>` model-wide; it is an error with any other
+   or ``<default><flex><contact ipc="true"/></flex></default>`` instead). When enabled, emits a compile warning and
+   overrides ``ipc="false"`` on all supported flexes, activating the IPC contact mode of the ``discrete``
+   :ref:`integrator<option-integrator>` model-wide; it is an error with any other
    integrator. It keeps contact multipliers in :ref:`mjData` across steps
    that no :ref:`state specification<mjtState>` covers, so :ref:`mj_getState` and :ref:`mj_setState` do not capture
    its full state and exact replay from a saved state is not supported. The mode solves its subproblems with a primal
@@ -812,7 +813,8 @@ from its default.
    interpolated flexes, interpolated ``dim="3"`` flexes via their boundary shell, and positive-radius circular
    ``dim="1"`` flexes) with :ref:`ipc="true"<flex-contact-ipc>` (or any supported flex when this deprecated flag is
    enabled) has its contact solved this way, while non-interpolated ``dim="3"``, zero-radius 1D, and box-section 1D
-   flexes stay native under the deprecated flag (explicit ``ipc="true"`` on an unsupported flex is a compile error).
+   flexes stay native under the deprecated flag (setting ``ipc="true"`` on an unsupported flex, including via
+   ``<default><flex>`` unless overridden with ``ipc="false"``, is a compile error).
    Contacts between two supported IPC flexes, and between a supported IPC flex and a static plane, sphere, capsule, box
    or mesh (plus static cylinders, ellipsoids and SDFs for ``dim >= 2``), are resolved by the mode and the collision
    pipeline does not generate them; contacts with moving bodies and with the other geom types keep their constraint

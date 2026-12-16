@@ -1757,6 +1757,10 @@ MJAPI mjsSensor* mjs_addSensor(mjSpec* s);
 // Add flex.
 MJAPI mjsFlex* mjs_addFlex(mjSpec* s);
 
+// Add flex with default class.
+// Nullable: def
+MJAPI mjsFlex* mjs_addFlexDefault(mjSpec* s, const mjsDefault* def);
+
 // Add flexcomp: create flex with auto-generated bodies/joints, return flex spec.
 // Nullable: type, dof, count, cellcount, spacing, scale, pos, quat, origin, file, vfs
 MJAPI mjsFlex* mjs_makeFlex(mjsBody* body, const char* name, const char* type, int dim,
@@ -1765,6 +1769,16 @@ MJAPI mjsFlex* mjs_makeFlex(mjsBody* body, const char* name, const char* type, i
                             double mass, double inertiabox, int equality, int rigid, int flatskin,
                             int elastic2d, const double pos[3], const double quat[4],
                             const double origin[3], const char* file, const mjVFS* vfs);
+
+// Add flexcomp with default class: create flex with auto-generated bodies/joints, return flex spec.
+// Nullable: type, dof, count, cellcount, spacing, scale, pos, quat, origin, file, vfs, def
+MJAPI mjsFlex* mjs_makeFlexDefault(mjsBody* body, const char* name, const char* type, int dim,
+                                   const char* dof, const int count[3], const int cellcount[3],
+                                   const double spacing[3], const double scale[3], double radius,
+                                   double mass, double inertiabox, int equality, int rigid,
+                                   int flatskin, int elastic2d, const double pos[3],
+                                   const double quat[4], const double origin[3], const char* file,
+                                   const mjVFS* vfs, const mjsDefault* def);
 
 // Add contact pair.
 // Nullable: def

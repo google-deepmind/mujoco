@@ -165,6 +165,17 @@ mjCFlexcomp::mjCFlexcomp() {
 }
 
 
+// copy flex default properties from a default class
+void mjCFlexcomp::CopyDefault(const mjCDef* cdef) {
+  if (!cdef) { return; }
+  def.Flex()   = cdef->Flex();
+  def.name     = cdef->name;
+  yield_single = cdef->Flex().yield_single;
+  has_flatskin = cdef->Flex().has_flatskin;
+  def.PointToLocal();
+}
+
+
 // identify empty cells and pin nodes exclusively in empty cells
 void mjCFlexcomp::MarkEmptyCells(
     mjCFlex* flex, const double* points, const double minmax[6], int nx, int ny, int nz) {

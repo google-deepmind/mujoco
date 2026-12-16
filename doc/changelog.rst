@@ -44,14 +44,18 @@ Significant new features
   actuators and flexes. The flag is off by default, since the default NoSlip is better at holding torsional and rolling
   friction with small coefficients and soft ``frictionloss``; see :ref:`NoSlip<soNoSlip>` for details. Also available
   in MuJoCo Warp, not in MJX.
-- Expanded :ref:`IPC<flex-contact-ipc>` contact for :ref:`flexes<deformable-flex>`:
+- Expanded :ref:`IPC<flex-contact-ipc>` contact for :ref:`flexes<deformable-flex>` and graduated it out of
+  experimental status:
 
-  - **Per-flex opt-in, ``<default><flex>`` & flag deprecation:** Added per-flex :ref:`ipc<flex-contact-ipc>`
+  - **Per-flex opt-in, flex defaults, and flag deprecation:** Added per-flex :ref:`ipc<flex-contact-ipc>`
     (``false`` / ``true``, default ``false``, ``mjModel.flex_ipc``, ``mjsFlex.ipc``) on ``<flex><contact>`` and
     ``<flexcomp><contact>`` so IPC and standard constraint-solved flexes can coexist in the same model, plus
-    :ref:`default/flex<default-flex>` support (with ``class`` inheritance on ``<flex>`` and ``<flexcomp>``). The
-    model-wide ``<flag ipc="enable"/>`` is now deprecated (emits a compile warning, overrides ``ipc="false"`` for
-    backward compatibility, and will be removed in a future release).
+    :ref:`default/flex<default-flex>` support (with ``class`` inheritance on ``<flex>`` and ``<flexcomp>``,
+    :ref:`mjs_addFlexDefault`, :ref:`mjs_makeFlexDefault`, and Python ``MjsFlex.classname`` / ``default=`` on
+    ``spec.add_flex`` and ``body.make_flex``; ``body.make_flex`` now defaults ``radius``/``flatskin``/``elastic2d`` to
+    ``None`` so ``radius`` inherits ``0.005`` from ``main`` and ``flatskin=0`` disables auto flat shading on
+    ``box``/``cylinder``/3D ``grid``). The model-wide ``<flag ipc="enable"/>`` is now deprecated (emits a compile
+    warning, overrides ``ipc="false"`` for backward compatibility, and will be removed in a future release).
 
     **Migration:** Remove ``<flag ipc="enable"/>`` from ``<option>`` and add ``<contact ipc="true"/>`` to each IPC
     ``<flex>`` or ``<flexcomp>``, or set it once for the model via ``<default><flex><contact ipc="true"/></flex></default>``.

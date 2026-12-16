@@ -661,10 +661,12 @@ void mjXWriter::OneFlex(XMLElement* elem, const mjCFlex* flex, mjCDef* def) {
   WriteAttrTable(elastic, values, defval, kElasticityAttrs, kElasticityAttrsN);
 
   // yield strains: a single value if it gives the bending yield strain, which is the stretching
-  // yield strain for non-interpolated 1D and 2D flexes and zero otherwise
+  // yield strain for non-interpolated 1D and 2D flexes (and interpolated shells) and zero otherwise
   const double* yield = values->stressyield;
   if (yield[0] != defval->stressyield[0] || yield[1] != defval->stressyield[1]) {
-    bool has_bend = writingdefaults || ((values->dim == 1 || values->dim == 2) && nodebody.empty());
+    bool has_bend = writingdefaults ||
+                    values->elastic2d ||
+                    ((values->dim == 1 || values->dim == 2) && nodebody.empty());
     bool single   = yield[1] == (has_bend ? yield[0] : 0);
     WriteAttr(elastic, "yield", single ? 1 : 2, yield);
   }

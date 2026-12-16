@@ -499,9 +499,9 @@ extra DOFs) and returns `MjsFlex`:
 
 ```python
 # MjsBody.make_flex(name, type=None, dim=3, dof=None, count=None, cellcount=None,
-#   spacing=None, scale=None, radius=0.0, mass=1.0, inertiabox=0.005, equality=0,
-#   rigid=0, flatskin=0, elastic2d=0, pos=None, quat=None, origin=None, file=None,
-#   mesh=None, vfs=None) -> MjsFlex  (None -> count=10, cellcount=1, spacing=0.02)
+#   spacing=None, scale=None, radius=None, mass=1.0, inertiabox=0.005, equality=0,
+#   rigid=0, flatskin=None, elastic2d=None, pos=None, quat=None, origin=None,
+#   file=None, mesh=None, vfs=None, default=None) -> MjsFlex
 import mujoco, numpy as np
 spec = mujoco.MjSpec()
 spec.option.timestep, spec.option.tolerance = 0.002, 1e-6
@@ -524,9 +524,10 @@ assert np.all(np.isfinite(data.flexvert_xpos))
 
 1.  **`make_flex` traps:** **`dim` defaults to `3`** (pass `dim=2` on cloth/
     surface meshes; 3-vectors `count`, `cellcount`, `spacing`, `scale`, `pos`,
-    `origin` need len 3); **`radius` defaults to `0.0`** (`> 0` on circle rods);
-    **parent needs `name`**; set `mesh.scale`/`uservert` **before** `make_flex`
-    (never both `file=` & `mesh=`); set `flex.flatskin = False` **after** on
+    `origin` need len 3); **`radius` defaults to `None`** (inherits `0.005`
+    from `main` default; must be `> 0` on circle rods); **parent needs `name`**;
+    set `mesh.scale`/`uservert` **before** `make_flex` (never both `file=` &
+    `mesh=`); pass `flatskin=0` (or set `flex.flatskin = False` after) on
     `box`/`cylinder`/3D `grid`.
 2.  **`MjsFlex` fields:** Mirror XML except **`stressyield`** (XML `yield`;
     `flex.yield` is a `SyntaxError`!), `elastic3d` (`0`/`1`, Sec. 3.3),

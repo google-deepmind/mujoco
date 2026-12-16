@@ -1214,6 +1214,7 @@ class mjCFlex_ : public mjCBase {
   std::vector<double>              bending;       // bending stiffness matrix
   bool                has_strain_eq = false;      // true if strain constraints reference this flex
   bool                yield_single  = false;      // true if elasticity yield was given as 1 value
+  bool                has_flatskin  = false;      // true if flatskin was explicitly set in XML
   std::vector<bool>   cell_empty;                 // true if cell contains no mesh geometry
   std::vector<bool>   cell_full;                  // true if cell is 100% inside mesh
   std::vector<double> cell_vol;                   // material volume fraction per cell

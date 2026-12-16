@@ -435,6 +435,8 @@ void mjXReader::OneFlex(XMLElement* elem, mjsFlex* flex) {
 
   // mechanical attributes
   ReadAttrTable(elem, flex, flex->element, kFlexAttrs, kFlexAttrsN);
+  mjCFlex* flexC = static_cast<mjCFlex*>(flex->element);
+  if (elem->Attribute("flatskin")) { flexC->has_flatskin = true; }
 
   // cellcount and dof are topology-only (nodefault)
   if (!readingdefaults) {
@@ -458,7 +460,6 @@ void mjXReader::OneFlex(XMLElement* elem, mjsFlex* flex) {
   }
   XMLElement* edge = FirstChildElement(elem, "edge");
   if (edge) { ReadAttrTable(edge, flex, flex->element, kFlex_edgeAttrs, kFlex_edgeAttrsN); }
-  mjCFlex*    flexC      = static_cast<mjCFlex*>(flex->element);
   XMLElement* elasticity = FirstChildElement(elem, "elasticity");
   if (elasticity) {
     ReadAttrTable(elasticity, flex, flex->element, kElasticityAttrs, kElasticityAttrsN);
@@ -1246,13 +1247,7 @@ void mjXReader::OneFlexcomp(
   // create out-of-DOM element
   auto         fcomp_ptr = std::make_unique<mjCFlexcomp>();
   mjCFlexcomp& fcomp     = *fcomp_ptr;
-  if (def) {
-    const mjCDef* cdef = static_cast<const mjCDef*>(def->element);
-    fcomp.def.Flex()   = cdef->Flex();
-    fcomp.def.name     = cdef->name;
-    fcomp.yield_single = cdef->Flex().yield_single;
-    fcomp.def.PointToLocal();
-  }
+  if (def) { fcomp.CopyDefault(static_cast<const mjCDef*>(def->element)); }
   mjsFlex& dflex = *fcomp.def.spec.flex;
   fcomp.frame    = frame;
 
@@ -2378,25 +2373,11 @@ void mjXReader::Deformable(XMLElement* section, const mjVFS* vfs) {
 
     // flex sub-element
     if (name == "flex") {
-      // get class if specified, otherwise use default0
+      // get class if specified (null falls back to default0)
       const mjsDefault* def = GetClass(elem);
-      if (!def) { def = mjs_getSpecDefault(spec); }
 
-      // create flex, apply default class, and parse
-      mjsFlex* flex = mjs_addFlex(spec);
-      if (def) {
-        mjCFlex*      flexC    = static_cast<mjCFlex*>(flex->element);
-        const mjCDef* defC     = static_cast<const mjCDef*>(def->element);
-        mjCModel*     modelC   = flexC->model;
-        mjsCompiler*  compiler = flexC->compiler;
-        int           id       = flexC->id;
-        *flexC                 = defC->Flex();
-        flexC->model           = modelC;
-        flexC->compiler        = compiler;
-        flexC->id              = id;
-        flexC->classname       = defC->name;
-        flexC->PointToLocal();
-      }
+      // create flex with default class and parse
+      mjsFlex* flex = mjs_addFlexDefault(spec, def);
       OneFlex(elem, flex);
     }
 

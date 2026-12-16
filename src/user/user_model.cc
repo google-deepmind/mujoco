@@ -7251,10 +7251,11 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   if (enableflags & mjENBL_IPC) {
     AddWarning(
         "flag 'ipc' is deprecated and will be removed in a future release: "
-        "use per-flex <contact ipc=\"true\"/> instead");
+        "use per-flex <contact ipc=\"true\"/> or "
+        "<default><flex><contact ipc=\"true\"/></flex></default> instead");
   }
 
-  // reject explicit per-flex ipc="true" on flex types not supported by IPC
+  // reject flex_ipc=1 (explicit or inherited from <default><flex>) on unsupported flex types
   for (int f = 0; f < m->nflex; f++) {
     if (!m->flex_ipc[f]) continue;
     bool supported = false;
