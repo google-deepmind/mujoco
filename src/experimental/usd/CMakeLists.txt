@@ -161,32 +161,9 @@ target_include_directories(${MJCF_PLUGIN_TARGET_NAME} PRIVATE
 
 ## ----- mjcPhysics -----
 
-add_library(${MJC_PHYSICS_PLUGIN_TARGET_NAME} SHARED)
-target_sources(${MJC_PHYSICS_PLUGIN_TARGET_NAME} PRIVATE
-  mjcPhysics/actuator.cpp
-  mjcPhysics/cameraAPI.cpp
-  mjcPhysics/collisionAPI.cpp
-  mjcPhysics/equalityAPI.cpp
-  mjcPhysics/equalityConnectAPI.cpp
-  mjcPhysics/equalityJointAPI.cpp
-  mjcPhysics/equalityWeldAPI.cpp
-  mjcPhysics/imageableAPI.cpp
-  mjcPhysics/jointAPI.cpp
-  mjcPhysics/keyframe.cpp
-  mjcPhysics/materialAPI.cpp
-  mjcPhysics/meshCollisionAPI.cpp
-  mjcPhysics/sceneAPI.cpp
-  mjcPhysics/siteAPI.cpp
-  mjcPhysics/tendon.cpp
-  mjcPhysics/tokens.cpp
-)
-set_target_properties(${MJC_PHYSICS_PLUGIN_TARGET_NAME} PROPERTIES
-  OUTPUT_NAME ${MJC_PHYSICS_PLUGIN_TARGET_NAME}
-  WINDOWS_EXPORT_ALL_SYMBOLS ON
-  ${DEFAULT_CXX_VISIBILITY_PROPS}
-)
-target_compile_definitions(${MJC_PHYSICS_PLUGIN_TARGET_NAME} PRIVATE MJCPHYSICS_EXPORTS)
-target_include_directories(${MJC_PHYSICS_PLUGIN_TARGET_NAME} PUBLIC
+# The schemas' C++ classes are header-only, and their plugin has no library.
+add_library(${MJC_PHYSICS_PLUGIN_TARGET_NAME} INTERFACE)
+target_include_directories(${MJC_PHYSICS_PLUGIN_TARGET_NAME} INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../../include>
 )
 
@@ -231,10 +208,6 @@ if(APPLE)
     BUILD_RPATH "${_MJ_USD_APPLE_RPATH}"
     INSTALL_RPATH "@loader_path;@loader_path/..;@loader_path/../..;@loader_path/../../pxr;@loader_path/../../pxr/.dylibs;@loader_path/../Frameworks;@loader_path/../../Frameworks")
 
-  set_target_properties(${MJC_PHYSICS_PLUGIN_TARGET_NAME} PROPERTIES
-    BUILD_RPATH "${_MJ_USD_APPLE_RPATH}"
-    INSTALL_RPATH "@loader_path;@loader_path/..;@loader_path/../..;@loader_path/../../pxr;@loader_path/../../pxr/.dylibs;@loader_path/../Frameworks;@loader_path/../../Frameworks")
-
   set_target_properties(mujoco_usd PROPERTIES
     BUILD_RPATH "${_MJ_USD_APPLE_RPATH}"
     INSTALL_RPATH "@loader_path;@loader_path/..;@loader_path/../..;@loader_path/../../pxr;@loader_path/../../pxr/.dylibs;@loader_path/../Frameworks;@loader_path/../../Frameworks")
@@ -246,16 +219,12 @@ elseif(UNIX)
     BUILD_RPATH "${_MJ_USD_UNIX_RPATH}"
     INSTALL_RPATH "$ORIGIN;$ORIGIN/..;$ORIGIN/../..;$ORIGIN/../../pxr;$ORIGIN/../../usd_core.libs")
 
-  set_target_properties(${MJC_PHYSICS_PLUGIN_TARGET_NAME} PROPERTIES
-    BUILD_RPATH "${_MJ_USD_UNIX_RPATH}"
-    INSTALL_RPATH "$ORIGIN;$ORIGIN/..;$ORIGIN/../..;$ORIGIN/../../pxr;$ORIGIN/../../usd_core.libs")
-
   set_target_properties(mujoco_usd PROPERTIES
     BUILD_RPATH "${_MJ_USD_UNIX_RPATH}"
     INSTALL_RPATH "$ORIGIN;$ORIGIN/..;$ORIGIN/../..;$ORIGIN/../../pxr;$ORIGIN/../../usd_core.libs")
 endif()
 
-target_link_libraries(${MJC_PHYSICS_PLUGIN_TARGET_NAME} PRIVATE
+target_link_libraries(${MJC_PHYSICS_PLUGIN_TARGET_NAME} INTERFACE
   ${OPENUSD_CORE_LIBS}
 )
 
@@ -278,7 +247,7 @@ target_link_libraries(${MJCF_PLUGIN_TARGET_NAME} PRIVATE
 function(install_newton_usd_plugin install_base_dir)
   include(FetchContent)
 
-  set(NEWTON_USD_SCHEMAS_TAG v0.4.0)
+  set(NEWTON_USD_SCHEMAS_TAG akaufman/binaryless-schema)
   set(NEWTON_TARBALL_PATH
       "${MUJOCO_CMAKE_DEP_CACHE}/newton-usd-schemas-${NEWTON_USD_SCHEMAS_TAG}.tar.gz"
   )
@@ -296,7 +265,7 @@ function(install_newton_usd_plugin install_base_dir)
   else()
     FetchContent_Declare(
       newton-usd-schemas
-      GIT_REPOSITORY https://github.com/newton-physics/newton-usd-schemas.git
+      GIT_REPOSITORY https://github.com/andrewkaufman/newton-usd-schemas.git
       GIT_TAG ${NEWTON_USD_SCHEMAS_TAG}
       GIT_SHALLOW TRUE
       UPDATE_DISCONNECTED TRUE
@@ -313,10 +282,11 @@ function(install_newton_usd_plugin install_base_dir)
     endif()
   endif()
 
-  set(NEWTON_USD_DIR "${newton-usd-schemas_SOURCE_DIR}/newton_usd_schemas")
+  set(NEWTON_USD_DIR "${newton-usd-schemas_SOURCE_DIR}/newton_usd_schemas/resources")
   if(NOT EXISTS "${NEWTON_USD_DIR}")
-    message(FATAL_ERROR "newton_usd_schemas directory not found in fetched repository")
+    message(FATAL_ERROR "newton_usd_schemas/resources directory not found in fetched repository")
   endif()
+  set(NEWTON_USD_SCHEMAS_INCLUDE_DIR "${newton-usd-schemas_SOURCE_DIR}/include" CACHE INTERNAL "")
 
   set(NEWTON_BUILD_DIR "${CMAKE_BINARY_DIR}/${install_base_dir}/newton")
   file(MAKE_DIRECTORY "${NEWTON_BUILD_DIR}")
@@ -373,6 +343,7 @@ install(FILES
 install_newton_usd_plugin(
   ${MJ_USD_INSTALL_DIR_LIB}
 )
+target_include_directories(mujoco_usd PRIVATE ${NEWTON_USD_SCHEMAS_INCLUDE_DIR})
 
 # Install shared libraries and public USD headers
 install(DIRECTORY
@@ -382,7 +353,6 @@ install(DIRECTORY
 install(TARGETS
   mujoco_usd
   ${MJCF_PLUGIN_TARGET_NAME}
-  ${MJC_PHYSICS_PLUGIN_TARGET_NAME}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

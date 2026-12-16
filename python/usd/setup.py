@@ -171,8 +171,6 @@ class BuildCMakeExtension(build_ext.build_ext):
         if any(
             fnmatch.fnmatch(filename, pat)
             for pat in (
-                'libmjcPhysics.*',
-                'mjcPhysics.dll',
                 'libmujoco_usd.*',
                 'mujoco_usd.dll',
                 'libusdMjcf.*',
@@ -359,6 +357,5 @@ setuptools.setup(
     ext_modules=[
         CMakeExtension('mujoco.usd.writer'),
         CMakeExtension('mujoco.usd.layer_sink'),
-        CMakeExtension('mujoco.usd.MjcPhysics._mjcPhysics'),
     ],
 )

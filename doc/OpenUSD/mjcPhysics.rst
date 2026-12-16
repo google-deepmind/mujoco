@@ -8,11 +8,12 @@ specification of a MuJoCo simulation environment directly within a USD file. The
 <https://openusd.org/release/api/usd_physics_page_front.html>`__, but to extend existing concepts and create new types
 only where is necessary.
 
-The schema can be use `codeless <https://openusd.org/dev/api/_usd__page__generating_schemas.html#Codeless_Schemas>`__,
-or can be built with its C++ bindings. We've pre-generated `the code
-<https://github.com/google-deepmind/mujoco/tree/main/src/experimental/usd/mjcPhysics>`__ via `usdGenSchema
-<https://openusd.org/dev/api/_usd__page__generating_schemas.html>`_ for internal MuJoCo usage, but it should also work
-outside of MuJoCo.
+The schema is `codeless <https://openusd.org/dev/api/_usd__page__generating_schemas.html#Codeless_Schemas>`__: its
+`plugin <https://github.com/google-deepmind/mujoco/tree/main/src/experimental/usd/mjcPhysics>`__ needs no library. Its
+C++ classes are header-only, in ``include/mujoco/experimental/usd/mjcPhysics``, and its Python classes in
+``mujoco.usd.MjcPhysics`` are pure Python. ``usdexGenSchema``, from `usd-exchange
+<https://pypi.org/project/usd-exchange/>`__, generates the plugin and both APIs from the schema's ``schema.usda``. They
+also work outside of MuJoCo.
 
 API Schemas
 -----------

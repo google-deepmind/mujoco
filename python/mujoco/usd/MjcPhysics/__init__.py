@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Registers the mjcPhysics plugin, which the schema classes require.
 import mujoco._usd
-from pxr import Tf
 
-Tf.PreparePythonModule()
-del Tf
+from ._impl import *
+from ._impl import __all__
