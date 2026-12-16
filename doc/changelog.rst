@@ -5,6 +5,11 @@ Changelog
 Upcoming Version (not yet released)
 -----------------------------------
 
+General
+^^^^^^^
+- Enabled Clang IR profile-guided optimization (PGO) for pre-built Windows releases (~6% faster simulation, ~8%
+  smaller ``mujoco.dll``).
+
 Compiler
 ^^^^^^^^
 - Added :ref:`texture<asset-hfield-texture>` to :ref:`hfield<asset-hfield>` (``mjsHField.texture``), allowing height
