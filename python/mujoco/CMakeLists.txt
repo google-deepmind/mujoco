@@ -335,7 +335,7 @@ set(MUJOCO_DEP_VERSION_Eigen3
     CACHE STRING "Version of `Eigen3` to be fetched."
 )
 set(MUJOCO_DEP_VERSION_pybind11
-    97bf890db679505a14dfe547a5e77bb2bd05dc90 # v3.1.0
+    f1f34ab0a01dbe0e6fd45239c2f0323d75aea6e2 # v3.1.0 + pybind11#6193
     CACHE STRING "Version of `pybind11` to be fetched."
 )
 mark_as_advanced(MUJOCO_DEP_VERSION_abseil)
