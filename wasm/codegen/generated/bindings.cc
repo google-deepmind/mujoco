@@ -6024,6 +6024,7 @@ EMSCRIPTEN_BINDINGS(mujoco_bindings) {
     .property("ncol", &MjsHField::ncol, &MjsHField::set_ncol)
     .property("nrow", &MjsHField::nrow, &MjsHField::set_nrow)
     .property("size", &MjsHField::size)
+    .property("texture", &MjsHField::texture, &MjsHField::set_texture, reference())
     .property("userdata", &MjsHField::userdata, reference());
   emscripten::class_<MjsJoint>("MjsJoint")
     .property("actfrclimited", &MjsJoint::actfrclimited, &MjsJoint::set_actfrclimited)

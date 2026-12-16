@@ -5,6 +5,13 @@ Changelog
 Upcoming Version (not yet released)
 -----------------------------------
 
+Compiler
+^^^^^^^^
+- Added :ref:`texture<asset-hfield-texture>` to :ref:`hfield<asset-hfield>` (``mjsHField.texture``), allowing height
+  fields to source float32 elevation data directly from 2D :ref:`builtin textures<asset-texture>` before RGB
+  colorization and marks, with optional :ref:`nrow<asset-hfield-nrow>` and :ref:`ncol<asset-hfield-ncol>` overrides
+  (both at least 2) to evaluate the scalar field directly at a different resolution from the visual texture.
+
 Bug fixes
 ^^^^^^^^^
 - Fixed ``mujoco.sysid.apply_param_modifiers_spec`` mutating the caller's ``MjSpec`` in place and

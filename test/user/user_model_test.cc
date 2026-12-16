@@ -2625,6 +2625,40 @@ TEST_F(DiscardVisualTest, DiscardVisualDeletesPluginInstances) {
   mj_deleteSpec(spec);
 }
 
+TEST_F(DiscardVisualTest, DiscardVisualKeepsHfieldTexture) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="terrain_tex" type="2d" builtin="gradient" width="5" height="5"/>
+      <texture name="visual_tex" type="2d" builtin="checker" width="4" height="4"/>
+      <material name="visual_mat" texture="visual_tex"/>
+      <hfield name="terrain" texture="terrain_tex" size="2 2 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom name="ground" type="hfield" hfield="terrain" material="visual_mat"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  // visual_tex and visual_mat are discarded; terrain_tex stays for the hfield
+  ASSERT_EQ(mjs_discardVisual(spec, nullptr), 2) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "terrain_tex"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "visual_tex"), IsNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_MATERIAL, "visual_mat"), IsNull());
+
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->ntex, 1);
+  EXPECT_EQ(model->nhfield, 1);
+  EXPECT_EQ(model->hfield_nrow[0], 5);
+  EXPECT_EQ(model->hfield_ncol[0], 5);
+  mj_deleteModel(model);
+  mj_deleteSpec(spec);
+}
+
 // ------------- test mjs_dedupAssets ------------------------------------------
 
 using DedupAssetsTest = MujocoTest;
@@ -2925,6 +2959,38 @@ TEST_F(DedupAssetsTest, DedupAssetsKeepsDistinct) {
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "buffer1"), NotNull());
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "buffer2"), IsNull());
   mj_deleteSpec(copy);
+  mj_deleteSpec(spec);
+}
+
+TEST_F(DedupAssetsTest, DedupAssetsRewritesHfieldTexture) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <asset>
+      <texture name="grad1" type="2d" builtin="gradient" width="5" height="5"/>
+      <texture name="grad2" type="2d" builtin="gradient" width="5" height="5"/>
+      <hfield name="hf" texture="grad2" size="1 1 1 0.1"/>
+    </asset>
+    <worldbody>
+      <geom type="hfield" hfield="hf"/>
+    </worldbody>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+
+  EXPECT_EQ(mjs_dedupAssets(spec), 1) << mjs_getError(spec);
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "grad1"), NotNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "grad2"), IsNull());
+  mjsHField* hf = mjs_asHField(mjs_findElement(spec, mjOBJ_HFIELD, "hf"));
+  ASSERT_THAT(hf, NotNull());
+  EXPECT_STREQ(mjs_getString(hf->texture), "grad1");
+
+  mjModel* model = mj_compile(spec, nullptr);
+  ASSERT_THAT(model, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(model->ntex, 1);
+  EXPECT_EQ(model->nhfield, 1);
+  mj_deleteModel(model);
   mj_deleteSpec(spec);
 }
 

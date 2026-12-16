@@ -1852,7 +1852,7 @@ void mjXReader::Asset(XMLElement* section, const mjVFS* vfs) {
       NameFromFile(elem, hfield->element, hfield->file);
 
       // allocate buffer for dynamic hfield, copy user data if given
-      if (!file.has_value() && hfield->nrow > 0 && hfield->ncol > 0) {
+      if (!file.has_value() && hfield->texture->empty() && hfield->nrow > 0 && hfield->ncol > 0) {
         int nrow = hfield->nrow;
         int ncol = hfield->ncol;
         if ((int64_t)nrow * (int64_t)ncol > INT_MAX) {

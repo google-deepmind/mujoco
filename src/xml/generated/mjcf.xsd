@@ -2064,9 +2064,14 @@
   </xs:complexType>
 
   <xs:complexType name="hfield">
+    <xs:annotation>
+      <xs:documentation>constraint: at most one of: texture, file</xs:documentation>
+      <xs:documentation>constraint: at most one of: texture, elevation</xs:documentation>
+    </xs:annotation>
     <xs:attribute name="name" type="xs:string"/>
     <xs:attribute name="content_type" type="xs:string"/>
     <xs:attribute name="file" type="xs:string"/>
+    <xs:attribute name="texture" type="xs:string"/>
     <xs:attribute name="nrow" type="xs:int"/>
     <xs:attribute name="ncol" type="xs:int"/>
     <xs:attribute name="size" type="double4" use="required"/>

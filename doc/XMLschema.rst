@@ -489,6 +489,9 @@
                :ref:`file<asset-hfield-file>`
 
             .. grid-item::
+               :ref:`texture<asset-hfield-texture>`
+
+            .. grid-item::
                :ref:`nrow<asset-hfield-nrow>`
 
             .. grid-item::

@@ -249,6 +249,7 @@ inline constexpr int kMeshAttrsN = sizeof(kMeshAttrs) / sizeof(kMeshAttrs[0]);
 inline constexpr mjXAttr kHfieldAttrs[] = {
   {"name", mjXAttr::kName, 1, true, false, true, false, -1},
   {"content_type", mjXAttr::kString, 1, true, false, false, false, (int)offsetof(mjsHField, content_type)},
+  {"texture", mjXAttr::kString, 1, true, false, false, false, (int)offsetof(mjsHField, texture)},
   {"nrow", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsHField, nrow)},
   {"ncol", mjXAttr::kInt, 1, true, false, false, false, (int)offsetof(mjsHField, ncol)},
   {"size", mjXAttr::kDouble, 4, true, true, false, false, (int)offsetof(mjsHField, size)},

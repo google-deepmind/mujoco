@@ -955,10 +955,13 @@ element hfield : mjsHField {
   name               : id<hfield>
   content_type       : string
   file               : file
+  texture            : ref<texture>
   nrow               : int
   ncol               : int
   size               : double[4] (required, dim=L)
   elevation          : double[] (reading=custom, dim=1)  # flipped and zero-filled
+  exclusive texture file
+  exclusive texture elevation
 }
 
 element skin : mjsSkin {
