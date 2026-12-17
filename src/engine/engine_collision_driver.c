@@ -339,6 +339,12 @@ static inline int speculativeEnabled(const mjModel* m) {
 }
 
 
+// cached per-step speculative collision motion data
+typedef struct {
+  const mjcGeomSweep* sweeps;  // per-geom step motion (ngeom)
+} mjcSpecCache;
+
+
 // return minimum AABB half-thickness of geom g
 static inline mjtNum geomMinSize(const mjModel* m, int g) {
   const mjtNum* size = m->geom_aabb + 6*g + 3;
@@ -354,27 +360,10 @@ static inline mjtNum pairMinSize(const mjModel* m, int g1, int g2) {
 }
 
 
-// return step sweep distance if geom g moves faster than min_size
-static mjtNum geomStepSweep(const mjModel* m, const mjData* d, int g, mjtNum min_size,
-                            mjtNum dx[3], mjtNum dw[3]) {
-  if (dx) mju_zero3(dx);
-  if (dw) mju_zero3(dw);
-  if (g < 0 || m->geom_type[g] == mjGEOM_PLANE || m->geom_type[g] == mjGEOM_SDF ||
-      !mjc_GeomSupported(m->geom_type[g])) {
-    return 0;
-  }
-  mjtNum dx_copy[3], dw_copy[3];
-  mjtNum s = mjc_geomStepMotion(m, d, g, m->opt.timestep, dx_copy, dw_copy);
-
-  // if the geom is moving slower than min_size, we do not need to consider it
-  // for continuous collision detection
-  if (s < min_size) {
-    return 0;
-  }
-
-  if (dx) mju_copy3(dx, dx_copy);
-  if (dw) mju_copy3(dw, dw_copy);
-  return s;
+// return cached step sweep distance if geom g moves faster than min_size, else 0
+static inline mjtNum geomSweepIfFast(const mjcSpecCache* spec, int g, mjtNum min_size) {
+  mjtNum s = spec->sweeps[g].sweep;
+  return (s > 0 && s >= min_size) ? s : 0;
 }
 
 
@@ -395,12 +384,13 @@ static mjtNum bodyMinGeomSize(const mjModel* m, int b, int other, mjtNum min_siz
 
 
 // return 1 if any unfiltered geom on body b (against other) sweeps past min_size
-static int bodyHasFastGeom(const mjModel* m, const mjData* d, int b, int other, mjtNum min_size) {
+static int bodyHasFastGeom(const mjModel* m, int b, int other, mjtNum min_size,
+                           const mjcSpecCache* spec) {
   int adr = m->body_geomadr[b], num = m->body_geomnum[b];
   for (int i=0; i < num; i++) {
     int g = adr + i;
     if ((mjcb_contactfilter || !filterGeomBody(m, g, other)) &&
-        geomStepSweep(m, d, g, min_size, NULL, NULL) > 0) {
+        geomSweepIfFast(spec, g, min_size) > 0) {
       return 1;
     }
   }
@@ -409,13 +399,14 @@ static int bodyHasFastGeom(const mjModel* m, const mjData* d, int b, int other, 
 
 
 // return 1 if any geom in body pair (b1, b2) sweeps past the pair's minimum geom half-thickness
-static int bodyPairHasFastGeom(const mjModel* m, const mjData* d, int b1, int b2) {
+static int bodyPairHasFastGeom(const mjModel* m, int b1, int b2, const mjcSpecCache* spec) {
   mjtNum min_size = bodyMinGeomSize(m, b1, b2, mjMAXVAL);
   min_size = bodyMinGeomSize(m, b2, b1, min_size);
   if (min_size >= mjMAXVAL) {
     return 0;
   }
-  return bodyHasFastGeom(m, d, b1, b2, min_size) || bodyHasFastGeom(m, d, b2, b1, min_size);
+  return bodyHasFastGeom(m, b1, b2, min_size, spec) ||
+         bodyHasFastGeom(m, b2, b1, min_size, spec);
 }
 
 
@@ -461,22 +452,26 @@ static inline int filterSphereStatic(const mjModel* m, const mjData* d,
 
 
 // filter contact based on bounding sphere test (swept over step for fast geoms)
-static int mj_filterSphere(const mjModel* m, const mjData* d, int g1, int g2, mjtNum margin) {
+static int mj_filterSphere(const mjModel* m, const mjData* d, int g1, int g2, mjtNum margin,
+                           const mjcSpecCache* spec) {
   // static bounding sphere test when speculative collisions are disabled
-  if (!speculativeEnabled(m)) {
+  if (!spec) {
     return filterSphereStatic(m, d, g1, g2, margin);
   }
 
-  // if speculative collisions are enabled, compute the step sweep distance for each geom
-  mjtNum dx1[3], dx2[3];
+  // look up cached step sweep distance for each geom
   mjtNum min_size = pairMinSize(m, g1, g2);
-  mjtNum s1 = geomStepSweep(m, d, g1, min_size, dx1, NULL);
-  mjtNum s2 = geomStepSweep(m, d, g2, min_size, dx2, NULL);
+  mjtNum s1 = geomSweepIfFast(spec, g1, min_size);
+  mjtNum s2 = geomSweepIfFast(spec, g2, min_size);
 
   // no sweeping motion needed, check distance between centers
   if (s1 == 0 && s2 == 0) {
     return filterSphereStatic(m, d, g1, g2, margin);
   }
+
+  static const mjtNum zero3[3] = {0, 0, 0};
+  const mjtNum* dx1 = s1 > 0 ? spec->sweeps[g1].dx : zero3;
+  const mjtNum* dx2 = s2 > 0 ? spec->sweeps[g2].dx : zero3;
 
   // neither geom is a plane
   if (m->geom_rbound[g1] > 0 && m->geom_rbound[g2] > 0) {
@@ -629,10 +624,12 @@ typedef struct {
 } mjPacked32;
 
 // broadphase collision detection; return number of bodyflex pairs
-static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int maxpair);
+static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int maxpair,
+                         const mjcSpecCache* spec);
 
 // compute contacts for a batch of collision pairs on the arena starting at parena
-static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena);
+static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena,
+                           const mjcSpecCache* spec);
 
 // test active element self-collisions with SAP, pushing pairs onto the arena
 static void mj_collideFlexSAPPairs(const mjModel* m, mjData* d, mjcPairArena* arena,
@@ -959,7 +956,7 @@ static inline int isPairMerged(const mjModel* m, int g1, int g2, int startadr, i
 
 // filter candidate collision pair; return 0 if pair should be discarded
 static int filterCollisionPair(const mjModel* m, mjData* d, int g1, int g2, int ipair,
-                               int merged, int startadr, int pairadr) {
+                               int merged, int startadr, int pairadr, const mjcSpecCache* spec) {
   // merged, find matching pair
   if (merged && isPairMerged(m, g1, g2, startadr, pairadr)) {
     return 0;
@@ -995,7 +992,7 @@ static int filterCollisionPair(const mjModel* m, mjData* d, int g1, int g2, int 
   // bounding sphere filter
   mjtNum margin = getMargin(m, g1, g2, ipair);
   mjtNum gap = getGap(m, g1, g2, ipair);
-  return !mj_filterSphere(m, d, g1, g2, margin + gap);
+  return !mj_filterSphere(m, d, g1, g2, margin + gap, spec);
 }
 
 
@@ -1036,13 +1033,26 @@ void mj_collision(const mjModel* m, mjData* d) {
     memset(d->bvh_active, 0, m->nbvh);
   }
 
+  // broadphase timer, including the speculative motion cache
+  TM_START;
+
+  // cache per-geom step motion once per call when speculative collisions are enabled
+  mjcSpecCache spec_cache;
+  const mjcSpecCache* spec = NULL;
+  if (speculativeEnabled(m) && m->ngeom > 0) {
+    mj_markStack(d);
+    mjcGeomSweep* sweeps = mjSTACKALLOC(d, m->ngeom, mjcGeomSweep);
+    mjc_geomStepMotionAll(m, d, m->opt.timestep, mjcb_contactfilter == NULL, sweeps);
+    spec_cache.sweeps = sweeps;
+    spec = &spec_cache;
+  }
+
   mj_markStack(d);
 
   // broadphase collision detector
-  TM_START;
   int nmaxpairs = (nbodyflex*(nbodyflex - 1))/2;
   mjPacked32* broadphasepair = mjSTACKALLOC(d, nmaxpairs, mjPacked32);
-  int nbfpair = mj_broadphase(m, d, broadphasepair, nmaxpairs);
+  int nbfpair = mj_broadphase(m, d, broadphasepair, nmaxpairs, spec);
   unsigned int last_signature = -1;
   TM_END(mjTIMER_COL_BROAD);
 
@@ -1080,7 +1090,7 @@ void mj_collision(const mjModel* m, mjData* d) {
     for (; pairadr < npair && m->pair_signature[pairadr] <= signature; pairadr++) {
       merged = (m->pair_signature[pairadr] == signature);
       g1 = m->pair_geom1[pairadr], g2 = m->pair_geom2[pairadr];
-      if (filterCollisionPair(m, d, g1, g2, pairadr, 0, 0, 0)) {
+      if (filterCollisionPair(m, d, g1, g2, pairadr, 0, 0, 0, spec)) {
         pushGeomGeom(m, d, &arena, g1, g2, pairadr);
       }
     }
@@ -1115,15 +1125,14 @@ void mj_collision(const mjModel* m, mjData* d) {
     int cg1 = isbody1 ? singleBodyGeom(m, bf1) : -1;
     int cg2 = isbody2 ? singleBodyGeom(m, bf2) : -1;
     if (cg1 >= 0 && cg2 >= 0) {
-      if (filterCollisionPair(m, d, cg1, cg2, -1, merged, startadr, pairadr)) {
+      if (filterCollisionPair(m, d, cg1, cg2, -1, merged, startadr, pairadr, spec)) {
         pushGeomGeom(m, d, &arena, cg1, cg2, -1);
       }
     }
 
     // process bodyflex pair: midphase
     else if (!mjDISABLED(mjDSBL_MIDPHASE) && bvh1 >= 0 && bvh2 >= 0 &&
-             !(speculativeEnabled(m) && isbody1 && isbody2 &&
-               bodyPairHasFastGeom(m, d, bf1, bf2))) {
+             !(spec && isbody1 && isbody2 && bodyPairHasFastGeom(m, bf1, bf2, spec))) {
       // lazily allocate reusable stack sized for the two largest body BVHs
       if (isbody1 && isbody2 && !body_stack) {
         // TODO(b/273737633): Store bvh max depths to make this bound tighter.
@@ -1172,7 +1181,7 @@ void mj_collision(const mjModel* m, mjData* d) {
             if (!mjcb_contactfilter && filterGeomPair(m, g1, g2)) {
               continue;
             }
-            if (filterCollisionPair(m, d, g1, g2, -1, merged, startadr, pairadr)) {
+            if (filterCollisionPair(m, d, g1, g2, -1, merged, startadr, pairadr, spec)) {
               pushGeomGeom(m, d, &arena, g1, g2, -1);
             }
           }
@@ -1244,7 +1253,7 @@ void mj_collision(const mjModel* m, mjData* d) {
   // finish merging predefined geom pairs
   for (; pairadr < npair; pairadr++) {
     g1 = m->pair_geom1[pairadr], g2 = m->pair_geom2[pairadr];
-    if (filterCollisionPair(m, d, g1, g2, pairadr, 0, 0, 0)) {
+    if (filterCollisionPair(m, d, g1, g2, pairadr, 0, 0, 0, spec)) {
       pushGeomGeom(m, d, &arena, g1, g2, pairadr);
     }
   }
@@ -1306,7 +1315,11 @@ void mj_collision(const mjModel* m, mjData* d) {
 
   // narrowphase: compute contacts for all candidate pairs in a single global call
   if (npair_arena > 0) {
-    mj_narrowphase(m, d, npair_arena, arena.parena);
+    mj_narrowphase(m, d, npair_arena, arena.parena, spec);
+  }
+
+  if (spec) {
+    mj_freeStack(d);
   }
 
   // end narrowphase and midphase timer
@@ -2189,7 +2202,7 @@ static void flexAAMM(mjtNum aamm[6], const mjtNum* vbase, int flex_vertnum,
 static void makeAAMM(const mjModel* m, const mjData* d,
                      mjtNum* x_min, mjtNum* y_min, mjtNum* z_min,
                      mjtNum* x_max, mjtNum* y_max, mjtNum* z_max,
-                     int bf, const mjSAPFrame* sap_frame) {
+                     int bf, const mjSAPFrame* sap_frame, const mjcSpecCache* spec) {
   mjtNum aamm[6] = {0};
   int is_override = mjENABLED(mjENBL_OVERRIDE);
   mjtNum override_margin = is_override ? m->opt.o_margin/2 : 0;
@@ -2199,7 +2212,6 @@ static void makeAAMM(const mjModel* m, const mjData* d,
     int body = bf;
     int body_geomnum = m->body_geomnum[body];
     int has_filter = (mjcb_contactfilter != NULL);
-    int speculative = speculativeEnabled(m);
     mjtNum4 vzero = v4_splat(0);
     mjtNum4 vmin = vzero;
     mjtNum4 vmax = vzero;
@@ -2220,9 +2232,11 @@ static void makeAAMM(const mjModel* m, const mjData* d,
       const mjtNum* xmat = d->geom_xmat + 9*geom;
 
       mjtNum r_half = m->geom_rbound[geom];
-      mjtNum dx[3], dw[3];
-      mjtNum s = speculative ? geomStepSweep(m, d, geom, 0, dx, dw) : 0;
-      mjtNum s_rot = s > 0 ? mju_norm3(dw) * r_half : 0;
+      // sweep the box of every moving geom: a pair can close within the step through the motion
+      // of a geom that is not fast on its own
+      mjtNum s = spec ? spec->sweeps[geom].sweep : 0;
+      mjtNum s_rot = s > 0 ? mju_norm3(spec->sweeps[geom].dw) * r_half : 0;
+      const mjtNum* dx = s > 0 ? spec->sweeps[geom].dx : NULL;
 
       // project geom center onto the 3 frame axes: r_cen[j] = dot(xpos, frame_j)
       mjtNum4 vr_cen = projectSAP(sap_frame, xpos);
@@ -3064,7 +3078,8 @@ static inline int alwaysColliding(const mjModel* m, int b) {
 
 
 // broadphase collision detector
-static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int maxpair) {
+static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int maxpair,
+                         const mjcSpecCache* spec) {
   int npair = 0, nbody = m->nbody, nflex = m->nflex;
   int nbodyflex = nbody + nflex;
   int dsbl_filterparent = mjDISABLED(mjDSBL_FILTERPARENT);
@@ -3147,7 +3162,7 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
                        aamm + 2*ncollide + i,
                        aamm + 3*ncollide + i,
                        aamm + 4*ncollide + i,
-                       aamm + 5*ncollide + i, bfid[i], &sap_frame);
+                       aamm + 5*ncollide + i, bfid[i], &sap_frame, spec);
       }
 
       // call SAP (pass active mask only when passive entries exist)
@@ -3286,6 +3301,7 @@ typedef struct {
   int chunksize;            // number of pairs to process per task
   int maxcon;               // maximum number of contacts (size of conbuffer)
   int user_collider;        // 1 if mjCOLLISIONFUNC differs from mjDEFAULTCOLLISIONFUNC
+  const mjcSpecCache* spec; // cached per-step speculative motion, or NULL if disabled
 } mjContactArg;
 
 
@@ -3355,15 +3371,22 @@ static inline int pairMaxContact(const mjModel* m, const mjcPair* pair) {
 // returning 0 for a CCD pair only costs performance (mjc_penetration falls
 // back to per-call stack allocation when no buffer is bound), so the denylist
 // is safe and new analytical colliders don't need to be added for correctness
-static inline int pairNeedsCCD(const mjModel* m, const mjcPair* pair, int user_collider) {
+static inline int pairNeedsCCD(const mjModel* m, const mjcPair* pair, int user_collider,
+                               const mjcSpecCache* spec) {
   if (mjDISABLED(mjDSBL_NATIVECCD)) {
     return 0;
   }
 
   switch (pair->type) {
     case mjCPAIR_GEOM_GEOM: {
-      if (speculativeEnabled(m)) {
-        return 1;
+      if (spec && pair->geom_geom.sub_g1 < 0 && pair->geom_geom.sub_g2 < 0) {
+        int g1 = pair->geom_geom.g1;
+        int g2 = pair->geom_geom.g2;
+        mjtNum min_size = pairMinSize(m, g1, g2);
+        if (geomSweepIfFast(spec, g1, min_size) > 0 ||
+            geomSweepIfFast(spec, g2, min_size) > 0) {
+          return 1;
+        }
       }
       int type1 = m->geom_type[pair->geom_geom.g1];
       int type2 = m->geom_type[pair->geom_geom.g2];
@@ -3456,7 +3479,7 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
               break;
           }
         }
-        if (speculativeEnabled(m) && sub_g1 < 0 && sub_g2 < 0) {
+        if (conargs->spec && sub_g1 < 0 && sub_g2 < 0) {
           // check for active surface contact (in-gap contacts are only replaced if
           // CCD finds a surface hit)
           int active = 0;
@@ -3467,10 +3490,13 @@ static void collisionTask(const mjModel* m, mjData* d, void* arg, int thread_id,
             }
           }
           mjtNum min_size = pairMinSize(m, g1, g2);
-          if (!active && (geomStepSweep(m, d, g1, min_size, NULL, NULL) > 0 ||
-                          geomStepSweep(m, d, g2, min_size, NULL, NULL) > 0)) {
-            int nccd = mjc_advanceGeomPair(m, d, g1, g2, margin, conbuffer + conpos,
-                                           epabuffer + thread_id * conargs->ccd_size);
+          if (!active && (geomSweepIfFast(conargs->spec, g1, min_size) > 0 ||
+                          geomSweepIfFast(conargs->spec, g2, min_size) > 0)) {
+            int nccd = mjc_advanceGeomPairWithSweep(m, d, g1, g2, ipair >= 0, margin,
+                                                    conargs->spec->sweeps + g1,
+                                                    conargs->spec->sweeps + g2,
+                                                    conbuffer + conpos,
+                                                    epabuffer + thread_id * conargs->ccd_size);
             if (nccd > 0) {
               ncon[i] = nccd;
               pair[i].geom_geom.spec = 1;
@@ -4566,7 +4592,8 @@ static inline void filterPreContacts(const mjModel* m, mjData* d, mjContactArg* 
 
 
 // compute contacts for a batch of collision pairs on the arena starting at parena
-static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena) {
+static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena,
+                           const mjcSpecCache* spec) {
   int nthread = mju_numThread(d);
   // try to balance load of 5 chunks per thread
   int chunksize = (nthread == 1) ? npair : mjMAX(1, npair / (5 * nthread));
@@ -4599,7 +4626,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
                m->geom_type[buffer[i].geom_geom.g1] != mjGEOM_HFIELD) {
       has_sdf = 1;
     }
-    if (!has_ccd && pairNeedsCCD(m, buffer + i, user_collider)) {
+    if (!has_ccd && pairNeedsCCD(m, buffer + i, user_collider, spec)) {
       has_ccd = 1;
     }
   }
@@ -4627,6 +4654,7 @@ static void mj_narrowphase(const mjModel* m, mjData* d, int npair, size_t parena
   arg.chunksize = chunksize;
   arg.maxcon = maxcon;
   arg.user_collider = user_collider;
+  arg.spec = spec;
 
   // dispatch narrowphase to threads with local stack allocation for EPA and SDF scratch
   {

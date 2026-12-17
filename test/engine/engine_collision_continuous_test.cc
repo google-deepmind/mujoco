@@ -1060,6 +1060,65 @@ TEST_F(ContinuousCollisionTest, SlightlyTiltedThinCardGetsFourFaceContacts) {
   mj_deleteModel(m);
 }
 
+TEST_F(ContinuousCollisionTest, CachedStepMotionMatchesAdvanceGeomPair) {
+  // The collision driver takes step motion from a per-geom cache filled in one
+  // pass over the bodies, mjc_advanceGeomPair computes it for its two geoms.
+  // For a geom with two moving ancestors the two sum joint velocities in a
+  // different order, so their speculative contacts agree up to rounding.
+  constexpr char kArmXml[] = R"(
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0">
+      <flag speculative="enable"/>
+    </option>
+    <worldbody>
+      <geom name="wall" type="box" size="0.5 0.01 0.5" pos="0 0.20 0"/>
+      <body>
+        <joint axis="0 0 1"/>
+        <geom size="0.02" mass="1"/>
+        <body pos="0.2 0 0">
+          <joint axis="0 0 1"/>
+          <geom size="0.02" mass="1"/>
+          <body pos="0.2 0 0">
+            <geom name="tip" type="box" size="0.02 0.02 0.02" mass="0.5"/>
+          </body>
+        </body>
+      </body>
+    </worldbody>
+  </mujoco>)";
+  mjModel* m = Load(kArmXml);
+  mjData* d = mj_makeData(m);
+  d->qvel[0] = 60.0;
+  d->qvel[1] = 60.0;
+  mj_fwdPosition(m, d);
+
+  int wall = mj_name2id(m, mjOBJ_GEOM, "wall");
+  int tip = mj_name2id(m, mjOBJ_GEOM, "tip");
+  mjPreContact con[4];
+  std::vector<char> buffer(mjc_ccdSize(m->npolygonmax, m->nmeshdegmax, 0));
+  int ncon = mjc_advanceGeomPair(m, d, wall, tip, 0.0, con, buffer.data());
+  ASSERT_GT(ncon, 0);
+
+  // the driver's contacts for the pair, in order
+  int nfound = 0;
+  for (int i = 0; i < d->ncon; i++) {
+    const mjContact& c = d->contact[i];
+    if (c.geom[0] != wall || c.geom[1] != tip) {
+      continue;
+    }
+    ASSERT_LT(nfound, ncon);
+    EXPECT_NEAR(c.dist, con[nfound].dist, MjTol(1e-10, 1e-4));
+    for (int k = 0; k < 3; k++) {
+      EXPECT_NEAR(c.pos[k], con[nfound].pos[k], MjTol(1e-10, 1e-4));
+      EXPECT_NEAR(c.frame[k], con[nfound].normal[k], MjTol(1e-10, 1e-4));
+    }
+    nfound++;
+  }
+  EXPECT_EQ(nfound, ncon);
+
+  mj_deleteData(d);
+  mj_deleteModel(m);
+}
+
 TEST_F(ContinuousCollisionTest, RayOcclusionRespectsContactExclude) {
   constexpr char kExcludeXml[] = R"(
   <mujoco>

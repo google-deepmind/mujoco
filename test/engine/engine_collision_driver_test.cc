@@ -3460,6 +3460,130 @@ TEST_F(MjCollisionTest, SpeculativeFastGeomIgnoresNonCollidingGeoms) {
   EXPECT_TRUE(d->bvh_active[m->body_bvhadr[body_a]]);
 }
 
+TEST_F(MjCollisionTest, SpeculativeCachedMotionArticulatedAndExplicitPair) {
+  // Verify that the cached step motion catches:
+  // 1) a welded child geom at the tip of a fast 2-link articulated arm, and
+  // 2) an explicit <contact><pair> whose geoms have contype=0 conaffinity=0, so
+  //    that they get step motion only because the pair names them.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0">
+      <flag speculative="enable"/>
+    </option>
+    <worldbody>
+      <geom name="arm_wall" type="box" size="0.5 0.01 0.5" pos="0 0.20 0"/>
+      <body name="link1">
+        <joint name="j1" axis="0 0 1"/>
+        <geom name="g1" size="0.02" mass="1"/>
+        <body name="link2" pos="0.2 0 0">
+          <joint name="j2" axis="0 0 1"/>
+          <geom name="g2" size="0.02" mass="1"/>
+          <body name="tip_welded" pos="0.2 0 0">
+            <geom name="tip_geom" type="box" size="0.02 0.02 0.02" mass="0.5"/>
+          </body>
+        </body>
+      </body>
+      <body name="explicit_ball" pos="5 0 0.036">
+        <freejoint/>
+        <geom name="explicit_ball_geom" size="0.03" mass="1"
+              contype="0" conaffinity="0"/>
+      </body>
+      <body name="explicit_wall_body" mocap="true" pos="5 0 0">
+        <geom name="explicit_wall" type="box" size="0.5 0.5 0.002"
+              contype="0" conaffinity="0"/>
+      </body>
+      <body name="explicit_wall2_body" mocap="true" pos="10 0 0">
+        <geom name="explicit_wall2" type="box" size="0.5 0.5 0.002"
+              contype="0" conaffinity="0"/>
+      </body>
+      <body name="explicit_ball2" pos="10 0 0.036">
+        <freejoint/>
+        <geom name="explicit_ball2_geom" size="0.03" mass="1"
+              contype="0" conaffinity="0"/>
+      </body>
+    </worldbody>
+    <contact>
+      <pair geom1="explicit_ball_geom" geom2="explicit_wall"/>
+      <pair geom1="explicit_wall2" geom2="explicit_ball2_geom"/>
+    </contact>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // Check that one moving explicit-pair geom lands in pair_geom1 and the other
+  // lands in pair_geom2.
+  int g_ball1 = mj_name2id(m.get(), mjOBJ_GEOM, "explicit_ball_geom");
+  int g_ball2 = mj_name2id(m.get(), mjOBJ_GEOM, "explicit_ball2_geom");
+  ASSERT_EQ(m->npair, 2);
+  bool ball1_in_geom1 =
+      (m->pair_geom1[0] == g_ball1 || m->pair_geom1[1] == g_ball1);
+  bool ball2_in_geom2 =
+      (m->pair_geom2[0] == g_ball2 || m->pair_geom2[1] == g_ball2);
+  ASSERT_TRUE(ball1_in_geom1);
+  ASSERT_TRUE(ball2_in_geom2);
+
+  // Spin both hinge joints so the welded tip sweeps through arm_wall at y=0.20.
+  d->qvel[0] = 60.0;
+  d->qvel[1] = 60.0;
+  mj_forward(m.get(), d.get());
+  EXPECT_THAT(colliding_pairs(m.get(), d.get()),
+              testing::Contains(GeomPair("arm_wall", "tip_geom")));
+
+  // Move each explicit-pair ball 0.006 per step past its wall's 0.002
+  // half-thickness: each pair is found only if that ball has step motion.
+  mj_resetData(m.get(), d.get());
+  int dof_ball1 = m->body_dofadr[m->geom_bodyid[g_ball1]];
+  int dof_ball2 = m->body_dofadr[m->geom_bodyid[g_ball2]];
+  d->qvel[dof_ball1 + 2] = -0.6;
+  d->qvel[dof_ball2 + 2] = -0.6;
+  mj_forward(m.get(), d.get());
+  EXPECT_THAT(colliding_pairs(m.get(), d.get()),
+              testing::IsSupersetOf(
+                  {GeomPair("explicit_ball_geom", "explicit_wall"),
+                   GeomPair("explicit_ball2_geom", "explicit_wall2")}));
+
+  // Stationary scene with speculative enabled: no spurious contacts.
+  mj_resetData(m.get(), d.get());
+  mj_forward(m.get(), d.get());
+  EXPECT_THAT(colliding_pairs(m.get(), d.get()), IsEmpty());
+}
+
+TEST_F(MjCollisionTest, SpeculativeFastGeomMeetsSlowMovingGeom) {
+  // Two boxes close a gap of 0.04 within one step: one moves 0.03, more than
+  // its 0.025 half-size, and the other moves 0.02 towards it. The pair is found
+  // only if broadphase also sweeps the box that is not fast on its own.
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option timestep="0.01" gravity="0 0 0">
+      <flag speculative="enable"/>
+    </option>
+    <worldbody>
+      <body pos="0 0 0.045">
+        <freejoint/>
+        <geom name="fast" type="box" size="0.025 0.025 0.025"/>
+      </body>
+      <body pos="0 0 -0.045">
+        <freejoint/>
+        <geom name="slow" type="box" size="0.025 0.025 0.025"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  d->qvel[2] = -3.0;
+  d->qvel[8] = 2.0;
+  mj_forward(m.get(), d.get());
+  EXPECT_THAT(colliding_pairs(m.get(), d.get()),
+              testing::Contains(GeomPair("fast", "slow")));
+}
+
 TEST_F(MjCollisionTest, BroadphaseSleepMocapAndStaticPlanes) {
   static constexpr char kXml[] = R"(
   <mujoco>
