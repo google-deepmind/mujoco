@@ -303,8 +303,10 @@ function createTestLoader(server, wasm, overrides = {}) {
     now: () => (tick += 10),
     module: wasm,
     getHeapU8: () => wasm.heap,
-    // Small chunk size keeps in-memory test payloads fast.
-    chunkSize: 3000,
+    // Small chunk thresholds keep in-memory test payloads fast while exercising
+    // identical wave-balancing math.
+    minChunk: 1024,
+    maxChunk: 8192,
     modelCacheBytes: 64 * 1024,
     paintDelayMs: 60,
     prefetchPollMs: 250,
@@ -315,37 +317,101 @@ function createTestLoader(server, wasm, overrides = {}) {
 }
 
 describe("computeModelChunks", () => {
-  test("splits bundles into fixed 64 MiB chunks", () => {
-    const small = page.computeModelChunks(40 * MIB);
-    const twoChunks = page.computeModelChunks(124 * MIB);
-    const threeChunks = page.computeModelChunks(150 * MIB);
+  test("desktop saturates all 6 workers in one wave for 40 to 192 MiB models", () => {
+    const cardsChunks = page.computeModelChunks(40 * MIB, 6);
+    const g1Chunks = page.computeModelChunks(124 * MIB, 6);
+    const maxOneWaveChunks = page.computeModelChunks(192 * MIB, 6);
 
-    assert.deepEqual(small, [{ offset: 0, size: 40 * MIB }]);
-    assert.deepEqual(twoChunks, [
-      { offset: 0, size: 64 * MIB },
-      { offset: 64 * MIB, size: 60 * MIB },
-    ]);
-    assert.deepEqual(threeChunks, [
-      { offset: 0, size: 64 * MIB },
-      { offset: 64 * MIB, size: 64 * MIB },
-      { offset: 128 * MIB, size: 22 * MIB },
-    ]);
+    assert.equal(cardsChunks.length, 6);
+    assert.equal(cardsChunks[0].size, Math.ceil((40 * MIB) / 6));
+    assert.equal(
+      cardsChunks.reduce((acc, c) => acc + c.size, 0),
+      40 * MIB,
+    );
+
+    assert.equal(g1Chunks.length, 6);
+    assert.equal(
+      g1Chunks.reduce((acc, c) => acc + c.size, 0),
+      124 * MIB,
+    );
+
+    assert.equal(maxOneWaveChunks.length, 6);
+    // 192 MiB / 6 = exactly 32 MiB per chunk (the MAX_CHUNK ceiling).
+    assert.equal(maxOneWaveChunks[0].size, 32 * MIB);
+    assert.equal(maxOneWaveChunks[5].offset, 160 * MIB);
+    assert.equal(maxOneWaveChunks[5].size, 32 * MIB);
   });
 
-  test("returns empty list for zero, negative, or invalid chunk sizes", () => {
-    assert.deepEqual(page.computeModelChunks(0), []);
-    assert.deepEqual(page.computeModelChunks(-10), []);
+  test("enforces 4 MiB floor for small bundles while respecting maxChunk cap", () => {
+    const tiny = page.computeModelChunks(100, 6);
+    const atFloor = page.computeModelChunks(4 * MIB, 6);
+    const justOverFloor = page.computeModelChunks(4 * MIB + 1, 6);
+    const eightMiB = page.computeModelChunks(8 * MIB, 6);
+    const tenMiB = page.computeModelChunks(10 * MIB, 6);
+    const minExceedsMax = page.computeModelChunks(10 * MIB, 6, 4 * MIB, MIB);
+
+    assert.deepEqual(tiny, [{ offset: 0, size: 100 }]);
+    assert.deepEqual(atFloor, [{ offset: 0, size: 4 * MIB }]);
+    assert.deepEqual(justOverFloor, [{ offset: 0, size: 4 * MIB + 1 }]);
+    assert.deepEqual(eightMiB, [
+      { offset: 0, size: 4 * MIB },
+      { offset: 4 * MIB, size: 4 * MIB },
+    ]);
+    // floor(10 MiB / 4 MiB) = 2 chunks of 5 MiB each (both >= 4 MiB floor).
+    assert.deepEqual(tenMiB, [
+      { offset: 0, size: 5 * MIB },
+      { offset: 5 * MIB, size: 5 * MIB },
+    ]);
+    // When minChunk > maxChunk, maxChunk still caps every chunk.
+    assert.equal(minExceedsMax.length, 10);
+    assert.ok(minExceedsMax.every((c) => c.size <= MIB));
+  });
+
+  test("balances models above one wave into full 6-worker waves with no straggler", () => {
+    // 192 MiB + 1 byte needs 2 waves of 6 = 12 chunks (~16 MiB each),
+    // rather than 6 x 32 MiB + a 1-byte straggler wave.
+    const total = 192 * MIB + 1;
+    const chunks = page.computeModelChunks(total, 6);
+
+    assert.equal(chunks.length, 12);
+    assert.equal(chunks[0].size, 16 * MIB + 1);
+    assert.equal(chunks[11].size, 16 * MIB - 10);
+    assert.equal(
+      chunks.reduce((acc, c) => acc + c.size, 0),
+      total,
+    );
+  });
+
+  test("memory-constrained mode balances into 2-worker waves under 32 MiB", () => {
+    const spotChunks = page.computeModelChunks(51 * MIB, 2);
+    const g1Chunks = page.computeModelChunks(124 * MIB, 2);
+
+    // 51 MiB <= 2 * 32 MiB -> 1 wave of 2 x 25.5 MiB.
+    assert.equal(spotChunks.length, 2);
+    assert.equal(spotChunks[0].size, 25.5 * MIB);
+
+    // 124 MiB -> 2 waves of 2 = 4 x 31 MiB.
+    assert.equal(g1Chunks.length, 4);
+    assert.equal(g1Chunks[0].size, 31 * MIB);
+    assert.equal(g1Chunks[3].offset, 93 * MIB);
+  });
+
+  test("returns empty list for zero, negative, or non-finite parameters", () => {
+    assert.deepEqual(page.computeModelChunks(0, 6), []);
+    assert.deepEqual(page.computeModelChunks(-10, 6), []);
+    assert.deepEqual(page.computeModelChunks(1024), []);
     assert.deepEqual(page.computeModelChunks(1024, 0), []);
-    assert.deepEqual(page.computeModelChunks(1024, -64), []);
     assert.deepEqual(page.computeModelChunks(1024, Number.NaN), []);
-    assert.deepEqual(page.computeModelChunks(1024, Number.POSITIVE_INFINITY), []);
+    assert.deepEqual(page.computeModelChunks(1024, 6, 0, 8192), []);
+    assert.deepEqual(page.computeModelChunks(1024, 6, 1024, -1), []);
   });
 });
 
 describe("createModelLoader parallel download and generation guards", () => {
-  test("downloads chunks in parallel and reassembles exact bytes", async () => {
+  test("saturates 6 concurrent chunk requests and reassembles exact bytes", async () => {
     const server = new FakeModelServer();
     const wasm = new FakeWasmModule();
+    // Non-divisible size > 6 * minChunk (6144) and <= 6 * maxChunk (49152).
     const bundle = makePatternBytes(20003, 7);
     const crc = 230240956;
     server.setCurrentModel(crc, bundle);
@@ -364,7 +430,8 @@ describe("createModelLoader parallel download and generation guards", () => {
   test("caps concurrent chunk fetches at 2 in memory-constrained mode", async () => {
     const server = new FakeModelServer();
     const wasm = new FakeWasmModule();
-    const bundle = makePatternBytes(12000, 11);
+    // 30,000 B with parallel=2, maxChunk=8192 -> 2 waves of 2 = 4 chunks.
+    const bundle = makePatternBytes(30000, 11);
     const crc = 555001;
     server.setCurrentModel(crc, bundle);
     wasm.registerExpectedCrc(bundle, crc);
@@ -451,7 +518,7 @@ describe("createModelLoader retries and failure handling", () => {
     server.setCurrentModel(crc, bundle);
     wasm.registerExpectedCrc(bundle, crc);
     server.injectNext(
-      (r) => r.params.get("offset_bytes") === "3000",
+      (r) => r.params.get("offset_bytes") === "2000",
       () => makeResponse(500, "transient error"),
     );
     const { loader } = createTestLoader(server, wasm);
@@ -514,6 +581,52 @@ describe("createModelLoader retries and failure handling", () => {
     assert.equal(singleReqs.length, 1);
     assert.equal(wasm.parsedBundles.length, 1);
     assert.deepEqual(wasm.parsedBundles[0].bytes, bundle);
+  });
+
+  test("rejects non-numeric total_bytes and empty chunk plans instead of returning zeroed bytes", async () => {
+    const bundle = makePatternBytes(4096, 33);
+    const crc = 3333;
+
+    // Non-numeric total_bytes string must not allocate and return a zeroed buffer.
+    const stringServer = new FakeModelServer();
+    const stringWasm = new FakeWasmModule();
+    stringServer.setCurrentModel(crc, bundle);
+    stringWasm.registerExpectedCrc(bundle, crc);
+    const { loader: stringLoader } = createTestLoader(stringServer, stringWasm, {
+      maxDownloadAttempts: 1,
+      fetch: async (url, init) => {
+        const parsed = new URL(url, "http://localhost");
+        if (parsed.searchParams.has("total_bytes")) {
+          return makeResponse(200, { total_bytes: String(bundle.length) });
+        }
+        return stringServer.fetch(url, init);
+      },
+    });
+    await stringLoader.reloadModel(crc);
+    assert.equal(
+      stringServer.requests.some((r) => r.params.has("offset_bytes")),
+      false,
+    );
+    assert.equal(stringWasm.parsedBundles.length, 1);
+    assert.deepEqual(stringWasm.parsedBundles[0].bytes, bundle);
+
+    // Invalid chunk parameters yielding [] must also fail over instead of returning zeros.
+    const badChunkServer = new FakeModelServer();
+    const badChunkWasm = new FakeWasmModule();
+    badChunkServer.setCurrentModel(crc, bundle);
+    badChunkWasm.registerExpectedCrc(bundle, crc);
+    const { loader: badChunkLoader } = createTestLoader(
+      badChunkServer,
+      badChunkWasm,
+      { parallel: 0, maxDownloadAttempts: 1 },
+    );
+    await badChunkLoader.reloadModel(crc);
+    assert.equal(
+      badChunkServer.requests.some((r) => r.params.has("offset_bytes")),
+      false,
+    );
+    assert.equal(badChunkWasm.parsedBundles.length, 1);
+    assert.deepEqual(badChunkWasm.parsedBundles[0].bytes, bundle);
   });
 
   test("frees WASM buffer even when parseModelBuffer throws", async () => {
@@ -612,8 +725,8 @@ describe("createModelLoader LRU cache and background prefetch", () => {
     const server = new FakeModelServer();
     const wasm = new FakeWasmModule();
     const bundleA = makePatternBytes(4000, 1);
-    // 4 chunks of 3000 B with parallel=2 so chunk 4 issues AFTER promotion to
-    // verify priority upgrades from "low" to "high".
+    // 2 waves of 2 = 4 chunks (parallel=2, maxChunk=4096) so wave 2 issues
+    // AFTER promotion to verify priority upgrades from "low" to "high".
     const bundleB = makePatternBytes(12000, 2);
     server.setCurrentModel(1, bundleA);
     server.addCachedModel(2, bundleB);
@@ -621,7 +734,8 @@ describe("createModelLoader LRU cache and background prefetch", () => {
     wasm.registerExpectedCrc(bundleB, 2);
     const { loader } = createTestLoader(server, wasm, {
       parallel: 2,
-      chunkSize: 3000,
+      minChunk: 1024,
+      maxChunk: 4096,
     });
 
     await loader.reloadModel(1);

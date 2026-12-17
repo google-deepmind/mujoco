@@ -32,7 +32,8 @@
   const WS_CLOSE_INACTIVE = 4003;
   const WS_CLOSE_NOT_CONTROLLER = 4004;
 
-  const MODEL_CHUNK_BYTES = 64 * 1024 * 1024; // 64 MiB per request
+  const MODEL_CHUNK_MIN_BYTES = 4 * 1024 * 1024; // 4 MiB floor
+  const MODEL_CHUNK_MAX_BYTES = 32 * 1024 * 1024; // 32 MiB cap
   const MAX_DROP_FILE_BYTES = 64 * 1024 * 1024; // Server WebSocket max_size
 
   // Keep in sync with assets staged in web/CMakeLists.txt.
@@ -162,16 +163,34 @@
     return "/model" + (params.length ? "?" + params.join("&") : "");
   }
 
-  // Splits a bundle into fixed-size chunks (64 MiB by default).
-  function computeModelChunks(totalSize, chunkSize = MODEL_CHUNK_BYTES) {
+  // Splits a bundle across up to `parallel` concurrent requests (at least
+  // `minChunk` per request, capped at `maxChunk`, and balanced into full
+  // `parallel`-sized waves so medium-sized models still saturate all workers
+  // without straggler waves or large retry/memory spikes).
+  function computeModelChunks(
+    totalSize,
+    parallel,
+    minChunk = MODEL_CHUNK_MIN_BYTES,
+    maxChunk = MODEL_CHUNK_MAX_BYTES,
+  ) {
     if (
-      !totalSize ||
+      !Number.isFinite(totalSize) ||
       totalSize <= 0 ||
-      !Number.isFinite(chunkSize) ||
-      chunkSize <= 0
+      !Number.isFinite(parallel) ||
+      parallel <= 0 ||
+      !Number.isFinite(minChunk) ||
+      minChunk <= 0 ||
+      !Number.isFinite(maxChunk) ||
+      maxChunk <= 0
     ) {
       return [];
     }
+    const waves = Math.max(1, Math.ceil(totalSize / (parallel * maxChunk)));
+    const numChunks = Math.max(
+      Math.ceil(totalSize / maxChunk),
+      Math.min(Math.floor(totalSize / minChunk), parallel * waves),
+    );
+    const chunkSize = Math.ceil(totalSize / numChunks);
     const chunks = [];
     for (let offset = 0; offset < totalSize; offset += chunkSize) {
       chunks.push({
@@ -198,10 +217,9 @@
   // later switch to one of them is instant.
   //
   // The page keeps the bytes itself rather than relying on the browser's HTTP
-  // cache alone: Chromium refuses cache entries over 1/8 of its disk cache
-  // (40 MiB on the default 320 MiB cache), which a full 64 MiB chunk below
-  // already exceeds, and the rest of the user's browsing can evict entries at
-  // any time.
+  // cache alone: Chromium caps individual disk-cache entries at 1/8 of its
+  // cache size and the rest of the user's browsing can evict entries at any
+  // time.
   function createModelLoader(options = {}) {
     const isMemoryConstrained = Boolean(options.isMemoryConstrained);
     const modelCacheBytesLimit =
@@ -210,8 +228,10 @@
         : (isMemoryConstrained ? 64 : 256) * 1024 * 1024;
     const parallel =
       options.parallel != null ? options.parallel : isMemoryConstrained ? 2 : 6;
-    const chunkSize =
-      options.chunkSize != null ? options.chunkSize : MODEL_CHUNK_BYTES;
+    const minChunk =
+      options.minChunk != null ? options.minChunk : MODEL_CHUNK_MIN_BYTES;
+    const maxChunk =
+      options.maxChunk != null ? options.maxChunk : MODEL_CHUNK_MAX_BYTES;
     const maxChunkRetries =
       options.maxChunkRetries != null ? options.maxChunkRetries : 3;
     const chunkRetryDelayMs =
@@ -313,11 +333,9 @@
 
     // Parallel chunked model download.
     //
-    // Fetches a bundle in up to PARALLEL concurrent 64 MiB requests into a
-    // Uint8Array. Each chunk is retried up to MAX_RETRIES times on transient
-    // errors (proxy resets, HTTP2 protocol errors, etc.). Returns the bytes
-    // on success, null on failure, and undefined when the server no longer
-    // has the bundle or refuses it because the session is full.
+    // Returns the bytes on success, null on failure, and undefined when the
+    // server no longer has the bundle or refuses it because the session is
+    // full.
     async function fetchModelChunked(crc, job) {
       try {
         const totalSizeResp = await fetchFn(modelUrl(crc, "total_bytes"), {
@@ -332,10 +350,16 @@
         if (!totalSizeResp.ok) return null;
         const totalSizeData = await totalSizeResp.json();
         const totalSize = totalSizeData.total_bytes;
-        if (!totalSize || totalSize <= 0) return null;
+        if (!Number.isInteger(totalSize) || totalSize <= 0) return null;
 
+        const chunks = computeModelChunks(
+          totalSize,
+          parallel,
+          minChunk,
+          maxChunk,
+        );
+        if (chunks.length === 0) return null;
         const bytes = new Uint8Array(totalSize);
-        const chunks = computeModelChunks(totalSize, chunkSize);
 
         job.bytesDownloaded = 0;
         job.totalBytes = totalSize;
@@ -1088,7 +1112,8 @@
     WS_CLOSE_SESSION_FULL,
     WS_CLOSE_INACTIVE,
     WS_CLOSE_NOT_CONTROLLER,
-    MODEL_CHUNK_BYTES,
+    MODEL_CHUNK_MIN_BYTES,
+    MODEL_CHUNK_MAX_BYTES,
     MAX_DROP_FILE_BYTES,
     FILAMENT_ASSETS,
     isMemoryConstrainedDevice,
