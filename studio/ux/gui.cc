@@ -1919,6 +1919,7 @@ void RenderOptsGui(mjrfRenderOpts* render_opts, mjrDrawMode* draw_mode) {
     ImGui_EnumCombo<mjrQuality>("Upsampling", ao.upsampling);
     ImGui::SliderFloat("Radius", &ao.radius, 0.0f, 10.0f);
     ImGui_Checkbox("Bent Normals", ao.bent_normals);
+    ImGui_Input("Bilateral Threshold", &ao.bilateral_threshold, {.min = 0.0f});
     ImGui::TreePop();
   }
 
