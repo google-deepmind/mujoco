@@ -60,6 +60,7 @@ py_library(
         "minimize.py",
         "renderer.py",
         "rollout.py",
+        "spatialrt_renderer.py",
     ],
     data = [
         ":_batch",
@@ -624,4 +625,14 @@ py_test(
     srcs = ["egl_test.py"],
     data = ["//python/mujoco/egl:__init__.py"],
     deps = ["//python/mujoco/pypi:absltest"],
+)
+
+py_test(
+    name = "spatialrt_renderer_test",
+    srcs = ["spatialrt_renderer_test.py"],
+    deps = [
+        ":mujoco",
+        "//python/mujoco/pypi:absltest",
+        "//python/mujoco/pypi:numpy",
+    ],
 )

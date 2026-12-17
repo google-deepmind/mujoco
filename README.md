@@ -134,7 +134,8 @@ for bug reports, feature requests and other development-related subjects.
 
 ## Related software
 MuJoCo is the backbone for numerous robotics and machine learning packages.
-Below we list first-party frameworks, bindings, and converters.
+Below we list first-party frameworks, bindings, converters, and external
+renderers.
 
 ### Robotics and RL
 
@@ -186,6 +187,12 @@ application, and more).
   a script for converting composite OBJ files into a loadable MJCF model.
 - **onshape**: [Onshape to Robot](https://github.com/rhoban/onshape-to-robot)
   Converts [onshape](https://www.onshape.com/en/) CAD assemblies to MJCF.
+
+### External Renderers
+
+- **SpatialRT**: [SpatialRT](https://github.com/xkqin/SpatialRT) provides a
+  pure-CUDA and Apple Metal batched RGB-D and 3D-ESDF rendering backend for
+  MuJoCo and PyTorch without OpenGL/EGL or RT cores.
 
 ## Citation
 
