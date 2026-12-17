@@ -892,7 +892,6 @@ def _sensor_pos(
   body_mass: wp.array2d[float],
   body_subtreemass: wp.array2d[float],
   jnt_qposadr: wp.array[int],
-  geom_type: wp.array[int],
   site_type: wp.array[int],
   site_size: wp.array2d[wp.vec3],
   cam_bodyid: wp.array[int],
@@ -931,6 +930,7 @@ def _sensor_pos(
   contact_dist_in: wp.array[float],
   contact_pos_in: wp.array[wp.vec3],
   contact_frame_in: wp.array[wp.mat33],
+  contact_geom_in: wp.array[wp.vec2i],
   # In:
   sensor_collision_in: wp.array2d[wp.uint64],
   sensor_compute: wp.array2d[bool],
@@ -1075,13 +1075,8 @@ def _sensor_pos(
               pos = contact_pos_in[conid]
             if sensortype == SensorType.GEOMNORMAL or sensortype == SensorType.GEOMFROMTO:
               normal = contact_frame_in[conid][0]
-
-            if geom_type[geomid1] > geom_type[geomid2]:
-              flip = True
-            elif geom_type[geomid1] == geom_type[geomid2]:
-              flip = geomid1 > geomid2
-            else:
-              flip = False
+              # contact normal points from contact.geom[0] to contact.geom[1]
+              flip = contact_geom_in[conid][0] != geomid1
     # the segment from geom 1 to geom 2, which points along the contact normal or against it
     if dist >= cutoff or dist == 0.0:
       segment = wp.vec3()
@@ -1318,7 +1313,6 @@ def _compute_sensor_pos(
       m.body_mass,
       m.body_subtreemass,
       m.jnt_qposadr,
-      m.geom_type,
       m.site_type,
       m.site_size,
       m.cam_bodyid,
@@ -1356,6 +1350,7 @@ def _compute_sensor_pos(
       d.contact.dist,
       d.contact.pos,
       d.contact.frame,
+      d.contact.geom,
       sensor_collision,
       sensor_compute,
       out_adr,
