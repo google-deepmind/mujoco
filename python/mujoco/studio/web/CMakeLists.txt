@@ -130,6 +130,7 @@ if(EMSCRIPTEN)
         $<TARGET_FILE_DIR:web_client>/web_client.js
         $<TARGET_FILE_DIR:web_client>/web_client.wasm
         ${CMAKE_CURRENT_SOURCE_DIR}/index.html
+        ${CMAKE_CURRENT_SOURCE_DIR}/web_client_page.js
         ${PROJECT_SOURCE_DIR}/studio/favicon.ico
         ${WEB_CLIENT_DIST_DIR}
     COMMAND ${CMAKE_COMMAND} -E copy_directory
