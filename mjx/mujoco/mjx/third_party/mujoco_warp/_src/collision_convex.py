@@ -37,12 +37,14 @@ from mujoco.mjx.third_party.mujoco_warp._src.collision_gjk import gjk_phase
 from mujoco.mjx.third_party.mujoco_warp._src.collision_gjk import multicontact
 from mujoco.mjx.third_party.mujoco_warp._src.collision_gjk import support
 from mujoco.mjx.third_party.mujoco_warp._src.math import make_frame
+from mujoco.mjx.third_party.mujoco_warp._src.math import normalize_with_norm
 from mujoco.mjx.third_party.mujoco_warp._src.math import quat_to_mat
 from mujoco.mjx.third_party.mujoco_warp._src.math import upper_trid_index
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAX_EPAFACES
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAX_EPAHORIZON
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXCONPAIR
 from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
+from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MINVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import Data
 from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import GeomType
@@ -645,7 +647,7 @@ def ccd_hfield_kernel_builder(
           id1 = i
           dist1 = dist
 
-      if id1 == -1 or (0.0 < dist1 and dist1 < MIN_DIST_TO_NEXT_CONTACT):
+      if id1 == -1 or dist1 <= MIN_DIST_TO_NEXT_CONTACT:
         return
 
       pos1 = wp.vec3(hfield_contact_pos[id1, 0], hfield_contact_pos[id1, 1], hfield_contact_pos[id1, 2])
@@ -687,7 +689,9 @@ def ccd_hfield_kernel_builder(
       )
 
       # contact 2: point furthest from min_pos - pos1 line
-      dist_min1 = wp.cross(min_normal, min_pos - pos1)
+      dist_min1, dist_min1_norm = normalize_with_norm(wp.cross(min_normal, min_pos - pos1))
+      if dist_min1_norm <= MJ_MINVAL:
+        return
 
       id2 = int(-1)
       dist_12 = float(-MJ_MAXVAL)
@@ -702,7 +706,7 @@ def ccd_hfield_kernel_builder(
           id2 = i
           dist_12 = dist
 
-      if id2 == -1 or (0.0 < dist_12 and dist_12 < MIN_DIST_TO_NEXT_CONTACT):
+      if id2 == -1 or dist_12 <= MIN_DIST_TO_NEXT_CONTACT:
         return
 
       pos2 = wp.vec3(hfield_contact_pos[id2, 0], hfield_contact_pos[id2, 1], hfield_contact_pos[id2, 2])
@@ -744,8 +748,10 @@ def ccd_hfield_kernel_builder(
       )
 
       # contact 3: point furthest from other triangle edge
-      vec_min2 = wp.cross(min_normal, min_pos - pos2)
-      vec_12 = wp.cross(min_normal, pos1 - pos2)
+      vec_min2, vec_min2_norm = normalize_with_norm(wp.cross(min_normal, min_pos - pos2))
+      vec_12, vec_12_norm = normalize_with_norm(wp.cross(min_normal, pos1 - pos2))
+      if vec_min2_norm <= MJ_MINVAL or vec_12_norm <= MJ_MINVAL:
+        return
 
       id3 = int(-1)
       dist3 = float(-MJ_MAXVAL)
@@ -760,7 +766,7 @@ def ccd_hfield_kernel_builder(
           id3 = i
           dist3 = dist
 
-      if id3 == -1 or (0.0 < dist3 and dist3 < MIN_DIST_TO_NEXT_CONTACT):
+      if id3 == -1 or dist3 <= MIN_DIST_TO_NEXT_CONTACT:
         return
 
       pos3 = wp.vec3(hfield_contact_pos[id3, 0], hfield_contact_pos[id3, 1], hfield_contact_pos[id3, 2])
