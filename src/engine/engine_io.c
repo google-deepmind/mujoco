@@ -1580,6 +1580,7 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
       mj_kinematics(m, d);
       mj_comPos(m, d);
       mj_camlight(m, d);
+      mj_flex(m, d);
       mj_tendon(m, d);
     }
 

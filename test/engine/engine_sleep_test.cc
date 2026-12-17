@@ -17,10 +17,12 @@
 #include "src/engine/engine_sleep.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <string>
 #include <vector>
@@ -2206,6 +2208,257 @@ TEST_F(SleepTest, CamLightStaticSubtree) {
   EXPECT_GT(dm->light_xpos[0], 0);
   for (int i = 0; i < 3; i++) {
     EXPECT_MJTNUM_EQ(dm->light_xpos[i], dm_ref->light_xpos[i]) << i;
+  }
+}
+
+TEST_F(SleepTest, FlexSkipPreservesSleepingState) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <body name="awake_b" sleep="allowed">
+        <joint name="awake_j" type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body name="sleep_b" pos="0 2 0" sleep="allowed">
+        <joint name="sleep_j" type="slide" axis="1 0 0"/>
+        <geom size=".05" mass="1" contype="0" conaffinity="0"/>
+      </body>
+      <body name="static_b" pos="0 4 0"/>
+      <flexcomp name="awake_f" type="grid" count="2 2 1" spacing=".1 .1 .1"
+                radius=".01" dim="2" mass=".2" pos="1 0 0" dof="full">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+      </flexcomp>
+      <flexcomp name="sleep_f" type="grid" count="2 2 1" spacing=".1 .1 .1"
+                radius=".01" dim="2" mass=".2" pos="1 2 0" dof="full">
+        <pin id="0"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+        <edge equality="true"/>
+      </flexcomp>
+      <flexcomp name="static_f" type="grid" count="2 2 1" spacing=".1 .1 .1"
+                radius=".01" dim="2" mass=".2" pos="1 4 0" dof="full">
+        <pin id="0 1 2 3"/>
+        <contact selfcollide="none" contype="0" conaffinity="0"/>
+      </flexcomp>
+    </worldbody>
+    <tendon>
+      <fixed name="awake_t">
+        <joint joint="awake_j" coef="1"/>
+      </fixed>
+      <fixed name="sleep_t">
+        <joint joint="sleep_j" coef="1"/>
+      </fixed>
+    </tendon>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  int fa = mj_name2id(m.get(), mjOBJ_FLEX, "awake_f");
+  int fs = mj_name2id(m.get(), mjOBJ_FLEX, "sleep_f");
+  int f0 = mj_name2id(m.get(), mjOBJ_FLEX, "static_f");
+  int ta = mj_name2id(m.get(), mjOBJ_TENDON, "awake_t");
+  int ts = mj_name2id(m.get(), mjOBJ_TENDON, "sleep_t");
+  int ba = mj_name2id(m.get(), mjOBJ_BODY, "awake_b");
+  int bs = mj_name2id(m.get(), mjOBJ_BODY, "sleep_b");
+  ASSERT_GE(fa, 0);
+  ASSERT_GE(fs, 0);
+  ASSERT_GE(f0, 0);
+
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // put sleep_f and sleep_b to sleep
+  d->tree_asleep[m->body_treeid[bs]] = m->body_treeid[bs];
+  for (int i = 0; i < m->flex_vertnum[fs]; i++) {
+    int t = m->body_treeid[m->flex_vertbodyid[m->flex_vertadr[fs] + i]];
+    if (t >= 0) d->tree_asleep[t] = t;
+  }
+  mj_updateSleep(m.get(), d.get());
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, fa), mjS_AWAKE);
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, fs), mjS_ASLEEP);
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, f0), mjS_STATIC);
+
+  // perturb awake_b and one unpinned vertex of awake_f
+  int va_dyn = m->flex_vertadr[fa] + 1;
+  int ba_dyn = m->flex_vertbodyid[va_dyn];
+  d->qpos[m->jnt_qposadr[m->body_jntadr[ba]]] = 0.3;
+  d->qvel[m->body_dofadr[ba]] = 1.7;
+  d->qpos[m->jnt_qposadr[m->body_jntadr[ba_dyn]]] = 0.04;
+  d->qvel[m->body_dofadr[ba_dyn]] = -0.5;
+
+  // reference without sleep
+  MjDataPtr d_ref = MakeData(m);
+  mju_copy(d_ref->qpos, d->qpos, m->nq);
+  mju_copy(d_ref->qvel, d->qvel, m->nv);
+  m->opt.enableflags &= ~mjENBL_SLEEP;
+  mj_forward(m.get(), d_ref.get());
+  m->opt.enableflags |= mjENBL_SLEEP;
+
+  // sentinel sleeping flex outputs and NaN-poison sleeping flexedge_J
+  const mjtNum kSentinel = 123.5;
+  const mjtNum kNan = std::numeric_limits<mjtNum>::quiet_NaN();
+  d->flex_hessian_valid[fa] = 1;
+  d->flex_hessian_valid[fs] = 1;
+  d->flexvert_xpos[3 * (m->flex_vertadr[fs] + 1)] = kSentinel;
+  d->flexelem_aabb[6 * m->flex_elemadr[fs]] = kSentinel;
+  d->flexedge_length[m->flex_edgeadr[fs]] = kSentinel;
+  d->flexvert_xpos[3 * m->flex_vertadr[f0]] = kSentinel;
+  int es = m->flex_edgeadr[fs];
+  for (int e = 0; e < m->flex_edgenum[fs]; e++) {
+    int nnz = m->flexedge_J_rownnz[es + e];
+    int adr = m->flexedge_J_rowadr[es + e];
+    for (int k = 0; k < nnz; k++) d->flexedge_J[adr + k] = kNan;
+  }
+
+  mj_forward(m.get(), d.get());
+
+  // sleeping flex state preserved; NaN Jacobian did not pollute velocity
+  EXPECT_EQ(d->flex_hessian_valid[fa], 0);
+  EXPECT_EQ(d->flex_hessian_valid[fs], 1);
+  EXPECT_EQ(d->flexvert_xpos[3 * (m->flex_vertadr[fs] + 1)], kSentinel);
+  EXPECT_EQ(d->flexelem_aabb[6 * m->flex_elemadr[fs]], kSentinel);
+  EXPECT_EQ(d->flexedge_length[es], kSentinel);
+  bool saw_nan = false;
+  for (int e = 0; e < m->flex_edgenum[fs]; e++) {
+    EXPECT_EQ(d->flexedge_velocity[es + e], 0);
+    int adr = m->flexedge_J_rowadr[es + e];
+    for (int k = 0; k < m->flexedge_J_rownnz[es + e]; k++) {
+      EXPECT_TRUE(std::isnan(d->flexedge_J[adr + k]));
+      saw_nan = true;
+    }
+  }
+  EXPECT_TRUE(saw_nan);
+
+  // static flex still updated
+  EXPECT_EQ(d->flexvert_xpos[3 * m->flex_vertadr[f0]],
+            d_ref->flexvert_xpos[3 * m->flex_vertadr[f0]]);
+
+  // awake flex and tendons match no-sleep bit-exactly
+  for (int i = 0; i < 3 * m->flex_vertnum[fa]; i++) {
+    EXPECT_EQ(d->flexvert_xpos[3 * m->flex_vertadr[fa] + i],
+              d_ref->flexvert_xpos[3 * m->flex_vertadr[fa] + i]);
+  }
+  int ea = m->flex_edgeadr[fa];
+  for (int e = 0; e < m->flex_edgenum[fa]; e++) {
+    EXPECT_EQ(d->flexedge_length[ea + e], d_ref->flexedge_length[ea + e]);
+    EXPECT_EQ(d->flexedge_velocity[ea + e], d_ref->flexedge_velocity[ea + e]);
+  }
+  EXPECT_EQ(d->ten_velocity[ta], d_ref->ten_velocity[ta]);
+  EXPECT_EQ(d->ten_velocity[ts], 0);
+
+  // NaN-poison sleeping tendon Jacobian and call mj_fwdVelocity directly
+  for (int k = 0; k < m->ten_J_rownnz[ts]; k++) {
+    d->ten_J[m->ten_J_rowadr[ts] + k] = kNan;
+  }
+  mj_fwdVelocity(m.get(), d.get());
+  EXPECT_EQ(d->ten_velocity[ts], 0);
+
+  // waking sleep_f recomputes geometry and clears flex_hessian_valid
+  for (int i = 0; i < m->flex_vertnum[fs]; i++) {
+    int t = m->body_treeid[m->flex_vertbodyid[m->flex_vertadr[fs] + i]];
+    if (t >= 0) d->tree_asleep[t] = -(1 + mjMINAWAKE);
+  }
+  mj_updateSleep(m.get(), d.get());
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(d->flex_hessian_valid[fs], 0);
+  EXPECT_EQ(d->flexvert_xpos[3 * (m->flex_vertadr[fs] + 1)],
+            d_ref->flexvert_xpos[3 * (m->flex_vertadr[fs] + 1)]);
+}
+
+TEST_F(SleepTest, FlexSkipMocapAndResetData) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete" gravity="0 0 0">
+      <flag sleep="enable" contact="disable"/>
+    </option>
+    <worldbody>
+      <body name="b0" pos="0 0 1"/>
+      <body name="b1" pos="0.3 0 1" sleep="allowed">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size="0.02"/>
+      </body>
+      <body name="m0" mocap="true" pos="0 1 0.5">
+        <body name="mc" pos="0 0 0.1"/>
+      </body>
+      <body name="d0" pos="0.2 1 0.6" sleep="allowed">
+        <joint type="slide" axis="0 1 0"/>
+        <geom size="0.02"/>
+      </body>
+    </worldbody>
+    <deformable>
+      <flex name="dyn_f" dim="1" body="b0 b1"
+            vertex="0 0 0  0 0 0" element="0 1"/>
+      <flex name="mocap_f" dim="1" body="mc d0"
+            vertex="0 0 0  0 0 0" element="0 1"/>
+    </deformable>
+    <equality>
+      <flex flex="dyn_f"/>
+      <flex flex="mocap_f"/>
+    </equality>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_GT(m->nJfe, 0);
+  int fd = mj_name2id(m.get(), mjOBJ_FLEX, "dyn_f");
+  int fm = mj_name2id(m.get(), mjOBJ_FLEX, "mocap_f");
+  ASSERT_GE(fd, 0);
+  ASSERT_GE(fm, 0);
+
+  MjModelPtr m_ref = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m_ref.get(), NotNull()) << error;
+  m_ref->opt.enableflags &= ~mjENBL_SLEEP;
+
+  auto expect_flex_matches = [&](const mjData* d, const mjData* ref, int f) {
+    int vadr = 3 * m->flex_vertadr[f];
+    for (int i = 0; i < 3 * m->flex_vertnum[f]; i++) {
+      EXPECT_EQ(d->flexvert_xpos[vadr + i], ref->flexvert_xpos[vadr + i]);
+    }
+    int aadr = 6 * m->flex_elemadr[f];
+    for (int i = 0; i < 6 * m->flex_elemnum[f]; i++) {
+      EXPECT_EQ(d->flexelem_aabb[aadr + i], ref->flexelem_aabb[aadr + i]);
+    }
+    int eadr = m->flex_edgeadr[f];
+    for (int e = 0; e < m->flex_edgenum[f]; e++) {
+      EXPECT_EQ(d->flexedge_length[eadr + e], ref->flexedge_length[eadr + e]);
+      int jadr = m->flexedge_J_rowadr[eadr + e];
+      for (int k = 0; k < m->flexedge_J_rownnz[eadr + e]; k++) {
+        EXPECT_EQ(d->flexedge_J[jadr + k], ref->flexedge_J[jadr + k]);
+      }
+    }
+  };
+
+  // mj_resetData initializes non-mocap flex arrays before any mj_forward
+  // (d->mocap_pos is populated after the mj_kinematics block in resetData)
+  MjDataPtr d = MakeData(m);
+  MjDataPtr d_ref = MakeData(m_ref);
+  mj_forward(m_ref.get(), d_ref.get());
+  expect_flex_matches(d.get(), d_ref.get(), fd);
+
+  // manually sleep all trees before the first mj_forward and move mocap_pos
+  for (int t = 0; t < m->ntree; t++) d->tree_asleep[t] = t;
+  mj_updateSleep(m.get(), d.get());
+  ASSERT_EQ(d->ntree_awake, 0);
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, fd), mjS_ASLEEP);
+  ASSERT_EQ(mj_sleepState(m.get(), d.get(), mjOBJ_FLEX, fm), mjS_ASLEEP);
+
+  d->mocap_pos[0] = 0.4;
+  d->mocap_pos[1] = 1.25;
+  d->mocap_pos[2] = 0.7;
+  mju_copy(d_ref->mocap_pos, d->mocap_pos, 3 * m->nmocap);
+  mj_forward(m.get(), d.get());
+  mj_forward(m_ref.get(), d_ref.get());
+
+  expect_flex_matches(d.get(), d_ref.get(), fd);
+  expect_flex_matches(d.get(), d_ref.get(), fm);
+  for (int i = 0; i < 6 * m->nbvhdynamic; i++) {
+    EXPECT_EQ(d->bvh_aabb_dyn[i], d_ref->bvh_aabb_dyn[i]);
   }
 }
 

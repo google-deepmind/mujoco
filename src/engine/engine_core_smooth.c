@@ -694,6 +694,21 @@ static void updateDynamicBVH(const mjModel* m, mjData* d, int bvhadr, int bvhnum
 }
 
 
+// return 1 if any vertex or node body of flex f is a mocap body or descendant of one
+static int flexHasMocap(const mjModel* m, int f) {
+  const int* bodyid = m->flex_interp[f] ? m->flex_nodebodyid + m->flex_nodeadr[f]
+                                        : m->flex_vertbodyid + m->flex_vertadr[f];
+  int num = m->flex_interp[f] ? m->flex_nodenum[f] : m->flex_vertnum[f];
+  for (int i=0; i < num; i++) {
+    int b = bodyid[i];
+    if (b >= 0 && m->body_treeid[b] < 0 && m->body_mocapid[m->body_rootid[b]] >= 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+
 // compute flex-related quantities, optionally skipping rigid flexes
 void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
   int nv = m->nv;
@@ -704,11 +719,42 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
     return;
   }
 
-  // geometry updates invalidate the lazily prepared Cartesian stretch Hessian
-  memset(d->flex_hessian_valid, 0, m->nflex * sizeof(mjtBool));
+  // sleep filtering: skip sleeping flexes without mocap bodies (static/mocap still update)
+  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
+  mjtByte* skip = NULL;
+  if (sleep_filter) {
+    mj_markStack(d);
+    skip = mjSTACKALLOC(d, m->nflex, mjtByte);
+    int any_active = 0, any_skip = 0;
+    for (int f=0; f < m->nflex; f++) {
+      skip[f] = (mj_sleepState(m, d, mjOBJ_FLEX, f) == mjS_ASLEEP) &&
+                (!m->nmocap || !flexHasMocap(m, f));
+      any_active |= !skip[f];
+      any_skip |= skip[f];
+    }
+    if (!any_active) {
+      mj_freeStack(d);
+      return;
+    }
+    if (!any_skip) {
+      // all flexes are active (only unrelated rigid bodies sleep): keep unfiltered path
+      mj_freeStack(d);
+      skip = NULL;
+    }
+  }
+  if (!skip) {
+    // geometry updates invalidate the lazily prepared Cartesian stretch Hessian
+    memset(d->flex_hessian_valid, 0, m->nflex * sizeof(mjtBool));
+  }
 
   // compute Cartesian positions of flex vertices
   for (int f=0; f < m->nflex; f++) {
+    if (skip) {
+      if (skip[f]) {
+        continue;
+      }
+      d->flex_hessian_valid[f] = 0;
+    }
     int vstart = m->flex_vertadr[f];
     int vend = m->flex_vertadr[f] + m->flex_vertnum[f];
     int nstart = m->flex_nodeadr[f];
@@ -753,6 +799,9 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
   mjtNum4 half = v4_splat(0.5);
   int update_bvh = !mjDISABLED(mjDSBL_MIDPHASE);
   for (int f=0; f < m->nflex; f++) {
+    if (skip && skip[f]) {
+      continue;
+    }
     int dim = m->flex_dim[f];
     mjtNum box[2];
     mjtNum pad = mj_rodBoxSize(m, f, box) ? mju_max(m->flex_radius[f], mju_norm(box, 2))
@@ -796,13 +845,15 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
   mjtNum* jacdif = mjSTACKALLOC(d, 3*nv, mjtNum);
   int* chain = mjSTACKALLOC(d, nv, int);
 
-  // clear Jacobian
-  mju_zero(d->flexedge_J, m->nJfe);
+  // clear Jacobian (per active flex when sleep-filtering so sleeping flexes retain theirs)
+  if (!skip) {
+    mju_zero(d->flexedge_J, m->nJfe);
+  }
 
   // compute lengths and Jacobians of edges
   for (int f=0; f < m->nflex; f++) {
     // skip if edges cannot generate forces
-    if ((skiprigid && m->flex_rigid[f]) || m->flex_interp[f]) {
+    if ((skiprigid && m->flex_rigid[f]) || m->flex_interp[f] || (skip && skip[f])) {
       continue;
     }
 
@@ -818,6 +869,16 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
     int vbase = m->flex_vertadr[f];
     int ebase = m->flex_edgeadr[f];
     int edgenum = m->flex_edgenum[f];
+
+    // zero this flex's contiguous Jacobian span once before the edge loop when sleep-filtering
+    if (skip && m->nJfe && edgenum > 0) {
+      int start = rowadr[ebase];
+      int last = ebase + edgenum - 1;
+      int span = rowadr[last] + m->flexedge_J_rownnz[last] - start;
+      if (span > 0) {
+        mju_zero(d->flexedge_J + start, span);
+      }
+    }
     for (int e=0; e < edgenum; e++) {
       int v1 = m->flex_edge[2*(ebase+e)];
       int v2 = m->flex_edge[2*(ebase+e)+1];
@@ -855,6 +916,9 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
   }
 
   mj_freeStack(d);
+  if (skip) {
+    mj_freeStack(d);
+  }
 }
 
 
