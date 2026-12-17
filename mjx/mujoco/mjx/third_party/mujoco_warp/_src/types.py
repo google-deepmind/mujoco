@@ -1603,7 +1603,7 @@ class Model:
     flex_gap: additional contact detection buffer            (nflex,)
     flex_selfcollide: self-collision mode                    (nflex,)
     flex_activelayers: active element layers                 (nflex,)
-    flex_dim: 1: lines, 2: triangles, 3: tetrahedra          (nflex,)
+    flex_dim: 0: points, 1: lines, 2: triangles, 3: tetrahedra  (nflex,)
     flex_interp: interpolation (0: vertex, >0: volume, <0: shell) (nflex,)
     flex_cellnum: cell count per dimension                   (nflex, 3)
     flex_celladr: first cell/quad address; -1: not interp    (nflex,)
@@ -1909,6 +1909,7 @@ class Model:
     has_ellipsoid_geom: whether the model contains ellipsoid geoms
     has_cylinder_geom: whether the model contains cylinder geoms
     has_plane_geom: whether the model contains plane geoms
+    has_0d_flex: whether the model contains 0D particle flexes
     has_1d_flex: whether the model contains 1D flexes
     has_2d_flex: whether the model contains 2D flexes
     has_3d_flex: whether the model contains 3D flexes
@@ -2603,6 +2604,7 @@ class Model:
   has_ellipsoid_geom: bool
   has_cylinder_geom: bool
   has_plane_geom: bool
+  has_0d_flex: bool
   has_1d_flex: bool
   has_2d_flex: bool
   has_3d_flex: bool

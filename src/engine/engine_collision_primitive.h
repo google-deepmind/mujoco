@@ -35,9 +35,15 @@ int mjc_clipHalfPlane(int nin, mjtNum (**cur)[3], mjtNum (**spare)[3],
 
 
 // raw collision functions (called by mjc_XXX)
+int mjraw_SphereSphere(mjPreContact* con, mjtNum margin, const mjtNum* pos1, const mjtNum* mat1,
+                       const mjtNum* size1, const mjtNum* pos2, const mjtNum* mat2,
+                       const mjtNum* size2);
 int mjraw_SphereCapsule(mjPreContact* con, mjtNum margin, const mjtNum* pos1, const mjtNum* mat1,
                         const mjtNum* size1, const mjtNum* pos2, const mjtNum* mat2,
                         const mjtNum* size2);
+int mjraw_SphereCylinder(mjPreContact* con, mjtNum margin, const mjtNum* pos1, const mjtNum* mat1,
+                         const mjtNum* size1, const mjtNum* pos2, const mjtNum* mat2,
+                         const mjtNum* size2);
 int mjraw_CapsuleCapsule(mjPreContact* con, mjtNum margin, const mjtNum* pos1, const mjtNum* mat1,
                          const mjtNum* size1, const mjtNum* pos2, const mjtNum* mat2,
                          const mjtNum* size2);

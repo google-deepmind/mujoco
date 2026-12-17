@@ -584,6 +584,87 @@ def _write_claimed_tri_candidate(
 
 
 @wp.func
+def _collide_geom_sphere_detect(
+  # In:
+  max_candidates: int,
+  gtype: int,
+  pos: wp.vec3,
+  rot: wp.mat33,
+  size_val: wp.vec3,
+  sphere_pos: wp.vec3,
+  sphere_radius: float,
+  margin: float,
+  geomid: int,
+  flexid: int,
+  elemid: int,
+  vertex_id: int,
+  worldid: int,
+  warn_overflow: bool,
+  # Data out:
+  overflow_out: wp.array[int],
+  # Out:
+  cand_dist_out: wp.array[float],
+  cand_pos_out: wp.array[wp.vec3],
+  cand_nrm_out: wp.array[wp.vec3],
+  cand_geom_out: wp.array[wp.vec2i],
+  cand_flex_out: wp.array[wp.vec2i],
+  cand_elem_out: wp.array[wp.vec2i],
+  cand_vert_out: wp.array[wp.vec2i],
+  cand_worldid_out: wp.array[int],
+  ncand_out: wp.array[int],
+):
+  dist = float(collision_primitive_core.MJ_MAXVAL)
+  contact_pos = wp.vec3(0.0, 0.0, 0.0)
+  nrm = wp.vec3(0.0, 0.0, 0.0)
+
+  if gtype == int(GeomType.SPHERE):
+    g_axis = wp.vec3(rot[0, 2], rot[1, 2], rot[2, 2])
+    dist, contact_pos, nrm = collision_primitive_core.sphere_sphere(
+      pos, size_val[0], sphere_pos, sphere_radius, g_axis, wp.vec3(0.0, 0.0, 1.0)
+    )
+  elif gtype == int(GeomType.CAPSULE):
+    g_axis = wp.vec3(rot[0, 2], rot[1, 2], rot[2, 2])
+    dist, contact_pos, cap_nrm = collision_primitive_core.sphere_capsule(
+      sphere_pos, wp.vec3(0.0, 0.0, 1.0), sphere_radius, pos, g_axis, size_val[0], size_val[1]
+    )
+    nrm = -cap_nrm
+  elif gtype == int(GeomType.CYLINDER):
+    g_axis = wp.vec3(rot[0, 2], rot[1, 2], rot[2, 2])
+    dist, contact_pos, cyl_nrm = collision_primitive_core.sphere_cylinder(
+      sphere_pos, wp.vec3(0.0, 0.0, 1.0), sphere_radius, pos, g_axis, size_val[0], size_val[1]
+    )
+    nrm = -cyl_nrm
+  elif gtype == int(GeomType.BOX):
+    dist, contact_pos, box_nrm = collision_primitive_core.sphere_box(sphere_pos, sphere_radius, pos, rot, size_val)
+    nrm = -box_nrm
+
+  if dist < margin:
+    _write_candidate(
+      max_candidates,
+      dist,
+      contact_pos,
+      nrm,
+      geomid,
+      -1,
+      flexid,
+      elemid,
+      vertex_id,
+      worldid,
+      warn_overflow,
+      overflow_out,
+      cand_dist_out,
+      cand_pos_out,
+      cand_nrm_out,
+      cand_geom_out,
+      cand_flex_out,
+      cand_elem_out,
+      cand_vert_out,
+      cand_worldid_out,
+      ncand_out,
+    )
+
+
+@wp.func
 def _collide_geom_capsule_detect(
   # In:
   max_candidates: int,
@@ -1823,9 +1904,11 @@ def _get_element_vertices(
   elem_data_idx: int,
 ) -> wp.vec4i:
   v0 = flex_elem[elem_data_idx]
-  v1 = flex_elem[elem_data_idx + 1]
+  v1 = int(-1)
   v2 = int(-1)
   v3 = int(-1)
+  if dim >= 1:
+    v1 = flex_elem[elem_data_idx + 1]
   if dim >= 2:
     v2 = flex_elem[elem_data_idx + 2]
   if dim >= 3:
@@ -1880,10 +1963,13 @@ def _flex_bvh_leaf(
   v = _get_element_vertices(flex_elem, dim, flex_elemdataadr[flexid] + e * (dim + 1))
 
   p0 = flexvert_xpos_in[worldid, vert_adr + v[0]]
-  p1 = flexvert_xpos_in[worldid, vert_adr + v[1]]
-  aabb_min = wp.min(p0, p1)
-  aabb_max = wp.max(p0, p1)
+  aabb_min = p0
+  aabb_max = p0
 
+  if dim >= 1:
+    p1 = flexvert_xpos_in[worldid, vert_adr + v[1]]
+    aabb_min = wp.min(aabb_min, p1)
+    aabb_max = wp.max(aabb_max, p1)
   if dim >= 2:
     p2 = flexvert_xpos_in[worldid, vert_adr + v[2]]
     aabb_min = wp.min(aabb_min, p2)
@@ -2219,6 +2305,7 @@ def _flex_narrowphase(
   has_1d_3d: bool = False,
   has_flex_rod_box: bool = False,
   has_2d_flex: bool = False,
+  has_0d_flex: bool = False,
 ):
   @wp.kernel(module="unique", enable_backward=False, grid_stride=grid_stride)
   def kernel(
@@ -2353,6 +2440,171 @@ def _flex_narrowphase(
               ncand_out,
             )
           return
+
+    if wp.static(has_0d_flex):
+      if dim1 == 0 and dim2 == 0:
+        p0 = flexvert_xpos_in[worldid, vert_adr1 + v1_indices[0]]
+        p2_0 = flexvert_xpos_in[worldid, vert_adr2 + v2_indices[0]]
+        d_val, cpos, cnrm = collision_primitive_core.sphere_sphere(
+          p0, radius1, p2_0, radius2, wp.vec3(0.0, 0.0, 1.0), wp.vec3(0.0, 0.0, 1.0)
+        )
+        if d_val <= mix_margin:
+          _write_candidate(
+            max_candidates,
+            d_val,
+            cpos,
+            cnrm,
+            -2,
+            flexid1,
+            flexid2,
+            e1,
+            e2,
+            worldid,
+            wp.static(bool(warn_overflow & OverflowType.NARROWPHASE)),
+            overflow_out,
+            cand_dist_out,
+            cand_pos_out,
+            cand_nrm_out,
+            cand_geom_out,
+            cand_flex_out,
+            cand_elem_out,
+            cand_vert_out,
+            cand_worldid_out,
+            ncand_out,
+          )
+        return
+
+      if dim1 == 0 or dim2 == 0:
+        if dim1 == 0:
+          s_pos = flexvert_xpos_in[worldid, vert_adr1 + v1_indices[0]]
+          s_rad = radius1
+          o_dim = dim2
+          o_rad = radius2
+          o_elem_global = elem2_global
+          o_vadr = vert_adr2
+          o_vi = v2_indices
+          flip = False
+        else:
+          s_pos = flexvert_xpos_in[worldid, vert_adr2 + v2_indices[0]]
+          s_rad = radius2
+          o_dim = dim1
+          o_rad = radius1
+          o_elem_global = elem1_global
+          o_vadr = vert_adr1
+          o_vi = v1_indices
+          flip = True
+
+        if o_dim == 1:
+          box_o = bool(False)
+          if wp.static(has_flex_rod_box):
+            box_o = rod_box[worldid, o_elem_global]
+          if box_o:
+            bpos_o = rod_box_pos[worldid, o_elem_global]
+            bmat_o = rod_box_mat[worldid, o_elem_global]
+            bsize_o = rod_box_size[worldid, o_elem_global]
+            d_val, cpos, cnrm = collision_primitive_core.sphere_box(s_pos, s_rad, bpos_o, bmat_o, bsize_o)
+          else:
+            q0 = flexvert_xpos_in[worldid, o_vadr + o_vi[0]]
+            q1 = flexvert_xpos_in[worldid, o_vadr + o_vi[1]]
+            cap_pos, cap_axis, cap_half = _capsule_from_verts(q0, q1)
+            d_val, cpos, cnrm = collision_primitive_core.sphere_capsule(
+              s_pos, wp.vec3(0.0, 0.0, 1.0), s_rad, cap_pos, cap_axis, o_rad, cap_half
+            )
+          if d_val <= mix_margin:
+            if flip:
+              cnrm = -cnrm
+            _write_candidate(
+              max_candidates,
+              d_val,
+              cpos,
+              cnrm,
+              -2,
+              flexid1,
+              flexid2,
+              e1,
+              e2,
+              worldid,
+              wp.static(bool(warn_overflow & OverflowType.NARROWPHASE)),
+              overflow_out,
+              cand_dist_out,
+              cand_pos_out,
+              cand_nrm_out,
+              cand_geom_out,
+              cand_flex_out,
+              cand_elem_out,
+              cand_vert_out,
+              cand_worldid_out,
+              ncand_out,
+            )
+          return
+
+        if o_dim == 2:
+          q0 = flexvert_xpos_in[worldid, o_vadr + o_vi[0]]
+          q1 = flexvert_xpos_in[worldid, o_vadr + o_vi[1]]
+          q2 = flexvert_xpos_in[worldid, o_vadr + o_vi[2]]
+          d_val, cpos, cnrm = collision_primitive_core.sphere_triangle(s_pos, s_rad, q0, q1, q2, o_rad, mix_margin)
+          if d_val <= mix_margin:
+            if flip:
+              cnrm = -cnrm
+            _write_candidate(
+              max_candidates,
+              d_val,
+              cpos,
+              cnrm,
+              -2,
+              flexid1,
+              flexid2,
+              e1,
+              e2,
+              worldid,
+              wp.static(bool(warn_overflow & OverflowType.NARROWPHASE)),
+              overflow_out,
+              cand_dist_out,
+              cand_pos_out,
+              cand_nrm_out,
+              cand_geom_out,
+              cand_flex_out,
+              cand_elem_out,
+              cand_vert_out,
+              cand_worldid_out,
+              ncand_out,
+            )
+          return
+
+        if o_dim == 3:
+          q0 = flexvert_xpos_in[worldid, o_vadr + o_vi[0]]
+          q1 = flexvert_xpos_in[worldid, o_vadr + o_vi[1]]
+          q2 = flexvert_xpos_in[worldid, o_vadr + o_vi[2]]
+          q3 = flexvert_xpos_in[worldid, o_vadr + o_vi[3]]
+          valid, d_val, cpos, cnrm = collision_primitive_core.capsule_tetrahedron(s_pos, s_pos, s_rad, q0, q1, q2, q3, o_rad)
+          if valid:
+            if d_val <= mix_margin:
+              if flip:
+                cnrm = -cnrm
+              _write_candidate(
+                max_candidates,
+                d_val,
+                cpos,
+                cnrm,
+                -2,
+                flexid1,
+                flexid2,
+                e1,
+                e2,
+                worldid,
+                wp.static(bool(warn_overflow & OverflowType.NARROWPHASE)),
+                overflow_out,
+                cand_dist_out,
+                cand_pos_out,
+                cand_nrm_out,
+                cand_geom_out,
+                cand_flex_out,
+                cand_elem_out,
+                cand_vert_out,
+                cand_worldid_out,
+                ncand_out,
+              )
+            return
 
     use_ccd = bool(True)
     if dim1 == 1 and dim2 == 1:
@@ -2998,6 +3250,7 @@ def _flex_rod_box(
 def _flex_narrowphase_elem_detect(
   warn_overflow: int,
   has_mesh_geom: bool,
+  has_0d_flex: bool,
   has_1d_flex: bool,
   has_2d_flex: bool,
   has_3d_flex: bool,
@@ -3141,8 +3394,24 @@ def _flex_narrowphase_elem_detect(
     bmat = wp.mat33(0.0)
     bsize = wp.vec3(0.0, 0.0, 0.0)
 
-    if f_dim < 1 or f_dim > 3:
+    if f_dim < 0 or f_dim > 3:
       return
+
+    if wp.static(has_0d_flex):
+      if f_dim == 0:
+        edata_idx = flex_elemdataadr[flexid] + local_elemid
+        v0 = flex_elem[edata_idx]
+        p0 = flexvert_xpos_in[worldid, vert_adr + v0]
+
+        centroid = p0
+        r_elem = float(0.0)
+        geom2.pos = p0
+        geom2.rot = wp.mat33(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+        geom2.size = wp.vec3(elem_radius, 0.0, 0.0)
+        geom2_type = int(GeomType.SPHERE)
+
+        elem_min = p0 - wp.vec3(elem_radius, elem_radius, elem_radius)
+        elem_max = p0 + wp.vec3(elem_radius, elem_radius, elem_radius)
 
     if wp.static(has_1d_flex):
       if f_dim == 1:
@@ -3248,9 +3517,11 @@ def _flex_narrowphase_elem_detect(
         elem_max = wp.max(elem_max, p3) + wp.vec3(elem_radius, elem_radius, elem_radius)
 
     b0 = flex_vertbodyid[vert_adr + v0]
-    b1 = flex_vertbodyid[vert_adr + v1]
+    b1 = int(-1)
     b2 = int(-1)
     b3 = int(-1)
+    if f_dim >= 1:
+      b1 = flex_vertbodyid[vert_adr + v1]
     if f_dim >= 2:
       b2 = flex_vertbodyid[vert_adr + v2]
     if f_dim == 3:
@@ -3611,6 +3882,45 @@ def _flex_narrowphase_elem_detect(
             ncand_out,
           )
 
+      if wp.static(has_0d_flex):
+        if (
+          not handled
+          and f_dim == 0
+          and (
+            gtype == int(GeomType.SPHERE)
+            or gtype == int(GeomType.CAPSULE)
+            or gtype == int(GeomType.CYLINDER)
+            or gtype == int(GeomType.BOX)
+          )
+        ):
+          handled = True
+          _collide_geom_sphere_detect(
+            max_candidates,
+            gtype,
+            geom_pos,
+            geom_rot,
+            geom_size_val,
+            p0,
+            elem_radius,
+            margin,
+            geomid,
+            flexid,
+            local_elemid,
+            -1,
+            worldid,
+            wp.static(bool(warn_overflow & OverflowType.NARROWPHASE)),
+            overflow_out,
+            cand_dist_out,
+            cand_pos_out,
+            cand_nrm_out,
+            cand_geom_out,
+            cand_flex_out,
+            cand_elem_out,
+            cand_vert_out,
+            cand_worldid_out,
+            ncand_out,
+          )
+
       if not handled:
         ccdid = wp.atomic_add(nccd, 0, 1)  # kernel_analyzer: ignore[atomic]
         if ccdid >= naccdmax_in:
@@ -3888,6 +4198,8 @@ def _classify_candidate(
     if vert_pair[1] >= 0 or elem_pair[1] < 0:
       return True, f0, q0, f1, q1, nrm, eps, True
     fl0 = flex_pair[1]
+    if flex_dim[fl0] == 0:
+      return True, f0, q0, f1, q1, nrm, eps, True
     gtype = geom_type[geom_id]
     analytic = flex_dim[fl0] <= 2 and (
       gtype == int(GeomType.SPHERE) or gtype == int(GeomType.CAPSULE) or gtype == int(GeomType.BOX)
@@ -3921,8 +4233,14 @@ def _classify_candidate(
     return True, f0, q0, f1, q1, nrm, eps, True
   fl0 = flex_pair[0]
   fl1 = flex_pair[1]
-  # 1D:{1D,2D,3D} and 2D:2D use analytic colliders (degenerate CCD fallbacks keep this path)
-  analytic = (flex_dim[fl0] == 1 or flex_dim[fl1] == 1) or (flex_dim[fl0] == 2 and flex_dim[fl1] == 2)
+  if flex_dim[fl0] == 0 and flex_dim[fl1] == 0:
+    return True, f0, q0, f1, q1, nrm, eps, True
+  # 0D:*, 1D:{1D,2D,3D}, and 2D:2D use analytic colliders (degenerate CCD fallbacks keep this path)
+  analytic = (
+    (flex_dim[fl0] == 0 or flex_dim[fl1] == 0)
+    or (flex_dim[fl0] == 1 or flex_dim[fl1] == 1)
+    or (flex_dim[fl0] == 2 and flex_dim[fl1] == 2)
+  )
   if not analytic:
     eps = wp.min(1e-2, 2.0 * wp.sqrt(opt_ccd_tolerance[worldid % opt_ccd_tolerance.shape[0]]))
   f0, q0 = _classify_flex_feature(
@@ -5350,6 +5668,7 @@ def _detect_elem_geom_candidates(
     _flex_narrowphase_elem_detect(
       int(m.opt.warn_overflow),
       m.nmesh > 0,
+      bool(m.has_0d_flex),
       bool(m.has_1d_flex),
       bool(m.has_2d_flex),
       bool(m.has_3d_flex),
@@ -5503,7 +5822,13 @@ def _run_flex_narrowphase(
   has_1d_3d = bool(m.has_1d_flex and m.has_3d_flex)
   wp.launch(
     _flex_narrowphase(
-      int(m.opt.warn_overflow), ws.nthread > 0, has_1d_2d, has_1d_3d, bool(m.has_flex_rod_box), bool(m.has_2d_flex)
+      int(m.opt.warn_overflow),
+      ws.nthread > 0,
+      has_1d_2d,
+      has_1d_3d,
+      bool(m.has_flex_rod_box),
+      bool(m.has_2d_flex),
+      bool(m.has_0d_flex),
     ),
     dim=d.naconmax,
     max_blocks=max_blocks,
@@ -5629,7 +5954,7 @@ def _flex_bvh_collision(
     return
   if not is_self and not (m.has_flex_flex_collide and m.has_flex_flex_contact):
     return
-  if bool(m.opt.enableflags & EnableBit.IPC) and not (m.has_1d_flex or m.has_3d_flex):
+  if bool(m.opt.enableflags & EnableBit.IPC) and not (m.has_0d_flex or m.has_1d_flex or m.has_3d_flex):
     return
 
   ws.ncand.zero_()
@@ -5769,7 +6094,7 @@ def flex_collision(m: Model, d: Data, ctx, enable_sat: bool | None = None):
 
   # Refit the flex BVHs once for self and flex-flex collision
   enable_ipc = bool(m.opt.enableflags & EnableBit.IPC)
-  has_non_ipc_flex = not enable_ipc or m.has_1d_flex or m.has_3d_flex
+  has_non_ipc_flex = not enable_ipc or m.has_0d_flex or m.has_1d_flex or m.has_3d_flex
   if (
     m.nbvhdynamic == 0
     or not (m.has_flex_selfcollide or (m.has_flex_flex_collide and m.has_flex_flex_contact))

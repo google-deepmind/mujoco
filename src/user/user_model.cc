@@ -2352,7 +2352,7 @@ void mjCModel::SetSizes() {
     nflexedge      += flexes_[i]->nedge;
     nflexelem      += flexes_[i]->nelem;
     nflexelemdata  += flexes_[i]->nelem * (flexes_[i]->dim + 1);
-    nflexelemedge  += flexes_[i]->nelem * mjCFlex::kNumEdges[flexes_[i]->dim - 1];
+    nflexelemedge  += flexes_[i]->nelem * mjCFlex::kNumEdges[flexes_[i]->dim];
     nflexshelldata += (int)flexes_[i]->shell.size();
     nflexcell      += flexes_[i]->NumCells();
     if (flexes_[i]->interpolated && flexes_[i]->elastic2d) { nflexcagevert += flexes_[i]->nvert; }
@@ -3627,8 +3627,8 @@ void mjCModel::CopyObjects(mjModel* m) {
     m->flex_edgenum[i]      = pfl->nedge;
     m->flex_elemadr[i]      = elem_adr;
     m->flex_elemdataadr[i]  = elemdata_adr;
-    m->flex_elemedgeadr[i]  = elemedge_adr;
-    m->flex_shellnum[i]     = (int)pfl->shell.size() / pfl->dim;
+    m->flex_elemedgeadr[i]  = (pfl->dim > 0 && pfl->nelem > 0) ? elemedge_adr : -1;
+    m->flex_shellnum[i]     = pfl->dim > 0 ? (int)pfl->shell.size() / pfl->dim : 0;
     m->flex_shelldataadr[i] = m->flex_shellnum[i] ? shelldata_adr : -1;
     if (pfl->texcoord_.empty()) {
       m->flex_texcoordadr[i] = -1;
@@ -3646,9 +3646,11 @@ void mjCModel::CopyObjects(mjModel* m) {
     }
     m->flex_elemnum[i] = pfl->nelem;
     memcpy(m->flex_elem + elemdata_adr, pfl->elem_.data(), pfl->elem_.size() * sizeof(int));
-    memcpy(m->flex_elemedge + elemedge_adr,
-           pfl->edgeidx_.data(),
-           pfl->edgeidx_.size() * sizeof(int));
+    if (!pfl->edgeidx_.empty()) {
+      memcpy(m->flex_elemedge + elemedge_adr,
+             pfl->edgeidx_.data(),
+             pfl->edgeidx_.size() * sizeof(int));
+    }
     memcpy(m->flex_elemlayer + elem_adr, pfl->elemlayer.data(), pfl->nelem * sizeof(int));
     if (m->flex_shellnum[i]) {
       memcpy(m->flex_shell + shelldata_adr, pfl->shell.data(), pfl->shell.size() * sizeof(int));
@@ -3681,7 +3683,8 @@ void mjCModel::CopyObjects(mjModel* m) {
       }
     }
 
-    if (!pfl->rigid &&
+    if (pfl->dim > 0 &&
+        !pfl->rigid &&
         m->flex_edgeequality[i] == 0 &&
         !pfl->edgestiffness &&
         !pfl->edgedamping &&
@@ -3810,7 +3813,7 @@ void mjCModel::CopyObjects(mjModel* m) {
     edge_adr      += pfl->nedge;
     elem_adr      += pfl->nelem;
     elemdata_adr  += (pfl->dim + 1) * pfl->nelem;
-    elemedge_adr  += (pfl->kNumEdges[pfl->dim - 1]) * pfl->nelem;
+    elemedge_adr  += (pfl->kNumEdges[pfl->dim]) * pfl->nelem;
     shelldata_adr += (int)pfl->shell.size();
     texcoord_adr  += (int)pfl->texcoord_.size() / 2;
     bvh_adr       += pfl->tree.Nbvh();

@@ -31,6 +31,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.ray import ray_flex_with_bvh_anyhit
 from mujoco.mjx.third_party.mujoco_warp._src.ray import ray_mesh_with_bvh
 from mujoco.mjx.third_party.mujoco_warp._src.ray import ray_mesh_with_bvh_anyhit
 from mujoco.mjx.third_party.mujoco_warp._src.ray import ray_plane
+from mujoco.mjx.third_party.mujoco_warp._src.ray import ray_sphere
 from mujoco.mjx.third_party.mujoco_warp._src.render_optix import world_offset
 from mujoco.mjx.third_party.mujoco_warp._src.render_util import TILE_ROWS
 from mujoco.mjx.third_party.mujoco_warp._src.render_util import compute_fisheye_ray
@@ -820,6 +821,11 @@ def _make_cast_ray(
               size = wp.vec3(flex_radius[flexid], 0.5 * length, 0.0)
 
               d, n = ray_capsule(pos, mat, size, ray_origin_world, ray_dir_world)
+              hit_mesh_id = flexid
+            elif edge_id <= -2:
+              pos = flexvert_xpos_in[worldid, -edge_id - 2]
+              rad = flex_radius[flexid]
+              d, n = ray_sphere(pos, rad * rad, ray_origin_world, ray_dir_world)
               hit_mesh_id = flexid
             else:
               if wp.static(first_hit):

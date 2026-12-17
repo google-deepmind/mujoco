@@ -1259,7 +1259,7 @@ void mjXReader::OneFlexcomp(
   ReadAttr(elem, "spacing", 3, fcomp.spacing, text);
   ReadAttr(elem, "scale", 3, fcomp.scale, text);
   ReadAttr(elem, "mass", 1, &fcomp.mass, text);
-  ReadAttr(elem, "inertiabox", 1, &fcomp.inertiabox, text);
+  if (ReadAttr(elem, "inertiabox", 1, &fcomp.inertiabox, text)) { fcomp.has_inertiabox = true; }
   auto maybe_file = ReadAttrFile(elem, "file", vfs, MeshDir());
   if (maybe_file.has_value()) {
     fcomp.file = std::move(maybe_file.value().Str());

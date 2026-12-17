@@ -253,7 +253,12 @@ void ModelRenderables::UpdateQuality() {
     }
   }
   for (int i = 0; i < model->nflex; ++i) {
-    if (model->flex_dim[i] == 1 && !flex_box_mesh_[i]) {
+    if (model->flex_dim[i] == 0) {
+      for (auto& vert : flexes_[i]) {
+        mjrf_setRenderableGeomMesh(vert.get(), mjGEOM_SPHERE, nstack, nslice,
+                                   1);
+      }
+    } else if (model->flex_dim[i] == 1 && !flex_box_mesh_[i]) {
       for (auto& edge : flexes_[i]) {
         mjrf_setRenderableGeomMesh(edge.get(), mjGEOM_CAPSULE, nstack, nslice,
                                    1);
@@ -324,6 +329,27 @@ void ModelRenderables::Update(const mjData* data) {
           mjrf_setRenderableMaterial(flexes_[i][k].get(), &material);
         }
         flex_meshes_[i] = std::move(mesh);
+      } else if (dim == 0) {
+        const int vertadr = model->flex_vertadr[i];
+        const int elemadr = model->flex_elemadr[i];
+        const int elemnum = model->flex_elemnum[i];
+        const int* elem = model->flex_elem + model->flex_elemdataadr[i];
+        const float radius = model->flex_radius[i];
+        const float size[3] = {radius, radius, radius};
+        const float ident[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        auto& verts = flexes_[i];
+        const int n = static_cast<int>(verts.size());
+        for (int j = 0; j < n; ++j) {
+          const int v = (j < elemnum) ? elem[j] : j;
+          const float3 pos = ReadFloat3(data->flexvert_xpos, vertadr + v) + offset;
+          mjrf_setRenderablePose(verts[j].get(), pos.v, ident);
+          mjrf_setRenderableSize(verts[j].get(), size);
+          const int matid =
+              (j < elemnum) ? model->flex_matid[elemadr + j]
+                            : (elemnum > 0 ? model->flex_matid[elemadr] : -1);
+          mjrfMaterial material = GetMaterial(mjOBJ_FLEX, i, data, matid);
+          mjrf_setRenderableMaterial(verts[j].get(), &material);
+        }
       } else {
         const int vertadr = model->flex_vertadr[i];
         const int edgeadr = model->flex_edgeadr[i];
@@ -569,7 +595,21 @@ void ModelRenderables::AddFlexGeoms() {
     auto& slices = flex_slices_.emplace_back();
 
     const int dim = model->flex_dim[i];
-    if (dim == 1) {
+    if (dim == 0) {
+      const float radius = model->flex_radius[i];
+      const float size[3] = {radius, radius, radius};
+      const int npart = model->flex_elemnum[i];
+      parts.reserve(npart);
+      for (int j = 0; j < npart; ++j) {
+        auto renderable = CreateRenderable(ctx, params);
+        mjrf_setRenderableGeomMesh(renderable.get(), mjGEOM_SPHERE, numstacks_,
+                                   numslices_, 1);
+        mjrf_setRenderableSize(renderable.get(), size);
+        mjrf_setRenderableMaterial(renderable.get(), &material);
+        parts.push_back(std::move(renderable));
+      }
+      flex_box_mesh_.push_back(false);
+    } else if (dim == 1) {
       mjtNum box[2];
       const bool is_box = mj_rodBoxSize(model, i, box) && model->flex_elemnum[i] > 0;
       const float radius = model->flex_radius[i];
