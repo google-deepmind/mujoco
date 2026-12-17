@@ -214,6 +214,17 @@ static constexpr void Def(
            ::pybind11::call_guard<::pybind11::gil_scoped_release>());
 }
 
+// Like Def, but keeps the GIL and omits InterceptMjErrors for trivial,
+// infallible O(1) helpers that never log, allocate, or invoke callbacks.
+template <typename MjTraits>
+MUJOCO_ALWAYS_INLINE
+static constexpr void DefLeaf(::pybind11::module_& m) {
+  WithNamedArgs(MjTraits::param_names).def(
+      m, MjTraits::name,
+      util::UnwrapArgs(MjTraits::GetFunc()),
+      ::pybind11::doc(MjTraits::doc));
+}
+
 template <typename MjTraits, typename Func>
 MUJOCO_ALWAYS_INLINE
 static constexpr void DefWithGil(::pybind11::module_& m, Func&& func) {
