@@ -1181,15 +1181,16 @@ describe("browser UX helpers", () => {
     assert.deepEqual(frame.subarray(17), payload);
   });
 
-  test("findOversizedDropFile flags files exceeding the size limit", () => {
+  test("findOversizedDropFile accounts for frame header and UTF-8 path bytes", () => {
     const limit = page.MAX_DROP_FILE_BYTES; // 64 MiB
-    const withinLimit = { path: "scene/model.xml", file: { size: limit } };
-    const oversized = { path: "scene/huge.xml", file: { size: limit + 1 } };
+    const path = "scene/model.xml"; // 15 ASCII bytes -> 4 + 15 = 19 overhead bytes.
+    const exactFit = { path, file: { size: limit - 19 } };
+    const overflowsWithHeader = { path, file: { size: limit } };
 
-    assert.equal(page.findOversizedDropFile([withinLimit], limit), null);
+    assert.equal(page.findOversizedDropFile([exactFit], limit), null);
     assert.equal(
-      page.findOversizedDropFile([withinLimit, oversized], limit),
-      oversized,
+      page.findOversizedDropFile([overflowsWithHeader], limit),
+      overflowsWithHeader,
     );
   });
 

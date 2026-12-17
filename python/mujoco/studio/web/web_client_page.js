@@ -973,10 +973,19 @@
     return frame;
   }
 
-  // Checks whether every dropped file fits inside the size limit. Returns the
-  // first oversized file entry, or null if all fit.
+  // Checks whether every dropped file fits inside the server's per-message
+  // WebSocket frame limit (including the 4-byte length prefix and UTF-8 path).
+  // Returns the first oversized file entry, or null if all fit.
   function findOversizedDropFile(files, maxBytes = MAX_DROP_FILE_BYTES) {
-    return files.find((f) => f.file.size > maxBytes) || null;
+    const encoder = new TextEncoder();
+    for (const entry of files) {
+      const framedSize =
+        4 + encoder.encode(entry.path).length + entry.file.size;
+      if (framedSize > maxBytes) {
+        return entry;
+      }
+    }
+    return null;
   }
 
   // Initializes the browser page: sets window.Module and window.reloadModel
@@ -1142,8 +1151,8 @@
       const tooBig = findOversizedDropFile(files, MAX_DROP_FILE_BYTES);
       if (tooBig) {
         console.warn(
-          `Model drop rejected: "${tooBig.path}" is larger than ` +
-            `${MAX_DROP_FILE_BYTES / (1024 * 1024)} MiB.`,
+          `Model drop rejected: "${tooBig.path}" exceeds the ` +
+            `${MAX_DROP_FILE_BYTES / (1024 * 1024)} MiB upload limit.`,
         );
         return;
       }
