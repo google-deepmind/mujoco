@@ -1565,6 +1565,30 @@ Euler integrator, semi-implicit in velocity.
     self.assertNotEqual(
         mujoco.mjtFrame.mjFRAME_WORLD, mujoco.mjtFrame.mjFRAME_NONE
     )
+    self.assertNotEqual(mujoco.mjtFrame(0), mujoco.mjtGeom(0))
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD, np.int32(7))
+    self.assertEqual(np.int32(7), mujoco.mjtFrame.mjFRAME_WORLD)
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD, np.int64(7))
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_NONE, np.uint64(0))
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_NONE, np.uint64(1 << 63))
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_WORLD, np.int32(6))
+    self.assertIn(np.int32(7), {mujoco.mjtFrame.mjFRAME_WORLD})
+    self.assertIn(mujoco.mjtFrame.mjFRAME_WORLD, {np.int32(7)})
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_NONE, 0.0)
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_NONE, None)
+
+    class _Index:
+
+      def __index__(self):
+        return 7
+
+    class _BadIndex:
+
+      def __index__(self):
+        raise TypeError('boom')
+
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD, _Index())
+    self.assertNotEqual(mujoco.mjtFrame.mjFRAME_WORLD, _BadIndex())
 
     self.assertEqual(-mujoco.mjtFrame.mjFRAME_WORLD, -7)
     self.assertIsInstance(-mujoco.mjtFrame.mjFRAME_WORLD, int)
@@ -1657,6 +1681,20 @@ Euler integrator, semi-implicit in velocity.
         mujoco.mjtDisableBit.mjDSBL_CLAMPCTRL >> 4,
         mujoco.mjtDisableBit.mjDSBL_CONTACT,
     )
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD << 64, 0)
+    self.assertEqual(mujoco.mjtFrame.mjFRAME_WORLD >> 64, 0)
+    with self.assertRaises(ValueError):
+      _ = mujoco.mjtFrame.mjFRAME_WORLD << -1
+    with self.assertRaises(ValueError):
+      _ = mujoco.mjtFrame.mjFRAME_WORLD >> -1
+    self.assertEqual(
+        pickle.loads(pickle.dumps(mujoco.mjtFrame.mjFRAME_WORLD)),
+        mujoco.mjtFrame.mjFRAME_WORLD,
+    )
+    with self.assertRaises(ValueError):
+      mujoco.mjtFrame.__new__(mujoco.mjtFrame).__setstate__(999999)
+    with self.assertRaises(TypeError):
+      mujoco.mjtFrame.__new__(mujoco.mjtFrame).__setstate__(1 << 40)
 
   def test_can_raise_error(self):
     self.data.pstack = self.data.narena
