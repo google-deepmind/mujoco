@@ -15,6 +15,9 @@
 #ifndef MUJOCO_SRC_ENGINE_ENGINE_COLLISION_CONTINUOUS_H_
 #define MUJOCO_SRC_ENGINE_ENGINE_COLLISION_CONTINUOUS_H_
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <mujoco/mjdata.h>
 #include <mujoco/mjexport.h>
 #include <mujoco/mjmodel.h>
@@ -129,6 +132,7 @@ typedef struct {
   char has_sg_index;      // 1 if sg_gv*/sg_ge* index the current call's gv/ge buffers
   char lazy_geom;         // 1 if gv_buf/ge_buf are populated lazily on demand (append-only)
   char any_non1d;         // 1 if any dynamic flex has dim != 1
+  char has_sdf;           // 1 if any eligible static geom is mjGEOM_SDF
   char* fdyn;             // 1 if flex k has any dynamic vertex                              (nfd)
   char* is_surf;          // 1 if point lies on surface (NULL if no dim-3 flex)              (nfv)
   char* fok;              // static flex-pair filter (masks, selfcollide, static-static) (nfd*nfd)
@@ -158,6 +162,8 @@ typedef struct {
   int* sg_genum;          // extracted/indexed edge feature count                            (nsg)
   char* sg_extracted;     // 1 if features are populated in gv/ge                            (nsg)
   int* sg_live;           // per-call scratch: static geoms hitting >= 1 dynamic flex        (nsg)
+  uint64_t* fg_bits;      // per-call overlap bitset (NULL if nfd<2 or >64 KiB)   (nsg*fg_words)
+  size_t fg_words;        // uint64_t words per static geom row in fg_bits
   mjtNum* gv_buf;         // bound lazy geom-vertex buffer (caller-owned)
   mjtNum* ge_buf;         // bound lazy geom-edge buffer (caller-owned)
   int* gvgeom_buf;        // bound lazy geom-vertex owner buffer (caller-owned)

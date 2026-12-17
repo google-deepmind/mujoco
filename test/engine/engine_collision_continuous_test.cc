@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -2295,7 +2296,8 @@ TEST_F(ContinuousCollisionTest, CandidatesTopoLazyGeom1DSkipsNonSphereVerts) {
     <worldbody>
       <geom name="box" type="box" size="0.02 0.02 0.02" pos="0 0 0"/>
       <geom name="cap" type="capsule" size="0.01 0.02" pos="0.04 0 0"/>
-      <geom name="sph" type="sphere" size="0.015" pos="0.08 0 0"/>
+      <geom name="sph" type="sphere" size="0.015" pos="0.055 0 0.02"/>
+      <geom name="sph_far" type="sphere" size="0.015" pos="0.08 0 0"/>
       <geom name="cyl" type="cylinder" size="0.015 0.02" pos="0.04 0 0"/>
       <flexcomp name="rod" type="grid" dim="1" count="3 1 1"
                 spacing="0.04 0.01 0.01" radius="0.005" mass="0.1"
@@ -2355,10 +2357,12 @@ TEST_F(ContinuousCollisionTest, CandidatesTopoLazyGeom1DSkipsNonSphereVerts) {
     }
     return -1;
   };
-  int sb = find_sg("box"), sc = find_sg("cap"), ss = find_sg("sph");
+  int sb = find_sg("box"), sc = find_sg("cap"), ss = find_sg("sph"),
+      sf = find_sg("sph_far");
   ASSERT_GE(sb, 0);
   ASSERT_GE(sc, 0);
   ASSERT_GE(ss, 0);
+  ASSERT_GE(sf, 0);
   EXPECT_EQ(find_sg("cyl"), -1);
   EXPECT_EQ(topo.sg_extracted[sb], 1);
   EXPECT_EQ(topo.sg_gvnum[sb], 0);
@@ -2369,6 +2373,8 @@ TEST_F(ContinuousCollisionTest, CandidatesTopoLazyGeom1DSkipsNonSphereVerts) {
   EXPECT_EQ(topo.sg_extracted[ss], 1);
   EXPECT_EQ(topo.sg_gvnum[ss], 1);
   EXPECT_EQ(topo.sg_genum[ss], 0);
+  // sph_far sits 0.020 away (> pairBand 0.005, though < old threshGeom + rk).
+  EXPECT_EQ(topo.sg_extracted[sf], 0);
   EXPECT_EQ(topo.ngv_cur, 1);
 
   mjcFlexPair* ref = nullptr;
@@ -2513,6 +2519,879 @@ TEST_F(ContinuousCollisionTest, CandidatesTopoStaticSdfEligibility) {
     mj_freeStack(d.get());
     d->parena = a0;
   }
+}
+
+// Verify tight boxG across penetrating (dd2 == 0, g < 0),
+// adhesion-inflated (radii > flex_radius), zero-radius, mixed zero/positive
+// radius, exact boundary, and rectangular-section rod pairs against a direct
+// brute-force mjc_pairGap reference.
+TEST_F(ContinuousCollisionTest, CandidatesTightBoxGAndPenetratingEdges) {
+  constexpr char kXml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="box" type="box" size="0.02 0.02 0.02" pos="0 0 0"/>
+      <geom name="cap" type="capsule" size="0.015 0.02" pos="0.10 0 0"
+            euler="0 90 0"/>
+      <flexcomp name="rod_box" type="direct" dim="1" radius="0.005" mass="0.05"
+                point="-0.03 0.02 0.02  0.03 0.02 0.02" element="0 1"/>
+      <flexcomp name="rod_cap" type="direct" dim="1" radius="0.005" mass="0.05"
+                point="0.10 -0.02 0.005  0.10 0.02 0.005" element="0 1"/>
+      <flexcomp name="rod_adh" type="direct" dim="1" radius="0.005" mass="0.05"
+                point="-0.03 0.02 0.042  0.03 0.02 0.042" element="0 1"/>
+      <flexcomp name="rod_zero" type="direct" dim="1" radius="0" mass="0.05"
+                point="-0.03 0.02 0.0205  0.03 0.02 0.0205" element="0 1"/>
+      <flexcomp name="rod_rect" type="grid" dim="1" count="3 1 1"
+                spacing="0.02 1 1" radius="0.002" pos="-0.02 0.02 0.0235"
+                mass="0.05">
+        <elasticity young="1e6" shear="5e5" section="box"
+                    sectionsize="0.01 0.002"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(kXml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  int nfd = m->nflex;
+  ASSERT_EQ(nfd, 5);
+  std::vector<int> flist(nfd), fxadr(nfd);
+  int nfv = 0;
+  for (int k = 0; k < nfd; k++) {
+    flist[k] = k;
+    fxadr[k] = nfv;
+    nfv += m->flex_vertnum[k];
+  }
+  std::vector<mjtNum> x0(3 * nfv), radii(nfv);
+  std::vector<int> fidx(nfv), pt2flex(nfv);
+  for (int k = 0; k < nfd; k++) {
+    for (int v = 0; v < m->flex_vertnum[k]; v++) {
+      int pt = fxadr[k] + v, vg = m->flex_vertadr[k] + v;
+      for (int c = 0; c < 3; c++) x0[3 * pt + c] = d->flexvert_xpos[3 * vg + c];
+      radii[pt] = m->flex_radius[k];
+      fidx[pt] = pt;
+      pt2flex[pt] = k;
+    }
+  }
+  // Inflate rod_adh vertex radii well above m->flex_radius (dr_k = 0.015).
+  int f_adh = mj_name2id(m.get(), mjOBJ_FLEX, "rod_adh");
+  int f_zero = mj_name2id(m.get(), mjOBJ_FLEX, "rod_zero");
+  int f_box = mj_name2id(m.get(), mjOBJ_FLEX, "rod_box");
+  int f_cap = mj_name2id(m.get(), mjOBJ_FLEX, "rod_cap");
+  int f_rect = mj_name2id(m.get(), mjOBJ_FLEX, "rod_rect");
+  for (int v = 0; v < m->flex_vertnum[f_adh]; v++)
+    radii[fxadr[f_adh] + v] = 0.02;
+
+  std::vector<mjtNum> gv_ref(3 * 32), ge_ref(6 * 32);
+  std::vector<int> gvg_ref, geg_ref;
+  int ngv_ref = 0, nge_ref = 0;
+  for (int gi = 0; gi < m->ngeom; gi++) {
+    int nv = GeomVerts(m.get(), d.get(), gi, gv_ref.data() + 3 * ngv_ref);
+    int ne = GeomEdges(m.get(), d.get(), gi, ge_ref.data() + 6 * nge_ref);
+    for (int i = 0; i < nv; i++) gvg_ref.push_back(gi);
+    for (int i = 0; i < ne; i++) geg_ref.push_back(gi);
+    ngv_ref += nv;
+    nge_ref += ne;
+  }
+
+  auto count_ge_for_flex = [&](const mjcFlexPair* pairs, int np, int f) {
+    int cnt = 0;
+    for (int i = 0; i < np; i++) {
+      if (pairs[i].type == mjcGEOM_EDGE_EDGE && pt2flex[pairs[i].idx[1]] == f) {
+        cnt++;
+      }
+    }
+    return cnt;
+  };
+  auto check_bruteforce_ge =
+      [&](const std::vector<mjtNum>& qx, const std::vector<mjtNum>& dto,
+          const std::vector<mjtNum>& rad, mjtNum tg, mjtNum ghat) {
+        std::vector<mjtNum> gv_l(3 * 32, 0), ge_l(6 * 32, 0);
+        std::vector<int> gvg_l(32, -1), geg_l(32, -1);
+        mj_markStack(d.get());
+        mjcCandTopo topo;
+        mjc_candTopoInit(m.get(), d.get(), &topo, nfv, fidx.data(), nullptr,
+                         flist.data(), fxadr.data(), nfd);
+        mjc_candTopoBindGeomBuf(&topo, gv_l.data(), ge_l.data(), gvg_l.data(),
+                                geg_l.data(), 32, 32);
+        size_t saved_parena = d->parena;
+        mjcFlexPair* got_ptr = nullptr;
+        int ngot = mjc_candidatesTopo(
+            m.get(), d.get(), qx.data(), gv_l.data(), ge_l.data(), gvg_l.data(),
+            geg_l.data(), 0, 0, rad.data(), 3 * ghat, tg, qx.data(), dto.data(),
+            ghat, nfv, nfv, fidx.data(), nullptr, flist.data(), fxadr.data(),
+            nfd, pt2flex.data(), &topo, &got_ptr);
+        std::vector<mjcFlexPair> got(got_ptr, got_ptr + ngot);
+        d->parena = saved_parena;
+        mj_freeStack(d.get());
+
+        // Direct brute-force mjc_pairGap acceptance matching addCand.
+        int nref_ge = 0;
+        for (int k = 0; k < nfd; k++) {
+          mjtNum fsweep = 0;
+          for (int v = 0; v < m->flex_vertnum[k]; v++) {
+            int pt = fxadr[k] + v;
+            mjtNum dd[3];
+            mju_sub3(dd, &dto[3 * pt], &qx[3 * pt]);
+            fsweep = mju_max(fsweep, mju_norm3(dd));
+          }
+          const int* edge = m->flex_edge + 2 * m->flex_edgeadr[k];
+          for (int c = 0; c < nge_ref; c++) {
+            for (int e = 0; e < m->flex_edgenum[k]; e++) {
+              int a = fxadr[k] + edge[2 * e], b = fxadr[k] + edge[2 * e + 1];
+              mjcFlexPair con = {mjcGEOM_EDGE_EDGE, {c, a, b, 0}, geg_ref[c]};
+              mjtNum n[3], cw[4];
+              int idv[4], ni;
+              mjtNum g =
+                  mjc_pairGap(&con, m.get(), d.get(), qx.data(), gv_ref.data(),
+                              ge_ref.data(), rad.data(), n, idv, cw, &ni, 1e30);
+              mjtNum da[3], db[3];
+              mju_sub3(da, &dto[3 * a], &qx[3 * a]);
+              mju_sub3(db, &dto[3 * b], &qx[3 * b]);
+              mjtNum bnd = mju_max(mju_norm3(da), mju_norm3(db));
+              mjtNum pb = mjc_pairBand(&con, rad.data(), ghat);
+              if (g < rad[a] + tg + fsweep && g < rad[a] + pb + bnd) nref_ge++;
+            }
+          }
+        }
+        int ngot_ge = 0;
+        for (const mjcFlexPair& p : got) {
+          if (p.type == mjcGEOM_EDGE_EDGE) ngot_ge++;
+        }
+        EXPECT_EQ(ngot_ge, nref_ge);
+        return got;
+      };
+
+  mjtNum ghat = 0.003;
+  // Static query with threshGeom = 3 * ghat (tests clamping to pb_k).
+  auto got = check_bruteforce_ge(x0, x0, radii, 3 * ghat, ghat);
+  EXPECT_GT(count_ge_for_flex(got.data(), got.size(), f_box), 0);   // dd2 == 0
+  EXPECT_GT(count_ge_for_flex(got.data(), got.size(), f_cap), 0);   // g < 0
+  EXPECT_GT(count_ge_for_flex(got.data(), got.size(), f_adh), 0);   // dr_k > 0
+  EXPECT_EQ(count_ge_for_flex(got.data(), got.size(), f_zero), 0);  // static 0
+  EXPECT_GT(count_ge_for_flex(got.data(), got.size(), f_rect), 0);  // box rod
+
+  // Swept zero-radius rod enters band (g = 0.0005 < dl = 0.001).
+  std::vector<mjtNum> dto = x0;
+  for (int v = 0; v < 2; v++) dto[3 * (fxadr[f_zero] + v) + 2] -= 0.001;
+  auto got_sw = check_bruteforce_ge(x0, dto, radii, 3 * ghat, ghat);
+  EXPECT_GT(count_ge_for_flex(got_sw.data(), got_sw.size(), f_zero), 0);
+
+  // Mixed zero/positive radius ignores zero in pairBand (bo=0, pb=0.003).
+  std::vector<mjtNum> rad_mix = radii;
+  rad_mix[fxadr[f_zero] + 1] = 0.005;
+  auto got_mix = check_bruteforce_ge(x0, x0, rad_mix, 3 * ghat, ghat);
+  EXPECT_GT(count_ge_for_flex(got_mix.data(), got_mix.size(), f_zero), 0);
+
+  // Boundary queries near g = bo + min(tg, pb) + dl with tg > pb and tg < pb.
+  mjtNum eps = MjEps(1e-7, 1e-4);
+  for (mjtNum tg : {(mjtNum)(3 * ghat), (mjtNum)0.001}) {
+    mjtNum dl_z = 0.002;
+    mjtNum eff = mju_min(tg, ghat);
+    std::vector<mjtNum> qx = x0, qdto = x0;
+    for (int v = 0; v < 2; v++) {
+      qx[3 * (fxadr[f_box] + v) + 2] = 0.02 + 0.005 + eff + dl_z - eps;
+      qdto[3 * (fxadr[f_box] + v) + 2] = 0.02 + 0.005 + eff - eps;
+    }
+    auto g_in = check_bruteforce_ge(qx, qdto, radii, tg, ghat);
+    EXPECT_GT(count_ge_for_flex(g_in.data(), g_in.size(), f_box), 0);
+    for (int v = 0; v < 2; v++) {
+      qx[3 * (fxadr[f_box] + v) + 2] = 0.02 + 0.005 + eff + dl_z + eps;
+      qdto[3 * (fxadr[f_box] + v) + 2] = 0.02 + 0.005 + eff + eps;
+    }
+    check_bruteforce_ge(qx, qdto, radii, tg, ghat);
+  }
+
+  // Negative ghat never flips broad-phase boxes inverted on penetrating pairs.
+  auto got_neg = check_bruteforce_ge(x0, x0, radii, 0.01, -0.01);
+  EXPECT_GT(count_ge_for_flex(got_neg.data(), got_neg.size(), f_cap), 0);
+}
+
+// Verify multi-word fg_bits (nfd > 64), serial execution (nthread == 1),
+// threaded per-geom units (nthread == 2), legacy reversed-feature fallback,
+// nfd = 0/1, and nfd_e = 1 (with fg_bits reserved) all match identically.
+TEST_F(ContinuousCollisionTest, CandidatesBitsetMultiWordThreadedAndFallback) {
+  std::string xml = "<mujoco><worldbody>\n";
+  // Boxes use contype=2/conaffinity=1 and rods use 1/2 so only rod-box pairs
+  // are active (no O(nfd^2) flex-flex units).
+  xml +=
+      "<geom name='b0' type='box' size='0.02 0.02 0.02' pos='0 0 0'"
+      " contype='2' conaffinity='1'/>\n";
+  xml +=
+      "<geom name='b1' type='box' size='0.02 0.02 0.02' pos='0.2 0 0'"
+      " contype='2' conaffinity='1'/>\n";
+  xml +=
+      "<geom name='b2' type='box' size='0.02 0.02 0.02' pos='0.4 0 0'"
+      " contype='2' conaffinity='1'/>\n";
+  // Far-away collidable boxes verify unextracted static geoms do not trigger
+  // extraction while fg_bits stays within the 64 KiB model-size cap.
+  constexpr int kFar = 400;
+  for (int i = 0; i < kFar; i++) {
+    xml += "<geom name='far" + std::to_string(i) +
+           "' type='box' size='0.01 0.01 0.01' pos='100 100 0'"
+           " contype='2' conaffinity='1'/>\n";
+  }
+  constexpr int kNfd = 70;
+  for (int k = 0; k < kNfd; k++) {
+    double bx = 0.2 * (k % 3);
+    double z = 0.023 + 0.0002 * (k / 3);
+    xml += "<flexcomp name='r" + std::to_string(k) +
+           "' type='direct' dim='1' radius='0.004' mass='0.02' point='" +
+           std::to_string(bx - 0.025) + " 0.02 " + std::to_string(z) + " " +
+           std::to_string(bx + 0.025) + " 0.02 " + std::to_string(z) +
+           "' element='0 1'><contact selfcollide='none' contype='" +
+           std::to_string(k == 65 ? 4 : 1) + "' conaffinity='" +
+           std::to_string(k == 65 ? 4 : 2) + "'/></flexcomp>\n";
+  }
+  xml += "</worldbody></mujoco>";
+  MjModelPtr m = LoadModelFromString(xml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  MjDataPtr dt = MakeData(m);
+  mj_forward(m.get(), d.get());
+  mj_forward(m.get(), dt.get());
+  mju_threadpool(dt.get(), 2);
+
+  std::vector<int> flist(kNfd), fxadr(kNfd);
+  int nfv = 0;
+  for (int k = 0; k < kNfd; k++) {
+    flist[k] = k;
+    fxadr[k] = nfv;
+    nfv += m->flex_vertnum[k];
+  }
+  std::vector<mjtNum> x(3 * nfv), radii(nfv, 0.004);
+  std::vector<int> fidx(nfv), pt2flex(nfv);
+  for (int k = 0; k < kNfd; k++) {
+    for (int v = 0; v < 2; v++) {
+      int pt = fxadr[k] + v, vg = m->flex_vertadr[k] + v;
+      for (int c = 0; c < 3; c++) x[3 * pt + c] = d->flexvert_xpos[3 * vg + c];
+      fidx[pt] = (k == 66) ? -1 : pt;  // one static flex so nfd_e < nfd
+      pt2flex[pt] = k;
+    }
+  }
+  std::vector<mjtNum> gv_ref(3 * 8 * m->ngeom), ge_ref(6 * 12 * m->ngeom);
+  std::vector<int> gvg_ref, geg_ref;
+  int ngv_ref = 0, nge_ref = 0;
+  for (int gi = 0; gi < m->ngeom; gi++) {
+    int nv = GeomVerts(m.get(), d.get(), gi, gv_ref.data() + 3 * ngv_ref);
+    int ne = GeomEdges(m.get(), d.get(), gi, ge_ref.data() + 6 * nge_ref);
+    for (int i = 0; i < nv; i++) gvg_ref.push_back(gi);
+    for (int i = 0; i < ne; i++) geg_ref.push_back(gi);
+    ngv_ref += nv;
+    nge_ref += ne;
+  }
+
+  auto run_lazy = [&](mjData* data, const int* fl, const int* fx, int nfd_sub,
+                      bool expect_fg_bits, std::vector<mjtNum>& ge_out) {
+    std::vector<mjtNum> gv_l(3 * 24, 0);
+    ge_out.assign(6 * 36, 0);
+    std::vector<int> gvg_l(24, -1), geg_l(36, -1);
+    size_t p0 = data->pstack, a0 = data->parena;
+    mj_markStack(data);
+    mjcCandTopo topo;
+    mjc_candTopoInit(m.get(), data, &topo, nfv, fidx.data(), nullptr, fl, fx,
+                     nfd_sub);
+    if (expect_fg_bits) {
+      EXPECT_NE(topo.fg_bits, nullptr);
+      EXPECT_EQ(topo.fg_words, static_cast<size_t>((nfd_sub + 63) / 64));
+    } else {
+      EXPECT_EQ(topo.fg_bits, nullptr);
+      EXPECT_EQ(topo.fg_words, 0u);
+    }
+    size_t p_init = data->pstack;
+    mjc_candTopoBindGeomBuf(&topo, gv_l.data(), ge_out.data(), gvg_l.data(),
+                            geg_l.data(), 24, 36);
+    mjcFlexPair* ptr = nullptr;
+    int nc = mjc_candidatesTopo(m.get(), data, x.data(), gv_l.data(),
+                                ge_out.data(), gvg_l.data(), geg_l.data(), 0, 0,
+                                radii.data(), 0.03, 0.03, x.data(), x.data(),
+                                0.01, nfv, nfv, fidx.data(), nullptr, fl, fx,
+                                nfd_sub, pt2flex.data(), &topo, &ptr);
+    EXPECT_EQ(data->pstack, p_init);
+    std::vector<mjcFlexPair> out(ptr, ptr + nc);
+    mj_freeStack(data);
+    EXPECT_EQ(data->pstack, p0);
+    data->parena = a0;
+    return out;
+  };
+  auto assert_same =
+      [](const std::vector<mjcFlexPair>& a, const std::vector<mjtNum>& gea,
+         const std::vector<mjcFlexPair>& b, const std::vector<mjtNum>& geb) {
+        ASSERT_EQ(a.size(), b.size());
+        for (size_t i = 0; i < a.size(); i++) {
+          ASSERT_EQ(a[i].type, b[i].type) << "at " << i;
+          ASSERT_EQ(a[i].g, b[i].g) << "at " << i;
+          int va[4], vb[4];
+          int nv = mjc_pairVerts(va, &a[i]);
+          ASSERT_EQ(nv, mjc_pairVerts(vb, &b[i]));
+          for (int q = 0; q < nv; q++) EXPECT_EQ(va[q], vb[q]);
+          if (a[i].type == mjcGEOM_EDGE_EDGE) {
+            for (int c = 0; c < 6; c++) {
+              EXPECT_EQ(gea[6 * a[i].idx[0] + c], geb[6 * b[i].idx[0] + c]);
+            }
+          }
+        }
+      };
+
+  std::vector<mjtNum> ge_ser, ge_thr;
+  auto c_ser =
+      run_lazy(d.get(), flist.data(), fxadr.data(), kNfd, true, ge_ser);
+  auto c_thr =
+      run_lazy(dt.get(), flist.data(), fxadr.data(), kNfd, true, ge_thr);
+  ASSERT_GT(c_ser.size(), 0u);
+  int cnt65 = 0, cnt66 = 0, cnt67 = 0;
+  for (const mjcFlexPair& p : c_ser) {
+    if (p.type != mjcGEOM_EDGE_EDGE) continue;
+    int fk = pt2flex[p.idx[1]];
+    if (fk == 65) cnt65++;
+    if (fk == 66) cnt66++;
+    if (fk == 67) cnt67++;
+  }
+  EXPECT_EQ(cnt65, 0);
+  EXPECT_EQ(cnt66, 0);
+  EXPECT_GT(cnt67, 0);
+  assert_same(c_ser, ge_ser, c_thr, ge_thr);
+
+  // Eager standalone mjc_candidates matches exact order.
+  size_t a0 = d->parena;
+  mjcFlexPair* ref_ptr = nullptr;
+  int nref = mjc_candidates(
+      m.get(), d.get(), x.data(), gv_ref.data(), ge_ref.data(), gvg_ref.data(),
+      geg_ref.data(), ngv_ref, nge_ref, radii.data(), 0.03, 0.03, x.data(),
+      x.data(), 0.01, nfv, nfv, fidx.data(), nullptr, flist.data(),
+      fxadr.data(), kNfd, pt2flex.data(), &ref_ptr);
+  std::vector<mjcFlexPair> ref(ref_ptr, ref_ptr + nref);
+  assert_same(c_ser, ge_ser, ref, ge_ref);
+  d->parena = a0;
+
+  // Reversed gegeom triggers legacy unindexed fallback (same pair multiset).
+  std::vector<mjtNum> ge_rev(6 * nge_ref);
+  std::vector<int> geg_rev(nge_ref);
+  for (int i = 0; i < nge_ref; i++) {
+    geg_rev[i] = geg_ref[nge_ref - 1 - i];
+    for (int c = 0; c < 6; c++) {
+      ge_rev[6 * i + c] = ge_ref[6 * (nge_ref - 1 - i) + c];
+    }
+  }
+  mjcFlexPair* rev_ptr = nullptr;
+  int nrev = mjc_candidates(
+      m.get(), d.get(), x.data(), gv_ref.data(), ge_rev.data(), gvg_ref.data(),
+      geg_rev.data(), ngv_ref, nge_ref, radii.data(), 0.03, 0.03, x.data(),
+      x.data(), 0.01, nfv, nfv, fidx.data(), nullptr, flist.data(),
+      fxadr.data(), kNfd, pt2flex.data(), &rev_ptr);
+  EXPECT_EQ(nrev, nref);
+  EXPECT_EQ(SortedCandKeys(rev_ptr, nrev, gv_ref.data(), ge_rev.data()),
+            SortedCandKeys(ref.data(), nref, gv_ref.data(), ge_ref.data()));
+  d->parena = a0;
+
+  // nfd == 0 and nfd == 1 leave fg_bits NULL; nfd == 2 with one static flex
+  // reserves fg_bits (model-size gate) and skips fbox_e when nfd_e < 2.
+  std::vector<mjtNum> ge_0, ge_1, ge_1d;
+  EXPECT_EQ(
+      run_lazy(d.get(), flist.data(), fxadr.data(), 0, false, ge_0).size(), 0u);
+  auto c_1 = run_lazy(d.get(), flist.data(), fxadr.data(), 1, false, ge_1);
+  mjcFlexPair* r1_ptr = nullptr;
+  int nr1 = mjc_candidates(
+      m.get(), d.get(), x.data(), gv_ref.data(), ge_ref.data(), gvg_ref.data(),
+      geg_ref.data(), ngv_ref, nge_ref, radii.data(), 0.03, 0.03, x.data(),
+      x.data(), 0.01, nfv, nfv, fidx.data(), nullptr, flist.data(),
+      fxadr.data(), 1, pt2flex.data(), &r1_ptr);
+  assert_same(c_1, ge_1, std::vector<mjcFlexPair>(r1_ptr, r1_ptr + nr1),
+              ge_ref);
+  d->parena = a0;
+
+  // flist[0] made static, flist[1] dynamic -> nfd == 2 reserves fg_bits, while
+  // nfd_e == 1 skips fbox_e and uses the fallback scan.
+  fidx[0] = -1;
+  fidx[1] = -1;
+  auto c_1d = run_lazy(d.get(), flist.data(), fxadr.data(), 2, true, ge_1d);
+  EXPECT_GT(c_1d.size(), 0u);
+  mjcFlexPair* r1d_ptr = nullptr;
+  int nr1d = mjc_candidates(
+      m.get(), d.get(), x.data(), gv_ref.data(), ge_ref.data(), gvg_ref.data(),
+      geg_ref.data(), ngv_ref, nge_ref, radii.data(), 0.03, 0.03, x.data(),
+      x.data(), 0.01, nfv, nfv, fidx.data(), nullptr, flist.data(),
+      fxadr.data(), 2, pt2flex.data(), &r1d_ptr);
+  assert_same(c_1d, ge_1d, std::vector<mjcFlexPair>(r1d_ptr, r1d_ptr + nr1d),
+              ge_ref);
+  fidx[0] = 0;
+  fidx[1] = 1;
+  d->parena = a0;
+}
+
+// Verify fg_bits falls back to NULL strictly when nsg * ceil(nfd/64) * 8
+// exceeds the 64 KiB model-size cap, and stays active alongside an unbuilt
+// dim-3 flex without colliding with lazy dim-3 surface table allocations.
+TEST_F(ContinuousCollisionTest, CandidatesBitsetCapFallbackAndUnbuiltDim3) {
+  // Part 1: model-size > 64 KiB fallback (4097 static geoms x 2 words = 65552
+  // bytes for nfd == 65, vs. 32776 bytes for nfd == 64).
+  {
+    std::string xml = "<mujoco><size memory='16M'/><worldbody>\n";
+    xml +=
+        "<geom name='b0' type='box' size='0.02 0.02 0.02' pos='0 0 0'"
+        " contype='2' conaffinity='1'/>\n";
+    for (int i = 0; i < 4096; i++) {
+      xml += "<geom name='f" + std::to_string(i) +
+             "' type='box' size='0.01 0.01 0.01' pos='100 100 0'"
+             " contype='2' conaffinity='1'/>\n";
+    }
+    constexpr int kNfd = 65;
+    for (int k = 0; k < kNfd; k++) {
+      double z = (k == 0 || k == kNfd - 1) ? 0.023 : 50.0 + 0.1 * k;
+      xml += "<flexcomp name='r" + std::to_string(k) +
+             "' type='direct' dim='1' radius='0.004' mass='0.02' point='-0.025"
+             " 0.02 " +
+             std::to_string(z) + " 0.025 0.02 " + std::to_string(z) +
+             "' element='0 1'><contact selfcollide='none' contype='1'"
+             " conaffinity='2'/></flexcomp>\n";
+    }
+    xml += "</worldbody></mujoco>";
+    MjModelPtr m = LoadModelFromString(xml);
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+
+    std::vector<int> flist(kNfd), fxadr(kNfd);
+    int nfv = 0;
+    for (int k = 0; k < kNfd; k++) {
+      flist[k] = k;
+      fxadr[k] = nfv;
+      nfv += m->flex_vertnum[k];
+    }
+    std::vector<mjtNum> x(3 * nfv), radii(nfv, 0.004);
+    std::vector<int> fidx(nfv), pt2flex(nfv);
+    for (int k = 0; k < kNfd; k++) {
+      for (int v = 0; v < 2; v++) {
+        int pt = fxadr[k] + v, vg = m->flex_vertadr[k] + v;
+        for (int c = 0; c < 3; c++) {
+          x[3 * pt + c] = d->flexvert_xpos[3 * vg + c];
+        }
+        fidx[pt] = pt;
+        pt2flex[pt] = k;
+      }
+    }
+    // nfd == 64 -> 4097 * 8 = 32776 B <= 65536 B (bitset allocated).
+    mj_markStack(d.get());
+    mjcCandTopo topo64;
+    mjc_candTopoInit(m.get(), d.get(), &topo64, nfv, fidx.data(), nullptr,
+                     flist.data(), fxadr.data(), 64);
+    EXPECT_EQ(topo64.nsg, 4097);
+    EXPECT_NE(topo64.fg_bits, nullptr);
+    EXPECT_EQ(topo64.fg_words, 1u);
+    mj_freeStack(d.get());
+
+    // nfd == 65 -> 4097 * 16 = 65552 B > 65536 B (falls back to NULL).
+    std::vector<mjtNum> gv_l(3 * 16, 0), ge_l(6 * 16, 0);
+    std::vector<int> gvg_l(16, -1), geg_l(16, -1);
+    size_t a0 = d->parena;
+    mj_markStack(d.get());
+    mjcCandTopo topo65;
+    mjc_candTopoInit(m.get(), d.get(), &topo65, nfv, fidx.data(), nullptr,
+                     flist.data(), fxadr.data(), kNfd);
+    EXPECT_EQ(topo65.fg_bits, nullptr);
+    EXPECT_EQ(topo65.fg_words, 0u);
+    mjc_candTopoBindGeomBuf(&topo65, gv_l.data(), ge_l.data(), gvg_l.data(),
+                            geg_l.data(), 16, 16);
+    mjcFlexPair* got_ptr = nullptr;
+    int ngot = mjc_candidatesTopo(
+        m.get(), d.get(), x.data(), gv_l.data(), ge_l.data(), gvg_l.data(),
+        geg_l.data(), 0, 0, radii.data(), 0.03, 0.03, x.data(), x.data(), 0.01,
+        nfv, nfv, fidx.data(), nullptr, flist.data(), fxadr.data(), kNfd,
+        pt2flex.data(), &topo65, &got_ptr);
+    std::vector<mjcFlexPair> got(got_ptr, got_ptr + ngot);
+    mj_freeStack(d.get());
+    d->parena = a0;
+
+    // Compare against legacy unindexed path (prepend one f0 edge so geom ids
+    // decrease, rejecting indexExternalGeomFeats).
+    int b0 = mj_name2id(m.get(), mjOBJ_GEOM, "b0");
+    int f0 = mj_name2id(m.get(), mjOBJ_GEOM, "f0");
+    ASSERT_GT(f0, b0);
+    std::vector<mjtNum> ge_b0(6 * 12), ge_f0(6 * 12);
+    int ne_b0 = GeomEdges(m.get(), d.get(), b0, ge_b0.data());
+    ASSERT_GT(GeomEdges(m.get(), d.get(), f0, ge_f0.data()), 0);
+    std::vector<mjtNum> ge_rev(6 * (ne_b0 + 1));
+    std::vector<int> geg_rev(ne_b0 + 1, b0);
+    for (int c = 0; c < 6; c++) ge_rev[c] = ge_f0[c];
+    geg_rev[0] = f0;
+    for (int i = 0; i < ne_b0; i++) {
+      for (int c = 0; c < 6; c++) ge_rev[6 * (i + 1) + c] = ge_b0[6 * i + c];
+    }
+    mjcFlexPair* ref_ptr = nullptr;
+    int nref = mjc_candidates(
+        m.get(), d.get(), x.data(), nullptr, ge_rev.data(), nullptr,
+        geg_rev.data(), 0, ne_b0 + 1, radii.data(), 0.03, 0.03, x.data(),
+        x.data(), 0.01, nfv, nfv, fidx.data(), nullptr, flist.data(),
+        fxadr.data(), kNfd, pt2flex.data(), &ref_ptr);
+    EXPECT_GT(ngot, 0);
+    EXPECT_EQ(SortedCandKeys(got.data(), ngot, gv_l.data(), ge_l.data()),
+              SortedCandKeys(ref_ptr, nref, nullptr, ge_rev.data()));
+    d->parena = a0;
+  }
+
+  // Part 2: unbuilt dim-3 flex keeps fg_bits enabled and lazily builds its
+  // boundary surface table on the caller's stack frame after fbox_e is freed.
+  {
+    static constexpr char kXml[] = R"(
+    <mujoco>
+      <worldbody>
+        <geom name="b0" type="box" size="0.02 0.02 0.02" pos="0 0 0"/>
+        <geom name="b_far" type="box" size="0.02 0.02 0.02" pos="100 100 0"/>
+        <flexcomp name="r0" type="direct" dim="1" radius="0.004" mass="0.02"
+                  point="-0.025 0.02 0.023  0.025 0.02 0.023" element="0 1">
+          <contact selfcollide="none"/>
+        </flexcomp>
+        <flexcomp name="r1" type="direct" dim="1" radius="0.004" mass="0.02"
+                  point="-0.025 0.02 0.024  0.025 0.02 0.024" element="0 1">
+          <contact selfcollide="none"/>
+        </flexcomp>
+        <flexcomp name="solid" type="grid" dim="3" count="2 2 2"
+                  spacing="0.03 0.03 0.03" radius="0.004" pos="10 10 0"
+                  mass="0.1">
+          <contact selfcollide="none"/>
+        </flexcomp>
+      </worldbody>
+    </mujoco>)";
+    MjModelPtr m = LoadModelFromString(kXml);
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+
+    int nfd = m->nflex;
+    ASSERT_EQ(nfd, 3);
+    std::vector<int> flist(nfd), fxadr(nfd);
+    int nfv = 0;
+    for (int k = 0; k < nfd; k++) {
+      flist[k] = k;
+      fxadr[k] = nfv;
+      nfv += m->flex_vertnum[k];
+    }
+    std::vector<mjtNum> x(3 * nfv), radii(nfv, 0.004);
+    std::vector<int> fidx(nfv), pt2flex(nfv);
+    for (int k = 0; k < nfd; k++) {
+      for (int v = 0; v < m->flex_vertnum[k]; v++) {
+        int pt = fxadr[k] + v, vg = m->flex_vertadr[k] + v;
+        for (int c = 0; c < 3; c++) {
+          x[3 * pt + c] = d->flexvert_xpos[3 * vg + c];
+        }
+        fidx[pt] = pt;
+        pt2flex[pt] = k;
+      }
+    }
+    int b0 = mj_name2id(m.get(), mjOBJ_GEOM, "b0");
+    std::vector<mjtNum> gv_b0(3 * 8), ge_b0(6 * 12);
+    int nv_b0 = GeomVerts(m.get(), d.get(), b0, gv_b0.data());
+    int ne_b0 = GeomEdges(m.get(), d.get(), b0, ge_b0.data());
+    std::vector<int> gvg_b0(nv_b0, b0), geg_b0(ne_b0, b0);
+
+    std::vector<mjtNum> gv_l(3 * 32, 0), ge_l(6 * 32, 0);
+    std::vector<int> gvg_l(32, -1), geg_l(32, -1);
+    size_t p0 = d->pstack, a0 = d->parena;
+    mj_markStack(d.get());
+    mjcCandTopo topo;
+    mjc_candTopoInit(m.get(), d.get(), &topo, nfv, fidx.data(), nullptr,
+                     flist.data(), fxadr.data(), nfd);
+    EXPECT_NE(topo.fg_bits, nullptr);
+    EXPECT_EQ(topo.fg_words, 1u);
+    ASSERT_EQ(topo.surf[2].is_dim3, 1);
+    ASSERT_EQ(topo.surf[2].built, 0);
+    size_t p_init = d->pstack;
+    mjc_candTopoBindGeomBuf(&topo, gv_l.data(), ge_l.data(), gvg_l.data(),
+                            geg_l.data(), 32, 32);
+
+    // Call 1: dim-3 flex stays unbuilt, fg_bits is active, fbox_e is popped.
+    mjcFlexPair* p1 = nullptr;
+    int n1 = mjc_candidatesTopo(
+        m.get(), d.get(), x.data(), gv_l.data(), ge_l.data(), gvg_l.data(),
+        geg_l.data(), 0, 0, radii.data(), 0.03, 0.03, x.data(), x.data(), 0.01,
+        nfv, nfv, fidx.data(), nullptr, flist.data(), fxadr.data(), nfd,
+        pt2flex.data(), &topo, &p1);
+    EXPECT_EQ(topo.surf[2].built, 0);
+    EXPECT_EQ(d->pstack, p_init);
+    EXPECT_GT(n1, 0);
+    auto k1 = SortedCandKeys(p1, n1, gv_l.data(), ge_l.data());
+    d->parena = a0;
+
+    // Call 2: shift dim-3 flex onto b0 so step 3 lazily builds its shell.
+    std::vector<mjtNum> x_near = x;
+    for (int v = 0; v < m->flex_vertnum[2]; v++) {
+      int pt = fxadr[2] + v;
+      x_near[3 * pt + 0] -= 10.0;
+      x_near[3 * pt + 1] -= 10.0;
+    }
+    mjcFlexPair* p2 = nullptr;
+    int n2 = mjc_candidatesTopo(
+        m.get(), d.get(), x_near.data(), gv_l.data(), ge_l.data(), gvg_l.data(),
+        geg_l.data(), 0, 0, radii.data(), 0.03, 0.03, x_near.data(),
+        x_near.data(), 0.01, nfv, nfv, fidx.data(), nullptr, flist.data(),
+        fxadr.data(), nfd, pt2flex.data(), &topo, &p2);
+    EXPECT_EQ(topo.surf[2].built, 1);
+    EXPECT_GT(d->pstack, p_init);
+    size_t p_built = d->pstack;
+    auto k2 = SortedCandKeys(p2, n2, gv_l.data(), ge_l.data());
+    d->parena = a0;
+
+    // Call 3: subsequent call reuses both fg_bits and the built dim-3 shell.
+    mjcFlexPair* p3 = nullptr;
+    int n3 = mjc_candidatesTopo(
+        m.get(), d.get(), x_near.data(), gv_l.data(), ge_l.data(), gvg_l.data(),
+        geg_l.data(), 0, 0, radii.data(), 0.03, 0.03, x_near.data(),
+        x_near.data(), 0.01, nfv, nfv, fidx.data(), nullptr, flist.data(),
+        fxadr.data(), nfd, pt2flex.data(), &topo, &p3);
+    EXPECT_EQ(d->pstack, p_built);
+    EXPECT_EQ(SortedCandKeys(p3, n3, gv_l.data(), ge_l.data()), k2);
+    mj_freeStack(d.get());
+    EXPECT_EQ(d->pstack, p0);
+    d->parena = a0;
+
+    // Verify Call 1 and Call 2 match standalone mjc_candidates.
+    mjcFlexPair* r1 = nullptr;
+    int nr1 = mjc_candidates(
+        m.get(), d.get(), x.data(), gv_b0.data(), ge_b0.data(), gvg_b0.data(),
+        geg_b0.data(), nv_b0, ne_b0, radii.data(), 0.03, 0.03, x.data(),
+        x.data(), 0.01, nfv, nfv, fidx.data(), nullptr, flist.data(),
+        fxadr.data(), nfd, pt2flex.data(), &r1);
+    EXPECT_EQ(k1, SortedCandKeys(r1, nr1, gv_b0.data(), ge_b0.data()));
+    d->parena = a0;
+
+    mjcFlexPair* r2 = nullptr;
+    int nr2 = mjc_candidates(
+        m.get(), d.get(), x_near.data(), gv_b0.data(), ge_b0.data(),
+        gvg_b0.data(), geg_b0.data(), nv_b0, ne_b0, radii.data(), 0.03, 0.03,
+        x_near.data(), x_near.data(), 0.01, nfv, nfv, fidx.data(), nullptr,
+        flist.data(), fxadr.data(), nfd, pt2flex.data(), &r2);
+    EXPECT_GT(nr2, nr1);
+    EXPECT_EQ(k2, SortedCandKeys(r2, nr2, gv_b0.data(), ge_b0.data()));
+    d->parena = a0;
+  }
+}
+
+// Verify candGEOMVERT accounts for sg_eps on float32-narrowed static meshes and
+// coordinate-scaled geomBoxEps on large-coordinate planes for zero-radius
+// dim == 2 flex vertices with dl == 0, and propagates NaN thresh/threshGeom.
+TEST_F(ContinuousCollisionTest, CandidatesCandGeomVertBoundarySliver) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option ccd_tolerance="1e-12"/>
+    <asset>
+      <mesh name="boxm" scale="10.0000006 2 1"
+            vertex="1 1 1  1 1 -1  1 -1 1  1 -1 -1
+                    -1 1 1  -1 1 -1  -1 -1 1  -1 -1 -1"/>
+    </asset>
+    <worldbody>
+      <geom name="mesh_g" type="mesh" mesh="boxm" pos="0 0 0"/>
+      <geom name="plane_g" type="plane" size="10 10 0.1"
+            pos="0 0 1000" euler="12 23 0"/>
+      <flexcomp name="cloth" type="grid" dim="2" count="2 2 1"
+                spacing="0.05 0.05 0.05" pos="20 0 0" radius="0" mass="0.1">
+        <contact selfcollide="none"/>
+        <edge equality="true"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(kXml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  int gi_mesh = mj_name2id(m.get(), mjOBJ_GEOM, "mesh_g");
+  int gi_plane = mj_name2id(m.get(), mjOBJ_GEOM, "plane_g");
+  ASSERT_GE(gi_mesh, 0);
+  ASSERT_GE(gi_plane, 0);
+
+  // Locate the mesh vertex with maximum world x after float32 narrowing.
+  int mid = m->geom_dataid[gi_mesh];
+  const mjtNum* mgp = d->geom_xpos + 3 * gi_mesh;
+  const mjtNum* mgR = d->geom_xmat + 9 * gi_mesh;
+  mjtNum tip[3] = {-1e30, 0, 0};
+  for (int i = 0; i < m->mesh_vertnum[mid]; i++) {
+    mjtNum lv[3] = {m->mesh_vert[3 * (m->mesh_vertadr[mid] + i) + 0],
+                    m->mesh_vert[3 * (m->mesh_vertadr[mid] + i) + 1],
+                    m->mesh_vert[3 * (m->mesh_vertadr[mid] + i) + 2]};
+    mjtNum wv[3];
+    mju_mulMatVec3(wv, mgR, lv);
+    for (int c = 0; c < 3; c++) wv[c] += mgp[c];
+    if (wv[0] > tip[0]) {
+      for (int c = 0; c < 3; c++) tip[c] = wv[c];
+    }
+  }
+  const mjtNum* la = m->geom_aabb + 6 * gi_mesh;
+  mjtNum aabb_max_x = mgp[0] + mgR[0] * la[0] + mgR[1] * la[1] +
+                      mgR[2] * la[2] + mju_abs(mgR[0]) * la[3] +
+                      mju_abs(mgR[1]) * la[4] + mju_abs(mgR[2]) * la[5];
+#ifndef mjUSESINGLE
+  // 10.0000006 rounds up to 10 + 2^-20 (~10.00000095) in float32, protruding
+  // ~3.5e-7 beyond the double geom_aabb (well past the 1e-9 unscaled slack).
+  ASSERT_GT(tip[0], aabb_max_x + 1e-7);
+#else
+  (void)aabb_max_x;
+#endif
+
+  int nfv = m->flex_vertnum[0];
+  int flist[1] = {0}, fxadr[1] = {0};
+  std::vector<int> fidx(nfv), pt2flex(nfv, 0);
+  std::vector<mjtNum> radii(nfv, 0), x(3 * nfv, 0);
+  for (int v = 0; v < nfv; v++) fidx[v] = v;
+
+  auto has_vert_geom = [&](const std::vector<mjtNum>& qx, mjtNum thresh,
+                           mjtNum thresh_geom, int v_want, int gi_want,
+                           int* total_vg) {
+    size_t a0 = d->parena;
+    mjcFlexPair* out = nullptr;
+    int nc = mjc_candidates(
+        m.get(), d.get(), qx.data(), nullptr, nullptr, nullptr, nullptr, 0, 0,
+        radii.data(), thresh, thresh_geom, qx.data(), qx.data(), 0.01, nfv, nfv,
+        fidx.data(), nullptr, flist, fxadr, 1, pt2flex.data(), &out);
+    bool found = false;
+    int nvg = 0;
+    for (int i = 0; i < nc; i++) {
+      if (out[i].type == mjcFLEX_VERT_GEOM) {
+        nvg++;
+        if (out[i].idx[0] == v_want && out[i].g == gi_want) found = true;
+      }
+    }
+    d->parena = a0;
+    if (total_vg) *total_vg = nvg;
+    return found;
+  };
+
+  // Place vertex 0 slightly inside the float32-narrowed +x face (and strictly
+  // outside the double geom_aabb in f64) with zero radius and dl == 0; keep
+  // other vertices well outside so pglo/pghi, fbox, and aabbHit all need
+  // sg_eps.
+  for (int v = 0; v < nfv; v++) {
+    x[3 * v + 0] = tip[0] + (mjtNum)0.5 * (v + 1);
+    x[3 * v + 1] = mgp[1];
+    x[3 * v + 2] = mgp[2];
+  }
+#ifndef mjUSESINGLE
+  x[0] = (mjtNum)0.5 * (aabb_max_x + tip[0]);
+#else
+  x[0] = tip[0] - 1e-4f;
+#endif
+  mjcFlexPair p_mesh = {mjcFLEX_VERT_GEOM, {0, 0, 0, 0}, gi_mesh};
+  mjtNum nrm[3], cw[4];
+  int idv[4], nidx = 0;
+  mjtNum g_mesh = mjc_pairGap(&p_mesh, m.get(), d.get(), x.data(), nullptr,
+                              nullptr, radii.data(), nrm, idv, cw, &nidx, 1e30);
+  ASSERT_LT(g_mesh, 0);
+  EXPECT_TRUE(has_vert_geom(x, 0.03, 0.03, 0, gi_mesh, nullptr));
+
+  // NaN thresh rejects all FLEX_VERT_GEOM candidates instead of clamping to pb.
+  const mjtNum kNan = std::numeric_limits<mjtNum>::quiet_NaN();
+  int nvg = -1;
+  EXPECT_FALSE(has_vert_geom(x, kNan, 0.03, 0, gi_mesh, &nvg));
+  EXPECT_EQ(nvg, 0);
+
+  // Place vertex 0 slightly below the tilted plane at z = 1000, with remaining
+  // vertices above the plane so the flex AABB straddles the boundary at large
+  // coordinates.
+  const mjtNum* pgp = d->geom_xpos + 3 * gi_plane;
+  const mjtNum* pgR = d->geom_xmat + 9 * gi_plane;
+  mjtNum pn[3] = {pgR[2], pgR[5], pgR[8]};
+  for (int c = 0; c < 3; c++) x[c] = pgp[c] - MjEps(1e-8, 1e-3f) * pn[c];
+  for (int v = 1; v < nfv; v++) {
+    for (int c = 0; c < 3; c++)
+      x[3 * v + c] = pgp[c] + (mjtNum)(0.1 * v) * pn[c];
+  }
+  mjcFlexPair p_plane = {mjcFLEX_VERT_GEOM, {0, 0, 0, 0}, gi_plane};
+  mjtNum g_plane =
+      mjc_pairGap(&p_plane, m.get(), d.get(), x.data(), nullptr, nullptr,
+                  radii.data(), nrm, idv, cw, &nidx, 1e30);
+  ASSERT_LT(g_plane, 0);
+  EXPECT_TRUE(has_vert_geom(x, 0.03, 0.03, 0, gi_plane, nullptr));
+  EXPECT_FALSE(has_vert_geom(x, kNan, 0.03, 0, gi_plane, &nvg));
+  EXPECT_EQ(nvg, 0);
+
+  // NaN threshGeom produces zero static-geom feature candidates.
+  std::vector<mjtNum> gv(3 * 32), ge(6 * 32);
+  int ngv = GeomVerts(m.get(), d.get(), gi_mesh, gv.data());
+  int nge = GeomEdges(m.get(), d.get(), gi_mesh, ge.data());
+  std::vector<int> gvg(ngv, gi_mesh), geg(nge, gi_mesh);
+  for (int v = 0; v < nfv; v++) {
+    x[3 * v + 0] = tip[0] - (mjtNum)0.01 * v;
+    x[3 * v + 1] = tip[1];
+    x[3 * v + 2] = tip[2];
+  }
+  size_t a0 = d->parena;
+  mjcFlexPair* out = nullptr;
+  int nc = mjc_candidates(m.get(), d.get(), x.data(), gv.data(), ge.data(),
+                          gvg.data(), geg.data(), ngv, nge, radii.data(), 0.03,
+                          kNan, x.data(), x.data(), 0.01, nfv, nfv, fidx.data(),
+                          nullptr, flist, fxadr, 1, pt2flex.data(), &out);
+  for (int i = 0; i < nc; i++) {
+    EXPECT_NE(out[i].type, mjcGEOM_CORNER_TRI);
+    EXPECT_NE(out[i].type, mjcGEOM_EDGE_EDGE);
+    EXPECT_NE(out[i].type, mjcGEOM_CORNER_EDGE);
+  }
+  d->parena = a0;
+}
+
+// Verify candGEOMVERT preserves static SDF pairs admitted only by the 2*dl[v]
+// Lipschitz closing bound (pb + dl[v] + rv < g < pb + 2*dl[v] + rv).
+TEST_F(ContinuousCollisionTest, CandidatesStaticSdfLipschitzBound) {
+  RegisterScaledSphereSdfPlugin("mujoco.test.unit_sphere_sdf", 0.25, 1.0);
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option integrator="discrete"/>
+    <extension>
+      <plugin plugin="mujoco.test.unit_sphere_sdf">
+        <instance name="sph"/>
+      </plugin>
+    </extension>
+    <asset>
+      <mesh name="sph_mesh"><plugin instance="sph"/></mesh>
+    </asset>
+    <worldbody>
+      <geom name="plugin_sdf" type="sdf" mesh="sph_mesh" pos="0 0 0">
+        <plugin instance="sph"/>
+      </geom>
+      <flexcomp name="sheet" type="grid" dim="2" count="2 2 1"
+                spacing="0.04 0.04 0.01" radius="0.001" mass="0.1"
+                pos="0 0 0.40">
+        <contact selfcollide="none"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(kXml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  int gi_sdf = mj_name2id(m.get(), mjOBJ_GEOM, "plugin_sdf");
+  int nfv = m->flex_vertnum[0];
+  int flist[1] = {0}, fxadr[1] = {0};
+  std::vector<int> fidx(nfv), pt2flex(nfv, 0);
+  std::vector<mjtNum> x(3 * nfv), dto(3 * nfv), radii(nfv, 0.001);
+  for (int i = 0; i < nfv; i++) {
+    fidx[i] = i;
+    for (int c = 0; c < 3; c++) x[3 * i + c] = d->flexvert_xpos[3 * i + c];
+  }
+  dto = x;
+  // g = 0.008, rv = 0.001, pb = 0.001, dl = 0.004, thresh = 0.009:
+  // pb + dl + rv = 0.006 < 0.008 < 0.010 = bo + pb + 2*dl.
+  x[0] = 0;
+  x[1] = 0;
+  x[2] = (mjtNum)0.258;
+  dto[0] = 0;
+  dto[1] = 0;
+  dto[2] = (mjtNum)0.254;
+
+  size_t a0 = d->parena;
+  mjcFlexPair* out = nullptr;
+  int nc = mjc_candidates(m.get(), d.get(), x.data(), nullptr, nullptr, nullptr,
+                          nullptr, 0, 0, radii.data(), 0.009, 0.009, x.data(),
+                          dto.data(), 0.003, nfv, nfv, fidx.data(), nullptr,
+                          flist, fxadr, 1, pt2flex.data(), &out);
+  bool found = false;
+  for (int i = 0; i < nc; i++) {
+    if (out[i].type == mjcFLEX_VERT_GEOM && out[i].idx[0] == 0 &&
+        out[i].g == gi_sdf) {
+      found = true;
+    }
+  }
+  EXPECT_TRUE(found);
+  d->parena = a0;
 }
 }  // namespace
 }  // namespace mujoco

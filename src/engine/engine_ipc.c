@@ -3226,12 +3226,10 @@ void mj_ipc(const mjModel* m, mjData* d) {
   }
   mjtNum* gv = mjSTACKALLOC(d, (size_t)3 * (size_t)gvcap, mjtNum);
   mjtNum* ge = mjSTACKALLOC(d, (size_t)6 * (size_t)gecap, mjtNum);
-  int* gvgeom = mjSTACKALLOC(d, (size_t)gvcap, int);  // the owning geom of each feature (its masks)
-  int* gegeom = mjSTACKALLOC(d, (size_t)gecap, int);
-  mjc_candTopoBindGeomBuf(&ctopo, gv, ge, gvgeom, gegeom, gvcap, gecap);
+  mjc_candTopoBindGeomBuf(&ctopo, gv, ge, NULL, NULL, gvcap, gecap);
   size_t cand_off = d->parena;
   mjcFlexPair* cand;
-  int ncand = mjc_candidatesTopo(m, d, x, gv, ge, gvgeom, gegeom, 0, 0, cand_rad, thresh,
+  int ncand = mjc_candidatesTopo(m, d, x, gv, ge, NULL, NULL, 0, 0, cand_rad, thresh,
                                  threshGeom, xold, xtil, cand_ghat, nfv, npt, fidx, pjnv, flist,
                                  fxadr, nfd, pt2flex, &ctopo, &cand);
   ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_BROAD);
@@ -3926,7 +3924,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
       ipc_adhUpdateReach(m, adh, d->flexvert_lambda, crad_adh, &cand_ghat, &thresh, &threshGeom);
     }
     size_t loop_cand_off = d->parena;
-    ncand = mjc_candidatesTopo(m, d, xfree, gv, ge, gvgeom, gegeom, 0, 0, cand_rad, thresh,
+    ncand = mjc_candidatesTopo(m, d, xfree, gv, ge, NULL, NULL, 0, 0, cand_rad, thresh,
                                thresh, xfree, x, cand_ghat, nfv, npt, fidx, pjnv, flist, fxadr,
                                nfd, pt2flex, &ctopo, &cand);
     ipc_tm = ipc_tickCol(d, ipc_tm, mjTIMER_COL_BROAD);

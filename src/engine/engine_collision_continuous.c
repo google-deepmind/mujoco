@@ -34,7 +34,7 @@
 #include "engine/engine_collision_sdf.h"
 #include "engine/engine_core_constraint.h"
 #include "engine/engine_core_util.h"
-#include "engine/engine_crossplatform.h"  // mj_atomic_add_size_t
+#include "engine/engine_crossplatform.h"  // mj_atomic_add_size_t, mju_ctz64
 #include "engine/engine_init.h"
 #include "engine/engine_inline.h"
 #include "engine/engine_memory.h"        // mj_arenaAllocByte, mjSTACKALLOC
@@ -861,6 +861,54 @@ static inline mjtNum padEps(mjtNum v) {
 }
 
 
+// maximum absolute component of a 3-vector (propagates NaN)
+static inline mjtNum maxAbs3(const mjtNum v[3]) {
+  mjtNum a = mju_abs(v[0]), b = mju_abs(v[1]), c = mju_abs(v[2]);
+  if (b > a || b != b) a = b;
+  return (c > a || c != c) ? c : a;
+}
+
+
+// precision-aware rounding slack for broad-phase geom/flex AABB queries
+static inline mjtNum geomBoxEps(mjtNum scale) {
+#ifdef mjUSESINGLE
+  return 1e-5f * scale;
+#else
+  return 1e-9 * scale;
+#endif
+}
+
+
+// tight BVH-query half-width expansion around a static-geom feature for flex k:
+// d->bvh_aabb_dyn already includes pad >= rk = m->flex_radius[fk] (mj_flexSkip/flexElemAABB),
+// and addCand accepts only when g < bo + min(threshGeom, pb) + bound, so rk is not double-counted
+// (only excess dr = max(0, rmax_k - rk) is added) and threshGeom is clamped to pairBandUpper.
+// Writes conservative rounding slack to *eps_out (-1 if threshGeom, rk, fsweep_k, fstale_k, or
+// ra is NaN; NaN ghat or rmax_k alone yield a finite conservative slack, rejected by addCand).
+static inline mjtNum geomBoxReach(mjtNum threshGeom, mjtNum rmax_k, mjtNum rk, mjtNum ghat,
+                                  mjtNum fsweep_k, mjtNum fstale_k, mjtNum* eps_out,
+                                  const mjtNum* ra) {
+  mjtNum dr = rmax_k > rk ? rmax_k - rk : 0;
+  mjtNum pb_k = pairBandUpper(rmax_k, rmax_k, ghat);
+  if (pb_k < 0) pb_k = 0;
+  mjtNum tg_k = (threshGeom < pb_k || threshGeom != threshGeom) ? threshGeom : pb_k;
+  mjtNum boxG = tg_k + fsweep_k + fstale_k + dr;
+  // sum unsigned magnitudes so negative threshGeom cannot cancel fsweep_k; include rk for
+  // subtracting rk from the BVH AABB
+  mjtNum fscale = 1 + mju_abs(tg_k) + fsweep_k + fstale_k + dr + rk +
+                  maxAbs3(ra) + maxAbs3(ra + 3);
+  *eps_out = isnan(fscale) ? -1 : geomBoxEps(fscale);
+  return boxG;
+}
+
+
+// add geom gi's feature radius and rounding slack to a padded BVH-query half-width
+static inline mjtNum paddedGeomBox(const mjModel* m, int gi, mjtNum boxG_pad) {
+  mjtNum fr = featRadius(m, gi);
+  return (boxG_pad + fr) + geomBoxEps(fr);
+}
+
+
 // inline pair detection band for a 4-vertex flex-flex pair (matches mjc_pairBand exactly)
 static inline mjtNum pairBand4(const int idx[4], const mjtNum* radii, mjtNum band) {
   mjtNum r0 = radii[idx[0]], r1 = radii[idx[1]], r2 = radii[idx[2]], r3 = radii[idx[3]];
@@ -1098,7 +1146,13 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
                    mju_abs(la[c]) + mju_abs(la[3+c]);
         }
         mjtNum base = bo + pb;
-        mjtNum lim = base + swept_rel * (mju_abs(base) + scale) + swept_abs;
+#ifdef mjUSESINGLE
+        mjtNum rel = swept_rel;
+#else
+        // mesh_vert is narrowed from double to float during compile (up to 0.5 * FLT_EPSILON)
+        mjtNum rel = gtype == mjGEOM_MESH ? (mjtNum)1e-6 : swept_rel;
+#endif
+        mjtNum lim = base + rel * (mju_abs(base) + scale) + swept_abs;
         mjtNum d2 = 0;
         for (int c=0; c < 3; c++) {
           mjtNum vlo = l0[c] < l1[c] ? l0[c] : l1[c];
@@ -1418,14 +1472,6 @@ static void buildDim3Surf(const mjModel* m, mjData* d, int fk, const char* is_su
 }
 
 
-// maximum absolute component of a 3-vector
-static inline mjtNum maxAbs3(const mjtNum v[3]) {
-  mjtNum a = mju_abs(v[0]), b = mju_abs(v[1]), c = mju_abs(v[2]);
-  if (b > a) a = b;
-  return c > a ? c : a;
-}
-
-
 // whether geom type emits corner/edge features in mjc_GeomVerts / mjc_GeomEdges
 static inline int isFeatureGeom(int type) {
   return type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE ||
@@ -1526,7 +1572,8 @@ static char indexExternalGeomFeats(mjcCandTopo* topo, const int* gvgeom, const i
 
 // lazily append static geom si's corner and edge features to the bound buffers (main thread only;
 // skips non-sphere mjc_GeomVerts when all dynamic flexes are dim 1)
-static void extractStaticGeom(const mjModel* m, const mjData* d, mjcCandTopo* topo, int si) {
+static mjNOINLINE void extractStaticGeom(const mjModel* m, const mjData* d,
+                                         mjcCandTopo* topo, int si) {
   int gi = topo->sg_id[si];
   int gtype = topo->sg_type[si];
   int cap_v = (topo->any_non1d || gtype == mjGEOM_SPHERE) ? geomVertCap(m, gi) : 0;
@@ -1561,6 +1608,10 @@ static void extractStaticGeom(const mjModel* m, const mjData* d, mjcCandTopo* to
 }
 
 
+// maximum bytes reserved per step for mjcCandTopo.fg_bits (strictly model-size gated)
+#define CAND_FGBITS_MAXBYTES (1ULL << 16)
+
+
 // initialize per-step broad-phase topology on the caller's mjData stack frame
 void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, const int* fidx,
                       const int* pjnv, const int* flist, const int* fxadr, int nfd) {
@@ -1573,6 +1624,7 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
   topo->has_sg_index = 0;
   topo->lazy_geom = 0;
   topo->any_non1d = 0;
+  topo->has_sdf = 0;
   topo->sg_id = NULL;
   topo->sg_type = NULL;
   topo->sg_ct = NULL;
@@ -1585,6 +1637,8 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
   topo->sg_genum = NULL;
   topo->sg_extracted = NULL;
   topo->sg_live = NULL;
+  topo->fg_bits = NULL;
+  topo->fg_words = 0;
   topo->gv_buf = NULL;
   topo->ge_buf = NULL;
   topo->gvgeom_buf = NULL;
@@ -1778,12 +1832,20 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
     topo->sg_genum = mjSTACKALLOC(d, (size_t)nsg, int);
     topo->sg_extracted = mjSTACKALLOC(d, (size_t)nsg, char);
     topo->sg_live = mjSTACKALLOC(d, (size_t)nsg, int);
+    if (nfd >= 2) {
+      size_t words = ((size_t)nfd + 63) / 64;
+      if ((uint64_t)words <= (CAND_FGBITS_MAXBYTES / sizeof(uint64_t)) / (uint64_t)nsg) {
+        topo->fg_bits = mjSTACKALLOC(d, (size_t)nsg * words, uint64_t);
+        topo->fg_words = words;
+      }
+    }
     int si = 0;
     for (int gi=0; gi < m->ngeom; gi++) {
       if (!staticGeomEligible(m, gi, all_ct, all_ca, any_non1d)) continue;
       int gtype = m->geom_type[gi];
       topo->sg_id[si] = gi;
       topo->sg_type[si] = (unsigned char)gtype;
+      if (gtype == mjGEOM_SDF) topo->has_sdf = 1;
       topo->sg_ct[si] = m->geom_contype[gi];
       topo->sg_ca[si] = m->geom_conaffinity[gi];
       mjtNum* ga = topo->sg_aabb + 6 * (size_t)si;
@@ -1802,10 +1864,10 @@ void mjc_candTopoInit(const mjModel* m, mjData* d, mjcCandTopo* topo, int nfv, c
         mjtNum scale = 1 + maxAbs3(gp) + maxAbs3(la) + maxAbs3(la + 3) +
                        maxAbs3(ga) + maxAbs3(ga + 3);
 #ifdef mjUSESINGLE
-        topo->sg_eps[si] = 1e-5f * scale;
+        topo->sg_eps[si] = geomBoxEps(scale);
 #else
         // mesh_vert is narrowed from double to float during compile (up to 0.5 * FLT_EPSILON)
-        topo->sg_eps[si] = (gtype == mjGEOM_MESH ? 1e-6 : 1e-9) * scale;
+        topo->sg_eps[si] = gtype == mjGEOM_MESH ? 1e-6 * scale : geomBoxEps(scale);
 #endif
       }
       topo->sg_gvadr[si] = 0;
@@ -1907,6 +1969,7 @@ typedef struct {
   const int* sg_ct;        // static geom contype                                    (nsg)
   const int* sg_ca;        // static geom conaffinity                                (nsg)
   const mjtNum* sg_aabb;   // cached world AABBs [c(3), h(3)]                        (6*nsg)
+  const mjtNum* sg_eps;    // conservative AABB rounding/narrowing slack             (nsg)
   const int* sg_gvadr;     // static geom start index in gv                          (nsg)
   const int* sg_gvnum;     // static geom vertex feature count                       (nsg)
   const int* sg_geadr;     // static geom start index in ge                          (nsg)
@@ -2052,6 +2115,13 @@ static inline void candEdgePair(const candCtx* cx, int self, int e1, int a1, int
 }
 
 
+// L1-packed eligible dynamic flex AABB and collision metadata for single-pass step-2 culling
+typedef struct {
+  mjtNum lo[3], hi[3];  // ra[c] -/+ (ra[3+c] + fboxG[k] + 2*fgeps[k])
+  int k, ct, ca, dim;
+} candFlexBox;
+
+
 // whether an extracted static geom has at least one corner or edge feature usable by flex dim_k
 static inline int sgHasFeatForFlex(int dim_k, unsigned char gtype, int gvnum, int genum) {
   return (gvnum > 0 && (dim_k != 1 || gtype == mjGEOM_SPHERE)) || genum > 0;
@@ -2071,10 +2141,31 @@ static inline int sgHitsFlexBox(const mjModel* m, const mjData* d, const mjcCand
 }
 
 
+// lazily extract static geom si and record an overlap with flex k (dim_k);
+// returns -1 if si emits no features (caller breaks), 0 if none apply to dim_k, 1 if recorded
+static inline int recordStaticGeomHit(const mjModel* m, const mjData* d, mjcCandTopo* topo,
+                                      int si, unsigned char gtype, int k, int dim_k,
+                                      int* s_used, int* any_bvh, int* need_stamp) {
+  if (topo->lazy_geom && !topo->sg_extracted[si]) {
+    extractStaticGeom(m, d, topo, si);
+  }
+  if (topo->sg_gvnum[si] == 0 && topo->sg_genum[si] == 0) return -1;
+  if (!sgHasFeatForFlex(dim_k, gtype, topo->sg_gvnum[si], topo->sg_genum[si])) return 0;
+  topo->geom_live[k] = 1;
+  topo->fg_cnt[k]++;
+  *s_used = 1;
+  *any_bvh = 1;
+  if (topo->sg_genum[si] > 0) *need_stamp = 1;
+  return 1;
+}
+
+
 // build CSR per-flex list of overlapping static-geom indices on the caller's stack frame,
-// preserving strictly ascending si (hence geom-id) order per flex
+// preserving strictly ascending si (hence geom-id) order per flex; decodes fg_bits when recorded
+// during step 2, otherwise repeats the exact sgHitsFlexBox predicate
 static void buildFgList(const mjModel* m, mjData* d, mjcCandTopo* topo, const int* flist,
-                        int nfd, int nsg_live, candCtx* cx) {
+                        int nfd, int nsg_live, const uint64_t* fg_bits, size_t fg_words,
+                        candCtx* cx) {
   int* fg_adr = mjSTACKALLOC(d, (size_t)(nfd + 1), int);
   uint64_t total_fg = 0;
   fg_adr[0] = 0;
@@ -2088,19 +2179,37 @@ static void buildFgList(const mjModel* m, mjData* d, mjcCandTopo* topo, const in
     topo->fg_cnt[k] = fg_adr[k];  // reuse as write cursor below
   }
   int* fg_sg = mjSTACKALLOC(d, total_fg > 0 ? (size_t)total_fg : 1, int);
-  for (int i=0; i < nsg_live; i++) {
-    int si = topo->sg_live[i];
-    unsigned char gtype = topo->sg_type[si];
-    int gvn = topo->sg_gvnum[si], gen = topo->sg_genum[si];
-    for (int k=0; k < nfd; k++) {
-      if (!topo->geom_live[k]) continue;
-      int fk = flist[k];
-      if (sgHasFeatForFlex(m->flex_dim[fk], gtype, gvn, gen) &&
-          sgHitsFlexBox(m, d, topo, fk, k, si)) {
-        if (topo->fg_cnt[k] >= fg_adr[k + 1]) {
-          mju_error("mjc_candidatesTopo: flex-geom overlap count mismatch");
+  if (fg_bits) {
+    for (int i=0; i < nsg_live; i++) {
+      int si = topo->sg_live[i];
+      const uint64_t* row = fg_bits + (size_t)i * fg_words;
+      for (size_t wi=0; wi < fg_words; wi++) {
+        uint64_t bits = row[wi];
+        while (bits) {
+          int k = (int)((wi << 6) + (size_t)mju_ctz64(bits));
+          bits &= bits - 1;
+          if (topo->fg_cnt[k] >= fg_adr[k + 1]) {
+            mju_error("mjc_candidatesTopo: flex-geom overlap count mismatch");
+          }
+          fg_sg[topo->fg_cnt[k]++] = si;
         }
-        fg_sg[topo->fg_cnt[k]++] = si;
+      }
+    }
+  } else {
+    for (int i=0; i < nsg_live; i++) {
+      int si = topo->sg_live[i];
+      unsigned char gtype = topo->sg_type[si];
+      int gvn = topo->sg_gvnum[si], gen = topo->sg_genum[si];
+      for (int k=0; k < nfd; k++) {
+        if (!topo->geom_live[k]) continue;
+        int fk = flist[k];
+        if (sgHasFeatForFlex(m->flex_dim[fk], gtype, gvn, gen) &&
+            sgHitsFlexBox(m, d, topo, fk, k, si)) {
+          if (topo->fg_cnt[k] >= fg_adr[k + 1]) {
+            mju_error("mjc_candidatesTopo: flex-geom overlap count mismatch");
+          }
+          fg_sg[topo->fg_cnt[k]++] = si;
+        }
       }
     }
   }
@@ -2251,12 +2360,14 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
 
       // non-plane static geom: reuse cached rotated world AABB from mjc_candTopoInit
       const mjtNum* gbox = cx->sg_aabb + 6 * (size_t)si;
-      if (gbox[0] - gbox[3] - cx->pgmarg > cx->pghi[0] ||
-          gbox[0] + gbox[3] + cx->pgmarg < cx->pglo[0] ||
-          gbox[1] - gbox[4] - cx->pgmarg > cx->pghi[1] ||
-          gbox[1] + gbox[4] + cx->pgmarg < cx->pglo[1] ||
-          gbox[2] - gbox[5] - cx->pgmarg > cx->pghi[2] ||
-          gbox[2] + gbox[5] + cx->pgmarg < cx->pglo[2]) {
+      mjtNum geps_s = cx->sg_eps[si];
+      mjtNum pgm = cx->pgmarg + geps_s;
+      if (gbox[0] - gbox[3] - pgm > cx->pghi[0] ||
+          gbox[0] + gbox[3] + pgm < cx->pglo[0] ||
+          gbox[1] - gbox[4] - pgm > cx->pghi[1] ||
+          gbox[1] + gbox[4] + pgm < cx->pglo[1] ||
+          gbox[2] - gbox[5] - pgm > cx->pghi[2] ||
+          gbox[2] + gbox[5] + pgm < cx->pglo[2]) {
         continue;
       }
       for (int k=0; k < nfd && !sink->full; k++) {
@@ -2265,14 +2376,26 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
         int fk = cx->flist[k];
         if (!ipcGeomSupported(m->flex_dim[fk], gtype)) continue;
         if (maskFiltered(gct, gca, m->flex_contype[fk], m->flex_conaffinity[fk])) continue;
-        if (!aabbOverlap(fb, gbox, fb[6])) continue;
+        if (!aabbOverlap(fb, gbox, fb[6] + geps_s)) continue;
         int off_k = cx->fxadr[k], nv_k = m->flex_vertnum[fk];
         for (int lv=0; lv < nv_k && !sink->full; lv++) {
           int v = off_k + lv;
           if (cx->fidx[v] < 0 && !(cx->pjnv && cx->pjnv[v] > 0)) continue;
           if (cx->is_surf && !cx->is_surf[v]) continue;
-          mjtNum reach = cx->thresh + (gtype == mjGEOM_SDF ? (mjtNum)2.0 * dl[v] : dl[v]);
-          mjtNum marg = cx->thresh + dl[v] + radii[v];
+          mjtNum rv = radii[v];
+          mjtNum reach, marg;
+          if (gtype == mjGEOM_SDF) {
+            // keep unclamped thresh + 2*dl[v] to match addCand's SDF Lipschitz closing bound
+            reach = cx->thresh + (mjtNum)2.0 * dl[v];
+            marg = cx->thresh + dl[v] + rv + geps_s;
+          } else {
+            mjtNum pb_v = pairBand2(rv, rv, ghat);
+            if (pb_v < 0) pb_v = 0;
+            mjtNum tv = pb_v + geomBoxEps(1 + pb_v + rv + dl[v]);
+            if (cx->thresh < tv || cx->thresh != cx->thresh) tv = cx->thresh;
+            reach = tv + dl[v];
+            marg = reach + rv + geps_s;
+          }
           if (!aabbHit(gbox, x[3*v], x[3*v+1], x[3*v+2], marg, marg, marg)) {
             continue;
           }
@@ -2303,37 +2426,38 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
 
   const mjtNum* root_k = d->bvh_aabb_dyn + 6 * (m->flex_bvhadr[fk] - m->nbvhstatic);
   mjtNum rmax_k = cx->rmax[k];
-  mjtNum dr_k = rmax_k > rk ? rmax_k - rk : 0;
-  mjtNum reachG = cx->threshGeom + fsweep_k, boxG = reachG + rk + fstale_k + dr_k;
-  if (u->kind == candCORNER) {
+  if (u->kind == candCORNER || u->kind == candGEDGE) {
+    mjtNum geps_k = 0;
+    mjtNum boxG = geomBoxReach(cx->threshGeom, rmax_k, rk, ghat, fsweep_k, fstale_k,
+                               &geps_k, root_k);
+    if (geps_k < 0) return;
+    mjtNum reachG = cx->threshGeom + fsweep_k;
+    mjtNum boxG_pad = boxG + geps_k;
     int indexed = (u->kj >= 0);
     int gi = indexed ? cx->sg_id[u->kj] : 0;
-    int base = indexed ? cx->sg_gvadr[u->kj] : 0;
-    mjtNum bx = indexed ? boxG + featRadius(m, gi) : 0;
-    for (int c=base + u->lo; c < base + u->hi; c++) {
-      if (!indexed) {
-        gi = cx->gvgeom[c];
-        if (dim_k == 1 && m->geom_type[gi] != mjGEOM_SPHERE) continue;
-        if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
-        bx = boxG + featRadius(m, gi);
+    mjtNum bx = indexed ? paddedGeomBox(m, gi, boxG_pad) : 0;
+    if (u->kind == candCORNER) {
+      int base = indexed ? cx->sg_gvadr[u->kj] : 0;
+      for (int c=base + u->lo; c < base + u->hi; c++) {
+        if (!indexed) {
+          gi = cx->gvgeom[c];
+          if (dim_k == 1 && m->geom_type[gi] != mjGEOM_SPHERE) continue;
+          if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
+          bx = paddedGeomBox(m, gi, boxG_pad);
+        }
+        const mjtNum* p = &gv[3 * (size_t)c];
+        mjtNum qhvG[3] = {bx, bx, bx};
+        candCornerHits(cx, sk, fk, dim_k, ne_k, off_k, tri_k, reachG, p, qhvG, c, gi, w, sink);
       }
-      const mjtNum* p = &gv[3 * (size_t)c];
-      mjtNum qhvG[3] = {bx, bx, bx};
-      candCornerHits(cx, sk, fk, dim_k, ne_k, off_k, tri_k, reachG, p, qhvG, c, gi, w, sink);
+      return;
     }
-    return;
-  }
 
-  if (u->kind == candGEDGE) {
-    int indexed = (u->kj >= 0);
-    int gi = indexed ? cx->sg_id[u->kj] : 0;
     int base = indexed ? cx->sg_geadr[u->kj] : 0;
-    mjtNum bx = indexed ? boxG + featRadius(m, gi) : 0;
     for (int c=base + u->lo; c < base + u->hi; c++) {
       if (!indexed) {
         gi = cx->gegeom[c];
         if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
-        bx = boxG + featRadius(m, gi);
+        bx = paddedGeomBox(m, gi, boxG_pad);
       }
       const mjtNum* p0 = &ge[6 * (size_t)c];
       const mjtNum* p1 = p0 + 3;
@@ -2347,6 +2471,8 @@ static void candRun(const candCtx* cx, const candUnit* u, candScratch* w, candSi
     }
     return;
   }
+
+  mjtNum dr_k = rmax_k > rk ? rmax_k - rk : 0;
 
   // flex vertex (of flex kj) vs flex triangle (of flex k): self + inter-flex, both under fok.
   // Query box uses 1*pairBandUpper (matching addCand's exact acceptance band); pre-cull against
@@ -2607,11 +2733,14 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
   }
 
   // 2) flex-pair root-AABB cull and per-flex geom-feature overlap check (main thread, before
-  // lazy dim-3 surface build and inner stack mark)
+  // lazy dim-3 surface build and inner stack mark; topo->fg_bits lives on the caller's frame and
+  // transient fbox_e is popped below before step 3 and serial candGEOMVERT)
   int any_bvh = 0, need_stamp = 0, nsg_live = 0;
+  uint64_t* fg_bits = NULL;
+  size_t fg_words = 0;
   if (topo->has_sg_index) {
     mjtNum ulo[3] = {0, 0, 0}, uhi[3] = {0, 0, 0};
-    int has_u = 0;
+    int nfd_e = 0;
     for (int k=0; k < nfd; k++) {
       topo->geom_live[k] = 0;
       topo->fg_cnt[k] = 0;
@@ -2622,61 +2751,100 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         continue;
       }
       const mjtNum* ra = d->bvh_aabb_dyn + 6 * (ba - m->nbvhstatic);
-      mjtNum dr = rmax[k] > m->flex_radius[fk] ? rmax[k] - m->flex_radius[fk] : 0;
-      mjtNum boxG = threshGeom + fsweep[k] + m->flex_radius[fk] + fstale[k] + dr;
-      mjtNum fscale = 1 + mju_abs(boxG) + maxAbs3(ra) + maxAbs3(ra + 3);
-      if (isnan(fscale)) {
+      mjtNum geps_k = 0;
+      mjtNum boxG = geomBoxReach(threshGeom, rmax[k], m->flex_radius[fk], ghat, fsweep[k],
+                                 fstale[k], &geps_k, ra);
+      if (geps_k < 0) {
         topo->fgeps[k] = -1;
         continue;
       }
-#ifdef mjUSESINGLE
-      mjtNum geps_k = 1e-5f * fscale;
-#else
-      mjtNum geps_k = 1e-9 * fscale;
-#endif
-      topo->fboxG[k] = boxG;
+      mjtNum boxG_pad = boxG + geps_k;
+      topo->fboxG[k] = boxG_pad;
       topo->fgeps[k] = geps_k;
-      mjtNum up = boxG + 2 * geps_k;
+      mjtNum up = boxG_pad + 2 * geps_k;
       for (int c=0; c < 3; c++) {
         mjtNum lo = ra[c] - (ra[3+c] + up);
         mjtNum hi = ra[c] + (ra[3+c] + up);
-        if (!has_u || lo < ulo[c]) ulo[c] = lo;
-        if (!has_u || hi > uhi[c]) uhi[c] = hi;
+        if (!nfd_e || lo < ulo[c]) ulo[c] = lo;
+        if (!nfd_e || hi > uhi[c]) uhi[c] = hi;
       }
-      has_u = 1;
+      nfd_e++;
     }
-    if (has_u) {
+    if (nfd_e > 0) {
       int nsg = topo->nsg;
+      candFlexBox* fbox_e = NULL;
+      if (topo->fg_bits && nfd_e >= 2) {
+        mj_markStack(d);
+        fbox_e = mjSTACKALLOC(d, (size_t)nfd_e, candFlexBox);
+        fg_bits = topo->fg_bits;
+        fg_words = topo->fg_words;
+        int ei = 0;
+        for (int k=0; k < nfd; k++) {
+          if (topo->fgeps[k] < 0) continue;
+          int fk = flist[k];
+          const mjtNum* ra = d->bvh_aabb_dyn + 6 * (m->flex_bvhadr[fk] - m->nbvhstatic);
+          // fboxG[k] already includes one fgeps[k]; the extra fgeps[k] over sgHitsFlexBox
+          // absorbs rounding from splitting into lo/hi bounds
+          mjtNum up = topo->fboxG[k] + 2 * topo->fgeps[k];
+          candFlexBox* fb = fbox_e + ei++;
+          for (int c=0; c < 3; c++) {
+            fb->lo[c] = ra[c] - (ra[3+c] + up);
+            fb->hi[c] = ra[c] + (ra[3+c] + up);
+          }
+          fb->k = k;
+          fb->ct = m->flex_contype[fk];
+          fb->ca = m->flex_conaffinity[fk];
+          fb->dim = m->flex_dim[fk];
+        }
+      }
       for (int si=0; si < nsg; si++) {
         unsigned char gtype = topo->sg_type[si];
         if (!isFeatureGeom(gtype)) continue;
         if (!topo->lazy_geom && !topo->sg_extracted[si]) continue;
         const mjtNum* ga = topo->sg_aabb + 6 * (size_t)si;
         mjtNum geps_s = topo->sg_eps[si];
-        if (ga[0] + ga[3] + geps_s < ulo[0] || ga[0] - ga[3] - geps_s > uhi[0] ||
-            ga[1] + ga[4] + geps_s < ulo[1] || ga[1] - ga[4] - geps_s > uhi[1] ||
-            ga[2] + ga[5] + geps_s < ulo[2] || ga[2] - ga[5] - geps_s > uhi[2]) {
+        mjtNum glo0 = ga[0] - (ga[3] + geps_s), ghi0 = ga[0] + (ga[3] + geps_s);
+        mjtNum glo1 = ga[1] - (ga[4] + geps_s), ghi1 = ga[1] + (ga[4] + geps_s);
+        mjtNum glo2 = ga[2] - (ga[5] + geps_s), ghi2 = ga[2] + (ga[5] + geps_s);
+        if (ghi0 < ulo[0] || glo0 > uhi[0] ||
+            ghi1 < ulo[1] || glo1 > uhi[1] ||
+            ghi2 < ulo[2] || glo2 > uhi[2]) {
           continue;
         }
         int s_used = 0;
-        for (int k=0; k < nfd; k++) {
-          if (topo->fgeps[k] < 0) continue;
-          int fk = flist[k];
-          if (!sgHitsFlexBox(m, d, topo, fk, k, si)) continue;
-          if (topo->lazy_geom && !topo->sg_extracted[si]) {
-            extractStaticGeom(m, d, topo, si);
+        if (fg_bits) {
+          int gct = topo->sg_ct[si], gca = topo->sg_ca[si];
+          uint64_t* row = fg_bits + (size_t)nsg_live * fg_words;
+          for (size_t wi=0; wi < fg_words; wi++) row[wi] = 0;
+          for (int ei=0; ei < nfd_e; ei++) {
+            const candFlexBox* fb = fbox_e + ei;
+            if (ghi0 < fb->lo[0] || glo0 > fb->hi[0] ||
+                ghi1 < fb->lo[1] || glo1 > fb->hi[1] ||
+                ghi2 < fb->lo[2] || glo2 > fb->hi[2]) {
+              continue;
+            }
+            if (maskFiltered(gct, gca, fb->ct, fb->ca)) continue;
+            int k = fb->k;
+            int hit = recordStaticGeomHit(m, d, topo, si, gtype, k, fb->dim,
+                                          &s_used, &any_bvh, &need_stamp);
+            if (hit < 0) break;
+            if (hit > 0) row[(size_t)k >> 6] |= 1ULL << (k & 63);
           }
-          if (topo->sg_gvnum[si] == 0 && topo->sg_genum[si] == 0) break;
-          if (!sgHasFeatForFlex(m->flex_dim[fk], gtype, topo->sg_gvnum[si], topo->sg_genum[si])) {
-            continue;
+        } else {
+          for (int k=0; k < nfd; k++) {
+            if (topo->fgeps[k] < 0) continue;
+            int fk = flist[k];
+            if (!sgHitsFlexBox(m, d, topo, fk, k, si)) continue;
+            if (recordStaticGeomHit(m, d, topo, si, gtype, k, m->flex_dim[fk],
+                                    &s_used, &any_bvh, &need_stamp) < 0) {
+              break;
+            }
           }
-          topo->geom_live[k] = 1;
-          topo->fg_cnt[k]++;
-          s_used = 1;
-          any_bvh = 1;
-          if (topo->sg_genum[si] > 0) need_stamp = 1;
         }
         if (s_used) topo->sg_live[nsg_live++] = si;
+      }
+      if (fbox_e) {
+        mj_freeStack(d);
       }
     }
     if (topo->lazy_geom) {
@@ -2690,29 +2858,33 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
       char gl = 0;
       if (topo->fdyn[k] && ba >= 0 && ne_k > 0 && (ngv > 0 || nge > 0)) {
         const mjtNum* ra = d->bvh_aabb_dyn + 6 * (ba - m->nbvhstatic);
-        mjtNum dr = rmax[k] > m->flex_radius[fk] ? rmax[k] - m->flex_radius[fk] : 0;
-        mjtNum boxG = threshGeom + fsweep[k] + m->flex_radius[fk] + fstale[k] + dr;
-        int ct_k = m->flex_contype[fk], ca_k = m->flex_conaffinity[fk], dim_k = m->flex_dim[fk];
-        for (int c=0; c < ngv && !gl; c++) {
-          int gi = gvgeom[c];
-          if (dim_k == 1 && m->geom_type[gi] != mjGEOM_SPHERE) continue;
-          if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
-          mjtNum bx = boxG + featRadius(m, gi);
-          if (aabbHit(ra, gv[3*c+0], gv[3*c+1], gv[3*c+2], bx, bx, bx)) {
-            gl = 1;
+        mjtNum geps_k = 0;
+        mjtNum raw_boxG = geomBoxReach(threshGeom, rmax[k], m->flex_radius[fk], ghat, fsweep[k],
+                                       fstale[k], &geps_k, ra);
+        if (geps_k >= 0) {
+          mjtNum boxG = raw_boxG + geps_k;
+          int ct_k = m->flex_contype[fk], ca_k = m->flex_conaffinity[fk], dim_k = m->flex_dim[fk];
+          for (int c=0; c < ngv && !gl; c++) {
+            int gi = gvgeom[c];
+            if (dim_k == 1 && m->geom_type[gi] != mjGEOM_SPHERE) continue;
+            if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
+            mjtNum bx = paddedGeomBox(m, gi, boxG);
+            if (aabbHit(ra, gv[3*c+0], gv[3*c+1], gv[3*c+2], bx, bx, bx)) {
+              gl = 1;
+            }
           }
-        }
-        for (int c=0; c < nge && !gl; c++) {
-          int gi = gegeom[c];
-          if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
-          const mjtNum* p0 = &ge[6 * c];
-          const mjtNum* p1 = &ge[6*c+3];
-          mjtNum bx = boxG + featRadius(m, gi);
-          mjtNum qbox[6] = {
-              (p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2,
-              mju_abs(p1[0] - p0[0]) / 2 + bx, mju_abs(p1[1] - p0[1]) / 2 + bx,
-              mju_abs(p1[2] - p0[2]) / 2 + bx};
-          if (aabbOverlap(ra, qbox, 0)) gl = 1;
+          for (int c=0; c < nge && !gl; c++) {
+            int gi = gegeom[c];
+            if (maskFiltered(m->geom_contype[gi], m->geom_conaffinity[gi], ct_k, ca_k)) continue;
+            const mjtNum* p0 = &ge[6 * c];
+            const mjtNum* p1 = &ge[6*c+3];
+            mjtNum bx = paddedGeomBox(m, gi, boxG);
+            mjtNum qbox[6] = {
+                (p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (p0[2] + p1[2]) / 2,
+                mju_abs(p1[0] - p0[0]) / 2 + bx, mju_abs(p1[1] - p0[1]) / 2 + bx,
+                mju_abs(p1[2] - p0[2]) / 2 + bx};
+            if (aabbOverlap(ra, qbox, 0)) gl = 1;
+          }
         }
       }
       topo->geom_live[k] = gl;
@@ -2772,8 +2944,9 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
                 ghat, nfv, fidx, pjnv, flist, fxadr, nfd, pt2flex, dl, fsweep, fstale, rmax,
                 topo->fbox, topo->fdyn, topo->geom_live, topo->fok_live, topo->ptbody, topo->surf,
                 topo->is_surf, topo->vcell_lo, topo->vcell_hi, topo->sg_id, topo->sg_type,
-                topo->sg_ct, topo->sg_ca, topo->sg_aabb, topo->sg_gvadr, topo->sg_gvnum,
-                topo->sg_geadr, topo->sg_genum, NULL, NULL, {0, 0, 0}, {0, 0, 0}, 0, 0};
+                topo->sg_ct, topo->sg_ca, topo->sg_aabb, topo->sg_eps, topo->sg_gvadr,
+                topo->sg_gvnum, topo->sg_geadr, topo->sg_genum, NULL, NULL,
+                {0, 0, 0}, {0, 0, 0}, 0, 0};
   for (int k=0; k < nfd; k++) {
     mjtNum* fb = topo->fbox + 7 * k;
     fb[6] = -1;
@@ -2785,8 +2958,15 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
       int v = off_k + lv;
       if (fidx[v] < 0 && !(pjnv && pjnv[v] > 0)) continue;
       if (topo->is_surf && !topo->is_surf[v]) continue;
-      mjtNum marg = thresh + dl[v] + radii[v];
-      if (!fnpg || marg > fmarg) fmarg = marg;
+      mjtNum rv = radii[v];
+      mjtNum tv = thresh;
+      if (!topo->has_sdf) {
+        mjtNum pb_v = pairBand2(rv, rv, ghat);
+        if (pb_v < 0) pb_v = 0;
+        tv = (thresh < pb_v || thresh != thresh) ? thresh : pb_v;
+      }
+      mjtNum marg = tv + dl[v] + rv;
+      if (!fnpg || marg > fmarg || marg != marg) fmarg = marg;
       for (int c=0; c < 3; c++) {
         mjtNum xv = x[3*v+c];
         if (!fnpg || xv < flo[c]) flo[c] = xv;
@@ -2801,18 +2981,21 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         if (!cx.npg || flo[c] < cx.pglo[c]) cx.pglo[c] = flo[c];
         if (!cx.npg || fhi[c] > cx.pghi[c]) cx.pghi[c] = fhi[c];
       }
-      if (!cx.npg || fmarg > cx.pgmarg) cx.pgmarg = fmarg;
-      fb[6] = fmarg + (mjtNum)1e-9 * mju_abs(fmarg) + (mjtNum)1e-9;
+      if (!cx.npg || fmarg > cx.pgmarg || fmarg != fmarg) cx.pgmarg = fmarg;
+      mjtNum fb_scale = 1 + mju_abs(fmarg) + maxAbs3(fb) + maxAbs3(fb + 3);
+      fb[6] = isnan(fmarg) ? -1 : fmarg + geomBoxEps(fb_scale);
       cx.npg += fnpg;
     }
   }
   // pad clear of the per-point test's round-off
-  cx.pgmarg += (mjtNum)1e-9 * mju_abs(cx.pgmarg) + (mjtNum)1e-9;
+  cx.pgmarg += geomBoxEps(1 + mju_abs(cx.pgmarg) + maxAbs3(cx.pglo) + maxAbs3(cx.pghi));
   candSink arena = {d, cand, &nc, 0, NULL, -1, -1};
   int nthread = mju_numThread(d);
 
   // serial broad phase: allocate BVH scratch and work units before pushing candidates so
-  // candGEOMVERT cannot exhaust the stack ahead of the BVH pass
+  // candGEOMVERT cannot exhaust the stack ahead of the BVH pass (topo->fg_bits, at most
+  // CAND_FGBITS_MAXBYTES, lives on the caller's frame alongside the other topo arrays; fbox_e is
+  // freed before this point)
   int nsg = topo->nsg;
   if (nthread < 2) {
     candScratch w = {NULL, NULL, NULL, 0};
@@ -2826,7 +3009,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
         for (int e=0; e < topo->maxen; e++) stampG[e] = -1;
       }
       if (topo->has_sg_index && nsg_live > 0) {
-        buildFgList(m, d, topo, flist, nfd, nsg_live, &cx);
+        buildFgList(m, d, topo, flist, nfd, nsg_live, fg_bits, fg_words, &cx);
       }
       w.stk = stk;
       w.outel = outel;
@@ -2846,7 +3029,7 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
     }
   } else {
     if (any_bvh && topo->has_sg_index && nsg_live > 0) {
-      buildFgList(m, d, topo, flist, nfd, nsg_live, &cx);
+      buildFgList(m, d, topo, flist, nfd, nsg_live, fg_bits, fg_words, &cx);
     }
     int gchunk = nsg / (4*nthread) > 1 ? (nsg + 4*nthread - 1) / (4*nthread) : 1;
     int ng = (cx.npg > 0 && nsg > 0) ? candSegment(NULL, 0, candGEOMVERT, 0, 0, nsg, gchunk) : 0;
