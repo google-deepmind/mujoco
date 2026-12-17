@@ -21,6 +21,9 @@ Bug fixes
 ^^^^^^^^^
 - Fixed ``mujoco.sysid.apply_param_modifiers_spec`` mutating the caller's ``MjSpec`` in place and
   ``mujoco.sysid.save_results`` writing the initial spec instead of the identified parameters.
+- Stopped mapping ``newton:contactAdhesion`` (a distance) to and from :ref:`geom/adhesion<body-geom-adhesion>` (a
+  force) in the OpenUSD decoder and exporter; previously, authored values were copied directly despite incompatible
+  units (:issue:`3472`, reported by :github:user:`andrewkaufman`).
 
 Version 4.2.0 (December 16, 2026)
 ---------------------------------
