@@ -413,6 +413,12 @@ public class MjcfImporter {
             break;
         }
         break;
+      case "ballquat":
+        sensorType = typeof(MjBallQuaternionSensor);
+        break;
+      case "ballangvel":
+        sensorType = typeof(MjBallAngularVelocitySensor);
+        break;
       case "user":
         sensorType = typeof(MjUserSensor);
         break;
