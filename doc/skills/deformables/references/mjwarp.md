@@ -115,14 +115,12 @@ overall `nworld=1` ratio vs. C, H100 `nworld=64` `ms / world-step` and
 throughput speedup vs. 1 C core (`> 1x` = faster than C), and which default
 `make_data(model)` buffers overflowed without explicit sizing.
 
-### 2.1 `Newton` + `discrete` (24 Scenes)
+### 2.1 `Newton` + `discrete` (22 Scenes)
 
 *Measured at MuJoCo `4.1.1` with `benchmark_mjwarp.py` (1000 steps, AMD EPYC 7B13 CPU vs. Forge H100).*
 
 | Scene | nv | Con% | C ms | MJW nw=1 (500+) ms | nw=1 vs. C | MJW nw=64 ms/w (xC) | Default `make_data` |
 | :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
-| `bag.xml` | 2049 | 100% | 30.37 | -- | Unsupported (`ipc`) | -- | -- |
-| `bag_hoop.xml` | 2049 | 100% | 34.00 | -- | Unsupported (`ipc`) | -- | -- |
 | `belt.xml` | 76 | 0% | 0.05 | 1.00 (1.00) | 21.6x slower | 0.025 (1.9x) | ok |
 | `cable.xml` | 157 | 100% | 0.15 | 1.19 (1.19) | 8.1x slower | 0.030 (4.9x) | ok |
 | `coil.xml` | 280 | 100% | 0.30 | 1.65 (1.61) | 5.4x slower | 0.041 (7.4x) | ok |
@@ -146,12 +144,14 @@ throughput speedup vs. 1 C core (`> 1x` = faster than C), and which default
 | `tape_peel.xml` | 332 | 0% | 4.94 | -- | Unsupported (`ipc`) | -- | -- |
 | `usbc.xml` | 99 | 0% | 0.08 | -- | Unsupported (`ipc`) | -- | -- |
 
-### 2.2 `CG` + `discrete` (11 Scenes)
+### 2.2 `CG` + `discrete` (13 Scenes)
 
 *Measured at MuJoCo `4.1.1` with `benchmark_mjwarp.py` (1000 steps, AMD EPYC 7B13 CPU vs. Forge H100).*
 
 | Scene | nv | Con% | C ms | MJW nw=1 (500+) ms | nw=1 vs. C | MJW nw=64 ms/w (xC) | Default `make_data` |
 | :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
+| `bag.xml` | 2049 | 100% | 20.21 | -- | Unsupported (`ipc`) | -- | -- |
+| `bag_hoop.xml` | 2049 | 100% | 23.47 | -- | Unsupported (`ipc`) | -- | -- |
 | `bunny_multicell.xml` | 178 | 96% | 0.30 | 1.67 (1.60) | 5.6x slower | 0.045 (6.7x) | `nefc`, `njmax_nnz`, narrowphase |
 | `bunny_quadratic.xml` | 82 | 87% | 0.28 | -- | Unsupported (`quadratic`) | -- | -- |
 | `bunny_shell.xml` | 169 | 96% | 0.29 | 1.45 (1.12) | 5.0x slower | 0.040 (7.1x) | `nefc`, narrowphase |

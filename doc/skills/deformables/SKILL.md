@@ -114,10 +114,12 @@ solves `M_hat` directly by sparse/dense Cholesky (no iteration cap), whereas
     ([`benchmarks.md`](references/benchmarks.md)), preconditioned by 3x3 flex
     blocks plus per-tree dense Cholesky blocks on coupled rigid trees. Faster
     at high 3D/cloth fill-in below `opt.iterations` (`clay`, `press`, `floppy`,
-    `poncho`, `poncho_edgeequality`, `bunny_multicell`, `bunny_quadratic`,
-    `bunny_shell`, `basket`, `plate`, `sphere_full`); use `Newton` if
-    `gradient < tolerance` is needed or `CG` stalls/drifts (`PGS` and dual
-    `noslip` fail under `discrete`; `<flag primalnoslip="enable"/>` +
+    `poncho`, `poncho_edgeequality`, `bag`, `bag_hoop`, `bunny_multicell`,
+    `bunny_quadratic`, `bunny_shell`, `basket`, `plate`, `sphere_full`); on
+    large 2D `ipc` cloth (`bag`, `bag_hoop`), pair `tolerance="1e-5"` with
+    `iterations="500"` (`1e-6` can push full lifts slower than `Newton`). Use
+    `Newton` if `gradient < tolerance` is needed or `CG` stalls/drifts (`PGS`
+    and dual `noslip` fail under `discrete`; `<flag primalnoslip="enable"/>` +
     `sleep`/`island` ok sans `ipc`).
 -   **Material `<elasticity>`:** `young` in `Pa` (`1e4`-`1e5` foam, `1e6`-`2e7`
     rubber/rods); **keep 3D `poisson <= 0.45`** in `[0, 0.5)` (`0.5` locks &
@@ -421,7 +423,9 @@ Attach remote ends to moving bodies (`model/flex/mechanisms/cantilever.xml`):
         flex edge length). For `dim="2"` flex-flex pairs, IPC
         rest standoff is `min(r1, r2, 1 mm)`, so size `radius` strictly below
         the tightest physical clearance in 1:1 connector assemblies (`bag.xml`,
-        `knot.xml`, `osfp.xml`, `usbc.xml`, `rj45.xml`). Per-flex
+        `knot.xml`, `osfp.xml`, `usbc.xml`, `rj45.xml`). On large 2D IPC cloth
+        where sparse Cholesky fill-in dominates (`bag.xml`, `bag_hoop.xml`), use
+        `solver="CG" tolerance="1e-5" iterations="500"`. Per-flex
         `<contact ipc="true"/>` (`flex_ipc=1`, default `false`; or
         `<default><flex><contact ipc="true"/></flex></default>` model-wide) lets
         IPC and standard constraint-solved flexes coexist in the same model (the
