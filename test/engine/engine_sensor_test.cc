@@ -67,6 +67,63 @@ static vector<mjtNum> GetSensor(const mjModel* model, const mjData* data,
 
 using SensorTest = MujocoTest;
 
+// Force sensors report body-parent forces in their site frames, independent of
+// site position. A parent sensor also includes loads applied directly to it.
+TEST_F(SensorTest, ForceSensorBodyAndSiteFrame) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0"/>
+    <worldbody>
+      <body name="platform">
+        <geom size=".1" contype="0" conaffinity="0"/>
+        <site name="platform_site"/>
+        <body name="left" pos="-.2 0 0">
+          <geom size=".05" contype="0" conaffinity="0"/>
+          <site name="left_site"/>
+          <site name="left_rotated" pos=".02 0 0" xyaxes="0 1 0 -1 0 0"/>
+        </body>
+        <body name="right" pos=".2 0 0">
+          <geom size=".05" contype="0" conaffinity="0"/>
+          <site name="right_site"/>
+        </body>
+      </body>
+    </worldbody>
+    <sensor>
+      <force name="platform_force" site="platform_site"/>
+      <force name="left_force" site="left_site"/>
+      <force name="left_rotated_force" site="left_rotated"/>
+      <force name="right_force" site="right_site"/>
+    </sensor>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  int platform = mj_name2id(model.get(), mjOBJ_BODY, "platform");
+  int left = mj_name2id(model.get(), mjOBJ_BODY, "left");
+  int right = mj_name2id(model.get(), mjOBJ_BODY, "right");
+  ASSERT_GE(platform, 0);
+  ASSERT_GE(left, 0);
+  ASSERT_GE(right, 0);
+  const mjtNum platform_load[] = {7, 8, 9};
+  const mjtNum left_load[] = {2, -3, 5};
+  const mjtNum right_load[] = {-1, 4, 6};
+  mju_copy3(data->xfrc_applied + 6 * platform, platform_load);
+  mju_copy3(data->xfrc_applied + 6 * left, left_load);
+  mju_copy3(data->xfrc_applied + 6 * right, right_load);
+  mj_forward(model.get(), data.get());
+
+  EXPECT_THAT(GetSensor(model.get(), data.get(), "left_force"),
+              Pointwise(MjNear(1e-12, 1e-5), {-2, 3, -5}));
+  EXPECT_THAT(GetSensor(model.get(), data.get(), "left_rotated_force"),
+              Pointwise(MjNear(1e-12, 1e-5), {3, 2, -5}));
+  EXPECT_THAT(GetSensor(model.get(), data.get(), "right_force"),
+              Pointwise(MjNear(1e-12, 1e-5), {1, -4, -6}));
+  EXPECT_THAT(GetSensor(model.get(), data.get(), "platform_force"),
+              Pointwise(MjNear(1e-12, 1e-5), {-8, -9, -20}));
+}
+
 // --------------------- test sensor disable flag ------------------------------
 
 TEST_F(SensorTest, DisableSensors) {
