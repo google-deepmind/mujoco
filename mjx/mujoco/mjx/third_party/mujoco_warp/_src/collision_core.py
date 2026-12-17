@@ -902,10 +902,8 @@ class CollisionContext:
     sensor_collision_due: per-world due mask        (nworld,)
     packed_candidate_indices: broadphase ids by pair type (naconmax,)
     bucket_offsets: CSR offsets into packed candidates    (npairtype + 1,)
-    bucket_block_offsets: starting CCD block per bucket   (npairtype + 1,)
-    nepa: number of queued Stage 2 EPA/MultiCCD pairs     (1,)
     epa_collisionid: queued broadphase collision ids      (naccdmax,)
-    epa_meta: (raw_bucket, dim, index1, index2) per pair  (naccdmax,)
+    epa_meta: (needs_epa, dim, index1, index2) per pair   (naccdmax,)
     epa_dist: GJK distance per queued pair                (naccdmax,)
     epa_x1: GJK witness 1 per queued pair                 (naccdmax,)
     epa_x2: GJK witness 2 per queued pair                 (naccdmax,)
@@ -967,9 +965,7 @@ class CollisionContext:
   sensor_collision_due: wp.array = None
   packed_candidate_indices: wp.array = None
   bucket_offsets: wp.array = None
-  bucket_block_offsets: wp.array = None
   # Compacted Stage 2 (EPA / MultiCCD) SoA queue
-  nepa: wp.array = None
   epa_collisionid: wp.array = None
   epa_meta: wp.array = None
   epa_dist: wp.array = None
