@@ -4298,7 +4298,6 @@ the saved XML file. Note that this element is a subset of the functionality of t
 
    The following known limitations exist, to be addressed in a future release:
 
-   - All assets from the child model will be copied in, whether they are referenced or not.
    - Circular references are not checked for and will lead to infinite loops.
 
 .. _body-attach-model:
