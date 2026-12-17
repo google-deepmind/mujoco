@@ -359,13 +359,140 @@ def test_frozen_parameter_reaches_model(compile_model):
   np.testing.assert_array_equal(params["mass"].value, [2.0])
 
 
-def test_apply_param_modifiers_builds_from_pristine_spec():
+def test_apply_param_modifiers_builds_from_pristine_spec(arm_spec):
   """Builds never mutate the caller's spec, so modifiers never compound."""
+  arm_spec.compiler.inertiafromgeom = 0
+  model0 = arm_spec.compile()
+  params = parameter.ParameterDict()
+  params.add(
+      model_modifier.body_inertia_param(
+          arm_spec,
+          model0,
+          "link1",
+          parameter.InertiaType.Mass,
+          scale_rot_inertia=True,
+      )
+  )
+  params.add(
+      parameter.Parameter(
+          "link2_inertia_scale",
+          2.0,
+          0.5,
+          4.0,
+          modifier=lambda s, p: model_modifier.scale_body_inertia(
+              s, "link2", p.value[0]
+          ),
+      )
+  )
+  params["link1_inertia"].update_from_vector(np.array([2.0]))
+
+  first = model_modifier.apply_param_modifiers(params, arm_spec)
+  second = model_modifier.apply_param_modifiers(params, arm_spec)
+
+  np.testing.assert_allclose(
+      first.body("link1").inertia, 2.0 * model0.body("link1").inertia
+  )
+  np.testing.assert_allclose(
+      first.body("link2").inertia, 2.0 * model0.body("link2").inertia
+  )
+  np.testing.assert_array_equal(second.body_inertia, first.body_inertia)
+  np.testing.assert_array_equal(second.body_mass, first.body_mass)
+  pristine = arm_spec.compile()
+  np.testing.assert_array_equal(pristine.body_mass, model0.body_mass)
+  np.testing.assert_array_equal(pristine.body_inertia, model0.body_inertia)
+  assert arm_spec.compiler.inertiafromgeom == 0
+
+
+@pytest.mark.parametrize(
+    "inertia_type",
+    [parameter.InertiaType.Mass, parameter.InertiaType.MassIpos],
+)
+def test_body_inertia_param_build_compiles_once(
+    oscillator_spec, monkeypatch, inertia_type
+):
+  """Adopting inferred inertia avoids an extra spec.compile()."""
+  model = oscillator_spec.compile()
+  params = parameter.ParameterDict()
+  params.add(
+      model_modifier.body_inertia_param(
+          oscillator_spec, model, "mass", inertia_type
+      )
+  )
+  compiles = []
+  compile_fn = mujoco.MjSpec.compile
+
+  def counting_compile(spec):
+    compiles.append(spec)
+    return compile_fn(spec)
+
+  monkeypatch.setattr(mujoco.MjSpec, "compile", counting_compile)
+  built = model_modifier.apply_param_modifiers(params, oscillator_spec)
+
+  assert len(compiles) == 1
+  np.testing.assert_allclose(built.body("mass").mass, model.body("mass").mass)
+  np.testing.assert_allclose(
+      built.body("mass").inertia, model.body("mass").inertia
+  )
+
+
+def test_inertiafromgeom_true_raises():
+  """inertiafromgeom='true' raises ValueError rather than flipping compiler."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <compiler inertiafromgeom="true"/>
+    <worldbody>
+      <body name="body">
+        <joint name="j" type="hinge"/>
+        <geom size="0.1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  """)
+  model = spec.compile()
+  with pytest.raises(ValueError):
+    model_modifier.body_inertia_param(spec, model, "body")
+
+
+def test_fullinertia_scaling():
+  """Scaling mass or inertia on a fullinertia body scales fullinertia."""
   spec = mujoco.MjSpec.from_string("""
   <mujoco>
     <worldbody>
-      <body name="mass">
-        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+      <body name="body">
+        <joint name="j" type="hinge"/>
+        <inertial pos="0 0 0" mass="2"
+            fullinertia="0.2 0.3 0.4 0.01 0.02 0.03"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  """)
+  model0 = spec.compile()
+
+  scaled_mass = model_modifier.apply_body_mass_ipos(
+      spec.copy(), "body", mass=4.0, rot_inertia_scale=True
+  ).compile()
+  np.testing.assert_allclose(scaled_mass.body("body").mass, [4.0])
+  np.testing.assert_allclose(
+      scaled_mass.body("body").inertia, 2.0 * model0.body("body").inertia
+  )
+
+  scaled_rot = model_modifier.scale_body_inertia(
+      spec.copy(), "body", 3.0
+  ).compile()
+  np.testing.assert_allclose(
+      scaled_rot.body("body").inertia, 3.0 * model0.body("body").inertia
+  )
+
+
+def test_adopt_inertial_alignfree_parity():
+  """Adopting implicit inertial under alignfree='true' preserves COM/inertia."""
+  spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <compiler alignfree="true"/>
+    <worldbody>
+      <body name="body" pos="0 0 1">
+        <freejoint/>
+        <geom pos="0.2 0.1 -0.05" size="0.1" mass="2"/>
       </body>
     </worldbody>
   </mujoco>
@@ -373,22 +500,171 @@ def test_apply_param_modifiers_builds_from_pristine_spec():
   model0 = spec.compile()
   params = parameter.ParameterDict()
   params.add(
-      parameter.Parameter(
-          "mass_scale",
-          2.0,
-          0.5,
-          4.0,
-          modifier=lambda s, p: setattr(
-              s.body("mass"), "mass", s.body("mass").mass * p.value[0]
-          ),
+      model_modifier.body_inertia_param(
+          spec, model0, "body", parameter.InertiaType.MassIpos
       )
   )
-
-  first = model_modifier.apply_param_modifiers(params, spec)
-  second = model_modifier.apply_param_modifiers(params, spec)
-
+  assert not spec.body(
+      "body"
+  ).explicitinertial  # Caller's spec stays untouched.
   np.testing.assert_allclose(
-      first.body("mass").mass, 2.0 * model0.body("mass").mass
+      params["body_inertia"].value[1:4], [0.2, 0.1, -0.05]
   )
-  np.testing.assert_array_equal(second.body_mass, first.body_mass)
-  np.testing.assert_array_equal(spec.compile().body_mass, model0.body_mass)
+  rebuilt = model_modifier.apply_param_modifiers(params, spec)
+  for attr in ("mass", "pos", "quat", "ipos", "inertia"):
+    np.testing.assert_allclose(
+        getattr(rebuilt.body("body"), attr),
+        getattr(model0.body("body"), attr),
+    )
+  np.testing.assert_allclose(rebuilt.qpos0, model0.qpos0)
+
+  # Explicit inertial under alignfree='true' also keeps pre-alignment ipos.
+  explicit_spec = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <compiler alignfree="true"/>
+    <worldbody>
+      <body name="body" pos="0 0 1">
+        <freejoint/>
+        <inertial pos="0.2 0.1 -0.05" mass="2" diaginertia="0.1 0.2 0.3"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  """)
+  explicit_param = model_modifier.body_inertia_param(
+      explicit_spec,
+      explicit_spec.compile(),
+      "body",
+      parameter.InertiaType.MassIpos,
+  )
+  np.testing.assert_allclose(explicit_param.value[1:4], [0.2, 0.1, -0.05])
+
+
+def test_pi_from_body_and_theta_edge_cases():
+  """pi_from_body compiles unaligned; theta rejects inertiafromgeom='true'."""
+  spec_q = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <compiler alignfree="true"/>
+    <worldbody>
+      <body name="b" pos="0 0 1">
+        <freejoint/>
+        <inertial pos="0.1 0.2 -0.05" quat="2 0 0 0" mass="2"
+            diaginertia="0.3 0.2 0.15"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  """)
+  pi_q = model_modifier.pi_from_body(spec_q, "b")
+  np.testing.assert_allclose(pi_q[1:4] / pi_q[0], [0.1, 0.2, -0.05])
+  applied = model_modifier.apply_body_theta_inertia(
+      spec_q.copy(),
+      "b",
+      model_modifier.theta_from_pseudoinertia(
+          model_modifier.pseudoinertia_from_pi(pi_q)
+      ),
+  ).compile()
+  ref = spec_q.compile()
+  applied_b = applied.body("b")
+  ref_b = ref.body("b")
+  np.testing.assert_allclose(applied_b.pos, ref_b.pos)
+  np.testing.assert_allclose(
+      model_modifier.inertia_to_fullinertia(applied_b.iquat, applied_b.inertia),
+      model_modifier.inertia_to_fullinertia(ref_b.iquat, ref_b.inertia),
+  )
+
+  spec_no = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <compiler inertiafromgeom="false"/>
+    <worldbody>
+      <body name="b"><joint type="hinge"/><geom size="0.1"/></body>
+    </worldbody>
+  </mujoco>
+  """)
+  with pytest.raises(ValueError):
+    model_modifier.pi_from_body(spec_no, "b")
+  with pytest.raises(ValueError, match="no inertial definition"):
+    model_modifier.scale_body_inertia(spec_no.copy(), "b", 2.0)
+  for kwargs in (
+      {"mass": 2.0},
+      {"ipos": np.zeros(3)},
+      {"mass": 2.0, "ipos": np.zeros(3)},
+      {},
+  ):
+    with pytest.raises(ValueError, match="no inertial definition"):
+      model_modifier.apply_body_mass_ipos(spec_no.copy(), "b", **kwargs)
+  theta_init = model_modifier.apply_body_theta_inertia(
+      spec_no.copy(), "b", np.zeros(10)
+  ).compile()
+  np.testing.assert_allclose(theta_init.body("b").mass, [1.0])
+  np.testing.assert_allclose(theta_init.body("b").inertia, [2.0, 2.0, 2.0])
+
+  spec_no_static = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <compiler inertiafromgeom="false"/>
+    <worldbody><body name="b"><geom size="0.1"/></body></worldbody>
+  </mujoco>
+  """)
+  static_model = spec_no_static.compile()
+  for itype in (
+      model_modifier.InertiaType.Mass,
+      model_modifier.InertiaType.MassIpos,
+  ):
+    with pytest.raises(ValueError, match="no inertial definition"):
+      model_modifier.body_inertia_param(
+          spec_no_static, static_model, "b", itype
+      )
+
+  spec_true = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <compiler inertiafromgeom="true"/>
+    <worldbody>
+      <body name="b"><joint type="hinge"/><geom size="0.1"/></body>
+    </worldbody>
+  </mujoco>
+  """)
+  with pytest.raises(ValueError):
+    model_modifier.apply_body_theta_inertia(spec_true, "b", np.zeros(10))
+
+
+def test_body_inertia_param_rejects_nominal_mismatch():
+  """Rejects specs where applying the nominal diverges from the model."""
+  spec_iframe = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <worldbody>
+      <body name="b">
+        <joint type="hinge"/>
+        <frame pos="0.1 0.2 0" euler="0 0 30">
+          <inertial pos="0.05 0 0" mass="2" diaginertia="0.1 0.2 0.25"/>
+        </frame>
+      </body>
+    </worldbody>
+  </mujoco>
+  """)
+  model_iframe = spec_iframe.compile()
+  with pytest.raises(ValueError, match="does not match compiled model"):
+    model_modifier.body_inertia_param(
+        spec_iframe,
+        model_iframe,
+        "b",
+        inertia_type=model_modifier.InertiaType.Pseudo,
+    )
+
+  spec_scaled = mujoco.MjSpec.from_string("""
+  <mujoco>
+    <worldbody>
+      <frame massscale="2">
+        <body name="b">
+          <joint type="hinge"/>
+          <inertial pos="0 0 0" mass="1.5" diaginertia="0.1 0.2 0.3"/>
+        </body>
+      </frame>
+    </worldbody>
+  </mujoco>
+  """)
+  model_scaled = spec_scaled.compile()
+  with pytest.raises(ValueError, match="does not match compiled model"):
+    model_modifier.body_inertia_param(
+        spec_scaled,
+        model_scaled,
+        "b",
+        inertia_type=model_modifier.InertiaType.Mass,
+    )

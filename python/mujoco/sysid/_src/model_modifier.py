@@ -62,23 +62,6 @@ def apply_param_modifiers(
   return apply_param_modifiers_spec(params, spec).compile()
 
 
-def _infer_inertial(spec: mujoco.MjSpec, body_name: str) -> mujoco.MjsBody:
-  """Override spec inertia using inferred inertia from compiled model."""
-  body = _get_obj_or_raise(spec, "body", body_name)
-  assert isinstance(body, mujoco.MjsBody)
-  spec.compiler.inertiafromgeom = 2
-  model = spec.compile()
-  body.explicitinertial = True
-  body.fullinertia = np.full((6, 1), np.nan)
-  body.mass = model.body(body_name).mass[0]
-  body.inertia = model.body(body_name).inertia
-  body.ipos = model.body(body_name).ipos
-  body.iquat = model.body(body_name).iquat
-  # The compiled iquat replaces any euler/axisangle/... orientation.
-  body.ialt.type = mujoco.mjtOrientation.mjORIENTATION_QUAT
-  return body
-
-
 def is_position_actuator(actuator) -> bool:
   """Check if an actuator is a position actuator.
 
@@ -181,31 +164,62 @@ def apply_pdgain(
   return spec
 
 
+def _adopt_inertial(
+    spec: mujoco.MjSpec,
+    body_name: str,
+) -> mujoco.MjsBody:
+  """Adopt a body's inferred inertial, raising if it has none."""
+  body = _get_obj_or_raise(spec, "body", body_name)
+  spec.adopt_inertial(body)
+  if (
+      not np.isfinite(body.ipos[0])
+      and body.mass == 0
+      and not np.any(body.inertia)
+      and not np.isfinite(body.fullinertia[0])
+  ):
+    raise ValueError(
+        f"Body '{body_name}' has no inertial definition (e.g."
+        " inertiafromgeom='false' without <inertial>)."
+    )
+  return body
+
+
 def apply_body_mass_ipos(
     spec: mujoco.MjSpec,
     body_name: str,
-    mass: np.ndarray | None = None,
+    mass: float | np.floating | None = None,
     ipos: np.ndarray | None = None,
     rot_inertia_scale: bool = False,
 ) -> mujoco.MjSpec:
   """Apply mass and center-of-mass position to a body.
+
+  ``mass`` and ``ipos`` are written to the spec before any frame scaling; if an
+  explicit ``<inertial>`` sits in a ``<frame>``, ``ipos`` is relative to that
+  frame.
 
   Args:
     spec: MuJoCo model specification.
     body_name: Name of the body.
     mass: Optional new mass value.
     ipos: Optional new center-of-mass position.
-    rot_inertia_scale: If True, scale rotational inertia proportionally to
-      mass change.
+    rot_inertia_scale: If True, scale rotational inertia proportionally to mass
+      change.
   """
   # TODO(b/0): assert mass and ipos shapes
-  body = _infer_inertial(spec, body_name)
+  body = _adopt_inertial(spec, body_name)
   mass_original = body.mass
   if mass is not None:
+    if rot_inertia_scale and mass_original <= 0:
+      raise ValueError(
+          f"Cannot scale rotational inertia of massless body '{body_name}'."
+      )
     body.mass = mass
     if rot_inertia_scale:
       scale = mass / mass_original
-      body.inertia *= scale
+      if np.isfinite(body.fullinertia[0]):
+        body.fullinertia[:] *= scale
+      else:
+        body.inertia[:] *= scale
   if ipos is not None:
     body.ipos = ipos
   return spec
@@ -214,11 +228,15 @@ def apply_body_mass_ipos(
 def scale_body_inertia(
     spec: mujoco.MjSpec,
     body_name: str,
-    value: np.ndarray,
+    value: float | np.floating,
 ) -> mujoco.MjSpec:
+  """Scale a body's rotational inertia by ``value``."""
   # TODO(b/0): assert scalar
-  body = _infer_inertial(spec, body_name)
-  body.inertia *= value
+  body = _adopt_inertial(spec, body_name)
+  if np.isfinite(body.fullinertia[0]):
+    body.fullinertia[:] *= value
+  else:
+    body.inertia[:] *= value
   return spec
 
 
@@ -350,10 +368,20 @@ def skew(v: np.ndarray) -> np.ndarray:
 
 def inertia_to_fullinertia(q: np.ndarray, inertia: np.ndarray) -> np.ndarray:
   """Convert diagonal inertia with quaternion to full inertia matrix."""
-  xmat = np.empty(9)
-  mujoco.mju_quat2Mat(xmat, q)
+  xmat = np.empty(9, dtype=mujoco.MJTNUM_DTYPE)
+  mujoco.mju_quat2Mat(xmat, np.asarray(q, dtype=mujoco.MJTNUM_DTYPE))
   R = xmat.reshape(3, 3)
   return R @ np.diag(inertia) @ R.T
+
+
+def _unaligned_body(spec: mujoco.MjSpec, body_name: str):
+  """Compiles a copy of *spec* without aligning free joints on *body_name*."""
+  spec_copy = spec.copy()
+  body = _get_obj_or_raise(spec_copy, "body", body_name)
+  for j in body.joints:
+    if j.type == mujoco.mjtJoint.mjJNT_FREE:
+      j.align = mujoco.mjtAlignFree.mjALIGNFREE_FALSE
+  return spec_copy.compile().body(body_name)
 
 
 def pi_from_body(spec: mujoco.MjSpec, body_name: str) -> np.ndarray:
@@ -370,11 +398,11 @@ def pi_from_body(spec: mujoco.MjSpec, body_name: str) -> np.ndarray:
       [Ixx, Iyy, Izz, Ixy, Iyz, Ixz]: Rotational inertia about the origin of the
         body-fixed reference frame.
   """
-  body = _infer_inertial(spec, body_name)
-  mass = body.mass
-  ipos = body.ipos
-  inertia = body.inertia
-  iquat = body.iquat
+  compiled = _unaligned_body(spec, body_name)
+  mass = compiled.mass[0]
+  ipos = compiled.ipos
+  inertia = compiled.inertia
+  iquat = compiled.iquat
 
   fullinertia = inertia_to_fullinertia(iquat, inertia)
   # Transform inertial from ipos origin to body origin.
@@ -397,6 +425,9 @@ def apply_body_theta_inertia(
 ) -> mujoco.MjSpec:
   """Apply base-parameter inertia θ to a body in the spec.
 
+  Assumes no enclosing scaled ``<frame>`` and no posed ``<frame>`` enclosing an
+  explicit ``<inertial>``.
+
   Args:
     spec: MuJoCo model specification.
     body_name: Name of the body.
@@ -406,7 +437,11 @@ def apply_body_theta_inertia(
     raise ValueError(f"theta must be a 10-element array, got {theta.size}.")
   pi = pi_from_theta(theta)
 
-  body = _infer_inertial(spec, body_name)
+  # Reject inertiafromgeom="true" / world body before overwriting inertial.
+  body = _get_obj_or_raise(spec, "body", body_name)
+  spec.adopt_inertial(body)
+  body.explicitinertial = True
+  body.ialt.type = mujoco.mjtOrientation.mjORIENTATION_QUAT
   body.mass = pi[0]
   body.ipos = pi[1:4] / pi[0]
 
@@ -446,7 +481,10 @@ def apply_body_inertia(spec: mujoco.MjSpec, name: str, param: Parameter):
 
   if param.inertia_type == InertiaType.Mass:
     apply_body_mass_ipos(
-        spec, name, mass=param.value, rot_inertia_scale=param.scale_rot_inertia
+        spec,
+        name,
+        mass=param.value[0],
+        rot_inertia_scale=param.scale_rot_inertia,
     )
 
   elif param.inertia_type == InertiaType.MassIpos:
@@ -460,6 +498,40 @@ def apply_body_inertia(spec: mujoco.MjSpec, name: str, param: Parameter):
 
   elif param.inertia_type == InertiaType.Pseudo:
     apply_body_theta_inertia(spec, name, param.value)
+
+
+def _check_nominal_matches_model(
+    spec: mujoco.MjSpec,
+    model: mujoco.MjModel,
+    body_name: str,
+    param: Parameter,
+) -> None:
+  """Check that applying ``param`` to ``spec`` in place matches ``model``."""
+  apply_body_inertia(spec, body_name, param)
+  checked = spec.compile().body(body_name)
+  body = model.body(body_name)
+  rtol = 1e-4 if mujoco.MJTNUM_DTYPE == np.float32 else 1e-6
+  atol = 1e-5 if mujoco.MJTNUM_DTYPE == np.float32 else 1e-9
+  if not (
+      np.allclose(checked.mass[0], body.mass[0], rtol=rtol, atol=atol)
+      and np.allclose(checked.pos, body.pos, rtol=rtol, atol=atol)
+      and (
+          np.allclose(checked.quat, body.quat, rtol=rtol, atol=atol)
+          or np.allclose(checked.quat, -body.quat, rtol=rtol, atol=atol)
+      )
+      and np.allclose(checked.ipos, body.ipos, rtol=rtol, atol=atol)
+      and np.allclose(
+          inertia_to_fullinertia(checked.iquat, checked.inertia),
+          inertia_to_fullinertia(body.iquat, body.inertia),
+          rtol=rtol,
+          atol=atol,
+      )
+  ):
+    raise ValueError(
+        f"body_inertia_param nominal for body '{body_name}' does not match"
+        " compiled model (e.g. posed <inertial> frame, scaled <frame>,"
+        " settotalmass, or boundmass with scale_rot_inertia)."
+    )
 
 
 def body_inertia_param(
@@ -508,11 +580,17 @@ def body_inertia_param(
   if shear_bound_off is None:
     shear_bound_off = np.array([-0.5, 0.5])
 
+  # Eagerly validate world / inertiafromgeom="true" without mutating spec,
+  # and obtain pre-alignment ipos directly from the adopted copy.
+  spec_copy = spec.copy()
+  spec_body_copy = _get_obj_or_raise(spec_copy, "body", body_name)
+  spec_copy.adopt_inertial(spec_body_copy)
   body = model.body(body_name)
   if param_name is None:
     param_name = f"{body_name}_inertia"
 
-  if modifier is None:
+  use_default_modifier = modifier is None
+  if use_default_modifier:
 
     def _default_modifier(spec, param):
       return apply_body_inertia(spec, body_name, param)
@@ -531,12 +609,17 @@ def body_inertia_param(
     param.scale_rot_inertia = scale_rot_inertia
 
   elif inertia_type == InertiaType.MassIpos:
-    massipos0 = np.concatenate((body.mass, body.ipos))
+    ipos0 = (
+        spec_body_copy.ipos.copy()
+        if np.isfinite(spec_body_copy.ipos).all()
+        else body.ipos
+    )
+    massipos0 = np.concatenate((body.mass, ipos0))
     massipos_low = np.concatenate(
-        (body.mass * mass_bound_mult[0], body.ipos + ipos_bound_off[0])
+        (body.mass * mass_bound_mult[0], ipos0 + ipos_bound_off[0])
     )
     massipos_high = np.concatenate(
-        (body.mass * mass_bound_mult[1], body.ipos + ipos_bound_off[1])
+        (body.mass * mass_bound_mult[1], ipos0 + ipos_bound_off[1])
     )
     param = Parameter(
         param_name, massipos0, massipos_low, massipos_high, modifier=modifier
@@ -585,5 +668,8 @@ def body_inertia_param(
 
   else:
     raise ValueError(f"Unknown inertia_type: {inertia_type}")
+
+  if use_default_modifier:
+    _check_nominal_matches_model(spec_copy, model, body_name, param)
 
   return param

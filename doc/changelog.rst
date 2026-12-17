@@ -17,6 +17,20 @@ Compiler
   colorization and marks, with optional :ref:`nrow<asset-hfield-nrow>` and :ref:`ncol<asset-hfield-ncol>` overrides
   (both at least 2) to evaluate the scalar field directly at a different resolution from the visual texture.
 
+Python bindings
+^^^^^^^^^^^^^^^
+
+.. admonition:: Breaking API changes
+   :class: attention
+
+   - ``mujoco.sysid`` body-inertia helpers now raise ``ValueError`` when
+     :ref:`inertiafromgeom<compiler-inertiafromgeom>` is ``"true"`` instead of silently switching the caller's spec
+     to ``"auto"``, and ``body_inertia_param`` raises ``ValueError`` when applying its nominal parameter does not match
+     the compiled model (for example, scaled frames or posed ``<inertial>`` frames with ``InertiaType.Pseudo``).
+
+     **Migration:** Set ``inertiafromgeom="auto"`` (or ``"false"`` with an explicit ``<inertial>``) when identifying
+     body inertia.
+
 Bug fixes
 ^^^^^^^^^
 - Fixed ``mujoco.sysid.apply_param_modifiers_spec`` mutating the caller's ``MjSpec`` in place and
