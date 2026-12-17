@@ -377,7 +377,7 @@ def _next_activation(disable_actuator: bool = False):
       if util_misc.actuator_disabled(opt_disableactuator, actuator_group[uid]):
         act_dot_mask = 0.0
 
-    if not limit and dyntype != DynType.USER:
+    if not limit:
       # rk4 stage: explicit euler with the stage-scaled timestep, as in mj_RungeKutta; the exact
       # integration of filterexact and dcmotor states only applies to the final advance
       h = act_dot_scale * opt_timestep[opt_timestep_id]
@@ -4128,7 +4128,7 @@ def scalar_act_dot(dyntype: int, dynprm: vec10, control: float, activation: floa
 
 
 @cache_kernel
-def _actuator_force(disable_actuator: bool = False):
+def _actuator_force(disable_actuator: bool = False, has_act_dyn: bool = False):
   @wp.kernel(module="unique", module_options={"enable_backward": False})
   def kernel(
     # Model:
@@ -4354,15 +4354,32 @@ def _actuator_force(disable_actuator: bool = False):
           act_dot = err
 
       elif dyntype == DynType.USER:
-        act_dot = 0.0  # set by act_dyn_callback
+        if wp.static(not has_act_dyn):
+          # zero earlier slots; act_last is cleared below
+          for j in range(act_first, act_last):
+            act_dot_out[worldid, j] = 0.0
+        act_dot = 0.0
       else:  # DynType.NONE
         act_dot = 0.0
 
-      act_dot_out[worldid, act_last] = act_dot
+      if wp.static(has_act_dyn):
+        if dyntype != DynType.USER:
+          act_dot_out[worldid, act_last] = act_dot
+      else:
+        act_dot_out[worldid, act_last] = act_dot
 
       if actuator_actearly[uid]:
-        if dyntype == DynType.INTEGRATOR or dyntype == DynType.NONE or dyntype == DynType.DCMOTOR or dyntype == DynType.PID:
+        if (
+          dyntype == DynType.INTEGRATOR
+          or dyntype == DynType.NONE
+          or dyntype == DynType.USER
+          or dyntype == DynType.DCMOTOR
+          or dyntype == DynType.PID
+        ):
           act = act_in[worldid, act_last]
+        if wp.static(has_act_dyn):
+          if dyntype == DynType.USER:
+            act_dot = act_dot_out[worldid, act_last]
 
         if dyntype == DynType.DCMOTOR:
           gainprm = actuator_gainprm[worldid % actuator_gainprm.shape[0], uid]
@@ -4715,8 +4732,13 @@ def fwd_actuation(m: Model, d: Data):
     else:
       ctrl = d.ctrl
 
+    if m.callback.act_dyn:
+      # clear act_dot and run user dynamics before force evaluation so actearly reads act_dot
+      d.act_dot.zero_()
+      m.callback.act_dyn(m, d)
+
     wp.launch(
-      _actuator_force(bool(m.opt.disableactuator)),
+      _actuator_force(bool(m.opt.disableactuator), bool(m.callback.act_dyn)),
       dim=(d.nworld, m.nactuator),
       inputs=[
         m.na,
@@ -4757,8 +4779,6 @@ def fwd_actuation(m: Model, d: Data):
       outputs=[d.act_dot, d.actuator_force],
     )
 
-    if m.callback.act_dyn:
-      m.callback.act_dyn(m, d)
     if m.callback.act_gain:
       m.callback.act_gain(m, d)
     if m.callback.act_bias:

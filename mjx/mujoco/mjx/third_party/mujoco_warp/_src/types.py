@@ -1380,7 +1380,8 @@ class Callback:
   Attributes:
     passive: custom passive forces, writes to ``Data.qfrc_passive``
     control: custom control laws, writes to ``Data.ctrl``
-    act_dyn: custom actuator dynamics, writes to ``Data.act_dot``
+    act_dyn: custom actuator dynamics, writes to ``Data.act_dot``; runs once on a zeroed buffer
+      before built-in actuators are evaluated
     act_gain: custom actuator gains, writes to ``Data.actuator_force``
     act_bias: custom actuator biases, writes to ``Data.actuator_force``
     sensor: custom sensors, writes to ``Data.sensordata``
