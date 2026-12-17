@@ -7730,5 +7730,251 @@ TEST_F(PerFlexIpcTest, DefaultFlexInheritanceAndRoundtrip) {
   check_model(m2.get());
 }
 
+// A velocity spike on a quadratic 2D flex must not pull perpendicular static
+// background geoms into the broad-phase candidate set, while still detecting a
+// static obstacle directly along the sweep direction.
+TEST_F(IpcTest, SweptBroadphaseCullsPerpendicularStaticGeoms) {
+  std::ostringstream oss;
+  oss << R"(
+    <mujoco>
+      <option integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <flexcomp name="tab" type="box" dim="2" dof="quadratic"
+                  count="7 3 2" cellcount="3 1 1" spacing="0.01 0.01 0.004"
+                  pos="0 0 0.05" radius="0.001" mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0.005"/>
+          <contact ipc="true" selfcollide="none" contype="1" conaffinity="7"/>
+        </flexcomp>
+  )";
+  // 40 static boxes arranged off to the sides in X/Y at distance 0.25..0.60 m.
+  for (int i = 0; i < 40; i++) {
+    double angle = (2.0 * mjPI * i) / 40.0;
+    double r = 0.25 + 0.01 * (i % 10);
+    double x = r * std::cos(angle);
+    double y = r * std::sin(angle);
+    oss << "        <geom name=\"bg_" << i << "\" type=\"box\" "
+        << "pos=\"" << x << " " << y << " 0.05\" size=\"0.02 0.02 0.02\" "
+        << "contype=\"1\" conaffinity=\"1\"/>\n";
+  }
+  // One static obstacle directly above the flex along the +Z sweep path.
+  oss << R"(
+        <geom name="overhead" type="box" pos="0 0 0.50" size="0.05 0.05 0.02"
+              contype="1" conaffinity="1"/>
+      </worldbody>
+    </mujoco>
+  )";
+
+  MjModelPtr m(Load(oss.str().c_str()));
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d(mj_makeData(m.get()));
+  mj_forward(m.get(), d.get());
+
+  // Build static geom feature tables matching mj_ipc.
+  std::vector<mjtNum> gv, ge;
+  std::vector<int> gvgeom, gegeom;
+  int overhead_id = mj_name2id(m.get(), mjOBJ_GEOM, "overhead");
+  ASSERT_GE(overhead_id, 0);
+  for (int gi = 0; gi < m->ngeom; gi++) {
+    mjtNum vbuf[3 * 8], ebuf[6 * 12];
+    int nv = mjc_GeomVerts(m.get(), gi, d->geom_xpos + 3 * gi,
+                           d->geom_xmat + 9 * gi, vbuf);
+    int ne = mjc_GeomEdges(m.get(), gi, d->geom_xpos + 3 * gi,
+                           d->geom_xmat + 9 * gi, ebuf);
+    for (int i = 0; i < nv; i++) {
+      gv.insert(gv.end(), vbuf + 3 * i, vbuf + 3 * i + 3);
+      gvgeom.push_back(gi);
+    }
+    for (int i = 0; i < ne; i++) {
+      ge.insert(ge.end(), ebuf + 6 * i, ebuf + 6 * i + 6);
+      gegeom.push_back(gi);
+    }
+  }
+
+  // Sweep the flex +1.0 m strictly along +Z (exceeding the 0.25..0.60 m lateral
+  // distance to all 40 side boxes, and crossing the overhead box at z = 0.50).
+  int nfv = m->nflexvert;
+  std::vector<mjtNum> xold(d->flexvert_xpos, d->flexvert_xpos + 3 * nfv);
+  std::vector<mjtNum> xtil = xold;
+  for (int v = 0; v < nfv; v++) {
+    xtil[3 * v + 2] += 1.0;
+  }
+  std::vector<mjtNum> radii(nfv, m->flex_radius[0]);
+  std::vector<int> fidx(nfv), pt2flex(nfv, 0);
+  for (int v = 0; v < nfv; v++) fidx[v] = v;
+  int flist[1] = {0}, fxadr[1] = {0};
+
+  mjcFlexPair* cand = nullptr;
+  int nc = mjc_candidates(
+      m.get(), d.get(), xold.data(), gv.data(), ge.data(), gvgeom.data(),
+      gegeom.data(), static_cast<int>(gvgeom.size()),
+      static_cast<int>(gegeom.size()), radii.data(), 0.009, 0.003, xold.data(),
+      xtil.data(), 0.003, nfv, nfv, fidx.data(), nullptr, flist, fxadr, 1,
+      pt2flex.data(), &cand);
+  EXPECT_GT(nc, 0) << "overhead obstacle along sweep path must be detected";
+  for (int c = 0; c < nc; c++) {
+    EXPECT_EQ(cand[c].g, overhead_id)
+        << "perpendicular background geom should be culled by swept AABB";
+  }
+
+  // Full step with a strong +Z velocity spike completes cleanly without OOM or
+  // passing through the overhead box.
+  for (int i = 2; i < m->nv; i += 3) d->qvel[i] = 250.0;  // 0.5 m/step in +Z
+  mj_step(m.get(), d.get());
+  EXPECT_EQ(d->pstack, 0);
+  EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+  EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+  mj_kinematics(m.get(), d.get());
+  mj_flex(m.get(), d.get());
+  for (int v = 0; v < nfv; v++) {
+    EXPECT_LT(d->flexvert_xpos[3 * v + 2], 0.48)
+        << "flex penetrated overhead box during fast sweep";
+  }
+}
+
+// Even when many static geoms sit directly along the sweep path inside a tight
+// arena, sizing the inner-solve row arrays by the working set keeps memory low
+// and capping gracefully with mjWARN_CONTACTFULL avoids a fatal mj_stackAlloc
+// overflow.
+TEST_F(IpcTest, StackBudgetCapsGracefullyWithoutFatalError) {
+  auto make_xml = [](const char* memory_str) {
+    std::ostringstream oss;
+    oss << "<mujoco>\n"
+        << "  <size memory=\"" << memory_str << "\"/>\n"
+        << R"(
+      <option integrator="discrete" gravity="0 0 0"/>
+      <worldbody>
+        <flexcomp name="tab" type="box" dim="2" dof="quadratic"
+                  count="7 5 2" cellcount="3 1 1" spacing="0.01 0.01 0.004"
+                  pos="0 0 0.05" radius="0.001" mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0.005"/>
+          <contact ipc="true" selfcollide="none" contype="1" conaffinity="1"/>
+        </flexcomp>
+    )";
+    // Stack 30 static boxes directly along the +Z sweep path.
+    for (int i = 0; i < 30; i++) {
+      double z = 0.08 + 0.025 * i;
+      oss << "        <geom name=\"obs_" << i << "\" type=\"box\" "
+          << "pos=\"0 0 " << z << "\" size=\"0.05 0.05 0.005\" "
+          << "contype=\"1\" conaffinity=\"1\"/>\n";
+    }
+    oss << "      </worldbody>\n</mujoco>\n";
+    return oss.str();
+  };
+
+  // With working-set-sized row arrays, a 16M arena handles the 30-box sweep
+  // cleanly with zero contact-full warnings.
+  {
+    std::string xml = make_xml("16M");
+    MjModelPtr m(Load(xml.c_str()));
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d(mj_makeData(m.get()));
+    mj_forward(m.get(), d.get());
+    for (int i = 2; i < m->nv; i += 3) d->qvel[i] = 400.0;  // 0.8 m/step in +Z
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0);
+    EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+  }
+
+  // In an intentionally tight 512K arena, IPC caps gracefully via
+  // mjWARN_CONTACTFULL instead of triggering a fatal mj_stackAlloc overflow.
+  {
+    std::string xml = make_xml("512K");
+    MjModelPtr m(Load(xml.c_str()));
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d(mj_makeData(m.get()));
+    mj_forward(m.get(), d.get());
+    mock_warning_handler.ExpectWarnings("Too many contacts");
+    EXPECT_CALL(mock_warning_handler,
+                Warn(::testing::HasSubstr("IPC: CCD stalled")))
+        .Times(::testing::AnyNumber())
+        .WillRepeatedly(::testing::Return());
+    EXPECT_CALL(mock_warning_handler,
+                Warn(::testing::HasSubstr("Insufficient arena memory")))
+        .Times(::testing::AnyNumber())
+        .WillRepeatedly(::testing::Return());
+    for (int i = 2; i < m->nv; i += 3) d->qvel[i] = 400.0;  // 0.8 m/step in +Z
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0);
+    EXPECT_GT(d->warning[mjWARN_CONTACTFULL].number, 0);
+  }
+}
+
+// An already-unstable free-flight predictor (huge qacc_smooth or wtil) aborts
+// inside mj_ipc before broadphase, skipping mj_commit and leaving a bad qacc
+// for post-IPC mj_checkAcc instead of sweeping huge displacements into OOM.
+TEST_F(IpcTest, UnstablePredictorAbortsBeforeBroadphase) {
+  std::ostringstream oss;
+  oss << R"(
+    <mujoco>
+      <size memory="512K"/>
+      <option timestep="0.01" gravity="0 0 0" integrator="discrete">
+        <flag autoreset="disable"/>
+      </option>
+      <worldbody>
+        <flexcomp name="tab" type="box" dim="2" dof="quadratic"
+                  count="5 3 2" cellcount="2 1 1" spacing="0.02 0.02 0.005"
+                  pos="0 0 0.05" radius="0.001" mass="0.02">
+          <elasticity young="1e5" poisson="0.2" damping="0"/>
+          <contact ipc="true" selfcollide="none" contype="1" conaffinity="1"/>
+        </flexcomp>
+  )";
+  for (int i = 0; i < 30; i++) {
+    double z = 0.08 + 0.025 * i;
+    oss << "        <geom name=\"obs_" << i << "\" type=\"box\" "
+        << "pos=\"0 0 " << z << "\" size=\"0.05 0.05 0.005\" "
+        << "contype=\"1\" conaffinity=\"1\"/>\n";
+  }
+  oss << "      </worldbody>\n</mujoco>\n";
+
+  std::string xml = oss.str();
+  MjModelPtr m(Load(xml.c_str()));
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d(mj_makeData(m.get()));
+
+  // Case 1: uniform +Z velocity and gravity keep both qvel and qacc_smooth
+  // strictly below mjMAXVAL (passing pre-IPC checkVel and checkAcc) while
+  // wtil = qvel + dt * qacc_smooth > mjMAXVAL triggers mj_ipc's early abort.
+  {
+    mj_resetData(m.get(), d.get());
+    const mjtNum t0 = static_cast<mjtNum>(0.25);
+    d->time = t0;
+    m->opt.gravity[2] = static_cast<mjtNum>(7.0e9);
+    for (int i = 2; i < m->nv; i += 3) {
+      d->qvel[i] = static_cast<mjtNum>(9.95e9);
+    }
+    mj_forward(m.get(), d.get());
+    ASSERT_FALSE(mju_isBad(d->qvel[2]));
+    ASSERT_FALSE(mju_isBad(d->qacc_smooth[2]));
+    ASSERT_TRUE(mju_isBad(d->qvel[2] + m->opt.timestep * d->qacc_smooth[2]));
+
+    MockWarningHandler warning_handler;
+    warning_handler.ExpectWarnings("Nan, Inf or huge value in QACC");
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0);
+    EXPECT_EQ(d->time, t0);
+    EXPECT_EQ(d->warning[mjWARN_BADQVEL].number, 0);
+    EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1);
+    EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+    EXPECT_TRUE(mju_isBad(d->qacc[d->warning[mjWARN_BADQACC].lastinfo]));
+    m->opt.gravity[2] = 0;
+  }
+
+  // Case 2: qacc_smooth > mjMAXVAL with autoreset disabled reaches mj_ipc and
+  // still aborts before broadphase without sweeping the 30 obstacles.
+  {
+    mj_resetData(m.get(), d.get());
+    const mjtNum t0 = static_cast<mjtNum>(0.5);
+    d->time = t0;
+    d->qfrc_applied[2] = static_cast<mjtNum>(1e15);
+    MockWarningHandler warning_handler;
+    warning_handler.ExpectWarnings("Nan, Inf or huge value in QACC");
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0);
+    EXPECT_EQ(d->time, t0);
+    EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 1);
+    EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

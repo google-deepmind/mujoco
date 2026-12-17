@@ -836,6 +836,13 @@ static void sinkPush(candSink* s, const mjcFlexPair* con) {
     blk->pairs[blk->n++] = *con;
     return;
   }
+  // in serial mode, cap arena candidate growth to half the remaining arena/stack space (mirroring
+  // the threaded block pool) so subsequent BVH scratch and caller allocations cannot OOM
+  if (mju_numThread(s->d) < 2 &&
+      (size_t)(*s->nc + 1) * sizeof(mjcFlexPair) > mj_stackBytesAvailable(s->d)) {
+    s->full = 1;
+    return;
+  }
   mjcFlexPair* p =
       (mjcFlexPair*)mj_arenaAllocByte(s->d, sizeof(mjcFlexPair), _Alignof(mjcFlexPair));
   if (!p) {
@@ -1010,6 +1017,101 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
                     const mjtNum* dfrom, const mjtNum* dto, mjtNum ghat, candSink* sink) {
   if (sink->full) return;
   mjtNum bo = bandOffset(&con, radii);
+  mjtNum pb = mjc_pairBand(&con, radii, ghat);
+  int vv[4], nvv = mjc_pairVerts(vv, &con);
+
+  // directional swept-AABB pre-cull against static geoms: every point on the flex primitive along
+  // x + t*(dto - dfrom) (t in [0, 1]) stays inside its swept AABB, so static geoms/features
+  // outside that directional box + active band cannot collide during the step
+#ifdef mjUSESINGLE
+  const mjtNum swept_rel = (mjtNum)1e-4, swept_abs = (mjtNum)1e-5;
+#else
+  const mjtNum swept_rel = (mjtNum)1e-9, swept_abs = (mjtNum)1e-12;
+#endif
+  if (con.type == mjcGEOM_CORNER_TRI || con.type == mjcGEOM_CORNER_EDGE ||
+      con.type == mjcGEOM_EDGE_EDGE) {
+    mjtNum flo[3] = {0, 0, 0}, fhi[3] = {0, 0, 0};
+    int finite = 1;
+    for (int q=0; q < nvv; q++) {
+      int vi = vv[q];
+      for (int c=0; c < 3; c++) {
+        mjtNum x0 = x[3*vi+c];
+        mjtNum x1 = x0 + (dto[3*vi+c] - dfrom[3*vi+c]);
+        if (!isfinite(x0) || !isfinite(x1)) {
+          finite = 0;
+        } else {
+          mjtNum lo = x0 < x1 ? x0 : x1;
+          mjtNum hi = x0 > x1 ? x0 : x1;
+          if (q == 0 || lo < flo[c]) flo[c] = lo;
+          if (q == 0 || hi > fhi[c]) fhi[c] = hi;
+        }
+      }
+    }
+    if (finite) {
+      mjtNum scale = 0;
+      mjtNum d2 = 0;
+      if (con.type == mjcGEOM_EDGE_EDGE) {
+        const mjtNum* p0 = &ge[6 * con.idx[0]];
+        const mjtNum* p1 = p0 + 3;
+        for (int c=0; c < 3; c++) {
+          mjtNum glo = p0[c] < p1[c] ? p0[c] : p1[c];
+          mjtNum ghi = p0[c] > p1[c] ? p0[c] : p1[c];
+          scale += mju_abs(flo[c]) + mju_abs(fhi[c]) + mju_abs(glo) + mju_abs(ghi);
+          mjtNum gap = flo[c] - ghi > glo - fhi[c] ? flo[c] - ghi : glo - fhi[c];
+          if (gap > 0) d2 += gap * gap;
+        }
+      } else {
+        const mjtNum* gp = &gv[3 * con.idx[0]];
+        for (int c=0; c < 3; c++) {
+          scale += mju_abs(flo[c]) + mju_abs(fhi[c]) + mju_abs(gp[c]);
+          mjtNum gap = flo[c] - gp[c] > gp[c] - fhi[c] ? flo[c] - gp[c] : gp[c] - fhi[c];
+          if (gap > 0) d2 += gap * gap;
+        }
+      }
+      mjtNum base = bo + pb + featRadius(m, con.g);
+      mjtNum lim = base + swept_rel * (mju_abs(base) + scale) + swept_abs;
+      if (d2 > lim * lim) return;
+    }
+  } else if (con.type == mjcFLEX_VERT_GEOM) {
+    int gtype = m->geom_type[con.g];
+    if (gtype != mjGEOM_PLANE && gtype != mjGEOM_SDF) {
+      int vi = con.idx[0];
+      mjtNum x0[3], x1[3];
+      int finite = 1;
+      for (int c=0; c < 3; c++) {
+        x0[c] = x[3*vi+c];
+        x1[c] = x0[c] + (dto[3*vi+c] - dfrom[3*vi+c]);
+        if (!isfinite(x0[c]) || !isfinite(x1[c])) finite = 0;
+      }
+      if (finite) {
+        const mjtNum* gp = d->geom_xpos + 3 * con.g;
+        const mjtNum* gR = d->geom_xmat + 9 * con.g;
+        const mjtNum* la = m->geom_aabb + 6 * con.g;
+        mjtNum r0[3] = {x0[0] - gp[0], x0[1] - gp[1], x0[2] - gp[2]};
+        mjtNum r1[3] = {x1[0] - gp[0], x1[1] - gp[1], x1[2] - gp[2]};
+        mjtNum l0[3], l1[3];
+        mju_mulMatTVec3(l0, gR, r0);
+        mju_mulMatTVec3(l1, gR, r1);
+        mjtNum scale = 0;
+        for (int c=0; c < 3; c++) {
+          scale += mju_abs(x0[c]) + mju_abs(x1[c]) + mju_abs(gp[c]) +
+                   mju_abs(la[c]) + mju_abs(la[3+c]);
+        }
+        mjtNum base = bo + pb;
+        mjtNum lim = base + swept_rel * (mju_abs(base) + scale) + swept_abs;
+        mjtNum d2 = 0;
+        for (int c=0; c < 3; c++) {
+          mjtNum vlo = l0[c] < l1[c] ? l0[c] : l1[c];
+          mjtNum vhi = l0[c] > l1[c] ? l0[c] : l1[c];
+          mjtNum glo = la[c] - la[3+c], ghi = la[c] + la[3+c];
+          mjtNum gap = vlo - ghi > glo - vhi ? vlo - ghi : glo - vhi;
+          if (gap > 0) d2 += gap * gap;
+        }
+        if (d2 > lim * lim) return;
+      }
+    }
+  }
+
   mjtNum n[3], cw[4];
   int idv[4], nidx;
   mjtNum g = mjc_pairGap(&con, m, d, x, gv, ge, radii, n, idv, cw, &nidx, thresh);
@@ -1020,7 +1122,6 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
 
   // closing-bound prune against static geom: gap shrinks by at most the largest displacement of
   // any flex vertex in the pair (the geom feature is static)
-  int vv[4], nvv = mjc_pairVerts(vv, &con);
   mjtNum bound2 = 0;
   for (int q=0; q < nvv; q++) {
     int vi = vv[q];
@@ -1034,7 +1135,6 @@ static void addCand(mjcFlexPair con, const mjModel* m, const mjData* d, const mj
   if (con.type == mjcFLEX_VERT_GEOM && m->geom_type[con.g] == mjGEOM_SDF) {
     bound *= (mjtNum)2.0;  // match mjc_advance's octree SDF Lipschitz bound
   }
-  mjtNum pb = mjc_pairBand(&con, radii, ghat);
   if (g < bo + pb + bound) {
     sinkPush(sink, &con);
   }
@@ -2199,15 +2299,12 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
   candSink arena = {d, cand, &nc, 0, NULL, -1, -1};
   int nthread = mju_numThread(d);
 
-  // free point (flex vert) vs STATIC geom; serially before the scratch below is allocated, as the
-  // arena it fills ends at the stack
-  if (nthread < 2 && cx.npg > 0) {
-    candUnit u = {candGEOMVERT, 0, 0, 0, m->ngeom};
-    candRun(&cx, &u, NULL, &arena);
-  }
-
-  // BVH-based candidates: geom features and flex-vs-flex VT/EE
+  // serial broad phase: allocate BVH scratch and work units before pushing candidates so
+  // candGEOMVERT cannot exhaust the stack ahead of the BVH pass
   if (nthread < 2) {
+    candScratch w = {NULL, NULL, NULL, 0};
+    int nu = 0;
+    candUnit* units = NULL;
     if (any_bvh) {
       int* stk = mjSTACKALLOC(d, topo->maxbvh, int);
       int* outel = mjSTACKALLOC(d, topo->maxel, int);
@@ -2215,13 +2312,21 @@ int mjc_candidatesTopo(const mjModel* m, mjData* d, const mjtNum* x, const mjtNu
       if (stampG) {
         for (int e=0; e < topo->maxen; e++) stampG[e] = -1;
       }
-      candScratch w = {stk, outel, stampG, 0};
-      int nu = candUnits(&cx, NULL, 1, INT_MAX);
+      w.stk = stk;
+      w.outel = outel;
+      w.stampG = stampG;
+      nu = candUnits(&cx, NULL, 1, INT_MAX);
       if (nu > 0) {
-        candUnit* units = mjSTACKALLOC(d, nu, candUnit);
+        units = mjSTACKALLOC(d, nu, candUnit);
         candUnits(&cx, units, 1, INT_MAX);
-        for (int i=0; i < nu && !arena.full; i++) candRun(&cx, units + i, &w, &arena);
       }
+    }
+    if (cx.npg > 0) {
+      candUnit u = {candGEOMVERT, 0, 0, 0, m->ngeom};
+      candRun(&cx, &u, NULL, &arena);
+    }
+    if (any_bvh && !arena.full) {
+      for (int i=0; i < nu && !arena.full; i++) candRun(&cx, units + i, &w, &arena);
     }
   } else {
     int gchunk = m->ngeom / (4*nthread) > 1 ? (m->ngeom + 4*nthread - 1) / (4*nthread) : 1;

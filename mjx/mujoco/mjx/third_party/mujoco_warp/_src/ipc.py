@@ -43,6 +43,7 @@ from mujoco.mjx.third_party.mujoco_warp._src.types import DisableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import EnableBit
 from mujoco.mjx.third_party.mujoco_warp._src.types import IntegratorType
 from mujoco.mjx.third_party.mujoco_warp._src.types import JointType
+from mujoco.mjx.third_party.mujoco_warp._src.types import MJ_MAXVAL
 from mujoco.mjx.third_party.mujoco_warp._src.types import Model
 from mujoco.mjx.third_party.mujoco_warp._src.types import OverflowType
 from mujoco.mjx.third_party.mujoco_warp._src.types import SolverContext
@@ -2423,6 +2424,41 @@ def _ipc_init_step_kernel(
 
 
 @wp.kernel
+def _ipc_check_init_bad_kernel(
+  # Model:
+  nv: int,
+  # Data in:
+  qacc_smooth_in: wp.array2d[float],
+  # In:
+  nfv: int,
+  own: wp.array[bool],
+  fidx: wp.array[int],
+  pin_has_chain: wp.array[bool],
+  wtil: wp.array2d[float],
+  xtil: wp.array2d[wp.vec3],
+  # Data out:
+  overflow_out: wp.array[int],
+  # Out:
+  world_done_out: wp.array[int],
+):
+  """Aborts worlds with bad or non-finite free-flight predictors before broadphase."""
+  worldid, tid = wp.tid()
+  bad = False
+  if tid < nv and own[tid]:
+    qa = qacc_smooth_in[worldid, tid]
+    wt = wtil[worldid, tid]
+    if not wp.isfinite(qa) or wp.abs(qa) > MJ_MAXVAL or not wp.isfinite(wt) or wp.abs(wt) > MJ_MAXVAL:
+      bad = True
+  if tid < nfv and (fidx[tid] >= 0 or pin_has_chain[tid]):
+    xt = xtil[worldid, tid]
+    if not (wp.isfinite(xt[0]) and wp.isfinite(xt[1]) and wp.isfinite(xt[2])):
+      bad = True
+  if bad:
+    world_done_out[worldid] = 2
+    wp.atomic_or(overflow_out, worldid, int(OverflowType.BADQACC))  # kernel_analyzer: ignore[atomic]
+
+
+@wp.kernel
 def _ipc_free_flight_init_wx_kernel(
   # Model:
   nv: int,
@@ -2431,14 +2467,21 @@ def _ipc_free_flight_init_wx_kernel(
   isflexdof: wp.array[bool],
   fidx: wp.array[int],
   init_ncand: wp.array[int],
+  world_done: wp.array[int],
   wtil: wp.array2d[float],
   xtil: wp.array2d[wp.vec3],
+  # Data out:
+  flexvert_lambda_out: wp.array2d[float],
   # Out:
   w_out: wp.array2d[float],
   x_out: wp.array2d[wp.vec3],
 ):
   worldid, tid = wp.tid()
-  if init_ncand[worldid] != 0:
+  if world_done[worldid] == 2:
+    if tid < nfv:
+      flexvert_lambda_out[worldid, tid] = 0.0
+    return
+  if world_done[worldid] != 0 or init_ncand[worldid] != 0:
     return
   if tid < nv and isflexdof[tid]:
     w_out[worldid, tid] = wtil[worldid, tid]
@@ -3975,6 +4018,7 @@ def _ipc_prepare_commit_kernel(warn_overflow: int):
     total_solver_niter: wp.array[int],
     beta: wp.array[float],
     stall: wp.array[int],
+    world_done: wp.array[int],
     # Data out:
     solver_niter_out: wp.array[int],
     qacc_out: wp.array2d[float],
@@ -3984,6 +4028,20 @@ def _ipc_prepare_commit_kernel(warn_overflow: int):
     qvel_new_out: wp.array2d[float],
   ):
     worldid, dofid = wp.tid()
+    if world_done[worldid] == 2:
+      if dofid == 0:
+        solver_niter_out[worldid] = 0
+      qa = qacc_smooth_in[worldid, dofid]
+      if own[dofid]:
+        wt = qvel_new_out[worldid, dofid]
+        qa_bad = not wp.isfinite(qa) or wp.abs(qa) > MJ_MAXVAL
+        wt_bad = not wp.isfinite(wt) or wp.abs(wt) > MJ_MAXVAL
+        qacc_out[worldid, dofid] = qa if qa_bad else (wt if wt_bad else qa)
+      else:
+        qacc_out[worldid, dofid] = qa
+      wfree_out[worldid, dofid] = 0.0
+      qvel_new_out[worldid, dofid] = qvel_in[worldid, dofid]
+      return
     h = timestep[worldid % timestep.shape[0]]
     if dofid == 0:
       solver_niter_out[worldid] = total_solver_niter[worldid]
@@ -4208,6 +4266,26 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
     ],
   )
 
+  # Abort worlds with bad/non-finite free-flight predictors before broadphase
+  wp.launch(
+    _ipc_check_init_bad_kernel,
+    dim=(d.nworld, max(m.nv, m.nflexvert)),
+    inputs=[
+      m.nv,
+      d.qacc_smooth,
+      m.nflexvert,
+      ws.own,
+      ws.fidx,
+      ws.pin_has_chain,
+      ws.wtil,
+      ws.xtil,
+    ],
+    outputs=[
+      d.overflow,
+      ws.world_done,
+    ],
+  )
+
   # Save existing nefc and JTDAJ block count
   wp.copy(ws.saved_nefc, d.nefc)
   wp.copy(ws.saved_jtdaj_nblock, d.efc.jtdaj_nblock)
@@ -4221,8 +4299,8 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
   wp.launch(
     _ipc_free_flight_init_wx_kernel,
     dim=(d.nworld, max(m.nv, m.nflexvert)),
-    inputs=[m.nv, m.nflexvert, ws.isflexdof, ws.fidx, ws.init_ncand, ws.wtil, ws.xtil],
-    outputs=[ws.w, ws.x],
+    inputs=[m.nv, m.nflexvert, ws.isflexdof, ws.fidx, ws.init_ncand, ws.world_done, ws.wtil, ws.xtil],
+    outputs=[d.flexvert_lambda, ws.w, ws.x],
   )
 
   def _eval_pairs():
@@ -4603,6 +4681,7 @@ def ipc(m: Model, d: Data, ws: Optional[IpcWorkspace] = None):
       ws.total_solver_niter,
       ws.beta,
       ws.stall,
+      ws.world_done,
     ],
     outputs=[
       d.solver_niter,
