@@ -88,6 +88,11 @@ static MaterialManager::MaterialKey BuildMaterialKey(
 
 MaterialManager::MaterialType MaterialManager::GetMaterialType(
     const mjrfMaterial& material, const Mesh* mesh) {
+  const Texture* color_texture = Texture::downcast(material.color_texture);
+  const bool is_color_cube =
+      color_texture != nullptr &&
+      color_texture->GetSamplerType() == mjTEXTURE_CUBE;
+
   if (material.haze_ratio >= 0) {
     return ObjectManager::kHaze;
   } else if (material.decor) {
@@ -122,15 +127,19 @@ MaterialManager::MaterialType MaterialManager::GetMaterialType(
     } else {
       return ObjectManager::kPbr;
     }
-  } else if (material.metallic >= 0) {
-    if (material.opacity_texture || material.color[3] < 1.0f) {
-      return ObjectManager::kPbrTransparent;
-    } else if (material.reflectance > 0) {
-      return ObjectManager::kPbrReflect;
-    } else {
-      return ObjectManager::kPbr;
+  } else if (material.metallic >= 0 || material.roughness >= 0) {
+    // Scalar PBR paired with a cubemap BaseColor (no 2D PBR maps or uv0).
+    // pbr_cube_transparent.mat has no Opacity sampler or uv0, so fall through
+    // to kPbrTransparent when opacity_texture is set instead of dropping it.
+    if (is_color_cube && !material.opacity_texture) {
+      if (material.color[3] < 1.0f) {
+        return ObjectManager::kPbrCubeTransparent;
+      } else if (material.reflectance > 0) {
+        return ObjectManager::kPbrCubeReflect;
+      } else {
+        return ObjectManager::kPbrCube;
+      }
     }
-  } else if (material.roughness >= 0) {
     if (material.opacity_texture || material.color[3] < 1.0f) {
       return ObjectManager::kPbrTransparent;
     } else if (material.reflectance > 0) {
@@ -144,7 +153,6 @@ MaterialManager::MaterialType MaterialManager::GetMaterialType(
   // `data_id` is the id of the mesh in model (i.e. the geom has mesh
   // geometry) and `mesh_texcoordadr` stores the address of the mesh uvs if
   // it has them.
-  const Texture* color_texture = Texture::downcast(material.color_texture);
   const bool has_texcoords =
       mesh ? mesh->HasVertexAttribute(mjVERTEX_ATTRIBUTE_USAGE_UV) : false;
 
@@ -156,7 +164,7 @@ MaterialManager::MaterialType MaterialManager::GetMaterialType(
     } else {
       return ObjectManager::kPhongColor;
     }
-  } else if (color_texture->GetSamplerType() == mjTEXTURE_CUBE) {
+  } else if (is_color_cube) {
     if (material.color[3] < 1.0f) {
       return ObjectManager::kPhongCubeFade;
     } else if (material.reflectance > 0) {

@@ -23,6 +23,12 @@ Compiler
   colorization and marks, with optional :ref:`nrow<asset-hfield-nrow>` and :ref:`ncol<asset-hfield-ncol>` overrides
   (both at least 2) to evaluate the scalar field directly at a different resolution from the visual texture.
 
+Rendering
+^^^^^^^^^
+- Added ``pbr_cube``, ``pbr_cube_transparent``, and ``pbr_cube_reflect`` Filament materials so scalar PBR
+  (:ref:`metallic<asset-material-metallic>`, :ref:`roughness<asset-material-roughness>`) works with ``type="cube"``
+  base-color textures instead of silently dropping the cubemap texture.
+
 Python bindings
 ^^^^^^^^^^^^^^^
 
