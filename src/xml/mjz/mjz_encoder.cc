@@ -241,12 +241,14 @@ bool CollectAssets(const mjSpec*                                spec,
     // full path of the asset relative to its spec, or absolute/URI if the raw path is not
     // relative.
     fs::path full_spec_path = raw_path;
-    if (!mjuu_isabspath(file_str)) { full_spec_path = prefix_dir / raw_path; }
+    if (!mujoco::user::FilePath(file_str).IsAbs()) { full_spec_path = prefix_dir / raw_path; }
 
     // full path of the asset regardless of spec, URI and absolute paths remain unchanged but
     // relative paths are prefixed with modelfiledir
     fs::path full_path = full_spec_path;
-    if (!mjuu_isabspath(full_spec_path.string())) { full_path = owning_spec_dir / full_spec_path; }
+    if (!mujoco::user::FilePath(full_spec_path.string()).IsAbs()) {
+      full_path = owning_spec_dir / full_spec_path;
+    }
 
     const fs::path localized = LocalizePath(raw_path);
 
