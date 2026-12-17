@@ -4528,6 +4528,34 @@ TEST_F(MjCollisionTest, HFieldSubgridAndPrismHelpers) {
   EXPECT_EQ(rmax, 1);
   EXPECT_EQ(cmin, 0);
   EXPECT_EQ(cmax, 1);
+
+  // Overlapping sphere at an asymmetric pose crossing cell lines with non-zero
+  // margin matches an axis-aligned box of the same half-size, pose, and margin.
+  const mjtNum pos[3] = {mjtNum(-0.42), mjtNum(0.37), mjtNum(0.08)};
+  const mjtNum margin = mjtNum(0.09);
+  int q_sph = m->jnt_qposadr[m->body_jntadr[m->geom_bodyid[g_far]]];
+  int q_box = m->jnt_qposadr[m->body_jntadr[m->geom_bodyid[g_mid]]];
+  mju_copy3(d->qpos + q_sph, pos);
+  mju_copy3(d->qpos + q_box, pos);
+  mj_kinematics(m.get(), d.get());
+  int rmin_b = 0, rmax_b = 0, cmin_b = 0, cmax_b = 0;
+  mjtNum zmin_b = 0;
+  EXPECT_EQ(mjc_hfieldSubgridGeom(m.get(), d.get(), g_hf, g_far, margin, &rmin,
+                                  &rmax, &cmin, &cmax, &zmin),
+            1);
+  EXPECT_EQ(mjc_hfieldSubgridGeom(m.get(), d.get(), g_hf, g_mid, margin,
+                                  &rmin_b, &rmax_b, &cmin_b, &cmax_b, &zmin_b),
+            1);
+  EXPECT_EQ(rmin, rmin_b);
+  EXPECT_EQ(rmax, rmax_b);
+  EXPECT_EQ(cmin, cmin_b);
+  EXPECT_EQ(cmax, cmax_b);
+  EXPECT_EQ(rmin, 2);
+  EXPECT_EQ(rmax, 4);
+  EXPECT_EQ(cmin, 0);
+  EXPECT_EQ(cmax, 2);
+  EXPECT_EQ(zmin, zmin_b);
+  EXPECT_EQ(zmin, (pos[2] - m->geom_size[3 * g_far]) - margin);
 }
 
 TEST_F(MjCollisionTest, HFieldThreadedParity) {
