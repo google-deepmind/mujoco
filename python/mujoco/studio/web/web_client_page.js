@@ -631,10 +631,53 @@
     };
   }
 
-  // Fetches required Filament materials and fonts over HTTP with bounded
-  // parallelism and retries, registering each with the WASM client.
+  // Maps each of `names` to the path of a regular file with that base name in
+  // the Emscripten in-memory filesystem, for the files the file packager
+  // preloaded. Names without a preloaded copy are left out, as is everything
+  // when the build has no filesystem.
+  function findPreloadedFiles(
+    names,
+    fs = typeof FS !== "undefined" ? FS : undefined,
+  ) {
+    const found = new Map();
+    if (!fs || !fs.readdir || !fs.stat) return found;
+    const wanted = new Set(names);
+    const skipDirs = new Set(["/dev", "/proc", "/tmp", "/home"]);
+    function walk(dir, depth) {
+      if (depth > 16 || found.size === wanted.size) return;
+      let entries;
+      try {
+        entries = fs.readdir(dir);
+      } catch (e) {
+        return;
+      }
+      for (const name of entries) {
+        if (name === "." || name === "..") continue;
+        const path = (dir === "/" ? "" : dir) + "/" + name;
+        if (skipDirs.has(path)) continue;
+        let stat;
+        try {
+          stat = fs.stat(path);
+        } catch (e) {
+          continue;
+        }
+        if (fs.isDir(stat.mode)) {
+          walk(path, depth + 1);
+        } else if (fs.isFile(stat.mode) && wanted.has(name) && !found.has(name)) {
+          found.set(name, path);
+        }
+      }
+    }
+    walk("/", 0);
+    return found;
+  }
+
+  // Registers preloaded copies from the in-memory filesystem directly rather
+  // than downloading every file again, and fetches only missing or unreadable
+  // assets over HTTP with bounded parallelism and retries.
   async function loadRequiredAssets({
     assetNames = FILAMENT_ASSETS,
+    fs = typeof FS !== "undefined" ? FS : undefined,
     fetch: fetchFn = (...args) => fetch(...args),
     sleep = defaultSleep,
     registerAsset,
@@ -643,6 +686,7 @@
     retryDelayMs = 500,
     log = console,
   }) {
+    const preloaded = findPreloadedFiles(assetNames, fs);
     const failedAssets = [];
     let nextIndex = 0;
 
@@ -650,6 +694,15 @@
       while (nextIndex < assetNames.length) {
         const filename = assetNames[nextIndex++];
         let loaded = false;
+        const preloadedPath = preloaded.get(filename);
+        if (preloadedPath) {
+          try {
+            registerAsset(filename, fs.readFile(preloadedPath));
+            continue;
+          } catch (error) {
+            log.warn(`Preloaded ${filename} unreadable, fetching:`, error);
+          }
+        }
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
           try {
             if (attempt > 0) {
@@ -1043,6 +1096,7 @@
     buildModelUrl,
     computeModelChunks,
     createModelLoader,
+    findPreloadedFiles,
     loadRequiredAssets,
     locateWasmFile,
     createCanvasFitter,

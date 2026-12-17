@@ -219,6 +219,72 @@ class FakeWasmModule {
   }
 }
 
+// High-fidelity in-memory fake of Emscripten's MEMFS (`FS`).
+class FakeMemFs {
+  constructor(files = {}, { unreadableFiles = [], unreadableDirs = [] } = {}) {
+    this._root = { type: "dir", children: new Map() };
+    this._unreadableFiles = new Set(unreadableFiles);
+    this._unreadableDirs = new Set(unreadableDirs);
+    for (const [fullPath, data] of Object.entries(files)) {
+      const parts = fullPath.split("/").filter(Boolean);
+      let node = this._root;
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (!node.children.has(parts[i])) {
+          node.children.set(parts[i], { type: "dir", children: new Map() });
+        }
+        node = node.children.get(parts[i]);
+      }
+      node.children.set(parts[parts.length - 1], {
+        type: "file",
+        data: data instanceof Uint8Array ? data : new Uint8Array(data),
+      });
+    }
+  }
+
+  _resolve(p) {
+    const parts = p.split("/").filter(Boolean);
+    let node = this._root;
+    for (const part of parts) {
+      if (node.type !== "dir" || !node.children.has(part)) {
+        throw new Error(`ENOENT: ${p}`);
+      }
+      node = node.children.get(part);
+    }
+    return node;
+  }
+
+  readdir(dir) {
+    if (this._unreadableDirs.has(dir)) {
+      throw new Error(`EACCES: ${dir}`);
+    }
+    const node = this._resolve(dir);
+    if (node.type !== "dir") throw new Error(`ENOTDIR: ${dir}`);
+    return [".", "..", ...node.children.keys()];
+  }
+
+  stat(p) {
+    const node = this._resolve(p);
+    return { mode: node.type === "dir" ? 0o040755 : 0o100644 };
+  }
+
+  isDir(mode) {
+    return (mode & 0o170000) === 0o040000;
+  }
+
+  isFile(mode) {
+    return (mode & 0o170000) === 0o100000;
+  }
+
+  readFile(p) {
+    if (this._unreadableFiles.has(p)) {
+      throw new Error(`EIO: ${p}`);
+    }
+    const node = this._resolve(p);
+    if (node.type !== "file") throw new Error(`EISDIR: ${p}`);
+    return node.data;
+  }
+}
+
 function createInstantSleep() {
   const sleeps = [];
   const fn = (ms) => {
@@ -606,19 +672,107 @@ describe("createModelLoader LRU cache and background prefetch", () => {
   });
 });
 
-describe("required asset loading", () => {
-  test("loadRequiredAssets fetches assets over HTTP with retries and reports failures", async () => {
-    const okBytes = new Uint8Array([1, 2]);
+describe("preloaded MEMFS asset discovery and registration", () => {
+  test("findPreloadedFiles locates nested files, skips system dirs, and handles depth/errors", () => {
+    const deepPath =
+      "/" + Array.from({ length: 18 }, (_, i) => `d${i}`).join("/") + "/too_deep.filamat";
+    const fs = new FakeMemFs(
+      {
+        "/third_party/mujoco/assets/pbr.filamat": [1, 2, 3],
+        "/dev/pbr.filamat": [9],
+        "/proc/ibl.ktx": [9],
+        "/tmp/haze.filamat": [9],
+        "/home/decor.filamat": [9],
+        "/fonts/AtkinsonHyperlegibleMono-Regular.ttf": [4, 5],
+        "/unreadable_dir/hidden.filamat": [6],
+        [deepPath]: [7],
+      },
+      { unreadableDirs: ["/unreadable_dir"] },
+    );
+
+    const found = page.findPreloadedFiles(
+      [
+        "pbr.filamat",
+        "ibl.ktx",
+        "haze.filamat",
+        "decor.filamat",
+        "AtkinsonHyperlegibleMono-Regular.ttf",
+        "hidden.filamat",
+        "too_deep.filamat",
+        "absent.filamat",
+      ],
+      fs,
+    );
+
+    assert.equal(found.get("pbr.filamat"), "/third_party/mujoco/assets/pbr.filamat");
+    assert.equal(
+      found.get("AtkinsonHyperlegibleMono-Regular.ttf"),
+      "/fonts/AtkinsonHyperlegibleMono-Regular.ttf",
+    );
+    assert.equal(found.has("ibl.ktx"), false); // Inside /proc.
+    assert.equal(found.has("haze.filamat"), false); // Inside /tmp.
+    assert.equal(found.has("decor.filamat"), false); // Inside /home.
+    assert.equal(found.has("hidden.filamat"), false); // Unreadable dir.
+    assert.equal(found.has("too_deep.filamat"), false); // Beyond depth 16.
+    assert.equal(found.has("absent.filamat"), false);
+    assert.equal(page.findPreloadedFiles(["pbr.filamat"], undefined).size, 0);
+  });
+
+  test("loadRequiredAssets registers preloaded MEMFS assets with zero HTTP fetches", async () => {
+    const pbrBytes = new Uint8Array([10, 20, 30]);
+    const iblBytes = new Uint8Array([40, 50]);
+    const fs = new FakeMemFs({
+      "/assets/pbr.filamat": pbrBytes,
+      "/assets/ibl.ktx": iblBytes,
+    });
+    const registered = new Map();
+    let fetchCalls = 0;
+
+    const result = await page.loadRequiredAssets({
+      assetNames: ["pbr.filamat", "ibl.ktx"],
+      fs,
+      fetch: async () => {
+        fetchCalls++;
+        throw new Error("should not fetch preloaded assets");
+      },
+      sleep: () => Promise.resolve(),
+      registerAsset: (name, bytes) => registered.set(name, bytes),
+      log: SILENT_LOG,
+    });
+
+    assert.deepEqual(result.failedAssets, []);
+    assert.equal(fetchCalls, 0);
+    assert.deepEqual(registered.get("pbr.filamat"), pbrBytes);
+    assert.deepEqual(registered.get("ibl.ktx"), iblBytes);
+  });
+
+  test("loadRequiredAssets falls back to retried HTTP fetch for missing or unreadable assets", async () => {
+    const preloadedBytes = new Uint8Array([1, 2]);
+    const fallbackBytes = new Uint8Array([3, 4]);
     const retriedBytes = new Uint8Array([5, 6]);
+    const fs = new FakeMemFs(
+      {
+        "/assets/preloaded.filamat": preloadedBytes,
+        "/assets/corrupt.filamat": new Uint8Array([0]),
+      },
+      { unreadableFiles: ["/assets/corrupt.filamat"] },
+    );
+
     const registered = new Map();
     const fetchCounts = new Map();
     const result = await page.loadRequiredAssets({
-      assetNames: ["ok.filamat", "flaky.filamat", "missing.filamat"],
+      assetNames: [
+        "preloaded.filamat",
+        "corrupt.filamat",
+        "flaky.filamat",
+        "missing.filamat",
+      ],
+      fs,
       fetch: async (url) => {
         const count = (fetchCounts.get(url) || 0) + 1;
         fetchCounts.set(url, count);
-        if (url === "assets/ok.filamat") {
-          return makeResponse(200, okBytes);
+        if (url === "assets/corrupt.filamat") {
+          return makeResponse(200, fallbackBytes);
         }
         if (url === "assets/flaky.filamat") {
           return count === 1
@@ -632,9 +786,10 @@ describe("required asset loading", () => {
       log: SILENT_LOG,
     });
 
-    assert.deepEqual(registered.get("ok.filamat"), okBytes);
+    assert.deepEqual(registered.get("preloaded.filamat"), preloadedBytes);
+    assert.deepEqual(registered.get("corrupt.filamat"), fallbackBytes);
     assert.deepEqual(registered.get("flaky.filamat"), retriedBytes);
-    assert.equal(fetchCounts.get("assets/ok.filamat"), 1);
+    assert.equal(fetchCounts.get("assets/preloaded.filamat"), undefined);
     assert.equal(fetchCounts.get("assets/flaky.filamat"), 2);
     assert.equal(fetchCounts.get("assets/missing.filamat"), 3);
     assert.deepEqual(result.failedAssets, ["missing.filamat"]);
