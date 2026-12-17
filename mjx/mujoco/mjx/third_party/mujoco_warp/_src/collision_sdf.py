@@ -306,6 +306,7 @@ def user_sdf(p: wp.vec3, attr: vec_pluginattr, sdf_type: int) -> float:
   """User-defined SDF function.
 
   Access attributes via attr[i] where i is the attribute index (0 to _NPLUGINATTR-1).
+  Unset attributes are stored as 0.0 rather than plugin-specific defaults.
   """
   wp.printf("ERROR: user_sdf function must be implemented by user code\n")
   return 0.0
@@ -316,6 +317,7 @@ def user_sdf_grad(p: wp.vec3, attr: vec_pluginattr, sdf_type: int) -> wp.vec3:
   """User-defined SDF gradient function.
 
   Access attributes via attr[i] where i is the attribute index (0 to _NPLUGINATTR-1).
+  Unset attributes are stored as 0.0 rather than plugin-specific defaults.
   """
   wp.printf("ERROR: user_sdf_grad function must be implemented by user code\n")
   return wp.vec3(0.0)
