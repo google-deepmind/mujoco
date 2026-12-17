@@ -586,8 +586,8 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
     }
   }
 
-  // multi-tree metric couplings only merge distinct dynamic trees; nothing to union for <= 1 tree
-  if (m->ntree < 2) {
+  // multi-tree metric couplings only merge distinct awake dynamic trees; none activate singletons
+  if (m->ntree < 2 || (mjENABLED(mjENBL_SLEEP) && d->ntree_awake < 2)) {
     return NULL;
   }
 
@@ -681,9 +681,10 @@ static const char* unionConstraintTrees(const mjModel* m, const mjData* d, int* 
 void mj_island(const mjModel* m, mjData* d) {
   int nv = m->nv, nefc = d->nefc, ntree = m->ntree;
 
-  // no constraints (and no sleeping metric-coupled flexes) or islands disabled: quick return
-  if (mjDISABLED(mjDSBL_ISLAND) ||
-      (!nefc && !(mjENABLED(mjENBL_SLEEP) && mj_isMetric(m) && mj_effFlexAny(m)))) {
+  // no constraints (and no >= 2 awake trees for metric-coupled flexes) or islands disabled
+  int sleep_flex = mjENABLED(mjENBL_SLEEP) && d->ntree_awake > 1 &&
+                   mj_isMetric(m) && mj_effFlexAny(m);
+  if (mjDISABLED(mjDSBL_ISLAND) || (!nefc && !sleep_flex)) {
     d->nisland = d->nidof = 0;
     return;
   }

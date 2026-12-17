@@ -486,7 +486,6 @@ cc_library(
         "_GNU_SOURCE",
     ],
     deps = [
-        ":engine_core_constraint",
         ":engine_core_smooth",
         ":engine_core_util",
         ":engine_crossplatform",
