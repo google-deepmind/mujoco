@@ -684,22 +684,27 @@ def _make_cast_ray(
                 gtype = geom_type[geom_id]
                 is_triangle = gtype == GeomType.MESH or gtype == GeomType.SDF or gtype == GeomType.HFIELD
                 if is_triangle:
-                  face_idx = int(query.primitive_index)
                   dataid = geom_dataid[worldid % geom_dataid.shape[0], geom_id]
-                  mesh = wp.uint64(0)
-                  mat = math.quat_to_mat(geom_xquat_in[worldid, geom_id])
-                  if wp.static(int(GeomType.HFIELD) in geom_ray_types):
-                    if gtype == GeomType.HFIELD:
-                      mesh = hfield_bvh_id[dataid]
-                  if wp.static(int(GeomType.MESH) in geom_ray_types or int(GeomType.SDF) in geom_ray_types):
-                    if gtype != GeomType.HFIELD:
-                      mesh = mesh_bvh_id[dataid]
-                      geom_mesh_id = dataid
-                      if wp.static(has_reframed_meshes):
-                        mat = mat @ mesh_bvh_rot[dataid]
-                  normal = wp.normalize(mat @ wp.mesh_eval_face_normal(mesh, face_idx))
-                  bary_u = 1.0 - query.u - query.v
-                  bary_v = query.u
+                  if dataid >= 0:
+                    face_idx = int(query.primitive_index)
+                    mesh = wp.uint64(0)
+                    mat = math.quat_to_mat(geom_xquat_in[worldid, geom_id])
+                    if wp.static(int(GeomType.HFIELD) in geom_ray_types):
+                      if gtype == GeomType.HFIELD:
+                        mesh = hfield_bvh_id[dataid]
+                    if wp.static(int(GeomType.MESH) in geom_ray_types or int(GeomType.SDF) in geom_ray_types):
+                      if gtype != GeomType.HFIELD:
+                        mesh = mesh_bvh_id[dataid]
+                        geom_mesh_id = dataid
+                        if wp.static(has_reframed_meshes):
+                          mat = mat @ mesh_bvh_rot[dataid]
+                    normal = wp.normalize(mat @ wp.mesh_eval_face_normal(mesh, face_idx))
+                    bary_u = 1.0 - query.u - query.v
+                    bary_v = query.u
+                  else:
+                    # Drop stale dataid < 0 hits; refit_bvh clears non-plane occlusion and shadows.
+                    geom_id = -1
+                    dist = max_dist
             if not is_triangle:
               normal = wp.vec3(query.u, query.v, wp.optix_uint32_as_float(wp.optix_hit_object_get_attribute(2)))
 
@@ -766,11 +771,14 @@ def _make_cast_ray(
 
         if wp.static(any(t in geom_ray_types for t in (GeomType.HFIELD, GeomType.MESH, GeomType.SDF))):
           if gtype == GeomType.HFIELD or gtype == GeomType.MESH or gtype == GeomType.SDF:
+            dataid = geom_dataid[worldid % geom_dataid.shape[0], gi]
+            # Skip geoms without mesh/hfield data (e.g. geom_dataid == -1).
+            if dataid < 0:
+              continue
             meshes = mesh_bvh_id
             if wp.static(int(GeomType.HFIELD) in geom_ray_types):
               if gtype == GeomType.HFIELD:
                 meshes = hfield_bvh_id
-            dataid = geom_dataid[worldid % geom_dataid.shape[0], gi]
             mesh_mat = math.quat_to_mat(geom_xquat_in[worldid, gi])
             if wp.static(has_reframed_meshes):
               if gtype != GeomType.HFIELD:

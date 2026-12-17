@@ -281,15 +281,19 @@ def build_scene_bvh(mjm: mujoco.MjModel, mjd: mujoco.MjData, rc: RenderContext, 
     sbt_offset = _PRIMITIVE_SBT_OFFSET
     if gtype == GeomType.PLANE:
       traversable = wp.uint64(0)
-    elif gtype == GeomType.HFIELD:
-      traversable = hfield_traversable[geom_dataid[worldid % geom_dataid.shape[0], gi]]
-      sbt_offset = _TRIANGLE_SBT_OFFSET
-    elif gtype == GeomType.MESH or gtype == GeomType.SDF:
+    elif gtype == GeomType.HFIELD or gtype == GeomType.MESH or gtype == GeomType.SDF:
       dataid = geom_dataid[worldid % geom_dataid.shape[0], gi]
-      traversable = mesh_traversable[dataid]
-      sbt_offset = _TRIANGLE_SBT_OFFSET
-      # The triangles share the mesh BVH's points, which may be rotated to the authored frame.
-      linear = linear @ mesh_bvh_rot[dataid]
+      if dataid >= 0:
+        sbt_offset = _TRIANGLE_SBT_OFFSET
+        if gtype == GeomType.HFIELD:
+          traversable = hfield_traversable[dataid]
+        else:
+          traversable = mesh_traversable[dataid]
+          # The triangles share the mesh BVH's points, which may be rotated to the authored frame.
+          linear = linear @ mesh_bvh_rot[dataid]
+      else:
+        # Meshless SDF geoms and disabled per-world slots have no acceleration structure.
+        traversable = wp.uint64(0)
     else:
       size = geom_size[worldid % geom_size.shape[0], gi]
       if gtype == GeomType.SPHERE:
@@ -302,10 +306,10 @@ def build_scene_bvh(mjm: mujoco.MjModel, mjd: mujoco.MjData, rc: RenderContext, 
         half = size
       linear = linear @ wp.diag(half)
 
-    # Fully transparent geoms are invisible to rays, as in the BVH renderer. Planes are
-    # intersected analytically by cast_ray and have no acceleration structure.
+    # Fully transparent geoms are invisible to rays, as in the BVH renderer. Planes and geoms
+    # without a traversable (e.g. geom_dataid == -1) have no acceleration structure.
     rgba, _ = geom_color(geom_matid, geom_rgba, mat_rgba, worldid, gi)
-    mask = wp.where(rgba[3] == 0.0 or gtype == GeomType.PLANE, wp.uint32(0), wp.uint32(_GEOM_MASK))
+    mask = wp.where(rgba[3] == 0.0 or traversable == wp.uint64(0), wp.uint32(0), wp.uint32(_GEOM_MASK))
 
     instances_out[worldid, i] = wo.make_instance(
       linear,
