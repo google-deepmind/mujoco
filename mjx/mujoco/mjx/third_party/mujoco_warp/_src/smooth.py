@@ -103,7 +103,7 @@ def _joint_pose(
     qloc = wp.quat(
       qpos_in[worldid, qadr + 0], qpos_in[worldid, qadr + 1], qpos_in[worldid, qadr + 2], qpos_in[worldid, qadr + 3]
     )
-    qloc = wp.normalize(qloc)
+    qloc = math.normalize_quat(qloc)
     quat = math.mul_quat(quat, qloc)
     # correct for off-center rotation
     pos = xanchor - math.rot_vec_quat(jnt_pos_, quat)
@@ -172,7 +172,7 @@ def _kinematics_branch(enable_sleep: bool = False):
           qadr = jnt_qposadr[jntadr]
           xpos = wp.vec3(qpos[qadr], qpos[qadr + 1], qpos[qadr + 2])
           xquat = wp.quat(qpos[qadr + 3], qpos[qadr + 4], qpos[qadr + 5], qpos[qadr + 6])
-          xquat = wp.normalize(xquat)
+          xquat = math.normalize_quat(xquat)
 
           xpos_out[worldid, bodyid] = xpos
           xquat_out[worldid, bodyid] = xquat
@@ -205,7 +205,7 @@ def _kinematics_branch(enable_sleep: bool = False):
         xaxis_out[worldid, jntadr] = xaxis
         jntadr += 1
 
-      xquat = wp.normalize(xquat)
+      xquat = math.normalize_quat(xquat)
       xpos_out[worldid, bodyid] = xpos
       xquat_out[worldid, bodyid] = xquat
 
@@ -314,7 +314,7 @@ def _kinematics_lanes(group: int, nblockgroup: int, nround: int, enable_sleep: b
           )
 
     # the lanes below use the pose as that of their parent
-    quat = wp.normalize(quat)
+    quat = math.normalize_quat(quat)
 
     # pointer jumping: each round composes the pose with that of the ancestor 2**i lanes up,
     # which by then is relative to its own ancestor 2**i lanes up
@@ -332,7 +332,7 @@ def _kinematics_lanes(group: int, nblockgroup: int, nround: int, enable_sleep: b
         quat = math.mul_quat(quat_ancestor, quat)
 
     if wp.static(nround > 0):
-      quat = wp.normalize(quat)
+      quat = math.normalize_quat(quat)
       # the joint anchor and axis are relative to the parent lane
       srcid = selfid
       if parentid >= 0:
@@ -3666,7 +3666,7 @@ def _transmission(deterministic: bool = False):
         moment_colind_out[worldid, rowadr + 5] = vadr + 5
         actuator_length_out[worldid, actid] = 0.0
         if trntype == TrnType.JOINTINPARENT:
-          quat = wp.normalize(wp.quat(qpos[qadr + 3], qpos[qadr + 4], qpos[qadr + 5], qpos[qadr + 6]))
+          quat = math.normalize_quat(wp.quat(qpos[qadr + 3], qpos[qadr + 4], qpos[qadr + 5], qpos[qadr + 6]))
           quat_neg = math.quat_inv(quat)
           gearaxis = math.rot_vec_quat(wp.spatial_bottom(gear), quat_neg)
           actuator_moment_out[worldid, rowadr + 0] = gear[0]
@@ -3684,7 +3684,7 @@ def _transmission(deterministic: bool = False):
           actuator_moment_out[worldid, rowadr + 5] = gear[5]
       elif jnt_typ == JointType.BALL:
         q = wp.quat(qpos[qadr + 0], qpos[qadr + 1], qpos[qadr + 2], qpos[qadr + 3])
-        q = wp.normalize(q)
+        q = math.normalize_quat(q)
         axis_angle = math.quat_to_vel(q)
         gearaxis = wp.spatial_top(gear)  # [:3]
         if trntype == TrnType.JOINTINPARENT:
