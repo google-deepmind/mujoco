@@ -3573,6 +3573,7 @@ mjCSkin& mjCSkin::operator=(const mjCSkin& other) {
     this->spec                    = other.spec;
     *static_cast<mjCSkin_*>(this) = static_cast<const mjCSkin_&>(other);
     *static_cast<mjsSkin*>(this)  = static_cast<const mjsSkin&>(other);
+    file_bone_names_              = other.file_bone_names_;
   }
   PointToLocal();
   return *this;
@@ -3642,12 +3643,35 @@ std::string mjCSkin::ResolvedFilePath() const {
 
 
 void mjCSkin::ResolveReferences(const mjCModel* m) {
-  size_t nbone = bodyname_.size();
+  const bool  from_file = bodyname_.empty() && !file_bone_names_.empty();
+  const auto& names     = from_file ? file_bone_names_ : bodyname_;
+  size_t      nbone     = names.size();
   bodyid.resize(nbone);
   for (int i = 0; i < nbone; i++) {
-    mjCBase* pbody = m->FindObject(mjOBJ_BODY, bodyname_[i]);
-    if (!pbody) { throw mjCError(this, "unknown body '%s' in skin", bodyname_[i].c_str()); }
+    const std::string name  = from_file ? bone_prefix_ + names[i] + bone_suffix_ : names[i];
+    mjCBase*          pbody = m->FindObject(mjOBJ_BODY, name);
+    if (!pbody) { throw mjCError(this, "unknown body '%s' in skin", name.c_str()); }
     bodyid[i] = pbody->id;
+  }
+}
+
+
+void mjCSkin::ReadFileBoneNames(const mjVFS* vfs) {
+  if (spec_file_.empty() ||
+      !file_bone_names_.empty() ||
+      strcasecmp(mjuu_getext(spec_file_).c_str(), ".skn")) {
+    return;
+  }
+  const std::string file = model->spec.strippath ? mjuu_stripLocalPath(spec_file_) : spec_file_;
+  try {
+    std::unique_ptr<mjResource, decltype(&mju_closeResource)> resource(
+        OpenAssetResource(model, compiler, file, vfs),
+        mju_closeResource);
+    mjCSkin asset;
+    asset.LoadSKN(resource.get());
+    file_bone_names_ = std::move(asset.bodyname_);
+  } catch (const mjCError&) {
+    // assets supplied only at compile time are not available here
   }
 }
 

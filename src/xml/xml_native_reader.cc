@@ -189,6 +189,10 @@ void mjXReader::Parse(XMLElement* root, const mjVFS* vfs) {
 
   // set deepcopy flag to false to disable copying during attach in all future calls
   mjs_setDeepCopy(spec, false);
+  for (mjsElement* elem = mjs_firstElement(spec, mjOBJ_SKIN); elem;
+       elem             = mjs_nextElement(spec, elem)) {
+    static_cast<mjCSkin*>(elem)->file_bone_names_.clear();
+  }
 
   // keyframes describe the complete model, so they are parsed after the kinematic tree: the
   // attachments and deletions which expand a replicate would store and copy them as they go
@@ -2112,6 +2116,10 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
 
     // replicate sub-element
     else if (name == "replicate") {
+      for (mjsElement* skin = mjs_firstElement(spec, mjOBJ_SKIN); skin;
+           skin             = mjs_nextElement(spec, skin)) {
+        static_cast<mjCSkin*>(skin)->ReadFileBoneNames(vfs);
+      }
       int    count;
       double offset[3] = {0, 0, 0};
       double euler[3]  = {0, 0, 0};
