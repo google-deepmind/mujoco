@@ -136,7 +136,6 @@ TF_DEFINE_PRIVATE_TOKENS(kTokens,
                          ((newtonGravityEnabled, "newton:gravityEnabled"))
                          ((newtonContactMargin, "newton:contactMargin"))
                          ((newtonContactGap, "newton:contactGap"))
-                         ((newtonContactAdhesion, "newton:contactAdhesion"))
                         );
 
 // Using to satisfy TF_REGISTRY_FUNCTION macro below and avoid operating in PXR_NS.
@@ -968,11 +967,6 @@ class ModelWriter {
     WriteUniformAttribute(material_spec, pxr::SdfValueTypeNames->Float,
                           kTokens->newtonRollingFriction,
                           (float)geom->friction[2]);
-    if (geom->adhesion != 0.0f) {
-      WriteUniformAttribute(material_spec, pxr::SdfValueTypeNames->Float,
-                            kTokens->newtonContactAdhesion,
-                            (float)geom->adhesion);
-    }
 
     return material_spec;
   }

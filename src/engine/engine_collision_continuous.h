@@ -198,10 +198,24 @@ MJAPI int mjc_GeomVerts(const mjModel* m, int gi, const mjtNum* gpos, const mjtN
 MJAPI int mjc_GeomEdges(const mjModel* m, int gi, const mjtNum* gpos, const mjtNum* gmat,
                         mjtNum* out);
 
-// compute the step displacement (dx, dw) over the time interval [0, t] and return the
-// upper bound on the distance traveled by any point on the geom's surface
-mjtNum mjc_geomStepMotion(const mjModel* m, const mjData* d, int g, mjtNum t,
-                          mjtNum dx[3], mjtNum dw[3]);
+// cached per-geom step motion for speculative collision detection
+typedef struct {
+  mjtNum dx[3];       // linear step displacement at geom_xpos
+  mjtNum dw[3];       // angular step rotation vector (zero for spheres)
+  mjtNum sweep;       // upper bound on surface point travel: |dx| + |dw|*rbound
+} mjcGeomSweep;
+
+// precompute per-geom step motion over the time interval [0, t]; if collidable_only, a geom with
+// no contype or conaffinity bit that is in no explicit pair is skipped and keeps zero motion
+void mjc_geomStepMotionAll(const mjModel* m, mjData* d, mjtNum t, int collidable_only,
+                           mjcGeomSweep* sweeps);
+
+// conservative advancement between two geoms g1 and g2 using precomputed step motion sw1, sw2;
+// has_explicit_pair is nonzero if (g1, g2) may have an explicit <contact><pair>, 0 otherwise;
+// write up to 4 contacts into con and return number of contacts
+int mjc_advanceGeomPairWithSweep(const mjModel* m, const mjData* d, int g1, int g2,
+                                 int has_explicit_pair, mjtNum margin, const mjcGeomSweep* sw1,
+                                 const mjcGeomSweep* sw2, mjPreContact* con, void* buffer);
 
 // conservative advancement between two geoms g1 and g2 over the timestep;
 // write up to 4 contacts into con and return number of contacts

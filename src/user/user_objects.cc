@@ -2232,7 +2232,6 @@ mjCBody::mjCBody(mjCModel* _model) {
   model = _model;
   if (_model) compiler = &_model->spec.compiler;
 
-  refcount = 1;
   mjs_defaultBody(&spec);
   elemtype    = mjOBJ_BODY;
   parent      = nullptr;
@@ -5562,11 +5561,19 @@ void mjCHField::PointToLocal() {
   spec.element      = static_cast<mjsElement*>(this);
   spec.file         = &spec_file_;
   spec.content_type = &spec_content_type_;
+  spec.texture      = &spec_texture_;
   spec.userdata     = &spec_userdata_;
   spec.info         = &info;
   file              = nullptr;
   content_type      = nullptr;
+  texture           = nullptr;
   userdata          = nullptr;
+}
+
+
+void mjCHField::NameSpace(const mjCModel* m) {
+  mjCBase::NameSpace(m);
+  if (!spec_texture_.empty()) { spec_texture_ = m->prefix + spec_texture_ + m->suffix; }
 }
 
 
@@ -5582,6 +5589,7 @@ void mjCHField::CopyFromSpec() {
 
   file_         = spec_file_;
   content_type_ = spec_content_type_;
+  texture_      = spec_texture_;
   userdata_     = spec_userdata_;
 
   // clear precompiled asset (file-backed hfields are cached in Compile)
@@ -5679,6 +5687,15 @@ void mjCHField::LoadPNG(mjResource* resource) {
 void mjCHField::Compile(const mjVFS* vfs) {
   CopyFromSpec();
 
+  // check mutually exclusive specification with texture
+  if (!texture_.empty()) {
+    if (!file_.empty()) { throw mjCError(this, "hfield specified from both file and texture"); }
+    if (!userdata_.empty()) { throw mjCError(this, "hfield specified from texture and manually"); }
+    if ((nrow == 0) != (ncol == 0)) {
+      throw mjCError(this, "hfield with texture must specify both nrow and ncol, or neither");
+    }
+  }
+
   // copy userdata into data
   if (!userdata_.empty()) {
     if (nrow < 2 || ncol < 2) { throw mjCError(this, "hfield dimensions must be at least 2"); }
@@ -5700,8 +5717,49 @@ void mjCHField::Compile(const mjVFS* vfs) {
   // remove path from file if necessary
   if (model->strippath) { file_ = mjuu_stripLocalPath(file_); }
 
+  // load from texture if specified
+  if (!texture_.empty()) {
+    mjCTexture* tex = static_cast<mjCTexture*>(model->FindObject(mjOBJ_TEXTURE, texture_));
+    if (!tex) { throw mjCError(this, "texture '%s' not found in hfield", texture_.c_str()); }
+    if (tex->type != mjTEXTURE_2D) {
+      throw mjCError(this, "hfield texture '%s' must have type '2d'", texture_.c_str());
+    }
+    if (tex->builtin == mjBUILTIN_NONE || !tex->spec_data_.empty()) {
+      throw mjCError(this, "hfield texture '%s' must be a builtin texture", texture_.c_str());
+    }
+
+    std::vector<float>        eval_scalar;
+    const std::vector<float>* scalar_src = nullptr;
+    if (nrow == 0 && ncol == 0) {
+      nrow       = tex->height;
+      ncol       = tex->width;
+      scalar_src = &tex->ScalarData();
+    }
+    if (nrow < 2 || ncol < 2) { throw mjCError(this, "hfield dimensions must be at least 2"); }
+    if ((int64_t)nrow * (int64_t)ncol > std::numeric_limits<int>::max()) {
+      throw mjCError(this, "hfield nrow*ncol overflows int");
+    }
+    if (!scalar_src) {
+      tex->EvalScalar2D(ncol, nrow, eval_scalar);
+      scalar_src = &eval_scalar;
+    }
+
+    const size_t npix = (size_t)nrow * (size_t)ncol;
+    if (scalar_src->size() != npix) {
+      throw mjCError(this, "hfield texture '%s' has no scalar data", texture_.c_str());
+    }
+
+    // copy scalar data with rows reversed (bottom-to-top, matching LoadPNG)
+    data.resize(npix);
+    for (int r = 0; r < nrow; r++) {
+      memcpy(data.data() + (size_t)r * ncol,
+             scalar_src->data() + (size_t)(nrow - 1 - r) * ncol,
+             (size_t)ncol * sizeof(float));
+    }
+  }
+
   // load from file if specified
-  if (!file_.empty()) {
+  else if (!file_.empty()) {
     // make sure hfield was not already specified manually
     if (nrow || ncol || !data.empty()) {
       throw mjCError(this, "hfield specified from file and manually");
@@ -5905,6 +5963,7 @@ void mjCTexture::CopyFromSpec() {
 
   // the buffer given by the user, if any; otherwise Compile fills the data
   data_ = spec_data_;
+  scalar_.clear();
 }
 
 
@@ -5939,19 +5998,74 @@ static void randomdot(
 }
 
 
-// interpolate between colors based on value in (-1, +1)
-static void interp(std::byte* rgb, const double* rgb1, const double* rgb2, double pos) {
+namespace {
+
+// sigmoid mapping (-1, +1) -> [0, 1]
+double Sigmoid(double pos) {
   const double correction = 1.0 / sqrt(2);
   double       alpha      = 0.5 * (1 + pos / sqrt(1 + pos * pos) / correction);
   if (alpha < 0) {
-    alpha = 0;
+    return 0;
   } else if (alpha > 1) {
-    alpha = 1;
+    return 1;
   }
+  return alpha;
+}
 
+
+// blend two RGB colors in double precision using weight alpha in [0, 1] (0 -> rgb2, 1 -> rgb1)
+void BlendRgb(std::byte* rgb, const double* rgb1, const double* rgb2, double alpha) {
   for (int j = 0; j < 3; j++) {
     rgb[j] = (std::byte)(255 * (alpha * rgb1[j] + (1 - alpha) * rgb2[j]));
   }
+}
+
+
+// fill one 2D builtin face (rgb and/or float32 scalar; caller zero-initializes scalar)
+void FillBuiltin2DFace(std::byte*      rgb,
+                       float*          scalar,
+                       int             w,
+                       int             h,
+                       mjtBuiltin      builtin,
+                       const double    rgb1[3],
+                       const double    rgb2[3],
+                       const std::byte RGB1[3],
+                       const std::byte RGB2[3]) {
+  if (builtin == mjBUILTIN_GRADIENT) {
+    for (int r = 0; r < h; r++) {
+      double y = h > 1 ? 1.0 - 2.0 * r / ((double)(h - 1)) : 0.0;
+      for (int c = 0; c < w; c++) {
+        // compute normalized coordinates and radius
+        double x     = w > 1 ? 2.0 * c / ((double)(w - 1)) - 1.0 : 0.0;
+        double pos   = 2 * sqrt(x * x + y * y) - 1;
+        double alpha = Sigmoid(pos);
+        size_t idx   = (size_t)r * w + c;
+        if (scalar) { scalar[idx] = (float)alpha; }
+        if (rgb) { BlendRgb(rgb + 3 * idx, rgb2, rgb1, alpha); }
+      }
+    }
+  } else if (builtin == mjBUILTIN_CHECKER) {
+    for (int r = 0; r < h; r++) {
+      bool top = r < h / 2;
+      for (int c = 0; c < w; c++) {
+        bool   alt = (top != (c < w / 2));
+        size_t idx = (size_t)r * w + c;
+        if (scalar) { scalar[idx] = alt ? 1.0f : 0.0f; }
+        if (rgb) { memcpy(rgb + 3 * idx, alt ? RGB2 : RGB1, 3); }
+      }
+    }
+  } else if (builtin == mjBUILTIN_FLAT && rgb) {
+    const size_t npix = (size_t)w * h;
+    for (size_t i = 0; i < npix; i++) { memcpy(rgb + 3 * i, RGB1, 3); }
+  }
+}
+
+}  // namespace
+
+
+// interpolate between colors based on value in (-1, +1)
+static void interp(std::byte* rgb, const double* rgb1, const double* rgb2, double pos) {
+  BlendRgb(rgb, rgb1, rgb2, Sigmoid(pos));
 }
 
 
@@ -6021,44 +6135,49 @@ static void FillUndefinedCubeFaces(std::vector<std::byte>& data,
 }
 
 
+// evaluate the 2D builtin scalar field in [0, 1] directly at (w, h)
+void mjCTexture::EvalScalar2D(int w, int h, std::vector<float>& out) const {
+  const std::int64_t npix_i64 = static_cast<std::int64_t>(w) * h;
+  if (w < 1 || h < 1 || npix_i64 <= 0 || static_cast<std::uint64_t>(npix_i64) > out.max_size()) {
+    throw mjCError(this, "Builtin texture too large");
+  }
+  try {
+    out.assign(static_cast<size_t>(npix_i64), 0.0f);
+  } catch (const std::bad_alloc& e) {
+    throw mjCError(this, "Could not allocate memory for texture");
+  }
+  FillBuiltin2DFace(nullptr, out.data(), w, h, builtin, rgb1, rgb2, nullptr, nullptr);
+}
+
+
 // make builtin: 2D
 void mjCTexture::Builtin2D(void) {
   std::byte RGB1[3], RGB2[3], RGBm[3];
-  // convert fixed colors
   for (int j = 0; j < 3; j++) {
     RGB1[j] = (std::byte)(255 * rgb1[j]);
     RGB2[j] = (std::byte)(255 * rgb2[j]);
     RGBm[j] = (std::byte)(255 * markrgb[j]);
   }
 
+  // allocate float32 scalar field only when requested (e.g. by a height field)
+  const std::int64_t npix_i64 = static_cast<std::int64_t>(width) * height;
+  const size_t       npix     = static_cast<size_t>(npix_i64);
+  float*             scalar   = nullptr;
+  if (need_scalar_) {
+    if (npix_i64 <= 0 || static_cast<std::uint64_t>(npix_i64) > scalar_.max_size()) {
+      throw mjCError(this, "Builtin texture too large");
+    }
+    try {
+      scalar_.assign(npix, 0.0f);
+    } catch (const std::bad_alloc& e) {
+      throw mjCError(this, "Could not allocate memory for texture");
+    }
+    scalar = scalar_.data();
+  }
+
   //------------------ face
 
-  // gradient
-  if (builtin == mjBUILTIN_GRADIENT) {
-    for (int r = 0; r < height; r++) {
-      for (int c = 0; c < width; c++) {
-        // compute normalized coordinates and radius
-        double x   = 2 * c / ((double)(width - 1)) - 1;
-        double y   = 1 - 2 * r / ((double)(height - 1));
-        double pos = 2 * sqrt(x * x + y * y) - 1;
-
-        // interpolate through sigmoid
-        interp(data_.data() + 3 * (r * width + c), rgb2, rgb1, pos);
-      }
-    }
-  }
-
-  // checker
-  else if (builtin == mjBUILTIN_CHECKER) {
-    checker(data_.data(), RGB1, RGB2, width, height);
-  }
-
-  // flat
-  else if (builtin == mjBUILTIN_FLAT) {
-    for (int r = 0; r < height; r++) {
-      for (int c = 0; c < width; c++) { memcpy(data_.data() + 3 * (r * width + c), RGB1, 3); }
-    }
-  }
+  FillBuiltin2DFace(data_.data(), scalar, width, height, builtin, rgb1, rgb2, RGB1, RGB2);
 
   //------------------ marks
 
@@ -6635,12 +6754,14 @@ void mjCTexture::Compile(const mjVFS* vfs) {
     }
 
     std::int64_t size = static_cast<std::int64_t>(width) * height;
-    if (size >= std::numeric_limits<int64_t>::max() / nchannel || size <= 0) {
+    if (size <= 0 ||
+        size >= std::numeric_limits<int64_t>::max() / nchannel ||
+        static_cast<std::uint64_t>(size) > data_.max_size() / static_cast<size_t>(nchannel)) {
       throw mjCError(this, "Builtin texture too large");
     }
     // allocate data
     try {
-      data_.assign(nchannel * size, std::byte(0));
+      data_.assign(static_cast<size_t>(nchannel) * static_cast<size_t>(size), std::byte(0));
     } catch (const std::bad_alloc& e) {
       throw mjCError(this, "Could not allocate memory for texture");
     }

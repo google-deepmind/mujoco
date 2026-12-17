@@ -62,7 +62,7 @@
 #define IPC_ADH_SIDE_COS 0.2         // adhesion: min normal alignment for one-sided sticky face
 #define IPC_ADH_SELF_COS 0.5         // adhesion: min |normal dot| for face-to-face self-adhesion
 #define IPC_ADH_OUTER_CAP 64         // adhesion: outer iteration cap after beta==1
-#define IPC_ELASTIC_MU_SCALE 20      // elastic stiffness floor for interpolated IPC nodes:
+#define IPC_ELASTIC_MU_SCALE 20      // elastic stiffness floor for IPC flex nodes/vertices:
                                      // mu_eff >= IPC_ELASTIC_MU_SCALE * K_diag (timestep-invariant)
 
 // The three constants below are absolute lengths and speeds, tuned on metre-scale models with
@@ -841,6 +841,133 @@ typedef struct {
 } ipcInterp;
 
 
+// accumulate rest-state 2D CR1 shell bending stiffness trace floor into emass
+static void ipc_shellBendElasticMass(const mjModel* m, mjData* d, int fi, int nelem, int nedge,
+                                     const int* elem, const int* eedge, const int* edge,
+                                     const int* edgeflap, const mjtNum* xpos0, mjtNum scale,
+                                     mjtNum* emass) {
+  if (nelem <= 0 || nedge <= 0) {
+    return;
+  }
+  const mjtNum* M_base = m->flex_bending + m->flex_bendingadr[fi] + nedge;
+  mj_markStack(d);
+  mjtNum* grads = mjSTACKALLOC(d, 12*nedge, mjtNum);
+  mjtByte* valid = mjSTACKALLOC(d, nedge, mjtByte);
+  for (int e=0; e < nedge; e++) {
+    valid[e] = 0;
+    if (edgeflap[2*e] < 0 || edgeflap[2*e+1] < 0) continue;
+    mjtNum grad[4][3];
+    if (!mj_dihedralAngleGrad(xpos0 + 3*edge[2*e], xpos0 + 3*edge[2*e+1],
+                              xpos0 + 3*edgeflap[2*e], xpos0 + 3*edgeflap[2*e+1],
+                              NULL, grad)) {
+      continue;
+    }
+    valid[e] = 1;
+    mju_copy(grads + 12*e, &grad[0][0], 12);
+  }
+  for (int t=0; t < nelem; t++) {
+    const mjtNum* Mt = M_base + mjSHELL_BEND_SIZE*t;
+    if (mju_isZero(Mt, 6)) continue;
+    int patch[6];
+    int np = mj_shellBendPatch(elem + 3*t, eedge + 3*t, edgeflap, patch);
+    mjtNum G[3][6][3];
+    mju_zero(&G[0][0][0], 3*6*3);
+    for (int k=0; k < 3; k++) {
+      int ei = eedge[3*t+k];
+      if (!valid[ei]) continue;
+      if (edgeflap[2*ei] != elem[3*t+k] && edgeflap[2*ei+1] != elem[3*t+k]) continue;
+      int ev[4] = {edge[2*ei], edge[2*ei+1], edgeflap[2*ei], edgeflap[2*ei+1]};
+      const mjtNum* g = grads + 12*ei;
+      for (int a=0; a < 4; a++) {
+        for (int p=0; p < np; p++) {
+          if (patch[p] == ev[a]) {
+            mju_addTo3(G[k][p], g + 3*a);
+            break;
+          }
+        }
+      }
+    }
+    for (int p=0; p < np; p++) {
+      mjtNum tr = 0;
+      for (int c=0; c < 3; c++) {
+        mjtNum g0 = G[0][p][c], g1 = G[1][p][c], g2 = G[2][p][c];
+        tr += g0 * (Mt[0]*g0 + Mt[1]*g1 + Mt[2]*g2) +
+              g1 * (Mt[1]*g0 + Mt[3]*g1 + Mt[4]*g2) +
+              g2 * (Mt[2]*g0 + Mt[4]*g1 + Mt[5]*g2);
+      }
+      if (tr > 0 && patch[p] >= 0) emass[patch[p]] += scale * tr;
+    }
+  }
+  mj_freeStack(d);
+}
+
+
+// compute rest-state elastic stiffness floor in mass units for a direct dim=2 flex from its StVK
+// stretch metric and CR1 bending stencil; returns 1 if emass was written, 0 when skipped
+static int ipc_flexVertElasticMass(const mjModel* m, mjData* d, int fi, mjtNum* emass) {
+  int nv = m->flex_vertnum[fi];
+  int nelem = m->flex_elemnum[fi];
+  int nedge = m->flex_edgenum[fi];
+  if (nv <= 0 || nelem <= 0 || m->flex_rigid[fi] || mjDISABLED(mjDSBL_SPRING)) {
+    return 0;
+  }
+  int has_stretch = m->flex_edgeequality[fi] != 3 && mj_flexHasStiffness(m, fi);
+  int has_bend = 0;
+  if (m->flex_bendingadr[fi] >= 0 && nedge > 0) {
+    const mjtNum* M_base = m->flex_bending + m->flex_bendingadr[fi] + nedge;
+    has_bend = !mju_isZero(M_base, mjSHELL_BEND_SIZE * nelem);
+  }
+  if (!has_stretch && !has_bend) {
+    return 0;
+  }
+  for (int lv=0; lv < nv; lv++) emass[lv] = 0;
+  mjtNum scale = IPC_ELASTIC_MU_SCALE / (3 * mjFLEXCONTACT_OMEGA2);
+  const int* elem = m->flex_elem + m->flex_elemdataadr[fi];
+  const int* eedge = m->flex_elemedge + m->flex_elemedgeadr[fi];
+  int ea = m->flex_edgeadr[fi];
+
+  if (has_stretch) {
+    const mjtNum* k = m->flex_stiffness + m->flex_stiffnessadr[fi];
+    const mjtNum* rest = m->flexedge_length0 + ea;
+    for (int t=0; t < nelem; t++) {
+      const int* vert = elem + 3*t;
+      const int* te = eedge + 3*t;
+      const mjtNum* p = k + 21*t;
+      mjtNum l0 = rest[te[0]], l1 = rest[te[1]], l2 = rest[te[2]];
+      mjtNum q0 = l0*l0, q1 = l1*l1, q2 = l2*l2;
+
+      // at rest (tension = 0), H_ii = 2 * sum_{a,b} s_ia*s_ib * M_ab * (e_a*e_b^T);
+      // with e0 + e1 + e2 = 0 and s_ia*s_ib = -1 for a != b, -2*dot(e_a, e_b) = q_a + q_b - q_c
+      mjtNum tr0 = 2 * (p[3]*q1 + p[4]*(q1 + q2 - q0) + p[5]*q2);
+      mjtNum tr1 = 2 * (p[0]*q0 + p[2]*(q0 + q2 - q1) + p[5]*q2);
+      mjtNum tr2 = 2 * (p[0]*q0 + p[1]*(q0 + q1 - q2) + p[3]*q1);
+      if (tr0 > 0) emass[vert[0]] += scale * tr0;
+      if (tr1 > 0) emass[vert[1]] += scale * tr1;
+      if (tr2 > 0) emass[vert[2]] += scale * tr2;
+    }
+  }
+  if (has_bend) {
+    mj_markStack(d);
+    mjtNum* xpos0 = mjSTACKALLOC(d, 3*nv, mjtNum);
+    const mjtNum* vert0 = m->flex_vert0 + 3*m->flex_vertadr[fi];
+    const mjtNum* fsize = m->flex_size + 3*fi;
+    mjtNum sx = fsize[0] > mjMINVAL ? 2*fsize[0] : 0;
+    mjtNum sy = fsize[1] > mjMINVAL ? 2*fsize[1] : 0;
+    mjtNum sz = fsize[2] > mjMINVAL ? 2*fsize[2] : 0;
+    for (int lv=0; lv < nv; lv++) {
+      xpos0[3*lv+0] = sx * vert0[3*lv+0];
+      xpos0[3*lv+1] = sy * vert0[3*lv+1];
+      xpos0[3*lv+2] = sz * vert0[3*lv+2];
+    }
+    ipc_shellBendElasticMass(m, d, fi, nelem, nedge, elem, eedge,
+                             m->flex_edge + 2*ea, m->flex_edgeflap + 2*ea,
+                             xpos0, scale, emass);
+    mj_freeStack(d);
+  }
+  return 1;
+}
+
+
 // Compute timestep- and solver-independent elastic stiffness floor in mass units for every node
 // of interpolated flex fi directly from m->flex_stiffness (stored as -K, negative restoring-force
 // convention):
@@ -852,7 +979,7 @@ static void ipc_flexNodeElasticMass(const mjModel* m, mjData* d, int fi, mjtNum*
   for (int ln=0; ln < nn; ln++) emass[ln] = 0;
   if (mjDISABLED(mjDSBL_SPRING)) return;
 
-  mjtNum scale = IPC_ELASTIC_MU_SCALE / (3.0 * mjFLEXCONTACT_OMEGA2);
+  mjtNum scale = IPC_ELASTIC_MU_SCALE / (3 * mjFLEXCONTACT_OMEGA2);
   int order = m->flex_interp[fi];
 
   if (order < 0) {
@@ -878,55 +1005,8 @@ static void ipc_flexNodeElasticMass(const mjModel* m, mjData* d, int fi, mjtNum*
         }
       }
       if (has_bend) {
-        const mjtNum* M_base = m->flex_bending + m->flex_bendingadr[fi] + ncg;
-        const mjtNum* xpos0 = m->flex_node0 + 3 * m->flex_nodeadr[fi];
-        mjtNum* grads = mjSTACKALLOC(d, 12 * ncg, mjtNum);
-        mjtByte* valid = mjSTACKALLOC(d, ncg, mjtByte);
-        for (int e=0; e < ncg; e++) {
-          valid[e] = 0;
-          if (cf[2 * e + 1] == -1) continue;
-          mjtNum grad[4][3];
-          if (!mj_dihedralAngleGrad(xpos0 + 3 * ce[2 * e], xpos0 + 3 * ce[2 * e + 1],
-                                    xpos0 + 3 * cf[2 * e], xpos0 + 3 * cf[2 * e + 1],
-                                    NULL, grad)) {
-            continue;
-          }
-          valid[e] = 1;
-          mju_copy(grads + 12 * e, &grad[0][0], 12);
-        }
-        for (int t=0; t < nce; t++) {
-          const mjtNum* Mt = M_base + mjSHELL_BEND_SIZE * t;
-          if (mju_isZero(Mt, 6)) continue;
-          int patch[6];
-          int np = mj_shellBendPatch(elems + 3 * t, eedges + 3 * t, cf, patch);
-          mjtNum G[3][6][3];
-          mju_zero(&G[0][0][0], 3 * 6 * 3);
-          for (int k=0; k < 3; k++) {
-            int ei = eedges[3 * t + k];
-            if (!valid[ei]) continue;
-            if (cf[2 * ei] != elems[3 * t + k] && cf[2 * ei + 1] != elems[3 * t + k]) continue;
-            int ev[4] = {ce[2 * ei], ce[2 * ei + 1], cf[2 * ei], cf[2 * ei + 1]};
-            const mjtNum* g = grads + 12 * ei;
-            for (int a=0; a < 4; a++) {
-              for (int p=0; p < np; p++) {
-                if (patch[p] == ev[a]) {
-                  mju_addTo3(G[k][p], g + 3 * a);
-                  break;
-                }
-              }
-            }
-          }
-          for (int p=0; p < np; p++) {
-            mjtNum tr = 0;
-            for (int c=0; c < 3; c++) {
-              mjtNum g0 = G[0][p][c], g1 = G[1][p][c], g2 = G[2][p][c];
-              tr += g0 * (Mt[0]*g0 + Mt[1]*g1 + Mt[2]*g2) +
-                    g1 * (Mt[1]*g0 + Mt[3]*g1 + Mt[4]*g2) +
-                    g2 * (Mt[2]*g0 + Mt[4]*g1 + Mt[5]*g2);
-            }
-            if (tr > 0) emass[patch[p]] += scale * tr;
-          }
-        }
+        ipc_shellBendElasticMass(m, d, fi, nce, ncg, elems, eedges, ce, cf,
+                                 m->flex_node0 + 3*m->flex_nodeadr[fi], scale, emass);
       }
       mj_freeStack(d);
     }
@@ -1665,13 +1745,53 @@ static void ipc_vertNormals(const mjModel* m, const ipcAdh* adh, const mjtNum* x
 }
 
 
+// return 1 if open segment orig + t*dir, t in (t_eps, d_c - t_eps), pierces triangle (A, B, C)
+// using Moller-Trumbore with a small barycentric guard so shared interior diagonals cannot leak
+static int ipc_segHitsTri(const mjtNum orig[3], const mjtNum dir[3], mjtNum d_c,
+                          const mjtNum A[3], const mjtNum B[3], const mjtNum C[3]) {
+#ifdef mjUSESINGLE
+  const mjtNum det_eps2 = 1e-10f;  // (~84 * FLT_EPSILON)^2: reject grazing or degenerate hits
+  const mjtNum bary_eps = 1e-4f;   // matches mjRAY_BOUNDEPS for float32 rounding on shared edges
+#else
+  const mjtNum det_eps2 = 1e-16;   // (1e-8)^2: reject grazing or degenerate hits
+  const mjtNum bary_eps = 1e-6;    // guard shared interior diagonals against rounding
+#endif
+  mjtNum e1[3], e2[3], pvec[3], tvec[3], qvec[3];
+  mju_sub3(e1, B, A);
+  mju_sub3(e2, C, A);
+  mju_cross(pvec, dir, e2);
+  mjtNum det = mju_dot3(e1, pvec);
+  mjtNum scale2 = mju_dot3(e1, e1) * mju_dot3(e2, e2);
+  if (!(mju_abs(det) > mjMINVAL) || !(det*det > det_eps2*scale2)) {
+    return 0;
+  }
+  mjtNum inv = 1 / det;
+  mju_sub3(tvec, orig, A);
+  mjtNum u = mju_dot3(tvec, pvec) * inv;
+  if (!(u >= -bary_eps && u <= 1 + bary_eps)) {
+    return 0;
+  }
+  mju_cross(qvec, tvec, e1);
+  mjtNum w = mju_dot3(dir, qvec) * inv;
+  if (!(w >= -bary_eps && u + w <= 1 + bary_eps)) {
+    return 0;
+  }
+  mjtNum t = mju_dot3(e2, qvec) * inv;
+  mjtNum t_eps = (mjtNum)1e-4 * d_c;
+  return t > t_eps && t < d_c - t_eps;
+}
+
+
 // compute per-pair adhesive peak force F_max and detachment range d_a at xfree; for flex-flex
-// vertex-triangle pairs, keep only the closest valid triangle per (vertex, target flex) and
-// halve the vertex dual area so both opposing vertex->triangle directions sum to the true area
+// vertex-triangle pairs, keep only the closest valid triangle per (vertex, target flex), halve the
+// vertex dual area so both opposing vertex->triangle directions sum to the true area, and suppress
+// pairs whose segment to the witness is occluded by a closer colliding triangle in aset
 static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
                                const ipcCon* aset, int naset, const mjtNum* xfree,
                                mjtNum* adh_fmax, mjtNum* adh_da) {
-  if (!adh || !naset) return;
+  if (!adh || naset <= 0) {
+    return;
+  }
   ipc_vertNormals(m, adh, xfree);
   for (int c=0; c < naset; c++) {
     adh_fmax[c] = 0;
@@ -1683,8 +1803,10 @@ static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
   int* best_c = mjSTACKALLOC(d, nbest > 0 ? nbest : 1, int);
   for (int i=0; i < nbest; i++) best_c[i] = -1;
 
+  int any_adh = 0, any_vt = 0;
   for (int c=0; c < naset; c++) {
     const ipcCon* con = &aset[c];
+    if (con->type == mjcFLEX_VERT_TRI) any_vt = 1;
     if (con->dup_rep >= 0 || mju_dot3(con->ln, con->ln) < 0.25) continue;
 
     if (con->type == mjcFLEX_VERT_GEOM) {
@@ -1744,6 +1866,7 @@ static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
       }
       adh_fmax[c] = fmax;
       adh_da[c] = da;
+      any_adh = 1;
     } else if (con->type == mjcFLEX_VERT_TRI) {
       int v = con->idx[0], A = con->idx[1], B = con->idx[2], C = con->idx[3];
       int k1 = adh->pt2flex[v], f1 = adh->flist[k1];
@@ -1827,6 +1950,72 @@ static void ipc_buildAdhParams(const mjModel* m, mjData* d, const ipcAdh* adh,
         best_c[slot] = c;
         adh_fmax[c] = fmax;
         adh_da[c] = da;
+        any_adh = 1;
+      }
+    }
+  }
+  mj_freeStack(d);
+
+  // early-out when no pair is adhesively active or no VERT_TRI occluders exist
+  if (!any_adh || !any_vt || adh->npt <= 0) {
+    return;
+  }
+
+  // index all VERT_TRI pairs per vertex, keeping seam-deduped entries and non-adhesive liners;
+  // intentionally O(naset): only triangles in aset can occlude, so a non-adhesive liner beyond
+  // its repulsion band will not occlude a longer-range adhesive bond
+  mj_markStack(d);
+  int* vhead = mjSTACKALLOC(d, adh->npt, int);
+  int* vnext = mjSTACKALLOC(d, naset, int);
+  for (int i=0; i < adh->npt; i++) vhead[i] = -1;
+  for (int o=0; o < naset; o++) {
+    if (aset[o].type != mjcFLEX_VERT_TRI) continue;
+    int v = aset[o].idx[0];
+    vnext[o] = vhead[v];
+    vhead[v] = o;
+  }
+
+  // suppress adhesive pairs whose segment x_v -> x_v - ld0*ln pierces an intervening triangle
+  for (int c=0; c < naset; c++) {
+    if (adh_fmax[c] <= 0) continue;
+    const ipcCon* con = &aset[c];
+    if (con->type != mjcFLEX_VERT_TRI && con->type != mjcFLEX_VERT_GEOM) continue;
+    mjtNum d_c = con->ld0;
+    if (!(d_c > mjMINVAL) || mju_dot3(con->ln, con->ln) < 0.25) continue;
+    int v = con->idx[0];
+    int kv = adh->pt2flex[v], fv = adh->flist[kv];
+    int kc = (con->type == mjcFLEX_VERT_TRI) ? adh->pt2flex[con->idx[1]] : -1;
+    const mjtNum* orig = xfree + 3*v;
+    mjtNum dir[3] = {-con->ln[0], -con->ln[1], -con->ln[2]};
+
+    // also scan target-triangle vertex lists for a third flex skipped against v (e.g. static liner
+    // on static substrate, or shorter non-sticky reach) when v's collision mask accepts it
+    int nq = (con->type == mjcFLEX_VERT_TRI && adh->nfd >= 3) ? 4 : 1;
+    int occluded = 0;
+    for (int q=0; q < nq && !occluded; q++) {
+      for (int o=vhead[con->idx[q]]; o >= 0; o = vnext[o]) {
+        if (o == c) continue;
+        const ipcCon* occ = &aset[o];
+        if (q == 0 && occ->ld0 >= d_c) continue;
+        int ia = occ->idx[1], ib = occ->idx[2], ic = occ->idx[3];
+        if (ia == v || ib == v || ic == v) continue;
+        int ko = adh->pt2flex[ia];
+        // skip target flex; self-occlusion of self-adhesion (kv == kc) is intentionally omitted
+        if (ko == kc) continue;
+        if (q > 0) {
+          if (ko == kv) continue;
+          int fo = adh->flist[ko];
+          if (!(m->flex_contype[fv] & m->flex_conaffinity[fo]) &&
+              !(m->flex_contype[fo] & m->flex_conaffinity[fv])) {
+            continue;
+          }
+        }
+        if (ipc_segHitsTri(orig, dir, d_c, xfree + 3*ia, xfree + 3*ib, xfree + 3*ic)) {
+          adh_fmax[c] = 0;
+          adh_da[c] = 0;
+          occluded = 1;
+          break;
+        }
       }
     }
   }
@@ -2535,6 +2724,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
       }
       continue;
     }
+    int nfree_k = 0;
     for (int lv=0; lv < nv_k; lv++) {
       int v = fxadr[k] + lv, bid = m->flex_vertbodyid[va_k + lv];
       dofadr[v] = -1;
@@ -2559,7 +2749,21 @@ void mj_ipc(const mjModel* m, mjData* d) {
         fidx[v] = nfree++;
         mass[v] = mjd_flexVertMass(m, d, va_k + lv);
         isflexvert[bid] = 1;
+        nfree_k++;
       }
+    }
+
+    // add elastic stiffness floor to free direct dim=2 vertices (contact mu/cmax only, not inertia)
+    if (nfree_k > 0 && m->flex_dim[fi] == 2 && !m->flex_rigid[fi] && !mjDISABLED(mjDSBL_SPRING)) {
+      mj_markStack(d);
+      mjtNum* emass = mjSTACKALLOC(d, nv_k, mjtNum);
+      if (ipc_flexVertElasticMass(m, d, fi, emass)) {
+        for (int lv=0; lv < nv_k; lv++) {
+          int v = fxadr[k] + lv;
+          if (dofadr[v] >= 0) mass[v] += emass[lv];
+        }
+      }
+      mj_freeStack(d);
     }
   }
   // articulated trees: every tree with dofs that is not a flex vertex/node, integrated with the

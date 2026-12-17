@@ -407,9 +407,9 @@ required.
    Consider increasing ``sleep_tolerance`` (for example, ``sleep_tolerance="0.01"`` instead of the default ``0.001``) to
    put stationary objects to sleep sooner.
 
-For tightly coupled scenes up to 48 DoFs (the single-tile Hessian limit; non-sleeping models with ``nv <= 32`` already
-fall back automatically) or unconstrained batches, disabling the island solver via :ref:`mjDSBL_ISLAND <mjtDisablebit>`
-can be faster:
+For tightly coupled scenes (non-sleeping models with ``nv <= 48`` already fall back automatically to the single-tile
+world solver) or unconstrained batches, disabling the island solver via :ref:`mjDSBL_ISLAND <mjtDisablebit>` can be
+faster:
 
 .. code-block:: xml
 
@@ -430,11 +430,12 @@ MJWarp falls back to solving each world as a single Newton or CG problem when an
 requires Newton (:func:`mjw.put_model <mujoco_warp.put_model>` raises ``ValueError`` otherwise); when a sleeping Newton
 model takes the fallback path, sleeping DoFs are held at rest:
 
-- :ref:`mjDSBL_ISLAND <mjtDisablebit>` is set, ``njmax == 0``, or ``ntree == 0``.
-- Sleeping is disabled and either ``nv <= 32`` (matching the 32-DoF small-island grouping cap) or ``ntree <= 1``.
+- :ref:`mjDSBL_ISLAND <mjtDisablebit>` is set, ``njmax == 0``, ``ntree == 0``, or ``nv > 256``.
+- Sleeping is disabled and either ``nv <= 48`` (the single-tile Hessian limit) or ``ntree <= 1``.
 - The model uses a non-Newton solver, a dense constraint Jacobian (``jacobian="auto"`` selects sparse for ``nv > 32``),
-  flexes (``nflex > 0``), ``integrator="discrete"``, actuators with body transmission, ``noslip_iterations > 0`` (dual
-  or primal), or any non-``NONE`` :attr:`Option.deterministic <mujoco_warp.Option.deterministic>` flag.
+  flexes (``nflex > 0``), :ref:`capstan friction <CCapstan>` (``ncap > 0``), ``integrator="discrete"``, actuators with
+  body transmission, ``noslip_iterations > 0`` (dual or primal), or any non-``NONE``
+  :attr:`Option.deterministic <mujoco_warp.Option.deterministic>` flag.
 - :func:`mjw.solve <mujoco_warp.solve>` is called directly on constraint rows not built in island order (for example,
   immediately after :func:`mjw.put_data <mujoco_warp.put_data>`).
 
@@ -1380,8 +1381,8 @@ exceptions:
 
 - :ref:`mjENBL_OVERRIDE <mjtEnablebit>` is not available.
 - :ref:`mjENBL_FWDINV <mjtEnablebit>` is not available.
-- :ref:`mjENBL_SPECULATIVE <mjtEnablebit>` is not available.
-- :ref:`mjENBL_IPC <mjtEnablebit>` and per-flex :ref:`flex_ipc <flex-contact-ipc>` (``<contact ipc="true"/>``) are not
+- :ref:`mjENBL_IPC <mjtEnablebit>` is supported for non-interpolated 2D flexes (without flex adhesion or
+  :ref:`capstan friction <CCapstan>`); per-flex :ref:`flex_ipc <flex-contact-ipc>` (``<contact ipc="true"/>``) is not
   available.
 
 Additional MJWarp-only options are available:

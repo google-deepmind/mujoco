@@ -505,6 +505,7 @@ void ElementSpecGui(mjsElement* element, SpecEditor* editor) {
       mjsHField* ref = mjs_asHField(ref_element);
       FIELD(content_type, "content type of file");
       FIELD(file, "file: (nrow, ncol, [elevation data])");
+      FIELD(texture, "builtin 2D texture for elevation data");
       FIELD(size, "hfield size (ignore referencing geom size)");
       FIELD(nrow, "number of rows");
       FIELD(ncol, "number of columns");

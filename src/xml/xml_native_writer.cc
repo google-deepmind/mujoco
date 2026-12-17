@@ -2379,6 +2379,7 @@ void mjXWriter::Asset(XMLElement* root) {
     mjCHField*       phfield = hfields[i];
     const mjsHField* hfield  = Values<mjsHField>(phfield);
     const string&    file    = authored_ ? phfield->spec_file_ : phfield->file_;
+    const string&    texture = authored_ ? phfield->spec_texture_ : phfield->texture_;
 
     elem = InsertEnd(section, "hfield");
 
@@ -2390,6 +2391,22 @@ void mjXWriter::Asset(XMLElement* root) {
                    "content_type",
                    authored_ ? phfield->spec_content_type_ : phfield->content_type_);
       WriteAttrTxt(elem, "file", file);
+    } else if (!texture.empty()) {
+      WriteAttrTxt(elem, "texture", texture);
+      if (authored_) {
+        if (hfield->nrow > 0 || hfield->ncol > 0) {
+          WriteAttrInt(elem, "nrow", hfield->nrow);
+          WriteAttrInt(elem, "ncol", hfield->ncol);
+        }
+      } else if (hfield->nrow > 0 && hfield->ncol > 0) {
+        const mjCTexture* tex =
+            static_cast<const mjCTexture*>(model->FindObject(mjOBJ_TEXTURE, texture));
+        const mjsTexture* tval = tex ? Values<mjsTexture>(tex) : nullptr;
+        if (!tval || hfield->nrow != tval->height || hfield->ncol != tval->width) {
+          WriteAttrInt(elem, "nrow", hfield->nrow);
+          WriteAttrInt(elem, "ncol", hfield->ncol);
+        }
+      }
     } else {
       int nrow = hfield->nrow;
       int ncol = hfield->ncol;

@@ -9369,6 +9369,13 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  doc='file: (nrow, ncol, [elevation data])',
              ),
              StructFieldDecl(
+                 name='texture',
+                 type=PointerType(
+                     inner_type=ValueType(name='mjString'),
+                 ),
+                 doc='builtin 2D texture for elevation data',
+             ),
+             StructFieldDecl(
                  name='size',
                  type=ArrayType(
                      inner_type=ValueType(name='double'),

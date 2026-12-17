@@ -879,6 +879,33 @@ static mjtSleepState subtreeSleepState(const mjModel* m, const mjData* d, int i)
 }
 
 
+// return sleep state of a camera or light (outlined to keep mj_sleepState compact)
+static mjNOINLINE mjtSleepState camLightSleepState(const mjModel* m, const mjData* d,
+                                                   int bodyid, int targetid, int mode) {
+  mjtSleepState body = (mjtSleepState) d->body_awake[bodyid];
+  if (body == mjS_AWAKE) {
+    return mjS_AWAKE;
+  }
+
+  // combine body and target using mjS_STATIC < mjS_ASLEEP < mjS_AWAKE
+  mjtSleepState target = mjS_STATIC;
+  switch ((mjtCamLight) mode) {
+  case mjCAMLIGHT_FIXED:
+  case mjCAMLIGHT_TRACK:
+    return body;
+  case mjCAMLIGHT_TRACKCOM:
+    return subtreeSleepState(m, d, bodyid);
+  case mjCAMLIGHT_TARGETBODY:
+    if (targetid >= 0) target = (mjtSleepState) d->body_awake[targetid];
+    return mjMAX(body, target);
+  case mjCAMLIGHT_TARGETBODYCOM:
+    if (targetid >= 0) target = subtreeSleepState(m, d, targetid);
+    return mjMAX(body, target);
+  }
+  return mjS_AWAKE;
+}
+
+
 // return sleep state of sensor i (AWAKE or ASLEEP, never STATIC; outlined from mj_sleepState)
 static mjNOINLINE mjtSleepState sensorSleepState(const mjModel* m, const mjData* d, int i) {
   mjtSensor type = m->sensor_type[i];
@@ -1005,14 +1032,14 @@ mjtSleepState mj_sleepState(const mjModel* m, const mjData* d, mjtObj type, int 
     return mj_dofSleepState(m, d, i);
   case mjOBJ_GEOM:
     return (mjtSleepState) d->body_awake[m->geom_bodyid[i]];
-  case mjOBJ_CAMERA:
-    return (mjtSleepState) d->body_awake[m->cam_bodyid[i]];
-  case mjOBJ_LIGHT:
-    return (mjtSleepState) d->body_awake[m->light_bodyid[i]];
   case mjOBJ_MESH:
     return mjS_STATIC;
 
   // complex types
+  case mjOBJ_CAMERA:
+    return camLightSleepState(m, d, m->cam_bodyid[i], m->cam_targetbodyid[i], m->cam_mode[i]);
+  case mjOBJ_LIGHT:
+    return camLightSleepState(m, d, m->light_bodyid[i], m->light_targetbodyid[i], m->light_mode[i]);
   case mjOBJ_EQUALITY:
     return equalitySleepState(m, d, i);
   case mjOBJ_TENDON:

@@ -786,6 +786,17 @@ int mjc_hfieldSubgridGeom(const mjModel* m, const mjData* d, int g1, int g2, mjt
     return 0;
   }
 
+  // spheres have an exact isotropic AABB, avoiding CCD setup and 6 support calls
+  if (m->geom_type[g2] == mjGEOM_SPHERE) {
+    mjtNum sr = m->geom_size[3*g2];
+    mjtNum aamm[6] = {
+      local_pos[0] - sr - margin, local_pos[1] - sr - margin, local_pos[2] - sr - margin,
+      local_pos[0] + sr + margin, local_pos[1] + sr + margin, local_pos[2] + sr + margin
+    };
+    *zmin_out = aamm[2];
+    return hfieldBoundsToSubgrid(m, hid, aamm, rmin, rmax, cmin, cmax);
+  }
+
   // express geom2 in hfield frame and compute tight AABB via 6 support calls
   mjCCDObj obj2;
   mjc_initCCDObj(&obj2, m, d, g2, 0);

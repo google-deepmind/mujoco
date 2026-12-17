@@ -16,6 +16,7 @@
 #define MUJOCO_PYTHON_FUNCTIONS_H_
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -33,6 +34,7 @@
 #include "util/func_wrap.h"
 #include "util/tuple_tools.h"
 #include <pybind11/eigen.h>
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
 // Performs a compile-time check that the omitted argument name list is a
@@ -73,6 +75,14 @@ struct wrapped<std::optional<RawMj*>, python::enable_if_mj_struct_t<RawMj>> {
   }
 };
 
+// Zero-allocation wrapper for fixed-size 1D/2D arithmetic C arrays.
+// Avoids pybind11's Eigen::Ref type_caster heap allocations (new Map + new Ref)
+// and NumPy C API calls on contiguous native-endian ndarray arguments.
+template <typename Arr>
+struct FixedArrayRef {
+  Arr* data = nullptr;
+};
+
 template <typename Arr>
 using enable_if_arithmetic_array_t = std::enable_if_t<
     std::is_array_v<Arr> &&
@@ -80,12 +90,144 @@ using enable_if_arithmetic_array_t = std::enable_if_t<
 
 template <typename Arr>
 struct wrapped<Arr*, enable_if_arithmetic_array_t<Arr>> {
+  using Wrapper = std::conditional_t<(array_ndim_v<Arr> <= 2),
+                                     FixedArrayRef<Arr>,
+                                     Eigen::Ref<array_eigen_t<Arr>>>;
   MUJOCO_ALWAYS_INLINE
-  static constexpr Arr* unwrap(Eigen::Ref<array_eigen_t<Arr>> wrapper) {
-    return reinterpret_cast<Arr*>(wrapper.data());
+  static constexpr Arr* unwrap(Wrapper wrapper) {
+    if constexpr (array_ndim_v<Arr> <= 2) {
+      return wrapper.data;
+    } else {
+      return reinterpret_cast<Arr*>(wrapper.data());
+    }
   }
 };
 }  // namespace mujoco::util
+
+namespace pybind11::detail {
+PYBIND11_NOINLINE PyTypeObject* LoadPyArrayType(
+    std::atomic<PyTypeObject*>& cached) {
+  PyTypeObject* tp = npy_api::get().PyArray_Type_;
+  if (!has_seen_non_main_interpreter()) {
+    cached.store(tp, std::memory_order_release);
+  }
+  return tp;
+}
+
+inline PyTypeObject* FastPyArrayType() {
+  static std::atomic<PyTypeObject*> cached{nullptr};
+  PyTypeObject* tp = cached.load(std::memory_order_acquire);
+  if (tp != nullptr && !has_seen_non_main_interpreter()) {
+    return tp;
+  }
+  return LoadPyArrayType(cached);
+}
+
+template <typename Arr>
+struct type_caster<mujoco::util::FixedArrayRef<Arr>> {
+  using Value = mujoco::util::FixedArrayRef<Arr>;
+  using Scalar = std::remove_cv_t<std::remove_all_extents_t<Arr>>;
+  using EigenRef = Eigen::Ref<mujoco::util::array_eigen_t<Arr>>;
+  using Props = EigenProps<EigenRef>;
+  using Array = array_t<
+      Scalar,
+      array::forcecast |
+          ((Props::row_major ? Props::inner_stride : Props::outer_stride) == 1
+               ? array::c_style
+           : (Props::row_major ? Props::outer_stride : Props::inner_stride) == 1
+               ? array::f_style
+               : 0)>;
+  static constexpr bool kIsConst =
+      std::is_const_v<std::remove_all_extents_t<Arr>>;
+  static constexpr int kNdim = mujoco::util::array_ndim_v<Arr>;
+  static constexpr ssize_t kDim0 = static_cast<ssize_t>(std::extent_v<Arr, 0>);
+  static constexpr ssize_t kDim1 = static_cast<ssize_t>(std::extent_v<Arr, 1>);
+  static_assert(kNdim == 1 || kNdim == 2);
+
+  PYBIND11_TYPE_CASTER(Value, type_caster<EigenRef>::name);
+
+  MUJOCO_ALWAYS_INLINE bool load(handle src, bool convert) {
+    if (Py_IS_TYPE(src.ptr(), FastPyArrayType())) {
+      const auto* arr = array_proxy(src.ptr());
+      const auto* descr = array_descriptor_proxy(arr->descr);
+      constexpr int kReqFlags = npy_api::NPY_ARRAY_C_CONTIGUOUS_ |
+                                npy_api::NPY_ARRAY_ALIGNED_ |
+                                (kIsConst ? 0 : npy_api::NPY_ARRAY_WRITEABLE_);
+      if ((arr->flags & kReqFlags) == kReqFlags &&
+          descr->type_num == npy_format_descriptor<Scalar>::value &&
+          (descr->byteorder == '=' || descr->byteorder == '|')) {
+        if constexpr (kNdim == 1) {
+          if (arr->nd == 1) {
+            if (arr->dimensions[0] != kDim0) {
+              return false;
+            }
+            value.data = reinterpret_cast<Arr*>(arr->data);
+            return true;
+          }
+          if (arr->nd == 2 && arr->dimensions[0] == kDim0 &&
+              arr->dimensions[1] == 1) {
+            value.data = reinterpret_cast<Arr*>(arr->data);
+            return true;
+          }
+          return false;
+        } else {
+          if (arr->nd == 2 && arr->dimensions[0] == kDim0 &&
+              arr->dimensions[1] == kDim1) {
+            value.data = reinterpret_cast<Arr*>(arr->data);
+            return true;
+          }
+        }
+      }
+    }
+    return LoadSlow(src, convert);
+  }
+
+ private:
+  PYBIND11_NOINLINE bool LoadSlow(handle src, bool convert) {
+    bool need_copy = !isinstance<Array>(src);
+    if (!need_copy) {
+      auto aref = reinterpret_borrow<Array>(src);
+      if (aref && (kIsConst || aref.writeable())) {
+        auto fits = Props::conformable(aref);
+        if (!fits) {
+          return false;
+        }
+        if (fits.template stride_compatible<Props>()) {
+          if constexpr (kIsConst) {
+            value.data = reinterpret_cast<Arr*>(aref.data());
+          } else {
+            value.data = reinterpret_cast<Arr*>(aref.mutable_data());
+          }
+          return true;
+        }
+      }
+      need_copy = true;
+    }
+    if constexpr (!kIsConst) {
+      return false;
+    } else {
+      if (!convert) {
+        return false;
+      }
+      Array copy = Array::ensure(src);
+      if (!copy) {
+        return false;
+      }
+      auto fits = Props::conformable(copy);
+      if (!fits || !fits.template stride_compatible<Props>()) {
+        return false;
+      }
+      value.data = reinterpret_cast<Arr*>(copy.data());
+      copy_ = std::move(copy);
+      return true;
+    }
+  }
+
+  // Use py::object (null-initialized) instead of py::array_t whose default
+  // constructor allocates a 0-element ndarray on every call.
+  std::conditional_t<kIsConst, object, char> copy_{};
+};
+}  // namespace pybind11::detail
 
 namespace mujoco::python {
 namespace _impl {
@@ -212,6 +354,17 @@ static constexpr void Def(
       .def(m, MjTraits::name, util::UnwrapArgs(std::forward<Func>(func)),
            ::pybind11::doc(MjTraits::doc),
            ::pybind11::call_guard<::pybind11::gil_scoped_release>());
+}
+
+// Like Def, but keeps the GIL and omits InterceptMjErrors for trivial,
+// infallible O(1) helpers that never log, allocate, or invoke callbacks.
+template <typename MjTraits>
+MUJOCO_ALWAYS_INLINE
+static constexpr void DefLeaf(::pybind11::module_& m) {
+  WithNamedArgs(MjTraits::param_names).def(
+      m, MjTraits::name,
+      util::UnwrapArgs(MjTraits::GetFunc()),
+      ::pybind11::doc(MjTraits::doc));
 }
 
 template <typename MjTraits, typename Func>

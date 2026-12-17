@@ -38,6 +38,9 @@ _c = mjwarp.Contact(
 _e = mjwarp.Constraint(
     **{f.name: None for f in dataclasses.fields(mjwarp.Constraint) if f.init}
 )
+_ig = mjwp_types.IslandGroups(**{
+    f.name: None for f in dataclasses.fields(mjwp_types.IslandGroups) if f.init
+})
 _cb = mjwp_types.Callback(
     **{f.name: None for f in dataclasses.fields(mjwp_types.Callback) if f.init}
 )
@@ -56,7 +59,9 @@ def _forward_shim(
     M_rownnz: wp.array[int],
     M_tile_colmask: wp.array2d[wp.uint64],
     M_tile_full: bool,
+    M_tile_has_efmK: bool,
     M_tile_offdiag: wp.array[int],
+    M_tile_size: int,
     M_tiles: tuple[mjwp_types.TileSet, ...],
     actuator_acc0: wp.array2d[float],
     actuator_actadr: wp.array[int],
@@ -83,6 +88,7 @@ def _forward_shim(
     actuator_gainprm: wp.array2d[mjwp_types.vec10],
     actuator_gaintype: wp.array[int],
     actuator_gear: wp.array2d[wp.spatial_vector],
+    actuator_group: wp.array[int],
     actuator_history: wp.array2d[wp.vec2i],
     actuator_historyadr: wp.array2d[int],
     actuator_lengthrange: wp.array2d[wp.vec2],
@@ -116,6 +122,7 @@ def _forward_shim(
     body_quat: wp.array2d[wp.quat],
     body_rootid: wp.array[int],
     body_simple: wp.array[int],
+    body_subtree_treeid: wp.array[int],
     body_subtreemass: wp.array2d[float],
     body_subtreenum: wp.array[int],
     body_tree: tuple[wp.array[int], ...],
@@ -161,6 +168,7 @@ def _forward_shim(
     efm_L_K_src: wp.array[int],
     efm_L_M_src: wp.array[int],
     efm_L_colind: wp.array[int],
+    efm_L_comp_adr: wp.array[int],
     efm_L_dofid: wp.array[int],
     efm_L_rowadr: wp.array[int],
     efm_L_rownnz: wp.array[int],
@@ -190,6 +198,7 @@ def _forward_shim(
     flex_activelayers: wp.array[int],
     flex_bending: wp.array[float],
     flex_bendingadr: wp.array[int],
+    flex_bvh_leaf: wp.array[int],
     flex_bvh_tree: tuple[wp.array[int], ...],
     flex_bvhadr: wp.array[int],
     flex_bvhflexid: wp.array[int],
@@ -236,6 +245,7 @@ def _forward_shim(
     flex_elemnum: wp.array[int],
     flex_friction: wp.array[wp.vec3],
     flex_gap: wp.array[float],
+    flex_geom_id: wp.array[int],
     flex_interp: wp.array[int],
     flex_interp_assemblable: bool,
     flex_margin: wp.array[float],
@@ -244,6 +254,7 @@ def _forward_shim(
     flex_nodeadr: wp.array[int],
     flex_nodebodyid: wp.array[int],
     flex_nodenum: wp.array[int],
+    flex_plane_id: wp.array[int],
     flex_plasticadr: wp.array[int],
     flex_plasticmode: wp.array[int],
     flex_priority: wp.array[int],
@@ -291,6 +302,7 @@ def _forward_shim(
     flexstrain_J_rowadr: wp.array[int],
     flexstrain_J_rownnz: wp.array[int],
     flg_adhesion: bool,
+    flg_gravcomp: wp.array[int],
     flg_surfacevel: bool,
     geom_aabb: wp.array3d[wp.vec3],
     geom_adhesion: wp.array2d[float],
@@ -317,25 +329,33 @@ def _forward_shim(
     geom_solref: wp.array2d[wp.vec2],
     geom_surfacevel: wp.array2d[mjwp_types.vec6],
     geom_type: wp.array[int],
+    h_invperm: wp.array[int],
+    h_perm: wp.array[int],
     has_1d_flex: bool,
     has_2d_flex: bool,
     has_3d_flex: bool,
     has_cylinder_geom: bool,
     has_efm_actuator: bool,
     has_ellipsoid_geom: bool,
+    has_flex_2d_bending: bool,
     has_flex_edge_stiff_damp: bool,
+    has_flex_elasticity: bool,
     has_flex_elem_geom_contact: bool,
+    has_flex_flex_collide: bool,
     has_flex_flex_contact: bool,
     has_flex_geom_contact: bool,
+    has_flex_rod_box: bool,
     has_flex_selfcollide: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
     has_fluid: bool,
+    has_h_perm: bool,
     has_non_simple_flex: bool,
     has_plane_geom: bool,
     has_reducible_flex: bool,
     has_reducible_flex_pair: bool,
     has_sdf_geom: bool,
+    has_sensor_collision_interval: bool,
     has_tendon_damping: bool,
     has_tendon_stiffness: bool,
     has_unsupported_flex_interp: bool,
@@ -344,7 +364,9 @@ def _forward_shim(
     hfield_ncol: wp.array[int],
     hfield_nrow: wp.array[int],
     hfield_size: wp.array[wp.vec4],
+    ipc_flex_error: int,
     is_sparse: bool,
+    island_tree_nv: int,
     jnt_actfrclimited: wp.array[bool],
     jnt_actfrcrange: wp.array2d[wp.vec2],
     jnt_actgravcomp: wp.array[int],
@@ -364,6 +386,7 @@ def _forward_shim(
     jnt_stiffness: wp.array2d[float],
     jnt_stiffnesspoly: wp.array2d[wp.vec2],
     jnt_type: wp.array[int],
+    kinematics_lanes: tuple[mjwp_types.LaneSet, ...],
     light_bodyid: wp.array[int],
     light_dir: wp.array2d[wp.vec3],
     light_dir0: wp.array2d[wp.vec3],
@@ -374,6 +397,7 @@ def _forward_shim(
     light_targetbodyid: wp.array[int],
     mat_rgba: wp.array2d[wp.vec4],
     max_efc_J_rownnz: int,
+    max_flex_interp_npc: int,
     max_ten_J_rownnz: int,
     max_wrap_chain: int,
     mesh_bvhadr: wp.array[int],
@@ -382,6 +406,7 @@ def _forward_shim(
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_graphvert: wp.array[wp.vec3],
     mesh_hullblk: wp.array[wp.vec2i],
     mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_hulledge_vert: wp.array[mjwp_types.vec12],
@@ -435,6 +460,7 @@ def _forward_shim(
     nflexrodhinge: int,
     nflexvert: int,
     ngeom: int,
+    nhfield: int,
     nhistory: int,
     njnt: int,
     nlight: int,
@@ -447,7 +473,12 @@ def _forward_shim(
     nplugin: int,
     npolygonmax: int,
     nrangefinder: int,
+    nsensor: int,
+    nsensor_contact_sort_acc: int,
+    nsensor_contact_sort_pos: int,
+    nsensor_contact_sort_vel: int,
     nsensorcollision: int,
+    nsensordata: int,
     nsensortaxel: int,
     nsite: int,
     ntactileweld: int,
@@ -457,9 +488,12 @@ def _forward_shim(
     nv: int,
     nv_pad: int,
     nwrap: int,
+    nxn_geom_pair_body: wp.array[wp.vec2i],
     nxn_geom_pair_filtered: wp.array[wp.vec2i],
     nxn_pairid: wp.array[wp.vec2i],
     nxn_pairid_filtered: wp.array[wp.vec2i],
+    nxn_treepair_adr: wp.array[int],
+    nxn_treepair_body: wp.array[wp.vec2i],
     oct_aabb: wp.array2d[wp.vec3],
     oct_child: wp.array[mjwp_types.vec8i],
     oct_coeff: wp.array[mjwp_types.vec8],
@@ -498,6 +532,7 @@ def _forward_shim(
     sensor_e_kinetic: bool,
     sensor_e_potential: bool,
     sensor_history: wp.array2d[wp.vec2i],
+    sensor_history_stages: int,
     sensor_historyadr: wp.array2d[int],
     sensor_interval: wp.array2d[wp.vec2],
     sensor_intprm: wp.array2d[int],
@@ -506,6 +541,7 @@ def _forward_shim(
     sensor_limitvel_adr: wp.array[int],
     sensor_objid: wp.array[int],
     sensor_objtype: wp.array[int],
+    sensor_plain_types: int,
     sensor_pos_adr: wp.array[int],
     sensor_rangefinder_adr: wp.array[int],
     sensor_rangefinder_bodyid: wp.array[int],
@@ -519,6 +555,7 @@ def _forward_shim(
     sensor_tendonactfrc_adr: wp.array[int],
     sensor_touch_adr: wp.array[int],
     sensor_type: wp.array[int],
+    sensor_user_stages: int,
     sensor_vel_adr: wp.array[int],
     site_bodyid: wp.array[int],
     site_pos: wp.array2d[wp.vec3],
@@ -566,7 +603,7 @@ def _forward_shim(
     tendon_type: wp.array[int],
     tree_dofadr: wp.array[int],
     tree_dofnum: wp.array[int],
-    tree_sleep_policy: wp.array[int],
+    tree_sleep_policy: wp.array2d[int],
     weld_tactile_id: wp.array[int],
     wrap_capstan: wp.array2d[float],
     wrap_chain_adr: wp.array[int],
@@ -587,6 +624,7 @@ def _forward_shim(
     opt__contact_sensor_maxmatch: int,
     opt__density: wp.array[float],
     opt__deterministic: int,
+    opt__disableactuator: int,
     opt__disableflags: int,
     opt__enableflags: int,
     opt__fricmix: int,
@@ -612,13 +650,17 @@ def _forward_shim(
     opt__warn_overflow: int,
     opt__wind: wp.array[wp.vec3],
     # Data
+    island_order: bool,
     naccdmax: int,
     naconmax: int,
     njmax: int,
     njmax_nnz: int,
     njmax_pad: int,
-    nvmax: int,
-    nvmax_pad: int,
+    island_groups__njmax: int,
+    island_groups__ntree: int,
+    island_groups__nv: int,
+    island_groups__nworld: int,
+    island_groups__width: int,
     M: wp.array2d[float],
     act: wp.array2d[float],
     act_dot: wp.array2d[float],
@@ -628,9 +670,6 @@ def _forward_shim(
     actuator_velocity: wp.array2d[float],
     body_awake: wp.array2d[int],
     body_awake_ind: wp.array2d[int],
-    cJ: wp.array3d[float],
-    cM: wp.array3d[float],
-    cMa: wp.array2d[float],
     cacc: wp.array2d[wp.spatial_vector],
     cam_xmat: wp.array2d[wp.mat33],
     cam_xpos: wp.array2d[wp.vec3],
@@ -641,21 +680,14 @@ def _forward_shim(
     capblock_num: wp.array2d[int],
     capblock_weight: wp.array2d[mjwp_types.vec9],
     cdof: wp.array2d[wp.spatial_vector],
-    cdof_dof: wp.array2d[int],
     cdof_dot: wp.array2d[wp.spatial_vector],
     cfrc_ext: wp.array2d[wp.spatial_vector],
     cfrc_int: wp.array2d[wp.spatial_vector],
     cinert: wp.array2d[mjwp_types.vec10],
-    cqacc: wp.array2d[float],
-    cqacc_smooth: wp.array2d[float],
-    cqacc_warmstart: wp.array2d[float],
-    cqfrc_constraint: wp.array2d[float],
-    cqfrc_smooth: wp.array2d[float],
     crb: wp.array2d[mjwp_types.vec10],
     ctrl: wp.array2d[float],
     cvel: wp.array2d[wp.spatial_vector],
     dof_awake_ind: wp.array2d[int],
-    dof_cdof: wp.array2d[int],
     dof_frictionadr: wp.array2d[int],
     dof_island: wp.array2d[int],
     dof_islandid: wp.array2d[int],
@@ -718,7 +750,6 @@ def _forward_shim(
     moment_rownnz: wp.array2d[int],
     nacon: wp.array[int],
     nbody_awake: wp.array[int],
-    ncdof: wp.array[int],
     ncollision: wp.array[int],
     ne: wp.array[int],
     nefc: wp.array[int],
@@ -728,6 +759,9 @@ def _forward_shim(
     nl: wp.array[int],
     ntree_awake: wp.array[int],
     nv_awake: wp.array[int],
+    nxn_awake_tp_count: wp.array[int],
+    nxn_awake_tp_id: wp.array2d[int],
+    nxn_awake_tp_prefix: wp.array2d[int],
     overflow: wp.array[int],
     plastic: wp.array2d[float],
     qH: wp.array2d[float],
@@ -817,11 +851,33 @@ def _forward_shim(
     efc__state: wp.array2d[int],
     efc__type: wp.array2d[int],
     efc__vel: wp.array2d[float],
+    island_groups__dof_densecol: wp.array2d[int],
+    island_groups__dof_group: wp.array2d[int],
+    island_groups__efc_group: wp.array2d[int],
+    island_groups__group_asleep: wp.array2d[bool],
+    island_groups__group_dense: wp.array2d[wp.vec4i],
+    island_groups__group_idofadr: wp.array2d[int],
+    island_groups__group_iefcadr: wp.array2d[int],
+    island_groups__group_island0: wp.array2d[int],
+    island_groups__group_nefc: wp.array2d[int],
+    island_groups__group_nisland: wp.array2d[int],
+    island_groups__group_nv: wp.array2d[int],
+    island_groups__island_acc: wp.array2d[int],
+    island_groups__island_count: wp.array2d[int],
+    island_groups__island_cursor: wp.array2d[int],
+    island_groups__island_group: wp.array2d[int],
+    island_groups__island_parent: wp.array2d[int],
+    island_groups__island_rowadr: wp.array2d[int],
+    island_groups__ngroup: wp.array[int],
+    island_groups__tree_group: wp.array2d[int],
+    island_groups__tree_iofs: wp.array2d[int],
+    island_groups__tree_nrow: wp.array2d[int],
 ):
   _m.opt = _o
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
   _m.M_colind = M_colind
   _m.M_elemid = M_elemid
   _m.M_hinit_i = M_hinit_i
@@ -831,7 +887,9 @@ def _forward_shim(
   _m.M_rownnz = M_rownnz
   _m.M_tile_colmask = M_tile_colmask
   _m.M_tile_full = M_tile_full
+  _m.M_tile_has_efmK = M_tile_has_efmK
   _m.M_tile_offdiag = M_tile_offdiag
+  _m.M_tile_size = M_tile_size
   _m.M_tiles = M_tiles
   _m.actuator_acc0 = actuator_acc0
   _m.actuator_actadr = actuator_actadr
@@ -858,6 +916,7 @@ def _forward_shim(
   _m.actuator_gainprm = actuator_gainprm
   _m.actuator_gaintype = actuator_gaintype
   _m.actuator_gear = actuator_gear
+  _m.actuator_group = actuator_group
   _m.actuator_history = actuator_history
   _m.actuator_historyadr = actuator_historyadr
   _m.actuator_lengthrange = actuator_lengthrange
@@ -891,6 +950,7 @@ def _forward_shim(
   _m.body_quat = body_quat
   _m.body_rootid = body_rootid
   _m.body_simple = body_simple
+  _m.body_subtree_treeid = body_subtree_treeid
   _m.body_subtreemass = body_subtreemass
   _m.body_subtreenum = body_subtreenum
   _m.body_tree = body_tree
@@ -936,6 +996,7 @@ def _forward_shim(
   _m.efm_L_K_src = efm_L_K_src
   _m.efm_L_M_src = efm_L_M_src
   _m.efm_L_colind = efm_L_colind
+  _m.efm_L_comp_adr = efm_L_comp_adr
   _m.efm_L_dofid = efm_L_dofid
   _m.efm_L_rowadr = efm_L_rowadr
   _m.efm_L_rownnz = efm_L_rownnz
@@ -965,6 +1026,7 @@ def _forward_shim(
   _m.flex_activelayers = flex_activelayers
   _m.flex_bending = flex_bending
   _m.flex_bendingadr = flex_bendingadr
+  _m.flex_bvh_leaf = flex_bvh_leaf
   _m.flex_bvh_tree = flex_bvh_tree
   _m.flex_bvhadr = flex_bvhadr
   _m.flex_bvhflexid = flex_bvhflexid
@@ -1011,6 +1073,7 @@ def _forward_shim(
   _m.flex_elemnum = flex_elemnum
   _m.flex_friction = flex_friction
   _m.flex_gap = flex_gap
+  _m.flex_geom_id = flex_geom_id
   _m.flex_interp = flex_interp
   _m.flex_interp_assemblable = flex_interp_assemblable
   _m.flex_margin = flex_margin
@@ -1019,6 +1082,7 @@ def _forward_shim(
   _m.flex_nodeadr = flex_nodeadr
   _m.flex_nodebodyid = flex_nodebodyid
   _m.flex_nodenum = flex_nodenum
+  _m.flex_plane_id = flex_plane_id
   _m.flex_plasticadr = flex_plasticadr
   _m.flex_plasticmode = flex_plasticmode
   _m.flex_priority = flex_priority
@@ -1066,6 +1130,7 @@ def _forward_shim(
   _m.flexstrain_J_rowadr = flexstrain_J_rowadr
   _m.flexstrain_J_rownnz = flexstrain_J_rownnz
   _m.flg_adhesion = flg_adhesion
+  _m.flg_gravcomp = flg_gravcomp
   _m.flg_surfacevel = flg_surfacevel
   _m.geom_aabb = geom_aabb
   _m.geom_adhesion = geom_adhesion
@@ -1092,25 +1157,33 @@ def _forward_shim(
   _m.geom_solref = geom_solref
   _m.geom_surfacevel = geom_surfacevel
   _m.geom_type = geom_type
+  _m.h_invperm = h_invperm
+  _m.h_perm = h_perm
   _m.has_1d_flex = has_1d_flex
   _m.has_2d_flex = has_2d_flex
   _m.has_3d_flex = has_3d_flex
   _m.has_cylinder_geom = has_cylinder_geom
   _m.has_efm_actuator = has_efm_actuator
   _m.has_ellipsoid_geom = has_ellipsoid_geom
+  _m.has_flex_2d_bending = has_flex_2d_bending
   _m.has_flex_edge_stiff_damp = has_flex_edge_stiff_damp
+  _m.has_flex_elasticity = has_flex_elasticity
   _m.has_flex_elem_geom_contact = has_flex_elem_geom_contact
+  _m.has_flex_flex_collide = has_flex_flex_collide
   _m.has_flex_flex_contact = has_flex_flex_contact
   _m.has_flex_geom_contact = has_flex_geom_contact
+  _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
   _m.has_fluid = has_fluid
+  _m.has_h_perm = has_h_perm
   _m.has_non_simple_flex = has_non_simple_flex
   _m.has_plane_geom = has_plane_geom
   _m.has_reducible_flex = has_reducible_flex
   _m.has_reducible_flex_pair = has_reducible_flex_pair
   _m.has_sdf_geom = has_sdf_geom
+  _m.has_sensor_collision_interval = has_sensor_collision_interval
   _m.has_tendon_damping = has_tendon_damping
   _m.has_tendon_stiffness = has_tendon_stiffness
   _m.has_unsupported_flex_interp = has_unsupported_flex_interp
@@ -1119,7 +1192,9 @@ def _forward_shim(
   _m.hfield_ncol = hfield_ncol
   _m.hfield_nrow = hfield_nrow
   _m.hfield_size = hfield_size
+  _m.ipc_flex_error = ipc_flex_error
   _m.is_sparse = is_sparse
+  _m.island_tree_nv = island_tree_nv
   _m.jnt_actfrclimited = jnt_actfrclimited
   _m.jnt_actfrcrange = jnt_actfrcrange
   _m.jnt_actgravcomp = jnt_actgravcomp
@@ -1139,6 +1214,7 @@ def _forward_shim(
   _m.jnt_stiffness = jnt_stiffness
   _m.jnt_stiffnesspoly = jnt_stiffnesspoly
   _m.jnt_type = jnt_type
+  _m.kinematics_lanes = kinematics_lanes
   _m.light_bodyid = light_bodyid
   _m.light_dir = light_dir
   _m.light_dir0 = light_dir0
@@ -1149,6 +1225,7 @@ def _forward_shim(
   _m.light_targetbodyid = light_targetbodyid
   _m.mat_rgba = mat_rgba
   _m.max_efc_J_rownnz = max_efc_J_rownnz
+  _m.max_flex_interp_npc = max_flex_interp_npc
   _m.max_ten_J_rownnz = max_ten_J_rownnz
   _m.max_wrap_chain = max_wrap_chain
   _m.mesh_bvhadr = mesh_bvhadr
@@ -1157,6 +1234,7 @@ def _forward_shim(
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
   _m.mesh_graphadr = mesh_graphadr
+  _m.mesh_graphvert = mesh_graphvert
   _m.mesh_hullblk = mesh_hullblk
   _m.mesh_hulledge_id = mesh_hulledge_id
   _m.mesh_hulledge_vert = mesh_hulledge_vert
@@ -1210,6 +1288,7 @@ def _forward_shim(
   _m.nflexrodhinge = nflexrodhinge
   _m.nflexvert = nflexvert
   _m.ngeom = ngeom
+  _m.nhfield = nhfield
   _m.nhistory = nhistory
   _m.njnt = njnt
   _m.nlight = nlight
@@ -1222,7 +1301,12 @@ def _forward_shim(
   _m.nplugin = nplugin
   _m.npolygonmax = npolygonmax
   _m.nrangefinder = nrangefinder
+  _m.nsensor = nsensor
+  _m.nsensor_contact_sort_acc = nsensor_contact_sort_acc
+  _m.nsensor_contact_sort_pos = nsensor_contact_sort_pos
+  _m.nsensor_contact_sort_vel = nsensor_contact_sort_vel
   _m.nsensorcollision = nsensorcollision
+  _m.nsensordata = nsensordata
   _m.nsensortaxel = nsensortaxel
   _m.nsite = nsite
   _m.ntactileweld = ntactileweld
@@ -1232,9 +1316,12 @@ def _forward_shim(
   _m.nv = nv
   _m.nv_pad = nv_pad
   _m.nwrap = nwrap
+  _m.nxn_geom_pair_body = nxn_geom_pair_body
   _m.nxn_geom_pair_filtered = nxn_geom_pair_filtered
   _m.nxn_pairid = nxn_pairid
   _m.nxn_pairid_filtered = nxn_pairid_filtered
+  _m.nxn_treepair_adr = nxn_treepair_adr
+  _m.nxn_treepair_body = nxn_treepair_body
   _m.oct_aabb = oct_aabb
   _m.oct_child = oct_child
   _m.oct_coeff = oct_coeff
@@ -1246,6 +1333,7 @@ def _forward_shim(
   _m.opt.contact_sensor_maxmatch = opt__contact_sensor_maxmatch
   _m.opt.density = opt__density
   _m.opt.deterministic = opt__deterministic
+  _m.opt.disableactuator = opt__disableactuator
   _m.opt.disableflags = opt__disableflags
   _m.opt.enableflags = opt__enableflags
   _m.opt.fricmix = opt__fricmix
@@ -1305,6 +1393,7 @@ def _forward_shim(
   _m.sensor_e_kinetic = sensor_e_kinetic
   _m.sensor_e_potential = sensor_e_potential
   _m.sensor_history = sensor_history
+  _m.sensor_history_stages = sensor_history_stages
   _m.sensor_historyadr = sensor_historyadr
   _m.sensor_interval = sensor_interval
   _m.sensor_intprm = sensor_intprm
@@ -1313,6 +1402,7 @@ def _forward_shim(
   _m.sensor_limitvel_adr = sensor_limitvel_adr
   _m.sensor_objid = sensor_objid
   _m.sensor_objtype = sensor_objtype
+  _m.sensor_plain_types = sensor_plain_types
   _m.sensor_pos_adr = sensor_pos_adr
   _m.sensor_rangefinder_adr = sensor_rangefinder_adr
   _m.sensor_rangefinder_bodyid = sensor_rangefinder_bodyid
@@ -1326,6 +1416,7 @@ def _forward_shim(
   _m.sensor_tendonactfrc_adr = sensor_tendonactfrc_adr
   _m.sensor_touch_adr = sensor_touch_adr
   _m.sensor_type = sensor_type
+  _m.sensor_user_stages = sensor_user_stages
   _m.sensor_vel_adr = sensor_vel_adr
   _m.site_bodyid = site_bodyid
   _m.site_pos = site_pos
@@ -1395,9 +1486,6 @@ def _forward_shim(
   _d.actuator_velocity = actuator_velocity
   _d.body_awake = body_awake
   _d.body_awake_ind = body_awake_ind
-  _d.cJ = cJ
-  _d.cM = cM
-  _d.cMa = cMa
   _d.cacc = cacc
   _d.cam_xmat = cam_xmat
   _d.cam_xpos = cam_xpos
@@ -1408,7 +1496,6 @@ def _forward_shim(
   _d.capblock_num = capblock_num
   _d.capblock_weight = capblock_weight
   _d.cdof = cdof
-  _d.cdof_dof = cdof_dof
   _d.cdof_dot = cdof_dot
   _d.cfrc_ext = cfrc_ext
   _d.cfrc_int = cfrc_int
@@ -1432,16 +1519,10 @@ def _forward_shim(
   _d.contact.type = contact__type
   _d.contact.vert = contact__vert
   _d.contact.worldid = contact__worldid
-  _d.cqacc = cqacc
-  _d.cqacc_smooth = cqacc_smooth
-  _d.cqacc_warmstart = cqacc_warmstart
-  _d.cqfrc_constraint = cqfrc_constraint
-  _d.cqfrc_smooth = cqfrc_smooth
   _d.crb = crb
   _d.ctrl = ctrl
   _d.cvel = cvel
   _d.dof_awake_ind = dof_awake_ind
-  _d.dof_cdof = dof_cdof
   _d.dof_frictionadr = dof_frictionadr
   _d.dof_island = dof_island
   _d.dof_islandid = dof_islandid
@@ -1505,12 +1586,39 @@ def _forward_shim(
   _d.geom_xquat = geom_xquat
   _d.history = history
   _d.island_dofadr = island_dofadr
+  _d.island_groups.dof_densecol = island_groups__dof_densecol
+  _d.island_groups.dof_group = island_groups__dof_group
+  _d.island_groups.efc_group = island_groups__efc_group
+  _d.island_groups.group_asleep = island_groups__group_asleep
+  _d.island_groups.group_dense = island_groups__group_dense
+  _d.island_groups.group_idofadr = island_groups__group_idofadr
+  _d.island_groups.group_iefcadr = island_groups__group_iefcadr
+  _d.island_groups.group_island0 = island_groups__group_island0
+  _d.island_groups.group_nefc = island_groups__group_nefc
+  _d.island_groups.group_nisland = island_groups__group_nisland
+  _d.island_groups.group_nv = island_groups__group_nv
+  _d.island_groups.island_acc = island_groups__island_acc
+  _d.island_groups.island_count = island_groups__island_count
+  _d.island_groups.island_cursor = island_groups__island_cursor
+  _d.island_groups.island_group = island_groups__island_group
+  _d.island_groups.island_parent = island_groups__island_parent
+  _d.island_groups.island_rowadr = island_groups__island_rowadr
+  _d.island_groups.ngroup = island_groups__ngroup
+  _d.island_groups.njmax = island_groups__njmax
+  _d.island_groups.ntree = island_groups__ntree
+  _d.island_groups.nv = island_groups__nv
+  _d.island_groups.nworld = island_groups__nworld
+  _d.island_groups.tree_group = island_groups__tree_group
+  _d.island_groups.tree_iofs = island_groups__tree_iofs
+  _d.island_groups.tree_nrow = island_groups__tree_nrow
+  _d.island_groups.width = island_groups__width
   _d.island_idofadr = island_idofadr
   _d.island_iefcadr = island_iefcadr
   _d.island_ne = island_ne
   _d.island_nefc = island_nefc
   _d.island_nf = island_nf
   _d.island_nv = island_nv
+  _d.island_order = island_order
   _d.light_xdir = light_xdir
   _d.light_xpos = light_xpos
   _d.map_dof2idof = map_dof2idof
@@ -1526,7 +1634,6 @@ def _forward_shim(
   _d.nacon = nacon
   _d.naconmax = naconmax
   _d.nbody_awake = nbody_awake
-  _d.ncdof = ncdof
   _d.ncollision = ncollision
   _d.ne = ne
   _d.nefc = nefc
@@ -1539,8 +1646,9 @@ def _forward_shim(
   _d.nl = nl
   _d.ntree_awake = ntree_awake
   _d.nv_awake = nv_awake
-  _d.nvmax = nvmax
-  _d.nvmax_pad = nvmax_pad
+  _d.nxn_awake_tp_count = nxn_awake_tp_count
+  _d.nxn_awake_tp_id = nxn_awake_tp_id
+  _d.nxn_awake_tp_prefix = nxn_awake_tp_prefix
   _d.overflow = overflow
   _d.plastic = plastic
   _d.qH = qH
@@ -1605,8 +1713,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       'actuator_velocity': d._impl.actuator_velocity.shape,
       'body_awake': d._impl.body_awake.shape,
       'body_awake_ind': d._impl.body_awake_ind.shape,
-      'cJ': d._impl.cJ.shape,
-      'cM': d._impl.cM.shape,
       'cacc': d._impl.cacc.shape,
       'cam_xmat': d.cam_xmat.shape,
       'cam_xpos': d.cam_xpos.shape,
@@ -1617,18 +1723,13 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       'capblock_num': d._impl.capblock_num.shape,
       'capblock_weight': d._impl.capblock_weight.shape,
       'cdof': d.cdof.shape,
-      'cdof_dof': d._impl.cdof_dof.shape,
       'cdof_dot': d.cdof_dot.shape,
       'cfrc_ext': d._impl.cfrc_ext.shape,
       'cfrc_int': d._impl.cfrc_int.shape,
       'cinert': d._impl.cinert.shape,
-      'cqacc_smooth': d._impl.cqacc_smooth.shape,
-      'cqacc_warmstart': d._impl.cqacc_warmstart.shape,
-      'cqfrc_smooth': d._impl.cqfrc_smooth.shape,
       'crb': d._impl.crb.shape,
       'cvel': d.cvel.shape,
       'dof_awake_ind': d._impl.dof_awake_ind.shape,
-      'dof_cdof': d._impl.dof_cdof.shape,
       'dof_frictionadr': d._impl.dof_frictionadr.shape,
       'dof_island': d._impl.dof_island.shape,
       'dof_islandid': d._impl.dof_islandid.shape,
@@ -1668,7 +1769,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       'flexvert_xpos': d._impl.flexvert_xpos.shape,
       'geom_xpos': d.geom_xpos.shape,
       'geom_xquat': d._impl.geom_xquat.shape,
-      'history': d.history.shape,
       'island_dofadr': d._impl.island_dofadr.shape,
       'island_idofadr': d._impl.island_idofadr.shape,
       'island_iefcadr': d._impl.island_iefcadr.shape,
@@ -1687,7 +1787,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       'moment_rownnz': d._impl.moment_rownnz.shape,
       'nacon': d._impl.nacon.shape,
       'nbody_awake': d._impl.nbody_awake.shape,
-      'ncdof': d._impl.ncdof.shape,
       'ncollision': d._impl.ncollision.shape,
       'ne': d._impl.ne.shape,
       'nefc': d._impl.nefc.shape,
@@ -1697,6 +1796,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       'nl': d._impl.nl.shape,
       'ntree_awake': d._impl.ntree_awake.shape,
       'nv_awake': d._impl.nv_awake.shape,
+      'nxn_awake_tp_count': d._impl.nxn_awake_tp_count.shape,
+      'nxn_awake_tp_id': d._impl.nxn_awake_tp_id.shape,
+      'nxn_awake_tp_prefix': d._impl.nxn_awake_tp_prefix.shape,
       'overflow': d._impl.overflow.shape,
       'qH': d._impl.qH.shape,
       'qHDiagInv': d._impl.qHDiagInv.shape,
@@ -1780,10 +1882,45 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       'efc__state': d._impl.efc__state.shape,
       'efc__type': d._impl.efc__type.shape,
       'efc__vel': d._impl.efc__vel.shape,
+      'island_groups__dof_densecol': d._impl.island_groups__dof_densecol.shape,
+      'island_groups__dof_group': d._impl.island_groups__dof_group.shape,
+      'island_groups__efc_group': d._impl.island_groups__efc_group.shape,
+      'island_groups__group_asleep': d._impl.island_groups__group_asleep.shape,
+      'island_groups__group_dense': d._impl.island_groups__group_dense.shape,
+      'island_groups__group_idofadr': (
+          d._impl.island_groups__group_idofadr.shape
+      ),
+      'island_groups__group_iefcadr': (
+          d._impl.island_groups__group_iefcadr.shape
+      ),
+      'island_groups__group_island0': (
+          d._impl.island_groups__group_island0.shape
+      ),
+      'island_groups__group_nefc': d._impl.island_groups__group_nefc.shape,
+      'island_groups__group_nisland': (
+          d._impl.island_groups__group_nisland.shape
+      ),
+      'island_groups__group_nv': d._impl.island_groups__group_nv.shape,
+      'island_groups__island_acc': d._impl.island_groups__island_acc.shape,
+      'island_groups__island_count': d._impl.island_groups__island_count.shape,
+      'island_groups__island_cursor': (
+          d._impl.island_groups__island_cursor.shape
+      ),
+      'island_groups__island_group': d._impl.island_groups__island_group.shape,
+      'island_groups__island_parent': (
+          d._impl.island_groups__island_parent.shape
+      ),
+      'island_groups__island_rowadr': (
+          d._impl.island_groups__island_rowadr.shape
+      ),
+      'island_groups__ngroup': d._impl.island_groups__ngroup.shape,
+      'island_groups__tree_group': d._impl.island_groups__tree_group.shape,
+      'island_groups__tree_iofs': d._impl.island_groups__tree_iofs.shape,
+      'island_groups__tree_nrow': d._impl.island_groups__tree_nrow.shape,
   }
   jf = ffi.jax_callable_variadic_tuple(
       _forward_shim,
-      num_outputs=183,
+      num_outputs=198,
       output_dims=output_dims,
       vmap_method=None,
       in_out_argnames=set([
@@ -1795,8 +1932,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'actuator_velocity',
           'body_awake',
           'body_awake_ind',
-          'cJ',
-          'cM',
           'cacc',
           'cam_xmat',
           'cam_xpos',
@@ -1807,18 +1942,13 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'capblock_num',
           'capblock_weight',
           'cdof',
-          'cdof_dof',
           'cdof_dot',
           'cfrc_ext',
           'cfrc_int',
           'cinert',
-          'cqacc_smooth',
-          'cqacc_warmstart',
-          'cqfrc_smooth',
           'crb',
           'cvel',
           'dof_awake_ind',
-          'dof_cdof',
           'dof_frictionadr',
           'dof_island',
           'dof_islandid',
@@ -1858,7 +1988,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'flexvert_xpos',
           'geom_xpos',
           'geom_xquat',
-          'history',
           'island_dofadr',
           'island_idofadr',
           'island_iefcadr',
@@ -1877,7 +2006,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'moment_rownnz',
           'nacon',
           'nbody_awake',
-          'ncdof',
           'ncollision',
           'ne',
           'nefc',
@@ -1887,6 +2015,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'nl',
           'ntree_awake',
           'nv_awake',
+          'nxn_awake_tp_count',
+          'nxn_awake_tp_id',
+          'nxn_awake_tp_prefix',
           'overflow',
           'qH',
           'qHDiagInv',
@@ -1970,6 +2101,27 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'efc__state',
           'efc__type',
           'efc__vel',
+          'island_groups__dof_densecol',
+          'island_groups__dof_group',
+          'island_groups__efc_group',
+          'island_groups__group_asleep',
+          'island_groups__group_dense',
+          'island_groups__group_idofadr',
+          'island_groups__group_iefcadr',
+          'island_groups__group_island0',
+          'island_groups__group_nefc',
+          'island_groups__group_nisland',
+          'island_groups__group_nv',
+          'island_groups__island_acc',
+          'island_groups__island_count',
+          'island_groups__island_cursor',
+          'island_groups__island_group',
+          'island_groups__island_parent',
+          'island_groups__island_rowadr',
+          'island_groups__ngroup',
+          'island_groups__tree_group',
+          'island_groups__tree_iofs',
+          'island_groups__tree_nrow',
       ]),
       stage_in_argnames=set([
           'M',
@@ -2006,9 +2158,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'body_pos',
           'body_quat',
           'body_subtreemass',
-          'cJ',
-          'cM',
-          'cMa',
           'cacc',
           'cam_fovy',
           'cam_intrinsic',
@@ -2027,7 +2176,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'capblock_num',
           'capblock_weight',
           'cdof',
-          'cdof_dof',
           'cdof_dot',
           'cfrc_ext',
           'cfrc_int',
@@ -2051,17 +2199,11 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'contact__type',
           'contact__vert',
           'contact__worldid',
-          'cqacc',
-          'cqacc_smooth',
-          'cqacc_warmstart',
-          'cqfrc_constraint',
-          'cqfrc_smooth',
           'crb',
           'ctrl',
           'cvel',
           'dof_armature',
           'dof_awake_ind',
-          'dof_cdof',
           'dof_damping',
           'dof_dampingpoly',
           'dof_frictionadr',
@@ -2151,6 +2293,27 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'hfield_data',
           'history',
           'island_dofadr',
+          'island_groups__dof_densecol',
+          'island_groups__dof_group',
+          'island_groups__efc_group',
+          'island_groups__group_asleep',
+          'island_groups__group_dense',
+          'island_groups__group_idofadr',
+          'island_groups__group_iefcadr',
+          'island_groups__group_island0',
+          'island_groups__group_nefc',
+          'island_groups__group_nisland',
+          'island_groups__group_nv',
+          'island_groups__island_acc',
+          'island_groups__island_count',
+          'island_groups__island_cursor',
+          'island_groups__island_group',
+          'island_groups__island_parent',
+          'island_groups__island_rowadr',
+          'island_groups__ngroup',
+          'island_groups__tree_group',
+          'island_groups__tree_iofs',
+          'island_groups__tree_nrow',
           'island_idofadr',
           'island_iefcadr',
           'island_ne',
@@ -2185,7 +2348,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'moment_rownnz',
           'nacon',
           'nbody_awake',
-          'ncdof',
           'ncollision',
           'ne',
           'nefc',
@@ -2195,6 +2357,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'nl',
           'ntree_awake',
           'nv_awake',
+          'nxn_awake_tp_count',
+          'nxn_awake_tp_id',
+          'nxn_awake_tp_prefix',
           'opt__ccd_tolerance',
           'opt__density',
           'opt__gravity',
@@ -2280,6 +2445,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'tree_asleep',
           'tree_awake',
           'tree_island',
+          'tree_sleep_policy',
           'wrap_capstan',
           'wrap_obj',
           'wrap_prm',
@@ -2301,8 +2467,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'actuator_velocity',
           'body_awake',
           'body_awake_ind',
-          'cJ',
-          'cM',
           'cacc',
           'cam_xmat',
           'cam_xpos',
@@ -2313,7 +2477,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'capblock_num',
           'capblock_weight',
           'cdof',
-          'cdof_dof',
           'cdof_dot',
           'cfrc_ext',
           'cfrc_int',
@@ -2337,13 +2500,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'contact__type',
           'contact__vert',
           'contact__worldid',
-          'cqacc_smooth',
-          'cqacc_warmstart',
-          'cqfrc_smooth',
           'crb',
           'cvel',
           'dof_awake_ind',
-          'dof_cdof',
           'dof_frictionadr',
           'dof_island',
           'dof_islandid',
@@ -2403,8 +2562,28 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'flexvert_xpos',
           'geom_xpos',
           'geom_xquat',
-          'history',
           'island_dofadr',
+          'island_groups__dof_densecol',
+          'island_groups__dof_group',
+          'island_groups__efc_group',
+          'island_groups__group_asleep',
+          'island_groups__group_dense',
+          'island_groups__group_idofadr',
+          'island_groups__group_iefcadr',
+          'island_groups__group_island0',
+          'island_groups__group_nefc',
+          'island_groups__group_nisland',
+          'island_groups__group_nv',
+          'island_groups__island_acc',
+          'island_groups__island_count',
+          'island_groups__island_cursor',
+          'island_groups__island_group',
+          'island_groups__island_parent',
+          'island_groups__island_rowadr',
+          'island_groups__ngroup',
+          'island_groups__tree_group',
+          'island_groups__tree_iofs',
+          'island_groups__tree_nrow',
           'island_idofadr',
           'island_iefcadr',
           'island_ne',
@@ -2422,7 +2601,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'moment_rownnz',
           'nacon',
           'nbody_awake',
-          'ncdof',
           'ncollision',
           'ne',
           'nefc',
@@ -2432,6 +2610,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
           'nl',
           'ntree_awake',
           'nv_awake',
+          'nxn_awake_tp_count',
+          'nxn_awake_tp_id',
+          'nxn_awake_tp_prefix',
           'overflow',
           'qH',
           'qHDiagInv',
@@ -2491,7 +2672,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.M_rownnz,
       m._impl.M_tile_colmask,
       m._impl.M_tile_full,
+      m._impl.M_tile_has_efmK,
       m._impl.M_tile_offdiag,
+      m._impl.M_tile_size,
       m._impl.M_tiles,
       m.actuator_acc0,
       m.actuator_actadr,
@@ -2518,6 +2701,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.actuator_gainprm,
       m.actuator_gaintype,
       m.actuator_gear,
+      m.actuator_group,
       m._impl.actuator_history,
       m._impl.actuator_historyadr,
       m.actuator_lengthrange,
@@ -2551,6 +2735,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.body_quat,
       m.body_rootid,
       m.body_simple,
+      m._impl.body_subtree_treeid,
       m.body_subtreemass,
       m._impl.body_subtreenum,
       m._impl.body_tree,
@@ -2596,6 +2781,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.efm_L_K_src,
       m._impl.efm_L_M_src,
       m._impl.efm_L_colind,
+      m._impl.efm_L_comp_adr,
       m._impl.efm_L_dofid,
       m._impl.efm_L_rowadr,
       m._impl.efm_L_rownnz,
@@ -2625,6 +2811,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_activelayers,
       m._impl.flex_bending,
       m._impl.flex_bendingadr,
+      m._impl.flex_bvh_leaf,
       m._impl.flex_bvh_tree,
       m._impl.flex_bvhadr,
       m._impl.flex_bvhflexid,
@@ -2671,6 +2858,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_elemnum,
       m._impl.flex_friction,
       m._impl.flex_gap,
+      m._impl.flex_geom_id,
       m.flex_interp,
       m._impl.flex_interp_assemblable,
       m._impl.flex_margin,
@@ -2679,6 +2867,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.flex_nodeadr,
       m.flex_nodebodyid,
       m.flex_nodenum,
+      m._impl.flex_plane_id,
       m._impl.flex_plasticadr,
       m._impl.flex_plasticmode,
       m._impl.flex_priority,
@@ -2726,6 +2915,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.flexstrain_J_rowadr,
       m._impl.flexstrain_J_rownnz,
       m._impl.flg_adhesion,
+      jax.numpy.array([m.flg_gravcomp], dtype=jax.numpy.int32),
       m.flg_surfacevel,
       m.geom_aabb,
       m._impl.geom_adhesion,
@@ -2752,25 +2942,33 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.geom_solref,
       m._impl.geom_surfacevel,
       m.geom_type,
+      m._impl.h_invperm,
+      m._impl.h_perm,
       m._impl.has_1d_flex,
       m._impl.has_2d_flex,
       m._impl.has_3d_flex,
       m._impl.has_cylinder_geom,
       m._impl.has_efm_actuator,
       m._impl.has_ellipsoid_geom,
+      m._impl.has_flex_2d_bending,
       m._impl.has_flex_edge_stiff_damp,
+      m._impl.has_flex_elasticity,
       m._impl.has_flex_elem_geom_contact,
+      m._impl.has_flex_flex_collide,
       m._impl.has_flex_flex_contact,
       m._impl.has_flex_geom_contact,
+      m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,
       m._impl.has_fluid,
+      m._impl.has_h_perm,
       m._impl.has_non_simple_flex,
       m._impl.has_plane_geom,
       m._impl.has_reducible_flex,
       m._impl.has_reducible_flex_pair,
       m._impl.has_sdf_geom,
+      m._impl.has_sensor_collision_interval,
       m._impl.has_tendon_damping,
       m._impl.has_tendon_stiffness,
       m._impl.has_unsupported_flex_interp,
@@ -2779,7 +2977,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.hfield_ncol,
       m.hfield_nrow,
       m.hfield_size,
+      m._impl.ipc_flex_error,
       m._impl.is_sparse,
+      m._impl.island_tree_nv,
       m.jnt_actfrclimited,
       m.jnt_actfrcrange,
       m.jnt_actgravcomp,
@@ -2799,6 +2999,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.jnt_stiffness,
       m.jnt_stiffnesspoly,
       m.jnt_type,
+      m._impl.kinematics_lanes,
       m._impl.light_bodyid,
       m.light_dir,
       m.light_dir0,
@@ -2809,6 +3010,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.light_targetbodyid,
       m.mat_rgba,
       m._impl.max_efc_J_rownnz,
+      m._impl.max_flex_interp_npc,
       m._impl.max_ten_J_rownnz,
       m._impl.max_wrap_chain,
       m.mesh_bvhadr,
@@ -2817,6 +3019,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.mesh_faceadr,
       m.mesh_graph,
       m.mesh_graphadr,
+      m._impl.mesh_graphvert,
       m._impl.mesh_hullblk,
       m._impl.mesh_hulledge_id,
       m._impl.mesh_hulledge_vert,
@@ -2870,6 +3073,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.nflexrodhinge,
       m._impl.nflexvert,
       m.ngeom,
+      m.nhfield,
       m.nhistory,
       m.njnt,
       m.nlight,
@@ -2882,7 +3086,12 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.nplugin,
       m._impl.npolygonmax,
       m._impl.nrangefinder,
+      m.nsensor,
+      m._impl.nsensor_contact_sort_acc,
+      m._impl.nsensor_contact_sort_pos,
+      m._impl.nsensor_contact_sort_vel,
       m._impl.nsensorcollision,
+      m.nsensordata,
       m._impl.nsensortaxel,
       m.nsite,
       m._impl.ntactileweld,
@@ -2892,9 +3101,12 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.nv,
       m._impl.nv_pad,
       m.nwrap,
+      m._impl.nxn_geom_pair_body,
       m._impl.nxn_geom_pair_filtered,
       m._impl.nxn_pairid,
       m._impl.nxn_pairid_filtered,
+      m._impl.nxn_treepair_adr,
+      m._impl.nxn_treepair_body,
       m._impl.oct_aabb,
       m._impl.oct_child,
       m._impl.oct_coeff,
@@ -2933,6 +3145,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.sensor_e_kinetic,
       m._impl.sensor_e_potential,
       m._impl.sensor_history,
+      m._impl.sensor_history_stages,
       m._impl.sensor_historyadr,
       m._impl.sensor_interval,
       m.sensor_intprm,
@@ -2941,6 +3154,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.sensor_limitvel_adr,
       m.sensor_objid,
       m.sensor_objtype,
+      m._impl.sensor_plain_types,
       m._impl.sensor_pos_adr,
       m._impl.sensor_rangefinder_adr,
       m._impl.sensor_rangefinder_bodyid,
@@ -2954,6 +3168,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m._impl.sensor_tendonactfrc_adr,
       m._impl.sensor_touch_adr,
       m.sensor_type,
+      m._impl.sensor_user_stages,
       m._impl.sensor_vel_adr,
       m.site_bodyid,
       m.site_pos,
@@ -3022,6 +3237,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.opt._impl.contact_sensor_maxmatch,
       m.opt.density,
       m.opt._impl.deterministic,
+      m.opt._impl.disableactuator,
       m.opt.disableflags,
       m.opt.enableflags,
       m.opt.fricmix,
@@ -3046,13 +3262,17 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.opt.viscosity,
       m.opt._impl.warn_overflow,
       m.opt.wind,
+      d._impl.island_order,
       d._impl.naccdmax,
       d._impl.naconmax,
       d._impl.njmax,
       d._impl.njmax_nnz,
       d._impl.njmax_pad,
-      d._impl.nvmax,
-      d._impl.nvmax_pad,
+      d._impl.island_groups__njmax,
+      d._impl.island_groups__ntree,
+      d._impl.island_groups__nv,
+      d.qpos.shape[0] if d._impl.island_groups__nworld > 0 else 0,
+      d._impl.island_groups__width,
       d._impl.M,
       d.act,
       d.act_dot,
@@ -3062,9 +3282,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       d._impl.actuator_velocity,
       d._impl.body_awake,
       d._impl.body_awake_ind,
-      d._impl.cJ,
-      d._impl.cM,
-      d._impl.cMa,
       d._impl.cacc,
       d.cam_xmat,
       d.cam_xpos,
@@ -3075,21 +3292,14 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       d._impl.capblock_num,
       d._impl.capblock_weight,
       d.cdof,
-      d._impl.cdof_dof,
       d.cdof_dot,
       d._impl.cfrc_ext,
       d._impl.cfrc_int,
       d._impl.cinert,
-      d._impl.cqacc,
-      d._impl.cqacc_smooth,
-      d._impl.cqacc_warmstart,
-      d._impl.cqfrc_constraint,
-      d._impl.cqfrc_smooth,
       d._impl.crb,
       d.ctrl,
       d.cvel,
       d._impl.dof_awake_ind,
-      d._impl.dof_cdof,
       d._impl.dof_frictionadr,
       d._impl.dof_island,
       d._impl.dof_islandid,
@@ -3152,7 +3362,6 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       d._impl.moment_rownnz,
       d._impl.nacon,
       d._impl.nbody_awake,
-      d._impl.ncdof,
       d._impl.ncollision,
       d._impl.ne,
       d._impl.nefc,
@@ -3162,6 +3371,9 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       d._impl.nl,
       d._impl.ntree_awake,
       d._impl.nv_awake,
+      d._impl.nxn_awake_tp_count,
+      d._impl.nxn_awake_tp_id,
+      d._impl.nxn_awake_tp_prefix,
       d._impl.overflow,
       d.plastic,
       d._impl.qH,
@@ -3251,6 +3463,27 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       d._impl.efc__state,
       d._impl.efc__type,
       d._impl.efc__vel,
+      d._impl.island_groups__dof_densecol,
+      d._impl.island_groups__dof_group,
+      d._impl.island_groups__efc_group,
+      d._impl.island_groups__group_asleep,
+      d._impl.island_groups__group_dense,
+      d._impl.island_groups__group_idofadr,
+      d._impl.island_groups__group_iefcadr,
+      d._impl.island_groups__group_island0,
+      d._impl.island_groups__group_nefc,
+      d._impl.island_groups__group_nisland,
+      d._impl.island_groups__group_nv,
+      d._impl.island_groups__island_acc,
+      d._impl.island_groups__island_count,
+      d._impl.island_groups__island_cursor,
+      d._impl.island_groups__island_group,
+      d._impl.island_groups__island_parent,
+      d._impl.island_groups__island_rowadr,
+      d._impl.island_groups__ngroup,
+      d._impl.island_groups__tree_group,
+      d._impl.island_groups__tree_iofs,
+      d._impl.island_groups__tree_nrow,
   )
   d = d.tree_replace({
       '_impl.M': out[0],
@@ -3261,181 +3494,196 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       '_impl.actuator_velocity': out[5],
       '_impl.body_awake': out[6],
       '_impl.body_awake_ind': out[7],
-      '_impl.cJ': out[8],
-      '_impl.cM': out[9],
-      '_impl.cacc': out[10],
-      'cam_xmat': out[11],
-      'cam_xpos': out[12],
-      '_impl.cap_beta': out[13],
-      '_impl.cap_weight': out[14],
-      '_impl.capblock_beta': out[15],
-      '_impl.capblock_efcadr': out[16],
-      '_impl.capblock_num': out[17],
-      '_impl.capblock_weight': out[18],
-      'cdof': out[19],
-      '_impl.cdof_dof': out[20],
-      'cdof_dot': out[21],
-      '_impl.cfrc_ext': out[22],
-      '_impl.cfrc_int': out[23],
-      '_impl.cinert': out[24],
-      '_impl.cqacc_smooth': out[25],
-      '_impl.cqacc_warmstart': out[26],
-      '_impl.cqfrc_smooth': out[27],
-      '_impl.crb': out[28],
-      'cvel': out[29],
-      '_impl.dof_awake_ind': out[30],
-      '_impl.dof_cdof': out[31],
-      '_impl.dof_frictionadr': out[32],
-      '_impl.dof_island': out[33],
-      '_impl.dof_islandid': out[34],
-      '_impl.efc_islandid': out[35],
-      '_impl.efm_K_val': out[36],
-      '_impl.efm_L_val': out[37],
-      '_impl.efm_as': out[38],
-      '_impl.efm_c': out[39],
-      '_impl.efm_ca': out[40],
-      '_impl.efm_diag': out[41],
-      '_impl.efm_fluid': out[42],
-      '_impl.efm_ts': out[43],
-      '_impl.energy': out[44],
-      '_impl.flex_aabb_max': out[45],
-      '_impl.flex_aabb_min': out[46],
-      '_impl.flex_rod_chain_ok': out[47],
-      '_impl.flex_rod_chain_valid': out[48],
-      '_impl.flex_rod_end_torque': out[49],
-      '_impl.flex_rod_frame0_loc': out[50],
-      '_impl.flex_rod_frame0_ref': out[51],
-      '_impl.flex_rod_ref_ok': out[52],
-      '_impl.flex_rod_tail_loc': out[53],
-      '_impl.flex_rodedge_frc': out[54],
-      '_impl.flex_rodedge_grad': out[55],
-      '_impl.flex_rodedge_ktheta': out[56],
-      '_impl.flex_rodedge_tridiag': out[57],
-      '_impl.flex_rodhinge_Wd': out[58],
-      '_impl.flex_rodhinge_Wk': out[59],
-      '_impl.flex_rodhinge_g': out[60],
-      '_impl.flex_rodhinge_om0': out[61],
-      '_impl.flexedge_J': out[62],
-      '_impl.flexedge_hessian': out[63],
-      '_impl.flexedge_length': out[64],
-      '_impl.flexedge_velocity': out[65],
-      '_impl.flexnode_xpos': out[66],
-      '_impl.flexvert_hessian': out[67],
-      '_impl.flexvert_xpos': out[68],
-      'geom_xpos': out[69],
-      '_impl.geom_xquat': out[70],
-      'history': out[71],
-      '_impl.island_dofadr': out[72],
-      '_impl.island_idofadr': out[73],
-      '_impl.island_iefcadr': out[74],
-      '_impl.island_ne': out[75],
-      '_impl.island_nefc': out[76],
-      '_impl.island_nf': out[77],
-      '_impl.island_nv': out[78],
-      '_impl.light_xdir': out[79],
-      '_impl.light_xpos': out[80],
-      '_impl.map_dof2idof': out[81],
-      '_impl.map_efc2iefc': out[82],
-      '_impl.map_idof2dof': out[83],
-      '_impl.map_iefc2efc': out[84],
-      '_impl.moment_colind': out[85],
-      '_impl.moment_rowadr': out[86],
-      '_impl.moment_rownnz': out[87],
-      '_impl.nacon': out[88],
-      '_impl.nbody_awake': out[89],
-      '_impl.ncdof': out[90],
-      '_impl.ncollision': out[91],
-      '_impl.ne': out[92],
-      '_impl.nefc': out[93],
-      '_impl.nf': out[94],
-      '_impl.nidof': out[95],
-      '_impl.nisland': out[96],
-      '_impl.nl': out[97],
-      '_impl.ntree_awake': out[98],
-      '_impl.nv_awake': out[99],
-      '_impl.overflow': out[100],
-      '_impl.qH': out[101],
-      '_impl.qHDiagInv': out[102],
-      '_impl.qHLD': out[103],
-      '_impl.qLD': out[104],
-      '_impl.qLDiagInv': out[105],
-      'qacc': out[106],
-      'qacc_smooth': out[107],
-      'qfrc_actuator': out[108],
-      '_impl.qfrc_adhesion': out[109],
-      'qfrc_bias': out[110],
-      'qfrc_constraint': out[111],
-      '_impl.qfrc_damper': out[112],
-      'qfrc_fluid': out[113],
-      'qfrc_gravcomp': out[114],
-      'qfrc_passive': out[115],
-      'qfrc_smooth': out[116],
-      '_impl.qfrc_spring': out[117],
-      'qvel': out[118],
-      'sensordata': out[119],
-      'site_xpos': out[120],
-      '_impl.site_xquat': out[121],
-      '_impl.solver_niter': out[122],
-      '_impl.subtree_angmom': out[123],
-      'subtree_com': out[124],
-      '_impl.subtree_linvel': out[125],
-      '_impl.ten_J': out[126],
-      '_impl.ten_Jslip': out[127],
-      'ten_length': out[128],
-      '_impl.ten_tref': out[129],
-      '_impl.ten_velocity': out[130],
-      '_impl.ten_wrapadr': out[131],
-      '_impl.ten_wrapnum': out[132],
-      '_impl.tree_asleep': out[133],
-      '_impl.tree_awake': out[134],
-      '_impl.tree_island': out[135],
-      '_impl.wrap_obj': out[136],
-      '_impl.wrap_xpos': out[137],
-      'xanchor': out[138],
-      'xaxis': out[139],
-      'xipos': out[140],
-      '_impl.xiquat': out[141],
-      'xpos': out[142],
-      'xquat': out[143],
-      '_impl.contact__adhesion': out[144],
-      '_impl.contact__dim': out[145],
-      '_impl.contact__dist': out[146],
-      '_impl.contact__efc_address': out[147],
-      '_impl.contact__elem': out[148],
-      '_impl.contact__flex': out[149],
-      '_impl.contact__frame': out[150],
-      '_impl.contact__friction': out[151],
-      '_impl.contact__geom': out[152],
-      '_impl.contact__geomcollisionid': out[153],
-      '_impl.contact__includemargin': out[154],
-      '_impl.contact__pos': out[155],
-      '_impl.contact__solimp': out[156],
-      '_impl.contact__solref': out[157],
-      '_impl.contact__solreffriction': out[158],
-      '_impl.contact__surfacevel': out[159],
-      '_impl.contact__type': out[160],
-      '_impl.contact__vert': out[161],
-      '_impl.contact__worldid': out[162],
-      '_impl.efc__D': out[163],
-      '_impl.efc__J': out[164],
-      '_impl.efc__J_colind': out[165],
-      '_impl.efc__J_rowadr': out[166],
-      '_impl.efc__J_rownnz': out[167],
-      '_impl.efc__Jqvel': out[168],
-      '_impl.efc__Ma': out[169],
-      '_impl.efc__aref': out[170],
-      '_impl.efc__force': out[171],
-      '_impl.efc__frictionloss': out[172],
-      '_impl.efc__id': out[173],
-      '_impl.efc__island': out[174],
-      '_impl.efc__jtdaj_adr': out[175],
-      '_impl.efc__jtdaj_nblock': out[176],
-      '_impl.efc__jtdaj_nrow': out[177],
-      '_impl.efc__margin': out[178],
-      '_impl.efc__pos': out[179],
-      '_impl.efc__state': out[180],
-      '_impl.efc__type': out[181],
-      '_impl.efc__vel': out[182],
+      '_impl.cacc': out[8],
+      'cam_xmat': out[9],
+      'cam_xpos': out[10],
+      '_impl.cap_beta': out[11],
+      '_impl.cap_weight': out[12],
+      '_impl.capblock_beta': out[13],
+      '_impl.capblock_efcadr': out[14],
+      '_impl.capblock_num': out[15],
+      '_impl.capblock_weight': out[16],
+      'cdof': out[17],
+      'cdof_dot': out[18],
+      '_impl.cfrc_ext': out[19],
+      '_impl.cfrc_int': out[20],
+      '_impl.cinert': out[21],
+      '_impl.crb': out[22],
+      'cvel': out[23],
+      '_impl.dof_awake_ind': out[24],
+      '_impl.dof_frictionadr': out[25],
+      '_impl.dof_island': out[26],
+      '_impl.dof_islandid': out[27],
+      '_impl.efc_islandid': out[28],
+      '_impl.efm_K_val': out[29],
+      '_impl.efm_L_val': out[30],
+      '_impl.efm_as': out[31],
+      '_impl.efm_c': out[32],
+      '_impl.efm_ca': out[33],
+      '_impl.efm_diag': out[34],
+      '_impl.efm_fluid': out[35],
+      '_impl.efm_ts': out[36],
+      '_impl.energy': out[37],
+      '_impl.flex_aabb_max': out[38],
+      '_impl.flex_aabb_min': out[39],
+      '_impl.flex_rod_chain_ok': out[40],
+      '_impl.flex_rod_chain_valid': out[41],
+      '_impl.flex_rod_end_torque': out[42],
+      '_impl.flex_rod_frame0_loc': out[43],
+      '_impl.flex_rod_frame0_ref': out[44],
+      '_impl.flex_rod_ref_ok': out[45],
+      '_impl.flex_rod_tail_loc': out[46],
+      '_impl.flex_rodedge_frc': out[47],
+      '_impl.flex_rodedge_grad': out[48],
+      '_impl.flex_rodedge_ktheta': out[49],
+      '_impl.flex_rodedge_tridiag': out[50],
+      '_impl.flex_rodhinge_Wd': out[51],
+      '_impl.flex_rodhinge_Wk': out[52],
+      '_impl.flex_rodhinge_g': out[53],
+      '_impl.flex_rodhinge_om0': out[54],
+      '_impl.flexedge_J': out[55],
+      '_impl.flexedge_hessian': out[56],
+      '_impl.flexedge_length': out[57],
+      '_impl.flexedge_velocity': out[58],
+      '_impl.flexnode_xpos': out[59],
+      '_impl.flexvert_hessian': out[60],
+      '_impl.flexvert_xpos': out[61],
+      'geom_xpos': out[62],
+      '_impl.geom_xquat': out[63],
+      '_impl.island_dofadr': out[64],
+      '_impl.island_idofadr': out[65],
+      '_impl.island_iefcadr': out[66],
+      '_impl.island_ne': out[67],
+      '_impl.island_nefc': out[68],
+      '_impl.island_nf': out[69],
+      '_impl.island_nv': out[70],
+      '_impl.light_xdir': out[71],
+      '_impl.light_xpos': out[72],
+      '_impl.map_dof2idof': out[73],
+      '_impl.map_efc2iefc': out[74],
+      '_impl.map_idof2dof': out[75],
+      '_impl.map_iefc2efc': out[76],
+      '_impl.moment_colind': out[77],
+      '_impl.moment_rowadr': out[78],
+      '_impl.moment_rownnz': out[79],
+      '_impl.nacon': out[80],
+      '_impl.nbody_awake': out[81],
+      '_impl.ncollision': out[82],
+      '_impl.ne': out[83],
+      '_impl.nefc': out[84],
+      '_impl.nf': out[85],
+      '_impl.nidof': out[86],
+      '_impl.nisland': out[87],
+      '_impl.nl': out[88],
+      '_impl.ntree_awake': out[89],
+      '_impl.nv_awake': out[90],
+      '_impl.nxn_awake_tp_count': out[91],
+      '_impl.nxn_awake_tp_id': out[92],
+      '_impl.nxn_awake_tp_prefix': out[93],
+      '_impl.overflow': out[94],
+      '_impl.qH': out[95],
+      '_impl.qHDiagInv': out[96],
+      '_impl.qHLD': out[97],
+      '_impl.qLD': out[98],
+      '_impl.qLDiagInv': out[99],
+      'qacc': out[100],
+      'qacc_smooth': out[101],
+      'qfrc_actuator': out[102],
+      '_impl.qfrc_adhesion': out[103],
+      'qfrc_bias': out[104],
+      'qfrc_constraint': out[105],
+      '_impl.qfrc_damper': out[106],
+      'qfrc_fluid': out[107],
+      'qfrc_gravcomp': out[108],
+      'qfrc_passive': out[109],
+      'qfrc_smooth': out[110],
+      '_impl.qfrc_spring': out[111],
+      'qvel': out[112],
+      'sensordata': out[113],
+      'site_xpos': out[114],
+      '_impl.site_xquat': out[115],
+      '_impl.solver_niter': out[116],
+      '_impl.subtree_angmom': out[117],
+      'subtree_com': out[118],
+      '_impl.subtree_linvel': out[119],
+      '_impl.ten_J': out[120],
+      '_impl.ten_Jslip': out[121],
+      'ten_length': out[122],
+      '_impl.ten_tref': out[123],
+      '_impl.ten_velocity': out[124],
+      '_impl.ten_wrapadr': out[125],
+      '_impl.ten_wrapnum': out[126],
+      '_impl.tree_asleep': out[127],
+      '_impl.tree_awake': out[128],
+      '_impl.tree_island': out[129],
+      '_impl.wrap_obj': out[130],
+      '_impl.wrap_xpos': out[131],
+      'xanchor': out[132],
+      'xaxis': out[133],
+      'xipos': out[134],
+      '_impl.xiquat': out[135],
+      'xpos': out[136],
+      'xquat': out[137],
+      '_impl.contact__adhesion': out[138],
+      '_impl.contact__dim': out[139],
+      '_impl.contact__dist': out[140],
+      '_impl.contact__efc_address': out[141],
+      '_impl.contact__elem': out[142],
+      '_impl.contact__flex': out[143],
+      '_impl.contact__frame': out[144],
+      '_impl.contact__friction': out[145],
+      '_impl.contact__geom': out[146],
+      '_impl.contact__geomcollisionid': out[147],
+      '_impl.contact__includemargin': out[148],
+      '_impl.contact__pos': out[149],
+      '_impl.contact__solimp': out[150],
+      '_impl.contact__solref': out[151],
+      '_impl.contact__solreffriction': out[152],
+      '_impl.contact__surfacevel': out[153],
+      '_impl.contact__type': out[154],
+      '_impl.contact__vert': out[155],
+      '_impl.contact__worldid': out[156],
+      '_impl.efc__D': out[157],
+      '_impl.efc__J': out[158],
+      '_impl.efc__J_colind': out[159],
+      '_impl.efc__J_rowadr': out[160],
+      '_impl.efc__J_rownnz': out[161],
+      '_impl.efc__Jqvel': out[162],
+      '_impl.efc__Ma': out[163],
+      '_impl.efc__aref': out[164],
+      '_impl.efc__force': out[165],
+      '_impl.efc__frictionloss': out[166],
+      '_impl.efc__id': out[167],
+      '_impl.efc__island': out[168],
+      '_impl.efc__jtdaj_adr': out[169],
+      '_impl.efc__jtdaj_nblock': out[170],
+      '_impl.efc__jtdaj_nrow': out[171],
+      '_impl.efc__margin': out[172],
+      '_impl.efc__pos': out[173],
+      '_impl.efc__state': out[174],
+      '_impl.efc__type': out[175],
+      '_impl.efc__vel': out[176],
+      '_impl.island_groups__dof_densecol': out[177],
+      '_impl.island_groups__dof_group': out[178],
+      '_impl.island_groups__efc_group': out[179],
+      '_impl.island_groups__group_asleep': out[180],
+      '_impl.island_groups__group_dense': out[181],
+      '_impl.island_groups__group_idofadr': out[182],
+      '_impl.island_groups__group_iefcadr': out[183],
+      '_impl.island_groups__group_island0': out[184],
+      '_impl.island_groups__group_nefc': out[185],
+      '_impl.island_groups__group_nisland': out[186],
+      '_impl.island_groups__group_nv': out[187],
+      '_impl.island_groups__island_acc': out[188],
+      '_impl.island_groups__island_count': out[189],
+      '_impl.island_groups__island_cursor': out[190],
+      '_impl.island_groups__island_group': out[191],
+      '_impl.island_groups__island_parent': out[192],
+      '_impl.island_groups__island_rowadr': out[193],
+      '_impl.island_groups__ngroup': out[194],
+      '_impl.island_groups__tree_group': out[195],
+      '_impl.island_groups__tree_iofs': out[196],
+      '_impl.island_groups__tree_nrow': out[197],
   })
   return d
 
@@ -3471,7 +3719,9 @@ def _step_shim(
     M_rownnz: wp.array[int],
     M_tile_colmask: wp.array2d[wp.uint64],
     M_tile_full: bool,
+    M_tile_has_efmK: bool,
     M_tile_offdiag: wp.array[int],
+    M_tile_size: int,
     M_tiles: tuple[mjwp_types.TileSet, ...],
     actuator_acc0: wp.array2d[float],
     actuator_actadr: wp.array[int],
@@ -3498,6 +3748,7 @@ def _step_shim(
     actuator_gainprm: wp.array2d[mjwp_types.vec10],
     actuator_gaintype: wp.array[int],
     actuator_gear: wp.array2d[wp.spatial_vector],
+    actuator_group: wp.array[int],
     actuator_history: wp.array2d[wp.vec2i],
     actuator_historyadr: wp.array2d[int],
     actuator_lengthrange: wp.array2d[wp.vec2],
@@ -3531,6 +3782,7 @@ def _step_shim(
     body_quat: wp.array2d[wp.quat],
     body_rootid: wp.array[int],
     body_simple: wp.array[int],
+    body_subtree_treeid: wp.array[int],
     body_subtreemass: wp.array2d[float],
     body_subtreenum: wp.array[int],
     body_tree: tuple[wp.array[int], ...],
@@ -3576,6 +3828,7 @@ def _step_shim(
     efm_L_K_src: wp.array[int],
     efm_L_M_src: wp.array[int],
     efm_L_colind: wp.array[int],
+    efm_L_comp_adr: wp.array[int],
     efm_L_dofid: wp.array[int],
     efm_L_rowadr: wp.array[int],
     efm_L_rownnz: wp.array[int],
@@ -3605,6 +3858,7 @@ def _step_shim(
     flex_activelayers: wp.array[int],
     flex_bending: wp.array[float],
     flex_bendingadr: wp.array[int],
+    flex_bvh_leaf: wp.array[int],
     flex_bvh_tree: tuple[wp.array[int], ...],
     flex_bvhadr: wp.array[int],
     flex_bvhflexid: wp.array[int],
@@ -3652,6 +3906,7 @@ def _step_shim(
     flex_elemnum: wp.array[int],
     flex_friction: wp.array[wp.vec3],
     flex_gap: wp.array[float],
+    flex_geom_id: wp.array[int],
     flex_interp: wp.array[int],
     flex_interp_assemblable: bool,
     flex_margin: wp.array[float],
@@ -3660,6 +3915,7 @@ def _step_shim(
     flex_nodeadr: wp.array[int],
     flex_nodebodyid: wp.array[int],
     flex_nodenum: wp.array[int],
+    flex_plane_id: wp.array[int],
     flex_plasticadr: wp.array[int],
     flex_plasticmode: wp.array[int],
     flex_priority: wp.array[int],
@@ -3708,6 +3964,7 @@ def _step_shim(
     flexstrain_J_rowadr: wp.array[int],
     flexstrain_J_rownnz: wp.array[int],
     flg_adhesion: bool,
+    flg_gravcomp: wp.array[int],
     flg_surfacevel: bool,
     geom_aabb: wp.array3d[wp.vec3],
     geom_adhesion: wp.array2d[float],
@@ -3734,6 +3991,8 @@ def _step_shim(
     geom_solref: wp.array2d[wp.vec2],
     geom_surfacevel: wp.array2d[mjwp_types.vec6],
     geom_type: wp.array[int],
+    h_invperm: wp.array[int],
+    h_perm: wp.array[int],
     has_1d_flex: bool,
     has_2d_flex: bool,
     has_3d_flex: bool,
@@ -3742,19 +4001,27 @@ def _step_shim(
     has_cylinder_geom: bool,
     has_efm_actuator: bool,
     has_ellipsoid_geom: bool,
+    has_flex_2d_bending: bool,
     has_flex_edge_stiff_damp: bool,
+    has_flex_elasticity: bool,
     has_flex_elem_geom_contact: bool,
+    has_flex_flex_collide: bool,
     has_flex_flex_contact: bool,
     has_flex_geom_contact: bool,
+    has_flex_rod_box: bool,
     has_flex_selfcollide: bool,
     has_flex_snh: bool,
     has_flex_stiff: bool,
     has_fluid: bool,
+    has_h_perm: bool,
     has_non_simple_flex: bool,
     has_plane_geom: bool,
     has_reducible_flex: bool,
     has_reducible_flex_pair: bool,
     has_sdf_geom: bool,
+    has_sensor_collision_interval: bool,
+    has_sensor_delay: bool,
+    has_sensor_history: bool,
     has_tendon_damping: bool,
     has_tendon_stiffness: bool,
     has_unsupported_flex_interp: bool,
@@ -3763,7 +4030,12 @@ def _step_shim(
     hfield_ncol: wp.array[int],
     hfield_nrow: wp.array[int],
     hfield_size: wp.array[wp.vec4],
+    ipc_flex_error: int,
+    ipc_max_nge: int,
+    ipc_max_ngv: int,
+    ipc_max_pin_dofs: int,
     is_sparse: bool,
+    island_tree_nv: int,
     jnt_actfrclimited: wp.array[bool],
     jnt_actfrcrange: wp.array2d[wp.vec2],
     jnt_actgravcomp: wp.array[int],
@@ -3784,6 +4056,7 @@ def _step_shim(
     jnt_stiffness: wp.array2d[float],
     jnt_stiffnesspoly: wp.array2d[wp.vec2],
     jnt_type: wp.array[int],
+    kinematics_lanes: tuple[mjwp_types.LaneSet, ...],
     light_bodyid: wp.array[int],
     light_dir: wp.array2d[wp.vec3],
     light_dir0: wp.array2d[wp.vec3],
@@ -3795,6 +4068,7 @@ def _step_shim(
     mapM2D: wp.array[int],
     mat_rgba: wp.array2d[wp.vec4],
     max_efc_J_rownnz: int,
+    max_flex_interp_npc: int,
     max_ten_J_rownnz: int,
     max_wrap_chain: int,
     mesh_bvhadr: wp.array[int],
@@ -3803,6 +4077,7 @@ def _step_shim(
     mesh_faceadr: wp.array[int],
     mesh_graph: wp.array[int],
     mesh_graphadr: wp.array[int],
+    mesh_graphvert: wp.array[wp.vec3],
     mesh_hullblk: wp.array[wp.vec2i],
     mesh_hulledge_id: wp.array[wp.vec4i],
     mesh_hulledge_vert: wp.array[mjwp_types.vec12],
@@ -3858,6 +4133,7 @@ def _step_shim(
     nflexrodhinge: int,
     nflexvert: int,
     ngeom: int,
+    nhfield: int,
     nhistory: int,
     njnt: int,
     nlight: int,
@@ -3871,7 +4147,12 @@ def _step_shim(
     nplugin: int,
     npolygonmax: int,
     nrangefinder: int,
+    nsensor: int,
+    nsensor_contact_sort_acc: int,
+    nsensor_contact_sort_pos: int,
+    nsensor_contact_sort_vel: int,
     nsensorcollision: int,
+    nsensordata: int,
     nsensortaxel: int,
     nsite: int,
     ntactileweld: int,
@@ -3881,9 +4162,12 @@ def _step_shim(
     nv: int,
     nv_pad: int,
     nwrap: int,
+    nxn_geom_pair_body: wp.array[wp.vec2i],
     nxn_geom_pair_filtered: wp.array[wp.vec2i],
     nxn_pairid: wp.array[wp.vec2i],
     nxn_pairid_filtered: wp.array[wp.vec2i],
+    nxn_treepair_adr: wp.array[int],
+    nxn_treepair_body: wp.array[wp.vec2i],
     oct_aabb: wp.array2d[wp.vec3],
     oct_child: wp.array[mjwp_types.vec8i],
     oct_coeff: wp.array[mjwp_types.vec8],
@@ -3920,18 +4204,24 @@ def _step_shim(
     sensor_cutoff: wp.array2d[float],
     sensor_datatype: wp.array[int],
     sensor_delay: wp.array2d[float],
+    sensor_delayed_stages: int,
+    sensor_delayed_types: int,
     sensor_dim: wp.array[int],
     sensor_e_kinetic: bool,
     sensor_e_potential: bool,
     sensor_history: wp.array2d[wp.vec2i],
+    sensor_history_stages: int,
     sensor_historyadr: wp.array2d[int],
     sensor_interval: wp.array2d[wp.vec2],
     sensor_intprm: wp.array2d[int],
     sensor_limitfrc_adr: wp.array[int],
     sensor_limitpos_adr: wp.array[int],
     sensor_limitvel_adr: wp.array[int],
+    sensor_maybe_plain_types: int,
     sensor_objid: wp.array[int],
     sensor_objtype: wp.array[int],
+    sensor_plain_stages: int,
+    sensor_plain_types: int,
     sensor_pos_adr: wp.array[int],
     sensor_rangefinder_adr: wp.array[int],
     sensor_rangefinder_bodyid: wp.array[int],
@@ -3945,6 +4235,7 @@ def _step_shim(
     sensor_tendonactfrc_adr: wp.array[int],
     sensor_touch_adr: wp.array[int],
     sensor_type: wp.array[int],
+    sensor_user_stages: int,
     sensor_vel_adr: wp.array[int],
     site_bodyid: wp.array[int],
     site_pos: wp.array2d[wp.vec3],
@@ -3993,7 +4284,7 @@ def _step_shim(
     tendon_type: wp.array[int],
     tree_dofadr: wp.array[int],
     tree_dofnum: wp.array[int],
-    tree_sleep_policy: wp.array[int],
+    tree_sleep_policy: wp.array2d[int],
     weld_tactile_id: wp.array[int],
     wrap_capstan: wp.array2d[float],
     wrap_chain_adr: wp.array[int],
@@ -4014,6 +4305,7 @@ def _step_shim(
     opt__contact_sensor_maxmatch: int,
     opt__density: wp.array[float],
     opt__deterministic: int,
+    opt__disableactuator: int,
     opt__disableflags: int,
     opt__enableflags: int,
     opt__fricmix: int,
@@ -4040,13 +4332,17 @@ def _step_shim(
     opt__warn_overflow: int,
     opt__wind: wp.array[wp.vec3],
     # Data
+    island_order: bool,
     naccdmax: int,
     naconmax: int,
     njmax: int,
     njmax_nnz: int,
     njmax_pad: int,
-    nvmax: int,
-    nvmax_pad: int,
+    island_groups__njmax: int,
+    island_groups__ntree: int,
+    island_groups__nv: int,
+    island_groups__nworld: int,
+    island_groups__width: int,
     M: wp.array2d[float],
     act: wp.array2d[float],
     act_dot: wp.array2d[float],
@@ -4056,9 +4352,6 @@ def _step_shim(
     actuator_velocity: wp.array2d[float],
     body_awake: wp.array2d[int],
     body_awake_ind: wp.array2d[int],
-    cJ: wp.array3d[float],
-    cM: wp.array3d[float],
-    cMa: wp.array2d[float],
     cacc: wp.array2d[wp.spatial_vector],
     cam_xmat: wp.array2d[wp.mat33],
     cam_xpos: wp.array2d[wp.vec3],
@@ -4069,21 +4362,14 @@ def _step_shim(
     capblock_num: wp.array2d[int],
     capblock_weight: wp.array2d[mjwp_types.vec9],
     cdof: wp.array2d[wp.spatial_vector],
-    cdof_dof: wp.array2d[int],
     cdof_dot: wp.array2d[wp.spatial_vector],
     cfrc_ext: wp.array2d[wp.spatial_vector],
     cfrc_int: wp.array2d[wp.spatial_vector],
     cinert: wp.array2d[mjwp_types.vec10],
-    cqacc: wp.array2d[float],
-    cqacc_smooth: wp.array2d[float],
-    cqacc_warmstart: wp.array2d[float],
-    cqfrc_constraint: wp.array2d[float],
-    cqfrc_smooth: wp.array2d[float],
     crb: wp.array2d[mjwp_types.vec10],
     ctrl: wp.array2d[float],
     cvel: wp.array2d[wp.spatial_vector],
     dof_awake_ind: wp.array2d[int],
-    dof_cdof: wp.array2d[int],
     dof_frictionadr: wp.array2d[int],
     dof_island: wp.array2d[int],
     dof_islandid: wp.array2d[int],
@@ -4121,7 +4407,9 @@ def _step_shim(
     flexedge_length: wp.array2d[float],
     flexedge_velocity: wp.array2d[float],
     flexnode_xpos: wp.array2d[wp.vec3],
+    flexvert_conage: wp.array2d[int],
     flexvert_hessian: wp.array2d[mjwp_types.vec6],
+    flexvert_lambda: wp.array2d[float],
     flexvert_xpos: wp.array2d[wp.vec3],
     geom_xpos: wp.array2d[wp.vec3],
     geom_xquat: wp.array2d[wp.quat],
@@ -4146,7 +4434,6 @@ def _step_shim(
     moment_rownnz: wp.array2d[int],
     nacon: wp.array[int],
     nbody_awake: wp.array[int],
-    ncdof: wp.array[int],
     ncollision: wp.array[int],
     ne: wp.array[int],
     nefc: wp.array[int],
@@ -4156,6 +4443,9 @@ def _step_shim(
     nl: wp.array[int],
     ntree_awake: wp.array[int],
     nv_awake: wp.array[int],
+    nxn_awake_tp_count: wp.array[int],
+    nxn_awake_tp_id: wp.array2d[int],
+    nxn_awake_tp_prefix: wp.array2d[int],
     overflow: wp.array[int],
     plastic: wp.array2d[float],
     qH: wp.array2d[float],
@@ -4246,11 +4536,33 @@ def _step_shim(
     efc__state: wp.array2d[int],
     efc__type: wp.array2d[int],
     efc__vel: wp.array2d[float],
+    island_groups__dof_densecol: wp.array2d[int],
+    island_groups__dof_group: wp.array2d[int],
+    island_groups__efc_group: wp.array2d[int],
+    island_groups__group_asleep: wp.array2d[bool],
+    island_groups__group_dense: wp.array2d[wp.vec4i],
+    island_groups__group_idofadr: wp.array2d[int],
+    island_groups__group_iefcadr: wp.array2d[int],
+    island_groups__group_island0: wp.array2d[int],
+    island_groups__group_nefc: wp.array2d[int],
+    island_groups__group_nisland: wp.array2d[int],
+    island_groups__group_nv: wp.array2d[int],
+    island_groups__island_acc: wp.array2d[int],
+    island_groups__island_count: wp.array2d[int],
+    island_groups__island_cursor: wp.array2d[int],
+    island_groups__island_group: wp.array2d[int],
+    island_groups__island_parent: wp.array2d[int],
+    island_groups__island_rowadr: wp.array2d[int],
+    island_groups__ngroup: wp.array[int],
+    island_groups__tree_group: wp.array2d[int],
+    island_groups__tree_iofs: wp.array2d[int],
+    island_groups__tree_nrow: wp.array2d[int],
 ):
   _m.opt = _o
   _m.callback = _cb
   _d.efc = _e
   _d.contact = _c
+  _d.island_groups = _ig
   _m.D_colind = D_colind
   _m.D_diag = D_diag
   _m.D_rowadr = D_rowadr
@@ -4264,7 +4576,9 @@ def _step_shim(
   _m.M_rownnz = M_rownnz
   _m.M_tile_colmask = M_tile_colmask
   _m.M_tile_full = M_tile_full
+  _m.M_tile_has_efmK = M_tile_has_efmK
   _m.M_tile_offdiag = M_tile_offdiag
+  _m.M_tile_size = M_tile_size
   _m.M_tiles = M_tiles
   _m.actuator_acc0 = actuator_acc0
   _m.actuator_actadr = actuator_actadr
@@ -4291,6 +4605,7 @@ def _step_shim(
   _m.actuator_gainprm = actuator_gainprm
   _m.actuator_gaintype = actuator_gaintype
   _m.actuator_gear = actuator_gear
+  _m.actuator_group = actuator_group
   _m.actuator_history = actuator_history
   _m.actuator_historyadr = actuator_historyadr
   _m.actuator_lengthrange = actuator_lengthrange
@@ -4324,6 +4639,7 @@ def _step_shim(
   _m.body_quat = body_quat
   _m.body_rootid = body_rootid
   _m.body_simple = body_simple
+  _m.body_subtree_treeid = body_subtree_treeid
   _m.body_subtreemass = body_subtreemass
   _m.body_subtreenum = body_subtreenum
   _m.body_tree = body_tree
@@ -4369,6 +4685,7 @@ def _step_shim(
   _m.efm_L_K_src = efm_L_K_src
   _m.efm_L_M_src = efm_L_M_src
   _m.efm_L_colind = efm_L_colind
+  _m.efm_L_comp_adr = efm_L_comp_adr
   _m.efm_L_dofid = efm_L_dofid
   _m.efm_L_rowadr = efm_L_rowadr
   _m.efm_L_rownnz = efm_L_rownnz
@@ -4398,6 +4715,7 @@ def _step_shim(
   _m.flex_activelayers = flex_activelayers
   _m.flex_bending = flex_bending
   _m.flex_bendingadr = flex_bendingadr
+  _m.flex_bvh_leaf = flex_bvh_leaf
   _m.flex_bvh_tree = flex_bvh_tree
   _m.flex_bvhadr = flex_bvhadr
   _m.flex_bvhflexid = flex_bvhflexid
@@ -4445,6 +4763,7 @@ def _step_shim(
   _m.flex_elemnum = flex_elemnum
   _m.flex_friction = flex_friction
   _m.flex_gap = flex_gap
+  _m.flex_geom_id = flex_geom_id
   _m.flex_interp = flex_interp
   _m.flex_interp_assemblable = flex_interp_assemblable
   _m.flex_margin = flex_margin
@@ -4453,6 +4772,7 @@ def _step_shim(
   _m.flex_nodeadr = flex_nodeadr
   _m.flex_nodebodyid = flex_nodebodyid
   _m.flex_nodenum = flex_nodenum
+  _m.flex_plane_id = flex_plane_id
   _m.flex_plasticadr = flex_plasticadr
   _m.flex_plasticmode = flex_plasticmode
   _m.flex_priority = flex_priority
@@ -4501,6 +4821,7 @@ def _step_shim(
   _m.flexstrain_J_rowadr = flexstrain_J_rowadr
   _m.flexstrain_J_rownnz = flexstrain_J_rownnz
   _m.flg_adhesion = flg_adhesion
+  _m.flg_gravcomp = flg_gravcomp
   _m.flg_surfacevel = flg_surfacevel
   _m.geom_aabb = geom_aabb
   _m.geom_adhesion = geom_adhesion
@@ -4527,6 +4848,8 @@ def _step_shim(
   _m.geom_solref = geom_solref
   _m.geom_surfacevel = geom_surfacevel
   _m.geom_type = geom_type
+  _m.h_invperm = h_invperm
+  _m.h_perm = h_perm
   _m.has_1d_flex = has_1d_flex
   _m.has_2d_flex = has_2d_flex
   _m.has_3d_flex = has_3d_flex
@@ -4535,19 +4858,27 @@ def _step_shim(
   _m.has_cylinder_geom = has_cylinder_geom
   _m.has_efm_actuator = has_efm_actuator
   _m.has_ellipsoid_geom = has_ellipsoid_geom
+  _m.has_flex_2d_bending = has_flex_2d_bending
   _m.has_flex_edge_stiff_damp = has_flex_edge_stiff_damp
+  _m.has_flex_elasticity = has_flex_elasticity
   _m.has_flex_elem_geom_contact = has_flex_elem_geom_contact
+  _m.has_flex_flex_collide = has_flex_flex_collide
   _m.has_flex_flex_contact = has_flex_flex_contact
   _m.has_flex_geom_contact = has_flex_geom_contact
+  _m.has_flex_rod_box = has_flex_rod_box
   _m.has_flex_selfcollide = has_flex_selfcollide
   _m.has_flex_snh = has_flex_snh
   _m.has_flex_stiff = has_flex_stiff
   _m.has_fluid = has_fluid
+  _m.has_h_perm = has_h_perm
   _m.has_non_simple_flex = has_non_simple_flex
   _m.has_plane_geom = has_plane_geom
   _m.has_reducible_flex = has_reducible_flex
   _m.has_reducible_flex_pair = has_reducible_flex_pair
   _m.has_sdf_geom = has_sdf_geom
+  _m.has_sensor_collision_interval = has_sensor_collision_interval
+  _m.has_sensor_delay = has_sensor_delay
+  _m.has_sensor_history = has_sensor_history
   _m.has_tendon_damping = has_tendon_damping
   _m.has_tendon_stiffness = has_tendon_stiffness
   _m.has_unsupported_flex_interp = has_unsupported_flex_interp
@@ -4556,7 +4887,12 @@ def _step_shim(
   _m.hfield_ncol = hfield_ncol
   _m.hfield_nrow = hfield_nrow
   _m.hfield_size = hfield_size
+  _m.ipc_flex_error = ipc_flex_error
+  _m.ipc_max_nge = ipc_max_nge
+  _m.ipc_max_ngv = ipc_max_ngv
+  _m.ipc_max_pin_dofs = ipc_max_pin_dofs
   _m.is_sparse = is_sparse
+  _m.island_tree_nv = island_tree_nv
   _m.jnt_actfrclimited = jnt_actfrclimited
   _m.jnt_actfrcrange = jnt_actfrcrange
   _m.jnt_actgravcomp = jnt_actgravcomp
@@ -4577,6 +4913,7 @@ def _step_shim(
   _m.jnt_stiffness = jnt_stiffness
   _m.jnt_stiffnesspoly = jnt_stiffnesspoly
   _m.jnt_type = jnt_type
+  _m.kinematics_lanes = kinematics_lanes
   _m.light_bodyid = light_bodyid
   _m.light_dir = light_dir
   _m.light_dir0 = light_dir0
@@ -4588,6 +4925,7 @@ def _step_shim(
   _m.mapM2D = mapM2D
   _m.mat_rgba = mat_rgba
   _m.max_efc_J_rownnz = max_efc_J_rownnz
+  _m.max_flex_interp_npc = max_flex_interp_npc
   _m.max_ten_J_rownnz = max_ten_J_rownnz
   _m.max_wrap_chain = max_wrap_chain
   _m.mesh_bvhadr = mesh_bvhadr
@@ -4596,6 +4934,7 @@ def _step_shim(
   _m.mesh_faceadr = mesh_faceadr
   _m.mesh_graph = mesh_graph
   _m.mesh_graphadr = mesh_graphadr
+  _m.mesh_graphvert = mesh_graphvert
   _m.mesh_hullblk = mesh_hullblk
   _m.mesh_hulledge_id = mesh_hulledge_id
   _m.mesh_hulledge_vert = mesh_hulledge_vert
@@ -4651,6 +4990,7 @@ def _step_shim(
   _m.nflexrodhinge = nflexrodhinge
   _m.nflexvert = nflexvert
   _m.ngeom = ngeom
+  _m.nhfield = nhfield
   _m.nhistory = nhistory
   _m.njnt = njnt
   _m.nlight = nlight
@@ -4664,7 +5004,12 @@ def _step_shim(
   _m.nplugin = nplugin
   _m.npolygonmax = npolygonmax
   _m.nrangefinder = nrangefinder
+  _m.nsensor = nsensor
+  _m.nsensor_contact_sort_acc = nsensor_contact_sort_acc
+  _m.nsensor_contact_sort_pos = nsensor_contact_sort_pos
+  _m.nsensor_contact_sort_vel = nsensor_contact_sort_vel
   _m.nsensorcollision = nsensorcollision
+  _m.nsensordata = nsensordata
   _m.nsensortaxel = nsensortaxel
   _m.nsite = nsite
   _m.ntactileweld = ntactileweld
@@ -4674,9 +5019,12 @@ def _step_shim(
   _m.nv = nv
   _m.nv_pad = nv_pad
   _m.nwrap = nwrap
+  _m.nxn_geom_pair_body = nxn_geom_pair_body
   _m.nxn_geom_pair_filtered = nxn_geom_pair_filtered
   _m.nxn_pairid = nxn_pairid
   _m.nxn_pairid_filtered = nxn_pairid_filtered
+  _m.nxn_treepair_adr = nxn_treepair_adr
+  _m.nxn_treepair_body = nxn_treepair_body
   _m.oct_aabb = oct_aabb
   _m.oct_child = oct_child
   _m.oct_coeff = oct_coeff
@@ -4688,6 +5036,7 @@ def _step_shim(
   _m.opt.contact_sensor_maxmatch = opt__contact_sensor_maxmatch
   _m.opt.density = opt__density
   _m.opt.deterministic = opt__deterministic
+  _m.opt.disableactuator = opt__disableactuator
   _m.opt.disableflags = opt__disableflags
   _m.opt.enableflags = opt__enableflags
   _m.opt.fricmix = opt__fricmix
@@ -4746,18 +5095,24 @@ def _step_shim(
   _m.sensor_cutoff = sensor_cutoff
   _m.sensor_datatype = sensor_datatype
   _m.sensor_delay = sensor_delay
+  _m.sensor_delayed_stages = sensor_delayed_stages
+  _m.sensor_delayed_types = sensor_delayed_types
   _m.sensor_dim = sensor_dim
   _m.sensor_e_kinetic = sensor_e_kinetic
   _m.sensor_e_potential = sensor_e_potential
   _m.sensor_history = sensor_history
+  _m.sensor_history_stages = sensor_history_stages
   _m.sensor_historyadr = sensor_historyadr
   _m.sensor_interval = sensor_interval
   _m.sensor_intprm = sensor_intprm
   _m.sensor_limitfrc_adr = sensor_limitfrc_adr
   _m.sensor_limitpos_adr = sensor_limitpos_adr
   _m.sensor_limitvel_adr = sensor_limitvel_adr
+  _m.sensor_maybe_plain_types = sensor_maybe_plain_types
   _m.sensor_objid = sensor_objid
   _m.sensor_objtype = sensor_objtype
+  _m.sensor_plain_stages = sensor_plain_stages
+  _m.sensor_plain_types = sensor_plain_types
   _m.sensor_pos_adr = sensor_pos_adr
   _m.sensor_rangefinder_adr = sensor_rangefinder_adr
   _m.sensor_rangefinder_bodyid = sensor_rangefinder_bodyid
@@ -4771,6 +5126,7 @@ def _step_shim(
   _m.sensor_tendonactfrc_adr = sensor_tendonactfrc_adr
   _m.sensor_touch_adr = sensor_touch_adr
   _m.sensor_type = sensor_type
+  _m.sensor_user_stages = sensor_user_stages
   _m.sensor_vel_adr = sensor_vel_adr
   _m.site_bodyid = site_bodyid
   _m.site_pos = site_pos
@@ -4841,9 +5197,6 @@ def _step_shim(
   _d.actuator_velocity = actuator_velocity
   _d.body_awake = body_awake
   _d.body_awake_ind = body_awake_ind
-  _d.cJ = cJ
-  _d.cM = cM
-  _d.cMa = cMa
   _d.cacc = cacc
   _d.cam_xmat = cam_xmat
   _d.cam_xpos = cam_xpos
@@ -4854,7 +5207,6 @@ def _step_shim(
   _d.capblock_num = capblock_num
   _d.capblock_weight = capblock_weight
   _d.cdof = cdof
-  _d.cdof_dof = cdof_dof
   _d.cdof_dot = cdof_dot
   _d.cfrc_ext = cfrc_ext
   _d.cfrc_int = cfrc_int
@@ -4878,16 +5230,10 @@ def _step_shim(
   _d.contact.type = contact__type
   _d.contact.vert = contact__vert
   _d.contact.worldid = contact__worldid
-  _d.cqacc = cqacc
-  _d.cqacc_smooth = cqacc_smooth
-  _d.cqacc_warmstart = cqacc_warmstart
-  _d.cqfrc_constraint = cqfrc_constraint
-  _d.cqfrc_smooth = cqfrc_smooth
   _d.crb = crb
   _d.ctrl = ctrl
   _d.cvel = cvel
   _d.dof_awake_ind = dof_awake_ind
-  _d.dof_cdof = dof_cdof
   _d.dof_frictionadr = dof_frictionadr
   _d.dof_island = dof_island
   _d.dof_islandid = dof_islandid
@@ -4945,18 +5291,47 @@ def _step_shim(
   _d.flexedge_length = flexedge_length
   _d.flexedge_velocity = flexedge_velocity
   _d.flexnode_xpos = flexnode_xpos
+  _d.flexvert_conage = flexvert_conage
   _d.flexvert_hessian = flexvert_hessian
+  _d.flexvert_lambda = flexvert_lambda
   _d.flexvert_xpos = flexvert_xpos
   _d.geom_xpos = geom_xpos
   _d.geom_xquat = geom_xquat
   _d.history = history
   _d.island_dofadr = island_dofadr
+  _d.island_groups.dof_densecol = island_groups__dof_densecol
+  _d.island_groups.dof_group = island_groups__dof_group
+  _d.island_groups.efc_group = island_groups__efc_group
+  _d.island_groups.group_asleep = island_groups__group_asleep
+  _d.island_groups.group_dense = island_groups__group_dense
+  _d.island_groups.group_idofadr = island_groups__group_idofadr
+  _d.island_groups.group_iefcadr = island_groups__group_iefcadr
+  _d.island_groups.group_island0 = island_groups__group_island0
+  _d.island_groups.group_nefc = island_groups__group_nefc
+  _d.island_groups.group_nisland = island_groups__group_nisland
+  _d.island_groups.group_nv = island_groups__group_nv
+  _d.island_groups.island_acc = island_groups__island_acc
+  _d.island_groups.island_count = island_groups__island_count
+  _d.island_groups.island_cursor = island_groups__island_cursor
+  _d.island_groups.island_group = island_groups__island_group
+  _d.island_groups.island_parent = island_groups__island_parent
+  _d.island_groups.island_rowadr = island_groups__island_rowadr
+  _d.island_groups.ngroup = island_groups__ngroup
+  _d.island_groups.njmax = island_groups__njmax
+  _d.island_groups.ntree = island_groups__ntree
+  _d.island_groups.nv = island_groups__nv
+  _d.island_groups.nworld = island_groups__nworld
+  _d.island_groups.tree_group = island_groups__tree_group
+  _d.island_groups.tree_iofs = island_groups__tree_iofs
+  _d.island_groups.tree_nrow = island_groups__tree_nrow
+  _d.island_groups.width = island_groups__width
   _d.island_idofadr = island_idofadr
   _d.island_iefcadr = island_iefcadr
   _d.island_ne = island_ne
   _d.island_nefc = island_nefc
   _d.island_nf = island_nf
   _d.island_nv = island_nv
+  _d.island_order = island_order
   _d.light_xdir = light_xdir
   _d.light_xpos = light_xpos
   _d.map_dof2idof = map_dof2idof
@@ -4972,7 +5347,6 @@ def _step_shim(
   _d.nacon = nacon
   _d.naconmax = naconmax
   _d.nbody_awake = nbody_awake
-  _d.ncdof = ncdof
   _d.ncollision = ncollision
   _d.ne = ne
   _d.nefc = nefc
@@ -4985,8 +5359,9 @@ def _step_shim(
   _d.nl = nl
   _d.ntree_awake = ntree_awake
   _d.nv_awake = nv_awake
-  _d.nvmax = nvmax
-  _d.nvmax_pad = nvmax_pad
+  _d.nxn_awake_tp_count = nxn_awake_tp_count
+  _d.nxn_awake_tp_id = nxn_awake_tp_id
+  _d.nxn_awake_tp_prefix = nxn_awake_tp_prefix
   _d.overflow = overflow
   _d.plastic = plastic
   _d.qH = qH
@@ -5053,8 +5428,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       'actuator_velocity': d._impl.actuator_velocity.shape,
       'body_awake': d._impl.body_awake.shape,
       'body_awake_ind': d._impl.body_awake_ind.shape,
-      'cJ': d._impl.cJ.shape,
-      'cM': d._impl.cM.shape,
       'cacc': d._impl.cacc.shape,
       'cam_xmat': d.cam_xmat.shape,
       'cam_xpos': d.cam_xpos.shape,
@@ -5065,18 +5438,13 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       'capblock_num': d._impl.capblock_num.shape,
       'capblock_weight': d._impl.capblock_weight.shape,
       'cdof': d.cdof.shape,
-      'cdof_dof': d._impl.cdof_dof.shape,
       'cdof_dot': d.cdof_dot.shape,
       'cfrc_ext': d._impl.cfrc_ext.shape,
       'cfrc_int': d._impl.cfrc_int.shape,
       'cinert': d._impl.cinert.shape,
-      'cqacc_smooth': d._impl.cqacc_smooth.shape,
-      'cqacc_warmstart': d._impl.cqacc_warmstart.shape,
-      'cqfrc_smooth': d._impl.cqfrc_smooth.shape,
       'crb': d._impl.crb.shape,
       'cvel': d.cvel.shape,
       'dof_awake_ind': d._impl.dof_awake_ind.shape,
-      'dof_cdof': d._impl.dof_cdof.shape,
       'dof_frictionadr': d._impl.dof_frictionadr.shape,
       'dof_island': d._impl.dof_island.shape,
       'dof_islandid': d._impl.dof_islandid.shape,
@@ -5113,7 +5481,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       'flexedge_length': d._impl.flexedge_length.shape,
       'flexedge_velocity': d._impl.flexedge_velocity.shape,
       'flexnode_xpos': d._impl.flexnode_xpos.shape,
+      'flexvert_conage': d._impl.flexvert_conage.shape,
       'flexvert_hessian': d._impl.flexvert_hessian.shape,
+      'flexvert_lambda': d._impl.flexvert_lambda.shape,
       'flexvert_xpos': d._impl.flexvert_xpos.shape,
       'geom_xpos': d.geom_xpos.shape,
       'geom_xquat': d._impl.geom_xquat.shape,
@@ -5136,7 +5506,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       'moment_rownnz': d._impl.moment_rownnz.shape,
       'nacon': d._impl.nacon.shape,
       'nbody_awake': d._impl.nbody_awake.shape,
-      'ncdof': d._impl.ncdof.shape,
       'ncollision': d._impl.ncollision.shape,
       'ne': d._impl.ne.shape,
       'nefc': d._impl.nefc.shape,
@@ -5146,6 +5515,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       'nl': d._impl.nl.shape,
       'ntree_awake': d._impl.ntree_awake.shape,
       'nv_awake': d._impl.nv_awake.shape,
+      'nxn_awake_tp_count': d._impl.nxn_awake_tp_count.shape,
+      'nxn_awake_tp_id': d._impl.nxn_awake_tp_id.shape,
+      'nxn_awake_tp_prefix': d._impl.nxn_awake_tp_prefix.shape,
       'overflow': d._impl.overflow.shape,
       'plastic': d.plastic.shape,
       'qH': d._impl.qH.shape,
@@ -5234,10 +5606,45 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       'efc__state': d._impl.efc__state.shape,
       'efc__type': d._impl.efc__type.shape,
       'efc__vel': d._impl.efc__vel.shape,
+      'island_groups__dof_densecol': d._impl.island_groups__dof_densecol.shape,
+      'island_groups__dof_group': d._impl.island_groups__dof_group.shape,
+      'island_groups__efc_group': d._impl.island_groups__efc_group.shape,
+      'island_groups__group_asleep': d._impl.island_groups__group_asleep.shape,
+      'island_groups__group_dense': d._impl.island_groups__group_dense.shape,
+      'island_groups__group_idofadr': (
+          d._impl.island_groups__group_idofadr.shape
+      ),
+      'island_groups__group_iefcadr': (
+          d._impl.island_groups__group_iefcadr.shape
+      ),
+      'island_groups__group_island0': (
+          d._impl.island_groups__group_island0.shape
+      ),
+      'island_groups__group_nefc': d._impl.island_groups__group_nefc.shape,
+      'island_groups__group_nisland': (
+          d._impl.island_groups__group_nisland.shape
+      ),
+      'island_groups__group_nv': d._impl.island_groups__group_nv.shape,
+      'island_groups__island_acc': d._impl.island_groups__island_acc.shape,
+      'island_groups__island_count': d._impl.island_groups__island_count.shape,
+      'island_groups__island_cursor': (
+          d._impl.island_groups__island_cursor.shape
+      ),
+      'island_groups__island_group': d._impl.island_groups__island_group.shape,
+      'island_groups__island_parent': (
+          d._impl.island_groups__island_parent.shape
+      ),
+      'island_groups__island_rowadr': (
+          d._impl.island_groups__island_rowadr.shape
+      ),
+      'island_groups__ngroup': d._impl.island_groups__ngroup.shape,
+      'island_groups__tree_group': d._impl.island_groups__tree_group.shape,
+      'island_groups__tree_iofs': d._impl.island_groups__tree_iofs.shape,
+      'island_groups__tree_nrow': d._impl.island_groups__tree_nrow.shape,
   }
   jf = ffi.jax_callable_variadic_tuple(
       _step_shim,
-      num_outputs=190,
+      num_outputs=208,
       output_dims=output_dims,
       vmap_method=None,
       in_out_argnames=set([
@@ -5250,8 +5657,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'actuator_velocity',
           'body_awake',
           'body_awake_ind',
-          'cJ',
-          'cM',
           'cacc',
           'cam_xmat',
           'cam_xpos',
@@ -5262,18 +5667,13 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'capblock_num',
           'capblock_weight',
           'cdof',
-          'cdof_dof',
           'cdof_dot',
           'cfrc_ext',
           'cfrc_int',
           'cinert',
-          'cqacc_smooth',
-          'cqacc_warmstart',
-          'cqfrc_smooth',
           'crb',
           'cvel',
           'dof_awake_ind',
-          'dof_cdof',
           'dof_frictionadr',
           'dof_island',
           'dof_islandid',
@@ -5310,7 +5710,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'flexedge_length',
           'flexedge_velocity',
           'flexnode_xpos',
+          'flexvert_conage',
           'flexvert_hessian',
+          'flexvert_lambda',
           'flexvert_xpos',
           'geom_xpos',
           'geom_xquat',
@@ -5333,7 +5735,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'moment_rownnz',
           'nacon',
           'nbody_awake',
-          'ncdof',
           'ncollision',
           'ne',
           'nefc',
@@ -5343,6 +5744,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'nl',
           'ntree_awake',
           'nv_awake',
+          'nxn_awake_tp_count',
+          'nxn_awake_tp_id',
+          'nxn_awake_tp_prefix',
           'overflow',
           'plastic',
           'qH',
@@ -5431,6 +5835,27 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'efc__state',
           'efc__type',
           'efc__vel',
+          'island_groups__dof_densecol',
+          'island_groups__dof_group',
+          'island_groups__efc_group',
+          'island_groups__group_asleep',
+          'island_groups__group_dense',
+          'island_groups__group_idofadr',
+          'island_groups__group_iefcadr',
+          'island_groups__group_island0',
+          'island_groups__group_nefc',
+          'island_groups__group_nisland',
+          'island_groups__group_nv',
+          'island_groups__island_acc',
+          'island_groups__island_count',
+          'island_groups__island_cursor',
+          'island_groups__island_group',
+          'island_groups__island_parent',
+          'island_groups__island_rowadr',
+          'island_groups__ngroup',
+          'island_groups__tree_group',
+          'island_groups__tree_iofs',
+          'island_groups__tree_nrow',
       ]),
       stage_in_argnames=set([
           'M',
@@ -5467,9 +5892,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'body_pos',
           'body_quat',
           'body_subtreemass',
-          'cJ',
-          'cM',
-          'cMa',
           'cacc',
           'cam_fovy',
           'cam_intrinsic',
@@ -5488,7 +5910,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'capblock_num',
           'capblock_weight',
           'cdof',
-          'cdof_dof',
           'cdof_dot',
           'cfrc_ext',
           'cfrc_int',
@@ -5512,17 +5933,11 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'contact__type',
           'contact__vert',
           'contact__worldid',
-          'cqacc',
-          'cqacc_smooth',
-          'cqacc_warmstart',
-          'cqfrc_constraint',
-          'cqfrc_smooth',
           'crb',
           'ctrl',
           'cvel',
           'dof_armature',
           'dof_awake_ind',
-          'dof_cdof',
           'dof_damping',
           'dof_dampingpoly',
           'dof_frictionadr',
@@ -5590,7 +6005,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'flexedge_length',
           'flexedge_velocity',
           'flexnode_xpos',
+          'flexvert_conage',
           'flexvert_hessian',
+          'flexvert_lambda',
           'flexvert_xpos',
           'geom_aabb',
           'geom_adhesion',
@@ -5612,6 +6029,27 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'hfield_data',
           'history',
           'island_dofadr',
+          'island_groups__dof_densecol',
+          'island_groups__dof_group',
+          'island_groups__efc_group',
+          'island_groups__group_asleep',
+          'island_groups__group_dense',
+          'island_groups__group_idofadr',
+          'island_groups__group_iefcadr',
+          'island_groups__group_island0',
+          'island_groups__group_nefc',
+          'island_groups__group_nisland',
+          'island_groups__group_nv',
+          'island_groups__island_acc',
+          'island_groups__island_count',
+          'island_groups__island_cursor',
+          'island_groups__island_group',
+          'island_groups__island_parent',
+          'island_groups__island_rowadr',
+          'island_groups__ngroup',
+          'island_groups__tree_group',
+          'island_groups__tree_iofs',
+          'island_groups__tree_nrow',
           'island_idofadr',
           'island_iefcadr',
           'island_ne',
@@ -5647,7 +6085,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'moment_rownnz',
           'nacon',
           'nbody_awake',
-          'ncdof',
           'ncollision',
           'ne',
           'nefc',
@@ -5657,6 +6094,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'nl',
           'ntree_awake',
           'nv_awake',
+          'nxn_awake_tp_count',
+          'nxn_awake_tp_id',
+          'nxn_awake_tp_prefix',
           'opt__ccd_tolerance',
           'opt__density',
           'opt__gravity',
@@ -5745,6 +6185,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'tree_asleep',
           'tree_awake',
           'tree_island',
+          'tree_sleep_policy',
           'wrap_capstan',
           'wrap_obj',
           'wrap_prm',
@@ -5767,8 +6208,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'actuator_velocity',
           'body_awake',
           'body_awake_ind',
-          'cJ',
-          'cM',
           'cacc',
           'cam_xmat',
           'cam_xpos',
@@ -5779,7 +6218,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'capblock_num',
           'capblock_weight',
           'cdof',
-          'cdof_dof',
           'cdof_dot',
           'cfrc_ext',
           'cfrc_int',
@@ -5803,13 +6241,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'contact__type',
           'contact__vert',
           'contact__worldid',
-          'cqacc_smooth',
-          'cqacc_warmstart',
-          'cqfrc_smooth',
           'crb',
           'cvel',
           'dof_awake_ind',
-          'dof_cdof',
           'dof_frictionadr',
           'dof_island',
           'dof_islandid',
@@ -5866,12 +6300,35 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'flexedge_length',
           'flexedge_velocity',
           'flexnode_xpos',
+          'flexvert_conage',
           'flexvert_hessian',
+          'flexvert_lambda',
           'flexvert_xpos',
           'geom_xpos',
           'geom_xquat',
           'history',
           'island_dofadr',
+          'island_groups__dof_densecol',
+          'island_groups__dof_group',
+          'island_groups__efc_group',
+          'island_groups__group_asleep',
+          'island_groups__group_dense',
+          'island_groups__group_idofadr',
+          'island_groups__group_iefcadr',
+          'island_groups__group_island0',
+          'island_groups__group_nefc',
+          'island_groups__group_nisland',
+          'island_groups__group_nv',
+          'island_groups__island_acc',
+          'island_groups__island_count',
+          'island_groups__island_cursor',
+          'island_groups__island_group',
+          'island_groups__island_parent',
+          'island_groups__island_rowadr',
+          'island_groups__ngroup',
+          'island_groups__tree_group',
+          'island_groups__tree_iofs',
+          'island_groups__tree_nrow',
           'island_idofadr',
           'island_iefcadr',
           'island_ne',
@@ -5889,7 +6346,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'moment_rownnz',
           'nacon',
           'nbody_awake',
-          'ncdof',
           'ncollision',
           'ne',
           'nefc',
@@ -5899,6 +6355,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
           'nl',
           'ntree_awake',
           'nv_awake',
+          'nxn_awake_tp_count',
+          'nxn_awake_tp_id',
+          'nxn_awake_tp_prefix',
           'overflow',
           'plastic',
           'qH',
@@ -5967,7 +6426,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.M_rownnz,
       m._impl.M_tile_colmask,
       m._impl.M_tile_full,
+      m._impl.M_tile_has_efmK,
       m._impl.M_tile_offdiag,
+      m._impl.M_tile_size,
       m._impl.M_tiles,
       m.actuator_acc0,
       m.actuator_actadr,
@@ -5994,6 +6455,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.actuator_gainprm,
       m.actuator_gaintype,
       m.actuator_gear,
+      m.actuator_group,
       m._impl.actuator_history,
       m._impl.actuator_historyadr,
       m.actuator_lengthrange,
@@ -6027,6 +6489,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.body_quat,
       m.body_rootid,
       m.body_simple,
+      m._impl.body_subtree_treeid,
       m.body_subtreemass,
       m._impl.body_subtreenum,
       m._impl.body_tree,
@@ -6072,6 +6535,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.efm_L_K_src,
       m._impl.efm_L_M_src,
       m._impl.efm_L_colind,
+      m._impl.efm_L_comp_adr,
       m._impl.efm_L_dofid,
       m._impl.efm_L_rowadr,
       m._impl.efm_L_rownnz,
@@ -6101,6 +6565,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_activelayers,
       m._impl.flex_bending,
       m._impl.flex_bendingadr,
+      m._impl.flex_bvh_leaf,
       m._impl.flex_bvh_tree,
       m._impl.flex_bvhadr,
       m._impl.flex_bvhflexid,
@@ -6148,6 +6613,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flex_elemnum,
       m._impl.flex_friction,
       m._impl.flex_gap,
+      m._impl.flex_geom_id,
       m.flex_interp,
       m._impl.flex_interp_assemblable,
       m._impl.flex_margin,
@@ -6156,6 +6622,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.flex_nodeadr,
       m.flex_nodebodyid,
       m.flex_nodenum,
+      m._impl.flex_plane_id,
       m._impl.flex_plasticadr,
       m._impl.flex_plasticmode,
       m._impl.flex_priority,
@@ -6204,6 +6671,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.flexstrain_J_rowadr,
       m._impl.flexstrain_J_rownnz,
       m._impl.flg_adhesion,
+      jax.numpy.array([m.flg_gravcomp], dtype=jax.numpy.int32),
       m.flg_surfacevel,
       m.geom_aabb,
       m._impl.geom_adhesion,
@@ -6230,6 +6698,8 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.geom_solref,
       m._impl.geom_surfacevel,
       m.geom_type,
+      m._impl.h_invperm,
+      m._impl.h_perm,
       m._impl.has_1d_flex,
       m._impl.has_2d_flex,
       m._impl.has_3d_flex,
@@ -6238,19 +6708,27 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.has_cylinder_geom,
       m._impl.has_efm_actuator,
       m._impl.has_ellipsoid_geom,
+      m._impl.has_flex_2d_bending,
       m._impl.has_flex_edge_stiff_damp,
+      m._impl.has_flex_elasticity,
       m._impl.has_flex_elem_geom_contact,
+      m._impl.has_flex_flex_collide,
       m._impl.has_flex_flex_contact,
       m._impl.has_flex_geom_contact,
+      m._impl.has_flex_rod_box,
       m._impl.has_flex_selfcollide,
       m._impl.has_flex_snh,
       m._impl.has_flex_stiff,
       m._impl.has_fluid,
+      m._impl.has_h_perm,
       m._impl.has_non_simple_flex,
       m._impl.has_plane_geom,
       m._impl.has_reducible_flex,
       m._impl.has_reducible_flex_pair,
       m._impl.has_sdf_geom,
+      m._impl.has_sensor_collision_interval,
+      m._impl.has_sensor_delay,
+      m._impl.has_sensor_history,
       m._impl.has_tendon_damping,
       m._impl.has_tendon_stiffness,
       m._impl.has_unsupported_flex_interp,
@@ -6259,7 +6737,12 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.hfield_ncol,
       m.hfield_nrow,
       m.hfield_size,
+      m._impl.ipc_flex_error,
+      m._impl.ipc_max_nge,
+      m._impl.ipc_max_ngv,
+      m._impl.ipc_max_pin_dofs,
       m._impl.is_sparse,
+      m._impl.island_tree_nv,
       m.jnt_actfrclimited,
       m.jnt_actfrcrange,
       m.jnt_actgravcomp,
@@ -6280,6 +6763,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.jnt_stiffness,
       m.jnt_stiffnesspoly,
       m.jnt_type,
+      m._impl.kinematics_lanes,
       m._impl.light_bodyid,
       m.light_dir,
       m.light_dir0,
@@ -6291,6 +6775,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.mapM2D,
       m.mat_rgba,
       m._impl.max_efc_J_rownnz,
+      m._impl.max_flex_interp_npc,
       m._impl.max_ten_J_rownnz,
       m._impl.max_wrap_chain,
       m.mesh_bvhadr,
@@ -6299,6 +6784,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.mesh_faceadr,
       m.mesh_graph,
       m.mesh_graphadr,
+      m._impl.mesh_graphvert,
       m._impl.mesh_hullblk,
       m._impl.mesh_hulledge_id,
       m._impl.mesh_hulledge_vert,
@@ -6354,6 +6840,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.nflexrodhinge,
       m._impl.nflexvert,
       m.ngeom,
+      m.nhfield,
       m.nhistory,
       m.njnt,
       m.nlight,
@@ -6367,7 +6854,12 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.nplugin,
       m._impl.npolygonmax,
       m._impl.nrangefinder,
+      m.nsensor,
+      m._impl.nsensor_contact_sort_acc,
+      m._impl.nsensor_contact_sort_pos,
+      m._impl.nsensor_contact_sort_vel,
       m._impl.nsensorcollision,
+      m.nsensordata,
       m._impl.nsensortaxel,
       m.nsite,
       m._impl.ntactileweld,
@@ -6377,9 +6869,12 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.nv,
       m._impl.nv_pad,
       m.nwrap,
+      m._impl.nxn_geom_pair_body,
       m._impl.nxn_geom_pair_filtered,
       m._impl.nxn_pairid,
       m._impl.nxn_pairid_filtered,
+      m._impl.nxn_treepair_adr,
+      m._impl.nxn_treepair_body,
       m._impl.oct_aabb,
       m._impl.oct_child,
       m._impl.oct_coeff,
@@ -6416,18 +6911,24 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.sensor_cutoff,
       m.sensor_datatype,
       m._impl.sensor_delay,
+      m._impl.sensor_delayed_stages,
+      m._impl.sensor_delayed_types,
       m.sensor_dim,
       m._impl.sensor_e_kinetic,
       m._impl.sensor_e_potential,
       m._impl.sensor_history,
+      m._impl.sensor_history_stages,
       m._impl.sensor_historyadr,
       m._impl.sensor_interval,
       m.sensor_intprm,
       m._impl.sensor_limitfrc_adr,
       m._impl.sensor_limitpos_adr,
       m._impl.sensor_limitvel_adr,
+      m._impl.sensor_maybe_plain_types,
       m.sensor_objid,
       m.sensor_objtype,
+      m._impl.sensor_plain_stages,
+      m._impl.sensor_plain_types,
       m._impl.sensor_pos_adr,
       m._impl.sensor_rangefinder_adr,
       m._impl.sensor_rangefinder_bodyid,
@@ -6441,6 +6942,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m._impl.sensor_tendonactfrc_adr,
       m._impl.sensor_touch_adr,
       m.sensor_type,
+      m._impl.sensor_user_stages,
       m._impl.sensor_vel_adr,
       m.site_bodyid,
       m.site_pos,
@@ -6510,6 +7012,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.opt._impl.contact_sensor_maxmatch,
       m.opt.density,
       m.opt._impl.deterministic,
+      m.opt._impl.disableactuator,
       m.opt.disableflags,
       m.opt.enableflags,
       m.opt.fricmix,
@@ -6535,13 +7038,17 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.opt.viscosity,
       m.opt._impl.warn_overflow,
       m.opt.wind,
+      d._impl.island_order,
       d._impl.naccdmax,
       d._impl.naconmax,
       d._impl.njmax,
       d._impl.njmax_nnz,
       d._impl.njmax_pad,
-      d._impl.nvmax,
-      d._impl.nvmax_pad,
+      d._impl.island_groups__njmax,
+      d._impl.island_groups__ntree,
+      d._impl.island_groups__nv,
+      d.qpos.shape[0] if d._impl.island_groups__nworld > 0 else 0,
+      d._impl.island_groups__width,
       d._impl.M,
       d.act,
       d.act_dot,
@@ -6551,9 +7058,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       d._impl.actuator_velocity,
       d._impl.body_awake,
       d._impl.body_awake_ind,
-      d._impl.cJ,
-      d._impl.cM,
-      d._impl.cMa,
       d._impl.cacc,
       d.cam_xmat,
       d.cam_xpos,
@@ -6564,21 +7068,14 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       d._impl.capblock_num,
       d._impl.capblock_weight,
       d.cdof,
-      d._impl.cdof_dof,
       d.cdof_dot,
       d._impl.cfrc_ext,
       d._impl.cfrc_int,
       d._impl.cinert,
-      d._impl.cqacc,
-      d._impl.cqacc_smooth,
-      d._impl.cqacc_warmstart,
-      d._impl.cqfrc_constraint,
-      d._impl.cqfrc_smooth,
       d._impl.crb,
       d.ctrl,
       d.cvel,
       d._impl.dof_awake_ind,
-      d._impl.dof_cdof,
       d._impl.dof_frictionadr,
       d._impl.dof_island,
       d._impl.dof_islandid,
@@ -6616,7 +7113,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       d._impl.flexedge_length,
       d._impl.flexedge_velocity,
       d._impl.flexnode_xpos,
+      d._impl.flexvert_conage,
       d._impl.flexvert_hessian,
+      d._impl.flexvert_lambda,
       d._impl.flexvert_xpos,
       d.geom_xpos,
       d._impl.geom_xquat,
@@ -6641,7 +7140,6 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       d._impl.moment_rownnz,
       d._impl.nacon,
       d._impl.nbody_awake,
-      d._impl.ncdof,
       d._impl.ncollision,
       d._impl.ne,
       d._impl.nefc,
@@ -6651,6 +7149,9 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       d._impl.nl,
       d._impl.ntree_awake,
       d._impl.nv_awake,
+      d._impl.nxn_awake_tp_count,
+      d._impl.nxn_awake_tp_id,
+      d._impl.nxn_awake_tp_prefix,
       d._impl.overflow,
       d.plastic,
       d._impl.qH,
@@ -6741,6 +7242,27 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       d._impl.efc__state,
       d._impl.efc__type,
       d._impl.efc__vel,
+      d._impl.island_groups__dof_densecol,
+      d._impl.island_groups__dof_group,
+      d._impl.island_groups__efc_group,
+      d._impl.island_groups__group_asleep,
+      d._impl.island_groups__group_dense,
+      d._impl.island_groups__group_idofadr,
+      d._impl.island_groups__group_iefcadr,
+      d._impl.island_groups__group_island0,
+      d._impl.island_groups__group_nefc,
+      d._impl.island_groups__group_nisland,
+      d._impl.island_groups__group_nv,
+      d._impl.island_groups__island_acc,
+      d._impl.island_groups__island_count,
+      d._impl.island_groups__island_cursor,
+      d._impl.island_groups__island_group,
+      d._impl.island_groups__island_parent,
+      d._impl.island_groups__island_rowadr,
+      d._impl.island_groups__ngroup,
+      d._impl.island_groups__tree_group,
+      d._impl.island_groups__tree_iofs,
+      d._impl.island_groups__tree_nrow,
   )
   d = d.tree_replace({
       '_impl.M': out[0],
@@ -6752,187 +7274,205 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       '_impl.actuator_velocity': out[6],
       '_impl.body_awake': out[7],
       '_impl.body_awake_ind': out[8],
-      '_impl.cJ': out[9],
-      '_impl.cM': out[10],
-      '_impl.cacc': out[11],
-      'cam_xmat': out[12],
-      'cam_xpos': out[13],
-      '_impl.cap_beta': out[14],
-      '_impl.cap_weight': out[15],
-      '_impl.capblock_beta': out[16],
-      '_impl.capblock_efcadr': out[17],
-      '_impl.capblock_num': out[18],
-      '_impl.capblock_weight': out[19],
-      'cdof': out[20],
-      '_impl.cdof_dof': out[21],
-      'cdof_dot': out[22],
-      '_impl.cfrc_ext': out[23],
-      '_impl.cfrc_int': out[24],
-      '_impl.cinert': out[25],
-      '_impl.cqacc_smooth': out[26],
-      '_impl.cqacc_warmstart': out[27],
-      '_impl.cqfrc_smooth': out[28],
-      '_impl.crb': out[29],
-      'cvel': out[30],
-      '_impl.dof_awake_ind': out[31],
-      '_impl.dof_cdof': out[32],
-      '_impl.dof_frictionadr': out[33],
-      '_impl.dof_island': out[34],
-      '_impl.dof_islandid': out[35],
-      '_impl.efc_islandid': out[36],
-      '_impl.efm_K_val': out[37],
-      '_impl.efm_L_val': out[38],
-      '_impl.efm_as': out[39],
-      '_impl.efm_c': out[40],
-      '_impl.efm_ca': out[41],
-      '_impl.efm_diag': out[42],
-      '_impl.efm_fluid': out[43],
-      '_impl.efm_ts': out[44],
-      '_impl.energy': out[45],
-      '_impl.flex_aabb_max': out[46],
-      '_impl.flex_aabb_min': out[47],
-      '_impl.flex_hessian_valid': out[48],
-      '_impl.flex_rod_chain_ok': out[49],
-      '_impl.flex_rod_chain_valid': out[50],
-      '_impl.flex_rod_end_torque': out[51],
-      '_impl.flex_rod_frame0_loc': out[52],
-      '_impl.flex_rod_frame0_ref': out[53],
-      '_impl.flex_rod_ref_ok': out[54],
-      '_impl.flex_rod_tail_loc': out[55],
-      '_impl.flex_rodedge_frc': out[56],
-      '_impl.flex_rodedge_grad': out[57],
-      '_impl.flex_rodedge_ktheta': out[58],
-      '_impl.flex_rodedge_tridiag': out[59],
-      '_impl.flex_rodhinge_Wd': out[60],
-      '_impl.flex_rodhinge_Wk': out[61],
-      '_impl.flex_rodhinge_g': out[62],
-      '_impl.flex_rodhinge_om0': out[63],
-      '_impl.flexedge_J': out[64],
-      '_impl.flexedge_hessian': out[65],
-      '_impl.flexedge_length': out[66],
-      '_impl.flexedge_velocity': out[67],
-      '_impl.flexnode_xpos': out[68],
-      '_impl.flexvert_hessian': out[69],
-      '_impl.flexvert_xpos': out[70],
-      'geom_xpos': out[71],
-      '_impl.geom_xquat': out[72],
-      'history': out[73],
-      '_impl.island_dofadr': out[74],
-      '_impl.island_idofadr': out[75],
-      '_impl.island_iefcadr': out[76],
-      '_impl.island_ne': out[77],
-      '_impl.island_nefc': out[78],
-      '_impl.island_nf': out[79],
-      '_impl.island_nv': out[80],
-      '_impl.light_xdir': out[81],
-      '_impl.light_xpos': out[82],
-      '_impl.map_dof2idof': out[83],
-      '_impl.map_efc2iefc': out[84],
-      '_impl.map_idof2dof': out[85],
-      '_impl.map_iefc2efc': out[86],
-      '_impl.moment_colind': out[87],
-      '_impl.moment_rowadr': out[88],
-      '_impl.moment_rownnz': out[89],
-      '_impl.nacon': out[90],
-      '_impl.nbody_awake': out[91],
-      '_impl.ncdof': out[92],
-      '_impl.ncollision': out[93],
-      '_impl.ne': out[94],
-      '_impl.nefc': out[95],
-      '_impl.nf': out[96],
-      '_impl.nidof': out[97],
-      '_impl.nisland': out[98],
-      '_impl.nl': out[99],
-      '_impl.ntree_awake': out[100],
-      '_impl.nv_awake': out[101],
-      '_impl.overflow': out[102],
-      'plastic': out[103],
-      '_impl.qH': out[104],
-      '_impl.qHDiagInv': out[105],
-      '_impl.qHLD': out[106],
-      '_impl.qLD': out[107],
-      '_impl.qLDiagInv': out[108],
-      '_impl.qLU': out[109],
-      'qacc': out[110],
-      'qacc_smooth': out[111],
-      'qacc_warmstart': out[112],
-      'qfrc_actuator': out[113],
-      '_impl.qfrc_adhesion': out[114],
-      'qfrc_bias': out[115],
-      'qfrc_constraint': out[116],
-      '_impl.qfrc_damper': out[117],
-      'qfrc_fluid': out[118],
-      'qfrc_gravcomp': out[119],
-      'qfrc_passive': out[120],
-      'qfrc_smooth': out[121],
-      '_impl.qfrc_spring': out[122],
-      'qpos': out[123],
-      'qvel': out[124],
-      'sensordata': out[125],
-      'site_xpos': out[126],
-      '_impl.site_xquat': out[127],
-      '_impl.solver_niter': out[128],
-      '_impl.subtree_angmom': out[129],
-      'subtree_com': out[130],
-      '_impl.subtree_linvel': out[131],
-      '_impl.ten_J': out[132],
-      '_impl.ten_Jslip': out[133],
-      'ten_length': out[134],
-      '_impl.ten_tref': out[135],
-      '_impl.ten_velocity': out[136],
-      '_impl.ten_wrapadr': out[137],
-      '_impl.ten_wrapnum': out[138],
-      'time': out[139],
-      '_impl.tree_asleep': out[140],
-      '_impl.tree_awake': out[141],
-      '_impl.tree_island': out[142],
-      '_impl.wrap_obj': out[143],
-      '_impl.wrap_xpos': out[144],
-      'xanchor': out[145],
-      'xaxis': out[146],
-      'xipos': out[147],
-      '_impl.xiquat': out[148],
-      'xpos': out[149],
-      'xquat': out[150],
-      '_impl.contact__adhesion': out[151],
-      '_impl.contact__dim': out[152],
-      '_impl.contact__dist': out[153],
-      '_impl.contact__efc_address': out[154],
-      '_impl.contact__elem': out[155],
-      '_impl.contact__flex': out[156],
-      '_impl.contact__frame': out[157],
-      '_impl.contact__friction': out[158],
-      '_impl.contact__geom': out[159],
-      '_impl.contact__geomcollisionid': out[160],
-      '_impl.contact__includemargin': out[161],
-      '_impl.contact__pos': out[162],
-      '_impl.contact__solimp': out[163],
-      '_impl.contact__solref': out[164],
-      '_impl.contact__solreffriction': out[165],
-      '_impl.contact__surfacevel': out[166],
-      '_impl.contact__type': out[167],
-      '_impl.contact__vert': out[168],
-      '_impl.contact__worldid': out[169],
-      '_impl.efc__D': out[170],
-      '_impl.efc__J': out[171],
-      '_impl.efc__J_colind': out[172],
-      '_impl.efc__J_rowadr': out[173],
-      '_impl.efc__J_rownnz': out[174],
-      '_impl.efc__Jqvel': out[175],
-      '_impl.efc__Ma': out[176],
-      '_impl.efc__aref': out[177],
-      '_impl.efc__force': out[178],
-      '_impl.efc__frictionloss': out[179],
-      '_impl.efc__id': out[180],
-      '_impl.efc__island': out[181],
-      '_impl.efc__jtdaj_adr': out[182],
-      '_impl.efc__jtdaj_nblock': out[183],
-      '_impl.efc__jtdaj_nrow': out[184],
-      '_impl.efc__margin': out[185],
-      '_impl.efc__pos': out[186],
-      '_impl.efc__state': out[187],
-      '_impl.efc__type': out[188],
-      '_impl.efc__vel': out[189],
+      '_impl.cacc': out[9],
+      'cam_xmat': out[10],
+      'cam_xpos': out[11],
+      '_impl.cap_beta': out[12],
+      '_impl.cap_weight': out[13],
+      '_impl.capblock_beta': out[14],
+      '_impl.capblock_efcadr': out[15],
+      '_impl.capblock_num': out[16],
+      '_impl.capblock_weight': out[17],
+      'cdof': out[18],
+      'cdof_dot': out[19],
+      '_impl.cfrc_ext': out[20],
+      '_impl.cfrc_int': out[21],
+      '_impl.cinert': out[22],
+      '_impl.crb': out[23],
+      'cvel': out[24],
+      '_impl.dof_awake_ind': out[25],
+      '_impl.dof_frictionadr': out[26],
+      '_impl.dof_island': out[27],
+      '_impl.dof_islandid': out[28],
+      '_impl.efc_islandid': out[29],
+      '_impl.efm_K_val': out[30],
+      '_impl.efm_L_val': out[31],
+      '_impl.efm_as': out[32],
+      '_impl.efm_c': out[33],
+      '_impl.efm_ca': out[34],
+      '_impl.efm_diag': out[35],
+      '_impl.efm_fluid': out[36],
+      '_impl.efm_ts': out[37],
+      '_impl.energy': out[38],
+      '_impl.flex_aabb_max': out[39],
+      '_impl.flex_aabb_min': out[40],
+      '_impl.flex_hessian_valid': out[41],
+      '_impl.flex_rod_chain_ok': out[42],
+      '_impl.flex_rod_chain_valid': out[43],
+      '_impl.flex_rod_end_torque': out[44],
+      '_impl.flex_rod_frame0_loc': out[45],
+      '_impl.flex_rod_frame0_ref': out[46],
+      '_impl.flex_rod_ref_ok': out[47],
+      '_impl.flex_rod_tail_loc': out[48],
+      '_impl.flex_rodedge_frc': out[49],
+      '_impl.flex_rodedge_grad': out[50],
+      '_impl.flex_rodedge_ktheta': out[51],
+      '_impl.flex_rodedge_tridiag': out[52],
+      '_impl.flex_rodhinge_Wd': out[53],
+      '_impl.flex_rodhinge_Wk': out[54],
+      '_impl.flex_rodhinge_g': out[55],
+      '_impl.flex_rodhinge_om0': out[56],
+      '_impl.flexedge_J': out[57],
+      '_impl.flexedge_hessian': out[58],
+      '_impl.flexedge_length': out[59],
+      '_impl.flexedge_velocity': out[60],
+      '_impl.flexnode_xpos': out[61],
+      '_impl.flexvert_conage': out[62],
+      '_impl.flexvert_hessian': out[63],
+      '_impl.flexvert_lambda': out[64],
+      '_impl.flexvert_xpos': out[65],
+      'geom_xpos': out[66],
+      '_impl.geom_xquat': out[67],
+      'history': out[68],
+      '_impl.island_dofadr': out[69],
+      '_impl.island_idofadr': out[70],
+      '_impl.island_iefcadr': out[71],
+      '_impl.island_ne': out[72],
+      '_impl.island_nefc': out[73],
+      '_impl.island_nf': out[74],
+      '_impl.island_nv': out[75],
+      '_impl.light_xdir': out[76],
+      '_impl.light_xpos': out[77],
+      '_impl.map_dof2idof': out[78],
+      '_impl.map_efc2iefc': out[79],
+      '_impl.map_idof2dof': out[80],
+      '_impl.map_iefc2efc': out[81],
+      '_impl.moment_colind': out[82],
+      '_impl.moment_rowadr': out[83],
+      '_impl.moment_rownnz': out[84],
+      '_impl.nacon': out[85],
+      '_impl.nbody_awake': out[86],
+      '_impl.ncollision': out[87],
+      '_impl.ne': out[88],
+      '_impl.nefc': out[89],
+      '_impl.nf': out[90],
+      '_impl.nidof': out[91],
+      '_impl.nisland': out[92],
+      '_impl.nl': out[93],
+      '_impl.ntree_awake': out[94],
+      '_impl.nv_awake': out[95],
+      '_impl.nxn_awake_tp_count': out[96],
+      '_impl.nxn_awake_tp_id': out[97],
+      '_impl.nxn_awake_tp_prefix': out[98],
+      '_impl.overflow': out[99],
+      'plastic': out[100],
+      '_impl.qH': out[101],
+      '_impl.qHDiagInv': out[102],
+      '_impl.qHLD': out[103],
+      '_impl.qLD': out[104],
+      '_impl.qLDiagInv': out[105],
+      '_impl.qLU': out[106],
+      'qacc': out[107],
+      'qacc_smooth': out[108],
+      'qacc_warmstart': out[109],
+      'qfrc_actuator': out[110],
+      '_impl.qfrc_adhesion': out[111],
+      'qfrc_bias': out[112],
+      'qfrc_constraint': out[113],
+      '_impl.qfrc_damper': out[114],
+      'qfrc_fluid': out[115],
+      'qfrc_gravcomp': out[116],
+      'qfrc_passive': out[117],
+      'qfrc_smooth': out[118],
+      '_impl.qfrc_spring': out[119],
+      'qpos': out[120],
+      'qvel': out[121],
+      'sensordata': out[122],
+      'site_xpos': out[123],
+      '_impl.site_xquat': out[124],
+      '_impl.solver_niter': out[125],
+      '_impl.subtree_angmom': out[126],
+      'subtree_com': out[127],
+      '_impl.subtree_linvel': out[128],
+      '_impl.ten_J': out[129],
+      '_impl.ten_Jslip': out[130],
+      'ten_length': out[131],
+      '_impl.ten_tref': out[132],
+      '_impl.ten_velocity': out[133],
+      '_impl.ten_wrapadr': out[134],
+      '_impl.ten_wrapnum': out[135],
+      'time': out[136],
+      '_impl.tree_asleep': out[137],
+      '_impl.tree_awake': out[138],
+      '_impl.tree_island': out[139],
+      '_impl.wrap_obj': out[140],
+      '_impl.wrap_xpos': out[141],
+      'xanchor': out[142],
+      'xaxis': out[143],
+      'xipos': out[144],
+      '_impl.xiquat': out[145],
+      'xpos': out[146],
+      'xquat': out[147],
+      '_impl.contact__adhesion': out[148],
+      '_impl.contact__dim': out[149],
+      '_impl.contact__dist': out[150],
+      '_impl.contact__efc_address': out[151],
+      '_impl.contact__elem': out[152],
+      '_impl.contact__flex': out[153],
+      '_impl.contact__frame': out[154],
+      '_impl.contact__friction': out[155],
+      '_impl.contact__geom': out[156],
+      '_impl.contact__geomcollisionid': out[157],
+      '_impl.contact__includemargin': out[158],
+      '_impl.contact__pos': out[159],
+      '_impl.contact__solimp': out[160],
+      '_impl.contact__solref': out[161],
+      '_impl.contact__solreffriction': out[162],
+      '_impl.contact__surfacevel': out[163],
+      '_impl.contact__type': out[164],
+      '_impl.contact__vert': out[165],
+      '_impl.contact__worldid': out[166],
+      '_impl.efc__D': out[167],
+      '_impl.efc__J': out[168],
+      '_impl.efc__J_colind': out[169],
+      '_impl.efc__J_rowadr': out[170],
+      '_impl.efc__J_rownnz': out[171],
+      '_impl.efc__Jqvel': out[172],
+      '_impl.efc__Ma': out[173],
+      '_impl.efc__aref': out[174],
+      '_impl.efc__force': out[175],
+      '_impl.efc__frictionloss': out[176],
+      '_impl.efc__id': out[177],
+      '_impl.efc__island': out[178],
+      '_impl.efc__jtdaj_adr': out[179],
+      '_impl.efc__jtdaj_nblock': out[180],
+      '_impl.efc__jtdaj_nrow': out[181],
+      '_impl.efc__margin': out[182],
+      '_impl.efc__pos': out[183],
+      '_impl.efc__state': out[184],
+      '_impl.efc__type': out[185],
+      '_impl.efc__vel': out[186],
+      '_impl.island_groups__dof_densecol': out[187],
+      '_impl.island_groups__dof_group': out[188],
+      '_impl.island_groups__efc_group': out[189],
+      '_impl.island_groups__group_asleep': out[190],
+      '_impl.island_groups__group_dense': out[191],
+      '_impl.island_groups__group_idofadr': out[192],
+      '_impl.island_groups__group_iefcadr': out[193],
+      '_impl.island_groups__group_island0': out[194],
+      '_impl.island_groups__group_nefc': out[195],
+      '_impl.island_groups__group_nisland': out[196],
+      '_impl.island_groups__group_nv': out[197],
+      '_impl.island_groups__island_acc': out[198],
+      '_impl.island_groups__island_count': out[199],
+      '_impl.island_groups__island_cursor': out[200],
+      '_impl.island_groups__island_group': out[201],
+      '_impl.island_groups__island_parent': out[202],
+      '_impl.island_groups__island_rowadr': out[203],
+      '_impl.island_groups__ngroup': out[204],
+      '_impl.island_groups__tree_group': out[205],
+      '_impl.island_groups__tree_iofs': out[206],
+      '_impl.island_groups__tree_nrow': out[207],
   })
   return d
 

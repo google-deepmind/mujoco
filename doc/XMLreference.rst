@@ -1059,7 +1059,7 @@ has any effect. The settings here are global and apply to the entire model.
    physics (with one exception, see below). This often enables smaller :ref:`mjModel` structs and faster simulation.
 
    - All materials and textures are discarded, unless they are referenced by a sensor or a custom
-     :ref:`tuple<custom-tuple>`.
+     :ref:`tuple<custom-tuple>`, or (for textures) by a :ref:`height field<asset-hfield>`.
    - All geoms with :ref:`contype<body-geom-contype>` |-| = |-| :ref:`conaffinity<body-geom-conaffinity>` |-| =0 are
      discarded, if they are not referenced in another MJCF element and do not use the ellipsoid
      :ref:`fluid model<body-geom-fluidshape>`. If a discarded geom was used for inferring body inertia, an explicit
@@ -1863,7 +1863,7 @@ Associate this mesh with an :ref:`engine plugin<exPlugin>`. Either :at:`plugin` 
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 This element creates a height field asset, which can then be referenced from geoms with type "hfield". A height field,
-also known as terrain map, is a 2D matrix of elevation data. The data can be specified in one of three ways:
+also known as terrain map, is a 2D matrix of elevation data. The data can be specified in one of four ways:
 
 #. The elevation data can be loaded from a PNG file. The image is converted internally to gray scale, and the intensity
    of each pixel is used to define elevation; white is high and black is low.
@@ -1878,6 +1878,10 @@ also known as terrain map, is a 2D matrix of elevation data. The data can be spe
               (int32)   ncol
               (float32) data[nrow*ncol]
 
+
+#. The elevation data can be generated from a 2D :ref:`builtin texture <asset-texture>` via the :at:`texture`
+   attribute. The compiler copies the procedural texture's float32 scalar field directly (before RGB colorization and
+   marks) with bottom-to-top row ordering, and infers ``nrow`` and ``ncol`` from the texture's height and width.
 
 #. The elevation data can be left undefined at compile time. This is done by specifying the attributes nrow and ncol.
    The compiler allocates space for the height field data in mjModel and sets it to 0. The user can then generate a
@@ -1921,13 +1925,26 @@ also known as terrain map, is a 2D matrix of elevation data. The data can be spe
    and setting nrow or ncol below to non-zero values results is compile error, even if these settings are consistent
    with the file contents.
 
+.. _asset-hfield-texture:
+
+:at:`texture`: :at-val:`string, optional`
+   Name of a 2D :ref:`builtin texture <asset-texture>` whose scalar field provides the elevation data. The texture must
+   have ``type="2d"`` and a non-``none`` :ref:`builtin <asset-texture-builtin>`. Elevation values are taken from the
+   texture's float32 scalar field in [0, 1] (0 corresponds to :at:`rgb1` and 1 to :at:`rgb2`, so ``gradient`` is 0 at
+   the center and 1 toward the edges) before RGB colorization and marks, with rows reversed (bottom-to-top, matching
+   PNG loading). When :at:`nrow` and :at:`ncol` are omitted (both ``0``), the dimensions are taken from the texture's
+   height and width; when specified (both required, each at least 2), the 2D builtin scalar field is evaluated directly
+   at ``(ncol, nrow)`` so a coarse collision height field can share a high-resolution visual texture. Mutually exclusive
+   with :at:`file` and :at:`elevation`.
+
 .. _asset-hfield-nrow:
 
 :at:`nrow`: :at-val:`int, "0"`
    This attribute and the next are used to allocate a height field in mjModel. If the :at:`elevation` attribute is not
    set, the elevation data is set to 0. This attribute specifies the number of rows in the elevation data matrix. The
-   default value of 0 means that the data will be loaded from a file, which will be used to infer the size of the
-   matrix.
+   default value of 0 means that the data will be loaded from a file or texture, which will be used to infer the size
+   of the matrix. When combined with :at:`texture`, both ``nrow`` and ``ncol`` must be specified together to override
+   the texture's height and width.
 
 .. _asset-hfield-ncol:
 

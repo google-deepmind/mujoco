@@ -322,84 +322,46 @@ def user_sdf_grad(p: wp.vec3, attr: vec_pluginattr, sdf_type: int) -> wp.vec3:
 
 
 @wp.func
-def find_oct(
-  oct_child: wp.array[vec8i], oct_aabb: wp.array2d[wp.vec3], p: wp.vec3, grad: bool, root: int
-) -> Tuple[int, Tuple[vec8, vec8, vec8]]:
-  stack = root
-  niter = int(100)
-  rx = vec8(0.0)
-  ry = vec8(0.0)
-  rz = vec8(0.0)
+def _find_oct_leaf(
+  # Model:
+  oct_child: wp.array[vec8i],
+  oct_aabb: wp.array2d[wp.vec3],
+  # In:
+  p: wp.vec3,
+  root: int,
+) -> int:
+  """Finds the octree leaf containing p.
+
+  Relies on the invariant (enforced by mj_validateReferences) that every node is either a leaf
+  (oct_child[node][0] < 0) or has all 8 children populated.
+  """
+  if root < 0:
+    return -1
   eps = 1e-6
+  bc = oct_aabb[root, 0]
+  bh = oct_aabb[root, 1]
+  if (
+    p[0] + eps < bc[0] - bh[0]
+    or p[0] - eps > bc[0] + bh[0]
+    or p[1] + eps < bc[1] - bh[1]
+    or p[1] - eps > bc[1] + bh[1]
+    or p[2] + eps < bc[2] - bh[2]
+    or p[2] - eps > bc[2] + bh[2]
+  ):
+    return -1
 
-  while niter > 0:
-    niter -= 1
-    node = stack
+  node = root
+  for _ in range(100):
+    if oct_child[node][0] < 0:
+      return node
+    idx = (1 if p[0] >= bc[0] else 0) + (2 if p[1] >= bc[1] else 0) + (4 if p[2] >= bc[2] else 0)
+    child = oct_child[node][idx]
+    if child < 0:
+      return -1
+    node = child + root
+    bc = oct_aabb[node, 0]
 
-    if node == -1:
-      wp.printf("ERROR: Invalid node number\n")
-      return -1, (rx, ry, rz)
-
-    vmin = oct_aabb[node, 0] - oct_aabb[node, 1]
-    vmax = oct_aabb[node, 0] + oct_aabb[node, 1]
-
-    if (
-      p[0] + eps < vmin[0]
-      or p[0] - eps > vmax[0]
-      or p[1] + eps < vmin[1]
-      or p[1] - eps > vmax[1]
-      or p[2] + eps < vmin[2]
-      or p[2] - eps > vmax[2]
-    ):
-      break
-
-    coord = wp.cw_div(p - vmin, vmax - vmin)
-
-    # check if the node is a leaf
-    # child indices are relative to root (mesh_octadr offset)
-    child0 = oct_child[node][0]
-    # Evaluate this hot leaf predicate eagerly to avoid branch-heavy codegen.
-    if (
-      int(child0 == -1)
-      & int(oct_child[node][1] == -1)
-      & int(oct_child[node][2] == -1)
-      & int(oct_child[node][3] == -1)
-      & int(oct_child[node][4] == -1)
-      & int(oct_child[node][5] == -1)
-      & int(oct_child[node][6] == -1)
-      & int(oct_child[node][7] == -1)
-    ) != 0:
-      if not grad:
-        for j in range(8):
-          rx[j] = (
-            (coord[0] if j & 1 else 1.0 - coord[0])
-            * (coord[1] if j & 2 else 1.0 - coord[1])
-            * (coord[2] if j & 4 else 1.0 - coord[2])
-          )
-      else:
-        # Convert derivatives of cell coordinates to derivatives of physical coordinates.
-        inv_cell = wp.cw_div(wp.vec3(1.0), vmax - vmin)
-        for j in range(8):
-          # fmt: off
-          rx[j] = ((1.0 if j & 1 else -1.0) * (coord[1] if j & 2 else 1.0 - coord[1])
-                   * (coord[2] if j & 4 else 1.0 - coord[2]) * inv_cell[0])
-          ry[j] = ((coord[0] if j & 1 else 1.0 - coord[0]) * (1.0 if j & 2 else -1.0)
-                   * (coord[2] if j & 4 else 1.0 - coord[2]) * inv_cell[1])
-          rz[j] = ((coord[0] if j & 1 else 1.0 - coord[0]) * (coord[1] if j & 2 else 1.0 - coord[1])
-                   * (1.0 if j & 4 else -1.0) * inv_cell[2])
-          # fmt: on
-      return node, (rx, ry, rz)
-
-    # compute which of 8 children to visit next
-    # child indices are stored relative to mesh_octadr, add root offset
-    x = 0 if coord[0] < 0.5 else 1
-    y = 0 if coord[1] < 0.5 else 1
-    z = 0 if coord[2] < 0.5 else 1
-    child = oct_child[node][4 * z + 2 * y + x]
-    stack = child + root if child != -1 else -1
-
-  wp.print("ERROR: Node not found\n")
-  return -1, (rx, ry, rz)
+  return -1
 
 
 @wp.func
@@ -435,6 +397,111 @@ def box_project(center: wp.vec3, half_size: wp.vec3, xyz: wp.vec3) -> Tuple[floa
 
 
 @wp.func
+def _oct_dist_box(
+  # Model:
+  oct_child: wp.array[vec8i],
+  oct_aabb: wp.array2d[wp.vec3],
+  oct_coeff: wp.array[vec8],
+  # In:
+  center: wp.vec3,
+  half_size: wp.vec3,
+  xyz: wp.vec3,
+  root: int,
+) -> float:
+  if root < 0:
+    return 0.0
+  dist0, point = box_project(center, half_size, xyz)
+  node = _find_oct_leaf(oct_child, oct_aabb, point, root)
+  if node < 0:
+    return 0.0
+  bc = oct_aabb[node, 0]
+  bh = oct_aabb[node, 1]
+  cf = oct_coeff[node]
+  inv_cell = wp.cw_div(wp.vec3(0.5), bh)
+  u = wp.cw_mul(point - (bc - bh), inv_cell)
+  v0 = 1.0 - u[0]
+  v1 = 1.0 - u[1]
+  v2 = 1.0 - u[2]
+  c00 = cf[0] * v0 + cf[1] * u[0]
+  c10 = cf[2] * v0 + cf[3] * u[0]
+  c01 = cf[4] * v0 + cf[5] * u[0]
+  c11 = cf[6] * v0 + cf[7] * u[0]
+  c0 = c00 * v1 + c10 * u[1]
+  c1 = c01 * v1 + c11 * u[1]
+  return dist0 + (c0 * v2 + c1 * u[2])
+
+
+@wp.func
+def _oct_dist_grad_box(
+  # Model:
+  oct_child: wp.array[vec8i],
+  oct_aabb: wp.array2d[wp.vec3],
+  oct_coeff: wp.array[vec8],
+  # In:
+  center: wp.vec3,
+  half_size: wp.vec3,
+  xyz: wp.vec3,
+  root: int,
+  max_dist: float,
+) -> Tuple[float, wp.vec3]:
+  if root < 0:
+    return 0.0, wp.vec3(0.0)
+  dist0, point = box_project(center, half_size, xyz)
+  node = _find_oct_leaf(oct_child, oct_aabb, point, root)
+  if node < 0:
+    return 0.0, wp.vec3(0.0)
+  bc = oct_aabb[node, 0]
+  bh = oct_aabb[node, 1]
+  cf = oct_coeff[node]
+  inv_cell = wp.cw_div(wp.vec3(0.5), bh)
+  u = wp.cw_mul(point - (bc - bh), inv_cell)
+  v0 = 1.0 - u[0]
+  v1 = 1.0 - u[1]
+  v2 = 1.0 - u[2]
+  c00 = cf[0] * v0 + cf[1] * u[0]
+  c10 = cf[2] * v0 + cf[3] * u[0]
+  c01 = cf[4] * v0 + cf[5] * u[0]
+  c11 = cf[6] * v0 + cf[7] * u[0]
+  c0 = c00 * v1 + c10 * u[1]
+  c1 = c01 * v1 + c11 * u[1]
+  dist = dist0 + (c0 * v2 + c1 * u[2])
+  if dist > max_dist:
+    return dist, wp.vec3(0.0)
+  if dist0 <= 0.0:
+    dx00 = cf[1] - cf[0]
+    dx10 = cf[3] - cf[2]
+    dx01 = cf[5] - cf[4]
+    dx11 = cf[7] - cf[6]
+    gx = ((dx00 * v1 + dx10 * u[1]) * v2 + (dx01 * v1 + dx11 * u[1]) * u[2]) * inv_cell[0]
+    gy = ((c10 - c00) * v2 + (c11 - c01) * u[2]) * inv_cell[1]
+    gz = (c1 - c0) * inv_cell[2]
+    return dist, wp.vec3(gx, gy, gz)
+  # finite difference in the exterior (reuse dist as center evaluation)
+  h = 1e-4
+  g = wp.vec3(0.0)
+  for axis in range(3):
+    delta = wp.vec3(h if axis == 0 else 0.0, h if axis == 1 else 0.0, h if axis == 2 else 0.0)
+    g[axis] = (_oct_dist_box(oct_child, oct_aabb, oct_coeff, center, half_size, xyz + delta, root) - dist) / h
+  return dist, g
+
+
+@wp.func
+def _oct_dist_grad(
+  # Model:
+  oct_child: wp.array[vec8i],
+  oct_aabb: wp.array2d[wp.vec3],
+  oct_coeff: wp.array[vec8],
+  # In:
+  xyz: wp.vec3,
+  root: int,
+  max_dist: float,
+) -> Tuple[float, wp.vec3]:
+  if root < 0:
+    return 0.0, wp.vec3(0.0)
+  return _oct_dist_grad_box(oct_child, oct_aabb, oct_coeff, oct_aabb[root, 0], oct_aabb[root, 1], xyz, root, max_dist)
+
+
+@wp.func
 def _oct_distance(
   # Model:
   oct_child: wp.array[vec8i],
@@ -446,72 +513,35 @@ def _oct_distance(
 ) -> float:
   if root < 0:
     return 0.0
-  dist0, point = box_project(oct_aabb[root, 0], oct_aabb[root, 1], xyz)
-  node, weights = find_oct(oct_child, oct_aabb, point, grad=False, root=root)
-  if node < 0:
-    return 0.0
-  return dist0 + wp.dot(weights[0], oct_coeff[node])
-
-
-@wp.func
-def _oct_gradient(
-  # Model:
-  oct_child: wp.array[vec8i],
-  oct_aabb: wp.array2d[wp.vec3],
-  oct_coeff: wp.array[vec8],
-  # In:
-  xyz: wp.vec3,
-  root: int,
-) -> wp.vec3:
-  if root < 0:
-    return wp.vec3(0.0)
-  dist0, point = box_project(oct_aabb[root, 0], oct_aabb[root, 1], xyz)
-  if dist0 > 0.0:
-    h = 1e-4
-    f = _oct_distance(oct_child, oct_aabb, oct_coeff, xyz, root)
-    gx = (_oct_distance(oct_child, oct_aabb, oct_coeff, xyz + wp.vec3(h, 0.0, 0.0), root) - f) / h
-    gy = (_oct_distance(oct_child, oct_aabb, oct_coeff, xyz + wp.vec3(0.0, h, 0.0), root) - f) / h
-    gz = (_oct_distance(oct_child, oct_aabb, oct_coeff, xyz + wp.vec3(0.0, 0.0, h), root) - f) / h
-    return wp.vec3(gx, gy, gz)
-  node, weights = find_oct(oct_child, oct_aabb, point, grad=True, root=root)
-  if node < 0:
-    return wp.vec3(0.0)
-  return wp.vec3(
-    wp.dot(weights[0], oct_coeff[node]),
-    wp.dot(weights[1], oct_coeff[node]),
-    wp.dot(weights[2], oct_coeff[node]),
-  )
+  return _oct_dist_box(oct_child, oct_aabb, oct_coeff, oct_aabb[root, 0], oct_aabb[root, 1], xyz, root)
 
 
 @wp.func
 def sample_volume_sdf(xyz: wp.vec3, volume_data: VolumeData) -> float:
-  dist0, point = box_project(volume_data.center, volume_data.half_size, xyz)
-  node, weights = find_oct(volume_data.oct_child, volume_data.oct_aabb, point, grad=False, root=volume_data.root)
-  if node < 0:
-    return 0.0
-  return dist0 + wp.dot(weights[0], volume_data.oct_coeff[node])
+  return _oct_dist_box(
+    volume_data.oct_child,
+    volume_data.oct_aabb,
+    volume_data.oct_coeff,
+    volume_data.center,
+    volume_data.half_size,
+    xyz,
+    volume_data.root,
+  )
 
 
 @wp.func
 def sample_volume_grad(xyz: wp.vec3, volume_data: VolumeData) -> wp.vec3:
-  dist0, point = box_project(volume_data.center, volume_data.half_size, xyz)
-  if dist0 > 0:
-    h = 1e-4
-    dx = wp.vec3(h, 0.0, 0.0)
-    dy = wp.vec3(0.0, h, 0.0)
-    dz = wp.vec3(0.0, 0.0, h)
-    f = sample_volume_sdf(xyz, volume_data)
-    grad_x = (sample_volume_sdf(xyz + dx, volume_data) - f) / h
-    grad_y = (sample_volume_sdf(xyz + dy, volume_data) - f) / h
-    grad_z = (sample_volume_sdf(xyz + dz, volume_data) - f) / h
-    return wp.vec3(grad_x, grad_y, grad_z)
-  node, weights = find_oct(volume_data.oct_child, volume_data.oct_aabb, point, grad=True, root=volume_data.root)
-  if node < 0:
-    return wp.vec3(0.0)
-  grad_x = wp.dot(weights[0], volume_data.oct_coeff[node])
-  grad_y = wp.dot(weights[1], volume_data.oct_coeff[node])
-  grad_z = wp.dot(weights[2], volume_data.oct_coeff[node])
-  return wp.vec3(grad_x, grad_y, grad_z)
+  _, g = _oct_dist_grad_box(
+    volume_data.oct_child,
+    volume_data.oct_aabb,
+    volume_data.oct_coeff,
+    volume_data.center,
+    volume_data.half_size,
+    xyz,
+    volume_data.root,
+    MJ_MAXVAL,
+  )
+  return g
 
 
 @wp.func
@@ -621,7 +651,7 @@ def _min_tangent_half_width(
   g: int,
   n_world: wp.vec3,
 ) -> float:
-  """Exact minimum half-width of geom g's local AABB projected onto the plane orthogonal to n_world."""
+  """Exact min half-width of geom g's local AABB projected onto the plane orthogonal to n_world."""
   if geom_type[g] == GeomType.PLANE:
     return MJ_MAXVAL
   rot = quat_to_mat(geom_xquat_in[worldid, g])
@@ -697,22 +727,10 @@ def _init_sdf_geom(
 
 
 @wp.func
-def _sdf_geom_dist(
-  # Model:
-  oct_child: wp.array[vec8i],
-  oct_aabb: wp.array2d[wp.vec3],
-  oct_coeff: wp.array[vec8],
-  # In:
-  sg: SdfGeom,
-  p: wp.vec3,
-) -> float:
+def _sdf_geom_dist_non_oct(sg: SdfGeom, p: wp.vec3) -> float:
   sz = wp.vec3(sg.attr[0], sg.attr[1], sg.attr[2])
   if sg.geom_type == GeomType.SDF:
-    if sg.plugin_id != -1:
-      return user_sdf(p, sg.attr, sg.plugin_id)
-    return _oct_distance(oct_child, oct_aabb, oct_coeff, p, sg.octadr)
-  elif sg.geom_type == GeomType.MESH and sg.octadr >= 0:
-    return _oct_distance(oct_child, oct_aabb, oct_coeff, p, sg.octadr)
+    return user_sdf(p, sg.attr, sg.plugin_id)
   elif sg.geom_type == GeomType.PLANE:
     return p[2]
   elif sg.geom_type == GeomType.SPHERE:
@@ -729,22 +747,10 @@ def _sdf_geom_dist(
 
 
 @wp.func
-def _sdf_geom_grad(
-  # Model:
-  oct_child: wp.array[vec8i],
-  oct_aabb: wp.array2d[wp.vec3],
-  oct_coeff: wp.array[vec8],
-  # In:
-  sg: SdfGeom,
-  p: wp.vec3,
-) -> wp.vec3:
+def _sdf_geom_grad_non_oct(sg: SdfGeom, p: wp.vec3) -> wp.vec3:
   sz = wp.vec3(sg.attr[0], sg.attr[1], sg.attr[2])
   if sg.geom_type == GeomType.SDF:
-    if sg.plugin_id != -1:
-      return user_sdf_grad(p, sg.attr, sg.plugin_id)
-    return _oct_gradient(oct_child, oct_aabb, oct_coeff, p, sg.octadr)
-  elif sg.geom_type == GeomType.MESH and sg.octadr >= 0:
-    return _oct_gradient(oct_child, oct_aabb, oct_coeff, p, sg.octadr)
+    return user_sdf_grad(p, sg.attr, sg.plugin_id)
   elif sg.geom_type == GeomType.PLANE:
     return wp.vec3(0.0, 0.0, 1.0)
   elif sg.geom_type == GeomType.SPHERE:
@@ -758,6 +764,26 @@ def _sdf_geom_grad(
   elif sg.geom_type == GeomType.ELLIPSOID:
     return grad_ellipsoid(p, sz)
   return wp.vec3(0.0)
+
+
+@wp.func
+def _is_oct_geom(sg: SdfGeom) -> bool:
+  return (sg.geom_type == GeomType.SDF and sg.plugin_id == -1) or (sg.geom_type == GeomType.MESH and sg.octadr >= 0)
+
+
+@wp.func
+def _sdf_geom_dist(
+  # Model:
+  oct_child: wp.array[vec8i],
+  oct_aabb: wp.array2d[wp.vec3],
+  oct_coeff: wp.array[vec8],
+  # In:
+  sg: SdfGeom,
+  p: wp.vec3,
+) -> float:
+  if _is_oct_geom(sg):
+    return _oct_distance(oct_child, oct_aabb, oct_coeff, p, sg.octadr)
+  return _sdf_geom_dist_non_oct(sg, p)
 
 
 @wp.func
@@ -792,9 +818,7 @@ def _box_cull_overlaps(c: BoxCull, box_center: wp.vec3, box_half: wp.vec3) -> bo
   if c.active == 0:
     return True
   if c.active == 2:
-    z_min = (
-      c.rot[2, 0] * box_center[0] + c.rot[2, 1] * box_center[1] + c.rot[2, 2] * box_center[2] + c.trans[2]
-    ) - (
+    z_min = (c.rot[2, 0] * box_center[0] + c.rot[2, 1] * box_center[1] + c.rot[2, 2] * box_center[2] + c.trans[2]) - (
       wp.abs(c.rot[2, 0]) * box_half[0] + wp.abs(c.rot[2, 1]) * box_half[1] + wp.abs(c.rot[2, 2]) * box_half[2]
     )
     return z_min <= c.dmax[2]
@@ -1031,31 +1055,47 @@ def _project_to_surface(
   # In:
   sg: SdfGeom,
   x_in: wp.vec3,
+  have_phi_in: int,
+  phi_in: float,
+  have_g_in: int,
+  g_in: wp.vec3,
   r_ref: float,
   max_step: float,
   max_it: int,
-  tol_out: float,
-) -> Tuple[int, wp.vec3]:
+  surface_tol: float,
+) -> Tuple[int, wp.vec3, int, wp.vec3]:
+  free_grad = _is_oct_geom(sg)
   x = x_in
-  phi = _sdf_geom_dist(oct_child, oct_aabb, oct_coeff, sg, x)
-  if not _is_valid_num(phi):
-    return 0, x
+  phi = phi_in
+  g = g_in
+  have_g = have_g_in if have_phi_in != 0 else int(0)
   tol = 1e-5 * r_ref
-  for _ in range(max_it):
-    if wp.abs(phi) <= tol:
+
+  for it in range(max_it + 1):
+    if it > 0 or have_phi_in == 0 or (free_grad and have_g == 0):
+      if free_grad:
+        grad_lim = MJ_MAXVAL if it < max_it else surface_tol
+        phi, g = _oct_dist_grad(oct_child, oct_aabb, oct_coeff, x, sg.octadr, grad_lim)
+        have_g = 1
+      else:
+        phi = _sdf_geom_dist_non_oct(sg, x)
+        have_g = 0
+      if not _is_valid_num(phi):
+        return 0, x, 0, wp.vec3(0.0)
+    if it == max_it or wp.abs(phi) <= tol:
       break
-    g = _sdf_geom_grad(oct_child, oct_aabb, oct_coeff, sg, x)
+    if have_g == 0:
+      g = _sdf_geom_grad_non_oct(sg, x)
     if not _is_valid_vec3(g):
-      return 0, x
+      return 0, x, 0, wp.vec3(0.0)
     g2 = wp.dot(g, g)
     if g2 < 1e-12:
-      return 0, x
+      return 0, x, 0, wp.vec3(0.0)
     x = x - g * wp.clamp(phi / g2, -max_step, max_step)
-    phi = _sdf_geom_dist(oct_child, oct_aabb, oct_coeff, sg, x)
-    if not _is_valid_num(phi):
-      return 0, x
-  ok = 1 if wp.abs(phi) <= tol_out else 0
-  return ok, x
+
+  if wp.abs(phi) > surface_tol:
+    return 0, x, 0, wp.vec3(0.0)
+  return 1, x, have_g, g
 
 
 @wp.func
@@ -1081,17 +1121,32 @@ def _query_target_dist_grad(
     # Back-face penetration guard for non-octree (potentially open single-sided) meshes.
     t_back = 0.25 * r_ref
     ok, dist, g_out = _mesh_closest_signed_point(
-      bvh_child, bvh_nodeid, bvh_aabb, mesh_vertadr, mesh_faceadr, mesh_vert, mesh_face,
-      dst.meshid, dst.bvhadr, p_dst, max_dist, r_ref,
+      bvh_child,
+      bvh_nodeid,
+      bvh_aabb,
+      mesh_vertadr,
+      mesh_faceadr,
+      mesh_vert,
+      mesh_face,
+      dst.meshid,
+      dst.bvhadr,
+      p_dst,
+      max_dist,
+      r_ref,
     )
     if ok == 0 or not _is_valid_num(dist) or dist < -t_back:
       return 0, 0.0, wp.vec3(0.0)
     return 1, dist, g_out
 
-  dist = _sdf_geom_dist(oct_child, oct_aabb, oct_coeff, dst, p_dst)
-  if not _is_valid_num(dist) or dist > max_dist:
-    return 0, 0.0, wp.vec3(0.0)
-  g_out = _sdf_geom_grad(oct_child, oct_aabb, oct_coeff, dst, p_dst)
+  if _is_oct_geom(dst):
+    dist, g_out = _oct_dist_grad(oct_child, oct_aabb, oct_coeff, p_dst, dst.octadr, max_dist)
+    if not _is_valid_num(dist) or dist > max_dist:
+      return 0, 0.0, wp.vec3(0.0)
+  else:
+    dist = _sdf_geom_dist_non_oct(dst, p_dst)
+    if not _is_valid_num(dist) or dist > max_dist:
+      return 0, 0.0, wp.vec3(0.0)
+    g_out = _sdf_geom_grad_non_oct(dst, p_dst)
   g_len = wp.length(g_out)
   if not _is_valid_vec3(g_out) or g_len < MJ_MINVAL:
     return 0, 0.0, wp.vec3(0.0)
@@ -1131,6 +1186,33 @@ def _sensor_faces_dst(dst: SdfGeom, cull: BoxCull, xs: wp.vec3, ns: wp.vec3) -> 
     + wp.abs(n_dst[2]) * dst.aabb_half[2]
   )
   return 0 if max_dot < 0.0 else 1
+
+
+@wp.func
+def _enqueue_raw_seed(
+  # In:
+  sdfid: int,
+  side: int,
+  x_src: wp.vec3,
+  n_src: wp.vec3,
+  h_local: float,
+  # Out:
+  sdf_nseed_out: wp.array[int],
+  sdf_seed_xsrc_out: wp.array[wp.vec3],
+  sdf_seed_nsrc_out: wp.array[wp.vec3],
+  sdf_seed_h_out: wp.array[float],
+):
+  """Enqueues a prefiltered raw seed into the pair's per-side slice."""
+  side_cnt_idx = 2 * sdfid + side
+  if sdf_nseed_out[side_cnt_idx] >= _MAX_SEEDS_PER_SIDE:
+    return
+  local_idx = wp.atomic_add(sdf_nseed_out, side_cnt_idx, 1)  # kernel_analyzer: ignore[atomic]
+  if local_idx >= _MAX_SEEDS_PER_SIDE:
+    return
+  slot = sdfid * _MAX_SDF_SEEDS + side * _MAX_SEEDS_PER_SIDE + local_idx
+  sdf_seed_xsrc_out[slot] = x_src
+  sdf_seed_nsrc_out[slot] = n_src
+  sdf_seed_h_out[slot] = h_local
 
 
 @wp.func
@@ -1176,13 +1258,17 @@ def _push_raw_seed(
     if not _is_valid_num(d_est) or (qm < MJ_MAXVAL and not (d_est < qm)):
       return
 
-  local_idx = wp.atomic_add(sdf_nseed_out, side_cnt_idx, 1)  # kernel_analyzer: ignore[atomic]
-  if local_idx >= _MAX_SEEDS_PER_SIDE:
-    return
-  slot = sdfid * _MAX_SDF_SEEDS + side * _MAX_SEEDS_PER_SIDE + local_idx
-  sdf_seed_xsrc_out[slot] = x_src
-  sdf_seed_nsrc_out[slot] = n_src
-  sdf_seed_h_out[slot] = h_local
+  _enqueue_raw_seed(
+    sdfid,
+    side,
+    x_src,
+    n_src,
+    h_local,
+    sdf_nseed_out,
+    sdf_seed_xsrc_out,
+    sdf_seed_nsrc_out,
+    sdf_seed_h_out,
+  )
 
 
 @wp.func
@@ -1254,25 +1340,16 @@ def _oct_node_minmax(cf: vec8) -> Tuple[float, float]:
 
 @wp.func
 def _oct_has_child(ch: vec8i) -> bool:
-  return (
-    ch[0] >= 0
-    or ch[1] >= 0
-    or ch[2] >= 0
-    or ch[3] >= 0
-    or ch[4] >= 0
-    or ch[5] >= 0
-    or ch[6] >= 0
-    or ch[7] >= 0
-  )
+  return ch[0] >= 0
 
 
 @wp.func
-def _primitive_sample(geom_type: int, sz: wp.vec3, idx: int) -> Tuple[wp.vec3, wp.vec3]:
-  """Deterministic analytic surface sample (x, n) for primitive geom_type at sample idx."""
-  if geom_type == GeomType.SPHERE or geom_type == GeomType.ELLIPSOID:
+def _primitive_sample(gtype: int, sz: wp.vec3, idx: int) -> Tuple[wp.vec3, wp.vec3]:
+  """Deterministic analytic surface sample (x, n) for primitive gtype at sample idx."""
+  if gtype == GeomType.SPHERE or gtype == GeomType.ELLIPSOID:
     rx = sz[0]
-    ry = sz[1] if geom_type == GeomType.ELLIPSOID else sz[0]
-    rz = sz[2] if geom_type == GeomType.ELLIPSOID else sz[0]
+    ry = sz[1] if gtype == GeomType.ELLIPSOID else sz[0]
+    rz = sz[2] if gtype == GeomType.ELLIPSOID else sz[0]
     ga = 2.39996322972865332  # pi * (3 - sqrt(5))
     z = 1.0 - 2.0 * (float(idx) + 0.5) / 64.0
     rxy = wp.sqrt(wp.max(0.0, 1.0 - z * z))
@@ -1288,7 +1365,7 @@ def _primitive_sample(geom_type: int, sz: wp.vec3, idx: int) -> Tuple[wp.vec3, w
     )
     return x, n
 
-  if geom_type == GeomType.BOX:
+  if gtype == GeomType.BOX:
     face = idx // 16
     rem = idx - face * 16
     ii = rem // 4
@@ -1306,7 +1383,7 @@ def _primitive_sample(geom_type: int, sz: wp.vec3, idx: int) -> Tuple[wp.vec3, w
   # CAPSULE or CYLINDER
   r = sz[0]
   hl = sz[1]
-  is_cap = geom_type == GeomType.CAPSULE
+  is_cap = gtype == GeomType.CAPSULE
   s45 = 0.7071067811865475
   if idx < 60:
     iz = idx // 12
@@ -1368,11 +1445,7 @@ def _fps_next_pick(
           best_d = d
           best_p = p
       else:
-        if (
-          best_idx < 0
-          or md2 > best_md2
-          or (md2 == best_md2 and (d < best_d or (d == best_d and _vec3_less(p, best_p))))
-        ):
+        if best_idx < 0 or md2 > best_md2 or (md2 == best_md2 and (d < best_d or (d == best_d and _vec3_less(p, best_p)))):
           best_idx = k
           best_md2 = md2
           best_d = d
@@ -1564,12 +1637,36 @@ def _sdf_seed_oct_prim(
   )
 
   sg1 = _init_sdf_geom(
-    geom_type, geom_dataid, geom_size, geom_aabb, geom_rbound, mesh_bvhadr, mesh_octadr,
-    plugin, plugin_attr, geom_plugin_index, geom_xpos_in, geom_xquat_in, worldid, geoms[0],
+    geom_type,
+    geom_dataid,
+    geom_size,
+    geom_aabb,
+    geom_rbound,
+    mesh_bvhadr,
+    mesh_octadr,
+    plugin,
+    plugin_attr,
+    geom_plugin_index,
+    geom_xpos_in,
+    geom_xquat_in,
+    worldid,
+    geoms[0],
   )
   sg2 = _init_sdf_geom(
-    geom_type, geom_dataid, geom_size, geom_aabb, geom_rbound, mesh_bvhadr, mesh_octadr,
-    plugin, plugin_attr, geom_plugin_index, geom_xpos_in, geom_xquat_in, worldid, geoms[1],
+    geom_type,
+    geom_dataid,
+    geom_size,
+    geom_aabb,
+    geom_rbound,
+    mesh_bvhadr,
+    mesh_octadr,
+    plugin,
+    plugin_attr,
+    geom_plugin_index,
+    geom_xpos_in,
+    geom_xquat_in,
+    worldid,
+    geoms[1],
   )
 
   if is_sensor == 0:
@@ -1603,9 +1700,23 @@ def _sdf_seed_oct_prim(
       if is_sensor != 0 and _sensor_faces_dst(dst, cull, xs, ns) == 0:
         continue
       _push_raw_seed(
-        oct_child, oct_aabb, oct_coeff,
-        sdfid, dst, cull, xs, ns, h_est, r_ref, detect_margin, n_polish, side,
-        sdf_nseed_out, sdf_seed_xsrc_out, sdf_seed_nsrc_out, sdf_seed_h_out,
+        oct_child,
+        oct_aabb,
+        oct_coeff,
+        sdfid,
+        dst,
+        cull,
+        xs,
+        ns,
+        h_est,
+        r_ref,
+        detect_margin,
+        n_polish,
+        side,
+        sdf_nseed_out,
+        sdf_seed_xsrc_out,
+        sdf_seed_nsrc_out,
+        sdf_seed_h_out,
       )
     return
 
@@ -1702,9 +1813,23 @@ def _sdf_seed_oct_prim(
           if ok_s != 0 and (is_sensor == 0 or _sensor_faces_dst(dst, cull, xs, ns) != 0):
             h_node = 2.0 * wp.max(bh4)
             _push_raw_seed(
-              oct_child, oct_aabb, oct_coeff,
-              sdfid, dst, cull, xs, ns, h_node, r_ref, detect_margin, n_polish, side,
-              sdf_nseed_out, sdf_seed_xsrc_out, sdf_seed_nsrc_out, sdf_seed_h_out,
+              oct_child,
+              oct_aabb,
+              oct_coeff,
+              sdfid,
+              dst,
+              cull,
+              xs,
+              ns,
+              h_node,
+              r_ref,
+              detect_margin,
+              n_polish,
+              side,
+              sdf_nseed_out,
+              sdf_seed_xsrc_out,
+              sdf_seed_nsrc_out,
+              sdf_seed_h_out,
             )
 
 
@@ -1774,12 +1899,36 @@ def _sdf_seed_bvh(
   )
 
   sg1 = _init_sdf_geom(
-    geom_type, geom_dataid, geom_size, geom_aabb, geom_rbound, mesh_bvhadr, mesh_octadr,
-    plugin, plugin_attr, geom_plugin_index, geom_xpos_in, geom_xquat_in, worldid, geoms[0],
+    geom_type,
+    geom_dataid,
+    geom_size,
+    geom_aabb,
+    geom_rbound,
+    mesh_bvhadr,
+    mesh_octadr,
+    plugin,
+    plugin_attr,
+    geom_plugin_index,
+    geom_xpos_in,
+    geom_xquat_in,
+    worldid,
+    geoms[0],
   )
   sg2 = _init_sdf_geom(
-    geom_type, geom_dataid, geom_size, geom_aabb, geom_rbound, mesh_bvhadr, mesh_octadr,
-    plugin, plugin_attr, geom_plugin_index, geom_xpos_in, geom_xquat_in, worldid, geoms[1],
+    geom_type,
+    geom_dataid,
+    geom_size,
+    geom_aabb,
+    geom_rbound,
+    mesh_bvhadr,
+    mesh_octadr,
+    plugin,
+    plugin_attr,
+    geom_plugin_index,
+    geom_xpos_in,
+    geom_xquat_in,
+    worldid,
+    geoms[1],
   )
 
   if is_sensor == 0:
@@ -1874,24 +2023,51 @@ def _sdf_seed_bvh(
           best_pt = pt
           found = 1
       if found != 0:
-        _push_raw_seed(
-          oct_child, oct_aabb, oct_coeff,
-          sdfid, dst, cull, best_pt, fn, 0.0, r_ref, detect_margin, 0, side,
-          sdf_nseed_out, sdf_seed_xsrc_out, sdf_seed_nsrc_out, sdf_seed_h_out,
+        _enqueue_raw_seed(
+          sdfid,
+          side,
+          best_pt,
+          fn,
+          0.0,
+          sdf_nseed_out,
+          sdf_seed_xsrc_out,
+          sdf_seed_nsrc_out,
+          sdf_seed_h_out,
         )
       continue
 
     if is_plugin_sdf != 0 and (fid >= 0 or (c0 < 0 and c1 < 0) or 2.0 * wp.max(bh) <= h_target):
       ok_b, xs, ns = _bvh_subtree_sample(
-        bvh_child, bvh_nodeid, mesh_vertadr, mesh_faceadr, mesh_vert, mesh_face,
-        src.meshid, bvhadr, cur,
+        bvh_child,
+        bvh_nodeid,
+        mesh_vertadr,
+        mesh_faceadr,
+        mesh_vert,
+        mesh_face,
+        src.meshid,
+        bvhadr,
+        cur,
       )
       if ok_b != 0 and (is_sensor == 0 or _sensor_faces_dst(dst, cull, xs, ns) != 0):
         h_eff = wp.max(2.0 * wp.max(bh), 0.5 * h_target)
         _push_raw_seed(
-          oct_child, oct_aabb, oct_coeff,
-          sdfid, dst, cull, xs, ns, h_eff, r_ref, detect_margin, n_polish, side,
-          sdf_nseed_out, sdf_seed_xsrc_out, sdf_seed_nsrc_out, sdf_seed_h_out,
+          oct_child,
+          oct_aabb,
+          oct_coeff,
+          sdfid,
+          dst,
+          cull,
+          xs,
+          ns,
+          h_eff,
+          r_ref,
+          detect_margin,
+          n_polish,
+          side,
+          sdf_nseed_out,
+          sdf_seed_xsrc_out,
+          sdf_seed_nsrc_out,
+          sdf_seed_h_out,
         )
       continue
 
@@ -1967,12 +2143,36 @@ def _sdf_seed_eval(
   )
 
   sg1 = _init_sdf_geom(
-    geom_type, geom_dataid, geom_size, geom_aabb, geom_rbound, mesh_bvhadr, mesh_octadr,
-    plugin, plugin_attr, geom_plugin_index, geom_xpos_in, geom_xquat_in, worldid, geoms[0],
+    geom_type,
+    geom_dataid,
+    geom_size,
+    geom_aabb,
+    geom_rbound,
+    mesh_bvhadr,
+    mesh_octadr,
+    plugin,
+    plugin_attr,
+    geom_plugin_index,
+    geom_xpos_in,
+    geom_xquat_in,
+    worldid,
+    geoms[0],
   )
   sg2 = _init_sdf_geom(
-    geom_type, geom_dataid, geom_size, geom_aabb, geom_rbound, mesh_bvhadr, mesh_octadr,
-    plugin, plugin_attr, geom_plugin_index, geom_xpos_in, geom_xquat_in, worldid, geoms[1],
+    geom_type,
+    geom_dataid,
+    geom_size,
+    geom_aabb,
+    geom_rbound,
+    mesh_bvhadr,
+    mesh_octadr,
+    plugin,
+    plugin_attr,
+    geom_plugin_index,
+    geom_xpos_in,
+    geom_xquat_in,
+    worldid,
+    geoms[1],
   )
 
   src = sg1 if side == 0 else sg2
@@ -1997,9 +2197,20 @@ def _sdf_seed_eval(
 
   for snap_pass in range(2):
     ok, dist_q, g_q = _query_target_dist_grad(
-      bvh_child, bvh_nodeid, bvh_aabb, oct_child, oct_aabb, oct_coeff,
-      mesh_vertadr, mesh_faceadr, mesh_vert, mesh_face,
-      dst, p_dst, max_dist, r_ref,
+      bvh_child,
+      bvh_nodeid,
+      bvh_aabb,
+      oct_child,
+      oct_aabb,
+      oct_coeff,
+      mesh_vertadr,
+      mesh_faceadr,
+      mesh_vert,
+      mesh_face,
+      dst,
+      p_dst,
+      max_dist,
+      r_ref,
     )
     if ok == 0 or (is_sensor == 0 and not (dist_q < qm)):
       sdf_seed_dist_out[slot] = MJ_MAXVAL
@@ -2007,20 +2218,40 @@ def _sdf_seed_eval(
     dist = dist_q
     g_dst = g_q
     if snap_pass == 0 and src.geom_type == GeomType.SDF:
-      phi_s = _sdf_geom_dist(oct_child, oct_aabb, oct_coeff, src, x_src)
+      phi_s = float(0.0)
+      g_s = wp.vec3(0.0)
+      have_gs = int(0)
+      if src.plugin_id == -1:
+        phi_s, g_s = _oct_dist_grad(oct_child, oct_aabb, oct_coeff, x_src, src.octadr, MJ_MAXVAL)
+        have_gs = 1
+      else:
+        phi_s = _sdf_geom_dist_non_oct(src, x_src)
       if not _is_valid_num(phi_s):
         sdf_seed_dist_out[slot] = MJ_MAXVAL
         return
       if wp.abs(phi_s) > 1e-4 * r_ref:
         max_step = 0.5 * h_local if h_local > MJ_MINVAL else 0.05 * r_ref
-        proj_ok, x_proj = _project_to_surface(
-          oct_child, oct_aabb, oct_coeff, src, x_src, r_ref, max_step, 3, 2e-4 * r_ref
+        proj_ok, x_proj, have_gp, gs = _project_to_surface(
+          oct_child,
+          oct_aabb,
+          oct_coeff,
+          src,
+          x_src,
+          1,
+          phi_s,
+          have_gs,
+          g_s,
+          r_ref,
+          max_step,
+          3,
+          2e-4 * r_ref,
         )
         if proj_ok == 0:
           sdf_seed_dist_out[slot] = MJ_MAXVAL
           return
         x_src = x_proj
-        gs = _sdf_geom_grad(oct_child, oct_aabb, oct_coeff, src, x_src)
+        if have_gp == 0:
+          gs = _sdf_geom_grad_non_oct(src, x_src)
         gs_len = wp.length(gs)
         if _is_valid_vec3(gs) and gs_len >= MJ_MINVAL:
           n_src = gs / gs_len
@@ -2142,8 +2373,17 @@ def _sdf_select(
   if n_act > 0:
     for s in range(act_budget):
       idx = _fps_next_pick(
-        seed_base, n0, n_total, 0, 0, r_merge2, 1 if s == 0 else 0,
-        sdf_cand_idx_out, sdf_seed_pos_in, sdf_seed_normal_in, sdf_seed_dist_in,
+        seed_base,
+        n0,
+        n_total,
+        0,
+        0,
+        r_merge2,
+        1 if s == 0 else 0,
+        sdf_cand_idx_out,
+        sdf_seed_pos_in,
+        sdf_seed_normal_in,
+        sdf_seed_dist_in,
         sdf_seed_mind2_out,
       )
       if idx < 0:
@@ -2160,8 +2400,17 @@ def _sdf_select(
       sdf_seed_mind2_out[k] = MJ_MAXVAL if (_is_valid_num(d) and d >= detect_margin and d < MJ_MAXVAL) else -1.0
     for s in range(near_budget):
       idx = _fps_next_pick(
-        seed_base, n0, n_total, 0, 0, r_merge2, 1 if s == 0 else 0,
-        sdf_cand_idx_out, sdf_seed_pos_in, sdf_seed_normal_in, sdf_seed_dist_in,
+        seed_base,
+        n0,
+        n_total,
+        0,
+        0,
+        r_merge2,
+        1 if s == 0 else 0,
+        sdf_cand_idx_out,
+        sdf_seed_pos_in,
+        sdf_seed_normal_in,
+        sdf_seed_dist_in,
         sdf_seed_mind2_out,
       )
       if idx < 0:
@@ -2247,12 +2496,36 @@ def _sdf_polish(
   )
 
   sg1 = _init_sdf_geom(
-    geom_type, geom_dataid, geom_size, geom_aabb, geom_rbound, mesh_bvhadr, mesh_octadr,
-    plugin, plugin_attr, geom_plugin_index, geom_xpos_in, geom_xquat_in, worldid, geoms[0],
+    geom_type,
+    geom_dataid,
+    geom_size,
+    geom_aabb,
+    geom_rbound,
+    mesh_bvhadr,
+    mesh_octadr,
+    plugin,
+    plugin_attr,
+    geom_plugin_index,
+    geom_xpos_in,
+    geom_xquat_in,
+    worldid,
+    geoms[0],
   )
   sg2 = _init_sdf_geom(
-    geom_type, geom_dataid, geom_size, geom_aabb, geom_rbound, mesh_bvhadr, mesh_octadr,
-    plugin, plugin_attr, geom_plugin_index, geom_xpos_in, geom_xquat_in, worldid, geoms[1],
+    geom_type,
+    geom_dataid,
+    geom_size,
+    geom_aabb,
+    geom_rbound,
+    mesh_bvhadr,
+    mesh_octadr,
+    plugin,
+    plugin_attr,
+    geom_plugin_index,
+    geom_xpos_in,
+    geom_xquat_in,
+    worldid,
+    geoms[1],
   )
   src = sg1 if side == 0 else sg2
   dst = sg2 if side == 0 else sg1
@@ -2315,20 +2588,44 @@ def _sdf_polish(
       if d0_2 > tr_rad2:
         xc = x_src0 + dx0 * (tr_rad / wp.sqrt(d0_2))
 
-      proj_ok, xc = _project_to_surface(
-        oct_child, oct_aabb, oct_coeff, src, xc, r_ref, 0.5 * h_s, 2, 2e-4 * r_ref
+      proj_ok, xc, have_g_xc, g_xc = _project_to_surface(
+        oct_child,
+        oct_aabb,
+        oct_coeff,
+        src,
+        xc,
+        0,
+        0.0,
+        0,
+        wp.vec3(0.0),
+        r_ref,
+        0.5 * h_s,
+        2,
+        2e-4 * r_ref,
       )
       if proj_ok != 0:
         dx0 = xc - x_src0
         if wp.dot(dx0, dx0) <= 1.25 * tr_rad2:
           xdc = rot * xc + trans
+          q_max = max_dist if dst_is_bvh_mesh != 0 else dist
           ok_c, dc, gdc = _query_target_dist_grad(
-            bvh_child, bvh_nodeid, bvh_aabb, oct_child, oct_aabb, oct_coeff,
-            mesh_vertadr, mesh_faceadr, mesh_vert, mesh_face,
-            dst, xdc, max_dist, r_ref,
+            bvh_child,
+            bvh_nodeid,
+            bvh_aabb,
+            oct_child,
+            oct_aabb,
+            oct_coeff,
+            mesh_vertadr,
+            mesh_faceadr,
+            mesh_vert,
+            mesh_face,
+            dst,
+            xdc,
+            q_max,
+            r_ref,
           )
           if ok_c != 0 and dc < dist - 1e-6 * r_ref:
-            nsc = _sdf_geom_grad(oct_child, oct_aabb, oct_coeff, src, xc)
+            nsc = g_xc if have_g_xc != 0 else _sdf_geom_grad_non_oct(src, xc)
             nsc_len = wp.length(nsc)
             if _is_valid_vec3(nsc) and nsc_len >= MJ_MINVAL:
               nsc = nsc / nsc_len
@@ -2505,8 +2802,17 @@ def _sdf_reduce_emit(
   cnt = int(0)
   for s in range(k_max):
     idx = _fps_next_pick(
-      seed_base, n0, n_items, start, use_cand_pair, r_merge2, 1 if s == 0 else 0,
-      sdf_cand_idx_in, sdf_seed_pos_in, sdf_seed_normal_in, sdf_seed_dist_in,
+      seed_base,
+      n0,
+      n_items,
+      start,
+      use_cand_pair,
+      r_merge2,
+      1 if s == 0 else 0,
+      sdf_cand_idx_in,
+      sdf_seed_pos_in,
+      sdf_seed_normal_in,
+      sdf_seed_dist_in,
       sdf_seed_mind2_out,
     )
     if idx < 0:
@@ -2572,9 +2878,7 @@ def _nsdf_max(m: Model, d: Data) -> int:
   ntypes = len(GeomType)
   sdf_type = GeomType.SDF.value
   max_sdf_per_world = sum(
-    int(m.geom_pair_type_count[upper_trid_index(ntypes, t, sdf_type)])
-    for t in range(ntypes)
-    if t != GeomType.HFIELD.value
+    int(m.geom_pair_type_count[upper_trid_index(ntypes, t, sdf_type)]) for t in range(ntypes) if t != GeomType.HFIELD.value
   )
   return int(min(d.naconmax, d.nworld * max_sdf_per_world))
 
@@ -2624,8 +2928,7 @@ def sdf_narrowphase(m: Model, d: Data, ctx: CollisionContext):
   warn_overflow = bool(m.opt.warn_overflow & OverflowType.NARROWPHASE)
   ntypes = len(GeomType)
   has_bvh_source = (
-    int(m.geom_pair_type_count[upper_trid_index(ntypes, GeomType.MESH.value, GeomType.SDF.value)]) > 0
-    or m.nplugin > 0
+    int(m.geom_pair_type_count[upper_trid_index(ntypes, GeomType.MESH.value, GeomType.SDF.value)]) > 0 or m.nplugin > 0
   )
 
   # list active SDF candidates and reset per-side seed/candidate counts

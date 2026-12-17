@@ -81,9 +81,9 @@ Examples combining `rigid="true"` concave housings with multi-cell `dof="triline
 hardware-scale connector insertion, latching, and release without convex decomposition or SDFs.
 
 <p float="left">
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/osfp.xml" title="Open osfp.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/osfp.png" width="32%"></a>
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/usbc.xml" title="Open usbc.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/usbc.png" width="32%"></a>
-  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/rj45.xml" title="Open rj45.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/rj45.png" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/osfp.xml" title="Open osfp.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/osfp.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/usbc.xml" title="Open usbc.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/usbc.webp" width="32%"></a>
+  <a href="https://live.mujoco.org/?model=github:google-deepmind/mujoco/main/model/flex/rj45.xml" title="Open rj45.xml in live.mujoco.org"><img src="https://www.gstatic.com/mujoco/model/flex/rj45.webp" width="32%"></a>
 </p>
 
 | Model | Discretization | Elasticity / contact | DOFs | Timestep | Description |

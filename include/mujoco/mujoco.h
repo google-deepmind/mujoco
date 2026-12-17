@@ -16,7 +16,7 @@
 #define MUJOCO_MUJOCO_H_
 
 // header version; should match the library version as returned by mj_version()
-#define mjVERSION_HEADER 4002000
+#define mjVERSION_HEADER 4002001
 
 // needed to define size_t and standard math functions
 #include <stdlib.h>

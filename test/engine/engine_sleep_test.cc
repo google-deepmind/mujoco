@@ -2012,5 +2012,202 @@ TEST_F(SleepTest, CapstanThreeTreeSleepPolicy) {
   EXPECT_THAT(error, testing::HasSubstr("spans more than 2 trees"));
 }
 
+// trackcom and targetbodycom cameras and lights on or targeting static bodies
+// (including worldbody) update and report accurate sleep states when their
+// dynamic or mocap descendants move.
+TEST_F(SleepTest, CamLightStaticSubtree) {
+  static constexpr char kXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <site name="ref" pos="0 0 1"/>
+      <light name="world_trackcom" pos="0 0 3" mode="trackcom"/>
+      <camera name="world_trackcom" pos="0 -3 2" mode="trackcom"/>
+      <light name="world_tgt_base" pos="0 -4 3" mode="targetbodycom"
+        target="base"/>
+      <camera name="world_tgt_world" pos="0 -5 2" mode="targetbodycom"
+        target="world"/>
+      <light name="world_tgt_mover" pos="1 -3 2" mode="targetbody"
+        target="mover"/>
+      <camera name="world_fixed" pos="2 0 1"/>
+      <body name="pedestal" pos="-4 0 0">
+        <geom size=".1"/>
+        <light name="ped_trackcom" pos="0 0 2" mode="trackcom"/>
+        <camera name="ped_tgt_ped" pos="0 -2 1" mode="targetbodycom"
+          target="pedestal"/>
+      </body>
+      <body name="base" pos="1 0 0">
+        <geom size=".1"/>
+        <light name="base_trackcom" pos="0 0 2" mode="trackcom"/>
+        <camera name="base_trackcom" pos="0 -2 1" mode="trackcom"/>
+        <camera name="base_track" pos="0 -2 2" mode="track"/>
+        <body name="mover" sleep="init">
+          <joint type="slide" axis="1 0 0"/>
+          <geom size=".1" mass="1"/>
+        </body>
+      </body>
+      <body name="sleeper" pos="0 3 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".1" mass="1"/>
+        <light name="sleep_tgt_base" pos="0 -1 1" mode="targetbodycom"
+          target="base"/>
+        <camera name="sleep_tgt_base" pos="0 -1 2" mode="targetbodycom"
+          target="base"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <framepos name="cam_world_pos" objtype="camera" objname="world_trackcom"
+        reftype="site" refname="ref"/>
+      <framepos name="cam_base_pos" objtype="camera" objname="base_trackcom"
+        reftype="site" refname="ref"/>
+      <framezaxis name="cam_sleep_z" objtype="camera" objname="sleep_tgt_base"
+        reftype="site" refname="ref"/>
+    </sensor>
+  </mujoco>
+  )";
+
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(kXml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  MjDataPtr d_ref = MakeData(m);
+
+  auto id = [&](mjtObj type, const char* name) {
+    return mj_name2id(m.get(), type, name);
+  };
+  auto state = [&](mjtObj type, const char* name) {
+    return mj_sleepState(m.get(), d.get(), type, id(type, name));
+  };
+  auto check_matches_nosleep = [&]() {
+    mju_copy(d_ref->qpos, d->qpos, m->nq);
+    m->opt.enableflags &= ~mjENBL_SLEEP;
+    mj_forward(m.get(), d_ref.get());
+    m->opt.enableflags |= mjENBL_SLEEP;
+    for (int i = 0; i < 3 * m->nlight; i++) {
+      EXPECT_MJTNUM_EQ(d->light_xpos[i], d_ref->light_xpos[i]) << i;
+      EXPECT_MJTNUM_EQ(d->light_xdir[i], d_ref->light_xdir[i]) << i;
+    }
+    for (int i = 0; i < 3 * m->ncam; i++) {
+      EXPECT_MJTNUM_EQ(d->cam_xpos[i], d_ref->cam_xpos[i]) << i;
+    }
+    for (int i = 0; i < 9 * m->ncam; i++) {
+      EXPECT_MJTNUM_EQ(d->cam_xmat[i], d_ref->cam_xmat[i]) << i;
+    }
+    for (int i = 0; i < m->nsensordata; i++) {
+      EXPECT_MJTNUM_EQ(d->sensordata[i], d_ref->sensordata[i]) << i;
+    }
+  };
+
+  int l_world = id(mjOBJ_LIGHT, "world_trackcom");
+  int l_base = id(mjOBJ_LIGHT, "base_trackcom");
+  mjtNum init_world_x = d->light_xpos[3 * l_world];
+  mjtNum init_base_x = d->light_xpos[3 * l_base];
+
+  // both trees start asleep
+  ASSERT_EQ(d->ntree_awake, 0);
+  EXPECT_EQ(d->body_awake[0], mjS_STATIC);
+  EXPECT_EQ(d->body_awake[id(mjOBJ_BODY, "base")], mjS_STATIC);
+  for (const char* name : {"world_trackcom", "base_trackcom", "world_tgt_base",
+                           "world_tgt_mover", "sleep_tgt_base"}) {
+    EXPECT_EQ(state(mjOBJ_LIGHT, name), mjS_ASLEEP) << name;
+  }
+  for (const char* name : {"world_trackcom", "base_trackcom", "world_tgt_world",
+                           "sleep_tgt_base"}) {
+    EXPECT_EQ(state(mjOBJ_CAMERA, name), mjS_ASLEEP) << name;
+  }
+  EXPECT_EQ(state(mjOBJ_LIGHT, "ped_trackcom"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "ped_tgt_ped"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "world_fixed"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "base_track"), mjS_STATIC);
+  for (const char* name : {"cam_world_pos", "cam_base_pos", "cam_sleep_z"}) {
+    EXPECT_EQ(state(mjOBJ_SENSOR, name), mjS_ASLEEP) << name;
+  }
+
+  // wake mover only (nbody_awake < nbody): exercises sensorSleepState filtering
+  d->qpos[0] = 2.5;
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->tree_awake[0], 1);
+  ASSERT_EQ(d->tree_awake[1], 0);
+  ASSERT_LT(d->nbody_awake, m->nbody);
+  EXPECT_GT(d->light_xpos[3 * l_world], init_world_x);
+  EXPECT_GT(d->light_xpos[3 * l_base], init_base_x);
+  for (const char* name : {"world_trackcom", "base_trackcom", "world_tgt_base",
+                           "world_tgt_mover", "sleep_tgt_base"}) {
+    EXPECT_EQ(state(mjOBJ_LIGHT, name), mjS_AWAKE) << name;
+  }
+  for (const char* name : {"world_trackcom", "base_trackcom", "world_tgt_world",
+                           "sleep_tgt_base"}) {
+    EXPECT_EQ(state(mjOBJ_CAMERA, name), mjS_AWAKE) << name;
+  }
+  EXPECT_EQ(state(mjOBJ_LIGHT, "ped_trackcom"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "ped_tgt_ped"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "world_fixed"), mjS_STATIC);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "base_track"), mjS_STATIC);
+  for (const char* name : {"cam_world_pos", "cam_base_pos", "cam_sleep_z"}) {
+    EXPECT_EQ(state(mjOBJ_SENSOR, name), mjS_AWAKE) << name;
+  }
+  check_matches_nosleep();
+
+  // wake sleeper too (nbody_awake == nbody): mj_camlight still sleep-filters
+  d->qpos[1] = -1.5;
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->nbody_awake, m->nbody);
+  check_matches_nosleep();
+
+  // wake sleeper only: base's subtree stays asleep while world's is awake
+  mj_resetData(m.get(), d.get());
+  d->qpos[1] = -1.5;
+  mj_forward(m.get(), d.get());
+  EXPECT_EQ(state(mjOBJ_LIGHT, "world_trackcom"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "world_trackcom"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "world_tgt_world"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_LIGHT, "sleep_tgt_base"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "sleep_tgt_base"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_LIGHT, "base_trackcom"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_CAMERA, "base_trackcom"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_LIGHT, "world_tgt_base"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_LIGHT, "world_tgt_mover"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_SENSOR, "cam_world_pos"), mjS_AWAKE);
+  EXPECT_EQ(state(mjOBJ_SENSOR, "cam_base_pos"), mjS_ASLEEP);
+  EXPECT_EQ(state(mjOBJ_SENSOR, "cam_sleep_z"), mjS_AWAKE);
+  check_matches_nosleep();
+
+  // moving mocap body with all dynamic trees asleep updates world trackcom
+  static constexpr char kMocapXml[] = R"(
+  <mujoco>
+    <option gravity="0 0 0">
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <light name="top" pos="0 0 3" mode="trackcom"/>
+      <body mocap="true">
+        <geom size=".1" mass="1"/>
+      </body>
+      <body pos="2 0 0" sleep="init">
+        <joint type="slide" axis="1 0 0"/>
+        <geom size=".1" mass="1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  MjModelPtr mm = LoadModelFromString(kMocapXml, error, sizeof(error));
+  ASSERT_THAT(mm.get(), NotNull()) << error;
+  MjDataPtr dm = MakeData(mm);
+  MjDataPtr dm_ref = MakeData(mm);
+  ASSERT_EQ(dm->ntree_awake, 0);
+  EXPECT_EQ(mj_sleepState(mm.get(), dm.get(), mjOBJ_LIGHT, 0), mjS_AWAKE);
+  dm->mocap_pos[0] = 3;
+  mj_forward(mm.get(), dm.get());
+  dm_ref->mocap_pos[0] = 3;
+  mm->opt.enableflags &= ~mjENBL_SLEEP;
+  mj_forward(mm.get(), dm_ref.get());
+  EXPECT_GT(dm->light_xpos[0], 0);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_MJTNUM_EQ(dm->light_xpos[i], dm_ref->light_xpos[i]) << i;
+  }
+}
+
 }  // namespace
 }  // namespace mujoco

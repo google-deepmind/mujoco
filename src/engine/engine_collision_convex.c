@@ -162,6 +162,14 @@ void mjccd_center(const void* obj, ccd_vec3_t* center) {
 }
 
 
+// return 1 if 3x3 matrix is exact identity (skips redundant rotations for axis-aligned hfields)
+static inline int isIdentityMat3(const mjtNum mat[9]) {
+  return mat[0] == 1 && mat[4] == 1 && mat[8] == 1 &&
+         mat[1] == 0 && mat[2] == 0 && mat[3] == 0 &&
+         mat[5] == 0 && mat[6] == 0 && mat[7] == 0;
+}
+
+
 // center function for convex collision algorithms
 void mjc_center(mjtNum res[3], const mjCCDObj *obj) {
   int g = obj->geom;
@@ -176,8 +184,12 @@ void mjc_center(mjtNum res[3], const mjCCDObj *obj) {
       mju_addTo3(lcen, obj->data.hfield.prism + 3*i);
     }
     mju_scl3(lcen, lcen, 1.0/6.0);
-    mji_mulMatVec3(res, obj->mat, lcen);
-    mju_addTo3(res, obj->pos);
+    if (isIdentityMat3(obj->mat)) {
+      mju_add3(res, lcen, obj->pos);
+    } else {
+      mji_mulMatVec3(res, obj->mat, lcen);
+      mju_addTo3(res, obj->pos);
+    }
     return;
   }
 
@@ -543,6 +555,27 @@ static void mjc_prismSupport(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) 
 }
 
 
+// hfield prism support when obj->mat is exact identity
+static void mjc_prismSupportIdentity(mjtNum res[3], mjCCDObj* obj, const mjtNum dir[3]) {
+  const mjtNum* prism = obj->data.hfield.prism;
+  int istart = dir[2] < 0 ? 0 : 3;
+  int ibest = istart;
+  mjtNum best = prism[3*istart]*dir[0] + prism[3*istart+1]*dir[1] + prism[3*istart+2]*dir[2];
+  for (int i=1; i < 3; i++) {
+    const mjtNum* v = prism + 3*(istart + i);
+    mjtNum tmp = v[0]*dir[0] + v[1]*dir[1] + v[2]*dir[2];
+    if (tmp > best) {
+      ibest = istart + i;
+      best = tmp;
+    }
+  }
+  obj->vertindex = ibest;
+  res[0] = prism[3*ibest+0] + obj->pos[0];
+  res[1] = prism[3*ibest+1] + obj->pos[1];
+  res[2] = prism[3*ibest+2] + obj->pos[2];
+}
+
+
 // initialize a virtual hfield triangular prism piece in hfield-local coordinates
 static void mjc_initHFieldPrism(mjCCDObj* obj, int prism_id) {
   mjtNum* prism = obj->data.hfield.prism;
@@ -555,6 +588,7 @@ static void mjc_initHFieldPrism(mjCCDObj* obj, int prism_id) {
     prism[3*k + 2] = -obj->size[3];
   }
   obj->data.hfield.prism_id = prism_id;
+  obj->support = isIdentityMat3(obj->mat) ? mjc_prismSupportIdentity : mjc_prismSupport;
 }
 
 

@@ -2797,6 +2797,14 @@ struct MjsHField {
       *(ptr_->file) = value;
     }
   }
+  mjString texture() const {
+    return (ptr_ && ptr_->texture) ? *(ptr_->texture) : "";
+  }
+  void set_texture(const mjString& value) {
+    if (ptr_ && ptr_->texture) {
+      *(ptr_->texture) = value;
+    }
+  }
   emscripten::val size() const {
     return emscripten::val(emscripten::typed_memory_view(4, ptr_->size));
   }

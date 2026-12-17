@@ -170,16 +170,22 @@ static inline mjtNum mj_capstanTref(const int* cap_tendonid, const mjtNum* ten_t
   return ten_tref[cap_tendonid[capid]];
 }
 
-// compute efc_state, efc_force; contact may be NULL if no elliptic contact constraints exist;
-// cap_tendonid may be NULL if no capstan friction constraints exist
+// compute efc_state, efc_force; contact may be NULL if no elliptic contact constraints exist
 //  optional: cost(qacc) = s_hat(jar)
 MJAPI void mj_constraintUpdate_impl(int ne, int nf, int nefc,
                                     const mjtNum* D, const mjtNum* R, const mjtNum* floss,
                                     const mjtNum* jar, const int* type, const int* id,
-                                    const mjContact* contact, const int* cap_tendonid,
-                                    const mjtNum* cap_beta, const mjtNum* cap_weight,
-                                    const mjtNum* ten_tref,
-                                    int* state, mjtNum* force, mjtNum cost[1]);
+                                    const mjContact* contact, int* state, mjtNum* force,
+                                    mjtNum cost[1]);
+
+// compute efc_state, efc_force when trailing capstan friction rows may be present
+void mj_constraintUpdateCapstan(int ne, int nf, int nefc,
+                                const mjtNum* D, const mjtNum* R, const mjtNum* floss,
+                                const mjtNum* jar, const int* type, const int* id,
+                                const mjContact* contact, const int* cap_tendonid,
+                                const mjtNum* cap_beta, const mjtNum* cap_weight,
+                                const mjtNum* ten_tref, int* state, mjtNum* force,
+                                mjtNum cost[1]);
 
 // compute efc_state, efc_force, qfrc_constraint
 // optional: cost(qacc) = s_hat(jar) where jar = Jac*qacc-aref

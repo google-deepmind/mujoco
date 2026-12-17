@@ -20,6 +20,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include <mujoco/mjdata.h>
 #include <mujoco/mjmacro.h>
@@ -2318,48 +2319,110 @@ int mjc_candidates(const mjModel* m, mjData* d, const mjtNum* x, const mjtNum* g
 }
 
 
-// compute the step displacement (dx, dw) over the time interval [0, t] and return the
-// upper bound on the distance traveled by any point on the geom's surface
-mjtNum mjc_geomStepMotion(const mjModel* m, const mjData* d, int g, mjtNum t,
-                          mjtNum dx[3], mjtNum dw[3]) {
-  mju_zero3(dx);
-  mju_zero3(dw);
-  if (g < 0 || m->body_weldid[m->geom_bodyid[g]] == 0) {
-    return 0;
-  }
-  int bodyid = m->geom_bodyid[g];
-
-  // compute 6D spatial velocity cvel at subtree_com from cdof * qvel
-  mjtNum cvel[6] = {0, 0, 0, 0, 0, 0};
-  for (int b = m->body_weldid[bodyid]; b > 0; b = m->body_parentid[b]) {
-    int bda = m->body_dofadr[b];
-    int dofnum = m->body_dofnum[b];
-    for (int j = 0; j < dofnum; j++) {
-      mjtNum qv = d->qvel[bda + j];
-      if (qv != 0) {
-        const mjtNum* cdof = d->cdof + 6 * (bda + j);
-        for (int k = 0; k < 6; k++) {
-          cvel[k] += cdof[k] * qv;
-        }
+// add body b's joint velocity contribution (cdof * qvel) to 6D spatial velocity cvel
+static inline void addBodyVel(const mjModel* m, const mjData* d, int b, mjtNum cvel[6]) {
+  int bda = m->body_dofadr[b];
+  int dofnum = m->body_dofnum[b];
+  for (int j = 0; j < dofnum; j++) {
+    mjtNum qv = d->qvel[bda + j];
+    if (qv != 0) {
+      const mjtNum* cdof = d->cdof + 6 * (bda + j);
+      for (int k = 0; k < 6; k++) {
+        cvel[k] += cdof[k] * qv;
       }
     }
   }
+}
 
+
+// compute the 6D spatial velocity cvel at subtree_com shared by the bodies welded to body weld,
+// summing cdof * qvel from weld up to the world
+static void weldBodyVel(const mjModel* m, const mjData* d, int weld, mjtNum cvel[6]) {
+  mju_zero(cvel, 6);
+  for (int b = weld; b > 0; b = m->body_parentid[b]) {
+    addBodyVel(m, d, b, cvel);
+  }
+}
+
+
+// compute the step motion of geom g over the time interval [0, t], given the spatial velocity cvel
+// of its body at subtree_com
+static void geomStepMotion(const mjModel* m, const mjData* d, int g, mjtNum t,
+                           const mjtNum cvel[6], mjcGeomSweep* sw) {
   // transform 6D spatial velocity from subtree_com to geom_xpos
   mjtNum gvel[6];
   mju_transformSpatial(gvel, cvel, 0, d->geom_xpos + 3 * g,
-                       d->subtree_com + 3 * m->body_rootid[bodyid], NULL);
+                       d->subtree_com + 3 * m->body_rootid[m->geom_bodyid[g]], NULL);
 
+  mju_zero3(sw->dw);
   if (m->geom_type[g] != mjGEOM_SPHERE) {
-    mju_scl3(dw, gvel, t);
+    mju_scl3(sw->dw, gvel, t);
   }
-  mju_scl3(dx, gvel + 3, t);
+  mju_scl3(sw->dx, gvel + 3, t);
 
   // for any point q on the geom surface, its velocity is v + w x (q - xpos)
   // where v is the linear velocity and w is the angular velocity
   // the upper bound on the distance traveled for any point on the surface is
   // lin_dist + ang_dist * max_q |q - xpos| via the triangle inequality
-  return mju_norm3(dx) + mju_norm3(dw) * m->geom_rbound[g];
+  sw->sweep = mju_norm3(sw->dx) + mju_norm3(sw->dw) * m->geom_rbound[g];
+}
+
+
+// set the cached step motion of geom g from the spatial velocities of all bodies;
+// planes, SDFs, unsupported types and geoms welded to the world keep zero motion
+static void cacheGeomStepMotion(const mjModel* m, const mjData* d, int g, mjtNum t,
+                                const mjtNum* body_cvel, mjcGeomSweep* sw) {
+  int type = m->geom_type[g];
+  int bodyid = m->geom_bodyid[g];
+  if (m->body_weldid[bodyid] == 0 || type == mjGEOM_PLANE || type == mjGEOM_SDF ||
+      !mjc_GeomSupported(type)) {
+    return;
+  }
+  geomStepMotion(m, d, g, t, body_cvel + 6 * bodyid, sw);
+}
+
+
+// precompute per-geom step motion over the time interval [0, t]; if collidable_only, a geom with
+// no contype or conaffinity bit that is in no explicit pair is skipped and keeps zero motion
+void mjc_geomStepMotionAll(const mjModel* m, mjData* d, mjtNum t, int collidable_only,
+                           mjcGeomSweep* sweeps) {
+  int nbody = m->nbody, ngeom = m->ngeom;
+  if (ngeom == 0) {
+    return;
+  }
+  memset(sweeps, 0, ngeom * sizeof(mjcGeomSweep));
+
+  mj_markStack(d);
+  mjtNum* body_cvel = mjSTACKALLOC(d, 6 * nbody, mjtNum);
+
+  // compute the 6D spatial velocity at subtree_com of every body in one top-down pass; this adds
+  // cdof * qvel from the world down, where weldBodyVel adds from the body up, so the two can
+  // differ by rounding for a body with several moving ancestors
+  mju_zero(body_cvel, 6);
+  for (int b = 1; b < nbody; b++) {
+    mjtNum* cvel = body_cvel + 6 * b;
+    mju_copy(cvel, body_cvel + 6 * m->body_parentid[b], 6);
+    addBodyVel(m, d, b, cvel);
+  }
+
+  // compute step motion for collidable geoms
+  for (int g = 0; g < ngeom; g++) {
+    if (!collidable_only || m->geom_contype[g] || m->geom_conaffinity[g]) {
+      cacheGeomStepMotion(m, d, g, t, body_cvel, sweeps + g);
+    }
+  }
+
+  // a geom without collision bits still collides when named in an explicit pair
+  if (collidable_only) {
+    for (int i = 0; i < 2 * m->npair; i++) {
+      int g = (i < m->npair) ? m->pair_geom1[i] : m->pair_geom2[i - m->npair];
+      if (!m->geom_contype[g] && !m->geom_conaffinity[g]) {
+        cacheGeomStepMotion(m, d, g, t, body_cvel, sweeps + g);
+      }
+    }
+  }
+
+  mj_freeStack(d);
 }
 
 
@@ -2438,18 +2501,11 @@ static inline mjtNum evalGeomPairDist(const mjModel* m, mjCCDObj* obj1, mjCCDObj
 // compute effective contact distance so that mj_referenceConstraint arrests (1 - t) of the
 // normal velocity over this step and lands the geom at margin at t = 1
 // TODO(kylebayes): consider reusing the solver directly
-static inline mjtNum contactDist(const mjModel* m, int g1, int g2, mjtNum margin, mjtNum t,
-                                 mjtNum closing_dist) {
+static inline mjtNum contactDist(const mjModel* m, int g1, int g2, int ipair, mjtNum margin,
+                                 mjtNum t, mjtNum closing_dist) {
   // compute effective solref and solimp for g1 and g2
   mjtNum solref[mjNREF], solimp[mjNIMP], friction[5], adhesion;
-  int condim, ipair = -1;
-  for (int i = 0; i < m->npair; i++) {
-    if ((m->pair_geom1[i] == g1 && m->pair_geom2[i] == g2) ||
-        (m->pair_geom1[i] == g2 && m->pair_geom2[i] == g1)) {
-      ipair = i;
-      break;
-    }
-  }
+  int condim;
   if (ipair >= 0) {
     mju_copy(solref, m->pair_solref + mjNREF * ipair, mjNREF);
     mju_copy(solimp, m->pair_solimp + mjNIMP * ipair, mjNIMP);
@@ -2671,10 +2727,12 @@ static int isWitnessOccluded(const mjModel* m, const mjData* d, int g1, int g2,
 }
 
 
-// conservative advancement between two geoms g1 and g2 over the timestep;
+// conservative advancement between two geoms g1 and g2 using precomputed step motion sw1, sw2;
+// has_explicit_pair is nonzero if (g1, g2) may have an explicit <contact><pair>, 0 otherwise;
 // write up to 4 contacts into con and return number of contacts
-int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
-                        mjtNum margin, mjPreContact* con, void* buffer) {
+int mjc_advanceGeomPairWithSweep(const mjModel* m, const mjData* d, int g1, int g2,
+                                 int has_explicit_pair, mjtNum margin, const mjcGeomSweep* sw1,
+                                 const mjcGeomSweep* sw2, mjPreContact* con, void* buffer) {
   int type1 = g1 >= 0 ? m->geom_type[g1] : -1, type2 = g2 >= 0 ? m->geom_type[g2] : -1;
   if (!mjc_GeomSupported(type1) || !mjc_GeomSupported(type2) ||
       type1 == mjGEOM_SDF || type2 == mjGEOM_SDF ||
@@ -2682,9 +2740,12 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
     return 0;
   }
 
-  mjtNum dx1[3], dw1[3], dx2[3], dw2[3];
-  mjtNum s1 = mjc_geomStepMotion(m, d, g1, m->opt.timestep, dx1, dw1);
-  mjtNum s2 = mjc_geomStepMotion(m, d, g2, m->opt.timestep, dx2, dw2);
+  const mjtNum* dx1 = sw1->dx;
+  const mjtNum* dw1 = sw1->dw;
+  const mjtNum* dx2 = sw2->dx;
+  const mjtNum* dw2 = sw2->dw;
+  mjtNum s1 = sw1->sweep;
+  mjtNum s2 = sw2->sweep;
   mjtNum sweep = s1 + s2;
   if (sweep < mjMINVAL) {
     return 0;
@@ -2818,7 +2879,9 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
       }
     }
 
-    mjtNum cdist = contactDist(m, g1, g2, margin, t, closing_dist);
+    // several explicit pairs may name the same geoms: the parameters of the first one apply
+    int ipair = has_explicit_pair ? findExplicitGeomPair(m, g1, g2) : -1;
+    mjtNum cdist = contactDist(m, g1, g2, ipair, margin, t, closing_dist);
     // TODO(kylebayes): slower body gets a lever-arm error proportional to tangential travel;
     // the real fix is per-body contact points in the Jacobian
     mjtNum w1 = s1 / sweep, w2 = s2 / sweep;
@@ -2849,4 +2912,23 @@ int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
   }
 
   return ncon;
+}
+
+
+// conservative advancement between two geoms g1 and g2 over the timestep;
+// write up to 4 contacts into con and return number of contacts
+int mjc_advanceGeomPair(const mjModel* m, const mjData* d, int g1, int g2,
+                        mjtNum margin, mjPreContact* con, void* buffer) {
+  int geom[2] = {g1, g2};
+  mjcGeomSweep sw[2];
+  memset(sw, 0, sizeof(sw));
+  for (int i = 0; i < 2; i++) {
+    int weld = geom[i] >= 0 ? m->body_weldid[m->geom_bodyid[geom[i]]] : 0;
+    if (weld != 0) {
+      mjtNum cvel[6];
+      weldBodyVel(m, d, weld, cvel);
+      geomStepMotion(m, d, geom[i], m->opt.timestep, cvel, sw + i);
+    }
+  }
+  return mjc_advanceGeomPairWithSweep(m, d, g1, g2, m->npair > 0, margin, sw, sw + 1, con, buffer);
 }

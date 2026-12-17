@@ -85,7 +85,7 @@ it:
   set if the new range would be inferred otherwise.
 - A stiffness or damping of a joint with :ref:`springdamper<body-joint-springdamper>`, and a control or activation
   range which was inherited with :ref:`inheritrange<actuator-position-inheritrange>`, are written in its place.
-- Elevation data of a height field which was read from a file is written in place of the file.
+- Elevation data of a height field which was read from a file or texture is written in place of it.
 - The relative pose of a :ref:`weld<equality-weld>` between bodies which is marked by a nonzero
   ``mjModel.eq_data[11]`` is written as computed, with a zero quaternion.
 
@@ -1500,10 +1500,10 @@ nothing is discarded.
 Merge the textures and meshes of the spec which would compile to the same asset: textures with the same resolved file
 or buffer and the same parameters, meshes with the same resolved file or arrays and the same parameters, names
 excluded. The first asset of each group keeps its name, every reference to the others (materials, lights, geoms, sites,
-default classes, sensors, tuples) is rewritten to it, and the others are deleted as by :ref:`mjs_delete`, so pointers
-to them are no longer valid. An unnamed asset is left alone, as is a mesh with a plugin. Nothing is read from disk: a
-model which attaches the same sub-model several times is merged without its asset files. Returns the number of assets
-merged, 0 if the spec is unchanged, or -1 on error, in which case nothing is merged.
+height fields, default classes, sensors, tuples) is rewritten to it, and the others are deleted as by
+:ref:`mjs_delete`, so pointers to them are no longer valid. An unnamed asset is left alone, as is a mesh with a plugin.
+Nothing is read from disk: a model which attaches the same sub-model several times is merged without its asset files.
+Returns the number of assets merged, 0 if the spec is unchanged, or -1 on error, in which case nothing is merged.
 
 .. _mjs_adoptInertial:
 
