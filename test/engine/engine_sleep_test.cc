@@ -1175,6 +1175,56 @@ TEST_F(SleepTest, MocapWakes) {
   EXPECT_EQ(d->ntree_awake, 1);
 }
 
+// a mocap body moved into a sleeping flex wakes it, like a sleeping tree
+TEST_F(SleepTest, MocapWakesFlex) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <option>
+      <flag sleep="enable"/>
+    </option>
+    <worldbody>
+      <geom type="plane" size="5 5 .1"/>
+      <body name="hand" mocap="true" pos="2 0 .1">
+        <body name="finger">
+          <geom type="sphere" size=".1"/>
+        </body>
+      </body>
+      <body name="wall" mocap="true" pos="-2 0 0">
+        <geom type="plane" size="5 5 .1" zaxis="1 0 0"/>
+      </body>
+      <flexcomp name="cloth" type="grid" count="4 4 1" spacing=".05 .05 .05"
+                pos="0 0 .01" radius=".01" dim="2" mass=".1">
+        <edge equality="true"/>
+      </flexcomp>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  // the finger (welded to the hand) is paired by SAP, the wall plane is always colliding
+  for (const char* name : {"hand", "wall"}) {
+    // let the cloth fall asleep
+    int steps = 0;
+    while (d->ntree_awake > 0 && steps++ < 10000) {
+      mj_step(m.get(), d.get());
+    }
+    ASSERT_EQ(d->ntree_awake, 0);
+
+    // move the mocap body to x = -.06, into the cloth (x in [-.075, .075]): cloth wakes
+    int mocapid = m->body_mocapid[mj_name2id(m.get(), mjOBJ_BODY, name)];
+    mjtNum x = d->mocap_pos[3*mocapid];
+    d->mocap_pos[3*mocapid] = -.06;
+    mj_step(m.get(), d.get());
+    EXPECT_EQ(d->ntree_awake, m->ntree) << name;
+
+    // move it back
+    d->mocap_pos[3*mocapid] = x;
+  }
+}
+
 // mocap bodies do not generate contacts with static bodies or each other
 TEST_F(SleepTest, MocapNoStaticContacts) {
   static constexpr char xml[] = R"(
