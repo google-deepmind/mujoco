@@ -221,6 +221,7 @@ class ErrorInitTest(absltest.TestCase):
       barrier.wait()
       while not stop.is_set():
         gc.collect()
+        stop.wait(0.001)
 
     def worker(tid):
       try:
