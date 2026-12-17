@@ -67,6 +67,22 @@ class MinimizeTest(absltest.TestCase):
     np.testing.assert_array_equal(x, np.array([1.0]))
     self.assertIn('norm(dx) < tol', out.getvalue())
 
+  def test_nonfinite_initial_residual(self) -> None:
+    for value in (np.nan, np.inf, -np.inf):
+      with self.subTest(value=value):
+        def residual(x):
+          return np.full_like(x, value)
+
+        with np.errstate(all='ignore'):
+          with self.assertRaisesRegex(ValueError, 'initial residual.*finite'):
+            minimize.least_squares(
+                np.array([1.0]),
+                residual,
+                max_iter=1,
+                mu_max=1e-3,
+                verbose=minimize.Verbosity.SILENT,
+            )
+
   def test_nonfinite_trial_recovers(self) -> None:
     for analytic_jacobian in (False, True):
       with self.subTest(analytic_jacobian=analytic_jacobian):
