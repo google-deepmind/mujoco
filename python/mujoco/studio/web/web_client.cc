@@ -1278,20 +1278,6 @@ void SetupScene(mjModel* m) {
   }
 }
 
-// Standard CRC-32 (ISO-HDLC, poly 0xEDB88320), matching Python's zlib.crc32
-// so the fetched model's checksum can be compared against the crc the Python
-// side stamps into each state payload.
-uint32_t Crc32(const uint8_t* data, size_t len) {
-  uint32_t crc = 0xFFFFFFFFu;
-  for (size_t i = 0; i < len; ++i) {
-    crc ^= data[i];
-    for (int bit = 0; bit < 8; ++bit) {
-      crc = (crc >> 1) ^ (0xEDB88320u & (~(crc & 1u) + 1u));
-    }
-  }
-  return crc ^ 0xFFFFFFFFu;
-}
-
 // Holds assets that the resource providers below resolve without a
 // filesystem: Filament assets and local ImGui fonts pushed in by the page via
 // the registerAsset() binding (owned copies), and the by-reference textures of
@@ -1427,7 +1413,7 @@ uint32_t ParseModelBufferImpl(const char* data, size_t size) {
       }
     }
     if (m) RegisterBundledTextures(m, bundle);
-    const uint32_t crc = Crc32(reinterpret_cast<const uint8_t*>(data), size);
+    const uint32_t crc = mujoco::studio::Crc32(data, size);
     g_app.session.SetModelCrc32(crc);
     LOG(Info, "Model parsed successfully!");
     return crc;

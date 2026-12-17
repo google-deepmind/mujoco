@@ -411,6 +411,11 @@ struct ModelBundleView {
 // buffer is malformed.
 bool ParseModelBundle(const void* data, size_t size, ModelBundleView* out);
 
+// Standard CRC-32 (ISO-HDLC, poly 0xEDB88320), matching Python's zlib.crc32 so
+// the fetched model bundle's checksum can be compared against the crc32 the
+// Python side stamps into each state payload.
+uint32_t Crc32(const void* data, size_t size);
+
 // Fixed-capacity FIFO jitter buffer for incoming state payloads.
 // Absorbs WebSocket arrival jitter (e.g. 2 packets arriving in one VSync
 // interval and 0 in the next) by popping one snapshot per rendered frame,

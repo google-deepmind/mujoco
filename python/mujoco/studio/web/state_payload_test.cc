@@ -508,5 +508,50 @@ TEST_F(StatePayloadTest, PackedBatchRoundTripsThroughBatchPayload) {
   EXPECT_EQ(batch.view()->status, nullptr);
 }
 
+uint32_t ReferenceBitwiseCrc32(const uint8_t* data, size_t size) {
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < size; ++i) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; ++bit) {
+      crc = (crc >> 1) ^ (0xEDB88320u & (~(crc & 1u) + 1u));
+    }
+  }
+  return crc ^ 0xFFFFFFFFu;
+}
+
+TEST(Crc32Test, MatchesIsoHdlcAndZlibVectors) {
+  EXPECT_EQ(Crc32(nullptr, 0), 0x00000000u);
+  EXPECT_EQ(Crc32("", 0), 0x00000000u);
+  // Standard ISO-HDLC / IEEE 802.3 CRC-32 check value.
+  EXPECT_EQ(Crc32("123456789", 9), 0xCBF43926u);
+  // Vectors cross-checked against Python's zlib.crc32 across tail and 8-byte
+  // slice boundaries.
+  const uint8_t single_byte = 0x42;
+  EXPECT_EQ(Crc32(&single_byte, 1), 0x4AD0CF31u);
+  EXPECT_EQ(Crc32("abcdefg", 7), 0x312A6AA6u);
+  EXPECT_EQ(Crc32("abcdefgh", 8), 0xAEEF2A50u);
+  EXPECT_EQ(Crc32("0123456789abcde", 15), 0x1629BB92u);
+
+  std::vector<uint8_t> pattern(4099);
+  for (size_t i = 0; i < pattern.size(); ++i) {
+    pattern[i] = static_cast<uint8_t>((i * 31 + 17) & 0xFFu);
+  }
+  EXPECT_EQ(Crc32(pattern.data(), pattern.size()), 0xFE68696Au);
+}
+
+TEST(Crc32Test, MatchesBitwiseReferenceAcrossLengthsAndAlignments) {
+  std::vector<uint8_t> buf(80);
+  for (size_t i = 0; i < buf.size(); ++i) {
+    buf[i] = static_cast<uint8_t>((i * 73 + 19) & 0xFFu);
+  }
+  for (size_t offset = 0; offset < 8; ++offset) {
+    for (size_t len = 0; len <= 64; ++len) {
+      EXPECT_EQ(Crc32(buf.data() + offset, len),
+                ReferenceBitwiseCrc32(buf.data() + offset, len))
+          << "offset=" << offset << " len=" << len;
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco::studio
