@@ -14,6 +14,7 @@
 
 #include "engine/engine_collision_driver.h"
 
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -639,6 +640,14 @@ static void mj_collideFlexSAPPairs(const mjModel* m, mjData* d, mjcPairArena* ar
 static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* arena,
                                     int f, int group);
 
+// test 0D particle flex self-collisions with O(N) uniform spatial hash
+static void mj_collideFlexHashPairs(const mjModel* m, mjData* d, mjcPairArena* arena,
+                                    int f, int group);
+
+// test cross-flex collisions between two 0D particle flexes with O(N) uniform spatial hash
+static void mj_collideFlexFlexHashPairs(const mjModel* m, mjData* d, mjcPairArena* arena,
+                                        int f1, int f2, int group);
+
 // get colliding object IDs for a collision pair
 static inline void pairObjects(const mjcPair* p, int* obj1, int* obj2) {
   switch (p->type) {
@@ -1050,9 +1059,18 @@ void mj_collision(const mjModel* m, mjData* d) {
   mj_markStack(d);
 
   // broadphase collision detector
-  int nmaxpairs = (nbodyflex*(nbodyflex - 1))/2;
-  mjPacked32* broadphasepair = mjSTACKALLOC(d, nmaxpairs, mjPacked32);
-  int nbfpair = mj_broadphase(m, d, broadphasepair, nmaxpairs, spec);
+  int ncollidable = 0;
+  for (int i=0; i < nbodyflex; i++) {
+    ncollidable += collidable(m, i);
+  }
+  int64_t nmaxpairs64 = ((int64_t)ncollidable*(ncollidable - 1))/2;
+  int nmaxpairs = (nmaxpairs64 > INT_MAX) ? INT_MAX : (int)nmaxpairs64;
+  mjPacked32* broadphasepair = NULL;
+  int nbfpair = 0;
+  if (nmaxpairs > 0) {
+    broadphasepair = mjSTACKALLOC(d, nmaxpairs, mjPacked32);
+    nbfpair = mj_broadphase(m, d, broadphasepair, nmaxpairs, spec);
+  }
   unsigned int last_signature = -1;
   TM_END(mjTIMER_COL_BROAD);
 
@@ -1128,6 +1146,14 @@ void mj_collision(const mjModel* m, mjData* d) {
       if (filterCollisionPair(m, d, cg1, cg2, -1, merged, startadr, pairadr, spec)) {
         pushGeomGeom(m, d, &arena, cg1, cg2, -1);
       }
+    }
+
+    // process bodyflex pair: two 0D particle flexes via O(N) uniform spatial hash
+    else if (!mjDISABLED(mjDSBL_MIDPHASE) && !isbody1 && !isbody2 &&
+             m->flex_dim[bf1-nbody] == 0 && m->flex_dim[bf2-nbody] == 0) {
+      int f1 = bf1 - nbody, f2 = bf2 - nbody;
+      int group = (flexReducible(m, f1) && flexReducible(m, f2)) ? arena.ngroup++ : -1;
+      mj_collideFlexFlexHashPairs(m, d, &arena, f1, f2, group);
     }
 
     // process bodyflex pair: midphase
@@ -1213,7 +1239,7 @@ void mj_collision(const mjModel* m, mjData* d) {
 
           // SDF special processing
           if (m->geom_type[g] == mjGEOM_SDF) {
-            if (m->flex_dim[f] == 2 || m->flex_dim[f] == 3) {
+            if (m->flex_dim[f] == 0 || m->flex_dim[f] == 2 || m->flex_dim[f] == 3) {
               pushGeomFlex(d, &arena, g, f, group);
             }
             continue;
@@ -1278,9 +1304,12 @@ void mj_collision(const mjModel* m, mjData* d) {
         if (!mjDISABLED(mjDSBL_MIDPHASE) &&
             m->flex_selfcollide[f] != mjFLEXSELF_NARROW &&
             (m->flex_bvhadr[f] >= 0 ||
+             m->flex_dim[f] == 0 ||
              (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f] > 0))) {
           // select midphase mode
-          if (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f] > 0) {
+          if (m->flex_dim[f] == 0 && m->flex_selfcollide[f] == mjFLEXSELF_AUTO) {
+            mj_collideFlexHashPairs(m, d, &arena, f, group);
+          } else if (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_interp[f] > 0) {
             mj_collideFlexCellPairs(m, d, &arena, f, group);
           } else if (m->flex_selfcollide[f] == mjFLEXSELF_BVH ||
                      (m->flex_selfcollide[f] == mjFLEXSELF_AUTO && m->flex_dim[f] == 3)) {
@@ -1845,8 +1874,8 @@ static void mj_collideTree(const mjModel* m, mjData* d, mjcPairArena* arena, int
   if (isbody1 && !isbody2) {
     for (int i=geomadr1; i < geomadr1+m->body_geomnum[bf1]; i++) {
       if (m->geom_type[i] == mjGEOM_SDF) {
-        if ((m->flex_dim[f2] == 2 || m->flex_dim[f2] == 3) && !filterGeomFlex(m, i, f2) &&
-            !mjc_ipcOwnsFlexGeom(m, f2, i)) {
+        if ((m->flex_dim[f2] == 0 || m->flex_dim[f2] == 2 || m->flex_dim[f2] == 3) &&
+            !filterGeomFlex(m, i, f2) && !mjc_ipcOwnsFlexGeom(m, f2, i)) {
           pushGeomFlex(d, arena, i, f2, geomGroup(group, i, geomadr1));
         }
       }
@@ -3109,7 +3138,7 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
     int nb2 = filter_b2 ? d->nbody_awake : nbody;
     for (int i2=0; i2 < nb2; i2++) {
       int b2 = filter_b2 ? d->body_awake_ind[i2] : i2;
-      if (!collidable(m, b2) ||
+      if (skip_sap[b2] || !collidable(m, b2) ||
           filterBodyPair(m, d, b1, b2, dsbl_filterparent, sleep_filter)) {
         continue;
       }
@@ -3323,6 +3352,9 @@ static inline int pairMaxContact(const mjModel* m, const mjcPair* pair) {
       if (m->geom_type[g] == mjGEOM_PLANE) {
         return m->flex_vertnum[f] * (mj_rodBoxSize(m, f, NULL) ? 2 : 1);
       }
+      if (m->geom_type[g] == mjGEOM_SDF && m->flex_dim[f] == 0) {
+        return m->flex_elemnum[f];
+      }
       return mjMAXCONPAIR;
     }
 
@@ -3414,9 +3446,24 @@ static inline int pairNeedsCCD(const mjModel* m, const mjcPair* pair, int user_c
       return 1;
     }
 
-    case mjCPAIR_GEOM_ELEM:
-    case mjCPAIR_ELEM_ELEM:
+    case mjCPAIR_GEOM_ELEM: {
+      int f = pair->geom_elem.f;
+      if (m->flex_dim[f] == 0) {
+        int type = m->geom_type[pair->geom_elem.g];
+        return !(type == mjGEOM_SPHERE || type == mjGEOM_CAPSULE ||
+                 type == mjGEOM_CYLINDER || type == mjGEOM_BOX);
+      }
       return 1;
+    }
+
+    case mjCPAIR_ELEM_ELEM: {
+      int dim1 = m->flex_dim[pair->elem_elem.f1];
+      int dim2 = m->flex_dim[pair->elem_elem.f2];
+      if (dim1 == 0 || dim2 == 0) {
+        return (dim1 == 3 || dim2 == 3);
+      }
+      return 1;
+    }
 
     default:
       return 0;
@@ -4979,6 +5026,133 @@ static void mj_collideFlexCellPairs(const mjModel* m, mjData* d, mjcPairArena* a
   int n = end_pair - start_pair;
   if (n > 1) {
     sortTreePairs(d, arena, start_pair, n);
+  }
+
+  mj_freeStack(d);
+}
+
+
+// context for 0D particle flex self-collision pair callback
+typedef struct {
+  const mjModel* m;
+  mjData* d;
+  mjcPairArena* arena;
+  const int* bdata;
+  int f;
+  int group;
+} mjcDim0SelfCtx;
+
+// push self-collision pair (e1 < e2) unless both particles share the same body
+static void pushDim0SelfPair(int e1, int e2, mjtNum d2, void* ctx) {
+  (void)d2;
+  mjcDim0SelfCtx* c = (mjcDim0SelfCtx*)ctx;
+  int b1 = c->bdata[e1];
+  if (b1 >= 0 && b1 == c->bdata[e2]) {
+    return;
+  }
+  pushSelfElemElem(c->m, c->d, c->arena, c->f, e1, e2, c->group);
+}
+
+
+// test 0D particle flex self-collisions with O(N) uniform spatial hash
+static void mj_collideFlexHashPairs(const mjModel* m, mjData* d, mjcPairArena* arena,
+                                    int f, int group) {
+  int nelem = m->flex_elemnum[f];
+  if (nelem < 2) {
+    return;
+  }
+
+  // self-collision ignores margin and gap, so cutoff is 2 * radius
+  mjtNum cutoff = 2 * m->flex_radius[f];
+  if (cutoff <= 0) {
+    return;
+  }
+
+  mj_markStack(d);
+  int start_pair = (int)((d->parena - arena->parena) / sizeof(mjcPair));
+  const mjtNum* pos = d->flexvert_xpos + 3*m->flex_vertadr[f];
+
+  mjSpatialHash hash;
+  mj_spatialHashBuild(d, &hash, pos, nelem, cutoff);
+
+  mjcDim0SelfCtx ctx = {m, d, arena, m->flex_vertbodyid + m->flex_vertadr[f], f, group};
+  mj_spatialHashPairs(&hash, cutoff, pushDim0SelfPair, &ctx);
+
+  // sort pairs into canonical lexicographical order for determinism
+  int end_pair = (int)((d->parena - arena->parena) / sizeof(mjcPair));
+  int n = end_pair - start_pair;
+  if (n > 1) {
+    mjcPair* buf = mjSTACKALLOC(d, n, mjcPair);
+    mjcPair* pairs = (mjcPair*) ((char*) d->arena + arena->parena);
+    pairSort(pairs + start_pair, buf, n, (void*)m);
+  }
+
+  mj_freeStack(d);
+}
+
+
+// context for 0D cross-flex collision pair callback
+typedef struct {
+  mjData* d;
+  mjcPairArena* arena;
+  const int* bdata1;
+  const int* bdata2;
+  int f1;
+  int f2;
+  int group;
+} mjcDim0CrossCtx;
+
+// push cross-flex pair (e1, e2) unless both particles share the same body
+static void pushDim0CrossPair(int e1, int e2, mjtNum d2, void* ctx) {
+  (void)d2;
+  mjcDim0CrossCtx* c = (mjcDim0CrossCtx*)ctx;
+  int b1 = c->bdata1[e1];
+  if (b1 >= 0 && b1 == c->bdata2[e2]) {
+    return;
+  }
+  pushElemElem(c->d, c->arena, c->f1, e1, c->f2, e2, c->group);
+}
+
+
+// test cross-flex collisions between two 0D particle flexes with O(N) uniform spatial hash
+static void mj_collideFlexFlexHashPairs(const mjModel* m, mjData* d, mjcPairArena* arena,
+                                        int f1, int f2, int group) {
+  int nelem1 = m->flex_elemnum[f1];
+  int nelem2 = m->flex_elemnum[f2];
+  if (nelem1 <= 0 || nelem2 <= 0) {
+    return;
+  }
+
+  mjtNum margin = mj_assignMargin(m, m->flex_margin[f1] + m->flex_margin[f2]) +
+                  m->flex_gap[f1] + m->flex_gap[f2];
+  mjtNum cutoff = m->flex_radius[f1] + m->flex_radius[f2] + margin;
+  if (cutoff <= 0) {
+    return;
+  }
+
+  mj_markStack(d);
+  int start_pair = (int)((d->parena - arena->parena) / sizeof(mjcPair));
+  const mjtNum* pos1 = d->flexvert_xpos + 3*m->flex_vertadr[f1];
+  const mjtNum* pos2 = d->flexvert_xpos + 3*m->flex_vertadr[f2];
+
+  mjSpatialHash hash;
+  mj_spatialHashBuild(d, &hash, pos2, nelem2, cutoff);
+
+  mjcDim0CrossCtx ctx = {
+    d, arena,
+    m->flex_vertbodyid + m->flex_vertadr[f1],
+    m->flex_vertbodyid + m->flex_vertadr[f2],
+    f1, f2, group
+  };
+  mj_spatialHashQueryPairs(&hash, pos1, nelem1, cutoff, pushDim0CrossPair, &ctx);
+
+  // sort pairs into canonical lexicographical order for determinism
+  int end_pair = (int)((d->parena - arena->parena) / sizeof(mjcPair));
+  int n = end_pair - start_pair;
+  if (n > 1) {
+    mjcPair* buf = mjSTACKALLOC(d, n, mjcPair);
+    mjcPair* pairs = (mjcPair*) ((char*) d->arena + arena->parena);
+    pairSort(pairs + start_pair, buf, n, (void*)m);
   }
 
   mj_freeStack(d);

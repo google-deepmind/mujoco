@@ -1298,7 +1298,7 @@ class mjCFlex : public mjCFlex_, private mjsFlex {
   // gauge of the lowest frame or body which contains the bodies of the vertices and nodes
   mjCGauge BodyGauge() const;
 
-  static constexpr int kNumEdges[3] = {1, 3, 6};  // number of edges per element indexed by dim
+  static constexpr int kNumEdges[4] = {0, 1, 3, 6};  // number of edges per element indexed by dim
 
 
  private:

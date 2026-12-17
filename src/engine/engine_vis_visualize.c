@@ -3566,6 +3566,15 @@ void mjv_updateActiveFlex(const mjModel* m, mjData* d, mjvScene* scn, const mjvO
       scn->flexfaceused[f] = 0;
     }
 
+    // 0D: rendered as vertex spheres, no faces
+    else if (dim == 0) {
+      scn->flexfaceused[f] = 0;
+      for (int k=0; k < nmat; k++) {
+        group_offset[k] = 0;
+        group_count[k] = 0;
+      }
+    }
+
     // 1D: oriented box faces when section="box", no faces otherwise
     else if (dim == 1) {
       mjtNum box[2];

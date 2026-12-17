@@ -1118,11 +1118,14 @@ mjsFlex* mjs_makeFlexDefault(mjsBody*          body,
   }
 
   // physics (negative radius/flatskin/elastic2d inherit from the default class)
-  fcomp.has_dim            = (dim > 0);
+  fcomp.has_dim            = (dim >= 0);
   fcomp.def.spec.flex->dim = dim;
   if (radius >= 0) { fcomp.def.spec.flex->radius = radius; }
   if (mass > 0) fcomp.mass = mass;
-  if (inertiabox > 0) fcomp.inertiabox = inertiabox;
+  if (inertiabox > 0) {
+    fcomp.inertiabox     = inertiabox;
+    fcomp.has_inertiabox = true;
+  }
   fcomp.equality = equality;
   fcomp.rigid    = rigid;
 

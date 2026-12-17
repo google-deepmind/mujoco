@@ -122,7 +122,7 @@ void SceneBridge::Update(const mjrRect& viewport, const mjvScene* scene) {
 
     // Draw flex edges and vertices as separate renderables.
     if (geom->type == mjGEOM_FLEX &&
-        (!scene->flexskinopt || model->flex_dim[geom->objid] == 1)) {
+        (!scene->flexskinopt || model->flex_dim[geom->objid] <= 1)) {
       mjrfMaterial material;
       mjrf_defaultMaterial(&material);
       material.color[0] = model->flex_rgba[4 * geom->objid + 0];
@@ -142,7 +142,9 @@ void SceneBridge::Update(const mjrRect& viewport, const mjvScene* scene) {
       const bool flexskin =
           scene->flexskinopt && !scene->flexfaceused[geom->objid];
 
-      if (radius > 0 && geom->dataid <= 0 && scene->flexvertopt &&
+      if (radius > 0 && geom->dataid <= 0 &&
+          (scene->flexvertopt ||
+           (flexskin && model->flex_dim[geom->objid] == 0)) &&
           !(scene->flexskinopt && scene->flexfaceused[geom->objid])) {
         // Use small spheres to represent vertices.
         const float rot[] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f};

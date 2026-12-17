@@ -23,6 +23,7 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
+
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -331,6 +332,7 @@ def _forward_shim(
     geom_type: wp.array[int],
     h_invperm: wp.array[int],
     h_perm: wp.array[int],
+    has_0d_flex: bool,
     has_1d_flex: bool,
     has_2d_flex: bool,
     has_3d_flex: bool,
@@ -1159,6 +1161,7 @@ def _forward_shim(
   _m.geom_type = geom_type
   _m.h_invperm = h_invperm
   _m.h_perm = h_perm
+  _m.has_0d_flex = has_0d_flex
   _m.has_1d_flex = has_1d_flex
   _m.has_2d_flex = has_2d_flex
   _m.has_3d_flex = has_3d_flex
@@ -2944,6 +2947,7 @@ def _forward_jax_impl(m: types.Model, d: types.Data):
       m.geom_type,
       m._impl.h_invperm,
       m._impl.h_perm,
+      m._impl.has_0d_flex,
       m._impl.has_1d_flex,
       m._impl.has_2d_flex,
       m._impl.has_3d_flex,
@@ -3993,6 +3997,7 @@ def _step_shim(
     geom_type: wp.array[int],
     h_invperm: wp.array[int],
     h_perm: wp.array[int],
+    has_0d_flex: bool,
     has_1d_flex: bool,
     has_2d_flex: bool,
     has_3d_flex: bool,
@@ -4850,6 +4855,7 @@ def _step_shim(
   _m.geom_type = geom_type
   _m.h_invperm = h_invperm
   _m.h_perm = h_perm
+  _m.has_0d_flex = has_0d_flex
   _m.has_1d_flex = has_1d_flex
   _m.has_2d_flex = has_2d_flex
   _m.has_3d_flex = has_3d_flex
@@ -6700,6 +6706,7 @@ def _step_jax_impl(m: types.Model, d: types.Data):
       m.geom_type,
       m._impl.h_invperm,
       m._impl.h_perm,
+      m._impl.has_0d_flex,
       m._impl.has_1d_flex,
       m._impl.has_2d_flex,
       m._impl.has_3d_flex,

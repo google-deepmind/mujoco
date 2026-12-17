@@ -415,7 +415,8 @@ void mjv_initPerturb(const mjModel* m, mjData* d, const mjvScene* scn, mjvPertur
   pert->localmass = (invmass == 0) ? 1 : 3 / mju_max(invmass, mjMINVAL);
 
   // scale localmass with flex average number of edges per vertex
-  if (pert->flexselect >= 0 && !m->flex_rigid[pert->flexselect]) {
+  if (pert->flexselect >= 0 && !m->flex_rigid[pert->flexselect] &&
+      m->flex_edgenum[pert->flexselect] > 0) {
     pert->localmass *= (2.0*m->flex_edgenum[pert->flexselect]) /
                        (mjtNum)m->flex_vertnum[pert->flexselect];
   }

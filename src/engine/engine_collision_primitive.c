@@ -300,9 +300,9 @@ static int sphereSphereDir(mjPreContact* con, mjtNum margin, const mjtNum dir[3]
 
 
 // sphere : sphere (actual implementation, can be called with modified parameters)
-static int mjraw_SphereSphere(mjPreContact* con, mjtNum margin,
-                              const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
-                              const mjtNum* pos2, const mjtNum* mat2, const mjtNum* size2) {
+int mjraw_SphereSphere(mjPreContact* con, mjtNum margin,
+                       const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
+                       const mjtNum* pos2, const mjtNum* mat2, const mjtNum* size2) {
   mjtNum dir[3];
   mju_sub3(dir, pos2, pos1);
   return sphereSphereDir(con, margin, dir, pos1, mat1, size1, mat2, size2);
@@ -355,16 +355,10 @@ int mjc_SphereCapsule(const mjModel* m, mjData* d, mjPreContact* con, int g1, in
 }
 
 
-// sphere : cylinder
-int mjc_SphereCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2,
-                       mjtNum margin) {
-  const mjtNum* pos1 = d->geom_xpos + 3*g1;
-  const mjtNum* pos2 = d->geom_xpos + 3*g2;
-  const mjtNum* mat1 = d->geom_xmat + 9*g1;
-  const mjtNum* mat2 = d->geom_xmat + 9*g2;
-  const mjtNum* size1 = m->geom_size + 3*g1;
-  const mjtNum* size2 = m->geom_size + 3*g2;
-
+// raw sphere : cylinder
+int mjraw_SphereCylinder(mjPreContact* con, mjtNum margin,
+                         const mjtNum* pos1, const mjtNum* mat1, const mjtNum* size1,
+                         const mjtNum* pos2, const mjtNum* mat2, const mjtNum* size2) {
   // get cylinder sizes and axis
   mjtNum radius = size2[0];
   mjtNum height = size2[1];
@@ -432,6 +426,19 @@ int mjc_SphereCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, i
   // sphere-sphere with point sphere at the corner
   mjtNum size_zero[1] = {0};
   return mjraw_SphereSphere(con, margin, pos1, mat1, size1, vec, mat2, size_zero);
+}
+
+
+// sphere : cylinder
+int mjc_SphereCylinder(const mjModel* m, mjData* d, mjPreContact* con, int g1, int g2,
+                       mjtNum margin) {
+  const mjtNum* pos1 = d->geom_xpos + 3*g1;
+  const mjtNum* pos2 = d->geom_xpos + 3*g2;
+  const mjtNum* mat1 = d->geom_xmat + 9*g1;
+  const mjtNum* mat2 = d->geom_xmat + 9*g2;
+  const mjtNum* size1 = m->geom_size + 3*g1;
+  const mjtNum* size2 = m->geom_size + 3*g2;
+  return mjraw_SphereCylinder(con, margin, pos1, mat1, size1, pos2, mat2, size2);
 }
 
 

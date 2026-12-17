@@ -1078,7 +1078,11 @@ static void setFlexContactWeights(mjModel* m, mjData* d) {
     mjtNum* vw = m->flexvert_weight0 + vadr;
     mjtNum* ew = m->flexelem_weight0 + eadr;
 
-    if (dim == 1) {
+    if (dim == 0) {
+      // 0D: uniform particle quadrature
+      mju_fill(vw, 1/(mjtNum)nvert, nvert);
+      mju_fill(ew, 1/(mjtNum)nelem, nelem);
+    } else if (dim == 1) {
       // 1D: arc-length quadrature
       mjtNum total = 0;
       for (int e=0; e < nelem; e++) {

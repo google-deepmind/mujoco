@@ -764,7 +764,18 @@ void mj_flexSkip(const mjModel* m, mjData* d, int skiprigid) {
     const mjtNum* restrict vert = d->flexvert_xpos + 3*m->flex_vertadr[f];
     mjtNum* restrict aabb = d->flexelem_aabb + 6*m->flex_elemadr[f];
 
-    if (dim == 1) {
+    if (dim == 0) {
+      for (int e=0; e < elemnum; e++) {
+        const mjtNum* v = vert + 3*edata[e];
+        mjtNum* box_e = aabb + 6*e;
+        box_e[0] = v[0];
+        box_e[1] = v[1];
+        box_e[2] = v[2];
+        box_e[3] = pad;
+        box_e[4] = pad;
+        box_e[5] = pad;
+      }
+    } else if (dim == 1) {
       flexElemAABB(aabb, vert, edata, elemnum, 2, lastvert, half, vpad);
     } else if (dim == 2) {
       flexElemAABB(aabb, vert, edata, elemnum, 3, lastvert, half, vpad);
