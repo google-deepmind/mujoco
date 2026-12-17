@@ -10,6 +10,12 @@ General
 - Enabled Clang IR profile-guided optimization (PGO) for pre-built Windows releases (~6% faster simulation, ~8%
   smaller ``mujoco.dll``).
 
+Engine
+^^^^^^
+- Added support for 0D particle flexes (``dim="0"`` on :ref:`flexcomp<body-flexcomp>` and :ref:`flex<deformable-flex>`),
+  providing sphere-cloud collision with primitives, meshes, SDFs, and other flexes, :math:`O(N)` spatial-hash self- and
+  cross-flex collision, sphere rendering in classic OpenGL and Filament, and MJWarp parity.
+
 Compiler
 ^^^^^^^^
 - Added :ref:`texture<asset-hfield-texture>` to :ref:`hfield<asset-hfield>` (``mjsHField.texture``), allowing height

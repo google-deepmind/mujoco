@@ -940,7 +940,7 @@ typedef struct mjModel_ {
   mjtBool*  flex_ipc;             // enable IPC for this flex (0:no, 1:yes)   (nflex x 1)
 
   // flexes: other properties
-  int*      flex_dim;             // 1: lines, 2: triangles, 3: tetrahedra    (nflex x 1)
+  int*      flex_dim;             // 0: points, 1: lines, 2: tris, 3: tets    (nflex x 1)
   int*      flex_matid;           // material id for rendering                (nflexelem x 1)
   int*      flex_group;           // group for visibility                     (nflex x 1)
   int*      flex_interp;          // interp (0: vertex, >0: vol, <0: shell)   (nflex x 1)

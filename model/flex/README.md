@@ -1,11 +1,17 @@
 # Flexible objects (flexes)
 
 Example models demonstrating MuJoCo's [deformable objects](https://mujoco.readthedocs.io/en/latest/modeling.html#cdeformable)
-authored with [`<flexcomp>`](https://mujoco.readthedocs.io/en/latest/XMLreference.html#body-flexcomp) across 1D rods
-and cables, 2D cloths and shells, 3D continuum solids, interpolated reduced-DOF meshes, and contact modes including
+authored with [`<flexcomp>`](https://mujoco.readthedocs.io/en/latest/XMLreference.html#body-flexcomp) across 0D particles,
+1D rods and cables, 2D cloths and shells, 3D continuum solids, interpolated reduced-DOF meshes, and contact modes including
 standard constraint contact and [IPC contact](https://mujoco.readthedocs.io/en/latest/XMLreference.html#option-flag-ipc).
 
 Click any image to open the model in the browser viewer at [live.mujoco.org](https://live.mujoco.org).
+
+## 0D particles
+
+| Model | Contact | DOFs | Timestep | Description |
+| --- | --- | --- | --- | --- |
+| [`pour.xml`](pour.xml) | `dim="0"`, O(N) spatial hash (`selfcollide="auto"`) | 958 | 2 ms | 319 granular beads pouring from a tilting translucent beaker into a receiving glass beaker |
 
 ## 1D rods, cables, and knots
 

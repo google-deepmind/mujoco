@@ -3858,9 +3858,11 @@ saving the XML:
 .. _body-flexcomp-dim:
 
 :at:`dim`: :at-val:`int(1), "2"`
-   Dimensionality of the flex object. This value must be 1, 2 or 3. The flex elements are capsules in 1D, triangles with
-   radius in 2D, and tetrahedra with radius in 3D. Certain flexcomp types imply a dimensionality, in which case the
-   value specified here is ignored.
+   Dimensionality of the flex object. This value must be 0, 1, 2 or 3. The flex elements are spheres (edgeless point
+   clouds; see :ref:`Particles<CParticles>`) in 0D, capsules in 1D, triangles with radius in 2D, and tetrahedra with
+   radius in 3D. When ``dim="0"``, :at:`radius` must be positive, and ``grid``, ``box``, ``cylinder``, ``ellipsoid``,
+   ``disc``, ``circle``, ``direct``, and ``mesh`` generate filled or vertex point clouds with one 0-simplex element per
+   particle. Certain flexcomp types imply a dimensionality unless ``dim="0"`` is explicitly specified.
 
 .. youtube:: uNt3i8hrJu4
    :align: right
@@ -4039,7 +4041,9 @@ saving the XML:
 :at:`inertiabox`: :at-val:`real(1), "0.005"`
    Even though the automatically-generated bodies have the physics of point masses, with slider joints, MuJoCo still
    requires each body to have rotational inertia. The inertias generated here are diagonal, and are computed such that
-   the corresponding equivalent-inertia boxes have sides equal to this value.
+   the corresponding equivalent-inertia boxes have half-sizes equal to this value (matching Stokes sphere diameter
+   ``2 * inertiabox`` under ambient medium fluid drag). When ``dim="0"``, this defaults to :at:`radius` unless
+   explicitly specified.
 
 .. _body-flexcomp-file:
 
@@ -4613,14 +4617,15 @@ cases, the user will specify a :el:`flexcomp` which will then automatically cons
 .. _deformable-flex-dim:
 
 :at:`dim`: :at-val:`int, "2"`
-   Dimensionality of the flex. Allowed values are 1, 2 and 3. In 1D the elements are capsules, in 2D the elements are
-   triangles with radius, in 3D the elements are tetrahedra with (optional) radius.
+   Dimensionality of the flex. Allowed values are 0, 1, 2 and 3. In 0D the elements are spheres (single-vertex
+   particles with no edges), in 1D the elements are capsules, in 2D the elements are triangles with radius, in 3D the
+   elements are tetrahedra with (optional) radius.
 
 .. _deformable-flex-radius:
 
 :at:`radius`: :at-val:`real, "0.005"`
-   Radius of all flex elements. It can be zero in 3D, but must be positive in 1D and 2D. The radius affects both
-   collision detection and rendering. In 1D and 2D it is needed to make the elements volumetric.
+   Radius of all flex elements. It can be zero in 3D, but must be positive in 0D, 1D and 2D. The radius affects both
+   collision detection and rendering. In 0D, 1D and 2D it is needed to make the elements volumetric.
 
 .. _deformable-flex-body:
 
@@ -4651,7 +4656,8 @@ cases, the user will specify a :el:`flexcomp` which will then automatically cons
 
 :at:`element`: :at-val:`int((dim+1)*nelem), required`
    For each element of the flex, this lists the zero-based indices of the vertices forming that flex element. We need
-   two vertices to specify a capsule, three vertices to specify a triangle, and four vertices to specify a tetrahedron -
+   one vertex to specify a 0D sphere particle (where ``nelem == nvert`` and ``elem[i] == i`` are required), two vertices
+   to specify a capsule, three vertices to specify a triangle, and four vertices to specify a tetrahedron -
    which is why the number of indices equals (dim+1) times the number of elements. In 2D, the vertices should be listed
    in counter-clockwise order. In 1D and 3D the order is irrelevant; in 3D the model compiler will rearrange the
    vertices as needed. Repeated vertex indices within a flex element are not allowed. The topology of the flex is not
@@ -4982,8 +4988,8 @@ extensions specific to flexes.
    means flex elements cannot collide with each other. **narrow** means narrow phase only (i.e. all pairs are checked).
    This is a diagnostic tool and is never a good idea in practice. **bvh** and **sap** refer to bounding volume
    hierarchies and sweep-and-prune (which are two different strategies for midphase collision pruning). **auto** selects
-   **sap** in 1D and 2D, and **bvh** in 3D. Which strategy performs better depends on the specifics of the model. The
-   automatic setting is just a simple rule which we have found to perform well in general.
+   a uniform spatial hash in 0D, **sap** in 1D and 2D, and **bvh** in 3D. Which strategy performs better depends on the
+   specifics of the model. The automatic setting is just a simple rule which we have found to perform well in general.
 
    For interpolated flexes (**trilinear** or **quadratic** :ref:`dofs<body-flexcomp-dof>`), elements in the same or
    neighboring :ref:`cells<body-flexcomp-cellcount>` do not self-collide, so self-collision requires at least 3 cells

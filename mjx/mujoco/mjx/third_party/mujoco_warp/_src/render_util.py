@@ -715,8 +715,8 @@ def create_render_context(
     wo = render_optix.get_wo()
     if wo is None:
       reason = "warp-optix is not installed (pip install mujoco-warp[optix])"
-    elif splat_count or np.any(mjm.flex_dim == 1):
-      reason = "the OptiX backend does not support 1D flexes or splats yet"
+    elif splat_count or np.any(mjm.flex_dim <= 1):
+      reason = "the OptiX backend does not support 0D/1D flexes or splats yet"
     elif not flex_render_smooth and np.any(mjm.flex_dim == 2):
       reason = "the OptiX backend renders 2D flexes smooth only"
     elif nworld * mjm.ngeom + mjm.nflex >= 1 << 24:
@@ -744,7 +744,12 @@ def create_render_context(
   flex_group_root = np.full((nworld, nflex), -1, dtype=int)
 
   for f in range(nflex):
-    if mjm.flex_dim[f] == 1:
+    if mjm.flex_dim[f] == 0:
+      elem_adr = mjm.flex_elemdataadr[f]
+      vert_adr = mjm.flex_vertadr[f]
+      flex_geom_flexid.extend([f] * mjm.flex_elemnum[f])
+      flex_geom_edgeid.extend([-(vert_adr + int(mjm.flex_elem[elem_adr + e]) + 2) for e in range(mjm.flex_elemnum[f])])
+    elif mjm.flex_dim[f] == 1:
       edge_adr = mjm.flex_edgeadr[f]
       flex_geom_flexid.extend([f] * mjm.flex_edgenum[f])
       flex_geom_edgeid.extend([edge_adr + e for e in range(mjm.flex_edgenum[f])])

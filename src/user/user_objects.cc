@@ -7400,9 +7400,15 @@ void mjCEquality::Compile(void) {
     }
   }
 
-  // make sure flex is not rigid, and has no conflicting stretch forces
+  // make sure flex is not rigid or 0D, and has no conflicting stretch forces
   if (type == mjEQ_FLEX || type == mjEQ_FLEXSTRAIN) {
     mjCFlex* flex = model->Flexes()[obj1id];
+    if (flex->dim == 0) {
+      throw mjCError(this,
+                     "dim=0 flex '%s' cannot be used in equality constraint %d",
+                     name1_.c_str(),
+                     id);
+    }
     if (flex->rigid) {
       throw mjCError(this, "rigid flex '%s' in equality constraint %d", name1_.c_str(), id);
     }

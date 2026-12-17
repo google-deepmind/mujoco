@@ -475,6 +475,7 @@ class ModelWarp(PyTreeNode):
   geom_surfacevel: jax.Array
   h_invperm: np.ndarray
   h_perm: np.ndarray
+  has_0d_flex: bool
   has_1d_flex: bool
   has_2d_flex: bool
   has_3d_flex: bool
@@ -1526,6 +1527,7 @@ _NDIM = {
         'geom_type': 1,
         'h_invperm': 1,
         'h_perm': 1,
+        'has_0d_flex': 0,
         'has_1d_flex': 0,
         'has_2d_flex': 0,
         'has_3d_flex': 0,
@@ -2542,6 +2544,7 @@ _BATCH_DIM = {
         'geom_type': False,
         'h_invperm': False,
         'h_perm': False,
+        'has_0d_flex': False,
         'has_1d_flex': False,
         'has_2d_flex': False,
         'has_3d_flex': False,

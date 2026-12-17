@@ -23,6 +23,7 @@ import mujoco.mjx.third_party.mujoco_warp as mjwarp
 from mujoco.mjx.third_party.mujoco_warp._src import types as mjwp_types
 import warp as wp
 
+
 _m = mjwarp.Model(
     **{f.name: None for f in dataclasses.fields(mjwarp.Model) if f.init}
 )
@@ -129,6 +130,7 @@ def _collision_shim(
     geom_solref: wp.array2d[wp.vec2],
     geom_surfacevel: wp.array2d[mjwp_types.vec6],
     geom_type: wp.array[int],
+    has_0d_flex: bool,
     has_1d_flex: bool,
     has_2d_flex: bool,
     has_3d_flex: bool,
@@ -363,6 +365,7 @@ def _collision_shim(
   _m.geom_solref = geom_solref
   _m.geom_surfacevel = geom_surfacevel
   _m.geom_type = geom_type
+  _m.has_0d_flex = has_0d_flex
   _m.has_1d_flex = has_1d_flex
   _m.has_2d_flex = has_2d_flex
   _m.has_3d_flex = has_3d_flex
@@ -763,6 +766,7 @@ def _collision_jax_impl(m: types.Model, d: types.Data):
       m.geom_solref,
       m._impl.geom_surfacevel,
       m.geom_type,
+      m._impl.has_0d_flex,
       m._impl.has_1d_flex,
       m._impl.has_2d_flex,
       m._impl.has_3d_flex,

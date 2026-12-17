@@ -190,6 +190,8 @@ cc_test(
         "//:mujoco",
         "//src/engine:engine_collision",
         "//src/engine:engine_collision_convex",
+        "//src/engine:engine_core_util",
+        "//src/engine:engine_memory",
         "//test:fixture",
         "@googletest//:gtest_main",
     ],

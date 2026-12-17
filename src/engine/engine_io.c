@@ -2883,11 +2883,14 @@ static const char* validateFlexes(const mjModel* m) {
     int elemnum = m->flex_elemnum[f];
 
     // the dimension defines the number of vertices and edges per element
-    if (dim < 1 || dim > 3) {
+    if (dim < 0 || dim > 3) {
       return "Invalid model: flex_dim out of bounds.";
     }
     if (m->flex_interp[f] < -1 || m->flex_interp[f] > 2) {
       return "Invalid model: flex_interp out of bounds.";
+    }
+    if (dim == 0 && (edgenum != 0 || m->flex_shellnum[f] != 0 || m->flex_interp[f] != 0)) {
+      return "Invalid model: dim=0 flex cannot have edges, shells, or interpolation.";
     }
 
     // vertices of the elements, and their texture coordinates
@@ -2920,14 +2923,16 @@ static const char* validateFlexes(const mjModel* m) {
     }
 
     // edges of the elements
-    int nelemedge = (dim == 1) ? 1 : (dim == 2) ? 3 : 6;
+    int nelemedge = (dim == 0) ? 0 : (dim == 1) ? 1 : (dim == 2) ? 3 : 6;
     mjtSize elemedgeadr = m->flex_elemedgeadr[f];
-    if (!validRange(elemedgeadr, (mjtSize)elemnum*nelemedge, m->nflexelemedge)) {
-      return "Invalid model: flex_elemedgeadr out of bounds.";
-    }
-    for (mjtSize j=elemedgeadr; j < elemedgeadr + (mjtSize)elemnum*nelemedge; j++) {
-      if (m->flex_elemedge[j] >= edgenum) {
-        return "Invalid model: flex_elemedge out of bounds.";
+    if (nelemedge > 0) {
+      if (!validRange(elemedgeadr, (mjtSize)elemnum*nelemedge, m->nflexelemedge)) {
+        return "Invalid model: flex_elemedgeadr out of bounds.";
+      }
+      for (mjtSize j=elemedgeadr; j < elemedgeadr + (mjtSize)elemnum*nelemedge; j++) {
+        if (m->flex_elemedge[j] >= edgenum) {
+          return "Invalid model: flex_elemedge out of bounds.";
+        }
       }
     }
 
@@ -3121,7 +3126,6 @@ const char* mj_validateReferences(const mjModel* m) {
   X(flex_elemedge,     nflexelemedge)
   X(flex_shell,        nflexshelldata)
   X(flex_elemdataadr,  nflex)
-  X(flex_elemedgeadr,  nflex)
   X(flex_nodebodyid,   nflexnode)
   X(skin_bonebodyid,   nskinbone)
   X(skin_bonevertid,   nskinbonevert)
@@ -3655,6 +3659,9 @@ const char* mj_validateReferences(const mjModel* m) {
     case mjEQ_FLEXSTRAIN:
       if (obj1id >= m->nflex || obj1id < 0) {
         return "Invalid model: eq_obj1id out of bounds.";
+      }
+      if (m->flex_dim[obj1id] == 0) {
+        return "Invalid model: flex equality is not supported on dim=0 flexes.";
       }
       if (m->eq_type[i] == mjEQ_FLEXSTRAIN && m->flex_interp[obj1id] < 0) {
         return "Invalid model: mjEQ_FLEXSTRAIN is not supported on shell flexes.";

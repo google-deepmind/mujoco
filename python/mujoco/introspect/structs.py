@@ -2863,7 +2863,7 @@ STRUCTS: Mapping[str, StructDecl] = dict([
                  type=PointerType(
                      inner_type=ValueType(name='int'),
                  ),
-                 doc='1: lines, 2: triangles, 3: tetrahedra',
+                 doc='0: points, 1: lines, 2: tris, 3: tets',
                  array_extent=('nflex',),
              ),
              StructFieldDecl(

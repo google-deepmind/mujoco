@@ -2041,19 +2041,66 @@ static void polishFlexSeed(const mjModel* m, const mjData* d, const SdfGeom* sg,
 }
 
 
-// collision between an SDF geom and a dim-2 or dim-3 flex
+// collision between an SDF geom and a dim-0, dim-2, or dim-3 flex
 // TODO: add reverse SDF-to-flex BVH seeding for small SDF features poking inside coarse triangles.
 int mjc_FlexSDF(const mjModel* m, mjData* d, mjPreContact* con, int* elem,
                 int g, int f, mjtNum margin) {
   int dim = m->flex_dim[f];
-  if (dim != 2 && dim != 3) {
+  if (dim != 0 && dim != 2 && dim != 3) {
     return 0;
   }
 
   SdfGeom sg;
   initSdfGeom(&sg, m, d, g);
-  const int bvhadr = m->flex_bvhadr[f];
+
   const mjtNum* vertxpos = d->flexvert_xpos + 3*m->flex_vertadr[f];
+
+  // 0D particle cloud: evaluate SDF at every particle sphere center (no mjMAXCONPAIR cap)
+  if (dim == 0) {
+    const int* elemdata = m->flex_elem + m->flex_elemdataadr[f];
+    const int* vertbody = m->flex_vertbodyid + m->flex_vertadr[f];
+    int elemnum = m->flex_elemnum[f];
+    int gbody = m->geom_bodyid[g];
+    mjtNum radius = m->flex_radius[f];
+    mjtNum cutoff = radius + margin;
+    int cnt = 0;
+
+    for (int e = 0; e < elemnum; e++) {
+      int v = elemdata[e];
+      if (gbody >= 0 && gbody == vertbody[v]) {
+        continue;
+      }
+      const mjtNum* vp = vertxpos + 3*v;
+
+      // transform particle center to SDF local coordinates
+      mjtNum dp[3], x[3];
+      mju_sub3(dp, vp, sg.pos);
+      mji_mulMatTVec3(x, sg.mat, dp);
+
+      mjtNum sd = sdfGeomDist(m, d, &sg, x);
+      if (sd > cutoff) {
+        continue;
+      }
+
+      mjtNum grad[3];
+      sdfGeomGrad(grad, m, d, &sg, x);
+      mjtNum glen = mju_normalize3(grad);
+      if (!(glen >= mjMINVAL)) {
+        continue;
+      }
+
+      // normal points OUT of SDF (from g1=SDF to g2=flex)
+      mji_mulMatVec3(con[cnt].normal, sg.mat, grad);
+      con[cnt].dist = sd - radius;
+      mju_addScl3(con[cnt].pos, vp, con[cnt].normal, -(radius + (mjtNum)0.5*con[cnt].dist));
+      mju_zero3(con[cnt].tangent);
+      elem[cnt] = e;
+      cnt++;
+    }
+    return cnt;
+  }
+
+  const int bvhadr = m->flex_bvhadr[f];
 
   // estimate flex bounding radius so fine cloths on large SDFs keep an appropriate merge radius
   mjtNum flex_r = 0;

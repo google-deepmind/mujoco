@@ -303,6 +303,10 @@ def _compute_flex_bvh_bounds(
     v1 = flexvert_xpos_in[worldid, vert_adr + edge[1]]
     lower_out[out_idx] = wp.min(v0, v1) - inflate
     upper_out[out_idx] = wp.max(v0, v1) + inflate
+  elif edge_id <= -2:  # sphere (0D particle)
+    v = flexvert_xpos_in[worldid, -edge_id - 2]
+    lower_out[out_idx] = v - inflate
+    upper_out[out_idx] = v + inflate
   else:  # mesh (2D/3D)
     vert_adr = flex_vertadr[flex_id]
     nvert = flex_vertnum[flex_id]
@@ -789,7 +793,7 @@ def accumulate_flex_vertex_normals(deterministic: bool = False):
         f = i
         break
 
-    if flex_dim[f] == 1 or flex_dim[f] == 3:
+    if flex_dim[f] != 2:
       return
 
     local_elemid = elemid - flex_elemadr[f]
@@ -1257,6 +1261,8 @@ def build_flex_bvh(
 
 def refit_flex_bvh(m: Model, d: Data, rc: RenderContext):
   """Refit per-flex BVHs."""
+  if not rc.flex_mesh_registry:
+    return
   flexvert_norm = wp.zeros(d.flexvert_xpos.shape, dtype=wp.vec3)
 
   wp.launch(
@@ -1282,7 +1288,7 @@ def refit_flex_bvh(m: Model, d: Data, rc: RenderContext):
   )
 
   for i in range(m.nflex):
-    if rc.flex_dim_np[i] == 1:
+    if rc.flex_dim_np[i] <= 1:
       continue
     mesh = rc.flex_mesh_registry[i]
     nface = mesh.points.shape[0] // (3 * d.nworld)

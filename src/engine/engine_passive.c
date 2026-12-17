@@ -860,6 +860,10 @@ static void mj_springdamper(const mjModel* m, mjData* d) {
       continue;
     }
 
+    if (m->flex_dim[f] == 0) {
+      continue;
+    }
+
     if (m->flex_dim[f] == 1) {
       // rod bending forces
       mj_flexPassiveBend1D(m, d, f, enbl_spring, enbl_damper);

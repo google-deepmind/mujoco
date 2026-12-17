@@ -55,6 +55,7 @@ Deflection errors below are signed relative to theory (negative = too stiff).
 
 | Use Case | `dim` | `dof` | Unpinned DOFs | Guidance |
 | :--- | :--- | :--- | :--- | :--- |
+| Granular beads, particle clouds | `0` | `full` | `3 * nvert` | Edgeless 0-simplex spheres (`radius > 0`, `flex_edgenum = 0`). Uses spatial hashing for `selfcollide="auto"` and `dim="0"`–`dim="0"` cross-flex collision, analytic sphere–primitive and SDF narrowphase, and sphere rendering. Disallows interpolation, `<edge equality>`, `<elasticity>`, `yield`, and `<contact ipc="true"/>` (falls back to native collision under deprecated `<flag ipc="enable"/>`). |
 | Cables, wires, ropes, coils, slender beams | `1` | `full` | `4 * nvert - 1` for elastic open rods (3 slides per vertex + 1 twist hinge per edge; `4 * (nvert - 2)` with `<pin id="0 1"/>`) | Discrete elastic rod (`section="circle"` or `"box"`). Cheapest and most accurate for slender parts: within 1.5% of beam theory from 9 vertices (half-segment clamp offset, Sec. 3.1); supports `yield` bending and torsion plasticity. |
 | Cloth, garments, flags, thin plates/shells | `2` | `full` | `3 * nvert` | Pair positive collision `radius` with physical `thickness` and `elastic2d="both"` (or `"stretch"`). Required for flat 2D sheets (cloth, plates). |
 | Compliant solids or shell cages | `2` or `3` | `trilinear` | `3 * (cx+1)*(cy+1)*(cz+1)` volume (`24` for `1 1 1`); boundary nodes only for shell (`78` for `2 2 2`) | **Default for compact solids and shells.** Two independent choices: `dim` picks the embedded/collision mesh (`2` surface triangles, `3` tets); `elastic2d` picks mechanics (`"none"` = 3D volume/cut-cell, `bunny_multicell.xml`; else = shrink-wrapped triangle shell cage on boundary nodes only, `bunny_shell.xml`; both at `dim=3` in `hollow_vs_solid.xml`). Under-predicts volume bending deflection by 50-98% at 1-8 cells; supports `yield`. |
@@ -583,6 +584,10 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
     scenes (`nefc`, narrowphase, broadphase, `njmax_nnz`, causing `NaN`s);
     `nconmax >= 16384`, `njmax >= 16384`, `njmax_nnz >= 1048576` cleared
     capacity overflows on all 38 (`--measure_alloc` / `d.overflow`).
+-   **0D particle flexes (`dim="0"`):** Supported on `MJWarp` (analytic
+    sphere-primitive/flex narrowphase, BVH self/cross-flex collision, contact
+    Jacobian weights, and Warp raytracer sphere rendering; flex-`SDF`/`HField`
+    remain unsupported, see `model/flex/pour.xml`).
 -   **Not supported:** per-flex `flex_ipc` (`<contact ipc="true"/>`), IPC on
     1D/3D or interpolated 2D flexes, IPC flex adhesion (`flex_adhesion`,
     `flex_adhesionside` are CPU-only), and IPC with capstan friction (the
@@ -612,6 +617,7 @@ Tracks A and B run on **`MJWarp` (`mujoco_warp`, `impl='warp'`)** in `float32`
 
 ## 9. Reference Models ([`model/flex/`](../../../model/flex/))
 
+-   **0D particles:** `pour.xml`.
 -   **1D rods & mechanisms:** `cable.xml`, `coil.xml`, `curved_rods.xml`,
     `knot.xml` (`ipc`), `belt.xml`, `pulley.xml`, `mechanisms/cantilever.xml`,
     `mechanisms/slidercrank.xml`, `mechanisms/dipper.xml`.
